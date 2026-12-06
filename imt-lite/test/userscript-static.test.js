@@ -64,7 +64,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.3.3']);
+  assert.deepEqual(h.version, ['0.3.4']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -115,7 +115,9 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   assert.ok(!/new\s+CustomEvent|dispatchEvent\(/.test(code));
   // 沒有動態執行
   assert.ok(!/\beval\s*\(/.test(SOURCE));
-  assert.ok(!/new\s+Function\b/.test(SOURCE));
+  const dyn = SOURCE.split(/\r?\n/).filter((l) => /new\s+Function\b/.test(l) && !/^\s*\/\//.test(l));
+  assert.equal(dyn.length, 1, dyn.join('\n'));
+  assert.ok(dyn[0].includes("new Function('return 1')()"), '只允許探針的固定字串');
   assert.ok(!/setTimeout\(\s*['"`]/.test(SOURCE));
   // shadow root 一律 open（主對話要用 JS 讀它驗證）
   const shadows = code.match(/attachShadow\(\s*\{[^}]*\}\s*\)/g) || [];
@@ -131,8 +133,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.3\.3/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.3\.[12]/g) || []).length, 0, '舊版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.3\.4/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.3\.[123]/g) || []).length, 0, '舊版本字串不殘留');
 });
 
 test('靜態（人名對照表）：常數值、對照表請求只在一處、診斷只記說話者數量與對照表雜湊', () => {

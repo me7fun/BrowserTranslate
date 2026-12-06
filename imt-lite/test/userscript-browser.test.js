@@ -321,7 +321,8 @@ test('瀏覽器段（假環境）：設定頁自動配對，寫入 GM 儲存（�
   };
   const env = makeEnv({ href: 'http://127.0.0.1:9123/settings', pageFetch });
   for (let i = 0; i < 20 && !env.by('pair-result').length; i++) await flush();
-  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.3.3');
+  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.3.4');
+  assert.equal(typeof env.by('script-start')[0].data.evalOk, 'boolean');
   assert.equal(env.gmStore.serverOrigin, 'http://127.0.0.1:9123');
   assert.equal(env.gmStore.token, secret);
   assert.equal(env.gmStore.uiLang, 'ja');
@@ -353,6 +354,10 @@ test('瀏覽器段（假環境）：Prime Video 完整流程——設定 → 播
   const { by, clock, requests } = env;
   assert.notEqual(env.win.fetch, pageFetch, 'fetch 已被換掉');
   assert.equal(by('script-start')[0].data.fetchHooked, true);
+  assert.equal(by('script-start')[0].data.evalOk, true);
+  assert.equal(by('script-start')[0].data.evalError, null);
+  assert.ok('sandboxMode' in by('script-start')[0].data);
+  assert.equal(by('script-start')[0].data.sandboxMode, null, '假環境沒有 GM_info');
   assert.deepEqual(env.menu.map((m) => m.label), ['Open settings', 'Translation on/off (this tab)', 'Set access token'], '選單文字依 GM 儲存的 uiLang');
 
   // 設定
