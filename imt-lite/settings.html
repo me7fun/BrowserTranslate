@@ -1,0 +1,1583 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>imt-lite 設定</title>
+<script>
+  // 設定還沒載入前，先依系統深淺色決定主題，避免閃一下錯的顏色（錯誤頁也套用）。
+  (function () {
+    try {
+      var dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    } catch (e) { /* 保留預設 dark */ }
+  })();
+</script>
+<style>
+  /* ---------- 色票：深色 ---------- */
+  :root,
+  html[data-theme="dark"] {
+    --c-text: #eeeef0;
+    --c-secondary: #c1c1c9;
+    --c-muted: #a2a2ad;
+    --c-nav-text: #c1c1c9;
+    --c-nav-link: #a2a2ad;
+    --c-surface: #1d1d22;
+    --c-surface-muted: #2b2b2b;
+    --c-button: #292929;
+    --c-border: #333333;
+    --c-control-border: #3b3b3b;
+    --c-hover: #33333d;
+    --c-active: #4a2d3b;
+    --c-nav-active: #404040;
+    --c-error: #ff9b9b;
+    --c-success: #7bd8a0;
+    --c-warning: #ff7d00;
+    --c-focus: #ff91bf;
+    /* 深色時選單與卡片同底色，另加一圈細框才看得出邊界（筆記沒有，自行補） */
+    --c-menu-ring: 0 0 0 0.5px var(--c-control-border);
+    color-scheme: dark;
+  }
+  /* ---------- 色票：淺色 ---------- */
+  html[data-theme="light"] {
+    --c-text: #333;
+    --c-secondary: #555;
+    --c-muted: #838383;
+    --c-nav-text: #666;
+    --c-nav-link: #999;
+    --c-surface: #fff;
+    --c-surface-muted: #fafaf9;
+    --c-button: #fafafa;
+    --c-border: #efeeee;
+    --c-control-border: #dedddd;
+    --c-hover: #f6f5f3;
+    --c-active: #f1e8eb;
+    --c-nav-active: #eeeeec;
+    --c-error: #f53f3f;
+    --c-success: #21bb45;
+    --c-warning: #ff7d00;
+    --c-focus: #c5276c;
+    --c-menu-ring: 0 0 0 0 transparent;
+    color-scheme: light;
+  }
+  /* ---------- 共用常數（深淺相同） ---------- */
+  :root {
+    --c-accent: #ea4c89;
+    --c-accent-hover: rgb(236, 94, 149);
+    --c-switch-off: #cccccc;
+    --sidebar-w: 210px;
+    --content-w: 732px;
+    --menu-shadow: 0 3px 7px rgba(0, 0, 0, .08);
+    --font: system-ui, -apple-system, "Segoe UI", "Microsoft JhengHei", sans-serif;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; padding: 0; }
+  /* 不論分頁有沒有直向捲軸都預留捲軸寬度，置中的內容欄才不會左右跳 */
+  html { scrollbar-gutter: stable; }
+  body {
+    font-family: var(--font);
+    font-size: 14px;
+    line-height: 21px;
+    color: var(--c-text);
+    background: var(--c-surface);
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  code { font-family: ui-monospace, Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+  :focus { outline: none; }
+  :focus-visible { outline: 2px solid var(--c-focus); outline-offset: 2px; }
+  .imt-sr {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
+  .imt-ic {
+    width: 16px; height: 16px; flex: none;
+    fill: none; stroke: currentColor; stroke-width: 1.5;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+
+  /* ---------- 兩欄版面 ---------- */
+  .imt-shell {
+    display: grid;
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+    min-height: 100vh;
+  }
+
+  /* ---------- 側欄 ---------- */
+  .imt-side {
+    position: sticky; top: 0;
+    height: 100vh;
+    background: var(--c-surface-muted);
+    padding: 24px 16px 16px;
+    display: flex; flex-direction: column; gap: 16px;
+    min-width: 0;
+  }
+  .imt-brand {
+    height: 24px;
+    display: flex; align-items: center; gap: 8px;
+    padding: 0 4px;
+  }
+  .imt-brand-logo { width: 20px; height: 20px; flex: none; }
+  .imt-brand-name { font-size: 14px; font-weight: 700; color: var(--c-text); }
+  .imt-brand-ver { margin-left: auto; font-size: 12px; color: var(--c-muted); }
+  .imt-nav {
+    flex: 1; min-height: 0; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 16px;
+  }
+  .imt-nav-group { display: flex; flex-direction: column; }
+  .imt-nav-title {
+    margin: 0;
+    height: 24px; padding: 3px 12px;
+    font-size: 12px; line-height: 18px; font-weight: 500;
+    color: var(--c-muted);
+  }
+  .imt-nav-item {
+    display: flex; align-items: center; gap: 8px;
+    height: 29px; padding: 4px 12px;
+    border-radius: 8px;
+    font-size: 14px; font-weight: 500; line-height: 21px;
+    color: var(--c-nav-text);
+    text-decoration: none;
+  }
+  .imt-nav-item:hover { background: var(--c-hover); }
+  .imt-nav-item:focus-visible { outline-offset: -2px; } /* 側欄清單會捲動，外推的焦點框會被裁掉 */
+  .imt-nav-item[aria-current="page"] { background: var(--c-nav-active); color: var(--c-text); }
+
+  /* ---------- 主區 ---------- */
+  .imt-main { padding: 32px 48px; min-width: 0; }
+  .imt-content { max-width: var(--content-w); margin: 0 auto; }
+  .imt-page { display: flex; flex-direction: column; gap: 32px; }
+
+  .imt-sec-head {
+    display: flex; align-items: flex-end; justify-content: space-between; gap: 16px;
+    margin-bottom: 12px;
+  }
+  .imt-sec-title { margin: 0; font-size: 18px; line-height: 27px; font-weight: 700; }
+  .imt-sec-desc { margin: 2px 0 0; font-size: 12px; line-height: 18px; color: var(--c-muted); }
+
+  /* ---------- 卡片與設定列 ---------- */
+  .imt-card {
+    background: var(--c-surface);
+    border: 0.5px solid var(--c-border);
+    border-radius: 16px;
+    padding: 16px;
+    display: flex; flex-direction: column; gap: 24px;
+  }
+  .imt-row {
+    display: flex; align-items: center; justify-content: space-between;
+    min-height: 40px; column-gap: 24px;
+  }
+  .imt-row-text { min-width: 0; flex: 1 1 auto; }
+  .imt-row-title { font-size: 14px; line-height: 21px; font-weight: 500; color: var(--c-text); }
+  .imt-row-desc { font-size: 12px; line-height: 18px; color: var(--c-muted); }
+  .imt-row-ctl {
+    flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+    max-width: 60%;
+  }
+
+  /* ---------- 下拉（自製） ---------- */
+  .imt-dd { position: relative; display: inline-flex; }
+  .imt-dd-btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    height: 32px; padding: 5px 8px;
+    border: none; border-radius: 6px; background: transparent;
+    font-size: 14px; font-weight: 500; line-height: 21px;
+    color: var(--c-text);
+    white-space: nowrap;
+  }
+  .imt-dd-btn:hover:not(:disabled) { background: var(--c-hover); }
+  .imt-dd-btn .imt-ic { color: var(--c-muted); transition: transform .15s; }
+  .imt-dd.is-open .imt-dd-btn .imt-ic { transform: rotate(180deg); }
+  .imt-dd-value { overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+  /* 場景服務分配卡片裡的下拉 */
+  .imt-dd--scene .imt-dd-btn { height: auto; min-height: 34px; }
+  .imt-model-dot {
+    width: 20px; height: 20px; flex: none;
+    border-radius: 50%;
+    background: var(--c-active); color: var(--c-accent);
+    font-size: 11px; font-weight: 700; line-height: 20px; text-align: center;
+  }
+  /* 展開的下拉選單 */
+  .imt-dd-menu {
+    position: absolute; z-index: 30;
+    top: calc(100% + 4px); right: 0;
+    min-width: max(100%, 260px); max-width: 360px;
+    max-height: 320px; overflow-y: auto;
+    margin: 0; padding: 6px;
+    list-style: none;
+    background: var(--c-surface);
+    border: none; border-radius: 16px;
+    box-shadow: var(--menu-shadow), var(--c-menu-ring);
+  }
+  .imt-dd.is-up .imt-dd-menu { top: auto; bottom: calc(100% + 4px); }
+  .imt-dd-opt {
+    padding: 8px 12px; border-radius: 8px;
+    font-size: 14px; font-weight: 400; line-height: 1.5;
+    color: var(--c-secondary);
+    cursor: pointer;
+  }
+  .imt-dd-opt:hover,
+  .imt-dd-opt.is-active,
+  .imt-dd-opt[aria-selected="true"] { background: var(--c-hover); }
+  .imt-dd-opt[aria-selected="true"] { color: var(--c-text); }
+  .imt-dd-menu:focus-visible { outline-offset: 0; }
+
+  /* ---------- 按鈕 ---------- */
+  .imt-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 40px; padding: 8px 12px;
+    border: 1px solid var(--c-control-border); border-radius: 8px;
+    background: var(--c-button);
+    font-size: 14px; line-height: 21px; color: var(--c-text);
+    white-space: nowrap;
+  }
+  .imt-btn:hover:not(:disabled) { background: var(--c-hover); }
+  .imt-btn:disabled { opacity: .55; }
+  .imt-btn--primary { background: var(--c-accent); border-color: var(--c-accent); color: #fff; }
+  .imt-btn--primary:hover:not(:disabled) { background: var(--c-accent-hover); border-color: var(--c-accent-hover); }
+  .imt-icon-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 28px; height: 28px; padding: 0;
+    border: none; border-radius: 6px; background: transparent;
+    color: var(--c-muted);
+  }
+  .imt-icon-btn:hover:not(:disabled) { background: var(--c-hover); color: var(--c-text); }
+
+  /* ---------- 開關 ---------- */
+  .imt-switch {
+    position: relative; flex: none;
+    width: 30px; height: 18px; padding: 0;
+    border: none; border-radius: 999px;
+    background: var(--c-switch-off);
+    transition: background .2s;
+  }
+  .imt-switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 14px; height: 14px; border-radius: 50%;
+    background: #fff;
+    transition: transform .2s;
+  }
+  .imt-switch[aria-checked="true"] { background: var(--c-accent); }
+  .imt-switch[aria-checked="true"]::after { transform: translateX(12px); }
+
+  /* ---------- 選項卡（單選） ---------- */
+  .imt-card--reading { gap: 16px; }
+  .imt-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
+  .imt-choice {
+    display: flex; align-items: flex-start; gap: 8px;
+    min-height: 74px; padding: 16px;
+    border: 1px solid var(--c-control-border); border-radius: 8px;
+    background: var(--c-surface-muted);
+    text-align: left; color: var(--c-text);
+  }
+  .imt-choice:hover { background: var(--c-hover); }
+  .imt-choice[aria-checked="true"] { border-color: var(--c-accent); }
+  .imt-radio {
+    position: relative; flex: none;
+    width: 16px; height: 16px; margin-top: 2.5px;
+    border-radius: 50%;
+    border: 1px solid var(--c-control-border);
+    background: var(--c-surface);
+  }
+  .imt-choice[aria-checked="true"] .imt-radio { border-color: var(--c-accent); }
+  .imt-choice[aria-checked="true"] .imt-radio::after {
+    content: ""; position: absolute; inset: 3px; border-radius: 50%;
+    background: var(--c-accent);
+  }
+  .imt-choice-text { display: flex; flex-direction: column; min-width: 0; }
+  .imt-choice-title { font-size: 14px; line-height: 21px; font-weight: 500; }
+  .imt-choice-desc { font-size: 12px; line-height: 18px; color: var(--c-muted); }
+
+  /* ---------- 卡片內的次層區塊 ---------- */
+  .imt-sub {
+    margin: 0 -16px -16px;
+    padding: 16px 32px;
+    background: var(--c-surface-muted);
+    border-radius: 0 0 15.5px 15.5px;
+    display: flex; flex-direction: column; gap: 24px;
+    transition: opacity .2s;
+  }
+  .imt-sub.is-disabled { opacity: .5; }
+
+  /* ---------- 輸入框 ---------- */
+  .imt-num {
+    width: 96px; height: 40px; padding: 8px 12px;
+    border: 1px solid var(--c-control-border); border-radius: 8px;
+    background: var(--c-surface);
+    font-size: 14px; line-height: 21px; color: var(--c-text);
+  }
+  .imt-input {
+    flex: 1 1 auto; min-width: 220px; min-height: 40px; padding: 8px 12px;
+    border: 1px solid var(--c-control-border); border-radius: 8px;
+    background: var(--c-surface);
+    font-size: 14px; line-height: 21px; color: var(--c-text);
+  }
+  .imt-input::placeholder { color: var(--c-muted); }
+
+  /* ---------- 可收合卡片 ---------- */
+  .imt-fold {
+    background: var(--c-surface);
+    border: 0.5px solid var(--c-border);
+    border-radius: 16px;
+  }
+  .imt-fold > summary {
+    position: relative;
+    display: block; list-style: none;
+    padding: 14px 48px 12px 16px;
+    border-radius: 16px;
+    cursor: pointer;
+  }
+  .imt-fold > summary::-webkit-details-marker { display: none; }
+  .imt-fold[open] > summary { border-radius: 16px 16px 0 0; }
+  .imt-fold-title { display: block; font-size: 14px; line-height: 21px; font-weight: 500; }
+  .imt-fold-desc { display: block; font-size: 12px; line-height: 18px; color: var(--c-muted); }
+  .imt-fold-arrow {
+    position: absolute; top: 50%; right: 16px; margin-top: -8px;
+    color: var(--c-muted); transition: transform .15s;
+  }
+  .imt-fold:not([open]) .imt-fold-arrow { transform: rotate(-90deg); }
+  .imt-fold-body {
+    background: var(--c-surface-muted);
+    padding: 4px 24px;
+    border-radius: 0 0 15.5px 15.5px;
+  }
+  .imt-scene {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    height: 52px; padding: 8px 0;
+  }
+  .imt-scene-name { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; }
+  .imt-scene-name .imt-ic { color: var(--c-muted); }
+  .imt-dd--scene .imt-dd-btn:hover:not(:disabled) { background: var(--c-hover); }
+
+  /* ---------- 網址清單 ---------- */
+  .imt-urls { display: flex; flex-direction: column; gap: 10px; }
+  .imt-urls-add { display: flex; gap: 8px; }
+  .imt-urls-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+  .imt-urls-item { display: flex; align-items: center; gap: 8px; }
+  .imt-urls-item code { flex: 1 1 auto; min-width: 0; color: var(--c-secondary); overflow-wrap: anywhere; word-break: break-all; }
+  .imt-empty { margin: 0; font-size: 12px; line-height: 18px; color: var(--c-muted); }
+
+  /* ---------- 狀態文字 ---------- */
+  /* 狀態文字預設不佔版面：疊在區塊下方 32px 的空隙裡（上下各留 6px），出現／消失都不推動下方區塊。
+     多行訊息（驗證錯誤的 details、或長到換行的訊息）由 JS 加上 .is-flow，改回正常佔位，避免蓋住下一個區塊的標題。
+     不用 display:none，讓 aria-live 區域一直在無障礙樹裡，訊息出現時讀得到。 */
+  .imt-page > section { position: relative; }
+  .imt-status {
+    position: absolute; left: 0; right: 0; top: calc(100% + 6px);
+    min-height: 20px; margin: 0; line-height: 20px; color: var(--c-muted);
+  }
+  .imt-status.is-flow { position: static; margin-top: 16px; }
+  .imt-status.is-error { color: var(--c-error); }
+  .imt-status.is-success { color: var(--c-success); }
+  .imt-status ul { margin: 4px 0 0; padding-left: 20px; font-size: 12px; line-height: 18px; }
+
+  /* ---------- 伺服器頁 ---------- */
+  .imt-banner {
+    display: flex; align-items: flex-start; gap: 8px;
+    margin-bottom: 12px; padding: 8px 12px;
+    border: 1px solid var(--c-warning); border-radius: 8px;
+    background: rgba(255, 125, 0, .08);
+    color: var(--c-warning); font-weight: 500;
+  }
+  .imt-banner .imt-ic { margin-top: 2.5px; }
+  .imt-badge { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
+  .imt-badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .imt-badge.is-ok { color: var(--c-success); }
+  .imt-badge.is-bad { color: var(--c-error); }
+  .imt-badge.is-wait { color: var(--c-muted); }
+  .imt-val { font-weight: 500; text-align: right; overflow-wrap: anywhere; }
+  .imt-reason { color: var(--c-error); }
+  .imt-token {
+    flex: 0 1 auto; min-width: 0;
+    max-width: 300px; color: var(--c-secondary);
+    overflow-wrap: anywhere; word-break: break-all; text-align: right;
+  }
+  .imt-table-wrap { overflow-x: auto; }
+  .imt-table { width: 100%; border-collapse: collapse; font-size: 12px; line-height: 18px; }
+  .imt-table th {
+    padding: 0 8px 8px; text-align: left; white-space: nowrap;
+    font-weight: 500; color: var(--c-muted);
+    border-bottom: 0.5px solid var(--c-border);
+  }
+  .imt-table td {
+    padding: 8px; vertical-align: top; color: var(--c-secondary);
+    border-bottom: 0.5px solid var(--c-border);
+  }
+  .imt-table tr:last-child td { border-bottom: none; }
+  .imt-table .is-nowrap { white-space: nowrap; }
+  .imt-table .is-ok { color: var(--c-success); font-weight: 500; }
+  .imt-table .is-bad { color: var(--c-error); overflow-wrap: anywhere; }
+  .imt-confirm {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 16px; border-radius: 8px;
+    background: var(--c-surface-muted);
+  }
+  .imt-actions { display: flex; justify-content: flex-end; gap: 12px; margin-left: auto; }
+
+  /* ---------- 載入中／整頁錯誤 ---------- */
+  .imt-loader { padding: 48px 0; text-align: center; color: var(--c-muted); }
+  .imt-fatal {
+    margin-top: 48px; padding: 32px;
+    background: var(--c-surface);
+    border: 0.5px solid var(--c-border); border-radius: 16px;
+    text-align: center;
+  }
+  .imt-fatal-title { margin: 0 0 8px; font-size: 18px; line-height: 27px; font-weight: 700; color: var(--c-error); }
+  .imt-fatal-msg { margin: 0 0 4px; overflow-wrap: anywhere; }
+  .imt-fatal-hint { margin: 0 0 20px; font-size: 12px; line-height: 18px; color: var(--c-muted); }
+</style>
+</head>
+<body>
+<svg class="imt-sr" aria-hidden="true" focusable="false">
+  <symbol id="i-grid" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5"/><path d="M6.5 1.5v2.5M9.5 1.5v2.5M6.5 12v2.5M9.5 12v2.5M1.5 6.5h2.5M1.5 9.5h2.5M12 6.5h2.5M12 9.5h2.5"/></symbol>
+  <symbol id="i-server" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="4.5" rx="1.2"/><rect x="2" y="9" width="12" height="4.5" rx="1.2"/><path d="M4.5 4.75h.01M4.5 11.25h.01"/></symbol>
+  <symbol id="i-cc" viewBox="0 0 16 16"><rect x="1.5" y="3" width="13" height="10" rx="2"/><path d="M4.5 8h3M9 8h2.5M4.5 10.5h7"/></symbol>
+  <symbol id="i-image" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><circle cx="5.5" cy="6" r="1.2"/><path d="M14.5 10.5 11 7l-6.5 6.5"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 16 16"><rect x="6" y="1.5" width="4" height="8" rx="2"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2 14.5 13.5h-13z"/><path d="M8 6.5v3M8 11.5h.01"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></symbol>
+</svg>
+
+<template id="tpl-chevron"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chevron"/></svg></template>
+<template id="tpl-x"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-x"/></svg></template>
+
+<div class="imt-shell">
+  <!-- ================= 側欄 ================= -->
+  <aside class="imt-side" aria-label="設定分頁">
+    <div class="imt-brand">
+      <svg class="imt-brand-logo" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="10" fill="#ea4c89"/><path d="M5.5 7.5h9M5.5 10.5h6M5.5 13.5h3.5" stroke="#fff" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>
+      <span class="imt-brand-name">imt-lite</span>
+      <span class="imt-brand-ver">0.1.0</span>
+    </div>
+    <nav class="imt-nav">
+      <div class="imt-nav-group">
+        <h2 class="imt-nav-title">基礎功能</h2>
+        <a class="imt-nav-item" href="#general" data-page="general"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-grid"/></svg>基本設定</a>
+      </div>
+      <div class="imt-nav-group">
+        <h2 class="imt-nav-title">服務與功能</h2>
+        <a class="imt-nav-item" href="#models" data-page="models"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chip"/></svg>模型</a>
+      </div>
+      <div class="imt-nav-group">
+        <h2 class="imt-nav-title">更多</h2>
+        <a class="imt-nav-item" href="#server" data-page="server"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-server"/></svg>伺服器</a>
+      </div>
+    </nav>
+  </aside>
+
+  <!-- ================= 主區 ================= -->
+  <main class="imt-main">
+    <div class="imt-content">
+      <h1 class="imt-sr">imt-lite 設定</h1>
+
+      <div id="loader" class="imt-loader" role="status">載入中…</div>
+
+      <div id="fatal" class="imt-fatal" role="alert" hidden>
+        <p class="imt-fatal-title">無法載入設定</p>
+        <p class="imt-fatal-msg" id="fatal-msg"></p>
+        <p class="imt-fatal-hint">請確認 imt-lite 伺服器正在執行，然後按「重試」。</p>
+        <button type="button" class="imt-btn" id="fatal-retry"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-refresh"/></svg>重試</button>
+      </div>
+
+      <!-- ========== 基本設定 ========== -->
+      <div id="page-general" class="imt-page" data-page="general" hidden>
+        <section aria-labelledby="h-prefs">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-prefs">通用偏好</h2>
+            <p class="imt-sec-desc">目標語言會先存起來，等字幕功能上線後才生效；外觀選了就立即套用。</p>
+          </div></div>
+          <div class="imt-card">
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-target">預設目標語言</div>
+                <div class="imt-row-desc">要把內容翻成哪一種語言</div>
+              </div>
+              <div class="imt-row-ctl" id="slot-target"></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-theme">外觀</div>
+                <div class="imt-row-desc">選「跟隨系統」時，會依作業系統的深淺色自動切換</div>
+              </div>
+              <div class="imt-row-ctl" id="slot-theme"></div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-prefs" role="status" aria-live="polite"></div>
+        </section>
+
+        <section aria-labelledby="h-reading">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-reading">閱讀方式</h2>
+            <p class="imt-sec-desc">這些設定會先存起來，等字幕功能上線後才生效。</p>
+          </div></div>
+          <div class="imt-card imt-card--reading">
+            <div class="imt-choices" role="radiogroup" aria-labelledby="h-reading" id="mode-group">
+              <button type="button" class="imt-choice" role="radio" aria-checked="false" tabindex="-1" data-value="dual">
+                <span class="imt-radio" aria-hidden="true"></span>
+                <span class="imt-choice-text">
+                  <span class="imt-choice-title">雙語對照</span>
+                  <span class="imt-choice-desc">原文和譯文一起顯示</span>
+                </span>
+              </button>
+              <button type="button" class="imt-choice" role="radio" aria-checked="false" tabindex="-1" data-value="translation">
+                <span class="imt-radio" aria-hidden="true"></span>
+                <span class="imt-choice-text">
+                  <span class="imt-choice-title">僅顯示譯文</span>
+                  <span class="imt-choice-desc">把原文藏起來，只看譯文</span>
+                </span>
+              </button>
+            </div>
+            <div class="imt-sub" id="reading-sub">
+              <div class="imt-row">
+                <div class="imt-row-text">
+                  <div class="imt-row-title" id="lbl-order">原譯文順序</div>
+                  <div class="imt-row-desc">雙語對照時，譯文和原文哪一個放上面</div>
+                </div>
+                <div class="imt-row-ctl" id="slot-order"></div>
+              </div>
+              <div class="imt-row">
+                <div class="imt-row-text">
+                  <div class="imt-row-title" id="lbl-learning">開啟學習模式</div>
+                  <div class="imt-row-desc">譯文先模糊遮住，游標移過去才顯示</div>
+                </div>
+                <div class="imt-row-ctl">
+                  <button type="button" class="imt-switch" id="sw-learning" role="switch" aria-checked="false" aria-labelledby="lbl-learning"></button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-reading" role="status" aria-live="polite"></div>
+        </section>
+
+        <section aria-labelledby="h-sites">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-sites">停用的網站</h2>
+            <p class="imt-sec-desc">在這些網站上不啟動翻譯。清單會先存起來，等字幕功能上線後才生效。</p>
+          </div></div>
+          <div class="imt-card">
+            <div class="imt-urls">
+              <div class="imt-urls-add">
+                <input type="text" class="imt-input" id="site-input" placeholder="輸入網址或網域，例如 example.com" maxlength="256" autocomplete="off" spellcheck="false" aria-labelledby="h-sites">
+                <button type="button" class="imt-btn" id="site-add">新增</button>
+              </div>
+              <ul class="imt-urls-list" id="site-list"></ul>
+              <p class="imt-empty" id="site-empty">目前沒有停用的網站。</p>
+            </div>
+          </div>
+          <div class="imt-status" id="st-sites" role="status" aria-live="polite"></div>
+        </section>
+      </div>
+
+      <!-- ========== 模型 ========== -->
+      <div id="page-models" class="imt-page" data-page="models" hidden>
+        <section aria-labelledby="h-models">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-models">模型</h2>
+            <p class="imt-sec-desc">翻譯一律由這台電腦上的 Claude Code 執行；這裡選的是每種用途要用哪個模型。</p>
+          </div></div>
+          <details class="imt-fold" open>
+            <summary>
+              <span class="imt-fold-title">場景服務分配</span>
+              <span class="imt-fold-desc">改了會立即套用到之後的翻譯。圖片翻譯與即時語音還沒上線，可以先選好。</span>
+              <svg class="imt-ic imt-fold-arrow" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </summary>
+            <div class="imt-fold-body">
+              <div class="imt-scene">
+                <span class="imt-scene-name" id="lbl-m-subtitles"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-cc"/></svg>影片字幕</span>
+                <span id="slot-m-subtitles"></span>
+              </div>
+              <div class="imt-scene">
+                <span class="imt-scene-name" id="lbl-m-image"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-image"/></svg>圖片翻譯</span>
+                <span id="slot-m-image"></span>
+              </div>
+              <div class="imt-scene">
+                <span class="imt-scene-name" id="lbl-m-live"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-mic"/></svg>即時語音</span>
+                <span id="slot-m-live"></span>
+              </div>
+            </div>
+          </details>
+          <div class="imt-status" id="st-models" role="status" aria-live="polite"></div>
+        </section>
+      </div>
+
+      <!-- ========== 伺服器 ========== -->
+      <div id="page-server" class="imt-page" data-page="server" hidden>
+        <section aria-labelledby="h-status">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-status">狀態</h2>
+            <p class="imt-sec-desc">開著這一頁時每 5 秒自動更新一次。</p>
+          </div></div>
+          <div class="imt-banner" id="restart-banner" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span id="restart-text">port 已改，重啟伺服器後生效。</span>
+          </div>
+          <div class="imt-card">
+            <div class="imt-row">
+              <div class="imt-row-text"><div class="imt-row-title">執行狀態</div></div>
+              <div class="imt-row-ctl"><span class="imt-badge is-wait" id="s-run">讀取中</span></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title">監聽 port</div>
+                <div class="imt-row-desc" id="s-port-note"></div>
+              </div>
+              <div class="imt-row-ctl"><span class="imt-val" id="s-port">—</span></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text"><div class="imt-row-title">Claude 版本</div></div>
+              <div class="imt-row-ctl"><span class="imt-val" id="s-claude">—</span></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title">隔離自檢</div>
+                <div class="imt-row-desc" id="s-iso-detail">確認 Claude Code 以受限方式執行</div>
+                <div class="imt-row-desc imt-reason" id="s-iso-reason" hidden></div>
+              </div>
+              <div class="imt-row-ctl"><span class="imt-badge is-wait" id="s-iso">—</span></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text"><div class="imt-row-title">排隊狀況</div></div>
+              <div class="imt-row-ctl"><span class="imt-val" id="s-queue">—</span></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title">上次更新</div>
+                <div class="imt-row-desc" id="s-updated">尚未更新</div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-btn" id="s-refresh"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-refresh"/></svg>重新整理</button>
+              </div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-status" role="status" aria-live="polite"></div>
+        </section>
+
+        <section aria-labelledby="h-history">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-history">最近的翻譯</h2>
+            <p class="imt-sec-desc">顯示最近 20 筆，新的在上面；伺服器重啟後會清空。</p>
+          </div></div>
+          <div class="imt-card">
+            <div class="imt-table-wrap" id="history-wrap" hidden>
+              <table class="imt-table" aria-labelledby="h-history">
+                <thead>
+                  <tr><th scope="col">時間</th><th scope="col">用途</th><th scope="col">模型</th><th scope="col">句數</th><th scope="col">耗時</th><th scope="col">快取</th><th scope="col">重試</th><th scope="col">結果</th></tr>
+                </thead>
+                <tbody id="history-body"></tbody>
+              </table>
+            </div>
+            <p class="imt-empty" id="history-empty">還沒有翻譯紀錄。</p>
+          </div>
+        </section>
+
+        <section aria-labelledby="h-conn">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-conn">連線設定</h2>
+            <p class="imt-sec-desc">數字改完按 Enter 或點別的地方就會儲存。</p>
+          </div></div>
+          <div class="imt-card">
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-port">Port</div>
+                <div class="imt-row-desc">改了要重啟伺服器才生效（1024–65535）</div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-port" min="1024" max="65535" step="1" inputmode="numeric" aria-labelledby="lbl-port"></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-token">通行碼</div>
+                <div class="imt-row-desc">瀏覽器腳本呼叫翻譯時要用；這裡唯讀，請不要給別人</div>
+              </div>
+              <div class="imt-row-ctl">
+                <code class="imt-token" id="token-text" aria-labelledby="lbl-token"></code>
+                <button type="button" class="imt-btn" id="token-toggle" aria-pressed="false"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-eye"/></svg><span id="token-toggle-text">顯示</span></button>
+                <button type="button" class="imt-btn" id="token-copy"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-copy"/></svg>複製</button>
+              </div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-conc">同時執行數</div>
+                <div class="imt-row-desc">同時跑幾個翻譯工作（1–16），改了立即生效</div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-conc" min="1" max="16" step="1" inputmode="numeric" aria-labelledby="lbl-conc"></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-to-subtitles">影片字幕逾時（秒）</div>
+                <div class="imt-row-desc">一次翻譯超過這個秒數就中止（1–3600）</div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-to-subtitles" min="1" max="3600" step="1" inputmode="numeric" aria-labelledby="lbl-to-subtitles"></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-to-image">圖片翻譯逾時（秒）</div>
+                <div class="imt-row-desc">一次翻譯超過這個秒數就中止（1–3600）</div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-to-image" min="1" max="3600" step="1" inputmode="numeric" aria-labelledby="lbl-to-image"></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-to-live">即時語音逾時（秒）</div>
+                <div class="imt-row-desc">一次翻譯超過這個秒數就中止（1–3600）</div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-to-live" min="1" max="3600" step="1" inputmode="numeric" aria-labelledby="lbl-to-live"></div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-conn" role="status" aria-live="polite"></div>
+        </section>
+
+        <section aria-labelledby="h-cache">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-cache">快取</h2>
+            <p class="imt-sec-desc">翻過的內容會存成快取，同樣的內容再翻時直接用，不必再呼叫 Claude。</p>
+          </div></div>
+          <div class="imt-card">
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title">快取檔案</div>
+                <div class="imt-row-desc" id="cache-desc">—</div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-btn" id="cache-clear">清除快取</button>
+              </div>
+            </div>
+            <div class="imt-confirm" id="cache-confirm" role="group" aria-labelledby="cache-confirm-text" hidden>
+              <span id="cache-confirm-text">確定要清除全部快取嗎？之後相同的內容會重新翻譯。</span>
+              <div class="imt-actions">
+                <button type="button" class="imt-btn" id="cache-cancel">取消</button>
+                <button type="button" class="imt-btn imt-btn--primary" id="cache-ok">確定清除</button>
+              </div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-cache" role="status" aria-live="polite"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ================= 常數與小工具 ================= */
+  var PAGES = ['general', 'models', 'server'];
+  var LANG_LABELS = { 'zh-TW': '繁體中文', 'zh-CN': '簡體中文', en: 'English', ja: '日本語', ko: '한국어' };
+  var MODEL_LABELS = { sonnet: 'Sonnet', opus: 'Opus', haiku: 'Haiku' };
+  var TASK_LABELS = { subtitles: '影片字幕', image: '圖片翻譯', live: '即時語音' };
+  var THEME_OPTIONS = [
+    { value: 'auto', label: '跟隨系統' },
+    { value: 'light', label: '淺色' },
+    { value: 'dark', label: '深色' }
+  ];
+  var ORDER_OPTIONS = [
+    { value: 'translation-first', label: '譯文在上' },
+    { value: 'source-first', label: '原文在上' }
+  ];
+  var FIELD_LABELS = {
+    'port': 'Port',
+    'token': '通行碼',
+    'concurrency': '同時執行數',
+    'timeouts.subtitles': '影片字幕逾時',
+    'timeouts.image': '圖片翻譯逾時',
+    'timeouts.live': '即時語音逾時',
+    'timeouts': '逾時',
+    'models.subtitles': '影片字幕模型',
+    'models.image': '圖片翻譯模型',
+    'models.live': '即時語音模型',
+    'models': '模型',
+    'general.targetLang': '預設目標語言',
+    'general.theme': '外觀',
+    'general.displayMode': '閱讀方式',
+    'general.translationOrder': '原譯文順序',
+    'general.learningMode': '學習模式',
+    'general.disabledSites': '停用的網站',
+    'general': '基本設定'
+  };
+  var NUMBER_FIELDS = [
+    { id: 'in-port', min: 1024, max: 65535, get: function (s) { return s.port; }, patch: function (n) { return { port: n }; } },
+    { id: 'in-conc', min: 1, max: 16, get: function (s) { return s.concurrency; }, patch: function (n) { return { concurrency: n }; } },
+    { id: 'in-to-subtitles', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).subtitles; }, patch: function (n) { return { timeouts: { subtitles: n } }; } },
+    { id: 'in-to-image', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).image; }, patch: function (n) { return { timeouts: { image: n } }; } },
+    { id: 'in-to-live', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).live; }, patch: function (n) { return { timeouts: { live: n } }; } }
+  ];
+  var SITE_MAX_LEN = 256;
+  var SITE_MAX_COUNT = 500;
+  var POLL_MS = 5000;
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function cloneTpl(id) { return $(id).content.firstElementChild.cloneNode(true); }
+  function gen(s) { return (s && s.general) || {}; }
+  function mdl(s) { return (s && s.models) || {}; }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function fieldLabel(path) {
+    var p = String(path || '');
+    var best = '';
+    Object.keys(FIELD_LABELS).forEach(function (k) {
+      if ((p === k || p.indexOf(k + '.') === 0) && k.length > best.length) best = k;
+    });
+    return best ? FIELD_LABELS[best] : (p || '設定');
+  }
+  function formatBytes(b) {
+    var n = Number(b) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / (1024 * 1024)).toFixed(2) + ' MB';
+  }
+  function formatDuration(ms) {
+    var n = Number(ms);
+    if (!isFinite(n) || n < 0) return '—';
+    if (n < 1000) return Math.round(n) + ' 毫秒';
+    return (n / 1000).toFixed(1) + ' 秒';
+  }
+  function formatTime(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso || '—');
+    var now = new Date();
+    var hms = pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+    if (d.toDateString() === now.toDateString()) return hms;
+    return pad2(d.getMonth() + 1) + '/' + pad2(d.getDate()) + ' ' + hms;
+  }
+
+  /* ================= API（統一錯誤格式） ================= */
+  function ApiError(code, message, details) {
+    this.code = code;
+    this.message = message;
+    this.details = details || [];
+  }
+  async function api(method, path, body) {
+    var init = { method: method, cache: 'no-store', credentials: 'same-origin', headers: {} };
+    if (body !== undefined) {
+      init.headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    var res;
+    try {
+      res = await fetch(path, init);
+    } catch (e) {
+      throw new ApiError('NETWORK', '連不上伺服器，請確認 imt-lite 伺服器有在執行。');
+    }
+    var data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!res.ok) {
+      var err = data && data.error;
+      throw new ApiError(
+        (err && err.code) || ('HTTP_' + res.status),
+        (err && typeof err.message === 'string' && err.message) || ('伺服器回應錯誤（HTTP ' + res.status + '）。'),
+        err && Array.isArray(err.details) ? err.details : []
+      );
+    }
+    if (!data || typeof data !== 'object') {
+      throw new ApiError('BAD_RESPONSE', '伺服器回應的格式不正確。');
+    }
+    return data;
+  }
+
+  /* ================= 狀態 ================= */
+  var state = {
+    settings: null,
+    meta: { allowedModels: [], targetLangs: [] },
+    loaded: false,
+    page: null,
+    restartRequired: false,
+    configuredPort: null,
+    listeningPort: null,
+    tokenVisible: false
+  };
+
+  /* ================= 主題 ================= */
+  var mql = window.matchMedia('(prefers-color-scheme: dark)');
+  var themePref = 'auto';
+  function applyTheme(pref) {
+    themePref = pref === 'light' || pref === 'dark' ? pref : 'auto';
+    var mode = themePref === 'auto' ? (mql.matches ? 'dark' : 'light') : themePref;
+    document.documentElement.setAttribute('data-theme', mode);
+  }
+  function onSchemeChange() { if (themePref === 'auto') applyTheme('auto'); }
+  if (mql.addEventListener) mql.addEventListener('change', onSchemeChange);
+  else if (mql.addListener) mql.addListener(onSchemeChange);
+  applyTheme('auto');
+
+  /* ================= 區塊狀態文字 ================= */
+  var statusTimers = {};
+  function setStatus(key, kind, message, details) {
+    var box = $('st-' + key);
+    if (!box) return;
+    clearTimeout(statusTimers[key]);
+    box.replaceChildren();
+    box.className = 'imt-status' + (kind === 'error' ? ' is-error' : kind === 'success' ? ' is-success' : '');
+    box.dataset.kind = kind || '';
+    if (message) box.appendChild(el('span', null, message));
+    if (details && details.length) {
+      var ul = el('ul');
+      details.forEach(function (d) {
+        var path = d && d.path;
+        var msg = d && d.message;
+        ul.appendChild(el('li', null, fieldLabel(path) + '：' + (msg == null ? '' : String(msg))));
+      });
+      box.appendChild(ul);
+      box.classList.add('is-flow');
+    } else if (message && box.offsetHeight > 24) {
+      // 單行高 20px；長訊息換成多行時改回正常佔位
+      box.classList.add('is-flow');
+    }
+    if (kind === 'success') {
+      statusTimers[key] = setTimeout(function () {
+        if (box.dataset.kind === 'success') { box.replaceChildren(); box.className = 'imt-status'; box.dataset.kind = ''; }
+      }, 2500);
+    }
+  }
+
+  /* ================= 自製下拉 ================= */
+  var openDropdown = null;
+  var ddSeq = 0;
+  function createDropdown(opts) {
+    var id = 'dd' + (++ddSeq);
+    var wrap = el('div', 'imt-dd' + (opts.variant === 'scene' ? ' imt-dd--scene' : ''));
+    var btn = el('button', 'imt-dd-btn');
+    btn.type = 'button';
+    btn.id = id + '-btn';
+    btn.setAttribute('aria-haspopup', 'listbox');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.setAttribute('aria-controls', id + '-list');
+    btn.setAttribute('aria-labelledby', opts.labelId + ' ' + btn.id);
+    var dot = null;
+    if (opts.variant === 'scene') { dot = el('span', 'imt-model-dot'); dot.setAttribute('aria-hidden', 'true'); btn.appendChild(dot); }
+    var valueEl = el('span', 'imt-dd-value');
+    btn.appendChild(valueEl);
+    btn.appendChild(cloneTpl('tpl-chevron'));
+    var list = el('ul', 'imt-dd-menu');
+    list.id = id + '-list';
+    list.setAttribute('role', 'listbox');
+    list.setAttribute('tabindex', '-1');
+    list.setAttribute('aria-labelledby', opts.labelId);
+    list.hidden = true;
+    wrap.appendChild(btn);
+    wrap.appendChild(list);
+
+    var options = [];
+    var optionsKey = '';
+    var value = null;
+    var activeIndex = -1;
+    var suppressClickUntil = 0;
+
+    function labelFor(v) {
+      for (var i = 0; i < options.length; i++) if (options[i].value === v) return options[i].label;
+      return v == null ? '—' : String(v);
+    }
+    function setOptions(arr) {
+      var key = JSON.stringify(arr);
+      if (key === optionsKey) return;
+      optionsKey = key;
+      options = arr.slice();
+      list.replaceChildren();
+      options.forEach(function (o, i) {
+        var li = el('li', 'imt-dd-opt', o.label);
+        li.id = id + '-o' + i;
+        li.setAttribute('role', 'option');
+        li.setAttribute('aria-selected', 'false');
+        li.addEventListener('mousedown', function (e) { e.preventDefault(); });
+        li.addEventListener('click', function () { choose(i); });
+        li.addEventListener('mousemove', function () { if (activeIndex !== i) setActive(i); });
+        list.appendChild(li);
+      });
+      setValue(value);
+    }
+    function setValue(v) {
+      value = v;
+      var label = labelFor(v);
+      valueEl.textContent = label;
+      if (dot) dot.textContent = String(label).charAt(0).toUpperCase();
+      Array.prototype.forEach.call(list.children, function (li, i) {
+        li.setAttribute('aria-selected', options[i] && options[i].value === v ? 'true' : 'false');
+      });
+    }
+    function setActive(i) {
+      activeIndex = i;
+      Array.prototype.forEach.call(list.children, function (li, j) { li.classList.toggle('is-active', j === i); });
+      var cur = list.children[i];
+      if (cur) { list.setAttribute('aria-activedescendant', cur.id); cur.scrollIntoView({ block: 'nearest' }); }
+      else list.removeAttribute('aria-activedescendant');
+    }
+    function open() {
+      if (btn.disabled || !options.length) return;
+      if (openDropdown && openDropdown !== self) openDropdown.close(false);
+      wrap.classList.remove('is-up');
+      list.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+      wrap.classList.add('is-open');
+      var lr = list.getBoundingClientRect();
+      if (lr.bottom > window.innerHeight - 8) {
+        var br = btn.getBoundingClientRect();
+        if (br.top > window.innerHeight - br.bottom) wrap.classList.add('is-up');
+      }
+      var sel = -1;
+      for (var i = 0; i < options.length; i++) if (options[i].value === value) sel = i;
+      setActive(sel >= 0 ? sel : 0);
+      list.focus();
+      openDropdown = self;
+    }
+    function close(returnFocus) {
+      if (list.hidden) return;
+      list.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+      wrap.classList.remove('is-open');
+      setActive(-1);
+      if (openDropdown === self) openDropdown = null;
+      if (returnFocus) btn.focus();
+    }
+    function choose(i) {
+      var o = options[i];
+      suppressClickUntil = Date.now() + 400;
+      close(true);
+      if (!o || o.value === value) return;
+      setValue(o.value);
+      opts.onChange(o.value);
+    }
+    btn.addEventListener('click', function () {
+      if (Date.now() < suppressClickUntil) return;
+      if (list.hidden) open(); else close(true);
+    });
+    btn.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        open();
+      }
+    });
+    list.addEventListener('keydown', function (e) {
+      var n = options.length;
+      switch (e.key) {
+        case 'ArrowDown': e.preventDefault(); setActive(Math.min(activeIndex + 1, n - 1)); break;
+        case 'ArrowUp': e.preventDefault(); setActive(Math.max(activeIndex - 1, 0)); break;
+        case 'Home': e.preventDefault(); setActive(0); break;
+        case 'End': e.preventDefault(); setActive(n - 1); break;
+        case 'Enter':
+        case ' ': e.preventDefault(); if (activeIndex >= 0) choose(activeIndex); break;
+        case 'Escape': e.preventDefault(); e.stopPropagation(); close(true); break;
+        case 'Tab': close(false); break;
+      }
+    });
+    list.addEventListener('focusout', function (e) {
+      if (!wrap.contains(e.relatedTarget)) close(false);
+    });
+
+    var self = {
+      el: wrap,
+      setOptions: setOptions,
+      setValue: setValue,
+      getValue: function () { return value; },
+      setDisabled: function (d) { btn.disabled = !!d; if (d) close(false); },
+      close: close
+    };
+    return self;
+  }
+  document.addEventListener('pointerdown', function (e) {
+    if (openDropdown && !openDropdown.el.contains(e.target)) openDropdown.close(false);
+  });
+
+  /* ================= 存檔（依序排隊，只送改到的那一塊） ================= */
+  var saveChain = Promise.resolve();
+  var savesPending = 0;
+  function save(section, patchOrFn, after) {
+    savesPending++;
+    setStatus(section, 'pending', '儲存中…');
+    saveChain = saveChain.then(async function () {
+      var patch = typeof patchOrFn === 'function' ? patchOrFn() : patchOrFn;
+      if (!patch) { setStatus(section, '', ''); return; }
+      try {
+        var res = await api('PUT', '/api/settings', patch);
+        if (res.settings && typeof res.settings === 'object') state.settings = res.settings;
+        if (typeof res.restartRequired === 'boolean') setRestart(res.restartRequired);
+        var msg = '已儲存';
+        if (Object.prototype.hasOwnProperty.call(patch, 'port') && res.restartRequired) msg = '已儲存；port 要重啟伺服器才會生效';
+        setStatus(section, 'success', msg);
+        if (after) after(true);
+      } catch (err) {
+        setStatus(section, 'error', err.message || '儲存失敗。', err.details);
+        if (after) after(false, err);
+        // 以伺服器上的實際值為準：重新讀一次（失敗就用最後一次已知的值）
+        try {
+          var fresh = await api('GET', '/api/settings');
+          if (fresh.settings) state.settings = fresh.settings;
+          if (fresh.meta) { state.meta = fresh.meta; setRestart(!!fresh.meta.restartRequired); }
+        } catch (e) { /* 保留最後一次已知的伺服器值 */ }
+      }
+    }).catch(function () { /* 不讓鏈斷掉 */ }).then(function () {
+      savesPending--;
+      // 等排隊的都送完才重繪，避免連續操作時畫面來回跳
+      if (savesPending === 0) renderAll();
+    });
+  }
+
+  /* ================= 基本設定 ================= */
+  var ddTarget = createDropdown({
+    labelId: 'lbl-target',
+    onChange: function (v) { save('prefs', { general: { targetLang: v } }); }
+  });
+  var ddTheme = createDropdown({
+    labelId: 'lbl-theme',
+    onChange: function (v) { applyTheme(v); save('prefs', { general: { theme: v } }); }
+  });
+  var ddOrder = createDropdown({
+    labelId: 'lbl-order',
+    onChange: function (v) { save('reading', { general: { translationOrder: v } }); }
+  });
+  $('slot-target').appendChild(ddTarget.el);
+  $('slot-theme').appendChild(ddTheme.el);
+  $('slot-order').appendChild(ddOrder.el);
+  ddTheme.setOptions(THEME_OPTIONS);
+  ddOrder.setOptions(ORDER_OPTIONS);
+
+  var modeButtons = Array.prototype.slice.call($('mode-group').querySelectorAll('[role="radio"]'));
+  var swLearning = $('sw-learning');
+
+  function renderMode(mode) {
+    var found = false;
+    modeButtons.forEach(function (b) {
+      var on = b.dataset.value === mode;
+      if (on) found = true;
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+      b.tabIndex = on ? 0 : -1;
+    });
+    if (!found && modeButtons[0]) modeButtons[0].tabIndex = 0;
+    var off = mode === 'translation';
+    $('reading-sub').classList.toggle('is-disabled', off);
+    $('reading-sub').setAttribute('aria-disabled', off ? 'true' : 'false');
+    ddOrder.setDisabled(off);
+    swLearning.disabled = off;
+  }
+  function selectMode(v) {
+    var cur = gen(state.settings).displayMode;
+    var shown = (modeButtons.filter(function (b) { return b.getAttribute('aria-checked') === 'true'; })[0] || {}).dataset;
+    if (shown && shown.value === v) return;
+    renderMode(v);
+    if (v !== cur || savesPending) save('reading', { general: { displayMode: v } });
+  }
+  modeButtons.forEach(function (b, i) {
+    b.addEventListener('click', function () { selectMode(b.dataset.value); });
+    b.addEventListener('keydown', function (e) {
+      var d = 0;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') d = 1;
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') d = -1;
+      if (!d) return;
+      e.preventDefault();
+      var next = modeButtons[(i + d + modeButtons.length) % modeButtons.length];
+      next.focus();
+      selectMode(next.dataset.value);
+    });
+  });
+
+  function setSwitch(btn, on) { btn.setAttribute('aria-checked', on ? 'true' : 'false'); }
+  swLearning.addEventListener('click', function () {
+    if (swLearning.disabled) return;
+    var next = swLearning.getAttribute('aria-checked') !== 'true';
+    setSwitch(swLearning, next);
+    save('reading', { general: { learningMode: next } });
+  });
+
+  // 停用的網站
+  var siteInput = $('site-input');
+  function currentSites() {
+    var list = gen(state.settings).disabledSites;
+    return Array.isArray(list) ? list.slice() : [];
+  }
+  function renderSites() {
+    var list = currentSites();
+    var ul = $('site-list');
+    ul.replaceChildren();
+    list.forEach(function (site) {
+      var li = el('li', 'imt-urls-item');
+      li.appendChild(el('code', null, site));
+      var del = el('button', 'imt-icon-btn');
+      del.type = 'button';
+      del.setAttribute('aria-label', '刪除 ' + site);
+      del.title = '刪除';
+      del.appendChild(cloneTpl('tpl-x'));
+      del.addEventListener('click', function () { removeSite(site); siteInput.focus(); });
+      li.appendChild(del);
+      ul.appendChild(li);
+    });
+    ul.hidden = list.length === 0;
+    $('site-empty').hidden = list.length !== 0;
+  }
+  function addSite() {
+    var v = siteInput.value.trim();
+    if (!v) { setStatus('sites', 'error', '請先輸入網址或網域。'); siteInput.focus(); return; }
+    if (v.length > SITE_MAX_LEN) { setStatus('sites', 'error', '網址太長了，最多 ' + SITE_MAX_LEN + ' 個字元。'); return; }
+    var list = currentSites();
+    if (list.indexOf(v) !== -1) { setStatus('sites', 'error', '這個網址已經在清單裡了。'); return; }
+    if (list.length >= SITE_MAX_COUNT) { setStatus('sites', 'error', '清單最多 ' + SITE_MAX_COUNT + ' 筆。'); return; }
+    save('sites', function () {
+      // 執行當下才組清單，避免前一筆還沒存完時被覆蓋
+      var cur = currentSites();
+      if (cur.indexOf(v) === -1) cur.push(v);
+      return { general: { disabledSites: cur } };
+    }, function (ok) { if (ok && siteInput.value.trim() === v) siteInput.value = ''; });
+  }
+  function removeSite(site) {
+    save('sites', function () {
+      return { general: { disabledSites: currentSites().filter(function (s) { return s !== site; }) } };
+    });
+  }
+  $('site-add').addEventListener('click', addSite);
+  siteInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addSite(); }
+  });
+
+  /* ================= 模型 ================= */
+  var modelDropdowns = {};
+  ['subtitles', 'image', 'live'].forEach(function (task) {
+    var dd = createDropdown({
+      labelId: 'lbl-m-' + task,
+      variant: 'scene',
+      onChange: function (v) { var p = { models: {} }; p.models[task] = v; save('models', p); }
+    });
+    $('slot-m-' + task).appendChild(dd.el);
+    modelDropdowns[task] = dd;
+  });
+
+  /* ================= 連線設定 ================= */
+  function syncNumber(input, value) {
+    // 使用者正在改、還沒送出的數字不要被覆蓋
+    if (document.activeElement === input && input.value !== (input.dataset.synced || '')) return;
+    var v = value == null ? '' : String(value);
+    input.value = v;
+    input.dataset.synced = v;
+  }
+  NUMBER_FIELDS.forEach(function (f) {
+    var input = $(f.id);
+    function commit() {
+      var cur = f.get(state.settings || {});
+      var raw = input.value.trim();
+      if (raw === (input.dataset.synced || '') && String(cur) === raw) return;
+      if (!/^\d+$/.test(raw)) {
+        setStatus('conn', 'error', '請輸入 ' + f.min + '–' + f.max + ' 之間的整數。');
+        input.value = cur == null ? '' : String(cur);
+        input.dataset.synced = input.value;
+        return;
+      }
+      var n = Number(raw);
+      if (n < f.min || n > f.max) {
+        setStatus('conn', 'error', '請輸入 ' + f.min + '–' + f.max + ' 之間的整數。');
+        input.value = cur == null ? '' : String(cur);
+        input.dataset.synced = input.value;
+        return;
+      }
+      input.value = String(n);
+      input.dataset.synced = input.value;
+      if (n === cur) return;
+      save('conn', f.patch(n));
+    }
+    input.addEventListener('change', commit);
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); commit(); }
+    });
+  });
+
+  // 通行碼
+  function renderToken() {
+    var token = (state.settings && typeof state.settings.token === 'string') ? state.settings.token : '';
+    var text = $('token-text');
+    if (!token) text.textContent = '（沒有通行碼）';
+    else text.textContent = state.tokenVisible ? token : '••••••••••••••••';
+    $('token-toggle').setAttribute('aria-pressed', state.tokenVisible ? 'true' : 'false');
+    $('token-toggle-text').textContent = state.tokenVisible ? '隱藏' : '顯示';
+    $('token-toggle').disabled = !token;
+    $('token-copy').disabled = !token;
+  }
+  $('token-toggle').addEventListener('click', function () {
+    state.tokenVisible = !state.tokenVisible;
+    renderToken();
+  });
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (e) { /* 改用備援做法 */ }
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    ta.remove();
+    $('token-copy').focus();
+    return ok;
+  }
+  $('token-copy').addEventListener('click', async function () {
+    var token = state.settings && state.settings.token;
+    if (!token) return;
+    var ok = await copyText(token);
+    if (ok) setStatus('conn', 'success', '通行碼已複製');
+    else setStatus('conn', 'error', '複製失敗，請按「顯示」後手動選取複製。');
+  });
+
+  /* ================= 需重啟提示 ================= */
+  function setRestart(flag, configured, listening) {
+    state.restartRequired = !!flag;
+    if (configured != null) state.configuredPort = configured;
+    if (listening != null) state.listeningPort = listening;
+    var banner = $('restart-banner');
+    banner.hidden = !state.restartRequired;
+    var cfg = (state.settings && state.settings.port != null) ? state.settings.port : state.configuredPort;
+    var lis = state.listeningPort;
+    var text = 'port 已改，重啟伺服器後生效';
+    if (cfg != null && lis != null && cfg !== lis) text += '（目前監聽 ' + lis + '，重啟後改用 ' + cfg + '）';
+    $('restart-text').textContent = text + '。';
+  }
+
+  /* ================= 全部重繪（以伺服器值為準） ================= */
+  function renderAll() {
+    var s = state.settings;
+    if (!s) return;
+    var meta = state.meta || {};
+    var g = gen(s);
+    // meta 沒給清單時退回約定的預設清單，避免下拉整個打不開
+    var langs = Array.isArray(meta.targetLangs) && meta.targetLangs.length ? meta.targetLangs : Object.keys(LANG_LABELS);
+    ddTarget.setOptions(langs.map(function (v) { return { value: v, label: LANG_LABELS[v] || String(v) }; }));
+    ddTarget.setValue(g.targetLang);
+    ddTheme.setValue(g.theme || 'auto');
+    applyTheme(g.theme || 'auto');
+    ddOrder.setValue(g.translationOrder);
+    setSwitch(swLearning, !!g.learningMode);
+    renderMode(g.displayMode);
+    renderSites();
+
+    var models = Array.isArray(meta.allowedModels) && meta.allowedModels.length ? meta.allowedModels : Object.keys(MODEL_LABELS);
+    var modelOpts = models.map(function (v) { return { value: v, label: MODEL_LABELS[v] || String(v) }; });
+    Object.keys(modelDropdowns).forEach(function (task) {
+      modelDropdowns[task].setOptions(modelOpts);
+      modelDropdowns[task].setValue(mdl(s)[task]);
+    });
+
+    NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
+    renderToken();
+    if (state.listeningPort == null && meta.listeningPort != null) state.listeningPort = meta.listeningPort;
+    setRestart(state.restartRequired);
+  }
+
+  /* ================= 伺服器狀態 ================= */
+  function setBadge(node, kind, text) {
+    node.className = 'imt-badge ' + (kind === 'ok' ? 'is-ok' : kind === 'bad' ? 'is-bad' : 'is-wait');
+    node.textContent = text;
+  }
+  function renderHistory(list) {
+    var rows = Array.isArray(list) ? list.slice(0, 20) : [];
+    var body = $('history-body');
+    body.replaceChildren();
+    rows.forEach(function (h) {
+      h = h || {};
+      var tr = el('tr');
+      tr.appendChild(el('td', 'is-nowrap', formatTime(h.timestamp)));
+      tr.appendChild(el('td', 'is-nowrap', TASK_LABELS[h.task] || String(h.task == null ? '—' : h.task)));
+      tr.appendChild(el('td', 'is-nowrap', MODEL_LABELS[h.model] || String(h.model == null ? '—' : h.model)));
+      tr.appendChild(el('td', 'is-nowrap', h.count == null ? '—' : String(h.count)));
+      tr.appendChild(el('td', 'is-nowrap', formatDuration(h.durationMs)));
+      tr.appendChild(el('td', 'is-nowrap', h.cached ? '命中' : '—'));
+      tr.appendChild(el('td', 'is-nowrap', h.retried ? '是' : '—'));
+      if (h.ok) {
+        tr.appendChild(el('td', 'is-ok is-nowrap', '成功'));
+      } else {
+        var e = h.error || {};
+        var td = el('td', 'is-bad');
+        var code = e.code ? String(e.code) : '錯誤';
+        td.textContent = e.message ? code + '：' + String(e.message) : code;
+        tr.appendChild(td);
+      }
+      body.appendChild(tr);
+    });
+    $('history-wrap').hidden = rows.length === 0;
+    $('history-empty').hidden = rows.length !== 0;
+  }
+  function renderStatus(st) {
+    setBadge($('s-run'), st.ok ? 'ok' : 'bad', st.ok ? '正常' : '異常');
+    $('s-port').textContent = st.listeningPort == null ? '—' : String(st.listeningPort);
+    var note = '';
+    if (st.configuredPort != null && st.listeningPort != null && st.configuredPort !== st.listeningPort) {
+      note = '設定值是 ' + st.configuredPort + '，重啟伺服器後改用';
+    }
+    $('s-port-note').textContent = note;
+    $('s-port-note').hidden = !note;
+    $('s-claude').textContent = st.claudeVersion ? String(st.claudeVersion) : '偵測不到';
+
+    var iso = st.isolation || {};
+    if (iso.ok === true) setBadge($('s-iso'), 'ok', '通過');
+    else if (iso.ok === false) setBadge($('s-iso'), 'bad', '不通過');
+    else setBadge($('s-iso'), 'wait', '檢查中');
+    var parts = [];
+    if (iso.checkedVersion) parts.push('檢查版本 ' + iso.checkedVersion);
+    if (iso.tools != null) parts.push('工具 ' + iso.tools + ' 個');
+    if (iso.mcpServers != null) parts.push('MCP 伺服器 ' + iso.mcpServers + ' 個');
+    if (iso.permissionMode) parts.push('權限模式 ' + iso.permissionMode);
+    $('s-iso-detail').textContent = parts.length ? parts.join('・') : '確認 Claude Code 以受限方式執行';
+    var reason = $('s-iso-reason');
+    reason.textContent = iso.ok === false && iso.reason ? '原因：' + String(iso.reason) : '';
+    reason.hidden = !reason.textContent;
+
+    var q = st.queue || {};
+    $('s-queue').textContent = '執行中 ' + (q.active == null ? '—' : q.active) +
+      '・等待中 ' + (q.pending == null ? '—' : q.pending) +
+      '・上限 ' + (q.maxConcurrency == null ? '—' : q.maxConcurrency);
+
+    var c = st.cache || {};
+    $('cache-desc').textContent = '共 ' + (Number(c.files) || 0) + ' 個檔案，' + formatBytes(c.bytes);
+
+    renderHistory(st.history);
+    var now = new Date();
+    $('s-updated').textContent = pad2(now.getHours()) + ':' + pad2(now.getMinutes()) + ':' + pad2(now.getSeconds());
+    setRestart(!!st.restartRequired, st.configuredPort, st.listeningPort);
+  }
+
+  var statusInflight = false;
+  var statusFailed = false;
+  async function refreshStatus(manual) {
+    if (statusInflight) return;
+    statusInflight = true;
+    var btn = $('s-refresh');
+    // 只有手動按的時候才停用按鈕；自動輪詢不碰它，免得按鈕閃動、鍵盤焦點掉失
+    if (manual) { btn.disabled = true; setStatus('status', 'pending', '更新中…'); }
+    try {
+      var st = await api('GET', '/api/status');
+      renderStatus(st);
+      if (manual) setStatus('status', 'success', '已更新');
+      else if (statusFailed) setStatus('status', '', '');
+      statusFailed = false;
+    } catch (err) {
+      statusFailed = true;
+      setBadge($('s-run'), 'bad', '異常');
+      setStatus('status', 'error', '狀態更新失敗：' + (err.message || '未知錯誤'));
+    } finally {
+      statusInflight = false;
+      if (manual) btn.disabled = false;
+    }
+  }
+  $('s-refresh').addEventListener('click', function () { refreshStatus(true); });
+
+  var pollTimer = null;
+  function syncPolling() {
+    var want = state.loaded && state.page === 'server' && !document.hidden;
+    if (want && !pollTimer) {
+      refreshStatus(false);
+      pollTimer = setInterval(function () { refreshStatus(false); }, POLL_MS);
+    } else if (!want && pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+  document.addEventListener('visibilitychange', syncPolling);
+
+  /* ================= 快取 ================= */
+  var cacheConfirm = $('cache-confirm');
+  function hideConfirm(focusBack) {
+    cacheConfirm.hidden = true;
+    if (focusBack) $('cache-clear').focus();
+  }
+  $('cache-clear').addEventListener('click', function () {
+    cacheConfirm.hidden = false;
+    $('cache-cancel').focus();
+  });
+  $('cache-cancel').addEventListener('click', function () { hideConfirm(true); });
+  cacheConfirm.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { e.preventDefault(); hideConfirm(true); }
+  });
+  $('cache-ok').addEventListener('click', async function () {
+    var okBtn = $('cache-ok');
+    var cancelBtn = $('cache-cancel');
+    okBtn.disabled = true;
+    cancelBtn.disabled = true;
+    setStatus('cache', 'pending', '清除中…');
+    try {
+      var res = await api('POST', '/api/cache/clear', {});
+      setStatus('cache', 'success', '已清除 ' + (Number(res.removedFiles) || 0) + ' 個檔案，釋放 ' + formatBytes(res.freedBytes));
+      hideConfirm(true);
+      refreshStatus(false);
+    } catch (err) {
+      setStatus('cache', 'error', err.message || '清除失敗。', err.details);
+    } finally {
+      okBtn.disabled = false;
+      cancelBtn.disabled = false;
+    }
+  });
+
+  /* ================= 分頁切換 ================= */
+  var navLinks = Array.prototype.slice.call(document.querySelectorAll('.imt-nav-item'));
+  function route() {
+    var h = location.hash.replace(/^#/, '');
+    var page = PAGES.indexOf(h) !== -1 ? h : 'general';
+    var changed = page !== state.page;
+    state.page = page;
+    navLinks.forEach(function (a) {
+      if (a.dataset.page === page) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
+    });
+    if (openDropdown) openDropdown.close(false);
+    if (state.loaded) {
+      PAGES.forEach(function (p) { $('page-' + p).hidden = p !== page; });
+      if (changed) window.scrollTo(0, 0);
+    }
+    syncPolling();
+  }
+  window.addEventListener('hashchange', route);
+
+  /* ================= 初次載入 ================= */
+  async function load() {
+    $('fatal').hidden = true;
+    $('loader').hidden = false;
+    PAGES.forEach(function (p) { $('page-' + p).hidden = true; });
+    var retry = $('fatal-retry');
+    retry.disabled = true;
+    try {
+      var data = await api('GET', '/api/settings');
+      if (!data.settings || typeof data.settings !== 'object') {
+        throw new ApiError('BAD_RESPONSE', '伺服器回應的設定格式不正確。');
+      }
+      state.settings = data.settings;
+      state.meta = data.meta || {};
+      state.listeningPort = state.meta.listeningPort != null ? state.meta.listeningPort : null;
+      state.restartRequired = !!state.meta.restartRequired;
+      state.loaded = true;
+      renderAll();
+      $('loader').hidden = true;
+      state.page = null;
+      route();
+    } catch (err) {
+      state.loaded = false;
+      $('loader').hidden = true;
+      $('fatal-msg').textContent = err.message || '發生未知錯誤。';
+      $('fatal').hidden = false;
+      retry.disabled = false;
+      retry.focus();
+    } finally {
+      retry.disabled = false;
+    }
+  }
+  $('fatal-retry').addEventListener('click', load);
+
+  route();
+  load();
+})();
+</script>
+</body>
+</html>

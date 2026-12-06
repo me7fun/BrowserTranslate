@@ -6,3 +6,8 @@ docs/wip/
 .claude/settings.local.json
 .claude/*.local.json
 CLAUDE.local.md
+
+# imt-lite：通行碼與翻譯快取只留本機
+imt-lite/config.json
+imt-lite/config.json.*.tmp
+imt-lite/cache/

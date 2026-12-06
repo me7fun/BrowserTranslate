@@ -1,0 +1,255 @@
+'use strict';
+// 字幕翻譯流程：驗證輸入 → 取一次設定 → 等隔離自檢 → 查快取 → 排隊呼叫 claude → 驗證輸出 → 寫快取與紀錄。
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const { makeKey } = require('./cache');
+const { runClaudeJson } = require('./claude');
+const { TARGET_LANGS } = require('./config');
+const { HttpError } = require('./security');
+
+const TASK = 'subtitles';
+const PROMPT_VERSION = 'subtitles-v1';
+const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
+const MAX_CUES = 600;
+const MAX_TOTAL_CHARS = 60000;
+const MAX_ID_LENGTH = 128;
+const MAX_TITLE_LENGTH = 500;
+const DEFAULT_TARGET_LANG = 'zh-TW';
+
+const LANG_NAMES = {
+  'zh-TW': '繁體中文（台灣用語）',
+  'zh-CN': '简体中文',
+  en: 'English',
+  ja: '日本語',
+  ko: '한국어',
+};
+
+const OUTPUT_SCHEMA = Object.freeze({
+  type: 'object',
+  properties: {
+    cues: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { id: { type: 'string' }, text: { type: 'string' } },
+        required: ['id', 'text'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['cues'],
+  additionalProperties: false,
+});
+
+let systemPromptCache = null;
+function loadSystemPrompt() {
+  if (systemPromptCache === null) systemPromptCache = fs.readFileSync(PROMPT_FILE, 'utf8');
+  return systemPromptCache;
+}
+
+const badRequest = (message) => new HttpError(400, 'INVALID_REQUEST', message);
+
+// 驗證請求並正規化。回傳 { cues, title, targetLang }；不合法時丟 HttpError。
+function validateRequest(body) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) throw badRequest('請求內容必須是 JSON 物件');
+  const { cues, title, targetLang } = body;
+  if (!Array.isArray(cues)) throw badRequest('cues 必須是陣列');
+  if (cues.length > MAX_CUES) {
+    throw new HttpError(413, 'PAYLOAD_TOO_LARGE', `一次最多 ${MAX_CUES} 句字幕（收到 ${cues.length} 句）`);
+  }
+  const seen = new Set();
+  let totalChars = 0;
+  const out = cues.map((c, i) => {
+    if (c === null || typeof c !== 'object' || Array.isArray(c)) throw badRequest(`cues[${i}] 必須是物件`);
+    const { id, text } = c;
+    const idOk = (typeof id === 'string' && id.length > 0 && id.length <= MAX_ID_LENGTH) || Number.isSafeInteger(id);
+    if (!idOk) throw badRequest(`cues[${i}].id 必須是非空字串（最長 ${MAX_ID_LENGTH} 字元）或整數`);
+    if (typeof text !== 'string') throw badRequest(`cues[${i}].text 必須是字串`);
+    const key = String(id);
+    if (seen.has(key)) throw badRequest(`cues[${i}].id 重複：${key}`);
+    seen.add(key);
+    totalChars += text.length;
+    return { id, text };
+  });
+  if (totalChars > MAX_TOTAL_CHARS) {
+    throw new HttpError(413, 'PAYLOAD_TOO_LARGE', `字幕總字數超過 ${MAX_TOTAL_CHARS} 字元上限`);
+  }
+  if (title !== undefined && title !== null && (typeof title !== 'string' || title.length > MAX_TITLE_LENGTH)) {
+    throw badRequest(`title 必須是字串（最長 ${MAX_TITLE_LENGTH} 字元）`);
+  }
+  const lang = targetLang === undefined || targetLang === null ? DEFAULT_TARGET_LANG : targetLang;
+  if (!TARGET_LANGS.includes(lang)) throw badRequest(`targetLang 必須是下列其中之一：${TARGET_LANGS.join('、')}`);
+  return { cues: out, title: typeof title === 'string' && title !== '' ? title : null, targetLang: lang };
+}
+
+// 模型輸出必須與輸入逐句對應（數量、順序、id）
+function makeOutputValidator(cues) {
+  return (data) => {
+    if (!data || typeof data !== 'object' || !Array.isArray(data.cues)) throw new Error('輸出缺少 cues 陣列');
+    if (data.cues.length !== cues.length) {
+      throw new Error(`句數不符：輸入 ${cues.length} 句，輸出 ${data.cues.length} 句`);
+    }
+    data.cues.forEach((c, i) => {
+      const expected = String(cues[i].id);
+      if (!c || typeof c !== 'object') throw new Error(`第 ${i + 1} 句不是物件`);
+      if (String(c.id) !== expected) throw new Error(`第 ${i + 1} 句 id 不符：應為 "${expected}"，收到 "${c.id}"`);
+      if (typeof c.text !== 'string') throw new Error(`第 ${i + 1} 句（id "${expected}"）缺少 text 字串`);
+    });
+  };
+}
+
+function buildPrompt({ cues, title, targetLang }) {
+  const input = { targetLang, title, cues: cues.map((c) => ({ id: String(c.id), text: c.text })) };
+  return [
+    `請把 <input> 中的字幕翻譯成「${LANG_NAMES[targetLang] || targetLang}」（targetLang = ${targetLang}），依照系統指示只輸出 JSON。`,
+    '<input>',
+    JSON.stringify(input),
+    '</input>',
+  ].join('\n');
+}
+
+function ts() {
+  return new Date().toISOString();
+}
+
+// 上下文大小：異常變大（數百 → 數萬）代表使用者設定又滲進子程序了
+function formatUsage(envelope) {
+  const u = envelope && envelope.usage;
+  if (!u || typeof u !== 'object') return '';
+  const num = (v) => (Number.isFinite(v) ? v : 0);
+  const input = num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens);
+  return ` inputTokens=${input} outputTokens=${num(u.output_tokens)}`;
+}
+
+// deps: { store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions }
+// 回傳 { promise, cancel }；promise 成功值為 { cues, cached, retried, durationMs }。
+// 輸入不合法時同步丟 HttpError（不進紀錄）。
+function translateSubtitles(body, deps) {
+  const req = validateRequest(body);
+  const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
+  const runClaude = deps.runClaude || runClaudeJson;
+  const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
+
+  // 一筆請求只取一次設定：之後全部用這一份
+  const settings = store.get();
+  const model = settings.models.subtitles;
+  const timeoutMs = settings.timeouts.subtitles * 1000;
+  const promptVersion = PROMPT_VERSION;
+  const count = req.cues.length;
+
+  if (count === 0) {
+    return { promise: Promise.resolve({ cues: [], cached: false, retried: false, durationMs: 0 }), cancel: () => false };
+  }
+
+  let cancelled = false;
+  let queueCancel = null;
+  let recorded = false;
+  const record = (entry) => {
+    if (recorded) return;
+    recorded = true;
+    history.add({ task: TASK, model, count, ...entry });
+  };
+  const cancelledError = () => Object.assign(new Error('排隊中的翻譯已取消（用戶端已中斷連線）'), { code: 'CANCELLED' });
+
+  const promise = (async () => {
+    const t0 = Date.now();
+    try {
+      if (ensureIsolation) await ensureIsolation();
+      if (cancelled) throw cancelledError();
+
+      const key = makeKey({ task: TASK, model, promptVersion, input: { cues: req.cues, title: req.title, targetLang: req.targetLang } });
+      const validate = makeOutputValidator(req.cues);
+      let hit = null;
+      try {
+        hit = await cache.get(key);
+      } catch (e) {
+        // 快取只是加速：讀不到（例如檔案被鎖住）就當作沒有快取，與寫入端一樣盡力而為
+        log.warn(`[imt-lite] ${ts()} 警告：讀取快取失敗，當作沒有快取：${e.message}`);
+      }
+      if (hit) {
+        let usable = true;
+        try { validate(hit.data); } catch { usable = false; }
+        if (usable) {
+          const durationMs = Date.now() - t0;
+          const q = queue.getStats();
+          log.info(`[imt-lite] ${ts()} 翻譯命中快取 task=${TASK} model=${model} cues=${count} cached=true active=${q.active} pending=${q.pending}`);
+          record({ durationMs, cached: true, retried: false, ok: true });
+          return { cues: req.cues.map((c, i) => ({ id: c.id, text: hit.data.cues[i].text })), cached: true, retried: false, durationMs };
+        }
+      }
+      if (cancelled) throw cancelledError();
+
+      const job = queue.enqueue(async () => {
+        const start = Date.now();
+        const q = queue.getStats();
+        log.info(`[imt-lite] ${ts()} 翻譯開始 task=${TASK} model=${model} cues=${count} cached=false active=${q.active} pending=${q.pending}`);
+        try {
+          // 排隊期間自檢結果可能已改變（例如 CLI 更新後重檢不通過）：啟動 claude 前再確認一次
+          if (ensureIsolation) await ensureIsolation();
+          const res = await runClaude({
+            ...claudeOptions,
+            prompt: buildPrompt(req),
+            model,
+            timeoutMs,
+            config: store.get(), // 只用來解析 claude 啟動方式（claude 區塊不經網頁修改）
+            validate,
+            systemPrompt: loadSystemPrompt(),
+            jsonSchema: OUTPUT_SCHEMA,
+          });
+          const durationMs = Date.now() - start;
+          const data = { cues: res.data.cues.map((c) => ({ id: String(c.id), text: c.text })) };
+          try {
+            await cache.set(key, { task: TASK, model, promptVersion, data });
+          } catch (e) {
+            log.warn(`[imt-lite] ${ts()} 警告：寫入快取失敗：${e.message}`);
+          }
+          log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
+          record({ durationMs, cached: false, retried: res.retried, ok: true });
+          return { cues: req.cues.map((c, i) => ({ id: c.id, text: data.cues[i].text })), cached: false, retried: res.retried, durationMs };
+        } catch (err) {
+          const durationMs = Date.now() - start;
+          log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} durationMs=${durationMs} result=${err.code || 'ERROR'} retried=${Boolean(err.retried)}`);
+          record({ durationMs, cached: false, retried: Boolean(err.retried), ok: false, error: { code: err.code || 'INTERNAL_ERROR', message: err.message } });
+          throw err;
+        }
+      });
+      queueCancel = job.cancel;
+      return await job.promise;
+    } catch (err) {
+      if (err.code === 'CANCELLED') {
+        log.info(`[imt-lite] ${ts()} 翻譯取消 task=${TASK} model=${model} cues=${count}（排隊中用戶端已中斷連線）`);
+      } else if (!recorded) {
+        log.info(`[imt-lite] ${ts()} 翻譯未執行 task=${TASK} model=${model} cues=${count} result=${err.code || 'ERROR'}`);
+        record({ durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: { code: err.code || 'INTERNAL_ERROR', message: err.message } });
+      }
+      throw err;
+    }
+  })();
+
+  const cancel = () => {
+    if (cancelled) return false;
+    if (queueCancel) {
+      const ok = queueCancel();
+      if (ok) cancelled = true;
+      return ok;
+    }
+    cancelled = true; // 還沒進佇列：進佇列前會檢查
+    return true;
+  };
+
+  return { promise, cancel };
+}
+
+module.exports = {
+  TASK,
+  PROMPT_VERSION,
+  MAX_CUES,
+  MAX_TOTAL_CHARS,
+  OUTPUT_SCHEMA,
+  validateRequest,
+  makeOutputValidator,
+  buildPrompt,
+  translateSubtitles,
+};

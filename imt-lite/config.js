@@ -1,0 +1,338 @@
+'use strict';
+// 設定管理：預設值、首次建檔、驗證、深層合併、序列化原子寫檔。
+// 本模組被 require 時不做任何 I/O。
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const ALLOWED_MODELS = Object.freeze(['sonnet', 'opus', 'haiku']);
+const TARGET_LANGS = Object.freeze(['zh-TW', 'zh-CN', 'en', 'ja', 'ko']);
+const THEMES = Object.freeze(['auto', 'light', 'dark']);
+const DISPLAY_MODES = Object.freeze(['dual', 'translation']);
+const TRANSLATION_ORDERS = Object.freeze(['translation-first', 'source-first']);
+const TASKS = Object.freeze(['subtitles', 'image', 'live']);
+
+// config.json 的預設內容（token 於建檔時另外產生）
+function defaultConfig() {
+  return {
+    port: 8787,
+    token: '',
+    concurrency: 2,
+    timeouts: { subtitles: 180, image: 120, live: 60 },
+    models: { subtitles: 'sonnet', image: 'opus', live: 'haiku' },
+    general: {
+      targetLang: 'zh-TW',
+      theme: 'auto',
+      displayMode: 'dual',
+      translationOrder: 'translation-first',
+      learningMode: false,
+      disabledSites: [],
+    },
+    claude: { command: 'auto', argsPrefix: [] },
+  };
+}
+
+function generateToken() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+// 深層合併：物件逐層合併、陣列與純值整個取代。回傳新物件，不改動輸入。
+function deepMerge(base, patch) {
+  if (!isPlainObject(base) || !isPlainObject(patch)) return clone(patch);
+  const out = clone(base);
+  for (const key of Object.keys(patch)) {
+    const pv = patch[key];
+    if (isPlainObject(pv) && isPlainObject(out[key])) out[key] = deepMerge(out[key], pv);
+    else out[key] = clone(pv);
+  }
+  return out;
+}
+
+function clone(v) {
+  return v === undefined ? undefined : JSON.parse(JSON.stringify(v));
+}
+
+function deepFreeze(obj) {
+  if (obj && typeof obj === 'object') {
+    for (const v of Object.values(obj)) deepFreeze(v);
+    Object.freeze(obj);
+  }
+  return obj;
+}
+
+// 設定頁看得到的部分：去掉 claude 整塊（含 token）
+function toPublicSettings(config) {
+  const { claude, ...rest } = config; // eslint-disable-line no-unused-vars
+  return clone(rest);
+}
+
+// ---------------------------------------------------------------------------
+// 驗證
+// ---------------------------------------------------------------------------
+
+function checkInt(errors, pathStr, v, min, max) {
+  if (!Number.isInteger(v) || v < min || v > max) {
+    errors.push({ path: pathStr, message: `必須是 ${min} 到 ${max} 之間的整數` });
+  }
+}
+
+function checkEnum(errors, pathStr, v, list) {
+  if (typeof v !== 'string' || !list.includes(v)) {
+    errors.push({ path: pathStr, message: `必須是下列其中之一：${list.join('、')}` });
+  }
+}
+
+// 驗證完整設定（含 claude 區塊）。回傳 { errors, value }，value 為正規化後的設定。
+function validateSettings(input) {
+  const errors = [];
+  if (!isPlainObject(input)) {
+    return { errors: [{ path: '', message: '設定必須是物件' }], value: null };
+  }
+  const value = clone(input);
+
+  checkInt(errors, 'port', value.port, 1024, 65535);
+  if (typeof value.token !== 'string' || value.token.length < 16) {
+    errors.push({ path: 'token', message: '通行碼遺失或格式不正確' });
+  }
+  checkInt(errors, 'concurrency', value.concurrency, 1, 16);
+
+  for (const group of ['timeouts', 'models']) {
+    if (!isPlainObject(value[group])) {
+      errors.push({ path: group, message: '必須是物件' });
+      continue;
+    }
+    for (const task of TASKS) {
+      const p = `${group}.${task}`;
+      if (group === 'timeouts') checkInt(errors, p, value[group][task], 1, 3600);
+      else checkEnum(errors, p, value[group][task], ALLOWED_MODELS);
+    }
+  }
+
+  const g = value.general;
+  if (!isPlainObject(g)) {
+    errors.push({ path: 'general', message: '必須是物件' });
+  } else {
+    checkEnum(errors, 'general.targetLang', g.targetLang, TARGET_LANGS);
+    checkEnum(errors, 'general.theme', g.theme, THEMES);
+    checkEnum(errors, 'general.displayMode', g.displayMode, DISPLAY_MODES);
+    checkEnum(errors, 'general.translationOrder', g.translationOrder, TRANSLATION_ORDERS);
+    if (typeof g.learningMode !== 'boolean') {
+      errors.push({ path: 'general.learningMode', message: '必須是布林值（true 或 false）' });
+    }
+    if (!Array.isArray(g.disabledSites)) {
+      errors.push({ path: 'general.disabledSites', message: '必須是字串陣列' });
+    } else {
+      const seen = new Set();
+      const sites = [];
+      g.disabledSites.forEach((s, i) => {
+        if (typeof s !== 'string' || s.trim() === '') {
+          errors.push({ path: `general.disabledSites[${i}]`, message: '必須是非空字串' });
+          return;
+        }
+        const t = s.trim();
+        if (t.length > 256) {
+          errors.push({ path: `general.disabledSites[${i}]`, message: '長度不可超過 256 個字元' });
+          return;
+        }
+        if (!seen.has(t)) { seen.add(t); sites.push(t); }
+      });
+      if (sites.length > 500) {
+        errors.push({ path: 'general.disabledSites', message: '最多 500 筆' });
+      }
+      g.disabledSites = sites;
+    }
+  }
+
+  const c = value.claude;
+  if (!isPlainObject(c)) {
+    errors.push({ path: 'claude', message: '必須是物件' });
+  } else {
+    if (typeof c.command !== 'string' || c.command.trim() === '') {
+      errors.push({ path: 'claude.command', message: '必須是非空字串（"auto" 或可執行檔路徑）' });
+    }
+    if (!Array.isArray(c.argsPrefix) || c.argsPrefix.some((a) => typeof a !== 'string')) {
+      errors.push({ path: 'claude.argsPrefix', message: '必須是字串陣列' });
+    }
+  }
+
+  return { errors, value: errors.length ? null : value };
+}
+
+// 檢查 PUT 送來的部分設定：只能出現已知欄位、物件層級要是物件。
+// token 與 claude 一律忽略（剔除）。回傳 { errors, patch }。
+function sanitizePatch(input) {
+  if (!isPlainObject(input)) {
+    return { errors: [{ path: '', message: '請求內容必須是 JSON 物件' }], patch: null };
+  }
+  const template = toPublicSettings(defaultConfig());
+  delete template.token;
+  const errors = [];
+
+  function walk(obj, tmpl, prefix) {
+    const out = {};
+    for (const key of Object.keys(obj)) {
+      const p = prefix ? `${prefix}.${key}` : key;
+      if (!prefix && (key === 'token' || key === 'claude')) continue; // 唯讀欄位：忽略
+      if (!Object.prototype.hasOwnProperty.call(tmpl, key)) {
+        errors.push({ path: p, message: '不認得的欄位' });
+        continue;
+      }
+      if (isPlainObject(tmpl[key])) {
+        if (!isPlainObject(obj[key])) {
+          errors.push({ path: p, message: '必須是物件' });
+          continue;
+        }
+        out[key] = walk(obj[key], tmpl[key], p);
+      } else {
+        out[key] = obj[key];
+      }
+    }
+    return out;
+  }
+
+  const patch = walk(input, template, '');
+  return { errors, patch: errors.length ? null : patch };
+}
+
+// ---------------------------------------------------------------------------
+// 檔案存取
+// ---------------------------------------------------------------------------
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+// 原子寫檔：先寫同資料夾的暫存檔（config.json.<隨機>.tmp）再 rename。
+// Windows 上 rename 偶發 EPERM/EBUSY（防毒掃描），短暫重試幾次。
+async function writeJsonAtomic(filePath, data, fsp = fs.promises) {
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const text = JSON.stringify(data, null, 2) + '\n';
+  try {
+    await fsp.writeFile(tmp, text, 'utf8');
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fsp.rename(tmp, filePath);
+        return;
+      } catch (err) {
+        if (attempt < 3 && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES')) {
+          await sleep(20 + attempt * 15);
+          continue;
+        }
+        throw err;
+      }
+    }
+  } catch (err) {
+    try { await fsp.unlink(tmp); } catch { /* 暫存檔可能本來就不存在 */ }
+    throw err;
+  }
+}
+
+class ConfigError extends Error {
+  constructor(message, details) {
+    super(message);
+    this.name = 'ConfigError';
+    this.code = 'INVALID_SETTINGS';
+    this.details = details || [];
+  }
+}
+
+// 讀取 config.json；不存在就建立（含新 token）。
+// 回傳 { config, created }。內容有誤時丟 ConfigError（訊息不含 token）。
+async function loadOrCreateConfig(configPath, { fsp = fs.promises } = {}) {
+  let text = null;
+  try {
+    text = await fsp.readFile(configPath, 'utf8');
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+
+  if (text === null) {
+    const config = defaultConfig();
+    config.token = generateToken();
+    await writeJsonAtomic(configPath, config, fsp);
+    return { config, created: true };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text.replace(/^﻿/, ''));
+  } catch {
+    // 不附 JSON.parse 的原始訊息：V8 會夾帶出錯位置附近的原文，可能含通行碼片段
+    throw new ConfigError(`config.json 不是合法的 JSON，請檢查語法（逗號、引號、括號）或刪掉它讓伺服器重新建立：${configPath}`);
+  }
+  if (!isPlainObject(parsed)) throw new ConfigError(`config.json 內容必須是物件（${configPath}）`);
+
+  // 缺的欄位以預設值補上；token 遺失就重新產生並寫回
+  let needsWrite = false;
+  const merged = deepMerge(defaultConfig(), parsed);
+  if (typeof merged.token !== 'string' || merged.token.length === 0) {
+    merged.token = generateToken();
+    needsWrite = true;
+  }
+  const { errors, value } = validateSettings(merged);
+  if (errors.length) {
+    const lines = errors.map((e) => `${e.path}：${e.message}`).join('；');
+    throw new ConfigError(`config.json 有不正確的設定值（${configPath}）：${lines}`, errors);
+  }
+  if (needsWrite) await writeJsonAtomic(configPath, value, fsp);
+  return { config: value, created: false };
+}
+
+// 設定儲存器：記憶體中的設定與「讀→合併→驗證→寫→換」整段序列化的更新。
+function createConfigStore(configPath, initialConfig, { fsp = fs.promises } = {}) {
+  let current = deepFreeze(clone(initialConfig));
+  let chain = Promise.resolve();
+
+  function get() {
+    return current;
+  }
+
+  // patch 應已經過 sanitizePatch（伺服器層負責）；這裡再次保護 token／claude
+  function update(patch) {
+    const run = async () => {
+      if (!isPlainObject(patch)) throw new ConfigError('設定必須是物件', [{ path: '', message: '設定必須是物件' }]);
+      const safePatch = clone(patch);
+      delete safePatch.token;
+      delete safePatch.claude;
+      const base = current; // 排到自己時才讀最新設定
+      const merged = deepMerge(base, safePatch);
+      merged.token = base.token;
+      merged.claude = clone(base.claude);
+      const { errors, value } = validateSettings(merged);
+      if (errors.length) throw new ConfigError('設定值不正確', errors);
+      await writeJsonAtomic(configPath, value, fsp);
+      current = deepFreeze(value);
+      return { previous: base, settings: current };
+    };
+    const p = chain.then(run, run);
+    chain = p.then(() => undefined, () => undefined); // 鏈不能因單筆失敗而斷
+    return p;
+  }
+
+  return { get, update, path: configPath };
+}
+
+module.exports = {
+  ALLOWED_MODELS,
+  TARGET_LANGS,
+  THEMES,
+  DISPLAY_MODES,
+  TRANSLATION_ORDERS,
+  TASKS,
+  ConfigError,
+  defaultConfig,
+  generateToken,
+  deepMerge,
+  toPublicSettings,
+  validateSettings,
+  sanitizePatch,
+  writeJsonAtomic,
+  loadOrCreateConfig,
+  createConfigStore,
+};

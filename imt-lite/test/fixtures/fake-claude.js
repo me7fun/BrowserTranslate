@@ -1,0 +1,151 @@
+'use strict';
+// 測試用假 claude。行為由環境變數控制：
+//   FAKE_CLAUDE_LOG          每次被啟動就在此檔加一行 JSON（pid、argv、stdin 開頭）
+//   FAKE_CLAUDE_VERSION      --version 的輸出（預設 0.0.0-fake）
+//   FAKE_CLAUDE_VERSION_FILE 若存在此檔，--version 改輸出檔案內容（測版本變更）
+//   FAKE_CLAUDE_VERSION_FAIL =1 時 --version 以結束碼 1 失敗
+//   FAKE_CLAUDE_INIT         stream-json 模式：JSON 覆寫 init 欄位；'none' 永不輸出 init；'exit' 直接結束
+//   FAKE_CLAUDE_MODE         json 模式：ok｜bad-once｜bad-always｜schema-once｜schema-always｜fence｜
+//                            exit-error｜is-error｜bad-envelope｜huge｜hang
+//   FAKE_CLAUDE_DELAY_MS     回覆前先等多久
+//   FAKE_CLAUDE_HOLD_FILE    回覆前等這個檔案出現（測排隊用）
+//   FAKE_CLAUDE_PIDFILE      hang 模式把孫行程 pid 寫到這裡
+// 所有「掛著」的情況最多活 60 秒，避免測試失敗時留下行程。
+
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+
+const MAX_LIFE_MS = Number(process.env.FAKE_CLAUDE_MAX_LIFE_MS || 60000);
+const RETRY_MARKER = '【上一次的回覆無法使用】';
+const argv = process.argv.slice(2);
+const env = process.env;
+
+function logLaunch(extra) {
+  if (!env.FAKE_CLAUDE_LOG) return;
+  fs.appendFileSync(env.FAKE_CLAUDE_LOG, JSON.stringify({ pid: process.pid, argv, ...extra }) + '\n');
+}
+
+function hangForever() {
+  setTimeout(() => process.exit(3), MAX_LIFE_MS);
+  setInterval(() => {}, 1000);
+}
+
+function argValue(name) {
+  const i = argv.indexOf(name);
+  return i === -1 ? undefined : argv[i + 1];
+}
+
+function readStdin() {
+  return new Promise((resolve) => {
+    const chunks = [];
+    process.stdin.on('data', (c) => chunks.push(c));
+    process.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    process.stdin.on('error', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  });
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitForFile(file) {
+  const end = Date.now() + MAX_LIFE_MS;
+  while (!fs.existsSync(file)) {
+    if (Date.now() > end) process.exit(3);
+    await sleep(15);
+  }
+}
+
+function envelope(fields) {
+  return JSON.stringify({
+    type: 'result', subtype: 'success', is_error: false, duration_ms: 12, num_turns: 1,
+    result: '', session_id: 'fake-session', total_cost_usd: 0,
+    usage: { input_tokens: 10, output_tokens: 5 }, ...fields,
+  });
+}
+
+function parseCues(prompt) {
+  const m = prompt.match(/<input>\r?\n([\s\S]*?)\r?\n<\/input>/);
+  if (!m) return [];
+  try { return JSON.parse(m[1]).cues || []; } catch { return []; }
+}
+
+async function main() {
+  if (argv.includes('--version')) {
+    logLaunch({ kind: 'version' });
+    if (env.FAKE_CLAUDE_VERSION_FAIL === '1') {
+      process.stderr.write('fake version failure\n');
+      process.exit(1);
+    }
+    let v = env.FAKE_CLAUDE_VERSION || '0.0.0-fake';
+    if (env.FAKE_CLAUDE_VERSION_FILE && fs.existsSync(env.FAKE_CLAUDE_VERSION_FILE)) {
+      v = fs.readFileSync(env.FAKE_CLAUDE_VERSION_FILE, 'utf8').trim();
+    }
+    process.stdout.write(`${v} (Claude Code)\n`);
+    return;
+  }
+
+  const format = argValue('--output-format');
+
+  if (format === 'stream-json') {
+    logLaunch({ kind: 'stream-json' });
+    const spec = env.FAKE_CLAUDE_INIT || '{}';
+    if (spec === 'exit') {
+      process.stderr.write('fake: exiting before init\n');
+      process.exit(4);
+    }
+    if (spec === 'none') { hangForever(); return; }
+    const init = {
+      type: 'system', subtype: 'init', cwd: process.cwd(), session_id: 'fake-session',
+      tools: [], mcp_servers: [], model: argValue('--model'), permissionMode: 'dontAsk',
+      ...JSON.parse(spec),
+    };
+    process.stdout.write(JSON.stringify(init) + '\n');
+    hangForever();
+    return;
+  }
+
+  // --output-format json
+  const prompt = await readStdin();
+  const mode = env.FAKE_CLAUDE_MODE || 'ok';
+  logLaunch({ kind: 'json', mode, prompt, retry: prompt.includes(RETRY_MARKER) });
+
+  if (mode === 'hang') {
+    const grand = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${MAX_LIFE_MS})`], { stdio: 'ignore', windowsHide: true });
+    if (env.FAKE_CLAUDE_PIDFILE) fs.writeFileSync(env.FAKE_CLAUDE_PIDFILE, `${process.pid}\n${grand.pid}\n`);
+    hangForever();
+    return;
+  }
+
+  if (env.FAKE_CLAUDE_HOLD_FILE) await waitForFile(env.FAKE_CLAUDE_HOLD_FILE);
+  if (env.FAKE_CLAUDE_DELAY_MS) await sleep(Number(env.FAKE_CLAUDE_DELAY_MS));
+
+  const isRetry = prompt.includes(RETRY_MARKER);
+  const useStructured = argv.includes('--json-schema');
+  const cues = parseCues(prompt);
+  const good = { cues: cues.map((c) => ({ id: c.id, text: `譯:${c.text}` })) };
+  const wrongIds = { cues: cues.map((c, i) => ({ id: `${c.id}-x${i}`, text: 'x' })) };
+
+  const respondData = (data) => {
+    process.stdout.write(useStructured ? envelope({ structured_output: data }) : envelope({ result: JSON.stringify(data) }));
+  };
+
+  switch (mode) {
+    case 'ok': respondData(good); break;
+    case 'bad-once': if (isRetry) respondData(good); else process.stdout.write(envelope({ result: '這不是 JSON {' })); break;
+    case 'bad-always': process.stdout.write(envelope({ result: '還是不是 JSON' })); break;
+    case 'schema-once': respondData(isRetry ? good : wrongIds); break;
+    case 'schema-always': respondData(wrongIds); break;
+    case 'fence': process.stdout.write(envelope({ result: '```json\n' + JSON.stringify(good) + '\n```' })); break;
+    case 'exit-error': process.stderr.write('fake: something broke\n'); process.exit(2); break;
+    case 'is-error': process.stdout.write(envelope({ is_error: true, subtype: 'error_during_execution', result: 'fake failure' })); break;
+    case 'bad-envelope': process.stdout.write('not an envelope at all'); break;
+    case 'huge': {
+      const block = 'x'.repeat(1024 * 1024);
+      for (let i = 0; i < 12; i++) process.stdout.write(block);
+      hangForever();
+      break;
+    }
+    default: process.stderr.write(`unknown mode ${mode}\n`); process.exit(9);
+  }
+}
+
+main();

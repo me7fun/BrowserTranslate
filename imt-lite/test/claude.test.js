@@ -1,0 +1,502 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const claude = require('../claude');
+const {
+  runClaudeJson, getClaudeVersion, checkIsolation, resolveClaudeCommand, buildArgs, childEnv,
+  ClaudeError, RETRY_MARKER, ISOLATION_FLAGS,
+} = claude;
+
+const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const CONFIG = Object.freeze({ claude: { command: process.execPath, argsPrefix: [FAKE] } });
+const SYSTEM_PROMPT = '測試用系統提示';
+const SCHEMA = { type: 'object', properties: { cues: { type: 'array' } }, required: ['cues'] };
+
+let root;
+const allLogs = [];
+const allPids = new Set();
+
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-claude-test-')); });
+test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+// 子程序工作目錄放在本測試的暫存資料夾，測完一起清掉
+function cwd() {
+  return path.join(root, 'cwd');
+}
+
+function newLog(name) {
+  const file = path.join(root, `${name}-${allLogs.length}.log`);
+  allLogs.push(file);
+  return file;
+}
+
+function readLaunches(file) {
+  if (!fs.existsSync(file)) return [];
+  const rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  rows.forEach((r) => allPids.add(r.pid));
+  return rows;
+}
+
+function quietLog() {
+  const warns = [];
+  return { warns, log: { info: () => {}, warn: (m) => warns.push(String(m)) } };
+}
+
+function isPidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+async function waitGone(pid, timeoutMs = 5000) {
+  const end = Date.now() + timeoutMs;
+  while (isPidAlive(pid)) {
+    if (Date.now() > end) return false;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return true;
+}
+
+function tasklistHas(pid) {
+  const r = spawnSync('tasklist.exe', ['/FI', `PID eq ${pid}`, '/NH'], { encoding: 'utf8', windowsHide: true });
+  return new RegExp(`\\b${pid}\\b`).test(r.stdout || '');
+}
+
+function cuesPrompt(cues) {
+  return `請翻譯\n<input>\n${JSON.stringify({ cues })}\n</input>`;
+}
+
+const CUES = [{ id: '1', text: 'おはよう' }, { id: '2', text: 'ありがとう' }];
+
+function validateCues(data) {
+  if (!data || !Array.isArray(data.cues)) throw new Error('缺少 cues 陣列');
+  if (data.cues.length !== CUES.length) throw new Error(`句數不符：預期 ${CUES.length}，收到 ${data.cues.length}`);
+  data.cues.forEach((c, i) => { if (c.id !== CUES[i].id) throw new Error(`第 ${i + 1} 句 id 不符：預期 ${CUES[i].id}，收到 ${c.id}`); });
+}
+
+function run(mode, extra = {}) {
+  const logFile = newLog(mode);
+  const { log, warns } = quietLog();
+  const p = runClaudeJson({
+    prompt: cuesPrompt(CUES), model: 'sonnet', timeoutMs: 15000, config: CONFIG, validate: validateCues,
+    systemPrompt: SYSTEM_PROMPT, jsonSchema: SCHEMA, log, cwd: cwd(),
+    ...extra,
+    env: { FAKE_CLAUDE_MODE: mode, FAKE_CLAUDE_LOG: logFile, ...(extra.env || {}) },
+  });
+  return { p, logFile, warns };
+}
+
+test('假替身真的收到空字串引數（固定旗標測試的前提）', () => {
+  const logFile = newLog('argv');
+  const r = spawnSync(process.execPath, [FAKE, '--tools', '', '--version'], {
+    env: { ...process.env, FAKE_CLAUDE_LOG: logFile }, encoding: 'utf8', windowsHide: true,
+  });
+  assert.equal(r.status, 0);
+  const [row] = readLaunches(logFile);
+  assert.deepEqual(row.argv, ['--tools', '', '--version']);
+});
+
+test('子程序引數＝完整固定旗標，沒有任何額外旗標', async () => {
+  const { p, logFile } = run('ok');
+  const res = await p;
+  assert.deepEqual(res.data, { cues: [{ id: '1', text: '譯:おはよう' }, { id: '2', text: '譯:ありがとう' }] });
+  const [row] = readLaunches(logFile);
+  assert.deepEqual(row.argv, [
+    '-p', '--output-format', 'json', '--model', 'sonnet',
+    '--setting-sources', '', '--safe-mode', '--strict-mcp-config', '--tools', '',
+    '--permission-mode', 'dontAsk', '--no-session-persistence',
+    '--system-prompt', SYSTEM_PROMPT, '--json-schema', JSON.stringify(SCHEMA),
+  ]);
+  assert.deepEqual([...ISOLATION_FLAGS], ['--setting-sources', '', '--safe-mode', '--strict-mcp-config', '--tools', '', '--permission-mode', 'dontAsk', '--no-session-persistence']);
+  // 設定裡的 argsPrefix 只出現在最前面（腳本路徑），不會混進旗標
+  assert.throws(() => buildArgs({ model: 'gpt-4', systemPrompt: 'x' }), ClaudeError);
+});
+
+test('正常解析：structured_output 與帶圍欄的 result 字串', async () => {
+  const a = await run('ok').p;
+  assert.equal(a.retried, false);
+  assert.equal(a.rawEnvelope.subtype, 'success');
+  assert.ok(a.durationMs >= 0);
+  const b = await run('fence', { jsonSchema: undefined }).p;
+  assert.equal(b.data.cues[1].text, '譯:ありがとう');
+});
+
+test('第一次回非 JSON → 重試一次成功，第二次 prompt 附帶解析錯誤', async () => {
+  const { p, logFile } = run('bad-once');
+  const res = await p;
+  assert.equal(res.retried, true);
+  assert.equal(res.data.cues.length, 2);
+  const rows = readLaunches(logFile);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].retry, false);
+  assert.ok(rows[1].prompt.includes(RETRY_MARKER));
+  assert.match(rows[1].prompt, /不是合法 JSON/);
+  assert.ok(rows[1].prompt.startsWith(cuesPrompt(CUES)), '原提示詞保留在前面');
+});
+
+test('連續兩次非 JSON → INVALID_MODEL_JSON，只啟動 2 次', async () => {
+  const { p, logFile } = run('bad-always');
+  await assert.rejects(p, (e) => e instanceof ClaudeError && e.code === 'INVALID_MODEL_JSON' && e.status === 502 && e.retried === true);
+  assert.equal(readLaunches(logFile).length, 2);
+});
+
+test('id 不符 → 重試成功；連續不符 → SCHEMA_MISMATCH', async () => {
+  const ok = run('schema-once');
+  const res = await ok.p;
+  assert.equal(res.retried, true);
+  const rows = readLaunches(ok.logFile);
+  assert.match(rows[1].prompt, /id 不符/);
+
+  const bad = run('schema-always');
+  await assert.rejects(bad.p, (e) => e.code === 'SCHEMA_MISMATCH');
+  assert.equal(readLaunches(bad.logFile).length, 2);
+});
+
+test('非 0 結束碼、is_error、外殼不是 JSON：各自分類且不重試', async () => {
+  const a = run('exit-error');
+  await assert.rejects(a.p, (e) => e.code === 'CLAUDE_EXIT_ERROR' && /something broke/.test(e.message));
+  assert.equal(readLaunches(a.logFile).length, 1);
+  const b = run('is-error');
+  await assert.rejects(b.p, (e) => e.code === 'CLAUDE_EXIT_ERROR' && /error_during_execution/.test(e.message));
+  assert.equal(readLaunches(b.logFile).length, 1);
+  const c = run('bad-envelope');
+  await assert.rejects(c.p, (e) => e.code === 'CLAUDE_ENVELOPE_ERROR');
+  assert.equal(readLaunches(c.logFile).length, 1);
+});
+
+test('找不到指令 → SPAWN_ERROR', async () => {
+  const cfg = { claude: { command: path.join(root, 'no-such-claude.exe'), argsPrefix: [] } };
+  await assert.rejects(
+    runClaudeJson({ prompt: 'x', model: 'sonnet', timeoutMs: 5000, config: cfg, systemPrompt: 's', log: quietLog().log, cwd: cwd() }),
+    (e) => e.code === 'SPAWN_ERROR' && e.status === 502,
+  );
+});
+
+test('逾時 → TIMEOUT，子程序與孫行程都被終止', async () => {
+  const pidFile = path.join(root, 'hang.pids');
+  const { p } = run('hang', { timeoutMs: 1500, env: { FAKE_CLAUDE_PIDFILE: pidFile } });
+  await assert.rejects(p, (e) => e.code === 'TIMEOUT' && e.status === 504);
+  const [childPid, grandPid] = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
+  assert.ok(childPid > 0 && grandPid > 0);
+  allPids.add(childPid); allPids.add(grandPid);
+  assert.equal(await waitGone(childPid), true, '子程序已結束');
+  assert.equal(await waitGone(grandPid), true, '孫行程已結束');
+  assert.equal(tasklistHas(grandPid), false, 'tasklist 也查不到孫行程');
+});
+
+test('注入一定失敗的 killTree：仍回 TIMEOUT、有警告 log；測試自己收尾', async () => {
+  const pidFile = path.join(root, 'hang2.pids');
+  let called = 0;
+  const failingKill = async () => { called += 1; return { clean: false }; };
+  const { p, warns } = run('hang', { timeoutMs: 1200, closeWaitMs: 300, killTree: failingKill, env: { FAKE_CLAUDE_PIDFILE: pidFile } });
+  await assert.rejects(p, (e) => e.code === 'TIMEOUT');
+  assert.equal(called, 1);
+  assert.ok(warns.some((w) => /可能留下子行程/.test(w)), '有警告 log');
+  const pids = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
+  pids.forEach((x) => allPids.add(x));
+  assert.equal(isPidAlive(pids[0]), true, '替身沒殺，子程序應該還在');
+  // 只結束自己記下的兩個 pid（不用依父編號殺整棵樹的工具）
+  for (const pid of pids) { try { process.kill(pid); } catch { /* 已不存在 */ } }
+  for (const pid of pids) assert.equal(await waitGone(pid), true, `pid ${pid} 已清掉`);
+});
+
+test('輸出超過上限 → 殺樹並回 CLAUDE_ENVELOPE_ERROR（輸出過大）', async () => {
+  const { p, logFile } = run('huge');
+  await assert.rejects(p, (e) => e.code === 'CLAUDE_ENVELOPE_ERROR' && /輸出過大/.test(e.message));
+  const [row] = readLaunches(logFile);
+  assert.equal(await waitGone(row.pid), true);
+});
+
+test('總時限含重試：第一次壞 JSON 且用掉大半時限 → 不重試直接 TIMEOUT，只啟動 1 次', async () => {
+  const { p, logFile } = run('bad-always', { timeoutMs: 2500, env: { FAKE_CLAUDE_DELAY_MS: '1800' } });
+  await assert.rejects(p, (e) => e.code === 'TIMEOUT' && /不足以重試/.test(e.message));
+  assert.equal(readLaunches(logFile).length, 1);
+});
+
+test('getClaudeVersion：成功、快取、同時呼叫只啟動一次、失敗', async () => {
+  const logFile = newLog('version');
+  const env = { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: '9.8.7' };
+  const cache = {};
+  const common = { config: CONFIG, env, log: quietLog().log, cwd: cwd() };
+  const [a, b] = await Promise.all([
+    getClaudeVersion({ ...common, cache }),
+    getClaudeVersion({ ...common, cache }),
+  ]);
+  assert.deepEqual(a, { ok: true, version: '9.8.7 (Claude Code)' });
+  assert.deepEqual(b, a);
+  const c = await getClaudeVersion({ ...common, cache });
+  assert.deepEqual(c, a);
+  assert.equal(readLaunches(logFile).length, 1, '快取期間不重新啟動');
+  await getClaudeVersion({ ...common, cache, force: true });
+  assert.equal(readLaunches(logFile).length, 2);
+
+  const failCache = {};
+  const f = await getClaudeVersion({ ...common, cache: failCache, env: { ...env, FAKE_CLAUDE_VERSION_FAIL: '1' } });
+  assert.equal(f.ok, false);
+  assert.match(f.error, /結束碼 1/);
+  assert.ok(failCache.expiresAt - Date.now() <= 30000, '失敗結果只快取 30 秒');
+
+  const missing = await getClaudeVersion({ config: { claude: { command: path.join(root, 'nope.exe'), argsPrefix: [] } }, cwd: cwd() });
+  assert.equal(missing.ok, false);
+});
+
+async function isolation(initSpec, extra = {}) {
+  const logFile = newLog('iso');
+  const env = { FAKE_CLAUDE_LOG: logFile };
+  if (initSpec !== undefined) env.FAKE_CLAUDE_INIT = initSpec;
+  const res = await checkIsolation({ config: CONFIG, env, version: '9.8.7 (Claude Code)', log: quietLog().log, cwd: cwd(), ...extra });
+  const rows = readLaunches(logFile);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].kind, 'stream-json');
+  assert.ok(rows[0].argv.includes('--verbose'));
+  assert.equal(await waitGone(rows[0].pid), true, '自檢結束後假替身行程已不存在');
+  return { res, row: rows[0] };
+}
+
+test('隔離自檢：init 正常 → 通過，且用的是同一組隔離旗標', async () => {
+  const { res, row } = await isolation(undefined);
+  assert.equal(res.ok, true);
+  assert.equal(res.reason, null);
+  assert.equal(res.checkedVersion, '9.8.7 (Claude Code)');
+  assert.deepEqual(res.init, { tools: [], mcp_servers: [], permissionMode: 'dontAsk' });
+  const flagsAt = row.argv.indexOf('--setting-sources');
+  assert.deepEqual(row.argv.slice(flagsAt, flagsAt + ISOLATION_FLAGS.length), [...ISOLATION_FLAGS]);
+});
+
+test('隔離自檢：tools 非空／mcp_servers 非空／bypassPermissions／沒有 init／提早結束 → 各自不通過並帶原因', async () => {
+  const a = await isolation(JSON.stringify({ tools: ['Bash', 'Write'] }));
+  assert.equal(a.res.ok, false);
+  assert.match(a.res.reason, /2 個工具/);
+  const b = await isolation(JSON.stringify({ mcp_servers: [{ name: 'x', status: 'connected' }] }));
+  assert.equal(b.res.ok, false);
+  assert.match(b.res.reason, /MCP/);
+  const c = await isolation(JSON.stringify({ permissionMode: 'bypassPermissions' }));
+  assert.equal(c.res.ok, false);
+  assert.match(c.res.reason, /bypassPermissions/);
+  const d = await isolation('none', { timeoutMs: 1500 });
+  assert.equal(d.res.ok, false);
+  assert.match(d.res.reason, /沒有讀到/);
+  const e = await isolation('exit');
+  assert.equal(e.res.ok, false);
+  assert.match(e.res.reason, /結束碼 4/);
+});
+
+test('resolveClaudeCommand：設定值優先、.js 用 node 執行、包裝檔拒絕', () => {
+  const r1 = resolveClaudeCommand({ claude: { command: 'C:\\x\\cli.js', argsPrefix: ['--a'] } }, { execPath: 'NODE' });
+  assert.deepEqual(r1, { command: 'NODE', prefixArgs: ['C:\\x\\cli.js', '--a'] });
+  const r2 = resolveClaudeCommand({ claude: { command: 'C:\\x\\claude.exe', argsPrefix: [] } });
+  assert.deepEqual(r2, { command: 'C:\\x\\claude.exe', prefixArgs: [] });
+  assert.throws(() => resolveClaudeCommand({ claude: { command: 'C:\\x\\claude.cmd', argsPrefix: [] } }), (e) => e.code === 'SPAWN_ERROR');
+});
+
+test('resolveClaudeCommand auto：只用注入的外部查詢，依序 CLAUDE_BIN → where → 猜測位置', () => {
+  const auto = { claude: { command: 'auto', argsPrefix: [] } };
+  const base = { platform: 'win32', execPath: 'NODE', env: {}, findCandidates: () => [], exists: () => false, readFile: () => { throw new Error('不該讀'); } };
+
+  // ① CLAUDE_BIN
+  assert.deepEqual(
+    resolveClaudeCommand(auto, { ...base, env: { CLAUDE_BIN: 'D:\\bin\\claude.exe' }, exists: (p) => p === 'D:\\bin\\claude.exe' }),
+    { command: 'D:\\bin\\claude.exe', prefixArgs: [] },
+  );
+  assert.throws(() => resolveClaudeCommand(auto, { ...base, env: { CLAUDE_BIN: 'D:\\missing.exe' } }), /CLAUDE_BIN/);
+
+  // ② where 結果：.exe 直接用
+  assert.deepEqual(
+    resolveClaudeCommand(auto, { ...base, findCandidates: () => ['C:\\tools\\claude.exe'], exists: (p) => p === 'C:\\tools\\claude.exe' }).command,
+    'C:\\tools\\claude.exe',
+  );
+
+  // ② .cmd 包裝檔：讀內容取 %dp0% 後的目標
+  const npmDir = 'C:\\Users\\u\\AppData\\Roaming\\npm';
+  const exeTarget = `${npmDir}\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe`;
+  const cmdText = '@ECHO off\r\n"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*\r\n';
+  assert.deepEqual(
+    resolveClaudeCommand(auto, {
+      ...base,
+      findCandidates: () => [`${npmDir}\\claude`, `${npmDir}\\claude.cmd`],
+      readFile: (p) => (p.endsWith('.cmd') ? cmdText : 'no match here'),
+      exists: (p) => p === exeTarget,
+    }),
+    { command: exeTarget, prefixArgs: [] },
+  );
+
+  // ② 無副檔名的 sh 包裝檔：$basedir 指向 cli.js → 用 node 執行
+  const jsTarget = `${npmDir}\\node_modules\\@anthropic-ai\\claude-code\\cli.js`;
+  assert.deepEqual(
+    resolveClaudeCommand(auto, {
+      ...base,
+      findCandidates: () => [`${npmDir}\\claude`],
+      readFile: () => 'exec node  "$basedir/node_modules/@anthropic-ai/claude-code/cli.js" "$@"',
+      exists: (p) => p === jsTarget,
+    }),
+    { command: 'NODE', prefixArgs: [jsTarget] },
+  );
+
+  // ③ 包裝檔目標不存在 → 改猜 APPDATA 位置
+  assert.deepEqual(
+    resolveClaudeCommand(auto, {
+      ...base,
+      env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming' },
+      findCandidates: () => [`${npmDir}\\claude.ps1`],
+      readFile: () => '& "$basedir/node_modules/gone/claude.exe" $args',
+      exists: (p) => p === exeTarget,
+    }),
+    { command: exeTarget, prefixArgs: [] },
+  );
+
+  // ④ 都沒有 → SPAWN_ERROR 白話原因
+  assert.throws(() => resolveClaudeCommand(auto, base), (e) => e.code === 'SPAWN_ERROR' && /找不到 claude/.test(e.message));
+});
+
+test('childEnv 移除工作階段標記、保留使用者自己的 CLAUDE_*／ANTHROPIC_*', () => {
+  const saved = { ...process.env };
+  try {
+    process.env.CLAUDE_CODE_ENTRYPOINT = 'cli';
+    process.env.CLAUDECODE = '1';
+    process.env.CLAUDE_CONFIG_DIR = 'D:\\cfg';
+    process.env.ANTHROPIC_BASE_URL = 'http://proxy';
+    const env = childEnv({ EXTRA: 'y' });
+    assert.equal(env.CLAUDE_CODE_ENTRYPOINT, undefined);
+    assert.equal(env.CLAUDECODE, undefined);
+    assert.equal(env.CLAUDE_CONFIG_DIR, 'D:\\cfg');
+    assert.equal(env.ANTHROPIC_BASE_URL, 'http://proxy');
+    assert.equal(env.EXTRA, 'y');
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// killTree（Windows：結束本體 → 列行程 → 依父編號＋建立時間挑後代）
+// ---------------------------------------------------------------------------
+
+test('parseProcessList：解析 FileTimeUtc、建立時間空白容錯、略過壞行', () => {
+  // 2026-01-01T00:00:00Z 的 FileTime
+  const ms = Date.UTC(2026, 0, 1);
+  const ft = (BigInt(ms) + 11644473600000n) * 10000n;
+  const list = claude.parseProcessList([
+    `100|4|${ft}|node.exe`,
+    '4|0||System',
+    '',
+    'garbage line',
+    `abc|1|${ft}|x.exe`,
+    `200|100|${ft + 15n}|名稱|含直線.exe\r`,
+  ].join('\r\n'));
+  assert.deepEqual(list, [
+    { pid: 100, ppid: 4, createdAt: ms, name: 'node.exe' },
+    { pid: 4, ppid: 0, createdAt: null, name: 'System' },
+    { pid: 200, ppid: 100, createdAt: ms, name: '名稱|含直線.exe' },
+  ]);
+});
+
+test('selectDescendants：只選真正的子孫（擋編號重用、建立時間不合、缺漏、循環）', () => {
+  const T = 1_800_000_000_000;
+  const opts = { rootPid: 1000, spawnedAt: T, killedAt: T + 10_000 };
+  const P = (pid, ppid, createdAt, name = 'x.exe') => ({ pid, ppid, createdAt, name });
+  const list = [
+    P(1000, 50, T + 5, 'node.exe'),          // 本體（不在結果內）
+    P(1100, 1000, T + 100, 'conhost.exe'),   // 子
+    P(1200, 1000, T + 200, 'node.exe'),      // 子
+    P(1300, 1200, T + 300, 'node.exe'),      // 孫
+    P(1400, 1300, T + 400),                  // 曾孫
+    P(2000, 1000, T - 3_600_000, 'old.exe'), // 編號重用：父編號撞到 rootPid，但早就存在
+    P(2100, 1000, T + 10_000 + 5_000),       // 結束後很久才出現：不算
+    P(1999, 1000, T - 1_500),                // 啟動前 1.5 秒（在 2 秒容差內）：算
+    P(2200, 1200, T + 150),                  // 父編號是已選中的子，但比父行程更早建立：不算
+    P(2300, 1000, null),                     // 建立時間缺漏：不算
+    P(2400, 1000, undefined),
+    P(2500, 1000, NaN),
+    P(2600, 2300, T + 500),                  // 父親（2300）沒被選中：不算
+  ];
+  const pids = claude.selectDescendants(list, opts).map((p) => p.pid).sort((a, b) => a - b);
+  assert.deepEqual(pids, [1100, 1200, 1300, 1400, 1999]);
+
+  // 循環：A→B→A 不會無窮迴圈；ppid 指回 rootPid 的孫不會把本體選進來
+  const cyc = [
+    P(1100, 1000, T + 100),
+    P(1101, 1100, T + 100),
+    P(1100, 1101, T + 100), // 同 pid 第二筆（循環）
+    P(1000, 1101, T + 200), // 指回 root
+  ];
+  const r = claude.selectDescendants(cyc, opts).map((p) => p.pid).sort();
+  assert.deepEqual(r, [1100, 1101]);
+
+  // 啟動時間不明 → 一律不選
+  assert.deepEqual(claude.selectDescendants(list, { ...opts, spawnedAt: undefined }), []);
+});
+
+function spawnSleeper() {
+  const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 60000)'], { stdio: 'ignore', windowsHide: true });
+  allPids.add(child.pid);
+  return child;
+}
+
+test('killTree：列行程失敗 → 本體仍被結束、clean:false、警告寫明只結束了本體', async () => {
+  const spawnedAt = Date.now();
+  const child = spawnSleeper();
+  const { log, warns } = quietLog();
+  const r = await claude.killTree(child, {
+    log, spawnedAt, listProcesses: async () => { throw new Error('模擬列行程失敗'); },
+  });
+  assert.equal(r.clean, false);
+  assert.notEqual(child.exitCode === null && child.signalCode === null, true, '本體已結束');
+  assert.equal(await waitGone(child.pid), true);
+  assert.equal(warns.length, 1);
+  assert.match(warns[0], new RegExp(`pid=${child.pid}`));
+  assert.match(warns[0], /模擬列行程失敗/);
+  assert.match(warns[0], /只結束了本體，無法確認有沒有子行程/);
+});
+
+test('killTree：只對真正的後代下手，編號重用的無關行程不碰', async () => {
+  const spawnedAt = Date.now();
+  const child = spawnSleeper();
+  const root = child.pid;
+  // 假 pid 都不是 4 的倍數，Windows 上不可能真的存在
+  const fakeList = [
+    { pid: root, ppid: process.pid, createdAt: spawnedAt + 5, name: 'node.exe' },
+    { pid: 3999991, ppid: root, createdAt: spawnedAt + 50, name: 'conhost.exe' },
+    { pid: 3999993, ppid: 3999991, createdAt: spawnedAt + 60, name: 'grand.exe' },
+    { pid: 3999995, ppid: root, createdAt: spawnedAt - 86_400_000, name: 'unrelated.exe' },
+  ];
+  const killed = [];
+  const { log, warns } = quietLog();
+  const r = await claude.killTree(child, {
+    log, spawnedAt, listProcesses: async () => fakeList, killPid: (pid) => killed.push(pid),
+  });
+  assert.equal(r.clean, true);
+  assert.deepEqual(killed.sort(), [3999991, 3999993]);
+  assert.deepEqual(warns, []);
+  assert.equal(await waitGone(root), true);
+});
+
+test('killTree：已結束的子程序什麼都不做', async () => {
+  const child = spawnSleeper();
+  child.kill();
+  await new Promise((r) => child.once('close', r));
+  let listed = false;
+  const r = await claude.killTree(child, { spawnedAt: Date.now(), listProcesses: async () => { listed = true; return []; } });
+  assert.deepEqual(r, { clean: true, skipped: true });
+  assert.equal(listed, false);
+});
+
+test('listProcesses（真的跑 powershell）：看得到自己，建立時間換算正確', async (t) => {
+  const t0 = Date.now();
+  const list = await claude.listProcesses();
+  const elapsed = Date.now() - t0;
+  t.diagnostic(`listProcesses 耗時 ${elapsed} ms，共 ${list.length} 筆`);
+  const me = list.find((p) => p.pid === process.pid);
+  assert.ok(me, '清單裡有目前的 node 行程');
+  assert.equal(me.ppid, process.ppid);
+  const startedAt = Date.now() - process.uptime() * 1000;
+  assert.ok(Math.abs(me.createdAt - startedAt) < 3000, `建立時間差 ${me.createdAt - startedAt} ms`);
+});
+
+test('收尾：所有假替身與孫行程都已結束', async () => {
+  for (const f of allLogs) readLaunches(f);
+  assert.ok(allPids.size > 10);
+  for (const pid of allPids) assert.equal(await waitGone(pid, 3000), true, `pid ${pid} 仍存在`);
+});

@@ -1,0 +1,553 @@
+'use strict';
+// 端對端 HTTP 測試：一律經 startServer() 建伺服器，claude 指向假替身（不碰真的 claude）。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const crypto = require('node:crypto');
+
+const { createServer } = require('../server');
+const { defaultConfig, deepMerge } = require('../config');
+const { makeKey } = require('../cache');
+const { ClaudeError } = require('../claude');
+const { SETTINGS_CSP } = require('../security');
+
+const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE_VERSION = 'fake-9.9.9';
+const FAKE_VERSION_LINE = `${FAKE_VERSION} (Claude Code)`;
+
+let root;
+const allLogFiles = [];
+const allPids = new Set();
+const allTokens = [];
+const allServerLogs = [];
+const allResponseBodies = [];
+
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-api-test-')); });
+test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+function readLaunches(file) {
+  if (!fs.existsSync(file)) return [];
+  const rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  rows.forEach((r) => allPids.add(r.pid));
+  return rows;
+}
+
+function isPidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+async function until(cond, label, timeoutMs = 8000) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    if (await cond()) return;
+    if (Date.now() > end) throw new Error(`等待逾時：${label}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+async function startServer(t, { env = {}, settings = {}, maxPending, html = true, versionTtlOkMs, resolveCommand } = {}) {
+  const dir = fs.mkdtempSync(path.join(root, 'srv-'));
+  const configPath = path.join(dir, 'config.json');
+  const token = crypto.randomBytes(32).toString('hex');
+  allTokens.push(token);
+  const cfg = deepMerge(defaultConfig(), { token, claude: { command: process.execPath, argsPrefix: [FAKE] }, ...settings });
+  fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+  const htmlPath = path.join(dir, 'settings.html');
+  if (html) fs.writeFileSync(htmlPath, '<!doctype html><meta charset="utf-8"><title>測試設定頁</title>');
+  const logFile = path.join(dir, 'fake.log');
+  allLogFiles.push(logFile);
+  const logs = [];
+  allServerLogs.push(logs);
+  const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
+  const srv = await createServer({
+    configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: htmlPath, port: 0, log, maxPending,
+    versionTtlOkMs, resolveCommand, claudeCwd: path.join(dir, 'cwd'),
+    childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: FAKE_VERSION, ...env },
+  });
+  t.after(() => srv.close());
+  await srv.isolationReady;
+  const port = srv.port;
+  return {
+    srv, port, token, dir, configPath, htmlPath, logFile, logs,
+    launches: (kind) => readLaunches(logFile).filter((r) => !kind || r.kind === kind),
+    req: (opts) => request(port, opts),
+    raw: (opts) => rawRequest(port, opts),
+    auth: (extra = {}) => ({ 'X-Token': token, ...extra }),
+    sameOrigin: (extra = {}) => ({ 'Sec-Fetch-Site': 'same-origin', Origin: `http://127.0.0.1:${port}`, ...extra }),
+  };
+}
+
+// 用 http.request（agent:false）送原樣標頭；回傳 { req, done }
+function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } = {}) {
+  const hdrs = { Host: `127.0.0.1:${port}`, ...headers };
+  let payload = null;
+  if (body !== undefined) {
+    payload = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+    if (!Object.keys(hdrs).some((k) => k.toLowerCase() === 'content-type')) hdrs['Content-Type'] = 'application/json';
+    hdrs['Content-Length'] = payload.length;
+  }
+  const req = http.request({ host: '127.0.0.1', port, method, path: p, headers: hdrs, agent: false });
+  const done = new Promise((resolve, reject) => {
+    req.on('response', (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        allResponseBodies.push(text);
+        let json;
+        try { json = JSON.parse(text); } catch { json = undefined; }
+        resolve({ status: res.statusCode, headers: res.headers, text, json });
+      });
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+  });
+  req.on('error', () => {}); // 中途斷線測試會主動 destroy
+  if (payload) req.write(payload);
+  req.end();
+  return { req, done };
+}
+
+function request(port, opts) {
+  return rawRequest(port, opts).done;
+}
+
+const CUES = [{ id: '1', text: 'おはようございます。' }, { id: '2', text: '今日はいい天気ですね。' }];
+const subsBody = (cues = CUES, extra = {}) => ({ cues, targetLang: 'zh-TW', ...extra });
+
+// ---------------------------------------------------------------------------
+
+test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 API、/settings', async (t) => {
+  const s = await startServer(t);
+
+  await t.test('跑的是假替身', async () => {
+    const r = await s.req({ path: '/health', headers: s.auth() });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json, { ok: true, claudeVersion: FAKE_VERSION_LINE });
+    assert.equal('error' in r.json, false);
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.equal(r.headers['access-control-allow-origin'], undefined);
+  });
+
+  await t.test('/health 與 /translate：缺 token／錯 token → 401（不接受同源豁免）', async () => {
+    for (const headers of [{}, { 'X-Token': 'wrong' }, { 'X-Token': s.token.slice(0, -1) + '0' }, s.sameOrigin()]) {
+      const h = await s.req({ path: '/health', headers });
+      assert.equal(h.status, 401, JSON.stringify(headers));
+      assert.equal(h.json.error.code, 'UNAUTHORIZED');
+      const tr = await s.req({ method: 'POST', path: '/translate/subtitles', headers, body: subsBody() });
+      assert.equal(tr.status, 401);
+    }
+  });
+
+  await t.test('偽造 Host（evil.com、localhost）→ 403', async () => {
+    for (const host of [`evil.com:${s.port}`, `localhost:${s.port}`, '127.0.0.1:1', `127.0.0.1:${s.port}.evil.com`]) {
+      const a = await s.req({ path: '/health', headers: s.auth({ Host: host }) });
+      assert.equal(a.status, 403, host);
+      assert.equal(a.json.error.code, 'FORBIDDEN');
+      const b = await s.req({ path: '/api/settings', headers: s.auth({ Host: host }) });
+      assert.equal(b.status, 403);
+      const c = await s.req({ path: '/settings', headers: { Host: host } });
+      assert.equal(c.status, 403);
+      assert.ok(c.json.error.message.includes(`http://127.0.0.1:${s.port}/settings`));
+      assert.equal(c.headers['x-frame-options'], 'DENY');
+    }
+  });
+
+  await t.test('翻譯：MISS → HIT，命中不啟動 claude，紀錄寫入', async () => {
+    const a = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody() });
+    assert.equal(a.status, 200, a.text);
+    assert.equal(a.headers['x-cache'], 'MISS');
+    assert.deepEqual(a.json, { cues: [{ id: '1', text: '譯:おはようございます。' }, { id: '2', text: '譯:今日はいい天気ですね。' }] });
+    const [row] = s.launches('json');
+    assert.ok(row);
+    // 多行、含反引號與雙引號的真提示詞原樣送到子程序
+    const sp = row.argv[row.argv.indexOf('--system-prompt') + 1];
+    assert.equal(sp, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'subtitles-v1.md'), 'utf8'));
+    assert.equal(JSON.parse(row.argv[row.argv.indexOf('--json-schema') + 1]).required[0], 'cues');
+    assert.equal(s.launches('json').length, 1);
+
+    const b = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth({ 'Content-Type': 'application/json; charset=utf-8' }), body: subsBody() });
+    assert.equal(b.status, 200);
+    assert.equal(b.headers['x-cache'], 'HIT');
+    assert.deepEqual(b.json, a.json);
+    assert.equal(s.launches('json').length, 1, '命中快取不啟動 claude');
+
+    // 整數 id 原樣回傳
+    const c = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody([{ id: 7, text: 'はい' }]) });
+    assert.deepEqual(c.json, { cues: [{ id: 7, text: '譯:はい' }] });
+
+    const st = await s.req({ path: '/api/status', headers: s.auth() });
+    assert.equal(st.status, 200);
+    const h = st.json.history;
+    assert.equal(h.length, 3);
+    assert.equal(h[0].count, 1);
+    assert.equal(h[1].cached, true);
+    assert.equal(h[2].cached, false);
+    for (const e of h) {
+      assert.deepEqual(Object.keys(e).sort(), ['cached', 'count', 'durationMs', 'error', 'id', 'model', 'ok', 'retried', 'task', 'timestamp']);
+      assert.equal(e.task, 'subtitles');
+      assert.equal(e.model, 'sonnet');
+      assert.equal(e.ok, true);
+      assert.equal(e.error, null);
+      assert.equal(typeof e.timestamp, 'string');
+    }
+    assert.ok(s.logs.some((l) => /翻譯開始 task=subtitles model=sonnet cues=2 cached=false active=1 pending=0/.test(l)));
+    assert.ok(s.logs.some((l) => /翻譯結束 .*result=ok retried=false inputTokens=10 outputTokens=5/.test(l)));
+    assert.ok(s.logs.some((l) => /翻譯命中快取 .*cached=true/.test(l)));
+  });
+
+  await t.test('翻譯：輸入錯誤 400、415、空陣列、超量 413', async () => {
+    const bad = [
+      { cues: 'x' }, { cues: [{ id: '1' }] }, { cues: [{ id: '', text: 'a' }] },
+      { cues: [{ id: '1', text: 'a' }, { id: '1', text: 'b' }] }, { cues: [], targetLang: 'fr' },
+    ];
+    for (const body of bad) {
+      const r = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body });
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.equal(r.json.error.code, 'INVALID_REQUEST');
+      assert.equal('details' in r.json.error, false);
+    }
+    const nonJson = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: '{oops' });
+    assert.equal(nonJson.status, 400);
+    assert.equal(nonJson.json.error.code, 'INVALID_JSON');
+    const plain = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth({ 'Content-Type': 'text/plain' }), body: JSON.stringify(subsBody()) });
+    assert.equal(plain.status, 415);
+    assert.equal(plain.json.error.code, 'UNSUPPORTED_MEDIA_TYPE');
+    const empty = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: { cues: [] } });
+    assert.deepEqual(empty.json, { cues: [] });
+    const many = Array.from({ length: 601 }, (_, i) => ({ id: String(i), text: 'a' }));
+    const tooMany = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: { cues: many } });
+    assert.equal(tooMany.status, 413);
+    const huge = Buffer.alloc(2 * 1024 * 1024 + 10, 0x20);
+    const tooBig = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: huge });
+    assert.equal(tooBig.status, 413);
+    assert.equal(tooBig.json.error.code, 'PAYLOAD_TOO_LARGE');
+  });
+
+  await t.test('/api/settings 來源規則：跨站 403、無 token 無同源標頭 401、同源與 token 200', async () => {
+    const cross = [
+      { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
+      { 'Sec-Fetch-Site': 'cross-site' },
+      { 'Sec-Fetch-Site': 'same-site' },
+      { 'Sec-Fetch-Site': 'none' },
+      { Origin: 'https://evil.example' },
+      { 'Sec-Fetch-Site': 'same-origin', Origin: 'https://evil.example' },
+      { 'Sec-Fetch-Site': 'same-origin', Origin: `http://localhost:${s.port}` },
+    ];
+    const before = fs.readFileSync(s.configPath);
+    for (const headers of cross) {
+      const g = await s.req({ path: '/api/settings', headers });
+      assert.equal(g.status, 403, `GET ${JSON.stringify(headers)}`);
+      const p = await s.req({ method: 'PUT', path: '/api/settings', headers, body: { concurrency: 5 } });
+      assert.equal(p.status, 403, `PUT ${JSON.stringify(headers)}`);
+      const st = await s.req({ path: '/api/status', headers });
+      assert.equal(st.status, 403);
+      const cc = await s.req({ method: 'POST', path: '/api/cache/clear', headers, body: {} });
+      assert.equal(cc.status, 403);
+    }
+    assert.deepEqual(fs.readFileSync(s.configPath), before, '跨站請求沒有改到 config.json');
+
+    const none = await s.req({ path: '/api/settings' });
+    assert.equal(none.status, 401);
+    const wrongTok = await s.req({ path: '/api/settings', headers: { 'X-Token': 'nope' } });
+    assert.equal(wrongTok.status, 401);
+
+    // 同源 GET（瀏覽器 GET 同源可不帶 Origin）
+    const g1 = await s.req({ path: '/api/settings', headers: { 'Sec-Fetch-Site': 'same-origin' } });
+    assert.equal(g1.status, 200);
+    // 同源 PUT 一定要帶正確 Origin
+    const p0 = await s.req({ method: 'PUT', path: '/api/settings', headers: { 'Sec-Fetch-Site': 'same-origin' }, body: { concurrency: 3 } });
+    assert.equal(p0.status, 403);
+    const p1 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.sameOrigin(), body: { concurrency: 3 } });
+    assert.equal(p1.status, 200, p1.text);
+    const g2 = await s.req({ path: '/api/settings', headers: s.auth() });
+    assert.equal(g2.status, 200);
+    assert.equal(g2.json.settings.concurrency, 3);
+    assert.equal(g2.headers['cache-control'], 'no-store');
+  });
+
+  await t.test('GET /api/settings 形狀', async () => {
+    const r = await s.req({ path: '/api/settings', headers: s.auth() });
+    assert.deepEqual(Object.keys(r.json).sort(), ['meta', 'settings']);
+    assert.deepEqual(Object.keys(r.json.settings).sort(), ['concurrency', 'general', 'models', 'port', 'timeouts', 'token']);
+    assert.equal(r.json.settings.token, s.token);
+    assert.equal(r.json.settings.claude, undefined);
+    assert.deepEqual(Object.keys(r.json.settings.general).sort(), ['disabledSites', 'displayMode', 'learningMode', 'targetLang', 'theme', 'translationOrder']);
+    assert.deepEqual(r.json.meta, {
+      listeningPort: s.port, restartRequired: true, // 測試監聽隨機 port，與設定的 8787 不同
+      allowedModels: ['sonnet', 'opus', 'haiku'], targetLangs: ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'],
+    });
+  });
+
+  await t.test('PUT /api/settings：驗證失敗 400 附明細且檔案不變；不認得的欄位 400；token／claude 忽略', async () => {
+    const before = fs.readFileSync(s.configPath);
+    const r1 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { port: 'abc', concurrency: 0 } });
+    assert.equal(r1.status, 400);
+    assert.equal(r1.json.error.code, 'INVALID_SETTINGS');
+    assert.deepEqual(r1.json.error.details.map((d) => d.path).sort(), ['concurrency', 'port']);
+    for (const body of [{ timeouts: { subtitles: 0 } }, { models: { image: 'gpt-4' } }, { general: { theme: 'pink' } }, { general: { disabledSites: [''] } }]) {
+      const r = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body });
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.ok(r.json.error.details.length > 0);
+    }
+    const r2 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { foo: 1, general: { bar: 2 } } });
+    assert.equal(r2.status, 400);
+    assert.deepEqual(r2.json.error.details.map((d) => d.path).sort(), ['foo', 'general.bar']);
+    const r3 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth({ 'Content-Type': 'text/plain' }), body: '{"concurrency":2}' });
+    assert.equal(r3.status, 415);
+    assert.deepEqual(fs.readFileSync(s.configPath), before, 'config.json 位元組不變');
+
+    const r4 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { token: '', claude: { command: 'C:\\evil.exe' }, general: { disabledSites: [' a.com ', 'a.com'] } } });
+    assert.equal(r4.status, 200, r4.text);
+    assert.equal(r4.json.ok, true);
+    assert.equal(r4.json.settings.token, s.token);
+    assert.deepEqual(r4.json.settings.general.disabledSites, ['a.com']);
+    const disk = JSON.parse(fs.readFileSync(s.configPath, 'utf8'));
+    assert.equal(disk.token, s.token);
+    assert.equal(disk.claude.command, process.execPath);
+  });
+
+  await t.test('改 port → restartRequired；改回監聽中的 port → false', async () => {
+    const r1 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { port: 9123 } });
+    assert.equal(r1.json.restartRequired, true);
+    const r2 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { port: s.port < 1024 ? 9124 : s.port } });
+    assert.equal(r2.json.restartRequired, s.port < 1024);
+    const st = await s.req({ path: '/api/status', headers: s.auth() });
+    assert.equal(st.json.listeningPort, s.port);
+    assert.equal(st.json.configuredPort, r2.json.settings.port);
+  });
+
+  await t.test('同時兩筆 PUT 改不同欄位，兩個欄位都是新值', async () => {
+    const [a, b] = await Promise.all([
+      s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { models: { live: 'opus' } } }),
+      s.req({ method: 'PUT', path: '/api/settings', headers: s.sameOrigin(), body: { general: { theme: 'dark', learningMode: true } } }),
+    ]);
+    assert.equal(a.status, 200);
+    assert.equal(b.status, 200);
+    const g = await s.req({ path: '/api/settings', headers: s.auth() });
+    assert.equal(g.json.settings.models.live, 'opus');
+    assert.equal(g.json.settings.general.theme, 'dark');
+    assert.equal(g.json.settings.general.learningMode, true);
+  });
+
+  await t.test('concurrency 變更立即生效到佇列', async () => {
+    await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { concurrency: 4 } });
+    const st = await s.req({ path: '/api/status', headers: s.auth() });
+    assert.equal(st.json.queue.maxConcurrency, 4);
+  });
+
+  await t.test('GET /api/status 形狀（含 isolation）', async () => {
+    const r = await s.req({ path: '/api/status', headers: s.auth() });
+    const j = r.json;
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.equal(j.ok, true);
+    assert.equal(j.claudeVersion, FAKE_VERSION_LINE);
+    assert.deepEqual(Object.keys(j.queue).sort(), ['active', 'maxConcurrency', 'pending']);
+    assert.ok(j.cache.files >= 2 && j.cache.bytes > 0);
+    assert.deepEqual(j.isolation, { ok: true, reason: null, checkedVersion: FAKE_VERSION_LINE, tools: 0, mcpServers: 0, permissionMode: 'dontAsk' });
+  });
+
+  await t.test('POST /api/cache/clear', async () => {
+    const plain = await s.req({ method: 'POST', path: '/api/cache/clear', headers: s.auth({ 'Content-Type': 'text/plain' }), body: '{}' });
+    assert.equal(plain.status, 415);
+    const before = (await s.req({ path: '/api/status', headers: s.auth() })).json.cache;
+    const r = await s.req({ method: 'POST', path: '/api/cache/clear', headers: s.sameOrigin(), body: {} });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.json, { ok: true, removedFiles: before.files, freedBytes: before.bytes });
+    assert.equal(r.headers['cache-control'], 'no-store');
+    const after = (await s.req({ path: '/api/status', headers: s.auth() })).json.cache;
+    assert.deepEqual(after, { files: 0, bytes: 0 });
+    const again = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody() });
+    assert.equal(again.headers['x-cache'], 'MISS');
+  });
+
+  await t.test('GET /settings：只檢查 Host、帶安全標頭、每次從磁碟讀；缺檔 503', async () => {
+    const a = await s.req({ path: '/settings' });
+    assert.equal(a.status, 200);
+    assert.equal(a.headers['content-type'], 'text/html; charset=utf-8');
+    assert.match(a.text, /測試設定頁/);
+    assert.equal(a.headers['x-frame-options'], 'DENY');
+    assert.equal(a.headers['content-security-policy'], SETTINGS_CSP);
+    assert.equal(a.headers['referrer-policy'], 'no-referrer');
+    assert.equal(a.headers['x-content-type-options'], 'nosniff');
+    assert.equal(a.headers['cache-control'], 'no-store');
+    assert.ok(!a.text.includes(s.token));
+    // 從別的網站點連結進來也要打得開
+    const b = await s.req({ path: '/settings?x=1', headers: { 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.example' } });
+    assert.equal(b.status, 200);
+    // 改頁面不用重啟
+    fs.writeFileSync(s.htmlPath, '<!doctype html><title>第二版</title>');
+    assert.match((await s.req({ path: '/settings' })).text, /第二版/);
+    fs.unlinkSync(s.htmlPath);
+    const c = await s.req({ path: '/settings' });
+    assert.equal(c.status, 503);
+    assert.equal(c.json.error.code, 'SETTINGS_PAGE_MISSING');
+    assert.equal(c.headers['x-frame-options'], 'DENY');
+  });
+
+  await t.test('未知路徑 404、錯誤方法 405', async () => {
+    assert.equal((await s.req({ path: '/nope' })).status, 404);
+    const r = await s.req({ method: 'DELETE', path: '/api/settings', headers: s.auth() });
+    assert.equal(r.status, 405);
+    assert.equal(r.headers.allow, 'GET, PUT');
+  });
+});
+
+test('逾時：timeouts.subtitles=1 → 504 TIMEOUT，子程序已清掉', async (t) => {
+  const pidFile = path.join(root, 'srv-hang.pids');
+  const s = await startServer(t, { env: { FAKE_CLAUDE_MODE: 'hang', FAKE_CLAUDE_PIDFILE: pidFile }, settings: { timeouts: { subtitles: 1 } } });
+  const r = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody() });
+  assert.equal(r.status, 504);
+  assert.equal(r.json.error.code, 'TIMEOUT');
+  const pids = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
+  pids.forEach((p) => allPids.add(p));
+  for (const pid of pids) await until(() => !isPidAlive(pid), `pid ${pid} 結束`);
+  const h = (await s.req({ path: '/api/status', headers: s.auth() })).json.history[0];
+  assert.equal(h.ok, false);
+  assert.equal(h.error.code, 'TIMEOUT');
+  assert.equal(typeof h.error.message, 'string');
+});
+
+test('排隊中用戶端斷線 → 取消，假替身只被啟動 1 次', async (t) => {
+  const hold = path.join(root, `hold-${Date.now()}-a`);
+  const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 } });
+  const first = s.raw({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody([{ id: 'a', text: '一' }]) });
+  await until(() => s.launches('json').length === 1, '第一筆開始執行');
+  const second = s.raw({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody([{ id: 'b', text: '二' }]) });
+  second.done.catch(() => {});
+  const status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  await until(async () => (await status()).queue.pending === 1, '第二筆排隊中');
+  second.req.destroy();
+  await until(async () => (await status()).queue.pending === 0, '伺服器發現斷線並取消');
+  fs.writeFileSync(hold, '');
+  const r1 = await first.done;
+  assert.equal(r1.status, 200);
+  const st = await status();
+  assert.deepEqual(st.queue, { active: 0, pending: 0, maxConcurrency: 1 });
+  assert.equal(s.launches('json').length, 1, '被取消的那筆沒有啟動 claude');
+  assert.ok(s.logs.some((l) => /翻譯取消/.test(l)));
+  assert.equal(st.history.length, 1, '取消的不進紀錄');
+});
+
+test('排隊期間把字幕模型改成 haiku → 排隊那筆仍以 sonnet 執行並寫進 sonnet 的快取鍵', async (t) => {
+  const hold = path.join(root, `hold-${Date.now()}-b`);
+  const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 } });
+  const cuesB = [{ id: 'b1', text: '二番目' }];
+  const first = s.raw({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody([{ id: 'a1', text: '一番目' }]) });
+  await until(() => s.launches('json').length === 1, '第一筆開始執行');
+  const second = s.raw({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody(cuesB) });
+  await until(async () => (await s.req({ path: '/api/status', headers: s.auth() })).json.queue.pending === 1, '第二筆排隊中');
+  const put = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { models: { subtitles: 'haiku' } } });
+  assert.equal(put.json.settings.models.subtitles, 'haiku');
+  fs.writeFileSync(hold, '');
+  assert.equal((await first.done).status, 200);
+  assert.equal((await second.done).status, 200);
+
+  const rows = s.launches('json');
+  assert.equal(rows.length, 2);
+  const modelOf = (row) => row.argv[row.argv.indexOf('--model') + 1];
+  assert.equal(modelOf(rows[1]), 'sonnet');
+  const input = { cues: cuesB, title: null, targetLang: 'zh-TW' };
+  const sonnetFile = s.srv.cache.fileFor(makeKey({ task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v1', input }));
+  const haikuFile = s.srv.cache.fileFor(makeKey({ task: 'subtitles', model: 'haiku', promptVersion: 'subtitles-v1', input }));
+  assert.ok(fs.existsSync(sonnetFile), '寫在 sonnet 的鍵下');
+  assert.equal(fs.existsSync(haikuFile), false);
+  const entry = JSON.parse(fs.readFileSync(sonnetFile, 'utf8'));
+  assert.equal(entry.model, 'sonnet');
+  assert.equal(entry.task, 'subtitles');
+
+  // 之後的新請求用 haiku
+  const third = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody(cuesB) });
+  assert.equal(third.headers['x-cache'], 'MISS');
+  assert.equal(modelOf(s.launches('json')[2]), 'haiku');
+});
+
+test('排隊滿了 → 503 QUEUE_FULL；close() → 排隊與執行中的都拿到 503 SHUTTING_DOWN，子程序清掉', async (t) => {
+  const hold = path.join(root, `hold-${Date.now()}-c`);
+  const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 }, maxPending: 1 });
+  const running = s.raw({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody([{ id: '1', text: 'a' }]) });
+  await until(() => s.launches('json').length === 1, '第一筆開始執行');
+  const queued = s.raw({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody([{ id: '2', text: 'b' }]) });
+  await until(async () => (await s.req({ path: '/api/status', headers: s.auth() })).json.queue.pending === 1, '第二筆排隊中');
+  const full = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody([{ id: '3', text: 'c' }]) });
+  assert.equal(full.status, 503);
+  assert.equal(full.json.error.code, 'QUEUE_FULL');
+
+  const childPid = s.launches('json')[0].pid;
+  assert.equal(isPidAlive(childPid), true);
+  await s.srv.close();
+  const [q, r] = await Promise.all([queued.done, running.done]);
+  assert.equal(q.status, 503);
+  assert.equal(q.json.error.code, 'SHUTTING_DOWN');
+  assert.equal(r.status, 503);
+  assert.equal(r.json.error.code, 'SHUTTING_DOWN');
+  await until(() => !isPidAlive(childPid), '執行中的子程序已清掉');
+  assert.equal(s.srv.children.size, 0);
+});
+
+test('隔離自檢不通過 → /translate 503、/health ok:false；/settings 與 /api/settings 照常', async (t) => {
+  const s = await startServer(t, { env: { FAKE_CLAUDE_INIT: JSON.stringify({ tools: ['Bash'] }) } });
+  const tr = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody() });
+  assert.equal(tr.status, 503);
+  assert.equal(tr.json.error.code, 'ISOLATION_CHECK_FAILED');
+  assert.equal(s.launches('json').length, 0, '沒有啟動翻譯');
+  const h = await s.req({ path: '/health', headers: s.auth() });
+  assert.equal(h.status, 200);
+  assert.equal(h.json.ok, false);
+  assert.equal(h.json.claudeVersion, FAKE_VERSION_LINE);
+  assert.match(h.json.error, /1 個工具/);
+  assert.equal((await s.req({ path: '/settings' })).status, 200);
+  assert.equal((await s.req({ path: '/api/settings', headers: s.auth() })).status, 200);
+  const st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  assert.equal(st.isolation.ok, false);
+  assert.equal(st.isolation.tools, 1);
+  assert.equal(st.history[0].error.code, 'ISOLATION_CHECK_FAILED');
+  assert.ok(s.logs.some((l) => /隔離自檢不通過/.test(l)));
+});
+
+test('找不到 claude → /health ok:false 附白話原因；伺服器照常啟動', async (t) => {
+  const s = await startServer(t, {
+    resolveCommand: () => { throw new ClaudeError('SPAWN_ERROR', '找不到 claude 可執行檔（測試）'); },
+  });
+  const h = await s.req({ path: '/health', headers: s.auth() });
+  assert.equal(h.json.ok, false);
+  assert.equal(h.json.claudeVersion, null);
+  assert.match(h.json.error, /找不到 claude/);
+  assert.equal((await s.req({ path: '/settings' })).status, 200);
+  const tr = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody() });
+  assert.equal(tr.status, 503);
+  assert.equal(tr.json.error.code, 'ISOLATION_CHECK_FAILED');
+});
+
+test('claude 版本變了 → 重新自檢', async (t) => {
+  const vfile = path.join(root, `version-${Date.now()}.txt`);
+  fs.writeFileSync(vfile, '1.0.0');
+  const s = await startServer(t, { env: { FAKE_CLAUDE_VERSION_FILE: vfile }, versionTtlOkMs: 0 });
+  let st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  assert.equal(st.isolation.checkedVersion, '1.0.0 (Claude Code)');
+  assert.equal(s.launches('stream-json').length, 1);
+  fs.writeFileSync(vfile, '2.0.0');
+  const h = await s.req({ path: '/health', headers: s.auth() });
+  assert.equal(h.json.ok, true);
+  assert.equal(h.json.claudeVersion, '2.0.0 (Claude Code)');
+  st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  assert.equal(st.isolation.checkedVersion, '2.0.0 (Claude Code)');
+  assert.equal(s.launches('stream-json').length, 2);
+});
+
+test('收尾：log 與回應都不含 token；所有假替身行程都已結束', async () => {
+  for (const logs of allServerLogs) {
+    for (const line of logs) for (const tok of allTokens) assert.ok(!line.includes(tok), `log 含 token：${line}`);
+  }
+  for (const body of allResponseBodies) {
+    if (body.includes('"settings"')) continue; // GET/PUT /api/settings 本來就回傳 token
+    for (const tok of allTokens) assert.ok(!body.includes(tok), '回應含 token');
+  }
+  assert.ok(allServerLogs.some((logs) => logs.some((l) => /伺服器已啟動：http:\/\/127\.0\.0\.1:\d+/.test(l))));
+  for (const f of allLogFiles) readLaunches(f);
+  assert.ok(allPids.size > 5);
+  await until(() => [...allPids].every((pid) => !isPidAlive(pid)), '所有假替身行程結束');
+});
