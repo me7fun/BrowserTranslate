@@ -283,6 +283,54 @@ test('uiLang：store.update 接受三個合法值並寫檔；非法值拒絕、�
 });
 
 // ---------------------------------------------------------------------------
+// 號碼牌總開關 ticketMode（預設關、只收布林）
+// ---------------------------------------------------------------------------
+
+test('ticketMode：預設 false、首次建檔即寫入；舊設定檔缺這欄 → 補 false', async () => {
+  assert.equal(defaultConfig().ticketMode, false);
+  const p = freshPath('ticket-create');
+  const { config } = await loadOrCreateConfig(p);
+  assert.equal(config.ticketMode, false);
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).ticketMode, false);
+
+  const old = freshPath('ticket-old');
+  fs.writeFileSync(old, JSON.stringify({ token: 'a'.repeat(64), concurrency: 3 }));
+  const r = await loadOrCreateConfig(old);
+  assert.equal(r.config.ticketMode, false);
+  assert.equal(r.config.concurrency, 3);
+
+  const on = freshPath('ticket-on');
+  fs.writeFileSync(on, JSON.stringify({ token: 'a'.repeat(64), ticketMode: true }));
+  assert.equal((await loadOrCreateConfig(on)).config.ticketMode, true);
+});
+
+test('ticketMode：非布林被拒（validateSettings、store.update、啟動讀檔）', async () => {
+  for (const v of [true, false]) assert.deepEqual(validateSettings({ ...validBase(), ticketMode: v }).errors, []);
+  for (const v of ['true', 1, 0, null, {}]) {
+    const r = validateSettings({ ...validBase(), ticketMode: v });
+    assert.deepEqual(r.errors.map((e) => e.path), ['ticketMode'], JSON.stringify(v));
+    assert.equal(r.errors[0].message, '必須是布林值（true 或 false）');
+  }
+  const { p, store } = await makeStore('ticket-update');
+  const before = fs.readFileSync(p);
+  await assert.rejects(store.update({ ticketMode: 'yes' }), (e) => e.code === 'INVALID_SETTINGS');
+  assert.deepEqual(fs.readFileSync(p), before);
+  const { settings } = await store.update({ ticketMode: true });
+  assert.equal(settings.ticketMode, true);
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).ticketMode, true);
+
+  const bad = freshPath('ticket-bad');
+  fs.writeFileSync(bad, JSON.stringify({ token: 'a'.repeat(64), ticketMode: 'on' }));
+  await assert.rejects(loadOrCreateConfig(bad), (e) => e.details.some((d) => d.path === 'ticketMode'));
+});
+
+test('ticketMode：sanitizePatch 放行（PUT /api/settings 可即時切換）', () => {
+  const r = sanitizePatch({ ticketMode: true });
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.patch, { ticketMode: true });
+});
+
+// ---------------------------------------------------------------------------
 // 影片字幕 subtitles 設定區
 // ---------------------------------------------------------------------------
 

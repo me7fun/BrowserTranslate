@@ -235,7 +235,9 @@ function formatUsage(envelope) {
 }
 
 // 同鍵進行中工作表：作用域是佇列（每個伺服器實例、每個測試各自一份），不開放外部注入。
-// entry = { key, started, settled, waiters: Set<{ resolve, reject }>, job }
+// entry = { key, started, settled, urgent, urgentWaiters, waiters: Set<{ resolve, reject }>, job }
+// urgent：進佇列時是否插隊（佇列工作建立前被升級時先記在這裡，enqueue 當下才讀）。
+// urgentWaiters：仍在等的 urgent 等待者有幾位（每位最多算 1）；取消到歸零且還沒開始 → 降回一般順序。
 const inflightByQueue = new WeakMap();
 function getInflightMap(queue) {
   let map = inflightByQueue.get(queue);
@@ -247,6 +249,20 @@ function getInflightMap(queue) {
 }
 
 const errorInfo = (err) => ({ code: err.code || 'INTERNAL_ERROR', message: err.message });
+
+// 把共用工作升為優先：還沒進佇列 → 記旗標；排隊中 → 佇列 promote；已開始或已結束 → false
+function promoteEntry(entry) {
+  if (entry.settled || entry.started) return false;
+  entry.urgent = true;
+  return entry.job ? entry.job.promote() : true;
+}
+
+// 最後一位 urgent 等待者離開：還沒開始的共用工作降回一般（排隊中 → 佇列 demote 回到原本的位置）
+function demoteEntry(entry) {
+  if (entry.settled || entry.started) return;
+  entry.urgent = false;
+  if (entry.job) entry.job.demote();
+}
 
 // 結算一個共用工作：先從表裡收掉（只收自己），再把結果或錯誤發給仍在等的每一位。可重入。
 function settleEntry(inflight, entry, ok, value) {
@@ -333,7 +349,7 @@ async function runSharedJob(entry, ctx) {
         record({ durationMs, cached: false, retried: Boolean(err.retried), ok: false, error: errorInfo(err) });
         throw err;
       }
-    });
+    }, { urgent: entry.urgent });
     // cache.set 在 taskFn 裡完成之後才走到這裡收掉 entry：後到的請求不是接上 entry，就是讀得到快取
     const value = await entry.job.promise;
     settleEntry(inflight, entry, true, value);
@@ -354,10 +370,13 @@ async function runSharedJob(entry, ctx) {
 }
 
 // deps: { store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions }
-// 回傳 { promise, cancel }；promise 成功值為 { cues, cached, retried, durationMs }。
+// opts: { urgent }——urgent 的工作在佇列裡插隊（可臨時多跑 1 個，見 queue.js）。
+// 回傳 { promise, cancel, promote }；promise 成功值為 { cues, cached, retried, durationMs }。
+// promote() 把這筆所在的共用工作升為優先（只對還沒開始的有效，回傳是否仍可能生效）。
 // 輸入不合法時同步丟 HttpError（不進紀錄）。
-// 同一個佇列上、快取鍵相同且正在讀快取／排隊／執行的請求共用同一份工作（只啟動一次 claude、只記一筆紀錄）。
-function translateSubtitles(body, deps) {
+// 同一個佇列上、快取鍵相同且正在讀快取／排隊／執行的請求共用同一份工作（只啟動一次 claude、只記一筆紀錄）；
+// 帶 urgent 的請求接上還沒開始的共用工作時會把它升級。
+function translateSubtitles(body, deps, opts = {}) {
   const req = validateRequest(body);
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
   const runClaude = deps.runClaude || runClaudeJson;
@@ -371,7 +390,7 @@ function translateSubtitles(body, deps) {
   const count = req.cues.length;
 
   if (count === 0) {
-    return { promise: Promise.resolve({ cues: [], cached: false, retried: false, durationMs: 0 }), cancel: () => false };
+    return { promise: Promise.resolve({ cues: [], cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
 
   // 快取鍵只看快照模型、提示詞版本與輸入：同步算好
@@ -381,6 +400,7 @@ function translateSubtitles(body, deps) {
   let cancelled = false;
   let entry = null;
   let waiter = null;
+  let urgent = opts.urgent === true; // 還沒接上共用工作前被 promote() 也記在這裡
   const cancelledError = () => Object.assign(new Error('排隊中的翻譯已取消（用戶端已中斷連線）'), { code: 'CANCELLED' });
 
   const promise = (async () => {
@@ -395,10 +415,14 @@ function translateSubtitles(body, deps) {
       if (existing) {
         entry = existing;
         entry.waiters.add(waiter);
+        if (urgent) {
+          entry.urgentWaiters += 1;
+          promoteEntry(entry);
+        }
         const q = queue.getStats();
         log.info(`[imt-lite] ${ts()} 翻譯共用進行中工作 task=${TASK} model=${model} cues=${count} started=${entry.started} waiters=${entry.waiters.size} active=${q.active} pending=${q.pending}`);
       } else {
-        entry = { key, started: false, settled: false, waiters: new Set([waiter]), job: null };
+        entry = { key, started: false, settled: false, urgent, urgentWaiters: urgent ? 1 : 0, waiters: new Set([waiter]), job: null };
         inflight.set(key, entry);
         runSharedJob(entry, {
           req, key, model, timeoutMs, promptVersion, count, store, cache, queue, history, log,
@@ -435,13 +459,24 @@ function translateSubtitles(body, deps) {
     if (last && entry.job && !entry.job.cancel()) return false;
     entry.waiters.delete(waiter);
     cancelled = true;
+    if (urgent) {
+      entry.urgentWaiters -= 1;
+      if (entry.urgentWaiters === 0) demoteEntry(entry);
+    }
     // 最後一位且佇列工作剛被取消：同步收掉 entry，緊接著送來的同鍵請求才不會接上這個已取消的工作
     if (last && entry.job) settleEntry(inflight, entry, true, null);
     waiter.reject(cancelledError());
     return true;
   };
 
-  return { promise, cancel };
+  const promote = () => {
+    if (cancelled) return false;
+    if (!entry) { urgent = true; return true; } // 還在等自檢：接上或登記共用工作時套用
+    if (!urgent) { urgent = true; entry.urgentWaiters += 1; } // 同一筆升級兩次只算一位
+    return promoteEntry(entry);
+  };
+
+  return { promise, cancel, promote };
 }
 
 module.exports = {

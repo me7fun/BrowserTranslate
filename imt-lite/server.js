@@ -17,11 +17,19 @@ const { TaskQueue, DEFAULT_MAX_PENDING } = require('./queue');
 const { TranslationHistory } = require('./history');
 const claude = require('./claude');
 const { ClaudeError } = claude;
-const { translateSubtitles } = require('./subtitles');
+const { translateSubtitles, validateRequest } = require('./subtitles');
 const { translateGlossary } = require('./glossary');
+const { createTicketTable, TICKET_ID_RE } = require('./tickets');
 
 const SHUTDOWN_WAIT_MS = 5000;
 const STATUS_BY_CODE = { QUEUE_FULL: 503, SHUTTING_DOWN: 503, ISOLATION_CHECK_FAILED: 503 };
+
+// 字幕「交件／取件」：交件最多等這麼久，結束了就直接回結果（快取命中走這條），否則發號碼牌
+const SUBMIT_GRACE_MS = 100;
+const POLL_WAIT_MS = 1000;      // 取件預設等待，也是交件回應裡建議腳本用的 pollWaitMs
+const MAX_POLL_WAIT_MS = 3000;
+const MAX_TICKET_LIST = 16;     // tickets／drop／urgent 各最多幾張
+const TICKET_PATHS = new Set(['/translate/subtitles/submit', '/translate/subtitles/poll']);
 
 const defaultLog = {
   info: (...a) => console.log(...a),
@@ -60,6 +68,67 @@ function errorBody(code, message, details) {
   return { error };
 }
 
+// 錯誤 → HTTP 狀態與內容。同步端點的錯誤回應與號碼牌的 error 結果共用這一份，狀態碼與 error.code 才會一致。
+// 回傳 null：CANCELLED（對方已斷線，沒有對象可回）。expected=false：未預期的錯誤，一律 500 INTERNAL_ERROR。
+function describeError(err) {
+  if (err && err.code === 'CANCELLED') return null;
+  const status = err && (err.status || STATUS_BY_CODE[err.code]);
+  if (!status) return { status: 500, body: errorBody('INTERNAL_ERROR', '伺服器內部錯誤'), expected: false };
+  return { status, body: errorBody(err.code, err.message, err.code === 'INVALID_SETTINGS' ? err.details : undefined), expected: true };
+}
+
+// ---- 交件／取件的欄位驗證（先驗完整份請求，再動號碼牌表；錯誤訊息只講欄位與第幾個，不含號碼牌）----
+const invalid = (message) => new HttpError(400, 'INVALID_REQUEST', message);
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+function checkTicketList(value, name, required) {
+  if (value === undefined && !required) return [];
+  if (!Array.isArray(value)) throw invalid(`${name} 必須是號碼牌陣列`);
+  if (required && value.length === 0) throw invalid(`${name} 至少要有 1 張號碼牌`);
+  if (value.length > MAX_TICKET_LIST) throw invalid(`${name} 最多 ${MAX_TICKET_LIST} 張（收到 ${value.length} 張）`);
+  value.forEach((v, i) => {
+    if (typeof v !== 'string' || !TICKET_ID_RE.test(v)) throw invalid(`${name}[${i}] 不是合法的號碼牌`);
+  });
+  return value;
+}
+
+// 交件：同步端點的內容＋選填 urgent（布林）、drop（號碼牌陣列）。urgent／drop 不傳給翻譯（也就不會進快取鍵）。
+function validateSubmitBody(body) {
+  if (!isPlainObject(body)) throw invalid('請求內容必須是 JSON 物件');
+  const { urgent, drop, ...translateBody } = body;
+  if (urgent !== undefined && typeof urgent !== 'boolean') throw invalid('urgent 必須是布林值（true 或 false）');
+  const dropIds = checkTicketList(drop, 'drop', false);
+  validateRequest(translateBody); // 其餘內容沿用同步端點的驗證（400／413）；translateSubtitles 會再驗一次
+  return { urgent: urgent === true, drop: dropIds, translateBody };
+}
+
+// 取件：{ tickets, waitMs?, drop?, urgent? }
+function validatePollBody(body) {
+  if (!isPlainObject(body)) throw invalid('請求內容必須是 JSON 物件');
+  const tickets = checkTicketList(body.tickets, 'tickets', true);
+  let waitMs = POLL_WAIT_MS;
+  if (body.waitMs !== undefined) {
+    if (!Number.isInteger(body.waitMs) || body.waitMs < 0 || body.waitMs > MAX_POLL_WAIT_MS) {
+      throw invalid(`waitMs 必須是 0 到 ${MAX_POLL_WAIT_MS} 之間的整數`);
+    }
+    waitMs = body.waitMs;
+  }
+  const drop = checkTicketList(body.drop, 'drop', false);
+  const urgent = checkTicketList(body.urgent, 'urgent', false);
+  return { tickets, waitMs, drop, urgent };
+}
+
+// 等 promise 最多 ms 毫秒：{ state: 'done', value } | { state: 'error', error } | { state: 'pending' }
+function settleWithin(promise, ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve({ state: 'pending' }), ms);
+    promise.then(
+      (value) => { clearTimeout(timer); resolve({ state: 'done', value }); },
+      (error) => { clearTimeout(timer); resolve({ state: 'error', error }); },
+    );
+  });
+}
+
 async function createServer(options = {}) {
   const {
     configPath = path.join(__dirname, 'config.json'),
@@ -78,6 +147,8 @@ async function createServer(options = {}) {
     versionTtlOkMs,
     versionTtlFailMs,
     shutdownWaitMs = SHUTDOWN_WAIT_MS,
+    ticketLimits,                     // 只供測試：號碼牌表的上限與時間（見 tickets.js）
+    submitGraceMs = SUBMIT_GRACE_MS,  // 只供測試覆寫；正式固定 100
   } = options;
 
   const { config, created } = await loadOrCreateConfig(configPath);
@@ -85,7 +156,8 @@ async function createServer(options = {}) {
   const cache = createCache(cacheDir);
   const queue = new TaskQueue({ maxConcurrency: config.concurrency, maxPending });
   const history = new TranslationHistory(20);
-  const children = new Set();           // 所有 claude 子程序（翻譯、版本查詢、自檢）
+  const tickets = createTicketTable({ limits: ticketLimits });
+  const children = new Set();          // 所有 claude 子程序（翻譯、版本查詢、自檢）
   const shutdownCtl = new AbortController();
 
   // 啟動解析只做一次並記住
@@ -209,6 +281,115 @@ async function createServer(options = {}) {
     job = translateSubtitles(body, subtitleDeps);
     const out = await job.promise;
     sendJson(res, 200, { cues: out.cues }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+  }
+
+  // ---- 字幕交件／取件（config.ticketMode 關著時兩條路徑在 handle() 就回 404）----
+  // log 只印數量與狀態：不印號碼牌 id、通行碼、字幕內文
+  const shuttingDownError = () => new ClaudeError('SHUTTING_DOWN', '伺服器正在關閉，不再接受翻譯');
+  const logSubmit = (result, extra = '') => {
+    log.info(`[imt-lite] ${ts()} 交件 result=${result}${extra} held=${tickets.stats().total}`);
+  };
+
+  // 交件：驗證 → drop → 保留號碼牌位置（沒位置 503，不啟動翻譯）→ 翻譯等 submitGraceMs →
+  // 結束了直接回結果（錯誤與同步端點相同），沒結束就發號碼牌 202。
+  async function handleSubmitSubtitles(req, res) {
+    security.requireToken(req, store.get().token);
+    if (shuttingDown) throw shuttingDownError();
+    security.requireJsonContentType(req);
+    // 斷線取消：發號碼牌之前比照同步端點取消還在排隊的工作；發了之後不取消（沒人領的由號碼牌表回收）
+    let job = null;
+    let issued = false;
+    let disconnected = false;
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        disconnected = true;
+        if (job && !issued) job.cancel();
+      }
+    });
+    const body = await security.readJsonBody(req);
+    if (disconnected) return;
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    if (shuttingDown) throw shuttingDownError(); // 讀內容期間開始關機
+    const { urgent, drop, translateBody } = validateSubmitBody(body);
+    tickets.drop(drop);
+    const slot = tickets.reserve();
+    if (!slot) {
+      logSubmit('full');
+      throw new HttpError(503, 'QUEUE_FULL', '等待取件的翻譯太多了，請稍後再試');
+    }
+    let outcome;
+    try {
+      job = translateSubtitles(translateBody, subtitleDeps, { urgent });
+      outcome = await settleWithin(job.promise, submitGraceMs);
+    } catch (err) {
+      slot.release();
+      throw err;
+    }
+    if (disconnected) { slot.release(); return; }
+    if (outcome.state === 'pending' && shuttingDown) {
+      // 等待期間開始關機：不發號碼牌，比照同步端點回 SHUTTING_DOWN（排隊中的已被佇列結束、執行中的會被殺）
+      slot.release();
+      throw shuttingDownError();
+    }
+    if (outcome.state === 'pending') {
+      // 未預期的錯誤在結束當下記一次（之後取件只回 500 INTERNAL_ERROR，不重複記）
+      const promise = job.promise.catch((err) => {
+        const d = describeError(err);
+        if (d && !d.expected) log.warn(`[imt-lite] ${ts()} 未預期的錯誤（號碼牌）：${err && err.stack ? err.stack : err}`);
+        throw err;
+      });
+      const id = slot.issue({ promise, cancel: job.cancel, promote: job.promote });
+      issued = true;
+      logSubmit('pending', ` cached=- urgent=${urgent}`);
+      sendJson(res, 202, { status: 'pending', ticket: id, pollWaitMs: POLL_WAIT_MS });
+      return;
+    }
+    slot.release();
+    if (outcome.state === 'error') {
+      logSubmit('error', ` code=${(outcome.error && outcome.error.code) || 'ERROR'} urgent=${urgent}`);
+      throw outcome.error;
+    }
+    const out = outcome.value;
+    logSubmit('done', ` cached=${out.cached} urgent=${urgent}`);
+    sendJson(res, 200, { status: 'done', cues: out.cues }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+  }
+
+  // 號碼牌表的一筆 → 取件回應的一筆
+  function toPollResult(r) {
+    if (r.state === 'done') return { ticket: r.id, status: 'done', cues: r.value.cues, cached: r.value.cached };
+    if (r.state === 'error') {
+      const d = describeError(r.error);
+      if (!d) return { ticket: r.id, status: 'unknown' }; // 工作被取消：當成不認得，腳本重新交件
+      return { ticket: r.id, status: 'error', httpStatus: d.status, error: { code: d.body.error.code, message: d.body.error.message } };
+    }
+    return { ticket: r.id, status: r.state }; // pending／unknown
+  }
+
+  // 取件：驗證 → drop → urgent → 標記被問過 → 有結果立刻回，否則等到任一張有結果／等滿 waitMs／斷線
+  async function handlePollSubtitles(req, res) {
+    security.requireToken(req, store.get().token);
+    if (shuttingDown) throw shuttingDownError();
+    security.requireJsonContentType(req);
+    const disconnect = new AbortController();
+    res.on('close', () => { if (!res.writableFinished) disconnect.abort(); });
+    const body = await security.readJsonBody(req);
+    if (disconnect.signal.aborted) return;
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    if (shuttingDown) throw shuttingDownError();
+    const { tickets: ids, waitMs, drop, urgent } = validatePollBody(body);
+    tickets.drop(drop);
+    tickets.promote(urgent);
+    tickets.touch(ids);
+    await tickets.wait(ids, waitMs, disconnect.signal);
+    if (disconnect.signal.aborted) return; // 結果留在表裡，下一筆取件領得到
+    const results = tickets.peek(ids).map(toPollResult);
+    sendJson(res, 200, { results });
+    if (res.writableEnded) tickets.markCollected(ids); // 真的送出了才算「已被領過」
+    const n = { done: 0, error: 0, pending: 0, unknown: 0 };
+    for (const r of results) n[r.status] += 1;
+    if (n.pending < results.length) {
+      log.info(`[imt-lite] ${ts()} 取件 tickets=${results.length} done=${n.done} error=${n.error} pending=${n.pending} unknown=${n.unknown} held=${tickets.stats().total}`);
+    }
   }
 
   // 人名對照表：結構與 handleTranslateSubtitles 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）
@@ -360,6 +541,8 @@ async function createServer(options = {}) {
   const routes = {
     '/health': { GET: handleHealth },
     '/translate/subtitles': { POST: handleTranslateSubtitles },
+    '/translate/subtitles/submit': { POST: handleSubmitSubtitles },
+    '/translate/subtitles/poll': { POST: handlePollSubtitles },
     '/translate/glossary': { POST: handleTranslateGlossary },
     '/settings': { GET: handleSettingsPage },
     '/userscript/translate.user.js': { GET: handleUserscript },
@@ -372,14 +555,13 @@ async function createServer(options = {}) {
 
   function sendError(req, res, err, pathname) {
     if (pathname === '/settings') security.applySettingsSecurityHeaders(res);
-    if (err && err.code === 'CANCELLED') return; // 對方已斷線，沒有對象可回
-    let status = err && (err.status || STATUS_BY_CODE[err.code]);
-    if (!status) {
+    const d = describeError(err);
+    if (!d) return; // CANCELLED：對方已斷線，沒有對象可回
+    if (!d.expected) {
       log.warn(`[imt-lite] ${ts()} 未預期的錯誤（${req.method} ${pathname}）：${err && err.stack ? err.stack : err}`);
-      return sendJson(res, 500, errorBody('INTERNAL_ERROR', '伺服器內部錯誤'));
     }
-    const headers = status === 413 ? { Connection: 'close' } : {};
-    sendJson(res, status, errorBody(err.code, err.message, err.code === 'INVALID_SETTINGS' ? err.details : undefined), headers);
+    const headers = d.status === 413 ? { Connection: 'close' } : {};
+    sendJson(res, d.status, d.body, headers);
   }
 
   async function handle(req, res) {
@@ -395,7 +577,9 @@ async function createServer(options = {}) {
         throw new HttpError(403, 'FORBIDDEN', hint);
       }
       const route = routes[pathname];
-      if (!route) throw new HttpError(404, 'NOT_FOUND', '找不到這個網址');
+      // 號碼牌總開關關著：交件／取件當作不存在（在通行碼與方法檢查之前，反應與舊伺服器相同）
+      const disabled = TICKET_PATHS.has(pathname) && store.get().ticketMode !== true;
+      if (!route || disabled) throw new HttpError(404, 'NOT_FOUND', '找不到這個網址');
       const fn = route[req.method];
       if (!fn) {
         res.setHeader('Allow', Object.keys(route).join(', '));
@@ -444,7 +628,11 @@ async function createServer(options = {}) {
       const deadline = Date.now() + shutdownWaitMs;
       const drained = queue.shutdown();   // ① 不再收新的、② 排隊中的全部以 SHUTTING_DOWN 結束
       shutdownCtl.abort();                // ③ 所有執行中的子程序（含自檢、版本查詢）殺樹
-      const pending = [drained, isolationPromise, ...activeHandlers].filter(Boolean);
+      // 叫醒等待中的取件（它們在 activeHandlers 裡，不叫醒會拖住關機）；先讓一輪事件迴圈過去，
+      // 排隊中被 ② 結束的號碼牌多半已轉成 error，取件照當時狀態回應
+      await new Promise((r) => setImmediate(r));
+      tickets.close();
+      const pending =[drained, isolationPromise, ...activeHandlers].filter(Boolean);
       await Promise.race([Promise.allSettled(pending), delay(Math.max(0, deadline - Date.now()))]);
       // 等子程序清單清空（④ 最多等到時限）
       while (children.size > 0 && Date.now() < deadline) await delay(25);

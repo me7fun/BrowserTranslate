@@ -759,3 +759,278 @@ test('流程：帶 glossary → 提示含 <glossary>；模型輸出通過驗證�
   assert.deepEqual(again.cues, r.cues);
   assert.equal(runs.length, 1);
 });
+
+// ---------------------------------------------------------------------------
+// 優先權：opts.urgent 傳進佇列；urgent 請求接上排隊中的共用工作時升級它；回傳物件的 promote()
+// （makeDeps 的佇列 maxConcurrency=1：先用一筆卡住名額，urgent 能用臨時名額立刻開始）
+// ---------------------------------------------------------------------------
+
+const textOf = (call) => JSON.parse(call.opts.prompt.match(/<input>\n([\s\S]*?)\n<\/input>/)[1]).cues[0].text;
+
+test('urgent：opts.urgent 傳到 queue.enqueue；沒帶時是一般工作', T, async () => {
+  const r = controlledRunner();
+  const queue = new TaskQueue({ maxConcurrency: 1, maxPending: 20 });
+  const seen = [];
+  const original = queue.enqueue.bind(queue);
+  queue.enqueue = (fn, opts) => { seen.push(opts); return original(fn, opts); };
+  const { deps } = makeDeps({ runClaude: r.runClaude, queue });
+  const blocker = translateSubtitles(OTHER('卡住名額'), deps);
+  await until(() => r.calls.length === 1, '先卡住名額');
+  const n = translateSubtitles(OTHER('一般'), deps);
+  const u = translateSubtitles(OTHER('跳轉目標'), deps, { urgent: true });
+  await until(() => r.calls.length === 2, 'urgent 用臨時名額開始');
+  assert.equal(textOf(r.calls[1]), '跳轉目標', 'urgent 先於排在前面的一般工作');
+  assert.deepEqual(seen.map((o) => Boolean(o && o.urgent)), [false, false, true]);
+  assert.deepEqual(deps.queue.getStats(), { active: 2, pending: 1, maxConcurrency: 1 });
+  r.calls[0].resolve();
+  r.calls[1].resolve();
+  await Promise.all([blocker.promise, u.promise]);
+  await until(() => r.calls.length === 3, '一般工作接著開始');
+  r.calls[2].resolve();
+  await n.promise;
+});
+
+test('urgent：接上同鍵排隊中的共用工作 → 該工作被升級並開始；claude 只啟動 1 次、兩筆都拿到譯文', T, async () => {
+  const r = controlledRunner();
+  const { deps, logs } = makeDeps({ runClaude: r.runClaude });
+  const blocker = translateSubtitles(OTHER('卡住名額'), deps);
+  await until(() => r.calls.length === 1, '先卡住名額');
+  const n = translateSubtitles(OTHER('先排隊的一般工作'), deps);
+  const a = translateSubtitles(sameBody(), deps);
+  await until(() => deps.queue.getStats().pending === 2, '兩個一般工作排隊中');
+  const b = translateSubtitles(sameBody(), deps, { urgent: true });
+  await until(() => r.calls.length === 2, '共用工作被升級後開始');
+  assert.ok(hasLog(logs, SHARED_RE), 'B 接上 A 的工作');
+  assert.equal(textOf(r.calls[1]), '同じ段', '升級的共用工作先於排在前面的一般工作');
+  r.calls[1].resolve();
+  const [ra, rb] = await Promise.all([a.promise, b.promise]);
+  assert.deepEqual(ra.cues, rb.cues);
+  r.calls[0].resolve();
+  await blocker.promise;
+  await until(() => r.calls.length === 3, '一般工作開始');
+  r.calls[2].resolve();
+  await n.promise;
+  await flush();
+  assert.equal(r.calls.length, 3, '同鍵只啟動 1 次');
+});
+
+test('promote()：排隊中 → true 並開始；已開始 → false；count=0 → false', T, async () => {
+  const r = controlledRunner();
+  const { deps } = makeDeps({ runClaude: r.runClaude });
+  const blocker = translateSubtitles(OTHER('卡住名額'), deps);
+  await until(() => r.calls.length === 1, '先卡住名額');
+  const n = translateSubtitles(OTHER('一般'), deps);
+  const a = translateSubtitles(OTHER('要升級的'), deps);
+  await until(() => deps.queue.getStats().pending === 2, '排隊中');
+  assert.equal(a.promote(), true);
+  await until(() => r.calls.length === 2, '升級後開始');
+  assert.equal(textOf(r.calls[1]), '要升級的');
+  assert.equal(a.promote(), false, '已開始');
+  for (const c of r.calls) c.resolve();
+  await Promise.all([blocker.promise, a.promise]);
+  await until(() => r.calls.length === 3, '一般工作開始');
+  r.calls[2].resolve();
+  await n.promise;
+  assert.equal(a.promote(), false, '已結束');
+  assert.equal(translateSubtitles({ cues: [] }, deps).promote(), false);
+});
+
+test('promote()：在讀快取期間（佇列工作還沒建立）或等隔離自檢期間呼叫 → 進佇列時就是 urgent', T, async () => {
+  // 讀快取期間
+  {
+    const r = controlledRunner();
+    let gate = null;
+    const cache = { get: async () => { if (gate) await gate.promise; return null; }, set: async () => {} };
+    const { deps } = makeDeps({ runClaude: r.runClaude, cache });
+    const blocker = translateSubtitles(OTHER('卡住名額'), deps);
+    await until(() => r.calls.length === 1, '先卡住名額');
+    const n = translateSubtitles(OTHER('一般'), deps);
+    await until(() => deps.queue.getStats().pending === 1, '一般工作排隊中');
+    gate = deferred();
+    const a = translateSubtitles(OTHER('讀快取中升級'), deps);
+    await flush();
+    assert.equal(a.promote(), true);
+    gate.resolve();
+    await until(() => r.calls.length === 2, '進佇列就用臨時名額開始');
+    assert.equal(textOf(r.calls[1]), '讀快取中升級');
+    for (const c of r.calls) c.resolve();
+    await Promise.all([blocker.promise, a.promise]);
+    await until(() => r.calls.length === 3, '一般工作開始');
+    r.calls[2].resolve();
+    await n.promise;
+  }
+  // 等隔離自檢期間
+  {
+    const r = controlledRunner();
+    let gate = null;
+    const ensureIsolation = async () => { if (gate) await gate.promise; };
+    const { deps } = makeDeps({ runClaude: r.runClaude, ensureIsolation });
+    const blocker = translateSubtitles(OTHER('卡住名額'), deps);
+    await until(() => r.calls.length === 1, '先卡住名額');
+    const n = translateSubtitles(OTHER('一般'), deps);
+    await until(() => deps.queue.getStats().pending === 1, '一般工作排隊中');
+    gate = deferred();
+    const a = translateSubtitles(OTHER('自檢中升級'), deps);
+    await flush();
+    assert.equal(a.promote(), true);
+    const g = gate;
+    gate = null; // 之後（runClaude 前的再確認）不再卡
+    g.resolve();
+    await until(() => r.calls.length === 2, '進佇列就用臨時名額開始');
+    assert.equal(textOf(r.calls[1]), '自檢中升級');
+    for (const c of r.calls) c.resolve();
+    await Promise.all([blocker.promise, a.promise]);
+    await until(() => r.calls.length === 3, '一般工作開始');
+    r.calls[2].resolve();
+    await n.promise;
+  }
+});
+
+test('urgent 等待者取消、只剩一般等待者 → 還沒開始的共用工作降回一般順序（回到原本到達的位置，不是最後）', T, async () => {
+  const r = controlledRunner();
+  const { deps, logs } = makeDeps({ runClaude: r.runClaude });
+  const blocker = translateSubtitles(OTHER('卡住名額'), deps);
+  await until(() => r.calls.length === 1, '先卡住名額');
+  const temp = translateSubtitles(OTHER('佔住臨時名額'), deps, { urgent: true });
+  await until(() => r.calls.length === 2, 'urgent 佔住臨時名額');
+  const n1 = translateSubtitles(OTHER('一般一'), deps);
+  const a = translateSubtitles(sameBody(), deps);
+  const n2 = translateSubtitles(OTHER('一般二'), deps);
+  await until(() => deps.queue.getStats().pending === 3, '三個一般工作排隊中（一般一、同じ段、一般二）');
+  const b = translateSubtitles(sameBody(), deps, { urgent: true });
+  b.promise.catch(() => {});
+  await until(() => hasLog(logs, SHARED_RE), 'urgent 的 B 接上 A 的工作（升級）');
+  assert.equal(b.cancel(), true);
+  await assert.rejects(b.promise, (e) => e.code === 'CANCELLED');
+  r.calls[0].resolve();
+  r.calls[1].resolve();
+  await Promise.all([blocker.promise, temp.promise]);
+  const order = [];
+  for (let i = 2; i < 5; i += 1) {
+    await until(() => r.calls.length === i + 1, `第 ${i + 1} 個開始`);
+    order.push(textOf(r.calls[i]));
+    r.calls[i].resolve();
+  }
+  assert.deepEqual(order, ['一般一', '同じ段', '一般二'], '被放棄的跳轉目標不該留在 urgent 區');
+  await Promise.all([n1.promise, a.promise, n2.promise]);
+});
+
+test('降級時機：還有 urgent 等待者就不降；同一筆 promote() 兩次只算一位；建立者是 urgent 也一樣；讀快取期間降級 → 以一般工作進佇列', T, async () => {
+  {
+    const r = controlledRunner();
+    const { deps } = makeDeps({ runClaude: r.runClaude });
+    const blocker = translateSubtitles(OTHER('卡住名額'), deps);
+    await until(() => r.calls.length === 1, '先卡住名額');
+    const temp = translateSubtitles(OTHER('佔住臨時名額'), deps, { urgent: true });
+    await until(() => r.calls.length === 2, 'urgent 佔住臨時名額');
+    const n1 = translateSubtitles(OTHER('一般一'), deps);
+    await until(() => deps.queue.getStats().pending === 1, '一般一排隊中');
+    const a = translateSubtitles(sameBody(), deps, { urgent: true }); // 建立者就是 urgent
+    a.promise.catch(() => {});
+    await until(() => deps.queue.getStats().pending === 2, '同じ段以 urgent 排隊（臨時名額被佔住）');
+    const n2 = translateSubtitles(OTHER('一般二'), deps);
+    const c = translateSubtitles(sameBody(), deps);
+    const d = translateSubtitles(sameBody(), deps);
+    c.promise.catch(() => {});
+    await until(() => deps.queue.getStats().pending === 3, '一般二排隊中');
+    await flush();
+    assert.equal(c.promote(), true);
+    assert.equal(c.promote(), true);
+    assert.equal(a.cancel(), true); // 還有 C 是 urgent：不降
+    assert.equal(c.cancel(), true); // C 只算一位：歸零 → 降回一般
+    r.calls[0].resolve();
+    r.calls[1].resolve();
+    await Promise.all([blocker.promise, temp.promise]);
+    const order = [];
+    for (let i = 2; i < 5; i += 1) {
+      await until(() => r.calls.length === i + 1, `第 ${i + 1} 個開始`);
+      order.push(textOf(r.calls[i]));
+      r.calls[i].resolve();
+    }
+    assert.deepEqual(order, ['一般一', '同じ段', '一般二']);
+    await Promise.all([n1.promise, n2.promise, d.promise]);
+  }
+  // 卡住名額＋佔住臨時名額＋排一個「一般一」，再由 urgent 的 A 建立「同じ段」（臨時名額被佔住 → 排在一般一之前）
+  const occupied = async () => {
+    const r = controlledRunner();
+    const { deps } = makeDeps({ runClaude: r.runClaude });
+    const blocker = translateSubtitles(OTHER('卡住名額'), deps);
+    await until(() => r.calls.length === 1, '先卡住名額');
+    const temp = translateSubtitles(OTHER('佔住臨時名額'), deps, { urgent: true });
+    await until(() => r.calls.length === 2, 'urgent 佔住臨時名額');
+    const n1 = translateSubtitles(OTHER('一般一'), deps);
+    await until(() => deps.queue.getStats().pending === 1, '一般一排隊中');
+    const a = translateSubtitles(sameBody(), deps, { urgent: true });
+    a.promise.catch(() => {});
+    await until(() => deps.queue.getStats().pending === 2, '同じ段以 urgent 排隊');
+    return { r, deps, blocker, temp, n1, a };
+  };
+  {
+    // 建立者是唯一的 urgent：它取消 → 降級
+    const { r, deps, blocker, temp, n1, a } = await occupied();
+    const d = translateSubtitles(sameBody(), deps);
+    await flush();
+    assert.equal(a.cancel(), true);
+    r.calls[0].resolve();
+    r.calls[1].resolve();
+    await Promise.all([blocker.promise, temp.promise]);
+    await until(() => r.calls.length === 3, '名額空出來');
+    assert.equal(textOf(r.calls[2]), '一般一', '建立者取消後同じ段已降回一般');
+    r.calls[2].resolve();
+    await until(() => r.calls.length === 4, '同じ段開始');
+    r.calls[3].resolve();
+    await Promise.all([n1.promise, d.promise]);
+  }
+  {
+    // 建立者取消，但還有升級過的 C：維持 urgent（只放行卡住名額那筆、臨時名額仍被佔住，同じ段照樣先開始）
+    const { r, deps, blocker, temp, n1, a } = await occupied();
+    const c = translateSubtitles(sameBody(), deps);
+    const d = translateSubtitles(sameBody(), deps);
+    await flush();
+    assert.equal(c.promote(), true);
+    assert.equal(a.cancel(), true);
+    r.calls[0].resolve();
+    await blocker.promise;
+    await until(() => r.calls.length === 3, '名額空出一個');
+    assert.equal(textOf(r.calls[2]), '同じ段', '還有 urgent 等待者：不降級');
+    for (const x of r.calls.slice(1)) x.resolve();
+    await Promise.all([temp.promise, c.promise, d.promise]);
+    await until(() => r.calls.length === 4, '一般一開始');
+    r.calls[3].resolve();
+    await n1.promise;
+  }
+  {
+    // 讀快取期間（佇列工作還沒建立）urgent 等待者接上又取消 → 進佇列時是一般工作，不用臨時名額
+    const r = controlledRunner();
+    let gate = null;
+    const cache = { get: async () => { if (gate) await gate.promise; return null; }, set: async () => {} };
+    const { deps, logs } = makeDeps({ runClaude: r.runClaude, cache });
+    const blocker = translateSubtitles(OTHER('卡住名額'), deps);
+    await until(() => r.calls.length === 1, '先卡住名額');
+    gate = deferred();
+    const a = translateSubtitles(sameBody(), deps);
+    await flush();
+    const b = translateSubtitles(sameBody(), deps, { urgent: true });
+    b.promise.catch(() => {});
+    await until(() => hasLog(logs, SHARED_RE), 'B 接上讀快取中的工作');
+    assert.equal(b.cancel(), true);
+    gate.resolve();
+    await until(() => deps.queue.getStats().pending === 1, '以一般工作排隊');
+    await flush();
+    assert.equal(r.calls.length, 1, '沒有用臨時名額開始');
+    r.calls[0].resolve();
+    await blocker.promise;
+    await until(() => r.calls.length === 2, '名額空出來才開始');
+    r.calls[1].resolve();
+    await a.promise;
+  }
+});
+
+test('urgent／drop 欄位不影響驗證與快取鍵', async () => {
+  const { deps, keys } = recordingDeps();
+  await translateSubtitles({ cues: ONE_CUE }, deps).promise;
+  const r = await translateSubtitles({ cues: ONE_CUE, urgent: true, drop: ['a'.repeat(24)] }, deps, { urgent: true }).promise;
+  assert.equal(keys[1], keys[0]);
+  assert.equal(r.cached, true);
+  assert.deepEqual(cacheInput(validateRequest({ cues: ONE_CUE, urgent: true, drop: [] })), cacheInput(validateRequest({ cues: ONE_CUE })));
+});

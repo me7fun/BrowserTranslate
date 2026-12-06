@@ -20,6 +20,9 @@ function defaultConfig() {
     port: 8787,
     token: '',
     concurrency: 2,
+    // 字幕「交件／取件」端點的總開關（只在 config.json 或 PUT /api/settings 改，設定頁不顯示）。
+    // false 時兩個端點回 404，新腳本自動退回同步送法。
+    ticketMode: false,
     timeouts: { subtitles: 180, image: 120, live: 60 },
     models: { subtitles: 'sonnet', image: 'opus', live: 'haiku' },
     general: {
@@ -133,6 +136,7 @@ function validateSettings(input) {
     errors.push({ path: 'token', message: '通行碼遺失或格式不正確' });
   }
   checkInt(errors, 'concurrency', value.concurrency, 1, 16);
+  checkBool(errors, 'ticketMode', value.ticketMode);
 
   for (const group of ['timeouts', 'models']) {
     if (!isPlainObject(value[group])) {
