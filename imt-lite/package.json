@@ -1,0 +1,8 @@
+{
+  "name": "imt-lite",
+  "private": true,
+  "description": "本機翻譯伺服器與設定頁。不安裝任何套件；這個檔只用來固定測試指令。",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}
