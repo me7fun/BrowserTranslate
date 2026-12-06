@@ -90,6 +90,7 @@ test('settingsView：只抽需要的欄位、逐欄驗證、不合法用預設�
     primeVideo: false, skipIfTargetLang: false, offsetMs: -500, bottomPercent: 25,
     translation: { fontPercent: 150, color: '#abcdef', bgOpacity: 0 },
     source: { fontPercent: 80, color: '#d0d0d0', bgOpacity: 60 },
+    concurrency: 2,
   });
   assert.ok(!JSON.stringify(v).includes(secret));
   const d = us.settingsView(null);
@@ -98,6 +99,7 @@ test('settingsView：只抽需要的欄位、逐欄驗證、不合法用預設�
     primeVideo: true, skipIfTargetLang: true, offsetMs: 0, bottomPercent: 10,
     translation: { fontPercent: 100, color: '#ffffff', bgOpacity: 60 },
     source: { fontPercent: 80, color: '#d0d0d0', bgOpacity: 60 },
+    concurrency: 2,
   });
   const odd = us.settingsView({ general: { targetLang: 'fr', uiLang: 'toString', displayMode: 'x' }, subtitles: { offsetMs: 1.5, bottomPercent: 41 } });
   assert.equal(odd.targetLang, 'zh-TW');
@@ -105,6 +107,16 @@ test('settingsView：只抽需要的欄位、逐欄驗證、不合法用預設�
   assert.equal(odd.displayMode, 'dual');
   assert.equal(odd.offsetMs, 0);
   assert.equal(odd.bottomPercent, 10);
+});
+
+test('settingsView：concurrency（伺服器同時翻幾段）要是 1–16 的整數，再限制在 1–4；讀不到或不合法用 2', () => {
+  const c = (v) => us.settingsView({ concurrency: v }).concurrency;
+  assert.equal(c(1), 1);
+  assert.equal(c(3), 3);
+  assert.equal(c(4), 4);
+  assert.equal(c(5), 4, '超過 4 限制在 4');
+  assert.equal(c(16), 4);
+  for (const bad of [0, 17, 2.5, '3', null, undefined, NaN, -1]) assert.equal(c(bad), 2, String(bad));
 });
 
 test('featureDecision：使用者關 → off；設定未讀 → unknown；Prime Video 關或網域停用 → off；其餘 on', () => {

@@ -203,14 +203,18 @@ function harness({ random = 0, maxInFlight } = {}) {
   const chunkEvents = [];
   const statuses = [];
   const deps = {
-    send(chunk) {
+    send(chunk, opts) {
       let resolve;
       let reject;
       const promise = new Promise((a, b) => { resolve = a; reject = b; });
-      const rec = { index: chunk.index, chunk, resolve, reject, aborted: 0 };
+      const rec = { index: chunk.index, chunk, resolve, reject, aborted: 0, opts, promoted: 0 };
       sent.push(rec);
       // h.onAbort（選填）：abort 當下同步呼叫，用來模擬 abort 觸發的重入
-      return { promise, abort: () => { rec.aborted++; if (typeof h.onAbort === 'function') h.onAbort(rec); } };
+      return {
+        promise,
+        abort: () => { rec.aborted++; if (typeof h.onAbort === 'function') h.onAbort(rec); },
+        promote: () => { rec.promoted++; },
+      };
     },
     setTimer(fn, ms) { const id = nextTimer++; timers.set(id, { fn, ms }); return id; },
     clearTimer(id) { timers.delete(id); },
@@ -755,4 +759,79 @@ test('排程器：send 同步丟例外或回傳格式不對 → 該段失敗（s
   s.start(mkChunks(4), 0);
   assert.deepEqual(events, [[0, { ok: false, reason: 'send-error' }], [1, { ok: false, reason: 'send-error' }]]);
   assert.deepEqual(s.getState().inFlight, [2, 3]);
+});
+
+// ---------------------------------------------------------------------------
+// 號碼牌模式的兩個掛點（計畫 imt-lite-ticket 第 5 節）：send 的第二個參數 { urgent }、seek 時對在飛的目標段 promote
+// ---------------------------------------------------------------------------
+
+test('排程器：只有 seek() 的目標段帶 urgent；start() 的第一段、正常往後翻、被取消後重送、retryFailed() 都不帶', async () => {
+  const h = harness();
+  h.s.start(mkChunks(6), 0);
+  assert.deepEqual(h.sent.map((r) => [r.index, r.opts]), [[0, { urgent: false }], [1, { urgent: false }]], '開播的第一段不是 urgent');
+  h.s.seek(4);
+  assert.deepEqual(h.sent.slice(2).map((r) => [r.index, r.opts.urgent]), [[4, true], [5, false]], '只有跳轉的目標段是 urgent');
+  await h.ok(h.sent[2]);                        // 段 4 完成 → 補被取消的段 0
+  await h.err(h.sent[3], E.bad);                // 段 5 失敗 → 補段 1
+  for (let k = 4; k < h.sent.length; k++) await h.ok(h.sent[k]);
+  assert.deepEqual(h.order(), [0, 1, 4, 5, 0, 1, 2, 3]);
+  assert.ok(h.sent.slice(4).every((r) => r.opts.urgent === false), '被取消後重送、往後翻的段都不是 urgent');
+  assert.equal(h.last().state, 'partial');
+  assert.equal(h.s.retryFailed(), 1);
+  assert.deepEqual([h.sent[8].index, h.sent[8].opts], [5, { urgent: false }], 'retryFailed 不帶 urgent');
+});
+
+test('排程器：seek 的目標段已在飛 → 呼叫它的 promote（只叫它的），不重送；空出的槽補的段不是 urgent', async () => {
+  const h = harness();
+  h.s.start(mkChunks(6), 0);
+  h.s.seek(1);
+  assert.deepEqual(h.sent.map((r) => r.promoted), [0, 1, 0]);
+  assert.deepEqual([h.sent[2].index, h.sent[2].opts], [2, { urgent: false }]);
+  h.s.seek(4);                                  // 目標段 pending → 不 promote 任何人
+  assert.deepEqual(h.sent.map((r) => r.promoted), [0, 1, 0, 0, 0]);
+  assert.deepEqual(h.sent.slice(3).map((r) => [r.index, r.opts.urgent]), [[4, true], [5, false]]);
+  // send 回傳的控制柄沒有 promote（同步送法）→ 照常運作
+  const sent = [];
+  const s = us.createScheduler({
+    send: (chunk, opts) => { sent.push([chunk.index, opts.urgent]); return { promise: new Promise(() => {}), abort() {} }; },
+    setTimer: () => 1, clearTimer: () => {}, random: () => 0, onChunk: () => {}, onStatus: () => {},
+  });
+  s.start(mkChunks(4), 0);
+  s.seek(1);
+  assert.deepEqual(sent, [[0, false], [1, false], [2, false]]);
+});
+
+test('排程器：seek 的目標段當下沒送出（done／waiting／failed）→ urgent 不殘留，之後計時器重送或 retryFailed 都不帶 urgent', async () => {
+  // waiting：等重試的段，計時器到了才重送
+  {
+    const h = harness();
+    h.s.start(mkChunks(6), 0);
+    await h.err(h.sent[0], E.srvTimeout);       // 段 0 等 3 秒；段 1、2 在飛
+    h.s.seek(0);
+    await h.fireTimers();                       // 段 0 回到佇列最前面，等在飛的空出名額
+    await h.ok(h.sent[1]);
+    const re = h.sent.filter((r) => r.index === 0);
+    assert.equal(re.length, 2);
+    assert.deepEqual(re[1].opts, { urgent: false });
+  }
+  // failed：之後 retryFailed
+  {
+    const h = harness();
+    h.s.start(mkChunks(6), 0);
+    await h.err(h.sent[0], E.bad);
+    h.s.seek(0);
+    h.s.retryFailed(0);
+    await h.ok(h.sent[1]);
+    const re = h.sent.filter((r) => r.index === 0);
+    assert.equal(re.length, 2);
+    assert.deepEqual(re[1].opts, { urgent: false });
+  }
+  // done：跳到已完成的段，之後 start 新的一集
+  {
+    const h = harness();
+    h.s.start(mkChunks(6), 0, { done: [4] });
+    h.s.seek(4);
+    h.s.start(mkChunks(6), 4);
+    assert.deepEqual(h.sent.slice(-2).map((r) => [r.index, r.opts.urgent]), [[4, false], [5, false]]);
+  }
 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.4.0
+// @version      0.5.0
 // @match        https://www.primevideo.com/*
 // @match        https://*.amazon.co.jp/*video*
 // @match        https://*.amazon.com/*video*
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -910,6 +910,7 @@ function createScheduler(deps) {
   let current = 0;
   let inFlight = 0;
   let sendSeq = 0;
+  let urgentIndex = -1;   // seek() 的目標段：只有它送出時帶 { urgent: true }（seek 結束就清掉，不殘留）
 
   function report(e) {
     if (typeof d.onError !== 'function') return;
@@ -956,6 +957,7 @@ function createScheduler(deps) {
     }
     inFlight = 0;
     queue = [];
+    urgentIndex = -1;
   }
 
   function requeue() {
@@ -973,14 +975,17 @@ function createScheduler(deps) {
     const x = info[i];
     const myGen = gen;
     let handle = null;
-    try { handle = send(chunks[i]); } catch (e) { report(e); }
+    const urgent = i === urgentIndex;
+    if (urgent) urgentIndex = -1;
+    try { handle = send(chunks[i], { urgent }); } catch (e) { report(e); }
     if (myGen !== gen) return; // send 裡面呼叫了 stop／start
     if (!handle || !handle.promise || typeof handle.promise.then !== 'function') {
       x.status = 'failed';
       call(d.onChunk, i, { ok: false, reason: 'send-error' });
       return;
     }
-    const req = { abort: handle.abort, seq: ++sendSeq };   // seq：交給傳輸層的先後（seek 判斷誰排在目標段前面）
+    // seq：交給傳輸層的先後（seek 判斷誰排在目標段前面）；promote：號碼牌模式下把在飛的目標段升為優先（同步送法沒有）
+    const req = { abort: handle.abort, promote: handle.promote, seq: ++sendSeq };
     x.status = 'inflight';
     x.req = req;
     inFlight++;
@@ -1119,9 +1124,17 @@ function createScheduler(deps) {
         try { if (typeof r.abort === 'function') r.abort(); } catch (e) { report(e); }
       }
       if (myGen !== gen || halted) return;
+      // 目標段已在飛：請傳輸層把它升為優先（號碼牌模式才有 promote）
+      const tr = st === 'inflight' ? target.req : null;
+      if (tr && typeof tr.promote === 'function') {
+        try { tr.promote(); } catch (e) { report(e); }
+        if (myGen !== gen || halted) return;
+      }
     }
+    urgentIndex = current;
     requeue();
     pump();
+    urgentIndex = -1;   // 目標段這次沒送出（done／waiting／failed）→ 不留到之後
   }
 
   // 失敗的段重新排入（重試與退避額度重算）。停止狀態下呼叫＝恢復：失敗與還沒送的都重新排入，已完成的不重送。
@@ -1170,6 +1183,295 @@ function createScheduler(deps) {
   }
 
   return { start, seek, retryFailed, stop, getState };
+}
+
+// ---------------------------------------------------------------------------
+// 號碼牌傳輸層（計畫 imt-lite-ticket 第 4 節）：把「交件＋取件」包成排程器 send 的介面。
+// 瀏覽器對本機伺服器一次只放行一筆請求，所以這裡自己排隊：同一時間只發一筆，交件（urgent 先）優先於取件，
+// 但手上有號碼牌時每連續 2 筆交件插一筆不等待的取件。取件循環由上一筆的回呼直接接續（不靠計時器）。
+// 伺服器回 404（舊伺服器或 ticketMode 關著）→ 全部以 { kind: 'unsupported' } reject，之後 supported() === false。
+// ---------------------------------------------------------------------------
+
+const TICKET_SUBMIT_PATH = '/translate/subtitles/submit';
+const TICKET_POLL_PATH = '/translate/subtitles/poll';
+const TICKET_SUBMIT_TIMEOUT_MS = 10 * 1000;
+const TICKET_POLL_EXTRA_MS = 8 * 1000;          // 取件逾時＝waitMs＋這個
+const TICKET_POLL_WAIT_MS = 1000;               // 交件回應沒給 pollWaitMs 時用
+const TICKET_POLL_WAIT_MIN_MS = 200;
+const TICKET_POLL_WAIT_MAX_MS = 3000;           // 與伺服器 waitMs 的上限相同
+const TICKET_LIST_MAX = 16;                     // tickets／drop／urgent 每筆各最多幾個（與伺服器相同）
+const TICKET_SUBMITS_PER_POLL = 2;              // 手上有號碼牌時，連續幾筆交件後必須插一筆取件
+const TICKET_POLL_TIMEOUTS_MAX = 2;             // 取件連續逾時幾次就當成連不上
+const TICKET_ID_RE = /^[0-9a-f]{24}$/;
+
+function clampPollWait(v) {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return TICKET_POLL_WAIT_MS;
+  return Math.round(Math.min(Math.max(v, TICKET_POLL_WAIT_MIN_MS), TICKET_POLL_WAIT_MAX_MS));
+}
+
+// deps: { request, setTimer, clearTimer, now, onDiag, pollWaitMs=1000, deadlineMs=TRANSLATE_TIMEOUT_MS }
+// request(path, body, timeoutMs, cb)：單筆請求，回傳可 abort() 的控制柄；cb 收到 { status, json, xCache, failure, keyHash? }
+//   （keyHash＝送出時的通行碼雜湊，由呼叫端的包裝帶回；傳輸層原樣附在 http 錯誤上，不看內容）
+// 對外：send(body, { urgent }) → { promise, abort, promote }、supported()（true／false／null＝還不知道）、reset()
+function createTicketTransport(deps) {
+  const d = deps || {};
+  const request = d.request;
+  const setTimer = d.setTimer;
+  const clearTimer = d.clearTimer;
+  const now = typeof d.now === 'function' ? d.now : () => 0;
+  const deadlineMs = Number.isFinite(d.deadlineMs) && d.deadlineMs > 0 ? d.deadlineMs : TRANSLATE_TIMEOUT_MS;
+  let pollWaitMs = clampPollWait(d.pollWaitMs === undefined ? TICKET_POLL_WAIT_MS : d.pollWaitMs);
+
+  let gen = 0;
+  let supportedState = null;
+  const active = new Set();   // 還沒有結果的 send（Set 保留建立順序）
+  let queue = [];             // 待交件（urgent 在前）
+  const held = new Map();     // 號碼牌 → send
+  let dropList = [];          // 要請伺服器丟掉的號碼牌（送達才移除）
+  let urgentList = [];        // 要請伺服器升級的號碼牌（只隨取件帶出；送達才移除）
+  let busy = null;            // 在飛的那一筆 { gen, done, handle }
+  let submitsSincePoll = 0;
+  let pollTimeouts = 0;
+
+  function diag(data) {
+    if (typeof d.onDiag !== 'function') return;
+    try { d.onDiag('ticket', data); } catch (_) { /* 診斷失敗不影響傳輸 */ }
+  }
+
+  function addUnique(list, id) { if (list.indexOf(id) === -1) list.push(id); }
+  function without(list, ids) { return list.filter((x) => ids.indexOf(x) === -1); }
+
+  // urgent 排在所有一般交件前面；front＝排在同一類的最前面（unknown 重新交件用）
+  function enqueue(job, front) {
+    const firstNormal = queue.findIndex((j) => !j.urgent);
+    const normalAt = firstNormal === -1 ? queue.length : firstNormal;
+    let k;
+    if (job.urgent) k = front ? 0 : normalAt;
+    else k = front ? normalAt : queue.length;
+    queue.splice(k, 0, job);
+  }
+
+  // 結束一筆（只結束一次）：清總期限計時器、從待發與手上的號碼牌移除
+  function finish(job, ok, value) {
+    if (job.settled) return;
+    job.settled = true;
+    active.delete(job);
+    if (job.timer !== null) {
+      const t = job.timer;
+      job.timer = null;
+      try { clearTimer(t); } catch (_) { /* 忽略 */ }
+    }
+    const qi = queue.indexOf(job);
+    if (qi !== -1) queue.splice(qi, 1);
+    if (job.ticket !== null && held.get(job.ticket) === job) held.delete(job.ticket);
+    if (ok) job.resolve(value);
+    else job.reject(value);
+  }
+
+  // 呼叫端放棄（abort）或總期限到：已有號碼牌 → 進 drop；交件在飛 → settled 之後晚到的 202 會進 drop
+  function abandon(job, err) {
+    if (job.settled) return;
+    if (job.state === 'held') addUnique(dropList, job.ticket);
+    finish(job, false, err);
+  }
+
+  function promoteJob(job) {
+    if (job.settled) return;
+    if (job.state === 'queued') {
+      if (job.urgent) return;
+      queue.splice(queue.indexOf(job), 1);
+      job.urgent = true;
+      enqueue(job, false);
+    } else if (job.state === 'submitting') {
+      job.promoteLate = true;
+    } else if (job.state === 'held') {
+      addUnique(urgentList, job.ticket);
+    }
+  }
+
+  // 和同步送法相同形狀的錯誤
+  function errorOf(r) {
+    if (r.failure) return { kind: String(r.failure) };
+    const e = { kind: 'http', status: Number(r.status) || 0, code: errorCodeOf(r.json) || '' };
+    if (r.keyHash !== undefined) e.keyHash = r.keyHash;
+    return e;
+  }
+
+  function failHeld(err) {
+    for (const job of [...active]) if (job.state === 'held') finish(job, false, err);
+  }
+
+  function markUnsupported() {
+    supportedState = false;
+    queue = [];
+    held.clear();
+    dropList = [];
+    urgentList = [];
+    for (const job of [...active]) finish(job, false, { kind: 'unsupported' });   // 照 send 的先後
+  }
+
+  function dispatch(op, path, body, timeoutMs, onReply) {
+    const t0 = now();
+    const req = { gen, done: false, handle: null };
+    busy = req;
+    const cb = (raw) => {
+      if (req.done) return;
+      req.done = true;
+      if (req.gen !== gen) return;   // reset 之前的請求：丟棄
+      if (busy === req) busy = null;
+      const r = raw && typeof raw === 'object' ? raw : { status: 0, failure: 'network' };
+      onReply(r);
+      diag({ op, status: Number(r.status) || 0, held: held.size, ms: Math.round(now() - t0) });
+      pump();
+    };
+    try {
+      req.handle = request(path, body, timeoutMs, cb);
+    } catch (_) {
+      cb({ status: 0, failure: 'network' });
+    }
+  }
+
+  function sendSubmit(job) {
+    job.state = 'submitting';
+    submitsSincePoll++;
+    const drop = dropList.slice(0, TICKET_LIST_MAX);
+    const body = Object.assign({}, job.body);
+    if (job.urgent) body.urgent = true;
+    if (drop.length) body.drop = drop;
+    dispatch('submit', TICKET_SUBMIT_PATH, body, TICKET_SUBMIT_TIMEOUT_MS, (r) => {
+      if (!r.failure && r.status === 404) { markUnsupported(); return; }
+      const json = !r.failure && isObj(r.json) ? r.json : null;
+      if (json && (r.status === 200 || r.status === 202)) dropList = without(dropList, drop);
+      if (json && r.status === 202 && json.status === 'pending' && typeof json.ticket === 'string' && TICKET_ID_RE.test(json.ticket)) {
+        supportedState = true;
+        pollWaitMs = clampPollWait(json.pollWaitMs);
+        if (job.settled) { addUnique(dropList, json.ticket); return; }   // 交件在飛時被放棄
+        job.state = 'held';
+        job.ticket = json.ticket;
+        held.set(json.ticket, job);
+        if (job.promoteLate) addUnique(urgentList, json.ticket);
+        return;
+      }
+      if (json && r.status === 200 && json.status === 'done' && Array.isArray(json.cues)) {
+        supportedState = true;
+        finish(job, true, { cues: json.cues, cached: r.xCache === 'HIT' });
+        return;
+      }
+      finish(job, false, errorOf(r));   // 已放棄的不會再 reject 一次
+    });
+  }
+
+  function sendPoll(waitMs) {
+    urgentList = urgentList.filter((id) => held.has(id));
+    const tickets = [...held.keys()].slice(0, TICKET_LIST_MAX);
+    const drop = dropList.slice(0, TICKET_LIST_MAX);
+    const urgent = urgentList.slice(0, TICKET_LIST_MAX);
+    submitsSincePoll = 0;
+    const body = { tickets, waitMs };
+    if (drop.length) body.drop = drop;
+    if (urgent.length) body.urgent = urgent;
+    dispatch('poll', TICKET_POLL_PATH, body, waitMs + TICKET_POLL_EXTRA_MS, (r) => {
+      if (r.failure) {
+        if (r.failure === 'timeout' && ++pollTimeouts < TICKET_POLL_TIMEOUTS_MAX) return;   // pump 會再取件
+        pollTimeouts = 0;
+        failHeld({ kind: 'network' });
+        return;
+      }
+      if (r.status === 404) { markUnsupported(); return; }
+      pollTimeouts = 0;
+      const results = r.status === 200 && isObj(r.json) && Array.isArray(r.json.results) ? r.json.results : null;
+      if (!results) { failHeld(errorOf(r)); return; }   // 401／403／其他非 200／內容不對：全部結束（不空轉）
+      supportedState = true;
+      dropList = without(dropList, drop);
+      urgentList = without(urgentList, urgent);
+      for (const x of results) {
+        if (!isObj(x) || typeof x.ticket !== 'string') continue;
+        const job = held.get(x.ticket);
+        if (!job) continue;   // 已放棄或已結束
+        if (x.status === 'done') {
+          if (Array.isArray(x.cues)) finish(job, true, { cues: x.cues, cached: x.cached === true });
+          else finish(job, false, { kind: 'http', status: 200, code: '' });
+        } else if (x.status === 'error') {
+          const code = isObj(x.error) && typeof x.error.code === 'string' ? x.error.code : '';
+          finish(job, false, { kind: 'http', status: Number(x.httpStatus) || 0, code });
+        } else if (x.status === 'unknown') {
+          held.delete(x.ticket);
+          if (job.reissued) {
+            finish(job, false, { kind: 'http', status: 410, code: 'TICKET_UNKNOWN' });
+          } else {
+            job.reissued = true;   // 每筆 send 只重新交件一次
+            job.ticket = null;
+            job.state = 'queued';
+            enqueue(job, true);
+          }
+        }
+        // pending：繼續等
+      }
+    });
+  }
+
+  // 只在沒有在飛的請求時發下一筆：交件優先（例外見上），沒有交件且手上有號碼牌才取件；什麼都沒有就不發
+  function pump() {
+    if (busy) return;
+    const haveTickets = held.size > 0;
+    if (queue.length && !(haveTickets && submitsSincePoll >= TICKET_SUBMITS_PER_POLL)) {
+      sendSubmit(queue.shift());
+      return;
+    }
+    if (haveTickets) sendPoll(queue.length ? 0 : pollWaitMs);
+  }
+
+  function send(body, opts) {
+    const job = {
+      body, urgent: !!(opts && opts.urgent), state: 'queued', ticket: null, reissued: false,
+      promoteLate: false, settled: false, timer: null, resolve: null, reject: null,
+    };
+    const promise = new Promise((resolve, reject) => { job.resolve = resolve; job.reject = reject; });
+    const myGen = gen;
+    const handle = {
+      promise,
+      abort: () => { if (myGen === gen) abandon(job, { kind: 'abort' }); },
+      promote: () => { if (myGen === gen) promoteJob(job); },
+    };
+    if (supportedState === false) {
+      job.settled = true;
+      job.reject({ kind: 'unsupported' });
+      return handle;
+    }
+    active.add(job);
+    job.timer = setTimer(() => {
+      job.timer = null;
+      if (myGen === gen) abandon(job, { kind: 'timeout' });
+    }, deadlineMs);
+    enqueue(job, false);
+    pump();
+    return handle;
+  }
+
+  function reset() {
+    gen++;
+    const b = busy;
+    busy = null;
+    for (const job of active) {
+      if (job.timer !== null) {
+        const t = job.timer;
+        job.timer = null;
+        try { clearTimer(t); } catch (_) { /* 忽略 */ }
+      }
+    }
+    active.clear();
+    queue = [];
+    held.clear();
+    dropList = [];
+    urgentList = [];
+    submitsSincePoll = 0;
+    pollTimeouts = 0;
+    if (b && b.handle && typeof b.handle.abort === 'function') {
+      try { b.handle.abort(); } catch (_) { /* 忽略 */ }
+    }
+  }
+
+  return { send, supported: () => supportedState, reset };
 }
 
 // ---------------------------------------------------------------------------
@@ -1584,6 +1886,8 @@ function settingsView(settings) {
     bottomPercent: intIn(sub.bottomPercent, 0, 40, 10),
     translation: styleView(sub.translation, DEFAULT_TRANSLATION_STYLE),
     source: styleView(sub.source, DEFAULT_SOURCE_STYLE),
+    // 伺服器同時翻幾段（號碼牌模式下排程器的在飛上限）：伺服器接受 1–16，腳本最多用 4
+    concurrency: Math.min(intIn(s.concurrency, 1, 16, 2), 4),
   };
 }
 
@@ -1941,6 +2245,11 @@ const pure = {
   stopReasonOf,
   backoffDelay,
   createScheduler,
+  // 號碼牌傳輸層
+  TICKET_SUBMIT_TIMEOUT_MS,
+  TICKET_POLL_EXTRA_MS,
+  TICKET_LIST_MAX,
+  createTicketTransport,
   buildCueIndex,
   activeCues,
   renderKey,
@@ -2598,6 +2907,15 @@ function startPrimeVideo(diag, loaderHost) {
   });
   const guard = life.guard;
 
+  // 號碼牌傳輸層：生命週期跟著頁面（不是跟著每一集）；換集／關播放器時排程器 stop() 會 abort 各筆，teardown 時 reset()
+  const transport = createTicketTransport({
+    request: ticketRequest,
+    setTimer: (fn, ms) => setTimeout(guard(fn, 'ticket-timer'), ms),
+    clearTimer: (h) => clearTimeout(h),
+    now: () => performance.now(),
+    onDiag: (event, data) => diag(event, data),
+  });
+
   // ---- 1) 最先做：換掉頁面的 fetch（document-start，要在頁面腳本之前）----
   let fetchHooked = false;
   let hookError = null;
@@ -2914,14 +3232,16 @@ function startPrimeVideo(diag, loaderHost) {
     diag('sched-status', { gen: S.gen, ...S.schedStatus, why: reason });
   }
 
+  // 在飛上限：號碼牌模式（或還不知道支不支援）用伺服器的 concurrency（settingsView 已限制在 1–4），已知不支援維持 2。
+  // 排程器建立後才退回同步送法的那一集沿用建立時的值（多出來的只是在瀏覽器端排隊）。
   function makeScheduler(gen) {
     const mine = () => S.gen === gen && !life.isDead();
     return createScheduler({
-      send: (chunk) => sendChunk(chunk, gen),
+      send: (chunk, opts) => sendChunk(chunk, gen, opts),
       setTimer: (fn, ms) => setTimeout(guard(fn, 'sched-timer'), ms),
       clearTimer: (h) => clearTimeout(h),
       random: Math.random,
-      maxInFlight: 2,
+      maxInFlight: transport.supported() !== false && view ? view.concurrency : 2,
       // 排程器會吞掉回呼的例外，所以先包 guard（出錯就 teardown）
       onChunk: guard((i, r) => { if (mine()) onChunkDone(i, r); }, 'chunk'),
       onStatus: guard((st) => { if (mine()) onSchedStatus(st); }, 'sched-status'),
@@ -2956,12 +3276,77 @@ function startPrimeVideo(diag, loaderHost) {
     });
   }
 
-  function sendChunk(chunk, gen) {
+  function chunkBody(chunk) {
     const body = { cues: chunk.cues, targetLang: view.targetLang };
     if (S.title) body.title = S.title;
     // 一個工作階段只要一次對照表，之後不重試、不更換：每一段都帶同一份
     if (S.glossary && S.glossary.length) body.glossary = S.glossary;
     if (chunk.context && chunk.context.length) body.context = chunk.context;
+    return body;
+  }
+
+  // 號碼牌傳輸層的單筆請求：送出當下記下通行碼雜湊，隨結果帶回（收到 401／403 時當停止後的比對基準）
+  function ticketRequest(path, body, timeoutMs, cb) {
+    const keyHash = keyHashNow();   // gmRequest 在同一個同步段讀同一個值
+    return gmRequest('POST', path, body, timeoutMs, 'ticket', (r) => cb(Object.assign({}, r, { keyHash })));
+  }
+
+  // 一段的翻譯請求（排程器的 send）。伺服器支援號碼牌（或還不知道）→ 走傳輸層（交件＋取件）；
+  // 傳輸層回 unsupported（舊伺服器或 ticketMode 關著）→ 在同一個控制柄內改用同步送法重送，之後整頁都走同步送法。
+  function sendChunk(chunk, gen, opts) {
+    if (transport.supported() === false) return sendChunkSync(chunk, gen);
+    const body = chunkBody(chunk);
+    const t1 = performance.now();
+    // 已作廢（排程器 abort 過）：不再改 chunkMeta／authKeyHash、不發診斷、不退回同步送法（同 sendChunkSync 的 dead）
+    let dead = false;
+    let inner = null;   // 目前在用的底層控制柄（傳輸層，或退回後的同步送法）
+    const promise = new Promise((resolve, reject) => {
+      const tk = transport.send(body, { urgent: !!(opts && opts.urgent) });
+      inner = tk;
+      tk.promise.then((res) => {
+        if (dead) { reject({ kind: 'abort' }); return; }
+        const ms = Math.round(performance.now() - t1);
+        const xCache = res.cached ? 'HIT' : 'MISS';
+        if (S.gen === gen) S.chunkMeta.set(chunk.index, { ms, xCache });
+        diag('chunk-reply', { gen, chunk: chunk.index, status: 200, failure: null, code: null, ms, xCache, via: 'ticket' });
+        resolve({ cues: res.cues, cached: res.cached });
+      }, (err) => {
+        if (dead) { reject({ kind: 'abort' }); return; }
+        const e = isObj(err) ? err : { kind: 'network' };
+        if (e.kind === 'unsupported') {
+          const sync = sendChunkSync(chunk, gen);
+          inner = sync;
+          sync.promise.then(resolve, reject);
+          return;
+        }
+        const ms = Math.round(performance.now() - t1);
+        const status = Number(e.status) || 0;
+        const code = typeof e.code === 'string' && e.code ? e.code : null;
+        if (S.gen === gen) S.chunkMeta.set(chunk.index, { ms, xCache: null });
+        // 被拒絕（auth）→ 比對基準＝收到 401／403 的那一筆請求送出時的通行碼；在 reject 之前記下，停止時才讀得到
+        if (S.gen === gen && stopReasonOf(e) === 'auth' && typeof e.keyHash === 'string') authKeyHash = e.keyHash;
+        if (e.kind !== 'abort') {
+          diag('chunk-reply', { gen, chunk: chunk.index, status, failure: e.kind === 'http' ? null : e.kind, code, ms, xCache: null, via: 'ticket' });
+        }
+        reject(e.kind === 'http' ? { kind: 'http', status, code: code || '' } : { kind: e.kind });
+      });
+    });
+    return {
+      promise,
+      abort: () => {
+        dead = true;   // 先作廢再 abort：底層 abort 可能同步回呼
+        try { if (inner && typeof inner.abort === 'function') inner.abort(); } catch (_) { /* 忽略 */ }
+      },
+      promote: () => {
+        if (dead) return;
+        try { if (inner && typeof inner.promote === 'function') inner.promote(); } catch (_) { /* 忽略 */ }
+      },
+    };
+  }
+
+  // 同步送法（0.3.x 起的 POST /translate/subtitles：一筆請求等到翻完）
+  function sendChunkSync(chunk, gen) {
+    const body = chunkBody(chunk);
     const t1 = performance.now();
     let ctrl = null;
     // 已作廢（排程器 abort 過）：跳轉搶佔不換 S.gen，被取消的舊請求若遲到成功或遲到 401，
@@ -2977,7 +3362,7 @@ function startPrimeVideo(diag, loaderHost) {
         // 被拒絕（auth）→ 比對基準＝送出時用的值，不是現在儲存裡的值（計畫 4.5）；在 reject 之前記下，停止時才讀得到
         if (S.gen === gen && !r.failure && stopReasonOf({ kind: 'http', status: r.status, code: code || '' }) === 'auth') authKeyHash = sentKeyHash;
         if (r.failure !== 'abort') {
-          diag('chunk-reply', { gen, chunk: chunk.index, status: r.status, failure: r.failure || null, code, ms, xCache: r.xCache || null });
+          diag('chunk-reply', { gen, chunk: chunk.index, status: r.status, failure: r.failure || null, code, ms, xCache: r.xCache || null, via: 'sync' });
         }
         if (r.failure) {
           reject({ kind: r.failure });
@@ -3811,6 +4196,7 @@ function startPrimeVideo(diag, loaderHost) {
         if (el) diag('hide-style', { action: 'remove', reason: 'teardown' });
       },
       () => { if (S.scheduler) S.scheduler.stop(); },
+      () => transport.reset(),
       () => abortGlossary(S),
       () => clearHealthPoll(),
       () => clearAuthWatch(),
