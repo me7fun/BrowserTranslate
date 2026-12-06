@@ -1822,11 +1822,16 @@ function setImportant(el, props) {
   for (const k of Object.keys(props)) el.style.setProperty(k, props[k], 'important');
 }
 
-// 探針（載入器可行性，量完會移除）：這個執行環境允不允許動態執行。只執行這一行固定字串，不執行任何外來內容。
+// 探針（載入器可行性，量完會移除）：這個執行環境允不允許動態執行、與會不會自動更新。只執行這一行固定字串，不執行任何外來內容。
 function probeRuntime() {
-  const out = { evalOk: false, evalError: null, sandboxMode: null };
+  const out = { evalOk: false, evalError: null, sandboxMode: null, willUpdate: null };
   try { out.evalOk = new Function('return 1')() === 1; } catch (e) { out.evalError = errMsg(e).slice(0, 160); }
-  try { if (typeof GM_info === 'object' && GM_info) out.sandboxMode = String(GM_info.sandboxMode || '').slice(0, 20) || null; } catch (_) { /* 忽略 */ }
+  try {
+    if (typeof GM_info === 'object' && GM_info) {
+      out.sandboxMode = String(GM_info.sandboxMode || '').slice(0, 20) || null;
+      if (typeof GM_info.scriptWillUpdate === 'boolean') out.willUpdate = GM_info.scriptWillUpdate;
+    }
+  } catch (_) { /* 忽略 */ }
   return out;
 }
 

@@ -178,7 +178,8 @@ const flush = () => new Promise((r) => setImmediate(r));
 // quietAbort：abort() 只標記、不呼叫 onabort（模擬取消後底層仍遲到回呼 onload），測試可再對已取消的請求呼叫 reply()
 // glossary：'auto'（預設）＝對照表請求在下一輪自動回 200（每個說話者一筆、譯名＝「譯」＋原名）；'manual'＝不自動回，由測試手動回；
 //           'throw'＝對照表請求記下後同步拋例外（模擬 GM_xmlhttpRequest 送出時就失敗）
-function makeEnv({ href, gmStore = {}, pageFetch, onRequest, navLang = 'zh-TW', quietAbort = false, glossary = 'auto' }) {
+// gmInfo：有給才在全域放 GM_info（模擬 Tampermonkey 提供的腳本資訊）
+function makeEnv({ href, gmStore = {}, pageFetch, onRequest, navLang = 'zh-TW', quietAbort = false, glossary = 'auto', gmInfo }) {
   const dom = makeDom();
   const clock = makeClock();
   const logs = [];
@@ -248,6 +249,7 @@ function makeEnv({ href, gmStore = {}, pageFetch, onRequest, navLang = 'zh-TW', 
       return ctl;
     },
   };
+  if (gmInfo !== undefined) ctx.GM_info = gmInfo;
   vm.createContext(ctx);
   vm.runInContext(SOURCE, ctx, { filename: 'translate.user.js' });
   const diags = () => logs.filter((a) => a[0] === '[imt-lite:diag]').map((a) => ({ t: a[1], event: a[2], data: JSON.parse(a[3]) }));
@@ -339,6 +341,25 @@ test('瀏覽器段（假環境）：設定頁自動配對，寫入 GM 儲存（�
   assert.equal('uiLang' in env2.gmStore, false);
 });
 
+test('瀏覽器段（假環境）：啟動探針照 GM_info 記自動更新狀態與沙箱模式——只有布林才記 willUpdate', async () => {
+  const cases = [
+    [{ scriptWillUpdate: true, sandboxMode: 'js' }, true, 'js'],
+    [{ scriptWillUpdate: false }, false, null],
+    [{ scriptWillUpdate: 'yes' }, null, null],
+  ];
+  for (const [gmInfo, willUpdate, sandboxMode] of cases) {
+    const env = makeEnv({
+      href: 'http://127.0.0.1:9123/settings', gmInfo,
+      pageFetch: async () => new Response('{}', { status: 500 }),
+    });
+    for (let i = 0; i < 20 && !env.by('pair-result').length; i++) await flush();
+    const data = env.by('script-start')[0].data;
+    assert.equal(data.willUpdate, willUpdate, JSON.stringify(gmInfo));
+    assert.equal(data.sandboxMode, sandboxMode, JSON.stringify(gmInfo));
+    assert.equal(data.evalOk, true);
+  }
+});
+
 test('瀏覽器段（假環境）：Prime Video 完整流程——設定 → 播放器開 → 攔字幕 → 送翻譯 → 疊字幕與隱藏樣式 → 換集清掉 → 出錯收尾', async () => {
   const secret = 'e'.repeat(64);
   const subUrl = 'https://cf-timedtext.aux.pv-cdn.net/a/b/0000-test.ttml2?sig=SECRETSIG';
@@ -358,6 +379,7 @@ test('瀏覽器段（假環境）：Prime Video 完整流程——設定 → 播
   assert.equal(by('script-start')[0].data.evalError, null);
   assert.ok('sandboxMode' in by('script-start')[0].data);
   assert.equal(by('script-start')[0].data.sandboxMode, null, '假環境沒有 GM_info');
+  assert.equal(by('script-start')[0].data.willUpdate, null, '假環境沒有 GM_info');
   assert.deepEqual(env.menu.map((m) => m.label), ['Open settings', 'Translation on/off (this tab)', 'Set access token'], '選單文字依 GM 儲存的 uiLang');
 
   // 設定
