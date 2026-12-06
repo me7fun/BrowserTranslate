@@ -41,9 +41,10 @@ test('require 腳本不會執行瀏覽器段，只匯出純邏輯', () => {
 test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱接），且純邏輯段不碰 window／document／GM／fetch／計時器', () => {
   const fns = ['normalizeLang', 'shouldSkipTranslation', 'parseTtml', 'chunkCues', 'chunkIndexAt', 'planOrder', 'buildCueIndex',
     'activeCues', 'renderKey', 'trackKey', 'pickTitle', 'classifyError', 'backoffDelay', 'createScheduler', 'nativeCaptionsNext',
-    'nativeMissingStep', 'createLifecycle', 't', 'pickUiLang'];
+    'nativeMissingStep', 'createLifecycle', 't', 'pickUiLang', 'extractSpeakers', 'validGlossaryEntries', 'glossaryHash'];
   for (const fn of fns) assert.equal(typeof us[fn], 'function', fn);
-  for (const k of ['CHUNK_MAX_CUES', 'CHUNK_MAX_CHARS', 'CUE_MAX_CHARS', 'CONTEXT_MAX_CUES', 'CONTEXT_MAX_CHARS', 'NATIVE_OFF_AFTER_MS']) {
+  for (const k of ['CHUNK_MAX_CUES', 'CHUNK_MAX_CHARS', 'CUE_MAX_CHARS', 'CONTEXT_MAX_CUES', 'CONTEXT_MAX_CHARS', 'NATIVE_OFF_AFTER_MS',
+    'SPEAKER_MAX_CHARS', 'SPEAKERS_MAX_ITEMS', 'GLOSSARY_MAX_ENTRIES', 'GLOSSARY_SOURCE_MAX_CHARS', 'GLOSSARY_TARGET_MAX_CHARS', 'GLOSSARY_TIMEOUT_MS']) {
     assert.equal(typeof us[k], 'number', k);
   }
   assert.equal(typeof us.MESSAGES, 'object');
@@ -63,7 +64,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.3.1']);
+  assert.deepEqual(h.version, ['0.3.3']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -130,7 +131,29 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.3\.1/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.3\.3/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.3\.[12]/g) || []).length, 0, '舊版本字串不殘留');
+});
+
+test('靜態（人名對照表）：常數值、對照表請求只在一處、診斷只記說話者數量與對照表雜湊', () => {
+  assert.equal(us.GLOSSARY_TIMEOUT_MS, 30000);
+  assert.equal(us.GLOSSARY_MAX_ENTRIES, 80);
+  assert.equal(us.GLOSSARY_SOURCE_MAX_CHARS, 60);
+  assert.equal(us.GLOSSARY_TARGET_MAX_CHARS, 80);
+  assert.equal((SOURCE.match(/'\/translate\/glossary'/g) || []).length, 1, '只有一個地方送對照表請求');
+  const diagLines = SOURCE.split(/\r?\n/).filter((l) => /\bdiag\(/.test(l) && !/^\s*\/\//.test(l));
+  for (const l of diagLines) {
+    // 說話者只能記數量；對照表內容只能記雜湊
+    const sp = l.replace(/\bspeakers:/g, '');
+    assert.ok(!/\bspeakers\b(?!\.length)/.test(sp), l);
+    assert.ok(!/\b(?:S|sess)\.glossary\b(?!State)/.test(l), l);
+    // entries（對照表內容）只能用來判斷有沒有、算筆數、算雜湊
+    const en = l.replace(/!!entries\b|\bentries \?|\bentries\.length\b|glossaryHash\(entries\)/g, '');
+    assert.ok(!/\bentries\b/.test(en), l);
+  }
+  const g = diagLines.filter((l) => /diag\('glossary'/.test(l));
+  assert.equal(g.length, 1);
+  for (const k of ['ok', 'ms', 'count', 'xCache', 'status', 'hash']) assert.match(g[0], new RegExp(`\\b${k}\\b`), k);
 });
 
 test('isSubtitleUrl：正例與反例', () => {

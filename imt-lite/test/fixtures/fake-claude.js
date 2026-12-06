@@ -10,6 +10,12 @@
 //   FAKE_CLAUDE_DELAY_MS     回覆前先等多久
 //   FAKE_CLAUDE_HOLD_FILE    回覆前等這個檔案出現（測排隊用）
 //   FAKE_CLAUDE_PIDFILE      hang 模式把孫行程 pid 寫到這裡
+//   FAKE_CLAUDE_GLOSSARY_MODE      對照表請求（<input> 的 JSON 有 speakers、沒有 cues）專用的 json 模式，
+//                                  值同 FAKE_CLAUDE_MODE；沒設時沿用 FAKE_CLAUDE_MODE
+//   FAKE_CLAUDE_GLOSSARY_MODE_FILE 若存在此檔，對照表請求改用檔案內容當模式（同一個伺服器中途切換用）
+// 對照表請求的正常輸出：每個名字一筆，target = 「名」＋名字（去掉括號）。
+// 字幕請求的使用者訊息帶 <glossary> 區塊時，行首的括號標記保留括號、內容故意寫成「模:原名」
+// （讓測試看得出伺服器有照表換掉）；沒有 <glossary> 時行為與以前完全相同。
 // 所有「掛著」的情況最多活 60 秒，避免測試失敗時留下行程。
 
 const fs = require('node:fs');
@@ -62,10 +68,38 @@ function envelope(fields) {
   });
 }
 
-function parseCues(prompt) {
+function parseInput(prompt) {
   const m = prompt.match(/<input>\r?\n([\s\S]*?)\r?\n<\/input>/);
-  if (!m) return [];
-  try { return JSON.parse(m[1]).cues || []; } catch { return []; }
+  if (!m) return {};
+  try { return JSON.parse(m[1]) || {}; } catch { return {}; }
+}
+
+function parseCues(prompt) {
+  return parseInput(prompt).cues || [];
+}
+
+function isGlossaryRequest(prompt) {
+  const input = parseInput(prompt);
+  return Array.isArray(input.speakers) && !('cues' in input);
+}
+
+function glossaryMode() {
+  if (env.FAKE_CLAUDE_GLOSSARY_MODE_FILE && fs.existsSync(env.FAKE_CLAUDE_GLOSSARY_MODE_FILE)) {
+    return fs.readFileSync(env.FAKE_CLAUDE_GLOSSARY_MODE_FILE, 'utf8').trim();
+  }
+  return env.FAKE_CLAUDE_GLOSSARY_MODE || env.FAKE_CLAUDE_MODE || 'ok';
+}
+
+// 帶 <glossary> 的字幕請求：行首成對括號保留、內容改成「模:原名」，其他文字加「譯:」
+function translateKeepingLabels(text) {
+  return String(text).split('\n').map((line) => {
+    const m = line.match(/^(?:（([^（）()]+)）|\(([^（）()]+)\))([\s\S]*)$/);
+    if (!m) return `譯:${line}`;
+    const full = m[1] !== undefined;
+    const inner = full ? m[1] : m[2];
+    const rest = m[3].trim() ? `譯:${m[3]}` : m[3];
+    return full ? `（模:${inner}）${rest}` : `(模:${inner})${rest}`;
+  }).join('\n');
 }
 
 async function main() {
@@ -105,8 +139,9 @@ async function main() {
 
   // --output-format json
   const prompt = await readStdin();
-  const mode = env.FAKE_CLAUDE_MODE || 'ok';
-  logLaunch({ kind: 'json', mode, prompt, retry: prompt.includes(RETRY_MARKER) });
+  const glossaryReq = isGlossaryRequest(prompt);
+  const mode = glossaryReq ? glossaryMode() : (env.FAKE_CLAUDE_MODE || 'ok');
+  logLaunch({ kind: 'json', mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}) });
 
   if (mode === 'hang') {
     const grand = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${MAX_LIFE_MS})`], { stdio: 'ignore', windowsHide: true });
@@ -120,9 +155,18 @@ async function main() {
 
   const isRetry = prompt.includes(RETRY_MARKER);
   const useStructured = argv.includes('--json-schema');
-  const cues = parseCues(prompt);
-  const good = { cues: cues.map((c) => ({ id: c.id, text: `譯:${c.text}` })) };
-  const wrongIds = { cues: cues.map((c, i) => ({ id: `${c.id}-x${i}`, text: 'x' })) };
+  let good;
+  let wrongIds;
+  if (glossaryReq) {
+    const speakers = parseInput(prompt).speakers;
+    good = { entries: speakers.map((s) => ({ source: s, target: `名${String(s).replace(/[（）()]/g, '')}` })) };
+    wrongIds = { entries: good.entries.slice(1) }; // 少一筆
+  } else {
+    const cues = parseCues(prompt);
+    const hasGlossary = /\n<glossary>\r?\n/.test(prompt);
+    good = { cues: cues.map((c) => ({ id: c.id, text: hasGlossary ? translateKeepingLabels(c.text) : `譯:${c.text}` })) };
+    wrongIds = { cues: cues.map((c, i) => ({ id: `${c.id}-x${i}`, text: 'x' })) };
+  }
 
   const respondData = (data) => {
     process.stdout.write(useStructured ? envelope({ structured_output: data }) : envelope({ result: JSON.stringify(data) }));

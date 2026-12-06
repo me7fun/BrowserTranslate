@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.3.1
+// @version      0.3.3
 // @match        https://www.primevideo.com/*
 // @match        https://*.amazon.co.jp/*video*
 // @match        https://*.amazon.com/*video*
@@ -29,7 +29,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.3.1';
+const VERSION = '0.3.3';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -639,6 +639,101 @@ function parseTtml(text) {
   } catch (_) {
     return { lang: '', cues: [] };
   }
+}
+
+// ---------------------------------------------------------------------------
+// 人名對照表（腳本端）：抽出這一集的說話者、檢查伺服器回來的對照表
+// ---------------------------------------------------------------------------
+
+const SPEAKER_MAX_CHARS = 40;          // 括號內（去頭尾空白後）最多幾個字元才算說話者
+const SPEAKERS_MAX_ITEMS = 60;         // 一集最多送幾個說話者（超過時留出現次數多的）
+const GLOSSARY_MAX_ENTRIES = 80;       // 以下三個與伺服器收 glossary 的限制相同（比它寬會讓之後每一段都被 400 拒絕）
+const GLOSSARY_SOURCE_MAX_CHARS = 60;
+const GLOSSARY_TARGET_MAX_CHARS = 80;
+const GLOSSARY_TIMEOUT_MS = 30 * 1000; // 開播前等對照表的整體期限（從送出算起）；到期就不帶表開始翻
+// 行首的成對括號：全形（…）或半形 (…)，括號內不可再有任何全形或半形括號
+const SPEAKER_LABEL_RE = /^(?:（([^（）()]*)）|\(([^（）()]*)\))/;
+const GLOSSARY_BRACKET_RE = /[（）()]/;
+const LINE_BREAK_RE = /[\r\n\u2028\u2029]/;   // \u8207\u4f3a\u670d\u5668 subtitles.js \u7684 LINE_BREAK_RE \u76f8\u540c\uff08\u55ae\u884c\u5224\u5b9a\uff09
+
+// 一句字幕裡的說話者：某一行行首是成對括號，且括號後同一行還有文字、或這一行之後還有非空的行。
+// 整句只有括號（音效）不收；括號獨佔最後一行也不收。
+// 已知誤收：音效獨佔第一行、第二行是台詞時，音效會被當成說話者（對照表多一筆標籤譯法，無害）。
+function speakersInText(text, out) {
+  const lines = text.split(/\r?\n/).map((l) => l.trim());
+  for (let k = 0; k < lines.length; k++) {
+    const m = SPEAKER_LABEL_RE.exec(lines[k]);
+    if (!m) continue;
+    const name = (m[1] !== undefined ? m[1] : m[2]).trim();
+    // 伺服器只收單行名字（同一組字元）：夾著單獨 \r、U+2028、U+2029 的名字送出會讓整張表 400，這一筆跳過
+    if (!name || name.length > SPEAKER_MAX_CHARS || LINE_BREAK_RE.test(name)) continue;
+    let speaking = lines[k].slice(m[0].length).trim() !== '';
+    for (let j = k + 1; !speaking && j < lines.length; j++) speaking = lines[j] !== '';
+    if (speaking) out.push(name);
+  }
+}
+
+// 整集的說話者清單：去重、輸出依首次出現順序；超過上限時依出現次數留前 60 個（同次數依首次出現）。
+// 不改輸入、任何輸入都不拋例外。
+function extractSpeakers(cues) {
+  if (!Array.isArray(cues)) return [];
+  const stats = new Map();     // 名字 → { count, first }（Map 保留插入順序＝首次出現順序）
+  const found = [];
+  for (const c of cues) {
+    if (!c || typeof c !== 'object' || typeof c.text !== 'string') continue;
+    found.length = 0;
+    speakersInText(c.text, found);
+    for (const name of found) {
+      const st = stats.get(name);
+      if (st) st.count++;
+      else stats.set(name, { count: 1, first: stats.size });
+    }
+  }
+  let list = [...stats.entries()];
+  if (list.length > SPEAKERS_MAX_ITEMS) {
+    const keep = new Set(list.slice()
+      .sort((a, b) => b[1].count - a[1].count || a[1].first - b[1].first)
+      .slice(0, SPEAKERS_MAX_ITEMS)
+      .map((e) => e[0]));
+    list = list.filter((e) => keep.has(e[0]));
+  }
+  return list.map((e) => e[0]);
+}
+
+function glossaryText(v, max, noBracket) {
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  if (!s || s.length > max || LINE_BREAK_RE.test(s)) return null;
+  if (noBracket && GLOSSARY_BRACKET_RE.test(s)) return null;
+  return s;
+}
+
+// 伺服器回來的對照表能不能用：與這次送出的說話者一對一（不缺、不多、不重複）、每筆都合乎字幕端點收 glossary 的限制。
+// 能用 → 新的 [{ source, target }]（去頭尾空白、只留兩個欄位）；任何一筆不合法 → null（整份不用）。
+function validGlossaryEntries(entries, speakers) {
+  if (!Array.isArray(entries) || !Array.isArray(speakers)) return null;
+  if (entries.length === 0 || entries.length > GLOSSARY_MAX_ENTRIES || entries.length !== speakers.length) return null;
+  const want = new Set(speakers);
+  if (want.size !== speakers.length) return null;
+  const seen = new Set();
+  const out = [];
+  for (const e of entries) {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return null;
+    const source = glossaryText(e.source, GLOSSARY_SOURCE_MAX_CHARS, false);
+    const target = glossaryText(e.target, GLOSSARY_TARGET_MAX_CHARS, true);
+    if (source === null || target === null || seen.has(source) || !want.has(source)) return null;
+    seen.add(source);
+    out.push({ source, target });
+  }
+  return out;
+}
+
+// 對照表內容的短雜湊（驗收時確認比對的是這次播放實際用的那一份）：
+// shortHash(JSON.stringify(依 source 排序的 [source, target] 陣列))，與順序無關
+function glossaryHash(entries) {
+  const pairs = entries.map((e) => [e.source, e.target]);
+  pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return shortHash(JSON.stringify(pairs));
 }
 
 // ---------------------------------------------------------------------------
@@ -1613,6 +1708,16 @@ const pure = {
   TITLE_MAX_CHARS,
   chunkCues,
   chunkIndexAt,
+  // 人名對照表
+  SPEAKER_MAX_CHARS,
+  SPEAKERS_MAX_ITEMS,
+  GLOSSARY_MAX_ENTRIES,
+  GLOSSARY_SOURCE_MAX_CHARS,
+  GLOSSARY_TARGET_MAX_CHARS,
+  GLOSSARY_TIMEOUT_MS,
+  extractSpeakers,
+  validGlossaryEntries,
+  glossaryHash,
   planOrder,
   classifyError,
   stopReasonOf,
@@ -1901,6 +2006,11 @@ function startPrimeVideo(diag) {
       scheduler: null,
       schedStatus: null,
       title: '',
+      speakers: [],                // 這一集的說話者（extractSpeakers；診斷只記數量）
+      glossary: null,              // 這次播放固定用的對照表 [{ source, target }]；null＝不帶
+      glossaryState: 'none',       // none｜pending｜ready｜failed
+      glossaryAsked: false,        // 一個工作階段只要一次（失敗、逾時、被取消都不再要）
+      glossaryReq: null,           // 還沒回來的對照表請求 { dead, ctrl }
       toasts: new Set(),
       native: 'on',
       nativeAnchorMs: null,        // 最近一次跳轉／開始播放／工作階段開始時的原始影片時間（毫秒）
@@ -2038,6 +2148,7 @@ function startPrimeVideo(diag) {
   // ---- 3) 播放工作階段（世代）----
   function newGeneration(reason) {
     const old = S;
+    if (abortGlossary(old)) diag('glossary-abort', { gen: old.gen, why: reason });
     if (old.scheduler) old.scheduler.stop();
     clearHealthPoll();
     clearAuthWatch();
@@ -2086,10 +2197,13 @@ function startPrimeVideo(diag) {
     }
     const { chunks, skipped } = chunkCues(parsed.cues);
     S.chunks = chunks;
+    // 說話者清單：真的要開始翻譯時才拿去要對照表（ensureTranslating），這裡不送任何請求
+    const speakers = extractSpeakers(parsed.cues);
+    S.speakers = speakers;
     // 作品名在快取鍵裡：一個工作階段只決定一次
     const ti = decideTitle();
     S.title = ti.title;
-    diag('session-new', { ...base, chunks: chunks.length, longCues: skipped.length, skipped: false, reason: null, titleSource: ti.source });
+    diag('session-new', { ...base, chunks: chunks.length, longCues: skipped.length, skipped: false, reason: null, titleSource: ti.source, speakers: speakers.length });
     clearNoSubTimer();
     ensureTranslating(false);
     refresh();
@@ -2114,6 +2228,11 @@ function startPrimeVideo(diag) {
   // force：使用者重新開啟翻譯或重設通行碼時，連「因錯誤停止」的也重新開始（已完成的段不重送）
   function ensureTranslating(force) {
     if (!canTranslate()) return;
+    // 人名對照表：等待中任何路徑都不提早啟動排程器；有說話者且還沒要過 → 先要一次，回來（或確定拿不到）再進來
+    if (S.glossaryState === 'pending') return;
+    if (!S.glossaryAsked && S.speakers.length > 0) {
+      if (requestGlossary()) return;   // 送出時就失敗 → 當作拿不到表，往下照常啟動
+    }
     if (!S.scheduler) {
       // 第一次啟動要等播放位置已知（續看時播放器之後才跳到上次的位置）
       if (!positionReady()) {
@@ -2130,6 +2249,54 @@ function startPrimeVideo(diag) {
     clearHealthPoll();
     clearAuthWatch();
     S.scheduler.start(S.chunks, currentChunk(), { done: S.doneChunks });
+  }
+
+  // ---- 人名對照表：整次播放固定一份（計畫步驟 3）----
+  // 對照表請求自己不顯示任何提示、不停住翻譯：失敗就不帶表照常翻。伺服器連不上或通行碼不對時，
+  // 接下來的段落請求會遇到同樣的錯，由現有的停止與恢復機制處理。
+  // 回傳 true＝已送出（呼叫端不再往下，等回呼呼叫 ensureTranslating）；false＝送出時同步拋例外，已記成失敗，呼叫端照常啟動。
+  function requestGlossary() {
+    const sess = S;
+    sess.glossaryAsked = true;
+    sess.glossaryState = 'pending';
+    const body = { speakers: sess.speakers.slice(), targetLang: view.targetLang };
+    if (sess.title) body.title = sess.title;
+    const t1 = performance.now();
+    const req = { dead: false, ctrl: null };
+    sess.glossaryReq = req;
+    // 記下結果（回呼與送出失敗共用）；已取消（換集、關播放器、收尾）、工作階段換了、或已經有結果 → 丟棄並回 false
+    const finish = (r) => {
+      if (req.dead || S !== sess || sess.glossaryState !== 'pending') return false;
+      sess.glossaryReq = null;
+      const ok200 = !r.failure && r.status === 200;
+      const entries = ok200 && isObj(r.json) ? validGlossaryEntries(r.json.entries, sess.speakers) : null;
+      sess.glossary = entries;
+      sess.glossaryState = entries ? 'ready' : 'failed';
+      const failure = entries ? null : (r.failure || (ok200 ? 'invalid' : 'http'));
+      diag('glossary', { gen: sess.gen, ok: !!entries, ms: Math.round(performance.now() - t1), count: entries ? entries.length : 0, xCache: r.xCache || null, status: r.status, failure, hash: entries ? glossaryHash(entries) : null });
+      return true;
+    };
+    // 期限＝gmRequest 的 timeout（從送出算起，含伺服器自檢、排隊、執行）；逾時之後才到的回應由 gmRequest 的 finished 擋掉
+    try {
+      req.ctrl = gmRequest('POST', '/translate/glossary', body, GLOSSARY_TIMEOUT_MS, 'glossary', (r) => {
+        if (finish(r)) ensureTranslating(false);
+      });
+    } catch (_) {
+      // 送出時同步拋例外 → 當作失敗（glossaryAsked 維持 true，不重試），回 false 讓呼叫端照常啟動；
+      // 回呼已在拋出前同步跑完（已呼叫過 ensureTranslating）或已作廢 → finish 不動狀態，回 true
+      return !finish({ status: 0, failure: 'dispatch' });
+    }
+    return true;
+  }
+
+  // 取消還沒回來的對照表請求（先作廢再 abort：底層 abort 可能同步呼叫 onabort）；有取消到回 true
+  function abortGlossary(sess) {
+    const req = sess.glossaryReq;
+    if (!req) return false;
+    sess.glossaryReq = null;
+    req.dead = true;
+    try { if (req.ctrl && typeof req.ctrl.abort === 'function') req.ctrl.abort(); } catch (_) { /* 忽略 */ }
+    return true;
   }
 
   // ---- 從哪一段開始（計畫 4.5）：影片已在播就立刻；否則等 playing／seeked／（readyState ≥ 1 且沒在跳轉的）timeupdate，另加 2 秒保險 ----
@@ -2221,6 +2388,8 @@ function startPrimeVideo(diag) {
   function sendChunk(chunk, gen) {
     const body = { cues: chunk.cues, targetLang: view.targetLang };
     if (S.title) body.title = S.title;
+    // 一個工作階段只要一次對照表，之後不重試、不更換：每一段都帶同一份
+    if (S.glossary && S.glossary.length) body.glossary = S.glossary;
     if (chunk.context && chunk.context.length) body.context = chunk.context;
     const t1 = performance.now();
     let ctrl = null;
@@ -2485,6 +2654,14 @@ function startPrimeVideo(diag) {
     diag('player-open', { open });
     if (open) ensureTranslating(false);
     else {
+      // 關播放器：取消還在等的對照表請求並重設成「還沒要過」——這時一段都還沒送，同一個工作階段再開時重新要一次
+      // 不違反「同一次播放只用一份」。已定案的（ready／failed）不動：abortGlossary 只在還有請求在等時回 true。
+      if (abortGlossary(S)) {
+        S.glossary = null;
+        S.glossaryState = 'none';
+        S.glossaryAsked = false;
+        diag('glossary-abort', { gen: S.gen, why: 'player-closed' });
+      }
       stopTranslating('player-closed');
       clearNoSubTimer();
     }
@@ -3060,6 +3237,7 @@ function startPrimeVideo(diag) {
         if (el) diag('hide-style', { action: 'remove', reason: 'teardown' });
       },
       () => { if (S.scheduler) S.scheduler.stop(); },
+      () => abortGlossary(S),
       () => clearHealthPoll(),
       () => clearAuthWatch(),
       () => clearPosWait(),

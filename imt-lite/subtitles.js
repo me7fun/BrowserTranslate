@@ -11,7 +11,7 @@ const { TARGET_LANGS } = require('./config');
 const { HttpError } = require('./security');
 
 const TASK = 'subtitles';
-const PROMPT_VERSION = 'subtitles-v3';
+const PROMPT_VERSION = 'subtitles-v4';
 const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
 const MAX_CUES = 600;
 const MAX_TOTAL_CHARS = 60000;
@@ -20,6 +20,12 @@ const MAX_TITLE_LENGTH = 500;
 const MAX_CONTEXT_ITEMS = 10;
 const MAX_CONTEXT_CHARS = 2000;
 const DEFAULT_TARGET_LANG = 'zh-TW';
+// 人名對照表：字幕端點收的 glossary 欄位與對照表端點的輸出共用同一組上限（glossary.js 引用這裡，不反向引用）
+const MAX_GLOSSARY_ENTRIES = 80;
+const MAX_GLOSSARY_SOURCE_LENGTH = 60;
+const MAX_GLOSSARY_TARGET_LENGTH = 80;
+const BRACKET_RE = /[（）()]/;
+const LINE_BREAK_RE = /[\r\n\u2028\u2029]/; // 與腳本端相同
 
 const LANG_NAMES = {
   'zh-TW': '繁體中文（台灣用語）',
@@ -75,7 +81,57 @@ function validateContext(context) {
   return out;
 }
 
-// 驗證請求並正規化。回傳 { cues, title, targetLang, context }；不合法時丟 HttpError。
+// 對照表裡的一個名字或譯名：去頭尾空白後非空、單行、不超過 max 字元 → 回傳去頭尾空白的值；否則 null。
+function cleanGlossaryText(value, max) {
+  if (typeof value !== 'string') return null;
+  const s = value.trim();
+  if (s === '' || s.length > max || LINE_BREAK_RE.test(s)) return null;
+  return s;
+}
+
+// 作品名（選填）：省略、null、空字串都回 null；非字串或過長回 400。對照表端點共用。
+function normalizeTitle(title) {
+  if (title !== undefined && title !== null && (typeof title !== 'string' || title.length > MAX_TITLE_LENGTH)) {
+    throw badRequest(`title 必須是字串（最長 ${MAX_TITLE_LENGTH} 字元）`);
+  }
+  return typeof title === 'string' && title !== '' ? title : null;
+}
+
+// 目標語言（選填）：省略、null 用預設值；不在清單內回 400。對照表端點共用。
+function normalizeTargetLang(targetLang) {
+  const lang = targetLang === undefined || targetLang === null ? DEFAULT_TARGET_LANG : targetLang;
+  if (!TARGET_LANGS.includes(lang)) throw badRequest(`targetLang 必須是下列其中之一：${TARGET_LANGS.join('、')}`);
+  return lang;
+}
+
+// 人名對照表（選填）：用戶端送來的，所以在這裡重新驗一次（不因為是本伺服器產生的就信任）。
+// 沒帶、null、空陣列都回 []；正規化成只留 source／target（去頭尾空白）、依 source 排序。錯誤訊息只講第幾筆。
+function validateGlossary(glossary) {
+  if (glossary === undefined || glossary === null) return [];
+  if (!Array.isArray(glossary)) throw badRequest('glossary 必須是陣列');
+  if (glossary.length > MAX_GLOSSARY_ENTRIES) {
+    throw badRequest(`glossary 最多 ${MAX_GLOSSARY_ENTRIES} 筆（收到 ${glossary.length} 筆）`);
+  }
+  const seen = new Set();
+  const out = glossary.map((g, i) => {
+    if (g === null || typeof g !== 'object' || Array.isArray(g)) throw badRequest(`glossary[${i}] 必須是物件`);
+    const source = cleanGlossaryText(g.source, MAX_GLOSSARY_SOURCE_LENGTH);
+    if (source === null) {
+      throw badRequest(`glossary[${i}].source 必須是去頭尾空白後非空、單行、最長 ${MAX_GLOSSARY_SOURCE_LENGTH} 字元的字串`);
+    }
+    const target = cleanGlossaryText(g.target, MAX_GLOSSARY_TARGET_LENGTH);
+    if (target === null) {
+      throw badRequest(`glossary[${i}].target 必須是去頭尾空白後非空、單行、最長 ${MAX_GLOSSARY_TARGET_LENGTH} 字元的字串`);
+    }
+    if (BRACKET_RE.test(target)) throw badRequest(`glossary[${i}].target 不可含括號`);
+    if (seen.has(source)) throw badRequest(`glossary[${i}].source 與前面重複`);
+    seen.add(source);
+    return { source, target };
+  });
+  return out.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0));
+}
+
+// 驗證請求並正規化。回傳 { cues, title, targetLang, context, glossary }；不合法時丟 HttpError。
 function validateRequest(body) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw badRequest('請求內容必須是 JSON 物件');
   const { cues, title, targetLang } = body;
@@ -100,23 +156,22 @@ function validateRequest(body) {
   if (totalChars > MAX_TOTAL_CHARS) {
     throw new HttpError(413, 'PAYLOAD_TOO_LARGE', `字幕總字數超過 ${MAX_TOTAL_CHARS} 字元上限`);
   }
-  if (title !== undefined && title !== null && (typeof title !== 'string' || title.length > MAX_TITLE_LENGTH)) {
-    throw badRequest(`title 必須是字串（最長 ${MAX_TITLE_LENGTH} 字元）`);
-  }
-  const lang = targetLang === undefined || targetLang === null ? DEFAULT_TARGET_LANG : targetLang;
-  if (!TARGET_LANGS.includes(lang)) throw badRequest(`targetLang 必須是下列其中之一：${TARGET_LANGS.join('、')}`);
+  const normTitle = normalizeTitle(title);
+  const lang = normalizeTargetLang(targetLang);
   const context = validateContext(body.context);
-  return { cues: out, title: typeof title === 'string' && title !== '' ? title : null, targetLang: lang, context };
+  const glossary = validateGlossary(body.glossary);
+  return { cues: out, title: normTitle, targetLang: lang, context, glossary };
 }
 
-// 快取鍵的輸入：沒有前文時不放 context 鍵（undefined 會被 stableStringify 略過），
-// 所以「沒帶」與「空陣列」是同一把鍵，形狀也和加 context 之前相同。
+// 快取鍵的輸入：沒有前文／對照表時不放 context／glossary 鍵（undefined 會被 stableStringify 略過），
+// 所以「沒帶」與「空陣列」是同一把鍵，形狀也和加這兩個欄位之前相同。
 function cacheInput(req) {
   return {
     cues: req.cues,
     title: req.title,
     targetLang: req.targetLang,
     context: req.context && req.context.length ? req.context : undefined,
+    glossary: req.glossary && req.glossary.length ? req.glossary : undefined,
   };
 }
 
@@ -136,16 +191,21 @@ function makeOutputValidator(cues) {
   };
 }
 
-// 前文與字幕一樣是不可信資料：只放在使用者訊息裡，用 JSON 字串呈現。
-// 把 < 寫成 <（仍是合法 JSON、字面意義不變），前文內容就無法偽造出 </context>、<input> 之類的區塊標記。
-function contextBlock(context) {
-  const json = JSON.stringify(context.map((c) => c.text)).replace(/</g, '\\u003c');
-  return ['<context>', json, '</context>'];
+// 不可信資料（字幕、前文、作品名、對照表、說話者）只放在使用者訊息裡，用 JSON 呈現。
+// 把每個 < 寫成 JSON 的 unicode 跳脫（仍是合法 JSON、JSON.parse 還原後字面不變），
+// 內容就無法偽造出 </input>、<context>、<glossary> 之類的區塊標記。兩支提示詞共用。
+function safeJson(value) {
+  return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
-function buildPrompt({ cues, title, targetLang, context }) {
+function contextBlock(context) {
+  return ['<context>', safeJson(context.map((c) => c.text)), '</context>'];
+}
+
+function buildPrompt({ cues, title, targetLang, context, glossary }) {
   const input = { targetLang, title, cues: cues.map((c) => ({ id: String(c.id), text: c.text })) };
   const hasContext = Array.isArray(context) && context.length > 0;
+  const hasGlossary = Array.isArray(glossary) && glossary.length > 0;
   const lines = [
     `請把 <input> 中的字幕翻譯成「${LANG_NAMES[targetLang] || targetLang}」（targetLang = ${targetLang}），依照系統指示只輸出 JSON。`,
   ];
@@ -153,7 +213,11 @@ function buildPrompt({ cues, title, targetLang, context }) {
     lines.push('<context> 是緊接在這段字幕之前的前文，只供理解上下文（稱呼、語氣、指代），不要翻譯、不要輸出、不要算進回傳的句數。');
     lines.push(...contextBlock(context));
   }
-  lines.push('<input>', JSON.stringify(input), '</input>');
+  if (hasGlossary) {
+    lines.push('<glossary> 是這部影片的人名譯名對照表：source 出現在括號標記或台詞裡時，一律用對應的 target；不要輸出這個區塊。');
+    lines.push('<glossary>', safeJson(glossary.map((g) => ({ source: g.source, target: g.target }))), '</glossary>');
+  }
+  lines.push('<input>', safeJson(input), '</input>');
   return lines.join('\n');
 }
 
@@ -388,7 +452,21 @@ module.exports = {
   MAX_CONTEXT_ITEMS,
   MAX_CONTEXT_CHARS,
   OUTPUT_SCHEMA,
+  LANG_NAMES,
+  MAX_TITLE_LENGTH,
+  MAX_GLOSSARY_ENTRIES,
+  MAX_GLOSSARY_SOURCE_LENGTH,
+  MAX_GLOSSARY_TARGET_LENGTH,
+  BRACKET_RE,
+  cleanGlossaryText,
+  ts,
+  formatUsage,
+  settleEntry,
+  safeJson,
+  normalizeTitle,
+  normalizeTargetLang,
   validateRequest,
+  validateGlossary,
   cacheInput,
   makeOutputValidator,
   buildPrompt,

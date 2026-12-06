@@ -11,7 +11,7 @@ const crypto = require('node:crypto');
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
 const { makeKey } = require('../cache');
-const { ClaudeError } = require('../claude');
+const { ClaudeError, ISOLATION_FLAGS } = require('../claude');
 const { SETTINGS_CSP } = require('../security');
 
 const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
@@ -191,7 +191,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.ok(row);
     // 多行、含反引號與雙引號的真提示詞原樣送到子程序
     const sp = row.argv[row.argv.indexOf('--system-prompt') + 1];
-    assert.equal(sp, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'subtitles-v3.md'), 'utf8'));
+    assert.equal(sp, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'subtitles-v4.md'), 'utf8'));
     assert.equal(JSON.parse(row.argv[row.argv.indexOf('--json-schema') + 1]).required[0], 'cues');
     assert.equal(s.launches('json').length, 1);
 
@@ -480,8 +480,8 @@ test('排隊期間把字幕模型改成 haiku → 排隊那筆仍以 sonnet 執�
   const modelOf = (row) => row.argv[row.argv.indexOf('--model') + 1];
   assert.equal(modelOf(rows[1]), 'sonnet');
   const input = { cues: cuesB, title: null, targetLang: 'zh-TW' };
-  const sonnetFile = s.srv.cache.fileFor(makeKey({ task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v3', input }));
-  const haikuFile = s.srv.cache.fileFor(makeKey({ task: 'subtitles', model: 'haiku', promptVersion: 'subtitles-v3', input }));
+  const sonnetFile = s.srv.cache.fileFor(makeKey({ task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v4', input }));
+  const haikuFile = s.srv.cache.fileFor(makeKey({ task: 'subtitles', model: 'haiku', promptVersion: 'subtitles-v4', input }));
   assert.ok(fs.existsSync(sonnetFile), '寫在 sonnet 的鍵下');
   assert.equal(fs.existsSync(haikuFile), false);
   const entry = JSON.parse(fs.readFileSync(sonnetFile, 'utf8'));
@@ -814,6 +814,160 @@ test('同一段執行中斷線 → 照常跑完；新來的同一段接上這次
   assert.equal(s.launches('json').length, 1, '沒有第二次啟動');
   assert.equal(s.logs.some((l) => /翻譯取消/.test(l)), false, '執行中斷線不算取消');
   assert.equal((await s.req({ path: '/api/status', headers: s.auth() })).json.history.length, 1);
+});
+
+// ---- 人名對照表：POST /translate/glossary（名字都是自編的）----
+
+const GLOSSARY_NAMES = ['ハルカ', 'ジン'];
+const glossaryBody = (extra = {}) => ({ speakers: [...GLOSSARY_NAMES], title: '自編作品', targetLang: 'zh-TW', ...extra });
+const GLOSSARY_OK = { entries: [{ source: 'ジン', target: '名ジン' }, { source: 'ハルカ', target: '名ハルカ' }] };
+const postGlossary = (s, body, headers = s.auth()) => s.req({ method: 'POST', path: '/translate/glossary', headers, body });
+
+test('對照表端點：通行碼、內容型別、輸入驗證；MISS → HIT、帶完整隔離旗標、不寫 history、log 不含名字', async (t) => {
+  const s = await startServer(t);
+  for (const headers of [{}, { 'X-Token': wrongToken(s.token) }, s.sameOrigin()]) {
+    const r = await postGlossary(s, glossaryBody(), headers);
+    assert.equal(r.status, 401, JSON.stringify(headers));
+    assert.equal(r.json.error.code, 'UNAUTHORIZED');
+  }
+  const plain = await s.req({ method: 'POST', path: '/translate/glossary', headers: s.auth({ 'Content-Type': 'text/plain' }), body: JSON.stringify(glossaryBody()) });
+  assert.equal(plain.status, 415);
+  for (const body of [{}, { speakers: [] }, { speakers: ['ハル\nカ'] }, { speakers: ['a'], targetLang: 'fr' }, [1]]) {
+    const r = await postGlossary(s, body);
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.equal(r.json.error.code, 'INVALID_REQUEST');
+  }
+  const get = await s.req({ path: '/translate/glossary', headers: s.auth() });
+  assert.equal(get.status, 405);
+  assert.equal(s.launches('json').length, 0, '不合法的請求沒有啟動 claude');
+
+  const a = await postGlossary(s, glossaryBody());
+  assert.equal(a.status, 200, a.text);
+  assert.equal(a.headers['x-cache'], 'MISS');
+  assert.deepEqual(a.json, GLOSSARY_OK);
+  const rows = s.launches('json');
+  assert.equal(rows.length, 1, '假替身啟動 1 次');
+  const { argv, prompt } = rows[0];
+  const at = argv.indexOf('--setting-sources');
+  assert.ok(at > 0);
+  assert.deepEqual(argv.slice(at, at + ISOLATION_FLAGS.length), [...ISOLATION_FLAGS], '帶完整隔離旗標');
+  assert.equal(argv[argv.indexOf('--model') + 1], 'sonnet');
+  assert.equal(argv[argv.indexOf('--system-prompt') + 1], fs.readFileSync(path.join(__dirname, '..', 'prompts', 'glossary-v1.md'), 'utf8'));
+  assert.equal(JSON.parse(argv[argv.indexOf('--json-schema') + 1]).required[0], 'entries');
+  assert.deepEqual(JSON.parse(prompt.match(/<input>\n([\s\S]*?)\n<\/input>/)[1]).speakers, ['ジン', 'ハルカ']);
+
+  const b = await postGlossary(s, glossaryBody({ speakers: ['ハルカ', ' ジン', 'ハルカ'] }));
+  assert.equal(b.status, 200);
+  assert.equal(b.headers['x-cache'], 'HIT', '順序、重複、空白不同仍是同一把鍵');
+  assert.deepEqual(b.json, GLOSSARY_OK);
+  assert.equal(s.launches('json').length, 1, '命中快取不啟動 claude');
+
+  const st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  assert.equal(st.history.length, 0, '對照表不寫 history');
+  assert.ok(s.logs.some((l) => /對照表開始 model=sonnet speakers=2/.test(l)));
+  assert.ok(s.logs.some((l) => /對照表結束 .*result=ok/.test(l)));
+  assert.ok(s.logs.some((l) => /對照表命中快取/.test(l)));
+  for (const l of s.logs) for (const n of [...GLOSSARY_NAMES, '自編作品']) assert.ok(!l.includes(n), `log 含名字：${l}`);
+});
+
+test('對照表端點：假替身輸出不合法 → 502 且不寫快取；改回正常後同一請求成功；字幕端點不受影響', async (t) => {
+  const modeFile = path.join(root, `glossary-mode-${Date.now()}.txt`);
+  fs.writeFileSync(modeFile, 'bad-always');
+  const s = await startServer(t, { env: { FAKE_CLAUDE_GLOSSARY_MODE_FILE: modeFile } });
+  const cacheFiles = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json.cache.files;
+
+  const r1 = await postGlossary(s, glossaryBody());
+  assert.equal(r1.status, 502, r1.text);
+  assert.equal(r1.json.error.code, 'INVALID_MODEL_JSON');
+  assert.equal(s.launches('json').length, 2, '輸出不合法時重試一次（現有行為）');
+  assert.equal(await cacheFiles(), 0, '失敗不寫快取');
+
+  fs.writeFileSync(modeFile, 'schema-always');
+  const r2 = await postGlossary(s, glossaryBody());
+  assert.equal(r2.status, 502);
+  assert.equal(r2.json.error.code, 'SCHEMA_MISMATCH');
+  for (const n of GLOSSARY_NAMES) assert.ok(!r2.json.error.message.includes(n), '錯誤訊息不含名字');
+  assert.equal(await cacheFiles(), 0);
+
+  // 對照表的失敗模式只影響對照表請求
+  const sub = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody() });
+  assert.equal(sub.status, 200, sub.text);
+  const before = s.launches('json').length;
+
+  fs.unlinkSync(modeFile);
+  const r3 = await postGlossary(s, glossaryBody());
+  assert.equal(r3.status, 200, r3.text);
+  assert.equal(r3.headers['x-cache'], 'MISS');
+  assert.deepEqual(r3.json, GLOSSARY_OK);
+  assert.equal(s.launches('json').length, before + 1);
+  const r4 = await postGlossary(s, glossaryBody());
+  assert.equal(r4.headers['x-cache'], 'HIT');
+});
+
+test('對照表端點：第一次輸出不合法、重試成功 → 200、啟動 2 次、寫快取，之後 HIT', async (t) => {
+  const s = await startServer(t, { env: { FAKE_CLAUDE_GLOSSARY_MODE: 'schema-once' } });
+  const a = await postGlossary(s, glossaryBody());
+  assert.equal(a.status, 200, a.text);
+  assert.equal(a.headers['x-cache'], 'MISS');
+  assert.deepEqual(a.json, GLOSSARY_OK);
+  const rows = s.launches('json');
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((r) => r.retry), [false, true]);
+  assert.ok(s.logs.some((l) => /對照表結束 .*result=ok retried=true/.test(l)));
+  const b = await postGlossary(s, glossaryBody());
+  assert.equal(b.headers['x-cache'], 'HIT');
+  assert.equal(s.launches('json').length, 2);
+});
+
+test('字幕帶 glossary：假替身收到 <glossary>、回應的括號標記等於假替身回的標記（伺服器不改寫）、快取存同一份；不帶照常；不合法 400', async (t) => {
+  const s = await startServer(t);
+  const post = (body) => s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body });
+  const glossary = [{ source: 'ハルカ', target: '遙' }, { source: 'ジン', target: '仁' }];
+  const sorted = [{ source: 'ジン', target: '仁' }, { source: 'ハルカ', target: '遙' }];
+  const cues = [
+    { id: 'g1', text: '（ハルカ）行くよ' },
+    { id: 'g2', text: '（ジン）\n待って' },
+    { id: 'g3', text: '（ハルカ）' },        // 整句只有括號
+    { id: 'g4', text: '(リオ)はい' },         // 表外名字
+  ];
+
+  for (const bad of ['x', [{ source: 'ハルカ', target: '（遙）' }], [{ source: 'ハルカ', target: '遙' }, { source: 'ハルカ', target: '春' }]]) {
+    const r = await post(subsBody(cues, { glossary: bad }));
+    assert.equal(r.status, 400, JSON.stringify(bad));
+    assert.equal(r.json.error.code, 'INVALID_REQUEST');
+  }
+  assert.equal(s.launches('json').length, 0);
+
+  const a = await post(subsBody(cues, { glossary }));
+  assert.equal(a.status, 200, a.text);
+  assert.equal(a.headers['x-cache'], 'MISS');
+  assert.deepEqual(a.json.cues.map((c) => c.text), ['（模:ハルカ）譯:行くよ', '（模:ジン）\n譯:待って', '（模:ハルカ）', '(模:リオ)譯:はい'], '假替身回的括號標記原樣通過');
+  const [row] = s.launches('json');
+  assert.equal(row.argv[row.argv.indexOf('--system-prompt') + 1], fs.readFileSync(path.join(__dirname, '..', 'prompts', 'subtitles-v4.md'), 'utf8'));
+  const g = row.prompt.match(/\n<glossary>\n([\s\S]*?)\n<\/glossary>/);
+  assert.ok(g, '假替身收到 <glossary>');
+  assert.deepEqual(JSON.parse(g[1]), sorted);
+  assert.ok(row.prompt.indexOf('<glossary>\n') < row.prompt.indexOf('<input>\n'));
+
+  const file = s.srv.cache.fileFor(makeKey({
+    task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v4',
+    input: { cues, title: null, targetLang: 'zh-TW', glossary: sorted },
+  }));
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).data.cues.map((c) => c.text), a.json.cues.map((c) => c.text), '快取存同一份（模型原樣輸出）');
+
+  const b = await post(subsBody(cues, { glossary: [...glossary].reverse() }));
+  assert.equal(b.headers['x-cache'], 'HIT');
+  assert.deepEqual(b.json, a.json);
+
+  // 舊版腳本（不帶 glossary）照常
+  const c = await post(subsBody(cues));
+  assert.equal(c.status, 200, c.text);
+  assert.equal(c.headers['x-cache'], 'MISS', '有沒有對照表是不同快取');
+  assert.deepEqual(c.json.cues.map((x) => x.text), cues.map((x) => `譯:${x.text}`));
+  assert.ok(!s.launches('json')[1].prompt.includes('<glossary>'));
+  const d = await post(subsBody(cues, { glossary: [] }));
+  assert.equal(d.headers['x-cache'], 'HIT', '空陣列等同沒帶');
+  assert.equal(s.launches('json').length, 2);
 });
 
 test('收尾：log 與回應都不含 token；所有假替身行程都已結束', async () => {

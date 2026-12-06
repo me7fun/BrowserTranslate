@@ -261,3 +261,152 @@ test('normalizeLang', () => {
   assert.equal(us.normalizeLang('en_US'), 'en');
   for (const v of ['', '  ', null, undefined, 42, '-x', '12']) assert.equal(us.normalizeLang(v), '', String(v));
 });
+
+// ---------------------------------------------------------------------------
+// 人名對照表（腳本端）：說話者抽取與對照表內容檢查。例句與名字都是自己編的。
+// ---------------------------------------------------------------------------
+
+const cue = (text, id = 'x') => ({ id, begin: 0, end: 1000, text });
+const speakersOf = (...texts) => us.extractSpeakers(texts.map((t, i) => cue(t, `c${i + 1}`)));
+
+test('extractSpeakers：全形／半形、同行台詞、名字獨佔一行、一句兩行各有說話者', () => {
+  assert.deepEqual(speakersOf('（ミドリ）おはよう'), ['ミドリ'], '全形、同一行有台詞');
+  assert.deepEqual(speakersOf('(Kenta) hello'), ['Kenta'], '半形、同一行有台詞');
+  assert.deepEqual(speakersOf('（ミドリ）\nおはよう'), ['ミドリ'], '名字獨佔一行、後面還有台詞');
+  assert.deepEqual(speakersOf('（ミドリ）行こう\n(Kenta)待って'), ['ミドリ', 'Kenta'], '兩行各有說話者');
+  assert.deepEqual(speakersOf('（ミドリ）\n\n　\nおはよう'), ['ミドリ'], '中間有空行也算後面還有台詞');
+  assert.deepEqual(speakersOf('（ 波乃 ）はい'), ['波乃'], '括號內去頭尾空白');
+  assert.deepEqual(speakersOf('せりふ\n（ミドリ）そうだね'), ['ミドリ'], '第二行行首');
+});
+
+test('extractSpeakers：整句只有括號（音效）不收；括號在最後一行獨佔也不收；行首不是括號不收', () => {
+  assert.deepEqual(speakersOf('（雨の音）'), []);
+  assert.deepEqual(speakersOf('(door slams)'), []);
+  assert.deepEqual(speakersOf('  （雨の音）  '), [], '前後空白不改變判定');
+  assert.deepEqual(speakersOf('せりふ\n（雨の音）'), [], '最後一行獨佔、後面沒有行');
+  assert.deepEqual(speakersOf('今日は（たぶん）晴れ'), [], '括號不在行首');
+  assert.deepEqual(speakersOf('♪～'), []);
+});
+
+test('extractSpeakers：不成對、巢狀、混合括號、空白括號、過長的都不收', () => {
+  assert.deepEqual(speakersOf('（ミドリ)おはよう'), [], '全形開、半形關');
+  assert.deepEqual(speakersOf('(ミドリ）おはよう'), [], '半形開、全形關');
+  assert.deepEqual(speakersOf('（ミドリおはよう'), [], '沒有關');
+  assert.deepEqual(speakersOf('（ミ（ド）リ）おはよう'), [], '全形裡夾全形');
+  assert.deepEqual(speakersOf('（ミド(リ)）おはよう'), [], '全形裡夾半形');
+  assert.deepEqual(speakersOf('(Ken（ta）) hi'), [], '半形裡夾全形');
+  assert.deepEqual(speakersOf('（）おはよう'), [], '空括號');
+  assert.deepEqual(speakersOf('（　 ）おはよう'), [], '只有空白');
+  const n40 = 'あ'.repeat(40);
+  assert.deepEqual(speakersOf(`（${n40}）はい`), [n40], '40 字可以');
+  assert.deepEqual(speakersOf(`（${n40}い）はい`), [], '41 字不收');
+});
+
+test('extractSpeakers：括號內夾著伺服器單行判定擋的字元（\\r、U+2028、U+2029）→ 這一筆不收，其他照收；結果伺服器接受', () => {
+  assert.deepEqual(us.extractSpeakers([cue('（ミド リ）あ', '1'), cue('（波乃）い', '2')]), ['波乃'], 'U+2028');
+  assert.deepEqual(speakersOf('（ミド リ）あ', '（波乃）い'), ['波乃'], 'U+2029');
+  assert.deepEqual(speakersOf('（ミド\rリ）あ', '（波乃）い'), ['波乃'], '單獨 \\r');
+  assert.deepEqual(speakersOf('（ミド\nリ）あ', '（波乃）い'), ['波乃'], '\\n 本來就拆成兩行、不成對');
+  assert.deepEqual(speakersOf('（ ミドリ ）あ'), ['ミドリ'], '只在頭尾 → 去頭尾空白後是單行，照收（與伺服器先 trim 再判定一致）');
+  // 跳過後的清單丟給伺服器的檢查不拋例外
+  const { validateGlossaryRequest } = require('../glossary');
+  const speakers = speakersOf('（ミド リ）あ', '（ミド リ）い', '（ミド\rリ）う', '（波乃）え', '(Kenta) hi');
+  assert.deepEqual(speakers, ['波乃', 'Kenta']);
+  assert.doesNotThrow(() => validateGlossaryRequest({ speakers, targetLang: 'zh-TW' }));
+});
+
+test('extractSpeakers：去重、輸出依首次出現順序、不改輸入', () => {
+  const cues = [cue('（ミドリ）一'), cue('(Kenta) two'), cue('（ミドリ）\n三'), cue('（波乃）四'), cue('(Kenta)five')];
+  const before = JSON.stringify(cues);
+  const out = us.extractSpeakers(cues);
+  assert.deepEqual(out, ['ミドリ', 'Kenta', '波乃']);
+  assert.equal(JSON.stringify(cues), before, '不改輸入');
+  assert.deepEqual(us.extractSpeakers(cues), out, '同樣輸入同樣輸出');
+  out.push('x');
+  assert.deepEqual(us.extractSpeakers(cues), ['ミドリ', 'Kenta', '波乃'], '每次回新陣列');
+});
+
+test('extractSpeakers：超過上限時依出現次數保留前 60 個（同次數依首次出現），輸出順序固定', () => {
+  assert.equal(us.SPEAKERS_MAX_ITEMS, 60);
+  assert.equal(us.SPEAKER_MAX_CHARS, 40);
+  const cues = [];
+  // 70 個只出現一次的名字，接著 5 個各出現 3 次的名字
+  for (let i = 0; i < 70; i++) cues.push(cue(`（單${i}）せりふ`));
+  for (let r = 0; r < 3; r++) for (let k = 0; k < 5; k++) cues.push(cue(`（常連${k}）せりふ`));
+  const out = us.extractSpeakers(cues);
+  assert.equal(out.length, 60);
+  for (let k = 0; k < 5; k++) assert.ok(out.includes(`常連${k}`), `高頻 常連${k} 留下`);
+  // 剩下 55 個名額給只出現一次的、依首次出現：單0～單54
+  for (let i = 0; i < 55; i++) assert.ok(out.includes(`單${i}`), `單${i}`);
+  for (let i = 55; i < 70; i++) assert.ok(!out.includes(`單${i}`), `單${i} 被擠掉`);
+  // 輸出依首次出現順序
+  assert.deepEqual(out, [...Array.from({ length: 55 }, (_, i) => `單${i}`), ...Array.from({ length: 5 }, (_, k) => `常連${k}`)]);
+  assert.deepEqual(us.extractSpeakers(cues), out);
+});
+
+test('extractSpeakers：空輸入與異常輸入回空陣列、不拋例外', () => {
+  for (const bad of [undefined, null, 42, 'x', {}, [], [null], [42], [{}], [{ text: 42 }], [{ text: null }], [{ text: '' }]]) {
+    assert.deepEqual(us.extractSpeakers(bad), [], JSON.stringify(bad));
+  }
+  assert.deepEqual(us.extractSpeakers([null, cue('（ミドリ）はい'), 7]), ['ミドリ'], '壞的跳過、好的照收');
+  assert.deepEqual(speakersOf('（ミドリ）\r\nはい'), ['ミドリ'], 'CRLF 也當換行');
+});
+
+test('extractSpeakers：樣本 fixtures/sample.ttml2 → 兩位說話者，音效不收', () => {
+  const r = us.parseTtml(SAMPLE);
+  assert.deepEqual(us.extractSpeakers(r.cues), ['ハルカ', 'トオル']);
+});
+
+test('validGlossaryEntries：合法時回新的 { source, target } 陣列；任何一筆不合法或與說話者不是一對一 → null', () => {
+  const sp = ['ミドリ', 'Kenta'];
+  const ok = [{ source: 'ミドリ', target: '小綠' }, { source: 'Kenta', target: '健太', extra: 1 }];
+  const out = us.validGlossaryEntries(ok, sp);
+  assert.deepEqual(out, [{ source: 'ミドリ', target: '小綠' }, { source: 'Kenta', target: '健太' }], '只留兩個欄位');
+  assert.notEqual(out[0], ok[0], '是新的物件');
+  assert.deepEqual(us.validGlossaryEntries([{ source: ' ミドリ ', target: ' 小綠 ' }, { source: 'Kenta', target: '健太' }], sp),
+    [{ source: 'ミドリ', target: '小綠' }, { source: 'Kenta', target: '健太' }], '去頭尾空白');
+  assert.deepEqual(us.validGlossaryEntries([{ source: 'Kenta', target: '健太' }, { source: 'ミドリ', target: '小綠' }], sp).length, 2, '順序不同也可以');
+
+  const bad = {
+    '不是陣列': { a: 1 },
+    'null': null,
+    '空陣列': [],
+    '空物件': [{}],
+    '元素不是物件': ['ミドリ', 'Kenta'],
+    '少一筆': [{ source: 'ミドリ', target: '小綠' }],
+    '多一筆': [...ok, { source: '波乃', target: '波乃' }],
+    '重複': [{ source: 'ミドリ', target: '小綠' }, { source: 'ミドリ', target: '阿綠' }],
+    '來源對不上': [{ source: 'ミドリ', target: '小綠' }, { source: 'Kenji', target: '健司' }],
+    '譯名含全形括號': [{ source: 'ミドリ', target: '小綠（主角）' }, { source: 'Kenta', target: '健太' }],
+    '譯名含半形括號': [{ source: 'ミドリ', target: '小綠(主角)' }, { source: 'Kenta', target: '健太' }],
+    '譯名空白': [{ source: 'ミドリ', target: '  ' }, { source: 'Kenta', target: '健太' }],
+    '譯名多行': [{ source: 'ミドリ', target: '小\n綠' }, { source: 'Kenta', target: '健太' }],
+    '譯名 CR': [{ source: 'ミドリ', target: '小\r綠' }, { source: 'Kenta', target: '健太' }],
+    '譯名不是字串': [{ source: 'ミドリ', target: 3 }, { source: 'Kenta', target: '健太' }],
+    '譯名過長': [{ source: 'ミドリ', target: 'あ'.repeat(81) }, { source: 'Kenta', target: '健太' }],
+    '來源不是字串': [{ source: 1, target: '小綠' }, { source: 'Kenta', target: '健太' }],
+  };
+  for (const [name, entries] of Object.entries(bad)) assert.equal(us.validGlossaryEntries(entries, sp), null, name);
+  assert.ok(us.validGlossaryEntries([{ source: 'ミドリ', target: 'あ'.repeat(80) }, { source: 'Kenta', target: '健太' }], sp), '80 字可以');
+  // 說話者本身異常 → null
+  assert.equal(us.validGlossaryEntries(ok, []), null);
+  assert.equal(us.validGlossaryEntries(ok, null), null);
+  // 來源長度上限 60、筆數上限 80
+  const s61 = 'か'.repeat(61);
+  assert.equal(us.validGlossaryEntries([{ source: s61, target: 'x' }], [s61]), null, '來源過長');
+  const many = Array.from({ length: 81 }, (_, i) => `n${i}`);
+  assert.equal(us.validGlossaryEntries(many.map((s) => ({ source: s, target: s })), many), null, '超過 80 筆');
+  const max = many.slice(0, 80);
+  assert.equal(us.validGlossaryEntries(max.map((s) => ({ source: s, target: s })), max).length, 80);
+  // __proto__ 之類的名字照常處理（不用物件當表）
+  assert.deepEqual(us.validGlossaryEntries([{ source: '__proto__', target: 'p' }], ['__proto__']), [{ source: '__proto__', target: 'p' }]);
+});
+
+test('glossaryHash：對照表內容的短雜湊——與順序無關、譯名不同就不同、公式＝shortHash(JSON.stringify(依 source 排序的 [source, target] 陣列))', () => {
+  const a = [{ source: 'ミドリ', target: '小綠' }, { source: 'Kenta', target: '健太' }];
+  const h = us.glossaryHash(a);
+  assert.match(h, /^[0-9a-f]{8}$/);
+  assert.equal(us.glossaryHash([a[1], a[0]]), h, '順序無關');
+  assert.notEqual(us.glossaryHash([{ source: 'ミドリ', target: '阿綠' }, a[1]]), h);
+  assert.equal(h, us.shortHash(JSON.stringify([['Kenta', '健太'], ['ミドリ', '小綠']])));
+});

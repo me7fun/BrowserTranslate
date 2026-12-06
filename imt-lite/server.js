@@ -18,6 +18,7 @@ const { TranslationHistory } = require('./history');
 const claude = require('./claude');
 const { ClaudeError } = claude;
 const { translateSubtitles } = require('./subtitles');
+const { translateGlossary } = require('./glossary');
 
 const SHUTDOWN_WAIT_MS = 5000;
 const STATUS_BY_CODE = { QUEUE_FULL: 503, SHUTTING_DOWN: 503, ISOLATION_CHECK_FAILED: 503 };
@@ -210,6 +211,27 @@ async function createServer(options = {}) {
     sendJson(res, 200, { cues: out.cues }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
   }
 
+  // 人名對照表：結構與 handleTranslateSubtitles 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）
+  async function handleTranslateGlossary(req, res) {
+    security.requireToken(req, store.get().token);
+    if (shuttingDown) throw new ClaudeError('SHUTTING_DOWN', '伺服器正在關閉，不再接受翻譯');
+    security.requireJsonContentType(req);
+    let job = null;
+    let disconnected = false;
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        disconnected = true;
+        if (job) job.cancel();
+      }
+    });
+    const body = await security.readJsonBody(req);
+    if (disconnected) return;
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    job = translateGlossary(body, subtitleDeps);
+    const out = await job.promise;
+    sendJson(res, 200, { entries: out.entries }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+  }
+
   // 每次從磁碟讀（腳本改版不用重啟）；任何讀檔或解析失敗都只回 null，不讓 /api/settings 出錯
   async function readUserscriptVersion() {
     try {
@@ -338,6 +360,7 @@ async function createServer(options = {}) {
   const routes = {
     '/health': { GET: handleHealth },
     '/translate/subtitles': { POST: handleTranslateSubtitles },
+    '/translate/glossary': { POST: handleTranslateGlossary },
     '/settings': { GET: handleSettingsPage },
     '/userscript/translate.user.js': { GET: handleUserscript },
     '/api/settings': { GET: handleGetSettings, PUT: handlePutSettings },

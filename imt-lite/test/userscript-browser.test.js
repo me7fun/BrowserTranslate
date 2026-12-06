@@ -176,7 +176,9 @@ function makeClock() {
 const flush = () => new Promise((r) => setImmediate(r));
 
 // quietAbort：abort() 只標記、不呼叫 onabort（模擬取消後底層仍遲到回呼 onload），測試可再對已取消的請求呼叫 reply()
-function makeEnv({ href, gmStore = {}, pageFetch, onRequest, navLang = 'zh-TW', quietAbort = false }) {
+// glossary：'auto'（預設）＝對照表請求在下一輪自動回 200（每個說話者一筆、譯名＝「譯」＋原名）；'manual'＝不自動回，由測試手動回；
+//           'throw'＝對照表請求記下後同步拋例外（模擬 GM_xmlhttpRequest 送出時就失敗）
+function makeEnv({ href, gmStore = {}, pageFetch, onRequest, navLang = 'zh-TW', quietAbort = false, glossary = 'auto' }) {
   const dom = makeDom();
   const clock = makeClock();
   const logs = [];
@@ -239,8 +241,10 @@ function makeEnv({ href, gmStore = {}, pageFetch, onRequest, navLang = 'zh-TW', 
     GM_xmlhttpRequest: (opts) => {
       const rec = { opts, path: new URL(opts.url).pathname, aborted: false, body: opts.data ? JSON.parse(opts.data) : undefined };
       requests.push(rec);
-      const ctl = { abort: () => { rec.aborted = true; if (opts.onabort && !quietAbort) opts.onabort({}); } };
+      if (glossary === 'throw' && rec.path === '/translate/glossary') throw new Error('dispatch failed');
+      const ctl ={ abort: () => { rec.aborted = true; if (opts.onabort && !quietAbort) opts.onabort({}); } };
       if (onRequest) setImmediate(() => { if (!rec.aborted) onRequest(rec); });
+      if (glossary === 'auto' && rec.path === '/translate/glossary') setImmediate(() => { if (!rec.aborted) reply(rec, 200, echoGlossary(rec), 'X-Cache: MISS\r\n'); });
       return ctl;
     },
   };
@@ -254,6 +258,9 @@ function makeEnv({ href, gmStore = {}, pageFetch, onRequest, navLang = 'zh-TW', 
 function reply(rec, status, json, headers = '') {
   rec.opts.onload({ status, responseText: JSON.stringify(json), responseHeaders: headers });
 }
+
+// 對照表請求的正常回應：每個說話者一筆、譯名＝「譯」＋原名
+const echoGlossary = (rec) => ({ entries: rec.body.speakers.map((s) => ({ source: s, target: `譯${s}` })) });
 
 const SETTINGS = (secret, patch = {}) => ({
   settings: {
@@ -314,7 +321,7 @@ test('瀏覽器段（假環境）：設定頁自動配對，寫入 GM 儲存（�
   };
   const env = makeEnv({ href: 'http://127.0.0.1:9123/settings', pageFetch });
   for (let i = 0; i < 20 && !env.by('pair-result').length; i++) await flush();
-  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.3.1');
+  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.3.3');
   assert.equal(env.gmStore.serverOrigin, 'http://127.0.0.1:9123');
   assert.equal(env.gmStore.token, secret);
   assert.equal(env.gmStore.uiLang, 'ja');
@@ -392,14 +399,23 @@ test('瀏覽器段（假環境）：Prime Video 完整流程——設定 → 播
   assert.equal(sn.skipped, false);
   assert.equal(sn.titleSource, 'h1');
   assert.match(sn.track, /^[0-9a-f]{8}$/);
+  assert.equal(sn.speakers, 1, '說話者只記數量');
+  // 有說話者 → 先要對照表（帶同一個作品名與目標語言），回來之後才送段落
+  const gl = requests.filter((r) => r.path === '/translate/glossary');
+  assert.equal(gl.length, 1);
+  assert.equal(gl[0].opts.method, 'POST');
+  assert.equal(gl[0].opts.timeout, 30 * 1000);
+  assert.deepEqual(gl[0].body, { speakers: ['テスト'], targetLang: 'zh-TW', title: 'テスト作品' });
   const tr = requests.filter((r) => r.path === '/translate/subtitles');
   assert.equal(tr.length, 1);
+  assert.ok(requests.indexOf(gl[0]) < requests.indexOf(tr[0]), '對照表請求在段落之前');
   assert.equal(tr[0].opts.method, 'POST');
   assert.equal(tr[0].opts.timeout, 10 * 60 * 1000);
   assert.deepEqual(tr[0].body, {
     cues: [{ id: 'c1', text: '（テスト）\nこんにちは' }, { id: 'c2', text: '二行目' }],
     targetLang: 'zh-TW',
     title: 'テスト作品',
+    glossary: [{ source: 'テスト', target: '譯テスト' }],
   });
 
   // 譯文到達前：播到 c1 → 只顯示原文，原生字幕已藏
@@ -476,6 +492,7 @@ test('瀏覽器段（假環境）：Prime Video 完整流程——設定 → 播
   await settle(env);
   assert.ok(hideStyleOf(env));
   assert.equal(requests.filter((r) => r.path === '/translate/subtitles').length, 1, '已翻好的段不重送');
+  assert.equal(requests.filter((r) => r.path === '/translate/glossary').length, 1, '同一個工作階段不再要對照表');
 
   // 換集：emptied → 清字幕、移除隱藏樣式、世代加一
   video.dispatch('emptied');
@@ -490,6 +507,7 @@ test('瀏覽器段（假環境）：Prime Video 完整流程——設定 → 播
   assert.equal(by('session-new').length, 2);
   const tr2 = requests.filter((r) => r.path === '/translate/subtitles');
   assert.equal(tr2.length, 2);
+  assert.equal(requests.filter((r) => r.path === '/translate/glossary').length, 2, '新一集的工作階段要一次自己的對照表');
   reply(tr2[1], 200, { cues: [{ id: 'c1', text: '甲' }, { id: 'c2', text: '乙' }] }, 'X-Cache: HIT\r\n');
   video.currentTime = 3.2;
   video.dispatch('timeupdate');
@@ -525,7 +543,7 @@ test('瀏覽器段（假環境）：Prime Video 完整流程——設定 → 播
 
   // console：不含通行碼、簽章、字幕內文、譯文、作品名
   const all = JSON.stringify(env.logs);
-  for (const bad of [secret, 'SECRETSIG', 'こんにちは', '二行目', '你好', '第二行', 'テスト作品', 'pv-cdn.net/a/b']) assert.ok(!all.includes(bad), bad);
+  for (const bad of [secret, 'SECRETSIG', 'こんにちは', '二行目', '你好', '第二行', 'テスト', 'pv-cdn.net/a/b']) assert.ok(!all.includes(bad), bad);
 });
 
 test('瀏覽器段（假環境）：功能關閉（primeVideo=false）→ fetch 直接放行、不呼叫 clone；網域在停用清單也一樣', async () => {
@@ -1700,4 +1718,337 @@ test('跳轉搶佔：停在 auth 之後，被取消的舊請求（舊通行碼�
   const all = JSON.stringify(env.logs);
   assert.ok(!all.includes(secret) && !all.includes(fresh));
   assert.deepEqual(env.by('error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 人名對照表：開始翻譯前先要一次、整個工作階段固定用同一份（名字與台詞都是自己編的）
+// ---------------------------------------------------------------------------
+
+const PURE = require('../userscript/translate.user.js');
+// 62 句 → 3 段：c1–c30、c31–c60、c61–c62。偶數句以說話者開頭（三個名字輪流），最後一句是音效
+const SPK_NAMES = ['アオイ', 'リク', 'ソラ'];
+const SPK = (() => {
+  const a = ['<tt xml:lang="ja"><body><div>'];
+  for (let i = 0; i < 61; i++) {
+    const text = i % 2 === 0 ? `（${SPK_NAMES[i % 3]}）<br/>台詞${i}` : `台詞${i}`;
+    a.push(`<p begin="${i}s" end="${i + 0.8}s">${text}</p>`);
+  }
+  a.push('<p begin="70s" end="71s">（風の音）</p>');
+  a.push('</div></body></tt>');
+  return a.join('');
+})();
+const SPK_ORDER = ['アオイ', 'ソラ', 'リク'];                    // 首次出現順序
+const SPK_TABLE = SPK_ORDER.map((s) => ({ source: s, target: `譯${s}` }));
+const glOf = (env) => env.requests.filter((r) => r.path === '/translate/glossary');
+const mkSpk = (secret, extra = {}) => makeEnv({ href: PV, gmStore: store(secret), pageFetch: async () => new Response(SPK, { status: 200 }), glossary: 'manual', ...extra });
+const loadSub = async (env) => { await (await env.win.fetch('https://h.example/x.ttml2')).text(); await settle(env); };
+const noGlossaryLeak = (env) => {
+  const all = JSON.stringify(env.logs);
+  for (const bad of [...SPK_NAMES, '譯', '台詞', '風の音', 'ほか']) assert.ok(!all.includes(bad), `console 不含 ${bad}`);
+};
+const errorToasts = (env) => env.by('toast').map((d) => d.data.key).filter((k) => !['translating', 'toggledOn', 'toggledOff', 'tokenSaved'].includes(k));
+
+test('對照表：先送 /translate/glossary、回來之前不送段落；等待期間重開翻譯／重設通行碼／跳轉／位置就緒都不提早送、不再要第二次；成功後每段帶同一份', async () => {
+  const secret = 'a7'.repeat(32);
+  const fresh = 'b8'.repeat(32);
+  const env = mkSpk(secret);
+  const { video } = await openPlaying(env, secret);
+  await loadSub(env);
+  assert.equal(env.by('session-new')[0].data.speakers, 3);
+  assert.equal(glOf(env).length, 1);
+  const g = glOf(env)[0];
+  assert.equal(g.opts.method, 'POST');
+  assert.equal(g.opts.timeout, 30000);
+  assert.equal(g.opts.headers['X-Token'], secret);
+  assert.deepEqual(g.body, { speakers: SPK_ORDER, targetLang: 'zh-TW' }, '沒有作品名就不帶 title');
+  assert.equal(trOf(env).length, 0, '對照表回來之前不送段落');
+  // 等待期間：關翻譯再開
+  env.menu[1].fn();
+  await settle(env);
+  env.menu[1].fn();
+  await settle(env);
+  // 重設通行碼
+  env.win.promptAnswer = fresh;
+  env.menu[2].fn();
+  await settle(env);
+  // 跳轉、播放位置就緒、2 秒保險
+  video.currentTime = 45;
+  video.dispatch('seeking');
+  video.dispatch('seeked');
+  video.dispatch('playing');
+  video.dispatch('timeupdate');
+  await settle(env);
+  env.clock.runTimers(2000);
+  await settle(env);
+  assert.equal(trOf(env).length, 0, '等待期間任何路徑都不提早送段落');
+  assert.equal(glOf(env).length, 1, '不再要第二次');
+  assert.equal(g.aborted, false);
+  // 回來 → 從目前位置那一段開始，每段都帶同一份
+  reply(g, 200, echoGlossary(g), 'X-Cache: MISS\r\n');
+  await settle(env);
+  assert.deepEqual(trOf(env).map((r) => r.body.cues[0].id), ['c31', 'c61'], '以對照表回來時的位置開始');
+  okReply(trOf(env)[0]);
+  await settle(env);
+  okReply(trOf(env)[1]);
+  await settle(env);
+  const tr = trOf(env);
+  assert.deepEqual(tr.map((r) => r.body.cues[0].id), ['c31', 'c61', 'c1']);
+  for (const r of tr) assert.deepEqual(r.body.glossary, SPK_TABLE, r.body.cues[0].id);
+  assert.equal(tr[2].opts.headers['X-Token'], fresh);
+  const d = env.by('glossary');
+  assert.equal(d.length, 1);
+  assert.deepEqual(d[0].data, { gen: env.by('session-new')[0].data.gen, ok: true, ms: d[0].data.ms, count: 3, xCache: 'MISS', status: 200, failure: null, hash: PURE.glossaryHash(SPK_TABLE) });
+  assert.match(d[0].data.hash, /^[0-9a-f]{8}$/);
+  assert.equal(glOf(env).length, 1);
+  assert.deepEqual(errorToasts(env), []);
+  noGlossaryLeak(env);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('對照表：回 500／401／逾時／連不上／不是 JSON／格式不對 → 照常開始翻、各段不帶 glossary、沒有錯誤提示、翻譯不停', async () => {
+  const variants = {
+    500: (g) => reply(g, 500, { error: { code: 'INTERNAL', message: 'x' } }),
+    401: (g) => reply(g, 401, { error: { code: 'UNAUTHORIZED', message: 'x' } }),
+    逾時: (g) => g.opts.ontimeout({}),
+    連不上: (g) => g.opts.onerror({}),
+    不是JSON: (g) => g.opts.onload({ status: 200, responseText: 'oops', responseHeaders: '' }),
+    沒有entries: (g) => reply(g, 200, {}),
+    空物件: (g) => reply(g, 200, { entries: [{}] }),
+    來源對不上: (g) => reply(g, 200, { entries: g.body.speakers.map((s, i) => ({ source: i === 0 ? 'ほか' : s, target: 'x' })) }),
+    少一筆: (g) => reply(g, 200, { entries: echoGlossary(g).entries.slice(1) }),
+    譯名含括號: (g) => reply(g, 200, { entries: g.body.speakers.map((s) => ({ source: s, target: `譯${s}（主角）` })) }),
+    譯名多行: (g) => reply(g, 200, { entries: g.body.speakers.map((s) => ({ source: s, target: `譯\n${s}` })) }),
+  };
+  for (const [name, answer] of Object.entries(variants)) {
+    const secret = 'c9'.repeat(32);
+    const env = mkSpk(secret);
+    await openPlaying(env, secret);
+    await loadSub(env);
+    assert.equal(trOf(env).length, 0, name);
+    answer(glOf(env)[0]);
+    await settle(env);
+    assert.deepEqual(trOf(env).map((r) => r.body.cues[0].id), ['c1', 'c31'], `${name}：照常開始翻`);
+    okReply(trOf(env)[0]);
+    await settle(env);
+    assert.equal(trOf(env).length, 3, name);
+    for (const r of trOf(env)) assert.equal('glossary' in r.body, false, `${name}：不帶 glossary`);
+    const d = env.by('glossary');
+    assert.equal(d.length, 1, name);
+    assert.equal(d[0].data.ok, false, name);
+    assert.equal(d[0].data.count, 0, name);
+    assert.equal(d[0].data.hash, null, name);
+    assert.deepEqual(errorToasts(env), [], `${name}：對照表失敗不提示`);
+    assert.ok(env.by('sched-status').every((s) => s.data.state !== 'stopped'), `${name}：翻譯沒停`);
+    assert.equal(glOf(env).length, 1, `${name}：不重試`);
+    noGlossaryLeak(env);
+    assert.deepEqual(env.by('error'), [], name);
+  }
+});
+
+test('對照表：送出時同步拋例外 → 不收掉字幕功能、照常開始翻且不帶 glossary、記一筆 dispatch 失敗、同一工作階段不再要', async () => {
+  const secret = 'f3'.repeat(32);
+  const env = mkSpk(secret, { glossary: 'throw' });
+  const { video } = await openPlaying(env, secret);
+  await loadSub(env);
+  assert.equal(glOf(env).length, 1);
+  assert.deepEqual(env.by('teardown'), [], '沒有收掉');
+  assert.deepEqual(env.by('error'), []);
+  assert.deepEqual(trOf(env).map((r) => r.body.cues[0].id), ['c1', 'c31'], '照常開始翻');
+  const d = env.by('glossary');
+  assert.equal(d.length, 1);
+  assert.deepEqual(d[0].data, { gen: env.by('session-new')[0].data.gen, ok: false, ms: d[0].data.ms, count: 0, xCache: null, status: 0, failure: 'dispatch', hash: null });
+  okReply(trOf(env)[0]);
+  await settle(env);
+  // 之後關翻譯再開、重設通行碼、跳轉 → 都不再要第二次
+  env.menu[1].fn();
+  await settle(env);
+  env.menu[1].fn();
+  await settle(env);
+  env.win.promptAnswer = 'a1'.repeat(32);
+  env.menu[2].fn();
+  await settle(env);
+  video.currentTime = 65;
+  video.dispatch('seeking');
+  video.dispatch('seeked');
+  await settle(env);
+  assert.equal(glOf(env).length, 1, '不再要第二次');
+  assert.ok(trOf(env).length >= 3);
+  for (const r of trOf(env)) assert.equal('glossary' in r.body, false, r.body.cues[0].id);
+  assert.equal(env.by('glossary').length, 1);
+  assert.deepEqual(errorToasts(env), []);
+  assert.deepEqual(env.by('teardown'), []);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('對照表：逾時後才到的成功回應不採用，後面的段落仍不帶 glossary', async () => {
+  const secret = 'd1'.repeat(32);
+  const env = mkSpk(secret);
+  await openPlaying(env, secret);
+  await loadSub(env);
+  const g = glOf(env)[0];
+  g.opts.ontimeout({});
+  await settle(env);
+  assert.equal(trOf(env).length, 2);
+  reply(g, 200, echoGlossary(g), 'X-Cache: MISS\r\n');           // 遲到的成功
+  await settle(env);
+  okReply(trOf(env)[0]);
+  okReply(trOf(env)[1]);
+  await settle(env);
+  const tr = trOf(env);
+  assert.equal(tr.length, 3);
+  for (const r of tr) assert.equal('glossary' in r.body, false, r.body.cues[0].id);
+  assert.equal(env.by('glossary').length, 1, '遲到的回應不再記一次');
+  assert.equal(env.by('glossary')[0].data.failure, 'timeout');
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('對照表：翻譯關著時載入字幕不送對照表；重新開啟才送一次；對照表在關著時回來 → 不送段落，再開才帶表送出', async () => {
+  const secret = 'e2'.repeat(32);
+  const env = mkSpk(secret);
+  await openPlaying(env, secret);
+  env.menu[1].fn();                                              // 關翻譯
+  await settle(env);
+  await loadSub(env);
+  assert.equal(env.by('session-new').length, 1);
+  assert.equal(glOf(env).length, 0, '關著不送作品名與說話者');
+  assert.equal(trOf(env).length, 0);
+  env.menu[1].fn();                                              // 再開
+  await settle(env);
+  assert.equal(glOf(env).length, 1, '再開才要一次');
+  assert.equal(trOf(env).length, 0);
+  const g = glOf(env)[0];
+  env.menu[1].fn();                                              // 等待中又關掉
+  await settle(env);
+  reply(g, 200, echoGlossary(g));                                // 關著時回來
+  await settle(env);
+  assert.equal(trOf(env).length, 0, '關著不送段落');
+  assert.equal(env.by('glossary')[0].data.ok, true);
+  env.menu[1].fn();                                              // 再開
+  await settle(env);
+  assert.equal(trOf(env).length, 2);
+  for (const r of trOf(env)) assert.deepEqual(r.body.glossary, SPK_TABLE);
+  assert.equal(glOf(env).length, 1, '不再要第二次');
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('對照表：所有段落都被略過（字幕語言＝目標語言、每句都太長）或字幕沒有說話者 → 不送對照表請求', async () => {
+  const secret = 'f3'.repeat(32);
+  const zh = '<tt xml:lang="zh-TW"><body><div><p begin="1s" end="2s">（小明）<br/>你好</p></div></body></tt>';
+  const long = `<tt xml:lang="ja"><body><div><p begin="1s" end="2s">（アオイ）${'あ'.repeat(2100)}</p></div></body></tt>`;
+  for (const [name, doc] of [['目標語言', zh], ['每句都太長', long]]) {
+    const env = makeEnv({ href: PV, gmStore: store(secret), pageFetch: async () => new Response(doc, { status: 200 }), glossary: 'manual' });
+    await openPlaying(env, secret);
+    await loadSub(env);
+    assert.equal(env.by('session-new').length, 1, name);
+    assert.equal(glOf(env).length, 0, name);
+    assert.equal(trOf(env).length, 0, name);
+    assert.deepEqual(env.by('error'), [], name);
+  }
+  // 沒有說話者：直接送段落，不帶 glossary
+  const env = makeEnv({ href: PV, gmStore: store(secret), pageFetch: async () => new Response(MANY, { status: 200 }), glossary: 'manual' });
+  await openPlaying(env, secret);
+  await loadSub(env);
+  assert.equal(env.by('session-new')[0].data.speakers, 0);
+  assert.equal(glOf(env).length, 0);
+  assert.equal(trOf(env).length, 2);
+  for (const r of trOf(env)) assert.equal('glossary' in r.body, false);
+  assert.equal(env.by('glossary').length, 0);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('對照表：等待期間換集 → 舊請求被取消、不在舊工作階段啟動翻譯；遲到的舊回應不影響新工作階段（新的還在等時也一樣）', async () => {
+  for (const quietAbort of [false, true]) {
+    const tag = quietAbort ? '取消後仍遲到回呼' : '取消時同步回呼 onabort';
+    const secret = 'a4'.repeat(32);
+    const env = mkSpk(secret, { quietAbort });
+    const { video } = await openPlaying(env, secret);
+    await loadSub(env);
+    const g1 = glOf(env)[0];
+    video.dispatch('emptied');                                   // 換集
+    await settle(env);
+    assert.equal(g1.aborted, true, `${tag}：舊請求被取消`);
+    assert.equal(trOf(env).length, 0, `${tag}：不在舊工作階段啟動翻譯`);
+    await loadSub(env);                                          // 新一集
+    assert.equal(env.by('session-new').length, 2, tag);
+    const g2 = glOf(env)[1];
+    assert.ok(g2 && !g2.aborted, `${tag}：新一集要自己的對照表`);
+    if (quietAbort) {
+      reply(g1, 200, { entries: [{ source: 'アオイ', target: '舊' }] });   // 舊的遲到成功
+      await settle(env);
+      assert.equal(trOf(env).length, 0, `${tag}：新的還在等，不被舊回應放行`);
+      assert.equal(env.by('glossary').length, 0, `${tag}：舊回應不記`);
+    }
+    reply(g2, 200, echoGlossary(g2));
+    await settle(env);
+    assert.equal(trOf(env).length, 2, tag);
+    for (const r of trOf(env)) assert.deepEqual(r.body.glossary, SPK_TABLE, tag);
+    assert.equal(env.by('glossary').length, 1, tag);
+    assert.equal(env.by('glossary')[0].data.gen, env.by('session-new')[1].data.gen, tag);
+    assert.deepEqual(env.by('error'), [], tag);
+  }
+});
+
+test('對照表：等待期間關播放器 → 取消請求、不送段落；同一個工作階段再開 → 重新要一次（共 2 筆）、回來後段落帶表；已定案（成功／失敗）的關了再開不再要；出錯收尾時也取消', async () => {
+  const secret = 'b5'.repeat(32);
+  for (const quietAbort of [false, true]) {
+    const tag = quietAbort ? '取消後仍遲到回呼' : '取消時同步回呼 onabort';
+    const env = mkSpk(secret, { quietAbort });
+    const { player } = await openPlaying(env, secret);
+    await loadSub(env);
+    const g = glOf(env)[0];
+    player.classList.remove('dv-player-fullscreen');
+    await settle(env);
+    assert.equal(g.aborted, true, `${tag}：關播放器取消對照表請求`);
+    assert.equal(trOf(env).length, 0, `${tag}：不送段落`);
+    if (quietAbort) {
+      reply(g, 200, { entries: [{ source: 'アオイ', target: '舊' }] });   // 被取消的那筆遲到回來
+      await settle(env);
+      assert.equal(env.by('glossary').length, 0, `${tag}：遲到的回應不採用`);
+    }
+    player.classList.add('dv-player-fullscreen');
+    await settle(env);
+    assert.equal(glOf(env).length, 2, `${tag}：同一個工作階段再開 → 重新要一次`);
+    assert.equal(trOf(env).length, 0, `${tag}：新的對照表回來之前不送段落`);
+    const g2 = glOf(env)[1];
+    assert.deepEqual(g2.body, g.body, `${tag}：送的是同一份說話者`);
+    reply(g2, 200, echoGlossary(g2));
+    await settle(env);
+    assert.equal(trOf(env).length, 2, `${tag}：回來後開始翻`);
+    for (const r of trOf(env)) assert.deepEqual(r.body.glossary, SPK_TABLE, tag);
+    assert.equal(env.by('session-new').length, 1, `${tag}：沒有換工作階段`);
+    // ready 之後再關、再開：不再要
+    player.classList.remove('dv-player-fullscreen');
+    await settle(env);
+    player.classList.add('dv-player-fullscreen');
+    await settle(env);
+    assert.equal(glOf(env).length, 2, `${tag}：已定案（成功）不再要`);
+    assert.deepEqual(env.by('error'), [], tag);
+  }
+
+  // 真的失敗之後關了再開：不再要、不帶表
+  const envF = mkSpk(secret);
+  const pF = await openPlaying(envF, secret);
+  await loadSub(envF);
+  reply(glOf(envF)[0], 500, { error: { code: 'INTERNAL', message: 'x' } });
+  await settle(envF);
+  assert.equal(trOf(envF).length, 2);
+  pF.player.classList.remove('dv-player-fullscreen');
+  await settle(envF);
+  pF.player.classList.add('dv-player-fullscreen');
+  await settle(envF);
+  assert.equal(glOf(envF).length, 1, '已定案（失敗）不再要');
+  for (const r of trOf(envF)) assert.equal('glossary' in r.body, false);
+  assert.deepEqual(envF.by('error'), []);
+
+  // 出錯收尾
+  const env2 = mkSpk(secret);
+  const p2 = await openPlaying(env2, secret);
+  await loadSub(env2);
+  const g2 = glOf(env2)[0];
+  Object.defineProperty(p2.video, 'currentTime', { get() { throw new Error('boom'); }, configurable: true });
+  p2.video.dispatch('timeupdate');
+  await settle(env2);
+  assert.equal(env2.by('teardown')[0].data.reason, 'error');
+  assert.equal(g2.aborted, true, '收尾時取消對照表請求');
+  assert.equal(trOf(env2).length, 0);
 });
