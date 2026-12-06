@@ -331,6 +331,58 @@ test('ticketMode：sanitizePatch 放行（PUT /api/settings 可即時切換）',
 });
 
 // ---------------------------------------------------------------------------
+// 油猴腳本載入器的伺服器開關 userscriptAutoUpdate（頂層布林，預設關）
+// ---------------------------------------------------------------------------
+
+test('userscriptAutoUpdate：預設 false、首次建檔即寫入、公開設定帶出', async () => {
+  assert.equal(defaultConfig().userscriptAutoUpdate, false);
+  const p = freshPath('auto-update-create');
+  const { config } = await loadOrCreateConfig(p);
+  assert.equal(config.userscriptAutoUpdate, false);
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).userscriptAutoUpdate, false);
+  assert.equal(toPublicSettings(config).userscriptAutoUpdate, false);
+});
+
+test('userscriptAutoUpdate：舊設定檔沒有這欄 → 載入後補 false、其他值保留', async () => {
+  const p = freshPath('auto-update-old');
+  fs.writeFileSync(p, JSON.stringify({ token: 'a'.repeat(64), port: 9002 }));
+  const { config } = await loadOrCreateConfig(p);
+  assert.equal(config.userscriptAutoUpdate, false);
+  assert.equal(config.port, 9002);
+  const on = freshPath('auto-update-on');
+  fs.writeFileSync(on, JSON.stringify({ token: 'a'.repeat(64), userscriptAutoUpdate: true }));
+  assert.equal((await loadOrCreateConfig(on)).config.userscriptAutoUpdate, true);
+});
+
+test('userscriptAutoUpdate：只收布林；設定檔裡寫錯 → 啟動時丟錯並指出路徑', async () => {
+  for (const v of [true, false]) assert.deepEqual(validateSettings({ ...validBase(), userscriptAutoUpdate: v }).errors, []);
+  for (const v of ['true', 1, 0, null, {}]) {
+    const r = validateSettings({ ...validBase(), userscriptAutoUpdate: v });
+    assert.deepEqual(r.errors.map((e) => e.path), ['userscriptAutoUpdate'], JSON.stringify(v));
+    assert.equal(r.errors[0].message, '必須是布林值（true 或 false）');
+  }
+  const p = freshPath('auto-update-bad');
+  fs.writeFileSync(p, JSON.stringify({ token: 'c'.repeat(64), userscriptAutoUpdate: 'yes' }));
+  await assert.rejects(loadOrCreateConfig(p), (err) => {
+    assert.deepEqual(err.details.map((d) => d.path), ['userscriptAutoUpdate']);
+    return true;
+  });
+});
+
+test('userscriptAutoUpdate：sanitizePatch 放行；store.update 可切換並寫檔，非布林被拒且磁碟不變', async () => {
+  assert.deepEqual(sanitizePatch({ userscriptAutoUpdate: true }), { errors: [], patch: { userscriptAutoUpdate: true } });
+  const { p, store } = await makeStore('auto-update-update');
+  await store.update({ userscriptAutoUpdate: true });
+  assert.equal(store.get().userscriptAutoUpdate, true);
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).userscriptAutoUpdate, true);
+  const before = fs.readFileSync(p);
+  await assert.rejects(store.update({ userscriptAutoUpdate: 'no' }), (err) => err.code === 'INVALID_SETTINGS');
+  assert.deepEqual(fs.readFileSync(p), before);
+  await store.update({ userscriptAutoUpdate: false });
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).userscriptAutoUpdate, false);
+});
+
+// ---------------------------------------------------------------------------
 // 影片字幕 subtitles 設定區
 // ---------------------------------------------------------------------------
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.3.4
+// @version      0.4.0
 // @match        https://www.primevideo.com/*
 // @match        https://*.amazon.co.jp/*video*
 // @match        https://*.amazon.com/*video*
@@ -22,6 +22,7 @@
 // 並藏掉播放器自己的字幕；任何時候出錯都讓原本的字幕恢復、影片照常播。設定頁上負責自動配對。
 // 狀態用 [imt-lite:diag] 印到 console（主對話驗收用）；不印字幕內文、譯文、作品名、通行碼、帶簽章的網址。
 // 檔內分兩段：純邏輯段（不碰 DOM／GM／window，可在 Node require）與瀏覽器段；檔尾分流。
+// 另有「載入器（外層啟動器）」（在瀏覽器那一段）：可改跑伺服器提供、存在 GM 儲存的同一個檔的新版（見該段開頭說明）。
 
 'use strict';
 
@@ -29,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.3.4';
+const VERSION = '0.4.0';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -1365,6 +1366,8 @@ const MESSAGES = Object.freeze({
     menuOpenSettings: '開啟設定',
     menuToggle: '開關翻譯（這個分頁）',
     menuSetToken: '設定通行碼',
+    menuLoaderOff: '停用伺服器更新並清除已下載的程式',
+    menuLoaderOn: '重新啟用伺服器更新',
     toggledOn: '已開啟字幕翻譯',
     toggledOff: '已關閉字幕翻譯',
     setTokenPrompt: '請貼上設定頁顯示的通行碼',
@@ -1384,6 +1387,8 @@ const MESSAGES = Object.freeze({
     menuOpenSettings: 'Open settings',
     menuToggle: 'Translation on/off (this tab)',
     menuSetToken: 'Set access token',
+    menuLoaderOff: 'Disable server updates and clear downloaded code',
+    menuLoaderOn: 'Re-enable server updates',
     toggledOn: 'Subtitle translation on',
     toggledOff: 'Subtitle translation off',
     setTokenPrompt: 'Paste the access token shown on the settings page',
@@ -1403,6 +1408,8 @@ const MESSAGES = Object.freeze({
     menuOpenSettings: '設定を開く',
     menuToggle: '翻訳のオン／オフ（このタブ）',
     menuSetToken: 'アクセストークンを設定',
+    menuLoaderOff: 'サーバーからの更新を停止し、ダウンロード済みのプログラムを削除',
+    menuLoaderOn: 'サーバーからの更新を再び有効にする',
     toggledOn: '字幕翻訳をオンにしました',
     toggledOff: '字幕翻訳をオフにしました',
     setTokenPrompt: '設定ページに表示されているアクセストークンを貼り付けてください',
@@ -1667,6 +1674,217 @@ function isPlausibleToken(s) {
   return typeof s === 'string' && /^[\x21-\x7e]{16,512}$/.test(s);
 }
 
+// ---------------------------------------------------------------------------
+// 載入器（純邏輯）：SHA-256／HMAC、版本比較、覆蓋版與更新回應的檢查、啟動決策
+// ---------------------------------------------------------------------------
+// 覆蓋版＝「同一個檔的更新版本」，由伺服器 GET /userscript/latest 提供、存在 GM 儲存。
+// 啟動時要同步驗簽（不能用非同步的 crypto.subtle），所以 SHA-256 是純 JS 的同步實作。
+
+const LOADER_MAX_CODE_BYTES = 512 * 1024;   // 與伺服器端點的上限相同
+const LOADER_SCHEMA = 1;
+const HEX64_RE = /^[0-9a-f]{64}$/;
+const LOADER_BAD_MAX = 8;                   // loader.bad 最多記幾個被隔離的版本
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+// SHA-256：Uint8Array → 32 位元組的 Uint8Array（FIPS 180-4；加法都用 |0 取 32 位元）
+function sha256Bytes(bytes) {
+  const len = bytes.length;
+  const total = Math.ceil((len + 9) / 64) * 64;
+  const buf = new Uint8Array(total);
+  buf.set(bytes);
+  buf[len] = 0x80;
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(total - 8, Math.floor(len / 0x20000000));   // 位元長度的高 32 位
+  dv.setUint32(total - 4, (len * 8) >>> 0);                 // 低 32 位
+  const H = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  const W = new Uint32Array(64);
+  for (let off = 0; off < total; off += 64) {
+    for (let i = 0; i < 16; i++) W[i] = dv.getUint32(off + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const a = W[i - 15];
+      const b = W[i - 2];
+      const s0 = ((a >>> 7) | (a << 25)) ^ ((a >>> 18) | (a << 14)) ^ (a >>> 3);
+      const s1 = ((b >>> 17) | (b << 15)) ^ ((b >>> 19) | (b << 13)) ^ (b >>> 10);
+      W[i] = (W[i - 16] + s0 + W[i - 7] + s1) | 0;
+    }
+    let a = H[0]; let b = H[1]; let c = H[2]; let d = H[3];
+    let e = H[4]; let f = H[5]; let g = H[6]; let h = H[7];
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const t1 = (h + S1 + ((e & f) ^ (~e & g)) + SHA256_K[i] + W[i]) | 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const t2 = (S0 + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      h = g; g = f; f = e; e = (d + t1) | 0;
+      d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
+  }
+  const out = new Uint8Array(32);
+  const odv = new DataView(out.buffer);
+  for (let i = 0; i < 8; i++) odv.setUint32(i * 4, H[i]);
+  return out;
+}
+
+// HMAC-SHA256（RFC 2104）：金鑰與資料都是 Uint8Array
+function hmacSha256Bytes(key, data) {
+  const k = key.length > 64 ? sha256Bytes(key) : key;
+  const inner = new Uint8Array(64 + data.length);
+  const outer = new Uint8Array(64 + 32);
+  for (let i = 0; i < 64; i++) {
+    const kb = i < k.length ? k[i] : 0;
+    inner[i] = kb ^ 0x36;
+    outer[i] = kb ^ 0x5c;
+  }
+  inner.set(data, 64);
+  outer.set(sha256Bytes(inner), 64);
+  return sha256Bytes(outer);
+}
+
+function bytesToHex(u8) {
+  let s = '';
+  for (let i = 0; i < u8.length; i++) s += (u8[i] < 16 ? '0' : '') + u8[i].toString(16);
+  return s;
+}
+
+// 字串版：金鑰（通行碼）與資料都以 UTF-8 編碼；回 64 位小寫十六進位
+function hmacSha256Hex(keyStr, dataStr) {
+  const enc = new TextEncoder();
+  return bytesToHex(hmacSha256Bytes(enc.encode(String(keyStr)), enc.encode(String(dataStr))));
+}
+
+// 固定長度比較（不因第一個不同的字元提早結束）
+function equalHex(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// 嚴格 x.y.z（各段純數字、總長 ≤ 20）→ ['x','y','z']（字串，避免超過安全整數）；不合法回 null
+function parseSemver(v) {
+  if (typeof v !== 'string' || v.length > 20) return null;
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(v);
+  return m ? [m[1], m[2], m[3]] : null;
+}
+
+// a 比 b 新回 1、相同 0、舊 -1；任一個不合法回 null。逐段去掉前導零後先比長度再比字串。
+function compareVersions(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 3; i++) {
+    const x = pa[i].replace(/^0+(?=\d)/, '');
+    const y = pb[i].replace(/^0+(?=\d)/, '');
+    if (x.length !== y.length) return x.length > y.length ? 1 : -1;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
+function parseLoaderJson(raw) {
+  if (typeof raw !== 'string' || raw === '') return null;
+  try {
+    const v = JSON.parse(raw);
+    return isObj(v) ? v : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+// 已隔離的版本 loader.bad：最多 LOADER_BAD_MAX 筆的清單 [{ signature, version, reason, at }]，新的在前。
+// 舊格式（單一物件）當一筆；壞資料當空清單；沒有合法簽章的元素略過。
+function parseBadList(raw) {
+  let v;
+  try { v = typeof raw === 'string' && raw !== '' ? JSON.parse(raw) : null; } catch (_) { return []; }
+  const okEntry = (e) => isObj(e) && typeof e.signature === 'string' && HEX64_RE.test(e.signature);
+  if (Array.isArray(v)) return v.filter(okEntry).slice(0, LOADER_BAD_MAX);
+  return okEntry(v) ? [v] : [];
+}
+
+// 加一筆（放最前面）：同一個簽章已在清單裡就換成這一筆（不重複記），超過上限丟最舊的。回傳新清單。
+function addBadEntry(raw, entry) {
+  return [entry, ...parseBadList(raw).filter((e) => e.signature !== entry.signature)].slice(0, LOADER_BAD_MAX);
+}
+
+// 程式本身的檢查（兩個驗證函式共用）：非空、UTF-8 位元組數不超限、標頭 @version 等於宣稱的版本。
+// 通過時回 { bytes }（HMAC 直接用這份位元組，不再編碼一次），否則回 { reason }。
+function checkLoaderCode(code, version, maxBytes) {
+  if (typeof code !== 'string' || code === '') return { reason: 'bad-code' };
+  const bytes = new TextEncoder().encode(code);
+  if (bytes.length > (Number.isFinite(maxBytes) ? maxBytes : LOADER_MAX_CODE_BYTES)) return { reason: 'too-large' };
+  const h = parseUserscriptHeader(code).version;
+  if (!h || h.length !== 1 || h[0] !== version) return { reason: 'header-mismatch' };
+  return { bytes };
+}
+
+function signatureMatches(token, bytes, signature) {
+  return HEX64_RE.test(signature) && equalHex(bytesToHex(hmacSha256Bytes(new TextEncoder().encode(token), bytes)), signature);
+}
+
+// 已存的覆蓋版紀錄 loader.override。失敗時 keep＝要不要保留紀錄：
+// 只有「還沒配對」（沒有通行碼或沒有配對的伺服器，可能只是讀不到）保留，其餘一律清除。
+// 和通行碼無關的檢查排在前面（壞掉的紀錄不論有沒有配對都清掉）。
+function validateOverrideRecord(raw, opts) {
+  const o = isObj(opts) ? opts : {};
+  const fail = (reason, keep) => ({ ok: false, reason, keep: keep === true });
+  let rec;
+  try { rec = JSON.parse(raw); } catch (_) { return fail('bad-json'); }
+  if (!isObj(rec) || rec.schema !== LOADER_SCHEMA) return fail('bad-schema');
+  if (!parseSemver(rec.version)) return fail('bad-version');
+  if (compareVersions(rec.version, o.builtinVersion) !== 1) return fail('not-newer');
+  const c = checkLoaderCode(rec.code, rec.version, o.maxBytes);
+  if (c.reason) return fail(c.reason);
+  if (typeof o.token !== 'string' || o.token === '' || typeof o.origin !== 'string' || o.origin === '') return fail('not-paired', true);
+  if (rec.origin !== o.origin) return fail('origin-mismatch');
+  if (!signatureMatches(o.token, c.bytes, rec.signature)) return fail('bad-signature');
+  return { ok: true, version: rec.version, code: rec.code, signature: rec.signature };
+}
+
+// 伺服器 GET /userscript/latest 的回應（已 JSON.parse）。storedOverrideVersion＝「寫入當下」儲存裡的覆蓋版版本（沒有給 ''）；
+// badSignatures＝已隔離的簽章清單。
+function validateUpdateResponse(json, opts) {
+  const o = isObj(opts) ? opts : {};
+  const fail = (reason) => ({ ok: false, reason });
+  if (!isObj(json) || typeof json.version !== 'string' || typeof json.code !== 'string'
+    || typeof json.signature !== 'string' || !HEX64_RE.test(json.signature)) return fail('bad-shape');
+  if (!parseSemver(json.version)) return fail('bad-version');
+  if (compareVersions(json.version, o.builtinVersion) !== 1) return fail('not-newer');
+  if (o.storedOverrideVersion && compareVersions(json.version, o.storedOverrideVersion) !== 1) return fail('not-newer-than-stored');
+  const c = checkLoaderCode(json.code, json.version, o.maxBytes);
+  if (c.reason) return fail(c.reason);
+  if (typeof o.token !== 'string' || o.token === '') return fail('not-paired');
+  if (Array.isArray(o.badSignatures) && o.badSignatures.includes(json.signature)) return fail('quarantined');
+  if (!signatureMatches(o.token, c.bytes, json.signature)) return fail('bad-signature');
+  return { ok: true, version: json.version, code: json.code, signature: json.signature };
+}
+
+// 啟動決策（計畫「啟動流程」第 2–5 步）：回 { run: 'builtin'|'override', rec?, reason, clearOverride }
+// record／bad 是 GM 儲存裡的原始字串（loader.override／loader.bad，bad 照 parseBadList 解析）。能不能動態執行（第 6 步）由外層另外判斷。
+function decideBoot(input) {
+  const p = isObj(input) ? input : {};
+  const hasRecord = typeof p.record === 'string' && p.record !== '';
+  const builtin = (reason, clearOverride) => ({ run: 'builtin', reason, clearOverride });
+  if (p.isSettings) return builtin('settings-page', false);
+  if (p.disabled === true) return builtin('disabled', hasRecord);
+  if (!hasRecord) return builtin('none', false);
+  const v = validateOverrideRecord(p.record, {
+    builtinVersion: p.builtinVersion, token: p.token, origin: p.origin, maxBytes: p.maxBytes,
+  });
+  if (!v.ok) return builtin(v.reason, !v.keep);
+  if (parseBadList(p.bad).some((e) => e.signature === v.signature)) return builtin('quarantined', true);
+  return { run: 'override', rec: { version: v.version, code: v.code, signature: v.signature }, reason: 'valid', clearOverride: false };
+}
+
 const pure = {
   VERSION,
   MAX_SUBTITLE_BYTES,
@@ -1757,6 +1975,20 @@ const pure = {
   toastKeyForStatus,
   settingsOutcome,
   isPlausibleToken,
+  // 載入器
+  LOADER_MAX_CODE_BYTES,
+  sha256Bytes,
+  hmacSha256Bytes,
+  hmacSha256Hex,
+  equalHex,
+  parseSemver,
+  compareVersions,
+  parseLoaderJson,
+  validateOverrideRecord,
+  validateUpdateResponse,
+  decideBoot,
+  parseBadList,
+  addBadEntry,
 };
 
 // ===========================================================================
@@ -1822,10 +2054,59 @@ function setImportant(el, props) {
   for (const k of Object.keys(props)) el.style.setProperty(k, props[k], 'important');
 }
 
-// 探針（載入器可行性，量完會移除）：這個執行環境允不允許動態執行、與會不會自動更新。只執行這一行固定字串，不執行任何外來內容。
-function probeRuntime() {
-  const out = { evalOk: false, evalError: null, sandboxMode: null, willUpdate: null };
-  try { out.evalOk = new Function('return 1')() === 1; } catch (e) { out.evalError = errMsg(e).slice(0, 160); }
+// 診斷輸出：全檔唯一會寫 console 的地方（外層載入器與 startBrowser 各建一個，時間從建立時算起）。
+// 只傳狀態、鍵名、長度、雜湊；不傳回應內文、標頭、設定物件、通行碼、簽章、程式內容。
+function makeDiag() {
+  const t0 = performance.now();
+  return function diag(event, data) {
+    try {
+      console.info(DIAG_PREFIX, Math.round(performance.now() - t0), event, JSON.stringify(data || {}));
+    } catch (_) { /* 忽略 */ }
+  };
+}
+
+// 呼叫載入器交給 startBrowser 的函式（loaderHost）：沒有這個函式、或它丟例外，都不影響腳本本身
+function callHost(host, name, arg) {
+  try {
+    if (host && typeof host[name] === 'function') host[name](arg);
+  } catch (_) { /* 忽略 */ }
+}
+
+// ===========================================================================
+// 載入器（外層啟動器）
+// ===========================================================================
+// Tampermonkey 裝的這一份＝外層啟動器＋內建版。外層（bootLoader）決定這一次載入執行內建版，還是 GM 儲存裡
+// 通過檢查、版本比內建版新的「覆蓋版」（同一個檔的更新版本，由伺服器 GET /userscript/latest 提供）；
+// 並在背景下載新版存起來（下一次載入才生效，不熱抽換）。
+// 外層是唯一不能靠載入器自己更新的部分，所以只做：決策、執行、隔離、計數、選單一項、背景下載。
+// 保證：內建版與覆蓋版恰好啟動其中一個、最多一次；覆蓋版啟動失敗的那一次載入不再啟動內建版
+// （覆蓋版可能已換掉 fetch、註冊了選單，再啟動一份會變成兩份同時動頁面），下一次載入就是內建版。
+// 被當覆蓋版執行時，檔尾分流直接呼叫 startBrowser，不會再跑一次外層。
+
+const LOADER_KEY_OVERRIDE = 'loader.override';   // { schema, version, code, signature, origin, savedAt }；清除＝寫空字串
+const LOADER_KEY_DISABLED = 'loader.disabled';   // 布林：true＝不執行覆蓋版、不背景下載
+const LOADER_KEY_FAIL = 'loader.fail';           // { signature, count }：執行中崩潰的次數（只是計數）
+const LOADER_KEY_BAD = 'loader.bad';             // [{ signature, version, reason, at }]：已隔離的版本，最多 8 筆、新的在前（parseBadList）
+const LOADER_CHECK_GAP_MS = 10 * 60 * 1000;      // 兩次背景檢查至少相隔
+const LOADER_TIMEOUT_MS = 10 * 1000;
+// 這些在 Tampermonkey 裡是閉包變數（不在全域物件上），覆蓋版拿不到，一律當參數傳入；順序＝loaderArgs
+const LOADER_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
+
+function loaderArgs(host) {
+  return [
+    typeof GM_xmlhttpRequest !== 'undefined' ? GM_xmlhttpRequest : undefined,
+    typeof GM_getValue !== 'undefined' ? GM_getValue : undefined,
+    typeof GM_setValue !== 'undefined' ? GM_setValue : undefined,
+    typeof GM_registerMenuCommand !== 'undefined' ? GM_registerMenuCommand : undefined,
+    typeof GM_info !== 'undefined' ? GM_info : undefined,
+    typeof unsafeWindow !== 'undefined' ? unsafeWindow : undefined,
+    host,
+  ];
+}
+
+// 執行環境資訊（原本啟動探針的兩個欄位；evalOk 由外層量）
+function runtimeInfo() {
+  const out = { sandboxMode: null, willUpdate: null };
   try {
     if (typeof GM_info === 'object' && GM_info) {
       out.sandboxMode = String(GM_info.sandboxMode || '').slice(0, 20) || null;
@@ -1835,31 +2116,308 @@ function probeRuntime() {
   return out;
 }
 
-function startBrowser() {
-  if (window.top !== window.self) return; // 只在最上層框架啟動
+// 例外只記型別名稱：編譯錯誤、JSON 解析錯誤的訊息可能夾帶程式或簽章片段
+function errName(e) {
+  return String((e && e.name) || 'Error').slice(0, 40);
+}
 
-  const t0 = performance.now();
-  // 唯一會寫 console 的地方。只傳狀態、鍵名、長度、雜湊；不傳回應內文、標頭、設定物件。
-  function diag(event, data) {
+function bootLoader() {
+  if (window.top !== window.self) return;   // 不是最上層框架：什麼都不做
+  const diag = makeDiag();
+  const write = (k, v) => {
     try {
-      console.info(DIAG_PREFIX, Math.round(performance.now() - t0), event, JSON.stringify(data || {}));
-    } catch (_) { /* 忽略 */ }
+      GM_setValue(k, v);
+      return true;
+    } catch (e) {
+      diag('loader-error', { where: 'write', key: k, name: errName(e) });
+      return false;
+    }
+  };
+  // 這個頁面准不准動態執行（Prime Video 准、設定頁的 CSP 不准）：只量一次，覆蓋版要用、診斷也記
+  let evalOk = false;
+  try {
+    new Function('');
+    evalOk = true;
+  } catch (_) { /* 不准 */ }
+  const info = { evalOk, ...runtimeInfo() };
+  let builtinStarted = false;
+  let overrideEntered = false;
+  let running = null;        // 執行中的覆蓋版 { signature, version }（執行中崩潰時核對）
+  let booting = false;       // 正在同步呼叫覆蓋版
+  let confirmed = false;     // 覆蓋版在啟動期間同步呼叫過 bootOk
+  let checking = false;      // 背景檢查：同時只有一筆
+  let lastCheck = -Infinity;
+
+  const notifyPlayerOpen = () => scheduleCheck();
+
+  function runBuiltin(reason) {
+    if (builtinStarted || overrideEntered) return;
+    builtinStarted = true;
+    diag('loader-boot', { mode: 'builtin', active: VERSION, builtin: VERSION, reason, ...info });
+    try {
+      startBrowser({ isOverride: false, bootOk() {}, onRuntimeTeardown() {}, notifyPlayerOpen });
+    } catch (_) { /* startBrowser 自己會記錄 */ }
   }
 
-  // 先做頁面相關的部分（Prime Video 要最早換掉 fetch），選單最後註冊、單獨包 try
+  // 隔離：重讀 loader.bad 後加一筆（別的分頁可能剛寫過）；loader.override 重讀後仍是同一個簽章才清（別的分頁可能已換成更新的版本）
+  function quarantine(signature, version, reason) {
+    write(LOADER_KEY_BAD, JSON.stringify(addBadEntry(safeGet(LOADER_KEY_BAD, ''), { signature, version, reason, at: Date.now() })));
+    const cur = parseLoaderJson(safeGet(LOADER_KEY_OVERRIDE, ''));
+    if (cur && cur.signature === signature) write(LOADER_KEY_OVERRIDE, '');
+  }
+
+  function runOverride(rec) {
+    let fn;
+    try {
+      fn = new Function(...LOADER_PARAMS, rec.code);
+    } catch (_) {
+      // 編不過（語法錯誤）：還沒有任何副作用，同一次載入改跑內建版
+      quarantine(rec.signature, rec.version, 'compile-error');
+      diag('loader-fallback', { reason: 'compile-error', thisPage: 'builtin' });
+      runBuiltin('compile-error');
+      return;
+    }
+    const ohost = {
+      isOverride: true,
+      bootOk() { if (booting) confirmed = true; },
+      onRuntimeTeardown: (reason) => onRuntimeTeardown(reason),
+      notifyPlayerOpen,
+    };
+    overrideEntered = true;
+    running = { signature: rec.signature, version: rec.version };
+    let threw = false;
+    booting = true;
+    try {
+      fn.apply(undefined, loaderArgs(ohost));
+    } catch (_) {
+      threw = true;
+    }
+    booting = false;
+    if (confirmed && !threw) {
+      diag('loader-boot', { mode: 'override', active: rec.version, builtin: VERSION, reason: 'valid', ...info });
+      return;
+    }
+    // 啟動丟例外或沒回報成功：隔離；這一次載入不再啟動內建版
+    const reason = threw ? 'boot-threw' : 'no-boot-ok';
+    running = null;
+    quarantine(rec.signature, rec.version, reason);
+    diag('loader-fallback', { reason, thisPage: 'no-script' });
+  }
+
+  // 覆蓋版執行中崩潰（它的 teardown('error')）：同一個簽章累計 2 次才隔離。
+  // 啟動期間的失敗由 runOverride 處理，這裡不重複計數。
+  function onRuntimeTeardown(reason) {
+    if (reason !== 'error' || booting || !running) return;
+    const cur = parseLoaderJson(safeGet(LOADER_KEY_OVERRIDE, ''));
+    if (!cur || cur.signature !== running.signature) return;   // 已被換成別的版本：不動它
+    const prev = parseLoaderJson(safeGet(LOADER_KEY_FAIL, ''));
+    const base = prev && prev.signature === running.signature && Number.isInteger(prev.count) && prev.count > 0 ? prev.count : 0;
+    const count = base + 1;
+    write(LOADER_KEY_FAIL, JSON.stringify({ signature: running.signature, count }));
+    if (count < 2) {
+      diag('loader-crash', { count });
+      return;
+    }
+    quarantine(running.signature, running.version, 'runtime-crash');
+    diag('loader-fallback', { reason: 'runtime-crash', thisPage: 'stopped', count });
+  }
+
+  // 當下儲存裡覆蓋版的簽章（沒有或解析不了＝空字串）；只在記憶體裡比對，不進診斷
+  function storedOverrideSig() {
+    const cur = parseLoaderJson(safeGet(LOADER_KEY_OVERRIDE, ''));
+    return cur && typeof cur.signature === 'string' ? cur.signature : '';
+  }
+
+  // 背景更新：有通行碼、沒停用才查；同時只有一筆、兩次之間至少 10 分鐘
+  function scheduleCheck() {
+    try {
+      if (checking || Date.now() - lastCheck < LOADER_CHECK_GAP_MS) return;
+      if (safeGet(LOADER_KEY_DISABLED, false) === true) return;
+      const origin = pairedOrigin();
+      const pass = readCredential();
+      if (!origin || !pass) return;
+      checking = true;
+      lastCheck = Date.now();
+      const sentSig = storedOverrideSig();   // 送出時儲存裡覆蓋版的簽章：403 停用時只清這一份
+      const failed = (reason) => {
+        checking = false;
+        diag('loader-update', { ok: false, reason });
+      };
+      GM_xmlhttpRequest({
+        method: 'GET',
+        url: `${origin}/userscript/latest`,
+        headers: { 'X-Token': pass },
+        anonymous: true,
+        timeout: LOADER_TIMEOUT_MS,
+        onload: (r) => {
+          checking = false;
+          onLatest(r, origin, sentSig);
+        },
+        onerror: () => failed('network'),
+        ontimeout: () => failed('timeout'),
+        onabort: () => failed('aborted'),
+      });
+    } catch (e) {
+      checking = false;
+      diag('loader-error', { where: 'check', name: errName(e) });
+    }
+  }
+
+  // 伺服器把更新關掉（403 USERSCRIPT_UPDATE_DISABLED）：清掉已存的覆蓋版與計數，下一次載入起回到內建版。
+  // 不是隔離（不寫 loader.bad），伺服器重新打開後同一版可再下載。照樣先重讀核對：配對的伺服器仍是送出時的那一個、
+  // 沒有停用（停用時選單已清過）、儲存裡的覆蓋版仍是送出請求時的那一份（403 晚到時別的分頁可能已存了新的一份，
+  // 那份不是這個 403 說的；計數也跟著不動）。回傳有沒有真的清掉一份覆蓋版（本來就沒有就不寫入）。
+  function clearForServerOff(sentOrigin, sentSig) {
+    if (pairedOrigin() !== sentOrigin || safeGet(LOADER_KEY_DISABLED, false) === true) return false;
+    if (storedOverrideSig() !== sentSig) return false;
+    if (safeGet(LOADER_KEY_FAIL, '') !== '') write(LOADER_KEY_FAIL, '');
+    return safeGet(LOADER_KEY_OVERRIDE, '') !== '' && write(LOADER_KEY_OVERRIDE, '');
+  }
+
+  // 寫入前全部重讀：配對的伺服器（要等於送出時的）、停用、隔離、「當下」儲存裡的覆蓋版版本（新版必須更大）
+  function onLatest(r, sentOrigin, sentSig) {
+    try {
+      const status = r && r.status;
+      if (status === 403 && errorCodeOf(parseJsonSafe(r.responseText)) === 'USERSCRIPT_UPDATE_DISABLED') {
+        diag('loader-update', { ok: false, reason: 'server-disabled', cleared: clearForServerOff(sentOrigin, sentSig) });
+        return;
+      }
+      if (status !== 200) {
+        // 其他 403（Host 檢查不過、錯誤碼不同、不是 JSON）／401／404／其他：不動已存的覆蓋版
+        diag('loader-update', { ok: false, status, reason: status === 404 ? 'server-missing' : 'http-status' });
+        return;
+      }
+      if (pairedOrigin() !== sentOrigin) {
+        diag('loader-update', { ok: false, reason: 'origin-changed' });
+        return;
+      }
+      if (safeGet(LOADER_KEY_DISABLED, false) === true) {
+        diag('loader-update', { ok: false, reason: 'disabled' });
+        return;
+      }
+      const stored = parseLoaderJson(safeGet(LOADER_KEY_OVERRIDE, ''));
+      const v = validateUpdateResponse(parseJsonSafe(r.responseText), {
+        builtinVersion: VERSION,
+        storedOverrideVersion: stored && parseSemver(stored.version) ? stored.version : '',
+        token: readCredential(),
+        badSignatures: parseBadList(safeGet(LOADER_KEY_BAD, '')).map((e) => e.signature),
+        maxBytes: LOADER_MAX_CODE_BYTES,
+      });
+      if (!v.ok) {
+        diag('loader-update', { ok: false, reason: v.reason });
+        return;
+      }
+      const record = { schema: LOADER_SCHEMA, version: v.version, code: v.code, signature: v.signature, origin: sentOrigin, savedAt: Date.now() };
+      if (!write(LOADER_KEY_OVERRIDE, JSON.stringify(record))) {
+        diag('loader-update', { ok: false, reason: 'write-failed' });
+        return;
+      }
+      write(LOADER_KEY_FAIL, '');   // 新的一版重新計數
+      diag('loader-update', { ok: true, version: v.version });
+    } catch (e) {
+      diag('loader-error', { where: 'update', name: errName(e) });
+    }
+  }
+
+  // 選單（外層註冊，覆蓋版失敗、這一頁沒有腳本功能時也在）：停用並清除／重新啟用。
+  // Tampermonkey 的選單項註冊後改不了文字，所以照註冊當下的狀態決定這一項做什麼（重複點也一樣）。
+  function registerLoaderMenu() {
+    const off = safeGet(LOADER_KEY_DISABLED, false) === true;
+    const lang = pickUiLang(safeGet('uiLang', ''), navigatorLang());
+    GM_registerMenuCommand(t(off ? 'menuLoaderOn' : 'menuLoaderOff', lang), () => {
+      if (off) {
+        write(LOADER_KEY_DISABLED, false);
+      } else {
+        write(LOADER_KEY_DISABLED, true);
+        for (const k of [LOADER_KEY_OVERRIDE, LOADER_KEY_FAIL, LOADER_KEY_BAD]) write(k, '');
+      }
+      diag('loader-menu', { disabled: !off });
+    });
+  }
+
+  // 設定頁的 <html data-imt-loader>：off／none／已存覆蓋版的版本（只取版本、不驗證；不是 x.y.z 就寫 invalid）
+  function markSettingsPage(disabled, record) {
+    let mark = 'none';
+    if (disabled) mark = 'off';
+    else if (typeof record === 'string' && record !== '') {
+      const rec = parseLoaderJson(record);
+      mark = rec && parseSemver(rec.version) ? rec.version : 'invalid';
+    }
+    whenDocumentElement((el) => {
+      try { el.setAttribute('data-imt-loader', mark); } catch (_) { /* 忽略 */ }
+    });
+  }
+
+  // 決策與執行（計畫「啟動流程」第 2–8 步）：任何意外都退回內建版——除非覆蓋版已經進場
+  try {
+    const isSettings = isSettingsPage(location.href);
+    const disabled = safeGet(LOADER_KEY_DISABLED, false) === true;
+    const record = safeGet(LOADER_KEY_OVERRIDE, '');
+    if (isSettings) markSettingsPage(disabled, record);
+    const d = decideBoot({
+      isSettings, disabled, record, bad: safeGet(LOADER_KEY_BAD, ''), token: readCredential(), origin: pairedOrigin(),
+      builtinVersion: VERSION, maxBytes: LOADER_MAX_CODE_BYTES,
+    });
+    if (d.clearOverride) write(LOADER_KEY_OVERRIDE, '');
+    if (d.run !== 'override') {
+      runBuiltin(d.reason);
+    } else if (!evalOk) {
+      // 這個頁面不准動態執行：不清除、不隔離（換到准的頁面照用）
+      diag('loader-fallback', { reason: 'eval-blocked', thisPage: 'builtin' });
+      runBuiltin('eval-blocked');
+    } else {
+      runOverride(d.rec);
+    }
+  } catch (e) {
+    diag('loader-error', { where: 'boot', name: errName(e) });
+  }
+  if (!builtinStarted && !overrideEntered) runBuiltin('loader-error');
+
+  try {
+    registerLoaderMenu();
+  } catch (e) {
+    diag('loader-error', { where: 'menu', name: errName(e) });
+  }
+  try {
+    if (document.readyState === 'complete') setTimeout(scheduleCheck, 0);
+    else window.addEventListener('load', scheduleCheck, { once: true });
+  } catch (e) {
+    diag('loader-error', { where: 'schedule', name: errName(e) });
+  }
+}
+
+// ===========================================================================
+// 載入器（外層啟動器）到此
+// ===========================================================================
+
+function startBrowser(loaderHost) {
+  if (window.top !== window.self) return; // 只在最上層框架啟動
+  const host = loaderHost && typeof loaderHost === 'object' ? loaderHost : null;
+  const diag = makeDiag();
+
+  // 先做頁面相關的部分（Prime Video 要最早換掉 fetch），選單最後註冊、單獨包 try。
+  // started：必要的啟動都完成才是 true，此時才回報 bootOk（載入器據此確認覆蓋版啟動成功）。
+  // 判斷放在這一側（會跟著覆蓋版更新），外層只認「有沒有同步呼叫過 bootOk」。
   let pv = null;
+  let started = true;
   try {
     if (isSettingsPage(location.href)) startSettingsPage(diag);
-    else if (location.protocol === 'https:') pv = startPrimeVideo(diag);
+    else if (location.protocol === 'https:') {
+      pv = startPrimeVideo(diag, host);
+      started = pv.started === true;
+    }
   } catch (e) {
+    started = false;
     diag('startup-error', { message: errMsg(e) });
   }
 
   try {
     registerMenu(diag, pv);
   } catch (e) {
+    started = false;
     diag('startup-error', { where: 'menu', message: errMsg(e) });
   }
+  if (started) callHost(host, 'bootOk', VERSION);
 }
 
 // ---- 選單（GM_registerMenuCommand）：不開任何頁面可呼叫的入口 ----
@@ -1923,7 +2481,7 @@ function whenDocumentElement(cb) {
 
 // ---- 設定頁：自動配對 ----
 function startSettingsPage(diag) {
-  diag('script-start', { page: 'settings', version: VERSION, readyState: document.readyState, ...probeRuntime() });
+  diag('script-start', { page: 'settings', version: VERSION, readyState: document.readyState });
   // 只放版本（不放通行碼）；不論配對成功與否都寫，代表「腳本有執行」
   whenDocumentElement((el) => {
     try { el.setAttribute('data-imt-userscript', VERSION); } catch (e) { diag('diag-error', { where: 'mark', message: errMsg(e) }); }
@@ -1956,7 +2514,7 @@ function startSettingsPage(diag) {
 }
 
 // ---- Prime Video：攔字幕 → 分段送翻譯 → 疊字幕 ----
-function startPrimeVideo(diag) {
+function startPrimeVideo(diag, loaderHost) {
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
   // ---- 狀態（全部宣告在最前面，之後才掛 fetch 與觀察器）----
@@ -2055,7 +2613,7 @@ function startPrimeVideo(diag) {
   } catch (e) {
     hookError = errMsg(e);
   }
-  diag('script-start', { page: 'primevideo', version: VERSION, readyState: document.readyState, fetchHooked, hookError, ...probeRuntime() });
+  diag('script-start', { page: 'primevideo', version: VERSION, readyState: document.readyState, fetchHooked, hookError });
 
   function feature() {
     return featureDecision({ userEnabled, view, hostname: location.hostname });
@@ -2665,7 +3223,10 @@ function startPrimeVideo(diag) {
     if (open === playerOpen) return;
     playerOpen = open;
     diag('player-open', { open });
-    if (open) ensureTranslating(false);
+    if (open) {
+      callHost(loaderHost, 'notifyPlayerOpen');   // 載入器：開播放器時再查一次新版（外層自己節流）
+      ensureTranslating(false);
+    }
     else {
       // 關播放器：取消還在等的對照表請求並重設成「還沒要過」——這時一段都還沒送，同一個工作階段再開時重新要一次
       // 不違反「同一次播放只用一份」。已定案的（ready／failed）不動：abortGlossary 只在還有請求在等時回 true。
@@ -3284,6 +3845,7 @@ function startPrimeVideo(diag) {
       try { step(); } catch (e) { diag('error', { where: 'teardown', message: errMsg(e) }); }
     }
     stash = null;
+    callHost(loaderHost, 'onRuntimeTeardown', reason);   // 載入器：覆蓋版執行中崩潰的計數（內建版時不做事）
   }
 
   // ---- 10) 啟動 ----
@@ -3304,15 +3866,20 @@ function startPrimeVideo(diag) {
     loadSettings('start');
   }, 'init')();
 
-  return { toggle, notify, credentialChanged, isDead: () => life.isDead() };
+  // 啟動成功＝fetch 換成了（頁面本來就沒有 fetch 是環境問題，內建版也一樣，算成功）且初始化後生命週期還活著。
+  // 換 fetch 與 init 都是同步完成的，所以 startBrowser 可以在返回前同步回報。
+  const started = (fetchHooked || hookError === 'fetch-missing') && !life.isDead();
+  return { toggle, notify, credentialChanged, isDead: () => life.isDead(), started };
 }
 
 // ===========================================================================
-// 分流：Node（測試）只匯出純邏輯；瀏覽器才啟動
+// 分流：Node（測試）只匯出純邏輯；被載入器當覆蓋版執行 → 直接啟動；其餘（Tampermonkey 裝的那一份）→ 外層啟動器
 // ===========================================================================
 
 if (typeof module === 'object' && module.exports) {
   module.exports = pure;
+} else if (typeof __IMT_LOADER__ !== 'undefined' && __IMT_LOADER__ !== null && __IMT_LOADER__.isOverride === true) {
+  startBrowser(__IMT_LOADER__);   // 不包 try：例外要讓外層看到（外層會隔離這一版）
 } else {
-  try { startBrowser(); } catch (_) { /* 腳本自己出錯不影響頁面 */ }
+  try { bootLoader(); } catch (_) { /* 腳本自己出錯不影響頁面 */ }
 }

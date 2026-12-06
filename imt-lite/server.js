@@ -5,6 +5,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 
 const {
   loadOrCreateConfig, createConfigStore, sanitizePatch, toPublicSettings, ConfigError,
@@ -61,6 +62,10 @@ function parseUserscriptVersion(text) {
   const m = USERSCRIPT_VERSION_RE.exec(header[1]);
   return m ? m[1] : null;
 }
+
+// GET /userscript/latest 的上限與版本格式（parseUserscriptVersion 是寬鬆解析，這個端點自己再嚴格檢查）
+const USERSCRIPT_MAX_BYTES = 512 * 1024;
+const USERSCRIPT_STRICT_VERSION_RE = /^\d+\.\d+\.\d+$/;
 
 function errorBody(code, message, details) {
   const error = { code, message };
@@ -538,6 +543,45 @@ async function createServer(options = {}) {
     res.end(body);
   }
 
+  // 油猴腳本載入器向伺服器要新版：一律要通行碼（不接受同源豁免）→ 開關 → 每次重讀磁碟 → 大小 → 嚴格版本。
+  // code 是檔案原文（不換 @downloadURL 的埠號）；signature＝HMAC-SHA256(通行碼, UTF-8(code))，腳本端用同一把鑰匙驗。
+  // 這裡不寫 log：通行碼、簽章、程式內容都不可出現在 log。
+  async function handleUserscriptLatest(req, res) {
+    const cfg = store.get();
+    security.requireToken(req, cfg.token);
+    if (cfg.userscriptAutoUpdate !== true) {
+      throw new HttpError(403, 'USERSCRIPT_UPDATE_DISABLED', '伺服器沒有開啟腳本自動更新（config.json 的 userscriptAutoUpdate）');
+    }
+    const missing = () => new HttpError(404, 'USERSCRIPT_MISSING', '瀏覽器腳本檔 userscript/translate.user.js 不存在，請確認 imt-lite 資料夾是否完整');
+    const tooLarge = () => new HttpError(500, 'USERSCRIPT_TOO_LARGE', `瀏覽器腳本檔超過 ${USERSCRIPT_MAX_BYTES / 1024} KiB，不提供自動更新`);
+    // 先看大小：超過上限就不讀進記憶體
+    let st;
+    try {
+      st = await fs.promises.stat(userscriptPath);
+    } catch (e) {
+      if (e.code === 'ENOENT') throw missing();
+      throw e;
+    }
+    if (st.size > USERSCRIPT_MAX_BYTES) throw tooLarge();
+    let buf;
+    try {
+      buf = await fs.promises.readFile(userscriptPath);
+    } catch (e) {
+      if (e.code === 'ENOENT') throw missing();
+      throw e;
+    }
+    // stat 與讀取之間檔案可能變大：讀進來後再檢查一次
+    if (buf.length > USERSCRIPT_MAX_BYTES) throw tooLarge();
+    // 簽章算在「解碼後的字串」的 UTF-8 上（與腳本端 TextEncoder(code) 一致；檔內若有不合法的位元組也兩邊相同）
+    const code = buf.toString('utf8');
+    const version = parseUserscriptVersion(code);
+    if (typeof version !== 'string' || version.length > 20 || !USERSCRIPT_STRICT_VERSION_RE.test(version)) {
+      throw new HttpError(500, 'USERSCRIPT_VERSION_INVALID', '瀏覽器腳本的 @version 必須是 x.y.z（純數字、最長 20 字元）');
+    }
+    const signature = crypto.createHmac('sha256', cfg.token).update(code, 'utf8').digest('hex');
+    sendJson(res, 200, { version, code, signature });
+  }
+
   const routes = {
     '/health': { GET: handleHealth },
     '/translate/subtitles': { POST: handleTranslateSubtitles },
@@ -546,6 +590,7 @@ async function createServer(options = {}) {
     '/translate/glossary': { POST: handleTranslateGlossary },
     '/settings': { GET: handleSettingsPage },
     '/userscript/translate.user.js': { GET: handleUserscript },
+    '/userscript/latest': { GET: handleUserscriptLatest },
     '/api/settings': { GET: handleGetSettings, PUT: handlePutSettings },
     '/api/status': { GET: handleStatus },
     '/api/cache/clear': { POST: handleCacheClear },

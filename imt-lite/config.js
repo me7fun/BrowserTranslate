@@ -43,6 +43,9 @@ function defaultConfig() {
       source: { fontPercent: 80, color: '#d0d0d0', bgOpacity: 60 },
     },
     claude: { command: 'auto', argsPrefix: [] },
+    // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設關；
+    // 打開＝信任能拿到通行碼的本機程式在影片頁執行程式）。設定頁不放開關，只能改 config.json 或 PUT /api/settings。
+    userscriptAutoUpdate: false,
   };
 }
 
@@ -137,6 +140,7 @@ function validateSettings(input) {
   }
   checkInt(errors, 'concurrency', value.concurrency, 1, 16);
   checkBool(errors, 'ticketMode', value.ticketMode);
+  checkBool(errors, 'userscriptAutoUpdate', value.userscriptAutoUpdate);
 
   for (const group of ['timeouts', 'models']) {
     if (!isPlainObject(value[group])) {

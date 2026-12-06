@@ -29,6 +29,14 @@ const SAMPLE = [
   '</tt>',
 ].join('\n');
 
+// 載入器（外層啟動器）段：兩個標記註解之間
+function loaderSection() {
+  const start = SOURCE.indexOf('// 載入器（外層啟動器）');
+  const end = SOURCE.indexOf('// 載入器（外層啟動器）到此');
+  assert.ok(start > 0 && end > start, '找不到載入器段的標記');
+  return SOURCE.slice(start, end);
+}
+
 test('require 腳本不會執行瀏覽器段，只匯出純邏輯', () => {
   assert.deepEqual(calls, []);
   assert.equal(typeof us, 'object');
@@ -36,12 +44,15 @@ test('require 腳本不會執行瀏覽器段，只匯出純邏輯', () => {
     assert.equal(typeof us[fn], 'function', fn);
   }
   assert.equal(us.startBrowser, undefined);
+  assert.equal(us.bootLoader, undefined, 'require 不會觸發也不會匯出 bootLoader');
 });
 
 test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱接），且純邏輯段不碰 window／document／GM／fetch／計時器', () => {
   const fns = ['normalizeLang', 'shouldSkipTranslation', 'parseTtml', 'chunkCues', 'chunkIndexAt', 'planOrder', 'buildCueIndex',
     'activeCues', 'renderKey', 'trackKey', 'pickTitle', 'classifyError', 'backoffDelay', 'createScheduler', 'nativeCaptionsNext',
-    'nativeMissingStep', 'createLifecycle', 't', 'pickUiLang', 'extractSpeakers', 'validGlossaryEntries', 'glossaryHash'];
+    'nativeMissingStep', 'createLifecycle', 't', 'pickUiLang', 'extractSpeakers', 'validGlossaryEntries', 'glossaryHash',
+    'sha256Bytes', 'hmacSha256Bytes', 'hmacSha256Hex', 'equalHex', 'parseSemver', 'compareVersions', 'validateOverrideRecord',
+    'validateUpdateResponse', 'decideBoot', 'parseBadList', 'addBadEntry'];
   for (const fn of fns) assert.equal(typeof us[fn], 'function', fn);
   for (const k of ['CHUNK_MAX_CUES', 'CHUNK_MAX_CHARS', 'CUE_MAX_CHARS', 'CONTEXT_MAX_CUES', 'CONTEXT_MAX_CHARS', 'NATIVE_OFF_AFTER_MS',
     'SPEAKER_MAX_CHARS', 'SPEAKERS_MAX_ITEMS', 'GLOSSARY_MAX_ENTRIES', 'GLOSSARY_SOURCE_MAX_CHARS', 'GLOSSARY_TARGET_MAX_CHARS', 'GLOSSARY_TIMEOUT_MS']) {
@@ -64,7 +75,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.3.4']);
+  assert.deepEqual(h.version, ['0.4.0']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -113,11 +124,14 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   assert.ok(!/postMessage/.test(SOURCE));
   assert.ok(!/addEventListener\(\s*['"]message['"]/.test(SOURCE));
   assert.ok(!/new\s+CustomEvent|dispatchEvent\(/.test(code));
-  // 沒有動態執行
+  // 動態執行只在載入器的兩行：探測（空字串）與執行覆蓋版；沒有 eval
   assert.ok(!/\beval\s*\(/.test(SOURCE));
   const dyn = SOURCE.split(/\r?\n/).filter((l) => /new\s+Function\b/.test(l) && !/^\s*\/\//.test(l));
-  assert.equal(dyn.length, 1, dyn.join('\n'));
-  assert.ok(dyn[0].includes("new Function('return 1')()"), '只允許探針的固定字串');
+  assert.equal(dyn.length, 2, dyn.join('\n'));
+  assert.ok(dyn[0].includes("new Function('')"), '第一處只能是探測的固定空字串');
+  assert.ok(dyn[1].includes('new Function(...LOADER_PARAMS, rec.code)'), '第二處只能是執行覆蓋版');
+  const loader = loaderSection();
+  for (const l of dyn) assert.ok(loader.includes(l), `new Function 不在載入器段：${l}`);
   assert.ok(!/setTimeout\(\s*['"`]/.test(SOURCE));
   // shadow root 一律 open（主對話要用 JS 讀它驗證）
   const shadows = code.match(/attachShadow\(\s*\{[^}]*\}\s*\)/g) || [];
@@ -133,8 +147,10 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.3\.4/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.3\.[123]/g) || []).length, 0, '舊版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.4\.0/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.3\.\d/g) || []).length, 0, '舊版本字串不殘留');
+  // 原本的啟動探針已併入載入器
+  assert.ok(!SOURCE.includes('probeRuntime'));
 });
 
 test('靜態（人名對照表）：常數值、對照表請求只在一處、診斷只記說話者數量與對照表雜湊', () => {
@@ -352,3 +368,249 @@ test('createFetchWrapper：保留 this 與參數、回傳同一個 Promise、觀
   assert.equal(await boom('y'), resp);
 });
 
+
+// ===========================================================================
+// 油猴腳本載入器：靜態規則＋純邏輯（SHA-256／HMAC、版本比較、覆蓋版檢查與啟動決策）
+// ===========================================================================
+
+const crypto = require('node:crypto');
+const nodeHmac = (key, data) => crypto.createHmac('sha256', key).update(data).digest('hex');
+const hexOf = (u8) => Buffer.from(u8).toString('hex');
+
+test('靜態（載入器）：用到的每個 GM_* 與 unsafeWindow 都在 new Function 的參數名單裡，且照同樣順序傳入', () => {
+  const m = SOURCE.match(/const LOADER_PARAMS = \[([^\]]*)\];/);
+  assert.ok(m, '找不到 LOADER_PARAMS');
+  const params = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+  assert.equal(params[params.length - 1], '__IMT_LOADER__');
+  // 檔內（不含註解、標頭）用到的 GM_* 與 unsafeWindow
+  const code = SOURCE.split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  const used = new Set(code.match(/\b(?:GM_\w+|unsafeWindow)\b/g));
+  assert.ok(used.has('GM_info') && used.has('unsafeWindow') && used.has('GM_xmlhttpRequest'));
+  for (const id of used) assert.ok(params.includes(id), `${id} 沒有傳給覆蓋版`);
+  // loaderArgs 的傳入順序＝參數名單順序（最後一個是 host）
+  const body = SOURCE.match(/function loaderArgs\(host\) \{([\s\S]*?)\n\}/);
+  assert.ok(body, '找不到 loaderArgs');
+  const order = [...body[1].matchAll(/typeof (\w+) !== 'undefined' \? \1 : undefined/g)].map((x) => x[1]);
+  assert.deepEqual(order, params.slice(0, -1));
+  assert.match(body[1], /\bhost,?\s*\]/, '最後傳入 host（即 __IMT_LOADER__）');
+  assert.ok(loaderSection().includes('fn.apply(undefined, loaderArgs(ohost))'), '呼叫時用 loaderArgs 傳入');
+});
+
+test('靜態（載入器）：檔尾分流三路、覆蓋版不再跑 bootLoader；診斷不印通行碼、簽章、程式內容、例外訊息', () => {
+  const tail = SOURCE.slice(SOURCE.indexOf('// 分流'));
+  assert.match(tail, /typeof module === 'object' && module\.exports/);
+  assert.match(tail, /typeof __IMT_LOADER__ !== 'undefined'/, '外層沒有這個變數，不可直接引用');
+  assert.match(tail, /__IMT_LOADER__\.isOverride === true\) \{\s*\n\s*startBrowser\(__IMT_LOADER__\);/);
+  assert.match(tail, /bootLoader\(\)/);
+  assert.equal((SOURCE.match(/(?<!function )\bbootLoader\(\)/g) || []).length, 1, 'bootLoader 只在分流的一處被呼叫');
+  const loader = loaderSection();
+  const diagLines = loader.split(/\r?\n/).filter((l) => /\bdiag\(/.test(l) && !/^\s*\/\//.test(l));
+  assert.ok(diagLines.length >= 5);
+  for (const l of diagLines) {
+    assert.ok(!/token|credential|signature|\bcode\b|errMsg|message/i.test(l), l);
+  }
+  // 外層不寫 console（共用 makeDiag）
+  assert.ok(!/console\./.test(loader));
+});
+
+test('sha256Bytes：與 node:crypto 一致（含填充邊界 55／56／63／64／65／119／120 位元組）', () => {
+  for (const n of [0, 1, 3, 55, 56, 57, 63, 64, 65, 119, 120, 121, 1000, 70000]) {
+    const data = crypto.randomBytes(n);
+    assert.equal(hexOf(us.sha256Bytes(new Uint8Array(data))), crypto.createHash('sha256').update(data).digest('hex'), `長度 ${n}`);
+  }
+  assert.equal(hexOf(us.sha256Bytes(new TextEncoder().encode('abc'))), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+});
+
+test('hmacSha256：RFC 4231 測試向量（第 1–4、6、7 組）', () => {
+  const enc = (s) => new TextEncoder().encode(s);
+  const fill = (n, b) => new Uint8Array(n).fill(b);
+  const seq = (from, to) => Uint8Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  const cases = [
+    [fill(20, 0x0b), enc('Hi There'), 'b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7'],
+    [enc('Jefe'), enc('what do ya want for nothing?'), '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843'],
+    [fill(20, 0xaa), fill(50, 0xdd), '773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe'],
+    [seq(1, 25), fill(50, 0xcd), '82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b'],
+    [fill(131, 0xaa), enc('Test Using Larger Than Block-Size Key - Hash Key First'), '60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54'],
+    [fill(131, 0xaa), enc('This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.'),
+      '9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2'],
+  ];
+  for (const [key, data, want] of cases) {
+    assert.equal(hexOf(us.hmacSha256Bytes(key, data)), want);
+    assert.equal(nodeHmac(Buffer.from(key), Buffer.from(data)), want, '向量本身與 node:crypto 一致');
+  }
+});
+
+test('hmacSha256Hex：字串版與 node:crypto 一致（空字串、中日文、超過 64 位元組的金鑰、整份 translate.user.js）', () => {
+  const tok = 'a1'.repeat(32);
+  const longKey = '金鑰'.repeat(40);
+  for (const [k, d] of [[tok, ''], ['', 'x'], [tok, '字幕テスト、こんにちは'], [longKey, 'data'], ['k'.repeat(64), 'd'], ['k'.repeat(65), 'd'], [tok, SOURCE]]) {
+    const got = us.hmacSha256Hex(k, d);
+    assert.match(got, /^[0-9a-f]{64}$/);
+    assert.equal(got, nodeHmac(Buffer.from(k, 'utf8'), Buffer.from(d, 'utf8')), `金鑰長 ${k.length}、資料長 ${d.length}`);
+  }
+});
+
+test('equalHex：只有長度相同且每個字元相同才是 true', () => {
+  const a = 'ab'.repeat(32);
+  assert.equal(us.equalHex(a, 'ab'.repeat(32)), true);
+  assert.equal(us.equalHex(a, 'ab'.repeat(31) + 'ac'), false);
+  assert.equal(us.equalHex(a, a.slice(1)), false);
+  for (const x of [null, undefined, 1, {}]) assert.equal(us.equalHex(a, x), false);
+});
+
+test('parseSemver／compareVersions：嚴格 x.y.z、總長 ≤ 20、超大數字也比得對', () => {
+  assert.deepEqual(us.parseSemver('0.4.0'), ['0', '4', '0']);
+  for (const v of ['1.2', '1.2.3.4', '1.2.3-beta', 'v1.2.3', ' 1.2.3', '1.2.3 ', '', null, 123, '1..2', `1.2.${'9'.repeat(17)}`]) {
+    assert.equal(us.parseSemver(v), null, String(v));
+  }
+  assert.ok(us.parseSemver(`1.2.${'9'.repeat(16)}`), '剛好 20 字元可以');
+  assert.equal(us.compareVersions('0.4.1', '0.4.0'), 1);
+  assert.equal(us.compareVersions('0.4.0', '0.4.0'), 0);
+  assert.equal(us.compareVersions('0.4.0', '0.10.0'), -1);
+  assert.equal(us.compareVersions('1.0.0', '0.99.99'), 1);
+  assert.equal(us.compareVersions('0.4.01', '0.4.1'), 0, '前導零不影響大小');
+  assert.equal(us.compareVersions('1.1.9999999999999999', '1.1.9999999999999998'), 1, '超過安全整數也比得對');
+  assert.equal(us.compareVersions('x', '0.4.0'), null);
+  assert.equal(us.compareVersions('0.4.0', undefined), null);
+});
+
+// 測試用的覆蓋版紀錄：code 標頭的 @version 與紀錄一致、簽章用 node:crypto
+const TOK = 'c3'.repeat(32);
+const ORIGIN = 'http://127.0.0.1:8787';
+const codeOf = (version, extra = '') => `// ==UserScript==\n// @name imt-lite\n// @version      ${version}\n// ==/UserScript==\n'use strict';\n${extra}`;
+function makeRecord({ version = '0.4.1', code, token = TOK, origin = ORIGIN, schema = 1, signature } = {}) {
+  const c = code === undefined ? codeOf(version) : code;
+  return JSON.stringify({ schema, version, code: c, signature: signature || nodeHmac(Buffer.from(token), Buffer.from(c, 'utf8')), origin, savedAt: 1 });
+}
+const OPTS = { builtinVersion: '0.4.0', token: TOK, origin: ORIGIN, maxBytes: 512 * 1024 };
+
+test('validateOverrideRecord：合法 → ok；只有「沒配對（沒有通行碼或伺服器）」保留紀錄，其餘一律清除', () => {
+  const ok = us.validateOverrideRecord(makeRecord({ code: codeOf('0.4.1', "const s = '日本語';") }), OPTS);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.version, '0.4.1');
+  assert.match(ok.signature, /^[0-9a-f]{64}$/);
+  assert.ok(ok.code.includes('日本語'));
+
+  const bad = (raw, opts, reason, keep = false) => {
+    const r = us.validateOverrideRecord(raw, { ...OPTS, ...opts });
+    assert.equal(r.ok, false, reason);
+    assert.equal(r.reason, reason);
+    assert.equal(r.keep, keep, reason);
+  };
+  bad('{not json', {}, 'bad-json');
+  bad('[]', {}, 'bad-schema');
+  bad(makeRecord({ schema: 2 }), {}, 'bad-schema');
+  bad(makeRecord({ version: '0.4' }), {}, 'bad-version');
+  bad(makeRecord({ version: '0.4.0' }), {}, 'not-newer');
+  bad(makeRecord({ version: '0.2.9' }), {}, 'not-newer');
+  bad(makeRecord({ code: '' }), {}, 'bad-code');
+  bad(makeRecord({ code: codeOf('0.4.1', 'x'.repeat(100)) }), { maxBytes: 100 }, 'too-large');
+  bad(makeRecord({ version: '0.4.1', code: codeOf('0.4.2') }), {}, 'header-mismatch');
+  bad(makeRecord({ version: '0.4.1', code: "'use strict';" }), {}, 'header-mismatch');
+  bad(makeRecord(), { token: '' }, 'not-paired', true);
+  bad(makeRecord(), { origin: '' }, 'not-paired', true);
+  bad(makeRecord({ origin: 'http://127.0.0.1:9999' }), {}, 'origin-mismatch');
+  bad(makeRecord({ token: 'd4'.repeat(32) }), {}, 'bad-signature');
+  bad(makeRecord({ signature: 'F'.repeat(64) }), {}, 'bad-signature');
+  // 簽章對、但內容被動過
+  const rec = JSON.parse(makeRecord());
+  rec.code += '\n// 改過';
+  bad(JSON.stringify(rec), {}, 'bad-signature');
+});
+
+test('validateUpdateResponse：形狀、版本（大於內建版與儲存裡的覆蓋版）、大小、標頭、隔離簽章、HMAC', () => {
+  const resp = (version = '0.4.2', { code, token = TOK, signature } = {}) => {
+    const c = code === undefined ? codeOf(version) : code;
+    return { version, code: c, signature: signature || nodeHmac(Buffer.from(token), Buffer.from(c, 'utf8')) };
+  };
+  const o = { builtinVersion: '0.4.0', storedOverrideVersion: '0.4.1', token: TOK, badSignatures: [], maxBytes: 512 * 1024 };
+  const ok = us.validateUpdateResponse(resp(), o);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.version, '0.4.2');
+  assert.equal(us.validateUpdateResponse(resp('0.4.1'), { ...o, storedOverrideVersion: '' }).ok, true, '儲存裡沒有覆蓋版：大於內建版即可');
+
+  const bad = (json, opts, reason) => {
+    const r = us.validateUpdateResponse(json, { ...o, ...opts });
+    assert.equal(r.ok, false, reason);
+    assert.equal(r.reason, reason);
+  };
+  for (const j of [null, [], 'x', {}, { ...resp(), version: 1 }, { ...resp(), code: null }, { ...resp(), signature: 'A'.repeat(64) }, { ...resp(), signature: 'ab' }]) {
+    bad(j, {}, 'bad-shape');
+  }
+  bad(resp('0.4'), {}, 'bad-version');
+  bad(resp('0.4.0'), {}, 'not-newer');
+  bad(resp('0.4.1'), {}, 'not-newer-than-stored');
+  bad(resp('0.4.2'), { storedOverrideVersion: '0.5.0' }, 'not-newer-than-stored');
+  bad(resp('0.4.2', { code: '' }), {}, 'bad-code');
+  bad(resp('0.4.2', { code: codeOf('0.4.2', 'y'.repeat(200)) }), { maxBytes: 150 }, 'too-large');
+  bad(resp('0.4.2', { code: codeOf('0.4.3') }), {}, 'header-mismatch');
+  bad(resp(), { token: '' }, 'not-paired');
+  const r = resp();
+  bad(r, { badSignatures: ['e'.repeat(64), r.signature] }, 'quarantined');
+  assert.equal(us.validateUpdateResponse(r, { ...o, badSignatures: ['e'.repeat(64)] }).ok, true, '隔離清單裡是別的簽章');
+  bad(resp('0.4.2', { token: 'd4'.repeat(32) }), {}, 'bad-signature');
+});
+
+test('decideBoot：設定頁、停用、沒有、合法、保留、清除、被隔離', () => {
+  const base = { isSettings: false, disabled: false, record: '', bad: '', token: TOK, origin: ORIGIN, builtinVersion: '0.4.0', maxBytes: 512 * 1024 };
+  const good = makeRecord();
+  const d = (patch) => us.decideBoot({ ...base, ...patch });
+
+  assert.deepEqual(d({ isSettings: true, record: good }), { run: 'builtin', reason: 'settings-page', clearOverride: false });
+  assert.deepEqual(d({ isSettings: true, record: good, disabled: true }), { run: 'builtin', reason: 'settings-page', clearOverride: false }, '設定頁不動已存的覆蓋版');
+  assert.deepEqual(d({ disabled: true, record: good }), { run: 'builtin', reason: 'disabled', clearOverride: true });
+  assert.deepEqual(d({ disabled: true }), { run: 'builtin', reason: 'disabled', clearOverride: false });
+  for (const record of ['', undefined, null, 0]) assert.deepEqual(d({ record }), { run: 'builtin', reason: 'none', clearOverride: false });
+
+  const run = d({ record: good });
+  assert.equal(run.run, 'override');
+  assert.equal(run.reason, 'valid');
+  assert.equal(run.clearOverride, false);
+  assert.equal(run.rec.version, '0.4.1');
+  assert.equal(run.rec.code, JSON.parse(good).code);
+
+  assert.deepEqual(d({ record: good, token: '' }), { run: 'builtin', reason: 'not-paired', clearOverride: false });
+  assert.deepEqual(d({ record: '{oops' }), { run: 'builtin', reason: 'bad-json', clearOverride: true });
+  assert.deepEqual(d({ record: good, builtinVersion: '0.4.1' }), { run: 'builtin', reason: 'not-newer', clearOverride: true }, '內建版被更新到同版');
+  const sig = JSON.parse(good).signature;
+  assert.deepEqual(d({ record: good, bad: JSON.stringify({ signature: sig, version: '0.4.1', reason: 'boot-threw', at: 1 }) }),
+    { run: 'builtin', reason: 'quarantined', clearOverride: true });
+  assert.equal(d({ record: good, bad: JSON.stringify({ signature: 'e'.repeat(64) }) }).run, 'override', '隔離的是別的簽章');
+  assert.equal(d({ record: good, bad: '{broken' }).run, 'override', 'loader.bad 壞掉當作沒有');
+  // 清單格式：任何一筆是這個簽章就算被隔離
+  const list = (...sigs) => JSON.stringify(sigs.map((signature, i) => ({ signature, version: '0.4.1', reason: 'boot-threw', at: i })));
+  assert.deepEqual(d({ record: good, bad: list('e'.repeat(64), sig, 'f'.repeat(64)) }), { run: 'builtin', reason: 'quarantined', clearOverride: true });
+  assert.equal(d({ record: good, bad: list('e'.repeat(64), 'f'.repeat(64)) }).run, 'override', '清單裡都是別的簽章');
+});
+
+test('parseBadList／addBadEntry：最多 8 筆、新的在前、同一個簽章不重複；舊格式單一物件當一筆；壞資料當空清單', () => {
+  const sig = (i) => i.toString(16).padStart(64, '0');
+  const entry = (i) => ({ signature: sig(i), version: '0.4.1', reason: 'boot-threw', at: i });
+  // 壞資料 → 空清單
+  for (const raw of ['', undefined, null, 0, '{broken', '"x"', '123', 'null', '{}', JSON.stringify({ signature: 5 }), JSON.stringify({ signature: 'XYZ' })]) {
+    assert.deepEqual(us.parseBadList(raw), [], String(raw));
+  }
+  // 舊格式（單一物件）→ 一筆
+  assert.deepEqual(us.parseBadList(JSON.stringify(entry(1))), [entry(1)]);
+  // 清單：濾掉沒有合法簽章的元素；超過 8 筆只取前 8
+  assert.deepEqual(us.parseBadList(JSON.stringify([entry(1), null, 'x', { signature: 'bad' }, entry(2)])), [entry(1), entry(2)]);
+  const ten = Array.from({ length: 10 }, (_, i) => entry(i));
+  assert.deepEqual(us.parseBadList(JSON.stringify(ten)), ten.slice(0, 8));
+
+  // 新的在前
+  assert.deepEqual(us.addBadEntry('', entry(1)), [entry(1)]);
+  assert.deepEqual(us.addBadEntry(JSON.stringify(entry(1)), entry(2)), [entry(2), entry(1)], '舊格式的那一筆保留');
+  // 第 9 筆進來：最舊的一筆被擠掉
+  let raw = '';
+  for (let i = 1; i <= 8; i += 1) raw = JSON.stringify(us.addBadEntry(raw, entry(i)));
+  assert.deepEqual(JSON.parse(raw).map((e) => e.at), [8, 7, 6, 5, 4, 3, 2, 1]);
+  const nine = us.addBadEntry(raw, entry(9));
+  assert.deepEqual(nine.map((e) => e.at), [9, 8, 7, 6, 5, 4, 3, 2], '最舊的 1 被擠掉');
+  // 同一個簽章不重複：移到最前面、換成新的這筆
+  const again = us.addBadEntry(raw, { ...entry(3), reason: 'runtime-crash', at: 99 });
+  assert.equal(again.length, 8);
+  assert.deepEqual(again.map((e) => e.signature), [sig(3), sig(8), sig(7), sig(6), sig(5), sig(4), sig(2), sig(1)]);
+  assert.equal(again[0].reason, 'runtime-crash');
+  // 壞資料上加一筆：當空清單
+  assert.deepEqual(us.addBadEntry('{broken', entry(1)), [entry(1)]);
+});

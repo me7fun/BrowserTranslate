@@ -178,16 +178,33 @@ const flush = () => new Promise((r) => setImmediate(r));
 // quietAbort：abort() 只標記、不呼叫 onabort（模擬取消後底層仍遲到回呼 onload），測試可再對已取消的請求呼叫 reply()
 // glossary：'auto'（預設）＝對照表請求在下一輪自動回 200（每個說話者一筆、譯名＝「譯」＋原名）；'manual'＝不自動回，由測試手動回；
 //           'throw'＝對照表請求記下後同步拋例外（模擬 GM_xmlhttpRequest 送出時就失敗）
-// gmInfo：有給才在全域放 GM_info（模擬 Tampermonkey 提供的腳本資訊）
-function makeEnv({ href, gmStore = {}, pageFetch, onRequest, navLang = 'zh-TW', quietAbort = false, glossary = 'auto', gmInfo }) {
+// gmInfo：模擬 Tampermonkey 提供的腳本資訊（沒給＝undefined）
+// 載入器用的能力：
+//   evalBlocked：這個頁面不准動態執行（new Function 丟 EvalError，相當於 CSP 沒有 unsafe-eval）
+//   readyState：腳本啟動時的 document.readyState；env.fireLoad() 觸發 window 的 load 事件
+//   gmThrow：{ get: [鍵…] | true, set: [鍵…] | true }，指定的 GM 儲存讀／寫丟例外
+//   now：() => 毫秒，取代 Date.now（測背景更新的 10 分鐘節流）
+//   fetchLocked：頁面的 fetch 換不掉（指定新值被忽略、不丟例外）
+// 腳本和在 Tampermonkey 裡一樣包在函式裡執行：GM_* 與 unsafeWindow 是函式參數（閉包變數），不是全域；
+// 所以覆蓋版（由 new Function 在全域範圍建立）只能靠載入器傳入的參數拿到它們。
+// 載入器的 GET /userscript/latest 請求另外記在 env.updates（不混進 requests，既有測試照舊用 requests）。
+const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow'];
+function makeEnv({
+  href, gmStore = {}, pageFetch, onRequest, navLang = 'zh-TW', quietAbort = false, glossary = 'auto', gmInfo,
+  evalBlocked = false, readyState = 'loading', gmThrow = {}, now, fetchLocked = false,
+}) {
   const dom = makeDom();
+  dom.document.readyState = readyState;
   const clock = makeClock();
   const logs = [];
   const requests = [];
+  const updates = [];
   const menu = [];
   const observers = [];
   const loc = new URL(href);
   const win = { fetch: pageFetch, listeners: {}, opened: [], promptAnswer: null };
+  if (fetchLocked) Object.defineProperty(win, 'fetch', { get: () => pageFetch, set: () => {}, configurable: true });
+  const throws = (op, k) => gmThrow[op] === true || (Array.isArray(gmThrow[op]) && gmThrow[op].includes(k));
   win.top = win;
   win.self = win;
   win.addEventListener = (type, fn) => { (win.listeners[type] = win.listeners[type] || []).push(fn); };
@@ -233,14 +250,26 @@ function makeEnv({ href, gmStore = {}, pageFetch, onRequest, navLang = 'zh-TW', 
     navigator: { language: navLang },
     document: dom.document,
     window: win,
-    unsafeWindow: win,
     fetch: pageFetch,
     queueMicrotask,
-    GM_getValue: (k, d) => (k in gmStore ? gmStore[k] : d),
-    GM_setValue: (k, v) => { gmStore[k] = v; },
+  };
+  if (now) ctx.Date = class extends Date { static now() { return now(); } };
+  const gm = {
+    GM_getValue: (k, d) => {
+      if (throws('get', k)) throw new Error('storage read failed');
+      return k in gmStore ? gmStore[k] : d;
+    },
+    GM_setValue: (k, v) => {
+      if (throws('set', k)) throw new Error('storage write failed');
+      gmStore[k] = v;
+    },
     GM_registerMenuCommand: (label, fn) => { menu.push({ label, fn }); },
     GM_xmlhttpRequest: (opts) => {
       const rec = { opts, path: new URL(opts.url).pathname, aborted: false, body: opts.data ? JSON.parse(opts.data) : undefined };
+      if (rec.path === '/userscript/latest') {
+        updates.push(rec);
+        return { abort: () => { rec.aborted = true; } };
+      }
       requests.push(rec);
       if (glossary === 'throw' && rec.path === '/translate/glossary') throw new Error('dispatch failed');
       const ctl ={ abort: () => { rec.aborted = true; if (opts.onabort && !quietAbort) opts.onabort({}); } };
@@ -249,12 +278,13 @@ function makeEnv({ href, gmStore = {}, pageFetch, onRequest, navLang = 'zh-TW', 
       return ctl;
     },
   };
-  if (gmInfo !== undefined) ctx.GM_info = gmInfo;
-  vm.createContext(ctx);
-  vm.runInContext(SOURCE, ctx, { filename: 'translate.user.js' });
+  vm.createContext(ctx, evalBlocked ? { codeGeneration: { strings: false } } : undefined);
+  const run = vm.runInContext(`(function (${GM_PARAMS.join(', ')}) {\n${SOURCE}\n})`, ctx, { filename: 'translate.user.js' });
+  run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, gmInfo, win);
   const diags = () => logs.filter((a) => a[0] === '[imt-lite:diag]').map((a) => ({ t: a[1], event: a[2], data: JSON.parse(a[3]) }));
   const by = (e) => diags().filter((d) => d.event === e);
-  return { ctx, win, dom, clock, logs, diags, by, requests, menu, gmStore };
+  const fireLoad = () => { for (const fn of [...(win.listeners.load || [])]) fn({ type: 'load' }); };
+  return { ctx, win, dom, clock, logs, diags, by, requests, updates, menu, gmStore, fireLoad };
 }
 
 function reply(rec, status, json, headers = '') {
@@ -323,8 +353,8 @@ test('瀏覽器段（假環境）：設定頁自動配對，寫入 GM 儲存（�
   };
   const env = makeEnv({ href: 'http://127.0.0.1:9123/settings', pageFetch });
   for (let i = 0; i < 20 && !env.by('pair-result').length; i++) await flush();
-  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.3.4');
-  assert.equal(typeof env.by('script-start')[0].data.evalOk, 'boolean');
+  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.4.0');
+  assert.equal(typeof env.by('loader-boot')[0].data.evalOk, 'boolean');
   assert.equal(env.gmStore.serverOrigin, 'http://127.0.0.1:9123');
   assert.equal(env.gmStore.token, secret);
   assert.equal(env.gmStore.uiLang, 'ja');
@@ -341,7 +371,7 @@ test('瀏覽器段（假環境）：設定頁自動配對，寫入 GM 儲存（�
   assert.equal('uiLang' in env2.gmStore, false);
 });
 
-test('瀏覽器段（假環境）：啟動探針照 GM_info 記自動更新狀態與沙箱模式——只有布林才記 willUpdate', async () => {
+test('瀏覽器段（假環境）：載入器的啟動診斷照 GM_info 記自動更新狀態與沙箱模式——只有布林才記 willUpdate', async () => {
   const cases = [
     [{ scriptWillUpdate: true, sandboxMode: 'js' }, true, 'js'],
     [{ scriptWillUpdate: false }, false, null],
@@ -353,7 +383,7 @@ test('瀏覽器段（假環境）：啟動探針照 GM_info 記自動更新狀�
       pageFetch: async () => new Response('{}', { status: 500 }),
     });
     for (let i = 0; i < 20 && !env.by('pair-result').length; i++) await flush();
-    const data = env.by('script-start')[0].data;
+    const data = env.by('loader-boot')[0].data;
     assert.equal(data.willUpdate, willUpdate, JSON.stringify(gmInfo));
     assert.equal(data.sandboxMode, sandboxMode, JSON.stringify(gmInfo));
     assert.equal(data.evalOk, true);
@@ -375,12 +405,15 @@ test('瀏覽器段（假環境）：Prime Video 完整流程——設定 → 播
   const { by, clock, requests } = env;
   assert.notEqual(env.win.fetch, pageFetch, 'fetch 已被換掉');
   assert.equal(by('script-start')[0].data.fetchHooked, true);
-  assert.equal(by('script-start')[0].data.evalOk, true);
-  assert.equal(by('script-start')[0].data.evalError, null);
-  assert.ok('sandboxMode' in by('script-start')[0].data);
-  assert.equal(by('script-start')[0].data.sandboxMode, null, '假環境沒有 GM_info');
-  assert.equal(by('script-start')[0].data.willUpdate, null, '假環境沒有 GM_info');
-  assert.deepEqual(env.menu.map((m) => m.label), ['Open settings', 'Translation on/off (this tab)', 'Set access token'], '選單文字依 GM 儲存的 uiLang');
+  // 原本啟動探針的欄位併進載入器的 loader-boot（沒有覆蓋版 → 內建版）
+  assert.deepEqual(by('loader-boot').map((d) => d.data.mode), ['builtin']);
+  assert.equal(by('loader-boot')[0].data.evalOk, true);
+  assert.ok('sandboxMode' in by('loader-boot')[0].data);
+  assert.equal(by('loader-boot')[0].data.sandboxMode, null, '假環境沒有 GM_info');
+  assert.equal(by('loader-boot')[0].data.willUpdate, null, '假環境沒有 GM_info');
+  assert.equal('evalOk' in by('script-start')[0].data, false, '探針欄位不再出現在 script-start');
+  // 原有 3 項在前，外層載入器的 1 項排最後
+  assert.deepEqual(env.menu.map((m) => m.label), ['Open settings', 'Translation on/off (this tab)', 'Set access token', 'Disable server updates and clear downloaded code'], '選單文字依 GM 儲存的 uiLang');
 
   // 設定
   assert.equal(requests[0].path, '/api/settings');
@@ -2078,4 +2111,597 @@ test('對照表：等待期間關播放器 → 取消請求、不送段落；同
   assert.equal(env2.by('teardown')[0].data.reason, 'error');
   assert.equal(g2.aborted, true, '收尾時取消對照表請求');
   assert.equal(trOf(env2).length, 0);
+});
+
+// ===========================================================================
+// 油猴腳本載入器：外層啟動器（bootLoader）＋內建版；覆蓋版＝同一個檔的更新版本
+// ===========================================================================
+
+const crypto = require('node:crypto');
+const BUILTIN = /const VERSION = '([^']+)';/.exec(SOURCE)[1];
+const ORIGIN = 'http://127.0.0.1:9123';
+const SETTINGS_URL = `${ORIGIN}/settings`;
+const MENU_OFF = 'Disable server updates and clear downloaded code';
+const MENU_ON = 'Re-enable server updates';
+const sign = (key, text) => crypto.createHmac('sha256', key).update(text, 'utf8').digest('hex');
+
+// 改寫一定要真的換到東西（避免改寫落空、測試白過）
+function mustReplace(text, from, to) {
+  assert.ok(text.includes(from), `覆蓋版改寫找不到：${from.slice(0, 60)}`);
+  return text.replace(from, to);
+}
+// 覆蓋版程式＝這個檔換掉版本號（標頭與 VERSION），可再改寫內容
+function overrideCode(version, edit) {
+  let code = mustReplace(SOURCE, `// @version      ${BUILTIN}`, `// @version      ${version}`);
+  code = mustReplace(code, `const VERSION = '${BUILTIN}';`, `const VERSION = '${version}';`);
+  return edit ? edit(code) : code;
+}
+// GM 儲存裡的 loader.override 紀錄（簽章用 node:crypto）
+function overrideRecord(secret, version = '0.4.1', { edit, origin = ORIGIN } = {}) {
+  const code = overrideCode(version, edit);
+  const signature = sign(secret, code);
+  return { raw: JSON.stringify({ schema: 1, version, code, signature, origin, savedAt: 1 }), code, signature, version };
+}
+// 伺服器 GET /userscript/latest 的回應內容
+function latestBody(secret, version, edit) {
+  const code = overrideCode(version, edit);
+  return { version, code, signature: sign(secret, code) };
+}
+const pvStore = (secret, extra = {}) => ({ serverOrigin: ORIGIN, token: secret, uiLang: 'en', ...extra });
+const okPage = async (input) => new Response(urlOf(input).includes('.ttml2') ? SAMPLE : '{}', { status: 200 });
+const failPage = async () => new Response('{}', { status: 500 });   // 設定頁讀不到設定（不配對、不寫 GM 儲存）
+const bootOf = (env) => env.by('loader-boot').map((d) => d.data);
+const startsOf = (env) => env.by('script-start').map((d) => d.data.version);
+const fallbacksOf = (env) => env.by('loader-fallback').map((d) => d.data);
+const updatesOf = (env) => env.by('loader-update').map((d) => d.data);
+const jsonOf = (v) => (typeof v === 'string' && v !== '' ? JSON.parse(v) : v);
+// loader.bad 是清單（新的在前）：取最新的一筆
+const badOf = (store) => { const l = jsonOf(store['loader.bad']); assert.ok(Array.isArray(l), 'loader.bad 是清單'); return l[0]; };
+// console 不可出現通行碼、簽章、程式內容
+function noLeak(env, ...secrets) {
+  const all = JSON.stringify(env.logs);
+  for (const s of secrets) assert.ok(!all.includes(s), `console 洩漏：${String(s).slice(0, 12)}…`);
+}
+async function openPlayer(env) {
+  const parts = buildPlayer(env);
+  env.clock.runTimers(300);
+  parts.player.classList.add('dv-player-fullscreen');
+  await settle(env);
+  return parts;
+}
+
+test('載入器：儲存裡有較新的合法覆蓋版 → Prime Video 執行覆蓋版（只有一份、沒有遞迴）；GM_* 只靠參數傳入也能運作', async () => {
+  const secret = 'a7'.repeat(32);
+  const ov = overrideRecord(secret, '0.4.1');
+  const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.override': ov.raw }) });
+  assert.equal(env.ctx.GM_getValue, undefined, 'GM_* 不是全域（和 Tampermonkey 一樣是閉包變數）');
+  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.active, b.builtin, b.evalOk]), [['override', '0.4.1', BUILTIN, true]]);
+  assert.deepEqual(startsOf(env), ['0.4.1'], '只啟動覆蓋版一次；內建版沒有被啟動');
+  assert.deepEqual(fallbacksOf(env), []);
+  assert.notEqual(env.win.fetch, okPage, 'fetch 由覆蓋版接手');
+  assert.equal(env.by('script-start')[0].data.fetchHooked, true);
+  assert.deepEqual(env.menu.map((m) => m.label), ['Open settings', 'Translation on/off (this tab)', 'Set access token', MENU_OFF],
+    '原有 3 項＋外層 1 項');
+  assert.equal(env.gmStore['loader.override'], ov.raw, '覆蓋版保留');
+  assert.equal(env.gmStore['loader.bad'], undefined);
+  // 覆蓋版用參數拿到的 GM_xmlhttpRequest 讀設定，流程照常
+  assert.equal(env.requests[0].path, '/api/settings');
+  assert.equal(env.requests[0].opts.headers['X-Token'], secret);
+  reply(env.requests[0], 200, SETTINGS(secret));
+  assert.equal(env.by('settings-loaded')[0].data.ok, true);
+  // 播放器打開：覆蓋版經 loaderHost.notifyPlayerOpen 通知外層查新版
+  await openPlayer(env);
+  assert.deepEqual(env.by('player-open').map((d) => d.data.open), [true]);
+  assert.equal(env.updates.length, 1);
+  // 覆蓋版註冊的選單能動（GM_registerMenuCommand 也是參數）
+  env.menu[1].fn();
+  assert.deepEqual(env.by('menu-toggle').map((d) => d.data.enabled), [false]);
+  assert.equal(env.by('loader-boot').length, 1, '沒有遞迴啟動');
+  noLeak(env, secret, ov.signature);
+});
+
+test('載入器：覆蓋版語法錯誤 → 隔離該簽章、清掉，同一次載入改跑內建版（只有一份）', () => {
+  const secret = 'a8'.repeat(32);
+  const ov = overrideRecord(secret, '0.4.1', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
+  const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.override': ov.raw }) });
+  assert.deepEqual(fallbacksOf(env), [{ reason: 'compile-error', thisPage: 'builtin' }]);
+  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.active, b.reason]), [['builtin', BUILTIN, 'compile-error']]);
+  assert.deepEqual(startsOf(env), [BUILTIN]);
+  assert.equal(env.gmStore['loader.override'], '');
+  assert.equal(jsonOf(env.gmStore['loader.bad']).length, 1);
+  const bad = badOf(env.gmStore);
+  assert.deepEqual([bad.signature, bad.version, bad.reason, typeof bad.at], [ov.signature, '0.4.1', 'compile-error', 'number']);
+  assert.equal(env.menu.length, 4);
+  assert.equal(env.menu[3].label, MENU_OFF);
+  noLeak(env, secret, ov.signature, 'const = ;');
+});
+
+test('載入器（隔離清單）：A 被隔離 → B 被隔離 → 伺服器再提供 A：不下載、不執行；直接放進儲存也認得', () => {
+  const secret = 'c6'.repeat(32);
+  const crashBoot = (c) => mustReplace(c, 'function startBrowser(loaderHost) {', "function startBrowser(loaderHost) {\n  if (loaderHost && loaderHost.isOverride) throw new Error('boom');");
+  const A = latestBody(secret, '0.4.1', crashBoot);
+  const B = latestBody(secret, '0.4.2', crashBoot);
+  const gmStore = pvStore(secret);
+  // 下載 X → 下一次載入啟動失敗、被隔離
+  const downloadThenQuarantine = (body) => {
+    const dl = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+    dl.fireLoad();
+    reply(dl.updates[0], 200, body);
+    assert.deepEqual(updatesOf(dl), [{ ok: true, version: body.version }]);
+    const boot = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+    assert.deepEqual(fallbacksOf(boot), [{ reason: 'boot-threw', thisPage: 'no-script' }], body.version);
+    assert.equal(gmStore['loader.override'], '');
+  };
+  downloadThenQuarantine(A);
+  downloadThenQuarantine(B);
+  assert.deepEqual(jsonOf(gmStore['loader.bad']).map((e) => [e.signature, e.version, e.reason]),
+    [[B.signature, '0.4.2', 'boot-threw'], [A.signature, '0.4.1', 'boot-threw']], 'B 在前、A 沒被忘掉');
+  // 伺服器再提供 A：不下載
+  const again = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+  again.fireLoad();
+  reply(again.updates[0], 200, A);
+  assert.deepEqual(updatesOf(again), [{ ok: false, reason: 'quarantined' }]);
+  assert.equal(gmStore['loader.override'], '');
+  // A 直接出現在儲存裡（例如別的分頁在隔離前寫入）：不執行、清掉
+  gmStore['loader.override'] = JSON.stringify({ schema: 1, version: A.version, code: A.code, signature: A.signature, origin: ORIGIN, savedAt: 1 });
+  const boot = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+  assert.deepEqual(bootOf(boot).map((b) => [b.mode, b.reason]), [['builtin', 'quarantined']]);
+  assert.deepEqual(startsOf(boot), [BUILTIN]);
+  assert.equal(gmStore['loader.override'], '');
+  noLeak(boot, secret, A.signature, B.signature);
+});
+
+test('載入器（隔離清單）：最多 8 筆，第 9 筆進來擠掉最舊的；舊格式單一物件當一筆保留', () => {
+  const secret = 'c7'.repeat(32);
+  const broken = overrideRecord(secret, '0.4.1', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
+  const old = (i) => ({ signature: i.toString(16).padStart(64, 'e'), version: '0.4.0', reason: 'boot-threw', at: i });
+  const eight = [8, 7, 6, 5, 4, 3, 2, 1].map(old);
+  const gmStore = pvStore(secret, { 'loader.override': broken.raw, 'loader.bad': JSON.stringify(eight) });
+  makeEnv({ href: PV, pageFetch: okPage, gmStore });
+  const list = jsonOf(gmStore['loader.bad']);
+  assert.equal(list.length, 8);
+  assert.deepEqual([list[0].signature, list[0].reason], [broken.signature, 'compile-error']);
+  assert.deepEqual(list.slice(1).map((e) => e.at), [8, 7, 6, 5, 4, 3, 2], '最舊的 1 被擠掉');
+
+  // 舊格式（單一物件）：被隔離的那一版仍認得，再隔離一版時保留成清單的第二筆
+  const legacy = pvStore(secret, { 'loader.override': broken.raw, 'loader.bad': JSON.stringify(old(1)) });
+  makeEnv({ href: PV, pageFetch: okPage, gmStore: legacy });
+  assert.deepEqual(jsonOf(legacy['loader.bad']).map((e) => e.signature), [broken.signature, old(1).signature]);
+  const good = overrideRecord(secret, '0.4.1');
+  const legacy2 = pvStore(secret, { 'loader.override': good.raw, 'loader.bad': JSON.stringify({ signature: good.signature, version: '0.4.1', reason: 'boot-threw', at: 1 }) });
+  const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: legacy2 });
+  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason]), [['builtin', 'quarantined']]);
+  // 壞資料當空清單：照常執行合法覆蓋版
+  const junk = pvStore(secret, { 'loader.override': good.raw, 'loader.bad': '{broken' });
+  assert.deepEqual(bootOf(makeEnv({ href: PV, pageFetch: okPage, gmStore: junk })).map((b) => b.mode), ['override']);
+});
+
+test('載入器：覆蓋版啟動丟例外／沒呼叫 bootOk（init 把生命週期收掉、fetch 沒換成）→ 隔離並清空、這一次不啟動內建版、外層選單照註冊；下一次跑內建版', () => {
+  const secret = 'a9'.repeat(32);
+  const variants = [
+    ['boot-threw', (c) => mustReplace(c, 'function startBrowser(loaderHost) {', "function startBrowser(loaderHost) {\n  if (loaderHost && loaderHost.isOverride) throw new Error('boom');"), {}, [], 1],
+    ['no-boot-ok', (c) => mustReplace(c, "loadSettings('start');", "throw new Error('init-boom');"), {}, ['0.4.1'], 4],
+    ['no-boot-ok', undefined, { fetchLocked: true }, ['0.4.1'], 4],
+  ];
+  for (const [reason, edit, envOpts, starts, menuLen] of variants) {
+    const ov = overrideRecord(secret, '0.4.1', { edit });
+    const gmStore = pvStore(secret, { 'loader.override': ov.raw });
+    const env = makeEnv({ href: PV, pageFetch: okPage, gmStore, ...envOpts });
+    assert.deepEqual(fallbacksOf(env), [{ reason, thisPage: 'no-script' }], reason);
+    assert.deepEqual(bootOf(env), [], '這一次沒有成功啟動任何一份');
+    assert.deepEqual(startsOf(env), starts, '內建版沒有被啟動');
+    assert.equal(env.gmStore['loader.override'], '');
+    assert.equal(badOf(env.gmStore).signature, ov.signature);
+    assert.equal(badOf(env.gmStore).reason, reason);
+    assert.equal(env.gmStore['loader.fail'], undefined, '啟動期間的 teardown 不另外計數');
+    assert.equal(env.menu.length, menuLen);
+    assert.equal(env.menu[menuLen - 1].label, MENU_OFF, '外層選單項照註冊');
+    if (reason === 'boot-threw') assert.equal(env.win.fetch, okPage);
+    noLeak(env, secret, ov.signature);
+    // 外層不印例外訊息（init 的錯誤則由腳本自己的 guard 照舊記錄，不屬於載入器）
+    if (reason === 'boot-threw') noLeak(env, 'boom');
+    const next = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+    assert.deepEqual(bootOf(next).map((b) => [b.mode, b.reason]), [['builtin', 'none']]);
+    assert.deepEqual(startsOf(next), [BUILTIN]);
+  }
+});
+
+test('載入器：頁面不准動態執行 → 用內建版、不清除也不隔離覆蓋版；沒有覆蓋版時 evalOk 照記', () => {
+  const secret = 'b0'.repeat(32);
+  const ov = overrideRecord(secret, '0.4.1');
+  const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.override': ov.raw }), evalBlocked: true });
+  assert.deepEqual(fallbacksOf(env), [{ reason: 'eval-blocked', thisPage: 'builtin' }]);
+  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason, b.evalOk]), [['builtin', 'eval-blocked', false]]);
+  assert.deepEqual(startsOf(env), [BUILTIN]);
+  assert.equal(env.gmStore['loader.override'], ov.raw);
+  assert.equal(env.gmStore['loader.bad'], undefined);
+  const plain = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret), evalBlocked: true });
+  assert.deepEqual(bootOf(plain).map((b) => [b.mode, b.reason, b.evalOk]), [['builtin', 'none', false]]);
+  assert.deepEqual(fallbacksOf(plain), []);
+});
+
+test('載入器（設定頁）：有合法覆蓋版也跑內建版、不動覆蓋版；<html> 標 data-imt-loader；選單原有 2 項＋外層 1 項；照樣背景更新', async () => {
+  const secret = 'b1'.repeat(32);
+  const ov = overrideRecord(secret, '0.4.1');
+  const env = makeEnv({ href: SETTINGS_URL, pageFetch: failPage, readyState: 'complete', gmStore: pvStore(secret, { 'loader.override': ov.raw }) });
+  await flush();
+  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason]), [['builtin', 'settings-page']]);
+  assert.deepEqual(startsOf(env), [BUILTIN]);
+  assert.equal(env.dom.html.attrs['data-imt-userscript'], BUILTIN);
+  assert.equal(env.dom.html.attrs['data-imt-loader'], '0.4.1');
+  assert.deepEqual(env.menu.map((m) => m.label), ['Open settings', 'Set access token', MENU_OFF]);
+  assert.equal(env.gmStore['loader.override'], ov.raw);
+  assert.deepEqual(fallbacksOf(env), []);
+  env.clock.runTimers(0);
+  assert.equal(env.updates.length, 1, '設定頁照樣背景更新');
+  // 其他標記值：沒有／停用／壞掉
+  const mark = (extra) => {
+    const e = makeEnv({ href: SETTINGS_URL, pageFetch: failPage, gmStore: pvStore(secret, extra) });
+    return e.dom.html.attrs['data-imt-loader'];
+  };
+  assert.equal(mark({}), 'none');
+  assert.equal(mark({ 'loader.override': '' }), 'none');
+  assert.equal(mark({ 'loader.override': ov.raw, 'loader.disabled': true }), 'off');
+  assert.equal(mark({ 'loader.override': '{oops' }), 'invalid');
+  assert.equal(mark({ 'loader.override': JSON.stringify({ version: '<b>' }) }), 'invalid');
+  // 停用時設定頁也不清覆蓋版（設定頁一律不動）、也不背景更新
+  const off = makeEnv({ href: SETTINGS_URL, pageFetch: failPage, readyState: 'complete', gmStore: pvStore(secret, { 'loader.override': ov.raw, 'loader.disabled': true }) });
+  off.clock.runTimers(0);
+  assert.equal(off.updates.length, 0);
+  assert.equal(off.gmStore['loader.override'], ov.raw);
+  assert.equal(off.menu[off.menu.length - 1].label, MENU_ON);
+});
+
+test('載入器：沒有通行碼 → 內建版、覆蓋版保留、不發更新請求（載入完成、開播放器都不發）；選單文字照介面語言', async () => {
+  const old = 'b2'.repeat(32);
+  const ov = overrideRecord(old, '0.4.1');
+  const env = makeEnv({ href: PV, pageFetch: okPage, readyState: 'complete', gmStore: { serverOrigin: ORIGIN, 'loader.override': ov.raw } });
+  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason]), [['builtin', 'not-paired']]);
+  assert.equal(env.gmStore['loader.override'], ov.raw);
+  env.clock.runTimers(0);
+  env.fireLoad();
+  await openPlayer(env);
+  assert.deepEqual(env.by('player-open').map((d) => d.data.open), [true]);
+  assert.equal(env.updates.length, 0);
+  assert.equal(env.menu[env.menu.length - 1].label, '停用伺服器更新並清除已下載的程式');
+});
+
+test('載入器：每一種 GM 儲存讀／寫丟例外 → 內建版或覆蓋版恰好啟動一次', () => {
+  const secret = 'b3'.repeat(32);
+  const good = overrideRecord(secret, '0.4.1');
+  const broken = overrideRecord(secret, '0.4.1', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
+  const keys = ['loader.override', 'loader.disabled', 'loader.bad', 'loader.fail', 'token', 'serverOrigin', 'uiLang'];
+  const specs = [...keys.map((k) => ({ get: [k] })), { get: true }, { set: true }, ...keys.map((k) => ({ set: [k] })), { get: true, set: true }];
+  for (const gmThrow of specs) {
+    for (const rec of [good.raw, broken.raw, '{oops', '']) {
+      const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.override': rec }), gmThrow, readyState: 'complete' });
+      const label = `${JSON.stringify(gmThrow)} ${rec.slice(0, 10)}`;
+      assert.equal(env.by('script-start').length, 1, label);
+      assert.equal(env.by('loader-boot').length, 1, label);
+      assert.ok(env.menu.length >= 1, label);
+      env.clock.runTimers(0);
+    }
+  }
+});
+
+test('載入器：通行碼換過 → 舊覆蓋版被清掉；背景更新用新通行碼下載到新版（這一次不切換），下一次啟動生效', () => {
+  const old = 'b4'.repeat(32);
+  const fresh = 'b5'.repeat(32);
+  const ov = overrideRecord(old, '0.4.1');
+  const gmStore = pvStore(fresh, { 'loader.override': ov.raw });
+  const env = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason]), [['builtin', 'bad-signature']]);
+  assert.equal(gmStore['loader.override'], '');
+  env.fireLoad();
+  assert.equal(env.updates.length, 1);
+  assert.equal(env.updates[0].opts.headers['X-Token'], fresh);
+  const body = latestBody(fresh, '0.4.2');
+  reply(env.updates[0], 200, body);
+  assert.deepEqual(updatesOf(env), [{ ok: true, version: '0.4.2' }]);
+  const saved = jsonOf(gmStore['loader.override']);
+  assert.deepEqual([saved.schema, saved.version, saved.signature, saved.origin, typeof saved.savedAt], [1, '0.4.2', body.signature, ORIGIN, 'number']);
+  assert.equal(saved.code, body.code);
+  assert.deepEqual(startsOf(env), [BUILTIN], '這一次載入不切換');
+  const next = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+  assert.deepEqual(bootOf(next).map((b) => [b.mode, b.active]), [['override', '0.4.2']]);
+  assert.deepEqual(startsOf(next), ['0.4.2']);
+  noLeak(env, old, fresh, ov.signature, body.signature);
+});
+
+test('載入器（背景更新）：readyState 已 complete 不等 load；loading 時等 load；請求帶通行碼、anonymous、10 秒逾時；寫入後清掉 loader.fail', () => {
+  const secret = 'b6'.repeat(32);
+  const env = makeEnv({ href: PV, pageFetch: okPage, readyState: 'complete', gmStore: pvStore(secret, { 'loader.fail': JSON.stringify({ signature: 'x', count: 1 }) }) });
+  assert.equal(env.updates.length, 0, '啟動當下不發（排計時器）');
+  assert.ok(env.clock.delays().includes(0));
+  env.clock.runTimers(0);
+  assert.equal(env.updates.length, 1);
+  const u = env.updates[0].opts;
+  assert.deepEqual([u.method, u.url, u.headers['X-Token'], u.anonymous, u.timeout], ['GET', `${ORIGIN}/userscript/latest`, secret, true, 10000]);
+  reply(env.updates[0], 200, latestBody(secret, '0.4.1'));
+  assert.equal(jsonOf(env.gmStore['loader.override']).version, '0.4.1');
+  assert.equal(env.gmStore['loader.fail'], '', '新的一版重新計數');
+  assert.deepEqual(startsOf(env), [BUILTIN]);
+
+  const waiting = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret) });
+  waiting.clock.runTimers(0);
+  assert.equal(waiting.updates.length, 0, 'loading：還沒 load 不發');
+  waiting.fireLoad();
+  assert.equal(waiting.updates.length, 1);
+});
+
+test('載入器（背景更新）：拒絕錯簽章、版本沒比較新、太大、形狀不對、被隔離的簽章；其他 403／401／404／500／連不上不動已存的覆蓋版', () => {
+  const secret = 'b7'.repeat(32);
+  const cases = [
+    ['bad-signature', () => ({ ...latestBody(secret, '0.4.2'), signature: sign('ff'.repeat(32), 'x') })],
+    ['not-newer', () => latestBody(secret, BUILTIN)],
+    ['not-newer-than-stored', () => latestBody(secret, '0.4.1')],
+    ['too-large', () => latestBody(secret, '0.4.2', (c) => `${c}\n//${'x'.repeat(512 * 1024)}`)],
+    ['bad-shape', () => ({ version: '0.4.2' })],
+  ];
+  const existing = overrideRecord(secret, '0.4.1');
+  for (const [reason, mk] of cases) {
+    const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.override': existing.raw }) });
+    env.fireLoad();
+    reply(env.updates[0], 200, mk());
+    assert.deepEqual(updatesOf(env), [{ ok: false, reason }], reason);
+    assert.equal(env.gmStore['loader.override'], existing.raw, reason);
+  }
+  // 被隔離的簽章不再下載
+  const q = latestBody(secret, '0.4.2');
+  const envQ = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.bad': JSON.stringify({ signature: q.signature, version: '0.4.2', reason: 'boot-threw', at: 1 }) }) });
+  envQ.fireLoad();
+  reply(envQ.updates[0], 200, q);
+  assert.deepEqual(updatesOf(envQ), [{ ok: false, reason: 'quarantined' }]);
+  assert.equal(envQ.gmStore['loader.override'], undefined);
+  // 錯誤碼不是 USERSCRIPT_UPDATE_DISABLED 的 403（例如 Host 檢查不過）／回應不是 JSON 的 403／401／舊伺服器／錯誤：不動已存的覆蓋版
+  const nonJson = (rec, status) => rec.opts.onload({ status, responseText: '<html>forbidden</html>', responseHeaders: '' });
+  const cases2 = [
+    [403, 'http-status', (rec) => reply(rec, 403, { error: { code: 'FORBIDDEN', message: 'x' } })],
+    [403, 'http-status', (rec) => reply(rec, 403, { error: { code: 'X', message: 'x' } })],
+    [403, 'http-status', (rec) => nonJson(rec, 403)],
+    [403, 'http-status', (rec) => rec.opts.onload({ status: 403, responseHeaders: '' })],
+    [401, 'http-status', (rec) => reply(rec, 401, { error: { code: 'UNAUTHORIZED', message: 'x' } })],
+    [404, 'server-missing', (rec) => reply(rec, 404, { error: { code: 'NOT_FOUND', message: 'x' } })],
+    [500, 'http-status', (rec) => reply(rec, 500, { error: { code: 'X', message: 'x' } })],
+  ];
+  for (const [status, reason, send] of cases2) {
+    const gmStore = pvStore(secret, { 'loader.override': existing.raw, 'loader.fail': JSON.stringify({ signature: existing.signature, count: 1 }) });
+    const env = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+    env.fireLoad();
+    send(env.updates[0]);
+    assert.deepEqual(updatesOf(env), [{ ok: false, status, reason }], `${status} ${reason}`);
+    assert.equal(gmStore['loader.override'], existing.raw, `${status}`);
+    assert.deepEqual(jsonOf(gmStore['loader.fail']), { signature: existing.signature, count: 1 }, `${status}`);
+    assert.deepEqual(startsOf(env), ['0.4.1'], '已存的覆蓋版照用');
+    const next = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+    assert.deepEqual(bootOf(next).map((b) => [b.mode, b.active]), [['override', '0.4.1']], `${status}：下一次仍跑覆蓋版`);
+  }
+  // 連不上／逾時
+  for (const [fire, reason] of [['onerror', 'network'], ['ontimeout', 'timeout']]) {
+    const gmStore = pvStore(secret, { 'loader.override': existing.raw });
+    const net = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+    net.fireLoad();
+    net.updates[0].opts[fire]({});
+    assert.deepEqual(updatesOf(net), [{ ok: false, reason }]);
+    assert.equal(gmStore['loader.override'], existing.raw, reason);
+  }
+});
+
+test('載入器（背景更新）：伺服器把更新關掉（403＋USERSCRIPT_UPDATE_DISABLED）→ 清掉覆蓋版與 loader.fail、不隔離；這一次照跑、下一次內建版；重新打開後同一版可再下載並生效', () => {
+  const secret = 'c4'.repeat(32);
+  const disabledReply = (rec) => reply(rec, 403, { error: { code: 'USERSCRIPT_UPDATE_DISABLED', message: 'x' } });
+  const ov = overrideRecord(secret, '0.4.1');
+  const gmStore = pvStore(secret, { 'loader.override': ov.raw, 'loader.fail': JSON.stringify({ signature: ov.signature, count: 1 }) });
+  const env = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+  assert.deepEqual(startsOf(env), ['0.4.1']);
+  env.fireLoad();
+  disabledReply(env.updates[0]);
+  assert.deepEqual(updatesOf(env), [{ ok: false, reason: 'server-disabled', cleared: true }]);
+  assert.equal(gmStore['loader.override'], '');
+  assert.equal(gmStore['loader.fail'], '');
+  assert.equal(gmStore['loader.bad'], undefined, '不是隔離：不寫 loader.bad');
+  assert.deepEqual(startsOf(env), ['0.4.1'], '這一次載入不切換');
+  assert.deepEqual(fallbacksOf(env), []);
+  noLeak(env, secret, ov.signature);
+
+  // 下一次載入：內建版
+  const next = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+  assert.deepEqual(bootOf(next).map((b) => [b.mode, b.reason]), [['builtin', 'none']]);
+  assert.deepEqual(startsOf(next), [BUILTIN]);
+  // 伺服器重新打開：同一版可再下載，下一次載入生效
+  next.fireLoad();
+  reply(next.updates[0], 200, { version: ov.version, code: ov.code, signature: ov.signature });
+  assert.deepEqual(updatesOf(next), [{ ok: true, version: '0.4.1' }]);
+  const third = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+  assert.deepEqual(bootOf(third).map((b) => [b.mode, b.active]), [['override', '0.4.1']]);
+  assert.deepEqual(startsOf(third), ['0.4.1']);
+
+  // 本來就沒有覆蓋版：不寫入、cleared=false（伺服器預設關，沒用覆蓋版的人每次檢查都會收到這個 403）
+  const empty = pvStore(secret);
+  const e2 = makeEnv({ href: PV, pageFetch: okPage, gmStore: empty });
+  e2.fireLoad();
+  disabledReply(e2.updates[0]);
+  assert.deepEqual(updatesOf(e2), [{ ok: false, reason: 'server-disabled', cleared: false }]);
+  assert.deepEqual([empty['loader.override'], empty['loader.fail'], empty['loader.bad']], [undefined, undefined, undefined]);
+
+  // 回應回來時已重新配對到別的伺服器／已從選單停用 → 不清（照既有的重讀核對規則）
+  for (const change of [(st) => { st.serverOrigin = 'http://127.0.0.1:9999'; }, (st) => { st['loader.disabled'] = true; }]) {
+    const st = pvStore(secret, { 'loader.override': ov.raw });
+    const e3 = makeEnv({ href: PV, pageFetch: okPage, gmStore: st });
+    e3.fireLoad();
+    change(st);
+    disabledReply(e3.updates[0]);
+    assert.deepEqual(updatesOf(e3), [{ ok: false, reason: 'server-disabled', cleared: false }]);
+    assert.equal(st['loader.override'], ov.raw);
+  }
+});
+
+test('載入器（背景更新）：403＋USERSCRIPT_UPDATE_DISABLED 晚到、這段時間別的分頁已存了另一份覆蓋版 → 不清它、不清 loader.fail（cleared=false）', () => {
+  const secret = 'c5'.repeat(32);
+  const disabledReply = (rec) => reply(rec, 403, { error: { code: 'USERSCRIPT_UPDATE_DISABLED', message: 'x' } });
+  const x = overrideRecord(secret, '0.4.1');
+  const y = overrideRecord(secret, '0.4.2');
+  const yFail = JSON.stringify({ signature: y.signature, count: 1 });
+  // 送出時是 X／送出時沒有覆蓋版 → 回應回來前別的分頁換成 Y（伺服器中途被打開）
+  for (const [label, extra] of [['送出時是 X', { 'loader.override': x.raw }], ['送出時沒有覆蓋版', {}]]) {
+    const st = pvStore(secret, extra);
+    const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: st });
+    env.fireLoad();
+    assert.equal(env.updates.length, 1, label);
+    st['loader.override'] = y.raw;
+    st['loader.fail'] = yFail;
+    disabledReply(env.updates[0]);
+    assert.deepEqual(updatesOf(env), [{ ok: false, reason: 'server-disabled', cleared: false }], label);
+    assert.equal(st['loader.override'], y.raw, `${label}：Y 還在`);
+    assert.equal(st['loader.fail'], yFail, `${label}：loader.fail 沒被清`);
+    assert.equal(st['loader.bad'], undefined, label);
+    noLeak(env, secret, x.signature, y.signature);
+  }
+  // 送出時是 X、回應回來時仍是 X → 照舊清除
+  const st = pvStore(secret, { 'loader.override': x.raw, 'loader.fail': JSON.stringify({ signature: x.signature, count: 1 }) });
+  const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: st });
+  env.fireLoad();
+  disabledReply(env.updates[0]);
+  assert.deepEqual(updatesOf(env), [{ ok: false, reason: 'server-disabled', cleared: true }]);
+  assert.deepEqual([st['loader.override'], st['loader.fail']], ['', '']);
+});
+
+test('載入器（背景更新）：回應回來時別的分頁已存了更新的版本 → 不覆寫；送出後重新配對或換了通行碼 → 丟棄', () => {
+  const secret = 'b8'.repeat(32);
+  const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret) });
+  env.fireLoad();
+  const newer = overrideRecord(secret, '0.4.3');
+  env.gmStore['loader.override'] = newer.raw;          // 別的分頁先存了 0.4.3
+  reply(env.updates[0], 200, latestBody(secret, '0.4.2'));
+  assert.deepEqual(updatesOf(env), [{ ok: false, reason: 'not-newer-than-stored' }]);
+  assert.equal(env.gmStore['loader.override'], newer.raw);
+
+  const env2 = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret) });
+  env2.fireLoad();
+  env2.gmStore.serverOrigin = 'http://127.0.0.1:9999';  // 中途重新配對到別的伺服器
+  reply(env2.updates[0], 200, latestBody(secret, '0.4.2'));
+  assert.deepEqual(updatesOf(env2), [{ ok: false, reason: 'origin-changed' }]);
+  assert.equal(env2.gmStore['loader.override'], undefined);
+
+  const env3 = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret) });
+  env3.fireLoad();
+  env3.gmStore.token = 'b9'.repeat(32);                 // 中途換了通行碼：舊通行碼簽的不收
+  reply(env3.updates[0], 200, latestBody(secret, '0.4.2'));
+  assert.deepEqual(updatesOf(env3), [{ ok: false, reason: 'bad-signature' }]);
+  assert.equal(env3.gmStore['loader.override'], undefined);
+
+  const env4 = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret) });
+  env4.fireLoad();
+  env4.gmStore['loader.disabled'] = true;               // 中途從選單停用
+  reply(env4.updates[0], 200, latestBody(secret, '0.4.2'));
+  assert.deepEqual(updatesOf(env4), [{ ok: false, reason: 'disabled' }]);
+  assert.equal(env4.gmStore['loader.override'], undefined);
+});
+
+test('載入器（背景更新）：開播放器時再查；同時只有一筆、10 分鐘內不重複查，過了再查', async () => {
+  const secret = 'c0'.repeat(32);
+  let now = 5_000_000;
+  const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret), now: () => now });
+  reply(env.requests[0], 200, SETTINGS(secret));
+  const { player } = await openPlayer(env);
+  assert.equal(env.updates.length, 1, '開播放器時查一次');
+  const reopen = async () => {
+    player.classList.remove('dv-player-fullscreen');
+    await settle(env);
+    player.classList.add('dv-player-fullscreen');
+    await settle(env);
+  };
+  await reopen();
+  env.fireLoad();
+  assert.equal(env.updates.length, 1, '還在等回應 → 不發第二筆');
+  reply(env.updates[0], 404, { error: { code: 'NOT_FOUND', message: 'x' } });
+  now += 9 * 60 * 1000;
+  await reopen();
+  assert.equal(env.updates.length, 1, '10 分鐘內不重複查');
+  now += 2 * 60 * 1000;
+  await reopen();
+  assert.equal(env.updates.length, 2, '過了 10 分鐘再查');
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('載入器：覆蓋版執行中 teardown(error)——第一次只加計數、第二次才隔離並清空；儲存裡已換成別的簽章時不動它', () => {
+  const secret = 'c1'.repeat(32);
+  const crash = (c) => mustReplace(c, "const notify = guard((key) => { showToast(key); }, 'menu-notify');",
+    "const notify = guard(() => { throw new Error('crash'); }, 'menu-notify');");
+  const ov = overrideRecord(secret, '0.4.1', { edit: crash });
+  const gmStore = pvStore(secret, { 'loader.override': ov.raw });
+  const crashOnce = () => {
+    const env = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+    assert.equal(bootOf(env)[0].mode, 'override');
+    env.win.promptAnswer = 'short';
+    env.menu[2].fn();          // 設定通行碼 → 不合法 → pv.notify 丟例外 → teardown('error')
+    assert.deepEqual(env.by('teardown').map((d) => d.data.reason), ['error']);
+    return env;
+  };
+  crashOnce();
+  assert.deepEqual(jsonOf(gmStore['loader.fail']), { signature: ov.signature, count: 1 });
+  assert.equal(gmStore['loader.override'], ov.raw, '第一次只計數');
+  assert.equal(gmStore['loader.bad'], undefined);
+  const second = crashOnce();
+  assert.equal(jsonOf(gmStore['loader.fail']).count, 2);
+  assert.equal(gmStore['loader.override'], '');
+  assert.deepEqual([badOf(gmStore).signature, badOf(gmStore).reason], [ov.signature, 'runtime-crash']);
+  assert.deepEqual(fallbacksOf(second), [{ reason: 'runtime-crash', thisPage: 'stopped', count: 2 }]);
+  const third = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+  assert.deepEqual(bootOf(third).map((b) => [b.mode, b.reason]), [['builtin', 'none']]);
+
+  // 別的分頁已把儲存換成新的一版：這個實例崩潰不動它
+  const store2 = pvStore(secret, { 'loader.override': ov.raw });
+  const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: store2 });
+  const other = overrideRecord(secret, '0.4.2');
+  store2['loader.override'] = other.raw;
+  env.win.promptAnswer = 'short';
+  env.menu[2].fn();
+  assert.equal(env.by('teardown').length, 1);
+  assert.equal(store2['loader.override'], other.raw);
+  assert.equal(store2['loader.fail'], undefined);
+  assert.equal(store2['loader.bad'], undefined);
+});
+
+test('載入器（外層選單）：停用並清除 → 下一次跑內建版、不發更新請求；再點「重新啟用」恢復', () => {
+  const secret = 'c2'.repeat(32);
+  const ov = overrideRecord(secret, '0.4.1');
+  const gmStore = pvStore(secret, {
+    'loader.override': ov.raw,
+    'loader.fail': JSON.stringify({ signature: ov.signature, count: 1 }),
+    'loader.bad': JSON.stringify({ signature: 'e'.repeat(64), version: '0.4.0', reason: 'x', at: 1 }),
+  });
+  const env = makeEnv({ href: PV, pageFetch: okPage, gmStore });
+  const item = env.menu[env.menu.length - 1];
+  assert.equal(item.label, MENU_OFF);
+  item.fn();
+  assert.deepEqual([gmStore['loader.disabled'], gmStore['loader.override'], gmStore['loader.fail'], gmStore['loader.bad']], [true, '', '', '']);
+  assert.deepEqual(env.by('loader-menu').map((d) => d.data), [{ disabled: true }]);
+  env.fireLoad();
+  assert.equal(env.updates.length, 0, '停用後這一頁也不再查');
+
+  const off = makeEnv({ href: PV, pageFetch: okPage, gmStore, readyState: 'complete' });
+  assert.deepEqual(bootOf(off).map((b) => [b.mode, b.reason]), [['builtin', 'disabled']]);
+  off.clock.runTimers(0);
+  off.fireLoad();
+  assert.equal(off.updates.length, 0);
+  const on = off.menu[off.menu.length - 1];
+  assert.equal(on.label, MENU_ON);
+  on.fn();
+  assert.equal(gmStore['loader.disabled'], false);
+
+  const back = makeEnv({ href: PV, pageFetch: okPage, gmStore, readyState: 'complete' });
+  back.clock.runTimers(0);
+  assert.equal(back.updates.length, 1);
+});
+
+test('載入器：頁面本來就沒有 fetch（環境問題，內建版也一樣）→ 覆蓋版仍算啟動成功，不隔離', () => {
+  const secret = 'c3'.repeat(32);
+  const ov = overrideRecord(secret, '0.4.1');
+  const env = makeEnv({ href: PV, pageFetch: undefined, gmStore: pvStore(secret, { 'loader.override': ov.raw }) });
+  assert.equal(env.by('script-start')[0].data.hookError, 'fetch-missing');
+  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.active]), [['override', '0.4.1']]);
+  assert.deepEqual(fallbacksOf(env), []);
+  assert.equal(env.gmStore['loader.override'], ov.raw);
+  assert.equal(env.gmStore['loader.bad'], undefined);
 });
