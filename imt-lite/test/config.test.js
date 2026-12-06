@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const {
   loadOrCreateConfig, createConfigStore, validateSettings, sanitizePatch,
-  defaultConfig, deepMerge, toPublicSettings,
+  defaultConfig, deepMerge, toPublicSettings, UI_LANGS,
 } = require('../config');
 
 let root;
@@ -197,4 +197,87 @@ test('一筆寫檔失敗後，記憶體與磁碟不變，下一筆仍能成功',
   assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).concurrency, 8);
   // 失敗的那筆沒留下暫存檔
   assert.deepEqual(fs.readdirSync(path.dirname(p)), ['config.json']);
+});
+
+// ---------------------------------------------------------------------------
+// 介面語言 general.uiLang
+// ---------------------------------------------------------------------------
+
+const BAD_UI_LANGS = ['zh-CN', 'fr', '', 123, null];
+
+test('uiLang：UI_LANGS 固定三個、預設 zh-TW、首次建檔即寫入', async () => {
+  assert.deepEqual([...UI_LANGS], ['zh-TW', 'en', 'ja']);
+  assert.ok(Object.isFrozen(UI_LANGS));
+  assert.equal(defaultConfig().general.uiLang, 'zh-TW');
+  const p = freshPath('uilang-create');
+  const { config } = await loadOrCreateConfig(p);
+  assert.equal(config.general.uiLang, 'zh-TW');
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).general.uiLang, 'zh-TW');
+});
+
+test('uiLang：舊設定檔缺這欄（有 general 無 uiLang／完全沒有 general）→ 載入後補上 zh-TW、其他值保留', async () => {
+  const a = freshPath('uilang-old-general');
+  fs.writeFileSync(a, JSON.stringify({ token: 'a'.repeat(64), general: { targetLang: 'ja', theme: 'dark' } }));
+  const ra = await loadOrCreateConfig(a);
+  assert.equal(ra.created, false);
+  assert.equal(ra.config.general.uiLang, 'zh-TW');
+  assert.equal(ra.config.general.targetLang, 'ja');
+  assert.equal(ra.config.general.theme, 'dark');
+
+  const b = freshPath('uilang-old-nogeneral');
+  fs.writeFileSync(b, JSON.stringify({ token: 'b'.repeat(64), port: 9001 }));
+  const rb = await loadOrCreateConfig(b);
+  assert.equal(rb.config.general.uiLang, 'zh-TW');
+  assert.equal(rb.config.port, 9001);
+  assert.deepEqual(rb.config.general, defaultConfig().general);
+});
+
+test('uiLang：validateSettings 接受三個合法值、拒絕非法值且明細 path 為 general.uiLang', () => {
+  const base = defaultConfig();
+  base.token = 'x'.repeat(64);
+  for (const lang of UI_LANGS) {
+    const r = validateSettings(deepMerge(base, { general: { uiLang: lang } }));
+    assert.deepEqual(r.errors, [], lang);
+    assert.equal(r.value.general.uiLang, lang);
+  }
+  for (const lang of BAD_UI_LANGS) {
+    const r = validateSettings(deepMerge(base, { general: { uiLang: lang } }));
+    assert.equal(r.value, null, JSON.stringify(lang));
+    assert.deepEqual(r.errors.map((e) => e.path), ['general.uiLang'], JSON.stringify(lang));
+  }
+  // 欄位整個不見也不行（loadOrCreateConfig 先以預設值補齊，所以正常不會走到這裡）
+  const missing = deepMerge(base, {});
+  delete missing.general.uiLang;
+  assert.deepEqual(validateSettings(missing).errors.map((e) => e.path), ['general.uiLang']);
+});
+
+test('uiLang：sanitizePatch 允許並原樣保留（不驗列舉值）', () => {
+  for (const lang of [...UI_LANGS, 'fr']) {
+    const r = sanitizePatch({ general: { uiLang: lang } });
+    assert.deepEqual(r.errors, [], JSON.stringify(lang));
+    assert.deepEqual(r.patch, { general: { uiLang: lang } });
+  }
+});
+
+test('uiLang：store.update 接受三個合法值並寫檔；非法值拒絕、磁碟與記憶體不變', async () => {
+  const { p, store } = await makeStore('uilang-update');
+  for (const lang of ['en', 'ja', 'zh-TW']) {
+    const { settings } = await store.update({ general: { uiLang: lang } });
+    assert.equal(settings.general.uiLang, lang);
+    assert.equal(store.get().general.uiLang, lang);
+    assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).general.uiLang, lang);
+  }
+  await store.update({ general: { uiLang: 'ja' } });
+  const beforeDisk = fs.readFileSync(p);
+  const beforeMem = JSON.stringify(store.get());
+  for (const lang of BAD_UI_LANGS) {
+    await assert.rejects(store.update({ general: { uiLang: lang } }), (err) => {
+      assert.equal(err.code, 'INVALID_SETTINGS');
+      assert.deepEqual(err.details.map((d) => d.path), ['general.uiLang'], JSON.stringify(lang));
+      return true;
+    });
+  }
+  assert.deepEqual(fs.readFileSync(p), beforeDisk);
+  assert.equal(JSON.stringify(store.get()), beforeMem);
+  assert.equal(store.get().general.uiLang, 'ja');
 });

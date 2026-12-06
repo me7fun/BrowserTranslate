@@ -12,6 +12,7 @@ const THEMES = Object.freeze(['auto', 'light', 'dark']);
 const DISPLAY_MODES = Object.freeze(['dual', 'translation']);
 const TRANSLATION_ORDERS = Object.freeze(['translation-first', 'source-first']);
 const TASKS = Object.freeze(['subtitles', 'image', 'live']);
+const UI_LANGS = Object.freeze(['zh-TW', 'en', 'ja']); // 設定頁的介面語言
 
 // config.json 的預設內容（token 於建檔時另外產生）
 function defaultConfig() {
@@ -23,6 +24,7 @@ function defaultConfig() {
     models: { subtitles: 'sonnet', image: 'opus', live: 'haiku' },
     general: {
       targetLang: 'zh-TW',
+      uiLang: 'zh-TW',
       theme: 'auto',
       displayMode: 'dual',
       translationOrder: 'translation-first',
@@ -118,6 +120,7 @@ function validateSettings(input) {
     errors.push({ path: 'general', message: '必須是物件' });
   } else {
     checkEnum(errors, 'general.targetLang', g.targetLang, TARGET_LANGS);
+    checkEnum(errors, 'general.uiLang', g.uiLang, UI_LANGS);
     checkEnum(errors, 'general.theme', g.theme, THEMES);
     checkEnum(errors, 'general.displayMode', g.displayMode, DISPLAY_MODES);
     checkEnum(errors, 'general.translationOrder', g.translationOrder, TRANSLATION_ORDERS);
@@ -325,6 +328,7 @@ module.exports = {
   DISPLAY_MODES,
   TRANSLATION_ORDERS,
   TASKS,
+  UI_LANGS,
   ConfigError,
   defaultConfig,
   generateToken,

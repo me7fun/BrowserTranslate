@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>imt-lite 設定</title>
+<title>imt-lite</title>
 <script>
   // 設定還沒載入前，先依系統深淺色決定主題，避免閃一下錯的顏色（錯誤頁也套用）。
   (function () {
@@ -70,6 +70,10 @@
     --content-w: 732px;
     --menu-shadow: 0 3px 7px rgba(0, 0, 0, .08);
     --font: system-ui, -apple-system, "Segoe UI", "Microsoft JhengHei", sans-serif;
+  }
+  /* 日文介面：system-ui 在繁中 Windows 會解析成正黑體（繁中字形），日文字體要排在它前面；拉丁字仍用 Segoe UI */
+  html[lang="ja"] {
+    --font: "Segoe UI", "Yu Gothic UI", "Meiryo", "Hiragino Sans", sans-serif;
   }
 
   *, *::before, *::after { box-sizing: border-box; }
@@ -421,6 +425,14 @@
 
   /* ---------- 載入中／整頁錯誤 ---------- */
   .imt-loader { padding: 48px 0; text-align: center; color: var(--c-muted); }
+  /* 載入指示不含文字（語言還沒確定）；16px 圓圈放在 21px 的行內，載入區高度與原本有文字時相同 */
+  .imt-loader-ind {
+    display: inline-block; width: 16px; height: 16px; vertical-align: -3px;
+    border: 2px solid var(--c-control-border); border-top-color: var(--c-muted); border-radius: 50%;
+    animation: imt-spin .8s linear infinite;
+  }
+  @keyframes imt-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .imt-loader-ind { animation-duration: 3s; } }
   .imt-fatal {
     margin-top: 48px; padding: 32px;
     background: var(--c-surface);
@@ -453,7 +465,7 @@
 
 <div class="imt-shell">
   <!-- ================= 側欄 ================= -->
-  <aside class="imt-side" aria-label="設定分頁">
+  <aside class="imt-side" data-i18n-aria-label="nav.aria">
     <div class="imt-brand">
       <svg class="imt-brand-logo" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="10" fill="#ea4c89"/><path d="M5.5 7.5h9M5.5 10.5h6M5.5 13.5h3.5" stroke="#fff" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>
       <span class="imt-brand-name">imt-lite</span>
@@ -461,16 +473,16 @@
     </div>
     <nav class="imt-nav">
       <div class="imt-nav-group">
-        <h2 class="imt-nav-title">基礎功能</h2>
-        <a class="imt-nav-item" href="#general" data-page="general"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-grid"/></svg>基本設定</a>
+        <h2 class="imt-nav-title" data-i18n="nav.groupBasic"></h2>
+        <a class="imt-nav-item" href="#general" data-page="general"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-grid"/></svg><span data-i18n="nav.general"></span></a>
       </div>
       <div class="imt-nav-group">
-        <h2 class="imt-nav-title">服務與功能</h2>
-        <a class="imt-nav-item" href="#models" data-page="models"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chip"/></svg>模型</a>
+        <h2 class="imt-nav-title" data-i18n="nav.groupServices"></h2>
+        <a class="imt-nav-item" href="#models" data-page="models"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chip"/></svg><span data-i18n="nav.models"></span></a>
       </div>
       <div class="imt-nav-group">
-        <h2 class="imt-nav-title">更多</h2>
-        <a class="imt-nav-item" href="#server" data-page="server"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-server"/></svg>伺服器</a>
+        <h2 class="imt-nav-title" data-i18n="nav.groupMore"></h2>
+        <a class="imt-nav-item" href="#server" data-page="server"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-server"/></svg><span data-i18n="nav.server"></span></a>
       </div>
     </nav>
   </aside>
@@ -478,36 +490,43 @@
   <!-- ================= 主區 ================= -->
   <main class="imt-main">
     <div class="imt-content">
-      <h1 class="imt-sr">imt-lite 設定</h1>
+      <h1 class="imt-sr" data-i18n="doc.title"></h1>
 
-      <div id="loader" class="imt-loader" role="status">載入中…</div>
+      <div id="loader" class="imt-loader" role="status"><span class="imt-loader-ind" aria-hidden="true"></span></div>
 
       <div id="fatal" class="imt-fatal" role="alert" hidden>
-        <p class="imt-fatal-title">無法載入設定</p>
+        <p class="imt-fatal-title" data-i18n="fatal.title"></p>
         <p class="imt-fatal-msg" id="fatal-msg"></p>
-        <p class="imt-fatal-hint">請確認 imt-lite 伺服器正在執行，然後按「重試」。</p>
-        <button type="button" class="imt-btn" id="fatal-retry"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-refresh"/></svg>重試</button>
+        <p class="imt-fatal-hint" data-i18n="fatal.hint"></p>
+        <button type="button" class="imt-btn" id="fatal-retry"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-refresh"/></svg><span data-i18n="fatal.retry"></span></button>
       </div>
 
       <!-- ========== 基本設定 ========== -->
       <div id="page-general" class="imt-page" data-page="general" hidden>
         <section aria-labelledby="h-prefs">
           <div class="imt-sec-head"><div>
-            <h2 class="imt-sec-title" id="h-prefs">通用偏好</h2>
-            <p class="imt-sec-desc">目標語言會先存起來，等字幕功能上線後才生效；外觀選了就立即套用。</p>
+            <h2 class="imt-sec-title" id="h-prefs" data-i18n="prefs.title"></h2>
+            <p class="imt-sec-desc" data-i18n="prefs.desc"></p>
           </div></div>
           <div class="imt-card">
             <div class="imt-row">
               <div class="imt-row-text">
-                <div class="imt-row-title" id="lbl-target">預設目標語言</div>
-                <div class="imt-row-desc">要把內容翻成哪一種語言</div>
+                <div class="imt-row-title" id="lbl-target" data-i18n="prefs.targetTitle"></div>
+                <div class="imt-row-desc" data-i18n="prefs.targetDesc"></div>
               </div>
               <div class="imt-row-ctl" id="slot-target"></div>
             </div>
             <div class="imt-row">
               <div class="imt-row-text">
-                <div class="imt-row-title" id="lbl-theme">外觀</div>
-                <div class="imt-row-desc">選「跟隨系統」時，會依作業系統的深淺色自動切換</div>
+                <div class="imt-row-title" id="lbl-ui-lang" data-i18n="prefs.uiLangTitle"></div>
+                <div class="imt-row-desc" data-i18n="prefs.uiLangDesc"></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-ui-lang"></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-theme" data-i18n="prefs.themeTitle"></div>
+                <div class="imt-row-desc" data-i18n="prefs.themeDesc"></div>
               </div>
               <div class="imt-row-ctl" id="slot-theme"></div>
             </div>
@@ -517,38 +536,38 @@
 
         <section aria-labelledby="h-reading">
           <div class="imt-sec-head"><div>
-            <h2 class="imt-sec-title" id="h-reading">閱讀方式</h2>
-            <p class="imt-sec-desc">這些設定會先存起來，等字幕功能上線後才生效。</p>
+            <h2 class="imt-sec-title" id="h-reading" data-i18n="reading.title"></h2>
+            <p class="imt-sec-desc" data-i18n="reading.desc"></p>
           </div></div>
           <div class="imt-card imt-card--reading">
             <div class="imt-choices" role="radiogroup" aria-labelledby="h-reading" id="mode-group">
               <button type="button" class="imt-choice" role="radio" aria-checked="false" tabindex="-1" data-value="dual">
                 <span class="imt-radio" aria-hidden="true"></span>
                 <span class="imt-choice-text">
-                  <span class="imt-choice-title">雙語對照</span>
-                  <span class="imt-choice-desc">原文和譯文一起顯示</span>
+                  <span class="imt-choice-title" data-i18n="reading.dualTitle"></span>
+                  <span class="imt-choice-desc" data-i18n="reading.dualDesc"></span>
                 </span>
               </button>
               <button type="button" class="imt-choice" role="radio" aria-checked="false" tabindex="-1" data-value="translation">
                 <span class="imt-radio" aria-hidden="true"></span>
                 <span class="imt-choice-text">
-                  <span class="imt-choice-title">僅顯示譯文</span>
-                  <span class="imt-choice-desc">把原文藏起來，只看譯文</span>
+                  <span class="imt-choice-title" data-i18n="reading.translationTitle"></span>
+                  <span class="imt-choice-desc" data-i18n="reading.translationDesc"></span>
                 </span>
               </button>
             </div>
             <div class="imt-sub" id="reading-sub">
               <div class="imt-row">
                 <div class="imt-row-text">
-                  <div class="imt-row-title" id="lbl-order">原譯文順序</div>
-                  <div class="imt-row-desc">雙語對照時，譯文和原文哪一個放上面</div>
+                  <div class="imt-row-title" id="lbl-order" data-i18n="reading.orderTitle"></div>
+                  <div class="imt-row-desc" data-i18n="reading.orderDesc"></div>
                 </div>
                 <div class="imt-row-ctl" id="slot-order"></div>
               </div>
               <div class="imt-row">
                 <div class="imt-row-text">
-                  <div class="imt-row-title" id="lbl-learning">開啟學習模式</div>
-                  <div class="imt-row-desc">譯文先模糊遮住，游標移過去才顯示</div>
+                  <div class="imt-row-title" id="lbl-learning" data-i18n="reading.learningTitle"></div>
+                  <div class="imt-row-desc" data-i18n="reading.learningDesc"></div>
                 </div>
                 <div class="imt-row-ctl">
                   <button type="button" class="imt-switch" id="sw-learning" role="switch" aria-checked="false" aria-labelledby="lbl-learning"></button>
@@ -561,17 +580,17 @@
 
         <section aria-labelledby="h-sites">
           <div class="imt-sec-head"><div>
-            <h2 class="imt-sec-title" id="h-sites">停用的網站</h2>
-            <p class="imt-sec-desc">在這些網站上不啟動翻譯。清單會先存起來，等字幕功能上線後才生效。</p>
+            <h2 class="imt-sec-title" id="h-sites" data-i18n="sites.title"></h2>
+            <p class="imt-sec-desc" data-i18n="sites.desc"></p>
           </div></div>
           <div class="imt-card">
             <div class="imt-urls">
               <div class="imt-urls-add">
-                <input type="text" class="imt-input" id="site-input" placeholder="輸入網址或網域，例如 example.com" maxlength="256" autocomplete="off" spellcheck="false" aria-labelledby="h-sites">
-                <button type="button" class="imt-btn" id="site-add">新增</button>
+                <input type="text" class="imt-input" id="site-input" data-i18n-placeholder="sites.placeholder" maxlength="256" autocomplete="off" spellcheck="false" aria-labelledby="h-sites">
+                <button type="button" class="imt-btn" id="site-add" data-i18n="sites.add"></button>
               </div>
               <ul class="imt-urls-list" id="site-list"></ul>
-              <p class="imt-empty" id="site-empty">目前沒有停用的網站。</p>
+              <p class="imt-empty" id="site-empty" data-i18n="sites.empty"></p>
             </div>
           </div>
           <div class="imt-status" id="st-sites" role="status" aria-live="polite"></div>
@@ -582,26 +601,26 @@
       <div id="page-models" class="imt-page" data-page="models" hidden>
         <section aria-labelledby="h-models">
           <div class="imt-sec-head"><div>
-            <h2 class="imt-sec-title" id="h-models">模型</h2>
-            <p class="imt-sec-desc">翻譯一律由這台電腦上的 Claude Code 執行；這裡選的是每種用途要用哪個模型。</p>
+            <h2 class="imt-sec-title" id="h-models" data-i18n="models.title"></h2>
+            <p class="imt-sec-desc" data-i18n="models.desc"></p>
           </div></div>
           <details class="imt-fold" open>
             <summary>
-              <span class="imt-fold-title">場景服務分配</span>
-              <span class="imt-fold-desc">改了會立即套用到之後的翻譯。圖片翻譯與即時語音還沒上線，可以先選好。</span>
+              <span class="imt-fold-title" data-i18n="models.sceneTitle"></span>
+              <span class="imt-fold-desc" data-i18n="models.sceneDesc"></span>
               <svg class="imt-ic imt-fold-arrow" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chevron"/></svg>
             </summary>
             <div class="imt-fold-body">
               <div class="imt-scene">
-                <span class="imt-scene-name" id="lbl-m-subtitles"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-cc"/></svg>影片字幕</span>
+                <span class="imt-scene-name" id="lbl-m-subtitles"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-cc"/></svg><span data-i18n="task.subtitles"></span></span>
                 <span id="slot-m-subtitles"></span>
               </div>
               <div class="imt-scene">
-                <span class="imt-scene-name" id="lbl-m-image"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-image"/></svg>圖片翻譯</span>
+                <span class="imt-scene-name" id="lbl-m-image"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-image"/></svg><span data-i18n="task.image"></span></span>
                 <span id="slot-m-image"></span>
               </div>
               <div class="imt-scene">
-                <span class="imt-scene-name" id="lbl-m-live"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-mic"/></svg>即時語音</span>
+                <span class="imt-scene-name" id="lbl-m-live"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-mic"/></svg><span data-i18n="task.live"></span></span>
                 <span id="slot-m-live"></span>
               </div>
             </div>
@@ -614,48 +633,48 @@
       <div id="page-server" class="imt-page" data-page="server" hidden>
         <section aria-labelledby="h-status">
           <div class="imt-sec-head"><div>
-            <h2 class="imt-sec-title" id="h-status">狀態</h2>
-            <p class="imt-sec-desc">開著這一頁時每 5 秒自動更新一次。</p>
+            <h2 class="imt-sec-title" id="h-status" data-i18n="status.title"></h2>
+            <p class="imt-sec-desc" data-i18n="status.desc"></p>
           </div></div>
           <div class="imt-banner" id="restart-banner" role="status" hidden>
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
-            <span id="restart-text">port 已改，重啟伺服器後生效。</span>
+            <span id="restart-text"></span>
           </div>
           <div class="imt-card">
             <div class="imt-row">
-              <div class="imt-row-text"><div class="imt-row-title">執行狀態</div></div>
-              <div class="imt-row-ctl"><span class="imt-badge is-wait" id="s-run">讀取中</span></div>
+              <div class="imt-row-text"><div class="imt-row-title" data-i18n="status.run"></div></div>
+              <div class="imt-row-ctl"><span class="imt-badge is-wait" id="s-run"></span></div>
             </div>
             <div class="imt-row">
               <div class="imt-row-text">
-                <div class="imt-row-title">監聽 port</div>
+                <div class="imt-row-title" data-i18n="status.port"></div>
                 <div class="imt-row-desc" id="s-port-note"></div>
               </div>
               <div class="imt-row-ctl"><span class="imt-val" id="s-port">—</span></div>
             </div>
             <div class="imt-row">
-              <div class="imt-row-text"><div class="imt-row-title">Claude 版本</div></div>
+              <div class="imt-row-text"><div class="imt-row-title" data-i18n="status.claude"></div></div>
               <div class="imt-row-ctl"><span class="imt-val" id="s-claude">—</span></div>
             </div>
             <div class="imt-row">
               <div class="imt-row-text">
-                <div class="imt-row-title">隔離自檢</div>
-                <div class="imt-row-desc" id="s-iso-detail">確認 Claude Code 以受限方式執行</div>
+                <div class="imt-row-title" data-i18n="status.iso"></div>
+                <div class="imt-row-desc" id="s-iso-detail"></div>
                 <div class="imt-row-desc imt-reason" id="s-iso-reason" hidden></div>
               </div>
               <div class="imt-row-ctl"><span class="imt-badge is-wait" id="s-iso">—</span></div>
             </div>
             <div class="imt-row">
-              <div class="imt-row-text"><div class="imt-row-title">排隊狀況</div></div>
+              <div class="imt-row-text"><div class="imt-row-title" data-i18n="status.queue"></div></div>
               <div class="imt-row-ctl"><span class="imt-val" id="s-queue">—</span></div>
             </div>
             <div class="imt-row">
               <div class="imt-row-text">
-                <div class="imt-row-title">上次更新</div>
-                <div class="imt-row-desc" id="s-updated">尚未更新</div>
+                <div class="imt-row-title" data-i18n="status.updated"></div>
+                <div class="imt-row-desc" id="s-updated"></div>
               </div>
               <div class="imt-row-ctl">
-                <button type="button" class="imt-btn" id="s-refresh"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-refresh"/></svg>重新整理</button>
+                <button type="button" class="imt-btn" id="s-refresh"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-refresh"/></svg><span data-i18n="status.refresh"></span></button>
               </div>
             </div>
           </div>
@@ -664,71 +683,71 @@
 
         <section aria-labelledby="h-history">
           <div class="imt-sec-head"><div>
-            <h2 class="imt-sec-title" id="h-history">最近的翻譯</h2>
-            <p class="imt-sec-desc">顯示最近 20 筆，新的在上面；伺服器重啟後會清空。</p>
+            <h2 class="imt-sec-title" id="h-history" data-i18n="history.title"></h2>
+            <p class="imt-sec-desc" data-i18n="history.desc"></p>
           </div></div>
           <div class="imt-card">
             <div class="imt-table-wrap" id="history-wrap" hidden>
               <table class="imt-table" aria-labelledby="h-history">
                 <thead>
-                  <tr><th scope="col">時間</th><th scope="col">用途</th><th scope="col">模型</th><th scope="col">句數</th><th scope="col">耗時</th><th scope="col">快取</th><th scope="col">重試</th><th scope="col">結果</th></tr>
+                  <tr><th scope="col" data-i18n="history.colTime"></th><th scope="col" data-i18n="history.colTask"></th><th scope="col" data-i18n="history.colModel"></th><th scope="col" data-i18n="history.colCount"></th><th scope="col" data-i18n="history.colDuration"></th><th scope="col" data-i18n="history.colCached"></th><th scope="col" data-i18n="history.colRetried"></th><th scope="col" data-i18n="history.colResult"></th></tr>
                 </thead>
                 <tbody id="history-body"></tbody>
               </table>
             </div>
-            <p class="imt-empty" id="history-empty">還沒有翻譯紀錄。</p>
+            <p class="imt-empty" id="history-empty" data-i18n="history.empty"></p>
           </div>
         </section>
 
         <section aria-labelledby="h-conn">
           <div class="imt-sec-head"><div>
-            <h2 class="imt-sec-title" id="h-conn">連線設定</h2>
-            <p class="imt-sec-desc">數字改完按 Enter 或點別的地方就會儲存。</p>
+            <h2 class="imt-sec-title" id="h-conn" data-i18n="conn.title"></h2>
+            <p class="imt-sec-desc" data-i18n="conn.desc"></p>
           </div></div>
           <div class="imt-card">
             <div class="imt-row">
               <div class="imt-row-text">
-                <div class="imt-row-title" id="lbl-port">Port</div>
-                <div class="imt-row-desc">改了要重啟伺服器才生效（1024–65535）</div>
+                <div class="imt-row-title" id="lbl-port" data-i18n="conn.portTitle"></div>
+                <div class="imt-row-desc" data-i18n="conn.portDesc"></div>
               </div>
               <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-port" min="1024" max="65535" step="1" inputmode="numeric" aria-labelledby="lbl-port"></div>
             </div>
             <div class="imt-row">
               <div class="imt-row-text">
-                <div class="imt-row-title" id="lbl-token">通行碼</div>
-                <div class="imt-row-desc">瀏覽器腳本呼叫翻譯時要用；這裡唯讀，請不要給別人</div>
+                <div class="imt-row-title" id="lbl-token" data-i18n="conn.tokenTitle"></div>
+                <div class="imt-row-desc" data-i18n="conn.tokenDesc"></div>
               </div>
               <div class="imt-row-ctl">
                 <code class="imt-token" id="token-text" aria-labelledby="lbl-token"></code>
-                <button type="button" class="imt-btn" id="token-toggle" aria-pressed="false"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-eye"/></svg><span id="token-toggle-text">顯示</span></button>
-                <button type="button" class="imt-btn" id="token-copy"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-copy"/></svg>複製</button>
+                <button type="button" class="imt-btn" id="token-toggle" aria-pressed="false"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-eye"/></svg><span id="token-toggle-text"></span></button>
+                <button type="button" class="imt-btn" id="token-copy"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="token.copy"></span></button>
               </div>
             </div>
             <div class="imt-row">
               <div class="imt-row-text">
-                <div class="imt-row-title" id="lbl-conc">同時執行數</div>
-                <div class="imt-row-desc">同時跑幾個翻譯工作（1–16），改了立即生效</div>
+                <div class="imt-row-title" id="lbl-conc" data-i18n="conn.concTitle"></div>
+                <div class="imt-row-desc" data-i18n="conn.concDesc"></div>
               </div>
               <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-conc" min="1" max="16" step="1" inputmode="numeric" aria-labelledby="lbl-conc"></div>
             </div>
             <div class="imt-row">
               <div class="imt-row-text">
-                <div class="imt-row-title" id="lbl-to-subtitles">影片字幕逾時（秒）</div>
-                <div class="imt-row-desc">一次翻譯超過這個秒數就中止（1–3600）</div>
+                <div class="imt-row-title" id="lbl-to-subtitles" data-i18n="conn.toSubtitlesTitle"></div>
+                <div class="imt-row-desc" data-i18n="conn.toDesc"></div>
               </div>
               <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-to-subtitles" min="1" max="3600" step="1" inputmode="numeric" aria-labelledby="lbl-to-subtitles"></div>
             </div>
             <div class="imt-row">
               <div class="imt-row-text">
-                <div class="imt-row-title" id="lbl-to-image">圖片翻譯逾時（秒）</div>
-                <div class="imt-row-desc">一次翻譯超過這個秒數就中止（1–3600）</div>
+                <div class="imt-row-title" id="lbl-to-image" data-i18n="conn.toImageTitle"></div>
+                <div class="imt-row-desc" data-i18n="conn.toDesc"></div>
               </div>
               <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-to-image" min="1" max="3600" step="1" inputmode="numeric" aria-labelledby="lbl-to-image"></div>
             </div>
             <div class="imt-row">
               <div class="imt-row-text">
-                <div class="imt-row-title" id="lbl-to-live">即時語音逾時（秒）</div>
-                <div class="imt-row-desc">一次翻譯超過這個秒數就中止（1–3600）</div>
+                <div class="imt-row-title" id="lbl-to-live" data-i18n="conn.toLiveTitle"></div>
+                <div class="imt-row-desc" data-i18n="conn.toDesc"></div>
               </div>
               <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-to-live" min="1" max="3600" step="1" inputmode="numeric" aria-labelledby="lbl-to-live"></div>
             </div>
@@ -738,24 +757,24 @@
 
         <section aria-labelledby="h-cache">
           <div class="imt-sec-head"><div>
-            <h2 class="imt-sec-title" id="h-cache">快取</h2>
-            <p class="imt-sec-desc">翻過的內容會存成快取，同樣的內容再翻時直接用，不必再呼叫 Claude。</p>
+            <h2 class="imt-sec-title" id="h-cache" data-i18n="cache.title"></h2>
+            <p class="imt-sec-desc" data-i18n="cache.desc"></p>
           </div></div>
           <div class="imt-card">
             <div class="imt-row">
               <div class="imt-row-text">
-                <div class="imt-row-title">快取檔案</div>
+                <div class="imt-row-title" data-i18n="cache.filesTitle"></div>
                 <div class="imt-row-desc" id="cache-desc">—</div>
               </div>
               <div class="imt-row-ctl">
-                <button type="button" class="imt-btn" id="cache-clear">清除快取</button>
+                <button type="button" class="imt-btn" id="cache-clear" data-i18n="cache.clear"></button>
               </div>
             </div>
             <div class="imt-confirm" id="cache-confirm" role="group" aria-labelledby="cache-confirm-text" hidden>
-              <span id="cache-confirm-text">確定要清除全部快取嗎？之後相同的內容會重新翻譯。</span>
+              <span id="cache-confirm-text" data-i18n="cache.confirm"></span>
               <div class="imt-actions">
-                <button type="button" class="imt-btn" id="cache-cancel">取消</button>
-                <button type="button" class="imt-btn imt-btn--primary" id="cache-ok">確定清除</button>
+                <button type="button" class="imt-btn" id="cache-cancel" data-i18n="cache.cancel"></button>
+                <button type="button" class="imt-btn imt-btn--primary" id="cache-ok" data-i18n="cache.ok"></button>
               </div>
             </div>
           </div>
@@ -770,40 +789,741 @@
 (function () {
   'use strict';
 
+  /* ================= 介面語言字典 =================
+     純 JSON（靜態測試直接 JSON.parse 標記之間的內容）；三種語言的鍵與佔位符必須完全一致。
+     uiLang.* 在三種語言都寫各自的原名，誤切語言時也認得出來、切得回去。
+     err.* 與 isoReason.* 的鍵只放伺服器或本頁的代碼；通用說明放在 error.* 與 iso.*。 */
+  var I18N = /* I18N_START */ {
+    "zh-TW": {
+      "doc.title": "imt-lite 設定",
+      "nav.aria": "設定分頁",
+      "nav.groupBasic": "基礎功能",
+      "nav.general": "基本設定",
+      "nav.groupServices": "服務與功能",
+      "nav.models": "模型",
+      "nav.groupMore": "更多",
+      "nav.server": "伺服器",
+      "loader.aria": "載入中…",
+      "fatal.title": "無法載入設定",
+      "fatal.hint": "請確認 imt-lite 伺服器正在執行，然後按「重試」。",
+      "fatal.retry": "重試",
+
+      "prefs.title": "通用偏好",
+      "prefs.desc": "目標語言會先存起來，等字幕功能上線後才生效；介面語言與外觀選了就立即套用。",
+      "prefs.targetTitle": "預設目標語言",
+      "prefs.targetDesc": "要把內容翻成哪一種語言",
+      "prefs.uiLangTitle": "介面語言",
+      "prefs.uiLangDesc": "設定頁的顯示語言",
+      "prefs.themeTitle": "外觀",
+      "prefs.themeDesc": "選「跟隨系統」時，會依作業系統的深淺色自動切換",
+      "theme.auto": "跟隨系統",
+      "theme.light": "淺色",
+      "theme.dark": "深色",
+
+      "reading.title": "閱讀方式",
+      "reading.desc": "這些設定會先存起來，等字幕功能上線後才生效。",
+      "reading.dualTitle": "雙語對照",
+      "reading.dualDesc": "原文和譯文一起顯示",
+      "reading.translationTitle": "僅顯示譯文",
+      "reading.translationDesc": "把原文藏起來，只看譯文",
+      "reading.orderTitle": "原譯文順序",
+      "reading.orderDesc": "雙語對照時，譯文和原文哪一個放上面",
+      "reading.learningTitle": "開啟學習模式",
+      "reading.learningDesc": "譯文先模糊遮住，游標移過去才顯示",
+      "order.translationFirst": "譯文在上",
+      "order.sourceFirst": "原文在上",
+
+      "sites.title": "停用的網站",
+      "sites.desc": "在這些網站上不啟動翻譯。清單會先存起來，等字幕功能上線後才生效。",
+      "sites.placeholder": "輸入網址或網域，例如 example.com",
+      "sites.add": "新增",
+      "sites.empty": "目前沒有停用的網站。",
+      "sites.remove": "刪除",
+      "sites.removeAria": "刪除 {site}",
+      "sites.errEmpty": "請先輸入網址或網域。",
+      "sites.errLong": "網址太長了，最多 {max} 個字元。",
+      "sites.errDup": "這個網址已經在清單裡了。",
+      "sites.errMax": "清單最多 {max} 筆。",
+
+      "models.title": "模型",
+      "models.desc": "翻譯一律由這台電腦上的 Claude Code 執行；這裡選的是每種用途要用哪個模型。",
+      "models.sceneTitle": "場景服務分配",
+      "models.sceneDesc": "改了會立即套用到之後的翻譯。圖片翻譯與即時語音還沒上線，可以先選好。",
+      "task.subtitles": "影片字幕",
+      "task.image": "圖片翻譯",
+      "task.live": "即時語音",
+
+      "status.title": "狀態",
+      "status.desc": "開著這一頁時每 5 秒自動更新一次。",
+      "status.run": "執行狀態",
+      "status.port": "監聽 port",
+      "status.portNote": "設定值是 {port}，重啟伺服器後改用",
+      "status.claude": "Claude 版本",
+      "status.claudeNone": "偵測不到",
+      "status.iso": "隔離自檢",
+      "status.isoDesc": "確認 Claude Code 以受限方式執行",
+      "status.queue": "排隊狀況",
+      "status.queueSummary": "執行中 {active}・等待中 {pending}・上限 {max}",
+      "status.updated": "上次更新",
+      "status.never": "尚未更新",
+      "status.refresh": "重新整理",
+      "status.refreshing": "更新中…",
+      "status.refreshed": "已更新",
+      "status.failed": "狀態更新失敗：{msg}",
+      "badge.loading": "讀取中",
+      "badge.ok": "正常",
+      "badge.bad": "異常",
+      "iso.pass": "通過",
+      "iso.fail": "不通過",
+      "iso.checking": "檢查中",
+      "iso.version": "檢查版本 {v}",
+      "iso.tools": "工具 {n} 個",
+      "iso.mcp": "MCP 伺服器 {n} 個",
+      "iso.perm": "權限模式 {mode}",
+      "iso.sep": "・",
+      "iso.reason": "原因：{msg}",
+      "isoReason.CLAUDE_NOT_FOUND": "找不到或無法啟動 Claude Code",
+      "isoReason.NO_INIT": "時限內沒有讀到 Claude Code 的初始化訊息",
+      "isoReason.EXITED_BEFORE_INIT": "Claude Code 在送出初始化訊息前就結束了",
+      "isoReason.OUTPUT_TOO_LARGE": "自檢時 Claude Code 的輸出過大",
+      "isoReason.ABORTED": "自檢被中止（伺服器正在關閉）",
+      "isoReason.INIT_INVALID": "初始化訊息缺少工具或 MCP 伺服器清單",
+      "isoReason.TOOLS_NOT_EMPTY": "子程序拿得到工具（應為 0 個）",
+      "isoReason.MCP_NOT_EMPTY": "子程序連上了 MCP 伺服器（應為 0 個）",
+      "isoReason.PERMISSION_BYPASS": "權限模式是「略過確認」（bypassPermissions）",
+      "isoReason.CHECK_ERROR": "自檢時發生錯誤",
+      "iso.reasonGeneric": "隔離自檢沒有通過",
+      "iso.reasonUnknown": "隔離自檢沒有通過（代碼 {code}）",
+      "restart.text": "port 已改，重啟伺服器後生效。",
+      "restart.textPorts": "port 已改，重啟伺服器後生效（目前監聽 {listening}，重啟後改用 {configured}）。",
+
+      "history.title": "最近的翻譯",
+      "history.desc": "顯示最近 20 筆，新的在上面；伺服器重啟後會清空。",
+      "history.colTime": "時間",
+      "history.colTask": "用途",
+      "history.colModel": "模型",
+      "history.colCount": "句數",
+      "history.colDuration": "耗時",
+      "history.colCached": "快取",
+      "history.colRetried": "重試",
+      "history.colResult": "結果",
+      "history.hit": "命中",
+      "history.yes": "是",
+      "history.ok": "成功",
+      "history.err": "錯誤",
+      "history.fail": "{code}：{msg}",
+      "history.empty": "還沒有翻譯紀錄。",
+      "unit.ms": "{n} 毫秒",
+      "unit.s": "{n} 秒",
+
+      "conn.title": "連線設定",
+      "conn.desc": "數字改完按 Enter 或點別的地方就會儲存。",
+      "conn.portTitle": "Port",
+      "conn.portDesc": "改了要重啟伺服器才生效（1024–65535）",
+      "conn.tokenTitle": "通行碼",
+      "conn.tokenDesc": "瀏覽器腳本呼叫翻譯時要用；這裡唯讀，請不要給別人",
+      "conn.concTitle": "同時執行數",
+      "conn.concDesc": "同時跑幾個翻譯工作（1–16），改了立即生效",
+      "conn.toSubtitlesTitle": "影片字幕逾時（秒）",
+      "conn.toImageTitle": "圖片翻譯逾時（秒）",
+      "conn.toLiveTitle": "即時語音逾時（秒）",
+      "conn.toDesc": "一次翻譯超過這個秒數就中止（1–3600）",
+      "conn.errRange": "請輸入 {min}–{max} 之間的整數。",
+      "token.show": "顯示",
+      "token.hide": "隱藏",
+      "token.copy": "複製",
+      "token.none": "（沒有通行碼）",
+      "token.copied": "通行碼已複製",
+      "token.copyFailed": "複製失敗，請按「顯示」後手動選取複製。",
+
+      "cache.title": "快取",
+      "cache.desc": "翻過的內容會存成快取，同樣的內容再翻時直接用，不必再呼叫 Claude。",
+      "cache.filesTitle": "快取檔案",
+      "cache.summary": "共 {files} 個檔案，{size}",
+      "cache.clear": "清除快取",
+      "cache.confirm": "確定要清除全部快取嗎？之後相同的內容會重新翻譯。",
+      "cache.cancel": "取消",
+      "cache.ok": "確定清除",
+      "cache.clearing": "清除中…",
+      "cache.cleared": "已清除 {files} 個檔案，釋放 {size}",
+
+      "save.pending": "儲存中…",
+      "save.ok": "已儲存",
+      "save.okRestart": "已儲存；port 要重啟伺服器才會生效",
+
+      "error.generic": "發生錯誤（代碼 {code}）。",
+      "error.http": "伺服器回應錯誤（HTTP {status}）。",
+      "err.NETWORK": "連不上伺服器，請確認 imt-lite 伺服器有在執行。",
+      "err.REQUEST_TIMEOUT": "伺服器太久沒有回應，請確認 imt-lite 伺服器有在執行。",
+      "err.BAD_RESPONSE": "伺服器回應的格式不正確。",
+      "err.BAD_SETTINGS_RESPONSE": "伺服器回應的設定格式不正確。",
+      "err.UNAUTHORIZED": "伺服器拒絕了這個請求（未授權）。",
+      "err.FORBIDDEN": "伺服器拒絕了這個請求（禁止存取）。",
+      "err.NOT_FOUND": "找不到這個網址。",
+      "err.METHOD_NOT_ALLOWED": "伺服器不支援這種請求方式。",
+      "err.PAYLOAD_TOO_LARGE": "送出的內容太大。",
+      "err.UNSUPPORTED_MEDIA_TYPE": "請求內容必須是 JSON。",
+      "err.INVALID_JSON": "請求內容不是有效的 JSON。",
+      "err.BAD_REQUEST": "請求內容不正確。",
+      "err.INVALID_REQUEST": "請求內容不正確。",
+      "err.INVALID_SETTINGS": "設定值不正確",
+      "err.CONFIG_WRITE_FAILED": "寫入 config.json 失敗。",
+      "err.SETTINGS_PAGE_MISSING": "設定頁檔案 settings.html 不存在。",
+      "err.INTERNAL_ERROR": "伺服器內部錯誤。",
+      "err.SPAWN_ERROR": "無法啟動 Claude Code",
+      "err.TIMEOUT": "翻譯逾時",
+      "err.CLAUDE_EXIT_ERROR": "Claude Code 異常結束",
+      "err.CLAUDE_ENVELOPE_ERROR": "Claude Code 的輸出格式不正確",
+      "err.INVALID_MODEL_JSON": "模型回傳的內容不是有效的 JSON",
+      "err.SCHEMA_MISMATCH": "模型回傳的內容格式不符",
+      "err.ISOLATION_CHECK_FAILED": "隔離自檢不通過，暫停翻譯",
+      "err.QUEUE_FULL": "排隊中的翻譯太多了，請稍後再試",
+      "err.SHUTTING_DOWN": "伺服器正在關閉",
+      "err.CANCELLED": "已取消",
+      "err.UNKNOWN": "未知錯誤",
+
+      "misc.settings": "設定",
+      "field.port": "Port",
+      "field.token": "通行碼",
+      "field.concurrency": "同時執行數",
+      "field.timeouts.subtitles": "影片字幕逾時",
+      "field.timeouts.image": "圖片翻譯逾時",
+      "field.timeouts.live": "即時語音逾時",
+      "field.timeouts": "逾時",
+      "field.models.subtitles": "影片字幕模型",
+      "field.models.image": "圖片翻譯模型",
+      "field.models.live": "即時語音模型",
+      "field.models": "模型",
+      "field.general.targetLang": "預設目標語言",
+      "field.general.uiLang": "介面語言",
+      "field.general.theme": "外觀",
+      "field.general.displayMode": "閱讀方式",
+      "field.general.translationOrder": "原譯文順序",
+      "field.general.learningMode": "學習模式",
+      "field.general.disabledSites": "停用的網站",
+      "field.general": "基本設定",
+      "detail.line": "{field}：{msg}",
+      "detail.generic": "{path}：設定值不正確",
+      "detail.port": "必須是 1024 到 65535 之間的整數",
+      "detail.concurrency": "必須是 1 到 16 之間的整數",
+      "detail.timeouts.subtitles": "必須是 1 到 3600 之間的整數",
+      "detail.timeouts.image": "必須是 1 到 3600 之間的整數",
+      "detail.timeouts.live": "必須是 1 到 3600 之間的整數",
+      "detail.token": "通行碼遺失或格式不正確",
+      "detail.models.subtitles": "必須是可用的模型",
+      "detail.models.image": "必須是可用的模型",
+      "detail.models.live": "必須是可用的模型",
+      "detail.general.targetLang": "必須是可用的語言",
+      "detail.general.uiLang": "必須是繁體中文、English 或日本語",
+      "detail.general.theme": "必須是可用的選項",
+      "detail.general.displayMode": "必須是可用的選項",
+      "detail.general.translationOrder": "必須是可用的選項",
+      "detail.general.learningMode": "必須是布林值（true 或 false）",
+      "detail.general.disabledSites": "必須是字串陣列，最多 500 筆",
+      "detail.general.disabledSites[*]": "必須是非空字串，長度不可超過 256 個字元",
+
+      "lang.zh-TW": "繁體中文",
+      "lang.zh-CN": "簡體中文",
+      "lang.en": "English",
+      "lang.ja": "日本語",
+      "lang.ko": "한국어",
+      "uiLang.zh-TW": "繁體中文",
+      "uiLang.en": "English",
+      "uiLang.ja": "日本語"
+    },
+    "en": {
+      "doc.title": "imt-lite settings",
+      "nav.aria": "Settings sections",
+      "nav.groupBasic": "Basics",
+      "nav.general": "General",
+      "nav.groupServices": "Services",
+      "nav.models": "Models",
+      "nav.groupMore": "More",
+      "nav.server": "Server",
+      "loader.aria": "Loading…",
+      "fatal.title": "Couldn't load settings",
+      "fatal.hint": "Make sure the imt-lite server is running, then click Retry.",
+      "fatal.retry": "Retry",
+
+      "prefs.title": "Preferences",
+      "prefs.desc": "Target language takes effect once subtitles ship; interface language and appearance apply right away.",
+      "prefs.targetTitle": "Default target language",
+      "prefs.targetDesc": "The language to translate content into",
+      "prefs.uiLangTitle": "Interface language",
+      "prefs.uiLangDesc": "Language used on this settings page",
+      "prefs.themeTitle": "Appearance",
+      "prefs.themeDesc": "“System” follows your OS light or dark mode",
+      "theme.auto": "System",
+      "theme.light": "Light",
+      "theme.dark": "Dark",
+
+      "reading.title": "Reading mode",
+      "reading.desc": "These settings are saved now and take effect once subtitles ship.",
+      "reading.dualTitle": "Bilingual",
+      "reading.dualDesc": "Show the original and translation together",
+      "reading.translationTitle": "Translation only",
+      "reading.translationDesc": "Hide the original, show only the translation",
+      "reading.orderTitle": "Text order",
+      "reading.orderDesc": "Which text goes on top in bilingual mode",
+      "reading.learningTitle": "Enable learning mode",
+      "reading.learningDesc": "Blur translations until you hover over them",
+      "order.translationFirst": "Translation first",
+      "order.sourceFirst": "Original first",
+
+      "sites.title": "Disabled sites",
+      "sites.desc": "Translation won't run on these sites. The list takes effect once subtitles ship.",
+      "sites.placeholder": "Enter a URL or domain, e.g. example.com",
+      "sites.add": "Add",
+      "sites.empty": "No disabled sites yet.",
+      "sites.remove": "Remove",
+      "sites.removeAria": "Remove {site}",
+      "sites.errEmpty": "Enter a URL or domain first.",
+      "sites.errLong": "That URL is too long (max {max} characters).",
+      "sites.errDup": "That site is already on the list.",
+      "sites.errMax": "The list can hold up to {max} sites.",
+
+      "models.title": "Models",
+      "models.desc": "All translation runs through Claude Code on this computer. Choose a model for each use.",
+      "models.sceneTitle": "Model per use",
+      "models.sceneDesc": "Applies to new translations right away. Image and live voice are coming later; you can choose now.",
+      "task.subtitles": "Video subtitles",
+      "task.image": "Image translation",
+      "task.live": "Live voice",
+
+      "status.title": "Status",
+      "status.desc": "Updates every 5 seconds while this page is open.",
+      "status.run": "Server status",
+      "status.port": "Listening port",
+      "status.portNote": "Set to {port}; used after a restart",
+      "status.claude": "Claude version",
+      "status.claudeNone": "Not detected",
+      "status.iso": "Isolation check",
+      "status.isoDesc": "Confirms Claude Code runs in restricted mode",
+      "status.queue": "Queue",
+      "status.queueSummary": "Running {active} · Waiting {pending} · Limit {max}",
+      "status.updated": "Last updated",
+      "status.never": "Not yet",
+      "status.refresh": "Refresh",
+      "status.refreshing": "Refreshing…",
+      "status.refreshed": "Updated",
+      "status.failed": "Couldn't update status: {msg}",
+      "badge.loading": "Loading",
+      "badge.ok": "OK",
+      "badge.bad": "Error",
+      "iso.pass": "Passed",
+      "iso.fail": "Failed",
+      "iso.checking": "Checking",
+      "iso.version": "Checked version {v}",
+      "iso.tools": "Tools: {n}",
+      "iso.mcp": "MCP servers: {n}",
+      "iso.perm": "Permission mode {mode}",
+      "iso.sep": " · ",
+      "iso.reason": "Reason: {msg}",
+      "isoReason.CLAUDE_NOT_FOUND": "Claude Code wasn't found or couldn't start",
+      "isoReason.NO_INIT": "Claude Code didn't report its setup in time",
+      "isoReason.EXITED_BEFORE_INIT": "Claude Code exited before reporting its setup",
+      "isoReason.OUTPUT_TOO_LARGE": "Claude Code produced too much output during the check",
+      "isoReason.ABORTED": "The check was stopped (server is shutting down)",
+      "isoReason.INIT_INVALID": "Setup info is missing the tool or MCP server list",
+      "isoReason.TOOLS_NOT_EMPTY": "The subprocess has access to tools (should be none)",
+      "isoReason.MCP_NOT_EMPTY": "The subprocess is connected to MCP servers (should be none)",
+      "isoReason.PERMISSION_BYPASS": "Permission mode is bypassPermissions",
+      "isoReason.CHECK_ERROR": "An error occurred during the check",
+      "iso.reasonGeneric": "The isolation check failed",
+      "iso.reasonUnknown": "The isolation check failed (code {code})",
+      "restart.text": "Port changed. Restart the server to apply.",
+      "restart.textPorts": "Port changed. Restart the server to apply (now {listening}, then {configured}).",
+
+      "history.title": "Recent translations",
+      "history.desc": "Shows the last 20, newest first. Cleared when the server restarts.",
+      "history.colTime": "Time",
+      "history.colTask": "Use",
+      "history.colModel": "Model",
+      "history.colCount": "Lines",
+      "history.colDuration": "Duration",
+      "history.colCached": "Cache",
+      "history.colRetried": "Retried",
+      "history.colResult": "Result",
+      "history.hit": "Hit",
+      "history.yes": "Yes",
+      "history.ok": "Success",
+      "history.err": "Error",
+      "history.fail": "{code}: {msg}",
+      "history.empty": "No translations yet.",
+      "unit.ms": "{n} ms",
+      "unit.s": "{n} s",
+
+      "conn.title": "Connection",
+      "conn.desc": "Numbers save when you press Enter or click elsewhere.",
+      "conn.portTitle": "Port",
+      "conn.portDesc": "Takes effect after a server restart (1024–65535)",
+      "conn.tokenTitle": "Access token",
+      "conn.tokenDesc": "For browser scripts. Read-only; keep it private.",
+      "conn.concTitle": "Concurrency",
+      "conn.concDesc": "Translation jobs run at once (1–16); applies now",
+      "conn.toSubtitlesTitle": "Video subtitle timeout (s)",
+      "conn.toImageTitle": "Image translation timeout (s)",
+      "conn.toLiveTitle": "Live voice timeout (s)",
+      "conn.toDesc": "Stops a translation that runs longer (1–3600)",
+      "conn.errRange": "Enter a whole number from {min} to {max}.",
+      "token.show": "Show",
+      "token.hide": "Hide",
+      "token.copy": "Copy",
+      "token.none": "(no token)",
+      "token.copied": "Token copied",
+      "token.copyFailed": "Couldn't copy. Click Show, then copy it manually.",
+
+      "cache.title": "Cache",
+      "cache.desc": "Translations are cached, so repeated content is reused without calling Claude again.",
+      "cache.filesTitle": "Cache files",
+      "cache.summary": "Files: {files} · {size}",
+      "cache.clear": "Clear cache",
+      "cache.confirm": "Clear the entire cache? Repeated content will be translated again.",
+      "cache.cancel": "Cancel",
+      "cache.ok": "Clear",
+      "cache.clearing": "Clearing…",
+      "cache.cleared": "Cache cleared (files: {files}, freed: {size})",
+
+      "save.pending": "Saving…",
+      "save.ok": "Saved",
+      "save.okRestart": "Saved. Restart the server to use the new port.",
+
+      "error.generic": "Something went wrong (code {code}).",
+      "error.http": "The server returned an error (HTTP {status}).",
+      "err.NETWORK": "Can't reach the server. Make sure imt-lite is running.",
+      "err.REQUEST_TIMEOUT": "The server took too long to respond. Make sure imt-lite is running.",
+      "err.BAD_RESPONSE": "The server's response was malformed.",
+      "err.BAD_SETTINGS_RESPONSE": "The server returned settings in an invalid format.",
+      "err.UNAUTHORIZED": "The server rejected the request (unauthorized).",
+      "err.FORBIDDEN": "The server refused the request (forbidden).",
+      "err.NOT_FOUND": "That address wasn't found.",
+      "err.METHOD_NOT_ALLOWED": "The server doesn't support this request method.",
+      "err.PAYLOAD_TOO_LARGE": "The request was too large.",
+      "err.UNSUPPORTED_MEDIA_TYPE": "The request must be JSON.",
+      "err.INVALID_JSON": "The request wasn't valid JSON.",
+      "err.BAD_REQUEST": "The request was invalid.",
+      "err.INVALID_REQUEST": "The request was invalid.",
+      "err.INVALID_SETTINGS": "Some settings are invalid",
+      "err.CONFIG_WRITE_FAILED": "Couldn't write config.json.",
+      "err.SETTINGS_PAGE_MISSING": "The settings page file settings.html is missing.",
+      "err.INTERNAL_ERROR": "Internal server error.",
+      "err.SPAWN_ERROR": "Couldn't start Claude Code",
+      "err.TIMEOUT": "Translation timed out",
+      "err.CLAUDE_EXIT_ERROR": "Claude Code exited with an error",
+      "err.CLAUDE_ENVELOPE_ERROR": "Claude Code's output was malformed",
+      "err.INVALID_MODEL_JSON": "The model didn't return valid JSON",
+      "err.SCHEMA_MISMATCH": "The model's reply didn't match the expected format",
+      "err.ISOLATION_CHECK_FAILED": "Isolation check failed; translation is paused",
+      "err.QUEUE_FULL": "Too many translations queued; try again later",
+      "err.SHUTTING_DOWN": "The server is shutting down",
+      "err.CANCELLED": "Cancelled",
+      "err.UNKNOWN": "Unknown error",
+
+      "misc.settings": "Settings",
+      "field.port": "Port",
+      "field.token": "Access token",
+      "field.concurrency": "Concurrency",
+      "field.timeouts.subtitles": "Video subtitle timeout",
+      "field.timeouts.image": "Image translation timeout",
+      "field.timeouts.live": "Live voice timeout",
+      "field.timeouts": "Timeouts",
+      "field.models.subtitles": "Video subtitle model",
+      "field.models.image": "Image translation model",
+      "field.models.live": "Live voice model",
+      "field.models": "Models",
+      "field.general.targetLang": "Default target language",
+      "field.general.uiLang": "Interface language",
+      "field.general.theme": "Appearance",
+      "field.general.displayMode": "Reading mode",
+      "field.general.translationOrder": "Text order",
+      "field.general.learningMode": "Learning mode",
+      "field.general.disabledSites": "Disabled sites",
+      "field.general": "General",
+      "detail.line": "{field}: {msg}",
+      "detail.generic": "{path}: invalid value",
+      "detail.port": "Must be a whole number from 1024 to 65535",
+      "detail.concurrency": "Must be a whole number from 1 to 16",
+      "detail.timeouts.subtitles": "Must be a whole number from 1 to 3600",
+      "detail.timeouts.image": "Must be a whole number from 1 to 3600",
+      "detail.timeouts.live": "Must be a whole number from 1 to 3600",
+      "detail.token": "Missing or malformed",
+      "detail.models.subtitles": "Must be one of the available models",
+      "detail.models.image": "Must be one of the available models",
+      "detail.models.live": "Must be one of the available models",
+      "detail.general.targetLang": "Must be one of the available languages",
+      "detail.general.uiLang": "Must be 繁體中文, English, or 日本語",
+      "detail.general.theme": "Must be one of the available options",
+      "detail.general.displayMode": "Must be one of the available options",
+      "detail.general.translationOrder": "Must be one of the available options",
+      "detail.general.learningMode": "Must be true or false",
+      "detail.general.disabledSites": "Must be a list of up to 500 sites",
+      "detail.general.disabledSites[*]": "Must be non-empty and up to 256 characters",
+
+      "lang.zh-TW": "Traditional Chinese",
+      "lang.zh-CN": "Simplified Chinese",
+      "lang.en": "English",
+      "lang.ja": "Japanese",
+      "lang.ko": "Korean",
+      "uiLang.zh-TW": "繁體中文",
+      "uiLang.en": "English",
+      "uiLang.ja": "日本語"
+    },
+    "ja": {
+      "doc.title": "imt-lite 設定",
+      "nav.aria": "設定のセクション",
+      "nav.groupBasic": "基本機能",
+      "nav.general": "基本設定",
+      "nav.groupServices": "サービスと機能",
+      "nav.models": "モデル",
+      "nav.groupMore": "その他",
+      "nav.server": "サーバー",
+      "loader.aria": "読み込み中…",
+      "fatal.title": "設定を読み込めません",
+      "fatal.hint": "imt-lite サーバーが起動していることを確認してから、「再試行」を押してください。",
+      "fatal.retry": "再試行",
+
+      "prefs.title": "一般設定",
+      "prefs.desc": "翻訳先言語は保存され、字幕機能の公開後に有効になります。表示言語と外観はすぐに適用されます。",
+      "prefs.targetTitle": "既定の翻訳先言語",
+      "prefs.targetDesc": "コンテンツを翻訳する言語",
+      "prefs.uiLangTitle": "表示言語",
+      "prefs.uiLangDesc": "設定ページの表示言語",
+      "prefs.themeTitle": "外観",
+      "prefs.themeDesc": "「システム」では OS のライト／ダークに合わせて切り替わります",
+      "theme.auto": "システム",
+      "theme.light": "ライト",
+      "theme.dark": "ダーク",
+
+      "reading.title": "表示方法",
+      "reading.desc": "これらの設定は保存され、字幕機能の公開後に有効になります。",
+      "reading.dualTitle": "対訳表示",
+      "reading.dualDesc": "原文と訳文を並べて表示します",
+      "reading.translationTitle": "訳文のみ表示",
+      "reading.translationDesc": "原文を隠して訳文だけを表示します",
+      "reading.orderTitle": "原文と訳文の順序",
+      "reading.orderDesc": "対訳表示で上に表示するほうを選びます",
+      "reading.learningTitle": "学習モードをオンにする",
+      "reading.learningDesc": "訳文をぼかし、カーソルを重ねると表示します",
+      "order.translationFirst": "訳文を上に",
+      "order.sourceFirst": "原文を上に",
+
+      "sites.title": "無効にするサイト",
+      "sites.desc": "これらのサイトでは翻訳を起動しません。リストは保存され、字幕機能の公開後に有効になります。",
+      "sites.placeholder": "URL またはドメインを入力（例: example.com）",
+      "sites.add": "追加",
+      "sites.empty": "無効にしているサイトはありません。",
+      "sites.remove": "削除",
+      "sites.removeAria": "{site} を削除",
+      "sites.errEmpty": "URL またはドメインを入力してください。",
+      "sites.errLong": "URL が長すぎます（最大 {max} 文字）。",
+      "sites.errDup": "このサイトはすでにリストにあります。",
+      "sites.errMax": "リストに登録できるのは最大 {max} 件です。",
+
+      "models.title": "モデル",
+      "models.desc": "翻訳はすべてこのパソコン上の Claude Code で実行されます。用途ごとに使うモデルを選びます。",
+      "models.sceneTitle": "用途別のモデル",
+      "models.sceneDesc": "変更は以降の翻訳にすぐ適用されます。画像翻訳とリアルタイム音声は未公開ですが、先に選んでおけます。",
+      "task.subtitles": "動画字幕",
+      "task.image": "画像翻訳",
+      "task.live": "リアルタイム音声",
+
+      "status.title": "状態",
+      "status.desc": "このページを開いている間は 5 秒ごとに自動更新します。",
+      "status.run": "実行状態",
+      "status.port": "待ち受けポート",
+      "status.portNote": "設定値は {port}。再起動後に切り替わります",
+      "status.claude": "Claude のバージョン",
+      "status.claudeNone": "検出できません",
+      "status.iso": "分離チェック",
+      "status.isoDesc": "Claude Code が制限付きで動作しているか確認します",
+      "status.queue": "キュー",
+      "status.queueSummary": "実行中 {active}・待機中 {pending}・上限 {max}",
+      "status.updated": "最終更新",
+      "status.never": "未更新",
+      "status.refresh": "更新",
+      "status.refreshing": "更新中…",
+      "status.refreshed": "更新しました",
+      "status.failed": "状態を更新できませんでした：{msg}",
+      "badge.loading": "読み込み中",
+      "badge.ok": "正常",
+      "badge.bad": "異常",
+      "iso.pass": "合格",
+      "iso.fail": "不合格",
+      "iso.checking": "確認中",
+      "iso.version": "確認したバージョン {v}",
+      "iso.tools": "ツール {n} 個",
+      "iso.mcp": "MCP サーバー {n} 個",
+      "iso.perm": "権限モード {mode}",
+      "iso.sep": "・",
+      "iso.reason": "原因：{msg}",
+      "isoReason.CLAUDE_NOT_FOUND": "Claude Code が見つからないか、起動できません",
+      "isoReason.NO_INIT": "制限時間内に Claude Code の初期化メッセージを受け取れませんでした",
+      "isoReason.EXITED_BEFORE_INIT": "Claude Code が初期化メッセージを送る前に終了しました",
+      "isoReason.OUTPUT_TOO_LARGE": "チェック中の Claude Code の出力が大きすぎます",
+      "isoReason.ABORTED": "チェックが中止されました（サーバーを終了中）",
+      "isoReason.INIT_INVALID": "初期化メッセージにツールまたは MCP サーバーの一覧がありません",
+      "isoReason.TOOLS_NOT_EMPTY": "子プロセスがツールを使える状態です（0 個である必要があります）",
+      "isoReason.MCP_NOT_EMPTY": "子プロセスが MCP サーバーに接続しています（0 個である必要があります）",
+      "isoReason.PERMISSION_BYPASS": "権限モードが確認スキップ（bypassPermissions）になっています",
+      "isoReason.CHECK_ERROR": "チェック中にエラーが発生しました",
+      "iso.reasonGeneric": "分離チェックに合格しませんでした",
+      "iso.reasonUnknown": "分離チェックに合格しませんでした（コード {code}）",
+      "restart.text": "ポートを変更しました。サーバーを再起動すると有効になります。",
+      "restart.textPorts": "ポートを変更しました。サーバーを再起動すると有効になります（現在 {listening}、再起動後 {configured}）。",
+
+      "history.title": "最近の翻訳",
+      "history.desc": "最新 20 件を新しい順に表示します。サーバーを再起動すると消去されます。",
+      "history.colTime": "時刻",
+      "history.colTask": "用途",
+      "history.colModel": "モデル",
+      "history.colCount": "行数",
+      "history.colDuration": "所要時間",
+      "history.colCached": "キャッシュ",
+      "history.colRetried": "再試行",
+      "history.colResult": "結果",
+      "history.hit": "ヒット",
+      "history.yes": "あり",
+      "history.ok": "成功",
+      "history.err": "エラー",
+      "history.fail": "{code}：{msg}",
+      "history.empty": "翻訳の記録はまだありません。",
+      "unit.ms": "{n} ミリ秒",
+      "unit.s": "{n} 秒",
+
+      "conn.title": "接続設定",
+      "conn.desc": "数値は Enter を押すか、ほかの場所をクリックすると保存されます。",
+      "conn.portTitle": "ポート",
+      "conn.portDesc": "サーバーの再起動後に有効になります（1024–65535）",
+      "conn.tokenTitle": "アクセストークン",
+      "conn.tokenDesc": "スクリプト用・読み取り専用。他人に教えないでください",
+      "conn.concTitle": "同時実行数",
+      "conn.concDesc": "同時に実行する翻訳ジョブ数（1–16）。すぐ反映されます",
+      "conn.toSubtitlesTitle": "動画字幕のタイムアウト（秒）",
+      "conn.toImageTitle": "画像翻訳のタイムアウト（秒）",
+      "conn.toLiveTitle": "リアルタイム音声のタイムアウト（秒）",
+      "conn.toDesc": "1 回の翻訳がこの秒数を超えると中止します（1–3600）",
+      "conn.errRange": "{min}～{max} の整数を入力してください。",
+      "token.show": "表示",
+      "token.hide": "非表示",
+      "token.copy": "コピー",
+      "token.none": "（トークンなし）",
+      "token.copied": "トークンをコピーしました",
+      "token.copyFailed": "コピーできませんでした。「表示」を押してから手動でコピーしてください。",
+
+      "cache.title": "キャッシュ",
+      "cache.desc": "翻訳結果はキャッシュされ、同じ内容は Claude を呼び出さずに再利用されます。",
+      "cache.filesTitle": "キャッシュファイル",
+      "cache.summary": "{files} 個のファイル、{size}",
+      "cache.clear": "キャッシュを消去",
+      "cache.confirm": "キャッシュをすべて消去しますか？同じ内容は再翻訳されます。",
+      "cache.cancel": "キャンセル",
+      "cache.ok": "消去する",
+      "cache.clearing": "消去中…",
+      "cache.cleared": "{files} 個のファイルを消去し、{size} を解放しました",
+
+      "save.pending": "保存中…",
+      "save.ok": "保存しました",
+      "save.okRestart": "保存しました。ポートはサーバーの再起動後に有効になります",
+
+      "error.generic": "エラーが発生しました（コード {code}）。",
+      "error.http": "サーバーがエラーを返しました（HTTP {status}）。",
+      "err.NETWORK": "サーバーに接続できません。imt-lite サーバーが起動しているか確認してください。",
+      "err.REQUEST_TIMEOUT": "サーバーの応答がありません。imt-lite サーバーが起動しているか確認してください。",
+      "err.BAD_RESPONSE": "サーバーの応答の形式が正しくありません。",
+      "err.BAD_SETTINGS_RESPONSE": "サーバーが返した設定の形式が正しくありません。",
+      "err.UNAUTHORIZED": "サーバーにリクエストを拒否されました（未認証）。",
+      "err.FORBIDDEN": "サーバーにリクエストを拒否されました（アクセス禁止）。",
+      "err.NOT_FOUND": "このアドレスは見つかりません。",
+      "err.METHOD_NOT_ALLOWED": "このリクエスト方式はサーバーでサポートされていません。",
+      "err.PAYLOAD_TOO_LARGE": "送信内容が大きすぎます。",
+      "err.UNSUPPORTED_MEDIA_TYPE": "リクエストは JSON である必要があります。",
+      "err.INVALID_JSON": "リクエストが有効な JSON ではありません。",
+      "err.BAD_REQUEST": "リクエストの内容が正しくありません。",
+      "err.INVALID_REQUEST": "リクエストの内容が正しくありません。",
+      "err.INVALID_SETTINGS": "設定値が正しくありません",
+      "err.CONFIG_WRITE_FAILED": "config.json に書き込めませんでした。",
+      "err.SETTINGS_PAGE_MISSING": "設定ページのファイル settings.html がありません。",
+      "err.INTERNAL_ERROR": "サーバー内部エラーです。",
+      "err.SPAWN_ERROR": "Claude Code を起動できません",
+      "err.TIMEOUT": "翻訳がタイムアウトしました",
+      "err.CLAUDE_EXIT_ERROR": "Claude Code が異常終了しました",
+      "err.CLAUDE_ENVELOPE_ERROR": "Claude Code の出力形式が正しくありません",
+      "err.INVALID_MODEL_JSON": "モデルの応答が有効な JSON ではありません",
+      "err.SCHEMA_MISMATCH": "モデルの応答が想定の形式と一致しません",
+      "err.ISOLATION_CHECK_FAILED": "分離チェックに合格しなかったため、翻訳を停止しています",
+      "err.QUEUE_FULL": "翻訳の待ちが多すぎます。しばらくしてから再試行してください",
+      "err.SHUTTING_DOWN": "サーバーを終了しています",
+      "err.CANCELLED": "キャンセルされました",
+      "err.UNKNOWN": "不明なエラー",
+
+      "misc.settings": "設定",
+      "field.port": "ポート",
+      "field.token": "アクセストークン",
+      "field.concurrency": "同時実行数",
+      "field.timeouts.subtitles": "動画字幕のタイムアウト",
+      "field.timeouts.image": "画像翻訳のタイムアウト",
+      "field.timeouts.live": "リアルタイム音声のタイムアウト",
+      "field.timeouts": "タイムアウト",
+      "field.models.subtitles": "動画字幕のモデル",
+      "field.models.image": "画像翻訳のモデル",
+      "field.models.live": "リアルタイム音声のモデル",
+      "field.models": "モデル",
+      "field.general.targetLang": "既定の翻訳先言語",
+      "field.general.uiLang": "表示言語",
+      "field.general.theme": "外観",
+      "field.general.displayMode": "表示方法",
+      "field.general.translationOrder": "原文と訳文の順序",
+      "field.general.learningMode": "学習モード",
+      "field.general.disabledSites": "無効にするサイト",
+      "field.general": "基本設定",
+      "detail.line": "{field}：{msg}",
+      "detail.generic": "{path}：値が正しくありません",
+      "detail.port": "1024～65535 の整数を指定してください",
+      "detail.concurrency": "1～16 の整数を指定してください",
+      "detail.timeouts.subtitles": "1～3600 の整数を指定してください",
+      "detail.timeouts.image": "1～3600 の整数を指定してください",
+      "detail.timeouts.live": "1～3600 の整数を指定してください",
+      "detail.token": "ないか、形式が正しくありません",
+      "detail.models.subtitles": "使用できるモデルを指定してください",
+      "detail.models.image": "使用できるモデルを指定してください",
+      "detail.models.live": "使用できるモデルを指定してください",
+      "detail.general.targetLang": "使用できる言語を指定してください",
+      "detail.general.uiLang": "繁體中文、English、日本語のいずれかを指定してください",
+      "detail.general.theme": "使用できる選択肢を指定してください",
+      "detail.general.displayMode": "使用できる選択肢を指定してください",
+      "detail.general.translationOrder": "使用できる選択肢を指定してください",
+      "detail.general.learningMode": "true または false を指定してください",
+      "detail.general.disabledSites": "最大 500 件の文字列リストで指定してください",
+      "detail.general.disabledSites[*]": "空でない 256 文字以内の文字列で指定してください",
+
+      "lang.zh-TW": "繁体字中国語",
+      "lang.zh-CN": "簡体字中国語",
+      "lang.en": "英語",
+      "lang.ja": "日本語",
+      "lang.ko": "韓国語",
+      "uiLang.zh-TW": "繁體中文",
+      "uiLang.en": "English",
+      "uiLang.ja": "日本語"
+    }
+  } /* I18N_END */;
+
   /* ================= 常數與小工具 ================= */
   var PAGES = ['general', 'models', 'server'];
-  var LANG_LABELS = { 'zh-TW': '繁體中文', 'zh-CN': '簡體中文', en: 'English', ja: '日本語', ko: '한국어' };
-  var MODEL_LABELS = { sonnet: 'Sonnet', opus: 'Opus', haiku: 'Haiku' };
-  var TASK_LABELS = { subtitles: '影片字幕', image: '圖片翻譯', live: '即時語音' };
+  var UI_LANGS = ['zh-TW', 'en', 'ja'];
+  var HTML_LANG = { 'zh-TW': 'zh-Hant-TW', en: 'en', ja: 'ja' };
+  var LANG_STORE_KEY = 'imt-lite.uiLang';
+  // meta 沒給清單時退回約定的預設清單，避免下拉整個打不開
+  var TARGET_LANG_FALLBACK = ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'];
+  var MODEL_LABELS = { sonnet: 'Sonnet', opus: 'Opus', haiku: 'Haiku' }; // 專有名詞，三種語言相同
   var THEME_OPTIONS = [
-    { value: 'auto', label: '跟隨系統' },
-    { value: 'light', label: '淺色' },
-    { value: 'dark', label: '深色' }
+    { value: 'auto', key: tk('theme.auto') },
+    { value: 'light', key: tk('theme.light') },
+    { value: 'dark', key: tk('theme.dark') }
   ];
   var ORDER_OPTIONS = [
-    { value: 'translation-first', label: '譯文在上' },
-    { value: 'source-first', label: '原文在上' }
+    { value: 'translation-first', key: tk('order.translationFirst') },
+    { value: 'source-first', key: tk('order.sourceFirst') }
   ];
-  var FIELD_LABELS = {
-    'port': 'Port',
-    'token': '通行碼',
-    'concurrency': '同時執行數',
-    'timeouts.subtitles': '影片字幕逾時',
-    'timeouts.image': '圖片翻譯逾時',
-    'timeouts.live': '即時語音逾時',
-    'timeouts': '逾時',
-    'models.subtitles': '影片字幕模型',
-    'models.image': '圖片翻譯模型',
-    'models.live': '即時語音模型',
-    'models': '模型',
-    'general.targetLang': '預設目標語言',
-    'general.theme': '外觀',
-    'general.displayMode': '閱讀方式',
-    'general.translationOrder': '原譯文順序',
-    'general.learningMode': '學習模式',
-    'general.disabledSites': '停用的網站',
-    'general': '基本設定'
-  };
   var NUMBER_FIELDS = [
     { id: 'in-port', min: 1024, max: 65535, get: function (s) { return s.port; }, patch: function (n) { return { port: n }; } },
     { id: 'in-conc', min: 1, max: 16, get: function (s) { return s.concurrency; }, patch: function (n) { return { concurrency: n }; } },
@@ -814,6 +1534,7 @@
   var SITE_MAX_LEN = 256;
   var SITE_MAX_COUNT = 500;
   var POLL_MS = 5000;
+  var LOAD_TIMEOUT_MS = 8000;
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
@@ -826,14 +1547,62 @@
   function gen(s) { return (s && s.general) || {}; }
   function mdl(s) { return (s && s.models) || {}; }
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function hasOwn(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  function setTitle(node, text) {
+    if (text) node.title = String(text);
+    else node.removeAttribute('title');
+  }
+
+  /* ================= 介面語言 ================= */
+  var uiLang = 'zh-TW';
+  function normLang(v) { return UI_LANGS.indexOf(v) !== -1 ? v : 'zh-TW'; }
+  function hasKey(key) { return hasOwn(I18N['zh-TW'], key); }
+  function t(key, vars) {
+    var dict = I18N[uiLang] || I18N['zh-TW'];
+    var s = hasOwn(dict, key) ? dict[key] : hasKey(key) ? I18N['zh-TW'][key] : key;
+    if (!vars) return s;
+    // 單趟回呼替換：值裡的 $& 或 {x}（例如使用者輸入的網址）不會被再解讀
+    return s.replace(/\{(\w+)\}/g, function (m, name) {
+      return hasOwn(vars, name) && vars[name] != null ? String(vars[name]) : m;
+    });
+  }
+  // 標記字典鍵（原樣回傳），讓靜態測試能檢查表格裡的鍵是否存在
+  function tk(key) { return key; }
+  // 「訊息鍵＋參數」：回傳依目前語言格式化的函式，切換語言時可重畫
+  function msg(key, vars) { return function () { return t(key, vars); }; }
+  // 依代碼查字典；查不到時顯示代碼本身（下拉選項用）
+  function codeLabel(prefix, v) { return hasKey(prefix + v) ? t(prefix + v) : String(v == null ? '—' : v); }
+  function readStoredLang() { try { return localStorage.getItem(LANG_STORE_KEY); } catch (e) { return null; } }
+  function storeLang(v) { try { localStorage.setItem(LANG_STORE_KEY, v); } catch (e) { /* 無痕模式等情況存不了，不影響使用 */ } }
+
   function fieldLabel(path) {
     var p = String(path || '');
     var best = '';
-    Object.keys(FIELD_LABELS).forEach(function (k) {
-      if ((p === k || p.indexOf(k + '.') === 0) && k.length > best.length) best = k;
+    Object.keys(I18N['zh-TW']).forEach(function (k) {
+      if (k.indexOf('field.') !== 0) return;
+      var f = k.slice(6);
+      if ((p === f || p.indexOf(f + '.') === 0 || p.indexOf(f + '[') === 0) && f.length > best.length) best = f;
     });
-    return best ? FIELD_LABELS[best] : (p || '設定');
+    return best ? t('field.' + best) : '';
   }
+  // 欄位驗證明細：依欄位路徑顯示該語言的說明；不認得的路徑 → 通用說明加路徑
+  function formatDetail(d) {
+    var path = d && d.path != null ? String(d.path) : '';
+    var norm = path.replace(/\[\d+\]/g, '[*]');
+    var label = fieldLabel(path);
+    if (label && hasKey('detail.' + norm)) return t('detail.line', { field: label, msg: t('detail.' + norm) });
+    return t('detail.generic', { path: path || t('misc.settings') });
+  }
+  // 錯誤碼 → 該語言的說明；不認得的 → 通用說明加代碼（畫面上不直接顯示伺服器原文）
+  function formatApiError(err) {
+    var code = err && err.code != null ? String(err.code) : '';
+    if (code && hasKey('err.' + code)) return t('err.' + code);
+    var m = /^HTTP_(\d{3})$/.exec(code);
+    if (m) return t('error.http', { status: m[1] });
+    return t('error.generic', { code: code || 'UNKNOWN' });
+  }
+  function serverText(err) { return err && typeof err.serverMessage === 'string' ? err.serverMessage : ''; }
+
   function formatBytes(b) {
     var n = Number(b) || 0;
     if (n < 1024) return n + ' B';
@@ -843,50 +1612,63 @@
   function formatDuration(ms) {
     var n = Number(ms);
     if (!isFinite(n) || n < 0) return '—';
-    if (n < 1000) return Math.round(n) + ' 毫秒';
-    return (n / 1000).toFixed(1) + ' 秒';
+    if (n < 1000) return t('unit.ms', { n: Math.round(n) });
+    return t('unit.s', { n: (n / 1000).toFixed(1) });
   }
+  function formatClock(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()); }
   function formatTime(iso) {
     var d = new Date(iso);
     if (isNaN(d.getTime())) return String(iso || '—');
     var now = new Date();
-    var hms = pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+    var hms = formatClock(d);
     if (d.toDateString() === now.toDateString()) return hms;
     return pad2(d.getMonth() + 1) + '/' + pad2(d.getDate()) + ' ' + hms;
   }
 
   /* ================= API（統一錯誤格式） ================= */
-  function ApiError(code, message, details) {
+  // serverMessage 是伺服器原文，只放進 title 供除錯；畫面文字由 code 查字典
+  function ApiError(code, serverMessage, details) {
     this.code = code;
-    this.message = message;
+    this.serverMessage = typeof serverMessage === 'string' ? serverMessage : '';
     this.details = details || [];
   }
-  async function api(method, path, body) {
+  async function api(method, path, body, timeoutMs) {
     var init = { method: method, cache: 'no-store', credentials: 'same-origin', headers: {} };
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);
     }
-    var res;
+    var ctrl = null;
+    var timer = null;
+    if (timeoutMs && typeof AbortController === 'function') {
+      ctrl = new AbortController();
+      init.signal = ctrl.signal;
+      timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
+    }
     try {
-      res = await fetch(path, init);
-    } catch (e) {
-      throw new ApiError('NETWORK', '連不上伺服器，請確認 imt-lite 伺服器有在執行。');
+      var res;
+      try {
+        res = await fetch(path, init);
+      } catch (e) {
+        throw new ApiError(ctrl && ctrl.signal.aborted ? 'REQUEST_TIMEOUT' : 'NETWORK');
+      }
+      var data = null;
+      try { data = await res.json(); } catch (e) { data = null; }
+      // 期限要涵蓋讀取回應內容：標頭到了、內容卡住也算逾時
+      if (ctrl && ctrl.signal.aborted) throw new ApiError('REQUEST_TIMEOUT');
+      if (!res.ok) {
+        var err = data && data.error;
+        throw new ApiError(
+          (err && err.code) || ('HTTP_' + res.status),
+          err && err.message,
+          err && Array.isArray(err.details) ? err.details : []
+        );
+      }
+      if (!data || typeof data !== 'object') throw new ApiError('BAD_RESPONSE');
+      return data;
+    } finally {
+      clearTimeout(timer);
     }
-    var data = null;
-    try { data = await res.json(); } catch (e) { data = null; }
-    if (!res.ok) {
-      var err = data && data.error;
-      throw new ApiError(
-        (err && err.code) || ('HTTP_' + res.status),
-        (err && typeof err.message === 'string' && err.message) || ('伺服器回應錯誤（HTTP ' + res.status + '）。'),
-        err && Array.isArray(err.details) ? err.details : []
-      );
-    }
-    if (!data || typeof data !== 'object') {
-      throw new ApiError('BAD_RESPONSE', '伺服器回應的格式不正確。');
-    }
-    return data;
   }
 
   /* ================= 狀態 ================= */
@@ -898,7 +1680,10 @@
     restartRequired: false,
     configuredPort: null,
     listeningPort: null,
-    tokenVisible: false
+    tokenVisible: false,
+    lastStatus: null,     // 最近一次成功取得的 /api/status 回應
+    lastStatusAt: null,   // 它的取得時間
+    fatalErr: null        // 整頁錯誤畫面目前顯示的錯誤
   };
 
   /* ================= 主題 ================= */
@@ -915,34 +1700,60 @@
   applyTheme('auto');
 
   /* ================= 區塊狀態文字 ================= */
+  // 每個區塊記一份資料（訊息函式、驗證明細、伺服器原文），畫面文字由資料格式化；
+  // 切換語言時重畫，不重設自動消失的計時。
   var statusTimers = {};
-  function setStatus(key, kind, message, details) {
-    var box = $('st-' + key);
-    if (!box) return;
+  var statusData = {};
+  function setStatus(key, kind, text, details, title) {
+    if (!$('st-' + key)) return;
     clearTimeout(statusTimers[key]);
-    box.replaceChildren();
-    box.className = 'imt-status' + (kind === 'error' ? ' is-error' : kind === 'success' ? ' is-success' : '');
-    box.dataset.kind = kind || '';
-    if (message) box.appendChild(el('span', null, message));
-    if (details && details.length) {
-      var ul = el('ul');
-      details.forEach(function (d) {
-        var path = d && d.path;
-        var msg = d && d.message;
-        ul.appendChild(el('li', null, fieldLabel(path) + '：' + (msg == null ? '' : String(msg))));
-      });
-      box.appendChild(ul);
-      box.classList.add('is-flow');
-    } else if (message && box.offsetHeight > 24) {
-      // 單行高 20px；長訊息換成多行時改回正常佔位
-      box.classList.add('is-flow');
-    }
+    var hasDetails = !!(details && details.length);
+    statusData[key] = (text || hasDetails)
+      ? { kind: kind || '', text: text || null, details: hasDetails ? details : [], title: title || '' }
+      : null;
+    drawStatusBox(key);
     if (kind === 'success') {
       statusTimers[key] = setTimeout(function () {
-        if (box.dataset.kind === 'success') { box.replaceChildren(); box.className = 'imt-status'; box.dataset.kind = ''; }
+        if (statusData[key] && statusData[key].kind === 'success') { statusData[key] = null; drawStatusBox(key); }
       }, 2500);
     }
   }
+  function setErrorStatus(key, err) {
+    setStatus(key, 'error', function () { return formatApiError(err); }, err && err.details, serverText(err));
+  }
+  function drawStatusBox(key) {
+    var box = $('st-' + key);
+    var d = statusData[key];
+    box.replaceChildren();
+    box.className = 'imt-status' + (d && d.kind === 'error' ? ' is-error' : d && d.kind === 'success' ? ' is-success' : '');
+    box.dataset.kind = d ? d.kind : '';
+    if (!d) return;
+    if (d.text) {
+      var span = el('span', null, d.text());
+      setTitle(span, d.title);
+      box.appendChild(span);
+    }
+    if (d.details.length) {
+      var ul = el('ul');
+      d.details.forEach(function (x) {
+        var li = el('li', null, formatDetail(x));
+        setTitle(li, x && x.message != null ? x.message : '');
+        ul.appendChild(li);
+      });
+      box.appendChild(ul);
+    }
+    fitStatusBox(key);
+  }
+  // 狀態文字預設疊在區塊間的空隙；有明細或長到換行時改回正常佔位（.is-flow）
+  function fitStatusBox(key) {
+    var box = $('st-' + key);
+    var d = statusData[key];
+    box.classList.remove('is-flow');
+    if (!d) return;
+    // 單行高 20px；隱藏分頁裡量不到高度，分頁顯示時 route() 會再量一次
+    if (d.details.length || (d.text && box.offsetHeight > 24)) box.classList.add('is-flow');
+  }
+  function redrawStatusBoxes() { Object.keys(statusData).forEach(drawStatusBox); }
 
   /* ================= 自製下拉 ================= */
   var openDropdown = null;
@@ -998,6 +1809,7 @@
         list.appendChild(li);
       });
       setValue(value);
+      if (!list.hidden && activeIndex >= 0) setActive(activeIndex);
     }
     function setValue(v) {
       value = v;
@@ -1096,22 +1908,22 @@
   var savesPending = 0;
   function save(section, patchOrFn, after) {
     savesPending++;
-    setStatus(section, 'pending', '儲存中…');
+    setStatus(section, 'pending', msg('save.pending'));
     saveChain = saveChain.then(async function () {
       var patch = typeof patchOrFn === 'function' ? patchOrFn() : patchOrFn;
-      if (!patch) { setStatus(section, '', ''); return; }
+      if (!patch) { setStatus(section, '', null); return; }
       try {
         var res = await api('PUT', '/api/settings', patch);
         if (res.settings && typeof res.settings === 'object') state.settings = res.settings;
         if (typeof res.restartRequired === 'boolean') setRestart(res.restartRequired);
-        var msg = '已儲存';
-        if (Object.prototype.hasOwnProperty.call(patch, 'port') && res.restartRequired) msg = '已儲存；port 要重啟伺服器才會生效';
-        setStatus(section, 'success', msg);
+        var done = hasOwn(patch, 'port') && res.restartRequired ? msg('save.okRestart') : msg('save.ok');
+        setStatus(section, 'success', done);
         if (after) after(true);
       } catch (err) {
-        setStatus(section, 'error', err.message || '儲存失敗。', err.details);
+        setErrorStatus(section, err);
         if (after) after(false, err);
-        // 以伺服器上的實際值為準：重新讀一次（失敗就用最後一次已知的值）
+        // 以伺服器上的實際值為準：重新讀一次（失敗就用最後一次已知的值）。
+        // 介面語言也一樣：之後 renderAll() 會回滾成伺服器上的語言，上面的錯誤提示跟著重畫成該語言。
         try {
           var fresh = await api('GET', '/api/settings');
           if (fresh.settings) state.settings = fresh.settings;
@@ -1130,6 +1942,11 @@
     labelId: 'lbl-target',
     onChange: function (v) { save('prefs', { general: { targetLang: v } }); }
   });
+  var ddUiLang = createDropdown({
+    labelId: 'lbl-ui-lang',
+    // 先切畫面（接著的「儲存中…」就是新語言），再存；存失敗由 save() 的回滾流程切回伺服器上的語言
+    onChange: function (v) { applyUiLang(v); save('prefs', { general: { uiLang: v } }); }
+  });
   var ddTheme = createDropdown({
     labelId: 'lbl-theme',
     onChange: function (v) { applyTheme(v); save('prefs', { general: { theme: v } }); }
@@ -1139,10 +1956,9 @@
     onChange: function (v) { save('reading', { general: { translationOrder: v } }); }
   });
   $('slot-target').appendChild(ddTarget.el);
+  $('slot-ui-lang').appendChild(ddUiLang.el);
   $('slot-theme').appendChild(ddTheme.el);
   $('slot-order').appendChild(ddOrder.el);
-  ddTheme.setOptions(THEME_OPTIONS);
-  ddOrder.setOptions(ORDER_OPTIONS);
 
   var modeButtons = Array.prototype.slice.call($('mode-group').querySelectorAll('[role="radio"]'));
   var swLearning = $('sw-learning');
@@ -1206,8 +2022,8 @@
       li.appendChild(el('code', null, site));
       var del = el('button', 'imt-icon-btn');
       del.type = 'button';
-      del.setAttribute('aria-label', '刪除 ' + site);
-      del.title = '刪除';
+      del.setAttribute('aria-label', t('sites.removeAria', { site: site }));
+      del.title = t('sites.remove');
       del.appendChild(cloneTpl('tpl-x'));
       del.addEventListener('click', function () { removeSite(site); siteInput.focus(); });
       li.appendChild(del);
@@ -1218,11 +2034,11 @@
   }
   function addSite() {
     var v = siteInput.value.trim();
-    if (!v) { setStatus('sites', 'error', '請先輸入網址或網域。'); siteInput.focus(); return; }
-    if (v.length > SITE_MAX_LEN) { setStatus('sites', 'error', '網址太長了，最多 ' + SITE_MAX_LEN + ' 個字元。'); return; }
+    if (!v) { setStatus('sites', 'error', msg('sites.errEmpty')); siteInput.focus(); return; }
+    if (v.length > SITE_MAX_LEN) { setStatus('sites', 'error', msg('sites.errLong', { max: SITE_MAX_LEN })); return; }
     var list = currentSites();
-    if (list.indexOf(v) !== -1) { setStatus('sites', 'error', '這個網址已經在清單裡了。'); return; }
-    if (list.length >= SITE_MAX_COUNT) { setStatus('sites', 'error', '清單最多 ' + SITE_MAX_COUNT + ' 筆。'); return; }
+    if (list.indexOf(v) !== -1) { setStatus('sites', 'error', msg('sites.errDup')); return; }
+    if (list.length >= SITE_MAX_COUNT) { setStatus('sites', 'error', msg('sites.errMax', { max: SITE_MAX_COUNT })); return; }
     save('sites', function () {
       // 執行當下才組清單，避免前一筆還沒存完時被覆蓋
       var cur = currentSites();
@@ -1267,14 +2083,14 @@
       var raw = input.value.trim();
       if (raw === (input.dataset.synced || '') && String(cur) === raw) return;
       if (!/^\d+$/.test(raw)) {
-        setStatus('conn', 'error', '請輸入 ' + f.min + '–' + f.max + ' 之間的整數。');
+        setStatus('conn', 'error', msg('conn.errRange', { min: f.min, max: f.max }));
         input.value = cur == null ? '' : String(cur);
         input.dataset.synced = input.value;
         return;
       }
       var n = Number(raw);
       if (n < f.min || n > f.max) {
-        setStatus('conn', 'error', '請輸入 ' + f.min + '–' + f.max + ' 之間的整數。');
+        setStatus('conn', 'error', msg('conn.errRange', { min: f.min, max: f.max }));
         input.value = cur == null ? '' : String(cur);
         input.dataset.synced = input.value;
         return;
@@ -1294,10 +2110,10 @@
   function renderToken() {
     var token = (state.settings && typeof state.settings.token === 'string') ? state.settings.token : '';
     var text = $('token-text');
-    if (!token) text.textContent = '（沒有通行碼）';
+    if (!token) text.textContent = t('token.none');
     else text.textContent = state.tokenVisible ? token : '••••••••••••••••';
     $('token-toggle').setAttribute('aria-pressed', state.tokenVisible ? 'true' : 'false');
-    $('token-toggle-text').textContent = state.tokenVisible ? '隱藏' : '顯示';
+    $('token-toggle-text').textContent = state.tokenVisible ? t('token.hide') : t('token.show');
     $('token-toggle').disabled = !token;
     $('token-copy').disabled = !token;
   }
@@ -1330,22 +2146,92 @@
     var token = state.settings && state.settings.token;
     if (!token) return;
     var ok = await copyText(token);
-    if (ok) setStatus('conn', 'success', '通行碼已複製');
-    else setStatus('conn', 'error', '複製失敗，請按「顯示」後手動選取複製。');
+    if (ok) setStatus('conn', 'success', msg('token.copied'));
+    else setStatus('conn', 'error', msg('token.copyFailed'));
   });
 
   /* ================= 需重啟提示 ================= */
+  // setRestart 改狀態（來源：最新一次的儲存回應或狀態回應）；renderRestart 只依狀態畫文字
   function setRestart(flag, configured, listening) {
     state.restartRequired = !!flag;
     if (configured != null) state.configuredPort = configured;
     if (listening != null) state.listeningPort = listening;
-    var banner = $('restart-banner');
-    banner.hidden = !state.restartRequired;
+    renderRestart();
+  }
+  function renderRestart() {
+    $('restart-banner').hidden = !state.restartRequired;
     var cfg = (state.settings && state.settings.port != null) ? state.settings.port : state.configuredPort;
     var lis = state.listeningPort;
-    var text = 'port 已改，重啟伺服器後生效';
-    if (cfg != null && lis != null && cfg !== lis) text += '（目前監聽 ' + lis + '，重啟後改用 ' + cfg + '）';
-    $('restart-text').textContent = text + '。';
+    $('restart-text').textContent = (cfg != null && lis != null && cfg !== lis)
+      ? t('restart.textPorts', { listening: lis, configured: cfg })
+      : t('restart.text');
+  }
+
+  /* ================= 下拉選項文字（依代碼查字典） ================= */
+  function renderOptions() {
+    var meta = state.meta || {};
+    var langs = Array.isArray(meta.targetLangs) && meta.targetLangs.length ? meta.targetLangs : TARGET_LANG_FALLBACK;
+    ddTarget.setOptions(langs.map(function (v) { return { value: v, label: codeLabel('lang.', v) }; }));
+    // 只列出本頁有字典的語言；伺服器沒給 meta.uiLangs（舊伺服器不認得 uiLang，選別的會被拒）
+    // 或清單裡沒有本頁認得的語言時，只提供目前的語言，等於不能切換
+    var uiLangs = (Array.isArray(meta.uiLangs) ? meta.uiLangs : []).filter(function (v) { return UI_LANGS.indexOf(v) !== -1; });
+    if (!uiLangs.length) uiLangs = [uiLang];
+    ddUiLang.setOptions(uiLangs.map(function (v) { return { value: v, label: codeLabel('uiLang.', v) }; }));
+    ddTheme.setOptions(THEME_OPTIONS.map(function (o) { return { value: o.value, label: t(o.key) }; }));
+    ddOrder.setOptions(ORDER_OPTIONS.map(function (o) { return { value: o.value, label: t(o.key) }; }));
+    var models = Array.isArray(meta.allowedModels) && meta.allowedModels.length ? meta.allowedModels : Object.keys(MODEL_LABELS);
+    var modelOpts = models.map(function (v) { return { value: v, label: MODEL_LABELS[v] || String(v) }; });
+    Object.keys(modelDropdowns).forEach(function (task) { modelDropdowns[task].setOptions(modelOpts); });
+  }
+
+  /* ================= 套用介面語言 ================= */
+  function applyStatic(root) {
+    function each(attr, fn) {
+      Array.prototype.forEach.call(root.querySelectorAll('[' + attr + ']'), function (n) { fn(n, t(n.getAttribute(attr))); });
+    }
+    each('data-i18n', function (n, s) { n.textContent = s; });
+    each('data-i18n-aria-label', function (n, s) { n.setAttribute('aria-label', s); });
+    each('data-i18n-placeholder', function (n, s) { n.setAttribute('placeholder', s); });
+    each('data-i18n-title', function (n, s) { n.setAttribute('title', s); });
+  }
+  function applyDocLang(withTitle) {
+    document.documentElement.lang = HTML_LANG[uiLang];
+    if (withTitle) document.title = t('doc.title');
+    $('loader').setAttribute('aria-label', t('loader.aria'));
+  }
+  function drawFatal() {
+    var m = $('fatal-msg');
+    m.textContent = state.fatalErr ? formatApiError(state.fatalErr) : '';
+    setTitle(m, serverText(state.fatalErr));
+  }
+  // 還沒拿到設定時只套用載入／錯誤畫面（用瀏覽器記住的上次語言），側欄與分頁內文維持空白。
+  // 分頁標題在載入中維持 imt-lite，到顯示錯誤畫面（showFatal）或語言確定後才換。
+  function applyBootLang(lang, showFatal) {
+    uiLang = normLang(lang);
+    applyDocLang(showFatal);
+    applyStatic($('fatal'));
+    drawFatal();
+  }
+  var langReady = false; // 已用伺服器確認過的語言完整套用過一次
+  // 整頁切換：靜態文字、下拉選項、所有由程式畫的區塊與目前可見的提示，一律依新語言重畫。
+  // 只重畫文字，不改任何狀態（不刷新「上次更新」、不改重啟橫幅的狀態、不重設提示計時）。
+  // 每次存檔後的 renderAll() 也會呼叫；語言沒變時不重畫提示區塊（aria-live，換掉同樣文字會被再唸一次）
+  // 與狀態區塊，只更新原本 renderAll() 就會重畫的部分。
+  function applyUiLang(lang) {
+    var next = normLang(lang);
+    var changed = !langReady || next !== uiLang;
+    uiLang = next;
+    langReady = true;
+    renderOptions();
+    renderSites();
+    renderToken();
+    renderRestart();
+    if (!changed) return;
+    applyDocLang(true);
+    applyStatic(document);
+    drawStatus();
+    drawFatal();
+    redrawStatusBoxes();
   }
 
   /* ================= 全部重繪（以伺服器值為準） ================= */
@@ -1354,28 +2240,20 @@
     if (!s) return;
     var meta = state.meta || {};
     var g = gen(s);
-    // meta 沒給清單時退回約定的預設清單，避免下拉整個打不開
-    var langs = Array.isArray(meta.targetLangs) && meta.targetLangs.length ? meta.targetLangs : Object.keys(LANG_LABELS);
-    ddTarget.setOptions(langs.map(function (v) { return { value: v, label: LANG_LABELS[v] || String(v) }; }));
+    if (state.listeningPort == null && meta.listeningPort != null) state.listeningPort = meta.listeningPort;
+    // 伺服器的 general.uiLang 為準（舊伺服器沒有這欄 → 繁體中文），並記下來給下次載入前的畫面用
+    var lang = normLang(g.uiLang);
+    applyUiLang(lang);
+    storeLang(lang);
     ddTarget.setValue(g.targetLang);
+    ddUiLang.setValue(lang);
     ddTheme.setValue(g.theme || 'auto');
     applyTheme(g.theme || 'auto');
     ddOrder.setValue(g.translationOrder);
     setSwitch(swLearning, !!g.learningMode);
     renderMode(g.displayMode);
-    renderSites();
-
-    var models = Array.isArray(meta.allowedModels) && meta.allowedModels.length ? meta.allowedModels : Object.keys(MODEL_LABELS);
-    var modelOpts = models.map(function (v) { return { value: v, label: MODEL_LABELS[v] || String(v) }; });
-    Object.keys(modelDropdowns).forEach(function (task) {
-      modelDropdowns[task].setOptions(modelOpts);
-      modelDropdowns[task].setValue(mdl(s)[task]);
-    });
-
+    Object.keys(modelDropdowns).forEach(function (task) { modelDropdowns[task].setValue(mdl(s)[task]); });
     NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
-    renderToken();
-    if (state.listeningPort == null && meta.listeningPort != null) state.listeningPort = meta.listeningPort;
-    setRestart(state.restartRequired);
   }
 
   /* ================= 伺服器狀態 ================= */
@@ -1391,19 +2269,22 @@
       h = h || {};
       var tr = el('tr');
       tr.appendChild(el('td', 'is-nowrap', formatTime(h.timestamp)));
-      tr.appendChild(el('td', 'is-nowrap', TASK_LABELS[h.task] || String(h.task == null ? '—' : h.task)));
+      tr.appendChild(el('td', 'is-nowrap', codeLabel('task.', h.task)));
       tr.appendChild(el('td', 'is-nowrap', MODEL_LABELS[h.model] || String(h.model == null ? '—' : h.model)));
       tr.appendChild(el('td', 'is-nowrap', h.count == null ? '—' : String(h.count)));
       tr.appendChild(el('td', 'is-nowrap', formatDuration(h.durationMs)));
-      tr.appendChild(el('td', 'is-nowrap', h.cached ? '命中' : '—'));
-      tr.appendChild(el('td', 'is-nowrap', h.retried ? '是' : '—'));
+      tr.appendChild(el('td', 'is-nowrap', h.cached ? t('history.hit') : '—'));
+      tr.appendChild(el('td', 'is-nowrap', h.retried ? t('history.yes') : '—'));
       if (h.ok) {
-        tr.appendChild(el('td', 'is-ok is-nowrap', '成功'));
+        tr.appendChild(el('td', 'is-ok is-nowrap', t('history.ok')));
       } else {
         var e = h.error || {};
         var td = el('td', 'is-bad');
-        var code = e.code ? String(e.code) : '錯誤';
-        td.textContent = e.message ? code + '：' + String(e.message) : code;
+        var code = e.code ? String(e.code) : '';
+        if (!code) td.textContent = t('history.err');
+        else if (hasKey('err.' + code)) td.textContent = t('history.fail', { code: code, msg: t('err.' + code) });
+        else td.textContent = t('error.generic', { code: code });
+        setTitle(td, e.message); // 伺服器原文只放 title
         tr.appendChild(td);
       }
       body.appendChild(tr);
@@ -1411,43 +2292,79 @@
     $('history-wrap').hidden = rows.length === 0;
     $('history-empty').hidden = rows.length !== 0;
   }
-  function renderStatus(st) {
-    setBadge($('s-run'), st.ok ? 'ok' : 'bad', st.ok ? '正常' : '異常');
+  // 接收：記下資料與取得時間，並以這份回應更新重啟狀態；畫面交給 drawStatus()
+  function receiveStatus(st) {
+    state.lastStatus = st;
+    state.lastStatusAt = new Date();
+    statusFailed = false;
+    setRestart(!!st.restartRequired, st.configuredPort, st.listeningPort);
+    drawStatus();
+  }
+  // 重畫：只用已記下的資料寫文字（切換語言時也走這裡）
+  function drawStatus() {
+    var st = state.lastStatus;
+    if (statusFailed) setBadge($('s-run'), 'bad', t('badge.bad'));
+    else if (!st) setBadge($('s-run'), 'wait', t('badge.loading'));
+    else setBadge($('s-run'), st.ok ? 'ok' : 'bad', st.ok ? t('badge.ok') : t('badge.bad'));
+    $('s-updated').textContent = state.lastStatusAt ? formatClock(state.lastStatusAt) : t('status.never');
+
+    if (!st) {
+      $('s-port').textContent = '—';
+      $('s-port-note').textContent = '';
+      $('s-port-note').hidden = true;
+      $('s-claude').textContent = '—';
+      setBadge($('s-iso'), 'wait', '—');
+      $('s-iso-detail').textContent = t('status.isoDesc');
+      $('s-iso-reason').textContent = '';
+      $('s-iso-reason').hidden = true;
+      $('s-queue').textContent = '—';
+      $('cache-desc').textContent = '—';
+      renderHistory([]);
+      return;
+    }
+
     $('s-port').textContent = st.listeningPort == null ? '—' : String(st.listeningPort);
     var note = '';
     if (st.configuredPort != null && st.listeningPort != null && st.configuredPort !== st.listeningPort) {
-      note = '設定值是 ' + st.configuredPort + '，重啟伺服器後改用';
+      note = t('status.portNote', { port: st.configuredPort });
     }
     $('s-port-note').textContent = note;
     $('s-port-note').hidden = !note;
-    $('s-claude').textContent = st.claudeVersion ? String(st.claudeVersion) : '偵測不到';
+    $('s-claude').textContent = st.claudeVersion ? String(st.claudeVersion) : t('status.claudeNone');
 
     var iso = st.isolation || {};
-    if (iso.ok === true) setBadge($('s-iso'), 'ok', '通過');
-    else if (iso.ok === false) setBadge($('s-iso'), 'bad', '不通過');
-    else setBadge($('s-iso'), 'wait', '檢查中');
+    if (iso.ok === true) setBadge($('s-iso'), 'ok', t('iso.pass'));
+    else if (iso.ok === false) setBadge($('s-iso'), 'bad', t('iso.fail'));
+    else setBadge($('s-iso'), 'wait', t('iso.checking'));
     var parts = [];
-    if (iso.checkedVersion) parts.push('檢查版本 ' + iso.checkedVersion);
-    if (iso.tools != null) parts.push('工具 ' + iso.tools + ' 個');
-    if (iso.mcpServers != null) parts.push('MCP 伺服器 ' + iso.mcpServers + ' 個');
-    if (iso.permissionMode) parts.push('權限模式 ' + iso.permissionMode);
-    $('s-iso-detail').textContent = parts.length ? parts.join('・') : '確認 Claude Code 以受限方式執行';
+    if (iso.checkedVersion) parts.push(t('iso.version', { v: iso.checkedVersion }));
+    if (iso.tools != null) parts.push(t('iso.tools', { n: iso.tools }));
+    if (iso.mcpServers != null) parts.push(t('iso.mcp', { n: iso.mcpServers }));
+    if (iso.permissionMode) parts.push(t('iso.perm', { mode: iso.permissionMode }));
+    $('s-iso-detail').textContent = parts.length ? parts.join(t('iso.sep')) : t('status.isoDesc');
     var reason = $('s-iso-reason');
-    reason.textContent = iso.ok === false && iso.reason ? '原因：' + String(iso.reason) : '';
-    reason.hidden = !reason.textContent;
+    var why = '';
+    if (iso.ok === false) {
+      var rc = iso.reasonCode ? String(iso.reasonCode) : '';
+      if (rc && hasKey('isoReason.' + rc)) why = t('isoReason.' + rc);
+      else if (rc) why = t('iso.reasonUnknown', { code: rc });
+      else why = t('iso.reasonGeneric');
+    }
+    reason.textContent = why ? t('iso.reason', { msg: why }) : '';
+    setTitle(reason, why ? iso.reason : ''); // 伺服器原文只放 title
+    reason.hidden = !why;
 
     var q = st.queue || {};
-    $('s-queue').textContent = '執行中 ' + (q.active == null ? '—' : q.active) +
-      '・等待中 ' + (q.pending == null ? '—' : q.pending) +
-      '・上限 ' + (q.maxConcurrency == null ? '—' : q.maxConcurrency);
+    $('s-queue').textContent = t('status.queueSummary', {
+      active: q.active == null ? '—' : q.active,
+      pending: q.pending == null ? '—' : q.pending,
+      max: q.maxConcurrency == null ? '—' : q.maxConcurrency
+    });
 
     var c = st.cache || {};
-    $('cache-desc').textContent = '共 ' + (Number(c.files) || 0) + ' 個檔案，' + formatBytes(c.bytes);
+    $('cache-desc').textContent = t('cache.summary', { files: Number(c.files) || 0, size: formatBytes(c.bytes) });
 
     renderHistory(st.history);
-    var now = new Date();
-    $('s-updated').textContent = pad2(now.getHours()) + ':' + pad2(now.getMinutes()) + ':' + pad2(now.getSeconds());
-    setRestart(!!st.restartRequired, st.configuredPort, st.listeningPort);
   }
 
   var statusInflight = false;
@@ -1457,17 +2374,17 @@
     statusInflight = true;
     var btn = $('s-refresh');
     // 只有手動按的時候才停用按鈕；自動輪詢不碰它，免得按鈕閃動、鍵盤焦點掉失
-    if (manual) { btn.disabled = true; setStatus('status', 'pending', '更新中…'); }
+    if (manual) { btn.disabled = true; setStatus('status', 'pending', msg('status.refreshing')); }
     try {
       var st = await api('GET', '/api/status');
-      renderStatus(st);
-      if (manual) setStatus('status', 'success', '已更新');
-      else if (statusFailed) setStatus('status', '', '');
-      statusFailed = false;
+      var wasFailed = statusFailed;
+      receiveStatus(st);
+      if (manual) setStatus('status', 'success', msg('status.refreshed'));
+      else if (wasFailed) setStatus('status', '', null);
     } catch (err) {
       statusFailed = true;
-      setBadge($('s-run'), 'bad', '異常');
-      setStatus('status', 'error', '狀態更新失敗：' + (err.message || '未知錯誤'));
+      drawStatus();
+      setStatus('status', 'error', function () { return t('status.failed', { msg: formatApiError(err) }); }, null, serverText(err));
     } finally {
       statusInflight = false;
       if (manual) btn.disabled = false;
@@ -1507,14 +2424,14 @@
     var cancelBtn = $('cache-cancel');
     okBtn.disabled = true;
     cancelBtn.disabled = true;
-    setStatus('cache', 'pending', '清除中…');
+    setStatus('cache', 'pending', msg('cache.clearing'));
     try {
       var res = await api('POST', '/api/cache/clear', {});
-      setStatus('cache', 'success', '已清除 ' + (Number(res.removedFiles) || 0) + ' 個檔案，釋放 ' + formatBytes(res.freedBytes));
+      setStatus('cache', 'success', msg('cache.cleared', { files: Number(res.removedFiles) || 0, size: formatBytes(res.freedBytes) }));
       hideConfirm(true);
       refreshStatus(false);
     } catch (err) {
-      setStatus('cache', 'error', err.message || '清除失敗。', err.details);
+      setErrorStatus('cache', err);
     } finally {
       okBtn.disabled = false;
       cancelBtn.disabled = false;
@@ -1535,6 +2452,8 @@
     if (openDropdown) openDropdown.close(false);
     if (state.loaded) {
       PAGES.forEach(function (p) { $('page-' + p).hidden = p !== page; });
+      // 隱藏時量不到提示的高度，顯示後重量一次
+      Object.keys(statusData).forEach(fitStatusBox);
       if (changed) window.scrollTo(0, 0);
     }
     syncPolling();
@@ -1543,29 +2462,33 @@
 
   /* ================= 初次載入 ================= */
   async function load() {
+    state.fatalErr = null;
     $('fatal').hidden = true;
     $('loader').hidden = false;
     PAGES.forEach(function (p) { $('page-' + p).hidden = true; });
     var retry = $('fatal-retry');
     retry.disabled = true;
     try {
-      var data = await api('GET', '/api/settings');
+      // 明確期限：伺服器卡住時不會一直停在載入畫面
+      var data = await api('GET', '/api/settings', undefined, LOAD_TIMEOUT_MS);
       if (!data.settings || typeof data.settings !== 'object') {
-        throw new ApiError('BAD_RESPONSE', '伺服器回應的設定格式不正確。');
+        throw new ApiError('BAD_SETTINGS_RESPONSE');
       }
       state.settings = data.settings;
       state.meta = data.meta || {};
       state.listeningPort = state.meta.listeningPort != null ? state.meta.listeningPort : null;
       state.restartRequired = !!state.meta.restartRequired;
       state.loaded = true;
-      renderAll();
+      renderAll(); // 先套用伺服器上的介面語言，再顯示內容
       $('loader').hidden = true;
       state.page = null;
       route();
     } catch (err) {
       state.loaded = false;
+      state.fatalErr = err;
       $('loader').hidden = true;
-      $('fatal-msg').textContent = err.message || '發生未知錯誤。';
+      // 還沒有伺服器確認過的語言 → 用瀏覽器記住的上次語言（沒有就繁體中文）
+      if (langReady) drawFatal(); else applyBootLang(readStoredLang(), true);
       $('fatal').hidden = false;
       retry.disabled = false;
       retry.focus();
@@ -1575,6 +2498,7 @@
   }
   $('fatal-retry').addEventListener('click', load);
 
+  applyBootLang(readStoredLang(), false);
   route();
   load();
 })();

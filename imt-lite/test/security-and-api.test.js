@@ -48,15 +48,24 @@ async function until(cond, label, timeoutMs = 8000) {
   }
 }
 
-async function startServer(t, { env = {}, settings = {}, maxPending, html = true, versionTtlOkMs, resolveCommand } = {}) {
-  const dir = fs.mkdtempSync(path.join(root, 'srv-'));
+// reuse：沿用前一個 startServer 的資料夾與 config.json（模擬重啟），不重寫設定檔
+async function startServer(t, {
+  env = {}, settings = {}, maxPending, html = true, versionTtlOkMs, resolveCommand, reuse,
+  isolationTimeoutMs, waitIsolation = true,
+} = {}) {
+  const dir = reuse ? reuse.dir : fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
-  const token = crypto.randomBytes(32).toString('hex');
-  allTokens.push(token);
-  const cfg = deepMerge(defaultConfig(), { token, claude: { command: process.execPath, argsPrefix: [FAKE] }, ...settings });
-  fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+  let token;
+  if (reuse) {
+    token = reuse.token;
+  } else {
+    token = crypto.randomBytes(32).toString('hex');
+    allTokens.push(token);
+    const cfg = deepMerge(defaultConfig(), { token, claude: { command: process.execPath, argsPrefix: [FAKE] }, ...settings });
+    fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+  }
   const htmlPath = path.join(dir, 'settings.html');
-  if (html) fs.writeFileSync(htmlPath, '<!doctype html><meta charset="utf-8"><title>測試設定頁</title>');
+  if (html && !reuse) fs.writeFileSync(htmlPath, '<!doctype html><meta charset="utf-8"><title>測試設定頁</title>');
   const logFile = path.join(dir, 'fake.log');
   allLogFiles.push(logFile);
   const logs = [];
@@ -64,11 +73,11 @@ async function startServer(t, { env = {}, settings = {}, maxPending, html = true
   const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: htmlPath, port: 0, log, maxPending,
-    versionTtlOkMs, resolveCommand, claudeCwd: path.join(dir, 'cwd'),
+    versionTtlOkMs, resolveCommand, claudeCwd: path.join(dir, 'cwd'), isolationTimeoutMs,
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: FAKE_VERSION, ...env },
   });
   t.after(() => srv.close());
-  await srv.isolationReady;
+  if (waitIsolation) await srv.isolationReady;
   const port = srv.port;
   return {
     srv, port, token, dir, configPath, htmlPath, logFile, logs,
@@ -275,10 +284,12 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.deepEqual(Object.keys(r.json.settings).sort(), ['concurrency', 'general', 'models', 'port', 'timeouts', 'token']);
     assert.equal(r.json.settings.token, s.token);
     assert.equal(r.json.settings.claude, undefined);
-    assert.deepEqual(Object.keys(r.json.settings.general).sort(), ['disabledSites', 'displayMode', 'learningMode', 'targetLang', 'theme', 'translationOrder']);
+    assert.deepEqual(Object.keys(r.json.settings.general).sort(), ['disabledSites', 'displayMode', 'learningMode', 'targetLang', 'theme', 'translationOrder', 'uiLang']);
+    assert.equal(r.json.settings.general.uiLang, 'zh-TW');
     assert.deepEqual(r.json.meta, {
       listeningPort: s.port, restartRequired: true, // 測試監聽隨機 port，與設定的 8787 不同
       allowedModels: ['sonnet', 'opus', 'haiku'], targetLangs: ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'],
+      uiLangs: ['zh-TW', 'en', 'ja'],
     });
   });
 
@@ -347,7 +358,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.equal(j.claudeVersion, FAKE_VERSION_LINE);
     assert.deepEqual(Object.keys(j.queue).sort(), ['active', 'maxConcurrency', 'pending']);
     assert.ok(j.cache.files >= 2 && j.cache.bytes > 0);
-    assert.deepEqual(j.isolation, { ok: true, reason: null, checkedVersion: FAKE_VERSION_LINE, tools: 0, mcpServers: 0, permissionMode: 'dontAsk' });
+    assert.deepEqual(j.isolation, { ok: true, reason: null, reasonCode: null, checkedVersion: FAKE_VERSION_LINE, tools: 0, mcpServers: 0, permissionMode: 'dontAsk' });
   });
 
   await t.test('POST /api/cache/clear', async () => {
@@ -503,6 +514,8 @@ test('隔離自檢不通過 → /translate 503、/health ok:false；/settings �
   assert.equal((await s.req({ path: '/api/settings', headers: s.auth() })).status, 200);
   const st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
   assert.equal(st.isolation.ok, false);
+  assert.equal(st.isolation.reasonCode, 'TOOLS_NOT_EMPTY');
+  assert.match(st.isolation.reason, /1 個工具/);
   assert.equal(st.isolation.tools, 1);
   assert.equal(st.history[0].error.code, 'ISOLATION_CHECK_FAILED');
   assert.ok(s.logs.some((l) => /隔離自檢不通過/.test(l)));
@@ -520,6 +533,73 @@ test('找不到 claude → /health ok:false 附白話原因；伺服器照常啟
   const tr = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody() });
   assert.equal(tr.status, 503);
   assert.equal(tr.json.error.code, 'ISOLATION_CHECK_FAILED');
+  const st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  assert.equal(st.isolation.ok, false);
+  assert.equal(st.isolation.reasonCode, 'CLAUDE_NOT_FOUND');
+  assert.match(st.isolation.reason, /找不到 claude/);
+});
+
+test('隔離自檢過程丟出例外 → /api/status 的 reasonCode 為 CHECK_ERROR', async (t) => {
+  const claudeModule = require('../claude');
+  const original = claudeModule.checkIsolation;
+  claudeModule.checkIsolation = async () => { throw new Error('模擬自檢例外'); };
+  try {
+    // 版本查詢失敗：/api/status 不會因「版本與上次自檢不同」再觸發一次自檢，結果才停得住
+    const s = await startServer(t, { env: { FAKE_CLAUDE_VERSION_FAIL: '1' } });
+    assert.equal(s.srv.getIsolation().reasonCode, 'CHECK_ERROR');
+    const st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+    assert.equal(st.isolation.ok, false);
+    assert.equal(st.isolation.reasonCode, 'CHECK_ERROR');
+    assert.match(st.isolation.reason, /模擬自檢例外/);
+  } finally {
+    claudeModule.checkIsolation = original;
+  }
+});
+
+test('自檢進行中：/api/status 的 ok／reason／reasonCode 都是 null；逾時後 reasonCode 為 NO_INIT', async (t) => {
+  // 假替身永不送 init：第一次自檢要等到 isolationTimeoutMs 才結束
+  const s = await startServer(t, { env: { FAKE_CLAUDE_INIT: 'none' }, isolationTimeoutMs: 2000, waitIsolation: false });
+  const during = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  assert.equal(during.isolation.ok, null);
+  assert.equal(during.isolation.reason, null);
+  assert.equal(during.isolation.reasonCode, null);
+  await s.srv.isolationReady;
+  const after = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  assert.equal(after.isolation.ok, false);
+  assert.equal(after.isolation.reasonCode, 'NO_INIT');
+  assert.match(after.isolation.reason, /沒有讀到/);
+});
+
+test('general.uiLang：PUT 往返寫入磁碟；同一個設定檔重啟新的伺服器實例後值還在；非法值 400', async (t) => {
+  const a = await startServer(t);
+  const g0 = await a.req({ path: '/api/settings', headers: a.auth() });
+  assert.equal(g0.json.settings.general.uiLang, 'zh-TW');
+  assert.deepEqual(g0.json.meta.uiLangs, ['zh-TW', 'en', 'ja']);
+
+  for (const lang of ['en', 'ja']) {
+    const p = await a.req({ method: 'PUT', path: '/api/settings', headers: a.sameOrigin(), body: { general: { uiLang: lang } } });
+    assert.equal(p.status, 200, p.text);
+    assert.equal(p.json.settings.general.uiLang, lang);
+    assert.equal(JSON.parse(fs.readFileSync(a.configPath, 'utf8')).general.uiLang, lang);
+    const g = await a.req({ path: '/api/settings', headers: a.auth() });
+    assert.equal(g.json.settings.general.uiLang, lang);
+  }
+
+  const before = fs.readFileSync(a.configPath);
+  for (const bad of ['zh-CN', 'fr', '', 123, null]) {
+    const r = await a.req({ method: 'PUT', path: '/api/settings', headers: a.auth(), body: { general: { uiLang: bad } } });
+    assert.equal(r.status, 400, JSON.stringify(bad));
+    assert.equal(r.json.error.code, 'INVALID_SETTINGS');
+    assert.deepEqual(r.json.error.details.map((d) => d.path), ['general.uiLang']);
+  }
+  assert.deepEqual(fs.readFileSync(a.configPath), before, '非法值不改 config.json');
+
+  await a.srv.close();
+  const b = await startServer(t, { reuse: a });
+  assert.notEqual(b.srv, a.srv);
+  const g = await b.req({ path: '/api/settings', headers: b.auth() });
+  assert.equal(g.status, 200);
+  assert.equal(g.json.settings.general.uiLang, 'ja');
 });
 
 test('claude 版本變了 → 重新自檢', async (t) => {

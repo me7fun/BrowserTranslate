@@ -8,7 +8,7 @@ const path = require('node:path');
 
 const {
   loadOrCreateConfig, createConfigStore, sanitizePatch, toPublicSettings, ConfigError,
-  ALLOWED_MODELS, TARGET_LANGS,
+  ALLOWED_MODELS, TARGET_LANGS, UI_LANGS,
 } = require('./config');
 const security = require('./security');
 const { HttpError } = security;
@@ -104,26 +104,26 @@ async function createServer(options = {}) {
   }
 
   // ---- 隔離自檢 ----
-  let isolation = { ok: null, reason: null, checkedVersion: null, init: null };
+  let isolation = { ok: null, reason: null, reasonCode: null, checkedVersion: null, init: null };
   let isolationPromise = null;
   let shuttingDown = false;
 
   function startIsolation() {
     if (isolationPromise) return isolationPromise;
-    isolation = { ok: null, reason: null, checkedVersion: null, init: null };
+    isolation = { ok: null, reason: null, reasonCode: null, checkedVersion: null, init: null };
     const p = (async () => {
       let res;
       try {
         const v = await getVersion(true);
         if (resolveError) {
-          res = { ok: false, reason: resolveError.message, checkedVersion: null, init: null };
+          res = { ok: false, reason: resolveError.message, reasonCode: 'CLAUDE_NOT_FOUND', checkedVersion: null, init: null };
         } else {
           res = await claude.checkIsolation({
             ...claudeOptions, config: store.get(), version: v.ok ? v.version : null, timeoutMs: isolationTimeoutMs,
           });
         }
       } catch (e) {
-        res = { ok: false, reason: `隔離自檢發生錯誤：${e.message}`, checkedVersion: null, init: null };
+        res = { ok: false, reason: `隔離自檢發生錯誤：${e.message}`, reasonCode: 'CHECK_ERROR', checkedVersion: null, init: null };
       }
       isolation = res;
       if (res.ok) {
@@ -208,6 +208,7 @@ async function createServer(options = {}) {
         restartRequired: restartRequired(),
         allowedModels: [...ALLOWED_MODELS],
         targetLangs: [...TARGET_LANGS],
+        uiLangs: [...UI_LANGS],
       },
     });
   }
@@ -248,6 +249,7 @@ async function createServer(options = {}) {
       isolation: {
         ok: isolationPromise ? null : iso.ok,
         reason: isolationPromise ? null : iso.reason,
+        reasonCode: isolationPromise ? null : iso.reasonCode ?? null,
         checkedVersion: iso.checkedVersion,
         tools: iso.init && Array.isArray(iso.init.tools) ? iso.init.tools.length : null,
         mcpServers: iso.init && Array.isArray(iso.init.mcp_servers) ? iso.init.mcp_servers.length : null,

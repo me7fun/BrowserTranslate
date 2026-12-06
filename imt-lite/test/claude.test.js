@@ -284,6 +284,66 @@ test('隔離自檢：tools 非空／mcp_servers 非空／bypassPermissions／沒
   assert.match(e.res.reason, /結束碼 4/);
 });
 
+test('隔離自檢 reasonCode：通過為 null；各種不通過情況各回穩定代碼', async () => {
+  const ok = await isolation(undefined);
+  assert.equal(ok.res.reasonCode, null);
+
+  const cases = [
+    [JSON.stringify({ tools: ['Bash', 'Write'] }), 'TOOLS_NOT_EMPTY'],
+    [JSON.stringify({ mcp_servers: [{ name: 'x', status: 'connected' }] }), 'MCP_NOT_EMPTY'],
+    [JSON.stringify({ permissionMode: 'bypassPermissions' }), 'PERMISSION_BYPASS'],
+    [JSON.stringify({ tools: null }), 'INIT_INVALID'],
+    [JSON.stringify({ mcp_servers: 'x' }), 'INIT_INVALID'],
+    // 同時有多個問題：取檢查順序中的第一個（tools → mcp_servers → permissionMode），reason 仍列出全部
+    [JSON.stringify({ tools: ['Bash'], mcp_servers: [{ name: 'x' }], permissionMode: 'bypassPermissions' }), 'TOOLS_NOT_EMPTY'],
+    [JSON.stringify({ mcp_servers: [{ name: 'x' }], permissionMode: 'bypassPermissions' }), 'MCP_NOT_EMPTY'],
+    ['exit', 'EXITED_BEFORE_INIT'],
+  ];
+  for (const [spec, code] of cases) {
+    const { res } = await isolation(spec);
+    assert.equal(res.ok, false, spec);
+    assert.equal(res.reasonCode, code, spec);
+    assert.equal(typeof res.reason, 'string');
+  }
+  const multi = await isolation(JSON.stringify({ tools: ['Bash'], mcp_servers: [{ name: 'x' }], permissionMode: 'bypassPermissions' }));
+  assert.match(multi.res.reason, /1 個工具.*MCP.*bypassPermissions/);
+
+  const noInit = await isolation('none', { timeoutMs: 1500 });
+  assert.equal(noInit.res.reasonCode, 'NO_INIT');
+
+  const overflow = await isolation(undefined, { maxOutputBytes: 10 });
+  assert.equal(overflow.res.ok, false);
+  assert.equal(overflow.res.reasonCode, 'OUTPUT_TOO_LARGE');
+
+  for (const { res } of [ok, noInit, overflow]) assert.ok(res.reasonCode === null || claude.ISOLATION_REASON_CODES.includes(res.reasonCode));
+});
+
+test('隔離自檢 reasonCode：找不到／啟動不了 claude、被中止（都不會啟動假替身）', async () => {
+  const notFound = await checkIsolation({
+    config: CONFIG, resolveCommand: () => { throw new ClaudeError('SPAWN_ERROR', '找不到 claude（測試）'); }, cwd: cwd(),
+  });
+  assert.equal(notFound.ok, false);
+  assert.equal(notFound.reasonCode, 'CLAUDE_NOT_FOUND');
+  assert.match(notFound.reason, /找不到 claude（測試）/);
+
+  const cannotSpawn = await checkIsolation({
+    config: { claude: { command: path.join(root, 'nope.exe'), argsPrefix: [] } }, log: quietLog().log, cwd: cwd(),
+  });
+  assert.equal(cannotSpawn.ok, false);
+  assert.equal(cannotSpawn.reasonCode, 'CLAUDE_NOT_FOUND');
+  assert.match(cannotSpawn.reason, /無法啟動 claude/);
+
+  const ctl = new AbortController();
+  ctl.abort();
+  const logFile = newLog('iso-abort');
+  const aborted = await checkIsolation({ config: CONFIG, env: { FAKE_CLAUDE_LOG: logFile }, signal: ctl.signal, cwd: cwd() });
+  assert.equal(aborted.ok, false);
+  assert.equal(aborted.reasonCode, 'ABORTED');
+  assert.deepEqual(readLaunches(logFile), []);
+
+  for (const r of [notFound, cannotSpawn, aborted]) assert.ok(claude.ISOLATION_REASON_CODES.includes(r.reasonCode));
+});
+
 test('resolveClaudeCommand：設定值優先、.js 用 node 執行、包裝檔拒絕', () => {
   const r1 = resolveClaudeCommand({ claude: { command: 'C:\\x\\cli.js', argsPrefix: ['--a'] } }, { execPath: 'NODE' });
   assert.deepEqual(r1, { command: 'NODE', prefixArgs: ['C:\\x\\cli.js', '--a'] });

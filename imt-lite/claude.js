@@ -630,23 +630,42 @@ async function getClaudeVersion({
 // 隔離自檢
 // ---------------------------------------------------------------------------
 
+// 不通過原因的穩定代碼（設定頁依此顯示各語言說明；reason 是給人看的原文）。
+//   CLAUDE_NOT_FOUND    找不到或啟動不了 claude（含 server.js 啟動解析失敗）
+//   NO_INIT             時限內沒有讀到 init
+//   EXITED_BEFORE_INIT  claude 在送出 init 前就結束
+//   OUTPUT_TOO_LARGE    自檢時輸出過大
+//   ABORTED             自檢被中止（伺服器正在關閉）
+//   INIT_INVALID        init 缺少 tools 或 mcp_servers 清單
+//   TOOLS_NOT_EMPTY     子程序拿得到工具
+//   MCP_NOT_EMPTY       子程序連上 MCP 伺服器
+//   PERMISSION_BYPASS   權限模式是 bypassPermissions
+//   CHECK_ERROR         其他例外
+// init 有多個問題時，reasonCode 取檢查順序中的第一個（tools → mcp_servers → permissionMode）。
+const ISOLATION_REASON_CODES = Object.freeze([
+  'CLAUDE_NOT_FOUND', 'NO_INIT', 'EXITED_BEFORE_INIT', 'OUTPUT_TOO_LARGE', 'ABORTED',
+  'INIT_INVALID', 'TOOLS_NOT_EMPTY', 'MCP_NOT_EMPTY', 'PERMISSION_BYPASS', 'CHECK_ERROR',
+]);
+
 // 用同一組旗標、改 stream-json 啟動一次，讀到 init 就殺樹。
-// 回傳 { ok, reason, checkedVersion, init }，永不 reject。
+// 回傳 { ok, reason, reasonCode, checkedVersion, init }，永不 reject。
+// maxOutputBytes 只供測試覆寫。
 async function checkIsolation({
   config, resolveCommand = resolveClaudeCommand, killTree: killFn = killTree,
   timeoutMs = ISOLATION_TIMEOUT_MS, log = defaultLog, env, track, signal, version = null, cwd,
+  maxOutputBytes,
 } = {}) {
-  const fail = (reason, init = null) => ({ ok: false, reason, checkedVersion: version, init });
+  const fail = (reasonCode, reason, init = null) => ({ ok: false, reason, reasonCode, checkedVersion: version, init });
   let resolved;
-  try { resolved = resolveCommand(config); } catch (e) { return fail(e.message); }
+  try { resolved = resolveCommand(config); } catch (e) { return fail('CLAUDE_NOT_FOUND', e.message); }
   let args;
   try {
     // 模型用最便宜的 haiku：萬一在被殺前開始回話，花費最少
     args = buildArgs({ model: 'haiku', systemPrompt: '只回覆 OK。', outputFormat: 'stream-json' });
-  } catch (e) { return fail(e.message); }
+  } catch (e) { return fail('CHECK_ERROR', e.message); }
 
   const r = await spawnOnce({
-    resolved, args, input: 'ping', timeoutMs, killTree: killFn, log, env, track, signal, cwd,
+    resolved, args, input: 'ping', timeoutMs, killTree: killFn, log, env, track, signal, cwd, maxOutputBytes,
     onLine: (line) => {
       let msg;
       try { msg = JSON.parse(line); } catch { return undefined; }
@@ -655,24 +674,24 @@ async function checkIsolation({
     },
   });
 
-  if (r.kind === 'spawn-error') return fail(`無法啟動 claude：${r.error && r.error.message}`);
-  if (r.kind === 'timeout') return fail(`${timeoutMs / 1000} 秒內沒有讀到 claude 的初始化訊息，無法確認隔離狀態`);
-  if (r.kind === 'abort') return fail('隔離自檢被中止（伺服器正在關閉）');
-  if (r.kind === 'overflow') return fail('隔離自檢時 claude 輸出過大');
+  if (r.kind === 'spawn-error') return fail('CLAUDE_NOT_FOUND', `無法啟動 claude：${r.error && r.error.message}`);
+  if (r.kind === 'timeout') return fail('NO_INIT', `${timeoutMs / 1000} 秒內沒有讀到 claude 的初始化訊息，無法確認隔離狀態`);
+  if (r.kind === 'abort') return fail('ABORTED', '隔離自檢被中止（伺服器正在關閉）');
+  if (r.kind === 'overflow') return fail('OUTPUT_TOO_LARGE', '隔離自檢時 claude 輸出過大');
   if (r.kind === 'exit') {
-    return fail(`claude 在送出初始化訊息前就結束了（結束碼 ${r.code}）：${snippet(r.stderr || r.stdout, 200) || '沒有輸出'}`);
+    return fail('EXITED_BEFORE_INIT', `claude 在送出初始化訊息前就結束了（結束碼 ${r.code}）：${snippet(r.stderr || r.stdout, 200) || '沒有輸出'}`);
   }
 
   const msg = r.stopValue;
   const init = { tools: msg.tools, mcp_servers: msg.mcp_servers, permissionMode: msg.permissionMode };
-  const problems = [];
-  if (!Array.isArray(msg.tools)) problems.push('初始化訊息沒有工具清單');
-  else if (msg.tools.length > 0) problems.push(`子程序拿得到 ${msg.tools.length} 個工具（應為 0）`);
-  if (!Array.isArray(msg.mcp_servers)) problems.push('初始化訊息沒有 MCP 伺服器清單');
-  else if (msg.mcp_servers.length > 0) problems.push(`子程序連上 ${msg.mcp_servers.length} 個 MCP 伺服器（應為 0）`);
-  if (msg.permissionMode === 'bypassPermissions') problems.push('權限模式是「略過確認」（bypassPermissions）');
-  if (problems.length) return fail(`隔離自檢不通過：${problems.join('；')}`, init);
-  return { ok: true, reason: null, checkedVersion: version, init };
+  const problems = []; // [代碼, 原因]，依檢查順序
+  if (!Array.isArray(msg.tools)) problems.push(['INIT_INVALID', '初始化訊息沒有工具清單']);
+  else if (msg.tools.length > 0) problems.push(['TOOLS_NOT_EMPTY', `子程序拿得到 ${msg.tools.length} 個工具（應為 0）`]);
+  if (!Array.isArray(msg.mcp_servers)) problems.push(['INIT_INVALID', '初始化訊息沒有 MCP 伺服器清單']);
+  else if (msg.mcp_servers.length > 0) problems.push(['MCP_NOT_EMPTY', `子程序連上 ${msg.mcp_servers.length} 個 MCP 伺服器（應為 0）`]);
+  if (msg.permissionMode === 'bypassPermissions') problems.push(['PERMISSION_BYPASS', '權限模式是「略過確認」（bypassPermissions）']);
+  if (problems.length) return fail(problems[0][0], `隔離自檢不通過：${problems.map((p) => p[1]).join('；')}`, init);
+  return { ok: true, reason: null, reasonCode: null, checkedVersion: version, init };
 }
 
 module.exports = {
@@ -694,6 +713,7 @@ module.exports = {
   spawnOnce,
   runClaudeJson,
   getClaudeVersion,
+  ISOLATION_REASON_CODES,
   checkIsolation,
   stripFence,
 };
