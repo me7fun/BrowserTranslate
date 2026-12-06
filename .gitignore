@@ -1,0 +1,8 @@
+# wiki plugin
+.claude/state/
+docs/wip/
+
+# 只留本機的 Claude / plugin 設定
+.claude/settings.local.json
+.claude/*.local.json
+CLAUDE.local.md

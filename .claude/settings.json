@@ -1,0 +1,34 @@
+{
+  "enabledPlugins": {
+    "engineering-discipline@engineering-discipline-plugin": true,
+    "wiki@claude-knowledge-plugin": true,
+    "codex-dispatch@codex-dispatch-plugin": true,
+    "codex@openai-codex": true
+  },
+  "extraKnownMarketplaces": {
+    "engineering-discipline-plugin": {
+      "source": {
+        "source": "github",
+        "repo": "me7fun/engineering-discipline-plugin"
+      }
+    },
+    "claude-knowledge-plugin": {
+      "source": {
+        "source": "github",
+        "repo": "me7fun/claude-knowledge-plugin"
+      }
+    },
+    "codex-dispatch-plugin": {
+      "source": {
+        "source": "github",
+        "repo": "me7fun/codex-dispatch-plugin"
+      }
+    },
+    "openai-codex": {
+      "source": {
+        "source": "github",
+        "repo": "openai/codex-plugin-cc"
+      }
+    }
+  }
+}
