@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.3.0
+// @version      0.3.1
 // @match        https://www.primevideo.com/*
 // @match        https://*.amazon.co.jp/*video*
 // @match        https://*.amazon.com/*video*
@@ -29,7 +29,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -813,6 +813,7 @@ function createScheduler(deps) {
   let queue = [];
   let current = 0;
   let inFlight = 0;
+  let sendSeq = 0;
 
   function report(e) {
     if (typeof d.onError !== 'function') return;
@@ -883,7 +884,7 @@ function createScheduler(deps) {
       call(d.onChunk, i, { ok: false, reason: 'send-error' });
       return;
     }
-    const req = { abort: handle.abort };
+    const req = { abort: handle.abort, seq: ++sendSeq };   // seq：交給傳輸層的先後（seek 判斷誰排在目標段前面）
     x.status = 'inflight';
     x.req = req;
     inFlight++;
@@ -994,9 +995,35 @@ function createScheduler(deps) {
     if (myGen === gen) emit();
   }
 
+  // 跳轉：依新位置重排還沒送的段。瀏覽器端對伺服器實際一次只送一筆（先交出去的先送），所以目前段
+  // 可能排在別的在飛請求後面：目前段 pending → 取消所有其他在飛的；目前段 inflight → 保留它自己的請求，
+  // 只取消比它早交出去的（晚交出去的排在它後面，不擋它，取消只會重送）。取消的退回 pending。
+  // 只在真的 seeked 時呼叫，正常播放不會反覆搶佔。
+  // 取消不算失敗：不動 retryUsed／backoffs；舊請求的回呼由 settle 的 req 身分比對丟棄。
   function seek(currentChunk) {
-    if (!started || halted) return;
+    if (!started || halted || chunks.length === 0) return;
+    const myGen = gen;
     current = clampIndex(currentChunk, chunks.length);
+    const target = info[current];
+    const st = target && target.status;
+    if (st === 'pending' || st === 'inflight') {
+      const before = st === 'inflight' && target.req ? target.req.seq : Infinity;
+      // 先全部解除綁定再 abort：abort 可能同步觸發回呼或重入（stop／start／seek）
+      const olds = [];
+      info.forEach((x, i) => {
+        if (i === current || x.status !== 'inflight') return;
+        if (x.req && !(x.req.seq < before)) return;   // 比目標段晚交出去的：保留
+        if (x.req) olds.push(x.req);
+        x.req = null;
+        x.status = 'pending';
+        inFlight--;
+      });
+      // 已解除綁定的請求 cancelAll 看不到，所以就算中途重入也要全部 abort 完
+      for (const r of olds) {
+        try { if (typeof r.abort === 'function') r.abort(); } catch (e) { report(e); }
+      }
+      if (myGen !== gen || halted) return;
+    }
     requeue();
     pump();
   }
@@ -2197,9 +2224,13 @@ function startPrimeVideo(diag) {
     if (chunk.context && chunk.context.length) body.context = chunk.context;
     const t1 = performance.now();
     let ctrl = null;
+    // 已作廢（排程器 abort 過）：跳轉搶佔不換 S.gen，被取消的舊請求若遲到成功或遲到 401，
+    // 不能在排程器的身分比對之前先改 chunkMeta／authKeyHash 或發診斷
+    let dead = false;
     const sentKeyHash = keyHashNow();   // 這個請求送出時用的通行碼（gmRequest 在同一個同步段讀同一個值）
     const promise = new Promise((resolve, reject) => {
       ctrl = gmRequest('POST', '/translate/subtitles', body, TRANSLATE_TIMEOUT_MS, 'translate', (r) => {
+        if (dead) { reject({ kind: 'abort' }); return; }
         const ms = Math.round(performance.now() - t1);
         const code = r.json ? errorCodeOf(r.json) : null;
         if (S.gen === gen) S.chunkMeta.set(chunk.index, { ms, xCache: r.xCache || null });
@@ -2222,6 +2253,7 @@ function startPrimeVideo(diag) {
     return {
       promise,
       abort: () => {
+        dead = true;   // 先作廢再 abort：底層 abort 可能同步呼叫 onabort
         try { if (ctrl && typeof ctrl.abort === 'function') ctrl.abort(); } catch (_) { /* 忽略 */ }
       },
     };

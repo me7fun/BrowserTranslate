@@ -63,7 +63,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.3.0']);
+  assert.deepEqual(h.version, ['0.3.1']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -130,7 +130,7 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.3\.0/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.3\.1/g) || []).length, 2);
 });
 
 test('isSubtitleUrl：正例與反例', () => {

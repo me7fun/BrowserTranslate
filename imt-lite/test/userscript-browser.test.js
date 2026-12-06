@@ -175,7 +175,8 @@ function makeClock() {
 
 const flush = () => new Promise((r) => setImmediate(r));
 
-function makeEnv({ href, gmStore = {}, pageFetch, onRequest, navLang = 'zh-TW' }) {
+// quietAbort：abort() 只標記、不呼叫 onabort（模擬取消後底層仍遲到回呼 onload），測試可再對已取消的請求呼叫 reply()
+function makeEnv({ href, gmStore = {}, pageFetch, onRequest, navLang = 'zh-TW', quietAbort = false }) {
   const dom = makeDom();
   const clock = makeClock();
   const logs = [];
@@ -238,7 +239,7 @@ function makeEnv({ href, gmStore = {}, pageFetch, onRequest, navLang = 'zh-TW' }
     GM_xmlhttpRequest: (opts) => {
       const rec = { opts, path: new URL(opts.url).pathname, aborted: false, body: opts.data ? JSON.parse(opts.data) : undefined };
       requests.push(rec);
-      const ctl = { abort: () => { rec.aborted = true; if (opts.onabort) opts.onabort({}); } };
+      const ctl = { abort: () => { rec.aborted = true; if (opts.onabort && !quietAbort) opts.onabort({}); } };
       if (onRequest) setImmediate(() => { if (!rec.aborted) onRequest(rec); });
       return ctl;
     },
@@ -313,7 +314,7 @@ test('瀏覽器段（假環境）：設定頁自動配對，寫入 GM 儲存（�
   };
   const env = makeEnv({ href: 'http://127.0.0.1:9123/settings', pageFetch });
   for (let i = 0; i < 20 && !env.by('pair-result').length; i++) await flush();
-  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.3.0');
+  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.3.1');
   assert.equal(env.gmStore.serverOrigin, 'http://127.0.0.1:9123');
   assert.equal(env.gmStore.token, secret);
   assert.equal(env.gmStore.uiLang, 'ja');
@@ -1618,5 +1619,85 @@ test('問題R12：關閉播放器再開同一集 → 字幕下載前不顯示字
   assert.equal(env.by('session-new').length, nSession + 1, '開新的工作階段');
   assert.equal(trOf(env).length, 2, '開始翻譯');
   assert.equal(emptiedGens(env), 1, '關閉時的兩個 emptied 只算一次');
+  assert.deepEqual(env.by('error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 跳轉搶佔：跳到還沒翻的段 → 取消其他在飛的請求、目前段先送；被取消的舊請求遲到的回應不能改任何狀態
+// （quietAbort：取消後底層仍遲到回呼 onload）
+// ---------------------------------------------------------------------------
+
+const okBody = (rec) => ({ cues: rec.body.cues.map((c) => ({ id: c.id, text: `譯${c.id}` })) });
+
+async function openAndSeekToLast(env, secret, beforeSeek) {
+  const parts = await openPlaying(env, secret);
+  await (await env.win.fetch('https://h.example/x.ttml2')).text();
+  await settle(env);
+  assert.deepEqual(trOf(env).map((r) => r.body.cues[0].id), ['c1', 'c31']);
+  if (beforeSeek) beforeSeek();
+  parts.video.currentTime = 60.5;               // 跳到第 2 段（還沒送）
+  parts.video.dispatch('seeking');
+  parts.video.dispatch('seeked');
+  await settle(env);
+  const tr = trOf(env);
+  assert.equal(tr[0].aborted, true, '在飛的段 0 被取消');
+  assert.equal(tr[1].aborted, true, '在飛的段 1 被取消');
+  assert.deepEqual(tr.map((r) => r.body.cues[0].id), ['c1', 'c31', 'c61', 'c1'], '目前段先送，被取消的段 0 接著重送');
+  return parts;
+}
+
+test('跳轉搶佔：被取消的舊請求遲到成功 → 不覆寫 chunkMeta、不發 chunk-reply；遲到 401 → 不停在「通行碼不對」', async () => {
+  const secret = '3c'.repeat(32);
+  const env = makeEnv({ href: PV, gmStore: store(secret), pageFetch: async () => new Response(MANY, { status: 200 }), quietAbort: true });
+  await openAndSeekToLast(env, secret);
+  const [old0, old1, new2, new0] = trOf(env);
+  // 新的段 0 先回（HIT），同一個同步段內舊的段 0 才遲到回（MISS）：排程器結算新的段 0 時讀到的 chunkMeta 要是新的
+  reply(new0, 200, okBody(new0), 'X-Cache: HIT');
+  reply(old0, 200, okBody(old0), 'X-Cache: MISS');
+  await settle(env);
+  const done0 = env.by('chunk-done').filter((d) => d.data.chunk === 0);
+  assert.equal(done0.length, 1);
+  assert.equal(done0[0].data.ok, true);
+  assert.equal(done0[0].data.xCache, 'HIT', '舊請求不覆寫 chunkMeta');
+  // 舊的段 1 遲到 401
+  reply(old1, 401, { error: { code: 'UNAUTHORIZED', message: 'x' } });
+  await settle(env);
+  assert.ok(env.by('sched-status').every((d) => d.data.stopReason !== 'auth'), '不停在通行碼不對');
+  assert.equal(env.by('toast').filter((d) => d.data.key === 'badToken').length, 0);
+  assert.ok(!env.clock.delays().includes(15000));
+  assert.deepEqual(env.by('chunk-reply').map((d) => [d.data.chunk, d.data.status]), [[0, 200]], '只有現役請求發 chunk-reply');
+  // 其餘照常：段 2 完成、段 1 重送後完成
+  okReply(new2);
+  await settle(env);
+  const tr = trOf(env);
+  assert.equal(tr.length, 5);
+  assert.equal(tr[4].body.cues[0].id, 'c31');
+  okReply(tr[4]);
+  await settle(env);
+  assert.equal(env.by('sched-status').pop().data.state, 'done');
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('跳轉搶佔：停在 auth 之後，被取消的舊請求（舊通行碼）遲到 401 → 不改比對基準，15 秒後不會誤判「通行碼換了」而重送', async () => {
+  const secret = '4d'.repeat(32);
+  const fresh = '5e'.repeat(32);
+  const env = makeEnv({ href: PV, gmStore: store(secret), pageFetch: async () => new Response(MANY, { status: 200 }), quietAbort: true });
+  await openAndSeekToLast(env, secret, () => { env.gmStore.token = fresh; });  // 段 0、1 用舊的送出，之後重新配對
+  const [, old1, new2] = trOf(env);
+  assert.equal(new2.opts.headers['X-Token'], fresh);
+  reply(new2, 401, { error: { code: 'UNAUTHORIZED', message: 'x' } });       // 新的也被拒 → 基準＝新的
+  await settle(env);
+  assert.equal(env.by('sched-status').pop().data.stopReason, 'auth');
+  assert.ok(env.clock.delays().includes(15000));
+  reply(old1, 401, { error: { code: 'UNAUTHORIZED', message: 'x' } });       // 舊通行碼的請求遲到被拒
+  await settle(env);
+  const n = trOf(env).length;
+  env.clock.runTimers(15000);
+  await settle(env);
+  assert.equal(trOf(env).length, n, '通行碼沒再換 → 不送');
+  assert.equal(env.by('auth-recheck').length, 0);
+  assert.ok(env.clock.delays().includes(15000), '繼續等');
+  const all = JSON.stringify(env.logs);
+  assert.ok(!all.includes(secret) && !all.includes(fresh));
   assert.deepEqual(env.by('error'), []);
 });

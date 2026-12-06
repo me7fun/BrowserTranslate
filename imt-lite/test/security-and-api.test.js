@@ -191,7 +191,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.ok(row);
     // 多行、含反引號與雙引號的真提示詞原樣送到子程序
     const sp = row.argv[row.argv.indexOf('--system-prompt') + 1];
-    assert.equal(sp, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'subtitles-v2.md'), 'utf8'));
+    assert.equal(sp, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'subtitles-v3.md'), 'utf8'));
     assert.equal(JSON.parse(row.argv[row.argv.indexOf('--json-schema') + 1]).required[0], 'cues');
     assert.equal(s.launches('json').length, 1);
 
@@ -480,8 +480,8 @@ test('排隊期間把字幕模型改成 haiku → 排隊那筆仍以 sonnet 執�
   const modelOf = (row) => row.argv[row.argv.indexOf('--model') + 1];
   assert.equal(modelOf(rows[1]), 'sonnet');
   const input = { cues: cuesB, title: null, targetLang: 'zh-TW' };
-  const sonnetFile = s.srv.cache.fileFor(makeKey({ task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v2', input }));
-  const haikuFile = s.srv.cache.fileFor(makeKey({ task: 'subtitles', model: 'haiku', promptVersion: 'subtitles-v2', input }));
+  const sonnetFile = s.srv.cache.fileFor(makeKey({ task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v3', input }));
+  const haikuFile = s.srv.cache.fileFor(makeKey({ task: 'subtitles', model: 'haiku', promptVersion: 'subtitles-v3', input }));
   assert.ok(fs.existsSync(sonnetFile), '寫在 sonnet 的鍵下');
   assert.equal(fs.existsSync(haikuFile), false);
   const entry = JSON.parse(fs.readFileSync(sonnetFile, 'utf8'));
@@ -744,6 +744,76 @@ test('翻譯 context：不合法 400；有前文時提示詞多一段前文、�
   assert.ok(rows[1].prompt.indexOf('<context>') < rows[1].prompt.indexOf('<input>\n'));
   const sp = rows[1].argv[rows[1].argv.indexOf('--system-prompt') + 1];
   assert.ok(!sp.includes('行こう'), '前文不進系統提示');
+});
+
+// ---- 同一段同時多筆：共用進行中的工作 ----
+
+const SHARED_LOG = /翻譯共用進行中工作/;
+
+test('同一段同時兩筆 → 只啟動 1 次 claude，兩筆都 200 MISS，紀錄 1 筆', async (t) => {
+  const hold = path.join(root, `hold-${Date.now()}-d`);
+  const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold } });
+  const body = subsBody([{ id: 's1', text: '同じ段' }]);
+  const a = s.raw({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body });
+  await until(() => s.launches('json').length === 1, '第一筆開始執行');
+  const b = s.raw({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body });
+  await until(() => s.logs.some((l) => SHARED_LOG.test(l)), '第二筆共用進行中工作');
+  fs.writeFileSync(hold, '');
+  const [ra, rb] = await Promise.all([a.done, b.done]);
+  for (const r of [ra, rb]) {
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.headers['x-cache'], 'MISS');
+    assert.deepEqual(r.json, { cues: [{ id: 's1', text: '譯:同じ段' }] });
+  }
+  assert.equal(s.launches('json').length, 1, '只啟動 1 次');
+  const st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  assert.equal(st.history.length, 1);
+  assert.deepEqual(st.queue, { active: 0, pending: 0, maxConcurrency: 2 });
+});
+
+test('同一段兩筆都在排隊、其中一筆斷線 → 另一筆照常 200，佇列工作沒被取消', async (t) => {
+  const hold = path.join(root, `hold-${Date.now()}-e`);
+  const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 } });
+  const post = (body) => s.raw({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body });
+  const status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  const blocker = post(subsBody([{ id: 'x', text: '卡住名額' }]));
+  await until(() => s.launches('json').length === 1, '先卡住名額');
+  const body = subsBody([{ id: 's1', text: '同じ段' }]);
+  const a = post(body);
+  a.done.catch(() => {});
+  const b = post(body);
+  await until(() => s.logs.some((l) => SHARED_LOG.test(l)), 'B 接上 A 的工作');
+  assert.equal((await status()).queue.pending, 1, '同一段只佔 1 個排隊位置');
+  a.req.destroy();
+  await until(() => s.logs.some((l) => /翻譯取消/.test(l)), '伺服器發現 A 斷線');
+  assert.equal((await status()).queue.pending, 1, 'B 還在等：佇列工作留著');
+  fs.writeFileSync(hold, '');
+  assert.equal((await blocker.done).status, 200);
+  const rb = await b.done;
+  assert.equal(rb.status, 200, rb.text);
+  assert.equal(rb.headers['x-cache'], 'MISS');
+  assert.deepEqual(rb.json, { cues: [{ id: 's1', text: '譯:同じ段' }] });
+  assert.equal(s.launches('json').length, 2, '卡名額那筆＋同一段 1 次');
+  assert.equal((await status()).history.length, 2);
+});
+
+test('同一段執行中斷線 → 照常跑完；新來的同一段接上這次執行，不重啟 claude', async (t) => {
+  const hold = path.join(root, `hold-${Date.now()}-f`);
+  const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold } });
+  const body = subsBody([{ id: 's1', text: '同じ段' }]);
+  const a = s.raw({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body });
+  a.done.catch(() => {});
+  await until(() => s.launches('json').length === 1, 'A 開始執行');
+  a.req.destroy();
+  const b = s.raw({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body });
+  await until(() => s.logs.some((l) => SHARED_LOG.test(l)), 'B 接上執行中的工作');
+  fs.writeFileSync(hold, '');
+  const rb = await b.done;
+  assert.equal(rb.status, 200, rb.text);
+  assert.equal(rb.headers['x-cache'], 'MISS');
+  assert.equal(s.launches('json').length, 1, '沒有第二次啟動');
+  assert.equal(s.logs.some((l) => /翻譯取消/.test(l)), false, '執行中斷線不算取消');
+  assert.equal((await s.req({ path: '/api/status', headers: s.auth() })).json.history.length, 1);
 });
 
 test('收尾：log 與回應都不含 token；所有假替身行程都已結束', async () => {

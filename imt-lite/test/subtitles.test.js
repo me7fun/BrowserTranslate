@@ -157,15 +157,48 @@ test('context：不合法 → 400 INVALID_REQUEST，訊息指出哪裡不符', (
   expectInvalid({ cues: [], context: [{ text: '' }] }, /context\[0\]\.text/);
 });
 
-test('提示詞 v2：PROMPT_VERSION 為 subtitles-v2，系統提示讀的是 v2 檔且含前文規則；v1 檔仍保留', async () => {
-  assert.equal(PROMPT_VERSION, 'subtitles-v2');
-  const v2 = fs.readFileSync(path.join(__dirname, '..', 'prompts', 'subtitles-v2.md'), 'utf8');
-  assert.ok(fs.existsSync(path.join(__dirname, '..', 'prompts', 'subtitles-v1.md')));
-  assert.match(v2, /前文.*只供理解上下文（稱呼、語氣、指代），不要翻譯、不要輸出、不要算進回傳的句數/);
+test('提示詞 v3：PROMPT_VERSION 為 subtitles-v3，系統提示讀的是 v3 檔；v2 檔已刪、v1 檔仍保留', async () => {
+  assert.equal(PROMPT_VERSION, 'subtitles-v3');
+  const promptsDir = path.join(__dirname, '..', 'prompts');
+  const v3 = fs.readFileSync(path.join(promptsDir, 'subtitles-v3.md'), 'utf8');
+  assert.equal(fs.existsSync(path.join(promptsDir, 'subtitles-v2.md')), false, 'v2 已由 v3 取代');
+  assert.ok(fs.existsSync(path.join(promptsDir, 'subtitles-v1.md')));
+  // 沿用 v2 的前文規則
+  assert.match(v3, /前文.*只供理解上下文（稱呼、語氣、指代），不要翻譯、不要輸出、不要算進回傳的句數/);
   const { deps, runs } = recordingDeps();
   await translateSubtitles({ cues: ONE_CUE, context: [{ text: '秘密の前文ABC' }] }, deps).promise;
-  assert.equal(runs[0].systemPrompt, v2);
+  assert.equal(runs[0].systemPrompt, v3);
   assert.ok(!runs[0].systemPrompt.includes('秘密の前文ABC'), '前文不可進系統提示');
+});
+
+test('提示詞 v3：title 可用來判斷作品；說話者與音效標記保留括號並翻譯；譯名規則', () => {
+  const v3 = fs.readFileSync(path.join(__dirname, '..', 'prompts', 'subtitles-v3.md'), 'utf8');
+  const line = (re) => v3.split('\n').find((l) => re.test(l)) || '';
+  // title：判斷作品與通行譯名，但仍不翻譯、不輸出
+  const titleLine = line(/^- `title`/);
+  assert.match(titleLine, /判斷.*作品/);
+  assert.match(titleLine, /譯名/);
+  assert.match(titleLine, /不要翻譯或輸出它/);
+  // 第 5 條：說話者與音效／動作說明都要保留括號、翻括號裡的字、不可刪；純符號與已是目標語言照原樣
+  const r5 = line(/^5\. /);
+  assert.match(r5, /說話者/);
+  assert.match(r5, /（フリーレン）/);
+  assert.match(r5, /音效／動作/);
+  assert.match(r5, /保留括號/);
+  assert.match(r5, /括號裡的文字翻成目標語言/);
+  assert.match(r5, /不可整段刪掉/);
+  assert.match(r5, /已經是目標語言/);
+  assert.match(r5, /♪/);
+  assert.match(r5, /不可省略該句/);
+  // 第 6 條：通行譯名（可參考 title）→ 不確定用音譯 → 同一次輸出一致、與前文稱呼一致
+  const r6 = line(/^6\. /);
+  assert.match(r6, /通行的譯名/);
+  assert.match(r6, /`title`/);
+  assert.match(r6, /音譯/);
+  assert.match(r6, /只用一種寫法/);
+  assert.match(r6, /`<context>`/);
+  // 規則不可寫成只針對某一種語言
+  assert.ok(!/日文|日語|日本語/.test(v3), '不可只針對日文');
 });
 
 test('使用者訊息：有前文時在 <input> 之前多一段 <context>；沒有前文時完全沒有這段', () => {
@@ -212,7 +245,7 @@ test('快取鍵：沒帶與空陣列同一把鍵且等於沒有 context 欄位�
   assert.equal(r3.cached, true);
   const settings = deps.store.get();
   assert.equal(keys[0], makeKey({
-    task: 'subtitles', model: settings.models.subtitles, promptVersion: 'subtitles-v2',
+    task: 'subtitles', model: settings.models.subtitles, promptVersion: 'subtitles-v3',
     input: { cues: ONE_CUE, title: null, targetLang: 'zh-TW' },
   }));
 
@@ -229,4 +262,343 @@ test('快取鍵：沒帶與空陣列同一把鍵且等於沒有 context 欄位�
   assert.ok(runs[1].prompt.includes('前文A') && !runs[0].prompt.includes('<context>'));
   // 譯文只對應 cues，句數不受前文影響
   assert.deepEqual(r4.cues, [{ id: 'c1', text: `譯:${ONE_CUE[0].text}` }]);
+});
+
+// ---------------------------------------------------------------------------
+// 同鍵進行中工作共用：同一把快取鍵正在排隊或執行時，後到的請求接上它，不再啟動第二個 claude
+// ---------------------------------------------------------------------------
+
+const SAME = { cues: [{ id: 's1', text: '同じ段' }], title: '作品名', targetLang: 'zh-TW', context: [{ text: '前の台詞' }] };
+const sameBody = () => JSON.parse(JSON.stringify(SAME));
+const OTHER = (text) => ({ cues: [{ id: 'x', text }] });
+const T = { timeout: 15000 };
+const flush = async () => { for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r)); };
+
+// 每次呼叫都卡住，等測試呼叫 calls[i].resolve() 或 calls[i].reject(err)
+function controlledRunner() {
+  const calls = [];
+  const runClaude = (opts) => new Promise((resolve, reject) => {
+    calls.push({ opts, resolve: () => resolve(okResult(opts.prompt)), reject });
+  });
+  return { calls, runClaude };
+}
+
+// 有記憶的快取替身；gateFirstGet 時第一次 get 先照當下狀態取值、再懸著等 gate
+function memCache({ gateFirstGet = false } = {}) {
+  const map = new Map();
+  const sets = [];
+  const gate = deferred();
+  let gets = 0;
+  return {
+    map, sets, gate,
+    get: async (k) => {
+      gets += 1;
+      const v = map.get(k) || null;
+      if (gateFirstGet && gets === 1) await gate.promise;
+      return v;
+    },
+    set: async (k, v) => { sets.push(k); map.set(k, v); },
+  };
+}
+
+const hasLog = (logs, re) => logs.info.some((l) => re.test(l));
+const SHARED_RE = /翻譯共用進行中工作/;
+
+test('共用：同鍵兩筆同時進來 → claude 與寫快取各 1 次、兩筆都拿到譯文、紀錄 1 筆；之後同鍵命中快取', T, async () => {
+  const cache = memCache();
+  const r = controlledRunner();
+  const { deps, logs } = makeDeps({ cache, runClaude: r.runClaude });
+  const a = translateSubtitles(sameBody(), deps);
+  const b = translateSubtitles(sameBody(), deps);
+  await until(() => r.calls.length === 1, 'claude 開始執行');
+  assert.ok(hasLog(logs, SHARED_RE), '第二筆記一行共用進行中工作');
+  assert.deepEqual(deps.queue.getStats(), { active: 1, pending: 0, maxConcurrency: 1 });
+  r.calls[0].resolve();
+  const [ra, rb] = await Promise.all([a.promise, b.promise]);
+  for (const x of [ra, rb]) {
+    assert.deepEqual(x.cues, [{ id: 's1', text: '譯:同じ段' }]);
+    assert.equal(x.cached, false);
+  }
+  await flush();
+  assert.equal(r.calls.length, 1, 'claude 只啟動 1 次');
+  assert.equal(cache.sets.length, 1, '快取只寫 1 次');
+  assert.equal(deps.history.list().length, 1, '紀錄只有 1 筆');
+  assert.equal(logs.info.filter((l) => /翻譯開始/.test(l)).length, 1);
+
+  const rc = await translateSubtitles(sameBody(), deps).promise;
+  assert.equal(rc.cached, true);
+  assert.equal(r.calls.length, 1);
+  assert.equal(deps.history.list().length, 2);
+});
+
+test('共用：排隊中取消其中一筆 → 只有那筆 CANCELLED，佇列工作留著，另一筆照常拿到譯文', T, async () => {
+  const r = controlledRunner();
+  const { deps, logs } = makeDeps({ runClaude: r.runClaude });
+  const blocker = translateSubtitles(OTHER('卡住名額'), deps);
+  await until(() => r.calls.length === 1, '先卡住名額');
+  const a = translateSubtitles(sameBody(), deps);
+  const b = translateSubtitles(sameBody(), deps);
+  a.promise.catch(() => {});
+  await until(() => hasLog(logs, SHARED_RE), 'B 接上 A 的工作');
+  assert.equal(deps.queue.getStats().pending, 1, '同鍵只佔 1 個排隊位置');
+
+  assert.equal(a.cancel(), true);
+  await assert.rejects(a.promise, (e) => e.code === 'CANCELLED');
+  assert.equal(deps.queue.getStats().pending, 1, '還有人在等：佇列工作不取消');
+  assert.ok(hasLog(logs, /翻譯取消/));
+
+  r.calls[0].resolve();
+  await blocker.promise;
+  await until(() => r.calls.length === 2, '同鍵工作開始執行');
+  r.calls[1].resolve();
+  const rb = await b.promise;
+  assert.deepEqual(rb.cues, [{ id: 's1', text: '譯:同じ段' }]);
+  await flush();
+  assert.equal(r.calls.length, 2);
+  const h = deps.history.list();
+  assert.equal(h.length, 2, '卡名額那筆＋同鍵 1 筆');
+  assert.ok(h.every((e) => e.ok));
+});
+
+test('共用：排隊中全部取消 → 佇列工作真的取消、不啟動 claude、不記紀錄；緊接著再送同鍵能正常執行', T, async () => {
+  const r = controlledRunner();
+  const { deps } = makeDeps({ runClaude: r.runClaude });
+  const blocker = translateSubtitles(OTHER('卡住名額'), deps);
+  await until(() => r.calls.length === 1, '先卡住名額');
+  const a = translateSubtitles(sameBody(), deps);
+  const b = translateSubtitles(sameBody(), deps);
+  a.promise.catch(() => {});
+  b.promise.catch(() => {});
+  await until(() => deps.queue.getStats().pending === 1, '同鍵工作排隊中');
+  await flush();
+
+  assert.equal(a.cancel(), true);
+  assert.equal(deps.queue.getStats().pending, 1);
+  assert.equal(b.cancel(), true);
+  assert.equal(deps.queue.getStats().pending, 0, '最後一位取消：佇列工作一起取消');
+  // 不等任何東西就送同鍵：不可接上剛被取消的工作
+  const c = translateSubtitles(sameBody(), deps);
+  await assert.rejects(a.promise, (e) => e.code === 'CANCELLED');
+  await assert.rejects(b.promise, (e) => e.code === 'CANCELLED');
+
+  r.calls[0].resolve();
+  await blocker.promise;
+  await until(() => r.calls.length === 2, 'C 開始執行');
+  r.calls[1].resolve();
+  const rc = await c.promise;
+  assert.deepEqual(rc.cues, [{ id: 's1', text: '譯:同じ段' }]);
+  assert.equal(rc.cached, false);
+  await flush();
+  assert.equal(r.calls.length, 2, '被取消的 A、B 沒有啟動 claude');
+  assert.equal(deps.history.list().length, 2, '卡名額那筆＋C；取消的不記');
+});
+
+test('共用：執行中取消回 false 不中斷；之後同鍵新請求接上執行中的工作', T, async () => {
+  const cache = memCache();
+  const r = controlledRunner();
+  const { deps, logs } = makeDeps({ cache, runClaude: r.runClaude });
+  const a = translateSubtitles(sameBody(), deps);
+  await until(() => r.calls.length === 1, 'A 開始執行');
+  assert.equal(a.cancel(), false, '執行中不能取消');
+  const b = translateSubtitles(sameBody(), deps);
+  await until(() => hasLog(logs, SHARED_RE), 'B 接上執行中的工作');
+  assert.equal(deps.queue.getStats().pending, 0);
+  r.calls[0].resolve();
+  const [ra, rb] = await Promise.all([a.promise, b.promise]);
+  assert.deepEqual(ra.cues, rb.cues);
+  assert.equal(rb.cached, false);
+  await flush();
+  assert.equal(r.calls.length, 1);
+  assert.equal(cache.sets.length, 1);
+  assert.equal(deps.history.list().length, 1);
+});
+
+test('共用：工作逾時 → 兩筆都拿到同一個錯誤、紀錄 1 筆失敗；之後重送會重新執行', T, async () => {
+  const r = controlledRunner();
+  const { deps } = makeDeps({ runClaude: r.runClaude });
+  const a = translateSubtitles(sameBody(), deps);
+  const b = translateSubtitles(sameBody(), deps);
+  a.promise.catch(() => {});
+  b.promise.catch(() => {});
+  await until(() => r.calls.length === 1, '開始執行');
+  const err = new ClaudeError('TIMEOUT', '翻譯逾時（測試）');
+  r.calls[0].reject(err);
+  await assert.rejects(a.promise, (e) => e === err);
+  await assert.rejects(b.promise, (e) => e === err);
+  await flush();
+  const h = deps.history.list();
+  assert.equal(h.length, 1);
+  assert.equal(h[0].ok, false);
+  assert.equal(h[0].error.code, 'TIMEOUT');
+
+  const c = translateSubtitles(sameBody(), deps);
+  await until(() => r.calls.length === 2, '重送重新執行');
+  r.calls[1].resolve();
+  assert.equal((await c.promise).cues[0].text, '譯:同じ段');
+});
+
+test('共用：排隊後隔離自檢不通過 → 兩筆都 ISOLATION_CHECK_FAILED、紀錄 1 筆；恢復後重送能執行', T, async () => {
+  let isolationOk = true;
+  const ensureIsolation = async () => {
+    if (!isolationOk) throw new ClaudeError('ISOLATION_CHECK_FAILED', '隔離自檢不通過，暫停翻譯：測試');
+  };
+  const r = controlledRunner();
+  const { deps, logs } = makeDeps({ ensureIsolation, runClaude: r.runClaude });
+  const blocker = translateSubtitles(OTHER('卡住名額'), deps);
+  await until(() => r.calls.length === 1, '先卡住名額');
+  const a = translateSubtitles(sameBody(), deps);
+  const b = translateSubtitles(sameBody(), deps);
+  a.promise.catch(() => {});
+  b.promise.catch(() => {});
+  await until(() => hasLog(logs, SHARED_RE), 'B 接上 A 的工作');
+  assert.equal(deps.queue.getStats().pending, 1);
+
+  isolationOk = false;
+  r.calls[0].resolve();
+  await blocker.promise;
+  await assert.rejects(a.promise, (e) => e.code === 'ISOLATION_CHECK_FAILED');
+  await assert.rejects(b.promise, (e) => e.code === 'ISOLATION_CHECK_FAILED');
+  await flush();
+  assert.equal(r.calls.length, 1, '同鍵工作沒有啟動 claude');
+  const h = deps.history.list();
+  assert.equal(h.length, 2, '卡名額那筆＋同鍵 1 筆失敗');
+  assert.equal(h[0].error.code, 'ISOLATION_CHECK_FAILED');
+
+  isolationOk = true;
+  const c = translateSubtitles(sameBody(), deps);
+  await until(() => r.calls.length === 2, '恢復後重送重新執行');
+  r.calls[1].resolve();
+  assert.equal((await c.promise).cached, false);
+});
+
+test('共用：佇列已滿時同鍵請求仍可接上（不回 QUEUE_FULL）；不同鍵照樣 QUEUE_FULL', T, async () => {
+  const r = controlledRunner();
+  const { deps } = makeDeps({ runClaude: r.runClaude, queue: new TaskQueue({ maxConcurrency: 1, maxPending: 1 }) });
+  const blocker = translateSubtitles(OTHER('卡住名額'), deps);
+  await until(() => r.calls.length === 1, '先卡住名額');
+  const a = translateSubtitles(sameBody(), deps);
+  await until(() => deps.queue.getStats().pending === 1, '佇列已滿');
+  const b = translateSubtitles(sameBody(), deps);
+  const c = translateSubtitles(OTHER('別的段'), deps);
+  await assert.rejects(c.promise, (e) => e.code === 'QUEUE_FULL');
+
+  r.calls[0].resolve();
+  await blocker.promise;
+  await until(() => r.calls.length === 2, '同鍵工作開始執行');
+  r.calls[1].resolve();
+  const [ra, rb] = await Promise.all([a.promise, b.promise]);
+  assert.equal(ra.cues[0].text, '譯:同じ段');
+  assert.equal(rb.cues[0].text, '譯:同じ段');
+  await flush();
+  assert.equal(r.calls.length, 2);
+  const h = deps.history.list();
+  assert.equal(h.length, 3, '卡名額＋QUEUE_FULL 失敗＋同鍵 1 筆');
+  assert.equal(h.filter((e) => !e.ok && e.error.code === 'QUEUE_FULL').length, 1);
+});
+
+test('共用：A 執行中把模型改成 haiku → B 是不同的鍵，不共用，各用自己的快照模型與快取鍵', T, async () => {
+  let settings = Object.freeze({ ...defaultConfig(), token: 't'.repeat(64) });
+  const cache = memCache();
+  const r = controlledRunner();
+  const { deps, logs } = makeDeps({ cache, runClaude: r.runClaude, store: { get: () => settings } });
+  const a = translateSubtitles(sameBody(), deps);
+  await until(() => r.calls.length === 1, 'A 開始執行');
+  settings = Object.freeze({ ...settings, models: { ...settings.models, subtitles: 'haiku' } });
+  const b = translateSubtitles(sameBody(), deps);
+  await until(() => deps.queue.getStats().pending === 1, 'B 自己排隊');
+  assert.equal(hasLog(logs, SHARED_RE), false, '不同鍵不共用');
+  r.calls[0].resolve();
+  await a.promise;
+  await until(() => r.calls.length === 2, 'B 開始執行');
+  r.calls[1].resolve();
+  await b.promise;
+  await flush();
+  assert.equal(r.calls[0].opts.model, 'sonnet');
+  assert.equal(r.calls[1].opts.model, 'haiku');
+  assert.equal(cache.sets.length, 2);
+  assert.notEqual(cache.sets[0], cache.sets[1]);
+  assert.deepEqual(deps.history.list().map((e) => e.model).sort(), ['haiku', 'sonnet']);
+});
+
+test('共用：B 的讀快取還懸著時 A 同鍵進來 → claude 只 1 次；收掉之後 C 進來命中快取', T, async () => {
+  const cache = memCache({ gateFirstGet: true });
+  const calls = [];
+  const runClaude = async (opts) => { calls.push(opts); return okResult(opts.prompt); };
+  const { deps } = makeDeps({ cache, runClaude });
+  const b = translateSubtitles(sameBody(), deps); // 這筆的 cache.get 先讀到「沒有」再懸著
+  await flush();
+  const a = translateSubtitles(sameBody(), deps);
+  await flush(); // 舊寫法下 A 在這段時間就會自己跑完並寫好快取
+  cache.gate.resolve();
+  const [ra, rb] = await Promise.all([a.promise, b.promise]);
+  assert.equal(ra.cues[0].text, '譯:同じ段');
+  assert.equal(rb.cues[0].text, '譯:同じ段');
+  assert.equal(calls.length, 1, 'claude 只啟動 1 次');
+
+  await flush();
+  const rc = await translateSubtitles(sameBody(), deps).promise;
+  assert.equal(rc.cached, true);
+  assert.equal(calls.length, 1);
+});
+
+test('共用：同一筆取消兩次 → 第二次回 false，不動共用工作；另一筆照常成功', T, async () => {
+  const r = controlledRunner();
+  const { deps, logs } = makeDeps({ runClaude: r.runClaude });
+  const blocker = translateSubtitles(OTHER('卡住名額'), deps);
+  await until(() => r.calls.length === 1, '先卡住名額');
+  const a = translateSubtitles(sameBody(), deps);
+  const b = translateSubtitles(sameBody(), deps);
+  a.promise.catch(() => {});
+  await until(() => hasLog(logs, SHARED_RE), 'B 接上 A 的工作');
+  assert.equal(a.cancel(), true);
+  assert.equal(a.cancel(), false);
+  assert.equal(deps.queue.getStats().pending, 1, '佇列工作還在');
+  r.calls[0].resolve();
+  await blocker.promise;
+  await until(() => r.calls.length === 2, '同鍵工作開始執行');
+  r.calls[1].resolve();
+  assert.equal((await b.promise).cues[0].text, '譯:同じ段');
+  await flush();
+  assert.equal(r.calls.length, 2);
+});
+
+test('共用：讀快取期間唯一的等待者取消 → 不進佇列、不啟動 claude、不記紀錄；之後同鍵能正常執行', T, async () => {
+  const cache = memCache({ gateFirstGet: true });
+  const calls = [];
+  const runClaude = async (opts) => { calls.push(opts); return okResult(opts.prompt); };
+  const { deps } = makeDeps({ cache, runClaude });
+  const a = translateSubtitles(sameBody(), deps);
+  a.promise.catch(() => {});
+  await flush();
+  assert.equal(a.cancel(), true);
+  await assert.rejects(a.promise, (e) => e.code === 'CANCELLED');
+  cache.gate.resolve();
+  await flush();
+  assert.deepEqual(deps.queue.getStats(), { active: 0, pending: 0, maxConcurrency: 1 });
+  assert.equal(calls.length, 0);
+  assert.equal(deps.history.list().length, 0);
+
+  const rb = await translateSubtitles(sameBody(), deps).promise;
+  assert.equal(rb.cached, false);
+  assert.equal(calls.length, 1);
+});
+
+test('共用：讀快取期間唯一的等待者取消、讀完之前就重送同鍵 → 重送那筆接上並成功，claude 1 次、紀錄 1 筆', T, async () => {
+  const cache = memCache({ gateFirstGet: true });
+  const calls = [];
+  const runClaude = async (opts) => { calls.push(opts); return okResult(opts.prompt); };
+  const { deps } = makeDeps({ cache, runClaude });
+  const a = translateSubtitles(sameBody(), deps);
+  a.promise.catch(() => {});
+  await flush();
+  assert.equal(a.cancel(), true);
+  await assert.rejects(a.promise, (e) => e.code === 'CANCELLED');
+  const b = translateSubtitles(sameBody(), deps); // 快取還沒讀完
+  cache.gate.resolve();
+  const rb = await b.promise;
+  assert.deepEqual(rb.cues, [{ id: 's1', text: '譯:同じ段' }]);
+  assert.equal(rb.cached, false);
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.equal(deps.history.list().length, 1);
 });

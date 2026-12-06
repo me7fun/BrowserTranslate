@@ -1,5 +1,6 @@
 'use strict';
-// 字幕翻譯流程：驗證輸入 → 取一次設定 → 等隔離自檢 → 查快取 → 排隊呼叫 claude → 驗證輸出 → 寫快取與紀錄。
+// 字幕翻譯流程：驗證輸入 → 取一次設定 → 等隔離自檢 → 接上同鍵進行中的工作或新開一份
+// （查快取 → 排隊呼叫 claude → 驗證輸出 → 寫快取與紀錄）。
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -10,7 +11,7 @@ const { TARGET_LANGS } = require('./config');
 const { HttpError } = require('./security');
 
 const TASK = 'subtitles';
-const PROMPT_VERSION = 'subtitles-v2';
+const PROMPT_VERSION = 'subtitles-v3';
 const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
 const MAX_CUES = 600;
 const MAX_TOTAL_CHARS = 60000;
@@ -169,9 +170,129 @@ function formatUsage(envelope) {
   return ` inputTokens=${input} outputTokens=${num(u.output_tokens)}`;
 }
 
+// 同鍵進行中工作表：作用域是佇列（每個伺服器實例、每個測試各自一份），不開放外部注入。
+// entry = { key, started, settled, waiters: Set<{ resolve, reject }>, job }
+const inflightByQueue = new WeakMap();
+function getInflightMap(queue) {
+  let map = inflightByQueue.get(queue);
+  if (!map) {
+    map = new Map();
+    inflightByQueue.set(queue, map);
+  }
+  return map;
+}
+
+const errorInfo = (err) => ({ code: err.code || 'INTERNAL_ERROR', message: err.message });
+
+// 結算一個共用工作：先從表裡收掉（只收自己），再把結果或錯誤發給仍在等的每一位。可重入。
+function settleEntry(inflight, entry, ok, value) {
+  entry.settled = true;
+  if (inflight.get(entry.key) === entry) inflight.delete(entry.key);
+  const waiters = [...entry.waiters];
+  entry.waiters.clear();
+  for (const w of waiters) {
+    if (ok) w.resolve(value);
+    else w.reject(value);
+  }
+}
+
+// 一個共用工作只跑一次：讀快取 →（沒命中且還有人在等）排隊呼叫 claude → 寫快取 → 結算。
+// 結果形狀 { data, cached, retried, durationMs }；history 只記一筆。整段不丟出、不留未處理的拒絕。
+async function runSharedJob(entry, ctx) {
+  const { req, key, model, timeoutMs, promptVersion, count, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, inflight } = ctx;
+  const t0 = Date.now();
+  let recorded = false;
+  const record = (row) => {
+    if (recorded) return;
+    recorded = true;
+    history.add({ task: TASK, model, count, ...row });
+  };
+  const validate = makeOutputValidator(req.cues);
+  try {
+    let hit = null;
+    try {
+      hit = await cache.get(key);
+    } catch (e) {
+      // 快取只是加速：讀不到（例如檔案被鎖住）就當作沒有快取，與寫入端一樣盡力而為
+      log.warn(`[imt-lite] ${ts()} 警告：讀取快取失敗，當作沒有快取：${e.message}`);
+    }
+    let usable = false;
+    if (hit) {
+      usable = true;
+      try { validate(hit.data); } catch { usable = false; }
+    }
+    // 「還有沒有人在等」與「收掉 entry」在同一個同步區段：中間沒有 await，後到的請求不會接上已收掉的工作
+    if (entry.waiters.size === 0) {
+      settleEntry(inflight, entry, true, null); // 全部在讀快取期間取消了：不進佇列、不記紀錄
+      return;
+    }
+    if (usable) {
+      const durationMs = Date.now() - t0;
+      const q = queue.getStats();
+      log.info(`[imt-lite] ${ts()} 翻譯命中快取 task=${TASK} model=${model} cues=${count} cached=true active=${q.active} pending=${q.pending}`);
+      record({ durationMs, cached: true, retried: false, ok: true });
+      settleEntry(inflight, entry, true, { data: hit.data, cached: true, retried: false, durationMs });
+      return;
+    }
+
+    entry.job = queue.enqueue(async () => {
+      entry.started = true;
+      const start = Date.now();
+      const q = queue.getStats();
+      log.info(`[imt-lite] ${ts()} 翻譯開始 task=${TASK} model=${model} cues=${count} cached=false active=${q.active} pending=${q.pending}`);
+      try {
+        // 排隊期間自檢結果可能已改變（例如 CLI 更新後重檢不通過）：啟動 claude 前再確認一次
+        if (ensureIsolation) await ensureIsolation();
+        const res = await runClaude({
+          ...claudeOptions,
+          prompt: buildPrompt(req),
+          model,
+          timeoutMs,
+          config: store.get(), // 只用來解析 claude 啟動方式（claude 區塊不經網頁修改）
+          validate,
+          systemPrompt: loadSystemPrompt(),
+          jsonSchema: OUTPUT_SCHEMA,
+        });
+        const durationMs = Date.now() - start;
+        const data = { cues: res.data.cues.map((c) => ({ id: String(c.id), text: c.text })) };
+        try {
+          await cache.set(key, { task: TASK, model, promptVersion, data });
+        } catch (e) {
+          log.warn(`[imt-lite] ${ts()} 警告：寫入快取失敗：${e.message}`);
+        }
+        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
+        record({ durationMs, cached: false, retried: res.retried, ok: true });
+        return { data, cached: false, retried: res.retried, durationMs };
+      } catch (err) {
+        const durationMs = Date.now() - start;
+        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} durationMs=${durationMs} result=${err.code || 'ERROR'} retried=${Boolean(err.retried)}`);
+        record({ durationMs, cached: false, retried: Boolean(err.retried), ok: false, error: errorInfo(err) });
+        throw err;
+      }
+    });
+    // cache.set 在 taskFn 裡完成之後才走到這裡收掉 entry：後到的請求不是接上 entry，就是讀得到快取
+    const value = await entry.job.promise;
+    settleEntry(inflight, entry, true, value);
+  } catch (err) {
+    // CANCELLED：最後一位等待者取消了排隊中的工作（各筆的「翻譯取消」log 由各自請求記），不記紀錄
+    if (err.code !== 'CANCELLED' && !recorded) {
+      // 還沒進 taskFn 就失敗（QUEUE_FULL／SHUTTING_DOWN 等）
+      try {
+        log.info(`[imt-lite] ${ts()} 翻譯未執行 task=${TASK} model=${model} cues=${count} result=${err.code || 'ERROR'}`);
+        record({ durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(err) });
+      } catch { /* 記錄失敗也要結算，否則 entry 會永遠留在表裡 */ }
+    }
+    settleEntry(inflight, entry, false, err);
+  } finally {
+    // 保險：任何意外路徑都不留下佔著鍵的 entry 或沒被結算的等待者
+    if (!entry.settled) settleEntry(inflight, entry, false, Object.assign(new Error('翻譯共用工作意外結束'), { code: 'INTERNAL_ERROR' }));
+  }
+}
+
 // deps: { store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions }
 // 回傳 { promise, cancel }；promise 成功值為 { cues, cached, retried, durationMs }。
 // 輸入不合法時同步丟 HttpError（不進紀錄）。
+// 同一個佇列上、快取鍵相同且正在讀快取／排隊／執行的請求共用同一份工作（只啟動一次 claude、只記一筆紀錄）。
 function translateSubtitles(body, deps) {
   const req = validateRequest(body);
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
@@ -189,99 +310,70 @@ function translateSubtitles(body, deps) {
     return { promise: Promise.resolve({ cues: [], cached: false, retried: false, durationMs: 0 }), cancel: () => false };
   }
 
+  // 快取鍵只看快照模型、提示詞版本與輸入：同步算好
+  const key = makeKey({ task: TASK, model, promptVersion, input: cacheInput(req) });
+  const inflight = getInflightMap(queue);
+
   let cancelled = false;
-  let queueCancel = null;
-  let recorded = false;
-  const record = (entry) => {
-    if (recorded) return;
-    recorded = true;
-    history.add({ task: TASK, model, count, ...entry });
-  };
+  let entry = null;
+  let waiter = null;
   const cancelledError = () => Object.assign(new Error('排隊中的翻譯已取消（用戶端已中斷連線）'), { code: 'CANCELLED' });
 
   const promise = (async () => {
     const t0 = Date.now();
     try {
-      if (ensureIsolation) await ensureIsolation();
+      if (ensureIsolation) await ensureIsolation(); // 自檢不過連快取也不給
       if (cancelled) throw cancelledError();
 
-      const key = makeKey({ task: TASK, model, promptVersion, input: cacheInput(req) });
-      const validate = makeOutputValidator(req.cues);
-      let hit = null;
-      try {
-        hit = await cache.get(key);
-      } catch (e) {
-        // 快取只是加速：讀不到（例如檔案被鎖住）就當作沒有快取，與寫入端一樣盡力而為
-        log.warn(`[imt-lite] ${ts()} 警告：讀取快取失敗，當作沒有快取：${e.message}`);
-      }
-      if (hit) {
-        let usable = true;
-        try { validate(hit.data); } catch { usable = false; }
-        if (usable) {
-          const durationMs = Date.now() - t0;
-          const q = queue.getStats();
-          log.info(`[imt-lite] ${ts()} 翻譯命中快取 task=${TASK} model=${model} cues=${count} cached=true active=${q.active} pending=${q.pending}`);
-          record({ durationMs, cached: true, retried: false, ok: true });
-          return { cues: req.cues.map((c, i) => ({ id: c.id, text: hit.data.cues[i].text })), cached: true, retried: false, durationMs };
-        }
-      }
-      if (cancelled) throw cancelledError();
-
-      const job = queue.enqueue(async () => {
-        const start = Date.now();
+      // 同一個同步區段內：查表 → 接上既有工作，或登記新工作
+      const waited = new Promise((resolve, reject) => { waiter = { resolve, reject }; });
+      const existing = inflight.get(key);
+      if (existing) {
+        entry = existing;
+        entry.waiters.add(waiter);
         const q = queue.getStats();
-        log.info(`[imt-lite] ${ts()} 翻譯開始 task=${TASK} model=${model} cues=${count} cached=false active=${q.active} pending=${q.pending}`);
-        try {
-          // 排隊期間自檢結果可能已改變（例如 CLI 更新後重檢不通過）：啟動 claude 前再確認一次
-          if (ensureIsolation) await ensureIsolation();
-          const res = await runClaude({
-            ...claudeOptions,
-            prompt: buildPrompt(req),
-            model,
-            timeoutMs,
-            config: store.get(), // 只用來解析 claude 啟動方式（claude 區塊不經網頁修改）
-            validate,
-            systemPrompt: loadSystemPrompt(),
-            jsonSchema: OUTPUT_SCHEMA,
-          });
-          const durationMs = Date.now() - start;
-          const data = { cues: res.data.cues.map((c) => ({ id: String(c.id), text: c.text })) };
-          try {
-            await cache.set(key, { task: TASK, model, promptVersion, data });
-          } catch (e) {
-            log.warn(`[imt-lite] ${ts()} 警告：寫入快取失敗：${e.message}`);
-          }
-          log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
-          record({ durationMs, cached: false, retried: res.retried, ok: true });
-          return { cues: req.cues.map((c, i) => ({ id: c.id, text: data.cues[i].text })), cached: false, retried: res.retried, durationMs };
-        } catch (err) {
-          const durationMs = Date.now() - start;
-          log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} durationMs=${durationMs} result=${err.code || 'ERROR'} retried=${Boolean(err.retried)}`);
-          record({ durationMs, cached: false, retried: Boolean(err.retried), ok: false, error: { code: err.code || 'INTERNAL_ERROR', message: err.message } });
-          throw err;
-        }
-      });
-      queueCancel = job.cancel;
-      return await job.promise;
+        log.info(`[imt-lite] ${ts()} 翻譯共用進行中工作 task=${TASK} model=${model} cues=${count} started=${entry.started} waiters=${entry.waiters.size} active=${q.active} pending=${q.pending}`);
+      } else {
+        entry = { key, started: false, settled: false, waiters: new Set([waiter]), job: null };
+        inflight.set(key, entry);
+        runSharedJob(entry, {
+          req, key, model, timeoutMs, promptVersion, count, store, cache, queue, history, log,
+          ensureIsolation, runClaude, claudeOptions, inflight,
+        }).catch((e) => log.warn(`[imt-lite] ${ts()} 警告：翻譯共用工作意外錯誤：${e && e.message}`));
+      }
+
+      const shared = await waited;
+      return {
+        cues: req.cues.map((c, i) => ({ id: c.id, text: shared.data.cues[i].text })),
+        cached: shared.cached,
+        retried: shared.retried,
+        durationMs: shared.durationMs,
+      };
     } catch (err) {
       if (err.code === 'CANCELLED') {
         log.info(`[imt-lite] ${ts()} 翻譯取消 task=${TASK} model=${model} cues=${count}（排隊中用戶端已中斷連線）`);
-      } else if (!recorded) {
+      } else if (!entry) {
+        // 接上共用工作之前就失敗（隔離自檢不通過、伺服器關閉中）：逐筆記錄
         log.info(`[imt-lite] ${ts()} 翻譯未執行 task=${TASK} model=${model} cues=${count} result=${err.code || 'ERROR'}`);
-        record({ durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: { code: err.code || 'INTERNAL_ERROR', message: err.message } });
+        history.add({ task: TASK, model, count, durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(err) });
       }
+      // 接上之後的失敗已由共用工作記過一筆
       throw err;
     }
   })();
 
   const cancel = () => {
-    if (cancelled) return false;
-    if (queueCancel) {
-      const ok = queueCancel();
-      if (ok) cancelled = true;
-      return ok;
-    }
-    cancelled = true; // 還沒進佇列：進佇列前會檢查
+    if (cancelled) return false; // 同一筆取消第二次：不可再動共用工作
+    if (!entry) { cancelled = true; return true; } // 還在等自檢：進共用表前會檢查
+    if (entry.settled || entry.started) return false; // 執行中：照常跑完、寫快取、服務其他等待者
+    if (!entry.waiters.has(waiter)) return false;
+    const last = entry.waiters.size === 1;
+    if (last && entry.job && !entry.job.cancel()) return false;
+    entry.waiters.delete(waiter);
+    cancelled = true;
+    // 最後一位且佇列工作剛被取消：同步收掉 entry，緊接著送來的同鍵請求才不會接上這個已取消的工作
+    if (last && entry.job) settleEntry(inflight, entry, true, null);
+    waiter.reject(cancelledError());
     return true;
   };
 
