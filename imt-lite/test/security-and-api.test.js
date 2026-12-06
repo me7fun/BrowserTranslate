@@ -18,6 +18,20 @@ const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
 const FAKE_VERSION = 'fake-9.9.9';
 const FAKE_VERSION_LINE = `${FAKE_VERSION} (Claude Code)`;
 
+const TEST_SCRIPT_VERSION = '9.8.7';
+const userscriptText = (version) => [
+  '// ==UserScript==',
+  '// @name         imt-lite',
+  `// @version      ${version}`,
+  '// @downloadURL  http://127.0.0.1:8787/userscript/translate.user.js',
+  '// ==/UserScript==',
+  "'use strict';",
+  '',
+].join('\n');
+
+// 保證和正確通行碼不同的「錯一個字」通行碼（最後一字是 0 就換成 1）
+const wrongToken = (tok) => tok.slice(0, -1) + (tok.endsWith('0') ? '1' : '0');
+
 let root;
 const allLogFiles = [];
 const allPids = new Set();
@@ -51,7 +65,7 @@ async function until(cond, label, timeoutMs = 8000) {
 // reuse：沿用前一個 startServer 的資料夾與 config.json（模擬重啟），不重寫設定檔
 async function startServer(t, {
   env = {}, settings = {}, maxPending, html = true, versionTtlOkMs, resolveCommand, reuse,
-  isolationTimeoutMs, waitIsolation = true,
+  isolationTimeoutMs, waitIsolation = true, userscriptPath,
 } = {}) {
   const dir = reuse ? reuse.dir : fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
@@ -66,13 +80,16 @@ async function startServer(t, {
   }
   const htmlPath = path.join(dir, 'settings.html');
   if (html && !reuse) fs.writeFileSync(htmlPath, '<!doctype html><meta charset="utf-8"><title>測試設定頁</title>');
+  // 預設用測試資料夾裡自己寫的腳本檔，不讀 imt-lite/userscript/ 的真檔（版本號會隨開發變動）
+  const scriptPath = userscriptPath ?? path.join(dir, 'translate.user.js');
+  if (userscriptPath === undefined && !reuse) fs.writeFileSync(scriptPath, userscriptText(TEST_SCRIPT_VERSION));
   const logFile = path.join(dir, 'fake.log');
   allLogFiles.push(logFile);
   const logs = [];
   allServerLogs.push(logs);
   const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
   const srv = await createServer({
-    configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: htmlPath, port: 0, log, maxPending,
+    configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: htmlPath, userscriptPath: scriptPath, port: 0, log, maxPending,
     versionTtlOkMs, resolveCommand, claudeCwd: path.join(dir, 'cwd'), isolationTimeoutMs,
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: FAKE_VERSION, ...env },
   });
@@ -80,7 +97,7 @@ async function startServer(t, {
   if (waitIsolation) await srv.isolationReady;
   const port = srv.port;
   return {
-    srv, port, token, dir, configPath, htmlPath, logFile, logs,
+    srv, port, token, dir, configPath, htmlPath, scriptPath, logFile, logs,
     launches: (kind) => readLaunches(logFile).filter((r) => !kind || r.kind === kind),
     req: (opts) => request(port, opts),
     raw: (opts) => rawRequest(port, opts),
@@ -142,7 +159,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
   });
 
   await t.test('/health 與 /translate：缺 token／錯 token → 401（不接受同源豁免）', async () => {
-    for (const headers of [{}, { 'X-Token': 'wrong' }, { 'X-Token': s.token.slice(0, -1) + '0' }, s.sameOrigin()]) {
+    for (const headers of [{}, { 'X-Token': 'wrong' }, { 'X-Token': wrongToken(s.token) }, s.sameOrigin()]) {
       const h = await s.req({ path: '/health', headers });
       assert.equal(h.status, 401, JSON.stringify(headers));
       assert.equal(h.json.error.code, 'UNAUTHORIZED');
@@ -174,7 +191,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.ok(row);
     // 多行、含反引號與雙引號的真提示詞原樣送到子程序
     const sp = row.argv[row.argv.indexOf('--system-prompt') + 1];
-    assert.equal(sp, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'subtitles-v1.md'), 'utf8'));
+    assert.equal(sp, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'subtitles-v2.md'), 'utf8'));
     assert.equal(JSON.parse(row.argv[row.argv.indexOf('--json-schema') + 1]).required[0], 'cues');
     assert.equal(s.launches('json').length, 1);
 
@@ -281,7 +298,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
   await t.test('GET /api/settings 形狀', async () => {
     const r = await s.req({ path: '/api/settings', headers: s.auth() });
     assert.deepEqual(Object.keys(r.json).sort(), ['meta', 'settings']);
-    assert.deepEqual(Object.keys(r.json.settings).sort(), ['concurrency', 'general', 'models', 'port', 'timeouts', 'token']);
+    assert.deepEqual(Object.keys(r.json.settings).sort(), ['concurrency', 'general', 'models', 'port', 'subtitles', 'timeouts', 'token']);
     assert.equal(r.json.settings.token, s.token);
     assert.equal(r.json.settings.claude, undefined);
     assert.deepEqual(Object.keys(r.json.settings.general).sort(), ['disabledSites', 'displayMode', 'learningMode', 'targetLang', 'theme', 'translationOrder', 'uiLang']);
@@ -289,8 +306,9 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.deepEqual(r.json.meta, {
       listeningPort: s.port, restartRequired: true, // 測試監聽隨機 port，與設定的 8787 不同
       allowedModels: ['sonnet', 'opus', 'haiku'], targetLangs: ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'],
-      uiLangs: ['zh-TW', 'en', 'ja'],
+      uiLangs: ['zh-TW', 'en', 'ja'], userscriptVersion: TEST_SCRIPT_VERSION,
     });
+    assert.deepEqual(r.json.settings.subtitles, defaultConfig().subtitles);
   });
 
   await t.test('PUT /api/settings：驗證失敗 400 附明細且檔案不變；不認得的欄位 400；token／claude 忽略', async () => {
@@ -462,8 +480,8 @@ test('排隊期間把字幕模型改成 haiku → 排隊那筆仍以 sonnet 執�
   const modelOf = (row) => row.argv[row.argv.indexOf('--model') + 1];
   assert.equal(modelOf(rows[1]), 'sonnet');
   const input = { cues: cuesB, title: null, targetLang: 'zh-TW' };
-  const sonnetFile = s.srv.cache.fileFor(makeKey({ task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v1', input }));
-  const haikuFile = s.srv.cache.fileFor(makeKey({ task: 'subtitles', model: 'haiku', promptVersion: 'subtitles-v1', input }));
+  const sonnetFile = s.srv.cache.fileFor(makeKey({ task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v2', input }));
+  const haikuFile = s.srv.cache.fileFor(makeKey({ task: 'subtitles', model: 'haiku', promptVersion: 'subtitles-v2', input }));
   assert.ok(fs.existsSync(sonnetFile), '寫在 sonnet 的鍵下');
   assert.equal(fs.existsSync(haikuFile), false);
   const entry = JSON.parse(fs.readFileSync(sonnetFile, 'utf8'));
@@ -616,6 +634,116 @@ test('claude 版本變了 → 重新自檢', async (t) => {
   st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
   assert.equal(st.isolation.checkedVersion, '2.0.0 (Claude Code)');
   assert.equal(s.launches('stream-json').length, 2);
+});
+
+test('meta.userscriptVersion：讀腳本標頭的 @version；改檔不重啟就讀到新值；沒檔／沒版本／讀不到 → null 且 200', async (t) => {
+  const s = await startServer(t);
+  const version = async () => {
+    const r = await s.req({ path: '/api/settings', headers: s.auth() });
+    assert.equal(r.status, 200, r.text);
+    return r.json.meta.userscriptVersion;
+  };
+  assert.equal(await version(), TEST_SCRIPT_VERSION);
+
+  fs.writeFileSync(s.scriptPath, userscriptText('1.2.3').replace(/\n/g, '\r\n')); // CRLF 也要讀得到
+  assert.equal(await version(), '1.2.3');
+
+  fs.writeFileSync(s.scriptPath, '// ==UserScript==\n// @name x\n// ==/UserScript==\n// @version 5.5.5\n');
+  assert.equal(await version(), null, '標頭裡沒有 @version（標頭外的不算）');
+
+  fs.writeFileSync(s.scriptPath, '// @version 5.5.5\n');
+  assert.equal(await version(), null, '沒有 ==UserScript== 標頭');
+
+  fs.unlinkSync(s.scriptPath);
+  assert.equal(await version(), null, '檔案不存在');
+
+  fs.mkdirSync(s.scriptPath); // 路徑是資料夾：讀檔丟 EISDIR
+  assert.equal(await version(), null, '讀檔失敗');
+
+  // 同源讀取（設定頁的方式）也帶這個鍵；授權規則不變
+  const so = await s.req({ path: '/api/settings', headers: { 'Sec-Fetch-Site': 'same-origin' } });
+  assert.equal(so.status, 200);
+  assert.equal(so.json.meta.userscriptVersion, null);
+  const none = await s.req({ path: '/api/settings' });
+  assert.equal(none.status, 401);
+  assert.equal(none.json.meta, undefined);
+});
+
+test('meta.userscriptVersion：腳本路徑指到不存在的資料夾 → null', async (t) => {
+  const s = await startServer(t, { userscriptPath: path.join(root, 'no-such-dir', 'translate.user.js') });
+  const r = await s.req({ path: '/api/settings', headers: s.auth() });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.meta.userscriptVersion, null);
+});
+
+test('subtitles 設定：PUT 巢狀部分更新只改送來的欄位、color 存小寫；非法值 400 附明細且檔案不變', async (t) => {
+  const s = await startServer(t);
+  const defaults = defaultConfig().subtitles;
+  const g0 = await s.req({ path: '/api/settings', headers: s.auth() });
+  assert.deepEqual(g0.json.settings.subtitles, defaults);
+
+  const p1 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.sameOrigin(), body: { subtitles: { offsetMs: 200 } } });
+  assert.equal(p1.status, 200, p1.text);
+  assert.deepEqual(p1.json.settings.subtitles, { ...defaults, offsetMs: 200 });
+
+  const p2 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.sameOrigin(), body: { subtitles: { translation: { color: '#FFCC00' } } } });
+  assert.equal(p2.status, 200, p2.text);
+  const expected = { ...defaults, offsetMs: 200, translation: { ...defaults.translation, color: '#ffcc00' } };
+  assert.deepEqual(p2.json.settings.subtitles, expected);
+  assert.deepEqual(JSON.parse(fs.readFileSync(s.configPath, 'utf8')).subtitles, expected);
+  assert.deepEqual((await s.req({ path: '/api/settings', headers: s.auth() })).json.settings.subtitles, expected);
+
+  const before = fs.readFileSync(s.configPath);
+  const bad = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { subtitles: { bottomPercent: 41, source: { color: 'red', fontPercent: 201 } } } });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.error.code, 'INVALID_SETTINGS');
+  assert.deepEqual(bad.json.error.details.map((d) => d.path).sort(), ['subtitles.bottomPercent', 'subtitles.source.color', 'subtitles.source.fontPercent']);
+  assert.deepEqual(bad.json.error.details.find((d) => d.path === 'subtitles.bottomPercent'), { path: 'subtitles.bottomPercent', message: '必須是 0 到 40 之間的整數' });
+  const unknown = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { subtitles: { size: 3, translation: { font: 'x' } } } });
+  assert.equal(unknown.status, 400);
+  assert.deepEqual(unknown.json.error.details, [
+    { path: 'subtitles.size', message: '不認得的欄位' },
+    { path: 'subtitles.translation.font', message: '不認得的欄位' },
+  ]);
+  assert.deepEqual(fs.readFileSync(s.configPath), before, '非法值不改 config.json');
+});
+
+test('翻譯 context：不合法 400；有前文時提示詞多一段前文、快取鍵不同；空陣列與沒帶共用快取', async (t) => {
+  const s = await startServer(t);
+  const post = (body) => s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body });
+
+  for (const [context, re] of [
+    [Array.from({ length: 11 }, () => ({ text: 'a' })), /context 最多 10 句/],
+    [[{ text: 'a'.repeat(2001) }], /context 合計最多 2000 字元/],
+    [[{ text: 1 }], /context\[0\]\.text 必須是非空字串/],
+    [[{ text: '' }], /context\[0\]\.text 必須是非空字串/],
+    ['x', /context 必須是陣列/],
+  ]) {
+    const r = await post(subsBody(CUES, { context }));
+    assert.equal(r.status, 400, JSON.stringify(context).slice(0, 80));
+    assert.equal(r.json.error.code, 'INVALID_REQUEST');
+    assert.match(r.json.error.message, re);
+  }
+  assert.equal(s.launches('json').length, 0, '不合法的請求沒有啟動 claude');
+
+  const a = await post(subsBody(CUES));
+  assert.equal(a.headers['x-cache'], 'MISS');
+  const b = await post(subsBody(CUES, { context: [] }));
+  assert.equal(b.headers['x-cache'], 'HIT', '空陣列等同沒帶');
+  const c = await post(subsBody(CUES, { context: [{ text: '（フリーレン）行こう' }] }));
+  assert.equal(c.status, 200, c.text);
+  assert.equal(c.headers['x-cache'], 'MISS', '前文不同就是不同快取');
+  assert.deepEqual(c.json, a.json, '回傳只有 cues 的譯文');
+  const d = await post(subsBody(CUES, { context: [{ text: '（フリーレン）行こう' }] }));
+  assert.equal(d.headers['x-cache'], 'HIT');
+
+  const rows = s.launches('json');
+  assert.equal(rows.length, 2);
+  assert.ok(!rows[0].prompt.includes('<context>'));
+  assert.ok(rows[1].prompt.includes('<context>\n["（フリーレン）行こう"]\n</context>'));
+  assert.ok(rows[1].prompt.indexOf('<context>') < rows[1].prompt.indexOf('<input>\n'));
+  const sp = rows[1].argv[rows[1].argv.indexOf('--system-prompt') + 1];
+  assert.ok(!sp.includes('行こう'), '前文不進系統提示');
 });
 
 test('收尾：log 與回應都不含 token；所有假替身行程都已結束', async () => {

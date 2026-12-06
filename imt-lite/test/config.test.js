@@ -281,3 +281,163 @@ test('uiLang：store.update 接受三個合法值並寫檔；非法值拒絕、�
   assert.equal(JSON.stringify(store.get()), beforeMem);
   assert.equal(store.get().general.uiLang, 'ja');
 });
+
+// ---------------------------------------------------------------------------
+// 影片字幕 subtitles 設定區
+// ---------------------------------------------------------------------------
+
+const SUBTITLES_DEFAULT = {
+  primeVideo: true,
+  skipIfTargetLang: true,
+  offsetMs: 0,
+  bottomPercent: 10,
+  translation: { fontPercent: 100, color: '#ffffff', bgOpacity: 60 },
+  source: { fontPercent: 80, color: '#d0d0d0', bgOpacity: 60 },
+};
+
+function validBase() {
+  const c = defaultConfig();
+  c.token = 'x'.repeat(64);
+  return c;
+}
+
+// 只改一個欄位後驗證：回傳錯誤路徑清單與正規化後的值
+function checkOne(patch) {
+  const r = validateSettings(deepMerge(validBase(), { subtitles: patch }));
+  return { paths: r.errors.map((e) => e.path), value: r.value, errors: r.errors };
+}
+
+test('subtitles：預設值完整、首次建檔即寫入、公開設定帶出', async () => {
+  assert.deepEqual(defaultConfig().subtitles, SUBTITLES_DEFAULT);
+  assert.deepEqual(validateSettings(validBase()).errors, []);
+  const p = freshPath('subs-create');
+  const { config } = await loadOrCreateConfig(p);
+  assert.deepEqual(config.subtitles, SUBTITLES_DEFAULT);
+  assert.deepEqual(JSON.parse(fs.readFileSync(p, 'utf8')).subtitles, SUBTITLES_DEFAULT);
+  assert.deepEqual(toPublicSettings(config).subtitles, SUBTITLES_DEFAULT);
+});
+
+test('subtitles：舊設定檔缺整區或缺部分欄位 → 記憶體補預設、既有值保留、檔案不改寫', async () => {
+  const a = freshPath('subs-old-none');
+  const textA = JSON.stringify({ token: 'a'.repeat(64), general: { uiLang: 'en' } });
+  fs.writeFileSync(a, textA);
+  const ra = await loadOrCreateConfig(a);
+  assert.deepEqual(ra.config.subtitles, SUBTITLES_DEFAULT);
+  assert.equal(ra.config.general.uiLang, 'en');
+  assert.equal(fs.readFileSync(a, 'utf8'), textA, '只補在記憶體，與 uiLang 的補法相同');
+
+  const b = freshPath('subs-old-partial');
+  fs.writeFileSync(b, JSON.stringify({
+    token: 'b'.repeat(64),
+    subtitles: { offsetMs: -1500, translation: { color: '#ABCDEF' } },
+  }));
+  const rb = await loadOrCreateConfig(b);
+  assert.deepEqual(rb.config.subtitles, {
+    ...SUBTITLES_DEFAULT,
+    offsetMs: -1500,
+    translation: { fontPercent: 100, color: '#abcdef', bgOpacity: 60 },
+  });
+});
+
+test('subtitles：舊設定檔的 subtitles 值不合法 → 啟動時丟錯並指出路徑', async () => {
+  const p = freshPath('subs-old-bad');
+  fs.writeFileSync(p, JSON.stringify({ token: 'c'.repeat(64), subtitles: { bottomPercent: 99 } }));
+  await assert.rejects(loadOrCreateConfig(p), (err) => {
+    assert.equal(err.code, 'INVALID_SETTINGS');
+    assert.deepEqual(err.details.map((d) => d.path), ['subtitles.bottomPercent']);
+    return true;
+  });
+});
+
+test('subtitles：布林欄位只收 true／false', () => {
+  for (const key of ['primeVideo', 'skipIfTargetLang']) {
+    for (const v of [true, false]) assert.deepEqual(checkOne({ [key]: v }).paths, [], `${key}=${v}`);
+    for (const v of ['true', 1, 0, null, {}]) {
+      const r = checkOne({ [key]: v });
+      assert.deepEqual(r.paths, [`subtitles.${key}`], `${key}=${JSON.stringify(v)}`);
+      assert.equal(r.errors[0].message, '必須是布林值（true 或 false）');
+    }
+  }
+});
+
+test('subtitles：整數欄位的上下限、超出與型別錯', () => {
+  for (const [key, min, max] of [['offsetMs', -10000, 10000], ['bottomPercent', 0, 40]]) {
+    for (const v of [min, max]) assert.deepEqual(checkOne({ [key]: v }).paths, [], `${key}=${v}`);
+    for (const v of [min - 1, max + 1, 1.5, '5', null, NaN]) {
+      const r = checkOne({ [key]: v });
+      assert.deepEqual(r.paths, [`subtitles.${key}`], `${key}=${JSON.stringify(v)}`);
+      assert.equal(r.errors[0].message, `必須是 ${min} 到 ${max} 之間的整數`);
+    }
+  }
+  for (const group of ['translation', 'source']) {
+    for (const [key, min, max] of [['fontPercent', 50, 200], ['bgOpacity', 0, 100]]) {
+      for (const v of [min, max]) assert.deepEqual(checkOne({ [group]: { [key]: v } }).paths, [], `${group}.${key}=${v}`);
+      for (const v of [min - 1, max + 1, 99.5, '80', null]) {
+        const r = checkOne({ [group]: { [key]: v } });
+        assert.deepEqual(r.paths, [`subtitles.${group}.${key}`], `${group}.${key}=${JSON.stringify(v)}`);
+        assert.equal(r.errors[0].message, `必須是 ${min} 到 ${max} 之間的整數`);
+      }
+    }
+  }
+});
+
+test('subtitles：color 只收 # 加 6 位十六進位，大小寫都收、存成小寫', () => {
+  for (const group of ['translation', 'source']) {
+    for (const [v, stored] of [['#000000', '#000000'], ['#FFCC00', '#ffcc00'], ['#aBcDeF', '#abcdef']]) {
+      const r = checkOne({ [group]: { color: v } });
+      assert.deepEqual(r.paths, [], v);
+      assert.equal(r.value.subtitles[group].color, stored);
+    }
+    for (const v of ['#fff', 'ffffff', '#fffffff', '#ggg000', 'red', 'rgb(0,0,0)', ' #ffffff', '#ffffff ', '', 123, null]) {
+      const r = checkOne({ [group]: { color: v } });
+      assert.deepEqual(r.paths, [`subtitles.${group}.color`], JSON.stringify(v));
+      assert.match(r.errors[0].message, /# 加 6 位十六進位/);
+    }
+  }
+});
+
+test('subtitles：區塊本身不是物件 → 錯誤路徑指到該區塊', () => {
+  for (const v of [null, 5, [], 'x']) {
+    const whole = validateSettings({ ...validBase(), subtitles: v });
+    assert.deepEqual(whole.errors.map((e) => e.path), ['subtitles'], JSON.stringify(v));
+    const c = validBase();
+    c.subtitles.translation = v;
+    assert.deepEqual(validateSettings(c).errors.map((e) => e.path), ['subtitles.translation'], JSON.stringify(v));
+  }
+});
+
+test('subtitles：sanitizePatch 放行巢狀已知欄位、拒絕未知欄位與型別錯的區塊', () => {
+  const ok = sanitizePatch({ subtitles: { offsetMs: 200, translation: { color: '#ffcc00' } } });
+  assert.deepEqual(ok.errors, []);
+  assert.deepEqual(ok.patch, { subtitles: { offsetMs: 200, translation: { color: '#ffcc00' } } });
+  const bad = sanitizePatch({ subtitles: { foo: 1, source: { size: 3 }, translation: 'big' } });
+  assert.deepEqual(bad.errors.map((e) => e.path).sort(), ['subtitles.foo', 'subtitles.source.size', 'subtitles.translation']);
+  assert.deepEqual(sanitizePatch({ subtitles: 3 }).errors.map((e) => e.path), ['subtitles']);
+});
+
+test('subtitles：store.update 巢狀部分更新只改送來的欄位；非法值拒絕、磁碟與記憶體不變', async () => {
+  const { p, store } = await makeStore('subs-update');
+  await store.update({ subtitles: { offsetMs: 200 } });
+  assert.deepEqual(store.get().subtitles, { ...SUBTITLES_DEFAULT, offsetMs: 200 });
+  await store.update({ subtitles: { translation: { color: '#FFCC00' } } });
+  const expected = {
+    ...SUBTITLES_DEFAULT,
+    offsetMs: 200,
+    translation: { fontPercent: 100, color: '#ffcc00', bgOpacity: 60 },
+  };
+  assert.deepEqual(store.get().subtitles, expected);
+  assert.deepEqual(JSON.parse(fs.readFileSync(p, 'utf8')).subtitles, expected);
+  assert.ok(Object.isFrozen(store.get().subtitles.translation));
+
+  const beforeDisk = fs.readFileSync(p);
+  for (const patch of [
+    { subtitles: { offsetMs: 10001 } },
+    { subtitles: { source: { fontPercent: 49 } } },
+    { subtitles: { translation: { color: '#fff' } } },
+    { subtitles: { primeVideo: 'no' } },
+  ]) {
+    await assert.rejects(store.update(patch), (err) => err.code === 'INVALID_SETTINGS' && err.details.length === 1, JSON.stringify(patch));
+  }
+  assert.deepEqual(fs.readFileSync(p), beforeDisk);
+  assert.deepEqual(store.get().subtitles, expected);
+});

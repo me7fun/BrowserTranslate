@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 測試用仿真字幕：內容、人名、台詞全是自己編的，不是任何作品的字幕。 -->
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:tts="http://www.w3.org/ns/ttml#styling" xmlns:ttp="http://www.w3.org/ns/ttml#parameter" ttp:version="2" xml:lang="jp">
+  <head>
+    <styling>
+      <style xml:id="s2" tts:fontSize="100%" tts:color="white"/>
+      <style xml:id="rbQ7x_c" tts:ruby="container" tts:rubyPosition="before"/>
+      <style xml:id="k3-base" tts:ruby="base"/>
+      <style xml:id="zz9.txt" tts:ruby="text" tts:fontSize="50%"/>
+    </styling>
+    <layout>
+      <region xml:id="下段" tts:origin="10% 80%" tts:extent="80% 15%"/>
+      <region xml:id="縦書き右" tts:origin="85% 10%" tts:extent="10% 80%" tts:writingMode="tbrl"/>
+    </layout>
+  </head>
+  <body>
+    <div>
+      <p begin="00:00:01.000" end="00:00:03.500"><span style="s2">♪～</span></p>
+      <p begin="00:00:04.000" end="00:00:06.000"><span style="s2">（波の音）</span></p>
+      <p begin="00:00:06.500" end="00:00:09.000"><span style="s2">（ハルカ）<br/>おはよう　トオル</span></p>
+      <p begin="00:00:09.200" end="00:00:12.000"><span style="s2"><span style="rbQ7x_c"><span style="k3-base">灯台</span><span style="zz9.txt">とうだい</span></span>の掃除は終わった？</span></p>
+      <p begin="00:00:12.500" end="00:00:15.000"><span style="s2">（トオル）<br/>まだだよ</span></p>
+      <p begin="00:00:13.000" end="00:00:14.500" region="縦書き右"><span style="s2">第一話　灯台の朝</span></p>
+      <p begin="00:00:15.500" end="00:00:18.000"><span style="s2">塩 &amp; こしょう<br/>&lt;どっちがいい？&gt;</span></p>
+      <p begin="00:00:18.500" end="00:00:21.000"><span style="s2">   </span></p>
+      <p begin="00:00:21.500" end="00:00:24.000"><span style="s2">（ハルカ）<br/><span style="rbQ7x_c"><span style="k3-base">嵐</span><span style="zz9.txt">あらし</span></span>が来る前に<br/><span style="rbQ7x_c"><span style="k3-base">窓</span><span style="zz9.txt"><span style="s2">まど</span></span></span>を閉めないと</span></p>
+      <p begin="00:00:24.000" end="00:00:26.000"><span style="s2">&quot;約束&quot;だからね</span></p>
+      <p begin="00:00:26.500" end="00:00:29.000"><span style="s2">（鐘の音）</span></p>
+      <p begin="00:00:29.000" end="00:00:32.000"><span style="s2">（トオル）<br/>鐘が三回　鳴ったら</span></p>
+      <p begin="00:00:30.000" end="00:00:31.500" region="縦書き右"><span style="s2">港町　ミナトベ</span></p>
+      <p begin="00:00:32.500" end="00:00:35.000"><span style="s2">&#x266A;&#12316;</span></p>
+      <p begin="00:00:35.500" end="00:00:38.000"><span style="s2"><span style="rbQ7x_c"><span style="k3-base">星</span><span style="zz9.txt">ほし</span></span>の<span style="rbQ7x_c"><span style="k3-base">地図</span><span style="zz9.txt">ちず</span></span>を<br/><span style="rbQ7x_c"><span style="k3-base">見</span><span style="zz9.txt">み</span></span>つけたんだ</span></p>
+      <p begin="00:00:38.500" end="00:00:41.000" region="下段"><span style="s2">（ハルカ）<br/>本当に？</span></p>
+      <p begin="00:00:41.500" end="00:00:44.000"><span style="s2">うん　ここに&apos;北の岬&apos;って</span></p>
+      <p begin="00:00:44.000" end="00:00:47.000"><span style="s2">（風の音）</span></p>
+      <p begin="00:00:45.000" end="00:00:46.500"><span style="s2">（トオル）<br/>行ってみよう</span></p>
+      <p begin="00:00:47.500" end="00:00:50.000"><span style="s2">（ハルカ）<br/>待って！</span></p>
+      <p begin="00:00:50.500" end="00:00:53.000"><span style="s2">明日の朝　潮が引いてからだよ</span></p>
+      <p begin="00:00:53.500" end="00:00:56.000"><span style="s2">（トオル）<br/>わかった</span></p>
+      <p begin="00:00:56.500" end="00:00:59.000"><span style="s2">（足音）</span></p>
+      <p begin="00:00:59.500" end="00:01:02.000"><span style="s2">♪～</span></p>
+    </div>
+  </body>
+</tt>

@@ -43,6 +43,16 @@ function sendJson(res, status, body, headers = {}) {
   res.end(text);
 }
 
+// 從瀏覽器腳本標頭（// ==UserScript== … // ==/UserScript==）讀出 @version；讀不到回 null。
+const USERSCRIPT_HEADER_RE = /^\/\/[ \t]*==UserScript==[ \t]*\r?$([\s\S]*?)^\/\/[ \t]*==\/UserScript==/m;
+const USERSCRIPT_VERSION_RE = /^\/\/[ \t]*@version[ \t]+([0-9A-Za-z][0-9A-Za-z.+-]{0,63})[ \t]*\r?$/m;
+function parseUserscriptVersion(text) {
+  const header = USERSCRIPT_HEADER_RE.exec(text);
+  if (!header) return null;
+  const m = USERSCRIPT_VERSION_RE.exec(header[1]);
+  return m ? m[1] : null;
+}
+
 function errorBody(code, message, details) {
   const error = { code, message };
   if (details && details.length) error.details = details;
@@ -54,6 +64,7 @@ async function createServer(options = {}) {
     configPath = path.join(__dirname, 'config.json'),
     cacheDir = path.join(__dirname, 'cache'),
     settingsHtmlPath = path.join(__dirname, 'settings.html'),
+    userscriptPath = path.join(__dirname, 'userscript', 'translate.user.js'),
     port: portOverride,
     log = defaultLog,
     resolveCommand: injectedResolve,
@@ -199,8 +210,18 @@ async function createServer(options = {}) {
     sendJson(res, 200, { cues: out.cues }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
   }
 
-  function handleGetSettings(req, res) {
-    apiAuth(req);
+  // 每次從磁碟讀（腳本改版不用重啟）；任何讀檔或解析失敗都只回 null，不讓 /api/settings 出錯
+  async function readUserscriptVersion() {
+    try {
+      return parseUserscriptVersion(await fs.promises.readFile(userscriptPath, 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+
+  async function handleGetSettings(req, res) {
+    apiAuth(req); // 授權檢查一定在任何 await 之前
+    const userscriptVersion = await readUserscriptVersion();
     sendJson(res, 200, {
       settings: toPublicSettings(store.get()),
       meta: {
@@ -209,6 +230,7 @@ async function createServer(options = {}) {
         allowedModels: [...ALLOWED_MODELS],
         targetLangs: [...TARGET_LANGS],
         uiLangs: [...UI_LANGS],
+        userscriptVersion,
       },
     });
   }
@@ -287,10 +309,37 @@ async function createServer(options = {}) {
     res.end(html);
   }
 
+  // 瀏覽器腳本下載：不需通行碼（Tampermonkey 安裝是一般導覽，帶不了標頭；檔案是原始碼、不含機密）。
+  // Host 檢查在 handle() 照舊；固定路徑；每次從磁碟讀；@downloadURL／@updateURL 的 port 換成實際監聽的 port。
+  async function handleUserscript(req, res) {
+    let text;
+    try {
+      text = await fs.promises.readFile(userscriptPath, 'utf8');
+    } catch (e) {
+      if (e.code === 'ENOENT') {
+        throw new HttpError(404, 'USERSCRIPT_MISSING', '瀏覽器腳本檔 userscript/translate.user.js 不存在，請確認 imt-lite 資料夾是否完整');
+      }
+      throw e;
+    }
+    text = text.replace(
+      /^(\/\/[ \t]*@(?:downloadURL|updateURL)[ \t]+http:\/\/127\.0\.0\.1:)\d+(?=\/)/gm,
+      (_, prefix) => `${prefix}${listeningPort}`,
+    );
+    const body = Buffer.from(text, 'utf8');
+    res.writeHead(200, {
+      'Content-Type': 'text/javascript; charset=utf-8',
+      'Content-Length': body.length,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end(body);
+  }
+
   const routes = {
     '/health': { GET: handleHealth },
     '/translate/subtitles': { POST: handleTranslateSubtitles },
     '/settings': { GET: handleSettingsPage },
+    '/userscript/translate.user.js': { GET: handleUserscript },
     '/api/settings': { GET: handleGetSettings, PUT: handlePutSettings },
     '/api/status': { GET: handleStatus },
     '/api/cache/clear': { POST: handleCacheClear },
@@ -405,7 +454,7 @@ async function createServer(options = {}) {
   };
 }
 
-module.exports = { createServer };
+module.exports = { createServer, parseUserscriptVersion };
 
 if (require.main === module) {
   createServer().then((srv) => {

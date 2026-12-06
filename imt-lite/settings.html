@@ -422,6 +422,57 @@
     background: var(--c-surface-muted);
   }
   .imt-actions { display: flex; justify-content: flex-end; gap: 12px; margin-left: auto; }
+  a.imt-btn { text-decoration: none; }
+
+  /* ---------- 影片字幕頁 ---------- */
+  /* 卡片內的小分組（譯文／原文／位置）：標題與第一列之間 8px，列與列之間沿用卡片的 24px */
+  .imt-group { display: flex; flex-direction: column; gap: 24px; }
+  .imt-group-title {
+    margin: 0 0 -16px;
+    font-size: 12px; line-height: 18px; font-weight: 500;
+    color: var(--c-muted);
+  }
+  /* 顏色：原生色彩選擇器＋顯示 #rrggbb 的文字 */
+  .imt-color {
+    width: 40px; height: 32px; padding: 3px;
+    border: 1px solid var(--c-control-border); border-radius: 8px;
+    background: var(--c-surface);
+    cursor: pointer;
+  }
+  .imt-color::-webkit-color-swatch-wrapper { padding: 0; }
+  .imt-color::-webkit-color-swatch { border: none; border-radius: 5px; }
+  .imt-color::-moz-color-swatch { border: none; border-radius: 5px; }
+  .imt-color-code { width: 64px; color: var(--c-secondary); text-align: right; }
+  /* 即時預覽：模擬 16:9 的影片畫面（深淺色主題都是深底）；寬度跟著卡片，不會撐出水平捲軸 */
+  .imt-pv {
+    position: relative; overflow: hidden;
+    width: 100%; aspect-ratio: 16 / 9;
+    border-radius: 8px;
+    background: linear-gradient(180deg, #34404f 0%, #1f252e 55%, #0e1014 100%);
+    container-type: inline-size;
+  }
+  .imt-pv-stack {
+    position: absolute; left: 4%; right: 4%; bottom: 10%;
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    text-align: center;
+  }
+  /* 字級：100% 時約為畫面寬度的 2.6%（--fs 由程式依設定寫入） */
+  .imt-pv-line {
+    --fs: 1;
+    max-width: 100%;
+    font-size: calc(2.6cqw * var(--fs));
+    line-height: 1.35;
+    font-family: "Segoe UI", system-ui, sans-serif;
+  }
+  .imt-pv-line > span {
+    padding: .1em .4em; border-radius: 4px;
+    -webkit-box-decoration-break: clone; box-decoration-break: clone;
+  }
+  /* 字幕文字依語言指定字體：日文字體要排在任何中文字體前面（中文字體也有這些漢字，排前面會用中文字形畫） */
+  .imt-pv-line[lang="ja"] { font-family: "Segoe UI", "Yu Gothic UI", "Meiryo", "Hiragino Sans", sans-serif; }
+  .imt-pv-line[lang="zh-Hant-TW"] { font-family: "Segoe UI", "Microsoft JhengHei", "PingFang TC", sans-serif; }
+  .imt-pv-line[lang="zh-Hans-CN"] { font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif; }
+  .imt-pv-line[lang="ko"] { font-family: "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
 
   /* ---------- 載入中／整頁錯誤 ---------- */
   .imt-loader { padding: 48px 0; text-align: center; color: var(--c-muted); }
@@ -478,6 +529,8 @@
       </div>
       <div class="imt-nav-group">
         <h2 class="imt-nav-title" data-i18n="nav.groupServices"></h2>
+        <!-- 伺服器有 settings.subtitles 才顯示（舊伺服器沒有這區） -->
+        <a class="imt-nav-item" href="#subtitles" data-page="subtitles" id="nav-subtitles" hidden><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-cc"/></svg><span data-i18n="nav.subtitles"></span></a>
         <a class="imt-nav-item" href="#models" data-page="models"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chip"/></svg><span data-i18n="nav.models"></span></a>
       </div>
       <div class="imt-nav-group">
@@ -594,6 +647,136 @@
             </div>
           </div>
           <div class="imt-status" id="st-sites" role="status" aria-live="polite"></div>
+        </section>
+      </div>
+
+      <!-- ========== 影片字幕（伺服器有 settings.subtitles 才顯示） ========== -->
+      <div id="page-subtitles" class="imt-page" data-page="subtitles" hidden>
+        <section aria-labelledby="h-sub-pv">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-sub-pv" data-i18n="sub.pvTitle"></h2>
+            <p class="imt-sec-desc" data-i18n="sub.pvDesc"></p>
+          </div></div>
+          <div class="imt-card">
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-sub-pv" data-i18n="sub.pvEnableTitle"></div>
+                <div class="imt-row-desc" data-i18n="sub.pvEnableDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-sub-pv" role="switch" aria-checked="false" aria-labelledby="lbl-sub-pv"></button>
+              </div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-sub-skip" data-i18n="sub.skipTitle"></div>
+                <div class="imt-row-desc" data-i18n="sub.skipDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-sub-skip" role="switch" aria-checked="false" aria-labelledby="lbl-sub-skip"></button>
+              </div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-sub-pv" role="status" aria-live="polite"></div>
+        </section>
+
+        <section aria-labelledby="h-sub-style">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-sub-style" data-i18n="sub.styleTitle"></h2>
+            <p class="imt-sec-desc" data-i18n="sub.styleDesc"></p>
+          </div></div>
+          <div class="imt-card">
+            <!-- 預覽只反映目前的設定與輸入中的值，不存檔 -->
+            <div class="imt-pv" id="sub-preview" role="img" data-i18n-aria-label="sub.previewAria">
+              <div class="imt-pv-stack" id="sub-pv-stack">
+                <div class="imt-pv-line" id="sub-pv-tr"><span id="sub-pv-tr-text"></span></div>
+                <div class="imt-pv-line" id="sub-pv-src" lang="ja"><span id="sub-pv-src-text" data-i18n="sub.previewSource"></span></div>
+              </div>
+            </div>
+
+            <div class="imt-group" role="group" aria-labelledby="h-sub-tr">
+              <h3 class="imt-group-title" id="h-sub-tr" data-i18n="sub.groupTr"></h3>
+              <div class="imt-row">
+                <div class="imt-row-text">
+                  <div class="imt-row-title" id="lbl-sub-tr-font" data-i18n="sub.fontTitle"></div>
+                  <div class="imt-row-desc" data-i18n="sub.fontDesc"></div>
+                </div>
+                <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-sub-tr-font" min="50" max="200" step="10" inputmode="numeric" aria-labelledby="h-sub-tr lbl-sub-tr-font"></div>
+              </div>
+              <div class="imt-row">
+                <div class="imt-row-text">
+                  <div class="imt-row-title" id="lbl-sub-tr-color" data-i18n="sub.colorTitle"></div>
+                </div>
+                <div class="imt-row-ctl">
+                  <code class="imt-color-code" id="sub-tr-color-text" aria-hidden="true"></code>
+                  <input type="color" class="imt-color" id="in-sub-tr-color" aria-labelledby="h-sub-tr lbl-sub-tr-color">
+                </div>
+              </div>
+              <div class="imt-row">
+                <div class="imt-row-text">
+                  <div class="imt-row-title" id="lbl-sub-tr-bg" data-i18n="sub.bgTitle"></div>
+                  <div class="imt-row-desc" data-i18n="sub.bgDesc"></div>
+                </div>
+                <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-sub-tr-bg" min="0" max="100" step="10" inputmode="numeric" aria-labelledby="h-sub-tr lbl-sub-tr-bg"></div>
+              </div>
+            </div>
+
+            <div class="imt-group" role="group" aria-labelledby="h-sub-src">
+              <h3 class="imt-group-title" id="h-sub-src" data-i18n="sub.groupSrc"></h3>
+              <div class="imt-row">
+                <div class="imt-row-text">
+                  <div class="imt-row-title" id="lbl-sub-src-font" data-i18n="sub.fontTitle"></div>
+                  <div class="imt-row-desc" data-i18n="sub.fontDesc"></div>
+                </div>
+                <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-sub-src-font" min="50" max="200" step="10" inputmode="numeric" aria-labelledby="h-sub-src lbl-sub-src-font"></div>
+              </div>
+              <div class="imt-row">
+                <div class="imt-row-text">
+                  <div class="imt-row-title" id="lbl-sub-src-color" data-i18n="sub.colorTitle"></div>
+                </div>
+                <div class="imt-row-ctl">
+                  <code class="imt-color-code" id="sub-src-color-text" aria-hidden="true"></code>
+                  <input type="color" class="imt-color" id="in-sub-src-color" aria-labelledby="h-sub-src lbl-sub-src-color">
+                </div>
+              </div>
+              <div class="imt-row">
+                <div class="imt-row-text">
+                  <div class="imt-row-title" id="lbl-sub-src-bg" data-i18n="sub.bgTitle"></div>
+                  <div class="imt-row-desc" data-i18n="sub.bgDesc"></div>
+                </div>
+                <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-sub-src-bg" min="0" max="100" step="10" inputmode="numeric" aria-labelledby="h-sub-src lbl-sub-src-bg"></div>
+              </div>
+            </div>
+
+            <div class="imt-group" role="group" aria-labelledby="h-sub-pos">
+              <h3 class="imt-group-title" id="h-sub-pos" data-i18n="sub.groupPos"></h3>
+              <div class="imt-row">
+                <div class="imt-row-text">
+                  <div class="imt-row-title" id="lbl-sub-bottom" data-i18n="sub.bottomTitle"></div>
+                  <div class="imt-row-desc" data-i18n="sub.bottomDesc"></div>
+                </div>
+                <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-sub-bottom" min="0" max="40" step="1" inputmode="numeric" aria-labelledby="lbl-sub-bottom"></div>
+              </div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-sub-style" role="status" aria-live="polite"></div>
+        </section>
+
+        <section aria-labelledby="h-sub-time">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-sub-time" data-i18n="sub.timeTitle"></h2>
+            <p class="imt-sec-desc" data-i18n="sub.timeDesc"></p>
+          </div></div>
+          <div class="imt-card">
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-sub-offset" data-i18n="sub.offsetTitle"></div>
+                <div class="imt-row-desc" data-i18n="sub.offsetDesc"></div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-sub-offset" min="-10000" max="10000" step="100" aria-labelledby="lbl-sub-offset"></div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-sub-time" role="status" aria-live="polite"></div>
         </section>
       </div>
 
@@ -725,6 +908,16 @@
             </div>
             <div class="imt-row">
               <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-us" data-i18n="us.title"></div>
+                <div class="imt-row-desc" id="us-state"></div>
+                <div class="imt-row-desc" id="us-help" data-i18n="us.help"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <a class="imt-btn" id="us-install" href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.install"></a>
+              </div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-conc" data-i18n="conn.concTitle"></div>
                 <div class="imt-row-desc" data-i18n="conn.concDesc"></div>
               </div>
@@ -800,6 +993,7 @@
       "nav.groupBasic": "基礎功能",
       "nav.general": "基本設定",
       "nav.groupServices": "服務與功能",
+      "nav.subtitles": "影片字幕",
       "nav.models": "模型",
       "nav.groupMore": "更多",
       "nav.server": "伺服器",
@@ -809,7 +1003,7 @@
       "fatal.retry": "重試",
 
       "prefs.title": "通用偏好",
-      "prefs.desc": "目標語言會先存起來，等字幕功能上線後才生效；介面語言與外觀選了就立即套用。",
+      "prefs.desc": "目標語言會套用到 Prime Video 的字幕翻譯；介面語言與外觀選了就立即套用。",
       "prefs.targetTitle": "預設目標語言",
       "prefs.targetDesc": "要把內容翻成哪一種語言",
       "prefs.uiLangTitle": "介面語言",
@@ -821,7 +1015,7 @@
       "theme.dark": "深色",
 
       "reading.title": "閱讀方式",
-      "reading.desc": "這些設定會先存起來，等字幕功能上線後才生效。",
+      "reading.desc": "套用到 Prime Video 的字幕；改完重新整理 Prime Video 後生效。",
       "reading.dualTitle": "雙語對照",
       "reading.dualDesc": "原文和譯文一起顯示",
       "reading.translationTitle": "僅顯示譯文",
@@ -829,12 +1023,12 @@
       "reading.orderTitle": "原譯文順序",
       "reading.orderDesc": "雙語對照時，譯文和原文哪一個放上面",
       "reading.learningTitle": "開啟學習模式",
-      "reading.learningDesc": "譯文先模糊遮住，游標移過去才顯示",
+      "reading.learningDesc": "譯文先模糊遮住，游標移過去才顯示（尚未生效）",
       "order.translationFirst": "譯文在上",
       "order.sourceFirst": "原文在上",
 
       "sites.title": "停用的網站",
-      "sites.desc": "在這些網站上不啟動翻譯。清單會先存起來，等字幕功能上線後才生效。",
+      "sites.desc": "在這些網站上不啟動翻譯；改完重新整理該網頁後生效。",
       "sites.placeholder": "輸入網址或網域，例如 example.com",
       "sites.add": "新增",
       "sites.empty": "目前沒有停用的網站。",
@@ -844,6 +1038,31 @@
       "sites.errLong": "網址太長了，最多 {max} 個字元。",
       "sites.errDup": "這個網址已經在清單裡了。",
       "sites.errMax": "清單最多 {max} 筆。",
+
+      "sub.pvTitle": "Prime Video",
+      "sub.pvDesc": "播放時把字幕翻成預設目標語言，疊在影片上。改完重新整理 Prime Video 後生效。",
+      "sub.pvEnableTitle": "在 Prime Video 翻譯字幕",
+      "sub.pvEnableDesc": "需要先安裝瀏覽器腳本（見「伺服器」分頁），並在播放器打開字幕",
+      "sub.skipTitle": "字幕本身已是目標語言時略過",
+      "sub.skipDesc": "例如目標語言是繁體中文、字幕也是中文時，不翻譯也不疊字幕",
+      "sub.styleTitle": "字幕外觀",
+      "sub.styleDesc": "預覽會跟著下面的設定即時變化；數字改完按 Enter 或點別的地方就會儲存。",
+      "sub.previewAria": "字幕外觀預覽",
+      "sub.previewSource": "この旅が終わるまで、ずっとそばにいるよ。",
+      "sub.groupTr": "譯文",
+      "sub.groupSrc": "原文",
+      "sub.groupPos": "位置",
+      "sub.fontTitle": "字級（%）",
+      "sub.fontDesc": "100 為標準大小（50–200）",
+      "sub.colorTitle": "文字顏色",
+      "sub.bgTitle": "底色不透明度（%）",
+      "sub.bgDesc": "0 為沒有底色，100 為不透明的黑底（0–100）",
+      "sub.bottomTitle": "離底部的距離（%）",
+      "sub.bottomDesc": "字幕下緣到影片底部的距離，以影片高度計算（0–40）",
+      "sub.timeTitle": "時間",
+      "sub.timeDesc": "插廣告等情況造成字幕和畫面對不上時，可以在這裡手動調整。",
+      "sub.offsetTitle": "時間軸偏移（毫秒）",
+      "sub.offsetDesc": "正數讓字幕延後出現、負數讓字幕提早出現；1000 毫秒＝1 秒（-10000–10000）",
 
       "models.title": "模型",
       "models.desc": "翻譯一律由這台電腦上的 Claude Code 執行；這裡選的是每種用途要用哪個模型。",
@@ -935,6 +1154,15 @@
       "token.none": "（沒有通行碼）",
       "token.copied": "通行碼已複製",
       "token.copyFailed": "複製失敗，請按「顯示」後手動選取複製。",
+      "us.title": "瀏覽器腳本",
+      "us.help": "需要先在瀏覽器安裝 Tampermonkey。按下按鈕後 Tampermonkey 會開啟確認頁，按「安裝」即可。",
+      "us.install": "安裝／更新腳本",
+      "us.installed": "已安裝 {v}",
+      "us.notDetected": "未偵測到（裝好後重新整理這一頁）",
+      "us.update": "有新版 {latest}（目前 {current}）",
+      "us.newer": "已安裝 {current}（伺服器上的是 {latest}）",
+      "us.noServe": "這個伺服器沒有提供腳本檔",
+      "us.noServeInstalled": "已安裝 {v}；這個伺服器沒有提供腳本檔",
 
       "cache.title": "快取",
       "cache.desc": "翻過的內容會存成快取，同樣的內容再翻時直接用，不必再呼叫 Claude。",
@@ -1002,6 +1230,17 @@
       "field.general.learningMode": "學習模式",
       "field.general.disabledSites": "停用的網站",
       "field.general": "基本設定",
+      "field.subtitles.primeVideo": "在 Prime Video 翻譯字幕",
+      "field.subtitles.skipIfTargetLang": "已是目標語言時略過",
+      "field.subtitles.offsetMs": "時間軸偏移",
+      "field.subtitles.bottomPercent": "離底部的距離",
+      "field.subtitles.translation.fontPercent": "譯文字級",
+      "field.subtitles.translation.color": "譯文文字顏色",
+      "field.subtitles.translation.bgOpacity": "譯文底色不透明度",
+      "field.subtitles.source.fontPercent": "原文字級",
+      "field.subtitles.source.color": "原文文字顏色",
+      "field.subtitles.source.bgOpacity": "原文底色不透明度",
+      "field.subtitles": "影片字幕",
       "detail.line": "{field}：{msg}",
       "detail.generic": "{path}：設定值不正確",
       "detail.port": "必須是 1024 到 65535 之間的整數",
@@ -1021,6 +1260,22 @@
       "detail.general.learningMode": "必須是布林值（true 或 false）",
       "detail.general.disabledSites": "必須是字串陣列，最多 500 筆",
       "detail.general.disabledSites[*]": "必須是非空字串，長度不可超過 256 個字元",
+      "detail.subtitles.primeVideo": "必須是布林值（true 或 false）",
+      "detail.subtitles.skipIfTargetLang": "必須是布林值（true 或 false）",
+      "detail.subtitles.offsetMs": "必須是 -10000 到 10000 之間的整數",
+      "detail.subtitles.bottomPercent": "必須是 0 到 40 之間的整數",
+      "detail.subtitles.translation.fontPercent": "必須是 50 到 200 之間的整數",
+      "detail.subtitles.translation.color": "必須是 # 加 6 位十六進位的色碼（例如 #ffffff）",
+      "detail.subtitles.translation.bgOpacity": "必須是 0 到 100 之間的整數",
+      "detail.subtitles.source.fontPercent": "必須是 50 到 200 之間的整數",
+      "detail.subtitles.source.color": "必須是 # 加 6 位十六進位的色碼（例如 #ffffff）",
+      "detail.subtitles.source.bgOpacity": "必須是 0 到 100 之間的整數",
+
+      "sample.zh-TW": "直到這趟旅程結束，我都會一直在你身邊。",
+      "sample.zh-CN": "直到这趟旅程结束，我都会一直在你身边。",
+      "sample.en": "I'll stay by your side until this journey ends.",
+      "sample.ja": "この旅が終わるまで、ずっとそばにいるよ。",
+      "sample.ko": "이 여행이 끝날 때까지 계속 곁에 있을게.",
 
       "lang.zh-TW": "繁體中文",
       "lang.zh-CN": "簡體中文",
@@ -1037,6 +1292,7 @@
       "nav.groupBasic": "Basics",
       "nav.general": "General",
       "nav.groupServices": "Services",
+      "nav.subtitles": "Video subtitles",
       "nav.models": "Models",
       "nav.groupMore": "More",
       "nav.server": "Server",
@@ -1046,7 +1302,7 @@
       "fatal.retry": "Retry",
 
       "prefs.title": "Preferences",
-      "prefs.desc": "Target language takes effect once subtitles ship; interface language and appearance apply right away.",
+      "prefs.desc": "Target language is used for Prime Video subtitle translation; interface language and appearance apply right away.",
       "prefs.targetTitle": "Default target language",
       "prefs.targetDesc": "The language to translate content into",
       "prefs.uiLangTitle": "Interface language",
@@ -1058,7 +1314,7 @@
       "theme.dark": "Dark",
 
       "reading.title": "Reading mode",
-      "reading.desc": "These settings are saved now and take effect once subtitles ship.",
+      "reading.desc": "Applies to Prime Video subtitles. Reload Prime Video after changing.",
       "reading.dualTitle": "Bilingual",
       "reading.dualDesc": "Show the original and translation together",
       "reading.translationTitle": "Translation only",
@@ -1066,12 +1322,12 @@
       "reading.orderTitle": "Text order",
       "reading.orderDesc": "Which text goes on top in bilingual mode",
       "reading.learningTitle": "Enable learning mode",
-      "reading.learningDesc": "Blur translations until you hover over them",
+      "reading.learningDesc": "Blur translations until you hover over them (not active yet)",
       "order.translationFirst": "Translation first",
       "order.sourceFirst": "Original first",
 
       "sites.title": "Disabled sites",
-      "sites.desc": "Translation won't run on these sites. The list takes effect once subtitles ship.",
+      "sites.desc": "Translation won't run on these sites. Reload the page after changing.",
       "sites.placeholder": "Enter a URL or domain, e.g. example.com",
       "sites.add": "Add",
       "sites.empty": "No disabled sites yet.",
@@ -1081,6 +1337,31 @@
       "sites.errLong": "That URL is too long (max {max} characters).",
       "sites.errDup": "That site is already on the list.",
       "sites.errMax": "The list can hold up to {max} sites.",
+
+      "sub.pvTitle": "Prime Video",
+      "sub.pvDesc": "Translates subtitles into your default target language and shows them over the video. Reload Prime Video after changing.",
+      "sub.pvEnableTitle": "Translate subtitles on Prime Video",
+      "sub.pvEnableDesc": "Needs the browser script (see Server) and subtitles turned on in the player",
+      "sub.skipTitle": "Skip when subtitles are already in the target language",
+      "sub.skipDesc": "E.g. Chinese subtitles with a Traditional Chinese target aren't translated or overlaid",
+      "sub.styleTitle": "Subtitle appearance",
+      "sub.styleDesc": "The preview updates as you edit. Numbers save when you press Enter or click elsewhere.",
+      "sub.previewAria": "Subtitle appearance preview",
+      "sub.previewSource": "この旅が終わるまで、ずっとそばにいるよ。",
+      "sub.groupTr": "Translation",
+      "sub.groupSrc": "Original",
+      "sub.groupPos": "Position",
+      "sub.fontTitle": "Font size (%)",
+      "sub.fontDesc": "100 is the standard size (50–200)",
+      "sub.colorTitle": "Text color",
+      "sub.bgTitle": "Background opacity (%)",
+      "sub.bgDesc": "0 is no background, 100 is solid black (0–100)",
+      "sub.bottomTitle": "Distance from bottom (%)",
+      "sub.bottomDesc": "From the bottom of the video, as a share of its height (0–40)",
+      "sub.timeTitle": "Timing",
+      "sub.timeDesc": "If subtitles drift out of sync (for example, around ads), adjust them here.",
+      "sub.offsetTitle": "Subtitle offset (ms)",
+      "sub.offsetDesc": "Positive shows subtitles later, negative earlier; 1000 ms = 1 s (-10000–10000)",
 
       "models.title": "Models",
       "models.desc": "All translation runs through Claude Code on this computer. Choose a model for each use.",
@@ -1172,6 +1453,15 @@
       "token.none": "(no token)",
       "token.copied": "Token copied",
       "token.copyFailed": "Couldn't copy. Click Show, then copy it manually.",
+      "us.title": "Browser script",
+      "us.help": "Install Tampermonkey in your browser first. The button opens a Tampermonkey confirmation page; click Install there.",
+      "us.install": "Install / update script",
+      "us.installed": "Installed: {v}",
+      "us.notDetected": "Not detected (reload this page after installing)",
+      "us.update": "Update available: {latest} (current {current})",
+      "us.newer": "Installed: {current} (server has {latest})",
+      "us.noServe": "This server doesn't provide the script file",
+      "us.noServeInstalled": "Installed: {v}. This server doesn't provide the script file",
 
       "cache.title": "Cache",
       "cache.desc": "Translations are cached, so repeated content is reused without calling Claude again.",
@@ -1239,6 +1529,17 @@
       "field.general.learningMode": "Learning mode",
       "field.general.disabledSites": "Disabled sites",
       "field.general": "General",
+      "field.subtitles.primeVideo": "Translate subtitles on Prime Video",
+      "field.subtitles.skipIfTargetLang": "Skip target-language subtitles",
+      "field.subtitles.offsetMs": "Subtitle offset",
+      "field.subtitles.bottomPercent": "Distance from bottom",
+      "field.subtitles.translation.fontPercent": "Translation font size",
+      "field.subtitles.translation.color": "Translation text color",
+      "field.subtitles.translation.bgOpacity": "Translation background opacity",
+      "field.subtitles.source.fontPercent": "Original font size",
+      "field.subtitles.source.color": "Original text color",
+      "field.subtitles.source.bgOpacity": "Original background opacity",
+      "field.subtitles": "Video subtitles",
       "detail.line": "{field}: {msg}",
       "detail.generic": "{path}: invalid value",
       "detail.port": "Must be a whole number from 1024 to 65535",
@@ -1258,6 +1559,22 @@
       "detail.general.learningMode": "Must be true or false",
       "detail.general.disabledSites": "Must be a list of up to 500 sites",
       "detail.general.disabledSites[*]": "Must be non-empty and up to 256 characters",
+      "detail.subtitles.primeVideo": "Must be true or false",
+      "detail.subtitles.skipIfTargetLang": "Must be true or false",
+      "detail.subtitles.offsetMs": "Must be a whole number from -10000 to 10000",
+      "detail.subtitles.bottomPercent": "Must be a whole number from 0 to 40",
+      "detail.subtitles.translation.fontPercent": "Must be a whole number from 50 to 200",
+      "detail.subtitles.translation.color": "Must be # followed by 6 hex digits (e.g. #ffffff)",
+      "detail.subtitles.translation.bgOpacity": "Must be a whole number from 0 to 100",
+      "detail.subtitles.source.fontPercent": "Must be a whole number from 50 to 200",
+      "detail.subtitles.source.color": "Must be # followed by 6 hex digits (e.g. #ffffff)",
+      "detail.subtitles.source.bgOpacity": "Must be a whole number from 0 to 100",
+
+      "sample.zh-TW": "直到這趟旅程結束，我都會一直在你身邊。",
+      "sample.zh-CN": "直到这趟旅程结束，我都会一直在你身边。",
+      "sample.en": "I'll stay by your side until this journey ends.",
+      "sample.ja": "この旅が終わるまで、ずっとそばにいるよ。",
+      "sample.ko": "이 여행이 끝날 때까지 계속 곁에 있을게.",
 
       "lang.zh-TW": "Traditional Chinese",
       "lang.zh-CN": "Simplified Chinese",
@@ -1274,6 +1591,7 @@
       "nav.groupBasic": "基本機能",
       "nav.general": "基本設定",
       "nav.groupServices": "サービスと機能",
+      "nav.subtitles": "動画字幕",
       "nav.models": "モデル",
       "nav.groupMore": "その他",
       "nav.server": "サーバー",
@@ -1283,7 +1601,7 @@
       "fatal.retry": "再試行",
 
       "prefs.title": "一般設定",
-      "prefs.desc": "翻訳先言語は保存され、字幕機能の公開後に有効になります。表示言語と外観はすぐに適用されます。",
+      "prefs.desc": "翻訳先言語は Prime Video の字幕翻訳に使われます。表示言語と外観はすぐに適用されます。",
       "prefs.targetTitle": "既定の翻訳先言語",
       "prefs.targetDesc": "コンテンツを翻訳する言語",
       "prefs.uiLangTitle": "表示言語",
@@ -1295,7 +1613,7 @@
       "theme.dark": "ダーク",
 
       "reading.title": "表示方法",
-      "reading.desc": "これらの設定は保存され、字幕機能の公開後に有効になります。",
+      "reading.desc": "Prime Video の字幕に適用されます。変更後は Prime Video を再読み込みしてください。",
       "reading.dualTitle": "対訳表示",
       "reading.dualDesc": "原文と訳文を並べて表示します",
       "reading.translationTitle": "訳文のみ表示",
@@ -1303,12 +1621,12 @@
       "reading.orderTitle": "原文と訳文の順序",
       "reading.orderDesc": "対訳表示で上に表示するほうを選びます",
       "reading.learningTitle": "学習モードをオンにする",
-      "reading.learningDesc": "訳文をぼかし、カーソルを重ねると表示します",
+      "reading.learningDesc": "訳文をぼかし、カーソルを重ねると表示します（まだ機能しません）",
       "order.translationFirst": "訳文を上に",
       "order.sourceFirst": "原文を上に",
 
       "sites.title": "無効にするサイト",
-      "sites.desc": "これらのサイトでは翻訳を起動しません。リストは保存され、字幕機能の公開後に有効になります。",
+      "sites.desc": "これらのサイトでは翻訳を起動しません。変更後はそのページを再読み込みしてください。",
       "sites.placeholder": "URL またはドメインを入力（例: example.com）",
       "sites.add": "追加",
       "sites.empty": "無効にしているサイトはありません。",
@@ -1318,6 +1636,31 @@
       "sites.errLong": "URL が長すぎます（最大 {max} 文字）。",
       "sites.errDup": "このサイトはすでにリストにあります。",
       "sites.errMax": "リストに登録できるのは最大 {max} 件です。",
+
+      "sub.pvTitle": "Prime Video",
+      "sub.pvDesc": "再生中の字幕を既定の翻訳先言語に翻訳し、動画の上に表示します。変更後は Prime Video を再読み込みしてください。",
+      "sub.pvEnableTitle": "Prime Video で字幕を翻訳",
+      "sub.pvEnableDesc": "ブラウザスクリプト（「サーバー」を参照）が必要です。プレーヤーで字幕をオンにしてください",
+      "sub.skipTitle": "字幕がすでに翻訳先言語ならスキップ",
+      "sub.skipDesc": "例：翻訳先が繁体字中国語で字幕も中国語のときは、翻訳も重ね表示もしません",
+      "sub.styleTitle": "字幕の外観",
+      "sub.styleDesc": "プレビューは設定に合わせてすぐ変わります。数値は Enter を押すか、ほかの場所をクリックすると保存されます。",
+      "sub.previewAria": "字幕の外観のプレビュー",
+      "sub.previewSource": "この旅が終わるまで、ずっとそばにいるよ。",
+      "sub.groupTr": "訳文",
+      "sub.groupSrc": "原文",
+      "sub.groupPos": "位置",
+      "sub.fontTitle": "文字サイズ（%）",
+      "sub.fontDesc": "100 が標準のサイズです（50–200）",
+      "sub.colorTitle": "文字色",
+      "sub.bgTitle": "背景の不透明度（%）",
+      "sub.bgDesc": "0 で背景なし、100 で不透明な黒になります（0–100）",
+      "sub.bottomTitle": "下端からの距離（%）",
+      "sub.bottomDesc": "動画の下端からの距離を、動画の高さに対する割合で指定します（0–40）",
+      "sub.timeTitle": "タイミング",
+      "sub.timeDesc": "広告が入るなどして字幕と映像がずれたときは、ここで手動で調整できます。",
+      "sub.offsetTitle": "字幕のオフセット（ミリ秒）",
+      "sub.offsetDesc": "正の値で字幕が遅れて、負の値で早く表示されます。1000 ミリ秒＝1 秒（-10000–10000）",
 
       "models.title": "モデル",
       "models.desc": "翻訳はすべてこのパソコン上の Claude Code で実行されます。用途ごとに使うモデルを選びます。",
@@ -1409,6 +1752,15 @@
       "token.none": "（トークンなし）",
       "token.copied": "トークンをコピーしました",
       "token.copyFailed": "コピーできませんでした。「表示」を押してから手動でコピーしてください。",
+      "us.title": "ブラウザスクリプト",
+      "us.help": "先にブラウザに Tampermonkey をインストールしてください。ボタンを押すと Tampermonkey の確認ページが開くので、「インストール」を押します。",
+      "us.install": "インストール／更新",
+      "us.installed": "インストール済み {v}",
+      "us.notDetected": "検出されません（インストール後にこのページを再読み込みしてください）",
+      "us.update": "新しいバージョン {latest} があります（現在 {current}）",
+      "us.newer": "インストール済み {current}（サーバー上は {latest}）",
+      "us.noServe": "このサーバーはスクリプトファイルを提供していません",
+      "us.noServeInstalled": "インストール済み {v}。このサーバーはスクリプトファイルを提供していません",
 
       "cache.title": "キャッシュ",
       "cache.desc": "翻訳結果はキャッシュされ、同じ内容は Claude を呼び出さずに再利用されます。",
@@ -1476,6 +1828,17 @@
       "field.general.learningMode": "学習モード",
       "field.general.disabledSites": "無効にするサイト",
       "field.general": "基本設定",
+      "field.subtitles.primeVideo": "Prime Video で字幕を翻訳",
+      "field.subtitles.skipIfTargetLang": "翻訳先言語の字幕をスキップ",
+      "field.subtitles.offsetMs": "字幕のオフセット",
+      "field.subtitles.bottomPercent": "下端からの距離",
+      "field.subtitles.translation.fontPercent": "訳文の文字サイズ",
+      "field.subtitles.translation.color": "訳文の文字色",
+      "field.subtitles.translation.bgOpacity": "訳文の背景の不透明度",
+      "field.subtitles.source.fontPercent": "原文の文字サイズ",
+      "field.subtitles.source.color": "原文の文字色",
+      "field.subtitles.source.bgOpacity": "原文の背景の不透明度",
+      "field.subtitles": "動画字幕",
       "detail.line": "{field}：{msg}",
       "detail.generic": "{path}：値が正しくありません",
       "detail.port": "1024～65535 の整数を指定してください",
@@ -1495,6 +1858,22 @@
       "detail.general.learningMode": "true または false を指定してください",
       "detail.general.disabledSites": "最大 500 件の文字列リストで指定してください",
       "detail.general.disabledSites[*]": "空でない 256 文字以内の文字列で指定してください",
+      "detail.subtitles.primeVideo": "true または false を指定してください",
+      "detail.subtitles.skipIfTargetLang": "true または false を指定してください",
+      "detail.subtitles.offsetMs": "-10000～10000 の整数を指定してください",
+      "detail.subtitles.bottomPercent": "0～40 の整数を指定してください",
+      "detail.subtitles.translation.fontPercent": "50～200 の整数を指定してください",
+      "detail.subtitles.translation.color": "# と 16 進数 6 桁の色コードで指定してください（例: #ffffff）",
+      "detail.subtitles.translation.bgOpacity": "0～100 の整数を指定してください",
+      "detail.subtitles.source.fontPercent": "50～200 の整数を指定してください",
+      "detail.subtitles.source.color": "# と 16 進数 6 桁の色コードで指定してください（例: #ffffff）",
+      "detail.subtitles.source.bgOpacity": "0～100 の整数を指定してください",
+
+      "sample.zh-TW": "直到這趟旅程結束，我都會一直在你身邊。",
+      "sample.zh-CN": "直到这趟旅程结束，我都会一直在你身边。",
+      "sample.en": "I'll stay by your side until this journey ends.",
+      "sample.ja": "この旅が終わるまで、ずっとそばにいるよ。",
+      "sample.ko": "이 여행이 끝날 때까지 계속 곁에 있을게.",
 
       "lang.zh-TW": "繁体字中国語",
       "lang.zh-CN": "簡体字中国語",
@@ -1508,7 +1887,8 @@
   } /* I18N_END */;
 
   /* ================= 常數與小工具 ================= */
-  var PAGES = ['general', 'models', 'server'];
+  // 全部分頁（載入時一律先藏起來）；subtitles 要伺服器有 settings.subtitles 才能進入，見 resolvePage()
+  var PAGES = ['general', 'subtitles', 'models', 'server'];
   var UI_LANGS = ['zh-TW', 'en', 'ja'];
   var HTML_LANG = { 'zh-TW': 'zh-Hant-TW', en: 'en', ja: 'ja' };
   var LANG_STORE_KEY = 'imt-lite.uiLang';
@@ -1531,6 +1911,26 @@
     { id: 'in-to-image', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).image; }, patch: function (n) { return { timeouts: { image: n } }; } },
     { id: 'in-to-live', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).live; }, patch: function (n) { return { timeouts: { live: n } }; } }
   ];
+  // 影片字幕：欄位名與範圍照伺服器的 settings.subtitles 約定（瀏覽器腳本也讀同一份設定）。
+  // def 只用在伺服器值缺少或不合法時的預覽與色彩選擇器顯示，不會被送出。
+  var SUB_SWITCHES = [
+    { id: 'sw-sub-pv', get: function (s) { return subs(s).primeVideo; }, patch: function (on) { return { subtitles: { primeVideo: on } }; } },
+    { id: 'sw-sub-skip', get: function (s) { return subs(s).skipIfTargetLang; }, patch: function (on) { return { subtitles: { skipIfTargetLang: on } }; } }
+  ];
+  var SUB_NUMBER_FIELDS = [
+    { id: 'in-sub-tr-font', section: 'sub-style', min: 50, max: 200, def: 100, preview: true, get: function (s) { return subStyle(s, 'translation').fontPercent; }, patch: function (n) { return { subtitles: { translation: { fontPercent: n } } }; } },
+    { id: 'in-sub-tr-bg', section: 'sub-style', min: 0, max: 100, def: 60, preview: true, get: function (s) { return subStyle(s, 'translation').bgOpacity; }, patch: function (n) { return { subtitles: { translation: { bgOpacity: n } } }; } },
+    { id: 'in-sub-src-font', section: 'sub-style', min: 50, max: 200, def: 80, preview: true, get: function (s) { return subStyle(s, 'source').fontPercent; }, patch: function (n) { return { subtitles: { source: { fontPercent: n } } }; } },
+    { id: 'in-sub-src-bg', section: 'sub-style', min: 0, max: 100, def: 60, preview: true, get: function (s) { return subStyle(s, 'source').bgOpacity; }, patch: function (n) { return { subtitles: { source: { bgOpacity: n } } }; } },
+    { id: 'in-sub-bottom', section: 'sub-style', min: 0, max: 40, def: 10, preview: true, get: function (s) { return subs(s).bottomPercent; }, patch: function (n) { return { subtitles: { bottomPercent: n } }; } },
+    { id: 'in-sub-offset', section: 'sub-time', min: -10000, max: 10000, def: 0, get: function (s) { return subs(s).offsetMs; }, patch: function (n) { return { subtitles: { offsetMs: n } }; } }
+  ];
+  var SUB_COLOR_FIELDS = [
+    { id: 'in-sub-tr-color', textId: 'sub-tr-color-text', def: '#ffffff', get: function (s) { return subStyle(s, 'translation').color; }, patch: function (v) { return { subtitles: { translation: { color: v } } }; } },
+    { id: 'in-sub-src-color', textId: 'sub-src-color-text', def: '#d0d0d0', get: function (s) { return subStyle(s, 'source').color; }, patch: function (v) { return { subtitles: { source: { color: v } } }; } }
+  ];
+  // 預覽的譯文示範句依「預設目標語言」挑（字典 sample.*，三種介面語言的值相同）；lang 標籤決定字體
+  var PREVIEW_LANG_TAG = { 'zh-TW': 'zh-Hant-TW', 'zh-CN': 'zh-Hans-CN', en: 'en', ja: 'ja', ko: 'ko' };
   var SITE_MAX_LEN = 256;
   var SITE_MAX_COUNT = 500;
   var POLL_MS = 5000;
@@ -1551,6 +1951,64 @@
   function setTitle(node, text) {
     if (text) node.title = String(text);
     else node.removeAttribute('title');
+  }
+
+  /* ================= 影片字幕與瀏覽器腳本的純函式（測試會單獨抽出來執行） ================= */
+  // 舊伺服器沒有 settings.subtitles → 整個「影片字幕」分頁不出現
+  function subtitlesAvailable(s) {
+    var v = s && s.subtitles;
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  }
+  function subs(s) {
+    return subtitlesAvailable(s) ? s.subtitles : {};
+  }
+  function subStyle(s, part) {
+    var v = subs(s)[part];
+    return v && typeof v === 'object' ? v : {};
+  }
+  // 網址的 hash → 要顯示的分頁；不認得的、或伺服器沒有字幕設定時的 #subtitles 都回基本設定
+  function resolvePage(hash, s) {
+    var h = String(hash || '').replace(/^#/, '');
+    if (PAGES.indexOf(h) === -1) return 'general';
+    if (h === 'subtitles' && !subtitlesAvailable(s)) return 'general';
+    return h;
+  }
+  // 色碼一律回小寫 #rrggbb（#rgb 展開）；其他格式回 null。不合法的值不能直接塞給 <input type="color">（會變成黑色）
+  function normColor(v) {
+    if (typeof v !== 'string') return null;
+    var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(v);
+    if (!m) return null;
+    var h = m[1].toLowerCase();
+    if (h.length === 3) h = h.charAt(0) + h.charAt(0) + h.charAt(1) + h.charAt(1) + h.charAt(2) + h.charAt(2);
+    return '#' + h;
+  }
+  // 腳本版本（<html data-imt-userscript> 是外來字串、meta.userscriptVersion 也一併檢查）：只收 x.y.z，最長 20 字元
+  function validScriptVersion(v) {
+    if (typeof v !== 'string' || v.length > 20) return null;
+    return /^\d+\.\d+\.\d+$/.test(v) ? v : null;
+  }
+  function compareVersions(a, b) {
+    var x = a.split('.');
+    var y = b.split('.');
+    for (var i = 0; i < 3; i++) {
+      var d = Number(x[i]) - Number(y[i]);
+      if (d) return d < 0 ? -1 : 1;
+    }
+    return 0;
+  }
+  // 「瀏覽器腳本」一列要顯示什麼：字典鍵＋參數，以及要不要給安裝連結
+  function scriptStatus(installedRaw, servedRaw) {
+    var cur = validScriptVersion(installedRaw);
+    var latest = validScriptVersion(servedRaw);
+    if (!latest) {
+      if (cur) return { key: tk('us.noServeInstalled'), vars: { v: cur }, canInstall: false };
+      return { key: tk('us.noServe'), vars: null, canInstall: false };
+    }
+    if (!cur) return { key: tk('us.notDetected'), vars: null, canInstall: true };
+    var c = compareVersions(latest, cur);
+    if (c > 0) return { key: tk('us.update'), vars: { latest: latest, current: cur }, canInstall: true };
+    if (c < 0) return { key: tk('us.newer'), vars: { latest: latest, current: cur }, canInstall: true };
+    return { key: tk('us.installed'), vars: { v: cur }, canInstall: true };
   }
 
   /* ================= 介面語言 ================= */
@@ -2076,21 +2534,25 @@
     input.value = v;
     input.dataset.synced = v;
   }
-  NUMBER_FIELDS.forEach(function (f) {
+  // 數字欄位：Enter 或失焦（change）才存；格式或範圍不對 → 該區塊顯示紅字並還原成伺服器值。
+  // section 是狀態文字與存檔歸屬的區塊（沒寫就是連線設定）；preview 的欄位輸入中就更新字幕預覽。
+  function bindNumber(f) {
     var input = $(f.id);
+    var section = f.section || 'conn';
     function commit() {
       var cur = f.get(state.settings || {});
       var raw = input.value.trim();
       if (raw === (input.dataset.synced || '') && String(cur) === raw) return;
-      if (!/^\d+$/.test(raw)) {
-        setStatus('conn', 'error', msg('conn.errRange', { min: f.min, max: f.max }));
+      // 允許負號只是為了時間軸偏移；其他欄位的負數照樣落在範圍檢查，提示文字相同
+      if (!/^-?\d+$/.test(raw)) {
+        setStatus(section, 'error', msg('conn.errRange', { min: f.min, max: f.max }));
         input.value = cur == null ? '' : String(cur);
         input.dataset.synced = input.value;
         return;
       }
       var n = Number(raw);
       if (n < f.min || n > f.max) {
-        setStatus('conn', 'error', msg('conn.errRange', { min: f.min, max: f.max }));
+        setStatus(section, 'error', msg('conn.errRange', { min: f.min, max: f.max }));
         input.value = cur == null ? '' : String(cur);
         input.dataset.synced = input.value;
         return;
@@ -2098,13 +2560,19 @@
       input.value = String(n);
       input.dataset.synced = input.value;
       if (n === cur) return;
-      save('conn', f.patch(n));
+      save(section, f.patch(n));
     }
-    input.addEventListener('change', commit);
+    function commitAndPreview() {
+      commit();
+      if (f.preview) renderPreview();
+    }
+    input.addEventListener('change', commitAndPreview);
     input.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') { e.preventDefault(); commit(); }
+      if (e.key === 'Enter') { e.preventDefault(); commitAndPreview(); }
     });
-  });
+    if (f.preview) input.addEventListener('input', renderPreview);
+  }
+  NUMBER_FIELDS.forEach(bindNumber);
 
   // 通行碼
   function renderToken() {
@@ -2149,6 +2617,111 @@
     if (ok) setStatus('conn', 'success', msg('token.copied'));
     else setStatus('conn', 'error', msg('token.copyFailed'));
   });
+
+  /* ================= 影片字幕 ================= */
+  SUB_SWITCHES.forEach(function (f) {
+    var btn = $(f.id);
+    btn.addEventListener('click', function () {
+      var next = btn.getAttribute('aria-checked') !== 'true';
+      setSwitch(btn, next);
+      save('sub-pv', f.patch(next));
+    });
+  });
+  SUB_NUMBER_FIELDS.forEach(bindNumber);
+
+  // 色彩選擇器：拖動中（input）只更新色碼文字與預覽；選定（change）才存
+  function syncColor(f, value) {
+    var input = $(f.id);
+    // 使用者正在選、還沒送出的顏色不要被覆蓋
+    if (document.activeElement === input && input.value !== (input.dataset.synced || '')) return;
+    var v = normColor(value) || f.def;
+    input.value = v;
+    input.dataset.synced = v;
+    $(f.textId).textContent = v;
+  }
+  SUB_COLOR_FIELDS.forEach(function (f) {
+    var input = $(f.id);
+    input.addEventListener('input', function () {
+      var v = normColor(input.value);
+      if (v) $(f.textId).textContent = v;
+      renderPreview();
+    });
+    input.addEventListener('change', function () {
+      var cur = normColor(f.get(state.settings || {}));
+      var v = normColor(input.value);
+      if (!v) v = cur || f.def;
+      input.value = v;
+      input.dataset.synced = v;
+      $(f.textId).textContent = v;
+      renderPreview();
+      if (v !== cur) save('sub-style', f.patch(v));
+    });
+  });
+
+  // 預覽用的數字：輸入框裡的值合法就用（輸入中也算），否則用伺服器值，再不然用預設值
+  function liveNumber(f) {
+    var raw = $(f.id).value.trim();
+    var n = /^-?\d+$/.test(raw) ? Number(raw) : NaN;
+    if (n >= f.min && n <= f.max) return n;
+    var cur = f.get(state.settings || {});
+    return Number.isInteger(cur) && cur >= f.min && cur <= f.max ? cur : f.def;
+  }
+  function liveColor(f) {
+    return normColor($(f.id).value) || normColor(f.get(state.settings || {})) || f.def;
+  }
+  function styleLine(line, fontPercent, color, bgOpacity) {
+    line.style.setProperty('--fs', String(fontPercent / 100));
+    var span = line.firstElementChild;
+    span.style.color = color;
+    span.style.backgroundColor = 'rgba(0, 0, 0, ' + (bgOpacity / 100) + ')';
+  }
+  // 預覽：字級、顏色、底色、離底部距離，加上基本設定裡的閱讀方式與原譯文順序。只畫，不存檔。
+  function renderPreview() {
+    var n = {};
+    SUB_NUMBER_FIELDS.forEach(function (f) { n[f.id] = liveNumber(f); });
+    var c = {};
+    SUB_COLOR_FIELDS.forEach(function (f) { c[f.id] = liveColor(f); });
+    var g = gen(state.settings);
+    var target = hasOwn(PREVIEW_LANG_TAG, g.targetLang) ? g.targetLang : 'en';
+    var tr = $('sub-pv-tr');
+    var src = $('sub-pv-src');
+    tr.lang = PREVIEW_LANG_TAG[target];
+    $('sub-pv-tr-text').textContent = t('sample.' + target);
+    styleLine(tr, n['in-sub-tr-font'], c['in-sub-tr-color'], n['in-sub-tr-bg']);
+    styleLine(src, n['in-sub-src-font'], c['in-sub-src-color'], n['in-sub-src-bg']);
+    src.hidden = g.displayMode === 'translation';
+    var srcFirst = g.translationOrder === 'source-first';
+    tr.style.order = srcFirst ? '2' : '1';
+    src.style.order = srcFirst ? '1' : '2';
+    $('sub-pv-stack').style.bottom = n['in-sub-bottom'] + '%';
+  }
+  function renderSubtitles() {
+    var s = state.settings;
+    SUB_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
+    SUB_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
+    SUB_COLOR_FIELDS.forEach(function (f) { syncColor(f, f.get(s)); });
+    renderPreview();
+  }
+  // 依伺服器有沒有 settings.subtitles 決定側欄項目與分頁能不能出現；正在看這頁卻沒了 → 回基本設定
+  function syncSubtitlesPage() {
+    var on = subtitlesAvailable(state.settings);
+    $('nav-subtitles').hidden = !on;
+    if (!on) $('page-subtitles').hidden = true;
+    if (!on && state.page === 'subtitles') route();
+    return on;
+  }
+
+  /* ================= 瀏覽器腳本（伺服器頁的一列） ================= */
+  // 腳本裝好後會在 <html> 寫 data-imt-userscript="<版本>"，時間可能晚於本頁腳本，所以一直盯著這個屬性
+  function renderUserscript() {
+    var st = scriptStatus(document.documentElement.getAttribute('data-imt-userscript'), (state.meta || {}).userscriptVersion);
+    $('us-state').textContent = t(st.key, st.vars);
+    $('us-install').hidden = !st.canInstall;
+    $('us-help').hidden = !st.canInstall;
+  }
+  if (typeof MutationObserver === 'function') {
+    new MutationObserver(renderUserscript).observe(document.documentElement, { attributes: true, attributeFilter: ['data-imt-userscript'] });
+  }
 
   /* ================= 需重啟提示 ================= */
   // setRestart 改狀態（來源：最新一次的儲存回應或狀態回應）；renderRestart 只依狀態畫文字
@@ -2226,6 +2799,7 @@
     renderSites();
     renderToken();
     renderRestart();
+    renderUserscript();
     if (!changed) return;
     applyDocLang(true);
     applyStatic(document);
@@ -2254,6 +2828,8 @@
     renderMode(g.displayMode);
     Object.keys(modelDropdowns).forEach(function (task) { modelDropdowns[task].setValue(mdl(s)[task]); });
     NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
+    // 舊伺服器沒有 settings.subtitles：分頁不出現，也不碰字幕欄位
+    if (syncSubtitlesPage()) renderSubtitles();
   }
 
   /* ================= 伺服器狀態 ================= */
@@ -2441,8 +3017,8 @@
   /* ================= 分頁切換 ================= */
   var navLinks = Array.prototype.slice.call(document.querySelectorAll('.imt-nav-item'));
   function route() {
-    var h = location.hash.replace(/^#/, '');
-    var page = PAGES.indexOf(h) !== -1 ? h : 'general';
+    // 設定還沒載入（state.settings 為 null）時 #subtitles 也先落在基本設定，載入後 load() 會再 route() 一次
+    var page = resolvePage(location.hash, state.settings);
     var changed = page !== state.page;
     state.page = page;
     navLinks.forEach(function (a) {

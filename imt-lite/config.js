@@ -31,6 +31,14 @@ function defaultConfig() {
       learningMode: false,
       disabledSites: [],
     },
+    subtitles: {
+      primeVideo: true,
+      skipIfTargetLang: true,
+      offsetMs: 0,
+      bottomPercent: 10,
+      translation: { fontPercent: 100, color: '#ffffff', bgOpacity: 60 },
+      source: { fontPercent: 80, color: '#d0d0d0', bgOpacity: 60 },
+    },
     claude: { command: 'auto', argsPrefix: [] },
   };
 }
@@ -87,6 +95,29 @@ function checkEnum(errors, pathStr, v, list) {
   if (typeof v !== 'string' || !list.includes(v)) {
     errors.push({ path: pathStr, message: `必須是下列其中之一：${list.join('、')}` });
   }
+}
+
+function checkBool(errors, pathStr, v) {
+  if (typeof v !== 'boolean') {
+    errors.push({ path: pathStr, message: '必須是布林值（true 或 false）' });
+  }
+}
+
+const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+// 字幕外觀（譯文／原文各一組）。color 合法時正規化成小寫寫回 obj。
+function checkSubtitleStyle(errors, prefix, obj) {
+  if (!isPlainObject(obj)) {
+    errors.push({ path: prefix, message: '必須是物件' });
+    return;
+  }
+  checkInt(errors, `${prefix}.fontPercent`, obj.fontPercent, 50, 200);
+  if (typeof obj.color !== 'string' || !COLOR_RE.test(obj.color)) {
+    errors.push({ path: `${prefix}.color`, message: '必須是 # 加 6 位十六進位的色碼（例如 #ffffff）' });
+  } else {
+    obj.color = obj.color.toLowerCase();
+  }
+  checkInt(errors, `${prefix}.bgOpacity`, obj.bgOpacity, 0, 100);
 }
 
 // 驗證完整設定（含 claude 區塊）。回傳 { errors, value }，value 為正規化後的設定。
@@ -149,6 +180,18 @@ function validateSettings(input) {
       }
       g.disabledSites = sites;
     }
+  }
+
+  const sub = value.subtitles;
+  if (!isPlainObject(sub)) {
+    errors.push({ path: 'subtitles', message: '必須是物件' });
+  } else {
+    checkBool(errors, 'subtitles.primeVideo', sub.primeVideo);
+    checkBool(errors, 'subtitles.skipIfTargetLang', sub.skipIfTargetLang);
+    checkInt(errors, 'subtitles.offsetMs', sub.offsetMs, -10000, 10000);
+    checkInt(errors, 'subtitles.bottomPercent', sub.bottomPercent, 0, 40);
+    checkSubtitleStyle(errors, 'subtitles.translation', sub.translation);
+    checkSubtitleStyle(errors, 'subtitles.source', sub.source);
   }
 
   const c = value.claude;

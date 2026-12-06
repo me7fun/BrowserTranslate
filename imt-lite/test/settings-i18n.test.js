@@ -1,6 +1,7 @@
 'use strict';
 // settings.html 的靜態檢查：介面語言字典、殘留的寫死文字、外部資源與危險 API、腳本語法。
-// 不啟動伺服器、不需要瀏覽器；除了單獨抽出 renderOptions() 配假物件執行之外，不執行頁面腳本。
+// 不啟動伺服器、不需要瀏覽器；只把個別函式或欄位表（renderOptions()、影片字幕與瀏覽器腳本的函式等）
+// 單獨抽出來配假物件執行，不執行整份頁面腳本。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,7 +12,8 @@ const { ISOLATION_REASON_CODES } = require('../claude');
 const HTML = fs.readFileSync(path.join(__dirname, '..', 'settings.html'), 'utf8');
 const LANGS = ['zh-TW', 'en', 'ja'];
 // 以代碼動態組出的鍵（例如 'err.' + 錯誤碼）。這些前綴下的鍵不做「沒用到」檢查。
-const DYNAMIC_PREFIXES = ['lang.', 'uiLang.', 'task.', 'err.', 'isoReason.', 'field.', 'detail.'];
+// sample.*：字幕預覽依目標語言代碼挑的示範句。
+const DYNAMIC_PREFIXES = ['lang.', 'uiLang.', 'task.', 'err.', 'isoReason.', 'field.', 'detail.', 'sample.'];
 // 中日韓文字：CJK 標點、假名、CJK 統一漢字（含擴充 A）、韓文、相容漢字、全形符號
 const CJK = /[　-〿぀-ヿ㐀-䶿一-鿿가-힯豈-﫿＀-￯]/;
 const I18N_START = '/* I18N_START */';
@@ -315,19 +317,351 @@ test('介面語言下拉：伺服器沒回 meta.uiLangs 時只提供目前的語
 // 字體
 // ---------------------------------------------------------------------------
 
+// 字體堆疊裡要有日文字體，且排在中文字體與 system-ui（繁中 Windows 會解析成正黑體）之前
+function assertJapaneseFirst(stackText) {
+  const stack = stackText.split(',').map((f) => f.trim().replace(/^["']|["']$/g, '').toLowerCase());
+  const jpIdx = stack.findIndex((f) => ['yu gothic ui', 'yu gothic', 'meiryo', 'meiryo ui', 'hiragino sans'].includes(f));
+  assert.ok(jpIdx >= 0, `日文字體堆疊裡沒有日文字體：${stackText}`);
+  for (const bad of ['microsoft jhenghei', 'microsoft yahei', 'pingfang tc', 'pingfang sc', 'system-ui']) {
+    const i = stack.indexOf(bad);
+    assert.ok(i === -1 || i > jpIdx, `${bad} 排在日文字體之前：${stackText}`);
+  }
+}
+
 test('字體：介面語言為日文時另有字體規則，日文字體排在 Microsoft JhengHei 與 system-ui 之前', () => {
   const css = styles.join('\n');
   const rule = css.match(/html\[lang=(['"]?)ja\1\]\s*\{([^}]*)\}/);
   assert.ok(rule, '找不到 html[lang="ja"] 的規則');
   const font = rule[2].match(/--font\s*:\s*([^;]+)/);
   assert.ok(font, 'html[lang="ja"] 規則裡沒有設定 --font');
-  const stack = font[1].split(',').map((f) => f.trim().replace(/^["']|["']$/g, '').toLowerCase());
-  const jpIdx = stack.findIndex((f) => ['yu gothic ui', 'yu gothic', 'meiryo', 'meiryo ui', 'hiragino sans'].includes(f));
-  assert.ok(jpIdx >= 0, `日文字體堆疊裡沒有日文字體：${font[1]}`);
-  for (const bad of ['microsoft jhenghei', 'system-ui']) {
-    const i = stack.indexOf(bad);
-    assert.ok(i === -1 || i > jpIdx, `${bad} 排在日文字體之前：${font[1]}`);
+  assertJapaneseFirst(font[1]);
+});
+
+// ---------------------------------------------------------------------------
+// 影片字幕分頁與瀏覽器腳本列（把函式／表格單獨抽出來、配假物件執行）
+// ---------------------------------------------------------------------------
+
+// 抽出主腳本裡一個頂層函式（兩格縮排的 `function name(` 到第一個兩格縮排的 `}`）
+function extractFn(name) {
+  const head = `\n  function ${name}(`;
+  const a = mainCode.indexOf(head);
+  assert.ok(a >= 0, `找不到 ${name}()，解析可能壞了`);
+  assert.equal(mainCode.indexOf(head, a + 1), -1, `${name}() 出現不只一次`);
+  const b = mainCode.indexOf('\n  }\n', a + 1);
+  assert.ok(b > a, `${name}() 沒有結束，解析可能壞了`);
+  return mainCode.slice(a + 1, b + 4);
+}
+// 抽出主腳本裡一個頂層的 `var NAME = …;`（單行，或以兩格縮排的 `];`／`};` 結束的多行）
+function extractVar(name) {
+  const head = `\n  var ${name} = `;
+  const a = mainCode.indexOf(head);
+  assert.ok(a >= 0, `找不到 var ${name}，解析可能壞了`);
+  const lineEnd = mainCode.indexOf('\n', a + 1);
+  const firstLine = mainCode.slice(a + 1, lineEnd);
+  if (/;\s*$/.test(firstLine)) return firstLine;
+  const b = mainCode.slice(a + 1).search(/\n  [\]}];\n/);
+  assert.ok(b > 0, `var ${name} 沒有結束，解析可能壞了`);
+  return mainCode.slice(a + 1, a + 1 + b + 5);
+}
+// 在只有指定函式／變數與 env 的環境裡執行 expr，回傳結果
+function run({ fns = [], vars = [], env = {} }, expr) {
+  const src = [...vars.map(extractVar), ...fns.map(extractFn)].join('\n');
+  const names = Object.keys(env);
+  // eslint-disable-next-line no-new-func
+  return new Function(...names, `${src}\nreturn (${expr});`)(...names.map((k) => env[k]));
+}
+const tkId = (k) => k;
+const markupTag = (id) => {
+  const m = markup.match(new RegExp(`<[a-z]+\\b[^>]*\\sid="${id}"[^>]*>`));
+  assert.ok(m, `HTML 裡找不到 id="${id}"`);
+  return m[0];
+};
+const attrOf = (tag, name) => {
+  const m = tag.match(new RegExp(`\\s${name}="([^"]*)"`));
+  return m ? m[1] : null;
+};
+
+// 資料約定：GET /api/settings 的 settings.subtitles（伺服器端正本是 config.js）
+const SAMPLE_SUBTITLES = {
+  primeVideo: true,
+  skipIfTargetLang: false,
+  offsetMs: -1200,
+  bottomPercent: 12,
+  translation: { fontPercent: 110, color: '#ffcc00', bgOpacity: 40 },
+  source: { fontPercent: 70, color: '#d0d0d0', bgOpacity: 55 },
+};
+
+test('影片字幕：側欄項目在「服務與功能」群組、「模型」上方；側欄項目與分頁一開始都是隱藏的', () => {
+  const nav = markupTag('nav-subtitles');
+  assert.equal(attrOf(nav, 'href'), '#subtitles');
+  assert.equal(attrOf(nav, 'data-page'), 'subtitles');
+  assert.match(nav, /\shidden[\s>]/, '側欄項目要預設隱藏，伺服器有 settings.subtitles 才顯示');
+  const group = markup.match(/<div class="imt-nav-group">(?:(?!<div class="imt-nav-group">)[\s\S])*?data-i18n="nav\.groupServices"[\s\S]*?<\/div>/);
+  assert.ok(group, '找不到「服務與功能」群組');
+  const iSub = group[0].indexOf('id="nav-subtitles"');
+  const iModels = group[0].indexOf('href="#models"');
+  assert.ok(iSub >= 0 && iModels > iSub, '影片字幕要在同一群組、模型的上方');
+  const page = markupTag('page-subtitles');
+  assert.match(page, /\shidden[\s>]/);
+  assert.equal(attrOf(page, 'data-page'), 'subtitles');
+  const PAGES = run({ vars: ['PAGES'] }, 'PAGES');
+  assert.deepEqual(PAGES, ['general', 'subtitles', 'models', 'server']);
+});
+
+test('影片字幕：舊伺服器（沒有 settings.subtitles）時 #subtitles 落在基本設定、其他分頁照常', () => {
+  const { resolvePage, subtitlesAvailable } = run({ vars: ['PAGES'], fns: ['subtitlesAvailable', 'resolvePage'] }, '{ resolvePage, subtitlesAvailable }');
+  const oldServer = { general: { targetLang: 'zh-TW' } };
+  for (const s of [null, undefined, oldServer, { subtitles: null }, { subtitles: [] }, { subtitles: 'yes' }, { subtitles: true }]) {
+    assert.equal(subtitlesAvailable(s), false, JSON.stringify(s));
+    assert.equal(resolvePage('#subtitles', s), 'general', JSON.stringify(s));
+    assert.equal(resolvePage('#models', s), 'models');
+    assert.equal(resolvePage('#server', s), 'server');
   }
+  const fresh = { subtitles: SAMPLE_SUBTITLES };
+  assert.equal(subtitlesAvailable(fresh), true);
+  assert.equal(resolvePage('#subtitles', fresh), 'subtitles');
+  assert.equal(resolvePage('subtitles', fresh), 'subtitles');
+  for (const h of ['', '#', '#nope', '#__proto__', '#constructor']) assert.equal(resolvePage(h, fresh), 'general', h);
+  // route() 真的用這個函式、並帶入目前的設定（設定還沒載入時是 null → 落在基本設定）
+  assert.match(extractFn('route'), /var page = resolvePage\(location\.hash, state\.settings\);/);
+});
+
+test('影片字幕：syncSubtitlesPage() 依伺服器有沒有字幕設定切換側欄與分頁，正在看這頁時會轉回基本設定', () => {
+  function scenario(settings, page) {
+    const nodes = { 'nav-subtitles': { hidden: true }, 'page-subtitles': { hidden: false } };
+    const calls = { route: 0 };
+    const env = { $: (id) => nodes[id], state: { settings, page }, route: () => { calls.route++; } };
+    const on = run({ fns: ['subtitlesAvailable', 'syncSubtitlesPage'], env }, 'syncSubtitlesPage()');
+    return { on, nodes, calls };
+  }
+  let r = scenario({ general: {} }, 'subtitles');
+  assert.equal(r.on, false);
+  assert.equal(r.nodes['nav-subtitles'].hidden, true);
+  assert.equal(r.nodes['page-subtitles'].hidden, true);
+  assert.equal(r.calls.route, 1);
+  r = scenario({ general: {} }, 'models');
+  assert.equal(r.on, false);
+  assert.equal(r.calls.route, 0);
+  r = scenario({ general: {}, subtitles: SAMPLE_SUBTITLES }, 'general');
+  assert.equal(r.on, true);
+  assert.equal(r.nodes['nav-subtitles'].hidden, false);
+  assert.equal(r.calls.route, 0);
+});
+
+test('影片字幕：舊伺服器時 renderAll() 不丟例外、也不碰字幕欄位；新伺服器時會畫字幕欄位', () => {
+  function renderWith(settings) {
+    const nodes = { 'nav-subtitles': { hidden: true }, 'page-subtitles': { hidden: true } };
+    const calls = { renderSubtitles: 0 };
+    const dd = () => ({ setValue() {} });
+    const env = {
+      state: { settings, meta: {}, page: 'general', listeningPort: 8787 },
+      gen: (s) => (s && s.general) || {}, mdl: (s) => (s && s.models) || {},
+      normLang: (v) => v || 'zh-TW', applyUiLang() {}, storeLang() {}, applyTheme() {},
+      ddTarget: dd(), ddUiLang: dd(), ddTheme: dd(), ddOrder: dd(),
+      setSwitch() {}, swLearning: {}, renderMode() {}, modelDropdowns: {},
+      NUMBER_FIELDS: [], syncNumber() {}, $: (id) => nodes[id], route() {},
+      renderSubtitles: () => { calls.renderSubtitles++; },
+    };
+    run({ fns: ['subtitlesAvailable', 'syncSubtitlesPage', 'renderAll'], env }, 'renderAll()');
+    return { nodes, calls };
+  }
+  let r = renderWith({ general: { uiLang: 'en' } });
+  assert.equal(r.calls.renderSubtitles, 0);
+  assert.equal(r.nodes['nav-subtitles'].hidden, true);
+  r = renderWith({ general: { uiLang: 'en' }, subtitles: SAMPLE_SUBTITLES });
+  assert.equal(r.calls.renderSubtitles, 1);
+  assert.equal(r.nodes['nav-subtitles'].hidden, false);
+});
+
+test('影片字幕：欄位表的設定路徑、範圍與 HTML 一致，送出的部分更新照資料約定', () => {
+  const fns = ['subtitlesAvailable', 'subs', 'subStyle'];
+  const t = run({ fns, vars: ['SUB_SWITCHES', 'SUB_NUMBER_FIELDS', 'SUB_COLOR_FIELDS'] }, '{ SUB_SWITCHES, SUB_NUMBER_FIELDS, SUB_COLOR_FIELDS }');
+  const s = { subtitles: SAMPLE_SUBTITLES };
+  const old = { general: {} };
+
+  const sw = Object.fromEntries(t.SUB_SWITCHES.map((f) => [f.id, f]));
+  assert.deepEqual(Object.keys(sw).sort(), ['sw-sub-pv', 'sw-sub-skip']);
+  assert.deepEqual(sw['sw-sub-pv'].patch(false), { subtitles: { primeVideo: false } });
+  assert.deepEqual(sw['sw-sub-skip'].patch(true), { subtitles: { skipIfTargetLang: true } });
+  assert.equal(sw['sw-sub-pv'].get(s), true);
+  assert.equal(sw['sw-sub-skip'].get(s), false);
+
+  const want = {
+    'in-sub-tr-font': { min: 50, max: 200, section: 'sub-style', path: ['translation', 'fontPercent'] },
+    'in-sub-tr-bg': { min: 0, max: 100, section: 'sub-style', path: ['translation', 'bgOpacity'] },
+    'in-sub-src-font': { min: 50, max: 200, section: 'sub-style', path: ['source', 'fontPercent'] },
+    'in-sub-src-bg': { min: 0, max: 100, section: 'sub-style', path: ['source', 'bgOpacity'] },
+    'in-sub-bottom': { min: 0, max: 40, section: 'sub-style', path: ['bottomPercent'] },
+    'in-sub-offset': { min: -10000, max: 10000, section: 'sub-time', path: ['offsetMs'] },
+  };
+  assert.deepEqual(t.SUB_NUMBER_FIELDS.map((f) => f.id).sort(), Object.keys(want).sort());
+  const nest = (p, v) => p.reduceRight((acc, k) => ({ [k]: acc }), v);
+  for (const f of t.SUB_NUMBER_FIELDS) {
+    const w = want[f.id];
+    assert.equal(f.min, w.min, f.id);
+    assert.equal(f.max, w.max, f.id);
+    assert.equal(f.section, w.section, f.id);
+    assert.ok(markup.includes(`id="st-${f.section}"`), `${f.id} 的狀態區塊 st-${f.section} 不存在`);
+    assert.deepEqual(f.patch(7), { subtitles: nest(w.path, 7) }, f.id);
+    assert.equal(f.get(s), w.path.reduce((o, k) => o[k], SAMPLE_SUBTITLES), f.id);
+    assert.equal(f.get(old), undefined, `${f.id} 在舊伺服器設定上要回 undefined、不丟例外`);
+    assert.ok(f.def >= f.min && f.def <= f.max, `${f.id} 的預設值超出範圍`);
+    const tag = markupTag(f.id);
+    assert.equal(attrOf(tag, 'type'), 'number', f.id);
+    assert.equal(Number(attrOf(tag, 'min')), f.min, `${f.id} 的 min`);
+    assert.equal(Number(attrOf(tag, 'max')), f.max, `${f.id} 的 max`);
+    assert.ok(attrOf(tag, 'aria-labelledby'), `${f.id} 沒有 aria-labelledby`);
+  }
+
+  const col = Object.fromEntries(t.SUB_COLOR_FIELDS.map((f) => [f.id, f]));
+  assert.deepEqual(Object.keys(col).sort(), ['in-sub-src-color', 'in-sub-tr-color']);
+  assert.deepEqual(col['in-sub-tr-color'].patch('#ffcc00'), { subtitles: { translation: { color: '#ffcc00' } } });
+  assert.deepEqual(col['in-sub-src-color'].patch('#123456'), { subtitles: { source: { color: '#123456' } } });
+  assert.equal(col['in-sub-tr-color'].get(s), '#ffcc00');
+  assert.equal(col['in-sub-src-color'].get(old), undefined);
+  for (const f of t.SUB_COLOR_FIELDS) {
+    const tag = markupTag(f.id);
+    assert.equal(attrOf(tag, 'type'), 'color', f.id);
+    assert.ok(attrOf(tag, 'aria-labelledby'), `${f.id} 沒有 aria-labelledby`);
+    markupTag(f.textId);
+  }
+  for (const f of t.SUB_SWITCHES) {
+    const tag = markupTag(f.id);
+    assert.equal(attrOf(tag, 'role'), 'switch', f.id);
+    assert.ok(attrOf(tag, 'aria-labelledby'), `${f.id} 沒有 aria-labelledby`);
+  }
+});
+
+test('影片字幕：數字欄位存到自己的區塊、時間軸偏移可以是負數；超出範圍顯示紅字並還原（連線設定的欄位照舊）', () => {
+  function bind(f, settings, typed) {
+    const handlers = {};
+    const input = { value: '', dataset: {}, addEventListener(ev, fn) { handlers[ev] = fn; } };
+    const calls = { save: [], status: [], preview: 0 };
+    const env = {
+      $: () => input, state: { settings },
+      setStatus: (section, kind) => calls.status.push([section, kind]),
+      msg: (k) => k, save: (section, patch) => calls.save.push([section, patch]),
+      renderPreview: () => { calls.preview++; },
+    };
+    run({ fns: ['bindNumber'], env }, 'bindNumber')(f);
+    input.value = typed;
+    handlers.change();
+    return { input, calls, handlers };
+  }
+  const offset = { id: 'in-sub-offset', section: 'sub-time', min: -10000, max: 10000, get: (s) => s.subtitles.offsetMs, patch: (n) => ({ subtitles: { offsetMs: n } }) };
+  const s = { subtitles: { offsetMs: 0 } };
+  let r = bind(offset, s, '-200');
+  assert.deepEqual(r.calls.save, [['sub-time', { subtitles: { offsetMs: -200 } }]]);
+  assert.deepEqual(r.calls.status, []);
+  r = bind(offset, s, '20000');
+  assert.deepEqual(r.calls.save, []);
+  assert.deepEqual(r.calls.status, [['sub-time', 'error']]);
+  assert.equal(r.input.value, '0', '超出範圍要還原成伺服器值');
+  r = bind(offset, s, '1.5');
+  assert.deepEqual(r.calls.status, [['sub-time', 'error']]);
+
+  const font = { id: 'in-sub-tr-font', section: 'sub-style', min: 50, max: 200, preview: true, get: () => 100, patch: (n) => ({ subtitles: { translation: { fontPercent: n } } }) };
+  r = bind(font, {}, '120');
+  assert.deepEqual(r.calls.save, [['sub-style', { subtitles: { translation: { fontPercent: 120 } } }]]);
+  assert.equal(r.calls.preview, 1, '預覽欄位存檔後重畫預覽');
+  assert.equal(typeof r.handlers.input, 'function', '預覽欄位輸入中就更新預覽');
+
+  // 既有的連線設定欄位：沒寫 section → 仍歸 conn；負數一樣被拒、提示在 conn
+  const port = { id: 'in-port', min: 1024, max: 65535, get: () => 8787, patch: (n) => ({ port: n }) };
+  r = bind(port, {}, '-5');
+  assert.deepEqual(r.calls.save, []);
+  assert.deepEqual(r.calls.status, [['conn', 'error']]);
+  assert.equal(r.input.value, '8787');
+  assert.equal(r.handlers.input, undefined, '連線設定的欄位不掛預覽');
+  r = bind(port, {}, '9000');
+  assert.deepEqual(r.calls.save, [['conn', { port: 9000 }]]);
+});
+
+test('色碼正規化：一律回小寫 #rrggbb，其他格式回 null', () => {
+  const normColor = run({ fns: ['normColor'] }, 'normColor');
+  assert.equal(normColor('#ffffff'), '#ffffff');
+  assert.equal(normColor('#FFCC00'), '#ffcc00');
+  assert.equal(normColor('#A1b2C3'), '#a1b2c3');
+  assert.equal(normColor('#abc'), '#aabbcc');
+  for (const bad of ['ffffff', '#ffff', '#fffffff', '#gggggg', 'red', '', ' #ffffff', '#ffffff ', 'rgb(0,0,0)', '#ff ff ff', '##ffffff', null, undefined, 0xffffff, ['#ffffff']]) {
+    assert.equal(normColor(bad), null, JSON.stringify(bad));
+  }
+});
+
+test('腳本版本：只收 x.y.z 且不超過 20 字元；不合法的當成沒有', () => {
+  const validScriptVersion = run({ fns: ['validScriptVersion'] }, 'validScriptVersion');
+  for (const ok of ['0.3.0', '1.2.3', '10.20.30', '1234567.1234567.123']) assert.equal(validScriptVersion(ok), ok, ok);
+  assert.equal('1234567.1234567.123'.length, 19);
+  for (const bad of ['', '0.3', '1.2.3.4', 'v1.2.3', '1.2.3-beta', ' 1.2.3', '1.2.3 ', '1.2.3\n', '1..3', 'a.b.c',
+    '<b>1.2.3</b>', '12345678.12345678.1234', '1.2.3' + 'x'.repeat(20), null, undefined, 1.2, {}, ['1.2.3']]) {
+    assert.equal(validScriptVersion(bad), null, JSON.stringify(bad));
+  }
+  assert.equal(validScriptVersion('1234567.1234567.1234'), '1234567.1234567.1234', '剛好 20 字元可以');
+  assert.equal(validScriptVersion('1234567.1234567.12345'), null, '21 字元不行');
+});
+
+test('瀏覽器腳本列：依已安裝版本與伺服器上的版本決定文字與是否給安裝連結', () => {
+  const scriptStatus = run({ fns: ['validScriptVersion', 'compareVersions', 'scriptStatus'], env: { tk: tkId } }, 'scriptStatus');
+  const pick = (r) => [r.key, r.vars, r.canInstall];
+  assert.deepEqual(pick(scriptStatus('0.3.0', '0.3.0')), ['us.installed', { v: '0.3.0' }, true]);
+  assert.deepEqual(pick(scriptStatus(null, '0.3.0')), ['us.notDetected', null, true]);
+  assert.deepEqual(pick(scriptStatus('<img src=x>', '0.3.0')), ['us.notDetected', null, true], '不像版本號的屬性值當成未偵測到');
+  assert.deepEqual(pick(scriptStatus('9'.repeat(21), '0.3.0')), ['us.notDetected', null, true]);
+  assert.deepEqual(pick(scriptStatus('0.2.0', '0.3.0')), ['us.update', { latest: '0.3.0', current: '0.2.0' }, true]);
+  assert.deepEqual(pick(scriptStatus('0.9.0', '0.10.0')), ['us.update', { latest: '0.10.0', current: '0.9.0' }, true], '版本要依數字比，不是字串');
+  assert.deepEqual(pick(scriptStatus('0.4.0', '0.3.0')), ['us.newer', { latest: '0.3.0', current: '0.4.0' }, true]);
+  // 伺服器沒提供腳本檔（舊伺服器沒有這欄、或為 null／不合法）→ 不給安裝連結
+  for (const served of [undefined, null, '', 'latest', 3]) {
+    assert.deepEqual(pick(scriptStatus(null, served)), ['us.noServe', null, false], String(served));
+    assert.deepEqual(pick(scriptStatus('0.3.0', served)), ['us.noServeInstalled', { v: '0.3.0' }, false], String(served));
+  }
+  for (const k of ['us.installed', 'us.notDetected', 'us.update', 'us.newer', 'us.noServe', 'us.noServeInstalled']) assert.ok(KEYS.includes(k), k);
+});
+
+test('瀏覽器腳本列：安裝連結是相對路徑、新分頁開啟；用 MutationObserver 盯 <html data-imt-userscript>', () => {
+  const a = markupTag('us-install');
+  assert.ok(a.startsWith('<a '), '安裝連結要是 <a>');
+  assert.equal(attrOf(a, 'href'), '/userscript/translate.user.js');
+  assert.equal(attrOf(a, 'target'), '_blank');
+  assert.ok((attrOf(a, 'rel') || '').split(/\s+/).includes('noopener'));
+  assert.match(mainCode, /new MutationObserver\(renderUserscript\)\.observe\(document\.documentElement,\s*\{\s*attributes:\s*true,\s*attributeFilter:\s*\['data-imt-userscript'\]\s*\}\)/);
+  // 切換介面語言時要重畫這一列
+  assert.match(extractFn('applyUiLang'), /renderUserscript\(\);/);
+  // 版本字串只用 textContent 顯示
+  assert.match(extractFn('renderUserscript'), /\$\('us-state'\)\.textContent = t\(st\.key, st\.vars\);/);
+});
+
+test('字幕預覽：示範句涵蓋每個目標語言、三種介面語言的值相同；原文行標 lang="ja" 並用日文字體在前的字體', () => {
+  const fallback = run({ vars: ['TARGET_LANG_FALLBACK'] }, 'TARGET_LANG_FALLBACK');
+  const tags = run({ vars: ['PREVIEW_LANG_TAG'] }, 'PREVIEW_LANG_TAG');
+  const sampleCodes = KEYS.filter((k) => k.startsWith('sample.')).map((k) => k.slice('sample.'.length)).sort();
+  assert.deepEqual(sampleCodes, [...fallback].sort());
+  assert.deepEqual(Object.keys(tags).sort(), [...fallback].sort());
+  for (const k of [...KEYS.filter((x) => x.startsWith('sample.')), 'sub.previewSource']) {
+    for (const lang of LANGS) assert.equal(I18N[lang][k], I18N['zh-TW'][k], `${lang} ${k} 要與 zh-TW 相同（示範句不隨介面語言變）`);
+  }
+  assert.equal(attrOf(markupTag('sub-pv-src'), 'lang'), 'ja');
+  assert.equal(tags.ja, 'ja', '目標語言是日文時，譯文行也要套到日文字體規則');
+  const css = styles.join('\n');
+  const rule = css.match(/\.imt-pv-line\[lang=(['"]?)ja\1\]\s*\{([^}]*)\}/);
+  assert.ok(rule, '找不到 .imt-pv-line[lang="ja"] 的規則');
+  const font = rule[2].match(/font-family\s*:\s*([^;]+)/);
+  assert.ok(font, '.imt-pv-line[lang="ja"] 沒有設定 font-family');
+  assertJapaneseFirst(font[1]);
+  // 其他語言的規則都要有，且每個 lang 標籤都有對應規則（英文用預設）
+  for (const tag of Object.values(tags).filter((x) => x !== 'en')) {
+    assert.match(css, new RegExp(`\\.imt-pv-line\\[lang="${tag}"\\]\\s*\\{[^}]*font-family`), `缺 ${tag} 的字體規則`);
+  }
+});
+
+test('既有文字：不再寫「等字幕功能上線／公開後才生效」；學習模式仍標示尚未生效', () => {
+  const stale = { 'zh-TW': /上線後才生效/, en: /once subtitles ship/, ja: /公開後に有効/ };
+  for (const lang of LANGS) {
+    for (const [k, v] of Object.entries(I18N[lang])) assert.doesNotMatch(v, stale[lang], `${lang} ${k}`);
+  }
+  assert.match(I18N['zh-TW']['reading.learningDesc'], /尚未生效/);
+  assert.match(I18N.en['reading.learningDesc'], /not active yet/);
+  assert.match(I18N.ja['reading.learningDesc'], /まだ機能しません/);
 });
 
 test('兩段 <script> 都能通過語法檢查（只編譯、不執行）', () => {

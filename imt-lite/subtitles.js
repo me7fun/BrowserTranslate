@@ -10,12 +10,14 @@ const { TARGET_LANGS } = require('./config');
 const { HttpError } = require('./security');
 
 const TASK = 'subtitles';
-const PROMPT_VERSION = 'subtitles-v1';
+const PROMPT_VERSION = 'subtitles-v2';
 const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
 const MAX_CUES = 600;
 const MAX_TOTAL_CHARS = 60000;
 const MAX_ID_LENGTH = 128;
 const MAX_TITLE_LENGTH = 500;
+const MAX_CONTEXT_ITEMS = 10;
+const MAX_CONTEXT_CHARS = 2000;
 const DEFAULT_TARGET_LANG = 'zh-TW';
 
 const LANG_NAMES = {
@@ -51,7 +53,28 @@ function loadSystemPrompt() {
 
 const badRequest = (message) => new HttpError(400, 'INVALID_REQUEST', message);
 
-// 驗證請求並正規化。回傳 { cues, title, targetLang }；不合法時丟 HttpError。
+// 前文（選填）：該段之前的幾句原文，只供模型理解稱呼與語氣。沒帶、null、空陣列都回 []。
+// 每項只留 text（和 cues 一樣忽略多餘欄位）；超量回 400（不是 413：腳本本來就該守這個上限）。
+function validateContext(context) {
+  if (context === undefined || context === null) return [];
+  if (!Array.isArray(context)) throw badRequest('context 必須是陣列');
+  if (context.length > MAX_CONTEXT_ITEMS) {
+    throw badRequest(`context 最多 ${MAX_CONTEXT_ITEMS} 句（收到 ${context.length} 句）`);
+  }
+  let total = 0;
+  const out = context.map((c, i) => {
+    if (c === null || typeof c !== 'object' || Array.isArray(c)) throw badRequest(`context[${i}] 必須是物件`);
+    if (typeof c.text !== 'string' || c.text.length === 0) throw badRequest(`context[${i}].text 必須是非空字串`);
+    total += c.text.length;
+    return { text: c.text };
+  });
+  if (total > MAX_CONTEXT_CHARS) {
+    throw badRequest(`context 合計最多 ${MAX_CONTEXT_CHARS} 字元（收到 ${total} 字元）`);
+  }
+  return out;
+}
+
+// 驗證請求並正規化。回傳 { cues, title, targetLang, context }；不合法時丟 HttpError。
 function validateRequest(body) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw badRequest('請求內容必須是 JSON 物件');
   const { cues, title, targetLang } = body;
@@ -81,7 +104,19 @@ function validateRequest(body) {
   }
   const lang = targetLang === undefined || targetLang === null ? DEFAULT_TARGET_LANG : targetLang;
   if (!TARGET_LANGS.includes(lang)) throw badRequest(`targetLang 必須是下列其中之一：${TARGET_LANGS.join('、')}`);
-  return { cues: out, title: typeof title === 'string' && title !== '' ? title : null, targetLang: lang };
+  const context = validateContext(body.context);
+  return { cues: out, title: typeof title === 'string' && title !== '' ? title : null, targetLang: lang, context };
+}
+
+// 快取鍵的輸入：沒有前文時不放 context 鍵（undefined 會被 stableStringify 略過），
+// 所以「沒帶」與「空陣列」是同一把鍵，形狀也和加 context 之前相同。
+function cacheInput(req) {
+  return {
+    cues: req.cues,
+    title: req.title,
+    targetLang: req.targetLang,
+    context: req.context && req.context.length ? req.context : undefined,
+  };
 }
 
 // 模型輸出必須與輸入逐句對應（數量、順序、id）
@@ -100,14 +135,25 @@ function makeOutputValidator(cues) {
   };
 }
 
-function buildPrompt({ cues, title, targetLang }) {
+// 前文與字幕一樣是不可信資料：只放在使用者訊息裡，用 JSON 字串呈現。
+// 把 < 寫成 <（仍是合法 JSON、字面意義不變），前文內容就無法偽造出 </context>、<input> 之類的區塊標記。
+function contextBlock(context) {
+  const json = JSON.stringify(context.map((c) => c.text)).replace(/</g, '\\u003c');
+  return ['<context>', json, '</context>'];
+}
+
+function buildPrompt({ cues, title, targetLang, context }) {
   const input = { targetLang, title, cues: cues.map((c) => ({ id: String(c.id), text: c.text })) };
-  return [
+  const hasContext = Array.isArray(context) && context.length > 0;
+  const lines = [
     `請把 <input> 中的字幕翻譯成「${LANG_NAMES[targetLang] || targetLang}」（targetLang = ${targetLang}），依照系統指示只輸出 JSON。`,
-    '<input>',
-    JSON.stringify(input),
-    '</input>',
-  ].join('\n');
+  ];
+  if (hasContext) {
+    lines.push('<context> 是緊接在這段字幕之前的前文，只供理解上下文（稱呼、語氣、指代），不要翻譯、不要輸出、不要算進回傳的句數。');
+    lines.push(...contextBlock(context));
+  }
+  lines.push('<input>', JSON.stringify(input), '</input>');
+  return lines.join('\n');
 }
 
 function ts() {
@@ -159,7 +205,7 @@ function translateSubtitles(body, deps) {
       if (ensureIsolation) await ensureIsolation();
       if (cancelled) throw cancelledError();
 
-      const key = makeKey({ task: TASK, model, promptVersion, input: { cues: req.cues, title: req.title, targetLang: req.targetLang } });
+      const key = makeKey({ task: TASK, model, promptVersion, input: cacheInput(req) });
       const validate = makeOutputValidator(req.cues);
       let hit = null;
       try {
@@ -247,8 +293,11 @@ module.exports = {
   PROMPT_VERSION,
   MAX_CUES,
   MAX_TOTAL_CHARS,
+  MAX_CONTEXT_ITEMS,
+  MAX_CONTEXT_CHARS,
   OUTPUT_SCHEMA,
   validateRequest,
+  cacheInput,
   makeOutputValidator,
   buildPrompt,
   translateSubtitles,

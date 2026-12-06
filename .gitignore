@@ -11,3 +11,7 @@ CLAUDE.local.md
 imt-lite/config.json
 imt-lite/config.json.*.tmp
 imt-lite/cache/
+
+# 真的字幕檔不進 git；只允許自己寫的測試樣本
+*.ttml2
+!imt-lite/test/fixtures/sample.ttml2
