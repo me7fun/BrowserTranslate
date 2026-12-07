@@ -378,34 +378,38 @@ test('webTextSkipReason：純表情符號序列（含 Unicode 歸為字母的 �
 
 const P = (id, chars, urgent) => (urgent === undefined ? { id, chars } : { id, chars, urgent });
 
-test('planWebBatches：預設每批最多 12 段', () => {
-  assert.equal(us.WEB_BATCH_MAX_ITEMS, 12);
-  assert.equal(us.WEB_BATCH_MAX_CHARS, 2500);
+test('planWebBatches：預設每批最多 20 段、合計 4000 字元（與單段上限相同）', () => {
+  assert.equal(us.WEB_BATCH_MAX_ITEMS, 20);
+  assert.equal(us.WEB_BATCH_MAX_CHARS, 4000);
   assert.equal(us.WEB_ITEM_MAX_CHARS, 4000);
-  const items = Array.from({ length: 25 }, (_, i) => P(`p${i}`, 10));
+  const items = Array.from({ length: 41 }, (_, i) => P(`p${i}`, 10));
   const { batches, skipped } = us.planWebBatches(items);
-  assert.deepEqual(batches.map((b) => b.ids.length), [12, 12, 1]);
+  assert.deepEqual(batches.map((b) => b.ids.length), [20, 20, 1]);
   assert.deepEqual(batches.flatMap((b) => b.ids), items.map((x) => x.id), '保持輸入順序');
-  assert.deepEqual(batches.map((b) => b.chars), [120, 120, 10]);
+  assert.deepEqual(batches.map((b) => b.chars), [200, 200, 10]);
   assert.ok(batches.every((b) => b.urgent === false));
   assert.deepEqual(skipped, []);
 });
 
-test('planWebBatches：合計字元上限 2500——剛好 2500 同一批、多 1 個字元就換批', () => {
-  const r1 = us.planWebBatches([P('a', 1000), P('b', 1500), P('c', 1)]);
+test('planWebBatches：合計字元上限（預設 4000）——剛好等於上限同一批、多 1 個字元就換批', () => {
+  const r1 = us.planWebBatches([P('a', 1000), P('b', 3000), P('c', 1)]);
   assert.deepEqual(r1.batches.map((b) => b.ids), [['a', 'b'], ['c']]);
-  assert.deepEqual(r1.batches.map((b) => b.chars), [2500, 1]);
-  const r2 = us.planWebBatches([P('a', 1000), P('b', 1501)]);
+  assert.deepEqual(r1.batches.map((b) => b.chars), [4000, 1]);
+  const r2 = us.planWebBatches([P('a', 1000), P('b', 3001)]);
   assert.deepEqual(r2.batches.map((b) => b.ids), [['a'], ['b']]);
+  // 指定上限 2500 時同理
+  const r3 = us.planWebBatches([P('a', 1000), P('b', 1500), P('c', 1)], { maxChars: 2500 });
+  assert.deepEqual(r3.batches.map((b) => b.chars), [2500, 1]);
 });
 
-test('planWebBatches：單段 2500／2501／4000／4001 字元的邊界', () => {
-  const { batches, skipped } = us.planWebBatches([P('s', 10), P('x2500', 2500), P('x2501', 2501), P('y', 10), P('x4000', 4000), P('x4001', 4001), P('z', 10)]);
+test('planWebBatches：單段 2500／2501／4000／4001 字元的邊界（批次上限指定 2500）', () => {
+  const C = { maxChars: 2500 };
+  const { batches, skipped } = us.planWebBatches([P('s', 10), P('x2500', 2500), P('x2501', 2501), P('y', 10), P('x4000', 4000), P('x4001', 4001), P('z', 10)], C);
   assert.deepEqual(batches.map((b) => b.ids), [['s'], ['x2500'], ['x2501'], ['y'], ['x4000'], ['z']]);
   assert.deepEqual(batches.map((b) => b.chars), [10, 2500, 2501, 10, 4000, 10]);
   assert.deepEqual(skipped, ['x4001'], '超過 4000 略過並回報');
   // 2500 本身不超過上限，可以和後面的小段同批（只要合計不超過）；2501–4000 一律自己一批
-  const r = us.planWebBatches([P('x2500', 2500), P('t', 0), P('x2501', 2501), P('u', 0)]);
+  const r = us.planWebBatches([P('x2500', 2500), P('t', 0), P('x2501', 2501), P('u', 0)], C);
   assert.deepEqual(r.batches.map((b) => b.ids), [['x2500', 't'], ['x2501'], ['u']]);
 });
 
@@ -423,7 +427,7 @@ test('planWebBatches：maxItems／maxChars 可調；不合法用預設；沒給 
   assert.deepEqual(us.planWebBatches(items, { maxChars: 250 }).batches.map((b) => b.ids.length), [2, 2, 1]);
   assert.deepEqual(us.planWebBatches(items, { maxItems: 0, maxChars: 1.5 }).batches.map((b) => b.ids.length), [5]);
   assert.deepEqual(us.planWebBatches(items, { maxItems: 61 }).batches.map((b) => b.ids.length), [5]);
-  const t = us.planWebBatches([{ id: 'a', text: 'x'.repeat(2501) }, { id: 'b', text: 'y'.repeat(4001) }, { id: 'c', text: '中文' }]);
+  const t = us.planWebBatches([{ id: 'a', text: 'x'.repeat(2501) }, { id: 'b', text: 'y'.repeat(4001) }, { id: 'c', text: '中文' }], { maxChars: 2500 });
   assert.deepEqual(t.batches.map((b) => [b.ids, b.chars]), [[['a'], 2501], [['c'], 2]]);
   assert.deepEqual(t.skipped, ['b']);
   assert.deepEqual(us.planWebBatches(null), { batches: [], skipped: [] });

@@ -1,0 +1,1444 @@
+'use strict';
+// 網頁文字翻譯（第三階段第 5 批）的瀏覽器段煙霧測試：在 vm 裡給假的 DOM／GM／計時器／觀察器，
+// 從 bootLoader()（或舊外層＋新內層的 __IMT_LOADER__）進入，驗閒置零請求、觸發、送出內容、插入與還原、
+// 晚到的回應、連續翻譯、自動翻譯、每頁用量上限、設定快照與載入器查更新的時機。真瀏覽器的版面由主對話驗。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const crypto = require('node:crypto');
+
+const SCRIPT = path.join(__dirname, '..', 'userscript', 'translate.user.js');
+const SOURCE = fs.readFileSync(SCRIPT, 'utf8');
+const BUILTIN = /const VERSION = '([^']+)';/.exec(SOURCE)[1];
+const us = require(SCRIPT);
+
+const ORIGIN = 'http://127.0.0.1:9123';
+const SECRET = 'ab'.repeat(32);
+const SYNC = '/translate/webpage';
+const SUBMIT = '/translate/webpage/submit';
+const POLL = '/translate/webpage/poll';
+
+// ---------------------------------------------------------------------------
+// 假 DOM：節點樹（元素＋文字節點）、屬性、classList、style、事件、shadow root、變動通知
+// ---------------------------------------------------------------------------
+
+function makeDom() {
+  let hook = () => {};
+  const notify = (rec) => hook(rec);
+  class Node {
+    constructor(type) { this.nodeType = type; this.parentNode = null; this.childNodes = []; }
+    get nextSibling() {
+      const p = this.parentNode;
+      if (!p) return null;
+      return p.childNodes[p.childNodes.indexOf(this) + 1] || null;
+    }
+    get isConnected() {
+      let n = this;
+      while (n) {
+        if (n.isRoot) return true;
+        n = n.parentNode || n.host || null;
+      }
+      return false;
+    }
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  }
+  class Text extends Node {
+    constructor(v) { super(3); this._v = String(v); }
+    get nodeValue() { return this._v; }
+    set nodeValue(v) { this._v = String(v); notify({ type: 'characterData', target: this, addedNodes: [], removedNodes: [] }); }
+    get data() { return this._v; }
+    get textContent() { return this._v; }
+  }
+  class ClassList {
+    constructor() { this.set = new Set(); }
+    add(...c) { for (const x of c) this.set.add(x); }
+    remove(...c) { for (const x of c) this.set.delete(x); }
+    contains(c) { return this.set.has(c); }
+    toString() { return [...this.set].join(' '); }
+  }
+  class Style {
+    constructor() { this.props = {}; this.prio = {}; }
+    setProperty(k, v, p) { this.props[k] = String(v); this.prio[k] = p || ''; }
+    getPropertyValue(k) { return this.props[k] || ''; }
+    removeProperty(k) { delete this.props[k]; delete this.prio[k]; }
+  }
+  class El extends Node {
+    constructor(tag) {
+      super(1);
+      this.tagName = String(tag).toUpperCase();
+      this.attrs = {};
+      this.classList = new ClassList();
+      this.style = new Style();
+      this.listeners = {};
+      this.css = {};          // 假的計算後樣式（display／visibility／fontSize）
+      this.rect = { top: 0, bottom: 20, left: 0, right: 100, width: 100, height: 20 };
+      this.shadowRoot = null;
+      this.host = null;
+    }
+    get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
+    get id() { return this.attrs.id || ''; }
+    set id(v) { this.attrs.id = String(v); }
+    get className() { return this.classList.toString(); }
+    set className(v) { this.classList.set = new Set(String(v).split(/\s+/).filter(Boolean)); }
+    setAttribute(k, v) { if (k === 'class') this.className = v; else this.attrs[k] = String(v); }
+    getAttribute(k) {
+      if (k === 'class') return this.classList.set.size ? this.className : null;
+      return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+    }
+    removeAttribute(k) { if (k === 'class') this.classList.set.clear(); else delete this.attrs[k]; }
+    hasAttribute(k) { return this.getAttribute(k) !== null; }
+    get isContentEditable() {
+      let n = this;
+      while (n && n.nodeType === 1) {
+        const v = n.attrs.contenteditable;
+        if (v !== undefined) return v.toLowerCase() !== 'false';
+        n = n.parentNode;
+      }
+      return false;
+    }
+    insertBefore(c, ref) {
+      if (c.parentNode) c.parentNode.removeChild(c);
+      const i = ref ? this.childNodes.indexOf(ref) : -1;
+      if (i === -1) this.childNodes.push(c); else this.childNodes.splice(i, 0, c);
+      c.parentNode = this;
+      notify({ type: 'childList', target: this, addedNodes: [c], removedNodes: [] });
+      return c;
+    }
+    appendChild(c) { return this.insertBefore(c, null); }
+    removeChild(c) {
+      const i = this.childNodes.indexOf(c);
+      if (i !== -1) {
+        this.childNodes.splice(i, 1);
+        c.parentNode = null;
+        notify({ type: 'childList', target: this, addedNodes: [], removedNodes: [c] });
+      }
+      return c;
+    }
+    insertAdjacentElement(where, el) {
+      assert.equal(where, 'afterend', '假 DOM 只支援 afterend');
+      this.parentNode.insertBefore(el, this.nextSibling);
+      return el;
+    }
+    get textContent() { return this.childNodes.map((c) => c.textContent).join(''); }
+    set textContent(v) {
+      const old = this.childNodes;
+      for (const c of old) c.parentNode = null;
+      this.childNodes = [];
+      if (String(v) !== '') { const t = new Text(v); t.parentNode = this; this.childNodes.push(t); }
+      notify({ type: 'childList', target: this, addedNodes: [...this.childNodes], removedNodes: old });
+    }
+    attachShadow(opts) {
+      const r = new El('#shadow-root');
+      r.host = this;
+      r.mode = opts.mode;
+      this.shadowRoot = opts.mode === 'open' ? r : null;
+      this._shadow = r;
+      return r;
+    }
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+    removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn); }
+    fire(type, ev = {}) { for (const fn of [...(this.listeners[type] || [])]) fn({ type, target: this, ...ev }); }
+    getBoundingClientRect() { return { ...this.rect }; }
+    matches(sel) {
+      const m = sel.match(/^([a-z0-9]+)?(?:#([\w-]+))?((?:\.[\w-]+)*)(?:\[([\w-]+)(?:="([^"]*)")?\])?$/i);
+      if (!m) throw new Error(`假 DOM 不支援的選擇器：${sel}`);
+      if (m[1] && this.tagName !== m[1].toUpperCase()) return false;
+      if (m[2] && this.id !== m[2]) return false;
+      for (const c of (m[3] || '').split('.').filter(Boolean)) if (!this.classList.contains(c)) return false;
+      if (m[4]) {
+        const v = this.getAttribute(m[4]);
+        if (v === null || (m[5] !== undefined && v !== m[5])) return false;
+      }
+      return true;
+    }
+    *descendants() {
+      for (const c of this.childNodes) if (c.nodeType === 1) { yield c; yield* c.descendants(); }
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      for (const group of sel.split(',').map((s) => s.trim())) {
+        const parts = group.split(/\s+/);
+        for (const el of this.descendants()) {
+          if (out.includes(el) || !el.matches(parts[parts.length - 1])) continue;
+          let k = parts.length - 2;
+          let n = el.parentNode;
+          while (k >= 0 && n && n.matches) { if (n.matches(parts[k])) k--; n = n.parentNode; }
+          if (k < 0) out.push(el);
+        }
+      }
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+  const html = new El('html');
+  html.isRoot = true;
+  const head = new El('head');
+  const body = new El('body');
+  html.appendChild(head);
+  html.appendChild(body);
+  const document = {
+    nodeType: 9, documentElement: html, head, body, readyState: 'complete', listeners: {}, fullscreenElement: null, activeElement: body,
+    createElement: (t) => new El(t),
+    createTextNode: (v) => new Text(v),
+    getElementById: (id) => [...html.descendants()].find((e) => e.id === id) || null,
+    querySelector: (s) => html.querySelector(s),
+    querySelectorAll: (s) => html.querySelectorAll(s),
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+    removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn); },
+    fire(type, ev = {}) { for (const fn of [...(this.listeners[type] || [])]) fn({ type, target: document, ...ev }); },
+  };
+  html.parentNode = null;
+  return { El, Text, html, head, body, document, setHook: (fn) => { hook = fn; } };
+}
+
+// h('p', { lang: 'en' }, 'text', h('span', …))：字串變文字節點
+function builder(dom) {
+  return function h(tag, attrs, ...kids) {
+    const el = new dom.El(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (k === 'css') Object.assign(el.css, v);
+      else el.setAttribute(k, v);
+    }
+    for (const k of kids.flat()) el.appendChild(typeof k === 'string' ? new dom.Text(k) : k);
+    return el;
+  };
+}
+
+function makeClock() {
+  let id = 1;
+  const timers = new Map();
+  return {
+    timers,
+    setTimeout: (fn, ms) => { const h = id++; timers.set(h, { fn, ms: Number(ms) || 0 }); return h; },
+    clearTimeout: (h) => { timers.delete(h); },
+    runTimers(maxMs = Infinity) {
+      const list = [...timers.entries()].filter(([, t]) => t.ms <= maxMs);
+      for (const [h] of list) timers.delete(h);
+      for (const [, t] of list) t.fn();
+      return list.length;
+    },
+  };
+}
+
+const flush = () => new Promise((r) => setImmediate(r));
+async function settle(env, rounds = 6) {
+  for (let i = 0; i < rounds; i++) {
+    await flush();
+    env.clock.runTimers(250);   // 合併段落（80ms）與變動通知（250ms）；不跑到逾時、提示氣泡等長計時器
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 假環境：從 bootLoader() 進入（或 host 指定時當覆蓋版由 __IMT_LOADER__ 進入）
+// ---------------------------------------------------------------------------
+
+const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
+
+function makeEnv({
+  href = 'https://example.com/article', gmStore = {}, page, readyState = 'complete', iframe = false, host,
+  evalBlocked = false, now, pageFetch, tickets = 'off', autoSettings, source = SOURCE,
+} = {}) {
+  const dom = makeDom();
+  dom.document.readyState = readyState;
+  const h = builder(dom);
+  if (page) page(h, dom);
+  const clock = makeClock();
+  const logs = [];
+  const requests = [];
+  const updates = [];
+  const ticketReqs = [];
+  const menu = [];
+  const mos = [];
+  const ios = [];
+  const reads = {};
+  const u = new URL(href);
+  const loc = { href, origin: u.origin, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
+  const win = { fetch: pageFetch, listeners: {}, innerHeight: 800, innerWidth: 1200, opened: [] };
+  win.top = iframe ? {} : win;
+  win.self = win;
+  win.addEventListener = (type, fn) => { (win.listeners[type] = win.listeners[type] || []).push(fn); };
+  win.removeEventListener = (type, fn) => { win.listeners[type] = (win.listeners[type] || []).filter((f) => f !== fn); };
+  win.open = (...a) => { win.opened.push(a); return null; };
+  win.fire = (type, ev = {}) => { for (const fn of [...(win.listeners[type] || [])]) fn({ type, target: win, ...ev }); };
+  const isInside = (n, root) => { while (n) { if (n === root) return true; n = n.parentNode; } return false; };
+  class MO {
+    constructor(cb) { this.cb = cb; this.targets = []; mos.push(this); }
+    observe(target, opts) { this.targets.push({ target: target === dom.document ? dom.html : target, opts }); }
+    disconnect() { this.targets = []; }
+  }
+  dom.setHook((rec) => {
+    for (const o of mos) {
+      for (const { target, opts } of o.targets) {
+        const inScope = rec.target === target || (opts.subtree && isInside(rec.target, target));
+        if (!inScope) continue;
+        if (rec.type === 'childList' && !opts.childList) continue;
+        if (rec.type === 'characterData' && !opts.characterData) continue;
+        queueMicrotask(() => { if (o.targets.length) o.cb([rec]); });
+        break;
+      }
+    }
+  });
+  class IO {
+    constructor(cb, opts) { this.cb = cb; this.opts = opts; this.els = new Set(); ios.push(this); }
+    observe(el) { this.els.add(el); }
+    unobserve(el) { this.els.delete(el); }
+    disconnect() { this.els.clear(); }
+  }
+  // 模擬捲動：對正在觀察、且 pick(el) 為真的元素回報「進入範圍」；rect 決定在不在可視範圍內
+  const ioFire = (pick = () => true) => {
+    for (const io of ios) {
+      const entries = [...io.els].filter(pick).map((el) => ({ target: el, isIntersecting: true, boundingClientRect: el.getBoundingClientRect() }));
+      if (entries.length) io.cb(entries);
+    }
+  };
+  const ctx = {
+    console: { info: (...a) => logs.push(a), log: () => {}, warn: () => {}, error: () => {} },
+    performance, URL, Response, TextDecoder, TextEncoder, Promise, Math, JSON,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame: () => {},
+    MutationObserver: MO,
+    IntersectionObserver: IO,
+    ResizeObserver: class { observe() {} disconnect() {} },
+    getComputedStyle: (el) => ({
+      display: el.css.display || 'block', visibility: el.css.visibility || 'visible',
+      fontSize: el.css.fontSize || '16px', lineHeight: el.css.lineHeight || '24px',
+    }),
+    location: loc,
+    navigator: { language: 'zh-TW' },
+    document: dom.document,
+    window: win,
+    fetch: pageFetch,
+    queueMicrotask,
+  };
+  if (now) ctx.Date = class extends Date { static now() { return now(); } };
+  // 號碼牌假伺服器（tickets: 'on'）：交件一律 202 發號碼牌；取件有結果（或 waitMs 0）才回，否則掛著等 ts.finish()
+  const ts = { jobs: new Map(), held: [], dropped: [], seq: 0, maxPending: 0 };
+  const pendingCount = () => [...ts.jobs.values()].filter((j) => j.state === 'pending').length;
+  const answerPoll = (rec) => reply(rec, 200, { results: rec.body.tickets.map((ticket) => {
+    const j = ts.jobs.get(ticket);
+    if (!j || j.state === 'dropped') return { ticket, status: 'unknown' };
+    if (j.state === 'done') return { ticket, status: 'done', items: echo({ body: j.body }).items, cached: false };
+    return { ticket, status: 'pending' };
+  }) });
+  ts.handle = (rec) => {
+    for (const t of rec.body.drop || []) {
+      ts.dropped.push(t);
+      const j = ts.jobs.get(t);
+      if (j && j.state === 'pending') j.state = 'dropped';
+    }
+    if (rec.path === SUBMIT) {
+      const ticket = (++ts.seq).toString(16).padStart(24, '0');
+      const { urgent, drop, ...body } = rec.body;   // eslint-disable-line no-unused-vars
+      ts.jobs.set(ticket, { body, state: 'pending' });
+      ts.maxPending = Math.max(ts.maxPending, pendingCount());
+      reply(rec, 202, { status: 'pending', ticket, pollWaitMs: 1000 });
+      return;
+    }
+    const ready = rec.body.tickets.some((t) => { const j = ts.jobs.get(t); return !j || j.state !== 'pending'; });
+    if (rec.body.waitMs === 0 || ready) answerPoll(rec);
+    else ts.held.push(rec);
+  };
+  ts.finish = () => {
+    for (const j of ts.jobs.values()) if (j.state === 'pending') j.state = 'done';
+    const list = ts.held;
+    ts.held = [];
+    for (const rec of list) if (!rec.aborted) answerPoll(rec);
+  };
+  const respondSettings = (rec) => {
+    if (autoSettings && rec.path === '/api/settings') setImmediate(() => { if (!rec.aborted) reply(rec, 200, autoSettings); });
+  };
+  const gm = {
+    GM_getValue: (k, d) => { reads[k] = (reads[k] || 0) + 1; return k in gmStore ? gmStore[k] : d; },
+    GM_setValue: (k, v) => { gmStore[k] = v; },
+    GM_registerMenuCommand: (label, fn) => { menu.push({ label, fn }); },
+    GM_xmlhttpRequest: (opts) => {
+      const rec = { opts, path: new URL(opts.url).pathname, aborted: false, body: opts.data ? JSON.parse(opts.data) : undefined };
+      const ctl = { abort: () => { rec.aborted = true; if (opts.onabort) opts.onabort({}); } };
+      if (rec.path === '/userscript/latest') { updates.push(rec); return ctl; }
+      if (rec.path === SUBMIT || rec.path === POLL) {
+        ticketReqs.push(rec);
+        if (tickets === 'off') setImmediate(() => { if (!rec.aborted) reply(rec, 404, { error: { code: 'NOT_FOUND', message: 'x' } }); });
+        else setImmediate(() => { if (!rec.aborted) ts.handle(rec); });
+        return ctl;
+      }
+      requests.push(rec);
+      respondSettings(rec);
+      return ctl;
+    },
+  };
+  vm.createContext(ctx, evalBlocked ? { codeGeneration: { strings: false } } : undefined);
+  const run = vm.runInContext(`(function (${GM_PARAMS.join(', ')}) {\n${source}\n})`, ctx, { filename: 'translate.user.js' });
+  run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, host);
+  const diags = () => logs.filter((a) => a[0] === '[imt-lite:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
+  const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
+  const fireLoad = () => win.fire('load');
+  const syncs = () => requests.filter((r) => r.path === SYNC);
+  const live = () => syncs().filter((r) => !r.aborted && !r.replied);
+  return {
+    ctx, win, dom, h, clock, logs, by, requests, updates, ticketReqs, menu, mos, ios, ioFire, gmStore, reads, fireLoad, syncs, live, loc, ts,
+  };
+}
+
+function reply(rec, status, json, headers = '') {
+  rec.replied = true;
+  rec.opts.onload({ status, responseText: JSON.stringify(json), responseHeaders: headers });
+}
+
+// 伺服器的譯文：每段「譯:」＋原文
+const echo = (rec) => ({ items: rec.body.items.map((it) => ({ id: it.id, text: `譯:${it.text}` })) });
+
+const SETTINGS = (patch = {}) => ({
+  settings: {
+    token: SECRET,
+    general: { targetLang: 'zh-TW', uiLang: 'en', displayMode: 'dual', disabledSites: [], ...(patch.general || {}) },
+    concurrency: 2,
+    webpage: { scope: 'main', continuous: true, autoTranslate: false, minChars: 2, immediateChars: 4999, translateToBottom: false, ...(patch.webpage || {}) },
+    floatingBall: { enabled: true, side: 'right', opacity: 85, hiddenSites: [], ...(patch.floatingBall || {}) },
+  },
+  meta: {},
+});
+
+const paired = (extra = {}) => ({ serverOrigin: ORIGIN, token: SECRET, uiLang: 'en', ...extra });
+const cacheOf = (patch) => JSON.stringify(us.settingsCacheFrom(SETTINGS(patch).settings));
+
+const ballHost = (env) => env.dom.document.getElementById('imt-lite-ball');
+const ballEl = (env) => ballHost(env)._shadow.children.find((c) => c.classList.contains('ball'));
+const bubbleText = (env) => {
+  const b = ballEl(env).children.find((c) => c.classList.contains('bubble'));
+  return b.classList.contains('show') ? b.textContent : '';
+};
+const click = (env, trusted = true) => ballEl(env).fire('click', { isTrusted: trusted });
+const altA = (env, { trusted = true, target } = {}) => env.win.fire('keydown', {
+  isTrusted: trusted, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, code: 'KeyA', key: 'a',
+  target: target || env.dom.body, preventDefault() {},
+});
+const settingsReqs = (env) => env.requests.filter((r) => r.path === '/api/settings');
+const trOf = (el) => el.childNodes.find((c) => c.nodeType === 1 && c.getAttribute('data-imt-tr') === '1') || null;
+const nextTr = (el) => {
+  const n = el.nextSibling;
+  return n && n.nodeType === 1 && n.getAttribute('data-imt-tr') === '1' ? n : null;
+};
+
+// DOM 快照（head＋body；不含懸浮球）：還原後要和觸發前一模一樣
+function snap(node) {
+  if (node.nodeType === 3) return JSON.stringify(node.nodeValue);
+  const attrs = Object.keys(node.attrs).sort().map((k) => `${k}=${node.attrs[k]}`).join(',');
+  const style = Object.keys(node.style.props).sort().map((k) => `${k}:${node.style.props[k]}`).join(';');
+  return `<${node.tagName} ${attrs} .${node.className} {${style}}>${node.childNodes.map(snap).join('')}</${node.tagName}>`;
+}
+const pageSnap = (env) => snap(env.dom.head) + snap(env.dom.body);
+
+// console 不可出現通行碼、段落文字、譯文、網址
+function noLeak(env, ...secrets) {
+  const all = JSON.stringify(env.logs);
+  for (const s of [SECRET, ...secrets]) assert.ok(!all.includes(s), `console 洩漏：${String(s).slice(0, 20)}…`);
+}
+
+// 觸發並回應設定 → 跑到第一批送出
+async function trigger(env, settings = SETTINGS(), how = 'click') {
+  if (how === 'click') click(env);
+  else if (how === 'key') altA(env);
+  else how();
+  const s = settingsReqs(env).filter((r) => !r.replied && !r.aborted);
+  if (s.length) reply(s[s.length - 1], 200, settings);
+  await settle(env);
+}
+
+async function answerAll(env, fn = echo) {
+  for (let i = 0; i < 50 && env.live().length; i++) {
+    for (const r of env.live()) reply(r, 200, fn(r));
+    await settle(env);
+  }
+}
+
+// 標準文章頁：<main> 裡有各種要翻、不要翻的內容
+function articlePage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('nav', {}, h('p', {}, 'Navigation menu item')));
+  dom.body.appendChild(h('main', {},
+    h('h1', {}, 'The article title here'),
+    h('p', { id: 'p1' }, 'First paragraph with ', h('code', {}, 'inline()'), ' code and words.'),
+    h('p', { id: 'p2' }, 'Second paragraph ', h('span', { contenteditable: 'true' }, 'EDITABLE_SECRET'), ' visible text ',
+      h('span', { hidden: '' }, 'HIDDEN_ATTR'), h('span', { css: { display: 'none' } }, 'HIDDEN_CSS'),
+      h('span', { translate: 'no' }, 'NO_TRANSLATE'), h('span', { class: 'notranslate' }, 'NOTRANSLATE_CLASS'), ' end.'),
+    h('pre', {}, 'PRE_BLOCK code here'),
+    h('p', {}, h('code', {}, 'onlyCodeHere()')),
+    h('textarea', {}, 'TEXTAREA_TEXT'),
+    h('div', { contenteditable: '' }, h('p', {}, 'EDITOR_PARAGRAPH text')),
+    h('p', {}, '這是一段中文，不需要翻譯。'),
+    h('p', {}, '42'),
+    h('ul', {},
+      h('li', { id: 'li1' }, 'Simple list item text'),
+      h('li', { id: 'li2' }, 'Parent item text', h('ul', {}, h('li', { id: 'li3' }, 'Nested child item')))),
+    h('details', {}, h('summary', { id: 'sum' }, 'Summary toggle text'), h('p', { id: 'dp' }, 'Details body text')),
+    h('div', { id: 'flex', css: { display: 'flex' } }, h('p', { id: 'fp' }, 'Inside a flex container')),
+    h('table', {}, h('tbody', {}, h('tr', {}, h('td', { id: 'td1' }, 'Table cell words')))),
+    h('p', {}, h('ruby', {}, 'Kanji', h('rt', {}, 'RUBY_READING')), ' with reading'),
+  ));
+  dom.body.appendChild(h('footer', {}, h('p', {}, 'Footer copyright text')));
+}
+
+const byId = (env, id) => env.dom.document.getElementById(id);
+
+// ===========================================================================
+
+test('isPrimeVideoPage：和原本三條 @match 等價（只認 https；*.網域含網域本身；路徑＋查詢字串裡有 video）', () => {
+  const yes = [
+    'https://www.primevideo.com/detail/xyz', 'https://www.primevideo.com/', 'https://www.primevideo.com',
+    'https://www.amazon.co.jp/gp/video/detail/x', 'https://amazon.co.jp/video', 'https://a.b.amazon.co.jp/x/video/y',
+    'https://www.amazon.com/Prime-Video/b', 'https://amazon.com/gp/video/storefront', 'https://www.amazon.com/s?i=instant-video',
+    'https://www.amazon.com/videos#x', 'https://WWW.AMAZON.COM/gp/video',
+  ];
+  const no = [
+    'http://www.primevideo.com/detail/xyz', 'https://primevideo.com/detail', 'https://foo.primevideo.com/',
+    'https://www.amazon.com/dp/B000', 'https://www.amazon.com/x#video', 'https://evilamazon.com/video',
+    'https://amazon.com.evil.example/video', 'https://www.amazon.de/gp/video', 'https://example.com/video', 'not a url', '',
+  ];
+  for (const u of yes) assert.equal(us.isPrimeVideoPage(u), true, u);
+  for (const u of no) assert.equal(us.isPrimeVideoPage(u), false, u);
+});
+
+test('閒置（從 bootLoader 進入、儲存區沒有覆蓋版）：只掛球；0 筆請求、通行碼讀 0 次、沒有觀察器與計時器；load 也不查更新', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  assert.ok(ballHost(env), '掛上懸浮球');
+  assert.equal(ballHost(env).parentNode, env.dom.html, '球掛在 <html> 下');
+  assert.equal(ballHost(env)._shadow.mode, 'closed');
+  assert.equal(ballHost(env).style.props.all, 'initial');
+  assert.equal(ballHost(env).style.props.right, '4px', '沒有快照：內建預設值（右側）');
+  assert.equal(env.by('loader-boot')[0].mode, 'builtin');
+  env.fireLoad();
+  await settle(env);
+  assert.equal(env.requests.length, 0);
+  assert.equal(env.updates.length, 0, '一般網站 load 不查更新');
+  assert.equal(env.ticketReqs.length, 0);
+  assert.equal(env.reads.token || 0, 0, '通行碼讀 0 次');
+  assert.equal(env.mos.length, 0, '閒置不掛 MutationObserver');
+  assert.equal(env.ios.length, 0, '閒置不掛 IntersectionObserver');
+  assert.equal(env.clock.timers.size, 0, '閒置不排計時器');
+  assert.equal(env.win.fetch, undefined, '一般網站不換 fetch');
+  assert.equal(env.by('script-start').length, 0, '沒有啟動 Prime Video');
+  assert.deepEqual(env.menu.map((m) => m.label), ['Open settings', 'Translate this page / Show original', 'Set access token',
+    'Disable server updates and clear downloaded code']);
+  noLeak(env, 'First paragraph', 'example.com/article');
+});
+
+function overrideRecord(secret, version) {
+  let code = SOURCE.replace(`// @version      ${BUILTIN}`, `// @version      ${version}`);
+  code = code.replace(`const VERSION = '${BUILTIN}';`, `const VERSION = '${version}';`);
+  assert.notEqual(code, SOURCE);
+  const signature = crypto.createHmac('sha256', secret).update(code, 'utf8').digest('hex');
+  return JSON.stringify({ schema: 1, version, code, signature, origin: ORIGIN, savedAt: 1 });
+}
+
+test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀 1 次（核對簽章），之後閒置不再讀、0 筆請求；CSP 擋動態執行時跑內建版也照常掛球', async () => {
+  const env = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.6.9') }), page: articlePage });
+  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.6.9']]);
+  assert.equal(env.reads.token, 1, '啟動時讀 1 次');
+  env.fireLoad();
+  await settle(env);
+  env.clock.runTimers();
+  await settle(env);
+  assert.equal(env.reads.token, 1, '之後不再讀');
+  assert.equal(env.requests.length + env.updates.length + env.ticketReqs.length, 0);
+  assert.ok(ballHost(env));
+
+  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.6.9') }), page: articlePage, evalBlocked: true });
+  assert.deepEqual(blocked.by('loader-fallback').map((d) => d.reason), ['eval-blocked']);
+  assert.deepEqual(blocked.by('loader-boot').map((b) => b.mode), ['builtin']);
+  assert.ok(ballHost(blocked), '內建版照常掛球');
+  assert.equal(blocked.requests.length, 0);
+});
+
+test('isTrusted 為假的點擊與按鍵不觸發；Alt+A 在輸入框／可編輯區有焦點時不觸發；iframe 不掛球、不聽鍵', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  click(env, false);
+  altA(env, { trusted: false });
+  const ta = env.dom.document.querySelector('textarea');
+  altA(env, { target: ta });
+  const ed = env.dom.document.querySelector('main').children.find((c) => c.getAttribute('contenteditable') === '');
+  altA(env, { target: ed.children[0] });
+  env.dom.document.activeElement = ta;
+  altA(env);
+  await settle(env);
+  assert.equal(env.requests.length, 0);
+  assert.equal(env.by('web-trigger').length, 0);
+  env.dom.document.activeElement = env.dom.body;
+  altA(env);
+  assert.equal(settingsReqs(env).length, 1, '焦點不在輸入框時 Alt+A 觸發');
+
+  const frame = makeEnv({ gmStore: paired(), page: articlePage, iframe: true });
+  assert.equal(ballHost(frame), null);
+  assert.equal((frame.win.listeners.keydown || []).length, 0);
+  altA(frame);
+  assert.equal(frame.requests.length, 0);
+  assert.equal(frame.by('loader-boot').length, 0, 'iframe 裡整支腳本不啟動');
+});
+
+test('disabledSites：不掛球、Alt+A 無效；hiddenSites：不掛球但 Alt+A 有效；沒有快照用內建預設值', async () => {
+  const dis = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ general: { disabledSites: ['example.com'] } }) }), page: articlePage });
+  assert.equal(ballHost(dis), null);
+  altA(dis);
+  dis.menu.find((m) => m.label.startsWith('Translate')).fn();
+  assert.equal(dis.requests.length, 0);
+  const hid = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ floatingBall: { hiddenSites: ['www.example.com', 'example.com'] } }) }), page: articlePage });
+  assert.equal(ballHost(hid), null);
+  altA(hid);
+  assert.equal(settingsReqs(hid).length, 1, 'Alt+A 仍有效');
+  const left = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ floatingBall: { side: 'left', opacity: 40 } }), 'ball.topPercent': 25 }), page: articlePage });
+  assert.equal(ballHost(left).style.props.left, '4px');
+  assert.equal(ballHost(left).style.props.top, '200px', '25% × 800');
+  assert.equal(ballEl(left).style.props.opacity, '0.4');
+});
+
+test('觸發 → 讀設定（寫回快照、不含通行碼）→ 實際送出的 items 不含可編輯區、隱藏節點、translate="no"、.notranslate、<pre>、<rt>；請求只有 items 與 targetLang', async () => {
+  const gmStore = paired();
+  const env = makeEnv({ gmStore, page: articlePage });
+  click(env);
+  assert.equal(settingsReqs(env).length, 1);
+  const sreq = settingsReqs(env)[0];
+  assert.equal(sreq.opts.headers['X-Token'], SECRET);
+  assert.equal(Object.getPrototypeOf(sreq.opts), null, '請求選項是無原型物件');
+  assert.equal(Object.getPrototypeOf(sreq.opts.headers), null, '標頭是無原型物件');
+  assert.equal(env.by('web-trigger')[0].source, 'ball');
+  reply(sreq, 200, SETTINGS());
+  const cache = JSON.parse(gmStore.settingsCache);
+  assert.ok(!JSON.stringify(cache).includes(SECRET), '快照不含通行碼');
+  assert.equal(cache.schema, 1);
+  await settle(env);
+  assert.equal(env.ticketReqs.length, 1, '先試交件');
+  assert.equal(env.syncs().length, 1, '交件 404 → 同步端點');
+  const req = env.syncs()[0];
+  assert.deepEqual(Object.keys(req.body).sort(), ['items', 'targetLang'], '不送標題、網址');
+  assert.deepEqual(Object.keys(env.ticketReqs[0].body).sort(), ['items', 'targetLang']);
+  assert.equal(req.body.targetLang, 'zh-TW');
+  const texts = req.body.items.map((it) => it.text);
+  const all = texts.join('\n');
+  for (const bad of ['EDITABLE_SECRET', 'HIDDEN_ATTR', 'HIDDEN_CSS', 'NO_TRANSLATE', 'NOTRANSLATE_CLASS', 'PRE_BLOCK', 'onlyCodeHere',
+    'TEXTAREA_TEXT', 'EDITOR_PARAGRAPH', '中文', 'RUBY_READING', 'Navigation menu', 'Footer copyright']) {
+    assert.ok(!all.includes(bad), `不該送出：${bad}`);
+  }
+  assert.ok(!all.includes('42'));
+  assert.ok(texts.includes('First paragraph with inline() code and words.'), '行內 code 與文字的段落整段送');
+  assert.ok(texts.includes('Second paragraph visible text end.'));
+  assert.ok(texts.includes('Parent item text'), 'LI 只取巢狀清單前的文字');
+  assert.ok(texts.includes('Nested child item'));
+  assert.ok(texts.includes('Kanji with reading'));
+  for (const it of req.body.items) assert.equal(typeof it.id, 'string');
+  assert.equal(env.by('web-start')[0].trigger, 'ball');
+  noLeak(env, 'First paragraph', 'Second paragraph', 'example.com/article');
+});
+
+test('雙語插入（區塊後面／容器內部）、譯文只以純文字出現；還原完全無殘留；再點立即重現且不發請求；已翻完不會自己觸發新請求', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  const before = pageSnap(env);
+  await trigger(env);
+  const xss = '<img src=x onerror=alert(1)>';
+  await answerAll(env, (r) => ({ items: r.body.items.map((it) => ({ id: it.id, text: it.text.startsWith('First') ? xss : `譯:${it.text}` })) }));
+  const p1 = byId(env, 'p1');
+  const t1 = nextTr(p1);
+  assert.ok(t1, 'P 的譯文接在後面');
+  assert.equal(t1.tagName, 'DIV');
+  assert.equal(t1.className, 'imt-lite-tr');
+  assert.equal(t1.textContent, xss, '譯文原樣當純文字');
+  assert.equal(t1.children.length, 0, '沒有被解析成元素');
+  assert.equal(t1.getAttribute('lang'), 'zh-Hant-TW');
+  assert.equal(trOf(byId(env, 'li1')).tagName, 'SPAN', 'LI：附掛在內部');
+  const li2 = byId(env, 'li2');
+  const t2 = trOf(li2);
+  assert.equal(li2.childNodes.indexOf(t2), 1, 'LI 有巢狀清單：插在巢狀清單之前');
+  assert.ok(trOf(byId(env, 'td1')), 'TD：內部');
+  assert.ok(trOf(byId(env, 'fp')), 'flex 容器裡的元素：內部');
+  assert.ok(trOf(byId(env, 'sum')), 'SUMMARY：內部');
+  assert.ok(env.dom.document.getElementById('imt-lite-web-style'));
+  const sent = env.syncs().length;
+  for (let i = 0; i < 5; i++) await settle(env);
+  assert.equal(env.syncs().length, sent, '譯文寫進頁面引起的變動不會再觸發翻譯');
+  assert.deepEqual(env.by('web-mutation'), [], '自己插入的節點不算變動');
+
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後 head／body 和觸發前完全相同');
+  assert.equal(env.mos.every((m) => m.targets.length === 0), true, '觀察器都停了');
+  assert.equal(JSON.parse(env.gmStore['web.activeSites'] || '{}')['https://example.com'], undefined, '親手還原 → 移出連續翻譯清單');
+
+  const reqs = env.requests.length;
+  click(env);   // 再點
+  assert.ok(nextTr(byId(env, 'p1')), '立即重現（同步寫回）');
+  await settle(env);
+  assert.equal(env.requests.length, reqs, '不發任何請求（設定也不重讀）');
+  assert.equal(env.ticketReqs.length, 1);
+  noLeak(env, 'First paragraph', '譯:');
+});
+
+test('僅譯文模式：單純段落藏原文；帶巢狀清單的 LI、SUMMARY、有被跳過內容的段落維持雙語', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  await trigger(env, SETTINGS({ general: { displayMode: 'translation' } }));
+  await answerAll(env);
+  assert.equal(byId(env, 'p1').classList.contains('imt-lite-src-hidden'), true, '一般區塊：藏原文');
+  assert.equal(byId(env, 'p2').classList.contains('imt-lite-src-hidden'), false, '有被跳過的子樹 → 雙語');
+  assert.equal(byId(env, 'li1').getAttribute('data-imt-tr-only'), '1', '單純 LI：父層字級 0、譯文還原字級');
+  assert.equal(trOf(byId(env, 'li1')).style.props['font-size'], '16px');
+  assert.equal(byId(env, 'li2').getAttribute('data-imt-tr-only'), null, '帶巢狀清單的 LI 維持雙語');
+  assert.equal(byId(env, 'li3').getAttribute('data-imt-tr-only'), '1');
+  assert.equal(byId(env, 'sum').getAttribute('data-imt-tr-only'), null, 'SUMMARY 維持雙語');
+  assert.ok(byId(env, 'li2').childNodes.some((c) => c.tagName === 'UL'), '巢狀清單還在');
+  const before = byId(env, 'p1');
+  click(env);
+  assert.equal(before.classList.contains('imt-lite-src-hidden'), false);
+  assert.equal(byId(env, 'li1').getAttribute('data-imt-tr-only'), null);
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0);
+});
+
+test('晚到的回應：節點被移除、文字被改 → 不寫入（文字被改的重翻）；已翻段落文字被改 → 拿掉舊譯文重翻', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  await trigger(env);
+  const req = env.live()[0];
+  const p1 = byId(env, 'p1');
+  const li1 = byId(env, 'li1');
+  p1.remove();
+  li1.childNodes[0].nodeValue = 'Changed list item text';
+  reply(req, 200, echo(req));
+  await settle(env);
+  assert.equal(nextTr(p1), null, '被移除的節點不寫入');
+  assert.equal(trOf(li1), null, '文字被改：舊結果不寫入');
+  assert.ok(nextTr(byId(env, 'p2')), '其他段落照常寫入');
+  const re = env.live();
+  assert.equal(re.length, 1, '文字被改的段落重送');
+  assert.deepEqual(re[0].body.items.map((it) => it.text), ['Changed list item text']);
+  reply(re[0], 200, echo(re[0]));
+  await settle(env);
+  assert.equal(trOf(li1).textContent, '譯:Changed list item text');
+
+  // 已翻的段落被網頁改字 → 舊譯文拿掉、重翻
+  const p2 = byId(env, 'p2');
+  p2.childNodes[0].nodeValue = 'Rewritten paragraph by the site ';
+  await settle(env);
+  assert.equal(nextTr(p2), null, '舊譯文拿掉');
+  const again = env.live();
+  assert.equal(again.length, 1);
+  assert.equal(again[0].body.items[0].text, 'Rewritten paragraph by the site visible text end.');
+  reply(again[0], 200, echo(again[0]));
+  await settle(env);
+  assert.equal(nextTr(p2).textContent, '譯:Rewritten paragraph by the site visible text end.');
+});
+
+test('站內換頁（SPA）：在飛的請求作廢、晚到不寫入；連續翻譯開 → 掃新頁接著翻；關 → 切回原文；動態新增的段落跟著翻', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  await trigger(env);
+  const old = env.live()[0];
+  const p1 = byId(env, 'p1');
+  // 換頁（pushState 不發事件；下一次寫入前核對時發現）
+  env.loc.href = 'https://example.com/next';
+  env.loc.pathname = '/next';
+  const main = env.dom.document.querySelector('main');
+  main.appendChild(env.h('p', { id: 'np' }, 'Brand new page paragraph'));
+  await settle(env);
+  assert.equal(old.aborted, true, '舊頁的請求被取消');
+  assert.equal(env.by('web-nav').length, 1);
+  reply(old, 200, echo(old));
+  await settle(env);
+  assert.equal(nextTr(p1), null, '晚到的舊頁結果不寫入');
+  const fresh = env.live();
+  assert.equal(fresh.length, 1, '連續翻譯：新頁重新送');
+  assert.ok(fresh[0].body.items.some((it) => it.text === 'Brand new page paragraph'));
+  await answerAll(env);
+  assert.ok(nextTr(byId(env, 'np')));
+  // 動態新增（無限捲動）
+  main.appendChild(env.h('div', {}, env.h('p', { id: 'dyn' }, 'Dynamically appended paragraph')));
+  await settle(env);
+  assert.equal(env.live().length, 0, '新增的段落交給可視範圍觀察');
+  env.ioFire((el) => el.id === 'dyn');   // 捲到
+  await settle(env);
+  const dyn = env.live();
+  assert.deepEqual(dyn.map((r) => r.body.items.map((it) => it.text)), [['Dynamically appended paragraph']]);
+  await answerAll(env);
+  assert.ok(nextTr(byId(env, 'dyn')));
+
+  // 連續翻譯關著：換頁 → 切回原文
+  const off = makeEnv({ gmStore: paired(), page: articlePage });
+  await trigger(off, SETTINGS({ webpage: { continuous: false } }));
+  await answerAll(off);
+  assert.ok(nextTr(byId(off, 'p1')));
+  off.loc.href = 'https://example.com/other';
+  off.loc.pathname = '/other';
+  off.win.fire('popstate');
+  await settle(off);
+  assert.equal(off.dom.document.querySelectorAll('[data-imt-tr]').length, 0, '切回原文');
+  assert.deepEqual(off.by('web-restore').map((d) => d.why), ['nav']);
+  // 同頁 #錨點不算換頁
+  const anchor = makeEnv({ gmStore: paired(), page: articlePage });
+  await trigger(anchor);
+  await answerAll(anchor);
+  anchor.loc.href = 'https://example.com/article#section';
+  anchor.win.fire('hashchange');
+  await settle(anchor);
+  assert.equal(anchor.by('web-nav').length, 0);
+});
+
+test('交件 404＋同步 200 → 走同步；交件 404＋同步 404（舊伺服器）→ 停止並提示「伺服器需要更新」、不重試', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  await trigger(env);
+  await answerAll(env);
+  assert.deepEqual(env.by('web-batch').map((b) => [b.ok, b.via]), [[true, 'sync']]);
+
+  const old = makeEnv({ gmStore: paired(), page: (h, dom) => {
+    articlePage(h, dom);
+    const main = dom.body.children.find((c) => c.tagName === 'MAIN');
+    for (let i = 0; i < 6; i++) main.appendChild(h('p', { class: 'lazy' }, `Lazy paragraph number ${i} below the fold`));
+  } });
+  await trigger(old, SETTINGS({ webpage: { immediateChars: 0 } }));
+  old.ioFire((el) => el.tagName === 'H1');
+  await settle(old);
+  const r = old.live()[0];
+  reply(r, 404, { error: { code: 'NOT_FOUND', message: 'x' } });
+  await settle(old);
+  assert.deepEqual(old.by('web-stop').map((d) => d.reason), ['outdated']);
+  assert.equal(bubbleText(old), 'The local server needs an update (restart the server)');
+  const n = old.syncs().length;
+  old.ioFire();   // 捲動
+  await settle(old);
+  assert.equal(old.syncs().length, n, '停止後不再送');
+  assert.equal(old.ticketReqs.length, 1, '交件也不重試');
+});
+
+test('沒配對／通行碼錯／伺服器沒開：不動頁面、球旁提示', async () => {
+  const none = makeEnv({ gmStore: { uiLang: 'en' }, page: articlePage });
+  const before = pageSnap(none);
+  click(none);
+  assert.equal(none.requests.length, 0);
+  assert.equal(bubbleText(none), 'Not paired yet. Open the settings page once.');
+  assert.equal(pageSnap(none), before);
+  const bad = makeEnv({ gmStore: paired(), page: articlePage });
+  click(bad);
+  reply(settingsReqs(bad)[0], 401, { error: { code: 'UNAUTHORIZED', message: 'x' } });
+  assert.equal(bubbleText(bad), 'Access token rejected. Open the settings page once to pair again.');
+  assert.equal(pageSnap(bad), pageSnap(makeEnv({ gmStore: {}, page: articlePage })));
+  const down = makeEnv({ gmStore: paired(), page: articlePage });
+  click(down);
+  settingsReqs(down)[0].opts.onerror({});
+  assert.equal(bubbleText(down), "Can't reach the translation server. Make sure it's running.");
+  // 翻譯中途通行碼被拒：停止、保留已完成的譯文
+  const mid = makeEnv({ gmStore: paired(), page: articlePage });
+  await trigger(mid);
+  reply(mid.live()[0], 403, { error: { code: 'FORBIDDEN', message: 'x' } });
+  await settle(mid);
+  assert.deepEqual(mid.by('web-stop').map((d) => d.reason), ['auth']);
+});
+
+test('可視範圍：immediateChars 0 時只送進入範圍的段落，畫面內的標成 urgent；捲到才送其他段落', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  await trigger(env, SETTINGS({ webpage: { immediateChars: 0 } }));
+  assert.equal(env.syncs().length, 0, '還沒進入範圍：不送');
+  assert.ok(env.ios[0].els.size > 5);
+  assert.equal(env.ios[0].opts.rootMargin, '400px 0px 800px 0px');
+  byId(env, 'p1').rect = { top: 1000, bottom: 1020 };   // 預讀緩衝區（畫面外）
+  env.ioFire((el) => el.id === 'p1' || el.tagName === 'H1');
+  await settle(env);
+  assert.equal(env.ticketReqs[0].body.urgent, true, '畫面內的段落：urgent 批、排在前面');
+  assert.deepEqual(env.syncs().map((r) => r.body.items.map((it) => it.text)),
+    [['The article title here'], ['First paragraph with inline() code and words.']], '預讀緩衝區的段落另外一批（一般）');
+  await answerAll(env);
+  env.ioFire((el) => el.id === 'td1');
+  await settle(env);
+  assert.deepEqual(env.live()[0].body.items.map((it) => it.text), ['Table cell words']);
+});
+
+test('連續翻譯：親手觸發寫入 web.activeSites（以 origin 為鍵）；同 origin 換頁接著翻、別的 origin 不翻、過期不翻；還原後移除', async () => {
+  const gmStore = paired();
+  const env = makeEnv({ gmStore, page: articlePage });
+  await trigger(env);
+  await answerAll(env);
+  const sites = JSON.parse(gmStore['web.activeSites']);
+  assert.deepEqual(Object.keys(sites), ['https://example.com']);
+  // 新頁面（同 origin）：不用點就接著翻
+  delete gmStore['loader.lastCheckAt'];   // 模擬過了 10 分鐘（上一頁觸發時查過）
+  const next = makeEnv({ gmStore, href: 'https://example.com/second', page: articlePage, autoSettings: SETTINGS() });
+  await settle(next);
+  assert.equal(next.by('web-trigger')[0].source, 'continuous');
+  assert.ok(next.syncs().length >= 1, '接著翻');
+  assert.equal(next.updates.length, 1, '觸發翻譯時載入器才查更新');
+  // 別的 origin（http 與 https、不同連接埠都不同）
+  for (const href of ['http://example.com/a', 'https://example.com:8443/a', 'https://sub.example.com/a']) {
+    const other = makeEnv({ gmStore, href, page: articlePage, autoSettings: SETTINGS() });
+    await settle(other);
+    assert.equal(other.requests.length, 0, href);
+  }
+  // 過期
+  const expired = paired({ 'web.activeSites': JSON.stringify({ 'https://example.com': { until: 1, hardUntil: 2 } }) });
+  const ex = makeEnv({ gmStore: expired, page: articlePage, autoSettings: SETTINGS() });
+  await settle(ex);
+  assert.equal(ex.requests.length, 0, '過期不續翻');
+  // 還原 → 移除
+  await answerAll(next);
+  click(next);
+  assert.deepEqual(JSON.parse(gmStore['web.activeSites']), {});
+  const after = makeEnv({ gmStore, href: 'https://example.com/third', page: articlePage, autoSettings: SETTINGS() });
+  await settle(after);
+  assert.equal(after.requests.length, 0, '還原後不再續翻');
+});
+
+test('總是自動翻譯：外文頁自動翻；中文頁 0 請求（抽前 10 段，過半已是目標語言）', async () => {
+  const cache = cacheOf({ webpage: { autoTranslate: true } });
+  const en = makeEnv({ gmStore: paired({ settingsCache: cache }), page: articlePage, autoSettings: SETTINGS({ webpage: { autoTranslate: true } }) });
+  await settle(en);
+  assert.deepEqual(en.by('web-auto').map((d) => d.translate), [true]);
+  assert.equal(en.by('web-trigger')[0].source, 'auto');
+  assert.ok(en.syncs().length >= 1);
+  assert.equal(en.gmStore['web.activeSites'], undefined, '自動翻譯不寫連續翻譯清單');
+
+  const zhPage = (h, dom) => {
+    const main = h('main', {});
+    for (let i = 0; i < 8; i++) main.appendChild(h('p', {}, `這是第${i}段中文內容，已經是目標語言了。`));
+    main.appendChild(h('p', {}, 'One English sentence here.'));
+    main.appendChild(h('p', {}, 'Another English sentence here.'));
+    dom.body.appendChild(main);
+  };
+  const zh = makeEnv({ gmStore: paired({ settingsCache: cache }), page: zhPage, autoSettings: SETTINGS({ webpage: { autoTranslate: true } }) });
+  await settle(zh);
+  assert.deepEqual(zh.by('web-auto').map((d) => [d.sampled, d.target, d.translate]), [[10, 8, false]]);
+  assert.equal(zh.requests.length + zh.ticketReqs.length + zh.updates.length, 0, '中文頁 0 請求');
+  assert.equal(zh.reads.token || 0, 0);
+});
+
+test('每頁用量上限：累計送出超過 100000 字元就暫停並提示；親手再點才繼續', async () => {
+  const big = (h, dom) => {
+    const main = h('main', {});
+    for (let i = 0; i < 30; i++) main.appendChild(h('p', {}, `Paragraph ${String(i).padStart(2, '0')} ${'word '.repeat(779)}`));
+    dom.body.appendChild(main);
+  };
+  const env = makeEnv({ gmStore: paired(), page: big });
+  await trigger(env, SETTINGS({ webpage: { translateToBottom: true } }));
+  await answerAll(env);
+  const sentChars = env.syncs().reduce((n, r) => n + r.body.items.reduce((m, it) => m + it.text.length, 0), 0);
+  assert.ok(sentChars > 100000 && sentChars < 100000 + 8000, `送到剛超過上限就停（${sentChars}）`);
+  assert.equal(env.by('web-budget')[0].paused, true);
+  assert.equal(bubbleText(env), 'A lot of this page has been translated. Click again to continue.');
+  const n = env.syncs().length;
+  assert.ok(n < 30);
+  click(env);   // 再點：繼續（不是還原）
+  await answerAll(env);
+  assert.equal(env.syncs().length, 30, '其餘段落接著送');
+  assert.ok(env.dom.document.querySelectorAll('[data-imt-tr]').length === 30);
+});
+
+test('設定頁收到 imt-lite:settings-saved → 重讀設定、改寫設定快照（不含通行碼）；下一個頁面照新值（剛加進不顯示懸浮球的網站不再掛球）', async () => {
+  const gmStore = {};
+  let current = SETTINGS();
+  const pageFetch = async (u) => {
+    assert.equal(u, '/api/settings');
+    return new Response(JSON.stringify(current), { status: 200 });
+  };
+  const env = makeEnv({ href: `${ORIGIN}/settings`, gmStore, pageFetch });
+  for (let i = 0; i < 20 && !env.by('pair-result').length; i++) await flush();
+  assert.equal(env.by('pair-result')[0].cache, true, '配對時寫一次快照');
+  assert.equal(ballHost(env), null, '設定頁不掛球');
+  assert.ok(!env.menu.some((m) => m.label.startsWith('Translate')), '設定頁沒有網頁翻譯選單');
+  assert.ok(!gmStore.settingsCache.includes(SECRET));
+  const ball1 = makeEnv({ gmStore, page: articlePage });
+  assert.ok(ballHost(ball1));
+  current = SETTINGS({ floatingBall: { hiddenSites: ['example.com'] } });
+  env.dom.document.fire('imt-lite:settings-saved');
+  for (let i = 0; i < 20 && !env.by('settings-cache').length; i++) await flush();
+  assert.deepEqual(env.by('settings-cache').map((d) => d.ok), [true]);
+  const cache = JSON.parse(gmStore.settingsCache);
+  assert.deepEqual(cache.floatingBall.hiddenSites, ['example.com']);
+  assert.ok(!JSON.stringify(cache).includes(SECRET), '快照不含通行碼');
+  assert.equal(cache.token, undefined);
+  const ball2 = makeEnv({ gmStore, page: articlePage });
+  assert.equal(ballHost(ball2), null, '下一個頁面照新值');
+});
+
+test('載入器查更新：一般網站 load 不查；觸發翻譯才查；loader.lastCheckAt 讓兩個分頁共用 10 分鐘間隔', async () => {
+  let now = 50_000_000;
+  const gmStore = paired();
+  const a = makeEnv({ gmStore, page: articlePage, now: () => now });
+  a.fireLoad();
+  assert.equal(a.updates.length, 0);
+  click(a);
+  assert.equal(a.updates.length, 1, '觸發翻譯時查');
+  assert.equal(gmStore['loader.lastCheckAt'], now);
+  reply(a.updates[0], 404, { error: { code: 'NOT_FOUND', message: 'x' } });
+  now += 60 * 1000;
+  const b = makeEnv({ gmStore, page: articlePage, now: () => now });
+  click(b);
+  assert.equal(b.updates.length, 0, '另一個分頁 10 分鐘內不再查');
+  now += 10 * 60 * 1000;
+  click(b);   // 還原（starting 中）
+  click(b);   // 再觸發
+  assert.equal(b.updates.length, 1, '過了 10 分鐘再查');
+  // Prime Video 頁照舊在 load 時查
+  const pv = makeEnv({ href: 'https://www.primevideo.com/detail/x', gmStore: paired(), pageFetch: async () => new Response('{}') });
+  pv.clock.runTimers(0);   // 啟動時已 complete：排在下一輪
+  assert.equal(pv.updates.length, 1, 'Prime Video 頁載入完照舊查');
+});
+
+test('Prime Video 頁：字幕功能照常啟動（換 fetch）且也掛球、選單維持原本項目；非 Prime 的 https 頁不換 fetch', async () => {
+  const pageFetch = async () => new Response('{}');
+  const pv = makeEnv({ href: 'https://www.amazon.co.jp/gp/video/detail/x', gmStore: paired(), pageFetch, page: articlePage });
+  assert.notEqual(pv.win.fetch, pageFetch, 'Prime Video 頁換 fetch');
+  assert.deepEqual(pv.by('script-start').map((d) => [d.page, d.fetchHooked]), [['primevideo', true]]);
+  assert.ok(ballHost(pv), 'Prime Video 頁也掛球');
+  assert.deepEqual(pv.menu.map((m) => m.label), ['Open settings', 'Translation on/off (this tab)', 'Set access token',
+    'Disable server updates and clear downloaded code']);
+  reply(pv.requests[0], 200, SETTINGS());
+  assert.ok(JSON.parse(pv.gmStore.settingsCache), 'Prime Video 讀到設定時寫快照');
+  assert.ok(!pv.gmStore.settingsCache.includes(SECRET));
+  pv.dom.document.fullscreenElement = pv.dom.body;
+  pv.dom.document.fire('fullscreenchange');
+  assert.equal(ballHost(pv).style.props.display, 'none', '全螢幕時隱藏');
+  pv.dom.document.fullscreenElement = null;
+  pv.dom.document.fire('fullscreenchange');
+  assert.equal(ballHost(pv).style.props.display, 'block');
+
+  const other = makeEnv({ href: 'https://news.example.org/a', gmStore: paired(), pageFetch, page: articlePage });
+  assert.equal(other.win.fetch, pageFetch, '非 Prime 的 https 頁不換 fetch');
+  assert.equal(other.by('script-start').length, 0);
+});
+
+test('舊外層＋新內層：只有 { isOverride, bootOk, onRuntimeTeardown, notifyPlayerOpen } 的 host 也一切正常，bootOk 被呼叫；觸發翻譯經 notifyPlayerOpen 通知', async () => {
+  const calls = [];
+  const host = {
+    isOverride: true,
+    bootOk: (v) => calls.push(['bootOk', v]),
+    onRuntimeTeardown: (r) => calls.push(['teardown', r]),
+    notifyPlayerOpen: () => calls.push(['notify']),
+  };
+  const env = makeEnv({ gmStore: paired(), page: articlePage, host });
+  assert.deepEqual(calls, [['bootOk', BUILTIN]]);
+  assert.equal(env.by('loader-boot').length, 0, '當覆蓋版執行：不跑外層');
+  assert.ok(ballHost(env));
+  await trigger(env);
+  assert.deepEqual(calls.slice(1), [['notify']]);
+  await answerAll(env);
+  assert.ok(nextTr(byId(env, 'p1')));
+  // Prime Video 頁（舊標頭下覆蓋版只會在這裡和設定頁執行）
+  const calls2 = [];
+  const pv = makeEnv({ href: 'https://www.primevideo.com/detail/x', gmStore: paired(), page: articlePage, pageFetch: async () => new Response('{}'),
+    host: { ...host, bootOk: (v) => calls2.push(v) } });
+  assert.deepEqual(calls2, [BUILTIN]);
+  assert.equal(pv.by('script-start')[0].fetchHooked, true);
+  assert.ok(ballHost(pv));
+});
+
+test('網頁翻譯出錯：只收掉網頁翻譯（拿掉譯文與球、記一行），不呼叫 onRuntimeTeardown、不影響字幕', async () => {
+  const calls = [];
+  const host = { isOverride: true, bootOk: () => calls.push('ok'), onRuntimeTeardown: (r) => calls.push(`td:${r}`), notifyPlayerOpen() {} };
+  const env = makeEnv({ gmStore: paired(), page: articlePage, host });
+  await trigger(env);
+  await answerAll(env);
+  byId(env, 'p1').insertAdjacentElement = () => { throw new Error('boom'); };
+  const p1 = byId(env, 'p1');
+  p1.childNodes[0].nodeValue = 'Changed first paragraph ';
+  await settle(env);
+  await answerAll(env);
+  assert.equal(env.by('web-error').length, 1);
+  assert.equal(ballHost(env), null, '球拿掉');
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0, '譯文拿掉');
+  assert.deepEqual(calls, ['ok'], '不算覆蓋版崩潰');
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('懸浮球：被網頁移除時最多補回 3 次；上下拖曳不觸發翻譯、放開後存位置', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  await trigger(env);
+  await answerAll(env);
+  for (let i = 0; i < 4; i++) {
+    ballHost(env)?.remove();
+    const host = env.dom.html.children.find((c) => c.id === 'imt-lite-ball');
+    assert.equal(host, undefined);
+    env.dom.body.appendChild(env.h('i', {}));   // 讓觀察器跑一輪
+    await settle(env);
+  }
+  assert.deepEqual(env.by('web-ball').filter((d) => d.action === 'readd').map((d) => d.count), [1, 2, 3]);
+  assert.equal(ballHost(env), null, '第 4 次不再補');
+
+  const d = makeEnv({ gmStore: paired(), page: articlePage });
+  const ball = ballEl(d);
+  ball.fire('pointerdown', { isTrusted: true, button: 0, clientX: 10, clientY: 400 });
+  d.win.fire('pointermove', { isTrusted: true, clientX: 10, clientY: 300 });
+  d.win.fire('pointerup', { isTrusted: true });
+  ball.fire('click', { isTrusted: true });
+  assert.equal(d.requests.length, 0, '拖曳後的 click 不觸發');
+  assert.equal(d.gmStore['ball.topPercent'], 37.5, '(400-100)/800');
+  assert.equal(ballHost(d).style.props.top, '300px');
+  ball.fire('click', { isTrusted: true });
+  assert.equal(settingsReqs(d).length, 1, '之後的點擊照常觸發');
+});
+
+test('選單「翻譯這一頁／顯示原文」：一般網頁才有，點了切換翻譯', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  const item = env.menu.find((m) => m.label === 'Translate this page / Show original');
+  item.fn();
+  assert.equal(env.by('web-trigger')[0].source, 'menu');
+  reply(settingsReqs(env)[0], 200, SETTINGS());
+  await settle(env);
+  await answerAll(env);
+  assert.ok(nextTr(byId(env, 'p1')));
+  item.fn();
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0);
+});
+
+test('startWebpage 啟動就丟例外：只記一行，Prime Video 的字幕功能照常、bootOk 照常回報', () => {
+  const anchor = 'function startWebpage(diag, loaderHost) {';
+  assert.ok(SOURCE.includes(anchor));
+  const source = SOURCE.replace(anchor, `${anchor}\n  throw new Error('web-boom');`);
+  const calls = [];
+  const host = { isOverride: true, bootOk: (v) => calls.push(v), onRuntimeTeardown: () => calls.push('td'), notifyPlayerOpen() {} };
+  const pageFetch = async () => new Response('{}');
+  const pv = makeEnv({ href: 'https://www.primevideo.com/detail/x', gmStore: paired(), pageFetch, host, source });
+  assert.deepEqual(calls, [BUILTIN]);
+  assert.equal(pv.by('script-start')[0].fetchHooked, true);
+  assert.deepEqual(pv.by('web-error').map((d) => d.where), ['start']);
+  assert.equal(ballHost(pv), null);
+  // 從 bootLoader 進入的一般網站：內建版照常註冊選單，只是沒有網頁翻譯
+  const web = makeEnv({ gmStore: paired(), page: articlePage, source });
+  assert.deepEqual(web.by('loader-boot').map((b) => b.mode), ['builtin']);
+  assert.ok(!web.menu.some((m) => m.label.startsWith('Translate')));
+});
+
+const manyPage = (n) => (h, dom) => {
+  const main = h('main', {});
+  for (let i = 0; i < n; i++) main.appendChild(h('p', { id: `m${i}` }, `Short paragraph number ${i} here`));
+  dom.body.appendChild(main);
+};
+
+test('號碼牌模式（使用者的伺服器 ticketMode 開著）：交件 202 → 取件拿到 items 寫回；同時手上的號碼牌不超過 min(concurrency, 4)；還原後下一筆請求帶 drop', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(100), tickets: 'on' });
+  await trigger(env, SETTINGS({ webpage: { translateToBottom: true } }));
+  assert.equal(env.syncs().length, 0, '不走同步端點');
+  assert.ok(env.ticketReqs.some((r) => r.path === SUBMIT));
+  for (let i = 0; i < 20 && env.dom.document.querySelectorAll('[data-imt-tr]').length < 100; i++) {
+    env.ts.finish();
+    await settle(env);
+  }
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 100, '全部寫回');
+  assert.ok(env.by('web-batch').length >= 5);
+  assert.ok(env.by('web-batch').every((b) => b.ok && b.via === 'ticket'));
+  assert.ok(env.ts.maxPending <= 2, `手上的號碼牌最多 2（concurrency 2）：${env.ts.maxPending}`);
+  assert.equal(nextTr(byId(env, 'm0')).textContent, '譯:Short paragraph number 0 here');
+
+  // 翻譯中途還原：不寫入；下一次請求請伺服器丟掉那些號碼牌
+  const mid = makeEnv({ gmStore: paired(), page: manyPage(30), tickets: 'on' });
+  await trigger(mid);
+  const held = [...mid.ts.jobs.keys()];
+  assert.ok(held.length >= 1);
+  click(mid);   // 還原
+  mid.ts.finish();
+  await settle(mid);
+  assert.equal(mid.dom.document.querySelectorAll('[data-imt-tr]').length, 0, '還原後晚到的結果不寫入');
+  const before = mid.ticketReqs.length;
+  click(mid);   // 再翻
+  await settle(mid);
+  const next = mid.ticketReqs.slice(before)[0];
+  assert.equal(next.path, SUBMIT);
+  assert.ok(Array.isArray(next.body.drop), '下一筆交件帶 drop');
+  assert.deepEqual(held.filter((t) => !next.body.drop.includes(t)), [], '被放棄的號碼牌都送去 drop');
+});
+
+test('伺服器回報逾時（504／TIMEOUT）重試 1 次；佇列滿（QUEUE_FULL）退避後重送；再失敗就跳過該批、保留原文', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(3) });
+  await trigger(env);
+  const r1 = env.live()[0];
+  reply(r1, 504, { error: { code: 'TIMEOUT', message: 'x' } });
+  await settle(env);
+  assert.equal(env.live().length, 0, '等 3 秒再重試');
+  env.clock.runTimers(3000);
+  await settle(env);
+  const r2 = env.live();
+  assert.equal(r2.length, 1, '重送一次');
+  assert.deepEqual(r2[0].body.items, r1.body.items);
+  reply(r2[0], 504, { error: { code: 'TIMEOUT', message: 'x' } });
+  await settle(env);
+  env.clock.runTimers(60000);
+  await settle(env);
+  assert.equal(env.live().length, 0, '第二次逾時不再重試');
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0, '保留原文');
+  assert.deepEqual(env.by('web-batch').map((b) => b.action), ['retry', 'skip']);
+
+  const q = makeEnv({ gmStore: paired(), page: manyPage(3) });
+  await trigger(q);
+  reply(q.live()[0], 503, { error: { code: 'QUEUE_FULL', message: 'x' } });
+  await settle(q);
+  q.clock.runTimers(3000);
+  await settle(q);
+  assert.equal(q.live().length, 0, '退避至少 5 秒');
+  q.clock.runTimers(6000);
+  await settle(q);
+  assert.equal(q.live().length, 1, '退避後重送');
+  await answerAll(q);
+  assert.equal(q.dom.document.querySelectorAll('[data-imt-tr]').length, 3);
+});
+
+test('每頁用量上限：剛好超過但已全部送完 → 點一下是還原（不是「繼續」）；停止後換頁不會自己重新開始', async () => {
+  const page = (h, dom) => {
+    const main = h('main', {});
+    for (let i = 0; i < 26; i++) main.appendChild(h('p', {}, `Paragraph ${String(i).padStart(2, '0')} ${'word '.repeat(779)}`));
+    dom.body.appendChild(main);
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, SETTINGS({ webpage: { translateToBottom: true } }));
+  await answerAll(env);
+  assert.equal(env.syncs().length, 26, '全部送完（最後一批讓累計超過上限）');
+  assert.equal(env.by('web-budget').length, 0, '沒有段落被擋下來：不提示');
+  click(env);
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0, '點一下＝還原');
+
+  const old = makeEnv({ gmStore: paired(), page: articlePage });
+  await trigger(old);
+  reply(old.live()[0], 404, { error: { code: 'NOT_FOUND', message: 'x' } });
+  await settle(old);
+  assert.deepEqual(old.by('web-stop').map((d) => d.reason), ['outdated']);
+  const n = old.requests.length + old.ticketReqs.length;
+  old.loc.href = 'https://example.com/next';
+  old.loc.pathname = '/next';
+  old.win.fire('popstate');
+  old.dom.document.querySelector('main').appendChild(old.h('p', {}, 'New page paragraph text'));
+  await settle(old);
+  assert.equal(old.requests.length + old.ticketReqs.length, n, '停止後換頁：0 筆新請求');
+  assert.equal(old.by('web-nav').length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// 審查修正（5 條）：隱藏的 main、取文字也套地標排除、重試走排程器、純文字後續填入、Alt+A 自動重複
+// ---------------------------------------------------------------------------
+
+const sentTexts = (env) => env.syncs().flatMap((r) => r.body.items.map((it) => it.text));
+
+test('findMain：藏起來的 main（自己 hidden／在 display:none 容器裡）跳過，取第一個看得到的 main；都藏起來就照「沒有 main」整頁掃', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('div', { css: { display: 'none' } }, h('main', {}, h('p', {}, 'HIDDEN_MAIN_ONE text here'))));
+    dom.body.appendChild(h('main', { hidden: '' }, h('p', {}, 'HIDDEN_MAIN_TWO text here')));
+    dom.body.appendChild(h('main', {}, h('p', { id: 'vis' }, 'Visible main paragraph text')));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  const all = sentTexts(env).join('\n');
+  assert.ok(!all.includes('HIDDEN_MAIN'), `藏起來的 main 不送：${all}`);
+  assert.deepEqual(sentTexts(env), ['Visible main paragraph text'], '只送看得到的 main');
+
+  const none = makeEnv({ gmStore: paired(), page: (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', { 'aria-hidden': 'true' }, h('p', {}, 'HIDDEN_MAIN_THREE text here')));
+    dom.body.appendChild(h('div', {}, h('p', {}, 'Body level paragraph text')));
+  } });
+  await trigger(none);
+  assert.deepEqual(sentTexts(none), ['Body level paragraph text'], '沒有合格的 main：整頁掃（仍跳過藏起來的）');
+});
+
+test('extractPara 也套地標排除：<div>文章開頭<nav>帳號選單</nav></div> 在主要內容範圍不送 nav 的字；「網頁全部區域」照該範圍規則整段送', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('div', { id: 'lead' }, 'Article opening words ', h('nav', {}, 'ACCOUNT_MENU link')),
+      h('div', { id: 'side' }, 'Paragraph with aside ', h('aside', {}, 'SIDEBAR_NOTE text')),
+    ));
+    // 沒有 sectioning 祖先的 header 是整頁頁首；在 article 裡的不是
+    dom.body.appendChild(h('div', { id: 'top' }, 'Top level lead text ', h('header', {}, 'PAGE_HEADER words')));
+    dom.body.appendChild(h('article', {}, h('div', { id: 'art' }, 'Article lead text ', h('header', {}, 'Article header words'))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  const texts = sentTexts(env);
+  assert.ok(texts.includes('Article opening words'), `主要內容：nav 的字不取：${JSON.stringify(texts)}`);
+  assert.ok(texts.includes('Paragraph with aside'), 'scope main：aside 的字不取');
+  assert.ok(!texts.join('\n').includes('ACCOUNT_MENU') && !texts.join('\n').includes('SIDEBAR_NOTE'));
+  await answerAll(env);
+  assert.equal(nextTr(byId(env, 'lead')).textContent, '譯:Article opening words', '寫回前的核對用同一套規則（不會一直重翻）');
+  assert.equal(env.syncs().length, 1, '沒有因核對不一致而重送');
+
+  // 網頁全部區域：nav／header 都不是地標（照該範圍的規則）
+  const all = makeEnv({ gmStore: paired(), page });
+  await trigger(all, SETTINGS({ webpage: { scope: 'all' } }));
+  const t2 = sentTexts(all);
+  assert.ok(t2.includes('Article opening words ACCOUNT_MENU link'), JSON.stringify(t2));
+  assert.ok(t2.includes('Top level lead text PAGE_HEADER words'));
+  // 主要內容＋側欄（沒有 main 的頁面）：header 只有在 sectioning 祖先裡才取
+  const side = makeEnv({ gmStore: paired(), page: (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('div', {}, 'Top level lead text ', h('header', {}, 'PAGE_HEADER words')));
+    dom.body.appendChild(h('article', {}, h('div', {}, 'Article lead text ', h('header', {}, 'Article header words'))));
+    dom.body.appendChild(h('div', {}, 'Lead with sidebar ', h('aside', {}, 'Sidebar words')));
+  } });
+  await trigger(side, SETTINGS({ webpage: { scope: 'main-and-sidebar' } }));
+  const t3 = sentTexts(side);
+  assert.ok(t3.includes('Top level lead text'), `整頁頁首不取：${JSON.stringify(t3)}`);
+  assert.ok(t3.includes('Article lead text Article header words'), 'article 裡的 header 照取');
+  assert.ok(t3.includes('Lead with sidebar Sidebar words'), '含側欄：aside 照取');
+});
+
+test('重試走排程器 (a)：一批逾時待重試、期間其他批補滿在飛上限 → 重試到期不超過上限，有空位才送；重試次數保留', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(80) });
+  await trigger(env);
+  let live = env.live();
+  assert.equal(live.length, 2, '同步送法：在飛上限 2');
+  const [a, b] = live;
+  reply(a, 504, { error: { code: 'TIMEOUT', message: 'x' } });
+  await settle(env);
+  reply(b, 200, echo(b));   // 這批回來 → pump 補滿兩個空位
+  await settle(env);
+  live = env.live();
+  assert.equal(live.length, 2, '其他批補滿在飛上限');
+  env.clock.runTimers(3000);   // 重試到期
+  await settle(env);
+  assert.ok(env.live().length <= 2, `重試到期不超過上限：在飛 ${env.live().length}`);
+  assert.ok(!env.live().some((r) => r.body.items[0].id === a.body.items[0].id), '還沒有空位：重試還沒送');
+  reply(live[0], 200, echo(live[0]));   // 空出一個位子
+  await settle(env);
+  const retried = env.live().filter((r) => r.body.items[0].id === a.body.items[0].id);
+  assert.equal(retried.length, 1, '有空位才送重試');
+  assert.deepEqual(retried[0].body.items, a.body.items);
+  assert.ok(env.live().length <= 2);
+  reply(retried[0], 504, { error: { code: 'TIMEOUT', message: 'x' } });   // 已重試過一次：不再重試
+  await settle(env);
+  assert.deepEqual(env.by('web-batch').filter((d) => d.ok === false).map((d) => d.action), ['retry', 'skip']);
+});
+
+test('重試走排程器 (b)：每頁用量上限暫停期間重試不送出；使用者再點繼續後才送', async () => {
+  const big = (h, dom) => {
+    const main = h('main', {});
+    for (let i = 0; i < 30; i++) main.appendChild(h('p', {}, `Paragraph ${String(i).padStart(2, '0')} ${'word '.repeat(779)}`));
+    dom.body.appendChild(main);
+  };
+  const env = makeEnv({ gmStore: paired(), page: big });
+  await trigger(env, SETTINGS({ webpage: { translateToBottom: true } }));
+  const failed = env.live()[0];
+  reply(failed, 504, { error: { code: 'TIMEOUT', message: 'x' } });
+  await settle(env);
+  await answerAll(env);   // 其他批送到用量上限暫停
+  assert.equal(env.by('web-budget')[0].paused, true, '已暫停');
+  const n = env.syncs().length;
+  env.clock.runTimers(3000);   // 重試到期
+  await settle(env);
+  assert.equal(env.syncs().length, n, '暫停期間重試不送出');
+  click(env);   // 繼續
+  await settle(env);
+  const next = env.live();
+  assert.ok(next.length >= 1, '繼續後送出');
+  assert.deepEqual(next[0].body.items, failed.body.items, '重試的那批先送');
+});
+
+test('純文字的後續填入：原本空的 <p> 被 textContent 填上外文 → 送去翻並插入；改既有空白文字節點也算；被排除區域（nav）裡的不送', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', { id: 'p0' }, 'Existing paragraph text here'),
+      h('p', { id: 'empty' }),
+      h('p', { id: 'ws' }, '   '),
+      h('nav', {}, h('p', { id: 'navp' })),
+    ));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  await answerAll(env);
+  const n = env.syncs().length;
+  byId(env, 'empty').textContent = 'Filled in later by the site';
+  byId(env, 'ws').childNodes[0].nodeValue = 'Whitespace node replaced later';
+  byId(env, 'navp').textContent = 'NAV_FILLED account menu';
+  await settle(env);
+  env.ioFire();   // 捲到
+  await settle(env);
+  const texts = env.syncs().slice(n).flatMap((r) => r.body.items.map((it) => it.text));
+  assert.ok(texts.includes('Filled in later by the site'), `填入的 <p> 送去翻：${JSON.stringify(texts)}`);
+  assert.ok(texts.includes('Whitespace node replaced later'), '改既有文字節點也送');
+  assert.ok(!texts.join('\n').includes('NAV_FILLED'), '被排除區域不送');
+  await answerAll(env);
+  assert.equal(nextTr(byId(env, 'empty')).textContent, '譯:Filled in later by the site');
+  assert.ok(nextTr(byId(env, 'ws')));
+  assert.equal(nextTr(byId(env, 'navp')), null);
+});
+
+test('按住 Alt+A（鍵盤自動重複 repeat: true）只切換一次', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  const key = (repeat) => env.win.fire('keydown', {
+    isTrusted: true, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, code: 'KeyA', key: 'a', repeat,
+    target: env.dom.body, preventDefault() {},
+  });
+  key(false);
+  for (let i = 0; i < 4; i++) key(true);
+  assert.equal(env.by('web-trigger').length, 1, '只觸發一次');
+  assert.equal(settingsReqs(env).length, 1);
+  assert.deepEqual(env.by('web-restore'), [], '沒有被重複鍵切回原文');
+  reply(settingsReqs(env)[0], 200, SETTINGS());
+  await settle(env);
+  await answerAll(env);
+  assert.ok(nextTr(byId(env, 'p1')), '照常翻譯');
+  for (let i = 0; i < 3; i++) key(true);
+  assert.ok(nextTr(byId(env, 'p1')), '翻好後的重複鍵也不切換');
+});
+
+// ---------------------------------------------------------------------------
+// 驗收修正（2 條）：body／<html> 本身被藏起來、排隊中的重試在段落被移除後送出
+// ---------------------------------------------------------------------------
+
+test('body 或 <html> 本身被藏起來（display:none／hidden／aria-hidden）：有 main、沒有 main 都不送任何段落；兩者正常時照常送', async () => {
+  const withMain = (hide) => (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    hide(dom);
+    dom.body.appendChild(h('main', {}, h('p', {}, 'HIDDEN_PAGE main paragraph text')));
+  };
+  const noMain = (hide) => (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    hide(dom);
+    dom.body.appendChild(h('div', {}, h('p', {}, 'HIDDEN_PAGE body paragraph text')));
+  };
+  const hides = {
+    'body display:none': (dom) => { dom.body.css.display = 'none'; },
+    'body hidden': (dom) => { dom.body.setAttribute('hidden', ''); },
+    'html display:none': (dom) => { dom.html.css.display = 'none'; },
+    'html aria-hidden': (dom) => { dom.html.setAttribute('aria-hidden', 'true'); },
+  };
+  for (const [name, hide] of Object.entries(hides)) {
+    for (const [kind, page] of [['有 main', withMain(hide)], ['沒有 main', noMain(hide)]]) {
+      const env = makeEnv({ gmStore: paired(), page });
+      await trigger(env);
+      assert.deepEqual(sentTexts(env), [], `${name}／${kind}：不送任何段落`);
+      assert.equal(env.ticketReqs.length, 0, `${name}／${kind}：也沒有交件請求`);
+    }
+  }
+  // 兩者都正常：照常送（有 main、沒有 main 都一樣）
+  const okMain = makeEnv({ gmStore: paired(), page: withMain(() => {}) });
+  await trigger(okMain);
+  assert.deepEqual(sentTexts(okMain), ['HIDDEN_PAGE main paragraph text']);
+  const okBody = makeEnv({ gmStore: paired(), page: noMain(() => {}) });
+  await trigger(okBody);
+  assert.deepEqual(sentTexts(okBody), ['HIDDEN_PAGE body paragraph text']);
+  // 只擋「看不到」：<html translate="no"> 的頁面維持原本的行為（照常送）
+  const noTr = makeEnv({ gmStore: paired(), page: withMain((dom) => { dom.html.setAttribute('translate', 'no'); }) });
+  await trigger(noTr);
+  assert.deepEqual(sentTexts(noTr), ['HIDDEN_PAGE main paragraph text']);
+});
+
+test('排隊中的重試：重試到期時名額全滿 → 段落被移除 → 在飛請求先完成（變動合併 250ms 之前）→ 被移除段落的字不送，同批其他段落照送', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(80) });
+  await trigger(env);
+  let live = env.live();
+  assert.equal(live.length, 2, '同步送法：在飛上限 2');
+  const [a, b] = live;
+  assert.ok(a.body.items.length >= 2, `重試批至少 2 段：${a.body.items.length}`);
+  reply(a, 504, { error: { code: 'TIMEOUT', message: 'x' } });
+  await settle(env);
+  reply(b, 200, echo(b));   // 其他批補滿在飛上限
+  await settle(env);
+  live = env.live();
+  assert.equal(live.length, 2, '名額全滿');
+  env.clock.runTimers(3000);   // 重試到期：名額滿，回到佇列
+  await settle(env);
+  assert.ok(!env.live().some((r) => r.body.items[0].id === a.body.items[0].id), '重試還在佇列');
+  const [gone, ...kept] = a.body.items;
+  const n = /number (\d+) here/.exec(gone.text)[1];
+  byId(env, `m${n}`).remove();   // 段落被移除；變動通知要等 250ms 合併
+  reply(live[0], 200, echo(live[0]));   // 在飛請求先完成 → pump 取出重試批
+  await flush();
+  await flush();
+  assert.ok([...env.clock.timers.values()].some((t) => t.ms === 250), '變動合併（250ms）還沒跑');
+  const retried = env.live().filter((r) => r.body.items.some((it) => kept.some((k) => k.id === it.id)));
+  assert.equal(retried.length, 1, '同批還在頁面上的段落照常送出');
+  assert.deepEqual(retried[0].body.items.map((it) => it.text), kept.map((it) => it.text));
+  const all = env.syncs().slice(2).flatMap((r) => r.body.items.map((it) => it.text));
+  assert.ok(!all.includes(gone.text), `被移除段落的字不送：${gone.text}`);
+});

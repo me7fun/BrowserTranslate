@@ -1,10 +1,9 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.5.0
-// @match        https://www.primevideo.com/*
-// @match        https://*.amazon.co.jp/*video*
-// @match        https://*.amazon.com/*video*
+// @version      0.6.0
+// @match        http://*/*
+// @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
@@ -17,9 +16,10 @@
 // @updateURL    http://127.0.0.1:8787/userscript/translate.user.js
 // ==/UserScript==
 
-// imt-lite 瀏覽器腳本（第二階段：Prime Video 字幕翻譯）。
+// imt-lite 瀏覽器腳本（第二階段：Prime Video 字幕翻譯；第三階段：一般網頁的文字翻譯與懸浮球）。
 // 職責：在 Prime Video 攔到播放器下載的字幕檔（TTML2）→ 分段送本機伺服器翻譯 → 把原文＋譯文疊在影片上，
 // 並藏掉播放器自己的字幕；任何時候出錯都讓原本的字幕恢復、影片照常播。設定頁上負責自動配對。
+// 一般網頁（含 Prime Video 頁）：右側懸浮球／Alt+A 觸發才翻譯段落、把譯文插回頁面，可一鍵還原；沒觸發時不連線、不讀網頁文字。
 // 狀態用 [imt-lite:diag] 印到 console（主對話驗收用）；不印字幕內文、譯文、作品名、通行碼、帶簽章的網址。
 // 檔內分兩段：純邏輯段（不碰 DOM／GM／window，可在 Node require）與瀏覽器段；檔尾分流。
 // 另有「載入器（外層啟動器）」（在瀏覽器那一段）：可改跑伺服器提供、存在 GM 儲存的同一個檔的新版（見該段開頭說明）。
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -169,6 +169,21 @@ function isSettingsPage(href) {
   } catch (_) {
     return false;
   }
+}
+
+// Prime Video 頁：和第二階段標頭的三條 @match 等價（https://www.primevideo.com/*、https://*.amazon.co.jp/*video*、
+// https://*.amazon.com/*video*）。比對規則照 match pattern：只認 https；「*.網域」含網域本身與所有子網域；
+// 路徑比對的對象是「路徑＋查詢字串」（不含 #片段），/*video* ＝ 其中出現 video。
+// 寧寬勿窄（判窄了字幕功能會在原本有的頁面消失）：video 不分大小寫、不看連接埠。
+function isPrimeVideoPage(href) {
+  let u;
+  try { u = new URL(href); } catch (_) { return false; }
+  if (u.protocol !== 'https:') return false;
+  const host = u.hostname.toLowerCase();
+  if (host === 'www.primevideo.com') return true;
+  const under = (d) => host === d || host.endsWith(`.${d}`);
+  if (!under('amazon.co.jp') && !under('amazon.com')) return false;
+  return /video/i.test(u.pathname + u.search);
 }
 
 // 有界讀取回應內容：Content-Length 超過上限不讀；否則讀副本、逐塊累計，超過上限就 cancel 丟棄；讀完才解碼。
@@ -2021,8 +2036,8 @@ const WEB_SYNC_PATH = '/translate/webpage';
 const WEB_SUBMIT_PATH = '/translate/webpage/submit';
 const WEB_POLL_PATH = '/translate/webpage/poll';
 const WEB_RESULT_FIELD = 'items';
-const WEB_BATCH_MAX_ITEMS = 12;           // 每批最多幾段（起始值，量測後再調）
-const WEB_BATCH_MAX_CHARS = 2500;         // 每批合計最多幾個字元（同上）
+const WEB_BATCH_MAX_ITEMS = 20;           // 每批最多幾段（真機量測：一批的時間幾乎和段數無關，批大一點、呼叫少一點）
+const WEB_BATCH_MAX_CHARS = 4000;         // 每批合計最多幾個字元（同上；與單段上限相同，預設下不會有「單段自己一批」）
 const WEB_ITEM_MAX_CHARS = 4000;          // 單段上限（與伺服器 MAX_ITEM_CHARS 相同）；超過的段落略過
 const WEB_BATCH_ITEMS_LIMIT = 60;         // maxItems 參數的上限＝伺服器 MAX_ITEMS
 const WEB_BATCH_CHARS_LIMIT = 20000;      // maxChars 參數的上限＝伺服器 MAX_TOTAL_CHARS
@@ -2130,7 +2145,7 @@ function webItemChars(it) {
   return typeof it.text === 'string' ? it.text.length : 0;
 }
 
-// 分批（設計第 5 節）。items: [{ id, chars?, text?, urgent? }]；opts: { maxItems=12（1–60）, maxChars=2500（1–20000） }
+// 分批（設計第 5 節）。items: [{ id, chars?, text?, urgent? }]；opts: { maxItems=20（1–60）, maxChars=4000（1–20000） }
 // - urgent 與一般段落分開成批，urgent 的批排在前面；各自保持輸入順序。批的 urgent＝裡面的段落都是 urgent。
 // - 每批最多 maxItems 段、合計最多 maxChars 字元。
 // - 單段超過 maxChars 但不超過 4000 → 自己一批（先收掉累積中的那批，保持順序）；超過 4000 → 略過，id 放進 skipped。
@@ -2754,6 +2769,7 @@ const pure = {
   errorCodeOf,
   isAllowedServerOrigin,
   isSettingsPage,
+  isPrimeVideoPage,
   readBodyBounded,
   createFetchWrapper,
   parseUserscriptHeader,
@@ -2983,6 +2999,7 @@ const LOADER_KEY_OVERRIDE = 'loader.override';   // { schema, version, code, sig
 const LOADER_KEY_DISABLED = 'loader.disabled';   // 布林：true＝不執行覆蓋版、不背景下載
 const LOADER_KEY_FAIL = 'loader.fail';           // { signature, count }：執行中崩潰的次數（只是計數）
 const LOADER_KEY_BAD = 'loader.bad';             // [{ signature, version, reason, at }]：已隔離的版本，最多 8 筆、新的在前（parseBadList）
+const LOADER_KEY_LAST_CHECK = 'loader.lastCheckAt'; // 數字：上一次背景檢查送出的時間（各分頁共用 10 分鐘間隔）
 const LOADER_CHECK_GAP_MS = 10 * 60 * 1000;      // 兩次背景檢查至少相隔
 const LOADER_TIMEOUT_MS = 10 * 1000;
 // 這些在 Tampermonkey 裡是閉包變數（不在全域物件上），覆蓋版拿不到，一律當參數傳入；順序＝loaderArgs
@@ -3124,16 +3141,25 @@ function bootLoader() {
     return cur && typeof cur.signature === 'string' ? cur.signature : '';
   }
 
-  // 背景更新：有通行碼、沒停用才查；同時只有一筆、兩次之間至少 10 分鐘
+  // 各分頁共用的上一次檢查時間（GM 儲存）；沒有、不是有限數字、或比現在還晚（時鐘被調過）都當沒查過
+  function sharedLastCheck(now) {
+    const v = safeGet(LOADER_KEY_LAST_CHECK, 0);
+    return typeof v === 'number' && Number.isFinite(v) && v <= now ? v : -Infinity;
+  }
+
+  // 背景更新：有通行碼、沒停用才查；同時只有一筆、兩次之間至少 10 分鐘（這一頁的記憶體與各分頁共用的 GM 儲存都看）
   function scheduleCheck() {
     try {
-      if (checking || Date.now() - lastCheck < LOADER_CHECK_GAP_MS) return;
+      const now = Date.now();
+      if (checking || now - lastCheck < LOADER_CHECK_GAP_MS) return;
+      if (now - sharedLastCheck(now) < LOADER_CHECK_GAP_MS) return;
       if (safeGet(LOADER_KEY_DISABLED, false) === true) return;
       const origin = pairedOrigin();
       const pass = readCredential();
       if (!origin || !pass) return;
       checking = true;
-      lastCheck = Date.now();
+      lastCheck = now;
+      write(LOADER_KEY_LAST_CHECK, now);
       const sentSig = storedOverrideSig();   // 送出時儲存裡覆蓋版的簽章：403 停用時只清這一份
       const failed = (reason) => {
         checking = false;
@@ -3244,15 +3270,18 @@ function bootLoader() {
     });
   }
 
-  // 決策與執行（計畫「啟動流程」第 2–8 步）：任何意外都退回內建版——除非覆蓋版已經進場
+  // 決策與執行（計畫「啟動流程」第 2–8 步）：任何意外都退回內建版——除非覆蓋版已經進場。
+  // 通行碼只在「真的要核對覆蓋版的簽章」時讀一次（不是設定頁、沒停用、儲存裡有覆蓋版），直接交給 decideBoot、不另外存；
+  // 儲存裡沒有覆蓋版的頁面（一般網站的常態）完全不讀通行碼（網頁翻譯計畫設計第 10 節第 1 點）。
   try {
     const isSettings = isSettingsPage(location.href);
     const disabled = safeGet(LOADER_KEY_DISABLED, false) === true;
     const record = safeGet(LOADER_KEY_OVERRIDE, '');
     if (isSettings) markSettingsPage(disabled, record);
+    const needsSignature = !isSettings && !disabled && typeof record === 'string' && record !== '';
     const d = decideBoot({
-      isSettings, disabled, record, bad: safeGet(LOADER_KEY_BAD, ''), token: readCredential(), origin: pairedOrigin(),
-      builtinVersion: VERSION, maxBytes: LOADER_MAX_CODE_BYTES,
+      isSettings, disabled, record, bad: safeGet(LOADER_KEY_BAD, ''), token: needsSignature ? readCredential() : '',
+      origin: pairedOrigin(), builtinVersion: VERSION, maxBytes: LOADER_MAX_CODE_BYTES,
     });
     if (d.clearOverride) write(LOADER_KEY_OVERRIDE, '');
     if (d.run !== 'override') {
@@ -3274,9 +3303,13 @@ function bootLoader() {
   } catch (e) {
     diag('loader-error', { where: 'menu', name: errName(e) });
   }
+  // 頁面載入完就查一次新版：只在設定頁與 Prime Video 頁。一般網站不查（不然每開一個網頁就帶通行碼連一次本機），
+  // 改由內層在使用者觸發網頁翻譯時經 notifyPlayerOpen 通知（這個名字是內外層的約定，舊外層也認得，不能改）。
   try {
-    if (document.readyState === 'complete') setTimeout(scheduleCheck, 0);
-    else window.addEventListener('load', scheduleCheck, { once: true });
+    if (isSettingsPage(location.href) || isPrimeVideoPage(location.href)) {
+      if (document.readyState === 'complete') setTimeout(scheduleCheck, 0);
+      else window.addEventListener('load', scheduleCheck, { once: true });
+    }
   } catch (e) {
     diag('loader-error', { where: 'schedule', name: errName(e) });
   }
@@ -3294,11 +3327,17 @@ function startBrowser(loaderHost) {
   // 先做頁面相關的部分（Prime Video 要最早換掉 fetch），選單最後註冊、單獨包 try。
   // started：必要的啟動都完成才是 true，此時才回報 bootOk（載入器據此確認覆蓋版啟動成功）。
   // 判斷放在這一側（會跟著覆蓋版更新），外層只認「有沒有同步呼叫過 bootOk」。
+  // 哪一種頁面做什麼：設定頁 → 只配對；Prime Video 頁 → 字幕（與以前完全相同）＋網頁翻譯；其他 http／https 頁 → 只有網頁翻譯。
+  // 只有 Prime Video 頁才換 fetch（@match 放寬到所有網站後，不能再對每個 https 網站換）。
+  // 網頁翻譯是附加功能：它啟動失敗只記一行，不影響字幕、也不影響 bootOk 的回報。
   let pv = null;
+  let web = null;
   let started = true;
+  const href = location.href;
+  const settingsPage = isSettingsPage(href);
   try {
-    if (isSettingsPage(location.href)) startSettingsPage(diag);
-    else if (location.protocol === 'https:') {
+    if (settingsPage) startSettingsPage(diag);
+    else if (isPrimeVideoPage(href)) {
       pv = startPrimeVideo(diag, host);
       started = pv.started === true;
     }
@@ -3306,9 +3345,17 @@ function startBrowser(loaderHost) {
     started = false;
     diag('startup-error', { message: errMsg(e) });
   }
+  if (!settingsPage && (location.protocol === 'https:' || location.protocol === 'http:')) {
+    try {
+      web = startWebpage(diag, host);
+    } catch (e) {
+      web = null;
+      diag('web-error', { where: 'start', message: errMsg(e) });
+    }
+  }
 
   try {
-    registerMenu(diag, pv);
+    registerMenu(diag, pv, pv ? null : web);
   } catch (e) {
     started = false;
     diag('startup-error', { where: 'menu', message: errMsg(e) });
@@ -3317,7 +3364,9 @@ function startBrowser(loaderHost) {
 }
 
 // ---- 選單（GM_registerMenuCommand）：不開任何頁面可呼叫的入口 ----
-function registerMenu(diag, pv) {
+// web：一般網頁才傳（Prime Video 頁與設定頁不加網頁翻譯那一項，Prime Video 頁的選單維持原本的項目）。
+// Tampermonkey 的選單項註冊後改不了文字，所以「翻譯這一頁／顯示原文」是同一項：照當下狀態切換。
+function registerMenu(diag, pv, web) {
   const lang = pickUiLang(safeGet('uiLang', ''), navigatorLang());
   GM_registerMenuCommand(t('menuOpenSettings', lang), () => {
     try {
@@ -3336,6 +3385,12 @@ function registerMenu(diag, pv) {
       } catch (e) {
         diag('menu-error', { where: 'toggle', message: errMsg(e) });
       }
+    });
+  }
+  if (web) {
+    const sep = lang === 'en' ? ' / ' : '／';
+    GM_registerMenuCommand(t('menuTranslatePage', lang) + sep + t('menuShowOriginal', lang), () => {
+      try { web.toggle('menu'); } catch (e) { diag('menu-error', { where: 'web-toggle', message: errMsg(e) }); }
     });
   }
   GM_registerMenuCommand(t('menuSetToken', lang), () => {
@@ -3402,11 +3457,55 @@ function startSettingsPage(diag) {
       // 介面語言給 Prime Video 那邊的選單與提示用（選單在腳本啟動時就要決定文字，讀不到設定）
       const ui = settingsView(json.settings).uiLang;
       if (ui) GM_setValue('uiLang', ui);
-      diag('pair-result', { ok: true, status, origin, uiLang: ui || null });
+      const cached = storeSettingsCache(json.settings);
+      diag('pair-result', { ok: true, status, origin, uiLang: ui || null, cache: cached });
     } catch (e) {
       diag('pair-result', { ok: false, status, reason: 'exception', message: errMsg(e) });
     }
   })();
+
+  // 設定頁每次儲存成功會對 document 發 imt-lite:settings-saved（事件名是和設定頁的約定）：重新讀設定、改寫設定快照，
+  // 一般網頁下次載入就照新值（例如剛加進「不顯示懸浮球的網站」的網站不再掛球）。事件本身不帶資料，只當「去重讀」的訊號。
+  // 讀的期間又收到 → 讀完再讀一次（只補一次）。
+  let refreshing = false;
+  let again = false;
+  const refreshCache = async () => {
+    if (refreshing) { again = true; return; }
+    refreshing = true;
+    let status = 0;
+    try {
+      const res = await fetch('/api/settings', { credentials: 'same-origin', cache: 'no-store' });
+      status = res.status;
+      const json = res.ok ? await res.json() : null;
+      const ok = !!(json && isObj(json.settings)) && storeSettingsCache(json.settings);
+      if (ok) {
+        const ui = settingsView(json.settings).uiLang;
+        if (ui) GM_setValue('uiLang', ui);
+      }
+      diag('settings-cache', { ok, status, why: 'saved' });
+    } catch (e) {
+      diag('settings-cache', { ok: false, status, why: 'saved', message: errMsg(e) });
+    }
+    refreshing = false;
+    if (again) {
+      again = false;
+      refreshCache();
+    }
+  };
+  document.addEventListener('imt-lite:settings-saved', () => { refreshCache(); });
+}
+
+// 設定快照（GM 儲存的 settingsCache）：只放白名單欄位（settingsCacheFrom），絕不含通行碼。
+// 一般網頁閒置時只靠它決定掛不掛球；寫入時機：設定頁配對與每次儲存、觸發網頁翻譯讀到設定、Prime Video 讀到設定。
+const SETTINGS_CACHE_KEY = 'settingsCache';
+
+function storeSettingsCache(settings) {
+  try {
+    GM_setValue(SETTINGS_CACHE_KEY, JSON.stringify(settingsCacheFrom(settings)));
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 // ---- Prime Video：攔字幕 → 分段送翻譯 → 疊字幕 ----
@@ -4118,7 +4217,8 @@ function startPrimeVideo(diag, loaderHost) {
         settingsFailed(out, r.status, r.failure, credHash, why);
         return;
       }
-      // 回應裡的 settings 含通行碼：只抽需要的欄位，原始回應不留
+      // 回應裡的 settings 含通行碼：只抽需要的欄位，原始回應不留（設定快照也是白名單，給同頁的懸浮球與之後的頁面用）
+      storeSettingsCache(r.json.settings);
       onSettingsView(settingsView(r.json.settings), r.status, why);
     });
   }
@@ -4843,6 +4943,1331 @@ function startPrimeVideo(diag, loaderHost) {
   // 換 fetch 與 init 都是同步完成的，所以 startBrowser 可以在返回前同步回報。
   const started = (fetchHooked || hookError === 'fetch-missing') && !life.isDead();
   return { toggle, notify, credentialChanged, isDead: () => life.isDead(), started };
+}
+
+// ===========================================================================
+// 網頁文字翻譯（懸浮球＋Alt+A；plans/imt-lite-m3-webpage.md 設計第 4–8、10 節）
+// ===========================================================================
+// 閒置（沒觸發、不在連續翻譯清單、沒開「總是自動翻譯」）時只讀設定快照決定掛不掛球：
+// 不發任何請求、不讀通行碼、不讀網頁文字、不掛 MutationObserver／IntersectionObserver、不排計時器。
+// 觸發後才讀設定、找段落、分批送本機伺服器、把譯文插回頁面；還原要完全無殘留（只留本頁記憶體裡的對照表）。
+// 網頁和腳本在同一個環境（docs/knowledge/pitfalls/tampermonkey-sandbox-not-isolated.md）：
+// 觸發只認使用者親手的操作（isTrusted）、連續翻譯狀態存 GM 儲存、請求選項與標頭用無原型物件、譯文一律 textContent。
+// 診斷只印事件名、數量、毫秒、狀態碼；不印段落文字、譯文、標題、網址、通行碼。
+
+const WEB_STYLE_ID = 'imt-lite-web-style';
+const BALL_ID = 'imt-lite-ball';
+const BALL_SIZE_PX = 40;
+const BALL_READD_MAX = 3;                  // 球被網頁移除時最多補回幾次（避免和網頁互搶）
+const BALL_KEY_TOP = 'ball.topPercent';
+const WEB_KEY_ACTIVE = 'web.activeSites';
+const WEB_QUEUE_DEBOUNCE_MS = 80;          // 剛進待翻佇列的段落合併成批
+const WEB_MUTATION_DEBOUNCE_MS = 250;
+const WEB_IO_MARGIN = '400px 0px 800px 0px';
+const WEB_SAMPLE_PARAS = 10;               // 「總是自動翻譯」抽樣幾段
+const WEB_MAX_INFLIGHT = 4;                // 同時在飛的批數上限（號碼牌）
+const WEB_SYNC_MAX_INFLIGHT = 2;           // 走同步送法時
+const WEB_RETRY_MAX = 1;                   // 伺服器回報逾時（504／TIMEOUT）重試幾次
+
+// 強制略過的子樹（挑段落與擷取文字共用同一套）
+const WEB_SKIP_MEDIA = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'MATH', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO']);
+const WEB_SKIP_CODE = new Set(['PRE', 'KBD', 'SAMP', 'VAR']);
+const WEB_SKIP_FORM = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
+const WEB_CONTROL_TAGS = new Set(['BUTTON']);   // 不略過，但出現在段落裡時僅譯文模式不隱藏原文
+const WEB_BLOCK_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'DD', 'DT', 'FIGCAPTION', 'CAPTION',
+  'TD', 'TH', 'SUMMARY', 'DIV', 'SECTION', 'ARTICLE']);
+const WEB_LIST_TAGS = new Set(['UL', 'OL', 'DL', 'TABLE']);
+// 不可在後面插兄弟節點的容器：譯文附掛在元素內部尾端
+const WEB_INSIDE_TAGS = new Set(['LI', 'TD', 'TH', 'SUMMARY', 'FIGCAPTION', 'CAPTION', 'DT', 'DD']);
+// header／footer 只有不在這些元素裡面時才是整頁的頁首／頁尾（ARIA banner／contentinfo）
+const WEB_SECTIONING = new Set(['ARTICLE', 'ASIDE', 'MAIN', 'NAV', 'SECTION']);
+
+const WEB_PAGE_CSS = [
+  '.imt-lite-tr{display:block !important;margin-top:0.35em !important;opacity:0.92;line-height:inherit;}',
+  '.imt-lite-src-hidden{display:none !important;}',
+  '[data-imt-tr-only]{font-size:0 !important;}',
+  '[data-imt-tr-only]>.imt-lite-tr{margin-top:0 !important;opacity:1;}',
+].join('\n');
+
+const BALL_CSS = [
+  '.ball{box-sizing:border-box;position:relative;width:40px;height:40px;border-radius:50%;background:#ea4c89;color:#fff;'
+    + 'display:flex;align-items:center;justify-content:center;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:none;'
+    + 'box-shadow:0 2px 8px rgba(0,0,0,.3);font:600 16px/1 "Segoe UI",system-ui,sans-serif;transition:opacity .2s;}',
+  '.ball:hover{opacity:1 !important;}',
+  '.ball.on,.ball.paused{background:#b8326b;}',
+  '.ring{position:absolute;inset:-4px;border-radius:50%;border:3px solid transparent;border-top-color:#ea4c89;display:none;animation:imt-spin 1s linear infinite;pointer-events:none;}',
+  '.ball.busy .ring{display:block;}',
+  '@keyframes imt-spin{to{transform:rotate(360deg);}}',
+  '.bubble{position:absolute;top:50%;right:48px;transform:translateY(-50%);width:max-content;max-width:260px;background:rgba(20,20,20,.9);'
+    + 'color:#fff;font-size:13px;line-height:1.4;font-weight:400;padding:6px 10px;border-radius:6px;display:none;white-space:normal;pointer-events:none;}',
+  '.left .bubble{right:auto;left:48px;}',
+  '.bubble.show{display:block;}',
+].join('\n');
+
+function tagOf(el) {
+  return el && typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+}
+
+function attrOfEl(el, name) {
+  try { return el.getAttribute(name); } catch (_) { return null; }
+}
+
+function startWebpage(diag, loaderHost) {
+  // ---- document-start 先留住會用到的內建函式（網頁的程式之後才執行，改不到這些參照）----
+  const sendXhr = GM_xmlhttpRequest;
+  const getStored = GM_getValue;
+  const putStored = GM_setValue;
+  const toJson = JSON.stringify;
+  const fromJson = JSON.parse;
+  const bareObject = Object.create;
+  const noProto = () => bareObject(null);
+  const readStored = (k, d) => { try { return getStored(k, d); } catch (_) { return d; } };
+  const writeStored = (k, v) => { try { putStored(k, v); return true; } catch (_) { return false; } };
+  const parseSafe = (text) => { try { return fromJson(text); } catch (_) { return undefined; } };
+  const win = window;
+  const doc = document;
+  const computed = (el) => {
+    try { return el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null; } catch (_) { return null; }
+  };
+
+  // ---- 狀態 ----
+  let cacheView = settingsCacheView(readStored(SETTINGS_CACHE_KEY, ''));   // 閒置時只看快照
+  let liveView = null;               // 觸發後從伺服器讀到的設定（webSettingsView）；這一頁讀過就沿用
+  let decision = webSiteDecision(location.hostname, cacheView);
+  let dead = false;
+  let state = 'off';                 // off｜starting｜on
+  let halted = null;                 // 停止原因（on 但不再送）
+  let gen = 0;                       // 頁面版本：還原、換頁都加一；晚到的結果對不上就丟
+  let startSeq = 0;
+  let pageKey = '';
+  let seq = 0;
+  const paras = new Map();           // 段落元素 → 段落狀態
+  const byId = new Map();            // 送出的 id → 段落狀態
+  const memo = new Map();            // 本頁的「原文 → 譯文」對照（還原後保留，再點立即重現）
+  let queue = [];                    // 待分批的段落
+  let batchQueue = [];               // 已分好、等著送的批
+  const inflight = new Set();
+  let flushTimer = null;
+  let mutTimer = null;
+  const retryTimers = new Set();
+  let io = null;
+  let mo = null;
+  const changedNodes = new Set();
+  const addedRoots = new Set();
+  let ballCheck = false;
+  const budget = createPageBudget();
+  let pausedNotified = false;
+  let transport = null;
+  let sender = null;
+  const idleListeners = [];
+  const activeListeners = [];
+  // 懸浮球
+  let ballHost = null;
+  let ballEl = null;
+  let bubbleEl = null;
+  let bubbleTimer = null;
+  let ballReadds = 0;
+  let ballLook = '';
+  let drag = null;
+  const dragListeners = [];
+  let suppressClick = false;
+  let autoRetried = false;
+
+  function view() { return liveView || cacheView; }
+  function uiLang() { return pickUiLang(view().uiLang || readStored('uiLang', ''), navigatorLang()); }
+
+  // 例外一律收在這裡：記一行、拿掉自己動過的東西、整個網頁翻譯停到重新整理（不影響字幕與載入器）
+  function g(fn, label) {
+    return function guarded(...args) {
+      if (dead) return undefined;
+      try {
+        return fn.apply(this, args);
+      } catch (e) {
+        crash(label, e);
+        return undefined;
+      }
+    };
+  }
+
+  function crash(label, e) {
+    if (dead) return;
+    diag('web-error', { where: label || null, message: errMsg(e) });
+    try { restore('error'); } catch (_) { /* 忽略 */ }
+    dead = true;
+    for (const [target, type, fn, opts] of idleListeners.splice(0)) {
+      try { target.removeEventListener(type, fn, opts); } catch (_) { /* 忽略 */ }
+    }
+    try { if (ballHost) ballHost.remove(); } catch (_) { /* 忽略 */ }
+    ballHost = null;
+    if (bubbleTimer !== null) clearTimeout(bubbleTimer);
+    bubbleTimer = null;
+  }
+
+  function listen(list, target, type, fn, opts) {
+    const h = g(fn, `web-${type}`);
+    target.addEventListener(type, h, opts);
+    list.push([target, type, h, opts]);
+  }
+
+  function unlistenAll(list) {
+    for (const [target, type, fn, opts] of list.splice(0)) {
+      try { target.removeEventListener(type, fn, opts); } catch (_) { /* 忽略 */ }
+    }
+  }
+
+  // ---- 請求：選項物件與標頭用無原型物件（網頁在 Object.prototype 埋的 setter 收不到）；通行碼送出當下才讀、不留 ----
+  function webRequest(method, path, body, timeoutMs, cb) {
+    let finished = false;
+    const done = g((r) => {
+      if (finished) return;
+      finished = true;
+      cb(r);
+    }, 'web-request');
+    const origin = pairedOrigin();
+    if (!isAllowedServerOrigin(origin)) {
+      done({ status: 0, failure: 'network' });
+      return null;
+    }
+    const headers = noProto();
+    headers['X-Token'] = readCredential();
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const opts = noProto();
+    opts.method = method;
+    opts.url = origin + path;
+    opts.headers = headers;
+    if (body !== undefined) opts.data = toJson(body);
+    opts.timeout = timeoutMs;
+    opts.anonymous = true;
+    opts.onload = (r) => done({
+      status: r && r.status,
+      json: parseSafe(r && r.responseText),
+      xCache: getHeader(r && r.responseHeaders, 'X-Cache'),
+    });
+    opts.onerror = () => done({ status: 0, failure: 'network' });
+    opts.ontimeout = () => done({ status: 0, failure: 'timeout' });
+    opts.onabort = () => done({ status: 0, failure: 'abort' });
+    try {
+      return sendXhr(opts);
+    } catch (_) {
+      done({ status: 0, failure: 'network' });
+      return null;
+    }
+  }
+
+  function ensureSender() {
+    if (sender) return;
+    const request = (path, body, timeoutMs, cb) => webRequest('POST', path, body, timeoutMs, cb);
+    transport = createTicketTransport({
+      request,
+      setTimer: (fn, ms) => setTimeout(g(fn, 'web-ticket-timer'), ms),
+      clearTimer: (h) => clearTimeout(h),
+      now: () => performance.now(),
+      onDiag: (event, data) => diag('web-ticket', data),
+      submitPath: WEB_SUBMIT_PATH,
+      pollPath: WEB_POLL_PATH,
+      resultField: WEB_RESULT_FIELD,
+    });
+    sender = createWebSender({ transport, request, syncPath: WEB_SYNC_PATH });
+  }
+
+  function inflightLimit() {
+    const cap = Math.max(1, Math.min(view().concurrency, WEB_MAX_INFLIGHT));
+    return transport && transport.supported() === false ? Math.min(cap, WEB_SYNC_MAX_INFLIGHT) : cap;
+  }
+
+  // ---- 段落偵測（設計第 4 節）----
+  // 強制略過的子樹：回原因，不略過回 ''。'own'＝自己插入的節點與字幕層（不算「被跳過的內容」）。
+  function skipOf(el) {
+    const tag = tagOf(el);
+    if (WEB_SKIP_MEDIA.has(tag)) return 'media';
+    if (WEB_SKIP_CODE.has(tag)) return 'code';
+    if (WEB_SKIP_FORM.has(tag)) return 'form';
+    const id = el.id;
+    if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === 'dv-web-player') return 'own';
+    const ce = attrOfEl(el, 'contenteditable');
+    if (ce !== null && String(ce).toLowerCase() !== 'false') return 'editable';
+    const role = String(attrOfEl(el, 'role') || '').toLowerCase();
+    if (role === 'textbox' || role === 'combobox') return 'editable';
+    if (String(attrOfEl(el, 'translate') || '').toLowerCase() === 'no') return 'no-translate';
+    if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('notranslate')) return 'no-translate';
+    if (attrOfEl(el, 'hidden') !== null || attrOfEl(el, 'aria-hidden') === 'true') return 'hidden';
+    const cs = computed(el);
+    if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return 'hidden';
+    return '';
+  }
+
+  // 範圍外的區塊（設計第 4 節「翻譯範圍」）
+  function landmark(el, tag, inSec, scope) {
+    if (scope === 'all') return false;
+    const role = String(attrOfEl(el, 'role') || '').toLowerCase();
+    if (tag === 'NAV' || role === 'navigation' || role === 'banner' || role === 'contentinfo') return true;
+    if ((tag === 'HEADER' || tag === 'FOOTER') && !inSec) return true;
+    if (scope === 'main' && (tag === 'ASIDE' || role === 'complementary')) return true;
+    return false;
+  }
+
+  function isBlockish(el) {
+    const tag = tagOf(el);
+    return WEB_BLOCK_TAGS.has(tag) || WEB_LIST_TAGS.has(tag);
+  }
+
+  // 第一個「自己和祖先都沒被排除（skipOf）」的 main；不合格的連同裡面都跳過，都不合格回 null＝照沒有 main 的路走。
+  // 只對候選的 main 往上查（每次變動都會呼叫，不對每個元素算樣式）。
+  function excludedUpTo(el, body) {
+    for (let n = el; n && n !== body; n = n.parentNode) if (n.nodeType === 1 && skipOf(n)) return true;
+    return false;
+  }
+
+  function findMain(body) {
+    const stack = [body];
+    while (stack.length) {
+      const el = stack.pop();
+      if (el !== body && (tagOf(el) === 'MAIN' || String(attrOfEl(el, 'role') || '').toLowerCase() === 'main')) {
+        if (!excludedUpTo(el, body)) return el;
+        continue;
+      }
+      const kids = el.children || [];
+      for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+    }
+    return null;
+  }
+
+  function scopeRoot() {
+    const body = doc.body;
+    if (!body) return null;
+    // body／<html> 本身看不到（hidden、aria-hidden、display:none…）：這一輪不挑段落（findMain 往上查只到 body 之前）
+    if (skipOf(body) === 'hidden' || skipOf(doc.documentElement) === 'hidden') return null;
+    const scope = view().webpage.scope;
+    if (scope === 'main') {
+      const m = findMain(body);
+      if (m) return { el: m, scope, inSec: true };
+    }
+    return { el: body, scope, inSec: false };
+  }
+
+  // 挑段落：堆疊走訪（不遞迴）。最底層「有文字、裡面沒有其他含文字的區塊」的區塊元素是一段；
+  // LI 有前置文字＋巢狀清單時，只取巢狀清單前的文字（prefix）。回 [{ el, prefix, scope, inSec }]，文件順序；
+  // scope／inSec（含段落自己）交給 extractPara 套同一個 landmark() 判斷。
+  function collectParas(rootEl, ctx) {
+    const out = [];
+    let order = 0;
+    const frame = (el, tag, inSec) => ({
+      el, tag, inSec, i: 0, order: order++, isBlock: WEB_BLOCK_TAGS.has(tag), text: false, blockText: false, lead: false,
+    });
+    const rootTag = tagOf(rootEl);
+    const stack = [frame(rootEl, rootTag, ctx.inSec || WEB_SECTIONING.has(rootTag))];
+    while (stack.length) {
+      const f = stack[stack.length - 1];
+      const kids = f.el.childNodes || [];
+      if (f.i < kids.length) {
+        const n = kids[f.i++];
+        if (n.nodeType === 3) {
+          if (/\S/.test(n.nodeValue || '')) {
+            f.text = true;
+            if (!f.blockText) f.lead = true;
+          }
+          continue;
+        }
+        if (n.nodeType !== 1) continue;
+        const tag = tagOf(n);
+        if (tag === 'RT' || tag === 'RP' || skipOf(n) || landmark(n, tag, f.inSec, ctx.scope)) continue;
+        stack.push(frame(n, tag, f.inSec || WEB_SECTIONING.has(tag)));
+        continue;
+      }
+      stack.pop();
+      const parent = stack.length ? stack[stack.length - 1] : null;
+      if (f.isBlock) {
+        if (f.text && !f.blockText) out.push({ el: f.el, prefix: false, order: f.order, scope: ctx.scope, inSec: f.inSec });
+        else if (f.blockText && f.lead && f.tag === 'LI') out.push({ el: f.el, prefix: true, order: f.order, scope: ctx.scope, inSec: f.inSec });
+        if (parent && (f.text || f.blockText)) parent.blockText = true;
+      } else if (parent) {
+        // 行內元素：文字算在上一層
+        if (f.text) {
+          parent.text = true;
+          if (!parent.blockText) parent.lead = true;
+        }
+        if (f.blockText) parent.blockText = true;
+      }
+    }
+    out.sort((a, b) => a.order - b.order);
+    return out;
+  }
+
+  // 擷取段落文字：逐個子節點走訪，強制略過的子樹與範圍外的區塊（和挑段落同一個 landmark()）整個跳過
+  // （不可 textContent 一把抓）；<rt>／<rp> 不算、<br> 當空白。ctx＝{ scope, inSec }（collectParas 給的，inSec 含段落自己）。
+  // 回 { text, mixed（有被跳過的內容或表單元件）, codeOnly（文字全在 <code> 裡） }
+  function extractPara(el, prefixOnly, ctx) {
+    const scope = ctx && ctx.scope;
+    const parts = [];
+    let mixed = false;
+    let all = 0;
+    let code = 0;
+    const stack = [];
+    const pushKids = (node, inCode, inSec, top) => {
+      const kids = node.childNodes || [];
+      const list = [];
+      for (let i = 0; i < kids.length; i++) {
+        const k = kids[i];
+        if (top && prefixOnly && k.nodeType === 1 && isBlockish(k)) break;
+        list.push(k);
+      }
+      for (let i = list.length - 1; i >= 0; i--) stack.push([list[i], inCode, inSec]);
+    };
+    pushKids(el, false, !!(ctx && ctx.inSec), true);
+    while (stack.length) {
+      const [n, inCode, inSec] = stack.pop();
+      if (n.nodeType === 3) {
+        const s = String(n.nodeValue || '');
+        parts.push(s);
+        const len = s.replace(/\s+/g, '').length;
+        all += len;
+        if (inCode) code += len;
+        continue;
+      }
+      if (n.nodeType !== 1) continue;
+      const tag = tagOf(n);
+      if (tag === 'RT' || tag === 'RP') continue;
+      if (tag === 'BR') { parts.push(' '); continue; }
+      const why = skipOf(n);
+      if (why) {
+        if (why !== 'own') mixed = true;
+        continue;
+      }
+      if (landmark(n, tag, inSec, scope)) { mixed = true; continue; }
+      if (WEB_CONTROL_TAGS.has(tag)) mixed = true;
+      pushKids(n, inCode || tag === 'CODE', inSec || WEB_SECTIONING.has(tag), false);
+    }
+    return { text: normalizeWebText(parts.join('')), mixed, codeOnly: all > 0 && code === all };
+  }
+
+  // 段落自己或最近祖先的 lang（沒有就 html[lang]）
+  function langOf(el) {
+    let n = el;
+    while (n && n.nodeType === 1) {
+      const l = attrOfEl(n, 'lang');
+      if (l) return l;
+      n = n.parentNode;
+    }
+    return '';
+  }
+
+  function memoKey(text) { return `${view().targetLang}\u0000${text}`; }
+
+  // 段落分類：重新擷取文字、決定要不要翻
+  function classify(P) {
+    const x = extractPara(P.el, P.prefix, P.ctx);
+    const w = view().webpage;
+    P.text = x.text;
+    P.mixed = x.mixed || P.prefix || tagOf(P.el) === 'SUMMARY';
+    let why = x.codeOnly ? 'code' : webTextSkipReason(x.text, { minChars: w.minChars, targetLang: view().targetLang, langHint: langOf(P.el) });
+    if (!why && x.text.length > WEB_ITEM_MAX_CHARS) why = 'too-long';
+    P.skip = why || null;
+  }
+
+  // ctx＝{ scope, inSec }：挑到這段時的範圍資訊，之後每次重新取文字都用它（和挑段落同一套排除）
+  function register(el, prefix, ctx) {
+    const P = { id: `p${++seq}`, el, prefix, ctx, text: '', mixed: false, skip: null, state: 'idle', urgent: false, trEl: null, hidden: false, batch: null };
+    paras.set(el, P);
+    byId.set(P.id, P);
+    classify(P);
+    if (P.skip) P.state = 'skip';
+    return P;
+  }
+
+  function dropPara(P) {
+    removeTr(P);
+    if (io) { try { io.unobserve(P.el); } catch (_) { /* 忽略 */ } }
+    paras.delete(P.el);
+    byId.delete(P.id);
+    P.state = 'gone';
+  }
+
+  function applyMemo(P) {
+    const k = memoKey(P.text);
+    if (!memo.has(k)) return false;
+    applyTranslation(P, memo.get(k));
+    return true;
+  }
+
+  // ---- 譯文插入與還原（設計第 6 節）----
+  function insideMode(P) {
+    if (P.prefix || WEB_INSIDE_TAGS.has(tagOf(P.el)) || !P.el.parentNode) return true;
+    const ps = computed(P.el.parentNode);
+    return !!(ps && /flex|grid/.test(String(ps.display || '')));
+  }
+
+  function applyTranslation(P, text) {
+    removeTr(P);
+    const v = view();
+    const inside = insideMode(P);
+    const tr = doc.createElement(inside ? 'span' : 'div');
+    tr.className = 'imt-lite-tr';
+    tr.setAttribute('data-imt-tr', '1');
+    tr.setAttribute('lang', langTagFor(v.targetLang));
+    if (v.targetLang === 'ja') tr.style.setProperty('font-family', fontFamilyFor('ja'));
+    tr.textContent = String(text);   // 純文字：不解析任何 HTML
+    if (!inside) {
+      P.el.insertAdjacentElement('afterend', tr);
+    } else if (P.prefix) {
+      const kids = P.el.childNodes || [];
+      let before = null;
+      for (let i = 0; i < kids.length; i++) if (kids[i].nodeType === 1 && isBlockish(kids[i])) { before = kids[i]; break; }
+      P.el.insertBefore(tr, before);
+    } else {
+      P.el.appendChild(tr);
+    }
+    P.trEl = tr;
+    P.state = 'done';
+    if (v.displayMode === 'translation' && !P.mixed) {
+      if (!inside) {
+        P.el.classList.add('imt-lite-src-hidden');
+      } else {
+        // 父層字級暫設 0 藏掉原文的文字節點，譯文還原成原本量到的字級與行高；不搬動、不刪改任何原文節點
+        const cs = computed(P.el);
+        if (cs && cs.fontSize) tr.style.setProperty('font-size', String(cs.fontSize), 'important');
+        if (cs && cs.lineHeight) tr.style.setProperty('line-height', String(cs.lineHeight), 'important');
+        P.el.setAttribute('data-imt-tr-only', '1');
+      }
+      P.hidden = true;
+    }
+  }
+
+  function removeTr(P) {
+    if (P.trEl) {
+      try { P.trEl.remove(); } catch (_) { /* 忽略 */ }
+      P.trEl = null;
+    }
+    if (P.hidden) {
+      try { P.el.classList.remove('imt-lite-src-hidden'); } catch (_) { /* 忽略 */ }
+      try { P.el.removeAttribute('data-imt-tr-only'); } catch (_) { /* 忽略 */ }
+      P.hidden = false;
+    }
+  }
+
+  function injectStyle() {
+    if (doc.getElementById(WEB_STYLE_ID)) return;
+    const st = doc.createElement('style');
+    st.id = WEB_STYLE_ID;
+    st.textContent = WEB_PAGE_CSS;
+    (doc.head || doc.documentElement).appendChild(st);
+  }
+
+  // 還原時把頁面上所有自己留下的東西清乾淨（含不在段落表裡的漏網之魚）
+  function sweepPage() {
+    let removed = 0;
+    try {
+      for (const el of Array.from(doc.querySelectorAll('[data-imt-tr]'))) { el.remove(); removed++; }
+      for (const el of Array.from(doc.querySelectorAll('.imt-lite-src-hidden'))) el.classList.remove('imt-lite-src-hidden');
+      for (const el of Array.from(doc.querySelectorAll('[data-imt-tr-only]'))) el.removeAttribute('data-imt-tr-only');
+    } catch (_) { /* 忽略 */ }
+    const st = doc.getElementById(WEB_STYLE_ID);
+    if (st) st.remove();
+    return removed;
+  }
+
+  // ---- 排程（設計第 5 節）----
+  function inViewport(rect) {
+    const h = finiteOr(win.innerHeight, 0);
+    return !!rect && h > 0 && rect.top < h && rect.bottom > 0;
+  }
+
+  function enqueue(P, urgent) {
+    if (applyMemo(P)) return;
+    P.state = 'queued';
+    P.urgent = !!urgent;
+    queue.push(P);
+    scheduleFlush();
+  }
+
+  function scheduleFlush() {
+    if (flushTimer !== null) return;
+    flushTimer = setTimeout(g(() => {
+      flushTimer = null;
+      flushQueue();
+    }, 'web-flush'), WEB_QUEUE_DEBOUNCE_MS);
+  }
+
+  function flushQueue() {
+    if (state !== 'on' || halted) return;
+    const list = queue.filter((P) => P.state === 'queued');
+    queue = [];
+    const items = [];
+    for (const P of list) {
+      if (applyMemo(P)) continue;
+      items.push({ id: P.id, chars: P.text.length, urgent: P.urgent });
+    }
+    if (items.length) {
+      const plan = planWebBatches(items);
+      for (const id of plan.skipped) {
+        const P = byId.get(id);
+        if (P) P.state = 'skip';
+      }
+      const urgentBatches = plan.batches.filter((b) => b.urgent);
+      const normal = plan.batches.filter((b) => !b.urgent);
+      batchQueue = [...urgentBatches, ...batchQueue, ...normal];
+    }
+    pump();
+  }
+
+  function pump() {
+    if (state !== 'on' || halted) { refreshBall(); return; }
+    while (batchQueue.length && inflight.size < inflightLimit()) {
+      if (budget.paused()) {
+        if (!pausedNotified) {
+          pausedNotified = true;
+          diag('web-budget', { paused: true, used: budget.used(), waiting: batchQueue.length });
+          showBubble('webBudgetPaused');
+        }
+        break;
+      }
+      const b = batchQueue.shift();
+      // 送出前再確認還在頁面上（和重試計時器同一個條件）：變動合併還沒清掉的已移除段落不送
+      const ps = b.ids.map((id) => byId.get(id)).filter((P) => P && P.state === 'queued' && P.el.isConnected);
+      if (ps.length) sendBatch(ps, b.urgent, b.attempt || 0);   // 重試放回來的批帶著已重試次數
+    }
+    refreshBall();
+  }
+
+  function sendBatch(ps, urgent, attempt) {
+    ensureSender();
+    const items = ps.map((P) => ({ id: P.id, text: P.text }));
+    const chars = items.reduce((n, it) => n + it.text.length, 0);
+    const rec = { gen, ps, items, urgent, attempt, chars, t0: performance.now(), handle: null };
+    for (const P of ps) {
+      P.state = 'sending';
+      P.batch = rec;
+      if (io) { try { io.unobserve(P.el); } catch (_) { /* 忽略 */ } }
+    }
+    inflight.add(rec);
+    budget.add(chars);
+    // 只送段落與目標語言：不送網頁標題、網址
+    rec.handle = sender.send({ items, targetLang: view().targetLang }, { urgent });
+    rec.handle.promise.then(g((res) => onBatchDone(rec, res), 'web-batch-done'), g((err) => onBatchFail(rec, err), 'web-batch-fail'));
+  }
+
+  function onBatchDone(rec, res) {
+    inflight.delete(rec);
+    const out = matchWebItems(rec.items, res && res.items);
+    if (out) for (let k = 0; k < out.length; k++) memo.set(memoKey(rec.items[k].text), out[k].text);
+    if (rec.gen !== gen || state !== 'on') return;   // 還原或換頁之後才回來：只留在對照表
+    if (checkNav()) return;
+    if (!out) {
+      failBatch(rec, 'mismatch');
+      pump();
+      return;
+    }
+    let written = 0;
+    let stale = 0;
+    for (let k = 0; k < out.length; k++) {
+      const P = byId.get(rec.items[k].id);
+      if (!P || P.batch !== rec || P.state !== 'sending') { stale++; continue; }
+      P.batch = null;
+      // 寫入前核對：節點還在文件裡、文字和送出時一樣（頁面版本上面已核對）
+      if (!P.el.isConnected) { dropPara(P); stale++; continue; }
+      if (extractPara(P.el, P.prefix, P.ctx).text !== rec.items[k].text) {
+        stale++;
+        P.state = 'idle';
+        retranslate(P);
+        continue;
+      }
+      applyTranslation(P, out[k].text);
+      written++;
+    }
+    extendActiveSite();
+    diag('web-batch', { ok: true, items: rec.items.length, written, stale, chars: rec.chars, ms: Math.round(performance.now() - rec.t0), via: res && res.via, cached: !!(res && res.cached === true) });
+    pump();
+  }
+
+  function failBatch(rec, why, quiet) {
+    for (const P of rec.ps) {
+      if (P.batch === rec) {
+        P.batch = null;
+        if (P.state === 'sending') P.state = 'failed';
+      }
+    }
+    if (!quiet) diag('web-batch', { ok: false, items: rec.items.length, reason: why });
+  }
+
+  function onBatchFail(rec, err) {
+    inflight.delete(rec);
+    if (rec.gen !== gen || state !== 'on') return;
+    const e = isObj(err) ? err : { kind: 'network' };
+    if (e.kind === 'abort') return;
+    const parts = errorParts(e);
+    const cls = classifyWebError(e);
+    if (cls === 'stop') {
+      halt(webStopReasonOf(e) || 'unreachable', parts);
+      return;
+    }
+    let delay = null;
+    if (cls === 'retry' && rec.attempt < WEB_RETRY_MAX) delay = RETRY_DELAY_MS;
+    else if (cls === 'backoff') delay = backoffDelay(rec.attempt + 1, Math.random);
+    if (delay !== null) {
+      diag('web-batch', { ok: false, items: rec.items.length, kind: parts.kind, status: parts.status, code: parts.code, action: cls, delayMs: delay });
+      const myGen = gen;
+      for (const P of rec.ps) if (P.batch === rec) P.state = 'waiting';
+      const h = setTimeout(g(() => {
+        retryTimers.delete(h);
+        if (myGen !== gen || state !== 'on' || halted) return;
+        const ps = rec.ps.filter((P) => P.batch === rec && P.state === 'waiting' && P.el.isConnected);
+        for (const P of ps) { P.state = 'queued'; P.batch = null; }
+        // 到期的重試放回排程器最前面（保留已重試次數），由 pump 統一看在飛上限與每頁用量上限
+        if (ps.length) {
+          const chars = ps.reduce((n, P) => n + P.text.length, 0);
+          batchQueue.unshift({ ids: ps.map((P) => P.id), chars, urgent: rec.urgent, attempt: rec.attempt + 1 });
+        }
+        pump();
+      }, 'web-retry'), delay);
+      retryTimers.add(h);
+      refreshBall();
+      return;
+    }
+    diag('web-batch', { ok: false, items: rec.items.length, kind: parts.kind, status: parts.status, code: parts.code, action: 'skip' });
+    failBatch(rec, 'error', true);
+    pump();
+  }
+
+  // 停止（設計「失敗情境表」）：保留已完成的譯文與原文，不再送；提示原因。使用者再點一下＝還原，再點＝重新開始。
+  function halt(reason, parts) {
+    halted = reason;
+    abortInflight();
+    clearQueues();
+    disconnectObservers();
+    unlistenAll(activeListeners);   // 停到使用者再點為止：換頁也不自己重新開始
+    diag('web-stop', { reason, status: parts ? parts.status : 0, code: parts ? parts.code : '' });
+    showBubble(webStopMessageKey(reason) || 'serverDown');
+    refreshBall();
+  }
+
+  function abortInflight() {
+    for (const rec of [...inflight]) {
+      inflight.delete(rec);
+      for (const P of rec.ps) if (P.batch === rec) { P.batch = null; if (P.state === 'sending') P.state = 'idle'; }
+      try { if (rec.handle) rec.handle.abort(); } catch (_) { /* 忽略 */ }
+    }
+  }
+
+  function clearQueues() {
+    queue = [];
+    batchQueue = [];
+    if (flushTimer !== null) { clearTimeout(flushTimer); flushTimer = null; }
+    for (const h of retryTimers) clearTimeout(h);
+    retryTimers.clear();
+  }
+
+  function disconnectObservers() {
+    if (io) { try { io.disconnect(); } catch (_) { /* 忽略 */ } io = null; }
+    if (mo) { try { mo.disconnect(); } catch (_) { /* 忽略 */ } mo = null; }
+    if (mutTimer !== null) { clearTimeout(mutTimer); mutTimer = null; }
+    changedNodes.clear();
+    addedRoots.clear();
+    ballCheck = false;
+  }
+
+  // ---- 掃描與動態內容 ----
+  // 一批找到的段落：新的登記（立即層直接排進待翻、其餘交給可視範圍觀察）；已登記的看文字有沒有被改
+  function adopt(found, initial) {
+    const w = view().webpage;
+    let acc = 0;
+    const counts = { found: found.length, queued: 0, observed: 0, skipped: 0, memo: 0 };
+    for (const c of found) {
+      const old = paras.get(c.el);
+      if (old) { onParaChanged(old); continue; }
+      const P = register(c.el, c.prefix, { scope: c.scope, inSec: c.inSec });
+      if (P.skip) { counts.skipped++; continue; }
+      if (applyMemo(P)) { counts.memo++; continue; }
+      if (initial && acc < w.immediateChars) {
+        acc += P.text.length;
+        enqueue(P, false);
+        counts.queued++;
+        continue;
+      }
+      if (!io) { enqueue(P, false); counts.queued++; continue; }
+      io.observe(P.el);
+      counts.observed++;
+      if (w.translateToBottom) { enqueue(P, false); counts.queued++; }
+    }
+    return counts;
+  }
+
+  function scanAll(initial) {
+    const root = scopeRoot();
+    if (!root) return;
+    const counts = adopt(collectParas(root.el, root), initial);
+    diag('web-scan', { initial, ...counts });
+  }
+
+  // 已翻（或排隊中）段落的文字被網頁改掉：拿掉舊譯文、重新排進待翻
+  function onParaChanged(P) {
+    if (!P.el.isConnected) {
+      if (P.state !== 'sending') dropPara(P);
+      return;
+    }
+    if (P.state === 'sending') return;   // 回來時寫入前的核對會處理
+    const before = P.text;
+    const x = extractPara(P.el, P.prefix, P.ctx);
+    if (x.text === before) return;
+    retranslate(P);
+  }
+
+  function retranslate(P) {
+    removeTr(P);
+    classify(P);
+    if (P.skip) {
+      P.state = 'skip';
+      return;
+    }
+    if (P.state === 'queued') return;   // 還沒送：送出時用新的文字
+    P.state = 'idle';
+    enqueue(P, false);
+  }
+
+  function paraOf(node) {
+    let n = node;
+    while (n && n !== doc.body && n !== doc.documentElement) {
+      if (n.nodeType === 1 && paras.has(n)) return paras.get(n);
+      n = n.parentNode;
+    }
+    return null;
+  }
+
+  function isOwnNode(n) {
+    return !!n && n.nodeType === 1 && (attrOfEl(n, 'data-imt-tr') !== null || n.id === BALL_ID || n.id === WEB_STYLE_ID);
+  }
+
+  function onMutations(records) {
+    for (const r of records) {
+      if (r.type === 'characterData') {
+        const parent = r.target && r.target.parentNode;
+        if (parent) {
+          changedNodes.add(parent);
+          // 沒有已登記段落祖先的文字（例如原本只有空白）：也當新增子樹重新掃（mutationTick 會先看 paraOf）
+          if (parent.nodeType === 1) addedRoots.add(parent);
+        }
+        continue;
+      }
+      if (r.type !== 'childList') continue;
+      if (r.target === doc.documentElement) { ballCheck = true; continue; }
+      const added = Array.from(r.addedNodes || []).filter((n) => !isOwnNode(n));
+      const removed = Array.from(r.removedNodes || []).filter((n) => !isOwnNode(n));
+      if (!added.length && !removed.length) continue;   // 只有自己插入／拿掉的譯文
+      changedNodes.add(r.target);
+      for (const a of added) if (a.nodeType === 1) addedRoots.add(a);
+      // 新增文字節點（例如網站對原本空的 <p> 設 textContent）：所在元素當新增子樹重新掃；只看新增，不看移除
+      if (r.target && r.target.nodeType === 1 && added.some((a) => a.nodeType === 3)) addedRoots.add(r.target);
+    }
+    if (mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
+  }
+
+  // 祖先有沒有被排除（或不在範圍內）；回 { excluded, inSec }（inSec 含 node 自己）
+  function ancestry(node, ctx) {
+    const chain = [];
+    let n = node;
+    while (n && n !== ctx.el) {
+      if (n.nodeType === 1) chain.push(n);
+      n = n.parentNode;
+    }
+    if (n !== ctx.el) return { excluded: true, inSec: false };
+    let inSec = ctx.inSec;
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const a = chain[i];
+      const tag = tagOf(a);
+      if (tag === 'RT' || tag === 'RP' || skipOf(a) || landmark(a, tag, inSec, ctx.scope)) return { excluded: true, inSec };
+      if (WEB_SECTIONING.has(tag)) inSec = true;
+    }
+    return { excluded: false, inSec };
+  }
+
+  function mutationTick() {
+    mutTimer = null;
+    if (state !== 'on' || halted) return;
+    if (checkNav()) return;
+    if (ballCheck) { ballCheck = false; ensureBall(); }
+    const changed = [...changedNodes];
+    const roots = [...addedRoots];
+    changedNodes.clear();
+    addedRoots.clear();
+    const seen = new Set();
+    for (const node of changed) {
+      const P = paraOf(node);
+      if (P && !seen.has(P)) { seen.add(P); onParaChanged(P); }
+    }
+    const root = scopeRoot();
+    let added = 0;
+    if (root) {
+      const done = new Set();
+      for (const r of roots) {
+        if (!r.isConnected || paraOf(r)) continue;
+        let from = r;
+        while (from && from !== root.el && !isBlockish(from) && from.parentNode) from = from.parentNode;
+        if (!from || done.has(from)) continue;
+        done.add(from);
+        const a = ancestry(from, root);
+        if (a.excluded) continue;
+        const counts = adopt(collectParas(from, { scope: root.scope, inSec: a.inSec }), false);
+        added += counts.found;
+      }
+    }
+    // 被網頁移除的段落（不在送出中的）從表裡拿掉
+    let pruned = 0;
+    for (const P of [...paras.values()]) {
+      if (P.state !== 'sending' && !P.el.isConnected) { dropPara(P); pruned++; }
+    }
+    if (seen.size || added || pruned) diag('web-mutation', { changed: seen.size, found: added, pruned });
+  }
+
+  function onIntersections(entries) {
+    if (state !== 'on' || halted) return;
+    if (checkNav()) return;
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      const P = paras.get(e.target);
+      if (!P) continue;
+      const urgent = inViewport(e.boundingClientRect);
+      if (P.state === 'idle') {
+        if (io) io.unobserve(P.el);
+        enqueue(P, urgent);
+      } else if (P.state === 'queued' && urgent) {
+        P.urgent = true;
+      } else if (P.state === 'sending' && urgent && P.batch && P.batch.handle) {
+        P.batch.handle.promote();
+      }
+    }
+  }
+
+  // ---- 站內換頁（SPA）：路徑＋查詢字串變了才算（同頁 #錨點不算）----
+  function currentPageKey() {
+    try {
+      const u = new URL(location.href);
+      return u.pathname + u.search;
+    } catch (_) {
+      return String(location.href).split('#')[0];
+    }
+  }
+
+  function checkNav() {
+    if (state !== 'on') return false;
+    const now = currentPageKey();
+    if (now === pageKey) return false;
+    pageKey = now;
+    onNav();
+    return true;
+  }
+
+  function onNav() {
+    const continuous = view().webpage.continuous;
+    diag('web-nav', { continuous });
+    if (!continuous) {
+      restore('nav');
+      return;
+    }
+    // 舊頁的請求作廢；還在頁面上、已翻好的段落留著；其餘重新掃描
+    gen++;
+    halted = null;
+    abortInflight();
+    clearQueues();
+    budget.resume();
+    pausedNotified = false;
+    for (const P of [...paras.values()]) if (P.state !== 'done' || !P.el.isConnected) dropPara(P);
+    extendActiveSite();
+    scanAll(true);
+    pump();
+  }
+
+  // ---- 連續翻譯清單（設計第 8 節）：以 location.origin 為鍵，存 GM 儲存（網頁偽造不了）----
+  function activeSiteHas() {
+    return activeSitesHas(readStored(WEB_KEY_ACTIVE, ''), location.origin, Date.now());
+  }
+
+  function addActiveSite() {
+    writeStored(WEB_KEY_ACTIVE, toJson(activeSitesAdd(readStored(WEB_KEY_ACTIVE, ''), location.origin, Date.now())));
+  }
+
+  // 只在還有效時往後延（不會因為延長而重新起算 12 小時硬上限）
+  function extendActiveSite() {
+    if (view().webpage.continuous && activeSiteHas()) addActiveSite();
+  }
+
+  function removeActiveSite() {
+    const raw = readStored(WEB_KEY_ACTIVE, '');
+    if (!hasOwnKey(parseActiveSites(raw), location.origin)) return;
+    writeStored(WEB_KEY_ACTIVE, toJson(activeSitesRemove(raw, location.origin)));
+  }
+
+  // ---- 開始、還原 ----
+  function toggle(source) {
+    if (dead) return;
+    if (!decision.active) {
+      diag('web-trigger', { source, ignored: decision.reason });
+      return;
+    }
+    ensureBall();
+    if (state === 'off') start(source);
+    else if (state === 'on' && !halted && pausedNotified) resumeBudget();   // 真的有段落被擋下來才是「繼續」
+    else restore('user');
+  }
+
+  function resumeBudget() {
+    budget.resume();
+    pausedNotified = false;
+    hideBubble();
+    diag('web-budget', { paused: false });
+    pump();
+  }
+
+  // trigger：'ball'｜'key'｜'menu'（使用者親手）、'continuous'（連續翻譯清單）、'auto'（總是自動翻譯）
+  function start(trigger) {
+    state = 'starting';
+    halted = null;
+    const my = ++startSeq;
+    hideBubble();
+    refreshBall();
+    diag('web-trigger', { source: trigger });
+    callHost(loaderHost, 'notifyPlayerOpen');   // 載入器：使用者有動作了，順便查新版（外層自己節流）
+    if (!pairedOrigin() || readCredential() === '') {
+      startFailed(trigger, 'notPaired', 0, null);
+      return;
+    }
+    if (liveView) { begin(trigger); return; }
+    webRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (r) => {
+      if (my !== startSeq || state !== 'starting') return;
+      const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
+      if (!out.ok) {
+        startFailed(trigger, out.issue, r.status, r.failure);
+        return;
+      }
+      // 回應裡的 settings 含通行碼：只抽需要的欄位（白名單），原始回應不留
+      const settings = r.json.settings;
+      liveView = webSettingsView(settings);
+      writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
+      decision = webSiteDecision(location.hostname, liveView);
+      diag('web-settings', { ok: true, status: r.status, active: decision.active, ball: decision.showBall });
+      syncBall();
+      if (!decision.active || (trigger === 'auto' && !liveView.webpage.autoTranslate)
+        || (trigger === 'continuous' && !liveView.webpage.continuous)) {
+        if (trigger === 'continuous') removeActiveSite();
+        state = 'off';
+        refreshBall();
+        diag('web-trigger', { source: trigger, ignored: decision.active ? 'setting-off' : decision.reason });
+        return;
+      }
+      begin(trigger);
+    });
+  }
+
+  // 使用者親手觸發才跳提示；連續翻譯、自動翻譯在載入時失敗只記一行（不然伺服器沒開時每個網頁都跳一次）
+  function startFailed(trigger, issue, status, failure) {
+    state = 'off';
+    diag('web-settings', { ok: false, status: Number(status) || 0, failure: failure || null, issue, trigger });
+    refreshBall();
+    if (isUserTrigger(trigger)) showBubble(issue);
+  }
+
+  function isUserTrigger(trigger) { return trigger === 'ball' || trigger === 'key' || trigger === 'menu'; }
+
+  function begin(trigger) {
+    state = 'on';
+    halted = null;
+    gen++;
+    pageKey = currentPageKey();
+    budget.resume();
+    pausedNotified = false;
+    injectStyle();
+    const w = view().webpage;
+    if (w.continuous) {
+      // 使用者親手啟動才建立／延長；連續翻譯接手只在還有效時延長；自動翻譯不寫
+      if (isUserTrigger(trigger)) addActiveSite();
+      else if (trigger === 'continuous') extendActiveSite();
+    }
+    if (typeof IntersectionObserver === 'function') {
+      io = new IntersectionObserver(g(onIntersections, 'web-io'), { rootMargin: WEB_IO_MARGIN });
+    }
+    if (typeof MutationObserver === 'function' && doc.body) {
+      mo = new MutationObserver(g(onMutations, 'web-mo'));
+      mo.observe(doc.body, { childList: true, subtree: true, characterData: true });
+      mo.observe(doc.documentElement, { childList: true });   // 懸浮球被網頁移除時補回
+    }
+    listen(activeListeners, win, 'popstate', checkNav);
+    listen(activeListeners, win, 'hashchange', checkNav);
+    diag('web-start', { trigger, scope: w.scope, mode: view().displayMode, memo: memo.size });
+    scanAll(true);
+    pump();
+  }
+
+  // why：'user'（使用者親手還原）｜'nav'（換頁且沒開連續翻譯）｜'error'
+  function restore(why) {
+    const wasOn = state !== 'off';
+    startSeq++;
+    gen++;
+    abortInflight();
+    clearQueues();
+    disconnectObservers();
+    unlistenAll(activeListeners);
+    for (const P of paras.values()) removeTr(P);
+    paras.clear();
+    byId.clear();
+    const swept = sweepPage();
+    state = 'off';
+    halted = null;
+    budget.resume();
+    pausedNotified = false;
+    if (why === 'user' || why === 'nav') removeActiveSite();
+    if (wasOn) diag('web-restore', { why, stray: swept, memo: memo.size });
+    hideBubble();
+    refreshBall();
+  }
+
+  // ---- 懸浮球（設計第 7 節）----
+  // closed shadow root 只是樣式封裝（網頁的 CSS 弄不亂球的外觀），不是安全隔離：網頁仍能搬動、隱藏、移除宿主元素。
+  function mountBall() {
+    if (ballHost || !decision.showBall || !doc.documentElement) return;
+    const fb = view().floatingBall;
+    const h = doc.createElement('div');
+    h.id = BALL_ID;
+    setImportant(h, { all: 'initial' });
+    setImportant(h, {
+      position: 'fixed', 'z-index': '2147483647', width: `${BALL_SIZE_PX}px`, height: `${BALL_SIZE_PX}px`,
+      margin: '0', padding: '0', border: '0', display: 'block', overflow: 'visible',
+      [fb.side === 'left' ? 'left' : 'right']: '4px',
+    });
+    const root = h.attachShadow({ mode: 'closed' });
+    const style = doc.createElement('style');
+    style.textContent = BALL_CSS;
+    const ball = doc.createElement('div');
+    ball.className = 'ball';
+    ball.setAttribute('role', 'button');
+    ball.style.setProperty('opacity', String(fb.opacity / 100));
+    const ring = doc.createElement('div');
+    ring.className = 'ring';
+    const label = doc.createElement('span');
+    const lang = uiLang();
+    label.textContent = lang === 'en' ? 'T' : (lang === 'ja' ? '訳' : '譯');
+    const bubble = doc.createElement('div');
+    bubble.className = 'bubble';
+    bubble.style.setProperty('font-family', fontFamilyFor(langTagFor(lang)));
+    ball.appendChild(ring);
+    ball.appendChild(label);
+    ball.appendChild(bubble);
+    root.appendChild(style);
+    root.appendChild(ball);
+    ball.addEventListener('click', g(onBallClick, 'web-ball-click'));
+    ball.addEventListener('pointerdown', g(onBallDown, 'web-ball-down'));
+    if (fb.side === 'left') ball.classList.add('left');
+    ballHost = h;
+    ballEl = ball;
+    bubbleEl = bubble;
+    ballLook = '';
+    placeBall(readStored(BALL_KEY_TOP, BALL_DEFAULT_TOP_PERCENT));
+    applyFullscreen();
+    doc.documentElement.appendChild(h);
+    refreshBall();
+    diag('web-ball', { action: 'mount', side: fb.side });
+  }
+
+  function unmountBall() {
+    if (!ballHost) return;
+    try { ballHost.remove(); } catch (_) { /* 忽略 */ }
+    ballHost = null;
+    ballEl = null;
+    bubbleEl = null;
+    diag('web-ball', { action: 'unmount' });
+  }
+
+  // 設定換了（讀到伺服器的設定後）：該掛就掛、不該掛就拿掉
+  function syncBall() {
+    if (decision.showBall && !ballHost) mountBall();
+    else if (!decision.showBall && ballHost) unmountBall();
+  }
+
+  // 被網頁移除就補回（最多 3 次）
+  function ensureBall() {
+    if (!decision.showBall) return;
+    if (!ballHost) { mountBall(); return; }
+    if (ballHost.isConnected || !doc.documentElement) return;
+    if (ballReadds >= BALL_READD_MAX) return;
+    ballReadds++;
+    doc.documentElement.appendChild(ballHost);
+    diag('web-ball', { action: 'readd', count: ballReadds });
+  }
+
+  function viewH() { return finiteOr(win.innerHeight, 0); }
+
+  function placeBall(pct) {
+    if (!ballHost) return;
+    const top = ballTopPx(typeof pct === 'number' ? pct : BALL_DEFAULT_TOP_PERCENT, viewH(), BALL_SIZE_PX, BALL_EDGE_MARGIN_PX);
+    setImportant(ballHost, { top: `${top}px` });
+  }
+
+  function currentTopPx() {
+    const v = ballHost ? parseFloat(ballHost.style.getPropertyValue('top')) : NaN;
+    return Number.isFinite(v) ? v : 0;
+  }
+
+  function applyFullscreen() {
+    if (!ballHost) return;
+    const fs = !!doc.fullscreenElement;
+    setImportant(ballHost, { display: fs ? 'none' : 'block' });
+  }
+
+  function refreshBall() {
+    if (!ballEl) return;
+    let look = 'idle';
+    if (state === 'starting') look = 'busy';
+    else if (state === 'on') {
+      if (!halted && pausedNotified) look = 'paused';
+      else if (!halted && (inflight.size || queue.length || batchQueue.length || retryTimers.size)) look = 'busy on';
+      else look = 'on';
+    }
+    if (look === ballLook) return;
+    ballLook = look;
+    ballEl.className = `ball ${look}${view().floatingBall.side === 'left' ? ' left' : ''}`;
+    const lang = uiLang();
+    let titleKey = 'menuTranslatePage';
+    if (state === 'on') titleKey = look === 'paused' ? 'webBudgetPaused' : 'webShowOriginal';
+    else if (state === 'starting') titleKey = 'webTranslating';
+    ballEl.setAttribute('title', t(titleKey, lang));
+  }
+
+  function showBubble(key) {
+    if (!bubbleEl) return;
+    bubbleEl.textContent = t(key, uiLang());
+    bubbleEl.classList.add('show');
+    if (bubbleTimer !== null) clearTimeout(bubbleTimer);
+    bubbleTimer = setTimeout(g(hideBubble, 'web-bubble'), TOAST_MS);
+  }
+
+  function hideBubble() {
+    if (bubbleTimer !== null) { clearTimeout(bubbleTimer); bubbleTimer = null; }
+    if (bubbleEl) bubbleEl.classList.remove('show');
+  }
+
+  // 只認使用者親手的點擊（網頁自己發的假事件 isTrusted 是 false）
+  function onBallClick(e) {
+    if (!e || e.isTrusted !== true) return;
+    if (suppressClick) { suppressClick = false; return; }
+    toggle('ball');
+  }
+
+  // 上下拖曳：位移超過 5px 才算拖曳；放開後存位置（百分比），之後的頁面照用
+  function onBallDown(e) {
+    if (!e || e.isTrusted !== true || (typeof e.button === 'number' && e.button !== 0)) return;
+    suppressClick = false;
+    drag = { y0: finiteOr(e.clientY, 0), x0: finiteOr(e.clientX, 0), top0: currentTopPx(), moved: false };
+    listen(dragListeners, win, 'pointermove', onBallMove, true);
+    listen(dragListeners, win, 'pointerup', onBallUp, true);
+    listen(dragListeners, win, 'pointercancel', onBallUp, true);
+  }
+
+  function onBallMove(e) {
+    if (!drag || !e || e.isTrusted !== true) return;
+    const dy = finiteOr(e.clientY, 0) - drag.y0;
+    const dx = finiteOr(e.clientX, 0) - drag.x0;
+    if (!drag.moved && !isBallDrag(dx, dy)) return;
+    drag.moved = true;
+    const pct = ballPercentOf(drag.top0 + dy, viewH(), BALL_SIZE_PX, BALL_EDGE_MARGIN_PX);
+    placeBall(pct);
+  }
+
+  function onBallUp() {
+    unlistenAll(dragListeners);
+    const d = drag;
+    drag = null;
+    if (!d || !d.moved) return;
+    suppressClick = true;
+    const pct = ballPercentOf(currentTopPx(), viewH(), BALL_SIZE_PX, BALL_EDGE_MARGIN_PX);
+    writeStored(BALL_KEY_TOP, pct);
+    diag('web-ball', { action: 'moved', topPercent: pct });
+  }
+
+  // ---- Alt+A：焦點在輸入框／可編輯區時不觸發；只認使用者親手按的鍵 ----
+  function isEditable(el) {
+    let n = el;
+    for (let depth = 0; n && n.nodeType === 1 && depth < 64; depth++) {
+      const tag = tagOf(n);
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (n.isContentEditable === true) return true;
+      const ce = attrOfEl(n, 'contenteditable');
+      if (ce !== null && String(ce).toLowerCase() !== 'false') return true;
+      const role = String(attrOfEl(n, 'role') || '').toLowerCase();
+      if (role === 'textbox' || role === 'combobox') return true;
+      n = n.parentNode;
+    }
+    return false;
+  }
+
+  function onKeyDown(e) {
+    if (!e || e.isTrusted !== true) return;
+    if (e.repeat === true) return;   // 按住不放的自動重複不算（否則會連續切換）
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.code !== 'KeyA' && String(e.key || '').toLowerCase() !== 'a') return;
+    if (!decision.active) return;
+    if (isEditable(e.target) || isEditable(doc.activeElement)) return;
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+    toggle('key');
+  }
+
+  // ---- 載入時：連續翻譯清單裡的網站接著翻；開了「總是自動翻譯」就抽樣看要不要翻 ----
+  // 抽樣只在使用者開了自動翻譯時才讀網頁文字；前 10 段過半已是目標語言就不翻（不發任何請求）
+  function samplePage() {
+    const root = scopeRoot();
+    if (!root) return { total: 0, target: 0 };
+    const w = view().webpage;
+    let total = 0;
+    let target = 0;
+    for (const c of collectParas(root.el, root)) {
+      if (total >= WEB_SAMPLE_PARAS) break;
+      const x = extractPara(c.el, c.prefix, c);
+      if (x.codeOnly) continue;
+      const why = webTextSkipReason(x.text, { minChars: w.minChars, targetLang: view().targetLang, langHint: langOf(c.el) });
+      if (why && why !== 'target-lang') continue;
+      total++;
+      if (why === 'target-lang') target++;
+    }
+    return { total, target };
+  }
+
+  function autoCheck(phase) {
+    if (dead || state !== 'off' || !decision.active) return;
+    const w = cacheView.webpage;
+    if (w.continuous && activeSiteHas()) {
+      start('continuous');
+      return;
+    }
+    if (!w.autoTranslate) return;
+    const s = samplePage();
+    if (s.total === 0) {
+      // 內容可能還沒載入：等整頁載入完再看一次（只補一次）
+      if (!autoRetried && phase === 'ready' && doc.readyState !== 'complete') {
+        autoRetried = true;
+        listen(idleListeners, win, 'load', () => autoCheck('load'), { once: true });
+      }
+      return;
+    }
+    const translate = s.target * 2 <= s.total;
+    diag('web-auto', { sampled: s.total, target: s.target, translate });
+    if (translate) start('auto');
+  }
+
+  function onReady() {
+    mountBall();
+    autoCheck('ready');
+  }
+
+  // ---- 啟動（閒置）：只讀快照、掛球、聽按鍵／全螢幕／視窗大小 ----
+  diag('web-init', { ball: decision.showBall, reason: decision.reason, cache: readStored(SETTINGS_CACHE_KEY, '') !== '' });
+  if (decision.active || decision.showBall) {
+    listen(idleListeners, win, 'keydown', onKeyDown, true);
+    listen(idleListeners, doc, 'fullscreenchange', applyFullscreen);
+    listen(idleListeners, win, 'resize', () => placeBall(readStored(BALL_KEY_TOP, BALL_DEFAULT_TOP_PERCENT)));
+    if (doc.readyState === 'loading') listen(idleListeners, doc, 'DOMContentLoaded', onReady, { once: true });
+    else g(onReady, 'web-ready')();
+  }
+
+  return {
+    toggle: g(toggle, 'web-toggle'),
+    isDead: () => dead,
+    state: () => state,
+  };
 }
 
 // ===========================================================================

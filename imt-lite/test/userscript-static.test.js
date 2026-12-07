@@ -75,19 +75,26 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.5.0']);
+  assert.deepEqual(h.version, ['0.6.0']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
   assert.deepEqual(h.connect, ['127.0.0.1']);
   assert.deepEqual(h.grant, ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'unsafeWindow']);
-  assert.deepEqual(h.match, ['https://www.primevideo.com/*', 'https://*.amazon.co.jp/*video*', 'https://*.amazon.com/*video*']);
+  // 第三階段：網頁翻譯要在所有網站執行（Prime Video 頁改由 isPrimeVideoPage 在腳本裡判斷）
+  assert.deepEqual(h.match, ['http://*/*', 'https://*/*']);
   assert.deepEqual(h.include, ['/^http:\\/\\/127\\.0\\.0\\.1:\\d+\\/settings/']);
   assert.deepEqual(h['run-at'], ['document-start']);
   assert.deepEqual(h.downloadURL, ['http://127.0.0.1:8787/userscript/translate.user.js']);
   assert.deepEqual(h.updateURL, ['http://127.0.0.1:8787/userscript/translate.user.js']);
   // 沒有計畫以外的標頭
   assert.deepEqual(Object.keys(h).sort(), ['connect', 'downloadURL', 'grant', 'include', 'match', 'name', 'namespace', 'run-at', 'updateURL', 'version'].sort());
+});
+
+test('標頭：放寬 @match 時沒有多要權限——@grant／@connect 清單和 0.5.0 完全相同', () => {
+  const h = us.parseUserscriptHeader(SOURCE);
+  assert.deepEqual(h.grant, ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'unsafeWindow']);
+  assert.deepEqual(h.connect, ['127.0.0.1']);
 });
 
 test('靜態：沒有 innerHTML、沒有改 XHR 原型、沒有注入 script、console 只在 diag 一處且不碰通行碼', () => {
@@ -133,10 +140,13 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   const loader = loaderSection();
   for (const l of dyn) assert.ok(loader.includes(l), `new Function 不在載入器段：${l}`);
   assert.ok(!/setTimeout\(\s*['"`]/.test(SOURCE));
-  // shadow root 一律 open（主對話要用 JS 讀它驗證）
+  // 字幕層的 shadow root 是 open（主對話要用 JS 讀它驗證）；唯一的例外是懸浮球（closed，只當樣式封裝，計畫設計第 7 節）
   const shadows = code.match(/attachShadow\(\s*\{[^}]*\}\s*\)/g) || [];
-  assert.ok(shadows.length >= 1);
-  for (const s of shadows) assert.match(s, /mode:\s*'open'/);
+  assert.ok(shadows.length >= 2);
+  assert.equal(shadows.filter((s) => /mode:\s*'closed'/.test(s)).length, 1, '只有懸浮球是 closed');
+  for (const s of shadows) assert.match(s, /mode:\s*'(?:open|closed)'/);
+  const layerShadow = code.slice(code.indexOf('function mountHost'), code.indexOf('function unmountHost'));
+  assert.match(layerShadow, /attachShadow\(\s*\{\s*mode:\s*'open'\s*\}\s*\)/, '字幕層仍是 open');
   // 隱藏原生字幕與原版擴充功能字幕框的選擇器
   assert.ok(SOURCE.includes('#dv-web-player p:has(.atvwebplayersdk-captions-text){display:none !important}'));
   assert.ok(SOURCE.includes('#immersive-translate-caption-window{display:none !important}'));
@@ -147,7 +157,7 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.5\.0/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.6\.0/g) || []).length, 2);
   assert.equal((SOURCE.match(/0\.[34]\.\d/g) || []).length, 0, '舊版本字串不殘留');
   // 原本的啟動探針已併入載入器
   assert.ok(!SOURCE.includes('probeRuntime'));
