@@ -305,8 +305,10 @@ function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = ar
     IntersectionObserver: IO,
     Element: dom.El,
     ResizeObserver: class { observe() {} disconnect() {} },
+    // visibility 會繼承、後代可覆寫：取最近一個有設的祖先（和真的計算值一樣）；其餘屬性不繼承
     getComputedStyle: (el) => ({
-      display: (el.css && el.css.display) || 'block', visibility: (el.css && el.css.visibility) || 'visible',
+      display: (el.css && el.css.display) || 'block',
+      visibility: (() => { for (let n = el; n; n = n.parentNode || n.host || null) if (n.css && n.css.visibility) return n.css.visibility; return 'visible'; })(),
       contentVisibility: (el.css && el.css.contentVisibility) || 'visible',
       fontSize: '16px', lineHeight: '24px',
     }),
@@ -1071,6 +1073,156 @@ test('觸發後、送出前容器變成看不到（<details> 收合、祖先 hid
   reply(lastLive(ok, '/api/settings'), 200, SETTINGS());
   await settle(ok);
   assert.equal(selReqs(ok)[0].body.context, 'The bank of the river was steep and muddy.');
+});
+
+test('請求進行中選取換到另一處的同一個詞（起點不同）：結果不貼到新選取旁，留在原位只夾回', async () => {
+  // 換到另一個元素裡的 bank（講銀行那句）
+  const env = makeEnv({ gmStore: paired(), page: longPage });
+  const p = byId(env, 'long');
+  p.rect = { left: 50, right: 150, top: 600, bottom: 620, width: 100, height: 20 };
+  mouseSelect(env, p, { text: 'bank', startOffset: p.textContent.indexOf('bank') });
+  clickIcon(env);
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  const r = lastLive(env, SEL_PATH);
+  assert.equal(panel(env).style.props.top, '626px');
+  const it = byId(env, 'it');
+  it.rect = { left: 300, right: 340, top: 100, bottom: 120, width: 40, height: 20 };
+  env.sel = rangeSel(env, it, { text: 'bank', startOffset: 0 });
+  fireDoc(env, 'selectionchange');
+  growPanel(env, 300);
+  reply(r, 200, WORD);
+  await settle(env);
+  assert.deepEqual(panelPos(env), ['50px', '492px'], '另一處的同一個詞：不是原本的選取 → 原位夾回');
+  // 同一個元素、不同位移（同一段裡後面那次）
+  const env2 = makeEnv({ gmStore: paired(), page: longPage });
+  const p2 = byId(env2, 'long');
+  p2.rect = { left: 50, right: 150, top: 600, bottom: 620, width: 100, height: 20 };
+  mouseSelect(env2, p2, { text: 'bank', startOffset: p2.textContent.indexOf('bank') });
+  clickIcon(env2);
+  reply(lastLive(env2, '/api/settings'), 200, SETTINGS());
+  await settle(env2);
+  const r2 = lastLive(env2, SEL_PATH);
+  p2.rect = { left: 300, right: 400, top: 100, bottom: 120, width: 100, height: 20 };
+  env2.sel = rangeSel(env2, p2, { text: 'bank', startOffset: p2.textContent.lastIndexOf('bank') });
+  growPanel(env2, 300);
+  reply(r2, 200, WORD);
+  await settle(env2);
+  assert.deepEqual(panelPos(env2), ['50px', '492px'], '同一段的另一次出現：原位夾回');
+  // 對照：起點沒變（同一處，只是捲動了）→ 照樣跟著選取重擺
+  const env3 = makeEnv({ gmStore: paired(), page: longPage });
+  const p3 = byId(env3, 'long');
+  p3.rect = { left: 50, right: 150, top: 600, bottom: 620, width: 100, height: 20 };
+  const off = p3.textContent.indexOf('bank');
+  mouseSelect(env3, p3, { text: 'bank', startOffset: off });
+  clickIcon(env3);
+  reply(lastLive(env3, '/api/settings'), 200, SETTINGS());
+  await settle(env3);
+  const r3 = lastLive(env3, SEL_PATH);
+  p3.rect = { left: 300, right: 400, top: 100, bottom: 120, width: 100, height: 20 };
+  env3.sel = rangeSel(env3, p3, { text: 'bank', startOffset: off });
+  growPanel(env3, 300);
+  reply(r3, 200, WORD);
+  await settle(env3);
+  assert.deepEqual(panelPos(env3), ['300px', '126px'], '同一處：跟著選取的新位置');
+});
+
+test('（回歸守衛）浮層開著時選取換到別處：這次請求的文字與上下文不被改寫（讀設定期間換、送出後換都試）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: longPage });
+  const p = byId(env, 'long');
+  mouseSelect(env, p, { text: 'bank', startOffset: p.textContent.indexOf('bank') });
+  clickIcon(env);
+  // 讀設定期間：選取換到後面那個 bank，各種重新評估的事件都來一次
+  env.sel = rangeSel(env, p, { text: 'bank', startOffset: p.textContent.lastIndexOf('bank') });
+  fireDoc(env, 'selectionchange');
+  fireDoc(env, 'scroll');
+  fireWin(env, 'keyup', { key: 'Shift', shiftKey: true });
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  const r = lastLive(env, SEL_PATH);
+  assert.equal(r.body.text, 'bank');
+  assert.ok(r.body.context.includes('river bank') && !r.body.context.includes('money at the bank'), '上下文是觸發時那一處');
+  // 送出後：選取再換到別的字，結果照樣顯示這次請求的譯文、沒有多送
+  env.sel = rangeSel(env, byId(env, 'multi'), { text: 'filler' });
+  fireDoc(env, 'selectionchange');
+  dispatch(env, byId(env, 'multi'), 'mouseup');
+  reply(r, 200, { kind: 'text', translation: '河岸' });
+  await settle(env);
+  assert.equal(find(panelBody(env), 'tr').textContent, '河岸');
+  assert.equal(selReqs(env).length, 1);
+  assert.equal(settingsReqs(env).length, 1);
+});
+
+// visibility 會繼承、後代可覆寫
+function visPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', { id: 'vm', css: { visibility: 'hidden' } },
+    h('p', { id: 'vp', css: { visibility: 'visible' } }, 'The bank of the river was steep and muddy.'),
+    h('p', { id: 'vp2' }, 'Inherited hidden bank words.'),
+  ));
+  dom.body.appendChild(h('div', { id: 'vctx' },
+    'The bank was steep. ',
+    h('span', { css: { visibility: 'hidden' } }, 'Hidden outer. ', h('span', { css: { visibility: 'visible' } }, 'Shown inner. '), h('b', {}, 'Hidden nested. '), 'Hidden tail. '),
+    ' End.'));
+  // visibility:collapse（Firefox 的 flex 項目會整個移出排版）：後代設回 visible 也不算看得到
+  dom.body.appendChild(h('div', { id: 'cctx' },
+    'The bank was steep. ',
+    h('span', { css: { visibility: 'collapse' } }, 'Collapse outer secret. ', h('i', { css: { visibility: 'visible' } }, 'Collapse inner secret. ')),
+    ' End.'));
+  dom.body.appendChild(h('div', { id: 'cm', css: { visibility: 'collapse' } },
+    h('p', { id: 'cp', css: { visibility: 'visible' } }, 'Collapse bank words here.')));
+  // 隱藏元素裡的 <br> 不補空白
+  dom.body.appendChild(h('p', { id: 'brp' }, 'micro', h('span', { css: { visibility: 'hidden' } }, h('br', {})), 'scope bank words.'));
+  dom.body.appendChild(h('p', { id: 'brlong' },
+    LONG_HEAD, h('span', { css: { visibility: 'hidden' } }, h('br', {}), h('br', {}), h('br', {})), LONG_FILL,
+    'I deposited money at the ', h('i', { id: 'brit' }, 'bank'), ' today. ', LONG_MORE));
+}
+
+test('visibility:collapse 比照 display:none：外層 collapse、裡層設回 visible 的字不收；選取在這種元素裡時觸發作廢', async () => {
+  const env = makeEnv({ gmStore: paired(), page: visPage });
+  const r = await sendBank(env, { el: 'cctx' });
+  assert.equal(r.body.context, 'The bank was steep. End.');
+  const env2 = makeEnv({ gmStore: paired(), page: visPage });
+  mouseSelect(env2, byId(env2, 'cp'), { text: 'bank' });
+  clickIcon(env2);
+  reply(lastLive(env2, '/api/settings'), 200, SETTINGS());
+  await settle(env2);
+  assert.equal(selReqs(env2).length, 0, '祖先 collapse：不送任何文字');
+  assert.equal(env2.by('sel-close').pop().why, 'hidden');
+});
+
+test('看不到的 <br>（在 visibility:hidden 的元素裡）不補空白、不算進位移', async () => {
+  const env = makeEnv({ gmStore: paired(), page: visPage });
+  const r = await sendBank(env, { el: 'brp' });
+  assert.equal(r.body.context, 'microscope bank words.');
+  // 位移一致：看不到的 <br> 在選取前面，重複的詞仍以選取那一處為中心
+  const env2 = makeEnv({ gmStore: paired(), page: visPage });
+  const r2 = await sendBank(env2, { el: 'brlong', start: byId(env2, 'brit').childNodes[0], startOffset: 0 });
+  const ctx = r2.body.context;
+  assert.ok(ctx && ctx.includes('money at the bank') && !ctx.includes('river bank'), `位移偏了：${String(ctx).slice(0, 50)}…`);
+});
+
+test('visibility 會繼承、可被後代覆寫：外層 hidden、選取所在段落設回 visible → 照送；上下文收設回 visible 的後代、不收沒覆寫的', async () => {
+  // 送出前的祖先檢查：外層 hidden 不算，看選取所在元素自己的計算值
+  const env = makeEnv({ gmStore: paired(), page: visPage });
+  mouseSelect(env, byId(env, 'vp'), { text: 'bank' });
+  clickIcon(env);
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  assert.equal(selReqs(env).length, 1, '看得到的字：照送');
+  assert.equal(selReqs(env)[0].body.context, 'The bank of the river was steep and muddy.');
+  // 走訪：走進 visibility:hidden 的元素找設回 visible 的後代
+  const env2 = makeEnv({ gmStore: paired(), page: visPage });
+  const r2 = await sendBank(env2, { el: 'vctx' });
+  assert.equal(r2.body.context, 'The bank was steep. Shown inner. End.');
+  // 對照：繼承到 hidden、沒覆寫的段落 → 作廢
+  const env3 = makeEnv({ gmStore: paired(), page: visPage });
+  mouseSelect(env3, byId(env3, 'vp2'), { text: 'bank' });
+  clickIcon(env3);
+  reply(lastLive(env3, '/api/settings'), 200, SETTINGS());
+  await settle(env3);
+  assert.equal(selReqs(env3).length, 0);
+  assert.equal(env3.by('sel-close').pop().why, 'hidden');
 });
 
 test('同一段文字換了位置（尋找下一個）：捲動／放開按鍵重新評估／selectionchange 都把存的起點更新成目前的選取，送出的是新位置的上下文', async () => {

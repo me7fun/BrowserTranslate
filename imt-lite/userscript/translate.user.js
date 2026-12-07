@@ -6694,6 +6694,7 @@ function startSelection(diag, loaderHost) {
   let resultText = '';               // 浮層上的譯文（複製用）
   let panelAt = null;                // 浮層目前的位置：{ left, top }（選取沒了／捲出畫面時，從這裡夾回可視範圍）
   let scrollFn = null;               // 圖示顯示期間才掛的 scroll 監聽（收掉就移除）
+  let reqStart = null;               // 這次請求觸發時的選取起點 { node, offset }（浮層重擺時比對用）
   const listeners = [];
   // 宿主（第一次要顯示時才建）
   let host = null;
@@ -6870,8 +6871,9 @@ function startSelection(diag, loaderHost) {
 
   // 段落文字：從共同祖先往上找最近的區塊元素，逐節點走訪（不 textContent 一把抓）；
   // 只收實際看得到的字（寧可少送）：表單與可編輯區、看不到的（hidden、aria-hidden、inert、display:none、
-  // visibility:hidden／collapse、content-visibility:hidden、瀏覽器 checkVisibility() 說看不到）、腳本自己的節點、
-  // <rt>／<rp>、script／style／template／noscript 等整個跳過；收合的 <details> 只走第一個 <summary>；<br> 當空白
+  // content-visibility:hidden、瀏覽器 checkVisibility() 說沒有方框）、腳本自己的節點、
+  // <rt>／<rp>、script／style／template／noscript 等整個跳過；收合的 <details> 只走第一個 <summary>；<br> 當空白。
+  // visibility:hidden／collapse 不整棵跳過（後代可設回 visible）：逐文字節點看父元素的計算值（paraTextOf）
   function skipForContext(n, tag) {
     if (tag === 'RT' || tag === 'RP' || WEB_SKIP_MEDIA.has(tag) || WEB_SKIP_FORM.has(tag)) return true;
     if (attrOfEl(n, 'data-imt-tr') !== null) return true;
@@ -6884,22 +6886,31 @@ function startSelection(diag, loaderHost) {
     return hiddenEl(n);
   }
 
-  // 這個元素本身看不到（不看祖先；祖先由 containerHidden 逐層看）
+  // 這個元素連同整個子樹都看不到、後代無法覆寫的條件（不看祖先；祖先由 containerHidden 逐層看）：
+  // hidden、aria-hidden、inert、display:none、content-visibility:hidden、瀏覽器 checkVisibility() 說沒有方框。
+  // visibility:hidden 不在這裡：它會繼承、後代可以設回 visible（見 visHidden）
   function hiddenEl(n) {
     if (attrOfEl(n, 'hidden') !== null || attrOfEl(n, 'aria-hidden') === 'true' || attrOfEl(n, 'inert') !== null) return true;
     const cs = computed(n);
-    if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || cs.contentVisibility === 'hidden')) return true;
+    // visibility:collapse 也算（Firefox 的 flex 項目會整個移出排版，後代設回 visible 也不顯示）；hidden 不在這裡
+    if (cs && (cs.display === 'none' || cs.contentVisibility === 'hidden' || cs.visibility === 'collapse')) return true;
     if (checkVis && !(cs && cs.display === 'contents')) {   // display:contents 沒有方框，checkVisibility 一律 false：不採信
       let seen = true;
-      try { seen = checkVis.call(n, { checkVisibilityCSS: true, visibilityProperty: true }) !== false; } catch (_) { seen = true; }
+      try { seen = checkVis.call(n) !== false; } catch (_) { seen = true; }   // 預設選項：不看 visibility（理由同上）
       if (!seen) return true;
     }
     return false;
   }
 
+  // 元素自己的計算後 visibility 是 hidden／collapse（計算值已含繼承與覆寫：只看這一層，不逐層往上判）
+  function visHidden(el) {
+    const cs = el && el.nodeType === 1 ? computed(el) : null;
+    return !!(cs && (cs.visibility === 'hidden' || cs.visibility === 'collapse'));
+  }
+
   // 蒐集上下文的當下：選取所在的節點與它往上到 documentElement 的每一層祖先都要看得到
   // （觸發後、讀設定期間 <details> 被收合、祖先被藏起來 → 使用者選的字已經不在畫面上）。
-  // 收合的 <details>：只有它第一個直接子元素 <summary> 裡面的東西看得到。
+  // 收合的 <details>：只有它第一個直接子元素 <summary> 裡面的東西看得到。visibility 另由 visHidden 看選取所在元素自己
   function containerHidden(node) {
     let child = null;
     for (let n = elementOf(node), depth = 0; n && n.nodeType === 1 && depth < 512; depth++) {
@@ -6940,11 +6951,16 @@ function startSelection(diag, loaderHost) {
     const parts = [];
     let total = 0;
     let offset = -1;
+    let visEl = null;      // 上一個文字節點的父元素與它的 visibility（相鄰文字節點常同一個父元素，不重算）
+    let visOff = false;
     const stack = [root];
     while (stack.length && total < SEL_PARA_SCAN_MAX) {
       const n = stack.pop();
       if (n === MARK) { if (offset === -1) offset = total; continue; }
       if (n.nodeType === 3) {
+        // visibility 逐文字節點看它父元素的計算值：visibility:hidden 的元素照樣走進去，裡面設回 visible 的字要收
+        if (n.parentNode !== visEl) { visEl = n.parentNode; visOff = visHidden(visEl); }
+        if (visOff) continue;
         const s = String(n.nodeValue || '');
         if (want && n === want.node && offset === -1) offset = total + Math.min(want.offset, s.length);
         parts.push(s);
@@ -6953,7 +6969,12 @@ function startSelection(diag, loaderHost) {
       }
       if (n.nodeType !== 1) continue;
       const tag = tagOf(n);
-      if (tag === 'BR') { parts.push(' '); total += 1; continue; }
+      if (tag === 'BR') {
+        // 和文字節點同一套：看父元素的計算後 visibility；看不到的 <br> 不補空白、不算進位移
+        if (n.parentNode !== visEl) { visEl = n.parentNode; visOff = visHidden(visEl); }
+        if (!visOff) { parts.push(' '); total += 1; }
+        continue;
+      }
       if (n !== root && skipForContext(n, tag)) continue;
       const kids = visibleKids(n, tag);
       // 收合的 <details> 子節點被濾掉時索引對不上：不放記號（找不到起點 → 不送上下文）
@@ -7141,11 +7162,13 @@ function startSelection(diag, loaderHost) {
     iconEl.classList.add('show');
   }
 
-  // 目前的選取還是原本那一個（文字相同）而且在可視範圍內 → 它的矩形；否則 null（沒了、換了字、捲出畫面）
+  // 目前的選取還是這次請求的那一個（文字相同、起點是觸發時抄下的同一個 startContainer＋startOffset）而且在可視範圍內
+  // → 它的矩形；否則 null（沒了、換了字、換到另一處的同一個詞、捲出畫面）
   function liveSelectionRect() {
-    if (!pending) return null;
+    if (!pending || !reqStart) return null;
     const cur = currentSelection();
     if (!cur || normalizeSelectionText(cur.raw) !== pending.text) return null;
+    if (cur.range.startContainer !== reqStart.node || cur.range.startOffset !== reqStart.offset) return null;
     const a = rectOf(cur.range).all;
     return a.bottom > 0 && a.top < viewH() && a.right > 0 && a.left < viewW() ? a : null;
   }
@@ -7246,6 +7269,7 @@ function startSelection(diag, loaderHost) {
     openHref = '';
     pressingSelf = false;
     panelAt = null;
+    reqStart = null;
     watchScroll();
     if (iconEl) iconEl.classList.remove('show');
     if (panelEl) panelEl.classList.remove('show');
@@ -7325,6 +7349,8 @@ function startSelection(diag, loaderHost) {
     abortInflight();
     const my = ++seq;
     const p = pending;
+    // 這次請求的起點（另抄一份，不跟著 pending 之後的更新）：結果回來重擺浮層時用來確認選取還是同一處
+    reqStart = p.start ? { node: p.start.node, offset: p.start.offset } : null;
     phase = 'panel';
     watchScroll();   // 浮層不跟著捲動：不再聽
     openHref = location.href;
@@ -7369,7 +7395,9 @@ function startSelection(diag, loaderHost) {
 
   function send(my, p, v, source) {
     // 選取所在處已經看不到（讀設定期間被收合／藏起來）：這次作廢，不送任何文字
-    if (containerHidden(p.anchor) || (p.start && containerHidden(p.start.node))) {
+    // visibility 只看選取起點所在元素自己的計算值（祖先 hidden、這裡設回 visible 仍看得到）
+    if (containerHidden(p.anchor) || (p.start && containerHidden(p.start.node))
+      || visHidden(elementOf((p.start && p.start.node) || p.anchor))) {
       diag('sel-skip', { reason: 'hidden' });
       closeAll('hidden');
       return;
