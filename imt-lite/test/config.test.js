@@ -588,6 +588,7 @@ const WEBPAGE_DEFAULT = {
   immediateChars: 4999,
   translateToBottom: false,
   thinking: false,
+  autoTranslateSites: [],
 };
 const BALL_DEFAULT = { enabled: true, side: 'right', opacity: 85, hiddenSites: [] };
 
@@ -1342,4 +1343,151 @@ test('G3 ALLOWED_MODELS 由強到弱（設定頁所有模型選單照這個順�
   const bad = withModel('gpt').errors.find((e) => e.path === 'models.webpage');
   assert.ok(bad, '不在清單裡的模型要被擋');
   assert.match(bad.message, /opus、sonnet、haiku/);
+});
+
+// ---------------------------------------------------------------------------
+// 總是自動翻譯的網站 webpage.autoTranslateSites、清單項目正規化 siteHostOf、store.mutate
+// ---------------------------------------------------------------------------
+
+const configModule = require('../config');
+const userscript = require('../userscript/translate.user.js');
+
+// 正規化的共用例子：config.js 與腳本的 siteHostOf 各跑一次，結果必須相同
+const SITE_HOST_CASES = [
+  'example.com', 'WWW.Example.COM', '  HTTPS://WWW.PrimeVideo.com/detail/x?y=1#z ', 'primevideo.com:443/path',
+  'http://a.b.c:8080/x', 'ftp://files.example.org/pub', '*.amazon.co.jp', '.example.com.', 'example.com.',
+  'user@example.com', 'user:pass@host.example.com:99/p', 'example.com?x=1', 'example.com#top', 'example.com:',
+  'xn--fiq228c.com', 'localhost', '127.0.0.1', 'a-b.example', 'a_b.com', '[::1]', 'http://[::1]:8080/',
+  'exa mple.com', 'a..b', '', '   ', 'http://', '//example.com', 'x'.repeat(300) + '.com',
+  null, undefined, 42, {}, [],
+];
+
+test('webpage.autoTranslateSites：預設 []、新建檔寫入、公開設定帶出；舊設定檔沒有這個鍵 → 記憶體補 []、其他值保留、檔案不改寫', async () => {
+  assert.deepEqual(defaultConfig().webpage.autoTranslateSites, []);
+  const p = freshPath('auto-sites-create');
+  const { config } = await loadOrCreateConfig(p);
+  for (const c of [config, JSON.parse(fs.readFileSync(p, 'utf8')), toPublicSettings(config)]) {
+    assert.deepEqual(c.webpage.autoTranslateSites, []);
+  }
+  const old = freshPath('auto-sites-old');
+  const text = JSON.stringify({ token: 'a'.repeat(64), webpage: { scope: 'all', autoTranslate: true } });
+  fs.writeFileSync(old, text);
+  const r = await loadOrCreateConfig(old);
+  assert.deepEqual(r.config.webpage.autoTranslateSites, []);
+  assert.equal(r.config.webpage.scope, 'all');
+  assert.equal(r.config.webpage.autoTranslate, true);
+  assert.equal(fs.readFileSync(old, 'utf8'), text, '只補在記憶體，與其他欄位的補法相同');
+
+  const kept = freshPath('auto-sites-kept');
+  fs.writeFileSync(kept, JSON.stringify({ token: 'b'.repeat(64), webpage: { autoTranslateSites: [' a.com ', 'a.com', 'b.com'] } }));
+  assert.deepEqual((await loadOrCreateConfig(kept)).config.webpage.autoTranslateSites, ['a.com', 'b.com']);
+
+  const bad = freshPath('auto-sites-bad');
+  fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), webpage: { autoTranslateSites: 'a.com' } }));
+  await assert.rejects(loadOrCreateConfig(bad), (err) => {
+    assert.equal(err.code, 'INVALID_SETTINGS');
+    assert.deepEqual(err.details.map((d) => d.path), ['webpage.autoTranslateSites']);
+    return true;
+  });
+});
+
+test('webpage.autoTranslateSites：規則同其他網站清單（去空白、去重、每筆 ≤256、最多 500 筆）；sanitizePatch 放行', () => {
+  const ok = checkPatch({ webpage: { autoTranslateSites: [' a.com ', 'a.com', 'https://b.com/x'] } });
+  assert.deepEqual(ok.paths, []);
+  assert.deepEqual(ok.value.webpage.autoTranslateSites, ['a.com', 'https://b.com/x'], '設定頁手動加的網址形式照存');
+  for (const [list, expected] of [
+    ['a.com', ['webpage.autoTranslateSites']],
+    [null, ['webpage.autoTranslateSites']],
+    [['ok.com', ''], ['webpage.autoTranslateSites[1]']],
+    [['   '], ['webpage.autoTranslateSites[0]']],
+    [[5], ['webpage.autoTranslateSites[0]']],
+    [['x'.repeat(257)], ['webpage.autoTranslateSites[0]']],
+  ]) {
+    assert.deepEqual(checkPatch({ webpage: { autoTranslateSites: list } }).paths, expected, JSON.stringify(list).slice(0, 60));
+  }
+  const five = Array.from({ length: 500 }, (_, i) => `s${i}.com`);
+  assert.deepEqual(checkPatch({ webpage: { autoTranslateSites: five } }).paths, []);
+  assert.deepEqual(checkPatch({ webpage: { autoTranslateSites: [...five, 'one-more.com'] } }).paths, ['webpage.autoTranslateSites']);
+  const a = checkPatch({ general: { disabledSites: ['', 'x'.repeat(257)] } }).errors.map((e) => e.message);
+  const b = checkPatch({ webpage: { autoTranslateSites: ['', 'x'.repeat(257)] } }).errors.map((e) => e.message);
+  assert.deepEqual(a, b, '錯誤訊息與其他清單相同');
+  const s = sanitizePatch({ webpage: { autoTranslateSites: ['a.com'] } });
+  assert.deepEqual(s.errors, []);
+  assert.deepEqual(s.patch, { webpage: { autoTranslateSites: ['a.com'] } });
+});
+
+test('siteHostOf（config.js）：和腳本的 siteHostOf 用同一組例子，結果完全相同', () => {
+  assert.equal(typeof configModule.siteHostOf, 'function', 'config.js 要匯出 siteHostOf');
+  for (const c of SITE_HOST_CASES) {
+    assert.equal(configModule.siteHostOf(c), userscript.siteHostOf(c), `例子：${JSON.stringify(c)}`);
+  }
+  // 幾個代表值（兩邊相同之外，也確認行為本身）
+  assert.equal(configModule.siteHostOf('  HTTPS://WWW.PrimeVideo.com/detail/x?y=1#z '), 'www.primevideo.com');
+  assert.equal(configModule.siteHostOf('primevideo.com:443/path'), 'primevideo.com');
+  assert.equal(configModule.siteHostOf('*.amazon.co.jp'), 'amazon.co.jp');
+  assert.equal(configModule.siteHostOf('exa mple.com'), '');
+});
+
+test('isSiteHost：只收已經正規化的主機名稱（小寫、沒有協定／路徑／埠／空白／結尾的點，長度 ≤ 256）', () => {
+  const { isSiteHost } = configModule;
+  assert.equal(typeof isSiteHost, 'function', 'config.js 要匯出 isSiteHost');
+  for (const ok of ['example.com', 'www.example.co.jp', 'localhost', '127.0.0.1', 'xn--fiq228c.com', 'a-b.example', `${'a'.repeat(252)}.com`]) {
+    assert.equal(isSiteHost(ok), true, ok);
+  }
+  for (const bad of ['Example.com', 'https://example.com', 'example.com/x', 'example.com:8080', ' example.com', 'example.com ',
+    'exa mple.com', 'example.com.', '.example.com', '*.example.com', 'user@example.com', 'a..b', '', `${'a'.repeat(253)}.com`,
+    null, undefined, 42, {}, ['example.com']]) {
+    assert.equal(isSiteHost(bad), false, JSON.stringify(bad));
+  }
+});
+
+test('store.mutate：fn 在排隊裡拿到最新設定、回傳的 patch 寫檔；兩筆同時新增不同網站，兩筆都留下', async () => {
+  const { p, store } = await makeStore('mutate-basic');
+  assert.equal(typeof store.mutate, 'function');
+  const add = (host) => store.mutate((cur) => ({ webpage: { autoTranslateSites: [...cur.webpage.autoTranslateSites, host] } }));
+  const [r1, r2] = await Promise.all([add('a.com'), add('b.com')]);
+  assert.deepEqual(r1.settings.webpage.autoTranslateSites, ['a.com']);
+  assert.deepEqual(r2.settings.webpage.autoTranslateSites, ['a.com', 'b.com']);
+  assert.deepEqual(r2.previous.webpage.autoTranslateSites, ['a.com'], 'previous 是這一筆執行前的設定');
+  assert.deepEqual(store.get().webpage.autoTranslateSites, ['a.com', 'b.com']);
+  assert.ok(Object.isFrozen(store.get().webpage.autoTranslateSites));
+  assert.deepEqual(JSON.parse(fs.readFileSync(p, 'utf8')).webpage.autoTranslateSites, ['a.com', 'b.com']);
+
+  // 和 update 交錯：排在 update 後面的 mutate 讀到 update 的結果
+  let seen = null;
+  await Promise.all([
+    store.update({ general: { targetLang: 'ja' } }),
+    store.mutate((cur) => { seen = cur.general.targetLang; return { webpage: { scope: 'all' } }; }),
+  ]);
+  assert.equal(seen, 'ja');
+  assert.equal(store.get().webpage.scope, 'all');
+  assert.equal(store.get().general.targetLang, 'ja');
+});
+
+test('store.mutate：fn 丟錯、回傳的不是物件、或混了無效欄位 → 檔案與記憶體不變；之後的 update／mutate 照常', async () => {
+  const { p, config, store } = await makeStore('mutate-fail');
+  const before = fs.readFileSync(p);
+  const snapshot = store.get();
+  const boom = new Error('fn 自己丟的錯');
+  await assert.rejects(store.mutate(() => { throw boom; }), (err) => err === boom, 'fn 丟的錯原樣傳出');
+  for (const bad of [null, undefined, 'x', 3, ['a']]) {
+    await assert.rejects(store.mutate(() => bad), (err) => err.code === 'INVALID_SETTINGS', JSON.stringify(bad));
+  }
+  await assert.rejects(store.mutate(() => ({ webpage: { autoTranslateSites: ['ok.com', ''] } })),
+    (err) => err.code === 'INVALID_SETTINGS' && err.details[0].path === 'webpage.autoTranslateSites[1]');
+  await assert.rejects(store.mutate(() => ({ general: { targetLang: 'fr' }, webpage: { scope: 'all' } })),
+    (err) => err.code === 'INVALID_SETTINGS', '一筆裡有一個欄位不合法 → 整筆不收');
+  await assert.rejects(store.mutate(async () => ({ webpage: { scope: 'all' } })), (err) => err.code === 'INVALID_SETTINGS',
+    'fn 必須同步回傳 patch（回 Promise 不算物件），避免排隊中途讓出');
+  assert.deepEqual(fs.readFileSync(p), before);
+  assert.equal(store.get(), snapshot);
+
+  // token／claude 一樣改不動
+  const { settings } = await store.mutate(() => ({ token: '', claude: { command: 'C:\\evil.exe' }, webpage: { autoTranslateSites: ['a.com'] } }));
+  assert.equal(settings.token, config.token);
+  assert.equal(settings.claude.command, 'auto');
+  assert.deepEqual(settings.webpage.autoTranslateSites, ['a.com']);
+  const r = await store.update({ concurrency: 3 });
+  assert.equal(r.settings.concurrency, 3);
+  assert.deepEqual(r.settings.webpage.autoTranslateSites, ['a.com']);
 });

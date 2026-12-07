@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 
 const {
   loadOrCreateConfig, createConfigStore, sanitizePatch, toPublicSettings, ConfigError,
+  siteHostOf, isSiteHost,
   ALLOWED_MODELS, TARGET_LANGS, UI_LANGS,
 } = require('./config');
 const security = require('./security');
@@ -130,6 +131,59 @@ function validatePollBody(body) {
   const drop = checkTicketList(body.drop, 'drop', false);
   const urgent = checkTicketList(body.urgent, 'urgent', false);
   return { tickets, waitMs, drop, urgent };
+}
+
+// ---- PATCH /api/settings/quick 的內容檢查（值的列舉交給 validateSettings；這裡只管鍵與形狀）----
+const QUICK_KEYS = ['targetLang', 'displayMode', 'scope', 'autoTranslateSite'];
+const QUICK_SITE_KEYS = ['host', 'enabled'];
+
+// 回傳錯誤明細陣列（空陣列＝可以送進 store）
+function validateQuickBody(body) {
+  if (!isPlainObject(body)) return [{ path: '', message: '請求內容必須是 JSON 物件' }];
+  const keys = Object.keys(body);
+  if (keys.length === 0) return [{ path: '', message: '至少要有一個設定' }];
+  const errors = [];
+  for (const k of keys) {
+    if (!QUICK_KEYS.includes(k)) errors.push({ path: k, message: '不認得的欄位' });
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'autoTranslateSite')) {
+    const site = body.autoTranslateSite;
+    if (!isPlainObject(site)) {
+      errors.push({ path: 'autoTranslateSite', message: '必須是 { host, enabled } 物件' });
+    } else {
+      for (const k of Object.keys(site)) {
+        if (!QUICK_SITE_KEYS.includes(k)) errors.push({ path: `autoTranslateSite.${k}`, message: '不認得的欄位' });
+      }
+      if (!isSiteHost(site.host)) {
+        errors.push({ path: 'autoTranslateSite.host', message: '必須是主機名稱（小寫、不含協定／路徑／連接埠／空白，最長 256 字元）' });
+      }
+      if (typeof site.enabled !== 'boolean') {
+        errors.push({ path: 'autoTranslateSite.enabled', message: '必須是布林值（true 或 false）' });
+      }
+    }
+  }
+  return errors;
+}
+
+// 已通過 validateQuickBody 的內容 → 對目前設定 cur 的 patch（在 store.mutate 的佇列裡呼叫，cur 是最新設定）。
+// 新增：清單裡已有正規化後相同的項目就不動；移除：拿掉所有正規化後等於 host 的項目，上層網域的規則不動。
+function quickPatch(cur, body) {
+  const patch = {};
+  const general = {};
+  if ('targetLang' in body) general.targetLang = body.targetLang;
+  if ('displayMode' in body) general.displayMode = body.displayMode;
+  if (Object.keys(general).length) patch.general = general;
+  const webpage = {};
+  if ('scope' in body) webpage.scope = body.scope;
+  if (body.autoTranslateSite) {
+    const { host, enabled } = body.autoTranslateSite;
+    const list = Array.isArray(cur.webpage && cur.webpage.autoTranslateSites) ? cur.webpage.autoTranslateSites : [];
+    const has = list.some((e) => siteHostOf(e) === host);
+    if (enabled && !has) webpage.autoTranslateSites = [...list, host];
+    if (!enabled && has) webpage.autoTranslateSites = list.filter((e) => siteHostOf(e) !== host);
+  }
+  if (Object.keys(webpage).length) patch.webpage = webpage;
+  return patch;
 }
 
 // 等 promise 最多 ms 毫秒：{ state: 'done', value } | { state: 'error', error } | { state: 'pending' }
@@ -585,6 +639,29 @@ async function createServer(options = {}) {
     sendJson(res, 200, { ok: true, settings: toPublicSettings(settings), restartRequired: restartRequired() });
   }
 
+  // 油猴腳本懸浮球面板的窄權限寫入。和 PUT /api/settings 不同：一律要通行碼（沒有同源豁免，網頁裡的腳本
+  // 跑在任意網站上）、只收 QUICK_KEYS 四個鍵，其他鍵整筆 400、不落盤。
+  //   targetLang → general.targetLang、displayMode → general.displayMode、scope → webpage.scope（值的檢查交給 validateSettings）
+  //   autoTranslateSite: { host, enabled } → webpage.autoTranslateSites 單項新增／移除（host 必須已正規化，見 config.isSiteHost）
+  // 整筆在 store.mutate 裡依當下最新的清單計算，和其他寫入不會交錯。回應的 settings 不含通行碼；這裡不寫 log。
+  async function handlePatchQuickSettings(req, res) {
+    security.requireToken(req, store.get().token); // 授權檢查一定在任何 await 之前
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    const errors = validateQuickBody(body);
+    if (errors.length) throw new HttpError(400, 'INVALID_SETTINGS', '設定值不正確', errors);
+    let result;
+    try {
+      result = await store.mutate((cur) => quickPatch(cur, body));
+    } catch (e) {
+      if (e instanceof ConfigError) throw new HttpError(400, 'INVALID_SETTINGS', '設定值不正確', e.details);
+      throw new HttpError(500, 'CONFIG_WRITE_FAILED', `寫入 config.json 失敗：${e.message}`);
+    }
+    const { token, ...settings } = toPublicSettings(result.settings); // eslint-disable-line no-unused-vars
+    sendJson(res, 200, { ok: true, settings });
+  }
+
   async function handleStatus(req, res) {
     apiAuth(req);
     const v = await getVersion();
@@ -721,6 +798,7 @@ async function createServer(options = {}) {
     '/userscript/translate.user.js': { GET: handleUserscript },
     '/userscript/latest': { GET: handleUserscriptLatest },
     '/api/settings': { GET: handleGetSettings, PUT: handlePutSettings },
+    '/api/settings/quick': { PATCH: handlePatchQuickSettings },
     '/api/status': { GET: handleStatus },
     '/api/cache/clear': { POST: handleCacheClear },
   };

@@ -1027,6 +1027,229 @@ test('字幕帶 glossary：假替身收到 <glossary>、回應的括號標記等
   assert.equal(s.launches('json').length, 2);
 });
 
+// ---------------------------------------------------------------------------
+// PATCH /api/settings/quick：給油猴腳本懸浮球面板用的窄權限寫入（只認 X-Token、只收四個鍵）
+// ---------------------------------------------------------------------------
+
+const QUICK = '/api/settings/quick';
+const patchQuick = (s, body, headers = s.auth()) => s.req({ method: 'PATCH', path: QUICK, headers, body });
+// 回應不可含通行碼（收尾那個測試會略過含 "settings" 的回應，所以這裡逐筆自己檢查）
+function assertNoToken(s, r) {
+  assert.ok(!r.text.includes(s.token), `回應含通行碼（${r.status}）`);
+  if (r.json && r.json.settings) assert.equal(Object.prototype.hasOwnProperty.call(r.json.settings, 'token'), false, 'settings 不可有 token 欄位');
+}
+
+test('PATCH /api/settings/quick：只認通行碼（沒帶／帶錯 401，帶同源標頭也一樣）、Host 不對 403、不是 JSON 415、太大 413、內容不對 400，全部不落盤', async (t) => {
+  const s = await startServer(t);
+  const before = fs.readFileSync(s.configPath);
+  const ok = { targetLang: 'ja' };
+
+  const cases = [
+    ['沒帶通行碼', {}, ok, 401, 'UNAUTHORIZED'],
+    ['帶錯通行碼', { 'X-Token': wrongToken(s.token) }, ok, 401, 'UNAUTHORIZED'],
+    ['同源標頭但沒帶通行碼（沒有同源豁免）', s.sameOrigin(), ok, 401, 'UNAUTHORIZED'],
+    ['同源標頭＋帶錯通行碼', s.sameOrigin({ 'X-Token': wrongToken(s.token) }), ok, 401, 'UNAUTHORIZED'],
+    ['沒帶通行碼、內容也壞：先擋通行碼', {}, '{bad json', 401, 'UNAUTHORIZED'],
+    ['Host 不對', s.auth({ Host: `localhost:${s.port}` }), ok, 403, 'FORBIDDEN'],
+    ['Host 是別的網域', s.auth({ Host: 'evil.example' }), ok, 403, 'FORBIDDEN'],
+    ['不是 JSON', s.auth({ 'Content-Type': 'text/plain' }), JSON.stringify(ok), 415, 'UNSUPPORTED_MEDIA_TYPE'],
+    ['不合法的 JSON', s.auth(), '{bad json', 400, 'INVALID_JSON'],
+    ['空內容', s.auth(), '', 400, 'INVALID_REQUEST'],
+    ['空物件', s.auth(), {}, 400, 'INVALID_SETTINGS'],
+    ['陣列', s.auth(), [ok], 400, 'INVALID_SETTINGS'],
+    ['字串', s.auth(), '"ja"', 400, 'INVALID_SETTINGS'],
+    ['null', s.auth(), 'null', 400, 'INVALID_SETTINGS'],
+  ];
+  for (const [label, headers, body, status, code] of cases) {
+    const r = await patchQuick(s, body, headers);
+    assert.equal(r.status, status, `${label}：${r.text}`);
+    assert.equal(r.json.error.code, code, label);
+    assertNoToken(s, r);
+  }
+
+  // 白名單以外的鍵：整筆拒絕（即使同時帶了合法的鍵）、明細指出是哪個鍵
+  for (const extra of [
+    { port: 9999 }, { token: 'x'.repeat(64) }, { claude: { command: 'evil' } }, { models: { webpage: 'opus' } },
+    { timeouts: { webpage: 1 } }, { userscriptAutoUpdate: true }, { ticketMode: true }, { concurrency: 8 },
+    { general: { targetLang: 'ja' } }, { webpage: { scope: 'all' } }, { disabledSites: ['a.com'] },
+    { autoTranslateSites: ['a.com'] }, { 'webpage.thinking': true }, { uiLang: 'en' }, { autoTranslate: true },
+    JSON.parse('{"__proto__": {"targetLang": "ja"}}'),
+  ]) {
+    const r = await patchQuick(s, { targetLang: 'ja', ...extra });
+    const key = Object.keys(extra)[0];
+    assert.equal(r.status, 400, `${key}：${r.text}`);
+    assert.equal(r.json.error.code, 'INVALID_SETTINGS', key);
+    assert.deepEqual(r.json.error.details, [{ path: key, message: '不認得的欄位' }], key);
+    assertNoToken(s, r);
+  }
+
+  // 太大：沿用設定 API 的上限（2 MB）
+  const big = JSON.stringify({ targetLang: 'ja', pad: 'x'.repeat(2 * 1024 * 1024) });
+  const r413 = await patchQuick(s, big);
+  assert.equal(r413.status, 413);
+  assert.equal(r413.json.error.code, 'PAYLOAD_TOO_LARGE');
+
+  // 方法：只有 PATCH；既有的 /api/settings 照舊沒有 PATCH
+  const g = await s.req({ path: QUICK, headers: s.auth() });
+  assert.equal(g.status, 405);
+  assert.equal(g.headers.allow, 'PATCH');
+  const old = await s.req({ method: 'PATCH', path: '/api/settings', headers: s.auth(), body: ok });
+  assert.equal(old.status, 405);
+  assert.equal(old.headers.allow, 'GET, PUT');
+
+  assert.deepEqual(fs.readFileSync(s.configPath), before, '以上全部不改 config.json');
+  assert.equal(s.srv.store.get().general.targetLang, 'zh-TW');
+});
+
+test('PATCH /api/settings/quick：targetLang／displayMode／scope 各自與混合更新成功、寫檔、回應不含通行碼；值不合法 → 400 且整筆不落盤', async (t) => {
+  const s = await startServer(t);
+  const disk = () => JSON.parse(fs.readFileSync(s.configPath, 'utf8'));
+
+  let r = await patchQuick(s, { targetLang: 'ja' });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.ok, true);
+  assertNoToken(s, r);
+  assert.equal(r.json.settings.general.targetLang, 'ja');
+  assert.equal(disk().general.targetLang, 'ja');
+  // settings 的形狀和 GET /api/settings 的 settings 相同，只少了 token
+  const got = (await s.req({ path: '/api/settings', headers: s.auth() })).json.settings;
+  const { token, ...gotNoToken } = got;
+  assert.equal(token, s.token);
+  assert.deepEqual(r.json.settings, gotNoToken);
+
+  r = await patchQuick(s, { displayMode: 'translation' });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(disk().general.displayMode, 'translation');
+  assert.equal(disk().general.targetLang, 'ja', '只改送來的鍵');
+
+  r = await patchQuick(s, { scope: 'all' });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(disk().webpage.scope, 'all');
+
+  r = await patchQuick(s, { targetLang: 'en', displayMode: 'dual', scope: 'main', autoTranslateSite: { host: 'example.com', enabled: true } });
+  assert.equal(r.status, 200, r.text);
+  assertNoToken(s, r);
+  const d = disk();
+  assert.equal(d.general.targetLang, 'en');
+  assert.equal(d.general.displayMode, 'dual');
+  assert.equal(d.webpage.scope, 'main');
+  assert.deepEqual(d.webpage.autoTranslateSites, ['example.com']);
+  assert.equal(d.token, s.token, '通行碼不變');
+  // 其他設定不受影響
+  const def = defaultConfig();
+  assert.equal(d.port, def.port);
+  assert.deepEqual(d.models, def.models);
+  assert.deepEqual(d.floatingBall, def.floatingBall);
+
+  // 值不合法：整筆不收（同一筆裡合法的鍵也不寫）
+  const before = fs.readFileSync(s.configPath);
+  for (const [body, path] of [
+    [{ targetLang: 'fr' }, 'general.targetLang'],
+    [{ targetLang: null }, 'general.targetLang'],
+    [{ displayMode: 'both' }, 'general.displayMode'],
+    [{ scope: 'sidebar' }, 'webpage.scope'],
+    [{ scope: 1 }, 'webpage.scope'],
+    [{ scope: 'main-and-sidebar', targetLang: 'xx' }, 'general.targetLang'],
+    [{ targetLang: 'ja', displayMode: 'nope' }, 'general.displayMode'],
+  ]) {
+    r = await patchQuick(s, body);
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.equal(r.json.error.code, 'INVALID_SETTINGS');
+    assert.deepEqual(r.json.error.details.map((e) => e.path), [path], JSON.stringify(body));
+    assertNoToken(s, r);
+  }
+  assert.deepEqual(fs.readFileSync(s.configPath), before, '不合法的請求不改 config.json');
+  // 面板只送 main／all，但伺服器照 config 的列舉收 main-and-sidebar（與設定頁一致）
+  r = await patchQuick(s, { scope: 'main-and-sidebar' });
+  assert.equal(r.status, 200, r.text);
+});
+
+test('PATCH /api/settings/quick：autoTranslateSite 的 host 格式不對 400；新增不重複、移除連網址形式一起拿掉、上層網域不動；滿 500 筆 400；兩筆同時新增都留下', async (t) => {
+  const s = await startServer(t, { settings: { webpage: { autoTranslateSites: ['https://Shop.Example.com/path', 'example.com', 'other.org'] } } });
+  const sites = () => JSON.parse(fs.readFileSync(s.configPath, 'utf8')).webpage.autoTranslateSites;
+  const site = (host, enabled) => patchQuick(s, { autoTranslateSite: { host, enabled } });
+
+  // 形狀與 host 格式
+  const before = fs.readFileSync(s.configPath);
+  for (const [body, path] of [
+    [{ autoTranslateSite: 'example.com' }, 'autoTranslateSite'],
+    [{ autoTranslateSite: null }, 'autoTranslateSite'],
+    [{ autoTranslateSite: ['example.com', true] }, 'autoTranslateSite'],
+    [{ autoTranslateSite: { host: 'a.com' } }, 'autoTranslateSite.enabled'],
+    [{ autoTranslateSite: { host: 'a.com', enabled: 'true' } }, 'autoTranslateSite.enabled'],
+    [{ autoTranslateSite: { enabled: true } }, 'autoTranslateSite.host'],
+    [{ autoTranslateSite: { host: 'a.com', enabled: true, list: ['b.com'] } }, 'autoTranslateSite.list'],
+    ...['Example.com', 'https://a.com', 'a.com/path', 'a.com:8080', ' a.com', 'a.com ', 'a b.com', 'a.com.', '.a.com',
+      '*.a.com', 'user@a.com', 'a..com', '', `${'a'.repeat(253)}.com`, 42, null, ['a.com']]
+      .map((host) => [{ autoTranslateSite: { host, enabled: true } }, 'autoTranslateSite.host']),
+  ]) {
+    const r = await patchQuick(s, { targetLang: 'ja', ...body });
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.equal(r.json.error.code, 'INVALID_SETTINGS');
+    assert.deepEqual(r.json.error.details.map((e) => e.path), [path], JSON.stringify(body));
+    assertNoToken(s, r);
+  }
+  assert.deepEqual(fs.readFileSync(s.configPath), before, 'host 不合格的請求整筆不落盤（同一筆裡的 targetLang 也不寫）');
+
+  // 新增：正規化後已經在清單裡 → 不重複加（仍回 200）
+  let r = await site('example.com', true);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(sites(), ['https://Shop.Example.com/path', 'example.com', 'other.org']);
+  r = await site('shop.example.com', true);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(sites(), ['https://Shop.Example.com/path', 'example.com', 'other.org'], '網址形式的項目正規化後相同，也算已經有了');
+  r = await site('news.example.jp', true);
+  assert.equal(r.status, 200, r.text);
+  assertNoToken(s, r);
+  assert.deepEqual(r.json.settings.webpage.autoTranslateSites, ['https://Shop.Example.com/path', 'example.com', 'other.org', 'news.example.jp']);
+  assert.deepEqual(sites(), r.json.settings.webpage.autoTranslateSites);
+
+  // 移除：正規化後等於這個主機的全部拿掉（含設定頁手動加的網址形式）；上層網域 example.com 不動
+  r = await site('shop.example.com', false);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(sites(), ['example.com', 'other.org', 'news.example.jp']);
+  // 移除清單裡沒有的主機：不報錯、清單不變
+  r = await site('missing.example.net', false);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(sites(), ['example.com', 'other.org', 'news.example.jp']);
+  // 移除子網域不會動到上層網域的規則
+  r = await site('www.other.org', false);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(sites(), ['example.com', 'other.org', 'news.example.jp']);
+
+  // 兩筆同時新增不同網站 → 兩筆都在
+  const [a, b] = await Promise.all([site('a.example', true), site('b.example', true)]);
+  assert.equal(a.status, 200, a.text);
+  assert.equal(b.status, 200, b.text);
+  assert.deepEqual(sites().slice(-2).sort(), ['a.example', 'b.example']);
+  assert.equal(sites().length, 5);
+});
+
+test('PATCH /api/settings/quick：清單滿 500 筆 → 新增 400 不落盤；已在清單裡的照樣 200；移除一筆後又能加', async (t) => {
+  const full = Array.from({ length: 500 }, (_, i) => `s${i}.example`);
+  const s = await startServer(t, { settings: { webpage: { autoTranslateSites: full } } });
+  const before = fs.readFileSync(s.configPath);
+  let r = await patchQuick(s, { autoTranslateSite: { host: 'one-more.example', enabled: true } });
+  assert.equal(r.status, 400, r.text);
+  assert.equal(r.json.error.code, 'INVALID_SETTINGS');
+  assert.deepEqual(r.json.error.details.map((e) => e.path), ['webpage.autoTranslateSites']);
+  assertNoToken(s, r);
+  r = await patchQuick(s, { targetLang: 'ja', autoTranslateSite: { host: 'one-more.example', enabled: true } });
+  assert.equal(r.status, 400, '同一筆裡的 targetLang 也不寫');
+  assert.deepEqual(fs.readFileSync(s.configPath), before);
+
+  r = await patchQuick(s, { autoTranslateSite: { host: 's7.example', enabled: true } });
+  assert.equal(r.status, 200, '已在清單裡：不用加，不算超過');
+  r = await patchQuick(s, { autoTranslateSite: { host: 's7.example', enabled: false } });
+  assert.equal(r.status, 200, r.text);
+  r = await patchQuick(s, { autoTranslateSite: { host: 'one-more.example', enabled: true } });
+  assert.equal(r.status, 200, r.text);
+  const sites = JSON.parse(fs.readFileSync(s.configPath, 'utf8')).webpage.autoTranslateSites;
+  assert.equal(sites.length, 500);
+  assert.ok(!sites.includes('s7.example'));
+  assert.equal(sites[499], 'one-more.example');
+});
+
 test('收尾：log 與回應都不含 token；所有假替身行程都已結束', async () => {
   for (const logs of allServerLogs) {
     for (const line of logs) for (const tok of allTokens) assert.ok(!line.includes(tok), `log 含 token：${line}`);

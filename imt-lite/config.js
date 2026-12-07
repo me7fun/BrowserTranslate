@@ -66,6 +66,9 @@ function defaultConfig() {
       translateToBottom: false,  // 進入翻譯後不等捲動、一路翻到底
       // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0；true＝不干預（照 claude -p 的預設）
       thinking: false,
+      // 總是自動翻譯的網站（網站清單；比對規則同其他清單：清單網域涵蓋其子網域）。
+      // 設定頁整組改（PUT /api/settings）；腳本面板只能經 PATCH /api/settings/quick 單項新增／移除
+      autoTranslateSites: [],
     },
     floatingBall: {
       enabled: true,
@@ -184,7 +187,27 @@ function checkSubtitleStyle(errors, prefix, obj) {
   checkInt(errors, `${prefix}.bgOpacity`, obj.bgOpacity, 0, 100);
 }
 
-// 網站清單（general.disabledSites、floatingBall.hiddenSites、selection.blockedSites、input.blockedSites、write.blockedSites 共用）：每筆去頭尾空白後非空、
+// 網站清單的一筆 → 主機名（小寫）；不像主機名回 ''。清單是設定頁原樣存的「網址或網域」（可能帶協定、路徑、連接埠、大小寫）。
+// 必須和油猴腳本 userscript/translate.user.js 的 siteHostOf() 逐行一致（test/config.test.js 用同一組例子比對兩邊）。
+function siteHostOf(entry) {
+  if (typeof entry !== 'string') return '';
+  let s = entry.trim().toLowerCase();
+  if (!s) return '';
+  s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+  s = s.split(/[/?#]/)[0];
+  s = s.replace(/^[^@]*@/, '');
+  s = s.replace(/:\d*$/, '');
+  s = s.replace(/^\*\./, '').replace(/^\.+/, '').replace(/\.+$/, '');
+  return /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(s) ? s : '';
+}
+
+// 已經正規化的主機名稱（PATCH /api/settings/quick 的 autoTranslateSite.host 只收這種）：
+// 字串、長度 ≤ 256、正規化後與原值相同（所以小寫、沒有協定／路徑／埠／空白／開頭或結尾的點）
+function isSiteHost(v) {
+  return typeof v === 'string' && v.length > 0 && v.length <= 256 && siteHostOf(v) === v;
+}
+
+// 網站清單（general.disabledSites、floatingBall.hiddenSites、selection.blockedSites、input.blockedSites、write.blockedSites、webpage.autoTranslateSites 共用）：每筆去頭尾空白後非空、
 // 不超過 256 字元，去重後最多 500 筆。陣列本身合法時回傳正規化後的清單（個別項目有錯也回傳，
 // 錯誤已記進 errors、整份設定不會被採用）；不是陣列回 null。
 function checkSiteList(errors, pathStr, list) {
@@ -267,6 +290,8 @@ function validateSettings(input) {
     checkInt(errors, 'webpage.immediateChars', wp.immediateChars, 0, 50000);
     checkBool(errors, 'webpage.translateToBottom', wp.translateToBottom);
     checkBool(errors, 'webpage.thinking', wp.thinking);
+    const autoSites = checkSiteList(errors, 'webpage.autoTranslateSites', wp.autoTranslateSites);
+    if (autoSites) wp.autoTranslateSites = autoSites;
   }
 
   const ball = value.floatingBall;
@@ -475,14 +500,16 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises } = {}
     return current;
   }
 
-  // patch 應已經過 sanitizePatch（伺服器層負責）；這裡再次保護 token／claude
-  function update(patch) {
+  // 排隊執行一筆更新：輪到自己時才用 getPatch(目前設定) 取得 patch，再「合併→驗證→寫→換」。
+  // patch 應已經過 sanitizePatch 或伺服器層的白名單；這裡再次保護 token／claude
+  function enqueue(getPatch) {
     const run = async () => {
+      const base = current; // 排到自己時才讀最新設定
+      const patch = getPatch(base);
       if (!isPlainObject(patch)) throw new ConfigError('設定必須是物件', [{ path: '', message: '設定必須是物件' }]);
       const safePatch = clone(patch);
       delete safePatch.token;
       delete safePatch.claude;
-      const base = current; // 排到自己時才讀最新設定
       const merged = deepMerge(base, safePatch);
       merged.token = base.token;
       merged.claude = clone(base.claude);
@@ -497,7 +524,26 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises } = {}
     return p;
   }
 
-  return { get, update, path: configPath };
+  // 部分更新（物件）
+  function update(patch) {
+    return enqueue(() => patch);
+  }
+
+  // 讀了再改：fn(目前設定，已凍結) 同步回傳要套用的 patch；整段「讀→算→驗證→寫檔」都在同一個佇列裡跑完，
+  // 不會和其他 update／mutate 交錯。fn 丟錯 → 原樣傳出；回傳的不是物件（含 Promise）或驗證不過 → ConfigError。
+  // 兩種失敗都不落盤、記憶體不變。
+  function mutate(fn) {
+    return enqueue((base) => {
+      const patch = fn(base);
+      if (patch && typeof patch.then === 'function') {
+        Promise.resolve(patch).catch(() => {}); // 不用它的結果，也別留下未處理的 rejection
+        throw new ConfigError('設定必須是物件', [{ path: '', message: 'mutate 的 fn 必須同步回傳 patch' }]);
+      }
+      return patch;
+    });
+  }
+
+  return { get, update, mutate, path: configPath };
 }
 
 module.exports = {
@@ -520,6 +566,8 @@ module.exports = {
   generateToken,
   deepMerge,
   toPublicSettings,
+  siteHostOf,
+  isSiteHost,
   validateSettings,
   sanitizePatch,
   writeJsonAtomic,

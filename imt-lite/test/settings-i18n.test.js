@@ -2323,3 +2323,328 @@ test('G4 三個思考開關（網頁、反白、寫作）三語都提醒 Haiku �
     assert.doesNotMatch(d['sub.thinkingDesc'], /Haiku/, `${lang} 字幕那則不動`);
   }
 });
+
+// ---------------------------------------------------------------------------
+// 總是自動翻譯的網站（webpage.autoTranslateSites）：基本設定的網頁翻譯那一組；寫入前先重讀最新設定
+// ---------------------------------------------------------------------------
+
+const AUTO_SITE_KEYS = ['webpage.sitesTitle', 'webpage.sitesDesc', 'webpage.sitesEmpty'];
+
+test('總是自動翻譯的網站：三語都有欄位名稱與驗證訊息（含每一筆的 [*]）、清單標題／說明／空狀態；文案白話、寫明面板開關', () => {
+  for (const lang of LANGS) {
+    for (const k of ['field.webpage.autoTranslateSites', 'detail.webpage.autoTranslateSites', 'detail.webpage.autoTranslateSites[*]', ...AUTO_SITE_KEYS]) {
+      assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim() !== '', `${lang} 缺 ${k}`);
+    }
+  }
+  assert.equal(I18N['zh-TW']['webpage.sitesTitle'], '總是自動翻譯的網站');
+  assert.equal(I18N['zh-TW']['field.webpage.autoTranslateSites'], '總是自動翻譯的網站');
+  assert.match(I18N['zh-TW']['webpage.sitesDesc'], /自動開始翻譯整頁/);
+  assert.match(I18N['zh-TW']['webpage.sitesDesc'], /懸浮球/);
+  assert.match(I18N['zh-TW']['webpage.sitesDesc'], /面板/);
+  assert.match(I18N.en['webpage.sitesDesc'], /floating ball/);
+  assert.match(I18N.en['webpage.sitesDesc'], /panel/);
+  assert.match(I18N.ja['webpage.sitesDesc'], /パネル/);
+  // 驗證訊息和其他網站清單相同
+  for (const lang of LANGS) {
+    assert.equal(I18N[lang]['detail.webpage.autoTranslateSites'], I18N[lang]['detail.floatingBall.hiddenSites'], lang);
+    assert.equal(I18N[lang]['detail.webpage.autoTranslateSites[*]'], I18N[lang]['detail.floatingBall.hiddenSites[*]'], lang);
+  }
+  const env = { I18N, uiLang: 'zh-TW', hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
+  const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
+  assert.equal(formatDetail({ path: 'webpage.autoTranslateSites[2]', message: 'x' }), '總是自動翻譯的網站：必須是非空字串，長度不可超過 256 個字元');
+  assert.equal(formatDetail({ path: 'webpage.autoTranslateSites', message: 'x' }), '總是自動翻譯的網站：必須是字串陣列，最多 500 筆');
+  // 不寫技術名詞
+  for (const k of AUTO_SITE_KEYS) assert.doesNotMatch(I18N['zh-TW'][k], /autoTranslateSites|PATCH|API|hostname/i, k);
+});
+
+test('懸浮球分頁的說明：三語都改成「點一下開小面板、再按面板裡的按鈕翻譯整頁」；不再寫點一下就翻譯／還原', () => {
+  assert.match(I18N['zh-TW']['ball.desc'], /小面板/);
+  assert.match(I18N['zh-TW']['ball.desc'], /翻譯整頁/);
+  assert.doesNotMatch(I18N['zh-TW']['ball.desc'], /點一下翻譯本頁|再點一下還原/);
+  assert.match(I18N.en['ball.desc'], /panel/);
+  assert.doesNotMatch(I18N.en['ball.desc'], /click it to translate the page/);
+  assert.match(I18N.ja['ball.desc'], /パネル/);
+  assert.doesNotMatch(I18N.ja['ball.desc'], /押すとページを翻訳し/);
+});
+
+test('總是自動翻譯的網站：區塊在基本設定、網頁翻譯卡片之後、停用的網站之前；一開始隱藏；元素與狀態區塊齊全', () => {
+  const sec = markupTag('sec-wp-sites');
+  assert.match(sec, /\shidden[\s>]/, '舊伺服器沒有這個鍵時不顯示，預設藏起來');
+  assert.equal(attrOf(sec, 'aria-labelledby'), 'h-wp-sites');
+  const general = HTML.slice(HTML.indexOf('id="page-general"'), HTML.indexOf('id="page-floating-ball"'));
+  const iWeb = general.indexOf('id="sec-webpage"');
+  const iAuto = general.indexOf('id="sec-wp-sites"');
+  const iSites = general.indexOf('id="h-sites"');
+  assert.ok(iWeb >= 0 && iAuto > iWeb && iSites > iAuto, '位置：網頁翻譯卡片 → 總是自動翻譯的網站 → 停用的網站');
+  assert.match(markup, /<h2 class="imt-sec-title" id="h-wp-sites" data-i18n="webpage\.sitesTitle"><\/h2>/); // markupTag() 認不得 h2
+  assert.equal(attrOf(markupTag('wp-site-empty'), 'data-i18n'), 'webpage.sitesEmpty');
+  assert.equal(attrOf(markupTag('wp-site-input'), 'aria-labelledby'), 'h-wp-sites');
+  assert.equal(attrOf(markupTag('wp-site-input'), 'maxlength'), '256');
+  for (const id of ['wp-site-add', 'wp-site-list', 'st-wp-sites']) markupTag(id);
+});
+
+test('總是自動翻譯的網站：renderWebpage() 只在伺服器的 settings.webpage.autoTranslateSites 是陣列時顯示區塊', () => {
+  function shown(settings) {
+    const nodes = {};
+    const env = {
+      tk: tkId, state: { settings, page: 'general' },
+      $: (id) => (nodes[id] ||= { id, hidden: true }),
+      hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      mdl: (s) => (s && s.models) || {},
+      setSwitch() {}, syncNumber() {}, route() {},
+      ddScope: { setValue() {} }, ddSide: { setValue() {} },
+      renderSelection() {}, renderInput() {},
+    };
+    run({ fns: [...NEW_FNS, 'renderWebpage'], vars: NEW_TABLES, env }, 'renderWebpage()');
+    return nodes['sec-wp-sites'] ? !nodes['sec-wp-sites'].hidden : false;
+  }
+  const fresh = config.toPublicSettings(config.defaultConfig());
+  assert.equal(shown(fresh), true, '新伺服器顯示');
+  assert.equal(shown({ ...fresh, webpage: { ...fresh.webpage, autoTranslateSites: ['a.com'] } }), true);
+  assert.equal(shown({ ...fresh, webpage: SAMPLE_WEBPAGE }), false, '舊伺服器（webpage 沒有這個鍵）不顯示');
+  assert.equal(shown({ ...fresh, webpage: { ...SAMPLE_WEBPAGE, autoTranslateSites: 'a.com' } }), false);
+  assert.equal(shown({ general: {} }), false, '更舊的伺服器（沒有 webpage）不顯示、不丟例外');
+});
+
+// 抽出 createSiteList 與指定清單的設定，配假物件執行；save 會等 patchFn（可能是 async）算完
+function makeAutoSiteList(settings, serverSettings, name = 'webpageAutoSiteList') {
+  const nodes = {};
+  const node = (id) => (nodes[id] ||= {
+    id, value: '', hidden: false, children: [], handlers: {},
+    addEventListener(ev, fn) { this.handlers[ev] = fn; },
+    replaceChildren() { this.children = []; }, appendChild(c) { this.children.push(c); }, focus() {},
+  });
+  const calls = { save: [], status: [], api: [], errors: [], els: [], skipped: [] };
+  const pending = [];
+  const env = {
+    $: node, state: { settings },
+    el: (tag, cls, text) => { const o = { tag, text, handlers: {}, appendChild() {}, setAttribute() {}, addEventListener(ev, fn) { this.handlers[ev] = fn; } }; calls.els.push(o); return o; },
+    cloneTpl: () => ({}), t: (k) => k, msg: (k) => k,
+    setStatus: (section, kind) => calls.status.push([section, kind]),
+    setErrorStatus: (section, err) => calls.errors.push([section, err]),
+    save: (section, patchFn, after) => {
+      pending.push((async () => {
+        const patch = typeof patchFn === 'function' ? await patchFn() : patchFn;
+        if (!patch) { calls.skipped.push([section, patch]); return; } // 同 save()：沒有內容就不送 PUT
+        calls.save.push([section, patch]);
+        if (after) after(true);
+      })());
+    },
+    api: async (method, p) => {
+      calls.api.push([method, p]);
+      if (serverSettings instanceof Error) throw serverSettings;
+      return { settings: serverSettings, meta: {} };
+    },
+    SITE_MAX_LEN: 256, SITE_MAX_COUNT: 500,
+    wp: (s) => (s && s.webpage) || {},
+    gen: (s) => (s && s.general) || {},
+  };
+  const a = mainCode.indexOf(`\n  var ${name} = createSiteList({`);
+  assert.ok(a >= 0, `找不到 ${name}`);
+  const b = mainCode.indexOf('\n  });\n', a);
+  const decl = mainCode.slice(a + 1, b + 6);
+  const names = Object.keys(env);
+  // eslint-disable-next-line no-new-func
+  const list = new Function(...names, `${extractFn('createSiteList')}\n${decl}\nreturn ${name};`)(...names.map((k) => env[k]));
+  return { list, nodes, calls, env, settle: () => Promise.all(pending) };
+}
+
+test('總是自動翻譯的網站：新增／刪除／重複都照網站清單元件；存到 webpage.autoTranslateSites（自己的狀態區塊）', async () => {
+  const pub = (sites) => ({ general: {}, webpage: { ...SAMPLE_WEBPAGE, autoTranslateSites: sites } });
+  let r = makeAutoSiteList(pub(['x.com']), pub(['x.com']));
+  r.list.render();
+  assert.equal(r.nodes['wp-site-list'].children.length, 1);
+  assert.equal(r.nodes['wp-site-empty'].hidden, true);
+  r.nodes['wp-site-input'].value = '  y.com ';
+  r.nodes['wp-site-add'].handlers.click();
+  await r.settle();
+  assert.deepEqual(r.calls.save, [['wp-sites', { webpage: { autoTranslateSites: ['x.com', 'y.com'] } }]]);
+  assert.ok(serverAccepts(r.calls.save[0][1]), '伺服器收得下');
+  assert.equal(r.nodes['wp-site-input'].value, '', '存好後清掉輸入框');
+  // 重複：提示在自己的區塊、不送
+  r.nodes['wp-site-input'].value = 'x.com';
+  r.nodes['wp-site-add'].handlers.click();
+  await r.settle();
+  assert.equal(r.calls.save.length, 1);
+  assert.deepEqual(r.calls.status, [['wp-sites', 'error']]);
+  // 刪除：按某一筆的刪除鍵
+  r = makeAutoSiteList(pub(['x.com', 'z.com']), pub(['x.com', 'z.com']));
+  r.list.render();
+  const dels = r.calls.els.filter((e) => e.tag === 'button');
+  assert.equal(dels.length, 2);
+  dels[0].handlers.click();
+  await r.settle();
+  assert.deepEqual(r.calls.save, [['wp-sites', { webpage: { autoTranslateSites: ['z.com'] } }]]);
+  assert.ok(serverAccepts(r.calls.save[0][1]));
+});
+
+test('總是自動翻譯的網站：新增或刪除之前先向伺服器重讀最新設定（面板後來加的網站不會被蓋掉）；重讀失敗就不送、顯示錯誤', async () => {
+  const pub = (sites) => ({ general: {}, webpage: { ...SAMPLE_WEBPAGE, autoTranslateSites: sites } });
+  // 設定頁載入時只有 x.com；之後面板在伺服器端加了 panel.com
+  let r = makeAutoSiteList(pub(['x.com']), pub(['x.com', 'panel.com']));
+  r.nodes['wp-site-input'].value = 'mine.com';
+  r.nodes['wp-site-add'].handlers.click();
+  await r.settle();
+  assert.deepEqual(r.calls.api, [['GET', '/api/settings']], '送出前重讀一次');
+  assert.deepEqual(r.calls.save, [['wp-sites', { webpage: { autoTranslateSites: ['x.com', 'panel.com', 'mine.com'] } }]], '送出的清單兩筆都在');
+  assert.deepEqual(r.env.state.settings.webpage.autoTranslateSites, ['x.com', 'panel.com'], '重讀的結果更新到頁面狀態');
+
+  // 面板已經加過同一個網站 → 重讀後判斷為重複：提示、不送
+  r = makeAutoSiteList(pub(['x.com']), pub(['x.com', 'mine.com']));
+  r.nodes['wp-site-input'].value = 'mine.com';
+  r.nodes['wp-site-add'].handlers.click();
+  await r.settle();
+  assert.deepEqual(r.calls.save, []);
+  assert.deepEqual(r.calls.status, [['wp-sites', 'error']]);
+
+  // 刪除也先重讀：刪掉 x.com，面板後來加的 panel.com 留著
+  r = makeAutoSiteList(pub(['x.com']), pub(['x.com', 'panel.com']));
+  r.list.render();
+  r.calls.els.filter((e) => e.tag === 'button')[0].handlers.click();
+  await r.settle();
+  assert.deepEqual(r.calls.api, [['GET', '/api/settings']]);
+  assert.deepEqual(r.calls.save, [['wp-sites', { webpage: { autoTranslateSites: ['panel.com'] } }]]);
+
+  // 重讀失敗：丟錯給 save()（save() 顯示錯誤、不送 PUT）
+  r = makeAutoSiteList(pub(['x.com']), Object.assign(new Error('down'), { code: 'NETWORK' }));
+  r.nodes['wp-site-input'].value = 'mine.com';
+  r.nodes['wp-site-add'].handlers.click();
+  await assert.rejects(r.settle(), /down/);
+
+  // 只有這一個清單先重讀：其他清單的設定裡沒有 refresh
+  for (const name of ['disabledSiteList', 'hiddenSiteList', 'blockedSiteList', 'inputBlockedSiteList', 'writeBlockedSiteList']) {
+    const a = mainCode.indexOf(`\n  var ${name} = createSiteList({`);
+    const b = mainCode.indexOf('\n  });\n', a);
+    assert.doesNotMatch(mainCode.slice(a, b), /refresh|api\(/, `${name} 不該重讀`);
+  }
+});
+
+test('總是自動翻譯的網站：save() 會等「執行當下才組的部分更新」算完（可以是 async）；算的過程丟錯 → 顯示錯誤、after(false)、不送 PUT、不發事件', async () => {
+  async function runSave(patchFn) {
+    const events = [];
+    const calls = { put: 0, errors: [], after: [] };
+    let finish;
+    const finished = new Promise((res) => { finish = res; });
+    const env = {
+      saveChain: Promise.resolve(), savesPending: 0,
+      state: { settings: { general: {} }, meta: {} },
+      setStatus() {}, setErrorStatus: (section, err) => calls.errors.push([section, err && err.message]), setRestart() {}, msg: (k) => k,
+      hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      api: async (method, p, body) => {
+        if (method === 'PUT') { calls.put++; calls.body = body; return { ok: true, settings: { general: {} }, restartRequired: false }; }
+        return { settings: { general: {} }, meta: {} };
+      },
+      document: { dispatchEvent: (e) => { events.push(e); return true; } },
+      CustomEvent: class { constructor(type) { this.type = type; } },
+      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {},
+    };
+    run({ fns: ['save'], env }, 'save')('wp-sites', patchFn, (ok) => calls.after.push(ok));
+    await finished;
+    return { events, calls };
+  }
+  let r = await runSave(async () => { await new Promise((res) => setTimeout(res, 5)); return { webpage: { autoTranslateSites: ['a.com'] } }; });
+  assert.equal(r.calls.put, 1);
+  assert.deepEqual(r.calls.body, { webpage: { autoTranslateSites: ['a.com'] } }, '送出的是算好的物件，不是 Promise');
+  assert.equal(r.events.length, 1);
+  assert.deepEqual(r.calls.after, [true]);
+  r = await runSave(async () => { throw new Error('reload failed'); });
+  assert.equal(r.calls.put, 0, '重讀失敗不送 PUT');
+  assert.deepEqual(r.events, []);
+  assert.deepEqual(r.calls.errors[0], ['wp-sites', 'reload failed']);
+  assert.deepEqual(r.calls.after, [false]);
+});
+
+test('總是自動翻譯的網站：併入 renderSites()，排在最後；既有清單的順序不變', () => {
+  const src = extractFn('renderSites');
+  assert.match(src, /disabledSiteList\.render\(\);\s*hiddenSiteList\.render\(\);\s*blockedSiteList\.render\(\);\s*inputBlockedSiteList\.render\(\);\s*writeBlockedSiteList\.render\(\);\s*webpageAutoSiteList\.render\(\);/);
+});
+
+test('總是自動翻譯的網站：「重複」與「滿 500 筆」等重讀之後才判斷（頁面狀態過時不會誤擋）；重讀後真的重複／真的滿了 → 照舊提示、不送', async () => {
+  const pub = (sites) => ({ general: {}, webpage: { ...SAMPLE_WEBPAGE, autoTranslateSites: sites } });
+  // 1. 頁面載入時有 a.com；之後別處把它移除了 → 從設定頁加回 a.com：不顯示重複、送出的清單含 a.com
+  let r = makeAutoSiteList(pub(['a.com', 'x.com']), pub(['x.com']));
+  r.nodes['wp-site-input'].value = 'a.com';
+  r.nodes['wp-site-add'].handlers.click();
+  await r.settle();
+  assert.deepEqual(r.calls.api, [['GET', '/api/settings']], '有去問伺服器');
+  assert.deepEqual(r.calls.status, [], '不顯示重複');
+  assert.deepEqual(r.calls.save, [['wp-sites', { webpage: { autoTranslateSites: ['x.com', 'a.com'] } }]]);
+
+  // 2. 頁面載入時 500 筆；伺服器端之後少了一筆 → 新增一筆新的：成功、送出 500 筆
+  const full = Array.from({ length: 500 }, (_, i) => `s${i}.com`);
+  r = makeAutoSiteList(pub(full), pub(full.slice(1)));
+  r.nodes['wp-site-input'].value = 'new.com';
+  r.nodes['wp-site-add'].handlers.click();
+  await r.settle();
+  assert.deepEqual(r.calls.status, [], '不顯示已滿');
+  assert.equal(r.calls.save.length, 1);
+  const sent = r.calls.save[0][1].webpage.autoTranslateSites;
+  assert.equal(sent.length, 500);
+  assert.equal(sent[499], 'new.com');
+  assert.ok(serverAccepts(r.calls.save[0][1]));
+
+  // 3. 重讀之後真的重複 → 重複提示、不送 PUT
+  r = makeAutoSiteList(pub(['x.com']), pub(['x.com', 'a.com']));
+  r.nodes['wp-site-input'].value = 'a.com';
+  r.nodes['wp-site-add'].handlers.click();
+  await r.settle();
+  assert.deepEqual(r.calls.api, [['GET', '/api/settings']]);
+  assert.deepEqual(r.calls.save, [], '不送 PUT');
+  assert.deepEqual(r.calls.status, [['wp-sites', 'error']]);
+  assert.equal(r.nodes['wp-site-input'].value, 'a.com', '輸入框保留');
+  //    重讀之後真的滿了 → 已滿提示、不送 PUT
+  r = makeAutoSiteList(pub(full.slice(1)), pub(full));
+  r.nodes['wp-site-input'].value = 'new.com';
+  r.nodes['wp-site-add'].handlers.click();
+  await r.settle();
+  assert.deepEqual(r.calls.save, []);
+  assert.deepEqual(r.calls.status, [['wp-sites', 'error']]);
+});
+
+test('其他清單（停用的網站）重複或已滿時照舊立刻擋下：不重讀、不發任何請求', async () => {
+  const s = { general: { disabledSites: ['a.com'] }, webpage: { ...SAMPLE_WEBPAGE, autoTranslateSites: [] } };
+  let r = makeAutoSiteList(s, s, 'disabledSiteList');
+  r.nodes['site-input'].value = 'a.com';
+  r.nodes['site-add'].handlers.click();
+  assert.deepEqual(r.calls.status, [['sites', 'error']], '點下去當下就提示（同步）');
+  await r.settle();
+  assert.deepEqual(r.calls.api, []);
+  assert.deepEqual(r.calls.save, []);
+  assert.deepEqual(r.calls.skipped, [], '連 save() 都沒呼叫');
+  const full = { general: { disabledSites: Array.from({ length: 500 }, (_, i) => `s${i}.com`) } };
+  r = makeAutoSiteList(full, full, 'disabledSiteList');
+  r.nodes['site-input'].value = 'new.com';
+  r.nodes['site-add'].handlers.click();
+  assert.deepEqual(r.calls.status, [['sites', 'error']]);
+  await r.settle();
+  assert.deepEqual(r.calls.api, []);
+  assert.deepEqual(r.calls.save, []);
+  assert.deepEqual(r.calls.skipped, []);
+});
+
+test('save()：「執行當下才組的部分更新」回傳 false ＝ 它自己已經顯示了提示：不送 PUT、不清掉提示；回傳 null 照舊清掉狀態', async () => {
+  async function runSave(patchFn) {
+    const status = [];
+    const calls = { put: 0, after: [] };
+    let finish;
+    const finished = new Promise((res) => { finish = res; });
+    const env = {
+      saveChain: Promise.resolve(), savesPending: 0,
+      state: { settings: { general: {} }, meta: {} },
+      setStatus: (section, kind) => status.push([section, kind]), setErrorStatus() {}, setRestart() {}, msg: (k) => k,
+      hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      api: async (method) => { if (method === 'PUT') calls.put++; return { settings: { general: {} }, meta: {} }; },
+      document: { dispatchEvent() { return true; } }, CustomEvent: class {},
+      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {},
+    };
+    run({ fns: ['save'], env }, 'save')('wp-sites', patchFn, (ok) => calls.after.push(ok));
+    await finished;
+    return { status, calls };
+  }
+  let r = await runSave(async () => false);
+  assert.equal(r.calls.put, 0);
+  assert.deepEqual(r.status, [['wp-sites', 'pending']], '不再把狀態清掉（提示由組內容的函式自己設）');
+  r = await runSave(() => null);
+  assert.equal(r.calls.put, 0);
+  assert.deepEqual(r.status, [['wp-sites', 'pending'], ['wp-sites', '']], 'null 照舊清掉狀態');
+});

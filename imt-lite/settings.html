@@ -721,6 +721,25 @@
           <div class="imt-status" id="st-webpage" role="status" aria-live="polite"></div>
         </section>
 
+        <!-- 總是自動翻譯的網站（伺服器有 settings.webpage.autoTranslateSites 才顯示；腳本面板也會改這份清單，所以寫入前先重讀） -->
+        <section aria-labelledby="h-wp-sites" id="sec-wp-sites" hidden>
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-wp-sites" data-i18n="webpage.sitesTitle"></h2>
+            <p class="imt-sec-desc" data-i18n="webpage.sitesDesc"></p>
+          </div></div>
+          <div class="imt-card">
+            <div class="imt-urls">
+              <div class="imt-urls-add">
+                <input type="text" class="imt-input" id="wp-site-input" data-i18n-placeholder="sites.placeholder" maxlength="256" autocomplete="off" spellcheck="false" aria-labelledby="h-wp-sites">
+                <button type="button" class="imt-btn" id="wp-site-add" data-i18n="sites.add"></button>
+              </div>
+              <ul class="imt-urls-list" id="wp-site-list"></ul>
+              <p class="imt-empty" id="wp-site-empty" data-i18n="webpage.sitesEmpty"></p>
+            </div>
+          </div>
+          <div class="imt-status" id="st-wp-sites" role="status" aria-live="polite"></div>
+        </section>
+
         <section aria-labelledby="h-sites">
           <div class="imt-sec-head"><div>
             <h2 class="imt-sec-title" id="h-sites" data-i18n="sites.title"></h2>
@@ -1543,6 +1562,9 @@
       "webpage.minCharsDesc": "比這個字數短的段落不翻（1–200）",
       "webpage.immediateTitle": "一開始就翻的字數",
       "webpage.immediateDesc": "開始翻譯時，從網頁開頭算起先翻這麼多字，其餘捲到附近時再翻（0–50000）",
+      "webpage.sitesTitle": "總是自動翻譯的網站",
+      "webpage.sitesDesc": "進到這些網站會自動開始翻譯整頁；也可以在網頁上點懸浮球，用面板裡的開關加入或移除。寫網域（例如 example.com）時，它底下的子網域也會自動翻譯。改完重新整理該網頁後生效。",
+      "webpage.sitesEmpty": "目前沒有總是自動翻譯的網站。",
 
       "sites.title": "停用的網站",
       "sites.desc": "在這些網站上不啟動翻譯；改完重新整理該網頁後生效。",
@@ -1557,7 +1579,7 @@
       "sites.errMax": "清單最多 {max} 筆。",
 
       "ball.title": "懸浮球",
-      "ball.desc": "一般網頁旁邊的小圓球：點一下翻譯本頁，再點一下還原原文。改完重新整理網頁後生效。",
+      "ball.desc": "一般網頁旁邊的小圓球：點一下開啟小面板，再按面板裡的按鈕翻譯整頁或還原原文。改完重新整理網頁後生效。",
       "ball.enabledTitle": "顯示懸浮球",
       "ball.enabledDesc": "關掉後仍可以用快捷鍵 Alt+A 翻譯",
       "ball.sideTitle": "位置",
@@ -1863,6 +1885,7 @@
       "field.webpage.immediateChars": "一開始就翻的字數",
       "field.webpage.translateToBottom": "立即翻譯到底",
       "field.webpage.thinking": "翻譯網頁前先思考",
+      "field.webpage.autoTranslateSites": "總是自動翻譯的網站",
       "field.webpage": "網頁翻譯",
       "field.floatingBall.enabled": "顯示懸浮球",
       "field.floatingBall.side": "懸浮球位置",
@@ -1935,6 +1958,8 @@
       "detail.webpage.immediateChars": "必須是 0 到 50000 之間的整數",
       "detail.webpage.translateToBottom": "必須是布林值（true 或 false）",
       "detail.webpage.thinking": "必須是布林值（true 或 false）",
+      "detail.webpage.autoTranslateSites": "必須是字串陣列，最多 500 筆",
+      "detail.webpage.autoTranslateSites[*]": "必須是非空字串，長度不可超過 256 個字元",
       "detail.floatingBall.enabled": "必須是布林值（true 或 false）",
       "detail.floatingBall.side": "必須是可用的選項",
       "detail.floatingBall.opacity": "必須是 10 到 100 之間的整數",
@@ -2049,6 +2074,9 @@
       "webpage.minCharsDesc": "Paragraphs shorter than this aren't translated (1–200)",
       "webpage.immediateTitle": "Characters to translate first",
       "webpage.immediateDesc": "When translation starts, this many characters from the top are translated first; the rest as you scroll near them (0–50000)",
+      "webpage.sitesTitle": "Always-translate sites",
+      "webpage.sitesDesc": "Pages on these sites start translating automatically when you open them. You can also add or remove the current site on the web page itself: click the floating ball and use the switch in the panel. A domain such as example.com also covers its subdomains. Reload the page after changing.",
+      "webpage.sitesEmpty": "No always-translate sites yet.",
 
       "sites.title": "Disabled sites",
       "sites.desc": "Translation won't run on these sites. Reload the page after changing.",
@@ -2063,7 +2091,7 @@
       "sites.errMax": "The list can hold up to {max} sites.",
 
       "ball.title": "Floating ball",
-      "ball.desc": "A small ball at the edge of web pages: click it to translate the page, click again to restore the original. Reload the page after changing.",
+      "ball.desc": "A small ball at the edge of web pages: click it to open a small panel, then use the button in the panel to translate the whole page or restore the original. Reload the page after changing.",
       "ball.enabledTitle": "Show the floating ball",
       "ball.enabledDesc": "You can still translate with the Alt+A shortcut when it's hidden",
       "ball.sideTitle": "Position",
@@ -2369,6 +2397,7 @@
       "field.webpage.immediateChars": "Characters to translate first",
       "field.webpage.translateToBottom": "Translate to the bottom right away",
       "field.webpage.thinking": "Think before translating web pages",
+      "field.webpage.autoTranslateSites": "Always-translate sites",
       "field.webpage": "Web page translation",
       "field.floatingBall.enabled": "Show the floating ball",
       "field.floatingBall.side": "Floating ball position",
@@ -2446,6 +2475,8 @@
       "detail.floatingBall.opacity": "Must be a whole number from 10 to 100",
       "detail.floatingBall.hiddenSites": "Must be a list of up to 500 sites",
       "detail.floatingBall.hiddenSites[*]": "Must be non-empty and up to 256 characters",
+      "detail.webpage.autoTranslateSites": "Must be a list of up to 500 sites",
+      "detail.webpage.autoTranslateSites[*]": "Must be non-empty and up to 256 characters",
       "detail.selection.enabled": "Must be true or false",
       "detail.selection.trigger": "Must be one of the available options",
       "detail.selection.blockedSites": "Must be a list of up to 500 sites",
@@ -2555,6 +2586,9 @@
       "webpage.minCharsDesc": "これより短い段落は翻訳しません（1–200）",
       "webpage.immediateTitle": "最初に翻訳する文字数",
       "webpage.immediateDesc": "翻訳開始時にページの先頭からこの文字数までを先に翻訳し、残りはスクロールして近づいたときに翻訳します（0–50000）",
+      "webpage.sitesTitle": "常に自動翻訳するサイト",
+      "webpage.sitesDesc": "これらのサイトを開くと、ページ全体の翻訳が自動的に始まります。Web ページ上でフローティングボールを押し、パネルのスイッチで追加・削除することもできます。example.com のようにドメインを書くと、そのサブドメインも自動翻訳されます。変更後はそのページを再読み込みしてください。",
+      "webpage.sitesEmpty": "常に自動翻訳するサイトはありません。",
 
       "sites.title": "無効にするサイト",
       "sites.desc": "これらのサイトでは翻訳を起動しません。変更後はそのページを再読み込みしてください。",
@@ -2569,7 +2603,7 @@
       "sites.errMax": "リストに登録できるのは最大 {max} 件です。",
 
       "ball.title": "フローティングボール",
-      "ball.desc": "Web ページの端に表示される小さなボールです。押すとページを翻訳し、もう一度押すと原文に戻します。変更後はページを再読み込みしてください。",
+      "ball.desc": "Web ページの端に表示される小さなボールです。押すと小さなパネルが開き、パネルのボタンでページ全体を翻訳したり原文に戻したりできます。変更後はページを再読み込みしてください。",
       "ball.enabledTitle": "フローティングボールを表示",
       "ball.enabledDesc": "オフにしてもショートカット Alt+A で翻訳できます",
       "ball.sideTitle": "位置",
@@ -2875,6 +2909,7 @@
       "field.webpage.immediateChars": "最初に翻訳する文字数",
       "field.webpage.translateToBottom": "すぐに最後まで翻訳",
       "field.webpage.thinking": "Web ページ翻訳の前に考える",
+      "field.webpage.autoTranslateSites": "常に自動翻訳するサイト",
       "field.webpage": "Web ページ翻訳",
       "field.floatingBall.enabled": "フローティングボールを表示",
       "field.floatingBall.side": "フローティングボールの位置",
@@ -2952,6 +2987,8 @@
       "detail.floatingBall.opacity": "10～100 の整数を指定してください",
       "detail.floatingBall.hiddenSites": "最大 500 件の文字列リストで指定してください",
       "detail.floatingBall.hiddenSites[*]": "空でない 256 文字以内の文字列で指定してください",
+      "detail.webpage.autoTranslateSites": "最大 500 件の文字列リストで指定してください",
+      "detail.webpage.autoTranslateSites[*]": "空でない 256 文字以内の文字列で指定してください",
       "detail.selection.enabled": "true または false を指定してください",
       "detail.selection.trigger": "使用できる選択肢を指定してください",
       "detail.selection.blockedSites": "最大 500 件の文字列リストで指定してください",
@@ -3624,9 +3661,11 @@
     savesPending++;
     setStatus(section, 'pending', msg('save.pending'));
     saveChain = saveChain.then(async function () {
-      var patch = typeof patchOrFn === 'function' ? patchOrFn() : patchOrFn;
-      if (!patch) { setStatus(section, '', null); return; }
       try {
+        // 執行當下才組的部分更新可以是 async（例：先重讀最新設定的網站清單）；組的過程失敗 → 走下面的錯誤流程、不送 PUT
+        // 回傳 false＝組內容的函式自己已經顯示了提示（例：重讀後才發現重複），不送也不清掉提示；null＝沒有要送的
+        var patch = typeof patchOrFn === 'function' ? await patchOrFn() : patchOrFn;
+        if (!patch) { if (patch !== false) setStatus(section, '', null); return; }
         var res = await api('PUT', '/api/settings', patch);
         if (res.settings && typeof res.settings === 'object') state.settings = res.settings;
         if (typeof res.restartRequired === 'boolean') setRestart(res.restartRequired);
@@ -3725,12 +3764,24 @@
   });
 
   // 網站清單（停用的網站、不顯示懸浮球的網站共用同一套元件）。
-  // o：section（狀態文字與存檔歸屬）、ids（input／add／list／empty 的元素 id）、get(settings) 取清單、patch(list) 組部分更新
+  // o：section（狀態文字與存檔歸屬）、ids（input／add／list／empty 的元素 id）、get(settings) 取清單、patch(list) 組部分更新、
+  // refresh（選填，async）：輪到這筆存檔時先呼叫它重讀最新設定再組清單（給伺服器端也會被別人改的清單用）
   function createSiteList(o) {
     var input = $(o.ids.input);
     function current() {
       var list = o.get(state.settings);
       return Array.isArray(list) ? list.slice() : [];
+    }
+    // 有 refresh 時把「組部分更新」包成先重讀再組；沒有就原樣（其他清單照舊同步組）
+    function withRefresh(build) {
+      if (!o.refresh) return build;
+      return async function () { await o.refresh(); return build(); };
+    }
+    // 新增前的重複與上限檢查：擋下時在自己的狀態區塊顯示提示並回 true
+    function rejectAdd(list, v) {
+      if (list.indexOf(v) !== -1) { setStatus(o.section, 'error', msg('sites.errDup')); return true; }
+      if (list.length >= SITE_MAX_COUNT) { setStatus(o.section, 'error', msg('sites.errMax', { max: SITE_MAX_COUNT })); return true; }
+      return false;
     }
     function render() {
       var list = current();
@@ -3755,20 +3806,20 @@
       var v = input.value.trim();
       if (!v) { setStatus(o.section, 'error', msg('sites.errEmpty')); input.focus(); return; }
       if (v.length > SITE_MAX_LEN) { setStatus(o.section, 'error', msg('sites.errLong', { max: SITE_MAX_LEN })); return; }
-      var list = current();
-      if (list.indexOf(v) !== -1) { setStatus(o.section, 'error', msg('sites.errDup')); return; }
-      if (list.length >= SITE_MAX_COUNT) { setStatus(o.section, 'error', msg('sites.errMax', { max: SITE_MAX_COUNT })); return; }
-      save(o.section, function () {
+      // 有 refresh 的清單：本地狀態可能過時（別處改過），重複與上限等重讀之後才判斷；其他清單照舊當下就擋
+      if (!o.refresh && rejectAdd(current(), v)) return;
+      save(o.section, withRefresh(function () {
         // 執行當下才組清單，避免前一筆還沒存完時被覆蓋
         var cur = current();
+        if (o.refresh && rejectAdd(cur, v)) return false; // false：提示已顯示，save() 不送也不清掉
         if (cur.indexOf(v) === -1) cur.push(v);
         return o.patch(cur);
-      }, function (ok) { if (ok && input.value.trim() === v) input.value = ''; });
+      }), function (ok) { if (ok && input.value.trim() === v) input.value = ''; });
     }
     function remove(site) {
-      save(o.section, function () {
+      save(o.section, withRefresh(function () {
         return o.patch(current().filter(function (s) { return s !== site; }));
-      });
+      }));
     }
     $(o.ids.add).addEventListener('click', add);
     input.addEventListener('keydown', function (e) {
@@ -3811,12 +3862,25 @@
     get: function (s) { return wrt(s).blockedSites; },
     patch: function (list) { return { write: { blockedSites: list } }; }
   });
+  // 總是自動翻譯的網站（基本設定的網頁翻譯那一組）。網頁上的懸浮球面板也會改這份清單（PATCH /api/settings/quick），
+  // 所以每次新增／刪除前先重讀伺服器上的最新設定再組清單，免得這一頁開著很久、把面板後來加的網站整組蓋掉
+  var webpageAutoSiteList = createSiteList({
+    section: 'wp-sites',
+    ids: { input: 'wp-site-input', add: 'wp-site-add', list: 'wp-site-list', empty: 'wp-site-empty' },
+    get: function (s) { return wp(s).autoTranslateSites; },
+    patch: function (list) { return { webpage: { autoTranslateSites: list } }; },
+    refresh: async function () {
+      var fresh = await api('GET', '/api/settings');
+      if (fresh && fresh.settings && typeof fresh.settings === 'object') state.settings = fresh.settings;
+    }
+  });
   function renderSites() {
     disabledSiteList.render();
     hiddenSiteList.render();
     blockedSiteList.render();
     inputBlockedSiteList.render();
     writeBlockedSiteList.render();
+    webpageAutoSiteList.render();
   }
 
   /* ================= 模型 ================= */
@@ -4056,6 +4120,8 @@
     var wpOn = webpageAvailable(s);
     var ballOn = floatingBallAvailable(s);
     $('sec-webpage').hidden = !wpOn;
+    // 舊伺服器沒有 webpage.autoTranslateSites → 不顯示「總是自動翻譯的網站」，免得存檔被當成不認得的欄位
+    $('sec-wp-sites').hidden = !(wpOn && Array.isArray(wp(s).autoTranslateSites));
     $('scene-m-webpage').hidden = !hasOwn(mdl(s), 'webpage');
     $('row-to-webpage').hidden = !hasOwn(s.timeouts || {}, 'webpage');
     $('scene-m-selection').hidden = !hasOwn(mdl(s), 'selection');
