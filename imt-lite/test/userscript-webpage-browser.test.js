@@ -1452,3 +1452,169 @@ test('排隊中的重試：重試到期時名額全滿 → 段落被移除 → �
   const all = env.syncs().slice(2).flatMap((r) => r.body.items.map((it) => it.text));
   assert.ok(!all.includes(gone.text), `被移除段落的字不送：${gone.text}`);
 });
+
+// ---------------------------------------------------------------------------
+// 最後驗收修正（2 點）：整頁被藏不被別的排除原因蓋掉、被拿掉又放回的段落不卡在排隊中
+// ---------------------------------------------------------------------------
+
+test('body／<html> 同時有 translate="no"（或 .notranslate）和「藏起來」：仍不送任何段落；只標 translate="no" 沒藏的照常送', async () => {
+  const page = (mark) => (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    mark(dom);
+    dom.body.appendChild(h('main', {}, h('p', {}, 'MASKED_HIDDEN main paragraph text')));
+  };
+  const cases = {
+    'html translate=no＋display:none': (dom) => { dom.html.setAttribute('translate', 'no'); dom.html.css.display = 'none'; },
+    'html .notranslate＋visibility:hidden': (dom) => { dom.html.classList.add('notranslate'); dom.html.css.visibility = 'hidden'; },
+    'body translate=no＋hidden': (dom) => { dom.body.setAttribute('translate', 'no'); dom.body.setAttribute('hidden', ''); },
+    'body .notranslate＋aria-hidden': (dom) => { dom.body.classList.add('notranslate'); dom.body.setAttribute('aria-hidden', 'true'); },
+  };
+  for (const [name, mark] of Object.entries(cases)) {
+    const env = makeEnv({ gmStore: paired(), page: page(mark) });
+    await trigger(env);
+    assert.deepEqual(sentTexts(env), [], `${name}：不送任何段落`);
+  }
+  for (const mark of [(dom) => dom.html.setAttribute('translate', 'no'), (dom) => dom.body.classList.add('notranslate')]) {
+    const env = makeEnv({ gmStore: paired(), page: page(mark) });
+    await trigger(env);
+    assert.deepEqual(sentTexts(env), ['MASKED_HIDDEN main paragraph text'], '只標不翻譯、沒藏：照常送');
+  }
+});
+
+test('被 pump 濾掉的段落在變動合併前被原樣放回：之後捲到仍會送去翻並寫回（不卡在排隊中）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(80) });
+  await trigger(env);
+  let live = env.live();
+  const [a, b] = live;
+  reply(a, 504, { error: { code: 'TIMEOUT', message: 'x' } });
+  await settle(env);
+  reply(b, 200, echo(b));
+  await settle(env);
+  live = env.live();
+  assert.equal(live.length, 2, '名額全滿');
+  env.clock.runTimers(3000);   // 重試到期：回到佇列
+  await settle(env);
+  const gone = a.body.items[0];
+  const el = byId(env, `m${/number (\d+) here/.exec(gone.text)[1]}`);
+  const parent = el.parentNode;
+  const next = el.nextSibling;
+  el.remove();
+  reply(live[0], 200, echo(live[0]));   // pump 取出重試批：這段不在頁面上，被濾掉
+  await flush();
+  await flush();
+  assert.ok(!env.syncs().some((r) => r.body.items.some((it) => it.text === gone.text && r !== a)), '不在頁面上時不送');
+  parent.insertBefore(el, next);   // 250ms 合併之前原樣放回（文字沒變）
+  assert.ok([...env.clock.timers.values()].some((t) => t.ms === 250), '變動合併還沒跑');
+  await settle(env);   // 變動合併
+  env.ioFire((x) => x === el);   // 捲到
+  await settle(env);
+  await answerAll(env);   // 在飛名額空出來後送出
+  const sent = env.syncs().filter((r) => r !== a && r.body.items.some((it) => it.text === gone.text));
+  assert.equal(sent.length, 1, `放回的段落再送一次：${sent.length}`);
+  assert.equal(nextTr(el) && nextTr(el).textContent, `譯:${gone.text}`, '寫回譯文');
+});
+
+test('重試計時器到期那一刻段落不在頁面上、在變動合併前被原樣放回：之後捲到仍會送去翻並寫回（不卡在等待重試）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(80) });
+  await trigger(env);
+  const [a] = env.live();
+  reply(a, 504, { error: { code: 'TIMEOUT', message: 'x' } });
+  await settle(env);
+  const gone = a.body.items[0];
+  const el = byId(env, `m${/number (\d+) here/.exec(gone.text)[1]}`);
+  const parent = el.parentNode;
+  const next = el.nextSibling;
+  el.remove();
+  env.clock.runTimers(3000);   // 重試到期：這段不在頁面上（變動通知的 250ms 計時器要等微任務後才設）
+  parent.insertBefore(el, next);   // 原樣放回
+  await settle(env);
+  env.ioFire((x) => x === el);   // 捲到
+  await settle(env);
+  await answerAll(env);
+  const sent = env.syncs().filter((r) => r !== a && r.body.items.some((it) => it.text === gone.text));
+  assert.equal(sent.length, 1, `放回的段落再送一次：${sent.length}`);
+  assert.equal(nextTr(el) && nextTr(el).textContent, `譯:${gone.text}`, '寫回譯文');
+});
+
+// ---------------------------------------------------------------------------
+// 「不在頁面上」改成保留登記、狀態改回閒置：有登記的祖先不擋
+// ---------------------------------------------------------------------------
+
+test('巢狀清單裡的段落被 pump 濾掉後原樣放回：外層 <li> 有登記也不擋，捲到仍會送去翻並寫回', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    const main = h('main', {},
+      h('ul', {}, h('li', { id: 'outer' }, 'Outer list lead text', h('ul', {}, h('li', { id: 'inner' }, 'Nested inner item text')))));
+    for (let i = 0; i < 80; i++) main.appendChild(h('p', { id: `m${i}` }, `Short paragraph number ${i} here`));
+    dom.body.appendChild(main);
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  let live = env.live();
+  const [a, b] = live;
+  assert.ok(a.body.items.some((it) => it.text === 'Nested inner item text'), '巢狀段落在第一批');
+  assert.ok(a.body.items.some((it) => it.text === 'Outer list lead text'), '外層 <li> 也登記成段落（只取開頭文字）');
+  reply(a, 504, { error: { code: 'TIMEOUT', message: 'x' } });
+  await settle(env);
+  reply(b, 200, echo(b));
+  await settle(env);
+  live = env.live();
+  env.clock.runTimers(3000);   // 重試到期：名額滿，回到佇列
+  await settle(env);
+  const el = byId(env, 'inner');
+  const parent = el.parentNode;
+  el.remove();
+  reply(live[0], 200, echo(live[0]));   // pump 取出重試批：巢狀段落不在頁面上，被濾掉
+  await flush();
+  await flush();
+  parent.appendChild(el);   // 變動合併前原樣放回
+  await settle(env);
+  env.ioFire((x) => x === el);   // 捲到
+  await settle(env);
+  await answerAll(env);
+  const sent = env.syncs().filter((r) => r !== a && r.body.items.some((it) => it.text === 'Nested inner item text'));
+  assert.equal(sent.length, 1, `放回的巢狀段落再送一次：${sent.length}`);
+  assert.ok(trOf(el), '巢狀段落寫回譯文');
+});
+
+test('被 pump 改回閒置的段落：沒放回 → 變動合併後清掉、捲動也不送；離開期間文字被改再放回 → 寫回前核對後以新文字重翻', async () => {
+  const setup = async () => {
+    const env = makeEnv({ gmStore: paired(), page: manyPage(80) });
+    await trigger(env);
+    let live = env.live();
+    const [a, b] = live;
+    reply(a, 504, { error: { code: 'TIMEOUT', message: 'x' } });
+    await settle(env);
+    reply(b, 200, echo(b));
+    await settle(env);
+    live = env.live();
+    env.clock.runTimers(3000);
+    await settle(env);
+    const gone = a.body.items[0];
+    const el = byId(env, `m${/number (\d+) here/.exec(gone.text)[1]}`);
+    const parent = el.parentNode;
+    const next = el.nextSibling;
+    el.remove();
+    reply(live[0], 200, echo(live[0]));   // pump 濾掉這段、改回閒置
+    await flush();
+    await flush();
+    return { env, a, gone, el, parent, next };
+  };
+  // 沒放回
+  const s1 = await setup();
+  await settle(s1.env);   // 變動合併：清掉
+  assert.ok(s1.env.by('web-mutation').some((d) => d.pruned >= 1), '變動合併清掉不在頁面上的段落');
+  s1.env.ioFire();
+  await settle(s1.env);
+  await answerAll(s1.env);
+  assert.ok(!s1.env.syncs().some((r) => r !== s1.a && r.body.items.some((it) => it.text === s1.gone.text)), '沒放回的段落文字不送');
+  // 離開期間文字被改
+  const s2 = await setup();
+  s2.el.childNodes[0].nodeValue = 'Changed while detached text';
+  s2.parent.insertBefore(s2.el, s2.next);
+  await settle(s2.env);
+  s2.env.ioFire((x) => x === s2.el);
+  await settle(s2.env);
+  await answerAll(s2.env);
+  assert.equal(nextTr(s2.el) && nextTr(s2.el).textContent, '譯:Changed while detached text', '最後寫回的是新文字的譯文');
+});

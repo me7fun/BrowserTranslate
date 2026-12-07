@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.6.1
+// @version      0.6.2
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.6.1';
+const VERSION = '0.6.2';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -5212,10 +5212,15 @@ function startWebpage(diag, loaderHost) {
     if (role === 'textbox' || role === 'combobox') return 'editable';
     if (String(attrOfEl(el, 'translate') || '').toLowerCase() === 'no') return 'no-translate';
     if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('notranslate')) return 'no-translate';
-    if (attrOfEl(el, 'hidden') !== null || attrOfEl(el, 'aria-hidden') === 'true') return 'hidden';
-    const cs = computed(el);
-    if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return 'hidden';
+    if (isHiddenEl(el)) return 'hidden';
     return '';
+  }
+
+  // 看不到：hidden、aria-hidden="true"、display:none、visibility:hidden（skipOf 與整頁判斷共用）
+  function isHiddenEl(el) {
+    if (attrOfEl(el, 'hidden') !== null || attrOfEl(el, 'aria-hidden') === 'true') return true;
+    const cs = computed(el);
+    return !!(cs && (cs.display === 'none' || cs.visibility === 'hidden'));
   }
 
   // 範圍外的區塊（設計第 4 節「翻譯範圍」）
@@ -5258,7 +5263,8 @@ function startWebpage(diag, loaderHost) {
     const body = doc.body;
     if (!body) return null;
     // body／<html> 本身看不到（hidden、aria-hidden、display:none…）：這一輪不挑段落（findMain 往上查只到 body 之前）
-    if (skipOf(body) === 'hidden' || skipOf(doc.documentElement) === 'hidden') return null;
+    // 不看 skipOf 的第一個原因（同時有 translate="no" 時會先回 no-translate）；只標不翻譯、沒藏的照常翻
+    if (isHiddenEl(body) || isHiddenEl(doc.documentElement)) return null;
     const scope = view().webpage.scope;
     if (scope === 'main') {
       const m = findMain(body);
@@ -5531,6 +5537,18 @@ function startWebpage(diag, loaderHost) {
     pump();
   }
 
+  // 送出前（pump）或重試到期時發現段落不在頁面上：保留登記，改回閒置（不在任何批、也不等重試），
+  // 並重新交給可視範圍觀察（先取消再觀察＝重新起算，離開又回來也會再回報一次）。
+  // 原樣放回 → 進入範圍時由 onIntersections 照常排進去（一次新的排隊，重試次數從新的批算）；
+  // 沒放回 → 變動合併後的清理（mutationTick）拿掉，文字不送。
+  function parkDetached(P) {
+    P.state = 'idle';
+    P.batch = null;
+    if (io) {
+      try { io.unobserve(P.el); io.observe(P.el); } catch (_) { /* 忽略 */ }
+    }
+  }
+
   function pump() {
     if (state !== 'on' || halted) { refreshBall(); return; }
     while (batchQueue.length && inflight.size < inflightLimit()) {
@@ -5543,8 +5561,14 @@ function startWebpage(diag, loaderHost) {
         break;
       }
       const b = batchQueue.shift();
-      // 送出前再確認還在頁面上（和重試計時器同一個條件）：變動合併還沒清掉的已移除段落不送
-      const ps = b.ids.map((id) => byId.get(id)).filter((P) => P && P.state === 'queued' && P.el.isConnected);
+      // 送出前再確認還在頁面上（和重試計時器同一個條件）：變動合併還沒清掉的已移除段落不送，改回閒置（parkDetached）
+      const ps = [];
+      for (const id of b.ids) {
+        const P = byId.get(id);
+        if (!P || P.state !== 'queued') continue;
+        if (!P.el.isConnected) { parkDetached(P); continue; }
+        ps.push(P);
+      }
       if (ps.length) sendBatch(ps, b.urgent, b.attempt || 0);   // 重試放回來的批帶著已重試次數
     }
     refreshBall();
@@ -5631,7 +5655,13 @@ function startWebpage(diag, loaderHost) {
       const h = setTimeout(g(() => {
         retryTimers.delete(h);
         if (myGen !== gen || state !== 'on' || halted) return;
-        const ps = rec.ps.filter((P) => P.batch === rec && P.state === 'waiting' && P.el.isConnected);
+        // 到期那一刻不在頁面上的段落：和 pump 一樣改回閒置（放回後是一次新的排隊）
+        const ps = [];
+        for (const P of rec.ps) {
+          if (P.batch !== rec || P.state !== 'waiting') continue;
+          if (!P.el.isConnected) { parkDetached(P); continue; }
+          ps.push(P);
+        }
         for (const P of ps) { P.state = 'queued'; P.batch = null; }
         // 到期的重試放回排程器最前面（保留已重試次數），由 pump 統一看在飛上限與每頁用量上限
         if (ps.length) {
