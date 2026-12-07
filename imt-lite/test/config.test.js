@@ -1566,3 +1566,85 @@ test('store.mutate：fn 丟錯、回傳的不是物件、或混了無效欄位 �
   assert.equal(r.settings.concurrency, 3);
   assert.deepEqual(r.settings.webpage.autoTranslateSites, ['a.com']);
 });
+
+// ---------------------------------------------------------------------------
+// 圖片翻譯（image 區塊；模型與時限沿用 models.image、timeouts.image）
+// ---------------------------------------------------------------------------
+
+const IMAGE_DEFAULT = { enabled: true, minSize: 100, thinking: false };
+
+test('image：預設值（enabled=true、minSize=100、thinking=false）；models.image=opus、timeouts.image=120 不變；新建檔與公開設定都有', async () => {
+  const d = defaultConfig();
+  assert.deepEqual(d.image, IMAGE_DEFAULT);
+  assert.equal(d.models.image, 'opus');
+  assert.equal(d.timeouts.image, 120);
+  const p = freshPath('image-new');
+  const { config } = await loadOrCreateConfig(p);
+  assert.deepEqual(config.image, IMAGE_DEFAULT);
+  assert.deepEqual(JSON.parse(fs.readFileSync(p, 'utf8')).image, IMAGE_DEFAULT);
+  assert.deepEqual(toPublicSettings(config).image, IMAGE_DEFAULT);
+  assert.deepEqual(require('../config').toResponseSettings(config).image, IMAGE_DEFAULT);
+});
+
+test('image：舊設定檔缺整區 → 記憶體補預設、檔案不改寫；只寫部分欄位 → 其餘補預設；不合法 → 啟動丟錯附路徑', async () => {
+  const p = freshPath('image-old');
+  const text = JSON.stringify({ token: 'a'.repeat(64), write: { tone: 'formal' } });
+  fs.writeFileSync(p, text);
+  const { config } = await loadOrCreateConfig(p);
+  assert.deepEqual(config.image, IMAGE_DEFAULT);
+  assert.equal(config.write.tone, 'formal', '其他值保留');
+  assert.equal(fs.readFileSync(p, 'utf8'), text, '只補在記憶體');
+
+  const partial = freshPath('image-partial');
+  fs.writeFileSync(partial, JSON.stringify({ token: 'b'.repeat(64), image: { minSize: 200 } }));
+  assert.deepEqual((await loadOrCreateConfig(partial)).config.image, { ...IMAGE_DEFAULT, minSize: 200 });
+
+  const bad = freshPath('image-bad');
+  fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), image: { minSize: 31 } }));
+  await assert.rejects(loadOrCreateConfig(bad), (err) => {
+    assert.equal(err.code, 'INVALID_SETTINGS');
+    assert.deepEqual(err.details.map((x) => x.path), ['image.minSize']);
+    return true;
+  });
+});
+
+test('image 區塊：minSize 整數 32–1000（31／32／1000／1001）、enabled／thinking 只收布林、不是物件 → 錯', () => {
+  for (const v of [32, 100, 1000]) assert.deepEqual(checkPatch({ image: { minSize: v } }).paths, [], String(v));
+  for (const v of [31, 1001, 0, -1, 100.5, '100', null, true]) {
+    assert.deepEqual(checkPatch({ image: { minSize: v } }).paths, ['image.minSize'], JSON.stringify(v));
+  }
+  for (const key of ['enabled', 'thinking']) {
+    for (const v of [true, false]) assert.deepEqual(checkPatch({ image: { [key]: v } }).paths, [], `${key}=${v}`);
+    for (const v of ['true', 1, 0, null, {}]) {
+      const r = checkPatch({ image: { [key]: v } });
+      assert.deepEqual(r.paths, [`image.${key}`], `${key}=${JSON.stringify(v)}`);
+      assert.equal(r.errors[0].message, '必須是布林值（true 或 false）');
+    }
+  }
+  for (const v of [null, 5, [], 'x']) {
+    assert.deepEqual(validateSettings({ ...validBase(), image: v }).errors.map((e) => e.path), ['image'], JSON.stringify(v));
+  }
+  const missing = validBase();
+  delete missing.image;
+  assert.deepEqual(validateSettings(missing).errors.map((e) => e.path), ['image']);
+});
+
+test('image：sanitizePatch 放行已知欄位、拒絕未知欄位（例如網站清單）與型別錯的區塊；store.update 部分更新、非法值不落盤', async () => {
+  const body = { models: { image: 'sonnet' }, timeouts: { image: 90 }, image: { enabled: false, minSize: 64, thinking: true } };
+  const ok = sanitizePatch(body);
+  assert.deepEqual(ok.errors, []);
+  assert.deepEqual(ok.patch, body);
+  const bad = sanitizePatch({ image: { blockedSites: [], maxBytes: 1 } });
+  assert.deepEqual(bad.errors.map((e) => e.path).sort(), ['image.blockedSites', 'image.maxBytes']);
+  assert.deepEqual(sanitizePatch({ image: 3 }).errors.map((e) => e.path), ['image']);
+
+  const { p, store } = await makeStore('image-update');
+  await store.update({ image: { minSize: 64 } });
+  assert.deepEqual(store.get().image, { ...IMAGE_DEFAULT, minSize: 64 });
+  assert.deepEqual(JSON.parse(fs.readFileSync(p, 'utf8')).image, store.get().image);
+  const beforeDisk = fs.readFileSync(p);
+  for (const patch of [{ image: { enabled: 'yes' } }, { image: { thinking: 1 } }, { image: { minSize: 1001 } }]) {
+    await assert.rejects(store.update(patch), (err) => err.code === 'INVALID_SETTINGS' && err.details.length === 1, JSON.stringify(patch));
+  }
+  assert.deepEqual(fs.readFileSync(p), beforeDisk);
+});

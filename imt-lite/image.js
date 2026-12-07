@@ -1,0 +1,537 @@
+'use strict';
+// 圖片翻譯流程：驗證請求 → 取一次設定（開關、模型、思考、時限）→ 接上同一張圖進行中的工作或新開一份：
+//   等隔離自檢 → 等下載名額 → 下載（image-fetch.js，防 SSRF；每次都照網址下載，同網址換了內容才拿得到新譯文）
+//   → 用內容雜湊查磁碟快取 →（同內容同設定正在跑的 claude 就接上）→ urgent 排隊呼叫 runClaudeImageJson
+//   → 驗證輸出 → 寫快取與紀錄。
+//
+// 名額與生命週期：
+// - 還沒結算的圖片工作（等自檢／讀快取、等下載名額、下載中、等 claude、claude 執行中）最多 MAX_ACTIVE_JOBS 筆，
+//   滿了新的交件同步丟 QUEUE_FULL（503；server 會還回號碼牌位置，不佔號碼牌）。接上進行中的同一份工作不算新的一筆。
+// - 下載另有名額（MAX_DOWNLOADS）：慢站只卡在下載階段，不佔 TaskQueue 的 claude 名額。
+// - 取消（cancel）：只有最後一位等待者取消才真的取消工作——等下載名額就移出等待、下載中就中止下載、
+//   等 claude 就取消排隊（同內容的別張圖也在等這次 claude 時只退出、不取消）；claude 已經在跑就不取消
+//  （翻完照常寫快取）。真的取消時當下就收掉這份工作、還回名額。
+// - 伺服器關機（claudeOptions.signal）：中止所有下載、清空下載等待；排隊與執行中的 claude 由佇列與 signal 收尾。
+//
+// 不讓外部內容外流：
+// - 使用者訊息只放白名單數值（width、height、targetLang）；不放網址、網頁標題。圖片裡的字由系統提示宣告為不可信資料。
+// - log 只印主機名（urlHost）、位元組數、寬高、塊數、是否命中快取、耗時、結果代碼、token 用量；
+//   不印完整網址、查詢字串、Referer、圖片內容、原文／譯文、號碼牌、通行碼。
+// - 對外錯誤一律換成「固定代碼＋固定訊息」（publicError）；輸出驗證的錯誤訊息只講第幾塊、欄位名與上下限。
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const { makeKey } = require('./cache');
+const { runClaudeImageJson } = require('./claude');
+const { HttpError } = require('./security');
+const { LANG_NAMES, ts, formatUsage, settleEntry, normalizeTargetLang } = require('./subtitles');
+const { fetchImage: defaultFetchImage, parseImageHeader, normalizeOrigin } = require('./image-fetch');
+
+const TASK = 'image';
+const PROMPT_VERSION = 'image-v1';
+const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
+const MAX_URL_CHARS = 4096;
+const MAX_ORIGIN_CHARS = 256;
+const MAX_BLOCKS = 80;
+const MAX_SRC_CHARS = 1000;
+const MAX_DST_CHARS = 2000;
+const MAX_TOTAL_CHARS = 40000;
+const MAX_ACTIVE_JOBS = 8;
+const MAX_DOWNLOADS = 4;
+const THINKING_OFF_ENV = Object.freeze({ MAX_THINKING_TOKENS: '0' });
+
+let systemPromptCache = null;
+function loadSystemPrompt() {
+  if (systemPromptCache === null) systemPromptCache = fs.readFileSync(PROMPT_FILE, 'utf8');
+  return systemPromptCache;
+}
+
+const badRequest = (message) => new HttpError(400, 'INVALID_REQUEST', message);
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
+const defaultLog = { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
+
+// ---------------------------------------------------------------------------
+// 請求與輸出驗證
+// ---------------------------------------------------------------------------
+
+// 驗證請求並正規化。回 { url（new URL 正規化後的 href）, targetLang, pageOrigin（來源字串或 null）}。
+// pageOrigin 不合法或省略都視為 null（只影響 Referer）。多出來的欄位一律忽略。錯誤訊息不帶網址。
+function validateImageRequest(body) {
+  if (!isPlainObject(body)) throw badRequest('請求內容必須是 JSON 物件');
+  const { url } = body;
+  if (typeof url !== 'string' || url === '') throw badRequest('url 必須是非空字串');
+  if (url.length > MAX_URL_CHARS) throw badRequest(`url 超過 ${MAX_URL_CHARS} 字元上限`);
+  let u;
+  try { u = new URL(url); } catch { throw badRequest('url 不是合法的網址'); }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw badRequest('url 只接受 http 或 https');
+  if (u.username || u.password) throw badRequest('url 不可包含帳號密碼');
+  const targetLang = normalizeTargetLang(body.targetLang);
+  let pageOrigin = null;
+  if (typeof body.pageOrigin === 'string' && body.pageOrigin.length <= MAX_ORIGIN_CHARS) pageOrigin = normalizeOrigin(body.pageOrigin);
+  return { url: u.href, targetLang, pageOrigin };
+}
+
+const BLOCK_KEYS = new Set(['box', 'dir', 'src', 'dst']);
+const onlyKeys = (obj, allowed) => Object.keys(obj).every((k) => allowed.has(k));
+
+function checkText(v, name, max) {
+  if (typeof v !== 'string') throw new Error(`${name} 必須是字串`);
+  if (v.trim() === '') throw new Error(`${name} 不可為空白`);
+  if (v.length > max) throw new Error(`${name} 超過 ${max} 字元上限`);
+}
+
+// 驗證模型輸出並正規化（只留白名單欄位、建新物件）。不合格就丟錯（走 runClaudeImageJson 的重試），不截斷、不改寫。
+// 錯誤訊息會進重試提示：只講第幾塊、欄位名與上下限（寬高是請求裡的值），不帶模型回傳的內容。
+function validateImageOutput(data, { width, height }) {
+  if (!isPlainObject(data)) throw new Error('輸出必須是一個 JSON 物件');
+  if (!onlyKeys(data, new Set(['blocks']))) throw new Error('輸出只能有 blocks 一個欄位');
+  if (!Array.isArray(data.blocks)) throw new Error('blocks 必須是陣列');
+  if (data.blocks.length > MAX_BLOCKS) throw new Error(`blocks 最多 ${MAX_BLOCKS} 塊`);
+  let total = 0;
+  const blocks = data.blocks.map((b, i) => {
+    const n = i + 1;
+    if (!isPlainObject(b)) throw new Error(`第 ${n} 塊必須是物件`);
+    if (!onlyKeys(b, BLOCK_KEYS)) throw new Error(`第 ${n} 塊只能有 box、dir、src、dst 四個欄位`);
+    if (!Array.isArray(b.box) || b.box.length !== 4 || !b.box.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+      throw new Error(`第 ${n} 塊的 box 必須是 4 個數字 [x1, y1, x2, y2]`);
+    }
+    const [x1, y1, x2, y2] = b.box;
+    if (!(x1 >= 0 && x1 < x2 && x2 <= width)) throw new Error(`第 ${n} 塊的 box 必須滿足 0 ≤ x1 < x2 ≤ ${width}`);
+    if (!(y1 >= 0 && y1 < y2 && y2 <= height)) throw new Error(`第 ${n} 塊的 box 必須滿足 0 ≤ y1 < y2 ≤ ${height}`);
+    if (b.dir !== 'h' && b.dir !== 'v') throw new Error(`第 ${n} 塊的 dir 必須是 "h" 或 "v"`);
+    checkText(b.src, `第 ${n} 塊的 src`, MAX_SRC_CHARS);
+    checkText(b.dst, `第 ${n} 塊的 dst`, MAX_DST_CHARS);
+    total += b.src.length + b.dst.length;
+    return { box: [x1, y1, x2, y2], dir: b.dir, src: b.src, dst: b.dst };
+  });
+  if (total > MAX_TOTAL_CHARS) throw new Error(`所有塊的 src 與 dst 合計最多 ${MAX_TOTAL_CHARS} 字元`);
+  return { blocks };
+}
+
+// 使用者訊息（圖片之外的文字）：只有白名單數值
+function buildImagePrompt({ width, height, targetLang }) {
+  return [
+    `請辨識這張圖片裡的文字，翻譯成「${LANG_NAMES[targetLang] || targetLang}」（targetLang = ${targetLang}），依照系統指示只輸出 JSON。`,
+    `圖片大小：width=${width}, height=${height}（像素）。box 一律用這個像素座標系 [x1, y1, x2, y2]：0 ≤ x1 < x2 ≤ ${width}、0 ≤ y1 < y2 ≤ ${height}。`,
+  ].join('\n');
+}
+
+// 磁碟快取鍵：圖片內容雜湊＋目標語言＋模型＋提示詞版本＋思考開關（關著時不放鍵）
+function imageCacheKey({ imageHash, targetLang, model, thinking = false }) {
+  return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input: { imageHash, targetLang, thinking: thinking === true ? true : undefined } });
+}
+
+// 進行中工作（同時在下載的同一張圖共用一次）的網址鍵：含 pageOrigin（不同來源帶的 Referer 不同，拿到的不一定是同一張）
+const urlKeyOf = (url, pageOrigin) => sha256(`${pageOrigin || ''}\n${url}`);
+
+// ---------------------------------------------------------------------------
+// 對外錯誤
+// ---------------------------------------------------------------------------
+
+const PUBLIC_ERRORS = Object.freeze({
+  CANCELLED: [undefined, '排隊中的翻譯已取消（用戶端已中斷連線）'],
+  FEATURE_DISABLED: [403, '圖片翻譯已在設定裡關閉'],
+  QUEUE_FULL: [503, '進行中的圖片翻譯太多了，請稍後再試'],
+  SHUTTING_DOWN: [503, '伺服器正在關閉，不再接受翻譯'],
+  ISOLATION_CHECK_FAILED: [503, '隔離自檢不通過，暫停翻譯（原因請看設定頁的「伺服器」分頁）'],
+  IMAGE_URL_BLOCKED: [400, '圖片網址不允許（只接受公開網路上的 http／https 圖片）'],
+  IMAGE_TOO_LARGE: [413, '圖片太大，無法翻譯'],
+  IMAGE_UNSUPPORTED: [415, '不支援這張圖的格式（只支援 PNG、JPEG、GIF、WebP）'],
+  IMAGE_FETCH_FAILED: [502, '抓不到這張圖'],
+  IMAGE_FETCH_TIMEOUT: [504, '下載圖片超過時限'],
+  TIMEOUT: [504, '圖片翻譯超過時限'],
+  SPAWN_ERROR: [502, '無法啟動 claude'],
+  CLAUDE_EXIT_ERROR: [502, 'claude 執行失敗'],
+  CLAUDE_ENVELOPE_ERROR: [502, 'claude 的輸出格式不正確'],
+  INVALID_MODEL_JSON: [502, '模型回覆不是合法的 JSON'],
+  SCHEMA_MISMATCH: [502, '模型回覆的格式不符合要求'],
+  INTERNAL_ERROR: [500, '圖片翻譯發生內部錯誤'],
+});
+const PUBLIC_MARK = Symbol('imt-lite.image.publicError');
+const RECORDED = Symbol('imt-lite.image.recorded'); // 已記過翻譯紀錄（共用的 claude 工作記一次）
+
+// 任何錯誤 → 固定代碼＋固定訊息的新 Error（不沿用原本的 message、stack、cause）。已換過的原樣回傳。
+// 不認得的代碼一律 INTERNAL_ERROR；那時記一行警告，只印錯誤類別與呼叫堆疊的位置（不印原本的訊息）。
+// detail：下載錯誤的短標記（例如 status=404，不含網址），只給 log。
+function publicError(err, log) {
+  if (err && err[PUBLIC_MARK]) return err;
+  const known = err && typeof err.code === 'string' && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, err.code);
+  const code = known ? err.code : 'INTERNAL_ERROR';
+  if (!known && log) {
+    const frames = String((err && err.stack) || '').split('\n').filter((l) => /^\s+at /.test(l)).join('\n');
+    log.warn(`[imt-lite] ${ts()} 警告：圖片翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
+  }
+  const [status, message] = PUBLIC_ERRORS[code];
+  const e = new Error(message);
+  e.name = 'ImageTranslateError';
+  e.code = code;
+  if (status !== undefined) e.status = status;
+  e.retried = Boolean(err && err.retried);
+  Object.defineProperty(e, PUBLIC_MARK, { value: true });
+  if (known && err && typeof err.reason === 'string' && /^[\w=:.-]{1,40}$/.test(err.reason)) {
+    Object.defineProperty(e, 'detail', { value: err.reason });
+  }
+  return e;
+}
+
+const errorInfo = (pub) => ({ code: pub.code, message: pub.message });
+const copyResult = (r) => ({ width: r.width, height: r.height, blocks: r.blocks.map((b) => ({ box: b.box.slice(), dir: b.dir, src: b.src, dst: b.dst })) });
+
+function hostOf(url) {
+  try { return new URL(url).hostname || '-'; } catch { return '-'; }
+}
+
+// ---------------------------------------------------------------------------
+// 每個佇列（＝每個伺服器實例、每個測試）一份的狀態
+// ---------------------------------------------------------------------------
+
+function createSemaphore(max) {
+  let active = 0;
+  const waiting = [];
+  const pump = () => {
+    while (active < max && waiting.length) {
+      const w = waiting.shift();
+      active += 1;
+      let released = false;
+      w.resolve(() => { if (released) return; released = true; active -= 1; pump(); });
+    }
+  };
+  return {
+    // 回 { promise（resolve 一個 release 函式）, cancel(err)（還在等時移出並 reject；回是否移出）}
+    acquire() {
+      let w;
+      const promise = new Promise((resolve, reject) => { w = { resolve, reject }; });
+      promise.catch(() => {});
+      waiting.push(w);
+      pump();
+      const cancel = (err) => {
+        const i = waiting.indexOf(w);
+        if (i === -1) return false;
+        waiting.splice(i, 1);
+        w.reject(err);
+        return true;
+      };
+      return { promise, cancel };
+    },
+    rejectAll(err) { for (const w of waiting.splice(0)) w.reject(err); },
+    stats: () => ({ active, waiting: waiting.length }),
+  };
+}
+
+// state = { jobs: Map<jobKey, entry>, claude: Map<cacheKey, rec>, dl: semaphore, closed }
+const stateByQueue = new WeakMap();
+function getState(queue, signal) {
+  let st = stateByQueue.get(queue);
+  if (!st) {
+    st = { jobs: new Map(), claude: new Map(), dl: createSemaphore(MAX_DOWNLOADS), closed: false, hooked: false };
+    stateByQueue.set(queue, st);
+  }
+  if (signal && !st.hooked) {
+    st.hooked = true;
+    const onShutdown = () => {
+      st.closed = true;
+      st.dl.rejectAll(Object.assign(new Error('shutdown'), { code: 'SHUTTING_DOWN' }));
+      for (const entry of st.jobs.values()) if (entry.dlCtl) entry.dlCtl.abort();
+    };
+    if (signal.aborted) onShutdown();
+    else signal.addEventListener('abort', onShutdown, { once: true });
+  }
+  return st;
+}
+
+// 讀快取：讀不到或內容不合格都當作沒有快取。回 { width, height, blocks } 或 null。
+async function readCachedResult(cache, key, log) {
+  let hit = null;
+  try {
+    hit = await cache.get(key);
+  } catch (e) {
+    log.warn(`[imt-lite] ${ts()} 警告：讀取圖片翻譯快取失敗，當作沒有快取（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+    return null;
+  }
+  if (!hit || !isPlainObject(hit.data)) return null;
+  const { width, height } = hit.data;
+  if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) return null;
+  try {
+    return { width, height, ...validateImageOutput({ blocks: hit.data.blocks }, { width, height }) };
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 一份共用工作
+// ---------------------------------------------------------------------------
+
+// entry = { key, stage, settled, waiters: Set, dlWait, dlCtl, claudeRec, desc }
+//   stage：'start'（等自檢／讀快取）｜'wait-dl'｜'downloading'｜'wait-claude'｜'running'
+// 整段不丟出、不留未處理的拒絕；結算給等待者的錯誤一律是 publicError。
+async function runImageJob(entry, ctx) {
+  const { req, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, fetchImageFn, state } = ctx;
+  const t0 = Date.now();
+  const d = entry.desc;
+  const line = (result, extra = '') => `task=${TASK} model=${model} urlHost=${d.host} bytes=${d.bytes} dims=${d.dims} blocks=${d.blocks} ${extra}result=${result}`;
+  const record = (row) => history.add({ task: TASK, model, count: d.blocks === '-' ? 0 : d.blocks, ...row });
+  const settleCached = (result) => {
+    d.blocks = result.blocks.length;
+    d.dims = `${result.width}x${result.height}`;
+    const durationMs = Date.now() - t0;
+    log.info(`[imt-lite] ${ts()} 圖片翻譯 ${line('ok', `cached=true durationMs=${durationMs} `)}`);
+    record({ durationMs, cached: true, retried: false, ok: true });
+    settleEntry(state.jobs, entry, true, { result, cached: true, retried: false, durationMs });
+  };
+  try {
+    if (ensureIsolation) await ensureIsolation(); // 自檢不過連快取也不給
+    if (entry.settled) return;
+
+    // ① 等下載名額 → 下載（不記「網址 → 內容」：同網址換了內容時一定拿到新內容）（關機時的中止只管得到當下已存在的下載：之後才走到這裡的一律不開始）
+    const shuttingDown = () => Object.assign(new Error('shutdown'), { code: 'SHUTTING_DOWN' });
+    if (state.closed) throw shuttingDown();
+    entry.stage = 'wait-dl';
+    entry.dlWait = state.dl.acquire();
+    let release;
+    try { release = await entry.dlWait.promise; } finally { entry.dlWait = null; }
+    let img;
+    let header;
+    try {
+      if (entry.settled) return;
+      if (state.closed) throw shuttingDown();
+      entry.stage = 'downloading';
+      entry.dlCtl = new AbortController();
+      img = await fetchImageFn(req.url, { pageOrigin: req.pageOrigin, signal: entry.dlCtl.signal });
+      if (entry.settled) return;
+      if (!img || !Buffer.isBuffer(img.buffer)) throw Object.assign(new Error('fetchImage 回傳格式不對'), { code: 'INTERNAL_ERROR' });
+      header = parseImageHeader(img.buffer); // 寬高與格式以實際位元組為準
+    } catch (err) {
+      if (err && err.code === 'IMAGE_FETCH_ABORTED') throw Object.assign(new Error('aborted'), { code: state.closed ? 'SHUTTING_DOWN' : 'CANCELLED' });
+      throw err;
+    } finally {
+      release();
+      entry.dlCtl = null;
+      entry.stage = 'start'; // 下載完、還沒排隊：取消時看 entry.settled
+    }
+    d.bytes = img.buffer.length;
+    d.dims = `${header.width}x${header.height}`;
+    const imageHash = sha256(img.buffer);
+    const cacheKey = imageCacheKey({ imageHash, targetLang: req.targetLang, model, thinking });
+
+    // ② 用內容雜湊查磁碟快取（同網址再按、不同網址同一張圖都會命中：不呼叫 claude）
+    const hit = await readCachedResult(cache, cacheKey, log);
+    if (entry.settled) return;
+    if (hit) { settleCached(hit); return; }
+
+    // ③ 同內容同設定的 claude 正在排隊或執行 → 接上；否則 urgent 排隊
+    entry.stage = 'wait-claude';
+    let rec = state.claude.get(cacheKey);
+    if (rec) {
+      rec.count += 1;
+    } else {
+      rec = { key: cacheKey, count: 1, started: false, job: null, promise: null };
+      const { width, height, mediaType } = header;
+      const base64 = img.buffer.toString('base64');
+      const blocksDesc = { ...d };
+      rec.job = queue.enqueue(async () => {
+        rec.started = true;
+        const start = Date.now();
+        const q = queue.getStats();
+        log.info(`[imt-lite] ${ts()} 翻譯開始 task=${TASK} model=${model} urlHost=${blocksDesc.host} bytes=${blocksDesc.bytes} dims=${blocksDesc.dims} cached=false active=${q.active} pending=${q.pending}`);
+        try {
+          if (ensureIsolation) await ensureIsolation(); // 排隊期間自檢結果可能已改變
+          const validate = (data) => validateImageOutput(data, { width, height });
+          const runOpts = {
+            ...claudeOptions,
+            prompt: buildImagePrompt({ width, height, targetLang: req.targetLang }),
+            model,
+            timeoutMs,
+            config: store.get(), // 只用來解析 claude 啟動方式
+            validate,
+            systemPrompt: loadSystemPrompt(),
+            image: { mediaType, base64 },
+          };
+          if (!thinking) runOpts.env = { ...claudeOptions.env, ...THINKING_OFF_ENV };
+          const res = await runClaude(runOpts);
+          let out;
+          try { out = validate(res.data); } catch {
+            throw Object.assign(new Error('輸出不符合格式'), { code: 'SCHEMA_MISMATCH', retried: res.retried });
+          }
+          const result = { width, height, blocks: out.blocks };
+          try {
+            await cache.set(cacheKey, { task: TASK, model, promptVersion: PROMPT_VERSION, data: result });
+          } catch (e) {
+            log.warn(`[imt-lite] ${ts()} 警告：寫入圖片翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+          }
+          const durationMs = Date.now() - start;
+          log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} urlHost=${blocksDesc.host} bytes=${blocksDesc.bytes} dims=${blocksDesc.dims} blocks=${result.blocks.length} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
+          history.add({ task: TASK, model, count: result.blocks.length, durationMs, cached: false, retried: res.retried, ok: true });
+          return { result, cached: false, retried: res.retried, durationMs };
+        } catch (err) {
+          const pub = publicError(err, log);
+          const durationMs = Date.now() - start;
+          log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} urlHost=${blocksDesc.host} bytes=${blocksDesc.bytes} dims=${blocksDesc.dims} durationMs=${durationMs} result=${pub.code} retried=${pub.retried}`);
+          history.add({ task: TASK, model, count: 0, durationMs, cached: false, retried: pub.retried, ok: false, error: errorInfo(pub) });
+          Object.defineProperty(pub, RECORDED, { value: true });
+          throw pub;
+        }
+      }, { urgent: true });
+      rec.promise = rec.job.promise;
+      state.claude.set(cacheKey, rec);
+      const drop = () => { if (state.claude.get(cacheKey) === rec) state.claude.delete(cacheKey); };
+      rec.promise.then(drop, drop);
+    }
+    entry.claudeRec = rec;
+    img = null; // 之後只剩排隊工作自己留的 base64
+    const value = await rec.promise;
+    if (entry.settled) return;
+    d.blocks = value.result.blocks.length;
+    log.info(`[imt-lite] ${ts()} 圖片翻譯 ${line('ok', `cached=false durationMs=${Date.now() - t0} retried=${value.retried} `)}`);
+    settleEntry(state.jobs, entry, true, value);
+  } catch (err) {
+    const pub = publicError(err, log);
+    if (pub.code !== 'CANCELLED' && !entry.settled) {
+      try {
+        const detail = pub.detail ? ` detail=${pub.detail}` : '';
+        log.info(`[imt-lite] ${ts()} 圖片翻譯 ${line(pub.code, `cached=false durationMs=${Date.now() - t0} `)}${detail}`);
+        if (!pub[RECORDED]) record({ durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(pub) });
+      } catch { /* 記錄失敗也要結算 */ }
+    }
+    settleEntry(state.jobs, entry, false, pub);
+  } finally {
+    if (!entry.settled) settleEntry(state.jobs, entry, false, publicError({ code: 'INTERNAL_ERROR' }));
+  }
+}
+
+// 最後一位等待者取消：依階段真的取消工作。回 true＝已取消（呼叫端接著收掉 entry）；false＝claude 已在跑，不取消。
+function abortEntry(state, entry) {
+  switch (entry.stage) {
+    case 'start':
+      return true; // 工作在每個 await 之後都會看 entry.settled
+    case 'wait-dl':
+      if (entry.dlWait) entry.dlWait.cancel(Object.assign(new Error('cancelled'), { code: 'CANCELLED' }));
+      return true;
+    case 'downloading':
+      if (entry.dlCtl) entry.dlCtl.abort();
+      return true;
+    case 'wait-claude': {
+      const rec = entry.claudeRec;
+      if (!rec) return true; // 還在登記 claude 工作前的同步區段之外：之後看 entry.settled
+      if (rec.started) return false;
+      if (rec.count > 1) { rec.count -= 1; return true; } // 別張同內容的圖也在等：只退出
+      if (!rec.job.cancel()) return false;                // 剛好開始了
+      rec.count = 0;
+      if (state.claude.get(rec.key) === rec) state.claude.delete(rec.key);
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+// deps: { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage?, runClaude? }
+// opts：與字幕／網頁的號碼牌介面相同（{ urgent }），圖片一律 urgent，所以不用。
+// 回傳 { promise, cancel, promote }：
+//   promise 成功值 { result: { width, height, blocks }, cached, retried, durationMs }（cached＝沒有呼叫 claude）；
+//   失敗時丟出 publicError（code／status／固定 message）；CANCELLED 表示這一筆被取消。
+//   cancel()：取消這一筆（見檔頭的取消規則；claude 已在跑、已結束回 false）。
+//   promote()：圖片一律 urgent，固定回 false。
+// 同步丟出：請求不合法 → HttpError 400；image.enabled 關著 → 403 FEATURE_DISABLED；
+//   名額滿 → 503 QUEUE_FULL；伺服器關機中 → 503 SHUTTING_DOWN（都不啟動任何工作）。
+function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unused-vars
+  const req = validateImageRequest(body);
+  const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
+  const fetchImageFn = deps.fetchImage || defaultFetchImage;
+  const runClaude = deps.runClaude || runClaudeImageJson;
+  const log = deps.log || defaultLog;
+
+  // 一筆請求只取一次設定
+  const settings = store.get();
+  const block = isPlainObject(settings.image) ? settings.image : {};
+  if (block.enabled === false) throw publicError({ code: 'FEATURE_DISABLED' });
+  const model = settings.models.image;
+  const timeoutMs = settings.timeouts.image * 1000;
+  const thinking = block.thinking === true; // 只有明確設成 true 才開
+  const urlKey = urlKeyOf(req.url, req.pageOrigin);
+  const jobKey = `${urlKey}|${model}|${req.targetLang}|${thinking ? 1 : 0}`;
+  const state = getState(queue, claudeOptions.signal);
+  if (state.closed) throw publicError({ code: 'SHUTTING_DOWN' });
+  const host = hostOf(req.url);
+
+  let entry = state.jobs.get(jobKey);
+  let waiter = null;
+  const waited = new Promise((resolve, reject) => { waiter = { resolve, reject }; });
+  if (entry) {
+    entry.waiters.add(waiter);
+    log.info(`[imt-lite] ${ts()} 圖片翻譯共用進行中工作 task=${TASK} model=${model} urlHost=${host} stage=${entry.stage} waiters=${entry.waiters.size}`);
+  } else {
+    if (state.jobs.size >= MAX_ACTIVE_JOBS) {
+      log.info(`[imt-lite] ${ts()} 圖片翻譯未執行 task=${TASK} model=${model} urlHost=${host} result=QUEUE_FULL jobs=${state.jobs.size}`);
+      throw publicError({ code: 'QUEUE_FULL' });
+    }
+    entry = {
+      key: jobKey, stage: 'start', settled: false, waiters: new Set([waiter]), dlWait: null, dlCtl: null, claudeRec: null,
+      desc: { host, bytes: '-', dims: '-', blocks: '-' },
+    };
+    state.jobs.set(jobKey, entry);
+    runImageJob(entry, {
+      req, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, fetchImageFn, state,
+    }).catch(() => log.warn(`[imt-lite] ${ts()} 警告：圖片翻譯共用工作意外錯誤`));
+  }
+  const myEntry = entry;
+
+  let cancelled = false;
+  let finished = false;
+  const promise = (async () => {
+    try {
+      const shared = await waited;
+      finished = true;
+      return { result: copyResult(shared.result), cached: shared.cached, retried: shared.retried, durationMs: shared.durationMs };
+    } catch (err) {
+      finished = true;
+      throw publicError(err, log);
+    }
+  })();
+
+  const cancel = () => {
+    if (cancelled || finished || myEntry.settled || !myEntry.waiters.has(waiter)) return false;
+    const last = myEntry.waiters.size === 1;
+    if (last && !abortEntry(state, myEntry)) return false; // claude 已在跑：照常跑完、寫快取
+    myEntry.waiters.delete(waiter);
+    cancelled = true;
+    // 最後一位：同步收掉這份工作（還回名額；緊接著送來的同一張圖不會接上已取消的工作）
+    if (last) settleEntry(state.jobs, myEntry, true, null);
+    log.info(`[imt-lite] ${ts()} 圖片翻譯取消 task=${TASK} model=${model} urlHost=${host} stage=${myEntry.stage} last=${last}`);
+    waiter.reject(publicError({ code: 'CANCELLED' }));
+    return true;
+  };
+
+  return { promise, cancel, promote: () => false };
+}
+
+// 測試與診斷用：目前的名額使用狀況（只有數字）
+function imageStats(queue) {
+  const st = stateByQueue.get(queue);
+  if (!st) return { jobs: 0, claude: 0, downloads: { active: 0, waiting: 0 } };
+  return { jobs: st.jobs.size, claude: st.claude.size, downloads: st.dl.stats() };
+}
+
+module.exports = {
+  TASK,
+  PROMPT_VERSION,
+  MAX_URL_CHARS,
+  MAX_BLOCKS,
+  MAX_SRC_CHARS,
+  MAX_DST_CHARS,
+  MAX_TOTAL_CHARS,
+  MAX_ACTIVE_JOBS,
+  MAX_DOWNLOADS,
+  PUBLIC_ERRORS,
+  validateImageRequest,
+  validateImageOutput,
+  buildImagePrompt,
+  imageCacheKey,
+  publicError,
+  translateImage,
+  imageStats,
+  loadSystemPrompt,
+};

@@ -181,6 +181,9 @@ async function main() {
     return;
   }
 
+  // 帶 --input-format stream-json 的是圖片翻譯（runClaudeImageJson），要在隔離自檢的分支之前分出去
+  if (argValue('--input-format') === 'stream-json') { await imageMain(); return; }
+
   const format = argValue('--output-format');
   // 帶 --include-partial-messages 的 stream-json 是翻譯請求（runClaudeJsonStream），走下面和 json 相同的模式
   const streaming = format === 'stream-json' && argv.includes('--include-partial-messages');
@@ -367,6 +370,109 @@ async function main() {
     }
     default: process.stderr.write(`unknown mode ${mode}\n`); process.exit(9);
   }
+}
+
+// ---------------------------------------------------------------------------
+// 圖片翻譯（--input-format stream-json）：stdin 第一行是一則 user 訊息（content＝[image(base64), text]）。
+// 讀完第一行就開始回（不等 stdin 結束）；印出 init 與結果行之後「等 stdin 被關掉」才結束，
+// 關掉時在啟動紀錄加一行 { kind:'image-eof', pid }（測 claude.js 讀到結果行就關 stdin、等行程自己結束）。
+// 啟動紀錄：{ kind:'json', task:'image', mode, prompt（文字區塊）, retry, mediaType, imageBytes,
+//   imageSha（圖片位元組的 sha256 前 16 碼）, contentTypes, thinkingTokens }。
+//   FAKE_CLAUDE_IMAGE_INIT   JSON 覆寫 init 欄位（例如 {"tools":["Read"]}）；'none'＝不印 init；
+//                            'bad-after-good'＝先印合格的 init、再印一行 tools 不空的 init
+//                           （和隔離自檢共用的 FAKE_CLAUDE_INIT 分開：那個會讓伺服器啟動自檢就不過）
+//   FAKE_CLAUDE_IMAGE_BLOCKS 正常輸出的 blocks（JSON）；沒給時依文字區塊裡的 width=、height= 產生一塊
+//   FAKE_CLAUDE_MODE         ok｜bad-once｜schema-once｜schema-always｜exit-error｜ok-then-exit｜is-error｜
+//                            hang（印完 init 就掛著，含孫行程，pid 寫到 FAKE_CLAUDE_PIDFILE）｜
+//                            no-newline（結果行沒有換行、印完就以 0 結束，不等 stdin）｜
+//                            leak-stderr（把 FAKE_CLAUDE_IMAGE_BLOCKS 第一塊的 src 寫到 stderr 後以 2 結束）
+//   FAKE_CLAUDE_HOLD_FILE／FAKE_CLAUDE_DELAY_MS 同其他模式（印 init 之後、結果之前等）
+// 錯誤的結構（schema-*）：第一塊的 box 超出圖片右邊界，dst 帶 FAKE_CLAUDE_BAD_TEXT（預設 QZBADOUT）。
+async function imageMain() {
+  let buf = '';
+  let firstLine = null;
+  let gotFirst;
+  const first = new Promise((r) => { gotFirst = r; });
+  let ended;
+  const stdinEnded = new Promise((r) => { ended = r; });
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (c) => {
+    if (firstLine !== null) return;
+    buf += c;
+    const i = buf.indexOf('\n');
+    if (i !== -1) { firstLine = buf.slice(0, i); gotFirst(firstLine); }
+  });
+  process.stdin.on('end', () => { if (firstLine === null) gotFirst(buf); ended(); });
+  process.stdin.on('error', () => ended());
+  setTimeout(() => process.exit(3), MAX_LIFE_MS).unref();
+
+  const line = await first;
+  let msg = null;
+  try { msg = JSON.parse(line); } catch { msg = null; }
+  const content = msg && msg.type === 'user' && msg.message && Array.isArray(msg.message.content) ? msg.message.content : [];
+  const img = content.find((c) => c && c.type === 'image');
+  const txt = content.find((c) => c && c.type === 'text');
+  if (!img || !img.source || img.source.type !== 'base64' || typeof img.source.data !== 'string' || !txt) {
+    logLaunch({ kind: 'json', task: 'image', bad: true });
+    process.stderr.write('fake: bad image input\n');
+    process.exit(5);
+  }
+  const bytes = Buffer.from(img.source.data, 'base64');
+  const prompt = String(txt.text);
+  const mode = env.FAKE_CLAUDE_MODE || 'ok';
+  const isRetry = prompt.includes(RETRY_MARKER);
+  logLaunch({
+    kind: 'json', task: 'image', mode, prompt, retry: isRetry, mediaType: img.source.media_type,
+    imageBytes: bytes.length, imageSha: require('node:crypto').createHash('sha256').update(bytes).digest('hex').slice(0, 16),
+    contentTypes: content.map((c) => c && c.type),
+    thinkingTokens: env.MAX_THINKING_TOKENS === undefined ? null : env.MAX_THINKING_TOKENS,
+  });
+
+  const out = (s) => process.stdout.write(`${s}\n`);
+  const initBase = {
+    type: 'system', subtype: 'init', cwd: process.cwd(), session_id: 'fake-session',
+    tools: [], mcp_servers: [], model: argValue('--model'), permissionMode: 'dontAsk',
+  };
+  const initSpec = env.FAKE_CLAUDE_IMAGE_INIT || '{}';
+  if (initSpec === 'bad-after-good') {
+    out(JSON.stringify(initBase));
+    out(JSON.stringify({ ...initBase, tools: ['Read'] }));
+  } else if (initSpec !== 'none') {
+    out(JSON.stringify({ ...initBase, ...JSON.parse(initSpec) }));
+  }
+
+  if (mode === 'hang') {
+    const grand = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${MAX_LIFE_MS})`], { stdio: 'ignore', windowsHide: true });
+    if (env.FAKE_CLAUDE_PIDFILE) fs.writeFileSync(env.FAKE_CLAUDE_PIDFILE, `${process.pid}\n${grand.pid}\n`);
+    hangForever();
+    return;
+  }
+  if (env.FAKE_CLAUDE_HOLD_FILE) await waitForFile(env.FAKE_CLAUDE_HOLD_FILE);
+  if (env.FAKE_CLAUDE_DELAY_MS) await sleep(Number(env.FAKE_CLAUDE_DELAY_MS));
+
+  const w = Number((prompt.match(/width=(\d+)/) || [])[1] || 100);
+  const h = Number((prompt.match(/height=(\d+)/) || [])[1] || 100);
+  const good = { blocks: env.FAKE_CLAUDE_IMAGE_BLOCKS ? JSON.parse(env.FAKE_CLAUDE_IMAGE_BLOCKS)
+    : [{ box: [0, 0, Math.min(w, 10), Math.min(h, 10)], dir: 'h', src: '原文', dst: '譯文' }] };
+  const wrong = { blocks: [{ box: [0, 0, w + 50, h], dir: 'h', src: '原文', dst: env.FAKE_CLAUDE_BAD_TEXT || 'QZBADOUT' }] };
+  const result = (fields) => envelope(fields);
+
+  let exitCode = 0;
+  switch (mode) {
+    case 'ok': out(result({ result: JSON.stringify(good) })); break;
+    case 'bad-once': out(result({ result: isRetry ? JSON.stringify(good) : `${env.FAKE_CLAUDE_BAD_TEXT || 'QZBADOUT'} 不是 JSON` })); break;
+    case 'schema-once': out(result({ result: JSON.stringify(isRetry ? good : wrong) })); break;
+    case 'schema-always': out(result({ result: JSON.stringify(wrong) })); break;
+    case 'is-error': out(result({ is_error: true, subtype: 'error_during_execution', result: 'fake failure' })); break;
+    case 'ok-then-exit': out(result({ result: JSON.stringify(good) })); exitCode = 2; break;
+    case 'exit-error': process.stderr.write('fake: something broke\n'); process.exit(2); break;
+    case 'leak-stderr': process.stderr.write(`${good.blocks[0] && good.blocks[0].src} fake stderr\n`); process.exit(2); break;
+    case 'no-newline': process.stdout.write(result({ result: JSON.stringify(good) })); process.exit(0); break;
+    default: process.stderr.write(`unknown mode ${mode}\n`); process.exit(9);
+  }
+  await stdinEnded;
+  logLaunch({ kind: 'image-eof' });
+  process.exit(exitCode);
 }
 
 main();

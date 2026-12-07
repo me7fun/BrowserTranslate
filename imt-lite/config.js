@@ -102,6 +102,13 @@ function defaultConfig() {
       thinking: true,
       blockedSites: [],          // 不使用寫作輔助的網站
     },
+    // 圖片翻譯（滑鼠移到圖片上按「譯」：伺服器照網址下載那一張，交給 claude 辨識與翻譯）。
+    // 模型與時限沿用 models.image、timeouts.image
+    image: {
+      enabled: true,             // false 時 POST /translate/image/submit 回 403 FEATURE_DISABLED
+      minSize: 100,              // 腳本顯示按鈕的最小圖片尺寸（CSS 像素，寬或高小於它就不顯示；32–1000）
+      thinking: false,           // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0；true＝不干預
+    },
     claude: { command: 'auto', argsPrefix: [] },
     // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設關；
     // 打開＝信任能拿到通行碼的本機程式在影片頁執行程式）。設定頁不放開關，只能改 config.json 或 PUT /api/settings。
@@ -361,6 +368,15 @@ function validateSettings(input) {
     checkInt(errors, 'subtitles.bottomPercent', sub.bottomPercent, 0, 40);
     checkSubtitleStyle(errors, 'subtitles.translation', sub.translation);
     checkSubtitleStyle(errors, 'subtitles.source', sub.source);
+  }
+
+  const img = value.image;
+  if (!isPlainObject(img)) {
+    errors.push({ path: 'image', message: '必須是物件' });
+  } else {
+    checkBool(errors, 'image.enabled', img.enabled);
+    checkInt(errors, 'image.minSize', img.minSize, 32, 1000);
+    checkBool(errors, 'image.thinking', img.thinking);
   }
 
   const c = value.claude;

@@ -1,0 +1,307 @@
+'use strict';
+// 圖片翻譯端點（POST /translate/image/submit、/translate/image/poll）的 HTTP 測試：
+// claude 指向假替身（--input-format stream-json 的圖片模式），下載器用 createServer 的 fetchImage 注入（不連網）。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const crypto = require('node:crypto');
+
+const { createServer } = require('../server');
+const { defaultConfig, deepMerge, ISOLATION_FLAGS } = { ...require('../config'), ...require('../claude') };
+const { ImageError } = require('../image-fetch');
+const { imageStats } = require('../image');
+
+const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const SAMPLE = fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.png'));
+const TRUTH = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.truth.json'), 'utf8'));
+const BLOCKS = TRUTH.blocks.map((b, i) => ({ box: b.box, dir: i === 3 || i === 4 ? 'v' : 'h', src: `QZSRC${i}`, dst: `QZDST${i}` }));
+
+let root;
+const allLogs = [];
+const allTokens = [];
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-image-http-')); });
+test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+async function until(cond, label, timeoutMs = 8000) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    if (await cond()) return;
+    if (Date.now() > end) throw new Error(`等待逾時：${label}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+// 下載器替身：behaviors[url] = 'hang'｜Error｜Buffer（預設 SAMPLE）；hang 的會照 signal 中止
+function fakeFetcher(behaviors = {}) {
+  const calls = [];
+  const holds = new Map();
+  const fn = (url, opts) => {
+    calls.push({ url, opts });
+    const b = behaviors[url];
+    return new Promise((resolve, reject) => {
+      const done = (buf) => resolve({ buffer: buf, mediaType: 'image/png', width: 1200, height: 800, bytes: buf.length, host: new URL(url).hostname });
+      if (opts.signal) opts.signal.addEventListener('abort', () => reject(new ImageError('IMAGE_FETCH_ABORTED')), { once: true });
+      if (b === 'hang') { if (!holds.has(url)) holds.set(url, []); holds.get(url).push(() => done(SAMPLE)); return; }
+      if (b instanceof Error) { setImmediate(() => reject(b)); return; }
+      setImmediate(() => done(Buffer.isBuffer(b) ? b : SAMPLE));
+    });
+  };
+  return { fn, calls, release: (url) => { for (const r of holds.get(url) || []) r(); holds.delete(url); } };
+}
+
+async function startServer(t, { env = {}, settings = {}, fetcher = fakeFetcher(), ticketMode = false, submitGraceMs, useRealFetch = false } = {}) {
+  const dir = fs.mkdtempSync(path.join(root, 'srv-'));
+  const configPath = path.join(dir, 'config.json');
+  const token = `QZTOKEN${crypto.randomBytes(24).toString('hex')}`;
+  allTokens.push(token);
+  const cfg = deepMerge(defaultConfig(), { token, ticketMode, claude: { command: process.execPath, argsPrefix: [FAKE] }, ...settings });
+  fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+  const scriptPath = path.join(dir, 'translate.user.js');
+  fs.writeFileSync(scriptPath, '// ==UserScript==\n// @version 1.0.0\n// ==/UserScript==\n');
+  const logFile = path.join(dir, 'fake.log');
+  const logs = [];
+  allLogs.push(logs);
+  const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
+  const srv = await createServer({
+    configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
+    port: 0, log, submitGraceMs, claudeCwd: path.join(dir, 'cwd'),
+    fetchImage: useRealFetch ? undefined : fetcher.fn,
+    childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: 'fake-1.0.0', FAKE_CLAUDE_IMAGE_BLOCKS: JSON.stringify(BLOCKS), ...env },
+  });
+  t.after(() => srv.close());
+  await srv.isolationReady;
+  const s = {
+    srv, port: srv.port, token, logs, fetcher,
+    launches: () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
+      .filter((r) => r.kind === 'json'),
+    req: (opts) => rawRequest(srv.port, opts),
+    auth: (extra = {}) => ({ 'X-Token': token, ...extra }),
+  };
+  s.submit = (b, headers = s.auth()) => s.req({ method: 'POST', path: '/translate/image/submit', headers, body: b });
+  s.poll = (b, headers = s.auth()) => s.req({ method: 'POST', path: '/translate/image/poll', headers, body: b });
+  s.pollUntilDone = async (ticket) => {
+    for (let i = 0; i < 40; i++) {
+      const r = await s.poll({ tickets: [ticket], waitMs: 1000 });
+      assert.equal(r.status, 200, r.text);
+      if (r.json.results[0].status !== 'pending') return r.json.results[0];
+    }
+    throw new Error('取件一直是 pending');
+  };
+  return s;
+}
+
+function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } = {}) {
+  const hdrs = { Host: `127.0.0.1:${port}`, ...headers };
+  let payload = null;
+  if (body !== undefined) {
+    payload = Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+    if (!Object.keys(hdrs).some((k) => k.toLowerCase() === 'content-type')) hdrs['Content-Type'] = 'application/json';
+    hdrs['Content-Length'] = payload.length;
+  }
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: p, headers: hdrs, agent: false });
+    req.on('response', (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let json;
+        try { json = JSON.parse(text); } catch { json = undefined; }
+        resolve({ status: res.statusCode, headers: res.headers, text, json });
+      });
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+let seq = 0;
+const imgUrl = (label = 'p') => `https://img.example.com/QZPATH-${label}-${(seq += 1)}.png?sig=QZQUERY${seq}`;
+const req = (url, extra = {}) => ({ url, targetLang: 'zh-TW', pageOrigin: 'https://page.example/QZPAGEPATH/1?q=QZPAGEQUERY', ...extra });
+
+// ---------------------------------------------------------------------------
+
+test('安全：沒通行碼／錯通行碼 401、Host 不對 403、非 JSON 415、GET 405；都不下載、不啟動 claude', async (t) => {
+  const s = await startServer(t);
+  for (const p of ['/translate/image/submit', '/translate/image/poll']) {
+    const b = p.endsWith('submit') ? req(imgUrl()) : { tickets: ['0'.repeat(24)] };
+    for (const headers of [{}, { 'X-Token': 'wrong' }, { 'Sec-Fetch-Site': 'same-origin', Origin: `http://127.0.0.1:${s.port}` }]) {
+      const r = await s.req({ method: 'POST', path: p, headers, body: b });
+      assert.equal(r.status, 401, `${p} ${JSON.stringify(headers)}`);
+    }
+    assert.equal((await s.req({ method: 'POST', path: p, headers: s.auth({ Host: `evil.com:${s.port}` }), body: b })).status, 403);
+    assert.equal((await s.req({ method: 'POST', path: p, headers: s.auth({ 'Content-Type': 'text/plain' }), body: JSON.stringify(b) })).status, 415);
+    assert.equal((await s.req({ path: p, headers: s.auth() })).status, 405);
+  }
+  assert.equal(s.fetcher.calls.length, 0);
+  assert.equal(s.launches().length, 0);
+});
+
+test('ticketMode=false（預設）時圖片端點照常可用（字幕的交件是 404）；未命中 → 202 號碼牌 → 取件拿到 { width, height, blocks }；claude 參數與輸入正確', async (t) => {
+  const url = imgUrl('miss');
+  const fetcher = fakeFetcher({ [url]: 'hang' });
+  const s = await startServer(t, { fetcher });
+  assert.equal((await s.req({ method: 'POST', path: '/translate/subtitles/submit', headers: s.auth(), body: { cues: [] } })).status, 404);
+  const r = await s.submit(req(url));
+  assert.equal(r.status, 202, r.text);
+  assert.deepEqual(Object.keys(r.json).sort(), ['pollWaitMs', 'status', 'ticket']);
+  const pending = await s.poll({ tickets: [r.json.ticket], waitMs: 0 });
+  assert.equal(pending.json.results[0].status, 'pending');
+  fetcher.release(url);
+  const res = await s.pollUntilDone(r.json.ticket);
+  assert.equal(res.status, 'done');
+  assert.equal(res.cached, false);
+  assert.deepEqual(res.result, { width: 1200, height: 800, blocks: BLOCKS });
+  assert.deepEqual(Object.keys(res).sort(), ['cached', 'result', 'status', 'ticket']);
+  assert.equal(s.fetcher.calls.length, 1);
+  assert.equal(s.fetcher.calls[0].url, url);
+  assert.equal(s.fetcher.calls[0].opts.pageOrigin, 'https://page.example');
+  const [launch] = s.launches().filter((l) => l.task === 'image');
+  assert.deepEqual(launch.argv.slice(0, 8), ['-p', '--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json', '--model', 'opus']);
+  assert.deepEqual(launch.argv.slice(8, 8 + ISOLATION_FLAGS.length), [...ISOLATION_FLAGS]);
+  assert.equal(launch.mediaType, 'image/png');
+  assert.equal(launch.imageBytes, SAMPLE.length);
+  assert.deepEqual(launch.contentTypes, ['image', 'text']);
+  assert.equal(launch.thinkingTokens, '0');
+  assert.match(launch.prompt, /width=1200, height=800/);
+  assert.ok(!launch.prompt.includes('img.example.com') && !launch.prompt.includes('QZ'), '使用者訊息不含網址');
+  assert.ok(s.logs.some((l) => /交件 result=pending cached=- urgent=false held=1 task=image/.test(l)), s.logs.join('\n'));
+  // 歷史紀錄
+  const st = await s.req({ path: '/api/status', headers: s.auth() });
+  assert.equal(st.json.history[0].task, 'image');
+  assert.equal(st.json.history[0].count, 8);
+});
+
+test('快取命中：同網址再交件 → 重新下載、內容快取命中 → 200 done＋X-Cache: HIT（不啟動 claude）；換網址同內容也一樣', async (t) => {
+  const s = await startServer(t, { submitGraceMs: 3000 });
+  const url = imgUrl('hit');
+  const first = await s.submit(req(url));
+  assert.equal(first.status, 200, first.text);
+  assert.equal(first.headers['x-cache'], 'MISS');
+  assert.deepEqual(Object.keys(first.json).sort(), ['result', 'status']);
+  const again = await s.submit(req(url));
+  assert.equal(again.status, 200);
+  assert.equal(again.headers['x-cache'], 'HIT');
+  assert.deepEqual(again.json, { status: 'done', result: first.json.result });
+  assert.equal(s.fetcher.calls.length, 2, '同網址再交件也重新下載');
+  const other = await s.submit(req(imgUrl('hit-other')));
+  assert.equal(other.headers['x-cache'], 'HIT');
+  assert.equal(s.fetcher.calls.length, 3);
+  assert.equal(s.launches().filter((l) => l.task === 'image').length, 1);
+});
+
+test('image.enabled=false → 403 FEATURE_DISABLED（不下載、不佔號碼牌）；PUT /api/settings 打開後即可使用', async (t) => {
+  const s = await startServer(t, { settings: { image: { enabled: false } }, submitGraceMs: 3000 });
+  const r = await s.submit(req(imgUrl()));
+  assert.equal(r.status, 403);
+  assert.deepEqual(r.json, { error: { code: 'FEATURE_DISABLED', message: '圖片翻譯已在設定裡關閉' } });
+  assert.equal(s.fetcher.calls.length, 0);
+  const put = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { image: { enabled: true } } });
+  assert.equal(put.status, 200, put.text);
+  assert.deepEqual(put.json.settings.image, { enabled: true, minSize: 100, thinking: false });
+  assert.equal((await s.submit(req(imgUrl()))).status, 200);
+});
+
+test('請求不合法 → 400；抓不到圖 → IMAGE_FETCH_FAILED 502；真的下載器遇到回送／內網位址 → IMAGE_URL_BLOCKED 400（不連線）', async (t) => {
+  const bad = imgUrl('fail');
+  const s = await startServer(t, { fetcher: fakeFetcher({ [bad]: new ImageError('IMAGE_FETCH_FAILED', 'status=404') }), submitGraceMs: 3000 });
+  for (const b of [{ url: 'ftp://x/QZPATH.png' }, { url: 'http://u:p@x/QZPATH.png' }, {}, { url: imgUrl(), targetLang: 'xx' }, []]) {
+    const r = await s.submit(b);
+    assert.equal(r.status, 400, JSON.stringify(b));
+    assert.ok(!r.text.includes('QZPATH'));
+  }
+  const f = await s.submit(req(bad));
+  assert.equal(f.status, 502);
+  assert.deepEqual(f.json, { error: { code: 'IMAGE_FETCH_FAILED', message: '抓不到這張圖' } });
+  assert.ok(s.logs.some((l) => /result=IMAGE_FETCH_FAILED.* detail=status=404/.test(l)), s.logs.join('\n'));
+
+  const real = await startServer(t, { useRealFetch: true, submitGraceMs: 3000 });
+  for (const url of ['http://127.0.0.1:8787/health', 'http://[::1]/x.png', 'http://169.254.169.254/latest/meta-data/', 'http://2130706433/x.png', 'http://localhost/x.png']) {
+    const r = await real.submit(req(url));
+    assert.equal(r.status, 400, `${url} ${r.text}`);
+    assert.equal(r.json.error.code, 'IMAGE_URL_BLOCKED');
+  }
+});
+
+test('名額：8 筆慢圖佔滿 → 第 9 筆 503 QUEUE_FULL 且不佔號碼牌；同時字幕與網頁的交件照常成功', async (t) => {
+  const behaviors = {};
+  const urls = Array.from({ length: 9 }, (_, i) => imgUrl(`slow${i}`));
+  for (const u of urls) behaviors[u] = 'hang';
+  const fetcher = fakeFetcher(behaviors);
+  // 字幕與網頁的 claude 一律卡住（hold 檔不存在）：交件一定發號碼牌，才看得出號碼牌數
+  const s = await startServer(t, { fetcher, ticketMode: true, env: { FAKE_CLAUDE_HOLD_FILE: path.join(root, `never-${Date.now()}`) } });
+  const tickets = [];
+  for (let i = 0; i < 8; i++) {
+    const r = await s.submit(req(urls[i]));
+    assert.equal(r.status, 202, r.text);
+    tickets.push(r.json.ticket);
+  }
+  assert.ok(s.logs.some((l) => /交件 result=pending cached=- urgent=false held=8 task=image/.test(l)));
+  const full = await s.submit(req(urls[8]));
+  assert.equal(full.status, 503);
+  assert.deepEqual(full.json, { error: { code: 'QUEUE_FULL', message: '進行中的圖片翻譯太多了，請稍後再試' } });
+  assert.equal(imageStats(s.srv.queue).jobs, 8);
+  // 字幕與網頁照常（held 從 8 變 9：第 9 筆圖片沒有佔號碼牌）
+  const sub = await s.req({ method: 'POST', path: '/translate/subtitles/submit', headers: s.auth(), body: { cues: [{ id: 'c1', text: 'こんにちは' }], targetLang: 'zh-TW' } });
+  assert.equal(sub.status, 202, sub.text);
+  assert.ok(s.logs.some((l) => /交件 result=pending cached=- urgent=false held=9$/.test(l)), s.logs.join('\n'));
+  const web = await s.req({ method: 'POST', path: '/translate/webpage/submit', headers: s.auth(), body: { items: [{ id: 'w1', text: 'Hello world' }], targetLang: 'zh-TW' } });
+  assert.equal(web.status, 202, web.text);
+  assert.ok(s.logs.some((l) => /交件 result=pending cached=- urgent=false held=10 task=webpage$/.test(l)), s.logs.join('\n'));
+  // 取件用 drop 丟掉一張 → 取消、名額還回
+  const sig = fetcher.calls[0].opts.signal;
+  const p = await s.poll({ tickets: [tickets[1]], drop: [tickets[0]], waitMs: 0 });
+  assert.equal(p.status, 200);
+  assert.equal(sig.aborted, true, '被丟掉的那張中止下載');
+  await until(() => imageStats(s.srv.queue).jobs === 7, '名額還回');
+  assert.equal((await s.submit(req(urls[8]))).status, 202);
+});
+
+test('隔離：圖片那次 claude 的 init 不合格 → 取件拿到 503 ISOLATION_CHECK_FAILED（啟動自檢照常通過）', async (t) => {
+  const s = await startServer(t, { env: { FAKE_CLAUDE_IMAGE_INIT: '{"tools":["Read"]}' } });
+  const r = await s.submit(req(imgUrl('iso')));
+  assert.equal(r.status, 202, r.text);
+  const res = await s.pollUntilDone(r.json.ticket);
+  assert.equal(res.status, 'error');
+  assert.equal(res.httpStatus, 503);
+  assert.equal(res.error.code, 'ISOLATION_CHECK_FAILED');
+  assert.ok(!JSON.stringify(res).includes('Read'));
+});
+
+test('claude 失敗時錯誤不帶內容（leak-stderr：原文寫在 stderr）→ 固定代碼與訊息', async (t) => {
+  const s = await startServer(t, { env: { FAKE_CLAUDE_MODE: 'leak-stderr' } });
+  const r = await s.submit(req(imgUrl('leak')));
+  const res = r.status === 202 ? await s.pollUntilDone(r.json.ticket) : { status: 'error', httpStatus: r.status, error: r.json.error };
+  assert.equal(res.httpStatus, 502);
+  assert.deepEqual(res.error, { code: 'CLAUDE_EXIT_ERROR', message: 'claude 執行失敗' });
+  assert.ok(!JSON.stringify(res).includes('QZSRC'));
+});
+
+test('關機：有下載卡住的圖片時 close() 照常收尾，下載被中止', async (t) => {
+  const url = imgUrl('shutdown');
+  const fetcher = fakeFetcher({ [url]: 'hang' });
+  const s = await startServer(t, { fetcher });
+  const r = await s.submit(req(url));
+  assert.equal(r.status, 202);
+  await until(() => fetcher.calls.length === 1, '下載中');
+  const t0 = Date.now();
+  await s.srv.close();
+  assert.ok(Date.now() - t0 < 6000);
+  assert.equal(fetcher.calls[0].opts.signal.aborted, true);
+  assert.equal(imageStats(s.srv.queue).jobs, 0);
+});
+
+test('收尾：log 不含完整網址、路徑、查詢字串、網頁路徑、原文／譯文、通行碼', () => {
+  for (const logs of allLogs) {
+    const all = logs.join('\n');
+    for (const m of ['QZPATH', 'QZQUERY', 'QZPAGEPATH', 'QZPAGEQUERY', 'QZSRC', 'QZDST', 'QZTOKEN', 'https://img', 'page.example']) {
+      assert.ok(!all.includes(m), `log 含 ${m}：\n${all}`);
+    }
+    for (const tok of allTokens) assert.ok(!all.includes(tok));
+  }
+});

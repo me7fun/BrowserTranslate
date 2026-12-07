@@ -780,6 +780,162 @@ test('runClaudeJsonStream：中文字與表情符號的位元組被切在兩塊�
   assert.equal(texts.at(-1), JSON.stringify(expected));
 });
 
+// ---------------------------------------------------------------------------
+// 圖片翻譯：runClaudeImageJson（--input-format stream-json、stdin 一行 user 訊息、每次驗 init）
+// ---------------------------------------------------------------------------
+
+const IMG_W = 1200;
+const IMG_H = 800;
+const IMG_BYTES = Buffer.from('89504e470d0a1a0a0000000d49484452000004b000000320', 'hex'); // 只要是位元組就好：假替身不解圖
+const IMG_PROMPT = `請辨識圖片裡的文字並翻譯。width=${IMG_W}, height=${IMG_H}`;
+
+function validateBlocks(data) {
+  if (!data || !Array.isArray(data.blocks)) throw new Error('缺少 blocks 陣列');
+  data.blocks.forEach((b, i) => {
+    if (!Array.isArray(b.box) || b.box.length !== 4) throw new Error(`第 ${i + 1} 塊 box 必須是 4 個數字`);
+    if (b.box[2] > IMG_W || b.box[3] > IMG_H) throw new Error(`第 ${i + 1} 塊 box 超出圖片範圍`);
+  });
+}
+
+function runImage(mode, extra = {}) {
+  const logFile = newLog(`image-${mode}`);
+  const { log, warns } = quietLog();
+  const p = claude.runClaudeImageJson({
+    prompt: IMG_PROMPT, model: 'opus', timeoutMs: 15000, config: CONFIG, validate: validateBlocks,
+    systemPrompt: SYSTEM_PROMPT, log, cwd: cwd(), image: { mediaType: 'image/png', base64: IMG_BYTES.toString('base64') },
+    ...extra,
+    env: { FAKE_CLAUDE_MODE: mode, FAKE_CLAUDE_LOG: logFile, ...(extra.env || {}) },
+  });
+  const rows = () => readLaunches(logFile);
+  return { p, logFile, warns, rows, launches: () => rows().filter((r) => r.kind === 'json'), eofs: () => rows().filter((r) => r.kind === 'image-eof') };
+}
+
+test('buildArgs：inputFormat 只認 stream-json（多帶 --input-format stream-json）；不帶時所有既有路徑的參數逐字不變', () => {
+  const base = { model: 'opus', systemPrompt: 'S' };
+  const tail = ['--model', 'opus', ...ISOLATION_FLAGS, '--system-prompt', 'S'];
+  assert.deepEqual(buildArgs({ ...base, outputFormat: 'stream-json', inputFormat: 'stream-json' }),
+    ['-p', '--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json', ...tail]);
+  for (const v of [undefined, 'json', 'text', 'STREAM-JSON', true]) {
+    assert.deepEqual(buildArgs({ ...base, inputFormat: v }), ['-p', '--output-format', 'json', ...tail], String(v));
+    assert.deepEqual(buildArgs({ ...base, outputFormat: 'stream-json', inputFormat: v }), ['-p', '--output-format', 'stream-json', '--verbose', ...tail], String(v));
+    assert.deepEqual(buildArgs({ ...base, outputFormat: 'stream-json', partial: true, inputFormat: v }),
+      ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', ...tail], String(v));
+  }
+});
+
+test('runClaudeImageJson：正常回傳；參數＝完整隔離旗標＋--input-format stream-json；stdin 一行含圖片與文字；讀到結果行就關 stdin、等行程自己結束', async () => {
+  const s = runImage('ok');
+  const res = await s.p;
+  assert.deepEqual(res.data, { blocks: [{ box: [0, 0, 10, 10], dir: 'h', src: '原文', dst: '譯文' }] });
+  assert.equal(res.retried, false);
+  assert.equal(res.rawEnvelope.subtype, 'success');
+  const [row] = s.launches();
+  assert.deepEqual(row.argv, [
+    '-p', '--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json', '--model', 'opus',
+    '--setting-sources', '', '--safe-mode', '--strict-mcp-config', '--tools', '',
+    '--permission-mode', 'dontAsk', '--no-session-persistence', '--system-prompt', SYSTEM_PROMPT,
+  ]);
+  assert.ok(!row.argv.includes('--json-schema') && !row.argv.includes('--include-partial-messages'));
+  assert.deepEqual(row.contentTypes, ['image', 'text']);
+  assert.equal(row.mediaType, 'image/png');
+  assert.equal(row.imageBytes, IMG_BYTES.length);
+  assert.equal(row.prompt, IMG_PROMPT);
+  assert.equal(s.eofs().length, 1, '假替身等到 stdin 被關掉才結束');
+  assert.equal(await waitGone(row.pid), true);
+  // 環境變數照常傳（思考開關用）
+  const t = runImage('ok', { env: { MAX_THINKING_TOKENS: '0' } });
+  await t.p;
+  assert.equal(t.launches()[0].thinkingTokens, '0');
+});
+
+test('runClaudeImageJson：圖片缺漏或格式不在白名單 → 不啟動、直接丟錯', async () => {
+  for (const image of [undefined, null, {}, { mediaType: 'image/png', base64: '' }, { mediaType: 'image/svg+xml', base64: 'AA==' }, { mediaType: 'image/png', base64: 5 }]) {
+    const s = runImage('ok', { image });
+    await assert.rejects(s.p, (e) => e instanceof ClaudeError && e.code === 'SPAWN_ERROR', JSON.stringify(image));
+    assert.equal(s.launches().length, 0);
+  }
+});
+
+for (const [label, spec] of [
+  ['tools 不空', '{"tools":["Read"]}'],
+  ['mcp_servers 不空', '{"mcp_servers":[{"name":"x","status":"connected"}]}'],
+  ['permissionMode 是 bypassPermissions', '{"permissionMode":"bypassPermissions"}'],
+  ['tools 不是陣列', '{"tools":null}'],
+  ['mcp_servers 缺漏', '{"mcp_servers":"none"}'],
+  ['合格的 init 之後又來一行不合格的', 'bad-after-good'],
+]) {
+  test(`runClaudeImageJson：init ${label} → 立刻結束子程序（不等時限）並丟 ISOLATION_CHECK_FAILED、不重試`, async () => {
+    const t0 = Date.now();
+    // hold 住結果：證明是看到 init 就結束，而不是等到結果行或時限
+    const hold = path.join(root, `img-init-hold-${Date.now()}-${Math.random()}`);
+    const s = runImage('ok', { timeoutMs: 20000, env: { FAKE_CLAUDE_IMAGE_INIT: spec, FAKE_CLAUDE_HOLD_FILE: hold } });
+    await assert.rejects(s.p, (e) => e instanceof ClaudeError && e.code === 'ISOLATION_CHECK_FAILED' && e.status === 503 && e.retried === false);
+    // 結果被 hold 住、拿到的是 ISOLATION_CHECK_FAILED（不是 TIMEOUT）已證明是看到 init 就結束；這裡只確認沒等到時限
+    assert.ok(Date.now() - t0 < 18000, `花了 ${Date.now() - t0}ms`);
+    assert.equal(s.launches().length, 1);
+    assert.equal(await waitGone(s.launches()[0].pid), true, '子程序已結束');
+  });
+}
+
+test('runClaudeImageJson：沒有 init 就出現結果行 → ISOLATION_CHECK_FAILED；結果行沒換行（stdout 結尾補讀）也一樣不採信；有合格 init 時結尾補讀照常可用', async () => {
+  const a = runImage('ok', { env: { FAKE_CLAUDE_IMAGE_INIT: 'none' } });
+  await assert.rejects(a.p, (e) => e.code === 'ISOLATION_CHECK_FAILED');
+  const b = runImage('no-newline', { env: { FAKE_CLAUDE_IMAGE_INIT: 'none' } });
+  await assert.rejects(b.p, (e) => e.code === 'ISOLATION_CHECK_FAILED');
+  const c = runImage('no-newline');
+  assert.deepEqual((await c.p).data.blocks.length, 1);
+  for (const x of [a, b, c]) assert.equal(x.launches().length, 1);
+});
+
+test('runClaudeImageJson：結果行之後結束碼非 0 → CLAUDE_EXIT_ERROR（stdin 已關、不重試）；非 0／is_error 各自分類', async () => {
+  const s = runImage('ok-then-exit');
+  await assert.rejects(s.p, (e) => e.code === 'CLAUDE_EXIT_ERROR' && e.retried === false);
+  assert.equal(s.launches().length, 1);
+  assert.equal(s.eofs().length, 1, '結果行之後 stdin 已被關掉');
+  await assert.rejects(runImage('exit-error').p, (e) => e.code === 'CLAUDE_EXIT_ERROR' && /something broke/.test(e.message));
+  await assert.rejects(runImage('is-error').p, (e) => e.code === 'CLAUDE_EXIT_ERROR');
+});
+
+test('runClaudeImageJson：結構不合格 → 帶固定提示重試一次（圖片照送、重試提示不含壞輸出）；兩次都不合格 → SCHEMA_MISMATCH', async () => {
+  const s = runImage('schema-once');
+  const res = await s.p;
+  assert.equal(res.retried, true);
+  const rows = s.launches();
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((r) => r.retry), [false, true]);
+  assert.equal(rows[1].imageBytes, IMG_BYTES.length, '重試時圖片照送');
+  assert.equal(rows[1].imageSha, rows[0].imageSha);
+  assert.deepEqual(rows[1].contentTypes, ['image', 'text']);
+  assert.ok(rows[1].prompt.startsWith(IMG_PROMPT));
+  assert.match(rows[1].prompt, /第 1 塊 box 超出圖片範圍/);
+  assert.ok(!rows[1].prompt.includes('QZBADOUT'), '重試提示不帶模型輸出');
+  assert.equal(s.eofs().length, 2);
+  await assert.rejects(runImage('schema-always').p, (e) => e.code === 'SCHEMA_MISMATCH' && e.retried === true);
+  const b = runImage('bad-once');
+  assert.equal((await b.p).retried, true);
+  assert.ok(!b.launches()[1].prompt.includes('QZBADOUT'));
+});
+
+test('runClaudeImageJson：逾時 → TIMEOUT，子程序與孫行程都被終止；關機中止（signal）→ SHUTTING_DOWN', async () => {
+  const pidFile = path.join(root, 'image-hang.pids');
+  await assert.rejects(runImage('hang', { timeoutMs: 1500, env: { FAKE_CLAUDE_PIDFILE: pidFile } }).p, (e) => e.code === 'TIMEOUT');
+  const pids = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
+  pids.forEach((x) => allPids.add(x));
+  for (const pid of pids) assert.equal(await waitGone(pid), true, `pid ${pid} 已結束`);
+
+  const hold = path.join(root, `image-abort-hold-${Date.now()}`);
+  const ctl = new AbortController();
+  const s = runImage('ok', { signal: ctl.signal, env: { FAKE_CLAUDE_HOLD_FILE: hold } });
+  const end = Date.now() + 8000;
+  while (s.launches().length === 0) {
+    if (Date.now() > end) throw new Error('等不到啟動');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  ctl.abort();
+  await assert.rejects(s.p, (e) => e.code === 'SHUTTING_DOWN');
+  assert.equal(await waitGone(s.launches()[0].pid), true);
+});
+
 test('收尾：所有假替身與孫行程都已結束', async () => {
   for (const f of allLogs) readLaunches(f);
   assert.ok(allPids.size > 10);

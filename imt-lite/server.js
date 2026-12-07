@@ -30,6 +30,7 @@ const {
 const { translateInput } = require('./input');
 const { writeText } = require('./write');
 const { createTicketTable, TICKET_ID_RE } = require('./tickets');
+const { translateImage, validateImageRequest } = require('./image');
 
 const SHUTDOWN_WAIT_MS = 5000;
 const STATUS_BY_CODE = { QUEUE_FULL: 503, SHUTTING_DOWN: 503, ISOLATION_CHECK_FAILED: 503 };
@@ -221,6 +222,7 @@ async function createServer(options = {}) {
     ticketLimits,                     // 只供測試：號碼牌表的上限與時間（見 tickets.js）
     submitGraceMs = SUBMIT_GRACE_MS,  // 只供測試覆寫；正式固定 100
     selectionStreamLimits,            // 只供測試：反白串流訂閱表的上限與時間（見 selection.js 的 STREAM_LIMITS）
+    fetchImage: injectedFetchImage,   // 只供測試：替換圖片下載器（正式用 image-fetch.js 的 fetchImage）
   } = options;
 
   const { config, created } = await loadOrCreateConfig(configPath);
@@ -322,6 +324,8 @@ async function createServer(options = {}) {
   const inputDeps = { store, queue, log, ensureIsolation, claudeOptions };
   // 寫作輔助同理：草稿與參考內容不落地、不進翻譯紀錄
   const writeDeps = { store, queue, log, ensureIsolation, claudeOptions };
+  // 圖片翻譯：同字幕（有快取、有紀錄），多一個下載器（沒注入時 image.js 用 image-fetch.js 的 fetchImage）
+  const imageDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage: injectedFetchImage };
 
   // ---- 路由 ----
   let listeningPort = 0;
@@ -563,12 +567,13 @@ async function createServer(options = {}) {
 
   // 建一組交件／取件處理器。號碼牌表是同一張，但每份只看得到自己種類的號碼牌
   // （別種類的號碼牌在取件裡回 unknown，drop／urgent 也不會動到它）。
-  //   kind：種類標記（'subtitles'｜'webpage'）
+  //   kind：種類標記（'subtitles'｜'webpage'｜'image'）
   //   validate(body)：同步端點的欄位驗證，不合法丟 HttpError（400／413）
   //   translate(body, deps, { urgent })：回傳 { promise, cancel, promote }；promise 成功值帶 [resultField] 與 cached
-  //   resultField：回應裡放結果的欄位名（'cues'｜'items'）
+  //   resultField：回應裡放結果的欄位名（'cues'｜'items'｜'result'）
   //   logSuffix：附在交件／取件 log 行尾的標記（字幕為空字串，log 與抽出前逐字相同）
-  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '' }) {
+  //   deps：交給 translate 的依賴（預設 subtitleDeps：字幕與網頁不傳，行為不變；圖片傳 imageDeps）
+  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '', deps = subtitleDeps }) {
     const table = tickets.forKind(kind);
     const logSubmit = (result, extra = '') => {
       log.info(`[imt-lite] ${ts()} 交件 result=${result}${extra} held=${tickets.stats().total}${logSuffix}`);
@@ -603,7 +608,7 @@ async function createServer(options = {}) {
       }
       let outcome;
       try {
-        job = translate(translateBody, subtitleDeps, { urgent });
+        job = translate(translateBody, deps, { urgent });
         outcome = await settleWithin(job.promise, submitGraceMs);
       } catch (err) {
         slot.release();
@@ -684,6 +689,12 @@ async function createServer(options = {}) {
   });
   const webpageTickets = makeTicketHandlers({
     kind: 'webpage', validate: validateWebpageRequest, translate: translateWebpage, resultField: 'items', logSuffix: ' task=webpage',
+  });
+  // 圖片翻譯：只有交件／取件（沒有同步端點），不受 ticketMode 開關影響（不在 TICKET_PATHS）。
+  // 交件 200 { status:'done', result: { width, height, blocks } }｜202 號碼牌；取件的 done 結果帶 result 與 cached。
+  // 名額滿（8 筆進行中）、開關關著、請求不合法：translateImage 同步丟錯，交件當場還回號碼牌位置。
+  const imageTickets = makeTicketHandlers({
+    kind: 'image', validate: validateImageRequest, translate: translateImage, resultField: 'result', logSuffix: ' task=image', deps: imageDeps,
   });
 
   // 人名對照表：結構與 handleTranslateSubtitles 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）
@@ -906,6 +917,8 @@ async function createServer(options = {}) {
     '/translate/selection/start': { POST: handleSelectionStart },
     '/translate/selection/poll': { POST: handleSelectionPoll },
     '/translate/selection/cancel': { POST: handleSelectionCancel },
+    '/translate/image/submit': { POST: imageTickets.submit },
+    '/translate/image/poll': { POST: imageTickets.poll },
     '/translate/input': { POST: handleTranslateInput },
     '/translate/glossary': { POST: handleTranslateGlossary },
     '/write': { POST: handleWrite },

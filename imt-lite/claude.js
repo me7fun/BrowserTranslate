@@ -173,8 +173,9 @@ function resolveClaudeCommand(config, deps = {}) {
 // ---------------------------------------------------------------------------
 
 // partial：只有 stream-json 才有意義——多帶 --include-partial-messages（逐字的 stream_event）。
-// 隔離自檢與 json 路徑都不傳，參數逐字不變。
-function buildArgs({ model, systemPrompt, jsonSchema, outputFormat = 'json', partial = false }) {
+// inputFormat：只認 'stream-json'——多帶 --input-format stream-json（stdin 改成一行一則 JSON 訊息，圖片翻譯用）。
+// 隔離自檢、json 路徑與其他 stream-json 呼叫都不傳這兩個，參數逐字不變。
+function buildArgs({ model, systemPrompt, jsonSchema, outputFormat = 'json', partial = false, inputFormat }) {
   if (!ALLOWED_MODELS.includes(model)) throw new ClaudeError('SPAWN_ERROR', `不允許的模型：${model}`);
   if (typeof systemPrompt !== 'string' || systemPrompt === '') throw new ClaudeError('SPAWN_ERROR', '缺少系統提示');
   const args = ['-p', '--output-format', outputFormat];
@@ -182,6 +183,7 @@ function buildArgs({ model, systemPrompt, jsonSchema, outputFormat = 'json', par
     args.push('--verbose');
     if (partial === true) args.push('--include-partial-messages');
   }
+  if (inputFormat === 'stream-json') args.push('--input-format', 'stream-json');
   args.push('--model', model, ...ISOLATION_FLAGS, '--system-prompt', systemPrompt);
   if (jsonSchema) args.push('--json-schema', JSON.stringify(jsonSchema));
   return args;
@@ -379,10 +381,13 @@ async function killTree(child, {
 
 // 啟動一次子程序並收集輸出。永不 reject，回傳 { kind, ... }：
 //   kind: 'exit' | 'spawn-error' | 'timeout' | 'overflow' | 'abort' | 'stopped'
+// keepStdinOpen（預設 false）：false＝寫完 input 就關 stdin（原本的行為）；true＝寫完不關，
+//   onLine 改收兩個參數 (line, { closeStdin })，由呼叫端決定何時關（圖片翻譯讀到結果行才關）。
+//   不關也不會卡住：時限、中止、輸出過大照樣會結束子程序。
 function spawnOnce({
   resolved, args, input = '', timeoutMs, killTree: killFn = killTree, log = defaultLog,
   signal, env, track, maxOutputBytes = MAX_OUTPUT_BYTES, closeWaitMs = CLOSE_WAIT_MS,
-  cwd, onLine,
+  cwd, onLine, keepStdinOpen = false,
 }) {
   return new Promise((resolve) => {
     if (signal && signal.aborted) { resolve({ kind: 'abort' }); return; }
@@ -414,6 +419,13 @@ function spawnOnce({
     // 各塊各自 toString 會變成替代字元。全部收完再解的 stdout 不受影響。
     const decoder = onLine ? new StringDecoder('utf8') : null;
     let stopValue;
+    let stdinClosed = false;
+    const closeStdin = () => {
+      if (stdinClosed) return;
+      stdinClosed = true;
+      try { child.stdin.end(); } catch { /* 子程序已結束 */ }
+    };
+    const lineCtl = keepStdinOpen === true ? { closeStdin } : null;
     if (track && child.pid) track.add(child);
     const closed = new Promise((r) => child.once('close', (code, sig) => r({ code, sig })));
 
@@ -458,7 +470,7 @@ function spawnOnce({
           lineBuf = lineBuf.slice(idx + 1);
           from = 0;
           if (!line) continue;
-          const v = onLine(line);
+          const v = lineCtl ? onLine(line, lineCtl) : onLine(line);
           if (v !== undefined) { stopValue = v; terminate('stopped'); return; }
         }
       }
@@ -476,7 +488,10 @@ function spawnOnce({
         stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
     });
 
-    if (child.pid) child.stdin.end(input, 'utf8');
+    if (child.pid) {
+      if (lineCtl) child.stdin.write(input, 'utf8');
+      else child.stdin.end(input, 'utf8');
+    }
   });
 }
 
@@ -666,15 +681,88 @@ async function runClaudeJsonStream(opts) {
   });
 }
 
-// runClaudeJson／runClaudeJsonStream 共用的「最多兩次、總時限、錯誤分類」迴圈。
+// 圖片翻譯每次呼叫都要驗的 init（啟動時的 checkIsolation 用的是另一種輸入格式，涵蓋不到這條路）。
+// 回 null＝合格；否則回不通過的原因（給 log／錯誤訊息；不含任何模型輸出）。順序同 checkIsolation。
+function imageInitProblem(msg) {
+  if (!Array.isArray(msg.tools)) return '初始化訊息沒有工具清單';
+  if (msg.tools.length > 0) return `子程序拿得到 ${msg.tools.length} 個工具（應為 0）`;
+  if (!Array.isArray(msg.mcp_servers)) return '初始化訊息沒有 MCP 伺服器清單';
+  if (msg.mcp_servers.length > 0) return `子程序連上 ${msg.mcp_servers.length} 個 MCP 伺服器（應為 0）`;
+  if (msg.permissionMode === 'bypassPermissions') return '權限模式是「略過確認」（bypassPermissions）';
+  return null;
+}
+
+const IMAGE_MEDIA_TYPES = Object.freeze(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+// 圖片翻譯：與 runClaudeJson 相同的重試、時限、錯誤代碼，差別——
+//   - 引數：旗標整組不動，多帶 --input-format stream-json（輸出 stream-json＋--verbose，不帶 --include-partial-messages、不帶 --json-schema）。
+//   - stdin 寫一行 user 訊息（圖片 base64 區塊＋文字區塊）＋換行，先不關；讀到 type:"result" 那行才關 stdin，
+//     等行程自己結束才結算（結束碼非 0 一律 CLAUDE_EXIT_ERROR）。重試時圖片照送，文字換成帶固定提示的重試版。
+//   - 每次啟動都在 init 那一行驗隔離（tools 空、mcp_servers 空、permissionMode 不是 bypassPermissions）：
+//     不合格立刻結束子程序並丟 ISOLATION_CHECK_FAILED（不重試）；這次啟動沒看到合格的 init 就不採信結果行
+//    （結果行先於合格 init 出現 → 立刻結束；行程以 0 結束卻沒有合格 init → ISOLATION_CHECK_FAILED）。
+// image：{ mediaType（IMAGE_MEDIA_TYPES 其中之一）, base64（非空字串）}；其餘參數同 runClaudeJson（不收 jsonSchema）。
+async function runClaudeImageJson(opts) {
+  const { model, systemPrompt, validate, image } = opts;
+  if (!image || !IMAGE_MEDIA_TYPES.includes(image.mediaType) || typeof image.base64 !== 'string' || image.base64 === '') {
+    throw new ClaudeError('SPAWN_ERROR', '圖片翻譯缺少圖片或圖片格式不支援');
+  }
+  const imageBlock = { type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.base64 } };
+  return runAttempts(opts, {
+    makeArgs: () => buildArgs({ model, systemPrompt, outputFormat: 'stream-json', inputFormat: 'stream-json' }),
+    makeInput: (text) => `${JSON.stringify({
+      type: 'user',
+      message: { role: 'user', content: [imageBlock, { type: 'text', text }] },
+    })}\n`,
+    keepStdinOpen: true,
+    newAttempt: () => {
+      let initOk = false;   // 這次啟動看過合格的 init（每次啟動重來）
+      let problem = null;
+      let resultLine = null;
+      return {
+        onLine: (line, ctl) => {
+          let msg;
+          try { msg = JSON.parse(line); } catch { return undefined; }
+          if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return undefined;
+          if (msg.type === 'system' && msg.subtype === 'init') {
+            const p = imageInitProblem(msg);
+            if (p) { initOk = false; problem = p; return { isolation: p }; } // 回非 undefined → spawnOnce 立刻結束子程序
+            initOk = true;
+            return undefined;
+          }
+          if (msg.type === 'result') {
+            if (!initOk) { problem = '沒有讀到合格的初始化訊息就出現結果'; return { isolation: problem }; }
+            resultLine = msg;
+            if (ctl) ctl.closeStdin();
+          }
+          return undefined;
+        },
+        interpret: (r) => {
+          const isolationFailed = (why) => ({ ok: false, retryable: false, code: 'ISOLATION_CHECK_FAILED',
+            message: `圖片翻譯的隔離檢查不通過，已結束 claude 子程序：${why}` });
+          if (r.kind === 'stopped') return isolationFailed(problem || '初始化訊息不合格');
+          // 結束碼非 0 先判（CLAUDE_EXIT_ERROR，與其他路徑相同）；結果都不採信
+          if (r.code !== 0) return interpretStreamExit(r, null, validate);
+          // 擋在 interpretStreamExit 之前：它會從 stdout 結尾補讀沒有換行的結果行，那一行沒經過上面的 init 檢查
+          if (!initOk) return isolationFailed('沒有讀到合格的初始化訊息');
+          return interpretStreamExit(r, resultLine, validate);
+        },
+      };
+    },
+  });
+}
+
+// runClaudeJson／runClaudeJsonStream／runClaudeImageJson 共用的「最多兩次、總時限、錯誤分類」迴圈。
 //   makeArgs()：解析啟動方式之後才組引數（錯誤的先後順序與原本相同）
 //   newAttempt()：每次啟動前呼叫，回 { onLine, interpret(r) }
+//   makeInput(prompt)（選填）：把這次的文字提示包成寫進 stdin 的內容；沒給＝文字提示原樣寫入
+//   keepStdinOpen（選填，預設 false）：交給 spawnOnce（見該處說明）
 async function runAttempts({
   prompt, timeoutMs, config,
   resolveCommand = resolveClaudeCommand,
   killTree: killFn = killTree, log = defaultLog, signal, env, track,
   maxOutputBytes, closeWaitMs, cwd,
-}, { makeArgs, newAttempt }) {
+}, { makeArgs, newAttempt, makeInput, keepStdinOpen = false }) {
   const started = Date.now();
   const deadline = started + timeoutMs;
   let resolved;
@@ -699,8 +787,8 @@ async function runAttempts({
 
     const run = newAttempt();
     const r = await spawnOnce({
-      resolved, args, input: currentPrompt, timeoutMs: remaining, killTree: killFn, log, signal, env, track,
-      maxOutputBytes, closeWaitMs, cwd, onLine: run.onLine,
+      resolved, args, input: makeInput ? makeInput(currentPrompt) : currentPrompt, timeoutMs: remaining,
+      killTree: killFn, log, signal, env, track, maxOutputBytes, closeWaitMs, cwd, onLine: run.onLine, keepStdinOpen,
     });
 
     switch (r.kind) {
@@ -856,6 +944,8 @@ module.exports = {
   spawnOnce,
   runClaudeJson,
   runClaudeJsonStream,
+  runClaudeImageJson,
+  IMAGE_MEDIA_TYPES,
   getClaudeVersion,
   ISOLATION_REASON_CODES,
   checkIsolation,
