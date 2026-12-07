@@ -915,7 +915,7 @@ test('模型：用途清單和 config.js 的 TASKS 相同（含 webpage）；網
   assert.ok(m, '找不到模型用途清單');
   const tasks = JSON.parse(m[1].replace(/'/g, '"'));
   assert.ok(tasks.includes('webpage'));
-  assert.deepEqual([...tasks].sort(), [...config.TASKS].sort());
+  assert.deepEqual([...tasks].sort(), [...config.TASKS].filter((t) => t !== 'input').sort()); // input 那一列第 2 批才加（加了就拿掉這個 filter）
   for (const task of tasks) {
     markupTag(`slot-m-${task}`);
     markupTag(`lbl-m-${task}`);

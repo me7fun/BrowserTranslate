@@ -27,6 +27,12 @@
 //   {kind:"word", translation:"譯:"+text, reading:"讀:"+text, senses:[{pos:"名詞", meaning:"義:"+text}]}；
 //   有空白 → {kind:"text", translation:"譯:"+text}。schema 模式的錯誤輸出是 senses 4 項的 word。
 //   啟動紀錄另記 task:"selection" 與子行程看到的 MAX_THINKING_TOKENS（thinkingTokens，沒有時 null）。
+// 輸入框翻譯請求（<input> 的形狀與反白相同，靠使用者訊息第一行的「使用者在網頁輸入框」分辨；只看第一行，
+//   text 裡出現這幾個字也不會被誤認）：正常輸出 {translation:"譯:"+text, sameLang:false}；
+//   schema 模式的錯誤輸出缺 sameLang。啟動紀錄另記 task:"input" 與 thinkingTokens。
+//   輸入框專用模式（其他請求照 ok 回）：same-lang＝回 sameLang:true 但 translation 被改過（原文＋「。」）；
+//   too-long-once／too-long-always＝譯文長度剛好超過「原文 × LENGTH_RATIO + LENGTH_SLACK」（第一次／每次；常數引用 input.js）；
+//   long-edge＝譯文長度剛好等於這個上限（上限本身合法）。
 // 外流測試（任何請求都適用）：把輸入的第一段文字（items／cues／speakers 的第一筆；反白請求是 text＋context）放在輸出最前面——
 //   leak-stderr：寫到 stderr 後以結束碼 2 結束；leak-result：is_error 外殼的 result；
 //   leak-json：result 是以它開頭的非 JSON（兩次都是）；leak-envelope：stdout 直接輸出、不是外殼。
@@ -102,9 +108,15 @@ function isSelectionRequest(prompt) {
   return typeof input.text === 'string' && !('items' in input) && !('cues' in input) && !('speakers' in input);
 }
 
+// 輸入框請求：<input> 形狀同反白（有字串 text），使用者訊息第一行（固定的指示文字）提到輸入框
+function isInputRequest(prompt) {
+  return isSelectionRequest(prompt) && prompt.split('\n')[0].includes('使用者在網頁輸入框');
+}
+
 // 外流測試用：輸入的第一段文字
 function firstInputText(prompt) {
   const input = parseInput(prompt);
+  if (isInputRequest(prompt)) return input.text;
   if (isSelectionRequest(prompt)) return typeof input.context === 'string' ? `${input.text} ${input.context}` : input.text;
   const list = input.items || input.cues || input.speakers || [];
   const first = list[0];
@@ -176,9 +188,12 @@ async function main() {
   const glossaryReq = isGlossaryRequest(prompt);
   const mode = glossaryReq ? glossaryMode() : (env.FAKE_CLAUDE_MODE || 'ok');
   const webpageReq = !glossaryReq && isWebpageRequest(prompt);
-  const selectionReq = !glossaryReq && !webpageReq && isSelectionRequest(prompt);
-  const selectionLog = selectionReq ? { task: 'selection', thinkingTokens: env.MAX_THINKING_TOKENS === undefined ? null : env.MAX_THINKING_TOKENS } : {};
-  logLaunch({ kind: 'json', mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}), ...selectionLog });
+  const inputReq = !glossaryReq && !webpageReq && isInputRequest(prompt);
+  const selectionReq = !glossaryReq && !webpageReq && !inputReq && isSelectionRequest(prompt);
+  const thinkingTokens = env.MAX_THINKING_TOKENS === undefined ? null : env.MAX_THINKING_TOKENS;
+  const selectionLog = selectionReq ? { task: 'selection', thinkingTokens } : {};
+  const inputLog = inputReq ? { task: 'input', thinkingTokens } : {};
+  logLaunch({ kind: 'json', mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}), ...selectionLog, ...inputLog });
 
   if (mode === 'hang') {
     const grand = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${MAX_LIFE_MS})`], { stdio: 'ignore', windowsHide: true });
@@ -196,6 +211,9 @@ async function main() {
   let wrongIds;
   let emptyFirst = null;
   let blankFirst = null;
+  let sameLangAltered = null;
+  let tooLong = null;
+  let longEdge = null;
   if (glossaryReq) {
     const speakers = parseInput(prompt).speakers;
     good = { entries: speakers.map((s) => ({ source: s, target: `名${String(s).replace(/[（）()]/g, '')}` })) };
@@ -206,6 +224,15 @@ async function main() {
     wrongIds = { items: items.map((it, i) => ({ id: `${it.id}-x${i}`, text: 'x' })) };
     emptyFirst = { items: good.items.map((it, i) => (i === 0 ? { id: it.id, text: '' } : it)) };
     blankFirst = { items: good.items.map((it, i) => (i === 0 ? { id: it.id, text: ' \n\t ' } : it)) };
+  } else if (inputReq) {
+    const text = parseInput(prompt).text;
+    good = { translation: `譯:${text}`, sameLang: false };
+    wrongIds = { translation: `譯:${text}` }; // 缺 sameLang
+    sameLangAltered = { translation: `${text}。`, sameLang: true };
+    const { LENGTH_RATIO, LENGTH_SLACK } = require('../../input'); // 只有輸入框請求才載入
+    const limit = text.length * LENGTH_RATIO + LENGTH_SLACK;
+    tooLong = { translation: 'L'.repeat(limit + 1), sameLang: false };
+    longEdge = { translation: 'E'.repeat(limit), sameLang: false };
   } else if (selectionReq) {
     const text = parseInput(prompt).text;
     good = /\s/.test(text)
@@ -233,6 +260,10 @@ async function main() {
     case 'empty-once': respondData(isRetry || !emptyFirst ? good : emptyFirst); break;
     case 'blank-once': respondData(isRetry || !blankFirst ? good : blankFirst); break;
     case 'empty-always': respondData(emptyFirst || good); break;
+    case 'same-lang': respondData(sameLangAltered || good); break;
+    case 'too-long-once': respondData(isRetry || !tooLong ? good : tooLong); break;
+    case 'too-long-always': respondData(tooLong || good); break;
+    case 'long-edge': respondData(longEdge || good); break;
     case 'fence': process.stdout.write(envelope({ result: '```json\n' + JSON.stringify(good) + '\n```' })); break;
     case 'exit-error': process.stderr.write('fake: something broke\n'); process.exit(2); break;
     case 'is-error': process.stdout.write(envelope({ is_error: true, subtype: 'error_during_execution', result: 'fake failure' })); break;

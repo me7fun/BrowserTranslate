@@ -11,10 +11,12 @@ const TARGET_LANGS = Object.freeze(['zh-TW', 'zh-CN', 'en', 'ja', 'ko']);
 const THEMES = Object.freeze(['auto', 'light', 'dark']);
 const DISPLAY_MODES = Object.freeze(['dual', 'translation']);
 const TRANSLATION_ORDERS = Object.freeze(['translation-first', 'source-first']);
-const TASKS = Object.freeze(['webpage', 'selection', 'subtitles', 'image', 'live']);
+const TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles', 'image', 'live']);
 const WEBPAGE_SCOPES = Object.freeze(['main', 'main-and-sidebar', 'all']);
 const BALL_SIDES = Object.freeze(['left', 'right']);
 const SELECTION_TRIGGERS = Object.freeze(['click', 'hover', 'direct']); // 反白翻譯的觸發方式
+// 輸入框翻譯的快捷鍵（'off'＝不用快捷鍵）。刻意不含網頁翻譯已占用的 Alt+A
+const INPUT_SHORTCUTS = Object.freeze(['Alt+I', 'Alt+K', 'Alt+U', 'Alt+Shift+I', 'Ctrl+Shift+I', 'off']);
 const UI_LANGS = Object.freeze(['zh-TW', 'en', 'ja']); // 設定頁的介面語言
 
 // config.json 的預設內容（token 於建檔時另外產生）
@@ -26,8 +28,8 @@ function defaultConfig() {
     // 字幕「交件／取件」端點的總開關（只在 config.json 或 PUT /api/settings 改，設定頁不顯示）。
     // false 時兩個端點回 404，新腳本自動退回同步送法。
     ticketMode: false,
-    timeouts: { webpage: 60, selection: 30, subtitles: 180, image: 120, live: 60 },
-    models: { webpage: 'haiku', selection: 'haiku', subtitles: 'sonnet', image: 'opus', live: 'haiku' },
+    timeouts: { webpage: 60, selection: 30, input: 30, subtitles: 180, image: 120, live: 60 },
+    models: { webpage: 'haiku', selection: 'haiku', input: 'haiku', subtitles: 'sonnet', image: 'opus', live: 'haiku' },
     general: {
       targetLang: 'zh-TW',
       uiLang: 'zh-TW',
@@ -71,6 +73,14 @@ function defaultConfig() {
       blockedSites: [],          // 不使用反白翻譯的網站
       translateSameLang: false,  // 選取文字已是目標語言時也翻譯
       thinking: false,           // 翻譯前要不要讓模型先思考（同 webpage.thinking）
+    },
+    // 輸入框翻譯（在輸入框打的字原地換成譯文；伺服器不寫快取、不記翻譯紀錄）
+    input: {
+      enabled: true,
+      targetLang: 'en',          // 沒寫 /lang 時翻成這個語言
+      triggerSpaces: true,       // 快速連按三下空白鍵觸發
+      shortcut: 'Alt+I',         // INPUT_SHORTCUTS 其中之一；'off'＝不用快捷鍵
+      blockedSites: [],          // 不使用輸入框翻譯的網站
     },
     claude: { command: 'auto', argsPrefix: [] },
     // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設關；
@@ -156,7 +166,7 @@ function checkSubtitleStyle(errors, prefix, obj) {
   checkInt(errors, `${prefix}.bgOpacity`, obj.bgOpacity, 0, 100);
 }
 
-// 網站清單（general.disabledSites、floatingBall.hiddenSites、selection.blockedSites 共用）：每筆去頭尾空白後非空、
+// 網站清單（general.disabledSites、floatingBall.hiddenSites、selection.blockedSites、input.blockedSites 共用）：每筆去頭尾空白後非空、
 // 不超過 256 字元，去重後最多 500 筆。陣列本身合法時回傳正規化後的清單（個別項目有錯也回傳，
 // 錯誤已記進 errors、整份設定不會被採用）；不是陣列回 null。
 function checkSiteList(errors, pathStr, list) {
@@ -262,6 +272,18 @@ function validateSettings(input) {
     if (blocked) sel.blockedSites = blocked;
     checkBool(errors, 'selection.translateSameLang', sel.translateSameLang);
     checkBool(errors, 'selection.thinking', sel.thinking);
+  }
+
+  const inp = value.input;
+  if (!isPlainObject(inp)) {
+    errors.push({ path: 'input', message: '必須是物件' });
+  } else {
+    checkBool(errors, 'input.enabled', inp.enabled);
+    checkEnum(errors, 'input.targetLang', inp.targetLang, TARGET_LANGS);
+    checkBool(errors, 'input.triggerSpaces', inp.triggerSpaces);
+    checkEnum(errors, 'input.shortcut', inp.shortcut, INPUT_SHORTCUTS);
+    const blocked = checkSiteList(errors, 'input.blockedSites', inp.blockedSites);
+    if (blocked) inp.blockedSites = blocked;
   }
 
   const sub = value.subtitles;
@@ -457,6 +479,7 @@ module.exports = {
   WEBPAGE_SCOPES,
   BALL_SIDES,
   SELECTION_TRIGGERS,
+  INPUT_SHORTCUTS,
   UI_LANGS,
   ConfigError,
   defaultConfig,
