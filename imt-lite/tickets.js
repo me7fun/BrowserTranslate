@@ -7,6 +7,10 @@
 // - 結果保存 RESULT_TTL_MS；還在等的超過 ORPHAN_MS 沒人問（touch）就當成 drop。每 SWEEP_MS 掃一次。
 // - 滿載時淘汰順序：已結束且已被領過的（最舊先）→ 已結束沒被領過的（最舊先）；還在等的不淘汰。
 // 號碼牌 id 是秘密等級的隨機值：呼叫端的 log 只印數量，不印 id。
+// 種類（kind）：issue(job) 的 job.kind 記在號碼牌上（沒給是 null）。forKind(kind) 回傳只看得到
+// 該種類號碼牌的同一張表：別種類的號碼牌在 wait／drop／promote／touch／peek／markCollected
+// 裡一律當作不認得（unknown），不會被取消、升級、延後回收或標成已領。
+// 不經 forKind 的呼叫照舊看得到所有號碼牌（行為與加入種類前相同）。上限與回收是整張表共用的。
 
 const crypto = require('node:crypto');
 
@@ -42,8 +46,14 @@ function createTicketTable({
   let closed = false;
   let sweepTimer = null;
 
-  const hasResult = (id) => {
+  // kind === undefined：不分種類；否則只認同種類的號碼牌（別種類的當作不存在）
+  const lookup = (id, kind) => {
     const t = tickets.get(id);
+    return t && (kind === undefined || t.kind === kind) ? t : undefined;
+  };
+
+  const hasResult = (id, kind) => {
+    const t = lookup(id, kind);
     return !t || t.state !== 'pending'; // 不認得（unknown）本身就是結果
   };
 
@@ -115,12 +125,13 @@ function createTicketTable({
   // 保留一個位置；沒位置回 null。這裡只算數、不淘汰：已結束的號碼牌都可淘汰，所以
   // 「還在等的＋保留中的 < 上限」就保證 issue 時有空位或有可淘汰的；真正淘汰延到 issue
   // （交件快取命中／當場失敗會 release，不發號碼牌，就不該犧牲別人還沒領的結果）。
-  function reserve() {
+  // scopeKind：forKind() 保留的位置一律記成那個種類；不經 forKind 時用 job.kind（沒給是 null）
+  function reserve(scopeKind) {
     if (stats().pending + reserved >= maxTickets) return null;
     reserved += 1;
     let used = false;
     return {
-      // job = { promise, cancel, promote }；回傳號碼牌 id
+      // job = { promise, cancel, promote, kind? }；回傳號碼牌 id
       issue(job) {
         if (used) throw new Error('這個保留位置已經用過了');
         used = true;
@@ -132,6 +143,7 @@ function createTicketTable({
         const ticket = {
           id: newId(), state: 'pending', value: undefined, error: undefined,
           cancel: job.cancel || null, promote: job.promote || null,
+          kind: scopeKind !== undefined ? scopeKind : (job.kind ?? null),
           createdAt: t, lastSeenAt: t, settledAt: null, collected: false,
         };
         tickets.set(ticket.id, ticket);
@@ -147,9 +159,10 @@ function createTicketTable({
   }
 
   // 任何一張已有結果（含不認得）、之後有結果、等滿 waitMs、signal 中止、或表關閉時 resolve
-  function wait(ids, waitMs, signal) {
+  // kind：只認同種類（forKind 用）；別種類的號碼牌當作不認得，也就是「已有結果」，立刻 resolve
+  function wait(ids, waitMs, signal, kind) {
     return new Promise((resolve) => {
-      if (closed || !(waitMs > 0) || (signal && signal.aborted) || ids.some(hasResult)) {
+      if (closed || !(waitMs > 0) || (signal && signal.aborted) || ids.some((id) => hasResult(id, kind))) {
         resolve();
         return;
       }
@@ -168,10 +181,11 @@ function createTicketTable({
   }
 
   // 不認得的略過；回傳實際丟掉幾張
-  function drop(ids) {
+  // 以下各函式的 kind 參數同 wait：undefined＝不分種類，否則別種類的號碼牌一律略過
+  function drop(ids, kind) {
     let n = 0;
     for (const id of ids) {
-      const t = tickets.get(id);
+      const t = lookup(id, kind);
       if (!t) continue;
       dropTicket(t);
       n += 1;
@@ -179,9 +193,9 @@ function createTicketTable({
     return n;
   }
 
-  function promote(ids) {
+  function promote(ids, kind) {
     for (const id of ids) {
-      const t = tickets.get(id);
+      const t = lookup(id, kind);
       if (t && t.state === 'pending' && t.promote) {
         try { t.promote(); } catch { /* 升級失敗不影響其他 */ }
       }
@@ -189,18 +203,18 @@ function createTicketTable({
   }
 
   // 標記「被問過」（延後沒人問的回收）
-  function touch(ids) {
+  function touch(ids, kind) {
     const t = now();
     for (const id of ids) {
-      const ticket = tickets.get(id);
+      const ticket = lookup(id, kind);
       if (ticket) ticket.lastSeenAt = t;
     }
   }
 
   // 目前狀態：{ id, state: 'pending'|'done'|'error'|'unknown', value?, error? }，順序同 ids
-  function peek(ids) {
+  function peek(ids, kind) {
     return ids.map((id) => {
-      const t = tickets.get(id);
+      const t = lookup(id, kind);
       if (!t) return { id, state: 'unknown' };
       if (t.state === 'done') return { id, state: 'done', value: t.value };
       if (t.state === 'error') return { id, state: 'error', error: t.error };
@@ -209,11 +223,27 @@ function createTicketTable({
   }
 
   // 已結束的號碼牌出現在某次真的送出的取件回應裡 → 「已被領過」（滿載時優先淘汰）
-  function markCollected(ids) {
+  function markCollected(ids, kind) {
     for (const id of ids) {
-      const t = tickets.get(id);
+      const t = lookup(id, kind);
       if (t && t.state !== 'pending') t.collected = true;
     }
+  }
+
+  // 只看得到 kind 這個種類的同一張表（stats／close 是整張表的）
+  function forKind(kind) {
+    if (typeof kind !== 'string' || kind === '') throw new TypeError('kind 必須是非空字串');
+    return {
+      kind,
+      reserve: () => reserve(kind),
+      wait: (ids, waitMs, signal) => wait(ids, waitMs, signal, kind),
+      drop: (ids) => drop(ids, kind),
+      promote: (ids) => promote(ids, kind),
+      touch: (ids) => touch(ids, kind),
+      peek: (ids) => peek(ids, kind),
+      markCollected: (ids) => markCollected(ids, kind),
+      stats,
+    };
   }
 
   function stats() {
@@ -230,7 +260,7 @@ function createTicketTable({
   }
 
   armSweep();
-  return { reserve, wait, drop, promote, touch, peek, markCollected, stats, close };
+  return { reserve: () => reserve(), wait, drop, promote, touch, peek, markCollected, stats, close, forKind };
 }
 
 module.exports = {

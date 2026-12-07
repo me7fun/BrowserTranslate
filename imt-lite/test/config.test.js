@@ -541,3 +541,224 @@ test('subtitles：store.update 巢狀部分更新只改送來的欄位；非法�
   assert.deepEqual(fs.readFileSync(p), beforeDisk);
   assert.deepEqual(store.get().subtitles, expected);
 });
+
+// ---------------------------------------------------------------------------
+// 網頁文字翻譯：models／timeouts 的 webpage、webpage 區塊、floatingBall 區塊
+// ---------------------------------------------------------------------------
+
+const { TASKS, WEBPAGE_SCOPES, BALL_SIDES } = require('../config');
+
+const WEBPAGE_DEFAULT = {
+  scope: 'main',
+  continuous: true,
+  autoTranslate: false,
+  minChars: 2,
+  immediateChars: 4999,
+  translateToBottom: false,
+};
+const BALL_DEFAULT = { enabled: true, side: 'right', opacity: 85, hiddenSites: [] };
+
+// 只改一個欄位後驗證（任意頂層區塊）
+function checkPatch(patch) {
+  const r = validateSettings(deepMerge(validBase(), patch));
+  return { paths: r.errors.map((e) => e.path), value: r.value, errors: r.errors };
+}
+
+test('webpage：TASKS 加入 webpage；預設 models.webpage=haiku、timeouts.webpage=60；ticketMode 仍是 false', async () => {
+  assert.deepEqual([...TASKS], ['webpage', 'subtitles', 'image', 'live']);
+  assert.deepEqual([...WEBPAGE_SCOPES], ['main', 'main-and-sidebar', 'all']);
+  assert.deepEqual([...BALL_SIDES], ['left', 'right']);
+  const d = defaultConfig();
+  assert.equal(d.models.webpage, 'haiku');
+  assert.equal(d.timeouts.webpage, 60);
+  assert.equal(d.ticketMode, false);
+  assert.deepEqual(d.webpage, WEBPAGE_DEFAULT);
+  assert.deepEqual(d.floatingBall, BALL_DEFAULT);
+  // 既有用途的預設值不變
+  assert.deepEqual({ ...d.models, webpage: undefined }, { webpage: undefined, subtitles: 'sonnet', image: 'opus', live: 'haiku' });
+  assert.deepEqual({ ...d.timeouts, webpage: undefined }, { webpage: undefined, subtitles: 180, image: 120, live: 60 });
+  assert.deepEqual(validateSettings(validBase()).errors, []);
+
+  const p = freshPath('webpage-create');
+  const { config } = await loadOrCreateConfig(p);
+  const onDisk = JSON.parse(fs.readFileSync(p, 'utf8'));
+  for (const c of [config, onDisk, toPublicSettings(config)]) {
+    assert.equal(c.models.webpage, 'haiku');
+    assert.equal(c.timeouts.webpage, 60);
+    assert.deepEqual(c.webpage, WEBPAGE_DEFAULT);
+    assert.deepEqual(c.floatingBall, BALL_DEFAULT);
+    assert.equal(c.ticketMode, false);
+  }
+});
+
+test('webpage：舊設定檔缺新區塊／缺 models.webpage、timeouts.webpage → 記憶體補預設、既有值保留、檔案不改寫', async () => {
+  const p = freshPath('webpage-old');
+  const text = JSON.stringify({
+    token: 'a'.repeat(64),
+    ticketMode: true,
+    models: { subtitles: 'opus', image: 'opus', live: 'haiku' },
+    timeouts: { subtitles: 200, image: 120, live: 60 },
+    general: { disabledSites: ['x.com'] },
+  });
+  fs.writeFileSync(p, text);
+  const { config } = await loadOrCreateConfig(p);
+  assert.equal(config.models.webpage, 'haiku');
+  assert.equal(config.models.subtitles, 'opus');
+  assert.equal(config.timeouts.webpage, 60);
+  assert.equal(config.timeouts.subtitles, 200);
+  assert.equal(config.ticketMode, true, '使用者已開的 ticketMode 保留');
+  assert.deepEqual(config.webpage, WEBPAGE_DEFAULT);
+  assert.deepEqual(config.floatingBall, BALL_DEFAULT);
+  assert.deepEqual(config.general.disabledSites, ['x.com']);
+  assert.equal(fs.readFileSync(p, 'utf8'), text, '只補在記憶體，與其他區塊的補法相同');
+
+  const partial = freshPath('webpage-partial');
+  fs.writeFileSync(partial, JSON.stringify({ token: 'b'.repeat(64), webpage: { scope: 'all' }, floatingBall: { side: 'left' } }));
+  const r = await loadOrCreateConfig(partial);
+  assert.deepEqual(r.config.webpage, { ...WEBPAGE_DEFAULT, scope: 'all' });
+  assert.deepEqual(r.config.floatingBall, { ...BALL_DEFAULT, side: 'left' });
+
+  const bad = freshPath('webpage-bad');
+  fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), floatingBall: { opacity: 5 } }));
+  await assert.rejects(loadOrCreateConfig(bad), (err) => {
+    assert.equal(err.code, 'INVALID_SETTINGS');
+    assert.deepEqual(err.details.map((d) => d.path), ['floatingBall.opacity']);
+    return true;
+  });
+});
+
+test('webpage：models.webpage 只收可用模型、timeouts.webpage 1–3600', () => {
+  for (const m of ['sonnet', 'opus', 'haiku']) assert.deepEqual(checkPatch({ models: { webpage: m } }).paths, [], m);
+  for (const m of ['gpt', '', null, 1]) {
+    assert.deepEqual(checkPatch({ models: { webpage: m } }).paths, ['models.webpage'], JSON.stringify(m));
+  }
+  for (const v of [1, 3600]) assert.deepEqual(checkPatch({ timeouts: { webpage: v } }).paths, [], String(v));
+  for (const v of [0, 3601, 1.5, '60', null]) {
+    assert.deepEqual(checkPatch({ timeouts: { webpage: v } }).paths, ['timeouts.webpage'], JSON.stringify(v));
+  }
+  const missing = validBase();
+  delete missing.models.webpage;
+  delete missing.timeouts.webpage;
+  assert.deepEqual(validateSettings(missing).errors.map((e) => e.path).sort(), ['models.webpage', 'timeouts.webpage']);
+});
+
+test('webpage 區塊：scope 列舉、布林欄位、minChars 1–200、immediateChars 0–50000', () => {
+  for (const s of WEBPAGE_SCOPES) assert.deepEqual(checkPatch({ webpage: { scope: s } }).paths, [], s);
+  for (const s of ['sidebar', 'Main', '', null, 1]) {
+    assert.deepEqual(checkPatch({ webpage: { scope: s } }).paths, ['webpage.scope'], JSON.stringify(s));
+  }
+  for (const key of ['continuous', 'autoTranslate', 'translateToBottom']) {
+    for (const v of [true, false]) assert.deepEqual(checkPatch({ webpage: { [key]: v } }).paths, [], `${key}=${v}`);
+    for (const v of ['true', 1, 0, null, {}]) {
+      const r = checkPatch({ webpage: { [key]: v } });
+      assert.deepEqual(r.paths, [`webpage.${key}`], `${key}=${JSON.stringify(v)}`);
+      assert.equal(r.errors[0].message, '必須是布林值（true 或 false）');
+    }
+  }
+  for (const [key, min, max] of [['minChars', 1, 200], ['immediateChars', 0, 50000]]) {
+    for (const v of [min, max]) assert.deepEqual(checkPatch({ webpage: { [key]: v } }).paths, [], `${key}=${v}`);
+    for (const v of [min - 1, max + 1, 2.5, '10', null, NaN]) {
+      const r = checkPatch({ webpage: { [key]: v } });
+      assert.deepEqual(r.paths, [`webpage.${key}`], `${key}=${JSON.stringify(v)}`);
+      assert.equal(r.errors[0].message, `必須是 ${min} 到 ${max} 之間的整數`);
+    }
+  }
+  for (const v of [null, 5, [], 'x']) {
+    assert.deepEqual(validateSettings({ ...validBase(), webpage: v }).errors.map((e) => e.path), ['webpage'], JSON.stringify(v));
+  }
+});
+
+test('floatingBall 區塊：enabled 布林、side 列舉、opacity 10–100', () => {
+  for (const v of [true, false]) assert.deepEqual(checkPatch({ floatingBall: { enabled: v } }).paths, []);
+  for (const v of ['true', 1, null]) {
+    assert.deepEqual(checkPatch({ floatingBall: { enabled: v } }).paths, ['floatingBall.enabled'], JSON.stringify(v));
+  }
+  for (const s of BALL_SIDES) assert.deepEqual(checkPatch({ floatingBall: { side: s } }).paths, [], s);
+  for (const s of ['top', 'Right', '', null]) {
+    assert.deepEqual(checkPatch({ floatingBall: { side: s } }).paths, ['floatingBall.side'], JSON.stringify(s));
+  }
+  for (const v of [10, 100]) assert.deepEqual(checkPatch({ floatingBall: { opacity: v } }).paths, [], String(v));
+  for (const v of [0, 9, 101, 50.5, '85', null]) {
+    const r = checkPatch({ floatingBall: { opacity: v } });
+    assert.deepEqual(r.paths, ['floatingBall.opacity'], JSON.stringify(v));
+    assert.equal(r.errors[0].message, '必須是 10 到 100 之間的整數');
+  }
+  for (const v of [null, 5, [], 'x']) {
+    assert.deepEqual(validateSettings({ ...validBase(), floatingBall: v }).errors.map((e) => e.path), ['floatingBall'], JSON.stringify(v));
+  }
+});
+
+test('floatingBall.hiddenSites：規則同 general.disabledSites（去空白、去重、每筆 ≤256、最多 500 筆）', () => {
+  const ok = checkPatch({ floatingBall: { hiddenSites: [' a.com ', 'a.com', 'b.com'] } });
+  assert.deepEqual(ok.paths, []);
+  assert.deepEqual(ok.value.floatingBall.hiddenSites, ['a.com', 'b.com']);
+
+  for (const [list, expected] of [
+    ['a.com', ['floatingBall.hiddenSites']],
+    [null, ['floatingBall.hiddenSites']],
+    [['ok.com', ''], ['floatingBall.hiddenSites[1]']],
+    [['   '], ['floatingBall.hiddenSites[0]']],
+    [[5], ['floatingBall.hiddenSites[0]']],
+    [['x'.repeat(257)], ['floatingBall.hiddenSites[0]']],
+  ]) {
+    assert.deepEqual(checkPatch({ floatingBall: { hiddenSites: list } }).paths, expected, JSON.stringify(list).slice(0, 60));
+  }
+  assert.deepEqual(checkPatch({ floatingBall: { hiddenSites: ['x'.repeat(256)] } }).paths, []);
+  const five = Array.from({ length: 500 }, (_, i) => `s${i}.com`);
+  assert.deepEqual(checkPatch({ floatingBall: { hiddenSites: five } }).paths, []);
+  assert.deepEqual(checkPatch({ floatingBall: { hiddenSites: [...five, ...five] } }).paths, [], '去重後 500 筆');
+  assert.deepEqual(checkPatch({ floatingBall: { hiddenSites: [...five, 'one-more.com'] } }).paths, ['floatingBall.hiddenSites']);
+
+  // 兩個清單的錯誤訊息相同
+  const a = checkPatch({ general: { disabledSites: ['', 'x'.repeat(257)] } }).errors.map((e) => e.message);
+  const b = checkPatch({ floatingBall: { hiddenSites: ['', 'x'.repeat(257)] } }).errors.map((e) => e.message);
+  assert.deepEqual(a, b);
+});
+
+test('webpage／floatingBall：sanitizePatch 放行已知欄位、拒絕未知欄位與型別錯的區塊', () => {
+  const ok = sanitizePatch({
+    models: { webpage: 'sonnet' }, timeouts: { webpage: 90 },
+    webpage: { scope: 'all', minChars: 3 }, floatingBall: { side: 'left', hiddenSites: ['a.com'] },
+  });
+  assert.deepEqual(ok.errors, []);
+  assert.deepEqual(ok.patch, {
+    models: { webpage: 'sonnet' }, timeouts: { webpage: 90 },
+    webpage: { scope: 'all', minChars: 3 }, floatingBall: { side: 'left', hiddenSites: ['a.com'] },
+  });
+  const bad = sanitizePatch({ webpage: { pageTitle: 'x' }, floatingBall: { size: 3 }, models: { webpageX: 'haiku' } });
+  assert.deepEqual(bad.errors.map((e) => e.path).sort(), ['floatingBall.size', 'models.webpageX', 'webpage.pageTitle']);
+  assert.deepEqual(sanitizePatch({ webpage: 3 }).errors.map((e) => e.path), ['webpage']);
+  assert.deepEqual(sanitizePatch({ floatingBall: [] }).errors.map((e) => e.path), ['floatingBall']);
+});
+
+test('webpage／floatingBall：store.update 部分更新只改送來的欄位；非法值拒絕、磁碟與記憶體不變', async () => {
+  const { p, store } = await makeStore('webpage-update');
+  await store.update({ webpage: { scope: 'main-and-sidebar' }, models: { webpage: 'sonnet' } });
+  await store.update({ floatingBall: { hiddenSites: [' x.com ', 'x.com'] } });
+  const s = store.get();
+  assert.deepEqual(s.webpage, { ...WEBPAGE_DEFAULT, scope: 'main-and-sidebar' });
+  assert.deepEqual(s.floatingBall, { ...BALL_DEFAULT, hiddenSites: ['x.com'] });
+  assert.equal(s.models.webpage, 'sonnet');
+  assert.equal(s.models.subtitles, 'sonnet');
+  assert.ok(Object.isFrozen(s.webpage));
+  assert.ok(Object.isFrozen(s.floatingBall.hiddenSites));
+  const onDisk = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.deepEqual(onDisk.webpage, s.webpage);
+  assert.deepEqual(onDisk.floatingBall, s.floatingBall);
+
+  const beforeDisk = fs.readFileSync(p);
+  for (const patch of [
+    { webpage: { minChars: 0 } },
+    { webpage: { immediateChars: 50001 } },
+    { webpage: { scope: 'sidebar' } },
+    { floatingBall: { opacity: 101 } },
+    { floatingBall: { side: 'top' } },
+    { floatingBall: { hiddenSites: [''] } },
+    { timeouts: { webpage: 0 } },
+    { models: { webpage: 'gpt' } },
+  ]) {
+    await assert.rejects(store.update(patch), (err) => err.code === 'INVALID_SETTINGS' && err.details.length === 1, JSON.stringify(patch));
+  }
+  assert.deepEqual(fs.readFileSync(p), beforeDisk);
+  assert.deepEqual(store.get().webpage, s.webpage);
+});

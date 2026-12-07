@@ -509,6 +509,8 @@
   <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2 14.5 13.5h-13z"/><path d="M8 6.5v3M8 11.5h.01"/></symbol>
   <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></symbol>
   <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13M8 1.5c1.8 1.8 2.7 4 2.7 6.5S9.8 12.7 8 14.5M8 1.5C6.2 3.3 5.3 5.5 5.3 8s.9 4.7 2.7 6.5"/></symbol>
+  <symbol id="i-ball" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2"/></symbol>
 </svg>
 
 <template id="tpl-chevron"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chevron"/></svg></template>
@@ -526,6 +528,8 @@
       <div class="imt-nav-group">
         <h2 class="imt-nav-title" data-i18n="nav.groupBasic"></h2>
         <a class="imt-nav-item" href="#general" data-page="general"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-grid"/></svg><span data-i18n="nav.general"></span></a>
+        <!-- 伺服器有 settings.floatingBall 才顯示（舊伺服器沒有這區） -->
+        <a class="imt-nav-item" href="#floating-ball" data-page="floating-ball" id="nav-floating-ball" hidden><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-ball"/></svg><span data-i18n="nav.floatingBall"></span></a>
       </div>
       <div class="imt-nav-group">
         <h2 class="imt-nav-title" data-i18n="nav.groupServices"></h2>
@@ -631,6 +635,70 @@
           <div class="imt-status" id="st-reading" role="status" aria-live="polite"></div>
         </section>
 
+        <!-- 網頁翻譯（伺服器有 settings.webpage 才顯示） -->
+        <section aria-labelledby="h-webpage" id="sec-webpage" hidden>
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-webpage" data-i18n="webpage.title"></h2>
+            <p class="imt-sec-desc" data-i18n="webpage.desc"></p>
+          </div></div>
+          <!-- 已安裝的腳本 < 0.6.0 或沒偵測到時提示（只提示，不停用欄位）；renderScriptGate() 決定顯示與文字 -->
+          <div class="imt-banner" id="wp-us-gate" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span id="wp-us-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
+          </div>
+          <div class="imt-card">
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-wp-scope" data-i18n="webpage.scopeTitle"></div>
+                <div class="imt-row-desc" data-i18n="webpage.scopeDesc"></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-wp-scope"></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-wp-continuous" data-i18n="webpage.continuousTitle"></div>
+                <div class="imt-row-desc" data-i18n="webpage.continuousDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-wp-continuous" role="switch" aria-checked="false" aria-labelledby="lbl-wp-continuous"></button>
+              </div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-wp-auto" data-i18n="webpage.autoTitle"></div>
+                <div class="imt-row-desc" data-i18n="webpage.autoDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-wp-auto" role="switch" aria-checked="false" aria-labelledby="lbl-wp-auto"></button>
+              </div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-wp-bottom" data-i18n="webpage.bottomTitle"></div>
+                <div class="imt-row-desc" data-i18n="webpage.bottomDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-wp-bottom" role="switch" aria-checked="false" aria-labelledby="lbl-wp-bottom"></button>
+              </div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-wp-min" data-i18n="webpage.minCharsTitle"></div>
+                <div class="imt-row-desc" data-i18n="webpage.minCharsDesc"></div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-wp-min" min="1" max="200" step="1" inputmode="numeric" aria-labelledby="lbl-wp-min"></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-wp-immediate" data-i18n="webpage.immediateTitle"></div>
+                <div class="imt-row-desc" data-i18n="webpage.immediateDesc"></div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-wp-immediate" min="0" max="50000" step="1" inputmode="numeric" aria-labelledby="lbl-wp-immediate"></div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-webpage" role="status" aria-live="polite"></div>
+        </section>
+
         <section aria-labelledby="h-sites">
           <div class="imt-sec-head"><div>
             <h2 class="imt-sec-title" id="h-sites" data-i18n="sites.title"></h2>
@@ -647,6 +715,65 @@
             </div>
           </div>
           <div class="imt-status" id="st-sites" role="status" aria-live="polite"></div>
+        </section>
+      </div>
+
+      <!-- ========== 懸浮球（伺服器有 settings.floatingBall 才顯示） ========== -->
+      <div id="page-floating-ball" class="imt-page" data-page="floating-ball" hidden>
+        <section aria-labelledby="h-ball">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-ball" data-i18n="ball.title"></h2>
+            <p class="imt-sec-desc" data-i18n="ball.desc"></p>
+          </div></div>
+          <!-- 同「網頁翻譯」卡片上方的提示 -->
+          <div class="imt-banner" id="ball-us-gate" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span id="ball-us-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
+          </div>
+          <div class="imt-card">
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-ball-enabled" data-i18n="ball.enabledTitle"></div>
+                <div class="imt-row-desc" data-i18n="ball.enabledDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-ball-enabled" role="switch" aria-checked="false" aria-labelledby="lbl-ball-enabled"></button>
+              </div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-ball-side" data-i18n="ball.sideTitle"></div>
+                <div class="imt-row-desc" data-i18n="ball.sideDesc"></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-ball-side"></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-ball-opacity" data-i18n="ball.opacityTitle"></div>
+                <div class="imt-row-desc" data-i18n="ball.opacityDesc"></div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-ball-opacity" min="10" max="100" step="5" inputmode="numeric" aria-labelledby="lbl-ball-opacity"></div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-ball" role="status" aria-live="polite"></div>
+        </section>
+
+        <section aria-labelledby="h-ball-sites">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-ball-sites" data-i18n="ball.sitesTitle"></h2>
+            <p class="imt-sec-desc" data-i18n="ball.sitesDesc"></p>
+          </div></div>
+          <div class="imt-card">
+            <div class="imt-urls">
+              <div class="imt-urls-add">
+                <input type="text" class="imt-input" id="ball-site-input" data-i18n-placeholder="sites.placeholder" maxlength="256" autocomplete="off" spellcheck="false" aria-labelledby="h-ball-sites">
+                <button type="button" class="imt-btn" id="ball-site-add" data-i18n="sites.add"></button>
+              </div>
+              <ul class="imt-urls-list" id="ball-site-list"></ul>
+              <p class="imt-empty" id="ball-site-empty" data-i18n="ball.sitesEmpty"></p>
+            </div>
+          </div>
+          <div class="imt-status" id="st-ball-sites" role="status" aria-live="polite"></div>
         </section>
       </div>
 
@@ -794,6 +921,11 @@
               <svg class="imt-ic imt-fold-arrow" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chevron"/></svg>
             </summary>
             <div class="imt-fold-body">
+              <!-- 伺服器有 settings.models.webpage 才顯示 -->
+              <div class="imt-scene" id="scene-m-webpage" hidden>
+                <span class="imt-scene-name" id="lbl-m-webpage"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-globe"/></svg><span data-i18n="task.webpage"></span></span>
+                <span id="slot-m-webpage"></span>
+              </div>
               <div class="imt-scene">
                 <span class="imt-scene-name" id="lbl-m-subtitles"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-cc"/></svg><span data-i18n="task.subtitles"></span></span>
                 <span id="slot-m-subtitles"></span>
@@ -923,6 +1055,24 @@
               </div>
               <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-conc" min="1" max="16" step="1" inputmode="numeric" aria-labelledby="lbl-conc"></div>
             </div>
+            <!-- 伺服器有 settings.ticketMode 才顯示 -->
+            <div class="imt-row" id="row-ticket" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-ticket" data-i18n="conn.ticketTitle"></div>
+                <div class="imt-row-desc" data-i18n="conn.ticketDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-ticket" role="switch" aria-checked="false" aria-labelledby="lbl-ticket"></button>
+              </div>
+            </div>
+            <!-- 伺服器有 settings.timeouts.webpage 才顯示 -->
+            <div class="imt-row" id="row-to-webpage" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-to-webpage" data-i18n="conn.toWebpageTitle"></div>
+                <div class="imt-row-desc" data-i18n="conn.toDesc"></div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-to-webpage" min="1" max="3600" step="1" inputmode="numeric" aria-labelledby="lbl-to-webpage"></div>
+            </div>
             <div class="imt-row">
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-to-subtitles" data-i18n="conn.toSubtitlesTitle"></div>
@@ -992,6 +1142,7 @@
       "nav.aria": "設定分頁",
       "nav.groupBasic": "基礎功能",
       "nav.general": "基本設定",
+      "nav.floatingBall": "懸浮球",
       "nav.groupServices": "服務與功能",
       "nav.subtitles": "影片字幕",
       "nav.models": "模型",
@@ -1003,7 +1154,7 @@
       "fatal.retry": "重試",
 
       "prefs.title": "通用偏好",
-      "prefs.desc": "目標語言會套用到 Prime Video 的字幕翻譯；介面語言與外觀選了就立即套用。",
+      "prefs.desc": "目標語言會套用到網頁翻譯與 Prime Video 的字幕翻譯；介面語言與外觀選了就立即套用。",
       "prefs.targetTitle": "預設目標語言",
       "prefs.targetDesc": "要把內容翻成哪一種語言",
       "prefs.uiLangTitle": "介面語言",
@@ -1015,17 +1166,35 @@
       "theme.dark": "深色",
 
       "reading.title": "閱讀方式",
-      "reading.desc": "套用到 Prime Video 的字幕；改完重新整理 Prime Video 後生效。",
+      "reading.desc": "同時套用到網頁翻譯與 Prime Video 的字幕；改完重新整理網頁後生效。",
       "reading.dualTitle": "雙語對照",
       "reading.dualDesc": "原文和譯文一起顯示",
       "reading.translationTitle": "僅顯示譯文",
       "reading.translationDesc": "把原文藏起來，只看譯文",
       "reading.orderTitle": "原譯文順序",
-      "reading.orderDesc": "雙語對照時，譯文和原文哪一個放上面",
+      "reading.orderDesc": "雙語對照時，譯文和原文哪一個放上面（只用於字幕；網頁的譯文固定在原文下方）",
       "reading.learningTitle": "開啟學習模式",
       "reading.learningDesc": "譯文先模糊遮住，游標移過去才顯示（尚未生效）",
       "order.translationFirst": "譯文在上",
       "order.sourceFirst": "原文在上",
+
+      "webpage.title": "網頁翻譯",
+      "webpage.desc": "按網頁旁的懸浮球或快捷鍵 Alt+A 翻譯目前的網頁；改完重新整理網頁後生效。",
+      "webpage.scopeTitle": "翻譯範圍",
+      "webpage.scopeDesc": "要翻網頁的哪些區域",
+      "scope.main": "主要內容",
+      "scope.mainAndSidebar": "主要內容與側邊欄",
+      "scope.all": "網頁全部區域",
+      "webpage.continuousTitle": "連續翻譯",
+      "webpage.continuousDesc": "翻過一個網頁後，在同一個網站換頁時自動接著翻",
+      "webpage.autoTitle": "總是自動翻譯",
+      "webpage.autoDesc": "預設關。打開後，一進入外文網頁就自動翻譯，不用按懸浮球；會用掉較多 Claude 額度",
+      "webpage.bottomTitle": "立即翻譯到底",
+      "webpage.bottomDesc": "開始翻譯後不等往下捲，整頁一路翻到底；會用掉較多 Claude 額度",
+      "webpage.minCharsTitle": "最短段落字數",
+      "webpage.minCharsDesc": "比這個字數短的段落不翻（1–200）",
+      "webpage.immediateTitle": "一開始就翻的字數",
+      "webpage.immediateDesc": "開始翻譯時，從網頁開頭算起先翻這麼多字，其餘捲到附近時再翻（0–50000）",
 
       "sites.title": "停用的網站",
       "sites.desc": "在這些網站上不啟動翻譯；改完重新整理該網頁後生效。",
@@ -1038,6 +1207,20 @@
       "sites.errLong": "網址太長了，最多 {max} 個字元。",
       "sites.errDup": "這個網址已經在清單裡了。",
       "sites.errMax": "清單最多 {max} 筆。",
+
+      "ball.title": "懸浮球",
+      "ball.desc": "一般網頁旁邊的小圓球：點一下翻譯本頁，再點一下還原原文。改完重新整理網頁後生效。",
+      "ball.enabledTitle": "顯示懸浮球",
+      "ball.enabledDesc": "關掉後仍可以用快捷鍵 Alt+A 翻譯",
+      "ball.sideTitle": "位置",
+      "ball.sideDesc": "貼在視窗的哪一側（可以上下拖曳）",
+      "side.right": "右側",
+      "side.left": "左側",
+      "ball.opacityTitle": "不透明度（%）",
+      "ball.opacityDesc": "平時的不透明度，滑鼠移上去時恢復不透明（10–100）",
+      "ball.sitesTitle": "不顯示懸浮球的網站",
+      "ball.sitesDesc": "在這些網站上不顯示懸浮球，但快捷鍵 Alt+A 仍可翻譯；改完重新整理該網頁後生效。",
+      "ball.sitesEmpty": "目前沒有不顯示懸浮球的網站。",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "播放時把字幕翻成預設目標語言，疊在影片上。改完重新整理 Prime Video 後生效。",
@@ -1068,6 +1251,7 @@
       "models.desc": "翻譯一律由這台電腦上的 Claude Code 執行；這裡選的是每種用途要用哪個模型。",
       "models.sceneTitle": "場景服務分配",
       "models.sceneDesc": "改了會立即套用到之後的翻譯。圖片翻譯與即時語音還沒上線，可以先選好。",
+      "task.webpage": "網頁翻譯",
       "task.subtitles": "影片字幕",
       "task.image": "圖片翻譯",
       "task.live": "即時語音",
@@ -1143,6 +1327,9 @@
       "conn.tokenDesc": "瀏覽器腳本呼叫翻譯時要用；這裡唯讀，請不要給別人",
       "conn.concTitle": "同時執行數",
       "conn.concDesc": "同時跑幾個翻譯工作（1–16），改了立即生效",
+      "conn.ticketTitle": "同時翻譯多段",
+      "conn.ticketDesc": "開著時，字幕和網頁可以同時送出好幾段一起翻，比較快；關掉會回到一段一段排隊。改完重新整理網頁後生效",
+      "conn.toWebpageTitle": "網頁翻譯逾時（秒）",
       "conn.toSubtitlesTitle": "影片字幕逾時（秒）",
       "conn.toImageTitle": "圖片翻譯逾時（秒）",
       "conn.toLiveTitle": "即時語音逾時（秒）",
@@ -1163,6 +1350,9 @@
       "us.newer": "已安裝 {current}（伺服器上的是 {latest}）",
       "us.noServe": "這個伺服器沒有提供腳本檔",
       "us.noServeInstalled": "已安裝 {v}；這個伺服器沒有提供腳本檔",
+      "us.gateOld": "這些設定要瀏覽器腳本 0.6.0 以上才會在一般網站生效。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。",
+      "us.gateNone": "沒有偵測到瀏覽器腳本。這些設定要安裝腳本（0.6.0 以上）才會生效。",
+      "us.reinstall": "重新安裝腳本",
 
       "cache.title": "快取",
       "cache.desc": "翻過的內容會存成快取，同樣的內容再翻時直接用，不必再呼叫 Claude。",
@@ -1214,10 +1404,13 @@
       "field.port": "Port",
       "field.token": "通行碼",
       "field.concurrency": "同時執行數",
+      "field.ticketMode": "同時翻譯多段",
+      "field.timeouts.webpage": "網頁翻譯逾時",
       "field.timeouts.subtitles": "影片字幕逾時",
       "field.timeouts.image": "圖片翻譯逾時",
       "field.timeouts.live": "即時語音逾時",
       "field.timeouts": "逾時",
+      "field.models.webpage": "網頁翻譯模型",
       "field.models.subtitles": "影片字幕模型",
       "field.models.image": "圖片翻譯模型",
       "field.models.live": "即時語音模型",
@@ -1230,6 +1423,18 @@
       "field.general.learningMode": "學習模式",
       "field.general.disabledSites": "停用的網站",
       "field.general": "基本設定",
+      "field.webpage.scope": "翻譯範圍",
+      "field.webpage.continuous": "連續翻譯",
+      "field.webpage.autoTranslate": "總是自動翻譯",
+      "field.webpage.minChars": "最短段落字數",
+      "field.webpage.immediateChars": "一開始就翻的字數",
+      "field.webpage.translateToBottom": "立即翻譯到底",
+      "field.webpage": "網頁翻譯",
+      "field.floatingBall.enabled": "顯示懸浮球",
+      "field.floatingBall.side": "懸浮球位置",
+      "field.floatingBall.opacity": "懸浮球不透明度",
+      "field.floatingBall.hiddenSites": "不顯示懸浮球的網站",
+      "field.floatingBall": "懸浮球",
       "field.subtitles.primeVideo": "在 Prime Video 翻譯字幕",
       "field.subtitles.skipIfTargetLang": "已是目標語言時略過",
       "field.subtitles.offsetMs": "時間軸偏移",
@@ -1245,10 +1450,13 @@
       "detail.generic": "{path}：設定值不正確",
       "detail.port": "必須是 1024 到 65535 之間的整數",
       "detail.concurrency": "必須是 1 到 16 之間的整數",
+      "detail.ticketMode": "必須是布林值（true 或 false）",
+      "detail.timeouts.webpage": "必須是 1 到 3600 之間的整數",
       "detail.timeouts.subtitles": "必須是 1 到 3600 之間的整數",
       "detail.timeouts.image": "必須是 1 到 3600 之間的整數",
       "detail.timeouts.live": "必須是 1 到 3600 之間的整數",
       "detail.token": "通行碼遺失或格式不正確",
+      "detail.models.webpage": "必須是可用的模型",
       "detail.models.subtitles": "必須是可用的模型",
       "detail.models.image": "必須是可用的模型",
       "detail.models.live": "必須是可用的模型",
@@ -1260,6 +1468,17 @@
       "detail.general.learningMode": "必須是布林值（true 或 false）",
       "detail.general.disabledSites": "必須是字串陣列，最多 500 筆",
       "detail.general.disabledSites[*]": "必須是非空字串，長度不可超過 256 個字元",
+      "detail.webpage.scope": "必須是可用的選項",
+      "detail.webpage.continuous": "必須是布林值（true 或 false）",
+      "detail.webpage.autoTranslate": "必須是布林值（true 或 false）",
+      "detail.webpage.minChars": "必須是 1 到 200 之間的整數",
+      "detail.webpage.immediateChars": "必須是 0 到 50000 之間的整數",
+      "detail.webpage.translateToBottom": "必須是布林值（true 或 false）",
+      "detail.floatingBall.enabled": "必須是布林值（true 或 false）",
+      "detail.floatingBall.side": "必須是可用的選項",
+      "detail.floatingBall.opacity": "必須是 10 到 100 之間的整數",
+      "detail.floatingBall.hiddenSites": "必須是字串陣列，最多 500 筆",
+      "detail.floatingBall.hiddenSites[*]": "必須是非空字串，長度不可超過 256 個字元",
       "detail.subtitles.primeVideo": "必須是布林值（true 或 false）",
       "detail.subtitles.skipIfTargetLang": "必須是布林值（true 或 false）",
       "detail.subtitles.offsetMs": "必須是 -10000 到 10000 之間的整數",
@@ -1291,6 +1510,7 @@
       "nav.aria": "Settings sections",
       "nav.groupBasic": "Basics",
       "nav.general": "General",
+      "nav.floatingBall": "Floating ball",
       "nav.groupServices": "Services",
       "nav.subtitles": "Video subtitles",
       "nav.models": "Models",
@@ -1302,7 +1522,7 @@
       "fatal.retry": "Retry",
 
       "prefs.title": "Preferences",
-      "prefs.desc": "Target language is used for Prime Video subtitle translation; interface language and appearance apply right away.",
+      "prefs.desc": "Target language is used for web page and Prime Video subtitle translation; interface language and appearance apply right away.",
       "prefs.targetTitle": "Default target language",
       "prefs.targetDesc": "The language to translate content into",
       "prefs.uiLangTitle": "Interface language",
@@ -1314,17 +1534,35 @@
       "theme.dark": "Dark",
 
       "reading.title": "Reading mode",
-      "reading.desc": "Applies to Prime Video subtitles. Reload Prime Video after changing.",
+      "reading.desc": "Applies to both web page translation and Prime Video subtitles. Reload the page after changing.",
       "reading.dualTitle": "Bilingual",
       "reading.dualDesc": "Show the original and translation together",
       "reading.translationTitle": "Translation only",
       "reading.translationDesc": "Hide the original, show only the translation",
       "reading.orderTitle": "Text order",
-      "reading.orderDesc": "Which text goes on top in bilingual mode",
+      "reading.orderDesc": "Which text goes on top in bilingual mode (subtitles only; on web pages the translation is always below the original)",
       "reading.learningTitle": "Enable learning mode",
       "reading.learningDesc": "Blur translations until you hover over them (not active yet)",
       "order.translationFirst": "Translation first",
       "order.sourceFirst": "Original first",
+
+      "webpage.title": "Web page translation",
+      "webpage.desc": "Translate the current page with the floating ball or the Alt+A shortcut. Reload the page after changing.",
+      "webpage.scopeTitle": "Translation area",
+      "webpage.scopeDesc": "Which parts of a page to translate",
+      "scope.main": "Main content",
+      "scope.mainAndSidebar": "Main content and sidebars",
+      "scope.all": "Entire page",
+      "webpage.continuousTitle": "Keep translating",
+      "webpage.continuousDesc": "After you translate a page, other pages on the same site are translated as you open them",
+      "webpage.autoTitle": "Always translate automatically",
+      "webpage.autoDesc": "Off by default. When on, foreign-language pages are translated as soon as you open them, without clicking the ball. Uses more of your Claude quota",
+      "webpage.bottomTitle": "Translate to the bottom right away",
+      "webpage.bottomDesc": "Once translation starts, translate the whole page without waiting for you to scroll. Uses more of your Claude quota",
+      "webpage.minCharsTitle": "Minimum paragraph length",
+      "webpage.minCharsDesc": "Paragraphs shorter than this aren't translated (1–200)",
+      "webpage.immediateTitle": "Characters to translate first",
+      "webpage.immediateDesc": "When translation starts, this many characters from the top are translated first; the rest as you scroll near them (0–50000)",
 
       "sites.title": "Disabled sites",
       "sites.desc": "Translation won't run on these sites. Reload the page after changing.",
@@ -1337,6 +1575,20 @@
       "sites.errLong": "That URL is too long (max {max} characters).",
       "sites.errDup": "That site is already on the list.",
       "sites.errMax": "The list can hold up to {max} sites.",
+
+      "ball.title": "Floating ball",
+      "ball.desc": "A small ball at the edge of web pages: click it to translate the page, click again to restore the original. Reload the page after changing.",
+      "ball.enabledTitle": "Show the floating ball",
+      "ball.enabledDesc": "You can still translate with the Alt+A shortcut when it's hidden",
+      "ball.sideTitle": "Position",
+      "ball.sideDesc": "Which side of the window it sits on (you can drag it up or down)",
+      "side.right": "Right",
+      "side.left": "Left",
+      "ball.opacityTitle": "Opacity (%)",
+      "ball.opacityDesc": "Opacity when idle; fully opaque when you hover over it (10–100)",
+      "ball.sitesTitle": "Sites without the floating ball",
+      "ball.sitesDesc": "The ball is hidden on these sites, but Alt+A still translates. Reload the page after changing.",
+      "ball.sitesEmpty": "No sites hide the floating ball yet.",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "Translates subtitles into your default target language and shows them over the video. Reload Prime Video after changing.",
@@ -1367,6 +1619,7 @@
       "models.desc": "All translation runs through Claude Code on this computer. Choose a model for each use.",
       "models.sceneTitle": "Model per use",
       "models.sceneDesc": "Applies to new translations right away. Image and live voice are coming later; you can choose now.",
+      "task.webpage": "Web page translation",
       "task.subtitles": "Video subtitles",
       "task.image": "Image translation",
       "task.live": "Live voice",
@@ -1442,6 +1695,9 @@
       "conn.tokenDesc": "For browser scripts. Read-only; keep it private.",
       "conn.concTitle": "Concurrency",
       "conn.concDesc": "Translation jobs run at once (1–16); applies now",
+      "conn.ticketTitle": "Translate several parts at once",
+      "conn.ticketDesc": "When on, subtitles and web pages can send several parts to translate at the same time, which is faster. When off, parts wait in line one at a time. Reload the page after changing",
+      "conn.toWebpageTitle": "Web page translation timeout (s)",
       "conn.toSubtitlesTitle": "Video subtitle timeout (s)",
       "conn.toImageTitle": "Image translation timeout (s)",
       "conn.toLiveTitle": "Live voice timeout (s)",
@@ -1462,6 +1718,9 @@
       "us.newer": "Installed: {current} (server has {latest})",
       "us.noServe": "This server doesn't provide the script file",
       "us.noServeInstalled": "Installed: {v}. This server doesn't provide the script file",
+      "us.gateOld": "These settings work on regular websites only with browser script 0.6.0 or later. Currently installed: {version}. Please reinstall it in Tampermonkey.",
+      "us.gateNone": "No browser script detected. These settings take effect only after the script (0.6.0 or later) is installed.",
+      "us.reinstall": "Reinstall script",
 
       "cache.title": "Cache",
       "cache.desc": "Translations are cached, so repeated content is reused without calling Claude again.",
@@ -1513,10 +1772,13 @@
       "field.port": "Port",
       "field.token": "Access token",
       "field.concurrency": "Concurrency",
+      "field.ticketMode": "Translate several parts at once",
+      "field.timeouts.webpage": "Web page translation timeout",
       "field.timeouts.subtitles": "Video subtitle timeout",
       "field.timeouts.image": "Image translation timeout",
       "field.timeouts.live": "Live voice timeout",
       "field.timeouts": "Timeouts",
+      "field.models.webpage": "Web page translation model",
       "field.models.subtitles": "Video subtitle model",
       "field.models.image": "Image translation model",
       "field.models.live": "Live voice model",
@@ -1529,6 +1791,18 @@
       "field.general.learningMode": "Learning mode",
       "field.general.disabledSites": "Disabled sites",
       "field.general": "General",
+      "field.webpage.scope": "Translation area",
+      "field.webpage.continuous": "Keep translating",
+      "field.webpage.autoTranslate": "Always translate automatically",
+      "field.webpage.minChars": "Minimum paragraph length",
+      "field.webpage.immediateChars": "Characters to translate first",
+      "field.webpage.translateToBottom": "Translate to the bottom right away",
+      "field.webpage": "Web page translation",
+      "field.floatingBall.enabled": "Show the floating ball",
+      "field.floatingBall.side": "Floating ball position",
+      "field.floatingBall.opacity": "Floating ball opacity",
+      "field.floatingBall.hiddenSites": "Sites without the floating ball",
+      "field.floatingBall": "Floating ball",
       "field.subtitles.primeVideo": "Translate subtitles on Prime Video",
       "field.subtitles.skipIfTargetLang": "Skip target-language subtitles",
       "field.subtitles.offsetMs": "Subtitle offset",
@@ -1544,10 +1818,13 @@
       "detail.generic": "{path}: invalid value",
       "detail.port": "Must be a whole number from 1024 to 65535",
       "detail.concurrency": "Must be a whole number from 1 to 16",
+      "detail.ticketMode": "Must be true or false",
+      "detail.timeouts.webpage": "Must be a whole number from 1 to 3600",
       "detail.timeouts.subtitles": "Must be a whole number from 1 to 3600",
       "detail.timeouts.image": "Must be a whole number from 1 to 3600",
       "detail.timeouts.live": "Must be a whole number from 1 to 3600",
       "detail.token": "Missing or malformed",
+      "detail.models.webpage": "Must be one of the available models",
       "detail.models.subtitles": "Must be one of the available models",
       "detail.models.image": "Must be one of the available models",
       "detail.models.live": "Must be one of the available models",
@@ -1559,6 +1836,17 @@
       "detail.general.learningMode": "Must be true or false",
       "detail.general.disabledSites": "Must be a list of up to 500 sites",
       "detail.general.disabledSites[*]": "Must be non-empty and up to 256 characters",
+      "detail.webpage.scope": "Must be one of the available options",
+      "detail.webpage.continuous": "Must be true or false",
+      "detail.webpage.autoTranslate": "Must be true or false",
+      "detail.webpage.minChars": "Must be a whole number from 1 to 200",
+      "detail.webpage.immediateChars": "Must be a whole number from 0 to 50000",
+      "detail.webpage.translateToBottom": "Must be true or false",
+      "detail.floatingBall.enabled": "Must be true or false",
+      "detail.floatingBall.side": "Must be one of the available options",
+      "detail.floatingBall.opacity": "Must be a whole number from 10 to 100",
+      "detail.floatingBall.hiddenSites": "Must be a list of up to 500 sites",
+      "detail.floatingBall.hiddenSites[*]": "Must be non-empty and up to 256 characters",
       "detail.subtitles.primeVideo": "Must be true or false",
       "detail.subtitles.skipIfTargetLang": "Must be true or false",
       "detail.subtitles.offsetMs": "Must be a whole number from -10000 to 10000",
@@ -1590,6 +1878,7 @@
       "nav.aria": "設定のセクション",
       "nav.groupBasic": "基本機能",
       "nav.general": "基本設定",
+      "nav.floatingBall": "フローティングボール",
       "nav.groupServices": "サービスと機能",
       "nav.subtitles": "動画字幕",
       "nav.models": "モデル",
@@ -1601,7 +1890,7 @@
       "fatal.retry": "再試行",
 
       "prefs.title": "一般設定",
-      "prefs.desc": "翻訳先言語は Prime Video の字幕翻訳に使われます。表示言語と外観はすぐに適用されます。",
+      "prefs.desc": "翻訳先言語は Web ページ翻訳と Prime Video の字幕翻訳に使われます。表示言語と外観はすぐに適用されます。",
       "prefs.targetTitle": "既定の翻訳先言語",
       "prefs.targetDesc": "コンテンツを翻訳する言語",
       "prefs.uiLangTitle": "表示言語",
@@ -1613,17 +1902,35 @@
       "theme.dark": "ダーク",
 
       "reading.title": "表示方法",
-      "reading.desc": "Prime Video の字幕に適用されます。変更後は Prime Video を再読み込みしてください。",
+      "reading.desc": "Web ページ翻訳と Prime Video の字幕の両方に適用されます。変更後はページを再読み込みしてください。",
       "reading.dualTitle": "対訳表示",
       "reading.dualDesc": "原文と訳文を並べて表示します",
       "reading.translationTitle": "訳文のみ表示",
       "reading.translationDesc": "原文を隠して訳文だけを表示します",
       "reading.orderTitle": "原文と訳文の順序",
-      "reading.orderDesc": "対訳表示で上に表示するほうを選びます",
+      "reading.orderDesc": "対訳表示で上に表示するほうを選びます（字幕のみ。Web ページでは訳文は常に原文の下に表示されます）",
       "reading.learningTitle": "学習モードをオンにする",
       "reading.learningDesc": "訳文をぼかし、カーソルを重ねると表示します（まだ機能しません）",
       "order.translationFirst": "訳文を上に",
       "order.sourceFirst": "原文を上に",
+
+      "webpage.title": "Web ページ翻訳",
+      "webpage.desc": "ページの端のフローティングボールかショートカット Alt+A で、表示中のページを翻訳します。変更後はページを再読み込みしてください。",
+      "webpage.scopeTitle": "翻訳範囲",
+      "webpage.scopeDesc": "ページのどの部分を翻訳するか",
+      "scope.main": "メインコンテンツ",
+      "scope.mainAndSidebar": "メインコンテンツとサイドバー",
+      "scope.all": "ページ全体",
+      "webpage.continuousTitle": "連続翻訳",
+      "webpage.continuousDesc": "ページを翻訳したあと、同じサイト内でページを移動すると続けて翻訳します",
+      "webpage.autoTitle": "常に自動翻訳",
+      "webpage.autoDesc": "既定はオフです。オンにすると、外国語のページを開いた時点でボールを押さなくても自動的に翻訳します。Claude の使用量が多くなります",
+      "webpage.bottomTitle": "すぐに最後まで翻訳",
+      "webpage.bottomDesc": "翻訳を始めたら、スクロールを待たずにページの最後まで翻訳します。Claude の使用量が多くなります",
+      "webpage.minCharsTitle": "段落の最小文字数",
+      "webpage.minCharsDesc": "これより短い段落は翻訳しません（1–200）",
+      "webpage.immediateTitle": "最初に翻訳する文字数",
+      "webpage.immediateDesc": "翻訳開始時にページの先頭からこの文字数までを先に翻訳し、残りはスクロールして近づいたときに翻訳します（0–50000）",
 
       "sites.title": "無効にするサイト",
       "sites.desc": "これらのサイトでは翻訳を起動しません。変更後はそのページを再読み込みしてください。",
@@ -1636,6 +1943,20 @@
       "sites.errLong": "URL が長すぎます（最大 {max} 文字）。",
       "sites.errDup": "このサイトはすでにリストにあります。",
       "sites.errMax": "リストに登録できるのは最大 {max} 件です。",
+
+      "ball.title": "フローティングボール",
+      "ball.desc": "Web ページの端に表示される小さなボールです。押すとページを翻訳し、もう一度押すと原文に戻します。変更後はページを再読み込みしてください。",
+      "ball.enabledTitle": "フローティングボールを表示",
+      "ball.enabledDesc": "オフにしてもショートカット Alt+A で翻訳できます",
+      "ball.sideTitle": "位置",
+      "ball.sideDesc": "ウィンドウのどちら側に表示するか（上下にドラッグできます）",
+      "side.right": "右側",
+      "side.left": "左側",
+      "ball.opacityTitle": "不透明度（%）",
+      "ball.opacityDesc": "通常時の不透明度です。マウスを重ねると不透明になります（10–100）",
+      "ball.sitesTitle": "フローティングボールを表示しないサイト",
+      "ball.sitesDesc": "これらのサイトではボールを表示しませんが、Alt+A で翻訳できます。変更後はそのページを再読み込みしてください。",
+      "ball.sitesEmpty": "ボールを表示しないサイトはありません。",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "再生中の字幕を既定の翻訳先言語に翻訳し、動画の上に表示します。変更後は Prime Video を再読み込みしてください。",
@@ -1666,6 +1987,7 @@
       "models.desc": "翻訳はすべてこのパソコン上の Claude Code で実行されます。用途ごとに使うモデルを選びます。",
       "models.sceneTitle": "用途別のモデル",
       "models.sceneDesc": "変更は以降の翻訳にすぐ適用されます。画像翻訳とリアルタイム音声は未公開ですが、先に選んでおけます。",
+      "task.webpage": "Web ページ翻訳",
       "task.subtitles": "動画字幕",
       "task.image": "画像翻訳",
       "task.live": "リアルタイム音声",
@@ -1741,6 +2063,9 @@
       "conn.tokenDesc": "スクリプト用・読み取り専用。他人に教えないでください",
       "conn.concTitle": "同時実行数",
       "conn.concDesc": "同時に実行する翻訳ジョブ数（1–16）。すぐ反映されます",
+      "conn.ticketTitle": "複数の部分を同時に翻訳",
+      "conn.ticketDesc": "オンのときは、字幕や Web ページの複数の部分を同時に送って翻訳でき、速くなります。オフにすると 1 つずつ順番に翻訳します。変更後はページを再読み込みしてください",
+      "conn.toWebpageTitle": "Web ページ翻訳のタイムアウト（秒）",
       "conn.toSubtitlesTitle": "動画字幕のタイムアウト（秒）",
       "conn.toImageTitle": "画像翻訳のタイムアウト（秒）",
       "conn.toLiveTitle": "リアルタイム音声のタイムアウト（秒）",
@@ -1761,6 +2086,9 @@
       "us.newer": "インストール済み {current}（サーバー上は {latest}）",
       "us.noServe": "このサーバーはスクリプトファイルを提供していません",
       "us.noServeInstalled": "インストール済み {v}。このサーバーはスクリプトファイルを提供していません",
+      "us.gateOld": "これらの設定が一般のサイトで有効になるには、ブラウザスクリプト 0.6.0 以上が必要です。現在インストールされているのは {version} です。Tampermonkey でもう一度インストールしてください。",
+      "us.gateNone": "ブラウザスクリプトが検出されません。これらの設定を有効にするには、スクリプト（0.6.0 以上）をインストールしてください。",
+      "us.reinstall": "スクリプトを再インストール",
 
       "cache.title": "キャッシュ",
       "cache.desc": "翻訳結果はキャッシュされ、同じ内容は Claude を呼び出さずに再利用されます。",
@@ -1812,10 +2140,13 @@
       "field.port": "ポート",
       "field.token": "アクセストークン",
       "field.concurrency": "同時実行数",
+      "field.ticketMode": "複数の部分を同時に翻訳",
+      "field.timeouts.webpage": "Web ページ翻訳のタイムアウト",
       "field.timeouts.subtitles": "動画字幕のタイムアウト",
       "field.timeouts.image": "画像翻訳のタイムアウト",
       "field.timeouts.live": "リアルタイム音声のタイムアウト",
       "field.timeouts": "タイムアウト",
+      "field.models.webpage": "Web ページ翻訳のモデル",
       "field.models.subtitles": "動画字幕のモデル",
       "field.models.image": "画像翻訳のモデル",
       "field.models.live": "リアルタイム音声のモデル",
@@ -1828,6 +2159,18 @@
       "field.general.learningMode": "学習モード",
       "field.general.disabledSites": "無効にするサイト",
       "field.general": "基本設定",
+      "field.webpage.scope": "翻訳範囲",
+      "field.webpage.continuous": "連続翻訳",
+      "field.webpage.autoTranslate": "常に自動翻訳",
+      "field.webpage.minChars": "段落の最小文字数",
+      "field.webpage.immediateChars": "最初に翻訳する文字数",
+      "field.webpage.translateToBottom": "すぐに最後まで翻訳",
+      "field.webpage": "Web ページ翻訳",
+      "field.floatingBall.enabled": "フローティングボールを表示",
+      "field.floatingBall.side": "フローティングボールの位置",
+      "field.floatingBall.opacity": "フローティングボールの不透明度",
+      "field.floatingBall.hiddenSites": "フローティングボールを表示しないサイト",
+      "field.floatingBall": "フローティングボール",
       "field.subtitles.primeVideo": "Prime Video で字幕を翻訳",
       "field.subtitles.skipIfTargetLang": "翻訳先言語の字幕をスキップ",
       "field.subtitles.offsetMs": "字幕のオフセット",
@@ -1843,10 +2186,13 @@
       "detail.generic": "{path}：値が正しくありません",
       "detail.port": "1024～65535 の整数を指定してください",
       "detail.concurrency": "1～16 の整数を指定してください",
+      "detail.ticketMode": "true または false を指定してください",
+      "detail.timeouts.webpage": "1～3600 の整数を指定してください",
       "detail.timeouts.subtitles": "1～3600 の整数を指定してください",
       "detail.timeouts.image": "1～3600 の整数を指定してください",
       "detail.timeouts.live": "1～3600 の整数を指定してください",
       "detail.token": "ないか、形式が正しくありません",
+      "detail.models.webpage": "使用できるモデルを指定してください",
       "detail.models.subtitles": "使用できるモデルを指定してください",
       "detail.models.image": "使用できるモデルを指定してください",
       "detail.models.live": "使用できるモデルを指定してください",
@@ -1858,6 +2204,17 @@
       "detail.general.learningMode": "true または false を指定してください",
       "detail.general.disabledSites": "最大 500 件の文字列リストで指定してください",
       "detail.general.disabledSites[*]": "空でない 256 文字以内の文字列で指定してください",
+      "detail.webpage.scope": "使用できる選択肢を指定してください",
+      "detail.webpage.continuous": "true または false を指定してください",
+      "detail.webpage.autoTranslate": "true または false を指定してください",
+      "detail.webpage.minChars": "1～200 の整数を指定してください",
+      "detail.webpage.immediateChars": "0～50000 の整数を指定してください",
+      "detail.webpage.translateToBottom": "true または false を指定してください",
+      "detail.floatingBall.enabled": "true または false を指定してください",
+      "detail.floatingBall.side": "使用できる選択肢を指定してください",
+      "detail.floatingBall.opacity": "10～100 の整数を指定してください",
+      "detail.floatingBall.hiddenSites": "最大 500 件の文字列リストで指定してください",
+      "detail.floatingBall.hiddenSites[*]": "空でない 256 文字以内の文字列で指定してください",
       "detail.subtitles.primeVideo": "true または false を指定してください",
       "detail.subtitles.skipIfTargetLang": "true または false を指定してください",
       "detail.subtitles.offsetMs": "-10000～10000 の整数を指定してください",
@@ -1889,6 +2246,8 @@
   /* ================= 常數與小工具 ================= */
   // 全部分頁（載入時一律先藏起來）；subtitles 要伺服器有 settings.subtitles 才能進入，見 resolvePage()
   var PAGES = ['general', 'subtitles', 'models', 'server'];
+  // floating-ball 要伺服器有 settings.floatingBall 才能進入（同樣見 resolvePage()）
+  var ALL_PAGES = PAGES.concat(['floating-ball']);
   var UI_LANGS = ['zh-TW', 'en', 'ja'];
   var HTML_LANG = { 'zh-TW': 'zh-Hant-TW', en: 'en', ja: 'ja' };
   var LANG_STORE_KEY = 'imt-lite.uiLang';
@@ -1907,6 +2266,7 @@
   var NUMBER_FIELDS = [
     { id: 'in-port', min: 1024, max: 65535, get: function (s) { return s.port; }, patch: function (n) { return { port: n }; } },
     { id: 'in-conc', min: 1, max: 16, get: function (s) { return s.concurrency; }, patch: function (n) { return { concurrency: n }; } },
+    { id: 'in-to-webpage', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).webpage; }, patch: function (n) { return { timeouts: { webpage: n } }; } },
     { id: 'in-to-subtitles', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).subtitles; }, patch: function (n) { return { timeouts: { subtitles: n } }; } },
     { id: 'in-to-image', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).image; }, patch: function (n) { return { timeouts: { image: n } }; } },
     { id: 'in-to-live', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).live; }, patch: function (n) { return { timeouts: { live: n } }; } }
@@ -1929,6 +2289,33 @@
     { id: 'in-sub-tr-color', textId: 'sub-tr-color-text', def: '#ffffff', get: function (s) { return subStyle(s, 'translation').color; }, patch: function (v) { return { subtitles: { translation: { color: v } } }; } },
     { id: 'in-sub-src-color', textId: 'sub-src-color-text', def: '#d0d0d0', get: function (s) { return subStyle(s, 'source').color; }, patch: function (v) { return { subtitles: { source: { color: v } } }; } }
   ];
+  // 網頁翻譯與懸浮球：欄位名與範圍照伺服器的 settings.webpage／settings.floatingBall 約定（正本是 config.js）
+  var SCOPE_OPTIONS = [
+    { value: 'main', key: tk('scope.main') },
+    { value: 'main-and-sidebar', key: tk('scope.mainAndSidebar') },
+    { value: 'all', key: tk('scope.all') }
+  ];
+  var SIDE_OPTIONS = [
+    { value: 'right', key: tk('side.right') },
+    { value: 'left', key: tk('side.left') }
+  ];
+  var WEB_SWITCHES = [
+    { id: 'sw-wp-continuous', section: 'webpage', get: function (s) { return wp(s).continuous; }, patch: function (on) { return { webpage: { continuous: on } }; } },
+    { id: 'sw-wp-auto', section: 'webpage', get: function (s) { return wp(s).autoTranslate; }, patch: function (on) { return { webpage: { autoTranslate: on } }; } },
+    { id: 'sw-wp-bottom', section: 'webpage', get: function (s) { return wp(s).translateToBottom; }, patch: function (on) { return { webpage: { translateToBottom: on } }; } }
+  ];
+  var WEB_NUMBER_FIELDS = [
+    { id: 'in-wp-min', section: 'webpage', min: 1, max: 200, get: function (s) { return wp(s).minChars; }, patch: function (n) { return { webpage: { minChars: n } }; } },
+    { id: 'in-wp-immediate', section: 'webpage', min: 0, max: 50000, get: function (s) { return wp(s).immediateChars; }, patch: function (n) { return { webpage: { immediateChars: n } }; } }
+  ];
+  var BALL_SWITCHES = [
+    { id: 'sw-ball-enabled', section: 'ball', get: function (s) { return ball(s).enabled; }, patch: function (on) { return { floatingBall: { enabled: on } }; } }
+  ];
+  var BALL_NUMBER_FIELDS = [
+    { id: 'in-ball-opacity', section: 'ball', min: 10, max: 100, get: function (s) { return ball(s).opacity; }, patch: function (n) { return { floatingBall: { opacity: n } }; } }
+  ];
+  // 「同時翻譯多段」＝伺服器的 ticketMode（交件／取件端點的總開關）
+  var TICKET_SWITCH = { id: 'sw-ticket', section: 'conn', get: function (s) { return s ? s.ticketMode : undefined; }, patch: function (on) { return { ticketMode: on }; } };
   // 預覽的譯文示範句依「預設目標語言」挑（字典 sample.*，三種介面語言的值相同）；lang 標籤決定字體
   var PREVIEW_LANG_TAG = { 'zh-TW': 'zh-Hant-TW', 'zh-CN': 'zh-Hans-CN', en: 'en', ja: 'ja', ko: 'ko' };
   var SITE_MAX_LEN = 256;
@@ -1966,9 +2353,29 @@
     var v = subs(s)[part];
     return v && typeof v === 'object' ? v : {};
   }
-  // 網址的 hash → 要顯示的分頁；不認得的、或伺服器沒有字幕設定時的 #subtitles 都回基本設定
+  // 舊伺服器沒有 settings.webpage／settings.floatingBall → 「網頁翻譯」卡片／「懸浮球」分頁不出現
+  function webpageAvailable(s) {
+    var v = s && s.webpage;
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  }
+  function floatingBallAvailable(s) {
+    var v = s && s.floatingBall;
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  }
+  // 舊伺服器沒有 ticketMode（或不是布林值）→ 不顯示「同時翻譯多段」開關，免得存檔被當成不認得的欄位
+  function ticketModeAvailable(s) {
+    return !!s && typeof s.ticketMode === 'boolean';
+  }
+  function wp(s) {
+    return webpageAvailable(s) ? s.webpage : {};
+  }
+  function ball(s) {
+    return floatingBallAvailable(s) ? s.floatingBall : {};
+  }
+  // 網址的 hash → 要顯示的分頁；不認得的、或伺服器沒有對應設定時的 #subtitles／#floating-ball 都回基本設定
   function resolvePage(hash, s) {
     var h = String(hash || '').replace(/^#/, '');
+    if (h === 'floating-ball') return floatingBallAvailable(s) ? h : 'general';
     if (PAGES.indexOf(h) === -1) return 'general';
     if (h === 'subtitles' && !subtitlesAvailable(s)) return 'general';
     return h;
@@ -2009,6 +2416,15 @@
     if (c > 0) return { key: tk('us.update'), vars: { latest: latest, current: cur }, canInstall: true };
     if (c < 0) return { key: tk('us.newer'), vars: { latest: latest, current: cur }, canInstall: true };
     return { key: tk('us.installed'), vars: { v: cur }, canInstall: true };
+  }
+  // 「網頁翻譯」卡片與「懸浮球」分頁上方的提示：這些設定要已安裝的腳本 >= 0.6.0 才會在一般網站生效
+  // （0.6.0 才把腳本能執行的網站放寬到所有網站）。回 null＝不必提示；否則回字典鍵與參數。
+  // 屬性值帶點（0.6.0，腳本實際寫法）或底線（0_6_0）都收；格式不對當成沒偵測到
+  function scriptGateNotice(installedRaw) {
+    var cur = typeof installedRaw === 'string' ? validScriptVersion(installedRaw.replace(/_/g, '.')) : null;
+    if (!cur) return { key: tk('us.gateNone'), vars: null };
+    if (compareVersions(cur, '0.6.0') >= 0) return null;
+    return { key: tk('us.gateOld'), vars: { version: cur } };
   }
 
   /* ================= 介面語言 ================= */
@@ -2376,6 +2792,9 @@
         if (typeof res.restartRequired === 'boolean') setRestart(res.restartRequired);
         var done = hasOwn(patch, 'port') && res.restartRequired ? msg('save.okRestart') : msg('save.ok');
         setStatus(section, 'success', done);
+        // 通知同一頁上的瀏覽器腳本「設定已存檔」：腳本收到後自己重新讀設定、更新設定快照。
+        // 事件名固定、不帶任何資料。本頁只有這一個地方送 PUT /api/settings，存檔成功一律經過這裡。
+        document.dispatchEvent(new CustomEvent('imt-lite:settings-saved'));
         if (after) after(true);
       } catch (err) {
         setErrorStatus(section, err);
@@ -2391,7 +2810,7 @@
     }).catch(function () { /* 不讓鏈斷掉 */ }).then(function () {
       savesPending--;
       // 等排隊的都送完才重繪，避免連續操作時畫面來回跳
-      if (savesPending === 0) renderAll();
+      if (savesPending === 0) { renderAll(); renderWebpage(); }
     });
   }
 
@@ -2465,58 +2884,81 @@
     save('reading', { general: { learningMode: next } });
   });
 
+  // 網站清單（停用的網站、不顯示懸浮球的網站共用同一套元件）。
+  // o：section（狀態文字與存檔歸屬）、ids（input／add／list／empty 的元素 id）、get(settings) 取清單、patch(list) 組部分更新
+  function createSiteList(o) {
+    var input = $(o.ids.input);
+    function current() {
+      var list = o.get(state.settings);
+      return Array.isArray(list) ? list.slice() : [];
+    }
+    function render() {
+      var list = current();
+      var ul = $(o.ids.list);
+      ul.replaceChildren();
+      list.forEach(function (site) {
+        var li = el('li', 'imt-urls-item');
+        li.appendChild(el('code', null, site));
+        var del = el('button', 'imt-icon-btn');
+        del.type = 'button';
+        del.setAttribute('aria-label', t('sites.removeAria', { site: site }));
+        del.title = t('sites.remove');
+        del.appendChild(cloneTpl('tpl-x'));
+        del.addEventListener('click', function () { remove(site); input.focus(); });
+        li.appendChild(del);
+        ul.appendChild(li);
+      });
+      ul.hidden = list.length === 0;
+      $(o.ids.empty).hidden = list.length !== 0;
+    }
+    function add() {
+      var v = input.value.trim();
+      if (!v) { setStatus(o.section, 'error', msg('sites.errEmpty')); input.focus(); return; }
+      if (v.length > SITE_MAX_LEN) { setStatus(o.section, 'error', msg('sites.errLong', { max: SITE_MAX_LEN })); return; }
+      var list = current();
+      if (list.indexOf(v) !== -1) { setStatus(o.section, 'error', msg('sites.errDup')); return; }
+      if (list.length >= SITE_MAX_COUNT) { setStatus(o.section, 'error', msg('sites.errMax', { max: SITE_MAX_COUNT })); return; }
+      save(o.section, function () {
+        // 執行當下才組清單，避免前一筆還沒存完時被覆蓋
+        var cur = current();
+        if (cur.indexOf(v) === -1) cur.push(v);
+        return o.patch(cur);
+      }, function (ok) { if (ok && input.value.trim() === v) input.value = ''; });
+    }
+    function remove(site) {
+      save(o.section, function () {
+        return o.patch(current().filter(function (s) { return s !== site; }));
+      });
+    }
+    $(o.ids.add).addEventListener('click', add);
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); add(); }
+    });
+    return { render: render };
+  }
   // 停用的網站
-  var siteInput = $('site-input');
-  function currentSites() {
-    var list = gen(state.settings).disabledSites;
-    return Array.isArray(list) ? list.slice() : [];
-  }
-  function renderSites() {
-    var list = currentSites();
-    var ul = $('site-list');
-    ul.replaceChildren();
-    list.forEach(function (site) {
-      var li = el('li', 'imt-urls-item');
-      li.appendChild(el('code', null, site));
-      var del = el('button', 'imt-icon-btn');
-      del.type = 'button';
-      del.setAttribute('aria-label', t('sites.removeAria', { site: site }));
-      del.title = t('sites.remove');
-      del.appendChild(cloneTpl('tpl-x'));
-      del.addEventListener('click', function () { removeSite(site); siteInput.focus(); });
-      li.appendChild(del);
-      ul.appendChild(li);
-    });
-    ul.hidden = list.length === 0;
-    $('site-empty').hidden = list.length !== 0;
-  }
-  function addSite() {
-    var v = siteInput.value.trim();
-    if (!v) { setStatus('sites', 'error', msg('sites.errEmpty')); siteInput.focus(); return; }
-    if (v.length > SITE_MAX_LEN) { setStatus('sites', 'error', msg('sites.errLong', { max: SITE_MAX_LEN })); return; }
-    var list = currentSites();
-    if (list.indexOf(v) !== -1) { setStatus('sites', 'error', msg('sites.errDup')); return; }
-    if (list.length >= SITE_MAX_COUNT) { setStatus('sites', 'error', msg('sites.errMax', { max: SITE_MAX_COUNT })); return; }
-    save('sites', function () {
-      // 執行當下才組清單，避免前一筆還沒存完時被覆蓋
-      var cur = currentSites();
-      if (cur.indexOf(v) === -1) cur.push(v);
-      return { general: { disabledSites: cur } };
-    }, function (ok) { if (ok && siteInput.value.trim() === v) siteInput.value = ''; });
-  }
-  function removeSite(site) {
-    save('sites', function () {
-      return { general: { disabledSites: currentSites().filter(function (s) { return s !== site; }) } };
-    });
-  }
-  $('site-add').addEventListener('click', addSite);
-  siteInput.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addSite(); }
+  var disabledSiteList = createSiteList({
+    section: 'sites',
+    ids: { input: 'site-input', add: 'site-add', list: 'site-list', empty: 'site-empty' },
+    get: function (s) { return gen(s).disabledSites; },
+    patch: function (list) { return { general: { disabledSites: list } }; }
   });
+  // 不顯示懸浮球的網站（懸浮球分頁）
+  var hiddenSiteList = createSiteList({
+    section: 'ball-sites',
+    ids: { input: 'ball-site-input', add: 'ball-site-add', list: 'ball-site-list', empty: 'ball-site-empty' },
+    get: function (s) { return ball(s).hiddenSites; },
+    patch: function (list) { return { floatingBall: { hiddenSites: list } }; }
+  });
+  function renderSites() {
+    disabledSiteList.render();
+    hiddenSiteList.render();
+  }
 
   /* ================= 模型 ================= */
   var modelDropdowns = {};
-  ['subtitles', 'image', 'live'].forEach(function (task) {
+  // 用途清單照伺服器 config.js 的 TASKS；webpage 那一列要伺服器有 settings.models.webpage 才顯示（見 renderWebpage()）
+  ['webpage', 'subtitles', 'image', 'live'].forEach(function (task) {
     var dd = createDropdown({
       labelId: 'lbl-m-' + task,
       variant: 'scene',
@@ -2711,6 +3153,62 @@
     return on;
   }
 
+  /* ================= 網頁翻譯、懸浮球、同時翻譯多段 ================= */
+  // 開關：點了先切畫面再存到自己的區塊（f.section）
+  function bindSwitch(f) {
+    var btn = $(f.id);
+    btn.addEventListener('click', function () {
+      var next = btn.getAttribute('aria-checked') !== 'true';
+      setSwitch(btn, next);
+      save(f.section, f.patch(next));
+    });
+  }
+  WEB_SWITCHES.forEach(bindSwitch);
+  BALL_SWITCHES.forEach(bindSwitch);
+  bindSwitch(TICKET_SWITCH);
+  WEB_NUMBER_FIELDS.forEach(bindNumber);
+  BALL_NUMBER_FIELDS.forEach(bindNumber);
+  var ddScope = createDropdown({
+    labelId: 'lbl-wp-scope',
+    onChange: function (v) { save('webpage', { webpage: { scope: v } }); }
+  });
+  var ddSide = createDropdown({
+    labelId: 'lbl-ball-side',
+    onChange: function (v) { save('ball', { floatingBall: { side: v } }); }
+  });
+  $('slot-wp-scope').appendChild(ddScope.el);
+  $('slot-ball-side').appendChild(ddSide.el);
+  function renderWebpageOptions() {
+    ddScope.setOptions(SCOPE_OPTIONS.map(function (o) { return { value: o.value, label: t(o.key) }; }));
+    ddSide.setOptions(SIDE_OPTIONS.map(function (o) { return { value: o.value, label: t(o.key) }; }));
+  }
+  // 依伺服器回來的設定決定新欄位能不能出現（舊伺服器沒有的就藏起來、不報錯），再畫上目前的值。
+  // 正在看懸浮球分頁、伺服器卻沒有這區 → 回基本設定。存檔後與初次載入時跟在 renderAll() 後面呼叫。
+  function renderWebpage() {
+    var s = state.settings;
+    if (!s) return;
+    var wpOn = webpageAvailable(s);
+    var ballOn = floatingBallAvailable(s);
+    $('sec-webpage').hidden = !wpOn;
+    $('scene-m-webpage').hidden = !hasOwn(mdl(s), 'webpage');
+    $('row-to-webpage').hidden = !hasOwn(s.timeouts || {}, 'webpage');
+    $('row-ticket').hidden = !ticketModeAvailable(s);
+    setSwitch($(TICKET_SWITCH.id), TICKET_SWITCH.get(s) === true);
+    $('nav-floating-ball').hidden = !ballOn;
+    if (!ballOn) $('page-floating-ball').hidden = true;
+    if (!ballOn && state.page === 'floating-ball') route();
+    if (wpOn) {
+      ddScope.setValue(wp(s).scope);
+      WEB_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
+      WEB_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
+    }
+    if (ballOn) {
+      ddSide.setValue(ball(s).side);
+      BALL_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
+      BALL_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
+    }
+  }
+
   /* ================= 瀏覽器腳本（伺服器頁的一列） ================= */
   // 腳本裝好後會在 <html> 寫 data-imt-userscript="<版本>"，時間可能晚於本頁腳本，所以一直盯著這個屬性
   function renderUserscript() {
@@ -2718,6 +3216,15 @@
     $('us-state').textContent = t(st.key, st.vars);
     $('us-install').hidden = !st.canInstall;
     $('us-help').hidden = !st.canInstall;
+    renderScriptGate();
+  }
+  // 兩處提示跟著同一個屬性走（屬性變動、切換語言、載入時都經 renderUserscript() 重畫）；只提示，不停用任何欄位
+  function renderScriptGate() {
+    var n = scriptGateNotice(document.documentElement.getAttribute('data-imt-userscript'));
+    ['wp-us-gate', 'ball-us-gate'].forEach(function (id) {
+      $(id).hidden = !n;
+      if (n) $(id + '-text').textContent = t(n.key, n.vars);
+    });
   }
   if (typeof MutationObserver === 'function') {
     new MutationObserver(renderUserscript).observe(document.documentElement, { attributes: true, attributeFilter: ['data-imt-userscript'] });
@@ -2796,6 +3303,7 @@
     uiLang = next;
     langReady = true;
     renderOptions();
+    renderWebpageOptions();
     renderSites();
     renderToken();
     renderRestart();
@@ -3027,7 +3535,7 @@
     });
     if (openDropdown) openDropdown.close(false);
     if (state.loaded) {
-      PAGES.forEach(function (p) { $('page-' + p).hidden = p !== page; });
+      ALL_PAGES.forEach(function (p) { $('page-' + p).hidden = p !== page; });
       // 隱藏時量不到提示的高度，顯示後重量一次
       Object.keys(statusData).forEach(fitStatusBox);
       if (changed) window.scrollTo(0, 0);
@@ -3041,7 +3549,7 @@
     state.fatalErr = null;
     $('fatal').hidden = true;
     $('loader').hidden = false;
-    PAGES.forEach(function (p) { $('page-' + p).hidden = true; });
+    ALL_PAGES.forEach(function (p) { $('page-' + p).hidden = true; });
     var retry = $('fatal-retry');
     retry.disabled = true;
     try {
@@ -3056,6 +3564,7 @@
       state.restartRequired = !!state.meta.restartRequired;
       state.loaded = true;
       renderAll(); // 先套用伺服器上的介面語言，再顯示內容
+      renderWebpage(); // 新欄位的顯示與否要在 route() 之前定好（#floating-ball 依它決定能不能進）
       $('loader').hidden = true;
       state.page = null;
       route();

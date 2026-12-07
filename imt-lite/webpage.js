@@ -1,0 +1,457 @@
+'use strict';
+// 網頁段落翻譯流程：驗證輸入 → 取一次設定 → 等隔離自檢 → 逐段查快取（批內同文字只查一次）→
+// 全部命中直接組裝；有未命中 → 接上「同一組未命中段落」進行中的工作或新開一份
+// （再查一次快取 → 排隊呼叫 claude（只送未命中的段落）→ 驗證輸出 → 逐段寫快取與紀錄）→ 依原順序拼回。
+//
+// 與 subtitles.js 的差別：快取以「段落」為單位（鍵不含 id，換一批組合仍命中）；共用工作的鍵是
+// 這一批未命中段落的快取鍵集合。進行中共用、取消、升級／降級的歸屬照 subtitles.js 的做法。
+//
+// 不讓網頁內容外流：
+// - log 只印數量、耗時、結果代碼，不印任何段落文字、譯文、id。
+// - 對外丟出的錯誤（HTTP 回應、號碼牌結果）、翻譯紀錄一律換成「固定代碼＋固定訊息」：
+//   claude.js 的錯誤訊息可能夾帶模型輸出或 stderr 的片段。換的時候建立新的 Error（stack 也只有固定訊息）。
+// 只引用 subtitles.js（不反向引用）。
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const { makeKey } = require('./cache');
+const { runClaudeJson } = require('./claude');
+const { HttpError } = require('./security');
+const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
+
+const TASK = 'webpage';
+const PROMPT_VERSION = 'webpage-v1';
+const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
+const MAX_ITEMS = 60;
+const MAX_ITEM_CHARS = 4000;
+const MAX_TOTAL_CHARS = 20000;
+const MAX_ID_LENGTH = 128;
+
+const OUTPUT_SCHEMA = Object.freeze({
+  type: 'object',
+  properties: {
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { id: { type: 'string' }, text: { type: 'string' } },
+        required: ['id', 'text'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['items'],
+  additionalProperties: false,
+});
+
+let systemPromptCache = null;
+function loadSystemPrompt() {
+  if (systemPromptCache === null) systemPromptCache = fs.readFileSync(PROMPT_FILE, 'utf8');
+  return systemPromptCache;
+}
+
+const badRequest = (message) => new HttpError(400, 'INVALID_REQUEST', message);
+const tooLarge = (message) => new HttpError(413, 'PAYLOAD_TOO_LARGE', message);
+
+// 驗證請求並正規化。回傳 { items: [{ id, text }], targetLang }；不合法時丟 HttpError。
+// 多出來的欄位（例如 pageTitle、items[i] 的其他欄位）一律忽略、不往下傳。
+// 錯誤訊息只講欄位名、第幾筆與上限，不帶段落原文，也不帶 id 的值。
+function validateWebpageRequest(body) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) throw badRequest('請求內容必須是 JSON 物件');
+  const { items } = body;
+  if (!Array.isArray(items)) throw badRequest('items 必須是陣列');
+  if (items.length > MAX_ITEMS) throw tooLarge(`一次最多 ${MAX_ITEMS} 段（收到 ${items.length} 段）`);
+  const seen = new Set();
+  let totalChars = 0;
+  const out = items.map((it, i) => {
+    if (it === null || typeof it !== 'object' || Array.isArray(it)) throw badRequest(`items[${i}] 必須是物件`);
+    const { id, text } = it;
+    const idOk = (typeof id === 'string' && id.length > 0 && id.length <= MAX_ID_LENGTH) || Number.isSafeInteger(id);
+    if (!idOk) throw badRequest(`items[${i}].id 必須是非空字串（最長 ${MAX_ID_LENGTH} 字元）或整數`);
+    if (typeof text !== 'string') throw badRequest(`items[${i}].text 必須是字串`);
+    if (text.length > MAX_ITEM_CHARS) throw tooLarge(`items[${i}].text 超過單段 ${MAX_ITEM_CHARS} 字元上限`);
+    const key = String(id);
+    if (seen.has(key)) throw badRequest(`items[${i}].id 與前面重複`);
+    seen.add(key);
+    totalChars += text.length;
+    return { id, text };
+  });
+  if (totalChars > MAX_TOTAL_CHARS) throw tooLarge(`段落總字數超過 ${MAX_TOTAL_CHARS} 字元上限`);
+  const targetLang = normalizeTargetLang(body.targetLang);
+  return { items: out, targetLang };
+}
+
+// 只有空白（含空字串）的段落原樣通過，不查快取、不送模型
+const isBlank = (text) => text.trim() === '';
+
+// 一個段落的快取鍵：不含 id（DOM 批次編號每次不同）
+function paragraphKey({ model, targetLang, text }) {
+  return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input: { targetLang, text } });
+}
+
+// 段落是不可信資料：只放在使用者訊息的 <input> 裡，用 safeJson 呈現（每個 < 都跳脫，偽造不出 </input>）。
+// items 的 id 是本模組自己編的（p0、p1…），不是用戶端送來的。
+function buildWebpagePrompt({ targetLang, items }) {
+  return [
+    `請把 <input> 中的網頁段落翻譯成「${LANG_NAMES[targetLang] || targetLang}」（targetLang = ${targetLang}），依照系統指示只輸出 JSON。`,
+    '<input>',
+    safeJson({ targetLang, items: items.map((it) => ({ id: String(it.id), text: it.text })) }),
+    '</input>',
+  ].join('\n');
+}
+
+// 模型輸出必須與送出的段落逐段對應（數量、順序、id）。只驗證結構，不改寫任何譯文；
+// 唯一看內容的檢查：原文不是空白、譯文卻是空白（明顯無效）→ 判定無效，走重試。
+// 錯誤訊息會進重試提示，所以只講第幾段、數量與「應為」的 id（本模組編的），不帶模型回傳的內容。
+function makeWebpageValidator(items) {
+  return (data) => {
+    if (!data || typeof data !== 'object' || !Array.isArray(data.items)) throw new Error('輸出缺少 items 陣列');
+    if (data.items.length !== items.length) {
+      throw new Error(`段數不符：輸入 ${items.length} 段，輸出 ${data.items.length} 段`);
+    }
+    data.items.forEach((it, i) => {
+      const expected = String(items[i].id);
+      if (!it || typeof it !== 'object' || Array.isArray(it)) throw new Error(`第 ${i + 1} 段不是物件`);
+      if (String(it.id) !== expected) throw new Error(`第 ${i + 1} 段的 id 不符：應為 "${expected}"`);
+      if (typeof it.text !== 'string') throw new Error(`第 ${i + 1} 段（id "${expected}"）缺少 text 字串`);
+      if (!isBlank(items[i].text) && isBlank(it.text)) throw new Error(`第 ${i + 1} 段（id "${expected}"）的譯文是空的`);
+    });
+  };
+}
+
+// 對外錯誤：代碼 → [HTTP 狀態, 固定訊息]。CANCELLED 沒有狀態（server 不回應已斷線的請求）。
+const PUBLIC_ERRORS = Object.freeze({
+  CANCELLED: [undefined, '排隊中的翻譯已取消（用戶端已中斷連線）'],
+  QUEUE_FULL: [503, '排隊中的翻譯太多了，請稍後再試'],
+  SHUTTING_DOWN: [503, '伺服器正在關閉，不再接受翻譯'],
+  ISOLATION_CHECK_FAILED: [503, '隔離自檢不通過，暫停翻譯（原因請看設定頁的「伺服器」分頁）'],
+  TIMEOUT: [504, '網頁翻譯超過時限'],
+  SPAWN_ERROR: [502, '無法啟動 claude'],
+  CLAUDE_EXIT_ERROR: [502, 'claude 執行失敗'],
+  CLAUDE_ENVELOPE_ERROR: [502, 'claude 的輸出格式不正確'],
+  INVALID_MODEL_JSON: [502, '模型回覆不是合法的 JSON'],
+  SCHEMA_MISMATCH: [502, '模型回覆的段落與輸入對不上'],
+  INTERNAL_ERROR: [500, '網頁翻譯發生內部錯誤'],
+});
+const PUBLIC_MARK = Symbol('imt-lite.webpage.publicError');
+
+// 把任何錯誤換成固定代碼＋固定訊息的新 Error（不沿用原本的 message、stack、cause）。已換過的原樣回傳。
+// 不認得的代碼一律 INTERNAL_ERROR；那時記一行警告，只印錯誤類別與呼叫堆疊的位置（不印原本的訊息）。
+function publicError(err, log) {
+  if (err && err[PUBLIC_MARK]) return err;
+  const known = err && typeof err.code === 'string' && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, err.code);
+  const code = known ? err.code : 'INTERNAL_ERROR';
+  if (!known && log) {
+    // 只留「    at …」的呼叫位置行：多行的錯誤訊息（例如 stderr 片段）不會混進來
+    const frames = String((err && err.stack) || '').split('\n').filter((l) => /^\s+at /.test(l)).join('\n');
+    log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
+  }
+  const [status, message] = PUBLIC_ERRORS[code];
+  const e = new Error(message);
+  e.name = 'WebpageError';
+  e.code = code;
+  if (status !== undefined) e.status = status;
+  e.retried = Boolean(err && err.retried);
+  Object.defineProperty(e, PUBLIC_MARK, { value: true });
+  return e;
+}
+
+const errorInfo = (pub) => ({ code: pub.code, message: pub.message });
+
+// 讀一段的快取：讀不到（例如檔案被鎖住）當作沒有快取，只記錯誤代碼。回傳譯文字串或 null。
+// 譯文是空白（空字串或只有空白）也當作沒有快取，重新翻譯（呼叫端只對非空白原文查快取）。
+async function readCachedText(cache, key, log) {
+  let hit = null;
+  try {
+    hit = await cache.get(key);
+  } catch (e) {
+    log.warn(`[imt-lite] ${ts()} 警告：讀取網頁翻譯快取失敗，當作沒有快取（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+    return null;
+  }
+  return hit && hit.data && typeof hit.data.text === 'string' && !isBlank(hit.data.text) ? hit.data.text : null;
+}
+
+// 同組未命中段落的進行中工作表：作用域是佇列（每個伺服器實例、每個測試各自一份），模組私有。
+// entry = { key, started, settled, urgent, urgentWaiters, waiters: Set<{ resolve, reject }>, job }
+// 欄位意義與 subtitles.js 相同。
+const inflightByQueue = new WeakMap();
+function getInflightMap(queue) {
+  let map = inflightByQueue.get(queue);
+  if (!map) {
+    map = new Map();
+    inflightByQueue.set(queue, map);
+  }
+  return map;
+}
+
+// 以下兩個與 subtitles.js 的 promoteEntry／demoteEntry 相同（那邊沒有匯出，不為此改動字幕模組）
+function promoteEntry(entry) {
+  if (entry.settled || entry.started) return false;
+  entry.urgent = true;
+  return entry.job ? entry.job.promote() : true;
+}
+
+function demoteEntry(entry) {
+  if (entry.settled || entry.started) return;
+  entry.urgent = false;
+  if (entry.job) entry.job.demote();
+}
+
+// 一個共用工作只跑一次：再查一次快取（關掉「前一份工作剛寫完快取、這份才登記」的空窗）→
+//（還有沒命中且還有人在等）排隊呼叫 claude → 逐段寫快取 → 結算。
+// 結果形狀 { translations: Map<原文, 譯文>, cached, retried, durationMs }；history 只記一筆。
+// 結算給等待者的錯誤一律是 publicError。整段不丟出、不留未處理的拒絕。
+async function runSharedJob(entry, ctx) {
+  const { missTexts, keys, targetLang, model, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, inflight } = ctx;
+  const t0 = Date.now();
+  const count = missTexts.length;
+  let recorded = false;
+  const record = (row) => {
+    if (recorded) return;
+    recorded = true;
+    history.add({ task: TASK, model, count, ...row });
+  };
+  try {
+    const translations = new Map();
+    const reread = await Promise.all(missTexts.map((t) => readCachedText(cache, keys.get(t), log)));
+    reread.forEach((v, i) => { if (v !== null) translations.set(missTexts[i], v); });
+    const todo = missTexts.filter((t) => !translations.has(t));
+    // 「還有沒有人在等」與「收掉 entry」在同一個同步區段
+    if (entry.waiters.size === 0) {
+      settleEntry(inflight, entry, true, null); // 全部在讀快取期間取消了：不進佇列、不記紀錄
+      return;
+    }
+    if (todo.length === 0) {
+      const durationMs = Date.now() - t0;
+      log.info(`[imt-lite] ${ts()} 翻譯命中快取 task=${TASK} model=${model} items=${count} cached=true`);
+      record({ durationMs, cached: true, retried: false, ok: true });
+      settleEntry(inflight, entry, true, { translations, cached: true, retried: false, durationMs });
+      return;
+    }
+
+    entry.job = queue.enqueue(async () => {
+      entry.started = true;
+      const start = Date.now();
+      const q = queue.getStats();
+      log.info(`[imt-lite] ${ts()} 翻譯開始 task=${TASK} model=${model} items=${todo.length} cached=false active=${q.active} pending=${q.pending}`);
+      try {
+        // 排隊期間自檢結果可能已改變：啟動 claude 前再確認一次
+        if (ensureIsolation) await ensureIsolation();
+        const promptItems = todo.map((text, i) => ({ id: `p${i}`, text }));
+        const res = await runClaude({
+          ...claudeOptions,
+          prompt: buildWebpagePrompt({ targetLang, items: promptItems }),
+          model,
+          timeoutMs,
+          config: store.get(), // 只用來解析 claude 啟動方式
+          validate: makeWebpageValidator(promptItems),
+          systemPrompt: loadSystemPrompt(),
+          jsonSchema: OUTPUT_SCHEMA,
+        });
+        const durationMs = Date.now() - start;
+        res.data.items.forEach((it, i) => translations.set(todo[i], it.text));
+        await Promise.all(todo.map(async (text) => {
+          try {
+            await cache.set(keys.get(text), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: translations.get(text) } });
+          } catch (e) {
+            log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+          }
+        }));
+        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
+        record({ durationMs, cached: false, retried: res.retried, ok: true });
+        return { translations, cached: false, retried: res.retried, durationMs };
+      } catch (err) {
+        const pub = publicError(err, log);
+        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${Date.now() - start} result=${pub.code} retried=${pub.retried}`);
+        record({ durationMs: Date.now() - start, cached: false, retried: pub.retried, ok: false, error: errorInfo(pub) });
+        throw pub;
+      }
+    }, { urgent: entry.urgent });
+    // 逐段 cache.set 在 taskFn 裡完成之後才走到這裡收掉 entry
+    const value = await entry.job.promise;
+    settleEntry(inflight, entry, true, value);
+  } catch (err) {
+    const pub = publicError(err, log);
+    // CANCELLED：最後一位等待者取消了排隊中的工作，不記紀錄
+    if (pub.code !== 'CANCELLED' && !recorded) {
+      // 還沒進 taskFn 就失敗（QUEUE_FULL／SHUTTING_DOWN 等）
+      try {
+        log.info(`[imt-lite] ${ts()} 翻譯未執行 task=${TASK} model=${model} items=${count} result=${pub.code}`);
+        record({ durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(pub) });
+      } catch { /* 記錄失敗也要結算，否則 entry 會永遠留在表裡 */ }
+    }
+    settleEntry(inflight, entry, false, pub);
+  } finally {
+    if (!entry.settled) settleEntry(inflight, entry, false, publicError({ code: 'INTERNAL_ERROR' }));
+  }
+}
+
+// deps: { store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions }（與 translateSubtitles 相同）
+// opts: { urgent }——urgent 的工作在佇列裡插隊（可臨時多跑 1 個，見 queue.js）。
+// 回傳 { promise, cancel, promote }：
+//   promise 成功值 { items: [{ id, text }], cached, retried, durationMs }——items 與請求同數量、同順序、
+//   id 原樣（型別不變）；cached＝這一批完全沒有呼叫 claude、全部來自快取（給 X-Cache: HIT）。
+//   失敗時丟出 publicError（code／status／固定 message）；CANCELLED 表示這一筆被取消。
+//   cancel()：取消這一筆（排隊中或還沒接上共用工作時有效；執行中、已結束回 false）。
+//   promote()：把這一筆所在的共用工作升為優先（只對還沒開始的有效）。
+// 輸入不合法時同步丟 HttpError（400／413，不進紀錄）。
+// 空陣列、或全部是空白段落：直接原樣回傳（不等自檢、不進佇列、不記紀錄、cached=false）。
+function translateWebpage(body, deps, opts = {}) {
+  const req = validateWebpageRequest(body);
+  const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
+  const runClaude = deps.runClaude || runClaudeJson;
+  const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
+
+  // 一筆請求只取一次設定：之後全部用這一份
+  const settings = store.get();
+  const model = settings.models.webpage;
+  const timeoutMs = settings.timeouts.webpage * 1000;
+  const { targetLang } = req;
+  const count = req.items.length;
+
+  // 批內去重：不是空白的段落依第一次出現的順序，同文字只留一份
+  const texts = [];
+  const seenText = new Set();
+  for (const it of req.items) {
+    if (isBlank(it.text) || seenText.has(it.text)) continue;
+    seenText.add(it.text);
+    texts.push(it.text);
+  }
+  if (texts.length === 0) {
+    const items = req.items.map((it) => ({ id: it.id, text: it.text }));
+    return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
+  }
+
+  const keys = new Map(texts.map((text) => [text, paragraphKey({ model, targetLang, text })]));
+  const inflight = getInflightMap(queue);
+
+  let cancelled = false;
+  let finished = false;
+  let entry = null;
+  let waiter = null;
+  let urgent = opts.urgent === true; // 還沒接上共用工作前被 promote() 也記在這裡
+  let hits = 0;
+  let misses = texts.length;
+  const cancelledError = () => publicError({ code: 'CANCELLED' });
+  const summary = (t0, result) => `task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} durationMs=${Date.now() - t0} result=${result}`;
+
+  const promise = (async () => {
+    const t0 = Date.now();
+    try {
+      if (ensureIsolation) await ensureIsolation(); // 自檢不過連快取也不給
+      if (cancelled) throw cancelledError();
+
+      const translations = new Map();
+      const reads = await Promise.all(texts.map((t) => readCachedText(cache, keys.get(t), log)));
+      reads.forEach((v, i) => { if (v !== null) translations.set(texts[i], v); });
+      const missTexts = texts.filter((t) => !translations.has(t));
+      hits = texts.length - missTexts.length;
+      misses = missTexts.length;
+      if (cancelled) throw cancelledError();
+
+      let cached = true;
+      let retried = false;
+      let durationMs;
+      if (missTexts.length === 0) {
+        // 全部命中：不進佇列、不建共用工作
+        durationMs = Date.now() - t0;
+        history.add({ task: TASK, model, count, durationMs, cached: true, retried: false, ok: true });
+      } else {
+        // 同一個同步區段內：查表 → 接上既有工作，或登記新工作
+        const jobKey = missTexts.map((t) => keys.get(t)).sort().join('|');
+        const waited = new Promise((resolve, reject) => { waiter = { resolve, reject }; });
+        const existing = inflight.get(jobKey);
+        if (existing) {
+          entry = existing;
+          entry.waiters.add(waiter);
+          if (urgent) {
+            entry.urgentWaiters += 1;
+            promoteEntry(entry);
+          }
+          const q = queue.getStats();
+          log.info(`[imt-lite] ${ts()} 翻譯共用進行中工作 task=${TASK} model=${model} items=${misses} started=${entry.started} waiters=${entry.waiters.size} active=${q.active} pending=${q.pending}`);
+        } else {
+          entry = { key: jobKey, started: false, settled: false, urgent, urgentWaiters: urgent ? 1 : 0, waiters: new Set([waiter]), job: null };
+          inflight.set(jobKey, entry);
+          runSharedJob(entry, {
+            missTexts, keys, targetLang, model, timeoutMs, store, cache, queue, history, log,
+            ensureIsolation, runClaude, claudeOptions, inflight,
+          }).catch(() => log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯共用工作意外錯誤`));
+        }
+        const shared = await waited;
+        for (const t of missTexts) translations.set(t, shared.translations.get(t));
+        cached = shared.cached;
+        retried = shared.retried;
+        durationMs = shared.durationMs;
+      }
+
+      finished = true;
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 ${summary(t0, 'ok')} cached=${cached}`);
+      return {
+        items: req.items.map((it) => ({ id: it.id, text: isBlank(it.text) ? it.text : translations.get(it.text) })),
+        cached,
+        retried,
+        durationMs,
+      };
+    } catch (err) {
+      finished = true;
+      const pub = publicError(err, log);
+      if (pub.code === 'CANCELLED') {
+        log.info(`[imt-lite] ${ts()} 網頁翻譯 ${summary(t0, 'CANCELLED')}（排隊中用戶端已中斷連線）`);
+      } else {
+        if (!entry) {
+          // 接上共用工作之前就失敗（隔離自檢不通過、伺服器關閉中）：逐筆記錄；接上之後的失敗已由共用工作記過一筆
+          history.add({ task: TASK, model, count, durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(pub) });
+        }
+        log.info(`[imt-lite] ${ts()} 網頁翻譯 ${summary(t0, pub.code)}`);
+      }
+      throw pub;
+    }
+  })();
+
+  const cancel = () => {
+    if (cancelled || finished) return false; // 取消第二次、或已經有結果：不可再動共用工作
+    if (!entry) { cancelled = true; return true; } // 還在等自檢或讀快取：接上共用工作前會檢查
+    if (entry.settled || entry.started) return false; // 執行中：照常跑完、寫快取、服務其他等待者
+    if (!entry.waiters.has(waiter)) return false;
+    const last = entry.waiters.size === 1;
+    if (last && entry.job && !entry.job.cancel()) return false;
+    entry.waiters.delete(waiter);
+    cancelled = true;
+    if (urgent) {
+      entry.urgentWaiters -= 1;
+      if (entry.urgentWaiters === 0) demoteEntry(entry);
+    }
+    // 最後一位且佇列工作剛被取消：同步收掉 entry，緊接著送來的同組請求才不會接上這個已取消的工作
+    if (last && entry.job) settleEntry(inflight, entry, true, null);
+    waiter.reject(cancelledError());
+    return true;
+  };
+
+  const promote = () => {
+    if (cancelled || finished) return false;
+    if (!entry) { urgent = true; return true; } // 還在等自檢或讀快取：接上或登記共用工作時套用
+    if (!urgent) { urgent = true; entry.urgentWaiters += 1; } // 同一筆升級兩次只算一位
+    return promoteEntry(entry);
+  };
+
+  return { promise, cancel, promote };
+}
+
+module.exports = {
+  TASK,
+  PROMPT_VERSION,
+  MAX_ITEMS,
+  MAX_ITEM_CHARS,
+  MAX_TOTAL_CHARS,
+  MAX_ID_LENGTH,
+  OUTPUT_SCHEMA,
+  PUBLIC_ERRORS,
+  validateWebpageRequest,
+  paragraphKey,
+  buildWebpagePrompt,
+  makeWebpageValidator,
+  publicError,
+  translateWebpage,
+};

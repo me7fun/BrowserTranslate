@@ -20,17 +20,22 @@ const claude = require('./claude');
 const { ClaudeError } = claude;
 const { translateSubtitles, validateRequest } = require('./subtitles');
 const { translateGlossary } = require('./glossary');
+// 只引用需要的兩個函式（webpage.js 另有 MAX_TOTAL_CHARS 等常數與 subtitles.js 同名，這裡不引用）
+const { translateWebpage, validateWebpageRequest } = require('./webpage');
 const { createTicketTable, TICKET_ID_RE } = require('./tickets');
 
 const SHUTDOWN_WAIT_MS = 5000;
 const STATUS_BY_CODE = { QUEUE_FULL: 503, SHUTTING_DOWN: 503, ISOLATION_CHECK_FAILED: 503 };
 
-// 字幕「交件／取件」：交件最多等這麼久，結束了就直接回結果（快取命中走這條），否則發號碼牌
+// 「交件／取件」（字幕與網頁共用）：交件最多等這麼久，結束了就直接回結果（快取命中走這條），否則發號碼牌
 const SUBMIT_GRACE_MS = 100;
 const POLL_WAIT_MS = 1000;      // 取件預設等待，也是交件回應裡建議腳本用的 pollWaitMs
 const MAX_POLL_WAIT_MS = 3000;
 const MAX_TICKET_LIST = 16;     // tickets／drop／urgent 各最多幾張
-const TICKET_PATHS = new Set(['/translate/subtitles/submit', '/translate/subtitles/poll']);
+const TICKET_PATHS = new Set([
+  '/translate/subtitles/submit', '/translate/subtitles/poll',
+  '/translate/webpage/submit', '/translate/webpage/poll',
+]);
 
 const defaultLog = {
   info: (...a) => console.log(...a),
@@ -98,12 +103,13 @@ function checkTicketList(value, name, required) {
 }
 
 // 交件：同步端點的內容＋選填 urgent（布林）、drop（號碼牌陣列）。urgent／drop 不傳給翻譯（也就不會進快取鍵）。
-function validateSubmitBody(body) {
+// validateTranslateBody：該種類同步端點的欄位驗證（字幕 validateRequest、網頁 validateWebpageRequest）。
+function validateSubmitBody(body, validateTranslateBody) {
   if (!isPlainObject(body)) throw invalid('請求內容必須是 JSON 物件');
   const { urgent, drop, ...translateBody } = body;
   if (urgent !== undefined && typeof urgent !== 'boolean') throw invalid('urgent 必須是布林值（true 或 false）');
   const dropIds = checkTicketList(drop, 'drop', false);
-  validateRequest(translateBody); // 其餘內容沿用同步端點的驗證（400／413）；translateSubtitles 會再驗一次
+  validateTranslateBody(translateBody); // 其餘內容沿用同步端點的驗證（400／413）；翻譯函式會再驗一次
   return { urgent: urgent === true, drop: dropIds, translateBody };
 }
 
@@ -288,114 +294,156 @@ async function createServer(options = {}) {
     sendJson(res, 200, { cues: out.cues }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
   }
 
-  // ---- 字幕交件／取件（config.ticketMode 關著時兩條路徑在 handle() 就回 404）----
-  // log 只印數量與狀態：不印號碼牌 id、通行碼、字幕內文
-  const shuttingDownError = () => new ClaudeError('SHUTTING_DOWN', '伺服器正在關閉，不再接受翻譯');
-  const logSubmit = (result, extra = '') => {
-    log.info(`[imt-lite] ${ts()} 交件 result=${result}${extra} held=${tickets.stats().total}`);
-  };
-
-  // 交件：驗證 → drop → 保留號碼牌位置（沒位置 503，不啟動翻譯）→ 翻譯等 submitGraceMs →
-  // 結束了直接回結果（錯誤與同步端點相同），沒結束就發號碼牌 202。
-  async function handleSubmitSubtitles(req, res) {
+  // 網頁段落：結構與 handleTranslateSubtitles 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）。
+  // 錯誤一律是 webpage.js 換好的固定代碼＋固定訊息（不帶段落文字或模型輸出）。
+  async function handleTranslateWebpage(req, res) {
     security.requireToken(req, store.get().token);
-    if (shuttingDown) throw shuttingDownError();
+    if (shuttingDown) throw new ClaudeError('SHUTTING_DOWN', '伺服器正在關閉，不再接受翻譯');
     security.requireJsonContentType(req);
-    // 斷線取消：發號碼牌之前比照同步端點取消還在排隊的工作；發了之後不取消（沒人領的由號碼牌表回收）
     let job = null;
-    let issued = false;
     let disconnected = false;
     res.on('close', () => {
       if (!res.writableFinished) {
         disconnected = true;
-        if (job && !issued) job.cancel();
+        if (job) job.cancel();
       }
     });
     const body = await security.readJsonBody(req);
     if (disconnected) return;
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    if (shuttingDown) throw shuttingDownError(); // 讀內容期間開始關機
-    const { urgent, drop, translateBody } = validateSubmitBody(body);
-    tickets.drop(drop);
-    const slot = tickets.reserve();
-    if (!slot) {
-      logSubmit('full');
-      throw new HttpError(503, 'QUEUE_FULL', '等待取件的翻譯太多了，請稍後再試');
-    }
-    let outcome;
-    try {
-      job = translateSubtitles(translateBody, subtitleDeps, { urgent });
-      outcome = await settleWithin(job.promise, submitGraceMs);
-    } catch (err) {
-      slot.release();
-      throw err;
-    }
-    if (disconnected) { slot.release(); return; }
-    if (outcome.state === 'pending' && shuttingDown) {
-      // 等待期間開始關機：不發號碼牌，比照同步端點回 SHUTTING_DOWN（排隊中的已被佇列結束、執行中的會被殺）
-      slot.release();
-      throw shuttingDownError();
-    }
-    if (outcome.state === 'pending') {
-      // 未預期的錯誤在結束當下記一次（之後取件只回 500 INTERNAL_ERROR，不重複記）
-      const promise = job.promise.catch((err) => {
-        const d = describeError(err);
-        if (d && !d.expected) log.warn(`[imt-lite] ${ts()} 未預期的錯誤（號碼牌）：${err && err.stack ? err.stack : err}`);
-        throw err;
+    job = translateWebpage(body, subtitleDeps);
+    const out = await job.promise;
+    sendJson(res, 200, { items: out.items }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+  }
+
+  // ---- 交件／取件（字幕與網頁各一份；config.ticketMode 關著時四條路徑在 handle() 就回 404）----
+  // log 只印數量與狀態：不印號碼牌 id、通行碼、字幕內文、網頁段落
+  const shuttingDownError = () => new ClaudeError('SHUTTING_DOWN', '伺服器正在關閉，不再接受翻譯');
+
+  // 建一組交件／取件處理器。號碼牌表是同一張，但每份只看得到自己種類的號碼牌
+  // （別種類的號碼牌在取件裡回 unknown，drop／urgent 也不會動到它）。
+  //   kind：種類標記（'subtitles'｜'webpage'）
+  //   validate(body)：同步端點的欄位驗證，不合法丟 HttpError（400／413）
+  //   translate(body, deps, { urgent })：回傳 { promise, cancel, promote }；promise 成功值帶 [resultField] 與 cached
+  //   resultField：回應裡放結果的欄位名（'cues'｜'items'）
+  //   logSuffix：附在交件／取件 log 行尾的標記（字幕為空字串，log 與抽出前逐字相同）
+  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '' }) {
+    const table = tickets.forKind(kind);
+    const logSubmit = (result, extra = '') => {
+      log.info(`[imt-lite] ${ts()} 交件 result=${result}${extra} held=${tickets.stats().total}${logSuffix}`);
+    };
+
+    // 交件：驗證 → drop → 保留號碼牌位置（沒位置 503，不啟動翻譯）→ 翻譯等 submitGraceMs →
+    // 結束了直接回結果（錯誤與同步端點相同），沒結束就發號碼牌 202。
+    async function submit(req, res) {
+      security.requireToken(req, store.get().token);
+      if (shuttingDown) throw shuttingDownError();
+      security.requireJsonContentType(req);
+      // 斷線取消：發號碼牌之前比照同步端點取消還在排隊的工作；發了之後不取消（沒人領的由號碼牌表回收）
+      let job = null;
+      let issued = false;
+      let disconnected = false;
+      res.on('close', () => {
+        if (!res.writableFinished) {
+          disconnected = true;
+          if (job && !issued) job.cancel();
+        }
       });
-      const id = slot.issue({ promise, cancel: job.cancel, promote: job.promote });
-      issued = true;
-      logSubmit('pending', ` cached=- urgent=${urgent}`);
-      sendJson(res, 202, { status: 'pending', ticket: id, pollWaitMs: POLL_WAIT_MS });
-      return;
+      const body = await security.readJsonBody(req);
+      if (disconnected) return;
+      if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+      if (shuttingDown) throw shuttingDownError(); // 讀內容期間開始關機
+      const { urgent, drop, translateBody } = validateSubmitBody(body, validate);
+      table.drop(drop);
+      const slot = table.reserve();
+      if (!slot) {
+        logSubmit('full');
+        throw new HttpError(503, 'QUEUE_FULL', '等待取件的翻譯太多了，請稍後再試');
+      }
+      let outcome;
+      try {
+        job = translate(translateBody, subtitleDeps, { urgent });
+        outcome = await settleWithin(job.promise, submitGraceMs);
+      } catch (err) {
+        slot.release();
+        throw err;
+      }
+      if (disconnected) { slot.release(); return; }
+      if (outcome.state === 'pending' && shuttingDown) {
+        // 等待期間開始關機：不發號碼牌，比照同步端點回 SHUTTING_DOWN（排隊中的已被佇列結束、執行中的會被殺）
+        slot.release();
+        throw shuttingDownError();
+      }
+      if (outcome.state === 'pending') {
+        // 未預期的錯誤在結束當下記一次（之後取件只回 500 INTERNAL_ERROR，不重複記）
+        const promise = job.promise.catch((err) => {
+          const d = describeError(err);
+          if (d && !d.expected) log.warn(`[imt-lite] ${ts()} 未預期的錯誤（號碼牌）：${err && err.stack ? err.stack : err}`);
+          throw err;
+        });
+        const id = slot.issue({ promise, cancel: job.cancel, promote: job.promote });
+        issued = true;
+        logSubmit('pending', ` cached=- urgent=${urgent}`);
+        sendJson(res, 202, { status: 'pending', ticket: id, pollWaitMs: POLL_WAIT_MS });
+        return;
+      }
+      slot.release();
+      if (outcome.state === 'error') {
+        logSubmit('error', ` code=${(outcome.error && outcome.error.code) || 'ERROR'} urgent=${urgent}`);
+        throw outcome.error;
+      }
+      const out = outcome.value;
+      logSubmit('done', ` cached=${out.cached} urgent=${urgent}`);
+      sendJson(res, 200, { status: 'done', [resultField]: out[resultField] }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
     }
-    slot.release();
-    if (outcome.state === 'error') {
-      logSubmit('error', ` code=${(outcome.error && outcome.error.code) || 'ERROR'} urgent=${urgent}`);
-      throw outcome.error;
+
+    // 號碼牌表的一筆 → 取件回應的一筆
+    function toPollResult(r) {
+      if (r.state === 'done') return { ticket: r.id, status: 'done', [resultField]: r.value[resultField], cached: r.value.cached };
+      if (r.state === 'error') {
+        const d = describeError(r.error);
+        if (!d) return { ticket: r.id, status: 'unknown' }; // 工作被取消：當成不認得，腳本重新交件
+        return { ticket: r.id, status: 'error', httpStatus: d.status, error: { code: d.body.error.code, message: d.body.error.message } };
+      }
+      return { ticket: r.id, status: r.state }; // pending／unknown
     }
-    const out = outcome.value;
-    logSubmit('done', ` cached=${out.cached} urgent=${urgent}`);
-    sendJson(res, 200, { status: 'done', cues: out.cues }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+
+    // 取件：驗證 → drop → urgent → 標記被問過 → 有結果立刻回，否則等到任一張有結果／等滿 waitMs／斷線
+    async function poll(req, res) {
+      security.requireToken(req, store.get().token);
+      if (shuttingDown) throw shuttingDownError();
+      security.requireJsonContentType(req);
+      const disconnect = new AbortController();
+      res.on('close', () => { if (!res.writableFinished) disconnect.abort(); });
+      const body = await security.readJsonBody(req);
+      if (disconnect.signal.aborted) return;
+      if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+      if (shuttingDown) throw shuttingDownError();
+      const { tickets: ids, waitMs, drop, urgent } = validatePollBody(body);
+      table.drop(drop);
+      table.promote(urgent);
+      table.touch(ids);
+      await table.wait(ids, waitMs, disconnect.signal);
+      if (disconnect.signal.aborted) return; // 結果留在表裡，下一筆取件領得到
+      const results = table.peek(ids).map(toPollResult);
+      sendJson(res, 200, { results });
+      if (res.writableEnded) table.markCollected(ids); // 真的送出了才算「已被領過」
+      const n = { done: 0, error: 0, pending: 0, unknown: 0 };
+      for (const r of results) n[r.status] += 1;
+      if (n.pending < results.length) {
+        log.info(`[imt-lite] ${ts()} 取件 tickets=${results.length} done=${n.done} error=${n.error} pending=${n.pending} unknown=${n.unknown} held=${tickets.stats().total}${logSuffix}`);
+      }
+    }
+
+    return { submit, poll };
   }
 
-  // 號碼牌表的一筆 → 取件回應的一筆
-  function toPollResult(r) {
-    if (r.state === 'done') return { ticket: r.id, status: 'done', cues: r.value.cues, cached: r.value.cached };
-    if (r.state === 'error') {
-      const d = describeError(r.error);
-      if (!d) return { ticket: r.id, status: 'unknown' }; // 工作被取消：當成不認得，腳本重新交件
-      return { ticket: r.id, status: 'error', httpStatus: d.status, error: { code: d.body.error.code, message: d.body.error.message } };
-    }
-    return { ticket: r.id, status: r.state }; // pending／unknown
-  }
-
-  // 取件：驗證 → drop → urgent → 標記被問過 → 有結果立刻回，否則等到任一張有結果／等滿 waitMs／斷線
-  async function handlePollSubtitles(req, res) {
-    security.requireToken(req, store.get().token);
-    if (shuttingDown) throw shuttingDownError();
-    security.requireJsonContentType(req);
-    const disconnect = new AbortController();
-    res.on('close', () => { if (!res.writableFinished) disconnect.abort(); });
-    const body = await security.readJsonBody(req);
-    if (disconnect.signal.aborted) return;
-    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    if (shuttingDown) throw shuttingDownError();
-    const { tickets: ids, waitMs, drop, urgent } = validatePollBody(body);
-    tickets.drop(drop);
-    tickets.promote(urgent);
-    tickets.touch(ids);
-    await tickets.wait(ids, waitMs, disconnect.signal);
-    if (disconnect.signal.aborted) return; // 結果留在表裡，下一筆取件領得到
-    const results = tickets.peek(ids).map(toPollResult);
-    sendJson(res, 200, { results });
-    if (res.writableEnded) tickets.markCollected(ids); // 真的送出了才算「已被領過」
-    const n = { done: 0, error: 0, pending: 0, unknown: 0 };
-    for (const r of results) n[r.status] += 1;
-    if (n.pending < results.length) {
-      log.info(`[imt-lite] ${ts()} 取件 tickets=${results.length} done=${n.done} error=${n.error} pending=${n.pending} unknown=${n.unknown} held=${tickets.stats().total}`);
-    }
-  }
+  const subtitleTickets = makeTicketHandlers({
+    kind: 'subtitles', validate: validateRequest, translate: translateSubtitles, resultField: 'cues',
+  });
+  const webpageTickets = makeTicketHandlers({
+    kind: 'webpage', validate: validateWebpageRequest, translate: translateWebpage, resultField: 'items', logSuffix: ' task=webpage',
+  });
 
   // 人名對照表：結構與 handleTranslateSubtitles 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）
   async function handleTranslateGlossary(req, res) {
@@ -585,8 +633,11 @@ async function createServer(options = {}) {
   const routes = {
     '/health': { GET: handleHealth },
     '/translate/subtitles': { POST: handleTranslateSubtitles },
-    '/translate/subtitles/submit': { POST: handleSubmitSubtitles },
-    '/translate/subtitles/poll': { POST: handlePollSubtitles },
+    '/translate/subtitles/submit': { POST: subtitleTickets.submit },
+    '/translate/subtitles/poll': { POST: subtitleTickets.poll },
+    '/translate/webpage': { POST: handleTranslateWebpage },
+    '/translate/webpage/submit': { POST: webpageTickets.submit },
+    '/translate/webpage/poll': { POST: webpageTickets.poll },
     '/translate/glossary': { POST: handleTranslateGlossary },
     '/settings': { GET: handleSettingsPage },
     '/userscript/translate.user.js': { GET: handleUserscript },

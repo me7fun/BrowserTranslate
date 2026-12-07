@@ -436,3 +436,56 @@ test('close()：叫醒所有等待中的取件、清掉回收計時器；之後�
   await flush();
   assert.equal(stateOf(table, a.id), 'error');
 });
+
+test('forKind：別種類的號碼牌一律當作不認得——peek 回 unknown、wait 立刻回、drop／promote／touch／markCollected 都不動它', async () => {
+  const { clock, table } = makeTable({ maxTickets: 2, orphanMs: 1000, sweepMs: 100 });
+  const subs = table.forKind('subtitles');
+  const web = table.forKind('webpage');
+  const sJob = fakeJob();
+  const s = subs.reserve().issue(sJob);
+  const wJob = fakeJob();
+  const w = web.reserve().issue(wJob);
+  assert.equal(subs.peek([s])[0].state, 'pending');
+  assert.equal(web.peek([s])[0].state, 'unknown');
+  assert.equal(subs.peek([w])[0].state, 'unknown');
+  // 不分種類的呼叫照舊看得到全部
+  assert.deepEqual(table.peek([s, w]).map((x) => x.state), ['pending', 'pending']);
+
+  // wait：別種類的 id 當作已有結果，立刻回
+  const waited = track(web.wait([s], 3000));
+  await flush();
+  assert.equal(waited.done(), true);
+
+  // drop／promote：別種類不動
+  assert.equal(web.drop([s]), 0);
+  web.promote([s]);
+  assert.equal(sJob.cancels, 0);
+  assert.equal(sJob.promotes, 0);
+  assert.equal(subs.peek([s])[0].state, 'pending');
+  subs.promote([s]);
+  assert.equal(sJob.promotes, 1);
+
+  // touch：別種類的 touch 不延後回收（s 一直只被網頁那邊問 → 當成沒人問而回收）
+  await clock.advance(600);
+  web.touch([s]);
+  subs.touch([w]);
+  await clock.advance(600);
+  assert.equal(table.peek([s])[0].state, 'unknown', '字幕號碼牌沒人以字幕身分問過，被回收');
+  assert.equal(sJob.cancels, 1);
+  assert.equal(table.peek([w])[0].state, 'unknown', '網頁號碼牌同理');
+
+  // markCollected：別種類不標記 → 滿載時淘汰順序不受影響
+  const a = fakeJob(); const aId = subs.reserve().issue(a);
+  const b = fakeJob(); const bId = web.reserve().issue(b);
+  a.resolve({ cues: [], cached: false });
+  await clock.advance(1); // a 比 b 早結束
+  b.resolve({ items: [], cached: false });
+  await flush();
+  subs.markCollected([bId]); // 跨種類：不算領過（若誤標，較新的 b 會先被淘汰）
+  subs.reserve().issue(fakeJob()); // 表滿：淘汰「已領過」優先，否則最舊（a）
+  assert.equal(table.peek([aId])[0].state, 'unknown', '兩張都沒真的領過 → 淘汰較舊的 a');
+  assert.equal(web.peek([bId])[0].state, 'done');
+  assert.equal(web.forKind, undefined);
+  assert.throws(() => table.forKind(''), TypeError);
+  table.close();
+});
