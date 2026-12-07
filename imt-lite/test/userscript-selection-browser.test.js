@@ -1672,7 +1672,9 @@ test('整頁翻譯進行中：反白請求照樣送得出、結果正常顯示�
   const ball = env.dom.document.getElementById('imt-lite-ball');
   const ballEl = ball._shadow.children.find((c) => c.classList.contains('ball'));
   ballEl.fire = (type) => dispatch(env, ballEl, type);
-  dispatch(env, ballEl, 'click');
+  dispatch(env, ballEl, 'click');   // 0.9.4：點球開小面板 → 按面板的主要按鈕才翻譯
+  const panel = ball._shadow.children.find((c) => c.classList.contains('panel'));
+  dispatch(env, [...panel.descendants()].find((c) => c.classList.contains('main')), 'click');
   reply(lastLive(env, '/api/settings'), 200, SETTINGS());
   await settle(env);
   // 號碼牌端點 404（ticketMode 關）→ 改走同步端點

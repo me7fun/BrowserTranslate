@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.9.3
+// @version      0.9.4
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.9.3';
+const VERSION = '0.9.4';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -1710,6 +1710,22 @@ const MESSAGES = Object.freeze({
     webBudgetPaused: '這一頁已翻很多內容，再點一下繼續',
     menuTranslatePage: '翻譯這一頁',
     menuShowOriginal: '顯示原文',
+    // 懸浮球小面板（用字照設定頁）
+    webBallTitle: '網頁翻譯（點一下開啟面板）',
+    webPanelLang: '預設目標語言',
+    webPanelMode: '閱讀方式',
+    webPanelDual: '雙語對照',
+    webPanelTrOnly: '僅顯示譯文',
+    webPanelScope: '翻譯範圍',
+    webPanelMain: '主要內容',
+    webPanelAll: '網頁全部區域',
+    webPanelResume: '繼續翻譯',
+    webAutoSite: '這個網站總是翻譯',
+    webAutoAll: '所有網站都會自動翻譯，請到設定頁調整',
+    webAutoParent: '這個網站由上層網域的規則涵蓋，請到設定頁調整',
+    webAutoBlocked: '這個網站在「停用的網站」裡，自動翻譯不會生效',
+    webAutoNoHost: '這個網址不是一般的網域名稱，無法加入',
+    webSaveFailed: '沒有存成功，請稍後再試',
     // 反白翻譯（選取處旁的小圖示與浮層）
     selTranslate: '翻譯選取的文字',
     selLoading: '翻譯中…',
@@ -1814,6 +1830,21 @@ const MESSAGES = Object.freeze({
     webBudgetPaused: 'A lot of this page has been translated. Click again to continue.',
     menuTranslatePage: 'Translate this page',
     menuShowOriginal: 'Show original',
+    webBallTitle: 'Page translation (click to open the panel)',
+    webPanelLang: 'Default target language',
+    webPanelMode: 'Reading mode',
+    webPanelDual: 'Bilingual',
+    webPanelTrOnly: 'Translation only',
+    webPanelScope: 'Translation area',
+    webPanelMain: 'Main content',
+    webPanelAll: 'Entire page',
+    webPanelResume: 'Continue translating',
+    webAutoSite: 'Always translate this site',
+    webAutoAll: 'All sites are translated automatically. Change this on the settings page.',
+    webAutoParent: 'A parent domain rule covers this site. Change it on the settings page.',
+    webAutoBlocked: 'This site is in Disabled sites, so automatic translation won\'t run.',
+    webAutoNoHost: "This address isn't a regular domain name, so it can't be added.",
+    webSaveFailed: "Couldn't save. Try again in a moment.",
     selTranslate: 'Translate selection',
     selLoading: 'Translating…',
     selCopy: 'Copy translation',
@@ -1915,6 +1946,21 @@ const MESSAGES = Object.freeze({
     webBudgetPaused: 'このページはたくさん翻訳しました。続けるにはもう一度クリックしてください',
     menuTranslatePage: 'このページを翻訳',
     menuShowOriginal: '原文を表示',
+    webBallTitle: 'ページ翻訳（クリックでパネルを開く）',
+    webPanelLang: '既定の翻訳先言語',
+    webPanelMode: '表示方法',
+    webPanelDual: '対訳表示',
+    webPanelTrOnly: '訳文のみ表示',
+    webPanelScope: '翻訳範囲',
+    webPanelMain: 'メインコンテンツ',
+    webPanelAll: 'ページ全体',
+    webPanelResume: '翻訳を続ける',
+    webAutoSite: 'このサイトは常に翻訳',
+    webAutoAll: 'すべてのサイトが自動翻訳されます。設定ページで変更してください',
+    webAutoParent: 'このサイトは上位ドメインのルールに含まれています。設定ページで変更してください',
+    webAutoBlocked: 'このサイトは「無効にするサイト」に入っているため、自動翻訳は動きません',
+    webAutoNoHost: 'このアドレスは通常のドメイン名ではないため追加できません',
+    webSaveFailed: '保存できませんでした。しばらくしてからもう一度お試しください',
     selTranslate: '選択したテキストを翻訳',
     selLoading: '翻訳中…',
     selCopy: '訳文をコピー',
@@ -2779,6 +2825,7 @@ function webSettingsView(settings) {
       scope: WEB_SCOPES.indexOf(w.scope) !== -1 ? w.scope : D.scope,
       continuous: boolOr(w.continuous, D.continuous),
       autoTranslate: boolOr(w.autoTranslate, D.autoTranslate),
+      autoTranslateSites: siteListOf(w.autoTranslateSites),
       minChars: intIn(w.minChars, 1, 200, D.minChars),
       immediateChars: intIn(w.immediateChars, 0, 50000, D.immediateChars),
       translateToBottom: boolOr(w.translateToBottom, D.translateToBottom),
@@ -2804,6 +2851,7 @@ function settingsCacheFrom(settings) {
       scope: v.webpage.scope,
       continuous: v.webpage.continuous,
       autoTranslate: v.webpage.autoTranslate,
+      autoTranslateSites: v.webpage.autoTranslateSites.slice(),
       minChars: v.webpage.minChars,
       immediateChars: v.webpage.immediateChars,
       translateToBottom: v.webpage.translateToBottom,
@@ -2838,6 +2886,44 @@ function webSiteDecision(hostname, view) {
   if (fb.enabled === false) return { active: true, showBall: false, reason: 'ball-off' };
   if (siteDisabled(hostname, fb.hiddenSites)) return { active: true, showBall: false, reason: 'ball-hidden' };
   return { active: true, showBall: true, reason: 'enabled' };
+}
+
+// 要不要自動翻譯：全域開關開著，或這個網站在 autoTranslateSites（上層網域涵蓋子網域）。w＝設定檢視的 webpage
+function webAutoWanted(hostname, w) {
+  return isObj(w) && (w.autoTranslate === true || siteDisabled(hostname, w.autoTranslateSites));
+}
+
+// ---- 懸浮球小面板（plans/imt-lite-ball-panel.md「審查後修訂」B） ----
+const QUICK_SETTINGS_PATH = '/api/settings/quick';   // 面板唯一的寫設定通道
+const PANEL_W_PX = 264;
+const PANEL_GAP_PX = 8;
+
+// 面板位置：寬高先用可視區限制，再放在球的另一側、對齊球的中線，整塊夾在畫面內
+function ballPanelPos(ball, side, viewW, viewH, panelW, panelH) {
+  const m = BALL_EDGE_MARGIN_PX;
+  const b = isObj(ball) ? ball : {};
+  const vw = Math.max(0, finiteOr(viewW, 0));
+  const vh = Math.max(0, finiteOr(viewH, 0));
+  const width = Math.max(0, Math.min(finiteOr(panelW, 0), vw - 2 * m));
+  const height = Math.max(0, Math.min(finiteOr(panelH, 0), vh - 2 * m));
+  const x = side === 'left' ? finiteOr(b.right, 0) + PANEL_GAP_PX : finiteOr(b.left, vw) - PANEL_GAP_PX - width;
+  const y = (finiteOr(b.top, 0) + finiteOr(b.bottom, 0) - height) / 2;
+  const fit = (v, room) => Math.round(Math.min(Math.max(v, m), Math.max(m, room - m)));
+  return { left: fit(x, vw - width), top: fit(y, vh - height), width: Math.round(width), height: Math.round(height) };
+}
+
+// 「這個網站總是翻譯」開關的狀態（計畫 B9）：kind＝all（全域開著）｜nohost｜on｜parent（只被上層網域涵蓋：說明直接顯示、按了不送）｜off；
+// note＝說明的提示鍵
+function webAutoSiteState(hostname, view) {
+  const v = isObj(view) ? view : webSettingsView(null);
+  const host = siteHostOf(hostname);
+  const list = v.webpage.autoTranslateSites;
+  const note = siteDisabled(host, v.disabledSites) ? 'webAutoBlocked' : '';
+  if (v.webpage.autoTranslate) return { kind: 'all', on: true, locked: true, note: 'webAutoAll' };
+  if (!host) return { kind: 'nohost', on: false, locked: true, note: 'webAutoNoHost' };
+  if (list.some((e) => siteHostOf(e) === host)) return { kind: 'on', on: true, locked: false, note };
+  if (siteDisabled(host, list)) return { kind: 'parent', on: true, locked: false, note: note || 'webAutoParent' };
+  return { kind: 'off', on: false, locked: false, note };
 }
 
 // ---------------------------------------------------------------------------
@@ -3801,6 +3887,10 @@ const pure = {
   settingsCacheFrom,
   settingsCacheView,
   webSiteDecision,
+  webAutoWanted,
+  QUICK_SETTINGS_PATH,
+  ballPanelPos,
+  webAutoSiteState,
   // 第四階段：反白翻譯（純邏輯）
   SELECTION_PATH,
   SELECTION_MAX_CHARS,
@@ -7004,6 +7094,30 @@ const BALL_CSS = [
     + 'color:#fff;font-size:13px;line-height:1.4;font-weight:400;padding:6px 10px;border-radius:6px;display:none;white-space:normal;pointer-events:none;}',
   '.left .bubble{right:auto;left:48px;}',
   '.bubble.show{display:block;}',
+  // 小面板（位置由 ballPanelPos 算；放不下時內部捲動）
+  '.panel{all:initial;position:fixed;box-sizing:border-box;display:block;overflow:auto;padding:12px;border-radius:8px;background:#fff;color:#1f1f1f;'
+    + 'border:1px solid #0002;box-shadow:0 4px 16px #0003;font-size:13px;line-height:1.4;color-scheme:light dark;user-select:none;}',
+  '.panel [hidden]{display:none !important;}',
+  '.lbl{margin:10px 0 4px;font-size:12px;opacity:.75;}',
+  '.lbl:first-child{margin-top:0;}',
+  '.panel button{all:unset;cursor:pointer;text-align:center;padding:5px 8px;}',
+  '.panel select,.panel button{box-sizing:border-box;font:inherit;color:inherit;border:1px solid #8888;border-radius:4px;}',
+  '.panel select{width:100%;padding:4px;background:none;}',
+  '.panel button:disabled{opacity:.5;cursor:default;}',
+  '.seg,.act,.row{display:flex;gap:6px;}',
+  '.seg button,.act button{flex:1;}',
+  '.panel [aria-pressed="true"],.panel .main,.panel .sw[aria-checked="true"]{background:#ea4c89;border-color:#ea4c89;color:#fff;}',
+  '.act,.row{margin-top:12px;}',
+  '.panel .main{font-weight:600;}',
+  '.row{align-items:center;justify-content:space-between;}',
+  '.panel .sw{flex:none;position:relative;width:34px;height:20px;padding:0;border:0;border-radius:10px;background:#bbb;}',
+  '.sw::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#fff;}',
+  '.sw[aria-checked="true"]::after{left:17px;}',
+  '.note,.msg{margin-top:6px;font-size:12px;}',
+  '.note{opacity:.75;}',
+  '.msg{color:#d33;}',
+  '.panel .open{display:block;margin-top:10px;padding:0;border:0;color:#1a73e8;text-align:left;}',
+  '@media (prefers-color-scheme: dark){.panel{background:#2b2b2b;color:#eee;}.panel .open{color:#8ab4f8;}}',
 ].join('\n');
 
 function tagOf(el) {
@@ -7076,6 +7190,15 @@ function startWebpage(diag, loaderHost) {
   let suppressClick = false;
   let autoRetried = false;
   let sitePlayerOpen = false;        // 站內播放器（Prime Video）開著：和瀏覽器全螢幕一樣藏球
+  let ballRoot = null;               // 球的 closed shadow root（小面板也放這裡）
+  let panelEl = null;
+  let pnl = null;
+  const panelListeners = [];
+  let panelMsg = '';
+  let saving = null;                 // 寫入中 { key, shown }
+  let settingsEpoch = 0;             // liveView 每換一次加一
+  let reading = null;                // 進行中的設定讀取
+  let startTrigger = '';
 
   function view() { return liveView || cacheView; }
   function uiLang() { return pickUiLang(view().uiLang || readStored('uiLang', ''), navigatorLang()); }
@@ -7101,8 +7224,10 @@ function startWebpage(diag, loaderHost) {
     for (const [target, type, fn, opts] of idleListeners.splice(0)) {
       try { target.removeEventListener(type, fn, opts); } catch (_) { /* 忽略 */ }
     }
+    unlistenAll(panelListeners);
     try { if (ballHost) ballHost.remove(); } catch (_) { /* 忽略 */ }
     ballHost = null;
+    panelEl = null;
     if (bubbleTimer !== null) clearTimeout(bubbleTimer);
     bubbleTimer = null;
   }
@@ -8161,21 +8286,18 @@ function startWebpage(diag, loaderHost) {
       return;
     }
     if (liveView) { begin(trigger); return; }
-    webRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (r) => {
+    readSettings((r, stale) => {
       if (my !== startSeq || state !== 'starting') return;
       const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
       if (!out.ok) {
         startFailed(trigger, out.issue, r.status, r.failure);
         return;
       }
-      // 回應裡的 settings 含通行碼：只抽需要的欄位（白名單），原始回應不留
-      const settings = r.json.settings;
-      liveView = webSettingsView(settings);
-      writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
-      decision = webSiteDecision(location.hostname, liveView);
+      // 回應裡的 settings 含通行碼：只抽白名單欄位。stale＝送出後面板已寫入成功，沿用那份
+      if (!stale) adoptSettings(r.json.settings);
       diag('web-settings', { ok: true, status: r.status, active: decision.active, ball: decision.showBall });
       syncBall();
-      if (!decision.active || (trigger === 'auto' && !liveView.webpage.autoTranslate)
+      if (!decision.active || (trigger === 'auto' && !webAutoWanted(location.hostname, liveView.webpage))
         || (trigger === 'continuous' && !liveView.webpage.continuous)) {
         if (trigger === 'continuous') removeActiveSite();
         state = 'off';
@@ -8197,16 +8319,18 @@ function startWebpage(diag, loaderHost) {
 
   function isUserTrigger(trigger) { return trigger === 'ball' || trigger === 'key' || trigger === 'menu'; }
 
-  function begin(trigger) {
+  // restart：面板改語言或範圍後的重新開始，連續翻譯清單不新增也不延長
+  function begin(trigger, restart) {
     state = 'on';
     halted = null;
     gen++;
+    startTrigger = trigger;
     pageKey = currentPageKey();
     budget.resume();
     pausedNotified = false;
     injectStyle();
     const w = view().webpage;
-    if (w.continuous) {
+    if (w.continuous && !restart) {
       // 使用者親手啟動才建立／延長；連續翻譯接手只在還有效時延長；自動翻譯不寫
       if (isUserTrigger(trigger)) addActiveSite();
       else if (trigger === 'continuous') extendActiveSite();
@@ -8226,7 +8350,7 @@ function startWebpage(diag, loaderHost) {
     pump();
   }
 
-  // why：'user'（使用者親手還原）｜'nav'（換頁且沒開連續翻譯）｜'error'
+  // why：'user'（使用者親手還原）｜'nav'（換頁且沒開連續翻譯）｜'error'｜'settings'（接著重新開始）
   function restore(why) {
     const wasOn = state !== 'off';
     startSeq++;
@@ -8248,6 +8372,43 @@ function startWebpage(diag, loaderHost) {
     if (wasOn) diag('web-restore', { why, stray: swept, memo: memo.size });
     hideBubble();
     refreshBall();
+  }
+
+  // 讀設定（開始翻譯與面板共用一筆；fresh＝另送）。stale＝送出後 liveView 已換過
+  function readSettings(cb, fresh) {
+    if (reading && !fresh) { reading.cbs.push(cb); return; }
+    const rd = { cbs: [cb], epoch: settingsEpoch };
+    reading = rd;
+    webRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (r) => {
+      if (reading === rd) reading = null;
+      const stale = rd.epoch !== settingsEpoch;
+      for (const f of rd.cbs) f(r, stale);
+    });
+  }
+
+  // 設定 → liveView 與快照（呼叫端之後 syncBall）。有譯文時（計畫 B8）語言或範圍變了重新開始、只換顯示方式就地切換
+  function adoptSettings(settings) {
+    const old = liveView;
+    liveView = webSettingsView(settings);
+    settingsEpoch++;
+    writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
+    decision = webSiteDecision(location.hostname, liveView);
+    if (!old || state !== 'on') return;
+    // 已停止的頁面：只還原成原文，不重新開始（停止的原因還在）
+    if (old.targetLang !== liveView.targetLang || old.webpage.scope !== liveView.webpage.scope) { if (halted) restore('settings'); else restartForSettings(); }
+    else if (old.displayMode !== liveView.displayMode) reapplyDisplayMode();
+  }
+
+  // 照原本的啟動方式重新開始（翻過的段落用對照表）
+  function restartForSettings() {
+    const trigger = startTrigger;
+    restore('settings');
+    begin(trigger, true);
+  }
+
+  // 譯文照新的顯示方式重放，不送請求
+  function reapplyDisplayMode() {
+    for (const P of paras.values()) if (P.state === 'done' && P.trEl) applyTranslation(P, P.trEl.textContent);
   }
 
   // ---- 懸浮球（設計第 7 節）----
@@ -8287,6 +8448,7 @@ function startWebpage(diag, loaderHost) {
     ball.addEventListener('pointerdown', g(onBallDown, 'web-ball-down'));
     if (fb.side === 'left') ball.classList.add('left');
     ballHost = h;
+    ballRoot = root;
     ballEl = ball;
     bubbleEl = bubble;
     ballLook = '';
@@ -8299,8 +8461,10 @@ function startWebpage(diag, loaderHost) {
 
   function unmountBall() {
     if (!ballHost) return;
+    closePanel('unmount');
     try { ballHost.remove(); } catch (_) { /* 忽略 */ }
     ballHost = null;
+    ballRoot = null;
     ballEl = null;
     bubbleEl = null;
     diag('web-ball', { action: 'unmount' });
@@ -8341,6 +8505,7 @@ function startWebpage(diag, loaderHost) {
     if (!ballHost) return;
     const hide = !!doc.fullscreenElement || sitePlayerOpen;
     setImportant(ballHost, { display: hide ? 'none' : 'block' });
+    if (hide) closePanel(doc.fullscreenElement ? 'fullscreen' : 'player');
   }
 
   function setSitePlayerOpen(open) {
@@ -8349,6 +8514,7 @@ function startWebpage(diag, loaderHost) {
   }
 
   function refreshBall() {
+    syncPanel();
     if (!ballEl) return;
     let look = 'idle';
     if (state === 'starting') look = 'busy';
@@ -8361,8 +8527,8 @@ function startWebpage(diag, loaderHost) {
     ballLook = look;
     ballEl.className = `ball ${look}${view().floatingBall.side === 'left' ? ' left' : ''}`;
     const lang = uiLang();
-    let titleKey = 'menuTranslatePage';
-    if (state === 'on') titleKey = look === 'paused' ? 'webBudgetPaused' : 'webShowOriginal';
+    let titleKey = 'webBallTitle';
+    if (state === 'on') titleKey = look === 'paused' ? 'webBudgetPaused' : (look === 'on' ? 'webTranslated' : 'webTranslating');
     else if (state === 'starting') titleKey = 'webTranslating';
     ballEl.setAttribute('title', t(titleKey, lang));
   }
@@ -8380,11 +8546,198 @@ function startWebpage(diag, loaderHost) {
     if (bubbleEl) bubbleEl.classList.remove('show');
   }
 
-  // 只認使用者親手的點擊（網頁自己發的假事件 isTrusted 是 false）
+  // 只認使用者親手的點擊（網頁自己發的假事件 isTrusted 是 false）；拖曳放開的那一下不算。開／關小面板
   function onBallClick(e) {
     if (!e || e.isTrusted !== true) return;
     if (suppressClick) { suppressClick = false; return; }
-    toggle('ball');
+    if (panelEl) closePanel('ball');
+    else openPanel();
+  }
+
+  // ---- 小面板（球的兄弟節點、每次打開重建；只認 isTrusted）----
+  function trusted(e) { return !!e && e.isTrusted === true; }
+
+  function mk(tag, cls, text, parent) {
+    const n = doc.createElement(tag);
+    if (cls) n.className = cls;
+    if (text) n.textContent = text;
+    if (tag === 'button') n.setAttribute('type', 'button');
+    return parent ? parent.appendChild(n) : n;
+  }
+
+  function openPanel() {
+    if (panelEl || !ballRoot) return;
+    const lang = uiLang();
+    const tx = (k) => t(k, lang);
+    const p = mk('div', 'panel');
+    p.setAttribute('role', 'dialog');
+    p.setAttribute('aria-label', tx('webBallTitle'));
+    p.style.setProperty('font-family', fontFamilyFor(langTagFor(lang)));
+    const on = (el, fn) => el.addEventListener('click', g((e) => { if (trusted(e) && panelEl) fn(); }, 'web-panel'));
+    mk('div', 'lbl', tx('webPanelLang'), p);
+    const sel = mk('select', 'lang', '', p);
+    for (const v of TARGET_LANG_LIST) mk('option', '', tx(WRT_LANG_KEYS[v]), sel).value = v;
+    sel.addEventListener('change', g((e) => { if (trusted(e)) saveQuick('targetLang', sel.value); }, 'web-panel'));
+    const seg = (cls, key, label, opts) => {
+      mk('div', 'lbl', tx(label), p);
+      const box = mk('div', `seg ${cls}`, '', p);
+      box.setAttribute('role', 'group');
+      for (const [v, k] of opts) {
+        const b = mk('button', '', tx(k), box);
+        b.setAttribute('data-v', v);
+        on(b, () => saveQuick(key, v));
+      }
+      return box;
+    };
+    const mode = seg('mode', 'displayMode', 'webPanelMode', [['dual', 'webPanelDual'], ['translation', 'webPanelTrOnly']]);
+    const scope = seg('scope', 'scope', 'webPanelScope', [['main', 'webPanelMain'], ['all', 'webPanelAll']]);
+    const act = mk('div', 'act', '', p);
+    const resume = mk('button', 'resume', tx('webPanelResume'), act);
+    const main = mk('button', 'main', '', act);
+    const row = mk('div', 'row', '', p);
+    mk('span', '', tx('webAutoSite'), row);
+    const sw = mk('button', 'sw', '', row);
+    sw.setAttribute('role', 'switch');
+    sw.setAttribute('aria-label', tx('webAutoSite'));
+    const note = mk('div', 'note', '', p);
+    const msg = mk('div', 'msg', '', p);
+    const open = mk('button', 'open', tx('menuOpenSettings'), p);
+    // 主要按鈕：在翻或翻完＝明確的還原（暫停時 toggle() 會變成繼續，不用它）
+    on(main, () => { closePanel('main'); if (state === 'off') toggle('ball'); else restore('user'); });
+    on(resume, () => { closePanel('resume'); if (state === 'on' && !halted && pausedNotified) resumeBudget(); });
+    on(sw, onAutoSwitch);
+    on(open, () => {   // 同選單「開啟設定」
+      closePanel('settings');
+      win.open(`${pairedOrigin() || DEFAULT_SERVER_ORIGIN}/settings`, '_blank', 'noopener');
+    });
+    // 按下時焦點不離開網頁的輸入框（下拉選單例外）
+    const keep = g((e) => {
+      const tag = tagOf(e && e.target);
+      if (trusted(e) && tag !== 'SELECT' && tag !== 'OPTION' && typeof e.preventDefault === 'function') e.preventDefault();
+    }, 'web-panel-keep');
+    p.addEventListener('pointerdown', keep);
+    p.addEventListener('mousedown', keep);
+    ballRoot.appendChild(p);
+    panelEl = p;
+    pnl = { sel, mode, scope, resume, main, sw, note, msg, go: tx('menuTranslatePage') + (lang === 'en' ? ' (Alt+A)' : '（Alt+A）') };
+    listen(panelListeners, win, 'pointerdown', onPanelOutside, true);
+    // 先用手上的設定畫；這一頁還沒讀過設定才（檢查配對後）在背景讀
+    const read = !liveView && !!pairedOrigin() && readCredential() !== '';
+    panelMsg = liveView || read ? '' : 'notPaired';
+    if (read) readSettings(onPanelRead);
+    syncPanel();
+    diag('web-panel', { action: 'open', read });
+  }
+
+  function closePanel(why) {
+    if (!panelEl) return;
+    unlistenAll(panelListeners);
+    try { panelEl.remove(); } catch (_) { /* 忽略 */ }
+    panelEl = null;
+    pnl = null;
+    diag('web-panel', { action: 'close', why });
+  }
+
+  // 點到面板與球以外就關（在 window 聽到的、closed shadow root 裡的事件，目標已換成宿主）
+  function onPanelOutside(e) {
+    if (!trusted(e) || !ballHost) return;
+    for (let n = e.target, d = 0; n && d < 256; d++, n = n.parentNode || n.host || null) if (n === ballHost) return;
+    closePanel('outside');
+  }
+
+  function onPanelRead(r, stale) {
+    const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
+    diag('web-panel', { action: 'read', ok: out.ok, status: finiteOr(r.status, 0), stale });
+    if (stale) return;
+    if (out.ok) { adoptSettings(r.json.settings); syncBall(); } else panelMsg = out.issue;
+    syncPanel();
+  }
+
+  // 照設定（寫入中照送出的值）與狀態畫面板；範圍是 main-and-sidebar 時兩顆都不亮
+  function syncPanel() {
+    if (!panelEl) return;
+    const v = view();
+    const lang = uiLang();
+    const busy = !!saving;
+    const shown = (k, cur) => (busy && saving.key === k ? saving.shown : cur);
+    pnl.sel.value = shown('targetLang', v.targetLang);
+    pnl.sel.disabled = busy;
+    for (const [box, k, cur] of [[pnl.mode, 'displayMode', v.displayMode], [pnl.scope, 'scope', v.webpage.scope]]) {
+      for (const b of box.children) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-v') === shown(k, cur)));
+        b.disabled = busy;
+      }
+    }
+    const a = webAutoSiteState(location.hostname, v);
+    pnl.sw.setAttribute('aria-checked', String(shown('autoTranslateSite', a.on)));
+    pnl.sw.disabled = busy || a.locked;
+    pnl.note.textContent = a.note ? t(a.note, lang) : '';
+    pnl.note.hidden = !a.note;
+    pnl.main.textContent = state === 'off' ? pnl.go : t('webShowOriginal', lang);
+    pnl.resume.hidden = !(state === 'on' && !halted && pausedNotified);
+    pnl.msg.textContent = panelMsg ? t(panelMsg, lang) : '';
+    pnl.msg.hidden = !panelMsg;
+    placePanel();
+  }
+
+  function placePanel() {
+    if (!panelEl || !ballEl) return;
+    const vw = finiteOr(win.innerWidth, 0);
+    const vh = viewH();
+    const m = 2 * BALL_EDGE_MARGIN_PX;
+    panelEl.style.setProperty('width', `${Math.max(0, Math.min(PANEL_W_PX, vw - m))}px`);
+    panelEl.style.setProperty('max-height', `${Math.max(0, vh - m)}px`);
+    let h = 0;
+    try { h = Math.max(finiteOr(panelEl.getBoundingClientRect().height, 0), finiteOr(panelEl.scrollHeight, 0)); } catch (_) { h = 0; }
+    const pos = ballPanelPos(ballEl.getBoundingClientRect(), ballEl.classList.contains('left') ? 'left' : 'right', vw, vh, PANEL_W_PX, h);
+    panelEl.style.setProperty('left', `${pos.left}px`);
+    panelEl.style.setProperty('top', `${pos.top}px`);
+  }
+
+  function onAutoSwitch() {
+    const a = webAutoSiteState(location.hostname, view());
+    if (saving || a.locked || a.kind === 'parent') return;   // 只被上層網域涵蓋：說明已顯示，不送
+    const site = noProto();
+    site.host = siteHostOf(location.hostname);
+    site.enabled = !a.on;
+    saveQuick('autoTranslateSite', site, !a.on);
+  }
+
+  // 寫一項設定：一次只送一筆；沒配對只提示。內容用無原型物件；通行碼由 webRequest 送出當下才讀
+  function saveQuick(key, value, shown) {
+    const v = view();
+    const cur = key === 'targetLang' ? v.targetLang : key === 'displayMode' ? v.displayMode : key === 'scope' ? v.webpage.scope : null;
+    if (saving || cur === value || (key === 'targetLang' && TARGET_LANG_LIST.indexOf(value) === -1)) { syncPanel(); return; }
+    if (!pairedOrigin() || readCredential() === '') { panelMsg = 'notPaired'; syncPanel(); return; }
+    const body = noProto();
+    body[key] = value;
+    saving = { key, shown: shown === undefined ? value : shown };
+    panelMsg = '';
+    syncPanel();
+    webRequest('PATCH', QUICK_SETTINGS_PATH, body, REQUEST_TIMEOUT_MS, (r) => onQuickDone(r, key));
+  }
+
+  function onQuickDone(r, key) {
+    const status = finiteOr(r.status, 0);
+    const ok = status === 200 && isObj(r.json) && isObj(r.json.settings);
+    const timeout = !ok && r.failure === 'timeout';
+    diag('web-quick', ok ? { ok, status, key } : { ok: timeout ? null : false, status, key, failure: r.failure || null });
+    if (timeout) {
+      // 結果不明：重讀設定照讀到的畫
+      readSettings((rr, stale) => {
+        saving = null;
+        if (settingsOutcome({ hasCredential: true, status: rr.status, failure: rr.failure, json: rr.json }).ok) {
+          if (!stale) { adoptSettings(rr.json.settings); syncBall(); }
+        } else panelMsg = 'webSaveFailed';
+        syncPanel();
+      }, true);
+      return;
+    }
+    saving = null;
+    if (ok) { adoptSettings(r.json.settings); syncBall(); }
+    else if (status === 401) panelMsg = 'badToken';
+    else panelMsg = status === 0 ? 'serverDown' : 'webSaveFailed';
+    syncPanel();
   }
 
   // 上下拖曳：位移超過 5px 才算拖曳；放開後存位置（百分比），之後的頁面照用
@@ -8402,6 +8755,7 @@ function startWebpage(diag, loaderHost) {
     const dy = finiteOr(e.clientY, 0) - drag.y0;
     const dx = finiteOr(e.clientX, 0) - drag.x0;
     if (!drag.moved && !isBallDrag(dx, dy)) return;
+    if (!drag.moved) closePanel('drag');
     drag.moved = true;
     const pct = ballPercentOf(drag.top0 + dy, viewH(), BALL_SIZE_PX, BALL_EDGE_MARGIN_PX);
     placeBall(pct);
@@ -8436,6 +8790,8 @@ function startWebpage(diag, loaderHost) {
 
   function onKeyDown(e) {
     if (!e || e.isTrusted !== true) return;
+    // 面板開著時 Esc 關面板（同反白浮層：不攔預設、不停止傳遞）
+    if (panelEl && (e.key === 'Escape' || e.key === 'Esc')) { closePanel('esc'); return; }
     if (e.repeat === true) return;   // 按住不放的自動重複不算（否則會連續切換）
     if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (e.code !== 'KeyA' && String(e.key || '').toLowerCase() !== 'a') return;
@@ -8473,7 +8829,7 @@ function startWebpage(diag, loaderHost) {
       start('continuous');
       return;
     }
-    if (!w.autoTranslate) return;
+    if (!webAutoWanted(location.hostname, w)) return;
     const s = samplePage();
     if (s.total === 0) {
       // 內容可能還沒載入：等整頁載入完再看一次（只補一次）
@@ -8498,7 +8854,7 @@ function startWebpage(diag, loaderHost) {
   if (decision.active || decision.showBall) {
     listen(idleListeners, win, 'keydown', onKeyDown, true);
     listen(idleListeners, doc, 'fullscreenchange', applyFullscreen);
-    listen(idleListeners, win, 'resize', () => placeBall(readStored(BALL_KEY_TOP, BALL_DEFAULT_TOP_PERCENT)));
+    listen(idleListeners, win, 'resize', () => { placeBall(readStored(BALL_KEY_TOP, BALL_DEFAULT_TOP_PERCENT)); placePanel(); });
     if (doc.readyState === 'loading') listen(idleListeners, doc, 'DOMContentLoaded', onReady, { once: true });
     else g(onReady, 'web-ready')();
   }

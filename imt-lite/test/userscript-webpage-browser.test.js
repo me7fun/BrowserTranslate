@@ -423,7 +423,17 @@ const bubbleText = (env) => {
   const b = ballEl(env).children.find((c) => c.classList.contains('bubble'));
   return b.classList.contains('show') ? b.textContent : '';
 };
-const click = (env, trusted = true) => ballEl(env).fire('click', { isTrusted: trusted });
+// 0.9.4：點球只開／關小面板（在球的 closed shadow root 裡、球的兄弟節點）。
+// 舊的「點球＝翻譯／還原／（暫停時）繼續」改成：點球 → 暫停中按面板的「繼續翻譯」，其餘按面板的主要按鈕
+const panelOf = (env) => (ballHost(env) ? ballHost(env)._shadow.children.find((c) => c.classList.contains('panel')) || null : null);
+const inPanel = (env, cls) => [...panelOf(env).descendants()].find((e) => e.classList.contains(cls)) || null;
+const ballClick = (env, trusted = true) => ballEl(env).fire('click', { isTrusted: trusted });
+const click = (env, trusted = true) => {
+  ballClick(env, trusted);
+  if (!panelOf(env)) return;
+  const resume = inPanel(env, 'resume');
+  (resume && !resume.hidden ? resume : inPanel(env, 'main')).fire('click', { isTrusted: true });
+};
 const altA = (env, { trusted = true, target } = {}) => env.win.fire('keydown', {
   isTrusted: trusted, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, code: 'KeyA', key: 'a',
   target: target || env.dom.body, preventDefault() {},
@@ -1087,7 +1097,7 @@ test('懸浮球：被網頁移除時最多補回 3 次；上下拖曳不觸發�
   assert.equal(d.requests.length, 0, '拖曳後的 click 不觸發');
   assert.equal(d.gmStore['ball.topPercent'], 37.5, '(400-100)/800');
   assert.equal(ballHost(d).style.props.top, '300px');
-  ball.fire('click', { isTrusted: true });
+  click(d);
   assert.equal(settingsReqs(d).length, 1, '之後的點擊照常觸發');
 });
 
@@ -2492,4 +2502,662 @@ test('G5 帶字元素用 CSS mask 畫圖示（mask-image／-webkit-mask-image）
     assert.ok(trOf(byId(env, `b${n}`)), `b${n}：前提：有譯文`);
     assert.equal(byId(env, `l${n}`).classList.contains('imt-lite-part-hidden'), hide, `b${n}`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// 0.9.4 懸浮球小面板（plans/imt-lite-ball-panel.md「審查後修訂」C：瀏覽器）
+// ---------------------------------------------------------------------------
+
+const QUICK = '/api/settings/quick';
+const quickReqs = (env) => env.requests.filter((r) => r.path === QUICK);
+const lastQuick = (env) => quickReqs(env)[quickReqs(env).length - 1];
+// 伺服器 PATCH 的成功回應：settings 和 GET 的形狀相同、沒有通行碼、沒有 meta
+const quickOk = (patch) => {
+  const { token, ...settings } = SETTINGS(patch).settings; // eslint-disable-line no-unused-vars
+  return { ok: true, settings };
+};
+const seg = (env, cls, v) => inPanel(env, cls).children.find((b) => b.getAttribute('data-v') === v);
+const pressed = (env, cls) => inPanel(env, cls).children.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.getAttribute('data-v'));
+const tap = (el, trusted = true) => el.fire('click', { isTrusted: trusted });
+const pickLang = (env, v, trusted = true) => { const s = inPanel(env, 'lang'); s.value = v; s.fire('change', { isTrusted: trusted }); };
+const msgText = (env) => (inPanel(env, 'msg').hidden ? '' : inPanel(env, 'msg').textContent);
+const noteText = (env) => (inPanel(env, 'note').hidden ? '' : inPanel(env, 'note').textContent);
+// 開面板並回應背景讀取
+async function openReady(env, settings = SETTINGS()) {
+  ballClick(env);
+  const s = settingsReqs(env).filter((r) => !r.replied && !r.aborted);
+  if (s.length) reply(s[s.length - 1], 200, settings);
+  await settle(env);
+}
+
+test('0.9.4 C1：點球只開面板、沒有翻譯請求；按主要按鈕才翻；重新開面板後按鈕變「顯示原文」；按了還原（三語的按鈕文字）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  const before = pageSnap(env);
+  ballClick(env);
+  const p = panelOf(env);
+  assert.ok(p, '面板開了');
+  assert.equal(p.parentNode, ballHost(env)._shadow, '在球的 closed shadow root 裡（球的兄弟節點，不在 .ball 裡）');
+  assert.equal(ballEl(env).childNodes.includes(p), false);
+  assert.equal(env.by('web-trigger').length, 0, '沒有開始翻譯');
+  assert.equal(settingsReqs(env).length, 1, '背景讀一次設定');
+  const sel = inPanel(env, 'lang');
+  assert.equal(sel.tagName, 'SELECT');
+  assert.deepEqual(sel.children.map((o) => o.value), ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'], '選項與設定頁一致');
+  assert.deepEqual(sel.children.map((o) => o.textContent), ['Traditional Chinese', 'Simplified Chinese', 'English', 'Japanese', 'Korean']);
+  assert.equal(sel.value, 'zh-TW');
+  assert.deepEqual(inPanel(env, 'mode').children.map((b) => [b.getAttribute('data-v'), b.textContent]), [['dual', 'Bilingual'], ['translation', 'Translation only']]);
+  assert.deepEqual(inPanel(env, 'scope').children.map((b) => [b.getAttribute('data-v'), b.textContent]), [['main', 'Main content'], ['all', 'Entire page']]);
+  assert.deepEqual(pressed(env, 'mode'), ['dual']);
+  assert.deepEqual(pressed(env, 'scope'), ['main']);
+  assert.equal(inPanel(env, 'main').textContent, 'Translate this page (Alt+A)');
+  assert.equal(inPanel(env, 'resume').hidden, true);
+  assert.equal(inPanel(env, 'sw').getAttribute('role'), 'switch');
+  assert.equal(inPanel(env, 'sw').getAttribute('aria-checked'), 'false');
+  assert.equal(inPanel(env, 'open').textContent, 'Open settings');
+  reply(settingsReqs(env)[0], 200, SETTINGS());
+  await settle(env);
+  assert.equal(env.syncs().length + env.ticketReqs.length, 0, '讀完設定也不翻');
+  tap(inPanel(env, 'main'), false);
+  assert.ok(panelOf(env), '假的點擊不算');
+  tap(inPanel(env, 'main'));
+  assert.equal(panelOf(env), null, '按了主要按鈕就關面板');
+  assert.equal(env.by('web-trigger')[0].source, 'ball', '和以前點球同一條路');
+  await settle(env);
+  assert.equal(env.ticketReqs.length, 1);
+  await answerAll(env);
+  assert.ok(nextTr(byId(env, 'p1')));
+  const reads = env.reads.token;
+  ballClick(env);
+  assert.equal(settingsReqs(env).length, 1, '這一頁讀過設定：再開面板不重讀');
+  assert.equal(env.reads.token, reads, '沒有要送出就不讀通行碼');
+  assert.equal(inPanel(env, 'main').textContent, 'Show original');
+  tap(inPanel(env, 'main'));
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+  assert.deepEqual(env.by('web-restore').map((d) => d.why), ['user']);
+  assert.deepEqual(env.by('web-panel').map((d) => d.action), ['open', 'read', 'close', 'open', 'close']);
+  // 三語
+  for (const [lang, text] of [['zh-TW', '翻譯這一頁（Alt+A）'], ['ja', 'このページを翻訳（Alt+A）']]) {
+    const e = makeEnv({ gmStore: paired({ uiLang: lang }), page: articlePage });
+    ballClick(e);
+    assert.equal(inPanel(e, 'main').textContent, text, lang);
+    assert.equal(inPanel(e, 'lang').children[0].textContent, us.MESSAGES[lang].wrtLangZhTW, lang);
+  }
+  noLeak(env, 'First paragraph');
+});
+
+test('0.9.4 C1b：全域範圍是設定頁才能選的「主要內容與側邊欄」時兩顆都不亮；按其中一顆照常送出', async () => {
+  const env = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ webpage: { scope: 'main-and-sidebar' } }) }), page: articlePage });
+  await openReady(env, SETTINGS({ webpage: { scope: 'main-and-sidebar' } }));
+  assert.deepEqual(pressed(env, 'scope'), []);
+  tap(seg(env, 'scope', 'main'));
+  assert.deepEqual(lastQuick(env).body, { scope: 'main' });
+  reply(lastQuick(env), 200, quickOk());
+  assert.deepEqual(pressed(env, 'scope'), ['main']);
+});
+
+test('0.9.4 C2：再點球、Esc、點外面（腳本自己的其他浮層也算）、開始拖曳都會關；拖曳後不會誤開；全螢幕與播放器打開時球與面板一起藏', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  ballClick(env);
+  assert.ok(panelOf(env));
+  ballClick(env);
+  assert.equal(panelOf(env), null, '再點球');
+  ballClick(env);
+  env.win.fire('keydown', { isTrusted: false, key: 'Escape' });
+  assert.ok(panelOf(env), '假的 Esc 不算');
+  env.win.fire('keydown', { isTrusted: true, key: 'Escape', altKey: false });
+  assert.equal(panelOf(env), null, 'Esc');
+  ballClick(env);
+  env.win.fire('pointerdown', { isTrusted: true, target: ballHost(env) });   // 點在球或面板上：closed shadow root 外看到的目標是宿主
+  env.win.fire('pointerdown', { isTrusted: true, target: seg(env, 'mode', 'dual') });
+  assert.ok(panelOf(env), '點在面板裡不關');
+  env.win.fire('pointerdown', { isTrusted: false, target: env.dom.body });
+  assert.ok(panelOf(env), '假的不算');
+  env.win.fire('pointerdown', { isTrusted: true, target: byId(env, 'p1') });
+  assert.equal(panelOf(env), null, '點外面');
+  const other = env.h('div', { id: 'imt-lite-selection' });
+  env.dom.html.appendChild(other);
+  ballClick(env);
+  env.win.fire('pointerdown', { isTrusted: true, target: other });
+  assert.equal(panelOf(env), null, '腳本自己的其他浮層也算外面');
+  // 開始拖曳就關；放開後那一下 click 不會誤開
+  ballClick(env);
+  const ball = ballEl(env);
+  env.win.fire('pointerdown', { isTrusted: true, target: ballHost(env) });
+  ball.fire('pointerdown', { isTrusted: true, button: 0, clientX: 10, clientY: 400 });
+  env.win.fire('pointermove', { isTrusted: true, clientX: 10, clientY: 398 });
+  assert.ok(panelOf(env), '還沒超過拖曳門檻');
+  env.win.fire('pointermove', { isTrusted: true, clientX: 10, clientY: 300 });
+  assert.equal(panelOf(env), null, '開始拖曳就關');
+  env.win.fire('pointerup', { isTrusted: true });
+  ball.fire('click', { isTrusted: true });
+  assert.equal(panelOf(env), null, '拖曳後的 click 不會誤開');
+  ballClick(env);
+  assert.ok(panelOf(env), '之後照常開');
+  // 視窗大小改變：重算位置（假 DOM 的球矩形固定，改視窗高度讓夾限生效）
+  const top0 = panelOf(env).style.props.top;
+  ballEl(env).rect = { top: 700, bottom: 740, left: 1156, right: 1196, width: 40, height: 40 };
+  env.win.innerHeight = 300;
+  env.win.fire('resize');
+  assert.notEqual(panelOf(env).style.props.top, top0, '重算位置');
+  env.win.innerHeight = 800;
+  // 全螢幕：球與面板一起藏、面板關掉
+  env.dom.document.fullscreenElement = env.dom.body;
+  env.dom.document.fire('fullscreenchange');
+  assert.equal(ballHost(env).style.props.display, 'none');
+  assert.equal(panelOf(env), null);
+  env.dom.document.fullscreenElement = null;
+  env.dom.document.fire('fullscreenchange');
+  assert.equal(ballHost(env).style.props.display, 'block');
+  assert.deepEqual(env.by('web-panel').filter((d) => d.action === 'close').map((d) => d.why), ['ball', 'esc', 'outside', 'outside', 'drag', 'fullscreen']);
+  assert.equal(env.requests.filter((r) => r.path !== '/api/settings').length + env.ticketReqs.length, 0, '開關面板不翻譯');
+  // 站內播放器（Prime Video）開著時同樣藏起來並關面板
+  const pv = makeEnv({ href: 'https://www.primevideo.com/detail/x', gmStore: paired(), pageFetch: async () => new Response('{}'), page: articlePage });
+  ballClick(pv);
+  assert.ok(panelOf(pv));
+  pv.dom.body.appendChild(pv.h('div', { id: 'dv-web-player', class: 'dv-player-fullscreen' }));
+  for (let i = 0; i < 3; i++) { pv.clock.runTimers(1000); await settle(pv); }
+  assert.deepEqual(pv.by('player-open').map((d) => d.open), [true], '前提：播放器打開');
+  assert.equal(ballHost(pv).style.props.display, 'none');
+  assert.equal(panelOf(pv), null);
+  assert.deepEqual(pv.by('web-panel').filter((d) => d.action === 'close').map((d) => d.why), ['player']);
+});
+
+test('0.9.4 C3：Alt+A 不經過面板，翻譯與還原照舊；面板開著時按 Alt+A 照常翻、面板的按鈕跟著變', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  await trigger(env, SETTINGS(), 'key');
+  assert.equal(panelOf(env), null);
+  assert.equal(env.by('web-trigger')[0].source, 'key');
+  await answerAll(env);
+  assert.ok(nextTr(byId(env, 'p1')));
+  altA(env);
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0, 'Alt+A 還原');
+  assert.equal(env.by('web-panel').length, 0, '沒有開過面板');
+  ballClick(env);
+  assert.equal(inPanel(env, 'main').textContent, 'Translate this page (Alt+A)');
+  altA(env);
+  assert.ok(panelOf(env), '面板留著');
+  assert.equal(inPanel(env, 'main').textContent, 'Show original', '按鈕跟著變');
+  assert.ok(nextTr(byId(env, 'p1')), '對照表立即重現');
+});
+
+test('0.9.4 C4：用量上限暫停時——面板的「顯示原文」是還原、「繼續翻譯」是繼續；Alt+A 照舊是繼續', async () => {
+  const big = (h, dom) => {
+    const main = h('main', {});
+    for (let i = 0; i < 30; i++) main.appendChild(h('p', {}, `Paragraph ${String(i).padStart(2, '0')} ${'word '.repeat(779)}`));
+    dom.body.appendChild(main);
+  };
+  const paused = async () => {
+    const env = makeEnv({ gmStore: paired(), page: big });
+    await trigger(env, SETTINGS({ webpage: { translateToBottom: true } }), 'key');
+    await answerAll(env);
+    assert.equal(env.by('web-budget')[0].paused, true, '前提：已暫停');
+    return env;
+  };
+  const a = await paused();
+  ballClick(a);
+  assert.equal(inPanel(a, 'resume').hidden, false, '暫停中多一顆「繼續翻譯」');
+  assert.equal(inPanel(a, 'resume').textContent, 'Continue translating');
+  assert.equal(inPanel(a, 'main').textContent, 'Show original');
+  tap(inPanel(a, 'main'));
+  assert.equal(a.dom.document.querySelectorAll('[data-imt-tr]').length, 0, '顯示原文＝還原（不是繼續）');
+  assert.deepEqual(a.by('web-restore').map((d) => d.why), ['user']);
+  const n = a.syncs().length;
+  await settle(a);
+  assert.equal(a.syncs().length, n, '沒有繼續送');
+
+  const b = await paused();
+  ballClick(b);
+  tap(inPanel(b, 'resume'));
+  assert.equal(panelOf(b), null);
+  await answerAll(b);
+  assert.equal(b.syncs().length, 30, '繼續翻譯：其餘段落接著送');
+
+  const c = await paused();
+  altA(c);
+  await answerAll(c);
+  assert.equal(c.syncs().length, 30, 'Alt+A 在暫停時照舊是繼續');
+  assert.equal(c.by('web-restore').length, 0);
+});
+
+test('0.9.4 C5：四種設定各自送出 PATCH /api/settings/quick（帶通行碼、只有那一個鍵、無原型物件）；不是使用者親手的事件不送', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  await openReady(env);
+  pickLang(env, 'ja', false);
+  tap(seg(env, 'mode', 'translation'), false);
+  tap(seg(env, 'scope', 'all'), false);
+  tap(inPanel(env, 'sw'), false);
+  assert.equal(quickReqs(env).length, 0, '假事件都不送');
+  const steps = [
+    [() => pickLang(env, 'ja'), { targetLang: 'ja' }, { general: { targetLang: 'ja' } }],
+    [() => tap(seg(env, 'mode', 'translation')), { displayMode: 'translation' }, { general: { targetLang: 'ja', displayMode: 'translation' } }],
+    [() => tap(seg(env, 'scope', 'all')), { scope: 'all' }, { general: { targetLang: 'ja', displayMode: 'translation' }, webpage: { scope: 'all' } }],
+    [() => tap(inPanel(env, 'sw')), { autoTranslateSite: { host: 'example.com', enabled: true } },
+      { general: { targetLang: 'ja', displayMode: 'translation' }, webpage: { scope: 'all', autoTranslateSites: ['example.com'] } }],
+  ];
+  for (const [act, body, after] of steps) {
+    const n = quickReqs(env).length;
+    act();
+    assert.equal(quickReqs(env).length, n + 1, JSON.stringify(body));
+    const q = lastQuick(env);
+    assert.equal(q.opts.method, 'PATCH');
+    assert.equal(q.opts.url, `${ORIGIN}${QUICK}`);
+    assert.deepEqual(q.body, body);
+    assert.equal(q.opts.headers['X-Token'], SECRET);
+    assert.equal(q.opts.headers['Content-Type'], 'application/json');
+    assert.equal(Object.getPrototypeOf(q.opts), null);
+    assert.equal(Object.getPrototypeOf(q.opts.headers), null);
+    assert.equal(q.opts.anonymous, true);
+    assert.ok(q.opts.timeout > 0, '明確的逾時');
+    reply(q, 200, quickOk(after));
+  }
+  assert.equal(inPanel(env, 'lang').value, 'ja');
+  assert.deepEqual(pressed(env, 'mode'), ['translation']);
+  assert.deepEqual(pressed(env, 'scope'), ['all']);
+  assert.equal(inPanel(env, 'sw').getAttribute('aria-checked'), 'true');
+  assert.deepEqual(env.by('web-quick'), ['targetLang', 'displayMode', 'scope', 'autoTranslateSite'].map((key) => ({ ok: true, status: 200, key })));
+  assert.equal(env.syncs().length + env.ticketReqs.length, 0, '這一頁沒在翻：只存設定');
+  assert.ok(!env.requests.some((r) => r.opts.method === 'PUT'), '腳本不送 PUT /api/settings');
+  noLeak(env, 'example.com/article');
+  assert.ok(!JSON.stringify(env.by('web-quick')).includes('example.com'), '診斷不含主機名稱');
+});
+
+test('0.9.4 C6：送出後到回應前控制項停用（主要按鈕、開設定頁不受影響）；晚到的舊背景讀取不會蓋掉新設定', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  ballClick(env);
+  const bg = settingsReqs(env)[0];
+  pickLang(env, 'ja');
+  assert.equal(quickReqs(env).length, 1);
+  assert.equal(inPanel(env, 'lang').disabled, true);
+  for (const b of [...inPanel(env, 'mode').children, ...inPanel(env, 'scope').children]) assert.equal(b.disabled, true);
+  assert.equal(inPanel(env, 'sw').disabled, true);
+  assert.notEqual(inPanel(env, 'main').disabled, true);
+  assert.notEqual(inPanel(env, 'open').disabled, true);
+  // 停用中（假 DOM 不擋 disabled）：處理函式自己也不送
+  tap(seg(env, 'mode', 'translation'));
+  pickLang(env, 'ko');
+  tap(inPanel(env, 'sw'));
+  assert.equal(quickReqs(env).length, 1, '一次只送一筆');
+  assert.equal(inPanel(env, 'lang').value, 'ja', '畫面照送出的值');
+  reply(quickReqs(env)[0], 200, quickOk({ general: { targetLang: 'ja' } }));
+  assert.equal(inPanel(env, 'lang').disabled, false);
+  assert.equal(inPanel(env, 'lang').value, 'ja');
+  reply(bg, 200, SETTINGS());   // 開面板時送出的背景讀取（舊的 zh-TW）晚到
+  await settle(env);
+  assert.equal(inPanel(env, 'lang').value, 'ja', '晚到的舊讀取不蓋掉');
+  assert.equal(JSON.parse(env.gmStore.settingsCache).general.targetLang, 'ja');
+  assert.deepEqual(env.by('web-panel').filter((d) => d.action === 'read').map((d) => d.stale), [true]);
+  // 之後按主要按鈕：用新設定翻
+  tap(inPanel(env, 'main'));
+  await settle(env);
+  assert.equal(env.syncs()[0].body.targetLang, 'ja');
+});
+
+test('0.9.4 C7：成功後設定快照更新；新建的腳本實例——開了「這個網站總是翻譯」下一次載入會自動翻，關了不會', async () => {
+  const gmStore = paired();
+  const env = makeEnv({ gmStore, page: articlePage });
+  await openReady(env);
+  tap(inPanel(env, 'sw'));
+  assert.deepEqual(lastQuick(env).body, { autoTranslateSite: { host: 'example.com', enabled: true } });
+  reply(lastQuick(env), 200, quickOk({ webpage: { autoTranslateSites: ['example.com'] } }));
+  assert.equal(inPanel(env, 'sw').getAttribute('aria-checked'), 'true');
+  const cache = JSON.parse(gmStore.settingsCache);
+  assert.deepEqual(cache.webpage.autoTranslateSites, ['example.com']);
+  assert.ok(!gmStore.settingsCache.includes(SECRET));
+  await settle(env);
+  assert.equal(env.syncs().length + env.ticketReqs.length, 0, '這一頁不動');
+  const on = makeEnv({ gmStore, href: 'https://example.com/other', page: articlePage, autoSettings: SETTINGS({ webpage: { autoTranslateSites: ['example.com'] } }) });
+  await settle(on);
+  assert.deepEqual(on.by('web-auto').map((d) => d.translate), [true]);
+  assert.equal(on.by('web-trigger')[0].source, 'auto');
+  assert.ok(on.syncs().length >= 1, '下一次載入自動翻');
+  assert.equal(gmStore['web.activeSites'], undefined, '自動翻譯不寫連續翻譯清單');
+  // 關掉
+  tap(inPanel(env, 'sw'));
+  assert.deepEqual(lastQuick(env).body, { autoTranslateSite: { host: 'example.com', enabled: false } });
+  reply(lastQuick(env), 200, quickOk());
+  assert.equal(inPanel(env, 'sw').getAttribute('aria-checked'), 'false');
+  assert.deepEqual(JSON.parse(gmStore.settingsCache).webpage.autoTranslateSites, []);
+  const off = makeEnv({ gmStore, href: 'https://example.com/third', page: articlePage, autoSettings: SETTINGS() });
+  await settle(off);
+  assert.equal(off.by('web-auto').length, 0);
+  assert.equal(off.requests.length + off.ticketReqs.length, 0, '關了不自動翻');
+});
+
+test('0.9.4 C8：明確失敗回到原狀並顯示訊息；逾時重讀設定並照讀到的畫', async () => {
+  const cases = [
+    [(q) => reply(q, 401, { error: { code: 'UNAUTHORIZED', message: 'x' } }), 'Access token rejected. Open the settings page once to pair again.', 401],
+    [(q) => reply(q, 403, { error: { code: 'FORBIDDEN', message: 'x' } }), "Couldn't save. Try again in a moment.", 403],
+    [(q) => reply(q, 404, { error: { code: 'NOT_FOUND', message: 'x' } }), "Couldn't save. Try again in a moment.", 404],
+    [(q) => reply(q, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: 'x' } }), "Couldn't save. Try again in a moment.", 405],
+    [(q) => reply(q, 400, { error: { code: 'INVALID_SETTINGS', message: 'x' } }), "Couldn't save. Try again in a moment.", 400],
+    [(q) => reply(q, 500, { error: { code: 'CONFIG_WRITE_FAILED', message: 'x' } }), "Couldn't save. Try again in a moment.", 500],
+    [(q) => q.opts.onerror({}), "Can't reach the translation server. Make sure it's running.", 0],
+  ];
+  for (const [fail, text, status] of cases) {
+    const env = makeEnv({ gmStore: paired(), page: articlePage });
+    await openReady(env);
+    tap(seg(env, 'mode', 'translation'));
+    assert.deepEqual(pressed(env, 'mode'), ['translation'], '送出中先照新值畫');
+    fail(lastQuick(env));
+    assert.deepEqual(pressed(env, 'mode'), ['dual'], `${status}：回到原狀`);
+    assert.equal(inPanel(env, 'lang').disabled, false);
+    assert.equal(msgText(env), text, String(status));
+    assert.deepEqual(env.by('web-quick').map((d) => [d.ok, d.status, d.key]), [[false, status, 'displayMode']]);
+    assert.equal(JSON.parse(env.gmStore.settingsCache).general.displayMode, 'dual');
+    // 下一個操作清掉訊息
+    tap(seg(env, 'scope', 'all'));
+    assert.equal(msgText(env), '');
+  }
+  // 逾時：不回滾、重讀設定照讀到的畫（讀完前控制項維持停用）
+  for (const [server, want] of [[SETTINGS({ webpage: { scope: 'all' } }), ['all']], [SETTINGS(), ['main']]]) {
+    const env = makeEnv({ gmStore: paired(), page: articlePage });
+    await openReady(env);
+    tap(seg(env, 'scope', 'all'));
+    const n = settingsReqs(env).length;
+    lastQuick(env).opts.ontimeout();
+    assert.equal(settingsReqs(env).length, n + 1, '重讀一次設定');
+    assert.deepEqual(pressed(env, 'scope'), ['all'], '不直接回滾');
+    assert.equal(inPanel(env, 'lang').disabled, true, '讀完前維持停用');
+    reply(settingsReqs(env)[n], 200, server);
+    assert.deepEqual(pressed(env, 'scope'), want);
+    assert.equal(inPanel(env, 'lang').disabled, false);
+    assert.equal(msgText(env), '');
+    assert.equal(JSON.parse(env.gmStore.settingsCache).webpage.scope, want[0]);
+    assert.deepEqual(env.by('web-quick').map((d) => [d.ok, d.key, d.failure]), [[null, 'scope', 'timeout']]);
+  }
+  // 逾時後重讀也失敗：回到手上的設定、顯示沒有存成功
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  await openReady(env);
+  tap(seg(env, 'scope', 'all'));
+  lastQuick(env).opts.ontimeout();
+  settingsReqs(env).pop().opts.onerror({});
+  assert.deepEqual(pressed(env, 'scope'), ['main']);
+  assert.equal(msgText(env), "Couldn't save. Try again in a moment.");
+});
+
+test('0.9.4 C9：已翻譯時切顯示方式——畫面立刻變、沒有翻譯請求、不重新開始（一般段落與按鈕段落各一）', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'ja');
+    dom.body.appendChild(h('main', {}, h('p', { id: 'jp' }, 'これは日本語の段落です。'), capcomForm(h, 1)));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, SETTINGS(), 'key');
+  await answerAll(env);
+  const jp = byId(env, 'jp');
+  assert.ok(nextTr(jp), '前提：一般段落已翻');
+  assert.ok(trOf(byId(env, 'btn1')), '前提：按鈕段落已翻');
+  assert.equal(jp.classList.contains('imt-lite-src-hidden'), false);
+  assert.equal(partHidden(env).length, 0);
+  const sent = env.syncs().length + env.ticketReqs.length;
+  ballClick(env);
+  tap(seg(env, 'mode', 'translation'));
+  reply(lastQuick(env), 200, quickOk({ general: { displayMode: 'translation' } }));
+  assert.equal(jp.classList.contains('imt-lite-src-hidden'), true, '一般段落：立刻藏原文');
+  assert.equal(partHidden(env).length, 1, '按鈕段落：只藏帶字的子元素');
+  assert.ok(nextTr(jp) && trOf(byId(env, 'btn1')), '譯文都在');
+  await settle(env);
+  assert.equal(env.syncs().length + env.ticketReqs.length, sent, '沒有翻譯請求');
+  tap(seg(env, 'mode', 'dual'));
+  reply(lastQuick(env), 200, quickOk());
+  assert.equal(jp.classList.contains('imt-lite-src-hidden'), false, '切回雙語');
+  assert.equal(partHidden(env).length, 0);
+  assert.ok(nextTr(jp));
+  await settle(env);
+  assert.equal(env.syncs().length + env.ticketReqs.length, sent);
+  assert.equal(env.by('web-restore').length, 0, '不重新開始');
+  assert.equal(env.by('web-start').length, 1);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.9.4 C10：已翻譯時改語言／範圍會重新開始（原本的啟動方式；已翻過的直接用記住的譯文）；連續翻譯的記錄不新增也不延長；翻到一半改也不出錯', async () => {
+  // 親手（Alt+A）啟動：改語言 → 還原後用新語言重新開始；改回原語言用記住的譯文
+  let now = 10_000_000;
+  const gmStore = paired();
+  const env = makeEnv({ gmStore, page: articlePage, now: () => now });
+  await trigger(env, SETTINGS(), 'key');
+  await answerAll(env);
+  const rec0 = gmStore['web.activeSites'];
+  assert.ok(JSON.parse(rec0)['https://example.com'], '前提：親手啟動寫了連續翻譯清單');
+  now += 60 * 1000;
+  ballClick(env);
+  pickLang(env, 'ja');
+  reply(lastQuick(env), 200, quickOk({ general: { targetLang: 'ja' } }));
+  assert.deepEqual(env.by('web-restore').map((d) => d.why), ['settings']);
+  assert.deepEqual(env.by('web-start').map((d) => d.trigger), ['key', 'key'], '照原本的啟動方式');
+  assert.equal(gmStore['web.activeSites'], rec0, '重新開始不新增、不延長連續翻譯的期限');
+  await settle(env);
+  const re = env.live();
+  assert.ok(re.length >= 1);
+  assert.equal(re[0].body.targetLang, 'ja');
+  await answerAll(env);
+  assert.equal(nextTr(byId(env, 'p1')).getAttribute('lang'), 'ja');
+  assert.equal(JSON.parse(gmStore['web.activeSites'])['https://example.com'].hardUntil, JSON.parse(rec0)['https://example.com'].hardUntil,
+    '12 小時硬上限不變（批次完成時的往後延是既有規則：只在還有效時延 until）');
+  const n1 = env.syncs().length;
+  pickLang(env, 'zh-TW');
+  reply(lastQuick(env), 200, quickOk());
+  await settle(env);
+  assert.equal(env.syncs().length, n1, '改回原語言：用記住的譯文，不送請求');
+  assert.equal(nextTr(byId(env, 'p1')).getAttribute('lang'), 'zh-Hant-TW');
+  // 範圍：main → all 補翻選單與頁尾（主文用記住的）；all → main 拿掉且零請求
+  tap(seg(env, 'scope', 'all'));
+  reply(lastQuick(env), 200, quickOk({ webpage: { scope: 'all' } }));
+  await settle(env);
+  const added = env.live().flatMap((r) => r.body.items.map((it) => it.text));
+  assert.ok(added.includes('Navigation menu item') && added.includes('Footer copyright text'), added.join('|'));
+  assert.ok(!added.some((s) => s.startsWith('First paragraph')), '主文用記住的譯文');
+  await answerAll(env);
+  assert.ok(nextTr(env.dom.document.querySelector('nav p')));
+  const n2 = env.syncs().length;
+  tap(seg(env, 'scope', 'main'));
+  reply(lastQuick(env), 200, quickOk());
+  await settle(env);
+  assert.equal(env.syncs().length, n2, '切回主要內容：零請求');
+  assert.equal(nextTr(env.dom.document.querySelector('nav p')), null, '選單的譯文拿掉');
+  assert.ok(nextTr(byId(env, 'p1')));
+
+  // 自動啟動的頁面：改語言後照自動的語義重新開始，連續翻譯清單沒有被新增
+  const auto = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ webpage: { autoTranslate: true } }) }), page: articlePage, autoSettings: SETTINGS({ webpage: { autoTranslate: true } }) });
+  await settle(auto);
+  await answerAll(auto);
+  assert.equal(auto.by('web-trigger')[0].source, 'auto');
+  ballClick(auto);
+  pickLang(auto, 'ja');
+  reply(lastQuick(auto), 200, quickOk({ general: { targetLang: 'ja' }, webpage: { autoTranslate: true } }));
+  assert.deepEqual(auto.by('web-start').map((d) => d.trigger), ['auto', 'auto']);
+  await answerAll(auto);
+  assert.equal(auto.gmStore['web.activeSites'], undefined, '自動啟動：沒有新增連續翻譯的記錄');
+
+  // 翻到一半改語言：在飛的請求取消、不出錯，新語言照常翻完
+  const mid = makeEnv({ gmStore: paired(), page: manyPage(30) });
+  await trigger(mid, SETTINGS(), 'key');
+  const inflight = mid.live();
+  assert.ok(inflight.length >= 1);
+  ballClick(mid);
+  pickLang(mid, 'ko');
+  reply(lastQuick(mid), 200, quickOk({ general: { targetLang: 'ko' } }));
+  assert.ok(inflight.every((r) => r.aborted), '舊語言的請求取消');
+  await settle(mid);
+  await answerAll(mid);
+  assert.equal(mid.dom.document.querySelectorAll('[data-imt-tr]').length, 30);
+  assert.ok(mid.syncs().slice(inflight.length).every((r) => r.body.targetLang === 'ko'));
+  assert.deepEqual(mid.by('web-error'), []);
+
+  // 這一頁沒在翻：只存設定
+  const idle = makeEnv({ gmStore: paired(), page: articlePage });
+  await openReady(idle);
+  pickLang(idle, 'ja');
+  reply(lastQuick(idle), 200, quickOk({ general: { targetLang: 'ja' } }));
+  tap(seg(idle, 'scope', 'all'));
+  reply(lastQuick(idle), 200, quickOk({ general: { targetLang: 'ja' }, webpage: { scope: 'all' } }));
+  await settle(idle);
+  assert.equal(idle.syncs().length + idle.ticketReqs.length, 0);
+  assert.equal(idle.by('web-start').length, 0);
+});
+
+test('0.9.4 C11：「這個網站總是翻譯」開關的顯示狀態（全域開著、上層網域涵蓋、清單有、清單沒有、主機名稱不能用）', async () => {
+  const open = (patch, href = 'https://example.com/article') => {
+    const env = makeEnv({ gmStore: paired({ settingsCache: cacheOf(patch) }), href, page: articlePage });
+    ballClick(env);
+    return env;
+  };
+  const sw = (env) => inPanel(env, 'sw');
+  // 全域開著：顯示開、不能按、說明
+  const all = open({ webpage: { autoTranslate: true } });
+  assert.equal(sw(all).getAttribute('aria-checked'), 'true');
+  assert.equal(sw(all).disabled, true);
+  assert.equal(noteText(all), 'All sites are translated automatically. Change this on the settings page.');
+  tap(sw(all));
+  assert.equal(quickReqs(all).length, 0);
+  // 只被上層網域涵蓋：顯示開、說明直接顯示、按了不送
+  const parent = open({ webpage: { autoTranslateSites: ['example.com'] } }, 'https://shop.example.com/a');
+  assert.equal(sw(parent).getAttribute('aria-checked'), 'true');
+  assert.notEqual(sw(parent).disabled, true);
+  assert.equal(noteText(parent), 'A parent domain rule covers this site. Change it on the settings page.', '說明一畫出來就顯示');
+  tap(sw(parent));
+  assert.equal(quickReqs(parent).length, 0, '不送');
+  // 清單有（設定頁加的網址形式也算）：顯示開，按了送「移除」
+  const on = open({ webpage: { autoTranslateSites: ['https://Example.com/'] } });
+  assert.equal(sw(on).getAttribute('aria-checked'), 'true');
+  assert.equal(noteText(on), '');
+  tap(sw(on));
+  assert.deepEqual(lastQuick(on).body, { autoTranslateSite: { host: 'example.com', enabled: false } });
+  // 清單沒有：顯示關，按了送「加入」（host 只從網址的主機名稱取、已正規化）
+  const off = open({}, 'https://WWW.Example.com:8443/a?b#c');
+  assert.equal(sw(off).getAttribute('aria-checked'), 'false');
+  tap(sw(off));
+  assert.deepEqual(lastQuick(off).body, { autoTranslateSite: { host: 'www.example.com', enabled: true } });
+  // 主機名稱算不出來（IPv6）：不能按、說明、不送
+  const v6 = open({}, 'http://[::1]:8080/x');
+  assert.equal(sw(v6).getAttribute('aria-checked'), 'false');
+  assert.equal(sw(v6).disabled, true);
+  assert.equal(noteText(v6), "This address isn't a regular domain name, so it can't be added.");
+  tap(sw(v6));
+  assert.equal(quickReqs(v6).length, 0);
+  // （「在停用的網站清單裡」那一種：停用網站不掛球，面板打不開；狀態判斷由純函式測試涵蓋）
+});
+
+test('0.9.4 C12：沒配對／伺服器沒開／通行碼錯：面板照開、訊息正確、主要按鈕照現有流程不卡', async () => {
+  const none = makeEnv({ gmStore: { uiLang: 'en' }, page: articlePage });
+  ballClick(none);
+  assert.ok(panelOf(none));
+  assert.equal(msgText(none), 'Not paired yet. Open the settings page once.');
+  assert.equal(none.requests.length, 0, '沒配對不讀設定');
+  tap(seg(none, 'mode', 'translation'));
+  assert.equal(none.requests.length, 0, '控制項一按只提示、不送');
+  assert.deepEqual(pressed(none, 'mode'), ['dual']);
+  assert.equal(msgText(none), 'Not paired yet. Open the settings page once.');
+  tap(inPanel(none, 'open'));
+  assert.deepEqual(none.win.opened, [['http://127.0.0.1:8787/settings', '_blank', 'noopener']], '沒配對：開預設位址的設定頁');
+  ballClick(none);
+  tap(inPanel(none, 'main'));
+  assert.equal(bubbleText(none), 'Not paired yet. Open the settings page once.', '主要按鈕：現有的提示');
+  assert.equal(none.requests.length, 0);
+
+  const down = makeEnv({ gmStore: paired(), page: articlePage });
+  ballClick(down);
+  settingsReqs(down)[0].opts.onerror({});
+  assert.equal(msgText(down), "Can't reach the translation server. Make sure it's running.");
+  tap(inPanel(down, 'open'));
+  assert.deepEqual(down.win.opened, [[`${ORIGIN}/settings`, '_blank', 'noopener']], '已配對：開配對的伺服器的設定頁');
+  ballClick(down);
+  tap(inPanel(down, 'main'));
+  settingsReqs(down).pop().opts.onerror({});
+  assert.equal(bubbleText(down), "Can't reach the translation server. Make sure it's running.");
+  assert.equal(down.dom.document.querySelectorAll('[data-imt-tr]').length, 0);
+  ballClick(down);
+  assert.ok(panelOf(down), '之後照樣打得開');
+
+  const bad = makeEnv({ gmStore: paired(), page: articlePage });
+  ballClick(bad);
+  reply(settingsReqs(bad)[0], 401, { error: { code: 'UNAUTHORIZED', message: 'x' } });
+  assert.equal(msgText(bad), 'Access token rejected. Open the settings page once to pair again.');
+  const slow = makeEnv({ gmStore: paired(), page: articlePage });
+  ballClick(slow);
+  settingsReqs(slow)[0].opts.ontimeout();
+  assert.equal(msgText(slow), "Can't reach the translation server. Make sure it's running.");
+  for (const e of [none, down, bad, slow]) assert.deepEqual(e.by('web-error'), []);
+});
+
+test('0.9.4 C13：網頁輸入框有焦點時按面板的按鈕與開關，焦點還在輸入框（按下時擋掉預設動作；下拉選單例外）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: (h, dom) => { articlePage(h, dom); dom.body.appendChild(h('input', { id: 'q' })); } });
+  const input = byId(env, 'q');
+  env.dom.document.activeElement = input;
+  await openReady(env);
+  const p = panelOf(env);
+  const ctls = [seg(env, 'mode', 'translation'), seg(env, 'scope', 'all'), inPanel(env, 'sw'), inPanel(env, 'main'), inPanel(env, 'open'), p];
+  for (const target of ctls) {
+    for (const type of ['pointerdown', 'mousedown']) {
+      let prevented = false;
+      p.fire(type, { isTrusted: true, target, preventDefault() { prevented = true; } });   // 真瀏覽器裡由控制項冒泡到面板
+      assert.equal(prevented, true, `${type} ${target.className || target.tagName}`);
+    }
+  }
+  for (const target of [inPanel(env, 'lang'), inPanel(env, 'lang').children[0]]) {
+    let prevented = false;
+    p.fire('mousedown', { isTrusted: true, target, preventDefault() { prevented = true; } });
+    assert.equal(prevented, false, '下拉選單照常拿焦點');
+  }
+  tap(seg(env, 'mode', 'translation'));
+  reply(lastQuick(env), 200, quickOk({ general: { displayMode: 'translation' } }));
+  tap(inPanel(env, 'sw'));
+  reply(lastQuick(env), 200, quickOk({ general: { displayMode: 'translation' }, webpage: { autoTranslateSites: ['example.com'] } }));
+  assert.equal(env.dom.document.activeElement, input, '焦點還在輸入框');
+});
+
+test('0.9.4 審查 #1：已停止（halted）的頁面改語言或範圍 → 存成功後還原成原文、不自動重新開始；改顯示方式照舊就地切換', async () => {
+  const halted = async () => {
+    const env = makeEnv({ gmStore: paired(), page: manyPage(30) });
+    await trigger(env, SETTINGS(), 'key');
+    const [a, b] = env.live();
+    reply(a, 200, echo(a));
+    await settle(env);
+    reply(b, 403, { error: { code: 'FORBIDDEN', message: 'x' } });
+    await settle(env);
+    assert.deepEqual(env.by('web-stop').map((d) => d.reason), ['auth'], '前提：已停止');
+    assert.ok(env.dom.document.querySelectorAll('[data-imt-tr]').length > 0, '前提：留著部分譯文');
+    return env;
+  };
+  for (const [act, after] of [
+    [(env) => pickLang(env, 'ja'), { general: { targetLang: 'ja' } }],
+    [(env) => tap(seg(env, 'scope', 'all')), { webpage: { scope: 'all' } }],
+  ]) {
+    const env = await halted();
+    const sent = env.syncs().length + env.ticketReqs.length;
+    ballClick(env);
+    act(env);
+    reply(lastQuick(env), 200, quickOk(after));
+    assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0, '譯文清掉');
+    assert.deepEqual(env.by('web-restore').map((d) => d.why), ['settings']);
+    assert.equal(inPanel(env, 'main').textContent, 'Translate this page (Alt+A)', '回到沒在翻');
+    await settle(env);
+    assert.equal(env.syncs().length + env.ticketReqs.length, sent, '不自動重新開始、沒有新的翻譯請求');
+    assert.equal(env.by('web-start').length, 1);
+  }
+  // 改顯示方式：照舊就地切換，不還原
+  const env = await halted();
+  const n = env.dom.document.querySelectorAll('[data-imt-tr]').length;
+  ballClick(env);
+  tap(seg(env, 'mode', 'translation'));
+  reply(lastQuick(env), 200, quickOk({ general: { displayMode: 'translation' } }));
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, n);
+  assert.equal(env.dom.document.querySelectorAll('.imt-lite-src-hidden').length, n, '就地藏原文');
+  assert.equal(env.by('web-restore').length, 0);
+});
+
+test('0.9.4 審查 #2：清單同時有這個主機與上層網域 → 關掉後只剩上層網域：開關是開、說明一畫出來就顯示；再按不送請求', async () => {
+  const sites = ['a.example.com', 'example.com'];
+  const env = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ webpage: { autoTranslateSites: sites } }) }), href: 'https://a.example.com/x', page: articlePage });
+  await openReady(env, SETTINGS({ webpage: { autoTranslateSites: sites } }));
+  assert.equal(inPanel(env, 'sw').getAttribute('aria-checked'), 'true');
+  assert.equal(noteText(env), '', '清單裡有這個主機：沒有說明');
+  tap(inPanel(env, 'sw'));
+  assert.deepEqual(lastQuick(env).body, { autoTranslateSite: { host: 'a.example.com', enabled: false } });
+  reply(lastQuick(env), 200, quickOk({ webpage: { autoTranslateSites: ['example.com'] } }));
+  assert.equal(inPanel(env, 'sw').getAttribute('aria-checked'), 'true', '仍被上層網域涵蓋');
+  assert.equal(noteText(env), 'A parent domain rule covers this site. Change it on the settings page.', '說明直接顯示');
+  const n = quickReqs(env).length;
+  tap(inPanel(env, 'sw'));
+  assert.equal(quickReqs(env).length, n, '再按不送');
 });

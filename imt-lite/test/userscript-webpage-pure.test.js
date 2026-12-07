@@ -616,7 +616,7 @@ test('懸浮球：位移超過 5px 才算拖曳，剛好 5px 是點擊', () => {
 
 const DEFAULT_WEB_VIEW = {
   targetLang: 'zh-TW', uiLang: '', displayMode: 'dual', disabledSites: [], concurrency: 2,
-  webpage: { scope: 'main', continuous: true, autoTranslate: false, minChars: 2, immediateChars: 4999, translateToBottom: false },
+  webpage: { scope: 'main', continuous: true, autoTranslate: false, autoTranslateSites: [], minChars: 2, immediateChars: 4999, translateToBottom: false },
   floatingBall: { enabled: true, side: 'right', opacity: 85, hiddenSites: [] },
 };
 
@@ -637,7 +637,7 @@ test('webSettingsView：合法值照用；不合法逐欄退回預設；共用�
   const v = us.webSettingsView(s);
   assert.deepEqual(v, {
     targetLang: 'ja', uiLang: 'en', displayMode: 'translation', disabledSites: ['x.com'], concurrency: 3,
-    webpage: { scope: 'all', continuous: false, autoTranslate: true, minChars: 200, immediateChars: 0, translateToBottom: true },
+    webpage: { scope: 'all', continuous: false, autoTranslate: true, autoTranslateSites: [], minChars: 200, immediateChars: 0, translateToBottom: true },
     floatingBall: { enabled: false, side: 'left', opacity: 10, hiddenSites: ['github.com'] },
   });
   const base = us.settingsView(s);
@@ -846,4 +846,85 @@ test('0.9.2 審查 #2 shouldCopyTrColor：底色不知道或顏色讀不懂時�
   assert.equal(us.shouldCopyTrColor('oklch(0.98 0 0)', K, K, true), false, '讀不懂的字色＋自己有背景');
   assert.equal(us.shouldCopyTrColor('oklch(0.98 0 0)', K, K, false), true);
   assert.equal(us.shouldCopyTrColor(W, K, K, true), true, '底色知道、對比夠：自己有背景也照帶（NHK E）');
+});
+
+// ---------------------------------------------------------------------------
+// 0.9.4 懸浮球小面板（plans/imt-lite-ball-panel.md「審查後修訂」C：純函式）
+// ---------------------------------------------------------------------------
+
+test('0.9.4 設定檢視與快照帶 webpage.autoTranslateSites（只留字串、最多 500 筆、不和輸入共用陣列；快照讀回一致）', () => {
+  assert.deepEqual(us.webSettingsView(null).webpage.autoTranslateSites, []);
+  const s = { token: 'x'.repeat(64), webpage: { autoTranslate: false, autoTranslateSites: ['news.example', 5, null, 'https://Shop.Example/a'] } };
+  const v = us.webSettingsView(s);
+  assert.deepEqual(v.webpage.autoTranslateSites, ['news.example', 'https://Shop.Example/a'], '只留字串（原樣，比對時才正規化）');
+  assert.equal(us.webSettingsView({ webpage: { autoTranslateSites: Array(600).fill('a.com') } }).webpage.autoTranslateSites.length, 500);
+  assert.deepEqual(us.webSettingsView({ webpage: { autoTranslateSites: 'a.com' } }).webpage.autoTranslateSites, []);
+  const c = us.settingsCacheFrom(s);
+  assert.deepEqual(c.webpage.autoTranslateSites, ['news.example', 'https://Shop.Example/a']);
+  c.webpage.autoTranslateSites.push('z.com');
+  assert.equal(s.webpage.autoTranslateSites.length, 4, '不共用陣列');
+  assert.deepEqual(us.settingsCacheView(JSON.stringify(us.settingsCacheFrom(s))), us.webSettingsView(s));
+});
+
+test('0.9.4 ballPanelPos：球在右 → 面板在球左邊、球在左 → 在右邊；以球的中線對齊；貼頂／貼底夾回畫面內；可視區比面板小時尺寸被限制且仍在畫面內', () => {
+  const ball = (top, side = 'right', vw = 1200) => (side === 'right'
+    ? { left: vw - 44, right: vw - 4, top, bottom: top + 40 } : { left: 4, right: 44, top, bottom: top + 40 });
+  const m = us.BALL_EDGE_MARGIN_PX;
+  const inside = (p, vw, vh) => p.left >= m && p.top >= m && p.left + p.width <= vw - m && p.top + p.height <= vh - m;
+  const r = us.ballPanelPos(ball(380), 'right', 1200, 800, 264, 300);
+  assert.deepEqual(r, { left: 1200 - 44 - 8 - 264, top: 400 - 150, width: 264, height: 300 });
+  const l = us.ballPanelPos(ball(380, 'left'), 'left', 1200, 800, 264, 300);
+  assert.deepEqual(l, { left: 44 + 8, top: 250, width: 264, height: 300 });
+  const top = us.ballPanelPos(ball(8), 'right', 1200, 800, 264, 300);
+  assert.equal(top.top, m, '貼頂');
+  const bottom = us.ballPanelPos(ball(752), 'right', 1200, 800, 264, 300);
+  assert.equal(bottom.top, 800 - m - 300, '貼底');
+  for (const p of [r, l, top, bottom]) assert.ok(inside(p, 1200, 800), JSON.stringify(p));
+  // 可視區太小：寬高被限制（面板內部捲動），仍整塊在畫面內
+  const tiny = us.ballPanelPos(ball(100, 'right', 200), 'right', 200, 180, 264, 400);
+  assert.deepEqual([tiny.width, tiny.height], [200 - 2 * m, 180 - 2 * m]);
+  assert.ok(inside(tiny, 200, 180), JSON.stringify(tiny));
+  const tinyL = us.ballPanelPos(ball(100, 'left'), 'left', 200, 180, 264, 400);
+  assert.ok(inside(tinyL, 200, 180), JSON.stringify(tinyL));
+  // 怪值不丟例外
+  const odd = us.ballPanelPos(null, 'x', NaN, undefined, 264, 300);
+  assert.deepEqual(odd, { left: m, top: m, width: 0, height: 0 });
+});
+
+test('0.9.4 webAutoSiteState：「這個網站總是翻譯」開關的五種狀態（全域開著、上層網域涵蓋、在停用網站裡、清單有、清單沒有）＋主機名稱不能用', () => {
+  const v = (webpage = {}, general = {}) => us.webSettingsView({ general, webpage });
+  // 全域開著：顯示開、不能按、說明
+  assert.deepEqual(us.webAutoSiteState('news.example', v({ autoTranslate: true })), { kind: 'all', on: true, locked: true, note: 'webAutoAll' });
+  // 只被上層網域涵蓋：顯示開、說明直接顯示、可以按（按了不送）
+  assert.deepEqual(us.webAutoSiteState('en.wikipedia.org', v({ autoTranslateSites: ['wikipedia.org'] })), { kind: 'parent', on: true, locked: false, note: 'webAutoParent' });
+  // 清單裡有（網址形式、大小寫照正規化比對）
+  assert.deepEqual(us.webAutoSiteState('www.example.com', v({ autoTranslateSites: ['https://WWW.example.com/path'] })), { kind: 'on', on: true, locked: false, note: '' });
+  assert.deepEqual(us.webAutoSiteState('WWW.Example.com', v({ autoTranslateSites: ['www.example.com'] })).kind, 'on');
+  // 清單裡沒有
+  assert.deepEqual(us.webAutoSiteState('www.example.com', v({ autoTranslateSites: ['example.org', 'shop.www.example.com'] })), { kind: 'off', on: false, locked: false, note: '' });
+  // 在停用的網站清單裡：多一行說明（開關照清單）
+  assert.deepEqual(us.webAutoSiteState('bank.example', v({ autoTranslateSites: ['bank.example'] }, { disabledSites: ['bank.example'] })),
+    { kind: 'on', on: true, locked: false, note: 'webAutoBlocked' });
+  assert.deepEqual(us.webAutoSiteState('www.bank.example', v({}, { disabledSites: ['bank.example'] })), { kind: 'off', on: false, locked: false, note: 'webAutoBlocked' });
+  // 全域開著時主機名稱算不出來也照「全域開著」（那一頁照樣會自動翻）
+  assert.equal(us.webAutoSiteState('[::1]', v({ autoTranslate: true })).kind, 'all');
+  // 主機名稱算不出來（IPv6、非英文網域）：不能按
+  for (const h of ['[::1]', 'bücher.example', '']) {
+    assert.deepEqual(us.webAutoSiteState(h, v({ autoTranslateSites: ['x.com'] })), { kind: 'nohost', on: false, locked: true, note: 'webAutoNoHost' }, h);
+  }
+  // 自動翻譯的判斷：全域開著，或這個網站在清單裡（上層網域涵蓋子網域，比對同其他網站清單）
+  assert.equal(us.webAutoWanted('a.example', { autoTranslate: true, autoTranslateSites: [] }), true);
+  assert.equal(us.webAutoWanted('shop.example.com', { autoTranslate: false, autoTranslateSites: ['example.com'] }), true);
+  assert.equal(us.webAutoWanted('example.com', { autoTranslate: false, autoTranslateSites: ['shop.example.com'] }), false);
+  assert.equal(us.webAutoWanted('a.example', { autoTranslate: false }), false);
+  assert.equal(us.webAutoWanted('a.example', null), false);
+});
+
+test('0.9.4 MESSAGES：面板的新鍵三語都有；快速設定的路徑常數', () => {
+  const keys = ['webPanelLang', 'webPanelMode', 'webPanelDual', 'webPanelTrOnly', 'webPanelScope', 'webPanelMain', 'webPanelAll', 'webPanelResume',
+    'webAutoSite', 'webAutoAll', 'webAutoParent', 'webAutoBlocked', 'webAutoNoHost', 'webSaveFailed', 'webBallTitle'];
+  for (const lang of ['zh-TW', 'en', 'ja']) {
+    for (const k of keys) assert.ok(typeof us.MESSAGES[lang][k] === 'string' && us.MESSAGES[lang][k].trim(), `${lang}.${k}`);
+  }
+  assert.equal(us.QUICK_SETTINGS_PATH, '/api/settings/quick');
 });
