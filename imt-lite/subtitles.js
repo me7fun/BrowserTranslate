@@ -179,7 +179,8 @@ function cacheInput(req, thinking = true) {
   };
 }
 
-// 模型輸出必須與輸入逐句對應（數量、順序、id）
+// 模型輸出必須與輸入逐句對應（數量、順序、id）。
+// 錯誤訊息會進重試提示（在 </input> 之外），所以只講第幾句、數量與「應為」的 id，不帶模型回傳的內容。
 function makeOutputValidator(cues) {
   return (data) => {
     if (!data || typeof data !== 'object' || !Array.isArray(data.cues)) throw new Error('輸出缺少 cues 陣列');
@@ -189,7 +190,7 @@ function makeOutputValidator(cues) {
     data.cues.forEach((c, i) => {
       const expected = String(cues[i].id);
       if (!c || typeof c !== 'object') throw new Error(`第 ${i + 1} 句不是物件`);
-      if (String(c.id) !== expected) throw new Error(`第 ${i + 1} 句 id 不符：應為 "${expected}"，收到 "${c.id}"`);
+      if (String(c.id) !== expected) throw new Error(`第 ${i + 1} 句 id 不符：應為 "${expected}"`);
       if (typeof c.text !== 'string') throw new Error(`第 ${i + 1} 句（id "${expected}"）缺少 text 字串`);
     });
   };

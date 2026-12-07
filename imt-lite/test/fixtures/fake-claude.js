@@ -7,7 +7,9 @@
 //   FAKE_CLAUDE_INIT         stream-json 模式：JSON 覆寫 init 欄位；'none' 永不輸出 init；'exit' 直接結束
 //   FAKE_CLAUDE_MODE         json 模式：ok｜bad-once｜bad-always｜schema-once｜schema-always｜fence｜
 //                            exit-error｜is-error｜bad-envelope｜huge｜hang｜
-//                            leak-stderr｜leak-result｜leak-json｜leak-envelope（見下方「外流測試」）
+//                            leak-stderr｜leak-result｜leak-json｜leak-envelope（見下方「外流測試」）｜
+//                            bad-text-once（第一次 result 是 FAKE_CLAUDE_BAD_TEXT 這段非 JSON 文字，重試時正常）
+//   FAKE_CLAUDE_BAD_TEXT     bad-text-once 第一次回的文字（預設 'QZBADOUT x'）
 //   FAKE_CLAUDE_DELAY_MS     回覆前先等多久
 //   FAKE_CLAUDE_HOLD_FILE    回覆前等這個檔案出現（測排隊用）
 //   FAKE_CLAUDE_PIDFILE      hang 模式把孫行程 pid 寫到這裡
@@ -21,7 +23,11 @@
 // id 原樣；schema 模式的錯誤輸出改 id。
 //   網頁專用模式（其他請求照 ok 回）：empty-once／blank-once＝第一次把第一段譯文換成空字串／只有空白，
 //   重試時正常；empty-always＝每次都把第一段譯文換成空字串。
-// 外流測試（任何請求都適用）：把輸入的第一段文字（items／cues／speakers 的第一筆）放在輸出最前面——
+// 反白翻譯請求（<input> 的 JSON 有字串 text、沒有 items／cues／speakers）：text 沒有空白 → 回
+//   {kind:"word", translation:"譯:"+text, reading:"讀:"+text, senses:[{pos:"名詞", meaning:"義:"+text}]}；
+//   有空白 → {kind:"text", translation:"譯:"+text}。schema 模式的錯誤輸出是 senses 4 項的 word。
+//   啟動紀錄另記 task:"selection" 與子行程看到的 MAX_THINKING_TOKENS（thinkingTokens，沒有時 null）。
+// 外流測試（任何請求都適用）：把輸入的第一段文字（items／cues／speakers 的第一筆；反白請求是 text＋context）放在輸出最前面——
 //   leak-stderr：寫到 stderr 後以結束碼 2 結束；leak-result：is_error 外殼的 result；
 //   leak-json：result 是以它開頭的非 JSON（兩次都是）；leak-envelope：stdout 直接輸出、不是外殼。
 // 所有「掛著」的情況最多活 60 秒，避免測試失敗時留下行程。
@@ -91,9 +97,15 @@ function isWebpageRequest(prompt) {
   return Array.isArray(input.items) && !('cues' in input) && !('speakers' in input);
 }
 
+function isSelectionRequest(prompt) {
+  const input = parseInput(prompt);
+  return typeof input.text === 'string' && !('items' in input) && !('cues' in input) && !('speakers' in input);
+}
+
 // 外流測試用：輸入的第一段文字
 function firstInputText(prompt) {
   const input = parseInput(prompt);
+  if (isSelectionRequest(prompt)) return typeof input.context === 'string' ? `${input.text} ${input.context}` : input.text;
   const list = input.items || input.cues || input.speakers || [];
   const first = list[0];
   if (typeof first === 'string') return first;
@@ -164,7 +176,9 @@ async function main() {
   const glossaryReq = isGlossaryRequest(prompt);
   const mode = glossaryReq ? glossaryMode() : (env.FAKE_CLAUDE_MODE || 'ok');
   const webpageReq = !glossaryReq && isWebpageRequest(prompt);
-  logLaunch({ kind: 'json', mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}) });
+  const selectionReq = !glossaryReq && !webpageReq && isSelectionRequest(prompt);
+  const selectionLog = selectionReq ? { task: 'selection', thinkingTokens: env.MAX_THINKING_TOKENS === undefined ? null : env.MAX_THINKING_TOKENS } : {};
+  logLaunch({ kind: 'json', mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}), ...selectionLog });
 
   if (mode === 'hang') {
     const grand = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${MAX_LIFE_MS})`], { stdio: 'ignore', windowsHide: true });
@@ -192,6 +206,12 @@ async function main() {
     wrongIds = { items: items.map((it, i) => ({ id: `${it.id}-x${i}`, text: 'x' })) };
     emptyFirst = { items: good.items.map((it, i) => (i === 0 ? { id: it.id, text: '' } : it)) };
     blankFirst = { items: good.items.map((it, i) => (i === 0 ? { id: it.id, text: ' \n\t ' } : it)) };
+  } else if (selectionReq) {
+    const text = parseInput(prompt).text;
+    good = /\s/.test(text)
+      ? { kind: 'text', translation: `譯:${text}` }
+      : { kind: 'word', translation: `譯:${text}`, reading: `讀:${text}`, senses: [{ pos: '名詞', meaning: `義:${text}` }] };
+    wrongIds = { kind: 'word', translation: 'x', reading: '', senses: [1, 2, 3, 4].map((n) => ({ pos: `p${n}`, meaning: `m${n}` })) }; // senses 超量
   } else {
     const cues = parseCues(prompt);
     const hasGlossary = /\n<glossary>\r?\n/.test(prompt);
@@ -207,6 +227,7 @@ async function main() {
     case 'ok': respondData(good); break;
     case 'bad-once': if (isRetry) respondData(good); else process.stdout.write(envelope({ result: '這不是 JSON {' })); break;
     case 'bad-always': process.stdout.write(envelope({ result: '還是不是 JSON' })); break;
+    case 'bad-text-once': if (isRetry) respondData(good); else process.stdout.write(envelope({ result: env.FAKE_CLAUDE_BAD_TEXT || 'QZBADOUT x' })); break;
     case 'schema-once': respondData(isRetry ? good : wrongIds); break;
     case 'schema-always': respondData(wrongIds); break;
     case 'empty-once': respondData(isRetry || !emptyFirst ? good : emptyFirst); break;

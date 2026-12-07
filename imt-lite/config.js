@@ -11,9 +11,10 @@ const TARGET_LANGS = Object.freeze(['zh-TW', 'zh-CN', 'en', 'ja', 'ko']);
 const THEMES = Object.freeze(['auto', 'light', 'dark']);
 const DISPLAY_MODES = Object.freeze(['dual', 'translation']);
 const TRANSLATION_ORDERS = Object.freeze(['translation-first', 'source-first']);
-const TASKS = Object.freeze(['webpage', 'subtitles', 'image', 'live']);
+const TASKS = Object.freeze(['webpage', 'selection', 'subtitles', 'image', 'live']);
 const WEBPAGE_SCOPES = Object.freeze(['main', 'main-and-sidebar', 'all']);
 const BALL_SIDES = Object.freeze(['left', 'right']);
+const SELECTION_TRIGGERS = Object.freeze(['click', 'hover', 'direct']); // 反白翻譯的觸發方式
 const UI_LANGS = Object.freeze(['zh-TW', 'en', 'ja']); // 設定頁的介面語言
 
 // config.json 的預設內容（token 於建檔時另外產生）
@@ -25,8 +26,8 @@ function defaultConfig() {
     // 字幕「交件／取件」端點的總開關（只在 config.json 或 PUT /api/settings 改，設定頁不顯示）。
     // false 時兩個端點回 404，新腳本自動退回同步送法。
     ticketMode: false,
-    timeouts: { webpage: 60, subtitles: 180, image: 120, live: 60 },
-    models: { webpage: 'haiku', subtitles: 'sonnet', image: 'opus', live: 'haiku' },
+    timeouts: { webpage: 60, selection: 30, subtitles: 180, image: 120, live: 60 },
+    models: { webpage: 'haiku', selection: 'haiku', subtitles: 'sonnet', image: 'opus', live: 'haiku' },
     general: {
       targetLang: 'zh-TW',
       uiLang: 'zh-TW',
@@ -60,6 +61,13 @@ function defaultConfig() {
       side: 'right',             // left｜right
       opacity: 85,               // 平時的不透明度（%），下限 10 避免找不到
       hiddenSites: [],           // 不顯示懸浮球的網站（快捷鍵仍可用）
+    },
+    // 反白翻譯（選取文字後翻譯）
+    selection: {
+      enabled: true,
+      trigger: 'click',          // click（點圖示才送）｜hover（移到圖示上才送）｜direct（一選取就送）
+      blockedSites: [],          // 不使用反白翻譯的網站
+      translateSameLang: false,  // 選取文字已是目標語言時也翻譯
     },
     claude: { command: 'auto', argsPrefix: [] },
     // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設關；
@@ -145,7 +153,7 @@ function checkSubtitleStyle(errors, prefix, obj) {
   checkInt(errors, `${prefix}.bgOpacity`, obj.bgOpacity, 0, 100);
 }
 
-// 網站清單（general.disabledSites、floatingBall.hiddenSites 共用）：每筆去頭尾空白後非空、
+// 網站清單（general.disabledSites、floatingBall.hiddenSites、selection.blockedSites 共用）：每筆去頭尾空白後非空、
 // 不超過 256 字元，去重後最多 500 筆。陣列本身合法時回傳正規化後的清單（個別項目有錯也回傳，
 // 錯誤已記進 errors、整份設定不會被採用）；不是陣列回 null。
 function checkSiteList(errors, pathStr, list) {
@@ -238,6 +246,17 @@ function validateSettings(input) {
     checkInt(errors, 'floatingBall.opacity', ball.opacity, 10, 100);
     const hidden = checkSiteList(errors, 'floatingBall.hiddenSites', ball.hiddenSites);
     if (hidden) ball.hiddenSites = hidden;
+  }
+
+  const sel = value.selection;
+  if (!isPlainObject(sel)) {
+    errors.push({ path: 'selection', message: '必須是物件' });
+  } else {
+    checkBool(errors, 'selection.enabled', sel.enabled);
+    checkEnum(errors, 'selection.trigger', sel.trigger, SELECTION_TRIGGERS);
+    const blocked = checkSiteList(errors, 'selection.blockedSites', sel.blockedSites);
+    if (blocked) sel.blockedSites = blocked;
+    checkBool(errors, 'selection.translateSameLang', sel.translateSameLang);
   }
 
   const sub = value.subtitles;
@@ -432,6 +451,7 @@ module.exports = {
   TASKS,
   WEBPAGE_SCOPES,
   BALL_SIDES,
+  SELECTION_TRIGGERS,
   UI_LANGS,
   ConfigError,
   defaultConfig,

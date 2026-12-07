@@ -597,7 +597,7 @@ function checkPatch(patch) {
 }
 
 test('webpage：TASKS 加入 webpage；預設 models.webpage=haiku、timeouts.webpage=60；ticketMode 仍是 false', async () => {
-  assert.deepEqual([...TASKS], ['webpage', 'subtitles', 'image', 'live']);
+  assert.deepEqual([...TASKS], ['webpage', 'selection', 'subtitles', 'image', 'live']);
   assert.deepEqual([...WEBPAGE_SCOPES], ['main', 'main-and-sidebar', 'all']);
   assert.deepEqual([...BALL_SIDES], ['left', 'right']);
   const d = defaultConfig();
@@ -607,8 +607,8 @@ test('webpage：TASKS 加入 webpage；預設 models.webpage=haiku、timeouts.we
   assert.deepEqual(d.webpage, WEBPAGE_DEFAULT);
   assert.deepEqual(d.floatingBall, BALL_DEFAULT);
   // 既有用途的預設值不變
-  assert.deepEqual({ ...d.models, webpage: undefined }, { webpage: undefined, subtitles: 'sonnet', image: 'opus', live: 'haiku' });
-  assert.deepEqual({ ...d.timeouts, webpage: undefined }, { webpage: undefined, subtitles: 180, image: 120, live: 60 });
+  assert.deepEqual({ ...d.models, webpage: undefined }, { webpage: undefined, selection: 'haiku', subtitles: 'sonnet', image: 'opus', live: 'haiku' });
+  assert.deepEqual({ ...d.timeouts, webpage: undefined }, { webpage: undefined, selection: 30, subtitles: 180, image: 120, live: 60 });
   assert.deepEqual(validateSettings(validBase()).errors, []);
 
   const p = freshPath('webpage-create');
@@ -793,4 +793,153 @@ test('webpage／floatingBall：store.update 部分更新只改送來的欄位；
   }
   assert.deepEqual(fs.readFileSync(p), beforeDisk);
   assert.deepEqual(store.get().webpage, s.webpage);
+});
+
+// ---------------------------------------------------------------------------
+// 反白翻譯：models／timeouts 的 selection、selection 區塊
+// ---------------------------------------------------------------------------
+
+const { SELECTION_TRIGGERS } = require('../config');
+
+const SELECTION_DEFAULT = { enabled: true, trigger: 'click', blockedSites: [], translateSameLang: false };
+
+test('selection：TASKS 含 selection；預設 models.selection=haiku、timeouts.selection=30、selection 區塊預設值；新建檔與公開設定都有', async () => {
+  assert.ok(TASKS.includes('selection'));
+  assert.deepEqual([...SELECTION_TRIGGERS], ['click', 'hover', 'direct']);
+  const d = defaultConfig();
+  assert.equal(d.models.selection, 'haiku');
+  assert.equal(d.timeouts.selection, 30);
+  assert.deepEqual(d.selection, SELECTION_DEFAULT);
+  assert.deepEqual(validateSettings(validBase()).errors, []);
+
+  const p = freshPath('selection-create');
+  const { config } = await loadOrCreateConfig(p);
+  const onDisk = JSON.parse(fs.readFileSync(p, 'utf8'));
+  for (const c of [config, onDisk, toPublicSettings(config)]) {
+    assert.equal(c.models.selection, 'haiku');
+    assert.equal(c.timeouts.selection, 30);
+    assert.deepEqual(c.selection, SELECTION_DEFAULT);
+  }
+});
+
+test('selection：舊設定檔缺 selection／models.selection／timeouts.selection → 記憶體補預設、既有值保留、檔案不改寫', async () => {
+  const p = freshPath('selection-old');
+  const text = JSON.stringify({
+    token: 'a'.repeat(64),
+    models: { webpage: 'sonnet', subtitles: 'opus', image: 'opus', live: 'haiku' },
+    timeouts: { webpage: 90, subtitles: 200, image: 120, live: 60 },
+    webpage: { scope: 'all' },
+  });
+  fs.writeFileSync(p, text);
+  const { config } = await loadOrCreateConfig(p);
+  assert.equal(config.models.selection, 'haiku');
+  assert.equal(config.models.webpage, 'sonnet');
+  assert.equal(config.timeouts.selection, 30);
+  assert.equal(config.timeouts.webpage, 90);
+  assert.deepEqual(config.selection, SELECTION_DEFAULT);
+  assert.equal(config.webpage.scope, 'all');
+  assert.equal(fs.readFileSync(p, 'utf8'), text, '只補在記憶體');
+
+  const partial = freshPath('selection-partial');
+  fs.writeFileSync(partial, JSON.stringify({ token: 'b'.repeat(64), selection: { trigger: 'hover' } }));
+  assert.deepEqual((await loadOrCreateConfig(partial)).config.selection, { ...SELECTION_DEFAULT, trigger: 'hover' });
+
+  const bad = freshPath('selection-bad');
+  fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), selection: { trigger: 'auto' } }));
+  await assert.rejects(loadOrCreateConfig(bad), (err) => {
+    assert.equal(err.code, 'INVALID_SETTINGS');
+    assert.deepEqual(err.details.map((x) => x.path), ['selection.trigger']);
+    return true;
+  });
+});
+
+test('selection：models.selection 只收可用模型、timeouts.selection 1–3600（由 TASKS 迴圈驗證）', () => {
+  for (const m of ['sonnet', 'opus', 'haiku']) assert.deepEqual(checkPatch({ models: { selection: m } }).paths, [], m);
+  for (const m of ['gpt', '', null, 1]) {
+    assert.deepEqual(checkPatch({ models: { selection: m } }).paths, ['models.selection'], JSON.stringify(m));
+  }
+  for (const v of [1, 3600]) assert.deepEqual(checkPatch({ timeouts: { selection: v } }).paths, [], String(v));
+  for (const v of [0, 3601, 1.5, '30', null]) {
+    assert.deepEqual(checkPatch({ timeouts: { selection: v } }).paths, ['timeouts.selection'], JSON.stringify(v));
+  }
+  const missing = validBase();
+  delete missing.models.selection;
+  delete missing.timeouts.selection;
+  assert.deepEqual(validateSettings(missing).errors.map((e) => e.path).sort(), ['models.selection', 'timeouts.selection']);
+});
+
+test('selection 區塊：enabled／translateSameLang 布林、trigger 列舉、不是物件 → 錯', () => {
+  for (const key of ['enabled', 'translateSameLang']) {
+    for (const v of [true, false]) assert.deepEqual(checkPatch({ selection: { [key]: v } }).paths, [], `${key}=${v}`);
+    for (const v of ['true', 1, 0, null, {}]) {
+      const r = checkPatch({ selection: { [key]: v } });
+      assert.deepEqual(r.paths, [`selection.${key}`], `${key}=${JSON.stringify(v)}`);
+      assert.equal(r.errors[0].message, '必須是布林值（true 或 false）');
+    }
+  }
+  for (const s of SELECTION_TRIGGERS) assert.deepEqual(checkPatch({ selection: { trigger: s } }).paths, [], s);
+  for (const s of ['auto', 'Click', '', null, 1]) {
+    assert.deepEqual(checkPatch({ selection: { trigger: s } }).paths, ['selection.trigger'], JSON.stringify(s));
+  }
+  for (const v of [null, 5, [], 'x']) {
+    assert.deepEqual(validateSettings({ ...validBase(), selection: v }).errors.map((e) => e.path), ['selection'], JSON.stringify(v));
+  }
+});
+
+test('selection.blockedSites：規則同 general.disabledSites（去空白、去重、每筆 ≤256、最多 500 筆）', () => {
+  const ok = checkPatch({ selection: { blockedSites: [' a.com ', 'a.com', 'b.com'] } });
+  assert.deepEqual(ok.paths, []);
+  assert.deepEqual(ok.value.selection.blockedSites, ['a.com', 'b.com']);
+  for (const [list, expected] of [
+    ['a.com', ['selection.blockedSites']],
+    [null, ['selection.blockedSites']],
+    [['ok.com', ''], ['selection.blockedSites[1]']],
+    [['   '], ['selection.blockedSites[0]']],
+    [[5], ['selection.blockedSites[0]']],
+    [['x'.repeat(257)], ['selection.blockedSites[0]']],
+  ]) {
+    assert.deepEqual(checkPatch({ selection: { blockedSites: list } }).paths, expected, JSON.stringify(list).slice(0, 60));
+  }
+  assert.deepEqual(checkPatch({ selection: { blockedSites: ['x'.repeat(256)] } }).paths, []);
+  const five = Array.from({ length: 500 }, (_, i) => `s${i}.com`);
+  assert.deepEqual(checkPatch({ selection: { blockedSites: five } }).paths, []);
+  assert.deepEqual(checkPatch({ selection: { blockedSites: [...five, ...five] } }).paths, [], '去重後 500 筆');
+  assert.deepEqual(checkPatch({ selection: { blockedSites: [...five, 'one-more.com'] } }).paths, ['selection.blockedSites']);
+});
+
+test('selection：sanitizePatch 放行已知欄位、拒絕未知欄位與型別錯的區塊', () => {
+  const ok = sanitizePatch({ models: { selection: 'sonnet' }, timeouts: { selection: 45 }, selection: { trigger: 'direct', blockedSites: ['a.com'] } });
+  assert.deepEqual(ok.errors, []);
+  assert.deepEqual(ok.patch, { models: { selection: 'sonnet' }, timeouts: { selection: 45 }, selection: { trigger: 'direct', blockedSites: ['a.com'] } });
+  const bad = sanitizePatch({ selection: { hotkey: 'x' }, models: { selectionX: 'haiku' } });
+  assert.deepEqual(bad.errors.map((e) => e.path).sort(), ['models.selectionX', 'selection.hotkey']);
+  assert.deepEqual(sanitizePatch({ selection: 3 }).errors.map((e) => e.path), ['selection']);
+});
+
+test('selection：store.update 部分更新只改送來的欄位；非法值拒絕、磁碟與記憶體不變', async () => {
+  const { p, store } = await makeStore('selection-update');
+  await store.update({ selection: { trigger: 'hover' }, models: { selection: 'sonnet' }, timeouts: { selection: 60 } });
+  await store.update({ selection: { blockedSites: [' x.com ', 'x.com'] } });
+  const s = store.get();
+  assert.deepEqual(s.selection, { ...SELECTION_DEFAULT, trigger: 'hover', blockedSites: ['x.com'] });
+  assert.equal(s.models.selection, 'sonnet');
+  assert.equal(s.timeouts.selection, 60);
+  assert.equal(s.models.webpage, 'haiku', '其他用途不變');
+  assert.ok(Object.isFrozen(s.selection.blockedSites));
+  assert.deepEqual(JSON.parse(fs.readFileSync(p, 'utf8')).selection, s.selection);
+
+  const beforeDisk = fs.readFileSync(p);
+  for (const patch of [
+    { selection: { trigger: 'auto' } },
+    { selection: { enabled: 'yes' } },
+    { selection: { translateSameLang: 1 } },
+    { selection: { blockedSites: [''] } },
+    { timeouts: { selection: 0 } },
+    { timeouts: { selection: 3601 } },
+    { models: { selection: 'gpt' } },
+  ]) {
+    await assert.rejects(store.update(patch), (err) => err.code === 'INVALID_SETTINGS' && err.details.length === 1, JSON.stringify(patch));
+  }
+  assert.deepEqual(fs.readFileSync(p), beforeDisk);
+  assert.deepEqual(store.get().selection, s.selection);
 });

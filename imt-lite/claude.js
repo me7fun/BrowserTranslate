@@ -482,7 +482,15 @@ function stripFence(text) {
   return String(text).trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
 }
 
-// 回傳 { ok:true, data, envelope } 或 { ok:false, retryable, code, message, envelope }
+// 重試提示用的固定說明。重試提示在 </input> 之外（指示區），模型的壞輸出可能是照抄的網頁文字，
+// 所以不帶 JSON.parse 的錯誤訊息（它會引用一小段被拒絕的文字），也不帶任何模型輸出。
+const RETRY_HINT_NO_CONTENT = '模型沒有回傳任何內容';
+const RETRY_HINT_INVALID_JSON = '回覆不是合法 JSON';
+
+// 回傳 { ok:true, data, envelope } 或 { ok:false, retryable, code, message, retryHint?, envelope }
+//   message：給錯誤／log（行為照舊）；retryHint：只有可重試的失敗才有，會原樣放進重試提示。
+//   SCHEMA_MISMATCH 的 retryHint 是 validate 丟出的訊息——各用途的 validate 訊息只能講欄位名、位置、數量、
+//   上限與輸入裡的期望值（例如「應為」的 id），不可帶模型輸出的內容。
 function interpretExit(r, validate) {
   let envelope = null;
   try { envelope = JSON.parse(r.stdout); } catch { envelope = null; }
@@ -505,25 +513,26 @@ function interpretExit(r, validate) {
   let data = envelope.structured_output;
   if (data === undefined || data === null) {
     if (typeof envelope.result !== 'string') {
-      return { ok: false, retryable: true, code: 'INVALID_MODEL_JSON', envelope, message: '模型沒有回傳任何內容' };
+      return { ok: false, retryable: true, code: 'INVALID_MODEL_JSON', envelope,
+        message: '模型沒有回傳任何內容', retryHint: RETRY_HINT_NO_CONTENT };
     }
     try {
       data = JSON.parse(stripFence(envelope.result));
     } catch (e) {
       return { ok: false, retryable: true, code: 'INVALID_MODEL_JSON', envelope,
-        message: `模型回覆不是合法 JSON（${e.message}）` };
+        message: `模型回覆不是合法 JSON（${e.message}）`, retryHint: RETRY_HINT_INVALID_JSON };
     }
   }
   if (validate) {
     try { validate(data); } catch (e) {
-      return { ok: false, retryable: true, code: 'SCHEMA_MISMATCH', envelope, message: e.message };
+      return { ok: false, retryable: true, code: 'SCHEMA_MISMATCH', envelope, message: e.message, retryHint: e.message };
     }
   }
   return { ok: true, data, envelope };
 }
 
-function retryPrompt(prompt, message) {
-  return `${prompt}\n\n${RETRY_MARKER}\n上一次的回覆有問題：${message}\n請修正後重新回覆，只輸出符合要求的 JSON，不要加任何說明或程式碼圍欄。`;
+function retryPrompt(prompt, hint) {
+  return `${prompt}\n\n${RETRY_MARKER}\n上一次的回覆有問題：${hint}\n請修正後重新回覆，只輸出符合要求的 JSON，不要加任何說明或程式碼圍欄。`;
 }
 
 // ---------------------------------------------------------------------------
@@ -582,7 +591,7 @@ async function runClaudeJson({
     }
     if (!outcome.retryable) throw new ClaudeError(outcome.code, outcome.message, { retried });
     lastFailure = outcome;
-    currentPrompt = retryPrompt(prompt, outcome.message);
+    currentPrompt = retryPrompt(prompt, outcome.retryHint);
   }
   throw new ClaudeError(lastFailure.code, `重試後仍失敗：${lastFailure.message}`, { retried: true });
 }

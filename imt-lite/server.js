@@ -22,6 +22,7 @@ const { translateSubtitles, validateRequest } = require('./subtitles');
 const { translateGlossary } = require('./glossary');
 // 只引用需要的兩個函式（webpage.js 另有 MAX_TOTAL_CHARS 等常數與 subtitles.js 同名，這裡不引用）
 const { translateWebpage, validateWebpageRequest } = require('./webpage');
+const { translateSelection } = require('./selection');
 const { createTicketTable, TICKET_ID_RE } = require('./tickets');
 
 const SHUTDOWN_WAIT_MS = 5000;
@@ -314,6 +315,29 @@ async function createServer(options = {}) {
     job = translateWebpage(body, subtitleDeps);
     const out = await job.promise;
     sendJson(res, 200, { items: out.items }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+  }
+
+  // 反白翻譯：結構與 handleTranslateWebpage 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）。
+  // 只有同步端點（單筆短請求，伺服器端一律 urgent 排隊），沒有交件／取件。
+  // 回應只有結果欄位（kind、translation，單字另有 reading、senses）；錯誤一律是 selection.js 換好的固定代碼＋固定訊息。
+  async function handleTranslateSelection(req, res) {
+    security.requireToken(req, store.get().token);
+    if (shuttingDown) throw new ClaudeError('SHUTTING_DOWN', '伺服器正在關閉，不再接受翻譯');
+    security.requireJsonContentType(req);
+    let job = null;
+    let disconnected = false;
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        disconnected = true;
+        if (job) job.cancel();
+      }
+    });
+    const body = await security.readJsonBody(req);
+    if (disconnected) return;
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    job = translateSelection(body, subtitleDeps);
+    const out = await job.promise;
+    sendJson(res, 200, out.result, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
   }
 
   // ---- 交件／取件（字幕與網頁各一份；config.ticketMode 關著時四條路徑在 handle() 就回 404）----
@@ -638,6 +662,7 @@ async function createServer(options = {}) {
     '/translate/webpage': { POST: handleTranslateWebpage },
     '/translate/webpage/submit': { POST: webpageTickets.submit },
     '/translate/webpage/poll': { POST: webpageTickets.poll },
+    '/translate/selection': { POST: handleTranslateSelection },
     '/translate/glossary': { POST: handleTranslateGlossary },
     '/settings': { GET: handleSettingsPage },
     '/userscript/translate.user.js': { GET: handleUserscript },
