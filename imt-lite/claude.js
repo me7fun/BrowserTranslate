@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
+const { StringDecoder } = require('node:string_decoder');
 
 const { ALLOWED_MODELS } = require('./config');
 
@@ -171,11 +172,16 @@ function resolveClaudeCommand(config, deps = {}) {
 // 引數
 // ---------------------------------------------------------------------------
 
-function buildArgs({ model, systemPrompt, jsonSchema, outputFormat = 'json' }) {
+// partial：只有 stream-json 才有意義——多帶 --include-partial-messages（逐字的 stream_event）。
+// 隔離自檢與 json 路徑都不傳，參數逐字不變。
+function buildArgs({ model, systemPrompt, jsonSchema, outputFormat = 'json', partial = false }) {
   if (!ALLOWED_MODELS.includes(model)) throw new ClaudeError('SPAWN_ERROR', `不允許的模型：${model}`);
   if (typeof systemPrompt !== 'string' || systemPrompt === '') throw new ClaudeError('SPAWN_ERROR', '缺少系統提示');
   const args = ['-p', '--output-format', outputFormat];
-  if (outputFormat === 'stream-json') args.push('--verbose');
+  if (outputFormat === 'stream-json') {
+    args.push('--verbose');
+    if (partial === true) args.push('--include-partial-messages');
+  }
   args.push('--model', model, ...ISOLATION_FLAGS, '--system-prompt', systemPrompt);
   if (jsonSchema) args.push('--json-schema', JSON.stringify(jsonSchema));
   return args;
@@ -404,6 +410,9 @@ function spawnOnce({
     let reason = null;
     let done = false;
     let lineBuf = '';
+    // onLine 用的文字要跨塊解碼：一個中文字或表情符號的位元組可能剛好被切在兩塊之間，
+    // 各塊各自 toString 會變成替代字元。全部收完再解的 stdout 不受影響。
+    const decoder = onLine ? new StringDecoder('utf8') : null;
     let stopValue;
     if (track && child.pid) track.add(child);
     const closed = new Promise((r) => child.once('close', (code, sig) => r({ code, sig })));
@@ -441,11 +450,13 @@ function spawnOnce({
       if (bytes > maxOutputBytes) { terminate('overflow'); return; }
       arr.push(chunk);
       if (onLine && arr === out) {
-        lineBuf += chunk.toString('utf8');
+        let from = lineBuf.length; // 只在新接上的部分找換行（沒有換行的長輸出不會每塊都從頭掃）
+        lineBuf += decoder.write(chunk);
         let idx;
-        while ((idx = lineBuf.indexOf('\n')) !== -1) {
+        while ((idx = lineBuf.indexOf('\n', from)) !== -1) {
           const line = lineBuf.slice(0, idx).trim();
           lineBuf = lineBuf.slice(idx + 1);
+          from = 0;
           if (!line) continue;
           const v = onLine(line);
           if (v !== undefined) { stopValue = v; terminate('stopped'); return; }
@@ -543,6 +554,12 @@ function interpretExit(r, validate) {
     return { ok: false, retryable: false, code: 'CLAUDE_ENVELOPE_ERROR',
       message: `claude 的輸出不是預期的 JSON 外殼：${snippet(r.stdout, 200) || '（空白）'}` };
   }
+  return interpretEnvelope(envelope, validate);
+}
+
+// 拿到外殼（json 路徑的整份輸出、stream-json 路徑的 type:"result" 那一行）之後的判斷：兩條路徑共用，
+// 所以可否重試、錯誤代碼、訊息、重試提示都逐字相同。呼叫前必須已確認結束碼是 0、envelope 是物件。
+function interpretEnvelope(envelope, validate) {
   if (envelope.is_error === true || envelope.subtype !== 'success') {
     return { ok: false, retryable: false, code: 'CLAUDE_EXIT_ERROR', envelope,
       message: `claude 回報錯誤（${envelope.subtype}）：${snippet(envelope.result)}` };
@@ -577,13 +594,87 @@ function retryPrompt(prompt, hint) {
 // runClaudeJson
 // ---------------------------------------------------------------------------
 
-async function runClaudeJson({
-  prompt, model, timeoutMs, config, validate,
+async function runClaudeJson(opts) {
+  const { model, systemPrompt, jsonSchema, validate } = opts;
+  return runAttempts(opts, {
+    makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema }),
+    newAttempt: () => ({ onLine: undefined, interpret: (r) => interpretExit(r, validate) }),
+  });
+}
+
+// stream-json 的結算：行程結束後才判斷（與 json 路徑相同的時機）。先看結束碼（非 0 一律 CLAUDE_EXIT_ERROR，
+// 就算結果行寫成功也一樣），再拿記下來的結果行當外殼，走 interpretEnvelope。
+// 錯誤細節不用串流的整份 stdout（裡面是逐字的模型輸出），只用結果行的 result 或 stderr。
+function interpretStreamExit(r, resultLine, validate) {
+  let envelope = resultLine;
+  if (!envelope) {
+    // spawnOnce 不處理結尾沒有換行的最後一行：結果行剛好沒換行時從這裡補讀
+    const out = String(r.stdout || '');
+    const tail = out.slice(out.lastIndexOf('\n') + 1).trim();
+    if (tail) {
+      try {
+        const m = JSON.parse(tail);
+        if (m && typeof m === 'object' && !Array.isArray(m) && m.type === 'result') envelope = m;
+      } catch { /* 不是結果行 */ }
+    }
+  }
+  if (r.code !== 0) {
+    const detail = envelope && envelope.result ? envelope.result : r.stderr;
+    return { ok: false, retryable: false, code: 'CLAUDE_EXIT_ERROR',
+      message: `claude 結束碼 ${r.code === null ? r.signal : r.code}：${snippet(detail) || '（沒有輸出）'}` };
+  }
+  if (!envelope) {
+    return { ok: false, retryable: false, code: 'CLAUDE_ENVELOPE_ERROR', message: 'claude 的串流輸出沒有結果行（type:"result"）' };
+  }
+  return interpretEnvelope(envelope, validate);
+}
+
+// 與 runClaudeJson 相同的參數、重試、時限、錯誤代碼，改用 stream-json（帶 --include-partial-messages）邊跑邊讀：
+//   onText(累積文字)：每收到一段模型的文字（text_delta）就呼叫一次，參數是這次呼叫到目前為止的全部文字。
+//                     思考等其他 delta 一律忽略。丟例外不影響翻譯。
+//   onReset()：第二次呼叫（重試）開始前呼叫一次，累積文字從空字串重來。丟例外不影響翻譯。
+// 等行程結束才結算（不提早收尾）；onLine 永遠回 undefined。
+async function runClaudeJsonStream(opts) {
+  const { model, systemPrompt, jsonSchema, validate, onText, onReset } = opts;
+  const safe = (fn, ...a) => { if (typeof fn === 'function') { try { fn(...a); } catch { /* 不影響翻譯 */ } } };
+  let attempts = 0;
+  return runAttempts(opts, {
+    makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema, outputFormat: 'stream-json', partial: true }),
+    newAttempt: () => {
+      attempts += 1;
+      if (attempts > 1) safe(onReset);
+      let text = '';
+      let resultLine = null;
+      return {
+        onLine: (line) => {
+          try {
+            const msg = JSON.parse(line);
+            if (!msg || typeof msg !== 'object') return undefined;
+            if (msg.type === 'result' && !Array.isArray(msg)) {
+              resultLine = msg;
+            } else if (msg.type === 'stream_event' && msg.event && msg.event.type === 'content_block_delta'
+              && msg.event.delta && msg.event.delta.type === 'text_delta' && typeof msg.event.delta.text === 'string') {
+              text += msg.event.delta.text;
+              safe(onText, text);
+            }
+          } catch { /* 不是 JSON 的行：略過 */ }
+          return undefined;
+        },
+        interpret: (r) => interpretStreamExit(r, resultLine, validate),
+      };
+    },
+  });
+}
+
+// runClaudeJson／runClaudeJsonStream 共用的「最多兩次、總時限、錯誤分類」迴圈。
+//   makeArgs()：解析啟動方式之後才組引數（錯誤的先後順序與原本相同）
+//   newAttempt()：每次啟動前呼叫，回 { onLine, interpret(r) }
+async function runAttempts({
+  prompt, timeoutMs, config,
   resolveCommand = resolveClaudeCommand,
-  systemPrompt, jsonSchema,
   killTree: killFn = killTree, log = defaultLog, signal, env, track,
   maxOutputBytes, closeWaitMs, cwd,
-}) {
+}, { makeArgs, newAttempt }) {
   const started = Date.now();
   const deadline = started + timeoutMs;
   let resolved;
@@ -592,7 +683,7 @@ async function runClaudeJson({
   } catch (e) {
     throw e instanceof ClaudeError ? e : new ClaudeError('SPAWN_ERROR', `無法決定 claude 的啟動方式：${e.message}`);
   }
-  const args = buildArgs({ model, systemPrompt, jsonSchema });
+  const args = makeArgs();
   const timeoutSec = Math.round(timeoutMs / 100) / 10;
 
   let currentPrompt = prompt;
@@ -606,9 +697,10 @@ async function runClaudeJson({
     }
     if (remaining <= 0) throw new ClaudeError('TIMEOUT', `翻譯超過時限 ${timeoutSec} 秒`, { retried });
 
+    const run = newAttempt();
     const r = await spawnOnce({
       resolved, args, input: currentPrompt, timeoutMs: remaining, killTree: killFn, log, signal, env, track,
-      maxOutputBytes, closeWaitMs, cwd,
+      maxOutputBytes, closeWaitMs, cwd, onLine: run.onLine,
     });
 
     switch (r.kind) {
@@ -624,7 +716,7 @@ async function runClaudeJson({
         break;
     }
 
-    const outcome = interpretExit(r, validate);
+    const outcome = run.interpret(r);
     if (outcome.ok) {
       return { data: outcome.data, rawEnvelope: outcome.envelope, retried, durationMs: Date.now() - started };
     }
@@ -763,6 +855,7 @@ module.exports = {
   selectDescendants,
   spawnOnce,
   runClaudeJson,
+  runClaudeJsonStream,
   getClaudeVersion,
   ISOLATION_REASON_CODES,
   checkIsolation,

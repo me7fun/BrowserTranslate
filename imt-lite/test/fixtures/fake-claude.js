@@ -4,7 +4,12 @@
 //   FAKE_CLAUDE_VERSION      --version 的輸出（預設 0.0.0-fake）
 //   FAKE_CLAUDE_VERSION_FILE 若存在此檔，--version 改輸出檔案內容（測版本變更）
 //   FAKE_CLAUDE_VERSION_FAIL =1 時 --version 以結束碼 1 失敗
-//   FAKE_CLAUDE_INIT         stream-json 模式：JSON 覆寫 init 欄位；'none' 永不輸出 init；'exit' 直接結束
+//   FAKE_CLAUDE_INIT         stream-json 模式（隔離自檢，沒有 --include-partial-messages）：JSON 覆寫 init 欄位；
+//                            'none' 永不輸出 init；'exit' 直接結束
+//   stream-json＋--include-partial-messages（runClaudeJsonStream 的翻譯請求）：讀 stdin、模式與 json 相同，
+//                            輸出改成逐行串流（見 main 裡 emitEnvelope 的說明）；啟動紀錄 kind 仍是 'json'，另記 stream:true。
+//                            額外模式：schema-text-once（反白：第一次 kind:"text" 但多帶 reading，重試時正常）、
+//                            ok-then-exit（正常外殼之後以結束碼 2 結束）
 //   FAKE_CLAUDE_MODE         json 模式：ok｜bad-once｜bad-always｜schema-once｜schema-always｜fence｜
 //                            exit-error｜is-error｜bad-envelope｜huge｜hang｜
 //                            leak-stderr｜leak-result｜leak-json｜leak-envelope（見下方「外流測試」）｜
@@ -177,8 +182,10 @@ async function main() {
   }
 
   const format = argValue('--output-format');
+  // 帶 --include-partial-messages 的 stream-json 是翻譯請求（runClaudeJsonStream），走下面和 json 相同的模式
+  const streaming = format === 'stream-json' && argv.includes('--include-partial-messages');
 
-  if (format === 'stream-json') {
+  if (format === 'stream-json' && !streaming) {
     logLaunch({ kind: 'stream-json' });
     const spec = env.FAKE_CLAUDE_INIT || '{}';
     if (spec === 'exit') {
@@ -208,7 +215,7 @@ async function main() {
   const selectionLog = selectionReq ? { task: 'selection', thinkingTokens } : {};
   const inputLog = inputReq ? { task: 'input', thinkingTokens } : {};
   const writeLog = writeReq ? { task: 'write', thinkingTokens } : {};
-  logLaunch({ kind: 'json', mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}), ...selectionLog, ...inputLog, ...writeLog });
+  logLaunch({ kind: 'json', ...(streaming ? { stream: true } : {}), mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}), ...selectionLog, ...inputLog, ...writeLog });
 
   if (mode === 'hang') {
     const grand = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${MAX_LIFE_MS})`], { stdio: 'ignore', windowsHide: true });
@@ -272,35 +279,87 @@ async function main() {
     wrongIds = { cues: cues.map((c, i) => ({ id: `${c.id}-x${i}`, text: 'x' })) };
   }
 
-  const respondData = (data) => {
-    process.stdout.write(useStructured ? envelope({ structured_output: data }) : envelope({ result: JSON.stringify(data) }));
+  // 串流（stream-json＋--include-partial-messages）：先一行 init、一行思考 delta（應被忽略），
+  // 再把 result 文字切成數段 text_delta，最後一行 type:"result" 的外殼。每行都以 \n 結尾。
+  // 非外殼的輸出（bad-envelope、leak-envelope、huge）照原樣寫出。
+  //   FAKE_CLAUDE_STREAM_HOLD_FILE  送出約一半的 text_delta 後，等這個檔出現才送其餘（重試那次改等「檔名.retry」）
+  //   FAKE_CLAUDE_DELTA_CHARS       每段 text_delta 的字數（預設 6）
+  //   FAKE_CLAUDE_SPLIT_UTF8=1      每一行都從某個多位元組字元的中間切開、分兩次寫出（中間停 40 毫秒）
+  const writeLine = async (s) => {
+    const buf = Buffer.from(`${s}\n`, 'utf8');
+    if (env.FAKE_CLAUDE_SPLIT_UTF8 === '1') {
+      const at = buf.findIndex((b) => b >= 0xc0); // 多位元組字元的第一個位元組
+      if (at !== -1) {
+        process.stdout.write(buf.subarray(0, at + 1));
+        await sleep(40);
+        process.stdout.write(buf.subarray(at + 1));
+        await sleep(5);
+        return;
+      }
+    }
+    process.stdout.write(buf);
   };
+  const streamInit = () => writeLine(JSON.stringify({
+    type: 'system', subtype: 'init', cwd: process.cwd(), session_id: 'fake-session',
+    tools: [], mcp_servers: [], model: argValue('--model'), permissionMode: 'dontAsk',
+  }));
+  const delta = (d) => JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: d } });
+  const emitEnvelope = async (fields) => {
+    if (!streaming) { process.stdout.write(envelope(fields)); return; }
+    await streamInit();
+    if (typeof fields.result === 'string') {
+      await writeLine(delta({ type: 'thinking_delta', thinking: '想一下（應被忽略）' }));
+      const size = Math.max(1, Number(env.FAKE_CLAUDE_DELTA_CHARS || 6));
+      const parts = [];
+      for (const ch = [...fields.result]; ch.length;) parts.push(ch.splice(0, size).join(''));
+      const holdAt = Math.ceil(parts.length / 2);
+      for (let i = 0; i < parts.length; i++) {
+        if (i === holdAt && env.FAKE_CLAUDE_STREAM_HOLD_FILE) {
+          await waitForFile(isRetry ? `${env.FAKE_CLAUDE_STREAM_HOLD_FILE}.retry` : env.FAKE_CLAUDE_STREAM_HOLD_FILE);
+        }
+        await writeLine(delta({ type: 'text_delta', text: parts[i] }));
+      }
+    }
+    await writeLine(envelope(fields));
+  };
+  const emitRaw = async (text) => {
+    if (streaming) await streamInit();
+    process.stdout.write(text);
+  };
+  const respondData = (data) => (useStructured
+    ? emitEnvelope({ structured_output: data })
+    : emitEnvelope({ result: JSON.stringify(data) }));
 
   switch (mode) {
-    case 'ok': respondData(good); break;
-    case 'bad-once': if (isRetry) respondData(good); else process.stdout.write(envelope({ result: '這不是 JSON {' })); break;
-    case 'bad-always': process.stdout.write(envelope({ result: '還是不是 JSON' })); break;
-    case 'bad-text-once': if (isRetry) respondData(good); else process.stdout.write(envelope({ result: env.FAKE_CLAUDE_BAD_TEXT || 'QZBADOUT x' })); break;
-    case 'bad-text-always': process.stdout.write(envelope({ result: env.FAKE_CLAUDE_BAD_TEXT || 'QZBADOUT x' })); break;
-    case 'schema-once': respondData(isRetry ? good : wrongIds); break;
-    case 'schema-always': respondData(wrongIds); break;
-    case 'empty-once': respondData(isRetry || !emptyFirst ? good : emptyFirst); break;
-    case 'blank-once': respondData(isRetry || !blankFirst ? good : blankFirst); break;
-    case 'empty-always': respondData(emptyFirst || good); break;
-    case 'same-lang': respondData(sameLangAltered || good); break;
-    case 'too-long-once': respondData(isRetry || !tooLong ? good : tooLong); break;
-    case 'too-long-always': respondData(tooLong || good); break;
-    case 'long-edge': respondData(longEdge || good); break;
-    case 'long-compose': respondData(longCompose || good); break;
-    case 'fence': process.stdout.write(envelope({ result: '```json\n' + JSON.stringify(good) + '\n```' })); break;
+    case 'ok': await respondData(good); break;
+    case 'bad-once': if (isRetry) await respondData(good); else await emitEnvelope({ result: '這不是 JSON {' }); break;
+    case 'bad-always': await emitEnvelope({ result: '還是不是 JSON' }); break;
+    case 'bad-text-once': if (isRetry) await respondData(good); else await emitEnvelope({ result: env.FAKE_CLAUDE_BAD_TEXT || 'QZBADOUT x' }); break;
+    case 'bad-text-always': await emitEnvelope({ result: env.FAKE_CLAUDE_BAD_TEXT || 'QZBADOUT x' }); break;
+    case 'schema-once': await respondData(isRetry ? good : wrongIds); break;
+    case 'schema-always': await respondData(wrongIds); break;
+    // 反白專用：第一次是 kind:"text"（看得到半截）但多帶 reading → 不合格、重試；重試時正常
+    case 'schema-text-once': await respondData(isRetry || !selectionReq ? good : { kind: 'text', translation: `舊:${good.translation}`, reading: 'x' }); break;
+    case 'empty-once': await respondData(isRetry || !emptyFirst ? good : emptyFirst); break;
+    case 'blank-once': await respondData(isRetry || !blankFirst ? good : blankFirst); break;
+    case 'empty-always': await respondData(emptyFirst || good); break;
+    case 'same-lang': await respondData(sameLangAltered || good); break;
+    case 'too-long-once': await respondData(isRetry || !tooLong ? good : tooLong); break;
+    case 'too-long-always': await respondData(tooLong || good); break;
+    case 'long-edge': await respondData(longEdge || good); break;
+    case 'long-compose': await respondData(longCompose || good); break;
+    case 'fence': await emitEnvelope({ result: '```json\n' + JSON.stringify(good) + '\n```' }); break;
+    // 成功外殼之後以結束碼 2 結束（結束碼優先：應判 CLAUDE_EXIT_ERROR）
+    case 'ok-then-exit': await respondData(good); process.exit(2); break;
     case 'exit-error': process.stderr.write('fake: something broke\n'); process.exit(2); break;
-    case 'is-error': process.stdout.write(envelope({ is_error: true, subtype: 'error_during_execution', result: 'fake failure' })); break;
-    case 'bad-envelope': process.stdout.write('not an envelope at all'); break;
+    case 'is-error': await emitEnvelope({ is_error: true, subtype: 'error_during_execution', result: 'fake failure' }); break;
+    case 'bad-envelope': await emitRaw('not an envelope at all'); break;
     case 'leak-stderr': process.stderr.write(`${firstInputText(prompt)} fake stderr\n`); process.exit(2); break;
-    case 'leak-result': process.stdout.write(envelope({ is_error: true, subtype: 'error_during_execution', result: `${firstInputText(prompt)} fake failure` })); break;
-    case 'leak-json': process.stdout.write(envelope({ result: `${firstInputText(prompt)} 不是 JSON` })); break;
-    case 'leak-envelope': process.stdout.write(`${firstInputText(prompt)} not an envelope`); break;
+    case 'leak-result': await emitEnvelope({ is_error: true, subtype: 'error_during_execution', result: `${firstInputText(prompt)} fake failure` }); break;
+    case 'leak-json': await emitEnvelope({ result: `${firstInputText(prompt)} 不是 JSON` }); break;
+    case 'leak-envelope': await emitRaw(`${firstInputText(prompt)} not an envelope`); break;
     case 'huge': {
+      if (streaming) await streamInit();
       const block = 'x'.repeat(1024 * 1024);
       for (let i = 0; i < 12; i++) process.stdout.write(block);
       hangForever();

@@ -161,10 +161,8 @@ test('安全：沒通行碼／錯通行碼／只帶同源標頭／跨站來源 �
   // 沒通過檢查的都沒有啟動翻譯（兩個端點都被擋）：只有最後那筆帶通行碼的反白
   assert.equal(s.launches().length, 1);
   assert.equal(s.launches()[0].task, 'selection');
-  // 沒有交件／取件端點
-  for (const p of ['/translate/selection/submit', '/translate/selection/poll']) {
-    assert.equal((await s.req({ method: 'POST', path: p, headers: s.auth(), body: word() })).status, 404, p);
-  }
+  // 沒有號碼牌式的交件端點（串流取件是 start／poll／cancel，見 selection-stream-http.test.js）
+  assert.equal((await s.req({ method: 'POST', path: '/translate/selection/submit', headers: s.auth(), body: word() })).status, 404);
 });
 
 test('MISS → HIT：回應只有結果欄位（word：kind／translation／reading／senses；text：kind／translation）；紀錄 task=selection', async (t) => {

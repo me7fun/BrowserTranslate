@@ -633,6 +633,153 @@ test('listProcesses（真的跑 powershell）：看得到自己，建立時間�
   assert.ok(Math.abs(me.createdAt - startedAt) < 3000, `建立時間差 ${me.createdAt - startedAt} ms`);
 });
 
+// ---------------------------------------------------------------------------
+// runClaudeJsonStream（stream-json＋--include-partial-messages，邊跑邊把累積文字交給 onText）
+// ---------------------------------------------------------------------------
+
+test('buildArgs：partial 只在 stream-json 才帶 --include-partial-messages；json 與隔離自檢的參數逐字不變', () => {
+  const base = { model: 'haiku', systemPrompt: 'S' };
+  const tail = ['--model', 'haiku', ...ISOLATION_FLAGS, '--system-prompt', 'S'];
+  assert.deepEqual(buildArgs(base), ['-p', '--output-format', 'json', ...tail]);
+  assert.deepEqual(buildArgs({ ...base, partial: true }), ['-p', '--output-format', 'json', ...tail], 'json 路徑忽略 partial');
+  assert.deepEqual(buildArgs({ ...base, outputFormat: 'stream-json' }), ['-p', '--output-format', 'stream-json', '--verbose', ...tail], '隔離自檢的參數');
+  assert.deepEqual(buildArgs({ ...base, outputFormat: 'stream-json', partial: true }),
+    ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', ...tail]);
+  assert.deepEqual(buildArgs({ ...base, outputFormat: 'stream-json', partial: 'yes' }), buildArgs({ ...base, outputFormat: 'stream-json' }), '只認 true');
+});
+
+function runStream(mode, extra = {}) {
+  const logFile = newLog(`stream-${mode}`);
+  const { log, warns } = quietLog();
+  const texts = [];
+  let resets = 0;
+  const p = claude.runClaudeJsonStream({
+    prompt: cuesPrompt(CUES), model: 'haiku', timeoutMs: 15000, config: CONFIG, validate: validateCues,
+    systemPrompt: SYSTEM_PROMPT, log, cwd: cwd(),
+    onText: (t) => texts.push(t),
+    onReset: () => { resets += 1; texts.push(null); },
+    ...extra,
+    env: { FAKE_CLAUDE_MODE: mode, FAKE_CLAUDE_LOG: logFile, ...(extra.env || {}) },
+  });
+  return { p, logFile, warns, texts, resets: () => resets };
+}
+
+const GOOD_CUES = { cues: [{ id: '1', text: '譯:おはよう' }, { id: '2', text: '譯:ありがとう' }] };
+
+test('runClaudeJsonStream：onText 收到遞增的累積文字（每次都是下一次的前綴）、思考 delta 被忽略；結果與 runClaudeJson 相同；參數帶 --include-partial-messages', async () => {
+  const s = runStream('ok');
+  const res = await s.p;
+  assert.deepEqual(res.data, GOOD_CUES);
+  assert.equal(res.retried, false);
+  assert.equal(res.rawEnvelope.subtype, 'success');
+  assert.ok(s.texts.length >= 3, `onText 次數 ${s.texts.length}`);
+  for (let i = 1; i < s.texts.length; i++) {
+    assert.ok(s.texts[i].startsWith(s.texts[i - 1]) && s.texts[i].length > s.texts[i - 1].length, `第 ${i} 次不是遞增`);
+  }
+  assert.equal(s.texts.at(-1), JSON.stringify(GOOD_CUES));
+  assert.ok(s.texts.every((t) => !t.includes('想一下')), '思考 delta 不算文字');
+  assert.equal(s.resets(), 0);
+  const [row] = readLaunches(s.logFile);
+  assert.deepEqual(row.argv, [
+    '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--model', 'haiku',
+    ...ISOLATION_FLAGS, '--system-prompt', SYSTEM_PROMPT,
+  ]);
+  // 帶圍欄照樣解析
+  assert.deepEqual((await runStream('fence').p).data, GOOD_CUES);
+});
+
+test('runClaudeJsonStream：第一次不合格 → onReset 叫一次、之後的累積文字從頭開始、第二次成功', async () => {
+  const s = runStream('bad-once');
+  const res = await s.p;
+  assert.equal(res.retried, true);
+  assert.deepEqual(res.data, GOOD_CUES);
+  assert.equal(s.resets(), 1);
+  const at = s.texts.indexOf(null);
+  assert.ok(at > 0, '第一次有出字');
+  assert.equal(s.texts[at - 1], '這不是 JSON {');
+  assert.ok(!s.texts[at + 1].startsWith('這不是'), '重試後的累積文字從空字串重來');
+  assert.equal(s.texts.at(-1), JSON.stringify(GOOD_CUES));
+  const rows = readLaunches(s.logFile);
+  assert.deepEqual(rows.map((r) => r.retry), [false, true]);
+  assert.match(rows[1].prompt, /不是合法 JSON/);
+  // 結構不符一次也一樣
+  const t = runStream('schema-once');
+  assert.equal((await t.p).retried, true);
+  assert.equal(t.resets(), 1);
+});
+
+test('runClaudeJsonStream：結束碼優先——成功外殼之後結束碼非 0 → CLAUDE_EXIT_ERROR（與 json 路徑相同）', async () => {
+  const s = runStream('ok-then-exit');
+  await assert.rejects(s.p, (e) => e.code === 'CLAUDE_EXIT_ERROR' && e.retried === false);
+  assert.ok(s.texts.length > 0, '有出過半截');
+  assert.equal(readLaunches(s.logFile).length, 1, '不重試');
+  // 對照：json 路徑同一個模式也是 CLAUDE_EXIT_ERROR
+  await assert.rejects(run('ok-then-exit').p, (e) => e.code === 'CLAUDE_EXIT_ERROR');
+});
+
+test('runClaudeJsonStream：非 0 結束碼／is_error／沒有結果行 → 各自分類且不重試；錯誤細節不帶串流的 stdout', async () => {
+  const a = runStream('exit-error');
+  await assert.rejects(a.p, (e) => e.code === 'CLAUDE_EXIT_ERROR' && /something broke/.test(e.message));
+  const b = runStream('is-error');
+  await assert.rejects(b.p, (e) => e.code === 'CLAUDE_EXIT_ERROR' && /error_during_execution/.test(e.message));
+  const c = runStream('bad-envelope');
+  await assert.rejects(c.p, (e) => e.code === 'CLAUDE_ENVELOPE_ERROR' && !e.message.includes('not an envelope') && !e.message.includes('session_id'));
+  for (const x of [a, b, c]) assert.equal(readLaunches(x.logFile).length, 1);
+  // 兩次都不合格 → 與 json 路徑相同的代碼與 jsonDiags
+  await assert.rejects(runStream('bad-always').p, (e) => e.code === 'INVALID_MODEL_JSON' && e.retried === true && e.jsonDiags.length === 2);
+});
+
+test('runClaudeJsonStream：onText／onReset 丟例外不影響結果', async () => {
+  const res = await runStream('bad-once', {
+    onText: () => { throw new Error('boom'); },
+    onReset: () => { throw new Error('boom'); },
+  }).p;
+  assert.deepEqual(res.data, GOOD_CUES);
+  assert.equal(res.retried, true);
+});
+
+test('runClaudeJsonStream：逾時 → TIMEOUT，子程序與孫行程都被終止；輸出過大 → CLAUDE_ENVELOPE_ERROR', async () => {
+  const pidFile = path.join(root, 'stream-hang.pids');
+  await assert.rejects(runStream('hang', { timeoutMs: 1500, env: { FAKE_CLAUDE_PIDFILE: pidFile } }).p, (e) => e.code === 'TIMEOUT');
+  const pids = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
+  pids.forEach((x) => allPids.add(x));
+  for (const pid of pids) assert.equal(await waitGone(pid), true, `pid ${pid} 已結束`);
+  const h = runStream('huge');
+  await assert.rejects(h.p, (e) => e.code === 'CLAUDE_ENVELOPE_ERROR' && /輸出過大/.test(e.message));
+  assert.equal(await waitGone(readLaunches(h.logFile)[0].pid), true);
+});
+
+test('runClaudeJsonStream：關機中止（signal）→ SHUTTING_DOWN，子程序已結束', async () => {
+  const hold = path.join(root, `stream-abort-hold-${Date.now()}`);
+  const ctl = new AbortController();
+  const s = runStream('ok', { signal: ctl.signal, env: { FAKE_CLAUDE_STREAM_HOLD_FILE: hold } });
+  const end = Date.now() + 8000;
+  while (s.texts.length === 0) {
+    if (Date.now() > end) throw new Error('等不到半截');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  ctl.abort();
+  await assert.rejects(s.p, (e) => e.code === 'SHUTTING_DOWN');
+  assert.equal(await waitGone(readLaunches(s.logFile)[0].pid), true);
+});
+
+test('runClaudeJsonStream：中文字與表情符號的位元組被切在兩塊之間 → 累積文字與結果都沒有替代字元', async () => {
+  const cues = [{ id: '1', text: '早安😀世界' }, { id: '2', text: 'ありがとう🎉' }];
+  const logFile = newLog('stream-split');
+  const texts = [];
+  const res = await claude.runClaudeJsonStream({
+    prompt: cuesPrompt(cues), model: 'haiku', timeoutMs: 15000, config: CONFIG,
+    systemPrompt: SYSTEM_PROMPT, log: quietLog().log, cwd: cwd(), onText: (t) => texts.push(t),
+    env: { FAKE_CLAUDE_MODE: 'ok', FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_SPLIT_UTF8: '1', FAKE_CLAUDE_DELTA_CHARS: '3' },
+  });
+  readLaunches(logFile);
+  const expected = { cues: cues.map((c) => ({ id: c.id, text: `譯:${c.text}` })) };
+  assert.deepEqual(res.data, expected);
+  assert.ok(texts.length > 3);
+  for (const t of texts) assert.ok(!t.includes('�'), `半截含替代字元：${JSON.stringify(t)}`);
+  assert.equal(texts.at(-1), JSON.stringify(expected));
+});
+
 test('收尾：所有假替身與孫行程都已結束', async () => {
   for (const f of allLogs) readLaunches(f);
   assert.ok(allPids.size > 10);

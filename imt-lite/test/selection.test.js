@@ -721,7 +721,10 @@ test('假 claude＋真 runClaudeJson：argv 不含 --json-schema、帶完整隔�
     assert.ok(at > 0);
     assert.deepEqual(row.argv.slice(at, at + ISOLATION_FLAGS.length), [...ISOLATION_FLAGS], '帶完整隔離旗標');
     assert.equal(row.argv[row.argv.indexOf('--model') + 1], 'haiku');
-    assert.equal(row.argv[row.argv.indexOf('--output-format') + 1], 'json');
+    // 反白翻譯一律走串流（runClaudeJsonStream）：stream-json＋--verbose＋--include-partial-messages
+    assert.equal(row.argv[row.argv.indexOf('--output-format') + 1], 'stream-json');
+    assert.ok(row.argv.includes('--verbose') && row.argv.includes('--include-partial-messages'));
+    assert.equal(row.stream, true);
     assert.equal(row.argv[row.argv.indexOf('--system-prompt') + 1], fs.readFileSync(PROMPT_PATH, 'utf8'));
     assert.equal(row.prompt.split('</input>').length - 1, 1);
   }

@@ -23,7 +23,10 @@ const { translateSubtitles, validateRequest } = require('./subtitles');
 const { translateGlossary } = require('./glossary');
 // 只引用需要的兩個函式（webpage.js 另有 MAX_TOTAL_CHARS 等常數與 subtitles.js 同名，這裡不引用）
 const { translateWebpage, validateWebpageRequest } = require('./webpage');
-const { translateSelection } = require('./selection');
+const {
+  translateSelection, validateSelectionRequest, createSelectionStreams, STREAM_ID_RE: SELECTION_STREAM_ID_RE,
+  publicError: selectionPublicError,
+} = require('./selection');
 const { translateInput } = require('./input');
 const { writeText } = require('./write');
 const { createTicketTable, TICKET_ID_RE } = require('./tickets');
@@ -217,6 +220,7 @@ async function createServer(options = {}) {
     shutdownWaitMs = SHUTDOWN_WAIT_MS,
     ticketLimits,                     // 只供測試：號碼牌表的上限與時間（見 tickets.js）
     submitGraceMs = SUBMIT_GRACE_MS,  // 只供測試覆寫；正式固定 100
+    selectionStreamLimits,            // 只供測試：反白串流訂閱表的上限與時間（見 selection.js 的 STREAM_LIMITS）
   } = options;
 
   const { config, created } = await loadOrCreateConfig(configPath);
@@ -225,6 +229,7 @@ async function createServer(options = {}) {
   const queue = new TaskQueue({ maxConcurrency: config.concurrency, maxPending });
   const history = new TranslationHistory(20);
   const tickets = createTicketTable({ limits: ticketLimits });
+  const selectionStreams = createSelectionStreams({ limits: selectionStreamLimits, log });
   const children = new Set();          // 所有 claude 子程序（翻譯、版本查詢、自檢）
   const shutdownCtl = new AbortController();
 
@@ -378,7 +383,7 @@ async function createServer(options = {}) {
   }
 
   // 反白翻譯：結構與 handleTranslateWebpage 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）。
-  // 只有同步端點（單筆短請求，伺服器端一律 urgent 排隊），沒有交件／取件。
+  // 同步端點（單筆短請求，伺服器端一律 urgent 排隊）；邊翻邊顯示另有 start／poll／cancel（見下方），共用同一次 claude 呼叫。
   // 回應只有結果欄位（kind、translation，單字另有 reading、senses）；錯誤一律是 selection.js 換好的固定代碼＋固定訊息。
   async function handleTranslateSelection(req, res) {
     security.requireToken(req, store.get().token);
@@ -398,6 +403,113 @@ async function createServer(options = {}) {
     job = translateSelection(body, subtitleDeps);
     const out = await job.promise;
     sendJson(res, 200, out.result, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+  }
+
+  // ---- 反白翻譯「邊翻邊顯示」：交件拿編號＋短取件（瀏覽器腳本的請求是一筆一筆排隊送的，不能開長連線）----
+  // 檢查比照 handleTranslateSelection（通行碼、關機檢查、JSON 內容型別）；錯誤沿用 selection.js 的固定代碼＋固定訊息。
+  // 訂閱表的規則見 selection.js 的 createSelectionStreams。log 不印編號、選取文字、譯文、半截譯文。
+  const selectionStreamUnknown = () => new HttpError(404, 'UNKNOWN_TICKET', '找不到這筆反白翻譯（可能已過期，或伺服器重新啟動過）');
+  function validateSelectionStreamId(body) {
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    if (!isPlainObject(body)) throw invalid('請求內容必須是 JSON 物件');
+    if (typeof body.id !== 'string' || !SELECTION_STREAM_ID_RE.test(body.id)) throw invalid('id 不是合法的編號');
+    return body.id;
+  }
+  const logSelectionStart = (result, extra = '') => {
+    const st = selectionStreams.stats();
+    log.info(`[imt-lite] ${ts()} 反白串流交件 result=${result}${extra} active=${st.active}`);
+  };
+
+  // POST /translate/selection/start（內容同 POST /translate/selection）
+  //   在 submitGraceMs 內結束（快取命中，或很快就翻完）→ 200 { done: true, result }（X-Cache 依是否命中快取）
+  //   否則 → 202 { id }（32 位十六進位）；錯誤（400／413／503／502…）與舊端點相同
+  //   回應送完之前連線就斷了 → 撤銷這個訂閱
+  async function handleSelectionStart(req, res) {
+    security.requireToken(req, store.get().token);
+    if (shuttingDown) throw shuttingDownError();
+    security.requireJsonContentType(req);
+    let job = null;
+    let id = null;
+    let disconnected = false;
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        disconnected = true;
+        if (id) selectionStreams.cancel(id, 'disconnect');
+        else if (job) job.cancel();
+      }
+    });
+    const body = await security.readJsonBody(req);
+    if (disconnected) return;
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    if (shuttingDown) throw shuttingDownError(); // 讀內容期間開始關機
+    validateSelectionRequest(body);              // 先驗內容（400／413），再看名額
+    const slot = selectionStreams.reserve();
+    if (!slot) {
+      logSelectionStart('full');
+      throw selectionPublicError({ code: 'QUEUE_FULL' });
+    }
+    let outcome;
+    try {
+      job = translateSelection(body, subtitleDeps);
+      outcome = await settleWithin(job.promise, submitGraceMs);
+    } catch (err) {
+      slot.release();
+      throw err;
+    }
+    if (disconnected) { slot.release(); return; } // 斷線當下已取消工作
+    if (outcome.state === 'pending' && shuttingDown) {
+      slot.release();
+      job.cancel();
+      throw shuttingDownError();
+    }
+    if (outcome.state === 'pending') {
+      id = slot.issue(job);
+      sendJson(res, 202, { id });
+      // 過期時間從回應送完起算；送完之前斷線由上面的 close 處理撤銷
+      if (res.writableFinished) selectionStreams.arm(id);
+      else res.once('finish', () => selectionStreams.arm(id));
+      logSelectionStart('pending');
+      return;
+    }
+    slot.release();
+    if (outcome.state === 'error') {
+      logSelectionStart('error', ` code=${(outcome.error && outcome.error.code) || 'ERROR'}`);
+      throw outcome.error;
+    }
+    logSelectionStart('done', ` cached=${outcome.value.cached}`);
+    sendJson(res, 200, { done: true, result: outcome.value.result }, { 'X-Cache': outcome.value.cached ? 'HIT' : 'MISS' });
+  }
+
+  // POST /translate/selection/poll { id }
+  //   進行中 → 200 { done: false, rev, text }（text：目前全部的半截譯文或 null；rev 變了＝之前給的半截作廢）
+  //   完成 → 200 { done: true, result }；失敗 → 與舊端點相同的錯誤狀態與內容；不認得 → 404 UNKNOWN_TICKET
+  async function handleSelectionPoll(req, res) {
+    security.requireToken(req, store.get().token);
+    if (shuttingDown) throw shuttingDownError();
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (shuttingDown) throw shuttingDownError();
+    const id = validateSelectionStreamId(body);
+    const r = selectionStreams.poll(id);
+    if (r.state === 'pending') return sendJson(res, 200, { done: false, rev: r.rev, text: r.text });
+    if (r.state === 'done') {
+      return sendJson(res, 200, { done: true, result: r.value.result }, { 'X-Cache': r.value.cached ? 'HIT' : 'MISS' });
+    }
+    if (r.state === 'error' && describeError(r.error)) throw r.error;
+    throw selectionStreamUnknown(); // 不認得（過期、伺服器重啟過）；被取消的工作不會留在表裡
+  }
+
+  // POST /translate/selection/cancel { id } → 200 { ok: true }（不認得的 id 也是）
+  // 只讓這個訂閱退出共用工作：還在排隊會取消排隊，已經開始的照常跑完並寫快取
+  async function handleSelectionCancel(req, res) {
+    security.requireToken(req, store.get().token);
+    if (shuttingDown) throw shuttingDownError();
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (shuttingDown) throw shuttingDownError();
+    const id = validateSelectionStreamId(body);
+    selectionStreams.cancel(id, 'cancel');
+    sendJson(res, 200, { ok: true });
   }
 
   // 輸入框翻譯：結構與 handleTranslateSelection 相同（通行碼、關機檢查、JSON 內容型別、斷線取消），
@@ -791,6 +903,9 @@ async function createServer(options = {}) {
     '/translate/webpage/submit': { POST: webpageTickets.submit },
     '/translate/webpage/poll': { POST: webpageTickets.poll },
     '/translate/selection': { POST: handleTranslateSelection },
+    '/translate/selection/start': { POST: handleSelectionStart },
+    '/translate/selection/poll': { POST: handleSelectionPoll },
+    '/translate/selection/cancel': { POST: handleSelectionCancel },
     '/translate/input': { POST: handleTranslateInput },
     '/translate/glossary': { POST: handleTranslateGlossary },
     '/write': { POST: handleWrite },
@@ -884,6 +999,7 @@ async function createServer(options = {}) {
       // 排隊中被 ② 結束的號碼牌多半已轉成 error，取件照當時狀態回應
       await new Promise((r) => setImmediate(r));
       tickets.close();
+      selectionStreams.close();
       const pending =[drained, isolationPromise, ...activeHandlers].filter(Boolean);
       await Promise.race([Promise.allSettled(pending), delay(Math.max(0, deadline - Date.now()))]);
       // 等子程序清單清空（④ 最多等到時限）
@@ -911,6 +1027,7 @@ async function createServer(options = {}) {
     queue,
     history,
     children,
+    selectionStreams,
     isolationReady,
     getIsolation: () => isolation,
     close,

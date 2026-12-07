@@ -7,6 +7,7 @@
 //   結構照 subtitles.js 的 translateSubtitles／runSharedJob。
 // - 工作一律 urgent（插到一般批次之前、可臨時多跑 1 個，見 queue.js），沒有升級／降級。
 //
+// claude 一律走 runClaudeJsonStream（stream-json）：同步端點與串流取件共用同一次呼叫，半截譯文只給取件顯示。
 // 與 webpage.js（以及字幕、對照表、輸入框）相同：不傳 --json-schema（實測小請求帶它會讓 CLI 內部多跑一輪：
 // 約 3.1–4.1 秒，不帶約 2.7 秒），改由系統提示要求只輸出 JSON，這裡自己驗結構與長度
 // （runClaudeJson 的 validate 失敗會帶錯重試一次）。不默默截斷任何欄位。
@@ -22,7 +23,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const { makeKey } = require('./cache');
-const { runClaudeJson } = require('./claude');
+const { runClaudeJsonStream } = require('./claude');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
 
@@ -126,6 +127,108 @@ function validateSelectionOutput(data) {
     return { pos: s.pos, meaning: s.meaning };
   });
   return { kind: 'word', translation: data.translation, reading, senses };
+}
+
+// ---------------------------------------------------------------------------
+// 半截譯文：從模型「還沒輸出完」的文字解出目前為止的 translation（只給顯示用，沒驗過、不進快取／紀錄／log）
+// ---------------------------------------------------------------------------
+
+// 原始文字只看前面這麼多（譯文上限 20000 字元，每字最多 \uXXXX 6 字元，再加上外框）
+const PARTIAL_MAX_RAW = MAX_TRANSLATION_CHARS * 6 + 1000;
+const SIMPLE_ESCAPES = Object.freeze({ '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' });
+const isWs = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r';
+const isHigh = (u) => u >= 0xd800 && u <= 0xdbff;
+const isLow = (u) => u >= 0xdc00 && u <= 0xdfff;
+
+// 從 s[i]（字串開頭引號之後）逐字解 JSON 字串，回 { text, end, closed }：
+//   closed＝遇到結束引號（end 指向它之後）；沒遇到就停在「完整解得出來」的最後一個字之後。
+//   跳脫只出來一半（結尾是單獨的 \、\u 後面不滿 4 位）、\uD800–\uDBFF 還沒接上後半、
+//   直接出現的代理對前半落在結尾 → 停在它前面。不合法的跳脫、落單的代理對也停在它前面（之後不再前進）。
+function decodeJsonStringPrefix(s, i, maxChars = Infinity) {
+  let text = '';
+  const n = s.length;
+  while (i < n && text.length < maxChars) {
+    const c = s[i];
+    if (c === '"') return { text, end: i + 1, closed: true };
+    if (c === '\\') {
+      if (i + 1 >= n) break;
+      const e = s[i + 1];
+      if (Object.prototype.hasOwnProperty.call(SIMPLE_ESCAPES, e)) { text += SIMPLE_ESCAPES[e]; i += 2; continue; }
+      if (e !== 'u' || i + 6 > n) break;
+      const hex = s.slice(i + 2, i + 6);
+      if (!/^[0-9a-fA-F]{4}$/.test(hex)) break;
+      const u = parseInt(hex, 16);
+      if (isLow(u)) break;
+      if (isHigh(u)) {
+        if (i + 12 > n || s[i + 6] !== '\\' || s[i + 7] !== 'u') break;
+        const hex2 = s.slice(i + 8, i + 12);
+        if (!/^[0-9a-fA-F]{4}$/.test(hex2) || !isLow(parseInt(hex2, 16))) break;
+        text += String.fromCharCode(u, parseInt(hex2, 16));
+        i += 12;
+        continue;
+      }
+      text += String.fromCharCode(u);
+      i += 6;
+      continue;
+    }
+    const u = c.charCodeAt(0);
+    if (isLow(u)) break;
+    if (isHigh(u)) {
+      if (i + 1 >= n || !isLow(s.charCodeAt(i + 1))) break;
+      text += c + s[i + 1];
+      i += 2;
+      continue;
+    }
+    text += c;
+    i += 1;
+  }
+  return { text, end: i, closed: false };
+}
+
+// partialTranslation(raw) → 目前已經出來的譯文（字串），或 null（這次不顯示半截）。
+// 只認一種形狀：（可有空白與 ``` 或 ```json 圍欄）{ "kind": "text", "translation": "…
+// 用狀態機走頂層：第一個鍵必須是 kind、值完整且是 "text"，下一個鍵必須是 translation；
+// 其餘（kind 還沒出完、是 "word"、translation 排在前面、別的鍵）一律 null——那些情況等全部好了一次顯示。
+// 字串裡出現的 "kind"、"translation" 字樣不會被當成鍵。還沒解到任何字也回 null（不是空字串）。
+function partialTranslation(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.length > PARTIAL_MAX_RAW ? raw.slice(0, PARTIAL_MAX_RAW) : raw;
+  const n = s.length;
+  let i = 0;
+  const ws = () => { while (i < n && isWs(s[i])) i += 1; };
+  ws();
+  if (s.startsWith('```', i)) {
+    i += 3;
+    while (i < n && /[A-Za-z0-9_-]/.test(s[i])) i += 1; // 語言標記（json）
+    ws();
+  }
+  if (s[i] !== '{') return null;
+  i += 1;
+  // 讀一個完整的鍵（含冒號）；不完整或不是字串回 null
+  const readKey = () => {
+    ws();
+    if (s[i] !== '"') return null;
+    const k = decodeJsonStringPrefix(s, i + 1);
+    if (!k.closed) return null;
+    i = k.end;
+    ws();
+    if (s[i] !== ':') return null;
+    i += 1;
+    ws();
+    return k.text;
+  };
+  if (readKey() !== 'kind') return null;
+  if (s[i] !== '"') return null;
+  const kind = decodeJsonStringPrefix(s, i + 1);
+  if (!kind.closed || kind.text !== 'text') return null;
+  i = kind.end;
+  ws();
+  if (s[i] !== ',') return null;
+  i += 1;
+  if (readKey() !== 'translation') return null;
+  if (s[i] !== '"') return null;
+  const t = decodeJsonStringPrefix(s, i + 1, MAX_TRANSLATION_CHARS);
+  return t.text === '' ? null : t.text;
 }
 
 // 對外錯誤：代碼 → [HTTP 狀態, 固定訊息]。CANCELLED 沒有狀態（server 不回應已斷線的請求）。
@@ -246,6 +349,16 @@ async function runSharedJob(entry, ctx) {
         // 預設關掉延伸思考（小請求不需要）。開關看請求送出當下的快照（與快取鍵一致），不看這裡的 store.get()；
         // 呼叫端傳的 env 其他鍵保留、同名鍵以這裡為準
         if (!thinking) runOpts.env = { ...claudeOptions.env, ...THINKING_OFF_ENV };
+        // 半截譯文（只給取件顯示）：解得出來且和上次不同才更新；重試前作廢（rev + 1）。
+        // 注入的 runClaude 不叫這兩個回呼就沒有半截，其他行為不變。
+        runOpts.onText = (acc) => {
+          const text = partialTranslation(acc);
+          if (text !== null && text !== entry.partial.text) entry.partial.text = text;
+        };
+        runOpts.onReset = () => {
+          entry.partial.text = null;
+          entry.partial.rev += 1;
+        };
         const res = await runClaude(runOpts);
         let result;
         try {
@@ -295,11 +408,14 @@ async function runSharedJob(entry, ctx) {
 //   失敗時丟出 publicError（code／status／固定 message）；CANCELLED 表示這一筆被取消。
 //   cancel()：取消這一筆（還在等自檢、讀快取或排隊時有效；執行中、已結束回 false——執行中的照常跑完、
 //   寫快取、服務其他等待者）。
+//   progress()：目前的半截譯文 { rev, text }（只給串流取件顯示；text 是 null 或非空字串，rev 每次重試加 1）。
+//   info()：給 log 用的 { chars, hasContext, shared }（shared＝接上了同鍵進行中的工作）。
 // 輸入不合法時同步丟 HttpError（400／413，不進紀錄）。
 function translateSelection(body, deps) {
   const req = validateSelectionRequest(body);
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
-  const runClaude = deps.runClaude || runClaudeJson;
+  // 預設走串流（同一段字的同步請求與串流取件共用同一次呼叫，不必分兩種）；測試可注入替身
+  const runClaude = deps.runClaude || runClaudeJsonStream;
   const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
 
   // 一筆請求只取一次設定：之後全部用這一份
@@ -316,6 +432,7 @@ function translateSelection(body, deps) {
   let finished = false;
   let entry = null;
   let waiter = null;
+  let joinedExisting = false;
   const cancelledError = () => publicError({ code: 'CANCELLED' });
   const summary = (t0, result) => `task=${TASK} model=${model} ${desc} durationMs=${Date.now() - t0} result=${result}`;
 
@@ -330,11 +447,12 @@ function translateSelection(body, deps) {
       const existing = inflight.get(key);
       if (existing) {
         entry = existing;
+        joinedExisting = true;
         entry.waiters.add(waiter);
         const q = queue.getStats();
         log.info(`[imt-lite] ${ts()} 翻譯共用進行中工作 task=${TASK} model=${model} ${desc} started=${entry.started} waiters=${entry.waiters.size} active=${q.active} pending=${q.pending}`);
       } else {
-        entry = { key, started: false, settled: false, waiters: new Set([waiter]), job: null };
+        entry = { key, started: false, settled: false, waiters: new Set([waiter]), job: null, partial: { rev: 0, text: null } };
         inflight.set(key, entry);
         runSharedJob(entry, {
           req, key, model, thinking, timeoutMs, desc, store, cache, queue, history, log,
@@ -376,7 +494,159 @@ function translateSelection(body, deps) {
     return true;
   };
 
-  return { promise, cancel };
+  // 目前的半截譯文 { rev, text }（接上同一個共用工作的人看到同一份）；還沒接上工作時 { rev: 0, text: null }
+  const progress = () => (entry && entry.partial ? { rev: entry.partial.rev, text: entry.partial.text } : { rev: 0, text: null });
+  const info = () => ({ chars: req.text.length, hasContext: req.context !== null, shared: joinedExisting });
+
+  return { promise, cancel, progress, info };
+}
+
+// ---------------------------------------------------------------------------
+// 串流取件的訂閱表（POST /translate/selection/start｜poll｜cancel 用）
+// ---------------------------------------------------------------------------
+// 瀏覽器腳本對本機伺服器的請求是一筆一筆排隊送的，不能開長連線：交件拿編號、之後短取件拿「目前為止的譯文」。
+// 一個訂閱＝一筆 translateSelection（接上同鍵的共用工作）。
+// - 進行中的訂閱最多 maxActive 個（含已保留、還沒發編號的位置）；結算（完成或失敗）當下就釋放名額。
+// - 進行中的訂閱 idleMs 沒人取件（交件回應送完、每次取件都重新起算）→ 當成放棄、退出共用工作。
+// - 結算後的結果另放「可重取」表：保留 keepMs、最多 maxKept 筆（滿了丟最舊）；之後取件就是不認得。
+// - 取消、過期、撤銷都只是「這個訂閱退出共用工作」（translateSelection 的 cancel()：還在排隊會取消排隊，
+//   已經開始的照常跑完、寫快取）。不中止執行中的 claude。
+// - 計時器 unref、沒有訂閱時停掉；close() 全部清掉。
+// log 只印字數、有沒有上下文、是否共用、取件次數、耗時、結果代碼；不印編號、選取文字、上下文、譯文、半截譯文。
+const STREAM_LIMITS = Object.freeze({ maxActive: 20, idleMs: 20000, keepMs: 30000, maxKept: 50, sweepMs: 1000 });
+const STREAM_ID_RE = /^[0-9a-f]{32}$/;
+
+function createSelectionStreams({ limits = {}, log: logArg, randomId = () => crypto.randomBytes(16).toString('hex') } = {}) {
+  const L = { ...STREAM_LIMITS, ...limits };
+  const log = logArg || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
+  const active = new Map();   // id → sub（進行中）
+  const kept = new Map();     // id → { outcome, at }（已結算；插入順序＝由舊到新）
+  let reserved = 0;
+  let timer = null;
+  let closed = false;
+
+  const describe = (sub) => {
+    let i = { chars: '-', hasContext: '-', shared: '-' };
+    try { if (typeof sub.job.info === 'function') i = sub.job.info(); } catch { /* 只影響 log */ }
+    return `chars=${i.chars} hasContext=${i.hasContext} shared=${i.shared} polls=${sub.polls} durationMs=${Date.now() - sub.t0}`
+      + ` firstPartialMs=${sub.firstPartialMs === null ? '-' : sub.firstPartialMs}`;
+  };
+
+  function stopTimerIfIdle() {
+    if (timer && active.size === 0 && kept.size === 0) { clearInterval(timer); timer = null; }
+  }
+  function ensureTimer() {
+    if (timer || closed) return;
+    timer = setInterval(sweep, L.sweepMs);
+    if (timer.unref) timer.unref();
+  }
+
+  // 訂閱退出（取消、過期、撤銷）：先從表裡拿掉再叫 cancel()，被取消的工作（CANCELLED）就不會進可重取表
+  function drop(sub, reason) {
+    if (active.get(sub.id) !== sub) return;
+    active.delete(sub.id);
+    try { sub.job.cancel(); } catch { /* 已結束 */ }
+    log.info(`[imt-lite] ${ts()} 反白串流退出 reason=${reason} ${describe(sub)}`);
+    stopTimerIfIdle();
+  }
+
+  function settle(sub, outcome) {
+    if (closed || active.get(sub.id) !== sub) return; // 已退出：結果不保留
+    active.delete(sub.id);
+    const code = outcome.state === 'done' ? 'ok' : ((outcome.error && outcome.error.code) || 'ERROR');
+    if (code !== 'CANCELLED') {
+      kept.set(sub.id, { outcome, at: Date.now() });
+      while (kept.size > L.maxKept) kept.delete(kept.keys().next().value);
+    }
+    log.info(`[imt-lite] ${ts()} 反白串流結算 result=${code} ${describe(sub)}`);
+    stopTimerIfIdle();
+  }
+
+  function sweep() {
+    const now = Date.now();
+    for (const sub of [...active.values()]) {
+      if (now - sub.lastSeen > L.idleMs) drop(sub, 'idle');
+    }
+    for (const [id, k] of [...kept]) {
+      if (now - k.at > L.keepMs) kept.delete(id);
+    }
+    stopTimerIfIdle();
+  }
+
+  // 保留一個進行中的位置（滿了回 null）。回 { issue(job) → id, release() }，兩者只能擇一呼叫一次。
+  function reserve() {
+    if (closed || active.size + reserved >= L.maxActive) return null;
+    reserved += 1;
+    let used = false;
+    const take = () => {
+      if (used) return false;
+      used = true;
+      reserved -= 1;
+      return true;
+    };
+    return {
+      release: () => { take(); },
+      issue: (job) => {
+        if (!take()) throw new Error('這個位置已經用過了');
+        let id = randomId();
+        while (active.has(id) || kept.has(id)) id = randomId();
+        const now = Date.now();
+        const sub = { id, job, t0: now, lastSeen: now, polls: 0, firstPartialMs: null };
+        active.set(id, sub);
+        // 一定掛上兩個處理：取消、關機、失敗都會讓 promise 失敗
+        job.promise.then(
+          (value) => settle(sub, { state: 'done', value }),
+          (error) => settle(sub, { state: 'error', error }),
+        );
+        ensureTimer();
+        return id;
+      },
+    };
+  }
+
+  // 交件回應送完：過期時間從這裡重新起算
+  function arm(id) {
+    const sub = active.get(id);
+    if (sub) sub.lastSeen = Date.now();
+  }
+
+  // 回 { state:'pending', rev, text }｜{ state:'done', value }｜{ state:'error', error }｜{ state:'unknown' }
+  function poll(id) {
+    const sub = active.get(id);
+    if (sub) {
+      const now = Date.now();
+      sub.lastSeen = now;
+      sub.polls += 1;
+      let p = { rev: 0, text: null };
+      try { if (typeof sub.job.progress === 'function') p = sub.job.progress(); } catch { /* 當成沒有半截 */ }
+      const text = typeof p.text === 'string' && p.text !== '' ? p.text : null;
+      if (text !== null && sub.firstPartialMs === null) sub.firstPartialMs = now - sub.t0;
+      return { state: 'pending', rev: p.rev, text };
+    }
+    const k = kept.get(id);
+    if (k) return k.outcome;
+    return { state: 'unknown' };
+  }
+
+  // 取消（reason：cancel｜disconnect）。進行中的退出共用工作；已結算的從可重取表拿掉。回 true／false（認不認得）。
+  function cancel(id, reason = 'cancel') {
+    const sub = active.get(id);
+    if (sub) { drop(sub, reason); return true; }
+    if (kept.delete(id)) { stopTimerIfIdle(); return true; }
+    return false;
+  }
+
+  function close() {
+    closed = true;
+    if (timer) { clearInterval(timer); timer = null; }
+    for (const sub of active.values()) { try { sub.job.cancel(); } catch { /* 已結束 */ } }
+    active.clear();
+    kept.clear();
+  }
+
+  const stats = () => ({ active: active.size, reserved, kept: kept.size, timer: timer !== null });
+
+  return { reserve, arm, poll, cancel, close, stats, limits: L };
 }
 
 module.exports = {
@@ -396,4 +666,8 @@ module.exports = {
   validateSelectionOutput,
   publicError,
   translateSelection,
+  partialTranslation,
+  STREAM_LIMITS,
+  STREAM_ID_RE,
+  createSelectionStreams,
 };
