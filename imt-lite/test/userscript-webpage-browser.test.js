@@ -350,7 +350,10 @@ function makeEnv({
     // 第二個參數是偽元素（'::before'／'::after'／'::marker'）時只回 content（沒設＝none；::marker 沒設＝normal，和真瀏覽器一樣）。
     // SUMMARY 預設和真瀏覽器一樣是 list-item、disclosure-closed（三角形看得到）
     getComputedStyle: (el, pseudo) => (pseudo ? { content: (el.pseudo && el.pseudo[pseudo]) || (pseudo === '::marker' ? 'normal' : 'none') } : ((b) => ({
-      display: el.css.display || (el.tagName === 'SUMMARY' ? 'list-item' : 'block'), visibility: el.css.visibility || 'visible',
+      // css.displayWhenNext＝[class, display]：下一個兄弟元素有這個 class 時才套用的 display（模擬 h2:has(+ .edit-link)）
+      display: (el.css.displayWhenNext && el.nextSibling && el.nextSibling.nodeType === 1 && el.nextSibling.classList.contains(el.css.displayWhenNext[0])
+        ? el.css.displayWhenNext[1] : el.css.display) || (el.tagName === 'SUMMARY' ? 'list-item' : 'block'),
+      visibility: el.css.visibility || 'visible',
       listStyleType: el.css.listStyleType || (el.tagName === 'SUMMARY' ? 'disclosure-closed' : ''), listStyleImage: el.css.listStyleImage || 'none',
       width: boxPx(el, sizeKey(el, 'width'), 'auto', b), height: boxPx(el, sizeKey(el, 'height'), 'auto', b),
       fontSize: fontSizeOf(el), lineHeight: el.css.lineHeight || '24px',
@@ -603,8 +606,8 @@ function overrideRecord(secret, version) {
 }
 
 test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀 1 次（核對簽章），之後閒置不再讀、0 筆請求；CSP 擋動態執行時跑內建版也照常掛球', async () => {
-  const env = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.9.9') }), page: articlePage });
-  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.9.9']]);
+  const env = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.9.10') }), page: articlePage });
+  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.9.10']]);
   assert.equal(env.reads.token, 1, '啟動時讀 1 次');
   env.fireLoad();
   await settle(env);
@@ -614,7 +617,7 @@ test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀 1 次（�
   assert.equal(env.requests.length + env.updates.length + env.ticketReqs.length, 0);
   assert.ok(ballHost(env));
 
-  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.9.9') }), page: articlePage, evalBlocked: true });
+  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.9.10') }), page: articlePage, evalBlocked: true });
   assert.deepEqual(blocked.by('loader-fallback').map((d) => d.reason), ['eval-blocked']);
   assert.deepEqual(blocked.by('loader-boot').map((b) => b.mode), ['builtin']);
   assert.ok(ballHost(blocked), '內建版照常掛球');
@@ -4248,5 +4251,109 @@ test('0.9.8 驗收 B：展開／收合後藏法沒變 → 不重建譯文節點�
     assertSummaryTrOnly(env, 'p1', open ? '展開後' : '收合後');
     assert.equal(li.getAttribute('data-imt-tr-only'), '1');
   }
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 0.9.9：維基百科（MediaWiki）
+// ---------------------------------------------------------------------------
+
+test('0.9.9 不會呈現的元素（STYLE、LINK、SCRIPT、META、TEMPLATE、NOSCRIPT）跳過但不算 mixed：引用模板插的 <style>／<link> 不讓段落維持雙語；一般 display:none 的元素照舊雙語；雙語不變', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', { id: 'wk1' }, 'Signboards are ', h('a', { href: '/wiki/Board' }, 'boards'), ' used for display',
+        h('sup', { class: 'reference' }, h('a', { href: '#cite-1' }, '[1]')),
+        h('style', { css: { display: 'none' } }, '.mw-ref{color:red}'),
+        h('link', { rel: 'mw-deduplicated-inline-style', css: { display: 'none' } }),
+        h('script', { css: { display: 'none' } }, 'var x = 1;'), h('meta', { css: { display: 'none' } }),
+        h('template', { css: { display: 'none' } }, 'tpl'), h('noscript', { css: { display: 'none' } }, 'ns'),
+        ' in many shops.'),
+      h('p', { id: 'wk2' }, 'Shop signs come in many sizes', h('span', { css: { display: 'none' } }, 'hidden note'), ' and colors.')));
+  };
+  for (const displayMode of ['translation', 'dual']) {
+    const env = makeEnv({ gmStore: paired(), page });
+    const before = pageSnap(env);
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    assert.ok(sentTexts(env).includes('Signboards are boards used for display[1] in many shops.'), JSON.stringify(sentTexts(env)));
+    await answerAll(env);
+    const wk1 = byId(env, 'wk1');
+    assert.equal(wk1.classList.contains('imt-lite-src-hidden'), displayMode === 'translation', `${displayMode}：wk1 僅譯文整段藏`);
+    assert.ok(nextTr(wk1), `${displayMode}：wk1 譯文接在段落後面`);
+    assert.equal(byId(env, 'wk2').classList.contains('imt-lite-src-hidden'), false, `${displayMode}：wk2 有一般 display:none 的元素 → 照舊雙語`);
+    click(env);
+    await settle(env);
+    assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+test('0.9.9 標題整段藏（外掛式）時譯文沿用原文的計算後 display（inline 的 H2＋旁邊的 [編輯] 仍同一行）；block 的照舊；雙語不改', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('div', { class: 'mw-heading mw-heading2' }, h('h2', { id: 'hd1', css: { display: 'inline' } }, 'History of signboards'),
+        h('span', { id: 'ed1', class: 'mw-editsection' }, '[ ', h('a', { href: '?action=edit' }, 'edit'), ' ]')),
+      h('div', {}, h('h2', { id: 'hd2', css: { display: 'inline-block' } }, 'Materials and making')),
+      h('h2', { id: 'hd3' }, 'Regional differences')));
+  };
+  for (const displayMode of ['translation', 'dual']) {
+    const env = makeEnv({ gmStore: paired(), page });
+    const before = pageSnap(env);
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    await answerAll(env);
+    for (const [id, disp] of [['hd1', 'inline'], ['hd2', 'inline-block'], ['hd3', 'block']]) {
+      const hd = byId(env, id);
+      const t = nextTr(hd);
+      assert.ok(t, `${displayMode}／${id}：外掛式譯文接在標題後面`);
+      assert.equal(hd.classList.contains('imt-lite-src-hidden'), displayMode === 'translation');
+      if (displayMode === 'translation' && disp !== 'block') {
+        assert.equal(t.style.props.display, disp, `${id}：譯文 display 和原文一致`);
+        assert.equal(t.style.prio.display, 'important');
+        assert.equal(t.style.props['margin-top'], '0', `${id}：不留上邊距`);
+      } else {
+        assert.equal(t.style.props.display, undefined, `${displayMode}／${id}：不改 display`);
+      }
+    }
+    assert.equal(nextTr(byId(env, 'hd1')).nextSibling, byId(env, 'ed1'), `${displayMode}：[編輯] 緊接在譯文後面（同一個父元素）`);
+    click(env);
+    await settle(env);
+    assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+test('0.9.9 審查 #1：原文的 display 在插入譯文之前量（依兄弟的樣式，例如 h2:has(+ .edit-link)，插入後就不成立）', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {}, h('div', {},
+      h('h2', { id: 'hs1', css: { displayWhenNext: ['edit-link', 'inline'] } }, 'Signboard lighting history'),
+      h('span', { class: 'edit-link' }, h('a', { href: '?edit' }, 'edit')))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TR_ONLY);
+  await answerAll(env);
+  const t = nextTr(byId(env, 'hs1'));
+  assert.ok(t, '前提：外掛式譯文');
+  assert.equal(t.style.props.display, 'inline', '用插入前量到的 display');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.9.9 審查 #2：STYLE 等只有計算後 display 是 none 才不算 mixed；頁面把 STYLE 顯示出來（display:block）的照舊算 mixed（維持雙語）；內容一律不收進翻譯文字', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', { id: 'sv1' }, 'Try editing this rule ', h('style', { css: { display: 'block' } }, '.demo{color:red}'), ' to see the change.'),
+      h('p', { id: 'sv2' }, 'Hidden rules do not count ', h('style', { css: { display: 'none' } }, '.x{color:blue}'), ' here.')));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TR_ONLY);
+  const texts = sentTexts(env);
+  assert.ok(texts.includes('Try editing this rule to see the change.'), JSON.stringify(texts));
+  assert.equal(texts.some((s) => /color/.test(s)), false, 'STYLE 的內容不收');
+  await answerAll(env);
+  assert.equal(byId(env, 'sv1').classList.contains('imt-lite-src-hidden'), false, 'sv1：顯示出來的 STYLE → mixed、雙語');
+  assert.ok(nextTr(byId(env, 'sv1')));
+  assert.ok(byId(env, 'sv2').classList.contains('imt-lite-src-hidden'), 'sv2：看不到的 STYLE → 照常整段藏');
   assert.deepEqual(env.by('web-error'), []);
 });

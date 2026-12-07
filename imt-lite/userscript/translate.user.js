@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.9.8
+// @version      0.9.9
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.9.8';
+const VERSION = '0.9.9';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -7104,7 +7104,8 @@ const WEB_RETRY_MAX = 1;                   // 伺服器回報逾時（504／TIME
 
 // 強制略過的子樹（挑段落與擷取文字共用同一套）
 const WEB_SKIP_MEDIA = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'MATH', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO']);
-const WEB_SKIP_CODE = new Set(['PRE', 'KBD', 'SAMP', 'VAR']);
+const WEB_NO_RENDER = new Set(['STYLE', 'SCRIPT', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT']);
+const WEB_SKIP_CODE =new Set(['PRE', 'KBD', 'SAMP', 'VAR']);
 const WEB_SKIP_FORM = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
 const WEB_CONTROL_TAGS = new Set(['BUTTON']);   // 不略過，但出現在段落裡時僅譯文模式不隱藏原文
 const WEB_BLOCK_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'DD', 'DT', 'FIGCAPTION', 'CAPTION',
@@ -7541,7 +7542,8 @@ function startWebpage(diag, loaderHost) {
       if (tag === 'BR') { parts.push(' '); continue; }
       const why = skipOf(n);
       if (why) {
-        if (why !== 'own') { mixed = true; skipped.push(n); }
+        // 不會呈現的元素（引用模板插的 <style>／<link> 等，計算後 display:none）：整段藏也不影響它們，不算 mixed（內容照舊不收）
+        if (why !== 'own' && !(WEB_NO_RENDER.has(tag) && (computed(n) || {}).display === 'none')) { mixed = true; skipped.push(n); }
         continue;
       }
       if (landmark(n, tag, inSec, scope)) { mixed = true; skipped.push(n); continue; }
@@ -7664,6 +7666,7 @@ function startWebpage(diag, loaderHost) {
     const plan = effectivePlan(P, x, null);
     const part = plan && plan !== 'whole' ? plan : null;
     const inside = part ? true : insideMode(P);
+    let elDisp = '';
     const tr = doc.createElement(inside ? 'span' : 'div');
     tr.className = 'imt-lite-tr';
     tr.setAttribute('data-imt-tr', '1');
@@ -7692,6 +7695,7 @@ function startWebpage(diag, loaderHost) {
       }
       const color = trColorFor(src, scs, P.el.parentNode);
       if (color) tr.style.setProperty('color', color);
+      elDisp = String((cs && cs.display) || '');   // 插入譯文前讀（依兄弟的樣式插入後就變了）
       P.el.insertAdjacentElement('afterend', tr);
     } else {
       // 內嵌式譯文在段落裡、沿用段落的字色：帶字的元素不是段落自己時，照對比寫入它的字色
@@ -7718,6 +7722,11 @@ function startWebpage(diag, loaderHost) {
       }
     } else if (plan === 'whole') {
       if (!inside) {
+        // 譯文佔原文的位置：原文不是 block（inline 的標題旁有 [編輯] 等）時沿用它（插入前量）的 display，不留上邊距
+        if (elDisp && !/^(block|none|contents)$/.test(elDisp)) {
+          tr.style.setProperty('display', elDisp, 'important');
+          tr.style.setProperty('margin-top', '0', 'important');
+        }
         P.el.classList.add('imt-lite-src-hidden');
       } else {
         // 父層字級暫設 0 藏掉原文的文字節點，譯文還原成帶字元素量到的字級與行高；不搬動、不刪改任何原文節點
