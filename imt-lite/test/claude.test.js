@@ -143,6 +143,55 @@ test('連續兩次非 JSON → INVALID_MODEL_JSON，只啟動 2 次', async () =
   assert.equal(readLaunches(logFile).length, 2);
 });
 
+// 失敗分類只給 log 用：固定字樣＋長度，不帶任何模型輸出
+test('classifyInvalidJson：empty／extra_text／truncated／other 四類＋原字串長度；壞輸入不拋例外', () => {
+  const { classifyInvalidJson } = claude;
+  const cases = [
+    [undefined, 'empty', 0], [null, 'empty', 0], [42, 'empty', 0], [{}, 'empty', 0], ['', 'empty', 0], ['   \n ', 'empty', 5], ['```json\n```', 'empty', 11],
+    ['Here is the JSON: {"items":[]}', 'extra_text', 30], ['{"items":[]}\n以上是翻譯。', 'extra_text', 19], ['[1,2] trailing', 'extra_text', 14],
+    ['```json\n{"a":1}\n``` 補充', 'extra_text', 22],
+    ['{"items":[{"id":"p0","text":"abc', 'truncated', 32], ['{"items":[{"id":"p0","text":"a}"}', 'truncated', 33], ['[1, [2', 'truncated', 6],
+    ['{"s":"\\"}"', 'truncated', 10],
+    ['還是不是 JSON', 'other', 9], ['{"a":1,}', 'other', 8], ['{"a" 1}', 'other', 7],
+  ];
+  for (const [raw, kind, len] of cases) {
+    assert.deepEqual(classifyInvalidJson(raw), { kind, len }, JSON.stringify(raw));
+  }
+  const evil = { toString() { throw new Error('boom'); } };
+  assert.deepEqual(classifyInvalidJson(evil), { kind: 'empty', len: 0 });
+});
+
+test('審查 #5 classifyInvalidJson：括號配錯（收尾和開頭不是一對）歸 other，不當成被截斷；配對正確的截斷、多餘文字照舊', () => {
+  const { classifyInvalidJson } = claude;
+  for (const raw of ['{"a":[} junk', '[1}', '{"a":1]', '{"a":[1,2}]', '[{]}']) {
+    assert.equal(classifyInvalidJson(raw).kind, 'other', raw);
+  }
+  assert.equal(classifyInvalidJson('{"a":[1,{"b":"]}"').kind, 'truncated', '字串裡的括號不算');
+  assert.equal(classifyInvalidJson('{"a":[1]} tail').kind, 'extra_text');
+  assert.equal(classifyInvalidJson('{"a":[1]').kind, 'truncated');
+});
+
+test('INVALID_MODEL_JSON 的錯誤多帶 jsonDiag（最後一次）與 jsonDiags（每次）：只有分類與長度；代碼、狀態、訊息、retried 照舊；其他錯誤不帶', async () => {
+  const { p } = run('bad-always');
+  await assert.rejects(p, (e) => {
+    assert.equal(e.code, 'INVALID_MODEL_JSON');
+    assert.equal(e.status, 502);
+    assert.equal(e.retried, true);
+    assert.match(e.message, /^重試後仍失敗：模型回覆不是合法 JSON/);
+    assert.deepEqual(e.jsonDiag, { kind: 'other', len: 9 });
+    assert.deepEqual(e.jsonDiags, [{ kind: 'other', len: 9 }, { kind: 'other', len: 9 }]);
+    return true;
+  });
+  const t = run('bad-text-always', { env: { FAKE_CLAUDE_BAD_TEXT: '{"cues":[{"id":"1","text":"QZTRUNC' } });
+  await assert.rejects(t.p, (e) => {
+    assert.deepEqual(e.jsonDiags, [{ kind: 'truncated', len: 34 }, { kind: 'truncated', len: 34 }]);
+    assert.ok(!JSON.stringify({ d: e.jsonDiag, ds: e.jsonDiags }).includes('QZTRUNC'));
+    return true;
+  });
+  const s = run('schema-always');
+  await assert.rejects(s.p, (e) => e.code === 'SCHEMA_MISMATCH' && e.jsonDiag === undefined && e.jsonDiags === undefined);
+});
+
 test('id 不符 → 重試成功；連續不符 → SCHEMA_MISMATCH', async () => {
   const ok = run('schema-once');
   const res = await ok.p;

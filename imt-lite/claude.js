@@ -482,6 +482,44 @@ function stripFence(text) {
   return String(text).trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
 }
 
+// INVALID_MODEL_JSON 的失敗分類（只給 log 診斷用；不修補、不擷取，結果不影響流程）。
+// 回 { kind, len }：kind 只會是 'empty'｜'extra_text'｜'truncated'｜'other'，len 是原字串長度。
+//   empty：不是字串，或去圍欄、去空白後是空的
+//   extra_text：JSON 前面有多餘文字（開頭不是 { 或 [ 但後面有），或括號已閉合後面還有文字
+//   truncated：開頭是 { 或 [，到結尾還在字串裡或括號沒閉合
+//   other：其餘（不含括號的純文字、括號閉合但裡面語法錯）
+// 各模組共用的 interpretExit 會呼叫：任何輸入都不拋例外。
+function classifyInvalidJson(raw) {
+  if (typeof raw !== 'string') return { kind: 'empty', len: 0 };
+  const len = raw.length;
+  try {
+    const t = stripFence(raw).trim();
+    if (t === '') return { kind: 'empty', len };
+    if (t[0] !== '{' && t[0] !== '[') return { kind: /[{[]/.test(t) ? 'extra_text' : 'other', len };
+    const stack = [];   // 還沒閉合的開頭括號；收尾和堆疊頂端不是一對 → 括號配錯（other）
+    let inStr = false;
+    let esc = false;
+    for (let i = 0; i < t.length; i++) {
+      const c = t[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') inStr = true;
+      else if (c === '{' || c === '[') stack.push(c);
+      else if (c === '}' || c === ']') {
+        if (stack.pop() !== (c === '}' ? '{' : '[')) return { kind: 'other', len };
+        if (stack.length === 0) return { kind: t.slice(i + 1).trim() ? 'extra_text' : 'other', len };
+      }
+    }
+    return { kind: 'truncated', len };
+  } catch {
+    return { kind: 'other', len };
+  }
+}
+
 // 重試提示用的固定說明。重試提示在 </input> 之外（指示區），模型的壞輸出可能是照抄的網頁文字，
 // 所以不帶 JSON.parse 的錯誤訊息（它會引用一小段被拒絕的文字），也不帶任何模型輸出。
 const RETRY_HINT_NO_CONTENT = '模型沒有回傳任何內容';
@@ -514,13 +552,13 @@ function interpretExit(r, validate) {
   if (data === undefined || data === null) {
     if (typeof envelope.result !== 'string') {
       return { ok: false, retryable: true, code: 'INVALID_MODEL_JSON', envelope,
-        message: '模型沒有回傳任何內容', retryHint: RETRY_HINT_NO_CONTENT };
+        message: '模型沒有回傳任何內容', retryHint: RETRY_HINT_NO_CONTENT, jsonDiag: classifyInvalidJson(envelope.result) };
     }
     try {
       data = JSON.parse(stripFence(envelope.result));
     } catch (e) {
       return { ok: false, retryable: true, code: 'INVALID_MODEL_JSON', envelope,
-        message: `模型回覆不是合法 JSON（${e.message}）`, retryHint: RETRY_HINT_INVALID_JSON };
+        message: `模型回覆不是合法 JSON（${e.message}）`, retryHint: RETRY_HINT_INVALID_JSON, jsonDiag: classifyInvalidJson(envelope.result) };
     }
   }
   if (validate) {
@@ -559,6 +597,7 @@ async function runClaudeJson({
 
   let currentPrompt = prompt;
   let lastFailure = null;
+  const jsonDiags = [];   // 每次 INVALID_MODEL_JSON 的分類＋長度（只給 log 診斷，不含內容）
   for (let attempt = 1; attempt <= 2; attempt++) {
     const retried = attempt === 2;
     const remaining = deadline - Date.now();
@@ -591,9 +630,12 @@ async function runClaudeJson({
     }
     if (!outcome.retryable) throw new ClaudeError(outcome.code, outcome.message, { retried });
     lastFailure = outcome;
+    if (outcome.code === 'INVALID_MODEL_JSON') jsonDiags.push(outcome.jsonDiag);
     currentPrompt = retryPrompt(prompt, outcome.retryHint);
   }
-  throw new ClaudeError(lastFailure.code, `重試後仍失敗：${lastFailure.message}`, { retried: true });
+  const extra = { retried: true };
+  if (lastFailure.code === 'INVALID_MODEL_JSON') Object.assign(extra, { jsonDiag: lastFailure.jsonDiag, jsonDiags });
+  throw new ClaudeError(lastFailure.code, `重試後仍失敗：${lastFailure.message}`, extra);
 }
 
 // ---------------------------------------------------------------------------
@@ -725,4 +767,5 @@ module.exports = {
   ISOLATION_REASON_CODES,
   checkIsolation,
   stripFence,
+  classifyInvalidJson,
 };

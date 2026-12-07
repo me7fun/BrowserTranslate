@@ -306,6 +306,10 @@ function makeEnv({
     getComputedStyle: (el) => ({
       display: el.css.display || 'block', visibility: el.css.visibility || 'visible',
       fontSize: el.css.fontSize || '16px', lineHeight: el.css.lineHeight || '24px',
+      // 文字樣式（外掛式譯文要沿用原文的）：沒設回空字串
+      color: el.css.color || '', fontWeight: el.css.fontWeight || '', textAlign: el.css.textAlign || '',
+      letterSpacing: el.css.letterSpacing || '', fontFamily: el.css.fontFamily || '',
+      backgroundColor: el.css.backgroundColor || 'rgba(0, 0, 0, 0)', backgroundImage: el.css.backgroundImage || 'none',
     }),
     location: loc,
     navigator: { language: 'zh-TW' },
@@ -1617,4 +1621,441 @@ test('被 pump 改回閒置的段落：沒放回 → 變動合併後清掉、捲
   await settle(s2.env);
   await answerAll(s2.env);
   assert.equal(nextTr(s2.el) && nextTr(s2.el).textContent, '譯:Changed while detached text', '最後寫回的是新文字的譯文');
+});
+
+// ---------------------------------------------------------------------------
+// 其他網站實測的修正：F1 外掛式譯文沿用原文的文字樣式、F3 譯文和原文相同不顯示、
+// F2 表單按鈕文字（同層有區塊）、F4(b) INVALID_MODEL_JSON 拆成單段重送
+// ---------------------------------------------------------------------------
+
+// NHK 首頁的形狀：body 黑底黑字；頭條 <p> 自己設近白、22px、700，父層 <a> 是黑色 16px 400
+function nhkPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.css.color = 'rgb(0, 0, 0)';
+  dom.body.appendChild(h('main', {},
+    h('a', { href: '#', css: { color: 'rgb(0, 0, 0)', fontSize: '16px', fontWeight: '400' } },
+      h('p', { id: 'head', css: { color: 'rgb(240, 240, 240)', fontSize: '22px', fontWeight: '700', lineHeight: '27.5px', textAlign: 'center',
+        letterSpacing: '-0.05em', fontFamily: '"NHK Sans", sans-serif' } }, 'Headline of the top news story')),
+    h('p', { id: 'grad', css: { color: 'rgba(0, 0, 0, 0)', fontSize: '30px', fontWeight: '800' } }, 'Gradient text headline here'),
+    h('p', { id: 'clear', css: { color: 'transparent' } }, 'Another transparent headline'),
+    h('ul', {}, h('li', { id: 'nli', css: { color: 'rgb(250, 250, 250)', fontWeight: '700' } }, 'List item headline text')),
+  ));
+}
+
+test('F1 外掛式譯文沿用原文量到的文字色、字級、粗細、行高、對齊（不帶字型與字距）；兩種顯示模式都一樣；透明色不帶；內嵌式不走這條；還原無殘留', async () => {
+  for (const displayMode of ['dual', 'translation']) {
+    const env = makeEnv({ gmStore: paired(), page: nhkPage });
+    const before = pageSnap(env);
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    await answerAll(env);
+    const head = byId(env, 'head');
+    const t = nextTr(head);
+    assert.ok(t, `${displayMode}：譯文接在 <p> 後面`);
+    const s = t.style.props;
+    assert.deepEqual([s.color, s['font-size'], s['font-weight'], s['line-height'], s['text-align']],
+      ['rgb(240, 240, 240)', '22px', '700', '27.5px', 'center'], `${displayMode}：${JSON.stringify(s)}`);
+    assert.equal(s['font-family'], undefined, '不帶原文字型');
+    assert.equal(s['letter-spacing'], undefined, '不帶字距');
+    assert.equal(head.classList.contains('imt-lite-src-hidden'), displayMode === 'translation');
+    // 透明色（漸層字常見寫法）：不帶 color，其餘照帶
+    for (const id of ['grad', 'clear']) {
+      const g = nextTr(byId(env, id)).style.props;
+      assert.equal(g.color, undefined, `${id}：透明色不帶`);
+      assert.equal(g['font-size'], id === 'grad' ? '30px' : '16px');
+    }
+    // 內嵌式（LI）：不帶文字色與粗細（樣式本來就繼承 LI）
+    const li = trOf(byId(env, 'nli')).style.props;
+    assert.equal(li.color, undefined);
+    assert.equal(li['font-weight'], undefined);
+    click(env);   // 還原
+    await settle(env);
+    assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
+  }
+  // 目標語言日文：日文字型照設、不被蓋掉，同時拿到文字色
+  const ja = makeEnv({ gmStore: paired(), page: nhkPage });
+  await trigger(ja, SETTINGS({ general: { targetLang: 'ja' } }));
+  await answerAll(ja);
+  const jt = nextTr(byId(ja, 'head')).style.props;
+  assert.equal(jt['font-family'], us.fontFamilyFor('ja'));
+  assert.equal(jt.color, 'rgb(240, 240, 240)');
+});
+
+// 譯文和原文相同（品牌名、縮寫）：伺服器原樣回傳（前後可能多空白）
+const sameEcho = (rec) => ({ items: rec.body.items.map((it) => ({ id: it.id, text: /^(Steam Deck OLED|Monster Hunter Wilds)$/.test(it.text) ? `  ${it.text}  ` : `譯:${it.text}` })) });
+
+test('F3 譯文和原文相同：不插譯文、不藏原文（外掛式與內嵌式、兩種顯示模式）；對照表照寫，還原再點不重送；之後文字被改照常重翻並顯示', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', { id: 'same' }, 'Steam Deck OLED'),
+      h('ul', {}, h('li', { id: 'sameli' }, 'Monster Hunter Wilds')),
+      h('p', { id: 'diff' }, 'A normal sentence to translate'),
+    ));
+  };
+  for (const displayMode of ['dual', 'translation']) {
+    const env = makeEnv({ gmStore: paired(), page });
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    assert.deepEqual(sentTexts(env).sort(), ['A normal sentence to translate', 'Monster Hunter Wilds', 'Steam Deck OLED'], '前提：三段都有送出');
+    await answerAll(env, sameEcho);
+    const same = byId(env, 'same');
+    const li = byId(env, 'sameli');
+    assert.equal(nextTr(same), null, `${displayMode}：外掛式不插譯文`);
+    assert.equal(trOf(li), null, `${displayMode}：內嵌式不插譯文`);
+    assert.equal(same.classList.contains('imt-lite-src-hidden'), false, '不藏原文');
+    assert.equal(li.getAttribute('data-imt-tr-only'), null, '不藏原文');
+    assert.equal(nextTr(byId(env, 'diff')).textContent, '譯:A normal sentence to translate', '其他段落照常');
+    assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 1);
+    assert.deepEqual(env.by('web-batch').map((b) => [b.ok, b.items, b.written]), [[true, 3, 1]], '寫進頁面的只算 1 段');
+    // 不會再排進待翻：捲動、變動合併都不重送
+    const n = env.syncs().length;
+    env.ioFire();
+    for (let i = 0; i < 3; i++) await settle(env);
+    assert.equal(env.syncs().length, n, '標成完成、不再送');
+    // 還原再點：對照表立即重現，不發請求、仍不插譯文
+    click(env);
+    await settle(env);
+    click(env);
+    await settle(env);
+    assert.equal(env.syncs().length, n, '還原再點不重送');
+    assert.equal(nextTr(byId(env, 'same')), null);
+    assert.ok(nextTr(byId(env, 'diff')), '其他段落立即重現');
+    // 網頁之後把文字改掉：照常重翻並顯示
+    byId(env, 'same').childNodes[0].nodeValue = 'Steam Deck OLED is now on sale';
+    await settle(env);
+    const re = env.live();
+    assert.deepEqual(re.map((r) => r.body.items.map((it) => it.text)), [['Steam Deck OLED is now on sale']]);
+    await answerAll(env, sameEcho);
+    assert.equal(nextTr(byId(env, 'same')).textContent, '譯:Steam Deck OLED is now on sale');
+    assert.equal(byId(env, 'same').classList.contains('imt-lite-src-hidden'), displayMode === 'translation');
+  }
+});
+
+// CAPCOM 商店首頁的按鈕形狀（37 顆裡 32 顆）：外層 flex DIV 只有 FORM；FORM 裡同層有一個有文字的 DIV；
+// 按鈕文字在 BUTTON 裡的 SPAN（不是 BUTTON 的直接文字節點）
+function capcomForm(h, n) {
+  return h('div', { css: { display: 'flex' } },
+    h('form', {},
+      h('input', { type: 'hidden', name: 'a' }), h('input', { type: 'hidden', name: 'b' }), h('input', { type: 'hidden', name: 'c' }),
+      h('div', { id: `info${n}` }, `ダウンロード版の商品説明${n}`),
+      h('button', { id: `btn${n}`, type: 'submit', disabled: '', css: { display: 'flex' } },
+        h('span', {}, h('svg', {}, h('path', {}))),
+        h('span', { css: { display: 'block' } }, 'カートに追加する')),
+      h('input', { type: 'hidden', name: 'd' }), h('input', { type: 'hidden', name: 'e' })));
+}
+
+test('F2 表單按鈕：外層區塊因為同層有區塊文字而不收時，按鈕自己當一段（內嵌、僅譯文模式也不藏原文）；整段收的 <p> 裡的按鈕不另外收；還原無殘留', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'ja');
+    dom.body.appendChild(h('main', {},
+      capcomForm(h, 1),
+      capcomForm(h, 2),
+      h('p', { id: 'inline', lang: 'en' }, 'Click ', h('button', { id: 'save' }, 'Save'), ' to continue'),
+    ));
+  };
+  for (const displayMode of ['dual', 'translation']) {
+    const env = makeEnv({ gmStore: paired(), page });
+    const before = pageSnap(env);
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    const texts = sentTexts(env);
+    assert.deepEqual([env.by('web-scan')[0].found, env.by('web-scan')[0].skipped], [5, 0], `挑段落這一關就要挑到兩顆按鈕：${JSON.stringify(env.by('web-scan'))}`);
+    assert.ok(texts.includes('ダウンロード版の商品説明1'), `對照：同層有文字的 DIV 照送：${JSON.stringify(texts)}`);
+    assert.equal(texts.filter((t) => t === 'カートに追加する').length, 2, `兩顆按鈕的文字都送：${JSON.stringify(texts)}`);
+    assert.equal(texts.filter((t) => /Save/.test(t)).length, 1, '行內按鈕只出現一次');
+    assert.ok(texts.includes('Click Save to continue'), '行內按鈕的 <p> 維持整段一起翻');
+    await answerAll(env);
+    for (const n of [1, 2]) {
+      const btn = byId(env, `btn${n}`);
+      const t = trOf(btn);
+      assert.ok(t, `${displayMode}：譯文放在按鈕裡`);
+      assert.equal(t.tagName, 'SPAN');
+      assert.equal(t.textContent, '譯:カートに追加する');
+      assert.equal(btn.getAttribute('data-imt-tr-only'), null, '僅譯文模式也不把按鈕字級設 0');
+      assert.equal(btn.classList.contains('imt-lite-src-hidden'), false, '不藏按鈕');
+    }
+    assert.equal(trOf(byId(env, 'save')), null, '行內按鈕不另外插譯文');
+    assert.ok(nextTr(byId(env, 'inline')));
+    click(env);   // 還原
+    await settle(env);
+    assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
+  }
+});
+
+const BAD_JSON = { error: { code: 'INVALID_MODEL_JSON', message: 'x' } };
+const itemsOf = (r) => r.body.items.map((it) => it.text);
+
+test('F4(b) 一批多段回 INVALID_MODEL_JSON → 拆成單段各自重送（遵守在飛上限）；拆出來的單段再回 INVALID_MODEL_JSON 就略過、不再拆；其餘照常寫入', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(3) });
+  await trigger(env);
+  const [whole] = env.live();
+  assert.equal(whole.body.items.length, 3, '前提：3 段一批');
+  reply(whole, 502, BAD_JSON);
+  await settle(env);
+  let live = env.live();
+  assert.equal(live.length, 2, '在飛上限 2：先送 2 段');
+  assert.deepEqual(live.map(itemsOf), [[whole.body.items[0].text], [whole.body.items[1].text]], '依原順序、各一段');
+  assert.deepEqual(env.by('web-batch').map((b) => [b.action, b.splitCount, b.code]), [['split', 3, 'INVALID_MODEL_JSON']]);
+  reply(live[0], 200, echo(live[0]));
+  reply(live[1], 502, BAD_JSON);
+  await settle(env);
+  live = env.live();
+  assert.deepEqual(live.map(itemsOf), [[whole.body.items[2].text]], '第 3 段有空位才送；失敗的單段不重送');
+  reply(live[0], 200, echo(live[0]));
+  await settle(env);
+  for (let i = 0; i < 3; i++) await settle(env);
+  assert.equal(env.syncs().length, 4, '1 批＋3 段，沒有多送');
+  assert.ok(nextTr(byId(env, 'm0')));
+  assert.equal(nextTr(byId(env, 'm1')), null, '再失敗的那段保留原文');
+  assert.ok(nextTr(byId(env, 'm2')));
+  assert.deepEqual(env.by('web-batch').map((b) => b.action || (b.ok ? 'ok' : '')), ['split', 'ok', 'skip', 'ok']);
+
+  // 原本就是 1 段：不拆、不重送
+  const one = makeEnv({ gmStore: paired(), page: manyPage(1) });
+  await trigger(one);
+  reply(one.live()[0], 502, BAD_JSON);
+  for (let i = 0; i < 3; i++) await settle(one);
+  assert.equal(one.syncs().length, 1);
+  assert.deepEqual(one.by('web-batch').map((b) => b.action), ['skip']);
+
+  // SCHEMA_MISMATCH（3 段一批）：不拆
+  const sm = makeEnv({ gmStore: paired(), page: manyPage(3) });
+  await trigger(sm);
+  reply(sm.live()[0], 502, { error: { code: 'SCHEMA_MISMATCH', message: 'x' } });
+  for (let i = 0; i < 3; i++) await settle(sm);
+  assert.equal(sm.syncs().length, 1);
+  assert.deepEqual(sm.by('web-batch').map((b) => b.action), ['skip']);
+});
+
+test('F4(b) 拆出來的單段：逾時照既有規則重試 1 次，之後回 INVALID_MODEL_JSON 略過、不再拆；拆批進行中按還原 → 在飛的取消、排隊的不送、晚到不寫入', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(2) });
+  await trigger(env);
+  reply(env.live()[0], 502, BAD_JSON);
+  await settle(env);
+  let live = env.live();
+  assert.equal(live.length, 2);
+  reply(live[0], 504, { error: { code: 'TIMEOUT', message: 'x' } });
+  reply(live[1], 200, echo(live[1]));
+  await settle(env);
+  env.clock.runTimers(3000);
+  await settle(env);
+  live = env.live();
+  assert.equal(live.length, 1, '逾時的單段重試 1 次');
+  assert.equal(live[0].body.items.length, 1);
+  reply(live[0], 502, BAD_JSON);
+  for (let i = 0; i < 3; i++) await settle(env);
+  assert.equal(env.live().length, 0, '不再拆、不再重問');
+  assert.deepEqual(env.by('web-batch').map((b) => b.action || 'ok'), ['split', 'retry', 'ok', 'skip']);
+
+  // 拆批進行中按還原
+  const r = makeEnv({ gmStore: paired(), page: manyPage(3) });
+  const before = pageSnap(r);
+  await trigger(r);
+  reply(r.live()[0], 502, BAD_JSON);
+  await settle(r);
+  const inflight = r.live();
+  assert.equal(inflight.length, 2);
+  click(r);   // 還原
+  await settle(r);
+  assert.ok(inflight.every((x) => x.aborted), '在飛的單段被取消');
+  const n = r.syncs().length;
+  for (let i = 0; i < 3; i++) await settle(r);
+  assert.equal(r.syncs().length, n, '排隊中的單段不送');
+  assert.equal(pageSnap(r), before);
+});
+
+test('F4(b) 換頁之後舊批次才回 INVALID_MODEL_JSON：先照換頁處理，不拆、不送任何舊頁段落', async () => {
+  for (const continuous of [false, true]) {
+    const env = makeEnv({ gmStore: paired(), page: manyPage(3) });
+    await trigger(env, SETTINGS({ webpage: { continuous } }));
+    const [old] = env.live();
+    // pushState 換頁：不發事件、不動 DOM、不跑計時器，直接讓舊批次回來（拆批分支是第一個發現換頁的地方）
+    env.loc.href = 'https://example.com/next';
+    env.loc.pathname = '/next';
+    reply(old, 502, BAD_JSON);
+    await flush();
+    await flush();
+    assert.equal(env.by('web-nav').length, 1, `${continuous}：拆批前先發現換頁`);
+    assert.ok(!env.by('web-batch').some((b) => b.action === 'split'), '不拆');
+    await settle(env);
+    if (!continuous) {
+      assert.equal(env.syncs().length, 1, '連續翻譯關：切回原文，不送任何段落');
+      assert.deepEqual(env.by('web-restore').map((d) => d.why), ['nav']);
+    } else {
+      const fresh = env.syncs().slice(1);
+      assert.deepEqual(fresh.map((x) => x.body.items.length), [3], '連續翻譯開：新頁重新掃描、整批送一次（不是舊批次拆出來的單段）');
+    }
+  }
+});
+
+test('F4(b) 每頁用量上限暫停期間才回 INVALID_MODEL_JSON：拆出來的單段不送出；使用者再點繼續後先送這些單段', async () => {
+  const page = (h, dom) => {
+    const main = h('main', {});
+    for (let i = 0; i < 60; i++) main.appendChild(h('p', {}, `Paragraph ${String(i).padStart(2, '0')} ${'word '.repeat(388)}`));
+    dom.body.appendChild(main);
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, SETTINGS({ webpage: { translateToBottom: true } }));
+  const held = env.live()[0];
+  assert.equal(held.body.items.length, 2, '前提：2 段一批');
+  for (let i = 0; i < 50; i++) {
+    const others = env.live().filter((r) => r !== held);
+    if (!others.length) break;
+    for (const r of others) reply(r, 200, echo(r));
+    await settle(env);
+  }
+  assert.equal(env.by('web-budget')[0].paused, true, '已暫停');
+  const n = env.syncs().length;
+  reply(held, 502, BAD_JSON);
+  await settle(env);
+  assert.deepEqual(env.by('web-batch').filter((b) => b.action === 'split').map((b) => b.splitCount), [2]);
+  assert.equal(env.syncs().length, n, '暫停期間拆出來的單段不送出');
+  click(env);   // 繼續
+  await settle(env);
+  const next = env.live();
+  assert.deepEqual(next.slice(0, 2).map(itemsOf), held.body.items.map((it) => [it.text]), '繼續後先送拆出來的單段');
+});
+
+// ---------------------------------------------------------------------------
+// Codex 審查 5 點：#1 拆批前核對文字、#2 原文自己有背景不帶字色、#3 容器接手後丟掉按鈕段落
+// ---------------------------------------------------------------------------
+
+test('審查 #1 拆批時段落文字已被網頁改掉：不送舊文字、不拿舊文字查對照表；照「內容已變」重翻新文字', async () => {
+  // (a) 沒命中對照表：舊文字不重送
+  const env = makeEnv({ gmStore: paired(), page: manyPage(3) });
+  await trigger(env);
+  const [whole] = env.live();
+  const oldText = whole.body.items[1].text;
+  byId(env, 'm1').childNodes[0].nodeValue = 'Rewritten by the site while sending';
+  await settle(env);   // 變動合併：送出中的段落先跳過
+  reply(whole, 502, BAD_JSON);
+  await settle(env);
+  await answerAll(env);
+  const after = env.syncs().slice(1).flatMap(itemsOf);
+  assert.ok(!after.includes(oldText), `舊文字不重送：${JSON.stringify(after)}`);
+  assert.ok(after.includes('Rewritten by the site while sending'), '新文字照送');
+  assert.equal(nextTr(byId(env, 'm1')).textContent, '譯:Rewritten by the site while sending');
+});
+
+test('審查 #1 (b) 拆批時段落文字已被改、舊文字在對照表裡（另一批剛翻好同一句）：不貼舊文字的譯文', async () => {
+  const page = (h, dom) => {
+    const main = h('main', {});
+    for (let i = 0; i < 22; i++) main.appendChild(h('p', { id: `q${i}` }, i === 20 ? 'Short paragraph number 0 here' : `Short paragraph number ${i} here`));
+    dom.body.appendChild(main);
+  };
+  const m = makeEnv({ gmStore: paired(), page });
+  await trigger(m);
+  const [a, b] = m.live();
+  assert.deepEqual([a.body.items.length, b.body.items.length], [20, 2], '前提：20＋2 兩批，第二批的第一段和第一批的第一段同一句');
+  byId(m, 'q20').childNodes[0].nodeValue = 'Changed text for paragraph twenty';
+  await settle(m);
+  reply(a, 200, echo(a));   // 對照表有了舊文字的譯文
+  await settle(m);
+  reply(b, 502, BAD_JSON);
+  await settle(m);
+  await answerAll(m);
+  assert.equal(nextTr(byId(m, 'q20')).textContent, '譯:Changed text for paragraph twenty', '不是舊文字的譯文');
+});
+
+test('審查 #2 原文段落自己有背景（不透明底色或背景圖）：外掛式譯文不帶字色（照父層），其餘四項照帶；透明底色照帶字色', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', { id: 'dark', css: { backgroundColor: 'rgb(0, 0, 80)', color: 'rgb(255, 255, 255)', fontSize: '20px', fontWeight: '700' } }, 'White text on its own dark box'),
+      h('p', { id: 'img', css: { backgroundImage: 'linear-gradient(red, blue)', color: 'rgb(255, 255, 255)', fontSize: '18px' } }, 'White text on a gradient image'),
+      h('p', { id: 'clearbg', css: { backgroundColor: 'rgba(0, 0, 80, 0)', color: 'rgb(200, 0, 0)' } }, 'Red text without own background'),
+    ));
+  };
+  for (const displayMode of ['dual', 'translation']) {
+    const env = makeEnv({ gmStore: paired(), page });
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    await answerAll(env);
+    const d = nextTr(byId(env, 'dark')).style.props;
+    assert.equal(d.color, undefined, `${displayMode}：有底色 → 不帶白字`);
+    assert.deepEqual([d['font-size'], d['font-weight']], ['20px', '700'], '其餘照帶');
+    const i = nextTr(byId(env, 'img')).style.props;
+    assert.equal(i.color, undefined, `${displayMode}：有背景圖 → 不帶白字`);
+    assert.equal(i['font-size'], '18px');
+    assert.equal(nextTr(byId(env, 'clearbg')).style.props.color, 'rgb(200, 0, 0)', '透明底色：照帶字色');
+  }
+});
+
+test('審查 #3 按鈕已單獨成段後，網頁把同層的區塊換成行內文字、外層區塊被收成一段：丟掉按鈕段落與它的譯文，按鈕文字只翻一次', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'ja');
+    dom.body.appendChild(h('main', {}, capcomForm(h, 1)));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  await answerAll(env);
+  const btn = byId(env, 'btn1');
+  assert.ok(trOf(btn), '前提：按鈕先單獨翻好');
+  // 網頁把有文字的 DIV 換成行內 SPAN（按鈕留著）→ 外層 flex DIV 變成「有文字、沒有區塊」
+  const info = byId(env, 'info1');
+  const form = info.parentNode;
+  form.insertBefore(env.h('span', { id: 'inl' }, '数量限定の新しい説明'), info);
+  info.remove();
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  await answerAll(env);
+  const outer = form.parentNode;
+  assert.ok(nextTr(outer) || trOf(outer), '外層區塊收成一段、有譯文');
+  assert.equal(trOf(btn), null, '舊的按鈕譯文拿掉');
+  const trs = env.dom.document.querySelectorAll('[data-imt-tr]').map((t) => t.textContent);
+  assert.equal(trs.filter((t) => t.includes('カートに追加する')).length, 1, `按鈕文字只出現在一段譯文裡：${JSON.stringify(trs)}`);
+  // 之後按鈕文字被改：不會再把按鈕單獨送出
+  const n = env.syncs().length;
+  btn.children[1].childNodes[0].nodeValue = '予約する';
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  const sent = env.syncs().slice(n).flatMap(itemsOf);
+  assert.ok(!sent.includes('予約する'), `按鈕不再單獨送：${JSON.stringify(sent)}`);
+});
+
+// ---------------------------------------------------------------------------
+// Codex 驗收 2 點：外層被略過時不丟按鈕段落；父層字色透明時有背景仍帶字色
+// ---------------------------------------------------------------------------
+
+test('驗收 #1 外層區塊被收成一段但被略過（太長）：不丟底下已翻好的按鈕段落與譯文', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'ja');
+    dom.body.appendChild(h('main', {}, capcomForm(h, 1)));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  await answerAll(env);
+  const btn = byId(env, 'btn1');
+  assert.ok(trOf(btn), '前提：按鈕先單獨翻好');
+  const info = byId(env, 'info1');
+  const form = info.parentNode;
+  form.insertBefore(env.h('span', {}, 'あいう'.repeat(1400)), info);   // 換成超過 4000 字的行內文字
+  info.remove();
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  await answerAll(env);
+  assert.equal(nextTr(form.parentNode), null, '前提：外層太長、不翻');
+  assert.ok(trOf(btn), '按鈕的譯文還在');
+  assert.equal(trOf(btn).textContent, '譯:カートに追加する');
+});
+
+test('驗收 #2 原文自己有背景、父層字色透明：仍帶原文的字色（不沿用透明色）；父層字色不透明時照舊不帶', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('div', { css: { color: 'transparent' } },
+        h('p', { id: 'tp', css: { color: 'rgb(0, 0, 0)', backgroundColor: 'rgb(230, 230, 230)', fontSize: '18px' } }, 'Black text on light box, clear parent')),
+      h('div', { css: { color: 'rgb(20, 20, 20)' } },
+        h('p', { id: 'op', css: { color: 'rgb(255, 255, 255)', backgroundColor: 'rgb(0, 0, 80)' } }, 'White text on dark box, opaque parent')),
+    ));
+  };
+  for (const displayMode of ['dual', 'translation']) {
+    const env = makeEnv({ gmStore: paired(), page });
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    await answerAll(env);
+    const t = nextTr(byId(env, 'tp')).style.props;
+    assert.equal(t.color, 'rgb(0, 0, 0)', `${displayMode}：父層透明 → 帶原文字色`);
+    assert.equal(t['font-size'], '18px');
+    assert.equal(nextTr(byId(env, 'op')).style.props.color, undefined, `${displayMode}：父層不透明 → 照舊不帶`);
+  }
 });

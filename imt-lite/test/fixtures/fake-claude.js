@@ -8,8 +8,9 @@
 //   FAKE_CLAUDE_MODE         json 模式：ok｜bad-once｜bad-always｜schema-once｜schema-always｜fence｜
 //                            exit-error｜is-error｜bad-envelope｜huge｜hang｜
 //                            leak-stderr｜leak-result｜leak-json｜leak-envelope（見下方「外流測試」）｜
-//                            bad-text-once（第一次 result 是 FAKE_CLAUDE_BAD_TEXT 這段非 JSON 文字，重試時正常）
-//   FAKE_CLAUDE_BAD_TEXT     bad-text-once 第一次回的文字（預設 'QZBADOUT x'）
+//                            bad-text-once（第一次 result 是 FAKE_CLAUDE_BAD_TEXT 這段非 JSON 文字，重試時正常）｜
+//                            bad-text-always（每次 result 都是 FAKE_CLAUDE_BAD_TEXT）
+//   FAKE_CLAUDE_BAD_TEXT     bad-text-once 第一次回、bad-text-always 每次回的文字（預設 'QZBADOUT x'）
 //   FAKE_CLAUDE_DELAY_MS     回覆前先等多久
 //   FAKE_CLAUDE_HOLD_FILE    回覆前等這個檔案出現（測排隊用）
 //   FAKE_CLAUDE_PIDFILE      hang 模式把孫行程 pid 寫到這裡
@@ -280,6 +281,7 @@ async function main() {
     case 'bad-once': if (isRetry) respondData(good); else process.stdout.write(envelope({ result: '這不是 JSON {' })); break;
     case 'bad-always': process.stdout.write(envelope({ result: '還是不是 JSON' })); break;
     case 'bad-text-once': if (isRetry) respondData(good); else process.stdout.write(envelope({ result: env.FAKE_CLAUDE_BAD_TEXT || 'QZBADOUT x' })); break;
+    case 'bad-text-always': process.stdout.write(envelope({ result: env.FAKE_CLAUDE_BAD_TEXT || 'QZBADOUT x' })); break;
     case 'schema-once': respondData(isRetry ? good : wrongIds); break;
     case 'schema-always': respondData(wrongIds); break;
     case 'empty-once': respondData(isRetry || !emptyFirst ? good : emptyFirst); break;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.9.0
+// @version      0.9.1
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.9.0';
+const VERSION = '0.9.1';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -2447,6 +2447,31 @@ function classifyWebError(err) {
   return errorParts(err).kind === 'outdated' ? 'stop' : classifyError(err);
 }
 
+// 整批回 INVALID_MODEL_JSON 且多於 1 段：拆成單段各自重送一次（拆出來的都是 1 段，不會再拆）
+function shouldSplitWebBatch(err, itemCount) {
+  return typeof itemCount === 'number' && itemCount > 1 && errorParts(err).code === 'INVALID_MODEL_JSON';
+}
+
+// 譯文和送翻的原文去頭尾空白後完全相同（品牌名、縮寫）：不顯示譯文、不藏原文
+function isSameWebTranslation(src, tr) {
+  return typeof src === 'string' && typeof tr === 'string' && src.trim() === tr.trim();
+}
+
+// 計算後的顏色完全透明：transparent、任何函式寫法斜線後的 alpha 是 0／0%（rgb(… / 0)、color(display-p3 … / 0)、oklch(… / 0%)…）、
+// 舊式逗號寫法 rgba／hsla 的第四個值是 0。沒有 alpha 的不算（rgb(240, 240, 0)、oklch(0 0 0) 不算）
+function isTransparentColor(c) {
+  const s = String(c || '').trim().toLowerCase();
+  if (s === 'transparent') return true;
+  const m = /^([a-z][a-z0-9-]*)\((.*)\)$/.exec(s);
+  if (!m) return false;
+  const isZero = (v) => /^[+-]?(?:0+(?:\.0*)?|\.0+)%?$/.test(String(v).trim());
+  const slash = m[2].lastIndexOf('/');
+  if (slash !== -1) return isZero(m[2].slice(slash + 1));
+  if (!/^(?:rgba?|hsla?)$/.test(m[1])) return false;
+  const parts = m[2].split(',');
+  return parts.length === 4 && isZero(parts[3]);
+}
+
 // 停止原因 → 提示鍵（null＝沒有對應的提示）
 function webStopMessageKey(reason) {
   if (reason === 'outdated') return 'serverOutdated';
@@ -3699,6 +3724,9 @@ const pure = {
   webSyncOutcome,
   webStopReasonOf,
   classifyWebError,
+  shouldSplitWebBatch,
+  isSameWebTranslation,
+  isTransparentColor,
   webStopMessageKey,
   createWebSender,
   isWebOrigin,
@@ -6882,7 +6910,11 @@ const WEB_BLOCK_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', '
   'TD', 'TH', 'SUMMARY', 'DIV', 'SECTION', 'ARTICLE']);
 const WEB_LIST_TAGS = new Set(['UL', 'OL', 'DL', 'TABLE']);
 // 不可在後面插兄弟節點的容器：譯文附掛在元素內部尾端
-const WEB_INSIDE_TAGS = new Set(['LI', 'TD', 'TH', 'SUMMARY', 'FIGCAPTION', 'CAPTION', 'DT', 'DD']);
+// （BUTTON：只有外層區塊不收時才自己當一段，見 collectParas）
+const WEB_INSIDE_TAGS = new Set(['LI', 'TD', 'TH', 'SUMMARY', 'FIGCAPTION', 'CAPTION', 'DT', 'DD', 'BUTTON']);
+// 外掛式譯文（插在原文後面）沿用原文的計算後樣式：[getComputedStyle 的鍵, CSS 屬性]
+const WEB_TR_COPY_STYLES = [['color', 'color'], ['fontSize', 'font-size'], ['fontWeight', 'font-weight'],
+  ['lineHeight', 'line-height'], ['textAlign', 'text-align']];
 // header／footer 只有不在這些元素裡面時才是整頁的頁首／頁尾（ARIA banner／contentinfo）
 const WEB_SECTIONING = new Set(['ARTICLE', 'ASIDE', 'MAIN', 'NAV', 'SECTION']);
 
@@ -6947,6 +6979,7 @@ function startWebpage(diag, loaderHost) {
   let seq = 0;
   const paras = new Map();           // 段落元素 → 段落狀態
   const byId = new Map();            // 送出的 id → 段落狀態
+  const ctlParas = new Set();        // 單獨成段的按鈕（外層區塊之後被收成一段時要丟掉，見 adopt）
   const memo = new Map();            // 本頁的「原文 → 譯文」對照（還原後保留，再點立即重現）
   let queue = [];                    // 待分批的段落
   let batchQueue = [];               // 已分好、等著送的批
@@ -7162,8 +7195,9 @@ function startWebpage(diag, loaderHost) {
   function collectParas(rootEl, ctx) {
     const out = [];
     let order = 0;
+    // btns：底下「有文字、裡面沒有區塊」的 BUTTON，往上帶到最近的區塊為止（不越過區塊）
     const frame = (el, tag, inSec) => ({
-      el, tag, inSec, i: 0, order: order++, isBlock: WEB_BLOCK_TAGS.has(tag), text: false, blockText: false, lead: false,
+      el, tag, inSec, i: 0, order: order++, isBlock: WEB_BLOCK_TAGS.has(tag), text: false, blockText: false, lead: false, btns: [],
     });
     const rootTag = tagOf(rootEl);
     const stack = [frame(rootEl, rootTag, ctx.inSec || WEB_SECTIONING.has(rootTag))];
@@ -7190,8 +7224,14 @@ function startWebpage(diag, loaderHost) {
       if (f.isBlock) {
         if (f.text && !f.blockText) out.push({ el: f.el, prefix: false, order: f.order, scope: ctx.scope, inSec: f.inSec });
         else if (f.blockText && f.lead && f.tag === 'LI') out.push({ el: f.el, prefix: true, order: f.order, scope: ctx.scope, inSec: f.inSec });
+        else if (f.blockText) {
+          // 行內文字和區塊混在同一層、這個區塊不收：底下的按鈕各自當一段（其餘行內文字照舊不收）
+          for (const b of f.btns) out.push({ el: b.el, prefix: false, order: b.order, scope: ctx.scope, inSec: b.inSec });
+        }
         if (parent && (f.text || f.blockText)) parent.blockText = true;
       } else if (parent) {
+        if (WEB_CONTROL_TAGS.has(f.tag) && f.text && !f.blockText) parent.btns.push({ el: f.el, order: f.order, inSec: f.inSec });
+        else for (const b of f.btns) parent.btns.push(b);
         // 行內元素：文字算在上一層
         if (f.text) {
           parent.text = true;
@@ -7269,7 +7309,8 @@ function startWebpage(diag, loaderHost) {
     const x = extractPara(P.el, P.prefix, P.ctx);
     const w = view().webpage;
     P.text = x.text;
-    P.mixed = x.mixed || P.prefix || tagOf(P.el) === 'SUMMARY';
+    // 按鈕自己是一段（collectParas）：僅譯文模式也不藏原文（字級設 0 會連圖示一起壓扁）
+    P.mixed = x.mixed || P.prefix || tagOf(P.el) === 'SUMMARY' || WEB_CONTROL_TAGS.has(tagOf(P.el));
     let why = x.codeOnly ? 'code' : webTextSkipReason(x.text, { minChars: w.minChars, targetLang: view().targetLang, langHint: langOf(P.el) });
     if (!why && x.text.length > WEB_ITEM_MAX_CHARS) why = 'too-long';
     P.skip = why || null;
@@ -7280,6 +7321,7 @@ function startWebpage(diag, loaderHost) {
     const P = { id: `p${++seq}`, el, prefix, ctx, text: '', mixed: false, skip: null, state: 'idle', urgent: false, trEl: null, hidden: false, batch: null };
     paras.set(el, P);
     byId.set(P.id, P);
+    if (WEB_CONTROL_TAGS.has(tagOf(el))) ctlParas.add(P);
     classify(P);
     if (P.skip) P.state = 'skip';
     return P;
@@ -7290,7 +7332,18 @@ function startWebpage(diag, loaderHost) {
     if (io) { try { io.unobserve(P.el); } catch (_) { /* 忽略 */ } }
     paras.delete(P.el);
     byId.delete(P.id);
+    ctlParas.delete(P);
     P.state = 'gone';
+  }
+
+  // 外層區塊被收成一整段（例如網頁把同層的區塊換成行內文字）：底下先前單獨成段的按鈕丟掉（含譯文），
+  // 和一開始就整段收時一樣只翻一次
+  function dropInnerButtons(outer) {
+    for (const B of [...ctlParas]) {
+      let n = B.el.parentNode;
+      while (n && n !== outer.el) n = n.parentNode;
+      if (n) dropPara(B);
+    }
   }
 
   function applyMemo(P) {
@@ -7307,8 +7360,13 @@ function startWebpage(diag, loaderHost) {
     return !!(ps && /flex|grid/.test(String(ps.display || '')));
   }
 
+  // 回 true＝有寫進頁面；譯文和原文相同時只標成完成（不插譯文、不藏原文）回 false
   function applyTranslation(P, text) {
     removeTr(P);
+    if (isSameWebTranslation(P.text, text)) {
+      P.state = 'done';
+      return false;
+    }
     const v = view();
     const inside = insideMode(P);
     const tr = doc.createElement(inside ? 'span' : 'div');
@@ -7318,6 +7376,21 @@ function startWebpage(diag, loaderHost) {
     if (v.targetLang === 'ja') tr.style.setProperty('font-family', fontFamilyFor('ja'));
     tr.textContent = String(text);   // 純文字：不解析任何 HTML
     if (!inside) {
+      // 外掛式譯文是原文的兄弟節點、繼承的是父層樣式：沿用原文量到的文字樣式（在藏原文之前量）。
+      // 不帶字型（保留目標語言的字形回退與上面日文字型）與字距；完全透明的文字色（漸層字）不帶；
+      // 原文自己有背景（不透明底色或背景圖）時字色也不帶：譯文不在那塊背景上，照父層的字色
+      // （父層字色是透明的例外：照帶原文字色，免得譯文沿用透明色而看不到）
+      const cs = computed(P.el);
+      if (cs) {
+        const pcs = computed(P.el.parentNode);
+        const ownBg = ((cs.backgroundColor && !isTransparentColor(cs.backgroundColor))
+          || (cs.backgroundImage && String(cs.backgroundImage) !== 'none'))
+          && !(pcs && isTransparentColor(pcs.color));
+        for (const [k, prop] of WEB_TR_COPY_STYLES) {
+          const val = cs[k] ? String(cs[k]) : '';
+          if (val && !(k === 'color' && (ownBg || isTransparentColor(val)))) tr.style.setProperty(prop, val);
+        }
+      }
       P.el.insertAdjacentElement('afterend', tr);
     } else if (P.prefix) {
       const kids = P.el.childNodes || [];
@@ -7341,6 +7414,7 @@ function startWebpage(diag, loaderHost) {
       }
       P.hidden = true;
     }
+    return true;
   }
 
   function removeTr(P) {
@@ -7499,8 +7573,7 @@ function startWebpage(diag, loaderHost) {
         retranslate(P);
         continue;
       }
-      applyTranslation(P, out[k].text);
-      written++;
+      if (applyTranslation(P, out[k].text)) written++;   // 譯文和原文相同：標成完成、不算寫入
     }
     extendActiveSite();
     diag('web-batch', { ok: true, items: rec.items.length, written, stale, chars: rec.chars, ms: Math.round(performance.now() - rec.t0), via: res && res.via, cached: !!(res && res.cached === true) });
@@ -7557,6 +7630,31 @@ function startWebpage(diag, loaderHost) {
       refreshBall();
       return;
     }
+    if (shouldSplitWebBatch(e, rec.items.length)) {
+      // 整批回的不是 JSON：先確認沒換頁（換頁照既有處理、不送舊頁段落），再拆成單段放回排程器最前面，
+      // 由 pump 統一看在飛上限與每頁用量上限；單段再失敗就照下面略過
+      if (checkNav()) return;
+      const singles = [];
+      for (let k = 0; k < rec.ps.length; k++) {
+        const P = rec.ps[k];
+        if (P.batch !== rec || P.state !== 'sending') continue;
+        P.batch = null;
+        if (!P.el.isConnected) { parkDetached(P); continue; }
+        // 送出中被網頁改了文字（和成功路徑同一個核對）：不拿舊文字查對照表、不送舊文字，照「內容已變」重翻
+        if (extractPara(P.el, P.prefix, P.ctx).text !== rec.items[k].text) {
+          P.state = 'idle';
+          retranslate(P);
+          continue;
+        }
+        if (applyMemo(P)) continue;
+        P.state = 'queued';
+        singles.push({ ids: [P.id], chars: P.text.length, urgent: rec.urgent, attempt: 0 });
+      }
+      diag('web-batch', { ok: false, items: rec.items.length, kind: parts.kind, status: parts.status, code: parts.code, action: 'split', splitCount: singles.length });
+      batchQueue.unshift(...singles);
+      pump();
+      return;
+    }
     diag('web-batch', { ok: false, items: rec.items.length, kind: parts.kind, status: parts.status, code: parts.code, action: 'skip' });
     failBatch(rec, 'error', true);
     pump();
@@ -7609,6 +7707,7 @@ function startWebpage(diag, loaderHost) {
       const old = paras.get(c.el);
       if (old) { onParaChanged(old); continue; }
       const P = register(c.el, c.prefix, { scope: c.scope, inSec: c.inSec });
+      if (!c.prefix && !P.skip && ctlParas.size) dropInnerButtons(P);   // 外層被略過（不翻）時按鈕段落留著
       if (P.skip) { counts.skipped++; continue; }
       if (applyMemo(P)) { counts.memo++; continue; }
       if (initial && acc < w.immediateChars) {
@@ -7941,6 +8040,7 @@ function startWebpage(diag, loaderHost) {
     for (const P of paras.values()) removeTr(P);
     paras.clear();
     byId.clear();
+    ctlParas.clear();
     const swept = sweepPage();
     state = 'off';
     halted = null;

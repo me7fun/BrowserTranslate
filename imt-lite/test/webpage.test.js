@@ -1031,3 +1031,70 @@ test('webpage.thinking 期限：照請求送出當下的快照——排隊中才
   assert.equal(r.calls[2].opts.timeoutMs, 60000, 'B 照送出時的快照（關著、60 秒）');
   assert.equal(r.calls[2].opts.env.MAX_THINKING_TOKENS, '0');
 });
+
+// ---------------------------------------------------------------------------
+// INVALID_MODEL_JSON 的失敗分類：「翻譯結束」那行 log 多記固定分類字樣與長度；
+// 對外錯誤、紀錄、其他 log 不變，也絕不記原文、譯文或模型輸出
+// ---------------------------------------------------------------------------
+
+const INVALID_JSON_CASES = [
+  ['leak-json', {}, 'other'],
+  ['bad-text-always', { FAKE_CLAUDE_BAD_TEXT: `{"items":[{"id":"p0","text":"${SENTINEL}` }, 'truncated'],
+  ['bad-text-always', { FAKE_CLAUDE_BAD_TEXT: `${SENTINEL} {"items":[]}` }, 'extra_text'],
+  ['bad-text-always', { FAKE_CLAUDE_BAD_TEXT: `{"items":[]} ${SENTINEL}` }, 'extra_text'],
+  ['bad-text-always', { FAKE_CLAUDE_BAD_TEXT: '```json\n```' }, 'empty'],
+];
+
+for (const [mode, env, kind] of INVALID_JSON_CASES) {
+  test(`INVALID_MODEL_JSON 記失敗分類（${mode} → ${kind}）：只有分類與長度；對外錯誤、紀錄、摘要 log 不帶；任何地方都沒有頁面內容或模型輸出`, T, async () => {
+    const pageText = `${SENTINEL} secret paragraph`;
+    const { deps, logs, launches } = realDeps(mode, env);
+    let caught = null;
+    await assert.rejects(translateWebpage({ items: [{ id: 'x1', text: pageText }] }, deps).promise, (e) => { caught = e; return true; });
+    assert.equal(launches().length, 2, '照舊重試一次');
+    assert.equal(caught.code, 'INVALID_MODEL_JSON');
+    assert.equal(caught.message, PUBLIC_ERRORS.INVALID_MODEL_JSON[1]);
+    assert.equal(caught.status, 502);
+    assert.equal(caught.retried, true);
+    assert.equal(caught.jsonDiag, undefined, '對外錯誤不帶分類');
+    assert.equal(caught.jsonDiags, undefined);
+    const end = logs.info.filter((l) => /翻譯結束 task=webpage/.test(l));
+    assert.equal(end.length, 1);
+    assert.match(end[0], new RegExp(`result=INVALID_MODEL_JSON retried=true jsonKind=${kind} jsonLen=\\d+ jsonAttempts=${kind}:\\d+,${kind}:\\d+$`), end[0]);
+    const summary = logs.info.filter((l) => /網頁翻譯 task=webpage/.test(l));
+    assert.equal(summary.length, 1);
+    assert.doesNotMatch(summary[0], /jsonKind|jsonLen|jsonAttempts/, '摘要 log 不帶分類');
+    const h = deps.history.list();
+    assert.equal(h.length, 1);
+    assert.deepEqual(h[0].error, { code: 'INVALID_MODEL_JSON', message: PUBLIC_ERRORS.INVALID_MODEL_JSON[1] });
+    const all = [...logs.info, ...logs.warn, JSON.stringify(h), String(caught.stack), JSON.stringify(caught)].join('\n');
+    assert.ok(!all.includes(SENTINEL), all.slice(0, 300));
+    assert.ok(!all.includes('secret paragraph'));
+    assert.ok(!all.includes('"items"'), '不含模型輸出的片段');
+  });
+}
+
+test('INVALID_MODEL_JSON 的分類只認白名單字樣與非負整數長度：被竄改的 jsonDiag／jsonDiags 不進 log；其他錯誤碼帶了也不記', async () => {
+  const fail = (code, extra) => async () => { throw new ClaudeError(code, `原始訊息 ${SENTINEL}`, { retried: true, ...extra }); };
+  const endLine = async (runClaude) => {
+    const { deps, logs } = makeDeps({ runClaude });
+    await assert.rejects(translateWebpage(body('Hello there'), deps).promise);
+    const all = [...logs.info, ...logs.warn].join('\n');
+    assert.ok(!all.includes(SENTINEL), all);
+    return logs.info.find((l) => /翻譯結束 task=webpage/.test(l));
+  };
+  // 合法：照記；只有 jsonDiag 時不記 jsonAttempts
+  assert.match(await endLine(fail('INVALID_MODEL_JSON', { jsonDiag: { kind: 'truncated', len: 512 } })), /retried=true jsonKind=truncated jsonLen=512$/);
+  assert.match(await endLine(fail('INVALID_MODEL_JSON', { jsonDiag: { kind: 'empty', len: 0 }, jsonDiags: [{ kind: 'other', len: 3 }, { kind: 'empty', len: 0 }] })),
+    /retried=true jsonKind=empty jsonLen=0 jsonAttempts=other:3,empty:0$/);
+  // 竄改：分類不在白名單、長度不是非負整數、陣列裡混了壞的 → 那一項整個不記
+  for (const bad of [{ kind: SENTINEL, len: 5 }, { kind: 'other', len: -1 }, { kind: 'other', len: 1.5 }, { kind: 'other', len: '5' },
+    { kind: 'other', len: Infinity }, { kind: 'toString', len: 1 }, null, 'other', { kind: ['other'], len: 1 }]) {
+    const line = await endLine(fail('INVALID_MODEL_JSON', { jsonDiag: bad, jsonDiags: [{ kind: 'other', len: 1 }, bad] }));
+    assert.match(line, /result=INVALID_MODEL_JSON retried=true$/, `${JSON.stringify(bad)} → ${line}`);
+  }
+  assert.match(await endLine(fail('INVALID_MODEL_JSON', { jsonDiag: { kind: 'other', len: 2 }, jsonDiags: [{ kind: SENTINEL, len: 1 }] })),
+    /retried=true jsonKind=other jsonLen=2$/, '陣列有壞的：只略過 jsonAttempts');
+  assert.match(await endLine(fail('INVALID_MODEL_JSON', {})), /result=INVALID_MODEL_JSON retried=true$/, '沒有分類：照舊');
+  assert.match(await endLine(fail('SCHEMA_MISMATCH', { jsonDiag: { kind: 'other', len: 2 } })), /result=SCHEMA_MISMATCH retried=true$/, '只有 INVALID_MODEL_JSON 才記');
+});

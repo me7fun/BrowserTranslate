@@ -762,3 +762,52 @@ test('MESSAGES：網頁翻譯的新鍵三語都有', () => {
   assert.match(us.t('webBudgetPaused', 'zh-TW'), /再點一下繼續/);
   assert.equal(us.t('menuTranslatePage', 'ja'), us.MESSAGES.ja.menuTranslatePage);
 });
+
+// ---------------------------------------------------------------------------
+// 其他網站實測的修正（F1、F3、F4(b)）
+// ---------------------------------------------------------------------------
+
+test('isTransparentColor：transparent、第四個值是 0 的 rgba／rgb(… / 0)／hsla 算透明；三個值結尾是 0、半透明、壞輸入不算', () => {
+  for (const c of ['transparent', 'TRANSPARENT', 'rgba(0, 0, 0, 0)', 'rgba(255,255,255,0)', 'rgba(1, 2, 3, 0.0)', 'rgb(0 0 0 / 0)', 'rgb(0 0 0 / 0%)', 'hsla(0, 0%, 0%, 0)']) {
+    assert.equal(us.isTransparentColor(c), true, c);
+  }
+  for (const c of ['rgb(240, 240, 0)', 'rgb(0, 0, 0)', 'rgba(0, 0, 0, 0.5)', 'rgba(0, 0, 0, 1)', 'rgb(0 0 0 / 0.01)', '#000', 'black', '', null, undefined, 0]) {
+    assert.equal(us.isTransparentColor(c), false, String(c));
+  }
+});
+
+test('isSameWebTranslation：去頭尾空白後完全相同才算；大小寫不同、內部空白不同、非字串都不算', () => {
+  assert.equal(us.isSameWebTranslation('NASA', 'NASA'), true);
+  assert.equal(us.isSameWebTranslation('RPG', '  RPG  '), true);
+  assert.equal(us.isSameWebTranslation(' Steam\n', '\tSteam '), true);
+  assert.equal(us.isSameWebTranslation('Steam', 'steam'), false, '大小寫不同');
+  assert.equal(us.isSameWebTranslation('Steam Deck', 'Steam  Deck'), false, '內部空白不同');
+  assert.equal(us.isSameWebTranslation('NASA', 'NASA 太空總署'), false);
+  assert.equal(us.isSameWebTranslation('', ''), true);
+  for (const [a, b] of [[null, null], [undefined, 'x'], ['x', undefined], [1, 1], [{}, {}]]) {
+    assert.equal(us.isSameWebTranslation(a, b), false, JSON.stringify([a, b]));
+  }
+});
+
+test('shouldSplitWebBatch：只有 INVALID_MODEL_JSON 且這批多於 1 段才拆；其他錯誤、單段、壞輸入都不拆', () => {
+  const bad = { kind: 'http', status: 502, code: 'INVALID_MODEL_JSON' };
+  assert.equal(us.shouldSplitWebBatch(bad, 3), true);
+  assert.equal(us.shouldSplitWebBatch(bad, 2), true);
+  assert.equal(us.shouldSplitWebBatch(bad, 1), false, '單段（含拆出來的）不再拆');
+  assert.equal(us.shouldSplitWebBatch(bad, 0), false);
+  for (const n of [undefined, null, NaN, '3', Infinity * 0]) assert.equal(us.shouldSplitWebBatch(bad, n), false, String(n));
+  for (const e of [{ kind: 'http', status: 502, code: 'SCHEMA_MISMATCH' }, { kind: 'http', status: 502, code: '' }, { kind: 'http', status: 504, code: 'TIMEOUT' },
+    { kind: 'http', status: 503, code: 'QUEUE_FULL' }, { kind: 'timeout' }, { kind: 'network' }, null, undefined, 'INVALID_MODEL_JSON']) {
+    assert.equal(us.shouldSplitWebBatch(e, 3), false, JSON.stringify(e));
+  }
+  assert.equal(us.classifyWebError(bad), 'fail', '既有分類不變');
+});
+
+test('審查 #4 isTransparentColor：任何函式寫法、斜線後的 alpha 是 0 或 0% 都算透明；沒有 alpha 或 alpha 不是 0 的不算', () => {
+  for (const c of ['color(display-p3 1 0 0 / 0)', 'color(srgb 0 0 0 / 0%)', 'oklch(0.5 0.1 30 / 0)', 'oklab(0.5 0 0 / 0.0)', 'lab(50 0 0 / 0)', 'lch(50 0 0 / 0%)', 'hwb(0 0% 0% / 0)']) {
+    assert.equal(us.isTransparentColor(c), true, c);
+  }
+  for (const c of ['color(display-p3 1 0 0)', 'color(srgb 0 0 0 / 1)', 'oklch(0 0 0)', 'oklch(0.5 0.1 30 / 0.5)', 'lab(0 0 0)', 'color(display-p3 0 0 0 / 0.001)', 'hwb(0 0% 0%)']) {
+    assert.equal(us.isTransparentColor(c), false, c);
+  }
+});

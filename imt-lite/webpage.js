@@ -152,6 +152,19 @@ function publicError(err, log) {
 
 const errorInfo = (pub) => ({ code: pub.code, message: pub.message });
 
+// INVALID_MODEL_JSON 的失敗分類（claude.js 的 classifyInvalidJson）→ 附在「翻譯結束」log 尾端的固定格式片段。
+// 只收白名單字樣與非負整數長度；不合格的那一項整個不記。只進 server log，不進對外錯誤、紀錄或摘要 log。
+const INVALID_JSON_KINDS = new Set(['empty', 'extra_text', 'truncated', 'other']);
+const validJsonDiag = (d) => !!d && typeof d === 'object' && typeof d.kind === 'string' && INVALID_JSON_KINDS.has(d.kind)
+  && Number.isSafeInteger(d.len) && d.len >= 0;
+function formatJsonDiag(err) {
+  if (!err || err.code !== 'INVALID_MODEL_JSON' || !validJsonDiag(err.jsonDiag)) return '';
+  let s = ` jsonKind=${err.jsonDiag.kind} jsonLen=${err.jsonDiag.len}`;
+  const list = err.jsonDiags;
+  if (Array.isArray(list) && list.length > 1 && list.every(validJsonDiag)) s += ` jsonAttempts=${list.map((d) => `${d.kind}:${d.len}`).join(',')}`;
+  return s;
+}
+
 // 讀一段的快取：讀不到（例如檔案被鎖住）當作沒有快取，只記錯誤代碼。回傳譯文字串或 null。
 // 譯文是空白（空字串或只有空白）也當作沒有快取，重新翻譯（呼叫端只對非空白原文查快取）。
 async function readCachedText(cache, key, log) {
@@ -260,7 +273,7 @@ async function runSharedJob(entry, ctx) {
         return { translations, cached: false, retried: res.retried, durationMs };
       } catch (err) {
         const pub = publicError(err, log);
-        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${Date.now() - start} result=${pub.code} retried=${pub.retried}`);
+        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${Date.now() - start} result=${pub.code} retried=${pub.retried}${pub.code === 'INVALID_MODEL_JSON' ? formatJsonDiag(err) : ''}`);
         record({ durationMs: Date.now() - start, cached: false, retried: pub.retried, ok: false, error: errorInfo(pub) });
         throw pub;
       }

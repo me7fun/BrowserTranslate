@@ -2230,7 +2230,7 @@ test('不使用寫作輔助的網站：網站清單元件存到 write.blockedSit
   for (const id of ['wrt-site-input', 'wrt-site-add', 'wrt-site-list', 'wrt-site-empty']) markupTag(id);
 });
 
-test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒裝、>= 0.9.0 隱藏；跟著 renderUserscript() 重畫；提示元素在分頁第一張卡片之前；腳本本身就是 0.9.0', () => {
+test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒裝、>= 0.9.0 隱藏；跟著 renderUserscript() 重畫；提示元素在分頁第一張卡片之前；腳本本身不低於 0.9.0', () => {
   function scenario(attr) {
     const nodes = { 'wrt-us-gate': { hidden: true }, 'wrt-us-gate-text': { textContent: '' } };
     const env = {
@@ -2245,7 +2245,8 @@ test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒
   for (const none of ['', 'abc', null, '0.9']) assert.equal(scenario(none), 'us.wrtGateNone', JSON.stringify(none));
   assert.match(extractFn('renderUserscript'), /renderScriptGate\(\);\s*renderWriteGate\(\);/);
   assert.doesNotMatch(extractFn('renderWriteGate'), /disabled|page-write|nav-write/, '只是提示：不停用、不隱藏任何欄位');
-  assert.equal(usInput.VERSION, '0.9.0', '腳本本身的版本號＝寫作輔助的門檻');
+  assert.ok(usInput.compareVersions(usInput.VERSION, '0.9.0') >= 0, `腳本本身的版本號不低於寫作輔助的門檻：${usInput.VERSION}`);
+  assert.equal(scenario(usInput.VERSION), null, '裝的是這支腳本時不顯示提示');
   const tag = markupTag('wrt-us-gate');
   assert.match(tag, /\sclass="imt-banner"/);
   assert.match(tag, /\shidden[\s>]/);
