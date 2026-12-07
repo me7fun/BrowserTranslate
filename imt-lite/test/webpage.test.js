@@ -960,3 +960,73 @@ test('webpage.thinking：A（關著）執行中把開關打開 → 同段落的 
   assert.deepEqual(cache.sets.map((s) => s.k), [legacyParagraphKey('haiku', 'Same'), thinkingParagraphKey('haiku', 'Same')]);
   assert.equal(deps.history.list().length, 2);
 });
+
+// ---------------------------------------------------------------------------
+// 思考開著時的期限：max(timeouts.webpage, 240 秒)；關著照設定值（與加開關之前相同）
+// ---------------------------------------------------------------------------
+
+const wpSettings = ({ thinking, timeoutSec }) => {
+  const base = defaultConfig();
+  const webpage = { ...base.webpage };
+  if (thinking === undefined) delete webpage.thinking;
+  else webpage.thinking = thinking;
+  return makeSettings({ webpage, timeouts: { ...base.timeouts, webpage: timeoutSec } });
+};
+
+test('webpage.thinking 期限：開著 → 至少 240 秒（設定 60 → 240000；設定 300 → 300000）；關著或沒有這個鍵 → 照設定值（60 → 60000、30 → 30000）', async () => {
+  assert.equal(defaultConfig().timeouts.webpage, 60, '預設逾時不變');
+  for (const [cfg, want] of [
+    [{ thinking: true, timeoutSec: 60 }, 240000],
+    [{ thinking: true, timeoutSec: 239 }, 240000],
+    [{ thinking: true, timeoutSec: 241 }, 241000],
+    [{ thinking: true, timeoutSec: 300 }, 300000],
+    [{ thinking: false, timeoutSec: 60 }, 60000],
+    [{ thinking: false, timeoutSec: 30 }, 30000],
+    [{ thinking: false, timeoutSec: 300 }, 300000],
+    [{ thinking: undefined, timeoutSec: 60 }, 60000],
+  ]) {
+    const runs = [];
+    const settings = wpSettings(cfg);
+    const { deps } = makeDeps({ store: { get: () => settings }, runClaude: recordingRunner(runs) });
+    await translateWebpage(body('Alpha'), deps).promise;
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].timeoutMs, want, JSON.stringify(cfg));
+  }
+  // 預設設定（關著、60 秒）
+  const runs = [];
+  const { deps } = makeDeps({ runClaude: recordingRunner(runs) });
+  await translateWebpage(body('Beta'), deps).promise;
+  assert.equal(runs[0].timeoutMs, 60000, '預設：照設定的 60 秒');
+});
+
+test('webpage.thinking 期限：照請求送出當下的快照——排隊中才改設定不影響這一筆（開著送出 → 240000；關著送出 → 60000）', T, async () => {
+  let settings = wpSettings({ thinking: false, timeoutSec: 60 });
+  const r = controlledRunner();
+  const { deps } = makeDeps({ runClaude: r.runClaude, store: { get: () => settings } });
+  const blocker = translateWebpage(body('卡住名額'), deps);
+  await until(() => r.calls.length === 1, '先卡住名額');
+
+  settings = wpSettings({ thinking: true, timeoutSec: 60 });
+  const a = translateWebpage(body('開著送出'), deps);
+  await until(() => deps.queue.getStats().pending === 1, 'A 排隊');
+  settings = wpSettings({ thinking: false, timeoutSec: 60 });
+  const b = translateWebpage(body('關著送出'), deps);
+  await until(() => deps.queue.getStats().pending === 2, 'B 排隊');
+  settings = wpSettings({ thinking: true, timeoutSec: 30 }); // 都在排隊時再改一次
+
+  r.calls[0].resolve();
+  await blocker.promise;
+  await until(() => r.calls.length === 2, 'A 開始執行');
+  r.calls[1].resolve();
+  await a.promise;
+  await until(() => r.calls.length === 3, 'B 開始執行');
+  r.calls[2].resolve();
+  await b.promise;
+  assert.equal(r.calls[0].opts.timeoutMs, 60000);
+  assert.deepEqual(textsOf(r.calls[1]), ['開著送出']);
+  assert.equal(r.calls[1].opts.timeoutMs, 240000, 'A 照送出時的快照（開著、60 秒）');
+  assert.equal(Object.prototype.hasOwnProperty.call(r.calls[1].opts, 'env'), false);
+  assert.deepEqual(textsOf(r.calls[2]), ['關著送出']);
+  assert.equal(r.calls[2].opts.timeoutMs, 60000, 'B 照送出時的快照（關著、60 秒）');
+  assert.equal(r.calls[2].opts.env.MAX_THINKING_TOKENS, '0');
+});

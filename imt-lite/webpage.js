@@ -30,6 +30,10 @@ const MAX_ID_LENGTH = 128;
 // 設定 webpage.thinking 為 false（預設）時給子行程的環境變數：要求模型不思考（0＝不思考）。
 // 開著時不帶，照 claude -p 自己的預設（不干預）。
 const THINKING_OFF_ENV = Object.freeze({ MAX_THINKING_TOKENS: '0' });
+// webpage.thinking 開著時，每一批呼叫 claude 的期限下限（毫秒）：取 max(timeouts.webpage, 這個值)。
+// 真機實測（日文、一批 20 段、Haiku）開著思考一批要 119–127 秒，預設 60 秒整批逾時；
+// 240 秒約留一倍餘裕，且低於瀏覽器端等網頁批次的固定上限（10 分鐘），不會被瀏覽器先放棄。關著時不套用。
+const THINKING_MIN_TIMEOUT_MS = 240 * 1000;
 
 const OUTPUT_SCHEMA = Object.freeze({
   type: 'object',
@@ -255,9 +259,8 @@ async function runSharedJob(entry, ctx) {
           systemPrompt: loadSystemPrompt(),
           jsonSchema: OUTPUT_SCHEMA,
         };
-        // 預設關掉延伸思考：短段落翻譯不需要，開著時一批 8 段要 20–47 秒、20 段會撞 60 秒逾時；
-        // 關掉後 20 段約 10 秒。開關看請求送出當下的快照（與快取鍵一致），不看這裡的 store.get()；
-        // 呼叫端 env 的其他鍵保留
+        // 預設關掉延伸思考：關著一批 20 段約 10 秒；開著實測一批 20 段 119–127 秒（期限另見 THINKING_MIN_TIMEOUT_MS）。
+        // 開關看請求送出當下的快照（與快取鍵、期限一致），不看這裡的 store.get()；呼叫端 env 的其他鍵保留
         if (!thinking) runOpts.env = { ...claudeOptions.env, ...THINKING_OFF_ENV };
         const res = await runClaude(runOpts);
         const durationMs = Date.now() - start;
@@ -317,9 +320,11 @@ function translateWebpage(body, deps, opts = {}) {
   // 一筆請求只取一次設定：之後全部用這一份
   const settings = store.get();
   const model = settings.models.webpage;
-  const timeoutMs = settings.timeouts.webpage * 1000;
   // 只有明確設成 true 才開（舊設定沒有這個鍵 → 照舊不思考）
   const thinking = Boolean(settings.webpage && settings.webpage.thinking === true);
+  // 這一批的期限：關著照設定值；開著至少 THINKING_MIN_TIMEOUT_MS（設定比它長就照設定）
+  const configuredTimeoutMs = settings.timeouts.webpage * 1000;
+  const timeoutMs = thinking ? Math.max(configuredTimeoutMs, THINKING_MIN_TIMEOUT_MS) : configuredTimeoutMs;
   const { targetLang } = req;
   const count = req.items.length;
 

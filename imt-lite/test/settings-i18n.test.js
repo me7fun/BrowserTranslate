@@ -1619,12 +1619,24 @@ test('網頁／反白思考開關：renderWebpage()／renderSelection() 依伺�
   }
 });
 
-test('網頁／反白思考開關：三語文案寫明預設關、開著照 Claude 的預設、會變慢較易逾時（可到伺服器分頁調）、各有快取、切換後重新整理；不宣稱品質、不寫術語／倍數／秒數', () => {
+test('網頁／反白思考開關：三語文案寫明預設關、開著照 Claude 的預設、各有快取、切換後重新整理；網頁那則寫明慢很多、額度、字幕變慢與每批等待上限，反白那則寫明變慢較易逾時；不宣稱品質、不寫術語', () => {
   const want = {
-    'zh-TW': [/關（預設）/, /照 Claude 的預設/, /通常/, /變慢/, /逾時/, /「伺服器」分頁/, /各有自己的快取/, /重新整理網頁/],
-    en: [/Off \(default\)/, /Claude's default/, /usually/, /slower/, /time out/, /Server tab/, /own cache/, /reload the web page/],
-    ja: [/オフ（既定）/, /Claude の既定/, /通常/, /遅く/, /タイムアウト/, /「サーバー」タブ/, /キャッシュは別々/, /再読み込み/],
+    webpage: {
+      'zh-TW': [/關（預設）/, /照 Claude 的預設/, /通常/, /慢很多/, /約 2 分鐘/, /額度/, /影片字幕/, /最多等 4 分鐘/, /「伺服器」分頁/, /各有自己的快取/, /重新整理網頁/],
+      en: [/Off \(default\)/, /Claude's default/, /usually/, /much slower/, /about 2 minutes/, /quota/, /subtitles/, /up to 4 minutes/, /Server tab/, /own cache/, /reload the web page/],
+      ja: [/オフ（既定）/, /Claude の既定/, /通常/, /かなり遅く/, /約 2 分/, /使用量/, /動画字幕/, /最大 4 分/, /「サーバー」タブ/, /キャッシュは別々/, /再読み込み/],
+    },
+    sel: {
+      'zh-TW': [/關（預設）/, /照 Claude 的預設/, /通常/, /變慢/, /逾時/, /「伺服器」分頁/, /各有自己的快取/, /重新整理網頁/],
+      en: [/Off \(default\)/, /Claude's default/, /usually/, /slower/, /time out/, /Server tab/, /own cache/, /reload the web page/],
+      ja: [/オフ（既定）/, /Claude の既定/, /通常/, /遅く/, /タイムアウト/, /「サーバー」タブ/, /キャッシュは別々/, /再読み込み/],
+    },
   };
+  // 網頁那則寫的「最多等 4 分鐘」要與 webpage.js 的期限下限一致
+  const wpSrc = fs.readFileSync(path.join(__dirname, '..', 'webpage.js'), 'utf8');
+  const m = wpSrc.match(/const THINKING_MIN_TIMEOUT_MS = (\d+) \* 1000;/);
+  assert.ok(m, '找不到 THINKING_MIN_TIMEOUT_MS');
+  assert.equal(Number(m[1]) / 60, 4, '期限下限改了，說明文字的「4 分鐘」要跟著改');
   const serverTab = { 'zh-TW': '伺服器', en: 'Server', ja: 'サーバー' };
   for (const lang of LANGS) {
     const d = I18N[lang];
@@ -1632,12 +1644,15 @@ test('網頁／反白思考開關：三語文案寫明預設關、開著照 Clau
     for (const p of ['webpage', 'sel']) {
       for (const k of [`${p}.thinkingTitle`, `${p}.thinkingDesc`]) {
         assert.ok(typeof d[k] === 'string' && d[k].trim(), `${lang} 缺 ${k}`);
-        assert.doesNotMatch(d[k], /token|MAX_THINKING|extended thinking|\d/i, `${lang} ${k} 不寫術語、倍數、秒數`);
-        assert.doesNotMatch(d[k], /品質|更好|較好|更準|quality|better|accura|品質|精度|より良/i, `${lang} ${k} 不宣稱品質較好`);
+        assert.doesNotMatch(d[k], /token|MAX_THINKING|extended thinking|\d+\s*(倍|x\b|×)/i, `${lang} ${k} 不寫術語或倍數`);
+        assert.doesNotMatch(d[k], /品質|更好|較好|更準|quality|better|accura|精度|より良/i, `${lang} ${k} 不宣稱品質較好`);
         assert.deepEqual(placeholders(d[k]), [], `${lang} ${k} 沒有佔位符`);
       }
-      for (const re of want[lang]) assert.match(d[`${p}.thinkingDesc`], re, `${lang} ${p}.thinkingDesc`);
+      for (const re of want[p][lang]) assert.match(d[`${p}.thinkingDesc`], re, `${lang} ${p}.thinkingDesc`);
     }
+    // 數字：反白那則與兩個標題一個都沒有；網頁那則只有實測的 2（分鐘）與等待上限的 4（分鐘）
+    for (const k of ['webpage.thinkingTitle', 'sel.thinkingTitle', 'sel.thinkingDesc']) assert.doesNotMatch(d[k], /\d/, `${lang} ${k} 不寫數字`);
+    assert.deepEqual(d['webpage.thinkingDesc'].match(/\d+/g), ['2', '4'], `${lang} webpage.thinkingDesc 的數字`);
     for (const section of ['webpage', 'selection']) {
       for (const k of [`field.${section}.thinking`, `detail.${section}.thinking`]) assert.ok(typeof d[k] === 'string' && d[k].trim(), `${lang} 缺 ${k}`);
     }
