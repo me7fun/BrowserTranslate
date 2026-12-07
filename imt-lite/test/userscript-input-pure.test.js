@@ -19,23 +19,22 @@ const brief = (raw, lang) => {
 // 設定與快照
 // ---------------------------------------------------------------------------
 
-test('常數：路徑、上限、快捷鍵清單與伺服器 config.js 一致；預設開啟、三下空白開、Alt+I、目標英文', () => {
+test('常數：路徑、上限、快捷鍵清單與伺服器 config.js 一致；預設開啟、Alt+I、目標英文', () => {
   assert.equal(us.INPUT_PATH, '/translate/input');
   assert.equal(us.INPUT_MAX_CHARS, 2000);
   assert.deepEqual([...us.INPUT_SHORTCUTS], [...config.INPUT_SHORTCUTS]);
-  assert.equal(us.INPUT_SPACE_GAP_MS, 300);
   assert.equal(us.INPUT_TIMEOUT_EXTRA_MS, 15000);
   const def = config.defaultConfig().input;
   assert.deepEqual({ ...us.DEFAULT_INPUT, blockedSites: [...us.DEFAULT_INPUT.blockedSites] }, def, '腳本的預設與伺服器的預設相同');
   assert.equal(us.DEFAULT_INPUT.enabled, true);
 });
 
-test('inputBlockOf：逐欄白名單、不合法用預設；沒有 input 區塊 → null（不補預設）', () => {
+test('inputBlockOf：逐欄白名單、不合法用預設；沒有 input 區塊 → null（不補預設）；已退役的 triggerSpaces（伺服器回應固定帶 false、舊快照可能帶）安靜丟掉', () => {
   const secret = 'e'.repeat(64);
   assert.deepEqual(us.inputBlockOf({ input: { enabled: false, targetLang: 'ja', triggerSpaces: false, shortcut: 'Ctrl+Shift+I', blockedSites: ['a.com', 3], token: secret } }),
-    { enabled: false, targetLang: 'ja', triggerSpaces: false, shortcut: 'Ctrl+Shift+I', blockedSites: ['a.com'] });
+    { enabled: false, targetLang: 'ja', shortcut: 'Ctrl+Shift+I', blockedSites: ['a.com'] });
   assert.deepEqual(us.inputBlockOf({ input: { enabled: 'yes', targetLang: 'fr', triggerSpaces: 1, shortcut: 'Alt+A', blockedSites: 'x' } }),
-    { enabled: true, targetLang: 'en', triggerSpaces: true, shortcut: 'Alt+I', blockedSites: [] });
+    { enabled: true, targetLang: 'en', shortcut: 'Alt+I', blockedSites: [] });
   for (const s of [null, undefined, {}, { input: null }, { input: [] }, { input: 'on' }, { general: {} }]) assert.equal(us.inputBlockOf(s), null, JSON.stringify(s));
 });
 
@@ -47,7 +46,7 @@ test('inputSettingsView：known 分得出「伺服器有沒有 input」；逾時
     input: { enabled: true, targetLang: 'ko', triggerSpaces: false, shortcut: 'off', blockedSites: ['b.com'] },
   });
   assert.deepEqual(v, {
-    known: true, uiLang: 'ja', disabledSites: ['bank.example'], enabled: true, targetLang: 'ko', triggerSpaces: false, shortcut: 'off',
+    known: true, uiLang: 'ja', disabledSites: ['bank.example'], enabled: true, targetLang: 'ko', shortcut: 'off',
     blockedSites: ['b.com'], timeoutMs: 35000,
   });
   assert.ok(!JSON.stringify(v).includes('x'.repeat(64)), '不帶通行碼');
@@ -58,13 +57,45 @@ test('inputSettingsView：known 分得出「伺服器有沒有 input」；逾時
   assert.equal(old.timeoutMs, 45000, '不合法的逾時用預設 30 秒');
 });
 
+// 0.9.5 的 inputBlockOf 讀 triggerSpaces 的寫法（boolOr(x.triggerSpaces, true)）：還開著的舊分頁就是這樣讀共用快照的
+const legacy095TriggerSpaces = (cacheInput) => {
+  const x = cacheInput && typeof cacheInput === 'object' ? cacheInput : {};
+  return typeof x.triggerSpaces === 'boolean' ? x.triggerSpaces : true;
+};
+
+test('0.9.6 設定快照：input 區塊固定帶 triggerSpaces:false（不管伺服器回的設定有沒有、是 true 還是 false）；伺服器沒有 input 區塊 → 照舊 null', () => {
+  const base = { enabled: true, targetLang: 'en', shortcut: 'Alt+I', blockedSites: [] };
+  for (const input of [base, { ...base, triggerSpaces: true }, { ...base, triggerSpaces: false }, { ...base, triggerSpaces: 'x' }]) {
+    const cache = us.settingsCacheFrom({ general: {}, input });
+    assert.equal(cache.input.triggerSpaces, false, JSON.stringify(input));
+    assert.deepEqual(cache.input, { ...base, triggerSpaces: false }, JSON.stringify(input));
+  }
+  assert.equal(us.settingsCacheFrom({ general: {} }).input, null);
+});
+
+test('0.9.6 設定快照給舊讀者：用 0.9.5 的讀法讀 0.9.6 寫出的快照 → triggerSpaces 是 false（舊分頁的三下空白停用）；0.9.6 自己讀回照樣丟掉這個鍵', () => {
+  for (const input of [undefined, true, false]) {
+    const s = { general: {}, input: { enabled: true, targetLang: 'en', shortcut: 'Alt+I', blockedSites: [], ...(input === undefined ? {} : { triggerSpaces: input }) } };
+    const raw = JSON.stringify(us.settingsCacheFrom(s));   // 寫進 GM 儲存的就是這個字串
+    assert.equal(legacy095TriggerSpaces(JSON.parse(raw).input), false, `伺服器回 ${input}`);
+    const view = us.inputCacheView(raw);
+    assert.equal(view.known, true);
+    assert.ok(!('triggerSpaces' in view), '0.9.6 的 view 不帶這個鍵');
+    assert.deepEqual(us.inputBlockOf(JSON.parse(raw)), { enabled: true, targetLang: 'en', shortcut: 'Alt+I', blockedSites: [] });
+  }
+  // 對照：0.9.6 修好之前那種「不帶這個鍵」的快照，舊讀者會讀成 true（這就是要修的情況）
+  assert.equal(legacy095TriggerSpaces({ enabled: true, shortcut: 'Alt+I' }), true);
+});
+
 test('inputCacheView：快照（物件或 JSON 字串）讀回＝inputSettingsView(原設定)（逾時除外）；沒有、壞資料、舊快照沒有 input → known:false', () => {
-  const s = { general: { uiLang: 'en', disabledSites: ['a.com'] }, input: { enabled: false, targetLang: 'ja', triggerSpaces: true, shortcut: 'Alt+U', blockedSites: ['c.com'] } };
+  const s = { general: { uiLang: 'en', disabledSites: ['a.com'] }, input: { enabled: false, targetLang: 'ja', triggerSpaces: false, shortcut: 'Alt+U', blockedSites: ['c.com'] } };
   const cache = us.settingsCacheFrom(s);
-  assert.deepEqual(cache.input, { enabled: false, targetLang: 'ja', triggerSpaces: true, shortcut: 'Alt+U', blockedSites: ['c.com'] });
+  assert.deepEqual(cache.input, { enabled: false, targetLang: 'ja', shortcut: 'Alt+U', blockedSites: ['c.com'], triggerSpaces: false }, '快照固定帶 triggerSpaces:false（給還開著的舊分頁）');
   const want = { ...us.inputSettingsView(s) };
   assert.deepEqual(us.inputCacheView(cache), want);
   assert.deepEqual(us.inputCacheView(JSON.stringify(cache)), want);
+  // 舊版腳本寫的快照還帶著 triggerSpaces：照樣讀、那個鍵丟掉
+  assert.deepEqual(us.inputCacheView({ ...cache, input: { ...cache.input, triggerSpaces: true } }), want);
   // 舊版腳本寫的快照（沒有 input 鍵）與舊伺服器時寫的快照（input: null）
   const { input: _x, ...oldShape } = cache; // eslint-disable-line no-unused-vars
   for (const bad of [undefined, null, '', 'not json', 42, '[]', { ...cache, schema: 2 }, oldShape, { ...cache, input: null }, JSON.stringify(oldShape)]) {
@@ -77,19 +108,18 @@ test('inputCacheView：快照（物件或 JSON 字串）讀回＝inputSettingsVi
   assert.ok(!JSON.stringify(us.settingsCacheFrom({ token: secret, input: { ...s.input, token: secret } })).includes(secret));
 });
 
-test('inputSiteReason：關閉 → off；全站停用 → site-disabled；輸入框停用 → site-blocked；這種觸發方式關著 → trigger-off', () => {
+test('inputSiteReason：關閉 → off；全站停用 → site-disabled；輸入框停用 → site-blocked；快捷鍵設成不使用 → trigger-off', () => {
   const view = (input, general = {}) => us.inputSettingsView({ general, input: { ...config.defaultConfig().input, ...input } });
-  assert.equal(us.inputSiteReason('example.com', view({}), 'spaces'), null);
-  assert.equal(us.inputSiteReason('example.com', view({}), 'shortcut'), null);
-  assert.equal(us.inputSiteReason('example.com', view({ enabled: false }), 'spaces'), 'off');
-  assert.equal(us.inputSiteReason('www.bank.example', view({}, { disabledSites: ['bank.example'] }), 'spaces'), 'site-disabled');
-  assert.equal(us.inputSiteReason('m.x.com', view({ blockedSites: ['x.com'] }), 'shortcut'), 'site-blocked');
-  assert.equal(us.inputSiteReason('notx.com', view({ blockedSites: ['x.com'] }), 'shortcut'), null);
-  assert.equal(us.inputSiteReason('a.com', view({ triggerSpaces: false }), 'spaces'), 'trigger-off');
-  assert.equal(us.inputSiteReason('a.com', view({ triggerSpaces: false }), 'shortcut'), null);
-  assert.equal(us.inputSiteReason('a.com', view({ shortcut: 'off' }), 'shortcut'), 'trigger-off');
-  assert.equal(us.inputSiteReason('a.com', view({ shortcut: 'off' }), 'spaces'), null);
-  assert.equal(us.inputSiteReason('a.com', view({ enabled: false, triggerSpaces: false }), 'spaces'), 'off', '關閉優先');
+  assert.equal(us.inputSiteReason('example.com', view({})), null);
+  assert.equal(us.inputSiteReason('example.com', view({ enabled: false })), 'off');
+  assert.equal(us.inputSiteReason('www.bank.example', view({}, { disabledSites: ['bank.example'] })), 'site-disabled');
+  assert.equal(us.inputSiteReason('m.x.com', view({ blockedSites: ['x.com'] })), 'site-blocked');
+  assert.equal(us.inputSiteReason('notx.com', view({ blockedSites: ['x.com'] })), null);
+  assert.equal(us.inputSiteReason('a.com', view({ shortcut: 'off' })), 'trigger-off');
+  for (const s of ['Alt+K', 'Ctrl+Shift+I']) assert.equal(us.inputSiteReason('a.com', view({ shortcut: s })), null, s);
+  assert.equal(us.inputSiteReason('a.com', view({ triggerSpaces: false })), null, '已退役的鍵不影響');
+  assert.equal(us.inputSiteReason('a.com', view({ enabled: false, shortcut: 'off' })), 'off', '關閉優先');
+  assert.equal(us.inputSiteReason('a.com', null), null, '沒有 view 用預設（Alt+I）');
 });
 
 // ---------------------------------------------------------------------------

@@ -8,7 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const {
-  loadOrCreateConfig, createConfigStore, sanitizePatch, toPublicSettings, ConfigError,
+  loadOrCreateConfig, createConfigStore, sanitizePatch, toResponseSettings, ConfigError,
   siteHostOf, isSiteHost,
   ALLOWED_MODELS, TARGET_LANGS, UI_LANGS,
 } = require('./config');
@@ -720,7 +720,7 @@ async function createServer(options = {}) {
     apiAuth(req); // 授權檢查一定在任何 await 之前
     const userscriptVersion = await readUserscriptVersion();
     sendJson(res, 200, {
-      settings: toPublicSettings(store.get()),
+      settings: toResponseSettings(store.get()),
       meta: {
         listeningPort,
         restartRequired: restartRequired(),
@@ -748,7 +748,7 @@ async function createServer(options = {}) {
     }
     const { settings, previous } = result;
     if (settings.concurrency !== previous.concurrency) queue.setConcurrency(settings.concurrency);
-    sendJson(res, 200, { ok: true, settings: toPublicSettings(settings), restartRequired: restartRequired() });
+    sendJson(res, 200, { ok: true, settings: toResponseSettings(settings), restartRequired: restartRequired() });
   }
 
   // 油猴腳本懸浮球面板的窄權限寫入。和 PUT /api/settings 不同：一律要通行碼（沒有同源豁免，網頁裡的腳本
@@ -770,7 +770,7 @@ async function createServer(options = {}) {
       if (e instanceof ConfigError) throw new HttpError(400, 'INVALID_SETTINGS', '設定值不正確', e.details);
       throw new HttpError(500, 'CONFIG_WRITE_FAILED', `寫入 config.json 失敗：${e.message}`);
     }
-    const { token, ...settings } = toPublicSettings(result.settings); // eslint-disable-line no-unused-vars
+    const { token, ...settings } = toResponseSettings(result.settings); // eslint-disable-line no-unused-vars
     sendJson(res, 200, { ok: true, settings });
   }
 

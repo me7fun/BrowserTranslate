@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.9.5
+// @version      0.9.6
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.9.5';
+const VERSION = '0.9.6';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -2839,6 +2839,14 @@ function webSettingsView(settings) {
   };
 }
 
+// 快照的 input 區塊：拿掉三下空白之後固定補 triggerSpaces:false——同一份快照還開著的 0.9.5 分頁也在讀，
+// 少了這個鍵它會當成 true（攔第三下空白）。只在寫快照時補；這一版自己讀回時 inputBlockOf 照樣丟掉。所有分頁都換新版後可拿掉
+function inputCacheBlock(settings) {
+  const blk = inputBlockOf(settings);
+  if (blk) blk.triggerSpaces = false;
+  return blk;
+}
+
 // 設定快照（存 GM 儲存的 settingsCache）：只放畫球與判斷要不要翻需要的欄位，逐欄白名單重組成設定的形狀，
 // 所以結果不會有通行碼或任何其他欄位。之後用 settingsCacheView 讀回。
 function settingsCacheFrom(settings) {
@@ -2863,7 +2871,7 @@ function settingsCacheFrom(settings) {
       hiddenSites: v.floatingBall.hiddenSites.slice(),
     },
     selection: selectionBlockOf(settings),
-    input: inputBlockOf(settings),   // 伺服器沒有 input 區塊 → null（讀回時當成「不知道」）
+    input: inputCacheBlock(settings),   // 伺服器沒有 input 區塊 → null（讀回時當成「不知道」）
     write: writeBlockOf(settings),   // 伺服器沒有 write 區塊 → null（同上）
   };
 }
@@ -3175,7 +3183,7 @@ function selectionAnchorPos(rect, viewW, viewH, boxW, boxH, opts) {
 // ---------------------------------------------------------------------------
 // 輸入框翻譯（純邏輯；plans/imt-lite-m5-input.md 第 2 批、Claude 修訂與審查後修訂）
 // ---------------------------------------------------------------------------
-// 使用者在輸入框打好字 → 連按三下空白或按快捷鍵 → 讀設定、送 POST /translate/input → 把文字換成譯文。
+// 使用者在輸入框打好字 → 按快捷鍵 → 讀設定、送 POST /translate/input → 把文字換成譯文。
 // 長度一律以 UTF-16 長度計（與伺服器的 text ≤ 2000 相同）。
 
 const INPUT_PATH = '/translate/input';
@@ -3183,8 +3191,7 @@ const INPUT_MAX_CHARS = 2000;
 const INPUT_SHORTCUTS = Object.freeze(['Alt+I', 'Alt+K', 'Alt+U', 'Alt+Shift+I', 'Ctrl+Shift+I', 'off']);   // 與 config.js 相同
 const INPUT_DEFAULT_TIMEOUT_SEC = 30;          // 與伺服器 timeouts.input 的預設相同
 const INPUT_TIMEOUT_EXTRA_MS = 15000;          // 伺服器期限（含重試）之外留給排隊與隔離檢查（同反白翻譯）
-const INPUT_SPACE_GAP_MS = 300;                // 三下空白：相鄰兩下最多相隔多久
-const DEFAULT_INPUT = Object.freeze({ enabled: true, targetLang: 'en', triggerSpaces: true, shortcut: 'Alt+I', blockedSites: Object.freeze([]) });
+const DEFAULT_INPUT = Object.freeze({ enabled: true, targetLang: 'en', shortcut: 'Alt+I', blockedSites: Object.freeze([]) });
 // 臨時目標語言代碼（不分大小寫；不收中文名稱）
 const INPUT_LANG_CODES = Object.freeze({
   en: 'en', ja: 'ja', jp: 'ja', ko: 'ko', kr: 'ko',
@@ -3205,7 +3212,6 @@ function inputBlockOf(settings) {
   return {
     enabled: boolOr(x.enabled, D.enabled),
     targetLang: TARGET_LANG_LIST.indexOf(x.targetLang) !== -1 ? x.targetLang : D.targetLang,
-    triggerSpaces: boolOr(x.triggerSpaces, D.triggerSpaces),
     shortcut: INPUT_SHORTCUTS.indexOf(x.shortcut) !== -1 ? x.shortcut : D.shortcut,
     blockedSites: siteListOf(x.blockedSites),
   };
@@ -3227,7 +3233,6 @@ function inputSettingsView(settings) {
     disabledSites: base.disabledSites,
     enabled: blk ? blk.enabled : D.enabled,
     targetLang: blk ? blk.targetLang : D.targetLang,
-    triggerSpaces: blk ? blk.triggerSpaces : D.triggerSpaces,
     shortcut: blk ? blk.shortcut : D.shortcut,
     blockedSites: blk ? blk.blockedSites : [],
     timeoutMs: sec * 1000 + INPUT_TIMEOUT_EXTRA_MS,
@@ -3240,15 +3245,14 @@ function inputCacheView(raw) {
   return inputSettingsView(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
 }
 
-// 這個網站、這種觸發方式能不能用輸入框翻譯：回原因，可以用回 null。source：'spaces'｜'shortcut'
-// 'off'｜'site-disabled'（general.disabledSites）｜'site-blocked'（input.blockedSites）｜'trigger-off'（這種觸發方式關著）
-function inputSiteReason(hostname, view, source) {
+// 這個網站能不能用輸入框翻譯：回原因，可以用回 null。
+// 'off'｜'site-disabled'（general.disabledSites）｜'site-blocked'（input.blockedSites）｜'trigger-off'（快捷鍵設成不使用）
+function inputSiteReason(hostname, view) {
   const v = isObj(view) ? view : inputSettingsView(null);
   if (v.enabled === false) return 'off';
   if (siteDisabled(hostname, v.disabledSites)) return 'site-disabled';
   if (siteDisabled(hostname, v.blockedSites)) return 'site-blocked';
-  if (source === 'spaces' && v.triggerSpaces !== true) return 'trigger-off';
-  if (source === 'shortcut' && (typeof v.shortcut !== 'string' || v.shortcut === 'off')) return 'trigger-off';
+  if (typeof v.shortcut !== 'string' || v.shortcut === 'off') return 'trigger-off';
   return null;
 }
 
@@ -3960,7 +3964,6 @@ const pure = {
   INPUT_MAX_CHARS,
   INPUT_SHORTCUTS,
   INPUT_TIMEOUT_EXTRA_MS,
-  INPUT_SPACE_GAP_MS,
   DEFAULT_INPUT,
   inputBlockOf,
   inputSettingsView,
@@ -10058,13 +10061,13 @@ function startSelection(diag, loaderHost) {
 }
 
 // ===========================================================================
-// 輸入框翻譯（輸入框打好字 → 三下空白或快捷鍵 → 換成譯文；plans/imt-lite-m5-input.md 第 2 批、Claude 修訂與審查後修訂）
+// 輸入框翻譯（輸入框打好字 → 快捷鍵 → 換成譯文；plans/imt-lite-m5-input.md 第 2 批、Claude 修訂與審查後修訂）
 // ===========================================================================
 // 閒置時只聽事件：不發請求、不讀通行碼、不排計時器、不掛任何 DOM（提示的宿主延到第一次要顯示時才掛）。
-// 按鍵當下先看設定快照（修訂 9）：功能關、網站被擋、這種觸發方式關 → 什麼都不做（不攔按鍵、不請求、不提示）；
+// 按鍵當下先看設定快照（修訂 9）：功能關、網站被擋、快捷鍵設成不使用 → 什麼都不做（不攔按鍵、不請求、不提示）；
 // 快照不知道（沒有、或是舊版腳本／舊伺服器寫的）→ 不攔按鍵，但照樣走流程。只收真按鍵（isTrusted）；組字中的按鍵不算（修訂 2）。
 // 觸發後每次都讀設定、用新設定完整重判，通過才送輸入框的文字；伺服器沒有 input 區塊（舊伺服器）→ 靜靜結束。
-// 觸發後延一拍（setTimeout 0）才取值：只接受和觸發當下相同，或後面多一個空白（輸入法擋不住的那一下）（修訂 10）。
+// 觸發後延一拍（setTimeout 0）才取值：只接受和觸發當下相同（修訂 10）。
 // 等待期間掛在這個輸入框上的 input 監聽算編輯次數（流程結束就拆）；回來時元素、網址、欄位資格、焦點、值、編輯次數都沒變才寫回，
 // 否則丟棄並提示「已取消」。不呼叫 el.focus() 搶焦點。游標在同一個輸入框裡移動不算。
 // 寫回（修訂 11）：選取範圍＋execCommand('insertText')（保留原生 Ctrl+Z）；只有它完全沒動到欄位才用原生 value setter＋input 事件，
@@ -10124,12 +10127,6 @@ function startInput(diag, loaderHost) {
   let sitePlayerOpen = false;
   let composing = false;             // compositionstart～compositionend
   const seenPasswords = new WeakSet();   // 曾經是密碼框的欄位（「顯示密碼」把 type 改成 text 之後仍不碰）
-  let spaceEl = null;                // 三下空白：目前累計的輸入框、次數、上一下的時間
-  let spaceCount = 0;
-  let spaceAt = 0;
-  let imeEl = null;                  // 第三下空白交給輸入法（key=Process）：等那個欄位的組字送出一個空白才觸發（只是計數狀態，不是工作）
-  let compEl = null;                 // 這次組字的欄位與開始時的值（只放記憶體、組字結束就清掉、不進任何紀錄）
-  let compV0 = null;
   let seq = 0;
   let job = null;                    // 進行中的一次翻譯（同時只有一個）
   let undoRec = null;                // 備援寫回後的復原紀錄 { el, before, after, until }
@@ -10288,15 +10285,6 @@ function startInput(diag, loaderHost) {
       ariaLabel: attrOfEl(el, 'aria-label'),
       samePasswordName: samePasswordInForm(el),
     });
-  }
-
-  // 游標收合、而且後面只剩空白（三下空白要從結尾按）
-  function caretAtEnd(el) {
-    let a = null;
-    let b = null;
-    try { a = el.selectionStart; b = el.selectionEnd; } catch (_) { return false; }
-    if (typeof a !== 'number' || a !== b) return false;
-    return /^[ \t\u3000]*$/.test(String(el.value).slice(a));
   }
 
   // ---- 提示宿主：一個 closed shadow root（只是樣式封裝，網頁仍能移除宿主）----
@@ -10476,59 +10464,58 @@ function startInput(diag, loaderHost) {
       && deepActive() === j.el && String(j.el.value) === j.v1 && j.edits === j.editsBase;
   }
 
-  // 按鍵已確定是觸發（三下空白的第三下／快捷鍵）：先看快照決定攔不攔，再開始流程。source：'spaces'｜'shortcut'。
-  // ime＝第三下空白是輸入法送的（e 是那次 compositionend，攔不攔都沒有作用）
-  function onTrigger(e, el, source, ime) {
+  // 按的是快捷鍵清單裡的一組：先看快照決定攔不攔，再開始流程
+  function onTrigger(e, el) {
     if (!el || !eligible(el)) return;
-    if (sitePlayerOpen) { diag('inp-skip', { reason: 'player', source }); return; }
-    if (doc.fullscreenElement) { diag('inp-skip', { reason: 'fullscreen', source }); return; }
+    if (sitePlayerOpen) { diag('inp-skip', { reason: 'player' }); return; }
+    if (doc.fullscreenElement) { diag('inp-skip', { reason: 'fullscreen' }); return; }
     const v0 = String(el.value);
     const first = parseInputText(v0, DEFAULT_INPUT.targetLang);
     if (!first.ok && first.reason === 'empty') return;   // 沒有要翻的字（空的、只有 //）：當成一般按鍵
     cacheView = inputCacheView(readStored(SETTINGS_CACHE_KEY, ''));   // 其他分頁可能剛改寫過：按鍵當下才讀
     const v = cacheView;
-    if (source === 'shortcut' && !matchInputShortcut(e, v.shortcut)) return;   // 不是設定的那一組（快照不知道時是預設的 Alt+I）
+    if (!matchInputShortcut(e, v.shortcut)) return;   // 不是設定的那一組（快照不知道時是預設的 Alt+I）
     if (v.known) {
-      const why = inputSiteReason(location.hostname, v, source);
-      if (why) { diag('inp-skip', { reason: why, source }); return; }
+      const why = inputSiteReason(location.hostname, v);
+      if (why) { diag('inp-skip', { reason: why }); return; }
     }
     // 同一個輸入框正在翻：不重送（快捷鍵照樣攔，免得打出字母把翻譯中的文字改掉）
     if (job && job.el === el) {
       if (v.known && typeof e.preventDefault === 'function') e.preventDefault();
-      diag('inp-skip', { reason: 'busy', source });
+      diag('inp-skip', { reason: 'busy' });
       return;
     }
     if (v.known && typeof e.preventDefault === 'function') e.preventDefault();
-    begin(el, v0, source, source === 'shortcut' ? v.shortcut : null, v.known, ime === true);
+    begin(el, v0, v.shortcut, v.known);
   }
 
-  function begin(el, v0, source, pressed, known, ime) {
+  function begin(el, v0, pressed, known) {
     if (job) {   // 另一個輸入框的翻譯：焦點已經移走，回來也會被丟棄；它的「翻譯中」提示一起收掉
       abortJob('replaced');
       hideTip();
     }
     if (undoRec) clearUndo();
-    const j = { my: ++seq, el, v0, v1: null, edits: 0, editsBase: 0, source, pressed, known, href: location.href, inflight: null, onEdit: null };
+    const j = { my: ++seq, el, v0, v1: null, edits: 0, editsBase: 0, pressed, known, href: location.href, inflight: null, onEdit: null };
     j.onEdit = () => { j.edits++; };   // 不看 isTrusted：網站或瀏覽器改了值都算
     el.addEventListener('input', j.onEdit, true);
     job = j;
-    diag('inp-trigger', { source, chars: v0.length, known, ime });
+    diag('inp-trigger', { chars: v0.length, known });
     callHost(loaderHost, 'notifyPlayerOpen');   // 載入器：使用者有動作了，順便查新版（外層自己節流）
     setTimeout(g(() => afterTick(j), 'inp-tick'), 0);
   }
 
-  // 延一拍：輸入法擋不住的那個空白已經進了輸入框（修訂 10）
+  // 延一拍：觸發的按鍵沒被攔下時（快照不知道）打出來的字已經進了輸入框 → 取消（修訂 10）
   function afterTick(j) {
     if (job !== j) return;
     const now = String(j.el.value);
-    if (!(now === j.v0 || now === `${j.v0} ` || now === `${j.v0}\u3000`)) { cancel(j, 'typed'); return; }
+    if (now !== j.v0) { cancel(j, 'typed'); return; }
     j.v1 = now;
     j.editsBase = j.edits;   // 這一拍之後的編輯才算
     if (!stillValid(j)) { cancel(j, 'changed'); return; }
     const p = parseInputText(j.v1, DEFAULT_INPUT.targetLang);
     if (!p.ok) {
       endJob(j);
-      diag('inp-skip', { reason: p.reason, source: j.source });
+      diag('inp-skip', { reason: p.reason });
       if (p.reason === 'too-long') showTip(j.el, 'inpTooLong', INP_ERROR_MS);
       return;
     }
@@ -10555,7 +10542,7 @@ function startInput(diag, loaderHost) {
       cacheView = v;
       writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
       const why = !v.known ? 'no-input'
-        : (inputSiteReason(location.hostname, v, j.source) || (j.source === 'shortcut' && v.shortcut !== j.pressed ? 'trigger-off' : ''));
+        : (inputSiteReason(location.hostname, v) || (v.shortcut !== j.pressed ? 'trigger-off' : ''));
       diag('inp-settings', { ok: true, status: r.status, pass: !why, reason: why || null });
       if (why) { endJob(j); return; }   // 舊伺服器、剛關掉、換了快捷鍵：靜靜結束
       if (!stillValid(j)) { cancel(j, 'changed'); return; }
@@ -10569,7 +10556,7 @@ function startInput(diag, loaderHost) {
     body.targetLang = p.langFromCode ? p.targetLang : v.targetLang;
     const t0 = nowMs();
     showTip(j.el, 'inpLoading', 0);
-    diag('inp-send', { chars: p.text.length, timeoutMs: v.timeoutMs, source: j.source, langCode: p.langFromCode, split: p.replaceStart > 0 });
+    diag('inp-send', { chars: p.text.length, timeoutMs: v.timeoutMs, langCode: p.langFromCode, split: p.replaceStart > 0 });
     j.inflight = inpRequest('POST', INPUT_PATH, body, v.timeoutMs, (r) => {
       if (job !== j) return;
       j.inflight = null;
@@ -10722,103 +10709,27 @@ function startInput(diag, loaderHost) {
   }
 
   // ---- 按鍵 ----
-  // 歸零（含「等輸入法送字」的狀態：被別的按鍵、點滑鼠、換欄位清掉時記 drop）
-  function resetSpaces() {
-    if (imeEl) {
-      imeEl = null;
-      diag('inp-ime', { kind: 'none', out: 'drop' });
-    }
-    spaceEl = null;
-    spaceCount = 0;
-  }
-
   function onKeyDown(e) {
     if (!e || e.isTrusted !== true) return;
-    // 在寫作面板裡按的鍵（closed shadow root 對外只看得到宿主）：一律不管（三下空白、快捷鍵、Ctrl+Z 都不動）
+    // 在寫作面板裡按的鍵（closed shadow root 對外只看得到宿主）：一律不管（快捷鍵、Ctrl+Z 都不動）
     if (isWriteHost(targetOf(e)) || isWriteHost(doc.activeElement)) return;
     if (undoRec && onUndoKey(e)) return;
-    // 組字中（輸入法選字）：不算、歸零（修訂 2；不看 keyCode 229——輸入法開著但沒在組字時空白鍵也可能是 229）
-    if (e.isComposing === true || composing) { resetSpaces(); return; }
+    // 組字中（輸入法選字）：快捷鍵不算（修訂 2；不看 keyCode 229——輸入法開著但沒在組字時也可能是 229）
+    if (e.isComposing === true || composing) return;
     const el = targetOf(e);
-    if (e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar') { onSpace(e, el); return; }
-    resetSpaces();
     if (e.repeat === true) return;
     for (const s of INPUT_SHORTCUTS) {
-      if (matchInputShortcut(e, s)) { onTrigger(e, el, 'shortcut'); return; }
+      if (matchInputShortcut(e, s)) { onTrigger(e, el); return; }
     }
   }
 
-  // 三下空白：同一個合格輸入框、游標在結尾、沒有修飾鍵、不是按住重複，相鄰兩下相隔 ≤ 300ms（看事件時間，不排計時器）
-  function onSpace(e, el) {
-    if (imeEl) resetSpaces();   // 上一下交給輸入法、卻沒送字就來了下一下：這一下從 1 重新數
-    if (e.repeat === true || e.altKey === true || e.ctrlKey === true || e.metaKey === true || e.shiftKey === true) { resetSpaces(); return; }
-    if (!el || !eligible(el) || !caretAtEnd(el)) { resetSpaces(); return; }
-    const at = Number.isFinite(e.timeStamp) ? e.timeStamp : nowMs();
-    if (el !== spaceEl || spaceCount === 0 || at < spaceAt || at - spaceAt > INPUT_SPACE_GAP_MS) {
-      spaceEl = el;
-      spaceCount = 1;
-      spaceAt = at;
-      return;
-    }
-    spaceCount++;
-    spaceAt = at;
-    if (spaceCount < 3) return;
-    // 第三下由輸入法接手（key=Process，例如注音）：瀏覽器不插字，空白由組字送進來——不攔、先不觸發，
-    // 記下「等這個欄位的組字送一個空白」，到 onCompositionEnd 才觸發
-    if (e.key === 'Process') {
-      imeEl = el;
-      diag('inp-ime', { kind: 'none', out: 'wait' });
-      return;
-    }
-    resetSpaces();
-    onTrigger(e, el, 'spaces', false);
-  }
-
-  // 組字開始不再歸零（注音每按一下空白都是一次很短的組字）；記下欄位與當下的值，結束時看值的差
-  function onCompositionStart(e) {
-    composing = true;
-    const t = e ? targetOf(e) : null;
-    if (t && eligible(t)) {
-      compEl = t;
-      compV0 = String(t.value);
-    } else {
-      compEl = null;
-      compV0 = null;
-    }
-  }
-
-  // 組字結束：這次只送了一個空白（目標就是開始時的欄位、值剛好多一個半形或全形空白；看值的差，e.data 只拿來分類診斷）→
-  // 正在等這個欄位的第三下 → 觸發；還在數 → 保留計數。其他（送了別的字、值沒變、別的欄位）→ 歸零
-  function onCompositionEnd(e) {
-    composing = false;
-    const t = e ? targetOf(e) : null;
-    const field = compEl;
-    let one = false;
-    if (field && t === field && typeof compV0 === 'string') {
-      const now = String(field.value);
-      one = now === `${compV0} ` || now === `${compV0}\u3000`;
-    }
-    compEl = null;
-    compV0 = null;
-    const d = e && typeof e.data === 'string' ? e.data : '';
-    const kind = d === ' ' ? 'space' : (d === '\u3000' ? 'fullspace' : (d ? 'other' : 'none'));
-    // 觸發只收使用者真的操作（和其他觸發路徑一樣看 isTrusted）；composing 的設定與清除不看
-    const out = one && imeEl && imeEl === field && e.isTrusted === true ? 'go' : (one && !imeEl ? 'keep' : 'reset');
-    if (spaceCount > 0 || imeEl) diag('inp-ime', { kind, out });
-    if (out === 'keep') return;
-    imeEl = null;
-    resetSpaces();
-    if (out === 'go') onTrigger(e, field, 'spaces', true);
-  }
+  // 組字中不認快捷鍵（同寫作面板）
+  function onCompositionStart() { composing = true; }
+  function onCompositionEnd() { composing = false; }
 
   function onFocusIn(e) {
     if (!e) return;
     markPassword(targetOf(e));
-  }
-
-  function onPointerDown(e) {
-    if (!e || e.isTrusted !== true) return;
-    resetSpaces();
   }
 
   function onFullscreen() {
@@ -10849,7 +10760,6 @@ function startInput(diag, loaderHost) {
   listen(win, 'compositionstart', onCompositionStart, true);
   listen(win, 'compositionend', onCompositionEnd, true);
   listen(win, 'focusin', onFocusIn, true);
-  listen(win, 'pointerdown', onPointerDown, true);
   listen(doc, 'fullscreenchange', onFullscreen);
   if (doc.readyState === 'loading') listen(doc, 'DOMContentLoaded', scanPasswords);
   else scanPasswords();

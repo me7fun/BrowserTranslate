@@ -88,8 +88,7 @@ function defaultConfig() {
     input: {
       enabled: true,
       targetLang: 'en',          // 沒寫 /lang 時翻成這個語言
-      triggerSpaces: true,       // 快速連按三下空白鍵觸發
-      shortcut: 'Alt+I',         // INPUT_SHORTCUTS 其中之一；'off'＝不用快捷鍵
+      shortcut: 'Alt+I',         // INPUT_SHORTCUTS 其中之一；'off'＝不用快捷鍵（目前唯一的觸發方式）
       blockedSites: [],          // 不使用輸入框翻譯的網站
     },
     // 寫作輔助（快捷鍵叫出面板：潤飾／照要點寫或回覆／翻譯並潤飾；伺服器不寫快取、不記翻譯紀錄）
@@ -146,6 +145,15 @@ function deepFreeze(obj) {
 function toPublicSettings(config) {
   const { claude, ...rest } = config; // eslint-disable-line no-unused-vars
   return clone(rest);
+}
+
+// 給設定頁與腳本的設定回應（GET／PUT /api/settings、PATCH /api/settings/quick）：toPublicSettings 再補相容欄位。
+// input.triggerSpaces 已退役（0.9.6），固定回 false：瀏覽器裡還沒更新的舊腳本讀不到這個鍵會當成 true，補 false 讓它立刻停用三下空白。
+// 只在輸出時補：不存檔、不能改、不在 defaultConfig()、不經驗證。所有分頁都換成 0.9.6 以後可以拿掉。
+function toResponseSettings(config) {
+  const out = toPublicSettings(config);
+  if (isPlainObject(out.input)) out.input.triggerSpaces = false;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -321,9 +329,9 @@ function validateSettings(input) {
   if (!isPlainObject(inp)) {
     errors.push({ path: 'input', message: '必須是物件' });
   } else {
+    delete inp.triggerSpaces;   // 已退役（0.9.6 拿掉三下空白）：舊 config.json 帶著也安靜丟掉，不報錯、不為此寫檔
     checkBool(errors, 'input.enabled', inp.enabled);
     checkEnum(errors, 'input.targetLang', inp.targetLang, TARGET_LANGS);
-    checkBool(errors, 'input.triggerSpaces', inp.triggerSpaces);
     checkEnum(errors, 'input.shortcut', inp.shortcut, INPUT_SHORTCUTS);
     const blocked = checkSiteList(errors, 'input.blockedSites', inp.blockedSites);
     if (blocked) inp.blockedSites = blocked;
@@ -385,6 +393,7 @@ function sanitizePatch(input) {
     for (const key of Object.keys(obj)) {
       const p = prefix ? `${prefix}.${key}` : key;
       if (!prefix && (key === 'token' || key === 'claude')) continue; // 唯讀欄位：忽略
+      if (prefix === 'input' && key === 'triggerSpaces') continue; // 已退役欄位（0.9.6）：還開著的舊設定頁送來時安靜忽略
       if (!Object.prototype.hasOwnProperty.call(tmpl, key)) {
         errors.push({ path: p, message: '不認得的欄位' });
         continue;
@@ -566,6 +575,7 @@ module.exports = {
   generateToken,
   deepMerge,
   toPublicSettings,
+  toResponseSettings,
   siteHostOf,
   isSiteHost,
   validateSettings,

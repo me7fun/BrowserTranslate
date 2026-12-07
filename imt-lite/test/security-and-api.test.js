@@ -316,8 +316,10 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.equal(r.json.settings.webpage.thinking, false);
     assert.equal(r.json.settings.selection.thinking, false);
     // 輸入框翻譯：設定區塊與模型、逾時都看得到預設值
-    assert.deepEqual(r.json.settings.input, { enabled: true, targetLang: 'en', triggerSpaces: true, shortcut: 'Alt+I', blockedSites: [] });
-    assert.deepEqual(r.json.settings.input, defaultConfig().input);
+    // triggerSpaces：0.9.6 已退役，回應固定補 false（給還沒更新的舊腳本），不在預設值裡
+    assert.deepEqual(r.json.settings.input, { enabled: true, targetLang: 'en', shortcut: 'Alt+I', blockedSites: [], triggerSpaces: false });
+    assert.deepEqual(r.json.settings.input, { ...defaultConfig().input, triggerSpaces: false });
+    assert.ok(!('triggerSpaces' in defaultConfig().input));
     assert.equal(r.json.settings.models.input, 'haiku');
     assert.equal(r.json.settings.timeouts.input, 30);
     // 寫作輔助：設定區塊與模型、逾時都看得到預設值（meta 不另外列寫作的白名單，比照輸入框翻譯）
@@ -353,6 +355,29 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     const disk = JSON.parse(fs.readFileSync(s.configPath, 'utf8'));
     assert.equal(disk.token, s.token);
     assert.equal(disk.claude.command, process.execPath);
+  });
+
+  await t.test('PUT /api/settings：舊設定頁送來已退役的 input.triggerSpaces → 200 安靜忽略、不落盤、回應固定 false；其餘合法欄位照寫；頂層字面鍵 "input.triggerSpaces" 仍 400', async () => {
+    const disk = () => JSON.parse(fs.readFileSync(s.configPath, 'utf8'));
+    const r1 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { input: { triggerSpaces: false } } });
+    assert.equal(r1.status, 200, r1.text);
+    assert.equal(r1.json.settings.input.triggerSpaces, false);
+    assert.ok(!('triggerSpaces' in disk().input));
+    const r2 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.sameOrigin(), body: { input: { triggerSpaces: true, targetLang: 'ja' } } });
+    assert.equal(r2.status, 200, r2.text);
+    assert.equal(r2.json.settings.input.triggerSpaces, false, '送 true 回應也是 false');
+    assert.equal(r2.json.settings.input.targetLang, 'ja');
+    assert.equal(disk().input.targetLang, 'ja');
+    assert.ok(!('triggerSpaces' in disk().input), '磁碟上沒有舊鍵');
+    const g = await s.req({ path: '/api/settings', headers: s.auth() });
+    assert.equal(g.json.settings.input.triggerSpaces, false);
+    const before = fs.readFileSync(s.configPath);
+    const r3 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { 'input.triggerSpaces': false } });
+    assert.equal(r3.status, 400);
+    assert.deepEqual(r3.json.error.details.map((d) => d.path), ['input.triggerSpaces']);
+    assert.deepEqual(fs.readFileSync(s.configPath), before, '400 不落盤');
+    const back = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { input: { targetLang: 'en' } } });
+    assert.equal(back.status, 200, back.text);
   });
 
   await t.test('改 port → restartRequired；改回監聽中的 port → false', async () => {
@@ -1111,6 +1136,9 @@ test('PATCH /api/settings/quick：targetLang／displayMode／scope 各自與混�
   assertNoToken(s, r);
   assert.equal(r.json.settings.general.targetLang, 'ja');
   assert.equal(disk().general.targetLang, 'ja');
+  // 已退役的 input.triggerSpaces：回應固定補 false（舊腳本會把這份回應寫進設定快照），磁碟上沒有
+  assert.equal(r.json.settings.input.triggerSpaces, false);
+  assert.ok(!('triggerSpaces' in disk().input));
   // settings 的形狀和 GET /api/settings 的 settings 相同，只少了 token
   const got = (await s.req({ path: '/api/settings', headers: s.auth() })).json.settings;
   const { token, ...gotNoToken } = got;

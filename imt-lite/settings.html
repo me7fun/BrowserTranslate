@@ -940,15 +940,6 @@
             </div>
             <div class="imt-row">
               <div class="imt-row-text">
-                <div class="imt-row-title" id="lbl-inp-spaces" data-i18n="inp.spacesTitle"></div>
-                <div class="imt-row-desc" data-i18n="inp.spacesDesc"></div>
-              </div>
-              <div class="imt-row-ctl">
-                <button type="button" class="imt-switch" id="sw-inp-spaces" role="switch" aria-checked="false" aria-labelledby="lbl-inp-spaces"></button>
-              </div>
-            </div>
-            <div class="imt-row">
-              <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-inp-shortcut" data-i18n="inp.shortcutTitle"></div>
                 <div class="imt-row-desc" data-i18n="inp.shortcutDesc"></div>
               </div>
@@ -1611,15 +1602,13 @@
       "sel.sitesDesc": "在這些網站上選取文字不會翻譯；改完重新整理該網頁後生效。",
       "sel.sitesEmpty": "目前沒有不使用反白翻譯的網站。",
       "inp.title": "輸入框翻譯",
-      "inp.desc": "在網頁的輸入框打好字後，快速連按三下空白鍵或按快捷鍵，就把輸入框裡的文字換成譯文。改完重新整理網頁後生效。",
+      "inp.desc": "在網頁的輸入框打好字後，按快捷鍵，就把輸入框裡的文字換成譯文。改完重新整理網頁後生效。",
       "inp.enabledTitle": "啟用輸入框翻譯",
-      "inp.enabledDesc": "打開時，按下觸發的按鍵才會把輸入框裡的文字送給 Claude 翻譯。密碼欄、信用卡欄、驗證碼欄與唯讀的欄位不會動；但網站沒有標明的密碼或金鑰欄位分辨不出來，請不要在那種欄位連按三下空白鍵",
+      "inp.enabledDesc": "打開時，按下快捷鍵才會把輸入框裡的文字送給 Claude 翻譯。密碼欄、信用卡欄、驗證碼欄與唯讀的欄位不會動；但網站沒有標明的密碼或金鑰欄位分辨不出來，請不要在那種欄位按快捷鍵",
       "inp.targetTitle": "翻成哪種語言",
       "inp.targetDesc": "輸入框翻譯的目標語言（預設英文），和網頁翻譯的目標語言分開設定",
-      "inp.spacesTitle": "連按三下空白鍵翻譯",
-      "inp.spacesDesc": "游標在文字最後面時，快速連按三下空白鍵就翻譯。用輸入法選字時按的空白鍵不算",
       "inp.shortcutTitle": "快捷鍵",
-      "inp.shortcutDesc": "在輸入框裡按這組鍵就翻譯；選「不使用」就只靠連按三下空白鍵",
+      "inp.shortcutDesc": "在輸入框裡按這組鍵就翻譯；選「不使用」就等於不觸發（目前只有快捷鍵這一個入口）。",
       "inp.shortcutOff": "不使用",
       "inp.splitTitle": "只翻後半段：//",
       "inp.splitDesc": "在文字中打 //，只翻 // 後面的字，前面的保留。// 前面要有空白，或放在最前面；網址裡的 // 不算。例如「Hi // 明天見」只翻「明天見」",
@@ -1900,7 +1889,6 @@
       "field.selection": "反白翻譯",
       "field.input.enabled": "啟用輸入框翻譯",
       "field.input.targetLang": "輸入框翻譯的目標語言",
-      "field.input.triggerSpaces": "連按三下空白鍵翻譯",
       "field.input.shortcut": "輸入框翻譯的快捷鍵",
       "field.input.blockedSites": "不使用輸入框翻譯的網站",
       "field.input": "輸入框翻譯",
@@ -1973,7 +1961,6 @@
       "detail.selection.thinking": "必須是布林值（true 或 false）",
       "detail.input.enabled": "必須是布林值（true 或 false）",
       "detail.input.targetLang": "必須是可用的語言",
-      "detail.input.triggerSpaces": "必須是布林值（true 或 false）",
       "detail.input.shortcut": "必須是可用的選項",
       "detail.input.blockedSites": "必須是字串陣列，最多 500 筆",
       "detail.input.blockedSites[*]": "必須是非空字串，長度不可超過 256 個字元",
@@ -2123,15 +2110,13 @@
       "sel.sitesDesc": "Selecting text on these sites won't translate it. Reload the page after changing.",
       "sel.sitesEmpty": "No sites turn off selected-text translation yet.",
       "inp.title": "Translate what you type",
-      "inp.desc": "After typing in a box on a web page, press the space bar three times quickly or press the keyboard shortcut to replace the text with its translation. Reload the page after changing.",
+      "inp.desc": "After typing in a box on a web page, press the keyboard shortcut to replace the text with its translation. Reload the page after changing.",
       "inp.enabledTitle": "Turn on input box translation",
-      "inp.enabledDesc": "When on, the text in the box is sent to Claude to translate only when you press the keys. Password, credit card, one-time code and read-only boxes are never touched. Password or key boxes that the site doesn't label can't be told apart, so don't press space three times in those",
+      "inp.enabledDesc": "When on, the text in the box is sent to Claude to translate only when you press the shortcut. Password, credit card, one-time code and read-only boxes are never touched. Password or key boxes that the site doesn't label can't be told apart, so don't press the shortcut in those",
       "inp.targetTitle": "Translate into",
       "inp.targetDesc": "Target language for input boxes (English by default), set separately from web page translation",
-      "inp.spacesTitle": "Press space three times to translate",
-      "inp.spacesDesc": "With the cursor at the end of the text, press the space bar three times quickly. Spaces pressed while picking characters in an input method don't count",
       "inp.shortcutTitle": "Keyboard shortcut",
-      "inp.shortcutDesc": "Press these keys in a box to translate. Choose \"Don't use\" to rely on the three spaces only",
+      "inp.shortcutDesc": "Press these keys in a box to translate. Choose \"Don't use\" to turn off triggering (the shortcut is the only way to trigger it for now).",
       "inp.shortcutOff": "Don't use",
       "inp.splitTitle": "Translate only the end: //",
       "inp.splitDesc": "Type // and only the words after it are translated; the part before it stays. Put a space before //, or put it at the very start. The // in web addresses doesn't count. For example, \"Hi // 明天見\" translates only \"明天見\"",
@@ -2412,7 +2397,6 @@
       "field.selection": "Selected text",
       "field.input.enabled": "Turn on input box translation",
       "field.input.targetLang": "Input box target language",
-      "field.input.triggerSpaces": "Press space three times to translate",
       "field.input.shortcut": "Input box keyboard shortcut",
       "field.input.blockedSites": "Sites without input box translation",
       "field.input": "Input box",
@@ -2485,7 +2469,6 @@
       "detail.selection.thinking": "Must be true or false",
       "detail.input.enabled": "Must be true or false",
       "detail.input.targetLang": "Must be one of the available languages",
-      "detail.input.triggerSpaces": "Must be true or false",
       "detail.input.shortcut": "Must be one of the available options",
       "detail.input.blockedSites": "Must be a list of up to 500 sites",
       "detail.input.blockedSites[*]": "Must be non-empty and up to 256 characters",
@@ -2635,15 +2618,13 @@
       "sel.sitesDesc": "これらのサイトでは文字を選択しても翻訳しません。変更後はそのページを再読み込みしてください。",
       "sel.sitesEmpty": "選択テキスト翻訳を使わないサイトはありません。",
       "inp.title": "入力欄翻訳",
-      "inp.desc": "Web ページの入力欄に文字を打ったあと、スペースキーを素早く 3 回押すかショートカットキーを押すと、入力欄の文字を訳文に置き換えます。変更後はページを再読み込みしてください。",
+      "inp.desc": "Web ページの入力欄に文字を打ったあと、ショートカットキーを押すと、入力欄の文字を訳文に置き換えます。変更後はページを再読み込みしてください。",
       "inp.enabledTitle": "入力欄翻訳を使う",
-      "inp.enabledDesc": "オンのとき、キーを押したときだけ入力欄の文字を Claude に送って翻訳します。パスワード欄、クレジットカード欄、確認コード欄、読み取り専用の欄には触れません。ただし、サイトが目印を付けていないパスワード欄やキーの欄は見分けられないため、そうした欄ではスペースを 3 回押さないでください",
+      "inp.enabledDesc": "オンのとき、ショートカットキーを押したときだけ入力欄の文字を Claude に送って翻訳します。パスワード欄、クレジットカード欄、確認コード欄、読み取り専用の欄には触れません。ただし、サイトが目印を付けていないパスワード欄やキーの欄は見分けられないため、そうした欄ではショートカットキーを押さないでください",
       "inp.targetTitle": "翻訳先の言語",
       "inp.targetDesc": "入力欄翻訳の翻訳先言語（既定は英語）。Web ページ翻訳の翻訳先とは別に設定します",
-      "inp.spacesTitle": "スペースを 3 回押して翻訳",
-      "inp.spacesDesc": "カーソルが文字の最後にあるとき、スペースキーを素早く 3 回押すと翻訳します。日本語入力などで変換中に押したスペースは数えません",
       "inp.shortcutTitle": "ショートカットキー",
-      "inp.shortcutDesc": "入力欄でこのキーを押すと翻訳します。「使わない」を選ぶとスペース 3 回だけで操作します",
+      "inp.shortcutDesc": "入力欄でこのキーを押すと翻訳します。「使わない」を選ぶと翻訳が起動しなくなります（今のところ起動方法はショートカットキーだけです）。",
       "inp.shortcutOff": "使わない",
       "inp.splitTitle": "後ろだけ翻訳：//",
       "inp.splitDesc": "文中に // を打つと、// より後ろだけを翻訳し、前はそのまま残します。// の前にはスペースを入れるか、先頭に置いてください。Web アドレスの中の // は対象外です。例：「Hi // 明日ね」では「明日ね」だけを翻訳します",
@@ -2924,7 +2905,6 @@
       "field.selection": "選択テキスト翻訳",
       "field.input.enabled": "入力欄翻訳を使う",
       "field.input.targetLang": "入力欄翻訳の翻訳先言語",
-      "field.input.triggerSpaces": "スペースを 3 回押して翻訳",
       "field.input.shortcut": "入力欄翻訳のショートカットキー",
       "field.input.blockedSites": "入力欄翻訳を使わないサイト",
       "field.input": "入力欄翻訳",
@@ -2997,7 +2977,6 @@
       "detail.selection.thinking": "true または false を指定してください",
       "detail.input.enabled": "true または false を指定してください",
       "detail.input.targetLang": "使用できる言語を指定してください",
-      "detail.input.triggerSpaces": "true または false を指定してください",
       "detail.input.shortcut": "使用できる選択肢を指定してください",
       "detail.input.blockedSites": "最大 500 件の文字列リストで指定してください",
       "detail.input.blockedSites[*]": "空でない 256 文字以内の文字列で指定してください",
@@ -3121,8 +3100,7 @@
   ];
   // 輸入框翻譯：欄位名照伺服器的 settings.input 約定（正本是 config.js）
   var INP_SWITCHES = [
-    { id: 'sw-inp-enabled', section: 'input', get: function (s) { return inp(s).enabled; }, patch: function (on) { return { input: { enabled: on } }; } },
-    { id: 'sw-inp-spaces', section: 'input', get: function (s) { return inp(s).triggerSpaces; }, patch: function (on) { return { input: { triggerSpaces: on } }; } }
+    { id: 'sw-inp-enabled', section: 'input', get: function (s) { return inp(s).enabled; }, patch: function (on) { return { input: { enabled: on } }; } }
   ];
   // 快捷鍵選項＝config.js 的 INPUT_SHORTCUTS（按鍵名稱三種語言相同，只有「不使用」要翻）
   var INP_SHORTCUT_OPTIONS = [

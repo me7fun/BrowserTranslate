@@ -1679,12 +1679,12 @@ test('網頁／反白思考開關：三語文案寫明預設關、開著照 Clau
 // ---------------------------------------------------------------------------
 
 const INP_FNS = ['inputAvailable', 'inp'];
-const INP_SAMPLE = { enabled: false, targetLang: 'ja', triggerSpaces: false, shortcut: 'Alt+K', blockedSites: ['x.com'] };
+const INP_SAMPLE = { enabled: false, targetLang: 'ja', shortcut: 'Alt+K', blockedSites: ['x.com'] };
 const inpPublic = (input = INP_SAMPLE) => config.toPublicSettings({ ...config.defaultConfig(), input });
 const INP_UI_KEYS = [
   'nav.input', 'task.input', 'conn.toInputTitle', 'us.inpGateOld', 'us.inpGateNone',
   'inp.title', 'inp.desc', 'inp.enabledTitle', 'inp.enabledDesc', 'inp.targetTitle', 'inp.targetDesc',
-  'inp.spacesTitle', 'inp.spacesDesc', 'inp.shortcutTitle', 'inp.shortcutDesc', 'inp.shortcutOff',
+  'inp.shortcutTitle', 'inp.shortcutDesc', 'inp.shortcutOff',
   'inp.splitTitle', 'inp.splitDesc', 'inp.langTitle', 'inp.langDesc', 'inp.undoTitle', 'inp.undoDesc',
   'inp.sitesTitle', 'inp.sitesDesc', 'inp.sitesEmpty',
 ];
@@ -1712,9 +1712,9 @@ test('輸入框翻譯：字典三語都有新鍵；每個 input.*、models.input
 
 test('輸入框翻譯：介面文字白話——寫明送給 Claude、// 前面要有空白或放在最前面、Ctrl+Z 復原、分不出的密碼欄要小心；語言代碼與腳本一致；不寫技術名詞', () => {
   const want = {
-    'zh-TW': { split: /前面要有空白，或放在最前面/, url: /網址/, ime: /輸入法/, undo: /Ctrl\+Z/, pwd: /密碼/ },
-    en: { split: /Put a space before \/\/, or put it at the very start/, url: /web addresses/, ime: /input method/, undo: /Ctrl\+Z/, pwd: /Password/ },
-    ja: { split: /の前にはスペースを入れるか、先頭に置いて/, url: /Web アドレス/, ime: /変換中/, undo: /Ctrl\+Z/, pwd: /パスワード/ },
+    'zh-TW': { split: /前面要有空白，或放在最前面/, url: /網址/, undo: /Ctrl\+Z/, pwd: /密碼/, off: /選「不使用」就等於不觸發/, spaces: /三下|空白鍵/ },
+    en: { split: /Put a space before \/\/, or put it at the very start/, url: /web addresses/, undo: /Ctrl\+Z/, pwd: /Password/, off: /Choose "Don't use" to turn off triggering/, spaces: /three times|space bar|three spaces/i },
+    ja: { split: /の前にはスペースを入れるか、先頭に置いて/, url: /Web アドレス/, undo: /Ctrl\+Z/, pwd: /パスワード/, off: /「使わない」を選ぶと翻訳が起動しなくなります/, spaces: /3 回|スペースキー|スペース 3/ },
   };
   for (const lang of LANGS) {
     const d = I18N[lang];
@@ -1723,7 +1723,12 @@ test('輸入框翻譯：介面文字白話——寫明送給 Claude、// 前面�
     assert.match(d['inp.enabledDesc'], w.pwd, `${lang} 提醒網站沒標明的密碼欄`);
     assert.match(d['inp.splitDesc'], w.split, `${lang} // 的規則`);
     assert.match(d['inp.splitDesc'], w.url, `${lang} 網址裡的 // 不算`);
-    assert.match(d['inp.spacesDesc'], w.ime, `${lang} 輸入法選字時的空白不算`);
+    // 0.9.6 拿掉三下空白：說明不再提連按空白；快捷鍵選「不使用」寫明就不會觸發（目前只有快捷鍵一個入口）
+    for (const k of ['inp.desc', 'inp.enabledDesc', 'inp.shortcutDesc']) assert.doesNotMatch(d[k], w.spaces, `${lang} ${k} 不提連按空白`);
+    assert.match(d['inp.shortcutDesc'], w.off, `${lang} 選「不使用」就不觸發`);
+    for (const k of ['inp.spaces' + 'Title', 'inp.spaces' + 'Desc', 'field.input.trigger' + 'Spaces', 'detail.input.trigger' + 'Spaces']) {
+      assert.ok(!Object.prototype.hasOwnProperty.call(d, k), `${lang} 不留 ${k}`);
+    }
     assert.match(d['inp.undoDesc'], w.undo, `${lang} 復原寫 Ctrl+Z`);
     assert.match(d['inp.undoDesc'], /10/, `${lang} 復原鈕的 10 秒`);
     for (const k of INP_UI_KEYS) {
@@ -1810,11 +1815,14 @@ test('輸入框翻譯：renderInput() 依伺服器有沒有 settings.input 藏�
   r = scenario(inpPublic(), 'general');
   assert.equal(r.nodes['nav-input'].hidden, false);
   assert.equal(r.calls.route, 0);
-  assert.deepEqual(r.switches, { 'sw-inp-enabled': false, 'sw-inp-spaces': false });
+  assert.deepEqual(r.switches, { 'sw-inp-enabled': false });
   assert.equal(r.env.ddInpTarget.value, 'ja');
   assert.equal(r.env.ddInpShortcut.value, 'Alt+K');
   r = scenario(inpPublic(config.defaultConfig().input), 'input');
-  assert.deepEqual(r.switches, { 'sw-inp-enabled': true, 'sw-inp-spaces': true }, '預設：啟用、三下空白開');
+  assert.deepEqual(r.switches, { 'sw-inp-enabled': true }, '預設：啟用');
+  // 伺服器回應固定帶已退役的 triggerSpaces:false（給舊腳本）：設定頁不顯示、不受影響
+  r = scenario(inpPublic({ ...config.defaultConfig().input, triggerSpaces: false }), 'input');
+  assert.deepEqual(r.switches, { 'sw-inp-enabled': true });
   assert.equal(r.env.ddInpTarget.value, 'en', '預設目標英文');
   assert.equal(r.env.ddInpShortcut.value, 'Alt+I', '預設 Alt+I');
   // renderWebpage() 在 renderSelection() 之前呼叫它（存檔後與初次載入都會走到）
@@ -1856,7 +1864,9 @@ test('輸入框翻譯：模型列與逾時列預設隱藏，伺服器有 models.
 test('輸入框翻譯：開關、目標語言、快捷鍵、逾時、模型送出的部分更新過得了伺服器驗證（config.js），範圍與 HTML 一致', () => {
   const { INP_SWITCHES, INP_SHORTCUT_OPTIONS } = run({ fns: INP_FNS, vars: ['INP_SWITCHES', 'INP_SHORTCUT_OPTIONS'], env: { tk: tkId } }, '{ INP_SWITCHES, INP_SHORTCUT_OPTIONS }');
   const cfg = inpPublic();
-  const want = { 'sw-inp-enabled': 'enabled', 'sw-inp-spaces': 'triggerSpaces' };
+  const want = { 'sw-inp-enabled': 'enabled' };
+  // 0.9.6：三下空白的開關列整個拿掉（字樣用拼接，免得這一行自己被全目錄搜尋搜到）
+  for (const id of ['sw-inp-' + 'spaces', 'lbl-inp-' + 'spaces']) assert.ok(!HTML.includes(id), `設定頁不留 ${id}`);
   assert.deepEqual(INP_SWITCHES.map((f) => f.id).sort(), Object.keys(want).sort());
   for (const f of INP_SWITCHES) {
     assert.deepEqual(f.patch(true), { input: { [want[f.id]]: true } }, f.id);

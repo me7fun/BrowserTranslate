@@ -996,7 +996,7 @@ for (const section of ['webpage', 'selection']) {
 
 const { INPUT_SHORTCUTS, TARGET_LANGS } = require('../config');
 
-const INPUT_DEFAULT = { enabled: true, targetLang: 'en', triggerSpaces: true, shortcut: 'Alt+I', blockedSites: [] };
+const INPUT_DEFAULT = { enabled: true, targetLang: 'en', shortcut: 'Alt+I', blockedSites: [] };
 
 test('input：TASKS 含 input；INPUT_SHORTCUTS 含 Alt+I 與 off、不含 Alt+A；預設 models.input=haiku、timeouts.input=30、input 區塊預設值；新建檔與公開設定都有', async () => {
   assert.ok(TASKS.includes('input'));
@@ -1065,8 +1065,8 @@ test('input：models.input 只收可用模型、timeouts.input 1–3600（由 TA
   assert.deepEqual(validateSettings(missing).errors.map((e) => e.path).sort(), ['models.input', 'timeouts.input']);
 });
 
-test('input 區塊：enabled／triggerSpaces 布林、targetLang 與 shortcut 列舉（含拒絕 Alt+A）、不是物件 → 錯', () => {
-  for (const key of ['enabled', 'triggerSpaces']) {
+test('input 區塊：enabled 布林、targetLang 與 shortcut 列舉（含拒絕 Alt+A）、不是物件 → 錯', () => {
+  for (const key of ['enabled']) {
     for (const v of [true, false]) assert.deepEqual(checkPatch({ input: { [key]: v } }).paths, [], `${key}=${v}`);
     for (const v of ['true', 1, 0, null, {}]) {
       const r = checkPatch({ input: { [key]: v } });
@@ -1114,7 +1114,7 @@ test('input.blockedSites：規則同 general.disabledSites（去空白、去重�
 test('input：sanitizePatch 放行已知欄位、拒絕未知欄位與型別錯的區塊', () => {
   const body = {
     models: { input: 'sonnet' }, timeouts: { input: 45 },
-    input: { enabled: false, targetLang: 'ja', triggerSpaces: false, shortcut: 'Alt+K', blockedSites: ['a.com'] },
+    input: { enabled: false, targetLang: 'ja', shortcut: 'Alt+K', blockedSites: ['a.com'] },
   };
   const ok = sanitizePatch(body);
   assert.deepEqual(ok.errors, []);
@@ -1139,7 +1139,6 @@ test('input：store.update 部分更新只改送來的欄位；非法值拒絕�
   const beforeDisk = fs.readFileSync(p);
   for (const patch of [
     { input: { enabled: 'yes' } },
-    { input: { triggerSpaces: 1 } },
     { input: { targetLang: 'fr' } },
     { input: { shortcut: 'Alt+A' } },
     { input: { blockedSites: [''] } },
@@ -1152,6 +1151,82 @@ test('input：store.update 部分更新只改送來的欄位；非法值拒絕�
   }
   assert.deepEqual(fs.readFileSync(p), beforeDisk);
   assert.deepEqual(store.get().input, s.input);
+});
+
+// 0.9.6 拿掉三下空白：input 裡的舊鍵（triggerSpaces）只剩相容處理
+const OLD_KEY = 'triggerSpaces';
+
+test('input 舊鍵（0.9.6）：舊 config.json 帶著 → 正常載入、記憶體與公開設定都沒有、檔案不為此改寫；shortcut:off 原樣保留；通行碼缺了照舊補發寫檔（舊鍵順便清掉）', async () => {
+  assert.ok(!(OLD_KEY in defaultConfig().input), '預設值沒有舊鍵');
+  for (const old of [true, false]) {
+    const p = freshPath(`input-legacy-${old}`);
+    const text = JSON.stringify({ token: 'd'.repeat(64), input: { targetLang: 'ja', [OLD_KEY]: old, shortcut: 'off' } });
+    fs.writeFileSync(p, text);
+    const { config } = await loadOrCreateConfig(p);
+    assert.deepEqual(config.input, { ...INPUT_DEFAULT, targetLang: 'ja', shortcut: 'off' }, `${old}：舊鍵安靜丟掉、shortcut:off 保留`);
+    assert.ok(!(OLD_KEY in toPublicSettings(config).input));
+    assert.equal(fs.readFileSync(p, 'utf8'), text, `${old}：丟掉舊鍵本身不寫檔`);
+    // 給腳本的回應一律 false；之後隨便存一個無關欄位，磁碟上的舊鍵就清掉
+    const store = createConfigStore(p, config);
+    assert.equal(require('../config').toResponseSettings(store.get()).input[OLD_KEY], false, `${old}：回應固定 false`);
+    await store.update({ concurrency: 3 });
+    assert.ok(!(OLD_KEY in JSON.parse(fs.readFileSync(p, 'utf8')).input), `${old}：存檔後磁碟沒有舊鍵`);
+  }
+  // 通行碼缺了：原本就會補發並寫檔；寫出去的檔案不再有舊鍵
+  const p2 = freshPath('input-legacy-notoken');
+  fs.writeFileSync(p2, JSON.stringify({ input: { [OLD_KEY]: true } }));
+  const r2 = await loadOrCreateConfig(p2);
+  assert.equal(typeof r2.config.token, 'string');
+  const disk2 = JSON.parse(fs.readFileSync(p2, 'utf8'));
+  assert.deepEqual(disk2.input, INPUT_DEFAULT);
+  // validateSettings 直接收到也丟掉、不報錯（store.update 不經 sanitizePatch 時也一樣）
+  for (const v of [true, false, 1, 'x']) {
+    const r = checkPatch({ input: { [OLD_KEY]: v } });
+    assert.deepEqual(r.paths, [], JSON.stringify(v));
+    assert.ok(!(OLD_KEY in r.value.input), JSON.stringify(v));
+  }
+  const { p, store } = await makeStore('input-legacy-store');
+  await store.update({ input: { [OLD_KEY]: true, targetLang: 'ko' } });
+  assert.deepEqual(store.get().input, { ...INPUT_DEFAULT, targetLang: 'ko' });
+  assert.ok(!(OLD_KEY in JSON.parse(fs.readFileSync(p, 'utf8')).input), '存檔後磁碟沒有舊鍵');
+});
+
+test('input 舊鍵（0.9.6）：sanitizePatch 只對巢狀的 input 舊鍵安靜忽略；其他位置（write 底下、頂層、頂層字面 "input.<舊鍵>"）照舊拒收', () => {
+  for (const [body, want] of [
+    [{ input: { [OLD_KEY]: true } }, { input: {} }],
+    [{ input: { [OLD_KEY]: false, targetLang: 'ja' } }, { input: { targetLang: 'ja' } }],
+  ]) {
+    const r = sanitizePatch(body);
+    assert.deepEqual(r.errors, [], JSON.stringify(body));
+    assert.deepEqual(r.patch, want, JSON.stringify(body));
+  }
+  for (const [body, path] of [
+    [{ write: { [OLD_KEY]: true } }, `write.${OLD_KEY}`],
+    [{ [OLD_KEY]: true }, OLD_KEY],
+    [{ [`input.${OLD_KEY}`]: false }, `input.${OLD_KEY}`],
+    [{ input: { [OLD_KEY]: false, hotkey: 'x' } }, 'input.hotkey'],
+  ]) {
+    const r = sanitizePatch(body);
+    assert.deepEqual(r.errors.map((e) => e.path), [path], JSON.stringify(body));
+    assert.equal(r.patch, null);
+  }
+});
+
+test('input 舊鍵（0.9.6）：toResponseSettings 在 input 固定補 false（不管存的是什麼），不改原物件、不帶 claude；toPublicSettings 不補', () => {
+  const { toResponseSettings } = require('../config');
+  const c = validBase();
+  const before = JSON.stringify(c);
+  const out = toResponseSettings(c);
+  assert.equal(out.input[OLD_KEY], false);
+  assert.deepEqual({ ...out.input, [OLD_KEY]: undefined }, { ...INPUT_DEFAULT, [OLD_KEY]: undefined });
+  assert.ok(!('claude' in out));
+  assert.equal(JSON.stringify(c), before, '不改原物件');
+  assert.ok(!(OLD_KEY in toPublicSettings(c).input));
+  const stored = { ...validBase(), input: { ...INPUT_DEFAULT, [OLD_KEY]: true } };   // 就算記憶體裡有（不該發生）也一律回 false
+  assert.equal(toResponseSettings(stored).input[OLD_KEY], false);
+  const noInput = validBase();
+  delete noInput.input;
+  assert.ok(!('input' in toResponseSettings(noInput)), '沒有 input 區塊就不補');
 });
 
 // ---------------------------------------------------------------------------

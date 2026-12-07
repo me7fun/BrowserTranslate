@@ -84,7 +84,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.9.5']);
+  assert.deepEqual(h.version, ['0.9.6']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -225,8 +225,11 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.9\.4/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.9\.6/g) || []).length, 2);
   assert.equal((SOURCE.match(/0\.9\.[0123]/g) || []).length, 0, '上一版（0.9.0／0.9.1／0.9.2／0.9.3）的版本字串不殘留');
+  // 0.9.4／0.9.5：註解裡記的是功能出現在哪一版（例如反白邊翻邊顯示），不算殘留；只看程式行
+  const codeLines = SOURCE.split(/\r?\n/).map((l) => l.replace(/^\s*\/\/.*$/, '')).join('\n');
+  assert.equal((codeLines.match(/0\.9\.[45]/g) || []).length, 0, '上一版（0.9.4／0.9.5）的版本字串不殘留在程式裡');
   assert.equal((SOURCE.match(/0\.8\.\d/g) || []).length, 0, '上一版（0.8.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.7\.\d/g) || []).length, 0, '上一版（0.7.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.[34]\.\d/g) || []).length, 0, '舊版本字串不殘留');
@@ -334,8 +337,25 @@ test('靜態（輸入框翻譯）：診斷不印原文／譯文／欄位內容�
   assert.match(code, /e\.isTrusted !== true/);
   assert.match(code, /e\.isComposing === true \|\| composing/);
   assert.match(code, /e\.composedPath\(\)/);
-  // 計時器只有兩處：觸發後延一拍、提示自己收掉；閒置不排（三下空白看事件時間）
+  // 計時器只有兩處：觸發後延一拍、提示自己收掉；閒置不排
   assert.equal((code.match(/\bsetTimeout\(/g) || []).length, 2);
+  // 0.9.6 拿掉三下空白：觸發只剩快捷鍵，數空白、等輸入法送字、診斷事件都不在了（字樣用拼接，免得這一行自己被全目錄搜尋搜到）
+  for (const gone of ['INPUT_SPACE' + '_GAP_MS', "'inp-" + "ime'", 'caret' + 'AtEnd', 'function on' + 'Space', 'function reset' + 'Spaces']) {
+    assert.ok(!SOURCE.includes(gone), gone);
+  }
+  // 舊鍵只剩一處：寫設定快照時補 false 給還開著的 0.9.5 分頁（inputCacheBlock 與它上面的註解）；其他地方都不讀不寫
+  const OLD = 'trigger' + 'Spaces';
+  const cbStart = SOURCE.indexOf('// 快照的 input 區塊：');
+  const cbEnd = SOURCE.indexOf('\n}\n', SOURCE.indexOf('function inputCacheBlock(settings) {')) + 3;
+  assert.ok(cbStart > 0 && cbEnd > cbStart, '找不到 inputCacheBlock');
+  const cb = SOURCE.slice(cbStart, cbEnd);
+  assert.equal((cb.match(new RegExp(OLD, 'g')) || []).length, 2, '註解一次、補 false 一次');
+  assert.ok(cb.includes(`if (blk) blk.${OLD} = false;`));
+  assert.ok(!(SOURCE.slice(0, cbStart) + SOURCE.slice(cbEnd)).includes(OLD), '其他地方不出現');
+  assert.match(SOURCE, /input: inputCacheBlock\(settings\),/);
+  assert.ok(!/listen\(win, 'pointerdown'/.test(inp.slice(inp.indexOf('// ---- 啟動（閒置）'))), '輸入框翻譯不再聽 pointerdown');
+  assert.match(code, /function onCompositionStart\(\) \{ composing = true; \}/);
+  assert.match(code, /function onCompositionEnd\(\) \{ composing = false; \}/);
   assert.equal((code.match(/\bsetInterval\(|requestAnimationFrame\(|MutationObserver|IntersectionObserver/g) || []).length, 0);
   // 寫回：選取範圍＋insertText；原生 setter 是 document-start 時留住的那一份
   assert.match(code, /el\.setSelectionRange\(p\.replaceStart, String\(el\.value\)\.length\);/);
@@ -410,7 +430,7 @@ test('靜態（寫作輔助）：診斷不印草稿／參考內容／結果；�
   assert.match(sel.slice(sel.indexOf('function skipForContext'), sel.indexOf('function hiddenEl')), /id === WRITE_HOST_ID/);
   assert.match(sel.slice(sel.indexOf('function evaluate'), sel.indexOf('function recheck')), /if \(isWriteHost\(doc\.activeElement\)\) \{ skip\('own'\); return; \}/);
   const inp = inputSection();
-  const inpKey = inp.slice(inp.indexOf('function onKeyDown'), inp.indexOf('function onSpace'));
+  const inpKey = inp.slice(inp.indexOf('function onKeyDown'), inp.indexOf('function onCompositionStart'));
   assert.match(inpKey, /if \(isWriteHost\(targetOf\(e\)\) \|\| isWriteHost\(doc\.activeElement\)\) return;/);
   assert.ok(inpKey.indexOf('isWriteHost') < inpKey.indexOf('onUndoKey'), '先排除面板，再看復原鍵');
   // 輸入框翻譯多回傳一組欄位小工具；復原多一條「此刻仍合格」（審查後修訂 17）

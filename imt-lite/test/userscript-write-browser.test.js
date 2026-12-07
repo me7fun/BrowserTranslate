@@ -477,7 +477,7 @@ const SETTINGS = (patch = {}) => ({
     webpage: { scope: 'main', continuous: true, autoTranslate: false, minChars: 2, immediateChars: 4999, translateToBottom: false },
     floatingBall: { enabled: true, side: 'right', opacity: 85, hiddenSites: [] },
     selection: { enabled: true, trigger: 'click', blockedSites: [], translateSameLang: false },
-    input: { enabled: true, targetLang: 'en', triggerSpaces: true, shortcut: 'Alt+I', blockedSites: [], ...(patch.input || {}) },
+    input: { enabled: true, targetLang: 'en', shortcut: 'Alt+I', blockedSites: [], ...(patch.input || {}) },
     ...(patch.noWrite ? {} : { write: { enabled: true, shortcut: 'Alt+W', targetLang: 'auto', tone: 'neutral', thinking: true, blockedSites: [], ...(patch.write || {}) } }),
   },
   meta: {},
@@ -896,7 +896,7 @@ test('按鍵隔離（修訂 8）：面板裡打空白、字母、Alt+A、Alt+I �
   cleanRun(env);
 });
 
-test('自家模組防誤動（修訂 9）：焦點在面板裡時 Alt+A 不翻整頁、三下空白與 Alt+I 不觸發輸入框翻譯、Shift 選字不出反白圖示；網頁翻譯不翻面板裡的字', async () => {
+test('自家模組防誤動（修訂 9）：焦點在面板裡時 Alt+A 不翻整頁、Alt+I 不觸發輸入框翻譯（連按空白也不會）、Shift 選字不出反白圖示；網頁翻譯不翻面板裡的字', async () => {
   const env = makeEnv({ gmStore: known() });
   await openOn(env, 'in', '你好');
   const d = draft(env);
@@ -910,7 +910,7 @@ test('自家模組防誤動（修訂 9）：焦點在面板裡時 Alt+A 不翻�
   await settle(env);
   assert.deepEqual(env.by('web-trigger'), [], 'Alt+A 不翻整頁');
   assert.deepEqual(env.by('web-start'), []);
-  assert.deepEqual(env.by('inp-trigger'), [], '三下空白、Alt+I 不觸發');
+  assert.deepEqual(env.by('inp-trigger'), [], 'Alt+I（與連按空白）不觸發');
   assert.ok(env.by('sel-skip').some((s) => s.reason === 'own'), '反白翻譯當成自己的節點');
   assert.equal(env.dom.document.getElementById('imt-lite-selection'), null, '沒有出反白圖示');
   assert.equal(env.requests.filter((r) => r.path !== '/api/settings').length, 0);
