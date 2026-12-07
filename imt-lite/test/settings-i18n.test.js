@@ -664,9 +664,449 @@ test('既有文字：不再寫「等字幕功能上線／公開後才生效」�
   assert.match(I18N.ja['reading.learningDesc'], /まだ機能しません/);
 });
 
+// ---------------------------------------------------------------------------
+// 第三階段：網頁翻譯、懸浮球、同時翻譯多段（ticketMode）、存檔事件
+// 欄位的範圍與型別以 config.js 為正本：欄位表送出的部分更新要真的過得了伺服器的驗證。
+// ---------------------------------------------------------------------------
+
+const config = require('../config');
+
+// 把一份部分更新套到完整預設設定上，回傳伺服器端驗證的結果（sanitizePatch → deepMerge → validateSettings）
+function serverAccepts(patch) {
+  const { errors: e1, patch: clean } = config.sanitizePatch(patch);
+  if (e1.length) return false;
+  const full = config.deepMerge({ ...config.defaultConfig(), token: 'x'.repeat(32) }, clean);
+  return config.validateSettings(full).errors.length === 0;
+}
+// 物件的葉節點路徑（陣列當成葉）
+function leafPaths(obj, prefix) {
+  return Object.entries(obj).flatMap(([k, v]) => {
+    const p = `${prefix}.${k}`;
+    return v && typeof v === 'object' && !Array.isArray(v) ? leafPaths(v, p) : [p];
+  });
+}
+const SAMPLE_WEBPAGE = { scope: 'main-and-sidebar', continuous: false, autoTranslate: true, minChars: 5, immediateChars: 3000, translateToBottom: true };
+const SAMPLE_BALL = { enabled: false, side: 'left', opacity: 40, hiddenSites: ['x.com'] };
+const NEW_TABLES = ['WEB_SWITCHES', 'WEB_NUMBER_FIELDS', 'BALL_SWITCHES', 'BALL_NUMBER_FIELDS', 'TICKET_SWITCH', 'SCOPE_OPTIONS', 'SIDE_OPTIONS'];
+const NEW_FNS = ['webpageAvailable', 'floatingBallAvailable', 'ticketModeAvailable', 'wp', 'ball'];
+const newTables = () => run({ fns: NEW_FNS, vars: NEW_TABLES, env: { tk: tkId } }, `{ ${NEW_TABLES.join(', ')} }`);
+// load() 是 async function，extractFn() 認不得；另外切出它的原始碼
+function loadSrc() {
+  const a = mainCode.indexOf('\n  async function load(');
+  assert.ok(a >= 0, '找不到 load()，解析可能壞了');
+  const b = mainCode.indexOf('\n  }\n', a + 1);
+  assert.ok(b > a, 'load() 沒有結束，解析可能壞了');
+  return mainCode.slice(a + 1, b + 4);
+}
+
+test('懸浮球：側欄項目在「基礎功能」群組、基本設定下方；側欄項目與分頁一開始都是隱藏的；PAGES 不變、ALL_PAGES 多了 floating-ball', () => {
+  const nav = markupTag('nav-floating-ball');
+  assert.equal(attrOf(nav, 'href'), '#floating-ball');
+  assert.equal(attrOf(nav, 'data-page'), 'floating-ball');
+  assert.match(nav, /\shidden[\s>]/, '側欄項目要預設隱藏，伺服器有 settings.floatingBall 才顯示');
+  const group = markup.match(/<div class="imt-nav-group">(?:(?!<div class="imt-nav-group">)[\s\S])*?data-i18n="nav\.groupBasic"[\s\S]*?<\/div>/);
+  assert.ok(group, '找不到「基礎功能」群組');
+  const iGeneral = group[0].indexOf('href="#general"');
+  const iBall = group[0].indexOf('id="nav-floating-ball"');
+  assert.ok(iGeneral >= 0 && iBall > iGeneral, '懸浮球要在基礎功能群組、基本設定的下方');
+  const page = markupTag('page-floating-ball');
+  assert.match(page, /\shidden[\s>]/);
+  assert.equal(attrOf(page, 'data-page'), 'floating-ball');
+  const ALL_PAGES = run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES');
+  assert.deepEqual([...ALL_PAGES].sort(), ['floating-ball', 'general', 'models', 'server', 'subtitles']);
+  // route() 與 load() 藏／顯分頁時要涵蓋懸浮球分頁
+  assert.match(extractFn('route'), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = p !== page; \}\);/);
+  assert.match(loadSrc(), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = true; \}\);/);
+  assert.doesNotMatch(mainCode, /\bPAGES\.forEach/, '藏／顯分頁一律用 ALL_PAGES');
+});
+
+test('懸浮球：舊伺服器（沒有 settings.floatingBall）時 #floating-ball 落在基本設定；新伺服器時可以進入', () => {
+  const { resolvePage, floatingBallAvailable, webpageAvailable, ticketModeAvailable } = run(
+    { vars: ['PAGES'], fns: ['subtitlesAvailable', ...NEW_FNS, 'resolvePage'] },
+    '{ resolvePage, floatingBallAvailable, webpageAvailable, ticketModeAvailable }',
+  );
+  for (const s of [null, undefined, { general: {} }, { floatingBall: null }, { floatingBall: [] }, { floatingBall: 'yes' }]) {
+    assert.equal(floatingBallAvailable(s), false, JSON.stringify(s));
+    assert.equal(resolvePage('#floating-ball', s), 'general', JSON.stringify(s));
+  }
+  for (const s of [null, { general: {} }, { webpage: null }, { webpage: [] }, { webpage: 1 }]) assert.equal(webpageAvailable(s), false, JSON.stringify(s));
+  for (const s of [null, {}, { ticketMode: 'true' }, { ticketMode: 1 }]) assert.equal(ticketModeAvailable(s), false, JSON.stringify(s));
+  const fresh = { floatingBall: SAMPLE_BALL, webpage: SAMPLE_WEBPAGE, ticketMode: false };
+  assert.equal(floatingBallAvailable(fresh), true);
+  assert.equal(webpageAvailable(fresh), true);
+  assert.equal(ticketModeAvailable(fresh), true);
+  assert.equal(resolvePage('#floating-ball', fresh), 'floating-ball');
+  assert.equal(resolvePage('#general', fresh), 'general');
+  assert.equal(resolvePage('#subtitles', fresh), 'general', '沒有字幕設定時照舊落在基本設定');
+});
+
+test('網頁翻譯／懸浮球：renderWebpage() 依伺服器有沒有新設定藏／顯卡片、分頁、模型列、逾時列、ticketMode 開關，並畫上目前的值', () => {
+  function scenario(settings, page) {
+    const ids = ['sec-webpage', 'scene-m-webpage', 'row-to-webpage', 'row-ticket', 'nav-floating-ball', 'page-floating-ball'];
+    const nodes = Object.fromEntries(ids.map((id) => [id, { hidden: id !== 'page-floating-ball' }]));
+    const switches = {};
+    const numbers = {};
+    const dd = () => ({ value: 'unset', setValue(v) { this.value = v; } });
+    const calls = { route: 0 };
+    const env = {
+      tk: tkId, state: { settings, page },
+      $: (id) => nodes[id] || { id },
+      hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      mdl: (s) => (s && s.models) || {},
+      setSwitch: (btn, on) => { switches[btn.id] = on; },
+      syncNumber: (input, v) => { numbers[input.id] = v; },
+      route: () => { calls.route++; },
+      ddScope: dd(), ddSide: dd(),
+    };
+    run({ fns: [...NEW_FNS, 'renderWebpage'], vars: NEW_TABLES, env }, 'renderWebpage()');
+    return { nodes, switches, numbers, calls, env };
+  }
+  // 舊伺服器：全部藏起來、不丟例外；正在看懸浮球分頁 → 轉回
+  let r = scenario({ general: {}, models: { subtitles: 'sonnet' }, timeouts: { subtitles: 180 } }, 'floating-ball');
+  for (const id of ['sec-webpage', 'scene-m-webpage', 'row-to-webpage', 'row-ticket', 'nav-floating-ball', 'page-floating-ball']) {
+    assert.equal(r.nodes[id].hidden, true, id);
+  }
+  assert.equal(r.calls.route, 1);
+  assert.equal(r.env.ddScope.value, 'unset', '舊伺服器不碰網頁翻譯欄位');
+  assert.deepEqual(r.numbers, {});
+  // 新伺服器：全部出現、值照伺服器
+  const cfg = config.toPublicSettings({ ...config.defaultConfig(), webpage: SAMPLE_WEBPAGE, floatingBall: SAMPLE_BALL, ticketMode: true });
+  r = scenario(cfg, 'general');
+  for (const id of ['sec-webpage', 'scene-m-webpage', 'row-to-webpage', 'row-ticket', 'nav-floating-ball']) assert.equal(r.nodes[id].hidden, false, id);
+  assert.equal(r.calls.route, 0);
+  assert.equal(r.env.ddScope.value, 'main-and-sidebar');
+  assert.equal(r.env.ddSide.value, 'left');
+  assert.deepEqual(r.switches, { 'sw-ticket': true, 'sw-wp-continuous': false, 'sw-wp-auto': true, 'sw-wp-bottom': true, 'sw-ball-enabled': false });
+  assert.deepEqual(r.numbers, { 'in-wp-min': 5, 'in-wp-immediate': 3000, 'in-ball-opacity': 40 });
+  // 存檔後與初次載入都要跟在 renderAll() 後面呼叫（renderAll() 本身不碰新欄位）
+  assert.match(extractFn('save'), /renderAll\(\); renderWebpage\(\);/);
+  assert.match(loadSrc(), /renderAll\(\);[^\n]*\n\s*renderWebpage\(\);/);
+  assert.match(extractFn('applyUiLang'), /renderOptions\(\);\s*renderWebpageOptions\(\);/);
+});
+
+test('網頁翻譯／懸浮球／ticketMode：欄位表送出的部分更新過得了伺服器驗證（config.js），範圍與 HTML 一致、超出一格就被拒', () => {
+  const T = newTables();
+  const cfg = config.toPublicSettings({ ...config.defaultConfig(), webpage: SAMPLE_WEBPAGE, floatingBall: SAMPLE_BALL, ticketMode: true });
+  const old = { general: {} };
+  const switches = [...T.WEB_SWITCHES, ...T.BALL_SWITCHES, T.TICKET_SWITCH];
+  assert.deepEqual(switches.map((f) => f.id).sort(), ['sw-ball-enabled', 'sw-ticket', 'sw-wp-auto', 'sw-wp-bottom', 'sw-wp-continuous']);
+  const wantSwitch = {
+    'sw-wp-continuous': ['webpage', 'continuous'], 'sw-wp-auto': ['webpage', 'autoTranslate'], 'sw-wp-bottom': ['webpage', 'translateToBottom'],
+    'sw-ball-enabled': ['floatingBall', 'enabled'], 'sw-ticket': ['ticketMode'],
+  };
+  const nest = (p, v) => p.reduceRight((acc, k) => ({ [k]: acc }), v);
+  const at = (o, p) => p.reduce((x, k) => x[k], o);
+  for (const f of switches) {
+    const p = wantSwitch[f.id];
+    assert.deepEqual(f.patch(true), nest(p, true), f.id);
+    assert.ok(serverAccepts(f.patch(true)) && serverAccepts(f.patch(false)), `${f.id} 的部分更新伺服器不收`);
+    assert.equal(f.get(cfg), at(cfg, p), f.id);
+    if (f.id !== 'sw-ticket') assert.equal(f.get(old), undefined, `${f.id} 在舊伺服器設定上要回 undefined、不丟例外`);
+    assert.ok(markup.includes(`id="st-${f.section}"`), `${f.id} 的狀態區塊 st-${f.section} 不存在`);
+    const tag = markupTag(f.id);
+    assert.equal(attrOf(tag, 'role'), 'switch', f.id);
+    assert.ok(attrOf(tag, 'aria-labelledby'), `${f.id} 沒有 aria-labelledby`);
+  }
+
+  // 數字欄位：新的三個加上連線設定裡的網頁翻譯逾時
+  const NUMBER_FIELDS = run({ vars: ['NUMBER_FIELDS'] }, 'NUMBER_FIELDS');
+  const toWebpage = NUMBER_FIELDS.find((f) => f.id === 'in-to-webpage');
+  assert.ok(toWebpage, 'NUMBER_FIELDS 缺網頁翻譯逾時');
+  const numbers = [...T.WEB_NUMBER_FIELDS, ...T.BALL_NUMBER_FIELDS, toWebpage];
+  const wantNum = {
+    'in-wp-min': ['webpage', 'minChars'], 'in-wp-immediate': ['webpage', 'immediateChars'],
+    'in-ball-opacity': ['floatingBall', 'opacity'], 'in-to-webpage': ['timeouts', 'webpage'],
+  };
+  assert.deepEqual(numbers.map((f) => f.id).sort(), Object.keys(wantNum).sort());
+  for (const f of numbers) {
+    const p = wantNum[f.id];
+    assert.deepEqual(f.patch(f.min), nest(p, f.min), f.id);
+    assert.ok(serverAccepts(f.patch(f.min)), `${f.id} 下限 ${f.min} 伺服器不收`);
+    assert.ok(serverAccepts(f.patch(f.max)), `${f.id} 上限 ${f.max} 伺服器不收`);
+    assert.ok(!serverAccepts(f.patch(f.min - 1)), `${f.id} 下限減一伺服器卻收了（頁面範圍比伺服器寬？）`);
+    assert.ok(!serverAccepts(f.patch(f.max + 1)), `${f.id} 上限加一伺服器卻收了（頁面範圍比伺服器窄？）`);
+    assert.equal(f.get(cfg), at(cfg, p), f.id);
+    assert.ok(markup.includes(`id="st-${f.section || 'conn'}"`), `${f.id} 的狀態區塊不存在`);
+    const tag = markupTag(f.id);
+    assert.equal(attrOf(tag, 'type'), 'number', f.id);
+    assert.equal(Number(attrOf(tag, 'min')), f.min, `${f.id} 的 min`);
+    assert.equal(Number(attrOf(tag, 'max')), f.max, `${f.id} 的 max`);
+    assert.ok(attrOf(tag, 'aria-labelledby'), `${f.id} 沒有 aria-labelledby`);
+  }
+  assert.equal(T.WEB_NUMBER_FIELDS[0].get(old), undefined, '舊伺服器設定上要回 undefined、不丟例外');
+
+  // 下拉選項：值的集合照 config.js，每個值都過得了驗證
+  assert.deepEqual(T.SCOPE_OPTIONS.map((o) => o.value), [...config.WEBPAGE_SCOPES]);
+  assert.deepEqual(T.SIDE_OPTIONS.map((o) => o.value).sort(), [...config.BALL_SIDES].sort());
+  for (const o of T.SCOPE_OPTIONS) assert.ok(serverAccepts({ webpage: { scope: o.value } }), o.value);
+  for (const o of T.SIDE_OPTIONS) assert.ok(serverAccepts({ floatingBall: { side: o.value } }), o.value);
+  for (const o of [...T.SCOPE_OPTIONS, ...T.SIDE_OPTIONS]) assert.ok(KEYS.includes(o.key), o.key);
+  // 下拉的存檔內容
+  assert.match(mainCode, /save\('webpage', \{ webpage: \{ scope: v \} \}\)/);
+  assert.match(mainCode, /save\('ball', \{ floatingBall: \{ side: v \} \}\)/);
+  for (const id of ['slot-wp-scope', 'slot-ball-side', 'lbl-wp-scope', 'lbl-ball-side']) markupTag(id);
+});
+
+test('ticketMode：伺服器頁有「同時翻譯多段」開關，存到 ticketMode；標籤白話、說明寫明關掉會一段一段排隊', () => {
+  const tag = markupTag('sw-ticket');
+  assert.equal(attrOf(tag, 'role'), 'switch');
+  assert.equal(attrOf(tag, 'aria-labelledby'), 'lbl-ticket');
+  assert.equal(attrOf(markupTag('lbl-ticket'), 'data-i18n'), 'conn.ticketTitle');
+  assert.match(markupTag('row-ticket'), /\shidden[\s>]/, '舊伺服器沒有 ticketMode 時不顯示，預設藏起來');
+  // 開關在伺服器頁的連線設定卡片裡
+  const page = HTML.slice(HTML.indexOf('id="page-server"'), HTML.indexOf('id="h-cache"'));
+  assert.ok(page.includes('id="sw-ticket"'), '開關要在伺服器頁');
+  assert.equal(I18N['zh-TW']['conn.ticketTitle'], '同時翻譯多段');
+  assert.match(I18N['zh-TW']['conn.ticketDesc'], /關掉會回到一段一段排隊/);
+  assert.match(mainCode, /bindSwitch\(TICKET_SWITCH\);/);
+  const { TICKET_SWITCH } = newTables();
+  assert.deepEqual(TICKET_SWITCH.patch(false), { ticketMode: false });
+});
+
+test('網頁翻譯卡片：在基本設定、閱讀方式之後，一開始隱藏；「總是自動翻譯」的說明寫明預設關、會用掉較多額度', () => {
+  const sec = markupTag('sec-webpage');
+  assert.match(sec, /\shidden[\s>]/);
+  const general = HTML.slice(HTML.indexOf('id="page-general"'), HTML.indexOf('id="page-floating-ball"'));
+  assert.ok(general.indexOf('id="h-reading"') < general.indexOf('id="sec-webpage"'), '網頁翻譯卡片要在閱讀方式之後');
+  assert.match(I18N['zh-TW']['webpage.autoDesc'], /預設關/);
+  assert.match(I18N['zh-TW']['webpage.autoDesc'], /額度/);
+  assert.match(I18N.en['webpage.autoDesc'], /Off by default/);
+  assert.match(I18N.en['webpage.autoDesc'], /quota/);
+  assert.match(I18N.ja['webpage.autoDesc'], /既定はオフ/);
+  // 閱讀方式：同時套用網頁與字幕；原譯文順序只用於字幕
+  assert.match(I18N['zh-TW']['reading.desc'], /網頁/);
+  assert.match(I18N['zh-TW']['reading.desc'], /字幕/);
+  assert.match(I18N['zh-TW']['reading.orderDesc'], /只用於字幕/);
+  assert.match(I18N.en['reading.orderDesc'], /subtitles only/);
+  assert.match(I18N.ja['reading.orderDesc'], /字幕のみ/);
+});
+
+test('字典：每個新設定欄位都有 field.* 與 detail.*（清單取自 config.js 的預設值）', () => {
+  const def = config.defaultConfig();
+  const paths = [
+    ...leafPaths(def.webpage, 'webpage'),
+    ...leafPaths(def.floatingBall, 'floatingBall'),
+    'models.webpage', 'timeouts.webpage', 'ticketMode',
+  ].map((p) => p.replace(/^\./, ''));
+  assert.ok(paths.includes('webpage.scope') && paths.includes('floatingBall.hiddenSites'), '葉節點清單解析可能壞了');
+  for (const p of paths) {
+    assert.ok(KEYS.includes(`field.${p}`), `缺 field.${p}`);
+    assert.ok(KEYS.includes(`detail.${p}`), `缺 detail.${p}`);
+  }
+  assert.ok(KEYS.includes('detail.floatingBall.hiddenSites[*]'));
+  for (const k of ['field.webpage', 'field.floatingBall', 'task.webpage', 'conn.toWebpageTitle', 'nav.floatingBall']) assert.ok(KEYS.includes(k), k);
+});
+
+test('字典：驗證明細照欄位路徑顯示該語言的說明（新欄位）', () => {
+  const env = { I18N, uiLang: 'zh-TW', hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
+  const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
+  assert.equal(formatDetail({ path: 'floatingBall.opacity', message: 'x' }), '懸浮球不透明度：必須是 10 到 100 之間的整數');
+  assert.equal(formatDetail({ path: 'floatingBall.hiddenSites[3]', message: 'x' }), '不顯示懸浮球的網站：必須是非空字串，長度不可超過 256 個字元');
+  assert.equal(formatDetail({ path: 'webpage.immediateChars', message: 'x' }), '一開始就翻的字數：必須是 0 到 50000 之間的整數');
+  assert.equal(formatDetail({ path: 'ticketMode', message: 'x' }), '同時翻譯多段：必須是布林值（true 或 false）');
+  assert.equal(formatDetail({ path: 'models.webpage', message: 'x' }), '網頁翻譯模型：必須是可用的模型');
+});
+
+test('模型：用途清單和 config.js 的 TASKS 相同（含 webpage）；網頁翻譯那一列預設隱藏', () => {
+  const m = mainCode.match(/\n  (\[[^\]\n]*\])\.forEach\(function \(task\) \{\n\s*var dd = createDropdown/);
+  assert.ok(m, '找不到模型用途清單');
+  const tasks = JSON.parse(m[1].replace(/'/g, '"'));
+  assert.ok(tasks.includes('webpage'));
+  assert.deepEqual([...tasks].sort(), [...config.TASKS].sort());
+  for (const task of tasks) {
+    markupTag(`slot-m-${task}`);
+    markupTag(`lbl-m-${task}`);
+    assert.ok(KEYS.includes(`task.${task}`), `task.${task}`);
+  }
+  assert.match(markupTag('scene-m-webpage'), /\shidden[\s>]/);
+  assert.match(markupTag('row-to-webpage'), /\shidden[\s>]/);
+});
+
+test('不顯示懸浮球的網站：網站清單元件存到 floatingBall.hiddenSites（自己的狀態區塊），停用的網站照舊', () => {
+  function makeList(cfgName, settings) {
+    const nodes = {};
+    const node = (id) => (nodes[id] ||= {
+      id, value: '', hidden: false, children: [], handlers: {},
+      addEventListener(ev, fn) { this.handlers[ev] = fn; },
+      replaceChildren() { this.children = []; }, appendChild(c) { this.children.push(c); }, focus() {},
+    });
+    const calls = { save: [], status: [] };
+    const env = {
+      $: node, state: { settings },
+      el: (tag, cls, text) => ({ tag, text, appendChild() {}, setAttribute() {}, addEventListener() {} }),
+      cloneTpl: () => ({}), t: (k) => k, msg: (k) => k,
+      setStatus: (section, kind) => calls.status.push([section, kind]),
+      save: (section, patchFn, after) => calls.save.push([section, typeof patchFn === 'function' ? patchFn() : patchFn, after]),
+      SITE_MAX_LEN: 256, SITE_MAX_COUNT: 500,
+      gen: (s) => (s && s.general) || {},
+      ball: (s) => (s && s.floatingBall) || {},
+    };
+    // 抽出 createSiteList 與兩份設定（設定以 `  var xxx = createSiteList({` 開頭、`  });` 結尾）
+    const a = mainCode.indexOf(`\n  var ${cfgName} = createSiteList({`);
+    assert.ok(a >= 0, `找不到 ${cfgName}`);
+    const b = mainCode.indexOf('\n  });\n', a);
+    const decl = mainCode.slice(a + 1, b + 6);
+    const names = Object.keys(env);
+    // eslint-disable-next-line no-new-func
+    const list = new Function(...names, `${extractFn('createSiteList')}\n${decl}\nreturn ${cfgName};`)(...names.map((k) => env[k]));
+    return { list, nodes, calls };
+  }
+  let r = makeList('hiddenSiteList', { general: { disabledSites: ['a.com'] }, floatingBall: { hiddenSites: ['x.com'] } });
+  r.list.render();
+  assert.equal(r.nodes['ball-site-list'].children.length, 1);
+  assert.equal(r.nodes['ball-site-empty'].hidden, true);
+  r.nodes['ball-site-input'].value = '  y.com ';
+  r.nodes['ball-site-add'].handlers.click();
+  assert.equal(r.calls.save.length, 1);
+  assert.equal(r.calls.save[0][0], 'ball-sites');
+  assert.deepEqual(r.calls.save[0][1], { floatingBall: { hiddenSites: ['x.com', 'y.com'] } });
+  assert.ok(serverAccepts(r.calls.save[0][1]));
+  r.nodes['ball-site-input'].value = 'x.com';
+  r.nodes['ball-site-add'].handlers.click();
+  assert.deepEqual(r.calls.status, [['ball-sites', 'error']], '重複的網站提示在自己的區塊');
+  assert.ok(markup.includes('id="st-ball-sites"'));
+
+  r = makeList('disabledSiteList', { general: { disabledSites: [] }, floatingBall: { hiddenSites: ['x.com'] } });
+  r.list.render();
+  assert.equal(r.nodes['site-empty'].hidden, false);
+  r.nodes['site-input'].value = 'b.com';
+  r.nodes['site-add'].handlers.click();
+  assert.deepEqual(r.calls.save.map((c) => [c[0], c[1]]), [['sites', { general: { disabledSites: ['b.com'] } }]]);
+  for (const id of ['ball-site-input', 'ball-site-add', 'ball-site-list', 'ball-site-empty']) markupTag(id);
+  assert.match(extractFn('renderSites'), /disabledSiteList\.render\(\);\s*hiddenSiteList\.render\(\);/);
+});
+
+test('存檔事件：PUT /api/settings 成功後對 document 發 imt-lite:settings-saved（不帶資料）；失敗時不發；頁面只有一個 PUT 路徑', () => {
+  const puts = [...mainCode.matchAll(/api\(\s*'PUT'/g)];
+  assert.equal(puts.length, 1, '送 PUT 的地方不只一處：每個存檔成功的路徑都要發 imt-lite:settings-saved');
+  assert.match(extractFn('save'), /api\('PUT', '\/api\/settings', patch\)/);
+  assert.match(extractFn('save'), /document\.dispatchEvent\(new CustomEvent\('imt-lite:settings-saved'\)\);/);
+
+  async function runSave(putOk, patch) {
+    const events = [];
+    let finish;
+    const finished = new Promise((r) => { finish = r; });
+    const afterCalls = [];
+    const env = {
+      saveChain: Promise.resolve(), savesPending: 0,
+      state: { settings: { general: {} }, meta: {} },
+      setStatus() {}, setErrorStatus() {}, setRestart() {}, msg: (k) => k,
+      hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      api: async (method) => {
+        if (method === 'PUT') {
+          if (!putOk) throw Object.assign(new Error('x'), { code: 'INVALID_SETTINGS' });
+          return { ok: true, settings: { general: { theme: 'dark' } }, restartRequired: false };
+        }
+        return { settings: { general: {} }, meta: {} };
+      },
+      document: { dispatchEvent: (e) => { events.push(e); return true; } },
+      CustomEvent: class { constructor(type, init) { this.type = type; this.init = init; } },
+      renderAll: () => {}, renderWebpage: () => finish(),
+    };
+    run({ fns: ['save'], env }, 'save')('prefs', patch, (ok) => afterCalls.push(ok));
+    await finished;
+    return { events, afterCalls };
+  }
+  return (async () => {
+    let r = await runSave(true, { general: { theme: 'dark' } });
+    assert.equal(r.events.length, 1);
+    assert.equal(r.events[0].type, 'imt-lite:settings-saved');
+    assert.equal(r.events[0].init, undefined, '事件不帶任何資料');
+    assert.deepEqual(r.afterCalls, [true]);
+    r = await runSave(true, () => ({ webpage: { scope: 'all' } })); // 執行當下才組的部分更新（網站清單用）也一樣
+    assert.equal(r.events.length, 1);
+    r = await runSave(false, { general: { theme: 'pink' } });
+    assert.deepEqual(r.events, [], '存檔失敗不發事件');
+    assert.deepEqual(r.afterCalls, [false]);
+    r = await runSave(true, () => null); // 沒有要送的內容：不送 PUT、不發事件
+    assert.deepEqual(r.events, []);
+  })();
+});
+
 test('兩段 <script> 都能通過語法檢查（只編譯、不執行）', () => {
   assert.equal(parts.scripts.length, 2);
   for (const s of parts.scripts) {
     assert.doesNotThrow(() => new Function(s)); // eslint-disable-line no-new-func
   }
+});
+
+// ---------------------------------------------------------------------------
+// 腳本版本提示（網頁翻譯卡片與懸浮球分頁：已安裝的腳本 < 0.6.0 或沒偵測到時提示重新安裝）
+// ---------------------------------------------------------------------------
+
+const GATE_IDS = ['wp-us-gate', 'ball-us-gate'];
+
+test('腳本版本提示：三語都有新字典鍵、佔位符一致；舊版文字帶 {version}，沒偵測到的文字不帶', () => {
+  for (const k of ['us.gateOld', 'us.gateNone', 'us.reinstall']) {
+    for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} ${k}`);
+  }
+  for (const lang of LANGS) {
+    assert.deepEqual(placeholders(I18N[lang]['us.gateOld']), ['{version}'], `${lang} us.gateOld`);
+    assert.deepEqual(placeholders(I18N[lang]['us.gateNone']), [], `${lang} us.gateNone`);
+    for (const k of ['us.gateOld', 'us.gateNone']) assert.match(I18N[lang][k], /0\.6\.0/, `${lang} ${k} 要寫明 0.6.0`);
+  }
+  assert.equal(I18N['zh-TW']['us.gateOld'], '這些設定要瀏覽器腳本 0.6.0 以上才會在一般網站生效。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。');
+  assert.equal(I18N['zh-TW']['us.gateNone'], '沒有偵測到瀏覽器腳本。這些設定要安裝腳本（0.6.0 以上）才會生效。');
+  assert.equal(I18N['zh-TW']['us.reinstall'], '重新安裝腳本');
+});
+
+test('腳本版本提示：版本比較——< 0.6.0 提示舊版、>= 0.6.0 不提示、空字串／亂碼／沒有屬性當成沒偵測到（底線與點兩種寫法都收）', () => {
+  const gate = run({ fns: ['validScriptVersion', 'compareVersions', 'scriptGateNotice'], env: { tk: tkId } }, 'scriptGateNotice');
+  assert.deepEqual(gate('0_5_0'), { key: 'us.gateOld', vars: { version: '0.5.0' } });
+  assert.deepEqual(gate('0.5.0'), { key: 'us.gateOld', vars: { version: '0.5.0' } }, '腳本實際寫的是帶點的版本');
+  assert.deepEqual(gate('0_5_9'), { key: 'us.gateOld', vars: { version: '0.5.9' } });
+  for (const ok of ['0_6_0', '0_6_1', '0_10_0', '1_0_0', '0.6.0', '0.10.0']) assert.equal(gate(ok), null, ok);
+  for (const none of ['', 'abc', '<img src=x>', '0_6', '0_6_0_1', 'v0_6_0', '9'.repeat(21), null, undefined, 6]) {
+    assert.deepEqual(gate(none), { key: 'us.gateNone', vars: null }, JSON.stringify(none));
+  }
+});
+
+test('腳本版本提示：兩處都有提示元素（沿用 .imt-banner、預設隱藏、在卡片之前），連結指向 /userscript/translate.user.js', () => {
+  for (const id of GATE_IDS) {
+    const tag = markupTag(id);
+    assert.match(tag, /\sclass="imt-banner"/, `${id} 要用現有的 .imt-banner 樣式`);
+    assert.match(tag, /\shidden[\s>]/, `${id} 要預設隱藏`);
+    markupTag(`${id}-text`);
+    const block = markup.slice(markup.indexOf(`id="${id}"`), markup.indexOf('</div>', markup.indexOf(`id="${id}"`)));
+    const link = block.match(/<a\b[^>]*>/);
+    assert.ok(link, `${id} 裡要有安裝連結`);
+    assert.equal(attrOf(link[0], 'href'), '/userscript/translate.user.js');
+    assert.equal(attrOf(link[0], 'data-i18n'), 'us.reinstall');
+  }
+  // 在網頁翻譯卡片／懸浮球分頁的標題之後、第一張卡片之前
+  const wp = HTML.slice(HTML.indexOf('id="sec-webpage"'));
+  assert.ok(wp.indexOf('id="wp-us-gate"') < wp.indexOf('class="imt-card"'), '網頁翻譯：提示要在卡片上方');
+  const ball = HTML.slice(HTML.indexOf('id="page-floating-ball"'));
+  assert.ok(ball.indexOf('id="ball-us-gate"') < ball.indexOf('class="imt-card"'), '懸浮球：提示要在卡片上方');
+});
+
+test('腳本版本提示：renderScriptGate() 依 <html data-imt-userscript> 顯示／隱藏兩處提示並填文字；跟著 renderUserscript() 重畫（MutationObserver 與切換語言都會走到）', () => {
+  function scenario(attr) {
+    const nodes = {};
+    for (const id of GATE_IDS) { nodes[id] = { hidden: true }; nodes[`${id}-text`] = { textContent: '' }; }
+    const env = {
+      tk: tkId,
+      t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k),
+      $: (id) => nodes[id],
+      document: { documentElement: { getAttribute: (n) => (n === 'data-imt-userscript' ? attr : null) } },
+    };
+    run({ fns: ['validScriptVersion', 'compareVersions', 'scriptGateNotice', 'renderScriptGate'], env }, 'renderScriptGate()');
+    return nodes;
+  }
+  let n = scenario('0.5.0');
+  for (const id of GATE_IDS) {
+    assert.equal(n[id].hidden, false, id);
+    assert.equal(n[`${id}-text`].textContent, 'us.gateOld|{"version":"0.5.0"}');
+  }
+  n = scenario(null);
+  for (const id of GATE_IDS) {
+    assert.equal(n[id].hidden, false, id);
+    assert.equal(n[`${id}-text`].textContent, 'us.gateNone');
+  }
+  n = scenario('0.6.0');
+  for (const id of GATE_IDS) assert.equal(n[id].hidden, true, id);
+  // 屬性晚到或改變：既有的 MutationObserver 呼叫 renderUserscript()，它會重畫提示
+  assert.match(extractFn('renderUserscript'), /renderScriptGate\(\);/);
+  // 只是提示：不停用、不隱藏任何欄位
+  assert.doesNotMatch(extractFn('renderScriptGate'), /disabled|sec-webpage|page-floating-ball|nav-floating-ball/);
 });
