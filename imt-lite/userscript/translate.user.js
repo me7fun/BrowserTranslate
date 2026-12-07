@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.9.1
+// @version      0.9.2
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.9.1';
+const VERSION = '0.9.2';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -2472,6 +2472,60 @@ function isTransparentColor(c) {
   return parts.length === 4 && isZero(parts[3]);
 }
 
+// 譯文字色的對比門檻（相對亮度的對比比值）：原文字色對譯文所在位置的底色低於這個值就算看不清楚
+const WEB_TR_MIN_CONTRAST = 3;
+
+// 計算後的顏色 → [r, g, b, a]（rgb 0–255、a 0–1，沒寫＝1）；只認 rgb()／rgba()（逗號或空白寫法）與 color(srgb …)，其餘回 null
+function webColorRgba(c) {
+  const s = String(c || '').trim().toLowerCase();
+  const alpha = (x) => (x === undefined ? 1 : (/%$/.test(x) ? parseFloat(x) / 100 : parseFloat(x)));
+  let m = /^rgba?\((.*)\)$/.exec(s);
+  let v = null;
+  if (m) {
+    const p = m[1].split(/[\s,/]+/).filter(Boolean);
+    v = [...p.slice(0, 3).map((x) => (/%$/.test(x) ? parseFloat(x) * 2.55 : parseFloat(x))), alpha(p[3])];
+  } else if ((m = /^color\(srgb\s+(.*)\)$/.exec(s))) {
+    const p = m[1].split(/[\s/]+/).filter(Boolean);
+    v = [...p.slice(0, 3).map((x) => parseFloat(x) * 255), alpha(p[3])];
+  }
+  return v && v.length === 4 && v.every(Number.isFinite) ? v : null;
+}
+
+// 計算後的顏色 → [r, g, b]（alpha 不看）；讀不懂回 null
+function webColorRgb(c) {
+  const v = webColorRgba(c);
+  return v ? v.slice(0, 3) : null;
+}
+
+// 兩個顏色的對比比值（1–21）；任一讀不懂回 null
+function webContrastRatio(a, b) {
+  const lum = (rgb) => {
+    const [r, g, bl] = rgb.map((x) => {
+      const c = Math.min(Math.max(x, 0), 255) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const x = webColorRgb(a);
+  const y = webColorRgb(b);
+  if (!x || !y) return null;
+  const [hi, lo] = [lum(x), lum(y)].sort((p, q) => q - p);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+// 譯文要不要寫入原文（帶字的元素）的字色。bg＝譯文所在位置的底色（null＝不知道，例如有背景圖），
+// inherited＝不寫時譯文沿用的字色，ownBg＝帶字的元素（到段落為止）自己有背景（字色是配那塊背景的）。
+// 透明不帶；底色不知道或顏色讀不懂 → 自己有背景就不帶（沿用的是透明時照帶），沒有就帶；
+// 對比夠 → 帶；不夠 → 沿用的字色對比夠就不帶，不夠還是帶原文的
+function shouldCopyTrColor(src, bg, inherited, ownBg) {
+  if (!src || isTransparentColor(src)) return false;
+  const c = bg === null ? null : webContrastRatio(src, bg);
+  if (c === null) return !ownBg || isTransparentColor(inherited);
+  if (c >= WEB_TR_MIN_CONTRAST) return true;
+  const ci = isTransparentColor(inherited) ? null : webContrastRatio(inherited, bg);
+  return !(ci !== null && ci >= WEB_TR_MIN_CONTRAST);
+}
+
 // 停止原因 → 提示鍵（null＝沒有對應的提示）
 function webStopMessageKey(reason) {
   if (reason === 'outdated') return 'serverOutdated';
@@ -3727,6 +3781,9 @@ const pure = {
   shouldSplitWebBatch,
   isSameWebTranslation,
   isTransparentColor,
+  WEB_TR_MIN_CONTRAST,
+  webContrastRatio,
+  shouldCopyTrColor,
   webStopMessageKey,
   createWebSender,
   isWebOrigin,
@@ -7246,13 +7303,17 @@ function startWebpage(diag, loaderHost) {
 
   // 擷取段落文字：逐個子節點走訪，強制略過的子樹與範圍外的區塊（和挑段落同一個 landmark()）整個跳過
   // （不可 textContent 一把抓）；<rt>／<rp> 不算、<br> 當空白。ctx＝{ scope, inSec }（collectParas 給的，inSec 含段落自己）。
-  // 回 { text, mixed（有被跳過的內容或表單元件）, codeOnly（文字全在 <code> 裡） }
+  // 回 { text, mixed（有被跳過的內容或表單元件）, codeOnly（文字全在 <code> 裡）,
+  //     src（收進來的字最多的那個父元素＝譯文的樣式來源；沒有字時是段落自己） }
   function extractPara(el, prefixOnly, ctx) {
     const scope = ctx && ctx.scope;
     const parts = [];
     let mixed = false;
     let all = 0;
     let code = 0;
+    const perEl = new Map();
+    let src = el;
+    let srcChars = 0;
     const stack = [];
     const pushKids = (node, inCode, inSec, top) => {
       const kids = node.childNodes || [];
@@ -7273,6 +7334,11 @@ function startWebpage(diag, loaderHost) {
         const len = s.replace(/\s+/g, '').length;
         all += len;
         if (inCode) code += len;
+        if (len && n.parentNode) {
+          const c = (perEl.get(n.parentNode) || 0) + len;
+          perEl.set(n.parentNode, c);
+          if (c > srcChars) { srcChars = c; src = n.parentNode; }
+        }
         continue;
       }
       if (n.nodeType !== 1) continue;
@@ -7288,7 +7354,7 @@ function startWebpage(diag, loaderHost) {
       if (WEB_CONTROL_TAGS.has(tag)) mixed = true;
       pushKids(n, inCode || tag === 'CODE', inSec || WEB_SECTIONING.has(tag), false);
     }
-    return { text: normalizeWebText(parts.join('')), mixed, codeOnly: all > 0 && code === all };
+    return { text: normalizeWebText(parts.join('')), mixed, codeOnly: all > 0 && code === all, src };
   }
 
   // 段落自己或最近祖先的 lang（沒有就 html[lang]）
@@ -7369,6 +7435,10 @@ function startWebpage(diag, loaderHost) {
     }
     const v = view();
     const inside = insideMode(P);
+    // 樣式來源＝段落裡實際帶字的元素（收進來的字最多的那個父元素；字直接在段落裡時就是段落自己）。
+    // 在插入譯文、藏原文之前量
+    const src = extractPara(P.el, P.prefix, P.ctx).src;
+    const scs = computed(src);
     const tr = doc.createElement(inside ? 'span' : 'div');
     tr.className = 'imt-lite-tr';
     tr.setAttribute('data-imt-tr', '1');
@@ -7376,29 +7446,30 @@ function startWebpage(diag, loaderHost) {
     if (v.targetLang === 'ja') tr.style.setProperty('font-family', fontFamilyFor('ja'));
     tr.textContent = String(text);   // 純文字：不解析任何 HTML
     if (!inside) {
-      // 外掛式譯文是原文的兄弟節點、繼承的是父層樣式：沿用原文量到的文字樣式（在藏原文之前量）。
-      // 不帶字型（保留目標語言的字形回退與上面日文字型）與字距；完全透明的文字色（漸層字）不帶；
-      // 原文自己有背景（不透明底色或背景圖）時字色也不帶：譯文不在那塊背景上，照父層的字色
-      // （父層字色是透明的例外：照帶原文字色，免得譯文沿用透明色而看不到）
+      // 外掛式譯文是原文的兄弟節點、繼承的是父層樣式：沿用帶字元素量到的字級、粗細、行高（對齊照段落自己）。
+      // 不帶字型（保留目標語言的字形回退與上面日文字型）與字距；字色依對比決定（trColorFor）
       const cs = computed(P.el);
-      if (cs) {
-        const pcs = computed(P.el.parentNode);
-        const ownBg = ((cs.backgroundColor && !isTransparentColor(cs.backgroundColor))
-          || (cs.backgroundImage && String(cs.backgroundImage) !== 'none'))
-          && !(pcs && isTransparentColor(pcs.color));
-        for (const [k, prop] of WEB_TR_COPY_STYLES) {
-          const val = cs[k] ? String(cs[k]) : '';
-          if (val && !(k === 'color' && (ownBg || isTransparentColor(val)))) tr.style.setProperty(prop, val);
-        }
+      for (const [k, prop] of WEB_TR_COPY_STYLES) {
+        if (k === 'color') continue;
+        const from = k === 'textAlign' ? cs : scs;
+        const val = from && from[k] ? String(from[k]) : '';
+        if (val) tr.style.setProperty(prop, val);
       }
+      const color = trColorFor(src, scs, P.el.parentNode);
+      if (color) tr.style.setProperty('color', color);
       P.el.insertAdjacentElement('afterend', tr);
-    } else if (P.prefix) {
-      const kids = P.el.childNodes || [];
-      let before = null;
-      for (let i = 0; i < kids.length; i++) if (kids[i].nodeType === 1 && isBlockish(kids[i])) { before = kids[i]; break; }
-      P.el.insertBefore(tr, before);
     } else {
-      P.el.appendChild(tr);
+      // 內嵌式譯文在段落裡、沿用段落的字色：帶字的元素不是段落自己時，照對比寫入它的字色
+      const color = src !== P.el ? trColorFor(src, scs, P.el) : '';
+      if (color) tr.style.setProperty('color', color);
+      if (P.prefix) {
+        const kids = P.el.childNodes || [];
+        let before = null;
+        for (let i = 0; i < kids.length; i++) if (kids[i].nodeType === 1 && isBlockish(kids[i])) { before = kids[i]; break; }
+        P.el.insertBefore(tr, before);
+      } else {
+        P.el.appendChild(tr);
+      }
     }
     P.trEl = tr;
     P.state = 'done';
@@ -7406,15 +7477,53 @@ function startWebpage(diag, loaderHost) {
       if (!inside) {
         P.el.classList.add('imt-lite-src-hidden');
       } else {
-        // 父層字級暫設 0 藏掉原文的文字節點，譯文還原成原本量到的字級與行高；不搬動、不刪改任何原文節點
-        const cs = computed(P.el);
-        if (cs && cs.fontSize) tr.style.setProperty('font-size', String(cs.fontSize), 'important');
-        if (cs && cs.lineHeight) tr.style.setProperty('line-height', String(cs.lineHeight), 'important');
+        // 父層字級暫設 0 藏掉原文的文字節點，譯文還原成帶字元素量到的字級與行高；不搬動、不刪改任何原文節點
+        if (scs && scs.fontSize) tr.style.setProperty('font-size', String(scs.fontSize), 'important');
+        if (scs && scs.lineHeight) tr.style.setProperty('line-height', String(scs.lineHeight), 'important');
         P.el.setAttribute('data-imt-tr-only', '1');
       }
       P.hidden = true;
     }
     return true;
+  }
+
+  // 譯文的字色：host＝譯文所在的元素（外掛式是段落的父層、內嵌式是段落自己），src／scs＝帶字的元素與它的計算後樣式。
+  // 「自己的背景」看 src 往上到 host 之前的元素（外掛式含段落自己、內嵌式不含）。回要寫入的字色；'' ＝不寫（沿用 host 的字色）
+  function trColorFor(src, scs, host) {
+    const srcColor = scs && scs.color ? String(scs.color) : '';
+    const hcs = computed(host);
+    const inherited = hcs && hcs.color ? String(hcs.color) : '';
+    if (!srcColor || srcColor === inherited) return '';
+    let ownBg = false;
+    for (let n = src; n && n !== host && n.nodeType === 1 && !ownBg; n = n.parentNode) {
+      const cs = computed(n);
+      ownBg = !!cs && ((!!cs.backgroundColor && !isTransparentColor(cs.backgroundColor))
+        || (!!cs.backgroundImage && String(cs.backgroundImage) !== 'none'));
+    }
+    return shouldCopyTrColor(srcColor, backdropOf(host), inherited, ownBg) ? srcColor : '';
+  }
+
+  // 譯文所在位置的實際底色：從 el 往上找，半透明的底色記下來繼續往上，直到完全不透明的一層（走到頂當白色），
+  // 再由下往上依 alpha 疊色；途中有背景圖或讀不懂的底色回 null（不知道）
+  function backdropOf(el) {
+    const layers = [];
+    let base = [255, 255, 255];
+    for (let n = el; n && n.nodeType === 1; n = n.parentNode) {
+      const cs = computed(n);
+      if (!cs) continue;
+      if (cs.backgroundImage && String(cs.backgroundImage) !== 'none') return null;
+      const bg = cs.backgroundColor ? String(cs.backgroundColor) : '';
+      if (!bg || isTransparentColor(bg)) continue;
+      const c = webColorRgba(bg);
+      if (!c) return null;
+      if (c[3] >= 1) { base = c.slice(0, 3); break; }
+      layers.push(c);
+    }
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const [r, g, b, a] = layers[i];
+      base = [r * a + base[0] * (1 - a), g * a + base[1] * (1 - a), b * a + base[2] * (1 - a)];
+    }
+    return `rgb(${base.map((x) => Math.round(x)).join(', ')})`;
   }
 
   function removeTr(P) {
@@ -7749,11 +7858,33 @@ function startWebpage(diag, loaderHost) {
     classify(P);
     if (P.skip) {
       P.state = 'skip';
+      if (!P.prefix) readoptButtons(P);
       return;
     }
+    // 外層原本被略過（例如太長）、改字後變成要翻：底下單獨成段的按鈕丟掉，和登記時一樣只翻一次
+    if (!P.prefix && ctlParas.size) dropInnerButtons(P);
     if (P.state === 'queued') return;   // 還沒送：送出時用新的文字
     P.state = 'idle';
     enqueue(P, false);
+  }
+
+  // 外層改字後變成略過（例如又變太長）：先前被丟掉的按鈕重新各自收成一段（掃描會因為外層還登記著而跳過底下）。
+  // 只收沒登記、沒被排除（和挑段落同一套 ancestry）、裡面沒有區塊的按鈕；對照表有譯文就立即重現
+  function readoptButtons(P) {
+    if (typeof P.el.querySelectorAll !== 'function') return;
+    const root = { el: P.el, scope: P.ctx && P.ctx.scope, inSec: !!(P.ctx && P.ctx.inSec) };
+    const found = [];
+    const hasBlock = (el) => {
+      const stack = [...(el.children || [])];
+      while (stack.length) { const k = stack.pop(); if (isBlockish(k)) return true; stack.push(...(k.children || [])); }
+      return false;
+    };
+    for (const b of Array.from(P.el.querySelectorAll('button'))) {
+      if (paras.has(b) || hasBlock(b)) continue;
+      const a = ancestry(b, root);
+      if (!a.excluded) found.push({ el: b, prefix: false, scope: root.scope, inSec: a.inSec });
+    }
+    if (found.length) adopt(found, false);
   }
 
   function paraOf(node) {

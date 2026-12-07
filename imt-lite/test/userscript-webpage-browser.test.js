@@ -293,6 +293,10 @@ function makeEnv({
       if (entries.length) io.cb(entries);
     }
   };
+  const inheritedColor = (el) => {
+    for (let n = el; n && n.css; n = n.parentNode) if (n.css.color) return n.css.color;
+    return 'rgb(0, 0, 0)';
+  };
   const ctx = {
     console: { info: (...a) => logs.push(a), log: () => {}, warn: () => {}, error: () => {} },
     performance, URL, Response, TextDecoder, TextEncoder, Promise, Math, JSON,
@@ -307,7 +311,8 @@ function makeEnv({
       display: el.css.display || 'block', visibility: el.css.visibility || 'visible',
       fontSize: el.css.fontSize || '16px', lineHeight: el.css.lineHeight || '24px',
       // 文字樣式（外掛式譯文要沿用原文的）：沒設回空字串
-      color: el.css.color || '', fontWeight: el.css.fontWeight || '', textAlign: el.css.textAlign || '',
+      // 字色和真瀏覽器一樣會繼承（往上找第一個有設的，都沒有＝黑色）；其餘文字樣式沒設回空字串
+      color: inheritedColor(el), fontWeight: el.css.fontWeight || '', textAlign: el.css.textAlign || '',
       letterSpacing: el.css.letterSpacing || '', fontFamily: el.css.fontFamily || '',
       backgroundColor: el.css.backgroundColor || 'rgba(0, 0, 0, 0)', backgroundImage: el.css.backgroundImage || 'none',
     }),
@@ -1632,6 +1637,7 @@ test('被 pump 改回閒置的段落：沒放回 → 變動合併後清掉、捲
 function nhkPage(h, dom) {
   dom.html.setAttribute('lang', 'en');
   dom.body.css.color = 'rgb(0, 0, 0)';
+  dom.body.css.backgroundColor = 'rgb(0, 0, 0)';
   dom.body.appendChild(h('main', {},
     h('a', { href: '#', css: { color: 'rgb(0, 0, 0)', fontSize: '16px', fontWeight: '400' } },
       h('p', { id: 'head', css: { color: 'rgb(240, 240, 240)', fontSize: '22px', fontWeight: '700', lineHeight: '27.5px', textAlign: 'center',
@@ -2058,4 +2064,204 @@ test('驗收 #2 原文自己有背景、父層字色透明：仍帶原文的字�
     assert.equal(t['font-size'], '18px');
     assert.equal(nextTr(byId(env, 'op')).style.props.color, undefined, `${displayMode}：父層不透明 → 照舊不帶`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// 0.9.2：NHK 首頁實機量到的 6 個黑字黑底形狀（body 黑底、body 字色也是黑）——
+// 樣式來源改成「實際帶字的元素」、內嵌式也帶字色、字色用對比決定
+// ---------------------------------------------------------------------------
+
+const lum = (c) => {
+  const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(String(c));
+  return m ? [m[1], m[2], m[3]].map(Number) : null;
+};
+// 在黑底上看得到：字色是亮色（三個值都 ≥ 200）
+const visibleOnBlack = (c) => { const v = lum(c); return !!v && v.every((x) => x >= 200); };
+
+function nhkShell(dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.css.color = 'rgb(0, 0, 0)';
+  dom.body.css.backgroundColor = 'rgb(0, 0, 0)';
+}
+
+const NHK_SHAPES = [
+  {
+    name: 'A 內嵌式 DIV[flex]（黑字）、字在子元素 A（226、12px）；僅譯文模式',
+    displayMode: 'translation',
+    build: (h) => h('div', { css: { display: 'flex' } },
+      h('div', { id: 'sh', css: { display: 'flex', color: 'rgb(0, 0, 0)' } }, h('a', { href: '#', css: { color: 'rgb(226, 226, 226)', fontSize: '12px', lineHeight: '18px' } }, 'Weather forecast for the weekend'))),
+    check: (env, el) => {
+      const t = trOf(el);
+      assert.ok(t, '內嵌');
+      assert.equal(t.style.props.color, 'rgb(226, 226, 226)');
+      assert.equal(t.style.props['font-size'], '12px', '僅譯文：字級照帶字的元素');
+      assert.equal(t.style.prio['font-size'], 'important');
+      assert.equal(t.style.props['line-height'], '18px');
+      assert.equal(el.getAttribute('data-imt-tr-only'), '1');
+    },
+  },
+  {
+    name: 'B 外掛式 DIV[block]（黑字、16px）、字在子元素 SPAN（249、14px、700）',
+    build: (h) => h('div', { css: { color: 'rgb(0, 0, 0)' } },
+      h('div', { id: 'sh', css: { color: 'rgb(0, 0, 0)', fontSize: '16px' } }, h('span', { css: { color: 'rgb(249, 249, 249)', fontSize: '14px', fontWeight: '700' } }, 'Breaking news headline text'))),
+    check: (env, el) => {
+      const s = nextTr(el).style.props;
+      assert.deepEqual([s.color, s['font-size'], s['font-weight']], ['rgb(249, 249, 249)', '14px', '700']);
+    },
+  },
+  {
+    name: 'C 內嵌式 DIV[flex]（黑字）、字在多個 SPAN（249、16px）',
+    build: (h) => h('div', { css: { display: 'flex' } },
+      h('div', { id: 'sh', css: { display: 'flex', color: 'rgb(0, 0, 0)' } },
+        h('span', { css: { color: 'rgb(249, 249, 249)' } }, 'Economy'), ' ', h('span', { css: { color: 'rgb(249, 249, 249)' } }, 'Markets close higher today'))),
+    check: (env, el) => assert.ok(visibleOnBlack(trOf(el).style.props.color), JSON.stringify(trOf(el).style.props)),
+  },
+  {
+    name: 'D 內嵌式 LI[grid]（黑字）、字在 SPAN（249、16px）',
+    build: (h) => h('ul', {}, h('li', { id: 'sh', css: { display: 'grid', color: 'rgb(0, 0, 0)' } }, h('span', { css: { color: 'rgb(249, 249, 249)' } }, 'Sports results roundup'))),
+    check: (env, el) => assert.equal(trOf(el).style.props.color, 'rgb(249, 249, 249)'),
+  },
+  {
+    name: 'E 外掛式 H3（自己 249、22px、700、自己有背景）、父層黑字、頁面黑底',
+    build: (h) => h('div', { css: { color: 'rgb(0, 0, 0)' } },
+      h('h3', { id: 'sh', css: { color: 'rgb(249, 249, 249)', fontSize: '22px', fontWeight: '700', backgroundColor: 'rgb(30, 30, 30)' } }, 'Special report section title')),
+    check: (env, el) => {
+      const s = nextTr(el).style.props;
+      assert.deepEqual([s.color, s['font-size'], s['font-weight']], ['rgb(249, 249, 249)', '22px', '700']);
+    },
+  },
+  {
+    name: 'F 外掛式 DIV（黑字、16px）、字在多個 A（226、12px）',
+    build: (h) => h('div', { css: { color: 'rgb(0, 0, 0)' } },
+      h('div', { id: 'sh', css: { color: 'rgb(0, 0, 0)', fontSize: '16px' } },
+        h('a', { href: '#', css: { color: 'rgb(226, 226, 226)', fontSize: '12px' } }, 'Politics'), ' ',
+        h('a', { href: '#', css: { color: 'rgb(226, 226, 226)', fontSize: '12px' } }, 'Parliament passes new budget bill'))),
+    check: (env, el) => {
+      const s = nextTr(el).style.props;
+      assert.deepEqual([s.color, s['font-size']], ['rgb(226, 226, 226)', '12px']);
+    },
+  },
+];
+
+for (const shape of NHK_SHAPES) {
+  test(`0.9.2 NHK 形狀 ${shape.name}：譯文看得到；還原無殘留`, async () => {
+    const page = (h, dom) => { nhkShell(dom); dom.body.appendChild(h('main', {}, shape.build(h))); };
+    const env = makeEnv({ gmStore: paired(), page });
+    const before = pageSnap(env);
+    await trigger(env, SETTINGS({ general: { displayMode: shape.displayMode || 'dual' } }));
+    await answerAll(env);
+    const el = byId(env, 'sh');
+    shape.check(env, el);
+    click(env);   // 還原
+    await settle(env);
+    assert.equal(pageSnap(env), before);
+  });
+}
+
+test('0.9.2 按鈕被翻兩次的剩餘情況：外層因太長被略過、之後網頁縮短變成可翻 → 重新分類時丟掉底下的按鈕段落與譯文，按鈕文字只翻一次', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'ja');
+    dom.body.appendChild(h('main', {}, capcomForm(h, 1)));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  await answerAll(env);
+  const btn = byId(env, 'btn1');
+  const info = byId(env, 'info1');
+  const form = info.parentNode;
+  const long = env.h('span', {}, 'あいう'.repeat(1400));
+  form.insertBefore(long, info);
+  info.remove();
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  await answerAll(env);
+  assert.ok(trOf(btn), '前提：外層太長被略過，按鈕譯文留著');
+  long.childNodes[0].nodeValue = '数量限定の新しい説明';   // 網頁縮短
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  await answerAll(env);
+  const outer = form.parentNode;
+  assert.ok(nextTr(outer) || trOf(outer), '外層變成可翻、有譯文');
+  assert.equal(trOf(btn), null, '按鈕的舊譯文拿掉');
+  const trs = env.dom.document.querySelectorAll('[data-imt-tr]').map((t) => t.textContent);
+  assert.equal(trs.filter((t) => t.includes('カートに追加する')).length, 1, JSON.stringify(trs));
+});
+
+// ---------------------------------------------------------------------------
+// 0.9.2 審查 3 點：半透明底色疊起來算、底色不知道時自己有背景就不帶字色、外層再變略過時按鈕收回來
+// ---------------------------------------------------------------------------
+
+test('0.9.2 審查 #1 半透明的外層（rgba(0,0,0,0.05)）疊在白底上算成近白：段落自己深底白字時，雙語譯文不帶白字', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('div', { css: { backgroundColor: 'rgba(0, 0, 0, 0.05)' } },
+        h('p', { id: 'dark', css: { backgroundColor: 'rgb(0, 0, 80)', color: 'rgb(255, 255, 255)' } }, 'White text on its own dark box'),
+        h('p', { id: 'plain', css: { color: 'rgb(200, 0, 0)' } }, 'Red text on the faint layer')),
+      h('div', { css: { backgroundColor: 'rgba(0, 0, 0, 0.5)' } },
+        h('div', { css: { backgroundColor: 'rgba(0, 0, 0, 0.5)' } },
+          h('p', { id: 'deep', css: { color: 'rgb(255, 255, 255)' } }, 'White text on two stacked dark layers'))),
+    ));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  await answerAll(env);
+  assert.equal(nextTr(byId(env, 'dark')).style.props.color, undefined, '近白的底：不帶白字（沿用黑字）');
+  assert.equal(nextTr(byId(env, 'plain')).style.props.color, 'rgb(200, 0, 0)', '對比夠的照帶');
+  assert.equal(nextTr(byId(env, 'deep')).style.props.color, 'rgb(255, 255, 255)', '兩層 0.5 黑疊成深灰（64）：白字照帶');
+});
+
+test('0.9.2 審查 #2 底色不知道（外層有背景圖）或顏色讀不懂：帶字元素到段落之間有自己的背景 → 不帶字色（除非沿用的是透明）；沒有自己的背景 → 照帶', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('div', { css: { backgroundImage: 'linear-gradient(white, #eee)' } },
+        h('p', { id: 'own', css: { backgroundColor: 'rgb(0, 0, 80)', color: 'rgb(255, 255, 255)' } }, 'White text on own box over gradient'),
+        h('p', { id: 'span', css: { color: 'rgb(0, 0, 0)' } }, h('span', { css: { backgroundColor: 'rgb(0, 0, 80)', color: 'rgb(255, 255, 255)' } }, 'Badge text with own box')),
+        h('p', { id: 'nobg', css: { color: 'rgb(255, 255, 255)' } }, 'White text without own box')),
+      h('div', { css: { backgroundImage: 'linear-gradient(white, #eee)', color: 'transparent' } },
+        h('p', { id: 'clear', css: { backgroundColor: 'rgb(230, 230, 230)', color: 'rgb(0, 0, 0)' } }, 'Black text, parent colour transparent')),
+      h('p', { id: 'ok', css: { backgroundColor: 'rgb(0, 0, 80)', color: 'oklch(0.98 0 0)' } }, 'Unreadable colour format on own box'),
+      h('ul', {}, h('li', { id: 'li', css: { color: 'rgb(0, 0, 0)', backgroundImage: 'linear-gradient(white, #eee)' } },
+        h('span', { css: { backgroundColor: 'rgb(0, 0, 80)', color: 'rgb(255, 255, 255)' } }, 'Inside badge over gradient'))),
+    ));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  await answerAll(env);
+  assert.equal(nextTr(byId(env, 'own')).style.props.color, undefined, '段落自己有背景：沿用父層黑字');
+  assert.equal(nextTr(byId(env, 'span')).style.props.color, undefined, '帶字的 SPAN 自己有背景：不帶');
+  assert.equal(nextTr(byId(env, 'nobg')).style.props.color, 'rgb(255, 255, 255)', '沒有自己的背景：照舊帶');
+  assert.equal(nextTr(byId(env, 'clear')).style.props.color, 'rgb(0, 0, 0)', '沿用的字色是透明：照帶');
+  assert.equal(nextTr(byId(env, 'ok')).style.props.color, undefined, '讀不懂的字色＋自己有背景：不帶');
+  assert.equal(trOf(byId(env, 'li')).style.props.color, undefined, '內嵌式：帶字的 SPAN 自己有背景 → 不帶');
+});
+
+test('0.9.2 審查 #3 長 → 短 → 再變長：外層再度變成略過時，按鈕重新收成一段、譯文回來', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'ja');
+    dom.body.appendChild(h('main', {}, capcomForm(h, 1)));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  await answerAll(env);
+  const btn = byId(env, 'btn1');
+  const info = byId(env, 'info1');
+  const form = info.parentNode;
+  const span = env.h('span', {}, 'あいう'.repeat(1400));
+  form.insertBefore(span, info);
+  info.remove();
+  const step = async () => { await settle(env); env.ioFire(); await settle(env); await answerAll(env); };
+  await step();
+  span.childNodes[0].nodeValue = '数量限定の新しい説明';
+  await step();
+  assert.equal(trOf(btn), null, '前提：外層變可翻、按鈕段落被丟');
+  span.childNodes[0].nodeValue = 'かきく'.repeat(1400);
+  await step();
+  const outer = form.parentNode;
+  assert.equal(nextTr(outer) || trOf(outer), null, '外層再變長：略過、譯文拿掉');
+  assert.ok(trOf(btn), '按鈕的譯文回來');
+  assert.equal(trOf(btn).textContent, '譯:カートに追加する');
 });

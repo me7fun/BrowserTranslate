@@ -459,7 +459,7 @@ test('瀏覽器段（假環境）：設定頁自動配對，寫入 GM 儲存（�
   };
   const env = makeEnv({ href: 'http://127.0.0.1:9123/settings', pageFetch });
   for (let i = 0; i < 20 && !env.by('pair-result').length; i++) await flush();
-  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.9.1');
+  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.9.2');
   assert.equal(typeof env.by('loader-boot')[0].data.evalOk, 'boolean');
   assert.equal(env.gmStore.serverOrigin, 'http://127.0.0.1:9123');
   assert.equal(env.gmStore.token, secret);

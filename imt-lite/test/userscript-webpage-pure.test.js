@@ -811,3 +811,39 @@ test('審查 #4 isTransparentColor：任何函式寫法、斜線後的 alpha 是
     assert.equal(us.isTransparentColor(c), false, c);
   }
 });
+
+test('0.9.2 webContrastRatio：相對亮度的對比比值（黑白 21、同色 1、順序無關）；讀不懂的顏色回 null', () => {
+  assert.equal(us.WEB_TR_MIN_CONTRAST, 3);
+  assert.equal(Math.round(us.webContrastRatio('rgb(0, 0, 0)', 'rgb(255, 255, 255)') * 100) / 100, 21);
+  assert.equal(us.webContrastRatio('rgb(10, 20, 30)', 'rgb(10, 20, 30)'), 1);
+  assert.equal(us.webContrastRatio('rgb(255, 255, 255)', 'rgb(0, 0, 0)'), us.webContrastRatio('rgb(0, 0, 0)', 'rgb(255, 255, 255)'));
+  assert.equal(Math.round(us.webContrastRatio('rgb(119, 119, 119)', 'rgb(255, 255, 255)') * 10) / 10, 4.5);
+  assert.equal(us.webContrastRatio('rgba(0, 0, 0, 0.5)', 'rgb(255 255 255)') > 20, true, '空白寫法也讀得懂');
+  assert.equal(Math.round(us.webContrastRatio('color(srgb 1 1 1)', 'rgb(0, 0, 0)')), 21);
+  for (const bad of ['oklch(0.5 0.1 30)', 'red', '', null, undefined]) assert.equal(us.webContrastRatio(bad, 'rgb(0, 0, 0)'), null, String(bad));
+});
+
+test('0.9.2 shouldCopyTrColor：透明不帶；底色不知道 → 帶；對比夠 → 帶；不夠 → 沿用的字色夠就不帶、不夠還是帶', () => {
+  const W = 'rgb(255, 255, 255)';
+  const K = 'rgb(0, 0, 0)';
+  assert.equal(us.shouldCopyTrColor('transparent', K, K), false);
+  assert.equal(us.shouldCopyTrColor('color(display-p3 1 0 0 / 0)', K, K), false);
+  assert.equal(us.shouldCopyTrColor(W, null, K), true, '底色不知道');
+  assert.equal(us.shouldCopyTrColor(W, K, K), true, 'NHK：白字、黑底、沿用黑字');
+  assert.equal(us.shouldCopyTrColor(W, W, K), false, '審查 #2：白字、白底、沿用黑字夠 → 不帶');
+  assert.equal(us.shouldCopyTrColor(K, W, 'transparent'), true, '驗收 #2：黑字白底 → 帶');
+  assert.equal(us.shouldCopyTrColor('rgb(240, 240, 240)', W, 'rgb(250, 250, 250)'), true, '兩個都不夠：還是帶原文的');
+  assert.equal(us.shouldCopyTrColor('oklch(0.9 0 0)', K, K), true, '讀不懂的原文字色：照帶');
+  assert.equal(us.shouldCopyTrColor('', K, K), false);
+});
+
+test('0.9.2 審查 #2 shouldCopyTrColor：底色不知道或顏色讀不懂時，自己有背景就不帶（沿用的是透明時照帶）；沒有自己的背景照帶', () => {
+  const W = 'rgb(255, 255, 255)';
+  const K = 'rgb(0, 0, 0)';
+  assert.equal(us.shouldCopyTrColor(W, null, K, true), false);
+  assert.equal(us.shouldCopyTrColor(W, null, K, false), true);
+  assert.equal(us.shouldCopyTrColor(K, null, 'transparent', true), true, '沿用的是透明');
+  assert.equal(us.shouldCopyTrColor('oklch(0.98 0 0)', K, K, true), false, '讀不懂的字色＋自己有背景');
+  assert.equal(us.shouldCopyTrColor('oklch(0.98 0 0)', K, K, false), true);
+  assert.equal(us.shouldCopyTrColor(W, K, K, true), true, '底色知道、對比夠：自己有背景也照帶（NHK E）');
+});
