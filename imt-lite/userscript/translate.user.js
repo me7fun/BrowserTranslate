@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.9.7
+// @version      0.9.8
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.9.7';
+const VERSION = '0.9.8';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -7231,6 +7231,7 @@ function startWebpage(diag, loaderHost) {
   let sender = null;
   const idleListeners = [];
   const activeListeners = [];
+  const keepListeners = [];         // 只有還原原文才拿掉的監聽（停下來後頁面上還有譯文，要繼續照顧）
   // 懸浮球
   let ballHost = null;
   let ballEl = null;
@@ -7660,8 +7661,7 @@ function startWebpage(diag, loaderHost) {
     const src = x.src;
     const scs = computed(src);
     // 僅譯文怎麼藏原文（hidePlan）：'whole'＝整段藏（照舊）；物件＝只藏一部分、譯文放在連結／按鈕裡；null＝不藏（雙語）
-    let plan = v.displayMode === 'translation' ? hidePlan(P, x, null) : null;
-    if (plan && plan !== 'whole' && plan.only && !linkBoxKept(plan.only)) plan = null;
+    const plan = effectivePlan(P, x, null);
     const part = plan && plan !== 'whole' ? plan : null;
     const inside = part ? true : insideMode(P);
     const tr = doc.createElement(inside ? 'span' : 'div');
@@ -7730,6 +7730,21 @@ function startWebpage(diag, loaderHost) {
     return true;
   }
 
+  // 這一段現在該用的藏法（hidePlan；要設字級 0 的再試設檢查 linkBoxKept，不行就雙語）。x＝extractPara 的結果，tr＝已插入的譯文或 null
+  function effectivePlan(P, x, tr) {
+    const plan = view().displayMode === 'translation' ? hidePlan(P, x, tr) : null;
+    if (plan && plan !== 'whole' && plan.only
+      && !linkBoxKept(plan.only, x.textEls.filter((t) => !plan.hide.some((hd) => isWithin(t, hd, P.el))))) return null;
+    return plan;
+  }
+
+  // 段落目前套用的藏法和 plan 一樣
+  function planIsCurrent(P, plan) {
+    if (plan === 'whole') return P.hidden;
+    if (!plan) return !P.hidden && !P.onlyEl && !P.partEls.length;
+    return !P.hidden && plan.only === P.onlyEl && plan.hide.length === P.partEls.length && plan.hide.every((e, i) => e === P.partEls[i]);
+  }
+
   // 譯文取代被藏的帶字元素、緊接在它後面（after）：和外掛式一樣沿用 src 量到的字級、粗細、行高（對齊與 display 照 after），
   // 字色依對比；不留譯文預設的上邊距與半透明。在 after 加上 imt-lite-part-hidden 之前呼叫（搬到新的元素時也重算一次）
   function styleReplacingTr(tr, src, after) {
@@ -7753,18 +7768,36 @@ function startWebpage(diag, loaderHost) {
 
   // 連結設字級 0 前後，內距與最小寬高（計算後的 px）一樣才可以：用 em 設的會縮成 0、點擊範圍變小 → 回 false（改走雙語）。
   // 試設後立刻拿掉（屬性變動不觸發變動觀察）。量的期間行內關掉轉場（不然會讀到轉場起點的舊值、拿掉時也不播動畫），
-  // 量完 style 屬性原樣還原（原本沒有就拿掉）
-  function linkBoxKept(link) {
-    const box = () => { const cs = computed(link); return WEB_LINK_BOX_KEYS.map((k) => (cs && cs[k] ? String(cs[k]) : '')).join('|'); };
+  // 量完 style 屬性原樣還原（原本沒有就拿掉）。texts＝要靠字級 0 藏起來的帶字元素：試設時它們的字級都要變成 0
+  // （自己用 px 定字級的子孫藏不掉 → false）
+  function linkBoxKept(link, texts) {
+    // 底下所有 svg／img（含目前 display:none 的）的計算後寬高也要一樣：用 em 定尺寸的圖示會被壓扁
+    let icons = [];
+    try { icons = Array.from(link.querySelectorAll('svg, img')); } catch (_) { return false; }
+    const box = () => {
+      const cs = computed(link);
+      const out = WEB_LINK_BOX_KEYS.map((k) => (cs && cs[k] ? String(cs[k]) : ''));
+      for (const i of icons) { const ics = computed(i); out.push(ics ? `${ics.width}x${ics.height}` : ''); }
+      return out.join('|');
+    };
+    // 已經是字級 0（展開／收合時重新評估）：先拿掉量原本的樣子，量完放回去
+    const had = attrOfEl(link, 'data-imt-tr-only') !== null;
     const ok = withTransitionOff(link, () => {
+      link.removeAttribute('data-imt-tr-only');
       const before = box();
       link.setAttribute('data-imt-tr-only', '1');
-      const same = box() === before;
-      link.removeAttribute('data-imt-tr-only');
-      box();   // 拿掉後在轉場還關著時先算一次樣式（讀值才會真的重算）
+      const same = box() === before && (texts || []).every((t) => {
+        const tcs = computed(t);
+        return !!tcs && parseFloat(String(tcs.fontSize)) === 0;
+      });
+      if (!had) link.removeAttribute('data-imt-tr-only');
+      box();   // 回到原狀後在轉場還關著時先算一次樣式（讀值才會真的重算）
       return same;
     });
-    try { link.removeAttribute('data-imt-tr-only'); } catch (_) { /* 忽略 */ }
+    try {
+      if (had) link.setAttribute('data-imt-tr-only', '1');
+      else link.removeAttribute('data-imt-tr-only');
+    } catch (_) { /* 忽略 */ }
     return ok === true;
   }
 
@@ -7809,6 +7842,7 @@ function startWebpage(diag, loaderHost) {
     const root = x.root;
     const el = P.el;
     const link = linkOf(root, el);
+    if (!link && root === el && tagOf(el) === 'SUMMARY') return summaryPlan(x, el);
     if (!link) {
       if (!mixedOf(P, x)) return 'whole';
       if (x.rootMixed || hasLinkIn(root) || hasInteractive(root, true) || !canHidePart(root, el, tr)) return null;
@@ -7835,6 +7869,32 @@ function startWebpage(diag, loaderHost) {
       return { hide, after: null, only: link };
     }
     return hide.length ? { hide, after: hide[hide.length - 1], only: null } : null;
+  }
+
+  // SUMMARY 的字直接在自己身上：marker（三角形）不會顯示時，和「字直接在連結上」一樣設字級 0、譯文放進它裡面
+  // （applyTranslation 套用前再用 linkBoxKept 比較內距、最小寬高與底下 svg／img 的尺寸，有變就雙語）。
+  // marker 會顯示（字級 0 會讓它消失）、被跳過的內容不是「看不到的」或圖示（表單、不翻譯的字…）、裡面有連結或可聚焦元素 → null（雙語）
+  function summaryPlan(x, el) {
+    if (markerShown(el) || hasCssIcon(el)) return null;   // 用 ::before／::after、背景圖畫的箭頭也會跟著字級 0 消失
+    if (x.skipped.some((s) => { const why = skipOf(s); return why !== 'hidden' && why !== 'media'; })) return null;
+    if (hasLinkIn(el) || hasInteractive(el, false)) return null;
+    return { hide: [], after: null, only: el };
+  }
+
+  // SUMMARY 的 marker 會不會顯示：display 不是 list-item → 不會；::marker 的 content 明確給內容 → 會、none／空字串 → 不會；
+  // content 是 normal（或讀不到）時看 list-style：type 是 none 且沒有 list-style-image → 不會，否則會。
+  // 讀不到計算後樣式當成會顯示（維持雙語）
+  function markerShown(el) {
+    const cs = computed(el);
+    if (!cs) return true;
+    if (!/list-item/.test(String(cs.display || ''))) return false;
+    let m = null;
+    try { m = typeof getComputedStyle === 'function' ? getComputedStyle(el, '::marker') : null; } catch (_) { m = null; }
+    const c = m && typeof m.content === 'string' ? m.content.trim() : '';
+    if (c === 'none' || c === '""' || c === "''") return false;
+    if (c !== '' && c !== 'normal') return true;
+    const img = String(cs.listStyleImage || '').trim();
+    return !(String(cs.listStyleType || '').trim() === 'none' && (img === '' || img === 'none'));
   }
 
   // 連結（a[href]）或按鈕
@@ -8354,6 +8414,19 @@ function startWebpage(diag, loaderHost) {
     return !!n && n.nodeType === 1 && (attrOfEl(n, 'data-imt-tr') !== null || n.id === BALL_ID || n.id === WEB_STYLE_ID || n.id === SELECTION_HOST_ID || n.id === INPUT_HOST_ID || n.id === WRITE_HOST_ID);
   }
 
+  // details 展開／收合（open 屬性不在變動觀察裡）：僅譯文時裡面已翻好的段落用現有譯文重新評估藏法（展開後才顯示、
+  // 用 em 定尺寸的圖示在字級 0 下會被壓扁，要改回雙語；收合後再回到字級 0）。不重送
+  // 翻譯停下（halt）後也照做（頁面上還有譯文）。藏法沒變就不動（保留原本的譯文節點，選取不會被丟掉），變了才重新套用
+  function onDetailsToggle(e) {
+    if (state !== 'on' || view().displayMode !== 'translation') return;
+    const d = e && e.target;
+    if (!d || d.nodeType !== 1 || tagOf(d) !== 'DETAILS') return;
+    for (const P of [...paras.values()]) {
+      if (P.state !== 'done' || !P.trEl || !isWithin(P.el, d, null)) continue;
+      if (!planIsCurrent(P, effectivePlan(P, extractPara(P.el, P.prefix, P.ctx), P.trEl))) applyTranslation(P, P.trEl.textContent);
+    }
+  }
+
   function onMutations(records) {
     for (const r of records) {
       if (r.type === 'characterData') {
@@ -8607,6 +8680,7 @@ function startWebpage(diag, loaderHost) {
     }
     listen(activeListeners, win, 'popstate', checkNav);
     listen(activeListeners, win, 'hashchange', checkNav);
+    listen(keepListeners, doc, 'toggle', onDetailsToggle, true);   // toggle 不冒泡：用捕獲階段接；停下（halt）也保留
     diag('web-start', { trigger, scope: w.scope, mode: view().displayMode, memo: memo.size });
     scanAll(true);
     pump();
@@ -8621,6 +8695,7 @@ function startWebpage(diag, loaderHost) {
     clearQueues();
     disconnectObservers();
     unlistenAll(activeListeners);
+    unlistenAll(keepListeners);
     for (const P of paras.values()) removeTr(P);
     paras.clear();
     byId.clear();

@@ -301,8 +301,16 @@ function makeEnv({
   // 換算 em 用的字級（自己被設 data-imt-tr-only＝字級 0 時是 0，和真瀏覽器一樣）。
   // 有轉場（css.transition）且沒有被行內 transition:none 關掉時，字級和上次算樣式時不同＝轉場中，讀到的是起點（上次的值）；
   // 轉場關著時算一次樣式就直接定在新值（之後轉場恢復也不會再播）
+  // 字級會繼承：往上找第一個被設 data-imt-tr-only（字級 0）或自己有設字級的
+  const emTarget = (el) => {
+    for (let n = el; n && n.css; n = n.parentNode) {
+      if (n.getAttribute('data-imt-tr-only') !== null) return 0;
+      if (n.css.fontSize) return parseFloat(n.css.fontSize);
+    }
+    return 16;
+  };
   const emBase = (el) => {
-    const target = el.getAttribute('data-imt-tr-only') !== null ? 0 : parseFloat(el.css.fontSize || '16px');
+    const target = emTarget(el);
     const animating = !!el.css.transition && el.css.transition !== 'none' && el.style.props.transition !== 'none';
     if (animating && el._emBase !== undefined && el._emBase !== target) return el._emBase;
     el._emBase = target;
@@ -315,12 +323,20 @@ function makeEnv({
     if (!/em$/.test(v)) return v;
     return `${parseFloat(v) * base}px`;
   };
+  // 計算後字級：自己被設 data-imt-tr-only＝0；自己有設（px，或 em＝父層的倍數）用自己的；沒設就繼承父層（頂層 16px）。
   // 依兄弟位置的樣式（模擬 :last-child）：css.lastChildFontSize＝自己是父元素最後一個子節點時的字級
-  const fontSizeOf = (el) => {
+  const fontPx = (el) => {
+    if (el.getAttribute('data-imt-tr-only') !== null) return 0;
     const p = el.parentNode;
-    if (el.css.lastChildFontSize && p && p.childNodes[p.childNodes.length - 1] === el) return el.css.lastChildFontSize;
-    return el.css.fontSize || '16px';
+    const own = el.css.lastChildFontSize && p && p.childNodes[p.childNodes.length - 1] === el ? el.css.lastChildFontSize : el.css.fontSize;
+    const inherited = () => (p && p.css ? fontPx(p) : 16);
+    if (!own) return inherited();
+    return /em$/.test(own) ? parseFloat(own) * inherited() : parseFloat(own);
   };
+  const fontSizeOf = (el) => `${fontPx(el)}px`;
+  // 只在 details[open] 底下才套用的寬高（模擬 details[open] svg{width:1em}）
+  const inOpenDetails = (el) => { for (let n = el.parentNode; n && n.css; n = n.parentNode) if (n.tagName === 'DETAILS' && n.getAttribute('open') !== null) return true; return false; };
+  const sizeKey = (el, k) => (el.css[`open${k[0].toUpperCase()}${k.slice(1)}`] && inOpenDetails(el) ? `open${k[0].toUpperCase()}${k.slice(1)}` : k);
   const ctx = {
     console: { info: (...a) => logs.push(a), log: () => {}, warn: () => {}, error: () => {} },
     performance, URL, Response, TextDecoder, TextEncoder, Promise, Math, JSON,
@@ -331,9 +347,12 @@ function makeEnv({
     MutationObserver: MO,
     IntersectionObserver: IO,
     ResizeObserver: class { observe() {} disconnect() {} },
-    // 第二個參數是偽元素（'::before'／'::after'）時只回 content（沒設＝none）
-    getComputedStyle: (el, pseudo) => (pseudo ? { content: (el.pseudo && el.pseudo[pseudo]) || 'none' } : ((b) => ({
-      display: el.css.display || 'block', visibility: el.css.visibility || 'visible',
+    // 第二個參數是偽元素（'::before'／'::after'／'::marker'）時只回 content（沒設＝none；::marker 沒設＝normal，和真瀏覽器一樣）。
+    // SUMMARY 預設和真瀏覽器一樣是 list-item、disclosure-closed（三角形看得到）
+    getComputedStyle: (el, pseudo) => (pseudo ? { content: (el.pseudo && el.pseudo[pseudo]) || (pseudo === '::marker' ? 'normal' : 'none') } : ((b) => ({
+      display: el.css.display || (el.tagName === 'SUMMARY' ? 'list-item' : 'block'), visibility: el.css.visibility || 'visible',
+      listStyleType: el.css.listStyleType || (el.tagName === 'SUMMARY' ? 'disclosure-closed' : ''), listStyleImage: el.css.listStyleImage || 'none',
+      width: boxPx(el, sizeKey(el, 'width'), 'auto', b), height: boxPx(el, sizeKey(el, 'height'), 'auto', b),
       fontSize: fontSizeOf(el), lineHeight: el.css.lineHeight || '24px',
       // 文字樣式（外掛式譯文要沿用原文的）：沒設回空字串
       // 字色和真瀏覽器一樣會繼承（往上找第一個有設的，都沒有＝黑色）；其餘文字樣式沒設回空字串
@@ -3201,10 +3220,10 @@ test('0.9.4 審查 #2：清單同時有這個主機與上層網域 → 關掉後
 const isTr = (n) => !!n && n.nodeType === 1 && n.getAttribute('data-imt-tr') === '1';
 const allTr = (env) => env.dom.document.querySelectorAll('[data-imt-tr]');
 const within = (n, anc) => { for (let k = n; k; k = k.parentNode) if (k === anc) return true; return false; };
-async function switchMode(env, mode) {
+async function switchMode(env, mode, webpage) {
   ballClick(env);
   tap(seg(env, 'mode', mode));
-  reply(lastQuick(env), 200, quickOk({ general: { displayMode: mode } }));
+  reply(lastQuick(env), 200, quickOk({ general: { displayMode: mode }, ...(webpage ? { webpage } : {}) }));
   ballClick(env);   // 關面板
   await settle(env);
 }
@@ -3940,5 +3959,294 @@ test('0.9.7 終驗 #3：不永久關網站的轉場——固定 px 內距、有�
   click(env);
   await settle(env);
   assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 0.9.8：SUMMARY 的字直接在自己身上、marker（三角形）不會顯示時，和「字直接在連結上」一樣設字級 0、譯文放進 SUMMARY；
+// 試設前後內距、最小寬高、底下所有 svg／img 的寬高有變就維持雙語；marker 會顯示的維持雙語
+// ---------------------------------------------------------------------------
+
+const ALL_SCOPE = (displayMode) => SETTINGS({ general: { displayMode }, webpage: { scope: 'all' } });
+// CAPCOM 頁首選單：SUMMARY{list-item; list-style-type:none; padding:0} > [字, SPAN{display:none}(svg)]，在 header 裡
+function capSummary(h, id, { summaryCss = {}, svgCss = { width: '16px', height: '16px' }, pseudo, extra = [] } = {}) {
+  return h('details', { id: `${id}d` },
+    h('summary', { id, css: { display: 'list-item', listStyleType: 'none', paddingLeft: '0px', ...summaryCss }, ...(pseudo ? { pseudo } : {}) },
+      `Menu section ${id} items`, ...extra,
+      h('span', { id: `${id}i`, css: { display: 'none' } }, h('svg', { id: `${id}v`, css: svgCss }, h('path', {})))),
+    h('ul', {}, h('li', {}, `Submenu entry for ${id}`)));
+}
+const headerPage = (...builds) => (h, dom) => {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('header', {}, ...builds.map((b) => b(h))));
+};
+// 僅譯文時 SUMMARY 走字級 0：SUMMARY 自己設字級 0、譯文是它的直接子節點並用 important 還原成實際字級；圖示那層沒被動到
+function assertSummaryTrOnly(env, id, at) {
+  const s = byId(env, id);
+  assert.equal(s.getAttribute('data-imt-tr-only'), '1', `${at}：SUMMARY 字級 0`);
+  const t = trOf(s);
+  assert.ok(t, `${at}：譯文是 SUMMARY 的直接子節點`);
+  assert.ok(t.textContent.startsWith(`譯:Menu section ${id} items`), t.textContent);
+  assert.equal(t.style.prio['font-size'], 'important', `${at}：譯文還原字級`);
+  assert.notEqual(parseFloat(t.style.props['font-size']), 0);
+  assert.equal(s.classList.contains('imt-lite-src-hidden'), false);
+  assert.equal(byId(env, `${id}i`).classList.contains('imt-lite-part-hidden'), false, `${at}：圖示那層不加標記`);
+  assert.equal(s.getAttribute('style'), null, `${at}：不留 style 屬性`);
+  assert.equal(allTr(env).filter((x) => within(x, s)).length, 1);
+}
+function assertSummaryDual(env, id, at) {
+  const s = byId(env, id);
+  assert.equal(s.getAttribute('data-imt-tr-only'), null, `${at}：SUMMARY 不設字級 0`);
+  assert.ok(trOf(s), `${at}：雙語，譯文照舊在 SUMMARY 裡`);
+  assert.equal([...s.descendants()].some((n) => n.classList.contains('imt-lite-part-hidden')), false, `${at}：不藏`);
+  assert.equal(s.getAttribute('style'), null, `${at}：不留 style 屬性`);
+  assert.equal(s.style.props.transition, undefined, `${at}：不留行內轉場`);
+}
+
+test('0.9.8 頁首選單 SUMMARY（字直接在 SUMMARY 上、marker 不顯示、旁邊 display:none 的 svg）：僅譯文設字級 0、譯文放進 SUMMARY；svg 尺寸不變；雙語不變；展開／收合不影響；還原和觸發前完全相同', async () => {
+  for (const displayMode of ['translation', 'dual']) {
+    const env = makeEnv({ gmStore: paired(), page: headerPage(...['m1', 'm2', 'm3'].map((id) => (h) => capSummary(h, id))) });
+    const before = pageSnap(env);
+    await trigger(env, ALL_SCOPE(displayMode));
+    await answerAll(env);
+    const n = env.syncs().length;
+    for (const id of ['m1', 'm2', 'm3']) {
+      if (displayMode === 'translation') assertSummaryTrOnly(env, id, `${displayMode}／${id}`);
+      else {
+        assertSummaryDual(env, id, `${displayMode}／${id}`);
+        const s = byId(env, id);
+        assert.equal(s.childNodes[s.childNodes.length - 1], trOf(s), '雙語：照舊在 SUMMARY 最後');
+      }
+      assert.equal(env.ctx.getComputedStyle(byId(env, `${id}v`)).width, '16px', `${displayMode}／${id}：svg 尺寸不變`);
+    }
+    // 展開／收合（open 屬性切換）：譯文與藏法不變、不重送
+    const t1 = trOf(byId(env, 'm1'));
+    byId(env, 'm1d').setAttribute('open', '');
+    await settle(env);
+    env.ioFire();
+    await settle(env);
+    assert.equal(trOf(byId(env, 'm1')), t1, `${displayMode}：展開後譯文節點不變`);
+    assert.equal(byId(env, 'm1').getAttribute('data-imt-tr-only'), displayMode === 'translation' ? '1' : null);
+    byId(env, 'm1d').removeAttribute('open');
+    await settle(env);
+    env.ioFire();
+    await settle(env);
+    assert.equal(trOf(byId(env, 'm1')), t1, `${displayMode}：收合後譯文節點不變`);
+    assert.equal(env.syncs().length, n, '展開／收合不重送');
+    click(env);
+    await settle(env);
+    assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+test('0.9.8 SUMMARY 字級 0 會壓扁東西時維持雙語：底下 svg 用 em 定尺寸（含 display:none 的）、SUMMARY 內距或最小高度用 em；裡面有不翻譯的字或連結也維持雙語；都不留痕跡', async () => {
+  const page = headerPage(
+    (h) => capSummary(h, 'q1', { svgCss: { width: '1em', height: '1em' } }),
+    (h) => capSummary(h, 'q2', { summaryCss: { paddingLeft: '1.5em' } }),
+    (h) => capSummary(h, 'q3', { summaryCss: { minHeight: '3em' } }),
+    (h) => capSummary(h, 'q4', { extra: [h('span', { class: 'notranslate' }, ' BrandX')] }),
+    (h) => capSummary(h, 'q5', { extra: [' ', h('a', { href: '/all' }, 'see all')] }),
+    (h) => capSummary(h, 'q6'));
+  const env = makeEnv({ gmStore: paired(), page });
+  const before = pageSnap(env);
+  await trigger(env, ALL_SCOPE('translation'));
+  await answerAll(env);
+  for (const id of ['q1', 'q2', 'q3', 'q4', 'q5']) assertSummaryDual(env, id, id);
+  assert.equal(env.ctx.getComputedStyle(byId(env, 'q1v')).width, '16px', 'q1：em 的 svg 沒被壓扁');
+  assertSummaryTrOnly(env, 'q6', 'q6（對照：px 的照常）');
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.9.8 SUMMARY 的 marker 會顯示（list-item＋非 none 的 list-style-type＋::marker 有內容）時維持雙語；display 不是 list-item、或 ::marker 內容為空時照常設字級 0', async () => {
+  const page = headerPage(
+    (h) => capSummary(h, 'k1', { summaryCss: { listStyleType: 'disclosure-closed' } }),
+    (h) => capSummary(h, 'k2', { summaryCss: { listStyleType: 'disclosure-closed' }, pseudo: { '::marker': 'normal' } }),
+    (h) => capSummary(h, 'k3', { summaryCss: { display: 'block', listStyleType: 'disclosure-closed' } }),
+    (h) => capSummary(h, 'k4', { summaryCss: { listStyleType: 'disclosure-closed' }, pseudo: { '::marker': '""' } }),
+    (h) => capSummary(h, 'k5', { summaryCss: { display: 'flex', listStyleType: '' } }));
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, ALL_SCOPE('translation'));
+  await answerAll(env);
+  for (const id of ['k1', 'k2']) assertSummaryDual(env, id, `${id}：marker 看得到`);
+  for (const id of ['k3', 'k4', 'k5']) assertSummaryTrOnly(env, id, `${id}：marker 不會顯示`);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.9.8 SUMMARY：僅譯文 → 雙語 → 僅譯文就地切換都對、不重送；還原零殘留', async () => {
+  const env = makeEnv({ gmStore: paired(), page: headerPage((h) => capSummary(h, 'w1'), (h) => capSummary(h, 'w2', { svgCss: { width: '1em', height: '1em' } })) });
+  const before = pageSnap(env);
+  await trigger(env, ALL_SCOPE('translation'));
+  await answerAll(env);
+  const n = env.syncs().length;
+  assertSummaryTrOnly(env, 'w1', '僅譯文');
+  assertSummaryDual(env, 'w2', '僅譯文（em svg）');
+  await switchMode(env, 'dual', { scope: 'all' });
+  assert.equal(env.by('web-restore').length, 0, '前提：只換顯示方式、沒有重新開始');
+  for (const id of ['w1', 'w2']) assertSummaryDual(env, id, `切到雙語／${id}`);
+  assert.deepEqual(trOnlyEls(env), []);
+  await switchMode(env, 'translation', { scope: 'all' });
+  assertSummaryTrOnly(env, 'w1', '切回僅譯文');
+  assertSummaryDual(env, 'w2', '切回僅譯文（em svg）');
+  assert.equal(env.syncs().length, n, '切換不送請求');
+  click(env);
+  await settle(env);
+  assert.deepEqual(trOnlyEls(env), []);
+  assert.deepEqual(partHidden(env), []);
+  assert.equal(allTr(env).length, 0);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 0.9.8 Codex 審查後
+// ---------------------------------------------------------------------------
+
+test('0.9.8 審查 #1：字級 0 時有帶字的子孫自己用 px 定字級（字級 0 藏不掉）→ SUMMARY 維持雙語；沒自己定字級的照常；連結裡的這種子元素本來就另外藏（照常放進連結）', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('header', {},
+      capSummary(h, 'f1', { extra: [h('strong', { id: 'f1s', css: { fontSize: '14px' } }, ' settings panel')] }),
+      capSummary(h, 'f3', { extra: [h('span', {}, h('strong', { css: { fontSize: '14px' } }, ' deep entry'))] }),
+      capSummary(h, 'f2', { extra: [h('strong', {}, ' settings panel')] })));
+    dom.body.appendChild(h('main', {}, h('p', { id: 'f4' }, h('a', { id: 'f4a', href: '/x' }, 'Account ', h('strong', { id: 'f4s', css: { fontSize: '14px' } }, 'settings page')))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const before = pageSnap(env);
+  await trigger(env, ALL_SCOPE('translation'));
+  await answerAll(env);
+  assertSummaryDual(env, 'f1', 'f1：子元素自己 14px');
+  assertSummaryDual(env, 'f3', 'f3：孫元素自己 14px');
+  assertSummaryTrOnly(env, 'f2', 'f2：子元素沒自己定字級（繼承 0）');
+  assert.equal(env.ctx.getComputedStyle(byId(env, 'f1s')).fontSize, '14px', '前提：f1 的子元素字級不受影響');
+  const a = byId(env, 'f4a');
+  assertClickable(env, a, 'f4');
+  assert.equal(a.getAttribute('data-imt-tr-only'), '1', 'f4：連結照常字級 0');
+  assert.ok(byId(env, 'f4s').classList.contains('imt-lite-part-hidden'), 'f4：自己定字級的子元素另外藏');
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.9.8 審查 #2：SUMMARY 自己（或底下）用 ::before／::after、背景圖畫箭頭 → 維持雙語（字級 0 會讓它消失）', async () => {
+  const page = headerPage(
+    (h) => capSummary(h, 'c1', { pseudo: { '::after': '"▸"' } }),
+    (h) => capSummary(h, 'c2', { pseudo: { '::before': '"›"' } }),
+    (h) => capSummary(h, 'c3', { summaryCss: { backgroundImage: 'url("arrow.svg")' } }),
+    (h) => capSummary(h, 'c4'));
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, ALL_SCOPE('translation'));
+  await answerAll(env);
+  for (const id of ['c1', 'c2', 'c3']) assertSummaryDual(env, id, id);
+  assertSummaryTrOnly(env, 'c4', 'c4（對照）');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.9.8 審查 #3：list-style-type:none 但 ::marker 明確給內容、或有 list-style-image → marker 會顯示 → 維持雙語；content 為 normal 且 none、沒有圖片的照常', async () => {
+  const page = headerPage(
+    (h) => capSummary(h, 'n1', { pseudo: { '::marker': '"▸"' } }),
+    (h) => capSummary(h, 'n2', { summaryCss: { listStyleImage: 'url("tri.png")' } }),
+    (h) => capSummary(h, 'n3'));
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, ALL_SCOPE('translation'));
+  await answerAll(env);
+  assertSummaryDual(env, 'n1', 'n1：::marker 明確內容');
+  assertSummaryDual(env, 'n2', 'n2：list-style-image');
+  assertSummaryTrOnly(env, 'n3', 'n3（對照）');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.9.8 審查 #4：展開（toggle）後才用 em 定尺寸的 svg：展開時重新評估 → 維持雙語、svg 不被壓扁；收合後又回到字級 0；沿用現有譯文、不重送；還原零殘留', async () => {
+  const env = makeEnv({ gmStore: paired(), page: headerPage((h) => capSummary(h, 'g1', { svgCss: { width: '16px', height: '16px', openWidth: '1em', openHeight: '1em' } })) });
+  const before = pageSnap(env);
+  await trigger(env, ALL_SCOPE('translation'));
+  await answerAll(env);
+  const n = env.syncs().length;
+  const d = byId(env, 'g1d');
+  const svg = byId(env, 'g1v');
+  assertSummaryTrOnly(env, 'g1', '收合時');
+  const toggle = async (open) => {
+    if (open) d.setAttribute('open', ''); else d.removeAttribute('open');
+    env.dom.document.fire('toggle', { target: d });   // toggle 不冒泡：在 document 的捕獲階段接得到
+    await settle(env);
+  };
+  await toggle(true);
+  assertSummaryDual(env, 'g1', '展開後');
+  assert.equal(env.ctx.getComputedStyle(svg).width, '16px', '展開後 svg 沒被壓扁（1em＝16px）');
+  await toggle(false);
+  assertSummaryTrOnly(env, 'g1', '收合後');
+  assert.equal(env.syncs().length, n, '不重送');
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 0.9.8 Codex 驗收後
+// ---------------------------------------------------------------------------
+
+const fireToggle = async (env, d, open) => {
+  if (open) d.setAttribute('open', ''); else d.removeAttribute('open');
+  env.dom.document.fire('toggle', { target: d });
+  await settle(env);
+};
+const toggleListeners = (env) => (env.dom.document.listeners.toggle || []).length;
+
+test('0.9.8 驗收 A：翻譯因後續請求失敗停下（halt）後，頁面上已完成的 SUMMARY 仍是字級 0 → 展開／收合照樣重新評估（em 圖示不被壓扁）；只有還原原文才拿掉這個監聽', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('header', {}, capSummary(h, 'h1', { svgCss: { width: '16px', height: '16px', openWidth: '1em', openHeight: '1em' } })));
+    const main = h('main', {});
+    for (let i = 0; i < 30; i++) main.appendChild(h('p', {}, `Short paragraph number ${i} here`));
+    dom.body.appendChild(main);
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, ALL_SCOPE('translation'), 'key');
+  const [a, b] = env.live();
+  assert.ok(itemsOf(a).includes('Menu section h1 items'), `前提：第一批含 SUMMARY：${JSON.stringify(itemsOf(a))}`);
+  reply(a, 200, echo(a));
+  await settle(env);
+  reply(b, 403, { error: { code: 'FORBIDDEN', message: 'x' } });
+  await settle(env);
+  assert.deepEqual(env.by('web-stop').map((d) => d.reason), ['auth'], '前提：已停下');
+  assertSummaryTrOnly(env, 'h1', '停下後');
+  assert.ok(toggleListeners(env) > 0, '停下後 toggle 監聽還在');
+  const n = env.syncs().length;
+  await fireToggle(env, byId(env, 'h1d'), true);
+  assertSummaryDual(env, 'h1', '停下後展開');
+  assert.equal(env.ctx.getComputedStyle(byId(env, 'h1v')).width, '16px', 'em 圖示沒被壓扁');
+  await fireToggle(env, byId(env, 'h1d'), false);
+  assertSummaryTrOnly(env, 'h1', '停下後收合');
+  assert.equal(env.syncs().length, n, '不重送');
+  click(env);   // 停下的頁面再點一下＝還原
+  await settle(env);
+  assert.equal(toggleListeners(env), 0, '還原原文後拿掉 toggle 監聽');
+  assert.deepEqual(trOnlyEls(env), []);
+  assert.equal(allTr(env).length, 0);
+});
+
+test('0.9.8 驗收 B：展開／收合後藏法沒變 → 不重建譯文節點（SUMMARY 與 details 裡的段落都保留原節點）；試設不留痕跡', async () => {
+  const env = makeEnv({ gmStore: paired(), page: headerPage((h) => capSummary(h, 'p1')) });
+  await trigger(env, ALL_SCOPE('translation'));
+  await answerAll(env);
+  const s = byId(env, 'p1');
+  const d = byId(env, 'p1d');
+  const li = d.querySelector('li');
+  assertSummaryTrOnly(env, 'p1', '前提');
+  assert.equal(li.getAttribute('data-imt-tr-only'), '1', '前提：details 裡的 LI 整段藏');
+  const ts = trOf(s);
+  const tl = trOf(li);
+  for (const open of [true, false, true]) {
+    await fireToggle(env, d, open);
+    assert.equal(trOf(s), ts, `${open ? '展開' : '收合'}後 SUMMARY 的譯文節點不變`);
+    assert.equal(trOf(li), tl, `${open ? '展開' : '收合'}後 LI 的譯文節點不變`);
+    assertSummaryTrOnly(env, 'p1', open ? '展開後' : '收合後');
+    assert.equal(li.getAttribute('data-imt-tr-only'), '1');
+  }
   assert.deepEqual(env.by('web-error'), []);
 });
