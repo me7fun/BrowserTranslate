@@ -714,7 +714,7 @@ test('懸浮球：側欄項目在「基礎功能」群組、基本設定下方�
   assert.match(page, /\shidden[\s>]/);
   assert.equal(attrOf(page, 'data-page'), 'floating-ball');
   const ALL_PAGES = run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES');
-  assert.deepEqual([...ALL_PAGES].sort(), ['floating-ball', 'general', 'input', 'models', 'selection', 'server', 'subtitles', 'write']);
+  assert.deepEqual([...ALL_PAGES].sort(), ['floating-ball', 'general', 'image', 'input', 'models', 'selection', 'server', 'subtitles', 'write']);
   // route() 與 load() 藏／顯分頁時要涵蓋懸浮球分頁
   assert.match(extractFn('route'), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = p !== page; \}\);/);
   assert.match(loadSrc(), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = true; \}\);/);
@@ -1007,6 +1007,7 @@ test('存檔事件：PUT /api/settings 成功後對 document 發 imt-lite:settin
       CustomEvent: class { constructor(type, init) { this.type = type; this.init = init; } },
       renderAll: () => {}, renderWebpage: () => finish(),
       renderWrite() {}, // 寫作輔助分頁另有測試（見檔尾）
+      renderImage() {}, // 圖片翻譯分頁另有測試（見檔尾）
     };
     run({ fns: ['save'], env }, 'save')('prefs', patch, (ok) => afterCalls.push(ok));
     await finished;
@@ -2546,7 +2547,7 @@ test('總是自動翻譯的網站：save() 會等「執行當下才組的部分�
       },
       document: { dispatchEvent: (e) => { events.push(e); return true; } },
       CustomEvent: class { constructor(type) { this.type = type; } },
-      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {},
+      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {}, renderImage() {},
     };
     run({ fns: ['save'], env }, 'save')('wp-sites', patchFn, (ok) => calls.after.push(ok));
     await finished;
@@ -2645,7 +2646,7 @@ test('save()：「執行當下才組的部分更新」回傳 false ＝ 它自己
       hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
       api: async (method) => { if (method === 'PUT') calls.put++; return { settings: { general: {} }, meta: {} }; },
       document: { dispatchEvent() { return true; } }, CustomEvent: class {},
-      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {},
+      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {}, renderImage() {},
     };
     run({ fns: ['save'], env }, 'save')('wp-sites', patchFn, (ok) => calls.after.push(ok));
     await finished;
@@ -2657,4 +2658,181 @@ test('save()：「執行當下才組的部分更新」回傳 false ＝ 它自己
   r = await runSave(() => null);
   assert.equal(r.calls.put, 0);
   assert.deepEqual(r.status, [['wp-sites', 'pending'], ['wp-sites', '']], 'null 照舊清掉狀態');
+});
+
+// ---------------------------------------------------------------------------
+// 圖片翻譯（settings.image；舊伺服器沒有這區時整個藏起來）。模型與逾時沿用既有的 models.image、timeouts.image。
+// ---------------------------------------------------------------------------
+
+const IMG_FNS = ['imageAvailable', 'img'];
+const IMG_SAMPLE = { enabled: false, minSize: 240, thinking: true };
+const imgPublic = (image = IMG_SAMPLE) => config.toPublicSettings({ ...config.defaultConfig(), image });
+const IMG_UI_KEYS = ['nav.image', 'us.imgGateOld', 'us.imgGateNone', 'img.title', 'img.desc', 'img.enabledTitle', 'img.enabledDesc', 'img.minSizeTitle', 'img.minSizeDesc',
+  'img.thinkingTitle', 'img.thinkingDesc', 'img.howTitle', 'img.howDesc'];
+
+test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* 與 detail.*（清單取自 config.js）；錯誤代碼 FEATURE_DISABLED／IMAGE_* 都有說明', () => {
+  for (const k of IMG_UI_KEYS) for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+  const paths = leafPaths(config.defaultConfig().image, 'image');
+  assert.deepEqual(paths.sort(), ['image.enabled', 'image.minSize', 'image.thinking']);
+  for (const p of [...paths, 'models.image', 'timeouts.image']) {
+    assert.ok(KEYS.includes(`field.${p}`), `缺 field.${p}`);
+    assert.ok(KEYS.includes(`detail.${p}`), `缺 detail.${p}`);
+  }
+  assert.ok(KEYS.includes('field.image'));
+  for (const code of ['FEATURE_DISABLED', 'IMAGE_URL_BLOCKED', 'IMAGE_TOO_LARGE', 'IMAGE_UNSUPPORTED', 'IMAGE_FETCH_FAILED', 'IMAGE_FETCH_TIMEOUT']) {
+    assert.ok(KEYS.includes(`err.${code}`), code);
+  }
+  const env = { I18N, uiLang: 'zh-TW', hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
+  const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
+  assert.equal(formatDetail({ path: 'image.minSize', message: 'x' }), '最小圖片尺寸：必須是 32 到 1000 之間的整數');
+  assert.equal(formatDetail({ path: 'image.enabled', message: 'x' }), '啟用圖片翻譯：必須是布林值（true 或 false）');
+});
+
+test('圖片翻譯：分頁開頭寫明「按了的那張由本機伺服器下載、交給 Claude；沒按的不送」（修訂 9）；思考開關提醒 Haiku 很慢；模型說明不再寫圖片翻譯還沒上線；不寫技術名詞', () => {
+  const want = {
+    'zh-TW': [/按了「譯」的那張圖片/, /本機伺服器/, /Claude/, /沒按的圖片不會送出/],
+    en: [/press "T" on an image/, /local server downloads that image/, /Claude/, /images you don't press are never sent/],
+    ja: [/「訳」を押した画像/, /ローカルサーバー/, /Claude/, /押していない画像は送信されません/],
+  };
+  const slow = { 'zh-TW': /模型選 Haiku 又開思考會很慢，常要 10–30 秒/, en: /Choosing Haiku with thinking on is very slow, often 10–30 seconds/, ja: /Haiku を選んで思考をオンにするとかなり遅く、10～30 秒ほど/ };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    for (const re of want[lang]) assert.match(d['img.desc'], re, `${lang} img.desc`);
+    assert.match(d['img.thinkingDesc'], slow[lang]);
+    assert.match(d['img.minSizeDesc'], /32/);
+    assert.match(d['img.minSizeDesc'], /1000/);
+    for (const k of ['us.imgGateOld', 'us.imgGateNone']) assert.match(d[k], /0\.10\.0/, `${lang} ${k}`);
+    assert.deepEqual(placeholders(d['us.imgGateOld']), ['{version}']);
+    assert.deepEqual(placeholders(d['us.imgGateNone']), []);
+    assert.doesNotMatch(d['models.sceneDesc'], /圖片|Image|画像/, `${lang} 模型說明不再寫圖片翻譯還沒上線`);
+    for (const k of IMG_UI_KEYS) assert.doesNotMatch(d[k], /token|minSize|MAX_THINKING|shadow|base64|SSRF|currentSrc/i, `${lang} ${k} 不寫技術名詞`);
+    // 按鈕上的字和腳本一致
+    assert.match(d['img.howDesc'], lang === 'en' ? /"T"/ : (lang === 'ja' ? /「訳」/ : /「譯」/));
+  }
+});
+
+test('圖片翻譯：側欄項目在「服務與功能」群組、影片字幕之後、模型之前；側欄項目與分頁一開始都隱藏；PAGES 不變、ALL_PAGES 多了 image；卡片的順序與元素', () => {
+  const nav = markupTag('nav-image');
+  assert.equal(attrOf(nav, 'href'), '#image');
+  assert.equal(attrOf(nav, 'data-page'), 'image');
+  assert.match(nav, /\shidden[\s>]/);
+  const group = markup.match(/<div class="imt-nav-group">(?:(?!<div class="imt-nav-group">)[\s\S])*?data-i18n="nav\.groupServices"[\s\S]*?<\/div>/);
+  assert.ok(group);
+  const iSub = group[0].indexOf('id="nav-subtitles"');
+  const iImg = group[0].indexOf('id="nav-image"');
+  const iModels = group[0].indexOf('href="#models"');
+  assert.ok(iSub >= 0 && iImg > iSub && iModels > iImg, '影片字幕 → 圖片翻譯 → 模型');
+  assert.match(group[0], /id="nav-image" hidden><svg[^>]*><use href="#i-image"\/>/, '沿用 #i-image 圖示');
+  const page = markupTag('page-image');
+  assert.match(page, /\shidden[\s>]/);
+  assert.equal(attrOf(page, 'data-page'), 'image');
+  assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'server']);
+  assert.ok(run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES').includes('image'));
+  const card = HTML.slice(HTML.indexOf('id="h-img"'), HTML.indexOf('id="st-image"'));
+  const order = ['img-us-gate', 'sw-img-enabled', 'in-img-min-size', 'sw-img-thinking', 'row-img-how'].map((id) => card.indexOf(`id="${id}"`));
+  assert.ok(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1])), JSON.stringify(order));
+  assert.equal(attrOf(markupTag('sw-img-thinking'), 'aria-labelledby'), 'lbl-img-thinking');
+  assert.match(markupTag('row-img-thinking'), /^<div class="imt-row" id="row-img-thinking">$/);
+  const tag = markupTag('img-us-gate');
+  assert.match(tag, /\sclass="imt-banner"/);
+  assert.match(tag, /\shidden[\s>]/);
+  markupTag('img-us-gate-text');
+});
+
+test('圖片翻譯：舊伺服器（沒有 settings.image）時 #image 落在基本設定；新伺服器時可以進入，其他分頁照常', () => {
+  const { resolvePage, imageAvailable } = run(
+    { vars: ['PAGES'], fns: ['subtitlesAvailable', ...NEW_FNS, ...SEL_FNS, ...INP_FNS, ...WRT_FNS, ...IMG_FNS, 'resolvePage'] },
+    '{ resolvePage, imageAvailable }',
+  );
+  for (const s of [null, undefined, { general: {} }, { image: null }, { image: [] }, { image: 'yes' }, { general: {}, write: WRT_SAMPLE }]) {
+    assert.equal(imageAvailable(s), false, JSON.stringify(s));
+    assert.equal(resolvePage('#image', s), 'general', JSON.stringify(s));
+  }
+  const fresh = imgPublic();
+  assert.equal(imageAvailable(fresh), true);
+  assert.equal(resolvePage('#image', fresh), 'image');
+  assert.equal(resolvePage('#write', fresh), 'write');
+});
+
+test('圖片翻譯：renderImage() 依伺服器有沒有 settings.image 藏／顯側欄與分頁（正在看這頁時轉回基本設定），新伺服器時畫上目前的值；存檔後與初次載入都會呼叫', () => {
+  function scenario(settings, page) {
+    const nodes = { 'nav-image': { hidden: true }, 'page-image': { hidden: false }, 'row-img-thinking': { hidden: true } };
+    const switches = {};
+    const numbers = {};
+    const calls = { route: 0 };
+    const env = {
+      tk: tkId, state: { settings, page }, $: (id) => nodes[id] || { id },
+      setSwitch: (b, on) => { switches[b.id] = on; }, syncNumber: (input, v) => { numbers[input.id] = v; },
+      route: () => { calls.route++; },
+    };
+    run({ fns: [...IMG_FNS, 'renderImage'], vars: ['IMG_SWITCHES', 'IMG_NUMBER_FIELDS'], env }, 'renderImage()');
+    return { nodes, switches, numbers, calls };
+  }
+  let r = scenario({ general: {}, write: WRT_SAMPLE }, 'image');
+  assert.equal(r.nodes['nav-image'].hidden, true);
+  assert.equal(r.nodes['page-image'].hidden, true);
+  assert.equal(r.calls.route, 1);
+  assert.deepEqual(r.switches, {}, '舊伺服器不碰欄位');
+  r = scenario(imgPublic(), 'general');
+  assert.equal(r.nodes['nav-image'].hidden, false);
+  assert.equal(r.nodes['row-img-thinking'].hidden, false);
+  assert.equal(r.calls.route, 0);
+  assert.deepEqual(r.switches, { 'sw-img-enabled': false, 'sw-img-thinking': true });
+  assert.deepEqual(r.numbers, { 'in-img-min-size': 240 });
+  r = scenario(imgPublic(config.defaultConfig().image), 'image');
+  assert.deepEqual(r.switches, { 'sw-img-enabled': true, 'sw-img-thinking': false }, '預設：開啟、不思考');
+  assert.deepEqual(r.numbers, { 'in-img-min-size': 100 });
+  r = scenario({ general: {}, image: { enabled: true, minSize: 100 } }, 'image');
+  assert.equal(r.nodes['row-img-thinking'].hidden, true, '伺服器沒有 thinking 鍵就不顯示那一列');
+  assert.equal(run({ fns: [...IMG_FNS, 'renderImage'], vars: ['IMG_SWITCHES', 'IMG_NUMBER_FIELDS'], env: { tk: tkId, state: { settings: null } } }, 'renderImage()'), undefined);
+  assert.match(extractFn('save'), /renderAll\(\); renderWebpage\(\); renderWrite\(\); renderImage\(\);/);
+  assert.match(loadSrc(), /renderWrite\(\);[^\n]*\n\s*renderImage\(\);/);
+  assert.match(mainCode, /IMG_SWITCHES\.forEach\(bindSwitch\);/);
+  assert.match(mainCode, /IMG_NUMBER_FIELDS\.forEach\(bindNumber\);/);
+});
+
+test('圖片翻譯：開關與最小尺寸送出的部分更新過得了伺服器驗證（config.js），範圍與 HTML 一致、超出一格就被拒；狀態區塊存在', () => {
+  const T = run({ fns: IMG_FNS, vars: ['IMG_SWITCHES', 'IMG_NUMBER_FIELDS'], env: { tk: tkId } }, '{ IMG_SWITCHES, IMG_NUMBER_FIELDS }');
+  const cfg = imgPublic();
+  const want = { 'sw-img-enabled': 'enabled', 'sw-img-thinking': 'thinking' };
+  assert.deepEqual(T.IMG_SWITCHES.map((f) => f.id).sort(), Object.keys(want).sort());
+  for (const f of T.IMG_SWITCHES) {
+    assert.deepEqual(f.patch(true), { image: { [want[f.id]]: true } });
+    assert.ok(serverAccepts(f.patch(true)) && serverAccepts(f.patch(false)), f.id);
+    assert.equal(f.get(cfg), IMG_SAMPLE[want[f.id]]);
+    assert.equal(f.get({ general: {} }), undefined);
+    assert.equal(f.section, 'image');
+    assert.equal(attrOf(markupTag(f.id), 'role'), 'switch');
+  }
+  const [n] = T.IMG_NUMBER_FIELDS;
+  assert.equal(n.id, 'in-img-min-size');
+  assert.deepEqual(n.patch(64), { image: { minSize: 64 } });
+  assert.ok(serverAccepts(n.patch(n.min)) && serverAccepts(n.patch(n.max)));
+  assert.ok(!serverAccepts(n.patch(n.min - 1)) && !serverAccepts(n.patch(n.max + 1)));
+  assert.equal(n.get(cfg), 240);
+  const tag = markupTag('in-img-min-size');
+  assert.equal(Number(attrOf(tag, 'min')), n.min);
+  assert.equal(Number(attrOf(tag, 'max')), n.max);
+  assert.equal(attrOf(tag, 'aria-labelledby'), 'lbl-img-min-size');
+  assert.ok(markup.includes('id="st-image"'));
+});
+
+test('圖片翻譯的版本提示：< 0.10.0 顯示太舊、偵測不到顯示沒裝、>= 0.10.0 隱藏；跟著 renderUserscript() 重畫；腳本本身就是 0.10.0 以上', () => {
+  function scenario(attr) {
+    const nodes = { 'img-us-gate': { hidden: true }, 'img-us-gate-text': { textContent: '' } };
+    const env = {
+      tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), $: (id) => nodes[id],
+      document: { documentElement: { getAttribute: (x) => (x === 'data-imt-userscript' ? attr : null) } },
+    };
+    run({ fns: ['validScriptVersion', 'compareVersions', 'scriptGateNotice', 'renderImageGate'], env }, 'renderImageGate()');
+    return nodes['img-us-gate'].hidden ? null : nodes['img-us-gate-text'].textContent;
+  }
+  for (const old of ['0.9.9', '0_9_9', '0.9.10', '0.8.0']) assert.equal(scenario(old), `us.imgGateOld|${JSON.stringify({ version: old.replace(/_/g, '.') })}`, old);
+  for (const ok of ['0.10.0', '0_10_0', '0.10.1', '1.0.0']) assert.equal(scenario(ok), null, ok);
+  for (const none of ['', 'abc', null]) assert.equal(scenario(none), 'us.imgGateNone');
+  assert.match(extractFn('renderUserscript'), /renderWriteGate\(\);\s*renderImageGate\(\);/);
+  assert.doesNotMatch(extractFn('renderImageGate'), /disabled|page-image|nav-image/);
+  assert.equal(scenario(usInput.VERSION), null);
+  const pageHtml = HTML.slice(HTML.indexOf('id="page-image"'));
+  assert.ok(pageHtml.indexOf('id="img-us-gate"') < pageHtml.indexOf('class="imt-card"'));
 });

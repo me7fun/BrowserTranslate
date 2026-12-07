@@ -547,6 +547,8 @@
         <h2 class="imt-nav-title" data-i18n="nav.groupServices"></h2>
         <!-- 伺服器有 settings.subtitles 才顯示（舊伺服器沒有這區） -->
         <a class="imt-nav-item" href="#subtitles" data-page="subtitles" id="nav-subtitles" hidden><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-cc"/></svg><span data-i18n="nav.subtitles"></span></a>
+        <!-- 伺服器有 settings.image 才顯示（舊伺服器沒有這區） -->
+        <a class="imt-nav-item" href="#image" data-page="image" id="nav-image" hidden><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-image"/></svg><span data-i18n="nav.image"></span></a>
         <a class="imt-nav-item" href="#models" data-page="models"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chip"/></svg><span data-i18n="nav.models"></span></a>
       </div>
       <div class="imt-nav-group">
@@ -1221,6 +1223,56 @@
         </section>
       </div>
 
+      <!-- ========== 圖片翻譯（伺服器有 settings.image 才顯示） ========== -->
+      <div id="page-image" class="imt-page" data-page="image" hidden>
+        <section aria-labelledby="h-img">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-img" data-i18n="img.title"></h2>
+            <p class="imt-sec-desc" data-i18n="img.desc"></p>
+          </div></div>
+          <!-- 已安裝的腳本 < 0.10.0 或沒偵測到時提示（只提示，不停用欄位）；renderImageGate() 決定顯示與文字 -->
+          <div class="imt-banner" id="img-us-gate" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span id="img-us-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
+          </div>
+          <div class="imt-card">
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-img-enabled" data-i18n="img.enabledTitle"></div>
+                <div class="imt-row-desc" data-i18n="img.enabledDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-img-enabled" role="switch" aria-checked="false" aria-labelledby="lbl-img-enabled"></button>
+              </div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-img-min-size" data-i18n="img.minSizeTitle"></div>
+                <div class="imt-row-desc" data-i18n="img.minSizeDesc"></div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-img-min-size" min="32" max="1000" step="10" inputmode="numeric" aria-labelledby="lbl-img-min-size"></div>
+            </div>
+            <div class="imt-row" id="row-img-thinking">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-img-thinking" data-i18n="img.thinkingTitle"></div>
+                <div class="imt-row-desc" data-i18n="img.thinkingDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-img-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-img-thinking"></button>
+              </div>
+            </div>
+            <!-- 用法說明（沒有欄位） -->
+            <div class="imt-row" id="row-img-how">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="img.howTitle"></div>
+                <div class="imt-row-desc" data-i18n="img.howDesc"></div>
+              </div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-image" role="status" aria-live="polite"></div>
+        </section>
+      </div>
+
       <!-- ========== 模型 ========== -->
       <div id="page-models" class="imt-page" data-page="models" hidden>
         <section aria-labelledby="h-models">
@@ -1499,6 +1551,7 @@
       "nav.selection": "反白翻譯",
       "nav.input": "輸入框翻譯",
       "nav.write": "寫作輔助",
+      "nav.image": "圖片翻譯",
       "nav.groupServices": "服務與功能",
       "nav.subtitles": "影片字幕",
       "nav.models": "模型",
@@ -1645,6 +1698,16 @@
       "wrt.sitesTitle": "不使用寫作輔助的網站",
       "wrt.sitesDesc": "在這些網站按快速鍵不會叫出面板；改完重新整理該網頁後生效。",
       "wrt.sitesEmpty": "目前沒有不使用寫作輔助的網站。",
+      "img.title": "圖片翻譯",
+      "img.desc": "按了「譯」的那張圖片，會由本機伺服器照網址下載，交給 Claude 辨識與翻譯；沒按的圖片不會送出。譯文以半透明框疊在原文的位置上，再按一次就還原。",
+      "img.enabledTitle": "啟用圖片翻譯",
+      "img.enabledDesc": "打開時，游標移到夠大的圖片上，右上角會出現粉紅色的「譯」；按了才會送出那一張。關掉就不出現按鈕。",
+      "img.minSizeTitle": "最小圖片尺寸（像素）",
+      "img.minSizeDesc": "圖片在畫面上的寬或高小於這個值就不出現按鈕（32 到 1000）。改完重新整理網頁後生效。",
+      "img.thinkingTitle": "翻譯前讓模型先思考",
+      "img.thinkingDesc": "關（預設）：不思考，速度較快。開：照 Claude 的預設，翻譯前通常會先想一下，會變慢。兩種各有自己的快取。模型選 Haiku 又開思考會很慢，常要 10–30 秒。",
+      "img.howTitle": "怎麼用",
+      "img.howDesc": "游標移到圖片上 → 按右上角的「譯」→ 等幾秒，譯文會蓋在原文上；按「原」還原。文字多的圖片可能要 10 秒以上。同一張圖片再翻一次會直接用伺服器的快取。需要登入才看得到的圖片抓不到。",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "播放時把字幕翻成預設目標語言，疊在影片上。改完重新整理 Prime Video 後生效。",
@@ -1676,7 +1739,7 @@
       "models.title": "模型",
       "models.desc": "翻譯一律由這台電腦上的 Claude Code 執行；這裡選的是每種用途要用哪個模型。",
       "models.sceneTitle": "場景服務分配",
-      "models.sceneDesc": "改了會立即套用到之後的翻譯。圖片翻譯與即時語音還沒上線，可以先選好。",
+      "models.sceneDesc": "改了會立即套用到之後的翻譯。即時語音還沒上線，可以先選好。",
       "task.webpage": "網頁翻譯",
       "task.selection": "反白翻譯",
       "task.input": "輸入框翻譯",
@@ -1790,6 +1853,8 @@
       "us.inpGateNone": "沒有偵測到瀏覽器腳本。輸入框翻譯要安裝腳本（0.8.0 以上）才能用。",
       "us.wrtGateOld": "寫作輔助要瀏覽器腳本 0.9.0 以上才能用。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。",
       "us.wrtGateNone": "沒有偵測到瀏覽器腳本。寫作輔助要安裝腳本（0.9.0 以上）才能用。",
+      "us.imgGateOld": "圖片翻譯要瀏覽器腳本 0.10.0 以上才能用。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。",
+      "us.imgGateNone": "沒有偵測到瀏覽器腳本。圖片翻譯要安裝腳本（0.10.0 以上）才能用。",
       "us.reinstall": "重新安裝腳本",
 
       "cache.title": "快取",
@@ -1837,6 +1902,12 @@
       "err.SHUTTING_DOWN": "伺服器正在關閉",
       "err.CANCELLED": "已取消",
       "err.UNKNOWN": "未知錯誤",
+      "err.FEATURE_DISABLED": "這個功能已在設定裡關閉",
+      "err.IMAGE_URL_BLOCKED": "這個圖片網址不能下載（本機或內部網路的位址）",
+      "err.IMAGE_TOO_LARGE": "圖片太大，無法翻譯",
+      "err.IMAGE_UNSUPPORTED": "不支援這張圖片的格式",
+      "err.IMAGE_FETCH_FAILED": "抓不到這張圖片",
+      "err.IMAGE_FETCH_TIMEOUT": "下載圖片逾時",
 
       "misc.settings": "設定",
       "field.port": "Port",
@@ -1899,6 +1970,10 @@
       "field.write.thinking": "寫作輔助產生前先思考",
       "field.write.blockedSites": "不使用寫作輔助的網站",
       "field.write": "寫作輔助",
+      "field.image": "圖片翻譯",
+      "field.image.enabled": "啟用圖片翻譯",
+      "field.image.minSize": "最小圖片尺寸",
+      "field.image.thinking": "圖片翻譯前先思考",
       "field.subtitles.primeVideo": "在 Prime Video 翻譯字幕",
       "field.subtitles.skipIfTargetLang": "已是目標語言時略過",
       "field.subtitles.thinking": "翻譯字幕前先思考",
@@ -1971,6 +2046,9 @@
       "detail.write.thinking": "必須是布林值（true 或 false）",
       "detail.write.blockedSites": "必須是字串陣列，最多 500 筆",
       "detail.write.blockedSites[*]": "必須是非空字串，長度不可超過 256 個字元",
+      "detail.image.enabled": "必須是布林值（true 或 false）",
+      "detail.image.minSize": "必須是 32 到 1000 之間的整數",
+      "detail.image.thinking": "必須是布林值（true 或 false）",
       "detail.subtitles.primeVideo": "必須是布林值（true 或 false）",
       "detail.subtitles.skipIfTargetLang": "必須是布林值（true 或 false）",
       "detail.subtitles.thinking": "必須是布林值（true 或 false）",
@@ -2007,6 +2085,7 @@
       "nav.selection": "Selected text",
       "nav.input": "Input box",
       "nav.write": "Writing assistant",
+      "nav.image": "Image translation",
       "nav.groupServices": "Services",
       "nav.subtitles": "Video subtitles",
       "nav.models": "Models",
@@ -2153,6 +2232,16 @@
       "wrt.sitesTitle": "Sites without the writing assistant",
       "wrt.sitesDesc": "The shortcut won't open the panel on these sites. Reload the page after changing.",
       "wrt.sitesEmpty": "No sites turn off the writing assistant yet.",
+      "img.title": "Image translation",
+      "img.desc": "When you press \"T\" on an image, the local server downloads that image from its address and gives it to Claude to read and translate; images you don't press are never sent. Translations appear in semi-transparent boxes over the original text; press again to restore.",
+      "img.enabledTitle": "Turn on image translation",
+      "img.enabledDesc": "When on, a pink \"T\" appears in the top-right corner when the pointer is over a large enough image; only the image you press is sent. Turn it off to hide the button.",
+      "img.minSizeTitle": "Minimum image size (pixels)",
+      "img.minSizeDesc": "No button appears when the image's width or height on screen is smaller than this (32 to 1000). Reload the page after changing.",
+      "img.thinkingTitle": "Let the model think before translating",
+      "img.thinkingDesc": "Off (default): no thinking, so results come back faster. On: leaves it to Claude's default, which usually means a moment of thought before translating, so it is slower. Each mode keeps its own cache. Choosing Haiku with thinking on is very slow, often 10–30 seconds.",
+      "img.howTitle": "How to use it",
+      "img.howDesc": "Move the pointer over an image → press \"T\" in the top-right corner → after a few seconds the translation covers the original text; press the button again to restore. Images with a lot of text can take over 10 seconds. Translating the same image again uses the server's cache. Images that need you to sign in can't be downloaded.",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "Translates subtitles into your default target language and shows them over the video. Reload Prime Video after changing.",
@@ -2184,7 +2273,7 @@
       "models.title": "Models",
       "models.desc": "All translation runs through Claude Code on this computer. Choose a model for each use.",
       "models.sceneTitle": "Model per use",
-      "models.sceneDesc": "Applies to new translations right away. Image and live voice are coming later; you can choose now.",
+      "models.sceneDesc": "Applies to new translations right away. Live voice is coming later; you can choose now.",
       "task.webpage": "Web page translation",
       "task.selection": "Selected text",
       "task.input": "Input box",
@@ -2298,6 +2387,8 @@
       "us.inpGateNone": "No browser script detected. Translating in input boxes needs the script (0.8.0 or later) to be installed.",
       "us.wrtGateOld": "The writing assistant needs browser script 0.9.0 or later. Currently installed: {version}. Please reinstall it in Tampermonkey.",
       "us.wrtGateNone": "No browser script detected. The writing assistant needs the script (0.9.0 or later) to be installed.",
+      "us.imgGateOld": "Image translation needs browser script 0.10.0 or later. Currently installed: {version}. Please reinstall it in Tampermonkey.",
+      "us.imgGateNone": "No browser script detected. Image translation needs the script (0.10.0 or later) to be installed.",
       "us.reinstall": "Reinstall script",
 
       "cache.title": "Cache",
@@ -2345,6 +2436,12 @@
       "err.SHUTTING_DOWN": "The server is shutting down",
       "err.CANCELLED": "Cancelled",
       "err.UNKNOWN": "Unknown error",
+      "err.FEATURE_DISABLED": "This feature is turned off in settings",
+      "err.IMAGE_URL_BLOCKED": "This image address can't be downloaded (local or internal network)",
+      "err.IMAGE_TOO_LARGE": "The image is too large to translate",
+      "err.IMAGE_UNSUPPORTED": "This image's format isn't supported",
+      "err.IMAGE_FETCH_FAILED": "Couldn't download the image",
+      "err.IMAGE_FETCH_TIMEOUT": "Downloading the image timed out",
 
       "misc.settings": "Settings",
       "field.port": "Port",
@@ -2407,6 +2504,10 @@
       "field.write.thinking": "Think before writing",
       "field.write.blockedSites": "Sites without the writing assistant",
       "field.write": "Writing assistant",
+      "field.image": "Image translation",
+      "field.image.enabled": "Turn on image translation",
+      "field.image.minSize": "Minimum image size",
+      "field.image.thinking": "Think before translating images",
       "field.subtitles.primeVideo": "Translate subtitles on Prime Video",
       "field.subtitles.skipIfTargetLang": "Skip target-language subtitles",
       "field.subtitles.thinking": "Think before translating subtitles",
@@ -2479,6 +2580,9 @@
       "detail.write.thinking": "Must be true or false",
       "detail.write.blockedSites": "Must be a list of up to 500 sites",
       "detail.write.blockedSites[*]": "Must be non-empty and up to 256 characters",
+      "detail.image.enabled": "Must be true or false",
+      "detail.image.minSize": "Must be a whole number from 32 to 1000",
+      "detail.image.thinking": "Must be true or false",
       "detail.subtitles.primeVideo": "Must be true or false",
       "detail.subtitles.skipIfTargetLang": "Must be true or false",
       "detail.subtitles.thinking": "Must be true or false",
@@ -2515,6 +2619,7 @@
       "nav.selection": "選択テキスト翻訳",
       "nav.input": "入力欄翻訳",
       "nav.write": "文章作成アシスト",
+      "nav.image": "画像翻訳",
       "nav.groupServices": "サービスと機能",
       "nav.subtitles": "動画字幕",
       "nav.models": "モデル",
@@ -2661,6 +2766,16 @@
       "wrt.sitesTitle": "文章作成アシストを使わないサイト",
       "wrt.sitesDesc": "これらのサイトではショートカットキーを押してもパネルは開きません。変更後はそのページを再読み込みしてください。",
       "wrt.sitesEmpty": "文章作成アシストを使わないサイトはありません。",
+      "img.title": "画像翻訳",
+      "img.desc": "「訳」を押した画像は、ローカルサーバーがそのアドレスからダウンロードし、Claude に渡して文字を読み取り翻訳します。押していない画像は送信されません。訳文は元の文字の位置に半透明の枠で重ねて表示し、もう一度押すと元に戻ります。",
+      "img.enabledTitle": "画像翻訳を有効にする",
+      "img.enabledDesc": "オンのとき、十分な大きさの画像にポインターを合わせると右上にピンクの「訳」が出ます。押した画像だけが送信されます。オフにするとボタンは出ません。",
+      "img.minSizeTitle": "最小の画像サイズ（ピクセル）",
+      "img.minSizeDesc": "画面上の画像の幅または高さがこの値より小さいとボタンを出しません（32～1000）。変更後はページを再読み込みしてください。",
+      "img.thinkingTitle": "翻訳の前にモデルに考えさせる",
+      "img.thinkingDesc": "オフ（既定）：考えずに翻訳するので速くなります。オン：Claude の既定の動作のままで、通常は翻訳の前に少し考えるため遅くなります。オンとオフでキャッシュは別々です。Haiku を選んで思考をオンにするとかなり遅く、10～30 秒ほどかかることがよくあります。",
+      "img.howTitle": "使い方",
+      "img.howDesc": "画像にポインターを合わせる → 右上の「訳」を押す → 数秒で訳文が元の文字に重なります。「原」を押すと元に戻ります。文字の多い画像は 10 秒以上かかることがあります。同じ画像をもう一度翻訳するとサーバーのキャッシュを使います。ログインしないと見られない画像は取得できません。",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "再生中の字幕を既定の翻訳先言語に翻訳し、動画の上に表示します。変更後は Prime Video を再読み込みしてください。",
@@ -2692,7 +2807,7 @@
       "models.title": "モデル",
       "models.desc": "翻訳はすべてこのパソコン上の Claude Code で実行されます。用途ごとに使うモデルを選びます。",
       "models.sceneTitle": "用途別のモデル",
-      "models.sceneDesc": "変更は以降の翻訳にすぐ適用されます。画像翻訳とリアルタイム音声は未公開ですが、先に選んでおけます。",
+      "models.sceneDesc": "変更は以降の翻訳にすぐ適用されます。リアルタイム音声は未公開ですが、先に選んでおけます。",
       "task.webpage": "Web ページ翻訳",
       "task.selection": "選択テキスト翻訳",
       "task.input": "入力欄翻訳",
@@ -2806,6 +2921,8 @@
       "us.inpGateNone": "ブラウザスクリプトが検出されません。入力欄翻訳を使うには、スクリプト（0.8.0 以上）をインストールしてください。",
       "us.wrtGateOld": "文章作成アシストを使うには、ブラウザスクリプト 0.9.0 以上が必要です。現在インストールされているのは {version} です。Tampermonkey でもう一度インストールしてください。",
       "us.wrtGateNone": "ブラウザスクリプトが検出されません。文章作成アシストを使うには、スクリプト（0.9.0 以上）をインストールしてください。",
+      "us.imgGateOld": "画像翻訳を使うには、ブラウザスクリプト 0.10.0 以上が必要です。現在インストールされているのは {version} です。Tampermonkey でもう一度インストールしてください。",
+      "us.imgGateNone": "ブラウザスクリプトが検出されません。画像翻訳を使うには、スクリプト（0.10.0 以上）をインストールしてください。",
       "us.reinstall": "スクリプトを再インストール",
 
       "cache.title": "キャッシュ",
@@ -2853,6 +2970,12 @@
       "err.SHUTTING_DOWN": "サーバーを終了しています",
       "err.CANCELLED": "キャンセルされました",
       "err.UNKNOWN": "不明なエラー",
+      "err.FEATURE_DISABLED": "この機能は設定でオフになっています",
+      "err.IMAGE_URL_BLOCKED": "この画像のアドレスはダウンロードできません（ローカルまたは内部ネットワーク）",
+      "err.IMAGE_TOO_LARGE": "画像が大きすぎて翻訳できません",
+      "err.IMAGE_UNSUPPORTED": "この画像の形式には対応していません",
+      "err.IMAGE_FETCH_FAILED": "画像を取得できませんでした",
+      "err.IMAGE_FETCH_TIMEOUT": "画像のダウンロードがタイムアウトしました",
 
       "misc.settings": "設定",
       "field.port": "ポート",
@@ -2915,6 +3038,10 @@
       "field.write.thinking": "文章作成アシストの生成前に考える",
       "field.write.blockedSites": "文章作成アシストを使わないサイト",
       "field.write": "文章作成アシスト",
+      "field.image": "画像翻訳",
+      "field.image.enabled": "画像翻訳を有効にする",
+      "field.image.minSize": "最小の画像サイズ",
+      "field.image.thinking": "画像翻訳の前に考える",
       "field.subtitles.primeVideo": "Prime Video で字幕を翻訳",
       "field.subtitles.skipIfTargetLang": "翻訳先言語の字幕をスキップ",
       "field.subtitles.thinking": "字幕翻訳の前に考える",
@@ -2987,6 +3114,9 @@
       "detail.write.thinking": "true または false を指定してください",
       "detail.write.blockedSites": "最大 500 件の文字列リストで指定してください",
       "detail.write.blockedSites[*]": "空でない 256 文字以内の文字列で指定してください",
+      "detail.image.enabled": "true または false を指定してください",
+      "detail.image.minSize": "32～1000 の整数を指定してください",
+      "detail.image.thinking": "true または false を指定してください",
       "detail.subtitles.primeVideo": "true または false を指定してください",
       "detail.subtitles.skipIfTargetLang": "true または false を指定してください",
       "detail.subtitles.thinking": "true または false を指定してください",
@@ -3019,8 +3149,8 @@
   /* ================= 常數與小工具 ================= */
   // 全部分頁（載入時一律先藏起來）；subtitles 要伺服器有 settings.subtitles 才能進入，見 resolvePage()
   var PAGES = ['general', 'subtitles', 'models', 'server'];
-  // floating-ball／selection／input／write 要伺服器有 settings.floatingBall／settings.selection／settings.input／settings.write 才能進入（同樣見 resolvePage()）
-  var ALL_PAGES = PAGES.concat(['floating-ball', 'selection', 'input', 'write']);
+  // floating-ball／selection／input／write／image 要伺服器有 settings.floatingBall／settings.selection／settings.input／settings.write 才能進入（同樣見 resolvePage()）
+  var ALL_PAGES = PAGES.concat(['floating-ball', 'selection', 'input', 'write', 'image']);
   var UI_LANGS = ['zh-TW', 'en', 'ja'];
   var HTML_LANG = { 'zh-TW': 'zh-Hant-TW', en: 'en', ja: 'ja' };
   var LANG_STORE_KEY = 'imt-lite.uiLang';
@@ -3129,6 +3259,14 @@
     { value: 'formal', key: tk('wrt.toneFormal') },
     { value: 'casual', key: tk('wrt.toneCasual') }
   ];
+  // 圖片翻譯：欄位名照伺服器的 settings.image 約定（正本是 config.js；模型與逾時用 models.image、timeouts.image）
+  var IMG_SWITCHES = [
+    { id: 'sw-img-enabled', section: 'image', get: function (s) { return img(s).enabled; }, patch: function (on) { return { image: { enabled: on } }; } },
+    { id: 'sw-img-thinking', section: 'image', get: function (s) { return img(s).thinking; }, patch: function (on) { return { image: { thinking: on } }; } }
+  ];
+  var IMG_NUMBER_FIELDS = [
+    { id: 'in-img-min-size', section: 'image', min: 32, max: 1000, get: function (s) { return img(s).minSize; }, patch: function (n) { return { image: { minSize: n } }; } }
+  ];
   // 「同時翻譯多段」＝伺服器的 ticketMode（交件／取件端點的總開關）
   var TICKET_SWITCH = { id: 'sw-ticket', section: 'conn', get: function (s) { return s ? s.ticketMode : undefined; }, patch: function (on) { return { ticketMode: on }; } };
   // 預覽的譯文示範句依「預設目標語言」挑（字典 sample.*，三種介面語言的值相同）；lang 標籤決定字體
@@ -3209,6 +3347,14 @@
   function wrt(s) {
     return writeAvailable(s) ? s.write : {};
   }
+  // 舊伺服器沒有 settings.image → 「圖片翻譯」分頁不出現
+  function imageAvailable(s) {
+    var v = s && s.image;
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  }
+  function img(s) {
+    return imageAvailable(s) ? s.image : {};
+  }
   function wp(s) {
     return webpageAvailable(s) ? s.webpage : {};
   }
@@ -3222,13 +3368,14 @@
   function selThinkingAvailable(s) {
     return typeof sel(s).thinking === 'boolean';
   }
-  // 網址的 hash → 要顯示的分頁；不認得的、或伺服器沒有對應設定時的 #subtitles／#floating-ball／#selection／#input／#write 都回基本設定
+  // 網址的 hash → 要顯示的分頁；不認得的、或伺服器沒有對應設定時的 #subtitles／#floating-ball／#selection／#input／#write／#image 都回基本設定
   function resolvePage(hash, s) {
     var h = String(hash || '').replace(/^#/, '');
     if (h === 'floating-ball') return floatingBallAvailable(s) ? h : 'general';
     if (h === 'selection') return selectionAvailable(s) ? h : 'general';
     if (h === 'input') return inputAvailable(s) ? h : 'general';
     if (h === 'write') return writeAvailable(s) ? h : 'general';
+    if (h === 'image') return imageAvailable(s) ? h : 'general';
     if (PAGES.indexOf(h) === -1) return 'general';
     if (h === 'subtitles' && !subtitlesAvailable(s)) return 'general';
     return h;
@@ -3667,7 +3814,7 @@
     }).catch(function () { /* 不讓鏈斷掉 */ }).then(function () {
       savesPending--;
       // 等排隊的都送完才重繪，避免連續操作時畫面來回跳
-      if (savesPending === 0) { renderAll(); renderWebpage(); renderWrite(); }
+      if (savesPending === 0) { renderAll(); renderWebpage(); renderWrite(); renderImage(); }
     });
   }
 
@@ -4256,6 +4403,30 @@
     if (n) $('wrt-us-gate-text').textContent = t(n.key, n.vars);
   }
 
+  /* ================= 圖片翻譯 ================= */
+  IMG_SWITCHES.forEach(bindSwitch);
+  IMG_NUMBER_FIELDS.forEach(bindNumber);
+  // 依伺服器有沒有 settings.image 決定側欄項目與分頁能不能出現（舊伺服器：藏起來、不碰欄位）；
+  // 正在看這頁卻沒了 → 回基本設定。存檔後與初次載入時跟在 renderWrite() 後面呼叫
+  function renderImage() {
+    var s = state.settings;
+    if (!s) return;
+    var on = imageAvailable(s);
+    $('nav-image').hidden = !on;
+    if (!on) $('page-image').hidden = true;
+    if (!on && state.page === 'image') route();
+    if (!on) return;
+    $('row-img-thinking').hidden = typeof img(s).thinking !== 'boolean';
+    IMG_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
+    IMG_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
+  }
+  // 圖片翻譯是 0.10.0 才有的功能：已安裝的腳本比這舊或沒偵測到就提示（只提示，不停用欄位）；跟著 renderUserscript() 重畫
+  function renderImageGate() {
+    var n = scriptGateNotice(document.documentElement.getAttribute('data-imt-userscript'), { min: '0.10.0', oldKey: tk('us.imgGateOld'), noneKey: tk('us.imgGateNone') });
+    $('img-us-gate').hidden = !n;
+    if (n) $('img-us-gate-text').textContent = t(n.key, n.vars);
+  }
+
   /* ================= 瀏覽器腳本（伺服器頁的一列） ================= */
   // 腳本裝好後會在 <html> 寫 data-imt-userscript="<版本>"，時間可能晚於本頁腳本，所以一直盯著這個屬性
   function renderUserscript() {
@@ -4265,6 +4436,7 @@
     $('us-help').hidden = !st.canInstall;
     renderScriptGate();
     renderWriteGate();
+    renderImageGate();
   }
   // 三處提示跟著同一個屬性走（屬性變動、切換語言、載入時都經 renderUserscript() 重畫）；只提示，不停用任何欄位。
   // 網頁翻譯與懸浮球要 0.6.0；反白翻譯是 0.7.0、輸入框翻譯是 0.8.0 才有的功能
@@ -4622,6 +4794,7 @@
       renderAll(); // 先套用伺服器上的介面語言，再顯示內容
       renderWebpage(); // 新欄位的顯示與否要在 route() 之前定好（#floating-ball 依它決定能不能進）
       renderWrite(); // 同上（#write 依它決定能不能進）
+      renderImage(); // 同上（#image）
       $('loader').hidden = true;
       state.page = null;
       route();

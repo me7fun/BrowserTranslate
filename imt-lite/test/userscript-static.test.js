@@ -84,7 +84,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.9.9']);
+  assert.deepEqual(h.version, ['0.10.0']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -206,7 +206,7 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   // 字幕層的 shadow root 是 open（主對話要用 JS 讀它驗證）；例外是懸浮球、反白翻譯、輸入框翻譯提示、寫作面板的宿主（closed，只當樣式封裝）
   const shadows = code.match(/attachShadow\(\s*\{[^}]*\}\s*\)/g) || [];
   assert.ok(shadows.length >= 5);
-  assert.equal(shadows.filter((s) => /mode:\s*'closed'/.test(s)).length, 4, '只有懸浮球、反白宿主、輸入框提示宿主與寫作面板宿主是 closed');
+  assert.equal(shadows.filter((s) => /mode:\s*'closed'/.test(s)).length, 5, '只有懸浮球、反白宿主、輸入框提示宿主、寫作面板宿主與圖片翻譯宿主是 closed');
   const closedRe = /attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/g;
   const selShadow = code.slice(code.indexOf('function startSelection'), code.indexOf('function startInput'));
   assert.equal((selShadow.match(closedRe) || []).length, 1, '反白宿主只建一個 closed shadow root');
@@ -225,11 +225,11 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.9\.9/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.10\.0/g) || []).length, 2);
   assert.equal((SOURCE.match(/0\.9\.[0123]/g) || []).length, 0, '上一版（0.9.0／0.9.1／0.9.2／0.9.3）的版本字串不殘留');
-  // 0.9.4～0.9.8：註解裡記的是功能出現在哪一版（例如反白邊翻邊顯示），不算殘留；只看程式行
+  // 0.9.4～0.9.9：註解裡記的是功能出現在哪一版（例如反白邊翻邊顯示），不算殘留；只看程式行
   const codeLines = SOURCE.split(/\r?\n/).map((l) => l.replace(/^\s*\/\/.*$/, '')).join('\n');
-  assert.equal((codeLines.match(/0\.9\.[45678]/g) || []).length, 0, '上一版（0.9.4～0.9.8）的版本字串不殘留在程式裡');
+  assert.equal((codeLines.match(/0\.9\.[456789]/g) || []).length, 0, '上一版（0.9.4～0.9.9）的版本字串不殘留在程式裡');
   assert.equal((SOURCE.match(/0\.8\.\d/g) || []).length, 0, '上一版（0.8.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.7\.\d/g) || []).length, 0, '上一版（0.7.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.[34]\.\d/g) || []).length, 0, '舊版本字串不殘留');
@@ -445,6 +445,61 @@ test('靜態（寫作輔助）：診斷不印草稿／參考內容／結果；�
   assert.match(sb, /wrt = startWrite\(diag, host, inp && inp\.field \? inp\.field : null\);/);
   assert.match(sb, /if \(wrt\) wrt\.setSitePlayerOpen\(open\);/);
   assert.ok(sb.indexOf('startInput(diag, host)') < sb.indexOf('startWrite(diag, host'), '輸入框翻譯先啟動（才拿得到欄位小工具）');
+});
+
+test('靜態（圖片翻譯）：診斷不印網址／原文／譯文；交件／取件路徑各定義一次；一個 closed shadow root；文字只用 textContent；不包裝 history、不碰 unsafeWindow；其他模組排除宿主；startBrowser 接上', () => {
+  const start = SOURCE.indexOf('// 圖片翻譯（游標移到圖上');
+  const end = SOURCE.indexOf('// 寫作輔助面板（快速鍵叫出');
+  assert.ok(start > 0 && end > start, '找不到圖片翻譯段（要在寫作輔助段之前、不落在其他模組的切片裡）');
+  assert.ok(start > SOURCE.indexOf('// 瀏覽器段') && end < SOURCE.indexOf('function startWebpage'), '在瀏覽器段、網頁翻譯之前');
+  const img = SOURCE.slice(start, end);
+  const code = img.split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  const diagLines = code.split('\n').filter((l) => /\bdiag\(/.test(l));
+  assert.ok(diagLines.length >= 8, String(diagLines.length));
+  for (const l of diagLines) {
+    assert.match(l, /diag\('img-[a-z-]+'/, l);
+    const stripped = l.replace(/diag\('img-[a-z-]+'/, '').replace(/[\w.]+\.length\b/g, '');
+    // res 只能拿來判斷有沒有（!!res、res ?）與算塊數（.length 已先拿掉）
+    assert.ok(!/\b(?:url|src|currentSrc|dst|text|textContent|href|origin|json|body|settings|result)\b/.test(stripped), l);
+    assert.ok(!/\bres\b/.test(stripped.replace(/!!res\b|\bres \?/g, '')), l);
+    assert.ok(!/token|credential/i.test(l), l);
+  }
+  assert.ok(SOURCE.includes("diag('img-error', { where: 'start', message: errMsg(e) });"));
+  // 路徑常數各一次、交件／取件只經號碼牌傳輸層；請求選項與標頭用無原型物件
+  assert.equal((SOURCE.match(/'\/translate\/image\/submit'/g) || []).length, 1);
+  assert.equal((SOURCE.match(/'\/translate\/image\/poll'/g) || []).length, 1);
+  assert.match(code, /createTicketTransport\(\{/);
+  assert.match(code, /validResult: isObj,/);
+  assert.match(code, /const headers = noProto\(\);/);
+  assert.match(code, /const opts = noProto\(\);/);
+  // 宿主：id、一個 closed shadow root、all:initial、掛在 documentElement、層級低於其他浮層
+  assert.ok(SOURCE.includes("const IMAGE_HOST_ID = 'imt-lite-image';"));
+  assert.equal((code.match(/attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/g) || []).length, 1);
+  assert.match(code, /setImportant\(h, \{ all: 'initial' \}\);/);
+  assert.match(code, /'z-index': '2147483645'/);
+  assert.match(code, /doc\.documentElement\.appendChild\(h\)/);
+  assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(img));
+  assert.ok(!/pushState|replaceState|unsafeWindow|pageWin/.test(code));
+  assert.ok(!/\.focus\(|setAttribute\('tabindex'/.test(code), '不搶焦點、按鈕不進 Tab 順序');
+  // 按鈕：按下與點擊 preventDefault＋stopPropagation；點擊只認 isTrusted
+  assert.match(code, /function stop\(e\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*\}/);
+  assert.match(code, /if \(e\.isTrusted !== true \|\|/);
+  // 計時器只有三處（游標離開的緩衝、提示 4 秒、傳輸層的期限）；逐格檢查用 rAF；沒有 setInterval
+  assert.equal((code.match(/\bsetTimeout\(/g) || []).length, 3);
+  assert.ok(!/setInterval\(/.test(code));
+  // 其他模組排除圖片翻譯的宿主：網頁翻譯的 skipOf／isOwnNode、反白翻譯的 blockedReason／skipForContext
+  const web = SOURCE.slice(SOURCE.indexOf('function startWebpage'), SOURCE.indexOf('function startSelection'));
+  assert.match(web.slice(web.indexOf('function skipOf'), web.indexOf('function isHiddenEl')), /id === IMAGE_HOST_ID/);
+  assert.match(web.slice(web.indexOf('function isOwnNode'), web.indexOf('function onMutations')), /n\.id === IMAGE_HOST_ID/);
+  const sel = SOURCE.slice(SOURCE.indexOf('function startSelection'), SOURCE.indexOf(INPUT_SECTION_MARK));
+  assert.match(sel.slice(sel.indexOf('function blockedReason'), sel.indexOf('function focusInEditable')), /id === IMAGE_HOST_ID/);
+  assert.match(sel.slice(sel.indexOf('function skipForContext'), sel.indexOf('function hiddenEl')), /id === IMAGE_HOST_ID/);
+  // startBrowser 掛上圖片翻譯並轉播放器開關
+  const sb = SOURCE.slice(SOURCE.indexOf('function startBrowser'), SOURCE.indexOf('function registerMenu'));
+  assert.match(sb, /img = startImage\(diag, host\);/);
+  assert.match(sb, /if \(img\) img\.setSitePlayerOpen\(open\);/);
+  // 設定快照多 image 區塊
+  assert.match(SOURCE, /image: imageBlockOf\(settings\),/);
 });
 
 test('isSubtitleUrl：正例與反例', () => {
