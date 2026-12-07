@@ -678,7 +678,8 @@ test('settingsCacheFrom：結果絕對沒有通行碼或像通行碼的欄位（
     floatingBall: { side: 'left', passcode: secret, apiKey: secret, hiddenSites: ['b.com'] },
     subtitles: { primeVideo: false },
     selection: { enabled: false, trigger: 'hover', blockedSites: ['c.com'], translateSameLang: true, token: secret, apiKey: secret },
-    timeouts: { selection: 45 },
+    timeouts: { selection: 45, input: 20 },
+    input: { enabled: false, targetLang: 'ja', triggerSpaces: false, shortcut: 'Alt+K', blockedSites: ['d.com'], token: secret, passcode: secret },
   };
   const c = us.settingsCacheFrom(s);
   const json = JSON.stringify(c);
@@ -695,7 +696,11 @@ test('settingsCacheFrom：結果絕對沒有通行碼或像通行碼的欄位（
     webpage: { ...DEFAULT_WEB_VIEW.webpage, scope: 'all' },
     floatingBall: { ...DEFAULT_WEB_VIEW.floatingBall, side: 'left', hiddenSites: ['b.com'] },
     selection: { enabled: false, trigger: 'hover', blockedSites: ['c.com'], translateSameLang: true },
+    input: { enabled: false, targetLang: 'ja', triggerSpaces: false, shortcut: 'Alt+K', blockedSites: ['d.com'] },
   });
+  // 伺服器沒有 input 區塊（舊伺服器）→ 快照記 null（讀回時當成「不知道」，不補預設）
+  const { input: _drop, ...noInput } = s; // eslint-disable-line no-unused-vars
+  assert.equal(us.settingsCacheFrom(noInput).input, null);
   // 結果是可存的純資料（JSON 來回不變），且不和輸入共用陣列
   assert.deepEqual(JSON.parse(json), c);
   c.general.disabledSites.push('z.com');

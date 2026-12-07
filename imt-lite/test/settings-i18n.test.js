@@ -714,7 +714,7 @@ test('懸浮球：側欄項目在「基礎功能」群組、基本設定下方�
   assert.match(page, /\shidden[\s>]/);
   assert.equal(attrOf(page, 'data-page'), 'floating-ball');
   const ALL_PAGES = run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES');
-  assert.deepEqual([...ALL_PAGES].sort(), ['floating-ball', 'general', 'models', 'selection', 'server', 'subtitles']);
+  assert.deepEqual([...ALL_PAGES].sort(), ['floating-ball', 'general', 'input', 'models', 'selection', 'server', 'subtitles']);
   // route() 與 load() 藏／顯分頁時要涵蓋懸浮球分頁
   assert.match(extractFn('route'), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = p !== page; \}\);/);
   assert.match(loadSrc(), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = true; \}\);/);
@@ -759,6 +759,7 @@ test('網頁翻譯／懸浮球：renderWebpage() 依伺服器有沒有新設定�
       route: () => { calls.route++; },
       ddScope: dd(), ddSide: dd(),
       renderSelection() {}, // 反白翻譯分頁另有測試（見檔尾）
+      renderInput() {}, // 輸入框翻譯分頁另有測試（見檔尾）
     };
     run({ fns: [...NEW_FNS, 'renderWebpage'], vars: NEW_TABLES, env }, 'renderWebpage()');
     return { nodes, switches, numbers, calls, env };
@@ -915,7 +916,7 @@ test('模型：用途清單和 config.js 的 TASKS 相同（含 webpage）；網
   assert.ok(m, '找不到模型用途清單');
   const tasks = JSON.parse(m[1].replace(/'/g, '"'));
   assert.ok(tasks.includes('webpage'));
-  assert.deepEqual([...tasks].sort(), [...config.TASKS].filter((t) => t !== 'input').sort()); // input 那一列第 2 批才加（加了就拿掉這個 filter）
+  assert.deepEqual([...tasks].sort(), [...config.TASKS].sort());
   for (const task of tasks) {
     markupTag(`slot-m-${task}`);
     markupTag(`lbl-m-${task}`);
@@ -1086,7 +1087,7 @@ test('腳本版本提示：兩處都有提示元素（沿用 .imt-banner、預�
 test('腳本版本提示：renderScriptGate() 依 <html data-imt-userscript> 顯示／隱藏兩處提示並填文字；跟著 renderUserscript() 重畫（MutationObserver 與切換語言都會走到）', () => {
   function scenario(attr) {
     const nodes = {};
-    for (const id of [...GATE_IDS, 'sel-us-gate']) { nodes[id] = { hidden: true }; nodes[`${id}-text`] = { textContent: '' }; }
+    for (const id of [...GATE_IDS, 'sel-us-gate', 'inp-us-gate']) { nodes[id] = { hidden: true }; nodes[`${id}-text`] = { textContent: '' }; }
     const env = {
       tk: tkId,
       t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k),
@@ -1362,6 +1363,7 @@ test('反白翻譯：模型列與逾時列預設隱藏，伺服器有 models.sel
       setSwitch() {}, syncNumber() {}, route() {},
       ddScope: { setValue() {} }, ddSide: { setValue() {} },
       renderSelection: () => { calls.renderSelection++; },
+      renderInput() {},
     };
     run({ fns: NEW_FNS.concat('renderWebpage'), vars: NEW_TABLES, env }, 'renderWebpage()');
     return { nodes, calls };
@@ -1474,7 +1476,7 @@ test('反白翻譯的版本提示：< 0.7.0 顯示太舊、偵測不到顯示沒
   assert.match(extractFn('renderScriptGate'), /scriptGateNotice\(attr, \{ min: '0\.7\.0', oldKey: tk\('us\.selGateOld'\), noneKey: tk\('us\.selGateNone'\) \}\)/);
 
   function scenario(attr) {
-    const ids = ['wp-us-gate', 'ball-us-gate', 'sel-us-gate'];
+    const ids = ['wp-us-gate', 'ball-us-gate', 'sel-us-gate', 'inp-us-gate'];
     const nodes = {};
     for (const id of ids) { nodes[id] = { hidden: true }; nodes[`${id}-text`] = { textContent: '' }; }
     const env = {
@@ -1484,12 +1486,15 @@ test('反白翻譯的版本提示：< 0.7.0 顯示太舊、偵測不到顯示沒
     run({ fns: ['validScriptVersion', 'compareVersions', 'scriptGateNotice', 'renderScriptGate'], env }, 'renderScriptGate()');
     return Object.fromEntries(ids.map((id) => [id, nodes[id].hidden ? null : nodes[`${id}-text`].textContent]));
   }
-  assert.deepEqual(scenario('0.6.2'), { 'wp-us-gate': null, 'ball-us-gate': null, 'sel-us-gate': 'us.selGateOld|{"version":"0.6.2"}' });
+  assert.deepEqual(scenario('0.6.2'), {
+    'wp-us-gate': null, 'ball-us-gate': null, 'sel-us-gate': 'us.selGateOld|{"version":"0.6.2"}', 'inp-us-gate': 'us.inpGateOld|{"version":"0.6.2"}',
+  });
   assert.deepEqual(scenario('0.5.0'), {
     'wp-us-gate': 'us.gateOld|{"version":"0.5.0"}', 'ball-us-gate': 'us.gateOld|{"version":"0.5.0"}', 'sel-us-gate': 'us.selGateOld|{"version":"0.5.0"}',
+    'inp-us-gate': 'us.inpGateOld|{"version":"0.5.0"}',
   });
-  assert.deepEqual(scenario(null), { 'wp-us-gate': 'us.gateNone', 'ball-us-gate': 'us.gateNone', 'sel-us-gate': 'us.selGateNone' });
-  assert.deepEqual(scenario('0.7.0'), { 'wp-us-gate': null, 'ball-us-gate': null, 'sel-us-gate': null });
+  assert.deepEqual(scenario(null), { 'wp-us-gate': 'us.gateNone', 'ball-us-gate': 'us.gateNone', 'sel-us-gate': 'us.selGateNone', 'inp-us-gate': 'us.inpGateNone' });
+  assert.deepEqual(scenario('0.7.0'), { 'wp-us-gate': null, 'ball-us-gate': null, 'sel-us-gate': null, 'inp-us-gate': 'us.inpGateOld|{"version":"0.7.0"}' });
   // 只是提示：不停用、不隱藏任何欄位
   assert.doesNotMatch(extractFn('renderScriptGate'), /disabled|page-selection|nav-selection/);
 
@@ -1582,7 +1587,7 @@ test('網頁／反白思考開關：renderWebpage()／renderSelection() 依伺�
       setSwitch: (btn, on) => { switches[btn.id] = on; },
       syncNumber() {}, route() {},
       ddScope: { setValue() {} }, ddSide: { setValue() {} },
-      renderSelection() {},
+      renderSelection() {}, renderInput() {},
     };
     run({ fns: [...NEW_FNS, 'renderWebpage'], vars: NEW_TABLES, env }, 'renderWebpage()');
     return { nodes, switches };
@@ -1663,4 +1668,305 @@ test('網頁／反白思考開關：三語文案寫明預設關、開著照 Clau
   const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
   assert.equal(formatDetail({ path: 'webpage.thinking', message: 'x' }), `${I18N['zh-TW']['field.webpage.thinking']}：必須是布林值（true 或 false）`);
   assert.equal(formatDetail({ path: 'selection.thinking', message: 'x' }), `${I18N['zh-TW']['field.selection.thinking']}：必須是布林值（true 或 false）`);
+});
+
+// ---------------------------------------------------------------------------
+// 輸入框翻譯（settings.input、models.input、timeouts.input；舊伺服器沒有這些鍵時整個藏起來）
+// 欄位的範圍與型別以 config.js 為正本：送出的部分更新要真的過得了伺服器的驗證。
+// ---------------------------------------------------------------------------
+
+const INP_FNS = ['inputAvailable', 'inp'];
+const INP_SAMPLE = { enabled: false, targetLang: 'ja', triggerSpaces: false, shortcut: 'Alt+K', blockedSites: ['x.com'] };
+const inpPublic = (input = INP_SAMPLE) => config.toPublicSettings({ ...config.defaultConfig(), input });
+const INP_UI_KEYS = [
+  'nav.input', 'task.input', 'conn.toInputTitle', 'us.inpGateOld', 'us.inpGateNone',
+  'inp.title', 'inp.desc', 'inp.enabledTitle', 'inp.enabledDesc', 'inp.targetTitle', 'inp.targetDesc',
+  'inp.spacesTitle', 'inp.spacesDesc', 'inp.shortcutTitle', 'inp.shortcutDesc', 'inp.shortcutOff',
+  'inp.splitTitle', 'inp.splitDesc', 'inp.langTitle', 'inp.langDesc', 'inp.undoTitle', 'inp.undoDesc',
+  'inp.sitesTitle', 'inp.sitesDesc', 'inp.sitesEmpty',
+];
+const usInput = require(path.join(__dirname, '..', 'userscript', 'translate.user.js'));
+
+test('輸入框翻譯：字典三語都有新鍵；每個 input.*、models.input、timeouts.input 都有 field.* 與 detail.*（清單取自 config.js）', () => {
+  for (const k of INP_UI_KEYS) {
+    for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+  }
+  const paths = [...leafPaths(config.defaultConfig().input, 'input'), 'models.input', 'timeouts.input'];
+  assert.ok(paths.includes('input.shortcut') && paths.includes('input.blockedSites'), '葉節點清單解析可能壞了');
+  for (const p of paths) {
+    assert.ok(KEYS.includes(`field.${p}`), `缺 field.${p}`);
+    assert.ok(KEYS.includes(`detail.${p}`), `缺 detail.${p}`);
+  }
+  for (const k of ['field.input', 'detail.input.blockedSites[*]']) assert.ok(KEYS.includes(k), k);
+  const env = { I18N, uiLang: 'zh-TW', hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
+  const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
+  assert.equal(formatDetail({ path: 'input.shortcut', message: 'x' }), '輸入框翻譯的快捷鍵：必須是可用的選項');
+  assert.equal(formatDetail({ path: 'input.blockedSites[2]', message: 'x' }), '不使用輸入框翻譯的網站：必須是非空字串，長度不可超過 256 個字元');
+  assert.equal(formatDetail({ path: 'input.targetLang', message: 'x' }), '輸入框翻譯的目標語言：必須是可用的語言');
+  assert.equal(formatDetail({ path: 'timeouts.input', message: 'x' }), '輸入框翻譯逾時：必須是 1 到 3600 之間的整數');
+  assert.equal(formatDetail({ path: 'models.input', message: 'x' }), '輸入框翻譯模型：必須是可用的模型');
+});
+
+test('輸入框翻譯：介面文字白話——寫明送給 Claude、// 前面要有空白或放在最前面、Ctrl+Z 復原、分不出的密碼欄要小心；語言代碼與腳本一致；不寫技術名詞', () => {
+  const want = {
+    'zh-TW': { split: /前面要有空白，或放在最前面/, url: /網址/, ime: /輸入法/, undo: /Ctrl\+Z/, pwd: /密碼/ },
+    en: { split: /Put a space before \/\/, or put it at the very start/, url: /web addresses/, ime: /input method/, undo: /Ctrl\+Z/, pwd: /Password/ },
+    ja: { split: /の前にはスペースを入れるか、先頭に置いて/, url: /Web アドレス/, ime: /変換中/, undo: /Ctrl\+Z/, pwd: /パスワード/ },
+  };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    const w = want[lang];
+    assert.match(d['inp.enabledDesc'], /Claude/, `${lang} 寫明送給誰`);
+    assert.match(d['inp.enabledDesc'], w.pwd, `${lang} 提醒網站沒標明的密碼欄`);
+    assert.match(d['inp.splitDesc'], w.split, `${lang} // 的規則`);
+    assert.match(d['inp.splitDesc'], w.url, `${lang} 網址裡的 // 不算`);
+    assert.match(d['inp.spacesDesc'], w.ime, `${lang} 輸入法選字時的空白不算`);
+    assert.match(d['inp.undoDesc'], w.undo, `${lang} 復原寫 Ctrl+Z`);
+    assert.match(d['inp.undoDesc'], /10/, `${lang} 復原鈕的 10 秒`);
+    for (const k of INP_UI_KEYS) {
+      assert.doesNotMatch(d[k], /Esc\b|contenteditable|execCommand|setter|token|triggerSpaces|blockedSites|targetLang|keyCode|\bIME\b/i, `${lang} ${k} 不寫技術名詞`);
+    }
+    for (const k of ['us.inpGateOld', 'us.inpGateNone']) assert.match(d[k], /0\.8\.0/, `${lang} ${k} 要寫明 0.8.0`);
+    assert.deepEqual(placeholders(d['us.inpGateOld']), ['{version}'], `${lang} us.inpGateOld`);
+    assert.deepEqual(placeholders(d['us.inpGateNone']), [], `${lang} us.inpGateNone`);
+    // 說明裡列的語言代碼，腳本都認得（反過來：說明沒寫的不承諾）
+    const codes = [...d['inp.langDesc'].matchAll(/\/([a-z]{2})\b/g)].map((m) => m[1]);
+    assert.deepEqual([...new Set(codes)].sort(), ['cn', 'en', 'ja', 'ko', 'zh'], `${lang} 列出的代碼`);
+    for (const c of codes) assert.equal(usInput.parseInputText(`你好 /${c}`, 'en').langFromCode, true, `${lang} /${c} 腳本要認得`);
+  }
+  // 說明裡的 // 例子照腳本的規則真的會分割
+  const ex = usInput.parseInputText('Hi // 明天見', 'en');
+  assert.equal(ex.text, '明天見');
+  assert.match(I18N['zh-TW']['inp.splitDesc'], /「Hi \/\/ 明天見」只翻「明天見」/);
+  assert.match(I18N['zh-TW']['inp.targetDesc'], /預設英文/);
+});
+
+test('輸入框翻譯：側欄項目在「基礎功能」群組、反白翻譯下方；側欄項目與分頁一開始都是隱藏的；PAGES 不變', () => {
+  const nav = markupTag('nav-input');
+  assert.equal(attrOf(nav, 'href'), '#input');
+  assert.equal(attrOf(nav, 'data-page'), 'input');
+  assert.match(nav, /\shidden[\s>]/, '側欄項目要預設隱藏，伺服器有 settings.input 才顯示');
+  const group = markup.match(/<div class="imt-nav-group">(?:(?!<div class="imt-nav-group">)[\s\S])*?data-i18n="nav\.groupBasic"[\s\S]*?<\/div>/);
+  assert.ok(group, '找不到「基礎功能」群組');
+  const iSel = group[0].indexOf('id="nav-selection"');
+  const iInp = group[0].indexOf('id="nav-input"');
+  assert.ok(iSel >= 0 && iInp > iSel, '輸入框翻譯要在基礎功能群組、反白翻譯的下方');
+  const page = markupTag('page-input');
+  assert.match(page, /\shidden[\s>]/);
+  assert.equal(attrOf(page, 'data-page'), 'input');
+  assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'server']);
+  assert.ok(run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES').includes('input'));
+  for (const id of ['st-input', 'st-inp-sites', 'slot-inp-target', 'slot-inp-shortcut', 'lbl-inp-target', 'lbl-inp-shortcut']) markupTag(id);
+  assert.ok(markup.includes('<symbol id="i-input"'), '圖示');
+});
+
+test('輸入框翻譯：舊伺服器（沒有 settings.input）時 #input 落在基本設定；新伺服器時可以進入，其他分頁照常', () => {
+  const { resolvePage, inputAvailable } = run(
+    { vars: ['PAGES'], fns: ['subtitlesAvailable', ...NEW_FNS, ...SEL_FNS, ...INP_FNS, 'resolvePage'] },
+    '{ resolvePage, inputAvailable }',
+  );
+  for (const s of [null, undefined, { general: {} }, { input: null }, { input: [] }, { input: 'yes' }, { input: true }, selPublic()]) {
+    if (s && s.input && typeof s.input === 'object' && !Array.isArray(s.input)) continue;
+    assert.equal(inputAvailable(s), false, JSON.stringify(s));
+    assert.equal(resolvePage('#input', s), 'general', JSON.stringify(s));
+  }
+  const old = { general: {}, selection: SEL_SAMPLE };
+  assert.equal(resolvePage('#input', old), 'general', '有反白翻譯、沒有輸入框翻譯的伺服器');
+  assert.equal(resolvePage('#selection', old), 'selection');
+  const fresh = inpPublic();
+  assert.equal(inputAvailable(fresh), true);
+  assert.equal(resolvePage('#input', fresh), 'input');
+  assert.equal(resolvePage('#selection', fresh), 'selection');
+  assert.equal(resolvePage('#models', fresh), 'models');
+  assert.equal(resolvePage('#nope', fresh), 'general');
+});
+
+test('輸入框翻譯：renderInput() 依伺服器有沒有 settings.input 藏／顯側欄與分頁（正在看這頁時轉回基本設定），新伺服器時畫上目前的值；renderWebpage() 呼叫它', () => {
+  function scenario(settings, page) {
+    const nodes = { 'nav-input': { hidden: true }, 'page-input': { hidden: false } };
+    const switches = {};
+    const calls = { route: 0 };
+    const dd = () => ({ value: 'unset', setValue(v) { this.value = v; } });
+    const env = {
+      state: { settings, page }, $: (id) => nodes[id] || { id },
+      setSwitch: (btn, on) => { switches[btn.id] = on; },
+      route: () => { calls.route++; },
+      ddInpTarget: dd(), ddInpShortcut: dd(),
+    };
+    run({ fns: [...INP_FNS, 'renderInput'], vars: ['INP_SWITCHES'], env }, 'renderInput()');
+    return { nodes, switches, calls, env };
+  }
+  let r = scenario({ general: {}, selection: SEL_SAMPLE }, 'input');
+  assert.equal(r.nodes['nav-input'].hidden, true);
+  assert.equal(r.nodes['page-input'].hidden, true);
+  assert.equal(r.calls.route, 1);
+  assert.deepEqual(r.switches, {}, '舊伺服器不碰輸入框翻譯欄位');
+  assert.equal(r.env.ddInpTarget.value, 'unset');
+  r = scenario({ general: {} }, 'models');
+  assert.equal(r.calls.route, 0);
+  r = scenario(inpPublic(), 'general');
+  assert.equal(r.nodes['nav-input'].hidden, false);
+  assert.equal(r.calls.route, 0);
+  assert.deepEqual(r.switches, { 'sw-inp-enabled': false, 'sw-inp-spaces': false });
+  assert.equal(r.env.ddInpTarget.value, 'ja');
+  assert.equal(r.env.ddInpShortcut.value, 'Alt+K');
+  r = scenario(inpPublic(config.defaultConfig().input), 'input');
+  assert.deepEqual(r.switches, { 'sw-inp-enabled': true, 'sw-inp-spaces': true }, '預設：啟用、三下空白開');
+  assert.equal(r.env.ddInpTarget.value, 'en', '預設目標英文');
+  assert.equal(r.env.ddInpShortcut.value, 'Alt+I', '預設 Alt+I');
+  // renderWebpage() 在 renderSelection() 之前呼叫它（存檔後與初次載入都會走到）
+  assert.match(extractFn('renderWebpage'), /renderInput\(\);\n    renderSelection\(\);\n  \}$/);
+});
+
+test('輸入框翻譯：模型列與逾時列預設隱藏，伺服器有 models.input／timeouts.input 才顯示（renderWebpage()）', () => {
+  assert.match(markupTag('scene-m-input'), /\shidden[\s>]/);
+  assert.match(markupTag('row-to-input'), /\shidden[\s>]/);
+  const server = HTML.slice(HTML.indexOf('id="page-server"'), HTML.indexOf('id="h-cache"'));
+  assert.ok(server.includes('id="in-to-input"'), '逾時欄位要在伺服器頁');
+  const models = HTML.slice(HTML.indexOf('id="page-models"'), HTML.indexOf('id="page-server"'));
+  assert.ok(models.indexOf('id="scene-m-selection"') < models.indexOf('id="scene-m-input"'), '模型列在反白翻譯之後');
+  function scenario(settings) {
+    const nodes = {};
+    const calls = { renderInput: 0 };
+    const env = {
+      tk: tkId, state: { settings, page: 'general' },
+      $: (id) => (nodes[id] ||= { id, hidden: true }),
+      hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      mdl: (s) => (s && s.models) || {},
+      setSwitch() {}, syncNumber() {}, route() {},
+      ddScope: { setValue() {} }, ddSide: { setValue() {} },
+      renderSelection() {}, renderInput: () => { calls.renderInput++; },
+    };
+    run({ fns: NEW_FNS.concat('renderWebpage'), vars: NEW_TABLES, env }, 'renderWebpage()');
+    return { nodes, calls };
+  }
+  let r = scenario({ general: {}, models: { selection: 'haiku', subtitles: 'sonnet' }, timeouts: { selection: 30, subtitles: 180 } });
+  assert.equal(r.nodes['scene-m-input'].hidden, true);
+  assert.equal(r.nodes['row-to-input'].hidden, true);
+  assert.equal(r.nodes['scene-m-selection'].hidden, false, '反白翻譯那一列照舊');
+  assert.equal(r.calls.renderInput, 1);
+  r = scenario(inpPublic());
+  assert.equal(r.nodes['scene-m-input'].hidden, false);
+  assert.equal(r.nodes['row-to-input'].hidden, false);
+});
+
+test('輸入框翻譯：開關、目標語言、快捷鍵、逾時、模型送出的部分更新過得了伺服器驗證（config.js），範圍與 HTML 一致', () => {
+  const { INP_SWITCHES, INP_SHORTCUT_OPTIONS } = run({ fns: INP_FNS, vars: ['INP_SWITCHES', 'INP_SHORTCUT_OPTIONS'], env: { tk: tkId } }, '{ INP_SWITCHES, INP_SHORTCUT_OPTIONS }');
+  const cfg = inpPublic();
+  const want = { 'sw-inp-enabled': 'enabled', 'sw-inp-spaces': 'triggerSpaces' };
+  assert.deepEqual(INP_SWITCHES.map((f) => f.id).sort(), Object.keys(want).sort());
+  for (const f of INP_SWITCHES) {
+    assert.deepEqual(f.patch(true), { input: { [want[f.id]]: true } }, f.id);
+    assert.ok(serverAccepts(f.patch(true)) && serverAccepts(f.patch(false)), `${f.id} 的部分更新伺服器不收`);
+    assert.equal(f.get(cfg), INP_SAMPLE[want[f.id]], f.id);
+    assert.equal(f.get({ general: {} }), undefined, `${f.id} 在舊伺服器設定上要回 undefined、不丟例外`);
+    assert.equal(f.section, 'input');
+    const tag = markupTag(f.id);
+    assert.equal(attrOf(tag, 'role'), 'switch', f.id);
+    assert.ok(attrOf(tag, 'aria-labelledby'), `${f.id} 沒有 aria-labelledby`);
+  }
+  assert.match(mainCode, /INP_SWITCHES\.forEach\(bindSwitch\);/);
+
+  // 快捷鍵：選項的值＝config.js 的 INPUT_SHORTCUTS（順序也相同，預設 Alt+I 在最前面）；只有「不使用」查字典
+  assert.deepEqual(INP_SHORTCUT_OPTIONS.map((o) => o.value), [...config.INPUT_SHORTCUTS]);
+  for (const o of INP_SHORTCUT_OPTIONS) {
+    assert.ok(serverAccepts({ input: { shortcut: o.value } }), o.value);
+    if (o.value === 'off') assert.equal(o.key, 'inp.shortcutOff');
+    else assert.equal(o.label, o.value, '按鍵名稱三種語言相同');
+  }
+  assert.ok(!serverAccepts({ input: { shortcut: 'Alt+A' } }), '對照組：網頁翻譯的 Alt+A 伺服器會拒');
+  assert.match(mainCode, /save\('input', \{ input: \{ shortcut: v \} \}\)/);
+  // 目標語言：與基本設定共用 meta.targetLangs；每個值伺服器都收
+  for (const v of config.TARGET_LANGS) assert.ok(serverAccepts({ input: { targetLang: v } }), v);
+  assert.ok(!serverAccepts({ input: { targetLang: 'fr' } }));
+  assert.match(mainCode, /save\('input', \{ input: \{ targetLang: v \} \}\)/);
+  const opts = run({ fns: ['renderInputOptions'], env: {
+    state: { meta: { targetLangs: ['en', 'ja'] } }, TARGET_LANG_FALLBACK: ['zh-TW'], INP_SHORTCUT_OPTIONS,
+    codeLabel: (p, v) => `${p}${v}`, t: (k) => `t:${k}`,
+    ddInpTarget: { setOptions(a) { this.opts = a; } }, ddInpShortcut: { setOptions(a) { this.opts = a; } },
+  } }, '(renderInputOptions(), { target: ddInpTarget.opts, shortcut: ddInpShortcut.opts })');
+  assert.deepEqual(opts.target, [{ value: 'en', label: 'lang.en' }, { value: 'ja', label: 'lang.ja' }]);
+  assert.deepEqual(opts.shortcut.map((o) => o.label), ['Alt+I', 'Alt+K', 'Alt+U', 'Alt+Shift+I', 'Ctrl+Shift+I', 't:inp.shortcutOff']);
+  assert.match(extractFn('applyUiLang'), /renderWebpageOptions\(\);\s*renderInputOptions\(\);/);
+
+  // 逾時：NUMBER_FIELDS 裡的一列，上下限與伺服器一致
+  const f = run({ vars: ['NUMBER_FIELDS'] }, 'NUMBER_FIELDS').find((x) => x.id === 'in-to-input');
+  assert.ok(f, 'NUMBER_FIELDS 缺輸入框翻譯逾時');
+  assert.deepEqual(f.patch(45), { timeouts: { input: 45 } });
+  assert.ok(serverAccepts(f.patch(f.min)) && serverAccepts(f.patch(f.max)));
+  assert.ok(!serverAccepts(f.patch(f.min - 1)) && !serverAccepts(f.patch(f.max + 1)));
+  assert.equal(f.get(cfg), config.defaultConfig().timeouts.input);
+  const tag = markupTag('in-to-input');
+  assert.equal(Number(attrOf(tag, 'min')), f.min);
+  assert.equal(Number(attrOf(tag, 'max')), f.max);
+  assert.equal(attrOf(tag, 'aria-labelledby'), 'lbl-to-input');
+
+  // 模型：用途清單迴圈組出的部分更新
+  for (const m of config.ALLOWED_MODELS || ['haiku', 'sonnet', 'opus']) assert.ok(serverAccepts({ models: { input: m } }), m);
+});
+
+test('不使用輸入框翻譯的網站：網站清單元件存到 input.blockedSites（自己的狀態區塊），併入 renderSites()', () => {
+  const nodes = {};
+  const node = (id) => (nodes[id] ||= {
+    id, value: '', hidden: false, children: [], handlers: {},
+    addEventListener(ev, fn) { this.handlers[ev] = fn; },
+    replaceChildren() { this.children = []; }, appendChild(c) { this.children.push(c); }, focus() {},
+  });
+  const calls = { save: [], status: [] };
+  const env = {
+    $: node, state: { settings: inpPublic() },
+    el: (tag, cls, text) => ({ tag, text, appendChild() {}, setAttribute() {}, addEventListener() {} }),
+    cloneTpl: () => ({}), t: (k) => k, msg: (k) => k,
+    setStatus: (section, kind) => calls.status.push([section, kind]),
+    save: (section, patchFn) => calls.save.push([section, typeof patchFn === 'function' ? patchFn() : patchFn]),
+    SITE_MAX_LEN: 256, SITE_MAX_COUNT: 500,
+  };
+  const a = mainCode.indexOf('\n  var inputBlockedSiteList = createSiteList({');
+  assert.ok(a >= 0, '找不到 inputBlockedSiteList');
+  const decl = mainCode.slice(a + 1, mainCode.indexOf('\n  });\n', a) + 6);
+  const names = Object.keys(env);
+  const src = [extractFn('inputAvailable'), extractFn('inp'), extractFn('createSiteList'), decl].join('\n');
+  // eslint-disable-next-line no-new-func
+  const list = new Function(...names, `${src}\nreturn inputBlockedSiteList;`)(...names.map((k) => env[k]));
+  list.render();
+  assert.equal(nodes['inp-site-list'].children.length, 1);
+  assert.equal(nodes['inp-site-empty'].hidden, true);
+  nodes['inp-site-input'].value = ' y.com ';
+  nodes['inp-site-add'].handlers.click();
+  assert.deepEqual(calls.save, [['inp-sites', { input: { blockedSites: ['x.com', 'y.com'] } }]]);
+  assert.ok(serverAccepts(calls.save[0][1]));
+  nodes['inp-site-input'].value = 'x.com';
+  nodes['inp-site-add'].handlers.click();
+  assert.deepEqual(calls.status, [['inp-sites', 'error']], '重複的網站提示在自己的區塊');
+  env.state.settings = { general: {} };
+  list.render();
+  assert.equal(nodes['inp-site-empty'].hidden, false, '舊伺服器：清單是空的、不丟例外');
+  assert.match(extractFn('renderSites'), /blockedSiteList\.render\(\);\s*inputBlockedSiteList\.render\(\);/);
+  for (const id of ['inp-site-input', 'inp-site-add', 'inp-site-list', 'inp-site-empty']) markupTag(id);
+});
+
+test('輸入框翻譯的版本提示：< 0.8.0 顯示太舊、偵測不到顯示沒裝、>= 0.8.0 隱藏；提示元素在分頁第一張卡片之前', () => {
+  const gate = run({ fns: ['validScriptVersion', 'compareVersions', 'scriptGateNotice'], env: { tk: tkId } }, 'scriptGateNotice');
+  const INP = { min: '0.8.0', oldKey: 'us.inpGateOld', noneKey: 'us.inpGateNone' };
+  for (const old of ['0.7.0', '0_7_9', '0.6.0', '0.7.10']) {
+    assert.deepEqual(gate(old, INP), { key: 'us.inpGateOld', vars: { version: old.replace(/_/g, '.') } }, old);
+  }
+  for (const ok of ['0.8.0', '0_8_0', '0.8.1', '0.10.0', '1.0.0']) assert.equal(gate(ok, INP), null, ok);
+  for (const none of ['', 'abc', null, undefined, '0.8']) assert.deepEqual(gate(none, INP), { key: 'us.inpGateNone', vars: null }, JSON.stringify(none));
+  assert.match(extractFn('renderScriptGate'), /scriptGateNotice\(attr, \{ min: '0\.8\.0', oldKey: tk\('us\.inpGateOld'\), noneKey: tk\('us\.inpGateNone'\) \}\)/);
+  assert.match(extractFn('renderScriptGate'), /\['inp-us-gate', inpGate\]/);
+  assert.doesNotMatch(extractFn('renderScriptGate'), /disabled|page-input|nav-input/, '只是提示：不停用、不隱藏任何欄位');
+  // 腳本本身的版本號＝提示的門檻
+  assert.equal(usInput.VERSION, '0.8.0');
+  const tag = markupTag('inp-us-gate');
+  assert.match(tag, /\sclass="imt-banner"/);
+  assert.match(tag, /\shidden[\s>]/);
+  markupTag('inp-us-gate-text');
+  const block = markup.slice(markup.indexOf('id="inp-us-gate"'), markup.indexOf('</div>', markup.indexOf('id="inp-us-gate"')));
+  const link = block.match(/<a\b[^>]*>/);
+  assert.ok(link, 'inp-us-gate 裡要有安裝連結');
+  assert.equal(attrOf(link[0], 'href'), '/userscript/translate.user.js');
+  assert.equal(attrOf(link[0], 'data-i18n'), 'us.reinstall');
+  const page = HTML.slice(HTML.indexOf('id="page-input"'));
+  assert.ok(page.indexOf('id="inp-us-gate"') < page.indexOf('class="imt-card"'), '提示要在卡片上方');
 });

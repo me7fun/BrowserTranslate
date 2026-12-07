@@ -29,6 +29,15 @@ const SAMPLE = [
   '</tt>',
 ].join('\n');
 
+// 輸入框翻譯段：標題註解到分流之間（反白翻譯段到它為止）
+const INPUT_SECTION_MARK = '// 輸入框翻譯（輸入框打好字';
+function inputSection() {
+  const start = SOURCE.indexOf(INPUT_SECTION_MARK);
+  const end = SOURCE.indexOf('// 分流');
+  assert.ok(start > 0 && end > start && SOURCE.indexOf('function startSelection') < start, '找不到輸入框翻譯段的標記');
+  return SOURCE.slice(start, end);
+}
+
 // 載入器（外層啟動器）段：兩個標記註解之間
 function loaderSection() {
   const start = SOURCE.indexOf('// 載入器（外層啟動器）');
@@ -75,7 +84,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.7.0']);
+  assert.deepEqual(h.version, ['0.8.0']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -163,7 +172,12 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   // 不聽頁面的訊息或自訂事件
   assert.ok(!/postMessage/.test(SOURCE));
   assert.ok(!/addEventListener\(\s*['"]message['"]/.test(SOURCE));
-  assert.ok(!/new\s+CustomEvent|dispatchEvent\(/.test(code));
+  // 不發自訂事件；dispatchEvent 只在輸入框翻譯的備援寫回一處（原生 input 事件，讓網站的框架收到新值）
+  assert.ok(!/new\s+CustomEvent/.test(code));
+  const dispatches = code.split('\n').filter((l) => /dispatchEvent\(/.test(l));
+  assert.equal(dispatches.length, 1, dispatches.join('\n'));
+  assert.ok(dispatches[0].includes("el.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }))"), dispatches[0]);
+  assert.ok(inputSection().includes(dispatches[0]), 'dispatchEvent 不在 startInput 裡');
   // 動態執行只在載入器的兩行：探測（空字串）與執行覆蓋版；沒有 eval
   assert.ok(!/\beval\s*\(/.test(SOURCE));
   const dyn = SOURCE.split(/\r?\n/).filter((l) => /new\s+Function\b/.test(l) && !/^\s*\/\//.test(l));
@@ -173,12 +187,15 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   const loader = loaderSection();
   for (const l of dyn) assert.ok(loader.includes(l), `new Function 不在載入器段：${l}`);
   assert.ok(!/setTimeout\(\s*['"`]/.test(SOURCE));
-  // 字幕層的 shadow root 是 open（主對話要用 JS 讀它驗證）；例外是懸浮球與反白翻譯的宿主（closed，只當樣式封裝）
+  // 字幕層的 shadow root 是 open（主對話要用 JS 讀它驗證）；例外是懸浮球、反白翻譯、輸入框翻譯提示的宿主（closed，只當樣式封裝）
   const shadows = code.match(/attachShadow\(\s*\{[^}]*\}\s*\)/g) || [];
-  assert.ok(shadows.length >= 3);
-  assert.equal(shadows.filter((s) => /mode:\s*'closed'/.test(s)).length, 2, '只有懸浮球與反白宿主是 closed');
-  const selShadow = code.slice(code.indexOf('function startSelection'));
-  assert.equal((selShadow.match(/attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/g) || []).length, 1, '反白宿主只建一個 closed shadow root');
+  assert.ok(shadows.length >= 4);
+  assert.equal(shadows.filter((s) => /mode:\s*'closed'/.test(s)).length, 3, '只有懸浮球、反白宿主與輸入框提示宿主是 closed');
+  const closedRe = /attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/g;
+  const selShadow = code.slice(code.indexOf('function startSelection'), code.indexOf('function startInput'));
+  assert.equal((selShadow.match(closedRe) || []).length, 1, '反白宿主只建一個 closed shadow root');
+  const inpShadow = code.slice(code.indexOf('function startInput'));
+  assert.equal((inpShadow.match(closedRe) || []).length, 1, '輸入框提示宿主只建一個 closed shadow root');
   for (const s of shadows) assert.match(s, /mode:\s*'(?:open|closed)'/);
   const layerShadow = code.slice(code.indexOf('function mountHost'), code.indexOf('function unmountHost'));
   assert.match(layerShadow, /attachShadow\(\s*\{\s*mode:\s*'open'\s*\}\s*\)/, '字幕層仍是 open');
@@ -192,7 +209,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.7\.0/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.8\.0/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.7\.\d/g) || []).length, 0, '上一版（0.7.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.[34]\.\d/g) || []).length, 0, '舊版本字串不殘留');
   assert.equal((SOURCE.match(/0\.6\.\d/g) || []).length, 0, '上一版的版本字串不殘留');
   // 原本的啟動探針已併入載入器
@@ -222,7 +240,7 @@ test('靜態（人名對照表）：常數值、對照表請求只在一處、�
 
 test('靜態（反白翻譯）：診斷不印選取文字／上下文／譯文；只有一處送反白請求；整頁翻譯認得反白宿主；浮層文字都用 textContent', () => {
   const start = SOURCE.indexOf('function startSelection');
-  const end = SOURCE.indexOf('// 分流');
+  const end = SOURCE.indexOf(INPUT_SECTION_MARK);
   assert.ok(start > 0 && end > start);
   const sel = SOURCE.slice(start, end);
   const selCode = sel.split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l)).join('\n');
@@ -265,6 +283,55 @@ test('靜態（反白翻譯）：診斷不印選取文字／上下文／譯文�
   // 閒置不排計時器：setTimeout 只出現在 hover 觸發一處
   assert.equal((selCode.match(/\bsetTimeout\(/g) || []).length, 1);
   assert.equal((selCode.match(/\bsetInterval\(|requestAnimationFrame\(/g) || []).length, 0);
+});
+
+test('靜態（輸入框翻譯）：診斷不印原文／譯文／欄位內容；只有一處送輸入框請求；其他模組認得提示宿主；提示文字都用 textContent；閒置不排計時器', () => {
+  const inp = inputSection();
+  const code = inp.split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  // 診斷事件名都以 inp- 開頭；只能放長度（.length）、狀態、毫秒、原因鍵，不放內容
+  const diagLines = code.split('\n').filter((l) => /\bdiag\(/.test(l));
+  assert.ok(diagLines.length >= 12, String(diagLines.length));
+  for (const l of diagLines) {
+    assert.match(l, /diag\('inp-[a-z-]+'/, l);
+    const stripped = l.replace(/diag\('inp-[a-z-]+'/, '').replace(/[\w.]+\.length\b/g, '');
+    assert.ok(!/\b(?:text|raw|translation|value|v0|v1|before|after|expected|prefix|body|settings|href|origin|json|el)\b/.test(stripped), l);
+    assert.ok(!/token|credential/i.test(l), l);
+  }
+  assert.ok(SOURCE.includes("diag('inp-error', { where: 'start', message: errMsg(e) });"));
+  // 請求只在一處送出、路徑常數只定義一次；選項與標頭用無原型物件
+  assert.equal((code.match(/INPUT_PATH/g) || []).length, 1);
+  assert.equal((SOURCE.match(/'\/translate\/input'/g) || []).length, 1);
+  assert.match(code, /const headers = noProto\(\);/);
+  assert.match(code, /const opts = noProto\(\);/);
+  // 宿主：id、closed shadow root、all:initial；文字只用 textContent
+  assert.ok(SOURCE.includes("const INPUT_HOST_ID = 'imt-lite-input';"));
+  assert.match(code, /setImportant\(h, \{ all: 'initial' \}\);/);
+  assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(inp));
+  // 不搶焦點、不用 Esc、不用 keyCode 229 排除輸入法
+  assert.ok(!/\.focus\(/.test(code), '不呼叫 focus() 搶焦點');
+  assert.ok(!/Escape|'Esc'/.test(code), '復原不用 Esc');
+  assert.ok(!/keyCode/.test(code), '不看 keyCode');
+  assert.match(code, /e\.isTrusted !== true/);
+  assert.match(code, /e\.isComposing === true \|\| composing/);
+  assert.match(code, /e\.composedPath\(\)/);
+  // 計時器只有兩處：觸發後延一拍、提示自己收掉；閒置不排（三下空白看事件時間）
+  assert.equal((code.match(/\bsetTimeout\(/g) || []).length, 2);
+  assert.equal((code.match(/\bsetInterval\(|requestAnimationFrame\(|MutationObserver|IntersectionObserver/g) || []).length, 0);
+  // 寫回：選取範圍＋insertText；原生 setter 是 document-start 時留住的那一份
+  assert.match(code, /el\.setSelectionRange\(p\.replaceStart, String\(el\.value\)\.length\);/);
+  assert.match(code, /execCmd\.call\(doc, 'insertText', false, translation\)/);
+  assert.match(code, /Object\.getOwnPropertyDescriptor\(proto, 'value'\)/);
+  // 整頁翻譯的 skipOf／isOwnNode 與反白翻譯的 blockedReason／skipForContext 都認得提示宿主
+  const web = SOURCE.slice(SOURCE.indexOf('function startWebpage'), SOURCE.indexOf('function startSelection'));
+  assert.match(web.slice(web.indexOf('function skipOf'), web.indexOf('function isHiddenEl')), /id === INPUT_HOST_ID/);
+  assert.match(web.slice(web.indexOf('function isOwnNode'), web.indexOf('function onMutations')), /n\.id === INPUT_HOST_ID/);
+  const sel = SOURCE.slice(SOURCE.indexOf('function startSelection'), SOURCE.indexOf(INPUT_SECTION_MARK));
+  assert.match(sel.slice(sel.indexOf('function blockedReason'), sel.indexOf('function focusInEditable')), /id === INPUT_HOST_ID/);
+  assert.match(sel.slice(sel.indexOf('function skipForContext'), sel.indexOf('function hiddenEl')), /id === INPUT_HOST_ID/);
+  // startBrowser 掛上輸入框翻譯並轉播放器開關
+  const sb = SOURCE.slice(SOURCE.indexOf('function startBrowser'), SOURCE.indexOf('function registerMenu'));
+  assert.match(sb, /inp = startInput\(diag, host\);/);
+  assert.match(sb, /if \(inp\) inp\.setSitePlayerOpen\(open\);/);
 });
 
 test('isSubtitleUrl：正例與反例', () => {

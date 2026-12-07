@@ -515,6 +515,7 @@
   <symbol id="i-globe" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13M8 1.5c1.8 1.8 2.7 4 2.7 6.5S9.8 12.7 8 14.5M8 1.5C6.2 3.3 5.3 5.5 5.3 8s.9 4.7 2.7 6.5"/></symbol>
   <symbol id="i-ball" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2"/></symbol>
   <symbol id="i-select" viewBox="0 0 16 16"><rect x="1.5" y="5.5" width="8.5" height="5" rx="1"/><path d="M12.5 3v10M11 3h3M11 13h3"/></symbol>
+  <symbol id="i-input" viewBox="0 0 16 16"><rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6"/></symbol>
 </svg>
 
 <template id="tpl-chevron"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chevron"/></svg></template>
@@ -536,6 +537,8 @@
         <a class="imt-nav-item" href="#floating-ball" data-page="floating-ball" id="nav-floating-ball" hidden><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-ball"/></svg><span data-i18n="nav.floatingBall"></span></a>
         <!-- 伺服器有 settings.selection 才顯示（舊伺服器沒有這區） -->
         <a class="imt-nav-item" href="#selection" data-page="selection" id="nav-selection" hidden><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-select"/></svg><span data-i18n="nav.selection"></span></a>
+        <!-- 伺服器有 settings.input 才顯示（舊伺服器沒有這區） -->
+        <a class="imt-nav-item" href="#input" data-page="input" id="nav-input" hidden><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-input"/></svg><span data-i18n="nav.input"></span></a>
       </div>
       <div class="imt-nav-group">
         <h2 class="imt-nav-title" data-i18n="nav.groupServices"></h2>
@@ -884,6 +887,93 @@
         </section>
       </div>
 
+      <!-- ========== 輸入框翻譯（伺服器有 settings.input 才顯示） ========== -->
+      <div id="page-input" class="imt-page" data-page="input" hidden>
+        <section aria-labelledby="h-inp">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-inp" data-i18n="inp.title"></h2>
+            <p class="imt-sec-desc" data-i18n="inp.desc"></p>
+          </div></div>
+          <!-- 已安裝的腳本 < 0.8.0 或沒偵測到時提示（只提示，不停用欄位）；renderScriptGate() 決定顯示與文字 -->
+          <div class="imt-banner" id="inp-us-gate" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span id="inp-us-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
+          </div>
+          <div class="imt-card">
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-inp-enabled" data-i18n="inp.enabledTitle"></div>
+                <div class="imt-row-desc" data-i18n="inp.enabledDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-inp-enabled" role="switch" aria-checked="false" aria-labelledby="lbl-inp-enabled"></button>
+              </div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-inp-target" data-i18n="inp.targetTitle"></div>
+                <div class="imt-row-desc" data-i18n="inp.targetDesc"></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-inp-target"></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-inp-spaces" data-i18n="inp.spacesTitle"></div>
+                <div class="imt-row-desc" data-i18n="inp.spacesDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-inp-spaces" role="switch" aria-checked="false" aria-labelledby="lbl-inp-spaces"></button>
+              </div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-inp-shortcut" data-i18n="inp.shortcutTitle"></div>
+                <div class="imt-row-desc" data-i18n="inp.shortcutDesc"></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-inp-shortcut"></div>
+            </div>
+            <!-- 用法說明（沒有欄位）：// 分割、這一次的語言、復原 -->
+            <div class="imt-row" id="row-inp-split">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="inp.splitTitle"></div>
+                <div class="imt-row-desc" data-i18n="inp.splitDesc"></div>
+              </div>
+            </div>
+            <div class="imt-row" id="row-inp-lang">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="inp.langTitle"></div>
+                <div class="imt-row-desc" data-i18n="inp.langDesc"></div>
+              </div>
+            </div>
+            <div class="imt-row" id="row-inp-undo">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="inp.undoTitle"></div>
+                <div class="imt-row-desc" data-i18n="inp.undoDesc"></div>
+              </div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-input" role="status" aria-live="polite"></div>
+        </section>
+
+        <section aria-labelledby="h-inp-sites">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-inp-sites" data-i18n="inp.sitesTitle"></h2>
+            <p class="imt-sec-desc" data-i18n="inp.sitesDesc"></p>
+          </div></div>
+          <div class="imt-card">
+            <div class="imt-urls">
+              <div class="imt-urls-add">
+                <input type="text" class="imt-input" id="inp-site-input" data-i18n-placeholder="sites.placeholder" maxlength="256" autocomplete="off" spellcheck="false" aria-labelledby="h-inp-sites">
+                <button type="button" class="imt-btn" id="inp-site-add" data-i18n="sites.add"></button>
+              </div>
+              <ul class="imt-urls-list" id="inp-site-list"></ul>
+              <p class="imt-empty" id="inp-site-empty" data-i18n="inp.sitesEmpty"></p>
+            </div>
+          </div>
+          <div class="imt-status" id="st-inp-sites" role="status" aria-live="polite"></div>
+        </section>
+      </div>
+
       <!-- ========== 影片字幕（伺服器有 settings.subtitles 才顯示） ========== -->
       <div id="page-subtitles" class="imt-page" data-page="subtitles" hidden>
         <section aria-labelledby="h-sub-pv">
@@ -1048,6 +1138,11 @@
                 <span class="imt-scene-name" id="lbl-m-selection"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-select"/></svg><span data-i18n="task.selection"></span></span>
                 <span id="slot-m-selection"></span>
               </div>
+              <!-- 伺服器有 settings.models.input 才顯示 -->
+              <div class="imt-scene" id="scene-m-input" hidden>
+                <span class="imt-scene-name" id="lbl-m-input"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-input"/></svg><span data-i18n="task.input"></span></span>
+                <span id="slot-m-input"></span>
+              </div>
               <div class="imt-scene">
                 <span class="imt-scene-name" id="lbl-m-subtitles"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-cc"/></svg><span data-i18n="task.subtitles"></span></span>
                 <span id="slot-m-subtitles"></span>
@@ -1203,6 +1298,14 @@
               </div>
               <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-to-selection" min="1" max="3600" step="1" inputmode="numeric" aria-labelledby="lbl-to-selection"></div>
             </div>
+            <!-- 伺服器有 settings.timeouts.input 才顯示 -->
+            <div class="imt-row" id="row-to-input" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-to-input" data-i18n="conn.toInputTitle"></div>
+                <div class="imt-row-desc" data-i18n="conn.toDesc"></div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-to-input" min="1" max="3600" step="1" inputmode="numeric" aria-labelledby="lbl-to-input"></div>
+            </div>
             <div class="imt-row">
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-to-subtitles" data-i18n="conn.toSubtitlesTitle"></div>
@@ -1274,6 +1377,7 @@
       "nav.general": "基本設定",
       "nav.floatingBall": "懸浮球",
       "nav.selection": "反白翻譯",
+      "nav.input": "輸入框翻譯",
       "nav.groupServices": "服務與功能",
       "nav.subtitles": "影片字幕",
       "nav.models": "模型",
@@ -1373,6 +1477,26 @@
       "sel.sitesTitle": "不使用反白翻譯的網站",
       "sel.sitesDesc": "在這些網站上選取文字不會翻譯；改完重新整理該網頁後生效。",
       "sel.sitesEmpty": "目前沒有不使用反白翻譯的網站。",
+      "inp.title": "輸入框翻譯",
+      "inp.desc": "在網頁的輸入框打好字後，快速連按三下空白鍵或按快捷鍵，就把輸入框裡的文字換成譯文。改完重新整理網頁後生效。",
+      "inp.enabledTitle": "啟用輸入框翻譯",
+      "inp.enabledDesc": "打開時，按下觸發的按鍵才會把輸入框裡的文字送給 Claude 翻譯。密碼欄、信用卡欄、驗證碼欄與唯讀的欄位不會動；但網站沒有標明的密碼或金鑰欄位分辨不出來，請不要在那種欄位連按三下空白鍵",
+      "inp.targetTitle": "翻成哪種語言",
+      "inp.targetDesc": "輸入框翻譯的目標語言（預設英文），和網頁翻譯的目標語言分開設定",
+      "inp.spacesTitle": "連按三下空白鍵翻譯",
+      "inp.spacesDesc": "游標在文字最後面時，快速連按三下空白鍵就翻譯。用輸入法選字時按的空白鍵不算",
+      "inp.shortcutTitle": "快捷鍵",
+      "inp.shortcutDesc": "在輸入框裡按這組鍵就翻譯；選「不使用」就只靠連按三下空白鍵",
+      "inp.shortcutOff": "不使用",
+      "inp.splitTitle": "只翻後半段：//",
+      "inp.splitDesc": "在文字中打 //，只翻 // 後面的字，前面的保留。// 前面要有空白，或放在最前面；網址裡的 // 不算。例如「Hi // 明天見」只翻「明天見」",
+      "inp.langTitle": "這一次改翻成別的語言",
+      "inp.langDesc": "在文字最後加上空白和 /ja（或在最前面加 /ja 和空白），這一次就翻成日文。可用：/en 英文、/ja 日文、/ko 韓文、/zh 繁體中文、/cn 簡體中文",
+      "inp.undoTitle": "復原",
+      "inp.undoDesc": "翻譯後按 Ctrl+Z（Mac 是 Cmd+Z）就回到原文。少數網站會改在提示上出現「復原」按鈕，10 秒內按它或按 Ctrl+Z 都可以",
+      "inp.sitesTitle": "不使用輸入框翻譯的網站",
+      "inp.sitesDesc": "在這些網站的輸入框裡不會翻譯；改完重新整理該網頁後生效。",
+      "inp.sitesEmpty": "目前沒有不使用輸入框翻譯的網站。",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "播放時把字幕翻成預設目標語言，疊在影片上。改完重新整理 Prime Video 後生效。",
@@ -1407,6 +1531,7 @@
       "models.sceneDesc": "改了會立即套用到之後的翻譯。圖片翻譯與即時語音還沒上線，可以先選好。",
       "task.webpage": "網頁翻譯",
       "task.selection": "反白翻譯",
+      "task.input": "輸入框翻譯",
       "task.subtitles": "影片字幕",
       "task.image": "圖片翻譯",
       "task.live": "即時語音",
@@ -1486,6 +1611,7 @@
       "conn.ticketDesc": "開著時，字幕和網頁可以同時送出好幾段一起翻，比較快；關掉會回到一段一段排隊。改完重新整理網頁後生效",
       "conn.toWebpageTitle": "網頁翻譯逾時（秒）",
       "conn.toSelectionTitle": "反白翻譯逾時（秒）",
+      "conn.toInputTitle": "輸入框翻譯逾時（秒）",
       "conn.toSubtitlesTitle": "影片字幕逾時（秒）",
       "conn.toImageTitle": "圖片翻譯逾時（秒）",
       "conn.toLiveTitle": "即時語音逾時（秒）",
@@ -1510,6 +1636,8 @@
       "us.gateNone": "沒有偵測到瀏覽器腳本。這些設定要安裝腳本（0.6.0 以上）才會生效。",
       "us.selGateOld": "反白翻譯要瀏覽器腳本 0.7.0 以上才能用。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。",
       "us.selGateNone": "沒有偵測到瀏覽器腳本。反白翻譯要安裝腳本（0.7.0 以上）才能用。",
+      "us.inpGateOld": "輸入框翻譯要瀏覽器腳本 0.8.0 以上才能用。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。",
+      "us.inpGateNone": "沒有偵測到瀏覽器腳本。輸入框翻譯要安裝腳本（0.8.0 以上）才能用。",
       "us.reinstall": "重新安裝腳本",
 
       "cache.title": "快取",
@@ -1565,12 +1693,14 @@
       "field.ticketMode": "同時翻譯多段",
       "field.timeouts.webpage": "網頁翻譯逾時",
       "field.timeouts.selection": "反白翻譯逾時",
+      "field.timeouts.input": "輸入框翻譯逾時",
       "field.timeouts.subtitles": "影片字幕逾時",
       "field.timeouts.image": "圖片翻譯逾時",
       "field.timeouts.live": "即時語音逾時",
       "field.timeouts": "逾時",
       "field.models.webpage": "網頁翻譯模型",
       "field.models.selection": "反白翻譯模型",
+      "field.models.input": "輸入框翻譯模型",
       "field.models.subtitles": "影片字幕模型",
       "field.models.image": "圖片翻譯模型",
       "field.models.live": "即時語音模型",
@@ -1602,6 +1732,12 @@
       "field.selection.translateSameLang": "選到的已是目標語言時也翻譯",
       "field.selection.thinking": "反白翻譯前先思考",
       "field.selection": "反白翻譯",
+      "field.input.enabled": "啟用輸入框翻譯",
+      "field.input.targetLang": "輸入框翻譯的目標語言",
+      "field.input.triggerSpaces": "連按三下空白鍵翻譯",
+      "field.input.shortcut": "輸入框翻譯的快捷鍵",
+      "field.input.blockedSites": "不使用輸入框翻譯的網站",
+      "field.input": "輸入框翻譯",
       "field.subtitles.primeVideo": "在 Prime Video 翻譯字幕",
       "field.subtitles.skipIfTargetLang": "已是目標語言時略過",
       "field.subtitles.thinking": "翻譯字幕前先思考",
@@ -1621,12 +1757,14 @@
       "detail.ticketMode": "必須是布林值（true 或 false）",
       "detail.timeouts.webpage": "必須是 1 到 3600 之間的整數",
       "detail.timeouts.selection": "必須是 1 到 3600 之間的整數",
+      "detail.timeouts.input": "必須是 1 到 3600 之間的整數",
       "detail.timeouts.subtitles": "必須是 1 到 3600 之間的整數",
       "detail.timeouts.image": "必須是 1 到 3600 之間的整數",
       "detail.timeouts.live": "必須是 1 到 3600 之間的整數",
       "detail.token": "通行碼遺失或格式不正確",
       "detail.models.webpage": "必須是可用的模型",
       "detail.models.selection": "必須是可用的模型",
+      "detail.models.input": "必須是可用的模型",
       "detail.models.subtitles": "必須是可用的模型",
       "detail.models.image": "必須是可用的模型",
       "detail.models.live": "必須是可用的模型",
@@ -1656,6 +1794,12 @@
       "detail.selection.blockedSites[*]": "必須是非空字串，長度不可超過 256 個字元",
       "detail.selection.translateSameLang": "必須是布林值（true 或 false）",
       "detail.selection.thinking": "必須是布林值（true 或 false）",
+      "detail.input.enabled": "必須是布林值（true 或 false）",
+      "detail.input.targetLang": "必須是可用的語言",
+      "detail.input.triggerSpaces": "必須是布林值（true 或 false）",
+      "detail.input.shortcut": "必須是可用的選項",
+      "detail.input.blockedSites": "必須是字串陣列，最多 500 筆",
+      "detail.input.blockedSites[*]": "必須是非空字串，長度不可超過 256 個字元",
       "detail.subtitles.primeVideo": "必須是布林值（true 或 false）",
       "detail.subtitles.skipIfTargetLang": "必須是布林值（true 或 false）",
       "detail.subtitles.thinking": "必須是布林值（true 或 false）",
@@ -1690,6 +1834,7 @@
       "nav.general": "General",
       "nav.floatingBall": "Floating ball",
       "nav.selection": "Selected text",
+      "nav.input": "Input box",
       "nav.groupServices": "Services",
       "nav.subtitles": "Video subtitles",
       "nav.models": "Models",
@@ -1789,6 +1934,26 @@
       "sel.sitesTitle": "Sites without selected-text translation",
       "sel.sitesDesc": "Selecting text on these sites won't translate it. Reload the page after changing.",
       "sel.sitesEmpty": "No sites turn off selected-text translation yet.",
+      "inp.title": "Translate what you type",
+      "inp.desc": "After typing in a box on a web page, press the space bar three times quickly or press the keyboard shortcut to replace the text with its translation. Reload the page after changing.",
+      "inp.enabledTitle": "Turn on input box translation",
+      "inp.enabledDesc": "When on, the text in the box is sent to Claude to translate only when you press the keys. Password, credit card, one-time code and read-only boxes are never touched. Password or key boxes that the site doesn't label can't be told apart, so don't press space three times in those",
+      "inp.targetTitle": "Translate into",
+      "inp.targetDesc": "Target language for input boxes (English by default), set separately from web page translation",
+      "inp.spacesTitle": "Press space three times to translate",
+      "inp.spacesDesc": "With the cursor at the end of the text, press the space bar three times quickly. Spaces pressed while picking characters in an input method don't count",
+      "inp.shortcutTitle": "Keyboard shortcut",
+      "inp.shortcutDesc": "Press these keys in a box to translate. Choose \"Don't use\" to rely on the three spaces only",
+      "inp.shortcutOff": "Don't use",
+      "inp.splitTitle": "Translate only the end: //",
+      "inp.splitDesc": "Type // and only the words after it are translated; the part before it stays. Put a space before //, or put it at the very start. The // in web addresses doesn't count. For example, \"Hi // 明天見\" translates only \"明天見\"",
+      "inp.langTitle": "Use a different language this time",
+      "inp.langDesc": "Add a space and /ja at the end (or /ja and a space at the start) to translate into Japanese this time. Available: /en English, /ja Japanese, /ko Korean, /zh Traditional Chinese, /cn Simplified Chinese",
+      "inp.undoTitle": "Undo",
+      "inp.undoDesc": "After translating, press Ctrl+Z (Cmd+Z on Mac) to get the original back. On a few sites an Undo button appears on the notice instead; press it or Ctrl+Z within 10 seconds",
+      "inp.sitesTitle": "Sites without input box translation",
+      "inp.sitesDesc": "Boxes on these sites won't be translated. Reload the page after changing.",
+      "inp.sitesEmpty": "No sites turn off input box translation yet.",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "Translates subtitles into your default target language and shows them over the video. Reload Prime Video after changing.",
@@ -1823,6 +1988,7 @@
       "models.sceneDesc": "Applies to new translations right away. Image and live voice are coming later; you can choose now.",
       "task.webpage": "Web page translation",
       "task.selection": "Selected text",
+      "task.input": "Input box",
       "task.subtitles": "Video subtitles",
       "task.image": "Image translation",
       "task.live": "Live voice",
@@ -1902,6 +2068,7 @@
       "conn.ticketDesc": "When on, subtitles and web pages can send several parts to translate at the same time, which is faster. When off, parts wait in line one at a time. Reload the page after changing",
       "conn.toWebpageTitle": "Web page translation timeout (s)",
       "conn.toSelectionTitle": "Selected text timeout (s)",
+      "conn.toInputTitle": "Input box timeout (s)",
       "conn.toSubtitlesTitle": "Video subtitle timeout (s)",
       "conn.toImageTitle": "Image translation timeout (s)",
       "conn.toLiveTitle": "Live voice timeout (s)",
@@ -1926,6 +2093,8 @@
       "us.gateNone": "No browser script detected. These settings take effect only after the script (0.6.0 or later) is installed.",
       "us.selGateOld": "Translating selected text needs browser script 0.7.0 or later. Currently installed: {version}. Please reinstall it in Tampermonkey.",
       "us.selGateNone": "No browser script detected. Translating selected text needs the script (0.7.0 or later) to be installed.",
+      "us.inpGateOld": "Translating in input boxes needs browser script 0.8.0 or later. Currently installed: {version}. Please reinstall it in Tampermonkey.",
+      "us.inpGateNone": "No browser script detected. Translating in input boxes needs the script (0.8.0 or later) to be installed.",
       "us.reinstall": "Reinstall script",
 
       "cache.title": "Cache",
@@ -1981,12 +2150,14 @@
       "field.ticketMode": "Translate several parts at once",
       "field.timeouts.webpage": "Web page translation timeout",
       "field.timeouts.selection": "Selected text timeout",
+      "field.timeouts.input": "Input box timeout",
       "field.timeouts.subtitles": "Video subtitle timeout",
       "field.timeouts.image": "Image translation timeout",
       "field.timeouts.live": "Live voice timeout",
       "field.timeouts": "Timeouts",
       "field.models.webpage": "Web page translation model",
       "field.models.selection": "Selected text model",
+      "field.models.input": "Input box model",
       "field.models.subtitles": "Video subtitle model",
       "field.models.image": "Image translation model",
       "field.models.live": "Live voice model",
@@ -2018,6 +2189,12 @@
       "field.selection.translateSameLang": "Translate even if already in the target language",
       "field.selection.thinking": "Think before translating selected text",
       "field.selection": "Selected text",
+      "field.input.enabled": "Turn on input box translation",
+      "field.input.targetLang": "Input box target language",
+      "field.input.triggerSpaces": "Press space three times to translate",
+      "field.input.shortcut": "Input box keyboard shortcut",
+      "field.input.blockedSites": "Sites without input box translation",
+      "field.input": "Input box",
       "field.subtitles.primeVideo": "Translate subtitles on Prime Video",
       "field.subtitles.skipIfTargetLang": "Skip target-language subtitles",
       "field.subtitles.thinking": "Think before translating subtitles",
@@ -2037,12 +2214,14 @@
       "detail.ticketMode": "Must be true or false",
       "detail.timeouts.webpage": "Must be a whole number from 1 to 3600",
       "detail.timeouts.selection": "Must be a whole number from 1 to 3600",
+      "detail.timeouts.input": "Must be a whole number from 1 to 3600",
       "detail.timeouts.subtitles": "Must be a whole number from 1 to 3600",
       "detail.timeouts.image": "Must be a whole number from 1 to 3600",
       "detail.timeouts.live": "Must be a whole number from 1 to 3600",
       "detail.token": "Missing or malformed",
       "detail.models.webpage": "Must be one of the available models",
       "detail.models.selection": "Must be one of the available models",
+      "detail.models.input": "Must be one of the available models",
       "detail.models.subtitles": "Must be one of the available models",
       "detail.models.image": "Must be one of the available models",
       "detail.models.live": "Must be one of the available models",
@@ -2072,6 +2251,12 @@
       "detail.selection.blockedSites[*]": "Must be non-empty and up to 256 characters",
       "detail.selection.translateSameLang": "Must be true or false",
       "detail.selection.thinking": "Must be true or false",
+      "detail.input.enabled": "Must be true or false",
+      "detail.input.targetLang": "Must be one of the available languages",
+      "detail.input.triggerSpaces": "Must be true or false",
+      "detail.input.shortcut": "Must be one of the available options",
+      "detail.input.blockedSites": "Must be a list of up to 500 sites",
+      "detail.input.blockedSites[*]": "Must be non-empty and up to 256 characters",
       "detail.subtitles.primeVideo": "Must be true or false",
       "detail.subtitles.skipIfTargetLang": "Must be true or false",
       "detail.subtitles.thinking": "Must be true or false",
@@ -2106,6 +2291,7 @@
       "nav.general": "基本設定",
       "nav.floatingBall": "フローティングボール",
       "nav.selection": "選択テキスト翻訳",
+      "nav.input": "入力欄翻訳",
       "nav.groupServices": "サービスと機能",
       "nav.subtitles": "動画字幕",
       "nav.models": "モデル",
@@ -2205,6 +2391,26 @@
       "sel.sitesTitle": "選択テキスト翻訳を使わないサイト",
       "sel.sitesDesc": "これらのサイトでは文字を選択しても翻訳しません。変更後はそのページを再読み込みしてください。",
       "sel.sitesEmpty": "選択テキスト翻訳を使わないサイトはありません。",
+      "inp.title": "入力欄翻訳",
+      "inp.desc": "Web ページの入力欄に文字を打ったあと、スペースキーを素早く 3 回押すかショートカットキーを押すと、入力欄の文字を訳文に置き換えます。変更後はページを再読み込みしてください。",
+      "inp.enabledTitle": "入力欄翻訳を使う",
+      "inp.enabledDesc": "オンのとき、キーを押したときだけ入力欄の文字を Claude に送って翻訳します。パスワード欄、クレジットカード欄、確認コード欄、読み取り専用の欄には触れません。ただし、サイトが目印を付けていないパスワード欄やキーの欄は見分けられないため、そうした欄ではスペースを 3 回押さないでください",
+      "inp.targetTitle": "翻訳先の言語",
+      "inp.targetDesc": "入力欄翻訳の翻訳先言語（既定は英語）。Web ページ翻訳の翻訳先とは別に設定します",
+      "inp.spacesTitle": "スペースを 3 回押して翻訳",
+      "inp.spacesDesc": "カーソルが文字の最後にあるとき、スペースキーを素早く 3 回押すと翻訳します。日本語入力などで変換中に押したスペースは数えません",
+      "inp.shortcutTitle": "ショートカットキー",
+      "inp.shortcutDesc": "入力欄でこのキーを押すと翻訳します。「使わない」を選ぶとスペース 3 回だけで操作します",
+      "inp.shortcutOff": "使わない",
+      "inp.splitTitle": "後ろだけ翻訳：//",
+      "inp.splitDesc": "文中に // を打つと、// より後ろだけを翻訳し、前はそのまま残します。// の前にはスペースを入れるか、先頭に置いてください。Web アドレスの中の // は対象外です。例：「Hi // 明日ね」では「明日ね」だけを翻訳します",
+      "inp.langTitle": "今回だけ別の言語に翻訳",
+      "inp.langDesc": "文字の最後にスペースと /ja を付ける（または先頭に /ja とスペースを付ける）と、今回だけ日本語に翻訳します。使えるもの：/en 英語、/ja 日本語、/ko 韓国語、/zh 繁体字中国語、/cn 簡体字中国語",
+      "inp.undoTitle": "元に戻す",
+      "inp.undoDesc": "翻訳後に Ctrl+Z（Mac は Cmd+Z）を押すと元の文字に戻ります。一部のサイトでは代わりにお知らせに「元に戻す」ボタンが出ます。10 秒以内ならボタンでも Ctrl+Z でも戻せます",
+      "inp.sitesTitle": "入力欄翻訳を使わないサイト",
+      "inp.sitesDesc": "これらのサイトの入力欄では翻訳しません。変更後はそのページを再読み込みしてください。",
+      "inp.sitesEmpty": "入力欄翻訳を使わないサイトはありません。",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "再生中の字幕を既定の翻訳先言語に翻訳し、動画の上に表示します。変更後は Prime Video を再読み込みしてください。",
@@ -2239,6 +2445,7 @@
       "models.sceneDesc": "変更は以降の翻訳にすぐ適用されます。画像翻訳とリアルタイム音声は未公開ですが、先に選んでおけます。",
       "task.webpage": "Web ページ翻訳",
       "task.selection": "選択テキスト翻訳",
+      "task.input": "入力欄翻訳",
       "task.subtitles": "動画字幕",
       "task.image": "画像翻訳",
       "task.live": "リアルタイム音声",
@@ -2318,6 +2525,7 @@
       "conn.ticketDesc": "オンのときは、字幕や Web ページの複数の部分を同時に送って翻訳でき、速くなります。オフにすると 1 つずつ順番に翻訳します。変更後はページを再読み込みしてください",
       "conn.toWebpageTitle": "Web ページ翻訳のタイムアウト（秒）",
       "conn.toSelectionTitle": "選択テキスト翻訳のタイムアウト（秒）",
+      "conn.toInputTitle": "入力欄翻訳のタイムアウト（秒）",
       "conn.toSubtitlesTitle": "動画字幕のタイムアウト（秒）",
       "conn.toImageTitle": "画像翻訳のタイムアウト（秒）",
       "conn.toLiveTitle": "リアルタイム音声のタイムアウト（秒）",
@@ -2342,6 +2550,8 @@
       "us.gateNone": "ブラウザスクリプトが検出されません。これらの設定を有効にするには、スクリプト（0.6.0 以上）をインストールしてください。",
       "us.selGateOld": "選択テキスト翻訳を使うには、ブラウザスクリプト 0.7.0 以上が必要です。現在インストールされているのは {version} です。Tampermonkey でもう一度インストールしてください。",
       "us.selGateNone": "ブラウザスクリプトが検出されません。選択テキスト翻訳を使うには、スクリプト（0.7.0 以上）をインストールしてください。",
+      "us.inpGateOld": "入力欄翻訳を使うには、ブラウザスクリプト 0.8.0 以上が必要です。現在インストールされているのは {version} です。Tampermonkey でもう一度インストールしてください。",
+      "us.inpGateNone": "ブラウザスクリプトが検出されません。入力欄翻訳を使うには、スクリプト（0.8.0 以上）をインストールしてください。",
       "us.reinstall": "スクリプトを再インストール",
 
       "cache.title": "キャッシュ",
@@ -2397,12 +2607,14 @@
       "field.ticketMode": "複数の部分を同時に翻訳",
       "field.timeouts.webpage": "Web ページ翻訳のタイムアウト",
       "field.timeouts.selection": "選択テキスト翻訳のタイムアウト",
+      "field.timeouts.input": "入力欄翻訳のタイムアウト",
       "field.timeouts.subtitles": "動画字幕のタイムアウト",
       "field.timeouts.image": "画像翻訳のタイムアウト",
       "field.timeouts.live": "リアルタイム音声のタイムアウト",
       "field.timeouts": "タイムアウト",
       "field.models.webpage": "Web ページ翻訳のモデル",
       "field.models.selection": "選択テキスト翻訳のモデル",
+      "field.models.input": "入力欄翻訳のモデル",
       "field.models.subtitles": "動画字幕のモデル",
       "field.models.image": "画像翻訳のモデル",
       "field.models.live": "リアルタイム音声のモデル",
@@ -2434,6 +2646,12 @@
       "field.selection.translateSameLang": "すでに翻訳先言語でも翻訳する",
       "field.selection.thinking": "選択テキスト翻訳の前に考える",
       "field.selection": "選択テキスト翻訳",
+      "field.input.enabled": "入力欄翻訳を使う",
+      "field.input.targetLang": "入力欄翻訳の翻訳先言語",
+      "field.input.triggerSpaces": "スペースを 3 回押して翻訳",
+      "field.input.shortcut": "入力欄翻訳のショートカットキー",
+      "field.input.blockedSites": "入力欄翻訳を使わないサイト",
+      "field.input": "入力欄翻訳",
       "field.subtitles.primeVideo": "Prime Video で字幕を翻訳",
       "field.subtitles.skipIfTargetLang": "翻訳先言語の字幕をスキップ",
       "field.subtitles.thinking": "字幕翻訳の前に考える",
@@ -2453,12 +2671,14 @@
       "detail.ticketMode": "true または false を指定してください",
       "detail.timeouts.webpage": "1～3600 の整数を指定してください",
       "detail.timeouts.selection": "1～3600 の整数を指定してください",
+      "detail.timeouts.input": "1～3600 の整数を指定してください",
       "detail.timeouts.subtitles": "1～3600 の整数を指定してください",
       "detail.timeouts.image": "1～3600 の整数を指定してください",
       "detail.timeouts.live": "1～3600 の整数を指定してください",
       "detail.token": "ないか、形式が正しくありません",
       "detail.models.webpage": "使用できるモデルを指定してください",
       "detail.models.selection": "使用できるモデルを指定してください",
+      "detail.models.input": "使用できるモデルを指定してください",
       "detail.models.subtitles": "使用できるモデルを指定してください",
       "detail.models.image": "使用できるモデルを指定してください",
       "detail.models.live": "使用できるモデルを指定してください",
@@ -2488,6 +2708,12 @@
       "detail.selection.blockedSites[*]": "空でない 256 文字以内の文字列で指定してください",
       "detail.selection.translateSameLang": "true または false を指定してください",
       "detail.selection.thinking": "true または false を指定してください",
+      "detail.input.enabled": "true または false を指定してください",
+      "detail.input.targetLang": "使用できる言語を指定してください",
+      "detail.input.triggerSpaces": "true または false を指定してください",
+      "detail.input.shortcut": "使用できる選択肢を指定してください",
+      "detail.input.blockedSites": "最大 500 件の文字列リストで指定してください",
+      "detail.input.blockedSites[*]": "空でない 256 文字以内の文字列で指定してください",
       "detail.subtitles.primeVideo": "true または false を指定してください",
       "detail.subtitles.skipIfTargetLang": "true または false を指定してください",
       "detail.subtitles.thinking": "true または false を指定してください",
@@ -2520,8 +2746,8 @@
   /* ================= 常數與小工具 ================= */
   // 全部分頁（載入時一律先藏起來）；subtitles 要伺服器有 settings.subtitles 才能進入，見 resolvePage()
   var PAGES = ['general', 'subtitles', 'models', 'server'];
-  // floating-ball／selection 要伺服器有 settings.floatingBall／settings.selection 才能進入（同樣見 resolvePage()）
-  var ALL_PAGES = PAGES.concat(['floating-ball', 'selection']);
+  // floating-ball／selection／input 要伺服器有 settings.floatingBall／settings.selection／settings.input 才能進入（同樣見 resolvePage()）
+  var ALL_PAGES = PAGES.concat(['floating-ball', 'selection', 'input']);
   var UI_LANGS = ['zh-TW', 'en', 'ja'];
   var HTML_LANG = { 'zh-TW': 'zh-Hant-TW', en: 'en', ja: 'ja' };
   var LANG_STORE_KEY = 'imt-lite.uiLang';
@@ -2542,6 +2768,7 @@
     { id: 'in-conc', min: 1, max: 16, get: function (s) { return s.concurrency; }, patch: function (n) { return { concurrency: n }; } },
     { id: 'in-to-webpage', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).webpage; }, patch: function (n) { return { timeouts: { webpage: n } }; } },
     { id: 'in-to-selection', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).selection; }, patch: function (n) { return { timeouts: { selection: n } }; } },
+    { id: 'in-to-input', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).input; }, patch: function (n) { return { timeouts: { input: n } }; } },
     { id: 'in-to-subtitles', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).subtitles; }, patch: function (n) { return { timeouts: { subtitles: n } }; } },
     { id: 'in-to-image', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).image; }, patch: function (n) { return { timeouts: { image: n } }; } },
     { id: 'in-to-live', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).live; }, patch: function (n) { return { timeouts: { live: n } }; } }
@@ -2596,6 +2823,20 @@
     { id: 'sw-sel-enabled', section: 'selection', get: function (s) { return sel(s).enabled; }, patch: function (on) { return { selection: { enabled: on } }; } },
     { id: 'sw-sel-same-lang', section: 'selection', get: function (s) { return sel(s).translateSameLang; }, patch: function (on) { return { selection: { translateSameLang: on } }; } },
     { id: 'sw-sel-thinking', section: 'selection', get: function (s) { return sel(s).thinking; }, patch: function (on) { return { selection: { thinking: on } }; } }
+  ];
+  // 輸入框翻譯：欄位名照伺服器的 settings.input 約定（正本是 config.js）
+  var INP_SWITCHES = [
+    { id: 'sw-inp-enabled', section: 'input', get: function (s) { return inp(s).enabled; }, patch: function (on) { return { input: { enabled: on } }; } },
+    { id: 'sw-inp-spaces', section: 'input', get: function (s) { return inp(s).triggerSpaces; }, patch: function (on) { return { input: { triggerSpaces: on } }; } }
+  ];
+  // 快捷鍵選項＝config.js 的 INPUT_SHORTCUTS（按鍵名稱三種語言相同，只有「不使用」要翻）
+  var INP_SHORTCUT_OPTIONS = [
+    { value: 'Alt+I', label: 'Alt+I' },
+    { value: 'Alt+K', label: 'Alt+K' },
+    { value: 'Alt+U', label: 'Alt+U' },
+    { value: 'Alt+Shift+I', label: 'Alt+Shift+I' },
+    { value: 'Ctrl+Shift+I', label: 'Ctrl+Shift+I' },
+    { value: 'off', key: tk('inp.shortcutOff') }
   ];
   // 「同時翻譯多段」＝伺服器的 ticketMode（交件／取件端點的總開關）
   var TICKET_SWITCH = { id: 'sw-ticket', section: 'conn', get: function (s) { return s ? s.ticketMode : undefined; }, patch: function (on) { return { ticketMode: on }; } };
@@ -2661,6 +2902,14 @@
   function sel(s) {
     return selectionAvailable(s) ? s.selection : {};
   }
+  // 舊伺服器沒有 settings.input → 「輸入框翻譯」分頁不出現
+  function inputAvailable(s) {
+    var v = s && s.input;
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  }
+  function inp(s) {
+    return inputAvailable(s) ? s.input : {};
+  }
   function wp(s) {
     return webpageAvailable(s) ? s.webpage : {};
   }
@@ -2674,11 +2923,12 @@
   function selThinkingAvailable(s) {
     return typeof sel(s).thinking === 'boolean';
   }
-  // 網址的 hash → 要顯示的分頁；不認得的、或伺服器沒有對應設定時的 #subtitles／#floating-ball／#selection 都回基本設定
+  // 網址的 hash → 要顯示的分頁；不認得的、或伺服器沒有對應設定時的 #subtitles／#floating-ball／#selection／#input 都回基本設定
   function resolvePage(hash, s) {
     var h = String(hash || '').replace(/^#/, '');
     if (h === 'floating-ball') return floatingBallAvailable(s) ? h : 'general';
     if (h === 'selection') return selectionAvailable(s) ? h : 'general';
+    if (h === 'input') return inputAvailable(s) ? h : 'general';
     if (PAGES.indexOf(h) === -1) return 'general';
     if (h === 'subtitles' && !subtitlesAvailable(s)) return 'general';
     return h;
@@ -2723,7 +2973,7 @@
   // 「網頁翻譯」卡片與「懸浮球」分頁上方的提示：這些設定要已安裝的腳本 >= 0.6.0 才會在一般網站生效
   // （0.6.0 才把腳本能執行的網站放寬到所有網站）。回 null＝不必提示；否則回字典鍵與參數。
   // 屬性值帶點（0.6.0，腳本實際寫法）或底線（0_6_0）都收；格式不對當成沒偵測到。
-  // gate（可省略）：{ min, oldKey, noneKey } 換成別的最低版本與提示文字（反白翻譯要 0.7.0）；省略時就是上面的 0.6.0
+  // gate（可省略）：{ min, oldKey, noneKey } 換成別的最低版本與提示文字（反白翻譯要 0.7.0、輸入框翻譯要 0.8.0）；省略時就是上面的 0.6.0
   function scriptGateNotice(installedRaw, gate) {
     var min = gate ? gate.min : '0.6.0';
     var cur = typeof installedRaw === 'string' ? validScriptVersion(installedRaw.replace(/_/g, '.')) : null;
@@ -3262,16 +3512,24 @@
     get: function (s) { return sel(s).blockedSites; },
     patch: function (list) { return { selection: { blockedSites: list } }; }
   });
+  // 不使用輸入框翻譯的網站（輸入框翻譯分頁）
+  var inputBlockedSiteList = createSiteList({
+    section: 'inp-sites',
+    ids: { input: 'inp-site-input', add: 'inp-site-add', list: 'inp-site-list', empty: 'inp-site-empty' },
+    get: function (s) { return inp(s).blockedSites; },
+    patch: function (list) { return { input: { blockedSites: list } }; }
+  });
   function renderSites() {
     disabledSiteList.render();
     hiddenSiteList.render();
     blockedSiteList.render();
+    inputBlockedSiteList.render();
   }
 
   /* ================= 模型 ================= */
   var modelDropdowns = {};
-  // 用途清單照伺服器 config.js 的 TASKS；webpage／selection 那兩列要伺服器有 settings.models.webpage／selection 才顯示（見 renderWebpage()）
-  ['webpage', 'selection', 'subtitles', 'image', 'live'].forEach(function (task) {
+  // 用途清單照伺服器 config.js 的 TASKS；webpage／selection／input 那三列要伺服器有 settings.models.webpage／selection／input 才顯示（見 renderWebpage()）
+  ['webpage', 'selection', 'input', 'subtitles', 'image', 'live'].forEach(function (task) {
     var dd = createDropdown({
       labelId: 'lbl-m-' + task,
       variant: 'scene',
@@ -3508,6 +3766,8 @@
     $('row-to-webpage').hidden = !hasOwn(s.timeouts || {}, 'webpage');
     $('scene-m-selection').hidden = !hasOwn(mdl(s), 'selection');
     $('row-to-selection').hidden = !hasOwn(s.timeouts || {}, 'selection');
+    $('scene-m-input').hidden = !hasOwn(mdl(s), 'input');
+    $('row-to-input').hidden = !hasOwn(s.timeouts || {}, 'input');
     $('row-ticket').hidden = !ticketModeAvailable(s);
     setSwitch($(TICKET_SWITCH.id), TICKET_SWITCH.get(s) === true);
     $('nav-floating-ball').hidden = !ballOn;
@@ -3524,6 +3784,7 @@
       BALL_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
       BALL_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
     }
+    renderInput();
     renderSelection();
   }
 
@@ -3575,6 +3836,39 @@
     renderSelTrigger(sel(s).trigger);
   }
 
+  /* ================= 輸入框翻譯 ================= */
+  INP_SWITCHES.forEach(bindSwitch);
+  var ddInpTarget = createDropdown({
+    labelId: 'lbl-inp-target',
+    onChange: function (v) { save('input', { input: { targetLang: v } }); }
+  });
+  var ddInpShortcut = createDropdown({
+    labelId: 'lbl-inp-shortcut',
+    onChange: function (v) { save('input', { input: { shortcut: v } }); }
+  });
+  $('slot-inp-target').appendChild(ddInpTarget.el);
+  $('slot-inp-shortcut').appendChild(ddInpShortcut.el);
+  // 下拉選項文字（切換語言時重畫）：目標語言清單與基本設定共用 meta.targetLangs
+  function renderInputOptions() {
+    var meta = state.meta || {};
+    var langs = Array.isArray(meta.targetLangs) && meta.targetLangs.length ? meta.targetLangs : TARGET_LANG_FALLBACK;
+    ddInpTarget.setOptions(langs.map(function (v) { return { value: v, label: codeLabel('lang.', v) }; }));
+    ddInpShortcut.setOptions(INP_SHORTCUT_OPTIONS.map(function (o) { return { value: o.value, label: o.key ? t(o.key) : o.label }; }));
+  }
+  // 依伺服器有沒有 settings.input 決定側欄項目與分頁能不能出現（舊伺服器：藏起來、不碰欄位）；
+  // 正在看這頁卻沒了 → 回基本設定。由 renderWebpage() 呼叫（存檔後與初次載入都會走到）
+  function renderInput() {
+    var s = state.settings;
+    var on = inputAvailable(s);
+    $('nav-input').hidden = !on;
+    if (!on) $('page-input').hidden = true;
+    if (!on && state.page === 'input') route();
+    if (!on) return;
+    INP_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
+    ddInpTarget.setValue(inp(s).targetLang);
+    ddInpShortcut.setValue(inp(s).shortcut);
+  }
+
   /* ================= 瀏覽器腳本（伺服器頁的一列） ================= */
   // 腳本裝好後會在 <html> 寫 data-imt-userscript="<版本>"，時間可能晚於本頁腳本，所以一直盯著這個屬性
   function renderUserscript() {
@@ -3585,12 +3879,13 @@
     renderScriptGate();
   }
   // 三處提示跟著同一個屬性走（屬性變動、切換語言、載入時都經 renderUserscript() 重畫）；只提示，不停用任何欄位。
-  // 網頁翻譯與懸浮球要 0.6.0；反白翻譯是 0.7.0 才有的功能
+  // 網頁翻譯與懸浮球要 0.6.0；反白翻譯是 0.7.0、輸入框翻譯是 0.8.0 才有的功能
   function renderScriptGate() {
     var attr = document.documentElement.getAttribute('data-imt-userscript');
     var basic = scriptGateNotice(attr);
     var selGate = scriptGateNotice(attr, { min: '0.7.0', oldKey: tk('us.selGateOld'), noneKey: tk('us.selGateNone') });
-    [['wp-us-gate', basic], ['ball-us-gate', basic], ['sel-us-gate', selGate]].forEach(function (g) {
+    var inpGate = scriptGateNotice(attr, { min: '0.8.0', oldKey: tk('us.inpGateOld'), noneKey: tk('us.inpGateNone') });
+    [['wp-us-gate', basic], ['ball-us-gate', basic], ['sel-us-gate', selGate], ['inp-us-gate', inpGate]].forEach(function (g) {
       var id = g[0];
       var n = g[1];
       $(id).hidden = !n;
@@ -3675,6 +3970,7 @@
     langReady = true;
     renderOptions();
     renderWebpageOptions();
+    renderInputOptions();
     renderSites();
     renderToken();
     renderRestart();

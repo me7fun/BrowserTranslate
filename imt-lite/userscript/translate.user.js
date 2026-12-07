@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.7.0
+// @version      0.8.0
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.7.0';
+const VERSION = '0.8.0';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -1719,6 +1719,20 @@ const MESSAGES = Object.freeze({
     selBusy: '翻譯伺服器忙碌中，請稍後再試',
     selTimeout: '翻譯逾時，請稍後再試',
     selFailed: '翻譯失敗，請稍後再試',
+    // 輸入框翻譯（輸入框旁的小提示）
+    inpLoading: '翻譯中…',
+    inpDone: '已翻譯，按 Ctrl+Z 復原',
+    inpDoneUndo: '已翻譯',
+    inpUndo: '復原',
+    inpUndone: '已復原成原文',
+    inpSameLang: '已經是目標語言，沒有更改',
+    inpTooLong: '文字超過 2000 字，沒有送出翻譯',
+    inpCancelled: '已取消：輸入框的文字或焦點變了',
+    inpBusy: '翻譯伺服器忙碌中，請稍後再試',
+    inpTimeout: '翻譯逾時，原文沒有更改',
+    inpFailed: '翻譯失敗，原文沒有更改',
+    inpTooLongForField: '譯文比這個欄位的長度上限長，沒有寫入',
+    inpRewritten: '這個欄位改了譯文的內容，按 Ctrl+Z 可以復原',
   }),
   en: Object.freeze({
     needSubtitles: 'Turn on subtitles in the player',
@@ -1755,6 +1769,19 @@ const MESSAGES = Object.freeze({
     selBusy: 'The translation server is busy. Try again in a moment.',
     selTimeout: 'Translation timed out. Try again in a moment.',
     selFailed: 'Translation failed. Try again in a moment.',
+    inpLoading: 'Translating…',
+    inpDone: 'Translated. Press Ctrl+Z to undo',
+    inpDoneUndo: 'Translated',
+    inpUndo: 'Undo',
+    inpUndone: 'Restored the original text',
+    inpSameLang: 'Already in the target language. Nothing changed',
+    inpTooLong: 'Over 2000 characters. Not sent for translation',
+    inpCancelled: 'Cancelled: the text or focus changed',
+    inpBusy: 'The translation server is busy. Try again in a moment.',
+    inpTimeout: 'Translation timed out. Your text is unchanged',
+    inpFailed: 'Translation failed. Your text is unchanged',
+    inpTooLongForField: 'The translation is longer than this box allows. Nothing was written',
+    inpRewritten: 'This box changed the translated text. Press Ctrl+Z to undo',
   }),
   ja: Object.freeze({
     needSubtitles: 'プレーヤーの字幕をオンにしてください',
@@ -1791,6 +1818,19 @@ const MESSAGES = Object.freeze({
     selBusy: '翻訳サーバーが混み合っています。しばらくしてからもう一度お試しください',
     selTimeout: '翻訳がタイムアウトしました。しばらくしてからもう一度お試しください',
     selFailed: '翻訳できませんでした。しばらくしてからもう一度お試しください',
+    inpLoading: '翻訳中…',
+    inpDone: '翻訳しました。Ctrl+Z で元に戻せます',
+    inpDoneUndo: '翻訳しました',
+    inpUndo: '元に戻す',
+    inpUndone: '元の文字に戻しました',
+    inpSameLang: 'すでに翻訳先の言語です。変更していません',
+    inpTooLong: '2000 文字を超えているため、翻訳に送っていません',
+    inpCancelled: 'キャンセルしました：入力欄の文字かフォーカスが変わりました',
+    inpBusy: '翻訳サーバーが混み合っています。しばらくしてからもう一度お試しください',
+    inpTimeout: '翻訳がタイムアウトしました。元の文字はそのままです',
+    inpFailed: '翻訳できませんでした。元の文字はそのままです',
+    inpTooLongForField: '訳文がこの欄の文字数の上限を超えるため、書き込んでいません',
+    inpRewritten: 'この欄が訳文の内容を変えました。Ctrl+Z で元に戻せます',
   }),
 });
 
@@ -2539,6 +2579,7 @@ function settingsCacheFrom(settings) {
       hiddenSites: v.floatingBall.hiddenSites.slice(),
     },
     selection: selectionBlockOf(settings),
+    input: inputBlockOf(settings),   // 伺服器沒有 input 區塊 → null（讀回時當成「不知道」）
   };
 }
 
@@ -2768,6 +2809,259 @@ function selectionAnchorPos(rect, viewW, viewH, boxW, boxH, opts) {
     top: Math.round(clamp(top, m, vh - h - m)),
     above,
   };
+}
+
+// ---------------------------------------------------------------------------
+// 輸入框翻譯（純邏輯；plans/imt-lite-m5-input.md 第 2 批、Claude 修訂與審查後修訂）
+// ---------------------------------------------------------------------------
+// 使用者在輸入框打好字 → 連按三下空白或按快捷鍵 → 讀設定、送 POST /translate/input → 把文字換成譯文。
+// 長度一律以 UTF-16 長度計（與伺服器的 text ≤ 2000 相同）。
+
+const INPUT_PATH = '/translate/input';
+const INPUT_MAX_CHARS = 2000;
+const INPUT_SHORTCUTS = Object.freeze(['Alt+I', 'Alt+K', 'Alt+U', 'Alt+Shift+I', 'Ctrl+Shift+I', 'off']);   // 與 config.js 相同
+const INPUT_DEFAULT_TIMEOUT_SEC = 30;          // 與伺服器 timeouts.input 的預設相同
+const INPUT_TIMEOUT_EXTRA_MS = 15000;          // 伺服器期限（含重試）之外留給排隊與隔離檢查（同反白翻譯）
+const INPUT_SPACE_GAP_MS = 300;                // 三下空白：相鄰兩下最多相隔多久
+const DEFAULT_INPUT = Object.freeze({ enabled: true, targetLang: 'en', triggerSpaces: true, shortcut: 'Alt+I', blockedSites: Object.freeze([]) });
+// 臨時目標語言代碼（不分大小寫；不收中文名稱）
+const INPUT_LANG_CODES = Object.freeze({
+  en: 'en', ja: 'ja', jp: 'ja', ko: 'ko', kr: 'ko',
+  zh: 'zh-TW', 'zh-tw': 'zh-TW', tw: 'zh-TW', 'zh-cn': 'zh-CN', cn: 'zh-CN',
+});
+const INPUT_SEG_SCAN_MAX = INPUT_MAX_CHARS + 16;   // 要處理的那一段（去頭尾空白後）超過這個長度 → 直接 too-long，不往下解析
+// 敏感欄位的名稱字樣（name／id／placeholder／aria-label 的前 100 字、轉小寫後含其中之一就不碰）；'pin' 另外要求是完整的字
+const INPUT_SENSITIVE_WORDS = Object.freeze(['pass', 'pwd', '密碼', '密码', 'パスワード', '暗証', 'otp', '2fa', 'secret', 'token', 'cvv', 'cvc',
+  'api key', 'apikey', 'api_key', 'api-key', '驗證碼', '验证码', '認証コード', '金鑰', '密钥', '信用卡', 'card number', 'cardnumber']);
+const INPUT_NAME_SCAN_MAX = 100;
+
+// 設定的 input 區塊（逐欄驗證，不合法用預設）。伺服器（或設定快照）沒有 input 區塊 → null（不補預設：要分得出「沒有這個功能」）。
+function inputBlockOf(settings) {
+  const s = isObj(settings) ? settings : {};
+  if (!isObj(s.input)) return null;
+  const x = s.input;
+  const D = DEFAULT_INPUT;
+  return {
+    enabled: boolOr(x.enabled, D.enabled),
+    targetLang: TARGET_LANG_LIST.indexOf(x.targetLang) !== -1 ? x.targetLang : D.targetLang,
+    triggerSpaces: boolOr(x.triggerSpaces, D.triggerSpaces),
+    shortcut: INPUT_SHORTCUTS.indexOf(x.shortcut) !== -1 ? x.shortcut : D.shortcut,
+    blockedSites: siteListOf(x.blockedSites),
+  };
+}
+
+// /api/settings 的 settings（或設定快照）→ 輸入框翻譯要用的欄位。不複製通行碼與其他欄位。
+// known：有 input 區塊（false＝伺服器太舊，或快照是舊版腳本寫的／從沒寫過；這時其餘欄位是預設值，只拿來認觸發鍵）。
+// timeoutMs＝timeouts.input 秒數＋15 秒（沒有或不合法時用預設 30 秒）；設定快照沒有 timeouts，一律是預設。
+function inputSettingsView(settings) {
+  const s = isObj(settings) ? settings : {};
+  const base = settingsView(s);
+  const blk = inputBlockOf(s);
+  const D = DEFAULT_INPUT;
+  const to = isObj(s.timeouts) ? s.timeouts : {};
+  const sec = intIn(to.input, 1, 3600, INPUT_DEFAULT_TIMEOUT_SEC);
+  return {
+    known: !!blk,
+    uiLang: base.uiLang,
+    disabledSites: base.disabledSites,
+    enabled: blk ? blk.enabled : D.enabled,
+    targetLang: blk ? blk.targetLang : D.targetLang,
+    triggerSpaces: blk ? blk.triggerSpaces : D.triggerSpaces,
+    shortcut: blk ? blk.shortcut : D.shortcut,
+    blockedSites: blk ? blk.blockedSites : [],
+    timeoutMs: sec * 1000 + INPUT_TIMEOUT_EXTRA_MS,
+  };
+}
+
+// 讀設定快照（物件或 JSON 字串）：沒有、壞資料、schema 不對、舊快照沒有 input 區塊 → known:false
+function inputCacheView(raw) {
+  const v = storedObjectOf(raw);
+  return inputSettingsView(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
+}
+
+// 這個網站、這種觸發方式能不能用輸入框翻譯：回原因，可以用回 null。source：'spaces'｜'shortcut'
+// 'off'｜'site-disabled'（general.disabledSites）｜'site-blocked'（input.blockedSites）｜'trigger-off'（這種觸發方式關著）
+function inputSiteReason(hostname, view, source) {
+  const v = isObj(view) ? view : inputSettingsView(null);
+  if (v.enabled === false) return 'off';
+  if (siteDisabled(hostname, v.disabledSites)) return 'site-disabled';
+  if (siteDisabled(hostname, v.blockedSites)) return 'site-blocked';
+  if (source === 'spaces' && v.triggerSpaces !== true) return 'trigger-off';
+  if (source === 'shortcut' && (typeof v.shortcut !== 'string' || v.shortcut === 'off')) return 'trigger-off';
+  return null;
+}
+
+// ---- 逐字元掃描的小工具（輸入框的值是網頁上的任意文字：一律線性時間，不用會回溯的正規表示式）----
+function isInputSpace(c) { return c === ' ' || c === '\t' || c === '\u3000'; }          // 半形空白、Tab、全形空白
+function isInputSpaceNl(c) { return isInputSpace(c) || c === '\r' || c === '\n'; }      // 再加換行（規則 B 代碼後面）
+function isAsciiLetter(c) { const x = String(c).charCodeAt(0); return (x >= 65 && x <= 90) || (x >= 97 && x <= 122); }
+function isWhiteChar(c) { return c !== '' && /\s/.test(c); }
+
+// 去掉尾端的半形空白、Tab、全形空白（從尾端往前數，不用 /…+$/：很長的空白串在中間時那種寫法是平方時間）
+function stripInputTrail(s) {
+  let e = s.length;
+  while (e > 0 && isInputSpace(s.charAt(e - 1))) e--;
+  return e === s.length ? s : s.slice(0, e);
+}
+
+// 這個 '//' 能不能當分割符號（修訂 13）：前面是開頭或空白、後面不是 '/'、後面緊接的一段不是「全 ASCII 且含 .」（沒寫 https: 的網址）。
+// 後面那一段逐字元讀到空白為止（前面是空白的候選，各自讀的範圍不重疊：整體線性）
+function isInputSplitAt(s, pos) {
+  if (pos > 0 && !isWhiteChar(s.charAt(pos - 1))) return false;
+  if (s.charAt(pos + 2) === '/') return false;
+  let dot = false;
+  let ascii = true;
+  let i = pos + 2;
+  for (; i < s.length; i++) {
+    const c = s.charAt(i);
+    if (isWhiteChar(c)) break;
+    const x = s.charCodeAt(i);
+    if (x < 0x21 || x > 0x7e) ascii = false;
+    else if (c === '.') dot = true;
+  }
+  return !(i > pos + 2 && dot && ascii);
+}
+
+// 語言代碼的樣子：xx 或 xx-xx（ASCII 字母）
+function isLangCodeShape(code) {
+  if (code.length !== 2 && code.length !== 5) return false;
+  if (!isAsciiLetter(code.charAt(0)) || !isAsciiLetter(code.charAt(1))) return false;
+  return code.length === 2 || (code.charAt(2) === '-' && isAsciiLetter(code.charAt(3)) && isAsciiLetter(code.charAt(4)));
+}
+
+function inputLangOf(code) {
+  const k = String(code || '').toLowerCase();
+  return Object.prototype.hasOwnProperty.call(INPUT_LANG_CODES, k) ? INPUT_LANG_CODES[k] : null;
+}
+
+// 規則 A「文字 /ja」：最後一個 '/' 之後整段是白名單代碼、它前一個字元是半形／全形空白或 Tab、那個空白前面至少還有一個字。
+// 回 { lang, text（未去頭尾空白）} 或 null
+function inputLangTail(seg) {
+  const k = seg.lastIndexOf('/');
+  if (k < 2) return null;
+  const code = seg.slice(k + 1);
+  if (!isLangCodeShape(code) || !isInputSpace(seg.charAt(k - 1))) return null;
+  const lang = inputLangOf(code);
+  return lang ? { lang, text: seg.slice(0, k - 1) } : null;
+}
+
+// 規則 B「/ja 文字」：去掉開頭空白後以 '/' 加白名單代碼開頭，緊接一個空白（含換行），後面還有字。回 { lang, text } 或 null
+function inputLangHead(seg) {
+  let i = 0;
+  while (i < seg.length && isWhiteChar(seg.charAt(i))) i++;
+  if (seg.charAt(i) !== '/') return null;
+  const t = seg.slice(i + 1, i + 8);
+  let n = 0;
+  if (isLangCodeShape(t.slice(0, 5)) && isInputSpaceNl(t.charAt(5))) n = 5;
+  else if (isLangCodeShape(t.slice(0, 2)) && isInputSpaceNl(t.charAt(2))) n = 2;
+  if (!n) return null;
+  const rest = seg.slice(i + 1 + n);   // 第一個字是空白；後面至少還要有一個字
+  if (rest.length < 2) return null;
+  const lang = inputLangOf(t.slice(0, n));
+  return lang ? { lang, text: rest } : null;
+}
+
+// 輸入框的值 → 要送的文字與寫回範圍。
+// 先去掉尾端的半形空白、Tab、全形空白；最後一個合格的 '//' 之後才翻（前面保留）；
+// 「文字 /ja」或「/ja 文字」指定這一次的目標語言（代碼白名單、不分大小寫）。
+// 回 { ok:true, prefix, replaceStart, text, targetLang, langFromCode } 或 { ok:false, reason: 'empty'｜'too-long' }。
+// 寫回範圍＝replaceStart 到值的結尾（尾端空白連同 '//' 一起換成譯文）。
+// 在 keydown 裡同步執行：全程線性時間；要處理的那一段（去頭尾空白後）超過 2000＋16 字就直接回 too-long，不再辨認語言代碼。
+function parseInputText(raw, defaultTargetLang) {
+  const s = stripInputTrail(typeof raw === 'string' ? raw : '');
+  if (!s.trim()) return { ok: false, reason: 'empty' };
+  let pos = -1;
+  for (let i = s.lastIndexOf('//'); i !== -1; i = i > 0 ? s.lastIndexOf('//', i - 1) : -1) {
+    if (isInputSplitAt(s, i)) { pos = i; break; }
+  }
+  const replaceStart = pos === -1 ? 0 : pos;
+  const seg = pos === -1 ? s : s.slice(pos + 2);
+  if (seg.trim().length > INPUT_SEG_SCAN_MAX) return { ok: false, reason: 'too-long' };
+  const hit = inputLangTail(seg) || inputLangHead(seg);
+  const lang = hit ? hit.lang : null;
+  let text = hit ? hit.text : seg;
+  text = text.trim();
+  if (!text) return { ok: false, reason: 'empty' };
+  if (text.length > INPUT_MAX_CHARS) return { ok: false, reason: 'too-long' };
+  const def = TARGET_LANG_LIST.indexOf(defaultTargetLang) !== -1 ? defaultTargetLang : DEFAULT_INPUT.targetLang;
+  return { ok: true, prefix: s.slice(0, replaceStart), replaceStart, text, targetLang: lang || def, langFromCode: !!lang };
+}
+
+// 快捷鍵比對：看 code（KeyI 等，不受鍵盤配置與 macOS Option 死鍵影響）加四個修飾鍵完全相同
+// （Ctrl+Alt＝AltGr 不算 Alt+I；Alt+Shift+I 不算 Alt+I）。'off' 或不認得的值一律不中。
+function matchInputShortcut(ev, shortcut) {
+  if (!isObj(ev) || typeof shortcut !== 'string' || INPUT_SHORTCUTS.indexOf(shortcut) === -1 || shortcut === 'off') return false;
+  const parts = shortcut.split('+');
+  const key = parts.pop();
+  return ev.code === `Key${key}`
+    && (ev.altKey === true) === (parts.indexOf('Alt') !== -1)
+    && (ev.ctrlKey === true) === (parts.indexOf('Ctrl') !== -1)
+    && (ev.shiftKey === true) === (parts.indexOf('Shift') !== -1)
+    && ev.metaKey !== true;
+}
+
+// 名稱像敏感欄位（密碼、驗證碼、金鑰、卡號…）：只看前 100 字、轉小寫；'pin' 前後不能是英文字母（pinyin、shipping、opinion 不算）
+function looksSensitiveName(v) {
+  if (v === null || v === undefined) return false;
+  const s = String(v).slice(0, INPUT_NAME_SCAN_MAX).toLowerCase();
+  if (!s) return false;
+  for (const w of INPUT_SENSITIVE_WORDS) if (s.indexOf(w) !== -1) return true;
+  for (let i = s.indexOf('pin'); i !== -1; i = s.indexOf('pin', i + 1)) {
+    if (!isAsciiLetter(s.charAt(i - 1)) && !isAsciiLetter(s.charAt(i + 3))) return true;
+  }
+  return false;
+}
+
+// 欄位能不能翻（只收原生 <input>（沒有 type、text、search）與 <textarea>；contenteditable 一律不收）。
+// meta: { tag, typeAttr, typeProp, wasPassword, autocomplete, readOnly, disabled, contentEditable,
+//         name, id, placeholder, ariaLabel（名稱像敏感欄位就不收）, samePasswordName（同一個表單裡有同名的密碼欄）}
+function isEligibleInputMeta(meta) {
+  if (!isObj(meta)) return false;
+  const tag = String(meta.tag || '').toUpperCase();
+  if (tag !== 'INPUT' && tag !== 'TEXTAREA') return false;
+  if (meta.contentEditable === true || meta.readOnly === true || meta.disabled === true || meta.wasPassword === true) return false;
+  if (tag === 'INPUT') {
+    const okType = (v) => { const x = String(v == null ? '' : v).trim().toLowerCase(); return x === '' || x === 'text' || x === 'search'; };
+    if (!okType(meta.typeAttr) || !okType(meta.typeProp)) return false;
+  }
+  const tokens = String(meta.autocomplete == null ? '' : meta.autocomplete).toLowerCase().split(/\s+/);
+  for (const t0 of tokens) {
+    if (t0.indexOf('password') !== -1 || t0.indexOf('cc-') === 0 || t0 === 'one-time-code') return false;
+  }
+  if (meta.samePasswordName === true) return false;
+  for (const v of [meta.name, meta.id, meta.placeholder, meta.ariaLabel]) if (looksSensitiveName(v)) return false;
+  return true;
+}
+
+// 伺服器回應（200 的 JSON）→ { translation, sameLang }；形狀不對回 null
+function validateInputResult(json) {
+  if (!isObj(json) || typeof json.sameLang !== 'boolean') return null;
+  if (typeof json.translation !== 'string' || json.translation.trim() === '') return null;
+  return { translation: json.translation, sameLang: json.sameLang };
+}
+
+// 輸入框請求的結果 → { ok:true, result } 或 { ok:false, key（提示鍵；null＝被中止，不用提示）, status, code }
+// raw 與反白翻譯的請求回呼同形狀：{ status, json, failure }
+function inputOutcome(raw) {
+  const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
+  const fail = (key, status, code) => ({ ok: false, key, status: status || 0, code: code || '' });
+  if (r.failure === 'abort') return fail(null);
+  if (r.failure === 'timeout') return fail('inpTimeout');
+  if (r.failure) return fail('serverDown');
+  const status = Number(r.status) || 0;
+  const code = errorCodeOf(r.json) || '';
+  if (status === 200) {
+    const result = validateInputResult(r.json);
+    return result ? { ok: true, result } : fail('inpFailed', status, 'BAD_SHAPE');
+  }
+  if (status === 401 || status === 403) return fail('badToken', status, code);
+  if (status === 404) return fail('serverOutdated', status, code);
+  if (status === 413 || code === 'PAYLOAD_TOO_LARGE') return fail('inpTooLong', status, code);
+  if (code === 'QUEUE_FULL') return fail('inpBusy', status, code);
+  if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
+  if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
+  if (status === 504 || code === 'TIMEOUT') return fail('inpTimeout', status, code);
+  return fail('inpFailed', status, code);
 }
 
 // ---------------------------------------------------------------------------
@@ -3154,6 +3448,22 @@ const pure = {
   validateSelectionResult,
   selectionOutcome,
   selectionAnchorPos,
+  // 第五階段：輸入框翻譯（純邏輯）
+  INPUT_PATH,
+  INPUT_MAX_CHARS,
+  INPUT_SHORTCUTS,
+  INPUT_TIMEOUT_EXTRA_MS,
+  INPUT_SPACE_GAP_MS,
+  DEFAULT_INPUT,
+  inputBlockOf,
+  inputSettingsView,
+  inputCacheView,
+  inputSiteReason,
+  parseInputText,
+  matchInputShortcut,
+  isEligibleInputMeta,
+  validateInputResult,
+  inputOutcome,
 };
 
 // ===========================================================================
@@ -3586,6 +3896,7 @@ function startBrowser(loaderHost) {
   let pv = null;
   let web = null;
   let sel = null;
+  let inp = null;
   let started = true;
   // Prime Video 播放器開／關（站內播放器蓋滿分頁，但不是瀏覽器全螢幕）：字幕模組偵測到變化時寫進來，
   // 轉給網頁翻譯決定懸浮球藏不藏、轉給反白翻譯（開著時不出圖示、已開的收掉）。
@@ -3595,6 +3906,7 @@ function startBrowser(loaderHost) {
     sitePlayerOpen = open;
     if (web) web.setSitePlayerOpen(open);
     if (sel) sel.setSitePlayerOpen(open);
+    if (inp) inp.setSitePlayerOpen(open);
   };
   const href = location.href;
   const settingsPage = isSettingsPage(href);
@@ -3623,6 +3935,14 @@ function startBrowser(loaderHost) {
     } catch (e) {
       sel = null;
       diag('sel-error', { where: 'start', message: errMsg(e) });
+    }
+    // 輸入框翻譯也是附加功能：啟動失敗只記一行，不影響其他模組與 bootOk
+    try {
+      inp = startInput(diag, host);
+      if (sitePlayerOpen) inp.setSitePlayerOpen(true);
+    } catch (e) {
+      inp = null;
+      diag('inp-error', { where: 'start', message: errMsg(e) });
     }
   }
 
@@ -5468,7 +5788,7 @@ function startWebpage(diag, loaderHost) {
     if (WEB_SKIP_CODE.has(tag)) return 'code';
     if (WEB_SKIP_FORM.has(tag)) return 'form';
     const id = el.id;
-    if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === 'dv-web-player') return 'own';
+    if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === 'dv-web-player') return 'own';
     const ce = attrOfEl(el, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return 'editable';
     const role = String(attrOfEl(el, 'role') || '').toLowerCase();
@@ -6047,7 +6367,7 @@ function startWebpage(diag, loaderHost) {
   }
 
   function isOwnNode(n) {
-    return !!n && n.nodeType === 1 && (attrOfEl(n, 'data-imt-tr') !== null || n.id === BALL_ID || n.id === WEB_STYLE_ID || n.id === SELECTION_HOST_ID);
+    return !!n && n.nodeType === 1 && (attrOfEl(n, 'data-imt-tr') !== null || n.id === BALL_ID || n.id === WEB_STYLE_ID || n.id === SELECTION_HOST_ID || n.id === INPUT_HOST_ID);
   }
 
   function onMutations(records) {
@@ -6831,7 +7151,7 @@ function startSelection(diag, loaderHost) {
       if (role === 'textbox' || role === 'combobox') return 'editable';
       if (attrOfEl(n, 'data-imt-tr') !== null) return 'own';
       const id = n.id;
-      if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === 'dv-web-player') return 'own';
+      if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === 'dv-web-player') return 'own';
       n = parentOf(n);
     }
     return '';
@@ -6878,7 +7198,7 @@ function startSelection(diag, loaderHost) {
     if (tag === 'RT' || tag === 'RP' || WEB_SKIP_MEDIA.has(tag) || WEB_SKIP_FORM.has(tag)) return true;
     if (attrOfEl(n, 'data-imt-tr') !== null) return true;
     const id = n.id;
-    if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID) return true;
+    if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID) return true;
     const ce = attrOfEl(n, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return true;
     const role = String(attrOfEl(n, 'role') || '').toLowerCase();
@@ -7592,6 +7912,666 @@ function startSelection(diag, loaderHost) {
     isDead: () => dead,
     phase: () => phase,
     setSitePlayerOpen: g(setSitePlayerOpen, 'sel-site-player'),
+  };
+}
+
+// ===========================================================================
+// 輸入框翻譯（輸入框打好字 → 三下空白或快捷鍵 → 換成譯文；plans/imt-lite-m5-input.md 第 2 批、Claude 修訂與審查後修訂）
+// ===========================================================================
+// 閒置時只聽事件：不發請求、不讀通行碼、不排計時器、不掛任何 DOM（提示的宿主延到第一次要顯示時才掛）。
+// 按鍵當下先看設定快照（修訂 9）：功能關、網站被擋、這種觸發方式關 → 什麼都不做（不攔按鍵、不請求、不提示）；
+// 快照不知道（沒有、或是舊版腳本／舊伺服器寫的）→ 不攔按鍵，但照樣走流程。只收真按鍵（isTrusted）；組字中的按鍵不算（修訂 2）。
+// 觸發後每次都讀設定、用新設定完整重判，通過才送輸入框的文字；伺服器沒有 input 區塊（舊伺服器）→ 靜靜結束。
+// 觸發後延一拍（setTimeout 0）才取值：只接受和觸發當下相同，或後面多一個空白（輸入法擋不住的那一下）（修訂 10）。
+// 等待期間掛在這個輸入框上的 input 監聽算編輯次數（流程結束就拆）；回來時元素、網址、欄位資格、焦點、值、編輯次數都沒變才寫回，
+// 否則丟棄並提示「已取消」。不呼叫 el.focus() 搶焦點。游標在同一個輸入框裡移動不算。
+// 寫回（修訂 11）：選取範圍＋execCommand('insertText')（保留原生 Ctrl+Z）；只有它完全沒動到欄位才用原生 value setter＋input 事件，
+// 那時提示帶「復原」鈕 10 秒，這 10 秒內值還是譯文時 Ctrl+Z／Cmd+Z 也復原（修訂 4；不用 Esc）。
+// 播放器開著、全螢幕時不觸發（修訂 7，同反白翻譯）。提示用 closed shadow root 的宿主；文字一律 textContent。
+// 診斷只印事件名、長度、狀態碼、毫秒、原因；不印原文、譯文、欄位內容、網址、通行碼。
+
+const INPUT_HOST_ID = 'imt-lite-input';
+const INP_TIP_MS = 2000;                   // 一般提示（已翻譯、已取消、同語言、已復原）
+const INP_ERROR_MS = 4000;                 // 錯誤提示
+const INP_UNDO_MS = 10000;                 // 備援寫回後可復原的時限
+const INP_HOST_READD_MAX = 3;              // 宿主被網頁移除時最多補回幾次
+const INP_OK_KEYS = new Set(['inpLoading', 'inpDone', 'inpDoneUndo', 'inpUndone', 'inpSameLang']);   // 其餘提示鍵用錯誤樣式
+
+const INP_CSS = [
+  '.tip{position:fixed;box-sizing:border-box;display:none;align-items:center;gap:8px;max-width:360px;padding:6px 10px;border-radius:6px;'
+    + 'background:rgba(32,32,32,.92);color:#fff;font:400 13px/1.4 "Segoe UI",system-ui,sans-serif;letter-spacing:normal;text-align:left;'
+    + 'white-space:normal;overflow-wrap:anywhere;box-shadow:0 2px 8px rgba(0,0,0,.3);pointer-events:auto;}',
+  '.tip.show{display:flex;}',
+  '.tip.err{background:rgba(150,30,30,.94);}',
+  '.undo{all:unset;display:none;cursor:pointer;font-size:12px;line-height:1.4;padding:1px 8px;border-radius:4px;border:1px solid rgba(255,255,255,.5);color:inherit;}',
+  '.undo.show{display:inline-block;}',
+  '.undo:hover{background:rgba(255,255,255,.12);}',
+  '.undo:focus-visible{outline:2px solid #8ab4f8;outline-offset:1px;}',
+].join('\n');
+
+function startInput(diag, loaderHost) {
+  // ---- document-start 先留住會用到的內建函式（網頁的程式之後才執行，改不到這些參照）----
+  const sendXhr = GM_xmlhttpRequest;
+  const getStored = GM_getValue;
+  const putStored = GM_setValue;
+  const toJson = JSON.stringify;
+  const fromJson = JSON.parse;
+  const bareObject = Object.create;
+  const noProto = () => bareObject(null);
+  const readStored = (k, d) => { try { return getStored(k, d); } catch (_) { return d; } };
+  const writeStored = (k, v) => { try { putStored(k, v); return true; } catch (_) { return false; } };
+  const parseSafe = (text) => { try { return fromJson(text); } catch (_) { return undefined; } };
+  const win = window;
+  const doc = document;
+  const execCmd = typeof doc.execCommand === 'function' ? doc.execCommand : null;
+  const EventCtor = typeof Event === 'function' ? Event : null;
+  const setterOf = (proto) => {
+    try {
+      const d = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+      return d && typeof d.set === 'function' ? d.set : null;
+    } catch (_) { return null; }
+  };
+  const setInputValue = setterOf(typeof HTMLInputElement === 'function' ? HTMLInputElement.prototype : null);
+  const setAreaValue = setterOf(typeof HTMLTextAreaElement === 'function' ? HTMLTextAreaElement.prototype : null);
+  const nowMs = () => performance.now();
+
+  // ---- 狀態 ----
+  let cacheView = inputCacheView(readStored(SETTINGS_CACHE_KEY, ''));   // 提示語言用；按鍵當下會重讀
+  let dead = false;
+  let sitePlayerOpen = false;
+  let composing = false;             // compositionstart～compositionend
+  const seenPasswords = new WeakSet();   // 曾經是密碼框的欄位（「顯示密碼」把 type 改成 text 之後仍不碰）
+  let spaceEl = null;                // 三下空白：目前累計的輸入框、次數、上一下的時間
+  let spaceCount = 0;
+  let spaceAt = 0;
+  let seq = 0;
+  let job = null;                    // 進行中的一次翻譯（同時只有一個）
+  let undoRec = null;                // 備援寫回後的復原紀錄 { el, before, after, until }
+  let tipTimer = null;
+  const listeners = [];
+  // 宿主（第一次要顯示提示時才建）
+  let host = null;
+  let tipEl = null;
+  let msgEl = null;
+  let undoBtn = null;
+  let hostReadds = 0;
+
+  function uiLang() { return pickUiLang(cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
+
+  // 例外一律收在這裡：記一行、拿掉自己的東西、輸入框翻譯停到重新整理（不影響字幕、網頁翻譯、反白翻譯與載入器）
+  function g(fn, label) {
+    return function guarded(...args) {
+      if (dead) return undefined;
+      try {
+        return fn.apply(this, args);
+      } catch (e) {
+        crash(label, e);
+        return undefined;
+      }
+    };
+  }
+
+  function crash(label, e) {
+    if (dead) return;
+    diag('inp-error', { where: label || null, message: errMsg(e) });
+    dead = true;
+    seq++;
+    if (job) endJob(job);
+    undoRec = null;
+    if (tipTimer !== null) clearTimeout(tipTimer);
+    tipTimer = null;
+    for (const [target, type, fn, opts] of listeners.splice(0)) {
+      try { target.removeEventListener(type, fn, opts); } catch (_) { /* 忽略 */ }
+    }
+    try { if (host) host.remove(); } catch (_) { /* 忽略 */ }
+    host = null;
+  }
+
+  function listen(target, type, fn, opts) {
+    const h = g(fn, `inp-${type}`);
+    target.addEventListener(type, h, opts);
+    listeners.push([target, type, h, opts]);
+  }
+
+  // ---- 請求：選項物件與標頭用無原型物件；通行碼送出當下才讀、不留（與反白翻譯的 selRequest 同一套寫法）----
+  function inpRequest(method, path, body, timeoutMs, cb) {
+    let finished = false;
+    const done = g((r) => {
+      if (finished) return;
+      finished = true;
+      cb(r);
+    }, 'inp-request');
+    const origin = pairedOrigin();
+    if (!isAllowedServerOrigin(origin)) {
+      done({ status: 0, failure: 'network' });
+      return null;
+    }
+    const headers = noProto();
+    headers['X-Token'] = readCredential();
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const opts = noProto();
+    opts.method = method;
+    opts.url = origin + path;
+    opts.headers = headers;
+    if (body !== undefined) opts.data = toJson(body);
+    opts.timeout = timeoutMs;
+    opts.anonymous = true;
+    opts.onload = (r) => done({ status: r && r.status, json: parseSafe(r && r.responseText) });
+    opts.onerror = () => done({ status: 0, failure: 'network' });
+    opts.ontimeout = () => done({ status: 0, failure: 'timeout' });
+    opts.onabort = () => done({ status: 0, failure: 'abort' });
+    try {
+      return sendXhr(opts);
+    } catch (_) {
+      done({ status: 0, failure: 'network' });
+      return null;
+    }
+  }
+
+  // ---- 欄位 ----
+  // 按鍵的真正目標：window 捕獲階段的 e.target 在 open shadow root 裡會被換成宿主，所以取 composedPath()[0]（修訂 1）。
+  // closed shadow root 裡的輸入框拿不到（path[0] 是宿主），視為不合格
+  function targetOf(e) {
+    try {
+      if (typeof e.composedPath === 'function') {
+        const p = e.composedPath();
+        if (p && p.length && p[0]) return p[0];
+      }
+    } catch (_) { /* 退回 target */ }
+    return e.target || null;
+  }
+
+  // 目前的焦點：沿著 open shadow root 一路往裡取 activeElement
+  function deepActive() {
+    let a = doc.activeElement || null;
+    for (let depth = 0; a && depth < 32; depth++) {
+      const r = a.shadowRoot;
+      if (!r || !r.activeElement) break;
+      a = r.activeElement;
+    }
+    return a;
+  }
+
+  function markPassword(el) {
+    if (!el || el.nodeType !== 1 || tagOf(el) !== 'INPUT') return;
+    const ta = String(attrOfEl(el, 'type') || '').toLowerCase();
+    const tp = String(el.type || '').toLowerCase();
+    if (ta === 'password' || tp === 'password') seenPasswords.add(el);
+  }
+
+  function formOf(el) {
+    try { if (el.form && el.form.nodeType === 1) return el.form; } catch (_) { /* 退回往上找 */ }
+    for (let n = el.parentNode, depth = 0; n && n.nodeType === 1 && depth < 64; n = n.parentNode, depth++) {
+      if (tagOf(n) === 'FORM') return n;
+    }
+    return null;
+  }
+
+  // 同一個 <form> 裡有 type=password、而且 name 或 id 和這個欄位相同（「顯示密碼」換成同名的 text 欄位）
+  function samePasswordInForm(el) {
+    const name = attrOfEl(el, 'name');
+    const id = attrOfEl(el, 'id');
+    if (!name && !id) return false;
+    const f = formOf(el);
+    if (!f) return false;
+    let list = [];
+    try { list = f.querySelectorAll('input[type="password"]') || []; } catch (_) { list = []; }
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (p === el) continue;
+      if ((name && attrOfEl(p, 'name') === name) || (id && attrOfEl(p, 'id') === id)) return true;
+    }
+    return false;
+  }
+
+  function eligible(el) {
+    if (!el || el.nodeType !== 1) return false;
+    markPassword(el);
+    return isEligibleInputMeta({
+      tag: tagOf(el),
+      typeAttr: attrOfEl(el, 'type'),
+      typeProp: tagOf(el) === 'INPUT' ? el.type : '',
+      wasPassword: seenPasswords.has(el),
+      autocomplete: attrOfEl(el, 'autocomplete'),
+      readOnly: el.readOnly === true || attrOfEl(el, 'readonly') !== null,
+      disabled: el.disabled === true || attrOfEl(el, 'disabled') !== null,
+      contentEditable: el.isContentEditable === true,
+      name: attrOfEl(el, 'name'),
+      id: attrOfEl(el, 'id'),
+      placeholder: attrOfEl(el, 'placeholder'),
+      ariaLabel: attrOfEl(el, 'aria-label'),
+      samePasswordName: samePasswordInForm(el),
+    });
+  }
+
+  // 游標收合、而且後面只剩空白（三下空白要從結尾按）
+  function caretAtEnd(el) {
+    let a = null;
+    let b = null;
+    try { a = el.selectionStart; b = el.selectionEnd; } catch (_) { return false; }
+    if (typeof a !== 'number' || a !== b) return false;
+    return /^[ \t\u3000]*$/.test(String(el.value).slice(a));
+  }
+
+  // ---- 提示宿主：一個 closed shadow root（只是樣式封裝，網頁仍能移除宿主）----
+  function ensureHost() {
+    if (host) {
+      if (host.isConnected === false && doc.documentElement) {
+        if (hostReadds >= INP_HOST_READD_MAX) return false;
+        hostReadds++;
+        doc.documentElement.appendChild(host);
+        diag('inp-host', { action: 'readd', count: hostReadds });
+      }
+      return true;
+    }
+    if (!doc.documentElement) return false;
+    const h = doc.createElement('div');
+    h.id = INPUT_HOST_ID;
+    setImportant(h, { all: 'initial' });
+    setImportant(h, {
+      position: 'fixed', top: '0', left: '0', width: '0', height: '0', margin: '0', padding: '0', border: '0',
+      display: 'block', overflow: 'visible', 'z-index': '2147483647',
+    });
+    const root = h.attachShadow({ mode: 'closed' });
+    const style = doc.createElement('style');
+    style.textContent = INP_CSS;
+    const tip = doc.createElement('div');
+    tip.className = 'tip';
+    tip.setAttribute('role', 'status');
+    const msg = doc.createElement('span');
+    msg.className = 'msg';
+    const undo = doc.createElement('button');
+    undo.className = 'undo';
+    undo.setAttribute('type', 'button');
+    tip.appendChild(msg);
+    tip.appendChild(undo);
+    root.appendChild(style);
+    root.appendChild(tip);
+    // 按下「復原」不讓輸入框失去焦點：pointerdown／mousedown 一律 preventDefault
+    undo.addEventListener('pointerdown', g(keepFocus, 'inp-keep'));
+    undo.addEventListener('mousedown', g(keepFocus, 'inp-keep'));
+    undo.addEventListener('click', g(onUndoClick, 'inp-undo-click'));
+    host = h;
+    tipEl = tip;
+    msgEl = msg;
+    undoBtn = undo;
+    doc.documentElement.appendChild(h);
+    diag('inp-host', { action: 'mount' });
+    return true;
+  }
+
+  function keepFocus(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+  }
+
+  function clearTipTimer() {
+    if (tipTimer !== null) clearTimeout(tipTimer);
+    tipTimer = null;
+  }
+
+  function hideTip() {
+    clearTipTimer();
+    if (tipEl) tipEl.className = 'tip';
+  }
+
+  // 在輸入框旁顯示提示（下方放不下就放上方）。ms＞0 時到時自己收；withUndo＝帶「復原」鈕（收掉時復原紀錄一起作廢）
+  function showTip(el, key, ms, withUndo) {
+    if (!ensureHost()) return;
+    clearTipTimer();
+    const lang = uiLang();
+    msgEl.textContent = t(key, lang);
+    undoBtn.textContent = t('inpUndo', lang);
+    undoBtn.className = withUndo ? 'undo show' : 'undo';
+    tipEl.style.setProperty('font-family', fontFamilyFor(langTagFor(lang)));
+    tipEl.className = INP_OK_KEYS.has(key) ? 'tip show' : 'tip show err';
+    let r = null;
+    let b = null;
+    try { r = el && typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null; } catch (_) { r = null; }
+    try { b = tipEl.getBoundingClientRect(); } catch (_) { b = null; }
+    const w = b && b.width > 0 ? b.width : 200;
+    const h = b && b.height > 0 ? b.height : 30;
+    const pos = selectionAnchorPos(r || {}, finiteOr(win.innerWidth, 0), finiteOr(win.innerHeight, 0), w, h, { gap: 4 });
+    tipEl.style.setProperty('left', `${pos.left}px`);
+    tipEl.style.setProperty('top', `${pos.top}px`);
+    if (ms > 0) {
+      tipTimer = setTimeout(g(() => {
+        tipTimer = null;
+        if (tipEl) tipEl.className = 'tip';
+        if (withUndo) undoRec = null;
+      }, 'inp-tip'), ms);
+    }
+  }
+
+  // ---- 寫入（備援與復原共用）：原生 value setter（網站包過的 setter 不經手）＋派一次 input 事件 ----
+  // composed：open shadow root 外的監聽也收得到（修訂 11）。全檔唯一一處 dispatchEvent。
+  function nativeWrite(el, v) {
+    const setter = tagOf(el) === 'TEXTAREA' ? setAreaValue : setInputValue;
+    if (setter) setter.call(el, v);
+    else el.value = v;
+    if (EventCtor) el.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }));
+  }
+
+  // ---- 一次翻譯的流程 ----
+  function endJob(j) {
+    if (job === j) job = null;
+    try { j.el.removeEventListener('input', j.onEdit, true); } catch (_) { /* 忽略 */ }
+    const h = j.inflight;
+    j.inflight = null;
+    try { if (h && typeof h.abort === 'function') h.abort(); } catch (_) { /* 忽略 */ }
+  }
+
+  function abortJob(why) {
+    if (!job) return;
+    endJob(job);
+    diag('inp-cancel', { why });
+  }
+
+  function cancel(j, why) {
+    endJob(j);
+    diag('inp-cancel', { why });
+    showTip(j.el, 'inpCancelled', INP_TIP_MS);
+  }
+
+  function clearUndo() {
+    if (!undoRec) return;
+    undoRec = null;
+    hideTip();
+  }
+
+  // 寫回前的條件（修訂 10）：元素還在、網址沒變、欄位仍合格、焦點仍在它身上、值等於延一拍後的值、編輯次數沒增加
+  function stillValid(j) {
+    return j.el.isConnected !== false && location.href === j.href && eligible(j.el)
+      && deepActive() === j.el && String(j.el.value) === j.v1 && j.edits === j.editsBase;
+  }
+
+  // 按鍵已確定是觸發（三下空白的第三下／快捷鍵）：先看快照決定攔不攔，再開始流程。source：'spaces'｜'shortcut'
+  function onTrigger(e, el, source) {
+    if (!el || !eligible(el)) return;
+    if (sitePlayerOpen) { diag('inp-skip', { reason: 'player', source }); return; }
+    if (doc.fullscreenElement) { diag('inp-skip', { reason: 'fullscreen', source }); return; }
+    const v0 = String(el.value);
+    const first = parseInputText(v0, DEFAULT_INPUT.targetLang);
+    if (!first.ok && first.reason === 'empty') return;   // 沒有要翻的字（空的、只有 //）：當成一般按鍵
+    cacheView = inputCacheView(readStored(SETTINGS_CACHE_KEY, ''));   // 其他分頁可能剛改寫過：按鍵當下才讀
+    const v = cacheView;
+    if (source === 'shortcut' && !matchInputShortcut(e, v.shortcut)) return;   // 不是設定的那一組（快照不知道時是預設的 Alt+I）
+    if (v.known) {
+      const why = inputSiteReason(location.hostname, v, source);
+      if (why) { diag('inp-skip', { reason: why, source }); return; }
+    }
+    // 同一個輸入框正在翻：不重送（快捷鍵照樣攔，免得打出字母把翻譯中的文字改掉）
+    if (job && job.el === el) {
+      if (v.known && typeof e.preventDefault === 'function') e.preventDefault();
+      diag('inp-skip', { reason: 'busy', source });
+      return;
+    }
+    if (v.known && typeof e.preventDefault === 'function') e.preventDefault();
+    begin(el, v0, source, source === 'shortcut' ? v.shortcut : null, v.known);
+  }
+
+  function begin(el, v0, source, pressed, known) {
+    if (job) {   // 另一個輸入框的翻譯：焦點已經移走，回來也會被丟棄；它的「翻譯中」提示一起收掉
+      abortJob('replaced');
+      hideTip();
+    }
+    if (undoRec) clearUndo();
+    const j = { my: ++seq, el, v0, v1: null, edits: 0, editsBase: 0, source, pressed, known, href: location.href, inflight: null, onEdit: null };
+    j.onEdit = () => { j.edits++; };   // 不看 isTrusted：網站或瀏覽器改了值都算
+    el.addEventListener('input', j.onEdit, true);
+    job = j;
+    diag('inp-trigger', { source, chars: v0.length, known });
+    callHost(loaderHost, 'notifyPlayerOpen');   // 載入器：使用者有動作了，順便查新版（外層自己節流）
+    setTimeout(g(() => afterTick(j), 'inp-tick'), 0);
+  }
+
+  // 延一拍：輸入法擋不住的那個空白已經進了輸入框（修訂 10）
+  function afterTick(j) {
+    if (job !== j) return;
+    const now = String(j.el.value);
+    if (!(now === j.v0 || now === `${j.v0} ` || now === `${j.v0}\u3000`)) { cancel(j, 'typed'); return; }
+    j.v1 = now;
+    j.editsBase = j.edits;   // 這一拍之後的編輯才算
+    if (!stillValid(j)) { cancel(j, 'changed'); return; }
+    const p = parseInputText(j.v1, DEFAULT_INPUT.targetLang);
+    if (!p.ok) {
+      endJob(j);
+      diag('inp-skip', { reason: p.reason, source: j.source });
+      if (p.reason === 'too-long') showTip(j.el, 'inpTooLong', INP_ERROR_MS);
+      return;
+    }
+    // 沒配對：快照知道有這個功能時才提示（從沒用過的網頁不跳提示）
+    if (!pairedOrigin() || readCredential() === '') {
+      endJob(j);
+      diag('inp-settings', { ok: false, status: 0, issue: 'notPaired' });
+      if (j.known) showTip(j.el, 'notPaired', INP_ERROR_MS);
+      return;
+    }
+    j.inflight = inpRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (r) => {
+      if (job !== j) return;
+      j.inflight = null;
+      const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
+      if (!out.ok) {
+        endJob(j);
+        diag('inp-settings', { ok: false, status: Number(r.status) || 0, failure: r.failure || null, issue: out.issue });
+        if (j.known) showTip(j.el, out.issue, INP_ERROR_MS);
+        return;
+      }
+      // 回應裡的 settings 含通行碼：只抽需要的欄位（白名單），原始回應不留
+      const settings = r.json.settings;
+      const v = inputSettingsView(settings);
+      cacheView = v;
+      writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
+      const why = !v.known ? 'no-input'
+        : (inputSiteReason(location.hostname, v, j.source) || (j.source === 'shortcut' && v.shortcut !== j.pressed ? 'trigger-off' : ''));
+      diag('inp-settings', { ok: true, status: r.status, pass: !why, reason: why || null });
+      if (why) { endJob(j); return; }   // 舊伺服器、剛關掉、換了快捷鍵：靜靜結束
+      if (!stillValid(j)) { cancel(j, 'changed'); return; }
+      send(j, p, v);
+    });
+  }
+
+  function send(j, p, v) {
+    const body = noProto();
+    body.text = p.text;
+    body.targetLang = p.langFromCode ? p.targetLang : v.targetLang;
+    const t0 = nowMs();
+    showTip(j.el, 'inpLoading', 0);
+    diag('inp-send', { chars: p.text.length, timeoutMs: v.timeoutMs, source: j.source, langCode: p.langFromCode, split: p.replaceStart > 0 });
+    j.inflight = inpRequest('POST', INPUT_PATH, body, v.timeoutMs, (r) => {
+      if (job !== j) return;
+      j.inflight = null;
+      const ms = Math.round(nowMs() - t0);
+      const out = inputOutcome(r);
+      if (!out.ok && out.key === null) { endJob(j); hideTip(); return; }
+      if (!stillValid(j)) {
+        diag('inp-result', { ok: out.ok, status: out.ok ? 200 : out.status, ms, dropped: 'changed' });
+        cancel(j, 'changed');
+        return;
+      }
+      if (!out.ok) {
+        endJob(j);
+        diag('inp-result', { ok: false, status: out.status, code: out.code || null, ms, issue: out.key });
+        showTip(j.el, out.key, INP_ERROR_MS);
+        return;
+      }
+      diag('inp-result', { ok: true, status: 200, ms, sameLang: out.result.sameLang });
+      if (out.result.sameLang) {
+        endJob(j);
+        showTip(j.el, 'inpSameLang', INP_TIP_MS);
+        return;
+      }
+      write(j, p, out.result.translation);
+    });
+  }
+
+  // 寫回（修訂 11）：選取 replaceStart～結尾 → insertText。回 true 或編輯次數增加（瀏覽器已插入、網站也收到了）→ 到此為止，
+  // 網站截短或改寫也不補寫。回 false／拋錯、且值仍等於延一拍後的值、編輯次數沒變 → 原生 setter＋input 事件。其他情況不補寫。
+  function write(j, p, translation) {
+    const el = j.el;
+    const expected = j.v1.slice(0, p.replaceStart) + translation;
+    const before = stripInputTrail(j.v1);
+    // 欄位有長度上限、寫進去會被截掉：兩條路徑都不寫（原文一字不動），不悄悄弄丟譯文
+    const max = el.maxLength;
+    if (Number.isInteger(max) && max >= 0 && expected.length > max) {
+      endJob(j);
+      diag('inp-write', { via: 'none', reason: 'maxlength' });
+      showTip(el, 'inpTooLongForField', INP_ERROR_MS);
+      return;
+    }
+    const editsBefore = j.edits;
+    let ok = false;
+    try {
+      el.setSelectionRange(p.replaceStart, String(el.value).length);
+      ok = !!execCmd && execCmd.call(doc, 'insertText', false, translation) === true;
+    } catch (_) {
+      ok = false;
+    }
+    const edited = j.edits !== editsBefore;
+    const unchanged = !edited && String(el.value) === j.v1;
+    endJob(j);
+    if (ok || edited) {
+      const exact = String(el.value) === expected;
+      diag('inp-write', { via: 'insertText', ok, exact });
+      // 網站自己改寫了結果：不補寫（修訂 11），但要講，不顯示一般的成功訊息
+      if (exact) showTip(el, 'inpDone', INP_TIP_MS);
+      else showTip(el, 'inpRewritten', INP_ERROR_MS);
+      return;
+    }
+    if (!unchanged) {
+      diag('inp-write', { via: 'none' });
+      hideTip();
+      return;
+    }
+    nativeWrite(el, expected);
+    undoRec = { el, before, after: String(el.value), until: nowMs() + INP_UNDO_MS };
+    diag('inp-write', { via: 'setter' });
+    showTip(el, 'inpDoneUndo', INP_UNDO_MS, true);
+  }
+
+  // ---- 復原（只在備援寫回之後的 10 秒內、值還是譯文時）----
+  function undoUsable() {
+    const u = undoRec;
+    return !!u && nowMs() <= u.until && u.el.isConnected !== false && String(u.el.value) === u.after;
+  }
+
+  function doUndo(via) {
+    const u = undoRec;
+    undoRec = null;
+    nativeWrite(u.el, u.before);
+    diag('inp-undo', { via });
+    showTip(u.el, 'inpUndone', INP_TIP_MS);
+  }
+
+  function onUndoClick(e) {
+    if (!e || e.isTrusted !== true) return;
+    if (!undoUsable()) { clearUndo(); return; }
+    doUndo('button');
+  }
+
+  // Ctrl+Z／Cmd+Z（不含 Shift、Alt）在那個輸入框上 → 攔下來復原；條件不成立就放行（交給瀏覽器原本的復原）
+  function onUndoKey(e) {
+    if (!(e.code === 'KeyZ' && (e.ctrlKey === true || e.metaKey === true) && e.shiftKey !== true && e.altKey !== true)) return false;
+    if (!undoUsable()) { clearUndo(); return false; }
+    if (targetOf(e) !== undoRec.el) return false;
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+    doUndo('key');
+    return true;
+  }
+
+  // ---- 按鍵 ----
+  function resetSpaces() {
+    spaceEl = null;
+    spaceCount = 0;
+  }
+
+  function onKeyDown(e) {
+    if (!e || e.isTrusted !== true) return;
+    if (undoRec && onUndoKey(e)) return;
+    // 組字中（輸入法選字）：不算、歸零（修訂 2；不看 keyCode 229——輸入法開著但沒在組字時空白鍵也可能是 229）
+    if (e.isComposing === true || composing) { resetSpaces(); return; }
+    const el = targetOf(e);
+    if (e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar') { onSpace(e, el); return; }
+    resetSpaces();
+    if (e.repeat === true) return;
+    for (const s of INPUT_SHORTCUTS) {
+      if (matchInputShortcut(e, s)) { onTrigger(e, el, 'shortcut'); return; }
+    }
+  }
+
+  // 三下空白：同一個合格輸入框、游標在結尾、沒有修飾鍵、不是按住重複，相鄰兩下相隔 ≤ 300ms（看事件時間，不排計時器）
+  function onSpace(e, el) {
+    if (e.repeat === true || e.altKey === true || e.ctrlKey === true || e.metaKey === true || e.shiftKey === true) { resetSpaces(); return; }
+    if (!el || !eligible(el) || !caretAtEnd(el)) { resetSpaces(); return; }
+    const at = Number.isFinite(e.timeStamp) ? e.timeStamp : nowMs();
+    if (el !== spaceEl || spaceCount === 0 || at < spaceAt || at - spaceAt > INPUT_SPACE_GAP_MS) {
+      spaceEl = el;
+      spaceCount = 1;
+      spaceAt = at;
+      return;
+    }
+    spaceCount++;
+    spaceAt = at;
+    if (spaceCount < 3) return;
+    resetSpaces();
+    onTrigger(e, el, 'spaces');
+  }
+
+  function onCompositionStart() {
+    composing = true;
+    resetSpaces();
+  }
+
+  function onCompositionEnd() {
+    composing = false;
+  }
+
+  function onFocusIn(e) {
+    if (!e) return;
+    markPassword(targetOf(e));
+  }
+
+  function onPointerDown(e) {
+    if (!e || e.isTrusted !== true) return;
+    resetSpaces();
+  }
+
+  function onFullscreen() {
+    if (!doc.fullscreenElement) return;
+    abortJob('fullscreen');
+    undoRec = null;
+    hideTip();
+  }
+
+  function setSitePlayerOpen(open) {
+    sitePlayerOpen = open === true;
+    if (!sitePlayerOpen) return;
+    abortJob('player');
+    undoRec = null;
+    hideTip();
+  }
+
+  // 頁面原本就有的密碼框：DOM 載好時掃一次記下來（之後聚焦／按鍵時看到 type=password 也會記）
+  function scanPasswords() {
+    let list = [];
+    try { list = doc.querySelectorAll('input[type="password"]') || []; } catch (_) { list = []; }
+    for (let i = 0; i < list.length; i++) seenPasswords.add(list[i]);
+  }
+
+  // ---- 啟動（閒置）：只讀快照、聽事件 ----
+  diag('inp-init', { known: cacheView.known, reason: cacheView.known ? inputSiteReason(location.hostname, cacheView) : null });
+  listen(win, 'keydown', onKeyDown, true);
+  listen(win, 'compositionstart', onCompositionStart, true);
+  listen(win, 'compositionend', onCompositionEnd, true);
+  listen(win, 'focusin', onFocusIn, true);
+  listen(win, 'pointerdown', onPointerDown, true);
+  listen(doc, 'fullscreenchange', onFullscreen);
+  if (doc.readyState === 'loading') listen(doc, 'DOMContentLoaded', scanPasswords);
+  else scanPasswords();
+
+  return {
+    isDead: () => dead,
+    busy: () => !!job,
+    setSitePlayerOpen: g(setSitePlayerOpen, 'inp-site-player'),
   };
 }
 
