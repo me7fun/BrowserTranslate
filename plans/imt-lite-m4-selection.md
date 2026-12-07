@@ -67,7 +67,7 @@
 3. **實作反白翻譯核心模組（`imt-lite/selection.js`）**
    - 沿用 `imt-lite/webpage.js` 與 `imt-lite/subtitles.js` 慣例（僅單向引用 `cache.js`、`claude.js`、`security.js`、`subtitles.js` 的 `LANG_NAMES`/`ts`/`formatUsage`/`settleEntry`/`safeJson`/`normalizeTargetLang`）。
    - **常數與輸入驗證（`validateSelectionRequest(body)`）**：
-     - `TASK = 'selection'`、`PROMPT_VERSION = 'selection-v1'`、`MAX_TEXT_CHARS = 2000`、`MAX_CONTEXT_CHARS = 600`、`MAX_SENSES = 3`、`MAX_TRANSLATION_CHARS = 8000`、`MAX_READING_CHARS = 200`、`MAX_POS_CHARS = 40`、`MAX_MEANING_CHARS = 200`。
+     - `TASK = 'selection'`、`PROMPT_VERSION = 'selection-v1'`、`MAX_TEXT_CHARS = 2000`、`MAX_CONTEXT_CHARS = 600`、`MAX_SENSES = 3`、`MAX_TRANSLATION_CHARS = 20000`、`MAX_READING_CHARS = 200`、`MAX_POS_CHARS = 40`、`MAX_MEANING_CHARS = 200`。
      - `text`：必須為字串、去空白後非空（否則 `400 INVALID_REQUEST`），長度 `> 2000` 回 `413 PAYLOAD_TOO_LARGE`。
      - `context`：選填；`undefined`/`null`/空白字串正規化為 `null`；非字串或長度 `> 600` 回 `400 INVALID_REQUEST`。
      - `targetLang`：呼叫 `normalizeTargetLang`（預設 `'zh-TW'`）；其他多餘欄位（如網址、標題）一律忽略。錯誤訊息只報欄位名與上限，不含原文。
@@ -78,7 +78,7 @@
      - 呼叫 `safeJson`（所有 `<` 轉為 `\u003c`）序列化 `{ targetLang, text, ...(context ? { context } : {}) }` 放入 `<input>...</input>`。
    - **呼叫 `runClaudeJson` 與自驗輸出（`validateSelectionOutput`）**：
      - 傳入 `env: { ...claudeOptions.env, MAX_THINKING_TOKENS: '0' }`，**刻意不傳 `jsonSchema`**（`claude.js` 的 `buildArgs` 只有在 `jsonSchema` 為真時才加 `--json-schema`；`interpretExit` 會自動 `stripFence` → `JSON.parse` → 跑 `validate`，失敗時觸發內建重試一次）。
-     - `validateSelectionOutput(data)` 嚴格驗證純物件、`kind` 為 `'word'` 或 `'text'`、無多餘鍵、`translation` 為非空字串且 ≤ 8000 字元；`kind === 'word'` 時驗證 `reading`（字串或 `null`，長度 ≤ 200）與 `senses`（陣列 0–3 項，每項僅含非空字串 `pos` ≤ 40 與 `meaning` ≤ 200）；`kind === 'text'` 時拒絕多餘鍵。不靜默截斷，驗證失敗丟錯交由重試，且錯誤訊息不帶模型輸出內容。
+     - `validateSelectionOutput(data)` 嚴格驗證純物件、`kind` 為 `'word'` 或 `'text'`、無多餘鍵、`translation` 為非空字串且 ≤ 20000 字元；`kind === 'word'` 時驗證 `reading`（字串或 `null`，長度 ≤ 200）與 `senses`（陣列 0–3 項，每項僅含非空字串 `pos` ≤ 40 與 `meaning` ≤ 200）；`kind === 'text'` 時拒絕多餘鍵。不靜默截斷，驗證失敗丟錯交由重試，且錯誤訊息不帶模型輸出內容。
      - 結果正規化後寫入磁碟快取；讀取快取時也先過 `validateSelectionOutput`，壞資料視同未命中。
    - **佇列插隊與進行中共用**：
      - 同快取鍵共用進行中工作（`WeakMap<queue, Map<key, entry>>`，比照 `subtitles.js`/`webpage.js`）。

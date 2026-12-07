@@ -127,7 +127,7 @@ test('驗證：上限常數；合法輸入只留 text／context／targetLang（�
   assert.equal(MAX_TEXT_CHARS, 2000);
   assert.equal(MAX_CONTEXT_CHARS, 600);
   assert.equal(MAX_SENSES, 3);
-  assert.equal(MAX_TRANSLATION_CHARS, 8000);
+  assert.equal(MAX_TRANSLATION_CHARS, 20000);
   assert.equal(MAX_READING_CHARS, 200);
   assert.equal(MAX_POS_CHARS, 40);
   assert.equal(MAX_MEANING_CHARS, 200);
@@ -228,7 +228,7 @@ test('輸出驗證：合法的 word／text 回傳正規化結果（reading 省�
   assert.deepEqual(validateSelectionOutput({ kind: 'word', translation: '蘋果', reading: null, senses: [sense(1)] }).reading, '');
   // 上限本身合法
   assert.doesNotThrow(() => validateSelectionOutput({
-    kind: 'word', translation: 't'.repeat(8000), reading: 'r'.repeat(200), senses: [{ pos: 'p'.repeat(40), meaning: 'm'.repeat(200) }],
+    kind: 'word', translation: 't'.repeat(20000), reading: 'r'.repeat(200), senses: [{ pos: 'p'.repeat(40), meaning: 'm'.repeat(200) }],
   }));
   // 回傳的是新物件
   const input = { kind: 'word', translation: 'a', reading: '', senses: [sense(1)] };
@@ -250,7 +250,7 @@ test('輸出驗證：結構不符一律丟錯（不截斷）；錯誤訊息不�
     { kind: 'text', translation: '' },
     { kind: 'text', translation: '  \n' },
     { kind: 'text', translation: 5 },
-    { kind: 'text', translation: M + 't'.repeat(8000) },
+    { kind: 'text', translation: M + 't'.repeat(20000) },
     { kind: 'text', translation: M, senses: [] },
     { kind: 'text', translation: M, reading: '' },
     { kind: 'text', translation: M, [M]: 1 },
@@ -279,10 +279,10 @@ test('輸出驗證：結構不符一律丟錯（不截斷）；錯誤訊息不�
   }
 });
 
-test('輸出驗證：譯文上限 8000 字元（text 上限 2000，日中翻英可能超過 2 倍）——kind:"text" 5000、8000 字元接受，8001 拒絕', () => {
-  assert.deepEqual(validateSelectionOutput({ kind: 'text', translation: 't'.repeat(5000) }), { kind: 'text', translation: 't'.repeat(5000) });
-  assert.doesNotThrow(() => validateSelectionOutput({ kind: 'text', translation: 't'.repeat(8000) }));
-  assert.throws(() => validateSelectionOutput({ kind: 'text', translation: 't'.repeat(8001) }), /translation 超過 8000 字元上限/);
+test('輸出驗證：譯文上限 20000 字元（text 上限 2000 的 10 倍，只擋失控的輸出；很密的中文翻成英文可能超過 8000）——kind:"text" 15000、20000 字元接受，20001 拒絕', () => {
+  assert.deepEqual(validateSelectionOutput({ kind: 'text', translation: 't'.repeat(15000) }), { kind: 'text', translation: 't'.repeat(15000) });
+  assert.doesNotThrow(() => validateSelectionOutput({ kind: 'text', translation: 't'.repeat(20000) }));
+  assert.throws(() => validateSelectionOutput({ kind: 'text', translation: 't'.repeat(20001) }), /translation 超過 20000 字元上限/);
 });
 
 // ---------------------------------------------------------------------------

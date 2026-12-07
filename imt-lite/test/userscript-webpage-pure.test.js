@@ -677,6 +677,8 @@ test('settingsCacheFrom：結果絕對沒有通行碼或像通行碼的欄位（
     webpage: { scope: 'all', token: secret, secret },
     floatingBall: { side: 'left', passcode: secret, apiKey: secret, hiddenSites: ['b.com'] },
     subtitles: { primeVideo: false },
+    selection: { enabled: false, trigger: 'hover', blockedSites: ['c.com'], translateSameLang: true, token: secret, apiKey: secret },
+    timeouts: { selection: 45 },
   };
   const c = us.settingsCacheFrom(s);
   const json = JSON.stringify(c);
@@ -692,6 +694,7 @@ test('settingsCacheFrom：結果絕對沒有通行碼或像通行碼的欄位（
     concurrency: 2,
     webpage: { ...DEFAULT_WEB_VIEW.webpage, scope: 'all' },
     floatingBall: { ...DEFAULT_WEB_VIEW.floatingBall, side: 'left', hiddenSites: ['b.com'] },
+    selection: { enabled: false, trigger: 'hover', blockedSites: ['c.com'], translateSameLang: true },
   });
   // 結果是可存的純資料（JSON 來回不變），且不和輸入共用陣列
   assert.deepEqual(JSON.parse(json), c);

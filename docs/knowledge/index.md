@@ -22,6 +22,6 @@
 | 主题 | 页数 | 子索引 | 关键字 |
 |---|---|---|---|
 | 架构 | 0 | [index-architecture.md](index-architecture.md) | 架构, architecture, 分层, 模块, 依赖, 初始化, 启动 |
-| 对接与整合 | 1 | [index-integrations.md](index-integrations.md) | api, server, 对接, 第三方, sdk, 协议, 栏位 |
+| 对接与整合 | 1 | [index-integrations.md](index-integrations.md) | api, server, 对接, 第三方, sdk, 协议, 栏位, claude-cli, 思考, 耗时 |
 | 坑与排错 | 6 | [index-pitfalls.md](index-pitfalls.md) | 坑, pitfall, bug, 根因, 排错, debug, 陷阱, 油猴, 并行, 排队, 模型输出, 后处理, 沙箱, 隔离, 载入器, 自动更新 |
 | 决策 | 0 | [index-decisions.md](index-decisions.md) | 决策, decision, 为什么, 取舍, 方案, 弃用 |

@@ -75,7 +75,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.6.2']);
+  assert.deepEqual(h.version, ['0.7.0']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -89,6 +89,39 @@ test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計�
   assert.deepEqual(h.updateURL, ['http://127.0.0.1:8787/userscript/translate.user.js']);
   // 沒有計畫以外的標頭
   assert.deepEqual(Object.keys(h).sort(), ['connect', 'downloadURL', 'grant', 'include', 'match', 'name', 'namespace', 'run-at', 'updateURL', 'version'].sort());
+});
+
+test('標頭守衛：除了 @version 那一行，標頭逐行和寫死的清單一字不差（標頭一變，新版就送不到已裝的瀏覽器）', () => {
+  const lines = SOURCE.split(/\r?\n/);
+  const start = lines.indexOf('// ==UserScript==');
+  const end = lines.indexOf('// ==/UserScript==');
+  assert.equal(start, 0, '標頭在檔案第一行');
+  assert.ok(end > start);
+  const header = lines.slice(start, end + 1);
+  const versionLines = header.filter((l) => /^\/\/ @version\b/.test(l));
+  assert.equal(versionLines.length, 1);
+  assert.match(versionLines[0], /^\/\/ @version      \d+\.\d+\.\d+$/);
+  assert.deepEqual(header.filter((l) => !/^\/\/ @version\b/.test(l)), [
+    '// ==UserScript==',
+    '// @name         imt-lite',
+    '// @namespace    imt-lite',
+    '// @match        http://*/*',
+    '// @match        https://*/*',
+    '// @include      /^http:\\/\\/127\\.0\\.0\\.1:\\d+\\/settings/',
+    '// @run-at       document-start',
+    '// @grant        GM_xmlhttpRequest',
+    '// @grant        GM_getValue',
+    '// @grant        GM_setValue',
+    '// @grant        GM_registerMenuCommand',
+    '// @grant        unsafeWindow',
+    '// @connect      127.0.0.1',
+    '// @downloadURL  http://127.0.0.1:8787/userscript/translate.user.js',
+    '// @updateURL    http://127.0.0.1:8787/userscript/translate.user.js',
+    '// ==/UserScript==',
+  ]);
+  assert.equal(header.indexOf(versionLines[0]), 3, '@version 仍在第 4 行（只改數字）');
+  // 沒有多要剪貼簿等權限（複製譯文用 navigator.clipboard／execCommand，不靠 GM）
+  assert.ok(!/GM_setClipboard|GM\.setClipboard|GM_download|GM_openInTab|GM_notification/.test(SOURCE));
 });
 
 test('標頭：放寬 @match 時沒有多要權限——@grant／@connect 清單和 0.5.0 完全相同', () => {
@@ -140,10 +173,12 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   const loader = loaderSection();
   for (const l of dyn) assert.ok(loader.includes(l), `new Function 不在載入器段：${l}`);
   assert.ok(!/setTimeout\(\s*['"`]/.test(SOURCE));
-  // 字幕層的 shadow root 是 open（主對話要用 JS 讀它驗證）；唯一的例外是懸浮球（closed，只當樣式封裝，計畫設計第 7 節）
+  // 字幕層的 shadow root 是 open（主對話要用 JS 讀它驗證）；例外是懸浮球與反白翻譯的宿主（closed，只當樣式封裝）
   const shadows = code.match(/attachShadow\(\s*\{[^}]*\}\s*\)/g) || [];
-  assert.ok(shadows.length >= 2);
-  assert.equal(shadows.filter((s) => /mode:\s*'closed'/.test(s)).length, 1, '只有懸浮球是 closed');
+  assert.ok(shadows.length >= 3);
+  assert.equal(shadows.filter((s) => /mode:\s*'closed'/.test(s)).length, 2, '只有懸浮球與反白宿主是 closed');
+  const selShadow = code.slice(code.indexOf('function startSelection'));
+  assert.equal((selShadow.match(/attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/g) || []).length, 1, '反白宿主只建一個 closed shadow root');
   for (const s of shadows) assert.match(s, /mode:\s*'(?:open|closed)'/);
   const layerShadow = code.slice(code.indexOf('function mountHost'), code.indexOf('function unmountHost'));
   assert.match(layerShadow, /attachShadow\(\s*\{\s*mode:\s*'open'\s*\}\s*\)/, '字幕層仍是 open');
@@ -157,8 +192,9 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.6\.2/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.7\.0/g) || []).length, 2);
   assert.equal((SOURCE.match(/0\.[34]\.\d/g) || []).length, 0, '舊版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.6\.\d/g) || []).length, 0, '上一版的版本字串不殘留');
   // 原本的啟動探針已併入載入器
   assert.ok(!SOURCE.includes('probeRuntime'));
 });
@@ -182,6 +218,53 @@ test('靜態（人名對照表）：常數值、對照表請求只在一處、�
   const g = diagLines.filter((l) => /diag\('glossary'/.test(l));
   assert.equal(g.length, 1);
   for (const k of ['ok', 'ms', 'count', 'xCache', 'status', 'hash']) assert.match(g[0], new RegExp(`\\b${k}\\b`), k);
+});
+
+test('靜態（反白翻譯）：診斷不印選取文字／上下文／譯文；只有一處送反白請求；整頁翻譯認得反白宿主；浮層文字都用 textContent', () => {
+  const start = SOURCE.indexOf('function startSelection');
+  const end = SOURCE.indexOf('// 分流');
+  assert.ok(start > 0 && end > start);
+  const sel = SOURCE.slice(start, end);
+  const selCode = sel.split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  // 診斷事件名都以 sel- 開頭；只能放長度（.length）、狀態、毫秒、原因鍵，不放內容
+  const diagLines = selCode.split('\n').filter((l) => /\bdiag\(/.test(l));
+  assert.ok(diagLines.length >= 8, String(diagLines.length));
+  for (const l of diagLines) {
+    assert.match(l, /diag\('sel-[a-z-]+'/, l);
+    const stripped = l.replace(/diag\('sel-[a-z-]+'/, '').replace(/[\w.]+\.length\b/g, '');
+    assert.ok(!/\b(?:text|raw|context|translation|reading|senses|meaning|resultText|value|body|settings|href|origin|json)\b/.test(stripped), l);
+    assert.ok(!/token|credential/i.test(l), l);
+  }
+  // startBrowser 裡啟動失敗的那一行也一樣
+  assert.ok(SOURCE.includes("diag('sel-error', { where: 'start', message: errMsg(e) });"));
+  // 反白請求只在一處送出、路徑常數只定義一次
+  assert.equal((selCode.match(/SELECTION_PATH/g) || []).length, 1);
+  assert.equal((SOURCE.match(/'\/translate\/selection'/g) || []).length, 1);
+  // 宿主：id、closed shadow root、all:initial
+  assert.ok(SOURCE.includes("const SELECTION_HOST_ID = 'imt-lite-selection';"));
+  assert.match(selCode, /setImportant\(h, \{ all: 'initial' \}\);/);
+  // 浮層文字：只用 textContent（全檔另有 innerHTML／outerHTML 守衛）；不解析標記
+  assert.ok(!/insertAdjacentHTML|DOMParser|createContextualFragment|\.srcdoc|document\.write/.test(SOURCE));
+  // 整頁翻譯的 skipOf／isOwnNode 認得反白宿主（不翻浮層裡的字、浮層的變動不觸發重掃）
+  const web = SOURCE.slice(SOURCE.indexOf('function startWebpage'), start);
+  const skipOf = web.slice(web.indexOf('function skipOf'), web.indexOf('function isHiddenEl'));
+  assert.match(skipOf, /id === SELECTION_HOST_ID/);
+  const own = web.slice(web.indexOf('function isOwnNode'), web.indexOf('function onMutations'));
+  assert.match(own, /n\.id === SELECTION_HOST_ID/);
+  // 請求選項與標頭用無原型物件；不包裝 history.pushState
+  assert.match(selCode, /const headers = noProto\(\);/);
+  assert.match(selCode, /const opts = noProto\(\);/);
+  assert.ok(!/pushState|replaceState/.test(selCode));
+  // 外觀：樣式自帶（深淺色跟著 prefers-color-scheme）、圖示 24px 圓形、浮層寬度上限 360px
+  const css = SOURCE.slice(SOURCE.indexOf('const SEL_CSS = ['), SOURCE.indexOf('function startSelection'));
+  assert.ok(css.includes('@media (prefers-color-scheme: dark)'));
+  assert.match(css, /\.icon\{[^}]*width:24px;height:24px;border-radius:50%/);
+  assert.ok(css.includes('max-width:${SEL_PANEL_MAX_W}px'));
+  assert.ok(SOURCE.includes('const SEL_PANEL_MAX_W = 360;'));
+  assert.ok(SOURCE.includes('const SEL_ICON_PX = 24;'));
+  // 閒置不排計時器：setTimeout 只出現在 hover 觸發一處
+  assert.equal((selCode.match(/\bsetTimeout\(/g) || []).length, 1);
+  assert.equal((selCode.match(/\bsetInterval\(|requestAnimationFrame\(/g) || []).length, 0);
 });
 
 test('isSubtitleUrl：正例與反例', () => {

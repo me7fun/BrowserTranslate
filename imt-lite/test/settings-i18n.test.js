@@ -714,7 +714,7 @@ test('懸浮球：側欄項目在「基礎功能」群組、基本設定下方�
   assert.match(page, /\shidden[\s>]/);
   assert.equal(attrOf(page, 'data-page'), 'floating-ball');
   const ALL_PAGES = run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES');
-  assert.deepEqual([...ALL_PAGES].sort(), ['floating-ball', 'general', 'models', 'server', 'subtitles']);
+  assert.deepEqual([...ALL_PAGES].sort(), ['floating-ball', 'general', 'models', 'selection', 'server', 'subtitles']);
   // route() 與 load() 藏／顯分頁時要涵蓋懸浮球分頁
   assert.match(extractFn('route'), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = p !== page; \}\);/);
   assert.match(loadSrc(), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = true; \}\);/);
@@ -758,6 +758,7 @@ test('網頁翻譯／懸浮球：renderWebpage() 依伺服器有沒有新設定�
       syncNumber: (input, v) => { numbers[input.id] = v; },
       route: () => { calls.route++; },
       ddScope: dd(), ddSide: dd(),
+      renderSelection() {}, // 反白翻譯分頁另有測試（見檔尾）
     };
     run({ fns: [...NEW_FNS, 'renderWebpage'], vars: NEW_TABLES, env }, 'renderWebpage()');
     return { nodes, switches, numbers, calls, env };
@@ -1084,7 +1085,7 @@ test('腳本版本提示：兩處都有提示元素（沿用 .imt-banner、預�
 test('腳本版本提示：renderScriptGate() 依 <html data-imt-userscript> 顯示／隱藏兩處提示並填文字；跟著 renderUserscript() 重畫（MutationObserver 與切換語言都會走到）', () => {
   function scenario(attr) {
     const nodes = {};
-    for (const id of GATE_IDS) { nodes[id] = { hidden: true }; nodes[`${id}-text`] = { textContent: '' }; }
+    for (const id of [...GATE_IDS, 'sel-us-gate']) { nodes[id] = { hidden: true }; nodes[`${id}-text`] = { textContent: '' }; }
     const env = {
       tk: tkId,
       t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k),
@@ -1199,4 +1200,307 @@ test('思考開關：三語文案——開＝照預設、關＝不思考；不�
   const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
   assert.equal(formatDetail({ path: 'subtitles.thinking', message: 'x' }),
     `${I18N['zh-TW']['field.subtitles.thinking']}：必須是布林值（true 或 false）`);
+});
+
+// ---------------------------------------------------------------------------
+// 反白翻譯（settings.selection、models.selection、timeouts.selection；舊伺服器沒有這些鍵時整個藏起來）
+// 欄位的範圍與型別以 config.js 為正本：送出的部分更新要真的過得了伺服器的驗證。
+// ---------------------------------------------------------------------------
+
+const SEL_FNS = ['selectionAvailable', 'sel'];
+const SEL_SAMPLE = { enabled: false, trigger: 'hover', blockedSites: ['x.com'], translateSameLang: true };
+const selPublic = (selection = SEL_SAMPLE) => config.toPublicSettings({ ...config.defaultConfig(), selection });
+const SEL_UI_KEYS = [
+  'nav.selection', 'task.selection', 'conn.toSelectionTitle', 'us.selGateOld', 'us.selGateNone',
+  'sel.title', 'sel.desc', 'sel.enabledTitle', 'sel.enabledDesc', 'sel.triggerTitle',
+  'sel.clickTitle', 'sel.clickDesc', 'sel.hoverTitle', 'sel.hoverDesc', 'sel.directTitle', 'sel.directDesc',
+  'sel.sameLangTitle', 'sel.sameLangDesc', 'sel.sitesTitle', 'sel.sitesDesc', 'sel.sitesEmpty',
+];
+
+test('反白翻譯：字典三語都有新鍵；每個 selection.*、models.selection、timeouts.selection 都有 field.* 與 detail.*（清單取自 config.js）', () => {
+  for (const k of SEL_UI_KEYS) {
+    for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+  }
+  const paths = [...leafPaths(config.defaultConfig().selection, 'selection'), 'models.selection', 'timeouts.selection'];
+  assert.ok(paths.includes('selection.trigger') && paths.includes('selection.blockedSites'), '葉節點清單解析可能壞了');
+  for (const p of paths) {
+    assert.ok(KEYS.includes(`field.${p}`), `缺 field.${p}`);
+    assert.ok(KEYS.includes(`detail.${p}`), `缺 detail.${p}`);
+  }
+  for (const k of ['field.selection', 'detail.selection.blockedSites[*]']) assert.ok(KEYS.includes(k), k);
+  const env = { I18N, uiLang: 'zh-TW', hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
+  const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
+  assert.equal(formatDetail({ path: 'selection.trigger', message: 'x' }), `${I18N['zh-TW']['field.selection.trigger']}：必須是可用的選項`);
+  assert.equal(formatDetail({ path: 'selection.blockedSites[2]', message: 'x' }), '不使用反白翻譯的網站：必須是非空字串，長度不可超過 256 個字元');
+  assert.equal(formatDetail({ path: 'timeouts.selection', message: 'x' }), '反白翻譯逾時：必須是 1 到 3600 之間的整數');
+  assert.equal(formatDetail({ path: 'models.selection', message: 'x' }), '反白翻譯模型：必須是可用的模型');
+});
+
+test('反白翻譯：介面文字寫明送出的是「選取的文字和它所在的段落」、什麼時候送；不出現技術名詞', () => {
+  const want = {
+    'zh-TW': { sent: [/選取的文字/, /段落/], click: /點了才/, hover: /游標停在圖示上/, direct: /一選取/, same: [/簡體/, /繁體/] },
+    en: { sent: [/selected text/, /paragraph/], click: /Only when you click/, hover: /Resting the pointer/, direct: /moment you select/, same: [/Simplified/, /Traditional/] },
+    ja: { sent: [/選択した文字/, /段落/], click: /クリックしたときだけ/, hover: /乗せるだけ/, direct: /選択した時点/, same: [/簡体字/, /繁体字/] },
+  };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    const w = want[lang];
+    for (const k of ['sel.clickDesc', 'sel.hoverDesc', 'sel.directDesc']) {
+      for (const re of w.sent) assert.match(d[k], re, `${lang} ${k} 要寫明送出選取的文字與所在段落`);
+      assert.match(d[k], /Claude/, `${lang} ${k} 要寫明送給誰`);
+    }
+    assert.match(d['sel.clickDesc'], w.click, `${lang} 點圖示：點了才送`);
+    assert.match(d['sel.hoverDesc'], w.hover, `${lang} 移到圖示上：停在圖示上就送`);
+    assert.match(d['sel.directDesc'], w.direct, `${lang} 選取後直接顯示：一選取就送`);
+    for (const re of w.same) assert.match(d['sel.sameLangDesc'], re, `${lang} 同語言說明要提簡轉繁`);
+    for (const k of SEL_UI_KEYS) {
+      assert.doesNotMatch(d[k], /trigger|hover|direct|blockedSites|translateSameLang|context|token/i, `${lang} ${k} 不寫技術名詞`);
+    }
+    for (const k of ['us.selGateOld', 'us.selGateNone']) assert.match(d[k], /0\.7\.0/, `${lang} ${k} 要寫明 0.7.0`);
+    assert.deepEqual(placeholders(d['us.selGateOld']), ['{version}'], `${lang} us.selGateOld`);
+    assert.deepEqual(placeholders(d['us.selGateNone']), [], `${lang} us.selGateNone`);
+  }
+  assert.match(I18N['zh-TW']['sel.clickTitle'], /預設/);
+  assert.match(I18N['zh-TW']['sel.sameLangDesc'], /預設關/);
+});
+
+test('反白翻譯：側欄項目在「基礎功能」群組、懸浮球下方；側欄項目與分頁一開始都是隱藏的；PAGES 不變', () => {
+  const nav = markupTag('nav-selection');
+  assert.equal(attrOf(nav, 'href'), '#selection');
+  assert.equal(attrOf(nav, 'data-page'), 'selection');
+  assert.match(nav, /\shidden[\s>]/, '側欄項目要預設隱藏，伺服器有 settings.selection 才顯示');
+  const group = markup.match(/<div class="imt-nav-group">(?:(?!<div class="imt-nav-group">)[\s\S])*?data-i18n="nav\.groupBasic"[\s\S]*?<\/div>/);
+  assert.ok(group, '找不到「基礎功能」群組');
+  const iBall = group[0].indexOf('id="nav-floating-ball"');
+  const iSel = group[0].indexOf('id="nav-selection"');
+  assert.ok(iBall >= 0 && iSel > iBall, '反白翻譯要在基礎功能群組、懸浮球的下方');
+  const page = markupTag('page-selection');
+  assert.match(page, /\shidden[\s>]/);
+  assert.equal(attrOf(page, 'data-page'), 'selection');
+  assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'server']);
+  assert.ok(run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES').includes('selection'));
+  for (const id of ['st-selection', 'st-sel-sites']) markupTag(id);
+  assert.ok(markup.includes('id="h-sel-trigger"'), '觸發方式的標題要在');
+});
+
+test('反白翻譯：舊伺服器（沒有 settings.selection）時 #selection 落在基本設定；新伺服器時可以進入，其他分頁照常', () => {
+  const { resolvePage, selectionAvailable } = run(
+    { vars: ['PAGES'], fns: ['subtitlesAvailable', ...NEW_FNS, ...SEL_FNS, 'resolvePage'] },
+    '{ resolvePage, selectionAvailable }',
+  );
+  for (const s of [null, undefined, { general: {} }, { selection: null }, { selection: [] }, { selection: 'yes' }, { selection: true }]) {
+    assert.equal(selectionAvailable(s), false, JSON.stringify(s));
+    assert.equal(resolvePage('#selection', s), 'general', JSON.stringify(s));
+  }
+  const fresh = selPublic();
+  assert.equal(selectionAvailable(fresh), true);
+  assert.equal(resolvePage('#selection', fresh), 'selection');
+  assert.equal(resolvePage('#floating-ball', fresh), 'floating-ball');
+  assert.equal(resolvePage('#models', fresh), 'models');
+  assert.equal(resolvePage('#subtitles', fresh), 'subtitles');
+  assert.equal(resolvePage('#nope', fresh), 'general');
+});
+
+// 假的單選卡片：只記 aria-checked 與 tabIndex
+function fakeRadios(values) {
+  return values.map((v) => ({ dataset: { value: v }, attrs: {}, tabIndex: -1, setAttribute(k, x) { this.attrs[k] = x; }, getAttribute(k) { return this.attrs[k]; } }));
+}
+const TRIGGER_VALUES = () => {
+  const block = markup.slice(markup.indexOf('id="sel-trigger-group"'), markup.indexOf('id="lbl-sel-same-lang"'));
+  return [...block.matchAll(/\sdata-value="([^"]*)"/g)].map((m) => m[1]);
+};
+
+test('反白翻譯：renderSelection() 依伺服器有沒有 settings.selection 藏／顯側欄與分頁（正在看這頁時轉回基本設定），新伺服器時畫上目前的值', () => {
+  function scenario(settings, page) {
+    const nodes = { 'nav-selection': { hidden: true }, 'page-selection': { hidden: false } };
+    const switches = {};
+    const calls = { route: 0 };
+    const radios = fakeRadios(TRIGGER_VALUES());
+    const env = {
+      state: { settings, page }, $: (id) => nodes[id] || { id },
+      setSwitch: (btn, on) => { switches[btn.id] = on; },
+      route: () => { calls.route++; },
+      selTriggerButtons: radios,
+    };
+    run({ fns: [...SEL_FNS, 'renderSelTrigger', 'renderSelection'], vars: ['SEL_SWITCHES'], env }, 'renderSelection()');
+    return { nodes, switches, calls, radios };
+  }
+  let r = scenario({ general: {} }, 'selection');
+  assert.equal(r.nodes['nav-selection'].hidden, true);
+  assert.equal(r.nodes['page-selection'].hidden, true);
+  assert.equal(r.calls.route, 1);
+  assert.deepEqual(r.switches, {}, '舊伺服器不碰反白翻譯欄位');
+  r = scenario({ general: {} }, 'models');
+  assert.equal(r.calls.route, 0);
+  r = scenario(selPublic(), 'general');
+  assert.equal(r.nodes['nav-selection'].hidden, false);
+  assert.equal(r.calls.route, 0);
+  assert.deepEqual(r.switches, { 'sw-sel-enabled': false, 'sw-sel-same-lang': true });
+  assert.deepEqual(r.radios.map((b) => [b.dataset.value, b.attrs['aria-checked'], b.tabIndex]), [['click', 'false', -1], ['hover', 'true', 0], ['direct', 'false', -1]]);
+  r = scenario(selPublic(config.defaultConfig().selection), 'selection');
+  assert.deepEqual(r.switches, { 'sw-sel-enabled': true, 'sw-sel-same-lang': false }, '預設：啟用、同語言不翻');
+  assert.equal(r.radios[0].attrs['aria-checked'], 'true', '預設是點圖示');
+  // renderWebpage() 最後呼叫它（存檔後與初次載入都會走到）；load() 在 route() 之前呼叫 renderWebpage()
+  assert.match(extractFn('renderWebpage'), /renderSelection\(\);\n  \}$/);
+});
+
+test('反白翻譯：模型列與逾時列預設隱藏，伺服器有 models.selection／timeouts.selection 才顯示（renderWebpage()）', () => {
+  assert.match(markupTag('scene-m-selection'), /\shidden[\s>]/);
+  assert.match(markupTag('row-to-selection'), /\shidden[\s>]/);
+  const server = HTML.slice(HTML.indexOf('id="page-server"'), HTML.indexOf('id="h-cache"'));
+  assert.ok(server.includes('id="in-to-selection"'), '逾時欄位要在伺服器頁');
+  function scenario(settings) {
+    const nodes = {};
+    const calls = { renderSelection: 0 };
+    const env = {
+      tk: tkId, state: { settings, page: 'general' },
+      $: (id) => (nodes[id] ||= { id, hidden: true }),
+      hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      mdl: (s) => (s && s.models) || {},
+      setSwitch() {}, syncNumber() {}, route() {},
+      ddScope: { setValue() {} }, ddSide: { setValue() {} },
+      renderSelection: () => { calls.renderSelection++; },
+    };
+    run({ fns: NEW_FNS.concat('renderWebpage'), vars: NEW_TABLES, env }, 'renderWebpage()');
+    return { nodes, calls };
+  }
+  let r = scenario({ general: {}, models: { webpage: 'haiku', subtitles: 'sonnet' }, timeouts: { webpage: 60, subtitles: 180 } });
+  assert.equal(r.nodes['scene-m-selection'].hidden, true);
+  assert.equal(r.nodes['row-to-selection'].hidden, true);
+  assert.equal(r.nodes['scene-m-webpage'].hidden, false, '網頁翻譯那一列照舊');
+  assert.equal(r.calls.renderSelection, 1);
+  r = scenario(selPublic());
+  assert.equal(r.nodes['scene-m-selection'].hidden, false);
+  assert.equal(r.nodes['row-to-selection'].hidden, false);
+});
+
+test('反白翻譯：開關、觸發方式、逾時、模型送出的部分更新過得了伺服器驗證（config.js），範圍與 HTML 一致', () => {
+  const { SEL_SWITCHES } = run({ fns: SEL_FNS, vars: ['SEL_SWITCHES'] }, '{ SEL_SWITCHES }');
+  const cfg = selPublic();
+  const want = { 'sw-sel-enabled': 'enabled', 'sw-sel-same-lang': 'translateSameLang' };
+  assert.deepEqual(SEL_SWITCHES.map((f) => f.id).sort(), Object.keys(want).sort());
+  for (const f of SEL_SWITCHES) {
+    assert.deepEqual(f.patch(true), { selection: { [want[f.id]]: true } }, f.id);
+    assert.ok(serverAccepts(f.patch(true)) && serverAccepts(f.patch(false)), `${f.id} 的部分更新伺服器不收`);
+    assert.equal(f.get(cfg), SEL_SAMPLE[want[f.id]], f.id);
+    assert.equal(f.get({ general: {} }), undefined, `${f.id} 在舊伺服器設定上要回 undefined、不丟例外`);
+    assert.equal(f.section, 'selection');
+    const tag = markupTag(f.id);
+    assert.equal(attrOf(tag, 'role'), 'switch', f.id);
+    assert.ok(attrOf(tag, 'aria-labelledby'), `${f.id} 沒有 aria-labelledby`);
+  }
+  assert.match(mainCode, /SEL_SWITCHES\.forEach\(bindSwitch\);/);
+
+  // 觸發方式：單選卡片的值＝config.js 的 SELECTION_TRIGGERS（順序也相同，預設的點圖示在最前面）
+  assert.deepEqual(TRIGGER_VALUES(), [...config.SELECTION_TRIGGERS]);
+  for (const v of TRIGGER_VALUES()) assert.ok(serverAccepts({ selection: { trigger: v } }), v);
+  assert.ok(!serverAccepts({ selection: { trigger: 'auto' } }), '對照組：不認得的值伺服器會拒');
+  assert.match(extractFn('selectSelTrigger'), /save\('selection', \{ selection: \{ trigger: v \} \}\);/);
+  const group = markupTag('sel-trigger-group');
+  assert.equal(attrOf(group, 'role'), 'radiogroup');
+  assert.equal(attrOf(group, 'aria-labelledby'), 'h-sel-trigger');
+
+  // 逾時：NUMBER_FIELDS 裡的一列，上下限與伺服器一致
+  const f = run({ vars: ['NUMBER_FIELDS'] }, 'NUMBER_FIELDS').find((x) => x.id === 'in-to-selection');
+  assert.ok(f, 'NUMBER_FIELDS 缺反白翻譯逾時');
+  assert.deepEqual(f.patch(45), { timeouts: { selection: 45 } });
+  assert.ok(serverAccepts(f.patch(f.min)) && serverAccepts(f.patch(f.max)));
+  assert.ok(!serverAccepts(f.patch(f.min - 1)) && !serverAccepts(f.patch(f.max + 1)));
+  assert.equal(f.get(cfg), config.defaultConfig().timeouts.selection);
+  const tag = markupTag('in-to-selection');
+  assert.equal(Number(attrOf(tag, 'min')), f.min);
+  assert.equal(Number(attrOf(tag, 'max')), f.max);
+  assert.equal(attrOf(tag, 'aria-labelledby'), 'lbl-to-selection');
+
+  // 模型：用途清單迴圈組出的部分更新
+  for (const m of config.ALLOWED_MODELS || ['haiku', 'sonnet', 'opus']) assert.ok(serverAccepts({ models: { selection: m } }), m);
+});
+
+test('不使用反白翻譯的網站：網站清單元件存到 selection.blockedSites（自己的狀態區塊），併入 renderSites()', () => {
+  const nodes = {};
+  const node = (id) => (nodes[id] ||= {
+    id, value: '', hidden: false, children: [], handlers: {},
+    addEventListener(ev, fn) { this.handlers[ev] = fn; },
+    replaceChildren() { this.children = []; }, appendChild(c) { this.children.push(c); }, focus() {},
+  });
+  const calls = { save: [], status: [] };
+  const env = {
+    $: node, state: { settings: selPublic() },
+    el: (tag, cls, text) => ({ tag, text, appendChild() {}, setAttribute() {}, addEventListener() {} }),
+    cloneTpl: () => ({}), t: (k) => k, msg: (k) => k,
+    setStatus: (section, kind) => calls.status.push([section, kind]),
+    save: (section, patchFn) => calls.save.push([section, typeof patchFn === 'function' ? patchFn() : patchFn]),
+    SITE_MAX_LEN: 256, SITE_MAX_COUNT: 500,
+  };
+  const a = mainCode.indexOf('\n  var blockedSiteList = createSiteList({');
+  assert.ok(a >= 0, '找不到 blockedSiteList');
+  const decl = mainCode.slice(a + 1, mainCode.indexOf('\n  });\n', a) + 6);
+  const names = Object.keys(env);
+  const src = [extractFn('selectionAvailable'), extractFn('sel'), extractFn('createSiteList'), decl].join('\n');
+  // eslint-disable-next-line no-new-func
+  const list = new Function(...names, `${src}\nreturn blockedSiteList;`)(...names.map((k) => env[k]));
+  list.render();
+  assert.equal(nodes['sel-site-list'].children.length, 1);
+  assert.equal(nodes['sel-site-empty'].hidden, true);
+  nodes['sel-site-input'].value = ' y.com ';
+  nodes['sel-site-add'].handlers.click();
+  assert.deepEqual(calls.save, [['sel-sites', { selection: { blockedSites: ['x.com', 'y.com'] } }]]);
+  assert.ok(serverAccepts(calls.save[0][1]));
+  nodes['sel-site-input'].value = 'x.com';
+  nodes['sel-site-add'].handlers.click();
+  assert.deepEqual(calls.status, [['sel-sites', 'error']], '重複的網站提示在自己的區塊');
+  // 舊伺服器：清單是空的、不丟例外
+  env.state.settings = { general: {} };
+  list.render();
+  assert.equal(nodes['sel-site-empty'].hidden, false);
+  assert.match(extractFn('renderSites'), /disabledSiteList\.render\(\);\s*hiddenSiteList\.render\(\);\s*blockedSiteList\.render\(\);/);
+});
+
+test('反白翻譯的版本提示：< 0.7.0 顯示太舊、偵測不到顯示沒裝、>= 0.7.0 隱藏；網頁翻譯與懸浮球的 0.6.0 提示不變', () => {
+  const gate = run({ fns: ['validScriptVersion', 'compareVersions', 'scriptGateNotice'], env: { tk: tkId } }, 'scriptGateNotice');
+  const SEL = { min: '0.7.0', oldKey: 'us.selGateOld', noneKey: 'us.selGateNone' };
+  for (const old of ['0.6.9', '0_6_2', '0.5.0', '0.6.10']) {
+    assert.deepEqual(gate(old, SEL), { key: 'us.selGateOld', vars: { version: old.replace(/_/g, '.') } }, old);
+  }
+  for (const ok of ['0.7.0', '0_7_0', '0.7.1', '0.10.0', '1.0.0']) assert.equal(gate(ok, SEL), null, ok);
+  for (const none of ['', 'abc', null, undefined, '0.7']) assert.deepEqual(gate(none, SEL), { key: 'us.selGateNone', vars: null }, JSON.stringify(none));
+  // 一個參數＝原本的 0.6.0 行為
+  assert.equal(gate('0.6.2'), null);
+  assert.deepEqual(gate('0.5.9'), { key: 'us.gateOld', vars: { version: '0.5.9' } });
+  assert.deepEqual(gate(null), { key: 'us.gateNone', vars: null });
+  // 實際呼叫時帶的最低版本與文字
+  assert.match(extractFn('renderScriptGate'), /scriptGateNotice\(attr, \{ min: '0\.7\.0', oldKey: tk\('us\.selGateOld'\), noneKey: tk\('us\.selGateNone'\) \}\)/);
+
+  function scenario(attr) {
+    const ids = ['wp-us-gate', 'ball-us-gate', 'sel-us-gate'];
+    const nodes = {};
+    for (const id of ids) { nodes[id] = { hidden: true }; nodes[`${id}-text`] = { textContent: '' }; }
+    const env = {
+      tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), $: (id) => nodes[id],
+      document: { documentElement: { getAttribute: (n) => (n === 'data-imt-userscript' ? attr : null) } },
+    };
+    run({ fns: ['validScriptVersion', 'compareVersions', 'scriptGateNotice', 'renderScriptGate'], env }, 'renderScriptGate()');
+    return Object.fromEntries(ids.map((id) => [id, nodes[id].hidden ? null : nodes[`${id}-text`].textContent]));
+  }
+  assert.deepEqual(scenario('0.6.2'), { 'wp-us-gate': null, 'ball-us-gate': null, 'sel-us-gate': 'us.selGateOld|{"version":"0.6.2"}' });
+  assert.deepEqual(scenario('0.5.0'), {
+    'wp-us-gate': 'us.gateOld|{"version":"0.5.0"}', 'ball-us-gate': 'us.gateOld|{"version":"0.5.0"}', 'sel-us-gate': 'us.selGateOld|{"version":"0.5.0"}',
+  });
+  assert.deepEqual(scenario(null), { 'wp-us-gate': 'us.gateNone', 'ball-us-gate': 'us.gateNone', 'sel-us-gate': 'us.selGateNone' });
+  assert.deepEqual(scenario('0.7.0'), { 'wp-us-gate': null, 'ball-us-gate': null, 'sel-us-gate': null });
+  // 只是提示：不停用、不隱藏任何欄位
+  assert.doesNotMatch(extractFn('renderScriptGate'), /disabled|page-selection|nav-selection/);
+
+  // 提示元素：沿用 .imt-banner、預設隱藏、在分頁第一張卡片之前，連結指向腳本
+  const tag = markupTag('sel-us-gate');
+  assert.match(tag, /\sclass="imt-banner"/);
+  assert.match(tag, /\shidden[\s>]/);
+  markupTag('sel-us-gate-text');
+  const block = markup.slice(markup.indexOf('id="sel-us-gate"'), markup.indexOf('</div>', markup.indexOf('id="sel-us-gate"')));
+  const link = block.match(/<a\b[^>]*>/);
+  assert.ok(link, 'sel-us-gate 裡要有安裝連結');
+  assert.equal(attrOf(link[0], 'href'), '/userscript/translate.user.js');
+  assert.equal(attrOf(link[0], 'data-i18n'), 'us.reinstall');
+  const page = HTML.slice(HTML.indexOf('id="page-selection"'));
+  assert.ok(page.indexOf('id="sel-us-gate"') < page.indexOf('class="imt-card"'), '提示要在卡片上方');
 });

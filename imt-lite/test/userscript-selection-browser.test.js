@@ -1,0 +1,1603 @@
+'use strict';
+// 反白翻譯（第四階段第 2 批）的瀏覽器段測試：在 vm 裡給假的 DOM／GM／計時器／選取範圍／事件傳遞（含 composedPath），
+// 從 bootLoader() 進入（和真的一樣：字幕、網頁翻譯、反白翻譯三個模組都會啟動），驗閒置零請求、點之前零送出、
+// 三種觸發方式、呈現與防 XSS、複製、關閉、不觸發區、錯誤狀態、競態、換頁、整頁翻譯進行中仍送得出、播放器開著。
+// 假 DOM 驗不到原生事件順序與實際版面：那些以真機為準（見計畫「審查後修訂」第 1 條）。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const SCRIPT = path.join(__dirname, '..', 'userscript', 'translate.user.js');
+const SOURCE = fs.readFileSync(SCRIPT, 'utf8');
+const us = require(SCRIPT);
+
+const ORIGIN = 'http://127.0.0.1:9123';
+const SECRET = 'cd'.repeat(32);
+const SEL_PATH = '/translate/selection';
+const HOST_ID = 'imt-lite-selection';
+
+// ---------------------------------------------------------------------------
+// 假 DOM：節點樹、屬性、classList（變動會通知）、style、事件（捕獲／冒泡、穿過 shadow root 到宿主、composedPath）
+// ---------------------------------------------------------------------------
+
+function makeTarget(obj) {
+  obj.ls = [];
+  obj.addEventListener = function add(type, fn, opts) {
+    const capture = opts === true || !!(opts && opts.capture);
+    this.ls.push({ type, fn, capture, passive: !!(opts && opts.passive) });
+  };
+  obj.removeEventListener = function rm(type, fn, opts) {
+    const capture = opts === true || !!(opts && opts.capture);
+    this.ls = this.ls.filter((l) => !(l.type === type && l.fn === fn && l.capture === capture));
+  };
+  obj.count = function count(type) { return this.ls.filter((l) => l.type === type).length; };
+  return obj;
+}
+
+function makeDom() {
+  let hook = () => {};
+  const notify = (rec) => hook(rec);
+  class Node {
+    constructor(type) { this.nodeType = type; this.parentNode = null; this.childNodes = []; makeTarget(this); }
+    get nextSibling() {
+      const p = this.parentNode;
+      if (!p) return null;
+      return p.childNodes[p.childNodes.indexOf(this) + 1] || null;
+    }
+    get isConnected() {
+      let n = this;
+      while (n) {
+        if (n.isRoot) return true;
+        n = n.parentNode || n.host || null;
+      }
+      return false;
+    }
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  }
+  class Text extends Node {
+    constructor(v) { super(3); this._v = String(v); }
+    get nodeValue() { return this._v; }
+    set nodeValue(v) { this._v = String(v); notify({ type: 'characterData', target: this, addedNodes: [], removedNodes: [] }); }
+    get data() { return this._v; }
+    get textContent() { return this._v; }
+  }
+  class ClassList {
+    constructor(owner) { this.owner = owner; this.set = new Set(); }
+    add(...c) { for (const x of c) this.set.add(x); notify({ type: 'attributes', target: this.owner, attributeName: 'class', addedNodes: [], removedNodes: [] }); }
+    remove(...c) { for (const x of c) this.set.delete(x); notify({ type: 'attributes', target: this.owner, attributeName: 'class', addedNodes: [], removedNodes: [] }); }
+    contains(c) { return this.set.has(c); }
+    toString() { return [...this.set].join(' '); }
+  }
+  class Style {
+    constructor() { this.props = {}; }
+    setProperty(k, v) { this.props[k] = String(v); }
+    getPropertyValue(k) { return this.props[k] || ''; }
+    removeProperty(k) { delete this.props[k]; }
+  }
+  class El extends Node {
+    constructor(tag) {
+      super(1);
+      this.tagName = String(tag).toUpperCase();
+      this.attrs = {};
+      this.classList = new ClassList(this);
+      this.style = new Style();
+      this.css = {};
+      this.rect = { top: 100, bottom: 120, left: 50, right: 150, width: 100, height: 20 };
+      this.shadowRoot = null;
+      this.host = null;
+      this.value = '';
+    }
+    get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
+    get id() { return this.attrs.id || ''; }
+    set id(v) { this.attrs.id = String(v); }
+    get className() { return this.classList.toString(); }
+    set className(v) { this.classList.set = new Set(String(v).split(/\s+/).filter(Boolean)); }
+    setAttribute(k, v) { if (k === 'class') this.className = v; else this.attrs[k] = String(v); }
+    getAttribute(k) {
+      if (k === 'class') return this.classList.set.size ? this.className : null;
+      return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+    }
+    removeAttribute(k) { if (k === 'class') this.classList.set.clear(); else delete this.attrs[k]; }
+    hasAttribute(k) { return this.getAttribute(k) !== null; }
+    get isContentEditable() {
+      let n = this;
+      while (n && n.nodeType === 1) {
+        const v = n.attrs.contenteditable;
+        if (v !== undefined) return v.toLowerCase() !== 'false';
+        n = n.parentNode;
+      }
+      return false;
+    }
+    insertBefore(c, ref) {
+      if (c.parentNode) c.parentNode.removeChild(c);
+      const i = ref ? this.childNodes.indexOf(ref) : -1;
+      if (i === -1) this.childNodes.push(c); else this.childNodes.splice(i, 0, c);
+      c.parentNode = this;
+      notify({ type: 'childList', target: this, addedNodes: [c], removedNodes: [] });
+      return c;
+    }
+    appendChild(c) { return this.insertBefore(c, null); }
+    removeChild(c) {
+      const i = this.childNodes.indexOf(c);
+      if (i !== -1) {
+        this.childNodes.splice(i, 1);
+        c.parentNode = null;
+        notify({ type: 'childList', target: this, addedNodes: [], removedNodes: [c] });
+      }
+      return c;
+    }
+    insertAdjacentElement(where, el) {
+      assert.equal(where, 'afterend', '假 DOM 只支援 afterend');
+      this.parentNode.insertBefore(el, this.nextSibling);
+      return el;
+    }
+    get textContent() { return this.childNodes.map((c) => c.textContent).join(''); }
+    set textContent(v) {
+      const old = this.childNodes;
+      for (const c of old) c.parentNode = null;
+      this.childNodes = [];
+      if (String(v) !== '') { const t = new Text(v); t.parentNode = this; this.childNodes.push(t); }
+      notify({ type: 'childList', target: this, addedNodes: [...this.childNodes], removedNodes: old });
+    }
+    attachShadow(opts) {
+      const r = new El('#shadow-root');
+      r.nodeType = 11;
+      r.host = this;
+      r.mode = opts.mode;
+      this.shadowRoot = opts.mode === 'open' ? r : null;
+      this._shadow = r;
+      return r;
+    }
+    select() { this.selected = true; }
+    getBoundingClientRect() { return { ...this.rect }; }
+    checkVisibility() { return this.vis !== false; }   // 測試把 vis 設成 false＝瀏覽器說看不到
+    focus(opts) { (this.focusCalls = this.focusCalls || []).push(opts); }
+    matches(sel) {
+      const m = sel.match(/^([a-z0-9]+)?(?:#([\w-]+))?((?:\.[\w-]+)*)(?:\[([\w-]+)(?:="([^"]*)")?\])?$/i);
+      if (!m) throw new Error(`假 DOM 不支援的選擇器：${sel}`);
+      if (m[1] && this.tagName !== m[1].toUpperCase()) return false;
+      if (m[2] && this.id !== m[2]) return false;
+      for (const c of (m[3] || '').split('.').filter(Boolean)) if (!this.classList.contains(c)) return false;
+      if (m[4]) {
+        const v = this.getAttribute(m[4]);
+        if (v === null || (m[5] !== undefined && v !== m[5])) return false;
+      }
+      return true;
+    }
+    *descendants() {
+      for (const c of this.childNodes) if (c.nodeType === 1) { yield c; yield* c.descendants(); }
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      for (const group of sel.split(',').map((s) => s.trim())) {
+        const parts = group.split(/\s+/);
+        for (const el of this.descendants()) {
+          if (out.includes(el) || !el.matches(parts[parts.length - 1])) continue;
+          let k = parts.length - 2;
+          let n = el.parentNode;
+          while (k >= 0 && n && n.matches) { if (n.matches(parts[k])) k--; n = n.parentNode; }
+          if (k < 0) out.push(el);
+        }
+      }
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+  const html = new El('html');
+  html.isRoot = true;
+  const head = new El('head');
+  const body = new El('body');
+  html.appendChild(head);
+  html.appendChild(body);
+  const document = makeTarget({
+    nodeType: 9, documentElement: html, head, body, readyState: 'complete', fullscreenElement: null, activeElement: body,
+    createElement: (t) => new El(t),
+    createTextNode: (v) => new Text(v),
+    getElementById: (id) => [...html.descendants()].find((e) => e.id === id) || null,
+    querySelector: (s) => html.querySelector(s),
+    querySelectorAll: (s) => html.querySelectorAll(s),
+  });
+  return { El, Text, html, head, body, document, setHook: (fn) => { hook = fn; } };
+}
+
+function builder(dom) {
+  return function h(tag, attrs, ...kids) {
+    const el = new dom.El(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (k === 'css') Object.assign(el.css, v);
+      else el.setAttribute(k, v);
+    }
+    for (const k of kids.flat()) el.appendChild(typeof k === 'string' ? new dom.Text(k) : k);
+    return el;
+  };
+}
+
+function makeClock() {
+  let id = 1;
+  const timers = new Map();
+  return {
+    timers,
+    setTimeout: (fn, ms) => { const h = id++; timers.set(h, { fn, ms: Number(ms) || 0 }); return h; },
+    clearTimeout: (h) => { timers.delete(h); },
+    runTimers(maxMs = Infinity) {
+      const list = [...timers.entries()].filter(([, t]) => t.ms <= maxMs);
+      for (const [h] of list) timers.delete(h);
+      for (const [, t] of list) t.fn();
+      return list.length;
+    },
+  };
+}
+
+const flush = () => new Promise((r) => setImmediate(r));
+async function settle(env, rounds = 6) {
+  for (let i = 0; i < rounds; i++) {
+    await flush();
+    env.clock.runTimers(250);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 假環境
+// ---------------------------------------------------------------------------
+
+const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
+const COLLAPSED = { isCollapsed: true, rangeCount: 0, toString: () => '', getRangeAt() { throw new Error('沒有範圍'); } };
+
+function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = articlePage, iframe = false, clipboard, execResult = true, pageFetch } = {}) {
+  const dom = makeDom();
+  const h = builder(dom);
+  if (page) page(h, dom);
+  const clock = makeClock();
+  const logs = [];
+  const requests = [];
+  const updates = [];
+  const reads = {};
+  const mos = [];
+  const execCalls = [];
+  const u = new URL(href);
+  const loc = { href, origin: u.origin, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
+  const env = { sel: COLLAPSED };
+  const win = makeTarget({ fetch: pageFetch, innerHeight: 800, innerWidth: 1200 });
+  win.top = iframe ? {} : win;
+  win.self = win;
+  win.open = () => null;
+  win.getSelection = () => env.sel;
+  dom.document.execCommand = (cmd) => {
+    const ta = [...(host(env) ? host(env)._shadow.descendants() : [])].find((e) => e.tagName === 'TEXTAREA') || null;
+    execCalls.push({ cmd, value: ta ? ta.value : null, selected: !!(ta && ta.selected), inShadow: !!ta });
+    return execResult;
+  };
+  const isInside = (n, root) => { while (n) { if (n === root) return true; n = n.parentNode || n.host || null; } return false; };
+  class MO {
+    constructor(cb) { this.cb = cb; this.targets = []; mos.push(this); }
+    observe(target, opts) { this.targets.push({ target, opts }); }
+    disconnect() { this.targets = []; }
+  }
+  dom.setHook((rec) => {
+    for (const o of mos) {
+      for (const { target, opts } of o.targets) {
+        const inScope = rec.target === target || (opts.subtree && isInside(rec.target, target));
+        if (!inScope) continue;
+        if (rec.type === 'childList' && !opts.childList) continue;
+        if (rec.type === 'characterData' && !opts.characterData) continue;
+        if (rec.type === 'attributes' && (!opts.attributes || (opts.attributeFilter && !opts.attributeFilter.includes(rec.attributeName)))) continue;
+        queueMicrotask(() => { if (o.targets.length) o.cb([rec]); });
+        break;
+      }
+    }
+  });
+  class IO {
+    constructor(cb) { this.cb = cb; this.els = new Set(); }
+    observe(el) { this.els.add(el); }
+    unobserve(el) { this.els.delete(el); }
+    disconnect() { this.els.clear(); }
+  }
+  const ctx = {
+    console: { info: (...a) => logs.push(a), log: () => {}, warn: () => {}, error: () => {} },
+    performance, URL, Response, TextDecoder, TextEncoder, Promise, Math, JSON,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame: () => {},
+    MutationObserver: MO,
+    IntersectionObserver: IO,
+    Element: dom.El,
+    ResizeObserver: class { observe() {} disconnect() {} },
+    getComputedStyle: (el) => ({
+      display: (el.css && el.css.display) || 'block', visibility: (el.css && el.css.visibility) || 'visible',
+      contentVisibility: (el.css && el.css.contentVisibility) || 'visible',
+      fontSize: '16px', lineHeight: '24px',
+    }),
+    location: loc,
+    navigator: { language: 'en-US', ...(clipboard ? { clipboard } : {}) },
+    document: dom.document,
+    window: win,
+    fetch: pageFetch,
+    queueMicrotask,
+  };
+  const gm = {
+    GM_getValue: (k, d) => { reads[k] = (reads[k] || 0) + 1; return k in gmStore ? gmStore[k] : d; },
+    GM_setValue: (k, v) => { gmStore[k] = v; },
+    GM_registerMenuCommand: () => {},
+    GM_xmlhttpRequest: (opts) => {
+      const rec = { opts, path: new URL(opts.url).pathname, aborted: false, replied: false, body: opts.data ? JSON.parse(opts.data) : undefined };
+      const ctl = { abort: () => { rec.aborted = true; if (opts.onabort) opts.onabort({}); } };
+      if (rec.path === '/userscript/latest') { updates.push(rec); return ctl; }
+      requests.push(rec);
+      return ctl;
+    },
+  };
+  vm.createContext(ctx);
+  const run = vm.runInContext(`(function (${GM_PARAMS.join(', ')}) {\n${SOURCE}\n})`, ctx, { filename: 'translate.user.js' });
+  run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, undefined);
+  const diags = () => logs.filter((a) => a[0] === '[imt-lite:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
+  const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
+  return Object.assign(env, { ctx, win, dom, h, clock, logs, by, diags, requests, updates, reads, gmStore, loc, mos, execCalls });
+}
+
+function reply(rec, status, json, headers = '') {
+  rec.replied = true;
+  rec.opts.onload({ status, responseText: JSON.stringify(json), responseHeaders: headers });
+}
+
+// 事件傳遞：路徑＝目標 → 祖先（shadow root 之後接宿主）→ document → window；先捕獲（由外往內）再冒泡
+function dispatch(env, target, type, init = {}) {
+  const p = [];
+  for (let n = target; n; n = n.parentNode || n.host || null) p.push(n);
+  if (p[p.length - 1] === env.dom.html) p.push(env.dom.document);
+  if (p[p.length - 1] === env.dom.document) p.push(env.win);
+  const ev = {
+    type, isTrusted: true, button: 0, ...init, target, defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    composedPath: () => p.slice(),
+  };
+  for (let i = p.length - 1; i >= 0; i--) for (const l of [...p[i].ls]) if (l.type === type && l.capture) l.fn(ev);
+  for (const n of p) for (const l of [...n.ls]) if (l.type === type && !l.capture) l.fn(ev);
+  return ev;
+}
+const fireDoc = (env, type, init = {}) => dispatch(env, env.dom.document, type, init);
+const fireWin = (env, type, init = {}) => dispatch(env, env.win, type, init);
+
+// 選取範圍：預設是整個元素的文字（起點、終點在它的文字節點，共同祖先是它）
+// startOffset：起點位移（不給＝undefined，和舊測試一樣）；矩形每次現量（捲動測試會改 el.rect）
+function rangeSel(env, el, { text, start, end, common, startOffset } = {}) {
+  const first = el.childNodes.find((c) => c.nodeType === 3) || el;
+  return {
+    isCollapsed: false,
+    rangeCount: 1,
+    toString: () => (text !== undefined ? text : el.textContent),
+    getRangeAt: () => ({
+      startContainer: start || first, startOffset, endContainer: end || first, commonAncestorContainer: common || el,
+      getBoundingClientRect: () => el.getBoundingClientRect(), getClientRects: () => [el.getBoundingClientRect()],
+    }),
+  };
+}
+
+// 使用者用滑鼠選取：按下（選取先收合）→ 拖曳選好 → 放開
+function mouseSelect(env, el, opts = {}) {
+  const trusted = opts.trusted !== false;
+  dispatch(env, el, 'pointerdown', { isTrusted: trusted });
+  env.sel = rangeSel(env, el, opts);
+  fireDoc(env, 'selectionchange');
+  dispatch(env, el, 'mouseup', { isTrusted: trusted });
+}
+
+function collapse(env, trusted = true) {
+  env.sel = COLLAPSED;
+  fireDoc(env, 'selectionchange', { isTrusted: trusted });
+}
+
+const host = (env) => env.dom.document.getElementById(HOST_ID);
+const part = (env, cls) => host(env)._shadow.children.find((c) => c.classList.contains(cls));
+const icon = (env) => part(env, 'icon');
+const panel = (env) => part(env, 'panel');
+const iconShown = (env) => !!host(env) && icon(env).classList.contains('show');
+const panelShown = (env) => !!host(env) && panel(env).classList.contains('show');
+const find = (root, cls) => [...root.descendants()].find((e) => e.classList.contains(cls)) || null;
+const findAll = (root, cls) => [...root.descendants()].filter((e) => e.classList.contains(cls));
+const panelBody = (env) => find(panel(env), 'body');
+const copyBtn = (env) => find(panel(env), 'copy');
+const noteText = (env) => find(panel(env), 'note').textContent;
+
+// 點圖示：真實順序 pointerdown → mousedown → mouseup → click
+function clickIcon(env, trusted = true) {
+  const i = icon(env);
+  const pd = dispatch(env, i, 'pointerdown', { isTrusted: trusted });
+  const md = dispatch(env, i, 'mousedown', { isTrusted: trusted });
+  dispatch(env, i, 'mouseup', { isTrusted: trusted });
+  dispatch(env, i, 'click', { isTrusted: trusted });
+  return { pd, md };
+}
+
+function clickCopy(env) {
+  const b = copyBtn(env);
+  const pd = dispatch(env, b, 'pointerdown');
+  const md = dispatch(env, b, 'mousedown');
+  dispatch(env, b, 'mouseup');
+  dispatch(env, b, 'click');
+  return { pd, md };
+}
+
+const live = (env, p) => env.requests.filter((r) => r.path === p && !r.replied && !r.aborted);
+const selReqs = (env) => env.requests.filter((r) => r.path === SEL_PATH);
+const settingsReqs = (env) => env.requests.filter((r) => r.path === '/api/settings');
+const lastLive = (env, p) => { const l = live(env, p); return l[l.length - 1]; };
+
+const SETTINGS = (patch = {}) => ({
+  settings: {
+    token: SECRET,
+    general: { targetLang: 'zh-TW', uiLang: 'en', displayMode: 'dual', disabledSites: [], ...(patch.general || {}) },
+    concurrency: 2,
+    timeouts: { webpage: 60, selection: 30, subtitles: 180, image: 120, live: 60, ...(patch.timeouts || {}) },
+    webpage: { scope: 'main', continuous: true, autoTranslate: false, minChars: 2, immediateChars: 4999, translateToBottom: false },
+    floatingBall: { enabled: true, side: 'right', opacity: 85, hiddenSites: [] },
+    selection: { enabled: true, trigger: 'click', blockedSites: [], translateSameLang: false, ...(patch.selection || {}) },
+  },
+  meta: {},
+});
+const paired = (extra = {}) => ({ serverOrigin: ORIGIN, token: SECRET, uiLang: 'en', ...extra });
+const cacheOf = (patch) => JSON.stringify(us.settingsCacheFrom(SETTINGS(patch).settings));
+
+const WORD = { kind: 'word', translation: '銀行', reading: 'bæŋk', senses: [{ pos: 'n.', meaning: '銀行' }, { pos: 'n.', meaning: '河岸' }, { pos: 'v.', meaning: '存錢' }, { pos: 'v.', meaning: '傾斜' }] };
+
+function articlePage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {},
+    h('p', { id: 'p1' }, 'The bank of the river was steep and muddy.'),
+    h('p', { id: 'p2' }, 'Another paragraph about something else entirely.'),
+    h('p', { id: 'zh' }, '中文段落'),
+    h('p', { id: 'kana' }, 'ありがとう'),
+    h('p', { id: 'ja', lang: 'ja' }, '勉強'),
+    h('p', { id: 'num' }, '12345'),
+    h('p', { id: 'tr', 'data-imt-tr': '1' }, 'Translated node words'),
+    h('input', { id: 'in' }),
+    h('textarea', { id: 'ta' }, 'Textarea words here'),
+    h('div', { contenteditable: 'true', id: 'ed' }, h('p', { id: 'edp' }, 'Editable words here')),
+    h('div', { id: 'dv-web-player' }, h('p', { id: 'pv' }, 'Player words here')),
+  ));
+}
+
+// 選 p1 的 bank → 點圖示 → 回設定 → 送出（回傳那筆 POST）
+async function sendBank(env, { settings = SETTINGS(), el = 'p1', text = 'bank', ...sel } = {}) {
+  mouseSelect(env, env.dom.document.getElementById(el), { text, ...sel });
+  clickIcon(env);
+  reply(lastLive(env, '/api/settings'), 200, settings);
+  await settle(env);
+  return lastLive(env, SEL_PATH);
+}
+
+function noLeak(env, ...secrets) {
+  const all = JSON.stringify(env.logs);
+  for (const s of [SECRET, ...secrets]) assert.ok(!all.includes(s), `console 洩漏：${String(s).slice(0, 20)}…`);
+}
+
+const byId = (env, id) => env.dom.document.getElementById(id);
+
+// ===========================================================================
+
+test('閒置：從 bootLoader 進入，反白模組有啟動、聽事件；0 請求、通行碼讀 0 次、沒有計時器、沒有掛宿主', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  assert.deepEqual(env.by('sel-init'), [{ trigger: 'click', reason: null, available: true }]);
+  assert.equal(host(env), null, '宿主延到第一次要顯示圖示時才掛');
+  for (const t of ['mouseup', 'keyup', 'pointerdown', 'keydown']) assert.ok(env.win.ls.some((l) => l.type === t && l.capture), t);
+  assert.equal(env.dom.document.count('selectionchange'), 1);
+  await settle(env);
+  assert.equal(env.requests.length, 0);
+  assert.equal(env.reads.token || 0, 0);
+  assert.equal(env.clock.timers.size, 0);
+  // 只有點一下（沒有選取）：什麼都不做
+  dispatch(env, byId(env, 'p1'), 'pointerdown');
+  dispatch(env, byId(env, 'p1'), 'mouseup');
+  fireDoc(env, 'selectionchange');
+  assert.equal(host(env), null);
+  assert.equal(env.requests.length, 0);
+  assert.equal(env.clock.timers.size, 0);
+});
+
+test('設定頁與 iframe：不啟動反白模組', () => {
+  const s = makeEnv({ href: 'http://127.0.0.1:9123/settings', gmStore: paired(), page: null });
+  assert.deepEqual(s.by('sel-init'), []);
+  assert.equal(s.win.count('mouseup'), 0);
+  const f = makeEnv({ gmStore: paired(), iframe: true });
+  assert.deepEqual(f.by('sel-init'), []);
+  assert.equal(f.win.count('mouseup'), 0);
+});
+
+test('click（預設）：選取只出圖示（點之前 0 請求、通行碼讀 0 次）；點圖示才讀設定、再送選取文字與段落；單字的呈現', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  assert.ok(iconShown(env), '出圖示');
+  assert.ok(!panelShown(env));
+  assert.equal(host(env).parentNode, env.dom.html, '宿主掛在 <html> 下');
+  assert.equal(host(env)._shadow.mode, 'closed');
+  assert.equal(host(env).shadowRoot, null, '外面拿不到 shadow root');
+  assert.equal(host(env).style.props.all, 'initial');
+  assert.ok(host(env)._shadow.children.some((c) => c.tagName === 'STYLE'), '樣式自帶');
+  assert.equal(icon(env).getAttribute('title'), 'Translate selection');
+  assert.deepEqual(env.by('sel-icon'), [{ chars: 4, trigger: 'click' }]);
+  await settle(env);
+  assert.equal(env.requests.length, 0, '點之前 0 請求');
+  assert.equal(env.reads.token || 0, 0, '點之前通行碼讀 0 次');
+  assert.equal(env.clock.timers.size, 0);
+
+  const { pd, md } = clickIcon(env);
+  assert.equal(pd.defaultPrevented, true, 'pointerdown 被擋（頁面選取不收合）');
+  assert.equal(md.defaultPrevented, true, 'mousedown 被擋');
+  assert.ok(panelShown(env));
+  assert.ok(!iconShown(env));
+  assert.ok(find(panelBody(env), 'loading'), '載入中');
+  assert.equal(find(panelBody(env), 'loading').textContent, 'Translating…');
+  const sr = settingsReqs(env);
+  assert.equal(sr.length, 1, '點了才讀設定');
+  assert.equal(sr[0].opts.method, 'GET');
+  assert.equal(sr[0].opts.data, undefined);
+  assert.equal(selReqs(env).length, 0, '設定回來前不送文字');
+  reply(sr[0], 200, SETTINGS());
+  await settle(env);
+
+  const reqs = selReqs(env);
+  assert.equal(reqs.length, 1);
+  const r = reqs[0];
+  assert.equal(r.opts.method, 'POST');
+  assert.equal(r.opts.url, `${ORIGIN}/translate/selection`);
+  assert.equal(Object.getPrototypeOf(r.opts), null, '選項是無原型物件');
+  assert.equal(Object.getPrototypeOf(r.opts.headers), null, '標頭是無原型物件');
+  assert.equal(r.opts.headers['X-Token'], SECRET);
+  assert.equal(r.opts.headers['Content-Type'], 'application/json');
+  assert.equal(r.opts.anonymous, true);
+  assert.equal(r.opts.timeout, 45000, '逾時＝30 秒＋15 秒');
+  assert.deepEqual(r.body, { text: 'bank', context: 'The bank of the river was steep and muddy.', targetLang: 'zh-TW' });
+  assert.ok(find(panelBody(env), 'loading'), '回來前仍是載入中');
+
+  reply(r, 200, WORD, 'X-Cache: MISS\r\n');
+  await settle(env);
+  const b = panelBody(env);
+  assert.ok(!find(b, 'loading'), '載入狀態結束');
+  const tr = find(b, 'tr');
+  assert.equal(tr.textContent, '銀行');
+  assert.equal(tr.getAttribute('lang'), 'zh-Hant-TW');
+  assert.match(tr.style.props['font-family'], /JhengHei/);
+  assert.equal(find(b, 'reading').textContent, 'bæŋk');
+  const senses = findAll(b, 'sense');
+  assert.equal(senses.length, 3, '最多 3 條');
+  assert.deepEqual(senses.map((s) => [find(s, 'pos').textContent, find(s, 'meaning').textContent]), [['n.', '銀行'], ['n.', '河岸'], ['v.', '存錢']]);
+  assert.ok(!find(panel(env), 'actions').classList.contains('off'), '有複製按鈕');
+  assert.equal(copyBtn(env).textContent, 'Copy translation');
+  assert.deepEqual(env.by('sel-result').map((d) => [d.ok, d.status, d.kind, d.cached]), [[true, 200, 'word', false]]);
+  assert.deepEqual(env.by('sel-send').map((d) => [d.chars, d.ctx, d.timeoutMs, d.source]), [[4, 42, 45000, 'click']]);
+  // 設定快照更新了（含 selection 區塊、不含通行碼）
+  const snap = JSON.parse(env.gmStore.settingsCache);
+  assert.deepEqual(snap.selection, { enabled: true, trigger: 'click', blockedSites: [], translateSameLang: false });
+  assert.ok(!env.gmStore.settingsCache.includes(SECRET));
+  noLeak(env, 'bank', 'river', '銀行', '河岸', 'bæŋk');
+});
+
+// 上下文容器（div）：可見的字、收合的 <details>、各種看不到的子樹
+function hiddenCtxPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  const noCv = h('span', {}, 'CheckVis secret. ');
+  noCv.vis = false;   // Element.prototype.checkVisibility() 回 false：瀏覽器說看不到
+  noCv.checkVisibility = () => true;   // 網頁換掉元素上的 checkVisibility：腳本用的是啟動時留住的原型方法
+  dom.body.appendChild(h('main', {},
+    h('div', { id: 'ctx' },
+      'The bank was steep. ',
+      h('details', { id: 'det' }, h('summary', {}, 'More info'), 'Loose secret. ', h('p', {}, 'Para secret.'), h('summary', {}, 'Second summary secret.')),
+      h('span', { css: { visibility: 'collapse' } }, 'Collapse secret. '),
+      h('span', { css: { contentVisibility: 'hidden' } }, 'Cv secret. '),
+      h('span', { inert: '' }, 'Inert secret. '),
+      h('span', { role: 'textbox' }, 'Textbox secret. '),
+      h('span', { role: 'combobox' }, 'Combobox secret. '),
+      noCv,
+      ' Visible tail.'),
+    h('div', { id: 'ctx2' },
+      'The bank was steep. ',
+      h('span', { hidden: '' }, 'Hidden-attr secret. '),
+      h('span', { 'aria-hidden': 'true' }, 'Aria secret. '),
+      h('span', { css: { display: 'none' } }, 'Display secret. '),
+      h('span', { css: { visibility: 'hidden' } }, 'Visibility secret. '),
+      h('script', {}, 'Script secret.'), h('style', {}, 'Style secret.'), h('template', {}, 'Template secret.'), h('noscript', {}, 'Noscript secret.'),
+      h('span', { 'data-imt-tr': '1' }, 'Own translation secret. '),
+      h('span', { id: 'imt-lite-ball' }, 'Own ball secret. '),
+      h('input', {}), h('textarea', {}, 'Textarea secret.'), h('select', {}, h('option', {}, 'Option secret.')),
+      h('span', { contenteditable: 'true' }, 'Editable secret. '),
+      ' Visible tail.'),
+  ));
+}
+
+test('上下文只收看得到的字：收合的 <details>（只算第一個 summary）、visibility:collapse、content-visibility:hidden、inert、role=textbox／combobox、checkVisibility()=false 都不收', async () => {
+  const env = makeEnv({ gmStore: paired(), page: hiddenCtxPage });
+  const r = await sendBank(env, { el: 'ctx' });
+  assert.ok(r, '有送出');
+  assert.ok(!/secret/i.test(r.body.context || ''), `上下文帶到看不到的字：${r.body.context}`);
+  assert.equal(r.body.context, 'The bank was steep. More info Visible tail.');
+  // 展開的 <details>：內文看得到，照收（其他看不到的仍不收）
+  const env2 = makeEnv({ gmStore: paired(), page: hiddenCtxPage });
+  byId(env2, 'det').setAttribute('open', '');
+  const r2 = await sendBank(env2, { el: 'ctx' });
+  // （段落擷取本來就不在區塊之間補空白，所以 summary 與內文黏在一起）
+  assert.equal(r2.body.context, 'The bank was steep. More infoLoose secret. Para secret.Second summary secret. Visible tail.');
+});
+
+test('上下文不收（既有行為的確認）：hidden、aria-hidden、display:none、visibility:hidden、script／style／template／noscript、譯文節點、腳本自己的節點、表單、可編輯區', async () => {
+  const env = makeEnv({ gmStore: paired(), page: hiddenCtxPage });
+  const r = await sendBank(env, { el: 'ctx2' });
+  assert.equal(r.body.context, 'The bank was steep. Visible tail.');
+});
+
+// 超過 600 字元、bank 出現兩次的段落：前面是河岸、後面是銀行
+const LONG_HEAD = 'The river bank was muddy. ';
+const LONG_FILL = 'filler '.repeat(120);
+const LONG_TAIL = 'I deposited money at the bank today. ';
+const LONG_MORE = 'more '.repeat(120);
+function longPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {},
+    h('p', { id: 'long' }, LONG_HEAD + LONG_FILL + LONG_TAIL + LONG_MORE),
+    h('p', { id: 'multi' }, LONG_HEAD, h('b', {}, LONG_FILL), 'I deposited money at the ', h('i', { id: 'it' }, 'bank'), ' today. ', LONG_MORE),
+    h('p', { id: 'ruby' }, LONG_HEAD, LONG_FILL, h('ruby', {}, '銀', h('rt', { id: 'rt' }, 'bank')), ' ', LONG_MORE),
+  ));
+}
+
+test('重複的詞：以選取起點的實際位置為中心截上下文（選後面那次就送後面那段）；起點找不到 → 不送上下文', async () => {
+  const want = (ctx) => {
+    assert.ok(ctx, '有上下文');
+    assert.ok(ctx.includes('money at the bank'), `上下文不是選取的那一處：${ctx.slice(0, 60)}…`);
+    assert.ok(!ctx.includes('river bank'), '帶到前面那一次（河岸）');
+  };
+  // 單一文字節點：起點是文字節點＋位移
+  const env = makeEnv({ gmStore: paired(), page: longPage });
+  const p = byId(env, 'long');
+  const r = await sendBank(env, { el: 'long', startOffset: p.textContent.lastIndexOf('bank') });
+  want(r.body.context);
+  // 多個文字節點：起點在 <i> 裡的文字節點
+  const env2 = makeEnv({ gmStore: paired(), page: longPage });
+  const it = byId(env2, 'it');
+  const r2 = await sendBank(env2, { el: 'multi', start: it.childNodes[0], startOffset: 0 });
+  want(r2.body.context);
+  // 起點是元素＋子節點索引（<i> 在 <p> 的第 3 個子節點）
+  const env3 = makeEnv({ gmStore: paired(), page: longPage });
+  const m = byId(env3, 'multi');
+  const r3 = await sendBank(env3, { el: 'multi', start: m, startOffset: m.childNodes.indexOf(byId(env3, 'it')) });
+  want(r3.body.context);
+  // 起點在不收的節點裡（<rt>）：段落文字裡找不到起點 → 不送上下文（不可退回第一次出現的位置）
+  const env4 = makeEnv({ gmStore: paired(), page: longPage });
+  const r4 = await sendBank(env4, { el: 'ruby', start: byId(env4, 'rt').childNodes[0], startOffset: 0 });
+  assert.deepEqual(Object.keys(r4.body).sort(), ['targetLang', 'text']);
+  // 短段落有起點：照送整段
+  const env5 = makeEnv({ gmStore: paired() });
+  const r5 = await sendBank(env5, { startOffset: 4 });
+  assert.equal(r5.body.context, 'The bank of the river was steep and muddy.');
+});
+
+test('句子：只顯示譯文；逾時用設定的 timeouts.selection＋15 秒；找不到選取文字時不送上下文', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  const r = await sendBank(env, { settings: SETTINGS({ timeouts: { selection: 60 } }), text: 'The bank of the river' });
+  assert.equal(r.opts.timeout, 75000);
+  reply(r, 200, { kind: 'text', translation: '河岸。' });
+  await settle(env);
+  const tr = find(panelBody(env), 'tr');
+  assert.equal(tr.className, 'tr text');
+  assert.equal(tr.textContent, '河岸。');
+  assert.equal(find(panelBody(env), 'reading'), null);
+  assert.equal(find(panelBody(env), 'senses'), null);
+  // 選取文字不在段落裡（例如跨段落選取時共同祖先算出來的段落對不上）：不送 context
+  const env2 = makeEnv({ gmStore: paired() });
+  const r2 = await sendBank(env2, { text: 'words not in this paragraph' });
+  assert.deepEqual(r2.body, { text: 'words not in this paragraph', targetLang: 'zh-TW' });
+  // 選取整段：段落就是選取文字，不送 context
+  const env3 = makeEnv({ gmStore: paired() });
+  const r3 = await sendBank(env3, { text: 'The bank of the river was steep and muddy.' });
+  assert.deepEqual(Object.keys(r3.body).sort(), ['targetLang', 'text']);
+});
+
+test('防 XSS：譯文、讀音、詞性、解釋含標記 → 只以文字出現，浮層沒有多出任何元素', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  const r = await sendBank(env);
+  const evil = '<img src=x onerror=alert(1)>';
+  reply(r, 200, { kind: 'word', translation: evil, reading: '<b>r</b>', senses: [{ pos: '<i>n</i>', meaning: '<script>alert(2)</script>' }] });
+  await settle(env);
+  const b = panelBody(env);
+  assert.equal(find(b, 'tr').textContent, evil);
+  assert.equal(find(b, 'reading').textContent, '<b>r</b>');
+  assert.equal(find(b, 'pos').textContent, '<i>n</i>');
+  assert.equal(find(b, 'meaning').textContent, '<script>alert(2)</script>');
+  const tags = [...host(env)._shadow.descendants()].map((e) => e.tagName);
+  for (const bad of ['IMG', 'B', 'I', 'SCRIPT']) assert.ok(!tags.includes(bad), bad);
+  assert.equal(find(b, 'tr').children.length, 0);
+  // 錯誤狀態也是固定訊息（伺服器的 message 不顯示）
+  const env2 = makeEnv({ gmStore: paired() });
+  const r2 = await sendBank(env2);
+  reply(r2, 502, { error: { code: 'SCHEMA_MISMATCH', message: '<img src=x onerror=alert(3)>' } });
+  await settle(env2);
+  assert.equal(find(panelBody(env2), 'err').textContent, us.t('selFailed', 'en'));
+  assert.ok(![...host(env2)._shadow.descendants()].some((e) => e.tagName === 'IMG'));
+});
+
+test('複製：先用 navigator.clipboard.writeText，成功顯示「已複製」；按鈕按下去不讓選取收合', async () => {
+  const writes = [];
+  const clipboard = { writeText: (s) => { writes.push(s); return Promise.resolve(); } };
+  const env = makeEnv({ gmStore: paired(), clipboard });
+  const r = await sendBank(env);
+  reply(r, 200, { kind: 'text', translation: '河岸的銀行' });
+  await settle(env);
+  const { pd, md } = clickCopy(env);
+  assert.equal(pd.defaultPrevented, true);
+  assert.equal(md.defaultPrevented, true);
+  assert.ok(panelShown(env), '按複製不會關浮層');
+  await settle(env);
+  assert.deepEqual(writes, ['河岸的銀行']);
+  assert.equal(noteText(env), 'Copied');
+  assert.deepEqual(env.by('sel-copy'), [{ ok: true, via: 'clipboard' }]);
+  assert.equal(env.execCalls.length, 0);
+  noLeak(env, '河岸的銀行');
+});
+
+test('複製：沒有 clipboard API 或它失敗 → shadow root 裡的隱藏 textarea＋execCommand(copy)；都失敗顯示「無法複製」', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  const r = await sendBank(env);
+  reply(r, 200, { kind: 'text', translation: '譯文一' });
+  await settle(env);
+  const bodyBefore = env.dom.body.childNodes.length;
+  clickCopy(env);
+  await settle(env);
+  assert.deepEqual(env.execCalls, [{ cmd: 'copy', value: '譯文一', selected: true, inShadow: true }]);
+  assert.ok(![...host(env)._shadow.descendants()].some((e) => e.tagName === 'TEXTAREA'), '用完就拿掉');
+  assert.equal(env.dom.body.childNodes.length, bodyBefore, '沒有動到頁面本身');
+  assert.equal(noteText(env), 'Copied');
+  assert.deepEqual(env.by('sel-copy'), [{ ok: true, via: 'execCommand' }]);
+
+  const rejecting = { writeText: () => Promise.reject(new Error('NotAllowedError')) };
+  const env2 = makeEnv({ gmStore: paired(), clipboard: rejecting, execResult: false });
+  const r2 = await sendBank(env2);
+  reply(r2, 200, { kind: 'text', translation: '譯文二' });
+  await settle(env2);
+  clickCopy(env2);
+  await settle(env2);
+  assert.equal(env2.execCalls.length, 1, 'clipboard 失敗 → 退回 execCommand');
+  assert.equal(noteText(env2), "Couldn't copy");
+  assert.deepEqual(env2.by('sel-copy'), [{ ok: false, via: 'execCommand' }]);
+});
+
+test('關閉：Esc、點外面關閉（作廢在飛的請求）；按在浮層裡不關；isTrusted=false 的 Esc 不理', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  const r = await sendBank(env);
+  reply(r, 200, WORD);
+  await settle(env);
+  // 按在浮層文字上：不關（composedPath 含宿主）
+  dispatch(env, find(panelBody(env), 'tr'), 'pointerdown');
+  dispatch(env, find(panelBody(env), 'tr'), 'mouseup');
+  assert.ok(panelShown(env));
+  fireWin(env, 'keydown', { key: 'Escape', isTrusted: false });
+  assert.ok(panelShown(env), '假的 Esc 不理');
+  fireWin(env, 'keydown', { key: 'a' });
+  assert.ok(panelShown(env));
+  fireWin(env, 'keydown', { key: 'Escape' });
+  assert.ok(!panelShown(env));
+  assert.deepEqual(env.by('sel-close').map((d) => d.why), ['esc']);
+
+  // 點外面：在飛的請求被 abort
+  const env2 = makeEnv({ gmStore: paired() });
+  const r2 = await sendBank(env2);
+  dispatch(env2, byId(env2, 'p2'), 'pointerdown');
+  assert.ok(!panelShown(env2));
+  assert.equal(r2.aborted, true);
+  assert.deepEqual(env2.by('sel-close').map((d) => d.why), ['outside']);
+  // 被作廢的請求晚到的回應：丟棄（浮層不會再出現）
+  reply(r2, 200, WORD);
+  await settle(env2);
+  assert.ok(!panelShown(env2));
+  assert.deepEqual(env2.by('sel-result'), []);
+  // 點外面的假事件不理
+  const env3 = makeEnv({ gmStore: paired() });
+  await sendBank(env3);
+  dispatch(env3, byId(env3, 'p2'), 'pointerdown', { isTrusted: false });
+  assert.ok(panelShown(env3));
+});
+
+test('選取消失：只有圖示 → 收掉；按在圖示上造成的不收；浮層開著時不收；假的 selectionchange 不理', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  assert.ok(iconShown(env));
+  collapse(env, false);
+  assert.ok(iconShown(env), '假的 selectionchange 不理');
+  // 游標按在圖示上（還沒放開）時選取變了：不收
+  dispatch(env, icon(env), 'pointerdown');
+  collapse(env);
+  assert.ok(iconShown(env));
+  dispatch(env, icon(env), 'mouseup');
+  // 選取真的沒了
+  collapse(env);
+  assert.ok(!iconShown(env));
+  assert.deepEqual(env.by('sel-close').map((d) => d.why), ['collapsed']);
+  // 浮層開著：選取消失不收
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  clickIcon(env);
+  collapse(env);
+  assert.ok(panelShown(env), '浮層開著不收');
+  assert.equal(live(env, '/api/settings').length, 1, '請求也沒被作廢');
+});
+
+test('按在圖示上、在別處放開（沒有 mouseup、沒有 click）：pointerup 就結束「按在自己身上」，之後選取消失照樣收掉圖示', () => {
+  const env = makeEnv({ gmStore: paired() });
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  const pd = dispatch(env, icon(env), 'pointerdown');
+  assert.equal(pd.defaultPrevented, true);
+  dispatch(env, byId(env, 'p2'), 'pointerup');   // pointerdown 被擋時瀏覽器可能不送相容的 mouseup
+  collapse(env);
+  assert.ok(!iconShown(env), '沒有卡在「按著」');
+  assert.equal(env.requests.length, 0);
+  // 只有 pointer 事件的點擊（pointerdown → pointerup → click，沒有 mouse 事件）也能觸發
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  dispatch(env, icon(env), 'pointerdown');
+  dispatch(env, icon(env), 'pointerup');
+  dispatch(env, icon(env), 'click');
+  assert.ok(panelShown(env));
+  assert.equal(settingsReqs(env).length, 1);
+});
+
+test('位置：圖示放在選取結尾附近、浮層放在選取下方；靠近視窗右下角時翻到上方並夾在可視範圍內', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  // 選取在 (50,100)–(150,120)：圖示在結尾右下、浮層在下方左緣對齊
+  assert.deepEqual([icon(env).style.props.left, icon(env).style.props.top], ['152px', '122px']);
+  clickIcon(env);
+  assert.deepEqual([panel(env).style.props.left, panel(env).style.props.top], ['50px', '126px']);
+  fireWin(env, 'keydown', { key: 'Escape' });
+  // 選取在右下角：下面放不下 → 上面；右邊超出 → 往左推（假 DOM 的浮層量起來是 100×20）
+  const p = byId(env, 'p2');
+  p.rect = { left: 1150, right: 1190, top: 760, bottom: 780, width: 40, height: 20 };
+  mouseSelect(env, p);
+  assert.deepEqual([icon(env).style.props.left, icon(env).style.props.top], ['1168px', '734px']);
+  clickIcon(env);
+  assert.deepEqual([panel(env).style.props.left, panel(env).style.props.top], ['1092px', '734px']);
+});
+
+test('捲動：圖示顯示期間才聽 scroll（window、capture＋passive）；捲動時用目前的選取重新定位；選取捲出可視範圍先藏、捲回來再出現；不加計時器', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  const scrollLs = () => env.win.ls.filter((l) => l.type === 'scroll');
+  assert.equal(scrollLs().length, 0, '閒置不聽 scroll');
+  const p = byId(env, 'p1');
+  mouseSelect(env, p, { text: 'bank' });
+  assert.deepEqual([icon(env).style.props.left, icon(env).style.props.top], ['152px', '122px']);
+  assert.deepEqual(scrollLs().map((l) => [l.capture, l.passive]), [[true, true]], '圖示出現時掛上');
+  // 頁面捲動：選取往下移到 300 → 圖示跟著
+  p.rect = { left: 50, right: 150, top: 300, bottom: 320, width: 100, height: 20 };
+  fireDoc(env, 'scroll');
+  assert.deepEqual([icon(env).style.props.left, icon(env).style.props.top], ['152px', '322px'], '用目前的選取重新定位');
+  assert.ok(iconShown(env));
+  // 假的 scroll 不理
+  p.rect = { left: 50, right: 150, top: 400, bottom: 420, width: 100, height: 20 };
+  fireDoc(env, 'scroll', { isTrusted: false });
+  assert.equal(icon(env).style.props.top, '322px');
+  // 選取捲出可視範圍：先藏（選取還在，不收）
+  p.rect = { left: 50, right: 150, top: -200, bottom: -180, width: 100, height: 20 };
+  fireDoc(env, 'scroll');
+  assert.ok(!iconShown(env), '選取看不到 → 圖示先藏');
+  assert.equal(scrollLs().length, 1, '還在聽（捲回來要再出現）');
+  assert.deepEqual(env.by('sel-close'), []);
+  // 捲回來：再出現
+  p.rect = { left: 50, right: 150, top: 200, bottom: 220, width: 100, height: 20 };
+  fireDoc(env, 'scroll');
+  assert.ok(iconShown(env), '捲回來再出現');
+  assert.equal(icon(env).style.props.top, '222px');
+  // 內層捲動容器的 scroll（不冒泡，capture 才收得到）也算
+  p.rect = { left: 50, right: 150, top: 500, bottom: 520, width: 100, height: 20 };
+  dispatch(env, byId(env, 'p2'), 'scroll');
+  assert.equal(icon(env).style.props.top, '522px');
+  // 藏起來之後同一個選取再放開一次滑鼠（沒有捲動）：重新定位、再出現
+  p.rect = { left: 50, right: 150, top: -200, bottom: -180, width: 100, height: 20 };
+  fireDoc(env, 'scroll');
+  assert.ok(!iconShown(env));
+  p.rect = { left: 50, right: 150, top: 500, bottom: 520, width: 100, height: 20 };
+  dispatch(env, p, 'mouseup');
+  assert.ok(iconShown(env), '同一個選取：放開滑鼠時再出現');
+  assert.equal(icon(env).style.props.top, '522px');
+  assert.equal(env.by('sel-icon').length, 1, '同一個選取不重畫（不重記 sel-icon）');
+  // 選取換成別的字（沒有 mouseup／keyup）：先藏，不把舊圖示擺到新選取旁
+  env.sel = rangeSel(env, byId(env, 'p2'));
+  fireDoc(env, 'scroll');
+  assert.ok(!iconShown(env));
+  assert.equal(env.clock.timers.size, 0, '沒有加計時器');
+  // 收掉：移除
+  collapse(env);
+  assert.equal(scrollLs().length, 0, '收掉時移除');
+  // 浮層開著：不聽
+  mouseSelect(env, p, { text: 'bank' });
+  assert.equal(scrollLs().length, 1);
+  clickIcon(env);
+  assert.equal(scrollLs().length, 0, '浮層開著不聽');
+  fireWin(env, 'keydown', { key: 'Escape' });
+  assert.equal(scrollLs().length, 0);
+});
+
+test('捲動後才點圖示：浮層用捲動後的選取位置開', () => {
+  const env = makeEnv({ gmStore: paired() });
+  const p = byId(env, 'p1');
+  mouseSelect(env, p, { text: 'bank' });
+  p.rect = { left: 50, right: 150, top: 300, bottom: 320, width: 100, height: 20 };
+  fireDoc(env, 'scroll');
+  clickIcon(env);
+  assert.deepEqual([panel(env).style.props.left, panel(env).style.props.top], ['50px', '326px']);
+});
+
+// 浮層：選 p1（矩形可指定）→ 點圖示 → 回設定；回傳那筆 POST
+async function openPanelAt(env, rect) {
+  const p = byId(env, 'p1');
+  p.rect = { ...rect, width: rect.right - rect.left, height: rect.bottom - rect.top };
+  mouseSelect(env, p, { text: 'bank' });
+  clickIcon(env);
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  return { p, r: lastLive(env, SEL_PATH) };
+}
+const panelPos = (env) => [panel(env).style.props.left, panel(env).style.props.top];
+const growPanel = (env, h) => { panel(env).rect = { left: 0, right: 100, top: 0, bottom: h, width: 100, height: h }; };
+
+test('結果變高、沒捲動：選取還在畫面上 → 用目前的選取重新擺（下面放不下就放上面，不夾成蓋住選取）', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  const { r } = await openPanelAt(env, { left: 50, right: 150, top: 600, bottom: 620 });
+  assert.deepEqual(panelPos(env), ['50px', '626px'], '載入中：放在選取下方');
+  growPanel(env, 300);
+  reply(r, 200, WORD);
+  await settle(env);
+  assert.deepEqual(panelPos(env), ['50px', '294px'], '600-6-300：放到選取上方，不是夾成 492 蓋住選取');
+  // 開在上方、結果變高：仍在選取上方
+  const env2 = makeEnv({ gmStore: paired() });
+  const o2 = await openPanelAt(env2, { left: 50, right: 150, top: 770, bottom: 790 });
+  assert.equal(panel(env2).style.props.top, '744px', '下面放不下：開在上方（770-6-20）');
+  growPanel(env2, 300);
+  reply(o2.r, 200, WORD);
+  await settle(env2);
+  assert.equal(panel(env2).style.props.top, '464px', '770-6-300');
+  // 上下都放不下：才允許重疊（夾在可視範圍內）
+  const env3 = makeEnv({ gmStore: paired() });
+  const o3 = await openPanelAt(env3, { left: 50, right: 150, top: 770, bottom: 790 });
+  growPanel(env3, 900);
+  reply(o3.r, 200, WORD);
+  await settle(env3);
+  assert.equal(panel(env3).style.props.top, '8px');
+  // 錯誤訊息也一樣（尺寸確定的那一刻）
+  const env4 = makeEnv({ gmStore: paired() });
+  const o4 = await openPanelAt(env4, { left: 50, right: 150, top: 600, bottom: 620 });
+  growPanel(env4, 300);
+  reply(o4.r, 503, { error: { code: 'QUEUE_FULL', message: 'm' } });
+  await settle(env4);
+  assert.equal(panel(env4).style.props.top, '294px');
+});
+
+test('請求進行中捲動、選取移到畫面別處且看得到 → 結果出現在選取的新位置旁（浮層開著不聽 scroll，只在結果回來時量一次）', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  const { p, r } = await openPanelAt(env, { left: 50, right: 150, top: 600, bottom: 620 });
+  assert.equal(env.win.ls.filter((l) => l.type === 'scroll').length, 0, '浮層開著不聽 scroll');
+  p.rect = { left: 300, right: 400, top: 100, bottom: 120, width: 100, height: 20 };   // 頁面捲動
+  fireDoc(env, 'scroll');
+  assert.deepEqual(panelPos(env), ['50px', '626px'], '捲動當下不跟著動');
+  growPanel(env, 300);
+  reply(r, 200, WORD);
+  await settle(env);
+  assert.deepEqual(panelPos(env), ['300px', '126px'], '結果放在選取的新位置下方');
+  // 結果一樣大也一樣
+  const env2 = makeEnv({ gmStore: paired() });
+  const o2 = await openPanelAt(env2, { left: 50, right: 150, top: 100, bottom: 120 });
+  o2.p.rect = { left: 50, right: 150, top: 400, bottom: 420, width: 100, height: 20 };
+  reply(o2.r, 200, WORD);
+  await settle(env2);
+  assert.deepEqual(panelPos(env2), ['50px', '426px']);
+});
+
+test('（回歸守衛）選取已捲出畫面或已消失、或換成別的字 → 浮層留在原位，只夾回可視範圍', async () => {
+  // 捲出畫面
+  const env = makeEnv({ gmStore: paired() });
+  const { p, r } = await openPanelAt(env, { left: 50, right: 150, top: 600, bottom: 620 });
+  p.rect = { left: 50, right: 150, top: -300, bottom: -280, width: 100, height: 20 };
+  growPanel(env, 300);
+  reply(r, 200, WORD);
+  await settle(env);
+  assert.deepEqual(panelPos(env), ['50px', '492px'], '原位 626，夾回 800-300-8');
+  // 選取消失
+  const env2 = makeEnv({ gmStore: paired() });
+  const o2 = await openPanelAt(env2, { left: 50, right: 150, top: 600, bottom: 620 });
+  collapse(env2);
+  growPanel(env2, 300);
+  reply(o2.r, 200, WORD);
+  await settle(env2);
+  assert.deepEqual(panelPos(env2), ['50px', '492px']);
+  // 一樣大、選取消失：完全不動
+  const env3 = makeEnv({ gmStore: paired() });
+  const o3 = await openPanelAt(env3, { left: 50, right: 150, top: 100, bottom: 120 });
+  collapse(env3);
+  reply(o3.r, 200, WORD);
+  await settle(env3);
+  assert.deepEqual(panelPos(env3), ['50px', '126px']);
+  // 選取換成別的字（不是原本那個選取）：當作沒了
+  const env4 = makeEnv({ gmStore: paired() });
+  const o4 = await openPanelAt(env4, { left: 50, right: 150, top: 600, bottom: 620 });
+  const p2 = byId(env4, 'p2');
+  p2.rect = { left: 300, right: 400, top: 100, bottom: 120, width: 100, height: 20 };
+  env4.sel = rangeSel(env4, p2);
+  growPanel(env4, 300);
+  reply(o4.r, 200, WORD);
+  await settle(env4);
+  assert.deepEqual(panelPos(env4), ['50px', '492px']);
+});
+
+// 收合／隱藏測試用：展開的 <details> 裡的段落
+function detailsPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', { id: 'm' },
+    h('details', { id: 'det', open: '' }, h('summary', { id: 'sum' }, 'Summary bank words'),
+      h('div', { id: 'wrap' }, h('p', { id: 'dp' }, 'The bank of the river was steep and muddy.'))),
+  ));
+}
+
+test('觸發後、送出前容器變成看不到（<details> 收合、祖先 hidden／aria-hidden／inert／display:none／visibility／content-visibility）→ 這次作廢：不送任何文字、收掉浮層', async () => {
+  const cases = [
+    ['details 收合', (env) => byId(env, 'det').removeAttribute('open')],
+    ['祖先 hidden', (env) => byId(env, 'wrap').setAttribute('hidden', '')],
+    ['祖先 aria-hidden', (env) => byId(env, 'm').setAttribute('aria-hidden', 'true')],
+    ['祖先 inert', (env) => byId(env, 'm').setAttribute('inert', '')],
+    ['祖先 display:none', (env) => { byId(env, 'wrap').css.display = 'none'; }],
+    ['祖先 visibility:hidden', (env) => { byId(env, 'm').css.visibility = 'hidden'; }],
+    ['祖先 visibility:collapse', (env) => { byId(env, 'm').css.visibility = 'collapse'; }],
+    ['祖先 content-visibility:hidden', (env) => { byId(env, 'wrap').css.contentVisibility = 'hidden'; }],
+    ['容器自己 checkVisibility()=false', (env) => { byId(env, 'dp').vis = false; }],
+  ];
+  for (const [name, hide] of cases) {
+    const env = makeEnv({ gmStore: paired(), page: detailsPage });
+    mouseSelect(env, byId(env, 'dp'), { text: 'bank' });
+    clickIcon(env);
+    hide(env);
+    reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+    await settle(env);
+    assert.equal(selReqs(env).length, 0, `${name}：不送任何文字`);
+    assert.ok(!panelShown(env) && !iconShown(env), `${name}：收掉`);
+    assert.equal(env.by('sel-close').pop().why, 'hidden', name);
+  }
+  // 選在 summary 裡、details 收合：summary 仍看得到 → 照送
+  const env = makeEnv({ gmStore: paired(), page: detailsPage });
+  mouseSelect(env, byId(env, 'sum'), { text: 'bank' });
+  clickIcon(env);
+  byId(env, 'det').removeAttribute('open');
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  assert.equal(selReqs(env).length, 1, 'summary 看得到：照送');
+  assert.equal(selReqs(env)[0].body.context, 'Summary bank words');
+  // 都看得到：照送
+  const ok = makeEnv({ gmStore: paired(), page: detailsPage });
+  mouseSelect(ok, byId(ok, 'dp'), { text: 'bank' });
+  clickIcon(ok);
+  reply(lastLive(ok, '/api/settings'), 200, SETTINGS());
+  await settle(ok);
+  assert.equal(selReqs(ok)[0].body.context, 'The bank of the river was steep and muddy.');
+});
+
+test('同一段文字換了位置（尋找下一個）：捲動／放開按鍵重新評估／selectionchange 都把存的起點更新成目前的選取，送出的是新位置的上下文', async () => {
+  const paths = [
+    ['捲動', (env) => fireDoc(env, 'scroll')],
+    ['放開按鍵重新評估', (env) => fireWin(env, 'keyup', { key: 'Shift', shiftKey: true })],
+    ['放開滑鼠重新評估', (env) => dispatch(env, byId(env, 'long'), 'mouseup')],
+    ['selectionchange', (env) => fireDoc(env, 'selectionchange')],
+  ];
+  for (const [name, act] of paths) {
+    const env = makeEnv({ gmStore: paired(), page: longPage });
+    const p = byId(env, 'long');
+    mouseSelect(env, p, { text: 'bank', startOffset: p.textContent.indexOf('bank') });
+    assert.ok(iconShown(env));
+    env.sel = rangeSel(env, p, { text: 'bank', startOffset: p.textContent.lastIndexOf('bank') });   // 尋找下一個
+    act(env);
+    assert.ok(iconShown(env), name);
+    clickIcon(env);
+    reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+    await settle(env);
+    const ctx = lastLive(env, SEL_PATH).body.context;
+    assert.ok(ctx && ctx.includes('money at the bank') && !ctx.includes('river bank'), `${name}：送的是舊位置的上下文：${String(ctx).slice(0, 50)}…`);
+  }
+});
+
+test('isTrusted=false：網頁發的假 mouseup／keyup 不出圖示、假 click 不送、假 pointerenter 不啟動 hover', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank', trusted: false });
+  assert.equal(host(env), null);
+  env.sel = rangeSel(env, byId(env, 'p1'), { text: 'bank' });
+  fireWin(env, 'keyup', { key: 'Shift', shiftKey: true, isTrusted: false });
+  assert.equal(host(env), null);
+  dispatch(env, byId(env, 'p1'), 'mouseup');
+  assert.ok(iconShown(env));
+  clickIcon(env, false);
+  await settle(env);
+  assert.equal(env.requests.length, 0, '假 click 不送');
+  assert.ok(iconShown(env));
+  const env2 = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { trigger: 'hover' } }) }) });
+  mouseSelect(env2, byId(env2, 'p1'), { text: 'bank' });
+  dispatch(env2, icon(env2), 'pointerenter', { isTrusted: false });
+  assert.equal(env2.clock.timers.size, 0);
+});
+
+test('鍵盤選取（Shift／Ctrl+A 放開）也出圖示；其他鍵不理', () => {
+  const env = makeEnv({ gmStore: paired() });
+  env.sel = rangeSel(env, byId(env, 'p1'), { text: 'bank' });
+  fireWin(env, 'keyup', { key: 'x' });
+  assert.equal(host(env), null);
+  fireWin(env, 'keyup', { key: 'ArrowRight', shiftKey: true });
+  assert.ok(iconShown(env));
+  collapse(env);
+  env.sel = rangeSel(env, byId(env, 'p2'));
+  fireWin(env, 'keyup', { key: 'a', ctrlKey: true });
+  assert.ok(iconShown(env));
+});
+
+test('鍵盤：圖示可 Tab 聚焦、有三語的可讀名稱；Enter／空白鍵觸發（同點擊、要 isTrusted、按住重複不算）；聚焦在圖示上時選取消失不收；複製鈕是原生按鈕且有焦點框', async () => {
+  for (const [lang, name] of [['en', 'Translate selection'], ['zh-TW', '翻譯選取的文字'], ['ja', '選択したテキストを翻訳']]) {
+    const e = makeEnv({ gmStore: paired({ uiLang: lang }) });
+    mouseSelect(e, byId(e, 'p1'), { text: 'bank' });
+    assert.equal(icon(e).getAttribute('aria-label'), name, lang);
+  }
+  const env = makeEnv({ gmStore: paired() });
+  env.sel = rangeSel(env, byId(env, 'p1'), { text: 'bank' });
+  fireWin(env, 'keyup', { key: 'ArrowRight', shiftKey: true });
+  assert.ok(iconShown(env));
+  assert.equal(icon(env).getAttribute('tabindex'), '0', '可 Tab 聚焦');
+  assert.equal(icon(env).getAttribute('role'), 'button');
+  // Tab 到圖示：焦點在宿主上（closed shadow root 對外重定向成宿主）；這時頁面選取消失也不收圖示
+  env.dom.document.activeElement = host(env);
+  dispatch(env, icon(env), 'focus');
+  collapse(env);
+  assert.ok(iconShown(env), '聚焦在圖示上：選取消失不收');
+  // 假的、其他鍵、按住重複：不觸發
+  dispatch(env, icon(env), 'keydown', { key: 'Enter', isTrusted: false });
+  dispatch(env, icon(env), 'keydown', { key: 'a' });
+  dispatch(env, icon(env), 'keydown', { key: 'Enter', repeat: true });
+  assert.equal(env.requests.length, 0);
+  // Enter：和點擊一樣（讀設定 → 送出）；擋掉預設動作
+  const kd = dispatch(env, icon(env), 'keydown', { key: 'Enter' });
+  assert.equal(kd.defaultPrevented, true);
+  assert.ok(panelShown(env));
+  assert.equal(settingsReqs(env).length, 1);
+  assert.deepEqual(env.by('sel-trigger').map((d) => d.source), ['click']);
+  assert.ok((panel(env).focusCalls || []).length === 1, '圖示收掉後焦點移到浮層（複製鈕下一個 Tab 就到）');
+  reply(settingsReqs(env)[0], 200, SETTINGS());
+  await settle(env);
+  assert.equal(selReqs(env).length, 1);
+  assert.equal(selReqs(env)[0].body.text, 'bank');
+  // 複製鈕：原生 <button>（Enter／空白鍵由瀏覽器轉成 isTrusted 的 click），沒有被拿出 Tab 順序；有鍵盤焦點框
+  assert.equal(copyBtn(env).tagName, 'BUTTON');
+  assert.equal(copyBtn(env).getAttribute('tabindex'), null);
+  const css = host(env)._shadow.children.find((c) => c.tagName === 'STYLE').textContent;
+  assert.match(css, /\.copy:focus-visible\{[^}]*outline:/, '複製鈕 all:unset 後要補回焦點框');
+  assert.match(css, /\.icon:focus-visible\{[^}]*outline:/);
+  // Esc 關閉：不強制搬動頁面焦點（除了上面那一次浮層，沒有任何 focus() 呼叫）
+  fireWin(env, 'keydown', { key: 'Escape' });
+  assert.ok(!panelShown(env));
+  const focused = [...env.dom.html.descendants(), ...host(env)._shadow.descendants()].filter((e) => (e.focusCalls || []).length);
+  assert.deepEqual(focused, [panel(env)]);
+  // 空白鍵也可以；滑鼠點擊不搬焦點
+  const env2 = makeEnv({ gmStore: paired() });
+  mouseSelect(env2, byId(env2, 'p1'), { text: 'bank' });
+  const sp = dispatch(env2, icon(env2), 'keydown', { key: ' ' });
+  assert.equal(sp.defaultPrevented, true, '空白鍵不捲頁');
+  assert.equal(settingsReqs(env2).length, 1);
+  const env3 = makeEnv({ gmStore: paired() });
+  mouseSelect(env3, byId(env3, 'p1'), { text: 'bank' });
+  clickIcon(env3);
+  assert.equal((panel(env3).focusCalls || []).length, 0, '滑鼠點擊不搬焦點');
+  // 焦點離開圖示時選取已經沒了 → 收掉
+  const env4 = makeEnv({ gmStore: paired() });
+  mouseSelect(env4, byId(env4, 'p1'), { text: 'bank' });
+  env4.dom.document.activeElement = host(env4);
+  collapse(env4);
+  assert.ok(iconShown(env4));
+  env4.dom.document.activeElement = env4.dom.body;
+  dispatch(env4, icon(env4), 'blur');
+  assert.ok(!iconShown(env4), '焦點離開、選取也沒了 → 收掉');
+  assert.equal(env4.by('sel-close').pop().why, 'collapsed');
+});
+
+test('hover：游標停在圖示上 300ms 才送；移出取消；新設定改成 click 時不送、改出圖示', async () => {
+  const env = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { trigger: 'hover' } }) }) });
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  assert.ok(iconShown(env));
+  dispatch(env, icon(env), 'pointerenter');
+  assert.equal(env.clock.timers.size, 1);
+  assert.equal([...env.clock.timers.values()][0].ms, 300);
+  dispatch(env, icon(env), 'pointerleave');
+  assert.equal(env.clock.timers.size, 0, '移出取消');
+  env.clock.runTimers();
+  assert.equal(env.requests.length, 0);
+  dispatch(env, icon(env), 'pointerenter');
+  env.clock.runTimers();
+  assert.equal(settingsReqs(env).length, 1);
+  reply(settingsReqs(env)[0], 200, SETTINGS({ selection: { trigger: 'hover' } }));
+  await settle(env);
+  assert.equal(selReqs(env).length, 1);
+  assert.deepEqual(env.by('sel-send').map((d) => d.source), ['hover']);
+
+  // 快照說 hover，但伺服器的設定已改成 click：不送，改出圖示（點了才送）
+  const env2 = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { trigger: 'hover' } }) }) });
+  mouseSelect(env2, byId(env2, 'p1'), { text: 'bank' });
+  dispatch(env2, icon(env2), 'pointerenter');
+  env2.clock.runTimers();
+  reply(settingsReqs(env2)[0], 200, SETTINGS());
+  await settle(env2);
+  assert.equal(selReqs(env2).length, 0);
+  assert.ok(iconShown(env2) && !panelShown(env2));
+  clickIcon(env2);
+  reply(lastLive(env2, '/api/settings'), 200, SETTINGS());
+  await settle(env2);
+  assert.equal(selReqs(env2).length, 1, '點圖示一律准');
+});
+
+test('direct：一選取就讀設定並送（不出圖示）；同一個選取不重送；新設定改成 click 時不送、改出圖示', async () => {
+  const env = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { trigger: 'direct' } }) }) });
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  assert.ok(panelShown(env) && !iconShown(env));
+  assert.equal(settingsReqs(env).length, 1);
+  reply(settingsReqs(env)[0], 200, SETTINGS({ selection: { trigger: 'direct' } }));
+  await settle(env);
+  assert.equal(selReqs(env).length, 1);
+  reply(selReqs(env)[0], 200, WORD);
+  await settle(env);
+  fireWin(env, 'keydown', { key: 'Escape' });
+  // 選取還在：再放開一次滑鼠／Shift 不重送
+  dispatch(env, byId(env, 'p1'), 'mouseup');
+  fireWin(env, 'keyup', { key: 'Shift', shiftKey: true });
+  assert.equal(settingsReqs(env).length, 1);
+  // 選取沒了再選同一段：會送
+  collapse(env);
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  assert.equal(settingsReqs(env).length, 2);
+
+  const env2 = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { trigger: 'direct' } }) }) });
+  mouseSelect(env2, byId(env2, 'p1'), { text: 'bank' });
+  reply(settingsReqs(env2)[0], 200, SETTINGS());
+  await settle(env2);
+  assert.equal(selReqs(env2).length, 0, '設定已改成 click：不送');
+  assert.ok(iconShown(env2) && !panelShown(env2));
+});
+
+test('不觸發區：輸入框、textarea、可編輯區、[data-imt-tr]、腳本自己的節點、Prime 播放器、焦點在輸入框、全螢幕；文字太長／沒字母／同語言', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  const d = env.dom.document;
+  const ta = byId(env, 'ta');
+  const cases = [
+    ['textarea', () => mouseSelect(env, ta), 'editable'],
+    ['contenteditable', () => mouseSelect(env, byId(env, 'edp')), 'editable'],
+    ['譯文節點', () => mouseSelect(env, byId(env, 'tr')), 'own'],
+    ['終點在譯文節點', () => mouseSelect(env, byId(env, 'p1'), { text: 'muddy. Translated', end: byId(env, 'tr').childNodes[0], common: d.querySelector('main') }), 'own'],
+    ['起點在可編輯區', () => mouseSelect(env, byId(env, 'p1'), { text: 'Editable words', start: byId(env, 'edp').childNodes[0], common: d.querySelector('main') }), 'editable'],
+    ['Prime 播放器', () => mouseSelect(env, byId(env, 'pv')), 'own'],
+    ['懸浮球', () => mouseSelect(env, byId(env, 'p1'), { text: 'x y', common: byId(env, 'imt-lite-ball') }), 'own'],
+    ['太長', () => mouseSelect(env, byId(env, 'p1'), { text: 'a'.repeat(2001) }), 'too-long'],
+    ['沒字母', () => mouseSelect(env, byId(env, 'num')), 'no-letters'],
+    ['同語言（中文）', () => mouseSelect(env, byId(env, 'zh')), 'target-lang'],
+  ];
+  for (const [name, act, reason] of cases) {
+    act();
+    assert.ok(!iconShown(env), name);
+    assert.equal(env.by('sel-skip').pop().reason, reason, name);
+  }
+  // 焦點在輸入框（Chrome 的輸入框選取，範圍落在輸入框外面）
+  d.activeElement = byId(env, 'in');
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  assert.ok(!iconShown(env));
+  assert.equal(env.by('sel-skip').pop().reason, 'editable');
+  d.activeElement = d.body;
+  // 全螢幕
+  d.fullscreenElement = d.body;
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  assert.ok(!iconShown(env));
+  assert.equal(env.by('sel-skip').pop().reason, 'fullscreen');
+  d.fullscreenElement = null;
+  // 反白宿主自己（浮層裡的字）
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  assert.ok(iconShown(env));
+  const inner = find(panel(env), 'body');
+  env.sel = rangeSel(env, inner, { text: 'inside', common: host(env) });
+  dispatch(env, byId(env, 'p2'), 'mouseup');
+  assert.ok(!iconShown(env));
+  assert.equal(env.by('sel-skip').pop().reason, 'own');
+  // 能出圖示的：假名（目標中文）、日文頁的全漢字
+  mouseSelect(env, byId(env, 'kana'));
+  assert.ok(iconShown(env), '假名');
+  mouseSelect(env, byId(env, 'ja'));
+  assert.ok(iconShown(env), '標成日文的全漢字照翻');
+  await settle(env);
+  assert.equal(env.requests.length, 0, '這些都沒有送出任何東西');
+  assert.equal(env.reads.token || 0, 0);
+
+  // translateSameLang=true：同語言也出圖示
+  const same = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { translateSameLang: true } }) }) });
+  mouseSelect(same, byId(same, 'zh'));
+  assert.ok(iconShown(same));
+  // 目標日文：假名不出圖示
+  const ja = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ general: { targetLang: 'ja' } }) }) });
+  mouseSelect(ja, byId(ja, 'kana'));
+  assert.ok(!iconShown(ja));
+  mouseSelect(ja, byId(ja, 'zh'));
+  assert.ok(iconShown(ja), '全漢字：目標日文時照翻');
+});
+
+test('停用：快照說停用網站／不使用的網站／關閉 → 不出圖示；這一頁第一次選取重讀一次設定（只讀設定、不送文字），最多一次', async () => {
+  for (const [patch, reason] of [
+    [{ general: { disabledSites: ['example.com'] } }, 'site-disabled'],
+    [{ selection: { blockedSites: ['https://www.example.com/x'] } }, 'site-blocked'],
+    [{ selection: { enabled: false } }, 'off'],
+  ]) {
+    const env = makeEnv({ href: 'https://www.example.com/a', gmStore: paired({ settingsCache: cacheOf(patch) }) });
+    assert.equal(env.by('sel-init')[0].reason, reason);
+    mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+    assert.ok(!iconShown(env), reason);
+    assert.equal(env.by('sel-skip').pop().reason, reason);
+    assert.equal(settingsReqs(env).length, 1, `${reason}：重讀一次設定`);
+    assert.equal(settingsReqs(env)[0].opts.data, undefined, '只讀設定，不帶任何頁面文字');
+    mouseSelect(env, byId(env, 'p2'));
+    assert.equal(settingsReqs(env).length, 1, '每次載入最多一次');
+    reply(settingsReqs(env)[0], 200, SETTINGS(patch));   // 仍是停用
+    await settle(env);
+    assert.ok(!iconShown(env));
+    assert.equal(selReqs(env).length, 0);
+  }
+  // 重讀到「已重新啟用」：快照更新，目前的選取直接出圖示（仍是點了才送）
+  const env = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { enabled: false } }) }) });
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  reply(settingsReqs(env)[0], 200, SETTINGS());
+  await settle(env);
+  assert.ok(iconShown(env));
+  assert.equal(selReqs(env).length, 0);
+  assert.equal(JSON.parse(env.gmStore.settingsCache).selection.enabled, true);
+  // 沒配對：不讀
+  const lone = makeEnv({ gmStore: { settingsCache: cacheOf({ selection: { enabled: false } }) } });
+  mouseSelect(lone, byId(lone, 'p1'), { text: 'bank' });
+  assert.equal(lone.requests.length, 0);
+  assert.equal(lone.reads.token || 0, 0);
+});
+
+test('點圖示時用新設定完整重判：網站被停用、反白被關、目標語言改了 → 不送文字、收掉', async () => {
+  const cases = [
+    [SETTINGS({ selection: { blockedSites: ['example.com'] } }), 'site-blocked'],
+    [SETTINGS({ general: { disabledSites: ['example.com'] } }), 'site-disabled'],
+    [SETTINGS({ selection: { enabled: false } }), 'off'],
+  ];
+  for (const [settings, reason] of cases) {
+    const env = makeEnv({ gmStore: paired() });
+    mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+    clickIcon(env);
+    reply(settingsReqs(env)[0], 200, settings);
+    await settle(env);
+    assert.equal(selReqs(env).length, 0, reason);
+    assert.ok(!panelShown(env) && !iconShown(env), reason);
+    assert.deepEqual(env.by('sel-settings').pop(), { ok: true, status: 200, pass: false, reason });
+    assert.equal(env.by('sel-close').pop().why, 'setting');
+  }
+  // 快照的目標語言是中文（假名要翻），伺服器已改成日文 → 假名是同語言，不送
+  const env = makeEnv({ gmStore: paired() });
+  mouseSelect(env, byId(env, 'kana'));
+  clickIcon(env);
+  reply(settingsReqs(env)[0], 200, SETTINGS({ general: { targetLang: 'ja' } }));
+  await settle(env);
+  assert.equal(selReqs(env).length, 0);
+  assert.equal(env.by('sel-settings').pop().reason, 'target-lang');
+  // 舊伺服器（設定沒有 selection 區塊）：當預設（啟用），照送；送出 404 → 伺服器太舊
+  const old = makeEnv({ gmStore: paired() });
+  const s = SETTINGS();
+  delete s.settings.selection;
+  delete s.settings.timeouts;
+  const r = await sendBank(old, { settings: s });
+  assert.ok(r, '照送');
+  assert.equal(r.opts.timeout, 45000);
+  reply(r, 404, { error: { code: 'NOT_FOUND', message: 'x' } });
+  await settle(old);
+  assert.equal(find(panelBody(old), 'err').textContent, us.t('serverOutdated', 'en'));
+});
+
+test('錯誤狀態：每一種都顯示白話訊息並結束載入狀態（讀設定與送出兩段都試）', async () => {
+  const en = (k) => us.t(k, 'en');
+  const errText = (env) => {
+    const b = panelBody(env);
+    assert.equal(find(b, 'loading'), null, '不卡在載入中');
+    return find(b, 'err').textContent;
+  };
+  // 沒配對：不發請求
+  const lone = makeEnv({ gmStore: {} });
+  mouseSelect(lone, byId(lone, 'p1'), { text: 'bank' });
+  clickIcon(lone);
+  assert.equal(lone.requests.length, 0);
+  assert.equal(errText(lone), en('notPaired'));
+  // 讀設定失敗
+  for (const [act, key] of [
+    [(r) => reply(r, 401, { error: { code: 'UNAUTHORIZED', message: 'x' } }), 'badToken'],
+    [(r) => r.opts.onerror({}), 'serverDown'],
+    [(r) => r.opts.ontimeout({}), 'serverDown'],
+  ]) {
+    const env = makeEnv({ gmStore: paired() });
+    mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+    clickIcon(env);
+    act(settingsReqs(env)[0]);
+    await settle(env);
+    assert.equal(errText(env), en(key), key);
+    assert.equal(selReqs(env).length, 0);
+  }
+  // 送出後失敗
+  const cases = [
+    [(r) => reply(r, 401, { error: { code: 'UNAUTHORIZED', message: 'm' } }), 'badToken'],
+    [(r) => r.opts.onerror({}), 'serverDown'],
+    [(r) => reply(r, 404, { error: { code: 'NOT_FOUND', message: 'm' } }), 'serverOutdated'],
+    [(r) => reply(r, 504, { error: { code: 'TIMEOUT', message: 'm' } }), 'selTimeout'],
+    [(r) => r.opts.ontimeout({}), 'selTimeout'],
+    [(r) => reply(r, 502, { error: { code: 'INVALID_MODEL_JSON', message: 'm' } }), 'selFailed'],
+    [(r) => reply(r, 503, { error: { code: 'QUEUE_FULL', message: 'm' } }), 'selBusy'],
+    [(r) => reply(r, 503, { error: { code: 'ISOLATION_CHECK_FAILED', message: 'm' } }), 'isolationFailed'],
+    [(r) => reply(r, 200, { kind: 'word', translation: 'x' }), 'selFailed'],
+  ];
+  for (const [act, key] of cases) {
+    const env = makeEnv({ gmStore: paired() });
+    const r = await sendBank(env);
+    act(r);
+    await settle(env);
+    assert.equal(errText(env), en(key), key);
+    assert.ok(find(panel(env), 'actions').classList.contains('off'), `${key}：沒有複製按鈕`);
+    const d = env.by('sel-result').pop();
+    assert.equal(d.ok, false);
+    assert.equal(d.issue, key);
+    noLeak(env, 'bank', 'river');
+  }
+  // 介面語言跟設定
+  const ja = makeEnv({ gmStore: paired() });
+  const rj = await sendBank(ja, { settings: SETTINGS({ general: { uiLang: 'ja' } }) });
+  reply(rj, 503, { error: { code: 'QUEUE_FULL', message: 'm' } });
+  await settle(ja);
+  assert.equal(find(panelBody(ja), 'err').textContent, us.t('selBusy', 'ja'));
+});
+
+test('競態：快速連續選取只顯示最後一次的結果（舊請求被 abort，晚到的回應丟棄）；讀設定期間關掉也不送', async () => {
+  const env = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { trigger: 'direct' } }) }) });
+  const D = SETTINGS({ selection: { trigger: 'direct' } });
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  reply(settingsReqs(env)[0], 200, D);
+  await settle(env);
+  const a = selReqs(env)[0];
+  mouseSelect(env, byId(env, 'p2'), { text: 'paragraph' });   // 按下去時 A 作廢
+  assert.equal(a.aborted, true);
+  reply(lastLive(env, '/api/settings'), 200, D);
+  await settle(env);
+  const b = lastLive(env, SEL_PATH);
+  assert.equal(b.body.text, 'paragraph');
+  // A 晚到（即使網路層還是把回應交回來）：丟棄
+  a.opts.onload({ status: 200, responseText: JSON.stringify({ kind: 'text', translation: 'A 的譯文' }), responseHeaders: '' });
+  await settle(env);
+  assert.ok(find(panelBody(env), 'loading'), '仍在等 B');
+  reply(b, 200, { kind: 'text', translation: 'B 的譯文' });
+  await settle(env);
+  assert.equal(find(panelBody(env), 'tr').textContent, 'B 的譯文');
+  assert.equal(env.by('sel-result').length, 1);
+
+  // 讀設定還沒回來就 Esc：設定晚到也不送文字
+  const env2 = makeEnv({ gmStore: paired() });
+  mouseSelect(env2, byId(env2, 'p1'), { text: 'bank' });
+  clickIcon(env2);
+  const s = settingsReqs(env2)[0];
+  fireWin(env2, 'keydown', { key: 'Escape' });
+  assert.equal(s.aborted, true);
+  s.opts.onload({ status: 200, responseText: JSON.stringify(SETTINGS()), responseHeaders: '' });
+  await settle(env2);
+  assert.equal(selReqs(env2).length, 0);
+  assert.ok(!panelShown(env2));
+});
+
+test('換頁：網址變了之後晚到的回應被丟棄並收掉；下一次事件進來時舊浮層收掉；popstate／hashchange 收掉並中止請求', async () => {
+  // 送出後網址變了（站內換頁，沒有任何事件）：回應丟棄
+  const env = makeEnv({ gmStore: paired() });
+  const r = await sendBank(env);
+  env.loc.href = 'https://example.com/other';
+  reply(r, 200, WORD);
+  await settle(env);
+  assert.ok(!panelShown(env));
+  assert.deepEqual(env.by('sel-result').map((d) => [d.ok, d.dropped]), [[false, 'nav']]);
+  // 浮層開著時網址變了：下一次選取相關的事件進來先收掉舊浮層
+  const env2 = makeEnv({ gmStore: paired() });
+  const r2 = await sendBank(env2);
+  reply(r2, 200, WORD);
+  await settle(env2);
+  assert.ok(panelShown(env2));
+  env2.loc.href = 'https://example.com/next';
+  fireWin(env2, 'keyup', { key: 'Shift', shiftKey: true });
+  assert.ok(!panelShown(env2));
+  assert.equal(env2.by('sel-close').pop().why, 'nav');
+  // popstate／hashchange
+  for (const ev of ['popstate', 'hashchange']) {
+    const e = makeEnv({ gmStore: paired() });
+    const rr = await sendBank(e);
+    fireWin(e, ev);
+    assert.equal(rr.aborted, true, ev);
+    assert.ok(!panelShown(e), ev);
+    assert.equal(e.by('sel-close').pop().why, 'nav');
+  }
+});
+
+test('整頁翻譯進行中：反白請求照樣送得出、結果正常顯示；整頁翻譯之後照常完成；浮層裡的字不會被整頁翻譯', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  const ball = env.dom.document.getElementById('imt-lite-ball');
+  const ballEl = ball._shadow.children.find((c) => c.classList.contains('ball'));
+  ballEl.fire = (type) => dispatch(env, ballEl, type);
+  dispatch(env, ballEl, 'click');
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  // 號碼牌端點 404（ticketMode 關）→ 改走同步端點
+  for (let i = 0; i < 5; i++) {
+    for (const t of env.requests.filter((x) => /\/translate\/webpage\/(?:submit|poll)$/.test(x.path) && !x.replied && !x.aborted)) {
+      reply(t, 404, { error: { code: 'NOT_FOUND', message: 'x' } });
+    }
+    await settle(env);
+  }
+  const webLive = () => live(env, '/translate/webpage');
+  assert.ok(webLive().length > 0, '整頁翻譯有請求在飛');
+  const r = await sendBank(env);
+  assert.ok(r, '反白請求送出了');
+  reply(r, 200, { kind: 'text', translation: '反白的譯文' });
+  await settle(env);
+  assert.equal(find(panelBody(env), 'tr').textContent, '反白的譯文');
+  // 整頁翻譯接著完成
+  for (let i = 0; i < 20 && webLive().length; i++) {
+    for (const w of webLive()) reply(w, 200, { items: w.body.items.map((it) => ({ id: it.id, text: `譯:${it.text}` })) });
+    await settle(env);
+  }
+  assert.ok(env.dom.document.querySelectorAll('[data-imt-tr]').length > 1, '譯文插回頁面');
+  assert.ok(![...host(env)._shadow.descendants()].some((e) => e.getAttribute('data-imt-tr') !== null), '浮層裡沒有被插譯文');
+  const sent = env.requests.filter((x) => x.path === '/translate/webpage').flatMap((x) => x.body.items.map((it) => it.text)).join('\n');
+  assert.ok(!sent.includes('反白的譯文') && !sent.includes('Copy translation'), '浮層的字沒被送去整頁翻譯');
+  assert.deepEqual(env.by('web-error'), []);
+  assert.deepEqual(env.by('sel-error'), []);
+});
+
+test('Prime Video 播放器：開著時不出圖示；開播放器時已有的圖示／浮層收掉', async () => {
+  const pageFetch = async () => new Response('{}');
+  const pvPage = (open) => (h, dom) => {
+    dom.body.appendChild(h('div', { id: 'dv-web-player', ...(open ? { class: 'dv-player-fullscreen' } : {}) }));
+    dom.body.appendChild(h('p', { id: 'detail' }, 'A detail page synopsis sentence.'));
+  };
+  const opened = makeEnv({ href: 'https://www.primevideo.com/detail/x', gmStore: paired(), pageFetch, page: pvPage(true) });
+  assert.deepEqual(opened.by('player-open').map((d) => d.open), [true]);
+  mouseSelect(opened, byId(opened, 'detail'));
+  assert.ok(!iconShown(opened));
+  assert.equal(opened.by('sel-skip').pop().reason, 'player');
+
+  const env = makeEnv({ href: 'https://www.primevideo.com/detail/x', gmStore: paired(), pageFetch, page: pvPage(false) });
+  mouseSelect(env, byId(env, 'detail'));
+  assert.ok(iconShown(env));
+  env.dom.document.querySelectorAll('div').find((e) => e.id === 'dv-web-player').classList.add('dv-player-fullscreen');
+  await settle(env);
+  assert.equal(env.by('player-open').pop().open, true);
+  assert.ok(!iconShown(env), '開播放器 → 圖示收掉');
+  assert.equal(env.by('sel-close').pop().why, 'player');
+  // 浮層開著時開播放器也收掉、請求作廢
+  const env2 = makeEnv({ href: 'https://www.primevideo.com/detail/x', gmStore: paired(), pageFetch, page: pvPage(false) });
+  mouseSelect(env2, byId(env2, 'detail'));
+  clickIcon(env2);
+  const s = lastLive(env2, '/api/settings');
+  env2.dom.document.querySelectorAll('div').find((e) => e.id === 'dv-web-player').classList.add('dv-player-fullscreen');
+  await settle(env2);
+  assert.ok(!panelShown(env2));
+  assert.equal(s.aborted, true);
+});
+
+test('宿主被網頁移除：下次顯示時補回（最多 3 次）；例外只停反白模組（不影響網頁翻譯）', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  const hEl = host(env);
+  hEl.remove();
+  collapse(env);
+  mouseSelect(env, byId(env, 'p2'));
+  assert.equal(hEl.parentNode, env.dom.html, '補回同一個宿主');
+  assert.ok(iconShown(env));
+  assert.deepEqual(env.by('sel-host').map((d) => d.action), ['mount', 'readd']);
+  // 網頁之後換掉 window.getSelection：腳本用的是 document-start 時留住的那一個
+  const env2 = makeEnv({ gmStore: paired() });
+  const real = env2.win.getSelection;
+  env2.win.getSelection = () => { throw new Error('網頁換掉的'); };
+  env2.sel = rangeSel(env2, byId(env2, 'p1'), { text: 'bank' });
+  dispatch(env2, byId(env2, 'p1'), 'mouseup');
+  assert.ok(iconShown(env2));
+  assert.deepEqual(env2.by('sel-error'), []);
+  assert.equal(typeof real, 'function');
+});

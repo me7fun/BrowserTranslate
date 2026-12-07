@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.6.2
+// @version      0.7.0
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.6.2';
+const VERSION = '0.7.0';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -1710,6 +1710,15 @@ const MESSAGES = Object.freeze({
     webBudgetPaused: '這一頁已翻很多內容，再點一下繼續',
     menuTranslatePage: '翻譯這一頁',
     menuShowOriginal: '顯示原文',
+    // 反白翻譯（選取處旁的小圖示與浮層）
+    selTranslate: '翻譯選取的文字',
+    selLoading: '翻譯中…',
+    selCopy: '複製譯文',
+    selCopied: '已複製',
+    selCopyFailed: '無法複製',
+    selBusy: '翻譯伺服器忙碌中，請稍後再試',
+    selTimeout: '翻譯逾時，請稍後再試',
+    selFailed: '翻譯失敗，請稍後再試',
   }),
   en: Object.freeze({
     needSubtitles: 'Turn on subtitles in the player',
@@ -1738,6 +1747,14 @@ const MESSAGES = Object.freeze({
     webBudgetPaused: 'A lot of this page has been translated. Click again to continue.',
     menuTranslatePage: 'Translate this page',
     menuShowOriginal: 'Show original',
+    selTranslate: 'Translate selection',
+    selLoading: 'Translating…',
+    selCopy: 'Copy translation',
+    selCopied: 'Copied',
+    selCopyFailed: "Couldn't copy",
+    selBusy: 'The translation server is busy. Try again in a moment.',
+    selTimeout: 'Translation timed out. Try again in a moment.',
+    selFailed: 'Translation failed. Try again in a moment.',
   }),
   ja: Object.freeze({
     needSubtitles: 'プレーヤーの字幕をオンにしてください',
@@ -1766,6 +1783,14 @@ const MESSAGES = Object.freeze({
     webBudgetPaused: 'このページはたくさん翻訳しました。続けるにはもう一度クリックしてください',
     menuTranslatePage: 'このページを翻訳',
     menuShowOriginal: '原文を表示',
+    selTranslate: '選択したテキストを翻訳',
+    selLoading: '翻訳中…',
+    selCopy: '訳文をコピー',
+    selCopied: 'コピーしました',
+    selCopyFailed: 'コピーできませんでした',
+    selBusy: '翻訳サーバーが混み合っています。しばらくしてからもう一度お試しください',
+    selTimeout: '翻訳がタイムアウトしました。しばらくしてからもう一度お試しください',
+    selFailed: '翻訳できませんでした。しばらくしてからもう一度お試しください',
   }),
 });
 
@@ -2513,6 +2538,7 @@ function settingsCacheFrom(settings) {
       opacity: v.floatingBall.opacity,
       hiddenSites: v.floatingBall.hiddenSites.slice(),
     },
+    selection: selectionBlockOf(settings),
   };
 }
 
@@ -2534,6 +2560,214 @@ function webSiteDecision(hostname, view) {
   if (fb.enabled === false) return { active: true, showBall: false, reason: 'ball-off' };
   if (siteDisabled(hostname, fb.hiddenSites)) return { active: true, showBall: false, reason: 'ball-hidden' };
   return { active: true, showBall: true, reason: 'enabled' };
+}
+
+// ---------------------------------------------------------------------------
+// 反白翻譯（純邏輯；plans/imt-lite-m4-selection.md 第 2 批與「審查後修訂」）
+// ---------------------------------------------------------------------------
+// 使用者選取文字 → 選取處旁出現小圖示 → 點它（預設）才讀設定、送 POST /translate/selection → 浮層顯示譯文。
+// 長度一律以 UTF-16 長度計（與伺服器的 text ≤ 2000、context ≤ 600 相同）。
+
+const SELECTION_PATH = '/translate/selection';
+const SELECTION_MAX_CHARS = 2000;
+const SELECTION_CONTEXT_MAX_CHARS = 600;
+const SELECTION_MAX_SENSES = 3;
+const SELECTION_TRIGGERS = Object.freeze(['click', 'hover', 'direct']);
+const SELECTION_DEFAULT_TIMEOUT_SEC = 30;      // 與伺服器 timeouts.selection 的預設相同
+const SELECTION_TIMEOUT_EXTRA_MS = 15000;      // 伺服器期限（含重試）之外留給排隊與隔離檢查
+const DEFAULT_SELECTION = Object.freeze({ enabled: true, trigger: 'click', blockedSites: Object.freeze([]), translateSameLang: false });
+
+// 設定的 selection 區塊（逐欄驗證，不合法用預設）。設定快照也存這個形狀。
+function selectionBlockOf(settings) {
+  const s = isObj(settings) ? settings : {};
+  const x = isObj(s.selection) ? s.selection : {};
+  const D = DEFAULT_SELECTION;
+  return {
+    enabled: boolOr(x.enabled, D.enabled),
+    trigger: SELECTION_TRIGGERS.indexOf(x.trigger) !== -1 ? x.trigger : D.trigger,
+    blockedSites: siteListOf(x.blockedSites),
+    translateSameLang: boolOr(x.translateSameLang, D.translateSameLang),
+  };
+}
+
+// /api/settings 的 settings（或設定快照）→ 反白翻譯要用的欄位。不複製通行碼與其他欄位。
+// timeoutMs＝timeouts.selection 秒數＋15 秒（沒有或不合法時用預設 30 秒）；設定快照沒有 timeouts，一律是預設。
+function selectionSettingsView(settings) {
+  const s = isObj(settings) ? settings : {};
+  const base = settingsView(s);
+  const to = isObj(s.timeouts) ? s.timeouts : {};
+  const sec = intIn(to.selection, 1, 3600, SELECTION_DEFAULT_TIMEOUT_SEC);
+  return {
+    targetLang: base.targetLang,
+    uiLang: base.uiLang,
+    disabledSites: base.disabledSites,
+    ...selectionBlockOf(s),
+    timeoutMs: sec * 1000 + SELECTION_TIMEOUT_EXTRA_MS,
+  };
+}
+
+// 讀設定快照（物件或 JSON 字串）：沒有、壞資料、schema 不對 → 預設；舊快照沒有 selection 區塊 → 那一塊用預設。
+function selectionCacheView(raw) {
+  const v = storedObjectOf(raw);
+  return selectionSettingsView(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
+}
+
+// 這個網站能不能用反白翻譯：回原因，可以用回 null。
+// 'off'（關閉反白翻譯）｜'site-disabled'（general.disabledSites，與字幕、網頁翻譯同一份）｜'site-blocked'（selection.blockedSites）
+function selectionSiteReason(hostname, view) {
+  const v = isObj(view) ? view : selectionSettingsView(null);
+  if (v.enabled === false) return 'off';
+  if (siteDisabled(hostname, v.disabledSites)) return 'site-disabled';
+  if (siteDisabled(hostname, v.blockedSites)) return 'site-blocked';
+  return null;
+}
+
+// 這種觸發方式在這個設定下准不准送：點圖示（click）是使用者明確的動作，一律准；
+// 游標停在圖示上（hover）要設定是 hover；一選取就送（direct）要設定是 direct。
+function selectionTriggerAllowed(mode, source) {
+  if (source === 'click') return true;
+  if (source === 'hover') return mode === 'hover';
+  if (source === 'direct') return mode === 'direct';
+  return false;
+}
+
+// 選取文字 → 要送的文字：保留換行（模型照原本分行翻），行內連續空白壓成一個、每行去頭尾空白、連續空行最多留一行。
+function normalizeSelectionText(s) {
+  if (typeof s !== 'string') return '';
+  return s.replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// 已經是目標語言（反白專用，不沿用整頁翻譯的比例判斷；審查後修訂第 6 條）：
+// - 目標 zh-*：含漢字、不含假名與諺文 → 是（不分簡繁）。但所在位置標成日文（langHint 是 ja*）時，全漢字仍當日文（要翻）。
+// - 目標 ja：含假名 → 是。
+// - 其他目標語言：一律不是（單一個詞判斷不出語言）。
+function isSelectionTargetLang(text, targetLang, langHint) {
+  const st = scriptStats(text);
+  if (targetLang === 'zh-TW' || targetLang === 'zh-CN') {
+    if (st.han === 0 || st.kana > 0 || st.hangul > 0) return false;
+    return primaryLangOf(langHint) !== 'ja';
+  }
+  if (targetLang === 'ja') return st.kana > 0;
+  return false;
+}
+
+// 選取文字要不要略過（不出圖示）：要略過回原因，否則 null。text 是 normalizeSelectionText 之後的。
+// 原因：'empty'｜'too-long'（> 2000）｜'url'｜'mention'｜'no-letters'（純數字、標點、表情符號）｜'target-lang'
+// opts: { targetLang='zh-TW', translateSameLang=false, langHint }
+function selectionSkipReason(text, opts) {
+  const o = isObj(opts) ? opts : {};
+  const s = typeof text === 'string' ? text : '';
+  if (!normalizeWebText(s)) return 'empty';
+  if (s.length > SELECTION_MAX_CHARS) return 'too-long';
+  const flat = normalizeWebText(s);
+  if (URL_ONLY_RE.test(flat)) return 'url';
+  if (MENTION_ONLY_RE.test(flat)) return 'mention';
+  if (!HAS_LETTER_RE.test(flat.replace(EMOJI_PARTS_RE, ''))) return 'no-letters';
+  const target = TARGET_LANG_LIST.indexOf(o.targetLang) !== -1 ? o.targetLang : 'zh-TW';
+  if (o.translateSameLang !== true && isSelectionTargetLang(flat, target, o.langHint)) return 'target-lang';
+  return null;
+}
+
+// 選取起點在「原始段落文字」裡的位移 → 在正規化後段落裡的位置；那裡不是選取文字（算不準）回 -1。
+// 正規化只摺疊空白、去頭尾：前綴正規化後的長度就是起點位置，起點前若剛好是空白則再後移一格。
+function selectionIndexAt(rawPara, para, sel, rawOffset) {
+  if (typeof rawPara !== 'string' || !Number.isInteger(rawOffset) || rawOffset < 0 || rawOffset > rawPara.length) return -1;
+  const base = normalizeWebText(rawPara.slice(0, rawOffset)).length;
+  for (let i = base; i <= base + 1; i++) if (para.startsWith(sel, i)) return i;
+  return -1;
+}
+
+// 所在段落的文字 → 要送的上下文（最多 maxChars 個 UTF-16 單位）；不送回 null。
+// 段落裡找不到選取文字、段落就是選取文字、選取文字本身已經放不下時都不送（審查後修訂第 2 條）。
+// 段落太長：以選取處為中心截一段，頭尾不切在代理對中間。
+// rawOffset：選取起點在 paraText（原始、未正規化）裡的位移，用它定位選取處（同一個詞出現多次時取選的那一次）；
+// 給了但對不上 → 不送（不可送錯段）。沒給（undefined／null）才退回第一次出現的位置。
+function buildSelectionContext(paraText, selectedText, maxChars, rawOffset) {
+  const max = Number.isInteger(maxChars) && maxChars > 0 ? maxChars : SELECTION_CONTEXT_MAX_CHARS;
+  const para = normalizeWebText(paraText);
+  const sel = normalizeWebText(selectedText);
+  if (!para || !sel || para === sel) return null;
+  const idx = rawOffset === undefined || rawOffset === null ? para.indexOf(sel) : selectionIndexAt(paraText, para, sel, rawOffset);
+  if (idx === -1) return null;
+  if (para.length <= max) return para;
+  if (sel.length >= max) return null;
+  let start = Math.max(0, Math.min(idx - Math.floor((max - sel.length) / 2), para.length - max));
+  let end = start + max;
+  const isLow = (i) => { const c = para.charCodeAt(i); return c >= 0xdc00 && c <= 0xdfff; };
+  const isHigh = (i) => { const c = para.charCodeAt(i); return c >= 0xd800 && c <= 0xdbff; };
+  if (start > 0 && isLow(start)) start++;
+  if (end < para.length && isHigh(end - 1)) end--;
+  const out = para.slice(start, end).trim();
+  return out && out !== sel ? out : null;
+}
+
+// 伺服器回應（200 的 JSON）→ 只取白名單純字串欄位的新物件；形狀不對回 null。
+// word：{ kind, translation, reading（沒有是 ''）, senses: 最多 3 筆 { pos, meaning } }；text：{ kind, translation }
+function validateSelectionResult(json) {
+  if (!isObj(json)) return null;
+  const str = (v) => typeof v === 'string';
+  if (!str(json.translation) || json.translation.trim() === '') return null;
+  if (json.kind === 'text') return { kind: 'text', translation: json.translation };
+  if (json.kind !== 'word') return null;
+  const reading = str(json.reading) ? json.reading : '';
+  if (!Array.isArray(json.senses)) return null;
+  const senses = [];
+  for (const x of json.senses) {
+    if (senses.length >= SELECTION_MAX_SENSES) break;
+    if (isObj(x) && str(x.pos) && str(x.meaning) && x.meaning.trim() !== '') senses.push({ pos: x.pos, meaning: x.meaning });
+  }
+  return { kind: 'word', translation: json.translation, reading, senses };
+}
+
+// 反白請求的結果 → { ok:true, result, cached } 或 { ok:false, key（提示鍵；null＝被中止，不用提示）, status, code }
+// raw 與網頁翻譯的請求回呼同形狀：{ status, json, xCache, failure }
+function selectionOutcome(raw) {
+  const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
+  const fail = (key, status, code) => ({ ok: false, key, status: status || 0, code: code || '' });
+  if (r.failure === 'abort') return fail(null);
+  if (r.failure === 'timeout') return fail('selTimeout');
+  if (r.failure) return fail('serverDown');
+  const status = Number(r.status) || 0;
+  const code = errorCodeOf(r.json) || '';
+  if (status === 200) {
+    const result = validateSelectionResult(r.json);
+    return result ? { ok: true, result, cached: r.xCache === 'HIT' } : fail('selFailed', status, 'BAD_SHAPE');
+  }
+  if (status === 401 || status === 403) return fail('badToken', status, code);
+  if (status === 404) return fail('serverOutdated', status, code);
+  if (code === 'QUEUE_FULL') return fail('selBusy', status, code);
+  if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
+  if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
+  if (status === 504 || code === 'TIMEOUT') return fail('selTimeout', status, code);
+  return fail('selFailed', status, code);
+}
+
+// 圖示／浮層的位置（視窗座標，整數）：放在 rect 下方、左緣對齊；下面放不下而上面放得下 → 放上面；
+// 最後夾在可視範圍內（四邊各留 margin）。rect: { left, top, right, bottom }；回 { left, top, above }
+function selectionAnchorPos(rect, viewW, viewH, boxW, boxH, opts) {
+  const o = isObj(opts) ? opts : {};
+  const gap = Math.max(0, finiteOr(o.gap, 6));
+  const m = Math.max(0, finiteOr(o.margin, 8));
+  const r = isObj(rect) ? rect : {};
+  const vw = Math.max(0, finiteOr(viewW, 0));
+  const vh = Math.max(0, finiteOr(viewH, 0));
+  const w = Math.max(0, finiteOr(boxW, 0));
+  const h = Math.max(0, finiteOr(boxH, 0));
+  const left0 = finiteOr(r.left, 0);
+  const top0 = finiteOr(r.top, 0);
+  const bottom0 = finiteOr(r.bottom, top0);
+  const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
+  let top = bottom0 + gap;
+  let above = false;
+  if (top + h > vh - m && top0 - gap - h >= m) {
+    top = top0 - gap - h;
+    above = true;
+  }
+  return {
+    left: Math.round(clamp(left0, m, vw - w - m)),
+    top: Math.round(clamp(top, m, vh - h - m)),
+    above,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -2901,6 +3135,25 @@ const pure = {
   settingsCacheFrom,
   settingsCacheView,
   webSiteDecision,
+  // 第四階段：反白翻譯（純邏輯）
+  SELECTION_PATH,
+  SELECTION_MAX_CHARS,
+  SELECTION_CONTEXT_MAX_CHARS,
+  SELECTION_MAX_SENSES,
+  SELECTION_TRIGGERS,
+  SELECTION_TIMEOUT_EXTRA_MS,
+  DEFAULT_SELECTION,
+  selectionSettingsView,
+  selectionCacheView,
+  selectionSiteReason,
+  selectionTriggerAllowed,
+  normalizeSelectionText,
+  isSelectionTargetLang,
+  selectionSkipReason,
+  buildSelectionContext,
+  validateSelectionResult,
+  selectionOutcome,
+  selectionAnchorPos,
 };
 
 // ===========================================================================
@@ -3332,14 +3585,16 @@ function startBrowser(loaderHost) {
   // 網頁翻譯是附加功能：它啟動失敗只記一行，不影響字幕、也不影響 bootOk 的回報。
   let pv = null;
   let web = null;
+  let sel = null;
   let started = true;
   // Prime Video 播放器開／關（站內播放器蓋滿分頁，但不是瀏覽器全螢幕）：字幕模組偵測到變化時寫進來，
-  // 轉給網頁翻譯決定懸浮球藏不藏。字幕先啟動（要最早換 fetch），所以網頁翻譯啟動後補一次目前的值。
-  // 一般網頁沒有字幕模組，永遠是 false。
+  // 轉給網頁翻譯決定懸浮球藏不藏、轉給反白翻譯（開著時不出圖示、已開的收掉）。
+  // 字幕先啟動（要最早換 fetch），所以另外兩個模組啟動後各補一次目前的值。一般網頁沒有字幕模組，永遠是 false。
   let sitePlayerOpen = false;
   const onSitePlayerOpen = (open) => {
     sitePlayerOpen = open;
     if (web) web.setSitePlayerOpen(open);
+    if (sel) sel.setSitePlayerOpen(open);
   };
   const href = location.href;
   const settingsPage = isSettingsPage(href);
@@ -3360,6 +3615,14 @@ function startBrowser(loaderHost) {
     } catch (e) {
       web = null;
       diag('web-error', { where: 'start', message: errMsg(e) });
+    }
+    // 反白翻譯也是附加功能：啟動失敗只記一行，不影響字幕、網頁翻譯與 bootOk
+    try {
+      sel = startSelection(diag, host);
+      if (sitePlayerOpen) sel.setSitePlayerOpen(true);
+    } catch (e) {
+      sel = null;
+      diag('sel-error', { where: 'start', message: errMsg(e) });
     }
   }
 
@@ -5205,7 +5468,7 @@ function startWebpage(diag, loaderHost) {
     if (WEB_SKIP_CODE.has(tag)) return 'code';
     if (WEB_SKIP_FORM.has(tag)) return 'form';
     const id = el.id;
-    if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === 'dv-web-player') return 'own';
+    if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === 'dv-web-player') return 'own';
     const ce = attrOfEl(el, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return 'editable';
     const role = String(attrOfEl(el, 'role') || '').toLowerCase();
@@ -5784,7 +6047,7 @@ function startWebpage(diag, loaderHost) {
   }
 
   function isOwnNode(n) {
-    return !!n && n.nodeType === 1 && (attrOfEl(n, 'data-imt-tr') !== null || n.id === BALL_ID || n.id === WEB_STYLE_ID);
+    return !!n && n.nodeType === 1 && (attrOfEl(n, 'data-imt-tr') !== null || n.id === BALL_ID || n.id === WEB_STYLE_ID || n.id === SELECTION_HOST_ID);
   }
 
   function onMutations(records) {
@@ -6326,6 +6589,981 @@ function startWebpage(diag, loaderHost) {
     isDead: () => dead,
     state: () => state,
     setSitePlayerOpen: g(setSitePlayerOpen, 'web-site-player'),
+  };
+}
+
+// ===========================================================================
+// 反白翻譯（選取文字 → 小圖示 → 浮層；plans/imt-lite-m4-selection.md 第 2 批與「審查後修訂」）
+// ===========================================================================
+// 閒置時只聽事件：不發請求、不讀通行碼、不排計時器、不掛任何 DOM（宿主延到第一次要顯示圖示時才掛）。
+// 預設（click）選取文字只出圖示；點圖示才讀設定（每次都讀，用新設定把「要不要送」完整重判），通過才送選取文字與所在段落。
+// 例外（審查後修訂第 3 條）：快照說停用時，這一頁第一次選取文字會重讀一次設定（只讀設定、不送任何頁面文字）。
+// 圖示與浮層共用一個 closed shadow root 的宿主（只是樣式封裝，網頁仍能移除宿主）；譯文、讀音、解釋、錯誤訊息一律 textContent。
+// 送出時記下網址，回來時網址不同就丟棄（不包裝 history.pushState）。每次請求有序號，新選取、點外面、Esc、換頁都讓舊的作廢。
+// 診斷只印事件名、長度、狀態碼、毫秒；不印選取文字、上下文、譯文、網址、通行碼。
+
+const SELECTION_HOST_ID = 'imt-lite-selection';
+const SEL_ICON_PX = 24;
+const SEL_PANEL_MAX_W = 360;
+const SEL_HOVER_MS = 300;                  // hover 觸發：游標停在圖示上多久才送
+const SEL_HOST_READD_MAX = 3;              // 宿主被網頁移除時最多補回幾次
+const SEL_PARA_SCAN_MAX = 20000;           // 擷取段落文字最多讀幾個字元（太大的容器不整塊讀）
+
+const SEL_CSS = [
+  '.icon{position:fixed;box-sizing:border-box;width:24px;height:24px;border-radius:50%;background:#ea4c89;color:#fff;display:none;'
+    + 'align-items:center;justify-content:center;cursor:pointer;user-select:none;-webkit-user-select:none;pointer-events:auto;'
+    + 'box-shadow:0 1px 4px rgba(0,0,0,.35);font:600 12px/1 "Segoe UI",system-ui,sans-serif;}',
+  '.icon.show{display:flex;}',
+  '.icon:hover{background:#d63d78;}',
+  '.icon:focus-visible{outline:2px solid #1a73e8;outline-offset:2px;}',
+  `.panel{position:fixed;box-sizing:border-box;display:none;width:max-content;min-width:160px;max-width:${SEL_PANEL_MAX_W}px;max-height:60vh;overflow:auto;`
+    + 'padding:10px 12px;border-radius:8px;background:#fff;color:#1f1f1f;border:1px solid rgba(0,0,0,.12);box-shadow:0 4px 16px rgba(0,0,0,.18);'
+    + 'font-size:14px;line-height:1.5;font-weight:400;font-style:normal;letter-spacing:normal;text-align:left;white-space:normal;pointer-events:auto;cursor:auto;}',
+  '.panel.show{display:block;}',
+  '.tr{font-size:16px;font-weight:600;white-space:pre-wrap;overflow-wrap:anywhere;}',
+  '.tr.text{font-size:15px;font-weight:400;}',
+  '.reading{margin-top:2px;font-size:12px;color:#777;overflow-wrap:anywhere;}',
+  '.senses{margin-top:6px;}',
+  '.sense{margin:2px 0;font-size:13px;overflow-wrap:anywhere;}',
+  '.pos{color:#777;margin-right:.5em;}',
+  '.loading{display:flex;align-items:center;gap:8px;color:#666;}',
+  '.spin{box-sizing:border-box;width:14px;height:14px;border-radius:50%;border:2px solid rgba(0,0,0,.15);border-top-color:#ea4c89;animation:imt-sel-spin 1s linear infinite;}',
+  '@keyframes imt-sel-spin{to{transform:rotate(360deg);}}',
+  '.err{color:#b3261e;}',
+  '.actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:8px;}',
+  '.actions.off{display:none;}',
+  '.note{font-size:12px;color:#777;}',
+  '.copy{all:unset;cursor:pointer;font-size:12px;line-height:1.4;padding:2px 8px;border-radius:4px;border:1px solid rgba(0,0,0,.2);color:inherit;}',
+  '.copy:hover{background:rgba(0,0,0,.06);}',
+  '.copy:focus-visible{outline:2px solid #1a73e8;outline-offset:1px;}',
+  '.panel:focus{outline:none;}',
+  '.ta{position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;}',
+  '@media (prefers-color-scheme: dark){'
+    + '.panel{background:#2b2b2b;color:#eee;border-color:rgba(255,255,255,.15);box-shadow:0 4px 16px rgba(0,0,0,.5);}'
+    + '.reading,.pos,.note,.loading{color:#aaa;}.err{color:#f2b8b5;}'
+    + '.copy{border-color:rgba(255,255,255,.3);}.copy:hover{background:rgba(255,255,255,.1);}'
+    + '.spin{border-color:rgba(255,255,255,.2);border-top-color:#ea4c89;}}',
+].join('\n');
+
+function startSelection(diag, loaderHost) {
+  // ---- document-start 先留住會用到的內建函式（網頁的程式之後才執行，改不到這些參照）----
+  const sendXhr = GM_xmlhttpRequest;
+  const getStored = GM_getValue;
+  const putStored = GM_setValue;
+  const toJson = JSON.stringify;
+  const fromJson = JSON.parse;
+  const bareObject = Object.create;
+  const noProto = () => bareObject(null);
+  const readStored = (k, d) => { try { return getStored(k, d); } catch (_) { return d; } };
+  const writeStored = (k, v) => { try { putStored(k, v); return true; } catch (_) { return false; } };
+  const parseSafe = (text) => { try { return fromJson(text); } catch (_) { return undefined; } };
+  const win = window;
+  const doc = document;
+  const getSel = typeof win.getSelection === 'function' ? win.getSelection : null;
+  let clip = null;
+  let clipWrite = null;
+  try {
+    clip = typeof navigator !== 'undefined' && navigator.clipboard ? navigator.clipboard : null;
+    clipWrite = clip && typeof clip.writeText === 'function' ? clip.writeText : null;
+  } catch (_) { /* 沒有剪貼簿 API：複製時退回 execCommand */ }
+  const execCmd = typeof doc.execCommand === 'function' ? doc.execCommand : null;
+  const computed = (el) => {
+    try { return el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null; } catch (_) { return null; }
+  };
+  // 瀏覽器自己的「看不看得到」（Edge／Chrome 105+）；只當輔助訊號，沒有就只靠自己的判斷
+  let checkVis = null;
+  try {
+    const f = typeof Element !== 'undefined' && Element.prototype ? Element.prototype.checkVisibility : null;
+    checkVis = typeof f === 'function' ? f : null;
+  } catch (_) { checkVis = null; }
+
+  // ---- 狀態 ----
+  let cacheView = selectionCacheView(readStored(SETTINGS_CACHE_KEY, ''));   // 閒置時只看快照；觸發時換成伺服器的設定
+  let dead = false;
+  let phase = 'idle';                // idle｜icon（只有圖示）｜panel（浮層開著）
+  let pending = null;                // 目前的選取：{ text, anchor（共同祖先節點）, start: { node, offset }（起點）, langHint, rect: { all, last }, href }
+  let lastKey = '';                  // 圖示對應的選取（同一個選取不重畫）
+  let lastDirectKey = '';            // direct 模式最後送過的選取（同一個選取不重送）
+  let seq = 0;                       // 請求序號：關閉、新選取、換頁都加一；回應對不上就丟
+  let inflight = null;
+  let openHref = '';
+  let pressingSelf = false;          // 游標按在圖示／浮層上（這期間 selectionchange 不收任何東西）
+  let hoverTimer = null;
+  let recheckDone = false;           // 快照說停用時，這一頁只重讀一次設定
+  let sitePlayerOpen = false;
+  let resultText = '';               // 浮層上的譯文（複製用）
+  let panelAt = null;                // 浮層目前的位置：{ left, top }（選取沒了／捲出畫面時，從這裡夾回可視範圍）
+  let scrollFn = null;               // 圖示顯示期間才掛的 scroll 監聽（收掉就移除）
+  const listeners = [];
+  // 宿主（第一次要顯示時才建）
+  let host = null;
+  let rootEl = null;
+  let iconEl = null;
+  let panelEl = null;
+  let bodyEl = null;
+  let actionsEl = null;
+  let noteEl = null;
+  let copyEl = null;
+  let hostReadds = 0;
+
+  function uiLang() { return pickUiLang(cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
+
+  // 例外一律收在這裡：記一行、拿掉自己的東西、反白翻譯停到重新整理（不影響字幕、網頁翻譯與載入器）
+  function g(fn, label) {
+    return function guarded(...args) {
+      if (dead) return undefined;
+      try {
+        return fn.apply(this, args);
+      } catch (e) {
+        crash(label, e);
+        return undefined;
+      }
+    };
+  }
+
+  function crash(label, e) {
+    if (dead) return;
+    diag('sel-error', { where: label || null, message: errMsg(e) });
+    dead = true;
+    seq++;
+    try { if (inflight && typeof inflight.abort === 'function') inflight.abort(); } catch (_) { /* 忽略 */ }
+    inflight = null;
+    if (hoverTimer !== null) clearTimeout(hoverTimer);
+    hoverTimer = null;
+    for (const [target, type, fn, opts] of listeners.splice(0)) {
+      try { target.removeEventListener(type, fn, opts); } catch (_) { /* 忽略 */ }
+    }
+    try { if (host) host.remove(); } catch (_) { /* 忽略 */ }
+    host = null;
+  }
+
+  function listen(target, type, fn, opts) {
+    const h = g(fn, `sel-${type}`);
+    target.addEventListener(type, h, opts);
+    listeners.push([target, type, h, opts]);
+  }
+
+  // ---- 請求：選項物件與標頭用無原型物件；通行碼送出當下才讀、不留（與網頁翻譯的 webRequest 同一套寫法）----
+  function selRequest(method, path, body, timeoutMs, cb) {
+    let finished = false;
+    const done = g((r) => {
+      if (finished) return;
+      finished = true;
+      cb(r);
+    }, 'sel-request');
+    const origin = pairedOrigin();
+    if (!isAllowedServerOrigin(origin)) {
+      done({ status: 0, failure: 'network' });
+      return null;
+    }
+    const headers = noProto();
+    headers['X-Token'] = readCredential();
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const opts = noProto();
+    opts.method = method;
+    opts.url = origin + path;
+    opts.headers = headers;
+    if (body !== undefined) opts.data = toJson(body);
+    opts.timeout = timeoutMs;
+    opts.anonymous = true;
+    opts.onload = (r) => done({
+      status: r && r.status,
+      json: parseSafe(r && r.responseText),
+      xCache: getHeader(r && r.responseHeaders, 'X-Cache'),
+    });
+    opts.onerror = () => done({ status: 0, failure: 'network' });
+    opts.ontimeout = () => done({ status: 0, failure: 'timeout' });
+    opts.onabort = () => done({ status: 0, failure: 'abort' });
+    try {
+      return sendXhr(opts);
+    } catch (_) {
+      done({ status: 0, failure: 'network' });
+      return null;
+    }
+  }
+
+  function abortInflight() {
+    const h = inflight;
+    inflight = null;
+    try { if (h && typeof h.abort === 'function') h.abort(); } catch (_) { /* 忽略 */ }
+  }
+
+  function clearHover() {
+    if (hoverTimer !== null) clearTimeout(hoverTimer);
+    hoverTimer = null;
+  }
+
+  // ---- 選取範圍 ----
+  function currentSelection() {
+    if (!getSel) return null;
+    let s = null;
+    try { s = getSel.call(win); } catch (_) { return null; }
+    if (!s || s.isCollapsed === true || !(s.rangeCount > 0)) return null;
+    let range = null;
+    try { range = s.getRangeAt(0); } catch (_) { return null; }
+    if (!range) return null;
+    let raw = '';
+    try { raw = String(s.toString()); } catch (_) { raw = ''; }
+    return { range, raw };
+  }
+
+  function elementOf(node) {
+    if (!node) return null;
+    return node.nodeType === 1 ? node : node.parentNode;
+  }
+
+  function parentOf(n) {
+    const p = n.parentNode;
+    return p && p.nodeType === 11 ? (p.host || null) : p;   // 網頁自己的 shadow root → 它的宿主
+  }
+
+  // 起點／終點／共同祖先在不該觸發的地方：表單與可編輯區 → 'editable'；腳本自己的節點、Prime Video 播放器 → 'own'
+  function blockedReason(node) {
+    let n = elementOf(node);
+    for (let depth = 0; n && n.nodeType === 1 && depth < 256; depth++) {
+      const tag = tagOf(n);
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return 'editable';
+      if (n.isContentEditable === true) return 'editable';
+      const ce = attrOfEl(n, 'contenteditable');
+      if (ce !== null && String(ce).toLowerCase() !== 'false') return 'editable';
+      const role = String(attrOfEl(n, 'role') || '').toLowerCase();
+      if (role === 'textbox' || role === 'combobox') return 'editable';
+      if (attrOfEl(n, 'data-imt-tr') !== null) return 'own';
+      const id = n.id;
+      if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === 'dv-web-player') return 'own';
+      n = parentOf(n);
+    }
+    return '';
+  }
+
+  // 焦點在輸入框裡（Chrome 的輸入框選取，getSelection 的範圍落在輸入框外面）
+  function focusInEditable() {
+    const a = doc.activeElement;
+    return !!a && a.nodeType === 1 && blockedReason(a) === 'editable';
+  }
+
+  function langOf(node) {
+    let n = elementOf(node);
+    while (n && n.nodeType === 1) {
+      const l = attrOfEl(n, 'lang');
+      if (l) return l;
+      n = parentOf(n);
+    }
+    return '';
+  }
+
+  function boxOf(r) {
+    const b = r || {};
+    return { left: finiteOr(b.left, 0), top: finiteOr(b.top, 0), right: finiteOr(b.right, 0), bottom: finiteOr(b.bottom, 0) };
+  }
+
+  function rectOf(range) {
+    let all = null;
+    let last = null;
+    try { all = range.getBoundingClientRect(); } catch (_) { all = null; }
+    try {
+      const list = typeof range.getClientRects === 'function' ? range.getClientRects() : null;
+      if (list && list.length) last = list[list.length - 1];
+    } catch (_) { last = null; }
+    return { all: boxOf(all || last), last: boxOf(last || all) };
+  }
+
+  // 段落文字：從共同祖先往上找最近的區塊元素，逐節點走訪（不 textContent 一把抓）；
+  // 只收實際看得到的字（寧可少送）：表單與可編輯區、看不到的（hidden、aria-hidden、inert、display:none、
+  // visibility:hidden／collapse、content-visibility:hidden、瀏覽器 checkVisibility() 說看不到）、腳本自己的節點、
+  // <rt>／<rp>、script／style／template／noscript 等整個跳過；收合的 <details> 只走第一個 <summary>；<br> 當空白
+  function skipForContext(n, tag) {
+    if (tag === 'RT' || tag === 'RP' || WEB_SKIP_MEDIA.has(tag) || WEB_SKIP_FORM.has(tag)) return true;
+    if (attrOfEl(n, 'data-imt-tr') !== null) return true;
+    const id = n.id;
+    if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID) return true;
+    const ce = attrOfEl(n, 'contenteditable');
+    if (ce !== null && String(ce).toLowerCase() !== 'false') return true;
+    const role = String(attrOfEl(n, 'role') || '').toLowerCase();
+    if (role === 'textbox' || role === 'combobox') return true;
+    return hiddenEl(n);
+  }
+
+  // 這個元素本身看不到（不看祖先；祖先由 containerHidden 逐層看）
+  function hiddenEl(n) {
+    if (attrOfEl(n, 'hidden') !== null || attrOfEl(n, 'aria-hidden') === 'true' || attrOfEl(n, 'inert') !== null) return true;
+    const cs = computed(n);
+    if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || cs.contentVisibility === 'hidden')) return true;
+    if (checkVis && !(cs && cs.display === 'contents')) {   // display:contents 沒有方框，checkVisibility 一律 false：不採信
+      let seen = true;
+      try { seen = checkVis.call(n, { checkVisibilityCSS: true, visibilityProperty: true }) !== false; } catch (_) { seen = true; }
+      if (!seen) return true;
+    }
+    return false;
+  }
+
+  // 蒐集上下文的當下：選取所在的節點與它往上到 documentElement 的每一層祖先都要看得到
+  // （觸發後、讀設定期間 <details> 被收合、祖先被藏起來 → 使用者選的字已經不在畫面上）。
+  // 收合的 <details>：只有它第一個直接子元素 <summary> 裡面的東西看得到。
+  function containerHidden(node) {
+    let child = null;
+    for (let n = elementOf(node), depth = 0; n && n.nodeType === 1 && depth < 512; depth++) {
+      if (hiddenEl(n)) return true;
+      if (tagOf(n) === 'DETAILS' && attrOfEl(n, 'open') === null) {
+        const vis = visibleKids(n, 'DETAILS');
+        if (!child || vis.length === 0 || vis[0] !== child) return true;
+      }
+      if (n === doc.documentElement) break;
+      child = n;
+      n = parentOf(n);
+    }
+    return false;
+  }
+
+  // 收合的 <details>（沒有 open）：只有第一個直接子元素 <summary> 看得到，其他子節點（含文字節點）都不收
+  function visibleKids(n, tag) {
+    const kids = n.childNodes || [];
+    if (tag !== 'DETAILS' || attrOfEl(n, 'open') !== null) return kids;
+    for (let i = 0; i < kids.length; i++) {
+      if (kids[i].nodeType === 1 && tagOf(kids[i]) === 'SUMMARY') return [kids[i]];
+    }
+    return [];
+  }
+
+  // 回 { text, offset }：offset＝選取起點（at: { node, offset }，Range 的 startContainer／startOffset）在 text 裡的位移；
+  // 起點不在收進來的文字裡（在跳過的節點裡、超過讀取上限）→ -1；沒給起點 → undefined
+  function paraTextOf(node, at) {
+    const want = at && at.node && Number.isInteger(at.offset) && at.offset >= 0 ? at : null;
+    const start = elementOf(node);
+    let root = start;
+    for (let n = start, depth = 0; n && n.nodeType === 1 && depth < 256; depth++, n = n.parentNode) {
+      if (n === doc.body || n === doc.documentElement) break;
+      if (WEB_BLOCK_TAGS.has(tagOf(n))) { root = n; break; }
+    }
+    if (!root) return { text: '', offset: want ? -1 : undefined };
+    const MARK = noProto();   // 起點是元素時：放在它的第 startOffset 個子節點前面的記號
+    const parts = [];
+    let total = 0;
+    let offset = -1;
+    const stack = [root];
+    while (stack.length && total < SEL_PARA_SCAN_MAX) {
+      const n = stack.pop();
+      if (n === MARK) { if (offset === -1) offset = total; continue; }
+      if (n.nodeType === 3) {
+        const s = String(n.nodeValue || '');
+        if (want && n === want.node && offset === -1) offset = total + Math.min(want.offset, s.length);
+        parts.push(s);
+        total += s.length;
+        continue;
+      }
+      if (n.nodeType !== 1) continue;
+      const tag = tagOf(n);
+      if (tag === 'BR') { parts.push(' '); total += 1; continue; }
+      if (n !== root && skipForContext(n, tag)) continue;
+      const kids = visibleKids(n, tag);
+      // 收合的 <details> 子節點被濾掉時索引對不上：不放記號（找不到起點 → 不送上下文）
+      const markAt = want && n === want.node && kids === n.childNodes ? Math.min(want.offset, kids.length) : -1;
+      if (markAt === kids.length) stack.push(MARK);
+      for (let i = kids.length - 1; i >= 0; i--) {
+        stack.push(kids[i]);
+        if (i === markAt) stack.push(MARK);
+      }
+    }
+    return { text: parts.join(''), offset: want ? offset : undefined };
+  }
+
+  // ---- 宿主：圖示與浮層共用一個 closed shadow root ----
+  function ensureHost() {
+    if (host) {
+      if (host.isConnected === false && doc.documentElement) {
+        if (hostReadds >= SEL_HOST_READD_MAX) return false;
+        hostReadds++;
+        doc.documentElement.appendChild(host);
+        diag('sel-host', { action: 'readd', count: hostReadds });
+      }
+      return true;
+    }
+    if (!doc.documentElement) return false;
+    const h = doc.createElement('div');
+    h.id = SELECTION_HOST_ID;
+    setImportant(h, { all: 'initial' });
+    setImportant(h, {
+      position: 'fixed', top: '0', left: '0', width: '0', height: '0', margin: '0', padding: '0', border: '0',
+      display: 'block', overflow: 'visible', 'z-index': '2147483647',
+    });
+    const root = h.attachShadow({ mode: 'closed' });
+    const style = doc.createElement('style');
+    style.textContent = SEL_CSS;
+    const icon = doc.createElement('div');
+    icon.className = 'icon';
+    icon.setAttribute('role', 'button');
+    icon.setAttribute('tabindex', '0');   // 鍵盤使用者可 Tab 到；Enter／空白鍵觸發（onIconKey）
+    const panel = doc.createElement('div');
+    panel.className = 'panel';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('tabindex', '-1');   // 用鍵盤觸發時把焦點接過來（不進 Tab 順序）
+    const body = doc.createElement('div');
+    body.className = 'body';
+    const actions = doc.createElement('div');
+    actions.className = 'actions off';
+    const note = doc.createElement('span');
+    note.className = 'note';
+    const copy = doc.createElement('button');
+    copy.className = 'copy';
+    copy.setAttribute('type', 'button');
+    actions.appendChild(note);
+    actions.appendChild(copy);
+    panel.appendChild(body);
+    panel.appendChild(actions);
+    root.appendChild(style);
+    root.appendChild(icon);
+    root.appendChild(panel);
+    // 按下去不讓頁面上的選取收合（審查後修訂第 1 條）：圖示與按鈕的 pointerdown／mousedown 一律 preventDefault
+    for (const node of [icon, copy]) {
+      node.addEventListener('pointerdown', g(keepSelection, 'sel-keep'));
+      node.addEventListener('mousedown', g(keepSelection, 'sel-keep'));
+    }
+    icon.addEventListener('click', g(onIconClick, 'sel-icon-click'));
+    icon.addEventListener('pointerenter', g(onIconEnter, 'sel-icon-enter'));
+    icon.addEventListener('pointerleave', g(clearHover, 'sel-icon-leave'));
+    icon.addEventListener('blur', g(onIconBlur, 'sel-icon-blur'));
+    icon.addEventListener('keydown', g(onIconKey, 'sel-icon-key'));
+    copy.addEventListener('click', g(onCopyClick, 'sel-copy-click'));
+    host = h;
+    rootEl = root;
+    iconEl = icon;
+    panelEl = panel;
+    bodyEl = body;
+    actionsEl = actions;
+    noteEl = note;
+    copyEl = copy;
+    applyLang();
+    doc.documentElement.appendChild(h);
+    diag('sel-host', { action: 'mount' });
+    return true;
+  }
+
+  function applyLang() {
+    if (!host) return;
+    const lang = uiLang();
+    iconEl.textContent = lang === 'en' ? 'T' : (lang === 'ja' ? '訳' : '譯');
+    iconEl.setAttribute('title', t('selTranslate', lang));
+    iconEl.setAttribute('aria-label', t('selTranslate', lang));
+    copyEl.textContent = t('selCopy', lang);
+    panelEl.style.setProperty('font-family', fontFamilyFor(langTagFor(lang)));
+  }
+
+  function keepSelection(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    pressingSelf = true;
+  }
+
+  // 事件是不是發生在宿主（或裡面）：closed shadow root 會把目標改成宿主，所以看 composedPath
+  function fromSelf(e) {
+    if (!host || !e) return false;
+    try {
+      if (typeof e.composedPath === 'function') {
+        const path = e.composedPath();
+        if (path && typeof path.length === 'number') {
+          for (let i = 0; i < path.length; i++) if (path[i] === host) return true;
+        }
+      }
+    } catch (_) { /* 退回看 target */ }
+    for (let n = e.target, depth = 0; n && depth < 256; depth++) {
+      if (n === host) return true;
+      n = n.parentNode || n.host || null;
+    }
+    return false;
+  }
+
+  function viewW() { return finiteOr(win.innerWidth, 0); }
+  function viewH() { return finiteOr(win.innerHeight, 0); }
+
+  function place(el, pos) {
+    el.style.setProperty('left', `${pos.left}px`);
+    el.style.setProperty('top', `${pos.top}px`);
+  }
+
+  function placeIcon(last) {
+    place(iconEl, selectionAnchorPos({ left: last.right + 2, top: last.top, bottom: last.bottom }, viewW(), viewH(), SEL_ICON_PX, SEL_ICON_PX, { gap: 2 }));
+  }
+
+  function showIcon() {
+    if (!pending || !ensureHost()) return;
+    phase = 'icon';
+    openHref = location.href;
+    panelEl.classList.remove('show');
+    placeIcon(pending.rect.last);
+    iconEl.classList.add('show');
+    watchScroll();
+    diag('sel-icon', { chars: pending.text.length, trigger: cacheView.trigger });
+  }
+
+  // ---- 捲動：圖示顯示期間才聽（window、capture＋passive：頁面與內層捲動容器都收得到）----
+  // 不節流：瀏覽器每個畫格最多送一次 scroll，量一次選取範圍的矩形就好；也不加計時器
+  const SCROLL_OPTS = { capture: true, passive: true };
+  function watchScroll() {
+    const want = phase === 'icon' && !dead;
+    if (want && !scrollFn) {
+      scrollFn = g(onScroll, 'sel-scroll');
+      win.addEventListener('scroll', scrollFn, SCROLL_OPTS);
+      listeners.push([win, 'scroll', scrollFn, SCROLL_OPTS]);
+    } else if (!want && scrollFn) {
+      const fn = scrollFn;
+      scrollFn = null;
+      try { win.removeEventListener('scroll', fn, SCROLL_OPTS); } catch (_) { /* 忽略 */ }
+      for (let i = listeners.length - 1; i >= 0; i--) if (listeners[i][2] === fn) listeners.splice(i, 1);
+    }
+  }
+
+  function onScroll(e) {
+    if (!e || e.isTrusted !== true) return;
+    repositionIcon();
+  }
+
+  function hideIcon() {
+    clearHover();
+    if (iconEl) iconEl.classList.remove('show');
+  }
+
+  // 用目前的選取範圍重新定位圖示：選取整個不在可視範圍、或已換成別的字 → 先藏（不收，捲回來／放開滑鼠時再出現）；
+  // 選取沒了不在這裡收（selectionchange 負責；焦點在圖示上時選取可能暫時沒了）。
+  // 文字相同但位置可能換了（瀏覽器的「尋找下一個」）：起點、錨點、語言提示一起換成目前的 Range，觸發時用最新的
+  function repositionIcon() {
+    if (phase !== 'icon' || !pending || !iconEl) return;
+    const cur = currentSelection();
+    if (!cur) return;
+    if (normalizeSelectionText(cur.raw) !== pending.text) { hideIcon(); return; }
+    const r = cur.range;
+    pending.anchor = r.commonAncestorContainer;
+    pending.start = { node: r.startContainer, offset: r.startOffset };
+    pending.langHint = langOf(r.commonAncestorContainer) || attrOfEl(doc.documentElement, 'lang') || '';
+    const rect = rectOf(r);
+    pending.rect = rect;
+    const a = rect.all;
+    if (!(a.bottom > 0 && a.top < viewH() && a.right > 0 && a.left < viewW())) { hideIcon(); return; }
+    placeIcon(rect.last);
+    iconEl.classList.add('show');
+  }
+
+  // 目前的選取還是原本那一個（文字相同）而且在可視範圍內 → 它的矩形；否則 null（沒了、換了字、捲出畫面）
+  function liveSelectionRect() {
+    if (!pending) return null;
+    const cur = currentSelection();
+    if (!cur || normalizeSelectionText(cur.raw) !== pending.text) return null;
+    const a = rectOf(cur.range).all;
+    return a.bottom > 0 && a.top < viewH() && a.right > 0 && a.left < viewW() ? a : null;
+  }
+
+  // 浮層位置：開啟時（fresh）用存的選取矩形（圖示顯示期間捲動會更新）。
+  // 之後尺寸確定時（載入中 → 結果／錯誤）：原本的選取還在畫面上 → 用目前的選取矩形重擺一次（下面放得下放下面、
+  // 否則上面，都放不下才夾回、允許重疊）；選取沒了或捲出畫面 → 留在原位，只夾回可視範圍。
+  // 浮層開著期間不聽 scroll：只在這一刻量一次。
+  function placePanel(fresh) {
+    if (!panelEl || !pending) return;
+    let b = null;
+    try { b = panelEl.getBoundingClientRect(); } catch (_) { b = null; }
+    const w = b && b.width > 0 ? b.width : SEL_PANEL_MAX_W;
+    const h = b && b.height > 0 ? b.height : 80;
+    const live = fresh || !panelAt ? pending.rect.all : liveSelectionRect();
+    if (live) {
+      const pos = selectionAnchorPos(live, viewW(), viewH(), w, h);
+      panelAt = { left: pos.left, top: pos.top };
+      place(panelEl, pos);
+      return;
+    }
+    const m = 8;   // 與 selectionAnchorPos 的預設留邊相同
+    const clamp = (v, lo, hi) => Math.round(Math.min(Math.max(v, lo), Math.max(lo, hi)));
+    place(panelEl, { left: clamp(panelAt.left, m, viewW() - w - m), top: clamp(panelAt.top, m, viewH() - h - m) });
+  }
+
+  function openPanel() {
+    iconEl.classList.remove('show');
+    panelEl.classList.add('show');
+  }
+
+  function el(tag, cls, text) {
+    const e = doc.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function renderLoading() {
+    resultText = '';
+    bodyEl.textContent = '';
+    const box = el('div', 'loading');
+    box.appendChild(el('span', 'spin'));
+    box.appendChild(el('span', '', t('selLoading', uiLang())));
+    bodyEl.appendChild(box);
+    actionsEl.className = 'actions off';
+    noteEl.textContent = '';
+    openPanel();
+    placePanel(true);   // 開啟：位置在這時決定
+  }
+
+  function renderError(key) {
+    resultText = '';
+    bodyEl.textContent = '';
+    bodyEl.appendChild(el('div', 'err', t(key, uiLang())));
+    actionsEl.className = 'actions off';
+    noteEl.textContent = '';
+    openPanel();
+    placePanel();
+  }
+
+  function renderResult(res, targetLang) {
+    const tag = langTagFor(targetLang);
+    const font = fontFamilyFor(tag);
+    const own = (e) => { e.setAttribute('lang', tag); e.style.setProperty('font-family', font); return e; };
+    bodyEl.textContent = '';
+    bodyEl.appendChild(own(el('div', res.kind === 'text' ? 'tr text' : 'tr', res.translation)));
+    if (res.kind === 'word') {
+      if (res.reading) bodyEl.appendChild(el('div', 'reading', res.reading));
+      if (res.senses.length) {
+        const list = el('div', 'senses');
+        for (const s of res.senses) {
+          const row = own(el('div', 'sense'));
+          row.appendChild(el('span', 'pos', s.pos));
+          row.appendChild(el('span', 'meaning', s.meaning));
+          list.appendChild(row);
+        }
+        bodyEl.appendChild(list);
+      }
+    }
+    resultText = res.translation;
+    actionsEl.className = 'actions';
+    noteEl.textContent = '';
+    openPanel();
+    placePanel();
+  }
+
+  // ---- 關閉：作廢在飛的請求、收掉圖示與浮層 ----
+  function closeAll(why) {
+    const was = phase;
+    seq++;
+    abortInflight();
+    clearHover();
+    phase = 'idle';
+    pending = null;
+    lastKey = '';
+    resultText = '';
+    openHref = '';
+    pressingSelf = false;
+    panelAt = null;
+    watchScroll();
+    if (iconEl) iconEl.classList.remove('show');
+    if (panelEl) panelEl.classList.remove('show');
+    if (was !== 'idle') diag('sel-close', { why, from: was });
+  }
+
+  // 網址和圖示／浮層開啟時不同（站內換頁）：先收掉舊的
+  function navCheck() {
+    if (phase !== 'idle' && openHref && location.href !== openHref) closeAll('nav');
+  }
+
+  function skip(why) {
+    if (phase === 'icon') closeAll('skip');
+    diag('sel-skip', { reason: why });
+  }
+
+  // ---- 選取文字之後：判斷要不要出圖示（或 direct 直接送）----
+  function evaluate(source) {
+    if (phase === 'panel') return;
+    const cur = currentSelection();
+    const text = cur ? normalizeSelectionText(cur.raw) : '';
+    if (!cur || !normalizeWebText(text)) {
+      if (phase === 'icon') closeAll('collapsed');
+      return;
+    }
+    if (sitePlayerOpen) { skip('player'); return; }
+    if (doc.fullscreenElement) { skip('fullscreen'); return; }
+    const r = cur.range;
+    const where = blockedReason(r.startContainer) || blockedReason(r.endContainer) || blockedReason(r.commonAncestorContainer)
+      || (focusInEditable() ? 'editable' : '');
+    if (where) { skip(where); return; }
+    const site = selectionSiteReason(location.hostname, cacheView);
+    if (site) {
+      if (!recheckDone && source !== 'recheck') recheck();
+      skip(site);
+      return;
+    }
+    const langHint = langOf(r.commonAncestorContainer) || attrOfEl(doc.documentElement, 'lang') || '';
+    const why = selectionSkipReason(text, { targetLang: cacheView.targetLang, translateSameLang: cacheView.translateSameLang, langHint });
+    if (why) { skip(why); return; }
+    const key = `${location.href}\u0000${text}`;
+    if (phase === 'icon' && key === lastKey) { repositionIcon(); return; }   // 同一個選取：不重畫，只重新定位（被藏起來的再出現）
+    // 起點現在就抄下來：送出在讀完設定之後，那時選取範圍可能已經變了或沒了
+    pending = { text, anchor: r.commonAncestorContainer, start: { node: r.startContainer, offset: r.startOffset }, langHint, rect: rectOf(r), href: location.href };
+    lastKey = key;
+    if (cacheView.trigger === 'direct') {
+      if (key === lastDirectKey) return;
+      lastDirectKey = key;
+      activate('direct');
+      return;
+    }
+    showIcon();
+  }
+
+  // 快照說停用：這一頁第一次選取文字時重讀一次設定（只讀設定、不送頁面文字），讓剛重新啟用的設定不用重開瀏覽器
+  function recheck() {
+    recheckDone = true;
+    if (!pairedOrigin()) return;
+    if (readCredential() === '') return;
+    selRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (r) => {
+      const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
+      diag('sel-settings', { ok: out.ok, status: Number(r.status) || 0, why: 'recheck', issue: out.ok ? null : out.issue });
+      if (!out.ok) return;
+      const settings = r.json.settings;
+      cacheView = selectionSettingsView(settings);
+      writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
+      applyLang();
+      if (phase === 'idle' && !selectionSiteReason(location.hostname, cacheView)) evaluate('recheck');
+    });
+  }
+
+  // ---- 觸發：讀設定（每次）→ 用新設定完整重判 → 送出 ----
+  // source：'click'（點圖示）｜'hover'（游標停在圖示上）｜'direct'（一選取就送）
+  function activate(source) {
+    if (!pending || !ensureHost()) return;
+    clearHover();
+    abortInflight();
+    const my = ++seq;
+    const p = pending;
+    phase = 'panel';
+    watchScroll();   // 浮層不跟著捲動：不再聽
+    openHref = location.href;
+    renderLoading();
+    diag('sel-trigger', { source, chars: p.text.length });
+    callHost(loaderHost, 'notifyPlayerOpen');   // 載入器：使用者有動作了，順便查新版（外層自己節流）
+    if (!pairedOrigin() || readCredential() === '') {
+      diag('sel-settings', { ok: false, status: 0, issue: 'notPaired' });
+      renderError('notPaired');
+      return;
+    }
+    inflight = selRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (r) => {
+      if (my !== seq) return;
+      inflight = null;
+      const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
+      if (!out.ok) {
+        diag('sel-settings', { ok: false, status: Number(r.status) || 0, failure: r.failure || null, issue: out.issue });
+        renderError(out.issue);
+        return;
+      }
+      // 回應裡的 settings 含通行碼：只抽需要的欄位（白名單），原始回應不留
+      const settings = r.json.settings;
+      const v = selectionSettingsView(settings);
+      cacheView = v;
+      writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
+      applyLang();
+      if (location.href !== p.href) { closeAll('nav'); return; }
+      const why = selectionSiteReason(location.hostname, v)
+        || selectionSkipReason(p.text, { targetLang: v.targetLang, translateSameLang: v.translateSameLang, langHint: p.langHint })
+        || (selectionTriggerAllowed(v.trigger, source) ? '' : 'trigger');
+      diag('sel-settings', { ok: true, status: r.status, pass: !why, reason: why || null });
+      if (why === 'trigger') {
+        // 觸發方式改成要點圖示了：不送，改出圖示
+        panelEl.classList.remove('show');
+        showIcon();
+        return;
+      }
+      if (why) { closeAll('setting'); return; }
+      send(my, p, v, source);
+    });
+  }
+
+  function send(my, p, v, source) {
+    // 選取所在處已經看不到（讀設定期間被收合／藏起來）：這次作廢，不送任何文字
+    if (containerHidden(p.anchor) || (p.start && containerHidden(p.start.node))) {
+      diag('sel-skip', { reason: 'hidden' });
+      closeAll('hidden');
+      return;
+    }
+    const para = paraTextOf(p.anchor, p.start);
+    const context = buildSelectionContext(para.text, p.text, SELECTION_CONTEXT_MAX_CHARS, para.offset);
+    const body = noProto();
+    body.text = p.text;
+    if (context) body.context = context;
+    body.targetLang = v.targetLang;
+    const href = location.href;
+    const t0 = performance.now();
+    const ctxChars = context ? context.length : 0;
+    diag('sel-send', { chars: p.text.length, ctx: ctxChars, timeoutMs: v.timeoutMs, source });
+    inflight = selRequest('POST', SELECTION_PATH, body, v.timeoutMs, (r) => {
+      if (my !== seq) return;
+      inflight = null;
+      const ms = Math.round(performance.now() - t0);
+      if (location.href !== href) {
+        diag('sel-result', { ok: false, dropped: 'nav', ms });
+        closeAll('nav');
+        return;
+      }
+      const out = selectionOutcome(r);
+      if (out.ok) {
+        diag('sel-result', { ok: true, status: 200, ms, kind: out.result.kind, cached: out.cached });
+        renderResult(out.result, v.targetLang);
+        return;
+      }
+      if (out.key === null) return;
+      diag('sel-result', { ok: false, status: out.status, code: out.code || null, ms, issue: out.key });
+      renderError(out.key);
+    });
+  }
+
+  // ---- 複製譯文：先試 navigator.clipboard，失敗退回 shadow root 裡的隱藏 textarea＋execCommand('copy') ----
+  function fallbackCopy(value) {
+    if (!execCmd || !rootEl) return false;
+    const ta = doc.createElement('textarea');
+    ta.className = 'ta';
+    ta.setAttribute('readonly', '');
+    ta.setAttribute('aria-hidden', 'true');
+    ta.value = value;
+    rootEl.appendChild(ta);
+    let ok = false;
+    try {
+      ta.select();
+      ok = execCmd.call(doc, 'copy') === true;
+    } catch (_) {
+      ok = false;
+    }
+    try { ta.remove(); } catch (_) { /* 忽略 */ }
+    return ok;
+  }
+
+  function copyResult(value) {
+    const my = seq;
+    const done = (ok, via) => {
+      if (my !== seq || !noteEl) return;
+      noteEl.textContent = t(ok ? 'selCopied' : 'selCopyFailed', uiLang());
+      diag('sel-copy', { ok, via });
+    };
+    if (clipWrite) {
+      let pr = null;
+      try { pr = clipWrite.call(clip, value); } catch (_) { pr = null; }
+      if (pr && typeof pr.then === 'function') {
+        pr.then(g(() => done(true, 'clipboard'), 'sel-copy'), g(() => done(fallbackCopy(value), 'execCommand'), 'sel-copy'));
+        return;
+      }
+    }
+    done(fallbackCopy(value), 'execCommand');
+  }
+
+  // ---- 事件（操作事件只認使用者親手的：isTrusted）----
+  function onIconClick(e) {
+    if (!e || e.isTrusted !== true || phase !== 'icon') return;
+    activate('click');
+  }
+
+  // 鍵盤：圖示聚焦時 Enter／空白鍵＝點擊（一樣要 isTrusted；按住的自動重複不算）。
+  // 圖示收掉後焦點會掉到頁面上：移到浮層（tabindex=-1），下一個 Tab 就是複製鈕
+  function onIconKey(e) {
+    if (!e || e.isTrusted !== true || phase !== 'icon') return;
+    const k = String(e.key || '');
+    if (k !== 'Enter' && k !== ' ' && k !== 'Spacebar') return;
+    if (typeof e.preventDefault === 'function') e.preventDefault();   // 空白鍵不捲頁、Enter 不送出頁面表單
+    if (e.repeat === true) return;
+    activate('click');
+    if (phase === 'panel' && panelEl) {
+      try { panelEl.focus({ preventScroll: true }); } catch (_) { /* 忽略 */ }
+    }
+  }
+
+  function onIconEnter(e) {
+    if (!e || e.isTrusted !== true || phase !== 'icon' || cacheView.trigger !== 'hover' || hoverTimer !== null) return;
+    hoverTimer = setTimeout(g(() => {
+      hoverTimer = null;
+      if (phase === 'icon') activate('hover');
+    }, 'sel-hover'), SEL_HOVER_MS);
+  }
+
+  function onCopyClick(e) {
+    if (!e || e.isTrusted !== true || phase !== 'panel' || !resultText) return;
+    copyResult(resultText);
+  }
+
+  function onMouseUp(e) {
+    if (!e || e.isTrusted !== true) return;
+    if (fromSelf(e)) { pressingSelf = false; return; }
+    pressingSelf = false;
+    if (typeof e.button === 'number' && e.button !== 0) return;
+    navCheck();
+    evaluate('mouse');
+  }
+
+  // 用鍵盤選取（Shift＋方向鍵、Ctrl／⌘＋A）
+  function onKeyUp(e) {
+    if (!e || e.isTrusted !== true || fromSelf(e)) return;
+    const k = String(e.key || '');
+    if (!(e.shiftKey === true || k === 'Shift' || ((e.ctrlKey === true || e.metaKey === true) && k.toLowerCase() === 'a'))) return;
+    navCheck();
+    evaluate('key');
+  }
+
+  // 鍵盤焦點在自己身上（Tab 到圖示）：closed shadow root 對外把 activeElement 重定向成宿主
+  function focusOnSelf() {
+    return !!host && doc.activeElement === host;
+  }
+
+  // 選取真的沒了（而且不是按在自己身上、也不是焦點移到自己身上造成的）→ 只有圖示時收掉；浮層開著時什麼都不收
+  function onSelectionChange(e) {
+    if (!e || e.isTrusted !== true) return;
+    if (lastDirectKey && !currentSelection()) lastDirectKey = '';
+    if (phase !== 'icon' || pressingSelf || focusOnSelf()) return;
+    if (!currentSelection()) { closeAll('collapsed'); return; }
+    repositionIcon();   // 選取還在但可能換了位置或文字（尋找下一個、Shift＋方向鍵）：跟著定位、更新起點；文字不同先藏
+  }
+
+  // 焦點離開圖示：那時選取已經沒了 → 收掉（聚焦期間選取消失時沒收）
+  function onIconBlur() {
+    if (phase !== 'icon' || pressingSelf || focusOnSelf()) return;
+    if (!currentSelection()) closeAll('collapsed');
+  }
+
+  function onPointerDown(e) {
+    if (!e || e.isTrusted !== true) return;
+    if (fromSelf(e)) { pressingSelf = true; return; }
+    pressingSelf = false;
+    if (phase !== 'idle') closeAll('outside');
+  }
+
+  // 放開：不論在哪裡放開都結束「按在自己身上」（pointerdown 被擋時瀏覽器可能不再送相容的 mouseup）
+  function onPointerUp(e) {
+    if (!e || e.isTrusted !== true) return;
+    pressingSelf = false;
+  }
+
+  function onKeyDown(e) {
+    if (!e || e.isTrusted !== true || phase === 'idle') return;
+    if (e.key === 'Escape' || e.key === 'Esc') closeAll('esc');
+  }
+
+  function onNavEvent() {
+    if (phase !== 'idle') closeAll('nav');
+  }
+
+  function onFullscreen() {
+    if (doc.fullscreenElement && phase !== 'idle') closeAll('fullscreen');
+  }
+
+  function setSitePlayerOpen(open) {
+    sitePlayerOpen = open === true;
+    if (sitePlayerOpen && phase !== 'idle') closeAll('player');
+  }
+
+  // ---- 啟動（閒置）：只讀快照、聽事件 ----
+  diag('sel-init', { trigger: cacheView.trigger, reason: selectionSiteReason(location.hostname, cacheView), available: !!getSel });
+  if (getSel) {
+    listen(win, 'mouseup', onMouseUp, true);
+    listen(win, 'keyup', onKeyUp, true);
+    listen(win, 'pointerdown', onPointerDown, true);
+    listen(win, 'pointerup', onPointerUp, true);
+    listen(win, 'pointercancel', onPointerUp, true);
+    listen(win, 'keydown', onKeyDown, true);
+    listen(win, 'popstate', onNavEvent);
+    listen(win, 'hashchange', onNavEvent);
+    listen(doc, 'selectionchange', onSelectionChange);
+    listen(doc, 'fullscreenchange', onFullscreen);
+  }
+
+  return {
+    isDead: () => dead,
+    phase: () => phase,
+    setSitePlayerOpen: g(setSitePlayerOpen, 'sel-site-player'),
   };
 }
 
