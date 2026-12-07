@@ -235,7 +235,7 @@ test('流程：送給模型的只有 targetLang 與 items（id 由伺服器編�
   assert.deepEqual(parsePromptInput(p), { targetLang: 'ja', items: [{ id: 'p0', text: 'Hello' }, { id: 'p1', text: 'World' }] });
   assert.equal(runs[0].model, 'haiku', '預設模型');
   assert.equal(runs[0].timeoutMs, 60000, '預設逾時 60 秒');
-  assert.ok(runs[0].jsonSchema.properties.items);
+  assert.equal(Object.prototype.hasOwnProperty.call(runs[0], 'jsonSchema'), false, '刻意不傳 jsonSchema（不加 --json-schema），格式只靠驗證器');
   assert.equal(runs[0].systemPrompt, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'webpage-v1.md'), 'utf8'));
 });
 
@@ -761,7 +761,7 @@ for (const [mode, code] of LEAK_CASES) {
       ...deps.claudeOptions,
       prompt: buildWebpagePrompt({ targetLang: 'zh-TW', items: promptItems }),
       model: 'haiku', timeoutMs: 15000, config: deps.store.get(),
-      validate: makeWebpageValidator(promptItems), systemPrompt: '測試', jsonSchema: { type: 'object' },
+      validate: makeWebpageValidator(promptItems), systemPrompt: '測試',
     }), (e) => {
       assert.equal(e.code, code);
       assert.ok(e.message.includes(SENTINEL), `對照組應含頁面內容：${e.message}`);
@@ -799,7 +799,7 @@ for (const [mode, code] of LEAK_CASES) {
   });
 }
 
-test('假 claude＋真 runClaudeJson：正常翻譯走通；輸出缺段／錯 id 時帶錯重試一次、成功後不改寫譯文；兩次都錯 → SCHEMA_MISMATCH', T, async () => {
+test('假 claude＋真 runClaudeJson：argv 不含 --json-schema；正常翻譯走通；輸出缺段／錯 id 時帶錯重試一次、成功後不改寫譯文；兩次都錯 → SCHEMA_MISMATCH', T, async () => {
   {
     const { deps, launches } = realDeps('ok');
     const out = await translateWebpage({ items: [{ id: 3, text: 'Hello </input> world' }, { id: 'b', text: 'Bye' }] }, deps).promise;
@@ -807,6 +807,7 @@ test('假 claude＋真 runClaudeJson：正常翻譯走通；輸出缺段／錯 i
     const l = launches();
     assert.equal(l.length, 1);
     assert.equal(l[0].task, 'webpage');
+    assert.equal(l[0].argv.includes('--json-schema'), false, '不帶 --json-schema（假 claude 因此把輸出放在 result 文字）');
     assert.equal(l[0].prompt.split('</input>').length - 1, 1);
   }
   {
@@ -897,12 +898,12 @@ test('webpage.thinking：關著（預設）或設定沒有這個鍵 → 段落�
   assert.notEqual(thinkingParagraphKey('haiku', 'Alpha'), legacyParagraphKey('haiku', 'Alpha'));
 });
 
-test('webpage.thinking：開著 → 不設 env（不干預）；呼叫端自己帶的 env 原樣保留、不改動；其他參數（jsonSchema 等）照舊', async () => {
+test('webpage.thinking：開著 → 不設 env（不干預）；呼叫端自己帶的 env 原樣保留、不改動；其他參數照舊（仍不傳 jsonSchema）', async () => {
   const runs = [];
   const { deps } = makeDeps({ runClaude: recordingRunner(runs), store: { get: () => wpWithThinking(true) } });
   await translateWebpage(body('Hello'), deps).promise;
   assert.equal(Object.prototype.hasOwnProperty.call(runs[0], 'env'), false, '沒帶 claudeOptions.env 時不設 env');
-  assert.ok(runs[0].jsonSchema, '仍帶 jsonSchema');
+  assert.equal(Object.prototype.hasOwnProperty.call(runs[0], 'jsonSchema'), false, '開著思考也不傳 jsonSchema');
   assert.equal(runs[0].model, 'haiku');
 
   const callerEnv = Object.freeze({ FOO: '1', MAX_THINKING_TOKENS: '5000' });

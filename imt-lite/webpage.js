@@ -35,23 +35,6 @@ const THINKING_OFF_ENV = Object.freeze({ MAX_THINKING_TOKENS: '0' });
 // 240 秒約留一倍餘裕，且低於瀏覽器端等網頁批次的固定上限（10 分鐘），不會被瀏覽器先放棄。關著時不套用。
 const THINKING_MIN_TIMEOUT_MS = 240 * 1000;
 
-const OUTPUT_SCHEMA = Object.freeze({
-  type: 'object',
-  properties: {
-    items: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: { id: { type: 'string' }, text: { type: 'string' } },
-        required: ['id', 'text'],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ['items'],
-  additionalProperties: false,
-});
-
 let systemPromptCache = null;
 function loadSystemPrompt() {
   if (systemPromptCache === null) systemPromptCache = fs.readFileSync(PROMPT_FILE, 'utf8');
@@ -257,7 +240,7 @@ async function runSharedJob(entry, ctx) {
           config: store.get(), // 只用來解析 claude 啟動方式
           validate: makeWebpageValidator(promptItems),
           systemPrompt: loadSystemPrompt(),
-          jsonSchema: OUTPUT_SCHEMA,
+          // 刻意不傳 jsonSchema（不加 --json-schema）：帶了 CLI 內部每次多跑一輪；格式由系統提示要求、makeWebpageValidator 自驗
         };
         // 預設關掉延伸思考：關著一批 20 段約 10 秒；開著實測一批 20 段 119–127 秒（期限另見 THINKING_MIN_TIMEOUT_MS）。
         // 開關看請求送出當下的快照（與快取鍵、期限一致），不看這裡的 store.get()；呼叫端 env 的其他鍵保留
@@ -464,7 +447,6 @@ module.exports = {
   MAX_ITEM_CHARS,
   MAX_TOTAL_CHARS,
   MAX_ID_LENGTH,
-  OUTPUT_SCHEMA,
   PUBLIC_ERRORS,
   validateWebpageRequest,
   paragraphKey,

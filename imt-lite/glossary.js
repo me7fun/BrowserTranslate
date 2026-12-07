@@ -24,23 +24,6 @@ const MAX_SPEAKER_LENGTH = MAX_GLOSSARY_SOURCE_LENGTH; // 60
 const MAX_SPEAKERS_CHARS = 3000;
 const GLOSSARY_MAX_TIMEOUT_MS = 30000; // 只是 claude 執行的上限；開播前整體等多久由腳本決定
 
-const GLOSSARY_OUTPUT_SCHEMA = Object.freeze({
-  type: 'object',
-  properties: {
-    entries: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: { source: { type: 'string' }, target: { type: 'string' } },
-        required: ['source', 'target'],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ['entries'],
-  additionalProperties: false,
-});
-
 let systemPromptCache = null;
 function loadSystemPrompt() {
   if (systemPromptCache === null) systemPromptCache = fs.readFileSync(PROMPT_FILE, 'utf8');
@@ -172,7 +155,7 @@ async function runSharedJob(entry, ctx) {
           config: store.get(),
           validate,
           systemPrompt: loadSystemPrompt(),
-          jsonSchema: GLOSSARY_OUTPUT_SCHEMA,
+          // 刻意不傳 jsonSchema（不加 --json-schema）：帶了 CLI 內部每次多跑一輪；格式由系統提示要求、makeGlossaryValidator 自驗
         });
         const durationMs = Date.now() - start;
         const entries = validate(res.data);
@@ -292,7 +275,6 @@ module.exports = {
   MAX_GLOSSARY_ENTRIES,
   MAX_GLOSSARY_TARGET_LENGTH,
   GLOSSARY_MAX_TIMEOUT_MS,
-  GLOSSARY_OUTPUT_SCHEMA,
   validateGlossaryRequest,
   makeGlossaryValidator,
   buildGlossaryPrompt,

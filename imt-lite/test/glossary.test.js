@@ -9,7 +9,7 @@ const path = require('node:path');
 const glossary = require('../glossary');
 const {
   translateGlossary, validateGlossaryRequest, makeGlossaryValidator, buildGlossaryPrompt,
-  GLOSSARY_OUTPUT_SCHEMA, MAX_SPEAKERS, MAX_SPEAKER_LENGTH, MAX_SPEAKERS_CHARS,
+  MAX_SPEAKERS, MAX_SPEAKER_LENGTH, MAX_SPEAKERS_CHARS,
   MAX_GLOSSARY_TARGET_LENGTH, GLOSSARY_MAX_TIMEOUT_MS, PROMPT_VERSION,
 } = glossary;
 const { TaskQueue } = require('../queue');
@@ -227,7 +227,7 @@ test('系統提示詞 glossary-v1：不可信資料、輸出格式、一對一�
   await translateGlossary(body({ speakers: ['秘密の名前Q'] }), deps).promise;
   assert.equal(runs[0].systemPrompt, sp);
   assert.ok(!runs[0].systemPrompt.includes('秘密の名前Q'), '名字不進系統提示');
-  assert.deepEqual(runs[0].jsonSchema, GLOSSARY_OUTPUT_SCHEMA);
+  assert.equal(Object.prototype.hasOwnProperty.call(runs[0], 'jsonSchema'), false, '刻意不傳 jsonSchema（不加 --json-schema），格式只靠驗證器');
   assert.equal(typeof runs[0].validate, 'function');
   assert.equal(runs[0].model, 'sonnet');
 });

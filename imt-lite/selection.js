@@ -5,9 +5,11 @@
 // 與 webpage.js 的差別：
 // - 一筆請求只有一段文字（選取文字＋選填的所在段落 context），快取與進行中共用都只有一把鍵，
 //   結構照 subtitles.js 的 translateSubtitles／runSharedJob。
-// - 不傳 --json-schema（實測小請求帶它會讓 CLI 內部多跑一輪：約 3.1–4.1 秒，不帶約 2.7 秒），改由系統提示要求只輸出 JSON，
-//   這裡自己驗結構與長度（runClaudeJson 的 validate 失敗會帶錯重試一次）。不默默截斷任何欄位。
 // - 工作一律 urgent（插到一般批次之前、可臨時多跑 1 個，見 queue.js），沒有升級／降級。
+//
+// 與 webpage.js（以及字幕、對照表、輸入框）相同：不傳 --json-schema（實測小請求帶它會讓 CLI 內部多跑一輪：
+// 約 3.1–4.1 秒，不帶約 2.7 秒），改由系統提示要求只輸出 JSON，這裡自己驗結構與長度
+// （runClaudeJson 的 validate 失敗會帶錯重試一次）。不默默截斷任何欄位。
 //
 // 不讓網頁內容外流（比照 webpage.js）：
 // - log 只印字數、有沒有 context、耗時、結果代碼，不印選取文字、上下文、譯文。

@@ -37,23 +37,6 @@ const LANG_NAMES = {
   ko: '한국어',
 };
 
-const OUTPUT_SCHEMA = Object.freeze({
-  type: 'object',
-  properties: {
-    cues: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: { id: { type: 'string' }, text: { type: 'string' } },
-        required: ['id', 'text'],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ['cues'],
-  additionalProperties: false,
-});
-
 let systemPromptCache = null;
 function loadSystemPrompt() {
   if (systemPromptCache === null) systemPromptCache = fs.readFileSync(PROMPT_FILE, 'utf8');
@@ -336,7 +319,7 @@ async function runSharedJob(entry, ctx) {
           config: store.get(), // 只用來解析 claude 啟動方式（claude 區塊不經網頁修改）
           validate,
           systemPrompt: loadSystemPrompt(),
-          jsonSchema: OUTPUT_SCHEMA,
+          // 刻意不傳 jsonSchema（不加 --json-schema）：帶了 CLI 內部每次多跑一輪；格式由系統提示要求、makeOutputValidator 自驗
         };
         // 思考開關看請求送出當下的快照（與快取鍵一致），不看這裡的 store.get()；呼叫端 env 的其他鍵保留
         if (!thinking) runOpts.env = { ...claudeOptions.env, ...THINKING_OFF_ENV };
@@ -496,7 +479,6 @@ module.exports = {
   MAX_TOTAL_CHARS,
   MAX_CONTEXT_ITEMS,
   MAX_CONTEXT_CHARS,
-  OUTPUT_SCHEMA,
   LANG_NAMES,
   MAX_TITLE_LENGTH,
   MAX_GLOSSARY_ENTRIES,

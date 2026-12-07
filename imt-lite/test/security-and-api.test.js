@@ -192,7 +192,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     // 多行、含反引號與雙引號的真提示詞原樣送到子程序
     const sp = row.argv[row.argv.indexOf('--system-prompt') + 1];
     assert.equal(sp, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'subtitles-v4.md'), 'utf8'));
-    assert.equal(JSON.parse(row.argv[row.argv.indexOf('--json-schema') + 1]).required[0], 'cues');
+    assert.equal(row.argv.includes('--json-schema'), false, '字幕不帶 --json-schema（格式只靠驗證器）');
     assert.equal(s.launches('json').length, 1);
 
     const b = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth({ 'Content-Type': 'application/json; charset=utf-8' }), body: subsBody() });
@@ -450,6 +450,20 @@ test('逾時：timeouts.subtitles=1 → 504 TIMEOUT，子程序已清掉', async
   assert.equal(h.error.code, 'TIMEOUT');
   assert.equal(typeof h.error.message, 'string');
 });
+
+for (const [mode, code] of [['schema-always', 'SCHEMA_MISMATCH'], ['bad-always', 'INVALID_MODEL_JSON']]) {
+  test(`字幕不帶 --json-schema、假替身兩次都輸出不合法（${mode}）→ 我們自己帶錯重試一次 → 502 ${code}，不寫快取`, async (t) => {
+    const s = await startServer(t, { env: { FAKE_CLAUDE_MODE: mode } });
+    const r = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody() });
+    assert.equal(r.status, 502, r.text);
+    assert.equal(r.json.error.code, code);
+    const rows = s.launches('json');
+    assert.deepEqual(rows.map((x) => x.retry), [false, true], '重試一次');
+    for (const row of rows) assert.equal(row.argv.includes('--json-schema'), false);
+    const st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+    assert.equal(st.cache.files, 0, '失敗不寫快取');
+  });
+}
 
 test('排隊中用戶端斷線 → 取消，假替身只被啟動 1 次', async (t) => {
   const hold = path.join(root, `hold-${Date.now()}-a`);
@@ -891,7 +905,7 @@ test('對照表端點：通行碼、內容型別、輸入驗證；MISS → HIT�
   assert.deepEqual(argv.slice(at, at + ISOLATION_FLAGS.length), [...ISOLATION_FLAGS], '帶完整隔離旗標');
   assert.equal(argv[argv.indexOf('--model') + 1], 'sonnet');
   assert.equal(argv[argv.indexOf('--system-prompt') + 1], fs.readFileSync(path.join(__dirname, '..', 'prompts', 'glossary-v1.md'), 'utf8'));
-  assert.equal(JSON.parse(argv[argv.indexOf('--json-schema') + 1]).required[0], 'entries');
+  assert.equal(argv.includes('--json-schema'), false, '對照表不帶 --json-schema（格式只靠驗證器）');
   assert.deepEqual(JSON.parse(prompt.match(/<input>\n([\s\S]*?)\n<\/input>/)[1]).speakers, ['ジン', 'ハルカ']);
 
   const b = await postGlossary(s, glossaryBody({ speakers: ['ハルカ', ' ジン', 'ハルカ'] }));
