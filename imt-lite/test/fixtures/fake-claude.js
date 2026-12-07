@@ -33,7 +33,13 @@
 //   輸入框專用模式（其他請求照 ok 回）：same-lang＝回 sameLang:true 但 translation 被改過（原文＋「。」）；
 //   too-long-once／too-long-always＝譯文長度剛好超過「原文 × LENGTH_RATIO + LENGTH_SLACK」（第一次／每次；常數引用 input.js）；
 //   long-edge＝譯文長度剛好等於這個上限（上限本身合法）。
-// 外流測試（任何請求都適用）：把輸入的第一段文字（items／cues／speakers 的第一筆；反白請求是 text＋context）放在輸出最前面——
+// 寫作輔助請求（<input> 也有字串 text，靠使用者訊息第一行的「使用者在寫作輔助面板」分辨；只看第一行）：
+//   正常輸出 {text:"寫:"+text}；schema 模式的錯誤輸出多一個欄位。啟動紀錄另記 task:"write" 與 thinkingTokens。
+//   沿用的模式：empty-once／blank-once／empty-always（text 是空字串／只有空白）、too-long-once／too-long-always
+//  （text 長度 = MAX_OUTPUT_CHARS + 1，常數引用 write.js）、long-edge（剛好等於 MAX_OUTPUT_CHARS）。
+//   寫作專用模式（其他請求照 ok 回）：long-compose＝回 FAKE_CLAUDE_WRITE_CHARS 個字（預設 2000）的長文。
+// 外流測試（任何請求都適用）：把輸入的第一段文字（items／cues／speakers 的第一筆；反白請求是 text＋context；
+//   寫作請求是 text＋reference）放在輸出最前面——
 //   leak-stderr：寫到 stderr 後以結束碼 2 結束；leak-result：is_error 外殼的 result；
 //   leak-json：result 是以它開頭的非 JSON（兩次都是）；leak-envelope：stdout 直接輸出、不是外殼。
 // 所有「掛著」的情況最多活 60 秒，避免測試失敗時留下行程。
@@ -113,9 +119,15 @@ function isInputRequest(prompt) {
   return isSelectionRequest(prompt) && prompt.split('\n')[0].includes('使用者在網頁輸入框');
 }
 
+// 寫作請求：<input> 也有字串 text，使用者訊息第一行（固定的指示文字）提到寫作輔助面板
+function isWriteRequest(prompt) {
+  return isSelectionRequest(prompt) && prompt.split('\n')[0].includes('使用者在寫作輔助面板');
+}
+
 // 外流測試用：輸入的第一段文字
 function firstInputText(prompt) {
   const input = parseInput(prompt);
+  if (isWriteRequest(prompt)) return typeof input.reference === 'string' ? `${input.text} ${input.reference}` : input.text;
   if (isInputRequest(prompt)) return input.text;
   if (isSelectionRequest(prompt)) return typeof input.context === 'string' ? `${input.text} ${input.context}` : input.text;
   const list = input.items || input.cues || input.speakers || [];
@@ -188,12 +200,14 @@ async function main() {
   const glossaryReq = isGlossaryRequest(prompt);
   const mode = glossaryReq ? glossaryMode() : (env.FAKE_CLAUDE_MODE || 'ok');
   const webpageReq = !glossaryReq && isWebpageRequest(prompt);
-  const inputReq = !glossaryReq && !webpageReq && isInputRequest(prompt);
-  const selectionReq = !glossaryReq && !webpageReq && !inputReq && isSelectionRequest(prompt);
+  const writeReq = !glossaryReq && !webpageReq && isWriteRequest(prompt);
+  const inputReq = !glossaryReq && !webpageReq && !writeReq && isInputRequest(prompt);
+  const selectionReq = !glossaryReq && !webpageReq && !writeReq && !inputReq && isSelectionRequest(prompt);
   const thinkingTokens = env.MAX_THINKING_TOKENS === undefined ? null : env.MAX_THINKING_TOKENS;
   const selectionLog = selectionReq ? { task: 'selection', thinkingTokens } : {};
   const inputLog = inputReq ? { task: 'input', thinkingTokens } : {};
-  logLaunch({ kind: 'json', mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}), ...selectionLog, ...inputLog });
+  const writeLog = writeReq ? { task: 'write', thinkingTokens } : {};
+  logLaunch({ kind: 'json', mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}), ...selectionLog, ...inputLog, ...writeLog });
 
   if (mode === 'hang') {
     const grand = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${MAX_LIFE_MS})`], { stdio: 'ignore', windowsHide: true });
@@ -214,6 +228,7 @@ async function main() {
   let sameLangAltered = null;
   let tooLong = null;
   let longEdge = null;
+  let longCompose = null;
   if (glossaryReq) {
     const speakers = parseInput(prompt).speakers;
     good = { entries: speakers.map((s) => ({ source: s, target: `名${String(s).replace(/[（）()]/g, '')}` })) };
@@ -224,6 +239,16 @@ async function main() {
     wrongIds = { items: items.map((it, i) => ({ id: `${it.id}-x${i}`, text: 'x' })) };
     emptyFirst = { items: good.items.map((it, i) => (i === 0 ? { id: it.id, text: '' } : it)) };
     blankFirst = { items: good.items.map((it, i) => (i === 0 ? { id: it.id, text: ' \n\t ' } : it)) };
+  } else if (writeReq) {
+    const text = parseInput(prompt).text;
+    good = { text: `寫:${text}` };
+    wrongIds = { text: `寫:${text}`, note: 'x' }; // 多一個欄位
+    emptyFirst = { text: '' };
+    blankFirst = { text: ' \n\t\u3000 ' };
+    const { MAX_OUTPUT_CHARS } = require('../../write'); // 只有寫作請求才載入
+    tooLong = { text: 'L'.repeat(MAX_OUTPUT_CHARS + 1) };
+    longEdge = { text: 'E'.repeat(MAX_OUTPUT_CHARS) };
+    longCompose = { text: 'C'.repeat(Number(env.FAKE_CLAUDE_WRITE_CHARS || 2000)) };
   } else if (inputReq) {
     const text = parseInput(prompt).text;
     good = { translation: `譯:${text}`, sameLang: false };
@@ -264,6 +289,7 @@ async function main() {
     case 'too-long-once': respondData(isRetry || !tooLong ? good : tooLong); break;
     case 'too-long-always': respondData(tooLong || good); break;
     case 'long-edge': respondData(longEdge || good); break;
+    case 'long-compose': respondData(longCompose || good); break;
     case 'fence': process.stdout.write(envelope({ result: '```json\n' + JSON.stringify(good) + '\n```' })); break;
     case 'exit-error': process.stderr.write('fake: something broke\n'); process.exit(2); break;
     case 'is-error': process.stdout.write(envelope({ is_error: true, subtype: 'error_during_execution', result: 'fake failure' })); break;

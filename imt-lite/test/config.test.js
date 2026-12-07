@@ -598,7 +598,7 @@ function checkPatch(patch) {
 }
 
 test('webpage：TASKS 加入 webpage；預設 models.webpage=haiku、timeouts.webpage=60；ticketMode 仍是 false', async () => {
-  assert.deepEqual([...TASKS], ['webpage', 'selection', 'input', 'subtitles', 'image', 'live']);
+  assert.deepEqual([...TASKS], ['webpage', 'selection', 'input', 'write', 'subtitles', 'image', 'live']);
   assert.deepEqual([...WEBPAGE_SCOPES], ['main', 'main-and-sidebar', 'all']);
   assert.deepEqual([...BALL_SIDES], ['left', 'right']);
   const d = defaultConfig();
@@ -608,8 +608,8 @@ test('webpage：TASKS 加入 webpage；預設 models.webpage=haiku、timeouts.we
   assert.deepEqual(d.webpage, WEBPAGE_DEFAULT);
   assert.deepEqual(d.floatingBall, BALL_DEFAULT);
   // 既有用途的預設值不變
-  assert.deepEqual({ ...d.models, webpage: undefined }, { webpage: undefined, selection: 'haiku', input: 'haiku', subtitles: 'sonnet', image: 'opus', live: 'haiku' });
-  assert.deepEqual({ ...d.timeouts, webpage: undefined }, { webpage: undefined, selection: 30, input: 30, subtitles: 180, image: 120, live: 60 });
+  assert.deepEqual({ ...d.models, webpage: undefined }, { webpage: undefined, selection: 'haiku', input: 'haiku', write: 'sonnet', subtitles: 'sonnet', image: 'opus', live: 'haiku' });
+  assert.deepEqual({ ...d.timeouts, webpage: undefined }, { webpage: undefined, selection: 30, input: 30, write: 60, subtitles: 180, image: 120, live: 60 });
   assert.deepEqual(validateSettings(validBase()).errors, []);
 
   const p = freshPath('webpage-create');
@@ -1151,4 +1151,184 @@ test('input：store.update 部分更新只改送來的欄位；非法值拒絕�
   }
   assert.deepEqual(fs.readFileSync(p), beforeDisk);
   assert.deepEqual(store.get().input, s.input);
+});
+
+// ---------------------------------------------------------------------------
+// 寫作輔助：models／timeouts 的 write、write 區塊
+// ---------------------------------------------------------------------------
+
+const { WRITE_SHORTCUTS, WRITE_TARGET_LANGS, WRITE_TONES } = require('../config');
+
+const WRITE_DEFAULT = { enabled: true, shortcut: 'Alt+W', targetLang: 'auto', tone: 'neutral', thinking: true, blockedSites: [] };
+
+test('write：TASKS 含 write（在 input 後面）；WRITE_SHORTCUTS 含 Alt+W 與 off、不含 Alt+A／Alt+E／Ctrl+Shift+W／輸入框的快捷鍵；語言與語氣白名單；預設 models.write=sonnet、timeouts.write=60、write 區塊預設值；新建檔與公開設定都有', async () => {
+  assert.equal(TASKS.indexOf('write'), TASKS.indexOf('input') + 1);
+  assert.deepEqual([...WRITE_SHORTCUTS], ['Alt+W', 'Alt+J', 'Alt+Shift+W', 'off']);
+  for (const k of ['Alt+A', 'Alt+E', 'Ctrl+Shift+W']) assert.ok(!WRITE_SHORTCUTS.includes(k), k);
+  for (const k of INPUT_SHORTCUTS.filter((x) => x !== 'off')) assert.ok(!WRITE_SHORTCUTS.includes(k), `與輸入框翻譯重複：${k}`);
+  assert.deepEqual([...WRITE_TARGET_LANGS], ['auto', ...TARGET_LANGS]);
+  assert.deepEqual([...WRITE_TONES], ['neutral', 'formal', 'casual']);
+  for (const list of [WRITE_SHORTCUTS, WRITE_TARGET_LANGS, WRITE_TONES]) assert.ok(Object.isFrozen(list));
+  const d = defaultConfig();
+  assert.equal(d.models.write, 'sonnet');
+  assert.equal(d.timeouts.write, 60);
+  assert.equal(d.write.thinking, true, '寫作輔助預設開思考（和網頁、反白相反）');
+  assert.deepEqual(d.write, WRITE_DEFAULT);
+  assert.deepEqual(validateSettings(validBase()).errors, []);
+
+  const p = freshPath('write-create');
+  const { config } = await loadOrCreateConfig(p);
+  const onDisk = JSON.parse(fs.readFileSync(p, 'utf8'));
+  for (const c of [config, onDisk, toPublicSettings(config)]) {
+    assert.equal(c.models.write, 'sonnet');
+    assert.equal(c.timeouts.write, 60);
+    assert.deepEqual(c.write, WRITE_DEFAULT);
+  }
+});
+
+test('write：舊設定檔缺 write／models.write／timeouts.write → 記憶體補預設、既有值保留、檔案不改寫；只寫部分欄位 → 其餘補預設；不合法 → 丟錯附路徑', async () => {
+  const p = freshPath('write-old');
+  const text = JSON.stringify({
+    token: 'a'.repeat(64),
+    models: { webpage: 'sonnet', selection: 'opus', input: 'sonnet', subtitles: 'opus', image: 'opus', live: 'haiku' },
+    timeouts: { webpage: 90, selection: 45, input: 40, subtitles: 200, image: 120, live: 60 },
+    input: { targetLang: 'ja' },
+  });
+  fs.writeFileSync(p, text);
+  const { config } = await loadOrCreateConfig(p);
+  assert.equal(config.models.write, 'sonnet');
+  assert.equal(config.timeouts.write, 60);
+  assert.deepEqual(config.write, WRITE_DEFAULT);
+  assert.equal(config.models.input, 'sonnet', '其他用途的值保留');
+  assert.equal(config.timeouts.input, 40);
+  assert.equal(config.input.targetLang, 'ja');
+  assert.equal(fs.readFileSync(p, 'utf8'), text, '只補在記憶體');
+
+  const partial = freshPath('write-partial');
+  fs.writeFileSync(partial, JSON.stringify({ token: 'b'.repeat(64), write: { tone: 'formal', enabled: false } }));
+  assert.deepEqual((await loadOrCreateConfig(partial)).config.write, { ...WRITE_DEFAULT, tone: 'formal', enabled: false });
+  assert.equal((await loadOrCreateConfig(partial)).config.write.thinking, true, '缺 thinking 時補成 true');
+  const offOnDisk = freshPath('write-thinking-off');
+  fs.writeFileSync(offOnDisk, JSON.stringify({ token: 'b'.repeat(64), write: { thinking: false } }));
+  assert.equal((await loadOrCreateConfig(offOnDisk)).config.write.thinking, false, '檔案寫了 false 就照檔案');
+
+  const bad = freshPath('write-bad');
+  fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), write: { shortcut: 'Alt+E' } }));
+  await assert.rejects(loadOrCreateConfig(bad), (err) => {
+    assert.equal(err.code, 'INVALID_SETTINGS');
+    assert.deepEqual(err.details.map((x) => x.path), ['write.shortcut']);
+    return true;
+  });
+});
+
+test('write：models.write 只收可用模型、timeouts.write 1–3600（由 TASKS 迴圈驗證）', () => {
+  for (const m of ['sonnet', 'opus', 'haiku']) assert.deepEqual(checkPatch({ models: { write: m } }).paths, [], m);
+  for (const m of ['gpt', '', null, 1]) {
+    assert.deepEqual(checkPatch({ models: { write: m } }).paths, ['models.write'], JSON.stringify(m));
+  }
+  for (const v of [1, 3600]) assert.deepEqual(checkPatch({ timeouts: { write: v } }).paths, [], String(v));
+  for (const v of [0, 3601, 1.5, '60', null]) {
+    assert.deepEqual(checkPatch({ timeouts: { write: v } }).paths, ['timeouts.write'], JSON.stringify(v));
+  }
+  const missing = validBase();
+  delete missing.models.write;
+  delete missing.timeouts.write;
+  assert.deepEqual(validateSettings(missing).errors.map((e) => e.path).sort(), ['models.write', 'timeouts.write']);
+});
+
+test('write 區塊：enabled／thinking 布林、shortcut／targetLang／tone 列舉（含拒絕 Alt+A、Alt+E）、不是物件 → 錯', () => {
+  for (const key of ['enabled', 'thinking']) {
+    for (const v of [true, false]) assert.deepEqual(checkPatch({ write: { [key]: v } }).paths, [], `${key}=${v}`);
+    for (const v of ['true', 1, 0, null, {}]) {
+      const r = checkPatch({ write: { [key]: v } });
+      assert.deepEqual(r.paths, [`write.${key}`], `${key}=${JSON.stringify(v)}`);
+      assert.equal(r.errors[0].message, '必須是布林值（true 或 false）');
+    }
+  }
+  for (const s of WRITE_SHORTCUTS) assert.deepEqual(checkPatch({ write: { shortcut: s } }).paths, [], s);
+  for (const s of ['Alt+A', 'Alt+E', 'Alt+I', 'alt+w', 'Ctrl+Shift+W', 'Off', '', null, 1]) {
+    assert.deepEqual(checkPatch({ write: { shortcut: s } }).paths, ['write.shortcut'], JSON.stringify(s));
+  }
+  for (const lang of WRITE_TARGET_LANGS) assert.deepEqual(checkPatch({ write: { targetLang: lang } }).paths, [], lang);
+  for (const lang of ['fr', 'Auto', 'AUTO', 'zh-tw', '', null, 1]) {
+    assert.deepEqual(checkPatch({ write: { targetLang: lang } }).paths, ['write.targetLang'], JSON.stringify(lang));
+  }
+  for (const tone of WRITE_TONES) assert.deepEqual(checkPatch({ write: { tone } }).paths, [], tone);
+  for (const tone of ['polite', 'Formal', '', null, 1]) {
+    assert.deepEqual(checkPatch({ write: { tone } }).paths, ['write.tone'], JSON.stringify(tone));
+  }
+  for (const v of [null, 5, [], 'x']) {
+    assert.deepEqual(validateSettings({ ...validBase(), write: v }).errors.map((e) => e.path), ['write'], JSON.stringify(v));
+  }
+  const missing = validBase();
+  delete missing.write;
+  assert.deepEqual(validateSettings(missing).errors.map((e) => e.path), ['write']);
+  // input.targetLang 不接受 auto（auto 只屬於寫作輔助）
+  assert.deepEqual(checkPatch({ input: { targetLang: 'auto' } }).paths, ['input.targetLang']);
+});
+
+test('write.blockedSites：規則同 general.disabledSites（去空白、去重、每筆 ≤256、最多 500 筆）', () => {
+  const ok = checkPatch({ write: { blockedSites: [' a.com ', 'a.com', 'b.com'] } });
+  assert.deepEqual(ok.paths, []);
+  assert.deepEqual(ok.value.write.blockedSites, ['a.com', 'b.com']);
+  for (const [list, expected] of [
+    ['a.com', ['write.blockedSites']],
+    [null, ['write.blockedSites']],
+    [['ok.com', ''], ['write.blockedSites[1]']],
+    [['   '], ['write.blockedSites[0]']],
+    [[5], ['write.blockedSites[0]']],
+    [['x'.repeat(257)], ['write.blockedSites[0]']],
+  ]) {
+    assert.deepEqual(checkPatch({ write: { blockedSites: list } }).paths, expected, JSON.stringify(list).slice(0, 60));
+  }
+  assert.deepEqual(checkPatch({ write: { blockedSites: ['x'.repeat(256)] } }).paths, []);
+  const five = Array.from({ length: 500 }, (_, i) => `s${i}.com`);
+  assert.deepEqual(checkPatch({ write: { blockedSites: five } }).paths, []);
+  assert.deepEqual(checkPatch({ write: { blockedSites: [...five, ...five] } }).paths, [], '去重後 500 筆');
+  assert.deepEqual(checkPatch({ write: { blockedSites: [...five, 'one-more.com'] } }).paths, ['write.blockedSites']);
+});
+
+test('write：sanitizePatch 放行已知欄位、拒絕未知欄位與型別錯的區塊', () => {
+  const body = {
+    models: { write: 'haiku' }, timeouts: { write: 90 },
+    write: { enabled: false, shortcut: 'Alt+J', targetLang: 'en', tone: 'casual', thinking: true, blockedSites: ['a.com'] },
+  };
+  const ok = sanitizePatch(body);
+  assert.deepEqual(ok.errors, []);
+  assert.deepEqual(ok.patch, body);
+  const bad = sanitizePatch({ write: { triggerSpaces: true, prompt: 'x' }, models: { writeX: 'haiku' } });
+  assert.deepEqual(bad.errors.map((e) => e.path).sort(), ['models.writeX', 'write.prompt', 'write.triggerSpaces']);
+  assert.deepEqual(sanitizePatch({ write: 3 }).errors.map((e) => e.path), ['write']);
+});
+
+test('write：store.update 部分更新只改送來的欄位；非法值拒絕、磁碟與記憶體不變', async () => {
+  const { p, store } = await makeStore('write-update');
+  await store.update({ write: { tone: 'formal', shortcut: 'off', thinking: false }, models: { write: 'haiku' }, timeouts: { write: 90 } });
+  await store.update({ write: { blockedSites: [' x.com ', 'x.com'] } });
+  const s = store.get();
+  assert.deepEqual(s.write, { ...WRITE_DEFAULT, tone: 'formal', shortcut: 'off', thinking: false, blockedSites: ['x.com'] });
+  assert.equal(s.models.write, 'haiku');
+  assert.equal(s.timeouts.write, 90);
+  assert.equal(s.models.input, 'haiku', '其他用途不變');
+  assert.deepEqual(s.input, INPUT_DEFAULT);
+  assert.ok(Object.isFrozen(s.write.blockedSites));
+  assert.deepEqual(JSON.parse(fs.readFileSync(p, 'utf8')).write, s.write);
+
+  const beforeDisk = fs.readFileSync(p);
+  for (const patch of [
+    { write: { enabled: 'yes' } },
+    { write: { thinking: 1 } },
+    { write: { shortcut: 'Alt+E' } },
+    { write: { targetLang: 'fr' } },
+    { write: { tone: 'rude' } },
+    { write: { blockedSites: [''] } },
+    { write: { blockedSites: ['x'.repeat(257)] } },
+    { timeouts: { write: 0 } },
+    { timeouts: { write: 3601 } },
+    { models: { write: 'gpt' } },
+  ]) {
+    await assert.rejects(store.update(patch), (err) => err.code === 'INVALID_SETTINGS' && err.details.length === 1, JSON.stringify(patch));
+  }
+  assert.deepEqual(fs.readFileSync(p), beforeDisk);
+  assert.deepEqual(store.get().write, s.write);
 });

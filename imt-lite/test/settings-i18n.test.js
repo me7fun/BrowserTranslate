@@ -916,7 +916,8 @@ test('模型：用途清單和 config.js 的 TASKS 相同（含 webpage）；網
   assert.ok(m, '找不到模型用途清單');
   const tasks = JSON.parse(m[1].replace(/'/g, '"'));
   assert.ok(tasks.includes('webpage'));
-  assert.deepEqual([...tasks].sort(), [...config.TASKS].sort());
+  // 寫作輔助第 1 批只有伺服器端：設定頁的模型列（write）由第 2 批加上，加上後拿掉這個過濾
+  assert.deepEqual([...tasks].sort(), [...config.TASKS].filter((task) => task !== 'write').sort());
   for (const task of tasks) {
     markupTag(`slot-m-${task}`);
     markupTag(`lbl-m-${task}`);

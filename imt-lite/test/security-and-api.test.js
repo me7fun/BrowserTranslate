@@ -298,7 +298,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
   await t.test('GET /api/settings 形狀', async () => {
     const r = await s.req({ path: '/api/settings', headers: s.auth() });
     assert.deepEqual(Object.keys(r.json).sort(), ['meta', 'settings']);
-    assert.deepEqual(Object.keys(r.json.settings).sort(), ['concurrency', 'floatingBall', 'general', 'input', 'models', 'port', 'selection', 'subtitles', 'ticketMode', 'timeouts', 'token', 'userscriptAutoUpdate', 'webpage']);
+    assert.deepEqual(Object.keys(r.json.settings).sort(), ['concurrency', 'floatingBall', 'general', 'input', 'models', 'port', 'selection', 'subtitles', 'ticketMode', 'timeouts', 'token', 'userscriptAutoUpdate', 'webpage', 'write']);
     assert.equal(r.json.settings.ticketMode, false);
     assert.equal(r.json.settings.token, s.token);
     assert.equal(r.json.settings.claude, undefined);
@@ -320,6 +320,11 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.deepEqual(r.json.settings.input, defaultConfig().input);
     assert.equal(r.json.settings.models.input, 'haiku');
     assert.equal(r.json.settings.timeouts.input, 30);
+    // 寫作輔助：設定區塊與模型、逾時都看得到預設值（meta 不另外列寫作的白名單，比照輸入框翻譯）
+    assert.deepEqual(r.json.settings.write, { enabled: true, shortcut: 'Alt+W', targetLang: 'auto', tone: 'neutral', thinking: true, blockedSites: [] });
+    assert.deepEqual(r.json.settings.write, defaultConfig().write);
+    assert.equal(r.json.settings.models.write, 'sonnet');
+    assert.equal(r.json.settings.timeouts.write, 60);
   });
 
   await t.test('PUT /api/settings：驗證失敗 400 附明細且檔案不變；不認得的欄位 400；token／claude 忽略', async () => {

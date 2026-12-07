@@ -24,6 +24,7 @@ const { translateGlossary } = require('./glossary');
 const { translateWebpage, validateWebpageRequest } = require('./webpage');
 const { translateSelection } = require('./selection');
 const { translateInput } = require('./input');
+const { writeText } = require('./write');
 const { createTicketTable, TICKET_ID_RE } = require('./tickets');
 
 const SHUTDOWN_WAIT_MS = 5000;
@@ -260,6 +261,8 @@ async function createServer(options = {}) {
   const subtitleDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions };
   // 輸入框翻譯刻意不給 cache、history：使用者打的字不落地、不進翻譯紀錄
   const inputDeps = { store, queue, log, ensureIsolation, claudeOptions };
+  // 寫作輔助同理：草稿與參考內容不落地、不進翻譯紀錄
+  const writeDeps = { store, queue, log, ensureIsolation, claudeOptions };
 
   // ---- 路由 ----
   let listeningPort = 0;
@@ -363,6 +366,29 @@ async function createServer(options = {}) {
     job = translateInput(body, inputDeps);
     const out = await job.promise;
     sendJson(res, 200, out.result);
+  }
+
+  // 寫作輔助：結構與 handleTranslateInput 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、沒有 X-Cache）。
+  // 回應只有 { text }；write.enabled 關著時 write.js 同步丟 403 FEATURE_DISABLED；
+  // 其他錯誤一律是 write.js 換好的固定代碼＋固定訊息。
+  async function handleWrite(req, res) {
+    security.requireToken(req, store.get().token);
+    if (shuttingDown) throw new ClaudeError('SHUTTING_DOWN', '伺服器正在關閉，不再接受翻譯');
+    security.requireJsonContentType(req);
+    let job = null;
+    let disconnected = false;
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        disconnected = true;
+        if (job) job.cancel();
+      }
+    });
+    const body = await security.readJsonBody(req);
+    if (disconnected) return;
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    job = writeText(body, writeDeps);
+    const out = await job.promise;
+    sendJson(res, 200, { text: out.result.text });
   }
 
   // ---- 交件／取件（字幕與網頁各一份；config.ticketMode 關著時四條路徑在 handle() 就回 404）----
@@ -690,6 +716,7 @@ async function createServer(options = {}) {
     '/translate/selection': { POST: handleTranslateSelection },
     '/translate/input': { POST: handleTranslateInput },
     '/translate/glossary': { POST: handleTranslateGlossary },
+    '/write': { POST: handleWrite },
     '/settings': { GET: handleSettingsPage },
     '/userscript/translate.user.js': { GET: handleUserscript },
     '/userscript/latest': { GET: handleUserscriptLatest },

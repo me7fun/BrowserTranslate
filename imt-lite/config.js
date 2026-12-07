@@ -11,12 +11,18 @@ const TARGET_LANGS = Object.freeze(['zh-TW', 'zh-CN', 'en', 'ja', 'ko']);
 const THEMES = Object.freeze(['auto', 'light', 'dark']);
 const DISPLAY_MODES = Object.freeze(['dual', 'translation']);
 const TRANSLATION_ORDERS = Object.freeze(['translation-first', 'source-first']);
-const TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles', 'image', 'live']);
+const TASKS = Object.freeze(['webpage', 'selection', 'input', 'write', 'subtitles', 'image', 'live']);
 const WEBPAGE_SCOPES = Object.freeze(['main', 'main-and-sidebar', 'all']);
 const BALL_SIDES = Object.freeze(['left', 'right']);
 const SELECTION_TRIGGERS = Object.freeze(['click', 'hover', 'direct']); // 反白翻譯的觸發方式
 // 輸入框翻譯的快捷鍵（'off'＝不用快捷鍵）。刻意不含網頁翻譯已占用的 Alt+A
 const INPUT_SHORTCUTS = Object.freeze(['Alt+I', 'Alt+K', 'Alt+U', 'Alt+Shift+I', 'Ctrl+Shift+I', 'off']);
+// 寫作輔助面板的快捷鍵（'off'＝不用快捷鍵）。避開網頁翻譯的 Alt+A、INPUT_SHORTCUTS、
+// 瀏覽器關視窗的 Ctrl+Shift+W，以及 Edge 自己攔走、網頁收不到的 Alt+E
+const WRITE_SHORTCUTS = Object.freeze(['Alt+W', 'Alt+J', 'Alt+Shift+W', 'off']);
+// 寫作輔助的輸出語言：'auto'＝照動作決定（定義見 prompts/write-v1.md），其餘同 TARGET_LANGS
+const WRITE_TARGET_LANGS = Object.freeze(['auto', ...TARGET_LANGS]);
+const WRITE_TONES = Object.freeze(['neutral', 'formal', 'casual']); // 寫作輔助的語氣
 const UI_LANGS = Object.freeze(['zh-TW', 'en', 'ja']); // 設定頁的介面語言
 
 // config.json 的預設內容（token 於建檔時另外產生）
@@ -28,8 +34,9 @@ function defaultConfig() {
     // 字幕「交件／取件」端點的總開關（只在 config.json 或 PUT /api/settings 改，設定頁不顯示）。
     // false 時兩個端點回 404，新腳本自動退回同步送法。
     ticketMode: false,
-    timeouts: { webpage: 60, selection: 30, input: 30, subtitles: 180, image: 120, live: 60 },
-    models: { webpage: 'haiku', selection: 'haiku', input: 'haiku', subtitles: 'sonnet', image: 'opus', live: 'haiku' },
+    // write：實測 Sonnet 每次約 3.5–8 秒（思考開或關都在這個範圍），60 秒留足餘裕
+    timeouts: { webpage: 60, selection: 30, input: 30, write: 60, subtitles: 180, image: 120, live: 60 },
+    models: { webpage: 'haiku', selection: 'haiku', input: 'haiku', write: 'sonnet', subtitles: 'sonnet', image: 'opus', live: 'haiku' },
     general: {
       targetLang: 'zh-TW',
       uiLang: 'zh-TW',
@@ -81,6 +88,17 @@ function defaultConfig() {
       triggerSpaces: true,       // 快速連按三下空白鍵觸發
       shortcut: 'Alt+I',         // INPUT_SHORTCUTS 其中之一；'off'＝不用快捷鍵
       blockedSites: [],          // 不使用輸入框翻譯的網站
+    },
+    // 寫作輔助（快捷鍵叫出面板：潤飾／照要點寫或回覆／翻譯並潤飾；伺服器不寫快取、不記翻譯紀錄）
+    write: {
+      enabled: true,             // false 時 POST /write 回 403 FEATURE_DISABLED
+      shortcut: 'Alt+W',         // WRITE_SHORTCUTS 其中之一；'off'＝不用快捷鍵
+      targetLang: 'auto',        // 請求沒寫 targetLang 時用這個（WRITE_TARGET_LANGS 其中之一）
+      tone: 'neutral',           // 請求沒寫 tone 時用這個（WRITE_TONES 其中之一）
+      // 寫之前要不要讓模型先思考：true＝不干預（照 claude -p 的預設）；false＝子行程帶 MAX_THINKING_TOKENS=0。
+      // 預設開：實測 Sonnet 開著 3.5–8 秒、關著 3.5–5.4 秒，差很小，寫作重品質
+      thinking: true,
+      blockedSites: [],          // 不使用寫作輔助的網站
     },
     claude: { command: 'auto', argsPrefix: [] },
     // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設關；
@@ -166,7 +184,7 @@ function checkSubtitleStyle(errors, prefix, obj) {
   checkInt(errors, `${prefix}.bgOpacity`, obj.bgOpacity, 0, 100);
 }
 
-// 網站清單（general.disabledSites、floatingBall.hiddenSites、selection.blockedSites、input.blockedSites 共用）：每筆去頭尾空白後非空、
+// 網站清單（general.disabledSites、floatingBall.hiddenSites、selection.blockedSites、input.blockedSites、write.blockedSites 共用）：每筆去頭尾空白後非空、
 // 不超過 256 字元，去重後最多 500 筆。陣列本身合法時回傳正規化後的清單（個別項目有錯也回傳，
 // 錯誤已記進 errors、整份設定不會被採用）；不是陣列回 null。
 function checkSiteList(errors, pathStr, list) {
@@ -284,6 +302,19 @@ function validateSettings(input) {
     checkEnum(errors, 'input.shortcut', inp.shortcut, INPUT_SHORTCUTS);
     const blocked = checkSiteList(errors, 'input.blockedSites', inp.blockedSites);
     if (blocked) inp.blockedSites = blocked;
+  }
+
+  const wr = value.write;
+  if (!isPlainObject(wr)) {
+    errors.push({ path: 'write', message: '必須是物件' });
+  } else {
+    checkBool(errors, 'write.enabled', wr.enabled);
+    checkEnum(errors, 'write.shortcut', wr.shortcut, WRITE_SHORTCUTS);
+    checkEnum(errors, 'write.targetLang', wr.targetLang, WRITE_TARGET_LANGS);
+    checkEnum(errors, 'write.tone', wr.tone, WRITE_TONES);
+    checkBool(errors, 'write.thinking', wr.thinking);
+    const blocked = checkSiteList(errors, 'write.blockedSites', wr.blockedSites);
+    if (blocked) wr.blockedSites = blocked;
   }
 
   const sub = value.subtitles;
@@ -480,6 +511,9 @@ module.exports = {
   BALL_SIDES,
   SELECTION_TRIGGERS,
   INPUT_SHORTCUTS,
+  WRITE_SHORTCUTS,
+  WRITE_TARGET_LANGS,
+  WRITE_TONES,
   UI_LANGS,
   ConfigError,
   defaultConfig,
