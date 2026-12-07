@@ -1209,10 +1209,18 @@ function clampPollWait(v) {
   return Math.round(Math.min(Math.max(v, TICKET_POLL_WAIT_MIN_MS), TICKET_POLL_WAIT_MAX_MS));
 }
 
-// deps: { request, setTimer, clearTimer, now, onDiag, pollWaitMs=1000, deadlineMs=TRANSLATE_TIMEOUT_MS }
+// 路徑參數：要是 / 開頭、不含空白的字串，否則用預設值
+function ticketPathOr(v, def) {
+  return typeof v === 'string' && /^\/[^\s?#]*$/.test(v) ? v : def;
+}
+
+// deps: { request, setTimer, clearTimer, now, onDiag, pollWaitMs=1000, deadlineMs=TRANSLATE_TIMEOUT_MS,
+//         submitPath='/translate/subtitles/submit', pollPath='/translate/subtitles/poll', resultField='cues' }
 // request(path, body, timeoutMs, cb)：單筆請求，回傳可 abort() 的控制柄；cb 收到 { status, json, xCache, failure, keyHash? }
 //   （keyHash＝送出時的通行碼雜湊，由呼叫端的包裝帶回；傳輸層原樣附在 http 錯誤上，不看內容）
+// submitPath／pollPath／resultField：網頁翻譯用自己的端點與結果欄位（'items'）；不傳＝字幕的值，行為與以前完全相同。
 // 對外：send(body, { urgent }) → { promise, abort, promote }、supported()（true／false／null＝還不知道）、reset()
+//   promise 成功時是 { [resultField]: 陣列, cached }
 function createTicketTransport(deps) {
   const d = deps || {};
   const request = d.request;
@@ -1220,6 +1228,10 @@ function createTicketTransport(deps) {
   const clearTimer = d.clearTimer;
   const now = typeof d.now === 'function' ? d.now : () => 0;
   const deadlineMs = Number.isFinite(d.deadlineMs) && d.deadlineMs > 0 ? d.deadlineMs : TRANSLATE_TIMEOUT_MS;
+  const submitPath = ticketPathOr(d.submitPath, TICKET_SUBMIT_PATH);
+  const pollPath = ticketPathOr(d.pollPath, TICKET_POLL_PATH);
+  const resultField = typeof d.resultField === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(d.resultField) ? d.resultField : 'cues';
+  const resultOf = (arr, cached) => ({ [resultField]: arr, cached });
   let pollWaitMs = clampPollWait(d.pollWaitMs === undefined ? TICKET_POLL_WAIT_MS : d.pollWaitMs);
 
   let gen = 0;
@@ -1338,7 +1350,7 @@ function createTicketTransport(deps) {
     const body = Object.assign({}, job.body);
     if (job.urgent) body.urgent = true;
     if (drop.length) body.drop = drop;
-    dispatch('submit', TICKET_SUBMIT_PATH, body, TICKET_SUBMIT_TIMEOUT_MS, (r) => {
+    dispatch('submit', submitPath, body, TICKET_SUBMIT_TIMEOUT_MS, (r) => {
       if (!r.failure && r.status === 404) { markUnsupported(); return; }
       const json = !r.failure && isObj(r.json) ? r.json : null;
       if (json && (r.status === 200 || r.status === 202)) dropList = without(dropList, drop);
@@ -1352,9 +1364,9 @@ function createTicketTransport(deps) {
         if (job.promoteLate) addUnique(urgentList, json.ticket);
         return;
       }
-      if (json && r.status === 200 && json.status === 'done' && Array.isArray(json.cues)) {
+      if (json && r.status === 200 && json.status === 'done' && Array.isArray(json[resultField])) {
         supportedState = true;
-        finish(job, true, { cues: json.cues, cached: r.xCache === 'HIT' });
+        finish(job, true, resultOf(json[resultField], r.xCache === 'HIT'));
         return;
       }
       finish(job, false, errorOf(r));   // 已放棄的不會再 reject 一次
@@ -1370,7 +1382,7 @@ function createTicketTransport(deps) {
     const body = { tickets, waitMs };
     if (drop.length) body.drop = drop;
     if (urgent.length) body.urgent = urgent;
-    dispatch('poll', TICKET_POLL_PATH, body, waitMs + TICKET_POLL_EXTRA_MS, (r) => {
+    dispatch('poll', pollPath, body, waitMs + TICKET_POLL_EXTRA_MS, (r) => {
       if (r.failure) {
         if (r.failure === 'timeout' && ++pollTimeouts < TICKET_POLL_TIMEOUTS_MAX) return;   // pump 會再取件
         pollTimeouts = 0;
@@ -1389,7 +1401,7 @@ function createTicketTransport(deps) {
         const job = held.get(x.ticket);
         if (!job) continue;   // 已放棄或已結束
         if (x.status === 'done') {
-          if (Array.isArray(x.cues)) finish(job, true, { cues: x.cues, cached: x.cached === true });
+          if (Array.isArray(x[resultField])) finish(job, true, resultOf(x[resultField], x.cached === true));
           else finish(job, false, { kind: 'http', status: 200, code: '' });
         } else if (x.status === 'error') {
           const code = isObj(x.error) && typeof x.error.code === 'string' ? x.error.code : '';
@@ -1675,6 +1687,14 @@ const MESSAGES = Object.freeze({
     setTokenPrompt: '請貼上設定頁顯示的通行碼',
     tokenSaved: '通行碼已儲存',
     tokenInvalid: '通行碼格式不對，沒有儲存',
+    // 網頁文字翻譯（懸浮球提示與選單）
+    webTranslating: '翻譯中…',
+    webTranslated: '已翻譯',
+    webShowOriginal: '顯示原文',
+    serverOutdated: '本機伺服器需要更新（請重新啟動伺服器）',
+    webBudgetPaused: '這一頁已翻很多內容，再點一下繼續',
+    menuTranslatePage: '翻譯這一頁',
+    menuShowOriginal: '顯示原文',
   }),
   en: Object.freeze({
     needSubtitles: 'Turn on subtitles in the player',
@@ -1696,6 +1716,13 @@ const MESSAGES = Object.freeze({
     setTokenPrompt: 'Paste the access token shown on the settings page',
     tokenSaved: 'Access token saved',
     tokenInvalid: "That doesn't look like an access token. Nothing was saved.",
+    webTranslating: 'Translating…',
+    webTranslated: 'Translated',
+    webShowOriginal: 'Show original',
+    serverOutdated: 'The local server needs an update (restart the server)',
+    webBudgetPaused: 'A lot of this page has been translated. Click again to continue.',
+    menuTranslatePage: 'Translate this page',
+    menuShowOriginal: 'Show original',
   }),
   ja: Object.freeze({
     needSubtitles: 'プレーヤーの字幕をオンにしてください',
@@ -1717,6 +1744,13 @@ const MESSAGES = Object.freeze({
     setTokenPrompt: '設定ページに表示されているアクセストークンを貼り付けてください',
     tokenSaved: 'アクセストークンを保存しました',
     tokenInvalid: 'アクセストークンの形式が正しくないため、保存しませんでした',
+    webTranslating: '翻訳中…',
+    webTranslated: '翻訳済み',
+    webShowOriginal: '原文を表示',
+    serverOutdated: 'ローカルサーバーの更新が必要です（サーバーを再起動してください）',
+    webBudgetPaused: 'このページはたくさん翻訳しました。続けるにはもう一度クリックしてください',
+    menuTranslatePage: 'このページを翻訳',
+    menuShowOriginal: '原文を表示',
   }),
 });
 
@@ -1976,6 +2010,515 @@ function settingsOutcome(o) {
 // 手動貼上的通行碼：16–512 個可見 ASCII 字元（伺服器產生的是 64 位十六進位；config.js 要求至少 16 字元）
 function isPlausibleToken(s) {
   return typeof s === 'string' && /^[\x21-\x7e]{16,512}$/.test(s);
+}
+
+// ---------------------------------------------------------------------------
+// 網頁文字翻譯（純邏輯；plans/imt-lite-m3-webpage.md 設計第 4、5、7、8、10 節）
+// ---------------------------------------------------------------------------
+// 只有判斷與小狀態機：不碰網頁、不自己讀時間（現在時間一律由參數傳入）。第 5 批的瀏覽器段照這些名稱接。
+
+const WEB_SYNC_PATH = '/translate/webpage';
+const WEB_SUBMIT_PATH = '/translate/webpage/submit';
+const WEB_POLL_PATH = '/translate/webpage/poll';
+const WEB_RESULT_FIELD = 'items';
+const WEB_BATCH_MAX_ITEMS = 12;           // 每批最多幾段（起始值，量測後再調）
+const WEB_BATCH_MAX_CHARS = 2500;         // 每批合計最多幾個字元（同上）
+const WEB_ITEM_MAX_CHARS = 4000;          // 單段上限（與伺服器 MAX_ITEM_CHARS 相同）；超過的段落略過
+const WEB_BATCH_ITEMS_LIMIT = 60;         // maxItems 參數的上限＝伺服器 MAX_ITEMS
+const WEB_BATCH_CHARS_LIMIT = 20000;      // maxChars 參數的上限＝伺服器 MAX_TOTAL_CHARS
+const WEB_ACTIVE_UNTIL_MS = 2 * 60 * 60 * 1000;    // 連續翻譯：最後一次翻譯後多久失效（每次翻譯往後延）
+const WEB_ACTIVE_HARD_MS = 12 * 60 * 60 * 1000;    // 連續翻譯：親手啟動後最多多久（不延）
+const WEB_ACTIVE_MAX = 50;                // 連續翻譯清單最多幾筆
+const WEB_PAGE_BUDGET_CHARS = 100000;     // 每頁累計送出超過這個字元數就暫停
+const BALL_DRAG_THRESHOLD_PX = 5;         // 位移超過這個才算拖曳（否則是點擊）
+const BALL_EDGE_MARGIN_PX = 8;            // 球離視窗上下緣至少留這麼多
+const BALL_DEFAULT_TOP_PERCENT = 50;      // 沒存過位置（或存的值不對）時球的上緣在視窗高度的 50%
+const SETTINGS_CACHE_SCHEMA = 1;
+const WEB_SCOPES = Object.freeze(['main', 'main-and-sidebar', 'all']);
+const DEFAULT_WEBPAGE = Object.freeze({
+  scope: 'main', continuous: true, autoTranslate: false, minChars: 2, immediateChars: 4999, translateToBottom: false,
+});
+const DEFAULT_FLOATING_BALL = Object.freeze({ enabled: true, side: 'right', opacity: 85, hiddenSites: Object.freeze([]) });
+
+// 空白壓縮：連續空白（含換行、全形空白、不換行空白）變成一個半形空白並去頭尾。
+// 擷取段落文字、比對「文字有沒有被網頁改掉」都用這一個，才不會因為空白不同而誤判。
+function normalizeWebText(s) {
+  return typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '';
+}
+
+// 文字的字元分佈。漢字、假名、諺文逐字計；拉丁字母與其他字母（西里爾等）一串算一個單位（一個詞）。
+// 用「詞」計拉丁文，中文句子夾幾個英文識別字（行內程式碼）時仍以漢字為主。長音符號「ー」算假名。
+const KANA_CLASS = '\\p{Script=Hiragana}\\p{Script=Katakana}\\u30fc\\uff70';
+const SCRIPT_RUN_RE = new RegExp(
+  `(\\p{Script=Han})|([${KANA_CLASS}])|(\\p{Script=Hangul})|(\\p{Script=Latin}+)`
+  + `|([^\\P{L}\\p{Script=Han}${KANA_CLASS}\\p{Script=Hangul}\\p{Script=Latin}]+)`, 'gu');
+
+function scriptStats(text) {
+  const st = { han: 0, kana: 0, hangul: 0, latin: 0, other: 0, units: 0 };
+  if (typeof text !== 'string' || text === '') return st;
+  for (const m of text.matchAll(SCRIPT_RUN_RE)) {
+    if (m[1]) st.han++;
+    else if (m[2]) st.kana++;
+    else if (m[3]) st.hangul++;
+    else if (m[4]) st.latin++;
+    else st.other++;
+    st.units++;
+  }
+  return st;
+}
+
+// 不是拉丁字母的語言：標記成這些語言的頁面上出現的英文段落，仍照文字本身判斷
+const NON_LATIN_LANGS = new Set(['zh', 'ja', 'ko', 'ru', 'uk', 'be', 'bg', 'sr', 'mk', 'el', 'ar', 'fa', 'ur', 'he', 'yi',
+  'hi', 'mr', 'ne', 'bn', 'pa', 'gu', 'ta', 'te', 'kn', 'ml', 'si', 'th', 'lo', 'km', 'my', 'ka', 'hy', 'am', 'mn']);
+
+function primaryLangOf(tag) {
+  return typeof tag === 'string' ? tag.trim().toLowerCase().split(/[-_]/)[0] : '';
+}
+
+// 這段文字是不是已經是目標語言（是 → 不翻）。langHint＝段落自己或最近祖先的 lang（沒有就 html[lang]），可省略。
+// - 目標 zh-TW／zh-CN：不含假名與諺文、漢字占一半以上 → 是（不分簡繁）；但 langHint 是 ja* 時，沒有假名的漢字句仍當日文（要翻）。
+// - 目標 en：拉丁詞占一半以上，且 langHint 沒有標成其他拉丁字母語言（標成 fr、de… → 當成那個語言，要翻）。
+// - 目標 ja：含假名，且假名＋漢字占一半以上。
+// - 目標 ko：諺文占一半以上。
+// 其他目標語言、或文字裡沒有任何字母 → false。
+function isTargetLanguageText(text, targetLang, langHint) {
+  const st = scriptStats(text);
+  if (st.units === 0) return false;
+  const hint = primaryLangOf(langHint);
+  if (targetLang === 'zh-TW' || targetLang === 'zh-CN') {
+    if (st.kana > 0 || st.hangul > 0) return false;
+    if (hint === 'ja') return false;
+    return st.han * 2 >= st.units;
+  }
+  if (targetLang === 'ja') return st.kana > 0 && (st.kana + st.han) * 2 >= st.units;
+  if (targetLang === 'ko') return st.hangul * 2 >= st.units;
+  if (targetLang === 'en') {
+    if (hint && hint !== 'en' && !NON_LATIN_LANGS.has(hint)) return false;
+    return st.latin * 2 >= st.units;
+  }
+  return false;
+}
+
+const URL_ONLY_RE = /^https?:\/\/\S+$/i;
+const MENTION_ONLY_RE = /^@[\p{L}\p{N}_.-]+$/u;
+const HAS_LETTER_RE = /\p{L}/u;
+// 表情符號序列的組成字元：圖形符號、變體選擇符（U+FE0E／U+FE0F）、零寬連接符（U+200D）、
+// 膚色修飾符（U+1F3FB–U+1F3FF）、鍵帽組合符（U+20E3）、區域指示符（旗幟，U+1F1E6–U+1F1FF）。
+// 判斷「有沒有字母」前先拿掉，否則像「ℹ️」（U+2139 在 Unicode 屬字母類）會被當成有字。
+const EMOJI_PARTS_RE = /[\p{Extended_Pictographic}\uFE0E\uFE0F\u200D\u{1F3FB}-\u{1F3FF}\u20E3\u{1F1E6}-\u{1F1FF}]/gu;
+
+// 一段文字要不要略過（設計第 4 節「文字過濾」）：要略過回原因，要翻回 null。文字先經 normalizeWebText。
+// 原因：'empty'｜'short'（字元數＜minChars，以 Unicode 字元計）｜'url'（整段是 http(s) 網址）｜'mention'（整段是 @帳號）
+//       ｜'no-letters'（沒有任何文字：純數字、標點、表情符號）｜'target-lang'（已是目標語言）
+// opts: { minChars=2（1–200）, targetLang='zh-TW', langHint }
+function webTextSkipReason(text, opts) {
+  const o = isObj(opts) ? opts : {};
+  const s = normalizeWebText(text);
+  if (!s) return 'empty';
+  if (Array.from(s).length < intIn(o.minChars, 1, 200, DEFAULT_WEBPAGE.minChars)) return 'short';
+  if (URL_ONLY_RE.test(s)) return 'url';
+  if (MENTION_ONLY_RE.test(s)) return 'mention';
+  if (!HAS_LETTER_RE.test(s.replace(EMOJI_PARTS_RE, ''))) return 'no-letters';
+  const target = TARGET_LANG_LIST.indexOf(o.targetLang) !== -1 ? o.targetLang : 'zh-TW';
+  if (isTargetLanguageText(s, target, o.langHint)) return 'target-lang';
+  return null;
+}
+
+// 一段的長度：給了 chars（≥0 的數字）就用它，否則用 text.length（與伺服器一樣以 UTF-16 長度計）
+function webItemChars(it) {
+  if (typeof it.chars === 'number' && Number.isFinite(it.chars) && it.chars >= 0) return it.chars;
+  return typeof it.text === 'string' ? it.text.length : 0;
+}
+
+// 分批（設計第 5 節）。items: [{ id, chars?, text?, urgent? }]；opts: { maxItems=12（1–60）, maxChars=2500（1–20000） }
+// - urgent 與一般段落分開成批，urgent 的批排在前面；各自保持輸入順序。批的 urgent＝裡面的段落都是 urgent。
+// - 每批最多 maxItems 段、合計最多 maxChars 字元。
+// - 單段超過 maxChars 但不超過 4000 → 自己一批（先收掉累積中的那批，保持順序）；超過 4000 → 略過，id 放進 skipped。
+// 回傳 { batches: [{ ids, chars, urgent }], skipped: [id] }
+function planWebBatches(items, opts) {
+  const o = isObj(opts) ? opts : {};
+  const maxItems = intIn(o.maxItems, 1, WEB_BATCH_ITEMS_LIMIT, WEB_BATCH_MAX_ITEMS);
+  const maxChars = intIn(o.maxChars, 1, WEB_BATCH_CHARS_LIMIT, WEB_BATCH_MAX_CHARS);
+  const skipped = [];
+  const urgentList = [];
+  const normalList = [];
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!isObj(it)) continue;
+    const chars = webItemChars(it);
+    if (chars > WEB_ITEM_MAX_CHARS) { skipped.push(it.id); continue; }
+    (it.urgent === true ? urgentList : normalList).push({ id: it.id, chars });
+  }
+  const batches = [];
+  for (const [list, urgent] of [[urgentList, true], [normalList, false]]) {
+    let cur = null;
+    const close = () => {
+      if (cur) batches.push(cur);
+      cur = null;
+    };
+    for (const x of list) {
+      if (x.chars > maxChars) {
+        close();
+        batches.push({ ids: [x.id], chars: x.chars, urgent });
+        continue;
+      }
+      if (cur && (cur.ids.length >= maxItems || cur.chars + x.chars > maxChars)) close();
+      if (!cur) cur = { ids: [], chars: 0, urgent };
+      cur.ids.push(x.id);
+      cur.chars += x.chars;
+    }
+    close();
+  }
+  return { batches, skipped };
+}
+
+// 伺服器回的譯文要與送出的逐段對應（數量、順序、id）；不符回 null（規則同字幕的 matchTranslated）
+function matchWebItems(sent, res) {
+  const list = Array.isArray(sent) ? sent : [];
+  if (!Array.isArray(res) || res.length !== list.length) return null;
+  const out = [];
+  for (let k = 0; k < list.length; k++) {
+    const r = res[k];
+    const s = list[k];
+    if (!isObj(r) || !isObj(s) || String(r.id) !== String(s.id) || typeof r.text !== 'string') return null;
+    out.push({ id: s.id, text: r.text });
+  }
+  return out;
+}
+
+// 同步端點（POST /translate/webpage）的回應 → { ok:true, items, cached } 或 { ok:false, error }。
+// 404＝這台伺服器沒有網頁翻譯（舊版）→ { kind: 'outdated' }，和一般失敗分開（提示「本機伺服器需要更新」、不重試）。
+// 其他錯誤的形狀與傳輸層相同：{ kind:'network'|'timeout'|'abort' } 或 { kind:'http', status, code, keyHash? }。
+function webSyncOutcome(raw) {
+  const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
+  if (r.failure) return { ok: false, error: { kind: String(r.failure) } };
+  const status = Number(r.status) || 0;
+  if (status === 404) return { ok: false, error: { kind: 'outdated' } };
+  if (status === 200 && isObj(r.json) && Array.isArray(r.json.items)) {
+    return { ok: true, items: r.json.items, cached: r.xCache === 'HIT' };
+  }
+  const e = { kind: 'http', status, code: errorCodeOf(r.json) || '' };
+  if (r.keyHash !== undefined) e.keyHash = r.keyHash;
+  return { ok: false, error: e };
+}
+
+// 網頁翻譯的錯誤分類：'outdated' → 停止（不重試）；其餘照字幕的 classifyError／stopReasonOf（那兩個不動）。
+function webStopReasonOf(err) {
+  return errorParts(err).kind === 'outdated' ? 'outdated' : stopReasonOf(err);
+}
+
+function classifyWebError(err) {
+  return errorParts(err).kind === 'outdated' ? 'stop' : classifyError(err);
+}
+
+// 停止原因 → 提示鍵（null＝沒有對應的提示）
+function webStopMessageKey(reason) {
+  if (reason === 'outdated') return 'serverOutdated';
+  if (reason === 'auth') return 'badToken';
+  if (reason === 'isolation') return 'isolationFailed';
+  if (reason === 'unreachable' || reason === 'shutdown') return 'serverDown';
+  return null;
+}
+
+// 網頁翻譯的送出（可注入的小模組；分層與字幕相同——字幕在瀏覽器段的 sendChunk／sendChunkSync 做這件事）：
+// 傳輸層支援（或還不知道）→ 交件／取件；傳輸層回 unsupported（交件端點 404：舊伺服器或 ticketMode 關著）
+// → 在同一個控制柄內改走同步端點，之後 transport.supported() === false 就直接走同步。同步端點也 404 → { kind: 'outdated' }。
+// deps: { transport（createTicketTransport 建的，resultField 要是 'items'；省略＝只走同步）, request,
+//         syncPath='/translate/webpage', syncTimeoutMs=TRANSLATE_TIMEOUT_MS }
+//   request 與傳輸層的 request 同形狀：request(path, body, timeoutMs, cb) → 可 abort() 的控制柄；cb 收到 { status, json, xCache, failure, keyHash? }
+// 對外：send(body, { urgent }) → { promise, abort, promote }；promise 成功是 { items, cached, via: 'ticket'|'sync' }。
+//   abort() 之後 promise 立刻以 { kind: 'abort' } reject，晚到的結果一律丟棄。
+function createWebSender(deps) {
+  const d = deps || {};
+  const transport = isObj(d.transport) ? d.transport : null;
+  const request = d.request;
+  const syncPath = ticketPathOr(d.syncPath, WEB_SYNC_PATH);
+  const syncTimeoutMs = Number.isFinite(d.syncTimeoutMs) && d.syncTimeoutMs > 0 ? d.syncTimeoutMs : TRANSLATE_TIMEOUT_MS;
+
+  function sendSync(body, onDone) {
+    let finished = false;
+    const cb = (raw) => {
+      if (finished) return;
+      finished = true;
+      onDone(webSyncOutcome(raw));
+    };
+    try {
+      return request(syncPath, body, syncTimeoutMs, cb);
+    } catch (_) {
+      cb({ status: 0, failure: 'network' });
+      return null;
+    }
+  }
+
+  function send(body, opts) {
+    let dead = false;
+    let inner = null;
+    let rejectNow = null;
+    const promise = new Promise((resolve, reject) => {
+      rejectNow = reject;
+      const done = (out, via) => {
+        if (dead) { reject({ kind: 'abort' }); return; }
+        if (out.ok) resolve({ items: out.items, cached: out.cached === true, via });
+        else reject(out.error);
+      };
+      const viaSync = () => { inner = sendSync(body, (out) => done(out, 'sync')); };
+      if (!transport || transport.supported() === false) { viaSync(); return; }
+      const tk = transport.send(body, { urgent: !!(opts && opts.urgent) });
+      inner = tk;
+      tk.promise.then((res) => {
+        if (isObj(res) && Array.isArray(res.items)) done({ ok: true, items: res.items, cached: res.cached }, 'ticket');
+        else done({ ok: false, error: { kind: 'http', status: 200, code: '' } }, 'ticket');
+      }, (err) => {
+        const e = isObj(err) ? err : { kind: 'network' };
+        if (e.kind === 'unsupported' && !dead) { viaSync(); return; }
+        done({ ok: false, error: e }, 'ticket');
+      });
+    });
+    return {
+      promise,
+      abort: () => {
+        if (dead) return;
+        dead = true;   // 先作廢再 abort：底層 abort 可能同步回呼
+        rejectNow({ kind: 'abort' });
+        try { if (inner && typeof inner.abort === 'function') inner.abort(); } catch (_) { /* 忽略 */ }
+      },
+      promote: () => {
+        if (dead) return;
+        try { if (inner && typeof inner.promote === 'function') inner.promote(); } catch (_) { /* 忽略 */ }
+      },
+    };
+  }
+
+  return { send };
+}
+
+// ---- 連續翻譯清單 web.activeSites：{ [origin]: { until, hardUntil } }（設計第 8 節） ----
+// origin 以完整字串精確比對（協定、主機、連接埠都要一樣，不擴及子網域）。兩個期限都還沒到才算有效。
+// 每個函式都收「存的原值」（物件或 JSON 字串；壞資料當空的），回新的物件，不改傳入的值。
+
+const WEB_ORIGIN_RE = /^https?:\/\/[^\s/?#@\\]+$/;
+
+function isWebOrigin(o) {
+  return typeof o === 'string' && o.length <= 300 && WEB_ORIGIN_RE.test(o);
+}
+
+// GM 儲存的原值 → 物件（字串就當 JSON 解析）；不是物件回 null
+function storedObjectOf(raw) {
+  const v = typeof raw === 'string' ? (raw === '' ? null : parseJsonSafe(raw)) : raw;
+  return isObj(v) ? v : null;
+}
+
+// 超過 50 筆時留 until 最晚的（最近有在翻的）
+function capActiveSites(entries) {
+  const kept = entries.length > WEB_ACTIVE_MAX
+    ? entries.slice().sort((a, b) => b[1].until - a[1].until).slice(0, WEB_ACTIVE_MAX)
+    : entries;
+  const out = {};
+  for (const [k, v] of kept) out[k] = v;
+  return out;
+}
+
+// 讀清單：origin 不合法、欄位不是有限數字的筆略過
+function parseActiveSites(raw) {
+  const src = storedObjectOf(raw);
+  const entries = [];
+  if (src) {
+    for (const k of Object.keys(src)) {
+      const e = src[k];
+      if (!isWebOrigin(k) || !isObj(e)) continue;
+      if (typeof e.until !== 'number' || !Number.isFinite(e.until)) continue;
+      if (typeof e.hardUntil !== 'number' || !Number.isFinite(e.hardUntil)) continue;
+      entries.push([k, { until: e.until, hardUntil: e.hardUntil }]);
+    }
+  }
+  return capActiveSites(entries);
+}
+
+function activeEntryValid(e, now) {
+  return !!e && now < e.until && now < e.hardUntil;
+}
+
+function activeSitesHas(raw, origin, now) {
+  if (!isWebOrigin(origin) || typeof now !== 'number' || !Number.isFinite(now)) return false;
+  const sites = parseActiveSites(raw);
+  return hasOwnKey(sites, origin) && activeEntryValid(sites[origin], now);
+}
+
+// 清掉過期的筆
+function activeSitesPrune(raw, now) {
+  const sites = parseActiveSites(raw);
+  if (typeof now !== 'number' || !Number.isFinite(now)) return sites;
+  const out = {};
+  for (const k of Object.keys(sites)) if (activeEntryValid(sites[k], now)) out[k] = sites[k];
+  return out;
+}
+
+// 加入／延長：先清過期；還有效 → 只把 until 延到 now＋2 小時（hardUntil 不動）；沒有或已過期 → 新的一筆
+// （until＝now＋2 小時、hardUntil＝now＋12 小時）。超過 50 筆丟 until 最早的。origin 不合法時只清過期、不加入。
+function activeSitesAdd(raw, origin, now) {
+  const sites = activeSitesPrune(raw, now);
+  if (!isWebOrigin(origin) || typeof now !== 'number' || !Number.isFinite(now)) return sites;
+  const old = hasOwnKey(sites, origin) ? sites[origin] : null;
+  sites[origin] = old
+    ? { until: now + WEB_ACTIVE_UNTIL_MS, hardUntil: old.hardUntil }
+    : { until: now + WEB_ACTIVE_UNTIL_MS, hardUntil: now + WEB_ACTIVE_HARD_MS };
+  return capActiveSites(Object.entries(sites));
+}
+
+// 移除（使用者親手還原原文時）
+function activeSitesRemove(raw, origin) {
+  const sites = parseActiveSites(raw);
+  if (typeof origin === 'string' && hasOwnKey(sites, origin)) delete sites[origin];
+  return sites;
+}
+
+// ---- 每頁用量上限（設計第 8 節） ----
+// 一個頁面（一次載入或一次站內換頁）累計送出超過 limit（預設 100000）字元就暫停；
+// 使用者親手再點、或換頁 → resume() 重新計數。剛好等於 limit 不暫停。
+// 對外：add(chars) → 加完後是否暫停、paused()、used()、resume()
+function createPageBudget(opts) {
+  const o = isObj(opts) ? opts : {};
+  const limit = Number.isInteger(o.limit) && o.limit > 0 ? o.limit : WEB_PAGE_BUDGET_CHARS;
+  let used = 0;
+  let paused = false;
+  return {
+    add(chars) {
+      const n = Number(chars);
+      if (Number.isFinite(n) && n > 0) used += n;
+      if (used > limit) paused = true;
+      return paused;
+    },
+    paused: () => paused,
+    used: () => used,
+    resume() {
+      used = 0;
+      paused = false;
+    },
+  };
+}
+
+// ---- 懸浮球位置（設計第 7 節） ----
+// 存的是「球的上緣在視窗高度的幾 %」；畫的時候夾在上下各留 margin 的範圍裡（視窗太矮時貼上緣留邊）。
+
+function clampBallPercent(pct) {
+  return typeof pct === 'number' && Number.isFinite(pct) ? Math.min(Math.max(pct, 0), 100) : BALL_DEFAULT_TOP_PERCENT;
+}
+
+function ballClampPx(px, viewH, ballH, margin) {
+  const lo = margin;
+  const hi = Math.max(lo, viewH - ballH - margin);
+  return Math.min(Math.max(px, lo), hi);
+}
+
+function ballBox(viewH, ballH, margin) {
+  return {
+    h: Math.max(0, finiteOr(viewH, 0)),
+    b: Math.max(0, finiteOr(ballH, 0)),
+    m: Math.max(0, finiteOr(margin, BALL_EDGE_MARGIN_PX)),
+  };
+}
+
+// 百分比 → 球上緣的像素（整數）
+function ballTopPx(pct, viewH, ballH, margin) {
+  const { h, b, m } = ballBox(viewH, ballH, margin);
+  return Math.round(ballClampPx((clampBallPercent(pct) / 100) * h, h, b, m));
+}
+
+// 拖曳放開時球上緣的像素 → 要存的百分比（先夾限；取到小數兩位）。視窗高度不明時回預設值。
+function ballPercentOf(topPx, viewH, ballH, margin) {
+  const { h, b, m } = ballBox(viewH, ballH, margin);
+  if (!(h > 0)) return BALL_DEFAULT_TOP_PERCENT;
+  const top = ballClampPx(finiteOr(topPx, (BALL_DEFAULT_TOP_PERCENT / 100) * h), h, b, m);
+  return clampBallPercent(Math.round((top / h) * 10000) / 100);
+}
+
+// 按下到現在的位移超過 5px 才算拖曳（剛好 5px 仍是點擊）
+function isBallDrag(dx, dy) {
+  return Math.hypot(finiteOr(dx, 0), finiteOr(dy, 0)) > BALL_DRAG_THRESHOLD_PX;
+}
+
+// ---- 網頁翻譯的設定與設定快照（設計第 9、10 節） ----
+
+function boolOr(v, d) { return typeof v === 'boolean' ? v : d; }
+
+function siteListOf(v) {
+  return Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, 500) : [];
+}
+
+// /api/settings 的 settings → 網頁翻譯要用的欄位（逐欄驗證，不合法用預設）。不複製通行碼與其他欄位。
+// settingsView 的形狀不動（字幕在用，既有測試整個比對），網頁的欄位放這裡；共用欄位直接取 settingsView 的結果。
+function webSettingsView(settings) {
+  const s = isObj(settings) ? settings : {};
+  const base = settingsView(s);
+  const w = isObj(s.webpage) ? s.webpage : {};
+  const f = isObj(s.floatingBall) ? s.floatingBall : {};
+  const D = DEFAULT_WEBPAGE;
+  const B = DEFAULT_FLOATING_BALL;
+  return {
+    targetLang: base.targetLang,
+    uiLang: base.uiLang,
+    displayMode: base.displayMode,
+    disabledSites: base.disabledSites,
+    concurrency: base.concurrency,
+    webpage: {
+      scope: WEB_SCOPES.indexOf(w.scope) !== -1 ? w.scope : D.scope,
+      continuous: boolOr(w.continuous, D.continuous),
+      autoTranslate: boolOr(w.autoTranslate, D.autoTranslate),
+      minChars: intIn(w.minChars, 1, 200, D.minChars),
+      immediateChars: intIn(w.immediateChars, 0, 50000, D.immediateChars),
+      translateToBottom: boolOr(w.translateToBottom, D.translateToBottom),
+    },
+    floatingBall: {
+      enabled: boolOr(f.enabled, B.enabled),
+      side: f.side === 'left' || f.side === 'right' ? f.side : B.side,
+      opacity: intIn(f.opacity, 10, 100, B.opacity),
+      hiddenSites: siteListOf(f.hiddenSites),
+    },
+  };
+}
+
+// 設定快照（存 GM 儲存的 settingsCache）：只放畫球與判斷要不要翻需要的欄位，逐欄白名單重組成設定的形狀，
+// 所以結果不會有通行碼或任何其他欄位。之後用 settingsCacheView 讀回。
+function settingsCacheFrom(settings) {
+  const v = webSettingsView(settings);
+  return {
+    schema: SETTINGS_CACHE_SCHEMA,
+    general: { targetLang: v.targetLang, uiLang: v.uiLang, displayMode: v.displayMode, disabledSites: v.disabledSites.slice() },
+    concurrency: v.concurrency,
+    webpage: {
+      scope: v.webpage.scope,
+      continuous: v.webpage.continuous,
+      autoTranslate: v.webpage.autoTranslate,
+      minChars: v.webpage.minChars,
+      immediateChars: v.webpage.immediateChars,
+      translateToBottom: v.webpage.translateToBottom,
+    },
+    floatingBall: {
+      enabled: v.floatingBall.enabled,
+      side: v.floatingBall.side,
+      opacity: v.floatingBall.opacity,
+      hiddenSites: v.floatingBall.hiddenSites.slice(),
+    },
+  };
+}
+
+// 讀設定快照（物件或 JSON 字串）：沒有、壞資料或 schema 不對 → 內建預設值（球顯示在右側、不自動翻譯…）。
+// 回傳形狀與 webSettingsView 相同。
+function settingsCacheView(raw) {
+  const v = storedObjectOf(raw);
+  return webSettingsView(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
+}
+
+// 這個網站上網頁翻譯要做什麼（網站比對規則與字幕相同：siteDisabled——主機名相同或是清單網域的子網域）：
+// 停用網站（general.disabledSites）→ 完全不做（不掛球、快捷鍵無效）；懸浮球關閉或在不顯示懸浮球的網站
+// （floatingBall.hiddenSites）→ 不掛球、快捷鍵仍有效。設定頁要不要排除由呼叫端判斷。
+// view＝webSettingsView／settingsCacheView 的結果。回傳 { active, showBall, reason }
+function webSiteDecision(hostname, view) {
+  const v = isObj(view) ? view : webSettingsView(null);
+  if (siteDisabled(hostname, v.disabledSites)) return { active: false, showBall: false, reason: 'site-disabled' };
+  const fb = isObj(v.floatingBall) ? v.floatingBall : DEFAULT_FLOATING_BALL;
+  if (fb.enabled === false) return { active: true, showBall: false, reason: 'ball-off' };
+  if (siteDisabled(hostname, fb.hiddenSites)) return { active: true, showBall: false, reason: 'ball-hidden' };
+  return { active: true, showBall: true, reason: 'enabled' };
 }
 
 // ---------------------------------------------------------------------------
@@ -2298,6 +2841,50 @@ const pure = {
   decideBoot,
   parseBadList,
   addBadEntry,
+  // 第三階段：網頁文字翻譯（純邏輯）
+  WEB_SYNC_PATH,
+  WEB_SUBMIT_PATH,
+  WEB_POLL_PATH,
+  WEB_RESULT_FIELD,
+  WEB_BATCH_MAX_ITEMS,
+  WEB_BATCH_MAX_CHARS,
+  WEB_ITEM_MAX_CHARS,
+  WEB_ACTIVE_UNTIL_MS,
+  WEB_ACTIVE_HARD_MS,
+  WEB_ACTIVE_MAX,
+  WEB_PAGE_BUDGET_CHARS,
+  BALL_DRAG_THRESHOLD_PX,
+  BALL_EDGE_MARGIN_PX,
+  BALL_DEFAULT_TOP_PERCENT,
+  SETTINGS_CACHE_SCHEMA,
+  DEFAULT_WEBPAGE,
+  DEFAULT_FLOATING_BALL,
+  normalizeWebText,
+  scriptStats,
+  isTargetLanguageText,
+  webTextSkipReason,
+  planWebBatches,
+  matchWebItems,
+  webSyncOutcome,
+  webStopReasonOf,
+  classifyWebError,
+  webStopMessageKey,
+  createWebSender,
+  isWebOrigin,
+  parseActiveSites,
+  activeSitesHas,
+  activeSitesPrune,
+  activeSitesAdd,
+  activeSitesRemove,
+  createPageBudget,
+  clampBallPercent,
+  ballTopPx,
+  ballPercentOf,
+  isBallDrag,
+  webSettingsView,
+  settingsCacheFrom,
+  settingsCacheView,
+  webSiteDecision,
 };
 
 // ===========================================================================
