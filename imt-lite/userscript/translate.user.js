@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.9.6
+// @version      0.9.7
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.9.6';
+const VERSION = '0.9.7';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -7113,6 +7113,11 @@ const WEB_LIST_TAGS = new Set(['UL', 'OL', 'DL', 'TABLE']);
 // 不可在後面插兄弟節點的容器：譯文附掛在元素內部尾端
 // （BUTTON：只有外層區塊不收時才自己當一段，見 collectParas）
 const WEB_INSIDE_TAGS = new Set(['LI', 'TD', 'TH', 'SUMMARY', 'FIGCAPTION', 'CAPTION', 'DT', 'DD', 'BUTTON']);
+// 互動 ARIA 角色：帶這些角色的元素（或可聚焦的元素）不在僅譯文模式局部藏
+const WEB_INTERACTIVE_ROLES = new Set(['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox',
+  'menuitemradio', 'option', 'slider', 'spinbutton', 'searchbox', 'treeitem']);
+// 連結被設字級 0 前後要一樣的計算後樣式（用 em 設時會縮成 0、點擊範圍變小）
+const WEB_LINK_BOX_KEYS = ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'minWidth', 'minHeight'];
 // 外掛式譯文（插在原文後面）沿用原文的計算後樣式：[getComputedStyle 的鍵, CSS 屬性]
 const WEB_TR_COPY_STYLES = [['color', 'color'], ['fontSize', 'font-size'], ['fontWeight', 'font-weight'],
   ['lineHeight', 'line-height'], ['textAlign', 'text-align']];
@@ -7122,7 +7127,7 @@ const WEB_SECTIONING = new Set(['ARTICLE', 'ASIDE', 'MAIN', 'NAV', 'SECTION']);
 const WEB_PAGE_CSS = [
   '.imt-lite-tr{display:block !important;margin-top:0.35em !important;opacity:0.92;line-height:inherit;}',
   '.imt-lite-src-hidden{display:none !important;}',
-  // 單獨成段的按鈕在僅譯文模式藏帶字的子元素：畫面上看不到、但不是 display:none／visibility:hidden（掃描照舊讀得到原文）
+  // 不能整段藏的段落（按鈕、帶圖示的連結…）在僅譯文模式藏帶字的根：畫面上看不到、但不是 display:none／visibility:hidden（掃描照舊讀得到原文）
   '.imt-lite-part-hidden{position:absolute !important;width:1px !important;height:1px !important;overflow:hidden !important;'
     + 'clip:rect(0 0 0 0) !important;white-space:nowrap !important;}',
   '[data-imt-tr-only]{font-size:0 !important;}',
@@ -7486,7 +7491,10 @@ function startWebpage(diag, loaderHost) {
   // 擷取段落文字：逐個子節點走訪，強制略過的子樹與範圍外的區塊（和挑段落同一個 landmark()）整個跳過
   // （不可 textContent 一把抓）；<rt>／<rp> 不算、<br> 當空白。ctx＝{ scope, inSec }（collectParas 給的，inSec 含段落自己）。
   // 回 { text, mixed（有被跳過的內容或表單元件）, codeOnly（文字全在 <code> 裡）,
-  //     src（收進來的字最多的那個父元素＝譯文的樣式來源；沒有字時是段落自己） }
+  //     src（收進來的字最多的那個父元素＝譯文的樣式來源；沒有字時是段落自己）,
+  //     root（帶字的根＝收進來的非空白文字節點的最近共同祖先；沒有字時是段落自己）,
+  //     rootMixed（被跳過的內容或表單元件在 root 裡面：root 不能單獨藏）,
+  //     skipped（被跳過的元素與表單按鈕）, textEls（直接帶著收進來文字的元素） }
   function extractPara(el, prefixOnly, ctx) {
     const scope = ctx && ctx.scope;
     const parts = [];
@@ -7496,6 +7504,8 @@ function startWebpage(diag, loaderHost) {
     const perEl = new Map();
     let src = el;
     let srcChars = 0;
+    let root = null;
+    const skipped = [];
     const stack = [];
     const pushKids = (node, inCode, inSec, top) => {
       const kids = node.childNodes || [];
@@ -7520,6 +7530,7 @@ function startWebpage(diag, loaderHost) {
           const c = (perEl.get(n.parentNode) || 0) + len;
           perEl.set(n.parentNode, c);
           if (c > srcChars) { srcChars = c; src = n.parentNode; }
+          root = root ? commonAncestor(root, n.parentNode, el) : n.parentNode;
         }
         continue;
       }
@@ -7529,14 +7540,36 @@ function startWebpage(diag, loaderHost) {
       if (tag === 'BR') { parts.push(' '); continue; }
       const why = skipOf(n);
       if (why) {
-        if (why !== 'own') mixed = true;
+        if (why !== 'own') { mixed = true; skipped.push(n); }
         continue;
       }
-      if (landmark(n, tag, inSec, scope)) { mixed = true; continue; }
-      if (WEB_CONTROL_TAGS.has(tag)) mixed = true;
+      if (landmark(n, tag, inSec, scope)) { mixed = true; skipped.push(n); continue; }
+      if (WEB_CONTROL_TAGS.has(tag)) { mixed = true; skipped.push(n); }
       pushKids(n, inCode || tag === 'CODE', inSec || WEB_SECTIONING.has(tag), false);
     }
-    return { text: normalizeWebText(parts.join('')), mixed, codeOnly: all > 0 && code === all, src };
+    const top = root || el;
+    const rootMixed = skipped.some((s) => isWithin(s, top, el));
+    return {
+      text: normalizeWebText(parts.join('')), mixed, codeOnly: all > 0 && code === all, src, root: top, rootMixed, skipped, textEls: [...perEl.keys()],
+    };
+  }
+
+  // a、b 的最近共同祖先（兩者都在 stop 裡面；找不到時回 stop）
+  function commonAncestor(a, b, stop) {
+    const up = new Set();
+    for (let n = b; n; n = n === stop ? null : n.parentNode) up.add(n);
+    let r = a;
+    while (r && r !== stop && !up.has(r)) r = r.parentNode;
+    return r || stop;
+  }
+
+  // node 是 anc 自己或在 anc 裡面（往上找到 stop 為止）
+  function isWithin(node, anc, stop) {
+    for (let n = node; n; n = n.parentNode) {
+      if (n === anc) return true;
+      if (n === stop) return false;
+    }
+    return false;
   }
 
   // 段落自己或最近祖先的 lang（沒有就 html[lang]）
@@ -7557,16 +7590,21 @@ function startWebpage(diag, loaderHost) {
     const x = extractPara(P.el, P.prefix, P.ctx);
     const w = view().webpage;
     P.text = x.text;
-    // 按鈕自己是一段（collectParas）：僅譯文模式也不藏原文（字級設 0 會連圖示一起壓扁）
-    P.mixed = x.mixed || P.prefix || tagOf(P.el) === 'SUMMARY' || WEB_CONTROL_TAGS.has(tagOf(P.el));
+    P.mixed = mixedOf(P, x);
     let why = x.codeOnly ? 'code' : webTextSkipReason(x.text, { minChars: w.minChars, targetLang: view().targetLang, langHint: langOf(P.el) });
     if (!why && x.text.length > WEB_ITEM_MAX_CHARS) why = 'too-long';
     P.skip = why || null;
   }
 
+  // 段落不能整段藏：有被跳過的內容或表單元件、LI 前置文字、SUMMARY、按鈕自己是一段（字級設 0 會連圖示一起壓扁）。
+  // x＝當下的 extractPara 結果（網站之後加了圖示等也照當下的算）
+  function mixedOf(P, x) {
+    return x.mixed || P.prefix || tagOf(P.el) === 'SUMMARY' || WEB_CONTROL_TAGS.has(tagOf(P.el));
+  }
+
   // ctx＝{ scope, inSec }：挑到這段時的範圍資訊，之後每次重新取文字都用它（和挑段落同一套排除）
   function register(el, prefix, ctx) {
-    const P = { id: `p${++seq}`, el, prefix, ctx, text: '', mixed: false, skip: null, state: 'idle', urgent: false, trEl: null, hidden: false, hiddenEl: null, batch: null };
+    const P = { id: `p${++seq}`, el, prefix, ctx, text: '', mixed: false, skip: null, state: 'idle', urgent: false, trEl: null, hidden: false, partEls: [], onlyEl: null, batch: null };
     paras.set(el, P);
     byId.set(P.id, P);
     if (WEB_CONTROL_TAGS.has(tagOf(el))) ctlParas.add(P);
@@ -7616,18 +7654,33 @@ function startWebpage(diag, loaderHost) {
       return false;
     }
     const v = view();
-    const inside = insideMode(P);
     // 樣式來源＝段落裡實際帶字的元素（收進來的字最多的那個父元素；字直接在段落裡時就是段落自己）。
     // 在插入譯文、藏原文之前量
-    const src = extractPara(P.el, P.prefix, P.ctx).src;
+    const x = extractPara(P.el, P.prefix, P.ctx);
+    const src = x.src;
     const scs = computed(src);
+    // 僅譯文怎麼藏原文（hidePlan）：'whole'＝整段藏（照舊）；物件＝只藏一部分、譯文放在連結／按鈕裡；null＝不藏（雙語）
+    let plan = v.displayMode === 'translation' ? hidePlan(P, x, null) : null;
+    if (plan && plan !== 'whole' && plan.only && !linkBoxKept(plan.only)) plan = null;
+    const part = plan && plan !== 'whole' ? plan : null;
+    const inside = part ? true : insideMode(P);
     const tr = doc.createElement(inside ? 'span' : 'div');
     tr.className = 'imt-lite-tr';
     tr.setAttribute('data-imt-tr', '1');
     tr.setAttribute('lang', langTagFor(v.targetLang));
     if (v.targetLang === 'ja') tr.style.setProperty('font-family', fontFamilyFor('ja'));
     tr.textContent = String(text);   // 純文字：不解析任何 HTML
-    if (!inside) {
+    if (part && part.after) {
+      styleReplacingTr(tr, src, part.after);
+      part.after.insertAdjacentElement('afterend', tr);
+    } else if (part) {
+      // 字直接在連結／按鈕上：譯文放進它裡面（和內嵌式一樣，它的字級暫設 0，譯文還原成量到的字級與行高）
+      if (scs && scs.fontSize) tr.style.setProperty('font-size', String(scs.fontSize), 'important');
+      if (scs && scs.lineHeight) tr.style.setProperty('line-height', String(scs.lineHeight), 'important');
+      const color = src !== part.only ? trColorFor(src, scs, part.only) : '';
+      if (color) tr.style.setProperty('color', color);
+      part.only.appendChild(tr);
+    } else if (!inside) {
       // 外掛式譯文是原文的兄弟節點、繼承的是父層樣式：沿用帶字元素量到的字級、粗細、行高（對齊照段落自己）。
       // 不帶字型（保留目標語言的字形回退與上面日文字型）與字距；字色依對比決定（trColorFor）
       const cs = computed(P.el);
@@ -7655,25 +7708,172 @@ function startWebpage(diag, loaderHost) {
     }
     P.trEl = tr;
     P.state = 'done';
-    if (v.displayMode === 'translation' && !P.mixed) {
+    if (part) {
+      // 只藏帶字的元素（視覺隱藏、掃描與讀屏照舊讀得到）；圖示、外框、連結本身留著
+      for (const e of part.hide) e.classList.add('imt-lite-part-hidden');
+      P.partEls = part.hide.slice();
+      if (part.only) {
+        setTrOnly(part.only);
+        P.onlyEl = part.only;
+      }
+    } else if (plan === 'whole') {
       if (!inside) {
         P.el.classList.add('imt-lite-src-hidden');
       } else {
         // 父層字級暫設 0 藏掉原文的文字節點，譯文還原成帶字元素量到的字級與行高；不搬動、不刪改任何原文節點
         if (scs && scs.fontSize) tr.style.setProperty('font-size', String(scs.fontSize), 'important');
         if (scs && scs.lineHeight) tr.style.setProperty('line-height', String(scs.lineHeight), 'important');
-        P.el.setAttribute('data-imt-tr-only', '1');
+        setTrOnly(P.el);
       }
       P.hidden = true;
-    } else if (v.displayMode === 'translation' && WEB_CONTROL_TAGS.has(tagOf(P.el)) && canHidePart(src, P.el, tr)) {
-      // 單獨成段的按鈕（mixed，不走上面字級 0 的寫法——會連圖示一起壓扁）：只藏實際帶字的那個子元素
-      src.classList.add('imt-lite-part-hidden');
-      P.hiddenEl = src;
     }
     return true;
   }
 
-  // 按鈕裡帶字的子元素能不能單獨藏：不是按鈕自己（文字是按鈕的直接文字節點時不藏）、裡面沒有圖示（含用 CSS 畫的）、也不包著譯文
+  // 譯文取代被藏的帶字元素、緊接在它後面（after）：和外掛式一樣沿用 src 量到的字級、粗細、行高（對齊與 display 照 after），
+  // 字色依對比；不留譯文預設的上邊距與半透明。在 after 加上 imt-lite-part-hidden 之前呼叫（搬到新的元素時也重算一次）
+  function styleReplacingTr(tr, src, after) {
+    const scs = computed(src);
+    const rcs = computed(after);
+    for (const [k, prop] of WEB_TR_COPY_STYLES) {
+      tr.style.removeProperty(prop);
+      if (k === 'color') continue;
+      const from = k === 'textAlign' ? rcs : scs;
+      const val = from && from[k] ? String(from[k]) : '';
+      if (val) tr.style.setProperty(prop, val);
+    }
+    tr.style.removeProperty('display');
+    const disp = rcs && rcs.display ? String(rcs.display) : '';
+    if (disp && disp !== 'none' && disp !== 'contents') tr.style.setProperty('display', disp, 'important');
+    tr.style.setProperty('margin-top', '0', 'important');
+    tr.style.setProperty('opacity', '1');
+    const color = trColorFor(src, scs, after.parentNode);
+    if (color) tr.style.setProperty('color', color);
+  }
+
+  // 連結設字級 0 前後，內距與最小寬高（計算後的 px）一樣才可以：用 em 設的會縮成 0、點擊範圍變小 → 回 false（改走雙語）。
+  // 試設後立刻拿掉（屬性變動不觸發變動觀察）。量的期間行內關掉轉場（不然會讀到轉場起點的舊值、拿掉時也不播動畫），
+  // 量完 style 屬性原樣還原（原本沒有就拿掉）
+  function linkBoxKept(link) {
+    const box = () => { const cs = computed(link); return WEB_LINK_BOX_KEYS.map((k) => (cs && cs[k] ? String(cs[k]) : '')).join('|'); };
+    const ok = withTransitionOff(link, () => {
+      const before = box();
+      link.setAttribute('data-imt-tr-only', '1');
+      const same = box() === before;
+      link.removeAttribute('data-imt-tr-only');
+      box();   // 拿掉後在轉場還關著時先算一次樣式（讀值才會真的重算）
+      return same;
+    });
+    try { link.removeAttribute('data-imt-tr-only'); } catch (_) { /* 忽略 */ }
+    return ok === true;
+  }
+
+  // 設字級 0（data-imt-tr-only）：設的那一刻關掉轉場並讓樣式定下來（網站用 em 設的內距等不播縮小動畫），之後轉場照網站原本的
+  function setTrOnly(el) {
+    withTransitionOff(el, () => {
+      el.setAttribute('data-imt-tr-only', '1');
+      const cs = computed(el);
+      return cs && cs.fontSize;   // 讀值才會真的重算
+    });
+    if (attrOfEl(el, 'data-imt-tr-only') === null) {   // 行內樣式設不上等例外：照樣設字級 0
+      try { el.setAttribute('data-imt-tr-only', '1'); } catch (_) { /* 忽略 */ }
+    }
+  }
+
+  // fn 執行期間在 el 上行內暫設 transition:none !important，結束後 style 屬性原樣還原（原本沒有就拿掉），不留永久的轉場覆寫。
+  // 回 fn 的結果；出錯回 undefined
+  function withTransitionOff(el, fn) {
+    const oldStyle = attrOfEl(el, 'style');
+    let r;
+    try {
+      el.style.setProperty('transition', 'none', 'important');
+      r = fn();
+    } catch (_) {
+      r = undefined;
+    }
+    try {
+      el.style.removeProperty('transition');
+      if (oldStyle === null) el.removeAttribute('style');
+      else el.setAttribute('style', oldStyle);
+    } catch (_) { /* 忽略 */ }
+    return r;
+  }
+
+  // 僅譯文模式怎麼藏原文。x＝extractPara 的結果，tr＝已插入的譯文（還沒插時 null）。回：
+  //   'whole'＝整段藏（帶字的根不在連結／按鈕裡、段落也沒有被跳過的內容）；
+  //   { hide: [加 imt-lite-part-hidden 的元素], after: 譯文插在它後面 | null, only: 設 data-imt-tr-only、譯文放進去的元素 | null }；
+  //   null＝不藏（雙語）。
+  // 硬條件：帶字的根在連結（a[href]）或按鈕裡時，譯文一定留在那個連結／按鈕裡，連結本身不藏、不縮成 0（做不到就雙語）；
+  // 被藏的元素裡不能有圖示（含 CSS 畫的）、被跳過的內容、表單元件或連結（藏了會一起不見或點不到）
+  function hidePlan(P, x, tr) {
+    const root = x.root;
+    const el = P.el;
+    const link = linkOf(root, el);
+    if (!link) {
+      if (!mixedOf(P, x)) return 'whole';
+      if (x.rootMixed || hasLinkIn(root) || hasInteractive(root, true) || !canHidePart(root, el, tr)) return null;
+      return { hide: [root], after: root, only: null };
+    }
+    if (root !== link) {
+      if (x.rootMixed || hasInteractive(root, true) || !canHidePart(root, el, tr)) return null;
+      return { hide: [root], after: root, only: null };
+    }
+    if (link === el) return null;   // 單獨成段的按鈕、字直接在按鈕上：照舊雙語
+    // 帶字的根就是連結／按鈕：藏它裡面帶字的子元素（圖示留著），字直接在它身上時它的字級設 0（裡面不能有圖示）
+    const kids = link.childNodes || [];
+    const hide = [];
+    let direct = false;
+    for (let i = 0; i < kids.length; i++) {
+      const k = kids[i];
+      if (k.nodeType === 3) { if (/\S/.test(k.nodeValue || '')) direct = true; continue; }
+      if (k.nodeType !== 1 || skipOf(k) || !x.textEls.some((t) => isWithin(t, k, el))) continue;
+      if (x.skipped.some((s) => isWithin(s, k, el)) || hasInteractive(k, true) || !canHidePart(k, el, tr)) return null;
+      hide.push(k);
+    }
+    if (direct) {
+      if (x.skipped.some((s) => isWithin(s, link, el)) || hasIconIn(link) || hasInteractive(link, false)) return null;
+      return { hide, after: null, only: link };
+    }
+    return hide.length ? { hide, after: hide[hide.length - 1], only: null } : null;
+  }
+
+  // 連結（a[href]）或按鈕
+  function isLinkEl(n) {
+    const tag = tagOf(n);
+    return tag === 'BUTTON' || (tag === 'A' && attrOfEl(n, 'href') !== null);
+  }
+
+  // root 自己或往上到段落（含）最近的連結／按鈕；沒有回 null
+  function linkOf(root, el) {
+    for (let n = root; n && n.nodeType === 1; n = n.parentNode) {
+      if (isLinkEl(n)) return n;
+      if (n === el) break;
+    }
+    return null;
+  }
+
+  function hasLinkIn(n) {
+    try { return !!n.querySelector('a[href]'); } catch (_) { return true; }
+  }
+
+  // 可聚焦（tabindex ≥ 0）或互動 ARIA 角色的元素：self＝n 自己也算；只看底下時不算 n 自己（連結本身不藏）。
+  // 藏了會變成看不到、卻還能聚焦的控制項
+  function hasInteractive(n, self) {
+    const hit = (e) => {
+      const ti = attrOfEl(e, 'tabindex');
+      if (ti !== null && /^\s*\d+\s*$/.test(String(ti))) return true;
+      return WEB_INTERACTIVE_ROLES.has(String(attrOfEl(e, 'role') || '').trim().toLowerCase());
+    };
+    if (self && hit(n)) return true;
+    try { return Array.from(n.querySelectorAll('[tabindex], [role]')).some(hit); } catch (_) { return true; }
+  }
+
+  function hasIconIn(n) {
+    try { if (n.querySelector('svg, img, picture, canvas, video')) return true; } catch (_) { return true; }
+    return hasCssIcon(n);
+  }
+
+  // 段落裡帶字的子元素能不能單獨藏：不是段落自己（文字直接在段落上時不藏）、裡面沒有圖示（含用 CSS 畫的）、也不包著譯文
   function canHidePart(src, el, tr) {
     if (!src || src === el || src.nodeType !== 1) return false;
     try { if (src.querySelector('svg, img, picture, canvas, video')) return false; } catch (_) { return false; }
@@ -7707,16 +7907,27 @@ function startWebpage(diag, loaderHost) {
     return false;
   }
 
-  // 已藏起來的帶字元素被網站換掉（舊的離開按鈕、或帶字的已經不是它）而文字沒變：標記搬到目前帶字的元素上，沿用現有譯文、不重翻。
-  // 不是只顯示譯文、或新的元素不能單獨藏 → 只拿掉舊的
-  function refreshPartHidden(P, src) {
-    if (!P.hiddenEl || P.hiddenEl === src) return;
-    try { P.hiddenEl.classList.remove('imt-lite-part-hidden'); } catch (_) { /* 忽略 */ }
-    P.hiddenEl = null;
-    if (view().displayMode === 'translation' && P.trEl && canHidePart(src, P.el, P.trEl)) {
-      src.classList.add('imt-lite-part-hidden');
-      P.hiddenEl = src;
+  // 藏著原文的段落（整段藏或 hidePlan 回物件）被網站動過而文字沒變：照目前的結構重算。和現在一樣 → 不動；
+  // 只是單一帶字元素換成新的 → 標記搬過去、同一個譯文節點搬到它正後方；其他情況（含新的不能藏）→ 照新的結構重放（不重翻）。
+  // x＝extractPara 的結果
+  function refreshPartHidden(P, x) {
+    if ((!P.partEls.length && !P.onlyEl && !P.hidden) || !P.trEl) return;
+    const plan = view().displayMode === 'translation' ? hidePlan(P, x, P.trEl) : null;
+    if (plan === 'whole' && P.hidden && P.trEl.isConnected) return;   // 整段藏的段落照舊整段藏（譯文被網站一起拿掉時重放）
+    const part = plan && plan !== 'whole' ? plan : null;
+    if (part && part.only === P.onlyEl && part.hide.length === P.partEls.length && part.hide.every((e, i) => e === P.partEls[i])
+      && (part.after ? part.after.nextSibling === P.trEl : P.trEl.parentNode === part.only)) return;
+    // 快速路徑只給「原本就是只藏帶字元素」的段落；整段藏、連結字級 0 和局部藏之間切換一律重放（先清掉舊的藏法）
+    if (part && part.after && part.hide.length === 1 && !part.only && P.partEls.length && !P.onlyEl && !P.hidden) {
+      for (const e of P.partEls) { try { e.classList.remove('imt-lite-part-hidden'); } catch (_) { /* 忽略 */ } }
+      // 新的元素樣式可能不同：重算。和第一次插入一樣先量（搬動譯文、加上標記之前），再搬
+      styleReplacingTr(P.trEl, x.src, part.after);
+      if (part.after.nextSibling !== P.trEl) part.after.insertAdjacentElement('afterend', P.trEl);
+      part.after.classList.add('imt-lite-part-hidden');
+      P.partEls = [part.after];
+      return;
     }
+    applyTranslation(P, P.trEl.textContent);
   }
 
   // 譯文的字色：host＝譯文所在的元素（外掛式是段落的父層、內嵌式是段落自己），src／scs＝帶字的元素與它的計算後樣式。
@@ -7768,9 +7979,11 @@ function startWebpage(diag, loaderHost) {
       try { P.el.removeAttribute('data-imt-tr-only'); } catch (_) { /* 忽略 */ }
       P.hidden = false;
     }
-    if (P.hiddenEl) {
-      try { P.hiddenEl.classList.remove('imt-lite-part-hidden'); } catch (_) { /* 忽略 */ }
-      P.hiddenEl = null;
+    for (const e of P.partEls) { try { e.classList.remove('imt-lite-part-hidden'); } catch (_) { /* 忽略 */ } }
+    P.partEls = [];
+    if (P.onlyEl) {
+      try { P.onlyEl.removeAttribute('data-imt-tr-only'); } catch (_) { /* 忽略 */ }
+      P.onlyEl = null;
     }
   }
 
@@ -8087,7 +8300,8 @@ function startWebpage(diag, loaderHost) {
     const before = P.text;
     const x = extractPara(P.el, P.prefix, P.ctx);
     if (x.text === before) {
-      refreshPartHidden(P, x.src);
+      P.mixed = mixedOf(P, x);
+      refreshPartHidden(P, x);
       return;
     }
     retranslate(P);
