@@ -1348,3 +1348,93 @@ test('審查 #1（原型被改）：網頁在腳本之後把 Event.prototype.sto
   firePrivate(env);
   assert.deepEqual(seen, []);
 });
+
+// ===========================================================================
+// 0.9.3 G2：網站把輸入框換掉（例如維基百科搜尋框第一次聚焦）→ 插入時由唯一一個「長得像同一個欄位」的替身接手
+// ===========================================================================
+
+const WIKI_ATTRS = { name: 'search', placeholder: 'Search Wikipedia', type: 'search' };
+function wikiPage(h, dom) {
+  dom.html.setAttribute('lang', 'zh-Hant');
+  dom.body.appendChild(h('main', {},
+    h('form', { id: 'f1' }, h('input', { id: 'q', ...WIKI_ATTRS })),
+    h('form', { id: 'f2' }),
+    h('div', { id: 'box' }, h('input', { id: 'bare' })),
+    h('button', { id: 'btn' }, 'OK'),
+  ));
+}
+// 網站放進來的新欄位（值由網站自己設、不派 input）
+function addField(env, parentId, attrs, value) {
+  const n = env.h('input', attrs);
+  byId(env, parentId).appendChild(n);
+  n._value = value;
+  n.selectionStart = n.selectionEnd = value.length;
+  return n;
+}
+// 叫出面板（欄位的值 text）→ 草稿有字才能產生 → 回結果
+async function openAndGenerate(env, id, text) {
+  const { el } = await openOn(env, id, text);
+  if (!text) typeIn(env, draft(env), '幫我寫一句');
+  reply(generate(env), 200, { text: 'Result text' });
+  return el;
+}
+
+test('G2 寫作面板插入：原欄位離開文件、唯一一個同名同值的新欄位 → 聚焦新欄位並插入；面板關閉、焦點留在新欄位', async () => {
+  const env = makeEnv({ gmStore: known(), page: wikiPage });
+  const el = await openAndGenerate(env, 'q', '原本的字');
+  el.remove();
+  const n = addField(env, 'f1', WIKI_ATTRS, '原本的字');
+  click(env, btn(env, 'wrtInsert'));
+  assert.equal(n._value, 'Result text', '寫到新欄位');
+  assert.equal(el._value, '原本的字', '舊欄位不動');
+  assert.deepEqual(env.rec.execCalls.filter((c) => c.cmd === 'insertText').map((c) => c.el), [n]);
+  assert.deepEqual(env.by('wrt-insert'), [{ ok: true, via: 'insertText' }]);
+  assert.ok(!shown(env), '插入後面板關閉');
+  assert.equal(env.dom.document.activeElement, n, '焦點留在新欄位');
+  cleanRun(env);
+});
+
+test('G2 寫作面板插入不接手：兩個同名同值、沒有替身、原欄位還在但值變了（另有同值欄位）、只剩不同名的欄位、值是空的（另一個表單裡有同名的空欄位）、舊欄位沒有 name／placeholder／aria-label → changed（stage check），面板留著', async () => {
+  const cases = [
+    ['兩個同名同值', 'q', '原本的字', (env, el) => { el.remove(); addField(env, 'f1', WIKI_ATTRS, '原本的字'); addField(env, 'f2', WIKI_ATTRS, '原本的字'); }],
+    ['沒有替身', 'q', '原本的字', (env, el) => { el.remove(); }],
+    ['原欄位還在但值變了', 'q', '原本的字', (env, el) => { el._value = '別的字'; addField(env, 'f2', WIKI_ATTRS, '原本的字'); }],
+    ['只剩不同名的欄位', 'q', '原本的字', (env, el) => { el.remove(); addField(env, 'f1', { ...WIKI_ATTRS, name: 'go' }, '原本的字'); }],
+    ['值是空的', 'q', '', (env, el) => { el.remove(); addField(env, 'f2', WIKI_ATTRS, ''); }],
+    ['舊欄位沒有三個屬性', 'bare', '原本的字', (env, el) => { el.remove(); addField(env, 'box', {}, '原本的字'); }],
+  ];
+  for (const [name, id, text, change] of cases) {
+    const env = makeEnv({ gmStore: known(), page: wikiPage });
+    const el = await openAndGenerate(env, id, text);
+    assert.equal(res(env)._value, 'Result text', `${name}：前提：有結果`);
+    change(env, el);
+    click(env, btn(env, 'wrtInsert'));
+    assert.deepEqual(env.rec.execCalls.filter((c) => c.cmd === 'insertText'), [], `${name}：沒有 insertText`);
+    assert.deepEqual(env.rec.nativeSets.filter((s) => s.id), [], `${name}：沒有備援寫入（面板自己的結果欄不算）`);
+    assert.ok(![...env.dom.html.descendants()].some((x) => x._value === 'Result text'), `${name}：哪裡都沒寫`);
+    assert.ok(shown(env), `${name}：面板留著`);
+    assert.equal(statusText(env), T('wrtInsertChanged'), name);
+    assert.deepEqual(env.by('wrt-insert').pop(), { ok: false, reason: 'changed', stage: 'check' }, name);
+    cleanRun(env);
+  }
+});
+
+// ===========================================================================
+// 0.9.3 G6：面板開著、焦點回到網頁輸入框再按叫出鍵（只補測試）
+// ===========================================================================
+
+test('G6 面板開著、焦點在網頁 <input> 按 Alt+W：攔下（不打出 w）、停止傳遞、記到重開；欄位的值不變', async () => {
+  const env = makeEnv({ gmStore: known() });
+  const { el } = await openOn(env, 'in', '原本的字');
+  focusType(env, el);   // 點回網頁的輸入框（不改值）
+  assert.equal(env.dom.document.activeElement, el, '前提：焦點在網頁輸入框');
+  const opens = env.by('wrt-open').length;
+  const ev = altW(env, el);
+  assert.equal(ev.defaultPrevented, true, '攔下：瀏覽器不會把 w 打進欄位');
+  assert.equal(ev.stoppedNow, true, '網頁收不到這個按鍵');
+  assert.equal(env.by('wrt-close').pop().why, 'reopen');
+  assert.equal(env.by('wrt-open').length, opens + 1, '重新叫出');
+  assert.ok(shown(env));
+  assert.equal(el._value, '原本的字', '欄位的值不變');
+  cleanRun(env);
+});

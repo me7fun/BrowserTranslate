@@ -1656,9 +1656,11 @@ test('網頁／反白思考開關：三語文案寫明預設關、開著照 Clau
       }
       for (const re of want[p][lang]) assert.match(d[`${p}.thinkingDesc`], re, `${lang} ${p}.thinkingDesc`);
     }
-    // 數字：反白那則與兩個標題一個都沒有；網頁那則只有實測的 2（分鐘）與等待上限的 4（分鐘）
-    for (const k of ['webpage.thinkingTitle', 'sel.thinkingTitle', 'sel.thinkingDesc']) assert.doesNotMatch(d[k], /\d/, `${lang} ${k} 不寫數字`);
-    assert.deepEqual(d['webpage.thinkingDesc'].match(/\d+/g), ['2', '4'], `${lang} webpage.thinkingDesc 的數字`);
+    // 數字：兩個標題一個都沒有；反白那則只有 Haiku 開思考的實測 10–30（秒）；
+    // 網頁那則只有實測的 2（分鐘）、等待上限的 4（分鐘）與 Haiku 開思考的 10–30（秒）
+    for (const k of ['webpage.thinkingTitle', 'sel.thinkingTitle']) assert.doesNotMatch(d[k], /\d/, `${lang} ${k} 不寫數字`);
+    assert.deepEqual(d['sel.thinkingDesc'].match(/\d+/g), ['10', '30'], `${lang} sel.thinkingDesc 的數字`);
+    assert.deepEqual(d['webpage.thinkingDesc'].match(/\d+/g), ['2', '4', '10', '30'], `${lang} webpage.thinkingDesc 的數字`);
     for (const section of ['webpage', 'selection']) {
       for (const k of [`field.${section}.thinking`, `detail.${section}.thinking`]) assert.ok(typeof d[k] === 'string' && d[k].trim(), `${lang} 缺 ${k}`);
     }
@@ -2010,7 +2012,7 @@ test('寫作輔助：字典三語都有新鍵；每個 write.*、models.write、
 
 test('寫作輔助：介面文字——思考開關寫明預設開與快多少；可排版的輸入框不能插入只能複製；回覆別人的兩種流程；自動判斷的規則；送給 Claude、不存檔；不寫技術名詞', () => {
   const want = {
-    'zh-TW': { think: '寫作重品質，預設開；關掉約快 1–3 秒', rich: /可排版的輸入框（例如 Gmail、X 的回覆框）不能插入，只能複製/, flow1: /反白對方的話 → 按快速鍵 → 產生 → 複製 → 貼到回覆框/, flow2: /在回覆框裡按快速鍵 → 把對方的話貼進參考內容 → 產生 → 插入/, auto: [/潤飾用草稿的語言/, /回覆對方用對方的語言/, /草稿是中文就翻成英文/, /台灣繁體中文/] },
+    'zh-TW': { think: '寫作重品質，預設開；關掉約快 1–3 秒。模型選 Haiku 又開思考會很慢，常要 10–30 秒', rich: /可排版的輸入框（例如 Gmail、X 的回覆框）不能插入，只能複製/, flow1: /反白對方的話 → 按快速鍵 → 產生 → 複製 → 貼到回覆框/, flow2: /在回覆框裡按快速鍵 → 把對方的話貼進參考內容 → 產生 → 插入/, auto: [/潤飾用草稿的語言/, /回覆對方用對方的語言/, /草稿是中文就翻成英文/, /台灣繁體中文/] },
     en: { think: /on by default.*1–3 seconds faster/, rich: /Rich text boxes \(such as the reply boxes in Gmail or X\) can't be inserted into, only copied to/, flow1: /select their message → press the shortcut → Generate → Copy → paste into the reply box/, flow2: /press the shortcut in the reply box → paste their message into the reference → Generate → Insert/, auto: [/Polish keeps the draft's language/, /reply in the other person's language/, /Chinese into English/, /Traditional Chinese \(Taiwan\)/] },
     ja: { think: /既定でオン.*1～3 秒ほど速く/, rich: /書式を付けられる入力欄（Gmail や X の返信欄など）には挿入できず、コピーだけ/, flow1: /相手の文を選択 → ショートカットキー → 生成 → コピー → 返信欄に貼り付け/, flow2: /返信欄でショートカットキー → 相手の文を参考内容に貼り付け → 生成 → 挿入/, auto: [/推敲は下書きと同じ言語/, /相手の言語で返信/, /中国語なら英語/, /台湾の繁体字中国語/] },
   };
@@ -2258,4 +2260,66 @@ test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒
   assert.equal(attrOf(link[0], 'data-i18n'), 'us.reinstall');
   const page = HTML.slice(HTML.indexOf('id="page-write"'));
   assert.ok(page.indexOf('id="wrt-us-gate"') < page.indexOf('class="imt-card"'), '提示要在卡片上方');
+});
+
+// ---------------------------------------------------------------------------
+// 0.9.3 G3（模型選單順序）、G4（Haiku 開思考很慢的提醒）
+// ---------------------------------------------------------------------------
+
+// 用設定頁真的 renderOptions() 與 MODEL_LABELS 畫模型下拉，回傳每個下拉拿到的選項
+function modelOptionsFor(meta) {
+  const head = '  function renderOptions() {';
+  const a = mainCode.indexOf(head);
+  assert.ok(a >= 0, '找不到 renderOptions()，解析可能壞了');
+  const b = mainCode.indexOf('\n  }\n', a);
+  const src = mainCode.slice(a, b + 4);
+  const fake = () => ({ got: null, setOptions(o) { this.got = o; } });
+  const tasks = Object.keys(config.defaultConfig().models);
+  const modelDropdowns = Object.fromEntries(tasks.map((k) => [k, fake()]));
+  const env = {
+    state: { meta }, uiLang: 'zh-TW', UI_LANGS: LANGS,
+    TARGET_LANG_FALLBACK: ['zh-TW'], MODEL_LABELS: run({ vars: ['MODEL_LABELS'] }, 'MODEL_LABELS'), THEME_OPTIONS: [], ORDER_OPTIONS: [],
+    ddTarget: fake(), ddUiLang: fake(), ddTheme: fake(), ddOrder: fake(), modelDropdowns,
+    codeLabel: (p, v) => p + v, t: (k) => k,
+  };
+  const names = Object.keys(env);
+  // eslint-disable-next-line no-new-func
+  new Function(...names, `${src}\nrenderOptions();`)(...names.map((k) => env[k]));
+  return Object.fromEntries(tasks.map((k) => [k, modelDropdowns[k].got]));
+}
+
+test('G3 模型選單由強到弱：伺服器的 ALLOWED_MODELS 與設定頁的 MODEL_LABELS 備援都是 Opus → Sonnet → Haiku；每個功能的模型下拉都照這個順序', () => {
+  assert.deepEqual([...config.ALLOWED_MODELS], ['opus', 'sonnet', 'haiku']);
+  assert.deepEqual(Object.keys(run({ vars: ['MODEL_LABELS'] }, 'MODEL_LABELS')), ['opus', 'sonnet', 'haiku'], '伺服器沒給 meta.allowedModels 時的備援順序');
+  for (const meta of [{ allowedModels: [...config.ALLOWED_MODELS] }, {}]) {
+    const got = modelOptionsFor(meta);
+    assert.ok(Object.keys(got).length >= 6, '每個功能都有模型下拉');
+    for (const [task, opts] of Object.entries(got)) {
+      assert.deepEqual(opts.map((o) => [o.value, o.label]), [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']], `${JSON.stringify(meta)} ${task}`);
+    }
+  }
+});
+
+test('G4 三個思考開關（網頁、反白、寫作）三語都提醒 Haiku 開思考會很慢、常要 10–30 秒；反白那則另寫可能逾時；字幕那則不動；不寫術語、倍數、不宣稱品質較好', () => {
+  const want = {
+    'zh-TW': { slow: /模型選 Haiku 又開思考會很慢，常要 10–30 秒/, timeout: /反白翻譯可能逾時/ },
+    en: { slow: /Choosing Haiku with thinking on is very slow, often 10–30 seconds/, timeout: /translating selected text may time out/ },
+    ja: { slow: /Haiku を選んで思考をオンにするとかなり遅く、10～30 秒ほど/, timeout: /選択テキスト翻訳がタイムアウト/ },
+  };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    for (const k of ['webpage.thinkingDesc', 'sel.thinkingDesc', 'wrt.thinkingDesc']) {
+      assert.match(d[k], want[lang].slow, `${lang} ${k}`);
+      assert.equal(d[k].indexOf('Haiku'), d[k].lastIndexOf('Haiku'), `${lang} ${k} 只提一次`);
+      assert.doesNotMatch(d[k], /token|MAX_THINKING|extended thinking|\d+\s*(倍|x\b|×)/i, `${lang} ${k} 不寫術語或倍數`);
+      assert.deepEqual(placeholders(d[k]), [], `${lang} ${k} 沒有佔位符`);
+    }
+    for (const k of ['webpage.thinkingDesc', 'sel.thinkingDesc']) {
+      assert.doesNotMatch(d[k], /品質|更好|較好|更準|quality|better|accura|精度|より良/i, `${lang} ${k} 不宣稱品質較好`);
+    }
+    assert.match(d['sel.thinkingDesc'], want[lang].timeout, `${lang} 反白那則寫明可能逾時`);
+    for (const k of ['webpage.thinkingDesc', 'wrt.thinkingDesc']) assert.doesNotMatch(d[k], want[lang].timeout, `${lang} ${k} 不寫反白逾時`);
+    assert.deepEqual(d['wrt.thinkingDesc'].match(/\d+/g), ['1', '3', '10', '30'], `${lang} wrt.thinkingDesc 的數字`);
+    assert.doesNotMatch(d['sub.thinkingDesc'], /Haiku/, `${lang} 字幕那則不動`);
+  }
 });

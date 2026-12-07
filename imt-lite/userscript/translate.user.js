@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.9.2
+// @version      0.9.3
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.9.2';
+const VERSION = '0.9.3';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -6713,6 +6713,12 @@ function startWrite(diag, loaderHost, field) {
     const tg = target;
     const str = getArea(resEl);
     if (!str.trim()) { setStatus('wrtResultEmpty', true); return; }
+    // 網站把欄位換掉（元素離開文件）：唯一一個長得像同一個欄位、值也相同的替身接手（輸入框翻譯的 resolveField）；
+    // 找不到就照舊由下面的檢查擋成「欄位變了」。原欄位還在文件上時不找
+    if (tg.el.isConnected === false && typeof tools.resolveField === 'function') {
+      const next = tools.resolveField(tg.el, tg.value);
+      if (next) tg.el = next;
+    }
     // 單行輸入框會把換行去掉（瀏覽器的規則）：不插入、面板與結果都留著，請使用者改成一行或改用複製
     if (tagOf(tg.el) === 'INPUT' && /[\r\n]/.test(str)) {
       diag('wrt-insert', { ok: false, reason: 'multiline', stage: 'check' });
@@ -6978,6 +6984,9 @@ const WEB_SECTIONING = new Set(['ARTICLE', 'ASIDE', 'MAIN', 'NAV', 'SECTION']);
 const WEB_PAGE_CSS = [
   '.imt-lite-tr{display:block !important;margin-top:0.35em !important;opacity:0.92;line-height:inherit;}',
   '.imt-lite-src-hidden{display:none !important;}',
+  // 單獨成段的按鈕在僅譯文模式藏帶字的子元素：畫面上看不到、但不是 display:none／visibility:hidden（掃描照舊讀得到原文）
+  '.imt-lite-part-hidden{position:absolute !important;width:1px !important;height:1px !important;overflow:hidden !important;'
+    + 'clip:rect(0 0 0 0) !important;white-space:nowrap !important;}',
   '[data-imt-tr-only]{font-size:0 !important;}',
   '[data-imt-tr-only]>.imt-lite-tr{margin-top:0 !important;opacity:1;}',
 ].join('\n');
@@ -7384,7 +7393,7 @@ function startWebpage(diag, loaderHost) {
 
   // ctx＝{ scope, inSec }：挑到這段時的範圍資訊，之後每次重新取文字都用它（和挑段落同一套排除）
   function register(el, prefix, ctx) {
-    const P = { id: `p${++seq}`, el, prefix, ctx, text: '', mixed: false, skip: null, state: 'idle', urgent: false, trEl: null, hidden: false, batch: null };
+    const P = { id: `p${++seq}`, el, prefix, ctx, text: '', mixed: false, skip: null, state: 'idle', urgent: false, trEl: null, hidden: false, hiddenEl: null, batch: null };
     paras.set(el, P);
     byId.set(P.id, P);
     if (WEB_CONTROL_TAGS.has(tagOf(el))) ctlParas.add(P);
@@ -7483,8 +7492,58 @@ function startWebpage(diag, loaderHost) {
         P.el.setAttribute('data-imt-tr-only', '1');
       }
       P.hidden = true;
+    } else if (v.displayMode === 'translation' && WEB_CONTROL_TAGS.has(tagOf(P.el)) && canHidePart(src, P.el, tr)) {
+      // 單獨成段的按鈕（mixed，不走上面字級 0 的寫法——會連圖示一起壓扁）：只藏實際帶字的那個子元素
+      src.classList.add('imt-lite-part-hidden');
+      P.hiddenEl = src;
     }
     return true;
+  }
+
+  // 按鈕裡帶字的子元素能不能單獨藏：不是按鈕自己（文字是按鈕的直接文字節點時不藏）、裡面沒有圖示（含用 CSS 畫的）、也不包著譯文
+  function canHidePart(src, el, tr) {
+    if (!src || src === el || src.nodeType !== 1) return false;
+    try { if (src.querySelector('svg, img, picture, canvas, video')) return false; } catch (_) { return false; }
+    for (let n = tr; n; n = n.parentNode) if (n === src) return false;
+    return !hasCssIcon(src);
+  }
+
+  // src 自己或底下的元素用 CSS 畫圖示：計算後樣式有背景圖、遮罩圖（mask-image／-webkit-mask-image），或 ::before／::after 有 content。
+  // 讀不到計算後樣式照「沒有圖示」處理；底下元素太多（不像按鈕文字）當成有、不藏
+  function hasCssIcon(src) {
+    const pseudoContent = (n, which) => {
+      let cs = null;
+      try { cs = typeof getComputedStyle === 'function' ? getComputedStyle(n, which) : null; } catch (_) { cs = null; }
+      const c = cs && typeof cs.content === 'string' ? cs.content.trim() : '';
+      return c !== '' && c !== 'none' && c !== 'normal';
+    };
+    const stack = [src];
+    for (let seen = 0; stack.length; seen++) {
+      if (seen >= 64) return true;
+      const n = stack.pop();
+      const cs = computed(n);
+      if (cs && cs.backgroundImage && String(cs.backgroundImage) !== 'none') return true;
+      for (const k of ['maskImage', 'webkitMaskImage']) {
+        const m = cs && cs[k] ? String(cs[k]).trim() : '';
+        if (m !== '' && m !== 'none') return true;
+      }
+      if (pseudoContent(n, '::before') || pseudoContent(n, '::after')) return true;
+      const kids = n.children || [];
+      for (let i = 0; i < kids.length; i++) stack.push(kids[i]);
+    }
+    return false;
+  }
+
+  // 已藏起來的帶字元素被網站換掉（舊的離開按鈕、或帶字的已經不是它）而文字沒變：標記搬到目前帶字的元素上，沿用現有譯文、不重翻。
+  // 不是只顯示譯文、或新的元素不能單獨藏 → 只拿掉舊的
+  function refreshPartHidden(P, src) {
+    if (!P.hiddenEl || P.hiddenEl === src) return;
+    try { P.hiddenEl.classList.remove('imt-lite-part-hidden'); } catch (_) { /* 忽略 */ }
+    P.hiddenEl = null;
+    if (view().displayMode === 'translation' && P.trEl && canHidePart(src, P.el, P.trEl)) {
+      src.classList.add('imt-lite-part-hidden');
+      P.hiddenEl = src;
+    }
   }
 
   // 譯文的字色：host＝譯文所在的元素（外掛式是段落的父層、內嵌式是段落自己），src／scs＝帶字的元素與它的計算後樣式。
@@ -7536,6 +7595,10 @@ function startWebpage(diag, loaderHost) {
       try { P.el.removeAttribute('data-imt-tr-only'); } catch (_) { /* 忽略 */ }
       P.hidden = false;
     }
+    if (P.hiddenEl) {
+      try { P.hiddenEl.classList.remove('imt-lite-part-hidden'); } catch (_) { /* 忽略 */ }
+      P.hiddenEl = null;
+    }
   }
 
   function injectStyle() {
@@ -7552,6 +7615,7 @@ function startWebpage(diag, loaderHost) {
     try {
       for (const el of Array.from(doc.querySelectorAll('[data-imt-tr]'))) { el.remove(); removed++; }
       for (const el of Array.from(doc.querySelectorAll('.imt-lite-src-hidden'))) el.classList.remove('imt-lite-src-hidden');
+      for (const el of Array.from(doc.querySelectorAll('.imt-lite-part-hidden'))) el.classList.remove('imt-lite-part-hidden');
       for (const el of Array.from(doc.querySelectorAll('[data-imt-tr-only]'))) el.removeAttribute('data-imt-tr-only');
     } catch (_) { /* 忽略 */ }
     const st = doc.getElementById(WEB_STYLE_ID);
@@ -7849,7 +7913,10 @@ function startWebpage(diag, loaderHost) {
     if (P.state === 'sending') return;   // 回來時寫入前的核對會處理
     const before = P.text;
     const x = extractPara(P.el, P.prefix, P.ctx);
-    if (x.text === before) return;
+    if (x.text === before) {
+      refreshPartHidden(P, x.src);
+      return;
+    }
     retranslate(P);
   }
 
@@ -9518,6 +9585,9 @@ function startInput(diag, loaderHost) {
   let spaceEl = null;                // 三下空白：目前累計的輸入框、次數、上一下的時間
   let spaceCount = 0;
   let spaceAt = 0;
+  let imeEl = null;                  // 第三下空白交給輸入法（key=Process）：等那個欄位的組字送出一個空白才觸發（只是計數狀態，不是工作）
+  let compEl = null;                 // 這次組字的欄位與開始時的值（只放記憶體、組字結束就清掉、不進任何紀錄）
+  let compV0 = null;
   let seq = 0;
   let job = null;                    // 進行中的一次翻譯（同時只有一個）
   let undoRec = null;                // 備援寫回後的復原紀錄 { el, before, after, until }
@@ -9812,14 +9882,61 @@ function startInput(diag, loaderHost) {
     hideTip();
   }
 
-  // 寫回前的條件（修訂 10）：元素還在、網址沒變、欄位仍合格、焦點仍在它身上、值等於延一拍後的值、編輯次數沒增加
+  // 網站把欄位換掉（元素離開文件、換成新元素）時找接手的替身。原欄位還在文件上：一律回原欄位（值變了照舊由呼叫端擋）。
+  // 離開文件時才找：只掃文件本身（不進 shadow root；自己的宿主是 closed shadow root，掃不到裡面），候選要同時符合——
+  // 合格、值相等、標籤相同、name／placeholder／aria-label 至少一個兩邊都有而且相等、沒有任何一個兩邊都有卻不相等；恰好一個才接手。
+  // 舊元素三個屬性都沒有、或值去掉空白後是空的 → 不接手（空欄位到處都是，會插進不相干的欄位）
+  function resolveField(el, expected) {
+    if (!el || el.nodeType !== 1) return null;
+    if (el.isConnected !== false) return el;
+    const want = typeof expected === 'string' ? expected : '';
+    if (!want.trim()) return null;
+    const keys = ['name', 'placeholder', 'aria-label'];
+    const mine = keys.map((k) => attrOfEl(el, k) || '');
+    if (!mine.some(Boolean)) return null;
+    const tag = tagOf(el);
+    let list = [];
+    try { list = doc.querySelectorAll('input, textarea') || []; } catch (_) { list = []; }
+    let found = null;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (c === el || tagOf(c) !== tag || String(c.value) !== want) continue;
+      let same = false;
+      let differ = false;
+      for (let k = 0; k < keys.length; k++) {
+        const theirs = attrOfEl(c, keys[k]) || '';
+        if (!mine[k] || !theirs) continue;
+        if (mine[k] === theirs) same = true;
+        else differ = true;
+      }
+      if (!same || differ || !eligible(c)) continue;
+      if (found) return null;
+      found = c;
+    }
+    return found;
+  }
+
+  // 翻譯中的工作換到替身欄位：編輯次數的監聽一起搬過去
+  function rebindJobEl(j, next) {
+    try { j.el.removeEventListener('input', j.onEdit, true); } catch (_) { /* 忽略 */ }
+    next.addEventListener('input', j.onEdit, true);
+    j.el = next;
+  }
+
+  // 寫回前的條件（修訂 10）：元素還在、網址沒變、欄位仍合格、焦點仍在它身上、值等於延一拍後的值、編輯次數沒增加。
+  // 元素離開文件時先找替身：找到而且焦點在它身上才換過去，再照同一組條件驗
   function stillValid(j) {
+    if (j.el.isConnected === false) {
+      const next = resolveField(j.el, j.v1);
+      if (next && deepActive() === next) rebindJobEl(j, next);
+    }
     return j.el.isConnected !== false && location.href === j.href && eligible(j.el)
       && deepActive() === j.el && String(j.el.value) === j.v1 && j.edits === j.editsBase;
   }
 
-  // 按鍵已確定是觸發（三下空白的第三下／快捷鍵）：先看快照決定攔不攔，再開始流程。source：'spaces'｜'shortcut'
-  function onTrigger(e, el, source) {
+  // 按鍵已確定是觸發（三下空白的第三下／快捷鍵）：先看快照決定攔不攔，再開始流程。source：'spaces'｜'shortcut'。
+  // ime＝第三下空白是輸入法送的（e 是那次 compositionend，攔不攔都沒有作用）
+  function onTrigger(e, el, source, ime) {
     if (!el || !eligible(el)) return;
     if (sitePlayerOpen) { diag('inp-skip', { reason: 'player', source }); return; }
     if (doc.fullscreenElement) { diag('inp-skip', { reason: 'fullscreen', source }); return; }
@@ -9840,10 +9957,10 @@ function startInput(diag, loaderHost) {
       return;
     }
     if (v.known && typeof e.preventDefault === 'function') e.preventDefault();
-    begin(el, v0, source, source === 'shortcut' ? v.shortcut : null, v.known);
+    begin(el, v0, source, source === 'shortcut' ? v.shortcut : null, v.known, ime === true);
   }
 
-  function begin(el, v0, source, pressed, known) {
+  function begin(el, v0, source, pressed, known, ime) {
     if (job) {   // 另一個輸入框的翻譯：焦點已經移走，回來也會被丟棄；它的「翻譯中」提示一起收掉
       abortJob('replaced');
       hideTip();
@@ -9853,7 +9970,7 @@ function startInput(diag, loaderHost) {
     j.onEdit = () => { j.edits++; };   // 不看 isTrusted：網站或瀏覽器改了值都算
     el.addEventListener('input', j.onEdit, true);
     job = j;
-    diag('inp-trigger', { source, chars: v0.length, known });
+    diag('inp-trigger', { source, chars: v0.length, known, ime });
     callHost(loaderHost, 'notifyPlayerOpen');   // 載入器：使用者有動作了，順便查新版（外層自己節流）
     setTimeout(g(() => afterTick(j), 'inp-tick'), 0);
   }
@@ -10063,7 +10180,12 @@ function startInput(diag, loaderHost) {
   }
 
   // ---- 按鍵 ----
+  // 歸零（含「等輸入法送字」的狀態：被別的按鍵、點滑鼠、換欄位清掉時記 drop）
   function resetSpaces() {
+    if (imeEl) {
+      imeEl = null;
+      diag('inp-ime', { kind: 'none', out: 'drop' });
+    }
     spaceEl = null;
     spaceCount = 0;
   }
@@ -10086,6 +10208,7 @@ function startInput(diag, loaderHost) {
 
   // 三下空白：同一個合格輸入框、游標在結尾、沒有修飾鍵、不是按住重複，相鄰兩下相隔 ≤ 300ms（看事件時間，不排計時器）
   function onSpace(e, el) {
+    if (imeEl) resetSpaces();   // 上一下交給輸入法、卻沒送字就來了下一下：這一下從 1 重新數
     if (e.repeat === true || e.altKey === true || e.ctrlKey === true || e.metaKey === true || e.shiftKey === true) { resetSpaces(); return; }
     if (!el || !eligible(el) || !caretAtEnd(el)) { resetSpaces(); return; }
     const at = Number.isFinite(e.timeStamp) ? e.timeStamp : nowMs();
@@ -10098,17 +10221,52 @@ function startInput(diag, loaderHost) {
     spaceCount++;
     spaceAt = at;
     if (spaceCount < 3) return;
+    // 第三下由輸入法接手（key=Process，例如注音）：瀏覽器不插字，空白由組字送進來——不攔、先不觸發，
+    // 記下「等這個欄位的組字送一個空白」，到 onCompositionEnd 才觸發
+    if (e.key === 'Process') {
+      imeEl = el;
+      diag('inp-ime', { kind: 'none', out: 'wait' });
+      return;
+    }
     resetSpaces();
-    onTrigger(e, el, 'spaces');
+    onTrigger(e, el, 'spaces', false);
   }
 
-  function onCompositionStart() {
+  // 組字開始不再歸零（注音每按一下空白都是一次很短的組字）；記下欄位與當下的值，結束時看值的差
+  function onCompositionStart(e) {
     composing = true;
-    resetSpaces();
+    const t = e ? targetOf(e) : null;
+    if (t && eligible(t)) {
+      compEl = t;
+      compV0 = String(t.value);
+    } else {
+      compEl = null;
+      compV0 = null;
+    }
   }
 
-  function onCompositionEnd() {
+  // 組字結束：這次只送了一個空白（目標就是開始時的欄位、值剛好多一個半形或全形空白；看值的差，e.data 只拿來分類診斷）→
+  // 正在等這個欄位的第三下 → 觸發；還在數 → 保留計數。其他（送了別的字、值沒變、別的欄位）→ 歸零
+  function onCompositionEnd(e) {
     composing = false;
+    const t = e ? targetOf(e) : null;
+    const field = compEl;
+    let one = false;
+    if (field && t === field && typeof compV0 === 'string') {
+      const now = String(field.value);
+      one = now === `${compV0} ` || now === `${compV0}\u3000`;
+    }
+    compEl = null;
+    compV0 = null;
+    const d = e && typeof e.data === 'string' ? e.data : '';
+    const kind = d === ' ' ? 'space' : (d === '\u3000' ? 'fullspace' : (d ? 'other' : 'none'));
+    // 觸發只收使用者真的操作（和其他觸發路徑一樣看 isTrusted）；composing 的設定與清除不看
+    const out = one && imeEl && imeEl === field && e.isTrusted === true ? 'go' : (one && !imeEl ? 'keep' : 'reset');
+    if (spaceCount > 0 || imeEl) diag('inp-ime', { kind, out });
+    if (out === 'keep') return;
+    imeEl = null;
+    resetSpaces();
+    if (out === 'go') onTrigger(e, field, 'spaces', true);
   }
 
   function onFocusIn(e) {
@@ -10164,6 +10322,7 @@ function startInput(diag, loaderHost) {
       eligible: g(eligible, 'inp-field-eligible'),
       deepActive: g(deepActive, 'inp-field-active'),
       replaceValue: g(replaceValue, 'inp-field-replace'),
+      resolveField: g(resolveField, 'inp-field-resolve'),
     },
   };
 }

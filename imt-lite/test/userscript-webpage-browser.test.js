@@ -199,6 +199,7 @@ function builder(dom) {
     const el = new dom.El(tag);
     for (const [k, v] of Object.entries(attrs || {})) {
       if (k === 'css') Object.assign(el.css, v);
+      else if (k === 'pseudo') el.pseudo = v;   // 假的偽元素計算後樣式：{ '::before': 'content 的值' }
       else el.setAttribute(k, v);
     }
     for (const k of kids.flat()) el.appendChild(typeof k === 'string' ? new dom.Text(k) : k);
@@ -307,7 +308,8 @@ function makeEnv({
     MutationObserver: MO,
     IntersectionObserver: IO,
     ResizeObserver: class { observe() {} disconnect() {} },
-    getComputedStyle: (el) => ({
+    // 第二個參數是偽元素（'::before'／'::after'）時只回 content（沒設＝none）
+    getComputedStyle: (el, pseudo) => (pseudo ? { content: (el.pseudo && el.pseudo[pseudo]) || 'none' } : {
       display: el.css.display || 'block', visibility: el.css.visibility || 'visible',
       fontSize: el.css.fontSize || '16px', lineHeight: el.css.lineHeight || '24px',
       // 文字樣式（外掛式譯文要沿用原文的）：沒設回空字串
@@ -315,6 +317,7 @@ function makeEnv({
       color: inheritedColor(el), fontWeight: el.css.fontWeight || '', textAlign: el.css.textAlign || '',
       letterSpacing: el.css.letterSpacing || '', fontFamily: el.css.fontFamily || '',
       backgroundColor: el.css.backgroundColor || 'rgba(0, 0, 0, 0)', backgroundImage: el.css.backgroundImage || 'none',
+      maskImage: el.css.maskImage || 'none', webkitMaskImage: el.css.webkitMaskImage || 'none',
     }),
     location: loc,
     navigator: { language: 'zh-TW' },
@@ -1749,7 +1752,7 @@ function capcomForm(h, n) {
       h('input', { type: 'hidden', name: 'd' }), h('input', { type: 'hidden', name: 'e' })));
 }
 
-test('F2 表單按鈕：外層區塊因為同層有區塊文字而不收時，按鈕自己當一段（內嵌、僅譯文模式也不藏原文）；整段收的 <p> 裡的按鈕不另外收；還原無殘留', async () => {
+test('F2 表單按鈕：外層區塊因為同層有區塊文字而不收時，按鈕自己當一段（內嵌；僅譯文模式不把按鈕字級設 0、只藏按鈕裡帶字的子元素）；整段收的 <p> 裡的按鈕不另外收；還原無殘留', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'ja');
     dom.body.appendChild(h('main', {},
@@ -1777,6 +1780,11 @@ test('F2 表單按鈕：外層區塊因為同層有區塊文字而不收時，�
       assert.equal(t.textContent, '譯:カートに追加する');
       assert.equal(btn.getAttribute('data-imt-tr-only'), null, '僅譯文模式也不把按鈕字級設 0');
       assert.equal(btn.classList.contains('imt-lite-src-hidden'), false, '不藏按鈕');
+      const [icon, label] = btn.children;
+      assert.equal(label.classList.contains('imt-lite-part-hidden'), displayMode === 'translation', `${displayMode}：只在僅譯文模式藏帶字的子元素`);
+      assert.equal(icon.classList.contains('imt-lite-part-hidden'), false, '圖示不藏');
+      assert.equal(t.classList.contains('imt-lite-part-hidden'), false, '譯文不藏');
+      assert.equal(btn.classList.contains('imt-lite-part-hidden'), false, '按鈕本身不藏');
     }
     assert.equal(trOf(byId(env, 'save')), null, '行內按鈕不另外插譯文');
     assert.ok(nextTr(byId(env, 'inline')));
@@ -2264,4 +2272,224 @@ test('0.9.2 審查 #3 長 → 短 → 再變長：外層再度變成略過時，
   assert.equal(nextTr(outer) || trOf(outer), null, '外層再變長：略過、譯文拿掉');
   assert.ok(trOf(btn), '按鈕的譯文回來');
   assert.equal(trOf(btn).textContent, '譯:カートに追加する');
+});
+
+// ---------------------------------------------------------------------------
+// 0.9.3 G5：單獨成段的按鈕在「只顯示譯文」時藏掉帶字的子元素（imt-lite-part-hidden：畫面上看不到、掃描讀得到）
+// ---------------------------------------------------------------------------
+
+// CAPCOM 形狀的表單，按鈕換成指定的內容
+function formWith(h, n, button) {
+  return h('div', { css: { display: 'flex' } },
+    h('form', {}, h('div', { id: `info${n}` }, `ダウンロード版の商品説明${n}`), button));
+}
+const TR_ONLY = SETTINGS({ general: { displayMode: 'translation' } });
+const partHidden = (env) => env.dom.document.querySelectorAll('.imt-lite-part-hidden');
+
+test('G5 樣式：imt-lite-part-hidden 用「畫面上看不到、但不是 display:none／visibility:hidden」的寫法（掃描的 isHiddenEl 照舊讀得到原文）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: (h, dom) => { dom.html.setAttribute('lang', 'ja'); dom.body.appendChild(h('main', {}, capcomForm(h, 1))); } });
+  await trigger(env, TR_ONLY);
+  const css = env.dom.document.getElementById('imt-lite-web-style').textContent;
+  const rule = css.split('\n').find((l) => l.startsWith('.imt-lite-part-hidden{'));
+  assert.ok(rule, css);
+  assert.doesNotMatch(rule, /display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0/);
+  for (const k of ['position:absolute', 'width:1px', 'height:1px', 'overflow:hidden', 'clip:rect(0 0 0 0)', 'white-space:nowrap']) assert.ok(rule.includes(k), k);
+});
+
+test('G5 直接文字節點的按鈕（文字就在按鈕裡）、帶字的子元素裡也有圖示：僅譯文模式都不藏（維持雙語）', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'ja');
+    dom.body.appendChild(h('main', {},
+      formWith(h, 1, h('button', { id: 'direct', type: 'submit' }, 'カートに追加する')),
+      formWith(h, 2, h('button', { id: 'iconin', type: 'submit', css: { display: 'flex' } },
+        h('span', { id: 'lbl2' }, h('svg', {}, h('path', {})), '今すぐ購入する'))),
+      formWith(h, 3, h('button', { id: 'imgin', type: 'submit' }, h('span', { id: 'lbl3' }, h('img', { src: 'x.png', alt: '' }), 'お気に入りに追加'))),
+    ));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const before = pageSnap(env);
+  await trigger(env, TR_ONLY);
+  await answerAll(env);
+  for (const id of ['direct', 'iconin', 'imgin']) {
+    const b = byId(env, id);
+    assert.ok(trOf(b), `${id}：前提：譯文放在按鈕裡`);
+    assert.equal(b.getAttribute('data-imt-tr-only'), null, id);
+    assert.equal(b.classList.contains('imt-lite-src-hidden'), false, id);
+  }
+  assert.deepEqual(partHidden(env), [], '一個都不藏');
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+});
+
+test('G5 套用後：按鈕裡其他節點變動觸發重掃 → 原文讀值不變、不重翻、帶字元素照樣藏著；網站之後自己把帶字元素設成 hidden → 照網站的（拿掉譯文與標記）', async () => {
+  const page = (h, dom) => { dom.html.setAttribute('lang', 'ja'); dom.body.appendChild(h('main', {}, capcomForm(h, 1))); };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TR_ONLY);
+  await answerAll(env);
+  const btn = byId(env, 'btn1');
+  const [icon, label] = btn.children;
+  assert.ok(label.classList.contains('imt-lite-part-hidden'), '前提：帶字元素藏著');
+  const n = env.syncs().length;
+  icon.appendChild(env.h('i', {}));   // 網站動了圖示（按鈕段落的重掃）
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  assert.equal(env.syncs().length, n, '不重翻');
+  assert.equal(trOf(btn).textContent, '譯:カートに追加する', '譯文還在');
+  assert.ok(label.classList.contains('imt-lite-part-hidden'), '照樣藏著');
+  // 網站自己把帶字元素藏起來（hidden 屬性）再動一次：照網站的——這段沒有字了，譯文與標記拿掉
+  label.setAttribute('hidden', '');
+  icon.appendChild(env.h('i', {}));
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  assert.equal(trOf(btn), null, '譯文拿掉');
+  assert.equal(label.classList.contains('imt-lite-part-hidden'), false, '標記拿掉');
+  assert.equal(env.syncs().length, n, '沒有字：不送');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('G5 按鈕段落被丟掉（外層收成一段）或收回（外層又變略過）時：imt-lite-part-hidden 零殘留／跟著譯文回來；還原後和觸發前完全相同', async () => {
+  const page = (h, dom) => { dom.html.setAttribute('lang', 'ja'); dom.body.appendChild(h('main', {}, capcomForm(h, 1))); };
+  const env = makeEnv({ gmStore: paired(), page });
+  const before = pageSnap(env);
+  await trigger(env, TR_ONLY);
+  await answerAll(env);
+  const btn = byId(env, 'btn1');
+  const label = btn.children[1];
+  assert.ok(label.classList.contains('imt-lite-part-hidden'), '前提：帶字元素藏著');
+  const info = byId(env, 'info1');
+  const form = info.parentNode;
+  const span = env.h('span', {}, '数量限定の新しい説明');
+  form.insertBefore(span, info);
+  info.remove();
+  const step = async () => { await settle(env); env.ioFire(); await settle(env); await answerAll(env); };
+  await step();
+  assert.equal(trOf(btn), null, '前提：外層收成一段、按鈕段落被丟');
+  assert.equal(label.classList.contains('imt-lite-part-hidden'), false, '丟掉時標記一起拿掉');
+  assert.deepEqual(partHidden(env), []);
+  span.childNodes[0].nodeValue = 'かきく'.repeat(1400);   // 外層又變太長、略過 → 按鈕收回
+  await step();
+  assert.ok(trOf(btn), '前提：按鈕的譯文回來');
+  assert.ok(label.classList.contains('imt-lite-part-hidden'), '收回時照樣藏帶字元素');
+  assert.deepEqual(partHidden(env), [label]);
+  // 還原：網頁自己換掉的部分換回原樣後比對（只看腳本有沒有留下東西）
+  click(env);
+  await settle(env);
+  assert.deepEqual(partHidden(env), [], '還原零殘留');
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0);
+  form.insertBefore(info, span);
+  span.remove();
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+});
+
+test('G5 一般段落的僅譯文行為不變：外掛式藏整段、內嵌式字級 0；重新掃描（新增段落）後照舊、不重翻、沒有 imt-lite-part-hidden', async () => {
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  await trigger(env, TR_ONLY);
+  await answerAll(env);
+  const check = (tag) => {
+    assert.equal(byId(env, 'p1').classList.contains('imt-lite-src-hidden'), true, `${tag}：一般區塊藏原文`);
+    assert.equal(byId(env, 'p2').classList.contains('imt-lite-src-hidden'), false, `${tag}：有被跳過的子樹 → 雙語`);
+    assert.equal(byId(env, 'li1').getAttribute('data-imt-tr-only'), '1', `${tag}：單純 LI`);
+    assert.equal(byId(env, 'sum').getAttribute('data-imt-tr-only'), null, `${tag}：SUMMARY 雙語`);
+    assert.deepEqual(partHidden(env), [], `${tag}：一般段落不用新標記`);
+  };
+  check('套用後');
+  const n = env.syncs().length;
+  byId(env, 'p1').parentNode.appendChild(env.h('p', { id: 'late' }, 'A paragraph added later by the page'));
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  const sent = env.syncs().slice(n).flatMap((r) => r.body.items.map((it) => it.text));
+  assert.deepEqual(sent, ['A paragraph added later by the page'], '只送新段落');
+  await answerAll(env);
+  check('重掃後');
+  assert.equal(byId(env, 'late').classList.contains('imt-lite-src-hidden'), true, '新段落照一般規則');
+});
+
+// ---------------------------------------------------------------------------
+// 0.9.3 G5（Codex 審查後）：帶字元素被網站換掉、帶字元素自己用 CSS 畫圖示
+// ---------------------------------------------------------------------------
+
+test('G5 套用後網站把按鈕裡帶字的 span 換成同文字的新 span：標記移到新 span、舊的拿掉；不重翻、不重送、譯文節點不變；新 span 裡有圖示時只拿掉舊的；還原零殘留', async () => {
+  const page = (h, dom) => { dom.html.setAttribute('lang', 'ja'); dom.body.appendChild(h('main', {}, capcomForm(h, 1), capcomForm(h, 2))); };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TR_ONLY);
+  await answerAll(env);
+  const n = env.syncs().length;
+  const swapLabel = (btn, extra) => {
+    const old = btn.children[1];
+    const next = env.h('span', { css: { display: 'block' } }, ...(extra ? [extra] : []), 'カートに追加する');
+    btn.insertBefore(next, old);
+    old.remove();
+    return { old, next };
+  };
+  const b1 = byId(env, 'btn1');
+  const b2 = byId(env, 'btn2');
+  const tr1 = trOf(b1);
+  assert.ok(b1.children[1].classList.contains('imt-lite-part-hidden'), '前提：帶字元素藏著');
+  const s1 = swapLabel(b1);
+  const s2 = swapLabel(b2, env.h('svg', {}, env.h('path', {})));
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  assert.ok(s1.next.classList.contains('imt-lite-part-hidden'), '新的帶字 span 藏起來');
+  assert.equal(s1.old.classList.contains('imt-lite-part-hidden'), false, '離開文件的舊 span 不留標記');
+  assert.equal(trOf(b1), tr1, '譯文節點還是同一個');
+  assert.equal(b1.querySelectorAll('[data-imt-tr]').length, 1);
+  assert.equal(s2.next.classList.contains('imt-lite-part-hidden'), false, '新 span 裡有圖示：不藏（維持雙語）');
+  assert.equal(s2.old.classList.contains('imt-lite-part-hidden'), false, '舊的照樣拿掉');
+  assert.ok(trOf(b2), '譯文還在');
+  assert.equal(env.syncs().length, n, '不重翻、不重送');
+  click(env);
+  await settle(env);
+  assert.deepEqual(partHidden(env), [], '還原零殘留');
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('G5 帶字的元素自己（或底下的元素）用 CSS 畫圖示（背景圖、::before／::after 的 content）：不藏、維持雙語；一般 span 照舊藏', async () => {
+  const label = (n, attrs, kids) => (h0) => h0('button', { id: `b${n}`, type: 'submit', css: { display: 'flex' } }, h0('span', { id: `l${n}`, ...attrs }, ...kids(h0)));
+  const cases = [
+    [1, { css: { backgroundImage: 'url("cart.svg")' } }, () => ['カートに追加する'], false],
+    [2, { pseudo: { '::before': '"\\e900"' } }, () => ['今すぐ購入する'], false],
+    [3, { pseudo: { '::after': 'url("arrow.svg")' } }, () => ['詳しく見る'], false],
+    [4, {}, (h0) => [h0('i', { pseudo: { '::before': '"★"' } }), 'お気に入りに追加'], false],
+    [5, {}, (h0) => [h0('i', { css: { backgroundImage: 'url("x.png")' } }), '比較リストに追加'], false],
+    [6, { pseudo: { '::before': 'none', '::after': 'normal' } }, () => ['予約する'], true],
+    [7, {}, () => ['ダウンロードする'], true],
+  ];
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'ja');
+    dom.body.appendChild(h('main', {}, ...cases.map(([n, attrs, kids]) => formWith(h, n, label(n, attrs, kids)(h)))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TR_ONLY);
+  await answerAll(env);
+  for (const [n, , , hide] of cases) {
+    assert.ok(trOf(byId(env, `b${n}`)), `b${n}：前提：有譯文`);
+    assert.equal(byId(env, `l${n}`).classList.contains('imt-lite-part-hidden'), hide, `b${n}`);
+  }
+});
+
+test('G5 帶字元素用 CSS mask 畫圖示（mask-image／-webkit-mask-image）：底下有 mask 的空 span、自己帶 mask 都不藏；沒有 mask 的照舊藏', async () => {
+  const cases = [
+    [1, (h) => h('span', { id: 'l1' }, h('span', { css: { backgroundColor: 'rgb(0, 0, 0)', maskImage: 'url("cart.svg")' } }), 'カートに追加する'), false],
+    [2, (h) => h('span', { id: 'l2' }, h('span', { css: { backgroundColor: 'rgb(0, 0, 0)', webkitMaskImage: 'url("cart.svg")' } }), '今すぐ購入する'), false],
+    [3, (h) => h('span', { id: 'l3', css: { maskImage: 'url("arrow.svg")' } }, '詳しく見る'), false],
+    [4, (h) => h('span', { id: 'l4', css: { webkitMaskImage: 'url("arrow.svg")' } }, 'お気に入りに追加'), false],
+    [5, (h) => h('span', { id: 'l5' }, h('span', { css: { backgroundColor: 'rgb(0, 0, 0)' } }), '予約する'), true],
+  ];
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'ja');
+    dom.body.appendChild(h('main', {}, ...cases.map(([n, lbl]) => formWith(h, n, h('button', { id: `b${n}`, type: 'submit', css: { display: 'flex' } }, lbl(h))))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TR_ONLY);
+  await answerAll(env);
+  for (const [n, , hide] of cases) {
+    assert.ok(trOf(byId(env, `b${n}`)), `b${n}：前提：有譯文`);
+    assert.equal(byId(env, `l${n}`).classList.contains('imt-lite-part-hidden'), hide, `b${n}`);
+  }
 });

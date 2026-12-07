@@ -84,7 +84,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.9.2']);
+  assert.deepEqual(h.version, ['0.9.3']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -209,8 +209,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.9\.2/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.9\.[01]/g) || []).length, 0, '上一版（0.9.0／0.9.1）的版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.9\.3/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.9\.[012]/g) || []).length, 0, '上一版（0.9.0／0.9.1／0.9.2）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.8\.\d/g) || []).length, 0, '上一版（0.8.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.7\.\d/g) || []).length, 0, '上一版（0.7.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.[34]\.\d/g) || []).length, 0, '舊版本字串不殘留');
@@ -396,7 +396,7 @@ test('靜態（寫作輔助）：診斷不印草稿／參考內容／結果；�
   assert.match(inpKey, /if \(isWriteHost\(targetOf\(e\)\) \|\| isWriteHost\(doc\.activeElement\)\) return;/);
   assert.ok(inpKey.indexOf('isWriteHost') < inpKey.indexOf('onUndoKey'), '先排除面板，再看復原鍵');
   // 輸入框翻譯多回傳一組欄位小工具；復原多一條「此刻仍合格」（審查後修訂 17）
-  assert.match(inp, /field: \{\s*eligible: g\(eligible, 'inp-field-eligible'\),\s*deepActive: g\(deepActive, 'inp-field-active'\),\s*replaceValue: g\(replaceValue, 'inp-field-replace'\),\s*\}/);
+  assert.match(inp, /field: \{\s*eligible: g\(eligible, 'inp-field-eligible'\),\s*deepActive: g\(deepActive, 'inp-field-active'\),\s*replaceValue: g\(replaceValue, 'inp-field-replace'\),\s*resolveField: g\(resolveField, 'inp-field-resolve'\),\s*\}/);
   assert.match(inp.slice(inp.indexOf('function undoUsable'), inp.indexOf('function doUndo')), /&& eligible\(u\.el\);/);
   const rv = inp.slice(inp.indexOf('function replaceValue'), inp.indexOf('// ---- 復原'));
   assert.match(rv, /deepActive\(\) !== el \|\| !eligible\(el\) \|\| String\(el\.value\) !== expected/, '聚焦之後再驗一次');

@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const ALLOWED_MODELS = Object.freeze(['sonnet', 'opus', 'haiku']);
+const ALLOWED_MODELS = Object.freeze(['opus', 'sonnet', 'haiku']);   // 順序＝設定頁模型選單的順序（由強到弱）
 const TARGET_LANGS = Object.freeze(['zh-TW', 'zh-CN', 'en', 'ja', 'ko']);
 const THEMES = Object.freeze(['auto', 'light', 'dark']);
 const DISPLAY_MODES = Object.freeze(['dual', 'translation']);

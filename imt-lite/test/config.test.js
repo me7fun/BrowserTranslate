@@ -1332,3 +1332,14 @@ test('write：store.update 部分更新只改送來的欄位；非法值拒絕�
   assert.deepEqual(fs.readFileSync(p), beforeDisk);
   assert.deepEqual(store.get().write, s.write);
 });
+
+test('G3 ALLOWED_MODELS 由強到弱（設定頁所有模型選單照這個順序）：Opus → Sonnet → Haiku；各功能的預設模型不變、三個都仍是合法值、驗證錯誤列舉同順序', () => {
+  const { ALLOWED_MODELS } = require('../config');
+  assert.deepEqual([...ALLOWED_MODELS], ['opus', 'sonnet', 'haiku']);
+  assert.deepEqual(defaultConfig().models, { webpage: 'haiku', selection: 'haiku', input: 'haiku', write: 'sonnet', subtitles: 'sonnet', image: 'opus', live: 'haiku' });
+  const withModel = (m) => validateSettings({ ...defaultConfig(), token: 'k'.repeat(32), models: { ...defaultConfig().models, webpage: m } });
+  for (const m of ALLOWED_MODELS) assert.deepEqual(withModel(m).errors, [], m);
+  const bad = withModel('gpt').errors.find((e) => e.path === 'models.webpage');
+  assert.ok(bad, '不在清單裡的模型要被擋');
+  assert.match(bad.message, /opus、sonnet、haiku/);
+});
