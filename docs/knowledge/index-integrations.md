@@ -1,3 +1,3 @@
 # 对接与整合 — 子索引
 
-- [claude-cli-headless-isolation](/integrations/claude-cli-headless-isolation.md) — 由程式呼叫 claude -p 要帶整組隔離旗標並在啟動時自檢；延伸思考預設開，照用途決定關不關；指定輸出格式會多跑一輪，能用程式檢查的就自己檢查
+- [claude-cli-headless-isolation](/integrations/claude-cli-headless-isolation.md) — 由程式呼叫 claude -p 要帶整組隔離旗標並在啟動時自檢；延伸思考預設開，照用途決定關不關；指定輸出格式會多跑一輪，能用程式檢查的就自己檢查；要給圖片時放進訊息，不用開讀檔工具

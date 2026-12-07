@@ -2,7 +2,7 @@
 type: Guide
 title: 由程式呼叫 claude -p 要帶整組隔離旗標並自檢
 description: 不隔離的話，使用者平常的 Claude Code 設定（略過權限確認、全部工具、外掛）會被帶進程式啟動的 claude；要整組旗標一起用，並在啟動時驗證工具清單是空的。
-tags: [claude-cli, headless, isolation, security, windows, thinking, json-schema, output-format]
+tags: [claude-cli, headless, isolation, security, windows, thinking, json-schema, output-format, image-input]
 status: stable
 sources:
   - plans/imt-lite-m1.md
@@ -33,6 +33,15 @@ sources:
 用同一組旗標，把輸出改成 `--output-format stream-json --verbose` 啟動一次，讀到第一筆 `{"type":"system","subtype":"init"}` 就結束它（模型還沒回話，不花額度）。三件事同時成立才算通過：`tools` 是空陣列、`mcp_servers` 是空陣列、`permissionMode` 不是 `bypassPermissions`。
 
 這些旗標的行為只在特定版本的 CLI 上實測過，升級後可能改變，所以偵測到 CLI 版本字串變了要重新自檢。排隊中的工作在真正啟動前也要再確認一次自檢結果。
+
+## 要給它圖片：放進訊息，不用開讀檔工具
+
+要讓隔離過的 `claude -p` 讀圖片，不需要開 `Read` 這類工具，隔離旗標整組不用動。
+
+- 做法：多帶 `--input-format stream-json`（輸出也用 `stream-json`），從 stdin 寫一行使用者訊息，內容是一個 base64 的圖片區塊加一個文字區塊；讀到 `type` 是 `result` 的那一行之後關掉 stdin，等行程結束。
+- 為什麼要記：直覺的做法是「把圖存成暫存檔、開讀檔工具、在提示裡給路徑」。那等於讓讀不可信圖片的 Claude 能讀本機檔案，圖片裡的字可以引它去讀別的檔。
+- 啟動自檢用的是文字輸入，沒有涵蓋這條路；走這條路的每一次呼叫，都要在收到的 `init` 那一筆確認工具清單與 MCP 清單是空的。
+- 要模型標出文字的位置時，告訴它圖片的像素寬高、要它回像素座標，比回 0 到 1 的比例準（直排文字差最多）。小模型的座標不可靠，要量過才用。
 
 ## 在 Windows 上啟動
 
