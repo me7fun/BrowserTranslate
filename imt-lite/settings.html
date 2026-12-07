@@ -1842,6 +1842,7 @@
       "us.installed": "已安裝 {v}",
       "us.notDetected": "未偵測到（裝好後重新整理這一頁）",
       "us.update": "有新版 {latest}（目前 {current}）",
+      "us.autoUpdate": "已安裝 {current}；大多數網站會自動更新到 {latest}（這個設定頁與 X 等禁止動態執行的網站只會用安裝的版本）",
       "us.newer": "已安裝 {current}（伺服器上的是 {latest}）",
       "us.noServe": "這個伺服器沒有提供腳本檔",
       "us.noServeInstalled": "已安裝 {v}；這個伺服器沒有提供腳本檔",
@@ -1855,6 +1856,8 @@
       "us.wrtGateNone": "沒有偵測到瀏覽器腳本。寫作輔助要安裝腳本（0.9.0 以上）才能用。",
       "us.imgGateOld": "圖片翻譯要瀏覽器腳本 0.10.0 以上才能用。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。",
       "us.imgGateNone": "沒有偵測到瀏覽器腳本。圖片翻譯要安裝腳本（0.10.0 以上）才能用。",
+      "us.wrtGateAuto": "寫作輔助要瀏覽器腳本 0.9.0 以上。大多數網站會自動更新到 {latest}。新版會在背景下載：開這個設定頁時會檢查（距上次檢查不到 10 分鐘時會略過，請 10 分鐘後再重新整理一次這個設定頁）；下載完後回到該網頁重新整理即可。這個設定頁與 X 等禁止動態執行的網站只會用安裝的版本（目前 {version}）；想立即生效、或在 X 等網站使用寫作輔助，請按「重新安裝腳本」在 Tampermonkey 重新安裝一次。",
+      "us.imgGateAuto": "圖片翻譯要瀏覽器腳本 0.10.0 以上。大多數網站會自動更新到 {latest}。新版會在背景下載：開這個設定頁時會檢查（距上次檢查不到 10 分鐘時會略過，請 10 分鐘後再重新整理一次這個設定頁）；下載完後回到該網頁重新整理即可。這個設定頁與 X 等禁止動態執行的網站只會用安裝的版本（目前 {version}）；想立即生效、或在 X 等網站使用圖片翻譯，請按「重新安裝腳本」在 Tampermonkey 重新安裝一次。",
       "us.reinstall": "重新安裝腳本",
 
       "cache.title": "快取",
@@ -2376,6 +2379,7 @@
       "us.installed": "Installed: {v}",
       "us.notDetected": "Not detected (reload this page after installing)",
       "us.update": "Update available: {latest} (current {current})",
+      "us.autoUpdate": "Installed: {current}; most sites update automatically to {latest} (this settings page and sites that block dynamic code, such as X, use only the installed version)",
       "us.newer": "Installed: {current} (server has {latest})",
       "us.noServe": "This server doesn't provide the script file",
       "us.noServeInstalled": "Installed: {v}. This server doesn't provide the script file",
@@ -2389,6 +2393,8 @@
       "us.wrtGateNone": "No browser script detected. The writing assistant needs the script (0.9.0 or later) to be installed.",
       "us.imgGateOld": "Image translation needs browser script 0.10.0 or later. Currently installed: {version}. Please reinstall it in Tampermonkey.",
       "us.imgGateNone": "No browser script detected. Image translation needs the script (0.10.0 or later) to be installed.",
+      "us.wrtGateAuto": "The writing assistant needs browser script 0.9.0 or later. On most sites the script updates itself to {latest}. The new version downloads in the background: opening this settings page checks for it (the check is skipped if the last one was less than 10 minutes ago; in that case, reload this settings page again after 10 minutes). Once it has downloaded, go back to that site and reload the page. This settings page and sites that block dynamic code, such as X, use only the installed version (currently {version}); to use it right away, or to use the writing assistant on X and similar sites, click \"Reinstall script\" and reinstall it in Tampermonkey.",
+      "us.imgGateAuto": "Image translation needs browser script 0.10.0 or later. On most sites the script updates itself to {latest}. The new version downloads in the background: opening this settings page checks for it (the check is skipped if the last one was less than 10 minutes ago; in that case, reload this settings page again after 10 minutes). Once it has downloaded, go back to that site and reload the page. This settings page and sites that block dynamic code, such as X, use only the installed version (currently {version}); to use it right away, or to use image translation on X and similar sites, click \"Reinstall script\" and reinstall it in Tampermonkey.",
       "us.reinstall": "Reinstall script",
 
       "cache.title": "Cache",
@@ -2910,6 +2916,7 @@
       "us.installed": "インストール済み {v}",
       "us.notDetected": "検出されません（インストール後にこのページを再読み込みしてください）",
       "us.update": "新しいバージョン {latest} があります（現在 {current}）",
+      "us.autoUpdate": "インストール済み {current}。ほとんどのサイトでは {latest} に自動更新されます（この設定ページと、X など動的実行を禁止しているサイトではインストールしたバージョンだけが使われます）",
       "us.newer": "インストール済み {current}（サーバー上は {latest}）",
       "us.noServe": "このサーバーはスクリプトファイルを提供していません",
       "us.noServeInstalled": "インストール済み {v}。このサーバーはスクリプトファイルを提供していません",
@@ -2923,6 +2930,8 @@
       "us.wrtGateNone": "ブラウザスクリプトが検出されません。文章作成アシストを使うには、スクリプト（0.9.0 以上）をインストールしてください。",
       "us.imgGateOld": "画像翻訳を使うには、ブラウザスクリプト 0.10.0 以上が必要です。現在インストールされているのは {version} です。Tampermonkey でもう一度インストールしてください。",
       "us.imgGateNone": "ブラウザスクリプトが検出されません。画像翻訳を使うには、スクリプト（0.10.0 以上）をインストールしてください。",
+      "us.wrtGateAuto": "文章作成アシストを使うには、ブラウザスクリプト 0.9.0 以上が必要です。ほとんどのサイトでは {latest} に自動更新されます。新しいバージョンはバックグラウンドでダウンロードされます。この設定ページを開いたときに確認します（前回の確認から 10 分たっていないときは省略されるので、10 分後にこの設定ページをもう一度再読み込みしてください）。ダウンロード後にそのサイトのページを再読み込みすれば使えます。この設定ページと、X など動的実行を禁止しているサイトでは、インストールしたバージョン（現在 {version}）だけが使われます。すぐに使いたい場合や、X などのサイトで文章作成アシストを使うには、「スクリプトを再インストール」を押して Tampermonkey でもう一度インストールしてください。",
+      "us.imgGateAuto": "画像翻訳を使うには、ブラウザスクリプト 0.10.0 以上が必要です。ほとんどのサイトでは {latest} に自動更新されます。新しいバージョンはバックグラウンドでダウンロードされます。この設定ページを開いたときに確認します（前回の確認から 10 分たっていないときは省略されるので、10 分後にこの設定ページをもう一度再読み込みしてください）。ダウンロード後にそのサイトのページを再読み込みすれば使えます。この設定ページと、X など動的実行を禁止しているサイトでは、インストールしたバージョン（現在 {version}）だけが使われます。すぐに使いたい場合や、X などのサイトで画像翻訳を使うには、「スクリプトを再インストール」を押して Tampermonkey でもう一度インストールしてください。",
       "us.reinstall": "スクリプトを再インストール",
 
       "cache.title": "キャッシュ",
@@ -3403,8 +3412,11 @@
     }
     return 0;
   }
-  // 「瀏覽器腳本」一列要顯示什麼：字典鍵＋參數，以及要不要給安裝連結
-  function scriptStatus(installedRaw, servedRaw) {
+  // 「瀏覽器腳本」一列要顯示什麼：字典鍵＋參數，以及要不要給安裝連結。
+  // 設定頁上載入器刻意只跑內建版，屬性永遠是安裝時的版本；已裝 0.8.0 以上、載入器沒停用（loaderRaw＝<html data-imt-loader>）、
+  // 伺服器開了自動更新（autoUpdate＝settings.userscriptAutoUpdate === true；關著時 /userscript/latest 回 403）時，
+  // 伺服器較新也不是「要更新」，而是其他網頁會自動換新版（X 等禁止動態執行的網站除外，所以仍給安裝連結）
+  function scriptStatus(installedRaw, servedRaw, loaderRaw, autoUpdate) {
     var cur = validScriptVersion(installedRaw);
     var latest = validScriptVersion(servedRaw);
     if (!latest) {
@@ -3413,6 +3425,7 @@
     }
     if (!cur) return { key: tk('us.notDetected'), vars: null, canInstall: true };
     var c = compareVersions(latest, cur);
+    if (c > 0 && autoUpdate === true && compareVersions(cur, '0.8.0') >= 0 && loaderRaw !== 'off') return { key: tk('us.autoUpdate'), vars: { latest: latest, current: cur }, canInstall: true };
     if (c > 0) return { key: tk('us.update'), vars: { latest: latest, current: cur }, canInstall: true };
     if (c < 0) return { key: tk('us.newer'), vars: { latest: latest, current: cur }, canInstall: true };
     return { key: tk('us.installed'), vars: { v: cur }, canInstall: true };
@@ -3421,11 +3434,18 @@
   // （0.6.0 才把腳本能執行的網站放寬到所有網站）。回 null＝不必提示；否則回字典鍵與參數。
   // 屬性值帶點（0.6.0，腳本實際寫法）或底線（0_6_0）都收；格式不對當成沒偵測到。
   // gate（可省略）：{ min, oldKey, noneKey } 換成別的最低版本與提示文字（反白翻譯要 0.7.0、輸入框翻譯要 0.8.0）；省略時就是上面的 0.6.0
+  // gate 另可帶 { autoKey, served, loader, autoUpdate }：伺服器開了自動更新（autoUpdate＝settings.userscriptAutoUpdate === true）、
+  // 已裝 0.8.0 以上、載入器沒停用（loader＝<html data-imt-loader> 不是 off）、伺服器上的腳本（served＝meta.userscriptVersion）
+  // 達門檻 → 其他網頁會自動換新版，改回 autoKey（不是單純叫重裝）
   function scriptGateNotice(installedRaw, gate) {
     var min = gate ? gate.min : '0.6.0';
     var cur = typeof installedRaw === 'string' ? validScriptVersion(installedRaw.replace(/_/g, '.')) : null;
     if (!cur) return { key: gate ? gate.noneKey : tk('us.gateNone'), vars: null };
     if (compareVersions(cur, min) >= 0) return null;
+    var served = gate && gate.autoKey && gate.autoUpdate === true ? validScriptVersion(gate.served) : null;
+    if (served && compareVersions(served, min) >= 0 && compareVersions(cur, '0.8.0') >= 0 && gate.loader !== 'off') {
+      return { key: gate.autoKey, vars: { latest: served, version: cur } };
+    }
     return { key: gate ? gate.oldKey : tk('us.gateOld'), vars: { version: cur } };
   }
 
@@ -4396,9 +4416,15 @@
     ddWrtTarget.setValue(wrt(s).targetLang);
     ddWrtTone.setValue(wrt(s).tone);
   }
-  // 寫作輔助是 0.9.0 才有的功能：已安裝的腳本比這舊或沒偵測到就提示（只提示，不停用欄位）；跟著 renderUserscript() 重畫
+  // 寫作輔助是 0.9.0 才有的功能：已安裝的腳本比這舊或沒偵測到就提示（只提示，不停用欄位）；跟著 renderUserscript() 重畫。
+  // 會自動更新（見 scriptGateNotice）時改成柔性提示
   function renderWriteGate() {
-    var n = scriptGateNotice(document.documentElement.getAttribute('data-imt-userscript'), { min: '0.9.0', oldKey: tk('us.wrtGateOld'), noneKey: tk('us.wrtGateNone') });
+    var el = document.documentElement;
+    var n = scriptGateNotice(el.getAttribute('data-imt-userscript'), {
+      min: '0.9.0', oldKey: tk('us.wrtGateOld'), noneKey: tk('us.wrtGateNone'), autoKey: tk('us.wrtGateAuto'),
+      served: (state.meta || {}).userscriptVersion, loader: el.getAttribute('data-imt-loader'),
+      autoUpdate: (state.settings || {}).userscriptAutoUpdate === true,
+    });
     $('wrt-us-gate').hidden = !n;
     if (n) $('wrt-us-gate-text').textContent = t(n.key, n.vars);
   }
@@ -4420,9 +4446,15 @@
     IMG_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
     IMG_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
   }
-  // 圖片翻譯是 0.10.0 才有的功能：已安裝的腳本比這舊或沒偵測到就提示（只提示，不停用欄位）；跟著 renderUserscript() 重畫
+  // 圖片翻譯是 0.10.0 才有的功能：已安裝的腳本比這舊或沒偵測到就提示（只提示，不停用欄位）；跟著 renderUserscript() 重畫。
+  // 會自動更新（見 scriptGateNotice）時改成柔性提示
   function renderImageGate() {
-    var n = scriptGateNotice(document.documentElement.getAttribute('data-imt-userscript'), { min: '0.10.0', oldKey: tk('us.imgGateOld'), noneKey: tk('us.imgGateNone') });
+    var el = document.documentElement;
+    var n = scriptGateNotice(el.getAttribute('data-imt-userscript'), {
+      min: '0.10.0', oldKey: tk('us.imgGateOld'), noneKey: tk('us.imgGateNone'), autoKey: tk('us.imgGateAuto'),
+      served: (state.meta || {}).userscriptVersion, loader: el.getAttribute('data-imt-loader'),
+      autoUpdate: (state.settings || {}).userscriptAutoUpdate === true,
+    });
     $('img-us-gate').hidden = !n;
     if (n) $('img-us-gate-text').textContent = t(n.key, n.vars);
   }
@@ -4430,7 +4462,8 @@
   /* ================= 瀏覽器腳本（伺服器頁的一列） ================= */
   // 腳本裝好後會在 <html> 寫 data-imt-userscript="<版本>"，時間可能晚於本頁腳本，所以一直盯著這個屬性
   function renderUserscript() {
-    var st = scriptStatus(document.documentElement.getAttribute('data-imt-userscript'), (state.meta || {}).userscriptVersion);
+    var el = document.documentElement;
+    var st = scriptStatus(el.getAttribute('data-imt-userscript'), (state.meta || {}).userscriptVersion, el.getAttribute('data-imt-loader'), (state.settings || {}).userscriptAutoUpdate === true);
     $('us-state').textContent = t(st.key, st.vars);
     $('us-install').hidden = !st.canInstall;
     $('us-help').hidden = !st.canInstall;
@@ -4452,6 +4485,7 @@
       if (n) $(id + '-text').textContent = t(n.key, n.vars);
     });
   }
+  // data-imt-loader 不用盯：載入器在設定頁先寫它、才啟動內建版寫 data-imt-userscript
   if (typeof MutationObserver === 'function') {
     new MutationObserver(renderUserscript).observe(document.documentElement, { attributes: true, attributeFilter: ['data-imt-userscript'] });
   }

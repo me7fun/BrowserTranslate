@@ -609,7 +609,7 @@ test('瀏覽器腳本列：依已安裝版本與伺服器上的版本決定文�
   assert.deepEqual(pick(scriptStatus('<img src=x>', '0.3.0')), ['us.notDetected', null, true], '不像版本號的屬性值當成未偵測到');
   assert.deepEqual(pick(scriptStatus('9'.repeat(21), '0.3.0')), ['us.notDetected', null, true]);
   assert.deepEqual(pick(scriptStatus('0.2.0', '0.3.0')), ['us.update', { latest: '0.3.0', current: '0.2.0' }, true]);
-  assert.deepEqual(pick(scriptStatus('0.9.0', '0.10.0')), ['us.update', { latest: '0.10.0', current: '0.9.0' }, true], '版本要依數字比，不是字串');
+  assert.deepEqual(pick(scriptStatus('0.7.9', '0.7.10')), ['us.update', { latest: '0.7.10', current: '0.7.9' }, true], '版本要依數字比，不是字串');
   assert.deepEqual(pick(scriptStatus('0.4.0', '0.3.0')), ['us.newer', { latest: '0.3.0', current: '0.4.0' }, true]);
   // 伺服器沒提供腳本檔（舊伺服器沒有這欄、或為 null／不合法）→ 不給安裝連結
   for (const served of [undefined, null, '', 'latest', 3]) {
@@ -2247,7 +2247,7 @@ test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒
   function scenario(attr) {
     const nodes = { 'wrt-us-gate': { hidden: true }, 'wrt-us-gate-text': { textContent: '' } };
     const env = {
-      tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), $: (id) => nodes[id],
+      tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), $: (id) => nodes[id], state: {},
       document: { documentElement: { getAttribute: (n) => (n === 'data-imt-userscript' ? attr : null) } },
     };
     run({ fns: ['validScriptVersion', 'compareVersions', 'scriptGateNotice', 'renderWriteGate'], env }, 'renderWriteGate()');
@@ -2821,7 +2821,7 @@ test('圖片翻譯的版本提示：< 0.10.0 顯示太舊、偵測不到顯示�
   function scenario(attr) {
     const nodes = { 'img-us-gate': { hidden: true }, 'img-us-gate-text': { textContent: '' } };
     const env = {
-      tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), $: (id) => nodes[id],
+      tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), $: (id) => nodes[id], state: {},
       document: { documentElement: { getAttribute: (x) => (x === 'data-imt-userscript' ? attr : null) } },
     };
     run({ fns: ['validScriptVersion', 'compareVersions', 'scriptGateNotice', 'renderImageGate'], env }, 'renderImageGate()');
@@ -2835,4 +2835,132 @@ test('圖片翻譯的版本提示：< 0.10.0 顯示太舊、偵測不到顯示�
   assert.equal(scenario(usInput.VERSION), null);
   const pageHtml = HTML.slice(HTML.indexOf('id="page-image"'));
   assert.ok(pageHtml.indexOf('id="img-us-gate"') < pageHtml.indexOf('class="imt-card"'));
+});
+
+// ---------------------------------------------------------------------------
+// 載入器自動更新時的柔性提示：設定頁上載入器刻意只跑內建版，<html data-imt-userscript> 永遠是安裝時的版本；
+// 0.8.0 以上的安裝會把伺服器上的新版下載下來在其他網頁跑（X 等禁止動態執行的網站除外）。
+// 前提是伺服器開了 userscriptAutoUpdate（預設 false；關著時 /userscript/latest 回 403、不會自動更新）
+// ---------------------------------------------------------------------------
+
+// GET /api/settings 實際回的設定形狀；auto＝userscriptAutoUpdate 的值，'missing'＝舊伺服器沒有這欄
+function serverSettings(auto) {
+  const s = config.toResponseSettings({ ...config.defaultConfig(), token: 'x'.repeat(32), userscriptAutoUpdate: auto === 'missing' ? false : auto });
+  if (auto === 'missing') delete s.userscriptAutoUpdate;
+  return s;
+}
+
+function autoGateScenario(fn, attr, served, loader, settings = serverSettings(true)) {
+  const prefix = fn === 'renderWriteGate' ? 'wrt' : 'img';
+  const nodes = { [`${prefix}-us-gate`]: { hidden: true }, [`${prefix}-us-gate-text`]: { textContent: '' } };
+  const attrs = { 'data-imt-userscript': attr, 'data-imt-loader': loader };
+  const env = {
+    tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), $: (id) => nodes[id],
+    state: { meta: served === undefined ? {} : { userscriptVersion: served }, settings },
+    document: { documentElement: { getAttribute: (x) => (x in attrs && attrs[x] !== undefined ? attrs[x] : null) } },
+  };
+  run({ fns: ['validScriptVersion', 'compareVersions', 'scriptGateNotice', fn], env }, `${fn}()`);
+  return nodes[`${prefix}-us-gate`].hidden ? null : nodes[`${prefix}-us-gate-text`].textContent;
+}
+
+test('自動更新提示：已裝 0.8.0 以上、伺服器上的腳本達門檻 → 寫作／圖片分頁不叫重裝，改出自動更新提示（帶伺服器版本與偵測到的版本）', () => {
+  assert.equal(autoGateScenario('renderImageGate', '0.8.0', '0.10.0'), `us.imgGateAuto|${JSON.stringify({ latest: '0.10.0', version: '0.8.0' })}`);
+  assert.equal(autoGateScenario('renderWriteGate', '0.8.0', '0.10.0'), `us.wrtGateAuto|${JSON.stringify({ latest: '0.10.0', version: '0.8.0' })}`);
+  assert.equal(autoGateScenario('renderImageGate', '0_9_5', '0.10.2'), `us.imgGateAuto|${JSON.stringify({ latest: '0.10.2', version: '0.9.5' })}`);
+  // 載入器沒停用（none＝還沒下載、或已存覆蓋版的版本）都算會自動更新
+  for (const loader of ['none', '0.10.0', 'invalid']) {
+    assert.equal(autoGateScenario('renderImageGate', '0.8.0', '0.10.0', loader), `us.imgGateAuto|${JSON.stringify({ latest: '0.10.0', version: '0.8.0' })}`, loader);
+  }
+  // 伺服器上的版本只到寫作輔助的門檻：寫作出柔性提示、圖片照舊
+  assert.equal(autoGateScenario('renderWriteGate', '0.8.0', '0.9.0'), `us.wrtGateAuto|${JSON.stringify({ latest: '0.9.0', version: '0.8.0' })}`);
+  assert.equal(autoGateScenario('renderImageGate', '0.8.0', '0.9.0'), `us.imgGateOld|${JSON.stringify({ version: '0.8.0' })}`);
+  // 已達門檻 → 不提示
+  assert.equal(autoGateScenario('renderImageGate', '0.10.0', '0.10.0'), null);
+  assert.equal(autoGateScenario('renderWriteGate', '0.9.0', '0.10.0'), null);
+  // 實際畫面的文字（繁中）：寫出伺服器版本與偵測版本；背景下載（開設定頁就會檢查）、下載完回該網頁重新整理、最晚約 10 分鐘；
+  // 想立即生效或在 X 等網站用就按「重新安裝腳本」。不再寫「重新整理兩次」（一般網站載入時不查新版）
+  const zh = (k, v) => I18N['zh-TW'][k].replace(/\{(\w+)\}/g, (m, n) => v[n]);
+  const text = zh('us.imgGateAuto', { latest: '0.10.0', version: '0.8.0' });
+  assert.match(text, /0\.10\.0/);
+  assert.match(text, /0\.8\.0/);
+  assert.match(text, /背景下載/);
+  assert.match(text, /開這個設定頁時會檢查/);
+  assert.match(text, /距上次檢查不到 10 分鐘時會略過/);
+  assert.match(text, /10 分鐘後再重新整理一次這個設定頁/);
+  assert.match(text, /下載完後回到該網頁重新整理即可/);
+  assert.doesNotMatch(text, /最晚/, '光等 10 分鐘不會觸發下載，不能寫「最晚約 10 分鐘」');
+  assert.match(text, /想立即生效/);
+  assert.doesNotMatch(text, /兩次/);
+  assert.notEqual(text, zh('us.imgGateOld', { version: '0.8.0' }));
+});
+
+test('自動更新提示：伺服器沒開 userscriptAutoUpdate（false、舊伺服器沒有這欄、設定還沒載入）→ 寫作／圖片分頁照舊叫重裝；開了才出自動更新提示', () => {
+  for (const fn of ['renderImageGate', 'renderWriteGate']) {
+    const old = fn === 'renderImageGate' ? 'us.imgGateOld' : 'us.wrtGateOld';
+    const auto = fn === 'renderImageGate' ? 'us.imgGateAuto' : 'us.wrtGateAuto';
+    for (const [label, settings] of [['false', serverSettings(false)], ['缺少', serverSettings('missing')], ['字串 true', { ...serverSettings(true), userscriptAutoUpdate: 'true' }], ['settings 為 null', null], ['settings 沒有', undefined]]) {
+      assert.equal(autoGateScenario(fn, '0.8.0', '0.10.0', 'none', settings === undefined ? {} : settings), `${old}|${JSON.stringify({ version: '0.8.0' })}`, `${fn} ${label}`);
+    }
+    assert.equal(autoGateScenario(fn, '0.8.0', '0.10.0', 'none', serverSettings(true)), `${auto}|${JSON.stringify({ latest: '0.10.0', version: '0.8.0' })}`, `${fn} true`);
+    assert.match(extractFn(fn), /\(state\.settings \|\| \{\}\)\.userscriptAutoUpdate === true/);
+  }
+  assert.equal(serverSettings(false).userscriptAutoUpdate, false, '伺服器預設關');
+  assert.ok(!('userscriptAutoUpdate' in serverSettings('missing')));
+});
+
+test('自動更新提示：沒有載入器的舊安裝（< 0.8.0）、載入器被停用、伺服器版本讀不到或也不夠新 → 照舊叫重裝；沒偵測到腳本 → 照舊', () => {
+  for (const fn of ['renderImageGate', 'renderWriteGate']) {
+    const old = fn === 'renderImageGate' ? 'us.imgGateOld' : 'us.wrtGateOld';
+    const none = fn === 'renderImageGate' ? 'us.imgGateNone' : 'us.wrtGateNone';
+    for (const v of ['0.7.0', '0.7.9', '0.6.0', '0.4.0']) assert.equal(autoGateScenario(fn, v, '0.10.0'), `${old}|${JSON.stringify({ version: v })}`, `${fn} ${v}`);
+    assert.equal(autoGateScenario(fn, '0.8.0', '0.10.0', 'off'), `${old}|${JSON.stringify({ version: '0.8.0' })}`, `${fn} 載入器停用`);
+    for (const served of [undefined, null, '', 'latest', '0.10', 3]) {
+      assert.equal(autoGateScenario(fn, '0.8.0', served), `${old}|${JSON.stringify({ version: '0.8.0' })}`, `${fn} served=${JSON.stringify(served)}`);
+    }
+    assert.equal(autoGateScenario(fn, '0.8.0', '0.8.5'), `${old}|${JSON.stringify({ version: '0.8.0' })}`, `${fn} 伺服器也太舊`);
+    for (const attr of [null, '', 'abc']) assert.equal(autoGateScenario(fn, attr, '0.10.0'), none, `${fn} ${JSON.stringify(attr)}`);
+  }
+  // 伺服器版本取自 meta.userscriptVersion、載入器狀態取自 <html data-imt-loader>
+  for (const fn of ['renderImageGate', 'renderWriteGate']) {
+    assert.match(extractFn(fn), /\(state\.meta \|\| \{\}\)\.userscriptVersion/);
+    assert.match(extractFn(fn), /getAttribute\('data-imt-loader'\)/);
+  }
+});
+
+test('自動更新提示：伺服器頁「瀏覽器腳本」一列——已裝 0.8.0 以上、伺服器開了 userscriptAutoUpdate 且較新時說明會自動更新（仍給安裝連結）；< 0.8.0、載入器停用、伺服器沒開自動更新照舊顯示有新版', () => {
+  const scriptStatus = run({ fns: ['validScriptVersion', 'compareVersions', 'scriptStatus'], env: { tk: tkId } }, 'scriptStatus');
+  const pick = (r) => [r.key, r.vars, r.canInstall];
+  const on = serverSettings(true).userscriptAutoUpdate === true;
+  assert.deepEqual(pick(scriptStatus('0.8.0', '0.10.0', null, on)), ['us.autoUpdate', { latest: '0.10.0', current: '0.8.0' }, true]);
+  assert.deepEqual(pick(scriptStatus('0.8.0', '0.10.0', 'none', on)), ['us.autoUpdate', { latest: '0.10.0', current: '0.8.0' }, true]);
+  assert.deepEqual(pick(scriptStatus('0.8.0', '0.10.0', 'off', on)), ['us.update', { latest: '0.10.0', current: '0.8.0' }, true]);
+  assert.deepEqual(pick(scriptStatus('0.7.0', '0.10.0', 'none', on)), ['us.update', { latest: '0.10.0', current: '0.7.0' }, true]);
+  for (const auto of [false, 'missing']) {
+    const s = serverSettings(auto);
+    assert.deepEqual(pick(scriptStatus('0.8.0', '0.10.0', 'none', s.userscriptAutoUpdate === true)), ['us.update', { latest: '0.10.0', current: '0.8.0' }, true], String(auto));
+  }
+  assert.deepEqual(pick(scriptStatus('0.8.0', '0.10.0', 'none')), ['us.update', { latest: '0.10.0', current: '0.8.0' }, true], '沒傳自動更新開關＝沒開');
+  assert.deepEqual(pick(scriptStatus('0.10.0', '0.10.0', 'none', on)), ['us.installed', { v: '0.10.0' }, true]);
+  assert.match(extractFn('renderUserscript'), /scriptStatus\(el\.getAttribute\('data-imt-userscript'\), \(state\.meta \|\| \{\}\)\.userscriptVersion, el\.getAttribute\('data-imt-loader'\), \(state\.settings \|\| \{\}\)\.userscriptAutoUpdate === true\)/);
+});
+
+test('自動更新提示：三語都有新鍵、佔位符一致；寫明門檻、自動更新、禁止動態執行的網站（X）要按「重新安裝」連結', () => {
+  const MIN = { 'us.wrtGateAuto': '0.9.0', 'us.imgGateAuto': '0.10.0' };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    for (const k of ['us.wrtGateAuto', 'us.imgGateAuto', 'us.autoUpdate']) {
+      assert.ok(typeof d[k] === 'string' && d[k].trim(), `${lang} 缺 ${k}`);
+      assert.match(d[k], /\bX\b/, `${lang} ${k} 要點名 X`);
+    }
+    for (const k of ['us.wrtGateAuto', 'us.imgGateAuto']) {
+      assert.deepEqual(placeholders(d[k]), ['{latest}', '{version}'], `${lang} ${k}`);
+      assert.ok(d[k].includes(MIN[k]), `${lang} ${k} 要寫明 ${MIN[k]}`);
+      assert.ok(d[k].includes(d['us.reinstall']), `${lang} ${k} 要提到「${d['us.reinstall']}」連結`);
+      assert.match(d[k], { 'zh-TW': /10 分鐘後再重新整理一次這個設定頁/, en: /10 minutes/, ja: /10 分/ }[lang], `${lang} ${k} 要寫距上次檢查不到 10 分鐘會略過、之後再重新整理這個設定頁`);
+      assert.doesNotMatch(d[k], { 'zh-TW': /最晚/, en: /at most/, ja: /遅くとも/ }[lang], `${lang} ${k} 不能寫最晚約 10 分鐘`);
+      assert.match(d[k], { 'zh-TW': /這個設定頁）/, en: /this settings page again/, ja: /この設定ページをもう一度/ }[lang], `${lang} ${k} 要叫使用者再重新整理這個設定頁`);
+      assert.doesNotMatch(d[k], { 'zh-TW': /兩次/, en: /twice/, ja: /2 回/ }[lang], `${lang} ${k} 不再寫重新整理兩次`);
+    }
+    assert.deepEqual(placeholders(d['us.autoUpdate']), ['{current}', '{latest}'], `${lang} us.autoUpdate`);
+  }
 });
