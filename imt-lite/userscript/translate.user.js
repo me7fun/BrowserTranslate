@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.6.0
+// @version      0.6.1
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.6.0';
+const VERSION = '0.6.1';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -3333,12 +3333,20 @@ function startBrowser(loaderHost) {
   let pv = null;
   let web = null;
   let started = true;
+  // Prime Video 播放器開／關（站內播放器蓋滿分頁，但不是瀏覽器全螢幕）：字幕模組偵測到變化時寫進來，
+  // 轉給網頁翻譯決定懸浮球藏不藏。字幕先啟動（要最早換 fetch），所以網頁翻譯啟動後補一次目前的值。
+  // 一般網頁沒有字幕模組，永遠是 false。
+  let sitePlayerOpen = false;
+  const onSitePlayerOpen = (open) => {
+    sitePlayerOpen = open;
+    if (web) web.setSitePlayerOpen(open);
+  };
   const href = location.href;
   const settingsPage = isSettingsPage(href);
   try {
     if (settingsPage) startSettingsPage(diag);
     else if (isPrimeVideoPage(href)) {
-      pv = startPrimeVideo(diag, host);
+      pv = startPrimeVideo(diag, host, onSitePlayerOpen);
       started = pv.started === true;
     }
   } catch (e) {
@@ -3348,6 +3356,7 @@ function startBrowser(loaderHost) {
   if (!settingsPage && (location.protocol === 'https:' || location.protocol === 'http:')) {
     try {
       web = startWebpage(diag, host);
+      if (sitePlayerOpen) web.setSitePlayerOpen(true);
     } catch (e) {
       web = null;
       diag('web-error', { where: 'start', message: errMsg(e) });
@@ -3509,7 +3518,8 @@ function storeSettingsCache(settings) {
 }
 
 // ---- Prime Video：攔字幕 → 分段送翻譯 → 疊字幕 ----
-function startPrimeVideo(diag, loaderHost) {
+// onPlayerOpenChange(open)：播放器開／關變化時通知（startBrowser 轉給網頁翻譯藏／顯懸浮球）；可省略
+function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
   // ---- 狀態（全部宣告在最前面，之後才掛 fetch 與觀察器）----
@@ -3534,6 +3544,7 @@ function startPrimeVideo(diag, loaderHost) {
   let authKeyHash = '';            // 被拒絕（401／403）的那個翻譯請求送出時的通行碼雜湊（停在 auth 後的比對基準）
   let player = null;
   let playerOpen = false;
+  let reportedOpen = false;        // 最後一次經 onPlayerOpenChange 說的是「開著」
   let video = null;
   let lastVideo = null;
   let host = null;                 // 字幕層外殼（shadow root 的宿主）
@@ -4295,6 +4306,7 @@ function startPrimeVideo(diag, loaderHost) {
     if (open === playerOpen) return;
     playerOpen = open;
     diag('player-open', { open });
+    reportPlayerOpen(open);
     if (open) {
       callHost(loaderHost, 'notifyPlayerOpen');   // 載入器：開播放器時再查一次新版（外層自己節流）
       ensureTranslating(false);
@@ -4312,6 +4324,13 @@ function startPrimeVideo(diag, loaderHost) {
       clearNoSubTimer();
     }
     refresh();
+  }
+
+  // 告訴外面（startBrowser → 網頁翻譯藏／顯懸浮球）播放器開了／關了；記下最後一次說的，收尾時要用
+  function reportPlayerOpen(open) {
+    if (typeof onPlayerOpenChange !== 'function') return;
+    reportedOpen = open;
+    try { onPlayerOpenChange(open); } catch (_) { /* 網頁翻譯那邊的問題不影響字幕 */ }
   }
 
   function scheduleFrameCheck() {
@@ -4913,6 +4932,8 @@ function startPrimeVideo(diag, loaderHost) {
           diag('layer', { action: 'unmount', reason: 'teardown' });
         }
       },
+      // 收掉後沒有人再觀察播放器：最後說的是「開著」就補一次「關了」，讓懸浮球恢復（寧可蓋在影片上，也不要整頁失去翻譯按鈕）
+      () => { if (reportedOpen) reportPlayerOpen(false); },
     ];
     for (const step of steps) {
       try { step(); } catch (e) { diag('error', { where: 'teardown', message: errMsg(e) }); }
@@ -5072,6 +5093,7 @@ function startWebpage(diag, loaderHost) {
   const dragListeners = [];
   let suppressClick = false;
   let autoRetried = false;
+  let sitePlayerOpen = false;        // 站內播放器（Prime Video）開著：和瀏覽器全螢幕一樣藏球
 
   function view() { return liveView || cacheView; }
   function uiLang() { return pickUiLang(view().uiLang || readStored('uiLang', ''), navigatorLang()); }
@@ -6103,10 +6125,16 @@ function startWebpage(diag, loaderHost) {
     return Number.isFinite(v) ? v : 0;
   }
 
+  // 球藏不藏＝瀏覽器全螢幕中，或站內播放器開著（Prime Video，由 startBrowser 經 setSitePlayerOpen 告知）
   function applyFullscreen() {
     if (!ballHost) return;
-    const fs = !!doc.fullscreenElement;
-    setImportant(ballHost, { display: fs ? 'none' : 'block' });
+    const hide = !!doc.fullscreenElement || sitePlayerOpen;
+    setImportant(ballHost, { display: hide ? 'none' : 'block' });
+  }
+
+  function setSitePlayerOpen(open) {
+    sitePlayerOpen = open === true;
+    applyFullscreen();
   }
 
   function refreshBall() {
@@ -6267,6 +6295,7 @@ function startWebpage(diag, loaderHost) {
     toggle: g(toggle, 'web-toggle'),
     isDead: () => dead,
     state: () => state,
+    setSitePlayerOpen: g(setSitePlayerOpen, 'web-site-player'),
   };
 }
 

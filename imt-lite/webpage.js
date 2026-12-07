@@ -27,6 +27,8 @@ const MAX_ITEMS = 60;
 const MAX_ITEM_CHARS = 4000;
 const MAX_TOTAL_CHARS = 20000;
 const MAX_ID_LENGTH = 128;
+// claude -p 預設開延伸思考；網頁翻譯的子行程關掉它（0＝不思考）
+const THINKING_OFF_ENV = Object.freeze({ MAX_THINKING_TOKENS: '0' });
 
 const OUTPUT_SCHEMA = Object.freeze({
   type: 'object',
@@ -241,6 +243,9 @@ async function runSharedJob(entry, ctx) {
         const promptItems = todo.map((text, i) => ({ id: `p${i}`, text }));
         const res = await runClaude({
           ...claudeOptions,
+          // 關掉延伸思考：短段落翻譯不需要，開著時一批 8 段要 20–47 秒、20 段會撞 60 秒逾時；
+          // 關掉後 20 段約 10 秒。只限網頁翻譯，呼叫端傳的 env 其他鍵保留
+          env: { ...claudeOptions.env, ...THINKING_OFF_ENV },
           prompt: buildWebpagePrompt({ targetLang, items: promptItems }),
           model,
           timeoutMs,

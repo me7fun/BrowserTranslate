@@ -239,6 +239,23 @@ test('流程：送給模型的只有 targetLang 與 items（id 由伺服器編�
   assert.equal(runs[0].systemPrompt, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'webpage-v1.md'), 'utf8'));
 });
 
+test('關掉延伸思考：呼叫 claude 時子行程環境帶 MAX_THINKING_TOKENS=0；claudeOptions.env 的其他鍵保留、同名鍵以網頁翻譯的為準', async () => {
+  const runs = [];
+  const runClaude = async (opts) => { runs.push(opts); return okResult(opts.prompt); };
+  const { deps } = makeDeps({ runClaude });
+  await translateWebpage(body('Hello'), deps).promise;
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].env && runs[0].env.MAX_THINKING_TOKENS, '0');
+
+  const passed = { CLAUDE_BIN: 'C:/x/claude.exe', OTHER: 'keep', MAX_THINKING_TOKENS: '9999' };
+  const { deps: deps2 } = makeDeps({ runClaude, claudeOptions: { env: passed, track: 'TRACK' } });
+  await translateWebpage(body('World'), deps2).promise;
+  assert.equal(runs.length, 2);
+  assert.deepEqual(runs[1].env, { CLAUDE_BIN: 'C:/x/claude.exe', OTHER: 'keep', MAX_THINKING_TOKENS: '0' });
+  assert.equal(runs[1].track, 'TRACK', 'claudeOptions 其他欄位照傳');
+  assert.deepEqual(passed, { CLAUDE_BIN: 'C:/x/claude.exe', OTHER: 'keep', MAX_THINKING_TOKENS: '9999' }, '不改動呼叫端傳入的物件');
+});
+
 test('輸出驗證：缺 items、段數不符、id 不符、text 非字串都丟錯；訊息不帶模型回傳的內容；通過時不改寫', () => {
   const items = [{ id: 'p0', text: 'a' }, { id: 'p1', text: 'b' }];
   const v = makeWebpageValidator(items);

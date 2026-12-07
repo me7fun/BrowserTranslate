@@ -999,6 +999,16 @@ test('Prime Video 頁：字幕功能照常啟動（換 fetch）且也掛球、�
   assert.equal(other.by('script-start').length, 0);
 });
 
+test('Prime Video 頁：腳本啟動時播放器已經開著（字幕模組比網頁翻譯先偵測到）→ 球一掛上就是隱藏的', async () => {
+  const openPlayer = (h, dom) => { dom.body.appendChild(h('div', { id: 'dv-web-player', class: 'dv-player-fullscreen' })); };
+  const pv = makeEnv({ href: 'https://www.primevideo.com/detail/x', gmStore: paired(), pageFetch: async () => new Response('{}'), page: openPlayer });
+  assert.deepEqual(pv.by('player-open').map((d) => d.open), [true]);
+  assert.ok(ballHost(pv), '球照樣掛上');
+  assert.equal(pv.dom.document.fullscreenElement, null, '不是瀏覽器全螢幕');
+  assert.equal(ballHost(pv).style.props.display, 'none');
+  assert.deepEqual(pv.by('web-error'), []);
+});
+
 test('舊外層＋新內層：只有 { isOverride, bootOk, onRuntimeTeardown, notifyPlayerOpen } 的 host 也一切正常，bootOk 被呼叫；觸發翻譯經 notifyPlayerOpen 通知', async () => {
   const calls = [];
   const host = {
