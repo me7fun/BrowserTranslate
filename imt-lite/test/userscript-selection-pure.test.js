@@ -26,7 +26,11 @@ test('常數：路徑、上限與伺服器一致；預設值與 config.js 的 se
   assert.equal(us.SELECTION_TIMEOUT_EXTRA_MS, 15000);
   const { defaultConfig } = require('../config');
   const d = defaultConfig();
-  assert.deepEqual({ ...us.DEFAULT_SELECTION, blockedSites: [...us.DEFAULT_SELECTION.blockedSites] }, d.selection);
+  // selection.thinking 只在伺服器端用（決定子行程要不要思考），腳本不讀也不需要預設值
+  const { thinking, ...scriptSide } = d.selection;
+  assert.equal(thinking, false);
+  assert.equal('thinking' in us.DEFAULT_SELECTION, false);
+  assert.deepEqual({ ...us.DEFAULT_SELECTION, blockedSites: [...us.DEFAULT_SELECTION.blockedSites] }, scriptSide);
   assert.equal(d.timeouts.selection * 1000 + 15000, us.selectionSettingsView(d).timeoutMs);
 });
 

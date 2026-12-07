@@ -27,7 +27,8 @@ const MAX_ITEMS = 60;
 const MAX_ITEM_CHARS = 4000;
 const MAX_TOTAL_CHARS = 20000;
 const MAX_ID_LENGTH = 128;
-// claude -p 預設開延伸思考；網頁翻譯的子行程關掉它（0＝不思考）
+// 設定 webpage.thinking 為 false（預設）時給子行程的環境變數：要求模型不思考（0＝不思考）。
+// 開著時不帶，照 claude -p 自己的預設（不干預）。
 const THINKING_OFF_ENV = Object.freeze({ MAX_THINKING_TOKENS: '0' });
 
 const OUTPUT_SCHEMA = Object.freeze({
@@ -87,9 +88,12 @@ function validateWebpageRequest(body) {
 // 只有空白（含空字串）的段落原樣通過，不查快取、不送模型
 const isBlank = (text) => text.trim() === '';
 
-// 一個段落的快取鍵：不含 id（DOM 批次編號每次不同）
-function paragraphKey({ model, targetLang, text }) {
-  return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input: { targetLang, text } });
+// 一個段落的快取鍵：不含 id（DOM 批次編號每次不同）。
+// thinking 關著（預設）時不放鍵（undefined 會被 stableStringify 略過），鍵與加開關之前逐字相同；
+// 開著才多一個 thinking:true。共用工作的鍵由段落鍵組成，所以開與關的進行中工作也不共用。
+function paragraphKey({ model, targetLang, text, thinking = false }) {
+  const input = { targetLang, text, thinking: thinking === true ? true : undefined };
+  return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input });
 }
 
 // 段落是不可信資料：只放在使用者訊息的 <input> 裡，用 safeJson 呈現（每個 < 都跳脫，偽造不出 </input>）。
@@ -205,7 +209,7 @@ function demoteEntry(entry) {
 // 結果形狀 { translations: Map<原文, 譯文>, cached, retried, durationMs }；history 只記一筆。
 // 結算給等待者的錯誤一律是 publicError。整段不丟出、不留未處理的拒絕。
 async function runSharedJob(entry, ctx) {
-  const { missTexts, keys, targetLang, model, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, inflight } = ctx;
+  const { missTexts, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, inflight } = ctx;
   const t0 = Date.now();
   const count = missTexts.length;
   let recorded = false;
@@ -241,11 +245,8 @@ async function runSharedJob(entry, ctx) {
         // 排隊期間自檢結果可能已改變：啟動 claude 前再確認一次
         if (ensureIsolation) await ensureIsolation();
         const promptItems = todo.map((text, i) => ({ id: `p${i}`, text }));
-        const res = await runClaude({
+        const runOpts = {
           ...claudeOptions,
-          // 關掉延伸思考：短段落翻譯不需要，開著時一批 8 段要 20–47 秒、20 段會撞 60 秒逾時；
-          // 關掉後 20 段約 10 秒。只限網頁翻譯，呼叫端傳的 env 其他鍵保留
-          env: { ...claudeOptions.env, ...THINKING_OFF_ENV },
           prompt: buildWebpagePrompt({ targetLang, items: promptItems }),
           model,
           timeoutMs,
@@ -253,7 +254,12 @@ async function runSharedJob(entry, ctx) {
           validate: makeWebpageValidator(promptItems),
           systemPrompt: loadSystemPrompt(),
           jsonSchema: OUTPUT_SCHEMA,
-        });
+        };
+        // 預設關掉延伸思考：短段落翻譯不需要，開著時一批 8 段要 20–47 秒、20 段會撞 60 秒逾時；
+        // 關掉後 20 段約 10 秒。開關看請求送出當下的快照（與快取鍵一致），不看這裡的 store.get()；
+        // 呼叫端 env 的其他鍵保留
+        if (!thinking) runOpts.env = { ...claudeOptions.env, ...THINKING_OFF_ENV };
+        const res = await runClaude(runOpts);
         const durationMs = Date.now() - start;
         res.data.items.forEach((it, i) => translations.set(todo[i], it.text));
         await Promise.all(todo.map(async (text) => {
@@ -312,6 +318,8 @@ function translateWebpage(body, deps, opts = {}) {
   const settings = store.get();
   const model = settings.models.webpage;
   const timeoutMs = settings.timeouts.webpage * 1000;
+  // 只有明確設成 true 才開（舊設定沒有這個鍵 → 照舊不思考）
+  const thinking = Boolean(settings.webpage && settings.webpage.thinking === true);
   const { targetLang } = req;
   const count = req.items.length;
 
@@ -328,7 +336,7 @@ function translateWebpage(body, deps, opts = {}) {
     return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
 
-  const keys = new Map(texts.map((text) => [text, paragraphKey({ model, targetLang, text })]));
+  const keys = new Map(texts.map((text) => [text, paragraphKey({ model, targetLang, text, thinking })]));
   const inflight = getInflightMap(queue);
 
   let cancelled = false;
@@ -380,7 +388,7 @@ function translateWebpage(body, deps, opts = {}) {
           entry = { key: jobKey, started: false, settled: false, urgent, urgentWaiters: urgent ? 1 : 0, waiters: new Set([waiter]), job: null };
           inflight.set(jobKey, entry);
           runSharedJob(entry, {
-            missTexts, keys, targetLang, model, timeoutMs, store, cache, queue, history, log,
+            missTexts, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log,
             ensureIsolation, runClaude, claudeOptions, inflight,
           }).catch(() => log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯共用工作意外錯誤`));
         }

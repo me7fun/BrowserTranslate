@@ -687,6 +687,16 @@
                 <button type="button" class="imt-switch" id="sw-wp-bottom" role="switch" aria-checked="false" aria-labelledby="lbl-wp-bottom"></button>
               </div>
             </div>
+            <!-- 伺服器有 settings.webpage.thinking 才顯示 -->
+            <div class="imt-row" id="row-wp-thinking" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-wp-thinking" data-i18n="webpage.thinkingTitle"></div>
+                <div class="imt-row-desc" data-i18n="webpage.thinkingDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-wp-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-wp-thinking"></button>
+              </div>
+            </div>
             <div class="imt-row">
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-wp-min" data-i18n="webpage.minCharsTitle"></div>
@@ -839,6 +849,16 @@
               </div>
               <div class="imt-row-ctl">
                 <button type="button" class="imt-switch" id="sw-sel-same-lang" role="switch" aria-checked="false" aria-labelledby="lbl-sel-same-lang"></button>
+              </div>
+            </div>
+            <!-- 伺服器有 settings.selection.thinking 才顯示 -->
+            <div class="imt-row" id="row-sel-thinking" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-sel-thinking" data-i18n="sel.thinkingTitle"></div>
+                <div class="imt-row-desc" data-i18n="sel.thinkingDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-sel-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-sel-thinking"></button>
               </div>
             </div>
           </div>
@@ -1302,6 +1322,8 @@
       "webpage.autoDesc": "預設關。打開後，一進入外文網頁就自動翻譯，不用按懸浮球；會用掉較多 Claude 額度",
       "webpage.bottomTitle": "立即翻譯到底",
       "webpage.bottomDesc": "開始翻譯後不等往下捲，整頁一路翻到底；會用掉較多 Claude 額度",
+      "webpage.thinkingTitle": "翻譯網頁前讓模型先思考",
+      "webpage.thinkingDesc": "關（預設）：不思考，速度較快。開：照 Claude 的預設，翻譯前通常會先想一下；會變慢，也較容易逾時（可到「伺服器」分頁調高逾時秒數）。兩種各有自己的快取。切換後請重新整理網頁。",
       "webpage.minCharsTitle": "最短段落字數",
       "webpage.minCharsDesc": "比這個字數短的段落不翻（1–200）",
       "webpage.immediateTitle": "一開始就翻的字數",
@@ -1346,6 +1368,8 @@
       "sel.directDesc": "一選取文字就把選取的文字和它所在的段落送給 Claude 翻譯，不會先出現圖示",
       "sel.sameLangTitle": "選到的已是目標語言時也翻譯",
       "sel.sameLangDesc": "預設關：選到的文字已經是目標語言（例如中文）時不翻譯。想把簡體中文轉成繁體，請打開這個",
+      "sel.thinkingTitle": "反白翻譯前讓模型先思考",
+      "sel.thinkingDesc": "關（預設）：不思考，速度較快。開：照 Claude 的預設，翻譯前通常會先想一下；會變慢，也較容易逾時（可到「伺服器」分頁調高逾時秒數）。兩種各有自己的快取。切換後請重新整理網頁。",
       "sel.sitesTitle": "不使用反白翻譯的網站",
       "sel.sitesDesc": "在這些網站上選取文字不會翻譯；改完重新整理該網頁後生效。",
       "sel.sitesEmpty": "目前沒有不使用反白翻譯的網站。",
@@ -1565,6 +1589,7 @@
       "field.webpage.minChars": "最短段落字數",
       "field.webpage.immediateChars": "一開始就翻的字數",
       "field.webpage.translateToBottom": "立即翻譯到底",
+      "field.webpage.thinking": "翻譯網頁前先思考",
       "field.webpage": "網頁翻譯",
       "field.floatingBall.enabled": "顯示懸浮球",
       "field.floatingBall.side": "懸浮球位置",
@@ -1575,6 +1600,7 @@
       "field.selection.trigger": "反白翻譯的送出時機",
       "field.selection.blockedSites": "不使用反白翻譯的網站",
       "field.selection.translateSameLang": "選到的已是目標語言時也翻譯",
+      "field.selection.thinking": "反白翻譯前先思考",
       "field.selection": "反白翻譯",
       "field.subtitles.primeVideo": "在 Prime Video 翻譯字幕",
       "field.subtitles.skipIfTargetLang": "已是目標語言時略過",
@@ -1618,6 +1644,7 @@
       "detail.webpage.minChars": "必須是 1 到 200 之間的整數",
       "detail.webpage.immediateChars": "必須是 0 到 50000 之間的整數",
       "detail.webpage.translateToBottom": "必須是布林值（true 或 false）",
+      "detail.webpage.thinking": "必須是布林值（true 或 false）",
       "detail.floatingBall.enabled": "必須是布林值（true 或 false）",
       "detail.floatingBall.side": "必須是可用的選項",
       "detail.floatingBall.opacity": "必須是 10 到 100 之間的整數",
@@ -1628,6 +1655,7 @@
       "detail.selection.blockedSites": "必須是字串陣列，最多 500 筆",
       "detail.selection.blockedSites[*]": "必須是非空字串，長度不可超過 256 個字元",
       "detail.selection.translateSameLang": "必須是布林值（true 或 false）",
+      "detail.selection.thinking": "必須是布林值（true 或 false）",
       "detail.subtitles.primeVideo": "必須是布林值（true 或 false）",
       "detail.subtitles.skipIfTargetLang": "必須是布林值（true 或 false）",
       "detail.subtitles.thinking": "必須是布林值（true 或 false）",
@@ -1710,6 +1738,8 @@
       "webpage.autoDesc": "Off by default. When on, foreign-language pages are translated as soon as you open them, without clicking the ball. Uses more of your Claude quota",
       "webpage.bottomTitle": "Translate to the bottom right away",
       "webpage.bottomDesc": "Once translation starts, translate the whole page without waiting for you to scroll. Uses more of your Claude quota",
+      "webpage.thinkingTitle": "Let the model think before translating web pages",
+      "webpage.thinkingDesc": "Off (default): no thinking, so translations come back faster. On: leaves it to Claude's default, which usually means a moment of thought before translating. This is slower and more likely to time out (you can raise the timeout on the Server tab). Each mode keeps its own cache. After changing this, reload the web page.",
       "webpage.minCharsTitle": "Minimum paragraph length",
       "webpage.minCharsDesc": "Paragraphs shorter than this aren't translated (1–200)",
       "webpage.immediateTitle": "Characters to translate first",
@@ -1754,6 +1784,8 @@
       "sel.directDesc": "The moment you select text, the selected text and its paragraph are sent to Claude to translate. No icon appears first",
       "sel.sameLangTitle": "Translate even if already in the target language",
       "sel.sameLangDesc": "Off by default: text already in the target language (for example, Chinese) isn't translated. Turn this on to convert Simplified Chinese to Traditional",
+      "sel.thinkingTitle": "Let the model think before translating selected text",
+      "sel.thinkingDesc": "Off (default): no thinking, so translations come back faster. On: leaves it to Claude's default, which usually means a moment of thought before translating. This is slower and more likely to time out (you can raise the timeout on the Server tab). Each mode keeps its own cache. After changing this, reload the web page.",
       "sel.sitesTitle": "Sites without selected-text translation",
       "sel.sitesDesc": "Selecting text on these sites won't translate it. Reload the page after changing.",
       "sel.sitesEmpty": "No sites turn off selected-text translation yet.",
@@ -1973,6 +2005,7 @@
       "field.webpage.minChars": "Minimum paragraph length",
       "field.webpage.immediateChars": "Characters to translate first",
       "field.webpage.translateToBottom": "Translate to the bottom right away",
+      "field.webpage.thinking": "Think before translating web pages",
       "field.webpage": "Web page translation",
       "field.floatingBall.enabled": "Show the floating ball",
       "field.floatingBall.side": "Floating ball position",
@@ -1983,6 +2016,7 @@
       "field.selection.trigger": "When to send selected text",
       "field.selection.blockedSites": "Sites without selected-text translation",
       "field.selection.translateSameLang": "Translate even if already in the target language",
+      "field.selection.thinking": "Think before translating selected text",
       "field.selection": "Selected text",
       "field.subtitles.primeVideo": "Translate subtitles on Prime Video",
       "field.subtitles.skipIfTargetLang": "Skip target-language subtitles",
@@ -2026,6 +2060,7 @@
       "detail.webpage.minChars": "Must be a whole number from 1 to 200",
       "detail.webpage.immediateChars": "Must be a whole number from 0 to 50000",
       "detail.webpage.translateToBottom": "Must be true or false",
+      "detail.webpage.thinking": "Must be true or false",
       "detail.floatingBall.enabled": "Must be true or false",
       "detail.floatingBall.side": "Must be one of the available options",
       "detail.floatingBall.opacity": "Must be a whole number from 10 to 100",
@@ -2036,6 +2071,7 @@
       "detail.selection.blockedSites": "Must be a list of up to 500 sites",
       "detail.selection.blockedSites[*]": "Must be non-empty and up to 256 characters",
       "detail.selection.translateSameLang": "Must be true or false",
+      "detail.selection.thinking": "Must be true or false",
       "detail.subtitles.primeVideo": "Must be true or false",
       "detail.subtitles.skipIfTargetLang": "Must be true or false",
       "detail.subtitles.thinking": "Must be true or false",
@@ -2118,6 +2154,8 @@
       "webpage.autoDesc": "既定はオフです。オンにすると、外国語のページを開いた時点でボールを押さなくても自動的に翻訳します。Claude の使用量が多くなります",
       "webpage.bottomTitle": "すぐに最後まで翻訳",
       "webpage.bottomDesc": "翻訳を始めたら、スクロールを待たずにページの最後まで翻訳します。Claude の使用量が多くなります",
+      "webpage.thinkingTitle": "Web ページを翻訳する前にモデルに考えさせる",
+      "webpage.thinkingDesc": "オフ（既定）：考えずに翻訳するので速くなります。オン：Claude の既定の動作のままで、通常は翻訳の前に少し考えます。遅くなり、タイムアウトもしやすくなります（「サーバー」タブでタイムアウトの秒数を増やせます）。オンとオフでキャッシュは別々です。切り替えたあとはページを再読み込みしてください。",
       "webpage.minCharsTitle": "段落の最小文字数",
       "webpage.minCharsDesc": "これより短い段落は翻訳しません（1–200）",
       "webpage.immediateTitle": "最初に翻訳する文字数",
@@ -2162,6 +2200,8 @@
       "sel.directDesc": "文字を選択した時点で、選択した文字とその段落を Claude に送って翻訳します。先にアイコンは出ません",
       "sel.sameLangTitle": "すでに翻訳先言語でも翻訳する",
       "sel.sameLangDesc": "既定はオフ：選択した文字がすでに翻訳先言語（例：中国語）なら翻訳しません。簡体字を繁体字に変換したいときはオンにしてください",
+      "sel.thinkingTitle": "選択テキストを翻訳する前にモデルに考えさせる",
+      "sel.thinkingDesc": "オフ（既定）：考えずに翻訳するので速くなります。オン：Claude の既定の動作のままで、通常は翻訳の前に少し考えます。遅くなり、タイムアウトもしやすくなります（「サーバー」タブでタイムアウトの秒数を増やせます）。オンとオフでキャッシュは別々です。切り替えたあとはページを再読み込みしてください。",
       "sel.sitesTitle": "選択テキスト翻訳を使わないサイト",
       "sel.sitesDesc": "これらのサイトでは文字を選択しても翻訳しません。変更後はそのページを再読み込みしてください。",
       "sel.sitesEmpty": "選択テキスト翻訳を使わないサイトはありません。",
@@ -2381,6 +2421,7 @@
       "field.webpage.minChars": "段落の最小文字数",
       "field.webpage.immediateChars": "最初に翻訳する文字数",
       "field.webpage.translateToBottom": "すぐに最後まで翻訳",
+      "field.webpage.thinking": "Web ページ翻訳の前に考える",
       "field.webpage": "Web ページ翻訳",
       "field.floatingBall.enabled": "フローティングボールを表示",
       "field.floatingBall.side": "フローティングボールの位置",
@@ -2391,6 +2432,7 @@
       "field.selection.trigger": "選択テキストを送るタイミング",
       "field.selection.blockedSites": "選択テキスト翻訳を使わないサイト",
       "field.selection.translateSameLang": "すでに翻訳先言語でも翻訳する",
+      "field.selection.thinking": "選択テキスト翻訳の前に考える",
       "field.selection": "選択テキスト翻訳",
       "field.subtitles.primeVideo": "Prime Video で字幕を翻訳",
       "field.subtitles.skipIfTargetLang": "翻訳先言語の字幕をスキップ",
@@ -2434,6 +2476,7 @@
       "detail.webpage.minChars": "1～200 の整数を指定してください",
       "detail.webpage.immediateChars": "0～50000 の整数を指定してください",
       "detail.webpage.translateToBottom": "true または false を指定してください",
+      "detail.webpage.thinking": "true または false を指定してください",
       "detail.floatingBall.enabled": "true または false を指定してください",
       "detail.floatingBall.side": "使用できる選択肢を指定してください",
       "detail.floatingBall.opacity": "10～100 の整数を指定してください",
@@ -2444,6 +2487,7 @@
       "detail.selection.blockedSites": "最大 500 件の文字列リストで指定してください",
       "detail.selection.blockedSites[*]": "空でない 256 文字以内の文字列で指定してください",
       "detail.selection.translateSameLang": "true または false を指定してください",
+      "detail.selection.thinking": "true または false を指定してください",
       "detail.subtitles.primeVideo": "true または false を指定してください",
       "detail.subtitles.skipIfTargetLang": "true または false を指定してください",
       "detail.subtitles.thinking": "true または false を指定してください",
@@ -2534,7 +2578,8 @@
   var WEB_SWITCHES = [
     { id: 'sw-wp-continuous', section: 'webpage', get: function (s) { return wp(s).continuous; }, patch: function (on) { return { webpage: { continuous: on } }; } },
     { id: 'sw-wp-auto', section: 'webpage', get: function (s) { return wp(s).autoTranslate; }, patch: function (on) { return { webpage: { autoTranslate: on } }; } },
-    { id: 'sw-wp-bottom', section: 'webpage', get: function (s) { return wp(s).translateToBottom; }, patch: function (on) { return { webpage: { translateToBottom: on } }; } }
+    { id: 'sw-wp-bottom', section: 'webpage', get: function (s) { return wp(s).translateToBottom; }, patch: function (on) { return { webpage: { translateToBottom: on } }; } },
+    { id: 'sw-wp-thinking', section: 'webpage', get: function (s) { return wp(s).thinking; }, patch: function (on) { return { webpage: { thinking: on } }; } }
   ];
   var WEB_NUMBER_FIELDS = [
     { id: 'in-wp-min', section: 'webpage', min: 1, max: 200, get: function (s) { return wp(s).minChars; }, patch: function (n) { return { webpage: { minChars: n } }; } },
@@ -2549,7 +2594,8 @@
   // 反白翻譯：欄位名照伺服器的 settings.selection 約定（正本是 config.js；觸發方式的值見 #sel-trigger-group 的 data-value）
   var SEL_SWITCHES = [
     { id: 'sw-sel-enabled', section: 'selection', get: function (s) { return sel(s).enabled; }, patch: function (on) { return { selection: { enabled: on } }; } },
-    { id: 'sw-sel-same-lang', section: 'selection', get: function (s) { return sel(s).translateSameLang; }, patch: function (on) { return { selection: { translateSameLang: on } }; } }
+    { id: 'sw-sel-same-lang', section: 'selection', get: function (s) { return sel(s).translateSameLang; }, patch: function (on) { return { selection: { translateSameLang: on } }; } },
+    { id: 'sw-sel-thinking', section: 'selection', get: function (s) { return sel(s).thinking; }, patch: function (on) { return { selection: { thinking: on } }; } }
   ];
   // 「同時翻譯多段」＝伺服器的 ticketMode（交件／取件端點的總開關）
   var TICKET_SWITCH = { id: 'sw-ticket', section: 'conn', get: function (s) { return s ? s.ticketMode : undefined; }, patch: function (on) { return { ticketMode: on }; } };
@@ -2620,6 +2666,13 @@
   }
   function ball(s) {
     return floatingBallAvailable(s) ? s.floatingBall : {};
+  }
+  // 舊伺服器的 settings.webpage／settings.selection 沒有 thinking（或不是布林值）→ 不顯示思考開關，免得存檔被當成不認得的欄位
+  function wpThinkingAvailable(s) {
+    return typeof wp(s).thinking === 'boolean';
+  }
+  function selThinkingAvailable(s) {
+    return typeof sel(s).thinking === 'boolean';
   }
   // 網址的 hash → 要顯示的分頁；不認得的、或伺服器沒有對應設定時的 #subtitles／#floating-ball／#selection 都回基本設定
   function resolvePage(hash, s) {
@@ -3461,6 +3514,7 @@
     if (!ballOn) $('page-floating-ball').hidden = true;
     if (!ballOn && state.page === 'floating-ball') route();
     if (wpOn) {
+      $('row-wp-thinking').hidden = !wpThinkingAvailable(s);
       ddScope.setValue(wp(s).scope);
       WEB_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
       WEB_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
@@ -3516,6 +3570,7 @@
     if (!on) $('page-selection').hidden = true;
     if (!on && state.page === 'selection') route();
     if (!on) return;
+    $('row-sel-thinking').hidden = !selThinkingAvailable(s);
     SEL_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
     renderSelTrigger(sel(s).trigger);
   }

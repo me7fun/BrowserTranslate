@@ -587,6 +587,7 @@ const WEBPAGE_DEFAULT = {
   minChars: 2,
   immediateChars: 4999,
   translateToBottom: false,
+  thinking: false,
 };
 const BALL_DEFAULT = { enabled: true, side: 'right', opacity: 85, hiddenSites: [] };
 
@@ -679,7 +680,7 @@ test('webpage 區塊：scope 列舉、布林欄位、minChars 1–200、immediat
   for (const s of ['sidebar', 'Main', '', null, 1]) {
     assert.deepEqual(checkPatch({ webpage: { scope: s } }).paths, ['webpage.scope'], JSON.stringify(s));
   }
-  for (const key of ['continuous', 'autoTranslate', 'translateToBottom']) {
+  for (const key of ['continuous', 'autoTranslate', 'translateToBottom', 'thinking']) {
     for (const v of [true, false]) assert.deepEqual(checkPatch({ webpage: { [key]: v } }).paths, [], `${key}=${v}`);
     for (const v of ['true', 1, 0, null, {}]) {
       const r = checkPatch({ webpage: { [key]: v } });
@@ -801,7 +802,7 @@ test('webpage／floatingBall：store.update 部分更新只改送來的欄位；
 
 const { SELECTION_TRIGGERS } = require('../config');
 
-const SELECTION_DEFAULT = { enabled: true, trigger: 'click', blockedSites: [], translateSameLang: false };
+const SELECTION_DEFAULT = { enabled: true, trigger: 'click', blockedSites: [], translateSameLang: false, thinking: false };
 
 test('selection：TASKS 含 selection；預設 models.selection=haiku、timeouts.selection=30、selection 區塊預設值；新建檔與公開設定都有', async () => {
   assert.ok(TASKS.includes('selection'));
@@ -868,8 +869,8 @@ test('selection：models.selection 只收可用模型、timeouts.selection 1–3
   assert.deepEqual(validateSettings(missing).errors.map((e) => e.path).sort(), ['models.selection', 'timeouts.selection']);
 });
 
-test('selection 區塊：enabled／translateSameLang 布林、trigger 列舉、不是物件 → 錯', () => {
-  for (const key of ['enabled', 'translateSameLang']) {
+test('selection 區塊：enabled／translateSameLang／thinking 布林、trigger 列舉、不是物件 → 錯', () => {
+  for (const key of ['enabled', 'translateSameLang', 'thinking']) {
     for (const v of [true, false]) assert.deepEqual(checkPatch({ selection: { [key]: v } }).paths, [], `${key}=${v}`);
     for (const v of ['true', 1, 0, null, {}]) {
       const r = checkPatch({ selection: { [key]: v } });
@@ -943,3 +944,47 @@ test('selection：store.update 部分更新只改送來的欄位；非法值拒�
   assert.deepEqual(fs.readFileSync(p), beforeDisk);
   assert.deepEqual(store.get().selection, s.selection);
 });
+
+// ---------------------------------------------------------------------------
+// 網頁翻譯與反白翻譯的思考開關 webpage.thinking／selection.thinking（預設 false＝不思考，與字幕相反）
+// ---------------------------------------------------------------------------
+
+for (const section of ['webpage', 'selection']) {
+  const DEFAULT = section === 'webpage' ? WEBPAGE_DEFAULT : SELECTION_DEFAULT;
+  test(`${section}.thinking：預設 false；舊設定檔有 ${section} 但沒有這個鍵 → 記憶體補 false、檔案不改寫；部分更新放行、寫檔；非布林拒絕且磁碟與記憶體不變`, async () => {
+    assert.equal(defaultConfig()[section].thinking, false);
+    const oldSection = section === 'webpage' ? { scope: 'all' } : { trigger: 'hover' };
+    const a = freshPath(`${section}-thinking-old`);
+    const textA = JSON.stringify({ token: 'd'.repeat(64), [section]: oldSection });
+    fs.writeFileSync(a, textA);
+    const ra = await loadOrCreateConfig(a);
+    assert.equal(ra.config[section].thinking, false);
+    assert.deepEqual(ra.config[section], { ...DEFAULT, ...oldSection }, '既有值保留');
+    assert.equal(fs.readFileSync(a, 'utf8'), textA, '只補在記憶體');
+    assert.equal(toPublicSettings(ra.config)[section].thinking, false, '公開設定看得到（設定頁靠它決定要不要顯示開關）');
+
+    const ok = sanitizePatch({ [section]: { thinking: true } });
+    assert.deepEqual(ok.errors, []);
+    assert.deepEqual(ok.patch, { [section]: { thinking: true } });
+
+    const { p, store } = await makeStore(`${section}-thinking-update`);
+    await store.update({ [section]: { thinking: true } });
+    assert.deepEqual(store.get()[section], { ...DEFAULT, thinking: true });
+    assert.equal(JSON.parse(fs.readFileSync(p, 'utf8'))[section].thinking, true);
+    assert.equal(toPublicSettings(store.get())[section].thinking, true);
+
+    const beforeDisk = fs.readFileSync(p);
+    for (const v of ['true', 1, null]) {
+      await assert.rejects(store.update({ [section]: { thinking: v } }), (err) => {
+        assert.equal(err.code, 'INVALID_SETTINGS');
+        assert.deepEqual(err.details.map((d) => d.path), [`${section}.thinking`]);
+        return true;
+      }, JSON.stringify(v));
+    }
+    assert.deepEqual(fs.readFileSync(p), beforeDisk);
+    assert.equal(store.get()[section].thinking, true);
+
+    await store.update({ [section]: { thinking: false } });
+    assert.deepEqual(store.get()[section], DEFAULT, '切回 false');
+  });
+}

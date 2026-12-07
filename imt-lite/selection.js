@@ -34,7 +34,8 @@ const MAX_TRANSLATION_CHARS = 20000; // text 上限的 10 倍：只用來擋失�
 const MAX_READING_CHARS = 200;
 const MAX_POS_CHARS = 40;
 const MAX_MEANING_CHARS = 200;
-// claude -p 預設開延伸思考；反白翻譯的子行程關掉它（0＝不思考）
+// 設定 selection.thinking 為 false（預設）時給子行程的環境變數：要求模型不思考（0＝不思考）。
+// 開著時不帶，照 claude -p 自己的預設（不干預）。
 const THINKING_OFF_ENV = Object.freeze({ MAX_THINKING_TOKENS: '0' });
 
 let systemPromptCache = null;
@@ -67,10 +68,13 @@ function validateSelectionRequest(body) {
   return { text: text.trim(), context: ctx, targetLang };
 }
 
-// 快取鍵：context 只放雜湊（鍵本身不需要原文）；沒有 context 時鍵裡沒有這一項
-function selectionCacheKey({ model, targetLang, text, context }) {
+// 快取鍵：context 只放雜湊（鍵本身不需要原文）；沒有 context 時鍵裡沒有這一項。
+// thinking 同理：關著（預設）時不放鍵，鍵與加開關之前逐字相同；開著才多一個 thinking:true
+//（進行中工作表也用這把鍵，兩種模式不共用）。
+function selectionCacheKey({ model, targetLang, text, context, thinking = false }) {
   const contextHash = context ? crypto.createHash('sha256').update(context, 'utf8').digest('hex') : undefined;
-  return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input: { targetLang, text, contextHash } });
+  const input = { targetLang, text, contextHash, thinking: thinking === true ? true : undefined };
+  return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input });
 }
 
 // 選取文字與上下文是不可信資料：只放在使用者訊息的 <input> 裡，用 safeJson 呈現（每個 < 都跳脫，偽造不出 </input>）
@@ -196,7 +200,7 @@ function getInflightMap(queue) {
 // 結果形狀 { result, cached, retried, durationMs }；history 只記一筆。
 // 結算給等待者的錯誤一律是 publicError。整段不丟出、不留未處理的拒絕。
 async function runSharedJob(entry, ctx) {
-  const { req, key, model, timeoutMs, desc, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, inflight } = ctx;
+  const { req, key, model, thinking, timeoutMs, desc, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, inflight } = ctx;
   const t0 = Date.now();
   let recorded = false;
   const record = (row) => {
@@ -227,10 +231,8 @@ async function runSharedJob(entry, ctx) {
       try {
         // 排隊期間自檢結果可能已改變：啟動 claude 前再確認一次
         if (ensureIsolation) await ensureIsolation();
-        const res = await runClaude({
+        const runOpts = {
           ...claudeOptions,
-          // 關掉延伸思考（小請求不需要）；呼叫端傳的 env 其他鍵保留、同名鍵以這裡為準
-          env: { ...claudeOptions.env, ...THINKING_OFF_ENV },
           prompt: buildSelectionPrompt(req),
           model,
           timeoutMs,
@@ -238,7 +240,11 @@ async function runSharedJob(entry, ctx) {
           validate: validateSelectionOutput,
           systemPrompt: loadSystemPrompt(),
           // 刻意不傳 jsonSchema：不加 --json-schema
-        });
+        };
+        // 預設關掉延伸思考（小請求不需要）。開關看請求送出當下的快照（與快取鍵一致），不看這裡的 store.get()；
+        // 呼叫端傳的 env 其他鍵保留、同名鍵以這裡為準
+        if (!thinking) runOpts.env = { ...claudeOptions.env, ...THINKING_OFF_ENV };
+        const res = await runClaude(runOpts);
         let result;
         try {
           result = validateSelectionOutput(res.data); // runClaudeJson 不採用 validate 的回傳值：這裡再跑一次取正規化結果
@@ -298,7 +304,9 @@ function translateSelection(body, deps) {
   const settings = store.get();
   const model = settings.models.selection;
   const timeoutMs = settings.timeouts.selection * 1000;
-  const key = selectionCacheKey({ model, ...req });
+  // 只有明確設成 true 才開（舊設定沒有這個鍵 → 照舊不思考）
+  const thinking = Boolean(settings.selection && settings.selection.thinking === true);
+  const key = selectionCacheKey({ model, ...req, thinking });
   const inflight = getInflightMap(queue);
   const desc = `chars=${req.text.length} hasContext=${req.context !== null}`;
 
@@ -327,7 +335,7 @@ function translateSelection(body, deps) {
         entry = { key, started: false, settled: false, waiters: new Set([waiter]), job: null };
         inflight.set(key, entry);
         runSharedJob(entry, {
-          req, key, model, timeoutMs, desc, store, cache, queue, history, log,
+          req, key, model, thinking, timeoutMs, desc, store, cache, queue, history, log,
           ensureIsolation, runClaude, claudeOptions, inflight,
         }).catch(() => log.warn(`[imt-lite] ${ts()} 警告：反白翻譯共用工作意外錯誤`));
       }

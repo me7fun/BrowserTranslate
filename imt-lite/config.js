@@ -55,6 +55,8 @@ function defaultConfig() {
       minChars: 2,               // 短於這個字元數的段落不翻
       immediateChars: 4999,      // 一開始就翻（不等捲動）的頁首字元額度
       translateToBottom: false,  // 進入翻譯後不等捲動、一路翻到底
+      // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0；true＝不干預（照 claude -p 的預設）
+      thinking: false,
     },
     floatingBall: {
       enabled: true,
@@ -68,6 +70,7 @@ function defaultConfig() {
       trigger: 'click',          // click（點圖示才送）｜hover（移到圖示上才送）｜direct（一選取就送）
       blockedSites: [],          // 不使用反白翻譯的網站
       translateSameLang: false,  // 選取文字已是目標語言時也翻譯
+      thinking: false,           // 翻譯前要不要讓模型先思考（同 webpage.thinking）
     },
     claude: { command: 'auto', argsPrefix: [] },
     // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設關；
@@ -235,6 +238,7 @@ function validateSettings(input) {
     checkInt(errors, 'webpage.minChars', wp.minChars, 1, 200);
     checkInt(errors, 'webpage.immediateChars', wp.immediateChars, 0, 50000);
     checkBool(errors, 'webpage.translateToBottom', wp.translateToBottom);
+    checkBool(errors, 'webpage.thinking', wp.thinking);
   }
 
   const ball = value.floatingBall;
@@ -257,6 +261,7 @@ function validateSettings(input) {
     const blocked = checkSiteList(errors, 'selection.blockedSites', sel.blockedSites);
     if (blocked) sel.blockedSites = blocked;
     checkBool(errors, 'selection.translateSameLang', sel.translateSameLang);
+    checkBool(errors, 'selection.thinking', sel.thinking);
   }
 
   const sub = value.subtitles;

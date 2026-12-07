@@ -686,10 +686,10 @@ function leafPaths(obj, prefix) {
     return v && typeof v === 'object' && !Array.isArray(v) ? leafPaths(v, p) : [p];
   });
 }
-const SAMPLE_WEBPAGE = { scope: 'main-and-sidebar', continuous: false, autoTranslate: true, minChars: 5, immediateChars: 3000, translateToBottom: true };
+const SAMPLE_WEBPAGE = { scope: 'main-and-sidebar', continuous: false, autoTranslate: true, minChars: 5, immediateChars: 3000, translateToBottom: true, thinking: true };
 const SAMPLE_BALL = { enabled: false, side: 'left', opacity: 40, hiddenSites: ['x.com'] };
 const NEW_TABLES = ['WEB_SWITCHES', 'WEB_NUMBER_FIELDS', 'BALL_SWITCHES', 'BALL_NUMBER_FIELDS', 'TICKET_SWITCH', 'SCOPE_OPTIONS', 'SIDE_OPTIONS'];
-const NEW_FNS = ['webpageAvailable', 'floatingBallAvailable', 'ticketModeAvailable', 'wp', 'ball'];
+const NEW_FNS = ['webpageAvailable', 'floatingBallAvailable', 'ticketModeAvailable', 'wp', 'ball', 'wpThinkingAvailable'];
 const newTables = () => run({ fns: NEW_FNS, vars: NEW_TABLES, env: { tk: tkId } }, `{ ${NEW_TABLES.join(', ')} }`);
 // load() 是 async function，extractFn() 認不得；另外切出它的原始碼
 function loadSrc() {
@@ -743,7 +743,7 @@ test('懸浮球：舊伺服器（沒有 settings.floatingBall）時 #floating-ba
 
 test('網頁翻譯／懸浮球：renderWebpage() 依伺服器有沒有新設定藏／顯卡片、分頁、模型列、逾時列、ticketMode 開關，並畫上目前的值', () => {
   function scenario(settings, page) {
-    const ids = ['sec-webpage', 'scene-m-webpage', 'row-to-webpage', 'row-ticket', 'nav-floating-ball', 'page-floating-ball'];
+    const ids = ['sec-webpage', 'scene-m-webpage', 'row-to-webpage', 'row-ticket', 'nav-floating-ball', 'page-floating-ball', 'row-wp-thinking'];
     const nodes = Object.fromEntries(ids.map((id) => [id, { hidden: id !== 'page-floating-ball' }]));
     const switches = {};
     const numbers = {};
@@ -765,7 +765,7 @@ test('網頁翻譯／懸浮球：renderWebpage() 依伺服器有沒有新設定�
   }
   // 舊伺服器：全部藏起來、不丟例外；正在看懸浮球分頁 → 轉回
   let r = scenario({ general: {}, models: { subtitles: 'sonnet' }, timeouts: { subtitles: 180 } }, 'floating-ball');
-  for (const id of ['sec-webpage', 'scene-m-webpage', 'row-to-webpage', 'row-ticket', 'nav-floating-ball', 'page-floating-ball']) {
+  for (const id of ['sec-webpage', 'scene-m-webpage', 'row-to-webpage', 'row-ticket', 'nav-floating-ball', 'page-floating-ball', 'row-wp-thinking']) {
     assert.equal(r.nodes[id].hidden, true, id);
   }
   assert.equal(r.calls.route, 1);
@@ -774,11 +774,11 @@ test('網頁翻譯／懸浮球：renderWebpage() 依伺服器有沒有新設定�
   // 新伺服器：全部出現、值照伺服器
   const cfg = config.toPublicSettings({ ...config.defaultConfig(), webpage: SAMPLE_WEBPAGE, floatingBall: SAMPLE_BALL, ticketMode: true });
   r = scenario(cfg, 'general');
-  for (const id of ['sec-webpage', 'scene-m-webpage', 'row-to-webpage', 'row-ticket', 'nav-floating-ball']) assert.equal(r.nodes[id].hidden, false, id);
+  for (const id of ['sec-webpage', 'scene-m-webpage', 'row-to-webpage', 'row-ticket', 'nav-floating-ball', 'row-wp-thinking']) assert.equal(r.nodes[id].hidden, false, id);
   assert.equal(r.calls.route, 0);
   assert.equal(r.env.ddScope.value, 'main-and-sidebar');
   assert.equal(r.env.ddSide.value, 'left');
-  assert.deepEqual(r.switches, { 'sw-ticket': true, 'sw-wp-continuous': false, 'sw-wp-auto': true, 'sw-wp-bottom': true, 'sw-ball-enabled': false });
+  assert.deepEqual(r.switches, { 'sw-ticket': true, 'sw-wp-continuous': false, 'sw-wp-auto': true, 'sw-wp-bottom': true, 'sw-wp-thinking': true, 'sw-ball-enabled': false });
   assert.deepEqual(r.numbers, { 'in-wp-min': 5, 'in-wp-immediate': 3000, 'in-ball-opacity': 40 });
   // 存檔後與初次載入都要跟在 renderAll() 後面呼叫（renderAll() 本身不碰新欄位）
   assert.match(extractFn('save'), /renderAll\(\); renderWebpage\(\);/);
@@ -791,9 +791,10 @@ test('網頁翻譯／懸浮球／ticketMode：欄位表送出的部分更新過�
   const cfg = config.toPublicSettings({ ...config.defaultConfig(), webpage: SAMPLE_WEBPAGE, floatingBall: SAMPLE_BALL, ticketMode: true });
   const old = { general: {} };
   const switches = [...T.WEB_SWITCHES, ...T.BALL_SWITCHES, T.TICKET_SWITCH];
-  assert.deepEqual(switches.map((f) => f.id).sort(), ['sw-ball-enabled', 'sw-ticket', 'sw-wp-auto', 'sw-wp-bottom', 'sw-wp-continuous']);
+  assert.deepEqual(switches.map((f) => f.id).sort(), ['sw-ball-enabled', 'sw-ticket', 'sw-wp-auto', 'sw-wp-bottom', 'sw-wp-continuous', 'sw-wp-thinking']);
   const wantSwitch = {
     'sw-wp-continuous': ['webpage', 'continuous'], 'sw-wp-auto': ['webpage', 'autoTranslate'], 'sw-wp-bottom': ['webpage', 'translateToBottom'],
+    'sw-wp-thinking': ['webpage', 'thinking'],
     'sw-ball-enabled': ['floatingBall', 'enabled'], 'sw-ticket': ['ticketMode'],
   };
   const nest = (p, v) => p.reduceRight((acc, k) => ({ [k]: acc }), v);
@@ -1207,14 +1208,15 @@ test('思考開關：三語文案——開＝照預設、關＝不思考；不�
 // 欄位的範圍與型別以 config.js 為正本：送出的部分更新要真的過得了伺服器的驗證。
 // ---------------------------------------------------------------------------
 
-const SEL_FNS = ['selectionAvailable', 'sel'];
-const SEL_SAMPLE = { enabled: false, trigger: 'hover', blockedSites: ['x.com'], translateSameLang: true };
+const SEL_FNS = ['selectionAvailable', 'sel', 'selThinkingAvailable'];
+const SEL_SAMPLE = { enabled: false, trigger: 'hover', blockedSites: ['x.com'], translateSameLang: true, thinking: true };
 const selPublic = (selection = SEL_SAMPLE) => config.toPublicSettings({ ...config.defaultConfig(), selection });
 const SEL_UI_KEYS = [
   'nav.selection', 'task.selection', 'conn.toSelectionTitle', 'us.selGateOld', 'us.selGateNone',
   'sel.title', 'sel.desc', 'sel.enabledTitle', 'sel.enabledDesc', 'sel.triggerTitle',
   'sel.clickTitle', 'sel.clickDesc', 'sel.hoverTitle', 'sel.hoverDesc', 'sel.directTitle', 'sel.directDesc',
   'sel.sameLangTitle', 'sel.sameLangDesc', 'sel.sitesTitle', 'sel.sitesDesc', 'sel.sitesEmpty',
+  'sel.thinkingTitle', 'sel.thinkingDesc',
 ];
 
 test('反白翻譯：字典三語都有新鍵；每個 selection.*、models.selection、timeouts.selection 都有 field.* 與 detail.*（清單取自 config.js）', () => {
@@ -1335,10 +1337,10 @@ test('反白翻譯：renderSelection() 依伺服器有沒有 settings.selection 
   r = scenario(selPublic(), 'general');
   assert.equal(r.nodes['nav-selection'].hidden, false);
   assert.equal(r.calls.route, 0);
-  assert.deepEqual(r.switches, { 'sw-sel-enabled': false, 'sw-sel-same-lang': true });
+  assert.deepEqual(r.switches, { 'sw-sel-enabled': false, 'sw-sel-same-lang': true, 'sw-sel-thinking': true });
   assert.deepEqual(r.radios.map((b) => [b.dataset.value, b.attrs['aria-checked'], b.tabIndex]), [['click', 'false', -1], ['hover', 'true', 0], ['direct', 'false', -1]]);
   r = scenario(selPublic(config.defaultConfig().selection), 'selection');
-  assert.deepEqual(r.switches, { 'sw-sel-enabled': true, 'sw-sel-same-lang': false }, '預設：啟用、同語言不翻');
+  assert.deepEqual(r.switches, { 'sw-sel-enabled': true, 'sw-sel-same-lang': false, 'sw-sel-thinking': false }, '預設：啟用、同語言不翻、不思考');
   assert.equal(r.radios[0].attrs['aria-checked'], 'true', '預設是點圖示');
   // renderWebpage() 最後呼叫它（存檔後與初次載入都會走到）；load() 在 route() 之前呼叫 renderWebpage()
   assert.match(extractFn('renderWebpage'), /renderSelection\(\);\n  \}$/);
@@ -1377,7 +1379,7 @@ test('反白翻譯：模型列與逾時列預設隱藏，伺服器有 models.sel
 test('反白翻譯：開關、觸發方式、逾時、模型送出的部分更新過得了伺服器驗證（config.js），範圍與 HTML 一致', () => {
   const { SEL_SWITCHES } = run({ fns: SEL_FNS, vars: ['SEL_SWITCHES'] }, '{ SEL_SWITCHES }');
   const cfg = selPublic();
-  const want = { 'sw-sel-enabled': 'enabled', 'sw-sel-same-lang': 'translateSameLang' };
+  const want = { 'sw-sel-enabled': 'enabled', 'sw-sel-same-lang': 'translateSameLang', 'sw-sel-thinking': 'thinking' };
   assert.deepEqual(SEL_SWITCHES.map((f) => f.id).sort(), Object.keys(want).sort());
   for (const f of SEL_SWITCHES) {
     assert.deepEqual(f.patch(true), { selection: { [want[f.id]]: true } }, f.id);
@@ -1503,4 +1505,147 @@ test('反白翻譯的版本提示：< 0.7.0 顯示太舊、偵測不到顯示沒
   assert.equal(attrOf(link[0], 'data-i18n'), 'us.reinstall');
   const page = HTML.slice(HTML.indexOf('id="page-selection"'));
   assert.ok(page.indexOf('id="sel-us-gate"') < page.indexOf('class="imt-card"'), '提示要在卡片上方');
+});
+
+// ---------------------------------------------------------------------------
+// 網頁翻譯與反白翻譯的思考開關 webpage.thinking／selection.thinking（預設關；舊伺服器沒有這個鍵時那一列藏起來）
+// ---------------------------------------------------------------------------
+
+const THINKING_ROWS = [
+  {
+    section: 'webpage', row: 'row-wp-thinking', sw: 'sw-wp-thinking', lbl: 'lbl-wp-thinking', keyPrefix: 'webpage',
+    // 網頁翻譯卡片裡、「立即翻譯到底」之後、「最短段落字數」之前
+    card: () => HTML.slice(HTML.indexOf('id="h-webpage"'), HTML.indexOf('id="st-webpage"')), after: 'id="sw-wp-bottom"', before: 'id="in-wp-min"',
+  },
+  {
+    section: 'selection', row: 'row-sel-thinking', sw: 'sw-sel-thinking', lbl: 'lbl-sel-thinking', keyPrefix: 'sel',
+    // 反白翻譯分頁第一張卡片裡、「已是目標語言時也翻譯」之後
+    card: () => HTML.slice(HTML.indexOf('id="h-sel"'), HTML.indexOf('id="st-selection"')), after: 'id="sw-sel-same-lang"', before: null,
+  },
+];
+
+test('網頁／反白思考開關：位置對、那一列預設隱藏、不寫死文字；開關存到 <section>.thinking 且過得了伺服器驗證', () => {
+  const T = newTables();
+  const { SEL_SWITCHES } = run({ fns: SEL_FNS, vars: ['SEL_SWITCHES'] }, '{ SEL_SWITCHES }');
+  for (const r of THINKING_ROWS) {
+    const row = markupTag(r.row);
+    assert.match(row, /\shidden[\s>]/, `${r.row}：舊伺服器沒有 ${r.section}.thinking 時不顯示，預設藏起來`);
+    const tag = markupTag(r.sw);
+    assert.equal(attrOf(tag, 'role'), 'switch', r.sw);
+    assert.equal(attrOf(tag, 'aria-checked'), 'false', r.sw);
+    assert.equal(attrOf(tag, 'aria-labelledby'), r.lbl, r.sw);
+    assert.equal(attrOf(markupTag(r.lbl), 'data-i18n'), `${r.keyPrefix}.thinkingTitle`);
+    assert.ok(markup.includes(`data-i18n="${r.keyPrefix}.thinkingDesc"`));
+    const card = r.card();
+    const iRow = card.indexOf(`id="${r.row}"`);
+    assert.ok(card.indexOf(r.after) >= 0 && iRow > card.indexOf(r.after), `${r.row} 要在同一張卡片、${r.after} 之後`);
+    if (r.before) assert.ok(iRow < card.indexOf(r.before), `${r.row} 要在 ${r.before} 之前`);
+
+    const table = r.section === 'webpage' ? T.WEB_SWITCHES : SEL_SWITCHES;
+    const f = table.find((x) => x.id === r.sw);
+    assert.ok(f, `${r.sw} 要在欄位表裡（點擊與存檔沿用既有迴圈）`);
+    assert.equal(f.section, r.section, `存檔狀態顯示在 st-${r.section}`);
+    assert.deepEqual(f.patch(true), { [r.section]: { thinking: true } });
+    assert.deepEqual(f.patch(false), { [r.section]: { thinking: false } });
+    assert.equal(serverAccepts(f.patch(true)), true);
+    assert.equal(serverAccepts(f.patch(false)), true);
+    assert.equal(serverAccepts({ [r.section]: { thinking: 'true' } }), false, '對照組：非布林伺服器會拒');
+    assert.equal(f.get({ [r.section]: { thinking: true } }), true);
+    assert.equal(f.get({ [r.section]: { thinking: false } }), false);
+    assert.equal(f.get({ general: {} }), undefined, '舊伺服器設定上回 undefined、不丟例外');
+  }
+});
+
+test('網頁／反白思考開關：wpThinkingAvailable()／selThinkingAvailable() 只在伺服器的 <section>.thinking 是布林值時成立', () => {
+  const fns = run({ fns: [...NEW_FNS, ...SEL_FNS] }, '{ wpThinkingAvailable, selThinkingAvailable }');
+  for (const [name, section, sample] of [['wpThinkingAvailable', 'webpage', SAMPLE_WEBPAGE], ['selThinkingAvailable', 'selection', SEL_SAMPLE]]) {
+    const fn = fns[name];
+    const { thinking, ...noThinking } = sample; // eslint-disable-line no-unused-vars
+    for (const s of [null, undefined, {}, { general: {} }, { [section]: null }, { [section]: [] }, { [section]: noThinking },
+      { [section]: { ...noThinking, thinking: 'true' } }, { [section]: { ...noThinking, thinking: 1 } }, { [section]: { ...noThinking, thinking: null } }]) {
+      assert.equal(fn(s), false, `${name} ${JSON.stringify(s)}`);
+    }
+    assert.equal(fn({ [section]: sample }), true, name);
+    assert.equal(fn({ [section]: { ...noThinking, thinking: false } }), true, name);
+  }
+});
+
+test('網頁／反白思考開關：renderWebpage()／renderSelection() 依伺服器有沒有這個鍵藏／顯那一列，並畫上目前的值', () => {
+  function renderWp(webpage) {
+    const nodes = {};
+    const switches = {};
+    const env = {
+      tk: tkId, state: { settings: { ...config.toPublicSettings(config.defaultConfig()), webpage }, page: 'general' },
+      $: (id) => (nodes[id] ||= { id, hidden: true }),
+      hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      mdl: (s) => (s && s.models) || {},
+      setSwitch: (btn, on) => { switches[btn.id] = on; },
+      syncNumber() {}, route() {},
+      ddScope: { setValue() {} }, ddSide: { setValue() {} },
+      renderSelection() {},
+    };
+    run({ fns: [...NEW_FNS, 'renderWebpage'], vars: NEW_TABLES, env }, 'renderWebpage()');
+    return { nodes, switches };
+  }
+  function renderSel(selection) {
+    const nodes = {};
+    const switches = {};
+    const env = {
+      state: { settings: { general: {}, selection }, page: 'selection' },
+      $: (id) => (nodes[id] ||= { id, hidden: true }),
+      setSwitch: (btn, on) => { switches[btn.id] = on; },
+      route() {},
+      selTriggerButtons: fakeRadios(TRIGGER_VALUES()),
+    };
+    run({ fns: [...SEL_FNS, 'renderSelTrigger', 'renderSelection'], vars: ['SEL_SWITCHES'], env }, 'renderSelection()');
+    return { nodes, switches };
+  }
+  for (const [render, row, sw, sample, other] of [
+    [renderWp, 'row-wp-thinking', 'sw-wp-thinking', SAMPLE_WEBPAGE, 'sw-wp-bottom'],
+    [renderSel, 'row-sel-thinking', 'sw-sel-thinking', SEL_SAMPLE, 'sw-sel-same-lang'],
+  ]) {
+    const { thinking, ...noThinking } = sample; // eslint-disable-line no-unused-vars
+    let r = render(noThinking);
+    assert.equal(r.nodes[row].hidden, true, `${row}：舊伺服器有區塊但沒有 thinking → 藏起來、不丟例外`);
+    assert.equal(r.switches[other], true, '既有開關照畫');
+    r = render({ ...noThinking, thinking: 'yes' });
+    assert.equal(r.nodes[row].hidden, true, row);
+    r = render({ ...noThinking, thinking: false });
+    assert.equal(r.nodes[row].hidden, false, row);
+    assert.equal(r.switches[sw], false, sw);
+    r = render(sample);
+    assert.equal(r.nodes[row].hidden, false, row);
+    assert.equal(r.switches[sw], true, sw);
+  }
+});
+
+test('網頁／反白思考開關：三語文案寫明預設關、開著照 Claude 的預設、會變慢較易逾時（可到伺服器分頁調）、各有快取、切換後重新整理；不宣稱品質、不寫術語／倍數／秒數', () => {
+  const want = {
+    'zh-TW': [/關（預設）/, /照 Claude 的預設/, /通常/, /變慢/, /逾時/, /「伺服器」分頁/, /各有自己的快取/, /重新整理網頁/],
+    en: [/Off \(default\)/, /Claude's default/, /usually/, /slower/, /time out/, /Server tab/, /own cache/, /reload the web page/],
+    ja: [/オフ（既定）/, /Claude の既定/, /通常/, /遅く/, /タイムアウト/, /「サーバー」タブ/, /キャッシュは別々/, /再読み込み/],
+  };
+  const serverTab = { 'zh-TW': '伺服器', en: 'Server', ja: 'サーバー' };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    assert.equal(d['nav.server'], serverTab[lang], `${lang} 說明裡提到的分頁名稱要與側欄一致`);
+    for (const p of ['webpage', 'sel']) {
+      for (const k of [`${p}.thinkingTitle`, `${p}.thinkingDesc`]) {
+        assert.ok(typeof d[k] === 'string' && d[k].trim(), `${lang} 缺 ${k}`);
+        assert.doesNotMatch(d[k], /token|MAX_THINKING|extended thinking|\d/i, `${lang} ${k} 不寫術語、倍數、秒數`);
+        assert.doesNotMatch(d[k], /品質|更好|較好|更準|quality|better|accura|品質|精度|より良/i, `${lang} ${k} 不宣稱品質較好`);
+        assert.deepEqual(placeholders(d[k]), [], `${lang} ${k} 沒有佔位符`);
+      }
+      for (const re of want[lang]) assert.match(d[`${p}.thinkingDesc`], re, `${lang} ${p}.thinkingDesc`);
+    }
+    for (const section of ['webpage', 'selection']) {
+      for (const k of [`field.${section}.thinking`, `detail.${section}.thinking`]) assert.ok(typeof d[k] === 'string' && d[k].trim(), `${lang} 缺 ${k}`);
+    }
+    assert.equal(d['detail.webpage.thinking'], d['detail.webpage.continuous'], `${lang} 布林欄位的驗證明細與同區一致`);
+    assert.equal(d['detail.selection.thinking'], d['detail.selection.translateSameLang'], `${lang} 布林欄位的驗證明細與同區一致`);
+  }
+  const env = { I18N, uiLang: 'zh-TW', hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
+  const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
+  assert.equal(formatDetail({ path: 'webpage.thinking', message: 'x' }), `${I18N['zh-TW']['field.webpage.thinking']}：必須是布林值（true 或 false）`);
+  assert.equal(formatDetail({ path: 'selection.thinking', message: 'x' }), `${I18N['zh-TW']['field.selection.thinking']}：必須是布林值（true 或 false）`);
 });

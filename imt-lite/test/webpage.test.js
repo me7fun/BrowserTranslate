@@ -854,3 +854,109 @@ test('假 claude＋真 runClaudeJson：兩次都回空白譯文 → 整批 SCHEM
   assert.equal(launches().length, 2);
   assert.equal(deps.cache.sets.length, 0, '沒有寫入任何快取');
 });
+
+// ---------------------------------------------------------------------------
+// 網頁翻譯的思考開關 webpage.thinking：關著（預設）要求不思考、段落快取鍵與加開關之前逐字相同；
+// 開著不干預（照 claude -p 的預設）、另用一把鍵（與字幕的 subtitles.thinking 預設相反）
+// ---------------------------------------------------------------------------
+
+const wpWithThinking = (v) => makeSettings({ webpage: { ...defaultConfig().webpage, thinking: v } });
+const wpWithoutThinkingKey = () => {
+  const webpage = { ...defaultConfig().webpage };
+  delete webpage.thinking;
+  return makeSettings({ webpage });
+};
+// 獨立寫出、不經 paragraphKey：加開關之前的段落快取鍵
+const legacyParagraphKey = (model, text, targetLang = 'zh-TW') => makeKey({
+  task: 'webpage', model, promptVersion: 'webpage-v1', input: { targetLang, text },
+});
+const thinkingParagraphKey = (model, text, targetLang = 'zh-TW') => makeKey({
+  task: 'webpage', model, promptVersion: 'webpage-v1', input: { targetLang, text, thinking: true },
+});
+const recordingRunner = (runs) => async (opts) => { runs.push(opts); return okResult(opts.prompt); };
+
+test('webpage.thinking：關著（預設）或設定沒有這個鍵 → 段落快取鍵與加開關之前逐字相同（既有快取不失效）；子行程帶 MAX_THINKING_TOKENS=0', async () => {
+  assert.equal(defaultConfig().webpage.thinking, false);
+  for (const settings of [makeSettings(), wpWithThinking(false), wpWithoutThinkingKey()]) {
+    const cache = memCache();
+    const runs = [];
+    const { deps } = makeDeps({ cache, store: { get: () => settings }, runClaude: recordingRunner(runs) });
+    const r = await translateWebpage(body('Alpha', 'Beta'), deps).promise;
+    assert.equal(r.cached, false);
+    const want = ['Alpha', 'Beta'].map((t) => legacyParagraphKey(settings.models.webpage, t));
+    assert.deepEqual([...new Set(cache.gets)].sort(), [...want].sort(), '讀的是舊鍵');
+    assert.deepEqual(cache.sets.map((s) => s.k).sort(), [...want].sort(), '寫的是舊鍵');
+    assert.equal(runs.length, 1);
+    assert.deepEqual(runs[0].env, { MAX_THINKING_TOKENS: '0' });
+  }
+  // 直接呼叫 paragraphKey：省略與 false 都等於舊鍵；只有 true 會換鍵
+  assert.equal(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'Alpha' }), legacyParagraphKey('haiku', 'Alpha'));
+  assert.equal(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'Alpha', thinking: false }), legacyParagraphKey('haiku', 'Alpha'));
+  assert.equal(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'Alpha', thinking: 'true' }), legacyParagraphKey('haiku', 'Alpha'), '不是 true 一律當關著');
+  assert.equal(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'Alpha', thinking: true }), thinkingParagraphKey('haiku', 'Alpha'));
+  assert.notEqual(thinkingParagraphKey('haiku', 'Alpha'), legacyParagraphKey('haiku', 'Alpha'));
+});
+
+test('webpage.thinking：開著 → 不設 env（不干預）；呼叫端自己帶的 env 原樣保留、不改動；其他參數（jsonSchema 等）照舊', async () => {
+  const runs = [];
+  const { deps } = makeDeps({ runClaude: recordingRunner(runs), store: { get: () => wpWithThinking(true) } });
+  await translateWebpage(body('Hello'), deps).promise;
+  assert.equal(Object.prototype.hasOwnProperty.call(runs[0], 'env'), false, '沒帶 claudeOptions.env 時不設 env');
+  assert.ok(runs[0].jsonSchema, '仍帶 jsonSchema');
+  assert.equal(runs[0].model, 'haiku');
+
+  const callerEnv = Object.freeze({ FOO: '1', MAX_THINKING_TOKENS: '5000' });
+  const claudeOptions = { env: callerEnv, track: 'TRACK' };
+  const { deps: deps2 } = makeDeps({ runClaude: recordingRunner(runs), store: { get: () => wpWithThinking(true) }, claudeOptions });
+  await translateWebpage(body('World'), deps2).promise;
+  assert.equal(runs[1].env, callerEnv, '呼叫端的 env 原樣傳下去（連它自己的 MAX_THINKING_TOKENS 也不動）');
+  assert.equal(runs[1].track, 'TRACK');
+  assert.equal(claudeOptions.env, callerEnv);
+});
+
+test('webpage.thinking：切到開 → 另一把鍵、重翻；開著再翻命中；切回關 → 命中原本的快取、不再呼叫 claude', async () => {
+  let settings = makeSettings();
+  const cache = memCache();
+  const runs = [];
+  const { deps } = makeDeps({ cache, store: { get: () => settings }, runClaude: recordingRunner(runs) });
+  const run = () => translateWebpage(body('Alpha'), deps).promise;
+
+  const r1 = await run();
+  settings = wpWithThinking(true);
+  const r2 = await run();
+  const r3 = await run();
+  settings = wpWithThinking(false);
+  const r4 = await run();
+
+  assert.deepEqual(cache.sets.map((s) => s.k), [legacyParagraphKey('haiku', 'Alpha'), thinkingParagraphKey('haiku', 'Alpha')]);
+  assert.deepEqual([r1.cached, r2.cached, r3.cached, r4.cached], [false, false, true, true]);
+  assert.equal(runs.length, 2, '關著 1 次＋開著 1 次');
+  assert.equal(runs[0].env.MAX_THINKING_TOKENS, '0');
+  assert.equal(Object.prototype.hasOwnProperty.call(runs[1], 'env'), false);
+});
+
+test('webpage.thinking：A（關著）執行中把開關打開 → 同段落的 B 不共用、各呼叫一次、各寫各的鍵；B 排隊中再切回關，B 仍照送出時的設定（開著）', T, async () => {
+  let settings = makeSettings();
+  const cache = memCache();
+  const r = controlledRunner();
+  const { deps, logs } = makeDeps({ cache, runClaude: r.runClaude, store: { get: () => settings } });
+  const a = translateWebpage(body('Same'), deps);
+  await until(() => r.calls.length === 1, 'A 開始執行');
+  settings = wpWithThinking(true);
+  const b = translateWebpage(body('Same'), deps);
+  await until(() => deps.queue.getStats().pending === 1, 'B 自己排隊');
+  assert.equal(hasLog(logs, SHARED_RE), false, '不同模式不共用');
+  settings = wpWithThinking(false); // B 排隊中又切回關
+  r.calls[0].resolve();
+  const ra = await a.promise;
+  await until(() => r.calls.length === 2, 'B 開始執行');
+  r.calls[1].resolve();
+  const rb = await b.promise;
+  await flush();
+  assert.equal(ra.cached, false);
+  assert.equal(rb.cached, false);
+  assert.equal(r.calls[0].opts.env.MAX_THINKING_TOKENS, '0');
+  assert.equal(Object.prototype.hasOwnProperty.call(r.calls[1].opts, 'env'), false, '用 B 送出當下的設定快照');
+  assert.deepEqual(cache.sets.map((s) => s.k), [legacyParagraphKey('haiku', 'Same'), thinkingParagraphKey('haiku', 'Same')]);
+  assert.equal(deps.history.list().length, 2);
+});

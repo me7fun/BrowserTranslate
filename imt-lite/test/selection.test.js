@@ -850,3 +850,120 @@ for (const [mode, code] of LEAK_CASES) {
     assert.ok(logs.info.some((l) => new RegExp(`反白翻譯 task=selection model=haiku chars=${text.length} hasContext=true durationMs=\\d+ result=${code}`).test(l)));
   });
 }
+
+// ---------------------------------------------------------------------------
+// 反白翻譯的思考開關 selection.thinking：關著（預設）要求不思考、快取鍵與加開關之前逐字相同；
+// 開著不干預（照 claude -p 的預設）、另用一把鍵（與字幕的 subtitles.thinking 預設相反）
+// ---------------------------------------------------------------------------
+
+const selWithThinking = (v) => makeSettings({ selection: { ...defaultConfig().selection, thinking: v } });
+const selWithoutThinkingKey = () => {
+  const selection = { ...defaultConfig().selection };
+  delete selection.thinking;
+  return makeSettings({ selection });
+};
+const sha256 = (s) => require('node:crypto').createHash('sha256').update(s, 'utf8').digest('hex');
+// 獨立寫出、不經 selectionCacheKey：加開關之前的快取鍵（沒有 context 時沒有 contextHash 這一項）
+const legacySelKey = (text, context = null, model = 'haiku') => makeKey({
+  task: 'selection', model, promptVersion: 'selection-v1',
+  input: context ? { targetLang: 'zh-TW', text, contextHash: sha256(context) } : { targetLang: 'zh-TW', text },
+});
+const thinkingSelKey = (text, context = null, model = 'haiku') => makeKey({
+  task: 'selection', model, promptVersion: 'selection-v1',
+  input: context ? { targetLang: 'zh-TW', text, contextHash: sha256(context), thinking: true } : { targetLang: 'zh-TW', text, thinking: true },
+});
+const selRecordingRunner = (runs) => async (opts) => { runs.push(opts); return okResult(opts.prompt); };
+
+test('selection.thinking：關著（預設）或設定沒有這個鍵 → 快取鍵與加開關之前逐字相同（有／沒有 context 都是，既有快取不失效）；子行程帶 MAX_THINKING_TOKENS=0', async () => {
+  assert.equal(defaultConfig().selection.thinking, false);
+  for (const settings of [makeSettings(), selWithThinking(false), selWithoutThinkingKey()]) {
+    for (const context of [null, 'An apple a day.']) {
+      const cache = memCache();
+      const runs = [];
+      const { deps } = makeDeps({ cache, settings, runClaude: selRecordingRunner(runs) });
+      const r = await translateSelection({ text: 'apple', context }, deps).promise;
+      assert.equal(r.cached, false);
+      const want = legacySelKey('apple', context, settings.models.selection);
+      assert.deepEqual(cache.gets, [want], '讀的是舊鍵');
+      assert.deepEqual(cache.sets.map((s) => s.k), [want], '寫的是舊鍵');
+      assert.equal(runs.length, 1);
+      assert.deepEqual(runs[0].env, { MAX_THINKING_TOKENS: '0' });
+    }
+  }
+  // 直接呼叫 selectionCacheKey：省略與 false 都等於舊鍵；只有 true 會換鍵
+  const base = { model: 'haiku', targetLang: 'zh-TW', text: 'apple', context: 'An apple a day.' };
+  assert.equal(selectionCacheKey(base), legacySelKey('apple', 'An apple a day.'));
+  assert.equal(selectionCacheKey({ ...base, thinking: false }), legacySelKey('apple', 'An apple a day.'));
+  assert.equal(selectionCacheKey({ ...base, thinking: 1 }), legacySelKey('apple', 'An apple a day.'), '不是 true 一律當關著');
+  assert.equal(selectionCacheKey({ ...base, thinking: true }), thinkingSelKey('apple', 'An apple a day.'));
+  assert.equal(selectionCacheKey({ ...base, context: null, thinking: true }), thinkingSelKey('apple'));
+  assert.notEqual(thinkingSelKey('apple'), legacySelKey('apple'));
+});
+
+test('selection.thinking：開著 → 不設 env（不干預）、仍不傳 jsonSchema；呼叫端自己帶的 env 原樣保留、不改動', async () => {
+  const runs = [];
+  const { deps } = makeDeps({ settings: selWithThinking(true), runClaude: selRecordingRunner(runs) });
+  await translateSelection({ text: 'apple' }, deps).promise;
+  assert.equal(Object.prototype.hasOwnProperty.call(runs[0], 'env'), false, '沒帶 claudeOptions.env 時不設 env');
+  assert.equal(Object.prototype.hasOwnProperty.call(runs[0], 'jsonSchema'), false, '刻意不傳 jsonSchema 照舊');
+  assert.equal(runs[0].model, 'haiku');
+
+  const callerEnv = Object.freeze({ FOO: '1', MAX_THINKING_TOKENS: '5000' });
+  const claudeOptions = { env: callerEnv, track: 'TRACK' };
+  const { deps: deps2 } = makeDeps({ settings: selWithThinking(true), runClaude: selRecordingRunner(runs), claudeOptions });
+  await translateSelection({ text: 'banana' }, deps2).promise;
+  assert.equal(runs[1].env, callerEnv, '呼叫端的 env 原樣傳下去（連它自己的 MAX_THINKING_TOKENS 也不動）');
+  assert.equal(runs[1].track, 'TRACK');
+  assert.equal(claudeOptions.env, callerEnv);
+});
+
+test('selection.thinking：切到開 → 另一把鍵、重翻；開著再翻命中；切回關 → 命中原本的快取、不再呼叫 claude', async () => {
+  let settings = makeSettings();
+  const cache = memCache();
+  const runs = [];
+  const { deps } = makeDeps({ cache, store: { get: () => settings }, runClaude: selRecordingRunner(runs) });
+  const req = { text: 'apple', context: 'An apple a day.' };
+  const run = () => translateSelection(req, deps).promise;
+
+  const r1 = await run();
+  settings = selWithThinking(true);
+  const r2 = await run();
+  const r3 = await run();
+  settings = selWithThinking(false);
+  const r4 = await run();
+
+  assert.deepEqual(cache.sets.map((s) => s.k), [legacySelKey('apple', req.context), thinkingSelKey('apple', req.context)]);
+  assert.deepEqual([r1.cached, r2.cached, r3.cached, r4.cached], [false, false, true, true]);
+  assert.equal(runs.length, 2, '關著 1 次＋開著 1 次');
+  assert.equal(runs[0].env.MAX_THINKING_TOKENS, '0');
+  assert.equal(Object.prototype.hasOwnProperty.call(runs[1], 'env'), false);
+});
+
+test('selection.thinking：A（關著）排隊中把開關打開 → 同輸入的 B 不共用、各呼叫一次、各寫各的鍵；B 排隊中再切回關，B 仍照送出時的設定（開著）', T, async () => {
+  let settings = makeSettings();
+  const cache = memCache();
+  const r = controlledRunner();
+  const queue = new TaskQueue({ maxConcurrency: 1, maxPending: 20 });
+  const { deps, logs } = makeDeps({ cache, queue, runClaude: r.runClaude, store: { get: () => settings } });
+  const blocker = occupy(queue, { normal: 1, urgent: 1 }); // 佔滿一般名額與臨時名額：A、B 都得排隊，才看得出 B 排隊期間切換設定的效果
+  const a = translateSelection({ text: 'apple' }, deps);
+  await until(() => queue.getStats().pending === 1, 'A 排隊');
+  settings = selWithThinking(true);
+  const b = translateSelection({ text: 'apple' }, deps);
+  await until(() => queue.getStats().pending === 2, 'B 自己排隊');
+  assert.equal(hasLog(logs, SHARED_RE), false, '不同模式不共用');
+  settings = selWithThinking(false); // B 排隊中又切回關
+  await blocker.release();
+  await until(() => r.calls.length >= 1, 'A 開始執行');
+  r.calls[0].resolve();
+  await until(() => r.calls.length === 2, 'B 開始執行');
+  r.calls[1].resolve();
+  const [ra, rb] = await Promise.all([a.promise, b.promise]);
+  await flush();
+  assert.equal(ra.cached, false);
+  assert.equal(rb.cached, false);
+  assert.equal(r.calls[0].opts.env.MAX_THINKING_TOKENS, '0');
+  assert.equal(Object.prototype.hasOwnProperty.call(r.calls[1].opts, 'env'), false, '用 B 送出當下的設定快照');
+  assert.deepEqual(cache.sets.map((s) => s.k), [legacySelKey('apple'), thinkingSelKey('apple')]);
+  assert.equal(deps.history.list().length, 2);
+});

@@ -310,6 +310,11 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
       uiLangs: ['zh-TW', 'en', 'ja'], userscriptVersion: TEST_SCRIPT_VERSION,
     });
     assert.deepEqual(r.json.settings.subtitles, defaultConfig().subtitles);
+    // 網頁與反白的思考開關：預設關，公開設定看得到（設定頁靠它決定要不要顯示開關）
+    assert.deepEqual(r.json.settings.webpage, defaultConfig().webpage);
+    assert.deepEqual(r.json.settings.selection, defaultConfig().selection);
+    assert.equal(r.json.settings.webpage.thinking, false);
+    assert.equal(r.json.settings.selection.thinking, false);
   });
 
   await t.test('PUT /api/settings：驗證失敗 400 附明細且檔案不變；不認得的欄位 400；token／claude 忽略', async () => {
@@ -707,6 +712,33 @@ test('subtitles 設定：PUT 巢狀部分更新只改送來的欄位、color 存
     { path: 'subtitles.translation.font', message: '不認得的欄位' },
   ]);
   assert.deepEqual(fs.readFileSync(s.configPath), before, '非法值不改 config.json');
+});
+
+test('webpage.thinking／selection.thinking：PUT 往返寫入磁碟、GET 反映新值；非布林 400 附正確路徑且檔案不變', async (t) => {
+  const s = await startServer(t);
+  for (const section of ['webpage', 'selection']) {
+    const defaults = defaultConfig()[section];
+    const g0 = await s.req({ path: '/api/settings', headers: s.auth() });
+    assert.equal(g0.json.settings[section].thinking, false, section);
+
+    for (const v of [true, false]) {
+      const p = await s.req({ method: 'PUT', path: '/api/settings', headers: s.sameOrigin(), body: { [section]: { thinking: v } } });
+      assert.equal(p.status, 200, p.text);
+      assert.deepEqual(p.json.settings[section], { ...defaults, thinking: v }, `${section}=${v}：只改送來的欄位`);
+      assert.equal(JSON.parse(fs.readFileSync(s.configPath, 'utf8'))[section].thinking, v);
+      const g = await s.req({ path: '/api/settings', headers: s.auth() });
+      assert.equal(g.json.settings[section].thinking, v);
+    }
+
+    const before = fs.readFileSync(s.configPath);
+    for (const bad of ['true', 1, null]) {
+      const r = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { [section]: { thinking: bad } } });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+      assert.equal(r.json.error.code, 'INVALID_SETTINGS');
+      assert.deepEqual(r.json.error.details, [{ path: `${section}.thinking`, message: '必須是布林值（true 或 false）' }]);
+    }
+    assert.deepEqual(fs.readFileSync(s.configPath), before, '非法值不改 config.json');
+  }
 });
 
 test('翻譯 context：不合法 400；有前文時提示詞多一段前文、快取鍵不同；空陣列與沒帶共用快取', async (t) => {
