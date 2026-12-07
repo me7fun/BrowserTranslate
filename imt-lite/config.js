@@ -11,7 +11,9 @@ const TARGET_LANGS = Object.freeze(['zh-TW', 'zh-CN', 'en', 'ja', 'ko']);
 const THEMES = Object.freeze(['auto', 'light', 'dark']);
 const DISPLAY_MODES = Object.freeze(['dual', 'translation']);
 const TRANSLATION_ORDERS = Object.freeze(['translation-first', 'source-first']);
-const TASKS = Object.freeze(['subtitles', 'image', 'live']);
+const TASKS = Object.freeze(['webpage', 'subtitles', 'image', 'live']);
+const WEBPAGE_SCOPES = Object.freeze(['main', 'main-and-sidebar', 'all']);
+const BALL_SIDES = Object.freeze(['left', 'right']);
 const UI_LANGS = Object.freeze(['zh-TW', 'en', 'ja']); // 設定頁的介面語言
 
 // config.json 的預設內容（token 於建檔時另外產生）
@@ -23,8 +25,8 @@ function defaultConfig() {
     // 字幕「交件／取件」端點的總開關（只在 config.json 或 PUT /api/settings 改，設定頁不顯示）。
     // false 時兩個端點回 404，新腳本自動退回同步送法。
     ticketMode: false,
-    timeouts: { subtitles: 180, image: 120, live: 60 },
-    models: { subtitles: 'sonnet', image: 'opus', live: 'haiku' },
+    timeouts: { webpage: 60, subtitles: 180, image: 120, live: 60 },
+    models: { webpage: 'haiku', subtitles: 'sonnet', image: 'opus', live: 'haiku' },
     general: {
       targetLang: 'zh-TW',
       uiLang: 'zh-TW',
@@ -41,6 +43,21 @@ function defaultConfig() {
       bottomPercent: 10,
       translation: { fontPercent: 100, color: '#ffffff', bgOpacity: 60 },
       source: { fontPercent: 80, color: '#d0d0d0', bgOpacity: 60 },
+    },
+    // 網頁文字翻譯（懸浮球觸發）
+    webpage: {
+      scope: 'main',             // 翻譯範圍：main（主要內容）｜main-and-sidebar｜all
+      continuous: true,          // 觸發後同網站換頁自動接著翻
+      autoTranslate: false,      // 總是自動翻譯
+      minChars: 2,               // 短於這個字元數的段落不翻
+      immediateChars: 4999,      // 一開始就翻（不等捲動）的頁首字元額度
+      translateToBottom: false,  // 進入翻譯後不等捲動、一路翻到底
+    },
+    floatingBall: {
+      enabled: true,
+      side: 'right',             // left｜right
+      opacity: 85,               // 平時的不透明度（%），下限 10 避免找不到
+      hiddenSites: [],           // 不顯示懸浮球的網站（快捷鍵仍可用）
     },
     claude: { command: 'auto', argsPrefix: [] },
     // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設關；
@@ -126,6 +143,34 @@ function checkSubtitleStyle(errors, prefix, obj) {
   checkInt(errors, `${prefix}.bgOpacity`, obj.bgOpacity, 0, 100);
 }
 
+// 網站清單（general.disabledSites、floatingBall.hiddenSites 共用）：每筆去頭尾空白後非空、
+// 不超過 256 字元，去重後最多 500 筆。陣列本身合法時回傳正規化後的清單（個別項目有錯也回傳，
+// 錯誤已記進 errors、整份設定不會被採用）；不是陣列回 null。
+function checkSiteList(errors, pathStr, list) {
+  if (!Array.isArray(list)) {
+    errors.push({ path: pathStr, message: '必須是字串陣列' });
+    return null;
+  }
+  const seen = new Set();
+  const sites = [];
+  list.forEach((s, i) => {
+    if (typeof s !== 'string' || s.trim() === '') {
+      errors.push({ path: `${pathStr}[${i}]`, message: '必須是非空字串' });
+      return;
+    }
+    const t = s.trim();
+    if (t.length > 256) {
+      errors.push({ path: `${pathStr}[${i}]`, message: '長度不可超過 256 個字元' });
+      return;
+    }
+    if (!seen.has(t)) { seen.add(t); sites.push(t); }
+  });
+  if (sites.length > 500) {
+    errors.push({ path: pathStr, message: '最多 500 筆' });
+  }
+  return sites;
+}
+
 // 驗證完整設定（含 claude 區塊）。回傳 { errors, value }，value 為正規化後的設定。
 function validateSettings(input) {
   const errors = [];
@@ -166,28 +211,31 @@ function validateSettings(input) {
     if (typeof g.learningMode !== 'boolean') {
       errors.push({ path: 'general.learningMode', message: '必須是布林值（true 或 false）' });
     }
-    if (!Array.isArray(g.disabledSites)) {
-      errors.push({ path: 'general.disabledSites', message: '必須是字串陣列' });
-    } else {
-      const seen = new Set();
-      const sites = [];
-      g.disabledSites.forEach((s, i) => {
-        if (typeof s !== 'string' || s.trim() === '') {
-          errors.push({ path: `general.disabledSites[${i}]`, message: '必須是非空字串' });
-          return;
-        }
-        const t = s.trim();
-        if (t.length > 256) {
-          errors.push({ path: `general.disabledSites[${i}]`, message: '長度不可超過 256 個字元' });
-          return;
-        }
-        if (!seen.has(t)) { seen.add(t); sites.push(t); }
-      });
-      if (sites.length > 500) {
-        errors.push({ path: 'general.disabledSites', message: '最多 500 筆' });
-      }
-      g.disabledSites = sites;
-    }
+    const sites = checkSiteList(errors, 'general.disabledSites', g.disabledSites);
+    if (sites) g.disabledSites = sites;
+  }
+
+  const wp = value.webpage;
+  if (!isPlainObject(wp)) {
+    errors.push({ path: 'webpage', message: '必須是物件' });
+  } else {
+    checkEnum(errors, 'webpage.scope', wp.scope, WEBPAGE_SCOPES);
+    checkBool(errors, 'webpage.continuous', wp.continuous);
+    checkBool(errors, 'webpage.autoTranslate', wp.autoTranslate);
+    checkInt(errors, 'webpage.minChars', wp.minChars, 1, 200);
+    checkInt(errors, 'webpage.immediateChars', wp.immediateChars, 0, 50000);
+    checkBool(errors, 'webpage.translateToBottom', wp.translateToBottom);
+  }
+
+  const ball = value.floatingBall;
+  if (!isPlainObject(ball)) {
+    errors.push({ path: 'floatingBall', message: '必須是物件' });
+  } else {
+    checkBool(errors, 'floatingBall.enabled', ball.enabled);
+    checkEnum(errors, 'floatingBall.side', ball.side, BALL_SIDES);
+    checkInt(errors, 'floatingBall.opacity', ball.opacity, 10, 100);
+    const hidden = checkSiteList(errors, 'floatingBall.hiddenSites', ball.hiddenSites);
+    if (hidden) ball.hiddenSites = hidden;
   }
 
   const sub = value.subtitles;
@@ -379,6 +427,8 @@ module.exports = {
   DISPLAY_MODES,
   TRANSLATION_ORDERS,
   TASKS,
+  WEBPAGE_SCOPES,
+  BALL_SIDES,
   UI_LANGS,
   ConfigError,
   defaultConfig,

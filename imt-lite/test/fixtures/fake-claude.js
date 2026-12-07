@@ -6,7 +6,8 @@
 //   FAKE_CLAUDE_VERSION_FAIL =1 時 --version 以結束碼 1 失敗
 //   FAKE_CLAUDE_INIT         stream-json 模式：JSON 覆寫 init 欄位；'none' 永不輸出 init；'exit' 直接結束
 //   FAKE_CLAUDE_MODE         json 模式：ok｜bad-once｜bad-always｜schema-once｜schema-always｜fence｜
-//                            exit-error｜is-error｜bad-envelope｜huge｜hang
+//                            exit-error｜is-error｜bad-envelope｜huge｜hang｜
+//                            leak-stderr｜leak-result｜leak-json｜leak-envelope（見下方「外流測試」）
 //   FAKE_CLAUDE_DELAY_MS     回覆前先等多久
 //   FAKE_CLAUDE_HOLD_FILE    回覆前等這個檔案出現（測排隊用）
 //   FAKE_CLAUDE_PIDFILE      hang 模式把孫行程 pid 寫到這裡
@@ -16,6 +17,13 @@
 // 對照表請求的正常輸出：每個名字一筆，target = 「名」＋名字（去掉括號）。
 // 字幕請求的使用者訊息帶 <glossary> 區塊時，行首的括號標記保留括號、內容故意寫成「模:原名」
 // （讓測試看得出伺服器有照表換掉）；沒有 <glossary> 時行為與以前完全相同。
+// 網頁翻譯請求（<input> 的 JSON 有 items 陣列、沒有 cues／speakers）：正常輸出每段 text = 「譯:」＋原文，
+// id 原樣；schema 模式的錯誤輸出改 id。
+//   網頁專用模式（其他請求照 ok 回）：empty-once／blank-once＝第一次把第一段譯文換成空字串／只有空白，
+//   重試時正常；empty-always＝每次都把第一段譯文換成空字串。
+// 外流測試（任何請求都適用）：把輸入的第一段文字（items／cues／speakers 的第一筆）放在輸出最前面——
+//   leak-stderr：寫到 stderr 後以結束碼 2 結束；leak-result：is_error 外殼的 result；
+//   leak-json：result 是以它開頭的非 JSON（兩次都是）；leak-envelope：stdout 直接輸出、不是外殼。
 // 所有「掛著」的情況最多活 60 秒，避免測試失敗時留下行程。
 
 const fs = require('node:fs');
@@ -76,6 +84,20 @@ function parseInput(prompt) {
 
 function parseCues(prompt) {
   return parseInput(prompt).cues || [];
+}
+
+function isWebpageRequest(prompt) {
+  const input = parseInput(prompt);
+  return Array.isArray(input.items) && !('cues' in input) && !('speakers' in input);
+}
+
+// 外流測試用：輸入的第一段文字
+function firstInputText(prompt) {
+  const input = parseInput(prompt);
+  const list = input.items || input.cues || input.speakers || [];
+  const first = list[0];
+  if (typeof first === 'string') return first;
+  return first && typeof first.text === 'string' ? first.text : '';
 }
 
 function isGlossaryRequest(prompt) {
@@ -141,7 +163,8 @@ async function main() {
   const prompt = await readStdin();
   const glossaryReq = isGlossaryRequest(prompt);
   const mode = glossaryReq ? glossaryMode() : (env.FAKE_CLAUDE_MODE || 'ok');
-  logLaunch({ kind: 'json', mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}) });
+  const webpageReq = !glossaryReq && isWebpageRequest(prompt);
+  logLaunch({ kind: 'json', mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}) });
 
   if (mode === 'hang') {
     const grand = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${MAX_LIFE_MS})`], { stdio: 'ignore', windowsHide: true });
@@ -157,10 +180,18 @@ async function main() {
   const useStructured = argv.includes('--json-schema');
   let good;
   let wrongIds;
+  let emptyFirst = null;
+  let blankFirst = null;
   if (glossaryReq) {
     const speakers = parseInput(prompt).speakers;
     good = { entries: speakers.map((s) => ({ source: s, target: `名${String(s).replace(/[（）()]/g, '')}` })) };
     wrongIds = { entries: good.entries.slice(1) }; // 少一筆
+  } else if (webpageReq) {
+    const items = parseInput(prompt).items;
+    good = { items: items.map((it) => ({ id: it.id, text: `譯:${it.text}` })) };
+    wrongIds = { items: items.map((it, i) => ({ id: `${it.id}-x${i}`, text: 'x' })) };
+    emptyFirst = { items: good.items.map((it, i) => (i === 0 ? { id: it.id, text: '' } : it)) };
+    blankFirst = { items: good.items.map((it, i) => (i === 0 ? { id: it.id, text: ' \n\t ' } : it)) };
   } else {
     const cues = parseCues(prompt);
     const hasGlossary = /\n<glossary>\r?\n/.test(prompt);
@@ -178,10 +209,17 @@ async function main() {
     case 'bad-always': process.stdout.write(envelope({ result: '還是不是 JSON' })); break;
     case 'schema-once': respondData(isRetry ? good : wrongIds); break;
     case 'schema-always': respondData(wrongIds); break;
+    case 'empty-once': respondData(isRetry || !emptyFirst ? good : emptyFirst); break;
+    case 'blank-once': respondData(isRetry || !blankFirst ? good : blankFirst); break;
+    case 'empty-always': respondData(emptyFirst || good); break;
     case 'fence': process.stdout.write(envelope({ result: '```json\n' + JSON.stringify(good) + '\n```' })); break;
     case 'exit-error': process.stderr.write('fake: something broke\n'); process.exit(2); break;
     case 'is-error': process.stdout.write(envelope({ is_error: true, subtype: 'error_during_execution', result: 'fake failure' })); break;
     case 'bad-envelope': process.stdout.write('not an envelope at all'); break;
+    case 'leak-stderr': process.stderr.write(`${firstInputText(prompt)} fake stderr\n`); process.exit(2); break;
+    case 'leak-result': process.stdout.write(envelope({ is_error: true, subtype: 'error_during_execution', result: `${firstInputText(prompt)} fake failure` })); break;
+    case 'leak-json': process.stdout.write(envelope({ result: `${firstInputText(prompt)} 不是 JSON` })); break;
+    case 'leak-envelope': process.stdout.write(`${firstInputText(prompt)} not an envelope`); break;
     case 'huge': {
       const block = 'x'.repeat(1024 * 1024);
       for (let i = 0; i < 12; i++) process.stdout.write(block);
