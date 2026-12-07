@@ -39,6 +39,8 @@ function defaultConfig() {
     subtitles: {
       primeVideo: true,
       skipIfTargetLang: true,
+      // 字幕翻譯前要不要讓模型先思考：true＝不干預（照 claude -p 的預設）；false＝子行程帶 MAX_THINKING_TOKENS=0
+      thinking: true,
       offsetMs: 0,
       bottomPercent: 10,
       translation: { fontPercent: 100, color: '#ffffff', bgOpacity: 60 },
@@ -244,6 +246,7 @@ function validateSettings(input) {
   } else {
     checkBool(errors, 'subtitles.primeVideo', sub.primeVideo);
     checkBool(errors, 'subtitles.skipIfTargetLang', sub.skipIfTargetLang);
+    checkBool(errors, 'subtitles.thinking', sub.thinking);
     checkInt(errors, 'subtitles.offsetMs', sub.offsetMs, -10000, 10000);
     checkInt(errors, 'subtitles.bottomPercent', sub.bottomPercent, 0, 40);
     checkSubtitleStyle(errors, 'subtitles.translation', sub.translation);

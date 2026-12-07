@@ -389,6 +389,7 @@ test('userscriptAutoUpdate：sanitizePatch 放行；store.update 可切換並寫
 const SUBTITLES_DEFAULT = {
   primeVideo: true,
   skipIfTargetLang: true,
+  thinking: true,
   offsetMs: 0,
   bottomPercent: 10,
   translation: { fontPercent: 100, color: '#ffffff', bgOpacity: 60 },
@@ -450,7 +451,7 @@ test('subtitles：舊設定檔的 subtitles 值不合法 → 啟動時丟錯並�
 });
 
 test('subtitles：布林欄位只收 true／false', () => {
-  for (const key of ['primeVideo', 'skipIfTargetLang']) {
+  for (const key of ['primeVideo', 'skipIfTargetLang', 'thinking']) {
     for (const v of [true, false]) assert.deepEqual(checkOne({ [key]: v }).paths, [], `${key}=${v}`);
     for (const v of ['true', 1, 0, null, {}]) {
       const r = checkOne({ [key]: v });
@@ -540,6 +541,37 @@ test('subtitles：store.update 巢狀部分更新只改送來的欄位；非法�
   }
   assert.deepEqual(fs.readFileSync(p), beforeDisk);
   assert.deepEqual(store.get().subtitles, expected);
+});
+
+test('subtitles.thinking：舊設定檔沒有這個鍵 → 記憶體補 true、檔案不改寫；部分更新放行、寫檔；非布林拒絕且磁碟與記憶體不變', async () => {
+  const a = freshPath('subs-thinking-old');
+  const textA = JSON.stringify({ token: 'd'.repeat(64), subtitles: { primeVideo: false } });
+  fs.writeFileSync(a, textA);
+  const ra = await loadOrCreateConfig(a);
+  assert.equal(ra.config.subtitles.thinking, true);
+  assert.equal(ra.config.subtitles.primeVideo, false);
+  assert.equal(fs.readFileSync(a, 'utf8'), textA, '只補在記憶體');
+
+  const ok = sanitizePatch({ subtitles: { thinking: false } });
+  assert.deepEqual(ok.errors, []);
+  assert.deepEqual(ok.patch, { subtitles: { thinking: false } });
+
+  const { p, store } = await makeStore('subs-thinking-update');
+  await store.update({ subtitles: { thinking: false } });
+  assert.deepEqual(store.get().subtitles, { ...SUBTITLES_DEFAULT, thinking: false });
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).subtitles.thinking, false);
+  assert.equal(toPublicSettings(store.get()).subtitles.thinking, false);
+
+  const beforeDisk = fs.readFileSync(p);
+  for (const v of ['false', 0, null]) {
+    await assert.rejects(store.update({ subtitles: { thinking: v } }), (err) => {
+      assert.equal(err.code, 'INVALID_SETTINGS');
+      assert.deepEqual(err.details.map((d) => d.path), ['subtitles.thinking']);
+      return true;
+    }, JSON.stringify(v));
+  }
+  assert.deepEqual(fs.readFileSync(p), beforeDisk);
+  assert.equal(store.get().subtitles.thinking, false);
 });
 
 // ---------------------------------------------------------------------------
