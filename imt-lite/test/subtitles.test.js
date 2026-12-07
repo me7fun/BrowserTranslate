@@ -1034,3 +1034,108 @@ test('urgent／drop 欄位不影響驗證與快取鍵', async () => {
   assert.equal(r.cached, true);
   assert.deepEqual(cacheInput(validateRequest({ cues: ONE_CUE, urgent: true, drop: [] })), cacheInput(validateRequest({ cues: ONE_CUE })));
 });
+
+// ---------------------------------------------------------------------------
+// 字幕翻譯的思考開關 subtitles.thinking：開著（預設）不干預；關著要求不思考、另用一把快取鍵
+// ---------------------------------------------------------------------------
+
+const BASE_SETTINGS = Object.freeze({ ...defaultConfig(), token: 't'.repeat(64) });
+const withThinking = (v) => Object.freeze({ ...BASE_SETTINGS, subtitles: { ...BASE_SETTINGS.subtitles, thinking: v } });
+const withoutThinkingKey = () => {
+  const subtitles = { ...BASE_SETTINGS.subtitles };
+  delete subtitles.thinking;
+  return Object.freeze({ ...BASE_SETTINGS, subtitles });
+};
+// 獨立寫出、不經 cacheInput：加開關之前的快取鍵
+const legacyKey = (model) => makeKey({
+  task: 'subtitles', model, promptVersion: 'subtitles-v4',
+  input: { cues: ONE_CUE, title: null, targetLang: 'zh-TW' },
+});
+
+test('thinking：開著（預設）或設定沒有這個鍵 → 不加 env；快取鍵與加開關之前逐字相同', async () => {
+  assert.equal(defaultConfig().subtitles.thinking, true);
+  for (const settings of [BASE_SETTINGS, withThinking(true), withoutThinkingKey()]) {
+    const { deps, keys, runs } = recordingDeps();
+    deps.store = { get: () => settings };
+    const r = await translateSubtitles({ cues: ONE_CUE }, deps).promise;
+    assert.equal(r.cached, false);
+    assert.equal(keys[0], legacyKey(settings.models.subtitles), '既有快取不能失效');
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].env, undefined, '沒帶 claudeOptions.env 時不設 env');
+    assert.equal(Object.prototype.hasOwnProperty.call(runs[0], 'env'), false);
+  }
+  // 呼叫端自己帶的 env 原樣保留（連它自己的 MAX_THINKING_TOKENS 也不動）
+  const { deps, runs } = recordingDeps();
+  const callerEnv = Object.freeze({ FOO: '1', MAX_THINKING_TOKENS: '5000' });
+  deps.claudeOptions = { env: callerEnv };
+  await translateSubtitles({ cues: ONE_CUE }, deps).promise;
+  assert.equal(runs[0].env, callerEnv);
+});
+
+test('thinking：關著 → env.MAX_THINKING_TOKENS 為 "0"，保留呼叫端 env 其他鍵、覆蓋同名鍵、不改呼叫端物件', async () => {
+  const { deps, runs } = recordingDeps();
+  deps.store = { get: () => withThinking(false) };
+  await translateSubtitles({ cues: ONE_CUE }, deps).promise;
+  assert.deepEqual(runs[0].env, { MAX_THINKING_TOKENS: '0' });
+
+  const r2 = recordingDeps();
+  r2.deps.store = { get: () => withThinking(false) };
+  const callerEnv = { FOO: '1', MAX_THINKING_TOKENS: '5000' };
+  const claudeOptions = { env: callerEnv };
+  r2.deps.claudeOptions = claudeOptions;
+  await translateSubtitles({ cues: ONE_CUE }, r2.deps).promise;
+  assert.deepEqual(r2.runs[0].env, { FOO: '1', MAX_THINKING_TOKENS: '0' });
+  assert.deepEqual(callerEnv, { FOO: '1', MAX_THINKING_TOKENS: '5000' }, '呼叫端的 env 不被改');
+  assert.equal(claudeOptions.env, callerEnv);
+  assert.notEqual(r2.runs[0].env, callerEnv);
+});
+
+test('thinking：切到關 → 另一把鍵、重翻；關著再翻命中；切回開 → 命中原本的快取、不再呼叫 claude', async () => {
+  let settings = withThinking(true);
+  const { deps, keys, runs } = recordingDeps();
+  deps.store = { get: () => settings };
+  const run = () => translateSubtitles({ cues: ONE_CUE }, deps).promise;
+
+  const r1 = await run();
+  settings = withThinking(false);
+  const r2 = await run();
+  const r3 = await run();
+  settings = withThinking(true);
+  const r4 = await run();
+
+  assert.equal(keys[0], legacyKey(settings.models.subtitles));
+  assert.notEqual(keys[1], keys[0], '關著是不同的鍵');
+  assert.equal(keys[2], keys[1]);
+  assert.equal(keys[3], keys[0], '切回開著用回原本的鍵');
+  assert.deepEqual([r1.cached, r2.cached, r3.cached, r4.cached], [false, false, true, true]);
+  assert.equal(runs.length, 2, '開著 1 次＋關著 1 次');
+  assert.equal(runs[0].env, undefined);
+  assert.equal(runs[1].env.MAX_THINKING_TOKENS, '0');
+});
+
+test('thinking：A（開著）執行中把開關關掉 → 同字幕的 B 不共用、各呼叫一次、各寫各的鍵；B 排隊中再切回開，B 仍照送出時的設定不思考', T, async () => {
+  let settings = withThinking(true);
+  const cache = memCache();
+  const r = controlledRunner();
+  const { deps, logs } = makeDeps({ cache, runClaude: r.runClaude, store: { get: () => settings } });
+  const a = translateSubtitles(sameBody(), deps);
+  await until(() => r.calls.length === 1, 'A 開始執行');
+  settings = withThinking(false);
+  const b = translateSubtitles(sameBody(), deps);
+  await until(() => deps.queue.getStats().pending === 1, 'B 自己排隊');
+  assert.equal(hasLog(logs, SHARED_RE), false, '不同模式不共用');
+  settings = withThinking(true); // B 排隊中又切回開
+  r.calls[0].resolve();
+  const ra = await a.promise;
+  await until(() => r.calls.length === 2, 'B 開始執行');
+  r.calls[1].resolve();
+  const rb = await b.promise;
+  await flush();
+  assert.equal(ra.cached, false);
+  assert.equal(rb.cached, false);
+  assert.equal(r.calls[0].opts.env, undefined);
+  assert.equal(r.calls[1].opts.env.MAX_THINKING_TOKENS, '0', '用 B 送出當下的設定快照');
+  assert.equal(cache.sets.length, 2);
+  assert.notEqual(cache.sets[0], cache.sets[1]);
+  assert.equal(deps.history.list().length, 2);
+});

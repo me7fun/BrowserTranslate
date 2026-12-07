@@ -26,6 +26,8 @@ const MAX_GLOSSARY_SOURCE_LENGTH = 60;
 const MAX_GLOSSARY_TARGET_LENGTH = 80;
 const BRACKET_RE = /[（）()]/;
 const LINE_BREAK_RE = /[\r\n\u2028\u2029]/; // 與腳本端相同
+// 設定 subtitles.thinking 為 false 時給子行程的環境變數：要求模型不思考（寫法同 webpage.js）
+const THINKING_OFF_ENV = Object.freeze({ MAX_THINKING_TOKENS: '0' });
 
 const LANG_NAMES = {
   'zh-TW': '繁體中文（台灣用語）',
@@ -165,13 +167,15 @@ function validateRequest(body) {
 
 // 快取鍵的輸入：沒有前文／對照表時不放 context／glossary 鍵（undefined 會被 stableStringify 略過），
 // 所以「沒帶」與「空陣列」是同一把鍵，形狀也和加這兩個欄位之前相同。
-function cacheInput(req) {
+// thinking 同理：開著（預設）時不放鍵，鍵與加開關之前逐字相同；關著才多一個 thinking:false。
+function cacheInput(req, thinking = true) {
   return {
     cues: req.cues,
     title: req.title,
     targetLang: req.targetLang,
     context: req.context && req.context.length ? req.context : undefined,
     glossary: req.glossary && req.glossary.length ? req.glossary : undefined,
+    thinking: thinking === false ? false : undefined,
   };
 }
 
@@ -279,7 +283,7 @@ function settleEntry(inflight, entry, ok, value) {
 // 一個共用工作只跑一次：讀快取 →（沒命中且還有人在等）排隊呼叫 claude → 寫快取 → 結算。
 // 結果形狀 { data, cached, retried, durationMs }；history 只記一筆。整段不丟出、不留未處理的拒絕。
 async function runSharedJob(entry, ctx) {
-  const { req, key, model, timeoutMs, promptVersion, count, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, inflight } = ctx;
+  const { req, key, model, thinking, timeoutMs, promptVersion, count, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, inflight } = ctx;
   const t0 = Date.now();
   let recorded = false;
   const record = (row) => {
@@ -323,7 +327,7 @@ async function runSharedJob(entry, ctx) {
       try {
         // 排隊期間自檢結果可能已改變（例如 CLI 更新後重檢不通過）：啟動 claude 前再確認一次
         if (ensureIsolation) await ensureIsolation();
-        const res = await runClaude({
+        const runOpts = {
           ...claudeOptions,
           prompt: buildPrompt(req),
           model,
@@ -332,7 +336,10 @@ async function runSharedJob(entry, ctx) {
           validate,
           systemPrompt: loadSystemPrompt(),
           jsonSchema: OUTPUT_SCHEMA,
-        });
+        };
+        // 思考開關看請求送出當下的快照（與快取鍵一致），不看這裡的 store.get()；呼叫端 env 的其他鍵保留
+        if (!thinking) runOpts.env = { ...claudeOptions.env, ...THINKING_OFF_ENV };
+        const res = await runClaude(runOpts);
         const durationMs = Date.now() - start;
         const data = { cues: res.data.cues.map((c) => ({ id: String(c.id), text: c.text })) };
         try {
@@ -386,6 +393,8 @@ function translateSubtitles(body, deps, opts = {}) {
   const settings = store.get();
   const model = settings.models.subtitles;
   const timeoutMs = settings.timeouts.subtitles * 1000;
+  // 只有明確設成 false 才關（舊設定沒有這個鍵 → 照舊不干預）
+  const thinking = !(settings.subtitles && settings.subtitles.thinking === false);
   const promptVersion = PROMPT_VERSION;
   const count = req.cues.length;
 
@@ -393,8 +402,8 @@ function translateSubtitles(body, deps, opts = {}) {
     return { promise: Promise.resolve({ cues: [], cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
 
-  // 快取鍵只看快照模型、提示詞版本與輸入：同步算好
-  const key = makeKey({ task: TASK, model, promptVersion, input: cacheInput(req) });
+  // 快取鍵只看快照模型、思考開關、提示詞版本與輸入：同步算好（進行中工作表也用這把鍵，兩種模式不共用）
+  const key = makeKey({ task: TASK, model, promptVersion, input: cacheInput(req, thinking) });
   const inflight = getInflightMap(queue);
 
   let cancelled = false;
@@ -425,7 +434,7 @@ function translateSubtitles(body, deps, opts = {}) {
         entry = { key, started: false, settled: false, urgent, urgentWaiters: urgent ? 1 : 0, waiters: new Set([waiter]), job: null };
         inflight.set(key, entry);
         runSharedJob(entry, {
-          req, key, model, timeoutMs, promptVersion, count, store, cache, queue, history, log,
+          req, key, model, thinking, timeoutMs, promptVersion, count, store, cache, queue, history, log,
           ensureIsolation, runClaude, claudeOptions, inflight,
         }).catch((e) => log.warn(`[imt-lite] ${ts()} 警告：翻譯共用工作意外錯誤：${e && e.message}`));
       }

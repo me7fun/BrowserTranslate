@@ -803,6 +803,16 @@
                 <button type="button" class="imt-switch" id="sw-sub-skip" role="switch" aria-checked="false" aria-labelledby="lbl-sub-skip"></button>
               </div>
             </div>
+            <!-- 伺服器有 settings.subtitles.thinking 才顯示 -->
+            <div class="imt-row" id="row-sub-thinking" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-sub-thinking" data-i18n="sub.thinkingTitle"></div>
+                <div class="imt-row-desc" data-i18n="sub.thinkingDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-sub-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-sub-thinking"></button>
+              </div>
+            </div>
           </div>
           <div class="imt-status" id="st-sub-pv" role="status" aria-live="polite"></div>
         </section>
@@ -1228,6 +1238,8 @@
       "sub.pvEnableDesc": "需要先安裝瀏覽器腳本（見「伺服器」分頁），並在播放器打開字幕",
       "sub.skipTitle": "字幕本身已是目標語言時略過",
       "sub.skipDesc": "例如目標語言是繁體中文、字幕也是中文時，不翻譯也不疊字幕",
+      "sub.thinkingTitle": "翻譯字幕前讓模型先思考",
+      "sub.thinkingDesc": "開（預設）：照 Claude 的預設，翻譯前通常會先想一下。關：不思考，每一段會快一些，人名與語氣的一致性可能變差。兩種各有自己的快取。切換後請重新整理影片頁面，整集才會用同一種設定。",
       "sub.styleTitle": "字幕外觀",
       "sub.styleDesc": "預覽會跟著下面的設定即時變化；數字改完按 Enter 或點別的地方就會儲存。",
       "sub.previewAria": "字幕外觀預覽",
@@ -1437,6 +1449,7 @@
       "field.floatingBall": "懸浮球",
       "field.subtitles.primeVideo": "在 Prime Video 翻譯字幕",
       "field.subtitles.skipIfTargetLang": "已是目標語言時略過",
+      "field.subtitles.thinking": "翻譯字幕前先思考",
       "field.subtitles.offsetMs": "時間軸偏移",
       "field.subtitles.bottomPercent": "離底部的距離",
       "field.subtitles.translation.fontPercent": "譯文字級",
@@ -1481,6 +1494,7 @@
       "detail.floatingBall.hiddenSites[*]": "必須是非空字串，長度不可超過 256 個字元",
       "detail.subtitles.primeVideo": "必須是布林值（true 或 false）",
       "detail.subtitles.skipIfTargetLang": "必須是布林值（true 或 false）",
+      "detail.subtitles.thinking": "必須是布林值（true 或 false）",
       "detail.subtitles.offsetMs": "必須是 -10000 到 10000 之間的整數",
       "detail.subtitles.bottomPercent": "必須是 0 到 40 之間的整數",
       "detail.subtitles.translation.fontPercent": "必須是 50 到 200 之間的整數",
@@ -1596,6 +1610,8 @@
       "sub.pvEnableDesc": "Needs the browser script (see Server) and subtitles turned on in the player",
       "sub.skipTitle": "Skip when subtitles are already in the target language",
       "sub.skipDesc": "E.g. Chinese subtitles with a Traditional Chinese target aren't translated or overlaid",
+      "sub.thinkingTitle": "Let the model think before translating subtitles",
+      "sub.thinkingDesc": "On (default): leaves it to Claude's default, which usually means a moment of thought before translating. Off: no thinking, so each segment comes back a bit faster, but names and tone may be less consistent. Each mode keeps its own cache. After changing this, reload the video page so the whole episode uses the same setting.",
       "sub.styleTitle": "Subtitle appearance",
       "sub.styleDesc": "The preview updates as you edit. Numbers save when you press Enter or click elsewhere.",
       "sub.previewAria": "Subtitle appearance preview",
@@ -1805,6 +1821,7 @@
       "field.floatingBall": "Floating ball",
       "field.subtitles.primeVideo": "Translate subtitles on Prime Video",
       "field.subtitles.skipIfTargetLang": "Skip target-language subtitles",
+      "field.subtitles.thinking": "Think before translating subtitles",
       "field.subtitles.offsetMs": "Subtitle offset",
       "field.subtitles.bottomPercent": "Distance from bottom",
       "field.subtitles.translation.fontPercent": "Translation font size",
@@ -1849,6 +1866,7 @@
       "detail.floatingBall.hiddenSites[*]": "Must be non-empty and up to 256 characters",
       "detail.subtitles.primeVideo": "Must be true or false",
       "detail.subtitles.skipIfTargetLang": "Must be true or false",
+      "detail.subtitles.thinking": "Must be true or false",
       "detail.subtitles.offsetMs": "Must be a whole number from -10000 to 10000",
       "detail.subtitles.bottomPercent": "Must be a whole number from 0 to 40",
       "detail.subtitles.translation.fontPercent": "Must be a whole number from 50 to 200",
@@ -1964,6 +1982,8 @@
       "sub.pvEnableDesc": "ブラウザスクリプト（「サーバー」を参照）が必要です。プレーヤーで字幕をオンにしてください",
       "sub.skipTitle": "字幕がすでに翻訳先言語ならスキップ",
       "sub.skipDesc": "例：翻訳先が繁体字中国語で字幕も中国語のときは、翻訳も重ね表示もしません",
+      "sub.thinkingTitle": "字幕を翻訳する前にモデルに考えさせる",
+      "sub.thinkingDesc": "オン（既定）：Claude の既定の動作のままで、通常は翻訳の前に少し考えます。オフ：考えずに翻訳するので区間ごとに少し速くなりますが、人名や口調の一貫性が落ちることがあります。オンとオフでキャッシュは別々です。切り替えたあとは動画ページを再読み込みしてください。1 話全体が同じ設定になります。",
       "sub.styleTitle": "字幕の外観",
       "sub.styleDesc": "プレビューは設定に合わせてすぐ変わります。数値は Enter を押すか、ほかの場所をクリックすると保存されます。",
       "sub.previewAria": "字幕の外観のプレビュー",
@@ -2173,6 +2193,7 @@
       "field.floatingBall": "フローティングボール",
       "field.subtitles.primeVideo": "Prime Video で字幕を翻訳",
       "field.subtitles.skipIfTargetLang": "翻訳先言語の字幕をスキップ",
+      "field.subtitles.thinking": "字幕翻訳の前に考える",
       "field.subtitles.offsetMs": "字幕のオフセット",
       "field.subtitles.bottomPercent": "下端からの距離",
       "field.subtitles.translation.fontPercent": "訳文の文字サイズ",
@@ -2217,6 +2238,7 @@
       "detail.floatingBall.hiddenSites[*]": "空でない 256 文字以内の文字列で指定してください",
       "detail.subtitles.primeVideo": "true または false を指定してください",
       "detail.subtitles.skipIfTargetLang": "true または false を指定してください",
+      "detail.subtitles.thinking": "true または false を指定してください",
       "detail.subtitles.offsetMs": "-10000～10000 の整数を指定してください",
       "detail.subtitles.bottomPercent": "0～40 の整数を指定してください",
       "detail.subtitles.translation.fontPercent": "50～200 の整数を指定してください",
@@ -2275,7 +2297,8 @@
   // def 只用在伺服器值缺少或不合法時的預覽與色彩選擇器顯示，不會被送出。
   var SUB_SWITCHES = [
     { id: 'sw-sub-pv', get: function (s) { return subs(s).primeVideo; }, patch: function (on) { return { subtitles: { primeVideo: on } }; } },
-    { id: 'sw-sub-skip', get: function (s) { return subs(s).skipIfTargetLang; }, patch: function (on) { return { subtitles: { skipIfTargetLang: on } }; } }
+    { id: 'sw-sub-skip', get: function (s) { return subs(s).skipIfTargetLang; }, patch: function (on) { return { subtitles: { skipIfTargetLang: on } }; } },
+    { id: 'sw-sub-thinking', get: function (s) { return subs(s).thinking; }, patch: function (on) { return { subtitles: { thinking: on } }; } }
   ];
   var SUB_NUMBER_FIELDS = [
     { id: 'in-sub-tr-font', section: 'sub-style', min: 50, max: 200, def: 100, preview: true, get: function (s) { return subStyle(s, 'translation').fontPercent; }, patch: function (n) { return { subtitles: { translation: { fontPercent: n } } }; } },
@@ -2352,6 +2375,10 @@
   function subStyle(s, part) {
     var v = subs(s)[part];
     return v && typeof v === 'object' ? v : {};
+  }
+  // 舊伺服器的 settings.subtitles 沒有 thinking（或不是布林值）→ 不顯示思考開關，免得存檔被當成不認得的欄位
+  function subThinkingAvailable(s) {
+    return typeof subs(s).thinking === 'boolean';
   }
   // 舊伺服器沒有 settings.webpage／settings.floatingBall → 「網頁翻譯」卡片／「懸浮球」分頁不出現
   function webpageAvailable(s) {
@@ -3139,6 +3166,7 @@
   }
   function renderSubtitles() {
     var s = state.settings;
+    $('row-sub-thinking').hidden = !subThinkingAvailable(s);
     SUB_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
     SUB_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
     SUB_COLOR_FIELDS.forEach(function (f) { syncColor(f, f.get(s)); });

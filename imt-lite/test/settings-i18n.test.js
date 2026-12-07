@@ -385,6 +385,7 @@ const attrOf = (tag, name) => {
 const SAMPLE_SUBTITLES = {
   primeVideo: true,
   skipIfTargetLang: false,
+  thinking: true,
   offsetMs: -1200,
   bottomPercent: 12,
   translation: { fontPercent: 110, color: '#ffcc00', bgOpacity: 40 },
@@ -480,7 +481,7 @@ test('影片字幕：欄位表的設定路徑、範圍與 HTML 一致，送出�
   const old = { general: {} };
 
   const sw = Object.fromEntries(t.SUB_SWITCHES.map((f) => [f.id, f]));
-  assert.deepEqual(Object.keys(sw).sort(), ['sw-sub-pv', 'sw-sub-skip']);
+  assert.deepEqual(Object.keys(sw).sort(), ['sw-sub-pv', 'sw-sub-skip', 'sw-sub-thinking']);
   assert.deepEqual(sw['sw-sub-pv'].patch(false), { subtitles: { primeVideo: false } });
   assert.deepEqual(sw['sw-sub-skip'].patch(true), { subtitles: { skipIfTargetLang: true } });
   assert.equal(sw['sw-sub-pv'].get(s), true);
@@ -1109,4 +1110,93 @@ test('腳本版本提示：renderScriptGate() 依 <html data-imt-userscript> 顯
   assert.match(extractFn('renderUserscript'), /renderScriptGate\(\);/);
   // 只是提示：不停用、不隱藏任何欄位
   assert.doesNotMatch(extractFn('renderScriptGate'), /disabled|sec-webpage|page-floating-ball|nav-floating-ball/);
+});
+
+// ---------------------------------------------------------------------------
+// 字幕翻譯的思考開關 subtitles.thinking（影片字幕分頁；舊伺服器沒有這個鍵時那一列藏起來）
+// ---------------------------------------------------------------------------
+
+const SUB_FNS = ['subtitlesAvailable', 'subs', 'subStyle', 'subThinkingAvailable'];
+const SUB_TABLES = ['SUB_SWITCHES', 'SUB_NUMBER_FIELDS', 'SUB_COLOR_FIELDS'];
+
+test('思考開關：在 Prime Video 卡片、「已是目標語言時略過」之後；那一列預設隱藏；開關存到 subtitles.thinking 且過得了伺服器驗證', () => {
+  const row = markupTag('row-sub-thinking');
+  assert.match(row, /\shidden[\s>]/, '舊伺服器沒有 subtitles.thinking 時不顯示，預設藏起來');
+  const tag = markupTag('sw-sub-thinking');
+  assert.equal(attrOf(tag, 'role'), 'switch');
+  assert.equal(attrOf(tag, 'aria-labelledby'), 'lbl-sub-thinking');
+  assert.equal(attrOf(markupTag('lbl-sub-thinking'), 'data-i18n'), 'sub.thinkingTitle');
+  assert.ok(markup.includes('data-i18n="sub.thinkingDesc"'));
+  const card = HTML.slice(HTML.indexOf('id="h-sub-pv"'), HTML.indexOf('id="st-sub-pv"'));
+  assert.ok(card.indexOf('id="sw-sub-skip"') >= 0 && card.indexOf('id="row-sub-thinking"') > card.indexOf('id="sw-sub-skip"'), '要在同一張卡片、略過開關之後');
+
+  const t = run({ fns: SUB_FNS, vars: SUB_TABLES }, '{ SUB_SWITCHES }');
+  const f = t.SUB_SWITCHES.find((x) => x.id === 'sw-sub-thinking');
+  assert.ok(f, 'SUB_SWITCHES 要有 sw-sub-thinking（點擊與存檔沿用既有迴圈，存到 st-sub-pv）');
+  assert.deepEqual(f.patch(false), { subtitles: { thinking: false } });
+  assert.deepEqual(f.patch(true), { subtitles: { thinking: true } });
+  assert.equal(serverAccepts(f.patch(false)), true);
+  assert.equal(serverAccepts(f.patch(true)), true);
+  assert.equal(serverAccepts({ subtitles: { thinking: 'false' } }), false);
+  assert.equal(f.get({ subtitles: { ...SAMPLE_SUBTITLES, thinking: false } }), false);
+  assert.equal(f.get({ subtitles: SAMPLE_SUBTITLES }), true);
+  assert.equal(f.get({ general: {} }), undefined);
+});
+
+test('思考開關：subThinkingAvailable() 只在伺服器的 settings.subtitles.thinking 是布林值時成立', () => {
+  const { subThinkingAvailable } = run({ fns: SUB_FNS }, '{ subThinkingAvailable }');
+  const { thinking, ...noThinking } = SAMPLE_SUBTITLES; // eslint-disable-line no-unused-vars
+  for (const s of [null, undefined, {}, { general: {} }, { subtitles: null }, { subtitles: noThinking },
+    { subtitles: { ...noThinking, thinking: 'true' } }, { subtitles: { ...noThinking, thinking: 1 } }, { subtitles: { ...noThinking, thinking: null } }]) {
+    assert.equal(subThinkingAvailable(s), false, JSON.stringify(s));
+  }
+  assert.equal(subThinkingAvailable({ subtitles: SAMPLE_SUBTITLES }), true);
+  assert.equal(subThinkingAvailable({ subtitles: { ...noThinking, thinking: false } }), true);
+});
+
+test('思考開關：renderSubtitles() 依伺服器有沒有這個鍵藏／顯那一列，並畫上目前的值', () => {
+  function renderWith(settings) {
+    const nodes = {};
+    const node = (id) => (nodes[id] = nodes[id] || { id, hidden: true });
+    const switches = {};
+    const env = {
+      $: node,
+      state: { settings },
+      setSwitch: (n, on) => { switches[n.id] = on; },
+      syncNumber() {}, syncColor() {}, renderPreview() {},
+    };
+    run({ fns: [...SUB_FNS, 'renderSubtitles'], vars: SUB_TABLES, env }, 'renderSubtitles()');
+    return { nodes, switches };
+  }
+  const { thinking, ...noThinking } = SAMPLE_SUBTITLES; // eslint-disable-line no-unused-vars
+  let r = renderWith({ subtitles: noThinking });
+  assert.equal(r.nodes['row-sub-thinking'].hidden, true, '舊伺服器：有字幕設定但沒有 thinking → 藏起來、不丟例外');
+  r = renderWith({ subtitles: { ...noThinking, thinking: 'yes' } });
+  assert.equal(r.nodes['row-sub-thinking'].hidden, true);
+  r = renderWith({ subtitles: { ...noThinking, thinking: false } });
+  assert.equal(r.nodes['row-sub-thinking'].hidden, false);
+  assert.equal(r.switches['sw-sub-thinking'], false);
+  r = renderWith({ subtitles: SAMPLE_SUBTITLES });
+  assert.equal(r.nodes['row-sub-thinking'].hidden, false);
+  assert.equal(r.switches['sw-sub-thinking'], true);
+  assert.equal(r.switches['sw-sub-pv'], true, '既有開關照畫');
+});
+
+test('思考開關：三語文案——開＝照預設、關＝不思考；不寫倍數與術語；驗證明細照欄位路徑顯示', () => {
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    for (const k of ['sub.thinkingTitle', 'sub.thinkingDesc', 'field.subtitles.thinking', 'detail.subtitles.thinking']) {
+      assert.ok(typeof d[k] === 'string' && d[k].length > 0, `${lang} 缺 ${k}`);
+    }
+    for (const k of ['sub.thinkingTitle', 'sub.thinkingDesc']) {
+      assert.doesNotMatch(d[k], /token|MAX_THINKING|extended thinking|\d+\s*(倍|x\b|×)/i, `${lang} ${k} 不寫術語或倍數`);
+    }
+    assert.equal(d['detail.subtitles.thinking'], d['detail.subtitles.skipIfTargetLang'], `${lang} 布林欄位的驗證明細與同區一致`);
+  }
+  assert.match(I18N['zh-TW']['sub.thinkingDesc'], /預設/);
+  assert.match(I18N['zh-TW']['sub.thinkingDesc'], /快取/);
+  const env = { I18N, uiLang: 'zh-TW', hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
+  const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
+  assert.equal(formatDetail({ path: 'subtitles.thinking', message: 'x' }),
+    `${I18N['zh-TW']['field.subtitles.thinking']}：必須是布林值（true 或 false）`);
 });
