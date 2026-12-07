@@ -516,6 +516,7 @@
   <symbol id="i-ball" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2"/></symbol>
   <symbol id="i-select" viewBox="0 0 16 16"><rect x="1.5" y="5.5" width="8.5" height="5" rx="1"/><path d="M12.5 3v10M11 3h3M11 13h3"/></symbol>
   <symbol id="i-input" viewBox="0 0 16 16"><rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6"/></symbol>
+  <symbol id="i-write" viewBox="0 0 16 16"><path d="M10.5 2.5l3 3L6 13H3v-3z"/><path d="M9 4l3 3M2 14.5h12"/></symbol>
 </svg>
 
 <template id="tpl-chevron"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chevron"/></svg></template>
@@ -539,6 +540,8 @@
         <a class="imt-nav-item" href="#selection" data-page="selection" id="nav-selection" hidden><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-select"/></svg><span data-i18n="nav.selection"></span></a>
         <!-- 伺服器有 settings.input 才顯示（舊伺服器沒有這區） -->
         <a class="imt-nav-item" href="#input" data-page="input" id="nav-input" hidden><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-input"/></svg><span data-i18n="nav.input"></span></a>
+        <!-- 伺服器有 settings.write 才顯示（舊伺服器沒有這區） -->
+        <a class="imt-nav-item" href="#write" data-page="write" id="nav-write" hidden><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-write"/></svg><span data-i18n="nav.write"></span></a>
       </div>
       <div class="imt-nav-group">
         <h2 class="imt-nav-title" data-i18n="nav.groupServices"></h2>
@@ -974,6 +977,100 @@
         </section>
       </div>
 
+      <!-- ========== 寫作輔助（伺服器有 settings.write 才顯示） ========== -->
+      <div id="page-write" class="imt-page" data-page="write" hidden>
+        <section aria-labelledby="h-wrt">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-wrt" data-i18n="wrt.title"></h2>
+            <p class="imt-sec-desc" data-i18n="wrt.desc"></p>
+          </div></div>
+          <!-- 已安裝的腳本 < 0.9.0 或沒偵測到時提示（只提示，不停用欄位）；renderWriteGate() 決定顯示與文字 -->
+          <div class="imt-banner" id="wrt-us-gate" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span id="wrt-us-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
+          </div>
+          <div class="imt-card">
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-wrt-enabled" data-i18n="wrt.enabledTitle"></div>
+                <div class="imt-row-desc" data-i18n="wrt.enabledDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-wrt-enabled" role="switch" aria-checked="false" aria-labelledby="lbl-wrt-enabled"></button>
+              </div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-wrt-shortcut" data-i18n="wrt.shortcutTitle"></div>
+                <div class="imt-row-desc" data-i18n="wrt.shortcutDesc"></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-wrt-shortcut"></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-wrt-target" data-i18n="wrt.targetTitle"></div>
+                <div class="imt-row-desc" data-i18n="wrt.targetDesc"></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-wrt-target"></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-wrt-tone" data-i18n="wrt.toneTitle"></div>
+                <div class="imt-row-desc" data-i18n="wrt.toneDesc"></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-wrt-tone"></div>
+            </div>
+            <div class="imt-row" id="row-wrt-thinking">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-wrt-thinking" data-i18n="wrt.thinkingTitle"></div>
+                <div class="imt-row-desc" data-i18n="wrt.thinkingDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-wrt-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-wrt-thinking"></button>
+              </div>
+            </div>
+            <!-- 用法說明（沒有欄位）：怎麼叫出、回覆別人的兩種流程、插入與復原（含可排版的輸入框只能複製） -->
+            <div class="imt-row" id="row-wrt-how">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="wrt.howTitle"></div>
+                <div class="imt-row-desc" data-i18n="wrt.howDesc"></div>
+              </div>
+            </div>
+            <div class="imt-row" id="row-wrt-reply">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="wrt.replyTitle"></div>
+                <div class="imt-row-desc" data-i18n="wrt.replyDesc"></div>
+              </div>
+            </div>
+            <div class="imt-row" id="row-wrt-insert">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="wrt.insertTitle"></div>
+                <div class="imt-row-desc" data-i18n="wrt.insertDesc"></div>
+              </div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-write" role="status" aria-live="polite"></div>
+        </section>
+
+        <section aria-labelledby="h-wrt-sites">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-wrt-sites" data-i18n="wrt.sitesTitle"></h2>
+            <p class="imt-sec-desc" data-i18n="wrt.sitesDesc"></p>
+          </div></div>
+          <div class="imt-card">
+            <div class="imt-urls">
+              <div class="imt-urls-add">
+                <input type="text" class="imt-input" id="wrt-site-input" data-i18n-placeholder="sites.placeholder" maxlength="256" autocomplete="off" spellcheck="false" aria-labelledby="h-wrt-sites">
+                <button type="button" class="imt-btn" id="wrt-site-add" data-i18n="sites.add"></button>
+              </div>
+              <ul class="imt-urls-list" id="wrt-site-list"></ul>
+              <p class="imt-empty" id="wrt-site-empty" data-i18n="wrt.sitesEmpty"></p>
+            </div>
+          </div>
+          <div class="imt-status" id="st-wrt-sites" role="status" aria-live="polite"></div>
+        </section>
+      </div>
+
       <!-- ========== 影片字幕（伺服器有 settings.subtitles 才顯示） ========== -->
       <div id="page-subtitles" class="imt-page" data-page="subtitles" hidden>
         <section aria-labelledby="h-sub-pv">
@@ -1143,6 +1240,11 @@
                 <span class="imt-scene-name" id="lbl-m-input"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-input"/></svg><span data-i18n="task.input"></span></span>
                 <span id="slot-m-input"></span>
               </div>
+              <!-- 伺服器有 settings.models.write 才顯示 -->
+              <div class="imt-scene" id="scene-m-write" hidden>
+                <span class="imt-scene-name" id="lbl-m-write"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-write"/></svg><span data-i18n="task.write"></span></span>
+                <span id="slot-m-write"></span>
+              </div>
               <div class="imt-scene">
                 <span class="imt-scene-name" id="lbl-m-subtitles"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-cc"/></svg><span data-i18n="task.subtitles"></span></span>
                 <span id="slot-m-subtitles"></span>
@@ -1306,6 +1408,14 @@
               </div>
               <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-to-input" min="1" max="3600" step="1" inputmode="numeric" aria-labelledby="lbl-to-input"></div>
             </div>
+            <!-- 伺服器有 settings.timeouts.write 才顯示 -->
+            <div class="imt-row" id="row-to-write" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-to-write" data-i18n="conn.toWriteTitle"></div>
+                <div class="imt-row-desc" data-i18n="conn.toDesc"></div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-to-write" min="1" max="3600" step="1" inputmode="numeric" aria-labelledby="lbl-to-write"></div>
+            </div>
             <div class="imt-row">
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-to-subtitles" data-i18n="conn.toSubtitlesTitle"></div>
@@ -1378,6 +1488,7 @@
       "nav.floatingBall": "懸浮球",
       "nav.selection": "反白翻譯",
       "nav.input": "輸入框翻譯",
+      "nav.write": "寫作輔助",
       "nav.groupServices": "服務與功能",
       "nav.subtitles": "影片字幕",
       "nav.models": "模型",
@@ -1497,6 +1608,32 @@
       "inp.sitesTitle": "不使用輸入框翻譯的網站",
       "inp.sitesDesc": "在這些網站的輸入框裡不會翻譯；改完重新整理該網頁後生效。",
       "inp.sitesEmpty": "目前沒有不使用輸入框翻譯的網站。",
+      "wrt.title": "寫作輔助",
+      "wrt.desc": "在任何網頁按快速鍵叫出寫作面板：寫下草稿或要點，選「潤飾」「照要點寫／回覆」或「翻譯並潤飾」，由 Claude 寫好後複製，或插回原本的輸入框。改完重新整理網頁後生效。",
+      "wrt.enabledTitle": "啟用寫作輔助",
+      "wrt.enabledDesc": "打開時，按下快速鍵才會叫出面板；按「產生」才會把面板裡的草稿和參考內容送給 Claude。草稿與結果不會存檔，也不會記進翻譯紀錄。",
+      "wrt.shortcutTitle": "快速鍵",
+      "wrt.shortcutDesc": "在網頁上按這組鍵叫出寫作面板，在面板裡再按一次就關閉。選「不使用」就叫不出面板（目前只有快速鍵這一個入口）。",
+      "wrt.shortcutOff": "不使用",
+      "wrt.targetTitle": "預設輸出語言",
+      "wrt.targetDesc": "面板打開時預選的輸出語言，在面板裡可以改。「自動判斷」：潤飾用草稿的語言；照要點寫有參考內容就用參考內容的語言（回覆對方用對方的語言），沒有就用要點的語言；翻譯並潤飾時，草稿是中文就翻成英文，不是中文就翻成台灣繁體中文。",
+      "wrt.targetAuto": "自動判斷",
+      "wrt.toneTitle": "預設語氣",
+      "wrt.toneDesc": "面板打開時預選的語氣，在面板裡可以改。",
+      "wrt.toneNeutral": "一般",
+      "wrt.toneFormal": "正式",
+      "wrt.toneCasual": "輕鬆",
+      "wrt.thinkingTitle": "產生前讓模型先思考",
+      "wrt.thinkingDesc": "寫作重品質，預設開；關掉約快 1–3 秒。",
+      "wrt.howTitle": "怎麼用",
+      "wrt.howDesc": "在網頁上按快速鍵（預設 Alt+W）叫出面板。焦點在輸入框時，輸入框裡的字會放進草稿；焦點不在輸入框時，反白的文字會放進參考內容（最多 6000 字）。按「產生」或 Ctrl+Enter 產生，結果可以先修改再複製或插入；按 Esc 或「關閉」關掉面板。",
+      "wrt.replyTitle": "回覆別人的訊息",
+      "wrt.replyDesc": "先反白再點進輸入框時，瀏覽器會把反白取消，所以有兩種做法：① 反白對方的話 → 按快速鍵 → 產生 → 複製 → 貼到回覆框；② 在回覆框裡按快速鍵 → 把對方的話貼進參考內容 → 產生 → 插入。",
+      "wrt.insertTitle": "插入與復原",
+      "wrt.insertDesc": "「插入」會把叫出面板時那個輸入框裡的文字整個換成結果；這段期間輸入框的內容變了就不插入，請改用複製。插入後按 Ctrl+Z（Mac 是 Cmd+Z）就回到原本的文字。可排版的輸入框（例如 Gmail、X 的回覆框）不能插入，只能複製；密碼欄等敏感欄位也不能插入。",
+      "wrt.sitesTitle": "不使用寫作輔助的網站",
+      "wrt.sitesDesc": "在這些網站按快速鍵不會叫出面板；改完重新整理該網頁後生效。",
+      "wrt.sitesEmpty": "目前沒有不使用寫作輔助的網站。",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "播放時把字幕翻成預設目標語言，疊在影片上。改完重新整理 Prime Video 後生效。",
@@ -1532,6 +1669,7 @@
       "task.webpage": "網頁翻譯",
       "task.selection": "反白翻譯",
       "task.input": "輸入框翻譯",
+      "task.write": "寫作輔助",
       "task.subtitles": "影片字幕",
       "task.image": "圖片翻譯",
       "task.live": "即時語音",
@@ -1612,6 +1750,7 @@
       "conn.toWebpageTitle": "網頁翻譯逾時（秒）",
       "conn.toSelectionTitle": "反白翻譯逾時（秒）",
       "conn.toInputTitle": "輸入框翻譯逾時（秒）",
+      "conn.toWriteTitle": "寫作輔助逾時（秒）",
       "conn.toSubtitlesTitle": "影片字幕逾時（秒）",
       "conn.toImageTitle": "圖片翻譯逾時（秒）",
       "conn.toLiveTitle": "即時語音逾時（秒）",
@@ -1638,6 +1777,8 @@
       "us.selGateNone": "沒有偵測到瀏覽器腳本。反白翻譯要安裝腳本（0.7.0 以上）才能用。",
       "us.inpGateOld": "輸入框翻譯要瀏覽器腳本 0.8.0 以上才能用。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。",
       "us.inpGateNone": "沒有偵測到瀏覽器腳本。輸入框翻譯要安裝腳本（0.8.0 以上）才能用。",
+      "us.wrtGateOld": "寫作輔助要瀏覽器腳本 0.9.0 以上才能用。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。",
+      "us.wrtGateNone": "沒有偵測到瀏覽器腳本。寫作輔助要安裝腳本（0.9.0 以上）才能用。",
       "us.reinstall": "重新安裝腳本",
 
       "cache.title": "快取",
@@ -1694,6 +1835,7 @@
       "field.timeouts.webpage": "網頁翻譯逾時",
       "field.timeouts.selection": "反白翻譯逾時",
       "field.timeouts.input": "輸入框翻譯逾時",
+      "field.timeouts.write": "寫作輔助逾時",
       "field.timeouts.subtitles": "影片字幕逾時",
       "field.timeouts.image": "圖片翻譯逾時",
       "field.timeouts.live": "即時語音逾時",
@@ -1701,6 +1843,7 @@
       "field.models.webpage": "網頁翻譯模型",
       "field.models.selection": "反白翻譯模型",
       "field.models.input": "輸入框翻譯模型",
+      "field.models.write": "寫作輔助模型",
       "field.models.subtitles": "影片字幕模型",
       "field.models.image": "圖片翻譯模型",
       "field.models.live": "即時語音模型",
@@ -1738,6 +1881,13 @@
       "field.input.shortcut": "輸入框翻譯的快捷鍵",
       "field.input.blockedSites": "不使用輸入框翻譯的網站",
       "field.input": "輸入框翻譯",
+      "field.write.enabled": "啟用寫作輔助",
+      "field.write.shortcut": "寫作輔助的快速鍵",
+      "field.write.targetLang": "寫作輔助的預設輸出語言",
+      "field.write.tone": "寫作輔助的預設語氣",
+      "field.write.thinking": "寫作輔助產生前先思考",
+      "field.write.blockedSites": "不使用寫作輔助的網站",
+      "field.write": "寫作輔助",
       "field.subtitles.primeVideo": "在 Prime Video 翻譯字幕",
       "field.subtitles.skipIfTargetLang": "已是目標語言時略過",
       "field.subtitles.thinking": "翻譯字幕前先思考",
@@ -1758,6 +1908,7 @@
       "detail.timeouts.webpage": "必須是 1 到 3600 之間的整數",
       "detail.timeouts.selection": "必須是 1 到 3600 之間的整數",
       "detail.timeouts.input": "必須是 1 到 3600 之間的整數",
+      "detail.timeouts.write": "必須是 1 到 3600 之間的整數",
       "detail.timeouts.subtitles": "必須是 1 到 3600 之間的整數",
       "detail.timeouts.image": "必須是 1 到 3600 之間的整數",
       "detail.timeouts.live": "必須是 1 到 3600 之間的整數",
@@ -1765,6 +1916,7 @@
       "detail.models.webpage": "必須是可用的模型",
       "detail.models.selection": "必須是可用的模型",
       "detail.models.input": "必須是可用的模型",
+      "detail.models.write": "必須是可用的模型",
       "detail.models.subtitles": "必須是可用的模型",
       "detail.models.image": "必須是可用的模型",
       "detail.models.live": "必須是可用的模型",
@@ -1800,6 +1952,13 @@
       "detail.input.shortcut": "必須是可用的選項",
       "detail.input.blockedSites": "必須是字串陣列，最多 500 筆",
       "detail.input.blockedSites[*]": "必須是非空字串，長度不可超過 256 個字元",
+      "detail.write.enabled": "必須是布林值（true 或 false）",
+      "detail.write.shortcut": "必須是可用的選項",
+      "detail.write.targetLang": "必須是可用的語言",
+      "detail.write.tone": "必須是可用的選項",
+      "detail.write.thinking": "必須是布林值（true 或 false）",
+      "detail.write.blockedSites": "必須是字串陣列，最多 500 筆",
+      "detail.write.blockedSites[*]": "必須是非空字串，長度不可超過 256 個字元",
       "detail.subtitles.primeVideo": "必須是布林值（true 或 false）",
       "detail.subtitles.skipIfTargetLang": "必須是布林值（true 或 false）",
       "detail.subtitles.thinking": "必須是布林值（true 或 false）",
@@ -1835,6 +1994,7 @@
       "nav.floatingBall": "Floating ball",
       "nav.selection": "Selected text",
       "nav.input": "Input box",
+      "nav.write": "Writing assistant",
       "nav.groupServices": "Services",
       "nav.subtitles": "Video subtitles",
       "nav.models": "Models",
@@ -1954,6 +2114,32 @@
       "inp.sitesTitle": "Sites without input box translation",
       "inp.sitesDesc": "Boxes on these sites won't be translated. Reload the page after changing.",
       "inp.sitesEmpty": "No sites turn off input box translation yet.",
+      "wrt.title": "Writing assistant",
+      "wrt.desc": "Press a keyboard shortcut on any web page to open the writing panel. Write a draft or some notes, choose Polish, Write / reply from notes, or Translate and polish, and Claude writes it. Then copy the result or insert it back into the box you were typing in. Reload the page after changing.",
+      "wrt.enabledTitle": "Turn on the writing assistant",
+      "wrt.enabledDesc": "When on, the panel opens only when you press the shortcut, and the draft and reference in the panel are sent to Claude only when you press Generate. Drafts and results are never saved or added to the translation history.",
+      "wrt.shortcutTitle": "Keyboard shortcut",
+      "wrt.shortcutDesc": "Press these keys on a web page to open the writing panel; press them again in the panel to close it. Choose \"Don't use\" and the panel can't be opened (the shortcut is the only way to open it for now).",
+      "wrt.shortcutOff": "Don't use",
+      "wrt.targetTitle": "Default output language",
+      "wrt.targetDesc": "The output language picked when the panel opens; you can change it in the panel. Automatic: Polish keeps the draft's language; Write / reply uses the reference's language when there is one (reply in the other person's language), otherwise the language of your notes; Translate and polish turns Chinese into English and anything else into Traditional Chinese (Taiwan).",
+      "wrt.targetAuto": "Automatic",
+      "wrt.toneTitle": "Default tone",
+      "wrt.toneDesc": "The tone picked when the panel opens; you can change it in the panel.",
+      "wrt.toneNeutral": "Neutral",
+      "wrt.toneFormal": "Formal",
+      "wrt.toneCasual": "Casual",
+      "wrt.thinkingTitle": "Let the model think before writing",
+      "wrt.thinkingDesc": "Writing is about quality, so this is on by default. Turning it off is about 1–3 seconds faster.",
+      "wrt.howTitle": "How to use it",
+      "wrt.howDesc": "Press the shortcut (Alt+W by default) on a web page to open the panel. If a text box has focus, its text goes into the draft; otherwise, text you selected on the page goes into the reference (up to 6000 characters). Press Generate or Ctrl+Enter; you can edit the result before copying or inserting it. Press Esc or Close to close the panel.",
+      "wrt.replyTitle": "Replying to someone",
+      "wrt.replyDesc": "Clicking into a reply box clears text you selected first, so there are two ways: 1) select their message → press the shortcut → Generate → Copy → paste into the reply box; 2) press the shortcut in the reply box → paste their message into the reference → Generate → Insert.",
+      "wrt.insertTitle": "Insert and undo",
+      "wrt.insertDesc": "Insert replaces all the text in the box that had focus when you opened the panel. If that box changed in the meantime, nothing is inserted; use Copy instead. After inserting, press Ctrl+Z (Cmd+Z on Mac) to get the original text back. Rich text boxes (such as the reply boxes in Gmail or X) can't be inserted into, only copied to; password boxes and other sensitive boxes can't be inserted into either.",
+      "wrt.sitesTitle": "Sites without the writing assistant",
+      "wrt.sitesDesc": "The shortcut won't open the panel on these sites. Reload the page after changing.",
+      "wrt.sitesEmpty": "No sites turn off the writing assistant yet.",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "Translates subtitles into your default target language and shows them over the video. Reload Prime Video after changing.",
@@ -1989,6 +2175,7 @@
       "task.webpage": "Web page translation",
       "task.selection": "Selected text",
       "task.input": "Input box",
+      "task.write": "Writing assistant",
       "task.subtitles": "Video subtitles",
       "task.image": "Image translation",
       "task.live": "Live voice",
@@ -2069,6 +2256,7 @@
       "conn.toWebpageTitle": "Web page translation timeout (s)",
       "conn.toSelectionTitle": "Selected text timeout (s)",
       "conn.toInputTitle": "Input box timeout (s)",
+      "conn.toWriteTitle": "Writing assistant timeout (s)",
       "conn.toSubtitlesTitle": "Video subtitle timeout (s)",
       "conn.toImageTitle": "Image translation timeout (s)",
       "conn.toLiveTitle": "Live voice timeout (s)",
@@ -2095,6 +2283,8 @@
       "us.selGateNone": "No browser script detected. Translating selected text needs the script (0.7.0 or later) to be installed.",
       "us.inpGateOld": "Translating in input boxes needs browser script 0.8.0 or later. Currently installed: {version}. Please reinstall it in Tampermonkey.",
       "us.inpGateNone": "No browser script detected. Translating in input boxes needs the script (0.8.0 or later) to be installed.",
+      "us.wrtGateOld": "The writing assistant needs browser script 0.9.0 or later. Currently installed: {version}. Please reinstall it in Tampermonkey.",
+      "us.wrtGateNone": "No browser script detected. The writing assistant needs the script (0.9.0 or later) to be installed.",
       "us.reinstall": "Reinstall script",
 
       "cache.title": "Cache",
@@ -2151,6 +2341,7 @@
       "field.timeouts.webpage": "Web page translation timeout",
       "field.timeouts.selection": "Selected text timeout",
       "field.timeouts.input": "Input box timeout",
+      "field.timeouts.write": "Writing assistant timeout",
       "field.timeouts.subtitles": "Video subtitle timeout",
       "field.timeouts.image": "Image translation timeout",
       "field.timeouts.live": "Live voice timeout",
@@ -2158,6 +2349,7 @@
       "field.models.webpage": "Web page translation model",
       "field.models.selection": "Selected text model",
       "field.models.input": "Input box model",
+      "field.models.write": "Writing assistant model",
       "field.models.subtitles": "Video subtitle model",
       "field.models.image": "Image translation model",
       "field.models.live": "Live voice model",
@@ -2195,6 +2387,13 @@
       "field.input.shortcut": "Input box keyboard shortcut",
       "field.input.blockedSites": "Sites without input box translation",
       "field.input": "Input box",
+      "field.write.enabled": "Turn on the writing assistant",
+      "field.write.shortcut": "Writing assistant keyboard shortcut",
+      "field.write.targetLang": "Writing assistant default output language",
+      "field.write.tone": "Writing assistant default tone",
+      "field.write.thinking": "Think before writing",
+      "field.write.blockedSites": "Sites without the writing assistant",
+      "field.write": "Writing assistant",
       "field.subtitles.primeVideo": "Translate subtitles on Prime Video",
       "field.subtitles.skipIfTargetLang": "Skip target-language subtitles",
       "field.subtitles.thinking": "Think before translating subtitles",
@@ -2215,6 +2414,7 @@
       "detail.timeouts.webpage": "Must be a whole number from 1 to 3600",
       "detail.timeouts.selection": "Must be a whole number from 1 to 3600",
       "detail.timeouts.input": "Must be a whole number from 1 to 3600",
+      "detail.timeouts.write": "Must be a whole number from 1 to 3600",
       "detail.timeouts.subtitles": "Must be a whole number from 1 to 3600",
       "detail.timeouts.image": "Must be a whole number from 1 to 3600",
       "detail.timeouts.live": "Must be a whole number from 1 to 3600",
@@ -2222,6 +2422,7 @@
       "detail.models.webpage": "Must be one of the available models",
       "detail.models.selection": "Must be one of the available models",
       "detail.models.input": "Must be one of the available models",
+      "detail.models.write": "Must be one of the available models",
       "detail.models.subtitles": "Must be one of the available models",
       "detail.models.image": "Must be one of the available models",
       "detail.models.live": "Must be one of the available models",
@@ -2257,6 +2458,13 @@
       "detail.input.shortcut": "Must be one of the available options",
       "detail.input.blockedSites": "Must be a list of up to 500 sites",
       "detail.input.blockedSites[*]": "Must be non-empty and up to 256 characters",
+      "detail.write.enabled": "Must be true or false",
+      "detail.write.shortcut": "Must be one of the available options",
+      "detail.write.targetLang": "Must be one of the available languages",
+      "detail.write.tone": "Must be one of the available options",
+      "detail.write.thinking": "Must be true or false",
+      "detail.write.blockedSites": "Must be a list of up to 500 sites",
+      "detail.write.blockedSites[*]": "Must be non-empty and up to 256 characters",
       "detail.subtitles.primeVideo": "Must be true or false",
       "detail.subtitles.skipIfTargetLang": "Must be true or false",
       "detail.subtitles.thinking": "Must be true or false",
@@ -2292,6 +2500,7 @@
       "nav.floatingBall": "フローティングボール",
       "nav.selection": "選択テキスト翻訳",
       "nav.input": "入力欄翻訳",
+      "nav.write": "文章作成アシスト",
       "nav.groupServices": "サービスと機能",
       "nav.subtitles": "動画字幕",
       "nav.models": "モデル",
@@ -2411,6 +2620,32 @@
       "inp.sitesTitle": "入力欄翻訳を使わないサイト",
       "inp.sitesDesc": "これらのサイトの入力欄では翻訳しません。変更後はそのページを再読み込みしてください。",
       "inp.sitesEmpty": "入力欄翻訳を使わないサイトはありません。",
+      "wrt.title": "文章作成アシスト",
+      "wrt.desc": "どの Web ページでもショートカットキーで文章作成パネルを開けます。下書きや要点を書いて「推敲する」「要点から作成／返信」「翻訳して整える」のどれかを選ぶと、Claude が文章を書きます。結果はコピーするか、元の入力欄に挿入できます。変更後はページを再読み込みしてください。",
+      "wrt.enabledTitle": "文章作成アシストを使う",
+      "wrt.enabledDesc": "オンのとき、ショートカットキーを押したときだけパネルが開き、「生成」を押したときだけパネルの下書きと参考内容を Claude に送ります。下書きと結果は保存せず、翻訳履歴にも残しません。",
+      "wrt.shortcutTitle": "ショートカットキー",
+      "wrt.shortcutDesc": "Web ページでこのキーを押すと文章作成パネルが開き、パネルの中でもう一度押すと閉じます。「使わない」を選ぶとパネルを開けなくなります（今のところ開く方法はショートカットキーだけです）。",
+      "wrt.shortcutOff": "使わない",
+      "wrt.targetTitle": "既定の出力言語",
+      "wrt.targetDesc": "パネルを開いたときに選ばれている出力言語です。パネルで変更できます。「自動」：推敲は下書きと同じ言語、要点から作成は参考内容があればその言語（相手の言語で返信）、なければ要点の言語、翻訳して整えるは下書きが中国語なら英語に、それ以外なら台湾の繁体字中国語にします。",
+      "wrt.targetAuto": "自動",
+      "wrt.toneTitle": "既定の口調",
+      "wrt.toneDesc": "パネルを開いたときに選ばれている口調です。パネルで変更できます。",
+      "wrt.toneNeutral": "標準",
+      "wrt.toneFormal": "フォーマル",
+      "wrt.toneCasual": "カジュアル",
+      "wrt.thinkingTitle": "生成の前にモデルに考えさせる",
+      "wrt.thinkingDesc": "文章作成は品質を重視するため、既定でオンです。オフにすると 1～3 秒ほど速くなります。",
+      "wrt.howTitle": "使い方",
+      "wrt.howDesc": "Web ページでショートカットキー（既定は Alt+W）を押すとパネルが開きます。入力欄にフォーカスがあるときはその文字が下書きに入り、そうでないときはページで選択している文字が参考内容に入ります（6000 文字まで）。「生成」か Ctrl+Enter で生成し、結果は編集してからコピーまたは挿入できます。Esc か「閉じる」でパネルを閉じます。",
+      "wrt.replyTitle": "相手のメッセージに返信する",
+      "wrt.replyDesc": "先に文字を選択してから入力欄をクリックすると、ブラウザが選択を解除してしまいます。そのため方法は 2 つです：① 相手の文を選択 → ショートカットキー → 生成 → コピー → 返信欄に貼り付け、② 返信欄でショートカットキー → 相手の文を参考内容に貼り付け → 生成 → 挿入。",
+      "wrt.insertTitle": "挿入と元に戻す",
+      "wrt.insertDesc": "「入力欄に挿入」は、パネルを開いたときにフォーカスがあった入力欄の文字をすべて結果に置き換えます。その間に入力欄の内容が変わった場合は挿入しないので、コピーを使ってください。挿入後に Ctrl+Z（Mac は Cmd+Z）を押すと元の文字に戻ります。書式を付けられる入力欄（Gmail や X の返信欄など）には挿入できず、コピーだけになります。パスワード欄などの機密性の高い欄にも挿入できません。",
+      "wrt.sitesTitle": "文章作成アシストを使わないサイト",
+      "wrt.sitesDesc": "これらのサイトではショートカットキーを押してもパネルは開きません。変更後はそのページを再読み込みしてください。",
+      "wrt.sitesEmpty": "文章作成アシストを使わないサイトはありません。",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "再生中の字幕を既定の翻訳先言語に翻訳し、動画の上に表示します。変更後は Prime Video を再読み込みしてください。",
@@ -2446,6 +2681,7 @@
       "task.webpage": "Web ページ翻訳",
       "task.selection": "選択テキスト翻訳",
       "task.input": "入力欄翻訳",
+      "task.write": "文章作成アシスト",
       "task.subtitles": "動画字幕",
       "task.image": "画像翻訳",
       "task.live": "リアルタイム音声",
@@ -2526,6 +2762,7 @@
       "conn.toWebpageTitle": "Web ページ翻訳のタイムアウト（秒）",
       "conn.toSelectionTitle": "選択テキスト翻訳のタイムアウト（秒）",
       "conn.toInputTitle": "入力欄翻訳のタイムアウト（秒）",
+      "conn.toWriteTitle": "文章作成アシストのタイムアウト（秒）",
       "conn.toSubtitlesTitle": "動画字幕のタイムアウト（秒）",
       "conn.toImageTitle": "画像翻訳のタイムアウト（秒）",
       "conn.toLiveTitle": "リアルタイム音声のタイムアウト（秒）",
@@ -2552,6 +2789,8 @@
       "us.selGateNone": "ブラウザスクリプトが検出されません。選択テキスト翻訳を使うには、スクリプト（0.7.0 以上）をインストールしてください。",
       "us.inpGateOld": "入力欄翻訳を使うには、ブラウザスクリプト 0.8.0 以上が必要です。現在インストールされているのは {version} です。Tampermonkey でもう一度インストールしてください。",
       "us.inpGateNone": "ブラウザスクリプトが検出されません。入力欄翻訳を使うには、スクリプト（0.8.0 以上）をインストールしてください。",
+      "us.wrtGateOld": "文章作成アシストを使うには、ブラウザスクリプト 0.9.0 以上が必要です。現在インストールされているのは {version} です。Tampermonkey でもう一度インストールしてください。",
+      "us.wrtGateNone": "ブラウザスクリプトが検出されません。文章作成アシストを使うには、スクリプト（0.9.0 以上）をインストールしてください。",
       "us.reinstall": "スクリプトを再インストール",
 
       "cache.title": "キャッシュ",
@@ -2608,6 +2847,7 @@
       "field.timeouts.webpage": "Web ページ翻訳のタイムアウト",
       "field.timeouts.selection": "選択テキスト翻訳のタイムアウト",
       "field.timeouts.input": "入力欄翻訳のタイムアウト",
+      "field.timeouts.write": "文章作成アシストのタイムアウト",
       "field.timeouts.subtitles": "動画字幕のタイムアウト",
       "field.timeouts.image": "画像翻訳のタイムアウト",
       "field.timeouts.live": "リアルタイム音声のタイムアウト",
@@ -2615,6 +2855,7 @@
       "field.models.webpage": "Web ページ翻訳のモデル",
       "field.models.selection": "選択テキスト翻訳のモデル",
       "field.models.input": "入力欄翻訳のモデル",
+      "field.models.write": "文章作成アシストのモデル",
       "field.models.subtitles": "動画字幕のモデル",
       "field.models.image": "画像翻訳のモデル",
       "field.models.live": "リアルタイム音声のモデル",
@@ -2652,6 +2893,13 @@
       "field.input.shortcut": "入力欄翻訳のショートカットキー",
       "field.input.blockedSites": "入力欄翻訳を使わないサイト",
       "field.input": "入力欄翻訳",
+      "field.write.enabled": "文章作成アシストを使う",
+      "field.write.shortcut": "文章作成アシストのショートカットキー",
+      "field.write.targetLang": "文章作成アシストの既定の出力言語",
+      "field.write.tone": "文章作成アシストの既定の口調",
+      "field.write.thinking": "文章作成アシストの生成前に考える",
+      "field.write.blockedSites": "文章作成アシストを使わないサイト",
+      "field.write": "文章作成アシスト",
       "field.subtitles.primeVideo": "Prime Video で字幕を翻訳",
       "field.subtitles.skipIfTargetLang": "翻訳先言語の字幕をスキップ",
       "field.subtitles.thinking": "字幕翻訳の前に考える",
@@ -2672,6 +2920,7 @@
       "detail.timeouts.webpage": "1～3600 の整数を指定してください",
       "detail.timeouts.selection": "1～3600 の整数を指定してください",
       "detail.timeouts.input": "1～3600 の整数を指定してください",
+      "detail.timeouts.write": "1～3600 の整数を指定してください",
       "detail.timeouts.subtitles": "1～3600 の整数を指定してください",
       "detail.timeouts.image": "1～3600 の整数を指定してください",
       "detail.timeouts.live": "1～3600 の整数を指定してください",
@@ -2679,6 +2928,7 @@
       "detail.models.webpage": "使用できるモデルを指定してください",
       "detail.models.selection": "使用できるモデルを指定してください",
       "detail.models.input": "使用できるモデルを指定してください",
+      "detail.models.write": "使用できるモデルを指定してください",
       "detail.models.subtitles": "使用できるモデルを指定してください",
       "detail.models.image": "使用できるモデルを指定してください",
       "detail.models.live": "使用できるモデルを指定してください",
@@ -2714,6 +2964,13 @@
       "detail.input.shortcut": "使用できる選択肢を指定してください",
       "detail.input.blockedSites": "最大 500 件の文字列リストで指定してください",
       "detail.input.blockedSites[*]": "空でない 256 文字以内の文字列で指定してください",
+      "detail.write.enabled": "true または false を指定してください",
+      "detail.write.shortcut": "使用できる選択肢を指定してください",
+      "detail.write.targetLang": "使用できる言語を指定してください",
+      "detail.write.tone": "使用できる選択肢を指定してください",
+      "detail.write.thinking": "true または false を指定してください",
+      "detail.write.blockedSites": "最大 500 件の文字列リストで指定してください",
+      "detail.write.blockedSites[*]": "空でない 256 文字以内の文字列で指定してください",
       "detail.subtitles.primeVideo": "true または false を指定してください",
       "detail.subtitles.skipIfTargetLang": "true または false を指定してください",
       "detail.subtitles.thinking": "true または false を指定してください",
@@ -2746,8 +3003,8 @@
   /* ================= 常數與小工具 ================= */
   // 全部分頁（載入時一律先藏起來）；subtitles 要伺服器有 settings.subtitles 才能進入，見 resolvePage()
   var PAGES = ['general', 'subtitles', 'models', 'server'];
-  // floating-ball／selection／input 要伺服器有 settings.floatingBall／settings.selection／settings.input 才能進入（同樣見 resolvePage()）
-  var ALL_PAGES = PAGES.concat(['floating-ball', 'selection', 'input']);
+  // floating-ball／selection／input／write 要伺服器有 settings.floatingBall／settings.selection／settings.input／settings.write 才能進入（同樣見 resolvePage()）
+  var ALL_PAGES = PAGES.concat(['floating-ball', 'selection', 'input', 'write']);
   var UI_LANGS = ['zh-TW', 'en', 'ja'];
   var HTML_LANG = { 'zh-TW': 'zh-Hant-TW', en: 'en', ja: 'ja' };
   var LANG_STORE_KEY = 'imt-lite.uiLang';
@@ -2769,6 +3026,7 @@
     { id: 'in-to-webpage', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).webpage; }, patch: function (n) { return { timeouts: { webpage: n } }; } },
     { id: 'in-to-selection', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).selection; }, patch: function (n) { return { timeouts: { selection: n } }; } },
     { id: 'in-to-input', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).input; }, patch: function (n) { return { timeouts: { input: n } }; } },
+    { id: 'in-to-write', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).write; }, patch: function (n) { return { timeouts: { write: n } }; } },
     { id: 'in-to-subtitles', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).subtitles; }, patch: function (n) { return { timeouts: { subtitles: n } }; } },
     { id: 'in-to-image', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).image; }, patch: function (n) { return { timeouts: { image: n } }; } },
     { id: 'in-to-live', min: 1, max: 3600, get: function (s) { return (s.timeouts || {}).live; }, patch: function (n) { return { timeouts: { live: n } }; } }
@@ -2837,6 +3095,24 @@
     { value: 'Alt+Shift+I', label: 'Alt+Shift+I' },
     { value: 'Ctrl+Shift+I', label: 'Ctrl+Shift+I' },
     { value: 'off', key: tk('inp.shortcutOff') }
+  ];
+  // 寫作輔助：欄位名照伺服器的 settings.write 約定（正本是 config.js）
+  var WRT_SWITCHES = [
+    { id: 'sw-wrt-enabled', section: 'write', get: function (s) { return wrt(s).enabled; }, patch: function (on) { return { write: { enabled: on } }; } },
+    { id: 'sw-wrt-thinking', section: 'write', get: function (s) { return wrt(s).thinking; }, patch: function (on) { return { write: { thinking: on } }; } }
+  ];
+  // 快速鍵選項＝config.js 的 WRITE_SHORTCUTS（按鍵名稱三種語言相同，只有「不使用」要翻）
+  var WRT_SHORTCUT_OPTIONS = [
+    { value: 'Alt+W', label: 'Alt+W' },
+    { value: 'Alt+J', label: 'Alt+J' },
+    { value: 'Alt+Shift+W', label: 'Alt+Shift+W' },
+    { value: 'off', key: tk('wrt.shortcutOff') }
+  ];
+  // 語氣選項＝config.js 的 WRITE_TONES
+  var WRT_TONE_OPTIONS = [
+    { value: 'neutral', key: tk('wrt.toneNeutral') },
+    { value: 'formal', key: tk('wrt.toneFormal') },
+    { value: 'casual', key: tk('wrt.toneCasual') }
   ];
   // 「同時翻譯多段」＝伺服器的 ticketMode（交件／取件端點的總開關）
   var TICKET_SWITCH = { id: 'sw-ticket', section: 'conn', get: function (s) { return s ? s.ticketMode : undefined; }, patch: function (on) { return { ticketMode: on }; } };
@@ -2910,6 +3186,14 @@
   function inp(s) {
     return inputAvailable(s) ? s.input : {};
   }
+  // 舊伺服器沒有 settings.write → 「寫作輔助」分頁、模型列、逾時列都不出現
+  function writeAvailable(s) {
+    var v = s && s.write;
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  }
+  function wrt(s) {
+    return writeAvailable(s) ? s.write : {};
+  }
   function wp(s) {
     return webpageAvailable(s) ? s.webpage : {};
   }
@@ -2923,12 +3207,13 @@
   function selThinkingAvailable(s) {
     return typeof sel(s).thinking === 'boolean';
   }
-  // 網址的 hash → 要顯示的分頁；不認得的、或伺服器沒有對應設定時的 #subtitles／#floating-ball／#selection／#input 都回基本設定
+  // 網址的 hash → 要顯示的分頁；不認得的、或伺服器沒有對應設定時的 #subtitles／#floating-ball／#selection／#input／#write 都回基本設定
   function resolvePage(hash, s) {
     var h = String(hash || '').replace(/^#/, '');
     if (h === 'floating-ball') return floatingBallAvailable(s) ? h : 'general';
     if (h === 'selection') return selectionAvailable(s) ? h : 'general';
     if (h === 'input') return inputAvailable(s) ? h : 'general';
+    if (h === 'write') return writeAvailable(s) ? h : 'general';
     if (PAGES.indexOf(h) === -1) return 'general';
     if (h === 'subtitles' && !subtitlesAvailable(s)) return 'general';
     return h;
@@ -3365,7 +3650,7 @@
     }).catch(function () { /* 不讓鏈斷掉 */ }).then(function () {
       savesPending--;
       // 等排隊的都送完才重繪，避免連續操作時畫面來回跳
-      if (savesPending === 0) { renderAll(); renderWebpage(); }
+      if (savesPending === 0) { renderAll(); renderWebpage(); renderWrite(); }
     });
   }
 
@@ -3519,17 +3804,26 @@
     get: function (s) { return inp(s).blockedSites; },
     patch: function (list) { return { input: { blockedSites: list } }; }
   });
+  // 不使用寫作輔助的網站（寫作輔助分頁）
+  var writeBlockedSiteList = createSiteList({
+    section: 'wrt-sites',
+    ids: { input: 'wrt-site-input', add: 'wrt-site-add', list: 'wrt-site-list', empty: 'wrt-site-empty' },
+    get: function (s) { return wrt(s).blockedSites; },
+    patch: function (list) { return { write: { blockedSites: list } }; }
+  });
   function renderSites() {
     disabledSiteList.render();
     hiddenSiteList.render();
     blockedSiteList.render();
     inputBlockedSiteList.render();
+    writeBlockedSiteList.render();
   }
 
   /* ================= 模型 ================= */
   var modelDropdowns = {};
-  // 用途清單照伺服器 config.js 的 TASKS；webpage／selection／input 那三列要伺服器有 settings.models.webpage／selection／input 才顯示（見 renderWebpage()）
-  ['webpage', 'selection', 'input', 'subtitles', 'image', 'live'].forEach(function (task) {
+  // 用途清單照伺服器 config.js 的 TASKS；webpage／selection／input 那三列要伺服器有 settings.models.webpage／selection／input 才顯示（見 renderWebpage()），
+  // write 那一列要伺服器有 settings.models.write 才顯示（見 renderWrite()）
+  ['webpage', 'selection', 'input', 'write', 'subtitles', 'image', 'live'].forEach(function (task) {
     var dd = createDropdown({
       labelId: 'lbl-m-' + task,
       variant: 'scene',
@@ -3869,6 +4163,55 @@
     ddInpShortcut.setValue(inp(s).shortcut);
   }
 
+  /* ================= 寫作輔助 ================= */
+  WRT_SWITCHES.forEach(bindSwitch);
+  var ddWrtShortcut = createDropdown({
+    labelId: 'lbl-wrt-shortcut',
+    onChange: function (v) { save('write', { write: { shortcut: v } }); }
+  });
+  var ddWrtTarget = createDropdown({
+    labelId: 'lbl-wrt-target',
+    onChange: function (v) { save('write', { write: { targetLang: v } }); }
+  });
+  var ddWrtTone = createDropdown({
+    labelId: 'lbl-wrt-tone',
+    onChange: function (v) { save('write', { write: { tone: v } }); }
+  });
+  $('slot-wrt-shortcut').appendChild(ddWrtShortcut.el);
+  $('slot-wrt-target').appendChild(ddWrtTarget.el);
+  $('slot-wrt-tone').appendChild(ddWrtTone.el);
+  // 下拉選項文字（切換語言時重畫）：輸出語言＝「自動判斷」加上與基本設定共用的 meta.targetLangs（＝config.js 的 WRITE_TARGET_LANGS）
+  function renderWriteOptions() {
+    var meta = state.meta || {};
+    var langs = Array.isArray(meta.targetLangs) && meta.targetLangs.length ? meta.targetLangs : TARGET_LANG_FALLBACK;
+    ddWrtShortcut.setOptions(WRT_SHORTCUT_OPTIONS.map(function (o) { return { value: o.value, label: o.key ? t(o.key) : o.label }; }));
+    ddWrtTarget.setOptions([{ value: 'auto', label: t('wrt.targetAuto') }].concat(langs.map(function (v) { return { value: v, label: codeLabel('lang.', v) }; })));
+    ddWrtTone.setOptions(WRT_TONE_OPTIONS.map(function (o) { return { value: o.value, label: t(o.key) }; }));
+  }
+  // 依伺服器有沒有 settings.write 決定側欄項目與分頁能不能出現（舊伺服器：藏起來、不碰欄位）；模型列與逾時列看
+  // settings.models.write／settings.timeouts.write。正在看這頁卻沒了 → 回基本設定。存檔後與初次載入時跟在 renderWebpage() 後面呼叫
+  function renderWrite() {
+    var s = state.settings;
+    if (!s) return;
+    var on = writeAvailable(s);
+    $('scene-m-write').hidden = !hasOwn(mdl(s), 'write');
+    $('row-to-write').hidden = !hasOwn(s.timeouts || {}, 'write');
+    $('nav-write').hidden = !on;
+    if (!on) $('page-write').hidden = true;
+    if (!on && state.page === 'write') route();
+    if (!on) return;
+    WRT_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
+    ddWrtShortcut.setValue(wrt(s).shortcut);
+    ddWrtTarget.setValue(wrt(s).targetLang);
+    ddWrtTone.setValue(wrt(s).tone);
+  }
+  // 寫作輔助是 0.9.0 才有的功能：已安裝的腳本比這舊或沒偵測到就提示（只提示，不停用欄位）；跟著 renderUserscript() 重畫
+  function renderWriteGate() {
+    var n = scriptGateNotice(document.documentElement.getAttribute('data-imt-userscript'), { min: '0.9.0', oldKey: tk('us.wrtGateOld'), noneKey: tk('us.wrtGateNone') });
+    $('wrt-us-gate').hidden = !n;
+    if (n) $('wrt-us-gate-text').textContent = t(n.key, n.vars);
+  }
+
   /* ================= 瀏覽器腳本（伺服器頁的一列） ================= */
   // 腳本裝好後會在 <html> 寫 data-imt-userscript="<版本>"，時間可能晚於本頁腳本，所以一直盯著這個屬性
   function renderUserscript() {
@@ -3877,6 +4220,7 @@
     $('us-install').hidden = !st.canInstall;
     $('us-help').hidden = !st.canInstall;
     renderScriptGate();
+    renderWriteGate();
   }
   // 三處提示跟著同一個屬性走（屬性變動、切換語言、載入時都經 renderUserscript() 重畫）；只提示，不停用任何欄位。
   // 網頁翻譯與懸浮球要 0.6.0；反白翻譯是 0.7.0、輸入框翻譯是 0.8.0 才有的功能
@@ -3971,6 +4315,7 @@
     renderOptions();
     renderWebpageOptions();
     renderInputOptions();
+    renderWriteOptions();
     renderSites();
     renderToken();
     renderRestart();
@@ -4232,6 +4577,7 @@
       state.loaded = true;
       renderAll(); // 先套用伺服器上的介面語言，再顯示內容
       renderWebpage(); // 新欄位的顯示與否要在 route() 之前定好（#floating-ball 依它決定能不能進）
+      renderWrite(); // 同上（#write 依它決定能不能進）
       $('loader').hidden = true;
       state.page = null;
       route();

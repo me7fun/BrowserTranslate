@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.8.0
+// @version      0.9.0
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.8.0';
+const VERSION = '0.9.0';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -1733,6 +1733,59 @@ const MESSAGES = Object.freeze({
     inpFailed: '翻譯失敗，原文沒有更改',
     inpTooLongForField: '譯文比這個欄位的長度上限長，沒有寫入',
     inpRewritten: '這個欄位改了譯文的內容，按 Ctrl+Z 可以復原',
+    // 寫作輔助（快速鍵叫出的面板）
+    wrtTitle: '寫作輔助',
+    wrtRefLabel: '參考內容（要回覆的訊息、原文，選填）',
+    wrtRefPlaceholder: '可以貼上對方的訊息或參考資料',
+    wrtRefClear: '清除',
+    wrtDraftLabel: '草稿或要點',
+    wrtDraftPlaceholder: '寫下草稿，或列出要寫的重點',
+    wrtActionLabel: '要做什麼',
+    wrtActPolish: '潤飾',
+    wrtActCompose: '照要點寫／回覆',
+    wrtActTranslate: '翻譯並潤飾',
+    wrtLangLabel: '輸出語言',
+    wrtLangAuto: '自動判斷',
+    wrtLangZhTW: '繁體中文',
+    wrtLangZhCN: '簡體中文',
+    wrtLangEn: '英文',
+    wrtLangJa: '日文',
+    wrtLangKo: '韓文',
+    wrtToneLabel: '語氣',
+    wrtToneNeutral: '一般',
+    wrtToneFormal: '正式',
+    wrtToneCasual: '輕鬆',
+    wrtGenerate: '產生',
+    wrtCancel: '取消',
+    wrtResultLabel: '結果（可以直接修改）',
+    wrtCopy: '複製',
+    wrtInsert: '插入輸入框',
+    wrtRegenerate: '重新產生',
+    wrtClose: '關閉',
+    wrtHint: '按 Ctrl+Enter 產生，按 Esc 關閉',
+    wrtChecking: '正在確認設定…',
+    wrtLoading: '產生中…',
+    wrtDone: '已產生，可以修改後再複製或插入',
+    wrtCancelled: '已取消',
+    wrtCopied: '已複製',
+    wrtCopyFailed: '無法複製，請自己選取結果再複製',
+    wrtEmpty: '請先寫下草稿或要點',
+    wrtResultEmpty: '結果是空的',
+    wrtDraftTooLong: '草稿或要點超過 4000 字，請刪減後再產生',
+    wrtRefTooLong: '參考內容超過 6000 字，請刪減後再產生',
+    wrtRefTrimmed: '選取的文字超過 6000 字，參考內容只放了前 6000 字',
+    wrtInsertChanged: '沒有插入：原本的輸入框已經變了（內容改了、換了頁面或欄位不見了），請改用「複製」',
+    wrtInsertTooLong: '沒有插入：結果比那個輸入框的長度上限長，請改用「複製」',
+    wrtInsertMultiline: '沒有插入：結果有換行，但那個輸入框只能放一行。可以把結果改成一行再插入，或改用「複製」',
+    wrtInserted: '已插入，按 Ctrl+Z 復原',
+    wrtInsertedUndo: '已插入',
+    wrtInsertRewritten: '這個欄位改了插入的內容，按 Ctrl+Z 可以復原',
+    wrtTurnedOff: '寫作輔助在這個網站沒有啟用（設定剛改過）',
+    wrtDisabled: '寫作輔助已在設定裡關閉',
+    wrtBusy: '伺服器忙碌中，請稍後再試',
+    wrtTimeout: '產生逾時，請稍後再試',
+    wrtFailed: '產生失敗，請稍後再試',
+    wrtTooLong: '內容太長，伺服器沒有收（草稿最多 4000 字、參考內容最多 6000 字）',
   }),
   en: Object.freeze({
     needSubtitles: 'Turn on subtitles in the player',
@@ -1782,6 +1835,58 @@ const MESSAGES = Object.freeze({
     inpFailed: 'Translation failed. Your text is unchanged',
     inpTooLongForField: 'The translation is longer than this box allows. Nothing was written',
     inpRewritten: 'This box changed the translated text. Press Ctrl+Z to undo',
+    wrtTitle: 'Writing assistant',
+    wrtRefLabel: 'Reference (a message to reply to, or source text; optional)',
+    wrtRefPlaceholder: 'Paste the message you are replying to, or other reference text',
+    wrtRefClear: 'Clear',
+    wrtDraftLabel: 'Draft or notes',
+    wrtDraftPlaceholder: 'Write a draft, or list the points to cover',
+    wrtActionLabel: 'What to do',
+    wrtActPolish: 'Polish',
+    wrtActCompose: 'Write / reply from notes',
+    wrtActTranslate: 'Translate and polish',
+    wrtLangLabel: 'Output language',
+    wrtLangAuto: 'Automatic',
+    wrtLangZhTW: 'Traditional Chinese',
+    wrtLangZhCN: 'Simplified Chinese',
+    wrtLangEn: 'English',
+    wrtLangJa: 'Japanese',
+    wrtLangKo: 'Korean',
+    wrtToneLabel: 'Tone',
+    wrtToneNeutral: 'Neutral',
+    wrtToneFormal: 'Formal',
+    wrtToneCasual: 'Casual',
+    wrtGenerate: 'Generate',
+    wrtCancel: 'Cancel',
+    wrtResultLabel: 'Result (you can edit it)',
+    wrtCopy: 'Copy',
+    wrtInsert: 'Insert into the box',
+    wrtRegenerate: 'Generate again',
+    wrtClose: 'Close',
+    wrtHint: 'Press Ctrl+Enter to generate, Esc to close',
+    wrtChecking: 'Checking settings…',
+    wrtLoading: 'Generating…',
+    wrtDone: 'Done. You can edit it, then copy or insert it',
+    wrtCancelled: 'Cancelled',
+    wrtCopied: 'Copied',
+    wrtCopyFailed: "Couldn't copy. Select the result and copy it yourself",
+    wrtEmpty: 'Write a draft or some notes first',
+    wrtResultEmpty: 'The result is empty',
+    wrtDraftTooLong: 'The draft is over 4000 characters. Shorten it and try again',
+    wrtRefTooLong: 'The reference is over 6000 characters. Shorten it and try again',
+    wrtRefTrimmed: 'The selected text is over 6000 characters. Only the first 6000 were added as reference',
+    wrtInsertChanged: 'Not inserted: the original box changed (its text changed, you left the page, or the box is gone). Use Copy instead',
+    wrtInsertTooLong: 'Not inserted: the result is longer than that box allows. Use Copy instead',
+    wrtInsertMultiline: 'Not inserted: the result has line breaks, but that box holds only one line. Edit the result into one line and insert again, or use Copy',
+    wrtInserted: 'Inserted. Press Ctrl+Z to undo',
+    wrtInsertedUndo: 'Inserted',
+    wrtInsertRewritten: 'This box changed the inserted text. Press Ctrl+Z to undo',
+    wrtTurnedOff: 'The writing assistant is not on for this site (settings just changed)',
+    wrtDisabled: 'The writing assistant is turned off in settings',
+    wrtBusy: 'The server is busy. Try again in a moment.',
+    wrtTimeout: 'Generating timed out. Try again in a moment.',
+    wrtFailed: "Couldn't generate the text. Try again in a moment.",
+    wrtTooLong: 'Too long for the server (draft up to 4000 characters, reference up to 6000)',
   }),
   ja: Object.freeze({
     needSubtitles: 'プレーヤーの字幕をオンにしてください',
@@ -1831,6 +1936,58 @@ const MESSAGES = Object.freeze({
     inpFailed: '翻訳できませんでした。元の文字はそのままです',
     inpTooLongForField: '訳文がこの欄の文字数の上限を超えるため、書き込んでいません',
     inpRewritten: 'この欄が訳文の内容を変えました。Ctrl+Z で元に戻せます',
+    wrtTitle: '文章作成アシスト',
+    wrtRefLabel: '参考内容（返信するメッセージや原文。省略可）',
+    wrtRefPlaceholder: '相手のメッセージや参考資料を貼り付けられます',
+    wrtRefClear: 'クリア',
+    wrtDraftLabel: '下書きまたは要点',
+    wrtDraftPlaceholder: '下書きを書くか、書きたい要点を並べてください',
+    wrtActionLabel: '操作',
+    wrtActPolish: '推敲する',
+    wrtActCompose: '要点から作成／返信',
+    wrtActTranslate: '翻訳して整える',
+    wrtLangLabel: '出力する言語',
+    wrtLangAuto: '自動',
+    wrtLangZhTW: '繁体字中国語',
+    wrtLangZhCN: '簡体字中国語',
+    wrtLangEn: '英語',
+    wrtLangJa: '日本語',
+    wrtLangKo: '韓国語',
+    wrtToneLabel: '口調',
+    wrtToneNeutral: '標準',
+    wrtToneFormal: 'フォーマル',
+    wrtToneCasual: 'カジュアル',
+    wrtGenerate: '生成',
+    wrtCancel: 'キャンセル',
+    wrtResultLabel: '結果（そのまま編集できます）',
+    wrtCopy: 'コピー',
+    wrtInsert: '入力欄に挿入',
+    wrtRegenerate: 'もう一度生成',
+    wrtClose: '閉じる',
+    wrtHint: 'Ctrl+Enter で生成、Esc で閉じます',
+    wrtChecking: '設定を確認しています…',
+    wrtLoading: '生成中…',
+    wrtDone: '生成しました。編集してからコピーまたは挿入できます',
+    wrtCancelled: 'キャンセルしました',
+    wrtCopied: 'コピーしました',
+    wrtCopyFailed: 'コピーできませんでした。結果を選択して手動でコピーしてください',
+    wrtEmpty: 'まず下書きか要点を書いてください',
+    wrtResultEmpty: '結果が空です',
+    wrtDraftTooLong: '下書きまたは要点が 4000 文字を超えています。短くしてからもう一度生成してください',
+    wrtRefTooLong: '参考内容が 6000 文字を超えています。短くしてからもう一度生成してください',
+    wrtRefTrimmed: '選択したテキストが 6000 文字を超えたため、参考内容には最初の 6000 文字だけを入れました',
+    wrtInsertChanged: '挿入していません：元の入力欄が変わりました（内容の変更、ページの移動、欄の消失）。「コピー」を使ってください',
+    wrtInsertTooLong: '挿入していません：結果がその入力欄の文字数の上限を超えています。「コピー」を使ってください',
+    wrtInsertMultiline: '挿入していません：結果に改行がありますが、その入力欄は 1 行しか入りません。結果を 1 行に直してから挿入するか、「コピー」を使ってください',
+    wrtInserted: '挿入しました。Ctrl+Z で元に戻せます',
+    wrtInsertedUndo: '挿入しました',
+    wrtInsertRewritten: 'この欄が挿入した内容を変えました。Ctrl+Z で元に戻せます',
+    wrtTurnedOff: 'このサイトでは文章作成アシストが有効になっていません（設定が変更されました）',
+    wrtDisabled: '文章作成アシストは設定でオフになっています',
+    wrtBusy: 'サーバーが混み合っています。しばらくしてからもう一度お試しください',
+    wrtTimeout: '生成がタイムアウトしました。しばらくしてからもう一度お試しください',
+    wrtFailed: '生成できませんでした。しばらくしてからもう一度お試しください',
+    wrtTooLong: '長すぎるためサーバーが受け付けませんでした（下書きは 4000 文字、参考内容は 6000 文字まで）',
   }),
 });
 
@@ -2580,6 +2737,7 @@ function settingsCacheFrom(settings) {
     },
     selection: selectionBlockOf(settings),
     input: inputBlockOf(settings),   // 伺服器沒有 input 區塊 → null（讀回時當成「不知道」）
+    write: writeBlockOf(settings),   // 伺服器沒有 write 區塊 → null（同上）
   };
 }
 
@@ -3065,6 +3223,135 @@ function inputOutcome(raw) {
 }
 
 // ---------------------------------------------------------------------------
+// 寫作輔助（純邏輯；plans/imt-lite-m6-write.md 第 2 批、Claude 修訂與審查後修訂）
+// ---------------------------------------------------------------------------
+// 按快速鍵叫出寫作面板 → 寫草稿或要點（可附參考內容）→ 選動作 → 送 POST /write → 複製或插回原輸入框。
+// 長度一律以 UTF-16 長度計（與伺服器的 text ≤ 4000、reference ≤ 6000 相同）。
+
+const WRITE_PATH = '/write';
+const WRITE_MAX_CHARS = 4000;
+const WRITE_REFERENCE_MAX_CHARS = 6000;
+const WRITE_SHORTCUTS = Object.freeze(['Alt+W', 'Alt+J', 'Alt+Shift+W', 'off']);   // 與 config.js 相同
+const WRITE_ACTIONS = Object.freeze(['polish', 'compose', 'translate']);            // 與 write.js 相同
+const WRITE_TARGET_LANGS = Object.freeze(['auto', ...TARGET_LANG_LIST]);           // 與 config.js 相同
+const WRITE_TONES = Object.freeze(['neutral', 'formal', 'casual']);                 // 與 config.js 相同
+const WRITE_DEFAULT_TIMEOUT_SEC = 60;          // 與伺服器 timeouts.write 的預設相同
+const WRITE_TIMEOUT_EXTRA_MS = 15000;          // 伺服器期限（含重試）之外留給排隊與隔離檢查（同輸入框翻譯）
+const DEFAULT_WRITE = Object.freeze({ enabled: true, shortcut: 'Alt+W', targetLang: 'auto', tone: 'neutral', blockedSites: Object.freeze([]) });
+
+// 設定的 write 區塊（逐欄驗證，不合法用預設）。伺服器（或設定快照）沒有 write 區塊 → null（不補預設：要分得出「沒有這個功能」）。
+// 只取腳本用得到的欄位（思考開關只有伺服器用，不進快照）。
+function writeBlockOf(settings) {
+  const s = isObj(settings) ? settings : {};
+  if (!isObj(s.write)) return null;
+  const x = s.write;
+  const D = DEFAULT_WRITE;
+  return {
+    enabled: boolOr(x.enabled, D.enabled),
+    shortcut: WRITE_SHORTCUTS.indexOf(x.shortcut) !== -1 ? x.shortcut : D.shortcut,
+    targetLang: WRITE_TARGET_LANGS.indexOf(x.targetLang) !== -1 ? x.targetLang : D.targetLang,
+    tone: WRITE_TONES.indexOf(x.tone) !== -1 ? x.tone : D.tone,
+    blockedSites: siteListOf(x.blockedSites),
+  };
+}
+
+// /api/settings 的 settings（或設定快照）→ 寫作面板要用的欄位。不複製通行碼與其他欄位。
+// known：有 write 區塊（false＝伺服器太舊，或快照是舊版腳本寫的／從沒寫過；這時其餘欄位是預設值，只拿來認快速鍵）。
+// timeoutMs＝timeouts.write 秒數＋15 秒（沒有或不合法時用預設 60 秒）；設定快照沒有 timeouts，一律是預設。
+function writeSettingsView(settings) {
+  const s = isObj(settings) ? settings : {};
+  const base = settingsView(s);
+  const blk = writeBlockOf(s);
+  const D = DEFAULT_WRITE;
+  const to = isObj(s.timeouts) ? s.timeouts : {};
+  const sec = intIn(to.write, 1, 3600, WRITE_DEFAULT_TIMEOUT_SEC);
+  return {
+    known: !!blk,
+    uiLang: base.uiLang,
+    disabledSites: base.disabledSites,
+    enabled: blk ? blk.enabled : D.enabled,
+    shortcut: blk ? blk.shortcut : D.shortcut,
+    targetLang: blk ? blk.targetLang : D.targetLang,
+    tone: blk ? blk.tone : D.tone,
+    blockedSites: blk ? blk.blockedSites : [],
+    timeoutMs: sec * 1000 + WRITE_TIMEOUT_EXTRA_MS,
+  };
+}
+
+// 讀設定快照（物件或 JSON 字串）：沒有、壞資料、schema 不對、舊快照沒有 write 區塊 → known:false
+function writeCacheView(raw) {
+  const v = storedObjectOf(raw);
+  return writeSettingsView(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
+}
+
+// 這個網站能不能叫出寫作面板：回原因，可以用回 null。
+// 'off'｜'site-disabled'（general.disabledSites）｜'site-blocked'（write.blockedSites）｜'trigger-off'（快速鍵設成不使用）
+function writeSiteReason(hostname, view) {
+  const v = isObj(view) ? view : writeSettingsView(null);
+  if (v.enabled === false) return 'off';
+  if (siteDisabled(hostname, v.disabledSites)) return 'site-disabled';
+  if (siteDisabled(hostname, v.blockedSites)) return 'site-blocked';
+  if (typeof v.shortcut !== 'string' || v.shortcut === 'off') return 'trigger-off';
+  return null;
+}
+
+// 快速鍵比對：看 code（KeyW 等，不受鍵盤配置與 macOS Option 死鍵影響）加四個修飾鍵完全相同
+// （Ctrl+Alt＝AltGr 不算 Alt+W；Alt+Shift+W 不算 Alt+W）。'off' 或不認得的值一律不中。
+function matchWriteShortcut(ev, shortcut) {
+  if (!isObj(ev) || typeof shortcut !== 'string' || WRITE_SHORTCUTS.indexOf(shortcut) === -1 || shortcut === 'off') return false;
+  const parts = shortcut.split('+');
+  const key = parts.pop();
+  return ev.code === `Key${key}`
+    && (ev.altKey === true) === (parts.indexOf('Alt') !== -1)
+    && (ev.ctrlKey === true) === (parts.indexOf('Ctrl') !== -1)
+    && (ev.shiftKey === true) === (parts.indexOf('Shift') !== -1)
+    && ev.metaKey !== true;
+}
+
+// 參考內容超過上限 → 只留前面（不切在代理對中間）。回 { text, trimmed }
+function trimWriteReference(s, maxChars) {
+  const str = typeof s === 'string' ? s : '';
+  const max = Number.isInteger(maxChars) && maxChars > 0 ? maxChars : WRITE_REFERENCE_MAX_CHARS;
+  if (str.length <= max) return { text: str, trimmed: false };
+  let end = max;
+  const c = str.charCodeAt(end - 1);
+  if (c >= 0xd800 && c <= 0xdbff) end--;
+  return { text: str.slice(0, end), trimmed: true };
+}
+
+// 伺服器回應（200 的 JSON）→ { text }；形狀不對回 null
+function validateWriteResult(json) {
+  if (!isObj(json) || typeof json.text !== 'string' || json.text.trim() === '') return null;
+  return { text: json.text };
+}
+
+// 寫作請求的結果 → { ok:true, result } 或 { ok:false, key（提示鍵；null＝被中止，不用提示）, status, code }
+// raw 與輸入框翻譯的請求回呼同形狀：{ status, json, failure }。
+// FEATURE_DISABLED（寫作輔助在設定裡關了）也是 403：要先於「401／403＝通行碼不對」判斷
+function writeOutcome(raw) {
+  const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
+  const fail = (key, status, code) => ({ ok: false, key, status: status || 0, code: code || '' });
+  if (r.failure === 'abort') return fail(null);
+  if (r.failure === 'timeout') return fail('wrtTimeout');
+  if (r.failure) return fail('serverDown');
+  const status = Number(r.status) || 0;
+  const code = errorCodeOf(r.json) || '';
+  if (status === 200) {
+    const result = validateWriteResult(r.json);
+    return result ? { ok: true, result } : fail('wrtFailed', status, 'BAD_SHAPE');
+  }
+  if (code === 'FEATURE_DISABLED') return fail('wrtDisabled', status, code);
+  if (status === 401 || status === 403) return fail('badToken', status, code);
+  if (status === 404) return fail('serverOutdated', status, code);
+  if (status === 413 || code === 'PAYLOAD_TOO_LARGE') return fail('wrtTooLong', status, code);
+  if (code === 'QUEUE_FULL') return fail('wrtBusy', status, code);
+  if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
+  if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
+  if (status === 504 || code === 'TIMEOUT') return fail('wrtTimeout', status, code);
+  return fail('wrtFailed', status, code);
+}
+
+// ---------------------------------------------------------------------------
 // 載入器（純邏輯）：SHA-256／HMAC、版本比較、覆蓋版與更新回應的檢查、啟動決策
 // ---------------------------------------------------------------------------
 // 覆蓋版＝「同一個檔的更新版本」，由伺服器 GET /userscript/latest 提供、存在 GM 儲存。
@@ -3464,6 +3751,24 @@ const pure = {
   isEligibleInputMeta,
   validateInputResult,
   inputOutcome,
+  // 第六階段：寫作輔助（純邏輯）
+  WRITE_PATH,
+  WRITE_MAX_CHARS,
+  WRITE_REFERENCE_MAX_CHARS,
+  WRITE_SHORTCUTS,
+  WRITE_ACTIONS,
+  WRITE_TARGET_LANGS,
+  WRITE_TONES,
+  WRITE_TIMEOUT_EXTRA_MS,
+  DEFAULT_WRITE,
+  writeBlockOf,
+  writeSettingsView,
+  writeCacheView,
+  writeSiteReason,
+  matchWriteShortcut,
+  trimWriteReference,
+  validateWriteResult,
+  writeOutcome,
 };
 
 // ===========================================================================
@@ -3545,6 +3850,13 @@ function callHost(host, name, arg) {
   try {
     if (host && typeof host[name] === 'function') host[name](arg);
   } catch (_) { /* 忽略 */ }
+}
+
+// 寫作面板的宿主（closed shadow root：面板裡的輸入欄、按鈕對外都只看得到這個宿主）。
+// 網頁翻譯、反白翻譯、輸入框翻譯用它判斷「事件目標或目前焦點在寫作面板裡」就不處理（第六階段修訂 9）
+const WRITE_HOST_ID = 'imt-lite-write';
+function isWriteHost(n) {
+  return !!n && n.nodeType === 1 && n.id === WRITE_HOST_ID;
 }
 
 // ===========================================================================
@@ -3897,6 +4209,7 @@ function startBrowser(loaderHost) {
   let web = null;
   let sel = null;
   let inp = null;
+  let wrt = null;
   let started = true;
   // Prime Video 播放器開／關（站內播放器蓋滿分頁，但不是瀏覽器全螢幕）：字幕模組偵測到變化時寫進來，
   // 轉給網頁翻譯決定懸浮球藏不藏、轉給反白翻譯（開著時不出圖示、已開的收掉）。
@@ -3907,6 +4220,7 @@ function startBrowser(loaderHost) {
     if (web) web.setSitePlayerOpen(open);
     if (sel) sel.setSitePlayerOpen(open);
     if (inp) inp.setSitePlayerOpen(open);
+    if (wrt) wrt.setSitePlayerOpen(open);
   };
   const href = location.href;
   const settingsPage = isSettingsPage(href);
@@ -3943,6 +4257,14 @@ function startBrowser(loaderHost) {
     } catch (e) {
       inp = null;
       diag('inp-error', { where: 'start', message: errMsg(e) });
+    }
+    // 寫作輔助也是附加功能：啟動失敗只記一行。輸入框翻譯沒啟動成功時照樣啟動，只是沒有「插入」（只能複製）
+    try {
+      wrt = startWrite(diag, host, inp && inp.field ? inp.field : null);
+      if (sitePlayerOpen) wrt.setSitePlayerOpen(true);
+    } catch (e) {
+      wrt = null;
+      diag('wrt-error', { where: 'start', message: errMsg(e) });
     }
   }
 
@@ -5550,6 +5872,984 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 }
 
 // ===========================================================================
+// 寫作輔助面板（快速鍵叫出；plans/imt-lite-m6-write.md 第 2 批、Claude 修訂與審查後修訂）
+// ===========================================================================
+// 閒置時只聽按鍵：不發請求、不讀通行碼、不排計時器、不掛任何 DOM（面板的宿主延到第一次叫出時才掛）。
+// 按鍵攔截只有一層（修訂 8、20）：啟動時就在 window 捕獲階段聽 keydown／keyup／keypress，面板沒開時直接返回。
+// 面板開著且事件目標是面板宿主時：先處理面板自己的鍵（Esc 關閉；Ctrl／Cmd+Enter 產生或取消；叫出的那組快速鍵再按一次＝關閉；
+// 輸入法組字中不算），再 stopImmediatePropagation()；只有這三種鍵 preventDefault()，打字、刪除、貼上、Tab、下拉選單照常。
+// 按鍵在 window 捕獲就攔掉了，面板裡的元素收不到按鍵：面板裡沒有任何靠 keydown 的邏輯（按鈕只聽 click、文字欄只聽 input）。
+// 叫出當下同步擷取上下文（修訂 4、5）：焦點所在的輸入框、它的值、網址；焦點在任何輸入框（合不合格都算）時不讀選取文字，
+// 不在輸入框時才把頁面的選取文字放進參考內容（超過 6000 字截斷並提示）。快照不知道、要先問伺服器的那條路也一樣先抄。
+// 拿到最新設定之前不送出（修訂 15）：每次叫出都讀一次設定；「產生」要等它回來而且允許才送（還沒回來＝等；失敗＝提示、不送；
+// 最新設定說停用＝關面板並提示）。每次叫出、每次產生各有編號（修訂 18）：回應先對編號，對不上一律丟掉、不動畫面也不動網頁。
+// 插入（修訂 6、7、16）：元素還在、網址沒變、仍合格、值等於叫出時記下的值 → focus() → 交給輸入框翻譯的 replaceValue
+// 再驗一次（焦點、資格、值）才寫，寫入與「可復原」提示都是那邊的；任何一項不成立就不寫，面板提示改用複製。
+// 輸入框翻譯沒啟動成功（沒有 field）時面板照常可用，只是沒有「插入」。插入後面板關閉、焦點留在輸入框；
+// 沒插入就關面板（Esc、關閉鈕、快速鍵）時把焦點還給原輸入框（還在的話）。
+// 播放器開著、全螢幕時不叫出；面板開著時遇到就關閉並中止請求；網址變了（單頁網站換頁）也關閉（修訂 10）。
+// 隱私：診斷只記字數、代碼、狀態、毫秒；草稿、參考內容、結果不印、不存任何儲存區（面板關閉時欄位一併清空）。
+// 面板自己的文字欄也用 document-start 時留住的原生 value 存取子（網站之後包過 HTMLTextAreaElement 的 value 也讀不到內容）。
+
+const WRT_TOAST_MS = 4000;                 // 面板關閉後的提示（設定剛改成停用）
+const WRT_HOST_READD_MAX = 3;              // 宿主被網頁移除時最多補回幾次
+const WRT_LANG_KEYS = Object.freeze({ auto: 'wrtLangAuto', 'zh-TW': 'wrtLangZhTW', 'zh-CN': 'wrtLangZhCN', en: 'wrtLangEn', ja: 'wrtLangJa', ko: 'wrtLangKo' });
+const WRT_TONE_KEYS = Object.freeze({ neutral: 'wrtToneNeutral', formal: 'wrtToneFormal', casual: 'wrtToneCasual' });
+const WRT_ACTION_KEYS = Object.freeze({ polish: 'wrtActPolish', compose: 'wrtActCompose', translate: 'wrtActTranslate' });
+// 面板裡發生、會穿出 closed shadow root（composed）而且帶著使用者文字的事件：目標雖然換成宿主，但 InputEvent.data、
+// ClipboardEvent.clipboardData、DataTransfer 還在，網頁在 window／document 掛捕獲監聽就讀得到。面板開著時和按鍵同一層攔下
+// （只 stopImmediatePropagation、不 preventDefault：打字、貼上、輸入法、拖放照常）。textInput 是 Chromium 的舊事件，同樣帶 data。
+// 沒攔的：click／pointer／mouse／focus 類（不帶文字）、select 的 change（不 composed，出不了 shadow root）、
+// dragenter／dragover（資料在保護模式，讀不到內容）、selectionchange（發在 document 上，不帶文字）。
+const WRT_SHIELD_EVENTS = Object.freeze(['input', 'beforeinput', 'textInput', 'paste', 'copy', 'cut',
+  'compositionstart', 'compositionupdate', 'compositionend', 'drop', 'dragstart']);
+
+const WRT_CSS = [
+  '.panel{position:fixed;top:16px;left:50%;transform:translateX(-50%);box-sizing:border-box;display:none;flex-direction:column;gap:8px;'
+    + 'width:min(560px, calc(100vw - 16px));max-height:calc(100vh - 32px);overflow:auto;padding:12px 14px;border-radius:10px;'
+    + 'background:#fff;color:#1f1f1f;border:1px solid rgba(0,0,0,.12);box-shadow:0 8px 28px rgba(0,0,0,.28);'
+    + 'font:400 13px/1.45 "Segoe UI",system-ui,sans-serif;letter-spacing:normal;text-align:left;white-space:normal;pointer-events:auto;}',
+  '.panel.show{display:flex;}',
+  '.title{font-weight:600;font-size:14px;}',
+  '.sec{display:flex;flex-direction:column;gap:4px;}',
+  '.sec[hidden]{display:none;}',
+  '.lbl{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:12px;color:#555;}',
+  '.lbl-end{display:flex;align-items:baseline;gap:8px;}',
+  '.count{font-variant-numeric:tabular-nums;color:#777;}',
+  '.count.over{color:#b3261e;font-weight:600;}',
+  'textarea{box-sizing:border-box;width:100%;min-height:60px;max-height:40vh;resize:vertical;margin:0;padding:6px 8px;border-radius:6px;'
+    + 'border:1px solid #c4c4c4;background:#fff;color:inherit;font:inherit;line-height:1.45;}',
+  'textarea.res{min-height:96px;}',
+  '.row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;}',
+  '.row.end{justify-content:flex-end;}',
+  'label{display:inline-flex;align-items:center;gap:4px;font-size:12px;}',
+  'button{box-sizing:border-box;cursor:pointer;margin:0;padding:4px 10px;border-radius:6px;border:1px solid #c4c4c4;background:#f6f6f6;'
+    + 'color:inherit;font:inherit;line-height:1.4;}',
+  'button:hover{background:#ececec;}',
+  'button[hidden]{display:none;}',
+  'button.act[aria-pressed="true"]{background:#e8f0fe;border-color:#1a73e8;color:#0b57d0;}',
+  'button.primary{background:#1a73e8;border-color:#1a73e8;color:#fff;}',
+  'button.primary:hover{background:#1765cc;}',
+  'button.link{border:0;background:transparent;padding:0 2px;color:#0b57d0;font-size:12px;}',
+  'select{box-sizing:border-box;margin:0;padding:3px 6px;border-radius:6px;border:1px solid #c4c4c4;background:#fff;color:inherit;font:inherit;}',
+  'textarea:focus-visible,button:focus-visible,select:focus-visible{outline:2px solid #1a73e8;outline-offset:1px;}',
+  '.status{min-height:1.45em;font-size:12px;color:#555;overflow-wrap:anywhere;}',
+  '.status.err{color:#b3261e;}',
+  '.toast{position:fixed;top:16px;left:50%;transform:translateX(-50%);box-sizing:border-box;display:none;max-width:min(420px, calc(100vw - 16px));'
+    + 'padding:6px 10px;border-radius:6px;background:rgba(150,30,30,.94);color:#fff;font:400 13px/1.4 "Segoe UI",system-ui,sans-serif;'
+    + 'overflow-wrap:anywhere;box-shadow:0 2px 8px rgba(0,0,0,.3);pointer-events:none;}',
+  '.toast.show{display:block;}',
+  '@media (prefers-color-scheme: dark){'
+    + '.panel{background:#202124;color:#e8eaed;border-color:rgba(255,255,255,.14);}'
+    + '.lbl,.status{color:#bdc1c6;}.count{color:#9aa0a6;}.count.over,.status.err{color:#f28b82;}'
+    + 'textarea,select{background:#2a2b2e;border-color:#5f6368;}'
+    + 'button{background:#303134;border-color:#5f6368;}button:hover{background:#3c4043;}'
+    + 'button.act[aria-pressed="true"]{background:#1f3a5f;border-color:#8ab4f8;color:#d2e3fc;}'
+    + 'button.primary{background:#8ab4f8;border-color:#8ab4f8;color:#202124;}button.primary:hover{background:#aecbfa;}'
+    + 'button.link,button.link:hover{background:transparent;color:#8ab4f8;}'
+    + 'textarea:focus-visible,button:focus-visible,select:focus-visible{outline-color:#8ab4f8;}'
+    + '}',
+].join('\n');
+
+// field：startInput 回傳的欄位小工具 { eligible, deepActive, replaceValue }；沒有（輸入框翻譯沒啟動成功）＝不能插入
+function startWrite(diag, loaderHost, field) {
+  // ---- document-start 先留住會用到的內建函式（網頁的程式之後才執行，改不到這些參照）----
+  const sendXhr = GM_xmlhttpRequest;
+  const getStored = GM_getValue;
+  const putStored = GM_setValue;
+  const toJson = JSON.stringify;
+  const fromJson = JSON.parse;
+  const bareObject = Object.create;
+  const noProto = () => bareObject(null);
+  const readStored = (k, d) => { try { return getStored(k, d); } catch (_) { return d; } };
+  const writeStored = (k, v) => { try { putStored(k, v); return true; } catch (_) { return false; } };
+  const parseSafe = (text) => { try { return fromJson(text); } catch (_) { return undefined; } };
+  const win = window;
+  const doc = document;
+  const getSel = typeof win.getSelection === 'function' ? win.getSelection : null;
+  let clip = null;
+  let clipWrite = null;
+  try {
+    clip = typeof navigator !== 'undefined' && navigator.clipboard ? navigator.clipboard : null;
+    clipWrite = clip && typeof clip.writeText === 'function' ? clip.writeText : null;
+  } catch (_) { /* 沒有剪貼簿 API：複製時退回 execCommand */ }
+  const execCmd = typeof doc.execCommand === 'function' ? doc.execCommand : null;
+  let areaDesc = null;
+  try {
+    areaDesc = typeof HTMLTextAreaElement === 'function' ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value') : null;
+  } catch (_) { areaDesc = null; }
+  const getArea = (ta) => String(areaDesc && typeof areaDesc.get === 'function' ? areaDesc.get.call(ta) : ta.value);
+  const setArea = (ta, v) => {
+    if (areaDesc && typeof areaDesc.set === 'function') areaDesc.set.call(ta, v);
+    else ta.value = v;
+  };
+  const tools = field && typeof field.eligible === 'function' && typeof field.replaceValue === 'function' ? field : null;
+  const nowMs = () => performance.now();
+  // 擋事件用原生的 stopImmediatePropagation（document-start 時留住）：網頁之後把 Event.prototype 上的換成空函式也擋得住
+  let nativeStop = null;
+  try {
+    const f = typeof Event === 'function' && Event.prototype ? Event.prototype.stopImmediatePropagation : null;
+    nativeStop = typeof f === 'function' ? f : null;
+  } catch (_) { nativeStop = null; }
+  const stopNow = (e) => {
+    if (nativeStop) nativeStop.call(e);
+    else if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+  };
+
+  // ---- 狀態 ----
+  let cacheView = writeCacheView(readStored(SETTINGS_CACHE_KEY, ''));   // 提示語言用；按鍵當下會重讀
+  let dead = false;
+  let sitePlayerOpen = false;
+  let composing = false;             // compositionstart～compositionend
+  let open = false;
+  let openSeq = 0;                   // 每次叫出、關閉都加一：設定回應對不上就丟
+  let genSeq = 0;                    // 每次產生、取消、關閉都加一：產生的回應對不上就丟
+  let pressed = '';                  // 叫出面板的那組快速鍵（再按一次＝關閉）
+  let openHref = '';
+  let target = null;                 // 叫出當下焦點所在的合格輸入框 { el, value, href }；沒有＝沒有「插入」
+  let latest = null;                 // 這次叫出讀到的最新設定（writeSettingsView）；還沒回來是 null
+  let settingsState = 'idle';        // idle｜pending｜ok｜failed
+  let settingsReq = null;
+  let genReq = null;
+  let waitingSend = false;           // 按了「產生」、在等設定回來
+  let generating = false;
+  let action = 'polish';
+  let langTouched = false;           // 使用者這次改過輸出語言／語氣：最新設定回來時不蓋掉
+  let toneTouched = false;
+  let pendingOpen = null;            // 快照不知道時：先讀設定、允許才開面板（{ req }）
+  let toastTimer = null;
+  const listeners = [];
+  // 宿主（第一次叫出時才建）
+  let host = null;
+  let panelEl = null;
+  let titleEl = null;
+  let refLblEl = null;
+  let refCountEl = null;
+  let refClearBtn = null;
+  let refEl = null;
+  let draftLblEl = null;
+  let draftCountEl = null;
+  let draftEl = null;
+  let actLblEl = null;
+  const actBtns = noProto();
+  let langLblEl = null;
+  let langSel = null;
+  let toneLblEl = null;
+  let toneSel = null;
+  let genBtn = null;
+  let resSec = null;
+  let resLblEl = null;
+  let resEl = null;
+  let statusEl = null;
+  let copyBtn = null;
+  let insertBtn = null;
+  let regenBtn = null;
+  let closeBtn = null;
+  let toastEl = null;
+  let statusKey = '';
+  let statusErr = false;
+  let hostReadds = 0;
+
+  function uiLang() { return pickUiLang((latest && latest.uiLang) || cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
+
+  // 例外一律收在這裡：記一行、拿掉自己的東西、寫作面板停到重新整理（不影響字幕、網頁翻譯、反白翻譯、輸入框翻譯與載入器）
+  function g(fn, label) {
+    return function guarded(...args) {
+      if (dead) return undefined;
+      try {
+        return fn.apply(this, args);
+      } catch (e) {
+        crash(label, e);
+        return undefined;
+      }
+    };
+  }
+
+  function crash(label, e) {
+    if (dead) return;
+    diag('wrt-error', { where: label || null, message: errMsg(e) });
+    dead = true;
+    open = false;
+    openSeq++;
+    genSeq++;
+    abortReq(settingsReq);
+    abortReq(genReq);
+    settingsReq = null;
+    genReq = null;
+    if (pendingOpen) abortReq(pendingOpen.req);
+    pendingOpen = null;
+    target = null;
+    if (toastTimer !== null) clearTimeout(toastTimer);
+    toastTimer = null;
+    for (const [tgt, type, fn, opts] of listeners.splice(0)) {
+      try { tgt.removeEventListener(type, fn, opts); } catch (_) { /* 忽略 */ }
+    }
+    try { if (host) host.remove(); } catch (_) { /* 忽略 */ }
+    host = null;
+  }
+
+  function listen(tgt, type, fn, opts) {
+    const h = g(fn, `wrt-${type}`);
+    tgt.addEventListener(type, h, opts);
+    listeners.push([tgt, type, h, opts]);
+  }
+
+  function abortReq(h) {
+    try { if (h && typeof h.abort === 'function') h.abort(); } catch (_) { /* 忽略 */ }
+  }
+
+  function prevent(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+  }
+
+  // ---- 請求：選項物件與標頭用無原型物件；通行碼送出當下才讀、不留（與輸入框翻譯的 inpRequest 同一套寫法）----
+  function wrtRequest(method, path, body, timeoutMs, cb) {
+    let finished = false;
+    const done = g((r) => {
+      if (finished) return;
+      finished = true;
+      cb(r);
+    }, 'wrt-request');
+    const origin = pairedOrigin();
+    if (!isAllowedServerOrigin(origin)) {
+      done({ status: 0, failure: 'network' });
+      return null;
+    }
+    const headers = noProto();
+    headers['X-Token'] = readCredential();
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const opts = noProto();
+    opts.method = method;
+    opts.url = origin + path;
+    opts.headers = headers;
+    if (body !== undefined) opts.data = toJson(body);
+    opts.timeout = timeoutMs;
+    opts.anonymous = true;
+    opts.onload = (r) => done({ status: r && r.status, json: parseSafe(r && r.responseText) });
+    opts.onerror = () => done({ status: 0, failure: 'network' });
+    opts.ontimeout = () => done({ status: 0, failure: 'timeout' });
+    opts.onabort = () => done({ status: 0, failure: 'abort' });
+    try {
+      return sendXhr(opts);
+    } catch (_) {
+      done({ status: 0, failure: 'network' });
+      return null;
+    }
+  }
+
+  // ---- 叫出當下的上下文（修訂 4、5）----
+  // 目前的焦點：沿著 open shadow root 一路往裡取 activeElement（同輸入框翻譯）
+  function activeDeep() {
+    let a = doc.activeElement || null;
+    for (let depth = 0; a && depth < 32; depth++) {
+      const r = a.shadowRoot;
+      if (!r || !r.activeElement) break;
+      a = r.activeElement;
+    }
+    return a;
+  }
+
+  // 焦點在任何輸入框裡（input、textarea、select、可編輯區塊；不論合不合格）
+  function inAnyField(a) {
+    if (!a || a.nodeType !== 1) return false;
+    const tag = tagOf(a);
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (a.isContentEditable === true) return true;
+    const ce = attrOfEl(a, 'contenteditable');
+    if (ce !== null && String(ce).toLowerCase() !== 'false') return true;
+    const role = String(attrOfEl(a, 'role') || '').toLowerCase();
+    return role === 'textbox' || role === 'combobox';
+  }
+
+  function captureContext() {
+    const href = location.href;
+    const a = activeDeep();
+    let tg = null;
+    if (tools && a && a.nodeType === 1 && tools.eligible(a) === true) tg = { el: a, value: String(a.value), href };
+    let ref = '';
+    let refTrimmed = false;
+    // 焦點在輸入框時不讀：Chromium 的 getSelection() 會把輸入框裡選取的字也回出來（可能是敏感欄位、也會和草稿重複）
+    if (!inAnyField(a) && getSel) {
+      let raw = '';
+      try {
+        const s = getSel.call(win);
+        if (s && s.isCollapsed !== true) raw = String(s.toString());
+      } catch (_) { raw = ''; }
+      const r = trimWriteReference(normalizeSelectionText(raw), WRITE_REFERENCE_MAX_CHARS);
+      ref = r.text;
+      refTrimmed = r.trimmed;
+    }
+    return { href, target: tg, ref, refTrimmed };
+  }
+
+  // ---- 宿主與面板：一個 closed shadow root（只是樣式封裝，網頁仍能移除宿主）；文字一律 textContent ----
+  function mk(tag, cls, parent) {
+    const n = doc.createElement(tag);
+    if (cls) n.className = cls;
+    if (parent) parent.appendChild(n);
+    return n;
+  }
+
+  function mkBtn(cls, parent, onClick) {
+    const b = mk('button', cls, parent);
+    b.setAttribute('type', 'button');
+    b.addEventListener('click', g(onClick, 'wrt-click'));
+    return b;
+  }
+
+  function ensureHost() {
+    if (host) {
+      if (host.isConnected === false && doc.documentElement) {
+        if (hostReadds >= WRT_HOST_READD_MAX) return false;
+        hostReadds++;
+        doc.documentElement.appendChild(host);
+        diag('wrt-host', { action: 'readd', count: hostReadds });
+      }
+      return true;
+    }
+    if (!doc.documentElement) return false;
+    const h = doc.createElement('div');
+    h.id = WRITE_HOST_ID;
+    setImportant(h, { all: 'initial' });
+    setImportant(h, {
+      position: 'fixed', top: '0', left: '0', width: '0', height: '0', margin: '0', padding: '0', border: '0',
+      display: 'block', overflow: 'visible', 'z-index': '2147483647',
+    });
+    const root = h.attachShadow({ mode: 'closed' });
+    const style = doc.createElement('style');
+    style.textContent = WRT_CSS;
+    root.appendChild(style);
+    const panel = mk('div', 'panel', root);
+    panel.setAttribute('role', 'dialog');
+    titleEl = mk('div', 'title', panel);
+    // 參考內容（可編輯、可清除、字數）
+    const refSec = mk('div', 'sec', panel);
+    const refLbl = mk('div', 'lbl', refSec);
+    refLblEl = mk('span', '', refLbl);
+    const refEnd = mk('span', 'lbl-end', refLbl);
+    refCountEl = mk('span', 'count', refEnd);
+    refClearBtn = mkBtn('link', refEnd, onRefClear);
+    refEl = mk('textarea', 'ref', refSec);
+    refEl.setAttribute('rows', '3');
+    refEl.setAttribute('spellcheck', 'false');
+    // 草稿／要點（字數／4000）
+    const draftSec = mk('div', 'sec', panel);
+    const draftLbl = mk('div', 'lbl', draftSec);
+    draftLblEl = mk('span', '', draftLbl);
+    draftCountEl = mk('span', 'count', draftLbl);
+    draftEl = mk('textarea', 'draft', draftSec);
+    draftEl.setAttribute('rows', '4');
+    // 三個動作
+    const actSec = mk('div', 'sec', panel);
+    actLblEl = mk('div', 'lbl', actSec);
+    const actRow = mk('div', 'row', actSec);
+    actRow.setAttribute('role', 'group');
+    for (const a of WRITE_ACTIONS) {
+      const b = mkBtn('act', actRow, (e) => onActionClick(e, a));
+      b.setAttribute('aria-pressed', 'false');
+      actBtns[a] = b;
+    }
+    // 輸出語言、語氣、產生
+    const optRow = mk('div', 'row', panel);
+    const langLbl = mk('label', '', optRow);
+    langLblEl = mk('span', '', langLbl);
+    langSel = mk('select', '', langLbl);
+    for (const v of WRITE_TARGET_LANGS) { const o = mk('option', '', langSel); o.value = v; }
+    langSel.addEventListener('change', g(() => { langTouched = true; }, 'wrt-change'));
+    const toneLbl = mk('label', '', optRow);
+    toneLblEl = mk('span', '', toneLbl);
+    toneSel = mk('select', '', toneLbl);
+    for (const v of WRITE_TONES) { const o = mk('option', '', toneSel); o.value = v; }
+    toneSel.addEventListener('change', g(() => { toneTouched = true; }, 'wrt-change'));
+    genBtn = mkBtn('primary', optRow, onGenerateClick);
+    // 結果（可手改）
+    resSec = mk('div', 'sec', panel);
+    resSec.hidden = true;
+    resLblEl = mk('div', 'lbl', resSec);
+    resEl = mk('textarea', 'res', resSec);
+    resEl.setAttribute('rows', '6');
+    // 狀態列
+    statusEl = mk('div', 'status', panel);
+    statusEl.setAttribute('role', 'status');
+    statusEl.setAttribute('aria-live', 'polite');
+    // 複製、插入（有目標才出現）、重新產生、關閉
+    const btnRow = mk('div', 'row end', panel);
+    copyBtn = mkBtn('', btnRow, onCopyClick);
+    insertBtn = mkBtn('', btnRow, onInsertClick);
+    regenBtn = mkBtn('', btnRow, onRegenerateClick);
+    closeBtn = mkBtn('', btnRow, onCloseClick);
+    toastEl = mk('div', 'toast', root);
+    toastEl.setAttribute('role', 'status');
+    host = h;
+    panelEl = panel;
+    doc.documentElement.appendChild(h);
+    diag('wrt-host', { action: 'mount' });
+    return true;
+  }
+
+  // 介面文字（叫出時、最新設定回來時依介面語言重畫）
+  function applyTexts() {
+    if (!panelEl) return;
+    const lang = uiLang();
+    const font = fontFamilyFor(langTagFor(lang));
+    panelEl.style.setProperty('font-family', font);
+    toastEl.style.setProperty('font-family', font);
+    titleEl.textContent = t('wrtTitle', lang);
+    panelEl.setAttribute('aria-label', t('wrtTitle', lang));
+    refLblEl.textContent = t('wrtRefLabel', lang);
+    refEl.setAttribute('placeholder', t('wrtRefPlaceholder', lang));
+    refEl.setAttribute('aria-label', t('wrtRefLabel', lang));
+    refClearBtn.textContent = t('wrtRefClear', lang);
+    draftLblEl.textContent = t('wrtDraftLabel', lang);
+    draftEl.setAttribute('placeholder', t('wrtDraftPlaceholder', lang));
+    draftEl.setAttribute('aria-label', t('wrtDraftLabel', lang));
+    actLblEl.textContent = t('wrtActionLabel', lang);
+    for (const a of WRITE_ACTIONS) actBtns[a].textContent = t(WRT_ACTION_KEYS[a], lang);
+    langLblEl.textContent = t('wrtLangLabel', lang);
+    for (const o of Array.prototype.slice.call(langSel.children)) o.textContent = t(WRT_LANG_KEYS[o.value], lang);
+    toneLblEl.textContent = t('wrtToneLabel', lang);
+    for (const o of Array.prototype.slice.call(toneSel.children)) o.textContent = t(WRT_TONE_KEYS[o.value], lang);
+    resLblEl.textContent = t('wrtResultLabel', lang);
+    resEl.setAttribute('aria-label', t('wrtResultLabel', lang));
+    copyBtn.textContent = t('wrtCopy', lang);
+    insertBtn.textContent = t('wrtInsert', lang);
+    regenBtn.textContent = t('wrtRegenerate', lang);
+    closeBtn.textContent = t('wrtClose', lang);
+    renderButtons();
+    if (statusKey) setStatus(statusKey, statusErr);
+  }
+
+  function renderButtons() {
+    if (!panelEl) return;
+    const lang = uiLang();
+    for (const a of WRITE_ACTIONS) actBtns[a].setAttribute('aria-pressed', a === action ? 'true' : 'false');
+    const busy = generating || waitingSend;
+    genBtn.textContent = t(busy ? 'wrtCancel' : 'wrtGenerate', lang);
+    const has = !resSec.hidden;
+    copyBtn.hidden = !has;
+    insertBtn.hidden = !has || !tools || !target;
+    regenBtn.hidden = !has || busy;
+  }
+
+  function renderCounts() {
+    if (!panelEl) return;
+    const r = getArea(refEl).length;
+    const d = getArea(draftEl).length;
+    refCountEl.textContent = `${r}/${WRITE_REFERENCE_MAX_CHARS}`;
+    refCountEl.className = r > WRITE_REFERENCE_MAX_CHARS ? 'count over' : 'count';
+    draftCountEl.textContent = `${d}/${WRITE_MAX_CHARS}`;
+    draftCountEl.className = d > WRITE_MAX_CHARS ? 'count over' : 'count';
+  }
+
+  function setStatus(key, isErr) {
+    statusKey = key || '';
+    statusErr = !!isErr;
+    if (!statusEl) return;
+    statusEl.textContent = key ? t(key, uiLang()) : '';
+    statusEl.className = isErr ? 'status err' : 'status';
+  }
+
+  function clearToastTimer() {
+    if (toastTimer !== null) clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+
+  function hideToast() {
+    clearToastTimer();
+    if (toastEl) toastEl.className = 'toast';
+  }
+
+  function showToast(key) {
+    if (!ensureHost()) return;
+    clearToastTimer();
+    toastEl.textContent = t(key, uiLang());
+    toastEl.style.setProperty('font-family', fontFamilyFor(langTagFor(uiLang())));
+    toastEl.className = 'toast show';
+    toastTimer = setTimeout(g(() => {
+      toastTimer = null;
+      if (toastEl) toastEl.className = 'toast';
+    }, 'wrt-toast'), WRT_TOAST_MS);
+  }
+
+  // ---- 開／關面板 ----
+  // v：叫出當下的設定（快照或剛讀到的設定）；fresh＝v 就是剛從伺服器讀到的（快照不知道的那條路），不必再讀一次
+  function openPanel(ctx, shortcut, v, fresh) {
+    if (!ensureHost()) return;
+    hideToast();
+    open = true;
+    const my = ++openSeq;
+    genSeq++;
+    pressed = shortcut;
+    openHref = ctx.href;
+    target = ctx.target;
+    latest = fresh ? v : null;
+    settingsState = fresh ? 'ok' : 'pending';
+    waitingSend = false;
+    generating = false;
+    langTouched = false;
+    toneTouched = false;
+    action = ctx.ref ? 'compose' : 'polish';
+    setArea(refEl, ctx.ref);
+    setArea(draftEl, target ? target.value : '');
+    setArea(resEl, '');
+    resSec.hidden = true;
+    langSel.value = v.targetLang;
+    toneSel.value = v.tone;
+    statusKey = ctx.refTrimmed ? 'wrtRefTrimmed' : 'wrtHint';
+    statusErr = false;
+    applyTexts();
+    renderCounts();
+    panelEl.className = 'panel show';
+    try { draftEl.focus({ preventScroll: true }); } catch (_) { /* 忽略 */ }
+    diag('wrt-open', {
+      fresh: !!fresh, target: !!target, insert: !!tools, draftChars: target ? target.value.length : 0,
+      refChars: ctx.ref.length, refTrimmed: ctx.refTrimmed,
+    });
+    callHost(loaderHost, 'notifyPlayerOpen');   // 載入器：使用者有動作了，順便查新版（外層自己節流）
+    if (!fresh) requestSettings(my);
+  }
+
+  // 關閉並中止進行中的請求；欄位清空（不留內容）。restore＝焦點原本在面板裡時還給原輸入框（還在的話）
+  function closePanel(why, restore) {
+    if (!open) return;
+    const hadFocus = !!host && doc.activeElement === host;
+    open = false;
+    openSeq++;
+    genSeq++;
+    waitingSend = false;
+    generating = false;
+    const a = settingsReq;
+    const b = genReq;
+    settingsReq = null;
+    genReq = null;
+    abortReq(a);
+    abortReq(b);
+    latest = null;
+    settingsState = 'idle';
+    const tg = target;
+    target = null;
+    if (panelEl) {
+      panelEl.className = 'panel';
+      setArea(refEl, '');
+      setArea(draftEl, '');
+      setArea(resEl, '');
+      resSec.hidden = true;
+    }
+    setStatus('', false);
+    const refocus = !!(restore && hadFocus && tg && tg.el.isConnected !== false);
+    diag('wrt-close', { why, refocus });
+    if (refocus) {
+      try { tg.el.focus({ preventScroll: true }); } catch (_) { /* 忽略 */ }
+    }
+  }
+
+  // 網址變了（單頁網站換頁）→ 關閉。回 true＝已關
+  function navCheck() {
+    if (open && location.href !== openHref) {
+      closePanel('nav', false);
+      return true;
+    }
+    return false;
+  }
+
+  // ---- 設定（修訂 15）----
+  function requestSettings(my) {
+    settingsState = 'pending';
+    if (!pairedOrigin() || readCredential() === '') {
+      diag('wrt-settings', { ok: false, status: 0, issue: 'notPaired' });
+      settingsFailed('notPaired');
+      return;
+    }
+    settingsReq = wrtRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (r) => {
+      if (!open || my !== openSeq) return;
+      settingsReq = null;
+      const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
+      if (!out.ok) {
+        diag('wrt-settings', { ok: false, status: Number(r.status) || 0, failure: r.failure || null, issue: out.issue });
+        settingsFailed(out.issue);
+        return;
+      }
+      // 回應裡的 settings 含通行碼：只抽需要的欄位（白名單），原始回應不留
+      const settings = r.json.settings;
+      const v = writeSettingsView(settings);
+      cacheView = v;
+      writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
+      const why = !v.known ? 'no-write' : writeSiteReason(location.hostname, v);
+      diag('wrt-settings', { ok: true, status: r.status, pass: !why, reason: why || null });
+      if (why) {   // 舊伺服器、剛關掉、這個網站剛被擋：關面板並提示
+        closePanel('settings', true);
+        showToast(v.known ? 'wrtTurnedOff' : 'serverOutdated');
+        return;
+      }
+      latest = v;
+      settingsState = 'ok';
+      if (!langTouched) langSel.value = v.targetLang;
+      if (!toneTouched) toneSel.value = v.tone;
+      applyTexts();
+      if (waitingSend) send();
+    });
+  }
+
+  // 設定讀不到：提示原因、不送（再按一次「產生」會重讀）
+  function settingsFailed(issue) {
+    settingsState = 'failed';
+    waitingSend = false;
+    renderButtons();
+    setStatus(issue, true);
+  }
+
+  // ---- 產生／取消 ----
+  // 草稿與參考內容的檢查：不合格回提示鍵
+  function inputProblem(draft, ref) {
+    if (!draft.trim()) return 'wrtEmpty';
+    if (draft.length > WRITE_MAX_CHARS) return 'wrtDraftTooLong';
+    if (ref.length > WRITE_REFERENCE_MAX_CHARS) return 'wrtRefTooLong';
+    return '';
+  }
+
+  function generate() {
+    if (!open || navCheck()) return;
+    const bad = inputProblem(getArea(draftEl), getArea(refEl));
+    if (bad) { setStatus(bad, true); return; }
+    if (settingsState === 'ok') { send(); return; }
+    // 還沒拿到最新設定：等它回來再送（失敗過就重讀一次）
+    waitingSend = true;
+    renderButtons();
+    setStatus('wrtChecking', false);
+    diag('wrt-wait', { state: settingsState });
+    if (settingsState !== 'pending') requestSettings(openSeq);
+  }
+
+  function send() {
+    if (!open || navCheck()) return;   // 排隊等設定的期間網站可能用 pushState 換了頁（沒有 popstate）：舊頁的草稿不送
+    waitingSend = false;
+    const draft = getArea(draftEl);
+    const ref = getArea(refEl);
+    const bad = inputProblem(draft, ref);   // 等設定的期間可能又改過
+    if (bad) {
+      renderButtons();
+      setStatus(bad, true);
+      return;
+    }
+    const v = latest;
+    const lang = WRITE_TARGET_LANGS.indexOf(langSel.value) !== -1 ? langSel.value : v.targetLang;
+    const tone = WRITE_TONES.indexOf(toneSel.value) !== -1 ? toneSel.value : v.tone;
+    const withRef = ref.trim() !== '';
+    const body = noProto();
+    body.action = action;
+    body.text = draft;
+    if (withRef) body.reference = ref;
+    body.targetLang = lang;
+    body.tone = tone;
+    const my = ++genSeq;
+    const om = openSeq;
+    const t0 = nowMs();
+    generating = true;
+    renderButtons();
+    setStatus('wrtLoading', false);
+    diag('wrt-send', { action, chars: draft.length, refChars: withRef ? ref.length : 0, lang, tone, timeoutMs: v.timeoutMs });
+    genReq = wrtRequest('POST', WRITE_PATH, body, v.timeoutMs, (r) => {
+      if (!open || om !== openSeq || my !== genSeq) return;   // 面板已關、已重開、已取消或已重新產生
+      genReq = null;
+      generating = false;
+      const ms = Math.round(nowMs() - t0);
+      const out = writeOutcome(r);
+      if (navCheck()) return;
+      if (!out.ok) {
+        renderButtons();
+        if (out.key === null) return;
+        diag('wrt-result', { ok: false, status: out.status, code: out.code || null, ms, issue: out.key });
+        setStatus(out.key, true);
+        return;
+      }
+      diag('wrt-result', { ok: true, status: 200, ms, chars: out.result.text.length });
+      setArea(resEl, out.result.text);
+      resSec.hidden = false;
+      renderButtons();
+      setStatus('wrtDone', false);
+    });
+  }
+
+  function cancelGenerate() {
+    const why = waitingSend ? 'waiting' : 'generating';
+    waitingSend = false;
+    generating = false;
+    genSeq++;
+    const h = genReq;
+    genReq = null;
+    abortReq(h);
+    renderButtons();
+    setStatus('wrtCancelled', false);
+    diag('wrt-cancel', { why });
+  }
+
+  function toggleGenerate() {
+    if (generating || waitingSend) cancelGenerate();
+    else generate();
+  }
+
+  // ---- 複製：先試 navigator.clipboard，失敗退回選取結果欄＋execCommand('copy') ----
+  function fallbackCopy() {
+    if (!execCmd || !resEl) return false;
+    try {
+      resEl.focus({ preventScroll: true });
+      resEl.select();
+      return execCmd.call(doc, 'copy') === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function copyResult(str) {
+    const om = openSeq;
+    const gm = genSeq;
+    const same = () => open && om === openSeq && gm === genSeq;   // 面板沒關、沒重開、沒重新產生
+    const done = (ok, via) => {
+      if (!same()) return;
+      setStatus(ok ? 'wrtCopied' : 'wrtCopyFailed', !ok);
+      diag('wrt-copy', { ok, via });
+    };
+    if (clipWrite) {
+      let pr = null;
+      try { pr = clipWrite.call(clip, str); } catch (_) { pr = null; }
+      if (pr && typeof pr.then === 'function') {
+        pr.then(g(() => done(true, 'clipboard'), 'wrt-copy'), g(() => {
+          if (same()) done(fallbackCopy(), 'execCommand');   // 編號不符：不聚焦、不選取、不複製
+        }, 'wrt-copy'));
+        return;
+      }
+    }
+    done(fallbackCopy(), 'execCommand');
+  }
+
+  // ---- 插入（修訂 6、7、16）----
+  function insertResult() {
+    if (!open || !tools || !target || navCheck()) return;
+    const tg = target;
+    const str = getArea(resEl);
+    if (!str.trim()) { setStatus('wrtResultEmpty', true); return; }
+    // 單行輸入框會把換行去掉（瀏覽器的規則）：不插入、面板與結果都留著，請使用者改成一行或改用複製
+    if (tagOf(tg.el) === 'INPUT' && /[\r\n]/.test(str)) {
+      diag('wrt-insert', { ok: false, reason: 'multiline', stage: 'check' });
+      setStatus('wrtInsertMultiline', true);
+      return;
+    }
+    // 元素還在、網址沒變、仍合格、值等於叫出時記下的值（不要求焦點還在它身上）
+    if (!(tg.el.isConnected !== false && location.href === tg.href && tools.eligible(tg.el) === true && String(tg.el.value) === tg.value)) {
+      diag('wrt-insert', { ok: false, reason: 'changed', stage: 'check' });
+      setStatus('wrtInsertChanged', true);
+      return;
+    }
+    try { tg.el.focus({ preventScroll: true }); } catch (_) { /* 焦點沒過去：下一步再驗時會擋下 */ }
+    const r = tools.replaceValue(tg.el, str, tg.value);   // 聚焦之後那邊再驗一次才寫
+    if (r && r.ok === true) {
+      diag('wrt-insert', { ok: true, via: r.via || null });
+      closePanel('insert', false);
+      return;
+    }
+    const reason = r && r.reason === 'maxlength' ? 'maxlength' : 'changed';
+    diag('wrt-insert', { ok: false, reason, stage: 'write' });
+    setStatus(reason === 'maxlength' ? 'wrtInsertTooLong' : 'wrtInsertChanged', true);
+    try { insertBtn.focus({ preventScroll: true }); } catch (_) { /* 忽略 */ }
+  }
+
+  // ---- 面板上的操作（按鈕只聽 click、文字欄只聽 input；只認使用者親手的：isTrusted）----
+  function trusted(e) { return !!e && e.isTrusted === true && open; }
+
+  function onRefClear(e) {
+    if (!trusted(e)) return;
+    setArea(refEl, '');
+    renderCounts();
+    try { refEl.focus({ preventScroll: true }); } catch (_) { /* 忽略 */ }
+  }
+
+  function onActionClick(e, a) {
+    if (!trusted(e) || WRITE_ACTIONS.indexOf(a) === -1) return;
+    action = a;
+    renderButtons();
+  }
+
+  function onGenerateClick(e) {
+    if (!trusted(e)) return;
+    toggleGenerate();
+  }
+
+  function onRegenerateClick(e) {
+    if (!trusted(e) || generating || waitingSend) return;
+    generate();
+  }
+
+  function onCopyClick(e) {
+    if (!trusted(e) || navCheck()) return;
+    const str = getArea(resEl);
+    if (!str.trim()) { setStatus('wrtResultEmpty', true); return; }
+    copyResult(str);
+  }
+
+  function onInsertClick(e) {
+    if (!trusted(e)) return;
+    insertResult();
+  }
+
+  function onCloseClick(e) {
+    if (!trusted(e)) return;
+    closePanel('button', true);
+  }
+
+  // ---- 按鍵（唯一一層攔截；修訂 8、20）----
+  function fromHost(e) {
+    if (!host || !e) return false;
+    if (e.target === host) return true;
+    try {
+      if (typeof e.composedPath === 'function') {
+        const p = e.composedPath();
+        return !!(p && p.length && p[0] === host);
+      }
+    } catch (_) { /* 退回 target */ }
+    return false;
+  }
+
+  // 面板開著、事件目標是面板宿主：處理面板自己的三種鍵，然後一律不讓網頁（與後面的監聽）看到
+  function onPanelKey(e) {
+    if (e.type === 'keydown' && e.isTrusted === true && !(e.isComposing === true || composing)) {
+      const k = String(e.key || '');
+      const enter = k === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter';
+      if (k === 'Escape' || k === 'Esc') {
+        prevent(e);
+        closePanel('esc', true);
+      } else if (enter && (e.ctrlKey === true || e.metaKey === true) && e.altKey !== true && e.shiftKey !== true) {
+        prevent(e);
+        if (e.repeat !== true) toggleGenerate();
+      } else if (matchWriteShortcut(e, pressed)) {
+        prevent(e);
+        if (e.repeat !== true) closePanel('key', true);
+      }
+    }
+    stopNow(e);
+  }
+
+  function onKeyDown(e) {
+    if (!e) return;
+    if (open && fromHost(e)) { onPanelKey(e); return; }
+    if (open) navCheck();
+    if (e.isTrusted !== true || e.repeat === true) return;
+    if (e.isComposing === true || composing) return;
+    for (const s of WRITE_SHORTCUTS) {
+      if (matchWriteShortcut(e, s)) { onTrigger(e); return; }
+    }
+  }
+
+  function onKeyOther(e) {   // keyup／keypress：面板裡的只攔、不做事
+    if (e && open && fromHost(e)) onPanelKey(e);
+  }
+
+  // 帶文字的事件（WRT_SHIELD_EVENTS）：面板開著、目標是宿主 → 面板自己要做的事在這裡做（字數），然後不讓網頁看到。
+  // 事件在 window 捕獲就停了、到不了面板裡的欄位，所以字數不靠欄位上的 input 監聽
+  function onShield(e) {
+    if (!e || !open || !fromHost(e)) return;
+    if (e.type === 'input') renderCounts();
+    stopNow(e);
+  }
+
+  // 按鍵已確定是某一組寫作快速鍵：先看快照決定攔不攔，再叫出（快照不知道時先問伺服器）
+  function onTrigger(e) {
+    if (sitePlayerOpen) { diag('wrt-skip', { reason: 'player' }); return; }
+    if (doc.fullscreenElement) { diag('wrt-skip', { reason: 'fullscreen' }); return; }
+    cacheView = writeCacheView(readStored(SETTINGS_CACHE_KEY, ''));   // 其他分頁可能剛改寫過：按鍵當下才讀
+    const v = cacheView;
+    if (!matchWriteShortcut(e, v.shortcut)) return;   // 不是設定的那一組（快照不知道時是預設的 Alt+W）
+    if (v.known) {
+      const why = writeSiteReason(location.hostname, v);
+      if (why) { diag('wrt-skip', { reason: why }); return; }
+    }
+    const ctx = captureContext();   // 按鍵當下就抄下來（修訂 4）：之後焦點與選取都可能變
+    if (open) closePanel('reopen', false);   // 面板開著、焦點在頁面上又按了一次：換成這一次的輸入框
+    if (pendingOpen) {
+      abortReq(pendingOpen.req);
+      pendingOpen = null;
+    }
+    diag('wrt-trigger', { known: v.known });
+    if (v.known) {
+      prevent(e);
+      stopNow(e);
+      openPanel(ctx, v.shortcut, v, false);
+      return;
+    }
+    askThenOpen(ctx, v.shortcut);
+  }
+
+  // 快照不知道（從沒讀過設定、舊版腳本寫的快照）：不攔這一次的按鍵，先讀設定，伺服器有寫作輔助、允許才開面板
+  function askThenOpen(ctx, shortcut) {
+    if (!pairedOrigin() || readCredential() === '') {
+      diag('wrt-settings', { ok: false, status: 0, issue: 'notPaired', known: false });
+      return;
+    }
+    const p = { req: null };
+    pendingOpen = p;
+    p.req = wrtRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (r) => {
+      if (pendingOpen !== p) return;
+      pendingOpen = null;
+      const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
+      if (!out.ok) {
+        diag('wrt-settings', { ok: false, status: Number(r.status) || 0, failure: r.failure || null, issue: out.issue, known: false });
+        return;
+      }
+      const settings = r.json.settings;
+      const v = writeSettingsView(settings);
+      cacheView = v;
+      writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
+      const why = !v.known ? 'no-write' : (writeSiteReason(location.hostname, v) || (v.shortcut !== shortcut ? 'trigger-off' : ''));
+      diag('wrt-settings', { ok: true, status: r.status, pass: !why, reason: why || null, known: false });
+      if (why) return;   // 舊伺服器、關閉、網站被擋、快速鍵不是這一組：靜靜結束
+      if (open || sitePlayerOpen || doc.fullscreenElement || location.href !== ctx.href) return;
+      openPanel(ctx, v.shortcut, v, true);
+    });
+  }
+
+  function onCompositionStart() { composing = true; }
+  function onCompositionEnd() { composing = false; }
+
+  function onNavEvent() { navCheck(); }
+
+  function onFullscreen() {
+    if (!doc.fullscreenElement) return;
+    if (pendingOpen) {
+      abortReq(pendingOpen.req);
+      pendingOpen = null;
+    }
+    closePanel('fullscreen', false);
+  }
+
+  function setSitePlayerOpen(isOpen) {
+    sitePlayerOpen = isOpen === true;
+    if (!sitePlayerOpen) return;
+    if (pendingOpen) {
+      abortReq(pendingOpen.req);
+      pendingOpen = null;
+    }
+    closePanel('player', false);
+  }
+
+  // ---- 啟動（閒置）：只讀快照、聽事件 ----
+  diag('wrt-init', { known: cacheView.known, reason: cacheView.known ? writeSiteReason(location.hostname, cacheView) : null, insert: !!tools });
+  listen(win, 'keydown', onKeyDown, true);
+  listen(win, 'keyup', onKeyOther, true);
+  listen(win, 'keypress', onKeyOther, true);
+  listen(win, 'compositionstart', onCompositionStart, true);
+  listen(win, 'compositionend', onCompositionEnd, true);
+  for (const t of WRT_SHIELD_EVENTS) listen(win, t, onShield, true);   // 組字狀態的監聽先註冊：攔下之前已經記到
+  listen(win, 'popstate', onNavEvent);
+  listen(win, 'hashchange', onNavEvent);
+  listen(doc, 'fullscreenchange', onFullscreen);
+
+  return {
+    isDead: () => dead,
+    isOpen: () => open,
+    setSitePlayerOpen: g(setSitePlayerOpen, 'wrt-site-player'),
+  };
+}
+
+// ===========================================================================
 // 網頁文字翻譯（懸浮球＋Alt+A；plans/imt-lite-m3-webpage.md 設計第 4–8、10 節）
 // ===========================================================================
 // 閒置（沒觸發、不在連續翻譯清單、沒開「總是自動翻譯」）時只讀設定快照決定掛不掛球：
@@ -5788,7 +7088,7 @@ function startWebpage(diag, loaderHost) {
     if (WEB_SKIP_CODE.has(tag)) return 'code';
     if (WEB_SKIP_FORM.has(tag)) return 'form';
     const id = el.id;
-    if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === 'dv-web-player') return 'own';
+    if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === 'dv-web-player') return 'own';
     const ce = attrOfEl(el, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return 'editable';
     const role = String(attrOfEl(el, 'role') || '').toLowerCase();
@@ -6367,7 +7667,7 @@ function startWebpage(diag, loaderHost) {
   }
 
   function isOwnNode(n) {
-    return !!n && n.nodeType === 1 && (attrOfEl(n, 'data-imt-tr') !== null || n.id === BALL_ID || n.id === WEB_STYLE_ID || n.id === SELECTION_HOST_ID || n.id === INPUT_HOST_ID);
+    return !!n && n.nodeType === 1 && (attrOfEl(n, 'data-imt-tr') !== null || n.id === BALL_ID || n.id === WEB_STYLE_ID || n.id === SELECTION_HOST_ID || n.id === INPUT_HOST_ID || n.id === WRITE_HOST_ID);
   }
 
   function onMutations(records) {
@@ -6842,6 +8142,7 @@ function startWebpage(diag, loaderHost) {
     if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (e.code !== 'KeyA' && String(e.key || '').toLowerCase() !== 'a') return;
     if (!decision.active) return;
+    if (isWriteHost(e.target) || isWriteHost(doc.activeElement)) return;   // 在寫作面板裡按的 Alt+A（第六階段修訂 9）
     if (isEditable(e.target) || isEditable(doc.activeElement)) return;
     if (typeof e.preventDefault === 'function') e.preventDefault();
     toggle('key');
@@ -7151,7 +8452,7 @@ function startSelection(diag, loaderHost) {
       if (role === 'textbox' || role === 'combobox') return 'editable';
       if (attrOfEl(n, 'data-imt-tr') !== null) return 'own';
       const id = n.id;
-      if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === 'dv-web-player') return 'own';
+      if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === 'dv-web-player') return 'own';
       n = parentOf(n);
     }
     return '';
@@ -7198,7 +8499,7 @@ function startSelection(diag, loaderHost) {
     if (tag === 'RT' || tag === 'RP' || WEB_SKIP_MEDIA.has(tag) || WEB_SKIP_FORM.has(tag)) return true;
     if (attrOfEl(n, 'data-imt-tr') !== null) return true;
     const id = n.id;
-    if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID) return true;
+    if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID) return true;
     const ce = attrOfEl(n, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return true;
     const role = String(attrOfEl(n, 'role') || '').toLowerCase();
@@ -7617,6 +8918,7 @@ function startSelection(diag, loaderHost) {
     }
     if (sitePlayerOpen) { skip('player'); return; }
     if (doc.fullscreenElement) { skip('fullscreen'); return; }
+    if (isWriteHost(doc.activeElement)) { skip('own'); return; }   // 焦點在寫作面板裡（在面板的欄位裡選字；第六階段修訂 9）
     const r = cur.range;
     const where = blockedReason(r.startContainer) || blockedReason(r.endContainer) || blockedReason(r.commonAncestorContainer)
       || (focusInEditable() ? 'editable' : '');
@@ -7935,7 +9237,8 @@ const INP_TIP_MS = 2000;                   // 一般提示（已翻譯、已取�
 const INP_ERROR_MS = 4000;                 // 錯誤提示
 const INP_UNDO_MS = 10000;                 // 備援寫回後可復原的時限
 const INP_HOST_READD_MAX = 3;              // 宿主被網頁移除時最多補回幾次
-const INP_OK_KEYS = new Set(['inpLoading', 'inpDone', 'inpDoneUndo', 'inpUndone', 'inpSameLang']);   // 其餘提示鍵用錯誤樣式
+// 其餘提示鍵用錯誤樣式（wrt*：寫作面板插入後借用這裡的提示與復原）
+const INP_OK_KEYS = new Set(['inpLoading', 'inpDone', 'inpDoneUndo', 'inpUndone', 'inpSameLang', 'wrtInserted', 'wrtInsertedUndo']);
 
 const INP_CSS = [
   '.tip{position:fixed;box-sizing:border-box;display:none;align-items:center;gap:8px;max-width:360px;padding:6px 10px;border-radius:6px;'
@@ -8448,10 +9751,60 @@ function startInput(diag, loaderHost) {
     showTip(el, 'inpDoneUndo', INP_UNDO_MS, true);
   }
 
-  // ---- 復原（只在備援寫回之後的 10 秒內、值還是譯文時）----
+  // ---- 寫作面板的插入（第六階段修訂 6、16）：整個欄位換成 str，寫法同上面的寫回——insertText 優先（保留原生 Ctrl+Z），
+  // 它完全沒動到欄位才用原生 setter＋input 事件，並帶 10 秒的「復原」提示。不依賴翻譯工作（job），輸入框翻譯關著也能用。
+  // 呼叫端（startWrite）已經 focus() 過這個欄位：這裡再確認一次「焦點就是它、仍合格、值等於叫出面板時記下的 expected」才寫，
+  // 任何一項不成立就不寫（insertText 與備援都不寫）。比 maxLength；絕不送出表單、絕不模擬 Enter。
+  // 回 { ok:true, via:'insertText'｜'setter' } 或 { ok:false, reason:'changed'｜'maxlength' }
+  function replaceValue(el, str, expected) {
+    const s = typeof str === 'string' ? str : '';
+    if (!el || el.nodeType !== 1 || el.isConnected === false || deepActive() !== el || !eligible(el) || String(el.value) !== expected) {
+      diag('inp-write', { via: 'none', reason: 'changed', from: 'write' });
+      return { ok: false, reason: 'changed' };
+    }
+    const max = el.maxLength;
+    if (Number.isInteger(max) && max >= 0 && s.length > max) {
+      diag('inp-write', { via: 'none', reason: 'maxlength', from: 'write' });
+      return { ok: false, reason: 'maxlength' };
+    }
+    if (job) {   // 正在等的輸入框翻譯：作廢（回來時值已經變了，本來也會丟棄）
+      abortJob('replaced');
+      hideTip();
+    }
+    if (undoRec) clearUndo();
+    let edits = 0;
+    const onEdit = () => { edits++; };   // 不看 isTrusted：網站或瀏覽器改了值都算
+    el.addEventListener('input', onEdit, true);
+    let ok = false;
+    try {
+      el.setSelectionRange(0, String(el.value).length);
+      ok = !!execCmd && deepActive() === el && execCmd.call(doc, 'insertText', false, s) === true;
+    } catch (_) {
+      ok = false;
+    }
+    try { el.removeEventListener('input', onEdit, true); } catch (_) { /* 忽略 */ }
+    if (ok || edits > 0) {
+      const exact = String(el.value) === s;
+      diag('inp-write', { via: 'insertText', ok, exact, from: 'write' });
+      if (exact) showTip(el, 'wrtInserted', INP_TIP_MS);
+      else showTip(el, 'wrtInsertRewritten', INP_ERROR_MS);
+      return { ok: true, via: 'insertText' };
+    }
+    if (String(el.value) !== expected) {   // 沒有 input 事件、值卻被悄悄改了：不補寫
+      diag('inp-write', { via: 'none', reason: 'changed', from: 'write' });
+      return { ok: false, reason: 'changed' };
+    }
+    nativeWrite(el, s);
+    undoRec = { el, before: expected, after: String(el.value), until: nowMs() + INP_UNDO_MS };
+    diag('inp-write', { via: 'setter', from: 'write' });
+    showTip(el, 'wrtInsertedUndo', INP_UNDO_MS, true);
+    return { ok: true, via: 'setter' };
+  }
+
+  // ---- 復原（只在備援寫回之後的 10 秒內、值還是譯文、欄位此刻仍合格時；第六階段審查後修訂 17）----
   function undoUsable() {
     const u = undoRec;
-    return !!u && nowMs() <= u.until && u.el.isConnected !== false && String(u.el.value) === u.after;
+    return !!u && nowMs() <= u.until && u.el.isConnected !== false && String(u.el.value) === u.after && eligible(u.el);
   }
 
   function doUndo(via) {
@@ -8486,6 +9839,8 @@ function startInput(diag, loaderHost) {
 
   function onKeyDown(e) {
     if (!e || e.isTrusted !== true) return;
+    // 在寫作面板裡按的鍵（closed shadow root 對外只看得到宿主）：一律不管（三下空白、快捷鍵、Ctrl+Z 都不動）
+    if (isWriteHost(targetOf(e)) || isWriteHost(doc.activeElement)) return;
     if (undoRec && onUndoKey(e)) return;
     // 組字中（輸入法選字）：不算、歸零（修訂 2；不看 keyCode 229——輸入法開著但沒在組字時空白鍵也可能是 229）
     if (e.isComposing === true || composing) { resetSpaces(); return; }
@@ -8572,6 +9927,13 @@ function startInput(diag, loaderHost) {
     isDead: () => dead,
     busy: () => !!job,
     setSitePlayerOpen: g(setSitePlayerOpen, 'inp-site-player'),
+    // 給寫作面板用的欄位小工具（第六階段修訂 6）：資格判斷（含密碼欄追蹤）與寫入／復原都留在這裡，不另做一套。
+    // 不看輸入框翻譯的設定開關；這個模組出錯停用後一律回 undefined（寫作面板就當成不能插入）
+    field: {
+      eligible: g(eligible, 'inp-field-eligible'),
+      deepActive: g(deepActive, 'inp-field-active'),
+      replaceValue: g(replaceValue, 'inp-field-replace'),
+    },
   };
 }
 

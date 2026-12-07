@@ -697,6 +697,7 @@ test('settingsCacheFrom：結果絕對沒有通行碼或像通行碼的欄位（
     floatingBall: { ...DEFAULT_WEB_VIEW.floatingBall, side: 'left', hiddenSites: ['b.com'] },
     selection: { enabled: false, trigger: 'hover', blockedSites: ['c.com'], translateSameLang: true },
     input: { enabled: false, targetLang: 'ja', triggerSpaces: false, shortcut: 'Alt+K', blockedSites: ['d.com'] },
+    write: null,   // 這份設定沒有 write 區塊（寫作輔助的快照另有測試：userscript-write-pure.test.js）
   });
   // 伺服器沒有 input 區塊（舊伺服器）→ 快照記 null（讀回時當成「不知道」，不補預設）
   const { input: _drop, ...noInput } = s; // eslint-disable-line no-unused-vars

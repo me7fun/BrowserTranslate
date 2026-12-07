@@ -84,7 +84,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.8.0']);
+  assert.deepEqual(h.version, ['0.9.0']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -187,10 +187,10 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   const loader = loaderSection();
   for (const l of dyn) assert.ok(loader.includes(l), `new Function 不在載入器段：${l}`);
   assert.ok(!/setTimeout\(\s*['"`]/.test(SOURCE));
-  // 字幕層的 shadow root 是 open（主對話要用 JS 讀它驗證）；例外是懸浮球、反白翻譯、輸入框翻譯提示的宿主（closed，只當樣式封裝）
+  // 字幕層的 shadow root 是 open（主對話要用 JS 讀它驗證）；例外是懸浮球、反白翻譯、輸入框翻譯提示、寫作面板的宿主（closed，只當樣式封裝）
   const shadows = code.match(/attachShadow\(\s*\{[^}]*\}\s*\)/g) || [];
-  assert.ok(shadows.length >= 4);
-  assert.equal(shadows.filter((s) => /mode:\s*'closed'/.test(s)).length, 3, '只有懸浮球、反白宿主與輸入框提示宿主是 closed');
+  assert.ok(shadows.length >= 5);
+  assert.equal(shadows.filter((s) => /mode:\s*'closed'/.test(s)).length, 4, '只有懸浮球、反白宿主、輸入框提示宿主與寫作面板宿主是 closed');
   const closedRe = /attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/g;
   const selShadow = code.slice(code.indexOf('function startSelection'), code.indexOf('function startInput'));
   assert.equal((selShadow.match(closedRe) || []).length, 1, '反白宿主只建一個 closed shadow root');
@@ -209,7 +209,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.8\.0/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.9\.0/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.8\.\d/g) || []).length, 0, '上一版（0.8.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.7\.\d/g) || []).length, 0, '上一版（0.7.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.[34]\.\d/g) || []).length, 0, '舊版本字串不殘留');
   assert.equal((SOURCE.match(/0\.6\.\d/g) || []).length, 0, '上一版的版本字串不殘留');
@@ -332,6 +333,79 @@ test('靜態（輸入框翻譯）：診斷不印原文／譯文／欄位內容�
   const sb = SOURCE.slice(SOURCE.indexOf('function startBrowser'), SOURCE.indexOf('function registerMenu'));
   assert.match(sb, /inp = startInput\(diag, host\);/);
   assert.match(sb, /if \(inp\) inp\.setSitePlayerOpen\(open\);/);
+});
+
+test('靜態（寫作輔助）：診斷不印草稿／參考內容／結果；只有一處送寫作請求；面板裡沒有 keydown 邏輯；其他三個模組都排除面板宿主；startBrowser 接上', () => {
+  const start = SOURCE.indexOf('// 寫作輔助面板（快速鍵叫出');
+  const end = SOURCE.indexOf('\n// 網頁文字翻譯（懸浮球＋Alt+A');
+  assert.ok(start > 0 && end > start, '找不到寫作輔助段的標記');
+  const wrt = SOURCE.slice(start, end);
+  const code = wrt.split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  // 診斷事件名都以 wrt- 開頭；只能放長度（.length）、狀態、毫秒、代碼、原因，不放內容
+  const diagLines = code.split('\n').filter((l) => /\bdiag\(/.test(l));
+  assert.ok(diagLines.length >= 14, String(diagLines.length));
+  for (const l of diagLines) {
+    assert.match(l, /diag\('wrt-[a-z-]+'/, l);
+    const stripped = l.replace(/diag\('wrt-[a-z-]+'/, '').replace(/[\w.]+\.length\b/g, '');
+    assert.ok(!/\b(?:text|str|raw|draft|ref|reference|result|value|body|settings|href|origin|json|ctx)\b/.test(stripped), l);
+    assert.ok(!/token|credential/i.test(l), l);
+  }
+  // diag 是多行寫法的那一處（wrt-open）也一樣
+  const open = code.slice(code.indexOf("diag('wrt-open'"), code.indexOf('});', code.indexOf("diag('wrt-open'")));
+  assert.ok(!/\b(?:draft|ref|text|value)\b(?!\.length|Chars|Trimmed)/.test(open.replace(/target\.value\.length|ctx\.ref\.length|ctx\.refTrimmed/g, '')), open);
+  assert.ok(SOURCE.includes("diag('wrt-error', { where: 'start', message: errMsg(e) });"));
+  // 請求只在一處送出、路徑常數只定義一次；選項與標頭用無原型物件
+  assert.equal((code.match(/WRITE_PATH/g) || []).length, 1);
+  assert.equal((SOURCE.match(/'\/write'/g) || []).length, 1);
+  assert.match(code, /const headers = noProto\(\);/);
+  assert.match(code, /const opts = noProto\(\);/);
+  // 不存草稿與結果：寫進儲存區的只有設定快照
+  const puts = code.split('\n').filter((l) => /writeStored\(/.test(l) && !/const writeStored/.test(l));
+  assert.ok(puts.length >= 1 && puts.every((l) => l.includes('writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)))')), puts.join('\n'));
+  // 宿主：id、一個 closed shadow root、all:initial；文字只用 textContent
+  assert.ok(SOURCE.includes("const WRITE_HOST_ID = 'imt-lite-write';"));
+  assert.equal((code.match(/attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/g) || []).length, 1);
+  assert.match(code, /setImportant\(h, \{ all: 'initial' \}\);/);
+  assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(wrt));
+  // 只有一層按鍵攔截（修訂 8、20）：keydown／keyup／keypress 只在 window 捕獲階段註冊一次；面板元素只聽 click／input／change
+  for (const t of ['keydown', 'keyup', 'keypress']) {
+    assert.equal((code.match(new RegExp(`listen\\(win, '${t}', \\w+, true\\);`, 'g')) || []).length, 1, t);
+  }
+  assert.ok(!/addEventListener\(\s*'key/.test(code), '面板元素不聽按鍵事件');
+  assert.match(code, /e\.stopImmediatePropagation\(\)/);
+  assert.match(code, /e\.isTrusted === true && !\(e\.isComposing === true \|\| composing\)/);
+  // 計時器只有一處：關面板後的提示自己收掉；閒置不排
+  assert.equal((code.match(/\bsetTimeout\(/g) || []).length, 1);
+  assert.equal((code.match(/\bsetInterval\(|requestAnimationFrame\(|MutationObserver|IntersectionObserver/g) || []).length, 0);
+  // 寫入與復原借用輸入框翻譯的工具：這一段沒有 insertText、沒有 dispatchEvent、不碰網頁欄位的 value setter
+  assert.ok(!/insertText|dispatchEvent|\b(?:tg|target|a)\.el\.value\s*=(?!=)|\ba\.value\s*=(?!=)/.test(code), '寫入一律經 replaceValue');
+  assert.match(code, /tools\.replaceValue\(tg\.el, str, tg\.value\)/);
+  // 其他模組認得面板宿主（修訂 9）：網頁翻譯的 skipOf／isOwnNode／Alt+A、反白翻譯的 blockedReason／skipForContext／evaluate、輸入框翻譯的按鍵
+  const web = SOURCE.slice(SOURCE.indexOf('function startWebpage'), SOURCE.indexOf('function startSelection'));
+  assert.match(web.slice(web.indexOf('function skipOf'), web.indexOf('function isHiddenEl')), /id === WRITE_HOST_ID/);
+  assert.match(web.slice(web.indexOf('function isOwnNode'), web.indexOf('function onMutations')), /n\.id === WRITE_HOST_ID/);
+  const webKey = web.slice(web.lastIndexOf('function onKeyDown'), web.indexOf('function samplePage'));
+  assert.match(webKey, /if \(isWriteHost\(e\.target\) \|\| isWriteHost\(doc\.activeElement\)\) return;/);
+  const sel = SOURCE.slice(SOURCE.indexOf('function startSelection'), SOURCE.indexOf(INPUT_SECTION_MARK));
+  assert.match(sel.slice(sel.indexOf('function blockedReason'), sel.indexOf('function focusInEditable')), /id === WRITE_HOST_ID/);
+  assert.match(sel.slice(sel.indexOf('function skipForContext'), sel.indexOf('function hiddenEl')), /id === WRITE_HOST_ID/);
+  assert.match(sel.slice(sel.indexOf('function evaluate'), sel.indexOf('function recheck')), /if \(isWriteHost\(doc\.activeElement\)\) \{ skip\('own'\); return; \}/);
+  const inp = inputSection();
+  const inpKey = inp.slice(inp.indexOf('function onKeyDown'), inp.indexOf('function onSpace'));
+  assert.match(inpKey, /if \(isWriteHost\(targetOf\(e\)\) \|\| isWriteHost\(doc\.activeElement\)\) return;/);
+  assert.ok(inpKey.indexOf('isWriteHost') < inpKey.indexOf('onUndoKey'), '先排除面板，再看復原鍵');
+  // 輸入框翻譯多回傳一組欄位小工具；復原多一條「此刻仍合格」（審查後修訂 17）
+  assert.match(inp, /field: \{\s*eligible: g\(eligible, 'inp-field-eligible'\),\s*deepActive: g\(deepActive, 'inp-field-active'\),\s*replaceValue: g\(replaceValue, 'inp-field-replace'\),\s*\}/);
+  assert.match(inp.slice(inp.indexOf('function undoUsable'), inp.indexOf('function doUndo')), /&& eligible\(u\.el\);/);
+  const rv = inp.slice(inp.indexOf('function replaceValue'), inp.indexOf('// ---- 復原'));
+  assert.match(rv, /deepActive\(\) !== el \|\| !eligible\(el\) \|\| String\(el\.value\) !== expected/, '聚焦之後再驗一次');
+  assert.match(rv, /ok = !!execCmd && deepActive\(\) === el && execCmd\.call\(doc, 'insertText', false, s\) === true;/, 'insertText 只在焦點在目標上時呼叫');
+  assert.ok(!/\.focus\(|submit|Enter/.test(rv), '不搶焦點（由寫作面板 focus）、不送出表單、不模擬 Enter');
+  // startBrowser 掛上寫作輔助、轉播放器開關、把欄位小工具傳過去
+  const sb = SOURCE.slice(SOURCE.indexOf('function startBrowser'), SOURCE.indexOf('function registerMenu'));
+  assert.match(sb, /wrt = startWrite\(diag, host, inp && inp\.field \? inp\.field : null\);/);
+  assert.match(sb, /if \(wrt\) wrt\.setSitePlayerOpen\(open\);/);
+  assert.ok(sb.indexOf('startInput(diag, host)') < sb.indexOf('startWrite(diag, host'), '輸入框翻譯先啟動（才拿得到欄位小工具）');
 });
 
 test('isSubtitleUrl：正例與反例', () => {

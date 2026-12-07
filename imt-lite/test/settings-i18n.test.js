@@ -714,7 +714,7 @@ test('懸浮球：側欄項目在「基礎功能」群組、基本設定下方�
   assert.match(page, /\shidden[\s>]/);
   assert.equal(attrOf(page, 'data-page'), 'floating-ball');
   const ALL_PAGES = run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES');
-  assert.deepEqual([...ALL_PAGES].sort(), ['floating-ball', 'general', 'input', 'models', 'selection', 'server', 'subtitles']);
+  assert.deepEqual([...ALL_PAGES].sort(), ['floating-ball', 'general', 'input', 'models', 'selection', 'server', 'subtitles', 'write']);
   // route() 與 load() 藏／顯分頁時要涵蓋懸浮球分頁
   assert.match(extractFn('route'), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = p !== page; \}\);/);
   assert.match(loadSrc(), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = true; \}\);/);
@@ -916,8 +916,7 @@ test('模型：用途清單和 config.js 的 TASKS 相同（含 webpage）；網
   assert.ok(m, '找不到模型用途清單');
   const tasks = JSON.parse(m[1].replace(/'/g, '"'));
   assert.ok(tasks.includes('webpage'));
-  // 寫作輔助第 1 批只有伺服器端：設定頁的模型列（write）由第 2 批加上，加上後拿掉這個過濾
-  assert.deepEqual([...tasks].sort(), [...config.TASKS].filter((task) => task !== 'write').sort());
+  assert.deepEqual([...tasks].sort(), [...config.TASKS].sort());
   for (const task of tasks) {
     markupTag(`slot-m-${task}`);
     markupTag(`lbl-m-${task}`);
@@ -1007,6 +1006,7 @@ test('存檔事件：PUT /api/settings 成功後對 document 發 imt-lite:settin
       document: { dispatchEvent: (e) => { events.push(e); return true; } },
       CustomEvent: class { constructor(type, init) { this.type = type; this.init = init; } },
       renderAll: () => {}, renderWebpage: () => finish(),
+      renderWrite() {}, // 寫作輔助分頁另有測試（見檔尾）
     };
     run({ fns: ['save'], env }, 'save')('prefs', patch, (ok) => afterCalls.push(ok));
     await finished;
@@ -1957,8 +1957,8 @@ test('輸入框翻譯的版本提示：< 0.8.0 顯示太舊、偵測不到顯示
   assert.match(extractFn('renderScriptGate'), /scriptGateNotice\(attr, \{ min: '0\.8\.0', oldKey: tk\('us\.inpGateOld'\), noneKey: tk\('us\.inpGateNone'\) \}\)/);
   assert.match(extractFn('renderScriptGate'), /\['inp-us-gate', inpGate\]/);
   assert.doesNotMatch(extractFn('renderScriptGate'), /disabled|page-input|nav-input/, '只是提示：不停用、不隱藏任何欄位');
-  // 腳本本身的版本號＝提示的門檻
-  assert.equal(usInput.VERSION, '0.8.0');
+  // 腳本本身的版本號不低於提示的門檻（0.9.0 起寫作輔助另有自己的門檻，見檔尾）
+  assert.ok(usInput.compareVersions(usInput.VERSION, '0.8.0') >= 0, usInput.VERSION);
   const tag = markupTag('inp-us-gate');
   assert.match(tag, /\sclass="imt-banner"/);
   assert.match(tag, /\shidden[\s>]/);
@@ -1970,4 +1970,291 @@ test('輸入框翻譯的版本提示：< 0.8.0 顯示太舊、偵測不到顯示
   assert.equal(attrOf(link[0], 'data-i18n'), 'us.reinstall');
   const page = HTML.slice(HTML.indexOf('id="page-input"'));
   assert.ok(page.indexOf('id="inp-us-gate"') < page.indexOf('class="imt-card"'), '提示要在卡片上方');
+});
+
+// ---------------------------------------------------------------------------
+// 寫作輔助（settings.write、models.write、timeouts.write；舊伺服器沒有這些鍵時整個藏起來）
+// 欄位的範圍與型別以 config.js 為正本：送出的部分更新要真的過得了伺服器的驗證。
+// ---------------------------------------------------------------------------
+
+const WRT_FNS = ['writeAvailable', 'wrt'];
+const WRT_SAMPLE = { enabled: false, shortcut: 'Alt+J', targetLang: 'ja', tone: 'formal', thinking: false, blockedSites: ['x.com'] };
+const wrtPublic = (write = WRT_SAMPLE) => config.toPublicSettings({ ...config.defaultConfig(), write });
+const WRT_UI_KEYS = [
+  'nav.write', 'task.write', 'conn.toWriteTitle', 'us.wrtGateOld', 'us.wrtGateNone',
+  'wrt.title', 'wrt.desc', 'wrt.enabledTitle', 'wrt.enabledDesc', 'wrt.shortcutTitle', 'wrt.shortcutDesc', 'wrt.shortcutOff',
+  'wrt.targetTitle', 'wrt.targetDesc', 'wrt.targetAuto', 'wrt.toneTitle', 'wrt.toneDesc', 'wrt.toneNeutral', 'wrt.toneFormal', 'wrt.toneCasual',
+  'wrt.thinkingTitle', 'wrt.thinkingDesc', 'wrt.howTitle', 'wrt.howDesc', 'wrt.replyTitle', 'wrt.replyDesc', 'wrt.insertTitle', 'wrt.insertDesc',
+  'wrt.sitesTitle', 'wrt.sitesDesc', 'wrt.sitesEmpty',
+];
+
+test('寫作輔助：字典三語都有新鍵；每個 write.*、models.write、timeouts.write 都有 field.* 與 detail.*（清單取自 config.js）', () => {
+  for (const k of WRT_UI_KEYS) {
+    for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+  }
+  const paths = [...leafPaths(config.defaultConfig().write, 'write'), 'models.write', 'timeouts.write'];
+  assert.ok(paths.includes('write.shortcut') && paths.includes('write.thinking') && paths.includes('write.blockedSites'), '葉節點清單解析可能壞了');
+  for (const p of paths) {
+    assert.ok(KEYS.includes(`field.${p}`), `缺 field.${p}`);
+    assert.ok(KEYS.includes(`detail.${p}`), `缺 detail.${p}`);
+  }
+  for (const k of ['field.write', 'detail.write.blockedSites[*]']) assert.ok(KEYS.includes(k), k);
+  const env = { I18N, uiLang: 'zh-TW', hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
+  const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
+  assert.equal(formatDetail({ path: 'write.shortcut', message: 'x' }), '寫作輔助的快速鍵：必須是可用的選項');
+  assert.equal(formatDetail({ path: 'write.blockedSites[2]', message: 'x' }), '不使用寫作輔助的網站：必須是非空字串，長度不可超過 256 個字元');
+  assert.equal(formatDetail({ path: 'write.targetLang', message: 'x' }), '寫作輔助的預設輸出語言：必須是可用的語言');
+  assert.equal(formatDetail({ path: 'timeouts.write', message: 'x' }), '寫作輔助逾時：必須是 1 到 3600 之間的整數');
+  assert.equal(formatDetail({ path: 'models.write', message: 'x' }), '寫作輔助模型：必須是可用的模型');
+});
+
+test('寫作輔助：介面文字——思考開關寫明預設開與快多少；可排版的輸入框不能插入只能複製；回覆別人的兩種流程；自動判斷的規則；送給 Claude、不存檔；不寫技術名詞', () => {
+  const want = {
+    'zh-TW': { think: '寫作重品質，預設開；關掉約快 1–3 秒', rich: /可排版的輸入框（例如 Gmail、X 的回覆框）不能插入，只能複製/, flow1: /反白對方的話 → 按快速鍵 → 產生 → 複製 → 貼到回覆框/, flow2: /在回覆框裡按快速鍵 → 把對方的話貼進參考內容 → 產生 → 插入/, auto: [/潤飾用草稿的語言/, /回覆對方用對方的語言/, /草稿是中文就翻成英文/, /台灣繁體中文/] },
+    en: { think: /on by default.*1–3 seconds faster/, rich: /Rich text boxes \(such as the reply boxes in Gmail or X\) can't be inserted into, only copied to/, flow1: /select their message → press the shortcut → Generate → Copy → paste into the reply box/, flow2: /press the shortcut in the reply box → paste their message into the reference → Generate → Insert/, auto: [/Polish keeps the draft's language/, /reply in the other person's language/, /Chinese into English/, /Traditional Chinese \(Taiwan\)/] },
+    ja: { think: /既定でオン.*1～3 秒ほど速く/, rich: /書式を付けられる入力欄（Gmail や X の返信欄など）には挿入できず、コピーだけ/, flow1: /相手の文を選択 → ショートカットキー → 生成 → コピー → 返信欄に貼り付け/, flow2: /返信欄でショートカットキー → 相手の文を参考内容に貼り付け → 生成 → 挿入/, auto: [/推敲は下書きと同じ言語/, /相手の言語で返信/, /中国語なら英語/, /台湾の繁体字中国語/] },
+  };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    const w = want[lang];
+    if (typeof w.think === 'string') assert.equal(d['wrt.thinkingDesc'], `${w.think}。`);
+    else assert.match(d['wrt.thinkingDesc'], w.think, `${lang} 思考開關`);
+    assert.match(d['wrt.insertDesc'], w.rich, `${lang} 可排版的輸入框只能複製`);
+    assert.match(d['wrt.insertDesc'], /Ctrl\+Z/, `${lang} 插入後可復原`);
+    assert.match(d['wrt.replyDesc'], w.flow1, `${lang} 流程一`);
+    assert.match(d['wrt.replyDesc'], w.flow2, `${lang} 流程二`);
+    for (const re of w.auto) assert.match(d['wrt.targetDesc'], re, `${lang} 自動判斷的規則`);
+    assert.match(d['wrt.enabledDesc'], /Claude/, `${lang} 寫明送給誰`);
+    assert.match(d['wrt.howDesc'], /Alt\+W/, `${lang} 寫明預設快速鍵`);
+    assert.match(d['wrt.howDesc'], /6000/, `${lang} 參考內容上限`);
+    assert.match(d['wrt.howDesc'], /Ctrl\+Enter/);
+    for (const k of ['us.wrtGateOld', 'us.wrtGateNone']) assert.match(d[k], /0\.9\.0/, `${lang} ${k} 要寫明 0.9.0`);
+    assert.deepEqual(placeholders(d['us.wrtGateOld']), ['{version}']);
+    assert.deepEqual(placeholders(d['us.wrtGateNone']), []);
+    for (const k of WRT_UI_KEYS) {
+      assert.doesNotMatch(d[k], /contenteditable|execCommand|setter|token|blockedSites|targetLang|keyCode|MAX_THINKING|\bIME\b|shadow/i, `${lang} ${k} 不寫技術名詞`);
+    }
+    // 快速鍵與語氣的文字和腳本面板上的一致（使用者在兩邊看到同一個名稱）
+    assert.equal(d['wrt.toneFormal'], require(path.join(__dirname, '..', 'userscript', 'translate.user.js')).MESSAGES[lang].wrtToneFormal);
+  }
+});
+
+test('寫作輔助：側欄項目在「基礎功能」群組、輸入框翻譯下方；側欄項目與分頁一開始都是隱藏的；PAGES 不變、ALL_PAGES 多了 write', () => {
+  const nav = markupTag('nav-write');
+  assert.equal(attrOf(nav, 'href'), '#write');
+  assert.equal(attrOf(nav, 'data-page'), 'write');
+  assert.match(nav, /\shidden[\s>]/);
+  const group = markup.match(/<div class="imt-nav-group">(?:(?!<div class="imt-nav-group">)[\s\S])*?data-i18n="nav\.groupBasic"[\s\S]*?<\/div>/);
+  assert.ok(group);
+  const iInp = group[0].indexOf('id="nav-input"');
+  const iWrt = group[0].indexOf('id="nav-write"');
+  assert.ok(iInp >= 0 && iWrt > iInp, '寫作輔助要在基礎功能群組、輸入框翻譯的下方');
+  const page = markupTag('page-write');
+  assert.match(page, /\shidden[\s>]/);
+  assert.equal(attrOf(page, 'data-page'), 'write');
+  assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'server']);
+  assert.ok(run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES').includes('write'));
+  for (const id of ['st-write', 'st-wrt-sites', 'slot-wrt-shortcut', 'slot-wrt-target', 'slot-wrt-tone', 'lbl-wrt-shortcut', 'lbl-wrt-target', 'lbl-wrt-tone',
+    'row-wrt-how', 'row-wrt-reply', 'row-wrt-insert']) markupTag(id);
+  assert.ok(markup.includes('<symbol id="i-write"'), '圖示');
+  // 卡片裡的順序：啟用 → 快速鍵 → 預設輸出語言 → 預設語氣 → 思考開關 → 用法說明
+  const card = HTML.slice(HTML.indexOf('id="h-wrt"'), HTML.indexOf('id="st-write"'));
+  const order = ['sw-wrt-enabled', 'slot-wrt-shortcut', 'slot-wrt-target', 'slot-wrt-tone', 'sw-wrt-thinking', 'row-wrt-how', 'row-wrt-reply', 'row-wrt-insert'].map((id) => card.indexOf(`id="${id}"`));
+  assert.ok(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1])), JSON.stringify(order));
+  assert.equal(attrOf(markupTag('sw-wrt-thinking'), 'aria-labelledby'), 'lbl-wrt-thinking');
+});
+
+test('寫作輔助：舊伺服器（沒有 settings.write）時 #write 落在基本設定；新伺服器時可以進入，其他分頁照常', () => {
+  const { resolvePage, writeAvailable } = run(
+    { vars: ['PAGES'], fns: ['subtitlesAvailable', ...NEW_FNS, ...SEL_FNS, ...INP_FNS, ...WRT_FNS, 'resolvePage'] },
+    '{ resolvePage, writeAvailable }',
+  );
+  for (const s of [null, undefined, { general: {} }, { write: null }, { write: [] }, { write: 'yes' }, { write: true }, inpPublic()]) {
+    if (s && s.write && typeof s.write === 'object' && !Array.isArray(s.write)) continue;
+    assert.equal(writeAvailable(s), false, JSON.stringify(s));
+    assert.equal(resolvePage('#write', s), 'general', JSON.stringify(s));
+  }
+  const old = { general: {}, input: INP_SAMPLE };
+  assert.equal(resolvePage('#write', old), 'general', '有輸入框翻譯、沒有寫作輔助的伺服器');
+  assert.equal(resolvePage('#input', old), 'input');
+  const fresh = wrtPublic();
+  assert.equal(writeAvailable(fresh), true);
+  assert.equal(resolvePage('#write', fresh), 'write');
+  assert.equal(resolvePage('#input', fresh), 'input');
+  assert.equal(resolvePage('#nope', fresh), 'general');
+});
+
+test('寫作輔助：renderWrite() 依伺服器有沒有 settings.write 藏／顯側欄、分頁、模型列、逾時列（正在看這頁時轉回基本設定），新伺服器時畫上目前的值；存檔後與初次載入都會呼叫', () => {
+  function scenario(settings, page) {
+    const nodes = { 'nav-write': { hidden: true }, 'page-write': { hidden: false }, 'scene-m-write': { hidden: true }, 'row-to-write': { hidden: true } };
+    const switches = {};
+    const calls = { route: 0 };
+    const dd = () => ({ value: 'unset', setValue(v) { this.value = v; } });
+    const env = {
+      tk: tkId, state: { settings, page }, $: (id) => nodes[id] || { id },
+      hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      mdl: (s) => (s && s.models) || {},
+      setSwitch: (btn, on) => { switches[btn.id] = on; },
+      route: () => { calls.route++; },
+      ddWrtShortcut: dd(), ddWrtTarget: dd(), ddWrtTone: dd(),
+    };
+    run({ fns: [...WRT_FNS, 'renderWrite'], vars: ['WRT_SWITCHES'], env }, 'renderWrite()');
+    return { nodes, switches, calls, env };
+  }
+  let r = scenario({ general: {}, input: INP_SAMPLE, models: { input: 'haiku' }, timeouts: { input: 30 } }, 'write');
+  for (const id of ['nav-write', 'page-write', 'scene-m-write', 'row-to-write']) assert.equal(r.nodes[id].hidden, true, id);
+  assert.equal(r.calls.route, 1);
+  assert.deepEqual(r.switches, {}, '舊伺服器不碰寫作輔助欄位');
+  assert.equal(r.env.ddWrtShortcut.value, 'unset');
+  r = scenario({ general: {} }, 'models');
+  assert.equal(r.calls.route, 0);
+  r = scenario(wrtPublic(), 'general');
+  for (const id of ['nav-write', 'scene-m-write', 'row-to-write']) assert.equal(r.nodes[id].hidden, false, id);
+  assert.equal(r.calls.route, 0);
+  assert.deepEqual(r.switches, { 'sw-wrt-enabled': false, 'sw-wrt-thinking': false });
+  assert.equal(r.env.ddWrtShortcut.value, 'Alt+J');
+  assert.equal(r.env.ddWrtTarget.value, 'ja');
+  assert.equal(r.env.ddWrtTone.value, 'formal');
+  r = scenario(wrtPublic(config.defaultConfig().write), 'write');
+  assert.deepEqual(r.switches, { 'sw-wrt-enabled': true, 'sw-wrt-thinking': true }, '預設：啟用、思考開');
+  assert.equal(r.env.ddWrtShortcut.value, 'Alt+W');
+  assert.equal(r.env.ddWrtTarget.value, 'auto');
+  assert.equal(r.env.ddWrtTone.value, 'neutral');
+  assert.equal(run({ fns: [...WRT_FNS, 'renderWrite'], vars: ['WRT_SWITCHES'], env: { tk: tkId, state: { settings: null } } }, 'renderWrite()'), undefined, '還沒載入：不動');
+  // 存檔後與初次載入都在 renderWebpage() 之後呼叫（renderWebpage() 本身不動）
+  assert.match(extractFn('save'), /renderAll\(\); renderWebpage\(\); renderWrite\(\);/);
+  assert.match(loadSrc(), /renderWebpage\(\);[^\n]*\n\s*renderWrite\(\);/);
+  assert.match(extractFn('applyUiLang'), /renderInputOptions\(\);\s*renderWriteOptions\(\);/);
+  for (const id of ['scene-m-write', 'row-to-write']) assert.match(markupTag(id), /\shidden[\s>]/);
+  const models = HTML.slice(HTML.indexOf('id="page-models"'), HTML.indexOf('id="page-server"'));
+  assert.ok(models.indexOf('id="scene-m-input"') < models.indexOf('id="scene-m-write"'), '模型列在輸入框翻譯之後');
+  const server = HTML.slice(HTML.indexOf('id="page-server"'), HTML.indexOf('id="h-cache"'));
+  assert.ok(server.indexOf('id="in-to-input"') < server.indexOf('id="in-to-write"'), '逾時列在伺服器頁、輸入框翻譯之後');
+});
+
+test('寫作輔助：開關、快速鍵、輸出語言、語氣、逾時、模型送出的部分更新過得了伺服器驗證（config.js），選項與 config.js 一致、範圍與 HTML 一致', () => {
+  const T2 = run({ fns: WRT_FNS, vars: ['WRT_SWITCHES', 'WRT_SHORTCUT_OPTIONS', 'WRT_TONE_OPTIONS'], env: { tk: tkId } }, '{ WRT_SWITCHES, WRT_SHORTCUT_OPTIONS, WRT_TONE_OPTIONS }');
+  const cfg = wrtPublic();
+  const want = { 'sw-wrt-enabled': 'enabled', 'sw-wrt-thinking': 'thinking' };
+  assert.deepEqual(T2.WRT_SWITCHES.map((f) => f.id).sort(), Object.keys(want).sort());
+  for (const f of T2.WRT_SWITCHES) {
+    assert.deepEqual(f.patch(true), { write: { [want[f.id]]: true } }, f.id);
+    assert.ok(serverAccepts(f.patch(true)) && serverAccepts(f.patch(false)), `${f.id} 的部分更新伺服器不收`);
+    assert.equal(f.get(cfg), WRT_SAMPLE[want[f.id]], f.id);
+    assert.equal(f.get({ general: {} }), undefined, `${f.id} 在舊伺服器設定上要回 undefined`);
+    assert.equal(f.section, 'write');
+    const tag = markupTag(f.id);
+    assert.equal(attrOf(tag, 'role'), 'switch');
+    assert.ok(attrOf(tag, 'aria-labelledby'));
+  }
+  assert.match(mainCode, /WRT_SWITCHES\.forEach\(bindSwitch\);/);
+  // 快速鍵：選項的值＝config.js 的 WRITE_SHORTCUTS（順序也相同）；只有「不使用」查字典
+  assert.deepEqual(T2.WRT_SHORTCUT_OPTIONS.map((o) => o.value), [...config.WRITE_SHORTCUTS]);
+  for (const o of T2.WRT_SHORTCUT_OPTIONS) {
+    assert.ok(serverAccepts({ write: { shortcut: o.value } }), o.value);
+    if (o.value === 'off') assert.equal(o.key, 'wrt.shortcutOff');
+    else assert.equal(o.label, o.value);
+  }
+  assert.ok(!serverAccepts({ write: { shortcut: 'Alt+E' } }), '對照組：Alt+E 伺服器會拒');
+  assert.match(mainCode, /save\('write', \{ write: \{ shortcut: v \} \}\)/);
+  // 語氣：＝config.js 的 WRITE_TONES
+  assert.deepEqual(T2.WRT_TONE_OPTIONS.map((o) => o.value), [...config.WRITE_TONES]);
+  for (const o of T2.WRT_TONE_OPTIONS) assert.ok(serverAccepts({ write: { tone: o.value } }), o.value);
+  assert.match(mainCode, /save\('write', \{ write: \{ tone: v \} \}\)/);
+  // 輸出語言：「自動判斷」＋ meta.targetLangs；合起來＝config.js 的 WRITE_TARGET_LANGS
+  const opts = run({ fns: ['renderWriteOptions'], env: {
+    state: { meta: { targetLangs: config.TARGET_LANGS } }, TARGET_LANG_FALLBACK: ['zh-TW'],
+    WRT_SHORTCUT_OPTIONS: T2.WRT_SHORTCUT_OPTIONS, WRT_TONE_OPTIONS: T2.WRT_TONE_OPTIONS,
+    codeLabel: (p, v) => `${p}${v}`, t: (k) => `t:${k}`,
+    ddWrtShortcut: { setOptions(a) { this.opts = a; } }, ddWrtTarget: { setOptions(a) { this.opts = a; } }, ddWrtTone: { setOptions(a) { this.opts = a; } },
+  } }, '(renderWriteOptions(), { shortcut: ddWrtShortcut.opts, target: ddWrtTarget.opts, tone: ddWrtTone.opts })');
+  assert.deepEqual(opts.target.map((o) => o.value), [...config.WRITE_TARGET_LANGS]);
+  assert.equal(opts.target[0].label, 't:wrt.targetAuto');
+  assert.equal(opts.target[1].label, `lang.${config.TARGET_LANGS[0]}`);
+  for (const o of opts.target) assert.ok(serverAccepts({ write: { targetLang: o.value } }), o.value);
+  assert.deepEqual(opts.shortcut.map((o) => o.label), ['Alt+W', 'Alt+J', 'Alt+Shift+W', 't:wrt.shortcutOff']);
+  assert.deepEqual(opts.tone.map((o) => o.label), ['t:wrt.toneNeutral', 't:wrt.toneFormal', 't:wrt.toneCasual']);
+  assert.match(mainCode, /save\('write', \{ write: \{ targetLang: v \} \}\)/);
+  // 逾時：NUMBER_FIELDS 裡的一列，上下限與伺服器一致
+  const f = run({ vars: ['NUMBER_FIELDS'] }, 'NUMBER_FIELDS').find((x) => x.id === 'in-to-write');
+  assert.ok(f, 'NUMBER_FIELDS 缺寫作輔助逾時');
+  assert.deepEqual(f.patch(90), { timeouts: { write: 90 } });
+  assert.ok(serverAccepts(f.patch(f.min)) && serverAccepts(f.patch(f.max)));
+  assert.ok(!serverAccepts(f.patch(f.min - 1)) && !serverAccepts(f.patch(f.max + 1)));
+  assert.equal(f.get(cfg), config.defaultConfig().timeouts.write);
+  const tag = markupTag('in-to-write');
+  assert.equal(Number(attrOf(tag, 'min')), f.min);
+  assert.equal(Number(attrOf(tag, 'max')), f.max);
+  assert.equal(attrOf(tag, 'aria-labelledby'), 'lbl-to-write');
+  // 模型：用途清單迴圈組出的部分更新
+  for (const m of config.ALLOWED_MODELS || ['haiku', 'sonnet', 'opus']) assert.ok(serverAccepts({ models: { write: m } }), m);
+});
+
+test('不使用寫作輔助的網站：網站清單元件存到 write.blockedSites（自己的狀態區塊），併入 renderSites()', () => {
+  const nodes = {};
+  const node = (id) => (nodes[id] ||= {
+    id, value: '', hidden: false, children: [], handlers: {},
+    addEventListener(ev, fn) { this.handlers[ev] = fn; },
+    replaceChildren() { this.children = []; }, appendChild(c) { this.children.push(c); }, focus() {},
+  });
+  const calls = { save: [], status: [] };
+  const env = {
+    $: node, state: { settings: wrtPublic() },
+    el: (tag, cls, text) => ({ tag, text, appendChild() {}, setAttribute() {}, addEventListener() {} }),
+    cloneTpl: () => ({}), t: (k) => k, msg: (k) => k,
+    setStatus: (section, kind) => calls.status.push([section, kind]),
+    save: (section, patchFn) => calls.save.push([section, typeof patchFn === 'function' ? patchFn() : patchFn]),
+    SITE_MAX_LEN: 256, SITE_MAX_COUNT: 500,
+  };
+  const a = mainCode.indexOf('\n  var writeBlockedSiteList = createSiteList({');
+  assert.ok(a >= 0, '找不到 writeBlockedSiteList');
+  const decl = mainCode.slice(a + 1, mainCode.indexOf('\n  });\n', a) + 6);
+  const names = Object.keys(env);
+  const src = [extractFn('writeAvailable'), extractFn('wrt'), extractFn('createSiteList'), decl].join('\n');
+  // eslint-disable-next-line no-new-func
+  const list = new Function(...names, `${src}\nreturn writeBlockedSiteList;`)(...names.map((k) => env[k]));
+  list.render();
+  assert.equal(nodes['wrt-site-list'].children.length, 1);
+  assert.equal(nodes['wrt-site-empty'].hidden, true);
+  nodes['wrt-site-input'].value = ' y.com ';
+  nodes['wrt-site-add'].handlers.click();
+  assert.deepEqual(calls.save, [['wrt-sites', { write: { blockedSites: ['x.com', 'y.com'] } }]]);
+  assert.ok(serverAccepts(calls.save[0][1]));
+  nodes['wrt-site-input'].value = 'x.com';
+  nodes['wrt-site-add'].handlers.click();
+  assert.deepEqual(calls.status, [['wrt-sites', 'error']], '重複的網站提示在自己的區塊');
+  env.state.settings = { general: {} };
+  list.render();
+  assert.equal(nodes['wrt-site-empty'].hidden, false, '舊伺服器：清單是空的、不丟例外');
+  assert.match(extractFn('renderSites'), /inputBlockedSiteList\.render\(\);\s*writeBlockedSiteList\.render\(\);/);
+  for (const id of ['wrt-site-input', 'wrt-site-add', 'wrt-site-list', 'wrt-site-empty']) markupTag(id);
+});
+
+test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒裝、>= 0.9.0 隱藏；跟著 renderUserscript() 重畫；提示元素在分頁第一張卡片之前；腳本本身就是 0.9.0', () => {
+  function scenario(attr) {
+    const nodes = { 'wrt-us-gate': { hidden: true }, 'wrt-us-gate-text': { textContent: '' } };
+    const env = {
+      tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), $: (id) => nodes[id],
+      document: { documentElement: { getAttribute: (n) => (n === 'data-imt-userscript' ? attr : null) } },
+    };
+    run({ fns: ['validScriptVersion', 'compareVersions', 'scriptGateNotice', 'renderWriteGate'], env }, 'renderWriteGate()');
+    return nodes['wrt-us-gate'].hidden ? null : nodes['wrt-us-gate-text'].textContent;
+  }
+  for (const old of ['0.8.0', '0_8_9', '0.7.0', '0.8.10']) assert.equal(scenario(old), `us.wrtGateOld|${JSON.stringify({ version: old.replace(/_/g, '.') })}`, old);
+  for (const ok of ['0.9.0', '0_9_0', '0.9.1', '0.10.0', '1.0.0']) assert.equal(scenario(ok), null, ok);
+  for (const none of ['', 'abc', null, '0.9']) assert.equal(scenario(none), 'us.wrtGateNone', JSON.stringify(none));
+  assert.match(extractFn('renderUserscript'), /renderScriptGate\(\);\s*renderWriteGate\(\);/);
+  assert.doesNotMatch(extractFn('renderWriteGate'), /disabled|page-write|nav-write/, '只是提示：不停用、不隱藏任何欄位');
+  assert.equal(usInput.VERSION, '0.9.0', '腳本本身的版本號＝寫作輔助的門檻');
+  const tag = markupTag('wrt-us-gate');
+  assert.match(tag, /\sclass="imt-banner"/);
+  assert.match(tag, /\shidden[\s>]/);
+  markupTag('wrt-us-gate-text');
+  const block = markup.slice(markup.indexOf('id="wrt-us-gate"'), markup.indexOf('</div>', markup.indexOf('id="wrt-us-gate"')));
+  const link = block.match(/<a\b[^>]*>/);
+  assert.ok(link);
+  assert.equal(attrOf(link[0], 'href'), '/userscript/translate.user.js');
+  assert.equal(attrOf(link[0], 'data-i18n'), 'us.reinstall');
+  const page = HTML.slice(HTML.indexOf('id="page-write"'));
+  assert.ok(page.indexOf('id="wrt-us-gate"') < page.indexOf('class="imt-card"'), '提示要在卡片上方');
 });
