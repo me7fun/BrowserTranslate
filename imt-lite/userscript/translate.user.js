@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.9.4
+// @version      0.9.5
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.9.4';
+const VERSION = '0.9.5';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -3106,6 +3106,44 @@ function selectionOutcome(raw) {
   return fail('selFailed', status, code);
 }
 
+// ---- 邊翻邊顯示（0.9.5；plans/imt-lite-selection-stream.md 第 5 節＋審查後修訂 D／E／F）----
+// 交件拿編號 → 一筆接一筆短取件（Tampermonkey 對本機伺服器的請求是排隊送的，不能開長連線）。
+const SELECTION_START_PATH = '/translate/selection/start';
+const SELECTION_POLL_PATH = '/translate/selection/poll';
+const SELECTION_CANCEL_PATH = '/translate/selection/cancel';
+const SEL_POLL_TIMEOUT_MS = 5000;   // 每一筆取件自己的逾時
+const SEL_POLL_IDLE_MS = 150;       // 內容沒變（或取件失敗一次）時，下一筆前等一下
+const SEL_POLL_MAX_FAILS = 2;       // 連續幾筆取件失敗（網路錯誤或逾時）才算失敗
+const SEL_STREAM_ID_RE = /^[0-9a-f]{32}$/;
+
+// 交件（phase='start'）／取件（'poll'）的回應 → 下一步：
+// { step:'legacy' }（交件 404／405：伺服器是舊的）｜{ step:'id', id }（交件 202）
+// ｜{ step:'partial', rev, text }（進行中；text 是目前全部的半截譯文或 null）
+// ｜{ step:'retry', outcome }（取件的網路錯誤或逾時）｜{ step:'end', outcome }（selectionOutcome 的形狀）
+// 完成的 result 走 selectionOutcome 同一套驗證；形狀不對一律 BAD_SHAPE。
+function selectionStreamStep(raw, phase) {
+  const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
+  const status = Number(r.status) || 0;
+  const j = r.json;
+  const end = (x) => ({ step: 'end', outcome: selectionOutcome(x) });
+  const bad = () => end({ status: 200, json: null });
+  if (phase === 'poll' && (r.failure === 'network' || r.failure === 'timeout')) return { step: 'retry', outcome: selectionOutcome(r) };
+  if (r.failure) return end(r);
+  if (phase === 'start' && (status === 404 || status === 405)) return { step: 'legacy' };
+  if (phase === 'start' && status === 202) return isObj(j) && typeof j.id === 'string' && SEL_STREAM_ID_RE.test(j.id) ? { step: 'id', id: j.id } : bad();
+  if (status === 200) {
+    if (!isObj(j)) return bad();
+    if (j.done === true) return end({ status, json: j.result, xCache: r.xCache });
+    const text = typeof j.text === 'string' && j.text !== '' ? j.text : null;
+    if (phase === 'poll' && j.done === false && Number.isSafeInteger(j.rev) && j.rev >= 0 && (j.text === null || text !== null)) {
+      return { step: 'partial', rev: j.rev, text };
+    }
+    return bad();
+  }
+  if (status === 404 && errorCodeOf(j) === 'UNKNOWN_TICKET') return { step: 'end', outcome: { ok: false, key: 'selFailed', status, code: 'UNKNOWN_TICKET' } };
+  return end(r);
+}
+
 // 圖示／浮層的位置（視窗座標，整數）：放在 rect 下方、左緣對齊；下面放不下而上面放得下 → 放上面；
 // 最後夾在可視範圍內（四邊各留 margin）。rect: { left, top, right, bottom }；回 { left, top, above }
 function selectionAnchorPos(rect, viewW, viewH, boxW, boxH, opts) {
@@ -3910,6 +3948,13 @@ const pure = {
   validateSelectionResult,
   selectionOutcome,
   selectionAnchorPos,
+  SELECTION_START_PATH,
+  SELECTION_POLL_PATH,
+  SELECTION_CANCEL_PATH,
+  SEL_POLL_TIMEOUT_MS,
+  SEL_POLL_IDLE_MS,
+  SEL_POLL_MAX_FAILS,
+  selectionStreamStep,
   // 第五階段：輸入框翻譯（純邏輯）
   INPUT_PATH,
   INPUT_MAX_CHARS,
@@ -8904,6 +8949,7 @@ const SEL_CSS = [
   '.loading{display:flex;align-items:center;gap:8px;color:#666;}',
   '.spin{box-sizing:border-box;width:14px;height:14px;border-radius:50%;border:2px solid rgba(0,0,0,.15);border-top-color:#ea4c89;animation:imt-sel-spin 1s linear infinite;}',
   '@keyframes imt-sel-spin{to{transform:rotate(360deg);}}',
+  '.part .spin{display:inline-block;width:11px;height:11px;margin-left:6px;vertical-align:-1px;}',   // 半截譯文尾端的等待標記
   '.err{color:#b3261e;}',
   '.actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:8px;}',
   '.actions.off{display:none;}',
@@ -8970,6 +9016,8 @@ function startSelection(diag, loaderHost) {
   let panelAt = null;                // 浮層目前的位置：{ left, top }（選取沒了／捲出畫面時，從這裡夾回可視範圍）
   let scrollFn = null;               // 圖示顯示期間才掛的 scroll 監聽（收掉就移除）
   let reqStart = null;               // 這次請求觸發時的選取起點 { node, offset }（浮層重擺時比對用）
+  let stream = null;                 // 進行中的交件／取件（startStream 的 s）；不是目前的就停
+  let legacyOnly = false;            // 這一頁交件端點回過 404／405（伺服器是舊的）→ 之後都用舊端點
   const listeners = [];
   // 宿主（第一次要顯示時才建）
   let host = null;
@@ -9002,6 +9050,7 @@ function startSelection(diag, loaderHost) {
     diag('sel-error', { where: label || null, message: errMsg(e) });
     dead = true;
     seq++;
+    try { stopStream(true); } catch (_) { /* 忽略 */ }
     try { if (inflight && typeof inflight.abort === 'function') inflight.abort(); } catch (_) { /* 忽略 */ }
     inflight = null;
     if (hoverTimer !== null) clearTimeout(hoverTimer);
@@ -9062,6 +9111,25 @@ function startSelection(diag, loaderHost) {
     const h = inflight;
     inflight = null;
     try { if (h && typeof h.abort === 'function') h.abort(); } catch (_) { /* 忽略 */ }
+  }
+
+  // 停掉進行中的交件／取件：收計時器；cancel=true 且已拿到編號 → 盡力送一次取消（不等回應、不放進 inflight）。
+  // 還沒拿到編號時交件請求由 abortInflight 中止：回應送出前斷線，伺服器自己撤銷。
+  function stopStream(cancel) {
+    const s = stream;
+    stream = null;
+    if (!s) return;
+    if (s.timer !== null) clearTimeout(s.timer);
+    if (s.deadline !== null) clearTimeout(s.deadline);
+    s.timer = null;
+    s.deadline = null;
+    if (cancel && s.id) sendCancel(s.id);
+  }
+
+  function sendCancel(id) {
+    const body = noProto();
+    body.id = id;
+    selRequest('POST', SELECTION_CANCEL_PATH, body, REQUEST_TIMEOUT_MS, () => {});
   }
 
   function clearHover() {
@@ -9531,10 +9599,34 @@ function startSelection(diag, loaderHost) {
     placePanel();
   }
 
+  // 半截譯文（模型還沒驗過的輸出）：只用 textContent／文字節點，與最終譯文同一個容器與樣式（div.tr.text.part），
+  // 尾端一個小的等待標記；完成前不出現複製。之後的更新只換同一個文字節點的值。
+  function renderPartial(s, text, targetLang) {
+    if (s.partText && s.partText.parentNode && s.partText.parentNode.parentNode === bodyEl) {
+      s.partText.nodeValue = text;
+    } else {
+      const tag = langTagFor(targetLang);
+      const box = el('div', 'tr text part');
+      box.setAttribute('lang', tag);
+      box.style.setProperty('font-family', fontFamilyFor(tag));
+      s.partText = doc.createTextNode(text);
+      box.appendChild(s.partText);
+      box.appendChild(el('span', 'spin'));
+      bodyEl.textContent = '';
+      bodyEl.appendChild(box);
+      resultText = '';
+      actionsEl.className = 'actions off';
+      noteEl.textContent = '';
+      openPanel();
+    }
+    placePanel();
+  }
+
   // ---- 關閉：作廢在飛的請求、收掉圖示與浮層 ----
   function closeAll(why) {
     const was = phase;
     seq++;
+    stopStream(true);
     abortInflight();
     clearHover();
     phase = 'idle';
@@ -9622,6 +9714,7 @@ function startSelection(diag, loaderHost) {
   function activate(source) {
     if (!pending || !ensureHost()) return;
     clearHover();
+    stopStream(true);
     abortInflight();
     const my = ++seq;
     const p = pending;
@@ -9688,25 +9781,118 @@ function startSelection(diag, loaderHost) {
     const t0 = performance.now();
     const ctxChars = context ? context.length : 0;
     diag('sel-send', { chars: p.text.length, ctx: ctxChars, timeoutMs: v.timeoutMs, source });
+    if (legacyOnly) sendLegacy(my, body, v, t0, href);
+    else startStream(my, body, v, t0, href);
+  }
+
+  // 回應回來時網址已經換了（站內換頁、沒有事件）：丟棄並收掉（closeAll 會停取件、送取消）
+  function droppedByNav(href, t0) {
+    if (location.href === href) return false;
+    diag('sel-result', { ok: false, dropped: 'nav', ms: Math.round(performance.now() - t0) });
+    closeAll('nav');
+    return true;
+  }
+
+  // 結果（selectionOutcome 的形狀）→ 浮層；sel-result 的欄位與 0.9.4 相同
+  function showOutcome(out, ms, v) {
+    if (out.ok) {
+      diag('sel-result', { ok: true, status: 200, ms, kind: out.result.kind, cached: out.cached });
+      renderResult(out.result, v.targetLang);
+      return;
+    }
+    if (out.key === null) return;
+    diag('sel-result', { ok: false, status: out.status, code: out.code || null, ms, issue: out.key });
+    renderError(out.key);
+  }
+
+  // 舊端點 POST /translate/selection：一次回整份（伺服器還沒更新時用；行為與 0.9.4 相同）
+  function sendLegacy(my, body, v, t0, href) {
     inflight = selRequest('POST', SELECTION_PATH, body, v.timeoutMs, (r) => {
       if (my !== seq) return;
       inflight = null;
-      const ms = Math.round(performance.now() - t0);
-      if (location.href !== href) {
-        diag('sel-result', { ok: false, dropped: 'nav', ms });
-        closeAll('nav');
-        return;
-      }
-      const out = selectionOutcome(r);
-      if (out.ok) {
-        diag('sel-result', { ok: true, status: 200, ms, kind: out.result.kind, cached: out.cached });
-        renderResult(out.result, v.targetLang);
-        return;
-      }
-      if (out.key === null) return;
-      diag('sel-result', { ok: false, status: out.status, code: out.code || null, ms, issue: out.key });
-      renderError(out.key);
+      if (droppedByNav(href, t0)) return;
+      showOutcome(selectionOutcome(r), Math.round(performance.now() - t0), v);
     });
+  }
+
+  // 交件：200 done → 一次顯示；202 { id } → 取件；404／405 → 這一頁改用舊端點並重送這一筆；其他錯誤照現有顯示
+  function startStream(my, body, v, t0, href) {
+    const s = { my, id: null, v, t0, href, timer: null, deadline: null, polls: 0, revs: 0, rev: null, text: null, first: null, fails: 0, partText: null };
+    stream = s;
+    inflight = selRequest('POST', SELECTION_START_PATH, body, v.timeoutMs, (r) => {
+      const st = selectionStreamStep(r, 'start');
+      if (stream !== s || my !== seq) {
+        if (st.step === 'id') sendCancel(st.id);   // 拿到編號時已經不是目前的：退掉（審查後修訂 E）
+        return;
+      }
+      inflight = null;
+      if (st.step === 'legacy') {
+        legacyOnly = true;   // 伺服器是舊的：換頁丟棄時也照記
+        diag('sel-legacy', { status: Number(r.status) || 0 });
+      }
+      if (st.step === 'id') s.id = st.id;
+      if (droppedByNav(href, t0)) return;   // 先看網址（換頁就丟棄，有編號會送取消），再決定退回舊端點
+      if (st.step === 'legacy') {
+        stream = null;
+        sendLegacy(my, body, v, t0, href);
+        return;
+      }
+      if (st.step !== 'id') { endStream(s, st.outcome, false); return; }
+      // 整體時限沿用反白翻譯的時限（從送出交件算起）：到了照現有的逾時錯誤顯示，並送一次取消
+      s.deadline = setTimeout(g(() => {
+        s.deadline = null;
+        if (stream === s) endStream(s, { ok: false, key: 'selTimeout', status: 0, code: '' }, true);
+      }, 'sel-deadline'), Math.max(0, v.timeoutMs - (performance.now() - t0)));
+      pollStream(s);
+    });
+  }
+
+  function schedulePoll(s, ms) {
+    if (ms <= 0) { pollStream(s); return; }
+    s.timer = setTimeout(g(() => { s.timer = null; pollStream(s); }, 'sel-poll-wait'), ms);
+  }
+
+  // 取件：上一筆回來才送下一筆；回來的內容和上次一樣（或失敗一次）→ 等 150 毫秒；連續 2 筆失敗才算失敗
+  function pollStream(s) {
+    if (stream !== s) return;
+    s.polls++;
+    const body = noProto();
+    body.id = s.id;
+    inflight = selRequest('POST', SELECTION_POLL_PATH, body, SEL_POLL_TIMEOUT_MS, (r) => {
+      if (stream !== s || s.my !== seq) return;
+      inflight = null;
+      if (droppedByNav(s.href, s.t0)) return;
+      const st = selectionStreamStep(r, 'poll');
+      if (st.step === 'retry') {
+        if (++s.fails >= SEL_POLL_MAX_FAILS) endStream(s, st.outcome, true);
+        else schedulePoll(s, SEL_POLL_IDLE_MS);
+        return;
+      }
+      s.fails = 0;
+      if (st.step !== 'partial') { endStream(s, st.outcome, false); return; }
+      // 先看 rev（變了＝之前的半截作廢），再套這一次的 text；text 每次都是目前全部的半截，所以整個換掉就同時做到兩件事
+      const same = st.text === s.text && (s.rev === null || st.rev === s.rev);
+      if (s.rev !== null && st.rev !== s.rev) s.revs++;
+      s.rev = st.rev;
+      if (st.text !== s.text) {
+        s.text = st.text;
+        if (st.text === null) { s.partText = null; renderLoading(); }
+        else {
+          if (s.first === null) s.first = Math.round(performance.now() - s.t0);
+          renderPartial(s, st.text, s.v.targetLang);
+        }
+      }
+      schedulePoll(s, same ? SEL_POLL_IDLE_MS : 0);
+    });
+  }
+
+  // 交件／取件結束（完成或失敗）：停取件（cancel＝伺服器那邊可能還在 → 送取消）、記 sel-stream（只有數字）、顯示
+  function endStream(s, out, cancel) {
+    stopStream(cancel);
+    abortInflight();
+    const ms = Math.round(performance.now() - s.t0);
+    if (out.key !== null || out.ok) diag('sel-stream', { first: s.first, polls: s.polls, done: ms, revs: s.revs });
+    showOutcome(out, ms, s.v);
   }
 
   // ---- 複製譯文：先試 navigator.clipboard，失敗退回 shadow root 裡的隱藏 textarea＋execCommand('copy') ----

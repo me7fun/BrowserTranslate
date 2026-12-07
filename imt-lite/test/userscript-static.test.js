@@ -84,7 +84,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.9.4']);
+  assert.deepEqual(h.version, ['0.9.5']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -298,8 +298,10 @@ test('靜態（反白翻譯）：診斷不印選取文字／上下文／譯文�
   assert.ok(css.includes('max-width:${SEL_PANEL_MAX_W}px'));
   assert.ok(SOURCE.includes('const SEL_PANEL_MAX_W = 360;'));
   assert.ok(SOURCE.includes('const SEL_ICON_PX = 24;'));
-  // 閒置不排計時器：setTimeout 只出現在 hover 觸發一處
-  assert.equal((selCode.match(/\bsetTimeout\(/g) || []).length, 1);
+  // 閒置不排計時器：setTimeout 只出現在 hover 觸發、取件的等待與整體時限（0.9.5，只在交件拿到編號之後）三處
+  assert.equal((selCode.match(/\bsetTimeout\(/g) || []).length, 3);
+  // 0.9.5：交件／取件／取消的路徑常數各定義一次
+  for (const p of ['start', 'poll', 'cancel']) assert.equal((SOURCE.match(new RegExp(`'/translate/selection/${p}'`, 'g')) || []).length, 1, p);
   assert.equal((selCode.match(/\bsetInterval\(|requestAnimationFrame\(/g) || []).length, 0);
 });
 

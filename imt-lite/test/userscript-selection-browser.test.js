@@ -15,7 +15,10 @@ const us = require(SCRIPT);
 
 const ORIGIN = 'http://127.0.0.1:9123';
 const SECRET = 'cd'.repeat(32);
-const SEL_PATH = '/translate/selection';
+const SEL_PATH = '/translate/selection/start';   // 0.9.5：先交件（伺服器是舊的才退回 LEGACY_PATH）
+const LEGACY_PATH = '/translate/selection';
+const POLL_PATH = '/translate/selection/poll';
+const CANCEL_PATH = '/translate/selection/cancel';
 const HOST_ID = 'imt-lite-selection';
 
 // ---------------------------------------------------------------------------
@@ -245,7 +248,8 @@ async function settle(env, rounds = 6) {
 const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
 const COLLAPSED = { isCollapsed: true, rangeCount: 0, toString: () => '', getRangeAt() { throw new Error('沒有範圍'); } };
 
-function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = articlePage, iframe = false, clipboard, execResult = true, pageFetch } = {}) {
+// abortKeepsReply：abort 只標記、不呼叫 onabort（模擬回應已經在路上：之後 onload 照樣回來）
+function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = articlePage, iframe = false, clipboard, execResult = true, pageFetch, abortKeepsReply = false } = {}) {
   const dom = makeDom();
   const h = builder(dom);
   if (page) page(h, dom);
@@ -325,7 +329,7 @@ function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = ar
     GM_registerMenuCommand: () => {},
     GM_xmlhttpRequest: (opts) => {
       const rec = { opts, path: new URL(opts.url).pathname, aborted: false, replied: false, body: opts.data ? JSON.parse(opts.data) : undefined };
-      const ctl = { abort: () => { rec.aborted = true; if (opts.onabort) opts.onabort({}); } };
+      const ctl = { abort: () => { rec.aborted = true; if (opts.onabort && !abortKeepsReply) opts.onabort({}); } };
       if (rec.path === '/userscript/latest') { updates.push(rec); return ctl; }
       requests.push(rec);
       return ctl;
@@ -339,7 +343,9 @@ function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = ar
   return Object.assign(env, { ctx, win, dom, h, clock, logs, by, diags, requests, updates, reads, gmStore, loc, mos, execCalls });
 }
 
+// 交件端點成功時回 { done: true, result }：既有的測試照舊傳結果本身，這裡替它包起來（已經有 done 的不動）
 function reply(rec, status, json, headers = '') {
+  if (rec.path === SEL_PATH && status === 200 && !(json && typeof json === 'object' && 'done' in json)) json = { done: true, result: json };
   rec.replied = true;
   rec.opts.onload({ status, responseText: JSON.stringify(json), responseHeaders: headers });
 }
@@ -543,7 +549,7 @@ test('click（預設）：選取只出圖示（點之前 0 請求、通行碼讀
   assert.equal(reqs.length, 1);
   const r = reqs[0];
   assert.equal(r.opts.method, 'POST');
-  assert.equal(r.opts.url, `${ORIGIN}/translate/selection`);
+  assert.equal(r.opts.url, `${ORIGIN}/translate/selection/start`);
   assert.equal(Object.getPrototypeOf(r.opts), null, '選項是無原型物件');
   assert.equal(Object.getPrototypeOf(r.opts.headers), null, '標頭是無原型物件');
   assert.equal(r.opts.headers['X-Token'], SECRET);
@@ -1530,7 +1536,7 @@ test('點圖示時用新設定完整重判：網站被停用、反白被關、�
   await settle(env);
   assert.equal(selReqs(env).length, 0);
   assert.equal(env.by('sel-settings').pop().reason, 'target-lang');
-  // 舊伺服器（設定沒有 selection 區塊）：當預設（啟用），照送；送出 404 → 伺服器太舊
+  // 舊伺服器（設定沒有 selection 區塊）：當預設（啟用），照送；交件 404 → 退回舊端點，舊端點也 404 → 伺服器太舊
   const old = makeEnv({ gmStore: paired() });
   const s = SETTINGS();
   delete s.settings.selection;
@@ -1539,6 +1545,7 @@ test('點圖示時用新設定完整重判：網站被停用、反白被關、�
   assert.ok(r, '照送');
   assert.equal(r.opts.timeout, 45000);
   reply(r, 404, { error: { code: 'NOT_FOUND', message: 'x' } });
+  reply(lastLive(old, LEGACY_PATH), 404, { error: { code: 'NOT_FOUND', message: 'x' } });
   await settle(old);
   assert.equal(find(panelBody(old), 'err').textContent, us.t('serverOutdated', 'en'));
 });
@@ -1574,7 +1581,8 @@ test('錯誤狀態：每一種都顯示白話訊息並結束載入狀態（讀�
   const cases = [
     [(r) => reply(r, 401, { error: { code: 'UNAUTHORIZED', message: 'm' } }), 'badToken'],
     [(r) => r.opts.onerror({}), 'serverDown'],
-    [(r) => reply(r, 404, { error: { code: 'NOT_FOUND', message: 'm' } }), 'serverOutdated'],
+    // 交件 404（伺服器是舊的）→ 退回舊端點；舊端點也 404 才是「伺服器需要更新」
+    [(r, env) => { reply(r, 404, { error: { code: 'NOT_FOUND', message: 'm' } }); reply(lastLive(env, LEGACY_PATH), 404, { error: { code: 'NOT_FOUND', message: 'm' } }); }, 'serverOutdated'],
     [(r) => reply(r, 504, { error: { code: 'TIMEOUT', message: 'm' } }), 'selTimeout'],
     [(r) => r.opts.ontimeout({}), 'selTimeout'],
     [(r) => reply(r, 502, { error: { code: 'INVALID_MODEL_JSON', message: 'm' } }), 'selFailed'],
@@ -1585,7 +1593,7 @@ test('錯誤狀態：每一種都顯示白話訊息並結束載入狀態（讀�
   for (const [act, key] of cases) {
     const env = makeEnv({ gmStore: paired() });
     const r = await sendBank(env);
-    act(r);
+    act(r, env);
     await settle(env);
     assert.equal(errText(env), en(key), key);
     assert.ok(find(panel(env), 'actions').classList.contains('off'), `${key}：沒有複製按鈕`);
@@ -1754,4 +1762,395 @@ test('宿主被網頁移除：下次顯示時補回（最多 3 次）；例外�
   assert.ok(iconShown(env2));
   assert.deepEqual(env2.by('sel-error'), []);
   assert.equal(typeof real, 'function');
+});
+
+// ===========================================================================
+// 0.9.5 反白翻譯邊翻邊顯示（plans/imt-lite-selection-stream.md 第 5、7 節＋審查後修訂 D／E／F）
+// ===========================================================================
+
+const SID = 'ab'.repeat(16);
+const pollReqs = (env) => env.requests.filter((r) => r.path === POLL_PATH);
+const cancelReqs = (env) => env.requests.filter((r) => r.path === CANCEL_PATH);
+const legacyReqs = (env) => env.requests.filter((r) => r.path === LEGACY_PATH);
+function pollReply(env, json, status = 200, headers = '') {
+  const p = lastLive(env, POLL_PATH);
+  assert.ok(p, '有一筆取件在等');
+  reply(p, status, json, headers);
+  return p;
+}
+// 取件的網路錯誤／逾時（kind：'onerror'｜'ontimeout'）
+function failPoll(env, kind) {
+  const p = lastLive(env, POLL_PATH);
+  assert.ok(p, '有一筆取件在等');
+  p.replied = true;
+  p.opts[kind]({});
+}
+const partial = (rev, text) => ({ done: false, rev, text });
+const doneText = (translation) => ({ done: true, result: { kind: 'text', translation } });
+// 交件 → 202 帶編號（之後馬上送第一筆取件）
+async function streamBank(env, opts) {
+  const r = await sendBank(env, opts);
+  reply(r, 202, { id: SID });
+  return r;
+}
+const partEl = (env) => find(panelBody(env), 'part');
+const actionsOff = (env) => find(panel(env), 'actions').classList.contains('off');
+// 浮層整棵樹（標籤、class、屬性、樣式、文字）序列化：比對「邊翻邊顯示」與「一次顯示」最後的 DOM
+function serial(n) {
+  if (n.nodeType === 3) return JSON.stringify(n.nodeValue);
+  return `<${n.tagName} ${n.className} ${JSON.stringify(n.attrs)} ${JSON.stringify(n.style.props)}>${n.childNodes.map(serial).join('')}</>`;
+}
+
+test('0.9.5 邊翻邊顯示：202 → 等待畫面 → 半截（文字節點、含標記字樣不當 HTML、保留換行、尾端等待標記、沒有複製）→ 完成後 DOM 與一次顯示相同', async () => {
+  const FINAL = '<b>粗體</b>第一行。\n第二行<img src=x onerror=alert(1)>。';
+  const env = makeEnv({ gmStore: paired() });
+  const r = await streamBank(env, { text: 'The bank of the river' });
+  assert.deepEqual(r.body, { text: 'The bank of the river', context: 'The bank of the river was steep and muddy.', targetLang: 'zh-TW' });
+  assert.ok(find(panelBody(env), 'loading'), '拿到編號後仍是等待畫面');
+  const p1 = lastLive(env, POLL_PATH);
+  assert.equal(p1.opts.method, 'POST');
+  assert.equal(p1.opts.url, `${ORIGIN}${POLL_PATH}`);
+  assert.equal(p1.opts.timeout, 5000, '每一筆取件自己的逾時 5 秒');
+  assert.equal(p1.opts.headers['X-Token'], SECRET);
+  assert.deepEqual(p1.body, { id: SID });
+  // 還沒有半截：等 150 毫秒再取（settle 會跑掉這個等待）
+  pollReply(env, partial(0, null));
+  assert.equal(live(env, POLL_PATH).length, 0, '內容沒變：不馬上送下一筆');
+  await settle(env, 1);
+  assert.equal(live(env, POLL_PATH).length, 1, '等一下才送下一筆');
+  assert.ok(find(panelBody(env), 'loading'));
+  // 半截出現
+  pollReply(env, partial(0, '<b>粗體</b>第一行。\n第'));
+  const part = partEl(env);
+  assert.ok(part, '半截顯示中');
+  assert.equal(part.className, 'tr text part');
+  assert.equal(part.getAttribute('lang'), 'zh-Hant-TW');
+  assert.match(part.style.props['font-family'], /JhengHei/);
+  assert.equal(part.childNodes[0].nodeType, 3, '半截是文字節點');
+  assert.equal(part.childNodes[0].nodeValue, '<b>粗體</b>第一行。\n第');
+  assert.deepEqual(part.children.map((c) => c.className), ['spin'], '只有尾端的等待標記一個元素');
+  assert.ok(!find(panelBody(env), 'loading'));
+  assert.ok(actionsOff(env), '完成前沒有複製');
+  assert.ok(![...host(env)._shadow.descendants()].some((e) => ['B', 'IMG'].includes(e.tagName)), '標記字樣沒有變成元素');
+  assert.equal(live(env, POLL_PATH).length, 1, '內容變了：馬上送下一筆');
+  // 半截變長：同一個文字節點換值
+  const node = part.childNodes[0];
+  pollReply(env, partial(0, FINAL.slice(0, 20)));
+  assert.equal(partEl(env).childNodes[0], node, '沿用同一個文字節點');
+  assert.equal(node.nodeValue, FINAL.slice(0, 20));
+  // 完成
+  pollReply(env, doneText(FINAL), 200, 'X-Cache: MISS\r\n');
+  await settle(env);
+  assert.equal(partEl(env), null);
+  assert.equal(find(panelBody(env), 'tr').textContent, FINAL);
+  assert.ok(!actionsOff(env), '完成後有複製');
+  assert.equal(live(env, POLL_PATH).length, 0, '完成後不再取件');
+  assert.equal(cancelReqs(env).length, 0, '正常完成不送取消');
+  assert.equal(env.clock.timers.size, 0, '計時器都收掉');
+  // 一次顯示同一個輸入
+  const one = makeEnv({ gmStore: paired() });
+  const r1 = await sendBank(one, { text: 'The bank of the river' });
+  reply(r1, 200, { done: true, result: { kind: 'text', translation: FINAL } }, 'X-Cache: MISS\r\n');
+  await settle(one);
+  assert.equal(serial(panel(env)), serial(panel(one)), '最後的浮層 DOM 與一次顯示相同');
+  assert.equal(pollReqs(one).length, 0, '交件直接完成：沒有取件');
+  // 診斷：sel-result 照舊；sel-stream 只有數字
+  const res = env.by('sel-result');
+  assert.deepEqual(res.map((d) => [d.ok, d.status, d.kind, d.cached]), [[true, 200, 'text', false]]);
+  assert.deepEqual(Object.keys(res[0]).sort(), Object.keys(one.by('sel-result')[0]).sort());
+  const ss = env.by('sel-stream');
+  assert.equal(ss.length, 1);
+  assert.deepEqual(Object.keys(ss[0]).sort(), ['done', 'first', 'polls', 'revs']);
+  assert.equal(typeof ss[0].first, 'number');
+  assert.equal(typeof ss[0].done, 'number');
+  assert.ok(ss[0].first <= ss[0].done);
+  assert.equal(ss[0].polls, 4);
+  assert.equal(ss[0].revs, 0);
+  assert.deepEqual(one.by('sel-stream').map((d) => [d.first, d.polls, d.revs]), [[null, 0, 0]]);
+  noLeak(env, 'The bank of the river', '粗體', '第一行', '第二行', SID);
+});
+
+test('0.9.5 rev（審查後修訂 F）：rev 變了且有新半截 → 直接換成新的、不殘留舊字；rev 變了且 text 是 null → 回到等待畫面', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await streamBank(env);
+  pollReply(env, partial(0, '舊的譯文前半'));
+  assert.equal(partEl(env).textContent, '舊的譯文前半');
+  pollReply(env, partial(1, '新'));
+  assert.equal(partEl(env).textContent, '新', '只剩新的半截');
+  assert.ok(!panelBody(env).textContent.includes('舊'), '沒有殘留舊字');
+  pollReply(env, partial(1, '新的譯文'));
+  assert.equal(partEl(env).textContent, '新的譯文');
+  pollReply(env, partial(2, null));
+  assert.equal(partEl(env), null);
+  assert.ok(find(panelBody(env), 'loading'), 'rev 變了、沒有半截 → 等待畫面');
+  assert.ok(actionsOff(env));
+  pollReply(env, partial(2, '第三次'));
+  assert.equal(partEl(env).textContent, '第三次', '等待畫面之後再出半截');
+  pollReply(env, doneText('第三次的完整譯文'));
+  await settle(env);
+  assert.equal(find(panelBody(env), 'tr').textContent, '第三次的完整譯文');
+  assert.deepEqual(env.by('sel-stream').map((d) => d.revs), [2]);
+  noLeak(env, '舊的譯文', '新的譯文', '第三次');
+});
+
+test('0.9.5 單字：中途 text 一直是 null → 完成才一次顯示單字卡；交件直接 200 done → 一次顯示、沒有取件', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await streamBank(env);
+  for (let i = 0; i < 3; i++) {
+    pollReply(env, partial(0, null));
+    await settle(env, 1);
+    assert.ok(find(panelBody(env), 'loading'), `第 ${i + 1} 次：仍是等待畫面`);
+    assert.equal(partEl(env), null);
+  }
+  pollReply(env, { done: true, result: WORD }, 200, 'X-Cache: MISS\r\n');
+  await settle(env);
+  assert.equal(find(panelBody(env), 'tr').textContent, '銀行');
+  assert.equal(findAll(panelBody(env), 'sense').length, 3);
+  assert.deepEqual(env.by('sel-stream').map((d) => [d.first, d.polls, d.revs]), [[null, 4, 0]]);
+  // 交件直接完成（快取命中）
+  const hit = makeEnv({ gmStore: paired() });
+  const r = await sendBank(hit);
+  reply(r, 200, { done: true, result: WORD }, 'X-Cache: HIT\r\n');
+  await settle(hit);
+  assert.equal(find(panelBody(hit), 'tr').textContent, '銀行');
+  assert.equal(pollReqs(hit).length, 0);
+  assert.deepEqual(hit.by('sel-result').map((d) => [d.ok, d.kind, d.cached]), [[true, 'word', true]]);
+  // 完成的 result 形狀不對：和舊端點一樣是 selFailed（驗證沒有變鬆）
+  const bad = makeEnv({ gmStore: paired() });
+  await streamBank(bad);
+  pollReply(bad, { done: true, result: { kind: 'word', translation: 'x' } });
+  await settle(bad);
+  assert.equal(find(panelBody(bad), 'err').textContent, us.t('selFailed', 'en'));
+  assert.equal(bad.by('sel-result').pop().code, 'BAD_SHAPE');
+});
+
+test('0.9.5 停止：中途關浮層／選別的字／換頁 → 不再取件、送一次取消、晚到的回應不會動到新的浮層', async () => {
+  // Esc：在飛的取件被中止、送取消
+  const env = makeEnv({ gmStore: paired(), abortKeepsReply: true });
+  await streamBank(env);
+  pollReply(env, partial(0, '半截'));
+  const p = lastLive(env, POLL_PATH);
+  fireWin(env, 'keydown', { key: 'Escape' });
+  assert.ok(!panelShown(env));
+  assert.equal(p.aborted, true);
+  assert.deepEqual(cancelReqs(env).map((c) => [c.opts.method, c.opts.headers['X-Token'] === SECRET, c.body]), [['POST', true, { id: SID }]]);
+  await settle(env);
+  assert.equal(live(env, POLL_PATH).length, 0, '不再取件');
+  reply(p, 200, partial(0, '晚到的半截'));   // 網路層還是交回來了
+  await settle(env);
+  assert.ok(!panelShown(env));
+  assert.equal(env.clock.timers.size, 0);
+  assert.deepEqual(env.by('sel-stream'), [], '被關掉的不記 sel-stream');
+
+  // 等待 150 毫秒期間關掉：計時器收掉、送取消
+  const w = makeEnv({ gmStore: paired() });
+  await streamBank(w);
+  pollReply(w, partial(0, null));
+  assert.equal(w.clock.timers.size, 2, '下一筆的等待＋整體時限');
+  fireWin(w, 'keydown', { key: 'Escape' });
+  assert.equal(w.clock.timers.size, 0);
+  assert.equal(cancelReqs(w).length, 1);
+  await settle(w);
+  assert.equal(pollReqs(w).length, 1);
+
+  // 選了別的字（direct）：舊的取消；舊取件晚到不會動到新浮層
+  const D = SETTINGS({ selection: { trigger: 'direct' } });
+  const d = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { trigger: 'direct' } }) }), abortKeepsReply: true });
+  mouseSelect(d, byId(d, 'p1'), { text: 'bank' });
+  reply(settingsReqs(d)[0], 200, D);
+  await settle(d);
+  reply(lastLive(d, SEL_PATH), 202, { id: SID });
+  const old = lastLive(d, POLL_PATH);
+  mouseSelect(d, byId(d, 'p2'), { text: 'paragraph' });
+  assert.deepEqual(cancelReqs(d).map((c) => c.body.id), [SID]);
+  reply(lastLive(d, '/api/settings'), 200, D);
+  await settle(d);
+  const b = lastLive(d, SEL_PATH);
+  assert.equal(b.body.text, 'paragraph');
+  reply(old, 200, partial(0, 'A 的半截'));
+  reply(old, 200, doneText('A 的譯文'));
+  await settle(d);
+  assert.ok(find(panelBody(d), 'loading'), '新的浮層仍在等 B');
+  reply(b, 200, { kind: 'text', translation: 'B 的譯文' });
+  await settle(d);
+  assert.equal(find(panelBody(d), 'tr').textContent, 'B 的譯文');
+  assert.equal(d.by('sel-result').length, 1);
+
+  // 換頁（popstate）：送取消
+  const n = makeEnv({ gmStore: paired() });
+  await streamBank(n);
+  fireWin(n, 'popstate');
+  assert.equal(cancelReqs(n).length, 1);
+  assert.equal(n.by('sel-close').pop().why, 'nav');
+  // 換頁（沒有事件，取件回來才發現網址變了）：丟棄、收掉、送取消
+  const q = makeEnv({ gmStore: paired() });
+  await streamBank(q);
+  q.loc.href = 'https://example.com/other';
+  pollReply(q, partial(0, '半截'));
+  assert.ok(!panelShown(q));
+  assert.deepEqual(q.by('sel-result').map((x) => [x.ok, x.dropped]), [[false, 'nav']]);
+  assert.equal(cancelReqs(q).length, 1);
+  await settle(q);
+  assert.equal(live(q, POLL_PATH).length, 0);
+});
+
+test('0.9.5 還沒拿到編號就關浮層（審查後修訂 E）：交件被中止；回應仍然回來且是 202 → 用那個編號送一次取消、不取件；回應沒回來就不送', async () => {
+  const env = makeEnv({ gmStore: paired(), abortKeepsReply: true });
+  const r = await sendBank(env);
+  fireWin(env, 'keydown', { key: 'Escape' });
+  assert.equal(r.aborted, true, '交件被中止（伺服器在回應送出前斷線會自己撤銷）');
+  assert.equal(cancelReqs(env).length, 0, '還沒有編號：不送取消');
+  reply(r, 202, { id: SID });
+  await settle(env);
+  assert.deepEqual(cancelReqs(env).map((c) => c.body), [{ id: SID }]);
+  assert.equal(pollReqs(env).length, 0, '不取件');
+  assert.ok(!panelShown(env));
+  // 過期的 200 done／錯誤：什麼都不做
+  const e2 = makeEnv({ gmStore: paired(), abortKeepsReply: true });
+  const r2 = await sendBank(e2);
+  fireWin(e2, 'keydown', { key: 'Escape' });
+  reply(r2, 200, { done: true, result: WORD });
+  await settle(e2);
+  assert.equal(cancelReqs(e2).length, 0);
+  assert.deepEqual(e2.by('sel-result'), []);
+});
+
+test('0.9.5 舊伺服器：交件 404／405 → 用舊端點重送這一筆、結果正常；之後同一頁不再試新端點。交件 503 → 照現有錯誤顯示、不退回', async () => {
+  for (const status of [404, 405]) {
+    const env = makeEnv({ gmStore: paired() });
+    const r = await sendBank(env);
+    reply(r, status, { error: { code: status === 404 ? 'NOT_FOUND' : 'METHOD_NOT_ALLOWED', message: 'x' } });
+    const l = lastLive(env, LEGACY_PATH);
+    assert.ok(l, `${status}：改用舊端點`);
+    assert.deepEqual(l.body, r.body, '同一份內容');
+    assert.equal(l.opts.timeout, 45000);
+    assert.ok(find(panelBody(env), 'loading'));
+    reply(l, 200, WORD, 'X-Cache: MISS\r\n');
+    await settle(env);
+    assert.equal(find(panelBody(env), 'tr').textContent, '銀行');
+    assert.deepEqual(env.by('sel-result').map((d) => [d.ok, d.kind]), [[true, 'word']]);
+    assert.deepEqual(env.by('sel-legacy'), [{ status }]);
+    assert.deepEqual(env.by('sel-stream'), [], '舊端點不記 sel-stream');
+    // 同一頁再選一次：直接走舊端點
+    fireWin(env, 'keydown', { key: 'Escape' });
+    const l2 = await sendBank(env, { el: 'p2', text: 'paragraph' });
+    assert.equal(l2, undefined, '沒有再送交件');
+    assert.equal(env.requests.filter((x) => x.path === SEL_PATH).length, 1);
+    const l3 = lastLive(env, LEGACY_PATH);
+    assert.equal(l3.body.text, 'paragraph');
+    reply(l3, 200, { kind: 'text', translation: '段落' });
+    await settle(env);
+    assert.equal(find(panelBody(env), 'tr').textContent, '段落');
+  }
+  const busy = makeEnv({ gmStore: paired() });
+  const r = await sendBank(busy);
+  reply(r, 503, { error: { code: 'QUEUE_FULL', message: 'x' } });
+  await settle(busy);
+  assert.equal(find(panelBody(busy), 'err').textContent, us.t('selBusy', 'en'));
+  assert.equal(legacyReqs(busy).length, 0, '不退回舊端點');
+  assert.deepEqual(busy.by('sel-result').map((d) => [d.ok, d.code, d.issue]), [[false, 'QUEUE_FULL', 'selBusy']]);
+  // 之後仍走新端點
+  fireWin(busy, 'keydown', { key: 'Escape' });
+  assert.ok(await sendBank(busy), '下一次照樣先交件');
+});
+
+test('0.9.5 取件失敗：失敗一次後成功 → 繼續（成功一次就歸零）；連續 2 次 → 顯示錯誤並送取消；UNKNOWN_TICKET → 失敗訊息、不重來', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await streamBank(env);
+  failPoll(env, 'onerror');
+  assert.equal(live(env, POLL_PATH).length, 0);
+  await settle(env, 1);
+  pollReply(env, partial(0, '半截'));
+  assert.equal(partEl(env).textContent, '半截', '失敗一次後照常');
+  failPoll(env, 'ontimeout');
+  await settle(env, 1);
+  pollReply(env, partial(0, '半截多一點'));
+  failPoll(env, 'onerror');
+  await settle(env, 1);
+  assert.equal(partEl(env).textContent, '半截多一點', '中間成功過：沒有累計成兩次');
+  pollReply(env, doneText('完整譯文'));
+  await settle(env);
+  assert.equal(find(panelBody(env), 'tr').textContent, '完整譯文');
+
+  for (const [second, key] of [['onerror', 'serverDown'], ['ontimeout', 'selTimeout']]) {
+    const e = makeEnv({ gmStore: paired() });
+    await streamBank(e);
+    pollReply(e, partial(0, '半截'));
+    failPoll(e, 'onerror');
+    await settle(e, 1);
+    failPoll(e, second);
+    await settle(e);
+    assert.equal(find(panelBody(e), 'err').textContent, us.t(key, 'en'), second);
+    assert.equal(partEl(e), null);
+    assert.equal(live(e, POLL_PATH).length, 0, '不再取件');
+    assert.deepEqual(cancelReqs(e).map((c) => c.body), [{ id: SID }], '送一次取消');
+    assert.equal(e.clock.timers.size, 0);
+    assert.deepEqual(e.by('sel-result').map((d) => [d.ok, d.issue]), [[false, key]]);
+    assert.deepEqual(e.by('sel-stream').map((d) => d.polls), [3]);
+  }
+
+  const gone = makeEnv({ gmStore: paired() });
+  await streamBank(gone);
+  pollReply(gone, { error: { code: 'UNKNOWN_TICKET', message: 'x' } }, 404);
+  await settle(gone);
+  assert.equal(find(panelBody(gone), 'err').textContent, us.t('selFailed', 'en'), '不是「伺服器需要更新」');
+  assert.equal(pollReqs(gone).length, 1, '不重來');
+  assert.equal(gone.requests.filter((x) => x.path === SEL_PATH).length, 1);
+  assert.equal(cancelReqs(gone).length, 0);
+  // 伺服器回報翻譯失敗：照現有錯誤顯示
+  const fail = makeEnv({ gmStore: paired() });
+  await streamBank(fail);
+  pollReply(fail, { error: { code: 'TIMEOUT', message: 'x' } }, 504);
+  await settle(fail);
+  assert.equal(find(panelBody(fail), 'err').textContent, us.t('selTimeout', 'en'));
+});
+
+test('0.9.5 整體時限：沿用反白翻譯的時限（從交件算起）→ 逾時錯誤、中止在飛的取件、送一次取消', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await streamBank(env, { settings: SETTINGS({ timeouts: { selection: 60 } }) });
+  pollReply(env, partial(0, '半截'));
+  const p = lastLive(env, POLL_PATH);
+  const deadline = [...env.clock.timers.entries()].filter(([, t]) => t.ms > 70000 && t.ms <= 75000);
+  assert.equal(deadline.length, 1, '整體時限的計時器（≈75 秒減掉已經過的）');
+  env.clock.timers.delete(deadline[0][0]);
+  deadline[0][1].fn();
+  await settle(env);
+  assert.equal(find(panelBody(env), 'err').textContent, us.t('selTimeout', 'en'));
+  assert.equal(p.aborted, true);
+  assert.deepEqual(cancelReqs(env).map((c) => c.body), [{ id: SID }]);
+  assert.equal(live(env, POLL_PATH).length, 0);
+  assert.equal(env.clock.timers.size, 0);
+  assert.deepEqual(env.by('sel-result').map((d) => [d.ok, d.issue]), [[false, 'selTimeout']]);
+  assert.equal(env.by('sel-stream').length, 1);
+});
+
+// 網站用 history.pushState 換頁：只改網址、不發任何事件（假環境沒有 history，直接改 location.href 就是同樣的效果）
+const pushState = (env, url) => { env.loc.href = new URL(url, env.loc.href).href; };
+
+test('0.9.5 審查 #1：交件還在等時網站用 pushState 換頁，交件回 404／405 → 不送舊端點、照「換頁丟棄」收掉；回 202 → 丟棄並送一次取消', async () => {
+  for (const status of [404, 405]) {
+    const env = makeEnv({ gmStore: paired() });
+    const r = await sendBank(env);
+    pushState(env, '/next-page');
+    reply(r, status, { error: { code: 'NOT_FOUND', message: 'x' } });
+    await settle(env);
+    assert.equal(legacyReqs(env).length, 0, `${status}：上一頁選的字沒有送去舊端點`);
+    assert.ok(!panelShown(env), status);
+    assert.deepEqual(env.by('sel-result').map((d) => [d.ok, d.dropped]), [[false, 'nav']], status);
+    assert.equal(env.by('sel-close').pop().why, 'nav');
+    assert.deepEqual(env.by('sel-legacy'), [{ status }], '伺服器是舊的：照記');
+    // 之後同一頁再選：直接走舊端點（不再試交件）
+    await sendBank(env, { el: 'p2', text: 'paragraph' });
+    assert.equal(env.requests.filter((x) => x.path === SEL_PATH).length, 1);
+    assert.equal(lastLive(env, LEGACY_PATH).body.text, 'paragraph');
+  }
+  const env = makeEnv({ gmStore: paired() });
+  const r = await sendBank(env);
+  pushState(env, '/next-page');
+  reply(r, 202, { id: SID });
+  await settle(env);
+  assert.ok(!panelShown(env));
+  assert.deepEqual(env.by('sel-result').map((d) => [d.ok, d.dropped]), [[false, 'nav']]);
+  assert.deepEqual(cancelReqs(env).map((c) => c.body), [{ id: SID }]);
+  assert.equal(pollReqs(env).length, 0);
 });

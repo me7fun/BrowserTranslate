@@ -366,3 +366,59 @@ test('selectionAnchorPos：放在下方左緣對齊；下面放不下就放上�
   const z = us.selectionAnchorPos(null, NaN, undefined, 'x', null);
   assert.ok(Number.isInteger(z.left) && Number.isInteger(z.top));
 });
+
+// ---------------------------------------------------------------------------
+// 0.9.5 邊翻邊顯示：交件／取件回應的分類（plans/imt-lite-selection-stream.md 第 5 節＋審查後修訂 D）
+// ---------------------------------------------------------------------------
+
+test('0.9.5 常數：三個新端點、取件逾時 5 秒、內容沒變等 150 毫秒、連續 2 筆失敗才算失敗', () => {
+  assert.equal(us.SELECTION_START_PATH, '/translate/selection/start');
+  assert.equal(us.SELECTION_POLL_PATH, '/translate/selection/poll');
+  assert.equal(us.SELECTION_CANCEL_PATH, '/translate/selection/cancel');
+  assert.equal(us.SEL_POLL_TIMEOUT_MS, 5000);
+  assert.equal(us.SEL_POLL_IDLE_MS, 150);
+  assert.equal(us.SEL_POLL_MAX_FAILS, 2);
+});
+
+test('0.9.5 selectionStreamStep：交件（legacy／id／完成／錯誤）、取件（半截／完成／重試／錯誤）；形狀不對一律 BAD_SHAPE', () => {
+  const S = (raw) => us.selectionStreamStep(raw, 'start');
+  const P = (raw) => us.selectionStreamStep(raw, 'poll');
+  const ID = '0123456789abcdef'.repeat(2);
+  const err = (status, code) => ({ status, json: { error: { code, message: 'm' } } });
+  const BAD = { step: 'end', outcome: { ok: false, key: 'selFailed', status: 200, code: 'BAD_SHAPE' } };
+  // 交件
+  assert.deepEqual(S(err(404, 'NOT_FOUND')), { step: 'legacy' });
+  assert.deepEqual(S({ status: 405, json: undefined }), { step: 'legacy' });
+  assert.deepEqual(S({ status: 202, json: { id: ID } }), { step: 'id', id: ID });
+  for (const id of [ID.toUpperCase(), ID.slice(1), `${ID}0`, 12, null]) assert.deepEqual(S({ status: 202, json: { id } }), BAD, String(id));
+  assert.deepEqual(S({ status: 202, json: undefined }), BAD);
+  assert.deepEqual(S({ status: 200, json: { done: true, result: { kind: 'text', translation: '譯' } }, xCache: 'HIT' }),
+    { step: 'end', outcome: { ok: true, result: { kind: 'text', translation: '譯' }, cached: true } });
+  assert.deepEqual(S({ status: 200, json: { kind: 'text', translation: '譯' } }), BAD, '交件不收舊端點的形狀');
+  assert.deepEqual(S({ status: 200, json: { done: false, rev: 0, text: 'x' } }), BAD, '交件不會回進行中');
+  assert.equal(S(err(503, 'QUEUE_FULL')).outcome.key, 'selBusy');
+  assert.equal(S({ status: 0, failure: 'network' }).outcome.key, 'serverDown', '交件的網路錯誤不重試');
+  assert.equal(S({ status: 0, failure: 'timeout' }).outcome.key, 'selTimeout');
+  assert.equal(S({ status: 0, failure: 'abort' }).outcome.key, null);
+  // 取件
+  assert.deepEqual(P({ status: 200, json: { done: false, rev: 0, text: null } }), { step: 'partial', rev: 0, text: null });
+  assert.deepEqual(P({ status: 200, json: { done: false, rev: 3, text: '<b>半</b>\n截' } }), { step: 'partial', rev: 3, text: '<b>半</b>\n截' });
+  for (const j of [{ done: false, rev: -1, text: 'x' }, { done: false, rev: 1.5, text: 'x' }, { done: false, rev: '1', text: 'x' },
+    { done: false, text: 'x' }, { done: false, rev: 0, text: '' }, { done: false, rev: 0, text: 3 }, { done: false, rev: 0 },
+    { rev: 0, text: 'x' }, { done: 'true', result: {} }]) {
+    assert.deepEqual(P({ status: 200, json: j }), BAD, JSON.stringify(j));
+  }
+  assert.deepEqual(P({ status: 200, json: null }), BAD);
+  assert.deepEqual(P({ status: 200, json: { done: true, result: { kind: 'word', translation: 'x' } } }), BAD, '完成的 result 走同一套驗證');
+  const w = P({ status: 200, json: { done: true, result: { kind: 'word', translation: '銀行', senses: [] } }, xCache: 'MISS' });
+  assert.deepEqual(w, { step: 'end', outcome: { ok: true, result: { kind: 'word', translation: '銀行', reading: '', senses: [] }, cached: false } });
+  assert.deepEqual(P({ status: 0, failure: 'network' }), { step: 'retry', outcome: { ok: false, key: 'serverDown', status: 0, code: '' } });
+  assert.deepEqual(P({ status: 0, failure: 'timeout' }), { step: 'retry', outcome: { ok: false, key: 'selTimeout', status: 0, code: '' } });
+  assert.equal(P({ status: 0, failure: 'abort' }).outcome.key, null);
+  assert.deepEqual(P(err(404, 'UNKNOWN_TICKET')), { step: 'end', outcome: { ok: false, key: 'selFailed', status: 404, code: 'UNKNOWN_TICKET' } });
+  assert.equal(P(err(404, 'NOT_FOUND')).step, 'end', '取件的 404 不會退回舊端點');
+  assert.equal(P(err(504, 'TIMEOUT')).outcome.key, 'selTimeout');
+  assert.equal(P(err(502, 'INVALID_MODEL_JSON')).outcome.key, 'selFailed');
+  assert.equal(P(err(401, 'UNAUTHORIZED')).outcome.key, 'badToken');
+  assert.equal(P(null).step, 'retry');
+});
