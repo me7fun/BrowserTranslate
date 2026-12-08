@@ -15,8 +15,11 @@
 // - 結果清單只留最近 maxItems 筆；每筆有遞增的 id（完成順序），/poll 用 after（上次拿到的 cursor）領新的。
 // - 待翻的句子最多 claudeBacklog（4）句，超過丟最舊的（那一筆以 error:'LIVE_DROPPED' 回報，原文保留）。
 // - 預熱：隔離自檢通過後立刻請 live-claude.js 暖機（第一句不用等 claude 啟動）。
-// - 語言固定：每個會話自動偵測，最近 2 段「沒帶提示」的高信心偵測一致就固定（之後的音訊帶 language 給 worker）；
-//   固定期間每 5 段抽 1 段不帶提示獨立偵測，決定維持、改語言或解除（見 updateLanguage）。
+// - 語言：預設每段都不帶語言提示，讓 Whisper 自動偵測（LANGUAGE_LOCK_ENABLED＝false）。
+//   真機發現廣告或歌曲的語言會讓會話誤固定，之後主播說別的語言時被強制以錯的語言解碼、譯文跟著亂；
+//   固定每句只省約 0.14 秒，不值得，所以預設關。固定邏輯保留在開關後面（見 updateLanguage）：
+//   最近 2 段「沒帶提示」的高信心偵測一致就固定（之後的音訊帶 language 給 worker）；
+//   固定期間每 5 段抽 1 段不帶提示獨立偵測，決定維持、改語言或解除。
 //
 // 隱私：音訊只在記憶體；log 只印事件、毫秒數、位元組數、裝置、錯誤代碼與 token 數，不印原文、譯文、PCM、sessionId、通行碼。
 // 對外錯誤一律是固定代碼＋固定訊息的 HttpError。
@@ -35,6 +38,7 @@ const MAX_CHUNK_B64 = Math.ceil(MAX_CHUNK_BYTES / 3) * 4;
 const SESSION_ID_RE = /^[0-9a-f]{32}$/;
 const B64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 const MAX_SEQ = 2 ** 31 - 1;
+const LANGUAGE_LOCK_ENABLED = false; // 語言固定開關（預設關；理由見檔頭）
 const LANG_CONFIDENCE = 0.7;     // 獨立偵測的語言機率至少這麼高才算數
 const LANG_PROBE_EVERY = 5;      // 固定期間每 5 段抽 1 段不帶提示、獨立偵測
 const LANG_PROBE_FAILS = 3;      // 抽查連續這麼多次無法確認（空結果／低信心）就解除固定
@@ -46,6 +50,7 @@ const DEFAULT_LIMITS = Object.freeze({
   maxItems: 16,
   maxPollWaitMs: 1500,
   claudeBacklog: 4,                // 待翻上限：claude 忙時連來幾句短句也不會把已排隊的句子擠掉（超過才丟最舊）
+  languageLock: LANGUAGE_LOCK_ENABLED, // 測試可覆寫成 true 來驗固定邏輯
 });
 
 const ERRORS = Object.freeze({
@@ -243,6 +248,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
   //   空結果或低信心 → 繼續抽查，連續 LANG_PROBE_FAILS 次 → 解除。
   // - 帶的提示不是目前固定的語言（舊固定期送出、晚到的段）→ 忽略。
   function updateLanguage(s, r, text) {
+    if (!L.languageLock) return; // 預設關：不固定語言
     const st = s.lang;
     const hint = r.hint || null;
     const confident = Boolean(text) && Boolean(r.language) && Number.isFinite(r.languageProbability)
@@ -358,7 +364,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       ps = publicState(s);
     }
     if (ps.state !== 'ready') return { accepted: false, dropped: false, ...ps };
-    const r = whisper.sendAudio(s.num, seq, pcm, s.lang.locked && !s.lang.probing ? s.lang.locked : undefined);
+    const hint = L.languageLock && s.lang.locked && !s.lang.probing ? s.lang.locked : undefined;
+    const r = whisper.sendAudio(s.num, seq, pcm, hint);
     if (r.dropped) {
       s.droppedMs += Math.round((pcm.length / 2) * 1000 / SAMPLE_RATE);
       info(`event=chunk-dropped reason=backlog bytes=${pcm.length}`);
@@ -457,6 +464,7 @@ module.exports = {
   MIN_CHUNK_BYTES,
   MAX_CHUNK_BYTES,
   DEFAULT_LIMITS,
+  LANGUAGE_LOCK_ENABLED,
   validateChunkBody,
   createLiveService,
 };

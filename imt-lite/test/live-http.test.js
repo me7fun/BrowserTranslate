@@ -169,8 +169,11 @@ test('完整流程（ticketMode 關著也能用）：/start 立即回 → 變 re
   assert.equal(s.srv.history.list().length, 0, '直播字幕不寫翻譯紀錄');
 });
 
-test('2b#3＋#4：/start 自檢通過後就預熱常駐 claude（第一句沿用同一個行程）；前 2 段日文一致後，之後的音訊帶 language=ja', async (t) => {
-  const s = await startServer(t);
+for (const [label, languageLock, wantLangs] of [
+  ['預設不固定語言：每段都不帶 language', undefined, [null, null, null, null, null, null]],
+  ['語言固定開關打開時：前 2 段日文一致後，之後的音訊帶 language=ja', true, [null, null, null, null, 'ja', 'ja']],
+]) test(`2b#3＋#4：/start 自檢通過後就預熱常駐 claude（第一句沿用同一個行程）；${label}`, async (t) => {
+  const s = await startServer(t, languageLock ? { liveLimits: { session: { languageLock } } } : {});
   const id = (await s.start()).json.sessionId;
   await s.waitReady(id);
   await until(() => s.claudeRows().some((r) => r.kind === 'live-turn' && r.text === WARMUP_TEXT), '暖機那一句');
@@ -186,7 +189,7 @@ test('2b#3＋#4：/start 自檢通過後就預熱常駐 claude（第一句沿用
   assert.deepEqual(items.map((i) => i.dst), ['譯:こんにちは', '譯:世界', '譯:ありがとう']);
   assert.equal(s.claudeRows().filter((r) => r.kind === 'live').length, 1, '第一句沿用暖機的行程');
   const audio = s.whisperRows().filter((r) => r.kind === 'audio');
-  assert.deepEqual(audio.map((r) => r.language ?? null), [null, null, null, null, 'ja', 'ja'], '第 2 段結果之後才固定');
+  assert.deepEqual(audio.map((r) => r.language ?? null), wantLangs);
 });
 
 test('請求驗證：缺內容 400、sampleRate 不對 400、超過 2 秒 413、seq 不遞增 400、不認得的會話 404', async (t) => {

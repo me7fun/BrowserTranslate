@@ -382,8 +382,24 @@ test('Codex#7：Node 端背壓丟掉的音訊塊計入 droppedMs', async (t) => 
   assert.equal((await s.svc.poll({ sessionId })).droppedMs, 500);
 });
 
-test('2b#3 語言固定：前 2 段高信心（≥ 0.7）偵測一致才固定，之後的音訊帶 language；連續 3 段文字明顯不是該語言就解除重新偵測', async (t) => {
+test('預設不固定語言：高信心偵測再一致，每段都不帶語言提示（LANGUAGE_LOCK_ENABLED 預設關）', async (t) => {
+  const { DEFAULT_LIMITS, LANGUAGE_LOCK_ENABLED } = require('../live');
+  assert.equal(LANGUAGE_LOCK_ENABLED, false);
+  assert.equal(DEFAULT_LIMITS.languageLock, false);
   const s = setup(t);
+  const { sessionId } = await s.started({});
+  for (let i = 0; i < 6; i++) s.whisper.result(1, `こんにちは${i}`, { language: 'ja', languageProbability: 0.95, hint: null });
+  for (let seq = 0; seq < 8; seq++) s.chunk(sessionId, seq);
+  assert.equal(s.whisper.sent.length, 8);
+  assert.ok(s.whisper.sent.every((x) => !('language' in x)), '每段都不帶 hint');
+  assert.ok(!s.logs.some((l) => l.includes('event=language-lock')));
+});
+
+// 以下語言固定的測試都在開關打開（limits.languageLock: true）時才驗
+const LOCK_ON = { limits: { languageLock: true } };
+
+test('2b#3 語言固定（開關打開時）：前 2 段高信心（≥ 0.7）偵測一致才固定，之後的音訊帶 language', async (t) => {
+  const s = setup(t, LOCK_ON);
   const { sessionId } = await s.started({});
   let seq = 0;
   const lastLang = () => { s.chunk(sessionId, seq++); return s.whisper.sent.at(-1).language; };
@@ -404,7 +420,7 @@ test('2b#3 語言固定：前 2 段高信心（≥ 0.7）偵測一致才固定�
 
 // 先讓會話固定成 lang（兩段沒帶提示、高信心的偵測），回傳送下一塊並取得它帶的 language 的函式
 async function lockedSession(t, lang = 'en') {
-  const s = setup(t);
+  const s = setup(t, LOCK_ON);
   const { sessionId } = await s.started({});
   let seq = 0;
   const next = () => { s.chunk(sessionId, seq++); return s.whisper.sent.at(-1).language; };
@@ -414,7 +430,7 @@ async function lockedSession(t, lang = 'en') {
   return { s, sessionId, next };
 }
 
-test('2b-R#1 固定期間每 5 段抽一段不帶提示獨立偵測：同語言 → 維持；換成別的語言（同書寫系統也算）→ 解除並以它重新偵測', async (t) => {
+test('2b-R#1（開關打開時）固定期間每 5 段抽一段不帶提示獨立偵測：同語言 → 維持；換成別的語言（同書寫系統也算）→ 解除並以它重新偵測', async (t) => {
   const { s, next } = await lockedSession(t, 'en');
   for (let i = 0; i < 4; i++) s.whisper.result(1, `en ${i}`, { language: 'en', languageProbability: 1, hint: 'en' });
   assert.equal(next(), undefined, '第 5 段：不帶提示（抽查）');
@@ -429,7 +445,7 @@ test('2b-R#1 固定期間每 5 段抽一段不帶提示獨立偵測：同語言 
   assert.equal(next(), 'es', '再一段一致 → 改固定成新語言');
 });
 
-test('2b-R#1 抽查段是空字串或低信心也算檢查：連續 3 次都無法確認 → 解除固定', async (t) => {
+test('2b-R#1（開關打開時）抽查段是空字串或低信心也算檢查：連續 3 次都無法確認 → 解除固定', async (t) => {
   const { s, next } = await lockedSession(t, 'ja');
   for (let i = 0; i < 4; i++) s.whisper.result(1, 'はい', { language: 'ja', languageProbability: 1, hint: 'ja' });
   assert.equal(next(), undefined);
@@ -443,8 +459,8 @@ test('2b-R#1 抽查段是空字串或低信心也算檢查：連續 3 次都無�
   assert.equal(next(), undefined, '解除後要重新累積 2 段');
 });
 
-test('2b-R#2 只有「沒帶提示」的結果能建立或改變固定：強制解碼（機率 1）的結果、以及舊固定期晚到的帶提示結果都不算', async (t) => {
-  const s = setup(t);
+test('2b-R#2（開關打開時）只有「沒帶提示」的結果能建立或改變固定：強制解碼（機率 1）的結果、以及舊固定期晚到的帶提示結果都不算', async (t) => {
+  const s = setup(t, LOCK_ON);
   const { sessionId } = await s.started({});
   let seq = 0;
   const next = () => { s.chunk(sessionId, seq++); return s.whisper.sent.at(-1).language; };
@@ -500,8 +516,8 @@ test('status：enabled、Whisper 狀態、活躍會話數、claude 摘要、唯�
   assert.equal(st.pythonFound, false);
 });
 
-test('0.11.1 中文直播、目標 zh-TW：即使 Whisper 高信心偵測或已固定為 zh，每句照樣送 claude（由 claude 轉繁體、過濾語助詞）；結果依完成順序、不插隊', async (t) => {
-  const s = setup(t, { cfgPatch: { general: { targetLang: 'zh-TW' } } });
+test('0.11.1 中文直播、目標 zh-TW：即使 Whisper 高信心偵測或已固定為 zh（語言固定開關打開時），每句照樣送 claude（由 claude 轉繁體、過濾語助詞）；結果依完成順序、不插隊', async (t) => {
+  const s = setup(t, { cfgPatch: { general: { targetLang: 'zh-TW' } }, ...LOCK_ON });
   const { sessionId } = await s.started({});
   // 一句一句來（一次全丟會超過待翻上限 2 句、最舊的被丟掉，那是另一條規則）
   const say = async (text, extra, n) => { s.whisper.result(1, text, extra); await until(() => s.translator.calls.length === n, text); };
