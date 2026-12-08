@@ -1,7 +1,8 @@
 'use strict';
 // 圖片翻譯（第七階段第 2 批）的腳本測試：純邏輯＋在 vm 裡給假的 DOM／GM／計時器／rAF／elementsFromPoint，
 // 從 bootLoader() 進入（和真的一樣，所有模組都會啟動）。驗閒置零請求、找圖（含 X 的透明 <img>＋背景兄弟）、
-// 按鈕事件不外漏、交件／取件、譯文框位置與 textContent、還原零殘留、不記結果、跟隨與清掉、換頁作廢、錯誤提示、播放器與全螢幕。
+// 按鈕事件不外漏、交件／取件、狀態框、先驗證再換圖（blob → data）、只還原腳本寫入的項目、網站自己改了就不干預、
+// 還原零殘留、不記結果、換頁作廢、過期結果丟棄、錯誤訊息、播放器與全螢幕。
 // 假 DOM 驗不到真的版面與 elementsFromPoint 的命中規則：那些以真機為準。
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -73,17 +74,36 @@ test('sameImageFile：比網址最後一段；空的或太短的最後一段不�
   assert.equal(us.sameImageFile(undefined, 'https://a.com/photo.jpg'), false);
 });
 
-test('validateImageResult：形狀正確才收（任何一塊不對整份不收）；空 blocks 合法；多出的欄位丟掉', () => {
-  const ok = { width: 800, height: 600, blocks: [{ box: [0, 0, 800, 600], dir: 'v', src: '看板', dst: 'Sign', extra: 1 }, { box: [1.5, 2, 3, 4.5], dir: 'x', src: 'a', dst: 'b' }] };
-  assert.deepEqual(us.validateImageResult(ok), { width: 800, height: 600, blocks: [{ box: [0, 0, 800, 600], dir: 'v', dst: 'Sign' }, { box: [1.5, 2, 3, 4.5], dir: 'h', dst: 'b' }] });
-  assert.deepEqual(us.validateImageResult({ width: 10, height: 10, blocks: [] }), { width: 10, height: 10, blocks: [] });
+test('validateImageResult：形狀正確才收（任何一塊不對、譯圖格式不對整份不收）；空 blocks 合法；沒有 rendered（舊伺服器）→ rendered: null；多出的欄位丟掉', () => {
+  const R = { mediaType: 'image/png', base64: 'iVBORw0KGgo=' };
+  const ok = { width: 800, height: 600, rendered: { ...R, extra: 1 }, blocks: [{ box: [0, 0, 800, 600], dir: 'v', src: '看板', dst: 'Sign', extra: 1 }, { box: [1.5, 2, 3, 4.5], dir: 'x', src: 'a', dst: 'b' }] };
+  assert.deepEqual(us.validateImageResult(ok), { width: 800, height: 600, rendered: R, blocks: [{ box: [0, 0, 800, 600], dir: 'v', dst: 'Sign' }, { box: [1.5, 2, 3, 4.5], dir: 'h', dst: 'b' }] });
+  assert.deepEqual(us.validateImageResult({ width: 10, height: 10, blocks: [], rendered: null }), { width: 10, height: 10, blocks: [], rendered: null });
+  assert.deepEqual(us.validateImageResult({ width: 10, height: 10, blocks: [{ box: [0, 0, 1, 1], dst: 'x' }] }).rendered, null, '舊伺服器沒有 rendered');
+  assert.equal(us.validateImageResult({ width: 10, height: 10, blocks: [], rendered: { mediaType: 'image/jpeg', base64: '/9j/4AAQ' } }).rendered.mediaType, 'image/jpeg');
   const blk = (b) => ({ width: 100, height: 100, blocks: [{ box: [10, 10, 20, 20], dir: 'h', dst: 'x', ...b }] });
   for (const bad of [null, [], { width: 10, height: 10 }, { width: 0, height: 10, blocks: [] }, { width: 10, height: -1, blocks: [] }, { width: 'a', height: 10, blocks: [] },
     { width: 10, height: 10, blocks: Array.from({ length: 81 }, () => ({ box: [0, 0, 1, 1], dst: 'x' })) },
     blk({ box: [20, 10, 10, 20] }), blk({ box: [10, 20, 20, 10] }), blk({ box: [-1, 0, 5, 5] }), blk({ box: [0, 0, 101, 5] }), blk({ box: [0, 0, 5, 101] }),
-    blk({ box: [0, 0, 5] }), blk({ box: [0, 0, 5, NaN] }), blk({ box: '0,0,5,5' }), blk({ dst: '' }), blk({ dst: '   ' }), blk({ dst: 5 }), { width: 10, height: 10, blocks: [null] }]) {
+    blk({ box: [0, 0, 5] }), blk({ box: [0, 0, 5, NaN] }), blk({ box: '0,0,5,5' }), blk({ dst: '' }), blk({ dst: '   ' }), blk({ dst: 5 }), { width: 10, height: 10, blocks: [null] },
+    { width: 10, height: 10, blocks: [], rendered: { mediaType: 'image/svg+xml', base64: 'AAAA' } },
+    { width: 10, height: 10, blocks: [], rendered: { mediaType: 'image/png', base64: '' } },
+    { width: 10, height: 10, blocks: [], rendered: { mediaType: 'image/png', base64: '<script>' } },
+    { width: 10, height: 10, blocks: [], rendered: { mediaType: 'image/png', base64: 'A'.repeat(12 * 1024 * 1024 + 4) } },
+    { width: 10, height: 10, blocks: [], rendered: 'data:image/png;base64,AAAA' }]) {
     assert.equal(us.validateImageResult(bad), null, JSON.stringify(bad).slice(0, 80));
   }
+});
+
+test('imageDensity：檔案寬 ÷ naturalWidth（接近 1 回 1、取小數 3 位；尺寸不明回 1）；cssUrlOf 跳脫引號與反斜線', () => {
+  assert.equal(us.imageDensity(800, 800), 1);
+  assert.equal(us.imageDensity(803, 800), 1, '差不到 1% 當 1');
+  assert.equal(us.imageDensity(1600, 800), 2);
+  assert.equal(us.imageDensity(2048, 680), 3.012);
+  assert.equal(us.imageDensity(400, 800), 0.5);
+  for (const [a, b] of [[0, 800], [800, 0], [NaN, 800], [800, undefined]]) assert.equal(us.imageDensity(a, b), 1);
+  assert.equal(us.cssUrlOf('blob:https://a.com/1-2'), 'url("blob:https://a.com/1-2")');
+  assert.equal(us.cssUrlOf('a"b\\c\nd'), 'url("a\\"b\\\\cd")');
 });
 
 test('imageOutcome：傳輸層錯誤 → 提示鍵；FEATURE_DISABLED（403）先於通行碼判斷；中止 → null', () => {
@@ -95,39 +115,17 @@ test('imageOutcome：傳輸層錯誤 → 提示鍵；FEATURE_DISABLED（403）�
     [http(413, 'IMAGE_TOO_LARGE'), 'imgTooLarge'], [http(415, 'IMAGE_UNSUPPORTED'), 'imgFormat'], [http(503, 'QUEUE_FULL'), 'selBusy'],
     [http(503, 'ISOLATION_CHECK_FAILED'), 'isolationFailed'], [http(503, 'SHUTTING_DOWN'), 'serverDown'], [http(504, 'TIMEOUT'), 'selTimeout'],
     [http(504, ''), 'selTimeout'], [http(502, 'CLAUDE_EXIT_ERROR'), 'selFailed'], [http(410, 'TICKET_UNKNOWN'), 'selFailed'], [http(400, 'INVALID_REQUEST'), 'selFailed'],
+    [http(503, 'IMAGE_RENDER_UNAVAILABLE'), 'imgRenderOff'], [http(502, 'IMAGE_RENDER_FAILED'), 'imgRenderFail'],
   ];
   for (const [err, key] of cases) assert.equal(us.imageOutcome(err), key, JSON.stringify(err));
   // 每個提示鍵三語都有
   for (const key of new Set(cases.map((c) => c[1]).filter(Boolean))) for (const lang of ['zh-TW', 'en', 'ja']) assert.ok(us.MESSAGES[lang][key], `${lang} ${key}`);
-  for (const lang of ['zh-TW', 'en', 'ja']) for (const k of ['imgTranslate', 'imgOriginal', 'imgNoText']) assert.ok(us.MESSAGES[lang][k], `${lang} ${k}`);
+  for (const lang of ['zh-TW', 'en', 'ja']) for (const k of ['imgTranslate', 'imgOriginal', 'imgNoText', 'imgWorking', 'imgBlocked']) assert.ok(us.MESSAGES[lang][k], `${lang} ${k}`);
+  assert.equal(us.MESSAGES['zh-TW'].imgBlocked, '這個網站不允許顯示譯圖');
+  assert.equal(us.MESSAGES['zh-TW'].imgWorking, '翻譯中…');
   assert.equal(us.MESSAGES['zh-TW'].imgFetch, '抓不到這張圖');
   assert.equal(us.MESSAGES['zh-TW'].imgTooLarge, '圖片太大，無法翻譯');
   assert.equal(us.MESSAGES['zh-TW'].imgNoText, '這張圖沒有需要翻譯的文字');
-});
-
-test('imageContentRect：fill／contain／cover 與位置（百分比、px、關鍵字、看不懂的置中）；尺寸不明回整個方框', () => {
-  assert.deepEqual(us.imageContentRect(400, 300, 800, 600, 'fill', '50% 50%'), { left: 0, top: 0, width: 400, height: 300 });
-  assert.deepEqual(us.imageContentRect(400, 400, 800, 600, 'contain', '50% 50%'), { left: 0, top: 50, width: 400, height: 300 });
-  assert.deepEqual(us.imageContentRect(400, 400, 800, 600, 'contain', '0% 0%'), { left: 0, top: 0, width: 400, height: 300 });
-  assert.deepEqual(us.imageContentRect(400, 400, 800, 600, 'contain', 'left bottom'), { left: 0, top: 100, width: 400, height: 300 });
-  assert.deepEqual(us.imageContentRect(400, 400, 800, 600, 'contain', '0px 10px'), { left: 0, top: 10, width: 400, height: 300 });
-  // cover：X 多圖網格的方形格子放 4:3 的圖 → 左右各裁 1/8
-  assert.deepEqual(us.imageContentRect(300, 300, 800, 600, 'cover', '50% 50%'), { left: -50, top: 0, width: 400, height: 300 });
-  assert.deepEqual(us.imageContentRect(300, 300, 800, 600, 'cover', '100% 0%'), { left: -100, top: 0, width: 400, height: 300 });
-  assert.deepEqual(us.imageContentRect(300, 300, 800, 600, 'cover', 'calc(50% + 1px) 50%'), { left: -50, top: 0, width: 400, height: 300 }, '看不懂的當置中');
-  // none／scale-down 當 contain
-  assert.deepEqual(us.imageContentRect(400, 400, 800, 600, 'none', ''), { left: 0, top: 50, width: 400, height: 300 });
-  for (const [w, h] of [[0, 600], [800, 0], [NaN, 600]]) assert.deepEqual(us.imageContentRect(400, 300, w, h, 'cover', ''), { left: 0, top: 0, width: 400, height: 300 });
-});
-
-test('fitBlockFontPx：面積除以字數，夾在 9px 與短邊的 0.9 之間、最多 64px', () => {
-  assert.equal(us.fitBlockFontPx(200, 20, 5), 18);   // 短邊 20 × 0.9
-  assert.equal(us.fitBlockFontPx(20, 200, 5), 18);   // 直排：短邊是寬
-  assert.equal(us.fitBlockFontPx(10, 5, 50), 9, '下限 9px');
-  assert.equal(us.fitBlockFontPx(1000, 1000, 1), 64, '上限 64px');
-  const f = us.fitBlockFontPx(300, 100, 30);
-  assert.ok(f > 9 && f < 90 && Math.abs(f - Math.sqrt(30000 / 39)) < 0.1, String(f));
-  assert.equal(us.fitBlockFontPx(100, 100, 0), us.fitBlockFontPx(100, 100, 1), '字數 0 當 1');
 });
 
 test('createTicketTransport：validResult 讓物件結果過關（交件直接 done、取件 done 都用它）；send 的 deadlineMs 只換這一筆的總期限；不傳時字幕行為不變', () => {
@@ -179,7 +177,8 @@ function makeTarget(obj) {
 }
 
 function makeDom() {
-  const ctl = { layout: null };
+  // decode：驗證譯圖網址用（預設成功；測試可換成依網址失敗或一直不回）；probes 記下每個驗證用的 <img>
+  const ctl = { layout: null, decode: () => Promise.resolve(), probes: [] };
   class Node {
     constructor(type) { this.nodeType = type; this.parentNode = null; this.childNodes = []; makeTarget(this); }
     get isConnected() {
@@ -205,10 +204,11 @@ function makeDom() {
     toString() { return [...this.set].join(' '); }
   }
   class Style {
-    constructor() { this.props = {}; }
-    setProperty(k, v) { this.props[k] = String(v); }
+    constructor() { this.props = {}; this.prio = {}; }
+    setProperty(k, v, p) { this.props[k] = String(v); if (p) this.prio[k] = p; else delete this.prio[k]; }
     getPropertyValue(k) { return this.props[k] || ''; }
-    removeProperty(k) { delete this.props[k]; }
+    getPropertyPriority(k) { return this.prio[k] || ''; }
+    removeProperty(k) { delete this.props[k]; delete this.prio[k]; }
   }
   class El extends Node {
     constructor(tag) {
@@ -276,6 +276,7 @@ function makeDom() {
       return m ? { ...this.rect, width: m.w, height: m.h } : { ...this.rect };
     }
     checkVisibility() { return true; }
+    decode() { ctl.probes.push(this); return ctl.decode(this); }
     focus() {}
     matches() { return false; }
     *descendants() { for (const c of this.childNodes) if (c.nodeType === 1) { yield c; yield* c.descendants(); } }
@@ -338,10 +339,17 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
   win.getSelection = () => ({ isCollapsed: true, rangeCount: 0, toString: () => '' });
   dom.document.elementsFromPoint = (x, y) => env.at(x, y);
   class MO { observe() {} disconnect() {} takeRecords() { return []; } }
+  // blob：記下建了哪些、收回了哪些
+  const blobs = { created: [], revoked: [], types: [] };
+  class FakeBlob { constructor(parts, opts) { this.size = parts.reduce((n, p) => n + p.length, 0); this.type = (opts && opts.type) || ''; } }
+  class FakeURL extends URL {
+    static createObjectURL(b) { const u = `blob:https://example.com/${blobs.created.length + 1}`; blobs.created.push(u); blobs.types.push(b.type); return u; }
+    static revokeObjectURL(u) { blobs.revoked.push(u); }
+  }
   class IO { observe() {} unobserve() {} disconnect() {} }
   const ctx = {
     console: { info: (...a) => logs.push(a), log: () => {}, warn: () => {}, error: () => {} },
-    performance, URL, Response, TextDecoder, TextEncoder, Promise, Math, JSON,
+    performance, URL: FakeURL, Blob: FakeBlob, atob, Response, TextDecoder, TextEncoder, Promise, Math, JSON,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     requestAnimationFrame: (fn) => { env.rafq.push(fn); return env.rafq.length; },
@@ -376,7 +384,7 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
   run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, undefined);
   const diags = () => logs.filter((a) => a[0] === '[imt-lite:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
   const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
-  return Object.assign(env, { ctx, win, dom, clock, logs, diags, by, requests, reads, gmStore, loc });
+  return Object.assign(env, { ctx, win, dom, clock, logs, diags, by, requests, reads, gmStore, loc, blobs, probes: dom.ctl.probes });
 }
 
 function reply(rec, status, json, headers = '') {
@@ -472,15 +480,16 @@ async function trigger(env, settings = SETTINGS()) {
   await settle(env);
   return last(env, SUBMIT);
 }
-const RESULT = { width: 800, height: 600, blocks: [{ box: [80, 60, 400, 120], dir: 'h', src: '看板', dst: '<img src=x onerror=alert(1)>Shop' }, { box: [600, 0, 680, 600], dir: 'v', src: '縦書き', dst: '直排譯文' }] };
+const RESULT = {
+  width: 800, height: 600, rendered: { mediaType: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUg==' },
+  blocks: [{ box: [80, 60, 400, 120], dir: 'h', src: '看板', dst: '<img src=x onerror=alert(1)>Shop' }, { box: [600, 0, 680, 600], dir: 'v', src: '縦書き', dst: '直排譯文' }],
+};
 async function done(env, rec, result = RESULT, cached = false) {
   reply(rec, 200, { status: 'done', result }, cached ? 'X-Cache: HIT' : 'X-Cache: MISS');
   await settle(env);
   frame(env);
 }
-const overlay = (env) => part(env, 'ov')[0] || null;
-const blocks = (env) => { const o = overlay(env); return o ? o.children[0].children : []; };
-const tip = (env) => part(env, 'tip')[0] || null;
+const status = (env) => part(env, 'st')[0] || null;
 
 // ===========================================================================
 // 瀏覽器段
@@ -614,68 +623,157 @@ test('按鈕事件不外漏：pointerdown／mousedown／click 都 preventDefault
   assert.equal(live(env, '/api/settings').length, 1, '真的點擊才讀設定');
 });
 
-test('點「譯」：先讀設定（快照沒有 image 區塊也照常出按鈕），再交件（X 換 large、目標語言、來源、urgent）；取件拿到結果 → closed shadow root 畫譯文框（百分比、textContent、直排）；按鈕變「原」', async () => {
+test('點「譯」（X）：圖中央出「翻譯中…」狀態框；先讀設定、再交件（X 換 large、目標語言、來源、urgent）；取件拿到譯圖 → 先驗證 blob 網址 → 換掉背景兄弟的 background-image（透明 <img> 不動）；按鈕變「原」', async () => {
   const env = makeEnv({ gmStore: paired() });
-  const { img, a } = addX(env);
+  const { img, bg, a } = addX(env);
+  bg.style.setProperty('background-image', `url("${X_URL}")`);
   env.at = () => [a, img];
   hover(env, a);
   assert.ok(env.reads.token === undefined, '出按鈕不讀通行碼');
   const sub = await trigger(env);
   assert.ok(btn(env).classList.contains('ld'), '載入中');
+  const st = status(env);
+  assert.equal(st.textContent, 'Translating…');
+  assert.ok(st.classList.contains('ld'), '轉圈');
+  assert.deepEqual([st.style.props.left, st.style.props.top], ['250px', '250px'], '背景兄弟（100,100 起 300×300）的中央');
   assert.deepEqual(sub.body, { url: 'https://pbs.twimg.com/media/GabcDEF?format=jpg&name=large', targetLang: 'zh-TW', pageOrigin: 'https://example.com', urgent: true });
   assert.equal(sub.opts.headers['X-Token'], SECRET);
   assert.equal(sub.opts.anonymous, true);
-  // 設定快照：寫入 image 區塊
   assert.deepEqual(JSON.parse(env.gmStore.settingsCache).image, { enabled: true, minSize: 100 });
-  // 202 → 取件
+  // 202 → 取件 → done
   reply(sub, 202, { status: 'pending', ticket: TICKET, pollWaitMs: 1000 });
   await settle(env);
   const poll = last(env, POLL);
   assert.deepEqual(poll.body.tickets, [TICKET]);
+  const imgAttrs = { ...img.attrs };
   reply(poll, 200, { results: [{ ticket: TICKET, status: 'done', result: RESULT, cached: false }] });
   await settle(env);
   frame(env);
-  const ov = overlay(env);
-  assert.ok(ov, '譯文層');
-  // X 的方框＝背景兄弟（300×300），cover：800×600 的圖放大成 400×300、左右各裁 50
-  assert.deepEqual([ov.style.props.left, ov.style.props.top, ov.style.props.width, ov.style.props.height], ['100px', '100px', '300px', '300px']);
-  const inn = ov.children[0];
-  assert.deepEqual([inn.style.props.left, inn.style.props.top, inn.style.props.width, inn.style.props.height], ['-50px', '0px', '400px', '300px']);
-  const [b1, b2] = blocks(env);
-  assert.equal(b1.textContent, RESULT.blocks[0].dst, '譯文用 textContent（標記不被解讀）');
-  assert.equal(b1.children.length, 0);
-  assert.deepEqual([b1.style.props.left, b1.style.props.top, b1.style.props.width, b1.style.props.height], ['10%', '10%', '40%', '10%']);
-  assert.equal(b1.getAttribute('lang'), 'zh-Hant-TW');
-  assert.ok(!b1.classList.contains('v'));
-  assert.ok(b2.classList.contains('v'), '目標是中文：直排框直書');
-  assert.ok(Number.parseFloat(b1.style.props['font-size']) >= 9);
+  // 先驗證：獨立的 <img>（不在網頁上）載入 blob 網址、decode 成功
+  assert.equal(env.probes.length, 1);
+  assert.match(env.probes[0].getAttribute('src'), /^blob:/);
+  assert.equal(env.probes[0].isConnected, false, '驗證用的 <img> 不放進網頁');
+  const blobUrl = env.blobs.created[0];
+  assert.equal(env.blobs.types[0], 'image/png');
+  assert.equal(bg.style.getPropertyValue('background-image'), `url("${blobUrl}")`);
+  assert.equal(bg.style.getPropertyPriority('background-image'), 'important');
+  assert.deepEqual(img.attrs, imgAttrs, 'X 的透明 <img> 一個屬性都不動');
+  assert.equal(status(env), null, '換好就收起狀態框');
   assert.equal(btn(env).textContent, '↺');
   assert.equal(btn(env).getAttribute('title'), 'Show the original image');
   assert.ok(!btn(env).classList.contains('ld'));
+  assert.deepEqual(env.by('img-swap').map((d) => [d.ok, d.kind]), [[true, 'blob']]);
   const res = env.by('img-result');
-  assert.equal(res.length, 1);
-  assert.equal(res[0].ok, true);
-  assert.equal(res[0].blocks, 2);
+  assert.deepEqual([res.length, res[0].ok, res[0].blocks], [1, true, 2]);
+  // 還原：背景寫回原值（含優先順序）、blob 收回
+  clickBtn(env);
+  assert.equal(bg.style.getPropertyValue('background-image'), `url("${X_URL}")`);
+  assert.equal(bg.style.getPropertyPriority('background-image'), '');
+  assert.deepEqual(env.blobs.revoked, [blobUrl]);
   // 診斷不含網址與文字、console 不含通行碼
   const all = JSON.stringify(env.logs);
-  for (const s of [SECRET, 'GabcDEF', 'pbs.twimg', 'Shop', '直排譯文', '看板']) assert.ok(!all.includes(s), s);
+  for (const s of [SECRET, 'GabcDEF', 'pbs.twimg', 'Shop', '直排譯文', '看板', 'blob:', 'iVBOR']) assert.ok(!all.includes(s), s);
 });
 
-test('目標語言是英文：直排框也橫排（可讀性）；一般 <img> 的 object-fit:contain 照留白換算', async () => {
+test('一般 <img>（<picture> 裡、有 srcset／sizes）：<source> 的 srcset 拿掉、sizes 拿掉、srcset 換成帶密度的譯圖（顯示大小不變）、src 換成譯圖；還原 → 每一項回到原值（原本沒有的屬性照樣沒有）', async () => {
   const env = makeEnv({ gmStore: paired() });
-  const img = addImg(env, { rect: rectAt(0, 0, 400, 400), css: { objectFit: 'contain', objectPosition: '50% 50%' }, nw: 250, nh: 188 });
+  const pic = env.dom.document.createElement('picture');
+  env.dom.body.appendChild(pic);
+  const s1 = env.dom.document.createElement('source');
+  s1.setAttribute('srcset', 'https://upload.example.org/a.webp 1x, https://upload.example.org/a2.webp 2x');
+  s1.setAttribute('type', 'image/webp');
+  pic.appendChild(s1);
+  const img = addImg(env, { parent: pic, nw: 400 });
+  img.setAttribute('srcset', 'https://upload.example.org/photo-1.jpg 1x, https://upload.example.org/photo-2x.jpg 2x');
+  img.setAttribute('sizes', '50vw');
+  img.setAttribute('alt', 'x');
+  const before = { img: { ...img.attrs }, s1: { ...s1.attrs } };
   hover(env, img);
-  const sub = await trigger(env, SETTINGS({ general: { targetLang: 'en' } }));
-  assert.equal(sub.body.targetLang, 'en');
-  await done(env, sub);
-  const inn = overlay(env).children[0];
-  // 比例用伺服器回的 800×600（不是 naturalWidth 250）：400×300、上下各留 50
-  assert.deepEqual([inn.style.props.left, inn.style.props.top, inn.style.props.width, inn.style.props.height], ['0px', '50px', '400px', '300px']);
-  assert.ok(!blocks(env)[1].classList.contains('v'));
-  assert.equal(blocks(env)[1].getAttribute('lang'), 'en');
+  await done(env, await trigger(env));   // 伺服器回 800 寬，naturalWidth 400 → 密度 2
+  const u = env.blobs.created[0];
+  assert.equal(img.getAttribute('src'), u);
+  assert.equal(img.getAttribute('srcset'), `${u} 2x`);
+  assert.equal(img.getAttribute('sizes'), null);
+  assert.equal(img.getAttribute('alt'), 'x', '其他屬性不動');
+  assert.equal(s1.getAttribute('srcset'), null, '<source> 的 srcset 拿掉（不讓它蓋過譯圖）');
+  assert.equal(s1.getAttribute('type'), 'image/webp');
+  assert.deepEqual(pic.children.map((c) => c.tagName), ['SOURCE', 'IMG'], '不增刪節點');
+  clickBtn(env);
+  assert.deepEqual(img.attrs, before.img);
+  assert.deepEqual(s1.attrs, before.s1);
+  assert.deepEqual(env.blobs.revoked, [u]);
+  // 沒有 srcset、naturalWidth 等於檔案寬 → 不加 srcset
+  const e2 = makeEnv({ gmStore: paired() });
+  const i2 = addImg(e2, { nw: 800 });
+  hover(e2, i2);
+  await done(e2, await trigger(e2));
+  assert.equal(i2.getAttribute('srcset'), null);
+  assert.equal(i2.getAttribute('src'), e2.blobs.created[0]);
+  clickBtn(e2);
+  assert.deepEqual(Object.keys(i2.attrs), ['src']);
+  assert.equal(i2.getAttribute('src'), PLAIN);
 });
 
-test('載入中重複點：忽略（只交件一次）；還原：再點一次 → 譯文層拿掉、按鈕變回「譯」；游標移開 → 零殘留（宿主裡只剩樣式、img 上沒有監聽、沒有計時器、rAF 停了）', async () => {
+test('先驗證再換：blob 網址驗證失敗（網站安全政策擋掉）→ 改試 data 網址；兩種都失敗 → 原圖一個屬性都不動、提示「這個網站不允許顯示譯圖」；驗證逾時 5 秒算失敗', async () => {
+  // blob 不行、data 可以
+  let env = makeEnv({ gmStore: paired() });
+  env.dom.ctl.decode = (el) => (el.getAttribute('src').startsWith('blob:') ? Promise.reject(new Error('csp')) : Promise.resolve());
+  let img = addImg(env);
+  hover(env, img);
+  await done(env, await trigger(env));
+  assert.deepEqual(env.probes.map((p) => p.getAttribute('src').slice(0, 5)), ['blob:', 'data:']);
+  assert.equal(img.getAttribute('src'), `data:image/png;base64,${RESULT.rendered.base64}`);
+  assert.deepEqual(env.blobs.revoked, env.blobs.created, '沒用到的 blob 立刻收回');
+  assert.deepEqual(env.by('img-swap').map((d) => [d.ok, d.kind]), [[true, 'data']]);
+  assert.equal(btn(env).textContent, '↺');
+  // 兩種都不行
+  env = makeEnv({ gmStore: paired() });
+  env.dom.ctl.decode = () => Promise.reject(new Error('csp'));
+  img = addImg(env);
+  const attrs = { ...img.attrs };
+  hover(env, img);
+  await done(env, await trigger(env));
+  assert.deepEqual(img.attrs, attrs, '原圖不動');
+  assert.equal(status(env).textContent, "This site doesn't allow showing the translated image");
+  assert.equal(btn(env).textContent, 'T');
+  assert.deepEqual(env.blobs.revoked, env.blobs.created);
+  assert.deepEqual(env.by('img-swap'), [{ ok: false, tried: 2 }]);
+  // 逾時：decode 一直不回 → 5 秒後試下一個
+  env = makeEnv({ gmStore: paired() });
+  env.dom.ctl.decode = (el) => (el.getAttribute('src').startsWith('blob:') ? new Promise(() => {}) : Promise.resolve());
+  img = addImg(env);
+  hover(env, img);
+  await done(env, await trigger(env));
+  assert.equal(img.getAttribute('src'), PLAIN, '還在等 blob 的驗證');
+  env.clock.runTimers(5000);
+  await settle(env);
+  assert.match(img.getAttribute('src'), /^data:image\/png;base64,/);
+});
+
+test('過期結果丟棄：驗證譯圖期間換頁、圖被換掉或收掉 → 驗證回來也不換、blob 收回；取件中重按不可能（載入中忽略）', async () => {
+  for (const [label, mutate] of [
+    ['換頁', (env) => { env.loc.pathname = '/next'; frame(env); }],
+    ['網站換圖', (env, img) => { img.currentSrc = 'https://upload.example.org/other.jpg'; frame(env); }],
+    ['全螢幕', (env) => { env.dom.document.fullscreenElement = env.dom.body; dispatch(env, env.dom.document, 'fullscreenchange'); }],
+  ]) {
+    const env = makeEnv({ gmStore: paired() });
+    let open;
+    env.dom.ctl.decode = () => new Promise((r) => { open = r; });
+    const img = addImg(env);
+    hover(env, img);
+    await done(env, await trigger(env));
+    assert.equal(env.probes.length, 1, label);
+    mutate(env, img);
+    open();
+    await settle(env);
+    assert.equal(img.getAttribute('src'), PLAIN, label);
+    assert.equal(img.getAttribute('srcset'), null, label);
+    assert.deepEqual(env.blobs.revoked, env.blobs.created, `${label}：blob 收回`);
+    assert.equal(env.by('img-swap').length, 0, label);
+  }
+});
+
+test('載入中重複點：忽略（只交件一次）；還原：再點一次 → 換回原圖、按鈕變回「譯」；游標移開 → 零殘留（宿主裡只剩樣式、img 上沒有監聽、沒有計時器、rAF 停了、blob 都收回）', async () => {
   const env = makeEnv({ gmStore: paired() });
   const img = addImg(env);
   hover(env, img);
@@ -685,9 +783,9 @@ test('載入中重複點：忽略（只交件一次）；還原：再點一次 �
   assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, 1);
   assert.equal(env.requests.filter((r) => r.path === '/api/settings').length, 1);
   await done(env, sub);
-  assert.ok(overlay(env));
+  assert.match(img.getAttribute('src'), /^blob:/);
   clickBtn(env);
-  assert.equal(overlay(env), null);
+  assert.equal(img.getAttribute('src'), PLAIN);
   assert.equal(btn(env).textContent, 'T');
   assert.deepEqual(env.by('img-toggle'), [{ to: 'original' }]);
   leave(env);
@@ -695,10 +793,11 @@ test('載入中重複點：忽略（只交件一次）；還原：再點一次 �
   assert.equal(img.ls.length, 0);
   assert.equal(env.clock.timers.size, 0);
   assert.equal(env.rafq.length, 0);
+  assert.deepEqual(env.blobs.revoked, env.blobs.created);
   assert.deepEqual(env.by('img-error'), []);
 });
 
-test('腳本不記結果（修訂 5）：還原後再按「譯」重新讀設定、重新交件；伺服器快取命中（200＋X-Cache: HIT）直接畫', async () => {
+test('腳本不記結果（修訂 5）：還原後再按「譯」重新讀設定、重新交件；伺服器快取命中（200＋X-Cache: HIT）直接換', async () => {
   const env = makeEnv({ gmStore: paired() });
   const img = addImg(env);
   hover(env, img);
@@ -708,65 +807,94 @@ test('腳本不記結果（修訂 5）：還原後再按「譯」重新讀設定
   assert.ok(sub2, '第三次點重新交件');
   assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, 2);
   await done(env, sub2, RESULT, true);
-  assert.ok(overlay(env));
+  assert.match(img.getAttribute('src'), /^blob:/);
   assert.equal(env.by('img-result')[1].cached, true);
 });
 
-test('翻好後游標移開：譯文留著、按鈕藏起來；移回來按鈕再出現（「原」）', async () => {
+test('換好後游標移開：譯圖留著、按鈕藏起來；移回來（網址已是譯圖、不再是 http）按鈕照樣出現（「原」）', async () => {
   const env = makeEnv({ gmStore: paired() });
   const img = addImg(env);
   hover(env, img);
   await done(env, await trigger(env));
+  img.currentSrc = img.getAttribute('src');   // 真瀏覽器換完 currentSrc 就是 blob:
   leave(env);
-  assert.ok(overlay(env));
+  assert.match(img.getAttribute('src'), /^blob:/);
   assert.ok(!shown(btn(env)));
-  assert.ok(env.rafq.length > 0, '有譯文層就繼續逐格跟隨');
+  assert.ok(env.rafq.length > 0, '換過的圖逐格檢查（網站有沒有改掉）');
   hover(env, img);
   frame(env);
   assert.ok(shown(btn(env)));
   assert.equal(btn(env).textContent, '↺');
+  clickBtn(env);
+  assert.equal(img.getAttribute('src'), PLAIN);
 });
 
-test('跟隨（游標不動、不捲動）：上方插入內容讓圖往下移 → 譯文跟著移；捲出視窗 → 藏；同尺寸換圖 → 清掉；load 事件換圖 → 清掉；圖被移除 → 清掉', async () => {
-  const env = makeEnv({ gmStore: paired() });
-  const img = addImg(env);
+test('換過圖之後網站自己動了：改 src → 不寫回、收掉狀態、blob 收回；只改 srcset → src 寫回原值、srcset 保留網站的；圖被移除 → 收掉；X 背景兄弟被換掉樣式 → 不寫回', async () => {
+  // 網站改 src
+  let env = makeEnv({ gmStore: paired() });
+  let img = addImg(env);
   hover(env, img);
   await done(env, await trigger(env));
-  img.rect = rectAt(100, 180, 400, 300);
+  img.setAttribute('src', 'https://upload.example.org/new.jpg');
   frame(env);
-  assert.equal(overlay(env).style.props.top, '180px');
-  img.rect = rectAt(100, 100, 800, 600);   // 縮放視窗
-  frame(env);
-  assert.equal(overlay(env).style.props.width, '800px');
-  img.rect = rectAt(100, -900, 400, 300);
-  frame(env);
-  assert.ok(!shown(overlay(env)), '捲出視窗就藏');
-  img.rect = rectAt(100, 100, 400, 300);
-  frame(env);
-  assert.ok(shown(overlay(env)));
-  img.currentSrc = 'https://upload.example.org/photo-2.jpg';
-  frame(env);
-  assert.equal(overlay(env), null, '同尺寸換圖');
-  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped']);
-  // load 事件
-  img.currentSrc = PLAIN;
+  assert.equal(img.getAttribute('src'), 'https://upload.example.org/new.jpg', '網站的新值保留');
+  assert.equal(btn(env), null);
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['site']);
+  assert.deepEqual(env.blobs.revoked, env.blobs.created);
+  assert.equal(env.rafq.length, 0, '都沒了就停');
+  // 網站只改 srcset
+  env = makeEnv({ gmStore: paired() });
+  img = addImg(env, { nw: 400 });
+  img.setAttribute('srcset', 'https://upload.example.org/p.jpg 1x');
   hover(env, img);
   await done(env, await trigger(env));
-  img.currentSrc = 'https://upload.example.org/photo-3.jpg';
-  dispatch(env, img, 'load');
-  assert.equal(overlay(env), null, 'load 換圖');
-  // 移除
-  img.currentSrc = PLAIN;
+  img.setAttribute('srcset', 'https://upload.example.org/site.jpg 1x');
+  frame(env);
+  assert.equal(img.getAttribute('src'), PLAIN, '沒被網站改的 src 寫回原值');
+  assert.equal(img.getAttribute('srcset'), 'https://upload.example.org/site.jpg 1x', '網站改過的 srcset 保留');
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['site']);
+  // 圖被移除
+  env = makeEnv({ gmStore: paired() });
+  img = addImg(env);
   hover(env, img);
   await done(env, await trigger(env));
   img.remove();
   frame(env);
-  assert.equal(overlay(env), null, '移除');
-  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped', 'swapped', 'removed']);
-  assert.equal(env.rafq.length, 0, '都沒了就停');
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['removed']);
+  assert.deepEqual(env.blobs.revoked, env.blobs.created);
+  // X：背景兄弟的樣式被網站換掉
+  env = makeEnv({ gmStore: paired() });
+  const x = addX(env);
+  env.at = () => [x.a, x.img];
+  hover(env, x.a);
+  await done(env, await trigger(env));
+  x.bg.style.setProperty('background-image', 'url("https://pbs.twimg.com/media/Other?name=small")');
+  frame(env);
+  assert.equal(x.bg.style.getPropertyValue('background-image'), 'url("https://pbs.twimg.com/media/Other?name=small")');
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['site']);
 });
 
-test('換圖時作廢進行中的請求：交件中換圖 → 收掉；晚到的號碼牌請伺服器丟掉、不畫；游標還在同一張圖上 → 新圖照樣出按鈕', async () => {
+test('X 換過背景之後（Codex #3）：X 重用同一組節點、只換透明 <img> 的來源（背景兄弟的 inline 樣式沒動）→ 清掉替換、背景寫回原值；透明 <img> 前面換成別的兄弟 → 也清掉', async () => {
+  for (const [label, mutate] of [
+    ['只換透明 img 的來源', (x) => { x.img.setAttribute('src', 'https://pbs.twimg.com/media/Next?format=jpg&name=small'); x.img.currentSrc = 'https://pbs.twimg.com/media/Next?format=jpg&name=small'; }],
+    ['背景兄弟換人', (x, env) => { const d = env.dom.document.createElement('div'); x.img.parentNode.insertBefore(d, x.img); }],
+  ]) {
+    const env = makeEnv({ gmStore: paired() });
+    const x = addX(env);
+    x.bg.style.setProperty('background-image', `url("${X_URL}")`);
+    env.at = () => [x.a, x.img];
+    hover(env, x.a);
+    await done(env, await trigger(env));
+    assert.match(x.bg.style.getPropertyValue('background-image'), /blob:/, label);
+    mutate(x, env);
+    frame(env);
+    assert.equal(x.bg.style.getPropertyValue('background-image'), `url("${X_URL}")`, `${label}：背景寫回原值`);
+    assert.deepEqual(env.by('img-clear').map((d) => d.why), ['site'], label);
+    assert.deepEqual(env.blobs.revoked, env.blobs.created, label);
+  }
+});
+
+test('換圖時作廢進行中的請求：交件中換圖 → 收掉；晚到的號碼牌請伺服器丟掉、不換；游標還在同一張圖上 → 新圖照樣出按鈕', async () => {
   const env = makeEnv({ gmStore: paired() });
   const img = addImg(env);
   hover(env, img);
@@ -776,25 +904,27 @@ test('換圖時作廢進行中的請求：交件中換圖 → 收掉；晚到的
   assert.equal(btn(env), null);
   reply(sub, 202, { status: 'pending', ticket: TICKET });
   await settle(env);
-  assert.equal(overlay(env), null);
+  assert.equal(img.getAttribute('src'), PLAIN);
+  assert.equal(env.probes.length, 0);
   assert.deepEqual(live(env, POLL).map((r) => r.body), [{ tickets: [TICKET], waitMs: 0, drop: [TICKET] }], '不等結果：只送一次 drop（Codex #1）');
   hover(env, img);
   assert.ok(shown(btn(env)), '游標沒離開過也要重新出按鈕');
 });
 
-test('站內換頁（pathname 變了，不包裝 history）：作廢在飛的請求、清光按鈕與譯文；換頁後晚到的回應不畫', async () => {
+test('站內換頁（pathname 變了，不包裝 history）：作廢在飛的請求、清光按鈕、換過的圖換回原圖；換頁後晚到的回應不換', async () => {
   const env = makeEnv({ gmStore: paired() });
   const img = addImg(env);
   const other = addImg(env, { url: 'https://upload.example.org/b.jpg', rect: rectAt(600, 100, 300, 300) });
   hover(env, other);
   await done(env, await trigger(env));
-  assert.ok(overlay(env));
+  assert.match(other.getAttribute('src'), /^blob:/);
   hover(env, img);
   const sub = await trigger(env);
   env.loc.pathname = '/next';
   frame(env);
   assert.equal(kids(env).length, 1, '只剩樣式');
   assert.ok(sub.aborted);
+  assert.equal(other.getAttribute('src'), 'https://upload.example.org/b.jpg', '換回原圖');
   assert.ok(env.by('img-clear').every((d) => d.why === 'nav'));
   // popstate 也會檢查
   const e2 = makeEnv({ gmStore: paired() });
@@ -807,7 +937,7 @@ test('站內換頁（pathname 變了，不包裝 history）：作廢在飛的請
   assert.equal(btn(e2), null);
 });
 
-test('錯誤提示：抓不到圖（取件 error）→「Couldn\'t get this image」4 秒；沒有文字 → 提示；功能關了（403 FEATURE_DISABLED）→ 提示；提示消失後游標不在就收掉', async () => {
+test('錯誤訊息（圖中央的狀態框，1.5 秒起、長訊息照字數延長，最多 4 秒）：抓不到圖、沒有文字、功能關了、結果不對、譯圖失敗、伺服器沒有譯圖元件、舊伺服器沒有譯圖；消失後游標不在就收掉', async () => {
   const env = makeEnv({ gmStore: paired() });
   const img = addImg(env);
   hover(env, img);
@@ -816,32 +946,40 @@ test('錯誤提示：抓不到圖（取件 error）→「Couldn\'t get this imag
   await settle(env);
   reply(last(env, POLL), 200, { results: [{ ticket: TICKET, status: 'error', httpStatus: 502, error: { code: 'IMAGE_FETCH_FAILED', message: 'x' } }] });
   await settle(env);
-  assert.equal(tip(env).textContent, "Couldn't get this image");
+  const st = status(env);
+  assert.equal(st.textContent, "Couldn't get this image");
+  assert.ok(!st.classList.contains('ld'));
+  assert.deepEqual([st.style.props.left, st.style.props.top], ['300px', '250px'], '圖（100,100 起 400×300）的中央');
   assert.equal(btn(env).textContent, 'T');
-  assert.equal(overlay(env), null);
   leave(env);
-  assert.ok(tip(env), '提示期間不收');
+  assert.ok(status(env), '訊息期間不收');
+  env.clock.runTimers(1499);
+  assert.ok(status(env), '至少 1.5 秒');
   env.clock.runTimers(4000);
-  assert.equal(tip(env), null);
-  assert.equal(btn(env), null, '游標不在：提示消失就收掉');
+  assert.equal(status(env), null);
+  assert.equal(btn(env), null, '游標不在：訊息消失就收掉');
   const r = env.by('img-result')[0];
   assert.deepEqual([r.ok, r.status, r.code], [false, 502, 'IMAGE_FETCH_FAILED']);
-  // 沒有文字
-  hover(env, img);
-  await done(env, await trigger(env), { width: 10, height: 10, blocks: [] });
-  assert.equal(tip(env).textContent, 'No text to translate in this image');
-  assert.equal(overlay(env), null);
-  // 403 FEATURE_DISABLED（交件直接回錯）
-  env.clock.runTimers(4000);
-  hover(env, img);
-  reply(await trigger(env), 403, { error: { code: 'FEATURE_DISABLED', message: 'x' } });
-  await settle(env);
-  assert.equal(tip(env).textContent, 'Image translation is turned off in settings');
-  // 結果形狀不對
-  env.clock.runTimers(4000);
-  hover(env, img);
-  await done(env, await trigger(env), { width: 10, height: 10, blocks: [{ box: [5, 5, 1, 1], dst: 'x' }] });
-  assert.equal(tip(env).textContent, 'Translation failed. Try again in a moment.');
+  const cases = [
+    [{ width: 10, height: 10, blocks: [], rendered: null }, 'No text to translate in this image'],
+    [{ width: 10, height: 10, blocks: [{ box: [5, 5, 1, 1], dst: 'x' }] }, 'Translation failed. Try again in a moment.'],
+    [{ width: 10, height: 10, blocks: [{ box: [1, 1, 5, 5], dst: 'x' }] }, /needs an update/],
+  ];
+  for (const [result, text] of cases) {
+    hover(env, img);
+    await done(env, await trigger(env), result);
+    if (text instanceof RegExp) assert.match(status(env).textContent, text); else assert.equal(status(env).textContent, text);
+    assert.equal(img.getAttribute('src'), PLAIN);
+    env.clock.runTimers(4000);
+  }
+  for (const [code, httpStatus, text] of [['FEATURE_DISABLED', 403, 'Image translation is turned off in settings'],
+    ['IMAGE_RENDER_FAILED', 502, "Couldn't make the translated image"], ['IMAGE_RENDER_UNAVAILABLE', 503, "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with opencv and pillow)"]]) {
+    hover(env, img);
+    reply(await trigger(env), httpStatus, { error: { code, message: 'x' } });
+    await settle(env);
+    assert.equal(status(env).textContent, text, code);
+    env.clock.runTimers(4000);
+  }
 });
 
 test('沒配對：不送任何請求，提示請開設定頁；設定讀不到（401）→ 通行碼不對；伺服器太舊（設定沒有 image）→ 需要更新、不交件；設定說關了 → 提示、不交件', async () => {
@@ -850,14 +988,14 @@ test('沒配對：不送任何請求，提示請開設定頁；設定讀不到�
   hover(env, img);
   clickBtn(env);
   assert.equal(env.requests.length, 0);
-  assert.equal(tip(env).textContent, 'Not paired yet. Open the settings page once.');
+  assert.equal(status(env).textContent, 'Not paired yet. Open the settings page once.');
   env = makeEnv({ gmStore: paired() });
   img = addImg(env);
   hover(env, img);
   clickBtn(env);
   reply(last(env, '/api/settings'), 401, { error: { code: 'UNAUTHORIZED' } });
   await settle(env);
-  assert.match(tip(env).textContent, /Access token rejected/);
+  assert.match(status(env).textContent, /Access token rejected/);
   const old = SETTINGS();
   delete old.settings.image;
   for (const [s, re] of [[old, /needs an update/], [SETTINGS({ image: { enabled: false } }), /turned off in settings/]]) {
@@ -865,14 +1003,14 @@ test('沒配對：不送任何請求，提示請開設定頁；設定讀不到�
     img = addImg(env);
     hover(env, img);
     assert.equal(await trigger(env, s), undefined, '不交件');
-    assert.match(tip(env).textContent, re);
+    assert.match(status(env).textContent, re);
   }
   // 停用的網站（general.disabledSites）：靜靜結束
   env = makeEnv({ gmStore: paired() });
   img = addImg(env);
   hover(env, img);
   assert.equal(await trigger(env, SETTINGS({ general: { disabledSites: ['example.com'] } })), undefined);
-  assert.equal(tip(env), null);
+  assert.equal(status(env), null);
 });
 
 test('設定快照說關了／這個網站停用／最小尺寸較大：不出按鈕（閒置不讀伺服器）', () => {
@@ -889,15 +1027,19 @@ test('設定快照說關了／這個網站停用／最小尺寸較大：不出�
   assert.ok(btn(env), '剛好 500 出');
 });
 
-test('全螢幕：清掉按鈕與譯文、中止請求；期間不出新按鈕（站內播放器的路徑只有靜態測試驗接線）', async () => {
+test('全螢幕：清掉按鈕、中止請求、換過的圖換回原圖；期間不出新按鈕（站內播放器的路徑只有靜態測試驗接線）', async () => {
   const env = makeEnv({ gmStore: paired() });
   const img = addImg(env);
+  const other = addImg(env, { url: 'https://upload.example.org/b.jpg', rect: rectAt(600, 100, 300, 300) });
+  hover(env, other);
+  await done(env, await trigger(env));
   hover(env, img);
   const sub = await trigger(env);
   env.dom.document.fullscreenElement = env.dom.body;
   dispatch(env, env.dom.document, 'fullscreenchange');
   assert.ok(sub.aborted);
   assert.equal(btn(env), null);
+  assert.equal(other.getAttribute('src'), 'https://upload.example.org/b.jpg');
   hover(env, img);
   assert.equal(btn(env), null, '全螢幕中不出');
   env.dom.document.fullscreenElement = null;
@@ -930,7 +1072,7 @@ test('游標移到自己的按鈕上：按鈕不閃掉——不論 elementsFromP
 });
 
 // ===========================================================================
-// Codex 審查第 2 批：#1 放棄的號碼牌一定送 drop、#2 譯文層裁到捲動容器與被蓋住的塊藏起來、#5 交件前用新設定重驗
+// Codex 審查第 2 批：#1 放棄的號碼牌一定送 drop、#5 交件前用新設定重驗；可見框只算包含塊鏈上的祖先
 // ===========================================================================
 
 test('createTicketTransport（flushDrops，圖片翻譯用）：放棄最後一張號碼牌 → 送一次只帶 drop 的取件；reset 不清掉待送的 drop；不開時行為不變', () => {
@@ -1000,70 +1142,6 @@ test('放棄已拿到號碼牌的工作後不再翻任何圖：伺服器仍收�
   assert.deepEqual(drops(env).map((r) => r.body), [DROP_ONLY], '全螢幕');
 });
 
-test('譯文層裁到 overflow 不是 visible 的祖先框：圖一部分在輪播容器外 → 只畫容器裡那一塊；整張在容器外 → 藏', async () => {
-  const env = makeEnv({ gmStore: paired() });
-  const box = env.dom.document.createElement('div');
-  box.rect = rectAt(100, 100, 300, 300);
-  box.css = { overflowX: 'hidden', overflowY: 'hidden' };
-  const track = env.dom.document.createElement('div');   // 中間一層 overflow:visible 不裁
-  box.appendChild(track);
-  env.dom.body.appendChild(box);
-  const img = addImg(env, { rect: rectAt(250, 50, 400, 300), parent: track });
-  hover(env, img);
-  await done(env, await trigger(env));
-  const ov = overlay(env);
-  assert.deepEqual([ov.style.props.left, ov.style.props.top, ov.style.props.width, ov.style.props.height], ['250px', '100px', '150px', '250px']);
-  const inn = ov.children[0];
-  assert.deepEqual([inn.style.props.left, inn.style.props.top, inn.style.props.width, inn.style.props.height], ['0px', '-50px', '400px', '300px'], '整張圖的位置照原本的框');
-  img.rect = rectAt(450, 50, 400, 300);   // 輪播捲走：整張在容器外
-  frame(env);
-  assert.ok(!shown(overlay(env)));
-  // 只裁一個方向（overflow-x: auto、overflow-y: visible）
-  box.css = { overflowX: 'auto', overflowY: 'visible' };
-  img.rect = rectAt(250, 50, 400, 300);
-  frame(env);
-  const o2 = overlay(env);
-  assert.deepEqual([o2.style.props.left, o2.style.props.top, o2.style.props.width, o2.style.props.height], ['250px', '50px', '150px', '300px']);
-});
-
-test('被蓋住的譯文塊藏起來：塊上檢查的點最上層不是這張圖（例如固定頂欄）→ 那一塊藏；頂欄移開就再出現；透明覆蓋層與 X 的背景兄弟不算蓋住', async () => {
-  const env = makeEnv({ gmStore: paired() });
-  const img = addImg(env);   // 100,100 起 400×300；RESULT 第一塊中心 y≈145、第二塊中心 y=250
-  const header = env.dom.document.createElement('div');
-  header.css = { backgroundColor: 'rgb(255, 255, 255)' };
-  env.dom.body.appendChild(header);
-  env.at = (x, y) => (y < 160 && x < 300 ? [header, img] : [img]);   // 頂欄只蓋左半邊（第一塊 x≈220、第二塊 x=420）
-  hover(env, img);
-  await done(env, await trigger(env));
-  frame(env);
-  const [b1, b2] = blocks(env);
-  assert.ok(b1.classList.contains('off'), '被頂欄蓋住的塊藏起來');
-  assert.ok(!b2.classList.contains('off'));
-  env.at = () => [img];
-  frame(env);
-  assert.ok(!b1.classList.contains('off'), '頂欄移開就再出現');
-  // 透明覆蓋層（連結）在上面：不算蓋住
-  const a = env.dom.document.createElement('a');
-  env.dom.body.appendChild(a);
-  env.at = () => [a, img];
-  frame(env);
-  assert.ok(!b1.classList.contains('off'));
-  // X：最上層是透明 <img> 或背景兄弟都算這張圖
-  const e2 = makeEnv({ gmStore: paired() });
-  const x = addX(e2);
-  e2.at = () => [x.a, x.img];
-  hover(e2, x.a);
-  await done(e2, await trigger(e2));
-  frame(e2);
-  assert.ok(blocks(e2).every((b) => !b.classList.contains('off')));
-  e2.at = () => [x.bg];
-  frame(e2);
-  assert.ok(blocks(e2).every((b) => !b.classList.contains('off')), '背景兄弟');
-  e2.at = () => [];
-  frame(e2);
-  assert.ok(blocks(e2).every((b) => b.classList.contains('off')), '點上什麼都沒有也藏');
-});
-
 test('讀設定回來時重新驗證：換頁、換圖、圖被移除、新的最小尺寸下不合格 → 不交件；都沒變才交件', async () => {
   const cases = [
     ['沒變', () => {}, SETTINGS(), true],
@@ -1081,47 +1159,12 @@ test('讀設定回來時重新驗證：換頁、換圖、圖被移除、新的�
     reply(last(env, '/api/settings'), 200, settings);
     await settle(env);
     assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, sends ? 1 : 0, label);
-    if (!sends) assert.equal(overlay(env), null, label);
+    if (!sends) assert.equal(img.getAttribute('src'), PLAIN, label);
   }
 });
 
-// ===========================================================================
-// Codex 驗收：A 部分遮擋（每塊看上緣、中心、下緣三點）、B 裁切只算真的會裁到這張圖的祖先（包含塊鏈）
-// ===========================================================================
-
-test('部分遮擋：固定頂欄只蓋住塊的上緣（中心還打得到圖）→ 整塊藏；只蓋住下緣 → 也藏；三點都打到圖才顯示；視窗外的點略過', async () => {
-  const env = makeEnv({ gmStore: paired() });
-  const img = addImg(env);   // 100,100 起 400×300；第一塊畫面上 y 130–160、第二塊 y 100–400
-  const bar = env.dom.document.createElement('div');
-  bar.css = { backgroundColor: 'rgb(20, 20, 20)' };
-  env.dom.body.appendChild(bar);
-  env.at = () => [img];
-  hover(env, img);
-  await done(env, await trigger(env));
-  frame(env);
-  const [b1, b2] = blocks(env);
-  assert.ok(!b1.classList.contains('off') && !b2.classList.contains('off'), '沒被蓋住：都顯示');
-  const seen = [];
-  env.at = (x, y) => { seen.push(y); return y < 135 ? [bar, img] : [img]; };   // 頂欄蓋到 y=135：第一塊只被蓋上緣 5px
-  frame(env);
-  assert.ok(b1.classList.contains('off'), '上緣被蓋：中心（y=145）雖打到圖，整塊照樣藏');
-  assert.ok(b2.classList.contains('off'));
-  assert.ok(seen.includes(132), '上緣往內縮 2px');
-  seen.length = 0;
-  env.at = (x, y) => { seen.push(y); return y > 395 ? [bar, img] : [img]; };   // 底欄只蓋第二塊的下緣
-  frame(env);
-  assert.ok(seen.includes(158) && seen.includes(145) && seen.includes(398), '第一塊三點都看（下緣往內縮 2px）；第二塊下緣 398');
-  assert.ok(!b1.classList.contains('off'));
-  assert.ok(b2.classList.contains('off'), '下緣被蓋也藏');
-  // 圖往上捲出一部分：第二塊上緣在視窗外，那一點略過（不因為「點上什麼都沒有」而藏）
-  img.rect = rectAt(100, -50, 400, 300);
-  env.at = (x, y) => (y < 0 ? [] : [img]);
-  frame(env);
-  assert.ok(!b2.classList.contains('off'), '視窗外的點略過');
-});
-
-test('裁切只算包含塊鏈上的 overflow 祖先：absolute 的圖、包含塊在外框之外 → 不裁；外框就是包含塊 → 裁；static 照舊裁；fixed 不被裁，除非祖先有 transform 形成包含塊', async () => {
-  async function overlayBox({ imgPos, framePos, frameTransform, wrapClip }) {
+test('狀態框在可見框中央：圖一部分在輪播容器外 → 以容器裡那一塊的中央；整張在容器外 → 藏；可見框只算包含塊鏈上的 overflow 祖先（absolute／fixed 的規則）', async () => {
+  async function centerOf({ imgPos, framePos, frameTransform, wrapClip, imgRect = rectAt(250, 50, 400, 300) }) {
     const env = makeEnv({ gmStore: paired() });
     const outer = env.dom.document.createElement('div');
     outer.css = { position: 'relative' };
@@ -1138,204 +1181,20 @@ test('裁切只算包含塊鏈上的 overflow 祖先：absolute 的圖、包含�
     } else env.dom.body.appendChild(outer);
     const img = addImg(env, { rect: rectAt(250, 50, 400, 300), parent: frameEl, css: { position: imgPos } });
     hover(env, img);
-    await done(env, await trigger(env));
-    const o = overlay(env);
-    return [o.style.props.left, o.style.props.top, o.style.props.width, o.style.props.height];
-  }
-  const FULL = ['250px', '50px', '400px', '300px'];
-  const CLIPPED = ['250px', '100px', '150px', '250px'];
-  assert.deepEqual(await overlayBox({ imgPos: 'absolute' }), FULL, 'absolute、外框沒定位（包含塊是更外層）→ 外框不裁');
-  assert.deepEqual(await overlayBox({ imgPos: 'absolute', framePos: 'relative' }), CLIPPED, '外框就是包含塊 → 裁');
-  assert.deepEqual(await overlayBox({ imgPos: 'absolute', frameTransform: 'translateX(0px)' }), CLIPPED, '外框有 transform 也是包含塊 → 裁');
-  assert.deepEqual(await overlayBox({ imgPos: 'absolute', wrapClip: true }), CLIPPED, '包含塊（定位的外層）在 overflow:hidden 的祖先裡 → 那個祖先照樣裁');
-  assert.deepEqual(await overlayBox({ imgPos: 'static' }), CLIPPED, 'static 照舊裁');
-  assert.deepEqual(await overlayBox({ imgPos: 'relative' }), CLIPPED, 'relative 也照舊裁');
-  assert.deepEqual(await overlayBox({ imgPos: 'fixed', framePos: 'relative' }), FULL, 'fixed 不被祖先 overflow 裁');
-  assert.deepEqual(await overlayBox({ imgPos: 'fixed', frameTransform: 'translateX(0px)' }), CLIPPED, 'fixed、祖先有 transform → 那個祖先是包含塊 → 裁');
-});
-
-// ===========================================================================
-// Codex 最後驗收：取樣點先和視窗取交集；內縮量最多可見高度的一半（取樣點嚴格在可見範圍內）
-// ===========================================================================
-
-test('取樣點先和視窗取交集：塊的上半截在視窗外、頂欄蓋住視窗最上面 → 上緣取樣點落在 y≈2、被蓋 → 藏；下半截在視窗外、底欄蓋住視窗最下面 → 下緣取樣點落在 y≈798 → 藏', async () => {
-  const env = makeEnv({ gmStore: paired() });
-  const img = addImg(env, { rect: rectAt(100, -10, 400, 300) });   // 第二塊 y -10–290、第一塊 y 20–50
-  const bar = env.dom.document.createElement('div');
-  bar.css = { backgroundColor: 'rgb(20, 20, 20)' };
-  env.dom.body.appendChild(bar);
-  env.at = () => [img];
-  hover(env, img);
-  await done(env, await trigger(env));
-  frame(env);
-  const [b1, b2] = blocks(env);
-  assert.ok(!b1.classList.contains('off') && !b2.classList.contains('off'));
-  const seen = [];
-  env.at = (x, y) => { seen.push(y); return y < 20 ? [bar, img] : [img]; };   // 頂欄 y 0–20
-  frame(env);
-  assert.ok(seen.includes(2), `第二塊的上緣取樣點從視窗上緣算（看到的 y：${seen.join(',')}）`);
-  assert.ok(b2.classList.contains('off'), '上緣在視窗內的部分被頂欄蓋住 → 藏');
-  assert.ok(!b1.classList.contains('off'), '第一塊（y 20–50）沒被蓋');
-  // 下半截在視窗外（視窗高 800）
-  img.rect = rectAt(100, 600, 400, 300);   // 第二塊 y 600–900
-  seen.length = 0;
-  env.at = (x, y) => { seen.push(y); return y > 780 ? [bar, img] : [img]; };   // 底欄 y 780–800
-  frame(env);
-  assert.ok(seen.includes(798), `第二塊的下緣取樣點從視窗下緣算（看到的 y：${seen.join(',')}）`);
-  assert.ok(b2.classList.contains('off'), '下緣在視窗內的部分被底欄蓋住 → 藏');
-  assert.ok(!b1.classList.contains('off'));
-});
-
-test('很薄的可見部分（只剩 1–2px）：內縮量最多可見高度的一半，取樣點都在可見範圍內，不會落在邊界上打到旁邊的東西而被誤藏', async () => {
-  for (const visible of [2, 1, 0.5]) {
-    const env = makeEnv({ gmStore: paired() });
-    const img = addImg(env, { rect: rectAt(100, visible - 300, 400, 300) });   // 第二塊 y (visible-300)–visible：視窗裡只剩 visible px
-    const below = env.dom.document.createElement('div');
-    below.css = { backgroundColor: 'rgb(255, 255, 255)' };
-    env.dom.body.appendChild(below);
-    env.at = () => [img];
-    hover(env, img);
-    await done(env, await trigger(env));
-    const seen = [];
-    env.at = (x, y) => { seen.push(y); return y >= visible ? [below] : [img]; };   // 可見範圍（0–visible）外就是別的東西
+    await trigger(env);
+    img.rect = imgRect;
     frame(env);
-    const b2 = blocks(env)[1];
-    assert.ok(seen.length > 0 && seen.every((y) => y > 0 && y < visible), `${visible}px：取樣點都嚴格在 0–${visible} 之間（${seen.join(',')}）`);
-    assert.ok(!b2.classList.contains('off'), `${visible}px：沒被蓋，不藏`);
+    const st = status(env);
+    return shown(st) ? [st.style.props.left, st.style.props.top] : null;
   }
-});
-
-// ===========================================================================
-// 譯文塊排版（模擬排版：每字寬＝字級、行高 1.15、內距 2px 4px；只量譯文塊）
-// ===========================================================================
-
-function fakeLayout(el) {
-  if (!el.classList.contains('b')) return null;
-  const p = el.style.props;
-  const num = (k) => (/px$/.test(p[k] || '') ? Number.parseFloat(p[k]) : null);
-  const f = num('font-size') || 16;
-  const n = [...el.textContent].length;
-  const v = el.classList.contains('v');
-  const padI = v ? 4 : 8;   // 行內方向的內距（橫排左右 4＋4、直排上下 2＋2）
-  const padB = v ? 8 : 4;
-  let inl = v ? num('height') : num('width');
-  if (inl === null) inl = Math.min(Math.max(n * f + padI, num('min-width') || 0), num('max-width') ?? Infinity);   // 寬 auto：縮到內容
-  const blk = Math.ceil(n / Math.max(1, Math.floor((inl - padI) / f))) * f * 1.15 + padB;
-  const fixed = v ? num('width') : num('height');
-  return v ? { w: fixed ?? blk, h: inl } : { w: inl, h: fixed ?? blk };
-}
-const LAY_W = 800;
-const LAY_H = 600;
-async function laidOut(blocksIn, { x = false } = {}) {
-  const env = makeEnv({ gmStore: paired() });
-  env.dom.ctl.layout = fakeLayout;
-  let img;
-  if (x) {
-    const parts = addX(env);
-    img = parts.img;
-    env.at = () => [parts.a, img];
-    hover(env, parts.a);
-  } else {
-    img = addImg(env);   // 100,100 起 400×300；800×600 的結果縮一半
-    env.at = () => [img];
-    hover(env, img);
-  }
-  await done(env, await trigger(env), { width: LAY_W, height: LAY_H, blocks: blocksIn });
-  return { env, img };
-}
-// 塊在 .in 裡的 px 框（百分比照 .in 的大小換算；高度沒設＝內容高）
-function boxOf(env, el) {
-  const inn = overlay(env).children[0];
-  const iw = Number.parseFloat(inn.style.props.width);
-  const ih = Number.parseFloat(inn.style.props.height);
-  const v = (k, d) => { const s = el.style.props[k]; return s === undefined ? null : (s.endsWith('%') ? (Number.parseFloat(s) / 100) * d : Number.parseFloat(s)); };
-  const l = v('left', iw);
-  const t = v('top', ih);
-  const w = v('width', iw);
-  const h = v('height', ih) ?? fakeLayout(el).h;
-  return { l, t, r: l + w, b: t + h, w, h };
-}
-const overlaps = (a, b) => a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5;
-const LONG = '這是一段很長的中文譯文需要更多空間顯示';
-
-test('排版：小框長譯文 → 字級不小於 12px、框長大到放得下全文、譯文塊的 CSS 沒有 overflow:hidden；遮擋取樣照新的框', async () => {
-  const { env, img } = await laidOut([{ box: [100, 100, 160, 130], dir: 'h', src: 'x', dst: LONG }]);
-  const [b] = blocks(env);
-  assert.ok(Number.parseFloat(b.style.props['font-size']) >= 12, b.style.props['font-size']);
-  const r = boxOf(env, b);
-  assert.ok(r.w > 30 && r.h > 15, JSON.stringify(r));
-  assert.ok(r.w <= 220 && r.w <= 400 * 0.45 + 0.1, `寬度上限 min(220, 可見寬 45%)：${r.w}`);
-  assert.ok(r.h >= fakeLayout(b).h - 0.1, '框高至少是內容高（全文都在框裡）');
-  const css = host(env)._shadow.children[0].textContent;
-  const rule = /(^|\n)\.b\{[^}]*\}/.exec(css)[0];
-  assert.ok(!/overflow\s*:\s*(hidden|clip)/.test(rule), rule);
-  assert.match(rule, /padding:[2-4]px [2-4]px/);
-  assert.match(rule, /border-radius:[2-4]px/);
-  assert.ok(!b.classList.contains('off'));
-  // 取樣點在新框的水平中心（.in 左上角在視窗 100,100）：只蓋住新框中心那一帶 → 藏
-  const cx = 100 + (r.l + r.r) / 2;
-  const header = env.dom.document.createElement('div');
-  header.css = { backgroundColor: 'rgb(255, 255, 255)' };
-  env.dom.body.appendChild(header);
-  env.at = (px) => (Math.abs(px - cx) < 3 ? [header, img] : [img]);
-  frame(env);
-  assert.ok(b.classList.contains('off'), '新框中心被蓋住 → 藏');
-});
-
-test('排版：兩個相鄰小框都長大 → 不重疊（後處理的往下推）', async () => {
-  const { env } = await laidOut([
-    { box: [180, 100, 240, 130], dir: 'h', src: 'b', dst: LONG },
-    { box: [100, 100, 160, 130], dir: 'h', src: 'a', dst: LONG },
-  ]);
-  const [right, left] = blocks(env).map((el) => boxOf(env, el));
-  assert.ok(!overlaps(left, right), `${JSON.stringify(left)} ${JSON.stringify(right)}`);
-  assert.ok(Math.abs(left.t - 50) < 0.1, '左邊的（同一列先處理）留在原框上緣');
-  assert.ok(right.t >= left.b - 0.1, '右邊的被往下推');
-});
-
-test('排版：長大的框夾在圖片可見框內——左右不超出、超出下緣就往上移；X 的 cover 只看得到中間那段，也夾在看得到的範圍', async () => {
-  const { env } = await laidOut([
-    { box: [740, 100, 790, 130], dir: 'h', src: 'a', dst: LONG },
-    { box: [100, 580, 160, 598], dir: 'h', src: 'b', dst: LONG },
-    { box: [10, 300, 40, 320], dir: 'h', src: 'c', dst: LONG },
-  ]);
-  const [a, b, c] = blocks(env).map((el) => boxOf(env, el));
-  for (const r of [a, b, c]) assert.ok(r.l >= -0.1 && r.r <= 400.1 && r.t >= -0.1 && r.b <= 300.1, JSON.stringify(r));
-  assert.ok(b.b <= 300.1 && b.t < 290, '超出下緣 → 往上移');
-  // X：300×300 的格子 cover 800×600 → .in 在 -50px、寬 400；看得到的是 .in 的 50–350。跨在可見邊上的塊夾進來；
-  // 整塊在裁掉的部分的塊照原框（不拉進可見範圍蓋住別的字）
-  const x = await laidOut([
-    { box: [80, 200, 120, 230], dir: 'h', src: 'a', dst: LONG },
-    { box: [680, 200, 720, 230], dir: 'h', src: 'b', dst: LONG },
-    { box: [0, 400, 40, 430], dir: 'h', src: 'c', dst: LONG },
-  ], { x: true });
-  const [xl, xr] = blocks(x.env).map((el) => boxOf(x.env, el));
-  assert.ok(xl.l >= 49.9 && xr.r <= 350.1, `${JSON.stringify(xl)} ${JSON.stringify(xr)}`);
-  assert.ok(xl.w <= Math.ceil(300 * 0.45) + 0.1, '寬度上限用可見寬（300）的 45%');
-  const cut = blocks(x.env)[2];
-  assert.deepEqual([cut.style.props.left, cut.style.props.width, cut.style.props['z-index']], ['0%', '5%', undefined], '整塊被裁掉 → 照原框');
-});
-
-test('排版：直排放得進原框（12px 以上）照直排；放不下改橫排並長大', async () => {
-  const { env } = await laidOut([
-    { box: [600, 0, 680, 600], dir: 'v', src: '縦書き', dst: '直排譯文' },
-    { box: [600, 0, 620, 60], dir: 'v', src: '縦', dst: '直排放不下的長譯文' },
-  ]);
-  const [ok, no] = blocks(env);
-  assert.ok(ok.classList.contains('v'), '放得下 → 直排');
-  assert.equal(ok.style.props.width, '10%');
-  assert.ok(Number.parseFloat(ok.style.props['font-size']) >= 12);
-  assert.ok(!no.classList.contains('v'), '放不下 → 橫排');
-  assert.equal(no.style.props['font-size'], '12px');
-  const r = boxOf(env, no);
-  assert.ok(r.w > 10 && r.h >= fakeLayout(no).h - 0.1, JSON.stringify(r));
-});
-
-test('排版：原本放得下的大框行為不變（百分比框、不加 z-index、字級照估算）', async () => {
-  const { env } = await laidOut([{ box: [80, 60, 720, 200], dir: 'h', src: '看板', dst: 'Big shop sign' }]);
-  const [b] = blocks(env);
-  assert.deepEqual([b.style.props.left, b.style.props.top, b.style.props.width, b.style.props.height], ['10%', '10%', '80%', `${(140 / 600) * 100}%`]);
-  assert.equal(b.style.props['z-index'], undefined);
-  assert.equal(b.style.props['min-width'], undefined);
-  assert.ok(Number.parseFloat(b.style.props['font-size']) > 20, b.style.props['font-size']);
+  const FULL = ['450px', '200px'];      // 250,50 起 400×300 的中央
+  const CLIPPED = ['325px', '225px'];   // 裁到 250,100 起 150×250 的中央
+  assert.deepEqual(await centerOf({ imgPos: 'static' }), CLIPPED, 'static 照舊裁');
+  assert.equal(await centerOf({ imgPos: 'static', imgRect: rectAt(450, 50, 400, 300) }), null, '整張在容器外 → 藏');
+  assert.deepEqual(await centerOf({ imgPos: 'absolute' }), FULL, 'absolute、外框沒定位（包含塊是更外層）→ 外框不裁');
+  assert.deepEqual(await centerOf({ imgPos: 'absolute', framePos: 'relative' }), CLIPPED, '外框就是包含塊 → 裁');
+  assert.deepEqual(await centerOf({ imgPos: 'absolute', frameTransform: 'translateX(0px)' }), CLIPPED, '外框有 transform 也是包含塊 → 裁');
+  assert.deepEqual(await centerOf({ imgPos: 'absolute', wrapClip: true }), CLIPPED, '包含塊在 overflow:hidden 的祖先裡 → 照樣裁');
+  assert.deepEqual(await centerOf({ imgPos: 'fixed', framePos: 'relative' }), FULL, 'fixed 不被祖先 overflow 裁');
+  assert.deepEqual(await centerOf({ imgPos: 'fixed', frameTransform: 'translateX(0px)' }), CLIPPED, 'fixed、祖先有 transform → 裁');
 });

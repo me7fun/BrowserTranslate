@@ -84,7 +84,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.10.1']);
+  assert.deepEqual(h.version, ['0.10.2']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -225,8 +225,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.10\.1\b/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.10\.0/g) || []).length, 0, '上一版（0.10.0）的版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.10\.2\b/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.10\.[01]/g) || []).length, 0, '上一版（0.10.0／0.10.1）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.9\.[0123]/g) || []).length, 0, '上一版（0.9.0／0.9.1／0.9.2／0.9.3）的版本字串不殘留');
   // 0.9.4～0.9.9：註解裡記的是功能出現在哪一版（例如反白邊翻邊顯示），不算殘留；只看程式行
   const codeLines = SOURCE.split(/\r?\n/).map((l) => l.replace(/^\s*\/\/.*$/, '')).join('\n');
@@ -485,8 +485,12 @@ test('靜態（圖片翻譯）：診斷不印網址／原文／譯文；交件�
   // 按鈕：按下與點擊 preventDefault＋stopPropagation；點擊只認 isTrusted
   assert.match(code, /function stop\(e\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*\}/);
   assert.match(code, /if \(e\.isTrusted !== true \|\|/);
-  // 計時器只有三處（游標離開的緩衝、提示 4 秒、傳輸層的期限）；逐格檢查用 rAF；沒有 setInterval
-  assert.equal((code.match(/\bsetTimeout\(/g) || []).length, 3);
+  // 計時器只有四處（游標離開的緩衝、失敗訊息、傳輸層的期限、譯圖網址驗證的期限）；逐格檢查用 rAF；沒有 setInterval
+  assert.equal((code.match(/\bsetTimeout\(/g) || []).length, 4);
+  // 換圖不用 innerHTML、不改 <img> 以外的網頁結構：只動 src／srcset／sizes、<source> 的 srcset、X 背景兄弟的 background-image
+  const attrs = [...code.matchAll(/setAttr\([^,]+, '([a-z-]+)'/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(attrs)].sort(), ['sizes', 'src', 'srcset']);
+  assert.match(code, /s\.setProperty\('background-image', cssUrlOf\(c\.url\), 'important'\)/);
   assert.ok(!/setInterval\(/.test(code));
   // 其他模組排除圖片翻譯的宿主：網頁翻譯的 skipOf／isOwnNode、反白翻譯的 blockedReason／skipForContext
   const web = SOURCE.slice(SOURCE.indexOf('function startWebpage'), SOURCE.indexOf('function startSelection'));
