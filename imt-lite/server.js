@@ -891,6 +891,8 @@ async function createServer(options = {}) {
       // 本機 PLaMo（llama-server）的唯讀狀態：loaded｜loading｜releasing（releaseInMs）｜stopped｜error（設定頁「模型」分頁的狀態列、
       // 「立即釋放」與「重新載入」按鈕用）；serverFound／modelFound：執行檔與模型在不在（檔案不在時各功能的 PLaMo 選項不可選）
       plamo: { ...plamoHost.status(), ...plamoFiles(s) },
+      // 直播字幕的語音辨識（Whisper）唯讀狀態：loaded｜loading｜releasing（releaseInMs）｜stopped｜error（設定頁「直播字幕」分頁的狀態列與「立即釋放」用）
+      whisper: liveService.whisperStatus(),
     });
   }
   function plamoFiles(cfg) {
@@ -929,7 +931,26 @@ async function createServer(options = {}) {
     if (!r.ok) {
       throw new HttpError(409, r.code, r.code === 'PLAMO_IN_USE' ? '本機翻譯模型還有翻譯或直播字幕在用，等它結束才能釋放' : '還有功能選用本機翻譯模型（或本來就沒載入），不能釋放');
     }
+    await plamoHost.waitStopped(); // 等 llama-server 確認結束才回（最多 5 秒；逾時回 state:'stopping'，設定頁顯示「釋放中」並短輪詢）
     sendJson(res, 200, { ok: true, plamo: plamoHost.status() });
+  }
+
+  // POST /api/whisper/release {}：設定頁「直播字幕」分頁的「立即釋放」（語音辨識）。沒有直播會話在用、Whisper 已載入（倒數中或沒會話）才停；
+  // 會話在用 → 409 WHISPER_IN_USE；本來就沒載入 → 409 WHISPER_NOT_LOADED。等 worker 確認結束才回 stopped（逾時 stopping）。通行碼驗證同其他設定 API
+  async function handleWhisperRelease(req, res) {
+    apiAuth(req);
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (body !== undefined && (body === null || typeof body !== 'object' || Array.isArray(body))) {
+      throw new HttpError(400, 'INVALID_REQUEST', '請求內容必須是 JSON 物件（例如 {}）');
+    }
+    const r = liveService.releaseWhisperNow();
+    if (!r.ok) {
+      if (r.code === 'SHUTTING_DOWN') throw shuttingDownError();
+      throw new HttpError(409, r.code, r.code === 'WHISPER_IN_USE' ? '直播字幕還在用語音辨識，關掉直播字幕後才能釋放' : '語音辨識本來就沒載入，不需要釋放');
+    }
+    await liveService.waitWhisperExited(); // 等 worker 確認結束才回（上限 live.js 的 releaseWaitMs＝5 秒；逾時回 state:'stopping'）
+    sendJson(res, 200, { ok: true, whisper: liveService.whisperStatus() });
   }
 
   async function handleCacheClear(req, res) {
@@ -1054,6 +1075,7 @@ async function createServer(options = {}) {
     '/api/status': { GET: handleStatus },
     '/api/plamo/release': { POST: handlePlamoRelease },
     '/api/plamo/reload': { POST: handlePlamoReload },
+    '/api/whisper/release': { POST: handleWhisperRelease },
     '/api/cache/clear': { POST: handleCacheClear },
   };
 

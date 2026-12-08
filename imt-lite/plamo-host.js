@@ -18,6 +18,7 @@
 //   loading、等重啟 → 等；error（不會自動重啟的：缺檔、載入失敗、重啟用完）→ 立刻以該錯誤碼失敗；逾時 → PLAMO_NOT_READY。
 // - status()：給設定頁的唯讀狀態 { state, releaseInMs, inUse, features, errorCode }。state：loaded（已載入）｜loading｜
 //   releasing（沒有功能選 PLaMo、倒數中或等使用中的請求結束；releaseInMs＝剩餘毫秒，等使用中時 0）｜stopped｜error。
+// - status() 的 stopping：已停掉、llama-server 行程還沒結束（仍佔顯示卡記憶體）。waitStopped(ms)：等行程結束（server.js 的立即釋放用）。
 // - releaseNow()：設定頁的「立即釋放」。只有 releasing 且沒有人在用才停（回 { ok:true }）；否則回 { ok:false, code }
 //   （PLAMO_NOT_RELEASING：還有功能選 PLaMo 或本來就沒載入；PLAMO_IN_USE：還有請求或會話在用）。
 // - reload()：設定頁的「重新載入」（error 時）。集合非空才動作：重設重啟次數、ensureStarted userInitiated；否則 { ok:false, code:'PLAMO_NOT_WANTED' }。
@@ -191,11 +192,17 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
     });
   }
 
+  // 還沒結束的 llama-server 行程數（管理器有 stats 才算；停掉後要等它歸零才算真的釋放了顯示卡記憶體）
+  const procAlive = () => {
+    const s = typeof plamo.stats === 'function' ? plamo.stats() : null;
+    return s && Number.isFinite(s.alive) ? s.alive : 0;
+  };
+
   function status() {
     const p = plamo.getStatus();
     const features = [...wantedNow()];
     const base = { releaseInMs: null, inUse: inUse(), features, errorCode: null };
-    if (p.state === 'stopped') return { ...base, state: 'stopped' };
+    if (p.state === 'stopped') return { ...base, state: procAlive() > 0 ? 'stopping' : 'stopped' };
     if (!features.length && (timer || deferred)) return { ...base, state: 'releasing', releaseInMs: timer ? Math.max(0, timerEndsAt - Date.now()) : 0 };
     if (p.state === 'error' && restartTimer) return { ...base, state: 'loading' };
     if (p.state === 'error') return { ...base, state: 'error', errorCode: p.errorCode || null };
@@ -213,6 +220,12 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
     info('event=plamo-release reason=manual');
     plamo.stop('manual');
     return { ok: true };
+  }
+  // 等 llama-server 行程確認結束（最多 ms 毫秒）：結束了回 true；逾時回 false（status 這時是 stopping）
+  async function waitStopped(ms = 5000) {
+    const end = Date.now() + ms;
+    while (procAlive() > 0 && Date.now() < end) await new Promise((res) => setTimeout(res, 25));
+    return procAlive() === 0;
   }
 
   function reload() {
@@ -236,7 +249,7 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
   }
 
   return {
-    sync, hold, release, touch, waitReady, close, status, releaseNow, reload,
+    sync, hold, release, touch, waitReady, close, status, releaseNow, waitStopped, reload,
     wanted: () => [...wantedNow()],
     _timer: () => timer !== null,
     _restartPending: () => restartTimer !== null,

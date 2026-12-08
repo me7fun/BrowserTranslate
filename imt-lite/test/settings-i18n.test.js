@@ -3185,7 +3185,7 @@ test('直播字幕：Python 環境一列唯讀顯示 /api/status 的 live.python
   async function refresh(apiImpl) {
     const state = { liveStatus: 'x' };
     let drawn = 0;
-    const env = { state, api: apiImpl, renderLivePython: () => { drawn++; }, renderLiveFast: () => {}, renderModelOptions: () => {}, renderModelsPlamo: () => {} };
+    const env = { state, api: apiImpl, renderLivePython: () => { drawn++; }, renderLiveFast: () => {}, renderModelOptions: () => {}, renderModelsPlamo: () => {}, renderLiveWhisper: () => {} };
     const fn = new Function(...Object.keys(env), `${liveRefreshSrc()}\nreturn refreshLiveStatus;`)(...Object.values(env));
     await fn();
     return { status: state.liveStatus, drawn };
@@ -3544,7 +3544,7 @@ test('Codex 驗收#1 模型分頁輪詢時 /api/status 讀不到：保留上次�
   const env = {
     tk: tkId, t: (k) => k, $: (id) => nodes[id], document: { hidden: false }, state,
     api: async () => { if (fail) throw new Error('down'); return { live: {}, plamo: { ...base, state: 'loaded' } }; },
-    formatApiError: (e) => e.code, renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {},
+    formatApiError: (e) => e.code, renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, renderLiveWhisper() {},
     setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, plamoPollTimer: null,
   };
   const fns = ['liveAvailable', 'lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo'];
@@ -3583,7 +3583,7 @@ test('Codex#1 模型（或直播）分頁開著時存設定成功後重讀一次
         return { live: { pythonFound: true }, plamo: after };
       },
       renderAll() {}, renderWebpage() {}, renderWrite() {}, renderImage() {}, renderLive() { finish(); },
-      renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {},
+      renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, renderLiveWhisper() {},
       setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, plamoPollTimer: null,
     };
     const fns = ['liveAvailable', 'lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo', 'save', 'plamoPage'];
@@ -3660,4 +3660,228 @@ test('思考開關：網頁、反白、影片字幕選了 PLaMo 3（本機）時
     assert.equal(attrOf(markupTag(note), 'data-i18n'), 'plamo.thinkingNA');
   }
   assert.match(HTML, /\.imt-switch:disabled \{/, '灰掉的樣式');
+});
+
+// 直播字幕分頁的語音辨識狀態列（A62：Whisper 也要「立即釋放」）
+const WHISPER_FNS = ['liveAvailable', 'whisperStateText', 'whisperCanRelease', 'renderLiveWhisper'];
+const WHISPER_VARS = ['WHISPER_POLL_MS', 'WHISPER_IDLE_POLL_MS', 'WHISPER_STOPPED_POLL_MS'];
+function whisperNodes() {
+  return { 'row-live-whisper-state': { hidden: true }, 'live-whisper-state': { textContent: '' }, 'live-whisper-release': { disabled: false } };
+}
+
+test('語音辨識狀態列（A62）：狀態文字（已載入／使用中／約 N 秒後釋放／載入中／未載入／出錯）；「立即釋放」只在沒有會話在用且已載入、載入中或倒數中時亮；直播分頁可見時 loading／releasing 每 5 秒、loaded 每 15 秒重讀，別的分頁或不可見就停；舊伺服器（沒有 whisper）或沒有 settings.live 整列藏起來', () => {
+  function scenario(whisperStatus, { page = 'live', hidden = false, stale = false, settings = config.toPublicSettings(config.defaultConfig()) } = {}) {
+    const nodes = whisperNodes();
+    const timers = [];
+    const env = {
+      tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), $: (id) => nodes[id],
+      state: { settings, whisperStatus, whisperStale: stale, page }, document: { hidden },
+      formatApiError: (e) => `err:${e.code}`, refreshLiveStatus: () => {},
+      setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, whisperPollTimer: null,
+    };
+    run({ fns: WHISPER_FNS, vars: WHISPER_VARS, env }, 'renderLiveWhisper()');
+    return { hidden: nodes['row-live-whisper-state'].hidden, text: nodes['live-whisper-state'].textContent, disabled: nodes['live-whisper-release'].disabled, timers };
+  }
+  const base = { releaseInMs: null, inUse: false, errorCode: null };
+  let r = scenario(null);
+  assert.deepEqual([r.hidden, r.timers], [true, []], '舊伺服器／從沒讀到：整列藏起來');
+  r = scenario({ ...base, state: 'loaded' }, { settings: {} });
+  assert.equal(r.hidden, true, '沒有 settings.live：藏起來');
+  r = scenario({ ...base, state: 'loaded' });
+  assert.deepEqual([r.hidden, r.text, r.disabled, r.timers], [false, 'live.whisperLoaded', false, [15000]], '已載入沒會話：可放、15 秒重讀');
+  r = scenario({ ...base, state: 'loaded', inUse: true });
+  assert.deepEqual([r.text, r.disabled, r.timers], ['live.whisperLoadediso.seplive.whisperInUse', true, [15000]], '會話在用：灰掉');
+  r = scenario({ ...base, state: 'releasing', releaseInMs: 41200 });
+  assert.deepEqual([r.text, r.disabled, r.timers], ['live.whisperReleasing|{"sec":42}', false, [5000]], '倒數中：亮、5 秒重讀');
+  r = scenario({ ...base, state: 'loading', inUse: true });
+  assert.deepEqual([r.text, r.disabled, r.timers], ['live.whisperLoading', true, [5000]]);
+  r = scenario({ ...base, state: 'loading' });
+  assert.equal(r.disabled, false, '載入中但沒會話：可放');
+  r = scenario({ ...base, state: 'stopped' });
+  assert.deepEqual([r.text, r.disabled, r.timers], ['live.whisperStopped', true, [30000]]);
+  r = scenario({ ...base, state: 'error', errorCode: 'WHISPER_UNAVAILABLE' });
+  assert.deepEqual([r.text, r.disabled, r.timers], ['live.whisperErroriso.seperr:WHISPER_UNAVAILABLE', true, [30000]]);
+  r = scenario({ ...base, state: 'releasing', releaseInMs: 41200 }, { page: 'models' });
+  assert.deepEqual(r.timers, [], '不在直播分頁不輪詢');
+  r = scenario({ ...base, state: 'loading' }, { hidden: true });
+  assert.deepEqual(r.timers, [], '分頁不可見就停');
+  r = scenario({ ...base, state: 'loaded' }, { stale: true });
+  assert.equal(r.text, 'live.whisperLoadediso.seplive.whisperUnreachable', '讀不到：保留上次狀態並標示');
+});
+
+test('語音辨識狀態列（A62）：/api/status 讀不到時保留上次的 whisper 狀態並標示、照排下一次；讀到了就恢復；按「立即釋放」POST /api/whisper/release 後重讀，失敗顯示錯誤；版面、接線與三語', async () => {
+  // refreshLiveStatus：讀不到 → 保留上次、標讀不到
+  const nodes = whisperNodes();
+  const timers = [];
+  let fail = true;
+  const base = { releaseInMs: null, inUse: false, errorCode: null };
+  const state = { settings: config.toPublicSettings(config.defaultConfig()), page: 'live', liveStatus: null, plamoStatus: null, whisperStatus: { ...base, state: 'loaded' } };
+  const env = {
+    tk: tkId, t: (k) => k, $: (id) => nodes[id], document: { hidden: false }, state,
+    api: async () => { if (fail) throw new Error('down'); return { live: {}, whisper: { ...base, state: 'releasing', releaseInMs: 9000 } }; },
+    formatApiError: (e) => e.code, renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, renderModelsPlamo() {},
+    setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, whisperPollTimer: null,
+  };
+  const src = [...WHISPER_VARS.map(extractVar), ...WHISPER_FNS.map(extractFn), liveRefreshSrc()].join('\n');
+  const names = Object.keys(env);
+  const f = new Function(...names, `${src}\nreturn { refreshLiveStatus };`)(...names.map((k) => env[k]));
+  await f.refreshLiveStatus();
+  assert.equal(nodes['row-live-whisper-state'].hidden, false, '不藏起來');
+  assert.equal(nodes['live-whisper-state'].textContent, 'live.whisperLoadediso.seplive.whisperUnreachable');
+  assert.deepEqual(timers, [15000], '照排下一次');
+  fail = false;
+  await f.refreshLiveStatus();
+  assert.equal(state.whisperStale, false);
+  assert.equal(nodes['live-whisper-state'].textContent, 'live.whisperReleasing');
+  assert.equal(nodes['live-whisper-release'].disabled, false);
+  // 按「立即釋放」
+  async function press(ok, code) {
+    const calls = [];
+    const btn = { disabled: false };
+    const env2 = {
+      $: () => btn, state: {}, msg: (k) => k,
+      api: async (m, p, b) => { calls.push([m, p, b]); if (!ok) throw Object.assign(new Error('x'), { code }); return { ok: true, whisper: { state: 'stopped' } }; },
+      setStatus: (k, kind) => calls.push(['status', k, kind]), setErrorStatus: (k, e) => calls.push(['error', k, e.code]),
+      refreshLiveStatus: async () => { calls.push(['refresh']); },
+    };
+    const fn = new Function(...Object.keys(env2), `${extractAsyncFn('releaseWhisperNow')}\nreturn releaseWhisperNow;`)(...Object.values(env2));
+    await fn();
+    return { calls, state: env2.state, btn };
+  }
+  let p = await press(true);
+  assert.deepEqual(p.calls, [['POST', '/api/whisper/release', {}], ['status', 'live', 'success'], ['refresh']]);
+  assert.deepEqual(p.state.whisperStatus, { state: 'stopped' });
+  p = await press(false, 'WHISPER_IN_USE');
+  assert.deepEqual(p.calls, [['POST', '/api/whisper/release', {}], ['error', 'live', 'WHISPER_IN_USE'], ['refresh']]);
+  // 版面：直播分頁卡片裡、釋放秒數那列之後；整列預設藏、按鈕預設灰
+  const card = HTML.slice(HTML.indexOf('id="h-live"'), HTML.indexOf('id="st-live"'));
+  for (const id of ['row-live-whisper-state', 'live-whisper-state', 'live-whisper-release']) assert.ok(card.includes(`id="${id}"`), id);
+  assert.ok(card.indexOf('id="row-live-release"') < card.indexOf('id="row-live-whisper-state"') && card.indexOf('id="row-live-whisper-state"') < card.indexOf('id="row-live-python"'), '在釋放秒數之後、Python 環境之前');
+  assert.match(markupTag('row-live-whisper-state'), /\shidden[\s>]/);
+  assert.match(markupTag('live-whisper-release'), /\sdisabled[\s>]/);
+  assert.equal(attrOf(markupTag('live-whisper-release'), 'data-i18n'), 'live.whisperRelease');
+  // 接線
+  assert.match(liveRefreshSrc(), /state\.whisperStatus = st && st\.whisper/);
+  assert.match(liveRefreshSrc(), /renderModelsPlamo\(\);\s*renderLiveWhisper\(\);/);
+  assert.match(extractFn('applyUiLang'), /renderModelsPlamo\(\);\s*renderLiveWhisper\(\);/);
+  assert.match(mainCode, /\$\('live-whisper-release'\)\.addEventListener\('click', releaseWhisperNow\);/);
+  assert.match(mainCode, /document\.addEventListener\('visibilitychange', function \(\) \{\s*if \(!document\.hidden && state\.loaded && state\.page === 'live'\) refreshLiveStatus\(\);\s*\}\);/, '直播分頁重新可見時重讀');
+  // 三語
+  const keys = ['live.whisperStateTitle', 'live.whisperStateDesc', 'live.whisperLoaded', 'live.whisperInUse', 'live.whisperLoading', 'live.whisperReleasing',
+    'live.whisperStopped', 'live.whisperError', 'live.whisperRelease', 'live.whisperUnreachable', 'err.WHISPER_IN_USE', 'err.WHISPER_NOT_LOADED'];
+  for (const k of keys) for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+  for (const lang of LANGS) {
+    assert.deepEqual(placeholders(I18N[lang]['live.whisperReleasing']), ['{sec}'], lang);
+    assert.match(I18N[lang]['live.whisperStateDesc'], /2\.6 GB/, `${lang} 寫約 2.6 GB`);
+  }
+});
+
+test('Codex#1 語音辨識狀態列：直播分頁可見時 stopped／error／第一次讀取失敗也每 30 秒重讀；回應成功但沒有 whisper（舊伺服器）不重讀、整列藏；stopping 顯示「釋放中」、灰、5 秒重讀', async () => {
+  function scenario(whisperStatus, { page = 'live', failed = false } = {}) {
+    const nodes = whisperNodes();
+    const timers = [];
+    const env = {
+      tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), $: (id) => nodes[id],
+      state: { settings: config.toPublicSettings(config.defaultConfig()), whisperStatus, whisperStale: false, whisperFailed: failed, page }, document: { hidden: false },
+      formatApiError: (e) => `err:${e.code}`, refreshLiveStatus: () => {},
+      setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, whisperPollTimer: null,
+    };
+    run({ fns: WHISPER_FNS, vars: WHISPER_VARS, env }, 'renderLiveWhisper()');
+    return { hidden: nodes['row-live-whisper-state'].hidden, text: nodes['live-whisper-state'].textContent, disabled: nodes['live-whisper-release'].disabled, timers };
+  }
+  const base = { releaseInMs: null, inUse: false, errorCode: null };
+  assert.deepEqual(scenario({ ...base, state: 'stopped' }).timers, [30000], 'stopped：30 秒重讀（之後開字幕看得到）');
+  assert.deepEqual(scenario({ ...base, state: 'error', errorCode: 'WHISPER_UNAVAILABLE' }).timers, [30000]);
+  assert.deepEqual(scenario({ ...base, state: 'stopped' }, { page: 'models' }).timers, [], '不在直播分頁不輪詢');
+  let r = scenario(null, { failed: true });
+  assert.deepEqual([r.hidden, r.timers], [true, [30000]], '第一次就讀不到：還沒有狀態可畫，但 30 秒後重試');
+  r = scenario(null, { failed: false });
+  assert.deepEqual([r.hidden, r.timers], [true, []], '回應成功但沒有 whisper（舊伺服器）：藏起來、不重讀');
+  r = scenario({ ...base, state: 'stopping' });
+  assert.deepEqual([r.text, r.disabled, r.timers], ['live.whisperStopping', true, [5000]], '釋放中：灰、5 秒重讀');
+  assert.equal(run({ vars: ['WHISPER_STOPPED_POLL_MS'] }, 'WHISPER_STOPPED_POLL_MS'), 30000);
+  // refreshLiveStatus：第一次讀取失敗 → whisperFailed、排重試；之後成功但沒有 whisper → 不再重讀
+  const nodes = whisperNodes();
+  const timers = [];
+  let mode = 'fail';
+  const state = { settings: config.toPublicSettings(config.defaultConfig()), page: 'live', liveStatus: null, plamoStatus: null, whisperStatus: null };
+  const env = {
+    tk: tkId, t: (k) => k, $: (id) => nodes[id], document: { hidden: false }, state,
+    api: async () => { if (mode === 'fail') throw new Error('down'); return { live: {} }; },
+    formatApiError: (e) => e.code, renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, renderModelsPlamo() {},
+    setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, whisperPollTimer: null,
+  };
+  const src = [...WHISPER_VARS.map(extractVar), ...WHISPER_FNS.map(extractFn), liveRefreshSrc()].join('\n');
+  const names = Object.keys(env);
+  const f = new Function(...names, `${src}\nreturn { refreshLiveStatus };`)(...names.map((k) => env[k]));
+  await f.refreshLiveStatus();
+  assert.equal(state.whisperFailed, true);
+  assert.deepEqual(timers, [30000], '第一次失敗也重試');
+  mode = 'old';
+  await f.refreshLiveStatus();
+  assert.equal(state.whisperFailed, false);
+  assert.deepEqual(timers, [30000], '舊伺服器：不再排');
+  assert.equal(nodes['row-live-whisper-state'].hidden, true);
+  for (const k of ['live.whisperStopping', 'plamo.stopping']) for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+});
+
+test('Codex#2 立即釋放的競態：釋放前送出、釋放後才回來的狀態讀取作廢（不把 stopped 蓋回 releasing）；POST 進行中重畫按鈕也一律灰；PLaMo 的立即釋放同樣', async () => {
+  const nodes = {
+    ...whisperNodes(),
+    'sec-m-plamo': { hidden: true }, 'sec-m-plamo-gl': { hidden: true }, 'm-plamo-state': { textContent: '' },
+    'm-plamo-release': { disabled: false }, 'm-plamo-reload': { hidden: true }, 'm-plamo-missing': { hidden: true }, 'm-plamo-gl-text': { value: '', dataset: {} },
+  };
+  const pending = [];
+  const base = { releaseInMs: null, inUse: false, errorCode: null };
+  const state = { settings: config.toPublicSettings(config.defaultConfig()), page: 'live', liveStatus: null, plamoStatus: null, whisperStatus: { ...base, state: 'releasing', releaseInMs: 9000 } };
+  const env = {
+    tk: tkId, t: (k) => k, msg: (k) => k, $: (id) => nodes[id], document: { hidden: false }, state,
+    api: (m, p) => new Promise((resolve) => { pending.push({ m, p, resolve }); }),
+    formatApiError: (e) => e.code, renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, setStatus() {}, setErrorStatus() {},
+    setTimeout: () => 0, clearTimeout: () => {}, whisperPollTimer: null, plamoPollTimer: null,
+  };
+  const plamoFns = ['lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo'];
+  const src = [...WHISPER_VARS.map(extractVar), extractVar('PLAMO_POLL_MS'), extractVar('PLAMO_IDLE_POLL_MS'), ...WHISPER_FNS.map(extractFn), ...plamoFns.map(extractFn),
+    liveRefreshSrc(), extractAsyncFn('releaseWhisperNow'), extractAsyncFn('releasePlamoNow')].join('\n');
+  const names = Object.keys(env);
+  const f = new Function(...names, `${src}\nreturn { refreshLiveStatus, releaseWhisperNow, releasePlamoNow, renderLiveWhisper, renderModelsPlamo };`)(...names.map((k) => env[k]));
+  const tick = () => new Promise((r) => setImmediate(r));
+  // 語音辨識
+  const stale = f.refreshLiveStatus();                // 釋放前送出的讀取（伺服器回的會是 releasing）
+  const rel = f.releaseWhisperNow();
+  assert.deepEqual(pending.map((x) => `${x.m} ${x.p}`), ['GET /api/status', 'POST /api/whisper/release']);
+  assert.equal(nodes['live-whisper-release'].disabled, true);
+  f.renderLiveWhisper();
+  assert.equal(nodes['live-whisper-release'].disabled, true, 'POST 進行中重畫也灰');
+  pending[1].resolve({ ok: true, whisper: { ...base, state: 'stopped' } });
+  await tick();
+  assert.equal(pending.length, 3, '釋放後重讀');
+  pending[0].resolve({ live: {}, whisper: { ...base, state: 'releasing', releaseInMs: 8000 } });
+  await stale;
+  assert.equal(state.whisperStatus.state, 'stopped', '舊的讀取作廢：不蓋回 releasing');
+  assert.equal(nodes['live-whisper-release'].disabled, true);
+  pending[2].resolve({ live: {}, whisper: { ...base, state: 'stopped' } });
+  await rel;
+  assert.equal(state.whisperStatus.state, 'stopped');
+  assert.equal(nodes['live-whisper-release'].disabled, true);
+  // PLaMo
+  pending.length = 0;
+  state.page = 'models';
+  state.plamoStatus = { ...base, state: 'releasing', releaseInMs: 9000, features: [], serverFound: true, modelFound: true };
+  f.renderModelsPlamo();
+  assert.equal(nodes['m-plamo-release'].disabled, false);
+  const staleP = f.refreshLiveStatus();
+  const relP = f.releasePlamoNow();
+  assert.deepEqual(pending.map((x) => `${x.m} ${x.p}`), ['GET /api/status', 'POST /api/plamo/release']);
+  f.renderModelsPlamo();
+  assert.equal(nodes['m-plamo-release'].disabled, true, 'PLaMo：POST 進行中重畫也灰');
+  pending[1].resolve({ ok: true, plamo: { ...base, state: 'stopped', features: [] } });
+  await tick();
+  pending[0].resolve({ live: {}, plamo: { ...base, state: 'releasing', releaseInMs: 8000, features: [], serverFound: true, modelFound: true } });
+  await staleP;
+  assert.equal(state.plamoStatus.state, 'stopped', 'PLaMo：舊的讀取作廢');
+  assert.equal(nodes['m-plamo-release'].disabled, true);
+  pending[2].resolve({ live: {}, plamo: { ...base, state: 'stopped', features: [], serverFound: true, modelFound: true } });
+  await relP;
+  assert.equal(nodes['m-plamo-release'].disabled, true);
 });

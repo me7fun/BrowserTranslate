@@ -463,6 +463,7 @@ function createWhisperManager({
 
   return {
     events, getStatus, ensureStarted, sendAudio, reset, stop, onConfigChange, close,
+    aliveCount: () => alive.size, // 還沒結束的行程數（含正在收尾的）：設定頁「立即釋放」等它歸零才回報已釋放
     _alive: () => alive.size,
   };
 }

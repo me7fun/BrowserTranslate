@@ -29,7 +29,8 @@
 //   llama-server 載入失敗／崩潰＝這個會話的終止性錯誤（不自動改用 Claude，免得使用者不知情地用掉額度）；
 //   單句翻譯失敗（逾時、空白、截斷，已在 live-plamo.js 不帶上下文重試過）→ 這句顯示原文、記 log，不擋後面的句子。
 // - Whisper 的釋放（修訂 2、4）：以「目前使用它的會話」計數；沒有會話在用時倒數 live.releaseAfterSec 秒（預設 300，0＝立即）後停掉，
-//   倒數期間有會話又用到就取消（廣告、換台馬上重開不必重載）。
+//   倒數期間有會話又用到就取消（廣告、換台馬上重開不必重載）。設定頁可「立即釋放」（releaseWhisperNow：沒有會話在用才停、清掉倒數；
+//   狀態見 whisperStatus，經 /api/status 的 whisper 欄位給設定頁）。
 // - llama-server（快速模式）不歸直播字幕管：行程由 server.js 持有的 plamo-host.js 依「想用 PLaMo 的功能集合」載入／常駐／倒數釋放，
 //   live.js 只借用（翻句子、看狀態）。快速模式的會話開始時 plamoHost.hold('live')、結束時 release('live')（倒數到期時還有會話在用就等它結束），
 //   並在會話開始時叫一次 ensureStarted（崩潰後的重試點之一）。會話開始結束不會載入或停掉它。
@@ -83,6 +84,7 @@ const DEFAULT_LIMITS = Object.freeze({
   maxPollWaitMs: 1500,
   claudeBacklog: 4,                // 待翻上限：claude 忙時連來幾句短句也不會把已排隊的句子擠掉（超過才丟最舊）
   languageLock: LANGUAGE_LOCK_ENABLED, // 測試可覆寫成 true 來驗固定邏輯
+  releaseWaitMs: 5000,             // 設定頁「立即釋放」等 Whisper 行程確認結束的上限（逾時回 stopping）
 });
 
 const ERRORS = Object.freeze({
@@ -175,7 +177,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
   // ---- Whisper 的釋放倒數（修訂 2）：目前只有一個活躍會話，所以「使用者」就是 active（有效時）。----
   // llama-server 不在這裡：由 plamo-host.js 依引擎選擇常駐（會話只 hold／release）
   const releasers = {
-    whisper: { timer: null, wanted: (s) => Boolean(s), stop: (why) => whisper.stop(why), state: () => whisper.getStatus().state },
+    whisper: { timer: null, endsAt: 0, wanted: (s) => Boolean(s), stop: (why) => whisper.stop(why), state: () => whisper.getStatus().state },
   };
   function releaseDelayMs() {
     const sec = store.get().live.releaseAfterSec;
@@ -199,12 +201,50 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       };
       if (ms === 0) { fire(); continue; }
       info(`event=release-armed target=${name} afterMs=${ms}`);
+      r.endsAt = Date.now() + ms;
       r.timer = setTimeout(fire, ms);
       if (r.timer.unref) r.timer.unref();
     }
   }
   function clearReleaseTimers() {
     for (const r of Object.values(releasers)) { clearTimeout(r.timer); r.timer = null; }
+  }
+
+  // 設定頁「直播字幕」分頁的語音辨識狀態列（A62）：{ state, releaseInMs, inUse, errorCode }（欄位同 plamo-host.js 的 status()）。
+  // state：stopped（含管理器自己閒置釋放、倒數還掛著）｜stopping（已要求結束、行程還沒結束＝仍佔顯示卡記憶體）｜error｜
+  //   releasing（沒有會話在用、倒數中；releaseInMs＝剩餘毫秒）｜loading｜loaded
+  const whisperAlive = () => (typeof whisper.aliveCount === 'function' ? whisper.aliveCount() : 0);
+  function whisperStatus() {
+    const w = whisper.getStatus();
+    const r = releasers.whisper;
+    const inUse = Boolean(active && active.valid);
+    const base = { releaseInMs: null, inUse, errorCode: null };
+    if (w.state === 'stopped') return { ...base, state: whisperAlive() > 0 ? 'stopping' : 'stopped' };
+    if (w.state === 'error') return { ...base, state: 'error', errorCode: w.errorCode || null };
+    if (!inUse && r.timer) return { ...base, state: 'releasing', releaseInMs: Math.max(0, r.endsAt - Date.now()) };
+    if (w.state === 'loading') return { ...base, state: 'loading' };
+    return { ...base, state: 'loaded' };
+  }
+
+  // 設定頁的「立即釋放」：沒有會話在用、Whisper 已載入或載入中（倒數中、或已載入但沒會話）才停，並清掉倒數；
+  // 會話在用 → WHISPER_IN_USE；沒載入（stopped／error）→ WHISPER_NOT_LOADED。停掉後下次開直播字幕照常重新載入
+  function releaseWhisperNow() {
+    if (closing) return { ok: false, code: 'SHUTTING_DOWN' };
+    if (active && active.valid) return { ok: false, code: 'WHISPER_IN_USE' };
+    const r = releasers.whisper;
+    const st = r.state();
+    if (st !== 'ready' && st !== 'loading') return { ok: false, code: 'WHISPER_NOT_LOADED' };
+    clearTimeout(r.timer);
+    r.timer = null;
+    info('event=release target=whisper reason=manual');
+    r.stop('manual');
+    return { ok: true };
+  }
+  // 等 Whisper 行程確認結束（最多 ms 毫秒）：結束了回 true；逾時回 false（whisperStatus 這時是 stopping）
+  async function waitWhisperExited(ms = L.releaseWaitMs) {
+    const end = Date.now() + ms;
+    while (whisperAlive() > 0 && Date.now() < end) await new Promise((res) => setTimeout(res, 25));
+    return whisperAlive() === 0;
   }
 
   function publicState(s) {
@@ -617,7 +657,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     await Promise.allSettled([whisper.close(), translator.close()]); // llama-server 由 server.js 的 plamoHost.close() 收
   }
 
-  return { start, chunk, poll, stop, onSettingsChange, status, close, _active: () => active, _stats: () => ({ ...stats }) };
+  return { start, chunk, poll, stop, onSettingsChange, status, whisperStatus, releaseWhisperNow, waitWhisperExited, close, _active: () => active, _stats: () => ({ ...stats }) };
 }
 
 module.exports = {

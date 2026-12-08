@@ -340,3 +340,79 @@ test('Claude 會話行為不變：照樣跑隔離自檢與預熱、不碰 llama-
   s.svc.stop({ sessionId: r.sessionId });
   assert.ok(!s.logs.some((l) => l.includes('target=plamo') || l.includes('event=plamo-')), 'llama-server 本來就停著：不載入、不倒數');
 });
+
+test('語音辨識立即釋放（A62）：whisperStatus 狀態轉換（loaded／loading／releasing＋releaseInMs／stopped／error、inUse）；releaseWhisperNow 會話中 WHISPER_IN_USE、倒數中或已載入沒會話都能放、沒載入 WHISPER_NOT_LOADED；放掉後倒數清掉不再觸發、下次開會話重新載入', async (t) => {
+  const s = setup(t, { engine: 'claude', releaseAfterSec: 1 });
+  // 已載入但沒有會話（也沒倒數）
+  assert.deepEqual(s.svc.whisperStatus(), { state: 'loaded', releaseInMs: null, inUse: false, errorCode: null });
+  // 會話中：不能放
+  const r = await s.started({});
+  assert.deepEqual(s.svc.whisperStatus(), { state: 'loaded', releaseInMs: null, inUse: true, errorCode: null });
+  assert.deepEqual(s.svc.releaseWhisperNow(), { ok: false, code: 'WHISPER_IN_USE' });
+  assert.deepEqual(s.whisper.stops, []);
+  s.whisper.set({ state: 'loading' });
+  assert.equal(s.svc.whisperStatus().state, 'loading');
+  s.whisper.set({ state: 'ready' });
+  // 會話結束 → 倒數中
+  s.svc.stop({ sessionId: r.sessionId });
+  let st = s.svc.whisperStatus();
+  assert.equal(st.state, 'releasing');
+  assert.equal(st.inUse, false);
+  assert.ok(st.releaseInMs > 800 && st.releaseInMs <= 1000, String(st.releaseInMs));
+  assert.deepEqual(s.svc.releaseWhisperNow(), { ok: true });
+  assert.deepEqual(s.whisper.stops, ['manual']);
+  assert.deepEqual(s.svc.whisperStatus(), { state: 'stopped', releaseInMs: null, inUse: false, errorCode: null });
+  assert.ok(s.logs.some((l) => l.includes('event=release target=whisper reason=manual')));
+  assert.deepEqual(s.svc.releaseWhisperNow(), { ok: false, code: 'WHISPER_NOT_LOADED' }, '已停：不動作');
+  await sleep(1200);
+  assert.deepEqual(s.whisper.stops, ['manual'], '倒數已清掉：到期不會再 release');
+  // 下次開會話照常重新載入
+  const before = s.whisper.ensure.length;
+  const r2 = await s.started({});
+  assert.equal(s.whisper.ensure.length, before + 1);
+  assert.equal(s.whisper.getStatus().state, 'loading');
+  // 會話結束時還在載入 → 倒數中（不是 loading）；這時也能放
+  s.svc.stop({ sessionId: r2.sessionId });
+  assert.equal(s.svc.whisperStatus().state, 'releasing');
+  // 管理器自己閒置釋放（stopped）時倒數還掛著 → 照實回 stopped
+  s.whisper.set({ state: 'stopped' });
+  assert.equal(s.svc.whisperStatus().state, 'stopped');
+  // error：回錯誤代碼、不能放
+  s.whisper.set({ state: 'error', errorCode: 'WHISPER_UNAVAILABLE' });
+  assert.deepEqual(s.svc.whisperStatus(), { state: 'error', releaseInMs: null, inUse: false, errorCode: 'WHISPER_UNAVAILABLE' });
+  assert.deepEqual(s.svc.releaseWhisperNow(), { ok: false, code: 'WHISPER_NOT_LOADED' });
+  // 已載入、沒有會話也沒在倒數（例如崩潰自動重啟後）→ 也能放
+  s.whisper.set({ state: 'ready', errorCode: null });
+  await sleep(1100); // 讓還掛著的倒數走完（stop('release')）
+  s.whisper.set({ state: 'ready' });
+  const n = s.whisper.stops.length;
+  assert.equal(s.svc.whisperStatus().state, 'loaded');
+  assert.deepEqual(s.svc.releaseWhisperNow(), { ok: true });
+  assert.equal(s.whisper.stops.length, n + 1);
+});
+
+test('Codex#3 立即釋放要等行程確認結束：state 已 stopped 但行程還在 → stopping；waitWhisperExited／host.waitStopped 等到行程結束回 true、逾時回 false', async (t) => {
+  const s = setup(t, { engine: 'claude', releaseAfterSec: 600 });
+  let wAlive = 1;
+  s.whisper.aliveCount = () => wAlive;
+  assert.deepEqual(s.svc.releaseWhisperNow(), { ok: true });
+  assert.equal(s.svc.whisperStatus().state, 'stopping', '要求結束了但行程還在');
+  assert.equal(await s.svc.waitWhisperExited(60), false, '逾時');
+  setTimeout(() => { wAlive = 0; }, 30);
+  assert.equal(await s.svc.waitWhisperExited(1000), true);
+  assert.equal(s.svc.whisperStatus().state, 'stopped');
+  // PLaMo：同一個規則
+  let pAlive = 0;
+  s.plamo.stats = () => ({ spawns: 1, alive: pAlive });
+  s.switchEngine('plamo');
+  await sleep(0);
+  s.switchEngine('claude');
+  assert.equal(s.host.status().state, 'releasing');
+  pAlive = 1;
+  assert.deepEqual(s.host.releaseNow(), { ok: true });
+  assert.equal(s.host.status().state, 'stopping');
+  assert.equal(await s.host.waitStopped(60), false);
+  setTimeout(() => { pAlive = 0; }, 30);
+  assert.equal(await s.host.waitStopped(1000), true);
+  assert.equal(s.host.status().state, 'stopped');
+});

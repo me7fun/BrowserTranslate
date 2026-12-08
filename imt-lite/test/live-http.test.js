@@ -449,7 +449,7 @@ test('立即釋放（HTTP）：/api/status 帶 plamo 狀態（loaded／releasing
   r = await release();
   assert.equal(r.status, 200, r.text);
   assert.equal(r.json.plamo.state, 'stopped');
-  await until(() => s.srv.children.size === 0, 'llama-server 停掉');
+  assert.equal(s.srv.children.size, 0, 'Codex#3：回應前 llama-server 已確認結束');
   assert.equal((await status()).state, 'stopped');
   // 已停：409
   r = await release();
@@ -458,6 +458,69 @@ test('立即釋放（HTTP）：/api/status 帶 plamo 狀態（loaded／releasing
 // 假 llama-server 的啟動紀錄（FAKE_LLAMA_LOG）→ pid 清單；測試結束時把還活著的殺掉（只殺自己啟動的）
 const llamaPids = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.kind === 'launch').map((r) => r.pid) : []);
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('語音辨識立即釋放（HTTP）：/api/status 帶 whisper 狀態（stopped／loaded＋inUse／releasing＋releaseInMs）；POST /api/whisper/release 會話中 409 WHISPER_IN_USE、倒數中 200 並停掉 worker、沒載入 409 WHISPER_NOT_LOADED；沒通行碼／錯通行碼 401、非 JSON 415、GET 405；放掉後再開直播字幕重新 spawn', async (t) => {
+  const s = await startServer(t, { settings: { live: { releaseAfterSec: 600 } } });
+  const status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json.whisper;
+  const release = (headers = s.auth()) => s.req({ method: 'POST', path: '/api/whisper/release', headers, body: {} });
+  const launches = () => s.whisperRows().filter((r) => r.kind === 'launch');
+  assert.deepEqual(await status(), { state: 'stopped', releaseInMs: null, inUse: false, errorCode: null });
+  let r = await release();
+  assert.deepEqual([r.status, r.json.error.code], [409, 'WHISPER_NOT_LOADED']);
+  // 會話中：409、不動作
+  const id = (await s.start()).json.sessionId;
+  await s.waitReady(id);
+  assert.deepEqual(await status(), { state: 'loaded', releaseInMs: null, inUse: true, errorCode: null });
+  r = await release();
+  assert.deepEqual([r.status, r.json.error.code], [409, 'WHISPER_IN_USE']);
+  assert.equal(launches().length, 1);
+  const pid = launches()[0].pid;
+  assert.ok(pidAlive(pid));
+  // 通行碼與內容型別
+  assert.equal((await release({})).status, 401);
+  assert.equal((await release({ 'X-Token': 'wrong' })).status, 401);
+  assert.equal((await s.req({ method: 'POST', path: '/api/whisper/release', headers: s.auth({ 'Content-Type': 'text/plain' }), body: '{}' })).status, 415);
+  assert.equal((await s.req({ path: '/api/whisper/release', headers: s.auth() })).status, 405);
+  // 會話結束 → 倒數 600 秒 → 立即釋放
+  await s.stop(id);
+  const st = await status();
+  assert.equal(st.state, 'releasing');
+  assert.ok(st.releaseInMs > 590000 && st.releaseInMs <= 600000, String(st.releaseInMs));
+  r = await release();
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json.whisper, { state: 'stopped', releaseInMs: null, inUse: false, errorCode: null });
+  assert.equal(pidAlive(pid), false, 'Codex#3：回應前 worker 已確認結束（不是只送出結束要求）');
+  assert.equal((await status()).state, 'stopped');
+  assert.ok(s.logs.some((l) => l.includes('event=release target=whisper reason=manual')));
+  r = await release();
+  assert.deepEqual([r.status, r.json.error.code], [409, 'WHISPER_NOT_LOADED']);
+  // 再開直播字幕：重新 spawn
+  const id2 = (await s.start()).json.sessionId;
+  await s.waitReady(id2);
+  assert.equal(launches().length, 2, '重新載入');
+  assert.equal((await status()).state, 'loaded');
+});
+
+test('Codex#3 語音辨識立即釋放：worker 在等待上限內沒結束 → 回 200 state:stopping（仍在釋放中）；寬限到期殺掉後狀態變 stopped', async (t) => {
+  const s = await startServer(t, {
+    settings: { live: { releaseAfterSec: 600 } }, env: { FAKE_WHISPER_IGNORE_SHUTDOWN: '1' },
+    liveLimits: { whisper: { shutdownGraceMs: 1500 }, session: { releaseWaitMs: 200 } },
+  });
+  const status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json.whisper;
+  const id = (await s.start()).json.sessionId;
+  await s.waitReady(id);
+  const pid = s.whisperRows().find((r) => r.kind === 'launch').pid;
+  await s.stop(id);
+  const t0 = Date.now();
+  const r = await s.req({ method: 'POST', path: '/api/whisper/release', headers: s.auth(), body: {} });
+  assert.equal(r.status, 200, r.text);
+  assert.ok(Date.now() - t0 >= 150, '有等一下才回');
+  assert.equal(r.json.whisper.state, 'stopping');
+  assert.ok(pidAlive(pid));
+  assert.equal((await status()).state, 'stopping');
+  await until(async () => (await status()).state === 'stopped', '寬限到期殺掉後 stopped', 8000);
+  assert.equal(pidAlive(pid), false);
+});
 
 test('Codex#2 設定已是 plamo、HTTP 埠被占用 → createServer 失敗，而且沒有啟動任何 llama-server（監聽成功後才啟動 PLaMo）', async (t) => {
   const net = require('node:net');
