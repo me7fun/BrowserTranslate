@@ -124,7 +124,7 @@ def font_path_for(lang, text, bold):
     return None
 
 
-def get_font(path, size):
+def raw_font(path, size):
     size = max(1, int(round(size)))
     k = (path, size)
     f = _font_cache.get(k)
@@ -134,6 +134,119 @@ def get_font(path, size):
             f = ImageFont.load_default(size=size)
         else:
             f = ImageFont.truetype(path, size, index=0)
+        _font_cache[k] = f
+    return f
+
+
+# 主字型缺字時依序找的字型（例如微軟正黑沒有 ♪）；全都沒有就換成相近的字，再沒有就畫「〓」（不畫豆腐方框）。
+# 整段譯文都畫不出來時，那一塊保留原文不擦（見 layout_blocks）
+MISSING_MARK = '〓'
+GLYPH_FALLBACKS = ('YuGothM.ttc', 'seguisym.ttf', 'msjh.ttc', 'msyh.ttc', 'malgun.ttf', 'segoeui.ttf', 'seguiemj.ttf')
+# 有意義的替代（畫得出來就算這個字畫得出來）；不在表裡、或替代也畫不出來的才用「〓」佔位
+GLYPH_SUBSTITUTES = {'～': '~', '〜': '~', '‥': '..', '…': '...', '★': '*', '☆': '*', '♪': '*', '♫': '*', '♥': '*', '♡': '*'}
+stats_glyph = {'fallback': 0, 'missing': 0, 'substituted': 0}
+
+
+def glyph_plan(font, ch):
+    """一個字怎麼畫：('font', 字型)｜('sub', 替代字串)｜('missing', None)。font 要有 font_for(ch)。"""
+    f = font.font_for(ch)
+    if f is not None:
+        return 'font', f
+    sub = GLYPH_SUBSTITUTES.get(ch)
+    if sub and all(font.font_for(c) is not None for c in sub):
+        return 'sub', sub
+    return 'missing', None
+
+
+def renderability(text, font):
+    """整段譯文畫不畫得出來：'full'（每個字都有字型或有意義的替代）｜'partial'（有字要用〓佔位）｜
+    'none'（一個字都畫不出來；只靠〓佔位不算畫得出來）。空白不算。"""
+    kinds = [glyph_plan(font, c)[0] for c in text if not c.isspace()]
+    if not kinds:
+        return 'none'
+    missing = kinds.count('missing')
+    if missing == len(kinds):
+        return 'none'
+    return 'partial' if missing else 'full'
+
+
+class TextFont:
+    """主字型＋逐字退回的字型組。介面和 PIL 字型相近（size、getlength），畫字用 draw()。"""
+
+    def __init__(self, path, size):
+        self.path = path
+        self.primary = raw_font(path, size)
+        self.size = self.primary.size
+        self._chain = None
+
+    def chain(self):
+        if self._chain is None:
+            self._chain = []
+            for name in GLYPH_FALLBACKS:
+                p = os.path.join(FONT_DIR, name)
+                if p != self.path and os.path.isfile(p):
+                    try:
+                        self._chain.append(raw_font(p, self.size))
+                    except Exception:
+                        pass
+        return self._chain
+
+    def font_for(self, ch):
+        if ch.isspace() or has_glyph(self.primary, ch):
+            return self.primary
+        for f in self.chain():
+            if has_glyph(f, ch):
+                return f
+        return None
+
+    def has(self, ch):
+        return self.font_for(ch) is not None
+
+    def runs(self, text, count=False):
+        """[(字型, 字串)]：同一字型的連續字併成一段；沒有任何字型有的字換成有意義的替代字，
+        再不行用「〓」標出缺字（不留空、不畫豆腐）。"""
+        out = []
+        for ch in text:
+            kind, v = glyph_plan(self, ch)
+            if kind == 'font':
+                if count and v is not self.primary:
+                    stats_glyph['fallback'] += 1
+                out.append((v, ch))
+                continue
+            if count:
+                stats_glyph['substituted' if kind == 'sub' else 'missing'] += 1
+            for c2 in (v if kind == 'sub' else MISSING_MARK):
+                f2 = self.font_for(c2)
+                if f2 is not None:
+                    out.append((f2, c2))
+        merged = []
+        for f, s in out:
+            if merged and merged[-1][0] is f:
+                merged[-1] = (f, merged[-1][1] + s)
+            else:
+                merged.append((f, s))
+        return merged
+
+    def getlength(self, text):
+        return sum(f.getlength(s) for f, s in self.runs(text))
+
+    def draw(self, d, xy, text, anchor='lm', count=True, **kw):
+        x, y = xy
+        runs = self.runs(text, count=count)
+        if anchor == 'mm':   # 直排的單一個字
+            for f, s in runs:
+                d.text((x, y), s, font=f, anchor='mm', **kw)
+            return
+        for f, s in runs:
+            d.text((x, y), s, font=f, anchor='lm', **kw)
+            x += f.getlength(s)
+
+
+def get_font(path, size):
+    k = ('text', path, max(1, int(round(size))))
+    f = _font_cache.get(k)
+    if f is None:
+        f = TextFont(path, size)
         _font_cache[k] = f
     return f
 
@@ -411,31 +524,151 @@ def snap_to_badge(rgb, box, W, H):
     return [int(cx + wx1), int(cy + wy1), int(cx + cw + wx1), int(cy + ch + wy1)]
 
 
-def shape_mask(rgb, rect, bg, box):
-    """rect 範圍內屬於「跨出 rect 的大塊實心圖形」的像素（布林陣列，形狀同 rect）。
-    判斷：不是底色的連通區，框外延伸 3px 以上、面積夠大（框短邊平方的一半以上）、實心（佔外框 45% 以上）——
-    文字筆畫細、面積小，不會被當成圖形。"""
+def object_mask(rgb, rect, bg, unit, detail=False):
+    """rect 範圍內屬於「跨出 rect 的實心物體」（商品照片、背景裝飾色塊）的像素（布林陣列，形狀同 rect）。
+    做法：不是底色的像素做開運算（核比筆畫粗：約 0.35 行高、至少 5px），細的筆畫消失、實心的物體留下；
+    留下的連通區只要跨出 rect 2px 以上就是物體（字被擦除區整個包住、不會跨出去）。再補回 1px 的邊緣。
+    黏在物體上的筆畫因為細，開運算後不屬於物體，照樣會被擦掉。
+    detail＝True 時另回 (整個搜尋範圍的物體、開運算後的實心部分、搜尋範圍左上角)，給 object_parts 判斷區域用。"""
     H, W = rgb.shape[:2]
     x1, y1, x2, y2 = rect
-    wx1, wy1, wx2, wy2 = max(0, x1 - 6), max(0, y1 - 6), min(W, x2 + 6), min(H, y2 + 6)
+    pad = 8
+    wx1, wy1, wx2, wy2 = max(0, x1 - pad), max(0, y1 - pad), min(W, x2 + pad), min(H, y2 + pad)
     win = rgb[wy1:wy2, wx1:wx2].astype(np.float32)
     nonbg = (np.abs(win - bg).sum(axis=2) > TEXT_DIFF * 0.75).astype(np.uint8)
     keep = np.zeros((y2 - y1, x2 - x1), bool)
+    none = (keep, None) if detail else keep
     if not nonbg.any():
-        return keep
-    n, labels, st, _ = cv2.connectedComponentsWithStats(nonbg, connectivity=8)
-    short = min(box[2] - box[0], box[3] - box[1])
-    min_area = max(150, 0.5 * short * short)
+        return none
+    k = max(5, int(round(0.35 * unit)) | 1)
+    opened = cv2.morphologyEx(nonbg, cv2.MORPH_OPEN, np.ones((k, k), np.uint8))
+    if not opened.any():
+        return none
+    n, labels, st, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
     rx1, ry1, rx2, ry2 = x1 - wx1, y1 - wy1, x2 - wx1, y2 - wy1
-    good = []
-    for k in range(1, n):
-        cx, cy, cw, ch, area = st[k]
-        out_by = max(rx1 - cx, ry1 - cy, (cx + cw) - rx2, (cy + ch) - ry2)
-        if out_by >= 3 and area >= min_area and area >= 0.45 * cw * ch:
-            good.append(k)
-    if good:
-        keep = np.isin(labels[ry1:ry2, rx1:rx2], good)
-    return keep
+    good = [c for c in range(1, n)
+            if max(rx1 - st[c][0], ry1 - st[c][1], st[c][0] + st[c][2] - rx2, st[c][1] + st[c][3] - ry2) >= 2]
+    if not good:
+        return none
+    solid = np.isin(labels, good)
+    obj = (cv2.dilate(solid.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1) > 0) & (nonbg > 0)
+    if detail:
+        return obj[ry1:ry2, rx1:rx2], (obj, solid, (wx1, wy1))
+    return obj[ry1:ry2, rx1:rx2]
+
+
+def aligned_with_text(on, off, need, direction):
+    """區域上的深色像素（on）是不是原文筆畫的證據：大半落在區域外的框內原文（off）同樣有筆畫的那幾列
+    （橫排看列、直排看欄）——也就是和原文同一行、在原文的行高範圍裡。物件自己的花紋、細節在原文行的上面或
+    下面（照片在字的上方伸進框裡），對不上。"""
+    if direction == 'v':
+        on, off = on.T, off.T
+    rows_off = off.any(axis=1)
+    aligned = int((on & rows_off[:, None]).sum())
+    return aligned >= need and aligned >= 0.5 * int(on.sum())
+
+
+def object_parts(rgb, rect, bg, fg, unit, box, direction='h'):
+    """把 rect 範圍內擦除時要保留的實心物體（object_mask）分成兩種，回 (obj, deco, strokes)：
+    deco＝「裝飾」：以整塊區域判斷，三件都要成立——①那塊實心區域從框裡連到框外一大片（實心部分伸出原框 4px 以上，
+    不是只有邊上幾個像素）②框裡的原文筆畫疊在它上面：筆畫落在區域實心部分往內縮 2px 的範圍裡，
+    緊貼在區域邊上、或只疊到邊上一兩 px 的筆畫不算 ③區域本身是比字淡的中間色（大半不是字色，筆畫以外的
+    主色介於底色和字色之間；整塊區域的主色，不是逐像素的顏色——只用來再縮小例外）④區域上的筆畫和區域外的
+    原文在同一行（見 aligned_with_text）。四件都成立才算。
+    例如背景的花瓣；原文旁邊的照片、商品（字在它旁邊、就算貼得很近）不論深淺都不是，伸進框裡的深色商品也不是。
+    strokes＝疊在裝飾上的原文筆畫（裝飾裡的深色像素外加 1px）：要擦掉、用周圍的裝飾顏色補回。"""
+    obj, det = object_mask(rgb, rect, bg, unit, detail=True)
+    deco = np.zeros(obj.shape, bool)
+    if det is None or not obj.any():
+        return obj, deco, deco.copy()
+    obj_w, solid_w, (wx1, wy1) = det
+    hh, ww = obj_w.shape
+    px = rgb[wy1:wy1 + hh, wx1:wx1 + ww].astype(np.float32)
+    _, _, core = classify(px.reshape(-1, 3), bg, fg, with_core=True)
+    core = core.reshape(obj_w.shape)
+    bx1, by1, bx2, by2 = box[0] - wx1, box[1] - wy1, box[2] - wx1, box[3] - wy1
+    inbox = np.zeros(obj_w.shape, bool)
+    inbox[max(0, by1):max(0, by2), max(0, bx1):max(0, bx2)] = True
+    text_core = core & inbox
+    need = max(8, int(0.02 * int(text_core.sum())))
+    v = fg - bg
+    v2 = max(float(v @ v), 1.0)
+    deco_w = np.zeros(obj_w.shape, bool)
+    n, labels = cv2.connectedComponents(obj_w.astype(np.uint8), connectivity=8)
+    for c in range(1, n):
+        comp = labels == c
+        sb = bbox_of(comp & solid_w)
+        if sb is None or max(bx1 - sb[0], by1 - sb[1], sb[2] - bx2, sb[3] - by2) < 4:
+            continue   # ① 沒有一大片在框外
+        inner = cv2.erode((comp & solid_w).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0   # 往內縮 2px
+        on = inner & text_core
+        if int(on.sum()) < need:
+            continue   # ② 框裡的筆畫不在它上面（只貼在旁邊，或只疊到邊上一兩 px）
+        if not aligned_with_text(on, text_core & ~comp, need, direction):
+            continue   # ④ 區域上的深色像素和區域外的原文不在同一行：是物件自己的花紋、細節
+        rest = comp & ~core
+        if int(rest.sum()) <= 0.5 * int(comp.sum()):
+            continue   # ③ 大半是字色：是深色的物件，不是淡的裝飾
+        # ③ 整塊區域（筆畫以外）的主色介於底色和字色之間（比字淡）：深色的商品、照片（例如領帶、包包的下緣）
+        #    就算框裡有和字色相近的像素，也不是「原文疊在上面的裝飾」
+        tm = float((np.median(px[rest], axis=0) - bg) @ v) / v2
+        if not 0.1 <= tm <= 0.65:
+            continue
+        deco_w |= comp
+    strokes_w = (cv2.dilate((core & deco_w).astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1) > 0) & deco_w
+    x1, y1, x2, y2 = rect
+    ry1, rx1 = y1 - wy1, x1 - wx1
+    crop = (slice(ry1, ry1 + (y2 - y1)), slice(rx1, rx1 + (x2 - x1)))
+    return obj, deco_w[crop], strokes_w[crop]
+
+
+def blocking_mask(rgb, rect, bg, fg, unit, box, direction='h'):
+    """擦除時保留、而且譯文不能寫上去的像素：保留物件裡不是「裝飾」的部分（見 object_parts）。"""
+    obj, deco, _ = object_parts(rgb, rect, bg, fg, unit, box, direction)
+    return obj & ~deco
+
+
+def logo_like(rgb, E, box, bg, fg, unit, direction):
+    """框裡的字主要是粗大、深色的實心字形（標誌字、logo），而且有這種字形沿著文字方向跨出擦除區 → True。
+    一般文字筆畫細（開運算後消失）；商品照片多半從上下（垂直於文字方向）伸進來、不算跨出。"""
+    H, W = rgb.shape[:2]
+    x1, y1, x2, y2 = E
+    pad = 8
+    wx1, wy1, wx2, wy2 = max(0, x1 - pad), max(0, y1 - pad), min(W, x2 + pad), min(H, y2 + pad)
+    win = rgb[wy1:wy2, wx1:wx2].astype(np.float32)
+    _, _, core = classify(win.reshape(-1, 3), bg, fg, with_core=True)
+    core = core.reshape(win.shape[:2]).astype(np.uint8)
+    k = max(5, int(round(0.25 * unit)) | 1)
+    opened = cv2.morphologyEx(core, cv2.MORPH_OPEN, np.ones((k, k), np.uint8))
+    if not opened.any():
+        return False
+    n, labels, st, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
+    rx1, ry1, rx2, ry2 = x1 - wx1, y1 - wy1, x2 - wx1, y2 - wy1
+    letters = []   # 粗字形；從上下（垂直於文字方向）一路伸到搜尋範圍邊上的是照片、商品，不算
+    crossing = False
+    hh, ww = opened.shape
+    bx1, by1, bx2, by2 = box[0] - wx1, box[1] - wy1, box[2] - wx1, box[3] - wy1
+    ink = core[by1:by2, bx1:bx2] > 0
+    # 「同一個字形」用沒做開運算的筆畫算連通（開運算會把跨在框邊上的字切成幾塊）
+    n_raw, raw_labels = cv2.connectedComponents(core, connectivity=8)
+    in_box_raw = set(np.unique(raw_labels[by1:by2, bx1:bx2][ink]).tolist()) - {0}
+    for c in range(1, n):
+        cx, cy, cw, ch = st[c][0], st[c][1], st[c][2], st[c][3]
+        along = max(rx1 - cx, cx + cw - rx2) if direction == 'h' else max(ry1 - cy, cy + ch - ry2)
+        photo = (cy == 0 or cy + ch >= hh) if direction == 'h' else (cx == 0 or cx + cw >= ww)
+        if photo:
+            continue
+        letters.append(c)
+        # 跨出去的必須和框裡的原文筆畫是同一個字形（連在一起）；旁邊另一條深色裝飾條跨出去不算
+        if along >= 2:
+            raw_ids = set(np.unique(raw_labels[labels == c]).tolist()) - {0}
+            if raw_ids & in_box_raw:
+                crossing = True
+    if not crossing:
+        return False
+    # 框裡的深色筆畫有一半以上是這種粗字形（開運算後還在）
+    thick = np.isin(labels[by1:by2, bx1:bx2], letters)   # 只算框內
+    return int(ink.sum()) > 0 and float((thick & ink).sum()) / float(ink.sum()) >= 0.5
 
 
 def border_share(inside, bg, width=2):
@@ -481,25 +714,29 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None):
     碰到別塊的文字區、圖邊、長到上限、或連續 gap_limit 列沒有筆畫（退回到最後有筆畫的位置外 2px）。
     碰不碰別塊只看這一列落在「原框（加上已經長出去的部分）」橫跨範圍的那一段：外擴的邊角碰到斜對角的鄰塊不算，
     不然下方／上方有鄰塊時連左右都長不出去（外擴邊角實際擦除時另外避開別塊的文字區，見 paint）。
-    回 (E, 長了幾邊)。"""
+    看筆畫、照片也只看這一段（外擴邊角碰到旁邊的照片不會擋住沿著字長出去）。
+    回 (E, 長了幾邊, cut)：cut[s]＝那一邊緊接著筆畫碰到深色的實心字（標誌字），字沒擦完。"""
     E = list(E)
     start = list(E)
     last_ink = list(E)
     cbox = list(box) if box is not None else list(E)
     gap = [0, 0, 0, 0]
     active = [True, True, True, True]
+    cut = [False, False, False, False]
     grown_sides = 0
 
-    def blocked(strip, s):
+    def core_strip(strip, s):
         x1, y1, x2, y2 = last_ink   # 已經確定長出去（有筆畫）的範圍；空白處試探性長出去的不算
         if s in (0, 2):   # 左右：只看原框（含已往上下長出去的部分）的高度範圍
             lo = y1 if y1 < start[1] else cbox[1]
             hi = y2 if y2 > start[3] else cbox[3]
-            probe = [strip[0], lo, strip[2], hi]
-        else:
-            lo = x1 if x1 < start[0] else cbox[0]
-            hi = x2 if x2 > start[2] else cbox[2]
-            probe = [lo, strip[1], hi, strip[3]]
+            return [strip[0], lo, strip[2], hi]
+        lo = x1 if x1 < start[0] else cbox[0]
+        hi = x2 if x2 > start[2] else cbox[2]
+        return [lo, strip[1], hi, strip[3]]
+
+    def blocked(strip, s):
+        probe = core_strip(strip, s)
         return any(intersects(probe, g) for g in guard)
 
     while any(active):
@@ -516,14 +753,25 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None):
             else:
                 strip = [x1, y2, x2, y2 + 1]
             dist = abs(E[s] - start[s])
-            if (strip[0] < 0 or strip[1] < 0 or strip[2] > W or strip[3] > H or dist >= max_grow[s]
-                    or blocked(strip, s)):
+            if strip[0] < 0 or strip[1] < 0 or strip[2] > W or strip[3] > H or blocked(strip, s):
                 active[s] = False
                 continue
-            px = rgb[strip[1]:strip[3], strip[0]:strip[2]].reshape(-1, 3).astype(np.float32)
-            glyph, foreign, core = classify(px, bg, fg, with_core=True)
-            if int(foreign.sum()) > max(2, 0.04 * len(px)) or float(glyph.mean()) > 0.65:
+            if dist >= max_grow[s]:
                 active[s] = False
+                continue
+            c = core_strip(strip, s)
+            px = rgb[c[1]:c[3], c[0]:c[2]].reshape(-1, 3).astype(np.float32)
+            glyph, foreign, core = classify(px, bg, fg, with_core=True)
+            if int(foreign.sum()) > max(2, 0.04 * len(px)):
+                active[s] = False
+                continue
+            full = rgb[strip[1]:strip[3], strip[0]:strip[2]].reshape(-1, 3).astype(np.float32)
+            g_full, _, c_full = classify(full, bg, fg, with_core=True)
+            if float(g_full.mean()) > 0.65:   # 連外擴的邊角都算進去，整列幾乎都不是底色：大塊實心的圖形或標誌字
+                active[s] = False
+                # 緊接著筆畫、而且大半是字色（深的實心字，例如標誌字）才算字沒擦完；
+                # 中間色的色塊（背景裝飾）或隔了空白才碰到的是旁邊的東西
+                cut[s] = gap[s] == 0 and float(c_full.mean()) > 0.5
                 continue
             E[s] += -1 if s < 2 else 1
             if int(core.sum()) > 0:
@@ -547,7 +795,7 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None):
             if strip[0] < 0 or strip[1] < 0 or strip[2] > W or strip[3] > H or blocked(strip, s):
                 break
             E[s] += -1 if s < 2 else 1
-    return clamp_rect(E, W, H), grown_sides
+    return clamp_rect(E, W, H), grown_sides, cut
 
 
 def bbox_of(mask):
@@ -657,7 +905,7 @@ def plan_blocks(rgb, alpha, blocks, W, H):
             along, across = max(4, int(round(2.5 * unit))), max(3, int(round(0.3 * unit)))
             mg = [along, across, along, across] if p['block']['dir'] == 'h' else [across, along, across, along]
             others = [q['box'] for q in plans if q is not p]   # 不長進別塊的原框
-            E, _ = grow_erase(rgb, box, p['bg'], p['fg'], others, W, H, mg, max(3, int(round(0.6 * unit))), box)
+            E, _, _ = grow_erase(rgb, box, p['bg'], p['fg'], others, W, H, mg, max(3, int(round(0.6 * unit))), box)
             p['T'] = clamp_rect([min(box[0], E[0]), min(box[1], E[1]), max(box[2], E[2]), max(box[3], E[3])], W, H)
     for i, p in enumerate(plans):
         if p['skip']:
@@ -672,23 +920,65 @@ def plan_blocks(rgb, alpha, blocks, W, H):
             bands = p['bands']
             seen = min(n_lines, bands) if bands else n_lines
             unit = (bw if b['dir'] == 'v' else bh) / seen   # 一行（直排一欄）有多高：用框裡實際看到的行數算
+            p['unit'] = unit
             gap_limit = max(3, int(round(0.6 * unit)))
             P = p['P']
+            if logo_like(rgb, P, box, p['bg'], p['fg'], unit, b['dir']):
+                # 標誌字（粗大的實心字形、沿著文字方向跨出框外）：擦不乾淨也不該換掉，保留原圖並保護起來
+                p['skip'] = True
+                p['T'] = list(P)
+                continue
             # 沿著文字方向最多長 2.5 個字（框太窄的殘字）；垂直方向最多 0.3 行（只補被切到的筆畫），
             # 不會把框旁邊另一行沒被翻譯的字（例如本來就是目標語言）一起擦掉——
             # 只有原文的行數比框裡看到的多（框漏了幾行）時，才放寬到漏掉的行數
-            along = max(4, int(round(2.5 * unit)), int(round(0.3 * (bw if b['dir'] == 'h' else bh))))   # 長的一行可長到框長的 30%
+            along = max(4, int(round(2.5 * unit)), int(round(0.6 * (bw if b['dir'] == 'h' else bh))))   # 長的一行可長到框長的 60%
             across = max(3, int(round(0.3 * unit)))
             if bands and n_lines > bands:
                 across = max(across, int(round((n_lines - bands + 0.5) * unit)))
             max_grow = [along, across, along, across] if b['dir'] == 'h' else [across, along, across, along]
-            E, grown = grow_erase(rgb, P, p['bg'], p['fg'], guard, W, H, max_grow, gap_limit, box)
+            # 筆畫碰到框的上／下緣（直排是左／右緣）：那一行被框切到，垂直方向那一邊放寬到一行
+            m = p['mask']
+            if m.size:
+                edges = (m[0, :].any(), m[-1, :].any()) if b['dir'] == 'h' else (m[:, 0].any(), m[:, -1].any())
+                lo_s, hi_s = (1, 3) if b['dir'] == 'h' else (0, 2)
+                if edges[0]:
+                    max_grow[lo_s] = max(max_grow[lo_s], int(round(unit)))
+                if edges[1]:
+                    max_grow[hi_s] = max(max_grow[hi_s], int(round(unit)))
+            E, grown, cut = grow_erase(rgb, P, p['bg'], p['fg'], guard, W, H, max_grow, gap_limit, box)
+            along_sides = (0, 2) if b['dir'] == 'h' else (1, 3)
+            if any(cut[s] for s in along_sides):
+                # 沿著文字方向緊接著是擦不掉的深色實心字（標誌字）：寫上去只會和殘塊疊在一起，
+                # 這塊保留原圖；它的筆畫範圍當成跳過的塊保護起來
+                p['skip'] = True
+                p['T'] = clamp_rect([min(box[0], E[0]), min(box[1], E[1]), max(box[2], E[2]), max(box[3], E[3])], W, H)
+                continue
             p['E'], p['grown'] = E, grown
             T = [E[0] + 2 if E[0] < P[0] else T[0], E[1] + 2 if E[1] < P[1] else T[1],
                  E[2] - 2 if E[2] > P[2] else T[2], E[3] - 2 if E[3] > P[3] else T[3]]
+            T = trim_objects(rgb, clamp_rect(T, W, H), p['bg'], p['fg'], unit, box, b['dir'])
         T = trim_against(T, [q['T'] for j, q in enumerate(plans) if j != i and q['skip']])
         p['T'] = clamp_rect(T, W, H)
     return plans
+
+
+def trim_objects(rgb, T, bg, fg, unit, box, direction='h'):
+    """文字區的邊緣有伸進來的實心物體（照片一角）時，從那一邊縮回來，譯文不寫到照片上（每邊最多縮到剩一半）。
+    原文本來就疊在上面的裝飾不算（見 blocking_mask）。"""
+    obj = blocking_mask(rgb, T, bg, fg, unit, box, direction)
+    if not obj.any():
+        return T
+    x1, y1, x2, y2 = T
+    t, b, l, r = 0, obj.shape[0], 0, obj.shape[1]
+    while t < b - 1 and t < obj.shape[0] // 2 and obj[t, l:r].mean() > 0.15:
+        t += 1
+    while b - 1 > t and obj.shape[0] - b < obj.shape[0] // 2 and obj[b - 1, l:r].mean() > 0.15:
+        b -= 1
+    while l < r - 1 and l < obj.shape[1] // 2 and obj[t:b, l].mean() > 0.15:
+        l += 1
+    while r - 1 > l and obj.shape[1] - r < obj.shape[1] // 2 and obj[t:b, r - 1].mean() > 0.15:
+        r -= 1
+    return [x1 + l, y1 + t, x1 + r, y1 + b]
 
 
 def trim_against(T, others):
@@ -799,10 +1089,20 @@ def expand_down_up(T, need_h, occupied, W, H, max_h, row_ok=None):
 
 
 def clean_row_checker(rgb, p):
-    """單色底擴框只長進乾淨的列（幾乎全是底色：不蓋到照片，也不蓋到不在任何一塊裡的字）。"""
+    """單色底擴框只長進乾淨的列（幾乎全是底色：不蓋到照片，也不蓋到不在任何一塊裡的字）；
+    自己擦除區裡的列，只要預定文字寬度內沒有擦除時會保留的照片就算乾淨。"""
     x1, x2 = p['T'][0], p['T'][2]
+    E = p['E']
+    keep = []   # 擦除時會保留的實心物體（照片），只在需要時算一次
 
     def ok(y):
+        if E[1] <= y < E[3]:
+            # 自己的擦除區：殘筆畫會被擦掉、不算佔用，但擦除時保留的照片仍是佔用
+            if not keep:
+                keep.append(blocking_mask(rgb, E, p['bg'], p['fg'], p.get('unit') or max(1, p['box'][3] - p['box'][1]), p['box'],
+                                          p['block']['dir']))
+            row = keep[0][y - E[1], max(0, x1 - E[0]):max(0, x2 - E[0])]
+            return int(row.sum()) <= max(2, 0.02 * len(row))
         px = rgb[y, x1:x2].astype(np.float32)
         return int((np.abs(px - p['bg']).sum(axis=1) > TEXT_DIFF * 0.75).sum()) <= max(2, 0.02 * len(px))
     return ok
@@ -829,6 +1129,14 @@ def layout_blocks(rgb, plans, lang, W, H, stats):
             bold = density > 0.36 and line_px >= 18
         fpath = font_path_for(lang, text, bold)
         p['fpath'] = fpath
+        # 擦掉原文之前先確認譯文畫得出來：一個字都畫不出（例如罕見漢字的人名）→ 保留原文不擦；
+        # 部分缺字 → 缺的字畫「〓」，stats 記一筆部分渲染
+        state = renderability(text, get_font(fpath, MIN_FONT))   # 有意義的替代字（‥→..）也算畫得出來
+        if state == 'none':
+            p['skip'] = True
+            continue
+        if state == 'partial':
+            stats['partial'] += 1
         p['align'] = alignment_of(i, plans, W)
         others = [r for j, r in enumerate(occupied) if j != i]
 
@@ -924,31 +1232,22 @@ def paint(rgb, alpha, plans, W, H):
         if out_a is not None:
             out_a[y1:y2, x1:x2][sel] = 255
 
-    # ② 單色底：原框整塊填底色；框外的擦除區（外擴、長出去、擴框）只填不是「別的東西」的像素，
-    #    框旁邊貼著的照片邊不會被切掉一角（判斷用原圖）；也不填進別塊的文字區（跳過的塊原文要留著，
-    #    其他塊自己會擦）
+    # ② 單色底：只填「接近底色」或「字形」的像素——跨出擦除區的實心物體（商品照片、背景裝飾色塊）
+    #    不論在框內框外一律保留，框不會在照片上切出直邊（判斷用原圖，見 object_mask）。
+    #    框外的擦除區（外擴、長出去、擴框）更嚴：和字色不像的「別的東西」也保留；也不填進別塊的文字區
+    #   （跳過的塊原文要留著，其他塊自己會擦）
+    deco_strokes = np.zeros((H, W), np.uint8)   # 疊在裝飾（花瓣等）上的原文筆畫：最後用周圍顏色補
     for p in plans:
         if not p['solid']:
             continue
         color = np.clip(np.round(p['bg']), 0, 255).astype(np.uint8)
-        x1, y1, x2, y2 = p['box']
-        # 框內也保留「跨出擦除區的大塊實心圖形」（背景的裝飾色塊、照片一角）：框稍大時不切出直邊
-        E0 = p['E']
-        shp = shape_mask(rgb, E0, p['bg'], p['box'])
-        if shp.any():
-            # 黏在圖形上的筆畫（比較像字色的像素，外加 1px）照樣擦掉
-            reg = rgb[E0[1]:E0[3], E0[0]:E0[2]].astype(np.float32)
-            inky = np.abs(reg - p['fg']).sum(axis=2) < np.abs(reg - p['bg']).sum(axis=2)
-            inky = cv2.dilate(inky.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1) > 0
-            shp &= ~inky
-        inner_keep = shp[y1 - E0[1]:y2 - E0[1], x1 - E0[0]:x2 - E0[0]]
-        out[y1:y2, x1:x2][~inner_keep] = color
-        if out_a is not None:
-            out_a[y1:y2, x1:x2][~inner_keep] = 255
+        unit = p.get('unit') or max(1, p['box'][3] - p['box'][1])
+        bx = p['box']
         rects = [p['E']]
         if p.get('expanded'):
             rects.append(p['Tf'])
         for x1, y1, x2, y2 in rects:
+            obj, _, strokes = object_parts(rgb, [x1, y1, x2, y2], p['bg'], p['fg'], unit, bx, p['block']['dir'])
             px = rgb[y1:y2, x1:x2].astype(np.float32)
             _, foreign = classify(px.reshape(-1, 3), p['bg'], p['fg'])
             keep = foreign.reshape(px.shape[:2])
@@ -956,14 +1255,25 @@ def paint(rgb, alpha, plans, W, H):
             for j, t in text_areas:
                 if j != p['_i'] and intersects(t, [x1, y1, x2, y2]):
                     keep[max(0, t[1] - y1):max(0, t[3] - y1), max(0, t[0] - x1):max(0, t[2] - x1)] = True
-            bx = p['box']
-            keep[max(0, bx[1] - y1):max(0, bx[3] - y1), max(0, bx[0] - x1):max(0, bx[2] - x1)] = False
-            if [x1, y1, x2, y2] == list(E0):
-                keep |= shp
-            sel = ~keep
+            keep[max(0, bx[1] - y1):max(0, bx[3] - y1), max(0, bx[0] - x1):max(0, bx[2] - x1)] = False   # 框內：別色的字也擦
+            keep |= obj & ~strokes
+            keep &= ~strokes
+            sel = ~keep & ~strokes
             out[y1:y2, x1:x2][sel] = color
             if out_a is not None:
                 out_a[y1:y2, x1:x2][sel] = 255
+            deco_strokes[y1:y2, x1:x2][strokes] = 255
+
+    if deco_strokes.any():
+        # 只在筆畫附近一小塊做 inpaint：用周圍的裝飾顏色補，不會在花瓣上留下底色的洞或殘字
+        ys, xs = np.where(deco_strokes > 0)
+        r = clamp_rect([int(xs.min()) - 8, int(ys.min()) - 8, int(xs.max()) + 9, int(ys.max()) + 9], W, H)
+        crop = np.ascontiguousarray(out[r[1]:r[3], r[0]:r[2]])
+        m = deco_strokes[r[1]:r[3], r[0]:r[2]]
+        filled = cv2.inpaint(crop, m, 3, cv2.INPAINT_TELEA)
+        out[r[1]:r[3], r[0]:r[2]][m > 0] = filled[m > 0]
+        if out_a is not None:
+            out_a[r[1]:r[3], r[0]:r[2]][m > 0] = 255
 
     # ③ 透明底：框內不透明的字形像素清成透明；框內另有底色（徽章）：字形像素填那個底色
     for p in plans:
@@ -1022,7 +1332,7 @@ def text_items(p):
             cx = right - size / 2 - k * size * COL_GAP
             for j, ch in enumerate(col):
                 v = VERTICAL_FORMS.get(ch)
-                if v and has_glyph(font, v):
+                if v and has_glyph(font.primary, v):
                     ch = v
                 items.append((cx, T[1] + j * size + size / 2, ch, 'mm'))
         return items
@@ -1062,9 +1372,9 @@ def draw_block(out, out_a, p, W, H):
         edge = Image.new('L', fill.size, 0)
         de = ImageDraw.Draw(edge)
     for x, y, s, anchor in items:
-        df.text((x - x0, y - y0), s, font=font, fill=255, anchor=anchor)
+        font.draw(df, (x - x0, y - y0), s, anchor=anchor, fill=255)
         if edge is not None:
-            de.text((x - x0, y - y0), s, font=font, fill=255, anchor=anchor, stroke_width=stroke, stroke_fill=255)
+            font.draw(de, (x - x0, y - y0), s, anchor=anchor, count=False, fill=255, stroke_width=stroke, stroke_fill=255)
     region = out[y0:y1, x0:x1].astype(np.float32)
     layers = []
     if edge is not None:
@@ -1197,7 +1507,7 @@ def render(req):
         raise RenderError('RENDER_FAILED', 'base64')
     fmt, rgb, alpha = open_image(raw, W, H)
     stats = {'blocks': len(blocks), 'solid': 0, 'busy': 0, 'clear': 0, 'inner': 0, 'grown': 0, 'expanded': 0,
-             'truncated': 0, 'vertical': 0, 'skipped': 0, 'overlap': 0, 'fontFallback': 0}
+             'truncated': 0, 'vertical': 0, 'skipped': 0, 'overlap': 0, 'partial': 0, 'fontFallback': 0}
     if blocks:
         plans = plan_blocks(rgb, alpha, blocks, W, H)
         layout_blocks(rgb, plans, lang, W, H, stats)
@@ -1213,6 +1523,9 @@ def render(req):
     else:
         out, out_a = rgb, alpha
     stats['fontFallback'] = stats_font_fallback[0]
+    stats['glyphFallback'] = stats_glyph['fallback']   # 主字型缺字、改用別的字型畫的字數
+    stats['missingGlyphs'] = stats_glyph['missing']    # 所有字型都沒有、也沒有可畫的替代，畫成「〓」的字數
+    stats['substitutedGlyphs'] = stats_glyph['substituted']   # 所有字型都沒有、改畫有意義替代字（‥→..）的字數
     media, b64 = encode(fmt, out, out_a)
     return {'ok': True, 'mediaType': media, 'base64': b64, 'width': W, 'height': H, 'stats': stats}
 

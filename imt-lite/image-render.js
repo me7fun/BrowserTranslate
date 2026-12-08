@@ -17,7 +17,7 @@ const path = require('node:path');
 const claude = require('./claude');
 const { parseImageHeader } = require('./image-fetch');
 
-const RENDER_VERSION = 'render-v1';            // 改了繪製方式就加一（快取鍵含這個）
+const RENDER_VERSION = 'render-v3';            // 改了繪製方式就加一（快取鍵含這個）
 const RENDER_TIMEOUT_MS = 20000;
 const MAX_STDOUT_BYTES = 16 * 1024 * 1024;     // stdout＋stderr 串流計數上限
 const MAX_OUTPUT_BASE64 = 12 * 1024 * 1024;    // 譯圖 base64 上限
@@ -26,7 +26,7 @@ const MAX_RENDER_SIDE = 4096;
 const SCRIPT_PATH = path.join(__dirname, 'render', 'image_render.py');
 const OUTPUT_TYPES = new Set(['image/png', 'image/jpeg']);
 const REASON_RE = /^[\w:.-]{1,40}$/;
-const STAT_KEYS = ['blocks', 'solid', 'busy', 'clear', 'inner', 'grown', 'expanded', 'truncated', 'vertical', 'skipped', 'overlap', 'fontFallback'];
+const STAT_KEYS = ['blocks', 'solid', 'busy', 'clear', 'inner', 'grown', 'expanded', 'truncated', 'vertical', 'skipped', 'overlap', 'partial', 'fontFallback', 'glyphFallback', 'missingGlyphs', 'substitutedGlyphs'];
 
 function renderError(code, reason) {
   const messages = {
