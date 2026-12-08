@@ -31,6 +31,9 @@ const { translateInput } = require('./input');
 const { writeText } = require('./write');
 const { createTicketTable, TICKET_ID_RE } = require('./tickets');
 const { translateImage, validateImageRequest } = require('./image');
+const { createWhisperManager } = require('./live-whisper');
+const { createLiveTranslator } = require('./live-claude');
+const { createLiveService } = require('./live');
 
 const SHUTDOWN_WAIT_MS = 5000;
 const STATUS_BY_CODE = { QUEUE_FULL: 503, SHUTTING_DOWN: 503, ISOLATION_CHECK_FAILED: 503 };
@@ -223,6 +226,8 @@ async function createServer(options = {}) {
     submitGraceMs = SUBMIT_GRACE_MS,  // 只供測試覆寫；正式固定 100
     selectionStreamLimits,            // 只供測試：反白串流訂閱表的上限與時間（見 selection.js 的 STREAM_LIMITS）
     fetchImage: injectedFetchImage,   // 只供測試：替換圖片下載器（正式用 image-fetch.js 的 fetchImage）
+    liveWorkerCommand,                // 只供測試：直播字幕的 Whisper worker 改成假 worker（見 live-whisper.js 的 workerCommand）
+    liveLimits = {},                  // 只供測試：{ whisper, claude, session } 各自的時限覆寫（見 live-whisper.js／live-claude.js／live.js）
   } = options;
 
   const { config, created } = await loadOrCreateConfig(configPath);
@@ -326,6 +331,19 @@ async function createServer(options = {}) {
   const writeDeps = { store, queue, log, ensureIsolation, claudeOptions };
   // 圖片翻譯：同字幕（有快取、有紀錄），多一個下載器（沒注入時 image.js 用 image-fetch.js 的 fetchImage）
   const imageDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage: injectedFetchImage };
+  // 直播字幕：常駐 Whisper worker＋常駐隔離 claude（都不經 TaskQueue，不佔其他功能的名額；子行程都記在 children）。
+  // 不給 cache、history：語音、辨識文字與譯文不落地、不進翻譯紀錄。
+  const liveWhisper = createWhisperManager({
+    getConfig: () => store.get(), log, env: extraChildEnv, track: children, killTree: killFn,
+    ...(liveWorkerCommand ? { workerCommand: liveWorkerCommand } : {}), limits: liveLimits.whisper,
+  });
+  const liveTranslator = createLiveTranslator({
+    getConfig: () => store.get(), resolveCommand, killTree: killFn, log, env: extraChildEnv, track: children,
+    cwd: claudeCwd, limits: liveLimits.claude,
+  });
+  const liveService = createLiveService({
+    store, log, ensureIsolation, whisper: liveWhisper, translator: liveTranslator, limits: liveLimits.session,
+  });
 
   // ---- 路由 ----
   let listeningPort = 0;
@@ -561,6 +579,43 @@ async function createServer(options = {}) {
     sendJson(res, 200, { text: out.result.text });
   }
 
+  // ---- 直播字幕：四個短請求端點（邏輯在 live.js）。一律要通行碼（沒有同源豁免）、JSON 內容型別；不受 ticketMode 影響。
+  // 錯誤都是 live.js 換好的固定代碼＋固定訊息；這裡不寫 log（live.js 只記數字與代碼）。
+  async function readLiveBody(req) {
+    security.requireToken(req, store.get().token);
+    if (shuttingDown) throw shuttingDownError();
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (shuttingDown) throw shuttingDownError();
+    return body;
+  }
+  async function handleLiveStart(req, res) {
+    const body = await readLiveBody(req);
+    sendJson(res, 200, liveService.start(body));
+  }
+  async function handleLiveChunk(req, res) {
+    const body = await readLiveBody(req);
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    sendJson(res, 202, liveService.chunk(body));
+  }
+  async function handleLivePoll(req, res) {
+    const disconnect = new AbortController();
+    res.on('close', () => { if (!res.writableFinished) disconnect.abort(); });
+    const body = await readLiveBody(req);
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    const out = await liveService.poll(body, disconnect.signal);
+    if (disconnect.signal.aborted) return;
+    sendJson(res, 200, out);
+  }
+  async function handleLiveStop(req, res) {
+    // 停用後與關機中都照樣可以清理（冪等）
+    security.requireToken(req, store.get().token);
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    sendJson(res, 200, liveService.stop(body));
+  }
+
   // ---- 交件／取件（字幕與網頁各一份；config.ticketMode 關著時四條路徑在 handle() 就回 404）----
   // log 只印數量與狀態：不印號碼牌 id、通行碼、字幕內文、網頁段落
   const shuttingDownError = () => new ClaudeError('SHUTTING_DOWN', '伺服器正在關閉，不再接受翻譯');
@@ -759,6 +814,7 @@ async function createServer(options = {}) {
     }
     const { settings, previous } = result;
     if (settings.concurrency !== previous.concurrency) queue.setConcurrency(settings.concurrency);
+    liveService.onSettingsChange(previous, settings);
     sendJson(res, 200, { ok: true, settings: toResponseSettings(settings), restartRequired: restartRequired() });
   }
 
@@ -809,6 +865,8 @@ async function createServer(options = {}) {
         permissionMode: iso.init ? iso.init.permissionMode ?? null : null,
       },
       history: history.list(),
+      // 直播字幕摘要（pythonPath 只在這裡唯讀顯示；設定頁不能改，要改請手動編輯 config.json 的 live.pythonPath）
+      live: liveService.status(),
     });
   }
 
@@ -919,6 +977,10 @@ async function createServer(options = {}) {
     '/translate/selection/cancel': { POST: handleSelectionCancel },
     '/translate/image/submit': { POST: imageTickets.submit },
     '/translate/image/poll': { POST: imageTickets.poll },
+    '/translate/live/start': { POST: handleLiveStart },
+    '/translate/live/chunk': { POST: handleLiveChunk },
+    '/translate/live/poll': { POST: handleLivePoll },
+    '/translate/live/stop': { POST: handleLiveStop },
     '/translate/input': { POST: handleTranslateInput },
     '/translate/glossary': { POST: handleTranslateGlossary },
     '/write': { POST: handleWrite },
@@ -1013,7 +1075,9 @@ async function createServer(options = {}) {
       await new Promise((r) => setImmediate(r));
       tickets.close();
       selectionStreams.close();
-      const pending =[drained, isolationPromise, ...activeHandlers].filter(Boolean);
+      // 直播字幕：作廢會話、叫醒等待中的 /poll、收掉常駐 Whisper 與 claude（shutdownCtl 管不到這兩個常駐行程）
+      const liveClosed = liveService.close();
+      const pending = [drained, isolationPromise, liveClosed, ...activeHandlers].filter(Boolean);
       await Promise.race([Promise.allSettled(pending), delay(Math.max(0, deadline - Date.now()))]);
       // 等子程序清單清空（④ 最多等到時限）
       while (children.size > 0 && Date.now() < deadline) await delay(25);
@@ -1041,6 +1105,7 @@ async function createServer(options = {}) {
     history,
     children,
     selectionStreams,
+    liveService,
     isolationReady,
     getIsolation: () => isolation,
     close,

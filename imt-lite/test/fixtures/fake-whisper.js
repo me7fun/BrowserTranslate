@@ -1,0 +1,131 @@
+'use strict';
+// 測試用假 Whisper worker：Node 實作 live/whisper_worker.py 的同一套 JSON lines 協定（不載入任何模型）。
+// 引數：--model <名稱> --device <auto|cpu|cuda>（live-whisper.js 附加）。
+//
+// 切句模擬（取代 Silero VAD）：全為 0 的音訊塊＝靜音，其他＝語音。語音塊累積起來，遇到靜音塊、或累積滿 8 秒，
+//   就切成一段轉文字。文字：各語音塊的位元組開頭若是「QZTEXT:xxx|」（xxx 是 UTF-8）就取 xxx 串起來，否則是 `QZSRC-<毫秒>`。
+//
+// 環境變數：
+//   FAKE_WHISPER_LOG        每次啟動記 { kind:'launch', pid, argv, offline（HF_HUB_OFFLINE）}；每塊音訊記 { kind:'audio', session, seq, bytes }；
+//                           每段記 { kind:'transcribe', session, seq, ms }；reset 記 { kind:'reset', session }（不寫音訊內容）
+//   FAKE_WHISPER_MODE       ok（預設）｜cpu（ready 回 device:cpu）｜fatal-deps｜fatal-model｜fatal-load｜exit-loading（載入中以 1 結束）｜
+//                           crash-transcribe（轉第一段時以 1 結束）｜hang-transcribe（送出 transcribing 後不回）｜
+//                           fatal-transcribe（轉第一段時送 fatal WHISPER_LOAD_FAILED 後以 1 結束：模擬降級到 CPU 也建不起來）｜
+//                           hang-audio（收到第一塊音訊就卡住：不 ack、不送 transcribing，模擬 VAD 卡死）｜
+//                           error-transcribe（每段回 error）｜degrade（第一段先送 device:cpu 再回結果）
+//   FAKE_WHISPER_MODE_FILE  這個檔存在時改用檔案內容當模式（啟動時讀；測重啟後換行為）
+//   FAKE_WHISPER_LOAD_MS    loading → ready 之間等多久（預設 30）
+//   FAKE_WHISPER_HOLD_FILE  每段轉文字前等這個檔出現（transcribing 已送出）
+//   FAKE_WHISPER_DELAY_MS   每段轉文字前等多久
+// 所有「掛著」的情況最多活 60 秒。
+
+const fs = require('node:fs');
+
+const argv = process.argv.slice(2);
+const env = process.env;
+const MAX_LIFE_MS = 60000;
+const SR = 16000;
+setTimeout(() => process.exit(3), MAX_LIFE_MS).unref();
+
+const argValue = (name) => { const i = argv.indexOf(name); return i === -1 ? undefined : argv[i + 1]; };
+const log = (o) => { if (env.FAKE_WHISPER_LOG) fs.appendFileSync(env.FAKE_WHISPER_LOG, `${JSON.stringify({ pid: process.pid, ...o })}\n`); };
+const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitForFile(f) {
+  const end = Date.now() + MAX_LIFE_MS;
+  while (!fs.existsSync(f)) { if (Date.now() > end) process.exit(3); await sleep(15); }
+}
+
+let mode = env.FAKE_WHISPER_MODE || 'ok';
+if (env.FAKE_WHISPER_MODE_FILE && fs.existsSync(env.FAKE_WHISPER_MODE_FILE)) mode = fs.readFileSync(env.FAKE_WHISPER_MODE_FILE, 'utf8').trim();
+const model = argValue('--model');
+const device = argValue('--device');
+log({ kind: 'launch', argv, mode, offline: env.HF_HUB_OFFLINE || null });
+
+async function main() {
+  out({ type: 'status', state: 'loading', model });
+  await sleep(Number(env.FAKE_WHISPER_LOAD_MS || 30));
+  if (mode === 'fatal-deps') { out({ type: 'fatal', code: 'WHISPER_DEPS_MISSING', reason: "ModuleNotFoundError: No module named 'faster_whisper'" }); process.exit(1); }
+  if (mode === 'fatal-model') { out({ type: 'fatal', code: 'WHISPER_MODEL_MISSING', reason: 'LocalEntryNotFoundError: not cached' }); process.exit(1); }
+  if (mode === 'fatal-load') { out({ type: 'fatal', code: 'WHISPER_LOAD_FAILED', reason: 'RuntimeError: x' }); process.exit(1); }
+  if (mode === 'exit-loading') process.exit(1);
+  const dev = mode === 'cpu' || device === 'cpu' ? 'cpu' : 'cuda';
+  out({ type: 'ready', device: dev, computeType: dev === 'cuda' ? 'float16' : 'int8', loadMs: 30 });
+
+  let segSession = null;
+  let parts = [];     // 累積的語音塊文字
+  let speechMs = 0;
+  let floor = -1;
+  let transcribed = 0;
+  let curDevice = dev;
+  const queue = [];
+  let waiting = null;
+  let buf = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (c) => {
+    buf += c;
+    let i;
+    while ((i = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch { continue; }
+      if (msg.type === 'reset' && Number.isInteger(msg.session)) floor = Math.max(floor, msg.session);
+      queue.push(msg);
+    }
+    if (waiting) { const w = waiting; waiting = null; w(); }
+  });
+  process.stdin.on('end', () => { queue.push({ type: 'eof' }); if (waiting) { const w = waiting; waiting = null; w(); } });
+  const next = async () => { while (!queue.length) await new Promise((r) => { waiting = r; }); return queue.shift(); };
+
+  async function transcribe(session, seq) {
+    const text = parts.join('') || `QZSRC-${speechMs}`;
+    const audioMs = speechMs;
+    parts = [];
+    speechMs = 0;
+    out({ type: 'transcribing', session, seq });
+    log({ kind: 'transcribe', session, seq, ms: audioMs });
+    transcribed += 1;
+    if (mode === 'crash-transcribe') process.exit(1);
+    if (mode === 'fatal-transcribe') { out({ type: 'fatal', code: 'WHISPER_LOAD_FAILED', reason: 'RuntimeError: cpu rebuild failed' }); process.exit(1); }
+    if (mode === 'hang-transcribe') { setInterval(() => {}, 1000); await new Promise(() => {}); }
+    if (env.FAKE_WHISPER_HOLD_FILE) await waitForFile(env.FAKE_WHISPER_HOLD_FILE);
+    if (env.FAKE_WHISPER_DELAY_MS) await sleep(Number(env.FAKE_WHISPER_DELAY_MS));
+    if (mode === 'error-transcribe') { out({ type: 'error', session, seq, code: 'WHISPER_TRANSCRIBE_ERROR' }); return; }
+    if (mode === 'degrade' && transcribed === 1 && curDevice === 'cuda') { curDevice = 'cpu'; out({ type: 'device', device: 'cpu', computeType: 'int8' }); }
+    out({ type: 'result', session, seq, text, language: 'ja', audioMs, whisperMs: 5, device: curDevice });
+  }
+
+  for (;;) {
+    const msg = await next();
+    if (msg.type === 'eof' || msg.type === 'shutdown') break;
+    if (msg.type === 'reset') {
+      log({ kind: 'reset', session: msg.session });
+      if (segSession !== null && segSession <= floor) { parts = []; speechMs = 0; }
+      continue;
+    }
+    if (msg.type !== 'audio') continue;
+    const { session, seq } = msg;
+    if (mode === 'hang-audio') { setInterval(() => {}, 1000); await new Promise(() => {}); } // 收到音訊就卡住（不 ack、不送 transcribing）
+    if (session <= floor) { out({ type: 'ack', session, seq }); continue; }
+    const raw = Buffer.from(msg.pcmBase64 || '', 'base64');
+    log({ kind: 'audio', session, seq, bytes: raw.length });
+    if (segSession !== session) { segSession = session; parts = []; speechMs = 0; }
+    const silent = raw.every((b) => b === 0);
+    out({ type: 'ack', session, seq });
+    if (silent) {
+      if (speechMs > 0) await transcribe(session, seq);
+      continue;
+    }
+    if (raw.subarray(0, 7).toString('latin1') === 'QZTEXT:') {
+      const end = raw.indexOf(0x7c, 7); // '|'
+      if (end !== -1 && end < 400) parts.push(raw.subarray(7, end).toString('utf8'));
+    }
+    speechMs += Math.round((raw.length / 2) * 1000 / SR);
+    if (speechMs >= 8000) await transcribe(session, seq);
+  }
+  process.exit(0);
+}
+
+main();

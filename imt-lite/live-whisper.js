@@ -1,0 +1,449 @@
+'use strict';
+// 直播字幕：常駐 Whisper 工作行程（live/whisper_worker.py）的生命週期管理。協定見 whisper_worker.py 開頭。
+//
+// - 懶啟動：只有 ensureStarted()（/translate/live/start、/chunk 會呼叫；/poll 不會）才拉起行程，伺服器啟動時不動。
+// - 直譯器：config.json 的 live.pythonPath（只能手動改檔）或預設 venv；啟動前確認檔案存在，不存在 → WHISPER_PYTHON_NOT_FOUND。
+//   一律不經 shell、帶 -I（不讀 PYTHON* 環境變數與使用者 site）、環境帶 HF_HUB_OFFLINE=1（只讀本機模型）。
+// - 狀態：stopped｜loading｜ready｜error（errorCode）。載入超過 loadTimeoutMs → WHISPER_LOAD_FAILED。
+// - 收到 fatal（DEPS／MODEL 缺、載入失敗）→ error，不自動重啟；使用者再按開始（userInitiated）且距上次至少 fatalRetryMs 才重試。
+// - 非預期結束：在途的那段以 WHISPER_CRASHED（或時限到的 WHISPER_TIMEOUT）回報，依退避（1s → 3s → 10s）自動重啟；
+//   連續 maxCrashes 次沒有成功轉出任何一段 → error WHISPER_UNAVAILABLE 並冷卻 cooldownMs。
+//   還沒 ready 就無聲結束（沒有 fatal）而且用的是 --device auto：接下來的自動重啟改帶 --device cpu（防 CUDA DLL 直接把行程弄掛）；
+//   使用者重新開始（userInitiated）或 stop() 之後再試 auto。
+// - 單段時限：收到 transcribing 起 transcribeTimeoutMs 內沒有 result／error → 殺樹重啟。
+// - 背壓：送出但還沒 ack 的音訊超過 maxUnackedMs 就不再寫入（回 dropped），避免 stdin 管線越堆越多。
+//   ack 以 session＋seq 配對；reset 掉的會話已寫出的音訊在 worker 確認（或行程結束）前照樣算進預算。
+// - 卡死偵測：有未確認音訊、沒在轉文字，卻 stallMs 沒有任何訊息（例如 VAD 卡住）→ 殺掉重啟（同崩潰處理）。
+// - 閒置 idleMs 沒有任何音訊 → 優雅關閉釋放顯示卡記憶體（state 回 stopped，下次有音訊再載入）。
+// - 每個子行程的事件都先確認「還是目前那一個」才處理，舊行程收尾時改不到新行程的狀態。
+// - log 只印事件、裝置、毫秒數、結束碼與錯誤代碼；stderr 讀掉丟棄（不進 log）。
+
+const { spawn } = require('node:child_process');
+const { StringDecoder } = require('node:string_decoder');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const claude = require('./claude');
+
+const WORKER_SCRIPT = path.join(__dirname, 'live', 'whisper_worker.py');
+const WORK_DIR = path.join(os.tmpdir(), 'imt-lite-whisper-cwd');
+const SAMPLE_RATE = 16000;
+const FATAL_CODES = new Set(['WHISPER_DEPS_MISSING', 'WHISPER_MODEL_MISSING', 'WHISPER_LOAD_FAILED']);
+
+const DEFAULT_LIMITS = Object.freeze({
+  loadTimeoutMs: 10 * 60 * 1000,
+  transcribeTimeoutMs: 15000,
+  restartBackoffMs: [1000, 3000, 10000],
+  maxCrashes: 3,
+  cooldownMs: 60000,
+  fatalRetryMs: 5000,
+  idleMs: 10 * 60 * 1000,
+  shutdownGraceMs: 2000,
+  maxUnackedMs: 15000,
+  stallMs: 15000,          // 有未確認音訊、沒在轉文字，卻這麼久沒有任何訊息（例如 VAD 卡住）→ 判定卡死
+
+  maxLineBytes: 1024 * 1024,
+});
+
+const ts = () => new Date().toISOString();
+const defaultLog = { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
+
+// 直譯器路徑：live.pythonPath（去頭尾空白後非空）或 %LOCALAPPDATA%\imt-lite\whisper-venv\Scripts\python.exe
+function resolvePythonPath(cfg, { env = process.env, platform = process.platform } = {}) {
+  const custom = cfg && cfg.live && typeof cfg.live.pythonPath === 'string' ? cfg.live.pythonPath.trim() : '';
+  if (custom) return custom;
+  if (platform === 'win32') {
+    return path.win32.join(env.LOCALAPPDATA || '', 'imt-lite', 'whisper-venv', 'Scripts', 'python.exe');
+  }
+  return path.posix.join(env.HOME || '', '.local', 'share', 'imt-lite', 'whisper-venv', 'bin', 'python');
+}
+
+function defaultWorkerCommand(cfg) {
+  return { command: resolvePythonPath(cfg), args: ['-I', '-u', WORKER_SCRIPT], checkExists: true };
+}
+
+// opts：getConfig、log、env（額外環境變數，只供測試）、track（server 的 children）、killTree、
+//   workerCommand(cfg) → { command, args, checkExists }（只供測試替換成假 worker）、limits（只供測試覆寫）
+function createWhisperManager({
+  getConfig, log = defaultLog, env, track, killTree = claude.killTree,
+  workerCommand = defaultWorkerCommand, limits = {},
+} = {}) {
+  const L = { ...DEFAULT_LIMITS, ...limits };
+  const events = new EventEmitter();
+  events.setMaxListeners(50);
+  let st = { state: 'stopped', device: null, computeType: null, model: null, errorCode: null, restarts: 0, loadMs: null };
+  let cur = null;            // 目前的行程紀錄
+  const alive = new Set();   // 還沒結束的行程（含正在收尾的）
+  let crashStreak = 0;
+  let forceCpu = false;
+  let errorAt = 0;
+  let restartTimer = null;
+  let idleTimer = null;
+  let lastActivity = Date.now();
+  let closed = false;
+
+  const info = (msg) => log.info(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
+  const warn = (msg) => log.warn(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
+
+  function setState(patch) {
+    const before = JSON.stringify(st);
+    st = { ...st, ...patch };
+    if (JSON.stringify(st) !== before) events.emit('state', getStatus());
+  }
+
+  function getStatus() {
+    return { ...st };
+  }
+
+  function armIdle() {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      // 只在 ready 時算閒置（載入中不算：第一次載入可能要好幾分鐘）
+      if (cur && st.state === 'ready' && Date.now() - lastActivity >= L.idleMs) {
+        info('event=whisper-idle');
+        shutdownProc(cur, 'idle');
+        setState({ state: 'stopped', device: null, computeType: null, errorCode: null });
+      } else if (cur) {
+        armIdle();
+      }
+    }, L.idleMs);
+    if (idleTimer.unref) idleTimer.unref();
+  }
+
+  function killProc(p, why) {
+    if (p.killed) return;
+    p.killed = true;
+    clearTimeout(p.loadTimer);
+    clearTimeout(p.busyTimer);
+    clearInterval(p.stallTimer);
+    if (cur === p) cur = null;
+    info(`event=whisper-kill reason=${why}`);
+    Promise.resolve()
+      .then(() => killTree(p.child, { log, spawnedAt: p.spawnedAt }))
+      .catch(() => { /* killTree 自己會記警告 */ });
+  }
+
+  // 優雅關閉：送 shutdown、關 stdin，時限內沒結束就殺樹。關掉的行程不再算「目前」。
+  function shutdownProc(p, why) {
+    if (p.retiring || p.killed) return;
+    p.retiring = true;
+    clearTimeout(p.loadTimer);
+    clearTimeout(p.busyTimer);
+    clearInterval(p.stallTimer);
+    if (cur === p) cur = null;
+    info(`event=whisper-shutdown reason=${why}`);
+    try {
+      p.child.stdin.write('{"type":"shutdown"}\n');
+      p.child.stdin.end();
+    } catch { /* 已結束 */ }
+    p.graceTimer = setTimeout(() => { if (!p.closed) killProc(p, 'grace-timeout'); }, L.shutdownGraceMs);
+    if (p.graceTimer.unref) p.graceTimer.unref();
+  }
+
+  function scheduleRestart() {
+    clearTimeout(restartTimer);
+    const delay = L.restartBackoffMs[Math.min(crashStreak - 1, L.restartBackoffMs.length - 1)] || 0;
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      if (!closed && !cur && st.state !== 'error') start();
+    }, delay);
+    if (restartTimer.unref) restartTimer.unref();
+  }
+
+  // 目前的行程意外結束（或被判定逾時而殺掉）之後的處理
+  function onCrash(p, code) {
+    const busy = p.busy;
+    p.busy = null;
+    if (busy) events.emit('item-error', { session: busy.session, seq: busy.seq, code });
+    crashStreak += 1;
+    if (!p.everReady && !p.fatal && p.device === 'auto') forceCpu = true;
+    if (crashStreak >= L.maxCrashes) {
+      warn(`event=whisper-unavailable crashes=${crashStreak}`);
+      errorAt = Date.now();
+      setState({ state: 'error', errorCode: 'WHISPER_UNAVAILABLE', device: null, computeType: null });
+      return;
+    }
+    setState({ state: 'loading', errorCode: null, restarts: st.restarts + 1 });
+    scheduleRestart();
+  }
+
+  function handleMessage(p, msg) {
+    if (p !== cur) return;
+    p.lastProgress = Date.now();
+    switch (msg.type) {
+      case 'status':
+        if (msg.state === 'loading') setState({ state: 'loading', errorCode: null });
+        break;
+      case 'ready':
+        clearTimeout(p.loadTimer);
+        p.everReady = true;
+        lastActivity = Date.now();
+        armIdle();
+        st.loadMs = Number.isFinite(msg.loadMs) ? msg.loadMs : null;
+        info(`event=whisper-ready device=${msg.device} computeType=${msg.computeType} loadMs=${msg.loadMs}`);
+        setState({
+          state: 'ready', errorCode: null,
+          device: msg.device === 'cuda' || msg.device === 'cpu' ? msg.device : null,
+          computeType: typeof msg.computeType === 'string' ? msg.computeType.slice(0, 20) : null,
+        });
+        break;
+      case 'device':
+        info(`event=whisper-degraded device=${msg.device}`);
+        setState({ device: msg.device === 'cpu' ? 'cpu' : st.device, computeType: typeof msg.computeType === 'string' ? msg.computeType.slice(0, 20) : null });
+        break;
+      case 'fatal': {
+        const code = FATAL_CODES.has(msg.code) ? msg.code : 'WHISPER_LOAD_FAILED';
+        p.fatal = code;
+        warn(`event=whisper-fatal code=${code} reason=${String(msg.reason || '').replace(/[\r\n]+/g, ' ').slice(0, 300)}`);
+        break;
+      }
+      case 'ack': {
+        const key = `${msg.session}:${msg.seq}`;
+        const n = p.unacked.get(key);
+        if (n !== undefined) { p.unacked.delete(key); p.unackedMs -= n; }
+        break;
+      }
+      case 'transcribing':
+        p.busy = { session: msg.session, seq: msg.seq };
+        clearTimeout(p.busyTimer);
+        p.busyTimer = setTimeout(() => {
+          if (p !== cur) return;
+          warn('event=whisper-timeout');
+          killProc(p, 'transcribe-timeout');
+          onCrash(p, 'WHISPER_TIMEOUT');
+        }, L.transcribeTimeoutMs);
+        break;
+      case 'result':
+        clearTimeout(p.busyTimer);
+        p.busy = null;
+        crashStreak = 0;
+        events.emit('result', {
+          session: msg.session, seq: msg.seq,
+          text: typeof msg.text === 'string' ? msg.text : '',
+          language: typeof msg.language === 'string' && /^[a-z]{2,3}$/.test(msg.language) ? msg.language : null,
+          audioMs: Number.isFinite(msg.audioMs) ? msg.audioMs : 0,
+          whisperMs: Number.isFinite(msg.whisperMs) ? msg.whisperMs : 0,
+        });
+        break;
+      case 'error':
+        clearTimeout(p.busyTimer);
+        p.busy = null;
+        events.emit('item-error', { session: msg.session, seq: msg.seq, code: 'WHISPER_TRANSCRIBE_ERROR' });
+        break;
+      case 'dropped':
+        events.emit('dropped', { session: msg.session, seq: msg.seq, ms: Number.isFinite(msg.ms) ? msg.ms : 0 });
+        break;
+      default:
+        break;
+    }
+  }
+
+  function start() {
+    if (closed) return;
+    const cfg = getConfig();
+    const model = cfg.live.whisperModel;
+    let cmd;
+    try { cmd = workerCommand(cfg); } catch { cmd = null; }
+    if (!cmd || typeof cmd.command !== 'string' || !cmd.command || (cmd.checkExists && !fs.existsSync(cmd.command))) {
+      warn('event=whisper-python-not-found');
+      errorAt = Date.now();
+      setState({ state: 'error', errorCode: 'WHISPER_PYTHON_NOT_FOUND', device: null, computeType: null, model });
+      return;
+    }
+    const device = forceCpu ? 'cpu' : 'auto';
+    const args = [...cmd.args, '--model', model, '--device', device];
+    let child;
+    const spawnedAt = Date.now();
+    try {
+      fs.mkdirSync(WORK_DIR, { recursive: true });
+      child = spawn(cmd.command, args, {
+        cwd: WORK_DIR,
+        env: claude.childEnv({ ...(env || {}), HF_HUB_OFFLINE: '1', HF_HUB_DISABLE_TELEMETRY: '1' }),
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+        shell: false,
+      });
+    } catch {
+      errorAt = Date.now();
+      setState({ state: 'error', errorCode: 'WHISPER_PYTHON_NOT_FOUND', device: null, computeType: null, model });
+      return;
+    }
+    const p = {
+      child, spawnedAt, device, everReady: false, fatal: null, busy: null, busyTimer: null, loadTimer: null,
+      graceTimer: null, unacked: new Map(), unackedMs: 0, killed: false, retiring: false, closed: false,
+      lastProgress: Date.now(), stallTimer: null,
+    };
+    p.stallTimer = setInterval(() => {
+      if (p !== cur || !p.everReady || p.busy || p.unacked.size === 0) return;
+      if (Date.now() - p.lastProgress < L.stallMs) return;
+      warn('event=whisper-stalled');
+      killProc(p, 'stalled');
+      onCrash(p, 'WHISPER_TIMEOUT');
+    }, Math.max(20, Math.min(1000, Math.floor(L.stallMs / 3))));
+    if (p.stallTimer.unref) p.stallTimer.unref();
+    cur = p;
+    alive.add(p);
+    if (track && child.pid) track.add(child);
+    lastActivity = Date.now();
+    armIdle();
+    info(`event=whisper-spawn model=${model} device=${device}`);
+    setState({ state: 'loading', errorCode: null, device: null, computeType: null, model });
+    p.loadTimer = setTimeout(() => {
+      if (p !== cur || p.everReady) return;
+      warn('event=whisper-load-timeout');
+      killProc(p, 'load-timeout');
+      errorAt = Date.now();
+      setState({ state: 'error', errorCode: 'WHISPER_LOAD_FAILED', device: null, computeType: null });
+    }, L.loadTimeoutMs);
+    if (p.loadTimer.unref) p.loadTimer.unref();
+
+    const decoder = new StringDecoder('utf8');
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += decoder.write(chunk);
+      let i;
+      while ((i = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (!line) continue;
+        let msg;
+        try { msg = JSON.parse(line); } catch { continue; }
+        if (msg && typeof msg === 'object' && !Array.isArray(msg)) handleMessage(p, msg);
+      }
+      if (buf.length > L.maxLineBytes) { buf = ''; if (p === cur) { killProc(p, 'overflow'); onCrash(p, 'WHISPER_CRASHED'); } }
+    });
+    child.stderr.on('data', () => { /* 讀掉丟棄 */ });
+    child.stdin.on('error', () => { /* 行程提早結束時的 EPIPE */ });
+    child.once('error', () => {
+      if (child.pid) return;
+      p.closed = true;
+      clearInterval(p.stallTimer);
+      alive.delete(p);
+      if (p !== cur) return;
+      cur = null;
+      clearTimeout(p.loadTimer);
+      errorAt = Date.now();
+      setState({ state: 'error', errorCode: 'WHISPER_PYTHON_NOT_FOUND', device: null, computeType: null });
+    });
+    child.once('close', (code) => {
+      p.closed = true;
+      clearTimeout(p.loadTimer);
+      clearTimeout(p.busyTimer);
+      clearTimeout(p.graceTimer);
+      clearInterval(p.stallTimer);
+      alive.delete(p);
+      if (track) track.delete(child);
+      if (p !== cur) return; // 已被取代、關閉或殺掉：收尾不影響目前的狀態
+      cur = null;
+      info(`event=whisper-exit code=${code}${p.fatal ? ` fatal=${p.fatal}` : ''}`);
+      if (p.fatal) {
+        errorAt = Date.now();
+        const busy = p.busy;
+        if (busy) events.emit('item-error', { session: busy.session, seq: busy.seq, code: 'WHISPER_CRASHED' });
+        setState({ state: 'error', errorCode: p.fatal, device: null, computeType: null });
+        return;
+      }
+      onCrash(p, 'WHISPER_CRASHED');
+    });
+  }
+
+  // 需要 Whisper 時呼叫：stopped → 啟動；error → 只在冷卻／重試間隔過了才重來（fatal 類要 userInitiated）。
+  function ensureStarted({ userInitiated = false } = {}) {
+    if (closed) return getStatus();
+    lastActivity = Date.now();
+    if (cur || restartTimer) return getStatus();
+    if (st.state === 'error') {
+      const since = Date.now() - errorAt;
+      if (st.errorCode === 'WHISPER_UNAVAILABLE') {
+        if (since < L.cooldownMs) return getStatus();
+        crashStreak = 0;
+      } else if (st.errorCode === 'WHISPER_PYTHON_NOT_FOUND') {
+        if (!userInitiated) return getStatus();
+      } else if (!userInitiated || since < L.fatalRetryMs) {
+        return getStatus();
+      }
+    }
+    if (userInitiated) forceCpu = false; // 使用者重新開始：先再試一次 CUDA（改帶 cpu 只用在緊接著的自動重啟）
+    start();
+    return getStatus();
+  }
+
+  // 送一塊音訊（呼叫前應確認 state 是 ready）。回 { accepted, dropped }：沒寫入時 accepted:false。
+  function sendAudio(session, seq, pcm) {
+    const p = cur;
+    if (!p || st.state !== 'ready' || p.retiring || p.killed) return { accepted: false, dropped: false };
+    lastActivity = Date.now();
+    const ms = Math.round((pcm.length / 2) * 1000 / SAMPLE_RATE);
+    if (p.unackedMs + ms > L.maxUnackedMs) return { accepted: false, dropped: true };
+    const key = `${session}:${seq}`;
+    if (p.unacked.size === 0) p.lastProgress = Date.now(); // 卡死計時從「開始有未確認音訊」算
+    p.unacked.set(key, ms);
+    p.unackedMs += ms;
+    try {
+      p.child.stdin.write(`${JSON.stringify({ type: 'audio', session, seq, sentAt: Date.now(), pcmBase64: pcm.toString('base64') })}\n`);
+    } catch {
+      return { accepted: false, dropped: false };
+    }
+    return { accepted: true, dropped: false };
+  }
+
+  // 作廢某個會話：worker 立刻丟掉它（含更早）的緩衝與還沒處理的音訊。
+  // 已寫出的音訊不從預算扣掉：worker 處理（丟棄）時會逐塊 ack，到時才扣
+  function reset(session) {
+    const p = cur;
+    if (!p || p.retiring || p.killed) return;
+    try { p.child.stdin.write(`${JSON.stringify({ type: 'reset', session })}\n`); } catch { /* 已結束 */ }
+  }
+
+  // 關掉目前的行程（設定改了模型、直播字幕被停用）；state 回 stopped，之後的 ensureStarted 用新設定重開
+  function stop(why = 'config') {
+    clearTimeout(restartTimer);
+    restartTimer = null;
+    crashStreak = 0;
+    forceCpu = false;
+    if (cur) shutdownProc(cur, why);
+    setState({ state: 'stopped', errorCode: null, device: null, computeType: null });
+  }
+
+  function onConfigChange(prev, next) {
+    const a = prev && prev.live ? prev.live : {};
+    const b = next && next.live ? next.live : {};
+    if (a.whisperModel !== b.whisperModel || a.pythonPath !== b.pythonPath) {
+      forceCpu = false;
+      if (cur || st.state !== 'stopped') stop('config');
+      return true;
+    }
+    return false;
+  }
+
+  async function close(waitMs = 5000) {
+    if (closed) return;
+    closed = true;
+    clearTimeout(restartTimer);
+    clearTimeout(idleTimer);
+    for (const p of alive) {
+      if (!p.retiring && !p.killed) shutdownProc(p, 'shutdown');
+    }
+    const end = Date.now() + waitMs;
+    while (alive.size > 0 && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
+    for (const p of alive) killProc(p, 'shutdown');
+    while (alive.size > 0 && Date.now() < end + 2000) await new Promise((r) => setTimeout(r, 25));
+  }
+
+  return {
+    events, getStatus, ensureStarted, sendAudio, reset, stop, onConfigChange, close,
+    _alive: () => alive.size,
+  };
+}
+
+module.exports = {
+  WORKER_SCRIPT,
+  SAMPLE_RATE,
+  DEFAULT_LIMITS,
+  resolvePythonPath,
+  defaultWorkerCommand,
+  createWhisperManager,
+};

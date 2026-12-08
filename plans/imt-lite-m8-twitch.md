@@ -295,6 +295,7 @@
 11. **VAD 先受限增益再判斷**：先以最近 3 秒的峰值估計增益（上限 20 倍）放大，再套固定門檻；持續背景聲時以「相對能量低谷」切句（低於最近 1 秒平均的 50% 持續 200 ms）。延遲量測：用已知每句結束時間的測試音檔（Windows 內建日文語音合成，句間 0.8 秒停頓；另疊一軌背景音樂版本），在瀏覽器以同一時基記錄「句尾時間」與「字幕出現時間」，報告短句、低音量（播放器 10%）、背景音樂、落後四種情況的中位數與最大值；4 秒目標指「乾淨語音、沒有落後」的中位數。
 12. **只在真的在直播時啟用**：啟用前確認主要播放器正在直播（播放器上有直播標記元素，且 `video.duration` 為 `Infinity` 或直播特徵成立；以實機查到的條件為準，寫回本計畫），選主播放器的 `<video>`（不是預覽或廣告小窗）；播放器重綁或直播結束時重新驗證，不成立就停止並提示。測試離線頻道、預覽播放器、同網址直播結束。
 13. 自動更新前提：使用者的伺服器已開 `userscriptAutoUpdate`（實機已自動更新到 0.10.1），驗收沿用。既有 HTTP 測試在 `test/security-and-api.test.js` 與各 `*-http.test.js`，直播端點測試照它們的寫法新增 `test/live-http.test.js`。
+14. **切句改在伺服器端用 faster-whisper 內建的 Silero VAD 做（使用者要求多用現成做法）**：腳本不再自己寫 VAD，第 4 批腳本端只剩「抓音訊、降採樣到 16 kHz、音量正規化、每約 0.5–1 秒送一塊、顯示字幕」。`/translate/live/chunk` 改收連續的短音訊塊（單塊 10 ms–2 秒，超過 2 秒 413），不切句；worker 維護會話的滾動緩衝，用 `faster_whisper.vad.get_speech_timestamps`（模型檔隨套件安裝、CPU 的 onnxruntime，不下載，不受 `local_files_only` 影響）找語音區段：一段後面接到 ≥ 500 ms 靜音、或長過 8 秒（`max_speech_duration_s`）就切出來轉文字（`vad_filter=False`），其餘留在緩衝；沒有語音時只留 0.6 秒前置緩衝、緩衝上限 30 秒；音訊塊從送出到處理超過 8 秒就丟（落後丟舊）。worker 協定改為收 `{"type":"audio","session","seq","sentAt","pcmBase64"}`／`{"type":"reset","session"}`，主動吐 `ack`／`transcribing`／`result`／`error`／`dropped`／`device`（詳見 `imt-lite/live/whisper_worker.py` 開頭）。同時只一個會話的規則不變；作廢會話時送 `reset`，worker 立刻丟掉該會話緩衝與未處理音訊。因為切句與丟棄讓完成順序不等於 `seq`，`/poll` 改用伺服器給的遞增 `cursor`（請求帶 `after`），不用 `afterSeq`。
 
 ## 計畫審查紀錄
 - Antigravity 出草案 → Claude 修訂（1–4）→ Codex plan-review 1 次（needs-attention，9 點）→ 全部採納（5–13）。

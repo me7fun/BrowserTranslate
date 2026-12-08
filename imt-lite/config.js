@@ -24,6 +24,10 @@ const WRITE_SHORTCUTS = Object.freeze(['Alt+W', 'Alt+J', 'Alt+Shift+W', 'off']);
 const WRITE_TARGET_LANGS = Object.freeze(['auto', ...TARGET_LANGS]);
 const WRITE_TONES = Object.freeze(['neutral', 'formal', 'casual']); // 寫作輔助的語氣
 const UI_LANGS = Object.freeze(['zh-TW', 'en', 'ja']); // 設定頁的介面語言
+// 直播字幕（Twitch 即時語音翻譯）的快捷鍵（'off'＝不用快捷鍵）與 Whisper 模型白名單（只讀本機快取、不下載）
+const LIVE_SHORTCUTS = Object.freeze(['Alt+L', 'Alt+Shift+L', 'off']);
+const WHISPER_MODELS = Object.freeze(['large-v3-turbo', 'large-v3', 'medium', 'small']);
+const MAX_PYTHON_PATH = 512;
 
 // config.json 的預設內容（token 於建檔時另外產生）
 function defaultConfig() {
@@ -109,6 +113,17 @@ function defaultConfig() {
       minSize: 100,              // 腳本顯示按鈕的最小圖片尺寸（CSS 像素，寬或高小於它就不顯示；32–1000）
       thinking: false,           // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0；true＝不干預
     },
+    // 直播字幕（Twitch 即時語音翻譯；模型與時限沿用 models.live、timeouts.live）。
+    // pythonPath 只能手動改 config.json：/api/settings 不回傳也不接受它（不讓持有通行碼的程式指定伺服器要執行的檔案）。
+    // 空字串＝%LOCALAPPDATA%\imt-lite\whisper-venv\Scripts\python.exe
+    live: {
+      enabled: true,             // false 時 /translate/live/start｜chunk｜poll 回 403 FEATURE_DISABLED
+      pythonPath: '',
+      whisperModel: 'large-v3-turbo', // WHISPER_MODELS 其中之一
+      displayLines: 3,           // 畫面保留最近幾句（1–4）
+      bilingual: true,           // true＝原文小字＋譯文；false＝只顯示譯文
+      shortcut: 'Alt+L',         // LIVE_SHORTCUTS 其中之一
+    },
     claude: { command: 'auto', argsPrefix: [] },
     // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設關；
     // 打開＝信任能拿到通行碼的本機程式在影片頁執行程式）。設定頁不放開關，只能改 config.json 或 PUT /api/settings。
@@ -148,10 +163,13 @@ function deepFreeze(obj) {
   return obj;
 }
 
-// 設定頁看得到的部分：去掉 claude 整塊（含 token）
+// 設定頁看得到的部分：去掉 claude 整塊與 live.pythonPath（含 token）。
+// sanitizePatch 用它當白名單模板，所以這裡拿掉的欄位 PUT 送來一律是「不認得的欄位」。
 function toPublicSettings(config) {
   const { claude, ...rest } = config; // eslint-disable-line no-unused-vars
-  return clone(rest);
+  const out = clone(rest);
+  if (isPlainObject(out.live)) delete out.live.pythonPath;
+  return out;
 }
 
 // 給設定頁與腳本的設定回應（GET／PUT /api/settings、PATCH /api/settings/quick）：toPublicSettings 再補相容欄位。
@@ -379,6 +397,20 @@ function validateSettings(input) {
     checkBool(errors, 'image.thinking', img.thinking);
   }
 
+  const lv = value.live;
+  if (!isPlainObject(lv)) {
+    errors.push({ path: 'live', message: '必須是物件' });
+  } else {
+    checkBool(errors, 'live.enabled', lv.enabled);
+    if (typeof lv.pythonPath !== 'string' || lv.pythonPath.length > MAX_PYTHON_PATH || /[\u0000-\u001f\u007f]/.test(lv.pythonPath)) {
+      errors.push({ path: 'live.pythonPath', message: `必須是不含控制字元、最長 ${MAX_PYTHON_PATH} 字元的字串（空字串＝預設路徑）` });
+    }
+    checkEnum(errors, 'live.whisperModel', lv.whisperModel, WHISPER_MODELS);
+    checkInt(errors, 'live.displayLines', lv.displayLines, 1, 4);
+    checkBool(errors, 'live.bilingual', lv.bilingual);
+    checkEnum(errors, 'live.shortcut', lv.shortcut, LIVE_SHORTCUTS);
+  }
+
   const c = value.claude;
   if (!isPlainObject(c)) {
     errors.push({ path: 'claude', message: '必須是物件' });
@@ -535,9 +567,12 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises } = {}
       const safePatch = clone(patch);
       delete safePatch.token;
       delete safePatch.claude;
+      if (isPlainObject(safePatch.live)) delete safePatch.live.pythonPath;
       const merged = deepMerge(base, safePatch);
       merged.token = base.token;
       merged.claude = clone(base.claude);
+      // live.pythonPath 同 token／claude：只從 config.json 讀，任何更新都保留原值
+      if (isPlainObject(base.live) && isPlainObject(merged.live)) merged.live.pythonPath = base.live.pythonPath;
       const { errors, value } = validateSettings(merged);
       if (errors.length) throw new ConfigError('設定值不正確', errors);
       await writeJsonAtomic(configPath, value, fsp);
@@ -586,6 +621,8 @@ module.exports = {
   WRITE_TARGET_LANGS,
   WRITE_TONES,
   UI_LANGS,
+  LIVE_SHORTCUTS,
+  WHISPER_MODELS,
   ConfigError,
   defaultConfig,
   generateToken,

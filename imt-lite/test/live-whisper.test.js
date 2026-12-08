@@ -1,0 +1,356 @@
+'use strict';
+// live-whisper.js：常駐 Whisper worker 的生命週期（假 worker：test/fixtures/fake-whisper.js，不呼叫真的 python）。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const { createWhisperManager, resolvePythonPath, defaultWorkerCommand, WORKER_SCRIPT } = require('../live-whisper');
+const { defaultConfig, deepMerge } = require('../config');
+
+const FAKE = path.join(__dirname, 'fixtures', 'fake-whisper.js');
+let root;
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-live-whisper-')); });
+test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+async function until(cond, label, timeoutMs = 15000) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    if (await cond()) return;
+    if (Date.now() > end) throw new Error(`等待逾時：${label}`);
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// 快速殺行程（不列行程）：測試只要確定本體結束
+async function fastKill(child) {
+  if (child.exitCode === null && child.signalCode === null) {
+    const closed = new Promise((r) => child.once('close', r));
+    try { child.kill(); } catch { /* ignore */ }
+    await Promise.race([closed, sleep(3000)]);
+  }
+  return { clean: true };
+}
+
+const SPEECH = (label, ms = 500) => {
+  const b = Buffer.alloc(Math.round(ms * 32));
+  if (label) b.write(`QZTEXT:${label}|`, 0, 'latin1');
+  else b.fill(1);
+  return b;
+};
+const SILENCE = (ms = 500) => Buffer.alloc(Math.round(ms * 32));
+
+function setup(t, { env = {}, limits = {}, cfgPatch = {}, workerCommand } = {}) {
+  const dir = fs.mkdtempSync(path.join(root, 'm-'));
+  const logFile = path.join(dir, 'fake.log');
+  const cfg = { current: deepMerge(defaultConfig(), cfgPatch) };
+  const logs = [];
+  const children = new Set();
+  const m = createWhisperManager({
+    getConfig: () => cfg.current,
+    log: { info: (s) => logs.push(String(s)), warn: (s) => logs.push(String(s)) },
+    env: { FAKE_WHISPER_LOG: logFile, ...env },
+    track: children,
+    killTree: fastKill,
+    workerCommand: workerCommand || (() => ({ command: process.execPath, args: [FAKE], checkExists: true })),
+    limits: { restartBackoffMs: [20, 20, 20], cooldownMs: 300, fatalRetryMs: 100, shutdownGraceMs: 500, ...limits },
+  });
+  const results = [];
+  const itemErrors = [];
+  m.events.on('result', (r) => results.push(r));
+  m.events.on('item-error', (e) => itemErrors.push(e));
+  t.after(() => m.close(2000));
+  const rows = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  return { m, cfg, logs, children, results, itemErrors, rows, launches: () => rows().filter((r) => r.kind === 'launch'), dir };
+}
+
+test('resolvePythonPath：自訂路徑去空白；空字串時用 %LOCALAPPDATA% 的 venv；預設啟動帶 -I -u 與 worker 腳本', () => {
+  const cfg = deepMerge(defaultConfig(), { live: { pythonPath: '  C:\\py\\python.exe  ' } });
+  assert.equal(resolvePythonPath(cfg), 'C:\\py\\python.exe');
+  assert.equal(resolvePythonPath(defaultConfig(), { env: { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' }, platform: 'win32' }),
+    'C:\\Users\\u\\AppData\\Local\\imt-lite\\whisper-venv\\Scripts\\python.exe');
+  const cmd = defaultWorkerCommand(cfg);
+  assert.deepEqual(cmd.args, ['-I', '-u', WORKER_SCRIPT]);
+  assert.equal(cmd.checkExists, true);
+  assert.ok(fs.existsSync(WORKER_SCRIPT));
+});
+
+test('懶啟動：建立時不啟動；ensureStarted → loading → ready（cuda）；引數帶模型與 --device auto、環境 HF_HUB_OFFLINE=1', async (t) => {
+  const s = setup(t);
+  await sleep(50);
+  assert.equal(s.launches().length, 0, '沒呼叫就不啟動');
+  assert.equal(s.m.getStatus().state, 'stopped');
+  const st = s.m.ensureStarted();
+  assert.equal(st.state, 'loading');
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  const st2 = s.m.getStatus();
+  assert.equal(st2.device, 'cuda');
+  assert.equal(st2.model, 'large-v3-turbo');
+  const [l] = s.launches();
+  assert.deepEqual(l.argv.slice(-4), ['--model', 'large-v3-turbo', '--device', 'auto']);
+  assert.equal(l.offline, '1', '只讀本機模型');
+  assert.equal(s.children.size, 1);
+  s.m.ensureStarted();
+  assert.equal(s.launches().length, 1, 'ready 時不重複啟動');
+});
+
+test('音訊塊：語音累積、靜音切句 → result 事件；ack 會扣掉背壓計數', async (t) => {
+  const s = setup(t);
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  assert.deepEqual(s.m.sendAudio(1, 0, SPEECH('A')), { accepted: true, dropped: false });
+  s.m.sendAudio(1, 1, SPEECH('B'));
+  s.m.sendAudio(1, 2, SILENCE());
+  await until(() => s.results.length === 1, 'result');
+  assert.equal(s.results[0].text, 'AB');
+  assert.equal(s.results[0].session, 1);
+  assert.equal(s.results[0].seq, 2);
+  assert.equal(s.results[0].audioMs, 1000);
+  assert.equal(s.results[0].language, 'ja');
+});
+
+test('找不到直譯器：WHISPER_PYTHON_NOT_FOUND，不啟動任何行程；userInitiated 才重新檢查', async (t) => {
+  const missing = path.join(root, 'nope', 'python.exe');
+  const s = setup(t, { cfgPatch: { live: { pythonPath: missing } }, workerCommand: defaultWorkerCommand });
+  s.m.ensureStarted();
+  const st = s.m.getStatus();
+  assert.equal(st.state, 'error');
+  assert.equal(st.errorCode, 'WHISPER_PYTHON_NOT_FOUND');
+  assert.equal(s.children.size, 0);
+  assert.equal(s.launches().length, 0);
+  s.m.ensureStarted();
+  assert.equal(s.m.getStatus().errorCode, 'WHISPER_PYTHON_NOT_FOUND');
+});
+
+for (const [mode, code] of [['fatal-deps', 'WHISPER_DEPS_MISSING'], ['fatal-model', 'WHISPER_MODEL_MISSING'], ['fatal-load', 'WHISPER_LOAD_FAILED']]) {
+  test(`fatal（${mode}）：停在 ${code}、不自動重啟；非使用者觸發不重試，使用者觸發且過了重試間隔才重試`, async (t) => {
+    const s = setup(t, { env: { FAKE_WHISPER_MODE: mode } });
+    s.m.ensureStarted({ userInitiated: true });
+    await until(() => s.m.getStatus().state === 'error', 'error');
+    assert.equal(s.m.getStatus().errorCode, code);
+    await sleep(150);
+    assert.equal(s.launches().length, 1, '不自動重啟');
+    s.m.ensureStarted();
+    assert.equal(s.launches().length, 1, '非使用者觸發不重試');
+    s.m.ensureStarted({ userInitiated: true });
+    await until(() => s.launches().length === 2, '使用者觸發重試');
+    assert.ok(s.logs.some((l) => l.includes(`event=whisper-fatal code=${code}`)));
+  });
+}
+
+test('CPU：ready 回報 device cpu；推論中降級時 device 改成 cpu', async (t) => {
+  const s = setup(t, { env: { FAKE_WHISPER_MODE: 'cpu' } });
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  assert.equal(s.m.getStatus().device, 'cpu');
+
+  const d = setup(t, { env: { FAKE_WHISPER_MODE: 'degrade' } });
+  d.m.ensureStarted();
+  await until(() => d.m.getStatus().state === 'ready', 'ready');
+  assert.equal(d.m.getStatus().device, 'cuda');
+  d.m.sendAudio(1, 0, SPEECH('X'));
+  d.m.sendAudio(1, 1, SILENCE());
+  await until(() => d.results.length === 1, 'result');
+  assert.equal(d.m.getStatus().device, 'cpu');
+  assert.equal(d.m.getStatus().computeType, 'int8');
+});
+
+test('轉文字時崩潰：那一段回 WHISPER_CRASHED，退避後自動重啟恢復', async (t) => {
+  const s = setup(t);
+  const modeFile = path.join(s.dir, 'mode');
+  fs.writeFileSync(modeFile, 'crash-transcribe');
+  s.m.close(); // 換一個帶 mode 檔的
+  const r = setup(t, { env: { FAKE_WHISPER_MODE_FILE: modeFile } });
+  r.m.ensureStarted();
+  await until(() => r.m.getStatus().state === 'ready', 'ready');
+  fs.writeFileSync(modeFile, 'ok');
+  r.m.sendAudio(1, 0, SPEECH('A'));
+  r.m.sendAudio(1, 1, SILENCE());
+  await until(() => r.itemErrors.length === 1, 'item-error');
+  assert.deepEqual(r.itemErrors[0], { session: 1, seq: 1, code: 'WHISPER_CRASHED' });
+  await until(() => r.m.getStatus().state === 'ready' && r.launches().length === 2, '重啟');
+  assert.equal(r.m.getStatus().restarts, 1);
+  r.m.sendAudio(1, 2, SPEECH('B'));
+  r.m.sendAudio(1, 3, SILENCE());
+  await until(() => r.results.length === 1, '恢復後的結果');
+  assert.equal(r.results[0].text, 'B');
+});
+
+test('連續 3 次崩潰：WHISPER_UNAVAILABLE 並冷卻；冷卻期間 ensureStarted 不啟動，過了才重來', async (t) => {
+  const s = setup(t, { env: { FAKE_WHISPER_MODE: 'exit-loading' } });
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().errorCode === 'WHISPER_UNAVAILABLE', 'unavailable');
+  assert.equal(s.launches().length, 3);
+  s.m.ensureStarted({ userInitiated: true });
+  assert.equal(s.launches().length, 3, '冷卻中');
+  await sleep(350);
+  s.m.ensureStarted();
+  await until(() => s.launches().length === 4, '冷卻後重來');
+});
+
+test('還沒 ready 就無聲結束（沒有 fatal）：下一次改帶 --device cpu', async (t) => {
+  const s = setup(t);
+  const modeFile = path.join(s.dir, 'mode2');
+  fs.writeFileSync(modeFile, 'exit-loading');
+  const r = setup(t, { env: { FAKE_WHISPER_MODE_FILE: modeFile } });
+  r.m.ensureStarted();
+  await until(() => r.launches().length >= 1, 'launch1');
+  fs.writeFileSync(modeFile, 'ok');
+  await until(() => r.m.getStatus().state === 'ready', 'ready');
+  const ls = r.launches();
+  assert.equal(ls[0].argv.at(-1), 'auto');
+  assert.equal(ls[1].argv.at(-1), 'cpu');
+  assert.equal(r.m.getStatus().device, 'cpu');
+  // 不是永久釘在 CPU：stop() 之後使用者重新開始時再試 auto
+  r.m.stop('test');
+  await until(() => r.children.size === 0, '關掉');
+  r.m.ensureStarted({ userInitiated: true });
+  await until(() => r.m.getStatus().state === 'ready', 'ready again');
+  assert.equal(r.launches()[2].argv.at(-1), 'auto');
+  assert.equal(r.m.getStatus().device, 'cuda');
+});
+
+test('單段時限：transcribing 後沒有回應 → WHISPER_TIMEOUT、殺掉重啟', async (t) => {
+  const s = setup(t, { limits: { transcribeTimeoutMs: 200 } });
+  const modeFile = path.join(s.dir, 'mode3');
+  fs.writeFileSync(modeFile, 'hang-transcribe');
+  const r = setup(t, { env: { FAKE_WHISPER_MODE_FILE: modeFile }, limits: { transcribeTimeoutMs: 200 } });
+  r.m.ensureStarted();
+  await until(() => r.m.getStatus().state === 'ready', 'ready');
+  fs.writeFileSync(modeFile, 'ok');
+  r.m.sendAudio(1, 0, SPEECH('A'));
+  r.m.sendAudio(1, 1, SILENCE());
+  await until(() => r.itemErrors.length === 1, 'timeout');
+  assert.equal(r.itemErrors[0].code, 'WHISPER_TIMEOUT');
+  await until(() => r.launches().length === 2 && r.m.getStatus().state === 'ready', '重啟');
+});
+
+test('背壓：worker 卡住不 ack 時，未確認音訊超過上限就不再寫入（dropped）', async (t) => {
+  const s = setup(t, { env: { FAKE_WHISPER_MODE: 'hang-transcribe' }, limits: { maxUnackedMs: 1500, transcribeTimeoutMs: 10000 } });
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  s.m.sendAudio(1, 0, SPEECH('A'));
+  s.m.sendAudio(1, 1, SILENCE());
+  await until(() => s.rows().some((r) => r.kind === 'transcribe'), '開始轉（之後不再 ack）');
+  await sleep(50);
+  const out = [];
+  for (let i = 2; i < 10; i++) out.push(s.m.sendAudio(1, i, SPEECH('', 500)));
+  assert.deepEqual(out.slice(0, 2).map((o) => o.accepted), [true, true]);
+  const firstDrop = out.findIndex((o) => !o.accepted);
+  assert.ok(firstDrop >= 2 && firstDrop <= 3, `第 ${firstDrop} 塊開始不收`);
+  assert.ok(out.slice(firstDrop).every((o) => o.accepted === false && o.dropped === true));
+});
+
+test('Codex#3：ACK 以 session＋seq 配對；被 reset 的會話已寫出的音訊在 worker 確認前仍算預算（seq 重來也不會互扣）', async (t) => {
+  const hold = path.join(root, `hold-ack-${Date.now()}`);
+  const s = setup(t, { env: { FAKE_WHISPER_HOLD_FILE: hold }, limits: { maxUnackedMs: 1500, transcribeTimeoutMs: 10000 } });
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  s.m.sendAudio(1, 0, SPEECH('A'));
+  s.m.sendAudio(1, 1, SILENCE());
+  await until(() => s.rows().some((r) => r.kind === 'transcribe'), 'worker 卡在轉文字（之後不再 ack）');
+  await sleep(50);
+  assert.equal(s.m.sendAudio(1, 2, SPEECH('', 500)).accepted, true);
+  assert.equal(s.m.sendAudio(1, 3, SPEECH('', 500)).accepted, true);
+  s.m.reset(1);
+  // 舊會話還有 1000 ms 在管線裡沒確認：新會話只能再寫 500 ms
+  const out = [2, 3, 4].map((seq) => s.m.sendAudio(2, seq, SPEECH('', 500)));
+  assert.deepEqual(out.map((o) => o.accepted), [true, false, false]);
+  fs.writeFileSync(hold, '');
+  // 全部確認後預算歸零：可以再寫滿 1500 ms
+  await until(() => s.rows().filter((r) => r.kind === 'audio' && r.session === 2).length === 1, '新會話那塊處理完');
+  await sleep(100);
+  const after = [10, 11, 12, 13].map((seq) => s.m.sendAudio(2, seq, SPEECH('', 500)));
+  assert.deepEqual(after.map((o) => o.accepted), [true, true, true, false]);
+});
+
+test('Codex#4（Node 端）：ready 之後 worker 送 fatal 結束（CPU 重建失敗）→ 在途那段 WHISPER_CRASHED、停在 WHISPER_LOAD_FAILED、不自動重啟', async (t) => {
+  const s = setup(t, { env: { FAKE_WHISPER_MODE: 'fatal-transcribe' } });
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  s.m.sendAudio(1, 0, SPEECH('A'));
+  s.m.sendAudio(1, 1, SILENCE());
+  await until(() => s.m.getStatus().state === 'error', 'error');
+  assert.equal(s.m.getStatus().errorCode, 'WHISPER_LOAD_FAILED');
+  assert.deepEqual(s.itemErrors, [{ session: 1, seq: 1, code: 'WHISPER_CRASHED' }]);
+  await sleep(150);
+  assert.equal(s.launches().length, 1);
+});
+
+test('Codex#5：有未確認音訊卻一直沒有進展（例如 VAD 卡住、沒送 transcribing）→ 判定卡死、殺掉重啟', async (t) => {
+  const s = setup(t);
+  const modeFile = path.join(s.dir, 'mode-stall');
+  fs.writeFileSync(modeFile, 'hang-audio');
+  const r = setup(t, { env: { FAKE_WHISPER_MODE_FILE: modeFile }, limits: { stallMs: 300 } });
+  r.m.ensureStarted();
+  await until(() => r.m.getStatus().state === 'ready', 'ready');
+  fs.writeFileSync(modeFile, 'ok');
+  r.m.sendAudio(1, 0, SPEECH('A'));
+  await until(() => r.launches().length === 2 && r.m.getStatus().state === 'ready', '卡死後重啟', 5000);
+  assert.ok(r.logs.some((l) => l.includes('event=whisper-stalled')));
+  r.m.sendAudio(1, 1, SPEECH('B'));
+  r.m.sendAudio(1, 2, SILENCE());
+  await until(() => r.results.length === 1, '重啟後正常');
+});
+
+test('reset：作廢的會話緩衝與之後的音訊一律丟掉，不會轉出結果', async (t) => {
+  const s = setup(t);
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  s.m.sendAudio(1, 0, SPEECH('OLD'));
+  s.m.reset(1);
+  s.m.sendAudio(1, 1, SILENCE());
+  s.m.sendAudio(1, 2, SPEECH('OLD2'));
+  s.m.sendAudio(1, 3, SILENCE());
+  s.m.sendAudio(2, 0, SPEECH('NEW'));
+  s.m.sendAudio(2, 1, SILENCE());
+  await until(() => s.results.length >= 1, 'result');
+  await sleep(50);
+  assert.deepEqual(s.results.map((r) => [r.session, r.text]), [[2, 'NEW']]);
+});
+
+test('設定換模型：舊 worker 關掉、回 stopped；下次 ensureStarted 用新模型', async (t) => {
+  const s = setup(t);
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  const prev = s.cfg.current;
+  s.cfg.current = deepMerge(prev, { live: { whisperModel: 'small' } });
+  assert.equal(s.m.onConfigChange(prev, s.cfg.current), true);
+  assert.equal(s.m.getStatus().state, 'stopped');
+  await until(() => s.children.size === 0, '舊 worker 結束');
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  assert.deepEqual(s.launches()[1].argv.slice(-4), ['--model', 'small', '--device', 'auto']);
+  assert.equal(s.m.onConfigChange(s.cfg.current, deepMerge(s.cfg.current, { live: { displayLines: 2 } })), false, '無關的設定不重啟');
+});
+
+test('閒置：沒有音訊超過 idleMs → 優雅關閉、state 回 stopped（釋放顯示卡記憶體）', async (t) => {
+  const s = setup(t, { limits: { idleMs: 250 } });
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  await until(() => s.m.getStatus().state === 'stopped' && s.children.size === 0, 'idle 關閉', 3000);
+  assert.ok(s.logs.some((l) => l.includes('event=whisper-idle')));
+});
+
+test('載入逾時：WHISPER_LOAD_FAILED、殺掉行程', async (t) => {
+  const s = setup(t, { env: { FAKE_WHISPER_LOAD_MS: '5000' }, limits: { loadTimeoutMs: 200 } });
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'error', 'error');
+  assert.equal(s.m.getStatus().errorCode, 'WHISPER_LOAD_FAILED');
+  await until(() => s.children.size === 0, '行程結束');
+});
+
+test('close：送 shutdown、行程全部結束、children 清空；之後 ensureStarted 不再啟動', async (t) => {
+  const s = setup(t);
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  await s.m.close(2000);
+  assert.equal(s.children.size, 0);
+  assert.equal(s.m._alive(), 0);
+  s.m.ensureStarted();
+  await sleep(50);
+  assert.equal(s.launches().length, 1);
+  assert.ok(!s.logs.some((l) => l.includes('QZTEXT')), 'log 不含音訊內容');
+});

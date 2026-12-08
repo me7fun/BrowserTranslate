@@ -1,0 +1,395 @@
+'use strict';
+// 直播字幕（Twitch 即時語音翻譯）的會話協調層：/translate/live/start｜chunk｜poll｜stop 的邏輯本體。
+//
+// 流程：腳本每約 0.5–1 秒送一塊 16 kHz 單聲道 16-bit PCM（不切句）→ live-whisper.js 交給常駐 Whisper worker
+//   （worker 用 Silero VAD 切句、轉文字）→ 每句文字依序交給 live-claude.js 的常駐隔離 claude 翻譯 → 放進會話的結果清單，
+//   腳本用短輪詢（/poll，waitMs 預設 0）領取。不用號碼牌表（tickets.js），也不寫翻譯紀錄（history）。
+//
+// 會話規則：
+// - 同時只有一個活躍會話。新的 /start 取代舊的（舊會話作廢，舊分頁之後的請求收到 409 SESSION_REPLACED）。
+// - 停止（/stop）、停用（live.enabled=false：/chunk、/poll 回 403 並作廢；PUT 設定時立刻作廢）、過期（ttlMs 沒有任何請求）、
+//   被取代 → 一律作廢：worker 立刻丟掉該會話的緩衝與未處理音訊（reset）、claude 在途的那句殺樹取消、待翻的句子清空。
+//   Whisper 回來的結果、寫進 claude stdin 之前、claude 回來之後都重新確認會話仍有效，作廢會話的晚到結果直接丟棄。
+// - /start 不等隔離自檢與模型載入：回 { sessionId, state }，state 是 isolation-check｜loading｜standby｜ready｜error（另附 errorCode）。
+//   state 不是 ready 時 /chunk 回 202 { accepted:false }（音訊不收、不堆）。standby＝worker 閒置釋放了，下一塊音訊會重新載入。
+// - 結果清單只留最近 maxItems 筆；每筆有遞增的 id（完成順序），/poll 用 after（上次拿到的 cursor）領新的。
+// - 待翻的句子最多 claudeBacklog 句，超過丟最舊的（那一筆以 error:'LIVE_DROPPED' 回報，原文保留）。
+//
+// 隱私：音訊只在記憶體；log 只印事件、毫秒數、位元組數、裝置、錯誤代碼與 token 數，不印原文、譯文、PCM、sessionId、通行碼。
+// 對外錯誤一律是固定代碼＋固定訊息的 HttpError。
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+
+const { HttpError } = require('./security');
+const { TARGET_LANGS } = require('./config');
+const { resolvePythonPath } = require('./live-whisper');
+
+const SAMPLE_RATE = 16000;
+const MIN_CHUNK_BYTES = 320;                 // 10 ms
+const MAX_CHUNK_BYTES = 2 * SAMPLE_RATE * 2; // 2 秒
+const MAX_CHUNK_B64 = Math.ceil(MAX_CHUNK_BYTES / 3) * 4;
+const SESSION_ID_RE = /^[0-9a-f]{32}$/;
+const B64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+const MAX_SEQ = 2 ** 31 - 1;
+
+const DEFAULT_LIMITS = Object.freeze({
+  ttlMs: 30000,
+  sweepMs: 5000,
+  tombstoneMs: 120000,
+  maxItems: 16,
+  maxPollWaitMs: 1500,
+  claudeBacklog: 2,
+});
+
+const ERRORS = Object.freeze({
+  FEATURE_DISABLED: [403, '直播字幕已在設定裡關閉'],
+  SESSION_NOT_FOUND: [404, '找不到這個直播字幕會話（可能已停止、過期，或伺服器重新啟動過）'],
+  SESSION_REPLACED: [409, '直播字幕已在別的分頁開始，這個分頁的會話已結束'],
+  SHUTTING_DOWN: [503, '伺服器正在關閉，不再接受翻譯'],
+  PAYLOAD_TOO_LARGE: [413, `音訊塊超過 ${MAX_CHUNK_BYTES / (SAMPLE_RATE * 2)} 秒上限`],
+});
+const httpError = (code) => new HttpError(ERRORS[code][0], code, ERRORS[code][1]);
+const invalid = (message) => new HttpError(400, 'INVALID_REQUEST', message);
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const ts = () => new Date().toISOString();
+const defaultLog = { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
+
+function validateSessionId(body) {
+  if (!isPlainObject(body)) throw invalid('請求內容必須是 JSON 物件');
+  if (typeof body.sessionId !== 'string' || !SESSION_ID_RE.test(body.sessionId)) throw invalid('sessionId 不是合法的會話編號');
+  return body.sessionId;
+}
+
+function validateStartBody(body, cfg) {
+  if (body === undefined) body = {};
+  if (!isPlainObject(body)) throw invalid('請求內容必須是 JSON 物件');
+  const lang = body.targetLang === undefined || body.targetLang === null ? cfg.general.targetLang : body.targetLang;
+  if (!TARGET_LANGS.includes(lang)) throw invalid(`targetLang 必須是下列其中之一：${TARGET_LANGS.join('、')}`);
+  return { targetLang: lang };
+}
+
+// /chunk：{ sessionId, seq, sampleRate, pcmBase64 }。回 { sessionId, seq, pcm(Buffer) }。
+function validateChunkBody(body) {
+  const sessionId = validateSessionId(body);
+  if (!Number.isInteger(body.seq) || body.seq < 0 || body.seq > MAX_SEQ) throw invalid('seq 必須是非負整數');
+  if (body.sampleRate !== SAMPLE_RATE) throw invalid(`sampleRate 必須是 ${SAMPLE_RATE}`);
+  const b64 = body.pcmBase64;
+  if (typeof b64 !== 'string' || b64 === '') throw invalid('pcmBase64 必須是非空字串');
+  if (b64.length > MAX_CHUNK_B64) throw httpError('PAYLOAD_TOO_LARGE');
+  if (b64.length % 4 !== 0 || !B64_RE.test(b64)) throw invalid('pcmBase64 不是合法的 base64');
+  const pcm = Buffer.from(b64, 'base64');
+  if (pcm.length > MAX_CHUNK_BYTES) throw httpError('PAYLOAD_TOO_LARGE');
+  if (pcm.length % 2 !== 0) throw invalid('pcmBase64 的位元組數必須是偶數（16-bit PCM）');
+  if (pcm.length < MIN_CHUNK_BYTES) throw invalid(`音訊塊太短（至少 ${MIN_CHUNK_BYTES} 位元組）`);
+  return { sessionId, seq: body.seq, pcm };
+}
+
+function validatePollBody(body, maxWait) {
+  const sessionId = validateSessionId(body);
+  let after = 0;
+  if (body.after !== undefined) {
+    if (!Number.isInteger(body.after) || body.after < 0 || body.after > Number.MAX_SAFE_INTEGER) throw invalid('after 必須是非負整數');
+    after = body.after;
+  }
+  let waitMs = 0;
+  if (body.waitMs !== undefined) {
+    if (!Number.isInteger(body.waitMs) || body.waitMs < 0 || body.waitMs > maxWait) throw invalid(`waitMs 必須是 0 到 ${maxWait} 之間的整數`);
+    waitMs = body.waitMs;
+  }
+  return { sessionId, after, waitMs };
+}
+
+// deps：store、log、ensureIsolation、whisper（live-whisper.js 的 manager）、translator（live-claude.js）、limits（只供測試）
+function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, translator, limits = {} }) {
+  const L = { ...DEFAULT_LIMITS, ...limits };
+  let active = null;
+  const tombstones = new Map();   // 被取代的 sessionId → 時間（讓舊分頁收到 SESSION_REPLACED）
+  let sessionCounter = 0;
+  let sweepTimer = null;
+  let closing = false;
+  const stats = { sessions: 0, sentences: 0, dropped: 0 };
+
+  const info = (msg) => log.info(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
+
+  function wake(s) {
+    if (!s) return;
+    for (const w of [...s.waiters]) w();
+  }
+
+  function publicState(s) {
+    const w = whisper.getStatus();
+    let state;
+    let errorCode = null;
+    if (s.errorCode) { state = 'error'; errorCode = s.errorCode; }
+    else if (s.iso === 'pending') state = 'isolation-check';
+    else if (s.iso === 'failed') { state = 'error'; errorCode = s.isoCode; }
+    else if (w.state === 'ready') state = 'ready';
+    else if (w.state === 'loading') state = 'loading';
+    else if (w.state === 'stopped') state = 'standby';
+    else { state = 'error'; errorCode = w.errorCode || 'WHISPER_UNAVAILABLE'; }
+    return { state, errorCode, whisperState: w.state, device: w.device };
+  }
+
+  function pushItem(s, item) {
+    s.cursor += 1;
+    s.items.push({ id: s.cursor, src: '', dst: '', lang: null, skipped: false, error: null, ...item });
+    if (s.items.length > L.maxItems) s.items.splice(0, s.items.length - L.maxItems);
+    wake(s);
+  }
+
+  function invalidate(s, reason) {
+    if (!s.valid) return;
+    s.valid = false;
+    s.claudeQueue.length = 0;
+    if (active === s) active = null;
+    if (reason === 'SESSION_REPLACED') tombstones.set(s.id, Date.now());
+    whisper.reset(s.num);
+    translator.reset(reason === 'SESSION_REPLACED' ? 'session-replaced' : reason);
+    info(`event=session-end reason=${reason} sentences=${s.sentences} droppedMs=${s.droppedMs} ageMs=${Date.now() - s.createdAt}`);
+    wake(s);
+    if (!active) stopSweep();
+  }
+
+  function startSweep() {
+    if (sweepTimer) return;
+    sweepTimer = setInterval(() => {
+      const now = Date.now();
+      if (active && now - active.lastSeen > L.ttlMs) invalidate(active, 'expired');
+      for (const [id, at] of tombstones) if (now - at > L.tombstoneMs) tombstones.delete(id);
+      if (!active && tombstones.size === 0) stopSweep();
+    }, L.sweepMs);
+    if (sweepTimer.unref) sweepTimer.unref();
+  }
+  function stopSweep() {
+    if (sweepTimer && tombstones.size === 0) { clearInterval(sweepTimer); sweepTimer = null; }
+  }
+
+  // 依 sessionId 取有效會話；不認得 → 404、被取代 → 409
+  function lookup(sessionId) {
+    if (active && active.id === sessionId) return active;
+    if (tombstones.has(sessionId)) throw httpError('SESSION_REPLACED');
+    throw httpError('SESSION_NOT_FOUND');
+  }
+
+  // 停用時一律 403（比「找不到會話」先判，腳本才知道是被關掉了）；帶的是活躍會話就順便作廢
+  function requireEnabled(sessionId) {
+    if (store.get().live.enabled === true) return;
+    if (sessionId && active && active.id === sessionId) invalidate(active, 'disabled');
+    throw httpError('FEATURE_DISABLED');
+  }
+
+  // ---- Whisper → Claude 管線 ----
+  whisper.events.on('result', (r) => {
+    const s = active;
+    if (!s || !s.valid || s.num !== r.session || s.errorCode) { info('event=whisper-result-stale'); return; }
+    const text = String(r.text || '').trim();
+    if (!text) { info(`event=whisper-empty audioMs=${r.audioMs} whisperMs=${r.whisperMs}`); return; }
+    s.claudeQueue.push({ src: text, lang: r.language, audioMs: r.audioMs, whisperMs: r.whisperMs, at: Date.now() });
+    while (s.claudeQueue.length > L.claudeBacklog) {
+      const old = s.claudeQueue.shift();
+      stats.dropped += 1;
+      info('event=sentence-dropped reason=backlog');
+      pushItem(s, { src: old.src, lang: old.lang, error: 'LIVE_DROPPED', audioMs: old.audioMs });
+    }
+    pump(s);
+  });
+  whisper.events.on('item-error', (e) => {
+    const s = active;
+    if (!s || !s.valid || s.num !== e.session) return;
+    info(`event=whisper-error code=${e.code}`);
+    pushItem(s, { error: e.code });
+  });
+  whisper.events.on('dropped', (d) => {
+    const s = active;
+    if (!s || !s.valid || s.num !== d.session) return;
+    s.droppedMs += d.ms;
+  });
+  whisper.events.on('state', () => wake(active));
+
+  async function pump(s) {
+    if (s.pumping) return;
+    s.pumping = true;
+    try {
+      while (s.valid && !s.errorCode && s.claudeQueue.length) {
+        const job = s.claudeQueue.shift();
+        let r;
+        try {
+          r = await translator.translate({ text: job.src, targetLang: s.targetLang, isValid: () => s.valid && !s.errorCode });
+        } catch (err) {
+          if (!s.valid) break;
+          const code = (err && err.code) || 'CLAUDE_EXIT_ERROR';
+          info(`event=sentence result=${code} audioMs=${job.audioMs} whisperMs=${job.whisperMs} claudeMs=${(err && err.ms) || 0}`);
+          if (code === 'ISOLATION_CHECK_FAILED') {
+            // 終止性錯誤：這個會話不再送任何句子給 claude；Whisper 立刻丟掉它的緩衝與未處理音訊
+            s.errorCode = code;
+            s.claudeQueue.length = 0;
+            whisper.reset(s.num);
+          }
+          pushItem(s, { src: job.src, lang: job.lang, error: code, audioMs: job.audioMs });
+          continue;
+        }
+        if (!s.valid) break;
+        s.sentences += 1;
+        stats.sentences += 1;
+        const u = r.usage || {};
+        const num = (v) => (Number.isFinite(v) ? v : 0);
+        info(`event=sentence result=ok skipped=${r.skip} audioMs=${job.audioMs} whisperMs=${job.whisperMs} claudeMs=${r.ms} totalMs=${Date.now() - job.at + job.whisperMs}`
+          + ` inputTokens=${num(u.input_tokens)} cacheReadTokens=${num(u.cache_read_input_tokens)} cacheWriteTokens=${num(u.cache_creation_input_tokens)} outputTokens=${num(u.output_tokens)}`);
+        pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, audioMs: job.audioMs });
+      }
+    } finally {
+      s.pumping = false;
+    }
+  }
+
+  // ---- 端點 ----
+
+  // POST /translate/live/start { targetLang? } → 200 { sessionId, state, errorCode, whisperState, device }
+  function start(body) {
+    if (closing) throw httpError('SHUTTING_DOWN');
+    const cfg = store.get();
+    requireEnabled();
+    const { targetLang } = validateStartBody(body, cfg);
+    if (active) invalidate(active, 'SESSION_REPLACED');
+    sessionCounter += 1;
+    const s = {
+      id: crypto.randomBytes(16).toString('hex'), num: sessionCounter, targetLang,
+      createdAt: Date.now(), lastSeen: Date.now(), valid: true, lastSeq: -1,
+      iso: 'pending', isoCode: null, errorCode: null,
+      items: [], cursor: 0, claudeQueue: [], pumping: false, waiters: new Set(),
+      sentences: 0, droppedMs: 0, chunks: 0,
+    };
+    active = s;
+    stats.sessions += 1;
+    startSweep();
+    Promise.resolve()
+      .then(() => ensureIsolation())
+      .then(() => { s.iso = 'ok'; wake(s); },
+        (err) => { s.iso = 'failed'; s.isoCode = err && err.code === 'SHUTTING_DOWN' ? 'SHUTTING_DOWN' : 'ISOLATION_CHECK_FAILED'; wake(s); });
+    whisper.ensureStarted({ userInitiated: true });
+    translator.reset('session-start');
+    const ps = publicState(s);
+    info(`event=session-start state=${ps.state} whisperState=${ps.whisperState}`);
+    return { sessionId: s.id, ...ps };
+  }
+
+  // POST /translate/live/chunk → 202 { accepted, dropped, state, errorCode, whisperState, device }
+  function chunk(body) {
+    if (closing) throw httpError('SHUTTING_DOWN');
+    const { sessionId, seq, pcm } = validateChunkBody(body);
+    requireEnabled(sessionId);
+    const s = lookup(sessionId);
+    s.lastSeen = Date.now();
+    if (seq <= s.lastSeq) throw invalid('seq 必須比上一塊大');
+    s.lastSeq = seq;
+    s.chunks += 1;
+    let ps = publicState(s);
+    // standby（閒置釋放）→ 重新載入；WHISPER_UNAVAILABLE（連續崩潰）→ 交給管理器，冷卻過了就在同一個會話裡重試
+    if (ps.state === 'standby' || (ps.state === 'error' && !s.errorCode && s.iso === 'ok' && ps.errorCode === 'WHISPER_UNAVAILABLE')) {
+      whisper.ensureStarted();
+      ps = publicState(s);
+    }
+    if (ps.state !== 'ready') return { accepted: false, dropped: false, ...ps };
+    const r = whisper.sendAudio(s.num, seq, pcm);
+    if (r.dropped) {
+      s.droppedMs += Math.round((pcm.length / 2) * 1000 / SAMPLE_RATE);
+      info(`event=chunk-dropped reason=backlog bytes=${pcm.length}`);
+    }
+    return { accepted: r.accepted, dropped: r.dropped, ...publicState(s) };
+  }
+
+  // POST /translate/live/poll { sessionId, after?, waitMs? }
+  //   → 200 { state, errorCode, whisperState, device, cursor, droppedMs, items: [{ id, src, dst, lang, skipped, error, audioMs }] }
+  async function poll(body, signal) {
+    if (closing) throw httpError('SHUTTING_DOWN');
+    const { sessionId, after, waitMs } = validatePollBody(body, L.maxPollWaitMs);
+    requireEnabled(sessionId);
+    const s = lookup(sessionId);
+    s.lastSeen = Date.now();
+    const snapshot = JSON.stringify(publicState(s));
+    if (waitMs > 0 && s.cursor <= after) {
+      await new Promise((resolve) => {
+        let timer = null;
+        const done = () => {
+          clearTimeout(timer);
+          s.waiters.delete(check);
+          if (signal) signal.removeEventListener('abort', done);
+          resolve();
+        };
+        const check = () => {
+          if (!s.valid || closing || s.cursor > after || JSON.stringify(publicState(s)) !== snapshot) done();
+        };
+        timer = setTimeout(done, waitMs);
+        if (timer.unref) timer.unref();
+        s.waiters.add(check);
+        if (signal) signal.addEventListener('abort', done, { once: true });
+      });
+    }
+    if (closing) throw httpError('SHUTTING_DOWN');
+    if (!s.valid) return lookup(sessionId); // 等待期間被作廢：照作廢原因回 404／409
+    s.lastSeen = Date.now();
+    const items = s.items.filter((it) => it.id > after).map((it) => ({ ...it }));
+    return { ...publicState(s), cursor: s.cursor, droppedMs: s.droppedMs, items };
+  }
+
+  // POST /translate/live/stop { sessionId } → 200 { ok: true }（不認得、已停止、停用後都一樣，冪等）
+  function stop(body) {
+    const sessionId = validateSessionId(body);
+    if (active && active.id === sessionId) invalidate(active, 'stopped');
+    tombstones.delete(sessionId);
+    return { ok: true };
+  }
+
+  // PUT /api/settings 之後呼叫：停用 → 立刻作廢會話並釋放 worker 與 claude；Whisper 模型改了 → 重開 worker
+  function onSettingsChange(prev, next) {
+    if (next.live.enabled !== true) {
+      if (active) invalidate(active, 'disabled');
+      whisper.stop('disabled');
+      translator.reset('disabled');
+      return;
+    }
+    if (whisper.onConfigChange(prev, next) && active) whisper.ensureStarted();
+  }
+
+  function status() {
+    const cfg = store.get();
+    const w = whisper.getStatus();
+    const pythonPath = resolvePythonPath(cfg);
+    let pythonFound = false;
+    try { pythonFound = fs.existsSync(pythonPath); } catch { pythonFound = false; }
+    return {
+      enabled: cfg.live.enabled === true,
+      whisperState: w.state,
+      device: w.device,
+      model: w.model || cfg.live.whisperModel,
+      errorCode: w.errorCode,
+      restarts: w.restarts,
+      loadMs: w.loadMs,
+      activeSessions: active ? 1 : 0,
+      claude: translator.stats(),
+      pythonPath,
+      pythonFound,
+    };
+  }
+
+  async function close() {
+    if (closing) return;
+    closing = true;
+    if (active) invalidate(active, 'shutdown');
+    tombstones.clear();
+    if (sweepTimer) { clearInterval(sweepTimer); sweepTimer = null; }
+    await Promise.allSettled([whisper.close(), translator.close()]);
+  }
+
+  return { start, chunk, poll, stop, onSettingsChange, status, close, _active: () => active, _stats: () => ({ ...stats }) };
+}
+
+module.exports = {
+  SAMPLE_RATE,
+  MIN_CHUNK_BYTES,
+  MAX_CHUNK_BYTES,
+  DEFAULT_LIMITS,
+  validateChunkBody,
+  createLiveService,
+};

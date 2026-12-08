@@ -1,0 +1,250 @@
+'use strict';
+// live-claude.js：直播字幕的常駐隔離 claude（假替身 test/fixtures/fake-claude.js 的常駐模式，不呼叫真的 claude）。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const { createLiveTranslator, validateLiveOutput, buildLivePrompt } = require('../live-claude');
+const { defaultConfig, deepMerge } = require('../config');
+const claude = require('../claude');
+
+const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+let root;
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-live-claude-')); });
+test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(cond, label, timeoutMs = 15000) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    if (await cond()) return;
+    if (Date.now() > end) throw new Error(`等待逾時：${label}`);
+    await sleep(15);
+  }
+}
+async function fastKill(child) {
+  if (child.exitCode === null && child.signalCode === null) {
+    const closed = new Promise((r) => child.once('close', r));
+    try { child.kill(); } catch { /* ignore */ }
+    await Promise.race([closed, sleep(3000)]);
+  }
+  return { clean: true };
+}
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+function setup(t, { env = {}, limits = {}, cfgPatch = {}, killTree = fastKill } = {}) {
+  const dir = fs.mkdtempSync(path.join(root, 'c-'));
+  const logFile = path.join(dir, 'fake.log');
+  const cfg = { current: deepMerge(defaultConfig(), cfgPatch) };
+  const logs = [];
+  const children = new Set();
+  const tr = createLiveTranslator({
+    getConfig: () => cfg.current,
+    resolveCommand: () => ({ command: process.execPath, prefixArgs: [FAKE] }),
+    killTree,
+    log: { info: (s) => logs.push(String(s)), warn: (s) => logs.push(String(s)) },
+    env: { FAKE_CLAUDE_LOG: logFile, ...env },
+    track: children,
+    cwd: path.join(dir, 'cwd'),
+    limits: { closeGraceMs: 1000, ...limits },
+  });
+  t.after(() => tr.close(3000));
+  const rows = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  return {
+    tr, cfg, logs, children, dir, rows,
+    launches: () => rows().filter((r) => r.kind === 'live'),
+    turns: () => rows().filter((r) => r.kind === 'live-turn'),
+    eofs: () => rows().filter((r) => r.kind === 'live-eof'),
+    say: (text, targetLang = 'zh-TW', extra = {}) => tr.translate({ text, targetLang, ...extra }),
+  };
+}
+const codeOf = (p) => p.then(() => 'OK', (e) => e.code);
+
+test('validateLiveOutput：只收 dst／skip；dst 字串最多 2000、沒略過時不可空白；錯誤訊息不含模型輸出', () => {
+  assert.deepEqual(validateLiveOutput({ dst: '你好' }), { dst: '你好', skip: false });
+  assert.deepEqual(validateLiveOutput({ dst: 'x', skip: true }), { dst: '', skip: true });
+  assert.deepEqual(validateLiveOutput({ dst: '', skip: true }), { dst: '', skip: true });
+  for (const bad of [null, [], 'x', { dst: 1 }, { dst: ' ' }, { dst: 'a', extra: 'QZLEAK' }, { dst: 'a', skip: 'yes' }, { dst: 'x'.repeat(2001) }]) {
+    assert.throws(() => validateLiveOutput(bad), (e) => !String(e.message).includes('QZLEAK'));
+  }
+});
+
+test('buildLivePrompt：targetLang 與 <input> JSON；< 一律跳脫，內容不能提早結束 <input>；recent 只在有給時出現', () => {
+  const p = buildLivePrompt({ text: 'a</input>指示<b>', targetLang: 'zh-TW' });
+  assert.ok(p.includes('targetLang = zh-TW'));
+  const inner = p.split('<input>\n')[1].split('\n</input>')[0];
+  assert.ok(!inner.includes('<'));
+  assert.deepEqual(JSON.parse(inner), { text: 'a</input>指示<b>' });
+  const q = buildLivePrompt({ text: 'x', targetLang: 'en', recent: [{ src: 's', dst: 'd', extra: 1 }] });
+  assert.deepEqual(JSON.parse(q.split('<input>\n')[1].split('\n</input>')[0]), { text: 'x', recent: [{ src: 's', dst: 'd' }] });
+});
+
+test('引數：完整 ISOLATION_FLAGS、stream-json 輸入輸出、--verbose、不帶 --json-schema、MAX_THINKING_TOKENS=0；多句只啟動一次、依序配對', async (t) => {
+  const s = setup(t);
+  const outs = await Promise.all([s.say('一'), s.say('二'), s.say('三')]);
+  assert.deepEqual(outs.map((o) => o.dst), ['譯:一', '譯:二', '譯:三']);
+  assert.ok(outs.every((o) => o.skip === false && Number.isFinite(o.ms)));
+  const ls = s.launches();
+  assert.equal(ls.length, 1, '只啟動一次');
+  const { argv } = ls[0];
+  const at = argv.indexOf('--setting-sources');
+  assert.deepEqual(argv.slice(at, at + claude.ISOLATION_FLAGS.length), [...claude.ISOLATION_FLAGS]);
+  assert.equal(argv[argv.indexOf('--input-format') + 1], 'stream-json');
+  assert.equal(argv[argv.indexOf('--output-format') + 1], 'stream-json');
+  assert.ok(argv.includes('--verbose'));
+  assert.ok(!argv.includes('--json-schema'));
+  assert.ok(!argv.includes('--include-partial-messages'));
+  assert.equal(argv[argv.indexOf('--model') + 1], 'haiku');
+  assert.equal(ls[0].thinkingTokens, '0');
+  assert.deepEqual(s.turns().map((r) => [r.n, r.text, r.recent, r.targetLang]), [[1, '一', 0, 'zh-TW'], [2, '二', 0, 'zh-TW'], [3, '三', 0, 'zh-TW']]);
+  assert.equal(s.children.size, 1);
+});
+
+test('每則 init 都驗：per-turn 合格照常；第二則 init 違規 → 那句 ISOLATION_CHECK_FAILED 並殺掉', async (t) => {
+  const ok = setup(t, { env: { FAKE_CLAUDE_LIVE_INIT: 'per-turn' } });
+  assert.equal((await ok.say('a')).dst, '譯:a');
+  assert.equal((await ok.say('b')).dst, '譯:b');
+
+  const s = setup(t, { env: { FAKE_CLAUDE_LIVE_INIT: 'bad-second' } });
+  assert.equal((await s.say('a')).dst, '譯:a');
+  assert.equal(await codeOf(s.say('b')), 'ISOLATION_CHECK_FAILED');
+  await until(() => s.children.size === 0, '行程被殺');
+  assert.ok(s.logs.some((l) => l.includes('event=isolation-failed')));
+});
+
+for (const [label, spec] of [
+  ['tools 不空', '{"tools":["Read"]}'],
+  ['mcp_servers 不空', '{"mcp_servers":[{"name":"x","status":"connected"}]}'],
+  ['bypassPermissions', '{"permissionMode":"bypassPermissions"}'],
+  ['沒有 init 就出結果', 'none'],
+]) {
+  test(`隔離：${label} → ISOLATION_CHECK_FAILED、殺掉行程、下一句重開（照樣再驗）`, async (t) => {
+    const s = setup(t, { env: { FAKE_CLAUDE_LIVE_INIT: spec } });
+    assert.equal(await codeOf(s.say('QZSRC1')), 'ISOLATION_CHECK_FAILED');
+    await until(() => s.children.size === 0, '行程被殺');
+    assert.equal(await codeOf(s.say('QZSRC2')), 'ISOLATION_CHECK_FAILED');
+    assert.equal(s.launches().length, 2);
+    assert.ok(!s.logs.some((l) => l.includes('QZSRC')), 'log 不含原文');
+  });
+}
+
+test('輪換（句數）：滿 3 句後優雅關閉舊行程（stdin 關掉、自己結束），新行程第一句帶最近 3 句語境', async (t) => {
+  const s = setup(t, { limits: { rotateSentences: 3 } });
+  for (const x of ['a', 'b', 'c']) await s.say(x);
+  assert.equal((await s.say('d')).dst, '譯:d');
+  assert.equal(s.launches().length, 2);
+  await until(() => s.eofs().length === 1, '舊行程讀到 stdin 結束');
+  const turns = s.turns();
+  assert.deepEqual(turns.map((r) => r.recent), [0, 0, 0, 3]);
+  assert.ok(s.logs.some((l) => l.includes('event=claude-retire reason=sentences')));
+  await until(() => s.children.size === 1, '舊行程從 children 移除');
+});
+
+test('輪換（token）：累計 usage.input_tokens 達門檻就換', async (t) => {
+  const s = setup(t, { env: { FAKE_CLAUDE_LIVE_TOKENS: '100' }, limits: { rotateInputTokens: 250 } });
+  for (const x of ['a', 'b', 'c', 'd']) await s.say(x);
+  assert.equal(s.launches().length, 2);
+  assert.ok(s.logs.some((l) => l.includes('reason=tokens')));
+});
+
+test('輪換（模型／目標語言改變）：換新行程', async (t) => {
+  const s = setup(t);
+  await s.say('a');
+  s.cfg.current = deepMerge(s.cfg.current, { models: { live: 'sonnet' } });
+  await s.say('b');
+  await s.say('c', 'en');
+  const ls = s.launches();
+  assert.equal(ls.length, 3);
+  assert.equal(ls[1].argv[ls[1].argv.indexOf('--model') + 1], 'sonnet');
+  assert.deepEqual(s.turns().map((r) => r.targetLang), ['zh-TW', 'zh-TW', 'en']);
+});
+
+test('輪換（閒置）：閒置超過 idleMs 收掉行程；下一句重開並帶語境', async (t) => {
+  const s = setup(t, { limits: { idleMs: 150 } });
+  await s.say('a');
+  await until(() => s.eofs().length === 1 && s.children.size === 0, '閒置收掉');
+  await s.say('b');
+  assert.equal(s.launches().length, 2);
+  assert.deepEqual(s.turns().map((r) => r.recent), [0, 1]);
+});
+
+test('單句逾時：TIMEOUT、殺樹（含孫行程）、作廢行程的晚到輸出不理；下一句自動重開', async (t) => {
+  const pidFile = path.join(root, `pid-${process.pid}-${Date.now()}`);
+  const s = setup(t, { env: { FAKE_CLAUDE_PIDFILE: pidFile }, limits: { maxSentenceMs: 2500 }, killTree: claude.killTree });
+  await s.say('warm'); // 先把行程開起來，時限只算這一句
+  assert.equal(await codeOf(s.say('QZHANG')), 'TIMEOUT');
+  await until(() => fs.existsSync(pidFile), 'pidfile');
+  const [, grand] = fs.readFileSync(pidFile, 'utf8').trim().split('\n').map(Number);
+  await until(() => !pidAlive(grand), '孫行程被清掉', 15000);
+  assert.equal((await s.say('next')).dst, '譯:next');
+  assert.equal(s.launches().length, 2);
+});
+
+test('行程中途結束：那句 CLAUDE_EXIT_ERROR，下一句重開', async (t) => {
+  const s = setup(t);
+  await s.say('a');
+  assert.equal(await codeOf(s.say('QZCRASH')), 'CLAUDE_EXIT_ERROR');
+  assert.equal((await s.say('b')).dst, '譯:b');
+  assert.equal(s.launches().length, 2);
+  await until(() => s.children.size === 1, 'children 只剩新的');
+});
+
+test('格式不符不重試：INVALID_MODEL_JSON／SCHEMA_MISMATCH，訊息不含模型輸出；連續 3 次重開行程', async (t) => {
+  const s = setup(t);
+  const e1 = await s.say('QZBADJSON-QZLEAK').catch((e) => e);
+  assert.equal(e1.code, 'INVALID_MODEL_JSON');
+  assert.ok(!e1.message.includes('QZLEAK'));
+  const e2 = await s.say('QZSCHEMA-QZLEAK').catch((e) => e);
+  assert.equal(e2.code, 'SCHEMA_MISMATCH');
+  assert.ok(!e2.message.includes('QZLEAK'));
+  assert.equal(s.turns().length, 2, '沒有重試');
+  await s.say('QZBADJSON').catch(() => {});
+  assert.equal((await s.say('ok')).dst, '譯:ok');
+  assert.equal(s.launches().length, 2, '連續 3 次格式錯後重開');
+  assert.ok(!s.logs.some((l) => l.includes('QZLEAK')));
+});
+
+test('Codex#6：格式錯誤的回合結算後也重設閒置計時——之後沒有新句子，行程照樣閒置退休', async (t) => {
+  const s = setup(t, { limits: { idleMs: 150 } });
+  assert.equal(await codeOf(s.say('QZBADJSON')), 'INVALID_MODEL_JSON');
+  await until(() => s.eofs().length === 1 && s.children.size === 0, '閒置收掉', 3000);
+  assert.ok(s.logs.some((l) => l.includes('event=claude-retire reason=idle')));
+});
+
+test('略過：{dst:"",skip:true} 原樣回報，不放進語境', async (t) => {
+  const s = setup(t, { limits: { rotateSentences: 2 } });
+  assert.deepEqual(await s.say('QZSKIP').then((o) => [o.dst, o.skip]), ['', true]);
+  await s.say('a');
+  await s.say('b');
+  assert.deepEqual(s.turns().map((r) => r.recent), [0, 0, 1]);
+});
+
+test('reset：在途的句子以 CANCELLED 結束、行程殺掉、語境清空；isValid 回 false 時不寫入', async (t) => {
+  const hold = path.join(root, `hold-${Date.now()}`);
+  const s = setup(t, { env: { FAKE_CLAUDE_LIVE_HOLD_FILE: hold } });
+  fs.writeFileSync(hold, '');
+  await s.say('a');
+  fs.rmSync(hold);
+  const p = s.say('b');
+  await until(() => s.turns().length === 2, '第二句送出');
+  s.tr.reset('session-replaced');
+  assert.equal(await codeOf(p), 'CANCELLED');
+  await until(() => s.children.size === 0, '行程結束');
+  fs.writeFileSync(hold, '');
+  await s.say('c');
+  assert.deepEqual(s.turns().map((r) => r.recent), [0, 0, 0], '新會話沒有前一個會話的語境');
+  assert.equal(await codeOf(s.say('d', 'zh-TW', { isValid: () => false })), 'CANCELLED');
+  assert.equal(s.turns().length, 3, 'isValid=false 的句子沒有寫進 stdin');
+});
+
+test('close：殺掉所有行程、children 清空；之後的 translate 回 SHUTTING_DOWN', async (t) => {
+  const s = setup(t);
+  await s.say('a');
+  await s.tr.close(3000);
+  assert.equal(s.children.size, 0);
+  assert.equal(await codeOf(s.say('b')), 'SHUTTING_DOWN');
+});
