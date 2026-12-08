@@ -576,7 +576,7 @@ function makeEnv({ href = 'https://www.twitch.tv/somechan', gmStore = {}, page =
     queueMicrotask,
   };
   const tw = u.hostname.endsWith('twitch.tv') ? twitchPage(dom, page) : null;
-  const yt = u.hostname === 'www.youtube.com' && page !== null && /^\/(?:watch|live\/|@)/.test(u.pathname) ? youtubePage(dom, page) : null;
+  const yt = u.hostname === 'www.youtube.com' && page !== null && /^\/(?:watch|live\/)|\/live\/?$/.test(u.pathname) ? youtubePage(dom, page) : null;
   const gm = {
     GM_getValue: (k, d) => (k in gmStore ? gmStore[k] : d),
     GM_setValue: (k, v) => { gmStore[k] = v; },
@@ -1431,6 +1431,81 @@ test('0.12.0 步驟1 youtubeRouteOf：只認 www.youtube.com 的 watch?v=、live
   }
 });
 
+test('0.13.1 真機 youtubeRouteOf：頻道直播的舊式路徑（/<handle>/live 沒有 @、/c/、/user/、/channel/<id>/live）也算、ID 以播放器為準；第一段是保留字（feed、results、shorts、watch…）或第二段不是 live 不算', () => {
+  const R = us.youtubeRouteOf;
+  for (const href of ['https://www.youtube.com/weathernews/live', 'https://www.youtube.com/weathernews/live/', 'https://www.youtube.com/weathernews/live?app=desktop',
+    'https://www.youtube.com/c/SomeName/live', 'https://www.youtube.com/user/SomeUser/live', 'https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv/live#x']) {
+    assert.deepEqual(R(href), { id: '' }, href);
+  }
+  for (const href of ['https://www.youtube.com/feed/live', 'https://www.youtube.com/results/live', 'https://www.youtube.com/shorts/live', 'https://www.youtube.com/watch/live',
+    'https://www.youtube.com/live/live', 'https://www.youtube.com/playlist/live', 'https://www.youtube.com/c/live', 'https://www.youtube.com/channel/live',
+    'https://www.youtube.com/weathernews/lives', 'https://www.youtube.com/weathernews/live/extra', 'https://www.youtube.com/weathernews', 'https://www.youtube.com/feed/subscriptions',
+    'https://www.youtube.com/c/SomeName/videos', 'https://music.youtube.com/weathernews/live', 'http://www.youtube.com/weathernews/live']) {
+    assert.equal(R(href), null, href);
+  }
+  assert.ok(/^const YT_RESERVED_RE = /m.test(SOURCE), '保留字清單集中成常數');
+});
+
+test('0.13.1 真機：網址被改寫成 /weathernews/live（沒有 @）照樣開得起來（ID 用播放器的）；直播最前端時直播標記有 disabled（值是空字串）仍算可見直播', async () => {
+  const env = makeEnv({ href: 'https://www.youtube.com/weathernews/live', gmStore: paired() });
+  env.yt.badge.setAttribute('disabled', '');
+  await turnOn(env);
+  assert.equal(env.yt.video.captures, 1);
+  assert.ok(last(env, POLL), '/start 成功、開始取件');
+  assert.equal(env.by('live-probe')[0].badge, true, 'disabled 的標記算看得到');
+  reply(last(env, POLL), 200, pollReply('ready', 1, [ytItem]));
+  await settle(env);
+  assert.equal(cues(env).length, 1);
+  assert.deepEqual(env.by('live-stop'), []);
+});
+
+test('0.13.1 真機：YouTube 上按了開關但這頁不是可用的直播頁 → 一定有提示（沒有播放器的首頁、訂閱頁也顯示在頁面上；有播放器的非直播頁顯示在播放器上），不靜默', async () => {
+  for (const href of ['https://www.youtube.com/', 'https://www.youtube.com/feed/subscriptions', `https://www.youtube.com/shorts/${YT_ID}`]) {
+    const env = makeEnv({ href, gmStore: paired() });
+    key(env);
+    assert.equal(toastText(env), us.MESSAGES.en.liveNotLive, href);
+    assert.equal(hostEl(env).parentNode, env.dom.body, `${href}：掛在頁面上`);
+    assert.equal(hostEl(env).style.props.position, 'fixed', href);
+    assert.equal(env.requests.length, 0, href);
+    env.clock.runTimers();
+    assert.equal(hostEl(env), null, `${href}：提示一陣子後拿掉`);
+  }
+  const vod = ytEnv({ live: false });
+  key(vod);
+  reply(last(vod, '/api/settings'), 200, SETTINGS());
+  await settle(vod);
+  assert.equal(toastText(vod), us.MESSAGES.en.liveNotLive);
+  assert.equal(hostEl(vod).parentNode, vod.yt.player);
+  // 在頁面上顯示過提示，之後到直播頁開啟：字幕層改掛播放器（不是 fixed）
+  const home = makeEnv({ href: 'https://www.youtube.com/', gmStore: paired() });
+  key(home);
+  goTo(home, YT_WATCH);
+  const pg = youtubePage(home.dom);
+  await turnOn(home);
+  assert.equal(hostEl(home).parentNode, pg.player);
+  assert.notEqual(hostEl(home).style.props.position, 'fixed');
+});
+
+test('0.13.1 Codex：不可用頁面的提示，鍵盤觸發要符合快取的快捷鍵（設成關閉、按了不符的組合 → 不提示）；選單照舊一定提示', async () => {
+  const HOME = 'https://www.youtube.com/';
+  const tried = (shortcut, shiftKey) => {
+    const env = makeEnv({ href: HOME, gmStore: paired(shortcut ? { settingsCache: cacheWith({ shortcut }) } : {}) });
+    key(env, { shiftKey });
+    return { shown: toastText(env) === us.MESSAGES.en.liveNotLive, host: hostEl(env), requests: env.requests.length };
+  };
+  for (const [shortcut, shiftKey, want] of [['off', false, false], ['off', true, false], ['', true, false], ['', false, true],
+    ['Alt+L', true, false], ['Alt+L', false, true], ['Alt+Shift+L', false, false], ['Alt+Shift+L', true, true]]) {
+    const r = tried(shortcut, shiftKey);
+    const label = `快取 ${shortcut || '（沒有，預設 Alt+L）'}、按 ${shiftKey ? 'Alt+Shift+L' : 'Alt+L'}`;
+    assert.equal(r.shown, want, label);
+    if (!want) assert.equal(r.host, null, label);
+    assert.equal(r.requests, 0, label);
+  }
+  const menu = makeEnv({ href: HOME, gmStore: paired({ settingsCache: cacheWith({ shortcut: 'off' }) }) });
+  menu.menu.find((m) => m.label === us.MESSAGES.en.liveTitle).fn();
+  assert.equal(toastText(menu), us.MESSAGES.en.liveNotLive, '選單：快捷鍵關閉也提示');
+});
+
 test('0.12.0 修訂2 youtubeIdOf：網址有 ID 以網址為準、播放器回報別支（換片途中）回空；@handle/live 先用播放器再用頁面標記；廣告中不看播放器', () => {
   const I = us.youtubeIdOf;
   const w = { id: YT_ID };
@@ -1455,12 +1530,19 @@ test('0.12.0 修訂2 閒置：www.youtube.com 整個網域都初始化（首頁�
     assert.equal(env.by('live-init').length, 1, href);
     assert.ok(env.menu.some((m) => m.label === us.MESSAGES.en.liveTitle), href);
     env.dom.document.fire('yt-navigate-finish');
-    if (!env.yt) key(env);
     await settle(env);
+    assert.equal(env.clock.timers.size, 0, href);
+    assert.equal(hostEl(env), null, href);
+    if (!env.yt) {   // 按快捷鍵：不讀設定，只顯示提示（0.13.1 起不靜默），一陣子後拿掉
+      key(env);
+      await settle(env);
+      assert.equal(toastText(env), us.MESSAGES.en.liveNotLive, href);
+      env.clock.runTimers();
+      assert.equal(hostEl(env), null, href);
+    }
     assert.equal(env.requests.length, 0, href);
     assert.equal(env.clock.timers.size, 0, href);
     assert.equal(env.audio.contexts.length, 0, href);
-    assert.equal(hostEl(env), null, href);
   }
   for (const href of [`https://music.youtube.com/watch?v=${YT_ID}`, `https://m.youtube.com/watch?v=${YT_ID}`]) {
     const env = makeEnv({ href, gmStore: paired() });
@@ -1927,7 +2009,7 @@ test('0.13.0 快速模式：PLAMO_* 錯誤碼＝停止並提示改回 Claude（�
   }
   assert.deepEqual(us.liveStatusOf('error', 'PLAMO_SOMETHING_NEW'), { key: 'liveRetry', fatal: false });
   for (const lang of ['zh-TW', 'en', 'ja']) assert.match(us.MESSAGES[lang].livePlamo, /Claude/, lang);
-  assert.equal(us.VERSION, '0.13.0');
+  assert.equal(us.VERSION, '0.13.1');
 });
 test('Codex#4 終止錯誤和退回原文的最後一句同一次回來：先畫出最後一句，停止時保留它並顯示錯誤提示（不清空字幕）', async () => {
   const env = makeEnv({ gmStore: paired() });

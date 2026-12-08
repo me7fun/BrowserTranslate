@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.13.0
+// @version      0.13.1
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.13.0';
+const VERSION = '0.13.1';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -3614,10 +3614,17 @@ function twitchIsLive(o) {
   return p.badge === true && p.ready === true && p.ended !== true && (!Number.isFinite(d) || d > 1e6);
 }
 
-// YouTube 直播頁（只認 www.youtube.com 的 /watch?v=、/live/<id>、/@handle/live）→ { id }（@handle/live 的 id 是 ''）；不是回 null
+// YouTube 網址第一段的保留字（不是頻道）：/<這些>/live 不當頻道直播頁
+const YT_RESERVED_RE = /^(?:feed|results|shorts|watch|live|embed|playlist|channel|c|user|account|premium|gaming|music|kids|hashtag|post|signin|logout|redirect|about|t|s|v|e|youtubei|api|upload|studio|attribution_link|source|storefront|new|ads|creators|jobs|trends|howyoutubeworks|podcasts|movies|courses|learning|sports|fashion|news)$/i;
+
+// YouTube 直播頁（只認 www.youtube.com）→ { id }；/watch?v=、/live/<id> 的 id 是網址的；頻道直播頁（/@handle/live，
+// 以及會被改寫成的 /<handle>/live、/c/<名稱>/live、/user/<名稱>/live、/channel/<id>/live）的 id 是 ''（以播放器為準）；不是回 null
 function youtubeRouteOf(href) {
-  const m = /^https:\/\/www\.youtube\.com\/(?:watch\?(?:[^#]*&)?v=([\w-]{11})(?![\w-])|live\/([\w-]{11})(?![\w-])|@[^/?#]+\/live\/?(?:[?#]|$))/.exec(String(href || ''));
-  return m ? { id: m[1] || m[2] || '' } : null;
+  const s = String(href || '');
+  const m = /^https:\/\/www\.youtube\.com\/(?:watch\?(?:[^#]*&)?v=([\w-]{11})(?![\w-])|live\/([\w-]{11})(?![\w-]))/.exec(s);
+  if (m) return { id: m[1] || m[2] };
+  const c = /^https:\/\/www\.youtube\.com\/(?:(?:c|user|channel)\/[^/?#]+|([^/?#]+))\/live\/?(?:[?#]|$)/.exec(s);
+  return c && !(c[1] && c[1][0] !== '@' && YT_RESERVED_RE.test(c[1])) ? { id: '' } : null;
 }
 
 // YouTube 會話身分＝影片 ID（m8-youtube 修訂 2）：網址有 ID 就以它為準，開始時播放器回報別支（換片途中）回 ''；
@@ -6466,10 +6473,12 @@ function startLive(diag) {
     try { return sendXhr(o); } catch (_) { return done({ status: 0, failure: 'network' }); }
   }
 
-  // 字幕層：播放器裡一個 closed shadow root（全螢幕、劇院模式都跟著播放器）
+  // 字幕層：播放器裡一個 closed shadow root（全螢幕、劇院模式都跟著播放器）。video 是 null＝沒有播放器（YouTube 首頁等）
+  // 只顯示提示：掛在頁面上、fixed；和掛在播放器上的互換時重建
   function mount(video) {
     clearTimeout(noteTimer);
-    const box = video.closest(site.sel) || video.parentNode;
+    if (hostEl && (hostEl.parentNode === doc.body) !== !video) unmount();
+    const box = video ? video.closest(site.sel) || video.parentNode : doc.body;
     if (!hostEl) {
       const h = doc.createElement('div');
       h.id = LIVE_HOST_ID;
@@ -6486,6 +6495,7 @@ function startLive(diag) {
     if (box && hostEl.parentNode !== box) box.appendChild(hostEl);
     if (fitObs) fitObs.disconnect();
     fitObs = null;
+    if (!video) { setImportant(hostEl, { position: 'fixed', inset: '0' }); return; }
     if (typeof ResizeObserver === 'function') {
       fitObs = new ResizeObserver(g(() => place(video), 'live-fit'));
       for (const n of [video, ...clipsOf(video).map((c) => c.el)]) fitObs.observe(n);
@@ -6559,7 +6569,8 @@ function startLive(diag) {
   function start(trigger, sc, bound) {
     const id = site.id(bound);
     diag('live-toggle', { to: 'on', trigger });
-    if (!id) return off('note', 'liveNotLive');
+    // 不是可用的直播頁：快捷鍵觸發要符合快取的設定才提示（設成關閉、按了不符的組合不提示）；選單、面板一定提示
+    if (!id) return off('note', trigger === 'key' && sc !== liveCacheView(stored(SETTINGS_CACHE_KEY, '')).shortcut ? '' : 'liveNotLive');
     if (!pairedOrigin() || readCredential() === '') return off('note', 'notPaired');
     on = true;
     const x = { id, sid: '', seq: 0, cursor: 0, queue: [], lines: [], next: 'poll', busy: null, timer: null, state: '', cfails: 0, pfails: 0, restarts: 0, drops: 0, ls: [], langs: [], waits: 0, gone: null };
@@ -6808,8 +6819,9 @@ function startLive(diag) {
     }
     note = key || '';
     const v = key && ((x && x.video) || site.probe().video);
-    if (!v) return unmount();
-    mount(v);
+    if (yt && key && !x) diag('live-note', { key, player: !!v });   // YouTube 上按了卻沒開：一定留紀錄、一定有提示
+    if (!v && !(yt && key)) return unmount();
+    mount(v || null);
     if (!(x && x.keep)) { stackEl.textContent = ''; stackEl.className = 'stack'; }
     toast(key);
     noteTimer = setTimeout(g(unmount, 'live-note'), 6000);
