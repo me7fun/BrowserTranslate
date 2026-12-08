@@ -6,7 +6,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const ALLOWED_MODELS = Object.freeze(['opus', 'sonnet', 'haiku']);   // 順序＝設定頁模型選單的順序（由強到弱）
+const ALLOWED_MODELS = Object.freeze(['opus', 'sonnet', 'haiku']);   // 順序＝設定頁模型選單的順序（由強到弱）；只有 Claude 模型
+// 本機 PLaMo 3（llama-server）：只有這幾個用途的 models.<用途> 可以設成 'plamo'（plans/imt-lite-plamo-all.md）。
+// 寫作輔助（要改寫潤飾）、圖片翻譯（要讀圖）不提供；直播字幕另用 live.engine 選引擎（models.live 仍是 Claude 模型）
+const PLAMO_MODEL = 'plamo';
+const PLAMO_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles']);
 const TARGET_LANGS = Object.freeze(['zh-TW', 'zh-CN', 'en', 'ja', 'ko']);
 const THEMES = Object.freeze(['auto', 'light', 'dark']);
 const DISPLAY_MODES = Object.freeze(['dual', 'translation']);
@@ -341,7 +345,7 @@ function validateSettings(input) {
     for (const task of TASKS) {
       const p = `${group}.${task}`;
       if (group === 'timeouts') checkInt(errors, p, value[group][task], 1, 3600);
-      else checkEnum(errors, p, value[group][task], ALLOWED_MODELS);
+      else checkEnum(errors, p, value[group][task], PLAMO_TASKS.includes(task) ? [...ALLOWED_MODELS, PLAMO_MODEL] : ALLOWED_MODELS);
     }
   }
 
@@ -663,6 +667,8 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises } = {}
 
 module.exports = {
   ALLOWED_MODELS,
+  PLAMO_MODEL,
+  PLAMO_TASKS,
   TARGET_LANGS,
   THEMES,
   DISPLAY_MODES,

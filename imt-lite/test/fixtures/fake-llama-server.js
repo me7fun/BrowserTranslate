@@ -11,6 +11,7 @@
 //   QZCRASH  直接以 1 結束（測崩潰）
 //   QZ500    回 HTTP 500
 //   其他     content = `譯:<原文>`（後面故意接一個 <|plamo:tag|> 測截掉停止字串），stop_type 'eos'
+//   FAKE_LLAMA_LIMIT_CHARS 有設且原文超過這麼多字 → stop_type 'limit'（測長段落要先切句、切不夠就明確失敗）
 // 環境變數：
 //   FAKE_LLAMA_LOG   每次啟動記 { kind:'launch', pid, argv }；每個 /completion 記 { kind:'completion', prompt, temperature, n_predict, stop, cache_prompt }
 //   FAKE_LLAMA_MODE  ok（預設）｜exit-loading（載入中以 1 結束）｜never-ready（/health 一直 503）
@@ -65,6 +66,7 @@ const server = http.createServer((req, res) => {
       const reply = () => {
         if (text.includes('QZEMPTY') || (text.includes('QZCTXBAD') && inputs > 1)) return send(res, 200, { content: '  ', stop_type: 'eos' });
         if (text.includes('QZLIMIT')) return send(res, 200, { content: `譯:${text}…`, stop_type: 'limit' });
+        if (env.FAKE_LLAMA_LIMIT_CHARS && text.length > Number(env.FAKE_LLAMA_LIMIT_CHARS)) return send(res, 200, { content: `譯:${text.slice(0, 5)}`, stop_type: 'limit' });
         return send(res, 200, { content: `譯:${text}${TAG}`, stop_type: 'eos' });
       };
       if (text.includes('QZSLOW')) setTimeout(reply, Number(env.FAKE_LLAMA_SLOW_MS || 20000));

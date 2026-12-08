@@ -606,8 +606,8 @@ function overrideRecord(secret, version) {
 }
 
 test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀 1 次（核對簽章），之後閒置不再讀、0 筆請求；CSP 擋動態執行時跑內建版也照常掛球', async () => {
-  const env = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.13.10') }), page: articlePage });
-  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.13.10']]);
+  const env = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.14.10') }), page: articlePage });
+  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.14.10']]);
   assert.equal(env.reads.token, 1, '啟動時讀 1 次');
   env.fireLoad();
   await settle(env);
@@ -617,7 +617,7 @@ test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀 1 次（�
   assert.equal(env.requests.length + env.updates.length + env.ticketReqs.length, 0);
   assert.ok(ballHost(env));
 
-  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.13.10') }), page: articlePage, evalBlocked: true });
+  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.14.10') }), page: articlePage, evalBlocked: true });
   assert.deepEqual(blocked.by('loader-fallback').map((d) => d.reason), ['eval-blocked']);
   assert.deepEqual(blocked.by('loader-boot').map((b) => b.mode), ['builtin']);
   assert.ok(ballHost(blocked), '內建版照常掛球');
@@ -1796,6 +1796,30 @@ test('F3 譯文和原文相同：不插譯文、不藏原文（外掛式與內�
     assert.equal(nextTr(byId(env, 'same')).textContent, '譯:Steam Deck OLED is now on sale');
     assert.equal(byId(env, 'same').classList.contains('imt-lite-src-hidden'), displayMode === 'translation');
   }
+});
+
+test('Codex#1 PLaMo：伺服器標 fallback 的段（本機模型翻不出來、退回原文）不記進對照表、不插譯文；同分頁還原再點只重送那段，其他段從對照表立即重現', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', { id: 'bad' }, 'A sentence the local model failed'),
+      h('p', { id: 'ok' }, 'A normal sentence to translate'),
+    ));
+  };
+  const fb = (rec) => ({ items: rec.body.items.map((it) => (/failed/.test(it.text) ? { id: it.id, text: it.text, fallback: true } : { id: it.id, text: `譯:${it.text}` })) });
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, SETTINGS());
+  await answerAll(env, fb);
+  assert.equal(nextTr(byId(env, 'bad')), null, '退回原文的段不插譯文');
+  assert.equal(nextTr(byId(env, 'ok')).textContent, '譯:A normal sentence to translate');
+  click(env);
+  await settle(env);
+  click(env);
+  await settle(env);
+  assert.deepEqual(env.live().map((r) => r.body.items.map((it) => it.text)), [['A sentence the local model failed']], '只重送退回原文的那段');
+  assert.ok(nextTr(byId(env, 'ok')), '其他段立即重現');
+  await answerAll(env);
+  assert.equal(nextTr(byId(env, 'bad')).textContent, '譯:A sentence the local model failed', '這次翻好了照常顯示');
 });
 
 // CAPCOM 商店首頁的按鈕形狀（37 顆裡 32 顆）：外層 flex DIV 只有 FORM；FORM 裡同層有一個有文字的 DIV；

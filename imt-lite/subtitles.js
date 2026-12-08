@@ -377,6 +377,9 @@ function translateSubtitles(body, deps, opts = {}) {
   const settings = store.get();
   const model = settings.models.subtitles;
   const timeoutMs = settings.timeouts.subtitles * 1000;
+  // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md）。
+  // 延遲載入 plamo-translate.js：它間接引用本模組（避免循環引用時拿到未完成的 exports）
+  if (model === 'plamo' && req.cues.length) return translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent: opts.urgent === true });
   // 只有明確設成 false 才關（舊設定沒有這個鍵 → 照舊不干預）
   const thinking = !(settings.subtitles && settings.subtitles.thinking === false);
   const promptVersion = PROMPT_VERSION;
@@ -469,6 +472,135 @@ function translateSubtitles(body, deps, opts = {}) {
     return promoteEntry(entry);
   };
 
+  return { promise, cancel, promote };
+}
+
+// 影片字幕走本機 PLaMo（models.subtitles＝'plamo'）：
+// - 快取鍵：model 'plamo'、輸入同 Claude 路徑（字幕、作品名、目標語言、人名對照表），前文換成實際送進推論的那幾句（plamoContextOf），
+//   再加詞彙表指紋，不含思考開關（修訂 8）。
+// - 逐句送 deps.plamo，帶前 2 句的原文＋譯文當上下文（這一段的第一句用送來的前文最後 2 句，先翻過）；
+//   人名對照表（請求的 glossary，Claude 產生）當詞彙表放最前面。
+//   空白句原樣；一句翻不出來（已重試過）→ 那句顯示原文、整段不寫快取（下次可重試）；行程無法使用、整個請求逾時（timeouts.subtitles）、
+//   取消、排隊滿 → 整段失敗（錯誤帶 status，server 照常回應）。
+// 回傳形狀與 Claude 路徑相同：{ cues, cached, retried, durationMs }；紀錄記一筆（model 'plamo'）。
+// PLaMo 用的前文：送來的前文（原文）取最後 PLAMO_CONTEXT_ITEMS 句、合計不超過 PLAMO_CONTEXT_MAX_CHARS 字（從最後一句往前取，
+// 放不下就停；最後一句本身就太長 → 不帶前文）。這幾句先翻（譯文不回傳），當這一段第一句的上下文
+const PLAMO_CONTEXT_ITEMS = 2;
+const PLAMO_CONTEXT_MAX_CHARS = 200;
+function plamoContextOf(context) {
+  const list = Array.isArray(context) ? context : [];
+  const out = [];
+  let total = 0;
+  for (let i = list.length - 1; i >= 0 && out.length < PLAMO_CONTEXT_ITEMS; i--) {
+    const text = list[i].text;
+    if (total + text.length > PLAMO_CONTEXT_MAX_CHARS) break;
+    out.unshift({ text });
+    total += text.length;
+  }
+  return out;
+}
+
+function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }) {
+  const { glossaryFingerprint, plamoGlossaryOf, httpError, isFatal } = require('./plamo-translate');
+  const { cache, history } = deps;
+  const model = 'plamo';
+  const count = req.cues.length;
+  // 快取鍵用實際送進推論的前文（不是送來的整份前文）
+  const usedContext = plamoContextOf(req.context);
+  const key = makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input: { ...cacheInput({ ...req, context: usedContext }, true), plamoGlossary: glossaryFingerprint(settings) } });
+  const validate = makeOutputValidator(req.cues);
+  let session = null;
+  let cancelled = false;
+  let finished = false;
+  let promoted = urgent;
+  const promise = (async () => {
+    const t0 = Date.now();
+    try {
+      let hit = null;
+      try { hit = await cache.get(key); } catch (e) { log.warn(`[imt-lite] ${ts()} 警告：讀取快取失敗，當作沒有快取：${e && e.code}`); }
+      if (hit) { try { validate(hit.data); } catch { hit = null; } }
+      if (cancelled) throw Object.assign(new Error('cancelled'), { code: 'CANCELLED' });
+      if (hit) {
+        finished = true;
+        const durationMs = Date.now() - t0;
+        log.info(`[imt-lite] ${ts()} 翻譯命中快取 task=${TASK} model=${model} cues=${count} cached=true`);
+        history.add({ task: TASK, model, count, durationMs, cached: true, retried: false, ok: true });
+        return { cues: req.cues.map((c, i) => ({ id: c.id, text: hit.data.cues[i].text })), cached: true, retried: false, durationMs };
+      }
+      if (!deps.plamo) throw Object.assign(new Error('no plamo'), { code: 'PLAMO_MISSING' });
+      session = deps.plamo.begin({ caller: TASK, timeoutMs, urgent: promoted, glossary: plamoGlossaryOf(settings) }); // 與指紋同一份設定快照
+      if (cancelled) session.cancel();
+      const out = [];
+      let retried = false;
+      let fallback = 0;
+      const recent = [];
+      let contextFailed = false;
+      try {
+        // 前文先翻（只當上下文，譯文不回傳）；翻不出來就不帶那句，而且這段不寫快取（快取鍵含那句前文，寫了之後命中就不會重試）
+        for (const c of usedContext) {
+          try {
+            const r = await session.translate(c.text, { targetLang: req.targetLang, history: recent.slice(-2), extraGlossary: req.glossary });
+            recent.push({ src: c.text, dst: r.dst });
+          } catch (e) {
+            if (isFatal(e)) throw e;
+            contextFailed = true;
+          }
+        }
+        for (const c of req.cues) {
+          if (c.text.trim() === '') { out.push(c.text); continue; }
+          let r;
+          try {
+            r = await session.translate(c.text, { targetLang: req.targetLang, history: recent.slice(-2), extraGlossary: req.glossary });
+          } catch (e) {
+            if (isFatal(e)) throw e;
+            fallback += 1;
+            out.push(c.text);
+            continue;
+          }
+          retried = retried || r.retried;
+          out.push(r.dst);
+          recent.push({ src: c.text, dst: r.dst });
+        }
+      } finally {
+        session.end();
+      }
+      const data = { cues: req.cues.map((c, i) => ({ id: String(c.id), text: out[i] })) };
+      if (fallback === 0 && !contextFailed) {
+        try {
+          await cache.set(key, { task: TASK, model, promptVersion: PROMPT_VERSION, data });
+        } catch (e) {
+          log.warn(`[imt-lite] ${ts()} 警告：寫入快取失敗：${e && e.code}`);
+        }
+      }
+      finished = true;
+      const durationMs = Date.now() - t0;
+      log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} cues=${count} durationMs=${durationMs} result=ok retried=${retried} fallback=${fallback} contextFailed=${contextFailed}`);
+      history.add({ task: TASK, model, count, durationMs, cached: false, retried, ok: true });
+      return { cues: req.cues.map((c, i) => ({ id: c.id, text: out[i] })), cached: false, retried, durationMs };
+    } catch (err) {
+      finished = true;
+      const e = httpError(err);
+      if (e.code === 'CANCELLED') {
+        log.info(`[imt-lite] ${ts()} 翻譯取消 task=${TASK} model=${model} cues=${count}（用戶端已中斷連線）`);
+      } else {
+        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} cues=${count} durationMs=${Date.now() - t0} result=${e.code}`);
+        history.add({ task: TASK, model, count, durationMs: Date.now() - t0, cached: false, retried: e.retried, ok: false, error: errorInfo(e) });
+      }
+      throw e;
+    }
+  })();
+  const cancel = () => {
+    if (cancelled || finished) return false;
+    cancelled = true;
+    if (session) session.cancel();
+    return true;
+  };
+  const promote = () => {
+    if (cancelled || finished) return false;
+    promoted = true;
+    if (session) session.promote();
+    return true;
+  };
   return { promise, cancel, promote };
 }
 

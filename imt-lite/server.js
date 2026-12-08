@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const {
   loadOrCreateConfig, createConfigStore, sanitizePatch, toResponseSettings, ConfigError,
   siteHostOf, isSiteHost,
-  ALLOWED_MODELS, TARGET_LANGS, UI_LANGS,
+  ALLOWED_MODELS, PLAMO_TASKS, TARGET_LANGS, UI_LANGS,
 } = require('./config');
 const security = require('./security');
 const { HttpError } = security;
@@ -36,6 +36,7 @@ const { createLiveTranslator } = require('./live-claude');
 const { createLiveService } = require('./live');
 const { createPlamoManager } = require('./live-plamo');
 const { createPlamoHost } = require('./plamo-host');
+const { createPlamoTranslator } = require('./plamo-translate');
 
 const SHUTDOWN_WAIT_MS = 5000;
 const STATUS_BY_CODE = { QUEUE_FULL: 503, SHUTTING_DOWN: 503, ISOLATION_CHECK_FAILED: 503 };
@@ -328,9 +329,22 @@ async function createServer(options = {}) {
     if (!res.ok) throw new ClaudeError('ISOLATION_CHECK_FAILED', `隔離自檢不通過，暫停翻譯：${res.reason}`);
   }
 
-  const subtitleDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions };
+  // 本機 PLaMo（llama-server）：所有功能共用同一個行程，由 plamoHost 依「想用 PLaMo 的功能集合」（plamo-host.js 的 plamoWanted）常駐／倒數釋放；
+  // 伺服器啟動時與每次設定存檔後 sync。網頁、反白、輸入框、影片字幕選 'plamo' 時經 plamoTranslator（plamo-translate.js）送共用推論層；
+  // 直播字幕只借用（翻句子、會話在用時 hold／release）
+  const livePlamo = createPlamoManager({
+    getConfig: () => store.get(), log, env: extraChildEnv, track: children, killTree: killFn, limits: liveLimits.plamo,
+    ...(livePlamoCommand ? { serverCommand: livePlamoCommand } : {}),
+    ...(livePlamoAvailability ? { availability: livePlamoAvailability } : {}),
+  });
+  const plamoHost = createPlamoHost({ plamo: livePlamo, getConfig: () => store.get(), log, limits: liveLimits.plamoHost });
+  const plamoTranslator = createPlamoTranslator({
+    manager: livePlamo, host: plamoHost, getConfig: () => store.get(), log, isShuttingDown: () => shuttingDown, limits: liveLimits.plamoTranslate,
+  });
+
+  const subtitleDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, plamo: plamoTranslator };
   // 輸入框翻譯刻意不給 cache、history：使用者打的字不落地、不進翻譯紀錄
-  const inputDeps = { store, queue, log, ensureIsolation, claudeOptions };
+  const inputDeps = { store, queue, log, ensureIsolation, claudeOptions, plamo: plamoTranslator };
   // 寫作輔助同理：草稿與參考內容不落地、不進翻譯紀錄
   const writeDeps = { store, queue, log, ensureIsolation, claudeOptions };
   // 圖片翻譯：同字幕（有快取、有紀錄），多一個下載器（沒注入時 image.js 用 image-fetch.js 的 fetchImage）
@@ -345,14 +359,6 @@ async function createServer(options = {}) {
     getConfig: () => store.get(), resolveCommand, killTree: killFn, log, env: extraChildEnv, track: children,
     cwd: claudeCwd, limits: liveLimits.claude,
   });
-  // 本機 PLaMo（llama-server）：所有功能共用同一個行程，由 plamoHost 依「想用 PLaMo 的功能集合」（plamo-host.js 的 plamoWanted）常駐／倒數釋放；
-  // 伺服器啟動時與每次設定存檔後 sync。直播字幕只借用（翻句子、會話在用時 hold／release）
-  const livePlamo = createPlamoManager({
-    getConfig: () => store.get(), log, env: extraChildEnv, track: children, killTree: killFn, limits: liveLimits.plamo,
-    ...(livePlamoCommand ? { serverCommand: livePlamoCommand } : {}),
-    ...(livePlamoAvailability ? { availability: livePlamoAvailability } : {}),
-  });
-  const plamoHost = createPlamoHost({ plamo: livePlamo, getConfig: () => store.get(), log, limits: liveLimits.plamoHost });
   const liveService = createLiveService({
     store, log, ensureIsolation, whisper: liveWhisper, translator: liveTranslator, plamo: livePlamo, plamoHost, limits: liveLimits.session,
   });
@@ -803,6 +809,8 @@ async function createServer(options = {}) {
         listeningPort,
         restartRequired: restartRequired(),
         allowedModels: [...ALLOWED_MODELS],
+        // 可以選「PLaMo 3（本機）」（models.<用途>＝'plamo'）的用途；直播字幕另用 live.engine
+        plamoTasks: [...PLAMO_TASKS],
         targetLangs: [...TARGET_LANGS],
         uiLangs: [...UI_LANGS],
         userscriptVersion,
@@ -880,9 +888,32 @@ async function createServer(options = {}) {
       history: history.list(),
       // 直播字幕摘要（pythonPath 只在這裡唯讀顯示；設定頁不能改，要改請手動編輯 config.json 的 live.pythonPath）
       live: liveService.status(),
-      // 本機 PLaMo（llama-server）的唯讀狀態：loaded｜loading｜releasing（releaseInMs）｜stopped｜error（設定頁的狀態列與「立即釋放」按鈕用）
-      plamo: plamoHost.status(),
+      // 本機 PLaMo（llama-server）的唯讀狀態：loaded｜loading｜releasing（releaseInMs）｜stopped｜error（設定頁「模型」分頁的狀態列、
+      // 「立即釋放」與「重新載入」按鈕用）；serverFound／modelFound：執行檔與模型在不在（檔案不在時各功能的 PLaMo 選項不可選）
+      plamo: { ...plamoHost.status(), ...plamoFiles(s) },
     });
+  }
+  function plamoFiles(cfg) {
+    let a = {};
+    try { a = livePlamo.availability(cfg) || {}; } catch { a = {}; }
+    return { serverFound: a.serverFound === true, modelFound: a.modelFound === true };
+  }
+
+  // POST /api/plamo/reload {}：設定頁的「重新載入」（本機模型 error 時）。有功能選 PLaMo 才動作（重設崩潰重啟次數、重新載入）；
+  // 沒有 → 409 PLAMO_NOT_WANTED。通行碼驗證同其他設定 API
+  async function handlePlamoReload(req, res) {
+    apiAuth(req);
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (body !== undefined && (body === null || typeof body !== 'object' || Array.isArray(body))) {
+      throw new HttpError(400, 'INVALID_REQUEST', '請求內容必須是 JSON 物件（例如 {}）');
+    }
+    const r = plamoHost.reload();
+    if (!r.ok) {
+      if (r.code === 'SHUTTING_DOWN') throw shuttingDownError();
+      throw new HttpError(409, r.code, '沒有任何功能選用本機翻譯模型，不需要載入');
+    }
+    sendJson(res, 200, { ok: true, plamo: { ...plamoHost.status(), ...plamoFiles(store.get()) } });
   }
 
   // POST /api/plamo/release {}：設定頁的「立即釋放」。只有 releasing（沒有任何功能選 PLaMo、倒數中）且沒有會話在用才停；
@@ -896,7 +927,7 @@ async function createServer(options = {}) {
     }
     const r = plamoHost.releaseNow();
     if (!r.ok) {
-      throw new HttpError(409, r.code, r.code === 'PLAMO_IN_USE' ? '本機翻譯模型還有直播字幕在用，等它結束才能釋放' : '還有功能選用本機翻譯模型（或本來就沒載入），不能釋放');
+      throw new HttpError(409, r.code, r.code === 'PLAMO_IN_USE' ? '本機翻譯模型還有翻譯或直播字幕在用，等它結束才能釋放' : '還有功能選用本機翻譯模型（或本來就沒載入），不能釋放');
     }
     sendJson(res, 200, { ok: true, plamo: plamoHost.status() });
   }
@@ -1022,6 +1053,7 @@ async function createServer(options = {}) {
     '/api/settings/quick': { PATCH: handlePatchQuickSettings },
     '/api/status': { GET: handleStatus },
     '/api/plamo/release': { POST: handlePlamoRelease },
+    '/api/plamo/reload': { POST: handlePlamoReload },
     '/api/cache/clear': { POST: handleCacheClear },
   };
 

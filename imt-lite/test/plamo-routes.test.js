@@ -1,0 +1,470 @@
+'use strict';
+// 所有翻譯功能可選本機 PLaMo 3（plans/imt-lite-plamo-all.md）的 HTTP 測試：網頁、反白、輸入框、影片字幕選 'plamo' 時
+// 回應格式與 Claude 路徑相同、快取鍵（model 'plamo'＋詞彙表指紋）、不經 Claude 隔離自檢、人名對照表固定用 Sonnet、
+// 字典模式退回一般翻譯（dictionary:false）、串流協定一次回終結結果、錯誤碼帶狀態、設定白名單、常駐規則。
+// llama-server 用假替身（test/fixtures/fake-llama-server.js），claude 用 test/fixtures/fake-claude.js。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const crypto = require('node:crypto');
+
+const { createServer } = require('../server');
+const { defaultConfig, deepMerge } = require('../config');
+const { makeKey } = require('../cache');
+const webpage = require('../webpage');
+const selection = require('../selection');
+const subtitles = require('../subtitles');
+const { glossaryFingerprint } = require('../plamo-translate');
+const { GLOSSARY_FALLBACK_MODEL } = require('../glossary');
+
+const FAKE_CLAUDE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE_LLAMA = path.join(__dirname, 'fixtures', 'fake-llama-server.js');
+
+let root;
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-plamo-routes-')); });
+test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(cond, label, timeoutMs = 15000) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    if (await cond()) return;
+    if (Date.now() > end) throw new Error(`等待逾時：${label}`);
+    await sleep(20);
+  }
+}
+async function fastKill(child) {
+  if (child.exitCode === null && child.signalCode === null) {
+    const closed = new Promise((r) => child.once('close', r));
+    try { child.kill(); } catch { /* ignore */ }
+    await Promise.race([closed, sleep(3000)]);
+  }
+  return { clean: true };
+}
+function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } = {}) {
+  const hdrs = { Host: `127.0.0.1:${port}`, ...headers };
+  let payload = null;
+  if (body !== undefined) {
+    payload = Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+    if (!Object.keys(hdrs).some((k) => k.toLowerCase() === 'content-type')) hdrs['Content-Type'] = 'application/json';
+    hdrs['Content-Length'] = payload.length;
+  }
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: p, headers: hdrs, agent: false });
+    req.on('response', (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let json;
+        try { json = JSON.parse(text); } catch { json = undefined; }
+        resolve({ status: res.statusCode, headers: res.headers, text, json });
+      });
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function startServer(t, { env = {}, settings = {}, plamo = {}, liveLimits = {} } = {}) {
+  const dir = fs.mkdtempSync(path.join(root, 'srv-'));
+  const configPath = path.join(dir, 'config.json');
+  const token = `QZTOKEN${crypto.randomBytes(24).toString('hex')}`;
+  const cfg = deepMerge(defaultConfig(), { token, claude: { command: process.execPath, argsPrefix: [FAKE_CLAUDE] }, ...settings });
+  fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+  const scriptPath = path.join(dir, 'translate.user.js');
+  fs.writeFileSync(scriptPath, '// ==UserScript==\n// @version 1.0.0\n// ==/UserScript==\n');
+  const claudeLog = path.join(dir, 'fake-claude.log');
+  const llamaLog = path.join(dir, 'fake-llama.log');
+  const logs = [];
+  const srv = await createServer({
+    configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
+    port: 0, log: { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) }, claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
+    childEnv: { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_VERSION: 'fake-1.0.0', FAKE_LLAMA_LOG: llamaLog, ...env },
+    liveWorkerCommand: () => ({ command: process.execPath, args: ['-e', 'setTimeout(()=>{},1)'], checkExists: true }),
+    liveLimits: { plamo: { healthIntervalMs: 10, ...(liveLimits.plamo || {}) }, plamoHost: liveLimits.plamoHost, plamoTranslate: liveLimits.plamoTranslate },
+    livePlamoCommand: (c, port) => ({ command: process.execPath, args: [FAKE_LLAMA, '--host', '127.0.0.1', '--port', String(port)], checkExists: [] }),
+    livePlamoAvailability: () => ({ serverPath: 'QZS', modelPath: 'QZM', serverFound: plamo.serverFound !== false, modelFound: plamo.modelFound !== false }),
+  });
+  t.after(() => srv.close());
+  await srv.isolationReady;
+  const rows = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const s = {
+    srv, token, logs, dir,
+    claudeTranslations: () => rows(claudeLog).filter((r) => r.kind === 'json'),
+    completions: () => rows(llamaLog).filter((r) => r.kind === 'completion'),
+    req: (opts) => rawRequest(srv.port, opts),
+    auth: (extra = {}) => ({ 'X-Token': token, ...extra }),
+  };
+  s.post = (p, body) => s.req({ method: 'POST', path: p, headers: s.auth(), body });
+  s.put = (body) => s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body });
+  s.status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  return s;
+}
+const ALL_PLAMO = { models: { webpage: 'plamo', selection: 'plamo', input: 'plamo', subtitles: 'plamo' } };
+
+test('設定白名單：網頁、反白、輸入框、影片字幕的模型可以選 plamo；寫作、圖片、直播（models.live）不行；meta.plamoTasks 列出可選的用途', async (t) => {
+  const s = await startServer(t);
+  for (const k of ['webpage', 'selection', 'input', 'subtitles']) {
+    const r = await s.put({ models: { [k]: 'plamo' } });
+    assert.equal(r.status, 200, `${k} ${r.text}`);
+    assert.equal(r.json.settings.models[k], 'plamo');
+  }
+  for (const k of ['write', 'image', 'live']) {
+    const r = await s.put({ models: { [k]: 'plamo' } });
+    assert.equal(r.status, 400, k);
+    assert.ok(r.json.error.details.some((d) => d.path === `models.${k}`), k);
+  }
+  const g = await s.req({ path: '/api/settings', headers: s.auth() });
+  assert.deepEqual(g.json.meta.plamoTasks, ['webpage', 'selection', 'input', 'subtitles']);
+  assert.deepEqual(g.json.meta.allowedModels, ['opus', 'sonnet', 'haiku'], 'Claude 模型清單不變（寫作、圖片的下拉不會多出 PLaMo）');
+});
+
+test('常駐規則（HTTP）：伺服器啟動時已有功能選 PLaMo 就載入；直播字幕改回 Claude 但網頁還選著 → 不停（修訂 1）；/api/status 帶 serverFound／modelFound', async (t) => {
+  const s = await startServer(t, { settings: { models: { webpage: 'plamo' }, live: { engine: 'plamo' } }, liveLimits: { plamoHost: { releaseMs: 100 } } });
+  await until(async () => (await s.status()).plamo.state === 'loaded', '啟動即載入');
+  const st = await s.status();
+  assert.deepEqual([st.plamo.features, st.plamo.serverFound, st.plamo.modelFound], [['webpage', 'live'], true, true]);
+  assert.equal((await s.put({ live: { engine: 'claude' } })).status, 200);
+  await sleep(250);
+  assert.equal(s.srv.children.size, 1, '直播改回 Claude、網頁還選著：llama-server 不停');
+  assert.equal((await s.status()).plamo.state, 'loaded');
+  assert.equal((await s.put({ models: { webpage: 'haiku' } })).status, 200);
+  await until(() => s.srv.children.size === 0, '全部不選 → 倒數後停');
+});
+
+test('網頁翻譯（PLaMo）：回應格式同 Claude（items 同數量同順序、id 原樣、空白段原樣）；不呼叫 claude；快取鍵 model plamo＋詞彙表指紋、思考開關不影響；詞彙表改了不命中舊譯文', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const body = { targetLang: 'zh-TW', items: [{ id: 'a', text: '一段目' }, { id: 7, text: '  ' }, { id: 'c', text: '二段目' }, { id: 'd', text: '一段目' }] };
+  const r1 = await s.post('/translate/webpage', body);
+  assert.equal(r1.status, 200, r1.text);
+  assert.deepEqual(r1.json, { items: [{ id: 'a', text: '譯:一段目' }, { id: 7, text: '  ' }, { id: 'c', text: '譯:二段目' }, { id: 'd', text: '譯:一段目' }] });
+  assert.equal(r1.headers['x-cache'], 'MISS');
+  assert.equal(s.completions().length, 2, '批內同文字只送一次');
+  assert.equal(s.claudeTranslations().length, 0, '不呼叫 claude');
+  const cfg = s.srv.store.get();
+  const key = webpage.paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: '一段目', plamoGlossary: glossaryFingerprint(cfg) });
+  const hit = await s.srv.cache.get(key);
+  assert.deepEqual([hit.model, hit.data.text], ['plamo', '譯:一段目']);
+  // 思考開關打開：PLaMo 忽略、鍵不變 → 命中
+  assert.equal((await s.put({ webpage: { thinking: true } })).status, 200);
+  const r2 = await s.post('/translate/webpage', body);
+  assert.equal(r2.headers['x-cache'], 'HIT');
+  assert.equal(s.completions().length, 2);
+  // 詞彙表改了 → 不命中
+  assert.equal((await s.put({ live: { plamoGlossary: [{ source: '一段', target: 'X' }] } })).status, 200);
+  const r3 = await s.post('/translate/webpage', body);
+  assert.equal(r3.headers['x-cache'], 'MISS');
+  assert.equal(s.completions().length, 4);
+  // 紀錄：model plamo
+  assert.equal(s.srv.history.list()[0].model, 'plamo');
+});
+
+test('修訂 6 不適用＋一段翻不出來：網頁段落是純文字（沒有行內標記要保留）；某段 PLaMo 翻不出來（重試後仍空白）→ 那段退回原文、不寫成功快取（下次重試），其他段照常', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const body = { targetLang: 'zh-TW', items: [{ id: 1, text: 'QZEMPTY壞段' }, { id: 2, text: '好段' }] };
+  const r = await s.post('/translate/webpage', body);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json.items, [{ id: 1, text: 'QZEMPTY壞段', fallback: true }, { id: 2, text: '譯:好段' }]);
+  const fp = glossaryFingerprint(s.srv.store.get());
+  assert.equal(await s.srv.cache.get(webpage.paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: 'QZEMPTY壞段', plamoGlossary: fp })), null, '失敗段不寫快取');
+  assert.ok(await s.srv.cache.get(webpage.paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: '好段', plamoGlossary: fp })));
+  const before = s.completions().length;
+  await s.post('/translate/webpage', body);
+  assert.equal(s.completions().length - before, 2, '下次只重送失敗段（空白→重試共 2 次）');
+  assert.ok(s.logs.some((l) => l.includes('退回原文') && !l.includes('壞段')), 'log 只記代碼不記原文');
+});
+
+test('Claude 隔離自檢不通過：PLaMo 路徑（網頁、反白、輸入框、影片字幕）照常翻譯；Claude 路徑（寫作）照舊 503', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO, env: { FAKE_CLAUDE_INIT: 'exit' } });
+  assert.equal(s.srv.getIsolation().ok, false);
+  assert.equal((await s.post('/translate/webpage', { items: [{ id: 1, text: 'あ' }] })).status, 200);
+  assert.equal((await s.post('/translate/selection', { text: 'い' })).status, 200);
+  assert.equal((await s.post('/translate/input', { text: 'う' })).status, 200);
+  assert.equal((await s.post('/translate/subtitles', { cues: [{ id: 1, text: 'え' }] })).status, 200);
+  const w = await s.post('/write', { text: 'x', action: 'polish' });
+  assert.equal(w.status, 503);
+  assert.equal(w.json.error.code, 'ISOLATION_CHECK_FAILED');
+});
+
+test('修訂 7 反白（PLaMo）：一般翻譯與單字（字典查詢）都回 { kind:"text", translation, dictionary:false }；串流 start／poll 一次回終結結果；快取鍵不含 context、思考開關', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const a = await s.post('/translate/selection', { text: '今日は良い天気です', context: '今日は良い天気です。散歩しよう。' });
+  assert.equal(a.status, 200, a.text);
+  assert.deepEqual(a.json, { kind: 'text', translation: '譯:今日は良い天気です', dictionary: false });
+  const w = await s.post('/translate/selection', { text: '猫' });
+  assert.deepEqual(w.json, { kind: 'text', translation: '譯:猫', dictionary: false }, '單字也不給 reading／senses');
+  assert.equal(s.claudeTranslations().length, 0);
+  // 串流：交件 → 200 done（快，或命中）或 202 → 取件 done；result 帶 dictionary:false、沒有半截
+  const st = await s.post('/translate/selection/start', { text: '犬が走る' });
+  let result;
+  if (st.status === 200) result = st.json.result;
+  else {
+    assert.equal(st.status, 202);
+    await until(async () => { const p = await s.post('/translate/selection/poll', { id: st.json.id }); if (p.json.done) { result = p.json.result; return true; } assert.equal(p.json.text, null); return false; }, '取件');
+  }
+  assert.deepEqual(result, { kind: 'text', translation: '譯:犬が走る', dictionary: false });
+  // 快取：鍵是 model plamo＋指紋、沒有 context；存的是 { kind, translation }
+  const key = selection.selectionCacheKey({ model: 'plamo', targetLang: 'zh-TW', text: '今日は良い天気です', plamoGlossary: glossaryFingerprint(s.srv.store.get()) });
+  assert.deepEqual((await s.srv.cache.get(key)).data, { kind: 'text', translation: '譯:今日は良い天気です' });
+  assert.equal((await s.put({ selection: { thinking: true } })).status, 200);
+  const again = await s.post('/translate/selection', { text: '今日は良い天気です', context: '別の段落' });
+  assert.equal(again.headers['x-cache'], 'HIT');
+  assert.equal(again.json.dictionary, false);
+});
+
+test('輸入框（PLaMo）：回 { translation, sameLang }；不寫快取、不記紀錄；目標語言照請求', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const r = await s.post('/translate/input', { text: 'こんにちは', targetLang: 'en' });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json, { translation: '譯:こんにちは', sameLang: false });
+  assert.ok(s.completions()[0].prompt.endsWith('<|plamo:val|>en<|plamo:msg|>'));
+  assert.equal((await s.srv.cache.getStats()).files, 0, '不落地');
+  assert.equal(s.srv.history.list().length, 0);
+});
+
+test('影片字幕（PLaMo）：cues 格式同 Claude；逐句帶這段前 2 句原文＋譯文當上下文；人名對照表當詞彙表；快取鍵含指紋、不含思考；交件／取件照常', async (t) => {
+  const s = await startServer(t, { settings: { ...ALL_PLAMO, ticketMode: true } });
+  const body = { targetLang: 'zh-TW', title: 'T', cues: [{ id: 'x1', text: '一句' }, { id: 'x2', text: '' }, { id: 'x3', text: '二句' }, { id: 'x4', text: 'タロウ三句' }, { id: 'x5', text: '四句' }], glossary: [{ source: 'タロウ', target: '太郎' }] };
+  const r = await s.post('/translate/subtitles', body);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json.cues, [{ id: 'x1', text: '譯:一句' }, { id: 'x2', text: '' }, { id: 'x3', text: '譯:二句' }, { id: 'x4', text: '譯:タロウ三句' }, { id: 'x5', text: '譯:四句' }]);
+  const c = s.completions();
+  assert.equal(c.length, 4, '空白句不送');
+  assert.ok(c[3].prompt.includes('<|plamo:msg|>二句') && c[3].prompt.includes('<|plamo:msg|>タロウ三句') && !c[3].prompt.includes('<|plamo:msg|>一句'), '只帶前 2 句');
+  assert.ok(c[2].prompt.includes('<|plamo:index|>タロウ<|plamo:item|>太郎'));
+  const req = subtitles.validateRequest(body);
+  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(req, true), plamoGlossary: glossaryFingerprint(s.srv.store.get()) } });
+  assert.ok(await s.srv.cache.get(key), '快取鍵');
+  assert.equal((await s.put({ subtitles: { thinking: false } })).status, 200);
+  assert.equal((await s.post('/translate/subtitles', body)).headers['x-cache'], 'HIT', '思考開關不影響 PLaMo 的鍵');
+  // 交件／取件
+  const sub = await s.post('/translate/subtitles/submit', { ...body, cues: [{ id: 1, text: '新しい' }] });
+  let cues = sub.json.cues;
+  if (sub.status === 202) {
+    await until(async () => { const p = await s.post('/translate/subtitles/poll', { tickets: [sub.json.ticket] }); const x = p.json.results[0]; if (x.status === 'done') { cues = x.cues; return true; } return false; }, '取件');
+  }
+  assert.deepEqual(cues, [{ id: 1, text: '譯:新しい' }]);
+  assert.equal(s.claudeTranslations().length, 0);
+});
+
+test('修訂 2 人名對照表：影片字幕選 PLaMo 時仍走 Claude、固定用 Sonnet（常數），快取鍵用 Sonnet', async (t) => {
+  assert.equal(GLOSSARY_FALLBACK_MODEL, 'sonnet');
+  const s = await startServer(t, { settings: { models: { subtitles: 'plamo' } } });
+  const r = await s.post('/translate/glossary', { speakers: ['タロウ'], title: 'T', targetLang: 'zh-TW' });
+  assert.equal(r.status, 200, r.text);
+  const launch = s.claudeTranslations().find((x) => x.task === 'glossary');
+  assert.ok(launch, '走 claude');
+  const i = launch.argv.indexOf('--model');
+  assert.equal(launch.argv[i + 1], 'sonnet');
+  const key = makeKey({ task: 'subtitles-glossary', model: 'sonnet', promptVersion: 'glossary-v1', input: { speakers: ['タロウ'], title: 'T', targetLang: 'zh-TW' } });
+  assert.equal((await s.srv.cache.get(key)).model, 'sonnet');
+  assert.equal(s.completions().length, 0, '不送 PLaMo');
+});
+
+test('修訂 5 錯誤碼：缺檔 → 各功能 503 PLAMO_MISSING（不靜默退回 Claude）；整個請求期限到 → 504 TIMEOUT；排隊滿 → 503 QUEUE_FULL；/api/plamo/reload 沒人選 409、有人選 200', async (t) => {
+  const m = await startServer(t, { settings: ALL_PLAMO, plamo: { modelFound: false } });
+  for (const [p, b] of [['/translate/webpage', { items: [{ id: 1, text: 'a' }] }], ['/translate/selection', { text: 'a' }], ['/translate/input', { text: 'a' }], ['/translate/subtitles', { cues: [{ id: 1, text: 'a' }] }]]) {
+    const r = await m.post(p, b);
+    assert.deepEqual([r.status, r.json.error.code], [503, 'PLAMO_MISSING'], p);
+  }
+  assert.equal(m.claudeTranslations().length, 0);
+  assert.equal((await m.status()).plamo.modelFound, false);
+  const s = await startServer(t, { settings: { ...ALL_PLAMO, timeouts: { selection: 1 } }, env: { FAKE_LLAMA_SLOW_MS: '5000' } });
+  await until(async () => (await s.status()).plamo.state === 'loaded', 'loaded');
+  const t0 = Date.now();
+  const r = await s.post('/translate/selection', { text: 'QZSLOW' });
+  assert.deepEqual([r.status, r.json.error.code], [504, 'TIMEOUT']);
+  assert.ok(Date.now() - t0 < 3000, String(Date.now() - t0));
+  const q = await startServer(t, { settings: ALL_PLAMO, liveLimits: { plamo: { maxLanes: 0 } } });
+  const full = await q.post('/translate/webpage', { items: [{ id: 1, text: 'a' }] });
+  assert.deepEqual([full.status, full.json.error.code], [503, 'QUEUE_FULL']);
+  // 重新載入
+  const reload = (srv) => srv.req({ method: 'POST', path: '/api/plamo/reload', headers: srv.auth(), body: {} });
+  const n = await startServer(t);
+  const r409 = await reload(n);
+  assert.deepEqual([r409.status, r409.json.error.code], [409, 'PLAMO_NOT_WANTED']);
+  assert.equal((await n.req({ method: 'POST', path: '/api/plamo/reload', headers: {}, body: {} })).status, 401);
+  const r200 = await reload(q);
+  assert.equal(r200.status, 200, r200.text);
+  assert.equal(typeof r200.json.plamo.state, 'string');
+});
+
+test('修訂 3 斷線取消：網頁一批第一段還在跑時用戶端斷線 → 這批排隊中的其他段不再送 PLaMo；號碼牌 drop 同理', async (t) => {
+  const s = await startServer(t, { settings: { ...ALL_PLAMO, ticketMode: true }, env: { FAKE_LLAMA_SLOW_MS: '400' } });
+  await until(async () => (await s.status()).plamo.state === 'loaded', 'loaded');
+  const payload = Buffer.from(JSON.stringify({ items: [{ id: 1, text: 'QZSLOW一' }, { id: 2, text: '二' }, { id: 3, text: '三' }] }));
+  const req = http.request({ host: '127.0.0.1', port: s.srv.port, method: 'POST', path: '/translate/webpage', agent: false,
+    headers: { Host: `127.0.0.1:${s.srv.port}`, 'X-Token': s.token, 'Content-Type': 'application/json', 'Content-Length': payload.length } });
+  req.on('error', () => {});
+  req.end(payload);
+  await until(() => s.completions().length === 1, '第一段在跑');
+  req.destroy();
+  await sleep(800);
+  assert.equal(s.completions().length, 1, '斷線後其他段沒送');
+  // 號碼牌：交件拿到 202 後 drop → 排隊中的段丟掉
+  const sub = await s.post('/translate/webpage/submit', { items: [{ id: 1, text: 'QZSLOW甲' }, { id: 2, text: '乙' }] });
+  assert.equal(sub.status, 202);
+  await until(() => s.completions().length === 2, '甲在跑');
+  await s.post('/translate/webpage/poll', { tickets: [sub.json.ticket], drop: [sub.json.ticket], waitMs: 0 });
+  await sleep(800);
+  assert.equal(s.completions().length, 2, 'drop 後乙沒送');
+});
+
+test('修訂 9／修訂 4 伺服器上限：網頁 60 段共 20000 字、單段 4000 字（切句後全部送完）、反白與輸入框各 2000 字、字幕 600 句都完整翻完，不截斷', async (t) => {
+  const s = await startServer(t, { settings: { ...ALL_PLAMO, timeouts: { webpage: 120, subtitles: 180 } } });
+  const para = (i) => `第${i}段。${'あいうえおかきくけこ。'.repeat(30)}`.slice(0, 333);
+  const items = Array.from({ length: 60 }, (_, i) => ({ id: i, text: `${para(i)}${i < 20 ? 'x' : ''}` }));
+  assert.ok(items.reduce((n, it) => n + it.text.length, 0) <= 20000);
+  let r = await s.post('/translate/webpage', { items });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.items.length, 60);
+  assert.ok(r.json.items.every((it, i) => it.text === `譯:${items[i].text}`), '60 段都翻完（每段不超過 400 字，一段一次）');
+  // 單段 4000 字：切成每段不超過 400 字逐段送，接回後原文每個字都在
+  const big = Array.from({ length: 500 }, (_, i) => `文${String(i).padStart(3, '0')}を書いた。`).join('').slice(0, 4000);
+  assert.equal(big.length, 4000);
+  const before = s.completions().length;
+  r = await s.post('/translate/webpage', { items: [{ id: 'big', text: big }] });
+  assert.equal(r.status, 200, r.text);
+  const sent = s.completions().slice(before);
+  assert.ok(sent.length >= 10, `切成 ${sent.length} 段`);
+  assert.equal(r.json.items[0].text.replace(/譯:/g, ''), big, '接回後與原文相同（假替身只加「譯:」）');
+  // 反白、輸入框 2000 字
+  const t2000 = '本日は晴天なり。'.repeat(250).slice(0, 2000);
+  r = await s.post('/translate/selection', { text: t2000 });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.translation.replace(/譯:/g, ''), t2000);
+  r = await s.post('/translate/input', { text: t2000, targetLang: 'zh-TW' });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.translation.replace(/譯:/g, ''), t2000);
+  // 字幕 600 句
+  const cues = Array.from({ length: 600 }, (_, i) => ({ id: i, text: `セリフ${i}` }));
+  r = await s.post('/translate/subtitles', { cues });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.cues.length, 600);
+  assert.ok(r.json.cues.every((c, i) => c.text === `譯:セリフ${i}`));
+});
+
+test('修訂 5 崩潰自動重啟（真管理器＋假 llama-server）：翻到一半 llama-server 掛掉 → 這筆 503 PLAMO_CRASHED；重啟等待期間來的請求先等、重啟好就翻完', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO, liveLimits: { plamoHost: { restartDelaysMs: [300, 600, 900] } } });
+  await until(async () => (await s.status()).plamo.state === 'loaded', 'loaded');
+  const pid1 = [...s.srv.children][0].pid;
+  const r1 = await s.post('/translate/selection', { text: 'QZCRASH' });
+  assert.deepEqual([r1.status, r1.json.error.code], [503, 'PLAMO_CRASHED']);
+  const t0 = Date.now();
+  const r2 = await s.post('/translate/selection', { text: '復活' });
+  assert.equal(r2.status, 200, r2.text);
+  assert.equal(r2.json.translation, '譯:復活');
+  assert.ok(Date.now() - t0 >= 200, '等了重啟');
+  const pid2 = [...s.srv.children][0].pid;
+  assert.notEqual(pid2, pid1, '換了一個新的 llama-server');
+  assert.ok(s.logs.some((l) => l.includes('event=plamo-restart-armed attempt=1')));
+});
+
+test('決策 a（HTTP）：網頁送「My boss said the window is broken.」→ 提示裡沒有內建直播詞彙表（boss→頭目）；使用者詞彙表照套', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const r = await s.post('/translate/webpage', { items: [{ id: 1, text: 'My boss said the window is broken.' }] });
+  assert.equal(r.status, 200, r.text);
+  assert.ok(!s.completions()[0].prompt.includes('<|plamo:index|>boss'), '不套 boss→頭目');
+  assert.equal((await s.put({ live: { plamoGlossary: [{ source: 'window', target: '窗' }] } })).status, 200);
+  await s.post('/translate/webpage', { items: [{ id: 1, text: 'My boss said the window is broken.' }] });
+  const p = s.completions().at(-1).prompt;
+  assert.ok(p.includes('<|plamo:index|>window<|plamo:item|>窗') && !p.includes('<|plamo:index|>boss'));
+});
+
+test('Codex#1 網頁：PLaMo 翻不出來、退回原文的段在回應裡標 fallback:true（同文字的每一筆都標），翻好的段不標；交件／取件也帶著', async (t) => {
+  const s = await startServer(t, { settings: { ...ALL_PLAMO, ticketMode: true } });
+  const r = await s.post('/translate/webpage', { items: [{ id: 1, text: 'QZEMPTY壞段' }, { id: 2, text: '好段' }, { id: 3, text: 'QZEMPTY壞段' }] });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json.items, [{ id: 1, text: 'QZEMPTY壞段', fallback: true }, { id: 2, text: '譯:好段' }, { id: 3, text: 'QZEMPTY壞段', fallback: true }]);
+  const sub = await s.post('/translate/webpage/submit', { items: [{ id: 'a', text: 'QZEMPTY又壞' }] });
+  let items = sub.json.items;
+  if (sub.status === 202) {
+    await until(async () => { const p = await s.post('/translate/webpage/poll', { tickets: [sub.json.ticket] }); const x = p.json.results[0]; if (x.status === 'done') { items = x.items; return true; } return false; }, '取件');
+  }
+  assert.deepEqual(items, [{ id: 'a', text: 'QZEMPTY又壞', fallback: true }]);
+});
+
+test('Codex#2 詞彙表快照：一批網頁翻到一半改了詞彙表 → 這批後面的段仍用請求開始時的詞彙表翻，寫在同一個（舊）指紋下；下一批才用新的', async (t) => {
+  const s = await startServer(t, { settings: { ...ALL_PLAMO, live: { plamoGlossary: [{ source: 'エイム', target: '瞄準' }] } }, env: { FAKE_LLAMA_SLOW_MS: '500' } });
+  await until(async () => (await s.status()).plamo.state === 'loaded', 'loaded');
+  const oldFp = glossaryFingerprint(s.srv.store.get());
+  const pending = s.post('/translate/webpage', { items: [{ id: 1, text: 'QZSLOW甲' }, { id: 2, text: 'エイム乙' }] });
+  await until(() => s.completions().length === 1, '第一段在跑');
+  assert.equal((await s.put({ live: { plamoGlossary: [{ source: 'エイム', target: '準心' }] } })).status, 200);
+  const r = await pending;
+  assert.equal(r.status, 200, r.text);
+  const p2 = s.completions()[1].prompt;
+  assert.ok(p2.includes('<|plamo:index|>エイム<|plamo:item|>瞄準') && !p2.includes('準心'), '用請求開始時的詞彙表');
+  assert.ok(await s.srv.cache.get(webpage.paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: 'エイム乙', plamoGlossary: oldFp })), '寫在舊指紋下');
+  await s.post('/translate/webpage', { items: [{ id: 3, text: 'エイム丙' }] });
+  assert.ok(s.completions().at(-1).prompt.includes('<|plamo:item|>準心'), '下一批用新的');
+});
+
+test('Codex#3 常駐只看模型／引擎選擇、不看功能開關：關掉輸入框翻譯（模型仍選 PLaMo）或停用直播字幕（引擎仍是 plamo）都不釋放', async (t) => {
+  const s = await startServer(t, { settings: { models: { input: 'plamo' } }, liveLimits: { plamoHost: { releaseMs: 100 } } });
+  await until(async () => (await s.status()).plamo.state === 'loaded', 'loaded');
+  assert.equal((await s.put({ input: { enabled: false } })).status, 200);
+  await sleep(300);
+  assert.equal(s.srv.children.size, 1, '輸入框關掉、模型仍選 PLaMo：不釋放');
+  assert.deepEqual((await s.status()).plamo.features, ['input']);
+  assert.equal((await s.put({ models: { input: 'haiku' }, live: { engine: 'plamo', enabled: false } })).status, 200);
+  await sleep(300);
+  assert.equal(s.srv.children.size, 1, '直播停用、引擎仍是 plamo：不釋放');
+  assert.equal((await s.put({ live: { engine: 'claude' } })).status, 200);
+  await until(() => s.srv.children.size === 0, '都不選才釋放');
+});
+
+test('Codex#5 字幕的前文：取送來的前文最後 2 句（合計有上限）先翻、當第一句的上下文；快取鍵只含實際送進推論的前文', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const body = { targetLang: 'zh-TW', context: [{ text: '前文一' }, { text: '前文二' }, { text: '前文三' }], cues: [{ id: 1, text: '本文' }] };
+  const r = await s.post('/translate/subtitles', body);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json.cues, [{ id: 1, text: '譯:本文' }], '回應只有本文');
+  const c = s.completions();
+  const last = c.at(-1).prompt;
+  assert.ok(last.includes('<|plamo:msg|>前文二') && last.includes('<|plamo:msg|>譯:前文二') && last.includes('<|plamo:msg|>前文三') && last.includes('<|plamo:msg|>譯:前文三'), '最後 2 句前文（原文＋譯文）當上下文');
+  assert.ok(!c.some((x) => x.prompt.includes('前文一')), '更早的前文不送');
+  const req = subtitles.validateRequest(body);
+  const used = { ...req, context: [{ text: '前文二' }, { text: '前文三' }] };
+  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(used, true), plamoGlossary: glossaryFingerprint(s.srv.store.get()) } });
+  assert.ok(await s.srv.cache.get(key), '快取鍵用實際送進推論的前文');
+  // 前文第一句不同、最後 2 句相同 → 命中同一份快取
+  const again = await s.post('/translate/subtitles', { ...body, context: [{ text: '別的' }, { text: '前文二' }, { text: '前文三' }] });
+  assert.equal(again.headers['x-cache'], 'HIT');
+  // 太長的前文（超過上限）不帶
+  const long = 'あ'.repeat(250);
+  const before = s.completions().length;
+  await s.post('/translate/subtitles', { ...body, context: [{ text: long }], cues: [{ id: 2, text: '本文二' }] });
+  const sent = s.completions().slice(before);
+  assert.equal(sent.length, 1, '超過上限的前文不翻');
+  assert.ok(!sent[0].prompt.includes(long));
+});
+
+test('Codex 驗收#3 字幕：前文有一句翻失敗（非致命）、要求的句子都翻好 → 照常回應，但不寫字幕快取（下次重試）', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const body = { targetLang: 'zh-TW', context: [{ text: 'QZEMPTY前文' }], cues: [{ id: 1, text: '本文' }] };
+  const r = await s.post('/translate/subtitles', body);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json.cues, [{ id: 1, text: '譯:本文' }]);
+  const req = subtitles.validateRequest(body);
+  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(req, true), plamoGlossary: glossaryFingerprint(s.srv.store.get()) } });
+  assert.equal(await s.srv.cache.get(key), null, '不寫快取');
+  const again = await s.post('/translate/subtitles', body);
+  assert.equal(again.headers['x-cache'], 'MISS', '下次重試');
+});
+
+test('Claude 路徑的快取鍵逐字不變：paragraphKey／selectionCacheKey 沒傳 plamoGlossary 時與加欄位之前的算法相同', () => {
+  assert.equal(webpage.paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'x' }),
+    makeKey({ task: 'webpage', model: 'haiku', promptVersion: webpage.PROMPT_VERSION, input: { targetLang: 'zh-TW', text: 'x' } }));
+  assert.equal(webpage.paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'x', thinking: true }),
+    makeKey({ task: 'webpage', model: 'haiku', promptVersion: webpage.PROMPT_VERSION, input: { targetLang: 'zh-TW', text: 'x', thinking: true } }));
+  const h = crypto.createHash('sha256').update('ctx', 'utf8').digest('hex');
+  assert.equal(selection.selectionCacheKey({ model: 'haiku', targetLang: 'en', text: 'y', context: 'ctx' }),
+    makeKey({ task: 'selection', model: 'haiku', promptVersion: selection.PROMPT_VERSION, input: { targetLang: 'en', text: 'y', contextHash: h } }));
+});

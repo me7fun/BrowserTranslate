@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.13.1
+// @version      0.14.0
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.13.1';
+const VERSION = '0.14.0';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -834,7 +834,13 @@ const STOP_REASON_BY_CODE = Object.freeze({
   ISOLATION_CHECK_FAILED: 'isolation',
   SPAWN_ERROR: 'isolation',
   SHUTTING_DOWN: 'shutdown',
+  // 該功能選了本機 PLaMo 3、但本機模型無法使用：停下並提示，不自動重試
+  PLAMO_MISSING: 'plamo',
+  PLAMO_LOAD_FAILED: 'plamo',
+  PLAMO_CRASHED: 'plamo',
 });
+// 反白、輸入框：這些錯誤碼顯示「本機模型無法使用」
+const PLAMO_UNAVAILABLE_CODES = Object.freeze(['PLAMO_MISSING', 'PLAMO_LOAD_FAILED', 'PLAMO_CRASHED', 'PLAMO_NOT_READY']);
 
 // stop 類錯誤的原因：'auth'|'unreachable'|'isolation'|'shutdown'；不是 stop 類回 null
 function stopReasonOf(err) {
@@ -1647,6 +1653,7 @@ const MESSAGES = Object.freeze({
     badToken: '通行碼不對，請開一次設定頁重新配對',
     notPaired: '還沒配對，請開一次設定頁',
     isolationFailed: '伺服器的 Claude 檢查沒過，請看設定頁',
+    plamoUnavailable: '本機翻譯模型無法使用，請到設定頁「模型」分頁查看，或改回 Claude',
     translating: '翻譯中 {done}/{total}',
     partialFailed: '部分字幕翻譯失敗',
     unreadable: '看不懂這份字幕',
@@ -1793,6 +1800,7 @@ const MESSAGES = Object.freeze({
     badToken: 'Access token rejected. Open the settings page once to pair again.',
     notPaired: 'Not paired yet. Open the settings page once.',
     isolationFailed: "The server's Claude check failed. See the settings page.",
+    plamoUnavailable: 'The local translation model is unavailable. Check the Models page in settings, or switch back to Claude.',
     translating: 'Translating {done}/{total}',
     partialFailed: "Some subtitles couldn't be translated",
     unreadable: "Can't read this subtitle file",
@@ -1933,6 +1941,7 @@ const MESSAGES = Object.freeze({
     badToken: 'アクセストークンが正しくありません。設定ページを一度開いて、ペアリングし直してください',
     notPaired: 'まだペアリングされていません。設定ページを一度開いてください',
     isolationFailed: 'サーバーの Claude チェックに合格しませんでした。設定ページを確認してください',
+    plamoUnavailable: 'ローカル翻訳モデルを使えません。設定ページの「モデル」タブを確認するか、Claude に戻してください',
     translating: '翻訳中 {done}/{total}',
     partialFailed: '一部の字幕を翻訳できませんでした',
     unreadable: 'この字幕ファイルを読み取れません',
@@ -2298,6 +2307,7 @@ function toastKeyForStatus(st) {
   if (s.state === 'stopped') {
     if (s.stopReason === 'auth') return 'badToken';
     if (s.stopReason === 'isolation') return 'isolationFailed';
+    if (s.stopReason === 'plamo') return 'plamoUnavailable';
     if (s.stopReason === 'unreachable' || s.stopReason === 'shutdown') return 'serverDown';
     return null;
   }
@@ -2470,7 +2480,8 @@ function matchWebItems(sent, res) {
     const r = res[k];
     const s = list[k];
     if (!isObj(r) || !isObj(s) || String(r.id) !== String(s.id) || typeof r.text !== 'string') return null;
-    out.push({ id: s.id, text: r.text });
+    // fallback:true＝伺服器（本機 PLaMo）翻不出來、退回原文：呼叫端不記進對照表、不當完成
+    out.push(r.fallback === true ? { id: s.id, text: r.text, fallback: true } : { id: s.id, text: r.text });
   }
   return out;
 }
@@ -2579,6 +2590,7 @@ function webStopMessageKey(reason) {
   if (reason === 'outdated') return 'serverOutdated';
   if (reason === 'auth') return 'badToken';
   if (reason === 'isolation') return 'isolationFailed';
+  if (reason === 'plamo') return 'plamoUnavailable';
   if (reason === 'unreachable' || reason === 'shutdown') return 'serverDown';
   return null;
 }
@@ -3074,6 +3086,7 @@ function selectionOutcome(raw) {
   if (status === 404) return fail('serverOutdated', status, code);
   if (code === 'QUEUE_FULL') return fail('selBusy', status, code);
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
+  if (PLAMO_UNAVAILABLE_CODES.indexOf(code) !== -1) return fail('plamoUnavailable', status, code);
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
   if (status === 504 || code === 'TIMEOUT') return fail('selTimeout', status, code);
   return fail('selFailed', status, code);
@@ -3369,6 +3382,7 @@ function inputOutcome(raw) {
   if (status === 413 || code === 'PAYLOAD_TOO_LARGE') return fail('inpTooLong', status, code);
   if (code === 'QUEUE_FULL') return fail('inpBusy', status, code);
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
+  if (PLAMO_UNAVAILABLE_CODES.indexOf(code) !== -1) return fail('plamoUnavailable', status, code);
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
   if (status === 504 || code === 'TIMEOUT') return fail('inpTimeout', status, code);
   return fail('inpFailed', status, code);
@@ -9489,7 +9503,8 @@ function startWebpage(diag, loaderHost, live) {
   function onBatchDone(rec, res) {
     inflight.delete(rec);
     const out = matchWebItems(rec.items, res && res.items);
-    if (out) for (let k = 0; k < out.length; k++) memo.set(memoKey(rec.items[k].text), out[k].text);
+    // 退回原文的段（fallback）不記：還原再翻時會重送
+    if (out) for (let k = 0; k < out.length; k++) if (!out[k].fallback) memo.set(memoKey(rec.items[k].text), out[k].text);
     if (rec.gen !== gen || state !== 'on') return;   // 還原或換頁之後才回來：只留在對照表
     if (checkNav()) return;
     if (!out) {
@@ -9503,6 +9518,7 @@ function startWebpage(diag, loaderHost, live) {
       const P = byId.get(rec.items[k].id);
       if (!P || P.batch !== rec || P.state !== 'sending') { stale++; continue; }
       P.batch = null;
+      if (out[k].fallback) { P.state = 'failed'; continue; }   // 沒翻成：不當完成、不插譯文（同 failBatch 的單段）
       // 寫入前核對：節點還在文件裡、文字和送出時一樣（頁面版本上面已核對）
       if (!P.el.isConnected) { dropPara(P); stale++; continue; }
       if (extractPara(P.el, P.prefix, P.ctx).text !== rec.items[k].text) {

@@ -179,6 +179,7 @@
   .imt-row-text { min-width: 0; flex: 1 1 auto; }
   .imt-row-title { font-size: 14px; line-height: 21px; font-weight: 500; color: var(--c-text); }
   .imt-row-desc { font-size: 12px; line-height: 18px; color: var(--c-muted); }
+  .imt-row-warn { color: var(--c-text); }
   .imt-row-ctl {
     flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
     max-width: 60%;
@@ -268,6 +269,7 @@
   }
   .imt-switch[aria-checked="true"] { background: var(--c-accent); }
   .imt-switch[aria-checked="true"]::after { transform: translateX(12px); }
+  .imt-switch:disabled { opacity: .45; cursor: not-allowed; }
 
   /* ---------- 選項卡（單選） ---------- */
   .imt-card--reading { gap: 16px; }
@@ -705,6 +707,8 @@
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-wp-thinking" data-i18n="webpage.thinkingTitle"></div>
                 <div class="imt-row-desc" data-i18n="webpage.thinkingDesc"></div>
+                <!-- 模型選 PLaMo 3（本機）時：開關灰掉、顯示這行（伺服器也忽略這個開關） -->
+                <div class="imt-row-desc imt-row-warn" id="wp-thinking-na" data-i18n="plamo.thinkingNA" hidden></div>
               </div>
               <div class="imt-row-ctl">
                 <button type="button" class="imt-switch" id="sw-wp-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-wp-thinking"></button>
@@ -888,6 +892,7 @@
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-sel-thinking" data-i18n="sel.thinkingTitle"></div>
                 <div class="imt-row-desc" data-i18n="sel.thinkingDesc"></div>
+                <div class="imt-row-desc imt-row-warn" id="sel-thinking-na" data-i18n="plamo.thinkingNA" hidden></div>
               </div>
               <div class="imt-row-ctl">
                 <button type="button" class="imt-switch" id="sw-sel-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-sel-thinking"></button>
@@ -1119,6 +1124,7 @@
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-sub-thinking" data-i18n="sub.thinkingTitle"></div>
                 <div class="imt-row-desc" data-i18n="sub.thinkingDesc"></div>
+                <div class="imt-row-desc imt-row-warn" id="sub-thinking-na" data-i18n="plamo.thinkingNA" hidden></div>
               </div>
               <div class="imt-row-ctl">
                 <button type="button" class="imt-switch" id="sw-sub-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-sub-thinking"></button>
@@ -1310,16 +1316,7 @@
               </div>
               <div class="imt-row-ctl" id="slot-live-engine"></div>
             </div>
-            <!-- 本機翻譯模型（llama-server）的狀態與「立即釋放」：/api/status 有 plamo 才顯示（舊伺服器藏起來）；
-                 按鈕只在 releasing（沒有功能選 PLaMo、倒數中、沒有會話在用）時可按。之後會搬到模型分頁 -->
-            <div class="imt-row" id="row-live-plamo" hidden>
-              <div class="imt-row-text">
-                <div class="imt-row-title" id="lbl-live-plamo" data-i18n="live.plamoTitle"></div>
-                <div class="imt-row-desc" data-i18n="live.plamoDesc"></div>
-                <div class="imt-row-desc" id="live-plamo-state"></div>
-              </div>
-              <div class="imt-row-ctl"><button type="button" class="imt-btn" id="live-plamo-release" data-i18n="live.plamoRelease" disabled></button></div>
-            </div>
+            <!-- 本機翻譯模型的狀態、「立即釋放」與詞彙表在「模型」分頁的 PLaMo 區塊（sec-m-plamo、sec-m-plamo-gl） -->
             <!-- 翻譯模型：和「模型」分頁的 slot-m-live 是同一份 models.live -->
             <div class="imt-row">
               <div class="imt-row-text">
@@ -1385,20 +1382,6 @@
           </div>
           <div class="imt-status" id="st-live" role="status" aria-live="polite"></div>
         </section>
-        <!-- 快速模式的詞彙表（live.plamoGlossary；舊伺服器沒有這個鍵就整區藏起來）：一行一條「原文 = 譯文」，按儲存才送 -->
-        <section aria-labelledby="h-live-gl" id="sec-live-gl" hidden>
-          <div class="imt-sec-head"><div>
-            <h2 class="imt-sec-title" id="h-live-gl" data-i18n="live.glTitle"></h2>
-            <p class="imt-sec-desc" data-i18n="live.glDesc"></p>
-          </div></div>
-          <div class="imt-card">
-            <textarea class="imt-input imt-gl" id="live-gl-text" rows="6" spellcheck="false" autocomplete="off" data-i18n-placeholder="live.glPlaceholder" aria-labelledby="h-live-gl"></textarea>
-            <div class="imt-gl-actions">
-              <button type="button" class="imt-btn" id="live-gl-save" data-i18n="live.glSave"></button>
-            </div>
-          </div>
-          <div class="imt-status" id="st-live-gl" role="status" aria-live="polite"></div>
-        </section>
       </div>
 
       <!-- ========== 模型 ========== -->
@@ -1447,9 +1430,54 @@
                 <span class="imt-scene-name" id="lbl-m-live"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-mic"/></svg><span data-i18n="task.live"></span></span>
                 <span id="slot-m-live"></span>
               </div>
+              <!-- 伺服器有 meta.plamoTasks（會列出「PLaMo 3（本機）」選項）才顯示 -->
+              <p class="imt-row-desc" id="m-plamo-note" data-i18n="models.plamoNote" hidden></p>
             </div>
           </details>
           <div class="imt-status" id="st-models" role="status" aria-live="polite"></div>
+        </section>
+        <!-- 本機翻譯模型（PLaMo 3）：/api/status 有 plamo 才顯示（舊伺服器藏起來）。狀態一行＋「立即釋放」（只在 releasing 且沒人在用時可按）
+             ＋「重新載入」（只在 error 時出現）；檔案不在時加一行原因 -->
+        <section aria-labelledby="h-m-plamo" id="sec-m-plamo" hidden>
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-m-plamo" data-i18n="plamo.title"></h2>
+            <p class="imt-sec-desc" data-i18n="plamo.desc"></p>
+          </div></div>
+          <div class="imt-card">
+            <div class="imt-row" id="row-m-plamo">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-m-plamo" data-i18n="plamo.stateTitle"></div>
+                <div class="imt-row-desc" data-i18n="plamo.stateDesc"></div>
+                <div class="imt-row-desc imt-row-warn" id="m-plamo-state"></div>
+                <div class="imt-row-desc imt-row-warn" id="m-plamo-missing" data-i18n="plamo.missing" hidden></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-btn" id="m-plamo-reload" data-i18n="plamo.reload" hidden></button>
+                <button type="button" class="imt-btn" id="m-plamo-release" data-i18n="plamo.release" disabled></button>
+              </div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="plamo.scopeTitle"></div>
+                <div class="imt-row-desc" data-i18n="plamo.scopeDesc"></div>
+              </div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-m-plamo" role="status" aria-live="polite"></div>
+        </section>
+        <!-- 本機模型的詞彙表（config 鍵仍是 live.plamoGlossary；舊伺服器沒有這個鍵就整區藏起來）：一行一條「原文 = 譯文」，按儲存才送 -->
+        <section aria-labelledby="h-m-plamo-gl" id="sec-m-plamo-gl" hidden>
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-m-plamo-gl" data-i18n="plamo.glTitle"></h2>
+            <p class="imt-sec-desc" data-i18n="plamo.glDesc"></p>
+          </div></div>
+          <div class="imt-card">
+            <textarea class="imt-input imt-gl" id="m-plamo-gl-text" rows="6" spellcheck="false" autocomplete="off" data-i18n-placeholder="plamo.glPlaceholder" aria-labelledby="h-m-plamo-gl"></textarea>
+            <div class="imt-gl-actions">
+              <button type="button" class="imt-btn" id="m-plamo-gl-save" data-i18n="plamo.glSave"></button>
+            </div>
+          </div>
+          <div class="imt-status" id="st-m-plamo-gl" role="status" aria-live="polite"></div>
         </section>
       </div>
 
@@ -1865,7 +1893,7 @@
       "sub.offsetDesc": "正數讓字幕延後出現、負數讓字幕提早出現；1000 毫秒＝1 秒（-10000–10000）",
 
       "models.title": "模型",
-      "models.desc": "翻譯一律由這台電腦上的 Claude Code 執行；這裡選的是每種用途要用哪個模型。",
+      "models.desc": "翻譯由這台電腦上的 Claude Code 執行，部分用途也可以改用本機翻譯模型 PLaMo 3；這裡選的是每種用途要用哪個模型。",
       "models.sceneTitle": "場景服務分配",
       "models.sceneDesc": "改了會立即套用到之後的翻譯。",
       "task.webpage": "網頁翻譯",
@@ -2047,11 +2075,16 @@
       "err.WHISPER_LOAD_FAILED": "語音辨識模型載入失敗",
       "err.WHISPER_UNAVAILABLE": "語音辨識連續出錯，稍後會自動重試",
       "err.PLAMO_MISSING": "找不到本機翻譯模型，請放到 %LOCALAPPDATA%\\imt-lite\\plamo\\ 或改回 Claude",
-      "err.PLAMO_LOAD_FAILED": "本機翻譯模型載入失敗，請改回 Claude",
-      "err.PLAMO_CRASHED": "本機翻譯模型意外結束，請重新開始或改回 Claude",
-      "err.PLAMO_LANG_UNSUPPORTED": "快速模式不支援這個目標語言",
+      "err.PLAMO_LOAD_FAILED": "本機翻譯模型載入失敗，請到「模型」分頁重新載入或改回 Claude",
+      "err.PLAMO_CRASHED": "本機翻譯模型意外結束，請到「模型」分頁重新載入或改回 Claude",
+      "err.PLAMO_LANG_UNSUPPORTED": "本機翻譯模型不支援這個目標語言",
       "err.PLAMO_NOT_RELEASING": "還有功能選用本機翻譯模型（或本來就沒載入），不能釋放",
-      "err.PLAMO_IN_USE": "直播字幕還在用本機翻譯模型，結束後會自動釋放",
+      "err.PLAMO_IN_USE": "還有翻譯或直播字幕在用本機翻譯模型，結束後會自動釋放",
+      "err.PLAMO_NOT_WANTED": "沒有任何功能選用本機翻譯模型，不需要載入",
+      "err.PLAMO_NOT_READY": "本機翻譯模型還沒載入完成，請稍後再試",
+      "err.PLAMO_TRUNCATED": "本機翻譯模型無法完整翻譯這段文字（太長）",
+      "err.PLAMO_EMPTY": "本機翻譯模型沒有輸出",
+      "err.PLAMO_HTTP_ERROR": "本機翻譯請求失敗",
       "err.WHISPER_CRASHED": "語音辨識程式意外結束",
       "err.WHISPER_TIMEOUT": "語音辨識逾時",
       "err.WHISPER_TRANSCRIBE_ERROR": "這段語音辨識失敗",
@@ -2088,21 +2121,32 @@
       "live.enginePlamoMissing": "找不到本機翻譯模型（要放在 %LOCALAPPDATA%\\imt-lite\\plamo\\），快速模式不能選。",
       "live.releaseTitle": "關閉後釋放語音辨識的顯示卡記憶體",
       "live.releaseDesc": "關掉直播字幕幾秒後，把語音辨識模型從顯示卡記憶體卸下（0 到 600 秒；0＝立刻；預設 300 秒＝5 分鐘）。這段時間內再打開（例如廣告結束、換台）不用重新載入。",
-      "live.glTitle": "快速模式的詞彙表",
-      "live.glDesc": "只用在快速模式：句子裡出現左邊的詞時，要求本機模型照右邊翻。一行一條，寫成「原文 = 譯文」（最多 200 條、每邊 40 字）。常見的直播用語已內建（例如 スパチャ、草、boss）；這裡補你常看的頻道用語。",
-      "live.glPlaceholder": "エイム = 瞄準\ncracked = 超強",
-      "live.glSave": "儲存詞彙表",
-      "live.glErrLine": "第 {line} 行格式不對：要寫成「原文 = 譯文」，兩邊都要有字、各最多 {max} 字，也不能有「<|」。",
-      "live.glErrMax": "詞彙表最多 {max} 條。",
-      "live.plamoTitle": "本機翻譯模型",
-      "live.plamoDesc": "快速模式用的本機模型目前的狀態。沒有任何功能選快速模式時，約 1 分鐘後自動釋放；倒數中可以按「立即釋放」。",
-      "live.plamoLoaded": "已載入",
-      "live.plamoLoading": "載入中…",
-      "live.plamoReleasing": "約 {sec} 秒後釋放",
-      "live.plamoReleasingWait": "直播字幕結束後釋放",
-      "live.plamoStopped": "未載入",
-      "live.plamoError": "載入失敗",
-      "live.plamoRelease": "立即釋放",
+      "plamo.glTitle": "本機模型的詞彙表",
+      "plamo.glDesc": "選「PLaMo 3（本機）」的功能都會用（網頁、反白、輸入框、影片字幕、直播字幕的快速模式）：句子裡出現左邊的詞時，要求本機模型照右邊翻。一行一條，寫成「原文 = 譯文」（最多 200 條、每邊 40 字）。常見的直播用語已內建（例如 スパチャ、草、boss），但只用在直播字幕；這裡補你常看的頻道或網站用語。改了之後，舊的本機譯文不會再沿用。",
+      "plamo.glPlaceholder": "エイム = 瞄準\ncracked = 超強",
+      "plamo.glSave": "儲存詞彙表",
+      "plamo.glErrLine": "第 {line} 行格式不對：要寫成「原文 = 譯文」，兩邊都要有字、各最多 {max} 字，也不能有「<|」。",
+      "plamo.glErrMax": "詞彙表最多 {max} 條。",
+      "plamo.title": "本機翻譯模型（PLaMo 3）",
+      "plamo.desc": "用這台電腦顯示卡跑的本機翻譯模型（PLaMo 3 Translate 2B）：每句不到 1 秒、不用 Claude 額度，但俚語、專有名詞比 Claude 差。上面任何一個功能選了「PLaMo 3（本機）」就會載入並一直留在顯示卡（約 2 GB）；全部改回 Claude 約 1 分鐘後自動釋放。",
+      "plamo.stateTitle": "目前狀態",
+      "plamo.stateDesc": "倒數釋放中可以按「立即釋放」；載入失敗或意外結束（自動重試 3 次後）可以按「重新載入」。",
+      "plamo.loaded": "已載入",
+      "plamo.loading": "載入中…",
+      "plamo.releasing": "約 {sec} 秒後釋放",
+      "plamo.releasingWait": "正在用的翻譯或直播字幕結束後釋放",
+      "plamo.stopped": "未載入",
+      "plamo.error": "載入失敗",
+      "plamo.release": "立即釋放",
+      "plamo.reload": "重新載入",
+      "plamo.unreachable": "讀不到最新狀態（顯示的是上次讀到的），稍後會再試",
+      "plamo.missing": "找不到本機翻譯模型（要放在 %LOCALAPPDATA%\\imt-lite\\plamo\\），各功能的「PLaMo 3（本機）」不能選。",
+      "plamo.scopeTitle": "哪些功能可以用",
+      "plamo.scopeDesc": "網頁翻譯、反白翻譯、輸入框翻譯、影片字幕、直播字幕可以選。寫作輔助（要改寫、潤飾）與圖片翻譯（要讀圖）不提供；影片字幕的人名對照表一律用 Claude（Sonnet）產生。選本機模型時，反白翻譯不提供字典式的讀音與詞義，只給一般翻譯。",
+      "plamo.thinkingNA": "這個功能選了「PLaMo 3（本機）」，思考開關不適用。",
+      "model.plamo": "PLaMo 3（本機）",
+      "model.plamoMissing": "PLaMo 3（本機，找不到模型）",
+      "models.plamoNote": "「PLaMo 3（本機）」用這台電腦上的本機翻譯模型：快、不用 Claude 額度，但品質比 Claude 差。狀態與詞彙表在下方。",
       "us.liveGateOld": "直播字幕要瀏覽器腳本 0.11.0 以上才能用（YouTube 直播要 0.12.0 以上）。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。",
       "us.liveGateNone": "沒有偵測到瀏覽器腳本。直播字幕要安裝腳本（0.11.0 以上，YouTube 直播要 0.12.0 以上）才能用。",
       "us.liveGateAuto": "直播字幕要瀏覽器腳本 0.11.0 以上（YouTube 直播要 0.12.0 以上）。腳本會自動更新到 {latest}。新版會在背景下載：開這個設定頁時會檢查（距上次檢查不到 10 分鐘時會略過，請 10 分鐘後再重新整理一次這個設定頁）；下載完後回到 Twitch 或 YouTube 的直播頁重新整理即可。這個設定頁只會用安裝的版本（目前 {version}）；想立即生效，請按「重新安裝腳本」在 Tampermonkey 重新安裝一次。",
@@ -2119,7 +2163,7 @@
       "detail.live.shortcut": "必須是可用的選項",
       "field.live.engine": "直播字幕翻譯引擎",
       "field.live.releaseAfterSec": "語音辨識釋放顯示卡記憶體的秒數",
-      "field.live.plamoGlossary": "快速模式詞彙表",
+      "field.live.plamoGlossary": "本機模型詞彙表",
       "detail.live.engine": "必須是可用的選項",
       "detail.live.releaseAfterSec": "必須是 0 到 600 之間的整數",
       "detail.live.plamoGlossary": "最多 200 條",
@@ -2489,7 +2533,7 @@
       "sub.offsetDesc": "Positive shows subtitles later, negative earlier; 1000 ms = 1 s (-10000–10000)",
 
       "models.title": "Models",
-      "models.desc": "All translation runs through Claude Code on this computer. Choose a model for each use.",
+      "models.desc": "Translation runs through Claude Code on this computer; some uses can switch to the local translation model PLaMo 3 instead. Choose a model for each use.",
       "models.sceneTitle": "Model per use",
       "models.sceneDesc": "Applies to new translations right away.",
       "task.webpage": "Web page translation",
@@ -2671,11 +2715,16 @@
       "err.WHISPER_LOAD_FAILED": "The speech recognition model failed to load",
       "err.WHISPER_UNAVAILABLE": "Speech recognition keeps failing; it will retry shortly",
       "err.PLAMO_MISSING": "The local translation model wasn't found. Put it in %LOCALAPPDATA%\\imt-lite\\plamo\\ or switch back to Claude",
-      "err.PLAMO_LOAD_FAILED": "The local translation model failed to load. Switch back to Claude",
-      "err.PLAMO_CRASHED": "The local translation model stopped unexpectedly. Start again or switch back to Claude",
-      "err.PLAMO_LANG_UNSUPPORTED": "Fast mode doesn't support this target language",
+      "err.PLAMO_LOAD_FAILED": "The local translation model failed to load. Reload it on the Models page or switch back to Claude",
+      "err.PLAMO_CRASHED": "The local translation model stopped unexpectedly. Reload it on the Models page or switch back to Claude",
+      "err.PLAMO_LANG_UNSUPPORTED": "The local translation model doesn't support this target language",
       "err.PLAMO_NOT_RELEASING": "A feature still uses the local translation model (or it isn't loaded), so it can't be freed",
-      "err.PLAMO_IN_USE": "Live captions are still using the local translation model; it will be freed when they end",
+      "err.PLAMO_IN_USE": "A translation or live captions are still using the local translation model; it will be freed when they end",
+      "err.PLAMO_NOT_WANTED": "No feature uses the local translation model, so there is nothing to load",
+      "err.PLAMO_NOT_READY": "The local translation model hasn't finished loading. Try again in a moment",
+      "err.PLAMO_TRUNCATED": "The local translation model couldn't translate all of this text (too long)",
+      "err.PLAMO_EMPTY": "The local translation model returned nothing",
+      "err.PLAMO_HTTP_ERROR": "The local translation request failed",
       "err.WHISPER_CRASHED": "The speech recognition program stopped unexpectedly",
       "err.WHISPER_TIMEOUT": "Speech recognition timed out",
       "err.WHISPER_TRANSCRIBE_ERROR": "Couldn't recognize this piece of speech",
@@ -2712,21 +2761,32 @@
       "live.enginePlamoMissing": "The local translation model wasn't found (it must be in %LOCALAPPDATA%\\imt-lite\\plamo\\), so fast mode can't be selected.",
       "live.releaseTitle": "Free speech recognition memory after turning off",
       "live.releaseDesc": "This many seconds after live captions are turned off, the speech recognition model is unloaded from graphics memory (0 to 600 seconds; 0 = right away; default 300 seconds = 5 minutes). Turning captions back on within that time (for example after an ad or a channel switch) needs no reload.",
-      "live.glTitle": "Fast mode glossary",
-      "live.glDesc": "Used only in fast mode: when a sentence contains the word on the left, the local model is asked to translate it as written on the right. One per line, written as \"original = translation\" (up to 200 lines, 40 characters per side). Common stream terms are built in (such as スパチャ, 草 and boss); add terms from the channels you watch here.",
-      "live.glPlaceholder": "エイム = aim\ncracked = insanely good",
-      "live.glSave": "Save glossary",
-      "live.glErrLine": "Line {line} isn't valid: write it as \"original = translation\", with text on both sides, up to {max} characters each, and no \"<|\".",
-      "live.glErrMax": "The glossary can have up to {max} lines.",
-      "live.plamoTitle": "Local translation model",
-      "live.plamoDesc": "Current state of the local model used by fast mode. When no feature uses fast mode, it is freed automatically after about 1 minute; while counting down you can press \"Free now\".",
-      "live.plamoLoaded": "Loaded",
-      "live.plamoLoading": "Loading…",
-      "live.plamoReleasing": "Freed in about {sec} seconds",
-      "live.plamoReleasingWait": "Freed when live captions end",
-      "live.plamoStopped": "Not loaded",
-      "live.plamoError": "Failed to load",
-      "live.plamoRelease": "Free now",
+      "plamo.glTitle": "Local model glossary",
+      "plamo.glDesc": "Used by every feature set to \"PLaMo 3 (local)\" (web pages, selected text, input boxes, video subtitles, and live captions in fast mode): when a sentence contains the word on the left, the local model is asked to translate it as written on the right. One per line, written as \"original = translation\" (up to 200 lines, 40 characters per side). Common stream terms are built in (such as スパチャ, 草 and boss), but only for live captions; add terms from the channels or sites you visit here. After a change, earlier local translations are no longer reused.",
+      "plamo.glPlaceholder": "エイム = aim\ncracked = insanely good",
+      "plamo.glSave": "Save glossary",
+      "plamo.glErrLine": "Line {line} isn't valid: write it as \"original = translation\", with text on both sides, up to {max} characters each, and no \"<|\".",
+      "plamo.glErrMax": "The glossary can have up to {max} lines.",
+      "plamo.title": "Local translation model (PLaMo 3)",
+      "plamo.desc": "A translation model that runs on this computer's graphics card (PLaMo 3 Translate 2B): under a second per sentence and no Claude quota, but slang and proper names come out worse than with Claude. When any feature above is set to \"PLaMo 3 (local)\", it is loaded and stays in graphics memory (about 2 GB); about 1 minute after every feature is back on Claude, it is freed automatically.",
+      "plamo.stateTitle": "Current state",
+      "plamo.stateDesc": "While counting down you can press \"Free now\"; if it failed to load or stopped unexpectedly (after 3 automatic retries) you can press \"Reload\".",
+      "plamo.loaded": "Loaded",
+      "plamo.loading": "Loading…",
+      "plamo.releasing": "Freed in about {sec} seconds",
+      "plamo.releasingWait": "Freed when the translations or live captions using it end",
+      "plamo.stopped": "Not loaded",
+      "plamo.error": "Failed to load",
+      "plamo.release": "Free now",
+      "plamo.reload": "Reload",
+      "plamo.unreachable": "Couldn't read the latest state (showing the last one); will try again shortly",
+      "plamo.missing": "The local translation model wasn't found (it must be in %LOCALAPPDATA%\\imt-lite\\plamo\\), so \"PLaMo 3 (local)\" can't be selected for any feature.",
+      "plamo.scopeTitle": "Which features can use it",
+      "plamo.scopeDesc": "Web page translation, selected text, input boxes, video subtitles and live captions can use it. The writing assistant (rewrites and polishes) and image translation (reads images) don't offer it; the name list for video subtitles is always made by Claude (Sonnet). With the local model, selected text gets a plain translation without dictionary-style readings and meanings.",
+      "plamo.thinkingNA": "This feature is set to \"PLaMo 3 (local)\", so the thinking switch doesn't apply.",
+      "model.plamo": "PLaMo 3 (local)",
+      "model.plamoMissing": "PLaMo 3 (local, model not found)",
+      "models.plamoNote": "\"PLaMo 3 (local)\" uses a translation model on this computer: fast and no Claude quota, but lower quality than Claude. Its state and glossary are below.",
       "us.liveGateOld": "Live captions need browser script 0.11.0 or later (0.12.0 or later for YouTube live). Currently installed: {version}. Please reinstall it in Tampermonkey.",
       "us.liveGateNone": "No browser script detected. Live captions need the script (0.11.0 or later; 0.12.0 or later for YouTube live) to be installed.",
       "us.liveGateAuto": "Live captions need browser script 0.11.0 or later (0.12.0 or later for YouTube live). The script updates itself to {latest}. The new version downloads in the background: opening this settings page checks for it (the check is skipped if the last one was less than 10 minutes ago; in that case, reload this settings page again after 10 minutes). Once it has downloaded, go back to the Twitch or YouTube live page and reload it. This settings page uses only the installed version (currently {version}); to use it right away, click \"Reinstall script\" and reinstall it in Tampermonkey.",
@@ -2743,7 +2803,7 @@
       "detail.live.shortcut": "Must be one of the available options",
       "field.live.engine": "Live captions translation engine",
       "field.live.releaseAfterSec": "Seconds before freeing speech recognition memory",
-      "field.live.plamoGlossary": "Fast mode glossary",
+      "field.live.plamoGlossary": "Local model glossary",
       "detail.live.engine": "Must be one of the available options",
       "detail.live.releaseAfterSec": "Must be a whole number from 0 to 600",
       "detail.live.plamoGlossary": "Up to 200 lines",
@@ -3113,7 +3173,7 @@
       "sub.offsetDesc": "正の値で字幕が遅れて、負の値で早く表示されます。1000 ミリ秒＝1 秒（-10000–10000）",
 
       "models.title": "モデル",
-      "models.desc": "翻訳はすべてこのパソコン上の Claude Code で実行されます。用途ごとに使うモデルを選びます。",
+      "models.desc": "翻訳はこのパソコン上の Claude Code で実行されます。一部の用途はローカル翻訳モデル PLaMo 3 に切り替えることもできます。用途ごとに使うモデルを選びます。",
       "models.sceneTitle": "用途別のモデル",
       "models.sceneDesc": "変更は以降の翻訳にすぐ適用されます。",
       "task.webpage": "Web ページ翻訳",
@@ -3295,11 +3355,16 @@
       "err.WHISPER_LOAD_FAILED": "音声認識モデルを読み込めませんでした",
       "err.WHISPER_UNAVAILABLE": "音声認識のエラーが続いています。まもなく自動で再試行します",
       "err.PLAMO_MISSING": "ローカル翻訳モデルが見つかりません。%LOCALAPPDATA%\\imt-lite\\plamo\\ に置くか、Claude に戻してください",
-      "err.PLAMO_LOAD_FAILED": "ローカル翻訳モデルの読み込みに失敗しました。Claude に戻してください",
-      "err.PLAMO_CRASHED": "ローカル翻訳モデルが予期せず終了しました。もう一度始めるか、Claude に戻してください",
-      "err.PLAMO_LANG_UNSUPPORTED": "高速モードはこの翻訳先言語に対応していません",
+      "err.PLAMO_LOAD_FAILED": "ローカル翻訳モデルの読み込みに失敗しました。「モデル」タブで再読み込みするか、Claude に戻してください",
+      "err.PLAMO_CRASHED": "ローカル翻訳モデルが予期せず終了しました。「モデル」タブで再読み込みするか、Claude に戻してください",
+      "err.PLAMO_LANG_UNSUPPORTED": "ローカル翻訳モデルはこの翻訳先言語に対応していません",
       "err.PLAMO_NOT_RELEASING": "まだローカル翻訳モデルを使う機能がある（または読み込まれていない）ため、解放できません",
-      "err.PLAMO_IN_USE": "ライブ字幕がまだローカル翻訳モデルを使っています。終わると自動で解放します",
+      "err.PLAMO_IN_USE": "翻訳やライブ字幕がまだローカル翻訳モデルを使っています。終わると自動で解放します",
+      "err.PLAMO_NOT_WANTED": "ローカル翻訳モデルを使う機能がないため、読み込む必要はありません",
+      "err.PLAMO_NOT_READY": "ローカル翻訳モデルの読み込みがまだ終わっていません。少ししてからもう一度試してください",
+      "err.PLAMO_TRUNCATED": "ローカル翻訳モデルはこの文章を最後まで翻訳できませんでした（長すぎます）",
+      "err.PLAMO_EMPTY": "ローカル翻訳モデルから出力がありませんでした",
+      "err.PLAMO_HTTP_ERROR": "ローカル翻訳のリクエストに失敗しました",
       "err.WHISPER_CRASHED": "音声認識のプログラムが予期せず終了しました",
       "err.WHISPER_TIMEOUT": "音声認識がタイムアウトしました",
       "err.WHISPER_TRANSCRIBE_ERROR": "この部分の音声を認識できませんでした",
@@ -3336,21 +3401,32 @@
       "live.enginePlamoMissing": "ローカル翻訳モデルが見つからないため（%LOCALAPPDATA%\\imt-lite\\plamo\\ に置く必要があります）、高速モードは選べません。",
       "live.releaseTitle": "オフにした後で音声認識のグラフィックメモリを解放",
       "live.releaseDesc": "ライブ字幕をオフにしてからこの秒数が過ぎると、音声認識モデルをグラフィックメモリから外します（0～600 秒、0＝すぐ、既定は 300 秒＝5 分）。その間にもう一度オンにすれば（広告明けやチャンネル切り替えなど）読み込み直しは不要です。",
-      "live.glTitle": "高速モードの用語集",
-      "live.glDesc": "高速モードでだけ使います。文に左の語が出てきたら、右のとおりに訳すようローカルモデルに指示します。1 行に 1 つ、「原文 = 訳語」の形で書きます（最大 200 行、各 40 文字まで）。よく使う配信用語（スパチャ、草、boss など）は組み込み済みです。よく見るチャンネルの用語をここに足してください。",
-      "live.glPlaceholder": "エイム = 瞄準\ncracked = 超強",
-      "live.glSave": "用語集を保存",
-      "live.glErrLine": "{line} 行目の形式が正しくありません。「原文 = 訳語」の形で両側に文字を入れ、それぞれ {max} 文字以内にしてください。「<|」は使えません。",
-      "live.glErrMax": "用語集は最大 {max} 行です。",
-      "live.plamoTitle": "ローカル翻訳モデル",
-      "live.plamoDesc": "高速モードで使うローカルモデルの現在の状態です。高速モードを使う機能がなくなると、約 1 分後に自動で解放します。カウントダウン中は「今すぐ解放」を押せます。",
-      "live.plamoLoaded": "読み込み済み",
-      "live.plamoLoading": "読み込み中…",
-      "live.plamoReleasing": "約 {sec} 秒後に解放",
-      "live.plamoReleasingWait": "ライブ字幕が終わったら解放",
-      "live.plamoStopped": "読み込まれていません",
-      "live.plamoError": "読み込みに失敗しました",
-      "live.plamoRelease": "今すぐ解放",
+      "plamo.glTitle": "ローカルモデルの用語集",
+      "plamo.glDesc": "「PLaMo 3（ローカル）」を選んだ機能すべて（Web ページ、選択テキスト、入力欄、動画字幕、ライブ字幕の高速モード）で使います。文に左の語が出てきたら、右のとおりに訳すようローカルモデルに指示します。1 行に 1 つ、「原文 = 訳語」の形で書きます（最大 200 行、各 40 文字まで）。よく使う配信用語（スパチャ、草、boss など）は組み込み済みですが、ライブ字幕でだけ使います。よく見るチャンネルやサイトの用語をここに足してください。変更すると、以前のローカル訳は使い回されなくなります。",
+      "plamo.glPlaceholder": "エイム = 瞄準\ncracked = 超強",
+      "plamo.glSave": "用語集を保存",
+      "plamo.glErrLine": "{line} 行目の形式が正しくありません。「原文 = 訳語」の形で両側に文字を入れ、それぞれ {max} 文字以内にしてください。「<|」は使えません。",
+      "plamo.glErrMax": "用語集は最大 {max} 行です。",
+      "plamo.title": "ローカル翻訳モデル（PLaMo 3）",
+      "plamo.desc": "このパソコンのグラフィックカードで動くローカル翻訳モデル（PLaMo 3 Translate 2B）です。1 文 1 秒未満で Claude の利用枠を使いませんが、スラングや固有名詞は Claude より劣ります。上のどれか 1 つでも「PLaMo 3（ローカル）」を選ぶと読み込まれ、グラフィックメモリに残ります（約 2 GB）。すべて Claude に戻すと約 1 分後に自動で解放します。",
+      "plamo.stateTitle": "現在の状態",
+      "plamo.stateDesc": "解放のカウントダウン中は「今すぐ解放」を押せます。読み込みに失敗したり予期せず終了したりしたとき（自動で 3 回再試行したあと）は「再読み込み」を押せます。",
+      "plamo.loaded": "読み込み済み",
+      "plamo.loading": "読み込み中…",
+      "plamo.releasing": "約 {sec} 秒後に解放",
+      "plamo.releasingWait": "使用中の翻訳やライブ字幕が終わったら解放",
+      "plamo.stopped": "読み込まれていません",
+      "plamo.error": "読み込みに失敗しました",
+      "plamo.release": "今すぐ解放",
+      "plamo.reload": "再読み込み",
+      "plamo.unreachable": "最新の状態を読み取れません（前回の状態を表示しています）。少ししてから再試行します",
+      "plamo.missing": "ローカル翻訳モデルが見つからないため（%LOCALAPPDATA%\\imt-lite\\plamo\\ に置く必要があります）、各機能で「PLaMo 3（ローカル）」は選べません。",
+      "plamo.scopeTitle": "使える機能",
+      "plamo.scopeDesc": "Web ページ翻訳、選択テキスト翻訳、入力欄翻訳、動画字幕、ライブ字幕で選べます。文章作成アシスト（書き換えや推敲が必要）と画像翻訳（画像を読む必要がある）では使えません。動画字幕の人名対照表は常に Claude（Sonnet）で作ります。ローカルモデルを選ぶと、選択テキスト翻訳は辞書のような読みや語義を出さず、普通の翻訳だけになります。",
+      "plamo.thinkingNA": "この機能は「PLaMo 3（ローカル）」を選んでいるため、思考のスイッチは使われません。",
+      "model.plamo": "PLaMo 3（ローカル）",
+      "model.plamoMissing": "PLaMo 3（ローカル、モデルが見つかりません）",
+      "models.plamoNote": "「PLaMo 3（ローカル）」はこのパソコン上のローカル翻訳モデルを使います。速く、Claude の利用枠を使いませんが、品質は Claude より劣ります。状態と用語集は下にあります。",
       "us.liveGateOld": "ライブ字幕を使うには、ブラウザスクリプト 0.11.0 以上（YouTube の配信は 0.12.0 以上）が必要です。現在インストールされているのは {version} です。Tampermonkey でもう一度インストールしてください。",
       "us.liveGateNone": "ブラウザスクリプトが検出されません。ライブ字幕を使うには、スクリプト（0.11.0 以上、YouTube の配信は 0.12.0 以上）をインストールしてください。",
       "us.liveGateAuto": "ライブ字幕を使うには、ブラウザスクリプト 0.11.0 以上（YouTube の配信は 0.12.0 以上）が必要です。スクリプトは {latest} に自動更新されます。新しいバージョンはバックグラウンドでダウンロードされます。この設定ページを開いたときに確認します（前回の確認から 10 分たっていないときは省略されるので、10 分後にこの設定ページをもう一度再読み込みしてください）。ダウンロード後に Twitch または YouTube の配信ページを再読み込みすれば使えます。この設定ページではインストールしたバージョン（現在 {version}）だけが使われます。すぐに使いたい場合は、「スクリプトを再インストール」を押して Tampermonkey でもう一度インストールしてください。",
@@ -3367,7 +3443,7 @@
       "detail.live.shortcut": "使用できる選択肢を指定してください",
       "field.live.engine": "ライブ字幕の翻訳エンジン",
       "field.live.releaseAfterSec": "音声認識のグラフィックメモリを解放するまでの秒数",
-      "field.live.plamoGlossary": "高速モードの用語集",
+      "field.live.plamoGlossary": "ローカルモデルの用語集",
       "detail.live.engine": "使用できる選択肢を指定してください",
       "detail.live.releaseAfterSec": "0～600 の整数を指定してください",
       "detail.live.plamoGlossary": "最大 200 行です",
@@ -3690,6 +3766,7 @@
   var LIVE_GL_MAX = 200;
   var LIVE_GL_TERM_MAX = 40;
   var PLAMO_POLL_MS = 5000;   // 本機翻譯模型倒數或載入中時，重讀狀態的間隔
+  var PLAMO_IDLE_POLL_MS = 15000; // 已載入或出錯（有功能選 PLaMo）時，模型分頁開著的重讀間隔（之後崩潰、重啟用完也看得到）
   // 「同時翻譯多段」＝伺服器的 ticketMode（交件／取件端點的總開關）
   var TICKET_SWITCH = { id: 'sw-ticket', section: 'conn', get: function (s) { return s ? s.ticketMode : undefined; }, patch: function (on) { return { ticketMode: on }; } };
   // 預覽的譯文示範句依「預設目標語言」挑（字典 sample.*，三種介面語言的值相同）；lang 標籤決定字體
@@ -4244,8 +4321,8 @@
         // 通知同一頁上的瀏覽器腳本「設定已存檔」：腳本收到後自己重新讀設定、更新設定快照。
         // 事件名固定、不帶任何資料。本頁只有這一個地方送 PUT /api/settings，存檔成功一律經過這裡。
         document.dispatchEvent(new CustomEvent('imt-lite:settings-saved'));
-        // 直播分頁開著：存檔可能改了本機翻譯模型的狀態（切引擎 → 倒數／載入），重讀一次，再依狀態決定要不要每 5 秒輪詢
-        if (state.page === 'live') refreshLiveStatus();
+        // 直播或模型分頁開著：存檔可能改了本機翻譯模型的狀態（選／不選 PLaMo → 倒數／載入），重讀一次，再依狀態決定要不要每 5 秒輪詢
+        if (plamoPage(state.page)) refreshLiveStatus();
         if (after) after(true);
       } catch (err) {
         setErrorStatus(section, err);
@@ -4463,11 +4540,66 @@
     var dd = createDropdown({
       labelId: 'lbl-m-' + task,
       variant: 'scene',
-      onChange: function (v) { var p = { models: {} }; p.models[task] = v; save('models', p); }
+      onChange: function (v) { save('models', modelPatch(task, v, state.settings)); }
     });
     $('slot-m-' + task).appendChild(dd.el);
     modelDropdowns[task] = dd;
   });
+  // 本機 PLaMo 3（plans/imt-lite-plamo-all.md）：meta.plamoTasks 列出的用途（網頁、反白、輸入框、影片字幕）可以把 models.<用途> 設成 'plamo'；
+  // 直播字幕的引擎另放在 live.engine（models.live 仍是 Claude 的模型）：「模型」分頁的直播下拉選 PLaMo＝live.engine 'plamo'，
+  // 選 Claude 模型＝models.live＋live.engine 'claude'（舊伺服器沒有 live.engine 就不列 PLaMo）。寫作、圖片永遠只有 Claude。
+  function plamoTaskList(meta) {
+    return Array.isArray(meta && meta.plamoTasks) ? meta.plamoTasks : [];
+  }
+  function plamoSelectable(task, s, meta) {
+    if (task === 'live') return Array.isArray(meta && meta.plamoTasks) && typeof lv(s).engine === 'string';
+    return plamoTaskList(meta).indexOf(task) !== -1;
+  }
+  // 下拉目前該顯示的值：直播看 live.engine
+  function modelValue(task, s) {
+    if (task === 'live' && lv(s).engine === 'plamo') return 'plamo';
+    return mdl(s)[task];
+  }
+  // 選了 v 要送的部分更新
+  function modelPatch(task, v, s) {
+    if (task === 'live' && typeof lv(s).engine === 'string') {
+      return v === 'plamo' ? { live: { engine: 'plamo' } } : { models: { live: v }, live: { engine: 'claude' } };
+    }
+    var p = { models: {} };
+    p.models[task] = v;
+    return p;
+  }
+  // 本機模型的執行檔與模型在不在：/api/status 的 plamo.serverFound／modelFound（新）或 live.plamoServerFound／plamoModelFound；讀不到 → null（不擋）
+  function plamoFound() {
+    var p = state.plamoStatus;
+    if (p && typeof p.serverFound === 'boolean' && typeof p.modelFound === 'boolean') return p.serverFound && p.modelFound;
+    return plamoFilesFound(state.liveStatus);
+  }
+  // 一個用途的選項：Claude 模型＋（可以選時）PLaMo 3（本機）。檔案確定不在時不列（目前已選就留著、標示找不到，讓使用者看得到也能改回）
+  function modelOptions(task, current, found, meta) {
+    var models = Array.isArray(meta && meta.allowedModels) && meta.allowedModels.length ? meta.allowedModels : Object.keys(MODEL_LABELS);
+    var opts = models.map(function (v) { return { value: v, label: MODEL_LABELS[v] || String(v) }; });
+    if (plamoSelectable(task, state.settings, meta) && (found !== false || current === 'plamo')) {
+      opts.push({ value: 'plamo', label: t(found === false ? tk('model.plamoMissing') : tk('model.plamo')) });
+    }
+    return opts;
+  }
+  function renderModelOptions() {
+    var s = state.settings || {};
+    var meta = state.meta || {};
+    var found = plamoFound();
+    Object.keys(modelDropdowns).forEach(function (task) {
+      var cur = modelValue(task, s);
+      modelDropdowns[task].setOptions(modelOptions(task, cur, found, meta));
+      if (state.settings) modelDropdowns[task].setValue(cur);
+    });
+    $('m-plamo-note').hidden = !plamoTaskList(meta).length;
+  }
+  // 思考開關：該功能選了 PLaMo 時灰掉並顯示說明（伺服器也忽略）
+  function markThinkingNA(swId, noteId, isPlamo) {
+    $(swId).disabled = !!isPlamo;
+    $(noteId).hidden = !isPlamo;
+  }
 
   /* ================= 連線設定 ================= */
   function syncNumber(input, value) {
@@ -4642,6 +4774,7 @@
     var s = state.settings;
     $('row-sub-thinking').hidden = !subThinkingAvailable(s);
     SUB_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
+    markThinkingNA('sw-sub-thinking', 'sub-thinking-na', mdl(s).subtitles === 'plamo');
     SUB_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
     SUB_COLOR_FIELDS.forEach(function (f) { syncColor(f, f.get(s)); });
     renderPreview();
@@ -4710,6 +4843,7 @@
       ddScope.setValue(wp(s).scope);
       WEB_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
       WEB_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
+      markThinkingNA('sw-wp-thinking', 'wp-thinking-na', mdl(s).webpage === 'plamo');
     }
     if (ballOn) {
       ddSide.setValue(ball(s).side);
@@ -4765,6 +4899,7 @@
     if (!on) return;
     $('row-sel-thinking').hidden = !selThinkingAvailable(s);
     SEL_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
+    markThinkingNA('sw-sel-thinking', 'sel-thinking-na', mdl(s).selection === 'plamo');
     renderSelTrigger(sel(s).trigger);
   }
 
@@ -4940,18 +5075,26 @@
     if (st && st.errorCode) parts.push(formatApiError({ code: st.errorCode }));
     $('live-python-state').textContent = parts.join(t('iso.sep'));
   }
-  // 進到 #live 時讀一次狀態（伺服器分頁的定時更新只在伺服器分頁跑）
+  // 進到 #live 或 #models 時讀一次狀態（伺服器分頁的定時更新只在伺服器分頁跑）；本機模型的狀態與檔案檢查也在這裡
   async function refreshLiveStatus() {
     try {
       var st = await api('GET', '/api/status');
       state.liveStatus = st && st.live && typeof st.live === 'object' ? st.live : null;
       state.plamoStatus = st && st.plamo && typeof st.plamo === 'object' ? st.plamo : null;
+      state.plamoStale = false;
     } catch (e) {
       state.liveStatus = null;
-      state.plamoStatus = null;
+      // 本機模型的狀態：讀不到時保留上次的、標「讀不到狀態」（區塊不藏，模型分頁照排下一次輪詢）；從來沒讀到過就維持 null
+      state.plamoStale = !!state.plamoStatus;
     }
     renderLivePython();
     renderLiveFast();
+    renderModelOptions();
+    renderModelsPlamo();
+  }
+  // 這兩頁會顯示本機模型的狀態：存檔後、進頁時重讀
+  function plamoPage(page) {
+    return page === 'live' || page === 'models';
   }
 
   /* ---- 快速模式：翻譯引擎、釋放秒數、詞彙表 ---- */
@@ -4990,40 +5133,40 @@
       var src = at > 0 ? line.slice(0, at).trim() : '';
       var dst = at > 0 ? line.slice(at + 1).trim() : '';
       if (!src || !dst || Array.from(src).length > LIVE_GL_TERM_MAX || Array.from(dst).length > LIVE_GL_TERM_MAX || /<\|/.test(line)) {
-        return { error: { key: tk('live.glErrLine'), vars: { line: i + 1, max: LIVE_GL_TERM_MAX } } };
+        return { error: { key: tk('plamo.glErrLine'), vars: { line: i + 1, max: LIVE_GL_TERM_MAX } } };
       }
       var k = src.toLowerCase();
       if (hasOwn(seen, k)) continue;
       seen[k] = true;
       list.push({ source: src, target: dst });
     }
-    if (list.length > LIVE_GL_MAX) return { error: { key: tk('live.glErrMax'), vars: { max: LIVE_GL_MAX } } };
+    if (list.length > LIVE_GL_MAX) return { error: { key: tk('plamo.glErrMax'), vars: { max: LIVE_GL_MAX } } };
     return { list: list };
   }
   // 伺服器的詞彙表畫進文字框。文字框和上次畫進去的不同＝使用者改了還沒存（有沒有焦點都算）→ 不覆蓋：
   // 同頁別的欄位存檔後的重畫、或這次儲存失敗，都不會把使用者打的字換回舊清單
   function syncGlossary(list) {
-    var ta = $('live-gl-text');
+    var ta = $('m-plamo-gl-text');
     if (ta.value !== (ta.dataset.synced || '')) return;
     var v = glossaryToText(list);
     ta.value = v;
     ta.dataset.synced = v;
   }
   function saveGlossary() {
-    var ta = $('live-gl-text');
+    var ta = $('m-plamo-gl-text');
     var r = parseGlossary(ta.value);
-    if (r.error) { setStatus('live-gl', 'error', msg(r.error.key, r.error.vars)); return; }
+    if (r.error) { setStatus('m-plamo-gl', 'error', msg(r.error.key, r.error.vars)); return; }
     // 存成功才更新「已同步」基準（after 在存檔後的重畫之前執行）；失敗就留著使用者打的字。
     // 儲存中又改了文字框 → 只更新基準、不動文字框（新編輯仍算沒存，之後的重畫也不覆蓋）；沒再改才換成正規化的文字
     var typed = ta.value;
     var sent = glossaryToText(r.list);
-    save('live-gl', { live: { plamoGlossary: r.list } }, function (ok) {
+    save('m-plamo-gl', { live: { plamoGlossary: r.list } }, function (ok) {
       if (!ok) return;
       if (ta.value === typed) ta.value = sent;
       ta.dataset.synced = sent;
     });
   }
-  $('live-gl-save').addEventListener('click', saveGlossary);
+  $('m-plamo-gl-save').addEventListener('click', saveGlossary);
   // 依伺服器有沒有這些鍵決定各列顯示；引擎選項跟著 /api/status 的檔案檢查。存檔後、初次載入、讀完狀態都會呼叫
   function renderLiveFast() {
     var s = state.settings;
@@ -5032,7 +5175,6 @@
     var hasEngine = on && typeof L.engine === 'string';
     $('row-live-engine').hidden = !hasEngine;
     $('row-live-release').hidden = !(on && typeof L.releaseAfterSec === 'number');
-    $('sec-live-gl').hidden = !(on && Array.isArray(L.plamoGlossary));
     if (!on) return;
     if (hasEngine) {
       var found = plamoFilesFound(state.liveStatus);
@@ -5043,48 +5185,74 @@
       note.textContent = found === false ? t(tk('live.enginePlamoMissing')) : '';
     }
     if (typeof L.releaseAfterSec === 'number') LIVE_FAST_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
-    if (Array.isArray(L.plamoGlossary)) syncGlossary(L.plamoGlossary);
-    renderLivePlamo();
   }
-  // 本機翻譯模型的狀態一行與「立即釋放」按鈕（/api/status 的 plamo；舊伺服器沒有 → 整列藏起來）。
-  // 按鈕只在 releasing 且沒有會話在用時可按；倒數或載入中、正在看這頁時每 PLAMO_POLL_MS 重讀一次狀態（不高頻輪詢）
+  // 「模型」分頁的本機翻譯模型區塊：狀態一行、「立即釋放」（只在 releasing 且沒人在用時可按）、「重新載入」（只在 error 時出現）、
+  // 檔案不在的原因、詞彙表。/api/status 沒有 plamo（舊伺服器或讀不到）→ 狀態區塊藏起來；設定沒有 live.plamoGlossary → 詞彙表藏起來。
+  // 倒數或載入中、正在看「模型」分頁時每 PLAMO_POLL_MS 重讀一次狀態（不高頻輪詢）
   var plamoPollTimer = null;
   function plamoStateText(p) {
-    if (p.state === 'releasing') return p.releaseInMs > 0 ? t(tk('live.plamoReleasing'), { sec: Math.ceil(p.releaseInMs / 1000) }) : t(tk('live.plamoReleasingWait'));
-    if (p.state === 'loaded') return t(tk('live.plamoLoaded'));
-    if (p.state === 'loading') return t(tk('live.plamoLoading'));
-    if (p.state === 'error') return t(tk('live.plamoError')) + (p.errorCode ? t('iso.sep') + formatApiError({ code: p.errorCode }) : '');
-    return t(tk('live.plamoStopped'));
+    if (p.state === 'releasing') return p.releaseInMs > 0 ? t(tk('plamo.releasing'), { sec: Math.ceil(p.releaseInMs / 1000) }) : t(tk('plamo.releasingWait'));
+    if (p.state === 'loaded') return t(tk('plamo.loaded'));
+    if (p.state === 'loading') return t(tk('plamo.loading'));
+    if (p.state === 'error') return t(tk('plamo.error')) + (p.errorCode ? t('iso.sep') + formatApiError({ code: p.errorCode }) : '');
+    return t(tk('plamo.stopped'));
   }
   function plamoCanRelease(p) {
     return !!p && p.state === 'releasing' && p.inUse !== true;
   }
-  function renderLivePlamo() {
+  function renderModelsPlamo() {
+    var s = state.settings;
     var p = state.plamoStatus;
-    var show = !!p && typeof p.state === 'string' && liveAvailable(state.settings);
-    $('row-live-plamo').hidden = !show;
+    var L = lv(s);
+    $('sec-m-plamo-gl').hidden = !Array.isArray(L.plamoGlossary);
+    if (Array.isArray(L.plamoGlossary)) syncGlossary(L.plamoGlossary);
+    var show = !!p && typeof p.state === 'string';
+    $('sec-m-plamo').hidden = !show;
     clearTimeout(plamoPollTimer);
     plamoPollTimer = null;
     if (!show) return;
-    $('live-plamo-state').textContent = plamoStateText(p);
-    $('live-plamo-release').disabled = !plamoCanRelease(p);
-    if ((p.state === 'releasing' || p.state === 'loading') && state.page === 'live') {
-      plamoPollTimer = setTimeout(function () { plamoPollTimer = null; if (state.page === 'live') refreshLiveStatus(); }, PLAMO_POLL_MS);
+    $('m-plamo-state').textContent = plamoStateText(p) + (state.plamoStale ? t('iso.sep') + t(tk('plamo.unreachable')) : '');
+    $('m-plamo-release').disabled = !plamoCanRelease(p);
+    $('m-plamo-reload').hidden = p.state !== 'error';
+    $('m-plamo-missing').hidden = plamoFound() !== false;
+    // 模型分頁可見時輪詢：倒數或載入中 5 秒；已載入或出錯且有功能選 PLaMo 15 秒；分頁不可見就停（重新可見時見下方的 visibilitychange）
+    if (state.page !== 'models' || document.hidden) return;
+    var busy = p.state === 'releasing' || p.state === 'loading';
+    var watch = (p.state === 'loaded' || p.state === 'error') && Array.isArray(p.features) && p.features.length > 0;
+    if (busy || watch) {
+      plamoPollTimer = setTimeout(function () { plamoPollTimer = null; if (state.page === 'models') refreshLiveStatus(); }, busy ? PLAMO_POLL_MS : PLAMO_IDLE_POLL_MS);
     }
   }
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && state.loaded && state.page === 'models') refreshLiveStatus();
+  });
   async function releasePlamoNow() {
-    var btn = $('live-plamo-release');
+    var btn = $('m-plamo-release');
     btn.disabled = true;
     try {
       var r = await api('POST', '/api/plamo/release', {});
       if (r && r.plamo && typeof r.plamo === 'object') state.plamoStatus = r.plamo;
-      setStatus('live', 'success', msg('save.ok'));
+      setStatus('m-plamo', 'success', msg('save.ok'));
     } catch (err) {
-      setErrorStatus('live', err);
+      setErrorStatus('m-plamo', err);
     }
     await refreshLiveStatus();
   }
-  $('live-plamo-release').addEventListener('click', releasePlamoNow);
+  async function reloadPlamoNow() {
+    var btn = $('m-plamo-reload');
+    btn.disabled = true;
+    try {
+      var r = await api('POST', '/api/plamo/reload', {});
+      if (r && r.plamo && typeof r.plamo === 'object') state.plamoStatus = r.plamo;
+      setStatus('m-plamo', 'success', msg('save.ok'));
+    } catch (err) {
+      setErrorStatus('m-plamo', err);
+    }
+    btn.disabled = false;
+    await refreshLiveStatus();
+  }
+  $('m-plamo-release').addEventListener('click', releasePlamoNow);
+  $('m-plamo-reload').addEventListener('click', reloadPlamoNow);
   // 直播字幕是 0.11.0 才有的功能：已安裝的腳本比這舊或沒偵測到就提示（只提示，不停用欄位）；跟著 renderUserscript() 重畫。
   // 會自動更新（見 scriptGateNotice）時改成柔性提示
   function renderLiveGate() {
@@ -5159,9 +5327,7 @@
     ddUiLang.setOptions(uiLangs.map(function (v) { return { value: v, label: codeLabel('uiLang.', v) }; }));
     ddTheme.setOptions(THEME_OPTIONS.map(function (o) { return { value: o.value, label: t(o.key) }; }));
     ddOrder.setOptions(ORDER_OPTIONS.map(function (o) { return { value: o.value, label: t(o.key) }; }));
-    var models = Array.isArray(meta.allowedModels) && meta.allowedModels.length ? meta.allowedModels : Object.keys(MODEL_LABELS);
-    var modelOpts = models.map(function (v) { return { value: v, label: MODEL_LABELS[v] || String(v) }; });
-    Object.keys(modelDropdowns).forEach(function (task) { modelDropdowns[task].setOptions(modelOpts); });
+    renderModelOptions();
   }
 
   /* ================= 套用介面語言 ================= */
@@ -5209,6 +5375,7 @@
     renderLiveOptions();
     renderLivePython();
     renderLiveFast();
+    renderModelsPlamo();
     renderSites();
     renderToken();
     renderRestart();
@@ -5239,7 +5406,7 @@
     ddOrder.setValue(g.translationOrder);
     setSwitch(swLearning, !!g.learningMode);
     renderMode(g.displayMode);
-    Object.keys(modelDropdowns).forEach(function (task) { modelDropdowns[task].setValue(mdl(s)[task]); });
+    renderModelOptions(); // 選項（PLaMo 是否可選）與值（直播看 live.engine）
     NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
     // 舊伺服器沒有 settings.subtitles：分頁不出現，也不碰字幕欄位
     if (syncSubtitlesPage()) renderSubtitles();
@@ -5445,7 +5612,7 @@
       Object.keys(statusData).forEach(fitStatusBox);
       if (changed) window.scrollTo(0, 0);
     }
-    if (state.loaded && changed && page === 'live') refreshLiveStatus();
+    if (state.loaded && changed && plamoPage(page)) refreshLiveStatus();
     syncPolling();
   }
   window.addEventListener('hashchange', route);

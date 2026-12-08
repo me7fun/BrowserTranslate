@@ -23,6 +23,9 @@ const MAX_SPEAKERS = MAX_GLOSSARY_ENTRIES;          // 80（去重前檢查）
 const MAX_SPEAKER_LENGTH = MAX_GLOSSARY_SOURCE_LENGTH; // 60
 const MAX_SPEAKERS_CHARS = 3000;
 const GLOSSARY_MAX_TIMEOUT_MS = 30000; // 只是 claude 執行的上限；開播前整體等多久由腳本決定
+// 影片字幕選了本機 PLaMo（models.subtitles＝'plamo'）時，人名對照表仍要 Claude 產生（要理解上下文抽人名）：固定改用這個模型，
+// 快取鍵也用它（plans/imt-lite-plamo-all.md 修訂 2）
+const GLOSSARY_FALLBACK_MODEL = 'sonnet';
 
 let systemPromptCache = null;
 function loadSystemPrompt() {
@@ -196,7 +199,7 @@ function translateGlossary(body, deps) {
 
   // 一筆請求只取一次設定
   const settings = store.get();
-  const model = settings.models.subtitles;
+  const model = settings.models.subtitles === 'plamo' ? GLOSSARY_FALLBACK_MODEL : settings.models.subtitles;
   const timeoutMs = Math.min(settings.timeouts.subtitles * 1000, GLOSSARY_MAX_TIMEOUT_MS);
   const count = req.speakers.length;
 
@@ -275,6 +278,7 @@ module.exports = {
   MAX_GLOSSARY_ENTRIES,
   MAX_GLOSSARY_TARGET_LENGTH,
   GLOSSARY_MAX_TIMEOUT_MS,
+  GLOSSARY_FALLBACK_MODEL,
   validateGlossaryRequest,
   makeGlossaryValidator,
   buildGlossaryPrompt,

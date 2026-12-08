@@ -44,12 +44,121 @@ function setup(t, { engine = 'claude', enabled = true, releaseMs = 120 } = {}) {
   };
 }
 
-test('plamoWanted：目前只看直播字幕（live.enabled 且 live.engine＝plamo）→ 回功能集合；常數 60 秒', () => {
+test('plamoWanted：直播字幕看 live.engine＝plamo（不看 live.enabled）→ 回功能集合；常數 60 秒', () => {
   assert.equal(PLAMO_SWITCH_RELEASE_MS, 60000);
   assert.deepEqual([...plamoWanted(defaultConfig())], []);
   assert.deepEqual([...plamoWanted(deepMerge(defaultConfig(), { live: { engine: 'plamo' } }))], ['live']);
-  assert.deepEqual([...plamoWanted(deepMerge(defaultConfig(), { live: { engine: 'plamo', enabled: false } }))], []);
+  assert.deepEqual([...plamoWanted(deepMerge(defaultConfig(), { live: { engine: 'plamo', enabled: false } }))], ['live'], 'Codex#3：停用直播字幕但引擎仍選 plamo → 照樣常駐');
   assert.deepEqual([...plamoWanted(null)], []);
+});
+
+test('plamoWanted 擴到所有翻譯功能：models.webpage／selection／input／subtitles 選 plamo 就算；Codex#3 只看模型選擇、不看功能開關；寫作、圖片不算', () => {
+  const w = (patch) => [...plamoWanted(deepMerge(defaultConfig(), patch))];
+  assert.deepEqual(w({ models: { webpage: 'plamo' } }), ['webpage']);
+  assert.deepEqual(w({ models: { selection: 'plamo' } }), ['selection']);
+  assert.deepEqual(w({ models: { selection: 'plamo' }, selection: { enabled: false } }), ['selection']);
+  assert.deepEqual(w({ models: { input: 'plamo' } }), ['input']);
+  assert.deepEqual(w({ models: { input: 'plamo' }, input: { enabled: false } }), ['input']);
+  assert.deepEqual(w({ models: { subtitles: 'plamo' } }), ['subtitles']);
+  assert.deepEqual(w({ models: { subtitles: 'plamo' }, subtitles: { primeVideo: false } }), ['subtitles']);
+  assert.deepEqual(w({ models: { webpage: 'plamo', selection: 'plamo', input: 'plamo', subtitles: 'plamo' }, live: { engine: 'plamo' } }),
+    ['webpage', 'selection', 'input', 'subtitles', 'live']);
+  assert.deepEqual(w({ models: { write: 'plamo', image: 'plamo' } }), [], '寫作、圖片就算被寫進去也不算（config 驗證本來就擋）');
+});
+
+test('修訂 1 任一功能選 PLaMo 就常駐：直播字幕改 claude 時，網頁還選著 PLaMo → 不倒數、不停', async (t) => {
+  const s = setup(t, { engine: 'plamo', releaseMs: 30 });
+  s.cfg.current = deepMerge(s.cfg.current, { models: { webpage: 'plamo' } });
+  s.host.sync('startup');
+  assert.equal(s.host.status().state, 'loaded');
+  s.set({ engine: 'claude' });
+  await sleep(80);
+  assert.deepEqual(s.plamo.stops, []);
+  assert.deepEqual(s.host.status().features, ['webpage']);
+  s.cfg.current = deepMerge(s.cfg.current, { models: { webpage: 'haiku' } });
+  s.host.sync('settings');
+  await until(() => s.plamo.stops.length === 1, '全部不選後才倒數停止');
+});
+
+test('修訂 5 崩潰自動重啟：error PLAMO_CRASHED 且還有功能選 → 間隔遞增重啟，最多 3 次；用完停在 error，設定存檔或「重新載入」才再試；等重啟時 status 是 loading', async (t) => {
+  const s = { plamo: fakePlamo(), cfg: { current: deepMerge(defaultConfig(), { live: { engine: 'plamo' } }) }, logs: [] };
+  const host = createPlamoHost({ plamo: s.plamo, getConfig: () => s.cfg.current, log: { info: (m) => s.logs.push(String(m)), warn: () => {} }, limits: { restartDelaysMs: [20, 40, 80], releaseMs: 1000 } });
+  t.after(() => host.close());
+  host.sync('startup');
+  const crash = () => { s.plamo.st = { state: 'error', errorCode: 'PLAMO_CRASHED' }; s.plamo.events.emit('state', s.plamo.getStatus()); };
+  const ensures = () => s.plamo.ensure.length;
+  const base = ensures();
+  for (let i = 1; i <= 3; i++) {
+    const t0 = Date.now();
+    crash();
+    assert.equal(host.status().state, 'loading', '等重啟');
+    await until(() => ensures() === base + i, `第 ${i} 次重啟`);
+    assert.ok(Date.now() - t0 >= [20, 40, 80][i - 1] - 5, '間隔遞增');
+    assert.deepEqual(s.plamo.ensure.at(-1), { userInitiated: true });
+  }
+  crash();
+  await sleep(150);
+  assert.equal(ensures(), base + 3, '第 4 次不自動重啟');
+  assert.equal(host.status().state, 'error');
+  assert.ok(s.logs.some((l) => l.includes('event=plamo-restart-giveup')));
+  // 手動「重新載入」：重設次數、重新載入
+  assert.deepEqual(host.reload(), { ok: true });
+  assert.equal(ensures(), base + 4);
+  assert.equal(host.status().state, 'loaded');
+  crash();
+  await until(() => ensures() === base + 5, '重新載入後次數重算，又能自動重啟');
+  // 沒有功能選 PLaMo：崩潰不重啟、reload 回 PLAMO_NOT_WANTED
+  s.cfg.current = deepMerge(s.cfg.current, { live: { engine: 'claude' } });
+  crash();
+  await sleep(60);
+  assert.equal(ensures(), base + 5);
+  assert.deepEqual(host.reload(), { ok: false, code: 'PLAMO_NOT_WANTED' });
+});
+
+test('修訂 5 waitReady：ready 立刻好；loading 等到 ready；缺檔（error PLAMO_MISSING）立刻失敗；上限內沒好 → PLAMO_NOT_READY；signal 中止 → TIMEOUT／CANCELLED；stopped → 先叫載入', async (t) => {
+  const s = setup(t, { engine: 'plamo' });
+  const host = createPlamoHost({ plamo: s.plamo, getConfig: () => s.cfg.current, log: { info: () => {}, warn: () => {} }, limits: { readyWaitMs: 150 } });
+  t.after(() => host.close());
+  const codeOf = (p) => p.then(() => 'OK', (e) => e.code);
+  // stopped → ensureStarted（不是使用者觸發）→ ready
+  assert.equal(await codeOf(host.waitReady()), 'OK');
+  assert.deepEqual(s.plamo.ensure.at(-1), {});
+  // loading → 等到 ready
+  s.plamo.st = { state: 'loading', errorCode: null };
+  const w = codeOf(host.waitReady());
+  await sleep(30);
+  s.plamo.st = { state: 'ready', errorCode: null };
+  s.plamo.events.emit('state', s.plamo.getStatus());
+  assert.equal(await w, 'OK');
+  // 缺檔：立刻失敗
+  s.plamo.st = { state: 'error', errorCode: 'PLAMO_MISSING' };
+  const t0 = Date.now();
+  assert.equal(await codeOf(host.waitReady()), 'PLAMO_MISSING');
+  assert.ok(Date.now() - t0 < 100);
+  // 一直 loading：上限到 → PLAMO_NOT_READY
+  s.plamo.st = { state: 'loading', errorCode: null };
+  assert.equal(await codeOf(host.waitReady()), 'PLAMO_NOT_READY');
+  // signal 中止
+  const ctl = new AbortController();
+  const w2 = codeOf(host.waitReady({ signal: ctl.signal }));
+  ctl.abort('TIMEOUT');
+  assert.equal(await w2, 'TIMEOUT');
+  const ctl2 = new AbortController();
+  const w3 = codeOf(host.waitReady({ signal: ctl2.signal }));
+  ctl2.abort('CANCELLED');
+  assert.equal(await w3, 'CANCELLED');
+});
+
+test('touch：功能都不選、行程還在、沒在倒數 → 開始倒數（例如功能關掉後還有一筆舊請求把行程叫起來）；有功能選就不動', async (t) => {
+  const s = setup(t, { engine: 'claude', releaseMs: 30 });
+  s.plamo.st = { state: 'ready', errorCode: null };
+  s.host.touch();
+  assert.equal(s.host.status().state, 'releasing');
+  await until(() => s.plamo.stops.length === 1, '倒數到期停止');
+  const b = setup(t, { engine: 'plamo', releaseMs: 30 });
+  b.host.sync('startup');
+  b.host.touch();
+  assert.equal(b.host._timer(), false);
 });
 
 test('狀態轉換：stopped →（選 plamo）loaded →（都不選）releasing（releaseInMs 遞減）→ 到期 stopped；倒數中又選 plamo → 取消回 loaded、不重載', async (t) => {

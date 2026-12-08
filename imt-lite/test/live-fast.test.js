@@ -263,12 +263,12 @@ test('新規則 2：倒數到期時還有快速模式的會話在用 → 先不�
   await until(() => s.plamo.stops.length === 1, '會話結束後停', 1000);
 });
 
-test('新規則 3：llama-server 崩潰（error）→ 不自動重啟；引擎仍是 plamo 時，下次會話開始或設定再存一次才重試', async (t) => {
+test('新規則 3：llama-server 崩潰（error）→ 不立刻重啟（plamo-host 的自動重啟要等間隔、最多 3 次，見 plamo-host.test.js）；引擎仍是 plamo 時，下次會話開始或設定再存一次立即重試', async (t) => {
   const s = setup(t);
   s.plamo.set({ state: 'error', errorCode: 'PLAMO_CRASHED' });
   await sleep(30);
   const n = s.plamo.ensure.length;
-  assert.equal(s.plamo.getStatus().state, 'error', '不自動重啟');
+  assert.equal(s.plamo.getStatus().state, 'error', '不立刻重啟（自動重啟間隔預設 1 秒）');
   s.saveOther();
   assert.equal(s.plamo.ensure.length, n + 1);
   assert.deepEqual(s.plamo.ensure.at(-1), { userInitiated: true }, '設定再存一次 → 重試');
@@ -302,7 +302,7 @@ test('新規則 1：llama-server 載入中（loading）會話就結束 → 照�
   assert.deepEqual(pl.stops, []);
   assert.equal(pl.getStatus().state, 'loading');
 });
-test('停用直播字幕：立刻作廢會話、停掉 Whisper；llama-server 因「想用 PLaMo 的功能」變空而走 60 秒倒數（不立刻停）；status 帶唯讀的 plamoServerFound／plamoModelFound／plamoState（不回傳路徑）；live.close 不關借來的 llama-server，host.close 才關', async (t) => {
+test('停用直播字幕：立刻作廢會話、停掉 Whisper；引擎仍選 plamo 時 llama-server 照樣常駐（Codex#3：只看引擎選擇、不看開關），改回 claude 才走 60 秒倒數（不立刻停）；status 帶唯讀的 plamoServerFound／plamoModelFound／plamoState（不回傳路徑）；live.close 不關借來的 llama-server，host.close 才關', async (t) => {
   const s = setup(t, { releaseAfterSec: 1, releaseMs: 150 });
   await s.started({});
   let st = s.svc.status();
@@ -313,6 +313,10 @@ test('停用直播字幕：立刻作廢會話、停掉 Whisper；llama-server �
   s.svc.onSettingsChange(prev, s.cfg.current);
   s.host.sync('settings');
   assert.ok(s.whisper.stops.includes('disabled'));
+  await sleep(250);
+  assert.deepEqual(s.plamo.stops, [], '停用但引擎仍是 plamo：不停');
+  assert.equal(s.host.status().state, 'loaded');
+  s.switchEngine('claude');
   assert.deepEqual(s.plamo.stops, [], '不立刻停');
   assert.equal(s.host.status().state, 'releasing');
   await until(() => s.plamo.stops.length === 1, '倒數到期', 1000);

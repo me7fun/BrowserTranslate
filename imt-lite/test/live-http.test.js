@@ -431,7 +431,7 @@ test('立即釋放（HTTP）：/api/status 帶 plamo 狀態（loaded／releasing
   const status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json.plamo;
   const release = (headers = s.auth(), body = {}) => s.req({ method: 'POST', path: '/api/plamo/release', headers, body });
   await until(async () => (await status()).state === 'loaded', 'loaded');
-  assert.deepEqual(await status(), { state: 'loaded', releaseInMs: null, inUse: false, features: ['live'], errorCode: null });
+  assert.deepEqual(await status(), { state: 'loaded', releaseInMs: null, inUse: false, features: ['live'], errorCode: null, serverFound: true, modelFound: true });
   // 還有功能選 PLaMo：409 不動作
   let r = await release();
   assert.deepEqual([r.status, r.json.error.code], [409, 'PLAMO_NOT_RELEASING']);

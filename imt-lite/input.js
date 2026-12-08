@@ -21,9 +21,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { runClaudeJson } = require('./claude');
-const { TARGET_LANGS } = require('./config');
+const { TARGET_LANGS, PLAMO_MODEL } = require('./config');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, safeJson } = require('./subtitles');
+const { PLAMO_PUBLIC, publicCode, plamoGlossaryOf } = require('./plamo-translate');
 
 const TASK = 'input';
 const PROMPT_VERSION = 'input-v1';
@@ -110,6 +111,7 @@ const PUBLIC_ERRORS = Object.freeze({
   INVALID_MODEL_JSON: [502, '模型回覆不是合法的 JSON'],
   SCHEMA_MISMATCH: [502, '模型回覆的格式不符合要求'],
   INTERNAL_ERROR: [500, '輸入框翻譯發生內部錯誤'],
+  ...PLAMO_PUBLIC,
 });
 const PUBLIC_MARK = Symbol('imt-lite.input.publicError');
 
@@ -117,8 +119,9 @@ const PUBLIC_MARK = Symbol('imt-lite.input.publicError');
 // 不認得的代碼一律 INTERNAL_ERROR；那時記一行警告，只印錯誤類別與呼叫堆疊的位置（不印原本的訊息）。
 function publicError(err, log) {
   if (err && err[PUBLIC_MARK]) return err;
-  const known = err && typeof err.code === 'string' && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, err.code);
-  const code = known ? err.code : 'INTERNAL_ERROR';
+  const raw = err && typeof err.code === 'string' ? publicCode(err) : null; // PLAMO_TIMEOUT → TIMEOUT
+  const known = raw !== null && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, raw);
+  const code = known ? raw : 'INTERNAL_ERROR';
   if (!known && log) {
     const frames = String((err && err.stack) || '').split('\n').filter((l) => /^\s+at /.test(l)).join('\n');
     log.warn(`[imt-lite] ${ts()} 警告：輸入框翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
@@ -153,6 +156,8 @@ function translateInput(body, deps) {
   const model = settings.models.input;
   const timeoutMs = settings.timeouts.input * 1000;
   const head = `task=${TASK} model=${model} chars=${req.text.length}`;
+  // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列（plans/imt-lite-plamo-all.md）
+  if (model === PLAMO_MODEL) return translateInputPlamo(req, deps, { timeoutMs, head, log, glossary: plamoGlossaryOf(settings) });
 
   let cancelled = false;
   let finished = false;
@@ -227,6 +232,49 @@ function translateInput(body, deps) {
     return true;
   };
 
+  return { promise, cancel };
+}
+
+// 輸入框翻譯走本機 PLaMo（models.input＝'plamo'）：一段送 deps.plamo（plamo-translate.js），優先權同反白（高於字幕、網頁）。
+// 一樣不落地（沒有快取、紀錄）。sameLang：PLaMo 不會回報，譯文與原文相同才算 true。
+// 回傳形狀與 Claude 路徑相同；錯誤一律 publicError（PLaMo 的錯誤碼見 plamo-translate.js 的 PLAMO_PUBLIC）
+function translateInputPlamo(req, deps, { timeoutMs, head, log, glossary }) {
+  let session = null;
+  let cancelled = false;
+  let finished = false;
+  const promise = (async () => {
+    const t0 = Date.now();
+    try {
+      if (!deps.plamo) throw Object.assign(new Error('no plamo'), { code: 'PLAMO_MISSING' });
+      session = deps.plamo.begin({ caller: TASK, timeoutMs, urgent: true, glossary });
+      if (cancelled) session.cancel();
+      let r;
+      try {
+        r = await session.translate(req.text, { targetLang: req.targetLang });
+      } finally {
+        session.end();
+      }
+      const translation = r.dst;
+      if (isBlank(translation)) throw Object.assign(new Error('empty'), { code: 'PLAMO_EMPTY' });
+      const sameLang = translation.trim() === req.text;
+      finished = true;
+      const durationMs = Date.now() - t0;
+      log.info(`[imt-lite] ${ts()} 輸入框翻譯 ${head} durationMs=${durationMs} result=ok retried=${r.retried} sameLang=${sameLang} pieces=${r.pieces}`);
+      return { result: { translation: sameLang ? req.text : translation, sameLang }, retried: r.retried, durationMs };
+    } catch (err) {
+      finished = true;
+      const pub = publicError(err, log);
+      const note = pub.code === 'CANCELLED' ? '（用戶端已中斷連線）' : '';
+      log.info(`[imt-lite] ${ts()} 輸入框翻譯 ${head} durationMs=${Date.now() - t0} result=${pub.code} retried=${pub.retried}${note}`);
+      throw pub;
+    }
+  })();
+  const cancel = () => {
+    if (cancelled || finished) return false;
+    cancelled = true;
+    if (session) session.cancel();
+    return true;
+  };
   return { promise, cancel };
 }
 

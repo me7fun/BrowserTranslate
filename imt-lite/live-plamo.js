@@ -14,8 +14,15 @@
 //   期間的 ensureStarted() 只記下「要啟動」、狀態回 loading，舊行程一結束就啟動。
 // - 釋放時機不在這裡決定：live.js 依「目前使用它的會話」倒數 live.releaseAfterSec 後呼叫 stop('release')。
 //
-// 翻譯（修訂 3、5、7）：
-// - 一次一句（translate() 串成一條鏈），temperature 0、n_predict 上限、每句期限 requestTimeoutMs（逾時取消請求）。
+// 共用推論層（plans/imt-lite-plamo-all.md 修訂 3、4）：所有功能共用這一個行程，一次只跑一個 /completion。
+// - openLane({ caller, priority, urgent, signal, deadline })：一個請求一個 lane；lane.infer() 翻一段（呼叫端自帶 history，這裡不記）。
+//   每次 /completion 是一個 attempt，依（優先權：直播 > 反白／輸入框 > 影片字幕 > 網頁、urgent、排入順序）挑；重試是新的 attempt
+//  （新的高優先句子可以排在低優先的重試前面）；有低優先在等時連續選 starveEvery 次高優先就先處理一個低優先（防餓死）。
+// - signal 中止（斷線、號碼牌取消、整個請求的期限）→ 那個 lane 排隊中的 attempt 丟掉、在途的中止；deadline 限制每次 attempt 的期限。
+// - 直播以外同時最多 maxLanes 個 lane（超過 QUEUE_FULL）。網頁、反白、輸入框、影片字幕的接法在 plamo-translate.js。
+//
+// 直播字幕的翻譯（修訂 3、5、7）：
+// - 一次一句（translate() 串成一條鏈，走最高優先的 lane），temperature 0、n_predict 上限、每句期限 requestTimeoutMs（逾時取消請求）。
 // - 提示照 PLaMo 模型卡的官方格式（與 llama-server 內建聊天範本 /apply-template 的組法逐字相同，已在實驗中比對）：
 //   dataset translation → 最近幾句 input／output（上下文）→ glossary（只放原文裡出現的詞條）→ 這句 input → output lang=目標。
 // - 帶上下文的結果空白、停在長度上限（截斷）、逾時或 HTTP 錯 → 不帶上下文重試一次；再失敗丟 PlamoError（live.js 讓這句顯示原文）。
@@ -23,7 +30,8 @@
 //   （例外：目標 zh-TW、原文 zh 照送，讓簡體轉繁體）。
 //   不用字數規則，不靠字形判斷語言。
 // - 原文、上下文、詞條裡的「<|」一律拆開，不讓內容變成 PLaMo 的控制標記。
-// - reset()（換會話／停止）清掉上下文並取消在途請求；行程照留（釋放交給 live.js 的倒數）。
+// - reset()（換會話／停止）清掉直播的上下文、只取消直播字幕的請求（其他功能的不受影響）；行程照留（常駐與釋放由 plamo-host.js 決定）。
+// - error 不在這裡自動重啟：崩潰後的有界自動重啟（最多 3 次）在 plamo-host.js。
 //
 // log 只印事件、毫秒數、埠以外的數字與錯誤代碼；不印原文、譯文、路徑。
 
@@ -76,7 +84,14 @@ const DEFAULT_LIMITS = Object.freeze({
   maxGlossaryHits: 24,
   maxResponseBytes: 1024 * 1024,
   closeWaitMs: 5000,
+  // 共用推論層（plans/imt-lite-plamo-all.md 修訂 3）：直播以外的請求（lane）同時最多這麼多個，超過回 QUEUE_FULL；
+  // 高優先連續被選 starveEvery 次、而低優先有在等 → 下一次先處理等最久的低優先（防餓死）
+  maxLanes: 64,
+  starveEvery: 4,
 });
+
+// 呼叫端的優先權（數字小＝先處理）：直播 > 反白／輸入框 > 影片字幕 > 網頁翻譯
+const PRIORITY = Object.freeze({ live: 0, selection: 1, input: 1, subtitles: 2, webpage: 3 });
 
 const ERROR_MESSAGES = Object.freeze({
   PLAMO_MISSING: '找不到本機翻譯模型或 llama-server',
@@ -90,6 +105,8 @@ const ERROR_MESSAGES = Object.freeze({
   PLAMO_HTTP_ERROR: '本機翻譯請求失敗',
   CANCELLED: '這句翻譯已取消',
   SHUTTING_DOWN: '伺服器正在關閉',
+  QUEUE_FULL: '本機翻譯排隊中的請求太多了',
+  TIMEOUT: '本機翻譯整個請求超過時限',
 });
 
 class PlamoError extends Error {
@@ -236,7 +253,8 @@ function occurrences(text, source) {
 
 // 這句要放進提示的詞條：使用者詞彙表優先（同原文不分大小寫以使用者的為準），內建詞彙表只在目標語言有譯文時套。
 // 長的詞條先佔位置，被長詞條完全蓋住的短詞條不放（「ラグ」在「フラグ」裡、「草」在「草生える」裡）。依在原文中出現的順序輸出。
-function matchGlossary(text, { targetLang, user = [], max = DEFAULT_LIMITS.maxGlossaryHits } = {}) {
+// builtin：要不要套內建詞彙表（直播用語）。直播字幕套（預設）；網頁、反白、輸入框、影片字幕傳 false，只套使用者詞彙表
+function matchGlossary(text, { targetLang, user = [], max = DEFAULT_LIMITS.maxGlossaryHits, builtin = true } = {}) {
   const src = String(text || '');
   const seen = new Set();
   const entries = [];
@@ -247,7 +265,7 @@ function matchGlossary(text, { targetLang, user = [], max = DEFAULT_LIMITS.maxGl
     seen.add(k);
     entries.push({ source: e.source, target: e.target });
   }
-  for (const b of BUILTIN_GLOSSARY) {
+  for (const b of builtin ? BUILTIN_GLOSSARY : []) {
     const target = b[targetLang];
     if (!target || seen.has(b.source.toLowerCase())) continue;
     seen.add(b.source.toLowerCase());
@@ -323,11 +341,19 @@ function createPlamoManager({
   let pendingStart = false;  // 舊行程還在結束中時收到的啟動要求
   let gen = 0;               // stop() 遞增：等埠期間被停掉的啟動作廢
   let starting = null;       // 正在等空埠的那次啟動屬於哪一代（gen）；沒有就是 null
-  let recent = [];
+  let recent = [];           // 直播字幕自己的上下文（只有 translate() 用；其他呼叫端自帶 history）
   let chain = Promise.resolve();
-  let inflight = null;       // { abort: AbortController }
+  let inflight = null;       // { abort: AbortController, lane }（正在跑的那一次 /completion）
   let closed = false;
   let spawns = 0;
+  // 共用推論層：lane＝一個請求（直播的一句、反白一段、網頁一批…）；每次 /completion 是 lane 的一個 attempt，
+  // 排進 waiting，依（優先權、urgent、排入順序）挑；重試是新的 attempt（新的高優先句子可以排在它前面）
+  const lanes = new Set();
+  const waiting = [];        // { lane, seq, prompt, nPredict, timeoutMs, resolve }
+  let attemptSeq = 0;
+  let laneSeq = 0;
+  let streak = 0;            // 有低優先在等、卻連續選了高優先的次數
+  let liveCtl = new AbortController(); // 直播字幕的取消（reset() 換新的；只取消直播的 attempt）
 
   const info = (msg) => log.info(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
   const warn = (msg) => log.warn(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
@@ -503,21 +529,21 @@ function createPlamoManager({
     setState({ state: 'stopped', errorCode: null, loadMs: null });
   }
 
-  // 換會話／停止：清掉上下文、取消在途請求（不停行程）
+  // 換會話／停止：清掉直播的上下文、只取消直播字幕的請求（排隊中與在途；其他功能的請求不受影響；不停行程）
   function reset() {
     recent = [];
-    abortInflight();
+    const old = liveCtl;
+    liveCtl = new AbortController();
+    old.abort('CANCELLED');
   }
 
-  async function complete(p, prompt) {
-    const abort = new AbortController();
-    const mine = { abort };
-    inflight = mine;
+  // 一次 /completion（timeoutMs 是這一次的期限；signal 是取消）
+  async function complete(p, prompt, nPredict, timeoutMs, signal) {
     const started = Date.now();
     try {
       const r = await requestJson({
-        port: p.port, method: 'POST', pathname: '/completion', timeoutMs: L.requestTimeoutMs, signal: abort.signal,
-        body: { prompt, temperature: 0, n_predict: L.nPredict, stop: STOP, cache_prompt: true },
+        port: p.port, method: 'POST', pathname: '/completion', timeoutMs, signal,
+        body: { prompt, temperature: 0, n_predict: nPredict, stop: STOP, cache_prompt: true },
       });
       const ms = Date.now() - started;
       if (r.status !== 200 || !isPlainObject(r.json)) return { ok: false, code: 'PLAMO_HTTP_ERROR', ms };
@@ -532,9 +558,151 @@ function createPlamoManager({
       if (err && err.code === 'TIMEOUT') return { ok: false, code: 'PLAMO_TIMEOUT', ms };
       if (err && err.code === 'ABORTED') return { ok: false, code: 'CANCELLED', ms };
       return { ok: false, code: 'PLAMO_HTTP_ERROR', ms };
+    }
+  }
+
+  // ---- 共用推論層：lane／attempt 排程 ----
+  const abortCode = (signal) => (signal && signal.reason === 'TIMEOUT' ? 'TIMEOUT' : 'CANCELLED');
+  // a 比 b 先：優先權數字小、urgent、先開的 lane（同優先權依請求先來後到，不輪流：同時好幾批網頁時先到的先做完，
+  // 不會每批都做一半、一起撞上整個請求的期限）、同 lane 內先排入
+  const before = (a, b) => (a.lane.priority !== b.lane.priority ? a.lane.priority < b.lane.priority
+    : a.lane.urgent !== b.lane.urgent ? a.lane.urgent
+      : a.lane.seq !== b.lane.seq ? a.lane.seq < b.lane.seq : a.seq < b.seq);
+
+  // 挑下一個 attempt 的索引（沒有 → -1）。有低優先在等時，連續選了 starveEvery 次高優先 → 這次選等最久的低優先
+  function pick() {
+    if (!waiting.length) return -1;
+    let best = 0;
+    for (let i = 1; i < waiting.length; i++) if (before(waiting[i], waiting[best])) best = i;
+    const top = waiting[best].lane.priority;
+    let lower = -1; // 等最久的低優先：最早開的 lane
+    for (let i = 0; i < waiting.length; i++) {
+      const w = waiting[i];
+      if (w.lane.priority > top && (lower === -1 || w.lane.seq < waiting[lower].lane.seq
+        || (w.lane.seq === waiting[lower].lane.seq && w.seq < waiting[lower].seq))) lower = i;
+    }
+    if (lower === -1) { streak = 0; return best; }
+    if (streak >= L.starveEvery) { streak = 0; return lower; }
+    streak += 1;
+    return best;
+  }
+
+  function pump() {
+    if (inflight || closed) return;
+    const i = pick();
+    if (i < 0) return;
+    runAttempt(waiting.splice(i, 1)[0]);
+  }
+
+  async function runAttempt(item) {
+    const { lane } = item;
+    const mine = { abort: new AbortController(), lane };
+    inflight = mine;
+    let r;
+    try {
+      const p = cur;
+      if (lane.signal && lane.signal.aborted) r = { ok: false, code: abortCode(lane.signal), ms: 0 };
+      else if (!p || !p.ready || st.state !== 'ready') {
+        r = { ok: false, code: st.state === 'error' && st.errorCode === 'PLAMO_CRASHED' ? 'PLAMO_CRASHED' : 'PLAMO_NOT_READY', ms: 0 };
+      } else {
+        const left = lane.deadline ? lane.deadline - Date.now() : Infinity;
+        if (left <= 0) r = { ok: false, code: 'TIMEOUT', ms: 0 };
+        else {
+          r = await complete(p, item.prompt, item.nPredict, Math.min(item.timeoutMs, left), mine.abort.signal);
+          if (r.code === 'PLAMO_TIMEOUT' && left < item.timeoutMs) r.code = 'TIMEOUT'; // 整個請求的期限到了（不是這一次）
+          if (r.code === 'CANCELLED' && lane.signal && lane.signal.aborted) r.code = abortCode(lane.signal);
+          r.proc = p;
+        }
+      }
+    } catch {
+      r = { ok: false, code: 'PLAMO_HTTP_ERROR', ms: 0 };
     } finally {
       if (inflight === mine) inflight = null;
     }
+    item.resolve(r);
+    // 下一個晚一拍再挑：剛結束的呼叫端（一段接一段送的網頁、字幕）先把它的下一段排進來（attempt() 會自己 pump），
+    // 先到的請求才能接著做完，不會被後到的同優先權請求插進來
+    setImmediate(pump);
+  }
+
+  // 排一次 /completion，回 Promise<{ ok, code?, dst?, ms, proc? }>（不會 reject）
+  function attempt(lane, prompt, nPredict, timeoutMs) {
+    return new Promise((resolve) => {
+      if (closed) { resolve({ ok: false, code: 'SHUTTING_DOWN', ms: 0 }); return; }
+      if (lane.signal && lane.signal.aborted) { resolve({ ok: false, code: abortCode(lane.signal), ms: 0 }); return; }
+      attemptSeq += 1;
+      waiting.push({ lane, seq: attemptSeq, prompt, nPredict, timeoutMs, resolve });
+      pump();
+    });
+  }
+
+  // lane 被取消（請求的 signal 中止或 close）：排隊中的 attempt 直接結束，在途的那次中止
+  function cancelLane(lane, code) {
+    for (let i = waiting.length - 1; i >= 0; i--) {
+      if (waiting[i].lane === lane) waiting.splice(i, 1)[0].resolve({ ok: false, code, ms: 0 });
+    }
+    if (inflight && inflight.lane === lane) { try { inflight.abort.abort(); } catch { /* ignore */ } }
+  }
+
+  const RETRYABLE = new Set(['PLAMO_EMPTY', 'PLAMO_TRUNCATED', 'PLAMO_TIMEOUT', 'PLAMO_HTTP_ERROR']);
+
+  // 翻一段（已經是 PLaMo 的一次輸入大小；切句由呼叫端做）。帶上下文的結果空白、截斷、逾時、HTTP 錯 → 不帶上下文重試一次（新的 attempt）。
+  // 成功 → { dst, ms, retried }；失敗 → 丟 PlamoError（code、ms、retried）
+  async function inferOn(lane, { text, lang, history = [], glossary = [], nPredict = L.nPredict, attemptTimeoutMs = L.requestTimeoutMs, beforeRetry = null }) {
+    const fail = (code, ms, retried) => { const e = new PlamoError(closed ? 'SHUTTING_DOWN' : code); e.ms = ms; e.retried = retried; return e; };
+    let r = await attempt(lane, buildPlamoPrompt({ text, lang, history, glossary }), nPredict, attemptTimeoutMs);
+    let retried = false;
+    let ms = r.ms;
+    const p = r.proc;
+    const crashed = () => Boolean(p) && (p.closed || p.killed || p !== cur);
+    // 連線被切斷（HTTP 錯）多半是行程掛了，close 事件可能晚一點才到：等一下再判斷要不要重試
+    const gone = async () => crashed() || (await Promise.race([p.exited.then(() => true), new Promise((res) => { const tm = setTimeout(() => res(false), 300); if (tm.unref) tm.unref(); })]));
+    if (!r.ok && r.code === 'PLAMO_HTTP_ERROR' && p && await gone()) {
+      throw fail(p.killed && st.errorCode !== 'PLAMO_CRASHED' ? 'CANCELLED' : 'PLAMO_CRASHED', ms, false);
+    }
+    if (!r.ok && RETRYABLE.has(r.code) && !crashed()) {
+      if (typeof beforeRetry === 'function' && !beforeRetry()) throw fail('CANCELLED', ms, false);
+      retried = true;
+      info(`event=plamo-retry first=${r.code} withContext=${history.length > 0} caller=${lane.caller}`);
+      r = await attempt(lane, buildPlamoPrompt({ text, lang, history: [], glossary }), nPredict, attemptTimeoutMs);
+      ms += r.ms;
+    }
+    if (!r.ok) {
+      const code = r.code === 'CANCELLED' && crashed() && st.errorCode === 'PLAMO_CRASHED' ? 'PLAMO_CRASHED' : r.code;
+      throw fail(code, ms, retried);
+    }
+    return { dst: r.dst, ms, retried };
+  }
+
+  // 開一個 lane（一個請求）。caller：live｜selection｜input｜subtitles｜webpage（決定預設優先權）；
+  // signal 中止 → 排隊中的 attempt 丟掉、在途的中止（reason 'TIMEOUT' → 錯誤碼 TIMEOUT，其他 → CANCELLED）；
+  // deadline（絕對毫秒）→ 每次 attempt 的期限不超過它。直播以外同時最多 maxLanes 個，超過丟 QUEUE_FULL。
+  // 回 { infer(o), promote(), close() }；用完一定要 close()
+  function openLane({ caller = 'webpage', priority, urgent = false, signal = null, deadline = 0 } = {}) {
+    if (closed) throw new PlamoError('SHUTTING_DOWN');
+    if (signal && signal.aborted) throw new PlamoError(abortCode(signal));
+    if (caller !== 'live' && [...lanes].filter((l) => l.caller !== 'live').length >= L.maxLanes) throw new PlamoError('QUEUE_FULL');
+    laneSeq += 1;
+    const lane = {
+      caller, seq: laneSeq,
+      priority: Number.isInteger(priority) ? priority : (Object.prototype.hasOwnProperty.call(PRIORITY, caller) ? PRIORITY[caller] : PRIORITY.webpage),
+      urgent: urgent === true, signal, deadline: Number.isFinite(deadline) ? deadline : 0,
+    };
+    const onAbort = () => cancelLane(lane, abortCode(signal));
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    lanes.add(lane);
+    let open = true;
+    return {
+      infer: (o) => inferOn(lane, o),
+      promote: () => { lane.urgent = true; },
+      close: () => {
+        if (!open) return;
+        open = false;
+        lanes.delete(lane);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        cancelLane(lane, 'CANCELLED');
+      },
+    };
   }
 
   // 上下文：最近 contextSize 句，合計字數超過 maxContextChars 就從最舊的丟
@@ -564,38 +732,23 @@ function createPlamoManager({
     const cfg = getConfig();
     const glossary = matchGlossary(src, { targetLang, user: cfg.live && cfg.live.plamoGlossary, max: L.maxGlossaryHits });
     const history = contextNow();
-    let r = await complete(p, buildPlamoPrompt({ text: src, lang, history, glossary }));
-    let retried = false;
-    let ms = r.ms;
-    const crashed = () => p.closed || p.killed || p !== cur;
-    // 連線被切斷（HTTP 錯）多半是行程掛了，close 事件可能晚一點才到：等一下再判斷要不要重試
-    const gone = async () => crashed() || (await Promise.race([p.exited.then(() => true), new Promise((res) => { const tm = setTimeout(() => res(false), 300); if (tm.unref) tm.unref(); })]));
-    if (!r.ok && r.code === 'PLAMO_HTTP_ERROR' && await gone()) {
-      const e = new PlamoError(p.killed && st.errorCode !== 'PLAMO_CRASHED' ? 'CANCELLED' : 'PLAMO_CRASHED');
-      e.ms = ms;
-      throw e;
-    }
-    if (!r.ok && r.code !== 'CANCELLED' && !crashed()) {
-      // 空白、截斷、逾時、HTTP 錯 → 不帶上下文重試一次（修訂 3）
-      if (typeof isValid === 'function' && !isValid()) throw new PlamoError('CANCELLED');
-      retried = true;
-      info(`event=plamo-retry first=${r.code} withContext=${history.length > 0}`);
-      r = await complete(p, buildPlamoPrompt({ text: src, lang, history: [], glossary }));
-      ms += r.ms;
-    }
-    if (!r.ok) {
-      const code = r.code === 'CANCELLED' && crashed() && st.errorCode === 'PLAMO_CRASHED' ? 'PLAMO_CRASHED' : r.code;
-      const e = new PlamoError(code);
-      e.ms = ms;
-      e.retried = retried;
-      throw e;
+    // 直播字幕也走共用推論層（最高優先），但上下文、語氣詞與同語過濾只在這裡（修訂 4）
+    const lane = openLane({ caller: 'live', priority: PRIORITY.live, signal: liveCtl.signal });
+    let r;
+    try {
+      r = await lane.infer({
+        text: src, lang, history, glossary, nPredict: L.nPredict, attemptTimeoutMs: L.requestTimeoutMs,
+        beforeRetry: typeof isValid === 'function' ? isValid : null,
+      });
+    } finally {
+      lane.close();
     }
     recent.push({ src, dst: r.dst });
     if (recent.length > L.contextSize) recent = recent.slice(-L.contextSize);
-    return { dst: r.dst, skip: false, ms, retried, glossaryHits: glossary.length };
+    return { dst: r.dst, skip: false, ms: r.ms, retried: r.retried, glossaryHits: glossary.length };
   }
 
-  // 翻一句。成功 → { dst, skip, reason?, ms, retried }；失敗 → 丟 PlamoError（code 見 ERROR_MESSAGES；err.ms 是耗時）
+  // 直播字幕翻一句（一次一句、帶直播自己的上下文）。成功 → { dst, skip, reason?, ms, retried }；失敗 → 丟 PlamoError（code 見 ERROR_MESSAGES；err.ms 是耗時）
   function translate(job) {
     const run = () => runOne(job);
     const p = chain.then(run, run);
@@ -607,6 +760,7 @@ function createPlamoManager({
     if (closed) return;
     closed = true;
     recent = [];
+    for (const it of waiting.splice(0)) it.resolve({ ok: false, code: 'SHUTTING_DOWN', ms: 0 });
     stop('shutdown');
     for (const p of alive) if (p.child && !p.killed) killProc(p, 'shutdown');
     const end = Date.now() + waitMs;
@@ -614,9 +768,10 @@ function createPlamoManager({
   }
 
   return {
-    events, getStatus, ensureStarted, stop, reset, translate, close,
+    events, getStatus, ensureStarted, stop, reset, translate, openLane, close,
     availability: (cfg) => availability(cfg),
     stats: () => ({ spawns, alive: alive.size }),
+    queueStats: () => ({ waiting: waiting.length, lanes: lanes.size, busy: inflight !== null }),
     _alive: () => [...alive].filter((p) => p.child).length,
     _port: () => (cur ? cur.port : null),
     _pid: () => (cur && cur.child ? cur.child.pid : null),
@@ -630,6 +785,7 @@ module.exports = {
   BUILTIN_GLOSSARY,
   FILLERS,
   DEFAULT_LIMITS,
+  PRIORITY,
   PlamoError,
   plamoRoot,
   resolvePlamoPaths,

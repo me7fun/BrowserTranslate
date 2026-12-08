@@ -19,6 +19,7 @@ const { makeKey } = require('./cache');
 const { runClaudeJson } = require('./claude');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
+const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal } = require('./plamo-translate');
 
 const TASK = 'webpage';
 const PROMPT_VERSION = 'webpage-v1';
@@ -78,8 +79,9 @@ const isBlank = (text) => text.trim() === '';
 // 一個段落的快取鍵：不含 id（DOM 批次編號每次不同）。
 // thinking 關著（預設）時不放鍵（undefined 會被 stableStringify 略過），鍵與加開關之前逐字相同；
 // 開著才多一個 thinking:true。共用工作的鍵由段落鍵組成，所以開與關的進行中工作也不共用。
-function paragraphKey({ model, targetLang, text, thinking = false }) {
-  const input = { targetLang, text, thinking: thinking === true ? true : undefined };
+// plamoGlossary：PLaMo（model 'plamo'）才有的詞彙表指紋；Claude 路徑不傳（undefined → 鍵逐字不變）
+function paragraphKey({ model, targetLang, text, thinking = false, plamoGlossary }) {
+  const input = { targetLang, text, thinking: thinking === true ? true : undefined, plamoGlossary };
   return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input });
 }
 
@@ -126,6 +128,7 @@ const PUBLIC_ERRORS = Object.freeze({
   INVALID_MODEL_JSON: [502, '模型回覆不是合法的 JSON'],
   SCHEMA_MISMATCH: [502, '模型回覆的段落與輸入對不上'],
   INTERNAL_ERROR: [500, '網頁翻譯發生內部錯誤'],
+  ...PLAMO_PUBLIC,
 });
 const PUBLIC_MARK = Symbol('imt-lite.webpage.publicError');
 
@@ -133,8 +136,9 @@ const PUBLIC_MARK = Symbol('imt-lite.webpage.publicError');
 // 不認得的代碼一律 INTERNAL_ERROR；那時記一行警告，只印錯誤類別與呼叫堆疊的位置（不印原本的訊息）。
 function publicError(err, log) {
   if (err && err[PUBLIC_MARK]) return err;
-  const known = err && typeof err.code === 'string' && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, err.code);
-  const code = known ? err.code : 'INTERNAL_ERROR';
+  const raw = err && typeof err.code === 'string' ? publicCode(err) : null; // PLAMO_TIMEOUT → TIMEOUT
+  const known = raw !== null && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, raw);
+  const code = known ? raw : 'INTERNAL_ERROR';
   if (!known && log) {
     // 只留「    at …」的呼叫位置行：多行的錯誤訊息（例如 stderr 片段）不會混進來
     const frames = String((err && err.stack) || '').split('\n').filter((l) => /^\s+at /.test(l)).join('\n');
@@ -316,6 +320,8 @@ function translateWebpage(body, deps, opts = {}) {
   // 一筆請求只取一次設定：之後全部用這一份
   const settings = store.get();
   const model = settings.models.webpage;
+  // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md）
+  if (model === PLAMO_MODEL) return translateWebpagePlamo(req, deps, { settings, log, urgent: opts.urgent === true });
   // 只有明確設成 true 才開（舊設定沒有這個鍵 → 照舊不思考）
   const thinking = Boolean(settings.webpage && settings.webpage.thinking === true);
   // 這一批的期限：關著照設定值；開著至少 THINKING_MIN_TIMEOUT_MS（設定比它長就照設定）
@@ -450,6 +456,119 @@ function translateWebpage(body, deps, opts = {}) {
     return promoteEntry(entry);
   };
 
+  return { promise, cancel, promote };
+}
+
+// 網頁翻譯走本機 PLaMo（models.webpage＝'plamo'）：
+// - 批內去重、逐段查快取（鍵：model 'plamo'＋詞彙表指紋，不含思考開關）→ 未命中的逐段送 deps.plamo（不帶上下文；優先權最低，
+//   ticket 的 urgent／promote 只在同優先權內插隊）。
+// - 一段翻不出來（空白、截斷、單次逾時、HTTP 錯，已重試過）→ 那段退回原文並標 fallback:true、記 log、不寫快取（下次可重試）；
+//   行程無法使用、整個請求逾時、取消、排隊滿 → 整個請求失敗（固定代碼）。
+// - 送來的段落是純文字（腳本 extractPara 只收文字節點），沒有行內標記或佔位符要保留（修訂 6 不適用）。
+// 回傳形狀與 Claude 路徑相同：{ items, cached, retried, durationMs }；紀錄記一筆（model 'plamo'）。
+function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
+  const { cache, history } = deps;
+  const model = PLAMO_MODEL;
+  const count = req.items.length;
+  const fp = glossaryFingerprint(settings);
+  const texts = [];
+  const seen = new Set();
+  for (const it of req.items) {
+    if (isBlank(it.text) || seen.has(it.text)) continue;
+    seen.add(it.text);
+    texts.push(it.text);
+  }
+  if (texts.length === 0) {
+    const items = req.items.map((it) => ({ id: it.id, text: it.text }));
+    return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
+  }
+  const keys = new Map(texts.map((text) => [text, paragraphKey({ model, targetLang: req.targetLang, text, plamoGlossary: fp })]));
+  let session = null;
+  let cancelled = false;
+  let finished = false;
+  let promoted = urgent;
+  const promise = (async () => {
+    const t0 = Date.now();
+    let hits = 0;
+    let fallback = 0;
+    const fallbackTexts = new Set();
+    try {
+      const translations = new Map();
+      const reads = await Promise.all(texts.map((t) => readCachedText(cache, keys.get(t), log)));
+      reads.forEach((v, i) => { if (v !== null) translations.set(texts[i], v); });
+      const missTexts = texts.filter((t) => !translations.has(t));
+      hits = texts.length - missTexts.length;
+      if (cancelled) throw publicError({ code: 'CANCELLED' });
+      let retried = false;
+      if (missTexts.length) {
+        if (!deps.plamo) throw Object.assign(new Error('no plamo'), { code: 'PLAMO_MISSING' });
+        // 詞彙表用算指紋的同一份設定快照（中途改詞彙表不會用新詞彙表翻、卻寫在舊指紋下）
+        session = deps.plamo.begin({ caller: TASK, timeoutMs: settings.timeouts.webpage * 1000, urgent: promoted, glossary: plamoGlossaryOf(settings) });
+        if (cancelled) session.cancel();
+        // 每段翻好就寫快取，但不等寫完才送下一段（段與段之間不夾 I/O，排程才會讓這一批接著做完；整批逾時時已翻好的段也留在快取）
+        const writes = [];
+        try {
+          for (const text of missTexts) {
+            let r;
+            try {
+              r = await session.translate(text, { targetLang: req.targetLang });
+            } catch (e) {
+              if (isFatal(e)) throw e;
+              fallback += 1;
+              log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯 model=${model} 一段翻不出來，退回原文、不寫快取（${e && e.code}）`);
+              translations.set(text, text);
+              fallbackTexts.add(text);
+              continue;
+            }
+            retried = retried || r.retried;
+            const dst = isBlank(r.dst) ? null : r.dst;
+            if (dst === null) { fallback += 1; translations.set(text, text); fallbackTexts.add(text); continue; }
+            translations.set(text, dst);
+            writes.push(Promise.resolve()
+              .then(() => cache.set(keys.get(text), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: dst } }))
+              .catch((e) => log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`)));
+          }
+        } finally {
+          session.end();
+        }
+        await Promise.all(writes);
+      }
+      finished = true;
+      const durationMs = Date.now() - t0;
+      const cached = missTexts.length === 0;
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${missTexts.length} fallback=${fallback} durationMs=${durationMs} result=ok cached=${cached}`);
+      history.add({ task: TASK, model, count, durationMs, cached, retried, ok: true });
+      // 退回原文的段標 fallback:true：腳本不把它當完成記進對照表，之後可重試（交件／取件的 items 原樣帶著）
+      return {
+        items: req.items.map((it) => {
+          if (isBlank(it.text)) return { id: it.id, text: it.text };
+          if (fallbackTexts.has(it.text)) return { id: it.id, text: it.text, fallback: true };
+          return { id: it.id, text: translations.get(it.text) };
+        }),
+        cached,
+        retried,
+        durationMs,
+      };
+    } catch (err) {
+      finished = true;
+      const pub = publicError(err, log);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} durationMs=${Date.now() - t0} result=${pub.code}`);
+      if (pub.code !== 'CANCELLED') history.add({ task: TASK, model, count, durationMs: Date.now() - t0, cached: false, retried: pub.retried, ok: false, error: errorInfo(pub) });
+      throw pub;
+    }
+  })();
+  const cancel = () => {
+    if (cancelled || finished) return false;
+    cancelled = true;
+    if (session) session.cancel();
+    return true;
+  };
+  const promote = () => {
+    if (cancelled || finished) return false;
+    promoted = true;
+    if (session) session.promote();
+    return true;
+  };
   return { promise, cancel, promote };
 }
 

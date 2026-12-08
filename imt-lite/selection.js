@@ -26,6 +26,7 @@ const { makeKey } = require('./cache');
 const { runClaudeJsonStream } = require('./claude');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
+const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf } = require('./plamo-translate');
 
 const TASK = 'selection';
 const PROMPT_VERSION = 'selection-v1';
@@ -74,9 +75,10 @@ function validateSelectionRequest(body) {
 // 快取鍵：context 只放雜湊（鍵本身不需要原文）；沒有 context 時鍵裡沒有這一項。
 // thinking 同理：關著（預設）時不放鍵，鍵與加開關之前逐字相同；開著才多一個 thinking:true
 //（進行中工作表也用這把鍵，兩種模式不共用）。
-function selectionCacheKey({ model, targetLang, text, context, thinking = false }) {
+// plamoGlossary：PLaMo（model 'plamo'）才有的詞彙表指紋；Claude 路徑不傳（undefined → 鍵逐字不變）
+function selectionCacheKey({ model, targetLang, text, context, thinking = false, plamoGlossary }) {
   const contextHash = context ? crypto.createHash('sha256').update(context, 'utf8').digest('hex') : undefined;
-  const input = { targetLang, text, contextHash, thinking: thinking === true ? true : undefined };
+  const input = { targetLang, text, contextHash, thinking: thinking === true ? true : undefined, plamoGlossary };
   return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input });
 }
 
@@ -244,6 +246,7 @@ const PUBLIC_ERRORS = Object.freeze({
   INVALID_MODEL_JSON: [502, '模型回覆不是合法的 JSON'],
   SCHEMA_MISMATCH: [502, '模型回覆的格式不符合要求'],
   INTERNAL_ERROR: [500, '反白翻譯發生內部錯誤'],
+  ...PLAMO_PUBLIC,
 });
 const PUBLIC_MARK = Symbol('imt-lite.selection.publicError');
 
@@ -251,8 +254,9 @@ const PUBLIC_MARK = Symbol('imt-lite.selection.publicError');
 // 不認得的代碼一律 INTERNAL_ERROR；那時記一行警告，只印錯誤類別與呼叫堆疊的位置（不印原本的訊息）。
 function publicError(err, log) {
   if (err && err[PUBLIC_MARK]) return err;
-  const known = err && typeof err.code === 'string' && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, err.code);
-  const code = known ? err.code : 'INTERNAL_ERROR';
+  const raw = err && typeof err.code === 'string' ? publicCode(err) : null; // PLAMO_TIMEOUT → TIMEOUT
+  const known = raw !== null && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, raw);
+  const code = known ? raw : 'INTERNAL_ERROR';
   if (!known && log) {
     const frames = String((err && err.stack) || '').split('\n').filter((l) => /^\s+at /.test(l)).join('\n');
     log.warn(`[imt-lite] ${ts()} 警告：反白翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
@@ -422,6 +426,8 @@ function translateSelection(body, deps) {
   const settings = store.get();
   const model = settings.models.selection;
   const timeoutMs = settings.timeouts.selection * 1000;
+  // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md 修訂 7）
+  if (model === PLAMO_MODEL) return translateSelectionPlamo(req, deps, { settings, timeoutMs, log });
   // 只有明確設成 true 才開（舊設定沒有這個鍵 → 照舊不思考）
   const thinking = Boolean(settings.selection && settings.selection.thinking === true);
   const key = selectionCacheKey({ model, ...req, thinking });
@@ -498,6 +504,75 @@ function translateSelection(body, deps) {
   const progress = () => (entry && entry.partial ? { rev: entry.partial.rev, text: entry.partial.text } : { rev: 0, text: null });
   const info = () => ({ chars: req.text.length, hasContext: req.context !== null, shared: joinedExisting });
 
+  return { promise, cancel, progress, info };
+}
+
+// 反白翻譯走本機 PLaMo（models.selection＝'plamo'）：
+// - 字典模式（reading、senses）不可用：一律回一般翻譯 { kind:'text', translation, dictionary:false }（修訂 7）。
+//   快取只存 { kind:'text', translation }（讀快取時照 validateSelectionOutput 驗），dictionary:false 在回應時才加。
+// - 快取鍵：model 'plamo'、加詞彙表指紋；不含 context（PLaMo 不用所在段落）、不含思考開關（修訂 8）。
+// - 串流：沒有半截譯文（progress 一直是 { rev:0, text:null }），交件／取件照現有協定一次回終結結果。
+// - 沒有同鍵進行中共用（PLaMo 一句很快）；有紀錄（history，model 'plamo'）。
+function translateSelectionPlamo(req, deps, { settings, timeoutMs, log }) {
+  const { cache, history } = deps;
+  const model = PLAMO_MODEL;
+  const key = selectionCacheKey({ model, targetLang: req.targetLang, text: req.text, plamoGlossary: glossaryFingerprint(settings) });
+  const desc = `chars=${req.text.length} hasContext=${req.context !== null}`;
+  let session = null;
+  let cancelled = false;
+  let finished = false;
+  let started = false;
+  const promise = (async () => {
+    const t0 = Date.now();
+    const done = (result, cached, retried, durationMs) => ({ result: { ...copyResult(result), dictionary: false }, cached, retried, durationMs });
+    try {
+      const hit = await readCachedResult(cache, key, log);
+      if (cancelled) throw publicError({ code: 'CANCELLED' });
+      if (hit && hit.kind === 'text') {
+        finished = true;
+        const durationMs = Date.now() - t0;
+        log.info(`[imt-lite] ${ts()} 翻譯命中快取 task=${TASK} model=${model} ${desc} cached=true`);
+        history.add({ task: TASK, model, count: 1, durationMs, cached: true, retried: false, ok: true });
+        return done(hit, true, false, durationMs);
+      }
+      if (!deps.plamo) throw Object.assign(new Error('no plamo'), { code: 'PLAMO_MISSING' });
+      session = deps.plamo.begin({ caller: TASK, timeoutMs, urgent: true, glossary: plamoGlossaryOf(settings) }); // 與指紋同一份設定快照
+      started = true;
+      if (cancelled) session.cancel();
+      let r;
+      try {
+        r = await session.translate(req.text, { targetLang: req.targetLang });
+      } finally {
+        session.end();
+      }
+      if (isBlank(r.dst)) throw Object.assign(new Error('empty'), { code: 'PLAMO_EMPTY' });
+      const result = { kind: 'text', translation: r.dst };
+      try {
+        await cache.set(key, { task: TASK, model, promptVersion: PROMPT_VERSION, data: result });
+      } catch (e) {
+        log.warn(`[imt-lite] ${ts()} 警告：寫入反白翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+      }
+      finished = true;
+      const durationMs = Date.now() - t0;
+      log.info(`[imt-lite] ${ts()} 反白翻譯 task=${TASK} model=${model} ${desc} durationMs=${durationMs} result=ok cached=false retried=${r.retried} pieces=${r.pieces}`);
+      history.add({ task: TASK, model, count: 1, durationMs, cached: false, retried: r.retried, ok: true });
+      return done(result, false, r.retried, durationMs);
+    } catch (err) {
+      finished = true;
+      const pub = publicError(err, log);
+      log.info(`[imt-lite] ${ts()} 反白翻譯 task=${TASK} model=${model} ${desc} durationMs=${Date.now() - t0} result=${pub.code}`);
+      if (pub.code !== 'CANCELLED') history.add({ task: TASK, model, count: 1, durationMs: Date.now() - t0, cached: false, retried: pub.retried, ok: false, error: errorInfo(pub) });
+      throw pub;
+    }
+  })();
+  const cancel = () => {
+    if (cancelled || finished) return false;
+    cancelled = true;
+    if (session && started) session.cancel();
+    return true;
+  };
+  const progress = () => ({ rev: 0, text: null });
+  const info = () => ({ chars: req.text.length, hasContext: req.context !== null, shared: false });
   return { promise, cancel, progress, info };
 }
 
