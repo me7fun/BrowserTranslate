@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.10.0
+// @version      0.10.1
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -26,7 +26,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.10.0';
+const VERSION = '0.10.1';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -6215,8 +6215,8 @@ const IMG_CSS = [
   '@keyframes imt-img-spin{to{transform:rotate(360deg);}}',
   '.ov{position:fixed;z-index:1;overflow:hidden;pointer-events:none;}',
   '.in{position:absolute;}',
-  '.b{position:absolute;box-sizing:border-box;overflow:hidden;display:flex;align-items:center;justify-content:center;padding:1px 3px;'
-    + 'border-radius:3px;background:rgba(20,20,24,.84);color:#fff;line-height:1.15;text-align:center;white-space:pre-wrap;overflow-wrap:anywhere;}',
+  '.b{position:absolute;box-sizing:border-box;display:flex;align-items:center;justify-content:center;padding:2px 4px;border-radius:4px;'
+    + 'background:rgba(20,20,24,.84);box-shadow:0 0 0 1px #fff4;color:#fff;line-height:1.15;text-align:center;white-space:pre-wrap;overflow-wrap:anywhere;}',
   '.b.v{writing-mode:vertical-rl;text-orientation:mixed;}',
   '.tip{position:fixed;z-index:3;max-width:260px;padding:6px 10px;border-radius:6px;background:rgba(20,20,20,.88);color:#fff;'
     + 'font:13px/1.4 "Segoe UI",system-ui,sans-serif;}',
@@ -6555,23 +6555,24 @@ function startImage(diag, loaderHost) {
     const size = String(c.backgroundSize);
     const fit = sib ? (size === 'contain' ? 'contain' : (size === '100% 100%' ? 'fill' : 'cover')) : (c.objectFit || 'fill');
     const r = imageContentRect(box.width, box.height, ent.res.width, ent.res.height, fit, sib ? c.backgroundPosition : c.objectPosition);
+    const ix = box.left + r.left;
+    const iy = box.top + r.top;
     rect(ent.ov, l, t, rr - l, bb - t);
-    rect(ent.inn, box.left + r.left - l, box.top + r.top - t, r.width, r.height);
-    const fk = `${Math.round(r.width)}x${Math.round(r.height)}`;
+    rect(ent.inn, ix - l, iy - t, r.width, r.height);
+    // 尺寸或可見框（.in 座標）變了才重排
+    const V = [Math.max(l - ix, 0), Math.max(t - iy, 0), Math.min(rr - ix, r.width), Math.min(bb - iy, r.height)];
+    const fk = [r.width, r.height, ...V].map(Math.round).join();
     if (fk !== ent.fk) {
       ent.fk = fk;
-      fonts(ent, r.width, r.height);
+      layout(ent, r.width, r.height, V);
     }
-    // 被蓋住的塊藏起來（例如固定頂欄）：塊 ∩ 視窗 ∩ 可見框那一段的上緣中點、中心、下緣中點（上下各往內縮 2px，
+    // 被蓋住的塊藏起來（例如固定頂欄）：塊（排好的框）∩ 視窗 ∩ 可見框那一段的上緣中點、中心、下緣中點（上下各往內縮 2px，
     // 最多可見高度的一半，點都嚴格在範圍內），最上層都要是這張圖（或 X 的背景兄弟、它們的子孫）才顯示，任一點被蓋就整塊藏
-    const { width: W, height: H, blocks } = ent.res;
-    const sx = r.width / W;
-    const sy = r.height / H;
-    blocks.forEach((b, i) => {
-      const x0 = Math.max(box.left + r.left + b.box[0] * sx, l, 0);
-      const x1 = Math.min(box.left + r.left + b.box[2] * sx, rr, vw);
-      const y0 = Math.max(box.top + r.top + b.box[1] * sy, t, 0);
-      const y1 = Math.min(box.top + r.top + b.box[3] * sy, bb, vh);
+    ent.lay.forEach((q, i) => {
+      const x0 = Math.max(ix + q[0], l, 0);
+      const x1 = Math.min(ix + q[2], rr, vw);
+      const y0 = Math.max(iy + q[1], t, 0);
+      const y1 = Math.min(iy + q[3], bb, vh);
       const x = (x0 + x1) / 2;
       const k = Math.min(2, (y1 - y0) / 2);
       const ok = x1 <= x0 || y1 <= y0 || [y0 + k, (y0 + y1) / 2, y1 - k].every((y) => {
@@ -6582,37 +6583,87 @@ function startImage(diag, loaderHost) {
     });
   }
 
-  // 字級：先估，放不下最多降兩次（下限 9px）
-  function fonts(ent, cw, ch) {
+  // 排譯文塊（ent.lay＝在 .in 的 px 框）：原框放得下（降到 12px 止）或整塊在可見框 V 外 → 照原框；否則橫排 12px，
+  // 寬到 max(原框, min(220, V 寬 45%)) 止（進位免多折行）、高隨內容（超過 V 高就放到 V 寬），錨原框上緣中點、夾在 V 內，
+  // 由上而下、由左而右和已放的塊錯開：先往下推，出了下緣改往上找，都不行就重疊（後放的在上）
+  function layout(ent, cw, ch, V) {
     const { width: W, height: H, blocks } = ent.res;
+    if (!(V[2] > V[0] && V[3] > V[1])) V = [0, 0, cw, ch];
+    const vw = V[2] - V[0];
+    const pct = (v, d) => `${(v / d) * 100}%`;
+    const set = (el, k, v) => el.style.setProperty(k, v);
+    const unset = (el, ...ks) => { for (const k of ks) el.style.removeProperty(k); };
+    const size = (el) => el.getBoundingClientRect();
+    const lay = [];
+    const grow = [];
     blocks.forEach((b, i) => {
       const el = ent.inn.childNodes[i];
-      let f = fitBlockFontPx(((b.box[2] - b.box[0]) * cw) / W, ((b.box[3] - b.box[1]) * ch) / H, [...b.dst].length);
-      for (let k = 0; k < 3; k++) {
+      const o = [(b.box[0] * cw) / W, (b.box[1] * ch) / H, (b.box[2] * cw) / W, (b.box[3] * ch) / H];
+      const v = b.dir === 'v' && ent.vert;
+      el.className = v ? 'b v' : 'b';   // 連 off 拿掉才量得到；遮擋同一格重判
+      unset(el, 'min-width', 'max-width', 'z-index', v ? 'width' : 'height');
+      set(el, 'left', pct(b.box[0], W));
+      set(el, 'top', pct(b.box[1], H));
+      px(el, v ? 'height' : 'width', v ? o[3] - o[1] : o[2] - o[0]);
+      let f = Math.max(12, fitBlockFontPx(o[2] - o[0], o[3] - o[1], [...b.dst].length));
+      let ok;
+      for (let k = 0; ; k++) {
         px(el, 'font-size', f);
-        if (k === 2 || f <= 9 || !(el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1)) break;
-        f = Math.max(9, f * 0.85);
+        ok = v ? !(size(el).width > o[2] - o[0] + 1 || el.scrollHeight > el.clientHeight + 1)
+          : !(size(el).height > o[3] - o[1] + 1 || el.scrollWidth > el.clientWidth + 1);
+        if (ok || f <= 12 || k > 8) break;
+        f = Math.max(12, f * 0.8);
       }
+      if (!ok && o[0] < V[2] && o[2] > V[0] && o[1] < V[3] && o[3] > V[1]) return grow.push([i, el, o]);
+      set(el, 'width', pct(b.box[2] - b.box[0], W));
+      set(el, 'height', pct(b.box[3] - b.box[1], H));
+      lay[i] = o;
     });
+    grow.sort((a, b) => a[2][1] - b[2][1] || a[2][0] - b[2][0]).forEach(([i, el, o], z) => {
+      el.className = 'b';
+      unset(el, 'width', 'height');
+      px(el, 'font-size', 12);
+      px(el, 'left', 0);   // 量時靠左，免得被 .in 右緣夾窄
+      const lo = Math.min(o[2] - o[0], vw);
+      px(el, 'min-width', lo);
+      px(el, 'max-width', Math.max(lo, Math.min(220, vw * 0.45)));
+      if (size(el).height > V[3] - V[1]) px(el, 'max-width', vw);
+      const w = Math.ceil(finiteOr(size(el).width, lo));
+      const h = finiteOr(size(el).height, o[3] - o[1]);
+      const x = Math.max(V[0], Math.min((o[0] + o[2] - w) / 2, V[2] - w));
+      const y0 = Math.max(V[1], Math.min(o[1], V[3] - h));
+      const hit = (y) => lay.find((q) => q && x < q[2] - 0.5 && q[0] < x + w - 0.5 && y < q[3] - 0.5 && q[1] < y + h - 0.5);
+      let y = y0;
+      for (let d = 1, n = 0, q; (q = hit(y)); n++) {
+        y = d > 0 ? q[3] + 2 : q[1] - h - 2;
+        if (y + h > V[3] + 0.5 || y < V[1] - 0.5 || n > blocks.length) {
+          y = y0;
+          n = 0;
+          if (d < 0) break;
+          d = -1;
+        }
+      }
+      unset(el, 'min-width', 'max-width');
+      px(el, 'width', w);
+      px(el, 'left', x);
+      px(el, 'top', y);
+      set(el, 'z-index', String(z + 1));
+      lay[i] = [x, y, x + w, y + h];
+    });
+    ent.lay = lay;
   }
 
-  // 譯文框照伺服器的框畫（百分比、相對整張圖；不自己修正位置）。直排框只在目標語言是中日韓時直書
+  // 一塊一個譯文框，位置與字級由 layout 排。直排框只在目標語言是中日韓時直書
   function render(ent, lang) {
-    const { width: W, height: H, blocks } = ent.res;
     const tag = langTagFor(lang);
-    const vert = ['zh-TW', 'zh-CN', 'ja', 'ko'].indexOf(lang) !== -1;
-    const pct = (v, d) => `${(v / d) * 100}%`;
+    ent.vert = ['zh-TW', 'zh-CN', 'ja', 'ko'].indexOf(lang) !== -1;
     const inn = mk('div', 'in');
     ent.inn = inn;
-    for (const b of blocks) {
-      const el = inn.appendChild(mk('div', b.dir === 'v' && vert ? 'b v' : 'b'));
+    for (const b of ent.res.blocks) {
+      const el = inn.appendChild(mk('div', 'b'));
       el.textContent = b.dst;
       el.setAttribute('lang', tag);
       el.style.setProperty('font-family', fontFamilyFor(tag));
-      el.style.setProperty('left', pct(b.box[0], W));
-      el.style.setProperty('top', pct(b.box[1], H));
-      el.style.setProperty('width', pct(b.box[2] - b.box[0], W));
-      el.style.setProperty('height', pct(b.box[3] - b.box[1], H));
     }
     ent.ov = rootEl.appendChild(mk('div', 'ov'));
     ent.ov.appendChild(inn);

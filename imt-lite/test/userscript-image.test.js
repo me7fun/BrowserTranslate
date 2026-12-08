@@ -179,6 +179,7 @@ function makeTarget(obj) {
 }
 
 function makeDom() {
+  const ctl = { layout: null };
   class Node {
     constructor(type) { this.nodeType = type; this.parentNode = null; this.childNodes = []; makeTarget(this); }
     get isConnected() {
@@ -269,7 +270,11 @@ function makeDom() {
       this._shadowMode = opts.mode;
       return r;
     }
-    getBoundingClientRect() { return { ...this.rect }; }
+    // 譯文塊的大小：ctl.layout 有設才照模擬排版量（排版測試），沒設＝0（所有塊都當放得下）
+    getBoundingClientRect() {
+      const m = ctl.layout && ctl.layout(this);
+      return m ? { ...this.rect, width: m.w, height: m.h } : { ...this.rect };
+    }
     checkVisibility() { return true; }
     focus() {}
     matches() { return false; }
@@ -291,7 +296,7 @@ function makeDom() {
     querySelector: () => null,
     querySelectorAll: () => [],
   });
-  return { El, Text, html, head, body, document };
+  return { El, Text, html, head, body, document, ctl };
 }
 
 function makeClock() {
@@ -1198,4 +1203,139 @@ test('很薄的可見部分（只剩 1–2px）：內縮量最多可見高度的
     assert.ok(seen.length > 0 && seen.every((y) => y > 0 && y < visible), `${visible}px：取樣點都嚴格在 0–${visible} 之間（${seen.join(',')}）`);
     assert.ok(!b2.classList.contains('off'), `${visible}px：沒被蓋，不藏`);
   }
+});
+
+// ===========================================================================
+// 譯文塊排版（模擬排版：每字寬＝字級、行高 1.15、內距 2px 4px；只量譯文塊）
+// ===========================================================================
+
+function fakeLayout(el) {
+  if (!el.classList.contains('b')) return null;
+  const p = el.style.props;
+  const num = (k) => (/px$/.test(p[k] || '') ? Number.parseFloat(p[k]) : null);
+  const f = num('font-size') || 16;
+  const n = [...el.textContent].length;
+  const v = el.classList.contains('v');
+  const padI = v ? 4 : 8;   // 行內方向的內距（橫排左右 4＋4、直排上下 2＋2）
+  const padB = v ? 8 : 4;
+  let inl = v ? num('height') : num('width');
+  if (inl === null) inl = Math.min(Math.max(n * f + padI, num('min-width') || 0), num('max-width') ?? Infinity);   // 寬 auto：縮到內容
+  const blk = Math.ceil(n / Math.max(1, Math.floor((inl - padI) / f))) * f * 1.15 + padB;
+  const fixed = v ? num('width') : num('height');
+  return v ? { w: fixed ?? blk, h: inl } : { w: inl, h: fixed ?? blk };
+}
+const LAY_W = 800;
+const LAY_H = 600;
+async function laidOut(blocksIn, { x = false } = {}) {
+  const env = makeEnv({ gmStore: paired() });
+  env.dom.ctl.layout = fakeLayout;
+  let img;
+  if (x) {
+    const parts = addX(env);
+    img = parts.img;
+    env.at = () => [parts.a, img];
+    hover(env, parts.a);
+  } else {
+    img = addImg(env);   // 100,100 起 400×300；800×600 的結果縮一半
+    env.at = () => [img];
+    hover(env, img);
+  }
+  await done(env, await trigger(env), { width: LAY_W, height: LAY_H, blocks: blocksIn });
+  return { env, img };
+}
+// 塊在 .in 裡的 px 框（百分比照 .in 的大小換算；高度沒設＝內容高）
+function boxOf(env, el) {
+  const inn = overlay(env).children[0];
+  const iw = Number.parseFloat(inn.style.props.width);
+  const ih = Number.parseFloat(inn.style.props.height);
+  const v = (k, d) => { const s = el.style.props[k]; return s === undefined ? null : (s.endsWith('%') ? (Number.parseFloat(s) / 100) * d : Number.parseFloat(s)); };
+  const l = v('left', iw);
+  const t = v('top', ih);
+  const w = v('width', iw);
+  const h = v('height', ih) ?? fakeLayout(el).h;
+  return { l, t, r: l + w, b: t + h, w, h };
+}
+const overlaps = (a, b) => a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5;
+const LONG = '這是一段很長的中文譯文需要更多空間顯示';
+
+test('排版：小框長譯文 → 字級不小於 12px、框長大到放得下全文、譯文塊的 CSS 沒有 overflow:hidden；遮擋取樣照新的框', async () => {
+  const { env, img } = await laidOut([{ box: [100, 100, 160, 130], dir: 'h', src: 'x', dst: LONG }]);
+  const [b] = blocks(env);
+  assert.ok(Number.parseFloat(b.style.props['font-size']) >= 12, b.style.props['font-size']);
+  const r = boxOf(env, b);
+  assert.ok(r.w > 30 && r.h > 15, JSON.stringify(r));
+  assert.ok(r.w <= 220 && r.w <= 400 * 0.45 + 0.1, `寬度上限 min(220, 可見寬 45%)：${r.w}`);
+  assert.ok(r.h >= fakeLayout(b).h - 0.1, '框高至少是內容高（全文都在框裡）');
+  const css = host(env)._shadow.children[0].textContent;
+  const rule = /(^|\n)\.b\{[^}]*\}/.exec(css)[0];
+  assert.ok(!/overflow\s*:\s*(hidden|clip)/.test(rule), rule);
+  assert.match(rule, /padding:[2-4]px [2-4]px/);
+  assert.match(rule, /border-radius:[2-4]px/);
+  assert.ok(!b.classList.contains('off'));
+  // 取樣點在新框的水平中心（.in 左上角在視窗 100,100）：只蓋住新框中心那一帶 → 藏
+  const cx = 100 + (r.l + r.r) / 2;
+  const header = env.dom.document.createElement('div');
+  header.css = { backgroundColor: 'rgb(255, 255, 255)' };
+  env.dom.body.appendChild(header);
+  env.at = (px) => (Math.abs(px - cx) < 3 ? [header, img] : [img]);
+  frame(env);
+  assert.ok(b.classList.contains('off'), '新框中心被蓋住 → 藏');
+});
+
+test('排版：兩個相鄰小框都長大 → 不重疊（後處理的往下推）', async () => {
+  const { env } = await laidOut([
+    { box: [180, 100, 240, 130], dir: 'h', src: 'b', dst: LONG },
+    { box: [100, 100, 160, 130], dir: 'h', src: 'a', dst: LONG },
+  ]);
+  const [right, left] = blocks(env).map((el) => boxOf(env, el));
+  assert.ok(!overlaps(left, right), `${JSON.stringify(left)} ${JSON.stringify(right)}`);
+  assert.ok(Math.abs(left.t - 50) < 0.1, '左邊的（同一列先處理）留在原框上緣');
+  assert.ok(right.t >= left.b - 0.1, '右邊的被往下推');
+});
+
+test('排版：長大的框夾在圖片可見框內——左右不超出、超出下緣就往上移；X 的 cover 只看得到中間那段，也夾在看得到的範圍', async () => {
+  const { env } = await laidOut([
+    { box: [740, 100, 790, 130], dir: 'h', src: 'a', dst: LONG },
+    { box: [100, 580, 160, 598], dir: 'h', src: 'b', dst: LONG },
+    { box: [10, 300, 40, 320], dir: 'h', src: 'c', dst: LONG },
+  ]);
+  const [a, b, c] = blocks(env).map((el) => boxOf(env, el));
+  for (const r of [a, b, c]) assert.ok(r.l >= -0.1 && r.r <= 400.1 && r.t >= -0.1 && r.b <= 300.1, JSON.stringify(r));
+  assert.ok(b.b <= 300.1 && b.t < 290, '超出下緣 → 往上移');
+  // X：300×300 的格子 cover 800×600 → .in 在 -50px、寬 400；看得到的是 .in 的 50–350。跨在可見邊上的塊夾進來；
+  // 整塊在裁掉的部分的塊照原框（不拉進可見範圍蓋住別的字）
+  const x = await laidOut([
+    { box: [80, 200, 120, 230], dir: 'h', src: 'a', dst: LONG },
+    { box: [680, 200, 720, 230], dir: 'h', src: 'b', dst: LONG },
+    { box: [0, 400, 40, 430], dir: 'h', src: 'c', dst: LONG },
+  ], { x: true });
+  const [xl, xr] = blocks(x.env).map((el) => boxOf(x.env, el));
+  assert.ok(xl.l >= 49.9 && xr.r <= 350.1, `${JSON.stringify(xl)} ${JSON.stringify(xr)}`);
+  assert.ok(xl.w <= Math.ceil(300 * 0.45) + 0.1, '寬度上限用可見寬（300）的 45%');
+  const cut = blocks(x.env)[2];
+  assert.deepEqual([cut.style.props.left, cut.style.props.width, cut.style.props['z-index']], ['0%', '5%', undefined], '整塊被裁掉 → 照原框');
+});
+
+test('排版：直排放得進原框（12px 以上）照直排；放不下改橫排並長大', async () => {
+  const { env } = await laidOut([
+    { box: [600, 0, 680, 600], dir: 'v', src: '縦書き', dst: '直排譯文' },
+    { box: [600, 0, 620, 60], dir: 'v', src: '縦', dst: '直排放不下的長譯文' },
+  ]);
+  const [ok, no] = blocks(env);
+  assert.ok(ok.classList.contains('v'), '放得下 → 直排');
+  assert.equal(ok.style.props.width, '10%');
+  assert.ok(Number.parseFloat(ok.style.props['font-size']) >= 12);
+  assert.ok(!no.classList.contains('v'), '放不下 → 橫排');
+  assert.equal(no.style.props['font-size'], '12px');
+  const r = boxOf(env, no);
+  assert.ok(r.w > 10 && r.h >= fakeLayout(no).h - 0.1, JSON.stringify(r));
+});
+
+test('排版：原本放得下的大框行為不變（百分比框、不加 z-index、字級照估算）', async () => {
+  const { env } = await laidOut([{ box: [80, 60, 720, 200], dir: 'h', src: '看板', dst: 'Big shop sign' }]);
+  const [b] = blocks(env);
+  assert.deepEqual([b.style.props.left, b.style.props.top, b.style.props.width, b.style.props.height], ['10%', '10%', '80%', `${(140 / 600) * 100}%`]);
+  assert.equal(b.style.props['z-index'], undefined);
+  assert.equal(b.style.props['min-width'], undefined);
+  assert.ok(Number.parseFloat(b.style.props['font-size']) > 20, b.style.props['font-size']);
 });
