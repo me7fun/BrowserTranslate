@@ -214,7 +214,8 @@ test('預設 renderer：每次呼叫才解析直譯器路徑；setRendererForTes
 
 const VENV = ir.defaultInterpreterPath(process.env);
 const HAS_VENV = !!VENV && fs.existsSync(VENV);
-const real = () => ir.createRenderer({ command: VENV, args: ['-I', '-B', ir.SCRIPT_PATH] });
+const RENDER_SCRIPT = ir.SCRIPT_PATH;
+const real = () => ir.createRenderer({ command: VENV, args: ['-I', '-B', RENDER_SCRIPT] });
 const decode = (out) => Buffer.from(out.base64, 'base64');
 
 // 8 位元 RGBA（或 RGB）、非交錯 PNG → { width, height, px（每像素 4 位元組；RGB 的 alpha 補 255）}（只給測試比對用）
@@ -418,6 +419,215 @@ test('真 renderer（實機：標題左邊的殘字）：擦除區沿著字往�
     }
   }
   assert.equal(dark, 0, `原框右邊的原文沒擦乾淨（${dark} 個深色像素）`);
+});
+
+// ---- 實機 image-v3（同一張 Ado 圖）看到的問題的最小重現 ----
+
+async function renderFixture(name, blocks, extra = {}) {
+  const buf = FIX(name);
+  const hdr = parseImageHeader(buf);
+  const out = await real().render({ buffer: buf, mediaType: hdr.mediaType, width: hdr.width, height: hdr.height, targetLang: 'zh-TW', blocks, ...extra });
+  return { out, before: decodeRgbaPng(buf, { rgbOk: true }), after: decodeRgbaPng(decode(out), { rgbOk: true }) };
+}
+
+test('真 renderer（v3 實機 #1）：白底上的字緊貼一張深色照片、照片伸進框內幾 px → 照片像素完全保留（填色只蓋底色與筆畫）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, before, after } = await renderFixture('render-photo-in-box.png',
+    [{ box: [16, 44, 210, 72], dir: 'h', src: 'テスト説明文', dst: '測試說明' }]);
+  assert.equal(out.stats.solid, 1, JSON.stringify(out.stats));
+  assert.equal(sameRegion(before, after, [0, 0, 120, 48]), null, '照片（含伸進框裡的那 4 列）一個像素都不變');
+});
+
+test('真 renderer（v3 實機 #2）：譯文有主字型（微軟正黑）缺的字（♪）→ 改用別的字型畫，不出現豆腐方框', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const out = await real().render(req({ blocks: [{ box: [60, 692, 396, 728], dir: 'h', src: 'お問い合わせはこちら', dst: '耳朵好像會暖呼呼♪' }] }));
+  assert.equal(out.stats.missingGlyphs, 0, JSON.stringify(out.stats));
+  assert.ok(out.stats.glyphFallback >= 1, '♪ 用退回的字型畫');
+});
+
+test('真 renderer（v3 實機 #3）：框上方緊貼商品照片、第一行比框寬、框切到最後一行 → 沿著字擦乾淨（照片不擋）、往下擴，不截斷、不留殘字', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const SRC = '「Adoの歌ってみたツアー2027」Tシャツ\n¥4,400\nM / XL / XXL';
+  const { out } = await renderFixture('render-cut-lines.png', [{ box: [30, 10, 150, 46], dir: 'h', src: SRC,
+    dst: '「Ado試唱巡迴演唱會2027」T恤\n¥4,400\nM / XL / XXL' }]);
+  assert.equal(out.stats.truncated, 0, JSON.stringify(out.stats));
+  // 框外右邊（第一行伸出去的「ャツ」）不能留下深色殘字（譯文用短的，只畫在中間，右邊看得出有沒有擦乾淨）
+  const { after } = await renderFixture('render-cut-lines.png', [{ box: [30, 10, 150, 46], dir: 'h', src: SRC, dst: 'T恤\n¥4,400\nM' }]);
+  let dark = 0;
+  for (let y = 12; y < 26; y++) {
+    for (let x = 160; x < 200; x++) {
+      const k = (y * after.width + x) * 4;
+      if (after.px[k] + after.px[k + 1] + after.px[k + 2] < 450) dark += 1;
+    }
+  }
+  assert.equal(dark, 0, `框外右邊的原文沒擦乾淨（${dark} 個深色像素）`);
+});
+
+test('真 renderer（v3 實機 #4）：粗大的標誌字、框只包到一部分（沿著字擦不完）→ 這塊保留原圖，不畫出殘塊', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, before, after } = await renderFixture('render-logo.png',
+    [{ box: [8, 10, 120, 54], dir: 'h', src: 'ドキドキ秘密基地', dst: '心動秘密基地' }]);
+  assert.equal(out.stats.skipped, 1, JSON.stringify(out.stats));
+  assert.equal(sameRegion(before, after, [0, 0, 300, 64]), null);
+});
+
+// ---- Codex 審查（第 3 輪）----
+
+test('真 renderer（Codex R3 #1）：照片在上方伸進外擴範圍、下方被價格塊擋住、譯文長到要往上擴 → 不擴到照片上（照片像素完全保留）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const long = '這是一段很長很長的譯文，原來的框放不下，往下又被價格擋住。'.repeat(2);
+  const { out, before, after } = await renderFixture('render-photo-top.png', [
+    { box: [20, 26, 180, 48], dir: 'h', src: 'テスト文字の説明です', dst: long },   // 框上緣伸進照片 4px
+    { box: [76, 52, 124, 68], dir: 'h', src: '¥4,500', dst: '￥4,500' },
+  ]);
+  assert.equal(out.stats.overlap, 0, JSON.stringify(out.stats));
+  assert.equal(sameRegion(before, after, [10, 0, 190, 30]), null, '照片一個像素都不變（譯文沒有畫上去）');
+});
+
+test('真 renderer（Codex R3 #2）：完整框住的粗體標題旁邊有一條深色裝飾條（沒和標題連在一起）→ 不算標誌字，標題照常翻譯', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out } = await renderFixture('render-title-bar.png', [{ box: [4, 6, 138, 58], dir: 'h', src: '限定発売', dst: '限量發售' }]);
+  assert.equal(out.stats.skipped, 0, JSON.stringify(out.stats));
+  assert.equal(out.stats.solid, 1);
+});
+
+test('真 renderer（Codex R3 #3）：譯文全部是所有字型都沒有的字 → 保留原文（不擦）、記為跳過；部分缺字 → 用可見的替代符號「〓」畫出、stats 記部分渲染', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const BOX = [60, 692, 396, 728];   // 「お問い合わせはこちら」
+  const RARE = '\u{2A6D6}';           // 罕見漢字（擴充 B），系統字型都沒有
+  const none = await real().render(req({ blocks: [{ box: BOX, dir: 'h', src: 'お問い合わせはこちら', dst: RARE + RARE }] }));
+  assert.equal(none.stats.skipped, 1, JSON.stringify(none.stats));
+  assert.equal(sameRegion(decodeRgbaPng(SAMPLE), decodeRgbaPng(decode(none)), BOX), null, '原文原樣保留');
+  const part = await real().render(req({ blocks: [{ box: BOX, dir: 'h', src: 'お問い合わせはこちら', dst: `王${RARE}明` }] }));
+  assert.equal(part.stats.partial, 1, JSON.stringify(part.stats));
+  assert.equal(part.stats.missingGlyphs, 1);
+  assert.equal(part.stats.substitutedGlyphs, 0, '替代字的計數也經 image-render.js 帶出（白名單）');
+  assert.equal(part.stats.skipped, 0);
+});
+
+// ---- Codex 驗收（第 4 輪）----
+
+test('真 renderer（Codex R4 #2）：白底黑字、正上方淺灰照片伸進框內（字在照片旁邊）→ 初始擺放就避開照片，照片像素完全保留', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  // 譯文要兩行才放得下（會用滿整個框高）：沒避開的話第一行就畫在照片伸進框裡的那幾列上（下方價格塊不動，框不往下長）
+  const { out, before, after } = await renderFixture('render-gray-photo.png', [
+    { box: [20, 26, 180, 52], dir: 'h', src: 'テスト文字の説明です', dst: '這是測試用的文字說明，長度需要排成兩行才放得下' },
+    { box: [76, 52, 124, 68], dir: 'h', src: '¥4,500', dst: '￥4,500' },
+  ]);
+  assert.equal(out.stats.expanded, 0, `不靠往上下擴就放得下（測的是初始擺放）：${JSON.stringify(out.stats)}`);
+  assert.equal(sameRegion(before, after, [10, 0, 190, 30]), null, '淺灰照片一個像素都不變');
+});
+
+test('真 renderer（Codex R4 #2 緊貼）：淺灰照片的下緣緊貼第一行筆畫（0px 間隔、字沒疊在照片上）→ 照片仍是「字旁邊的物件」、不是裝飾：不在照片上寫字、也不 inpaint 照片', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, before, after } = await renderFixture('render-gray-photo-touch.png', [
+    { box: [20, 33, 180, 52], dir: 'h', src: 'テスト文字の説明です', dst: '這是測試用的文字說明，長度需要排成兩行才放得下' },
+    { box: [76, 52, 124, 68], dir: 'h', src: '¥4,500', dst: '￥4,500' },
+  ]);
+  assert.equal(out.stats.solid, 1, JSON.stringify(out.stats));
+  assert.equal(sameRegion(before, after, [10, 0, 190, 36]), null, '淺灰照片一個像素都不變');
+});
+
+test('真 renderer（Codex R4 #2 疊到 1px）：同上，但第一行筆畫的頂端疊到照片最下面一列、譯文長到要往上擴 → 照片仍不是裝飾：上面的照片像素完全保留', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const long = '這是一段很長很長的譯文，原來的框放不下，往下又被價格擋住。'.repeat(2);
+  const { out, before, after } = await renderFixture('render-gray-photo-overlap.png', [
+    { box: [20, 33, 180, 52], dir: 'h', src: 'テスト文字の説明です', dst: long },
+    { box: [76, 52, 124, 68], dir: 'h', src: '¥4,500', dst: '￥4,500' },
+  ]);
+  assert.equal(out.stats.solid, 1, JSON.stringify(out.stats));
+  assert.equal(sameRegion(before, after, [10, 0, 190, 36]), null, '筆畫疊到的那一列以上，淺灰照片一個像素都不變');
+});
+
+test('真 renderer（Codex R4 #1）：同上、下方被價格擋住、譯文長到要往上擴 → 往上擴不進淺灰照片（照片像素完全保留）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const long = '這是一段很長很長的譯文，原來的框放不下，往下又被價格擋住。'.repeat(2);
+  const { out, before, after } = await renderFixture('render-gray-photo.png', [
+    { box: [20, 26, 180, 48], dir: 'h', src: 'テスト文字の説明です', dst: long },
+    { box: [76, 52, 124, 68], dir: 'h', src: '¥4,500', dst: '￥4,500' },
+  ]);
+  assert.equal(out.stats.overlap, 0, JSON.stringify(out.stats));
+  assert.equal(sameRegion(before, after, [10, 0, 190, 30]), null, '淺灰照片一個像素都不變');
+});
+
+test('真 renderer（Codex R4 裝飾）：原文疊在中間色的背景裝飾（花瓣）上 → 裝飾保留、上面的原文筆畫擦乾淨（用裝飾的顏色補，不留殘字也不挖底色的洞）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  // 譯文只有一個字、畫在框中央；左邊原文疊在花瓣上的那一段（x 14–24，這幾列整段都在花瓣裡）要看得出有沒有擦乾淨
+  const { out, after } = await renderFixture('render-text-on-blob.png', [{ box: [8, 22, 180, 44], dir: 'h', src: 'テスト文字の説明です', dst: '測' }]);
+  assert.equal(out.stats.solid, 1, `單色底（不是徽章模式）：${JSON.stringify(out.stats)}`);
+  let dark = 0;
+  let blobLike = 0;
+  let total = 0;
+  for (let y = 26; y < 40; y++) {
+    for (let x = 14; x < 24; x++) {
+      const k = (y * after.width + x) * 4;
+      const [r, g, b] = [after.px[k], after.px[k + 1], after.px[k + 2]];
+      total += 1;
+      if (r + g + b < 360) dark += 1;   // 原文的深色筆畫（花瓣是 120,170,210＝500）
+      if (Math.abs(r - 120) + Math.abs(g - 170) + Math.abs(b - 210) <= 40) blobLike += 1;
+    }
+  }
+  assert.equal(dark, 0, `花瓣上的原文沒擦乾淨（${dark} 個深色像素）`);
+  assert.ok(blobLike / total > 0.9, `花瓣的顏色要保留（${blobLike}/${total}）`);
+});
+
+test('真 renderer（Codex R4 裝飾）：同一片花瓣上緊接著另一塊「原文＝譯文而跳過」的字 → 擦自己疊在花瓣上的筆畫（含 inpaint）後，別塊的字仍完整', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, before, after } = await renderFixture('render-blob-two.png', [
+    { box: [8, 22, 110, 39], dir: 'h', src: 'テスト文字の説明', dst: '測試' },
+    { box: [8, 40, 56, 56], dir: 'h', src: '¥4,500', dst: '￥4,500' },
+  ]);
+  assert.equal(out.stats.solid, 1, JSON.stringify(out.stats));
+  assert.equal(out.stats.skipped, 1, JSON.stringify(out.stats));
+  assert.equal(sameRegion(before, after, [8, 40, 56, 56]), null, '價格那塊一個像素都不變');
+});
+
+// ---- Codex 最後驗收 ----
+
+test('真 renderer（Codex 最後驗收 #2）：淺灰照片帶黑色細節（花紋）伸進 OCR 框上緣幾行 → 照片不是裝飾：不用擴的短譯文也不畫到照片上', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, before, after } = await renderFixture('render-gray-photo-dots.png', [
+    { box: [20, 22, 180, 52], dir: 'h', src: 'テスト文字の説明です', dst: '這是測試用的文字說明，長度需要排成兩行才放得下' },
+    { box: [76, 52, 124, 68], dir: 'h', src: '¥4,500', dst: '￥4,500' },
+  ]);
+  assert.equal(out.stats.solid, 1, JSON.stringify(out.stats));
+  assert.equal(out.stats.expanded, 0, `不靠擴就放得下（測的是初始擺放）：${JSON.stringify(out.stats)}`);
+  assert.equal(sameRegion(before, after, [10, 0, 190, 31]), null, '照片（含黑色花紋）一個像素都不變');
+});
+
+test('真 renderer（Codex 最後驗收 #1）：同上、譯文長到要往上擴、下方被價格擋住 → 往上擴不進帶黑色花紋的淺灰照片', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const long = '這是一段很長很長的譯文，原來的框放不下，往下又被價格擋住。'.repeat(2);
+  const { out, before, after } = await renderFixture('render-gray-photo-dots.png', [
+    { box: [20, 26, 180, 50], dir: 'h', src: 'テスト文字の説明です', dst: long },
+    { box: [76, 52, 124, 68], dir: 'h', src: '¥4,500', dst: '￥4,500' },
+  ]);
+  assert.equal(out.stats.solid, 1, JSON.stringify(out.stats));
+  assert.equal(sameRegion(before, after, [10, 0, 190, 31]), null, '照片（含黑色花紋）一個像素都不變');
+});
+
+test('真 renderer（Codex 最後驗收 #3）：一片花瓣橫跨兩塊，作用中那塊的擦除框蓋到下面跳過塊（價格）的筆畫頂端 → 跳過塊的字一個像素都不變', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, before, after } = await renderFixture('render-blob-two-close.png', [
+    { box: [8, 23, 110, 37], dir: 'h', src: 'テスト文字の説明', dst: '測試' },
+    { box: [8, 37, 56, 48], dir: 'h', src: '¥4,500', dst: '￥4,500' },
+  ]);
+  assert.equal(out.stats.solid, 1, JSON.stringify(out.stats));
+  assert.equal(out.stats.skipped, 1, JSON.stringify(out.stats));
+  assert.equal(sameRegion(before, after, [8, 37, 56, 48]), null, '價格那塊一個像素都不變');
+});
+
+test('真 renderer（Codex R4 裝飾的反例）：深色商品（像領帶尖端，帶和字色相近的花紋）從上方伸進框裡 → 不是裝飾：商品不被 inpaint、像素保留', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  // 框內有商品自己的深色花紋（和字色相近），但商品本身比字深：不是「原文疊在上面的淡色裝飾」
+  const { out, before, after } = await renderFixture('render-dark-item.png', [{ box: [20, 46, 180, 70], dir: 'h', src: 'テスト文字の説明です', dst: '這是測試用的文字' }]);
+  assert.equal(out.stats.solid, 1, JSON.stringify(out.stats));
+  assert.equal(sameRegion(before, after, [66, 0, 114, 46]), null, '框外的商品一個像素都不變');
+});
+
+test('真 renderer（Codex R4 #3）：譯文的字全部沒有字型、但有意義的替代字畫得出來（‥ → ..）→ 照常翻譯，不當成畫不出而跳過；替代與〓佔位分開記', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  // 系統字型其實都有 ‥：在真 renderer 的行程裡把 ‥ 的字形查詢改成「沒有」，模擬字型缺字，再跑完整的 render()
+  const code = [
+    'import sys, json, base64',
+    `sys.path.insert(0, ${JSON.stringify(path.dirname(RENDER_SCRIPT))})`,
+    `import importlib; R = importlib.import_module(${JSON.stringify(path.basename(RENDER_SCRIPT, '.py'))})`,
+    'orig = R.TextFont.font_for',
+    "R.TextFont.font_for = lambda self, ch: None if ch == '\\u2025' else orig(self, ch)",
+    'req = json.loads(sys.stdin.buffer.read().decode("utf-8"))',
+    'res = R.render(req)',
+    'print(json.dumps(res["stats"]))',
+  ].join('\n');
+  const input = JSON.stringify({ imageBase64: SAMPLE.toString('base64'), mediaType: 'image/png', width: SAMPLE_HDR.width, height: SAMPLE_HDR.height,
+    targetLang: 'zh-TW', blocks: [{ box: [60, 692, 396, 728], dir: 'h', src: 'お問い合わせはこちら', dst: '‥' }] });
+  const { execFileSync } = require('node:child_process');
+  const stats = JSON.parse(execFileSync(VENV, ['-I', '-B', '-c', code], { input, windowsHide: true }).toString('utf8').trim().split('\n').pop());
+  assert.equal(stats.skipped, 0, JSON.stringify(stats));
+  assert.equal(stats.substitutedGlyphs, 1);
+  assert.equal(stats.missingGlyphs, 0);
+  assert.equal(stats.partial, 0);
 });
 
 test('真 renderer：EXIF 旋轉的 JPEG、動圖 → IMAGE_UNSUPPORTED；寬高與實際不符 → IMAGE_RENDER_FAILED', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
