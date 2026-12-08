@@ -2154,3 +2154,108 @@ test('0.9.5 審查 #1：交件還在等時網站用 pushState 換頁，交件回
   assert.deepEqual(cancelReqs(env).map((c) => c.body), [{ id: SID }]);
   assert.equal(pollReqs(env).length, 0);
 });
+
+// ---- 網頁翻譯「僅顯示譯文」原地換字之後的反白（plans/imt-lite-web-redesign.md 核心 5、修訂 5）----
+function inplaceSelPage(h, dom) {
+  dom.html.setAttribute('lang', 'ja');
+  dom.body.appendChild(h('main', {},
+    h('p', { id: 'q1' }, '今日は', h('a', { href: '/x', id: 'qa' }, 'いい天気'), 'ですね。'),
+    h('p', { id: 'q2' }, '明日も晴れるでしょう。'),
+    h('p', { id: 'q4' }, h('code', {}, 'npm install')),
+  ));
+}
+
+// 整頁翻譯（僅顯示譯文）跑完：帶標記的段落每對標記內加「譯:」
+async function translateInPlace(env) {
+  const ball = env.dom.document.getElementById('imt-lite-ball');
+  const ballEl = ball._shadow.children.find((c) => c.classList.contains('ball'));
+  dispatch(env, ballEl, 'click');
+  const pnl = ball._shadow.children.find((c) => c.classList.contains('panel'));
+  dispatch(env, [...pnl.descendants()].find((c) => c.classList.contains('main')), 'click');
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS({ general: { displayMode: 'translation' } }));
+  await settle(env);
+  for (let i = 0; i < 20; i++) {
+    for (const t of env.requests.filter((x) => /\/translate\/webpage\/(?:submit|poll)$/.test(x.path) && !x.replied && !x.aborted)) {
+      reply(t, 404, { error: { code: 'NOT_FOUND', message: 'x' } });
+    }
+    for (const w of live(env, '/translate/webpage')) {
+      reply(w, 200, { items: w.body.items.map((it) => ({
+        id: it.id,
+        text: it.marks ? it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, s) => `⟦${n}⟧譯:${s}⟦/${n}⟧`) : `譯:${it.text}`,
+      })) });
+    }
+    await settle(env);
+  }
+}
+
+// 自訂選取範圍（起點、終點都可給元素或文字節點＋位移）
+function pickRange(env, sc, so, ec, eo) {
+  const up = (n) => { const a = []; for (let x = n; x; x = x.parentNode) a.push(x); return a; };
+  const ua = up(sc);
+  const common = up(ec).find((x) => ua.includes(x));
+  const box = env.dom.document.querySelector('main');
+  // 畫面上的字（和真瀏覽器的 Selection.toString 一樣讀目前的 nodeValue）
+  const texts = [];
+  const walk = (n) => { if (n.nodeType === 3) texts.push(n); else n.childNodes.forEach(walk); };
+  walk(common);
+  const shown = texts.map((t) => t.nodeValue).join('');
+  dispatch(env, sc.nodeType === 3 ? sc.parentNode : sc, 'pointerdown');
+  env.sel = {
+    isCollapsed: false,
+    rangeCount: 1,
+    toString: () => (sc === ec && sc.nodeType === 3 ? sc.nodeValue.slice(so, eo) : shown),
+    getRangeAt: () => ({
+      startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo, commonAncestorContainer: common,
+      getBoundingClientRect: () => box.getBoundingClientRect(), getClientRects: () => [box.getBoundingClientRect()],
+    }),
+  };
+  fireDoc(env, 'selectionchange');
+  dispatch(env, sc.nodeType === 3 ? sc.parentNode : sc, 'mouseup');
+}
+
+async function sendPicked(env) {
+  clickIcon(env);
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  return lastLive(env, SEL_PATH);
+}
+
+test('原地換字後反白：選取整個涵蓋換過字的節點 → 送原文（上下文也是原文）；跨換過字與沒換字的節點 → 換過的用原文、沒換的照畫面上的字', async () => {
+  const env = makeEnv({ gmStore: paired(), page: inplaceSelPage });
+  await translateInPlace(env);
+  const q1 = byId(env, 'q1');
+  assert.deepEqual(q1.childNodes.map((n) => (n.nodeType === 3 ? n.nodeValue : n.textContent)), ['譯:今日は', '譯:いい天気', '譯:ですね。'], '前提：原地換字');
+  pickRange(env, q1, 0, q1, 3);
+  const r = await sendPicked(env);
+  assert.ok(r, '送出了');
+  assert.equal(r.body.text, '今日はいい天気ですね。', '整個選到的換過字節點用原文');
+  assert.ok(!/譯:/.test(r.body.context || ''), `上下文也是原文：${r.body.context}`);
+  closeSel(env);
+  // 跨段：換過字的段落＋沒換字的程式碼
+  const q2t = byId(env, 'q2').childNodes[0];
+  const code = byId(env, 'q4').childNodes[0].childNodes[0];
+  assert.equal(code.nodeValue, 'npm install', '前提：程式碼沒翻');
+  pickRange(env, q2t, 0, code, code.nodeValue.length);
+  const r2 = await sendPicked(env);
+  assert.equal(r2.body.text, '明日も晴れるでしょう。\nnpm install');
+  assert.deepEqual(env.by('sel-error'), []);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('原地換字後反白：只選到換過字節點的一部分 → 用畫面上實際選到的字（不做原文對位），上下文那個節點也照畫面上的字', async () => {
+  const env = makeEnv({ gmStore: paired(), page: inplaceSelPage });
+  await translateInPlace(env);
+  const q2t = byId(env, 'q2').childNodes[0];
+  assert.equal(q2t.nodeValue, '譯:明日も晴れるでしょう。');
+  pickRange(env, q2t, 0, q2t, 4);
+  const r = await sendPicked(env);
+  assert.equal(r.body.text, '譯:明日');
+  if (r.body.context) assert.ok(r.body.context.includes('譯:明日も晴れる'), r.body.context);
+});
+
+function closeSel(env) {
+  env.sel = COLLAPSED;
+  fireDoc(env, 'selectionchange');
+  dispatch(env, env.dom.document.body, 'keydown', { key: 'Escape' });
+  fireWin(env, 'keydown', { key: 'Escape' });
+}

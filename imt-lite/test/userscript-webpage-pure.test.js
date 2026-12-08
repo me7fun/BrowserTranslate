@@ -930,3 +930,42 @@ test('0.9.4 MESSAGES：面板的新鍵三語都有；快速設定的路徑常數
   }
   assert.equal(us.QUICK_SETTINGS_PATH, '/api/settings/quick');
 });
+
+// ---- 僅譯文模式原地換字的行內標記（plans/imt-lite-web-redesign.md 修訂 2、3）----
+const MKP = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
+
+test('webMarkEncode：每個文字節點一對標記（依 tmpl 的空白接）、只有一個節點送純文字；原文的 ⟦⟧ 跳脫成 〚〛，同段也有 〚〛 → null', () => {
+  assert.equal(typeof us.webMarkEncode, 'function');
+  assert.deepEqual(us.webMarkEncode([0, ' ', 1, 2, ' ', ' '], ['Click', 'here', 'now']), { text: `${MKP(1, 'Click')} ${MKP(2, 'here')}${MKP(3, 'now')}`, marks: 3, esc: false });
+  assert.deepEqual(us.webMarkEncode([' ', 0, ' '], ['Only']), { text: 'Only', marks: 0, esc: false });
+  assert.deepEqual(us.webMarkEncode([0, ' ', 1], ['a ⟦b⟧', 'c']), { text: `${MKP(1, 'a 〚b〛')} ${MKP(2, 'c')}`, marks: 2, esc: true });
+  assert.equal(us.webMarkEncode([0, 1], ['⟦x', '〚y']), null);
+});
+
+test('webMarkDecode：依 1..n 成對、依序才合格；標記外的字併進前一段；原本有字母的段變空、殘留符號、巢狀、重排 → null；esc 時換回 ⟦⟧', () => {
+  const src = ['Click', 'here', '→'];
+  assert.deepEqual(us.webMarkDecode(`${MKP(1, '點擊')}${MKP(2, '這裡')}${MKP(3, '→')}`, src, false), ['點擊', '這裡', '→']);
+  assert.deepEqual(us.webMarkDecode(`「${MKP(1, '點擊')}」${MKP(2, '這裡')}${MKP(3, '')}。`, src, false), ['「點擊」', '這裡', '。'], '標點併進前一段；只有符號的段可以變空');
+  assert.equal(us.webMarkDecode(`${MKP(1, '點擊這裡')}${MKP(2, '')}${MKP(3, '→')}`, src, false), null, '有字的段變空');
+  assert.equal(us.webMarkDecode(`${MKP(2, '這裡')}${MKP(1, '點擊')}${MKP(3, '→')}`, src, false), null, '重排');
+  assert.equal(us.webMarkDecode('點擊這裡→', src, false), null, '標記全丟');
+  assert.equal(us.webMarkDecode(`${MKP(1, '點⟦擊')}${MKP(2, '這裡')}${MKP(3, '→')}`, src, false), null);
+  assert.equal(us.webMarkDecode(`⟦1⟧a⟦2⟧b⟦/2⟧⟦/1⟧${MKP(3, 'c')}`, src, false), null, '巢狀');
+  assert.deepEqual(us.webMarkDecode(`${MKP(1, '用 〚x〛')}${MKP(2, '語法')}`, ['Use ⟦x⟧', 'syntax'], true), ['用 ⟦x⟧', '語法']);
+  assert.deepEqual(us.webMarkDecode('  純文字  ', ['Plain'], false), ['純文字'], '一個節點：整段就是那一段');
+  assert.equal(us.webMarkDecode('   ', ['Plain'], false), null);
+});
+
+test('webMarkJoin：各段譯文依 tmpl 的空白接回一整段（雙語、切換顯示方式用）', () => {
+  assert.equal(us.webMarkJoin([0, ' ', 1, 2, ' '], ['點擊', '這裡', '繼續']), '點擊 這裡繼續');
+  assert.equal(us.webMarkJoin([' ', 0, ' '], ['只有一段']), '只有一段');
+});
+
+test('planWebBatches：n（一段實際送幾筆，逐節點退路用）算進每批筆數；單段超過每批筆數上限自成一批', () => {
+  const p = us.planWebBatches([
+    { id: 'a', chars: 10, n: 8 }, { id: 'b', chars: 10, n: 8 }, { id: 'c', chars: 10, n: 8 }, { id: 'd', chars: 10, n: 30 }, { id: 'e', chars: 10 },
+  ]);
+  assert.deepEqual(p.batches.map((b) => b.ids), [['a', 'b'], ['c'], ['d'], ['e']]);
+  const q = us.planWebBatches([{ id: 'x', chars: 5 }, { id: 'y', chars: 5 }], { maxItems: 2 });
+  assert.deepEqual(q.batches.map((b) => b.ids), [['x', 'y']], '沒給 n 照舊一段算一筆');
+});

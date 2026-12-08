@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<!--
+  imt-lite 網頁翻譯「僅顯示譯文」原地換字：內容類型測試頁 1／3（靜態版面）——plans/imt-lite-web-redesign.md
+  開法：node <scratchpad>/redesign/serve-web-types.js（只綁 127.0.0.1），在 Edge 開它印出的 http://127.0.0.1:<埠>/static-types.html
+        （不要用 /settings 開頭的路徑：腳本會把那當成設定頁）
+  設定：顯示方式「僅顯示譯文」、翻譯範圍「網頁全部區域」、目標繁體中文；看完再切「雙語」看一次（雙語只看沒有退步）。
+  通過條件（截圖逐區看：頁首導覽、正文、按鈕列、簡介、商品卡、橫幅、頁尾）：
+    1. 畫面上看不到英文原文（例外見下）；沒有多出來的一行譯文、沒有被藏掉後留下的空白或擠壓。
+    2. 各區塊的框大小和翻譯前相比只因字數不同而變（導覽列仍是一列、商品卡仍是格狀、按鈕沒有被壓扁或撐爆）。
+    3. 圖示都還在：導覽的 svg、「Contact us」前面的圓點、「Order now」底下滑過的底線（::after）、箭頭字型圖示。
+    4. 「Read more about this film」簡介：仍只顯示 3 行（line-clamp 有效），譯文沒有跑到框外；「More」仍在框裡、點得到。
+    5. 橫幅（綠底圖片上的白字）：譯文是白字、看得清楚。
+    6. 讀屏專用文字（看不到的「Skip to content」「Close dialog」）：不出現在畫面上。
+    行為（看頁面最下方「Events」紀錄；用瀏覽器實際點）：
+    7. 點導覽連結、按鈕、「More」：紀錄各多一行（點擊事件照常；連結不會跳頁）。
+    8. 按「Subscribe now」：紀錄出現「form submit」。
+    9. 「顯示原文」後所有文字和翻譯前一字不差（DevTools 可比對 document.body.innerText）。
+  例外（不算失敗）：
+    - 「Send message」（input type=submit）保持英文。
+    - 讀屏專用文字保持英文（本來就看不到）。
+    - 程式碼「npm install imt-lite」保持原樣。
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>web-types: static</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0; color: #222; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  header { background: #123; color: #fff; padding: 8px 24px; }
+  header nav { display: flex; gap: 18px; align-items: center; }
+  header nav a { color: #fff; text-decoration: none; display: flex; align-items: center; gap: 6px; }
+  header nav svg { width: 14px; height: 14px; }
+  main { max-width: 860px; margin: 0 auto; padding: 16px 24px; }
+  .btnrow a, .btnrow button { margin: 4px; }
+  .hdt-btn { display: inline-block; position: relative; padding: 6px 18px; border: 1px solid #333; color: #333; text-decoration: none; }
+  .hdt-btn::after { content: ""; position: absolute; left: 0; bottom: 0; width: 100%; height: 2px; background: #e33; transform: scaleX(0); transition: transform .2s; }
+  .hdt-btn:hover::after { transform: scaleX(1); }
+  .dot::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #2a7; margin-right: 6px; }
+  .arrow::after { content: "\2192"; margin-left: 4px; }
+  .syn { border: 1px solid #ccc; padding: 8px; max-width: 420px; cursor: pointer; }
+  .syn .txt { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; list-style: none; padding: 0; }
+  .grid li { border: 1px solid #ddd; padding: 8px; }
+  .grid .ph { height: 60px; background: linear-gradient(135deg, #cde, #9ab); }
+  .grid .name { font-weight: 600; margin: 6px 0 2px; }
+  .grid .price { color: #c22; margin: 0; }
+  .hero { position: relative; height: 140px; margin: 16px 0; overflow: hidden; }
+  .hero img { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .hero p { position: relative; color: #fff; font-size: 22px; font-weight: 700; padding: 40px 24px; margin: 0; }
+  footer { background: #eee; padding: 12px 24px; }
+  footer .links { display: flex; gap: 14px; }
+  #log { margin-top: 18px; padding: 8px; background: #f4f4f4; font: 12px/1.4 monospace; min-height: 60px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <a class="sr-only" href="#main">Skip to content</a>
+  <nav>
+    <a href="#men" class="lnk"><svg viewBox="0 0 16 16"><rect width="16" height="16" rx="3" fill="#fc0"/></svg>Men's shoes</a>
+    <a href="#women" class="lnk">Women's shoes</a>
+    <a href="#socks" class="lnk">Socks and apparel</a>
+    <a href="#sale" class="lnk">Sale items</a>
+  </nav>
+</header>
+<main id="main">
+  <h1>Spring collection is here</h1>
+  <p>Our new running shoes are made with <a href="#wool" class="lnk">merino wool</a> and recycled materials, and they are <strong>lighter than ever</strong>.</p>
+  <p>Install the helper with <code>npm install imt-lite</code> before you start.</p>
+
+  <div class="btnrow">
+    <a href="#buy" class="hdt-btn lnk">Order now</a>
+    <a href="#contact" class="dot lnk">Contact us</a>
+    <a href="#all" class="arrow lnk">See all products</a>
+    <button type="button" id="b1">Add to cart</button>
+    <button type="button" id="b2"><svg viewBox="0 0 16 16" width="14" height="14"><circle cx="8" cy="8" r="6" fill="#e33"/></svg> Save for later</button>
+    <button type="button" id="dlg"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 3l10 10M13 3L3 13" stroke="#333"/></svg><span class="sr-only">Close dialog</span></button>
+  </div>
+
+  <div class="syn" tabindex="0" role="button" id="syn">
+    <div class="txt">Read more about this film: a young engineer leaves her small town to build a bridge across a wide river, and on the way she meets a stubborn old ferryman who has crossed the water every day for forty years and refuses to believe a bridge will ever stand.</div>
+    <span class="more" id="more">More</span>
+  </div>
+
+  <ul class="grid">
+    <li><div class="ph"></div><p class="name">Wool Runner</p><p class="price">Free shipping included</p></li>
+    <li><div class="ph"></div><p class="name">Tree Dasher</p><p class="price">Only a few left</p></li>
+    <li><div class="ph"></div><p class="name">Trail Walker</p><p class="price">Back in stock soon</p></li>
+  </ul>
+
+  <div class="hero">
+    <img alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Crect width='10' height='10' fill='%23175'/%3E%3C/svg%3E">
+    <p>Members get early access to the summer sale</p>
+  </div>
+
+  <form id="f" action="#">
+    <p>Join our newsletter today</p>
+    <button type="submit" id="b3">Subscribe now</button>
+    <input type="submit" id="in" value="Send message">
+  </form>
+  <div><strong>Events</strong><div id="log"></div></div>
+</main>
+<footer>
+  <div class="links"><a href="#privacy" class="lnk">Privacy policy</a><a href="#terms" class="lnk">Terms of use</a><a href="#help" class="lnk">Help center</a></div>
+</footer>
+<script>
+  var log = document.getElementById('log');
+  function add(s) { log.textContent += s + '\n'; }
+  document.querySelectorAll('a.lnk').forEach(function (a) { a.addEventListener('click', function (e) { e.preventDefault(); add('link click ' + a.getAttribute('href')); }); });
+  document.querySelectorAll('button').forEach(function (b) { b.addEventListener('click', function () { add('button click ' + b.id); }); });
+  document.getElementById('more').addEventListener('click', function (e) { e.stopPropagation(); add('more click'); });
+  document.getElementById('f').addEventListener('submit', function (e) { e.preventDefault(); add('form submit'); });
+</script>
+</body>
+</html>

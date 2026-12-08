@@ -24,6 +24,17 @@ const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossar
 const TASK = 'webpage';
 const PROMPT_VERSION = 'webpage-v1';
 const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
+// 行內標記（僅譯文模式原地換字用，plans/imt-lite-web-redesign.md 修訂 2、3）：段落帶 marks＝n 時，text 是
+// ⟦1⟧…⟦/1⟧ ⟦2⟧…⟦/2⟧ … 共 n 對（每個文字節點一對）。這一批有帶標記的段落時，系統提示後面接上標記規則；
+// 帶標記的段落快取鍵多一個 markup（不帶的段落鍵逐字不變，提示詞也和以前一樣）。
+// 模型輸出的標記不合格（數量、順序、巢狀、殘留符號、原本有字的段變空）→ 那段回 fallback:true（不寫快取），
+// 由腳本改成逐個文字節點各自翻譯；不讓整批失敗。
+const MARKUP_VERSION = 'webpage-markers-v1';
+const MARKUP_FILE = path.join(__dirname, 'prompts', `${MARKUP_VERSION}.md`);
+const MAX_MARKS = 60;
+const MARK_TOKEN_RE = /⟦(\/?)(\d{1,3})⟧/g;
+const MARK_CHAR_RE = /[⟦⟧]/;
+const LETTER_RE = /\p{L}/u;
 const MAX_ITEMS = 60;
 const MAX_ITEM_CHARS = 4000;
 const MAX_TOTAL_CHARS = 20000;
@@ -41,6 +52,69 @@ function loadSystemPrompt() {
   if (systemPromptCache === null) systemPromptCache = fs.readFileSync(PROMPT_FILE, 'utf8');
   return systemPromptCache;
 }
+
+let markupPromptCache = null;
+function loadMarkupPrompt() {
+  if (markupPromptCache === null) markupPromptCache = fs.readFileSync(MARKUP_FILE, 'utf8');
+  return markupPromptCache;
+}
+
+// 帶標記的文字 → n 段（每對標記內的字，去頭尾空白）；不合格回 null。
+// 標記要依 1..n 成對、依序、不巢狀；標記以外不得殘留 ⟦／⟧。標記之間的非空白文字：strict 時不合格（送來的段落），
+// 否則併進前一段（第一對之前的併進第一段；模型常把標點放在標記外）。規則與腳本的 webMarkDecode 相同
+function splitMarked(text, n, strict) {
+  const s = String(text);
+  if (!Number.isInteger(n) || n < 1) return null;
+  const segs = [];
+  let pos = 0;
+  let expect = 1;
+  let open = false;
+  let lead = '';
+  const re = new RegExp(MARK_TOKEN_RE.source, 'g');
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    const between = s.slice(pos, m.index);
+    if (MARK_CHAR_RE.test(between)) return null;
+    const num = Number(m[2]);
+    if (num !== expect) return null;
+    if (m[1] !== '/') {
+      if (open) return null;
+      if (between.trim()) {
+        if (strict) return null;
+        if (segs.length) segs[segs.length - 1] += between;
+        else lead += between;
+      }
+      segs.push('');
+      open = true;
+    } else {
+      if (!open) return null;
+      segs[segs.length - 1] += between;
+      open = false;
+      expect += 1;
+    }
+    pos = m.index + m[0].length;
+  }
+  if (open || expect !== n + 1) return null;
+  const tail = s.slice(pos);
+  if (MARK_CHAR_RE.test(tail)) return null;
+  if (tail.trim()) {
+    if (strict) return null;
+    segs[n - 1] += tail;
+  }
+  if (lead) segs[0] = lead + segs[0];
+  return segs.map((x) => x.trim());
+}
+
+// 模型的輸出對得上送出的標記：段數、順序都對，原本有字母的段沒有變空
+function marksOk(src, out, n) {
+  const a = splitMarked(src, n, true);
+  const b = splitMarked(out, n, false);
+  if (!a || !b) return false;
+  return b.every((seg, i) => seg !== '' || !LETTER_RE.test(a[i]));
+}
+
+// 一段在這一批裡的身分：不帶標記 'P'＋原文、帶標記 'M'＋標記數＋原文（兩種永遠不相撞，去重與共用工作都用它）
+const uidOf = (it) => (it.marks ? `M${it.marks}:${it.text}` : `P${it.text}`);
 
 const badRequest = (message) => new HttpError(400, 'INVALID_REQUEST', message);
 const tooLarge = (message) => new HttpError(413, 'PAYLOAD_TOO_LARGE', message);
@@ -66,7 +140,12 @@ function validateWebpageRequest(body) {
     if (seen.has(key)) throw badRequest(`items[${i}].id 與前面重複`);
     seen.add(key);
     totalChars += text.length;
-    return { id, text };
+    if (it.marks === undefined) return { id, text };
+    const { marks } = it;
+    if (!Number.isInteger(marks) || marks < 2 || marks > MAX_MARKS) throw badRequest(`items[${i}].marks 必須是 2 到 ${MAX_MARKS} 的整數`);
+    const segs = splitMarked(text, marks, true);
+    if (!segs || segs.some((s) => s === '')) throw badRequest(`items[${i}].text 的行內標記與 marks 不符`);
+    return { id, text, marks };
   });
   if (totalChars > MAX_TOTAL_CHARS) throw tooLarge(`段落總字數超過 ${MAX_TOTAL_CHARS} 字元上限`);
   const targetLang = normalizeTargetLang(body.targetLang);
@@ -80,8 +159,9 @@ const isBlank = (text) => text.trim() === '';
 // thinking 關著（預設）時不放鍵（undefined 會被 stableStringify 略過），鍵與加開關之前逐字相同；
 // 開著才多一個 thinking:true。共用工作的鍵由段落鍵組成，所以開與關的進行中工作也不共用。
 // plamoGlossary：PLaMo（model 'plamo'）才有的詞彙表指紋；Claude 路徑不傳（undefined → 鍵逐字不變）
-function paragraphKey({ model, targetLang, text, thinking = false, plamoGlossary }) {
-  const input = { targetLang, text, thinking: thinking === true ? true : undefined, plamoGlossary };
+// marks：帶標記的段落才有（鍵多一個 markup＝標記規則的版本）；不帶的段落鍵逐字不變
+function paragraphKey({ model, targetLang, text, thinking = false, plamoGlossary, marks }) {
+  const input = { targetLang, text, thinking: thinking === true ? true : undefined, plamoGlossary, markup: marks ? MARKUP_VERSION : undefined };
   return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input });
 }
 
@@ -171,7 +251,8 @@ function formatJsonDiag(err) {
 
 // 讀一段的快取：讀不到（例如檔案被鎖住）當作沒有快取，只記錯誤代碼。回傳譯文字串或 null。
 // 譯文是空白（空字串或只有空白）也當作沒有快取，重新翻譯（呼叫端只對非空白原文查快取）。
-async function readCachedText(cache, key, log) {
+// entry（帶標記的段落）：快取裡的譯文標記對不上也當作沒有快取
+async function readCachedText(cache, key, log, entry) {
   let hit = null;
   try {
     hit = await cache.get(key);
@@ -179,7 +260,33 @@ async function readCachedText(cache, key, log) {
     log.warn(`[imt-lite] ${ts()} 警告：讀取網頁翻譯快取失敗，當作沒有快取（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
     return null;
   }
-  return hit && hit.data && typeof hit.data.text === 'string' && !isBlank(hit.data.text) ? hit.data.text : null;
+  const text = hit && hit.data && typeof hit.data.text === 'string' && !isBlank(hit.data.text) ? hit.data.text : null;
+  if (text !== null && entry && entry.marks && !marksOk(entry.text, text, entry.marks)) return null;
+  return text;
+}
+
+// 批內去重：不是空白的段落依第一次出現的順序，同一段（uidOf）只留一份 → { uids, entries: Map<uid, { text, marks }> }
+function dedupeItems(items) {
+  const uids = [];
+  const entries = new Map();
+  for (const it of items) {
+    if (isBlank(it.text)) continue;
+    const uid = uidOf(it);
+    if (entries.has(uid)) continue;
+    entries.set(uid, { text: it.text, marks: it.marks });
+    uids.push(uid);
+  }
+  return { uids, entries };
+}
+
+// 依原順序拼回：空白段原樣、標記不合格（failed）的段回原文＋fallback:true
+function assembleItems(items, translations, failed) {
+  return items.map((it) => {
+    if (isBlank(it.text)) return { id: it.id, text: it.text };
+    const uid = uidOf(it);
+    if (failed && failed.has(uid)) return { id: it.id, text: it.text, fallback: true };
+    return { id: it.id, text: translations.get(uid) };
+  });
 }
 
 // 同組未命中段落的進行中工作表：作用域是佇列（每個伺服器實例、每個測試各自一份），模組私有。
@@ -210,12 +317,12 @@ function demoteEntry(entry) {
 
 // 一個共用工作只跑一次：再查一次快取（關掉「前一份工作剛寫完快取、這份才登記」的空窗）→
 //（還有沒命中且還有人在等）排隊呼叫 claude → 逐段寫快取 → 結算。
-// 結果形狀 { translations: Map<原文, 譯文>, cached, retried, durationMs }；history 只記一筆。
+// 結果形狀 { translations: Map<uid, 譯文>, failed: Set<uid>（標記不合格）, cached, retried, durationMs }；history 只記一筆。
 // 結算給等待者的錯誤一律是 publicError。整段不丟出、不留未處理的拒絕。
 async function runSharedJob(entry, ctx) {
-  const { missTexts, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, inflight } = ctx;
+  const { missUids, entries, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, inflight } = ctx;
   const t0 = Date.now();
-  const count = missTexts.length;
+  const count = missUids.length;
   let recorded = false;
   const record = (row) => {
     if (recorded) return;
@@ -224,9 +331,10 @@ async function runSharedJob(entry, ctx) {
   };
   try {
     const translations = new Map();
-    const reread = await Promise.all(missTexts.map((t) => readCachedText(cache, keys.get(t), log)));
-    reread.forEach((v, i) => { if (v !== null) translations.set(missTexts[i], v); });
-    const todo = missTexts.filter((t) => !translations.has(t));
+    const failed = new Set();
+    const reread = await Promise.all(missUids.map((u) => readCachedText(cache, keys.get(u), log, entries.get(u))));
+    reread.forEach((v, i) => { if (v !== null) translations.set(missUids[i], v); });
+    const todo = missUids.filter((u) => !translations.has(u));
     // 「還有沒有人在等」與「收掉 entry」在同一個同步區段
     if (entry.waiters.size === 0) {
       settleEntry(inflight, entry, true, null); // 全部在讀快取期間取消了：不進佇列、不記紀錄
@@ -236,7 +344,7 @@ async function runSharedJob(entry, ctx) {
       const durationMs = Date.now() - t0;
       log.info(`[imt-lite] ${ts()} 翻譯命中快取 task=${TASK} model=${model} items=${count} cached=true`);
       record({ durationMs, cached: true, retried: false, ok: true });
-      settleEntry(inflight, entry, true, { translations, cached: true, retried: false, durationMs });
+      settleEntry(inflight, entry, true, { translations, failed, cached: true, retried: false, durationMs });
       return;
     }
 
@@ -248,7 +356,8 @@ async function runSharedJob(entry, ctx) {
       try {
         // 排隊期間自檢結果可能已改變：啟動 claude 前再確認一次
         if (ensureIsolation) await ensureIsolation();
-        const promptItems = todo.map((text, i) => ({ id: `p${i}`, text }));
+        const promptItems = todo.map((u, i) => ({ id: `p${i}`, text: entries.get(u).text }));
+        const marked = todo.some((u) => entries.get(u).marks);
         const runOpts = {
           ...claudeOptions,
           prompt: buildWebpagePrompt({ targetLang, items: promptItems }),
@@ -256,7 +365,8 @@ async function runSharedJob(entry, ctx) {
           timeoutMs,
           config: store.get(), // 只用來解析 claude 啟動方式
           validate: makeWebpageValidator(promptItems),
-          systemPrompt: loadSystemPrompt(),
+          // 有帶標記的段落才接上標記規則（只有不帶標記的批次，提示詞和以前逐字相同）
+          systemPrompt: marked ? `${loadSystemPrompt()}\n${loadMarkupPrompt()}` : loadSystemPrompt(),
           // 刻意不傳 jsonSchema（不加 --json-schema）：帶了 CLI 內部每次多跑一輪；格式由系統提示要求、makeWebpageValidator 自驗
         };
         // 預設關掉延伸思考：關著一批 20 段約 10 秒；開著實測一批 20 段 119–127 秒（期限另見 THINKING_MIN_TIMEOUT_MS）。
@@ -264,17 +374,22 @@ async function runSharedJob(entry, ctx) {
         if (!thinking) runOpts.env = { ...claudeOptions.env, ...THINKING_OFF_ENV };
         const res = await runClaude(runOpts);
         const durationMs = Date.now() - start;
-        res.data.items.forEach((it, i) => translations.set(todo[i], it.text));
-        await Promise.all(todo.map(async (text) => {
+        res.data.items.forEach((it, i) => {
+          const e = entries.get(todo[i]);
+          // 標記對不上：這段不寫快取、回 fallback（腳本改逐節點翻）
+          if (e.marks && !marksOk(e.text, it.text, e.marks)) failed.add(todo[i]);
+          else translations.set(todo[i], it.text);
+        });
+        await Promise.all(todo.filter((u) => !failed.has(u)).map(async (u) => {
           try {
-            await cache.set(keys.get(text), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: translations.get(text) } });
+            await cache.set(keys.get(u), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: translations.get(u) } });
           } catch (e) {
             log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
           }
         }));
-        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
+        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${durationMs} result=ok retried=${res.retried}${failed.size ? ` markFail=${failed.size}` : ''}${formatUsage(res.rawEnvelope)}`);
         record({ durationMs, cached: false, retried: res.retried, ok: true });
-        return { translations, cached: false, retried: res.retried, durationMs };
+        return { translations, failed, cached: false, retried: res.retried, durationMs };
       } catch (err) {
         const pub = publicError(err, log);
         log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${Date.now() - start} result=${pub.code} retried=${pub.retried}${pub.code === 'INVALID_MODEL_JSON' ? formatJsonDiag(err) : ''}`);
@@ -330,20 +445,14 @@ function translateWebpage(body, deps, opts = {}) {
   const { targetLang } = req;
   const count = req.items.length;
 
-  // 批內去重：不是空白的段落依第一次出現的順序，同文字只留一份
-  const texts = [];
-  const seenText = new Set();
-  for (const it of req.items) {
-    if (isBlank(it.text) || seenText.has(it.text)) continue;
-    seenText.add(it.text);
-    texts.push(it.text);
-  }
+  // 批內去重：不是空白的段落依第一次出現的順序，同一段（同原文、同樣帶或不帶標記）只留一份
+  const { uids: texts, entries } = dedupeItems(req.items);
   if (texts.length === 0) {
     const items = req.items.map((it) => ({ id: it.id, text: it.text }));
     return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
 
-  const keys = new Map(texts.map((text) => [text, paragraphKey({ model, targetLang, text, thinking })]));
+  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang, text: entries.get(u).text, thinking, marks: entries.get(u).marks })]));
   const inflight = getInflightMap(queue);
 
   let cancelled = false;
@@ -363,9 +472,10 @@ function translateWebpage(body, deps, opts = {}) {
       if (cancelled) throw cancelledError();
 
       const translations = new Map();
-      const reads = await Promise.all(texts.map((t) => readCachedText(cache, keys.get(t), log)));
+      const failed = new Set();
+      const reads = await Promise.all(texts.map((u) => readCachedText(cache, keys.get(u), log, entries.get(u))));
       reads.forEach((v, i) => { if (v !== null) translations.set(texts[i], v); });
-      const missTexts = texts.filter((t) => !translations.has(t));
+      const missTexts = texts.filter((u) => !translations.has(u));
       hits = texts.length - missTexts.length;
       misses = missTexts.length;
       if (cancelled) throw cancelledError();
@@ -395,12 +505,15 @@ function translateWebpage(body, deps, opts = {}) {
           entry = { key: jobKey, started: false, settled: false, urgent, urgentWaiters: urgent ? 1 : 0, waiters: new Set([waiter]), job: null };
           inflight.set(jobKey, entry);
           runSharedJob(entry, {
-            missTexts, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log,
+            missUids: missTexts, entries, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log,
             ensureIsolation, runClaude, claudeOptions, inflight,
           }).catch(() => log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯共用工作意外錯誤`));
         }
         const shared = await waited;
-        for (const t of missTexts) translations.set(t, shared.translations.get(t));
+        for (const u of missTexts) {
+          if (shared.failed && shared.failed.has(u)) failed.add(u);
+          else translations.set(u, shared.translations.get(u));
+        }
         cached = shared.cached;
         retried = shared.retried;
         durationMs = shared.durationMs;
@@ -408,12 +521,7 @@ function translateWebpage(body, deps, opts = {}) {
 
       finished = true;
       log.info(`[imt-lite] ${ts()} 網頁翻譯 ${summary(t0, 'ok')} cached=${cached}`);
-      return {
-        items: req.items.map((it) => ({ id: it.id, text: isBlank(it.text) ? it.text : translations.get(it.text) })),
-        cached,
-        retried,
-        durationMs,
-      };
+      return { items: assembleItems(req.items, translations, failed), cached, retried, durationMs };
     } catch (err) {
       finished = true;
       const pub = publicError(err, log);
@@ -464,25 +572,20 @@ function translateWebpage(body, deps, opts = {}) {
 //   ticket 的 urgent／promote 只在同優先權內插隊）。
 // - 一段翻不出來（空白、截斷、單次逾時、HTTP 錯，已重試過）→ 那段退回原文並標 fallback:true、記 log、不寫快取（下次可重試）；
 //   行程無法使用、整個請求逾時、取消、排隊滿 → 整個請求失敗（固定代碼）。
-// - 送來的段落是純文字（腳本 extractPara 只收文字節點），沒有行內標記或佔位符要保留（修訂 6 不適用）。
+// - 帶行內標記的段落（marks）照樣整段送 PLaMo；PLaMo 不保證保留標記，輸出的標記對不上就和翻不出來一樣退回原文、
+//   標 fallback:true、不寫快取（腳本收到後改成逐個文字節點各自翻譯）。
 // 回傳形狀與 Claude 路徑相同：{ items, cached, retried, durationMs }；紀錄記一筆（model 'plamo'）。
 function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
   const { cache, history } = deps;
   const model = PLAMO_MODEL;
   const count = req.items.length;
   const fp = glossaryFingerprint(settings);
-  const texts = [];
-  const seen = new Set();
-  for (const it of req.items) {
-    if (isBlank(it.text) || seen.has(it.text)) continue;
-    seen.add(it.text);
-    texts.push(it.text);
-  }
+  const { uids: texts, entries } = dedupeItems(req.items);
   if (texts.length === 0) {
     const items = req.items.map((it) => ({ id: it.id, text: it.text }));
     return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
-  const keys = new Map(texts.map((text) => [text, paragraphKey({ model, targetLang: req.targetLang, text, plamoGlossary: fp })]));
+  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang: req.targetLang, text: entries.get(u).text, plamoGlossary: fp, marks: entries.get(u).marks })]));
   let session = null;
   let cancelled = false;
   let finished = false;
@@ -494,9 +597,9 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
     const fallbackTexts = new Set();
     try {
       const translations = new Map();
-      const reads = await Promise.all(texts.map((t) => readCachedText(cache, keys.get(t), log)));
+      const reads = await Promise.all(texts.map((u) => readCachedText(cache, keys.get(u), log, entries.get(u))));
       reads.forEach((v, i) => { if (v !== null) translations.set(texts[i], v); });
-      const missTexts = texts.filter((t) => !translations.has(t));
+      const missTexts = texts.filter((u) => !translations.has(u));
       hits = texts.length - missTexts.length;
       if (cancelled) throw publicError({ code: 'CANCELLED' });
       let retried = false;
@@ -508,7 +611,8 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
         // 每段翻好就寫快取，但不等寫完才送下一段（段與段之間不夾 I/O，排程才會讓這一批接著做完；整批逾時時已翻好的段也留在快取）
         const writes = [];
         try {
-          for (const text of missTexts) {
+          for (const u of missTexts) {
+            const { text, marks } = entries.get(u);
             let r;
             try {
               r = await session.translate(text, { targetLang: req.targetLang });
@@ -516,16 +620,19 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
               if (isFatal(e)) throw e;
               fallback += 1;
               log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯 model=${model} 一段翻不出來，退回原文、不寫快取（${e && e.code}）`);
-              translations.set(text, text);
-              fallbackTexts.add(text);
+              fallbackTexts.add(u);
               continue;
             }
             retried = retried || r.retried;
-            const dst = isBlank(r.dst) ? null : r.dst;
-            if (dst === null) { fallback += 1; translations.set(text, text); fallbackTexts.add(text); continue; }
-            translations.set(text, dst);
+            let dst = isBlank(r.dst) ? null : r.dst;
+            if (dst !== null && marks && !marksOk(text, dst, marks)) {
+              dst = null;
+              log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯 model=${model} 一段的行內標記對不上，退回原文、不寫快取`);
+            }
+            if (dst === null) { fallback += 1; fallbackTexts.add(u); continue; }
+            translations.set(u, dst);
             writes.push(Promise.resolve()
-              .then(() => cache.set(keys.get(text), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: dst } }))
+              .then(() => cache.set(keys.get(u), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: dst } }))
               .catch((e) => log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`)));
           }
         } finally {
@@ -539,16 +646,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
       log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${missTexts.length} fallback=${fallback} durationMs=${durationMs} result=ok cached=${cached}`);
       history.add({ task: TASK, model, count, durationMs, cached, retried, ok: true });
       // 退回原文的段標 fallback:true：腳本不把它當完成記進對照表，之後可重試（交件／取件的 items 原樣帶著）
-      return {
-        items: req.items.map((it) => {
-          if (isBlank(it.text)) return { id: it.id, text: it.text };
-          if (fallbackTexts.has(it.text)) return { id: it.id, text: it.text, fallback: true };
-          return { id: it.id, text: translations.get(it.text) };
-        }),
-        cached,
-        retried,
-        durationMs,
-      };
+      return { items: assembleItems(req.items, translations, fallbackTexts), cached, retried, durationMs };
     } catch (err) {
       finished = true;
       const pub = publicError(err, log);
@@ -579,8 +677,12 @@ module.exports = {
   MAX_ITEM_CHARS,
   MAX_TOTAL_CHARS,
   MAX_ID_LENGTH,
+  MAX_MARKS,
+  MARKUP_VERSION,
   PUBLIC_ERRORS,
   validateWebpageRequest,
+  splitMarked,
+  marksOk,
   paragraphKey,
   buildWebpagePrompt,
   makeWebpageValidator,
