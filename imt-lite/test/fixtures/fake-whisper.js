@@ -2,7 +2,7 @@
 // 測試用假 Whisper worker：Node 實作 live/whisper_worker.py 的同一套 JSON lines 協定（不載入任何模型）。
 // 引數：--model <名稱> --device <auto|cpu|cuda>（live-whisper.js 附加）。
 //
-// 切句模擬（取代 Silero VAD）：全為 0 的音訊塊＝靜音，其他＝語音。語音塊累積起來，遇到靜音塊、或累積滿 8 秒，
+// 切句模擬（取代 Silero VAD）：全為 0 的音訊塊＝靜音，其他＝語音。語音塊累積起來，遇到靜音塊、或累積滿 5 秒（同 worker 的 MAX_UTTERANCE_S），
 //   就切成一段轉文字。文字：各語音塊的位元組開頭若是「QZTEXT:xxx|」（xxx 是 UTF-8）就取 xxx 串起來，否則是 `QZSRC-<毫秒>`。
 //
 // 語言：音訊帶 language 就照它；否則「偵測」（見 transcribe）；帶 languages 時模擬 0.11.2 重轉（低信心且不在清單 → 清單第一個）。
@@ -138,7 +138,7 @@ async function main() {
       if (end !== -1 && end < 400) parts.push(raw.subarray(7, end).toString('utf8'));
     }
     speechMs += Math.round((raw.length / 2) * 1000 / SR);
-    if (speechMs >= 8000) await transcribe(session, seq);
+    if (speechMs >= 5000) await transcribe(session, seq);
   }
   process.exit(0);
 }

@@ -3055,7 +3055,7 @@ test('直播字幕：側欄項目在「服務與功能」群組、圖片翻譯�
   assert.equal(attrOf(page, 'data-page'), 'live');
   assert.ok(run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES').includes('live'));
   const card = HTML.slice(HTML.indexOf('id="h-live"'), HTML.indexOf('id="st-live"'));
-  const order = ['live-us-gate', 'sw-live-enabled', 'slot-live-model', 'slot-live-whisper', 'in-live-lines', 'sw-live-bilingual', 'slot-live-shortcut',
+  const order = ['live-us-gate', 'sw-live-enabled', 'slot-live-model', 'slot-live-whisper', 'in-live-lines', 'row-live-bilingual', 'slot-live-shortcut',
     'row-live-python', 'live-python-path', 'live-python-state', 'row-live-how'].map((id) => card.indexOf(`id="${id}"`));
   assert.ok(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1])), JSON.stringify(order));
   assert.doesNotMatch(card, /<input[^>]*type="text"/, '修訂 5：沒有可輸入的 Python 路徑或模型名');
@@ -3067,6 +3067,25 @@ test('直播字幕：側欄項目在「服務與功能」群組、圖片翻譯�
   assert.equal(attrOf(lines, 'min'), '1');
   assert.equal(attrOf(lines, 'max'), '4');
   assert.equal(attrOf(lines, 'aria-labelledby'), 'lbl-live-lines');
+});
+
+test('0.14.1 直播字幕的原文顯示跟「閱讀方式」：直播分頁拿掉「顯示原文」開關（只留說明列、沒有控制項），三語說明寫明依「閱讀方式」與下次開啟生效；「閱讀方式」說明也寫到直播字幕', () => {
+  assert.doesNotMatch(HTML, /sw-live-bilingual/, '開關拿掉了');
+  const T = run({ fns: LIVE_FNS, vars: LIVE_TABLES, env: { tk: tkId } }, '{ LIVE_SWITCHES }');
+  assert.ok(T.LIVE_SWITCHES.every((f) => !JSON.stringify(f.patch(true)).includes('bilingual')), '設定頁不再送 live.bilingual');
+  const at = HTML.indexOf('id="row-live-bilingual"');
+  const row = HTML.slice(at, HTML.indexOf('id="lbl-live-shortcut"', at));
+  assert.ok(row.includes('data-i18n="live.bilingualTitle"') && row.includes('data-i18n="live.bilingualDesc"'));
+  assert.doesNotMatch(row, /<button|<input|imt-row-ctl/, '只是說明，沒有控制項');
+  const next = { 'zh-TW': /下次開啟/, en: /next time/, ja: /次に/ };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    assert.ok(d['live.bilingualDesc'].includes(d['reading.title']), `${lang} live.bilingualDesc 要寫「${d['reading.title']}」`);
+    assert.ok(d['live.bilingualDesc'].includes(d['nav.general']), `${lang} live.bilingualDesc 要寫在哪一頁（${d['nav.general']}）`);
+    for (const k of ['reading.dualTitle', 'reading.translationTitle']) assert.ok(d['live.bilingualDesc'].includes(d[k]), `${lang} live.bilingualDesc 要寫 ${d[k]}`);
+    assert.match(d['live.bilingualDesc'], next[lang], `${lang} 下次開啟生效`);
+    assert.ok(d['reading.desc'].includes(d['live.title']), `${lang} reading.desc 要寫到${d['live.title']}`);
+  }
 });
 
 test('直播字幕：舊伺服器（沒有 settings.live）時 #live 落在基本設定；新伺服器時可以進入', () => {
@@ -3090,7 +3109,7 @@ test('直播字幕：舊伺服器（沒有 settings.live）時 #live 落在基�
 test('直播字幕：開關、行數、快捷鍵、Whisper 模型、翻譯模型送出的部分更新都過得了伺服器驗證；超出範圍被拒；pythonPath 任何寫法都被拒、也沒有欄位會送出它', () => {
   const T = run({ fns: LIVE_FNS, vars: LIVE_TABLES, env: { tk: tkId } }, `{ ${LIVE_TABLES.join(', ')} }`);
   const cfg = livePublic();
-  const want = { 'sw-live-enabled': 'enabled', 'sw-live-bilingual': 'bilingual' };
+  const want = { 'sw-live-enabled': 'enabled' };
   assert.deepEqual(T.LIVE_SWITCHES.map((f) => f.id).sort(), Object.keys(want).sort());
   for (const f of T.LIVE_SWITCHES) {
     assert.deepEqual(f.patch(true), { live: { [want[f.id]]: true } });
@@ -3157,11 +3176,11 @@ test('直播字幕：renderLive() 依伺服器有沒有 settings.live 藏／顯�
   r = scenario(s, 'general');
   assert.equal(r.nodes['nav-live'].hidden, false);
   assert.equal(r.calls.route, 0);
-  assert.deepEqual(r.switches, { 'sw-live-enabled': false, 'sw-live-bilingual': false });
+  assert.deepEqual(r.switches, { 'sw-live-enabled': false });
   assert.deepEqual(r.numbers, { 'in-live-lines': 2 });
   assert.deepEqual(r.values, { model: 'sonnet', whisper: 'medium', shortcut: 'Alt+Shift+L' });
   r = scenario(config.toPublicSettings(config.defaultConfig()), 'live');
-  assert.deepEqual(r.switches, { 'sw-live-enabled': true, 'sw-live-bilingual': true }, '預設：開啟、雙語');
+  assert.deepEqual(r.switches, { 'sw-live-enabled': true }, '預設：開啟');
   assert.deepEqual(r.values, { model: 'haiku', whisper: 'large-v3-turbo', shortcut: 'Alt+L' });
   assert.match(extractFn('save'), /renderAll\(\); renderWebpage\(\); renderWrite\(\); renderImage\(\); renderLive\(\);/);
   assert.match(loadSrc(), /renderImage\(\);[^\n]*\n\s*renderLive\(\);/);

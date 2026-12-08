@@ -50,18 +50,22 @@ test('twitchIsLive：要有直播標記、影片已載入、沒結束，且 dura
   assert.equal(us.twitchIsLive(null), false);
 });
 
-test('liveBlockOf／liveSettingsView／liveCacheView：沒有 live 區塊＝不知道（預設值）；逐欄驗證；快照帶 live 區塊、不含通行碼與 pythonPath', () => {
+test('liveBlockOf／liveSettingsView／liveCacheView：沒有 live 區塊＝不知道（預設值）；逐欄驗證；快照帶 live 區塊、不含通行碼與 pythonPath；0.14.1 原文顯示看 general.displayMode、不看 live.bilingual', () => {
   assert.equal(us.liveBlockOf({ general: {} }), null);
   assert.deepEqual(us.liveBlockOf({ live: { enabled: false, displayLines: 2, bilingual: false, shortcut: 'off', pythonPath: 'C:/x', whisperModel: 'small' } }),
-    { enabled: false, displayLines: 2, bilingual: false, shortcut: 'off' });
-  assert.deepEqual(us.liveBlockOf({ live: { enabled: 'x', displayLines: 5, bilingual: 1, shortcut: 'Alt+X' } }), { enabled: true, displayLines: 3, bilingual: true, shortcut: 'Alt+L' });
+    { enabled: false, displayLines: 2, shortcut: 'off' });
+  assert.deepEqual(us.liveBlockOf({ live: { enabled: 'x', displayLines: 5, bilingual: 1, shortcut: 'Alt+X' } }), { enabled: true, displayLines: 3, shortcut: 'Alt+L' });
   assert.equal(us.liveBlockOf({ live: { displayLines: 0 } }).displayLines, 3);
   const v = us.liveSettingsView({ general: { targetLang: 'ja', disabledSites: ['a.com'] }, live: { displayLines: 4 } });
-  assert.deepEqual(v, { known: true, targetLang: 'ja', uiLang: '', disabledSites: ['a.com'], enabled: true, displayLines: 4, bilingual: true, shortcut: 'Alt+L' });
+  assert.deepEqual(v, { known: true, targetLang: 'ja', uiLang: '', displayMode: 'dual', disabledSites: ['a.com'], enabled: true, displayLines: 4, shortcut: 'Alt+L' });
+  assert.equal(us.liveSettingsView({ general: { displayMode: 'translation' }, live: { bilingual: true } }).displayMode, 'translation');
+  assert.equal(us.liveSettingsView({ general: { displayMode: 'dual' }, live: { bilingual: false } }).displayMode, 'dual');
+  assert.equal(us.liveSettingsView({ general: { displayMode: 'x' }, live: {} }).displayMode, 'dual', '不認得的值＝雙語對照');
   assert.equal(us.liveSettingsView({}).known, false);
-  const s = { token: SECRET, general: { targetLang: 'en' }, live: { enabled: true, displayLines: 1, bilingual: false, shortcut: 'Alt+Shift+L', pythonPath: 'C:/py' } };
+  const s = { token: SECRET, general: { targetLang: 'en', displayMode: 'translation' }, live: { enabled: true, displayLines: 1, bilingual: false, shortcut: 'Alt+Shift+L', pythonPath: 'C:/py' } };
   const cache = us.settingsCacheFrom(s);
-  assert.deepEqual(cache.live, { enabled: true, displayLines: 1, bilingual: false, shortcut: 'Alt+Shift+L' });
+  assert.deepEqual(cache.live, { enabled: true, displayLines: 1, shortcut: 'Alt+Shift+L' });
+  assert.equal(us.liveCacheView(JSON.stringify(cache)).displayMode, 'translation', '快照讀回也帶閱讀方式');
   assert.ok(!JSON.stringify(cache).includes(SECRET) && !JSON.stringify(cache).includes('C:/py'));
   assert.deepEqual(us.liveCacheView(JSON.stringify(cache)), us.liveSettingsView(s));
   assert.equal(us.settingsCacheFrom({ general: {} }).live, null);
@@ -924,13 +928,34 @@ test('0.11.3 字幕層：祖先比影片大 → 宿主＝影片矩形；沒有�
   assert.equal(hostEl(c.env).style.props.height, 'auto');
 });
 
-test('只顯示譯文（bilingual:false）、顯示行數（displayLines）照設定', async () => {
+test('0.14.1 閱讀方式「僅顯示譯文」（general.displayMode translation）→ 只顯示譯文行，live.bilingual 開著也一樣；顯示行數（displayLines）照設定', async () => {
   const env = makeEnv({ gmStore: paired() });
-  await turnOn(env, { settings: SETTINGS({ bilingual: false, displayLines: 2 }) });
+  await turnOn(env, { settings: SETTINGS({ bilingual: true, displayLines: 2 }, { displayMode: 'translation' }) });
   const items = [1, 2, 3].map((n) => ({ id: n, src: `s${n}`, dst: `d${n}`, lang: 'en', skipped: false, error: null }));
   reply(last(env, POLL), 200, pollReply('ready', 3, items));
   await settle(env);
   assert.deepEqual(cues(env), [[{ text: 'd2', lang: 'zh-Hant-TW' }], [{ text: 'd3', lang: 'zh-Hant-TW' }]]);
+});
+
+test('0.14.1 閱讀方式「雙語對照」（dual）→ 原文小字＋譯文兩行，live.bilingual 關著也一樣（直播不再有自己的「顯示原文」開關）', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await turnOn(env, { settings: SETTINGS({ bilingual: false }, { displayMode: 'dual' }) });
+  reply(last(env, POLL), 200, pollReply('ready', 1, [{ id: 1, src: 'hello', dst: '你好', lang: 'en', skipped: false, error: null }]));
+  await settle(env);
+  assert.deepEqual(cues(env), [[{ text: 'hello', lang: 'en' }, { text: '你好', lang: 'zh-Hant-TW' }]]);
+});
+
+test('0.14.1 僅顯示譯文：譯文還沒回來的句子不先顯示原文（沒有 dst 的項目整句不畫）；已是目標語言（target-lang 略過）照舊一行；同語一行規則不變', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await turnOn(env, { settings: SETTINGS({}, { displayMode: 'translation' }) });
+  reply(last(env, POLL), 200, pollReply('ready', 3, [
+    { id: 1, src: 'waiting for translation', dst: '', lang: 'en', skipped: false, error: null },
+    { id: 2, src: '已經是中文', dst: '', lang: 'zh', skipped: true, reason: 'target-lang', error: null },
+    { id: 3, src: 'OK', dst: 'OK', lang: 'en', skipped: false, error: null },
+  ]));
+  await settle(env);
+  assert.deepEqual(cues(env), [[{ text: '已經是中文', lang: 'zh-Hant-TW' }], [{ text: 'OK', lang: 'zh-Hant-TW' }]]);
+  assert.ok(!JSON.stringify(cues(env)).includes('waiting for translation'), '原文沒有先出現');
 });
 
 test('載入中（isolation-check／loading）不送音訊、顯示「正在載入語音模型…」；standby 與 WHISPER_UNAVAILABLE 照送（伺服器靠 /chunk 重新載入）；佇列最多 2 塊', async () => {
@@ -2009,7 +2034,7 @@ test('0.13.0 快速模式：PLAMO_* 錯誤碼＝停止並提示改回 Claude（�
   }
   assert.deepEqual(us.liveStatusOf('error', 'PLAMO_SOMETHING_NEW'), { key: 'liveRetry', fatal: false });
   for (const lang of ['zh-TW', 'en', 'ja']) assert.match(us.MESSAGES[lang].livePlamo, /Claude/, lang);
-  assert.equal(us.VERSION, '0.14.0');
+  assert.equal(us.VERSION, '0.14.1');
 });
 test('Codex#4 終止錯誤和退回原文的最後一句同一次回來：先畫出最後一句，停止時保留它並顯示錯誤提示（不清空字幕）', async () => {
   const env = makeEnv({ gmStore: paired() });

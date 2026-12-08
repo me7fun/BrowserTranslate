@@ -25,8 +25,9 @@
 #       {"type":"device","device":"cpu","computeType":"int8"}：推論時 CUDA 出錯，已降級到 CPU（只會降一次）
 #
 # 切句：faster-whisper 內建的 Silero VAD（faster_whisper.vad.get_speech_timestamps；模型檔隨套件安裝，不下載）。
-#   一段語音後面接到 ≥ 500 ms 靜音、或一段長過 8 秒（VadOptions.max_speech_duration_s），就把那一段切出來轉文字
+#   一段語音後面接到 ≥ MIN_SILENCE_MS 靜音、或一段長過 MAX_UTTERANCE_S 秒（VadOptions.max_speech_duration_s），就把那一段切出來轉文字
 #   （transcribe 用 vad_filter=False，不重複做 VAD），其餘留在緩衝；沒有語音時只留最後 0.6 秒當前置緩衝。
+#   參數集中在 vad_kwargs()；到上限時 Silero 優先切在最近一個 ≥ 98 ms 的小停頓。
 #   不到 1 秒的短段若與下一段間隔不到 1 秒就併進下一段一起轉；下一段遲遲不來時最晚 1.5 秒後單獨送（見 Segmenter）。
 # 隱私：音訊只在記憶體（base64 → numpy），不建立任何檔案；stdout 只有協定訊息、stderr 不印辨識文字。
 # 模型只讀本機快取（HF_HUB_OFFLINE=1＋local_files_only=True），缺模型回 WHISPER_MODEL_MISSING、不下載。
@@ -48,7 +49,16 @@ SAMPLE_RATE = 16000
 MODELS = ('large-v3-turbo', 'large-v3', 'medium', 'small')
 MAX_BLOCK_BYTES = 2 * SAMPLE_RATE * 2      # 單塊最多 2 秒
 PREROLL_SAMPLES = int(0.6 * SAMPLE_RATE)   # 沒有語音時保留的尾巴（語音開頭的前置緩衝）
-MAX_UTTERANCE_S = 8.0
+# 切句的兩個門檻（0.14.1 縮短等待）。真機 38 句：段長中位數約 3 秒、處理中位數 1.26 秒，慢主要是「整句講完＋靜音」才開始處理：
+#   MIN_SILENCE_MS：語音後接這麼久的靜音就算一句結束。500→350：句尾少等 150 ms；比句中換氣的小停頓長，
+#     切出不到 1 秒的碎段時另有短段合併（SHORT_S／MERGE_GAP_S）接回去。
+#   MAX_UTTERANCE_S：一段最長幾秒。8→5：長句不必講完才開始處理，第一段最晚 5 秒就送出；真機段長中位數 3 秒、最長 6.7 秒，
+#     只有長句會被切。到上限時 Silero 先找最近一個 ≥ 98 ms 的小停頓切（不切在字中間），沒有才硬切；切開的兩段在緩衝裡
+#     前後相接，切剩的短尾巴也不丟（Segmenter 自己做最短語音過濾、接續的不濾；test/live-worker.test.js 的切段測試）。
+MIN_SILENCE_MS = 350
+MAX_UTTERANCE_S = 5.0
+SPEECH_PAD_MS = 200                         # 每段前後各留這麼多（Silero 的 speech_pad_ms）
+CAP_SLACK_MS = 130                          # 到上限硬切的切點最多約落在句尾後這麼遠（98 ms 停頓門檻＋一個 32 ms 窗）
 MAX_BUFFER_SAMPLES = 30 * SAMPLE_RATE
 LAG_DROP_MS = 8000                          # 音訊塊從 Node 送出到這裡處理超過這麼久就丟（落後丟舊）
 SHORT_S = 1.0                               # 短段：不到這麼長的段試著併進下一段
@@ -239,6 +249,12 @@ def pick_redetect(lang, prob, probs, languages, supported):
     return max(cands, key=lambda x: scores[x])
 
 
+def vad_kwargs():
+    """切句用的 VadOptions 參數（門檻常數見上方 MIN_SILENCE_MS／MAX_UTTERANCE_S）。"""
+    return dict(threshold=0.5, min_speech_duration_ms=250, max_speech_duration_s=MAX_UTTERANCE_S,
+                min_silence_duration_ms=MIN_SILENCE_MS, speech_pad_ms=SPEECH_PAD_MS)
+
+
 def _prob(v):
     return round(float(v), 3) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
@@ -270,32 +286,95 @@ def transcribe_segment(engine, audio, language, languages, clock=time.time):
 class Segmenter:
     """一個會話的滾動緩衝＋Silero VAD 切句。push() 回傳切好的 [(audio, seq)]。
     短段合併：不到 SHORT_S 秒的段，若和下一段（真實）間隔不到 MERGE_GAP_S 秒就併進下一段一起轉；
-    確定沒有下一段（後面靜音已滿 MERGE_GAP_S）就單獨送；音訊停了（暫停）時 flush_stale() 最晚 HOLD_MAX_S 秒後單獨送。"""
+    確定沒有下一段（後面靜音已滿 MERGE_GAP_S）就單獨送；音訊停了（暫停）時 flush_stale() 最晚 HOLD_MAX_S 秒後單獨送。
+    最短語音（min_speech_duration）與前後留白（speech_pad）不交給 Silero，自己在未加留白的語音邊界上做：
+      Silero 只靠靜音（≥ min_silence）結束一段，所以和前一段（同一次 VAD 的前一段，或上一個送出的段）的未加留白
+      間隔不到 min_silence 的語音＝到上限才被切開的接續（例如一句最後的一個短字），不論多短都保留；
+      其他不到 min_speech 的才當雜訊丟掉。留白照 Silero 的規則加（間隔不到兩倍留白就各分一半）。
+    Silero 到上限硬切時，切點可能已經落在句尾後的靜音裡（還沒滿 98 ms 停頓就到上限）：這種段的語音結尾往前
+    算 CAP_SLACK_MS 再判斷接續，免得句尾後的孤立雜訊被當成接續送去辨識。"""
 
     def __init__(self, np, get_speech_timestamps, vad_options):
         self.np = np
         self.vad = get_speech_timestamps
-        self.opts = vad_options
-        self.pad = int(SAMPLE_RATE * getattr(vad_options, 'speech_pad_ms', 0) / 1000)
+        ms = lambda k: getattr(vad_options, k, 0) or 0
+        self.pad = int(SAMPLE_RATE * ms('speech_pad_ms') / 1000)
+        self.min_speech = SAMPLE_RATE * ms('min_speech_duration_ms') / 1000
+        self.min_sil = SAMPLE_RATE * ms('min_silence_duration_ms') / 1000
+        self.slack = int(SAMPLE_RATE * CAP_SLACK_MS / 1000)
+        # 交給 Silero 的參數：不濾短、不加留白；上限扣掉兩邊留白（Silero 本來就這樣算段長上限）
+        raw = dict(min_speech_duration_ms=0, speech_pad_ms=0,
+                   max_speech_duration_s=getattr(vad_options, 'max_speech_duration_s', MAX_UTTERANCE_S) - 2 * ms('speech_pad_ms') / 1000)
+        try:
+            import dataclasses
+            self.opts_raw = dataclasses.replace(vad_options, **raw) if dataclasses.is_dataclass(vad_options) else vad_options._replace(**raw)
+        except Exception:
+            self.opts_raw = vad_options
+        # Silero 的段長上限（未加留白；同 get_speech_timestamps 的 max_speech_samples）
+        self.cap_raw = int(SAMPLE_RATE * raw['max_speech_duration_s']) - 512
         self.session = None
         self.buf = np.zeros(0, dtype=np.float32)
         self.hold_since = None   # 正在等「下一段」的短段從何時開始等（下一段已開始講時為 None，不逾時）
         self.hold_end = 0        # 等待中的短段在 buf 裡的結尾（buf 已裁到短段開頭）
+        self.hold_raw = 0        # 等待中的短段未加留白的結尾
         self.hold_seq = None
+        self.last_end = None     # 上一個送出的段未加留白的語音結尾（buf 座標；可為負）
 
     def clear(self, session=None):
         self.session = session
         self.buf = self.np.zeros(0, dtype=self.np.float32)
         self.hold_since = None
+        self.last_end = None
+
+    def _drop(self, k):
+        self.buf = self.buf[k:]
+        if self.last_end is not None:
+            self.last_end -= k
+
+    def _emit(self, out, a, b, raw_end, seq):
+        out.append((self.buf[a:b], seq))
+        self.last_end = raw_end
+        self._drop(b)
+
+    def _spans(self):
+        """VAD → [{start, end（加了留白）, rs, re（未加留白）, last（判斷接續用的語音結尾）, joined（與前一段是接續）}]。"""
+        n = len(self.buf)
+        kept, prev = [], self.last_end
+        for s in self.vad(self.buf, self.opts_raw):
+            rs, re_ = int(s['start']), int(s['end'])
+            joined = prev is not None and rs - prev < self.min_sil
+            if joined or re_ - rs > self.min_speech:
+                # 段長超過 cap_raw＝硬切（切在上限那一窗）；切在較早停頓（prev_end）的段比 cap_raw 短，結尾就是真的句尾
+                last = re_ - self.slack if re_ < n and re_ - rs > self.cap_raw else re_
+                kept.append({'rs': rs, 're': re_, 'last': last, 'joined': joined})
+                prev = last
+        p = self.pad
+        for i, s in enumerate(kept):   # 留白：同 faster_whisper.vad.get_speech_timestamps
+            if i == 0:
+                s['start'] = max(0, s['rs'] - p)
+            if i < len(kept) - 1:
+                nx = kept[i + 1]
+                gap = nx['rs'] - s['re']
+                if gap < 2 * p:
+                    s['end'] = s['re'] + gap // 2
+                    nx['start'] = max(0, nx['rs'] - gap // 2)
+                else:
+                    s['end'] = min(n, s['re'] + p)
+                    nx['start'] = max(0, nx['rs'] - p)
+            else:
+                s['end'] = min(n, s['re'] + p)
+        return kept
 
     def flush_stale(self, now):
         """音訊停了太久時，把等待中的短段單獨送出。"""
         if self.hold_since is None or now - self.hold_since < HOLD_MAX_S:
             return []
-        piece = self.buf[:self.hold_end]
-        self.buf = self.buf[self.hold_end:]
         self.hold_since = None
-        return [(piece, self.hold_seq)] if len(piece) else []
+        if not self.hold_end:
+            return []
+        out = []
+        self._emit(out, 0, self.hold_end, self.hold_raw, self.hold_seq)
+        return out
 
     def push(self, audio, seq, now=None):
         np = self.np
@@ -308,54 +387,54 @@ class Segmenter:
         merge_gap = int(MERGE_GAP_S * SAMPLE_RATE)
         while len(self.buf) >= 512:
             n = len(self.buf)
-            spans = self.vad(self.buf, self.opts)
+            spans = self._spans()
             if not spans:
                 self.hold_since = None
                 if n > PREROLL_SAMPLES:
-                    self.buf = self.buf[n - PREROLL_SAMPLES:]
+                    self._drop(n - PREROLL_SAMPLES)
                 break
             s0 = spans[0]
-            start, end = int(s0['start']), int(s0['end'])
+            nxt = spans[1] if len(spans) > 1 else None
+            start, end = s0['start'], s0['end']
             if end < n and end - start < short:   # 結束了但很短：看能不能併進下一段
-                nxt = spans[1] if len(spans) > 1 else None
-                nend = int(nxt['end']) if nxt is not None else 0
-                if nxt is not None and int(nxt['start']) - end + 2 * self.pad < merge_gap and (
+                nend = nxt['end'] if nxt is not None else 0
+                if nxt is not None and nxt['start'] - end + 2 * self.pad < merge_gap and (
                         (nend < n and nend - start <= max_utt) or (nend >= n and n - start < max_utt)):
+                    self.hold_since = None
                     if nend < n:                  # 下一段也結束了、合起來不超過上限：一起送
-                        self.hold_since = None
-                        out.append((self.buf[start:nend], seq))
-                        self.buf = self.buf[nend:]
+                        self._emit(out, start, nend, nxt['last'], seq)
                         continue
-                    self.hold_since = None        # 下一段正在講：等它講完（不逾時）
-                    self.buf = self.buf[start:]
+                    self._drop(start)             # 下一段正在講：等它講完（不逾時）
                     break
                 if nxt is None and n - end + self.pad < merge_gap and (
                         self.hold_since is None or now - self.hold_since < HOLD_MAX_S):
                     if self.hold_since is None:   # 還不確定有沒有下一段：先等
                         self.hold_since = now
-                    self.buf = self.buf[start:]
+                    self._drop(start)
                     self.hold_end = end - start
+                    self.hold_raw = s0['last'] - start
                     self.hold_seq = seq
                     break
-                # 間隔太大／合起來會超過 8 秒上限（在兩段之間切開，不硬切句尾）／確定沒有下一段／等太久：單獨送
+                # 間隔太大／合起來會超過單段上限（在兩段之間切開，不硬切句尾）／確定沒有下一段／等太久：單獨送
                 self.hold_since = None
-                out.append((self.buf[start:end], seq))
-                self.buf = self.buf[end:]
+                self._emit(out, start, end, s0['last'], seq)
                 continue
             if end < n:                       # 後面已接到足夠的靜音（或因長度上限被切開）：這段結束了
                 self.hold_since = None
-                out.append((self.buf[start:end], seq))
-                self.buf = self.buf[end:]
+                if (nxt is not None and nxt['joined'] and nxt['end'] < n and nxt['end'] - nxt['start'] < short
+                        and nxt['end'] - start <= max_utt):
+                    self._emit(out, start, nxt['end'], nxt['last'], seq)   # 到上限切開、只剩一小截：併回同一段
+                    continue
+                self._emit(out, start, end, s0['last'], seq)
                 continue
-            if n - start >= max_utt:          # 還在講但已經太長：先切 8 秒
-                out.append((self.buf[start:start + max_utt], seq))
-                self.buf = self.buf[start + max_utt:]
+            if n - start >= max_utt:          # 還在講但已經太長：先切 MAX_UTTERANCE_S 秒（切點＝語音中間）
+                self._emit(out, start, start + max_utt, start + max_utt - self.slack, seq)
                 continue
             if start > 0:
-                self.buf = self.buf[start:]   # 丟掉語音前的靜音（start 已含前置留白）
+                self._drop(start)             # 丟掉語音前的靜音（start 已含前置留白）
             break
         if len(self.buf) > MAX_BUFFER_SAMPLES:
-            self.buf = self.buf[len(self.buf) - MAX_BUFFER_SAMPLES:]
+            self._drop(len(self.buf) - MAX_BUFFER_SAMPLES)
         return out
 
 
@@ -392,10 +471,7 @@ def main():
     except Exception as e:
         fatal('WHISPER_MODEL_MISSING', e)
 
-    vad_options = VadOptions(
-        threshold=0.5, min_speech_duration_ms=250, max_speech_duration_s=MAX_UTTERANCE_S,
-        min_silence_duration_ms=500, speech_pad_ms=200,
-    )
+    vad_options = VadOptions(**vad_kwargs())
     try:
         get_speech_timestamps(np.zeros(SAMPLE_RATE, dtype=np.float32), vad_options)  # 載入 Silero（需要 onnxruntime）
     except Exception as e:

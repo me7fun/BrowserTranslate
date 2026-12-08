@@ -1340,13 +1340,11 @@
               </div>
               <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-live-lines" min="1" max="4" step="1" inputmode="numeric" aria-labelledby="lbl-live-lines"></div>
             </div>
-            <div class="imt-row">
+            <!-- 顯示原文：0.14.1 起跟「基本設定」的閱讀方式（general.displayMode），這裡只有說明、沒有開關（live.bilingual 只為相容保留） -->
+            <div class="imt-row" id="row-live-bilingual">
               <div class="imt-row-text">
-                <div class="imt-row-title" id="lbl-live-bilingual" data-i18n="live.bilingualTitle"></div>
+                <div class="imt-row-title" data-i18n="live.bilingualTitle"></div>
                 <div class="imt-row-desc" data-i18n="live.bilingualDesc"></div>
-              </div>
-              <div class="imt-row-ctl">
-                <button type="button" class="imt-switch" id="sw-live-bilingual" role="switch" aria-checked="false" aria-labelledby="lbl-live-bilingual"></button>
               </div>
             </div>
             <div class="imt-row">
@@ -1743,7 +1741,7 @@
       "theme.dark": "深色",
 
       "reading.title": "閱讀方式",
-      "reading.desc": "同時套用到網頁翻譯與 Prime Video 的字幕；改完重新整理網頁後生效。",
+      "reading.desc": "同時套用到網頁翻譯、Prime Video 的字幕與直播字幕；改完重新整理網頁後生效（直播字幕在下次開啟時生效）。",
       "reading.dualTitle": "雙語對照",
       "reading.dualDesc": "原文和譯文一起顯示",
       "reading.translationTitle": "僅顯示譯文",
@@ -2116,7 +2114,7 @@
       "live.linesTitle": "顯示行數",
       "live.linesDesc": "畫面上最多保留幾句（1 到 4）。",
       "live.bilingualTitle": "顯示原文",
-      "live.bilingualDesc": "開著時每句譯文上方用小字顯示辨識出的原文；關掉只顯示譯文。",
+      "live.bilingualDesc": "依「基本設定」的「閱讀方式」：選「雙語對照」時每句譯文上方用小字顯示辨識出的原文，選「僅顯示譯文」時只顯示譯文。改了之後下次開啟直播字幕時生效。",
       "live.shortcutTitle": "快捷鍵",
       "live.shortcutDesc": "在 Twitch 或 YouTube 直播頁按這個鍵開關直播字幕（游標在輸入框裡時不算）。",
       "live.shortcutOff": "不使用",
@@ -2397,7 +2395,7 @@
       "theme.dark": "Dark",
 
       "reading.title": "Reading mode",
-      "reading.desc": "Applies to both web page translation and Prime Video subtitles. Reload the page after changing.",
+      "reading.desc": "Applies to web page translation, Prime Video subtitles, and Live captions. Reload the page after changing (Live captions pick it up the next time you turn them on).",
       "reading.dualTitle": "Bilingual",
       "reading.dualDesc": "Show the original and translation together",
       "reading.translationTitle": "Translation only",
@@ -2770,7 +2768,7 @@
       "live.linesTitle": "Lines shown",
       "live.linesDesc": "How many sentences stay on screen at most (1 to 4).",
       "live.bilingualTitle": "Show original",
-      "live.bilingualDesc": "When on, the recognized original appears in small text above each translation; when off, only the translation is shown.",
+      "live.bilingualDesc": "Follows Reading mode in General: with Bilingual, the recognized original appears in small text above each translation; with Translation only, only the translation is shown. Changes apply the next time you turn on live captions.",
       "live.shortcutTitle": "Shortcut",
       "live.shortcutDesc": "Press this key on a Twitch or YouTube live page to turn live captions on or off (ignored while typing in a text box).",
       "live.shortcutOff": "Don't use",
@@ -3051,7 +3049,7 @@
       "theme.dark": "ダーク",
 
       "reading.title": "表示方法",
-      "reading.desc": "Web ページ翻訳と Prime Video の字幕の両方に適用されます。変更後はページを再読み込みしてください。",
+      "reading.desc": "Web ページ翻訳、Prime Video の字幕、ライブ字幕に適用されます。変更後はページを再読み込みしてください（ライブ字幕は次にオンにしたときに反映されます）。",
       "reading.dualTitle": "対訳表示",
       "reading.dualDesc": "原文と訳文を並べて表示します",
       "reading.translationTitle": "訳文のみ表示",
@@ -3424,7 +3422,7 @@
       "live.linesTitle": "表示する行数",
       "live.linesDesc": "画面に残す文の最大数（1～4）。",
       "live.bilingualTitle": "原文を表示",
-      "live.bilingualDesc": "オンにすると、各訳文の上に認識した原文を小さく表示します。オフにすると訳文だけを表示します。",
+      "live.bilingualDesc": "「基本設定」の「表示方法」に従います。「対訳表示」では各訳文の上に認識した原文を小さく表示し、「訳文のみ表示」では訳文だけを表示します。変更は次にライブ字幕をオンにしたときに反映されます。",
       "live.shortcutTitle": "ショートカット",
       "live.shortcutDesc": "Twitch または YouTube の配信ページでこのキーを押すと、ライブ字幕をオン／オフします（入力欄で入力中は無効）。",
       "live.shortcutOff": "使わない",
@@ -3798,8 +3796,7 @@
   // 直播字幕：欄位名照伺服器的 settings.live 約定（正本是 config.js；模型與逾時用 models.live、timeouts.live）。
   // pythonPath 不經設定頁（修訂 5：伺服器的公開設定裡沒有它，送了也會被拒），只在 Python 環境那一列唯讀顯示
   var LIVE_SWITCHES = [
-    { id: 'sw-live-enabled', section: 'live', get: function (s) { return lv(s).enabled; }, patch: function (on) { return { live: { enabled: on } }; } },
-    { id: 'sw-live-bilingual', section: 'live', get: function (s) { return lv(s).bilingual; }, patch: function (on) { return { live: { bilingual: on } }; } }
+    { id: 'sw-live-enabled', section: 'live', get: function (s) { return lv(s).enabled; }, patch: function (on) { return { live: { enabled: on } }; } }
   ];
   var LIVE_NUMBER_FIELDS = [
     { id: 'in-live-lines', section: 'live', min: 1, max: 4, get: function (s) { return lv(s).displayLines; }, patch: function (n) { return { live: { displayLines: n } }; } }

@@ -293,6 +293,24 @@ test('pythonPath 不能經 API 改：GET 看不到；PUT／PATCH 一律 400、�
   assert.deepEqual([st.json.live.pythonPath, st.json.live.pythonFound], ['D:\\QZVENV\\python.exe', false]);
 });
 
+test('0.14.1 Codex#3 舊腳本相容：general.displayMode 改了就同步寫 live.bilingual（dual＝true）；PUT 與面板 PATCH 都會；回應的 live.bilingual 一律照閱讀方式（升級前就不一致的也對）', async (t) => {
+  const s = await startServer(t, { settings: { general: { displayMode: 'translation' }, live: { bilingual: true } } });
+  const g = await s.req({ path: '/api/settings', headers: s.auth() });
+  assert.equal(g.json.settings.live.bilingual, false, '升級前留下的不一致：回應照閱讀方式');
+  const q = await s.req({ method: 'PATCH', path: '/api/settings/quick', headers: s.auth(), body: { displayMode: 'dual' } });
+  assert.equal(q.status, 200, q.text);
+  assert.equal(s.srv.store.get().live.bilingual, true);
+  assert.equal(JSON.parse(fs.readFileSync(s.configPath, 'utf8')).live.bilingual, true, '寫進 config.json');
+  assert.equal(q.json.settings.live.bilingual, true);
+  const p = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { general: { displayMode: 'translation' } } });
+  assert.equal(p.status, 200, p.text);
+  assert.equal(s.srv.store.get().live.bilingual, false);
+  assert.equal(p.json.settings.live.bilingual, false);
+  const other = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { displayLines: 2 } } });
+  assert.equal(other.status, 200);
+  assert.equal(s.srv.store.get().live.bilingual, false, '沒改閱讀方式就不動');
+});
+
 test('找不到直譯器：/start 回 state error WHISPER_PYTHON_NOT_FOUND，不啟動任何行程', async (t) => {
   const s = await startServer(t, { fakeWorker: false, settings: { live: { pythonPath: path.join(root, 'no-such', 'python.exe') } } });
   const r = await s.start();

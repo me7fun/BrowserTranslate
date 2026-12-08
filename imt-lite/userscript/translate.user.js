@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.14.0
+// @version      0.14.1
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.14.0';
+const VERSION = '0.14.1';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -3606,7 +3606,8 @@ const LIVE_POLL_PATH = '/translate/live/poll';
 const LIVE_STOP_PATH = '/translate/live/stop';
 const LIVE_SHORTCUTS = Object.freeze(['Alt+L', 'Alt+Shift+L', 'off']);   // 與 config.js 相同
 const LIVE_RATE = 16000;
-const DEFAULT_LIVE = Object.freeze({ enabled: true, displayLines: 3, bilingual: true, shortcut: 'Alt+L' });
+// 原文要不要顯示看全域「閱讀方式」（general.displayMode）；伺服器的 live.bilingual 只為相容保留、腳本不讀
+const DEFAULT_LIVE = Object.freeze({ enabled: true, displayLines: 3, shortcut: 'Alt+L' });
 const TWITCH_RESERVED_RE = /^(?:directory|videos|settings|subscriptions|inventory|drops|wallet|search|downloads|jobs|turbo|moderator|popout|friends|messages|payments|prime|store|p)$/i;
 const LIVE_ERROR_KEYS = Object.freeze({
   WHISPER_PYTHON_NOT_FOUND: 'livePython', WHISPER_DEPS_MISSING: 'livePython', WHISPER_MODEL_MISSING: 'livePython', WHISPER_LOAD_FAILED: 'liveLoadFail', ISOLATION_CHECK_FAILED: 'isolationFailed',
@@ -3662,13 +3663,13 @@ function liveBlockOf(settings) {
   const x = isObj(settings) && isObj(settings.live) ? settings.live : null;
   const D = DEFAULT_LIVE;
   return x && { enabled: boolOr(x.enabled, D.enabled), displayLines: intIn(x.displayLines, 1, 4, D.displayLines),
-    bilingual: boolOr(x.bilingual, D.bilingual), shortcut: LIVE_SHORTCUTS.indexOf(x.shortcut) !== -1 ? x.shortcut : D.shortcut };
+    shortcut: LIVE_SHORTCUTS.indexOf(x.shortcut) !== -1 ? x.shortcut : D.shortcut };
 }
 
 function liveSettingsView(settings) {
   const b = settingsView(settings);
   const blk = liveBlockOf(settings);
-  return { known: !!blk, targetLang: b.targetLang, uiLang: b.uiLang, disabledSites: b.disabledSites, ...(blk || DEFAULT_LIVE) };
+  return { known: !!blk, targetLang: b.targetLang, uiLang: b.uiLang, displayMode: b.displayMode, disabledSites: b.disabledSites, ...(blk || DEFAULT_LIVE) };
 }
 
 function liveCacheView(raw) {
@@ -6573,7 +6574,8 @@ function startLive(diag) {
     stackEl.textContent = '';
     for (const l of x.lines) {
       const cue = mk('div', 'cue', stackEl);
-      if (view.bilingual && l.src) line(cue, l.src, langTagFor(l.lang), 80, DEFAULT_SOURCE_STYLE.color);
+      // 原文小字照「閱讀方式」：僅顯示譯文不畫；譯文還沒回來的句子本來就不在 lines 裡（liveLinesAfter 只收有譯文的）
+      if (view.displayMode !== 'translation' && l.src) line(cue, l.src, langTagFor(l.lang), 80, DEFAULT_SOURCE_STYLE.color);
       line(cue, l.dst, langTagFor(view.targetLang), 100, DEFAULT_TRANSLATION_STYLE.color);
     }
     stackEl.className = x.lines.length ? 'stack on' : 'stack';

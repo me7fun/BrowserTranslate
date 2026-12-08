@@ -73,6 +73,89 @@ test('0.11.2 Codex#2 真的別語言：標籤語言機率低 → 不重轉（也
   assert.deepEqual([c.noProbs.redetected, c.noProbs.calls], [false, [null]], 'all_language_probs 拿不到＝沒有證據，不重轉');
 });
 
+// ---- 切段（0.14.1 縮短等待）：真的 Segmenter＋真的 get_speech_timestamps，只換假 Silero 模型（test/fixtures/worker_segment_check.py） ----
+const SEG_CHECK = path.join(__dirname, 'fixtures', 'worker_segment_check.py');
+let seg = null;
+function loadSeg() {
+  if (seg) return seg;
+  const r = spawnSync(VENV, ['-I', '-B', SEG_CHECK, WORKER_SCRIPT], { encoding: 'utf8', timeout: 120000, windowsHide: true });
+  assert.equal(r.status, 0, r.stderr);
+  seg = JSON.parse(r.stdout.trim().split('\n').pop());
+  return seg;
+}
+
+test('0.14.1 VAD 常數集中：靜音門檻 350 ms、單段上限 5 秒；VadOptions 的參數由 vad_kwargs() 給（main 用它建），其餘照舊', { skip }, () => {
+  const c = loadSeg().consts;
+  assert.equal(c.MIN_SILENCE_MS, 350);
+  assert.equal(c.MAX_UTTERANCE_S, 5);
+  assert.deepEqual(c.vad, { threshold: 0.5, min_speech_duration_ms: 250, max_speech_duration_s: 5, min_silence_duration_ms: 350, speech_pad_ms: 200 });
+  const src = fs.readFileSync(WORKER_SCRIPT, 'utf8');
+  assert.match(src, /vad_options = VadOptions\(\*\*vad_kwargs\(\)\)/);
+  assert.doesNotMatch(src, /min_silence_duration_ms=500|8 秒|500 ms/, '註解與參數不再寫舊值');
+});
+
+test('0.14.1 句尾：一句講完接靜音 → 送完 2.5 秒那塊就出段（舊的 500 ms 要等到 3.0 秒），整句一段、不掉字', { skip }, () => {
+  const c = loadSeg().endOfSentence;
+  assert.equal(c.pieces.length, 1, JSON.stringify(c.pieces));
+  assert.equal(c.pieces[0].at, 2.5);
+  assert.ok(c.lossless, JSON.stringify(c.speechSamples));
+});
+
+test('0.14.1 單段上限 5 秒：連續 12 秒沒停頓 → 3 段、每段 ≤ 5 秒；全部接起來與原音一模一樣（不掉、不重複）', { skip }, () => {
+  const c = loadSeg().longNoPause;
+  assert.equal(c.pieces.length, 3, JSON.stringify(c.pieces));
+  for (const p of c.pieces) assert.ok(p.sec <= 5, JSON.stringify(p));
+  assert.ok(c.lossless, JSON.stringify(c.speechSamples));
+  for (let i = 1; i < c.pieces.length; i++) assert.ok(c.pieces[i].first > c.pieces[i - 1].last, '段與段依序銜接');
+});
+
+test('0.14.1 長句中間有不到門檻的小停頓（200 ms）：到上限時切在小停頓，不切在語音中間；不掉字', { skip }, () => {
+  const c = loadSeg().longWithBreath;
+  assert.equal(c.pieces.length, 2, JSON.stringify(c.pieces));
+  const firstRunEnd = c.ramp[0] + 0.5 * (3.9 * 16000 - 1) / (6.9 * 16000);   // 第一段語音（3.9 秒）的最後一個樣本值
+  assert.ok(Math.abs(c.pieces[0].last - firstRunEnd) < 1e-5, `第一段要剛好收在小停頓前：${c.pieces[0].last} vs ${firstRunEnd}`);
+  assert.ok(c.lossless);
+});
+
+test('0.14.1 短段合併照舊：不到 1 秒的段與下一段間隔不到 1 秒就合併；合起來超過 5 秒上限就各自送（在兩段之間切、不掉字）', { skip }, () => {
+  const s = loadSeg();
+  assert.equal(s.shortMerge.pieces.length, 1, JSON.stringify(s.shortMerge.pieces));
+  assert.ok(s.shortMerge.lossless);
+  assert.equal(s.shortMergeCap.pieces.length, 2, JSON.stringify(s.shortMergeCap.pieces));
+  assert.ok(s.shortMergeCap.pieces[0].sec < 1.5, JSON.stringify(s.shortMergeCap.pieces));
+  assert.ok(s.shortMergeCap.lossless);
+});
+
+test('0.14.1 到上限切開後的短尾巴（< 250 ms，Silero 會當太短丟掉）不掉：接靜音 → 單獨送；接著又開口 → 併進下一段；一般句子後的極短雜訊照舊不出段', { skip }, () => {
+  const s = loadSeg();
+  for (const [sec, c] of Object.entries(s.capTail)) {
+    assert.ok(c.lossless, `${sec} 秒：${JSON.stringify(c.speechSamples)} ${JSON.stringify(c.pieces)}`);
+    for (const p of c.pieces) assert.ok(p.sec <= 5, `${sec} 秒：${JSON.stringify(p)}`);
+  }
+  assert.ok(s.capTailThenSpeech.lossless, JSON.stringify(s.capTailThenSpeech.speechSamples));
+  assert.equal(s.capTailThenSpeech.pieces.length, 2, JSON.stringify(s.capTailThenSpeech.pieces));
+  const b = s.blipAfterSentence;
+  assert.equal(b.pieces.length, 1, JSON.stringify(b.pieces));
+  assert.equal(b.speechSamples[0], 2.0 * 16000, '只有那句 2 秒，0.1 秒的雜訊不送');
+  for (const [g, L] of Object.entries(s.blipAfterLongSentence)) {
+    assert.equal(L.pieces.length, 1, `間隔 ${g} 秒：${JSON.stringify(L.pieces)}`);
+    assert.equal(L.speechSamples[0], 4.3 * 16000, `間隔 ${g} 秒：長句靠靜音結束時不算「切剩的尾巴」，之後的 0.1 秒雜訊不送`);
+  }
+});
+
+test('0.14.1 Codex#1 Silero 到上限前切在較早的小停頓（約 4 秒＋180–260 ms 停頓＋160–240 ms＋靜音）：最後那個短字不丟（因上限切開的接續語音都保留）', { skip }, () => {
+  for (const [k, c] of Object.entries(loadSeg().capEarlyPause)) {
+    assert.ok(c.lossless, `${k}：${JSON.stringify(c.speechSamples)} ${JSON.stringify(c.pieces)}`);
+    for (const p of c.pieces) assert.ok(p.sec <= 5, `${k}：${JSON.stringify(p)}`);
+  }
+});
+
+test('0.14.1 Codex#2 接續判斷用未加留白的語音邊界：靠靜音結束的長句（4.45 秒）後 530 ms 的 100 ms 孤立雜訊不出段', { skip }, () => {
+  const c = loadSeg().isolatedNoise;
+  assert.equal(c.pieces.length, 1, JSON.stringify(c.pieces));
+  assert.equal(c.speechSamples[0], 4.45 * 16000, '只有那句，雜訊不送');
+});
+
 test('0.11.2 修訂5：worker 以最近一塊音訊帶的 languages 為準（兩個轉文字呼叫點都帶），協定說明寫在檔頭', () => {
   const src = fs.readFileSync(WORKER_SCRIPT, 'utf8');
   assert.match(src, /cur_langs = parse_languages\(msg\.get\('languages'\)\)/);

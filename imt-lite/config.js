@@ -131,7 +131,10 @@ function defaultConfig() {
       pythonPath: '',
       whisperModel: 'large-v3-turbo', // WHISPER_MODELS 其中之一
       displayLines: 3,           // 畫面保留最近幾句（1–4）
-      bilingual: true,           // true＝原文小字＋譯文；false＝只顯示譯文
+      // 0.14.1 起腳本不讀：直播字幕的原文顯示跟 general.displayMode（閱讀方式）。鍵保留給還沒更新的舊腳本（0.13.x／0.14.0）：
+      // displayMode 一改就同步寫成 displayMode === 'dual'（createConfigStore），回應也照 displayMode 補（toResponseSettings）；
+      // 設定頁已拿掉開關
+      bilingual: true,
       shortcut: 'Alt+L',         // LIVE_SHORTCUTS 其中之一
       engine: 'claude',          // LIVE_ENGINES 其中之一；會話開始時讀一次並固定在會話上
       // Whisper（語音辨識）沒有會話在用之後幾秒釋放顯示卡記憶體（0–600；0＝會話一結束立即釋放）。
@@ -197,9 +200,13 @@ function toPublicSettings(config) {
 // 給設定頁與腳本的設定回應（GET／PUT /api/settings、PATCH /api/settings/quick）：toPublicSettings 再補相容欄位。
 // input.triggerSpaces 已退役（0.9.6），固定回 false：瀏覽器裡還沒更新的舊腳本讀不到這個鍵會當成 true，補 false 讓它立刻停用三下空白。
 // 只在輸出時補：不存檔、不能改、不在 defaultConfig()、不經驗證。所有分頁都換成 0.9.6 以後可以拿掉。
+// live.bilingual 照閱讀方式補（0.14.1）：舊腳本讀它決定直播要不要顯示原文；升級前留下的不一致也不必等使用者再改一次閱讀方式。
 function toResponseSettings(config) {
   const out = toPublicSettings(config);
   if (isPlainObject(out.input)) out.input.triggerSpaces = false;
+  if (isPlainObject(out.live) && isPlainObject(out.general) && DISPLAY_MODES.includes(out.general.displayMode)) {
+    out.live.bilingual = out.general.displayMode === 'dual';
+  }
   return out;
 }
 
@@ -632,6 +639,11 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises } = {}
       merged.claude = clone(base.claude);
       // live 的路徑鍵（pythonPath、plamoServerPath、plamoModelPath）同 token／claude：只從 config.json 讀，任何更新都保留原值
       if (isPlainObject(base.live) && isPlainObject(merged.live)) for (const k of LIVE_LOCAL_PATH_KEYS) merged.live[k] = base.live[k];
+      // 閱讀方式改了：live.bilingual 跟著寫（還沒更新的舊腳本靠它決定直播字幕要不要顯示原文）
+      const mode = isPlainObject(merged.general) ? merged.general.displayMode : undefined;
+      if (isPlainObject(merged.live) && DISPLAY_MODES.includes(mode) && !(isPlainObject(base.general) && base.general.displayMode === mode)) {
+        merged.live.bilingual = mode === 'dual';
+      }
       const { errors, value } = validateSettings(merged);
       if (errors.length) throw new ConfigError('設定值不正確', errors);
       await writeJsonAtomic(configPath, value, fsp);
