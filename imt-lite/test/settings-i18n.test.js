@@ -3011,18 +3011,20 @@ test('直播字幕：字典三語都有新鍵；設定頁看得到的 live.* 每
   assert.equal(formatDetail({ path: 'live.displayLines', message: 'x' }), `${I18N['zh-TW']['field.live.displayLines']}：必須是 1 到 4 之間的整數`);
 });
 
-test('直播字幕：分頁開頭寫明隱私（語音只在本機轉文字、不錄音不存檔、文字交給 Claude、只支援 Twitch 直播頁、要手動開啟）；Python 路徑只能手動改 config.json；模型說明不再寫即時語音還沒上線', () => {
+test('直播字幕：分頁開頭寫明隱私（語音只在本機轉文字、不錄音不存檔、文字交給 Claude、只支援 Twitch 與 YouTube 直播頁、要手動開啟）；快捷鍵與用法說明也寫兩個網站；Python 路徑只能手動改 config.json；模型說明不再寫即時語音還沒上線', () => {
   const want = {
-    'zh-TW': [/只在這台電腦/, /不錄音、不存檔/, /Claude/, /Twitch 直播頁/, /手動開啟/],
-    en: [/only on this computer/, /not recorded or saved/, /Claude/, /Twitch live/, /turn it on yourself/],
-    ja: [/このパソコンの中だけ/, /録音も保存もしません/, /Claude/, /Twitch の配信ページ/, /手動でオン/],
+    'zh-TW': [/只在這台電腦/, /不錄音、不存檔/, /Claude/, /只支援 Twitch 與 YouTube 直播頁/, /手動開啟/],
+    en: [/only on this computer/, /not recorded or saved/, /Claude/, /Only Twitch and YouTube live pages/, /turn it on yourself/],
+    ja: [/このパソコンの中だけ/, /録音も保存もしません/, /Claude/, /Twitch と YouTube の配信ページだけ/, /手動でオン/],
   };
   for (const lang of LANGS) {
     const d = I18N[lang];
     for (const re of want[lang]) assert.match(d['live.desc'], re, `${lang} live.desc`);
+    for (const k of ['live.shortcutDesc', 'live.howDesc']) assert.ok(d[k].includes('Twitch') && d[k].includes('YouTube'), `${lang} ${k}`);
     assert.ok(d['live.pythonDesc'].includes('config.json') && d['live.pythonDesc'].includes('live.pythonPath'), `${lang} live.pythonDesc`);
     assert.doesNotMatch(d['models.sceneDesc'], /即時語音|Live voice|リアルタイム音声|直播|Live captions|ライブ字幕/, `${lang} 模型說明不再寫即時語音還沒上線`);
     for (const k of ['us.liveGateOld', 'us.liveGateNone', 'us.liveGateAuto']) assert.match(d[k], /0\.11\.0/, `${lang} ${k}`);
+    for (const k of ['us.liveGateOld', 'us.liveGateNone', 'us.liveGateAuto']) assert.ok(/0\.12\.0/.test(d[k]) && d[k].includes('YouTube'), `${lang} ${k}：YouTube 要 0.12.0`);
     assert.deepEqual(placeholders(d['us.liveGateOld']), ['{version}']);
     assert.deepEqual(placeholders(d['us.liveGateNone']), []);
     assert.deepEqual(placeholders(d['us.liveGateAuto']), ['{latest}', '{version}']);

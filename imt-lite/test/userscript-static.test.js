@@ -84,7 +84,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.11.4']);
+  assert.deepEqual(h.version, ['0.12.0']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -225,8 +225,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.11\.4\b/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.11\.[0123]\b/g) || []).length, 0, '上一版（0.11.0–0.11.3）的版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.12\.0\b/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.11\.\d/g) || []).length, 0, '上一版（0.11.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.10\.\d/g) || []).length, 0, '上一版（0.10.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.9\.[0123]/g) || []).length, 0, '上一版（0.9.0／0.9.1／0.9.2／0.9.3）的版本字串不殘留');
   // 0.9.4～0.9.9：註解裡記的是功能出現在哪一版（例如反白邊翻邊顯示），不算殘留；只看程式行

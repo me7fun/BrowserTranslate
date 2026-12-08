@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.11.4
+// @version      0.12.0
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.11.4';
+const VERSION = '0.12.0';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -1784,6 +1784,7 @@ const MESSAGES = Object.freeze({
     liveNotLive: '這裡沒有正在直播的播放器',
     liveNoAudio: '抓不到播放器的聲音',
     livePaused: '已暫停，繼續播放後自動恢復',
+    liveAd: '廣告中，結束後自動恢復',
   }),
   en: Object.freeze({
     needSubtitles: 'Turn on subtitles in the player',
@@ -1922,6 +1923,7 @@ const MESSAGES = Object.freeze({
     liveNotLive: 'No live stream player here',
     liveNoAudio: "Can't capture the player's audio",
     livePaused: 'Paused; resumes when playback continues',
+    liveAd: 'Ad playing; resumes after it ends',
   }),
   ja: Object.freeze({
     needSubtitles: 'プレーヤーの字幕をオンにしてください',
@@ -2060,6 +2062,7 @@ const MESSAGES = Object.freeze({
     liveNotLive: '配信中のプレーヤーがありません',
     liveNoAudio: 'プレーヤーの音声を取得できません',
     livePaused: '一時停止中。再生を続けると再開します',
+    liveAd: '広告の再生中です。終わると再開します',
   }),
 });
 
@@ -3606,6 +3609,22 @@ function twitchIsLive(o) {
   return p.badge === true && p.ready === true && p.ended !== true && (!Number.isFinite(d) || d > 1e6);
 }
 
+// YouTube 直播頁（只認 www.youtube.com 的 /watch?v=、/live/<id>、/@handle/live）→ { id }（@handle/live 的 id 是 ''）；不是回 null
+function youtubeRouteOf(href) {
+  const m = /^https:\/\/www\.youtube\.com\/(?:watch\?(?:[^#]*&)?v=([\w-]{11})(?![\w-])|live\/([\w-]{11})(?![\w-])|@[^/?#]+\/live\/?(?:[?#]|$))/.exec(String(href || ''));
+  return m ? { id: m[1] || m[2] || '' } : null;
+}
+
+// YouTube 會話身分＝影片 ID（m8-youtube 修訂 2）：網址有 ID 就以它為準，開始時播放器回報別支（換片途中）回 ''；
+// 已綁定的會話（bound）只看網址（廣告前後播放器可能回報廣告的 ID）。@handle/live 用播放器的、再用頁面標記的；廣告中不看播放器
+function youtubeIdOf(route, player, page, ad, bound) {
+  const ok = (v) => (typeof v === 'string' && /^[\w-]{11}$/.test(v) ? v : '');
+  const p = ad ? '' : ok(player);
+  if (!route) return '';
+  if (route.id) return bound || !p || p === route.id ? route.id : '';
+  return p || ok(page);
+}
+
 // 影片矩形與裁切它的祖先矩形的交集（Twitch 用 aspect-ratio 撐高再由外層裁切）；空的回 null
 function liveClipRect(r, clips) {
   const o = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
@@ -4198,6 +4217,8 @@ const pure = {
   // 第八階段：直播字幕（純邏輯）
   twitchChannelOf,
   twitchIsLive,
+  youtubeRouteOf,
+  youtubeIdOf,
   liveClipRect,
   liveBlockOf,
   liveSettingsView,
@@ -4659,7 +4680,7 @@ function startBrowser(loaderHost) {
     diag('startup-error', { message: errMsg(e) });
   }
   if (!settingsPage && (location.protocol === 'https:' || location.protocol === 'http:')) {
-    // 直播字幕只在 twitch.tv 啟動（其他網站回 null）；懸浮球小面板與選單照它多一列
+    // 直播字幕只在 twitch.tv 與 www.youtube.com 啟動（其他網站回 null）；懸浮球小面板與選單照它多一列
     try {
       live = startLive(diag);
     } catch (e) {
@@ -6288,18 +6309,28 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 }
 
 // ===========================================================================
-// 直播字幕（Twitch 直播頁手動開啟 → 播放器音訊送本機辨識翻譯 → 字幕疊在播放器上；plans/imt-lite-m8-twitch.md 第 4 批、修訂 10–14）
+// 直播字幕（Twitch／YouTube 直播頁手動開啟 → 播放器音訊送本機辨識翻譯 → 字幕疊在播放器上；plans/imt-lite-m8-twitch.md 第 4 批、
+// 修訂 10–14；plans/imt-lite-m8-youtube.md）
 // ===========================================================================
-// 只在 twitch.tv 啟動，閒置只聽快捷鍵與 pagehide。請求一次一筆：/stop 插隊、上傳後必接一次取件、閒時每 400 ms 取件。
-// 停止／換台／離開／暫停一律清乾淨（作廢、斷開節點、關 AudioContext、停音軌、拿掉字幕層、送 /stop）。診斷不印文字、音訊、通行碼。
+// 只在 twitch.tv 與 www.youtube.com 啟動，閒置只聽快捷鍵與 pagehide（YouTube 另聽換頁事件）。請求一次一筆：/stop 插隊、上傳後必接一次取件、
+// 閒時每 400 ms 取件。停止／換台／離開／暫停／廣告一律清乾淨（作廢、斷開節點、關 AudioContext、停音軌、拿掉字幕層、送 /stop）。
+// 診斷不印文字、音訊、通行碼。跟網站有關的部分在 site（Twitch／YouTube 兩組介面）。
 
 const LIVE_HOST_ID = 'imt-lite-live';
 const LIVE_PLAYER_SEL = '[data-a-target="video-player"]';   // 主播放器（以真機為準）
 const LIVE_BADGE_SEL = '.tw-channel-status-text-indicator,[data-a-target="player-overlay-live-indicator"]';   // 直播標記（以真機為準）
 const LIVE_TAG_SEL = '#live-channel-stream-information a[href^="/directory/all/tags/"]';   // 目前頻道的標籤（修訂 3；以真機為準）
+// YouTube（以真機為準；改版只改這裡）
+const YT_PLAYER_SEL = '#movie_player';
+const YT_VIDEO_SEL = 'video.html5-main-video';
+const YT_BADGE_SEL = '.ytp-live-badge';
+const YT_AD_CLASS = 'ad-showing';
+const YT_PAGE_SEL = 'ytd-watch-flexy[video-id]';
+const YT_NAV_EVENT = 'yt-navigate-finish';
 
 function startLive(diag) {
-  if (!/(?:^|\.)twitch\.tv$/.test(location.hostname)) return null;
+  const yt = location.hostname === 'www.youtube.com';
+  if (!yt && !/(?:^|\.)twitch\.tv$/.test(location.hostname)) return null;
   const sendXhr = GM_xmlhttpRequest;
   const noProto = () => Object.create(null);
   const win = window;
@@ -6318,9 +6349,11 @@ function startLive(diag) {
   let noteTimer = null;
   let resume = null;
   let fitObs = null;
+  let adTimer = null;
+  let held = '';           // 暫停／廣告暫停中綁定的身分（換頁離開就取消待恢復，Codex#2）
   const tagLangs = noProto();   // 頻道 → 讀到過的語言清單（劇院模式讀不到標籤時沿用；換台不沿用別台的）
 
-  // 頻道標籤（文字與網址末段）→ 語言代碼；讀不到就沿用這個頻道讀到過的
+  // 頻道標籤（文字與網址末段）→ 語言代碼；讀不到就沿用這個頻道讀到過的（只有 Twitch）
   function readLangs(x) {
     const tags = [];
     for (const a of doc.querySelectorAll(LIVE_TAG_SEL)) {
@@ -6328,10 +6361,71 @@ function startLive(diag) {
       try { tags.push(decodeURIComponent(a.getAttribute('href').split('/').pop())); } catch (_) { /* 忽略 */ }
     }
     const l = liveLangsOf(tags);
-    if (l.length) tagLangs[x.channel] = l;
-    x.langs = tagLangs[x.channel] || [];
+    if (l.length) tagLangs[x.id] = l;
+    x.langs = tagLangs[x.id] || [];
     if (x.langs.length) diag('live-langs', { langs: x.langs });
   }
+
+  // 網站介面：id＝身分（Twitch 頻道／YouTube 影片 ID；'' ＝不是直播頁）、sel＝主播放器、probe＝主 video 與直播特徵、
+  // still＝進行中還算直播、ad＝廣告中、can＝懸浮球面板與選單要不要顯示「直播字幕」
+  const shown = (el) => !!el && (typeof el.checkVisibility !== 'function' || el.checkVisibility());
+  const ytPlayer = () => doc.querySelector(YT_PLAYER_SEL);
+  // getVideoData 是頁面加在播放器上的方法：腳本跑在隔離環境時拿不到（回 ''），改看網址與頁面標記
+  const ytVid = () => {
+    const p = ytPlayer();
+    try { const v = p && typeof p.getVideoData === 'function' ? (p.getVideoData() || {}).video_id : ''; return /^[\w-]{11}$/.test(v) ? v : ''; } catch (_) { return ''; }
+  };
+  const site = yt ? {
+    sel: YT_PLAYER_SEL,
+    // bound＝已綁定的會話在比對
+    id(bound) {
+      const pg = doc.querySelector(YT_PAGE_SEL);
+      return youtubeIdOf(youtubeRouteOf(location.href), ytVid(), pg && pg.getAttribute('video-id'), site.ad(), bound);
+    },
+    ad: () => { const p = ytPlayer(); return !!p && p.classList.contains(YT_AD_CLASS); },
+    // 暫停擷取：廣告中，或網址有 ID 的會話、播放器（拿得到時）回報別支＝廣告前後的轉場（Codex#1）
+    hold(id) {
+      const r = youtubeRouteOf(location.href);
+      const v = ytVid();
+      return site.ad() || (!!r && !!r.id && !!v && v !== id);
+    },
+    // 直播（修訂 4）＝直播標記看得到（不看 disabled：直播邊緣與往回看都算）；媒體就緒（readyState ≥ 2）另外等；不看 duration（DVR 是有限值）
+    probe() {
+      const p = ytPlayer();
+      const video = p ? p.querySelector(YT_VIDEO_SEL) : null;
+      const f = { badge: shown(p && p.querySelector(YT_BADGE_SEL)), ready: !!video && video.readyState >= 2, ended: !!video && video.ended,
+        duration: video ? video.duration : NaN, ad: site.ad(), gvd: !!p && typeof p.getVideoData === 'function' };
+      return { video, f, live: !!video && f.badge && !f.ended };
+    },
+    // 直播結束：影片 ended，或直播標記消失持續 3 秒（廣告中不算）
+    still(p, x) {
+      if (p.f.badge || p.f.ad) { clearTimeout(x.gone); x.gone = null; }
+      else if (!x.gone) {
+        x.gone = setTimeout(g(() => {   // 到期時重新看（Codex#3）：廣告或轉場 → 走暫停恢復；標記回來了就不關
+          x.gone = null;
+          if (run !== x) return;
+          if (site.hold(x.id)) adWait(x);
+          else if (!site.probe().f.badge) off('ended', 'liveNotLive');
+        }, 'live-gone'), 3000);
+      }
+      return !p.f.ended;
+    },
+    can: () => !!youtubeRouteOf(location.href) && (on || !!run || site.probe().f.badge || site.ad()),
+  } : {
+    sel: LIVE_PLAYER_SEL,
+    id: () => twitchChannelOf(location.href),
+    ad: () => false,
+    hold: () => false,
+    probe() {
+      const p = doc.querySelector(LIVE_PLAYER_SEL);
+      const video = p ? p.querySelector('video') : null;
+      const f = { badge: !!doc.querySelector(LIVE_BADGE_SEL), ready: !!video && video.readyState >= 1, ended: !!video && video.ended, duration: video ? video.duration : NaN };
+      return { video, f, live: !!video && twitchIsLive(f) };
+    },
+    still: (p) => twitchIsLive({ ...p.f, badge: true }),   // 進行中只看影片本身（直播標記可能被藏起來）
+    can: () => !!twitchChannelOf(location.href),
+    tags: true,
+  };
 
   function g(fn, label) {
     return function guarded(...args) {
@@ -6367,17 +6461,10 @@ function startLive(diag) {
     try { return sendXhr(o); } catch (_) { return done({ status: 0, failure: 'network' }); }
   }
 
-  function probe() {
-    const p = doc.querySelector(LIVE_PLAYER_SEL);
-    const video = p ? p.querySelector('video') : null;
-    const f = { badge: !!doc.querySelector(LIVE_BADGE_SEL), ready: !!video && video.readyState >= 1, ended: !!video && video.ended, duration: video ? video.duration : NaN };
-    return { video, f, live: !!video && twitchIsLive(f) };
-  }
-
   // 字幕層：播放器裡一個 closed shadow root（全螢幕、劇院模式都跟著播放器）
   function mount(video) {
     clearTimeout(noteTimer);
-    const box = video.closest(LIVE_PLAYER_SEL) || video.parentNode;
+    const box = video.closest(site.sel) || video.parentNode;
     if (!hostEl) {
       const h = doc.createElement('div');
       h.id = LIVE_HOST_ID;
@@ -6464,17 +6551,17 @@ function startLive(diag) {
   }
 
   // 開始：讀設定（每次）→ 確認在直播 → 抓音訊 → /start。sc＝快捷鍵觸發時按的鍵（伺服器設定已改就不啟動）
-  function start(trigger, sc) {
-    const channel = twitchChannelOf(location.href);
+  function start(trigger, sc, bound) {
+    const id = site.id(bound);
     diag('live-toggle', { to: 'on', trigger });
-    if (!channel) return off('note', 'liveNotLive');
+    if (!id) return off('note', 'liveNotLive');
     if (!pairedOrigin() || readCredential() === '') return off('note', 'notPaired');
     on = true;
-    const x = { channel, sid: '', seq: 0, cursor: 0, queue: [], lines: [], next: 'poll', busy: null, timer: null, state: '', cfails: 0, pfails: 0, restarts: 0, drops: 0, ls: [], langs: [] };
+    const x = { id, sid: '', seq: 0, cursor: 0, queue: [], lines: [], next: 'poll', busy: null, timer: null, state: '', cfails: 0, pfails: 0, restarts: 0, drops: 0, ls: [], langs: [], waits: 0, gone: null };
     run = x;
     return req('/api/settings', null, (r) => {
       if (run !== x) return undefined;
-      if (twitchChannelOf(location.href) !== channel) return off('nav');   // 讀設定期間換台：不擷取新頻道
+      if (site.id(true) !== id) return off('nav');   // 讀設定期間換台／換片：不擷取新的
       const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
       if (!out.ok) return off('settings', out.issue);
       view = liveSettingsView(r.json.settings);
@@ -6487,9 +6574,11 @@ function startLive(diag) {
   }
 
   function capture(x) {
-    const p = probe();
+    const p = site.probe();
     const d = p.f.duration;
-    diag('live-probe', { badge: p.f.badge, ready: p.f.ready, dur: d !== d ? 'nan' : (d === Infinity ? 'inf' : (d > 1e6 ? 'big' : 'finite')), videos: doc.querySelectorAll('video').length });
+    if (!x.waits) diag('live-probe', { badge: p.f.badge, ready: p.f.ready, dur: d !== d ? 'nan' : (d === Infinity ? 'inf' : (d > 1e6 ? 'big' : 'finite')), videos: doc.querySelectorAll('video').length, ad: p.f.ad, gvd: p.f.gvd });
+    if (site.hold(x.id)) return adWait(x);
+    if (yt && p.video && !p.f.ready && !p.f.ended) return later(x);
     if (!p.live) return off('not-live', 'liveNotLive');
     const AC = win.AudioContext || win.webkitAudioContext;
     const v = x.video = p.video;
@@ -6497,6 +6586,7 @@ function startLive(diag) {
       const stream = v.captureStream ? v.captureStream() : v.mozCaptureStream();
       const audio = stream.getAudioTracks();
       x.tracks = stream.getTracks ? stream.getTracks() : audio;
+      if (yt && !audio.length && x.waits < 20) { for (const tr of x.tracks) tr.stop(); x.tracks = null; return later(x); }   // 還沒有音軌：再等
       for (const tr of x.tracks) if (tr.kind === 'video') tr.stop();   // 只要聲音
       audio[0].addEventListener('ended', g(() => { if (run === x) rebind(x); }, 'live-track'));
       const ctx = x.ctx = new AC();
@@ -6513,9 +6603,42 @@ function startLive(diag) {
     x.proc.onaudioprocess = g((e) => onAudio(x, e), 'live-audio');
     const onPause = g(() => { if (run === x) pause(x); }, 'live-pause');
     for (const type of ['pause', 'emptied', 'ended']) { v.addEventListener(type, onPause); x.ls.push([v, type, onPause]); }
+    if (yt) { const fn = g(() => checkId(x), 'live-meta'); v.addEventListener('loadedmetadata', fn); x.ls.push([v, 'loadedmetadata', fn]); }
     mount(v);
     toast('liveLoading');
     return begin(x);
+  }
+
+  // 媒體還沒就緒（YouTube，修訂 4）：每 0.5 秒再看一次，最多 10 秒
+  function later(x) {
+    if (++x.waits > 20) return off('not-ready', 'liveNoAudio');
+    x.timer = setTimeout(g(() => { x.timer = null; if (run !== x) return; if (site.id(true) !== x.id) off('nav'); else capture(x); }, 'live-wait'), 500);
+    return undefined;
+  }
+
+  // 換頁、換片（YouTube 的換頁事件、loadedmetadata）：身分變了就停止
+  function checkId(x) {
+    if (x && run === x && site.id(true) !== x.id) off('nav');
+  }
+
+  // 廣告與轉場（YouTube，修訂 3、Codex#1）：整個停掉（丟掉排隊與累積到一半的音訊、送 /stop、晚到的回應不理），開關留著；
+  // 每 0.5 秒重新找播放器看一次：廣告結束、播放器回到同一支、沒暫停、開關還開著才開新會話（音軌就緒由 capture 等）
+  function adWait(x) {
+    const id = x.id;
+    const ad = site.ad();
+    off(ad ? 'ad' : 'switch', ad ? 'liveAd' : '', true);
+    unwatch();
+    held = id;
+    const tick = g(() => {
+      adTimer = null;
+      if (!on || run) return undefined;
+      const v = site.probe().video;
+      if (site.hold(id) || (v && v.paused)) { adTimer = setTimeout(tick, 500); return undefined; }
+      if (site.id(true) !== id) return off('nav');
+      return start('ad-end', '', true);
+    }, 'live-ad');
+    adTimer = setTimeout(tick, 500);
+    return undefined;
   }
 
   // /start 回來時已經關掉（或換成新的一次）→ 那個會話照樣 /stop
@@ -6538,6 +6661,7 @@ function startLive(diag) {
   // 隔離自檢與模型載入中不送（伺服器也不收）；standby、可重試的錯誤照送（伺服器靠 /chunk 重新載入）；最多排 2 塊
   function onAudio(x, e) {
     if (run !== x) return;
+    if (site.hold(x.id)) { adWait(x); return; }
     const out = x.chunker.push(e.inputBuffer.getChannelData(0));
     if (!x.sid || x.state === 'isolation-check' || x.state === 'loading') return;
     for (const c of out) if (x.queue.push(c) > 2) { x.queue.shift(); x.drops++; }
@@ -6547,7 +6671,8 @@ function startLive(diag) {
   function pump() {
     const x = run;
     if (!x || x.busy || !x.sid) return undefined;
-    if (twitchChannelOf(location.href) !== x.channel) return off('nav');
+    if (site.hold(x.id)) return adWait(x);
+    if (site.id(true) !== x.id) return off('nav');
     if (x.next !== 'poll' && x.queue.length) return send(x, x.queue.shift());
     if (x.next === 'poll') return send(x, null);
     if (!x.timer) x.timer = setTimeout(g(() => { x.timer = null; x.next = 'poll'; if (run === x) pump(); }, 'live-timer'), 400);
@@ -6558,7 +6683,7 @@ function startLive(diag) {
     const body = noProto();
     body.sessionId = x.sid;
     if (c) {
-      if (!x.langs.length && x.seq % 4 === 0) readLangs(x);   // 第一塊時讀；讀不到每 4 塊（約 2 秒）再讀
+      if (site.tags && !x.langs.length && x.seq % 4 === 0) readLangs(x);   // 第一塊時讀；讀不到每 4 塊（約 2 秒）再讀；YouTube 不帶
       if (x.langs.length) body.languages = x.langs;
       body.seq = x.seq++;
       body.sampleRate = LIVE_RATE;
@@ -6593,9 +6718,10 @@ function startLive(diag) {
     x.lines = liveLinesAfter(x.lines, v.items, view.displayLines, performance.now(), view.targetLang);
     setState(x, v.state, v.errorCode);
     if (run !== x) return;
-    const p = probe();
-    if (p.video !== x.video || !x.video.isConnected) rebind(x);
-    else if (!twitchIsLive({ ...p.f, badge: true })) off('ended', 'liveNotLive');   // 進行中只看影片本身（直播標記可能被藏起來）
+    const p = site.probe();
+    if (yt && site.id(true) !== x.id) off('nav');   // YouTube 渲染前再比一次影片 ID（修訂 2）
+    else if (p.video !== x.video || !x.video.isConnected) rebind(x);
+    else if (!site.still(p, x)) off('ended', 'liveNotLive');
     else render(x);
   }
 
@@ -6621,10 +6747,11 @@ function startLive(diag) {
   // 開關還開著 → 開新會話（唯一不是親手操作的開始）。playing 不冒泡，在 document 的捕獲階段聽
   function pause(x) {
     off('pause', 'livePaused', true);
+    held = x.id;
     const fn = g((e) => {
-      if (e.target !== probe().video) return;
+      if (e.target !== site.probe().video) return;
       unwatch();
-      if (on && !run && twitchChannelOf(location.href) === x.channel) start('resume');
+      if (on && !run && site.id(true) === x.id) start('resume', '', true);   // 廣告的 playing：start → capture 會轉去等廣告結束
       else if (!run) on = false;
     }, 'live-resume');
     doc.addEventListener('playing', fn, true);
@@ -6633,14 +6760,15 @@ function startLive(diag) {
 
   function unwatch() {
     if (resume) doc.removeEventListener('playing', resume, true);
-    resume = null;
+    clearTimeout(adTimer);
+    resume = adTimer = null;
   }
 
-  // 播放器換了 <video> 或音軌結束：同頻道才重抓（沒就緒過連續最多 5 次）；已換台 → 停止、清掉開關
+  // 播放器換了 <video> 或音軌結束：同頻道（同一支影片）才重抓（沒就緒過連續最多 5 次）；已換台 → 停止、清掉開關
   function rebind(x) {
     off('rebind', '', true);
-    if (twitchChannelOf(location.href) !== x.channel) off('nav');
-    else if (on && autos++ < 5) start('rebind');
+    if (site.id(true) !== x.id) off('nav');
+    else if (on && autos++ < 5) start('rebind', '', true);
     else off('rebind', 'liveFailed');
   }
 
@@ -6654,9 +6782,10 @@ function startLive(diag) {
   function off(reason, key, keep) {
     const x = run;
     run = null;
-    if (!keep) { on = false; unwatch(); }
+    if (!keep) { on = false; held = ''; unwatch(); }
     if (x) {
       clearTimeout(x.timer);
+      clearTimeout(x.gone);
       const b = x.busy;
       x.busy = null;
       for (const [tg, type, fn] of x.ls) tg.removeEventListener(type, fn);
@@ -6671,7 +6800,7 @@ function startLive(diag) {
       diag('live-stop', { reason, chunks: x.seq, drops: x.drops, state: x.state || null });
     }
     note = key || '';
-    const v = key && ((x && x.video) || probe().video);
+    const v = key && ((x && x.video) || site.probe().video);
     if (!v) return unmount();
     mount(v);
     stackEl.textContent = '';
@@ -6704,8 +6833,10 @@ function startLive(diag) {
 
   win.addEventListener('keydown', g(onKey, 'live-key'), true);
   win.addEventListener('pagehide', g(() => { if (run || on) off('pagehide'); }, 'live-pagehide'));
+  // 單頁應用換頁（控制器在整個網域都在，從首頁點進直播也能開）；暫停／廣告暫停中離開那支影片 → 取消待恢復、關掉開關
+  if (yt) doc.addEventListener(YT_NAV_EVENT, g(() => { if (run) checkId(run); else if (on && held && site.id(true) !== held) off('nav'); }, 'live-nav'));
   diag('live-init', { shortcut: view.shortcut, known: view.known });
-  return { available: () => !!twitchChannelOf(location.href), isOn: () => on || !!run, note: () => note, toggle: g(toggle, 'live-toggle') };
+  return { available: () => { try { return site.can(); } catch (_) { return false; } }, isOn: () => on || !!run, note: () => note, toggle: g(toggle, 'live-toggle') };
 }
 
 // ===========================================================================
@@ -10102,7 +10233,7 @@ function startWebpage(diag, loaderHost, live) {
     const sw = mk('button', 'sw', '', row);
     sw.setAttribute('role', 'switch');
     sw.setAttribute('aria-label', tx('webAutoSite'));
-    // 直播字幕：只在 Twitch 直播頁多一列（點了關面板、交給直播字幕模組；不寫設定）
+    // 直播字幕：只在 Twitch 頻道頁、YouTube 直播頁多一列（點了關面板、交給直播字幕模組；不寫設定）
     if (live && live.available()) {
       const lr = mk('div', 'row', '', p);
       mk('span', '', tx('liveTitle'), lr);

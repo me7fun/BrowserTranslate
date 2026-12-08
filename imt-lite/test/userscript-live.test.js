@@ -285,7 +285,7 @@ test('liveStatusOf／liveIssueOf：狀態與請求結果 → 提示鍵與處置�
 });
 
 test('提示文字：直播字幕用到的鍵三語都有；不寫「window」（純邏輯段的字樣守衛）', () => {
-  const keys = ['liveTitle', 'liveLoading', 'livePython', 'liveRetry', 'liveFailed', 'liveReplaced', 'liveOff', 'liveNotLive', 'liveNoAudio', 'livePaused'];
+  const keys = ['liveTitle', 'liveLoading', 'livePython', 'liveRetry', 'liveFailed', 'liveReplaced', 'liveOff', 'liveNotLive', 'liveNoAudio', 'livePaused', 'liveAd'];
   for (const lang of LANGS) for (const k of keys) assert.ok(typeof us.MESSAGES[lang][k] === 'string' && us.MESSAGES[lang][k].trim(), `${lang} ${k}`);
   assert.equal(us.MESSAGES['zh-TW'].liveTitle, '直播字幕');
   assert.equal(us.MESSAGES['zh-TW'].liveLoading, '正在載入語音模型…');
@@ -310,17 +310,24 @@ function makeTarget(obj) {
   return obj;
 }
 
-// 支援 [a="v"]、tag[a^="v"]、#id、.class、tag，以及以空白隔開的後代選擇器（0.11.2 頻道標籤）
+// 複合選擇器：tag（可含 -）、#id、.class、[a]、[a="v"]、[a^="v"] 任意串接，以及以空白隔開的後代選擇器（0.11.2 頻道標籤、0.12.0 YouTube）
 function oneMatch(el, s) {
-  let m = /^\[([\w-]+)="([^"]*)"\]$/.exec(s);
-  if (m) return el.getAttribute(m[1]) === m[2];
-  m = /^([a-z]*)\[([\w-]+)\^="([^"]*)"\]$/i.exec(s);
-  if (m) return (!m[1] || el.tagName === m[1].toUpperCase()) && el.getAttribute(m[2]) !== null && el.getAttribute(m[2]).startsWith(m[3]);
-  m = /^#([\w-]+)$/.exec(s);
-  if (m) return el.id === m[1];
-  m = /^\.([\w-]+)$/.exec(s);
-  if (m) return el.classList.contains(m[1]);
-  return /^[a-z]+$/i.test(s) && el.tagName === s.toUpperCase();
+  const re = /([a-z][\w-]*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:(\^?)="([^"]*)")?\]/giy;
+  let i = 0;
+  while (i < s.length) {
+    re.lastIndex = i;
+    const m = re.exec(s);
+    if (!m) return false;
+    i = re.lastIndex;
+    if (m[1] && (i - m[1].length !== 0 || el.tagName !== m[1].toUpperCase())) return false;
+    if (m[2] && el.id !== m[2]) return false;
+    if (m[3] && !el.classList.contains(m[3])) return false;
+    if (m[4]) {
+      const v = el.getAttribute(m[4]);
+      if (v === null || (m[6] !== undefined && (m[5] ? !v.startsWith(m[6]) : v !== m[6]))) return false;
+    }
+  }
+  return s.length > 0;
 }
 function simpleMatch(el, sel) {
   return String(sel).split(',').some((raw) => {
@@ -484,6 +491,42 @@ function twitchPage(dom, { live = true, duration = Infinity } = {}) {
   return { player, video, track, vtrack };
 }
 
+// YouTube 觀看頁（以真機結構為準）：ytd-watch-flexy[video-id] > #movie_player > .html5-video-container > video.html5-main-video；
+// 控制列的 .ytp-live-badge（shown＝checkVisibility 的結果）；gvd＝播放器有沒有頁面加的 getVideoData（腳本跑在隔離環境時沒有）
+const YT_ID = 'AbCdEfGhI_1';
+const YT_ID2 = 'ZyXwVuTs-99';
+function youtubePlayer(dom, { live = true, readyState = 4, duration = 6462, gvd = true, vid = YT_ID } = {}) {
+  const player = dom.document.createElement('div');
+  player.id = 'movie_player';
+  player.className = 'html5-video-player ytp-autohide';
+  const box = dom.document.createElement('div');
+  box.className = 'html5-video-container';
+  const { video, track, vtrack } = newVideo(dom, duration);
+  video.className = 'video-stream html5-main-video';
+  video.readyState = readyState;
+  box.appendChild(video);
+  player.appendChild(box);
+  const badge = dom.document.createElement('button');
+  badge.className = 'ytp-live-badge ytp-button';
+  badge.shown = live;
+  badge.checkVisibility = function vis() { return this.shown; };
+  const bar = dom.document.createElement('div');
+  bar.className = 'ytp-chrome-bottom';
+  bar.appendChild(badge);
+  player.appendChild(bar);
+  const data = { vid };
+  if (gvd) player.getVideoData = () => ({ video_id: data.vid, title: 't' });
+  return { player, video, track, vtrack, badge, data };
+}
+function youtubePage(dom, opts = {}) {
+  const flexy = dom.document.createElement('ytd-watch-flexy');
+  flexy.setAttribute('video-id', opts.pageId === undefined ? YT_ID : opts.pageId);
+  const p = youtubePlayer(dom, opts);
+  flexy.appendChild(p.player);
+  dom.body.appendChild(flexy);
+  return { flexy, ...p };
+}
+
 function makeAudio() {
   const audio = { contexts: [], procs: [] };
   const node = (kind) => ({ kind, to: [], disconnected: 0, connect(t) { this.to.push(t); return t; }, disconnect() { this.disconnected++; } });
@@ -533,6 +576,7 @@ function makeEnv({ href = 'https://www.twitch.tv/somechan', gmStore = {}, page =
     queueMicrotask,
   };
   const tw = u.hostname.endsWith('twitch.tv') ? twitchPage(dom, page) : null;
+  const yt = u.hostname === 'www.youtube.com' && page !== null && /^\/(?:watch|live\/|@)/.test(u.pathname) ? youtubePage(dom, page) : null;
   const gm = {
     GM_getValue: (k, d) => (k in gmStore ? gmStore[k] : d),
     GM_setValue: (k, v) => { gmStore[k] = v; },
@@ -548,7 +592,7 @@ function makeEnv({ href = 'https://www.twitch.tv/somechan', gmStore = {}, page =
   run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, undefined);
   const diags = () => logs.filter((a) => a[0] === '[imt-lite:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]), raw: a[3] }));
   const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
-  return { ctx, win, dom, clock, audio, logs, diags, by, requests, menu, gmStore, loc, tw };
+  return { ctx, win, dom, clock, audio, logs, diags, by, requests, menu, gmStore, loc, tw, yt };
 }
 
 function reply(rec, status, json) {
@@ -1360,4 +1404,519 @@ test('靜態：startLive 在圖片翻譯段之前；一個 closed shadow root；
   assert.match(sb, /live = startLive\(diag\);/);
   assert.match(sb, /startWebpage\(diag, host, live\)/);
   assert.match(SOURCE, /live: liveBlockOf\(settings\),/);
+});
+
+// ===========================================================================
+// 0.12.0 YouTube 直播（plans/imt-lite-m8-youtube.md 與審查後修訂 1–5）
+// ===========================================================================
+
+const YT_WATCH = `https://www.youtube.com/watch?v=${YT_ID}`;
+const YT_WATCH2 = `https://www.youtube.com/watch?v=${YT_ID2}`;
+const ytEnv = (page = {}, href = YT_WATCH) => makeEnv({ href, gmStore: paired(), page });
+const goTo = (env, href) => { env.loc.href = href; env.loc.pathname = new URL(href).pathname; };
+const ytItem = { id: 1, src: 'こんにちは', dst: '你好', lang: 'ja', skipped: false, error: null, audioMs: 800 };
+
+test('0.12.0 步驟1 youtubeRouteOf：只認 www.youtube.com 的 watch?v=、live/<id>、@handle/live；shorts、music、m.、嵌入、首頁、頻道頁、http、ID 長度不對都不算', () => {
+  const R = us.youtubeRouteOf;
+  assert.deepEqual(R(YT_WATCH), { id: YT_ID });
+  assert.deepEqual(R(`https://www.youtube.com/watch?app=desktop&v=${YT_ID}&t=10s`), { id: YT_ID });
+  assert.deepEqual(R(`https://www.youtube.com/live/${YT_ID}?si=x`), { id: YT_ID });
+  assert.deepEqual(R('https://www.youtube.com/@SomeNews/live'), { id: '' });
+  assert.deepEqual(R('https://www.youtube.com/@SomeNews/live?app=desktop'), { id: '' });
+  for (const href of [`https://www.youtube.com/shorts/${YT_ID}`, `https://music.youtube.com/watch?v=${YT_ID}`, `https://m.youtube.com/watch?v=${YT_ID}`,
+    `https://www.youtube.com/embed/${YT_ID}`, 'https://www.youtube.com/', 'https://www.youtube.com/@SomeNews', 'https://www.youtube.com/@SomeNews/lives',
+    'https://www.youtube.com/@SomeNews/streams', `http://www.youtube.com/watch?v=${YT_ID}`, 'https://www.youtube.com/watch?v=short',
+    `https://www.youtube.com/watch?v=${YT_ID}x`, `https://www.youtube.com.evil.com/watch?v=${YT_ID}`, `https://www.youtube.com/watch?xv=${YT_ID}`, '', null]) {
+    assert.equal(R(href), null, String(href));
+  }
+});
+
+test('0.12.0 修訂2 youtubeIdOf：網址有 ID 以網址為準、播放器回報別支（換片途中）回空；@handle/live 先用播放器再用頁面標記；廣告中不看播放器', () => {
+  const I = us.youtubeIdOf;
+  const w = { id: YT_ID };
+  const h = { id: '' };
+  assert.equal(I(w, YT_ID, YT_ID, false), YT_ID);
+  assert.equal(I(w, '', '', false), YT_ID, '隔離環境拿不到 getVideoData：用網址');
+  assert.equal(I(w, YT_ID2, YT_ID, false), '', '換片途中');
+  assert.equal(I(w, YT_ID2, '', true), YT_ID, '廣告中播放器可能回報廣告的 ID：不看');
+  assert.equal(I(h, YT_ID2, YT_ID, false), YT_ID2, '@handle/live：播放器實際載入的');
+  assert.equal(I(h, undefined, YT_ID, false), YT_ID, '拿不到播放器的：頁面標記');
+  assert.equal(I(h, YT_ID2, YT_ID, true), YT_ID, '廣告中：頁面標記');
+  assert.equal(I(h, 'bad', null, false), '');
+  assert.equal(I(null, YT_ID, YT_ID, false), '');
+  assert.equal(I(w, YT_ID2, YT_ID, false, true), YT_ID, '已綁定的會話只看網址（廣告前後播放器可能回報廣告的 ID）');
+  assert.equal(I(h, YT_ID2, YT_ID, false, true), YT_ID2, '@handle/live 沒有網址 ID：照舊以播放器為準');
+});
+
+test('0.12.0 修訂2 閒置：www.youtube.com 整個網域都初始化（首頁、shorts 也是）、0 請求、0 計時器、有選單項目；首頁／shorts 按快捷鍵只提示不讀設定；music／m.youtube.com 不啟動', async () => {
+  for (const href of ['https://www.youtube.com/', `https://www.youtube.com/shorts/${YT_ID}`, YT_WATCH]) {
+    const env = makeEnv({ href, gmStore: paired() });
+    await settle(env);
+    assert.equal(env.by('live-init').length, 1, href);
+    assert.ok(env.menu.some((m) => m.label === us.MESSAGES.en.liveTitle), href);
+    env.dom.document.fire('yt-navigate-finish');
+    if (!env.yt) key(env);
+    await settle(env);
+    assert.equal(env.requests.length, 0, href);
+    assert.equal(env.clock.timers.size, 0, href);
+    assert.equal(env.audio.contexts.length, 0, href);
+    assert.equal(hostEl(env), null, href);
+  }
+  for (const href of [`https://music.youtube.com/watch?v=${YT_ID}`, `https://m.youtube.com/watch?v=${YT_ID}`]) {
+    const env = makeEnv({ href, gmStore: paired() });
+    await settle(env);
+    assert.equal(env.by('live-init').length, 0, href);
+    assert.ok(!env.menu.some((m) => m.label === us.MESSAGES.en.liveTitle), href);
+  }
+});
+
+test('0.12.0 開啟（YouTube 直播）：擷取 #movie_player 的 video.html5-main-video → /start 不帶 languages；字幕層掛在 #movie_player、照影片矩形；每塊都不帶 languages（頁上有標籤連結也不讀）；診斷不印影片 ID', async () => {
+  const env = ytEnv();
+  addTags(env, ['中文', '日本語']);
+  await readyOn(env);
+  assert.deepEqual(env.requests.find((r) => r.path === START).body, { targetLang: 'zh-TW' });
+  assert.equal(env.yt.video.captures, 1);
+  assert.equal(env.yt.vtrack.stopped, true, '只要聲音');
+  assert.equal(hostEl(env).parentNode, env.yt.player, '宿主掛在 #movie_player（全螢幕元素）');
+  assert.deepEqual(hostBox(env), ['0px', '0px', '640px', '360px']);
+  for (let i = 0; i < 5; i++) assert.ok(!('languages' in (await oneChunk(env))), `第 ${i + 1} 塊`);
+  assert.deepEqual(env.by('live-langs'), []);
+  env.clock.runTimers();
+  reply(last(env, POLL), 200, pollReply('ready', 1, [ytItem]));
+  await settle(env);
+  assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]]);
+  assert.deepEqual(env.by('live-probe'), [{ badge: true, ready: true, dur: 'finite', videos: 1, ad: false, gvd: true }]);
+  for (const d of env.diags()) for (const bad of [YT_ID, 'こんにちは', '你好', SID]) assert.ok(!d.raw.includes(bad), `${d.event} ${d.raw}`);
+});
+
+test('0.12.0 修訂4 直播判斷：直播標記看得到才開——標記有 disabled（直播邊緣）、往回拖（DVR，duration 有限）、控制列自動隱藏都算；標記看不到（回放、一般影片）→ 提示不是直播、不擷取', async () => {
+  const edge = ytEnv();
+  edge.yt.badge.setAttribute('disabled', '');
+  await turnOn(edge);
+  assert.equal(edge.yt.video.captures, 1, '直播邊緣');
+  assert.ok(last(edge, POLL));
+  const dvr = ytEnv({ duration: 7200 });
+  dvr.yt.video.currentTime = 100;
+  await turnOn(dvr);
+  reply(last(dvr, POLL), 200, pollReply('ready', 1, [ytItem]));
+  await settle(dvr);
+  assert.equal(dvr.audio.contexts[0].closed, 0, '往回拖仍是直播');
+  assert.equal(cues(dvr).length, 1);
+  assert.ok(dvr.yt.player.classList.contains('ytp-autohide'), '控制列自動隱藏（checkVisibility 不看透明度）');
+  const vod = ytEnv({ live: false });
+  key(vod);
+  reply(last(vod, '/api/settings'), 200, SETTINGS());
+  await settle(vod);
+  assert.equal(vod.yt.video.captures, 0);
+  assert.equal(pending(vod, START).length, 0);
+  assert.equal(toastText(vod), us.MESSAGES.en.liveNotLive);
+});
+
+test('0.12.0 修訂4 媒體就緒：readyState < 2 每 0.5 秒再看、就緒才擷取（診斷只記一次）；還沒有音軌也再等（先停掉這次的音軌）；10 秒（20 次）沒就緒 → 提示抓不到聲音；等待中關掉 → 計時器清掉', async () => {
+  const env = ytEnv({ readyState: 1 });
+  key(env);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  assert.equal(env.yt.video.captures, 0, '載入中不擷取');
+  env.clock.runTimers(500);
+  assert.equal(env.yt.video.captures, 0);
+  env.yt.video.readyState = 3;
+  env.clock.runTimers(500);
+  assert.equal(env.yt.video.captures, 1);
+  assert.ok(last(env, START));
+  assert.equal(env.by('live-probe').length, 1);
+  const na = ytEnv();
+  const orig = na.yt.video.captureStream;
+  const early = makeTarget({ kind: 'video', stopped: false, stop() { this.stopped = true; } });
+  na.yt.video.captureStream = () => { na.yt.video.captureStream = orig; return { getAudioTracks: () => [], getTracks: () => [early] }; };
+  key(na);
+  reply(last(na, '/api/settings'), 200, SETTINGS());
+  await settle(na);
+  assert.equal(early.stopped, true);
+  assert.equal(pending(na, START).length, 0);
+  na.clock.runTimers(500);
+  assert.equal(na.yt.video.captures, 1);
+  assert.ok(last(na, START), '有音軌了才開始');
+  const slow = ytEnv({ readyState: 0 });
+  key(slow);
+  reply(last(slow, '/api/settings'), 200, SETTINGS());
+  await settle(slow);
+  for (let i = 0; i < 19; i++) slow.clock.runTimers(500);
+  assert.equal(toastText(slow), '');
+  slow.clock.runTimers(500);
+  assert.equal(toastText(slow), us.MESSAGES.en.liveNoAudio);
+  assert.equal(slow.yt.video.captures, 0);
+  assert.equal(pending(slow, START).length, 0);
+  assert.deepEqual(slow.by('live-stop').map((d) => d.reason), ['not-ready']);
+  assert.equal(slow.audio.contexts.length, 0);
+  const moved = ytEnv({ readyState: 1 });
+  key(moved);
+  reply(last(moved, '/api/settings'), 200, SETTINGS());
+  await settle(moved);
+  goTo(moved, YT_WATCH2);
+  moved.yt.video.readyState = 4;
+  moved.clock.runTimers(500);
+  assert.equal(moved.yt.video.captures, 0, '等待中換片：擷取前比對影片 ID');
+  assert.deepEqual(moved.by('live-stop').map((d) => d.reason), ['nav']);
+  const quit = ytEnv({ readyState: 1 });
+  key(quit);
+  reply(last(quit, '/api/settings'), 200, SETTINGS());
+  await settle(quit);
+  key(quit);
+  assert.equal(quit.clock.timers.size, 0);
+  quit.yt.video.readyState = 4;
+  quit.clock.runTimers();
+  assert.equal(quit.yt.video.captures, 0);
+});
+
+test('0.12.0 修訂4 直播結束：影片 ended → 下一次取件停止；直播標記消失持續 3 秒 → 停止並提示、不自動重開；3 秒內又出現 → 繼續；廣告中標記不見不算', async () => {
+  const a = ytEnv();
+  await turnOn(a);
+  a.yt.video.ended = true;
+  reply(last(a, POLL), 200, pollReply('ready', 0));
+  await settle(a);
+  assert.equal(a.audio.contexts[0].closed, 1);
+  assert.equal(toastText(a), us.MESSAGES.en.liveNotLive);
+  assert.deepEqual(a.by('live-stop').map((d) => d.reason), ['ended']);
+  const b = ytEnv();
+  await turnOn(b);
+  b.yt.badge.shown = false;
+  reply(last(b, POLL), 200, pollReply('ready', 0));
+  await settle(b);
+  assert.equal(b.audio.contexts[0].closed, 0, '還沒 3 秒');
+  b.clock.runTimers(3000);
+  assert.equal(b.audio.contexts[0].closed, 1);
+  assert.deepEqual(last(b, STOP).body, { sessionId: SID });
+  assert.equal(toastText(b), us.MESSAGES.en.liveNotLive);
+  assert.deepEqual(b.by('live-stop').map((d) => d.reason), ['ended']);
+  b.clock.runTimers();
+  assert.equal(pending(b, '/api/settings').length + pending(b, START).length, 0, '不自動重開');
+  const c = ytEnv();
+  await turnOn(c);
+  c.yt.badge.shown = false;
+  reply(last(c, POLL), 200, pollReply('ready', 0));
+  await settle(c);
+  c.yt.badge.shown = true;
+  c.clock.runTimers(400);
+  reply(last(c, POLL), 200, pollReply('ready', 0));
+  await settle(c);
+  c.clock.runTimers(3000);
+  assert.equal(c.audio.contexts[0].closed, 0, '標記回來了');
+  assert.deepEqual(c.by('live-stop'), []);
+});
+
+test('0.12.0 Codex#3 直播標記消失 3 秒計時到期時重新看播放器：標記消失 1 秒後回來、下一次取件延遲超過 3 秒 → 不關；到期時在廣告中 → 不當直播結束', async () => {
+  const env = ytEnv();
+  await turnOn(env);
+  env.yt.badge.shown = false;
+  reply(last(env, POLL), 200, pollReply('ready', 0));
+  await settle(env);
+  env.yt.badge.shown = true;   // 1 秒後回來，取件延遲（沒有回覆）
+  env.clock.runTimers(3000);
+  assert.equal(env.audio.contexts[0].closed, 0, '標記已回來：不關');
+  assert.deepEqual(env.by('live-stop'), []);
+  const ad = ytEnv();
+  await turnOn(ad);
+  ad.yt.badge.shown = false;
+  reply(last(ad, POLL), 200, pollReply('ready', 0));
+  await settle(ad);
+  ad.yt.player.classList.add('ad-showing');
+  ad.clock.runTimers(3000);
+  assert.ok(!ad.by('live-stop').some((x) => x.reason === 'ended'), '廣告中：不當直播結束');
+});
+
+test('0.12.0 Codex驗收#2 標記消失計時到期時播放器 ID 剛好變成別支（轉場、沒有 ad-showing、到期前沒有音訊回呼或送件）→ 不關字幕、走轉場；ID 回來後恢復', async () => {
+  const env = ytEnv();
+  await turnOn(env);
+  env.yt.badge.shown = false;
+  reply(last(env, POLL), 200, pollReply('ready', 0));
+  await settle(env);
+  env.yt.data.vid = YT_ID2;   // 計時器設好之後才轉場
+  env.clock.runTimers(3000);   // 先到期的是 3 秒計時器（比取件計時器早排）
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['switch'], '當轉場，不是直播結束');
+  assert.notEqual(toastText(env), us.MESSAGES.en.liveNotLive);
+  env.yt.data.vid = YT_ID;
+  env.yt.badge.shown = true;
+  env.clock.runTimers(500);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  assert.equal(env.yt.video.captures, 2, 'ID 回來後恢復');
+  assert.ok(last(env, START));
+});
+
+test('0.12.0 Codex#2 暫停或廣告暫停期間換頁離開那支直播：取消待恢復監聽與廣告計時器、開關關掉；回到同一支再播放不自動開', async () => {
+  const p = ytEnv();
+  await turnOn(p);
+  p.yt.video.fire('pause');
+  goTo(p, 'https://www.youtube.com/');
+  p.dom.document.fire('yt-navigate-finish');
+  goTo(p, YT_WATCH);
+  p.dom.document.fire('yt-navigate-finish');
+  play(p, p.yt.video);
+  await settle(p);
+  assert.equal(pending(p, '/api/settings').length, 0, '暫停 → 首頁 → 回到同一支 → 播放：不自動開');
+  key(p);
+  assert.deepEqual(p.by('live-toggle').map((d) => d.to), ['on', 'on'], '開關已關（下一次快捷鍵是開啟）');
+  const a = ytEnv();
+  await turnOn(a);
+  a.yt.player.classList.add('ad-showing');
+  feed(a, 1);
+  goTo(a, 'https://www.youtube.com/');
+  a.dom.document.fire('yt-navigate-finish');
+  assert.equal(a.clock.timers.size, 0, '廣告計時器取消');
+  goTo(a, YT_WATCH);
+  a.dom.document.fire('yt-navigate-finish');
+  a.yt.player.classList.remove('ad-showing');
+  a.clock.runTimers();
+  assert.equal(pending(a, '/api/settings').length, 0, '廣告暫停 → 首頁 → 回到同一支：不自動開');
+  const s = ytEnv();
+  await turnOn(s);
+  s.yt.video.fire('pause');
+  s.dom.document.fire('yt-navigate-finish');   // 同一支影片內的換頁事件（例如留言區連結）不算離開
+  play(s, s.yt.video);
+  assert.ok(last(s, '/api/settings'), '沒離開：照常恢復');
+});
+
+test('0.12.0 修訂2 影片身分：設定回來時已換片 → 不擷取；進行中換到別支（yt-navigate-finish、下一次送件、取件後渲染前）→ 停止並清掉開關；網址沒變、播放器換成別支（loadedmetadata）→ 停止；播放器回報和網址不同（換片途中）→ 不開', async () => {
+  const a = ytEnv();
+  key(a);
+  goTo(a, YT_WATCH2);
+  reply(last(a, '/api/settings'), 200, SETTINGS());
+  await settle(a);
+  assert.equal(a.yt.video.captures, 0);
+  assert.equal(pending(a, START).length, 0);
+  const b = ytEnv();
+  await turnOn(b);
+  goTo(b, YT_WATCH2);
+  b.yt.data.vid = YT_ID2;
+  b.dom.document.fire('yt-navigate-finish');
+  assert.deepEqual(last(b, STOP).body, { sessionId: SID });
+  assert.deepEqual(b.by('live-stop').map((d) => d.reason), ['nav']);
+  key(b);
+  assert.deepEqual(b.by('live-toggle').map((d) => d.to), ['on', 'on'], '開關已清掉');
+  const c = ytEnv();
+  await turnOn(c);
+  c.yt.data.vid = YT_ID2;
+  c.yt.video.fire('loadedmetadata');
+  reply(last(c, POLL), 200, pollReply('ready', 1, [ytItem]));
+  await settle(c);
+  assert.deepEqual(c.by('live-stop').map((x) => x.reason), ['switch'], '/watch 綁定後播放器回報別支（可能是廣告）＝轉場：停掉會話但不當換頁');
+  key(c);
+  assert.deepEqual(c.by('live-toggle').map((x) => x.to), ['on', 'off'], '開關留著（下一次快捷鍵是關閉）');
+  const ch = makeEnv({ href: 'https://www.youtube.com/@news/live', gmStore: paired() });
+  await turnOn(ch);
+  ch.yt.data.vid = YT_ID2;
+  ch.yt.video.fire('loadedmetadata');
+  assert.deepEqual(last(ch, STOP).body, { sessionId: SID });
+  assert.deepEqual(ch.by('live-stop').map((d) => d.reason), ['nav'], '@handle/live 以播放器為準：loadedmetadata 換片 → 停');
+  const d = ytEnv();
+  await readyOn(d);
+  goTo(d, YT_WATCH2);
+  feed(d);
+  assert.equal(pending(d, CHUNK).length, 0, '送件前比對');
+  assert.deepEqual(d.by('live-stop').map((x) => x.reason), ['nav']);
+  const e = ytEnv();
+  await turnOn(e);
+  goTo(e, YT_WATCH2);
+  const made = [];
+  const ce = e.dom.document.createElement;
+  e.dom.document.createElement = (t) => { made.push(t); return ce(t); };
+  reply(last(e, POLL), 200, pollReply('ready', 1, [ytItem]));
+  await settle(e);
+  assert.ok(!made.includes('span'), '渲染前比對：舊影片的句子一句都沒畫');
+  assert.deepEqual(cues(e), []);
+  assert.deepEqual(e.by('live-stop').map((x) => x.reason), ['nav']);
+  const f = ytEnv();
+  f.yt.data.vid = YT_ID2;
+  key(f);
+  assert.equal(f.requests.length, 0, '換片途中不開');
+});
+
+test('0.12.0 修訂2 @handle/live 以播放器載入的影片 ID 為準（拿不到 getVideoData 用頁面標記）、都拿不到不開；從首頁（沒有播放器）換頁進直播也能開', async () => {
+  const HANDLE = 'https://www.youtube.com/@news/live';
+  const h = makeEnv({ href: HANDLE, gmStore: paired() });
+  await turnOn(h);
+  assert.equal(h.yt.video.captures, 1);
+  h.yt.data.vid = YT_ID2;
+  reply(last(h, POLL), 200, pollReply('ready', 1, [ytItem]));
+  await settle(h);
+  assert.deepEqual(h.by('live-stop').map((x) => x.reason), ['nav'], '播放器換成別支');
+  const iso = makeEnv({ href: HANDLE, gmStore: paired(), page: { gvd: false } });
+  await turnOn(iso);
+  assert.equal(iso.yt.video.captures, 1, '用頁面標記');
+  assert.equal(iso.by('live-probe')[0].gvd, false);
+  const none = makeEnv({ href: HANDLE, gmStore: paired(), page: { gvd: false, pageId: '' } });
+  key(none);
+  assert.equal(none.requests.length, 0);
+  const home = makeEnv({ href: 'https://www.youtube.com/', gmStore: paired() });
+  await settle(home);
+  assert.equal(home.yt, null);
+  goTo(home, YT_WATCH);
+  const pg = youtubePage(home.dom);
+  home.dom.document.fire('yt-navigate-finish');
+  await turnOn(home);
+  assert.equal(pg.video.captures, 1);
+  assert.equal(last(home, POLL).body.sessionId, SID);
+});
+
+test('0.12.0 修訂3 廣告：進行中出現 ad-showing → 停掉會話（中止在飛的請求、送 /stop、關 AudioContext、停音軌）、提示廣告中、開關留著、晚到的回應不理；廣告結束 → 同一支影片才讀設定開新會話', async () => {
+  const env = ytEnv();
+  await readyOn(env);
+  feed(env);
+  const c = last(env, CHUNK);
+  env.yt.player.classList.add('ad-showing');
+  feed(env, 1);
+  assert.ok(c.aborted);
+  assert.deepEqual(last(env, STOP).body, { sessionId: SID });
+  assert.equal(env.audio.contexts[0].closed, 1);
+  assert.equal(env.yt.track.stopped, true);
+  assert.equal(toastText(env), us.MESSAGES.en.liveAd);
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['ad']);
+  const n = env.requests.length;
+  reply(c, 202, { accepted: true, dropped: false, state: 'ready', errorCode: null });
+  await settle(env);
+  env.clock.runTimers(500);
+  env.clock.runTimers(500);
+  assert.equal(env.requests.length, n, '晚到的回應與廣告中都不送');
+  env.yt.player.classList.remove('ad-showing');
+  env.clock.runTimers(500);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  assert.equal(env.yt.video.captures, 2);
+  reply(last(env, START), 200, { sessionId: SID2, state: 'ready', errorCode: null });
+  await settle(env);
+  assert.deepEqual(last(env, POLL).body, { sessionId: SID2, after: 0, waitMs: 0 });
+  assert.deepEqual(env.by('live-toggle').map((d) => d.trigger), ['key', 'ad-end']);
+});
+
+test('0.12.0 修訂3 廣告中啟動、廣告中關閉、廣告中換片、播放器被替換、暫停後廣告的 playing', async () => {
+  const s = ytEnv();
+  s.yt.player.classList.add('ad-showing');
+  key(s);
+  reply(last(s, '/api/settings'), 200, SETTINGS());
+  await settle(s);
+  assert.equal(s.yt.video.captures, 0, '廣告中啟動：不擷取');
+  assert.equal(pending(s, START).length, 0);
+  assert.equal(toastText(s), us.MESSAGES.en.liveAd);
+  s.yt.player.classList.remove('ad-showing');
+  s.clock.runTimers(500);
+  reply(last(s, '/api/settings'), 200, SETTINGS());
+  await settle(s);
+  assert.equal(s.yt.video.captures, 1);
+  assert.ok(last(s, START));
+
+  const q = ytEnv();
+  await turnOn(q);
+  q.yt.player.classList.add('ad-showing');
+  feed(q, 1);
+  key(q);
+  assert.equal(q.clock.timers.size, 0, '廣告中關閉：計時器清掉');
+  q.yt.player.classList.remove('ad-showing');
+  q.clock.runTimers();
+  assert.equal(pending(q, '/api/settings').length, 0);
+  assert.deepEqual(q.by('live-toggle').map((d) => d.to), ['on', 'off']);
+
+  const m = ytEnv();
+  await turnOn(m);
+  m.yt.player.classList.add('ad-showing');
+  feed(m, 1);
+  goTo(m, YT_WATCH2);
+  m.yt.player.classList.remove('ad-showing');
+  m.clock.runTimers(500);
+  assert.equal(pending(m, '/api/settings').length, 0, '廣告中換片：不開');
+  key(m);
+  assert.deepEqual(m.by('live-toggle').map((d) => d.to), ['on', 'on'], '開關已清掉');
+
+  const r = ytEnv();
+  await turnOn(r);
+  r.yt.player.classList.add('ad-showing');
+  feed(r, 1);
+  r.yt.flexy.removeChild(r.yt.player);
+  const np = youtubePlayer(r.dom);
+  r.yt.flexy.appendChild(np.player);
+  r.clock.runTimers(500);
+  reply(last(r, '/api/settings'), 200, SETTINGS());
+  await settle(r);
+  assert.equal(np.video.captures, 1, '播放器被替換：擷取新的');
+  assert.equal(hostEl(r).parentNode, np.player);
+
+  const p = ytEnv();
+  await turnOn(p);
+  p.yt.video.fire('emptied');
+  p.yt.player.classList.add('ad-showing');
+  play(p, p.yt.video);
+  reply(last(p, '/api/settings'), 200, SETTINGS());
+  await settle(p);
+  assert.equal(p.yt.video.captures, 1, '廣告的 playing 不擷取廣告聲音');
+  assert.equal(pending(p, START).length, 0);
+  p.yt.player.classList.remove('ad-showing');
+  p.clock.runTimers(500);
+  reply(last(p, '/api/settings'), 200, SETTINGS());
+  await settle(p);
+  assert.equal(p.yt.video.captures, 2);
+
+  const z = ytEnv();
+  await turnOn(z);
+  z.yt.player.classList.add('ad-showing');
+  feed(z, 1);
+  z.yt.video.paused = true;   // 廣告中使用者按了暫停
+  z.yt.player.classList.remove('ad-showing');
+  z.clock.runTimers(500);
+  assert.equal(pending(z, '/api/settings').length, 0, '廣告結束但暫停中：先不開');
+  z.yt.video.paused = false;
+  z.clock.runTimers(500);
+  assert.ok(last(z, '/api/settings'), '繼續播放才開');
+});
+
+test('0.12.0 修訂3 廣告：送件前（pump）也檢查——沒有新音訊、只有取件計時器到時也停；Codex#1 轉場：ad-showing 出現前、拿掉後播放器回報別支 ID → 兩側都不上傳、不重開，開關留著；播放器回到綁定的影片才開新會話', async () => {
+  const pp = ytEnv();
+  await readyOn(pp);
+  pp.yt.player.classList.add('ad-showing');
+  pp.clock.runTimers(400);
+  assert.deepEqual(pp.by('live-stop').map((d) => d.reason), ['ad']);
+  assert.equal(pending(pp, POLL).length, 0);
+  const env = ytEnv();
+  await readyOn(env);
+  const chunks = () => env.requests.filter((r) => r.path === CHUNK).length;
+  env.yt.data.vid = YT_ID2;   // 廣告開始：播放器先換成廣告的 ID、class 還沒加
+  const h = env.audio.procs[env.audio.procs.length - 1].onaudioprocess;   // 送滿 0.5 秒（停掉後的回呼照樣呼叫）
+  for (let i = 0; i < 6; i++) h({ inputBuffer: { getChannelData: () => new Float32Array(4096).fill(0.05) } });
+  assert.equal(chunks(), 0, 'class 出現前：不上傳');
+  assert.equal(env.audio.contexts[0].closed, 1, '丟掉累積到一半的音訊');
+  assert.deepEqual(last(env, STOP).body, { sessionId: SID });
+  env.yt.player.classList.add('ad-showing');
+  env.clock.runTimers(500);
+  env.yt.player.classList.remove('ad-showing');   // 廣告結束：class 先拿掉、播放器還回報廣告的 ID
+  env.clock.runTimers(500);
+  env.clock.runTimers(500);
+  assert.equal(pending(env, '/api/settings').length, 0, 'class 拿掉後播放器仍是別支：不重開');
+  assert.equal(env.yt.video.captures, 1);
+  assert.equal(chunks(), 0);
+  env.yt.data.vid = YT_ID;   // 播放器回到綁定的影片
+  env.clock.runTimers(500);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  assert.equal(env.yt.video.captures, 2);
+  assert.ok(last(env, START), '回到同一支才開新會話');
+  assert.deepEqual(env.by('live-toggle').map((d) => d.to), ['on', 'on'], '開關沒被清掉（沒有使用者關閉）');
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['switch']);
+});
+
+test('0.12.0 懸浮球小面板：YouTube 直播頁有「直播字幕」列；一般影片（直播標記看不到）、首頁沒有', async () => {
+  const click = (el) => { for (const l of [...el.ls]) if (l.type === 'click') l.fn({ type: 'click', isTrusted: true, target: el, preventDefault() {}, stopPropagation() {} }); };
+  const hasRow = async (env) => {
+    await settle(env);
+    const root = env.dom.document.getElementById('imt-lite-ball')._shadow;
+    click(find(root, 'ball')[0]);
+    return [...root.descendants()].some((e) => e.getAttribute('aria-label') === us.MESSAGES.en.liveTitle);
+  };
+  assert.equal(await hasRow(ytEnv()), true);
+  assert.equal(await hasRow(ytEnv({ live: false })), false);
+  assert.equal(await hasRow(makeEnv({ href: 'https://www.youtube.com/', gmStore: paired() })), false);
+});
+
+test('0.12.0 靜態：YouTube 的選擇器與 class 名稱集中成常數（各只出現一次）', () => {
+  for (const s of ["'#movie_player'", "'video.html5-main-video'", "'.ytp-live-badge'", "'ad-showing'", "'ytd-watch-flexy[video-id]'", "'yt-navigate-finish'"]) {
+    assert.equal(SOURCE.split(s).length - 1, 1, s);
+  }
 });
