@@ -125,6 +125,18 @@ test('render：一行請求（圖、寬高、塊、目標語言）→ 一行結�
   assert.deepEqual(line, { blocks: BLOCKS, targetLang: 'zh-TW', width: SAMPLE_HDR.width, height: SAMPLE_HDR.height, mediaType: 'image/png', imageBytes: SAMPLE.length });
 });
 
+test('0.14.2 純保護框：render 帶 keep（同文塊、截斷塊的框）→ 原樣送給 renderer（只留 box、dir）；沒有 keep 時請求不帶這個欄位', async () => {
+  const logFile = path.join(root, 'keep.log');
+  const { r } = fake({ FAKE_RENDER_LOG: logFile });
+  const keep = [{ box: [10, 10, 40, 30], dir: 'h', src: 'QZKEEP', extra: 1 }, { box: [50, 10, 60, 90], dir: 'v' }];
+  await r.render(req({ keep }));
+  await r.render(req({ keep: [] }));
+  const [a, b] = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(a.keep, [{ box: [10, 10, 40, 30], dir: 'h' }, { box: [50, 10, 60, 90], dir: 'v' }]);
+  assert.equal('keep' in b, false);
+  assert.deepEqual(a.blocks, BLOCKS);
+});
+
 test('直譯器不存在 → available()=false、render 丟 IMAGE_RENDER_UNAVAILABLE（不啟動）', async () => {
   const r = ir.createRenderer({ command: path.join(root, 'no-such-python.exe'), args: [] });
   assert.equal(r.available(), false);
@@ -689,4 +701,61 @@ test('真 renderer（Codex #2）：上下相鄰、外擴擦除框互相重疊的
   ] }));
   assert.equal(roomy.stats.overlap, 0);
   assert.equal(roomy.stats.expanded, 1);
+});
+
+// ---- 0.14.2 密集圖（字多的大圖）：實圖裁下的四張縣卡（render-dense-cards.png，248×195；框是 Claude 對整張圖的實際輸出換算過來的） ----
+// 每張卡：縣名（色條上，原文＝譯文 → 純保護框）、「届出 N件」、沒有框的大數字（提示詞規定純數字不輸出）、「10万人あたり N位」。
+// 實際的框偏下 1–3px、「10万人あたり」的框還包到卡片下框線。
+const DENSE = () => FIX('render-dense-cards.png');
+const DENSE_BLOCKS = [
+  { box: [39, 39, 101, 52], dir: 'h', src: '届出 130件', dst: '申報 130件' },
+  { box: [159, 39, 221, 52], dir: 'h', src: '届出 275件', dst: '申報 275件' },
+  { box: [26, 86, 114, 99], dir: 'h', src: '10万人あたり42位', dst: '每10萬人第42名' },
+  { box: [146, 86, 234, 99], dir: 'h', src: '10万人あたり26位', dst: '每10萬人第26名' },
+  { box: [39, 132, 101, 145], dir: 'h', src: '届出 272件', dst: '申報 272件' },
+  { box: [159, 132, 221, 145], dir: 'h', src: '届出 505件', dst: '申報 505件' },
+  { box: [26, 179, 114, 192], dir: 'h', src: '10万人あたり17位', dst: '每10萬人第17名' },
+  { box: [146, 179, 234, 192], dir: 'h', src: '10万人あたり28位', dst: '每10萬人第28名' },
+];
+const DENSE_KEEP = [[52, 16, 88, 30], [172, 16, 208, 30], [52, 109, 88, 123], [172, 109, 208, 123]].map((box) => ({ box, dir: 'h' }));
+const DENSE_DIGITS = [[36, 57, 100, 79], [156, 57, 220, 79], [36, 150, 100, 172], [156, 150, 220, 172]];   // 大數字（沒有框；筆畫範圍外加 1px）
+const DENSE_RULES = [
+  [16, 93, 118, 96], [136, 93, 236, 96], [16, 186, 118, 189], [136, 186, 236, 189],   // 卡片下框線
+  [13, 20, 15, 92], [120, 20, 122, 92], [130, 20, 132, 92], [238, 20, 240, 92],       // 第一排卡片左右框線
+];
+const denseReq = (extra = {}) => {
+  const buf = DENSE();
+  const hdr = parseImageHeader(buf);
+  return { buffer: buf, mediaType: hdr.mediaType, width: hdr.width, height: hdr.height, targetLang: 'zh-TW', blocks: DENSE_BLOCKS, ...extra };
+};
+const changedIn = (a, b, rect) => {
+  let n = 0;
+  for (let y = rect[1]; y < rect[3]; y++) for (let x = rect[0]; x < rect[2]; x++) { const k = (y * a.width + x) * 4; if (a.px[k] !== b.px[k] || a.px[k + 1] !== b.px[k + 1] || a.px[k + 2] !== b.px[k + 2]) n += 1; }
+  return n;
+};
+
+test('真 renderer（0.14.2 密集圖 #1）：框偏下、上下緊鄰沒有框的大數字 → 擦字不削到大數字（擦除區垂直方向只沿著連續的筆畫長、碰到空白就停）；小字照常換成譯文', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const out = await real().render(denseReq({ keep: DENSE_KEEP }));
+  const before = decodeRgbaPng(DENSE(), { rgbOk: true });
+  const after = decodeRgbaPng(decode(out), { rgbOk: true });
+  for (const r of DENSE_DIGITS) assert.equal(sameRegion(before, after, r), null, `大數字 ${r} 被改了`);
+  for (const b of DENSE_BLOCKS) assert.ok(changedIn(before, after, b.box) > 20, `${b.src} 沒有換成譯文`);
+  assert.equal(out.stats.skipped, 0, JSON.stringify(out.stats));
+});
+
+test('真 renderer（0.14.2 密集圖 #2）：同文塊（縣名）以純保護框交給 renderer → 像素完全不動、不算在 blocks；框包到卡片框線（初始框偏移、和框線重疊）→ 框線不被擦、譯文不寫上去', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const out = await real().render(denseReq({ keep: DENSE_KEEP }));
+  const before = decodeRgbaPng(DENSE(), { rgbOk: true });
+  const after = decodeRgbaPng(decode(out), { rgbOk: true });
+  for (const k of DENSE_KEEP) assert.equal(sameRegion(before, after, k.box), null, `保護框 ${k.box} 被改了`);
+  assert.equal(out.stats.blocks, DENSE_BLOCKS.length);
+  assert.equal(out.stats.kept, DENSE_KEEP.length);
+  for (const r of DENSE_RULES) assert.equal(sameRegion(before, after, r), null, `卡片框線 ${r} 被改了`);
+});
+
+test('真 renderer（0.14.2）：一次可畫到 200 塊（舊上限 80）；超過 200 塊 → RENDER_FAILED（伺服器先截斷，不會送超過的）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const grid = (n) => Array.from({ length: n }, (_, i) => ({ box: [(i % 20) * 60, 300 + Math.floor(i / 20) * 20, (i % 20) * 60 + 50, 300 + Math.floor(i / 20) * 20 + 16], dir: 'h', src: 'x', dst: '譯' }));
+  const ok = await real().render(req({ blocks: grid(200) }));
+  assert.equal(ok.stats.blocks, 200);
+  await rejectsCode(real().render(req({ blocks: grid(201) })), 'IMAGE_RENDER_FAILED');
 });

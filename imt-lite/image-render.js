@@ -17,7 +17,7 @@ const path = require('node:path');
 const claude = require('./claude');
 const { parseImageHeader } = require('./image-fetch');
 
-const RENDER_VERSION = 'render-v3';            // 改了繪製方式就加一（快取鍵含這個）
+const RENDER_VERSION = 'render-v4';            // 改了繪製方式就加一（快取鍵含這個）；v4＝0.14.2 純保護框、擦字不跨空白長、框線
 const RENDER_TIMEOUT_MS = 20000;
 const MAX_STDOUT_BYTES = 16 * 1024 * 1024;     // stdout＋stderr 串流計數上限
 const MAX_OUTPUT_BASE64 = 12 * 1024 * 1024;    // 譯圖 base64 上限
@@ -26,7 +26,7 @@ const MAX_RENDER_SIDE = 4096;
 const SCRIPT_PATH = path.join(__dirname, 'render', 'image_render.py');
 const OUTPUT_TYPES = new Set(['image/png', 'image/jpeg']);
 const REASON_RE = /^[\w:.-]{1,40}$/;
-const STAT_KEYS = ['blocks', 'solid', 'busy', 'clear', 'inner', 'grown', 'expanded', 'truncated', 'vertical', 'skipped', 'overlap', 'partial', 'fontFallback', 'glyphFallback', 'missingGlyphs', 'substitutedGlyphs'];
+const STAT_KEYS = ['blocks', 'kept', 'solid', 'busy', 'clear', 'inner', 'grown', 'expanded', 'truncated', 'vertical', 'skipped', 'overlap', 'partial', 'rules', 'fontFallback', 'glyphFallback', 'missingGlyphs', 'substitutedGlyphs'];
 
 function renderError(code, reason) {
   const messages = {
@@ -173,7 +173,8 @@ function lastJsonLine(stdout) {
 }
 
 // createRenderer({ command, args, env, timeoutMs, maxStdoutBytes, maxOutputBase64, killTree, log, spawnOnceFn })
-//   → { available(), render({ buffer, mediaType, width, height, blocks, targetLang, signal, track }) }
+//   → { available(), render({ buffer, mediaType, width, height, blocks, keep, targetLang, signal, track }) }
+// keep（選填）：純保護框 [{ box, dir }]（同文塊、截斷塊；不擦不寫、別塊也不擦進來）；空的不送。
 // render 成功回 { mediaType, base64, stats }；失敗丟 renderError。
 function createRenderer({
   command, args = [], env, timeoutMs = RENDER_TIMEOUT_MS, maxStdoutBytes = MAX_STDOUT_BYTES,
@@ -181,13 +182,15 @@ function createRenderer({
 } = {}) {
   const available = () => typeof command === 'string' && command !== '' && fs.existsSync(command);
 
-  async function render({ buffer, mediaType, width, height, blocks, targetLang, signal, track }) {
+  async function render({ buffer, mediaType, width, height, blocks, keep, targetLang, signal, track }) {
     if (signal && signal.aborted) throw renderError('CANCELLED', 'aborted');
     if (!available()) throw renderError('IMAGE_RENDER_UNAVAILABLE', 'no-interpreter');
-    const input = `${JSON.stringify({
+    const req = {
       imageBase64: buffer.toString('base64'), mediaType, width, height, targetLang,
       blocks: blocks.map((b) => ({ box: b.box, dir: b.dir, src: b.src, dst: b.dst })),
-    })}\n`;
+    };
+    if (Array.isArray(keep) && keep.length) req.keep = keep.map((k) => ({ box: k.box, dir: k.dir }));
+    const input = `${JSON.stringify(req)}\n`;
     const opts = {
       resolved: { command, prefixArgs: args }, args: [], input, timeoutMs, signal, track, env,
       maxOutputBytes: maxStdoutBytes, cwd: os.tmpdir(),

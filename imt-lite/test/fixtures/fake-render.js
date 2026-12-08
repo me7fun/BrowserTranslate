@@ -9,7 +9,7 @@
 //   error:<CODE>：回 {ok:false, code:CODE, reason:'fake'}
 //   wrong-size：回一張 1x1 的 PNG（寬高不符）
 //   leak：stderr 印出請求裡的譯文、stdout 回失敗（測試 log 不外漏）
-// FAKE_RENDER_LOG：每次請求追加一行 { blocks, targetLang, width, height, mediaType, imageBytes }。
+// FAKE_RENDER_LOG：每次請求追加一行 { blocks, keep（請求有帶才記）, targetLang, width, height, mediaType, imageBytes }。
 const fs = require('node:fs');
 
 const mode = process.env.FAKE_RENDER_MODE || 'ok';
@@ -33,7 +33,7 @@ function handle(line) {
   try { req = JSON.parse(line); } catch { req = null; }
   if (req && process.env.FAKE_RENDER_LOG) {
     fs.appendFileSync(process.env.FAKE_RENDER_LOG, `${JSON.stringify({
-      blocks: req.blocks, targetLang: req.targetLang, width: req.width, height: req.height, mediaType: req.mediaType,
+      blocks: req.blocks, ...(req.keep !== undefined ? { keep: req.keep } : {}), targetLang: req.targetLang, width: req.width, height: req.height, mediaType: req.mediaType,
       imageBytes: Buffer.from(req.imageBase64 || '', 'base64').length,
     })}\n`);
   }

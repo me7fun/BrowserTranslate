@@ -84,7 +84,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.14.1']);
+  assert.deepEqual(h.version, ['0.14.2']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -225,7 +225,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.14\.1\b/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.14\.2\b/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.14\.1\b/g) || []).length, 0, '上一版（0.14.1）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.14\.0\b/g) || []).length, 0, '上一版（0.14.0）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.13\.\d/g) || []).length, 0, '上一版（0.13.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.1[12]\.\d/g) || []).length, 0, '上一版（0.11.x、0.12.x）的版本字串不殘留');
@@ -488,8 +489,8 @@ test('靜態（圖片翻譯）：診斷不印網址／原文／譯文；交件�
   // 按鈕：按下與點擊 preventDefault＋stopPropagation；點擊只認 isTrusted
   assert.match(code, /function stop\(e\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*\}/);
   assert.match(code, /if \(e\.isTrusted !== true \|\|/);
-  // 計時器只有四處（游標離開的緩衝、失敗訊息、傳輸層的期限、譯圖網址驗證的期限）；逐格檢查用 rAF；沒有 setInterval
-  assert.equal((code.match(/\bsetTimeout\(/g) || []).length, 4);
+  // 計時器只有六處（游標離開的緩衝、失敗訊息、傳輸層的期限、譯圖網址驗證的期限、0.14.2 的等待文案更新與部分結果提示）；逐格檢查用 rAF；沒有 setInterval
+  assert.equal((code.match(/\bsetTimeout\(/g) || []).length, 6);
   // 換圖不用 innerHTML、不改 <img> 以外的網頁結構：只動 src／srcset／sizes、<source> 的 srcset、X 背景兄弟的 background-image
   const attrs = [...code.matchAll(/setAttr\([^,]+, '([a-z-]+)'/g)].map((m) => m[1]);
   assert.deepEqual([...new Set(attrs)].sort(), ['sizes', 'src', 'srcset']);

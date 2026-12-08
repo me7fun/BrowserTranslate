@@ -3,8 +3,11 @@
 //   等隔離自檢 → 等下載名額 → 下載（image-fetch.js，防 SSRF；每次都照網址下載，同網址換了內容才拿得到新譯文）
 //   → render 得了嗎（image-render.js 的 inspectRenderable：太大、動圖、EXIF 要旋轉 → 不呼叫 claude）
 //   → 用內容雜湊查譯圖快取 →（同內容同設定正在做的就接上）→ 文字框快取，沒有就 urgent 排隊呼叫
-//   runClaudeImageJson、驗證輸出、寫文字框快取 → 等 render 名額 → 產生譯圖（Python）→ 寫譯圖快取與紀錄。
-//   回應的 result＝{ width, height, blocks, rendered:{ mediaType, base64 } | null（沒有文字）}。
+//   runClaudeImageJson、解碼輸出（decodeImageOutput：模型的精簡陣列只在這裡解成內部物件）、寫文字框快取
+//   → 等 render 名額 → 產生譯圖（Python；譯文塊＋純保護框）→ 寫譯圖快取與紀錄。
+//   回應的 result＝{ width, height, blocks, rendered:{ mediaType, base64 } | null（沒有文字）, partial?: true }。
+//   partial：有塊不合格被丟掉、超過 MAX_BLOCKS 被截斷、或舊腳本（沒宣告 maxBlocks）只拿到前 80 塊；
+//   前兩種不寫快取（下次重試）。純保護框（keep）只給 renderer、不送腳本。
 //
 // 名額與生命週期：
 // - 還沒結算的圖片工作（等自檢／讀快取、等下載名額、下載中、等 claude、claude 執行中、等 render、render 中）
@@ -13,8 +16,8 @@
 // - 下載另有名額（MAX_DOWNLOADS）：慢站只卡在下載階段，不佔 TaskQueue 的 claude 名額。
 // - render 另有名額（MAX_RENDERS＝1）：同時只跑一個 Python，不佔 claude 名額。
 // - 取消（cancel）：只有最後一位等待者取消才真的取消工作——等下載名額就移出等待、下載中就中止下載、
-//   等 claude 就取消排隊（同內容的別張圖也在等時只退出、不取消）；claude 已經在跑就不取消
-//  （翻完照常寫文字框快取）；等 render 名額就移出等待、render 中就中止（呼叫器結束子行程）。
+//   等 claude 就取消排隊（同內容的別張圖也在等時只退出、不取消）；claude 已經在跑就中止（0.14.2：觸發 claude 的
+//   AbortSignal，不寫快取、不記失敗）；等 render 名額就移出等待、render 中就中止（呼叫器結束子行程）。
 //   真的取消時當下就收掉這份工作、還回名額。
 // - 伺服器關機（claudeOptions.signal）：中止所有下載與 render、清空下載與 render 等待；排隊與執行中的 claude
 //   由佇列與 signal 收尾。
@@ -37,11 +40,18 @@ const { fetchImage: defaultFetchImage, parseImageHeader, normalizeOrigin } = req
 const imageRender = require('./image-render');
 
 const TASK = 'image';
-const PROMPT_VERSION = 'image-v3';
+const PROMPT_VERSION = 'image-v4';
 const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
 const MAX_URL_CHARS = 4096;
 const MAX_ORIGIN_CHARS = 256;
-const MAX_BLOCKS = 80;
+// 一張圖最多幾塊（譯文塊＋同文塊）。早期的 80 是保守值：密集的資訊圖（47 張縣卡×3 塊＋頁首尾）要 150 塊上下，
+// 超過就整批被退回、重試再逾時（0.14.2）。和 render/image_render.py、腳本的 validateImageResult、提示詞同步。
+const MAX_BLOCKS = 200;
+// 0.14.1 以前的腳本收到超過 80 塊會整份拒絕：沒在交件時宣告 maxBlocks 的請求只回前 80 塊並標 partial
+const LEGACY_MAX_BLOCKS = 80;
+// 純保護框（同文塊、截斷塊、框合格的壞塊）上限：交給 renderer「不擦不寫、別塊也不擦進來」
+const MAX_KEEP = 400;
+const SAME_MARK = 'same';   // 精簡格式裡「原文＝譯文」的標記：只輸出座標，不輸出文字
 const MAX_SRC_CHARS = 1000;
 const MAX_DST_CHARS = 2000;
 const MAX_TOTAL_CHARS = 40000;
@@ -84,6 +94,7 @@ function validateImageRequest(body) {
 }
 
 const BLOCK_KEYS = new Set(['box', 'dir', 'src', 'dst']);
+const KEEP_KEYS = new Set(['box', 'dir']);
 const onlyKeys = (obj, allowed) => Object.keys(obj).every((k) => allowed.has(k));
 
 function checkText(v, name, max) {
@@ -92,11 +103,22 @@ function checkText(v, name, max) {
   if (v.length > max) throw new Error(`${name} 超過 ${max} 字元上限`);
 }
 
-// 驗證模型輸出並正規化（只留白名單欄位、建新物件）。不合格就丟錯（走 runClaudeImageJson 的重試），不截斷、不改寫。
-// 錯誤訊息會進重試提示：只講第幾塊、欄位名與上下限（寬高是請求裡的值），不帶模型回傳的內容。
+// box 合格就回新陣列，否則丟錯（name 例如「第 3 塊」）
+function checkBox(box, name, { width, height }) {
+  if (!Array.isArray(box) || box.length !== 4 || !box.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+    throw new Error(`${name}的 box 必須是 4 個數字 [x1, y1, x2, y2]`);
+  }
+  const [x1, y1, x2, y2] = box;
+  if (!(x1 >= 0 && x1 < x2 && x2 <= width)) throw new Error(`${name}的 box 必須滿足 0 ≤ x1 < x2 ≤ ${width}`);
+  if (!(y1 >= 0 && y1 < y2 && y2 <= height)) throw new Error(`${name}的 box 必須滿足 0 ≤ y1 < y2 ≤ ${height}`);
+  return [x1, y1, x2, y2];
+}
+
+// 驗證「內部物件」（快取裡存的、decodeImageOutput 的產物）並正規化：{ blocks:[{box,dir,src,dst}], keep?:[{box,dir}] }。
+// 嚴格：任何一處不合格就丟錯（讀快取時當作沒有快取）。回 { blocks, keep }。
 function validateImageOutput(data, { width, height }) {
   if (!isPlainObject(data)) throw new Error('輸出必須是一個 JSON 物件');
-  if (!onlyKeys(data, new Set(['blocks']))) throw new Error('輸出只能有 blocks 一個欄位');
+  if (!onlyKeys(data, new Set(['blocks', 'keep']))) throw new Error('輸出只能有 blocks、keep 兩個欄位');
   if (!Array.isArray(data.blocks)) throw new Error('blocks 必須是陣列');
   if (data.blocks.length > MAX_BLOCKS) throw new Error(`blocks 最多 ${MAX_BLOCKS} 塊`);
   let total = 0;
@@ -104,20 +126,114 @@ function validateImageOutput(data, { width, height }) {
     const n = i + 1;
     if (!isPlainObject(b)) throw new Error(`第 ${n} 塊必須是物件`);
     if (!onlyKeys(b, BLOCK_KEYS)) throw new Error(`第 ${n} 塊只能有 box、dir、src、dst 四個欄位`);
-    if (!Array.isArray(b.box) || b.box.length !== 4 || !b.box.every((v) => typeof v === 'number' && Number.isFinite(v))) {
-      throw new Error(`第 ${n} 塊的 box 必須是 4 個數字 [x1, y1, x2, y2]`);
-    }
-    const [x1, y1, x2, y2] = b.box;
-    if (!(x1 >= 0 && x1 < x2 && x2 <= width)) throw new Error(`第 ${n} 塊的 box 必須滿足 0 ≤ x1 < x2 ≤ ${width}`);
-    if (!(y1 >= 0 && y1 < y2 && y2 <= height)) throw new Error(`第 ${n} 塊的 box 必須滿足 0 ≤ y1 < y2 ≤ ${height}`);
+    const box = checkBox(b.box, `第 ${n} 塊`, { width, height });
     if (b.dir !== 'h' && b.dir !== 'v') throw new Error(`第 ${n} 塊的 dir 必須是 "h" 或 "v"`);
     checkText(b.src, `第 ${n} 塊的 src`, MAX_SRC_CHARS);
     checkText(b.dst, `第 ${n} 塊的 dst`, MAX_DST_CHARS);
     total += b.src.length + b.dst.length;
-    return { box: [x1, y1, x2, y2], dir: b.dir, src: b.src, dst: b.dst };
+    return { box, dir: b.dir, src: b.src, dst: b.dst };
   });
   if (total > MAX_TOTAL_CHARS) throw new Error(`所有塊的 src 與 dst 合計最多 ${MAX_TOTAL_CHARS} 字元`);
-  return { blocks };
+  const rawKeep = data.keep === undefined ? [] : data.keep;
+  if (!Array.isArray(rawKeep)) throw new Error('keep 必須是陣列');
+  if (rawKeep.length > MAX_KEEP) throw new Error(`keep 最多 ${MAX_KEEP} 個`);
+  const keep = rawKeep.map((k, i) => {
+    const n = i + 1;
+    if (!isPlainObject(k)) throw new Error(`keep 第 ${n} 個必須是物件`);
+    if (!onlyKeys(k, KEEP_KEYS)) throw new Error(`keep 第 ${n} 個只能有 box、dir 兩個欄位`);
+    const box = checkBox(k.box, `keep 第 ${n} 個`, { width, height });
+    if (k.dir !== 'h' && k.dir !== 'v') throw new Error(`keep 第 ${n} 個的 dir 必須是 "h" 或 "v"`);
+    return { box, dir: k.dir };
+  });
+  return { blocks, keep };
+}
+
+// 模型的一塊 → { box, dir, src, dst } 或同文塊 { box, dir, same: true }；不合格丟錯（訊息只講第幾塊、欄位與上下限）。
+// 精簡格式：[x1,y1,x2,y2,"h|v",原文,譯文]（7 個）或 [x1,y1,x2,y2,"h|v","same"]（6 個）；也收物件格式 {box,dir,src,dst}。
+function decodeEntry(e, n, wh) {
+  let box;
+  let dir;
+  let src;
+  let dst;
+  if (Array.isArray(e)) {
+    if (e.length !== 6 && e.length !== 7) throw new Error(`第 ${n} 塊必須是 [x1,y1,x2,y2,"h|v",原文,譯文] 或 [x1,y1,x2,y2,"h|v","same"]`);
+    box = e.slice(0, 4);
+    [, , , , dir] = e;
+    if (e.length === 6) {
+      if (e[5] !== SAME_MARK) throw new Error(`第 ${n} 塊有 6 個值時最後一個必須是 "same"`);
+    } else {
+      [, , , , , src, dst] = e;
+    }
+  } else if (isPlainObject(e)) {
+    if (!onlyKeys(e, BLOCK_KEYS)) throw new Error(`第 ${n} 塊只能有 box、dir、src、dst 四個欄位`);
+    ({ box, dir, src, dst } = e);
+  } else {
+    throw new Error(`第 ${n} 塊必須是陣列`);
+  }
+  const b = checkBox(box, `第 ${n} 塊`, wh);
+  if (dir !== 'h' && dir !== 'v') throw new Error(`第 ${n} 塊的 dir 必須是 "h" 或 "v"`);
+  if (src === undefined && dst === undefined) return { box: b, dir, same: true };
+  checkText(src, `第 ${n} 塊的 src`, MAX_SRC_CHARS);
+  checkText(dst, `第 ${n} 塊的 dst`, MAX_DST_CHARS);
+  return { box: b, dir, src, dst };
+}
+
+// 壞掉的塊裡框還合格的：留作保護框（不擦不寫）；框也不合格回 null
+function salvageBox(e, wh) {
+  const box = Array.isArray(e) ? e.slice(0, 4) : (isPlainObject(e) ? e.box : null);
+  try {
+    const b = checkBox(box, '', wh);
+    const dir = Array.isArray(e) ? e[4] : e.dir;
+    return { box: b, dir: dir === 'v' ? 'v' : 'h' };
+  } catch {
+    return null;
+  }
+}
+
+// 模型輸出的唯一解碼點：精簡陣列（或物件）→ 內部物件。之後的驗證、快取、render 一律用內部物件。
+// 回 { blocks（譯文塊）, keep（同文塊、截斷塊、框合格的壞塊：純保護框）, dropped（不合格丟掉的塊數）, truncated（超過上限的塊數）}。
+// 不整批退回：先篩出合格的塊，再取前 MAX_BLOCKS 塊（同文塊也算），之後的當保護框；src＋dst 合計超過上限的也算截斷。
+// 只有結構壞掉、或原始回覆非空卻一塊都不合格時才丟錯（走 runClaudeImageJson 的重試）；合法的空結果 {"blocks":[]} 直接接受。
+// 錯誤訊息會進重試提示：只講第幾塊、欄位名與上下限（寬高是請求裡的值），不帶模型回傳的內容。
+function decodeImageOutput(data, wh) {
+  if (!isPlainObject(data)) throw new Error('輸出必須是一個 JSON 物件');
+  if (!Array.isArray(data.blocks)) throw new Error('blocks 必須是陣列');
+  const blocks = [];
+  const keep = [];
+  const addKeep = (k) => { if (k && keep.length < MAX_KEEP) keep.push({ box: k.box, dir: k.dir }); };
+  let dropped = 0;
+  let truncated = 0;
+  let valid = 0;
+  let total = 0;
+  let firstError = null;
+  data.blocks.forEach((e, i) => {
+    let d;
+    try {
+      d = decodeEntry(e, i + 1, wh);
+    } catch (err) {
+      dropped += 1;
+      if (firstError === null) firstError = err.message;
+      addKeep(salvageBox(e, wh));
+      return;
+    }
+    if (valid >= MAX_BLOCKS || (!d.same && total + d.src.length + d.dst.length > MAX_TOTAL_CHARS)) {
+      truncated += 1;
+      addKeep(d);
+      return;
+    }
+    valid += 1;
+    if (d.same) { addKeep(d); return; }
+    total += d.src.length + d.dst.length;
+    blocks.push({ box: d.box, dir: d.dir, src: d.src, dst: d.dst });
+  });
+  if (data.blocks.length > 0 && valid === 0) throw new Error(`沒有任何一塊合格（${firstError}）`);
+  return { blocks, keep, dropped, truncated };
+}
+
+// 交件時腳本宣告能收幾塊（0.14.2 起送 maxBlocks: 200）；沒宣告或不合法＝舊腳本（80）
+function blockLimitOf(body) {
+  const v = isPlainObject(body) ? body.maxBlocks : undefined;
+  return Number.isInteger(v) && v >= 1 ? Math.min(v, MAX_BLOCKS) : LEGACY_MAX_BLOCKS;
 }
 
 // 使用者訊息（圖片之外的文字）：只有白名單數值
@@ -197,10 +313,16 @@ function publicError(err, log) {
 }
 
 const errorInfo = (pub) => ({ code: pub.code, message: pub.message });
-const copyResult = (r) => ({
-  width: r.width, height: r.height, blocks: r.blocks.map((b) => ({ box: b.box.slice(), dir: b.dir, src: b.src, dst: b.dst })),
-  rendered: r.rendered ? { mediaType: r.rendered.mediaType, base64: r.rendered.base64 } : null,
-});
+// 給這一位等待者的結果（新物件）：保護框不送給腳本；超過這個腳本收得下的塊數（舊腳本 80）只給前面的並標 partial
+const copyResult = (r, limit = MAX_BLOCKS) => {
+  const out = {
+    width: r.width, height: r.height,
+    blocks: r.blocks.slice(0, limit).map((b) => ({ box: b.box.slice(), dir: b.dir, src: b.src, dst: b.dst })),
+    rendered: r.rendered ? { mediaType: r.rendered.mediaType, base64: r.rendered.base64 } : null,
+  };
+  if (r.partial === true || r.blocks.length > limit) out.partial = true;
+  return out;
+};
 
 function hostOf(url) {
   try { return new URL(url).hostname || '-'; } catch { return '-'; }
@@ -279,10 +401,14 @@ async function readCachedRender(cache, key, log) {
   if (!base) return null;
   const { rendered } = base.raw;
   if (base.blocks.length === 0 ? rendered !== null : !validRendered(rendered)) return null;
-  return { width: base.width, height: base.height, blocks: base.blocks, rendered: rendered ? { mediaType: rendered.mediaType, base64: rendered.base64 } : null };
+  return {
+    width: base.width, height: base.height, blocks: base.blocks, keep: base.keep,
+    rendered: rendered ? { mediaType: rendered.mediaType, base64: rendered.base64 } : null,
+  };
 }
 
-// 讀文字框快取：讀不到或內容不合格都當作沒有快取。回 { width, height, blocks }（withRaw 時多 raw＝原始 data）或 null。
+// 讀文字框快取：讀不到或內容不合格都當作沒有快取。回 { width, height, blocks, keep }（withRaw 時多 raw＝原始 data）或 null。
+// 快取裡一律是內部物件格式（decodeImageOutput 的產物；部分結果不寫快取）。
 async function readCachedResult(cache, key, log, withRaw = false) {
   let hit = null;
   try {
@@ -295,7 +421,9 @@ async function readCachedResult(cache, key, log, withRaw = false) {
   const { width, height } = hit.data;
   if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) return null;
   try {
-    const out = { width, height, ...validateImageOutput({ blocks: hit.data.blocks }, { width, height }) };
+    const inner = { blocks: hit.data.blocks };
+    if (hit.data.keep !== undefined) inner.keep = hit.data.keep;
+    const out = { width, height, ...validateImageOutput(inner, { width, height }) };
     if (withRaw) out.raw = hit.data;
     return out;
   } catch {
@@ -337,12 +465,15 @@ async function runImageJob(entry, ctx) {
     try { release = await entry.dlWait.promise; } finally { entry.dlWait = null; }
     let img;
     let header;
+    let downloadMs = 0;
     try {
       if (entry.settled) return;
       if (state.closed) throw shuttingDown();
       entry.stage = 'downloading';
       entry.dlCtl = new AbortController();
+      const dlStart = Date.now();
       img = await fetchImageFn(req.url, { pageOrigin: req.pageOrigin, signal: entry.dlCtl.signal });
+      downloadMs = Date.now() - dlStart;
       if (entry.settled) return;
       if (!img || !Buffer.isBuffer(img.buffer)) throw Object.assign(new Error('fetchImage 回傳格式不對'), { code: 'INTERNAL_ERROR' });
       header = parseImageHeader(img.buffer); // 寬高與格式以實際位元組為準
@@ -381,7 +512,11 @@ async function runImageJob(entry, ctx) {
     const value = await rec.promise;
     if (entry.settled) return;
     d.blocks = value.result.blocks.length;
-    log.info(`[imt-lite] ${ts()} 圖片翻譯 ${line('ok', `cached=${value.cached} durationMs=${Date.now() - t0} retried=${value.retried} `)}`);
+    // 各階段耗時（0.14.2 修訂 5）：下載、排隊（等 claude 名額）、claude、render（沒做的階段是 0）
+    const tm = value.timing || {};
+    const stages = `downloadMs=${downloadMs} queueMs=${tm.queueMs || 0} claudeMs=${tm.claudeMs || 0} renderMs=${tm.renderMs || 0} `;
+    const part = value.result.partial ? 'partial=true ' : '';
+    log.info(`[imt-lite] ${ts()} 圖片翻譯 ${line('ok', `cached=${value.cached} durationMs=${Date.now() - t0} retried=${value.retried} ${stages}${part}`)}`);
     settleEntry(state.jobs, entry, true, value);
   } catch (err) {
     const pub = publicError(err, log);
@@ -401,8 +536,10 @@ async function runImageJob(entry, ctx) {
 // 同內容同設定共用的一份「claude（或文字框快取）→ render」。回 rec：
 //   { key, count, phase, started, job, ctl, renderWait, promise }
 //   phase：'wait-claude'（claude 排隊中）｜'claude'（claude 執行中）｜'wait-render'｜'rendering'
-//   promise 成功值 { result: { width, height, blocks, rendered }, cached（沒有呼叫 claude）, retried, durationMs }；
-//   失敗丟 publicError（已記過紀錄的帶 RECORDED）。rec 結束時自己從 state.claude 移除。
+//   promise 成功值 { result: { width, height, blocks, keep, rendered, partial? }, cached（沒有呼叫 claude）, retried, durationMs,
+//   timing: { queueMs, claudeMs, renderMs } }；失敗丟 publicError（已記過紀錄的帶 RECORDED）。rec 結束時自己從 state.claude 移除。
+//   rec.ctl：中止這份工作（最後一位等待者取消、伺服器關機）——claude 執行中也中止（claude 的 AbortSignal）。
+//   部分結果（有丟棄或截斷的塊）照常 render、回傳，但兩種快取都不寫（下次重試）。
 function startShared(ctx) {
   const {
     req, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, state,
@@ -412,16 +549,23 @@ function startShared(ctx) {
   const { width, height, mediaType } = header;
   const rec = { key: renderKey, count: 0, phase: 'wait-claude', started: false, job: null, ctl: new AbortController(), renderWait: null, promise: null };
   const stopped = () => Object.assign(new Error('stopped'), { code: state.closed ? 'SHUTTING_DOWN' : 'CANCELLED' });
+  const timing = { queueMs: 0, claudeMs: 0, renderMs: 0 };
 
-  const claudeJob = () => queue.enqueue(async () => {
+  const claudeJob = () => { const enqueuedAt = Date.now(); return queue.enqueue(async () => {
     rec.started = true;
     rec.phase = 'claude';
     const start = Date.now();
+    timing.queueMs = start - enqueuedAt;
     const q = queue.getStats();
     log.info(`[imt-lite] ${ts()} 翻譯開始 task=${TASK} model=${model} urlHost=${desc.host} bytes=${desc.bytes} dims=${desc.dims} cached=false active=${q.active} pending=${q.pending}`);
     try {
+      if (rec.ctl.signal.aborted) throw stopped();
       if (ensureIsolation) await ensureIsolation(); // 排隊期間自檢結果可能已改變
-      const validate = (data) => validateImageOutput(data, { width, height });
+      if (rec.ctl.signal.aborted) throw stopped();
+      // 唯一解碼點：精簡陣列 → 內部物件。原始回覆非空卻一塊都不合格、或結構壞掉才丟錯（走重試）
+      const validate = (data) => { decodeImageOutput(data, { width, height }); };
+      const signals = [rec.ctl.signal];
+      if (claudeOptions.signal) signals.push(claudeOptions.signal);
       const runOpts = {
         ...claudeOptions,
         prompt: buildImagePrompt({ width, height, targetLang: req.targetLang }),
@@ -433,33 +577,45 @@ function startShared(ctx) {
         image: { mediaType, base64: buffer.toString('base64') },
       };
       if (!thinking) runOpts.env = { ...claudeOptions.env, ...THINKING_OFF_ENV };
+      runOpts.signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
       const res = await runClaude(runOpts);
+      if (rec.ctl.signal.aborted) throw stopped();   // 回來時已經取消（取消與完成競態）：丟掉、不寫快取
       let out;
-      try { out = validate(res.data); } catch {
+      try { out = decodeImageOutput(res.data, { width, height }); } catch {
         throw Object.assign(new Error('輸出不符合格式'), { code: 'SCHEMA_MISMATCH', retried: res.retried });
       }
-      const result = { width, height, blocks: out.blocks };
-      try {
-        await cache.set(blocksKey, { task: TASK, model, promptVersion: PROMPT_VERSION, data: result });
-      } catch (e) {
-        log.warn(`[imt-lite] ${ts()} 警告：寫入圖片翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+      const partial = out.dropped > 0 || out.truncated > 0;
+      const result = { width, height, blocks: out.blocks, keep: out.keep };
+      if (partial) {
+        result.partial = true;   // 部分結果不寫快取：下次重新呼叫 claude
+      } else {
+        try {
+          await cache.set(blocksKey, { task: TASK, model, promptVersion: PROMPT_VERSION, data: { width, height, blocks: out.blocks, keep: out.keep } });
+        } catch (e) {
+          log.warn(`[imt-lite] ${ts()} 警告：寫入圖片翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+        }
       }
       const durationMs = Date.now() - start;
-      log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} urlHost=${desc.host} bytes=${desc.bytes} dims=${desc.dims} blocks=${result.blocks.length} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
+      timing.claudeMs = durationMs;
+      const counts = `${out.keep.length ? ` kept=${out.keep.length}` : ''}${partial ? ` dropped=${out.dropped} truncated=${out.truncated}` : ''}`;
+      log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} urlHost=${desc.host} bytes=${desc.bytes} dims=${desc.dims} blocks=${result.blocks.length}${counts} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
       return { result, retried: res.retried }; // 紀錄等整條管線（含 render）結算時才寫一筆
     } catch (err) {
-      const pub = publicError(err, log);
+      const cancelled = rec.ctl.signal.aborted && !state.closed;
+      const pub = publicError(rec.ctl.signal.aborted ? stopped() : err, log);
       const durationMs = Date.now() - start;
       log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} urlHost=${desc.host} bytes=${desc.bytes} dims=${desc.dims} durationMs=${durationMs} result=${pub.code} retried=${pub.retried}`);
-      history.add({ task: TASK, model, count: 0, durationMs, cached: false, retried: pub.retried, ok: false, error: errorInfo(pub) });
-      Object.defineProperty(pub, RECORDED, { value: true });
+      if (!cancelled) {   // 使用者放棄（最後一位等待者取消）不算失敗
+        history.add({ task: TASK, model, count: 0, durationMs, cached: false, retried: pub.retried, ok: false, error: errorInfo(pub) });
+        Object.defineProperty(pub, RECORDED, { value: true });
+      }
       throw pub;
     }
-  }, { urgent: true });
+  }, { urgent: true }); };
 
   // 產生譯圖：等 render 名額 → 呼叫器（可用 rec.ctl 中止）。失敗時替整條管線記一筆紀錄（取消、關機不記）；
   // pipe＝{ start, claudeRan, retried }（整條管線的起點與 claude 階段的結果）
-  const renderStep = async (blocks, pipe) => {
+  const renderStep = async (blocks, keep, pipe) => {
     rec.phase = 'wait-render';
     rec.renderWait = state.render.acquire();
     let release;
@@ -470,8 +626,9 @@ function startShared(ctx) {
       if (rec.ctl.signal.aborted) throw stopped();
       rec.phase = 'rendering';
       const out = await renderer.render({
-        buffer, mediaType, width, height, blocks, targetLang: req.targetLang, signal: rec.ctl.signal, track: claudeOptions.track,
+        buffer, mediaType, width, height, blocks, keep, targetLang: req.targetLang, signal: rec.ctl.signal, track: claudeOptions.track,
       });
+      timing.renderMs = Date.now() - start;
       const stats = Object.entries(out.stats || {}).filter(([k]) => k !== 'blocks').map(([k, v]) => ` ${k}=${v}`).join('');
       log.info(`[imt-lite] ${ts()} 譯圖 ${rline('ok')} outBytes=${Math.floor((out.base64.length * 3) / 4)}${stats}`);
       return { mediaType: out.mediaType, base64: out.base64 };
@@ -491,28 +648,37 @@ function startShared(ctx) {
   rec.promise = (async () => {
     const start = Date.now();
     let blocks;
+    let keep;
+    let partial = false;
     let retried = false;
     let claudeRan = false;
     if (cachedBlocks) {
-      blocks = cachedBlocks.blocks;
+      ({ blocks, keep } = cachedBlocks);
     } else {
       rec.job = claudeJob();
       const v = await rec.job.promise;
-      ({ blocks } = v.result);
+      ({ blocks, keep } = v.result);
+      partial = v.result.partial === true;
       ({ retried } = v);
       claudeRan = true;
     }
     if (rec.ctl.signal.aborted) throw stopped();
-    const result = { width, height, blocks, rendered: blocks.length ? await renderStep(blocks, { start, claudeRan, retried }) : null };
+    // 只有譯文塊才需要畫；全是同文塊（或空的）＝沒有要翻的字
+    const rendered = blocks.length ? await renderStep(blocks, keep, { start, claudeRan, retried }) : null;
+    const result = { width, height, blocks, keep, rendered };
     buffer = null;
-    try {
-      await cache.set(renderKey, { task: TASK, model, promptVersion: PROMPT_VERSION, data: result });
-    } catch (e) {
-      log.warn(`[imt-lite] ${ts()} 警告：寫入譯圖快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+    if (partial) {
+      result.partial = true;   // 部分結果不寫譯圖快取
+    } else {
+      try {
+        await cache.set(renderKey, { task: TASK, model, promptVersion: PROMPT_VERSION, data: result });
+      } catch (e) {
+        log.warn(`[imt-lite] ${ts()} 警告：寫入譯圖快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+      }
     }
     const durationMs = Date.now() - start;
     history.add({ task: TASK, model, count: blocks.length, durationMs, cached: !claudeRan, retried, ok: true }); // 整條管線一筆
-    return { result, cached: !claudeRan, retried, durationMs };
+    return { result, cached: !claudeRan, retried, durationMs, timing: { ...timing } };
   })();
   rec.promise.catch(() => {});
   state.claude.set(renderKey, rec);
@@ -521,7 +687,9 @@ function startShared(ctx) {
   return rec;
 }
 
-// 最後一位等待者取消：依階段真的取消工作。回 true＝已取消（呼叫端接著收掉 entry）；false＝claude 已在跑，不取消。
+// 最後一位等待者取消：依階段真的取消工作。回 true＝已取消（呼叫端接著收掉 entry）。
+// 0.14.2 起 claude 執行中也中止（觸發 claude 的 AbortSignal，子程序由 runAttempts 結束、不寫快取）；
+// 同內容的別張圖也在等時只退出。
 function abortEntry(state, entry) {
   switch (entry.stage) {
     case 'start':
@@ -535,11 +703,9 @@ function abortEntry(state, entry) {
     case 'wait-claude': {
       const rec = entry.claudeRec;
       if (!rec) return true; // 還在登記共用工作前的同步區段之外：之後看 entry.settled
-      if (rec.phase === 'claude') return false;             // claude 在跑：翻完照常寫快取
       if (rec.count > 1) { rec.count -= 1; return true; }   // 別張同內容的圖也在等：只退出
-      if (rec.phase === 'wait-claude') {
-        if (!rec.job || !rec.job.cancel()) return false;    // 剛好開始了
-      } else {                                               // 等 render 名額或 render 中：中止
+      if (!(rec.phase === 'wait-claude' && rec.job && rec.job.cancel())) {
+        // claude 執行中（或剛好開始）、等 render 名額、render 中：中止（claude 與 render 都看 rec.ctl.signal）
         rec.ctl.abort();
         if (rec.renderWait) rec.renderWait.cancel(Object.assign(new Error('cancelled'), { code: 'CANCELLED' }));
       }
@@ -555,14 +721,16 @@ function abortEntry(state, entry) {
 // deps: { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage?, runClaude?, renderer?（測試注入） }
 // opts：與字幕／網頁的號碼牌介面相同（{ urgent }），圖片一律 urgent，所以不用。
 // 回傳 { promise, cancel, promote }：
-//   promise 成功值 { result: { width, height, blocks, rendered }, cached, retried, durationMs }（cached＝沒有呼叫 claude）；
+//   promise 成功值 { result: { width, height, blocks, rendered, partial? }, cached, retried, durationMs }（cached＝沒有呼叫 claude）；
+//   blocks 最多照 body.maxBlocks（0.14.2 起的腳本宣告 200；沒宣告＝舊腳本 80，多的截掉並標 partial）。
 //   失敗時丟出 publicError（code／status／固定 message）；CANCELLED 表示這一筆被取消。
-//   cancel()：取消這一筆（見檔頭的取消規則；claude 已在跑、已結束回 false）。
+//   cancel()：取消這一筆（見檔頭的取消規則；已結束回 false）。
 //   promote()：圖片一律 urgent，固定回 false。
 // 同步丟出：請求不合法 → HttpError 400；image.enabled 關著 → 403 FEATURE_DISABLED；
 //   名額滿 → 503 QUEUE_FULL；伺服器關機中 → 503 SHUTTING_DOWN（都不啟動任何工作）。
 function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unused-vars
   const req = validateImageRequest(body);
+  const limit = blockLimitOf(body);   // 這個腳本收得下幾塊（同一份工作的等待者可能新舊腳本都有：各自截）
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
   const fetchImageFn = deps.fetchImage || defaultFetchImage;
   const runClaude = deps.runClaude || runClaudeImageJson;
@@ -610,7 +778,7 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
     try {
       const shared = await waited;
       finished = true;
-      return { result: copyResult(shared.result), cached: shared.cached, retried: shared.retried, durationMs: shared.durationMs };
+      return { result: copyResult(shared.result, limit), cached: shared.cached, retried: shared.retried, durationMs: shared.durationMs };
     } catch (err) {
       finished = true;
       throw publicError(err, log);
@@ -620,7 +788,7 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
   const cancel = () => {
     if (cancelled || finished || myEntry.settled || !myEntry.waiters.has(waiter)) return false;
     const last = myEntry.waiters.size === 1;
-    if (last && !abortEntry(state, myEntry)) return false; // claude 已在跑：照常跑完、寫快取
+    if (last && !abortEntry(state, myEntry)) return false;
     myEntry.waiters.delete(waiter);
     cancelled = true;
     // 最後一位：同步收掉這份工作（還回名額；緊接著送來的同一張圖不會接上已取消的工作）
@@ -645,6 +813,8 @@ module.exports = {
   PROMPT_VERSION,
   MAX_URL_CHARS,
   MAX_BLOCKS,
+  LEGACY_MAX_BLOCKS,
+  MAX_KEEP,
   MAX_SRC_CHARS,
   MAX_DST_CHARS,
   MAX_TOTAL_CHARS,
@@ -654,6 +824,8 @@ module.exports = {
   PUBLIC_ERRORS,
   validateImageRequest,
   validateImageOutput,
+  decodeImageOutput,
+  blockLimitOf,
   buildImagePrompt,
   imageCacheKey,
   imageRenderCacheKey,
