@@ -16,9 +16,7 @@
 // @updateURL    http://127.0.0.1:8787/userscript/translate.user.js
 // ==/UserScript==
 
-// imt-lite 瀏覽器腳本：Prime Video 字幕翻譯、一般網頁的翻譯（懸浮球）、反白、輸入框、寫作、圖片翻譯；設定頁自動配對。
-// 狀態用 [imt-lite:diag] 印到 console；不印內文、譯文、通行碼、網址。
-// 檔內分兩段：純邏輯段（不碰 DOM／GM／window，可在 Node require）與瀏覽器段（含載入器）；檔尾分流。
+// imt-lite 瀏覽器腳本。檔內分純邏輯段（可在 Node require）與瀏覽器段（含載入器）；檔尾分流。診斷不印內文、通行碼、網址。
 
 'use strict';
 
@@ -108,7 +106,7 @@ function decodeEntities(s) {
   });
 }
 
-// 第一個「去掉標籤後有文字」的 <p> 的文字（<br/> 換行、去標籤、解實體、每行去頭尾空白、去空行）；都沒有回 ''
+// 第一個有文字的 <p> 的文字；都沒有回 ''
 function firstCueText(text) {
   if (typeof text !== 'string') return '';
   const re = /<p(?:\s[^>]*)?>([\s\S]*?)<\/p\s*>/g;
@@ -157,7 +155,7 @@ function isAllowedServerOrigin(origin) {
   return typeof origin === 'string' && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(origin);
 }
 
-// 設定頁：http、127.0.0.1、路徑剛好是 /settings（@include 是前綴比對，這裡再精確判斷）
+// 設定頁：路徑剛好是 /settings（@include 是前綴比對）
 function isSettingsPage(href) {
   try {
     const u = new URL(href);
@@ -167,9 +165,7 @@ function isSettingsPage(href) {
   }
 }
 
-// Prime Video 頁：和第二階段標頭的三條 @match 等價（https://www.primevideo.com/*、https://*.amazon.co.jp/*video*、
-// https://*.amazon.com/*video*）。比對規則照 match pattern：只認 https；「*.網域」含網域本身與所有子網域；
-// 路徑比對的對象是「路徑＋查詢字串」（不含 #片段），/*video* ＝ 其中出現 video。
+// Prime Video 頁：和舊標頭的三條 @match 等價（primevideo.com、amazon.co.jp／amazon.com 路徑或查詢字串含 video）。
 // 寧寬勿窄（判窄了字幕功能會在原本有的頁面消失）：video 不分大小寫、不看連接埠。
 function isPrimeVideoPage(href) {
   let u;
@@ -182,9 +178,7 @@ function isPrimeVideoPage(href) {
   return /video/i.test(u.pathname + u.search);
 }
 
-// 有界讀取回應內容：Content-Length 超過上限不讀；否則讀副本、逐塊累計，超過上限就 cancel 丟棄；讀完才解碼。
-// clone() 在第一個 await 之前同步呼叫，播放器之後讀原回應不受影響。
-// 回傳 { ok:true, bytes, text } 或 { ok:false, reason, bytes? }；不拋例外。
+// 有界讀取：Content-Length 超過上限不讀；讀副本逐塊累計，超過就 cancel。clone() 在第一個 await 前呼叫，播放器讀原回應不受影響。
 async function readBodyBounded(response, maxBytes) {
   let reader = null;
   try {
@@ -223,10 +217,8 @@ function cancelQuietly(reader) {
   } catch (_) { /* 忽略 */ }
 }
 
-// 包裝 fetch：照常呼叫原本的 fetch（保留 this 與全部參數），回傳同一個 Promise；
-// 另外在旁邊掛一個觀察者，觀察者的任何例外或原請求的失敗都不影響回傳值。
-// 用方法簡寫建立：名稱是 fetch、沒有 prototype、length 為 1（和原生一樣）；toString 不偽裝。
-// onCall（選填）在被呼叫的當下同步執行，回傳值原樣交給 inspect 的第三個參數（例如開始下載當下的影片來源序號）。
+// 包裝 fetch：照常呼叫原本的 fetch、回傳同一個 Promise；旁邊的觀察者出錯不影響回傳值。
+// 用方法簡寫建立：名稱是 fetch、沒有 prototype、length 為 1（和原生一樣）。onCall 的回傳值交給 inspect 的第三個參數。
 function createFetchWrapper(origFetch, inspect, onCall) {
   const holder = {
     fetch(input) {
@@ -259,9 +251,7 @@ function parseUserscriptHeader(source) {
   return out;
 }
 
-// ---------------------------------------------------------------------------
-// 語言
-// ---------------------------------------------------------------------------
+// ---- 語言 ----
 
 // 主語言小寫（jp → ja）；不合法回 ''
 function normalizeLang(s) {
@@ -279,9 +269,7 @@ function shouldSkipTranslation(subLang, targetLang, skipIfTargetLang) {
   return a === normalizeLang(targetLang);
 }
 
-// ---------------------------------------------------------------------------
-// TTML2 解析（不依賴 DOM）：線性的小型標籤掃描器＋事後解析樣式與區域
-// ---------------------------------------------------------------------------
+// ---- TTML2 解析（不依賴 DOM）：線性的小型標籤掃描器 ----
 
 const RUBY_DROP_ROLES = new Set(['text', 'textcontainer', 'delimiter']); // 注音本身與括號：連內容丟棄
 const XML_MAX_DEPTH = 256;        // <p> 內巢狀元素上限（超過的元素不再往下推，內容歸給上一層）
@@ -309,7 +297,7 @@ function splitIds(v) {
   return typeof v === 'string' ? v.split(/\s+/).filter(Boolean) : [];
 }
 
-// 讀開始標籤：j 指向 '<' 後第一個字元。回 { name, attrs, selfClose, end }；名稱不合法回 null；檔案在標籤中途結束回 'eof'
+// 讀開始標籤（j 指向 '<' 後）：名稱不合法回 null；在標籤中途結束回 'eof'
 function readStartTag(src, j) {
   const n = src.length;
   let k = j;
@@ -368,8 +356,7 @@ function readStartTag(src, j) {
   }
 }
 
-// 掃過整份文件，依序呼叫 onOpen(name, attrs, selfClose)／onClose(name)／onText(raw, isCdata)。
-// 檔案中途結束（被截斷）回 false。全程 indexOf／逐字元前進，時間與輸入長度成正比。
+// 掃過整份文件呼叫 onOpen／onClose／onText；被截斷回 false。全程線性時間。
 function scanXml(src, onOpen, onClose, onText) {
   const n = src.length;
   let i = 0;
@@ -653,9 +640,7 @@ function parseTtml(text) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 人名對照表（腳本端）：抽出這一集的說話者、檢查伺服器回來的對照表
-// ---------------------------------------------------------------------------
+// ---- 人名對照表（腳本端）：抽出說話者、檢查伺服器回來的對照表 ----
 
 const SPEAKER_MAX_CHARS = 40;          // 括號內（去頭尾空白後）最多幾個字元才算說話者
 const SPEAKERS_MAX_ITEMS = 60;         // 一集最多送幾個說話者（超過時留出現次數多的）
@@ -668,16 +653,15 @@ const SPEAKER_LABEL_RE = /^(?:（([^（）()]*)）|\(([^（）()]*)\))/;
 const GLOSSARY_BRACKET_RE = /[（）()]/;
 const LINE_BREAK_RE = /[\r\n\u2028\u2029]/;   // \u8207\u4f3a\u670d\u5668 subtitles.js \u7684 LINE_BREAK_RE \u76f8\u540c\uff08\u55ae\u884c\u5224\u5b9a\uff09
 
-// 一句字幕裡的說話者：某一行行首是成對括號，且括號後同一行還有文字、或這一行之後還有非空的行。
-// 整句只有括號（音效）不收；括號獨佔最後一行也不收。
-// 已知誤收：音效獨佔第一行、第二行是台詞時，音效會被當成說話者（對照表多一筆標籤譯法，無害）。
+// 一句字幕裡的說話者：行首成對括號、後面還有台詞。整句只有括號（音效）不收。
+// 已知誤收：音效獨佔第一行時會被當成說話者（對照表多一筆，無害）。
 function speakersInText(text, out) {
   const lines = text.split(/\r?\n/).map((l) => l.trim());
   for (let k = 0; k < lines.length; k++) {
     const m = SPEAKER_LABEL_RE.exec(lines[k]);
     if (!m) continue;
     const name = (m[1] !== undefined ? m[1] : m[2]).trim();
-    // 伺服器只收單行名字（同一組字元）：夾著單獨 \r、U+2028、U+2029 的名字送出會讓整張表 400，這一筆跳過
+    // 伺服器只收單行名字：含 \r、U+2028、U+2029 會讓整張表 400，跳過
     if (!name || name.length > SPEAKER_MAX_CHARS || LINE_BREAK_RE.test(name)) continue;
     let speaking = lines[k].slice(m[0].length).trim() !== '';
     for (let j = k + 1; !speaking && j < lines.length; j++) speaking = lines[j] !== '';
@@ -685,8 +669,7 @@ function speakersInText(text, out) {
   }
 }
 
-// 整集的說話者清單：去重、輸出依首次出現順序；超過上限時依出現次數留前 60 個（同次數依首次出現）。
-// 不改輸入、任何輸入都不拋例外。
+// 整集的說話者：去重、依首次出現；超過上限時依出現次數留前 60 個
 function extractSpeakers(cues) {
   if (!Array.isArray(cues)) return [];
   const stats = new Map();     // 名字 → { count, first }（Map 保留插入順序＝首次出現順序）
@@ -720,8 +703,7 @@ function glossaryText(v, max, noBracket) {
   return s;
 }
 
-// 伺服器回來的對照表能不能用：與這次送出的說話者一對一（不缺、不多、不重複）、每筆都合乎字幕端點收 glossary 的限制。
-// 能用 → 新的 [{ source, target }]（去頭尾空白、只留兩個欄位）；任何一筆不合法 → null（整份不用）。
+// 伺服器回來的對照表：與送出的說話者一對一、每筆合乎伺服器限制才用；任何一筆不合法 → null（整份不用）
 function validGlossaryEntries(entries, speakers) {
   if (!Array.isArray(entries) || !Array.isArray(speakers)) return null;
   if (entries.length === 0 || entries.length > GLOSSARY_MAX_ENTRIES || entries.length !== speakers.length) return null;
@@ -740,17 +722,14 @@ function validGlossaryEntries(entries, speakers) {
   return out;
 }
 
-// 對照表內容的短雜湊（驗收時確認比對的是這次播放實際用的那一份）：
-// shortHash(JSON.stringify(依 source 排序的 [source, target] 陣列))，與順序無關
+// 對照表內容的短雜湊（與順序無關；驗收時確認用的是哪一份）
 function glossaryHash(entries) {
   const pairs = entries.map((e) => [e.source, e.target]);
   pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return shortHash(JSON.stringify(pairs));
 }
 
-// ---------------------------------------------------------------------------
-// 分段、順序、錯誤分類（計畫 4.5）
-// ---------------------------------------------------------------------------
+// ---- 分段、順序、錯誤分類（計畫 4.5）----
 
 const CHUNK_MAX_CUES = 30;
 const CHUNK_MAX_CHARS = 6000;
@@ -777,7 +756,7 @@ function buildContext(prevTexts) {
   return ctx.map((text) => ({ text }));
 }
 
-// 固定切段：只跟字幕內容有關（同樣輸入一定同樣輸出）。段內句數 ≤ 30、字元 ≤ 6,000；單句 > 2,000 字元進 skipped
+// 固定切段（同樣輸入一定同樣輸出）：段內 ≤ 30 句、≤ 6,000 字元；單句 > 2,000 字元進 skipped
 function chunkCues(cues) {
   const list = Array.isArray(cues) ? cues : [];
   const chunks = [];
@@ -812,7 +791,7 @@ function chunkCues(cues) {
   return { chunks, skipped };
 }
 
-// 播放位置所在的段（第一個 end > t 的段）：在兩段之間 → 下一段；超過最後 → 最後一段；沒有段 → -1
+// 播放位置所在的段（第一個 end > t 的段）
 function chunkIndexAt(chunks, tMs) {
   if (!Array.isArray(chunks) || chunks.length === 0) return -1;
   const t = Number(tMs);
@@ -866,9 +845,8 @@ function stopReasonOf(err) {
   return Object.prototype.hasOwnProperty.call(STOP_REASON_BY_CODE, code) ? STOP_REASON_BY_CODE[code] : null;
 }
 
-// 先看 kind，再看伺服器的錯誤代碼，最後才看 HTTP 狀態（同一個狀態碼對應多種代碼，例如 503）。
-// SCHEMA_MISMATCH／INVALID_MODEL_JSON：伺服器已自己帶錯誤說明重試過一次，腳本不再重試（否則一段最壞跑 4 次 claude）。
-// 只有伺服器回報的翻譯逾時（HTTP 504／代碼 TIMEOUT）可重試 1 次。
+// 先看 kind，再看錯誤代碼，最後才看 HTTP 狀態（同一個狀態碼對應多種代碼）。SCHEMA_MISMATCH／INVALID_MODEL_JSON
+// 伺服器已重試過，腳本不再重試（否則一段最壞跑 4 次 claude）；只有伺服器的翻譯逾時可重試 1 次。
 function classifyError(err) {
   const { kind, status, code } = errorParts(err);
   if (kind === 'timeout' || kind === 'abort') return 'fail';
@@ -901,8 +879,7 @@ function matchTranslated(chunk, res) {
   return out;
 }
 
-// 排程器：傳輸與計時器由外部注入。chunkIndex 一律是 start() 收到的陣列位置（chunkCues 的 index 與它相同）。
-// deps: { send, setTimer, clearTimer, random, maxInFlight=2, onChunk, onStatus, onError? }
+// 排程器：傳輸與計時器由外部注入；chunkIndex 是 start() 收到的陣列位置
 function createScheduler(deps) {
   const d = deps || {};
   const send = d.send;
@@ -951,7 +928,7 @@ function createScheduler(deps) {
   }
   function emit() { call(d.onStatus, status()); }
 
-  // 清所有計時器、abort 在飛的請求；在飛／等待中的段退回 pending。呼叫前世代要先加一。
+  // 清計時器、abort 在飛的請求，退回 pending。呼叫前世代要先加一。
   function cancelAll() {
     for (const x of info) {
       if (x.wait) {
@@ -995,7 +972,7 @@ function createScheduler(deps) {
       call(d.onChunk, i, { ok: false, reason: 'send-error' });
       return;
     }
-    // seq：交給傳輸層的先後（seek 判斷誰排在目標段前面）；promote：號碼牌模式下把在飛的目標段升為優先（同步送法沒有）
+    // seq：交給傳輸層的先後（seek 用）；promote：把在飛的目標段升為優先
     const req = { abort: handle.abort, promote: handle.promote, seq: ++sendSeq };
     x.status = 'inflight';
     x.req = req;
@@ -1107,7 +1084,7 @@ function createScheduler(deps) {
     if (myGen === gen) emit();
   }
 
-  // 跳轉：依新位置重排還沒送的段，必要時取消擋在目前段前面的在飛請求（取消的退回 pending，不算失敗）。
+  // 跳轉：依新位置重排，取消擋在目前段前面的在飛請求（退回 pending，不算失敗）
   function seek(currentChunk) {
     if (!started || halted || chunks.length === 0) return;
     const myGen = gen;
@@ -1126,7 +1103,7 @@ function createScheduler(deps) {
         x.status = 'pending';
         inFlight--;
       });
-      // 已解除綁定的請求 cancelAll 看不到，所以就算中途重入也要全部 abort 完
+      // 中途重入也要全部 abort 完（已解除綁定的 cancelAll 看不到）
       for (const r of olds) {
         try { if (typeof r.abort === 'function') r.abort(); } catch (e) { report(e); }
       }
@@ -1144,8 +1121,7 @@ function createScheduler(deps) {
     urgentIndex = -1;   // 目標段這次沒送出（done／waiting／failed）→ 不留到之後
   }
 
-  // 失敗的段重新排入（重試與退避額度重算）。停止狀態下呼叫＝恢復：失敗與還沒送的都重新排入，已完成的不重送。
-  // currentChunk（選填）：目前播放位置所在的段，先依它重排再送（斷線恢復時用）
+  // 失敗的段重新排入（停止狀態下＝恢復）；currentChunk：先依它重排（斷線恢復時用）
   function retryFailed(currentChunk) {
     if (!started) return 0;
     let n = 0;
@@ -1192,10 +1168,8 @@ function createScheduler(deps) {
   return { start, seek, retryFailed, stop, getState };
 }
 
-// ---------------------------------------------------------------------------
-// 號碼牌傳輸層（計畫 imt-lite-ticket 第 4 節）：瀏覽器對本機一次只放行一筆，所以自己排隊——交件優先，
-// 手上有號碼牌時每 2 筆交件插一筆取件。伺服器回 404 → 全部 { kind: 'unsupported' }，之後 supported() === false。
-// ---------------------------------------------------------------------------
+// ---- 號碼牌傳輸層（計畫 imt-lite-ticket 第 4 節）：瀏覽器對本機一次只放行一筆，所以自己排隊；
+// 交件優先，手上有號碼牌時每 2 筆交件插一筆取件。伺服器回 404 → { kind: 'unsupported' } ----
 
 const TICKET_SUBMIT_PATH = '/translate/subtitles/submit';
 const TICKET_POLL_PATH = '/translate/subtitles/poll';
@@ -1219,12 +1193,9 @@ function ticketPathOr(v, def) {
   return typeof v === 'string' && /^\/[^\s?#]*$/.test(v) ? v : def;
 }
 
-// deps: { request, setTimer, clearTimer, now, onDiag, pollWaitMs, deadlineMs, submitPath, pollPath, resultField, validResult }
-//   （路徑與結果欄位不傳＝字幕的值；validResult 預設 Array.isArray）
-// request(path, body, timeoutMs, cb)：回可 abort() 的控制柄；cb 收到 { status, json, xCache, failure, keyHash? }
-// 對外：send(body, { urgent, deadlineMs }) → { promise, abort, promote }、supported()、reset()；
-//   send 的 deadlineMs 只換這一筆的總期限（圖片翻譯用）
-//   flushDrops（圖片翻譯用）：沒有號碼牌可取件時也把待丟的號碼牌送出（只帶 drop 的取件）；reset 不清掉待丟的
+// request(path, body, timeoutMs, cb) 回可 abort() 的控制柄。對外：send(body, { urgent, deadlineMs }) → { promise, abort, promote }。
+// 選填：submitPath／pollPath／resultField（不傳＝字幕）、validResult（預設 Array.isArray）、
+// flushDrops（圖片：沒號碼牌可取件時也送出待丟的、reset 不清掉）
 function createTicketTransport(deps) {
   const d = deps || {};
   const flushDrops = d.flushDrops === true;
@@ -1286,7 +1257,7 @@ function createTicketTransport(deps) {
     else job.reject(value);
   }
 
-  // 呼叫端放棄（abort）或總期限到：已有號碼牌 → 進 drop；交件在飛 → settled 之後晚到的 202 會進 drop
+  // 放棄（abort）或總期限到：已有號碼牌 → 進 drop；交件在飛 → 晚到的 202 會進 drop
   function abandon(job, err) {
     if (job.settled) return;
     if (job.state === 'held') addUnique(dropList, job.ticket);
@@ -1428,7 +1399,7 @@ function createTicketTransport(deps) {
     });
   }
 
-  // 只在沒有在飛的請求時發下一筆：交件優先（例外見上），沒有交件且手上有號碼牌才取件；什麼都沒有就不發
+  // 沒有在飛的請求才發下一筆：交件優先，有號碼牌才取件
   function pump() {
     if (busy) return;
     const haveTickets = held.size > 0;
@@ -1438,7 +1409,7 @@ function createTicketTransport(deps) {
     }
     if (haveTickets) sendPoll(queue.length ? 0 : pollWaitMs);
     else if (flushDrops && dropList.length) {
-      // 伺服器的取件要至少一張號碼牌：問的就是要丟的那幾張（先丟再問，回 unknown）；送一次就算（失敗也不重送）
+      // 取件至少要一張號碼牌：問的就是要丟的（先丟再問）；只送一次
       const drop = dropList.slice(0, TICKET_LIST_MAX);
       dropList = without(dropList, drop);
       dispatch('poll', pollPath, { tickets: drop, waitMs: 0, drop }, TICKET_POLL_EXTRA_MS, () => {});
@@ -1503,9 +1474,7 @@ function createTicketTransport(deps) {
   return { send, supported: () => supportedState, reset };
 }
 
-// ---------------------------------------------------------------------------
-// 找句子、畫面鍵、字幕軌識別、作品名（計畫 4.6、4.10）
-// ---------------------------------------------------------------------------
+// ---- 找句子、畫面鍵、字幕軌識別、作品名（計畫 4.6、4.10）----
 
 // 索引：依 begin 排序（同 begin 保持輸入順序）＋ maxEnd 前綴最大值
 function buildCueIndex(cues) {
@@ -1589,8 +1558,7 @@ function pickTitle(src) {
   return '';
 }
 
-// 播放器字幕開關的推斷（計畫 4.10）：看得到原生字幕節點 → on；在播、有台詞且已開始超過 1 秒卻看不到 → off；
-// 暫停中的狀態判定（pausedOff，見 nativeMissingStep）→ off；其餘維持
+// 播放器字幕開關（計畫 4.10）：看得到原生字幕 → on；在播、有台詞超過 1 秒卻看不到或暫停中判定 → off
 function nativeCaptionsNext(prev, obs) {
   const o = obs && typeof obs === 'object' ? obs : {};
   if (o.nativePresent) return 'on';
@@ -1599,9 +1567,8 @@ function nativeCaptionsNext(prev, obs) {
   return prev === 'off' ? 'off' : 'on';
 }
 
-// 「有台詞卻沒有原生字幕節點」的累計與暫停中的判定（計畫 4.10），全用影片時間。prev＝上次回傳（null＝重新開始）。
-// 累計只有看到節點才歸零、空檔凍結；起點取「這句開始、上次觀察、anchorMs」最晚者。時間倒退 → 重算。
-// 暫停中：看過節點的位置節點不見了 → pausedOff；跳轉前留下的節點不記（播放器換句時會短暫沒有節點）。
+// 「有台詞卻沒有原生字幕節點」的累計與暫停中的判定（計畫 4.10），全用影片時間。看到節點才歸零、空檔凍結；
+// 跳轉前留下的節點不記（播放器換句時會短暫沒有節點）。
 function nativeMissingStep(prev, o) {
   const p = o && typeof o === 'object' ? o : {};
   const q = prev && typeof prev === 'object' ? prev : {};
@@ -1629,11 +1596,9 @@ function nativeMissingStep(prev, o) {
   return { accMs: acc, atMs: t, seenAtMs, activeMs: acc, pausedOff };
 }
 
-// ---------------------------------------------------------------------------
-// 生命週期：guard／teardown（計畫 4.10）
-// ---------------------------------------------------------------------------
+// ---- 生命週期：guard／teardown（計畫 4.10）----
 
-// log(label, error) 由外部注入；teardown 只執行第一次；guard 包的函式丟例外 → 記錄＋teardown('error')，不往外丟
+// guard 包的函式丟例外 → 記錄＋teardown('error')，不往外丟；teardown 只執行第一次
 function createLifecycle(opts) {
   const o = opts && typeof opts === 'object' ? opts : {};
   let dead = false;
@@ -1673,9 +1638,7 @@ function createLifecycle(opts) {
   return { guard, teardown, isDead: () => dead, reset: () => { dead = false; } };
 }
 
-// ---------------------------------------------------------------------------
-// 提示文字（計畫 4.7）
-// ---------------------------------------------------------------------------
+// ---- 提示文字（計畫 4.7）----
 
 const MESSAGES = Object.freeze({
   'zh-TW': Object.freeze({
@@ -2077,9 +2040,7 @@ function pickUiLang(uiLang, navigatorLanguage) {
   return DEFAULT_UI_LANG;
 }
 
-// ---------------------------------------------------------------------------
-// 給瀏覽器段用的判斷（純函式；計畫 4.3、4.6、4.7、4.8、4.10）
-// ---------------------------------------------------------------------------
+// ---- 給瀏覽器段用的判斷（純函式；計畫 4.3–4.10）----
 
 const BASE_FONT_RATIO = 0.026;          // 字級 100% ＝ 畫面寬 × 2.6%（與設定頁預覽相同）
 const LINE_GAP_PX = 4;                  // 兩行之間（與預覽相同）
@@ -2096,8 +2057,7 @@ const COLOR_HEX_RE = /^#[0-9a-fA-F]{6}$/;
 const DEFAULT_TRANSLATION_STYLE = Object.freeze({ fontPercent: 100, color: '#ffffff', bgOpacity: 60 });
 const DEFAULT_SOURCE_STYLE = Object.freeze({ fontPercent: 80, color: '#d0d0d0', bgOpacity: 60 });
 
-// 語言標記與字體：和設定頁預覽（settings.html 的 PREVIEW_LANG_TAG 與 .imt-pv-line[lang]）同一套。
-// 日文字體排在任何中文字體前面（docs/knowledge/pitfalls/cjk-font-fallback-japanese.md）。
+// 語言標記與字體：和設定頁預覽同一套；日文字體排在中文字體前（docs/knowledge/pitfalls/cjk-font-fallback-japanese.md）
 const LANG_TAG = Object.freeze({ 'zh-TW': 'zh-Hant-TW', 'zh-CN': 'zh-Hans-CN', en: 'en', ja: 'ja', ko: 'ko' });
 const FONT_BY_TAG = Object.freeze({
   ja: '"Segoe UI", "Yu Gothic UI", "Meiryo", "Hiragino Sans", sans-serif',
@@ -2116,7 +2076,7 @@ function finiteOr(v, d) {
 }
 function intIn(v, min, max, d) { return Number.isInteger(v) && v >= min && v <= max ? v : d; }
 
-// object-fit:contain 時畫面實際所在範圍（相對於元素左上角）；影片尺寸未知（0）時回整個元素
+// object-fit:contain 時畫面所在範圍（影片尺寸未知時回整個元素）
 function pictureRect(elW, elH, videoW, videoH) {
   const w = Math.max(0, finiteOr(elW, 0));
   const h = Math.max(0, finiteOr(elH, 0));
@@ -2130,7 +2090,7 @@ function pictureRect(elW, elH, videoW, videoH) {
   return { left: (w - width) / 2, top: (h - height) / 2, width, height };
 }
 
-// 字幕層在容器裡的位置：videoBox／containerBox 是視窗座標的方框（containerBox 已扣掉邊框）
+// 字幕層在容器裡的位置（containerBox 已扣掉邊框）
 function layerRect(videoBox, containerBox, videoW, videoH) {
   const vb = isObj(videoBox) ? videoBox : {};
   const cb = isObj(containerBox) ? containerBox : {};
@@ -2143,8 +2103,7 @@ function layerRect(videoBox, containerBox, videoW, videoH) {
   };
 }
 
-// 字幕區塊下緣距畫面底的像素：設定值；控制列顯示時與「抬到進度條上方」取較大者。
-// pictureBottomY／handleTopY 是視窗座標；沒有把手（null）時抬到畫面高 30%。
+// 字幕下緣距畫面底的像素：控制列顯示時與「抬到進度條上方」取較大者（沒有把手時抬 30%）
 function stackBottomPx(o) {
   const p = isObj(o) ? o : {};
   const ph = Math.max(0, finiteOr(p.pictureH, 0));
@@ -2171,7 +2130,7 @@ function bgColorOf(bgOpacity) {
   return `rgba(0, 0, 0, ${op / 100})`;
 }
 
-// 停用網站清單的一筆 → 主機名（小寫）。清單是設定頁原樣存的「網址或網域」（可能帶協定、路徑、連接埠、大小寫）。
+// 停用網站清單的一筆（設定頁原樣存的網址或網域）→ 主機名
 function siteHostOf(entry) {
   if (typeof entry !== 'string') return '';
   let s = entry.trim().toLowerCase();
@@ -2184,7 +2143,7 @@ function siteHostOf(entry) {
   return /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(s) ? s : '';
 }
 
-// 目前主機在不在停用清單：主機名相同，或是清單網域的子網域（example.com 涵蓋 www.example.com）
+// 主機名相同或是清單網域的子網域
 function siteDisabled(hostname, disabledSites) {
   const host = siteHostOf(hostname);
   if (!host || !Array.isArray(disabledSites)) return false;
@@ -2204,7 +2163,7 @@ function styleView(o, d) {
   };
 }
 
-// /api/settings 的 settings → 腳本只需要的欄位（逐欄驗證、不合法用預設）。不複製通行碼與其他欄位。
+// /api/settings → 腳本要的欄位（逐欄驗證）；不複製通行碼
 function settingsView(settings) {
   const s = isObj(settings) ? settings : {};
   const g = isObj(s.general) ? s.general : {};
@@ -2221,7 +2180,7 @@ function settingsView(settings) {
     bottomPercent: intIn(sub.bottomPercent, 0, 40, 10),
     translation: styleView(sub.translation, DEFAULT_TRANSLATION_STYLE),
     source: styleView(sub.source, DEFAULT_SOURCE_STYLE),
-    // 伺服器同時翻幾段（號碼牌模式下排程器的在飛上限）：伺服器接受 1–16，腳本最多用 4
+    // 號碼牌模式下排程器的在飛上限：伺服器接受 1–16，腳本最多用 4
     concurrency: Math.min(intIn(s.concurrency, 1, 16, 2), 4),
   };
 }
@@ -2236,7 +2195,7 @@ function featureDecision(o) {
   return { state: 'on', reason: 'enabled' };
 }
 
-// 字幕區塊要不要顯示（顯示時才插入隱藏原生字幕的樣式）。依序檢查，第一個不符的就是原因。
+// 字幕區塊要不要顯示（顯示時才藏原生字幕）；第一個不符的就是原因
 function overlayDecision(o) {
   const p = isObj(o) ? o : {};
   if (p.dead) return { show: false, reason: 'error' };
@@ -2259,7 +2218,6 @@ function fontFamilyFor(tag) {
   return typeof tag === 'string' && hasOwnKey(FONT_BY_TAG, tag) ? FONT_BY_TAG[tag] : DEFAULT_FONT;
 }
 
-// 一句要畫哪幾行：譯文還沒回來（或是空字串）→ 只有原文；只顯示譯文模式 → 只有譯文；雙語依順序
 function cueLines(cue, translated, view, sourceLang) {
   const v = isObj(view) ? view : {};
   const srcText = cue && typeof cue === 'object' ? cueTextOf(cue) : '';
@@ -2297,8 +2255,7 @@ function toastKeyForStatus(st) {
   return null;
 }
 
-// 讀 /api/settings 的結果判定。in: { hasCredential, status, failure, json }
-// out: { ok:true } 或 { ok:false, issue:提示鍵, retry:'poll'（每 15 秒再讀）|'credential'（等通行碼變了再讀） }
+// /api/settings 的結果：{ ok:true } 或 { ok:false, issue, retry:'poll'（15 秒再讀）|'credential'（等通行碼變了）}
 function settingsOutcome(o) {
   const p = isObj(o) ? o : {};
   if (!p.hasCredential) return { ok: false, issue: 'notPaired', retry: 'credential' };
@@ -2308,15 +2265,12 @@ function settingsOutcome(o) {
   return { ok: false, issue: 'serverDown', retry: 'poll' };
 }
 
-// 手動貼上的通行碼：16–512 個可見 ASCII 字元（伺服器產生的是 64 位十六進位；config.js 要求至少 16 字元）
+// 手動貼上的通行碼：16–512 個可見 ASCII 字元（config.js 要求至少 16）
 function isPlausibleToken(s) {
   return typeof s === 'string' && /^[\x21-\x7e]{16,512}$/.test(s);
 }
 
-// ---------------------------------------------------------------------------
-// 網頁文字翻譯（純邏輯；plans/imt-lite-m3-webpage.md 設計第 4、5、7、8、10 節）
-// ---------------------------------------------------------------------------
-// 只有判斷與小狀態機：不碰網頁、不自己讀時間（現在時間一律由參數傳入）。第 5 批的瀏覽器段照這些名稱接。
+// ---- 網頁文字翻譯（純邏輯；plans/imt-lite-m3-webpage.md 設計第 4、5、7、8、10 節）：不碰網頁、時間由參數傳入 ----
 
 const WEB_SYNC_PATH = '/translate/webpage';
 const WEB_SUBMIT_PATH = '/translate/webpage/submit';
@@ -2341,14 +2295,12 @@ const DEFAULT_WEBPAGE = Object.freeze({
 });
 const DEFAULT_FLOATING_BALL = Object.freeze({ enabled: true, side: 'right', opacity: 85, hiddenSites: Object.freeze([]) });
 
-// 空白壓縮：連續空白（含換行、全形空白、不換行空白）變成一個半形空白並去頭尾。
-// 擷取段落文字、比對「文字有沒有被網頁改掉」都用這一個，才不會因為空白不同而誤判。
+// 空白壓縮：擷取段落與比對「有沒有被網頁改掉」都用這一個，才不會因空白不同誤判
 function normalizeWebText(s) {
   return typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '';
 }
 
-// 文字的字元分佈。漢字、假名、諺文逐字計；拉丁字母與其他字母（西里爾等）一串算一個單位（一個詞）。
-// 用「詞」計拉丁文，中文句子夾幾個英文識別字（行內程式碼）時仍以漢字為主。長音符號「ー」算假名。
+// 字元分佈：漢字、假名、諺文逐字計，拉丁等字母一個詞算一個（中文夾英文識別字時仍以漢字為主）
 const KANA_CLASS = '\\p{Script=Hiragana}\\p{Script=Katakana}\\u30fc\\uff70';
 const SCRIPT_RUN_RE = new RegExp(
   `(\\p{Script=Han})|([${KANA_CLASS}])|(\\p{Script=Hangul})|(\\p{Script=Latin}+)`
@@ -2376,7 +2328,7 @@ function primaryLangOf(tag) {
   return typeof tag === 'string' ? tag.trim().toLowerCase().split(/[-_]/)[0] : '';
 }
 
-// 這段文字是不是已經是目標語言（是 → 不翻）。langHint＝最近的 lang（可省略）；ja* 的漢字句當日文、標成其他拉丁語言的當那個語言。
+// 已經是目標語言 → 不翻。langHint 是 ja* 時漢字句當日文；標成其他拉丁語言的當那個語言
 function isTargetLanguageText(text, targetLang, langHint) {
   const st = scriptStats(text);
   if (st.units === 0) return false;
@@ -2398,15 +2350,10 @@ function isTargetLanguageText(text, targetLang, langHint) {
 const URL_ONLY_RE = /^https?:\/\/\S+$/i;
 const MENTION_ONLY_RE = /^@[\p{L}\p{N}_.-]+$/u;
 const HAS_LETTER_RE = /\p{L}/u;
-// 表情符號序列的組成字元：圖形符號、變體選擇符（U+FE0E／U+FE0F）、零寬連接符（U+200D）、
-// 膚色修飾符（U+1F3FB–U+1F3FF）、鍵帽組合符（U+20E3）、區域指示符（旗幟，U+1F1E6–U+1F1FF）。
-// 判斷「有沒有字母」前先拿掉，否則像「ℹ️」（U+2139 在 Unicode 屬字母類）會被當成有字。
+// 表情符號序列的組成字元：判斷「有沒有字母」前先拿掉（「ℹ️」的 U+2139 屬字母類）
 const EMOJI_PARTS_RE = /[\p{Extended_Pictographic}\uFE0E\uFE0F\u200D\u{1F3FB}-\u{1F3FF}\u20E3\u{1F1E6}-\u{1F1FF}]/gu;
 
-// 一段文字要不要略過（設計第 4 節「文字過濾」）：要略過回原因，要翻回 null。文字先經 normalizeWebText。
-// 原因：'empty'｜'short'（字元數＜minChars，以 Unicode 字元計）｜'url'（整段是 http(s) 網址）｜'mention'（整段是 @帳號）
-//       ｜'no-letters'（沒有任何文字：純數字、標點、表情符號）｜'target-lang'（已是目標語言）
-// opts: { minChars=2（1–200）, targetLang='zh-TW', langHint }
+// 一段文字要不要略過（設計第 4 節）：回原因 empty｜short｜url｜mention｜no-letters｜target-lang，要翻回 null
 function webTextSkipReason(text, opts) {
   const o = isObj(opts) ? opts : {};
   const s = normalizeWebText(text);
@@ -2420,14 +2367,13 @@ function webTextSkipReason(text, opts) {
   return null;
 }
 
-// 一段的長度：給了 chars（≥0 的數字）就用它，否則用 text.length（與伺服器一樣以 UTF-16 長度計）
+// 一段的長度：給了 chars 就用，否則 UTF-16 長度（同伺服器）
 function webItemChars(it) {
   if (typeof it.chars === 'number' && Number.isFinite(it.chars) && it.chars >= 0) return it.chars;
   return typeof it.text === 'string' ? it.text.length : 0;
 }
 
-// 分批（設計第 5 節）：urgent 與一般分開、各自保持順序；每批最多 maxItems 段、maxChars 字元；
-// 單段超過 maxChars 自己一批、超過 4000 略過。回 { batches: [{ ids, chars, urgent }], skipped }
+// 分批（設計第 5 節）：urgent 另成批在前；每批 ≤ maxItems 段、≤ maxChars 字元；單段超過 4000 略過
 function planWebBatches(items, opts) {
   const o = isObj(opts) ? opts : {};
   const maxItems = intIn(o.maxItems, 1, WEB_BATCH_ITEMS_LIMIT, WEB_BATCH_MAX_ITEMS);
@@ -2464,7 +2410,7 @@ function planWebBatches(items, opts) {
   return { batches, skipped };
 }
 
-// 伺服器回的譯文要與送出的逐段對應（數量、順序、id）；不符回 null（規則同字幕的 matchTranslated）
+// 譯文要與送出的逐段對應（數量、順序、id），不符回 null
 function matchWebItems(sent, res) {
   const list = Array.isArray(sent) ? sent : [];
   if (!Array.isArray(res) || res.length !== list.length) return null;
@@ -2478,9 +2424,8 @@ function matchWebItems(sent, res) {
   return out;
 }
 
-// 同步端點（POST /translate/webpage）的回應 → { ok:true, items, cached } 或 { ok:false, error }。
-// 404＝這台伺服器沒有網頁翻譯（舊版）→ { kind: 'outdated' }，和一般失敗分開（提示「本機伺服器需要更新」、不重試）。
-// 其他錯誤的形狀與傳輸層相同：{ kind:'network'|'timeout'|'abort' } 或 { kind:'http', status, code, keyHash? }。
+// 同步端點的回應 → { ok, items, cached } 或 { ok:false, error }。404＝舊伺服器沒有網頁翻譯 → { kind: 'outdated' }
+// （提示要更新、不重試）；其他錯誤與傳輸層同形狀
 function webSyncOutcome(raw) {
   const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
   if (r.failure) return { ok: false, error: { kind: String(r.failure) } };
@@ -2494,7 +2439,7 @@ function webSyncOutcome(raw) {
   return { ok: false, error: e };
 }
 
-// 網頁翻譯的錯誤分類：'outdated' → 停止（不重試）；其餘照字幕的 classifyError／stopReasonOf（那兩個不動）。
+// 'outdated' → 停止；其餘照字幕的 stopReasonOf
 function webStopReasonOf(err) {
   return errorParts(err).kind === 'outdated' ? 'outdated' : stopReasonOf(err);
 }
@@ -2503,7 +2448,7 @@ function classifyWebError(err) {
   return errorParts(err).kind === 'outdated' ? 'stop' : classifyError(err);
 }
 
-// 整批回 INVALID_MODEL_JSON 且多於 1 段：拆成單段各自重送一次（拆出來的都是 1 段，不會再拆）
+// 整批 INVALID_MODEL_JSON 且多於 1 段：拆成單段各送一次
 function shouldSplitWebBatch(err, itemCount) {
   return typeof itemCount === 'number' && itemCount > 1 && errorParts(err).code === 'INVALID_MODEL_JSON';
 }
@@ -2513,8 +2458,7 @@ function isSameWebTranslation(src, tr) {
   return typeof src === 'string' && typeof tr === 'string' && src.trim() === tr.trim();
 }
 
-// 計算後的顏色完全透明：transparent、任何函式寫法斜線後的 alpha 是 0／0%（rgb(… / 0)、color(display-p3 … / 0)、oklch(… / 0%)…）、
-// 舊式逗號寫法 rgba／hsla 的第四個值是 0。沒有 alpha 的不算（rgb(240, 240, 0)、oklch(0 0 0) 不算）
+// 完全透明：transparent、斜線後 alpha 是 0／0%、rgba／hsla 第四個值是 0（沒有 alpha 的不算）
 function isTransparentColor(c) {
   const s = String(c || '').trim().toLowerCase();
   if (s === 'transparent') return true;
@@ -2528,10 +2472,10 @@ function isTransparentColor(c) {
   return parts.length === 4 && isZero(parts[3]);
 }
 
-// 譯文字色的對比門檻（相對亮度的對比比值）：原文字色對譯文所在位置的底色低於這個值就算看不清楚
+// 原文字色對譯文底色的對比低於這個值就算看不清楚
 const WEB_TR_MIN_CONTRAST = 3;
 
-// 計算後的顏色 → [r, g, b, a]（rgb 0–255、a 0–1，沒寫＝1）；只認 rgb()／rgba()（逗號或空白寫法）與 color(srgb …)，其餘回 null
+// 計算後的顏色 → [r, g, b, a]；只認 rgb()／rgba()／color(srgb …)，其餘 null
 function webColorRgba(c) {
   const s = String(c || '').trim().toLowerCase();
   const alpha = (x) => (x === undefined ? 1 : (/%$/.test(x) ? parseFloat(x) / 100 : parseFloat(x)));
@@ -2569,7 +2513,7 @@ function webContrastRatio(a, b) {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-// 譯文要不要寫入原文的字色：透明不帶；底色不知道 → 自己有背景就不帶；對比夠 → 帶；不夠 → 沿用的字色夠就不帶
+// 譯文要不要沿用原文字色：底色不知道時自己有背景就不帶；對比不夠時看沿用的字色
 function shouldCopyTrColor(src, bg, inherited, ownBg) {
   if (!src || isTransparentColor(src)) return false;
   const c = bg === null ? null : webContrastRatio(src, bg);
@@ -2588,9 +2532,8 @@ function webStopMessageKey(reason) {
   return null;
 }
 
-// 網頁翻譯的送出：傳輸層支援 → 交件／取件；回 unsupported（交件端點 404）→ 同一個控制柄改走同步端點，
-// 同步也 404 → { kind: 'outdated' }。對外：send(body, { urgent }) → { promise, abort, promote }；
-// promise 成功是 { items, cached, via }，abort() 後立刻以 { kind: 'abort' } reject。
+// 網頁翻譯的送出：交件／取件；交件端點 404 → 同一個控制柄改走同步端點，同步也 404 → { kind: 'outdated' }。
+// abort() 後立刻以 { kind: 'abort' } reject
 function createWebSender(deps) {
   const d = deps || {};
   const transport = isObj(d.transport) ? d.transport : null;
@@ -2655,9 +2598,7 @@ function createWebSender(deps) {
   return { send };
 }
 
-// ---- 連續翻譯清單 web.activeSites：{ [origin]: { until, hardUntil } }（設計第 8 節） ----
-// origin 以完整字串精確比對（協定、主機、連接埠都要一樣，不擴及子網域）。兩個期限都還沒到才算有效。
-// 每個函式都收「存的原值」（物件或 JSON 字串；壞資料當空的），回新的物件，不改傳入的值。
+// ---- 連續翻譯清單 web.activeSites（設計第 8 節）：origin 完整比對，兩個期限都還沒到才有效；不改傳入的值 ----
 
 const WEB_ORIGIN_RE = /^https?:\/\/[^\s/?#@\\]+$/;
 
@@ -2716,8 +2657,7 @@ function activeSitesPrune(raw, now) {
   return out;
 }
 
-// 加入／延長：先清過期；還有效 → 只把 until 延到 now＋2 小時（hardUntil 不動）；沒有或已過期 → 新的一筆
-// （until＝now＋2 小時、hardUntil＝now＋12 小時）。超過 50 筆丟 until 最早的。origin 不合法時只清過期、不加入。
+// 加入／延長：還有效只延 until（hardUntil 不動）；沒有或過期 → 新的一筆（2／12 小時）。超過 50 筆丟最早的
 function activeSitesAdd(raw, origin, now) {
   const sites = activeSitesPrune(raw, now);
   if (!isWebOrigin(origin) || typeof now !== 'number' || !Number.isFinite(now)) return sites;
@@ -2735,10 +2675,7 @@ function activeSitesRemove(raw, origin) {
   return sites;
 }
 
-// ---- 每頁用量上限（設計第 8 節） ----
-// 一個頁面（一次載入或一次站內換頁）累計送出超過 limit（預設 100000）字元就暫停；
-// 使用者親手再點、或換頁 → resume() 重新計數。剛好等於 limit 不暫停。
-// 對外：add(chars) → 加完後是否暫停、paused()、used()、resume()
+// ---- 每頁用量上限（設計第 8 節）：一頁累計送出超過 limit 字元就暫停；親手再點或換頁 → resume() ----
 function createPageBudget(opts) {
   const o = isObj(opts) ? opts : {};
   const limit = Number.isInteger(o.limit) && o.limit > 0 ? o.limit : WEB_PAGE_BUDGET_CHARS;
@@ -2760,8 +2697,7 @@ function createPageBudget(opts) {
   };
 }
 
-// ---- 懸浮球位置（設計第 7 節） ----
-// 存的是「球的上緣在視窗高度的幾 %」；畫的時候夾在上下各留 margin 的範圍裡（視窗太矮時貼上緣留邊）。
+// ---- 懸浮球位置（設計第 7 節）：存「球上緣在視窗高度的 %」，畫的時候夾在上下留邊的範圍內 ----
 
 function clampBallPercent(pct) {
   return typeof pct === 'number' && Number.isFinite(pct) ? Math.min(Math.max(pct, 0), 100) : BALL_DEFAULT_TOP_PERCENT;
@@ -2787,7 +2723,7 @@ function ballTopPx(pct, viewH, ballH, margin) {
   return Math.round(ballClampPx((clampBallPercent(pct) / 100) * h, h, b, m));
 }
 
-// 拖曳放開時球上緣的像素 → 要存的百分比（先夾限；取到小數兩位）。視窗高度不明時回預設值。
+// 拖曳放開 → 要存的百分比（視窗高度不明回預設）
 function ballPercentOf(topPx, viewH, ballH, margin) {
   const { h, b, m } = ballBox(viewH, ballH, margin);
   if (!(h > 0)) return BALL_DEFAULT_TOP_PERCENT;
@@ -2808,8 +2744,7 @@ function siteListOf(v) {
   return Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, 500) : [];
 }
 
-// /api/settings 的 settings → 網頁翻譯要用的欄位（逐欄驗證，不合法用預設）。不複製通行碼與其他欄位。
-// settingsView 的形狀不動（字幕在用，既有測試整個比對），網頁的欄位放這裡；共用欄位直接取 settingsView 的結果。
+// 網頁翻譯要用的設定欄位（逐欄驗證、不複製通行碼）；settingsView 的形狀不動（字幕在用），共用欄位取它的結果
 function webSettingsView(settings) {
   const s = isObj(settings) ? settings : {};
   const base = settingsView(s);
@@ -2849,8 +2784,7 @@ function inputCacheBlock(settings) {
   return blk;
 }
 
-// 設定快照（存 GM 儲存的 settingsCache）：只放畫球與判斷要不要翻需要的欄位，逐欄白名單重組成設定的形狀，
-// 所以結果不會有通行碼或任何其他欄位。之後用 settingsCacheView 讀回。
+// 設定快照（GM 儲存的 settingsCache）：逐欄白名單重組，所以不會有通行碼。用 settingsCacheView 讀回
 function settingsCacheFrom(settings) {
   const v = webSettingsView(settings);
   return {
@@ -2879,15 +2813,13 @@ function settingsCacheFrom(settings) {
   };
 }
 
-// 讀設定快照（物件或 JSON 字串）：沒有、壞資料或 schema 不對 → 內建預設值（球顯示在右側、不自動翻譯…）。
-// 回傳形狀與 webSettingsView 相同。
+// 讀設定快照：沒有、壞資料、schema 不對 → 內建預設值
 function settingsCacheView(raw) {
   const v = storedObjectOf(raw);
   return webSettingsView(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
 }
 
-// 這個網站上網頁翻譯要做什麼：停用網站 → 完全不做；球關閉或在不顯示球的網站 → 不掛球、快捷鍵仍有效。
-// 回 { active, showBall, reason }
+// 停用網站 → 完全不做；球關閉或在不顯示球的網站 → 不掛球、快捷鍵仍有效
 function webSiteDecision(hostname, view) {
   const v = isObj(view) ? view : webSettingsView(null);
   if (siteDisabled(hostname, v.disabledSites)) return { active: false, showBall: false, reason: 'site-disabled' };
@@ -2897,7 +2829,7 @@ function webSiteDecision(hostname, view) {
   return { active: true, showBall: true, reason: 'enabled' };
 }
 
-// 要不要自動翻譯：全域開關開著，或這個網站在 autoTranslateSites（上層網域涵蓋子網域）。w＝設定檢視的 webpage
+// 全域開關開著，或這個網站在 autoTranslateSites（上層網域涵蓋子網域）
 function webAutoWanted(hostname, w) {
   return isObj(w) && (w.autoTranslate === true || siteDisabled(hostname, w.autoTranslateSites));
 }
@@ -2907,7 +2839,7 @@ const QUICK_SETTINGS_PATH = '/api/settings/quick';   // 面板唯一的寫設定
 const PANEL_W_PX = 264;
 const PANEL_GAP_PX = 8;
 
-// 面板位置：寬高先用可視區限制，再放在球的另一側、對齊球的中線，整塊夾在畫面內
+// 面板放在球的另一側、對齊中線，夾在畫面內
 function ballPanelPos(ball, side, viewW, viewH, panelW, panelH) {
   const m = BALL_EDGE_MARGIN_PX;
   const b = isObj(ball) ? ball : {};
@@ -2921,8 +2853,7 @@ function ballPanelPos(ball, side, viewW, viewH, panelW, panelH) {
   return { left: fit(x, vw - width), top: fit(y, vh - height), width: Math.round(width), height: Math.round(height) };
 }
 
-// 「這個網站總是翻譯」開關的狀態（計畫 B9）：kind＝all（全域開著）｜nohost｜on｜parent（只被上層網域涵蓋：說明直接顯示、按了不送）｜off；
-// note＝說明的提示鍵
+// 「這個網站總是翻譯」開關的狀態（計畫 B9）：parent＝只被上層網域涵蓋（說明直接顯示、按了不送）
 function webAutoSiteState(hostname, view) {
   const v = isObj(view) ? view : webSettingsView(null);
   const host = siteHostOf(hostname);
@@ -2935,10 +2866,7 @@ function webAutoSiteState(hostname, view) {
   return { kind: 'off', on: false, locked: false, note };
 }
 
-// ---------------------------------------------------------------------------
-// 反白翻譯（純邏輯；plans/imt-lite-m4-selection.md 第 2 批與「審查後修訂」）
-// ---------------------------------------------------------------------------
-// 長度一律以 UTF-16 長度計（與伺服器相同）。
+// ---- 反白翻譯（純邏輯；plans/imt-lite-m4-selection.md 第 2 批與「審查後修訂」）；長度以 UTF-16 計 ----
 
 const SELECTION_PATH = '/translate/selection';
 const SELECTION_MAX_CHARS = 2000;
@@ -2949,7 +2877,6 @@ const SELECTION_DEFAULT_TIMEOUT_SEC = 30;      // 與伺服器 timeouts.selectio
 const SELECTION_TIMEOUT_EXTRA_MS = 15000;      // 伺服器期限（含重試）之外留給排隊與隔離檢查
 const DEFAULT_SELECTION = Object.freeze({ enabled: true, trigger: 'click', blockedSites: Object.freeze([]), translateSameLang: false });
 
-// 設定的 selection 區塊（逐欄驗證，不合法用預設）。設定快照也存這個形狀。
 function selectionBlockOf(settings) {
   const s = isObj(settings) ? settings : {};
   const x = isObj(s.selection) ? s.selection : {};
@@ -2962,8 +2889,7 @@ function selectionBlockOf(settings) {
   };
 }
 
-// /api/settings 的 settings（或設定快照）→ 反白翻譯要用的欄位。不複製通行碼與其他欄位。
-// timeoutMs＝timeouts.selection 秒數＋15 秒（沒有或不合法時用預設 30 秒）；設定快照沒有 timeouts，一律是預設。
+// 反白翻譯要用的設定欄位；timeoutMs＝timeouts.selection＋15 秒（快照沒有 timeouts → 預設）
 function selectionSettingsView(settings) {
   const s = isObj(settings) ? settings : {};
   const base = settingsView(s);
@@ -2978,14 +2904,13 @@ function selectionSettingsView(settings) {
   };
 }
 
-// 讀設定快照（物件或 JSON 字串）：沒有、壞資料、schema 不對 → 預設；舊快照沒有 selection 區塊 → 那一塊用預設。
+// 讀設定快照；舊快照沒有 selection 區塊 → 預設
 function selectionCacheView(raw) {
   const v = storedObjectOf(raw);
   return selectionSettingsView(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
 }
 
-// 這個網站能不能用反白翻譯：回原因，可以用回 null。
-// 'off'（關閉反白翻譯）｜'site-disabled'（general.disabledSites，與字幕、網頁翻譯同一份）｜'site-blocked'（selection.blockedSites）
+// 能不能用：'off'｜'site-disabled'（general.disabledSites）｜'site-blocked'（selection.blockedSites）｜null
 function selectionSiteReason(hostname, view) {
   const v = isObj(view) ? view : selectionSettingsView(null);
   if (v.enabled === false) return 'off';
@@ -2994,8 +2919,7 @@ function selectionSiteReason(hostname, view) {
   return null;
 }
 
-// 這種觸發方式在這個設定下准不准送：點圖示（click）是使用者明確的動作，一律准；
-// 游標停在圖示上（hover）要設定是 hover；一選取就送（direct）要設定是 direct。
+// 點圖示是明確的動作一律准；hover／direct 要設定是那一種
 function selectionTriggerAllowed(mode, source) {
   if (source === 'click') return true;
   if (source === 'hover') return mode === 'hover';
@@ -3003,16 +2927,14 @@ function selectionTriggerAllowed(mode, source) {
   return false;
 }
 
-// 選取文字 → 要送的文字：保留換行（模型照原本分行翻），行內連續空白壓成一個、每行去頭尾空白、連續空行最多留一行。
+// 保留換行（模型照原本分行翻）、壓縮行內空白、連續空行最多留一行
 function normalizeSelectionText(s) {
   if (typeof s !== 'string') return '';
   return s.replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-// 已經是目標語言（反白專用，不沿用整頁翻譯的比例判斷；審查後修訂第 6 條）：
-// - 目標 zh-*：含漢字、不含假名與諺文 → 是（不分簡繁）。但所在位置標成日文（langHint 是 ja*）時，全漢字仍當日文（要翻）。
-// - 目標 ja：含假名 → 是。
-// - 其他目標語言：一律不是（單一個詞判斷不出語言）。
+// 已經是目標語言（反白專用；審查後修訂第 6 條）：zh-* 含漢字不含假名諺文（langHint 是 ja* 時當日文）、ja 含假名；
+// 其他語言一律不是（單一個詞判斷不出語言）
 function isSelectionTargetLang(text, targetLang, langHint) {
   const st = scriptStats(text);
   if (targetLang === 'zh-TW' || targetLang === 'zh-CN') {
@@ -3023,9 +2945,7 @@ function isSelectionTargetLang(text, targetLang, langHint) {
   return false;
 }
 
-// 選取文字要不要略過（不出圖示）：要略過回原因，否則 null。text 是 normalizeSelectionText 之後的。
-// 原因：'empty'｜'too-long'（> 2000）｜'url'｜'mention'｜'no-letters'（純數字、標點、表情符號）｜'target-lang'
-// opts: { targetLang='zh-TW', translateSameLang=false, langHint }
+// 要略過回原因（empty｜too-long｜url｜mention｜no-letters｜target-lang），否則 null；text 已正規化
 function selectionSkipReason(text, opts) {
   const o = isObj(opts) ? opts : {};
   const s = typeof text === 'string' ? text : '';
@@ -3040,8 +2960,7 @@ function selectionSkipReason(text, opts) {
   return null;
 }
 
-// 選取起點在「原始段落文字」裡的位移 → 在正規化後段落裡的位置；那裡不是選取文字（算不準）回 -1。
-// 正規化只摺疊空白、去頭尾：前綴正規化後的長度就是起點位置，起點前若剛好是空白則再後移一格。
+// 選取起點在原始段落裡的位移 → 正規化後段落裡的位置；算不準回 -1
 function selectionIndexAt(rawPara, para, sel, rawOffset) {
   if (typeof rawPara !== 'string' || !Number.isInteger(rawOffset) || rawOffset < 0 || rawOffset > rawPara.length) return -1;
   const base = normalizeWebText(rawPara.slice(0, rawOffset)).length;
@@ -3049,8 +2968,7 @@ function selectionIndexAt(rawPara, para, sel, rawOffset) {
   return -1;
 }
 
-// 所在段落的文字 → 要送的上下文（最多 maxChars）；不送回 null（審查後修訂第 2 條）。段落太長就以選取處為中心截一段。
-// rawOffset 給了但對不上 → 不送（不可送錯段）；沒給才退回第一次出現的位置。
+// 所在段落 → 上下文（最多 maxChars，以選取處為中心；審查後修訂第 2 條）。rawOffset 對不上 → 不送（不可送錯段）
 function buildSelectionContext(paraText, selectedText, maxChars, rawOffset) {
   const max = Number.isInteger(maxChars) && maxChars > 0 ? maxChars : SELECTION_CONTEXT_MAX_CHARS;
   const para = normalizeWebText(paraText);
@@ -3070,8 +2988,7 @@ function buildSelectionContext(paraText, selectedText, maxChars, rawOffset) {
   return out && out !== sel ? out : null;
 }
 
-// 伺服器回應（200 的 JSON）→ 只取白名單純字串欄位的新物件；形狀不對回 null。
-// word：{ kind, translation, reading（沒有是 ''）, senses: 最多 3 筆 { pos, meaning } }；text：{ kind, translation }
+// 回應 → 只取白名單字串欄位的新物件（word 的 senses 最多 3 筆）；形狀不對回 null
 function validateSelectionResult(json) {
   if (!isObj(json)) return null;
   const str = (v) => typeof v === 'string';
@@ -3088,8 +3005,7 @@ function validateSelectionResult(json) {
   return { kind: 'word', translation: json.translation, reading, senses };
 }
 
-// 反白請求的結果 → { ok:true, result, cached } 或 { ok:false, key（提示鍵；null＝被中止，不用提示）, status, code }
-// raw 與網頁翻譯的請求回呼同形狀：{ status, json, xCache, failure }
+// 結果 → { ok:true, result, cached } 或 { ok:false, key（null＝被中止）, status, code }
 function selectionOutcome(raw) {
   const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
   const fail = (key, status, code) => ({ ok: false, key, status: status || 0, code: code || '' });
@@ -3111,8 +3027,7 @@ function selectionOutcome(raw) {
   return fail('selFailed', status, code);
 }
 
-// ---- 邊翻邊顯示（0.9.5；plans/imt-lite-selection-stream.md 第 5 節＋審查後修訂 D／E／F）----
-// 交件拿編號 → 一筆接一筆短取件（Tampermonkey 對本機伺服器的請求是排隊送的，不能開長連線）。
+// ---- 邊翻邊顯示（plans/imt-lite-selection-stream.md 第 5 節）：交件拿編號 → 短取件（Tampermonkey 對本機的請求排隊送）----
 const SELECTION_START_PATH = '/translate/selection/start';
 const SELECTION_POLL_PATH = '/translate/selection/poll';
 const SELECTION_CANCEL_PATH = '/translate/selection/cancel';
@@ -3121,11 +3036,8 @@ const SEL_POLL_IDLE_MS = 150;       // 內容沒變（或取件失敗一次）�
 const SEL_POLL_MAX_FAILS = 2;       // 連續幾筆取件失敗（網路錯誤或逾時）才算失敗
 const SEL_STREAM_ID_RE = /^[0-9a-f]{32}$/;
 
-// 交件（phase='start'）／取件（'poll'）的回應 → 下一步：
-// { step:'legacy' }（交件 404／405：伺服器是舊的）｜{ step:'id', id }（交件 202）
-// ｜{ step:'partial', rev, text }（進行中；text 是目前全部的半截譯文或 null）
-// ｜{ step:'retry', outcome }（取件的網路錯誤或逾時）｜{ step:'end', outcome }（selectionOutcome 的形狀）
-// 完成的 result 走 selectionOutcome 同一套驗證；形狀不對一律 BAD_SHAPE。
+// 交件／取件的回應 → 下一步：legacy（交件 404／405＝舊伺服器）｜id｜partial（半截譯文）｜retry（網路錯誤）｜end。
+// 完成的 result 走 selectionOutcome 同一套驗證
 function selectionStreamStep(raw, phase) {
   const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
   const status = Number(r.status) || 0;
@@ -3149,8 +3061,7 @@ function selectionStreamStep(raw, phase) {
   return end(r);
 }
 
-// 圖示／浮層的位置（視窗座標，整數）：放在 rect 下方、左緣對齊；下面放不下而上面放得下 → 放上面；
-// 最後夾在可視範圍內（四邊各留 margin）。rect: { left, top, right, bottom }；回 { left, top, above }
+// 圖示／浮層位置：放 rect 下方，放不下而上面放得下就放上面，最後夾在可視範圍內
 function selectionAnchorPos(rect, viewW, viewH, boxW, boxH, opts) {
   const o = isObj(opts) ? opts : {};
   const gap = Math.max(0, finiteOr(o.gap, 6));
@@ -3177,11 +3088,7 @@ function selectionAnchorPos(rect, viewW, viewH, boxW, boxH, opts) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// 輸入框翻譯（純邏輯；plans/imt-lite-m5-input.md 第 2 批、Claude 修訂與審查後修訂）
-// ---------------------------------------------------------------------------
-// 使用者在輸入框打好字 → 按快捷鍵 → 讀設定、送 POST /translate/input → 把文字換成譯文。
-// 長度一律以 UTF-16 長度計（與伺服器的 text ≤ 2000 相同）。
+// ---- 輸入框翻譯（純邏輯；plans/imt-lite-m5-input.md 第 2 批）：打好字 → 快捷鍵 → 換成譯文；長度以 UTF-16 計 ----
 
 const INPUT_PATH = '/translate/input';
 const INPUT_MAX_CHARS = 2000;
@@ -3236,14 +3143,13 @@ function inputSettingsView(settings) {
   };
 }
 
-// 讀設定快照（物件或 JSON 字串）：沒有、壞資料、schema 不對、舊快照沒有 input 區塊 → known:false
+// 讀設定快照；舊快照沒有 input 區塊 → known:false
 function inputCacheView(raw) {
   const v = storedObjectOf(raw);
   return inputSettingsView(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
 }
 
-// 這個網站能不能用輸入框翻譯：回原因，可以用回 null。
-// 'off'｜'site-disabled'（general.disabledSites）｜'site-blocked'（input.blockedSites）｜'trigger-off'（快捷鍵設成不使用）
+// 能不能用：'off'｜'site-disabled'｜'site-blocked'（input.blockedSites）｜'trigger-off'｜null
 function inputSiteReason(hostname, view) {
   const v = isObj(view) ? view : inputSettingsView(null);
   if (v.enabled === false) return 'off';
@@ -3253,21 +3159,20 @@ function inputSiteReason(hostname, view) {
   return null;
 }
 
-// ---- 逐字元掃描的小工具（輸入框的值是網頁上的任意文字：一律線性時間，不用會回溯的正規表示式）----
+// ---- 逐字元掃描（輸入框的值是網頁上的任意文字：一律線性時間，不用會回溯的正規表示式）----
 function isInputSpace(c) { return c === ' ' || c === '\t' || c === '\u3000'; }          // 半形空白、Tab、全形空白
 function isInputSpaceNl(c) { return isInputSpace(c) || c === '\r' || c === '\n'; }      // 再加換行（規則 B 代碼後面）
 function isAsciiLetter(c) { const x = String(c).charCodeAt(0); return (x >= 65 && x <= 90) || (x >= 97 && x <= 122); }
 function isWhiteChar(c) { return c !== '' && /\s/.test(c); }
 
-// 去掉尾端的半形空白、Tab、全形空白（從尾端往前數，不用 /…+$/：很長的空白串在中間時那種寫法是平方時間）
+// 去掉尾端空白（逐字元往前數：/…+$/ 遇到中間很長的空白串是平方時間）
 function stripInputTrail(s) {
   let e = s.length;
   while (e > 0 && isInputSpace(s.charAt(e - 1))) e--;
   return e === s.length ? s : s.slice(0, e);
 }
 
-// 這個 '//' 能不能當分割符號（修訂 13）：前面是開頭或空白、後面不是 '/'、後面緊接的一段不是「全 ASCII 且含 .」（沒寫 https: 的網址）。
-// 後面那一段逐字元讀到空白為止（前面是空白的候選，各自讀的範圍不重疊：整體線性）
+// 這個 '//' 能不能當分割符號（修訂 13）：前面是開頭或空白、後面不是 '/'、後面那一段不是「全 ASCII 且含 .」（沒寫 https: 的網址）
 function isInputSplitAt(s, pos) {
   if (pos > 0 && !isWhiteChar(s.charAt(pos - 1))) return false;
   if (s.charAt(pos + 2) === '/') return false;
@@ -3296,8 +3201,7 @@ function inputLangOf(code) {
   return Object.prototype.hasOwnProperty.call(INPUT_LANG_CODES, k) ? INPUT_LANG_CODES[k] : null;
 }
 
-// 規則 A「文字 /ja」：最後一個 '/' 之後整段是白名單代碼、它前一個字元是半形／全形空白或 Tab、那個空白前面至少還有一個字。
-// 回 { lang, text（未去頭尾空白）} 或 null
+// 規則 A「文字 /ja」：最後一個 '/' 後整段是白名單代碼、前面是空白且還有字
 function inputLangTail(seg) {
   const k = seg.lastIndexOf('/');
   if (k < 2) return null;
@@ -3307,7 +3211,7 @@ function inputLangTail(seg) {
   return lang ? { lang, text: seg.slice(0, k - 1) } : null;
 }
 
-// 規則 B「/ja 文字」：去掉開頭空白後以 '/' 加白名單代碼開頭，緊接一個空白（含換行），後面還有字。回 { lang, text } 或 null
+// 規則 B「/ja 文字」：開頭是 '/' 加白名單代碼、接一個空白、後面還有字
 function inputLangHead(seg) {
   let i = 0;
   while (i < seg.length && isWhiteChar(seg.charAt(i))) i++;
@@ -3324,7 +3228,7 @@ function inputLangHead(seg) {
 }
 
 // 輸入框的值 → 要送的文字與寫回範圍：最後一個合格的 '//' 之後才翻；「文字 /ja」「/ja 文字」指定這一次的語言。
-// 回 { ok:true, prefix, replaceStart, text, targetLang, langFromCode } 或 { ok:false, reason }。在 keydown 裡跑，全程線性。
+// 在 keydown 裡跑，全程線性。
 function parseInputText(raw, defaultTargetLang) {
   const s = stripInputTrail(typeof raw === 'string' ? raw : '');
   if (!s.trim()) return { ok: false, reason: 'empty' };
@@ -3345,8 +3249,7 @@ function parseInputText(raw, defaultTargetLang) {
   return { ok: true, prefix: s.slice(0, replaceStart), replaceStart, text, targetLang: lang || def, langFromCode: !!lang };
 }
 
-// 快捷鍵比對：看 code（KeyI 等，不受鍵盤配置與 macOS Option 死鍵影響）加四個修飾鍵完全相同
-// （Ctrl+Alt＝AltGr 不算 Alt+I；Alt+Shift+I 不算 Alt+I）。'off' 或不認得的值一律不中。
+// 快捷鍵比對看 code（不受鍵盤配置與 macOS Option 死鍵影響）加四個修飾鍵完全相同（AltGr 不算 Alt）
 function matchInputShortcut(ev, shortcut) {
   if (!isObj(ev) || typeof shortcut !== 'string' || INPUT_SHORTCUTS.indexOf(shortcut) === -1 || shortcut === 'off') return false;
   const parts = shortcut.split('+');
@@ -3358,7 +3261,7 @@ function matchInputShortcut(ev, shortcut) {
     && ev.metaKey !== true;
 }
 
-// 名稱像敏感欄位（密碼、驗證碼、金鑰、卡號…）：只看前 100 字、轉小寫；'pin' 前後不能是英文字母（pinyin、shipping、opinion 不算）
+// 名稱像敏感欄位：只看前 100 字；'pin' 前後不能是英文字母（pinyin、shipping 不算）
 function looksSensitiveName(v) {
   if (v === null || v === undefined) return false;
   const s = String(v).slice(0, INPUT_NAME_SCAN_MAX).toLowerCase();
@@ -3370,9 +3273,7 @@ function looksSensitiveName(v) {
   return false;
 }
 
-// 欄位能不能翻（只收原生 <input>（沒有 type、text、search）與 <textarea>；contenteditable 一律不收）。
-// meta: { tag, typeAttr, typeProp, wasPassword, autocomplete, readOnly, disabled, contentEditable,
-//         name, id, placeholder, ariaLabel（名稱像敏感欄位就不收）, samePasswordName（同一個表單裡有同名的密碼欄）}
+// 欄位能不能翻：只收原生 <input>（沒有 type、text、search）與 <textarea>，contenteditable 不收；名稱像敏感欄位、同表單有同名密碼欄也不收
 function isEligibleInputMeta(meta) {
   if (!isObj(meta)) return false;
   const tag = String(meta.tag || '').toUpperCase();
@@ -3398,8 +3299,7 @@ function validateInputResult(json) {
   return { translation: json.translation, sameLang: json.sameLang };
 }
 
-// 輸入框請求的結果 → { ok:true, result } 或 { ok:false, key（提示鍵；null＝被中止，不用提示）, status, code }
-// raw 與反白翻譯的請求回呼同形狀：{ status, json, failure }
+// 結果 → { ok:true, result } 或 { ok:false, key（null＝被中止）, status, code }
 function inputOutcome(raw) {
   const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
   const fail = (key, status, code) => ({ ok: false, key, status: status || 0, code: code || '' });
@@ -3422,9 +3322,7 @@ function inputOutcome(raw) {
   return fail('inpFailed', status, code);
 }
 
-// ---------------------------------------------------------------------------
-// 寫作輔助（純邏輯；plans/imt-lite-m6-write.md 第 2 批、Claude 修訂與審查後修訂）
-// ---------------------------------------------------------------------------
+// ---- 寫作輔助（純邏輯；plans/imt-lite-m6-write.md 第 2 批、Claude 修訂與審查後修訂）----
 
 const WRITE_PATH = '/write';
 const WRITE_MAX_CHARS = 4000;
@@ -3437,8 +3335,7 @@ const WRITE_DEFAULT_TIMEOUT_SEC = 60;          // 與伺服器 timeouts.write �
 const WRITE_TIMEOUT_EXTRA_MS = 15000;          // 伺服器期限（含重試）之外留給排隊與隔離檢查（同輸入框翻譯）
 const DEFAULT_WRITE = Object.freeze({ enabled: true, shortcut: 'Alt+W', targetLang: 'auto', tone: 'neutral', blockedSites: Object.freeze([]) });
 
-// 設定的 write 區塊（逐欄驗證，不合法用預設）。伺服器（或設定快照）沒有 write 區塊 → null（不補預設：要分得出「沒有這個功能」）。
-// 只取腳本用得到的欄位（思考開關只有伺服器用，不進快照）。
+// 設定的 write 區塊；伺服器或快照沒有 → null（分得出「沒有這個功能」）。思考開關只有伺服器用，不進快照
 function writeBlockOf(settings) {
   const s = isObj(settings) ? settings : {};
   if (!isObj(s.write)) return null;
@@ -3453,9 +3350,7 @@ function writeBlockOf(settings) {
   };
 }
 
-// /api/settings 的 settings（或設定快照）→ 寫作面板要用的欄位。不複製通行碼與其他欄位。
-// known：有 write 區塊（false＝伺服器太舊，或快照是舊版腳本寫的／從沒寫過；這時其餘欄位是預設值，只拿來認快速鍵）。
-// timeoutMs＝timeouts.write 秒數＋15 秒（沒有或不合法時用預設 60 秒）；設定快照沒有 timeouts，一律是預設。
+// 寫作面板要用的設定欄位。known:false（舊伺服器或舊快照）時其餘是預設值，只拿來認快速鍵；timeoutMs＝timeouts.write＋15 秒
 function writeSettingsView(settings) {
   const s = isObj(settings) ? settings : {};
   const base = settingsView(s);
@@ -3476,14 +3371,13 @@ function writeSettingsView(settings) {
   };
 }
 
-// 讀設定快照（物件或 JSON 字串）：沒有、壞資料、schema 不對、舊快照沒有 write 區塊 → known:false
+// 讀設定快照；舊快照沒有 write 區塊 → known:false
 function writeCacheView(raw) {
   const v = storedObjectOf(raw);
   return writeSettingsView(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
 }
 
-// 這個網站能不能叫出寫作面板：回原因，可以用回 null。
-// 'off'｜'site-disabled'（general.disabledSites）｜'site-blocked'（write.blockedSites）｜'trigger-off'（快速鍵設成不使用）
+// 能不能叫出面板：'off'｜'site-disabled'｜'site-blocked'（write.blockedSites）｜'trigger-off'｜null
 function writeSiteReason(hostname, view) {
   const v = isObj(view) ? view : writeSettingsView(null);
   if (v.enabled === false) return 'off';
@@ -3493,8 +3387,7 @@ function writeSiteReason(hostname, view) {
   return null;
 }
 
-// 快速鍵比對：看 code（KeyW 等，不受鍵盤配置與 macOS Option 死鍵影響）加四個修飾鍵完全相同
-// （Ctrl+Alt＝AltGr 不算 Alt+W；Alt+Shift+W 不算 Alt+W）。'off' 或不認得的值一律不中。
+// 快速鍵比對看 code 加四個修飾鍵完全相同（同輸入框翻譯）
 function matchWriteShortcut(ev, shortcut) {
   if (!isObj(ev) || typeof shortcut !== 'string' || WRITE_SHORTCUTS.indexOf(shortcut) === -1 || shortcut === 'off') return false;
   const parts = shortcut.split('+');
@@ -3523,9 +3416,7 @@ function validateWriteResult(json) {
   return { text: json.text };
 }
 
-// 寫作請求的結果 → { ok:true, result } 或 { ok:false, key（提示鍵；null＝被中止，不用提示）, status, code }
-// raw 與輸入框翻譯的請求回呼同形狀：{ status, json, failure }。
-// FEATURE_DISABLED（寫作輔助在設定裡關了）也是 403：要先於「401／403＝通行碼不對」判斷
+// 結果 → { ok:true, result } 或 { ok:false, key, status, code }。FEATURE_DISABLED 也是 403：要先於通行碼判斷
 function writeOutcome(raw) {
   const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
   const fail = (key, status, code) => ({ ok: false, key, status: status || 0, code: code || '' });
@@ -3549,9 +3440,7 @@ function writeOutcome(raw) {
   return fail('wrtFailed', status, code);
 }
 
-// ---------------------------------------------------------------------------
-// 圖片翻譯（純邏輯；plans/imt-lite-m7-image.md 第 2 批與審查後修訂）
-// ---------------------------------------------------------------------------
+// ---- 圖片翻譯（純邏輯；plans/imt-lite-m7-image.md 第 2 批與審查後修訂）----
 
 const IMAGE_SUBMIT_PATH = '/translate/image/submit';
 const IMAGE_POLL_PATH = '/translate/image/poll';
@@ -3562,7 +3451,7 @@ function imageBlockOf(settings) {
   return x && { enabled: boolOr(x.enabled, true), minSize: intIn(x.minSize, 32, 1000, 100) };
 }
 
-// known:false（舊伺服器或舊快照）→ 預設值，按下去讀到的設定為準；timeoutMs＝timeouts.image＋30 秒（下載與排隊）
+// known:false（舊伺服器或舊快照）→ 預設值，按下去讀到的為準；timeoutMs＝timeouts.image＋30 秒（下載與排隊）
 function imageSettingsView(settings) {
   const s = isObj(settings) ? settings : {};
   const base = settingsView(s);
@@ -3625,8 +3514,7 @@ function imageOutcome(err) {
   return e.status === 504 ? 'selTimeout' : 'selFailed';
 }
 
-// 整張圖在方框裡的位置（相對方框左上角）。fit：fill｜contain｜cover（其他當 contain）；
-// pos：計算後的 object-position／background-position（百分比、px、關鍵字，看不懂的當置中）
+// 整張圖在方框裡的位置。fit：fill｜contain｜cover（其他當 contain）；pos 看不懂的當置中
 function imageContentRect(boxW, boxH, imgW, imgH, fit, pos) {
   const bw = Math.max(0, finiteOr(boxW, 0));
   const bh = Math.max(0, finiteOr(boxH, 0));
@@ -3651,11 +3539,8 @@ function fitBlockFontPx(w, h, chars) {
   return Math.round(Math.max(px, 9) * 10) / 10;
 }
 
-// ---------------------------------------------------------------------------
-// 載入器（純邏輯）：SHA-256／HMAC、版本比較、覆蓋版與更新回應的檢查、啟動決策
-// ---------------------------------------------------------------------------
-// 覆蓋版＝「同一個檔的更新版本」，由伺服器 GET /userscript/latest 提供、存在 GM 儲存。
-// 啟動時要同步驗簽（不能用非同步的 crypto.subtle），所以 SHA-256 是純 JS 的同步實作。
+// ---- 載入器（純邏輯）：覆蓋版＝伺服器 GET /userscript/latest 提供的同一個檔的新版。啟動時要同步驗簽
+// （不能用非同步的 crypto.subtle），所以 SHA-256 是純 JS 的同步實作 ----
 
 const LOADER_MAX_CODE_BYTES = 512 * 1024;   // 與伺服器端點的上限相同
 const LOADER_SCHEMA = 1;
@@ -3747,14 +3632,14 @@ function equalHex(a, b) {
   return diff === 0;
 }
 
-// 嚴格 x.y.z（各段純數字、總長 ≤ 20）→ ['x','y','z']（字串，避免超過安全整數）；不合法回 null
+// 嚴格 x.y.z（總長 ≤ 20）→ 字串陣列（避免超過安全整數）；不合法回 null
 function parseSemver(v) {
   if (typeof v !== 'string' || v.length > 20) return null;
   const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(v);
   return m ? [m[1], m[2], m[3]] : null;
 }
 
-// a 比 b 新回 1、相同 0、舊 -1；任一個不合法回 null。逐段去掉前導零後先比長度再比字串。
+// a 比 b 新回 1、相同 0、舊 -1；不合法回 null
 function compareVersions(a, b) {
   const pa = parseSemver(a);
   const pb = parseSemver(b);
@@ -3778,8 +3663,7 @@ function parseLoaderJson(raw) {
   }
 }
 
-// 已隔離的版本 loader.bad：最多 LOADER_BAD_MAX 筆的清單 [{ signature, version, reason, at }]，新的在前。
-// 舊格式（單一物件）當一筆；壞資料當空清單；沒有合法簽章的元素略過。
+// 已隔離的版本 loader.bad：最多 LOADER_BAD_MAX 筆、新的在前；舊格式單一物件當一筆，壞資料當空清單
 function parseBadList(raw) {
   let v;
   try { v = typeof raw === 'string' && raw !== '' ? JSON.parse(raw) : null; } catch (_) { return []; }
@@ -3788,13 +3672,12 @@ function parseBadList(raw) {
   return okEntry(v) ? [v] : [];
 }
 
-// 加一筆（放最前面）：同一個簽章已在清單裡就換成這一筆（不重複記），超過上限丟最舊的。回傳新清單。
+// 加一筆放最前面（同一個簽章不重複），超過上限丟最舊的
 function addBadEntry(raw, entry) {
   return [entry, ...parseBadList(raw).filter((e) => e.signature !== entry.signature)].slice(0, LOADER_BAD_MAX);
 }
 
-// 程式本身的檢查（兩個驗證函式共用）：非空、UTF-8 位元組數不超限、標頭 @version 等於宣稱的版本。
-// 通過時回 { bytes }（HMAC 直接用這份位元組，不再編碼一次），否則回 { reason }。
+// 程式本身的檢查：非空、位元組數不超限、標頭 @version 等於宣稱的版本。通過回 { bytes }（HMAC 直接用）
 function checkLoaderCode(code, version, maxBytes) {
   if (typeof code !== 'string' || code === '') return { reason: 'bad-code' };
   const bytes = new TextEncoder().encode(code);
@@ -3808,9 +3691,8 @@ function signatureMatches(token, bytes, signature) {
   return HEX64_RE.test(signature) && equalHex(bytesToHex(hmacSha256Bytes(new TextEncoder().encode(token), bytes)), signature);
 }
 
-// 已存的覆蓋版紀錄 loader.override。失敗時 keep＝要不要保留紀錄：
-// 只有「還沒配對」（沒有通行碼或沒有配對的伺服器，可能只是讀不到）保留，其餘一律清除。
-// 和通行碼無關的檢查排在前面（壞掉的紀錄不論有沒有配對都清掉）。
+// 已存的覆蓋版紀錄。失敗時 keep：只有「還沒配對」（可能只是讀不到）保留，其餘清除；
+// 和通行碼無關的檢查排在前面（壞掉的紀錄不論配對與否都清掉）
 function validateOverrideRecord(raw, opts) {
   const o = isObj(opts) ? opts : {};
   const fail = (reason, keep) => ({ ok: false, reason, keep: keep === true });
@@ -3827,8 +3709,7 @@ function validateOverrideRecord(raw, opts) {
   return { ok: true, version: rec.version, code: rec.code, signature: rec.signature };
 }
 
-// 伺服器 GET /userscript/latest 的回應（已 JSON.parse）。storedOverrideVersion＝「寫入當下」儲存裡的覆蓋版版本（沒有給 ''）；
-// badSignatures＝已隔離的簽章清單。
+// GET /userscript/latest 的回應。storedOverrideVersion＝寫入當下儲存裡的覆蓋版版本
 function validateUpdateResponse(json, opts) {
   const o = isObj(opts) ? opts : {};
   const fail = (reason) => ({ ok: false, reason });
@@ -3845,8 +3726,7 @@ function validateUpdateResponse(json, opts) {
   return { ok: true, version: json.version, code: json.code, signature: json.signature };
 }
 
-// 啟動決策（計畫「啟動流程」第 2–5 步）：回 { run: 'builtin'|'override', rec?, reason, clearOverride }
-// record／bad 是 GM 儲存裡的原始字串（loader.override／loader.bad，bad 照 parseBadList 解析）。能不能動態執行（第 6 步）由外層另外判斷。
+// 啟動決策（計畫「啟動流程」第 2–5 步）；能不能動態執行（第 6 步）由外層另外判斷
 function decideBoot(input) {
   const p = isObj(input) ? input : {};
   const hasRecord = typeof p.record === 'string' && p.record !== '';
@@ -4103,9 +3983,7 @@ const pure = {
 // ===========================================================================
 // 瀏覽器段
 // ===========================================================================
-// 只在這裡碰 DOM／GM／window。可測的判斷都在上面的純邏輯段。
-// 主對話只能靠 console 驗收：狀態一律用 diag() 印成 [imt-lite:diag] 開頭的一行；
-// 絕不印字幕內文、譯文、作品名、通行碼、設定物件、回應內文、完整網址（只印雜湊或主機名）。
+// 只在這裡碰 DOM／GM／window。狀態用 diag() 印成 [imt-lite:diag] 一行；絕不印內文、譯文、通行碼、設定、完整網址。
 
 const HIDE_STYLE_ID = 'imt-lite-hide-native';
 const HIDE_CSS = '#dv-web-player p:has(.atvwebplayersdk-captions-text){display:none !important}\n'
@@ -4124,7 +4002,7 @@ const DOM_SCAN_MS = 300;
 const POSITION_WAIT_MS = 2000;           // 播放位置一直不知道（影片停著不播）也在這之後開始翻
 const AUTH_RECHECK_MS = 15000;           // 停在 auth 時比對 GM 儲存的間隔
 
-// shadow root 裡的樣式。外殼用 all:initial，這裡每行都明確設字體、字級、行高、顏色。
+// shadow root 裡的樣式：外殼用 all:initial，每行都明確設字體、字級、行高、顏色
 const LAYER_CSS = [
   '.root{position:absolute;inset:0;overflow:visible;pointer-events:none;}',
   `.stack{position:absolute;left:4%;right:4%;bottom:0;display:none;flex-direction:column;align-items:center;gap:${LINE_GAP_PX}px;text-align:center;pointer-events:none;}`,
@@ -4163,8 +4041,7 @@ function setImportant(el, props) {
   for (const k of Object.keys(props)) el.style.setProperty(k, props[k], 'important');
 }
 
-// 診斷輸出：全檔唯一會寫 console 的地方（外層載入器與 startBrowser 各建一個，時間從建立時算起）。
-// 只傳狀態、鍵名、長度、雜湊；不傳回應內文、標頭、設定物件、通行碼、簽章、程式內容。
+// 診斷輸出：全檔唯一寫 console 的地方。只傳狀態、鍵名、長度、雜湊
 function makeDiag() {
   const t0 = performance.now();
   return function diag(event, data) {
@@ -4174,15 +4051,14 @@ function makeDiag() {
   };
 }
 
-// 呼叫載入器交給 startBrowser 的函式（loaderHost）：沒有這個函式、或它丟例外，都不影響腳本本身
+// 呼叫載入器給的函式：沒有或丟例外都不影響腳本
 function callHost(host, name, arg) {
   try {
     if (host && typeof host[name] === 'function') host[name](arg);
   } catch (_) { /* 忽略 */ }
 }
 
-// 寫作面板的宿主（closed shadow root：面板裡的輸入欄、按鈕對外都只看得到這個宿主）。
-// 網頁翻譯、反白翻譯、輸入框翻譯用它判斷「事件目標或目前焦點在寫作面板裡」就不處理（第六階段修訂 9）
+// 寫作面板的宿主（closed shadow root）：其他模組看到事件目標或焦點是它就不處理（第六階段修訂 9）
 const WRITE_HOST_ID = 'imt-lite-write';
 function isWriteHost(n) {
   return !!n && n.nodeType === 1 && n.id === WRITE_HOST_ID;
@@ -4193,9 +4069,8 @@ const IMAGE_HOST_ID = 'imt-lite-image';
 // ===========================================================================
 // 載入器（外層啟動器）
 // ===========================================================================
-// 外層決定執行內建版，或 GM 儲存裡通過檢查、版本較新的「覆蓋版」（伺服器 GET /userscript/latest 提供；下次載入才生效）。
-// 外層不能自己更新，所以只做：決策、執行、隔離、計數、選單一項、背景下載。
-// 保證兩者恰好啟動一個、最多一次；覆蓋版啟動失敗的那次不再啟動內建版（避免兩份同時動頁面）。
+// 外層決定執行內建版或 GM 儲存裡較新的覆蓋版（下次載入才生效）。外層不能自己更新，所以只做決策、執行、隔離、計數、選單、背景下載。
+// 保證兩者恰好啟動一個；覆蓋版啟動失敗的那次不再啟動內建版（避免兩份同時動頁面）。
 
 const LOADER_KEY_OVERRIDE = 'loader.override';   // { schema, version, code, signature, origin, savedAt }；清除＝寫空字串
 const LOADER_KEY_DISABLED = 'loader.disabled';   // 布林：true＝不執行覆蓋版、不背景下載
@@ -4204,7 +4079,7 @@ const LOADER_KEY_BAD = 'loader.bad';             // [{ signature, version, reaso
 const LOADER_KEY_LAST_CHECK = 'loader.lastCheckAt'; // 數字：上一次背景檢查送出的時間（各分頁共用 10 分鐘間隔）
 const LOADER_CHECK_GAP_MS = 10 * 60 * 1000;      // 兩次背景檢查至少相隔
 const LOADER_TIMEOUT_MS = 10 * 1000;
-// 這些在 Tampermonkey 裡是閉包變數（不在全域物件上），覆蓋版拿不到，一律當參數傳入；順序＝loaderArgs
+// 這些在 Tampermonkey 裡是閉包變數，覆蓋版拿不到，一律當參數傳入；順序＝loaderArgs
 const LOADER_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
 
 function loaderArgs(host) {
@@ -4231,7 +4106,7 @@ function runtimeInfo() {
   return out;
 }
 
-// 例外只記型別名稱：編譯錯誤、JSON 解析錯誤的訊息可能夾帶程式或簽章片段
+// 例外只記型別名稱：訊息可能夾帶程式或簽章片段
 function errName(e) {
   return String((e && e.name) || 'Error').slice(0, 40);
 }
@@ -4248,7 +4123,7 @@ function bootLoader() {
       return false;
     }
   };
-  // 這個頁面准不准動態執行（Prime Video 准、設定頁的 CSP 不准）：只量一次，覆蓋版要用、診斷也記
+  // 這頁准不准動態執行（設定頁的 CSP 不准）：只量一次
   let evalOk = false;
   try {
     new Function('');
@@ -4274,7 +4149,7 @@ function bootLoader() {
     } catch (_) { /* startBrowser 自己會記錄 */ }
   }
 
-  // 隔離：重讀 loader.bad 後加一筆（別的分頁可能剛寫過）；loader.override 重讀後仍是同一個簽章才清（別的分頁可能已換成更新的版本）
+  // 隔離：重讀後再加（別的分頁可能剛寫過）；儲存裡仍是同一個簽章才清
   function quarantine(signature, version, reason) {
     write(LOADER_KEY_BAD, JSON.stringify(addBadEntry(safeGet(LOADER_KEY_BAD, ''), { signature, version, reason, at: Date.now() })));
     const cur = parseLoaderJson(safeGet(LOADER_KEY_OVERRIDE, ''));
@@ -4319,8 +4194,7 @@ function bootLoader() {
     diag('loader-fallback', { reason, thisPage: 'no-script' });
   }
 
-  // 覆蓋版執行中崩潰（它的 teardown('error')）：同一個簽章累計 2 次才隔離。
-  // 啟動期間的失敗由 runOverride 處理，這裡不重複計數。
+  // 覆蓋版執行中崩潰：同一個簽章累計 2 次才隔離（啟動期間的失敗由 runOverride 處理）
   function onRuntimeTeardown(reason) {
     if (reason !== 'error' || booting || !running) return;
     const cur = parseLoaderJson(safeGet(LOADER_KEY_OVERRIDE, ''));
@@ -4337,19 +4211,18 @@ function bootLoader() {
     diag('loader-fallback', { reason: 'runtime-crash', thisPage: 'stopped', count });
   }
 
-  // 當下儲存裡覆蓋版的簽章（沒有或解析不了＝空字串）；只在記憶體裡比對，不進診斷
   function storedOverrideSig() {
     const cur = parseLoaderJson(safeGet(LOADER_KEY_OVERRIDE, ''));
     return cur && typeof cur.signature === 'string' ? cur.signature : '';
   }
 
-  // 各分頁共用的上一次檢查時間（GM 儲存）；沒有、不是有限數字、或比現在還晚（時鐘被調過）都當沒查過
+  // 各分頁共用的上次檢查時間；比現在還晚（時鐘被調過）當沒查過
   function sharedLastCheck(now) {
     const v = safeGet(LOADER_KEY_LAST_CHECK, 0);
     return typeof v === 'number' && Number.isFinite(v) && v <= now ? v : -Infinity;
   }
 
-  // 背景更新：有通行碼、沒停用才查；同時只有一筆、兩次之間至少 10 分鐘（這一頁的記憶體與各分頁共用的 GM 儲存都看）
+  // 背景更新：同時只有一筆、兩次至少隔 10 分鐘（這頁與各分頁共用的都看）
   function scheduleCheck() {
     try {
       const now = Date.now();
@@ -4387,8 +4260,7 @@ function bootLoader() {
     }
   }
 
-  // 伺服器把更新關掉（403 USERSCRIPT_UPDATE_DISABLED）：清掉覆蓋版與計數（不是隔離）。先重讀核對伺服器、停用、
-  // 儲存裡的覆蓋版仍是送出時那一份。回傳有沒有真的清掉。
+  // 伺服器把更新關掉（403 USERSCRIPT_UPDATE_DISABLED）：清掉覆蓋版與計數（不是隔離）；先重讀確認仍是送出時那一份
   function clearForServerOff(sentOrigin, sentSig) {
     if (pairedOrigin() !== sentOrigin || safeGet(LOADER_KEY_DISABLED, false) === true) return false;
     if (storedOverrideSig() !== sentSig) return false;
@@ -4396,7 +4268,7 @@ function bootLoader() {
     return safeGet(LOADER_KEY_OVERRIDE, '') !== '' && write(LOADER_KEY_OVERRIDE, '');
   }
 
-  // 寫入前全部重讀：配對的伺服器（要等於送出時的）、停用、隔離、「當下」儲存裡的覆蓋版版本（新版必須更大）
+  // 寫入前全部重讀：伺服器、停用、隔離、當下的覆蓋版版本（新版必須更大）
   function onLatest(r, sentOrigin, sentSig) {
     try {
       const status = r && r.status;
@@ -4441,8 +4313,7 @@ function bootLoader() {
     }
   }
 
-  // 選單（外層註冊，覆蓋版失敗、這一頁沒有腳本功能時也在）：停用並清除／重新啟用。
-  // Tampermonkey 的選單項註冊後改不了文字，所以照註冊當下的狀態決定這一項做什麼（重複點也一樣）。
+  // 選單（外層註冊）：停用並清除／重新啟用。選單文字註冊後改不了，所以照註冊當下的狀態決定做什麼
   function registerLoaderMenu() {
     const off = safeGet(LOADER_KEY_DISABLED, false) === true;
     const lang = pickUiLang(safeGet('uiLang', ''), navigatorLang());
@@ -4457,7 +4328,7 @@ function bootLoader() {
     });
   }
 
-  // 設定頁的 <html data-imt-loader>：off／none／已存覆蓋版的版本（只取版本、不驗證；不是 x.y.z 就寫 invalid）
+  // 設定頁的 <html data-imt-loader>：off／none／已存覆蓋版的版本（不是 x.y.z 寫 invalid）
   function markSettingsPage(disabled, record) {
     let mark = 'none';
     if (disabled) mark = 'off';
@@ -4470,9 +4341,8 @@ function bootLoader() {
     });
   }
 
-  // 決策與執行（計畫「啟動流程」第 2–8 步）：任何意外都退回內建版——除非覆蓋版已經進場。
-  // 通行碼只在「真的要核對覆蓋版的簽章」時讀一次（不是設定頁、沒停用、儲存裡有覆蓋版），直接交給 decideBoot、不另外存；
-  // 儲存裡沒有覆蓋版的頁面（一般網站的常態）完全不讀通行碼（網頁翻譯計畫設計第 10 節第 1 點）。
+  // 決策與執行（計畫「啟動流程」第 2–8 步）：任何意外都退回內建版，除非覆蓋版已經進場。
+  // 只有真的要核對覆蓋版簽章時才讀通行碼（一般網站的常態完全不讀；網頁翻譯計畫設計第 10 節）
   try {
     const isSettings = isSettingsPage(location.href);
     const disabled = safeGet(LOADER_KEY_DISABLED, false) === true;
@@ -4503,8 +4373,8 @@ function bootLoader() {
   } catch (e) {
     diag('loader-error', { where: 'menu', name: errName(e) });
   }
-  // 頁面載入完就查一次新版：只在設定頁與 Prime Video 頁。一般網站不查（不然每開一個網頁就帶通行碼連一次本機），
-  // 改由內層在使用者觸發網頁翻譯時經 notifyPlayerOpen 通知（這個名字是內外層的約定，舊外層也認得，不能改）。
+  // 載入完就查新版：只在設定頁與 Prime Video 頁（一般網站不然每開一頁就帶通行碼連一次本機）；
+  // 其他頁由內層在使用者觸發時經 notifyPlayerOpen 通知（內外層的約定名稱，不能改）
   try {
     if (isSettingsPage(location.href) || isPrimeVideoPage(location.href)) {
       if (document.readyState === 'complete') setTimeout(scheduleCheck, 0);
@@ -4524,8 +4394,7 @@ function startBrowser(loaderHost) {
   const host = loaderHost && typeof loaderHost === 'object' ? loaderHost : null;
   const diag = makeDiag();
 
-  // 頁面相關的先做（Prime Video 要最早換 fetch），選單最後註冊。必要啟動都完成才回報 bootOk。
-  // 只有 Prime Video 頁才換 fetch；附加功能啟動失敗只記一行，不影響字幕與 bootOk。
+  // 頁面相關的先做（Prime Video 要最早換 fetch），選單最後註冊；必要啟動都完成才回報 bootOk。附加功能啟動失敗只記一行
   let pv = null;
   let web = null;
   let sel = null;
@@ -4533,9 +4402,8 @@ function startBrowser(loaderHost) {
   let wrt = null;
   let img = null;
   let started = true;
-  // Prime Video 播放器開／關（站內播放器蓋滿分頁，但不是瀏覽器全螢幕）：字幕模組偵測到變化時寫進來，
-  // 轉給網頁翻譯決定懸浮球藏不藏、轉給反白翻譯（開著時不出圖示、已開的收掉）。
-  // 字幕先啟動（要最早換 fetch），所以另外兩個模組啟動後各補一次目前的值。一般網頁沒有字幕模組，永遠是 false。
+  // Prime Video 站內播放器開／關（蓋滿分頁但不是全螢幕）：字幕模組偵測到時轉給其他模組；
+  // 字幕先啟動，所以其他模組啟動後各補一次目前的值
   let sitePlayerOpen = false;
   const onSitePlayerOpen = (open) => {
     sitePlayerOpen = open;
@@ -4565,7 +4433,6 @@ function startBrowser(loaderHost) {
       web = null;
       diag('web-error', { where: 'start', message: errMsg(e) });
     }
-    // 反白翻譯也是附加功能：啟動失敗只記一行，不影響字幕、網頁翻譯與 bootOk
     try {
       sel = startSelection(diag, host);
       if (sitePlayerOpen) sel.setSitePlayerOpen(true);
@@ -4573,7 +4440,6 @@ function startBrowser(loaderHost) {
       sel = null;
       diag('sel-error', { where: 'start', message: errMsg(e) });
     }
-    // 輸入框翻譯也是附加功能：啟動失敗只記一行，不影響其他模組與 bootOk
     try {
       inp = startInput(diag, host);
       if (sitePlayerOpen) inp.setSitePlayerOpen(true);
@@ -4581,7 +4447,7 @@ function startBrowser(loaderHost) {
       inp = null;
       diag('inp-error', { where: 'start', message: errMsg(e) });
     }
-    // 寫作輔助也是附加功能：啟動失敗只記一行。輸入框翻譯沒啟動成功時照樣啟動，只是沒有「插入」（只能複製）
+    // 輸入框翻譯沒啟動成功時寫作輔助照樣啟動，只是沒有「插入」
     try {
       wrt = startWrite(diag, host, inp && inp.field ? inp.field : null);
       if (sitePlayerOpen) wrt.setSitePlayerOpen(true);
@@ -4608,9 +4474,8 @@ function startBrowser(loaderHost) {
   if (started) callHost(host, 'bootOk', VERSION);
 }
 
-// ---- 選單（GM_registerMenuCommand）：不開任何頁面可呼叫的入口 ----
-// web：一般網頁才傳（Prime Video 頁與設定頁不加網頁翻譯那一項，Prime Video 頁的選單維持原本的項目）。
-// Tampermonkey 的選單項註冊後改不了文字，所以「翻譯這一頁／顯示原文」是同一項：照當下狀態切換。
+// ---- 選單（GM_registerMenuCommand）：web 只有一般網頁才傳。選單文字註冊後改不了，
+// 所以「翻譯這一頁／顯示原文」是同一項，照當下狀態切換 ----
 function registerMenu(diag, pv, web) {
   const lang = pickUiLang(safeGet('uiLang', ''), navigatorLang());
   GM_registerMenuCommand(t('menuOpenSettings', lang), () => {
@@ -4678,7 +4543,7 @@ function whenDocumentElement(cb) {
 // ---- 設定頁：自動配對 ----
 function startSettingsPage(diag) {
   diag('script-start', { page: 'settings', version: VERSION, readyState: document.readyState });
-  // 只放版本（不放通行碼）；不論配對成功與否都寫，代表「腳本有執行」
+  // 只放版本；不論配對成功與否都寫，代表「腳本有執行」
   whenDocumentElement((el) => {
     try { el.setAttribute('data-imt-userscript', VERSION); } catch (e) { diag('diag-error', { where: 'mark', message: errMsg(e) }); }
   });
@@ -4699,7 +4564,7 @@ function startSettingsPage(diag) {
       if (!isAllowedServerOrigin(origin)) { diag('pair-result', { ok: false, status, reason: 'bad-origin' }); return; }
       GM_setValue('serverOrigin', origin);
       GM_setValue('token', credential);
-      // 介面語言給 Prime Video 那邊的選單與提示用（選單在腳本啟動時就要決定文字，讀不到設定）
+      // 介面語言給 Prime Video 的選單用（選單在啟動時就要決定文字，讀不到設定）
       const ui = settingsView(json.settings).uiLang;
       if (ui) GM_setValue('uiLang', ui);
       const cached = storeSettingsCache(json.settings);
@@ -4709,9 +4574,8 @@ function startSettingsPage(diag) {
     }
   })();
 
-  // 設定頁每次儲存成功會對 document 發 imt-lite:settings-saved（事件名是和設定頁的約定）：重新讀設定、改寫設定快照，
-  // 一般網頁下次載入就照新值（例如剛加進「不顯示懸浮球的網站」的網站不再掛球）。事件本身不帶資料，只當「去重讀」的訊號。
-  // 讀的期間又收到 → 讀完再讀一次（只補一次）。
+  // 設定頁存檔成功會發 imt-lite:settings-saved（約定的事件名，不帶資料）：重讀設定、改寫快照，
+  // 一般網頁下次載入就照新值。讀的期間又收到 → 讀完再讀一次
   let refreshing = false;
   let again = false;
   const refreshCache = async () => {
@@ -4740,8 +4604,7 @@ function startSettingsPage(diag) {
   document.addEventListener('imt-lite:settings-saved', () => { refreshCache(); });
 }
 
-// 設定快照（GM 儲存的 settingsCache）：只放白名單欄位（settingsCacheFrom），絕不含通行碼。
-// 一般網頁閒置時只靠它決定掛不掛球；寫入時機：設定頁配對與每次儲存、觸發網頁翻譯讀到設定、Prime Video 讀到設定。
+// 設定快照：一般網頁閒置時只靠它決定掛不掛球；設定頁配對與存檔、觸發翻譯讀到設定時寫入
 const SETTINGS_CACHE_KEY = 'settingsCache';
 
 function storeSettingsCache(settings) {
@@ -4753,8 +4616,7 @@ function storeSettingsCache(settings) {
   }
 }
 
-// ---- Prime Video：攔字幕 → 分段送翻譯 → 疊字幕 ----
-// onPlayerOpenChange(open)：播放器開／關變化時通知（startBrowser 轉給網頁翻譯藏／顯懸浮球）；可省略
+// ---- Prime Video：攔字幕 → 分段送翻譯 → 疊字幕。onPlayerOpenChange：播放器開關變化時通知 ----
 function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
@@ -4840,7 +4702,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   });
   const guard = life.guard;
 
-  // 號碼牌傳輸層：生命週期跟著頁面（不是跟著每一集）；換集／關播放器時排程器 stop() 會 abort 各筆，teardown 時 reset()
+  // 號碼牌傳輸層跟著頁面（不是每一集）；換集時排程器 stop() 會 abort 各筆，teardown 時 reset()
   const transport = createTicketTransport({
     request: ticketRequest,
     setTimer: (fn, ms) => setTimeout(guard(fn, 'ticket-timer'), ms),
@@ -4869,8 +4731,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   function feature() {
     return featureDecision({ userEnabled, view, hostname: location.hostname });
   }
-  // 讀不讀字幕副本：只看設定（primeVideo、停用網站），不看選單開關。
-  // 只在這個分頁關掉翻譯時照常讀、照常更新目前的工作階段，再開翻譯才用得到最新那一份（計畫 4.2）。
+  // 讀不讀字幕副本只看設定、不看選單開關：關掉時照常更新工作階段，再開才用得到最新那份（計畫 4.2）
   function captureFeature() {
     return featureDecision({ userEnabled: true, view, hostname: location.hostname });
   }
@@ -4879,9 +4740,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   }
 
   // ---- 2) 攔字幕 ----
-  // fetch 被呼叫的當下（計畫 4.2）：記下影片來源序號與下載編號。字幕網址才先同步確認 #dv-web-player video
-  // 是不是目前掛著的那個；換了就當場重掛（等同 DOM 掃描，序號在這時加一），新元素的字幕才拿得到新序號。
-  // 請求網址不像字幕的不查 DOM、序號記成 null（未知），回應端靠最終網址認出是字幕時才補（onFetchResponse）。
+  // fetch 被呼叫的當下記下影片來源序號與下載編號（計畫 4.2）；字幕網址才同步確認 video 是不是目前掛著的那個，
+  // 換了就當場重掛。不像字幕的不查 DOM（序號 null），回應端靠最終網址認出時才補
   function onFetchCall(input) {
     const sub = isSubtitleUrl(requestUrlOf(input));
     if (sub) syncVideo();
@@ -4894,13 +4754,12 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (v && v !== video) scanDom();
   }
 
-  // 設定把功能關掉時直接放行，不讀副本（不呼叫 clone）。tag＝onFetchCall 的結果（開始下載當下的序號與編號）。
+  // 設定把功能關掉時直接放行，不讀副本
   function onFetchResponse(res, input, tag) {
     if (captureFeature().state === 'off') return;
     const url = (res && typeof res.url === 'string' && res.url) || requestUrlOf(input);
     if (!isSubtitleUrl(url)) return;
-    // 靠重新導向後的最終網址才認出是字幕：開始時沒記序號 → 這時才同步確認，以當下的序號為準
-    // （這種請求判不出「上一集晚到」，只擋讀取期間的換集）
+    // 靠重新導向後的網址才認出是字幕：這時才確認序號（判不出上一集晚到，只擋讀取期間的換集）
     if (tag && tag.seq === null) {
       syncVideo();
       tag = { seq: mediaSeq, dl: tag.dl };
@@ -4924,12 +4783,12 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     let subHost = null;
     try { subHost = new URL(url).hostname; } catch (_) { /* 忽略 */ }
     diag('subtitle-captured', { host: subHost, pathHash, bytes: r.bytes, gen: S.gen });
-    // 字幕檔屬於「開始下載當下」的影片來源：之後來源換了（上一集太晚到的回應）→ 丟棄
+    // 之後影片來源換了（上一集太晚到的回應）→ 丟棄
     if (tag.seq !== mediaSeq) {
       diag('subtitle-stale', { pathHash, reason: 'media-changed', fetchSeq: tag.seq, mediaSeq });
       return;
     }
-    // 同一個影片來源內：比目前採用（或暫存）那一份更早開始的下載 → 丟棄（晚到的舊字幕軌不能蓋掉後選的那一軌）
+    // 同一個來源內比目前採用那份更早開始的下載 → 丟棄（晚到的舊字幕軌不能蓋掉後選的）
     const newestDl = Math.max(adoptedDl, stash ? stash.dl : 0);
     if (!(tag.dl >= newestDl)) {
       diag('subtitle-stale', { pathHash, reason: 'older-download', dl: tag.dl === undefined ? null : tag.dl, newestDl });
@@ -4939,7 +4798,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const f = captureFeature().state;
     if (f === 'off') return;
     if (f === 'unknown') {
-      // 設定還沒讀到：只暫存最新一份（帶影片來源序號與下載編號，讀到設定時再比一次序號）
+      // 設定還沒讀到：只暫存最新一份
       stash = { url, text: r.text, seq: tag.seq, dl: tag.dl };
       diag('subtitle-stashed', { pathHash });
       refresh();
@@ -4948,7 +4807,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     acceptSubtitle(url, r.text, tag.dl);
   }
 
-  // dl：這一份的下載編號；採用（含和目前相同的重複下載）時記下，之後更早開始的下載晚到就丟棄
   function acceptSubtitle(url, text, dl) {
     const key = trackKey(url, text);
     if (key === S.trackKey) {
@@ -4956,7 +4814,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       diag('subtitle-duplicate', { gen: S.gen, track: shortHash(key) });
       return;
     }
-    // 先解析：讀不懂的候選（不像 TTML、0 句）不取代正在用的工作階段；目前沒有可用的才走「看不懂」
+    // 讀不懂的候選不取代正在用的工作階段
     const parsed = parseTtml(text);
     if ((parsed.cues.length === 0 || !looksLikeTtml(text)) && S.cues.length > 0) {
       diag('subtitle-unusable', { gen: S.gen, track: shortHash(key), cues: parsed.cues.length, ttml: looksLikeTtml(text) });
@@ -5019,7 +4877,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     }
     const { chunks, skipped } = chunkCues(parsed.cues);
     S.chunks = chunks;
-    // 說話者清單：真的要開始翻譯時才拿去要對照表（ensureTranslating），這裡不送任何請求
+    // 說話者清單：真的要開始翻譯時才拿去要對照表
     const speakers = extractSpeakers(parsed.cues);
     S.speakers = speakers;
     // 作品名在快取鍵裡：一個工作階段只決定一次
@@ -5047,10 +4905,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return i < 0 ? 0 : i;
   }
 
-  // force：使用者重新開啟翻譯或重設通行碼時，連「因錯誤停止」的也重新開始（已完成的段不重送）
+  // force：使用者重新開啟或重設通行碼時，連因錯誤停止的也重新開始
   function ensureTranslating(force) {
     if (!canTranslate()) return;
-    // 人名對照表：等待中任何路徑都不提早啟動排程器；有說話者且還沒要過 → 先要一次，回來（或確定拿不到）再進來
+    // 人名對照表：有說話者且還沒要過 → 先要一次，回來（或確定拿不到）再進來
     if (S.glossaryState === 'pending') return;
     if (!S.glossaryAsked && S.speakers.length > 0) {
       if (requestGlossary()) return;   // 送出時就失敗 → 當作拿不到表，往下照常啟動
@@ -5073,10 +4931,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     S.scheduler.start(S.chunks, currentChunk(), { done: S.doneChunks });
   }
 
-  // ---- 人名對照表：整次播放固定一份（計畫步驟 3）----
-  // 對照表請求自己不顯示任何提示、不停住翻譯：失敗就不帶表照常翻。伺服器連不上或通行碼不對時，
-  // 接下來的段落請求會遇到同樣的錯，由現有的停止與恢復機制處理。
-  // 回傳 true＝已送出（呼叫端不再往下，等回呼呼叫 ensureTranslating）；false＝送出時同步拋例外，已記成失敗，呼叫端照常啟動。
+  // ---- 人名對照表：整次播放固定一份（計畫步驟 3）。失敗就不帶表照常翻、不提示（連線或通行碼問題由段落請求處理）。
+  // 回 true＝已送出；false＝送出時同步拋例外，呼叫端照常啟動 ----
   function requestGlossary() {
     const sess = S;
     sess.glossaryAsked = true;
@@ -5086,7 +4942,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const t1 = performance.now();
     const req = { dead: false, ctrl: null };
     sess.glossaryReq = req;
-    // 記下結果（回呼與送出失敗共用）；已取消（換集、關播放器、收尾）、工作階段換了、或已經有結果 → 丟棄並回 false
+    // 記下結果；已取消、工作階段換了或已有結果 → 丟棄回 false
     const finish = (r) => {
       if (req.dead || S !== sess || sess.glossaryState !== 'pending') return false;
       sess.glossaryReq = null;
@@ -5098,20 +4954,19 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       diag('glossary', { gen: sess.gen, ok: !!entries, ms: Math.round(performance.now() - t1), count: entries ? entries.length : 0, xCache: r.xCache || null, status: r.status, failure, hash: entries ? glossaryHash(entries) : null });
       return true;
     };
-    // 期限＝gmRequest 的 timeout（從送出算起，含伺服器自檢、排隊、執行）；逾時之後才到的回應由 gmRequest 的 finished 擋掉
+    // 期限從送出算起（含伺服器自檢、排隊、執行）
     try {
       req.ctrl = gmRequest('POST', '/translate/glossary', body, GLOSSARY_TIMEOUT_MS, 'glossary', (r) => {
         if (finish(r)) ensureTranslating(false);
       });
     } catch (_) {
-      // 送出時同步拋例外 → 當作失敗（glossaryAsked 維持 true，不重試），回 false 讓呼叫端照常啟動；
-      // 回呼已在拋出前同步跑完（已呼叫過 ensureTranslating）或已作廢 → finish 不動狀態，回 true
+      // 送出時同步拋例外 → 當失敗（不重試）回 false；回呼已在拋出前跑完或已作廢 → 回 true
       return !finish({ status: 0, failure: 'dispatch' });
     }
     return true;
   }
 
-  // 取消還沒回來的對照表請求（先作廢再 abort：底層 abort 可能同步呼叫 onabort）；有取消到回 true
+  // 取消對照表請求：先作廢再 abort（abort 可能同步呼叫 onabort）
   function abortGlossary(sess) {
     const req = sess.glossaryReq;
     if (!req) return false;
@@ -5121,7 +4976,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return true;
   }
 
-  // ---- 從哪一段開始（計畫 4.5）：影片已在播就立刻；否則等 playing／seeked／（readyState ≥ 1 且沒在跳轉的）timeupdate，另加 2 秒保險 ----
+  // ---- 從哪一段開始（計畫 4.5）：已在播就立刻，否則等 playing／seeked／timeupdate，另加 2 秒保險 ----
   function positionReady() {
     if (posKnown) return true;
     return !!video && video.readyState >= 3 && !video.paused && !video.seeking;
@@ -5165,8 +5020,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     diag('sched-status', { gen: S.gen, ...S.schedStatus, why: reason });
   }
 
-  // 在飛上限：號碼牌模式（或還不知道支不支援）用伺服器的 concurrency（settingsView 已限制在 1–4），已知不支援維持 2。
-  // 排程器建立後才退回同步送法的那一集沿用建立時的值（多出來的只是在瀏覽器端排隊）。
+  // 在飛上限：號碼牌模式用伺服器的 concurrency（1–4），已知不支援維持 2
   function makeScheduler(gen) {
     const mine = () => S.gen === gen && !life.isDead();
     return createScheduler({
@@ -5212,25 +5066,24 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   function chunkBody(chunk) {
     const body = { cues: chunk.cues, targetLang: view.targetLang };
     if (S.title) body.title = S.title;
-    // 一個工作階段只要一次對照表，之後不重試、不更換：每一段都帶同一份
+    // 一個工作階段只要一次對照表，每一段都帶同一份
     if (S.glossary && S.glossary.length) body.glossary = S.glossary;
     if (chunk.context && chunk.context.length) body.context = chunk.context;
     return body;
   }
 
-  // 號碼牌傳輸層的單筆請求：送出當下記下通行碼雜湊，隨結果帶回（收到 401／403 時當停止後的比對基準）
+  // 送出當下記下通行碼雜湊、隨結果帶回（收到 401／403 時的比對基準）
   function ticketRequest(path, body, timeoutMs, cb) {
     const keyHash = keyHashNow();   // gmRequest 在同一個同步段讀同一個值
     return gmRequest('POST', path, body, timeoutMs, 'ticket', (r) => cb(Object.assign({}, r, { keyHash })));
   }
 
-  // 一段的翻譯請求（排程器的 send）。伺服器支援號碼牌（或還不知道）→ 走傳輸層（交件＋取件）；
-  // 傳輸層回 unsupported（舊伺服器或 ticketMode 關著）→ 在同一個控制柄內改用同步送法重送，之後整頁都走同步送法。
+  // 一段的翻譯請求：走號碼牌傳輸層；回 unsupported（舊伺服器或 ticketMode 關著）→ 同一個控制柄改同步重送，之後整頁同步
   function sendChunk(chunk, gen, opts) {
     if (transport.supported() === false) return sendChunkSync(chunk, gen);
     const body = chunkBody(chunk);
     const t1 = performance.now();
-    // 已作廢（排程器 abort 過）：不再改 chunkMeta／authKeyHash、不發診斷、不退回同步送法（同 sendChunkSync 的 dead）
+    // 已作廢（排程器 abort 過）：不改狀態、不發診斷、不退回同步
     let dead = false;
     let inner = null;   // 目前在用的底層控制柄（傳輸層，或退回後的同步送法）
     const promise = new Promise((resolve, reject) => {
@@ -5256,7 +5109,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         const status = Number(e.status) || 0;
         const code = typeof e.code === 'string' && e.code ? e.code : null;
         if (S.gen === gen) S.chunkMeta.set(chunk.index, { ms, xCache: null });
-        // 被拒絕（auth）→ 比對基準＝收到 401／403 的那一筆請求送出時的通行碼；在 reject 之前記下，停止時才讀得到
+        // auth 的比對基準＝收到 401／403 那一筆送出時的通行碼；reject 之前記下
         if (S.gen === gen && stopReasonOf(e) === 'auth' && typeof e.keyHash === 'string') authKeyHash = e.keyHash;
         if (e.kind !== 'abort') {
           diag('chunk-reply', { gen, chunk: chunk.index, status, failure: e.kind === 'http' ? null : e.kind, code, ms, xCache: null, via: 'ticket' });
@@ -5282,8 +5135,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const body = chunkBody(chunk);
     const t1 = performance.now();
     let ctrl = null;
-    // 已作廢（排程器 abort 過）：跳轉搶佔不換 S.gen，被取消的舊請求若遲到成功或遲到 401，
-    // 不能在排程器的身分比對之前先改 chunkMeta／authKeyHash 或發診斷
+    // 已作廢：被取消的舊請求遲到成功或 401 時，不能先改狀態或發診斷
     let dead = false;
     const sentKeyHash = keyHashNow();   // 這個請求送出時用的通行碼（gmRequest 在同一個同步段讀同一個值）
     const promise = new Promise((resolve, reject) => {
@@ -5292,7 +5144,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         const ms = Math.round(performance.now() - t1);
         const code = r.json ? errorCodeOf(r.json) : null;
         if (S.gen === gen) S.chunkMeta.set(chunk.index, { ms, xCache: r.xCache || null });
-        // 被拒絕（auth）→ 比對基準＝送出時用的值，不是現在儲存裡的值（計畫 4.5）；在 reject 之前記下，停止時才讀得到
+        // auth 的比對基準＝送出時用的值、不是現在儲存裡的（計畫 4.5）
         if (S.gen === gen && !r.failure && stopReasonOf({ kind: 'http', status: r.status, code: code || '' }) === 'auth') authKeyHash = sentKeyHash;
         if (r.failure !== 'abort') {
           diag('chunk-reply', { gen, chunk: chunk.index, status: r.status, failure: r.failure || null, code, ms, xCache: r.xCache || null, via: 'sync' });
@@ -5343,8 +5195,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (!prev || prev.state !== st.state || prev.done !== st.done || prev.failed !== st.failed || prev.stopReason !== st.stopReason) {
       diag('sched-status', { gen: S.gen, ...S.schedStatus });
     }
-    // 停在 auth 時先比一次：請求在飛時使用者就已經重新配對 → 直接接著翻（不提示、不等 15 秒）；
-    // 重新開始會再發一次狀態，畫面由那一次處理
+    // 停在 auth 時先比一次：請求在飛時就已重新配對 → 直接接著翻
     if (st.state === 'stopped' && st.stopReason === 'auth' && canTranslate() && authKeyChanged()) {
       diag('auth-recheck', { gen: S.gen, changed: true, when: 'stop' });
       ensureTranslating(true);
@@ -5379,7 +5230,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     }
   }
 
-  // 比對基準 authKeyHash＝被拒絕的那個請求送出時用的通行碼雜湊（sendChunk 收到 401／403 時記下）
   function authKeyChanged() {
     const h = keyHashNow();
     return !!h && h !== authKeyHash;
@@ -5428,7 +5278,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       healthInFlight = false;
       const ok = r.status === 200 && isObj(r.json) && r.json.ok === true;
       diag('health-poll', { gen, ok, status: r.status, failure: r.failure || null });
-      // 不比對世代：請求在飛時換了集、新一集也停在連不上時，仍要由這裡接著輪詢或恢復（下面讀的都是目前的工作階段）
+      // 不比對世代：請求在飛時換了集、新一集也停在連不上時，仍要由這裡接著輪詢
       if (!waitingForServer() || !canTranslate()) return;
       if (!ok) {
         startHealthPoll();
@@ -5464,7 +5314,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         settingsFailed(out, r.status, r.failure, credHash, why);
         return;
       }
-      // 回應裡的 settings 含通行碼：只抽需要的欄位，原始回應不留（設定快照也是白名單，給同頁的懸浮球與之後的頁面用）
+      // 回應裡的 settings 含通行碼：只抽需要的欄位，原始回應不留
       storeSettingsCache(r.json.settings);
       onSettingsView(settingsView(r.json.settings), r.status, why);
     });
@@ -5548,8 +5398,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       ensureTranslating(false);
     }
     else {
-      // 關播放器：取消還在等的對照表請求並重設成「還沒要過」——這時一段都還沒送，同一個工作階段再開時重新要一次
-      // 不違反「同一次播放只用一份」。已定案的（ready／failed）不動：abortGlossary 只在還有請求在等時回 true。
+      // 關播放器：取消還在等的對照表請求並重設成還沒要過（一段都還沒送，再開時重要一次不違反「一次播放一份」）
       if (abortGlossary(S)) {
         S.glossary = null;
         S.glossaryState = 'none';
@@ -5562,7 +5411,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     refresh();
   }
 
-  // 告訴外面（startBrowser → 網頁翻譯藏／顯懸浮球）播放器開了／關了；記下最後一次說的，收尾時要用
+  // 告訴外面播放器開了／關了；記下最後一次說的，收尾時要用
   function reportPlayerOpen(open) {
     if (typeof onPlayerOpenChange !== 'function') return;
     reportedOpen = open;
@@ -5585,7 +5434,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (resizeObs) { resizeObs.disconnect(); resizeObs = null; }
   }
 
-  // <video> 元素是沿用的：監聽只掛一次；真的換成另一個元素才重掛（並開新世代）
+  // <video> 是沿用的：真的換成另一個元素才重掛監聽
   function attachVideo(v) {
     detachVideoListeners();
     stopRaf();
@@ -5624,8 +5473,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     refresh();
   }
 
-  // 影片來源換了＝舊字幕作廢（不是 teardown：監聽都留著）。換來源時 emptied 連發兩次、新一集字幕在兩次之間
-  // 就開始下載（計畫第 2 節）：只有 loadstart 之後的第一個算，到下一個 loadstart 之前的 emptied 什麼都不做（計畫 4.2、4.10）
+  // 影片來源換了＝舊字幕作廢（監聽都留著）。換來源時 emptied 連發兩次、新字幕在兩次之間就開始下載：
+  // 只有 loadstart 之後的第一個算（計畫 4.2、4.10）
   function onEmptied() {
     if (!emptiedArmed) {
       diag('emptied-ignored', { gen: S.gen, mediaSeq });
@@ -5806,8 +5655,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     });
   }
 
-  // 播放器的字幕開關：只能看原生字幕節點（被我們藏了仍在 DOM）。跳轉後播放器可能還沒畫字幕，
-  // 所以累計起點不早於最近一次跳轉；跳轉時記下當下掛著的節點（那是舊位置的，不算看到過）。
+  // 播放器的字幕開關：只能看原生字幕節點（被我們藏了仍在 DOM）。跳轉後起點不早於最近一次跳轉；
+  // 跳轉時掛著的節點是舊位置的，不算看到過
   function markNativeAnchor(seek) {
     if (!video) return;
     const rawT = Number(video.currentTime) * 1000;
@@ -5818,7 +5667,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     }
   }
 
-  // 節點身分（WeakMap 流水號）＋內容雜湊；沒有節點 → ''。內文不保留、不印出。
+  // 節點身分＋內容雜湊；內文不保留
   function nativeNodeKey(el) {
     if (!el) return '';
     let id = nativeNodeIds.get(el);
@@ -5988,8 +5837,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return true;
   }
 
-  // 「翻譯中 n/m」：還在畫面上就原地更新（重新計時）；最後一次更新後幾秒淡出。
-  // 淡出或被點掉之後，這個工作階段不再出現（一個工作階段最多一次）。
+  // 「翻譯中 n/m」：原地更新、最後一次更新後淡出；之後這個工作階段不再出現
   function showProgress(st) {
     if (!toastsEl || !host || !host.isConnected) return;
     const text = t('translating', toastLang().lang, { done: st.done, total: st.total });
@@ -6043,7 +5891,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       && S.trackKey === null && !stash && feature().state !== 'off';
   }
 
-  // 播放器開著、影片在播、8 秒都沒攔到字幕 → 「請打開播放器的字幕」（暫停或攔到就重算）
+  // 播放器開著、在播、8 秒都沒攔到字幕 → 提示打開字幕
   function updateNoSubTimer() {
     const want = noSubtitleYet() && !S.toasts.has('needSubtitles');
     if (want && noSubTimer === null) {
@@ -6096,7 +5944,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   }, 'menu-passcode');
 
   // ---- 9) 收尾 ----
-  // teardown('error') 時先顯示獨立的錯誤提示（自己的計時器用 try/catch，不靠 guard：此時 guard 已停用）
+  // teardown('error') 時先顯示錯誤提示（自己的計時器用 try/catch：此時 guard 已停用）
   function showErrorNotice() {
     try {
       if (!player || !player.isConnected || !playerOpen) return;
@@ -6165,7 +6013,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
           diag('layer', { action: 'unmount', reason: 'teardown' });
         }
       },
-      // 收掉後沒有人再觀察播放器：最後說的是「開著」就補一次「關了」，讓懸浮球恢復（寧可蓋在影片上，也不要整頁失去翻譯按鈕）
+      // 收掉後沒人觀察播放器：最後說的是開著就補一次關了，讓懸浮球恢復（寧可蓋在影片上，也不要失去翻譯按鈕）
       () => { if (reportedOpen) reportPlayerOpen(false); },
     ];
     for (const step of steps) {
@@ -6193,8 +6041,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     loadSettings('start');
   }, 'init')();
 
-  // 啟動成功＝fetch 換成了（頁面本來就沒有 fetch 是環境問題，內建版也一樣，算成功）且初始化後生命週期還活著。
-  // 換 fetch 與 init 都是同步完成的，所以 startBrowser 可以在返回前同步回報。
+  // 啟動成功＝fetch 換成了（頁面本來沒有 fetch 也算）且生命週期還活著；都是同步完成，可以同步回報
   const started = (fetchHooked || hookError === 'fetch-missing') && !life.isDead();
   return { toggle, notify, credentialChanged, isDead: () => life.isDead(), started };
 }
@@ -6362,8 +6209,7 @@ function startImage(diag, loaderHost) {
     return r.width >= view.minSize && r.height >= view.minSize;
   }
 
-  // 游標底下的圖：目標就是 <img> → 它；否則由上往下看最多 12 層，穿過透明的覆蓋層（X 的連結）。
-  // 自己的宿主 → SELF；別的模組的宿主、影片／畫布／框架、有底色或背景圖的元素 → 沒有
+  // 游標底下的圖：最多往下看 12 層、穿過透明的覆蓋層（X 的連結）；遇到別的模組的宿主或不透明的元素 → 沒有
   function findAt() {
     if (tagOf(mv.target) === 'IMG') return mv.target;
     const el = scan(mv.x, mv.y);
@@ -6399,7 +6245,7 @@ function startImage(diag, loaderHost) {
     navCheck();
     const off = playerOpen || doc.fullscreenElement || view.enabled === false || siteDisabled(location.hostname, view.disabledSites);
     const found = off ? null : findAt();
-    // 游標在自己的按鈕上：以按鈕的 pointerenter／pointerleave 為準（宿主是 pointer-events:none，elementsFromPoint 不一定回它）
+    // 游標在自己的按鈕上：以按鈕的 pointerenter／leave 為準（宿主是 pointer-events:none）
     if (onBtn || found === SELF || (found && found === hovered && ents.has(found))) return cancelHide();
     if (found && !mv.drag && eligible(found) && ensureHost()) {
       cancelHide();
@@ -6510,8 +6356,8 @@ function startImage(diag, loaderHost) {
     return true;
   }
 
-  // 方框＝看得到的那一塊（X 是背景兄弟，其他是 <img>）；整張圖在方框裡的位置照 object-fit／background-size，
-  // 比例用伺服器回的寬高（維基的 naturalWidth 不是檔案寬度；修訂 12）。捲出視窗就藏
+  // 方框＝看得到的那一塊（X 是背景兄弟）；整張圖的位置照 object-fit／background-size，比例用伺服器回的寬高
+  // （維基的 naturalWidth 不是檔案寬度；修訂 12）
   function place(ent) {
     const img = ent.img;
     const cs = computed(img);
@@ -6519,9 +6365,8 @@ function startImage(diag, loaderHost) {
     const box = (sib || img).getBoundingClientRect();
     const vw = finiteOr(win.innerWidth, 0);
     const vh = finiteOr(win.innerHeight, 0);
-    // 可見框＝方框 ∩ 包含塊鏈上每個 overflow 不是 visible 的祖先（各軸分開；輪播、捲動容器）。
-    // CSS：static／relative／sticky 的包含塊是父層；absolute 是最近的定位祖先、fixed 是視窗——兩者遇到 transform／filter／contain
-    // 的祖先也以它為包含塊。不是包含塊的祖先裁不到；換成包含塊之後，再照包含塊自己的 position 往上找
+    // 可見框＝方框 ∩ 包含塊鏈上 overflow 不是 visible 的祖先（各軸分開）。absolute 的包含塊是最近的定位祖先、fixed 是視窗，
+    // 遇到 transform／filter／contain 的祖先也以它為包含塊；不是包含塊的祖先裁不到
     let [l, t, rr, bb] = [box.left, box.top, box.right, box.bottom];
     let pos = ((sib ? computed(sib) : cs) || {}).position;
     for (let n = (sib || img).parentNode, d = 0; n && n.nodeType === 1 && n !== doc.body && d < 64; d++, n = n.parentNode) {
@@ -6566,8 +6411,8 @@ function startImage(diag, loaderHost) {
       ent.fk = fk;
       layout(ent, r.width, r.height, V);
     }
-    // 被蓋住的塊藏起來（例如固定頂欄）：塊（排好的框）∩ 視窗 ∩ 可見框那一段的上緣中點、中心、下緣中點（上下各往內縮 2px，
-    // 最多可見高度的一半，點都嚴格在範圍內），最上層都要是這張圖（或 X 的背景兄弟、它們的子孫）才顯示，任一點被蓋就整塊藏
+    // 被蓋住的塊藏起來（例如固定頂欄）：塊 ∩ 視窗 ∩ 可見框那一段的上緣、中心、下緣（內縮 2px，最多高度一半），
+    // 最上層都要是這張圖（或 X 的背景兄弟）才顯示
     ent.lay.forEach((q, i) => {
       const x0 = Math.max(ix + q[0], l, 0);
       const x1 = Math.min(ix + q[2], rr, vw);
@@ -6583,9 +6428,8 @@ function startImage(diag, loaderHost) {
     });
   }
 
-  // 排譯文塊（ent.lay＝在 .in 的 px 框）：原框放得下（降到 12px 止）或整塊在可見框 V 外 → 照原框；否則橫排 12px，
-  // 寬到 max(原框, min(220, V 寬 45%)) 止（進位免多折行）、高隨內容（超過 V 高就放到 V 寬），錨原框上緣中點、夾在 V 內，
-  // 由上而下、由左而右和已放的塊錯開：先往下推，出了下緣改往上找，都不行就重疊（後放的在上）
+  // 排譯文塊：原框放得下（降到 12px 止）就照原框；否則橫排 12px、寬到 max(原框, min(220, 可見框寬 45%))、高隨內容，
+  // 錨原框上緣中點、夾在可見框內，和已放的塊錯開（先往下、再往上，都不行就重疊）
   function layout(ent, cw, ch, V) {
     const { width: W, height: H, blocks } = ent.res;
     if (!(V[2] > V[0] && V[3] > V[1])) V = [0, 0, cw, ch];
@@ -6794,17 +6638,15 @@ function startImage(diag, loaderHost) {
 // ===========================================================================
 // 寫作輔助面板（快速鍵叫出；plans/imt-lite-m6-write.md 第 2 批、Claude 修訂與審查後修訂）
 // ===========================================================================
-// 閒置只聽按鍵（window 捕獲階段一層攔截，修訂 8、20）；面板宿主延到第一次叫出才掛。面板裡沒有靠 keydown 的邏輯。
-// 叫出當下同步抄上下文（修訂 4、5）；拿到最新設定前不送（修訂 15）；叫出與產生各有編號，對不上的回應丟掉（修訂 18）。
-// 插入（修訂 6、7、16）：一切沒變才交給輸入框翻譯的 replaceValue 再驗一次後寫；不成立就改用複製。
-// 隱私：診斷只記字數、代碼、狀態、毫秒；草稿、參考內容、結果不印、不存。
+// 閒置只聽按鍵（window 捕獲階段一層攔截，修訂 8、20）；叫出當下抄上下文（修訂 4、5）；拿到最新設定前不送（修訂 15）；
+// 回應先對編號（修訂 18）。插入一律經輸入框翻譯的 replaceValue 再驗（修訂 6、7、16）。草稿與結果不印、不存。
 
 const WRT_TOAST_MS = 4000;                 // 面板關閉後的提示（設定剛改成停用）
 const WRT_HOST_READD_MAX = 3;              // 宿主被網頁移除時最多補回幾次
 const WRT_LANG_KEYS = Object.freeze({ auto: 'wrtLangAuto', 'zh-TW': 'wrtLangZhTW', 'zh-CN': 'wrtLangZhCN', en: 'wrtLangEn', ja: 'wrtLangJa', ko: 'wrtLangKo' });
 const WRT_TONE_KEYS = Object.freeze({ neutral: 'wrtToneNeutral', formal: 'wrtToneFormal', casual: 'wrtToneCasual' });
 const WRT_ACTION_KEYS = Object.freeze({ polish: 'wrtActPolish', compose: 'wrtActCompose', translate: 'wrtActTranslate' });
-// 面板裡穿出 closed shadow root、帶使用者文字的事件（InputEvent.data、剪貼簿等）：和按鍵同一層攔下（只 stopImmediatePropagation）。
+// 面板裡穿出 shadow root、帶使用者文字的事件（InputEvent.data、剪貼簿）：和按鍵同一層攔下
 const WRT_SHIELD_EVENTS = Object.freeze(['input', 'beforeinput', 'textInput', 'paste', 'copy', 'cut',
   'compositionstart', 'compositionupdate', 'compositionend', 'drop', 'dragstart']);
 
@@ -6889,7 +6731,7 @@ function startWrite(diag, loaderHost, field) {
   };
   const tools = field && typeof field.eligible === 'function' && typeof field.replaceValue === 'function' ? field : null;
   const nowMs = () => performance.now();
-  // 擋事件用原生的 stopImmediatePropagation（document-start 時留住）：網頁之後把 Event.prototype 上的換成空函式也擋得住
+  // 用 document-start 時留住的 stopImmediatePropagation（網頁之後換掉原型上的也擋得住）
   let nativeStop = null;
   try {
     const f = typeof Event === 'function' && Event.prototype ? Event.prototype.stopImmediatePropagation : null;
@@ -6956,7 +6798,7 @@ function startWrite(diag, loaderHost, field) {
 
   function uiLang() { return pickUiLang((latest && latest.uiLang) || cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
 
-  // 例外一律收在這裡：記一行、拿掉自己的東西、寫作面板停到重新整理（不影響字幕、網頁翻譯、反白翻譯、輸入框翻譯與載入器）
+  // 例外一律收在這裡：記一行、拿掉自己的東西、寫作面板停到重新整理
   function g(fn, label) {
     return function guarded(...args) {
       if (dead) return undefined;
@@ -7006,7 +6848,7 @@ function startWrite(diag, loaderHost, field) {
     if (e && typeof e.preventDefault === 'function') e.preventDefault();
   }
 
-  // ---- 請求：選項物件與標頭用無原型物件；通行碼送出當下才讀、不留（與輸入框翻譯的 inpRequest 同一套寫法）----
+  // ---- 請求（同輸入框翻譯）----
   function wrtRequest(method, path, body, timeoutMs, cb) {
     let finished = false;
     const done = g((r) => {
@@ -7042,7 +6884,7 @@ function startWrite(diag, loaderHost, field) {
   }
 
   // ---- 叫出當下的上下文（修訂 4、5）----
-  // 目前的焦點：沿著 open shadow root 一路往裡取 activeElement（同輸入框翻譯）
+  // 焦點沿著 open shadow root 一路往裡取
   function activeDeep() {
     let a = doc.activeElement || null;
     for (let depth = 0; a && depth < 32; depth++) {
@@ -7072,7 +6914,7 @@ function startWrite(diag, loaderHost, field) {
     if (tools && a && a.nodeType === 1 && tools.eligible(a) === true) tg = { el: a, value: String(a.value), href };
     let ref = '';
     let refTrimmed = false;
-    // 焦點在輸入框時不讀：Chromium 的 getSelection() 會把輸入框裡選取的字也回出來（可能是敏感欄位、也會和草稿重複）
+    // 焦點在輸入框時不讀選取：Chromium 會把輸入框裡選的字也回出來（可能是敏感欄位）
     if (!inAnyField(a) && getSel) {
       let raw = '';
       try {
@@ -7276,7 +7118,7 @@ function startWrite(diag, loaderHost, field) {
   }
 
   // ---- 開／關面板 ----
-  // v：叫出當下的設定（快照或剛讀到的設定）；fresh＝v 就是剛從伺服器讀到的（快照不知道的那條路），不必再讀一次
+  // fresh＝v 是剛從伺服器讀到的（快照不知道的那條路），不必再讀
   function openPanel(ctx, shortcut, v, fresh) {
     if (!ensureHost()) return;
     hideToast();
@@ -7532,8 +7374,7 @@ function startWrite(diag, loaderHost, field) {
     const tg = target;
     const str = getArea(resEl);
     if (!str.trim()) { setStatus('wrtResultEmpty', true); return; }
-    // 網站把欄位換掉（元素離開文件）：唯一一個長得像同一個欄位、值也相同的替身接手（輸入框翻譯的 resolveField）；
-    // 找不到就照舊由下面的檢查擋成「欄位變了」。原欄位還在文件上時不找
+    // 網站把欄位換掉：唯一一個像同一欄位、值也相同的替身接手（resolveField）；找不到就擋成「欄位變了」
     if (tg.el.isConnected === false && typeof tools.resolveField === 'function') {
       const next = tools.resolveField(tg.el, tg.value);
       if (next) tg.el = next;
@@ -7653,8 +7494,7 @@ function startWrite(diag, loaderHost, field) {
     if (e && open && fromHost(e)) onPanelKey(e);
   }
 
-  // 帶文字的事件（WRT_SHIELD_EVENTS）：面板開著、目標是宿主 → 面板自己要做的事在這裡做（字數），然後不讓網頁看到。
-  // 事件在 window 捕獲就停了、到不了面板裡的欄位，所以字數不靠欄位上的 input 監聽
+  // 帶文字的事件：面板開著、目標是宿主 → 在這裡算字數，然後不讓網頁看到（事件在 window 捕獲就停了）
   function onShield(e) {
     if (!e || !open || !fromHost(e)) return;
     if (e.type === 'input') renderCounts();
@@ -7688,7 +7528,7 @@ function startWrite(diag, loaderHost, field) {
     askThenOpen(ctx, v.shortcut);
   }
 
-  // 快照不知道（從沒讀過設定、舊版腳本寫的快照）：不攔這一次的按鍵，先讀設定，伺服器有寫作輔助、允許才開面板
+  // 快照不知道：不攔這次按鍵，先讀設定，允許才開
   function askThenOpen(ctx, shortcut) {
     if (!pairedOrigin() || readCredential() === '') {
       diag('wrt-settings', { ok: false, status: 0, issue: 'notPaired', known: false });
@@ -7762,7 +7602,7 @@ function startWrite(diag, loaderHost, field) {
 // ===========================================================================
 // 網頁文字翻譯（懸浮球＋Alt+A；plans/imt-lite-m3-webpage.md 設計第 4–8、10 節）
 // ===========================================================================
-// 閒置時只讀設定快照決定掛不掛球：不發請求、不讀通行碼、不讀網頁文字、不排計時器。觸發後才找段落、送出、插回；還原無殘留。
+// 閒置只讀快照決定掛不掛球（不請求、不讀網頁文字）；觸發後才找段落、送出、插回，還原無殘留。
 // 網頁和腳本在同一個環境（docs/knowledge/pitfalls/tampermonkey-sandbox-not-isolated.md）：只認 isTrusted、選項用無原型物件。
 
 const WEB_STYLE_ID = 'imt-lite-web-style';
@@ -7788,8 +7628,7 @@ const WEB_CONTROL_TAGS = new Set(['BUTTON']);   // 不略過，但出現在段�
 const WEB_BLOCK_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'DD', 'DT', 'FIGCAPTION', 'CAPTION',
   'TD', 'TH', 'SUMMARY', 'DIV', 'SECTION', 'ARTICLE']);
 const WEB_LIST_TAGS = new Set(['UL', 'OL', 'DL', 'TABLE']);
-// 不可在後面插兄弟節點的容器：譯文附掛在元素內部尾端
-// （BUTTON：只有外層區塊不收時才自己當一段，見 collectParas）
+// 不可插兄弟節點的容器：譯文附掛在內部尾端
 const WEB_INSIDE_TAGS = new Set(['LI', 'TD', 'TH', 'SUMMARY', 'FIGCAPTION', 'CAPTION', 'DT', 'DD', 'BUTTON']);
 // 互動 ARIA 角色：帶這些角色的元素（或可聚焦的元素）不在僅譯文模式局部藏
 const WEB_INTERACTIVE_ROLES = new Set(['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox',
@@ -7805,7 +7644,7 @@ const WEB_SECTIONING = new Set(['ARTICLE', 'ASIDE', 'MAIN', 'NAV', 'SECTION']);
 const WEB_PAGE_CSS = [
   '.imt-lite-tr{display:block !important;margin-top:0.35em !important;opacity:0.92;line-height:inherit;}',
   '.imt-lite-src-hidden{display:none !important;}',
-  // 不能整段藏的段落（按鈕、帶圖示的連結…）在僅譯文模式藏帶字的根：畫面上看不到、但不是 display:none／visibility:hidden（掃描照舊讀得到原文）
+  // 不能整段藏的段落在僅譯文模式藏帶字的根：看不到但不是 display:none（掃描照舊讀得到原文）
   '.imt-lite-part-hidden{position:absolute !important;width:1px !important;height:1px !important;overflow:hidden !important;'
     + 'clip:rect(0 0 0 0) !important;white-space:nowrap !important;}',
   '[data-imt-tr-only]{font-size:0 !important;}',
@@ -7976,7 +7815,7 @@ function startWebpage(diag, loaderHost) {
     }
   }
 
-  // ---- 請求：選項物件與標頭用無原型物件（網頁在 Object.prototype 埋的 setter 收不到）；通行碼送出當下才讀、不留 ----
+  // ---- 請求：選項與標頭用無原型物件（網頁在 Object.prototype 埋的 setter 收不到）----
   function webRequest(method, path, body, timeoutMs, cb) {
     let finished = false;
     const done = g((r) => {
@@ -8037,7 +7876,7 @@ function startWebpage(diag, loaderHost) {
   }
 
   // ---- 段落偵測（設計第 4 節）----
-  // 強制略過的子樹：回原因，不略過回 ''。'own'＝自己插入的節點與字幕層（不算「被跳過的內容」）。
+  // 強制略過的子樹：回原因；'own'＝自己插入的節點（不算被跳過的內容）
   function skipOf(el) {
     const tag = tagOf(el);
     if (WEB_SKIP_MEDIA.has(tag)) return 'media';
@@ -8077,8 +7916,7 @@ function startWebpage(diag, loaderHost) {
     return WEB_BLOCK_TAGS.has(tag) || WEB_LIST_TAGS.has(tag);
   }
 
-  // 第一個「自己和祖先都沒被排除（skipOf）」的 main；不合格的連同裡面都跳過，都不合格回 null＝照沒有 main 的路走。
-  // 只對候選的 main 往上查（每次變動都會呼叫，不對每個元素算樣式）。
+  // 第一個自己和祖先都沒被排除的 main（只對候選往上查，不對每個元素算樣式）；都不合格回 null
   function excludedUpTo(el, body) {
     for (let n = el; n && n !== body; n = n.parentNode) if (n.nodeType === 1 && skipOf(n)) return true;
     return false;
@@ -8101,8 +7939,7 @@ function startWebpage(diag, loaderHost) {
   function scopeRoot() {
     const body = doc.body;
     if (!body) return null;
-    // body／<html> 本身看不到（hidden、aria-hidden、display:none…）：這一輪不挑段落（findMain 往上查只到 body 之前）
-    // 不看 skipOf 的第一個原因（同時有 translate="no" 時會先回 no-translate）；只標不翻譯、沒藏的照常翻
+    // body／<html> 本身看不到：這一輪不挑段落
     if (isHiddenEl(body) || isHiddenEl(doc.documentElement)) return null;
     const scope = view().webpage.scope;
     if (scope === 'main') {
@@ -8112,9 +7949,8 @@ function startWebpage(diag, loaderHost) {
     return { el: body, scope, inSec: false };
   }
 
-  // 挑段落：堆疊走訪（不遞迴）。最底層「有文字、裡面沒有其他含文字的區塊」的區塊元素是一段；
-  // LI 有前置文字＋巢狀清單時，只取巢狀清單前的文字（prefix）。回 [{ el, prefix, scope, inSec }]，文件順序；
-  // scope／inSec（含段落自己）交給 extractPara 套同一個 landmark() 判斷。
+  // 挑段落：最底層「有文字、裡面沒有其他含文字的區塊」的區塊元素是一段；LI 有前置文字＋巢狀清單時只取前置文字。
+  // scope／inSec 交給 extractPara 套同一個判斷
   function collectParas(rootEl, ctx) {
     const out = [];
     let order = 0;
@@ -8167,8 +8003,7 @@ function startWebpage(diag, loaderHost) {
     return out;
   }
 
-  // 擷取段落文字：逐子節點走訪，強制略過的子樹與範圍外的區塊整個跳過；<rt>／<rp> 不算、<br> 當空白。
-  // 回 { text, mixed, codeOnly, src（樣式來源）, root（帶字的根）, rootMixed, skipped, textEls }
+  // 擷取段落文字：強制略過的子樹與範圍外的區塊跳過；<rt>／<rp> 不算、<br> 當空白
   function extractPara(el, prefixOnly, ctx) {
     const scope = ctx && ctx.scope;
     const parts = [];
@@ -8214,7 +8049,7 @@ function startWebpage(diag, loaderHost) {
       if (tag === 'BR') { parts.push(' '); continue; }
       const why = skipOf(n);
       if (why) {
-        // 不會呈現的元素（引用模板插的 <style>／<link> 等，計算後 display:none）：整段藏也不影響它們，不算 mixed（內容照舊不收）
+        // 不會呈現的元素（計算後 display:none 的 <style>／<link>）：不算 mixed
         if (why !== 'own' && !(WEB_NO_RENDER.has(tag) && (computed(n) || {}).display === 'none')) { mixed = true; skipped.push(n); }
         continue;
       }
@@ -8271,8 +8106,7 @@ function startWebpage(diag, loaderHost) {
     P.skip = why || null;
   }
 
-  // 段落不能整段藏：有被跳過的內容或表單元件、LI 前置文字、SUMMARY、按鈕自己是一段（字級設 0 會連圖示一起壓扁）。
-  // x＝當下的 extractPara 結果（網站之後加了圖示等也照當下的算）
+  // 段落不能整段藏：有被跳過的內容、LI 前置文字、SUMMARY、按鈕自己是一段（字級 0 會壓扁圖示）
   function mixedOf(P, x) {
     return x.mixed || P.prefix || tagOf(P.el) === 'SUMMARY' || WEB_CONTROL_TAGS.has(tagOf(P.el));
   }
@@ -8297,8 +8131,7 @@ function startWebpage(diag, loaderHost) {
     P.state = 'gone';
   }
 
-  // 外層區塊被收成一整段（例如網頁把同層的區塊換成行內文字）：底下先前單獨成段的按鈕丟掉（含譯文），
-  // 和一開始就整段收時一樣只翻一次
+  // 外層區塊被收成一整段：底下先前單獨成段的按鈕丟掉（只翻一次）
   function dropInnerButtons(outer) {
     for (const B of [...ctlParas]) {
       let n = B.el.parentNode;
@@ -8329,12 +8162,10 @@ function startWebpage(diag, loaderHost) {
       return false;
     }
     const v = view();
-    // 樣式來源＝段落裡實際帶字的元素（收進來的字最多的那個父元素；字直接在段落裡時就是段落自己）。
-    // 在插入譯文、藏原文之前量
+    // 樣式來源＝段落裡實際帶字的元素；在插入譯文前量
     const x = extractPara(P.el, P.prefix, P.ctx);
     const src = x.src;
     const scs = computed(src);
-    // 僅譯文怎麼藏原文（hidePlan）：'whole'＝整段藏（照舊）；物件＝只藏一部分、譯文放在連結／按鈕裡；null＝不藏（雙語）
     const plan = effectivePlan(P, x, null);
     const part = plan && plan !== 'whole' ? plan : null;
     const inside = part ? true : insideMode(P);
@@ -8349,15 +8180,14 @@ function startWebpage(diag, loaderHost) {
       styleReplacingTr(tr, src, part.after);
       part.after.insertAdjacentElement('afterend', tr);
     } else if (part) {
-      // 字直接在連結／按鈕上：譯文放進它裡面（和內嵌式一樣，它的字級暫設 0，譯文還原成量到的字級與行高）
+      // 字直接在連結／按鈕上：譯文放進它裡面（它的字級暫設 0，譯文還原量到的字級）
       if (scs && scs.fontSize) tr.style.setProperty('font-size', String(scs.fontSize), 'important');
       if (scs && scs.lineHeight) tr.style.setProperty('line-height', String(scs.lineHeight), 'important');
       const color = src !== part.only ? trColorFor(src, scs, part.only) : '';
       if (color) tr.style.setProperty('color', color);
       part.only.appendChild(tr);
     } else if (!inside) {
-      // 外掛式譯文是原文的兄弟節點、繼承的是父層樣式：沿用帶字元素量到的字級、粗細、行高（對齊照段落自己）。
-      // 不帶字型（保留目標語言的字形回退與上面日文字型）與字距；字色依對比決定（trColorFor）
+      // 外掛式譯文是原文的兄弟、繼承父層樣式：沿用帶字元素的字級、粗細、行高；不帶字型（保留目標語言的字形回退）
       const cs = computed(P.el);
       for (const [k, prop] of WEB_TR_COPY_STYLES) {
         if (k === 'color') continue;
@@ -8394,14 +8224,14 @@ function startWebpage(diag, loaderHost) {
       }
     } else if (plan === 'whole') {
       if (!inside) {
-        // 譯文佔原文的位置：原文不是 block（inline 的標題旁有 [編輯] 等）時沿用它（插入前量）的 display，不留上邊距
+        // 原文不是 block（inline 標題旁有 [編輯] 等）時沿用它插入前量的 display
         if (elDisp && !/^(block|none|contents)$/.test(elDisp)) {
           tr.style.setProperty('display', elDisp, 'important');
           tr.style.setProperty('margin-top', '0', 'important');
         }
         P.el.classList.add('imt-lite-src-hidden');
       } else {
-        // 父層字級暫設 0 藏掉原文的文字節點，譯文還原成帶字元素量到的字級與行高；不搬動、不刪改任何原文節點
+        // 父層字級暫設 0 藏原文的文字節點；不搬動、不刪改原文節點
         if (scs && scs.fontSize) tr.style.setProperty('font-size', String(scs.fontSize), 'important');
         if (scs && scs.lineHeight) tr.style.setProperty('line-height', String(scs.lineHeight), 'important');
         setTrOnly(P.el);
@@ -8411,7 +8241,7 @@ function startWebpage(diag, loaderHost) {
     return true;
   }
 
-  // 這一段現在該用的藏法（hidePlan；要設字級 0 的再試設檢查 linkBoxKept，不行就雙語）。x＝extractPara 的結果，tr＝已插入的譯文或 null
+  // 這一段該用的藏法；要設字級 0 的再用 linkBoxKept 檢查，不行就雙語
   function effectivePlan(P, x, tr) {
     const plan = view().displayMode === 'translation' ? hidePlan(P, x, tr) : null;
     if (plan && plan !== 'whole' && plan.only
@@ -8426,8 +8256,7 @@ function startWebpage(diag, loaderHost) {
     return !P.hidden && plan.only === P.onlyEl && plan.hide.length === P.partEls.length && plan.hide.every((e, i) => e === P.partEls[i]);
   }
 
-  // 譯文取代被藏的帶字元素、緊接在它後面（after）：和外掛式一樣沿用 src 量到的字級、粗細、行高（對齊與 display 照 after），
-  // 字色依對比；不留譯文預設的上邊距與半透明。在 after 加上 imt-lite-part-hidden 之前呼叫（搬到新的元素時也重算一次）
+  // 譯文取代被藏的帶字元素、接在它後面：沿用 src 的字級、粗細、行高；在藏之前呼叫
   function styleReplacingTr(tr, src, after) {
     const scs = computed(src);
     const rcs = computed(after);
@@ -8447,8 +8276,7 @@ function startWebpage(diag, loaderHost) {
     if (color) tr.style.setProperty('color', color);
   }
 
-  // 連結設字級 0 前後，內距與最小寬高要一樣才可以（em 設的會縮成 0、點擊範圍變小 → false）。
-  // 試設後立刻拿掉、量時暫關轉場、style 原樣還原。
+  // 連結設字級 0 前後內距與最小寬高要一樣（em 設的會縮成 0、點擊範圍變小 → false）
   function linkBoxKept(link, texts) {
     // 底下所有 svg／img（含目前 display:none 的）的計算後寬高也要一樣：用 em 定尺寸的圖示會被壓扁
     let icons = [];
@@ -8480,7 +8308,7 @@ function startWebpage(diag, loaderHost) {
     return ok === true;
   }
 
-  // 設字級 0（data-imt-tr-only）：設的那一刻關掉轉場並讓樣式定下來（網站用 em 設的內距等不播縮小動畫），之後轉場照網站原本的
+  // 設字級 0 的那一刻關掉轉場（網站用 em 設的內距不播縮小動畫）
   function setTrOnly(el) {
     withTransitionOff(el, () => {
       el.setAttribute('data-imt-tr-only', '1');
@@ -8492,8 +8320,7 @@ function startWebpage(diag, loaderHost) {
     }
   }
 
-  // fn 執行期間在 el 上行內暫設 transition:none !important，結束後 style 屬性原樣還原（原本沒有就拿掉），不留永久的轉場覆寫。
-  // 回 fn 的結果；出錯回 undefined
+  // fn 執行期間暫設 transition:none，結束後 style 原樣還原（不留永久覆寫）
   function withTransitionOff(el, fn) {
     const oldStyle = attrOfEl(el, 'style');
     let r;
@@ -8511,8 +8338,8 @@ function startWebpage(diag, loaderHost) {
     return r;
   }
 
-  // 僅譯文模式怎麼藏原文：'whole'＝整段藏｜{ hide, after, only }｜null＝雙語。
-  // 帶字的根在連結或按鈕裡時，譯文留在裡面、連結不藏（做不到就雙語）；被藏的元素裡不能有圖示、跳過的內容、表單或連結
+  // 僅譯文怎麼藏：'whole'｜{ hide, after, only }｜null（雙語）。帶字的根在連結或按鈕裡時譯文留在裡面、連結不藏；
+  // 被藏的元素裡不能有圖示、跳過的內容、表單或連結
   function hidePlan(P, x, tr) {
     const root = x.root;
     const el = P.el;
@@ -8528,7 +8355,7 @@ function startWebpage(diag, loaderHost) {
       return { hide: [root], after: root, only: null };
     }
     if (link === el) return null;   // 單獨成段的按鈕、字直接在按鈕上：照舊雙語
-    // 帶字的根就是連結／按鈕：藏它裡面帶字的子元素（圖示留著），字直接在它身上時它的字級設 0（裡面不能有圖示）
+    // 帶字的根就是連結／按鈕：藏帶字的子元素（圖示留著）
     const kids = link.childNodes || [];
     const hide = [];
     let direct = false;
@@ -8546,9 +8373,8 @@ function startWebpage(diag, loaderHost) {
     return hide.length ? { hide, after: hide[hide.length - 1], only: null } : null;
   }
 
-  // SUMMARY 的字直接在自己身上：marker（三角形）不會顯示時，和「字直接在連結上」一樣設字級 0、譯文放進它裡面
-  // （applyTranslation 套用前再用 linkBoxKept 比較內距、最小寬高與底下 svg／img 的尺寸，有變就雙語）。
-  // marker 會顯示（字級 0 會讓它消失）、被跳過的內容不是「看不到的」或圖示（表單、不翻譯的字…）、裡面有連結或可聚焦元素 → null（雙語）
+  // SUMMARY 的字直接在自己身上：marker 不會顯示時和連結一樣設字級 0、譯文放進去；marker 會顯示、
+  // 有不可藏的內容或可聚焦元素 → 雙語
   function summaryPlan(x, el) {
     if (markerShown(el) || hasCssIcon(el)) return null;   // 用 ::before／::after、背景圖畫的箭頭也會跟著字級 0 消失
     if (x.skipped.some((s) => { const why = skipOf(s); return why !== 'hidden' && why !== 'media'; })) return null;
@@ -8556,9 +8382,7 @@ function startWebpage(diag, loaderHost) {
     return { hide: [], after: null, only: el };
   }
 
-  // SUMMARY 的 marker 會不會顯示：display 不是 list-item → 不會；::marker 的 content 明確給內容 → 會、none／空字串 → 不會；
-  // content 是 normal（或讀不到）時看 list-style：type 是 none 且沒有 list-style-image → 不會，否則會。
-  // 讀不到計算後樣式當成會顯示（維持雙語）
+  // SUMMARY 的 marker 會不會顯示（看 display、::marker 的 content、list-style）；讀不到當會顯示
   function markerShown(el) {
     const cs = computed(el);
     if (!cs) return true;
@@ -8591,8 +8415,7 @@ function startWebpage(diag, loaderHost) {
     try { return !!n.querySelector('a[href]'); } catch (_) { return true; }
   }
 
-  // 可聚焦（tabindex ≥ 0）或互動 ARIA 角色的元素：self＝n 自己也算；只看底下時不算 n 自己（連結本身不藏）。
-  // 藏了會變成看不到、卻還能聚焦的控制項
+  // 可聚焦或互動角色的元素：藏了會變成看不到卻能聚焦
   function hasInteractive(n, self) {
     const hit = (e) => {
       const ti = attrOfEl(e, 'tabindex');
@@ -8608,7 +8431,7 @@ function startWebpage(diag, loaderHost) {
     return hasCssIcon(n);
   }
 
-  // 段落裡帶字的子元素能不能單獨藏：不是段落自己（文字直接在段落上時不藏）、裡面沒有圖示（含用 CSS 畫的）、也不包著譯文
+  // 帶字的子元素能不能單獨藏：不是段落自己、沒有圖示、不包著譯文
   function canHidePart(src, el, tr) {
     if (!src || src === el || src.nodeType !== 1) return false;
     try { if (src.querySelector('svg, img, picture, canvas, video')) return false; } catch (_) { return false; }
@@ -8616,8 +8439,7 @@ function startWebpage(diag, loaderHost) {
     return !hasCssIcon(src);
   }
 
-  // src 自己或底下的元素用 CSS 畫圖示：計算後樣式有背景圖、遮罩圖（mask-image／-webkit-mask-image），或 ::before／::after 有 content。
-  // 讀不到計算後樣式照「沒有圖示」處理；底下元素太多（不像按鈕文字）當成有、不藏
+  // 用 CSS 畫圖示：背景圖、遮罩圖或 ::before／::after 有 content；底下元素太多當成有
   function hasCssIcon(src) {
     const pseudoContent = (n, which) => {
       let cs = null;
@@ -8642,9 +8464,7 @@ function startWebpage(diag, loaderHost) {
     return false;
   }
 
-  // 藏著原文的段落（整段藏或 hidePlan 回物件）被網站動過而文字沒變：照目前的結構重算。和現在一樣 → 不動；
-  // 只是單一帶字元素換成新的 → 標記搬過去、同一個譯文節點搬到它正後方；其他情況（含新的不能藏）→ 照新的結構重放（不重翻）。
-  // x＝extractPara 的結果
+  // 藏著原文的段落被網站動過而文字沒變：照目前結構重算；只是帶字元素換成新的 → 標記與譯文搬過去，其他情況重放（不重翻）
   function refreshPartHidden(P, x) {
     if ((!P.partEls.length && !P.onlyEl && !P.hidden) || !P.trEl) return;
     const plan = view().displayMode === 'translation' ? hidePlan(P, x, P.trEl) : null;
@@ -8652,7 +8472,7 @@ function startWebpage(diag, loaderHost) {
     const part = plan && plan !== 'whole' ? plan : null;
     if (part && part.only === P.onlyEl && part.hide.length === P.partEls.length && part.hide.every((e, i) => e === P.partEls[i])
       && (part.after ? part.after.nextSibling === P.trEl : P.trEl.parentNode === part.only)) return;
-    // 快速路徑只給「原本就是只藏帶字元素」的段落；整段藏、連結字級 0 和局部藏之間切換一律重放（先清掉舊的藏法）
+    // 快速路徑只給原本就是只藏帶字元素的段落；藏法切換一律重放
     if (part && part.after && part.hide.length === 1 && !part.only && P.partEls.length && !P.onlyEl && !P.hidden) {
       for (const e of P.partEls) { try { e.classList.remove('imt-lite-part-hidden'); } catch (_) { /* 忽略 */ } }
       // 新的元素樣式可能不同：重算。和第一次插入一樣先量（搬動譯文、加上標記之前），再搬
@@ -8665,8 +8485,7 @@ function startWebpage(diag, loaderHost) {
     applyTranslation(P, P.trEl.textContent);
   }
 
-  // 譯文的字色：host＝譯文所在的元素（外掛式是段落的父層、內嵌式是段落自己），src／scs＝帶字的元素與它的計算後樣式。
-  // 「自己的背景」看 src 往上到 host 之前的元素（外掛式含段落自己、內嵌式不含）。回要寫入的字色；'' ＝不寫（沿用 host 的字色）
+  // 譯文的字色：看 src 往上到 host 之前有沒有自己的背景；回要寫的字色，''＝沿用
   function trColorFor(src, scs, host) {
     const srcColor = scs && scs.color ? String(scs.color) : '';
     const hcs = computed(host);
@@ -8681,8 +8500,7 @@ function startWebpage(diag, loaderHost) {
     return shouldCopyTrColor(srcColor, backdropOf(host), inherited, ownBg) ? srcColor : '';
   }
 
-  // 譯文所在位置的實際底色：從 el 往上找，半透明的底色記下來繼續往上，直到完全不透明的一層（走到頂當白色），
-  // 再由下往上依 alpha 疊色；途中有背景圖或讀不懂的底色回 null（不知道）
+  // 譯文位置的實際底色：往上找到完全不透明的一層再依 alpha 疊色；有背景圖或讀不懂回 null
   function backdropOf(el) {
     const layers = [];
     let base = [255, 255, 255];
@@ -8788,10 +8606,7 @@ function startWebpage(diag, loaderHost) {
     pump();
   }
 
-  // 送出前（pump）或重試到期時發現段落不在頁面上：保留登記，改回閒置（不在任何批、也不等重試），
-  // 並重新交給可視範圍觀察（先取消再觀察＝重新起算，離開又回來也會再回報一次）。
-  // 原樣放回 → 進入範圍時由 onIntersections 照常排進去（一次新的排隊，重試次數從新的批算）；
-  // 沒放回 → 變動合併後的清理（mutationTick）拿掉，文字不送。
+  // 送出前或重試到期時段落不在頁面上：改回閒置並重新交給可視範圍觀察（放回來會再排隊；沒放回由變動清理拿掉）
   function parkDetached(P) {
     P.state = 'idle';
     P.batch = null;
@@ -8812,7 +8627,7 @@ function startWebpage(diag, loaderHost) {
         break;
       }
       const b = batchQueue.shift();
-      // 送出前再確認還在頁面上（和重試計時器同一個條件）：變動合併還沒清掉的已移除段落不送，改回閒置（parkDetached）
+      // 送出前再確認還在頁面上（同重試計時器的條件）
       const ps = [];
       for (const id of b.ids) {
         const P = byId.get(id);
@@ -8925,8 +8740,7 @@ function startWebpage(diag, loaderHost) {
       return;
     }
     if (shouldSplitWebBatch(e, rec.items.length)) {
-      // 整批回的不是 JSON：先確認沒換頁（換頁照既有處理、不送舊頁段落），再拆成單段放回排程器最前面，
-      // 由 pump 統一看在飛上限與每頁用量上限；單段再失敗就照下面略過
+      // 整批不是 JSON：先確認沒換頁，再拆成單段放回最前面（由 pump 看在飛與用量上限）
       if (checkNav()) return;
       const singles = [];
       for (let k = 0; k < rec.ps.length; k++) {
@@ -8934,7 +8748,7 @@ function startWebpage(diag, loaderHost) {
         if (P.batch !== rec || P.state !== 'sending') continue;
         P.batch = null;
         if (!P.el.isConnected) { parkDetached(P); continue; }
-        // 送出中被網頁改了文字（和成功路徑同一個核對）：不拿舊文字查對照表、不送舊文字，照「內容已變」重翻
+        // 送出中被網頁改了文字：照「內容已變」重翻
         if (extractPara(P.el, P.prefix, P.ctx).text !== rec.items[k].text) {
           P.state = 'idle';
           retranslate(P);
@@ -8954,7 +8768,7 @@ function startWebpage(diag, loaderHost) {
     pump();
   }
 
-  // 停止（設計「失敗情境表」）：保留已完成的譯文與原文，不再送；提示原因。使用者再點一下＝還原，再點＝重新開始。
+  // 停止（設計「失敗情境表」）：保留已完成的譯文，不再送；再點一下＝還原
   function halt(reason, parts) {
     halted = reason;
     abortInflight();
@@ -8992,7 +8806,6 @@ function startWebpage(diag, loaderHost) {
   }
 
   // ---- 掃描與動態內容 ----
-  // 一批找到的段落：新的登記（立即層直接排進待翻、其餘交給可視範圍觀察）；已登記的看文字有沒有被改
   function adopt(found, initial) {
     const w = view().webpage;
     let acc = 0;
@@ -9057,8 +8870,7 @@ function startWebpage(diag, loaderHost) {
     enqueue(P, false);
   }
 
-  // 外層改字後變成略過（例如又變太長）：先前被丟掉的按鈕重新各自收成一段（掃描會因為外層還登記著而跳過底下）。
-  // 只收沒登記、沒被排除（和挑段落同一套 ancestry）、裡面沒有區塊的按鈕；對照表有譯文就立即重現
+  // 外層改字後變成略過：先前被丟掉的按鈕重新各自成段（對照表有譯文就立即重現）
   function readoptButtons(P) {
     if (typeof P.el.querySelectorAll !== 'function') return;
     const root = { el: P.el, scope: P.ctx && P.ctx.scope, inSec: !!(P.ctx && P.ctx.inSec) };
@@ -9089,9 +8901,8 @@ function startWebpage(diag, loaderHost) {
     return !!n && n.nodeType === 1 && (attrOfEl(n, 'data-imt-tr') !== null || n.id === BALL_ID || n.id === WEB_STYLE_ID || n.id === SELECTION_HOST_ID || n.id === INPUT_HOST_ID || n.id === WRITE_HOST_ID || n.id === IMAGE_HOST_ID);
   }
 
-  // details 展開／收合（open 屬性不在變動觀察裡）：僅譯文時裡面已翻好的段落用現有譯文重新評估藏法（展開後才顯示、
-  // 用 em 定尺寸的圖示在字級 0 下會被壓扁，要改回雙語；收合後再回到字級 0）。不重送
-  // 翻譯停下（halt）後也照做（頁面上還有譯文）。藏法沒變就不動（保留原本的譯文節點，選取不會被丟掉），變了才重新套用
+  // details 展開／收合（不在變動觀察裡）：僅譯文時用現有譯文重新評估藏法（em 尺寸的圖示在字級 0 下會被壓扁）。
+  // 停下後也照做；藏法沒變就不動（選取不會被丟掉）
   function onDetailsToggle(e) {
     if (state !== 'on' || view().displayMode !== 'translation') return;
     const d = e && e.target;
@@ -9120,7 +8931,7 @@ function startWebpage(diag, loaderHost) {
       if (!added.length && !removed.length) continue;   // 只有自己插入／拿掉的譯文
       changedNodes.add(r.target);
       for (const a of added) if (a.nodeType === 1) addedRoots.add(a);
-      // 新增文字節點（例如網站對原本空的 <p> 設 textContent）：所在元素當新增子樹重新掃；只看新增，不看移除
+      // 新增文字節點：所在元素當新增子樹重掃
       if (r.target && r.target.nodeType === 1 && added.some((a) => a.nodeType === 3)) addedRoots.add(r.target);
     }
     if (mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
@@ -9319,7 +9130,7 @@ function startWebpage(diag, loaderHost) {
     });
   }
 
-  // 使用者親手觸發才跳提示；連續翻譯、自動翻譯在載入時失敗只記一行（不然伺服器沒開時每個網頁都跳一次）
+  // 使用者親手觸發才跳提示（不然伺服器沒開時每個自動翻譯的網頁都跳一次）
   function startFailed(trigger, issue, status, failure) {
     state = 'off';
     diag('web-settings', { ok: false, status: Number(status) || 0, failure: failure || null, issue, trigger });
@@ -9398,7 +9209,7 @@ function startWebpage(diag, loaderHost) {
     });
   }
 
-  // 設定 → liveView 與快照（呼叫端之後 syncBall）。有譯文時（計畫 B8）語言或範圍變了重新開始、只換顯示方式就地切換
+  // 有譯文時（計畫 B8）語言或範圍變了重新開始、只換顯示方式就地切換
   function adoptSettings(settings) {
     const old = liveView;
     liveView = webSettingsView(settings);
@@ -9424,7 +9235,7 @@ function startWebpage(diag, loaderHost) {
   }
 
   // ---- 懸浮球（設計第 7 節）----
-  // closed shadow root 只是樣式封裝（網頁的 CSS 弄不亂球的外觀），不是安全隔離：網頁仍能搬動、隱藏、移除宿主元素。
+  // closed shadow root 只是樣式封裝，不是安全隔離：網頁仍能移除宿主
   function mountBall() {
     if (ballHost || !decision.showBall || !doc.documentElement) return;
     const fb = view().floatingBall;
@@ -9814,8 +9625,7 @@ function startWebpage(diag, loaderHost) {
     toggle('key');
   }
 
-  // ---- 載入時：連續翻譯清單裡的網站接著翻；開了「總是自動翻譯」就抽樣看要不要翻 ----
-  // 抽樣只在使用者開了自動翻譯時才讀網頁文字；前 10 段過半已是目標語言就不翻（不發任何請求）
+  // ---- 載入時：連續翻譯清單裡的接著翻；開了自動翻譯才抽樣讀文字（前 10 段過半已是目標語言就不翻）----
   function samplePage() {
     const root = scopeRoot();
     if (!root) return { total: 0, target: 0 };
@@ -9882,8 +9692,7 @@ function startWebpage(diag, loaderHost) {
 // ===========================================================================
 // 反白翻譯（選取文字 → 小圖示 → 浮層；plans/imt-lite-m4-selection.md 第 2 批與「審查後修訂」）
 // ===========================================================================
-// 閒置只聽事件；點圖示才讀設定（每次）重判，通過才送選取文字與所在段落。快照說停用時這一頁只重讀一次設定（修訂 3）。
-// 每次請求有序號，新選取、點外面、Esc、換頁都讓舊的作廢。診斷不印選取文字、上下文、譯文、網址、通行碼。
+// 點圖示才讀設定（每次）重判，通過才送選取文字與所在段落；快照說停用時這頁只重讀一次（修訂 3）。請求有序號，舊的作廢。
 
 const SELECTION_HOST_ID = 'imt-lite-selection';
 const SEL_ICON_PX = 24;
@@ -10031,7 +9840,7 @@ function startSelection(diag, loaderHost) {
     listeners.push([target, type, h, opts]);
   }
 
-  // ---- 請求：選項物件與標頭用無原型物件；通行碼送出當下才讀、不留（與網頁翻譯的 webRequest 同一套寫法）----
+  // ---- 請求（同網頁翻譯）----
   function selRequest(method, path, body, timeoutMs, cb) {
     let finished = false;
     const done = g((r) => {
@@ -10076,8 +9885,7 @@ function startSelection(diag, loaderHost) {
     try { if (h && typeof h.abort === 'function') h.abort(); } catch (_) { /* 忽略 */ }
   }
 
-  // 停掉進行中的交件／取件：收計時器；cancel=true 且已拿到編號 → 盡力送一次取消（不等回應、不放進 inflight）。
-  // 還沒拿到編號時交件請求由 abortInflight 中止：回應送出前斷線，伺服器自己撤銷。
+  // 停掉交件／取件；cancel 且已有編號 → 盡力送一次取消。還沒編號時中止交件即可（伺服器自己撤銷）
   function stopStream(cancel) {
     const s = stream;
     stream = null;
@@ -10124,7 +9932,7 @@ function startSelection(diag, loaderHost) {
     return p && p.nodeType === 11 ? (p.host || null) : p;   // 網頁自己的 shadow root → 它的宿主
   }
 
-  // 起點／終點／共同祖先在不該觸發的地方：表單與可編輯區 → 'editable'；腳本自己的節點、Prime Video 播放器 → 'own'
+  // 不該觸發的地方：表單與可編輯區 → 'editable'；自己的節點、播放器 → 'own'
   function blockedReason(node) {
     let n = elementOf(node);
     for (let depth = 0; n && n.nodeType === 1 && depth < 256; depth++) {
@@ -10175,8 +9983,7 @@ function startSelection(diag, loaderHost) {
     return { all: boxOf(all || last), last: boxOf(last || all) };
   }
 
-  // 段落文字：從共同祖先往上找區塊元素逐節點走訪，只收看得到的字（寧可少送）；
-  // visibility:hidden 不整棵跳過（後代可設回 visible），逐文字節點看（paraTextOf）
+  // 段落文字：只收看得到的字（寧可少送）；visibility:hidden 逐文字節點看（後代可設回 visible）
   function skipForContext(n, tag) {
     if (tag === 'RT' || tag === 'RP' || WEB_SKIP_MEDIA.has(tag) || WEB_SKIP_FORM.has(tag)) return true;
     if (attrOfEl(n, 'data-imt-tr') !== null) return true;
@@ -10189,9 +9996,7 @@ function startSelection(diag, loaderHost) {
     return hiddenEl(n);
   }
 
-  // 這個元素連同整個子樹都看不到、後代無法覆寫的條件（不看祖先；祖先由 containerHidden 逐層看）：
-  // hidden、aria-hidden、inert、display:none、content-visibility:hidden、瀏覽器 checkVisibility() 說沒有方框。
-  // visibility:hidden 不在這裡：它會繼承、後代可以設回 visible（見 visHidden）
+  // 這個元素連同子樹都看不到、後代無法覆寫的條件（visibility 不在這裡：會繼承、可覆寫）
   function hiddenEl(n) {
     if (attrOfEl(n, 'hidden') !== null || attrOfEl(n, 'aria-hidden') === 'true' || attrOfEl(n, 'inert') !== null) return true;
     const cs = computed(n);
@@ -10211,9 +10016,7 @@ function startSelection(diag, loaderHost) {
     return !!(cs && (cs.visibility === 'hidden' || cs.visibility === 'collapse'));
   }
 
-  // 蒐集上下文的當下：選取所在的節點與它往上到 documentElement 的每一層祖先都要看得到
-  // （觸發後、讀設定期間 <details> 被收合、祖先被藏起來 → 使用者選的字已經不在畫面上）。
-  // 收合的 <details>：只有它第一個直接子元素 <summary> 裡面的東西看得到。visibility 另由 visHidden 看選取所在元素自己
+  // 蒐集上下文時選取處與每一層祖先都要看得到（讀設定期間被收合或藏起來 → 不送）；收合的 <details> 只有 <summary> 看得到
   function containerHidden(node) {
     let child = null;
     for (let n = elementOf(node), depth = 0; n && n.nodeType === 1 && depth < 512; depth++) {
@@ -10239,8 +10042,7 @@ function startSelection(diag, loaderHost) {
     return [];
   }
 
-  // 回 { text, offset }：offset＝選取起點（at: { node, offset }，Range 的 startContainer／startOffset）在 text 裡的位移；
-  // 起點不在收進來的文字裡（在跳過的節點裡、超過讀取上限）→ -1；沒給起點 → undefined
+  // 回 { text, offset }：offset＝選取起點在 text 裡的位移；不在收進來的文字裡 → -1
   function paraTextOf(node, at) {
     const want = at && at.node && Number.isInteger(at.offset) && at.offset >= 0 ? at : null;
     const start = elementOf(node);
@@ -10418,8 +10220,7 @@ function startSelection(diag, loaderHost) {
     diag('sel-icon', { chars: pending.text.length, trigger: cacheView.trigger });
   }
 
-  // ---- 捲動：圖示顯示期間才聽（window、capture＋passive：頁面與內層捲動容器都收得到）----
-  // 不節流：瀏覽器每個畫格最多送一次 scroll，量一次選取範圍的矩形就好；也不加計時器
+  // ---- 捲動：圖示顯示期間才聽（capture＋passive，內層捲動容器也收得到）----
   const SCROLL_OPTS = { capture: true, passive: true };
   function watchScroll() {
     const want = phase === 'icon' && !dead;
@@ -10445,9 +10246,8 @@ function startSelection(diag, loaderHost) {
     if (iconEl) iconEl.classList.remove('show');
   }
 
-  // 用目前的選取範圍重新定位圖示：選取整個不在可視範圍、或已換成別的字 → 先藏（不收，捲回來／放開滑鼠時再出現）；
-  // 選取沒了不在這裡收（selectionchange 負責；焦點在圖示上時選取可能暫時沒了）。
-  // 文字相同但位置可能換了（瀏覽器的「尋找下一個」）：起點、錨點、語言提示一起換成目前的 Range，觸發時用最新的
+  // 用目前的選取重新定位圖示：不在可視範圍或換了字 → 先藏（不收）；選取沒了由 selectionchange 收。
+  // 文字相同位置換了（尋找下一個）：起點與錨點換成目前的
   function repositionIcon() {
     if (phase !== 'icon' || !pending || !iconEl) return;
     const cur = currentSelection();
@@ -10465,8 +10265,7 @@ function startSelection(diag, loaderHost) {
     iconEl.classList.add('show');
   }
 
-  // 目前的選取還是這次請求的那一個（文字相同、起點是觸發時抄下的同一個 startContainer＋startOffset）而且在可視範圍內
-  // → 它的矩形；否則 null（沒了、換了字、換到另一處的同一個詞、捲出畫面）
+  // 目前的選取還是這次請求的那一個（同起點）且在可視範圍內 → 它的矩形，否則 null
   function liveSelectionRect() {
     if (!pending || !reqStart) return null;
     const cur = currentSelection();
@@ -10476,10 +10275,8 @@ function startSelection(diag, loaderHost) {
     return a.bottom > 0 && a.top < viewH() && a.right > 0 && a.left < viewW() ? a : null;
   }
 
-  // 浮層位置：開啟時（fresh）用存的選取矩形（圖示顯示期間捲動會更新）。
-  // 之後尺寸確定時（載入中 → 結果／錯誤）：原本的選取還在畫面上 → 用目前的選取矩形重擺一次（下面放得下放下面、
-  // 否則上面，都放不下才夾回、允許重疊）；選取沒了或捲出畫面 → 留在原位，只夾回可視範圍。
-  // 浮層開著期間不聽 scroll：只在這一刻量一次。
+  // 浮層位置：開啟時用存的選取矩形；尺寸確定時選取還在畫面上就重擺一次，否則留在原位只夾回可視範圍。
+  // 開著期間不聽 scroll
   function placePanel(fresh) {
     if (!panelEl || !pending) return;
     let b = null;
@@ -10559,8 +10356,7 @@ function startSelection(diag, loaderHost) {
     placePanel();
   }
 
-  // 半截譯文（模型還沒驗過的輸出）：只用 textContent／文字節點，與最終譯文同一個容器與樣式（div.tr.text.part），
-  // 尾端一個小的等待標記；完成前不出現複製。之後的更新只換同一個文字節點的值。
+  // 半截譯文（還沒驗過）：只用 textContent、與最終譯文同一個容器，完成前不出現複製
   function renderPartial(s, text, targetLang) {
     if (s.partText && s.partText.parentNode && s.partText.parentNode.parentNode === bodyEl) {
       s.partText.nodeValue = text;
@@ -10652,7 +10448,7 @@ function startSelection(diag, loaderHost) {
     showIcon();
   }
 
-  // 快照說停用：這一頁第一次選取文字時重讀一次設定（只讀設定、不送頁面文字），讓剛重新啟用的設定不用重開瀏覽器
+  // 快照說停用：這頁第一次選取時重讀一次設定（只讀設定），剛重新啟用的不用重開瀏覽器
   function recheck() {
     recheckDone = true;
     if (!pairedOrigin()) return;
@@ -10669,8 +10465,7 @@ function startSelection(diag, loaderHost) {
     });
   }
 
-  // ---- 觸發：讀設定（每次）→ 用新設定完整重判 → 送出 ----
-  // source：'click'（點圖示）｜'hover'（游標停在圖示上）｜'direct'（一選取就送）
+  // ---- 觸發：讀設定（每次）→ 用新設定重判 → 送出 ----
   function activate(source) {
     if (!pending || !ensureHost()) return;
     clearHover();
@@ -10723,8 +10518,7 @@ function startSelection(diag, loaderHost) {
   }
 
   function send(my, p, v, source) {
-    // 選取所在處已經看不到（讀設定期間被收合／藏起來）：這次作廢，不送任何文字
-    // visibility 只看選取起點所在元素自己的計算值（祖先 hidden、這裡設回 visible 仍看得到）
+    // 選取處已經看不到（讀設定期間被收合或藏起來）：作廢、不送
     if (containerHidden(p.anchor) || (p.start && containerHidden(p.start.node))
       || visHidden(elementOf((p.start && p.start.node) || p.anchor))) {
       diag('sel-skip', { reason: 'hidden' });
@@ -10775,7 +10569,7 @@ function startSelection(diag, loaderHost) {
     });
   }
 
-  // 交件：200 done → 一次顯示；202 { id } → 取件；404／405 → 這一頁改用舊端點並重送這一筆；其他錯誤照現有顯示
+  // 交件：200 → 顯示；202 → 取件；404／405 → 這頁改用舊端點重送
   function startStream(my, body, v, t0, href) {
     const s = { my, id: null, v, t0, href, timer: null, deadline: null, polls: 0, revs: 0, rev: null, text: null, first: null, fails: 0, partText: null };
     stream = s;
@@ -10812,7 +10606,7 @@ function startSelection(diag, loaderHost) {
     s.timer = setTimeout(g(() => { s.timer = null; pollStream(s); }, 'sel-poll-wait'), ms);
   }
 
-  // 取件：上一筆回來才送下一筆；回來的內容和上次一樣（或失敗一次）→ 等 150 毫秒；連續 2 筆失敗才算失敗
+  // 取件：一筆回來才送下一筆；沒變或失敗一次等 150 毫秒；連續 2 筆失敗才算失敗
   function pollStream(s) {
     if (stream !== s) return;
     s.polls++;
@@ -10830,7 +10624,7 @@ function startSelection(diag, loaderHost) {
       }
       s.fails = 0;
       if (st.step !== 'partial') { endStream(s, st.outcome, false); return; }
-      // 先看 rev（變了＝之前的半截作廢），再套這一次的 text；text 每次都是目前全部的半截，所以整個換掉就同時做到兩件事
+      // 先看 rev（變了＝之前的半截作廢），text 每次都是目前全部的半截
       const same = st.text === s.text && (s.rev === null || st.rev === s.rev);
       if (s.rev !== null && st.rev !== s.rev) s.revs++;
       s.rev = st.rev;
@@ -10846,7 +10640,7 @@ function startSelection(diag, loaderHost) {
     });
   }
 
-  // 交件／取件結束（完成或失敗）：停取件（cancel＝伺服器那邊可能還在 → 送取消）、記 sel-stream（只有數字）、顯示
+  // 結束：停取件（伺服器可能還在 → 送取消）、記數字、顯示
   function endStream(s, out, cancel) {
     stopStream(cancel);
     abortInflight();
@@ -10899,8 +10693,7 @@ function startSelection(diag, loaderHost) {
     activate('click');
   }
 
-  // 鍵盤：圖示聚焦時 Enter／空白鍵＝點擊（一樣要 isTrusted；按住的自動重複不算）。
-  // 圖示收掉後焦點會掉到頁面上：移到浮層（tabindex=-1），下一個 Tab 就是複製鈕
+  // 鍵盤：Enter／空白鍵＝點擊（自動重複不算）；焦點移到浮層，下一個 Tab 就是複製鈕
   function onIconKey(e) {
     if (!e || e.isTrusted !== true || phase !== 'icon') return;
     const k = String(e.key || '');
@@ -10949,7 +10742,7 @@ function startSelection(diag, loaderHost) {
     return !!host && doc.activeElement === host;
   }
 
-  // 選取真的沒了（而且不是按在自己身上、也不是焦點移到自己身上造成的）→ 只有圖示時收掉；浮層開著時什麼都不收
+  // 選取真的沒了（不是按在或焦點移到自己身上造成的）→ 只有圖示時收掉
   function onSelectionChange(e) {
     if (!e || e.isTrusted !== true) return;
     if (lastDirectKey && !currentSelection()) lastDirectKey = '';
@@ -11020,10 +10813,8 @@ function startSelection(diag, loaderHost) {
 // ===========================================================================
 // 輸入框翻譯（輸入框打好字 → 快捷鍵 → 換成譯文；plans/imt-lite-m5-input.md 第 2 批、Claude 修訂與審查後修訂）
 // ===========================================================================
-// 閒置只聽事件；按鍵當下先看設定快照（修訂 9），觸發後每次讀設定重判，通過才送。只收真按鍵、組字中不算（修訂 2）。
-// 回來時元素、網址、資格、焦點、值、編輯次數都沒變才寫回，否則丟棄並提示（不搶焦點）。
-// 寫回（修訂 11）：insertText 優先（保留原生 Ctrl+Z）；備援用原生 setter，並給 10 秒「復原」（修訂 4）。
-// 診斷不印原文、譯文、欄位內容、網址、通行碼。
+// 按鍵當下先看快照（修訂 9），觸發後每次讀設定重判；只收真按鍵、組字中不算（修訂 2）。回來時一切沒變才寫回（不搶焦點）。
+// 寫回（修訂 11）：insertText 優先（保留原生 Ctrl+Z），備援用原生 setter 並給 10 秒「復原」（修訂 4）。
 
 const INPUT_HOST_ID = 'imt-lite-input';
 const INP_TIP_MS = 2000;                   // 一般提示（已翻譯、已取消、同語言、已復原）
@@ -11091,7 +10882,7 @@ function startInput(diag, loaderHost) {
 
   function uiLang() { return pickUiLang(cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
 
-  // 例外一律收在這裡：記一行、拿掉自己的東西、輸入框翻譯停到重新整理（不影響字幕、網頁翻譯、反白翻譯與載入器）
+  // 例外一律收在這裡：記一行、拿掉自己的東西、停到重新整理
   function g(fn, label) {
     return function guarded(...args) {
       if (dead) return undefined;
@@ -11126,7 +10917,7 @@ function startInput(diag, loaderHost) {
     listeners.push([target, type, h, opts]);
   }
 
-  // ---- 請求：選項物件與標頭用無原型物件；通行碼送出當下才讀、不留（與反白翻譯的 selRequest 同一套寫法）----
+  // ---- 請求（同反白翻譯）----
   function inpRequest(method, path, body, timeoutMs, cb) {
     let finished = false;
     const done = g((r) => {
@@ -11162,8 +10953,7 @@ function startInput(diag, loaderHost) {
   }
 
   // ---- 欄位 ----
-  // 按鍵的真正目標：window 捕獲階段的 e.target 在 open shadow root 裡會被換成宿主，所以取 composedPath()[0]（修訂 1）。
-  // closed shadow root 裡的輸入框拿不到（path[0] 是宿主），視為不合格
+  // 按鍵的真正目標取 composedPath()[0]（open shadow root 會換成宿主；修訂 1）；closed 的拿不到，不合格
   function targetOf(e) {
     try {
       if (typeof e.composedPath === 'function') {
@@ -11298,7 +11088,7 @@ function startInput(diag, loaderHost) {
     if (tipEl) tipEl.className = 'tip';
   }
 
-  // 在輸入框旁顯示提示（下方放不下就放上方）。ms＞0 時到時自己收；withUndo＝帶「復原」鈕（收掉時復原紀錄一起作廢）
+  // 輸入框旁的提示（下方放不下放上方）；withUndo＝帶「復原」鈕
   function showTip(el, key, ms, withUndo) {
     if (!ensureHost()) return;
     clearTipTimer();
@@ -11326,8 +11116,7 @@ function startInput(diag, loaderHost) {
     }
   }
 
-  // ---- 寫入（備援與復原共用）：原生 value setter（網站包過的 setter 不經手）＋派一次 input 事件 ----
-  // composed：open shadow root 外的監聽也收得到（修訂 11）。全檔唯一一處 dispatchEvent。
+  // ---- 寫入：原生 value setter（網站包過的不經手）＋一次 composed 的 input 事件（修訂 11；全檔唯一的 dispatchEvent）----
   function nativeWrite(el, v) {
     const setter = tagOf(el) === 'TEXTAREA' ? setAreaValue : setInputValue;
     if (setter) setter.call(el, v);
@@ -11401,8 +11190,7 @@ function startInput(diag, loaderHost) {
     j.el = next;
   }
 
-  // 寫回前的條件（修訂 10）：元素還在、網址沒變、欄位仍合格、焦點仍在它身上、值等於延一拍後的值、編輯次數沒增加。
-  // 元素離開文件時先找替身：找到而且焦點在它身上才換過去，再照同一組條件驗
+  // 寫回前（修訂 10）：元素、網址、資格、焦點、值、編輯次數都沒變；元素離開文件時先找替身
   function stillValid(j) {
     if (j.el.isConnected === false) {
       const next = resolveField(j.el, j.v1);
@@ -11532,8 +11320,7 @@ function startInput(diag, loaderHost) {
     });
   }
 
-  // 寫回（修訂 11）：選取 replaceStart～結尾 → insertText。回 true 或編輯次數增加（瀏覽器已插入、網站也收到了）→ 到此為止，
-  // 網站截短或改寫也不補寫。回 false／拋錯、且值仍等於延一拍後的值、編輯次數沒變 → 原生 setter＋input 事件。其他情況不補寫。
+  // 寫回（修訂 11）：insertText 回 true 或已改到欄位 → 到此為止（網站改寫也不補）；完全沒動到才用原生 setter
   function write(j, p, translation) {
     const el = j.el;
     const expected = j.v1.slice(0, p.replaceStart) + translation;
@@ -11713,8 +11500,7 @@ function startInput(diag, loaderHost) {
     isDead: () => dead,
     busy: () => !!job,
     setSitePlayerOpen: g(setSitePlayerOpen, 'inp-site-player'),
-    // 給寫作面板用的欄位小工具（第六階段修訂 6）：資格判斷（含密碼欄追蹤）與寫入／復原都留在這裡，不另做一套。
-    // 不看輸入框翻譯的設定開關；這個模組出錯停用後一律回 undefined（寫作面板就當成不能插入）
+    // 給寫作面板的欄位小工具（第六階段修訂 6）：資格與寫入／復原只有這一套；模組停用後回 undefined
     field: {
       eligible: g(eligible, 'inp-field-eligible'),
       deepActive: g(deepActive, 'inp-field-active'),
