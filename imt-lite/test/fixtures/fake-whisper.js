@@ -18,6 +18,7 @@
 //   FAKE_WHISPER_LOAD_MS    loading → ready 之間等多久（預設 30）
 //   FAKE_WHISPER_HOLD_FILE  每段轉文字前等這個檔出現（transcribing 已送出）
 //   FAKE_WHISPER_DELAY_MS   每段轉文字前等多久
+//   FAKE_WHISPER_IGNORE_SHUTDOWN  1＝收到 shutdown／stdin 結束也不結束（只能被殺掉；測關機期限）
 // 所有「掛著」的情況最多活 60 秒。
 
 const fs = require('node:fs');
@@ -108,7 +109,10 @@ async function main() {
 
   for (;;) {
     const msg = await next();
-    if (msg.type === 'eof' || msg.type === 'shutdown') break;
+    if (msg.type === 'eof' || msg.type === 'shutdown') {
+      if (env.FAKE_WHISPER_IGNORE_SHUTDOWN === '1') { setInterval(() => {}, 1000); await new Promise(() => {}); } // 卡住不結束（測關機期限；最多活 MAX_LIFE_MS）
+      break;
+    }
     if (msg.type === 'reset') {
       log({ kind: 'reset', session: msg.session });
       if (segSession !== null && segSession <= floor) { parts = []; speechMs = 0; }

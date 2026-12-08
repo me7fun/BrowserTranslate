@@ -35,6 +35,7 @@ const { createWhisperManager } = require('./live-whisper');
 const { createLiveTranslator } = require('./live-claude');
 const { createLiveService } = require('./live');
 const { createPlamoManager } = require('./live-plamo');
+const { createPlamoHost } = require('./plamo-host');
 
 const SHUTDOWN_WAIT_MS = 5000;
 const STATUS_BY_CODE = { QUEUE_FULL: 503, SHUTTING_DOWN: 503, ISOLATION_CHECK_FAILED: 503 };
@@ -228,7 +229,7 @@ async function createServer(options = {}) {
     selectionStreamLimits,            // 只供測試：反白串流訂閱表的上限與時間（見 selection.js 的 STREAM_LIMITS）
     fetchImage: injectedFetchImage,   // 只供測試：替換圖片下載器（正式用 image-fetch.js 的 fetchImage）
     liveWorkerCommand,                // 只供測試：直播字幕的 Whisper worker 改成假 worker（見 live-whisper.js 的 workerCommand）
-    liveLimits = {},                  // 只供測試：{ whisper, claude, plamo, session } 各自的時限覆寫（見 live-whisper.js／live-claude.js／live-plamo.js／live.js）
+    liveLimits = {},                  // 只供測試：{ whisper, claude, plamo, plamoHost, session } 各自的時限覆寫（見 live-whisper.js／live-claude.js／live-plamo.js／plamo-host.js／live.js）
     livePlamoCommand,                 // 只供測試：快速模式的 llama-server 改成假的（見 live-plamo.js 的 serverCommand）
     livePlamoAvailability,            // 只供測試：快速模式的執行檔／模型可用性檢查（見 live-plamo.js 的 availability）
   } = options;
@@ -344,14 +345,16 @@ async function createServer(options = {}) {
     getConfig: () => store.get(), resolveCommand, killTree: killFn, log, env: extraChildEnv, track: children,
     cwd: claudeCwd, limits: liveLimits.claude,
   });
-  // 快速模式（live.engine=plamo）：本機 llama-server，只在快速模式的會話用到時才啟動，沒有會話用了倒數 live.releaseAfterSec 秒停掉
+  // 本機 PLaMo（llama-server）：所有功能共用同一個行程，由 plamoHost 依「想用 PLaMo 的功能集合」（plamo-host.js 的 plamoWanted）常駐／倒數釋放；
+  // 伺服器啟動時與每次設定存檔後 sync。直播字幕只借用（翻句子、會話在用時 hold／release）
   const livePlamo = createPlamoManager({
     getConfig: () => store.get(), log, env: extraChildEnv, track: children, killTree: killFn, limits: liveLimits.plamo,
     ...(livePlamoCommand ? { serverCommand: livePlamoCommand } : {}),
     ...(livePlamoAvailability ? { availability: livePlamoAvailability } : {}),
   });
+  const plamoHost = createPlamoHost({ plamo: livePlamo, getConfig: () => store.get(), log, limits: liveLimits.plamoHost });
   const liveService = createLiveService({
-    store, log, ensureIsolation, whisper: liveWhisper, translator: liveTranslator, plamo: livePlamo, limits: liveLimits.session,
+    store, log, ensureIsolation, whisper: liveWhisper, translator: liveTranslator, plamo: livePlamo, plamoHost, limits: liveLimits.session,
   });
 
   // ---- 路由 ----
@@ -824,6 +827,7 @@ async function createServer(options = {}) {
     const { settings, previous } = result;
     if (settings.concurrency !== previous.concurrency) queue.setConcurrency(settings.concurrency);
     liveService.onSettingsChange(previous, settings);
+    plamoHost.sync('settings'); // 選了 PLaMo → 載入／取消倒數（崩潰後也在這裡重試）；都不選了 → 60 秒後釋放
     sendJson(res, 200, { ok: true, settings: toResponseSettings(settings), restartRequired: restartRequired() });
   }
 
@@ -876,7 +880,25 @@ async function createServer(options = {}) {
       history: history.list(),
       // 直播字幕摘要（pythonPath 只在這裡唯讀顯示；設定頁不能改，要改請手動編輯 config.json 的 live.pythonPath）
       live: liveService.status(),
+      // 本機 PLaMo（llama-server）的唯讀狀態：loaded｜loading｜releasing（releaseInMs）｜stopped｜error（設定頁的狀態列與「立即釋放」按鈕用）
+      plamo: plamoHost.status(),
     });
+  }
+
+  // POST /api/plamo/release {}：設定頁的「立即釋放」。只有 releasing（沒有任何功能選 PLaMo、倒數中）且沒有會話在用才停；
+  // 否則 409（PLAMO_NOT_RELEASING／PLAMO_IN_USE）不動作。通行碼驗證同其他設定 API
+  async function handlePlamoRelease(req, res) {
+    apiAuth(req);
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (body !== undefined && (body === null || typeof body !== 'object' || Array.isArray(body))) {
+      throw new HttpError(400, 'INVALID_REQUEST', '請求內容必須是 JSON 物件（例如 {}）');
+    }
+    const r = plamoHost.releaseNow();
+    if (!r.ok) {
+      throw new HttpError(409, r.code, r.code === 'PLAMO_IN_USE' ? '本機翻譯模型還有直播字幕在用，等它結束才能釋放' : '還有功能選用本機翻譯模型（或本來就沒載入），不能釋放');
+    }
+    sendJson(res, 200, { ok: true, plamo: plamoHost.status() });
   }
 
   async function handleCacheClear(req, res) {
@@ -999,6 +1021,7 @@ async function createServer(options = {}) {
     '/api/settings': { GET: handleGetSettings, PUT: handlePutSettings },
     '/api/settings/quick': { PATCH: handlePatchQuickSettings },
     '/api/status': { GET: handleStatus },
+    '/api/plamo/release': { POST: handlePlamoRelease },
     '/api/cache/clear': { POST: handleCacheClear },
   };
 
@@ -1069,6 +1092,8 @@ async function createServer(options = {}) {
 
   // 開始監聽後在背景跑隔離自檢
   const isolationReady = startIsolation();
+  // 設定已經選了 PLaMo → 監聽成功後才載入（埠被占用時 createServer 失敗、沒有關閉控制，先載入會殘留 llama-server 吃顯存）
+  plamoHost.sync('startup');
 
   // ---- 關機 ----
   let closing = null;
@@ -1085,8 +1110,11 @@ async function createServer(options = {}) {
       tickets.close();
       selectionStreams.close();
       // 直播字幕：作廢會話、叫醒等待中的 /poll、收掉常駐 Whisper、claude 與快速模式的 llama-server（shutdownCtl 管不到這些常駐行程）
+      // 作廢會話（liveService.close 同步的那一段）後，llama-server 與 Whisper／claude 的清理同時開始、共用同一個期限
+      //（其中一個卡住也不會讓 llama-server 沒被要求停止就退出）
       const liveClosed = liveService.close();
-      const pending = [drained, isolationPromise, liveClosed, ...activeHandlers].filter(Boolean);
+      const plamoClosed = plamoHost.close();
+      const pending = [drained, isolationPromise, liveClosed, plamoClosed, ...activeHandlers].filter(Boolean);
       await Promise.race([Promise.allSettled(pending), delay(Math.max(0, deadline - Date.now()))]);
       // 等子程序清單清空（④ 最多等到時限）
       while (children.size > 0 && Date.now() < deadline) await delay(25);

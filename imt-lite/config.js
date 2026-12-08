@@ -130,8 +130,9 @@ function defaultConfig() {
       bilingual: true,           // true＝原文小字＋譯文；false＝只顯示譯文
       shortcut: 'Alt+L',         // LIVE_SHORTCUTS 其中之一
       engine: 'claude',          // LIVE_ENGINES 其中之一；會話開始時讀一次並固定在會話上
-      // 本機程序（Whisper、llama-server）沒有會話在用之後幾秒釋放顯示卡記憶體（0–600；0＝會話一結束立即釋放）
-      releaseAfterSec: 15,
+      // Whisper（語音辨識）沒有會話在用之後幾秒釋放顯示卡記憶體（0–600；0＝會話一結束立即釋放）。
+      // 快速模式的 llama-server 不看這個：選了 plamo 就常駐、改回 claude 60 秒後釋放（plamo-host.js）
+      releaseAfterSec: 300,
       plamoGlossary: [],         // 快速模式的使用者詞彙表 [{ source, target }]（加在內建詞彙表後面，同原文以使用者的為準）
       // llama-server 與模型檔路徑：同 pythonPath，只能手動改 config.json（/api/settings 不回傳也不接受）。
       // 空字串＝%LOCALAPPDATA%\imt-lite\plamo\llama\llama-server.exe 與 ...\plamo\models\plamo-3-translate-2b-Q4_K_M.gguf

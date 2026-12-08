@@ -77,7 +77,7 @@ const SPEECH = (label, ms = 500) => {
 const SILENCE = (ms = 500) => Buffer.alloc(ms * 32).toString('base64');
 
 const bodiesSeen = [];
-async function startServer(t, { env = {}, settings = {}, fakeWorker = true, liveLimits = {}, plamo = {} } = {}) {
+async function startServer(t, { env = {}, settings = {}, fakeWorker = true, liveLimits = {}, plamo = {}, extra = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
   const token = `QZTOKEN${crypto.randomBytes(24).toString('hex')}`;
@@ -97,10 +97,11 @@ async function startServer(t, { env = {}, settings = {}, fakeWorker = true, live
 
     childEnv: { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_VERSION: 'fake-1.0.0', FAKE_WHISPER_LOG: whisperLog, ...env },
     liveWorkerCommand: fakeWorker ? () => ({ command: process.execPath, args: [FAKE_WHISPER], checkExists: true }) : undefined,
-    liveLimits: { whisper: { shutdownGraceMs: 1000, ...(liveLimits.whisper || {}) }, session: liveLimits.session, claude: liveLimits.claude, plamo: { healthIntervalMs: 10, ...(liveLimits.plamo || {}) } },
+    liveLimits: { whisper: { shutdownGraceMs: 1000, ...(liveLimits.whisper || {}) }, session: liveLimits.session, claude: liveLimits.claude, plamo: { healthIntervalMs: 10, ...(liveLimits.plamo || {}) }, plamoHost: liveLimits.plamoHost },
     // 快速模式一律用假 llama-server 與注入的可用性（這台機器的預設位置可能真的有執行檔與模型）
     livePlamoCommand: (c, port) => ({ command: process.execPath, args: [FAKE_LLAMA, '--host', '127.0.0.1', '--port', String(port)], checkExists: [] }),
     livePlamoAvailability: () => ({ serverPath: 'QZPLAMOSERVER', modelPath: 'QZPLAMOMODEL', serverFound: plamo.serverFound !== false, modelFound: plamo.modelFound !== false }),
+    ...extra,
   });
   t.after(() => srv.close());
   await srv.isolationReady;
@@ -358,8 +359,10 @@ test('/api/status 有 live 摘要；server.close() 叫醒等待中的 /poll 並�
   assert.ok(s.claudeRows().some((r) => r.kind === 'live'));
 });
 
-test('快速模式（HTTP）：live.engine=plamo → 不跑 claude，假 llama-server 就緒後翻譯；/api/status 帶 plamo 可用性（不回傳路徑）；/stop 後依 releaseAfterSec 停掉 llama-server 與 Whisper', async (t) => {
-  const s = await startServer(t, { settings: { live: { engine: 'plamo', releaseAfterSec: 0 } }, env: { FAKE_LLAMA_LOAD_MS: '50' } });
+test('快速模式（HTTP）：設定已是 plamo → 伺服器啟動就載入假 llama-server（還沒有會話）；不跑 claude、就緒後翻譯；/api/status 帶 plamo 可用性（不回傳路徑）；/stop 後只釋放 Whisper、llama-server 常駐；改成 claude 倒數到期才停、倒數中改回不重載', async (t) => {
+  const s = await startServer(t, { settings: { live: { engine: 'plamo', releaseAfterSec: 0 } }, env: { FAKE_LLAMA_LOAD_MS: '50' }, liveLimits: { plamoHost: { releaseMs: 300 } } });
+  await until(async () => (await s.req({ path: '/api/status', headers: s.auth() })).json.live.plamoState === 'ready', '伺服器啟動就載入');
+  assert.equal(s.srv.children.size, 1, '只有 llama-server（還沒有會話、Whisper 沒載）');
   const st = await s.start({ targetLang: 'zh-TW' });
   assert.equal(st.status, 200, st.text);
   assert.ok(['loading', 'ready'].includes(st.json.state), st.json.state);
@@ -378,13 +381,26 @@ test('快速模式（HTTP）：live.engine=plamo → 不跑 claude，假 llama-s
   assert.ok(s.logs.some((l) => /event=sentence engine=plamo result=ok .*glossaryHits=1/.test(l)));
   assert.ok(!s.logs.some((l) => l.includes('スパチャ')), 'log 不含原文');
   assert.equal(s.srv.children.size, 2, 'Whisper＋llama-server');
+  const llamaLaunches = () => s.srv.children.size;
   await s.stop(id);
-  await until(() => s.srv.children.size === 0, 'releaseAfterSec=0：兩個本機程序都釋放');
+  await until(() => s.srv.children.size === 1, 'releaseAfterSec=0：只有 Whisper 釋放');
+  await sleep(100);
+  assert.equal((await s.req({ path: '/api/status', headers: s.auth() })).json.live.plamoState, 'ready', 'llama-server 常駐');
+  // 改成 claude：倒數中改回 plamo → 不重載；再改 claude → 到期停
+  const put = (live) => s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live } });
+  assert.equal((await put({ engine: 'claude' })).status, 200);
+  await sleep(100);
+  assert.equal((await put({ engine: 'plamo' })).status, 200);
+  await sleep(400);
+  assert.equal(llamaLaunches(), 1, '改回 plamo：同一個行程還在');
+  assert.equal(s.logs.filter((l) => l.includes('event=plamo-spawn')).length, 1, '沒有重載');
+  assert.equal((await put({ engine: 'claude' })).status, 200);
+  await until(() => s.srv.children.size === 0, '倒數到期停掉 llama-server');
   assert.equal((await s.req({ path: '/api/status', headers: s.auth() })).json.live.plamoState, 'stopped');
-  // 再開：重新載入
-  const id2 = (await s.start()).json.sessionId;
-  await s.waitReady(id2);
-  assert.equal(s.srv.children.size, 2);
+  // 改回 plamo：重新載入
+  assert.equal((await put({ engine: 'plamo' })).status, 200);
+  await until(async () => (await s.req({ path: '/api/status', headers: s.auth() })).json.live.plamoState === 'ready', '重新載入');
+  assert.equal(s.srv.children.size, 1);
 });
 
 test('快速模式（HTTP）：缺執行檔或模型 → 會話 error PLAMO_MISSING、不 spawn llama-server；設定頁 PUT 改 plamoServerPath／plamoModelPath 一律 400，engine／releaseAfterSec／plamoGlossary 照常', async (t) => {
@@ -409,6 +425,79 @@ test('快速模式（HTTP）：缺執行檔或模型 → 會話 error PLAMO_MISS
   assert.ok(!('plamoServerPath' in ok.json.settings.live) && !('plamoModelPath' in ok.json.settings.live));
   const bad = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { plamoGlossary: [{ source: 'x', target: '<|plamo:tag|>' }] } } });
   assert.equal(bad.status, 400);
+});
+test('立即釋放（HTTP）：/api/status 帶 plamo 狀態（loaded／releasing＋releaseInMs／stopped）；POST /api/plamo/release 只有倒數中才停（其餘 409 不動作）；沒通行碼 401、非 JSON 415', async (t) => {
+  const s = await startServer(t, { settings: { live: { engine: 'plamo' } }, env: { FAKE_LLAMA_LOAD_MS: '30' }, liveLimits: { plamoHost: { releaseMs: 60000 } } });
+  const status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json.plamo;
+  const release = (headers = s.auth(), body = {}) => s.req({ method: 'POST', path: '/api/plamo/release', headers, body });
+  await until(async () => (await status()).state === 'loaded', 'loaded');
+  assert.deepEqual(await status(), { state: 'loaded', releaseInMs: null, inUse: false, features: ['live'], errorCode: null });
+  // 還有功能選 PLaMo：409 不動作
+  let r = await release();
+  assert.deepEqual([r.status, r.json.error.code], [409, 'PLAMO_NOT_RELEASING']);
+  assert.equal(s.srv.children.size, 1);
+  // 通行碼與內容型別
+  assert.equal((await release({})).status, 401);
+  assert.equal((await release({ 'X-Token': 'wrong' })).status, 401);
+  assert.equal((await s.req({ method: 'POST', path: '/api/plamo/release', headers: s.auth({ 'Content-Type': 'text/plain' }), body: '{}' })).status, 415);
+  assert.equal((await s.req({ path: '/api/plamo/release', headers: s.auth() })).status, 405);
+  // 改成 claude → releasing（倒數 60 秒）→ 立即釋放
+  assert.equal((await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { engine: 'claude' } } })).status, 200);
+  const st = await status();
+  assert.equal(st.state, 'releasing');
+  assert.ok(st.releaseInMs > 55000 && st.releaseInMs <= 60000, String(st.releaseInMs));
+  r = await release();
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.plamo.state, 'stopped');
+  await until(() => s.srv.children.size === 0, 'llama-server 停掉');
+  assert.equal((await status()).state, 'stopped');
+  // 已停：409
+  r = await release();
+  assert.deepEqual([r.status, r.json.error.code], [409, 'PLAMO_NOT_RELEASING']);
+});
+// 假 llama-server 的啟動紀錄（FAKE_LLAMA_LOG）→ pid 清單；測試結束時把還活著的殺掉（只殺自己啟動的）
+const llamaPids = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.kind === 'launch').map((r) => r.pid) : []);
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('Codex#2 設定已是 plamo、HTTP 埠被占用 → createServer 失敗，而且沒有啟動任何 llama-server（監聽成功後才啟動 PLaMo）', async (t) => {
+  const net = require('node:net');
+  const blocker = net.createServer();
+  await new Promise((r) => blocker.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => blocker.close(r)));
+  const port = blocker.address().port;
+  const dir = fs.mkdtempSync(path.join(root, 'busy-'));
+  const configPath = path.join(dir, 'config.json');
+  const llamaLog = path.join(dir, 'llama.log');
+  fs.writeFileSync(configPath, JSON.stringify(deepMerge(defaultConfig(), { token: `QZTOKEN${'b'.repeat(40)}`, claude: { command: process.execPath, argsPrefix: [FAKE_CLAUDE] }, live: { engine: 'plamo' } })));
+  t.after(() => { for (const pid of llamaPids(llamaLog)) if (pidAlive(pid)) try { process.kill(pid); } catch { /* ignore */ } });
+  await assert.rejects(createServer({
+    configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 's.html'), userscriptPath: path.join(dir, 'u.js'),
+    port, log: { info() {}, warn() {} }, claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
+    childEnv: { FAKE_LLAMA_LOG: llamaLog, FAKE_CLAUDE_VERSION: 'fake-1.0.0' },
+    livePlamoCommand: (c, p) => ({ command: process.execPath, args: [FAKE_LLAMA, '--host', '127.0.0.1', '--port', String(p)], checkExists: [] }),
+    livePlamoAvailability: () => ({ serverPath: 'x', modelPath: 'y', serverFound: true, modelFound: true }),
+  }), /已被占用/);
+  await sleep(400);
+  assert.deepEqual(llamaPids(llamaLog), [], '沒有 llama-server 子行程');
+});
+
+test('Codex#3 關機：Whisper 卡住到期限，llama-server 仍在同一個期限內被要求停止（作廢會話後 PLaMo 與 Whisper／Claude 的清理同時開始）', async (t) => {
+  const dirLog = fs.mkdtempSync(path.join(root, 'llamalog-'));
+  const llamaLog = path.join(dirLog, 'llama.log');
+  t.after(() => { for (const pid of llamaPids(llamaLog)) if (pidAlive(pid)) try { process.kill(pid); } catch { /* ignore */ } });
+  const s = await startServer(t, {
+    settings: { live: { engine: 'plamo' } },
+    env: { FAKE_LLAMA_LOAD_MS: '30', FAKE_LLAMA_LOG: llamaLog, FAKE_WHISPER_IGNORE_SHUTDOWN: '1' },
+    liveLimits: { whisper: { shutdownGraceMs: 20000 } },
+    extra: { shutdownWaitMs: 1200 },
+  });
+  const id = (await s.start()).json.sessionId;
+  await s.waitReady(id);
+  const t0 = Date.now();
+  await s.srv.close();
+  assert.ok(Date.now() - t0 < 4000, `關機有期限：${Date.now() - t0} ms`);
+  assert.ok(s.logs.some((l) => l.includes('event=plamo-stop reason=shutdown')), '期限內已要求 llama-server 停止');
+  await until(() => llamaPids(llamaLog).every((pid) => !pidAlive(pid)), 'llama-server 結束', 3000);
 });
 test('收尾：所有回應都不含通行碼', () => {
   // 各測試的 token 都以 QZTOKEN 開頭；回應裡不該出現（GET /api/settings 例外：設定頁本來就看得到通行碼）

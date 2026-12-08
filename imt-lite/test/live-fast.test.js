@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 
 const { createLiveService } = require('../live');
+const { createPlamoHost, PLAMO_SWITCH_RELEASE_MS } = require('../plamo-host');
 const { defaultConfig, deepMerge } = require('../config');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -78,7 +79,7 @@ function fakePlamo({ autoReady = true } = {}) {
   return p;
 }
 
-function setup(t, { engine = 'plamo', releaseAfterSec = 15, iso = 'ok', plamo, whisperState = 'ready' } = {}) {
+function setup(t, { engine = 'plamo', releaseAfterSec = 15, iso = 'ok', plamo, whisperState = 'ready', releaseMs } = {}) {
   const cfg = { current: deepMerge(defaultConfig(), { live: { engine, releaseAfterSec } }) };
   const store = { get: () => cfg.current };
   const whisper = fakeWhisper(whisperState);
@@ -90,15 +91,19 @@ function setup(t, { engine = 'plamo', releaseAfterSec = 15, iso = 'ok', plamo, w
     isoCalls.push(1);
     return iso === 'ok' ? Promise.resolve() : Promise.reject(Object.assign(new Error('x'), { code: 'ISOLATION_CHECK_FAILED' }));
   };
-  const svc = createLiveService({
-    store, log: { info: (s) => logs.push(String(s)), warn: (s) => logs.push(String(s)) },
-    ensureIsolation, whisper, translator, plamo: pl,
-  });
-  t.after(() => svc.close());
+  const log = { info: (s) => logs.push(String(s)), warn: (s) => logs.push(String(s)) };
+  // server.js 的接法：plamoHost 持有 llama-server 的常駐規則，直播字幕只借用；伺服器啟動時 sync('startup')、每次設定存檔後 sync('settings')
+  const host = createPlamoHost({ plamo: pl, getConfig: () => cfg.current, log, limits: releaseMs === undefined ? {} : { releaseMs } });
+  const svc = createLiveService({ store, log, ensureIsolation, whisper, translator, plamo: pl, plamoHost: host });
+  host.sync('startup');
+  t.after(async () => { await svc.close(); await host.close(); });
   const pcm = Buffer.alloc(16000, 1).toString('base64');
   return {
-    svc, cfg, whisper, translator, plamo: pl, logs, isoCalls,
+    svc, host, cfg, whisper, translator, plamo: pl, logs, isoCalls,
     setEngine: (e) => { cfg.current = deepMerge(cfg.current, { live: { engine: e } }); },
+    // 模擬設定頁 PUT：改設定後呼叫 onSettingsChange（server.js 存檔成功後就是這樣做）
+    switchEngine: (e) => { const prev = cfg.current; cfg.current = deepMerge(prev, { live: { engine: e } }); svc.onSettingsChange(prev, cfg.current); host.sync('settings'); },
+    saveOther: () => { const prev = cfg.current; cfg.current = deepMerge(prev, { live: { displayLines: prev.live.displayLines === 3 ? 2 : 3 } }); svc.onSettingsChange(prev, cfg.current); host.sync('settings'); },
     chunk: (sessionId, seq) => svc.chunk({ sessionId, seq, sampleRate: 16000, pcmBase64: pcm }),
     started: async (body = {}) => { const r = svc.start(body); await sleep(0); await sleep(0); return r; },
   };
@@ -110,7 +115,7 @@ test('修訂 1：Claude 不可用（隔離自檢失敗）時快速模式會話�
   assert.equal(r.state, 'ready');
   assert.equal(s.isoCalls.length, 0, '不跑 ensureIsolation');
   assert.equal(s.translator.warmups.length, 0, '不預熱 claude');
-  assert.deepEqual(s.plamo.ensure, [{ userInitiated: true }]);
+  assert.ok(s.plamo.ensure.length >= 1 && s.plamo.ensure.every((o) => o.userInitiated === true));
   assert.deepEqual(s.whisper.ensure, [{ userInitiated: true }]);
   assert.equal(s.chunk(r.sessionId, 0).accepted, true);
   s.whisper.result(1, 'こんにちは');
@@ -197,68 +202,108 @@ test('修訂 3／步驟 5：單句失敗 → 這句顯示原文（dst＝原文�
   assert.deepEqual(s.plamo.ensure.at(-1), { userInitiated: true });
 });
 
-test('修訂 2：會話結束後倒數 releaseAfterSec 才停掉 Whisper 與 llama-server；倒數期間新會話（廣告、換台）取消倒數、不重載', async (t) => {
-  const s = setup(t, { releaseAfterSec: 1 });
-  const r = await s.started({});
-  s.svc.stop({ sessionId: r.sessionId });
-  assert.ok(s.logs.some((l) => l.includes('event=release-armed target=whisper afterMs=1000')));
-  assert.ok(s.logs.some((l) => l.includes('event=release-armed target=plamo afterMs=1000')));
-  await sleep(400);
-  assert.deepEqual([s.whisper.stops, s.plamo.stops], [[], []], '倒數中');
-  const r2 = await s.started({});
-  assert.ok(s.logs.some((l) => l.includes('event=release-cancel target=plamo')));
-  await sleep(800);
-  assert.deepEqual([s.whisper.stops, s.plamo.stops], [[], []], '新會話取消倒數');
-  s.svc.stop({ sessionId: r2.sessionId });
-  await until(() => s.whisper.stops.length === 1 && s.plamo.stops.length === 1, '到期釋放', 2500);
-  assert.deepEqual([s.whisper.stops, s.plamo.stops], [['release'], ['release']]);
-  assert.ok(s.logs.some((l) => l.includes('event=release target=plamo afterMs=1000')));
-  // 倒數到期後馬上重開：重新啟動（管理器自己序列化舊行程的結束與新行程的啟動）
-  const r3 = await s.started({});
-  assert.equal(r3.state, 'loading');
-  assert.deepEqual(s.plamo.ensure.at(-1), { userInitiated: true });
+// ---- 新規則（使用者改需求）：llama-server 的載入／釋放跟著「引擎選擇」走，不跟直播字幕開關、會話走 ----
+
+test('新規則 1：伺服器啟動時設定已是 plamo → 建立服務時就載入 llama-server（還沒有任何會話）；設定是 claude → 不載入', async (t) => {
+  const s = setup(t);
+  assert.deepEqual(s.plamo.ensure, [{ userInitiated: true }], '建立服務就叫 ensureStarted');
+  assert.equal(s.plamo.getStatus().state, 'ready');
+  assert.ok(s.logs.some((l) => l.includes('event=plamo-load reason=startup features=live')));
+  const c = setup(t, { engine: 'claude' });
+  assert.equal(c.plamo.ensure.length, 0);
+  assert.equal(c.plamo.getStatus().state, 'stopped');
 });
 
-test('修訂 2：releaseAfterSec=0 ＝會話一結束立即釋放；但新會話取代舊會話（換台、別的分頁開始）時不釋放', async (t) => {
-  const s = setup(t, { releaseAfterSec: 0 });
+test('新規則 1：設定改成 plamo 就載入並常駐；會話開始、結束、取代都不停（releaseAfterSec=0 也不停、不倒數）', async (t) => {
+  const s = setup(t, { engine: 'claude', releaseAfterSec: 0 });
+  assert.equal(s.plamo.getStatus().state, 'stopped');
+  s.switchEngine('plamo');
+  assert.equal(s.plamo.getStatus().state, 'ready', '存成 plamo 就載入');
   const r = await s.started({});
   await s.started({}); // 取代
-  assert.deepEqual([s.whisper.stops, s.plamo.stops], [[], []], '取代不釋放');
   const r3 = await s.started({});
   s.svc.stop({ sessionId: r3.sessionId });
-  assert.deepEqual([s.whisper.stops, s.plamo.stops], [['release'], ['release']], '立即釋放');
-  assert.ok(r.sessionId);
-  // 過期（ttl）、停用的 /chunk 作廢也走同一條
-});
-
-test('修訂 2：從快速模式切到 Claude，llama-server 立即開始倒數（Claude 會話不會讓它留著）、Whisper 照留；切回快速模式重新載入', async (t) => {
-  const s = setup(t, { releaseAfterSec: 1 });
-  await s.started({});
-  s.setEngine('claude');
-  const r2 = await s.started({});
-  assert.equal((await s.svc.poll({ sessionId: r2.sessionId })).state, 'ready');
-  assert.ok(s.logs.some((l) => l.includes('event=release-armed target=plamo')));
-  assert.ok(!s.logs.some((l) => l.includes('event=release-armed target=whisper')));
-  await until(() => s.plamo.stops.length === 1, 'plamo 釋放', 2500);
-  assert.deepEqual(s.whisper.stops, []);
-  s.setEngine('plamo');
-  const r3 = await s.started({});
+  await sleep(50);
+  assert.deepEqual(s.plamo.stops, [], '會話結束不停');
   assert.equal(s.plamo.getStatus().state, 'ready');
-  assert.equal(r3.state, 'ready');
+  assert.ok(!s.logs.some((l) => l.includes('target=plamo') || l.includes('event=plamo-release')), 'llama-server 不走會話的釋放倒數');
+  assert.deepEqual(s.whisper.stops, ['release'], 'Whisper 照舊依 releaseAfterSec 釋放');
+  assert.ok(r.sessionId);
 });
 
-test('修訂 2：啟動中（loading）就關閉 → 倒數照算、到期停掉載入中的 llama-server', async (t) => {
+test('新規則 2：改成 claude → 60 秒倒數（PLAMO_SWITCH_RELEASE_MS＝60000），期間改回 plamo 取消、不重載；到期才停掉 llama-server', async (t) => {
+  assert.equal(PLAMO_SWITCH_RELEASE_MS, 60000);
+  const s = setup(t, { releaseMs: 150 });
+  const spawnsBefore = s.plamo.ensure.length;
+  s.switchEngine('claude');
+  assert.ok(s.logs.some((l) => l.includes('event=plamo-release-armed afterMs=150')));
+  await sleep(60);
+  s.switchEngine('plamo');
+  assert.ok(s.logs.some((l) => l.includes('event=plamo-release-cancel')));
+  await sleep(200);
+  assert.deepEqual(s.plamo.stops, [], '改回 plamo：不停');
+  assert.equal(s.plamo.getStatus().state, 'ready');
+  assert.ok(s.plamo.ensure.length - spawnsBefore <= 1, '改回只確認一次（已經 ready 不重載）');
+  // 別的設定存檔（引擎仍是 claude）不會重設倒數
+  s.switchEngine('claude');
+  await sleep(80);
+  s.saveOther();
+  await until(() => s.plamo.stops.length === 1, '到期停止', 1000);
+  assert.deepEqual(s.plamo.stops, ['unused']);
+  assert.ok(s.logs.some((l) => l.includes('event=plamo-release reason=unused')));
+});
+
+test('新規則 2：倒數到期時還有快速模式的會話在用 → 先不停，那個會話結束才停', async (t) => {
+  const s = setup(t, { releaseMs: 100 });
+  const r = await s.started({});
+  s.switchEngine('claude');
+  await sleep(200);
+  assert.deepEqual(s.plamo.stops, [], '會話還在用');
+  s.svc.stop({ sessionId: r.sessionId });
+  await until(() => s.plamo.stops.length === 1, '會話結束後停', 1000);
+});
+
+test('新規則 3：llama-server 崩潰（error）→ 不自動重啟；引擎仍是 plamo 時，下次會話開始或設定再存一次才重試', async (t) => {
+  const s = setup(t);
+  s.plamo.set({ state: 'error', errorCode: 'PLAMO_CRASHED' });
+  await sleep(30);
+  const n = s.plamo.ensure.length;
+  assert.equal(s.plamo.getStatus().state, 'error', '不自動重啟');
+  s.saveOther();
+  assert.equal(s.plamo.ensure.length, n + 1);
+  assert.deepEqual(s.plamo.ensure.at(-1), { userInitiated: true }, '設定再存一次 → 重試');
+  assert.equal(s.plamo.getStatus().state, 'ready');
+  s.plamo.set({ state: 'error', errorCode: 'PLAMO_CRASHED' });
+  await s.started({});
+  assert.deepEqual(s.plamo.ensure.at(-1), { userInitiated: true }, '會話開始 → 重試');
+  assert.equal(s.plamo.getStatus().state, 'ready');
+});
+
+test('新規則 4：Whisper 的 releaseAfterSec 預設 300（範圍 0–600 不變）；會話結束 300 秒後才釋放 Whisper，llama-server 不受影響', async (t) => {
+  assert.equal(defaultConfig().live.releaseAfterSec, 300);
+  const cfg = { current: defaultConfig() };
+  const whisper = fakeWhisper('ready');
+  const pl = fakePlamo();
+  const logs = [];
+  const svc = createLiveService({ store: { get: () => cfg.current }, log: { info: (x) => logs.push(String(x)), warn: () => {} }, ensureIsolation: () => Promise.resolve(), whisper, translator: fakeTranslator(), plamo: pl });
+  t.after(() => svc.close());
+  const r = svc.start({});
+  svc.stop({ sessionId: r.sessionId });
+  assert.ok(logs.some((l) => l.includes('event=release-armed target=whisper afterMs=300000')));
+  assert.ok(!logs.some((l) => l.includes('target=plamo')));
+});
+
+test('新規則 1：llama-server 載入中（loading）會話就結束 → 照樣載入、不停', async (t) => {
   const pl = fakePlamo({ autoReady: false });
   const s = setup(t, { plamo: pl, releaseAfterSec: 0 });
   const r = await s.started({});
   assert.equal(pl.getStatus().state, 'loading');
   s.svc.stop({ sessionId: r.sessionId });
-  assert.deepEqual(pl.stops, ['release']);
-  assert.equal(pl.getStatus().state, 'stopped');
+  assert.deepEqual(pl.stops, []);
+  assert.equal(pl.getStatus().state, 'loading');
 });
-
-test('停用：立刻作廢會話、停掉 Whisper 與 llama-server、取消倒數；close：關掉 llama-server；status 帶唯讀的 plamoServerFound／plamoModelFound／plamoState（不回傳路徑）', async (t) => {
-  const s = setup(t, { releaseAfterSec: 1 });
+test('停用直播字幕：立刻作廢會話、停掉 Whisper；llama-server 因「想用 PLaMo 的功能」變空而走 60 秒倒數（不立刻停）；status 帶唯讀的 plamoServerFound／plamoModelFound／plamoState（不回傳路徑）；live.close 不關借來的 llama-server，host.close 才關', async (t) => {
+  const s = setup(t, { releaseAfterSec: 1, releaseMs: 150 });
   await s.started({});
   let st = s.svc.status();
   assert.deepEqual([st.plamoServerFound, st.plamoModelFound, st.plamoState], [true, false, 'ready']);
@@ -266,13 +311,16 @@ test('停用：立刻作廢會話、停掉 Whisper 與 llama-server、取消倒�
   const prev = s.cfg.current;
   s.cfg.current = deepMerge(prev, { live: { enabled: false } });
   s.svc.onSettingsChange(prev, s.cfg.current);
-  assert.deepEqual(s.plamo.stops, ['disabled']);
+  s.host.sync('settings');
   assert.ok(s.whisper.stops.includes('disabled'));
-  await sleep(1200);
-  assert.deepEqual(s.plamo.stops, ['disabled'], '倒數已取消，不會再停一次');
+  assert.deepEqual(s.plamo.stops, [], '不立刻停');
+  assert.equal(s.host.status().state, 'releasing');
+  await until(() => s.plamo.stops.length === 1, '倒數到期', 1000);
   st = s.svc.status();
   assert.equal(st.plamoState, 'stopped');
   await s.svc.close();
+  assert.equal(s.plamo.closed, false, 'live.close 不關借來的 llama-server');
+  await s.host.close();
   assert.equal(s.plamo.closed, true);
 });
 
@@ -286,5 +334,5 @@ test('Claude 會話行為不變：照樣跑隔離自檢與預熱、不碰 llama-
   await until(() => s.translator.calls.length === 1, 'claude');
   assert.equal(s.plamo.calls.length, 0);
   s.svc.stop({ sessionId: r.sessionId });
-  assert.ok(!s.logs.some((l) => l.includes('event=release-armed target=plamo')), 'llama-server 本來就停著：不倒數');
+  assert.ok(!s.logs.some((l) => l.includes('target=plamo') || l.includes('event=plamo-')), 'llama-server 本來就停著：不載入、不倒數');
 });

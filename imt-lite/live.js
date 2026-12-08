@@ -28,8 +28,11 @@
 //   就緒＝Whisper ready＋llama-server ready；目標語言 PLaMo 不支援 → 會話錯誤 PLAMO_LANG_UNSUPPORTED。
 //   llama-server 載入失敗／崩潰＝這個會話的終止性錯誤（不自動改用 Claude，免得使用者不知情地用掉額度）；
 //   單句翻譯失敗（逾時、空白、截斷，已在 live-plamo.js 不帶上下文重試過）→ 這句顯示原文、記 log，不擋後面的句子。
-// - 釋放（修訂 2、4）：每個本機程序（Whisper、llama-server）以「目前使用它的會話」計數；沒有會話在用時倒數 live.releaseAfterSec 秒
-//   （0＝立即）後停掉，倒數期間有會話又用到就取消（廣告、換台馬上重開不必重載）。切到 Claude 會話時 llama-server 立即開始倒數。
+// - Whisper 的釋放（修訂 2、4）：以「目前使用它的會話」計數；沒有會話在用時倒數 live.releaseAfterSec 秒（預設 300，0＝立即）後停掉，
+//   倒數期間有會話又用到就取消（廣告、換台馬上重開不必重載）。
+// - llama-server（快速模式）不歸直播字幕管：行程由 server.js 持有的 plamo-host.js 依「想用 PLaMo 的功能集合」載入／常駐／倒數釋放，
+//   live.js 只借用（翻句子、看狀態）。快速模式的會話開始時 plamoHost.hold('live')、結束時 release('live')（倒數到期時還有會話在用就等它結束），
+//   並在會話開始時叫一次 ensureStarted（崩潰後的重試點之一）。會話開始結束不會載入或停掉它。
 //   Whisper 原本「ready 且 idleMs 沒有音訊」的閒置釋放照留，先到先釋放；停掉後的重新啟動由各管理器序列化（舊行程結束才 spawn）。
 //
 // 隱私：音訊只在記憶體；log 只印事件、毫秒數、位元組數、裝置、錯誤代碼與 token 數，不印原文、譯文、PCM、sessionId、通行碼。
@@ -150,8 +153,10 @@ function validatePollBody(body, maxWait) {
 }
 
 // deps：store、log、ensureIsolation、whisper（live-whisper.js 的 manager）、translator（live-claude.js）、
-//   plamo（live-plamo.js 的 manager；選填，沒給時快速模式一律 PLAMO_MISSING）、limits（只供測試）
-function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, translator, plamo = missingPlamo(), limits = {} }) {
+//   plamo（live-plamo.js 的 manager，server.js 持有、這裡只借用；選填，沒給時快速模式一律 PLAMO_MISSING）、
+//   plamoHost（plamo-host.js：會話在用時 hold／release；選填）、limits（只供測試）
+const NO_HOST = Object.freeze({ hold() {}, release() {} });
+function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, translator, plamo = missingPlamo(), plamoHost = NO_HOST, limits = {} }) {
   const L = { ...DEFAULT_LIMITS, ...limits };
   let active = null;
   const tombstones = new Map();   // 被取代的 sessionId → 時間（讓舊分頁收到 SESSION_REPLACED）
@@ -167,14 +172,14 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     for (const w of [...s.waiters]) w();
   }
 
-  // ---- 本機程序的釋放倒數（修訂 2）：目前只有一個活躍會話，所以「使用者」就是 active（有效時）----
+  // ---- Whisper 的釋放倒數（修訂 2）：目前只有一個活躍會話，所以「使用者」就是 active（有效時）。----
+  // llama-server 不在這裡：由 plamo-host.js 依引擎選擇常駐（會話只 hold／release）
   const releasers = {
     whisper: { timer: null, wanted: (s) => Boolean(s), stop: (why) => whisper.stop(why), state: () => whisper.getStatus().state },
-    plamo: { timer: null, wanted: (s) => Boolean(s) && s.engine === 'plamo', stop: (why) => plamo.stop(why), state: () => plamo.getStatus().state },
   };
   function releaseDelayMs() {
     const sec = store.get().live.releaseAfterSec;
-    return Number.isInteger(sec) && sec >= 0 ? sec * 1000 : 15000;
+    return Number.isInteger(sec) && sec >= 0 ? sec * 1000 : 300000;
   }
   // 依目前的活躍會話決定每個程序要留還是開始倒數；有人用 → 取消倒數。start() 在新會話就位後才呼叫（取代舊會話不會誤放）
   function reconcile() {
@@ -242,6 +247,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     whisper.reset(s.num);
     translator.reset(reason === 'SESSION_REPLACED' ? 'session-replaced' : reason);
     if (s.engine === 'plamo') plamo.reset();
+    if (s.plamoHeld) { s.plamoHeld = false; plamoHost.release('live'); }
     info(`event=session-end reason=${reason} engine=${s.engine} sentences=${s.sentences} droppedMs=${s.droppedMs} ageMs=${Date.now() - s.createdAt}`);
     wake(s);
     if (!active) stopSweep();
@@ -481,7 +487,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     }
     if (!s.errorCode) {
       whisper.ensureStarted({ userInitiated: true });
-      if (engine === 'plamo') plamo.ensureStarted({ userInitiated: true });
+      // 快速模式：借用常駐的 llama-server（會話在用時 hold，倒數到期不會停掉）；ensureStarted＝崩潰／載入失敗後的重試點之一
+      if (engine === 'plamo') { plamoHost.hold('live'); s.plamoHeld = true; plamo.ensureStarted({ userInitiated: true }); }
     }
     translator.reset('session-start');
     plamo.reset();
@@ -565,8 +572,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     if (next.live.enabled !== true) {
       if (active) invalidate(active, 'disabled');
       clearReleaseTimers();
-      whisper.stop('disabled');
-      plamo.stop('disabled');
+      whisper.stop('disabled');  // llama-server 不在這裡停：plamo-host.js 的 sync 會因為「想用的功能」變空而倒數釋放
       translator.reset('disabled');
       return;
     }
@@ -608,7 +614,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     clearReleaseTimers();
     tombstones.clear();
     if (sweepTimer) { clearInterval(sweepTimer); sweepTimer = null; }
-    await Promise.allSettled([whisper.close(), translator.close(), plamo.close()]);
+    await Promise.allSettled([whisper.close(), translator.close()]); // llama-server 由 server.js 的 plamoHost.close() 收
   }
 
   return { start, chunk, poll, stop, onSettingsChange, status, close, _active: () => active, _stats: () => ({ ...stats }) };

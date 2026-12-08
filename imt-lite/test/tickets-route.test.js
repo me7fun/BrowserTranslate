@@ -169,6 +169,9 @@ test('安全：沒通行碼／錯通行碼 401、Host 不對 403、非 JSON 415�
     const get = await s.req({ path: p, headers: s.auth() });
     assert.equal(get.status, 405);
   }
+  // 假 claude 啟動時才寫紀錄：整套平行跑、機器忙時會晚一點，等它出現再確認只有一筆
+  await until(() => s.launches().length >= 1, '通過檢查的那一筆啟動翻譯');
+  await new Promise((r) => setTimeout(r, 200));
   assert.equal(s.launches().length, 1, '只有通過檢查的那一筆交件啟動翻譯');
 });
 

@@ -3317,6 +3317,7 @@ test('快速模式：renderLiveFast() 依伺服器有沒有新鍵藏／顯引擎
       tk: tkId, t: (k) => `<${k}>`, state: { settings, liveStatus }, $: (id) => nodes[id], ddLiveEngine: dd,
       syncNumber: (input, v) => { numbers[input.id] = v; }, document: { activeElement: null },
       hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      renderLivePlamo: () => {}, // 本機翻譯模型的狀態列另有測試
     };
     run({ fns: ['liveAvailable', 'lv', ...LIVE_FAST_FNS, 'syncGlossary', 'renderLiveFast'], vars: ['LIVE_ENGINES', 'LIVE_FAST_NUMBER_FIELDS'], env }, 'renderLiveFast()');
     return { nodes, dd, numbers };
@@ -3331,7 +3332,7 @@ test('快速模式：renderLiveFast() 依伺服器有沒有新鍵藏／顯引擎
   assert.equal(r.dd.value, 'claude');
   assert.deepEqual(r.dd.options.map((o) => o.value), ['claude', 'plamo']);
   assert.equal(r.nodes['live-engine-note'].hidden, true);
-  assert.deepEqual(r.numbers, { 'in-live-release': 15 });
+  assert.deepEqual(r.numbers, { 'in-live-release': 300 }, 'Whisper 釋放秒數預設 300');
   // 檔案不在：快速模式不可選、顯示原因
   r = scenario(fresh, { plamoServerFound: false, plamoModelFound: true });
   assert.deepEqual(r.dd.options.map((o) => o.value), ['claude']);
@@ -3387,4 +3388,129 @@ test('Codex#2 詞彙表儲存中又編輯：成功回呼不蓋掉新編輯、只
   ta = scenario(true);
   assert.equal(ta.value, 'エイム = 瞄準\ncracked = 超強', '送出後的新編輯留著');
   assert.equal(ta.dataset.synced, 'エイム = 瞄準', '基準更新成送出的值（新編輯仍算沒存）');
+});
+
+test('本機翻譯模型的狀態列與「立即釋放」：倒數中（沒人在用）按鈕亮、其他狀態灰；狀態文字三語（已載入／約 N 秒後釋放／未載入…）；倒數或載入中才每 5 秒重讀（不高頻）；按下送 POST /api/plamo/release 後重讀；舊伺服器（沒有 plamo）整列藏起來', async () => {
+  function scenario(plamoStatus, page = 'live') {
+    const nodes = { 'row-live-plamo': { hidden: true }, 'live-plamo-state': { textContent: '' }, 'live-plamo-release': { disabled: false } };
+    const timers = [];
+    const env = {
+      tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), $: (id) => nodes[id],
+      state: { settings: config.toPublicSettings(config.defaultConfig()), plamoStatus, page },
+      liveAvailable: (s) => !!(s && s.live), formatApiError: (e) => `err:${e.code}`, refreshLiveStatus: () => {},
+      setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {},
+      plamoPollTimer: null,
+    };
+    run({ fns: ['plamoStateText', 'plamoCanRelease', 'renderLivePlamo'], vars: ['PLAMO_POLL_MS'], env }, 'renderLivePlamo()');
+    return { hidden: nodes['row-live-plamo'].hidden, text: nodes['live-plamo-state'].textContent, disabled: nodes['live-plamo-release'].disabled, timers };
+  }
+  const base = { releaseInMs: null, inUse: false, features: [], errorCode: null };
+  assert.equal(scenario(null).hidden, true, '舊伺服器／讀不到：藏起來');
+  let r = scenario({ ...base, state: 'loaded', features: ['live'] });
+  assert.deepEqual([r.hidden, r.text, r.disabled, r.timers], [false, 'live.plamoLoaded', true, []]);
+  r = scenario({ ...base, state: 'releasing', releaseInMs: 41200 });
+  assert.deepEqual([r.text, r.disabled, r.timers], ['live.plamoReleasing|{"sec":42}', false, [5000]], '倒數中：按鈕亮、5 秒後重讀');
+  r = scenario({ ...base, state: 'releasing', releaseInMs: 41200 }, 'models');
+  assert.deepEqual(r.timers, [], '不在這頁不重讀');
+  r = scenario({ ...base, state: 'releasing', releaseInMs: 0, inUse: true });
+  assert.deepEqual([r.text, r.disabled], ['live.plamoReleasingWait', true], '會話還在用：灰掉');
+  r = scenario({ ...base, state: 'stopped' });
+  assert.deepEqual([r.text, r.disabled, r.timers], ['live.plamoStopped', true, []]);
+  r = scenario({ ...base, state: 'loading', features: ['live'] });
+  assert.deepEqual([r.text, r.disabled, r.timers], ['live.plamoLoading', true, [5000]]);
+  r = scenario({ ...base, state: 'error', errorCode: 'PLAMO_CRASHED', features: ['live'] });
+  assert.deepEqual([r.text, r.disabled], ['live.plamoErroriso.seperr:PLAMO_CRASHED', true]);
+  // 按下：POST /api/plamo/release {} → 成功或失敗都重讀；失敗顯示錯誤
+  async function press(ok) {
+    const calls = [];
+    const btn = { disabled: false };
+    const env = {
+      $: () => btn, state: {}, msg: (k) => k,
+      api: async (m, p, b) => { calls.push([m, p, b]); if (!ok) throw Object.assign(new Error('x'), { code: 'PLAMO_NOT_RELEASING' }); return { ok: true, plamo: { state: 'stopped' } }; },
+      setStatus: (k, kind) => calls.push(['status', k, kind]), setErrorStatus: (k, e) => calls.push(['error', k, e.code]),
+      refreshLiveStatus: async () => { calls.push(['refresh']); },
+    };
+    const fn = new Function(...Object.keys(env), `${extractAsyncFn('releasePlamoNow')}\nreturn releasePlamoNow;`)(...Object.values(env));
+    await fn();
+    return { calls, state: env.state };
+  }
+  let p = await press(true);
+  assert.deepEqual(p.calls, [['POST', '/api/plamo/release', {}], ['status', 'live', 'success'], ['refresh']]);
+  assert.deepEqual(p.state.plamoStatus, { state: 'stopped' });
+  p = await press(false);
+  assert.deepEqual(p.calls, [['POST', '/api/plamo/release', {}], ['error', 'live', 'PLAMO_NOT_RELEASING'], ['refresh']]);
+  // 版面與接線
+  assert.match(markupTag('live-plamo-release'), /\sdisabled[\s>]/, '預設灰掉');
+  assert.match(markupTag('row-live-plamo'), /\shidden[\s>]/);
+  const card = HTML.slice(HTML.indexOf('id="h-live"'), HTML.indexOf('id="st-live"'));
+  assert.ok(card.indexOf('id="row-live-engine"') < card.indexOf('id="row-live-plamo"'), '在引擎列之後');
+  assert.match(extractFn('renderLiveFast'), /renderLivePlamo\(\);/);
+  assert.match(liveRefreshSrc(), /state\.plamoStatus = st && st\.plamo/);
+  assert.match(mainCode, /\$\('live-plamo-release'\)\.addEventListener\('click', releasePlamoNow\);/);
+  for (const k of ['live.plamoTitle', 'live.plamoDesc', 'live.plamoLoaded', 'live.plamoLoading', 'live.plamoReleasing', 'live.plamoReleasingWait', 'live.plamoStopped', 'live.plamoError', 'live.plamoRelease', 'err.PLAMO_NOT_RELEASING', 'err.PLAMO_IN_USE']) {
+    for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+  }
+  for (const lang of LANGS) {
+    assert.deepEqual(placeholders(I18N[lang]['live.plamoReleasing']), ['{sec}'], lang);
+    assert.match(I18N[lang]['live.engineDesc'], /2 GB/, `${lang} 引擎說明寫常駐約 2 GB`);
+    assert.match(I18N[lang]['live.engineDesc'], /1 (分鐘|minute|分)/, `${lang} 引擎說明寫改回 Claude 1 分鐘後釋放`);
+    assert.doesNotMatch(I18N[lang]['live.releaseDesc'], /本機翻譯|local translation|ローカル翻訳/, `${lang} 釋放秒數只講語音辨識`);
+    assert.match(I18N[lang]['live.releaseDesc'], /300/, `${lang} 寫預設 300`);
+  }
+});
+
+function extractAsyncFn(name) {
+  const head = `\n  async function ${name}(`;
+  const a = mainCode.indexOf(head);
+  assert.ok(a >= 0, `找不到 ${name}()`);
+  const b = mainCode.indexOf('\n  }\n', a + 1);
+  return mainCode.slice(a + 1, b + 4);
+}
+
+test('Codex#1 直播分頁開著時存設定成功後重讀一次狀態：loaded → 改 claude → releasing、「立即釋放」亮並開始每 5 秒重讀；stopped → 改 plamo → loading；不在直播分頁不重讀', async () => {
+  async function scenario(page, before, after) {
+    const nodes = { 'row-live-plamo': { hidden: true }, 'live-plamo-state': { textContent: '' }, 'live-plamo-release': { disabled: true } };
+    const timers = [];
+    const calls = [];
+    let finish;
+    const finished = new Promise((r) => { finish = r; });
+    const state = { settings: config.toPublicSettings(config.defaultConfig()), meta: {}, page, plamoStatus: before, liveStatus: null };
+    const env = {
+      state, saveChain: Promise.resolve(), savesPending: 0, tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), msg: (k) => k,
+      $: (id) => nodes[id], hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      setStatus() {}, setErrorStatus() {}, setRestart() {}, formatApiError: (e) => e.code,
+      document: { dispatchEvent: () => true }, CustomEvent: class { constructor(type) { this.type = type; } },
+      api: async (m, p) => {
+        calls.push(`${m} ${p}`);
+        if (m === 'PUT') return { ok: true, settings: state.settings, restartRequired: false };
+        return { live: { pythonFound: true }, plamo: after };
+      },
+      renderAll() {}, renderWebpage() {}, renderWrite() {}, renderImage() {}, renderLive() { renderLivePlamo(); finish(); },
+      renderLivePython() {}, liveAvailable: (s) => !!(s && s.live),
+      setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, plamoPollTimer: null,
+    };
+    let renderLivePlamo;
+    const src = [extractVar('PLAMO_POLL_MS'), extractFn('plamoStateText'), extractFn('plamoCanRelease'), extractFn('renderLivePlamo'), liveRefreshSrc(), extractFn('save')].join('\n');
+    const names = Object.keys(env).filter((k) => k !== 'renderLive');
+    // renderLiveFast（refreshLiveStatus 讀完會叫）→ 畫狀態列
+    const fns = new Function(...names, 'renderLive', 'renderLiveFast', `${src}\nreturn { save, renderLivePlamo };`)(
+      ...names.map((k) => env[k]), () => { fns.renderLivePlamo(); finish(); }, () => fns.renderLivePlamo());
+    renderLivePlamo = fns.renderLivePlamo;
+    fns.save('live', { live: { engine: after.features.length ? 'plamo' : 'claude' } });
+    await finished;
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    return { nodes, timers, calls, state };
+  }
+  const base = { releaseInMs: null, inUse: false, errorCode: null };
+  let r = await scenario('live', { ...base, state: 'loaded', features: ['live'] }, { ...base, state: 'releasing', releaseInMs: 59800, features: [] });
+  assert.deepEqual(r.calls, ['PUT /api/settings', 'GET /api/status'], '存檔成功後重讀狀態');
+  assert.equal(r.state.plamoStatus.state, 'releasing');
+  assert.equal(r.nodes['live-plamo-state'].textContent, 'live.plamoReleasing|{"sec":60}');
+  assert.equal(r.nodes['live-plamo-release'].disabled, false, '「立即釋放」亮起');
+  assert.ok(r.timers.includes(5000), '倒數中開始每 5 秒重讀');
+  r = await scenario('live', { ...base, state: 'stopped', features: [] }, { ...base, state: 'loading', features: ['live'] });
+  assert.equal(r.nodes['live-plamo-state'].textContent, 'live.plamoLoading');
+  assert.equal(r.nodes['live-plamo-release'].disabled, true);
+  r = await scenario('general', { ...base, state: 'loaded', features: ['live'] }, { ...base, state: 'releasing', releaseInMs: 59800, features: [] });
+  assert.deepEqual(r.calls, ['PUT /api/settings'], '不在直播分頁不重讀');
 });
