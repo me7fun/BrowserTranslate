@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.11.2
+// @version      0.11.3
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.11.2';
+const VERSION = '0.11.3';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -3606,6 +3606,13 @@ function twitchIsLive(o) {
   return p.badge === true && p.ready === true && p.ended !== true && (!Number.isFinite(d) || d > 1e6);
 }
 
+// 影片矩形與裁切它的祖先矩形的交集（Twitch 用 aspect-ratio 撐高再由外層裁切）；空的回 null
+function liveClipRect(r, clips) {
+  const o = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+  for (const c of clips) for (const k in o) o[k] = (k === 'left' || k === 'top' ? Math.max : Math.min)(o[k], c[k]);
+  return o.right > o.left && o.bottom > o.top ? o : null;
+}
+
 function liveBlockOf(settings) {
   const x = isObj(settings) && isObj(settings.live) ? settings.live : null;
   const D = DEFAULT_LIVE;
@@ -4191,6 +4198,7 @@ const pure = {
   // 第八階段：直播字幕（純邏輯）
   twitchChannelOf,
   twitchIsLive,
+  liveClipRect,
   liveBlockOf,
   liveSettingsView,
   liveCacheView,
@@ -6309,6 +6317,7 @@ function startLive(diag) {
   let toastEl = null;
   let noteTimer = null;
   let resume = null;
+  let fitObs = null;
   const tagLangs = noProto();   // 頻道 → 讀到過的語言清單（劇院模式讀不到標籤時沿用；換台不沿用別台的）
 
   // 頻道標籤（文字與網址末段）→ 語言代碼；讀不到就沿用這個頻道讀到過的
@@ -6383,10 +6392,47 @@ function startLive(diag) {
       hostEl = h;
     }
     if (box && hostEl.parentNode !== box) box.appendChild(hostEl);
+    if (fitObs) fitObs.disconnect();
+    fitObs = null;
+    if (typeof ResizeObserver === 'function') {
+      fitObs = new ResizeObserver(g(() => place(video), 'live-fit'));
+      for (const n of [video, ...clipsOf(video).map((c) => c.el)]) fitObs.observe(n);
+    }
+    place(video);
+  }
+
+  // 會裁切影片的祖先（overflow 非 visible，分軸；全螢幕元素以上不算）
+  function clipsOf(video) {
+    const out = [];
+    const I = Infinity;
+    for (let n = video.parentNode; n && n.nodeType === 1 && n !== doc.body && n !== doc.documentElement; n = n.parentNode) {
+      const cs = getComputedStyle(n);
+      const x = /^(hid|cl|au|sc)/.test(cs.overflowX);
+      const y = /^(hid|cl|au|sc)/.test(cs.overflowY);
+      if (x || y) { const r = n.getBoundingClientRect(); out.push({ el: n, left: x ? r.left : -I, right: x ? r.right : I, top: y ? r.top : -I, bottom: y ? r.bottom : I }); }
+      if (n === doc.fullscreenElement) break;
+    }
+    return out;
+  }
+
+  // 字幕層＝交集（宿主 overflow:hidden，字幕與提示不超出；bottom 12% 照交集高度）；算不出就整個播放器
+  function place(video) {
+    const h = hostEl;
+    const op = h && (h.offsetParent || h.parentNode);
+    if (!op || !video.isConnected) return;
+    const c = liveClipRect(video.getBoundingClientRect(), clipsOf(video));
+    const b = op.getBoundingClientRect();
+    const t = b.top + (op.clientTop || 0);
+    const l = b.left + (op.clientLeft || 0);
+    const px = (v) => `${Math.round(v)}px`;
+    setImportant(h, c ? { inset: 'auto', top: px(c.top - t), left: px(c.left - l), width: px(c.right - c.left), height: px(c.bottom - c.top) }
+      : { inset: '0', width: 'auto', height: 'auto' });
   }
 
   function unmount() {
     clearTimeout(noteTimer);
+    if (fitObs) fitObs.disconnect();
+    fitObs = null;
     if (hostEl) hostEl.remove();
     hostEl = stackEl = toastEl = null;
   }
@@ -6399,7 +6445,8 @@ function startLive(diag) {
 
   function render(x) {
     if (!hostEl || !hostEl.isConnected) mount(x.video);
-    const w = finiteOr(hostEl.getBoundingClientRect().width, 0);
+    else place(x.video);
+    const w =finiteOr(hostEl.getBoundingClientRect().width, 0);
     const line = (cue, text, tag, pct, color) => {
       const d = mk('div', 'line', cue);
       if (tag) d.setAttribute('lang', tag);

@@ -251,6 +251,16 @@ test('0.11.2 單獨的「一」後面接量詞（天、小時、半、個…）�
     it(6, '他明天一定會準時到的', '他明天肯定會準時到的')]), [true, true, true, false, false, false]);
 });
 
+test('0.11.3 liveClipRect：影片與裁切祖先的交集——祖先比影片小 → 裁到祖先；比影片大 → 影片本身；沒有裁切祖先 → 影片；分軸（±Infinity）；沒有交集 → null', () => {
+  const R = (left, top, right, bottom) => ({ left, top, right, bottom });
+  const video = R(240, 50, 1487, 752);
+  assert.deepEqual(us.liveClipRect(video, [R(240, 50, 1487, 543), R(0, 0, 1827, 653)]), R(240, 50, 1487, 543));
+  assert.deepEqual(us.liveClipRect(R(240, 50, 1487, 543), [R(0, 0, 1827, 2000)]), R(240, 50, 1487, 543));
+  assert.deepEqual(us.liveClipRect(video, []), video);
+  assert.deepEqual(us.liveClipRect(video, [R(-Infinity, 0, Infinity, 600)]), R(240, 50, 1487, 600));
+  assert.equal(us.liveClipRect(video, [R(0, 800, 2000, 900)]), null);
+});
+
 test('liveStatusOf／liveIssueOf：狀態與請求結果 → 提示鍵與處置（停止＝不自動重開；SESSION_NOT_FOUND＝重開一次；連線失敗＝重試）', () => {
   assert.deepEqual(us.liveStatusOf('ready', null), { key: null, fatal: false });
   for (const s of ['isolation-check', 'loading', 'standby']) assert.deepEqual(us.liveStatusOf(s, null), { key: 'liveLoading', fatal: false }, s);
@@ -786,6 +796,88 @@ test('0.11.2 修訂3：同一頻道關掉再開、資訊區不見（劇院模式
   reply(last(env, POLL), 200, pollReply('ready', 0));
   await settle(env);
   assert.ok(!('languages' in (await oneChunk(env))), '新頻道不沿用前一台');
+});
+
+// 0.11.3 字幕層位置：Twitch 一般模式的鏈（由外往內）persistent(hidden 50→543) > aspect(hidden 50→752) > player(visible 50→752) > inner(hidden 50→543) > video(50→543)
+function clipEnv() {
+  const env = makeEnv({ gmStore: paired() });
+  const R = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
+  const mkDiv = (ov, rect) => { const d = env.dom.document.createElement('div'); d.ov = ov; d.rect = rect; return d; };
+  const { player, video } = env.tw;
+  const persistent = mkDiv('hidden', R(240, 50, 1487, 543));
+  const aspect = mkDiv('hidden', R(240, 50, 1487, 752));
+  const inner = mkDiv('hidden', R(240, 50, 1487, 543));
+  env.dom.body.appendChild(persistent);
+  persistent.appendChild(aspect);
+  aspect.appendChild(player);
+  player.appendChild(inner);
+  inner.appendChild(video);
+  player.rect = R(240, 50, 1487, 752);
+  video.rect = R(240, 50, 1487, 543);
+  const base = env.ctx.getComputedStyle;
+  env.ctx.getComputedStyle = (el) => ({ ...base(el), overflowX: el.ov || 'visible', overflowY: el.ov || 'visible' });
+  const ro = { list: [] };
+  env.ctx.ResizeObserver = class { constructor(cb) { this.cb = cb; this.els = []; this.off = false; ro.list.push(this); } observe(e) { this.els.push(e); } disconnect() { this.off = true; } };
+  return { env, R, player, video, persistent, aspect, inner, ro };
+}
+const hostBox = (env) => { const p = hostEl(env).style.props; return ['top', 'left', 'width', 'height'].map((k) => p[k]); };
+
+test('0.11.3 字幕層＝影片與裁切祖先的交集：外層裁到 543 時宿主高 493（不是播放器的 702），字幕底緣（交集下緣－12%）落在交集內；觀察 video 與裁切祖先；關掉時斷開', async () => {
+  const { env, video, persistent, aspect, inner, player, ro } = clipEnv();
+  await turnOn(env);
+  assert.equal(hostEl(env).parentNode, player, '宿主照舊掛在播放器');
+  assert.deepEqual(hostBox(env), ['0px', '0px', '1247px', '493px']);
+  assert.equal(hostEl(env).style.props.inset, 'auto');
+  assert.equal(hostEl(env).style.props.overflow, 'hidden', '字幕層不超出交集');
+  const hp = hostEl(env).style.props;
+  const margin = find(shadow(env), 'stack')[0].style.props.bottom;
+  assert.equal(margin, '12%', '邊距照舊（比例改依交集高度）');
+  const subBottom = player.rect.top + parseFloat(hp.top) + parseFloat(hp.height) * (1 - parseFloat(margin) / 100);
+  assert.ok(subBottom > 50 && subBottom < 543, `字幕底緣 ${subBottom} 在交集內`);
+  // 取件後重畫（render）也重新定位：外層再裁短到 500
+  persistent.rect = { left: 240, top: 50, right: 1487, bottom: 500 };
+  reply(last(env, POLL), 200, pollReply('ready', 1, [{ id: 1, src: 'hi', dst: '嗨', lang: 'en', t: 0 }]));
+  await settle(env);
+  assert.deepEqual(hostBox(env), ['0px', '0px', '1247px', '450px']);
+  persistent.rect = { left: 240, top: 50, right: 1487, bottom: 543 };
+  const obs = ro.list[ro.list.length - 1];
+  assert.deepEqual(obs.els, [video, inner, aspect, persistent], '只觀察 video 與 overflow 非 visible 的祖先');
+  assert.ok(!obs.els.includes(player));
+  // 視窗變大（劇院模式）：外層不再裁 → ResizeObserver 通知後宿主跟著影片
+  persistent.rect = { left: 0, top: 50, right: 1827, bottom: 1000 };
+  inner.rect = { left: 0, top: 50, right: 1827, bottom: 1000 };
+  aspect.rect = { left: 0, top: 50, right: 1827, bottom: 1000 };
+  player.rect = { left: 0, top: 50, right: 1827, bottom: 1000 };
+  video.rect = { left: 0, top: 50, right: 1827, bottom: 1000 };
+  obs.cb([]);
+  assert.deepEqual(hostBox(env), ['0px', '0px', '1827px', '950px']);
+  key(env);
+  assert.equal(hostEl(env), null);
+  assert.ok(ro.list.every((o) => o.off), '字幕層拿掉時 ResizeObserver 都斷開');
+});
+
+test('0.11.3 字幕層：祖先比影片大 → 宿主＝影片矩形；沒有裁切祖先 → 影片矩形；全螢幕元素以上的祖先不算；影片沒大小 → 整個播放器（inset 0）', async () => {
+  let c = clipEnv();
+  for (const e of [c.persistent, c.aspect, c.inner]) e.rect = { left: 0, top: 0, right: 2000, bottom: 2000 };
+  c.video.rect = { left: 240, top: 60, right: 1487, bottom: 543 };
+  await turnOn(c.env);
+  assert.deepEqual(hostBox(c.env), ['10px', '0px', '1247px', '483px']);
+  c = clipEnv();
+  for (const e of [c.persistent, c.aspect, c.inner]) e.ov = '';
+  await turnOn(c.env);
+  assert.deepEqual(hostBox(c.env), ['0px', '0px', '1247px', '493px']);
+  // 全螢幕：player 是全螢幕元素，外層 persistent／aspect 還回報舊的小矩形 → 不算
+  c = clipEnv();
+  c.env.dom.document.fullscreenElement = c.player;
+  for (const e of [c.player, c.inner, c.video]) e.rect = { left: 0, top: 0, right: 1827, bottom: 1000 };
+  await turnOn(c.env);
+  assert.deepEqual(hostBox(c.env), ['0px', '0px', '1827px', '1000px']);
+  assert.deepEqual(c.ro.list[c.ro.list.length - 1].els, [c.video, c.inner]);
+  c = clipEnv();
+  c.video.rect = { left: 0, top: 0, right: 0, bottom: 0 };
+  await turnOn(c.env);
+  assert.equal(hostEl(c.env).style.props.inset, '0');
+  assert.equal(hostEl(c.env).style.props.height, 'auto');
 });
 
 test('只顯示譯文（bilingual:false）、顯示行數（displayLines）照設定', async () => {
