@@ -1,11 +1,13 @@
 'use strict';
-// 直播字幕「快速模式」：本機 PLaMo 3 Translate 2B（llama.cpp 的 llama-server 子行程）逐句翻譯。
+// 直播字幕「快速模式」：本機 PLaMo 3 Translate（2B 或 8B，plamo.size；llama.cpp 的 llama-server 子行程）逐句翻譯。
 //
 // 生命週期（plans/imt-lite-live-fast.md 修訂 2、6）：
 // - 用到才啟動：只有 ensureStarted()（live.js 在快速模式的會話開始、或 standby 時收到音訊才呼叫）才 spawn；伺服器啟動時不動。
 // - 執行檔與模型：config.json 的 live.plamoServerPath／plamoModelPath（只能手動改檔，不經 API）或固定預設
-//   %LOCALAPPDATA%\imt-lite\plamo\llama\llama-server.exe、...\plamo\models\plamo-3-translate-2b-Q4_K_M.gguf；
-//   任一不存在 → error PLAMO_MISSING（不下載、不找別處）。設定頁與會話啟動共用 plamoAvailability() 這個檢查。
+//   %LOCALAPPDATA%\imt-lite\plamo\llama\llama-server.exe、...\plamo\models\<plamo.size 對應的檔名（PLAMO_MODEL_FILES）>；
+//   任一不存在 → error PLAMO_MISSING（不下載、不找別處）。設定頁與會話啟動共用 plamoAvailability() 這個檢查（另回各大小在不在）。
+// - 每個行程記下啟動時的模型路徑（modelPath()）：plamo-host.js 據此在常駐中改大小時重載；lane 可釘住模型（openLane 的 model），
+//   服務它的行程不是那個模型就不推論（PLAMO_NOT_READY）——請求的快取鍵依開始時的設定算，不能讓另一個模型的譯文寫進去。
 // - 只綁 127.0.0.1 的隨機空埠（先向系統要一個空埠再交給 llama-server）；不經 shell；stdout／stderr 讀掉丟棄（不進 log）。
 // - 就緒：輪詢 GET /health 到 200；loadTimeoutMs 內沒就緒 → 殺掉、error PLAMO_LOAD_FAILED。還沒就緒就結束 → 換一個埠再試一次，
 //   再失敗 → PLAMO_LOAD_FAILED。就緒後意外結束 → error PLAMO_CRASHED（在途那句以 PLAMO_CRASHED 失敗）。
@@ -46,6 +48,8 @@ const path = require('node:path');
 const claude = require('./claude');
 
 const MODEL_FILE = 'plamo-3-translate-2b-Q4_K_M.gguf';
+// 模型大小（config.js 的 PLAMO_SIZES、plamo.size）→ %LOCALAPPDATA%\imt-lite\plamo\models\ 裡的固定檔名。2b 是預設
+const PLAMO_MODEL_FILES = Object.freeze({ '2b': MODEL_FILE, '8b': 'plamo-3-translate-8b-Q4_K_M.gguf' });
 const WORK_DIR = path.join(os.tmpdir(), 'imt-lite-plamo-cwd');
 // 會話目標語言 → PLaMo 的 output lang 值。不在表裡的目標語言＝快速模式不可用（PLAMO_LANG_UNSUPPORTED）
 const PLAMO_TARGETS = Object.freeze({ 'zh-TW': 'zh-hant', 'zh-CN': 'zh-hans', en: 'en', ja: 'ja', ko: 'ko' });
@@ -104,6 +108,7 @@ const ERROR_MESSAGES = Object.freeze({
   PLAMO_TRUNCATED: '本機翻譯輸出被截斷',
   PLAMO_HTTP_ERROR: '本機翻譯請求失敗',
   CANCELLED: '這句翻譯已取消',
+  PLAMO_SWITCHING: '本機翻譯模型正在切換大小',
   SHUTTING_DOWN: '伺服器正在關閉',
   QUEUE_FULL: '本機翻譯排隊中的請求太多了',
   TIMEOUT: '本機翻譯整個請求超過時限',
@@ -151,16 +156,41 @@ function resolvePlamoPaths(cfg, opts = {}) {
   const root = plamoRoot(opts);
   return {
     serverPath: custom('plamoServerPath') || p.join(root, 'llama', platform === 'win32' ? 'llama-server.exe' : 'llama-server'),
-    modelPath: custom('plamoModelPath') || p.join(root, 'models', MODEL_FILE),
+    modelPath: custom('plamoModelPath') || p.join(root, 'models', PLAMO_MODEL_FILES[plamoSizeOf(cfg)]),
   };
+}
+
+// plamo.size（不在 PLAMO_MODEL_FILES 裡或沒有 plamo 區塊 → '2b'）
+function plamoSizeOf(cfg) {
+  const s = cfg && cfg.plamo && typeof cfg.plamo.size === 'string' ? cfg.plamo.size : '';
+  return Object.prototype.hasOwnProperty.call(PLAMO_MODEL_FILES, s) ? s : '2b';
+}
+
+// 快取指紋用的模型標記（實際載入的那個檔）：官方預設 2B 路徑 → null（舊快取鍵不變）；官方資料夾的其他大小 → 檔名（小寫）；
+// 手動覆寫成別的檔 → 'path:' ＋正規化後的完整路徑（Windows 不分大小寫），自訂檔就算和官方同名也不共用快取
+function plamoModelTag(cfg, opts = {}) {
+  const platform = opts.platform || process.platform;
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const norm = (f) => { const r = p.normalize(p.resolve(f)); return platform === 'win32' ? r.toLowerCase() : r; };
+  const mp = norm(resolvePlamoPaths(cfg, opts).modelPath);
+  const models = p.join(plamoRoot(opts), 'models');
+  for (const file of Object.values(PLAMO_MODEL_FILES)) {
+    if (mp === norm(p.join(models, file))) return file === MODEL_FILE ? null : file.toLowerCase();
+  }
+  return `path:${mp}`;
 }
 
 const isFile = (f) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
 
-// 設定頁（/api/status）與會話啟動共用的同一個檢查
+// 設定頁（/api/status）與會話啟動共用的同一個檢查。modelFound 看所選大小（或手動覆寫）的模型檔；
+// sizes：預設資料夾裡各大小的模型檔在不在（設定頁的大小下拉不列缺檔的）
 function plamoAvailability(cfg, opts = {}) {
   const { serverPath, modelPath } = resolvePlamoPaths(cfg, opts);
-  return { serverPath, modelPath, serverFound: isFile(serverPath), modelFound: isFile(modelPath) };
+  const p = (opts.platform || process.platform) === 'win32' ? path.win32 : path.posix;
+  const models = p.join(plamoRoot(opts), 'models');
+  const sizes = {};
+  for (const [size, file] of Object.entries(PLAMO_MODEL_FILES)) sizes[size] = isFile(p.join(models, file));
+  return { serverPath, modelPath, serverFound: isFile(serverPath), modelFound: isFile(modelPath), sizes };
 }
 
 function defaultServerCommand(cfg, port) {
@@ -341,6 +371,7 @@ function createPlamoManager({
   let pendingStart = false;  // 舊行程還在結束中時收到的啟動要求
   let gen = 0;               // stop() 遞增：等埠期間被停掉的啟動作廢
   let starting = null;       // 正在等空埠的那次啟動屬於哪一代（gen）；沒有就是 null
+  let startingModel = null;  // 正在等空埠的那次要載入的模型路徑
   let recent = [];           // 直播字幕自己的上下文（只有 translate() 用；其他呼叫端自帶 history）
   let chain = Promise.resolve();
   let inflight = null;       // { abort: AbortController, lane }（正在跑的那一次 /completion）
@@ -372,6 +403,7 @@ function createPlamoManager({
   function killProc(p, why) {
     if (p.killed) return;
     p.killed = true;
+    p.killWhy = why; // 'model-switch' 中止的推論回 PLAMO_SWITCHING（見 inferOn）
     clearTimeout(p.loadTimer);
     clearTimeout(p.healthTimer);
     if (cur === p) cur = null;
@@ -419,6 +451,9 @@ function createPlamoManager({
     }
     setState({ state: 'loading', errorCode: null, loadMs: null });
     starting = myGen; // 等埠期間：同時來的 ensureStarted 不會再開一個
+    // 這個行程載入的模型（和下面 serverCommand 用同一份 cfg 算）
+    const modelPath = typeof avail.modelPath === 'string' && avail.modelPath ? avail.modelPath : null;
+    startingModel = modelPath;
     let port;
     try { port = await freePort(); } catch { port = 0; }
     starting = null;
@@ -448,7 +483,7 @@ function createPlamoManager({
       return;
     }
     spawns += 1;
-    const p = { child, port, spawnedAt, attempt, ready: false, killed: false, closed: false, loadTimer: null, healthTimer: null };
+    const p = { child, port, spawnedAt, attempt, modelPath, ready: false, killed: false, closed: false, loadTimer: null, healthTimer: null };
     p.exited = new Promise((r) => { child.once('close', r); child.once('error', () => { if (!child.pid) r(); }); });
     cur = p;
     alive.add(p);
@@ -604,6 +639,10 @@ function createPlamoManager({
       if (lane.signal && lane.signal.aborted) r = { ok: false, code: abortCode(lane.signal), ms: 0 };
       else if (!p || !p.ready || st.state !== 'ready') {
         r = { ok: false, code: st.state === 'error' && st.errorCode === 'PLAMO_CRASHED' ? 'PLAMO_CRASHED' : 'PLAMO_NOT_READY', ms: 0 };
+      } else if (lane.model && p.modelPath && lane.model !== p.modelPath) {
+        // 請求開始後模型大小換了：不用另一個模型翻（快取鍵是照開始時的模型算的）
+        info(`event=plamo-model-mismatch caller=${lane.caller}`);
+        r = { ok: false, code: 'PLAMO_NOT_READY', ms: 0 };
       } else {
         const left = lane.deadline ? lane.deadline - Date.now() : Infinity;
         if (left <= 0) r = { ok: false, code: 'TIMEOUT', ms: 0 };
@@ -657,9 +696,13 @@ function createPlamoManager({
     const crashed = () => Boolean(p) && (p.closed || p.killed || p !== cur);
     // 連線被切斷（HTTP 錯）多半是行程掛了，close 事件可能晚一點才到：等一下再判斷要不要重試
     const gone = async () => crashed() || (await Promise.race([p.exited.then(() => true), new Promise((res) => { const tm = setTimeout(() => res(false), 300); if (tm.unref) tm.unref(); })]));
+    // 切換模型大小停掉了服務這次推論的行程（不是呼叫端自己取消）→ PLAMO_SWITCHING：直播那句顯示原文（不當成取消吞掉），
+    // 其他功能換成可重試的錯誤（plamo-translate.js）
+    const switched = () => Boolean(p) && p.killWhy === 'model-switch' && !(lane.signal && lane.signal.aborted);
     if (!r.ok && r.code === 'PLAMO_HTTP_ERROR' && p && await gone()) {
-      throw fail(p.killed && st.errorCode !== 'PLAMO_CRASHED' ? 'CANCELLED' : 'PLAMO_CRASHED', ms, false);
+      throw fail(switched() ? 'PLAMO_SWITCHING' : p.killed && st.errorCode !== 'PLAMO_CRASHED' ? 'CANCELLED' : 'PLAMO_CRASHED', ms, false);
     }
+    if (!r.ok && r.code === 'CANCELLED' && switched()) throw fail('PLAMO_SWITCHING', ms, false);
     if (!r.ok && RETRYABLE.has(r.code) && !crashed()) {
       if (typeof beforeRetry === 'function' && !beforeRetry()) throw fail('CANCELLED', ms, false);
       retried = true;
@@ -677,8 +720,9 @@ function createPlamoManager({
   // 開一個 lane（一個請求）。caller：live｜selection｜input｜subtitles｜webpage（決定預設優先權）；
   // signal 中止 → 排隊中的 attempt 丟掉、在途的中止（reason 'TIMEOUT' → 錯誤碼 TIMEOUT，其他 → CANCELLED）；
   // deadline（絕對毫秒）→ 每次 attempt 的期限不超過它。直播以外同時最多 maxLanes 個，超過丟 QUEUE_FULL。
+  // model（模型路徑，availability(cfg).modelPath）→ 只在載入這個模型的行程上推論，否則那次 attempt 以 PLAMO_NOT_READY 失敗。
   // 回 { infer(o), promote(), close() }；用完一定要 close()
-  function openLane({ caller = 'webpage', priority, urgent = false, signal = null, deadline = 0 } = {}) {
+  function openLane({ caller = 'webpage', priority, urgent = false, signal = null, deadline = 0, model = null } = {}) {
     if (closed) throw new PlamoError('SHUTTING_DOWN');
     if (signal && signal.aborted) throw new PlamoError(abortCode(signal));
     if (caller !== 'live' && [...lanes].filter((l) => l.caller !== 'live').length >= L.maxLanes) throw new PlamoError('QUEUE_FULL');
@@ -687,6 +731,7 @@ function createPlamoManager({
       caller, seq: laneSeq,
       priority: Number.isInteger(priority) ? priority : (Object.prototype.hasOwnProperty.call(PRIORITY, caller) ? PRIORITY[caller] : PRIORITY.webpage),
       urgent: urgent === true, signal, deadline: Number.isFinite(deadline) ? deadline : 0,
+      model: typeof model === 'string' && model ? model : null,
     };
     const onAbort = () => cancelLane(lane, abortCode(signal));
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
@@ -770,6 +815,8 @@ function createPlamoManager({
   return {
     events, getStatus, ensureStarted, stop, reset, translate, openLane, close,
     availability: (cfg) => availability(cfg),
+    // 目前行程（載入中或已就緒，含正在等空埠的那次）的模型路徑；沒有行程（stopped／error／等舊行程結束才要啟動）→ null
+    modelPath: () => (cur ? cur.modelPath || null : (starting !== null && starting === gen ? startingModel : null)),
     stats: () => ({ spawns, alive: alive.size }),
     queueStats: () => ({ waiting: waiting.length, lanes: lanes.size, busy: inflight !== null }),
     _alive: () => [...alive].filter((p) => p.child).length,
@@ -780,6 +827,7 @@ function createPlamoManager({
 
 module.exports = {
   MODEL_FILE,
+  PLAMO_MODEL_FILES,
   PLAMO_TARGETS,
   STOP,
   BUILTIN_GLOSSARY,
@@ -789,6 +837,8 @@ module.exports = {
   PlamoError,
   plamoRoot,
   resolvePlamoPaths,
+  plamoSizeOf,
+  plamoModelTag,
   plamoAvailability,
   defaultServerCommand,
   buildPlamoPrompt,

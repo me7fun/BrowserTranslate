@@ -889,7 +889,8 @@ async function createServer(options = {}) {
       // 直播字幕摘要（pythonPath 只在這裡唯讀顯示；設定頁不能改，要改請手動編輯 config.json 的 live.pythonPath）
       live: liveService.status(),
       // 本機 PLaMo（llama-server）的唯讀狀態：loaded｜loading｜releasing（releaseInMs）｜stopped｜error（設定頁「模型」分頁的狀態列、
-      // 「立即釋放」與「重新載入」按鈕用）；serverFound／modelFound：執行檔與模型在不在（檔案不在時各功能的 PLaMo 選項不可選）
+      // 「立即釋放」與「重新載入」按鈕用）；serverFound／modelFound：執行檔與所選大小（plamo.size）的模型在不在（檔案不在時各功能的
+      // PLaMo 選項不可選）；sizes：各大小的模型檔在不在
       plamo: { ...plamoHost.status(), ...plamoFiles(s) },
       // 直播字幕的語音辨識（Whisper）唯讀狀態：loaded｜loading｜releasing（releaseInMs）｜stopped｜error（設定頁「直播字幕」分頁的狀態列與「立即釋放」用）
       whisper: liveService.whisperStatus(),
@@ -898,7 +899,13 @@ async function createServer(options = {}) {
   function plamoFiles(cfg) {
     let a = {};
     try { a = livePlamo.availability(cfg) || {}; } catch { a = {}; }
-    return { serverFound: a.serverFound === true, modelFound: a.modelFound === true };
+    const out = { serverFound: a.serverFound === true, modelFound: a.modelFound === true };
+    // sizes：各模型大小的檔案在不在（設定頁「模型大小」下拉不列缺檔的）；檢查沒給就不帶（設定頁當成不知道、不擋）
+    if (a.sizes && typeof a.sizes === 'object') out.sizes = Object.fromEntries(Object.entries(a.sizes).map(([k, v]) => [k, v === true]));
+    // config.json 手動指定了模型檔（live.plamoModelPath）：大小選項不生效，設定頁把大小下拉變灰並說明（只回旗標、不回路徑）
+    const mp = cfg && cfg.live && typeof cfg.live.plamoModelPath === 'string' ? cfg.live.plamoModelPath.trim() : '';
+    if (mp) out.overrideActive = true;
+    return out;
   }
 
   // POST /api/plamo/reload {}：設定頁的「重新載入」（本機模型 error 時）。有功能選 PLaMo 才動作（重設崩潰重啟次數、重新載入）；

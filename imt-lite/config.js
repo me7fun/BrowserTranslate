@@ -34,6 +34,8 @@ const WHISPER_MODELS = Object.freeze(['large-v3-turbo', 'large-v3', 'medium', 's
 const MAX_PYTHON_PATH = 512;
 // 直播字幕的翻譯引擎：claude（常駐隔離 claude）｜plamo（快速模式：本機 PLaMo 3 Translate 2B，llama-server）
 const LIVE_ENGINES = Object.freeze(['claude', 'plamo']);
+// 本機 PLaMo 的模型大小（plamo.size）：只選 live-plamo.js 的固定檔名（PLAMO_MODEL_FILES），不收任意路徑；2b 是預設（8b 較慢、約 5.4 GB 顯存）
+const PLAMO_SIZES = Object.freeze(['2b', '8b']);
 const MAX_RELEASE_AFTER_SEC = 600;
 // 快速模式的使用者詞彙表：最多這麼多條，原文／譯文各最多這麼多字（去頭尾空白後非空、不含控制字元與 PLaMo 標記 <|）
 const MAX_PLAMO_GLOSSARY = 200;
@@ -143,6 +145,9 @@ function defaultConfig() {
       plamoServerPath: '',
       plamoModelPath: '',
     },
+    // 本機 PLaMo（所有選它的功能共用同一個 llama-server）：size＝PLAMO_SIZES 其中之一，決定載入哪個模型檔
+    //（live.plamoModelPath 手動覆寫時以覆寫為準）。常駐中改大小 → 先停舊行程再以新模型載入（plamo-host.js）
+    plamo: { size: '2b' },
     claude: { command: 'auto', argsPrefix: [] },
     // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設關；
     // 打開＝信任能拿到通行碼的本機程式在影片頁執行程式）。設定頁不放開關，只能改 config.json 或 PUT /api/settings。
@@ -470,6 +475,13 @@ function validateSettings(input) {
     if (gl) lv.plamoGlossary = gl;
   }
 
+  const pl = value.plamo;
+  if (!isPlainObject(pl)) {
+    errors.push({ path: 'plamo', message: '必須是物件' });
+  } else {
+    checkEnum(errors, 'plamo.size', pl.size, PLAMO_SIZES);
+  }
+
   const c = value.claude;
   if (!isPlainObject(c)) {
     errors.push({ path: 'claude', message: '必須是物件' });
@@ -685,6 +697,7 @@ module.exports = {
   LIVE_SHORTCUTS,
   WHISPER_MODELS,
   LIVE_ENGINES,
+  PLAMO_SIZES,
   LIVE_LOCAL_PATH_KEYS,
   MAX_RELEASE_AFTER_SEC,
   MAX_PLAMO_GLOSSARY,

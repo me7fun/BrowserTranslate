@@ -15,6 +15,8 @@
 // 環境變數：
 //   FAKE_LLAMA_LOG   每次啟動記 { kind:'launch', pid, argv }；每個 /completion 記 { kind:'completion', prompt, temperature, n_predict, stop, cache_prompt }
 //   FAKE_LLAMA_MODE  ok（預設）｜exit-loading（載入中以 1 結束）｜never-ready（/health 一直 503）
+//   FAKE_LLAMA_ECHO_MODEL 有設 → 一般回應改成 `譯[<-m 引數>]:<原文>`（測切換模型大小後確實換了模型）
+// launch 記錄另帶 at（啟動的毫秒時間，測「舊行程結束後才啟動新的」）。
 // 最多活 60 秒。
 
 const http = require('node:http');
@@ -29,7 +31,7 @@ setTimeout(() => process.exit(3), 60000).unref();
 const host = argValue('--host') || '127.0.0.1';
 const port = Number(argValue('--port'));
 const mode = env.FAKE_LLAMA_MODE || 'ok';
-log({ kind: 'launch', argv });
+log({ kind: 'launch', argv, at: Date.now() });
 const started = Date.now();
 const loadMs = Number(env.FAKE_LLAMA_LOAD_MS || 30);
 if (mode === 'exit-loading') setTimeout(() => process.exit(1), Math.min(loadMs, 20));
@@ -67,7 +69,8 @@ const server = http.createServer((req, res) => {
         if (text.includes('QZEMPTY') || (text.includes('QZCTXBAD') && inputs > 1)) return send(res, 200, { content: '  ', stop_type: 'eos' });
         if (text.includes('QZLIMIT')) return send(res, 200, { content: `譯:${text}…`, stop_type: 'limit' });
         if (env.FAKE_LLAMA_LIMIT_CHARS && text.length > Number(env.FAKE_LLAMA_LIMIT_CHARS)) return send(res, 200, { content: `譯:${text.slice(0, 5)}`, stop_type: 'limit' });
-        return send(res, 200, { content: `譯:${text}${TAG}`, stop_type: 'eos' });
+        const head = env.FAKE_LLAMA_ECHO_MODEL ? `譯[${argValue('-m')}]:` : '譯:';
+        return send(res, 200, { content: `${head}${text}${TAG}`, stop_type: 'eos' });
       };
       if (text.includes('QZSLOW')) setTimeout(reply, Number(env.FAKE_LLAMA_SLOW_MS || 20000));
       else reply();

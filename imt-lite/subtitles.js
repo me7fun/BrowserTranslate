@@ -528,7 +528,7 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
         return { cues: req.cues.map((c, i) => ({ id: c.id, text: hit.data.cues[i].text })), cached: true, retried: false, durationMs };
       }
       if (!deps.plamo) throw Object.assign(new Error('no plamo'), { code: 'PLAMO_MISSING' });
-      session = deps.plamo.begin({ caller: TASK, timeoutMs, urgent: promoted, glossary: plamoGlossaryOf(settings) }); // 與指紋同一份設定快照
+      session = deps.plamo.begin({ caller: TASK, timeoutMs, urgent: promoted, glossary: plamoGlossaryOf(settings), settings }); // 與指紋同一份設定快照（詞彙表與模型）
       if (cancelled) session.cancel();
       const out = [];
       let retried = false;
