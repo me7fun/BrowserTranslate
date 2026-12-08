@@ -46,6 +46,8 @@ function fakeTranslator() {
       tr.calls.push({ text, targetLang });
       if (isValid && !isValid()) return Promise.reject(Object.assign(new Error('x'), { code: 'CANCELLED' }));
       if (text.includes('QZISO')) return Promise.reject(Object.assign(new Error('x'), { code: 'ISOLATION_CHECK_FAILED' }));
+      if (text.includes('QZSAME')) return Promise.resolve({ dst: '', skip: true, reason: 'target-lang', ms: 7, usage: {} });
+      if (text.includes('QZNOISE')) return Promise.resolve({ dst: '', skip: true, reason: 'noise', ms: 7, usage: {} });
       if (!tr.holding) return Promise.resolve({ dst: `譯:${text}`, skip: false, ms: 7, usage: { input_tokens: 3 } });
       return new Promise((resolve) => tr.pending.push(() => resolve({ dst: `譯:${text}`, skip: false, ms: 7, usage: {} })));
     },
@@ -178,20 +180,37 @@ test('管線：Whisper 結果 → claude → /poll 領到 { id, src, dst, lang }
   assert.ok(!s.logs.some((l) => l.includes('QZSRC') || l.includes('譯:')), 'log 不含原文與譯文');
 });
 
-test('claude 落後：待翻最多 2 句，超過丟最舊（error LIVE_DROPPED、原文保留）；完成順序與 cursor 一致、不漏', async (t) => {
+test('claude 落後：待翻最多 4 句，超過丟最舊（error LIVE_DROPPED、原文保留）；完成順序與 cursor 一致、不漏', async (t) => {
   const s = setup(t);
   const { sessionId } = await s.started({});
   s.translator.holding = true;
-  for (const x of ['S1', 'S2', 'S3', 'S4']) s.whisper.result(1, x);
+  for (const x of ['S1', 'S2', 'S3', 'S4', 'S5', 'S6']) s.whisper.result(1, x);
   await until(() => s.translator.calls.length === 1, '第一句在途');
-  // S1 在途；S2、S3、S4 待翻 → 丟 S2
+  // S1 在途；S2–S6 待翻（5 句）→ 丟最舊的 S2
   const mid = await s.svc.poll({ sessionId, after: 0 });
   assert.deepEqual(mid.items.map((i) => [i.id, i.src, i.error]), [[1, 'S2', 'LIVE_DROPPED']]);
   s.translator.holding = false;
   s.translator.releaseAll();
-  await until(async () => (await s.svc.poll({ sessionId, after: mid.cursor })).items.length === 3, '其餘完成');
+  await until(async () => (await s.svc.poll({ sessionId, after: mid.cursor })).items.length === 5, '其餘完成');
   const rest = await s.svc.poll({ sessionId, after: mid.cursor });
-  assert.deepEqual(rest.items.map((i) => [i.id, i.src, i.dst]), [[2, 'S1', '譯:S1'], [3, 'S3', '譯:S3'], [4, 'S4', '譯:S4']]);
+  assert.deepEqual(rest.items.map((i) => [i.id, i.src, i.dst]), [[2, 'S1', '譯:S1'], [3, 'S3', '譯:S3'], [4, 'S4', '譯:S4'], [5, 'S5', '譯:S5'], [6, 'S6', '譯:S6']]);
+});
+
+test('0.11.1 claude 忙碌中先排一句日文、再來兩句中文：日文句不被擠掉（待翻上限 4），三句都照順序翻', async (t) => {
+  const s = setup(t, { cfgPatch: { general: { targetLang: 'zh-TW' } } });
+  const { sessionId } = await s.started({});
+  s.translator.holding = true;
+  s.whisper.result(1, '在途', { language: 'zh' });
+  await until(() => s.translator.calls.length === 1, '第一句在途');
+  s.whisper.result(1, 'こんにちは', { language: 'ja' });
+  s.whisper.result(1, '大家好', { language: 'zh' });
+  s.whisper.result(1, '歡迎', { language: 'zh' });
+  assert.deepEqual((await s.svc.poll({ sessionId })).items, [], '沒有句子被丟');
+  s.translator.holding = false;
+  s.translator.releaseAll();
+  await until(async () => (await s.svc.poll({ sessionId })).items.length === 4, '四句完成');
+  const items = (await s.svc.poll({ sessionId })).items;
+  assert.deepEqual(items.map((i) => [i.src, i.error]), [['在途', null], ['こんにちは', null], ['大家好', null], ['歡迎', null]]);
 });
 
 test('取代：新的 /start 讓舊會話作廢（409 SESSION_REPLACED）、worker reset 舊會話、claude 重開；/stop 舊的仍是 200', async (t) => {
@@ -479,4 +498,32 @@ test('status：enabled、Whisper 狀態、活躍會話數、claude 摘要、唯�
   assert.equal(st.activeSessions, 1);
   assert.equal(st.pythonPath, 'C:\\nope\\python.exe');
   assert.equal(st.pythonFound, false);
+});
+
+test('0.11.1 中文直播、目標 zh-TW：即使 Whisper 高信心偵測或已固定為 zh，每句照樣送 claude（由 claude 轉繁體、過濾語助詞）；結果依完成順序、不插隊', async (t) => {
+  const s = setup(t, { cfgPatch: { general: { targetLang: 'zh-TW' } } });
+  const { sessionId } = await s.started({});
+  // 一句一句來（一次全丟會超過待翻上限 2 句、最舊的被丟掉，那是另一條規則）
+  const say = async (text, extra, n) => { s.whisper.result(1, text, extra); await until(() => s.translator.calls.length === n, text); };
+  await say('大家好', { language: 'zh', languageProbability: 0.95 }, 1);
+  await say('欢迎', { language: 'zh', languageProbability: 0.95 }, 2);
+  s.chunk(sessionId, 0);
+  assert.equal(s.whisper.sent[0].language, 'zh', '已固定為 zh');
+  await say('嗯', { language: 'zh', languageProbability: 1, hint: 'zh' }, 3);
+  await say('こんにちは', { language: 'ja', languageProbability: 0.9 }, 4);
+  assert.deepEqual(s.translator.calls.map((c) => c.text), ['大家好', '欢迎', '嗯', 'こんにちは']);
+  await until(async () => (await s.svc.poll({ sessionId })).items.length === 4, '四句');
+  const items = (await s.svc.poll({ sessionId })).items;
+  assert.deepEqual(items.map((i) => [i.id, i.src, i.dst, i.skipped]), [[1, '大家好', '譯:大家好', false], [2, '欢迎', '譯:欢迎', false], [3, '嗯', '譯:嗯', false], [4, 'こんにちは', '譯:こんにちは', false]]);
+  assert.ok(items.every((i) => !('reason' in i)), '沒略過的句子不帶 reason');
+});
+
+test('0.11.1 claude 自己回「原文已是目標語言」的略過 → 項目帶 reason target-lang（腳本顯示一行原文）；雜訊略過不帶 reason', async (t) => {
+  const s = setup(t, { cfgPatch: { general: { targetLang: 'zh-TW' } } });
+  const r = await s.started({});
+  s.whisper.result(1, 'QZSAME');
+  s.whisper.result(1, 'QZNOISE');
+  await until(async () => (await s.svc.poll({ sessionId: r.sessionId })).items.length === 2, '兩句');
+  const items = (await s.svc.poll({ sessionId: r.sessionId })).items;
+  assert.deepEqual(items.map((i) => [i.src, i.dst, i.skipped, i.reason]), [['QZSAME', '', true, 'target-lang'], ['QZNOISE', '', true, undefined]]);
 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.11.0
+// @version      0.11.1
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.11.0';
+const VERSION = '0.11.1';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -3678,14 +3678,19 @@ function livePollView(j) {
   const items = [];
   for (const it of j.items) {
     if (!isObj(it) || !Number.isInteger(it.id)) return null;
-    items.push({ id: it.id, src: str(it.src), dst: str(it.dst), lang: str(it.lang), skipped: it.skipped === true, error: str(it.error) });
+    items.push({ id: it.id, src: str(it.src), dst: str(it.dst), lang: str(it.lang), skipped: it.skipped === true, error: str(it.error), reason: str(it.reason) });
   }
   return { state: j.state, errorCode: str(j.errorCode), cursor: j.cursor, items };
 }
 
-// 畫面上的句子：加上有譯文的新句、去掉超過 15 秒的、最多 max 句（最新在後）
+// 畫面上的句子：加上有譯文的新句、去掉超過 15 秒的、最多 max 句（最新在後）。
+// 原文已是目標語言的略過（reason target-lang）顯示一行原文；譯文和原文去掉空白與標點後相同也只顯示一行譯文；其他略過（雜訊）不顯示
 function liveLinesAfter(lines, items, max, now) {
-  const add = items.filter((it) => !it.skipped && !it.error && it.dst.trim()).map((it) => ({ src: it.src, dst: it.dst, lang: it.lang, at: now }));
+  // 比對用：去掉空白與句首句尾、詞之間的標點；夾在英數之間的（2.5、1,000、let's）保留
+  const bare = (s) => s.replace(/(?<![A-Za-z0-9])\p{P}+|\p{P}+(?![A-Za-z0-9])/gu, '').replace(/\s+/g, '');
+  const add = items.filter((it) => !it.error && (it.skipped ? it.reason === 'target-lang' && it.src.trim() : it.dst.trim()))
+    .map((it) => (it.skipped ? { src: '', dst: it.src, lang: it.lang, at: now }
+      : { src: bare(it.src) === bare(it.dst) ? '' : it.src, dst: it.dst, lang: it.lang, at: now }));
   return lines.concat(add).filter((l) => now - l.at <= 15000).slice(-max);
 }
 

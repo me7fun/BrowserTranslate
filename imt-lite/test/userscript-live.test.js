@@ -136,7 +136,7 @@ test('livePollView／liveLinesAfter：形狀不對回 null；只顯示有譯文�
   const v = us.livePollView(j);
   assert.equal(v.state, 'ready');
   assert.equal(v.cursor, 3);
-  assert.deepEqual(v.items[0], { id: 1, src: 'こんにちは', dst: '你好', lang: 'ja', skipped: false, error: '' });
+  assert.deepEqual(v.items[0], { id: 1, src: 'こんにちは', dst: '你好', lang: 'ja', skipped: false, error: '', reason: '' });
   for (const bad of [null, [], { state: 'ready', cursor: 1 }, { state: 'ready', cursor: '1', items: [] }, { state: 1, cursor: 1, items: [] }, { state: 'ready', cursor: 1, items: [{ id: 'x' }] }]) {
     assert.equal(us.livePollView(bad), null, JSON.stringify(bad));
   }
@@ -147,6 +147,39 @@ test('livePollView／liveLinesAfter：形狀不對回 null；只顯示有譯文�
   assert.deepEqual(lines.map((l) => l.dst), ['d2', 'd3', 'd4']);
   assert.deepEqual(us.liveLinesAfter(lines, [], 2, 2000).map((l) => l.dst), ['d3', 'd4']);
   assert.deepEqual(us.liveLinesAfter(lines, [], 3, 2000 + 15001), [], '15 秒沒新句子就清掉');
+});
+
+test('0.11.1 livePollView／liveLinesAfter：原文已是目標語言的略過（reason target-lang）顯示一行（原文當主行、沒有小字原文）；雜訊略過照舊不顯示', () => {
+  const v = us.livePollView({ state: 'ready', cursor: 3, items: [
+    { id: 1, src: '大家好', dst: '', lang: 'zh', skipped: true, error: null, reason: 'target-lang' },
+    { id: 2, src: 'えー', dst: '', lang: 'ja', skipped: true, error: null, reason: 'noise' },
+    { id: 3, src: 'えー', dst: '', lang: 'ja', skipped: true, error: null },
+    { id: 4, src: '   ', dst: '', lang: 'zh', skipped: true, error: null, reason: 'target-lang' }] });
+  assert.equal(v.items[0].reason, 'target-lang');
+  assert.equal(v.items[2].reason, '');
+  assert.deepEqual(us.liveLinesAfter([], v.items, 3, 5), [{ src: '', dst: '大家好', lang: 'zh', at: 5 }]);
+});
+
+test('0.11.1 去重：譯文與原文去掉空白與標點後完全相同 → 一行（譯文當主行、沒有小字原文）；繁簡不同、真的翻了 → 照舊兩行', () => {
+  const it = (id, src, dst) => ({ id, src, dst, lang: 'zh', skipped: false, error: '', reason: '' });
+  const lines = us.liveLinesAfter([], [
+    it(1, '大家好 歡迎來到直播', '大家好，歡迎來到直播！'),
+    it(2, 'OK, let\'s go', 'OK let\'s go.'),
+    it(3, '欢迎来到直播', '歡迎來到直播'),
+    it(4, 'こんにちは', '你好')], 4, 9);
+  assert.deepEqual(lines.map((l) => [l.src, l.dst]), [
+    ['', '大家好，歡迎來到直播！'], ['', 'OK let\'s go.'], ['欢迎来到直播', '歡迎來到直播'], ['こんにちは', '你好']]);
+});
+
+test('0.11.1 去重只去掉句首句尾與詞之間的標點／空白：數字裡的小數點、千分位保留（2.5 和 25 不同、1,000 和 1000 不同）', () => {
+  const it = (id, src, dst) => ({ id, src, dst, lang: 'zh', skipped: false, error: '', reason: '' });
+  const lines = us.liveLinesAfter([], [
+    it(1, '價格是 2.5 元', '價格是25元'),
+    it(2, '價格是2.5元', '價格是 2.5 元。'),
+    it(3, '有 1,000 人', '有1000人'),
+    it(4, '有1,000人！', '有 1,000 人'),
+    it(5, '版本 3.11', '版本 311')], 5, 1);
+  assert.deepEqual(lines.map((l) => l.src === ''), [false, true, false, true, false]);
 });
 
 test('liveStatusOf／liveIssueOf：狀態與請求結果 → 提示鍵與處置（停止＝不自動重開；SESSION_NOT_FOUND＝重開一次；連線失敗＝重試）', () => {
@@ -551,6 +584,23 @@ test('開啟：讀設定 → 建音訊（captureStream → ScriptProcessor → �
   for (const d of env.diags()) {
     for (const bad of ['こんにちは', '你好', 'えー', SECRET, c.body.pcmBase64.slice(0, 40), SID]) assert.ok(!d.raw.includes(bad), `${d.event} ${d.raw}`);
   }
+});
+
+test('0.11.1 中文直播、目標繁中（雙語模式）：claude 回 target-lang 略過 → 一行原文；譯文只多了標點 → 一行譯文；簡體原文、繁體譯文 → 兩行；日文照常兩行；雜訊不顯示', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await turnOn(env, { settings: SETTINGS({ displayLines: 4 }) });
+  reply(last(env, POLL), 200, pollReply('ready', 5, [
+    { id: 1, src: '大家好 歡迎來到直播', dst: '', lang: 'zh', skipped: true, error: null, reason: 'target-lang', audioMs: 900 },
+    { id: 2, src: 'えー', dst: '', lang: 'ja', skipped: true, error: null, audioMs: 300 },
+    { id: 3, src: '今天玩什麼', dst: '今天玩什麼？', lang: 'zh', skipped: false, error: null, audioMs: 700 },
+    { id: 4, src: '欢迎来到直播', dst: '歡迎來到直播', lang: 'zh', skipped: false, error: null, audioMs: 700 },
+    { id: 5, src: 'こんにちは', dst: '你好', lang: 'ja', skipped: false, error: null, audioMs: 800 }]));
+  await settle(env);
+  assert.deepEqual(cues(env), [
+    [{ text: '大家好 歡迎來到直播', lang: 'zh-Hant-TW' }],
+    [{ text: '今天玩什麼？', lang: 'zh-Hant-TW' }],
+    [{ text: '欢迎来到直播', lang: 'zh' }, { text: '歡迎來到直播', lang: 'zh-Hant-TW' }],
+    [{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]]);
 });
 
 test('只顯示譯文（bilingual:false）、顯示行數（displayLines）照設定', async () => {

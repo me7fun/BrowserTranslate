@@ -13,7 +13,7 @@
 // - /start 不等隔離自檢與模型載入：回 { sessionId, state }，state 是 isolation-check｜loading｜standby｜ready｜error（另附 errorCode）。
 //   state 不是 ready 時 /chunk 回 202 { accepted:false }（音訊不收、不堆）。standby＝worker 閒置釋放了，下一塊音訊會重新載入。
 // - 結果清單只留最近 maxItems 筆；每筆有遞增的 id（完成順序），/poll 用 after（上次拿到的 cursor）領新的。
-// - 待翻的句子最多 claudeBacklog 句，超過丟最舊的（那一筆以 error:'LIVE_DROPPED' 回報，原文保留）。
+// - 待翻的句子最多 claudeBacklog（4）句，超過丟最舊的（那一筆以 error:'LIVE_DROPPED' 回報，原文保留）。
 // - 預熱：隔離自檢通過後立刻請 live-claude.js 暖機（第一句不用等 claude 啟動）。
 // - 語言固定：每個會話自動偵測，最近 2 段「沒帶提示」的高信心偵測一致就固定（之後的音訊帶 language 給 worker）；
 //   固定期間每 5 段抽 1 段不帶提示獨立偵測，決定維持、改語言或解除（見 updateLanguage）。
@@ -45,7 +45,7 @@ const DEFAULT_LIMITS = Object.freeze({
   tombstoneMs: 120000,
   maxItems: 16,
   maxPollWaitMs: 1500,
-  claudeBacklog: 2,
+  claudeBacklog: 4,                // 待翻上限：claude 忙時連來幾句短句也不會把已排隊的句子擠掉（超過才丟最舊）
 });
 
 const ERRORS = Object.freeze({
@@ -302,7 +302,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
         const num = (v) => (Number.isFinite(v) ? v : 0);
         info(`event=sentence result=ok skipped=${r.skip} audioMs=${job.audioMs} whisperMs=${job.whisperMs} claudeMs=${r.ms} totalMs=${Date.now() - job.at + job.whisperMs}`
           + ` inputTokens=${num(u.input_tokens)} cacheReadTokens=${num(u.cache_read_input_tokens)} cacheWriteTokens=${num(u.cache_creation_input_tokens)} outputTokens=${num(u.output_tokens)}`);
-        pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, audioMs: job.audioMs });
+        pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, ...(r.skip && r.reason === 'target-lang' ? { reason: 'target-lang' } : {}), audioMs: job.audioMs });
       }
     } finally {
       s.pumping = false;
