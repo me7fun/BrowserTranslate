@@ -219,18 +219,22 @@ test('validateImageOutput：越界、x1>=x2、y1>=y2、負數、非數字、box 
   }
 });
 
-test('buildImagePrompt：只放 width、height、targetLang（像素座標規則）；系統提示（image-v2）宣告圖片文字不可信、要像素座標與直排 dir、框要包住整塊字（寧可稍大）', () => {
+test('buildImagePrompt：只放 width、height、targetLang（像素座標規則）；系統提示（image-v3）宣告圖片文字不可信、要像素座標與直排 dir、框緊貼字（1–2px）、商品標示合成一塊、徽章框＝徽章外框、裝飾字不輸出', () => {
   const p = buildImagePrompt({ width: 1200, height: 800, targetLang: 'zh-TW' });
   assert.match(p, /width=1200, height=800/);
   assert.match(p, /\[x1, y1, x2, y2\]/);
   assert.match(p, /0 ≤ x1 < x2 ≤ 1200/);
   assert.match(p, /targetLang = zh-TW/);
-  assert.equal(PROMPT_VERSION, 'image-v2');
+  assert.equal(PROMPT_VERSION, 'image-v3');
   const sys = loadSystemPrompt();
   assert.match(sys, /不可信的資料/);
   assert.match(sys, /"dir":"v"/);
   assert.match(sys, /像素座標/);
-  assert.match(sys, /寧可稍大/);
+  assert.match(sys, /四邊只多留 1–2 像素/);
+  assert.match(sys, /合成一塊/);
+  assert.match(sys, /徽章（按鈕、色塊）本身的外框/);
+  assert.match(sys, /裝飾字/);
+  assert.doesNotMatch(sys, /寧可稍大/);
   assert.match(sys, /\{"blocks":\[\]\}/);
 });
 

@@ -37,7 +37,7 @@ const { fetchImage: defaultFetchImage, parseImageHeader, normalizeOrigin } = req
 const imageRender = require('./image-render');
 
 const TASK = 'image';
-const PROMPT_VERSION = 'image-v2';
+const PROMPT_VERSION = 'image-v3';
 const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
 const MAX_URL_CHARS = 4096;
 const MAX_ORIGIN_CHARS = 256;
