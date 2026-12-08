@@ -388,30 +388,54 @@ async function main() {
 //                            leak-stderr（把 FAKE_CLAUDE_IMAGE_BLOCKS 第一塊的 src 寫到 stderr 後以 2 結束）
 //   FAKE_CLAUDE_HOLD_FILE／FAKE_CLAUDE_DELAY_MS 同其他模式（印 init 之後、結果之前等）
 // 錯誤的結構（schema-*）：第一塊的 box 超出圖片右邊界，dst 帶 FAKE_CLAUDE_BAD_TEXT（預設 QZBADOUT）。
-async function imageMain() {
+// stdin 逐行讀取（保留每一行：常駐模式要一行一行讀下去）。next() 回下一行；stdin 結束且沒有剩下的行時回 null。
+// 結尾沒有換行的最後一段在 stdin 結束時當成一行。
+function stdinLines() {
   let buf = '';
-  let firstLine = null;
-  let gotFirst;
-  const first = new Promise((r) => { gotFirst = r; });
-  let ended;
-  const stdinEnded = new Promise((r) => { ended = r; });
+  const lines = [];
+  let waiter = null;
+  let ended = false;
+  let markEnded;
+  const endedP = new Promise((r) => { markEnded = r; });
+  const flush = () => {
+    if (waiter && (lines.length || ended)) {
+      const w = waiter;
+      waiter = null;
+      w(lines.length ? lines.shift() : null);
+    }
+  };
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (c) => {
-    if (firstLine !== null) return;
     buf += c;
-    const i = buf.indexOf('\n');
-    if (i !== -1) { firstLine = buf.slice(0, i); gotFirst(firstLine); }
+    let i;
+    while ((i = buf.indexOf('\n')) !== -1) { lines.push(buf.slice(0, i)); buf = buf.slice(i + 1); }
+    flush();
   });
-  process.stdin.on('end', () => { if (firstLine === null) gotFirst(buf); ended(); });
-  process.stdin.on('error', () => ended());
+  const onEnd = () => {
+    if (ended) return;
+    if (buf) { lines.push(buf); buf = ''; }
+    ended = true;
+    flush();
+    markEnded();
+  };
+  process.stdin.on('end', onEnd);
+  process.stdin.on('error', onEnd);
+  return { next: () => new Promise((r) => { waiter = r; flush(); }), ended: endedP };
+}
+
+async function imageMain() {
+  const reader = stdinLines();
+  const stdinEnded = reader.ended;
   setTimeout(() => process.exit(3), MAX_LIFE_MS).unref();
 
-  const line = await first;
+  const line = (await reader.next()) ?? '';
   let msg = null;
   try { msg = JSON.parse(line); } catch { msg = null; }
   const content = msg && msg.type === 'user' && msg.message && Array.isArray(msg.message.content) ? msg.message.content : [];
   const img = content.find((c) => c && c.type === 'image');
   const txt = content.find((c) => c && c.type === 'text');
+  // 只有文字區塊（沒有圖片）＝直播字幕的常駐行程（live-claude.js）
+  if (!img && txt && content.every((c) => c && c.type === 'text')) { await residentMain(reader, line); return; }
   if (!img || !img.source || img.source.type !== 'base64' || typeof img.source.data !== 'string' || !txt) {
     logLaunch({ kind: 'json', task: 'image', bad: true });
     process.stderr.write('fake: bad image input\n');
@@ -473,6 +497,69 @@ async function imageMain() {
   await stdinEnded;
   logLaunch({ kind: 'image-eof' });
   process.exit(exitCode);
+}
+
+// ---------------------------------------------------------------------------
+// 直播字幕的常駐行程（--input-format stream-json，每則 user 訊息只有文字區塊）：stdin 不關、一行一則，
+// 每則回一行 type:"result"（之前先一行 assistant 訊息，應被忽略）；stdin 被關掉時記 { kind:'live-eof' } 並以 0 結束。
+// 文字區塊裡 <input> 的 JSON 是 { text, recent? }；正常譯文 {"dst":"譯:"+text}。
+// 啟動紀錄：{ kind:'live', mode, thinkingTokens }；每則：{ kind:'live-turn', n, text, recent（筆數）, targetLang }。
+//   FAKE_CLAUDE_LIVE_INIT   once（預設：第一則訊息時印一次合格 init）｜per-turn（每則都印）｜none（不印）｜
+//                           bad-second（第一則合格、第二則印 tools 不空的 init）｜JSON（覆寫欄位，只印一次）
+//   FAKE_CLAUDE_LIVE_TOKENS 每則結果的 usage.input_tokens（預設 10）；FAKE_CLAUDE_LIVE_TOKENS_STEP：每多一則再加多少（模擬語境變大）
+//   FAKE_CLAUDE_LIVE_HOLD_FILE 每則回覆前等這個檔出現
+//   FAKE_CLAUDE_DELAY_MS    每則回覆前先等多久
+// text 裡的標記：QZHANG＝不回（含孫行程，pid 寫到 FAKE_CLAUDE_PIDFILE）｜QZCRASH＝以結束碼 1 結束｜
+//   QZBADJSON＝result 不是 JSON｜QZSCHEMA＝多一個欄位｜QZSKIP＝{"dst":"","skip":true}｜
+//   QZSKIPTL＝{"dst":"","skip":true,"reason":"target-lang"}
+async function residentMain(reader, firstLine) {
+  const thinkingTokens = env.MAX_THINKING_TOKENS === undefined ? null : env.MAX_THINKING_TOKENS;
+  const initSpec = env.FAKE_CLAUDE_LIVE_INIT || 'once';
+  logLaunch({ kind: 'live', mode: initSpec, thinkingTokens });
+  const out = (s) => process.stdout.write(`${s}\n`);
+  const initBase = {
+    type: 'system', subtype: 'init', cwd: process.cwd(), session_id: 'fake-session',
+    tools: [], mcp_servers: [], model: argValue('--model'), permissionMode: 'dontAsk',
+  };
+  let n = 0;
+  for (let line = firstLine; line !== null; line = await reader.next()) {
+    if (!line.trim()) continue;
+    n += 1;
+    let msg = null;
+    try { msg = JSON.parse(line); } catch { msg = null; }
+    const content = msg && msg.message && Array.isArray(msg.message.content) ? msg.message.content : [];
+    const prompt = content.filter((c) => c && c.type === 'text').map((c) => String(c.text)).join('\n');
+    const input = parseInput(prompt);
+    const text = typeof input.text === 'string' ? input.text : '';
+    const lang = (prompt.match(/targetLang = ([A-Za-z-]+)/) || [])[1] || null;
+    logLaunch({ kind: 'live-turn', n, text, recent: Array.isArray(input.recent) ? input.recent.length : 0, targetLang: lang });
+
+    if (initSpec === 'per-turn' || (n === 1 && initSpec === 'once')) out(JSON.stringify(initBase));
+    else if (n === 1 && initSpec === 'bad-second') out(JSON.stringify(initBase));
+    else if (n === 2 && initSpec === 'bad-second') out(JSON.stringify({ ...initBase, tools: ['Read'] }));
+    else if (n === 1 && initSpec.startsWith('{')) out(JSON.stringify({ ...initBase, ...JSON.parse(initSpec) }));
+
+    if (text.includes('QZHANG')) {
+      const grand = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${MAX_LIFE_MS})`], { stdio: 'ignore', windowsHide: true });
+      if (env.FAKE_CLAUDE_PIDFILE) fs.writeFileSync(env.FAKE_CLAUDE_PIDFILE, `${process.pid}\n${grand.pid}\n`);
+      hangForever();
+      return;
+    }
+    if (text.includes('QZCRASH')) { process.stderr.write('fake: crashed\n'); process.exit(1); }
+    if (env.FAKE_CLAUDE_LIVE_HOLD_FILE) await waitForFile(env.FAKE_CLAUDE_LIVE_HOLD_FILE);
+    if (env.FAKE_CLAUDE_DELAY_MS) await sleep(Number(env.FAKE_CLAUDE_DELAY_MS));
+    let result;
+    if (text.includes('QZBADJSON')) result = `${text} 不是 JSON`;
+    else if (text.includes('QZSCHEMA')) result = JSON.stringify({ dst: `譯:${text}`, note: text });
+    else if (text.includes('QZSKIPTL')) result = JSON.stringify({ dst: '', skip: true, reason: 'target-lang' });
+    else if (text.includes('QZSKIP')) result = JSON.stringify({ dst: '', skip: true });
+    else result = JSON.stringify({ dst: `譯:${text}` });
+    out(JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: result }] } }));
+    const tokens = Number(env.FAKE_CLAUDE_LIVE_TOKENS || 10) + Number(env.FAKE_CLAUDE_LIVE_TOKENS_STEP || 0) * (n - 1);
+    out(envelope({ result, num_turns: n, usage: { input_tokens: tokens, output_tokens: 5 } }));
+  }
+  logLaunch({ kind: 'live-eof' });
+  process.exit(0);
 }
 
 main();

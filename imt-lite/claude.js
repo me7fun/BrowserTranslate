@@ -681,9 +681,9 @@ async function runClaudeJsonStream(opts) {
   });
 }
 
-// 圖片翻譯每次呼叫都要驗的 init（啟動時的 checkIsolation 用的是另一種輸入格式，涵蓋不到這條路）。
+// 圖片翻譯與直播字幕（live-claude.js）每次啟動都要驗的 init（啟動時的 checkIsolation 用的是另一種輸入格式，涵蓋不到這兩條路）。
 // 回 null＝合格；否則回不通過的原因（給 log／錯誤訊息；不含任何模型輸出）。順序同 checkIsolation。
-function imageInitProblem(msg) {
+function initProblem(msg) {
   if (!Array.isArray(msg.tools)) return '初始化訊息沒有工具清單';
   if (msg.tools.length > 0) return `子程序拿得到 ${msg.tools.length} 個工具（應為 0）`;
   if (!Array.isArray(msg.mcp_servers)) return '初始化訊息沒有 MCP 伺服器清單';
@@ -725,7 +725,7 @@ async function runClaudeImageJson(opts) {
           try { msg = JSON.parse(line); } catch { return undefined; }
           if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return undefined;
           if (msg.type === 'system' && msg.subtype === 'init') {
-            const p = imageInitProblem(msg);
+            const p = initProblem(msg);
             if (p) { initOk = false; problem = p; return { isolation: p }; } // 回非 undefined → spawnOnce 立刻結束子程序
             initOk = true;
             return undefined;
@@ -949,6 +949,8 @@ module.exports = {
   getClaudeVersion,
   ISOLATION_REASON_CODES,
   checkIsolation,
+  initProblem,
+  interpretEnvelope,
   stripFence,
   classifyInvalidJson,
 };

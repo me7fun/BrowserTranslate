@@ -1,0 +1,362 @@
+'use strict';
+// 直播字幕端點（POST /translate/live/start｜chunk｜poll｜stop）的 HTTP 測試：
+// Whisper 用假 worker（test/fixtures/fake-whisper.js），claude 用假替身的常駐模式（test/fixtures/fake-claude.js）；
+// 不呼叫真的 python、Whisper 或 claude。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const crypto = require('node:crypto');
+
+const { createServer } = require('../server');
+const { defaultConfig, deepMerge } = require('../config');
+const { WARMUP_TEXT } = require('../live-claude');
+
+const FAKE_CLAUDE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE_WHISPER = path.join(__dirname, 'fixtures', 'fake-whisper.js');
+const PATHS = ['/translate/live/start', '/translate/live/chunk', '/translate/live/poll', '/translate/live/stop'];
+
+let root;
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-live-http-')); });
+test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(cond, label, timeoutMs = 15000) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    if (await cond()) return;
+    if (Date.now() > end) throw new Error(`等待逾時：${label}`);
+    await sleep(20);
+  }
+}
+
+function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } = {}) {
+  const hdrs = { Host: `127.0.0.1:${port}`, ...headers };
+  let payload = null;
+  if (body !== undefined) {
+    payload = Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+    if (!Object.keys(hdrs).some((k) => k.toLowerCase() === 'content-type')) hdrs['Content-Type'] = 'application/json';
+    hdrs['Content-Length'] = payload.length;
+  }
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: p, headers: hdrs, agent: false });
+    req.on('response', (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let json;
+        try { json = JSON.parse(text); } catch { json = undefined; }
+        resolve({ status: res.statusCode, headers: res.headers, text, json });
+      });
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function fastKill(child) {
+  if (child.exitCode === null && child.signalCode === null) {
+    const closed = new Promise((r) => child.once('close', r));
+    try { child.kill(); } catch { /* ignore */ }
+    await Promise.race([closed, sleep(3000)]);
+  }
+  return { clean: true };
+}
+
+const SPEECH = (label, ms = 500) => {
+  const b = Buffer.alloc(ms * 32, 1);
+  b.write(`QZTEXT:${label}|`, 0, 'utf8');
+  return b.toString('base64');
+};
+const SILENCE = (ms = 500) => Buffer.alloc(ms * 32).toString('base64');
+
+const bodiesSeen = [];
+async function startServer(t, { env = {}, settings = {}, fakeWorker = true, liveLimits = {} } = {}) {
+  const dir = fs.mkdtempSync(path.join(root, 'srv-'));
+  const configPath = path.join(dir, 'config.json');
+  const token = `QZTOKEN${crypto.randomBytes(24).toString('hex')}`;
+  const cfg = deepMerge(defaultConfig(), { token, claude: { command: process.execPath, argsPrefix: [FAKE_CLAUDE] }, ...settings });
+  fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+  const scriptPath = path.join(dir, 'translate.user.js');
+  fs.writeFileSync(scriptPath, '// ==UserScript==\n// @version 1.0.0\n// ==/UserScript==\n');
+  const claudeLog = path.join(dir, 'fake-claude.log');
+  const whisperLog = path.join(dir, 'fake-whisper.log');
+  const logs = [];
+  const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
+  const cacheDir = path.join(dir, 'cache');
+  const claudeCwd = path.join(dir, 'cwd');
+  const srv = await createServer({
+    configPath, cacheDir, settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
+    port: 0, log, claudeCwd, killTree: fastKill, // 真的殺樹（列行程）由 live-claude.test.js 測
+
+    childEnv: { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_VERSION: 'fake-1.0.0', FAKE_WHISPER_LOG: whisperLog, ...env },
+    liveWorkerCommand: fakeWorker ? () => ({ command: process.execPath, args: [FAKE_WHISPER], checkExists: true }) : undefined,
+    liveLimits: { whisper: { shutdownGraceMs: 1000, ...(liveLimits.whisper || {}) }, session: liveLimits.session, claude: liveLimits.claude },
+  });
+  t.after(() => srv.close());
+  await srv.isolationReady;
+  const rows = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const s = {
+    srv, port: srv.port, token, logs, configPath, cacheDir, claudeCwd, dir,
+    claudeRows: () => rows(claudeLog),
+    whisperRows: () => rows(whisperLog),
+    req: async (opts) => { const r = await rawRequest(srv.port, opts); bodiesSeen.push(r.text); return r; },
+    auth: (extra = {}) => ({ 'X-Token': token, ...extra }),
+  };
+  s.post = (p, body, headers = s.auth()) => s.req({ method: 'POST', path: p, headers, body });
+  s.start = (body = {}) => s.post('/translate/live/start', body);
+  s.chunk = (sessionId, seq, pcmBase64) => s.post('/translate/live/chunk', { sessionId, seq, sampleRate: 16000, pcmBase64 });
+  s.poll = (sessionId, after = 0, waitMs) => s.post('/translate/live/poll', { sessionId, after, ...(waitMs !== undefined ? { waitMs } : {}) });
+  s.stop = (sessionId) => s.post('/translate/live/stop', { sessionId });
+  s.waitReady = async (sessionId) => {
+    await until(async () => (await s.poll(sessionId)).json.state === 'ready', 'state ready');
+  };
+  return s;
+}
+
+// ---------------------------------------------------------------------------
+
+test('安全：四個端點沒通行碼／錯通行碼／只有同源標頭都 401、Host 不對 403、非 JSON 415、GET 405；不啟動任何行程', async (t) => {
+  const s = await startServer(t);
+  for (const p of PATHS) {
+    const b = p.endsWith('start') ? {} : { sessionId: '0'.repeat(32) };
+    for (const headers of [{}, { 'X-Token': 'wrong' }, { 'Sec-Fetch-Site': 'same-origin', Origin: `http://127.0.0.1:${s.port}` }]) {
+      assert.equal((await s.post(p, b, headers)).status, 401, `${p} ${JSON.stringify(headers)}`);
+    }
+    assert.equal((await s.post(p, b, s.auth({ Host: `evil.com:${s.port}` }))).status, 403);
+    assert.equal((await s.req({ method: 'POST', path: p, headers: s.auth({ 'Content-Type': 'text/plain' }), body: JSON.stringify(b) })).status, 415);
+    assert.equal((await s.req({ path: p, headers: s.auth() })).status, 405);
+  }
+  assert.equal(s.whisperRows().length, 0);
+  assert.equal(s.claudeRows().filter((r) => r.kind === 'live').length, 0);
+});
+
+test('完整流程（ticketMode 關著也能用）：/start 立即回 → 變 ready → /chunk 202 → /poll 領到 { src, dst, lang } → /stop', async (t) => {
+  const s = await startServer(t);
+  const st = await s.start({ targetLang: 'zh-TW' });
+  assert.equal(st.status, 200, st.text);
+  assert.match(st.json.sessionId, /^[0-9a-f]{32}$/);
+  assert.ok(['isolation-check', 'loading', 'ready'].includes(st.json.state), st.json.state);
+  const id = st.json.sessionId;
+  await s.waitReady(id);
+  const launch = s.whisperRows().find((r) => r.kind === 'launch');
+  assert.deepEqual(launch.argv.slice(-4), ['--model', 'large-v3-turbo', '--device', 'auto']);
+  assert.equal(launch.offline, '1');
+
+  const c1 = await s.chunk(id, 0, SPEECH('こんにちは'));
+  assert.equal(c1.status, 202, c1.text);
+  assert.deepEqual([c1.json.accepted, c1.json.state, c1.json.whisperState, c1.json.device], [true, 'ready', 'ready', 'cuda']);
+  await s.chunk(id, 1, SPEECH('世界'));
+  await s.chunk(id, 2, SILENCE());
+  let got;
+  await until(async () => { got = (await s.poll(id, 0)).json; return got.items.length === 1; }, 'item');
+  assert.deepEqual(got.items[0], { id: 1, src: 'こんにちは世界', dst: '譯:こんにちは世界', lang: 'ja', skipped: false, error: null, audioMs: 1000 });
+  assert.equal(got.cursor, 1);
+  assert.deepEqual(Object.keys(got).sort(), ['cursor', 'device', 'droppedMs', 'errorCode', 'items', 'state', 'whisperState']);
+  const lives = s.claudeRows().filter((r) => r.kind === 'live');
+  assert.equal(lives.length, 1);
+  assert.equal(lives[0].thinkingTokens, '0');
+
+  const stop = await s.stop(id);
+  assert.deepEqual([stop.status, stop.json], [200, { ok: true }]);
+  assert.equal((await s.poll(id)).status, 404);
+  assert.equal((await s.stop(id)).status, 200, '冪等');
+  assert.equal(s.srv.history.list().length, 0, '直播字幕不寫翻譯紀錄');
+});
+
+for (const [label, languageLock, wantLangs] of [
+  ['預設不固定語言：每段都不帶 language', undefined, [null, null, null, null, null, null]],
+  ['語言固定開關打開時：前 2 段日文一致後，之後的音訊帶 language=ja', true, [null, null, null, null, 'ja', 'ja']],
+]) test(`2b#3＋#4：/start 自檢通過後就預熱常駐 claude（第一句沿用同一個行程）；${label}`, async (t) => {
+  const s = await startServer(t, languageLock ? { liveLimits: { session: { languageLock } } } : {});
+  const id = (await s.start()).json.sessionId;
+  await s.waitReady(id);
+  await until(() => s.claudeRows().some((r) => r.kind === 'live-turn' && r.text === WARMUP_TEXT), '暖機那一句');
+  assert.equal(s.claudeRows().filter((r) => r.kind === 'live').length, 1, '還沒送音訊就已經開好 claude');
+  let seq = 0;
+  for (const [i, word] of ['こんにちは', '世界', 'ありがとう'].entries()) {
+    await s.chunk(id, seq++, SPEECH(word));
+    await s.chunk(id, seq++, SILENCE());
+    await until(async () => (await s.poll(id)).json.items.length === i + 1, `第 ${i + 1} 句`);
+  }
+  await until(async () => (await s.poll(id)).json.items.length === 3, '3 句');
+  const items = (await s.poll(id)).json.items;
+  assert.deepEqual(items.map((i) => i.dst), ['譯:こんにちは', '譯:世界', '譯:ありがとう']);
+  assert.equal(s.claudeRows().filter((r) => r.kind === 'live').length, 1, '第一句沿用暖機的行程');
+  const audio = s.whisperRows().filter((r) => r.kind === 'audio');
+  assert.deepEqual(audio.map((r) => r.language ?? null), wantLangs);
+});
+
+test('請求驗證：缺內容 400、sampleRate 不對 400、超過 2 秒 413、seq 不遞增 400、不認得的會話 404', async (t) => {
+  const s = await startServer(t);
+  const { sessionId: id } = (await s.start()).json;
+  assert.equal((await s.req({ method: 'POST', path: '/translate/live/chunk', headers: s.auth({ 'Content-Type': 'application/json' }) })).status, 400);
+  assert.equal((await s.post('/translate/live/chunk', { sessionId: id, seq: 0, sampleRate: 48000, pcmBase64: SILENCE() })).status, 400);
+  const big = await s.chunk(id, 0, Buffer.alloc(3 * 32000).toString('base64'));
+  assert.equal(big.status, 413);
+  assert.equal(big.json.error.code, 'PAYLOAD_TOO_LARGE');
+  await s.waitReady(id);
+  assert.equal((await s.chunk(id, 5, SILENCE())).status, 202);
+  assert.equal((await s.chunk(id, 5, SILENCE())).status, 400);
+  const unknown = await s.chunk('f'.repeat(32), 0, SILENCE());
+  assert.deepEqual([unknown.status, unknown.json.error.code], [404, 'SESSION_NOT_FOUND']);
+  assert.equal((await s.post('/translate/live/poll', { sessionId: id, waitMs: 5000 })).status, 400);
+});
+
+test('同時只一個會話：第二個 /start 取代第一個（舊的 409 SESSION_REPLACED）；claude 換新行程', async (t) => {
+  const s = await startServer(t);
+  const a = (await s.start()).json.sessionId;
+  await s.waitReady(a);
+  await s.chunk(a, 0, SPEECH('A'));
+  await s.chunk(a, 1, SILENCE());
+  await until(async () => (await s.poll(a)).json.items.length === 1, 'A 的結果');
+  const b = (await s.start()).json.sessionId;
+  const old = await s.poll(a);
+  assert.deepEqual([old.status, old.json.error.code], [409, 'SESSION_REPLACED']);
+  assert.equal((await s.chunk(a, 2, SILENCE())).status, 409);
+  await s.waitReady(b);
+  await s.chunk(b, 0, SPEECH('B'));
+  await s.chunk(b, 1, SILENCE());
+  await until(async () => (await s.poll(b)).json.items.length === 1, 'B 的結果');
+  const lives = s.claudeRows().filter((r) => r.kind === 'live');
+  assert.equal(lives.length, 2, '換會話時 claude 重開');
+  const turns = s.claudeRows().filter((r) => r.kind === 'live-turn' && r.text !== WARMUP_TEXT);
+  assert.deepEqual(turns.map((r) => [r.text, r.recent]), [['A', 0], ['B', 0]], '新會話不帶前一個頻道的語境');
+});
+
+test('停止與辨識同時：Whisper 轉文字中按停止 → 晚到的結果丟棄、claude 一句都沒收到', async (t) => {
+  const hold = path.join(root, `hold-${Date.now()}`);
+  const s = await startServer(t, { env: { FAKE_WHISPER_HOLD_FILE: hold } });
+  const id = (await s.start()).json.sessionId;
+  await s.waitReady(id);
+  await s.chunk(id, 0, SPEECH('QZLATE'));
+  await s.chunk(id, 1, SILENCE());
+  await until(() => s.whisperRows().some((r) => r.kind === 'transcribe'), 'worker 開始轉');
+  assert.equal((await s.stop(id)).status, 200);
+  fs.writeFileSync(hold, '');
+  await until(() => s.logs.some((l) => l.includes('event=whisper-result-stale')), '結果被丟棄');
+  await sleep(100);
+  assert.equal(s.claudeRows().filter((r) => r.kind === 'live-turn' && r.text !== WARMUP_TEXT).length, 0);
+  assert.ok(s.whisperRows().some((r) => r.kind === 'reset'), 'worker 收到 reset');
+});
+
+test('停用：PUT live.enabled=false 立刻作廢會話並關掉 worker；之後 start／chunk／poll 403、stop 200', async (t) => {
+  const s = await startServer(t);
+  const id = (await s.start()).json.sessionId;
+  await s.waitReady(id);
+  const put = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { enabled: false } } });
+  assert.equal(put.status, 200, put.text);
+  await until(() => s.srv.children.size === 0 || [...s.srv.children].every((c) => c.exitCode !== null), 'worker 關掉');
+  for (const [p, b] of [['/translate/live/start', {}], ['/translate/live/chunk', { sessionId: id, seq: 9, sampleRate: 16000, pcmBase64: SILENCE() }], ['/translate/live/poll', { sessionId: id }]]) {
+    const r = await s.post(p, b);
+    assert.deepEqual([r.status, r.json.error.code], [403, 'FEATURE_DISABLED'], p);
+  }
+  assert.equal((await s.stop(id)).status, 200);
+  const st = await s.req({ path: '/api/status', headers: s.auth() });
+  assert.equal(st.json.live.enabled, false);
+  assert.equal(st.json.live.activeSessions, 0);
+  assert.equal(st.json.live.whisperState, 'stopped');
+});
+
+test('pythonPath 不能經 API 改：GET 看不到；PUT／PATCH 一律 400、記憶體與檔案都不變；/api/status 唯讀顯示', async (t) => {
+  const s = await startServer(t, { settings: { live: { pythonPath: 'D:\\QZVENV\\python.exe' } } });
+  const g = await s.req({ path: '/api/settings', headers: s.auth() });
+  assert.equal(g.json.settings.live.pythonPath, undefined);
+  const before = fs.readFileSync(s.configPath, 'utf8');
+  for (const body of [{ live: { pythonPath: 'C:\\evil.exe' } }, { live: { pythonPath: 'C:\\evil.exe', displayLines: 2 } }]) {
+    const r = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body });
+    assert.equal(r.status, 400, r.text);
+    assert.equal(r.json.error.code, 'INVALID_SETTINGS');
+    assert.ok(r.json.error.details.some((d) => d.path === 'live.pythonPath'));
+  }
+  const q = await s.req({ method: 'PATCH', path: '/api/settings/quick', headers: s.auth(), body: { live: { pythonPath: 'C:\\evil.exe' } } });
+  assert.equal(q.status, 400);
+  assert.equal(fs.readFileSync(s.configPath, 'utf8'), before);
+  assert.equal(s.srv.store.get().live.pythonPath, 'D:\\QZVENV\\python.exe');
+  const ok = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { displayLines: 2, whisperModel: 'small' } } });
+  assert.equal(ok.status, 200);
+  assert.equal(s.srv.store.get().live.pythonPath, 'D:\\QZVENV\\python.exe');
+  assert.equal(JSON.parse(fs.readFileSync(s.configPath, 'utf8')).live.pythonPath, 'D:\\QZVENV\\python.exe');
+  const bad = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { whisperModel: 'tiny' } } });
+  assert.equal(bad.status, 400, 'whisperModel 只收白名單');
+  const st = await s.req({ path: '/api/status', headers: s.auth() });
+  assert.deepEqual([st.json.live.pythonPath, st.json.live.pythonFound], ['D:\\QZVENV\\python.exe', false]);
+});
+
+test('找不到直譯器：/start 回 state error WHISPER_PYTHON_NOT_FOUND，不啟動任何行程', async (t) => {
+  const s = await startServer(t, { fakeWorker: false, settings: { live: { pythonPath: path.join(root, 'no-such', 'python.exe') } } });
+  const r = await s.start();
+  assert.equal(r.status, 200);
+  const id = r.json.sessionId;
+  let p;
+  await until(async () => { p = (await s.poll(id)).json; return p.state === 'error'; }, 'error');
+  assert.equal(p.errorCode, 'WHISPER_PYTHON_NOT_FOUND');
+  const c = await s.chunk(id, 0, SILENCE());
+  assert.deepEqual([c.status, c.json.accepted], [202, false]);
+  assert.equal(s.srv.liveService.status().whisperState, 'error');
+});
+
+test('缺模型：worker 回 fatal → state error WHISPER_MODEL_MISSING（三種錯誤碼分開回報）', async (t) => {
+  const s = await startServer(t, { env: { FAKE_WHISPER_MODE: 'fatal-model' } });
+  const id = (await s.start()).json.sessionId;
+  let p;
+  await until(async () => { p = (await s.poll(id)).json; return p.state === 'error'; }, 'error');
+  assert.equal(p.errorCode, 'WHISPER_MODEL_MISSING');
+});
+
+test('隱私：log 與所有回應不含原文、譯文、PCM、sessionId、通行碼；快取與工作資料夾沒有新檔案', async (t) => {
+  const s = await startServer(t);
+  const id = (await s.start()).json.sessionId;
+  await s.waitReady(id);
+  const pcm = SPEECH('QZSECRETSRC');
+  await s.chunk(id, 0, pcm);
+  await s.chunk(id, 1, SILENCE());
+  await until(async () => (await s.poll(id)).json.items.length === 1, 'item');
+  const err = await s.chunk(id, 1, pcm);
+  assert.equal(err.status, 400);
+  await s.stop(id);
+  const all = s.logs.join('\n');
+  for (const secret of ['QZSECRETSRC', '譯:', pcm.slice(0, 40), id, s.token]) {
+    assert.ok(!all.includes(secret), `log 不可含 ${secret.slice(0, 12)}`);
+  }
+  assert.ok(!err.text.includes('QZSECRETSRC') && !err.text.includes(id));
+  assert.ok(s.logs.some((l) => /event=sentence result=ok .*whisperMs=\d+ claudeMs=\d+/.test(l)), '有毫秒數統計');
+  const list = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { recursive: true }) : []);
+  assert.deepEqual(list(s.cacheDir), []);
+  assert.deepEqual(list(s.claudeCwd), []);
+});
+
+test('/api/status 有 live 摘要；server.close() 叫醒等待中的 /poll 並清光子行程', async (t) => {
+  const s = await startServer(t);
+  const id = (await s.start()).json.sessionId;
+  await s.waitReady(id);
+  await s.chunk(id, 0, SPEECH('A'));
+  await s.chunk(id, 1, SILENCE());
+  await until(async () => (await s.poll(id)).json.items.length === 1, 'item');
+  const st = await s.req({ path: '/api/status', headers: s.auth() });
+  assert.deepEqual(Object.keys(st.json.live).sort(), ['activeSessions', 'claude', 'device', 'enabled', 'errorCode', 'loadMs', 'model', 'pythonFound', 'pythonPath', 'restarts', 'whisperState']);
+  assert.deepEqual([st.json.live.whisperState, st.json.live.activeSessions, st.json.live.device], ['ready', 1, 'cuda']);
+  assert.equal(st.json.live.claude.alive, true);
+  const waiting = s.poll(id, 1, 1500).catch((e) => ({ status: 'closed', e }));
+  await sleep(50);
+  const t0 = Date.now();
+  await s.srv.close();
+  const w = await waiting;
+  assert.ok(w.status === 503 || w.status === 'closed', String(w.status));
+  assert.ok(Date.now() - t0 < 5000);
+  assert.equal(s.srv.children.size, 0);
+  assert.ok(s.claudeRows().some((r) => r.kind === 'live'));
+});
+
+test('收尾：所有回應都不含通行碼', () => {
+  // 各測試的 token 都以 QZTOKEN 開頭；回應裡不該出現（GET /api/settings 例外：設定頁本來就看得到通行碼）
+  for (const text of bodiesSeen) {
+    if (text.includes('"settings"')) continue;
+    assert.ok(!text.includes('QZTOKEN'), text.slice(0, 80));
+  }
+});

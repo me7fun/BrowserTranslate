@@ -714,7 +714,7 @@ test('懸浮球：側欄項目在「基礎功能」群組、基本設定下方�
   assert.match(page, /\shidden[\s>]/);
   assert.equal(attrOf(page, 'data-page'), 'floating-ball');
   const ALL_PAGES = run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES');
-  assert.deepEqual([...ALL_PAGES].sort(), ['floating-ball', 'general', 'image', 'input', 'models', 'selection', 'server', 'subtitles', 'write']);
+  assert.deepEqual([...ALL_PAGES].sort(), ['floating-ball', 'general', 'image', 'input', 'live', 'models', 'selection', 'server', 'subtitles', 'write']);
   // route() 與 load() 藏／顯分頁時要涵蓋懸浮球分頁
   assert.match(extractFn('route'), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = p !== page; \}\);/);
   assert.match(loadSrc(), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = true; \}\);/);
@@ -1008,6 +1008,7 @@ test('存檔事件：PUT /api/settings 成功後對 document 發 imt-lite:settin
       renderAll: () => {}, renderWebpage: () => finish(),
       renderWrite() {}, // 寫作輔助分頁另有測試（見檔尾）
       renderImage() {}, // 圖片翻譯分頁另有測試（見檔尾）
+      renderLive() {}, // 直播字幕分頁另有測試（見檔尾）
     };
     run({ fns: ['save'], env }, 'save')('prefs', patch, (ok) => afterCalls.push(ok));
     await finished;
@@ -2547,7 +2548,7 @@ test('總是自動翻譯的網站：save() 會等「執行當下才組的部分�
       },
       document: { dispatchEvent: (e) => { events.push(e); return true; } },
       CustomEvent: class { constructor(type) { this.type = type; } },
-      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {}, renderImage() {},
+      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {}, renderImage() {}, renderLive() {},
     };
     run({ fns: ['save'], env }, 'save')('wp-sites', patchFn, (ok) => calls.after.push(ok));
     await finished;
@@ -2646,7 +2647,7 @@ test('save()：「執行當下才組的部分更新」回傳 false ＝ 它自己
       hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
       api: async (method) => { if (method === 'PUT') calls.put++; return { settings: { general: {} }, meta: {} }; },
       document: { dispatchEvent() { return true; } }, CustomEvent: class {},
-      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {}, renderImage() {},
+      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {}, renderImage() {}, renderLive() {},
     };
     run({ fns: ['save'], env }, 'save')('wp-sites', patchFn, (ok) => calls.after.push(ok));
     await finished;
@@ -2976,4 +2977,241 @@ test('自動更新提示：三語都有新鍵、佔位符一致；寫明門檻�
     }
     assert.deepEqual(placeholders(d['us.autoUpdate']), ['{current}', '{latest}'], `${lang} us.autoUpdate`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// 直播字幕（settings.live；舊伺服器沒有這區時整個藏起來）。模型與逾時沿用 models.live、timeouts.live。
+// 修訂 5：pythonPath 設定頁不能改（只從 /api/status 的 live.pythonPath／pythonFound 唯讀顯示）；whisperModel 只收白名單（下拉）。
+// ---------------------------------------------------------------------------
+
+const LIVE_FNS = ['liveAvailable', 'lv'];
+const LIVE_SAMPLE = { enabled: false, whisperModel: 'medium', displayLines: 2, bilingual: false, shortcut: 'Alt+Shift+L' };
+const livePublic = (live = LIVE_SAMPLE) => config.toPublicSettings({ ...config.defaultConfig(), live: { ...live, pythonPath: 'C:/secret/python.exe' } });
+const LIVE_UI_KEYS = ['nav.live', 'us.liveGateOld', 'us.liveGateNone', 'us.liveGateAuto', 'live.title', 'live.desc', 'live.enabledTitle', 'live.enabledDesc',
+  'live.modelTitle', 'live.modelDesc', 'live.whisperTitle', 'live.whisperDesc', 'live.linesTitle', 'live.linesDesc', 'live.bilingualTitle', 'live.bilingualDesc',
+  'live.shortcutTitle', 'live.shortcutDesc', 'live.shortcutOff', 'live.pythonTitle', 'live.pythonDesc', 'live.pythonFound', 'live.pythonMissing', 'live.pythonUnknown',
+  'live.howTitle', 'live.howDesc'];
+const LIVE_TABLES = ['LIVE_SWITCHES', 'LIVE_NUMBER_FIELDS', 'LIVE_SHORTCUT_OPTIONS', 'LIVE_WHISPER_MODELS'];
+
+test('直播字幕：字典三語都有新鍵；設定頁看得到的 live.* 每個都有 field.* 與 detail.*（清單取自 config.js）；錯誤代碼 WHISPER_*／SESSION_* 都有說明', () => {
+  for (const k of LIVE_UI_KEYS) for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+  const paths = leafPaths(livePublic().live, 'live');
+  assert.deepEqual(paths.sort(), ['live.bilingual', 'live.displayLines', 'live.enabled', 'live.shortcut', 'live.whisperModel'], 'pythonPath 不在設定頁看得到的設定裡');
+  for (const p of [...paths, 'models.live', 'timeouts.live']) {
+    assert.ok(KEYS.includes(`field.${p}`), `缺 field.${p}`);
+    assert.ok(KEYS.includes(`detail.${p}`), `缺 detail.${p}`);
+  }
+  assert.ok(KEYS.includes('field.live'));
+  for (const code of ['WHISPER_PYTHON_NOT_FOUND', 'WHISPER_DEPS_MISSING', 'WHISPER_MODEL_MISSING', 'WHISPER_LOAD_FAILED', 'WHISPER_UNAVAILABLE', 'WHISPER_CRASHED',
+    'WHISPER_TIMEOUT', 'WHISPER_TRANSCRIBE_ERROR', 'SESSION_REPLACED', 'SESSION_NOT_FOUND']) {
+    for (const lang of LANGS) assert.ok(typeof I18N[lang][`err.${code}`] === 'string' && I18N[lang][`err.${code}`].trim(), `${lang} 缺 err.${code}`);
+  }
+  const env = { I18N, uiLang: 'zh-TW', hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
+  const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
+  assert.equal(formatDetail({ path: 'live.displayLines', message: 'x' }), `${I18N['zh-TW']['field.live.displayLines']}：必須是 1 到 4 之間的整數`);
+});
+
+test('直播字幕：分頁開頭寫明隱私（語音只在本機轉文字、不錄音不存檔、文字交給 Claude、只支援 Twitch 直播頁、要手動開啟）；Python 路徑只能手動改 config.json；模型說明不再寫即時語音還沒上線', () => {
+  const want = {
+    'zh-TW': [/只在這台電腦/, /不錄音、不存檔/, /Claude/, /Twitch 直播頁/, /手動開啟/],
+    en: [/only on this computer/, /not recorded or saved/, /Claude/, /Twitch live/, /turn it on yourself/],
+    ja: [/このパソコンの中だけ/, /録音も保存もしません/, /Claude/, /Twitch の配信ページ/, /手動でオン/],
+  };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    for (const re of want[lang]) assert.match(d['live.desc'], re, `${lang} live.desc`);
+    assert.ok(d['live.pythonDesc'].includes('config.json') && d['live.pythonDesc'].includes('live.pythonPath'), `${lang} live.pythonDesc`);
+    assert.doesNotMatch(d['models.sceneDesc'], /即時語音|Live voice|リアルタイム音声|直播|Live captions|ライブ字幕/, `${lang} 模型說明不再寫即時語音還沒上線`);
+    for (const k of ['us.liveGateOld', 'us.liveGateNone', 'us.liveGateAuto']) assert.match(d[k], /0\.11\.0/, `${lang} ${k}`);
+    assert.deepEqual(placeholders(d['us.liveGateOld']), ['{version}']);
+    assert.deepEqual(placeholders(d['us.liveGateNone']), []);
+    assert.deepEqual(placeholders(d['us.liveGateAuto']), ['{latest}', '{version}']);
+    for (const k of LIVE_UI_KEYS.filter((x) => x !== 'live.pythonDesc')) assert.doesNotMatch(d[k], /token|MAX_THINKING|shadow|base64|AudioContext|ScriptProcessor|Silero|pythonPath/i, `${lang} ${k} 不寫技術名詞`);
+  }
+});
+
+test('直播字幕：側欄項目在「服務與功能」群組、圖片翻譯之後、模型之前；預設隱藏；ALL_PAGES 多了 live；卡片元素順序；沒有 Python 路徑輸入框', () => {
+  const nav = markupTag('nav-live');
+  assert.equal(attrOf(nav, 'href'), '#live');
+  assert.equal(attrOf(nav, 'data-page'), 'live');
+  assert.match(nav, /\shidden[\s>]/);
+  const group = markup.match(/<div class="imt-nav-group">(?:(?!<div class="imt-nav-group">)[\s\S])*?data-i18n="nav\.groupServices"[\s\S]*?<\/div>/);
+  const iImg = group[0].indexOf('id="nav-image"');
+  const iLive = group[0].indexOf('id="nav-live"');
+  const iModels = group[0].indexOf('href="#models"');
+  assert.ok(iImg >= 0 && iLive > iImg && iModels > iLive, '圖片翻譯 → 直播字幕 → 模型');
+  assert.match(group[0], /id="nav-live" hidden><svg[^>]*><use href="#i-mic"\/>/, '沿用 #i-mic 圖示');
+  const page = markupTag('page-live');
+  assert.match(page, /\shidden[\s>]/);
+  assert.equal(attrOf(page, 'data-page'), 'live');
+  assert.ok(run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES').includes('live'));
+  const card = HTML.slice(HTML.indexOf('id="h-live"'), HTML.indexOf('id="st-live"'));
+  const order = ['live-us-gate', 'sw-live-enabled', 'slot-live-model', 'slot-live-whisper', 'in-live-lines', 'sw-live-bilingual', 'slot-live-shortcut',
+    'row-live-python', 'live-python-path', 'live-python-state', 'row-live-how'].map((id) => card.indexOf(`id="${id}"`));
+  assert.ok(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1])), JSON.stringify(order));
+  assert.doesNotMatch(card, /<input[^>]*type="text"/, '修訂 5：沒有可輸入的 Python 路徑或模型名');
+  assert.doesNotMatch(HTML, /in-live-python|in-live-whisper-model/);
+  const tag = markupTag('live-us-gate');
+  assert.match(tag, /\sclass="imt-banner"/);
+  assert.match(tag, /\shidden[\s>]/);
+  const lines = markupTag('in-live-lines');
+  assert.equal(attrOf(lines, 'min'), '1');
+  assert.equal(attrOf(lines, 'max'), '4');
+  assert.equal(attrOf(lines, 'aria-labelledby'), 'lbl-live-lines');
+});
+
+test('直播字幕：舊伺服器（沒有 settings.live）時 #live 落在基本設定；新伺服器時可以進入', () => {
+  const { resolvePage, liveAvailable } = run(
+    { vars: ['PAGES'], fns: ['subtitlesAvailable', ...NEW_FNS, ...SEL_FNS, ...INP_FNS, ...WRT_FNS, ...IMG_FNS, ...LIVE_FNS, 'resolvePage'] },
+    '{ resolvePage, liveAvailable }',
+  );
+  for (const s of [null, undefined, { general: {} }, { live: null }, { live: [] }, { live: 'yes' }, imgPublic()]) {
+    if (s && s.live && typeof s.live === 'object' && !Array.isArray(s.live)) continue;
+    assert.equal(liveAvailable(s), false, JSON.stringify(s));
+    assert.equal(resolvePage('#live', s), 'general', JSON.stringify(s));
+  }
+  const old = { ...imgPublic() };
+  delete old.live;
+  assert.equal(resolvePage('#live', old), 'general');
+  assert.equal(resolvePage('#image', old), 'image');
+  assert.equal(liveAvailable(livePublic()), true);
+  assert.equal(resolvePage('#live', livePublic()), 'live');
+});
+
+test('直播字幕：開關、行數、快捷鍵、Whisper 模型、翻譯模型送出的部分更新都過得了伺服器驗證；超出範圍被拒；pythonPath 任何寫法都被拒、也沒有欄位會送出它', () => {
+  const T = run({ fns: LIVE_FNS, vars: LIVE_TABLES, env: { tk: tkId } }, `{ ${LIVE_TABLES.join(', ')} }`);
+  const cfg = livePublic();
+  const want = { 'sw-live-enabled': 'enabled', 'sw-live-bilingual': 'bilingual' };
+  assert.deepEqual(T.LIVE_SWITCHES.map((f) => f.id).sort(), Object.keys(want).sort());
+  for (const f of T.LIVE_SWITCHES) {
+    assert.deepEqual(f.patch(true), { live: { [want[f.id]]: true } });
+    assert.ok(serverAccepts(f.patch(true)) && serverAccepts(f.patch(false)), f.id);
+    assert.equal(f.get(cfg), LIVE_SAMPLE[want[f.id]]);
+    assert.equal(f.get({ general: {} }), undefined);
+    assert.equal(f.section, 'live');
+    assert.equal(attrOf(markupTag(f.id), 'role'), 'switch');
+  }
+  const [n] = T.LIVE_NUMBER_FIELDS;
+  assert.equal(n.id, 'in-live-lines');
+  assert.deepEqual(n.patch(2), { live: { displayLines: 2 } });
+  assert.ok(serverAccepts(n.patch(n.min)) && serverAccepts(n.patch(n.max)));
+  assert.ok(!serverAccepts(n.patch(n.min - 1)) && !serverAccepts(n.patch(n.max + 1)));
+  assert.equal(n.get(cfg), 2);
+  assert.deepEqual(T.LIVE_SHORTCUT_OPTIONS.map((o) => o.value), [...config.LIVE_SHORTCUTS]);
+  assert.deepEqual([...T.LIVE_WHISPER_MODELS], [...config.WHISPER_MODELS]);
+  for (const v of config.LIVE_SHORTCUTS) assert.ok(serverAccepts({ live: { shortcut: v } }), v);
+  for (const v of config.WHISPER_MODELS) assert.ok(serverAccepts({ live: { whisperModel: v } }), v);
+  assert.ok(!serverAccepts({ live: { whisperModel: 'tiny' } }));
+  assert.ok(serverAccepts({ models: { live: 'sonnet' } }));
+  // 修訂 5：pythonPath 不能經設定頁改
+  for (const p of ['', 'C:/x/python.exe', 'x']) assert.ok(!serverAccepts({ live: { pythonPath: p } }), p);
+  const sent = [...T.LIVE_SWITCHES.flatMap((f) => [f.patch(true), f.patch(false)]), n.patch(3)];
+  for (const p of sent) assert.ok(!JSON.stringify(p).includes('pythonPath'));
+  // 三個下拉與存檔
+  for (const [fn, patch] of [['ddLiveModel', /save\('live', \{ models: \{ live: v \} \}\)/], ['ddLiveWhisper', /save\('live', \{ live: \{ whisperModel: v \} \}\)/], ['ddLiveShortcut', /save\('live', \{ live: \{ shortcut: v \} \}\)/]]) {
+    const at = mainCode.indexOf(`var ${fn} = createDropdown(`);
+    assert.ok(at > 0, fn);
+    assert.match(mainCode.slice(at, at + 260), patch, fn);
+  }
+  assert.ok(markup.includes('id="st-live"'));
+  assert.match(mainCode, /LIVE_SWITCHES\.forEach\(bindSwitch\);/);
+  assert.match(mainCode, /LIVE_NUMBER_FIELDS\.forEach\(bindNumber\);/);
+});
+
+test('直播字幕：renderLive() 依伺服器有沒有 settings.live 藏／顯側欄與分頁，新伺服器時畫上目前的值（翻譯模型和「模型」分頁同一份 models.live）；存檔後與初次載入都會呼叫', () => {
+  function scenario(settings, page) {
+    const nodes = { 'nav-live': { hidden: true }, 'page-live': { hidden: false } };
+    const switches = {};
+    const numbers = {};
+    const values = {};
+    const calls = { route: 0 };
+    const dd = (name) => ({ setValue: (v) => { values[name] = v; } });
+    const env = {
+      tk: tkId, state: { settings, page }, $: (id) => nodes[id] || { id },
+      setSwitch: (b, on) => { switches[b.id] = on; }, syncNumber: (input, v) => { numbers[input.id] = v; },
+      route: () => { calls.route++; }, mdl: (s) => (s && s.models) || {},
+      ddLiveModel: dd('model'), ddLiveWhisper: dd('whisper'), ddLiveShortcut: dd('shortcut'),
+    };
+    run({ fns: [...LIVE_FNS, 'renderLive'], vars: ['LIVE_SWITCHES', 'LIVE_NUMBER_FIELDS'], env }, 'renderLive()');
+    return { nodes, switches, numbers, values, calls };
+  }
+  const old = { ...imgPublic() };
+  delete old.live;
+  let r = scenario(old, 'live');
+  assert.equal(r.nodes['nav-live'].hidden, true);
+  assert.equal(r.nodes['page-live'].hidden, true);
+  assert.equal(r.calls.route, 1);
+  assert.deepEqual(r.switches, {}, '舊伺服器不碰欄位');
+  const s = livePublic();
+  s.models.live = 'sonnet';
+  r = scenario(s, 'general');
+  assert.equal(r.nodes['nav-live'].hidden, false);
+  assert.equal(r.calls.route, 0);
+  assert.deepEqual(r.switches, { 'sw-live-enabled': false, 'sw-live-bilingual': false });
+  assert.deepEqual(r.numbers, { 'in-live-lines': 2 });
+  assert.deepEqual(r.values, { model: 'sonnet', whisper: 'medium', shortcut: 'Alt+Shift+L' });
+  r = scenario(config.toPublicSettings(config.defaultConfig()), 'live');
+  assert.deepEqual(r.switches, { 'sw-live-enabled': true, 'sw-live-bilingual': true }, '預設：開啟、雙語');
+  assert.deepEqual(r.values, { model: 'haiku', whisper: 'large-v3-turbo', shortcut: 'Alt+L' });
+  assert.match(extractFn('save'), /renderAll\(\); renderWebpage\(\); renderWrite\(\); renderImage\(\); renderLive\(\);/);
+  assert.match(loadSrc(), /renderImage\(\);[^\n]*\n\s*renderLive\(\);/);
+  assert.match(extractFn('applyUiLang'), /renderLiveOptions\(\);/);
+});
+
+test('直播字幕：Python 環境一列唯讀顯示 /api/status 的 live.pythonPath 與找不找得到；舊伺服器（沒有 live）顯示 —；Whisper 錯誤代碼照字典說明；進到 #live 時另外讀一次狀態', async () => {
+  function scenario(liveStatus) {
+    const nodes = { 'live-python-path': { textContent: '' }, 'live-python-state': { textContent: '' } };
+    const env = {
+      tk: tkId, state: { liveStatus }, $: (id) => nodes[id], t: (k) => `<${k}>`,
+      formatApiError: (e) => `err:${e.code}`,
+    };
+    run({ fns: ['renderLivePython'], env }, 'renderLivePython()');
+    return [nodes['live-python-path'].textContent, nodes['live-python-state'].textContent];
+  }
+  assert.deepEqual(scenario(null), ['—', '<live.pythonUnknown>']);
+  assert.deepEqual(scenario({ pythonPath: 'C:\\Users\\x\\python.exe', pythonFound: true, errorCode: null }), ['C:\\Users\\x\\python.exe', '<live.pythonFound>']);
+  assert.deepEqual(scenario({ pythonPath: 'C:\\p.exe', pythonFound: false, errorCode: 'WHISPER_PYTHON_NOT_FOUND' }), ['C:\\p.exe', '<live.pythonMissing><iso.sep>err:WHISPER_PYTHON_NOT_FOUND']);
+  // 讀狀態：成功存 st.live、舊伺服器（沒有 live）或失敗存 null，之後都重畫
+  async function refresh(apiImpl) {
+    const state = { liveStatus: 'x' };
+    let drawn = 0;
+    const env = { state, api: apiImpl, renderLivePython: () => { drawn++; } };
+    const fn = new Function(...Object.keys(env), `${liveRefreshSrc()}\nreturn refreshLiveStatus;`)(...Object.values(env));
+    await fn();
+    return { status: state.liveStatus, drawn };
+  }
+  assert.deepEqual(await refresh(async (m, p) => { assert.equal(m, 'GET'); assert.equal(p, '/api/status'); return { live: { pythonFound: true } }; }), { status: { pythonFound: true }, drawn: 1 });
+  assert.deepEqual(await refresh(async () => ({ ok: true })), { status: null, drawn: 1 });
+  assert.deepEqual(await refresh(async () => { throw new Error('x'); }), { status: null, drawn: 1 });
+  assert.match(extractFn('route'), /if \(state\.loaded && changed && page === 'live'\) refreshLiveStatus\(\);/);
+});
+
+function liveRefreshSrc() {
+  const a = mainCode.indexOf('\n  async function refreshLiveStatus(');
+  assert.ok(a >= 0, '找不到 refreshLiveStatus()');
+  const b = mainCode.indexOf('\n  }\n', a + 1);
+  return mainCode.slice(a + 1, b + 4);
+}
+
+test('直播字幕的版本提示：< 0.11.0 顯示太舊、偵測不到顯示沒裝、>= 0.11.0 隱藏；會自動更新時改柔性提示；跟著 renderUserscript() 重畫；腳本本身就是 0.11.0 以上', () => {
+  function scenario(attr, served, auto) {
+    const nodes = { 'live-us-gate': { hidden: true }, 'live-us-gate-text': { textContent: '' } };
+    const attrs = { 'data-imt-userscript': attr, 'data-imt-loader': 'none' };
+    const env = {
+      tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), $: (id) => nodes[id],
+      state: { meta: { userscriptVersion: served }, settings: { userscriptAutoUpdate: auto === true } },
+      document: { documentElement: { getAttribute: (x) => (attrs[x] === undefined ? null : attrs[x]) } },
+    };
+    run({ fns: ['validScriptVersion', 'compareVersions', 'scriptGateNotice', 'renderLiveGate'], env }, 'renderLiveGate()');
+    return nodes['live-us-gate'].hidden ? null : nodes['live-us-gate-text'].textContent;
+  }
+  for (const old of ['0.10.2', '0_10_2', '0.9.0']) assert.equal(scenario(old, '0.10.2'), `us.liveGateOld|${JSON.stringify({ version: old.replace(/_/g, '.') })}`, old);
+  for (const ok of ['0.11.0', '0_11_0', '0.11.3', '1.0.0']) assert.equal(scenario(ok, '0.11.0'), null, ok);
+  for (const none of ['', 'abc', null]) assert.equal(scenario(none, '0.11.0'), 'us.liveGateNone');
+  assert.equal(scenario('0.10.2', '0.11.0', true), `us.liveGateAuto|${JSON.stringify({ latest: '0.11.0', version: '0.10.2' })}`);
+  assert.equal(scenario('0.10.2', '0.11.0', false), `us.liveGateOld|${JSON.stringify({ version: '0.10.2' })}`);
+  assert.match(extractFn('renderUserscript'), /renderImageGate\(\);\s*renderLiveGate\(\);/);
+  assert.equal(scenario(usInput.VERSION, usInput.VERSION), null);
+  const pageHtml = HTML.slice(HTML.indexOf('id="page-live"'));
+  assert.ok(pageHtml.indexOf('id="live-us-gate"') < pageHtml.indexOf('class="imt-card"'));
 });

@@ -1648,3 +1648,71 @@ test('image：sanitizePatch 放行已知欄位、拒絕未知欄位（例如網�
   }
   assert.deepEqual(fs.readFileSync(p), beforeDisk);
 });
+
+// ---------------------------------------------------------------------------
+// 直播字幕（live 區塊）
+// ---------------------------------------------------------------------------
+
+test('live：預設值、白名單常數；缺欄位時 loadOrCreateConfig 補預設', async () => {
+  const { LIVE_SHORTCUTS, WHISPER_MODELS } = require('../config');
+  assert.deepEqual(defaultConfig().live, { enabled: true, pythonPath: '', whisperModel: 'large-v3-turbo', displayLines: 3, bilingual: true, shortcut: 'Alt+L' });
+  assert.deepEqual([...LIVE_SHORTCUTS], ['Alt+L', 'Alt+Shift+L', 'off']);
+  assert.deepEqual([...WHISPER_MODELS], ['large-v3-turbo', 'large-v3', 'medium', 'small']);
+  assert.equal(defaultConfig().models.live, 'haiku');
+  assert.equal(defaultConfig().timeouts.live, 60);
+  const p = freshPath('live-missing');
+  const old = defaultConfig();
+  old.token = 'x'.repeat(64);
+  delete old.live;
+  fs.writeFileSync(p, JSON.stringify(old));
+  const { config } = await loadOrCreateConfig(p);
+  assert.deepEqual(config.live, defaultConfig().live);
+});
+
+test('live：validateSettings 的邊界——displayLines 1–4、whisperModel 白名單、shortcut 列舉、布林、pythonPath 控制字元與長度', () => {
+  const ok = (live) => validateSettings({ ...validBase(), live: { ...defaultConfig().live, ...live } }).errors.map((e) => e.path);
+  assert.deepEqual(ok({}), []);
+  for (const n of [1, 4]) assert.deepEqual(ok({ displayLines: n }), []);
+  for (const n of [0, 5, 2.5, '3']) assert.deepEqual(ok({ displayLines: n }), ['live.displayLines'], String(n));
+  for (const m of ['large-v3-turbo', 'large-v3', 'medium', 'small']) assert.deepEqual(ok({ whisperModel: m }), []);
+  for (const m of ['tiny', '../x', 'large v3', '', 'Systran/faster-whisper-large-v3', 3]) assert.deepEqual(ok({ whisperModel: m }), ['live.whisperModel'], String(m));
+  for (const k of ['Alt+L', 'Alt+Shift+L', 'off']) assert.deepEqual(ok({ shortcut: k }), []);
+  assert.deepEqual(ok({ shortcut: 'Alt+A' }), ['live.shortcut']);
+  assert.deepEqual(ok({ enabled: 'yes' }), ['live.enabled']);
+  assert.deepEqual(ok({ bilingual: 1 }), ['live.bilingual']);
+  assert.deepEqual(ok({ pythonPath: 'C:\\venv\\Scripts\\python.exe' }), []);
+  assert.deepEqual(ok({ pythonPath: 'x'.repeat(512) }), []);
+  for (const v of ['x'.repeat(513), 'a\nb', 'a\rb', 'a\u0000b', null, 3]) assert.deepEqual(ok({ pythonPath: v }), ['live.pythonPath'], JSON.stringify(v));
+  const missing = validBase();
+  delete missing.live;
+  assert.deepEqual(validateSettings(missing).errors.map((e) => e.path), ['live']);
+});
+
+test('live：設定頁看不到 pythonPath（toPublicSettings）；sanitizePatch 放行其他欄位、拒絕 pythonPath', () => {
+  const pub = toPublicSettings(defaultConfig());
+  assert.deepEqual(Object.keys(pub.live).sort(), ['bilingual', 'displayLines', 'enabled', 'shortcut', 'whisperModel']);
+  const body = { models: { live: 'sonnet' }, timeouts: { live: 30 }, live: { enabled: false, whisperModel: 'small', displayLines: 2, bilingual: false, shortcut: 'off' } };
+  assert.deepEqual(sanitizePatch(body), { errors: [], patch: body });
+  assert.deepEqual(sanitizePatch({ live: { pythonPath: 'C:\\evil.exe' } }).errors.map((e) => e.path), ['live.pythonPath']);
+  assert.deepEqual(sanitizePatch({ live: 3 }).errors.map((e) => e.path), ['live']);
+});
+
+test('live：pythonPath 只從 config.json 讀——store.update／mutate 帶了也保留原值；其他欄位照常更新、非法值不落盤', async () => {
+  const p = freshPath('live-python');
+  const c = defaultConfig();
+  c.token = 'x'.repeat(64);
+  c.live.pythonPath = 'D:\\py\\python.exe';
+  fs.writeFileSync(p, JSON.stringify(c));
+  const { config } = await loadOrCreateConfig(p);
+  assert.equal(config.live.pythonPath, 'D:\\py\\python.exe');
+  const store = createConfigStore(p, config);
+  await store.update({ live: { pythonPath: 'C:\\evil.exe', displayLines: 2 } });
+  assert.equal(store.get().live.pythonPath, 'D:\\py\\python.exe');
+  assert.equal(store.get().live.displayLines, 2);
+  await store.mutate(() => ({ live: { pythonPath: 'C:\\evil2.exe' } }));
+  assert.equal(store.get().live.pythonPath, 'D:\\py\\python.exe');
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).live.pythonPath, 'D:\\py\\python.exe');
+  const before = fs.readFileSync(p);
+  await assert.rejects(store.update({ live: { whisperModel: 'tiny' } }), (err) => err.code === 'INVALID_SETTINGS');
+  assert.deepEqual(fs.readFileSync(p), before);
+});

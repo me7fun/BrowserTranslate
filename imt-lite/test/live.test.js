@@ -1,0 +1,545 @@
+'use strict';
+// live.js：直播字幕會話協調層（Whisper 與 claude 都用記憶體裡的替身，專測會話規則與競速）。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+
+const { createLiveService, MAX_CHUNK_BYTES } = require('../live');
+const { defaultConfig, deepMerge } = require('../config');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(cond, label, timeoutMs = 3000) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    if (await cond()) return;
+    if (Date.now() > end) throw new Error(`等待逾時：${label}`);
+    await sleep(5);
+  }
+}
+
+function fakeWhisper(initial = 'ready') {
+  const w = {
+    events: new EventEmitter(),
+    st: { state: initial, device: initial === 'ready' ? 'cuda' : null, errorCode: null, model: 'large-v3-turbo', restarts: 0, loadMs: 1 },
+    sent: [], resets: [], ensure: [], stops: [], closed: false, nextSend: { accepted: true, dropped: false },
+    getStatus: () => ({ ...w.st }),
+    ensureStarted: (o = {}) => { w.ensure.push(o); return w.getStatus(); },
+    sendAudio: (session, seq, pcm, language) => {
+      w.sent.push(language === undefined ? { session, seq, bytes: pcm.length } : { session, seq, bytes: pcm.length, language });
+      return { ...w.nextSend };
+    },
+    reset: (session) => w.resets.push(session),
+    stop: (why) => w.stops.push(why),
+    onConfigChange: (a, b) => a.live.whisperModel !== b.live.whisperModel,
+    close: async () => { w.closed = true; },
+    set(patch) { Object.assign(w.st, patch); w.events.emit('state', w.getStatus()); },
+    result(session, text, extra = {}) { w.events.emit('result', { session, seq: 0, text, language: 'ja', audioMs: 1000, whisperMs: 50, ...extra }); },
+  };
+  return w;
+}
+
+// translate 預設立刻回「譯:原文」；hold() 之後的呼叫卡住，release(i) 放行第 i 筆
+function fakeTranslator() {
+  const tr = {
+    calls: [], resets: [], closed: false, holding: false, pending: [],
+    translate: ({ text, targetLang, isValid }) => {
+      tr.calls.push({ text, targetLang });
+      if (isValid && !isValid()) return Promise.reject(Object.assign(new Error('x'), { code: 'CANCELLED' }));
+      if (text.includes('QZISO')) return Promise.reject(Object.assign(new Error('x'), { code: 'ISOLATION_CHECK_FAILED' }));
+      if (text.includes('QZSAME')) return Promise.resolve({ dst: '', skip: true, reason: 'target-lang', ms: 7, usage: {} });
+      if (text.includes('QZNOISE')) return Promise.resolve({ dst: '', skip: true, reason: 'noise', ms: 7, usage: {} });
+      if (!tr.holding) return Promise.resolve({ dst: `譯:${text}`, skip: false, ms: 7, usage: { input_tokens: 3 } });
+      return new Promise((resolve) => tr.pending.push(() => resolve({ dst: `譯:${text}`, skip: false, ms: 7, usage: {} })));
+    },
+    reset: (why) => tr.resets.push(why),
+    warmups: [],
+    warmupError: null,
+    warmup: ({ targetLang, isValid }) => {
+      tr.warmups.push({ targetLang, valid: isValid ? isValid() : true });
+      return tr.warmupError ? Promise.reject(Object.assign(new Error('x'), { code: tr.warmupError })) : Promise.resolve({ ms: 5 });
+    },
+    close: async () => { tr.closed = true; },
+    stats: () => ({ alive: false, processes: 0, sentences: 0, spawns: 0 }),
+    releaseAll() { const p = tr.pending.splice(0); p.forEach((f) => f()); },
+  };
+  return tr;
+}
+
+function setup(t, { whisperState = 'ready', iso = 'ok', limits = {}, cfgPatch = {} } = {}) {
+  const cfg = { current: deepMerge(defaultConfig(), cfgPatch) };
+  const store = { get: () => cfg.current };
+  const whisper = fakeWhisper(whisperState);
+  const translator = fakeTranslator();
+  const logs = [];
+  let isoRelease;
+  const isoP = iso === 'hold' ? new Promise((res, rej) => { isoRelease = { res, rej }; }) : null;
+  const ensureIsolation = () => {
+    if (iso === 'ok') return Promise.resolve();
+    if (iso === 'fail') return Promise.reject(Object.assign(new Error('x'), { code: 'ISOLATION_CHECK_FAILED' }));
+    return isoP;
+  };
+  const svc = createLiveService({
+    store, log: { info: (s) => logs.push(String(s)), warn: (s) => logs.push(String(s)) },
+    ensureIsolation, whisper, translator, limits,
+  });
+  t.after(() => svc.close());
+  const pcm = (ms = 500, fill = 1) => Buffer.alloc(ms * 32, fill).toString('base64');
+  return {
+    svc, cfg, whisper, translator, logs, isoRelease: () => isoRelease,
+    pcm,
+    chunk: (sessionId, seq, extra = {}) => svc.chunk({ sessionId, seq, sampleRate: 16000, pcmBase64: pcm(), ...extra }),
+    started: async (body) => { const r = svc.start(body); await sleep(0); await sleep(0); return r; },
+  };
+}
+const errCode = (fn) => { try { const r = fn(); if (r && r.then) return r.then(() => 'OK', (e) => `${e.status} ${e.code}`); return 'OK'; } catch (e) { return `${e.status} ${e.code}`; } };
+
+test('/start：回 32 位十六進位 sessionId 與狀態（不等自檢）；觸發 Whisper（userInitiated）並重置 claude', async (t) => {
+  const s = setup(t, { iso: 'hold' });
+  const r = s.svc.start({});
+  assert.match(r.sessionId, /^[0-9a-f]{32}$/);
+  assert.equal(r.state, 'isolation-check');
+  assert.equal(r.errorCode, null);
+  assert.equal(r.whisperState, 'ready');
+  assert.deepEqual(s.whisper.ensure, [{ userInitiated: true }]);
+  assert.ok(s.translator.resets.includes('session-start'));
+  assert.equal(s.chunk(r.sessionId, 0).accepted, false, '自檢通過前不收音訊');
+  assert.equal(s.whisper.sent.length, 0);
+  s.isoRelease().res();
+  await sleep(0); await sleep(0);
+  const c = s.chunk(r.sessionId, 1);
+  assert.deepEqual([c.accepted, c.state], [true, 'ready']);
+  assert.deepEqual(s.whisper.sent, [{ session: 1, seq: 1, bytes: 16000 }]);
+  assert.ok(!s.logs.some((l) => l.includes(r.sessionId)), 'log 不含 sessionId');
+});
+
+test('/start：停用 403、targetLang 不合法 400；預設用 general.targetLang', async (t) => {
+  const s = setup(t, { cfgPatch: { general: { targetLang: 'ja' } } });
+  assert.equal(errCode(() => s.svc.start({ targetLang: 'xx' })), '400 INVALID_REQUEST');
+  assert.equal(errCode(() => s.svc.start([])), '400 INVALID_REQUEST');
+  const r = await s.started(undefined);
+  s.whisper.result(1, 'A');
+  await until(() => s.translator.calls.length === 1, 'translate');
+  assert.equal(s.translator.calls[0].targetLang, 'ja');
+  s.cfg.current = deepMerge(s.cfg.current, { live: { enabled: false } });
+  assert.equal(errCode(() => s.svc.start({})), '403 FEATURE_DISABLED');
+  assert.ok(r.sessionId);
+});
+
+test('/chunk 驗證：sessionId、seq、sampleRate、base64、偶數位元組、長度上下限（2 秒以上 413）、seq 要遞增', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  const big = Buffer.alloc(MAX_CHUNK_BYTES + 2).toString('base64');
+  const cases = [
+    [() => s.svc.chunk(null), '400 INVALID_REQUEST'],
+    [() => s.chunk('nothex', 0), '400 INVALID_REQUEST'],
+    [() => s.chunk(sessionId, -1), '400 INVALID_REQUEST'],
+    [() => s.chunk(sessionId, 1.5), '400 INVALID_REQUEST'],
+    [() => s.chunk(sessionId, 0, { sampleRate: 48000 }), '400 INVALID_REQUEST'],
+    [() => s.chunk(sessionId, 0, { pcmBase64: '' }), '400 INVALID_REQUEST'],
+    [() => s.chunk(sessionId, 0, { pcmBase64: 'a$bc' }), '400 INVALID_REQUEST'],
+    [() => s.chunk(sessionId, 0, { pcmBase64: Buffer.alloc(3201).toString('base64') }), '400 INVALID_REQUEST'],
+    [() => s.chunk(sessionId, 0, { pcmBase64: Buffer.alloc(100).toString('base64') }), '400 INVALID_REQUEST'],
+    [() => s.chunk(sessionId, 0, { pcmBase64: big }), '413 PAYLOAD_TOO_LARGE'],
+    [() => s.chunk('0'.repeat(32), 0), '404 SESSION_NOT_FOUND'],
+  ];
+  for (const [fn, want] of cases) assert.equal(errCode(fn), want);
+  assert.equal(s.chunk(sessionId, 0, { pcmBase64: Buffer.alloc(MAX_CHUNK_BYTES).toString('base64') }).accepted, true, '剛好 2 秒可以');
+  assert.equal(errCode(() => s.chunk(sessionId, 0)), '400 INVALID_REQUEST', 'seq 沒有遞增');
+  assert.equal(s.whisper.sent.length, 1);
+});
+
+test('Whisper 閒置釋放（stopped）時狀態是 standby；/chunk 會叫它重新載入、這一塊不收；/poll 不會', async (t) => {
+  const s = setup(t, { whisperState: 'stopped' });
+  const r = await s.started({});
+  s.whisper.ensure.length = 0;
+  assert.equal((await s.svc.poll({ sessionId: r.sessionId })).state, 'standby');
+  assert.equal(s.whisper.ensure.length, 0, 'poll 不啟動 worker');
+  const c = s.chunk(r.sessionId, 0);
+  assert.equal(c.accepted, false);
+  assert.equal(s.whisper.ensure.length, 1);
+  s.whisper.set({ state: 'error', errorCode: 'WHISPER_MODEL_MISSING' });
+  const p = await s.svc.poll({ sessionId: r.sessionId });
+  assert.deepEqual([p.state, p.errorCode], ['error', 'WHISPER_MODEL_MISSING']);
+});
+
+test('管線：Whisper 結果 → claude → /poll 領到 { id, src, dst, lang }；cursor 往後領、不重複；空白文字不送 claude', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  s.whisper.result(1, '  ');
+  s.whisper.result(1, 'QZSRC-A');
+  await until(() => s.translator.calls.length === 1, 'translate');
+  const p1 = await s.svc.poll({ sessionId, after: 0 });
+  assert.equal(p1.cursor, 1);
+  assert.deepEqual(p1.items, [{ id: 1, src: 'QZSRC-A', dst: '譯:QZSRC-A', lang: 'ja', skipped: false, error: null, audioMs: 1000 }]);
+  const p2 = await s.svc.poll({ sessionId, after: p1.cursor });
+  assert.deepEqual(p2.items, []);
+  s.whisper.result(2, '別的會話（不該收）');
+  s.whisper.result(1, 'QZSRC-B');
+  await until(async () => (await s.svc.poll({ sessionId, after: 1 })).items.length === 1, 'B');
+  assert.equal(s.translator.calls.length, 2);
+  assert.ok(!s.logs.some((l) => l.includes('QZSRC') || l.includes('譯:')), 'log 不含原文與譯文');
+});
+
+test('claude 落後：待翻最多 4 句，超過丟最舊（error LIVE_DROPPED、原文保留）；完成順序與 cursor 一致、不漏', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  s.translator.holding = true;
+  for (const x of ['S1', 'S2', 'S3', 'S4', 'S5', 'S6']) s.whisper.result(1, x);
+  await until(() => s.translator.calls.length === 1, '第一句在途');
+  // S1 在途；S2–S6 待翻（5 句）→ 丟最舊的 S2
+  const mid = await s.svc.poll({ sessionId, after: 0 });
+  assert.deepEqual(mid.items.map((i) => [i.id, i.src, i.error]), [[1, 'S2', 'LIVE_DROPPED']]);
+  s.translator.holding = false;
+  s.translator.releaseAll();
+  await until(async () => (await s.svc.poll({ sessionId, after: mid.cursor })).items.length === 5, '其餘完成');
+  const rest = await s.svc.poll({ sessionId, after: mid.cursor });
+  assert.deepEqual(rest.items.map((i) => [i.id, i.src, i.dst]), [[2, 'S1', '譯:S1'], [3, 'S3', '譯:S3'], [4, 'S4', '譯:S4'], [5, 'S5', '譯:S5'], [6, 'S6', '譯:S6']]);
+});
+
+test('0.11.1 claude 忙碌中先排一句日文、再來兩句中文：日文句不被擠掉（待翻上限 4），三句都照順序翻', async (t) => {
+  const s = setup(t, { cfgPatch: { general: { targetLang: 'zh-TW' } } });
+  const { sessionId } = await s.started({});
+  s.translator.holding = true;
+  s.whisper.result(1, '在途', { language: 'zh' });
+  await until(() => s.translator.calls.length === 1, '第一句在途');
+  s.whisper.result(1, 'こんにちは', { language: 'ja' });
+  s.whisper.result(1, '大家好', { language: 'zh' });
+  s.whisper.result(1, '歡迎', { language: 'zh' });
+  assert.deepEqual((await s.svc.poll({ sessionId })).items, [], '沒有句子被丟');
+  s.translator.holding = false;
+  s.translator.releaseAll();
+  await until(async () => (await s.svc.poll({ sessionId })).items.length === 4, '四句完成');
+  const items = (await s.svc.poll({ sessionId })).items;
+  assert.deepEqual(items.map((i) => [i.src, i.error]), [['在途', null], ['こんにちは', null], ['大家好', null], ['歡迎', null]]);
+});
+
+test('取代：新的 /start 讓舊會話作廢（409 SESSION_REPLACED）、worker reset 舊會話、claude 重開；/stop 舊的仍是 200', async (t) => {
+  const s = setup(t);
+  const a = await s.started({});
+  const b = await s.started({});
+  assert.notEqual(a.sessionId, b.sessionId);
+  assert.deepEqual(s.whisper.resets, [1]);
+  assert.ok(s.translator.resets.includes('session-replaced'));
+  assert.equal(await errCode(() => s.svc.poll({ sessionId: a.sessionId })), '409 SESSION_REPLACED');
+  assert.equal(errCode(() => s.chunk(a.sessionId, 5)), '409 SESSION_REPLACED');
+  assert.deepEqual(s.svc.stop({ sessionId: a.sessionId }), { ok: true });
+  assert.equal(s.chunk(b.sessionId, 0).accepted, true, '新會話不受影響');
+});
+
+test('停止與辨識同時：Whisper 結果在 /stop 之後才到 → 丟棄、不送 claude', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  s.svc.stop({ sessionId });
+  s.whisper.result(1, 'QZLATE');
+  await sleep(20);
+  assert.equal(s.translator.calls.length, 0);
+  assert.equal(await errCode(() => s.svc.poll({ sessionId })), '404 SESSION_NOT_FOUND');
+  assert.ok(s.translator.resets.includes('stopped'));
+});
+
+test('停止與翻譯同時：claude 在途時 /stop → 待翻清空、在途結果晚到也不記錄；排隊中的句子寫入前被擋下', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  s.translator.holding = true;
+  s.whisper.result(1, 'A');
+  s.whisper.result(1, 'B');
+  await until(() => s.translator.calls.length === 1, 'A 在途');
+  s.svc.stop({ sessionId });
+  s.translator.releaseAll();
+  await sleep(20);
+  assert.equal(s.translator.calls.length, 1, 'B 沒有送出');
+  assert.equal(s.svc._active(), null);
+});
+
+test('停用：/chunk、/poll 回 403 並作廢會話（重新啟用後是 404）；/stop 仍可冪等清理；PUT 停用立刻作廢並釋放 worker', async (t) => {
+  const s = setup(t);
+  const a = await s.started({});
+  s.cfg.current = deepMerge(s.cfg.current, { live: { enabled: false } });
+  assert.equal(errCode(() => s.chunk(a.sessionId, 0)), '403 FEATURE_DISABLED');
+  assert.equal(s.svc._active(), null, '已作廢');
+  assert.deepEqual(s.whisper.resets, [1]);
+  assert.equal(await errCode(() => s.svc.poll({ sessionId: a.sessionId })), '403 FEATURE_DISABLED');
+  assert.deepEqual(s.svc.stop({ sessionId: a.sessionId }), { ok: true });
+  assert.equal(errCode(() => s.svc.stop({ sessionId: 'x' })), '400 INVALID_REQUEST');
+
+  s.cfg.current = deepMerge(s.cfg.current, { live: { enabled: true } });
+  assert.equal(await errCode(() => s.svc.poll({ sessionId: a.sessionId })), '404 SESSION_NOT_FOUND');
+  const b = await s.started({});
+  const prev = s.cfg.current;
+  s.cfg.current = deepMerge(prev, { live: { enabled: false } });
+  s.svc.onSettingsChange(prev, s.cfg.current);
+  assert.equal(s.svc._active(), null);
+  assert.deepEqual(s.whisper.stops, ['disabled']);
+  assert.ok(s.translator.resets.includes('disabled'));
+  assert.equal(await errCode(() => s.svc.poll({ sessionId: b.sessionId })), '403 FEATURE_DISABLED');
+});
+
+test('設定換 Whisper 模型：有會話時重開 worker（ensureStarted）', async (t) => {
+  const s = setup(t);
+  await s.started({});
+  s.whisper.ensure.length = 0;
+  const prev = s.cfg.current;
+  s.cfg.current = deepMerge(prev, { live: { whisperModel: 'medium' } });
+  s.svc.onSettingsChange(prev, s.cfg.current);
+  assert.equal(s.whisper.ensure.length, 1);
+});
+
+test('過期：ttlMs 內沒有任何請求 → 作廢（之後 404）', async (t) => {
+  const s = setup(t, { limits: { ttlMs: 80, sweepMs: 20 } });
+  const { sessionId } = await s.started({});
+  await until(() => s.svc._active() === null, '過期', 2000);
+  assert.equal(await errCode(() => s.svc.poll({ sessionId })), '404 SESSION_NOT_FOUND');
+  assert.deepEqual(s.whisper.resets, [1]);
+  assert.ok(s.logs.some((l) => l.includes('reason=expired')));
+});
+
+test('/poll waitMs：有新結果或狀態改變立刻回；/stop 叫醒並回 404；上限 1500', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  assert.equal(await errCode(() => s.svc.poll({ sessionId, waitMs: 1501 })), '400 INVALID_REQUEST');
+  assert.equal(await errCode(() => s.svc.poll({ sessionId, after: -1 })), '400 INVALID_REQUEST');
+  const t0 = Date.now();
+  const p = s.svc.poll({ sessionId, waitMs: 1500 });
+  setTimeout(() => s.whisper.result(1, 'X'), 30);
+  const r = await p;
+  assert.ok(Date.now() - t0 < 1000);
+  assert.equal(r.items.length, 1);
+  const p2 = s.svc.poll({ sessionId, after: r.cursor, waitMs: 1500 });
+  setTimeout(() => s.whisper.set({ state: 'loading' }), 30);
+  assert.equal((await p2).state, 'loading');
+  const p3 = errCode(() => s.svc.poll({ sessionId, after: r.cursor, waitMs: 1500 }));
+  setTimeout(() => s.svc.stop({ sessionId }), 30);
+  assert.equal(await p3, '404 SESSION_NOT_FOUND');
+  const w0 = Date.now();
+  const s2 = await s.started({});
+  await s.svc.poll({ sessionId: s2.sessionId, waitMs: 0 });
+  assert.ok(Date.now() - w0 < 200, 'waitMs 0 立即回');
+});
+
+test('隔離：自檢不通過 → state error ISOLATION_CHECK_FAILED；常駐 claude 隔離失敗 → 會話停在 error、不再收音訊', async (t) => {
+  const f = setup(t, { iso: 'fail' });
+  const r = await f.started({});
+  const p = await f.svc.poll({ sessionId: r.sessionId });
+  assert.deepEqual([p.state, p.errorCode], ['error', 'ISOLATION_CHECK_FAILED']);
+  assert.equal(f.chunk(r.sessionId, 0).accepted, false);
+
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  s.whisper.result(1, 'QZISO');
+  await until(async () => (await s.svc.poll({ sessionId })).state === 'error', 'error');
+  const q = await s.svc.poll({ sessionId });
+  assert.equal(q.errorCode, 'ISOLATION_CHECK_FAILED');
+  assert.deepEqual(q.items.map((i) => i.error), ['ISOLATION_CHECK_FAILED']);
+  assert.equal(s.chunk(sessionId, 0).accepted, false);
+});
+
+test('close：叫醒等待中的 /poll（SHUTTING_DOWN）、作廢會話、關 Whisper 與 claude；之後 /start 503', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  const p = errCode(() => s.svc.poll({ sessionId, waitMs: 1500 }));
+  await sleep(10);
+  await s.svc.close();
+  assert.equal(await p, '503 SHUTTING_DOWN');
+  assert.equal(s.whisper.closed, true);
+  assert.equal(s.translator.closed, true);
+  assert.equal(errCode(() => s.svc.start({})), '503 SHUTTING_DOWN');
+});
+
+test('Codex#1：Whisper 停在 WHISPER_UNAVAILABLE 時，持續送來的 /chunk 也交給 ensureStarted（冷卻過了由管理器重試，不必換會話）', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  s.whisper.set({ state: 'error', errorCode: 'WHISPER_UNAVAILABLE' });
+  s.whisper.ensure.length = 0;
+  const c = s.chunk(sessionId, 0);
+  assert.equal(c.accepted, false);
+  assert.deepEqual(s.whisper.ensure, [{}], '非使用者觸發（冷卻照管理器規則）');
+  s.whisper.set({ state: 'error', errorCode: 'WHISPER_MODEL_MISSING' });
+  s.chunk(sessionId, 1);
+  assert.equal(s.whisper.ensure.length, 1, '其他錯誤碼不因為 chunk 重試');
+  assert.equal(s.svc._active().id, sessionId, '同一個會話');
+});
+
+test('Codex#2：常駐 claude 隔離失敗是終止性錯誤——立刻 reset 該會話的 Whisper，之後的辨識結果一律不再送 claude', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  s.whisper.result(1, 'QZISO');
+  s.whisper.result(1, 'B');
+  await until(async () => (await s.svc.poll({ sessionId })).state === 'error', 'error');
+  assert.ok(s.whisper.resets.includes(1), 'Whisper 已 reset 這個會話');
+  s.whisper.result(1, 'C');
+  await sleep(20);
+  assert.deepEqual(s.translator.calls.map((c) => c.text), ['QZISO'], '之後的結果沒有送 claude');
+  const q = await s.svc.poll({ sessionId });
+  assert.deepEqual(q.items.map((i) => i.error), ['ISOLATION_CHECK_FAILED']);
+});
+
+test('Codex#7：Node 端背壓丟掉的音訊塊計入 droppedMs', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  s.whisper.nextSend = { accepted: false, dropped: true };
+  const c = s.chunk(sessionId, 0);
+  assert.deepEqual([c.accepted, c.dropped], [false, true]);
+  assert.equal((await s.svc.poll({ sessionId })).droppedMs, 500);
+});
+
+test('預設不固定語言：高信心偵測再一致，每段都不帶語言提示（LANGUAGE_LOCK_ENABLED 預設關）', async (t) => {
+  const { DEFAULT_LIMITS, LANGUAGE_LOCK_ENABLED } = require('../live');
+  assert.equal(LANGUAGE_LOCK_ENABLED, false);
+  assert.equal(DEFAULT_LIMITS.languageLock, false);
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  for (let i = 0; i < 6; i++) s.whisper.result(1, `こんにちは${i}`, { language: 'ja', languageProbability: 0.95, hint: null });
+  for (let seq = 0; seq < 8; seq++) s.chunk(sessionId, seq);
+  assert.equal(s.whisper.sent.length, 8);
+  assert.ok(s.whisper.sent.every((x) => !('language' in x)), '每段都不帶 hint');
+  assert.ok(!s.logs.some((l) => l.includes('event=language-lock')));
+});
+
+// 以下語言固定的測試都在開關打開（limits.languageLock: true）時才驗
+const LOCK_ON = { limits: { languageLock: true } };
+
+test('2b#3 語言固定（開關打開時）：前 2 段高信心（≥ 0.7）偵測一致才固定，之後的音訊帶 language', async (t) => {
+  const s = setup(t, LOCK_ON);
+  const { sessionId } = await s.started({});
+  let seq = 0;
+  const lastLang = () => { s.chunk(sessionId, seq++); return s.whisper.sent.at(-1).language; };
+  assert.equal(lastLang(), undefined, '一開始自動偵測');
+  s.whisper.result(1, 'こんにちは', { language: 'ja', languageProbability: 0.95 });
+  s.whisper.result(1, 'えっと', { language: 'ja', languageProbability: 0.5 });  // 信心低：不算
+  assert.equal(lastLang(), undefined);
+  s.whisper.result(1, 'hello there', { language: 'en', languageProbability: 0.9 }); // 和前一段不一致
+  assert.equal(lastLang(), undefined);
+  s.whisper.result(1, 'ありがとう', { language: 'ja', languageProbability: 0.9 });
+  s.whisper.result(1, 'よろしく', { language: 'ja', languageProbability: 0.8 });
+  assert.equal(lastLang(), 'ja', '連續 2 段高信心一致 → 固定');
+  assert.ok(s.logs.some((l) => l.includes('event=language-lock lang=ja')));
+  const b = await s.started({});
+  s.chunk(b.sessionId, 0);
+  assert.equal(s.whisper.sent.at(-1).language, undefined, '新會話重新偵測');
+});
+
+// 先讓會話固定成 lang（兩段沒帶提示、高信心的偵測），回傳送下一塊並取得它帶的 language 的函式
+async function lockedSession(t, lang = 'en') {
+  const s = setup(t, LOCK_ON);
+  const { sessionId } = await s.started({});
+  let seq = 0;
+  const next = () => { s.chunk(sessionId, seq++); return s.whisper.sent.at(-1).language; };
+  s.whisper.result(1, 'x1', { language: lang, languageProbability: 0.9, hint: null });
+  s.whisper.result(1, 'x2', { language: lang, languageProbability: 0.9, hint: null });
+  assert.equal(next(), lang);
+  return { s, sessionId, next };
+}
+
+test('2b-R#1（開關打開時）固定期間每 5 段抽一段不帶提示獨立偵測：同語言 → 維持；換成別的語言（同書寫系統也算）→ 解除並以它重新偵測', async (t) => {
+  const { s, next } = await lockedSession(t, 'en');
+  for (let i = 0; i < 4; i++) s.whisper.result(1, `en ${i}`, { language: 'en', languageProbability: 1, hint: 'en' });
+  assert.equal(next(), undefined, '第 5 段：不帶提示（抽查）');
+  s.whisper.result(1, 'still english', { language: 'en', languageProbability: 0.92, hint: null });
+  assert.equal(next(), 'en', '抽查結果相同 → 維持');
+  for (let i = 0; i < 4; i++) s.whisper.result(1, `en ${i}`, { language: 'en', languageProbability: 1, hint: 'en' });
+  assert.equal(next(), undefined, '又滿 4 段 → 再抽查');
+  s.whisper.result(1, 'hola a todos', { language: 'es', languageProbability: 0.9, hint: null }); // 西班牙文（同為拉丁字母）
+  assert.equal(next(), undefined, '抽查到別的語言 → 解除固定');
+  assert.ok(s.logs.some((l) => l.includes('event=language-unlock lang=en')));
+  s.whisper.result(1, 'muy bien', { language: 'es', languageProbability: 0.9, hint: null });
+  assert.equal(next(), 'es', '再一段一致 → 改固定成新語言');
+});
+
+test('2b-R#1（開關打開時）抽查段是空字串或低信心也算檢查：連續 3 次都無法確認 → 解除固定', async (t) => {
+  const { s, next } = await lockedSession(t, 'ja');
+  for (let i = 0; i < 4; i++) s.whisper.result(1, 'はい', { language: 'ja', languageProbability: 1, hint: 'ja' });
+  assert.equal(next(), undefined);
+  s.whisper.result(1, '', { language: 'ja', languageProbability: 0.3, hint: null });     // 空結果
+  assert.equal(next(), undefined, '還沒確認：繼續不帶提示');
+  s.whisper.result(1, 'ふむ', { language: 'ja', languageProbability: 0.4, hint: null }); // 低信心
+  assert.equal(next(), undefined);
+  s.whisper.result(1, '  ', { language: null, languageProbability: null, hint: null });
+  assert.ok(s.logs.some((l) => l.includes('event=language-unlock lang=ja')), '3 次無法確認 → 解除');
+  s.whisper.result(1, 'こんにちは', { language: 'ja', languageProbability: 0.9, hint: null });
+  assert.equal(next(), undefined, '解除後要重新累積 2 段');
+});
+
+test('2b-R#2（開關打開時）只有「沒帶提示」的結果能建立或改變固定：強制解碼（機率 1）的結果、以及舊固定期晚到的帶提示結果都不算', async (t) => {
+  const s = setup(t, LOCK_ON);
+  const { sessionId } = await s.started({});
+  let seq = 0;
+  const next = () => { s.chunk(sessionId, seq++); return s.whisper.sent.at(-1).language; };
+  s.whisper.result(1, 'a', { language: 'ja', languageProbability: 1, hint: 'ja' });
+  s.whisper.result(1, 'b', { language: 'ja', languageProbability: 1, hint: 'ja' });
+  assert.equal(next(), undefined, '帶提示的結果不能建立固定');
+
+  const { s: s2, next: next2 } = await lockedSession(t, 'en');
+  for (let i = 0; i < 4; i++) s2.whisper.result(1, 'e', { language: 'en', languageProbability: 1, hint: 'en' });
+  next2();
+  s2.whisper.result(1, 'hola', { language: 'es', languageProbability: 0.9, hint: null }); // 抽查 → 解除
+  assert.equal(next2(), undefined);
+  // 緩衝裡還帶舊提示（en）的段晚到：不可把 en 鎖回去
+  s2.whisper.result(1, 'late 1', { language: 'en', languageProbability: 1, hint: 'en' });
+  s2.whisper.result(1, 'late 2', { language: 'en', languageProbability: 1, hint: 'en' });
+  assert.equal(next2(), undefined, '舊固定期的結果被忽略');
+});
+
+test('2b#4 預熱：隔離自檢通過後才請 claude 暖機（帶會話的目標語言）；暖機回隔離失敗 → 會話終止性錯誤並 reset Whisper', async (t) => {
+  const s = setup(t, { iso: 'hold' });
+  const { sessionId } = s.svc.start({ targetLang: 'en' });
+  await sleep(10);
+  assert.equal(s.translator.warmups.length, 0, '自檢還沒過不暖機');
+  s.isoRelease().res();
+  await until(() => s.translator.warmups.length === 1, 'warmup');
+  assert.deepEqual(s.translator.warmups[0], { targetLang: 'en', valid: true });
+  assert.equal((await s.svc.poll({ sessionId })).state, 'ready');
+
+  const f = setup(t);
+  f.translator.warmupError = 'ISOLATION_CHECK_FAILED';
+  const r = await f.started({});
+  await until(async () => (await f.svc.poll({ sessionId: r.sessionId })).state === 'error', 'error');
+  assert.equal((await f.svc.poll({ sessionId: r.sessionId })).errorCode, 'ISOLATION_CHECK_FAILED');
+  assert.ok(f.whisper.resets.includes(1));
+  f.whisper.result(1, 'after');
+  await sleep(10);
+  assert.equal(f.translator.calls.length, 0);
+
+  const g = setup(t);
+  g.translator.warmupError = 'TIMEOUT';
+  const r2 = await g.started({});
+  await sleep(10);
+  assert.equal((await g.svc.poll({ sessionId: r2.sessionId })).state, 'ready', '其他暖機錯誤只記 log，不擋會話');
+});
+
+test('status：enabled、Whisper 狀態、活躍會話數、claude 摘要、唯讀的 pythonPath', async (t) => {
+  const s = setup(t, { cfgPatch: { live: { pythonPath: 'C:\\nope\\python.exe' } } });
+  await s.started({});
+  const st = s.svc.status();
+  assert.deepEqual(Object.keys(st).sort(), ['activeSessions', 'claude', 'device', 'enabled', 'errorCode', 'loadMs', 'model', 'pythonFound', 'pythonPath', 'restarts', 'whisperState']);
+  assert.equal(st.activeSessions, 1);
+  assert.equal(st.pythonPath, 'C:\\nope\\python.exe');
+  assert.equal(st.pythonFound, false);
+});
+
+test('0.11.1 中文直播、目標 zh-TW：即使 Whisper 高信心偵測或已固定為 zh（語言固定開關打開時），每句照樣送 claude（由 claude 轉繁體、過濾語助詞）；結果依完成順序、不插隊', async (t) => {
+  const s = setup(t, { cfgPatch: { general: { targetLang: 'zh-TW' } }, ...LOCK_ON });
+  const { sessionId } = await s.started({});
+  // 一句一句來（一次全丟會超過待翻上限 2 句、最舊的被丟掉，那是另一條規則）
+  const say = async (text, extra, n) => { s.whisper.result(1, text, extra); await until(() => s.translator.calls.length === n, text); };
+  await say('大家好', { language: 'zh', languageProbability: 0.95 }, 1);
+  await say('欢迎', { language: 'zh', languageProbability: 0.95 }, 2);
+  s.chunk(sessionId, 0);
+  assert.equal(s.whisper.sent[0].language, 'zh', '已固定為 zh');
+  await say('嗯', { language: 'zh', languageProbability: 1, hint: 'zh' }, 3);
+  await say('こんにちは', { language: 'ja', languageProbability: 0.9 }, 4);
+  assert.deepEqual(s.translator.calls.map((c) => c.text), ['大家好', '欢迎', '嗯', 'こんにちは']);
+  await until(async () => (await s.svc.poll({ sessionId })).items.length === 4, '四句');
+  const items = (await s.svc.poll({ sessionId })).items;
+  assert.deepEqual(items.map((i) => [i.id, i.src, i.dst, i.skipped]), [[1, '大家好', '譯:大家好', false], [2, '欢迎', '譯:欢迎', false], [3, '嗯', '譯:嗯', false], [4, 'こんにちは', '譯:こんにちは', false]]);
+  assert.ok(items.every((i) => !('reason' in i)), '沒略過的句子不帶 reason');
+});
+
+test('0.11.1 claude 自己回「原文已是目標語言」的略過 → 項目帶 reason target-lang（腳本顯示一行原文）；雜訊略過不帶 reason', async (t) => {
+  const s = setup(t, { cfgPatch: { general: { targetLang: 'zh-TW' } } });
+  const r = await s.started({});
+  s.whisper.result(1, 'QZSAME');
+  s.whisper.result(1, 'QZNOISE');
+  await until(async () => (await s.svc.poll({ sessionId: r.sessionId })).items.length === 2, '兩句');
+  const items = (await s.svc.poll({ sessionId: r.sessionId })).items;
+  assert.deepEqual(items.map((i) => [i.src, i.dst, i.skipped, i.reason]), [['QZSAME', '', true, 'target-lang'], ['QZNOISE', '', true, undefined]]);
+});
