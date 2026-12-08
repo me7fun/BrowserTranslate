@@ -84,7 +84,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.10.2']);
+  assert.deepEqual(h.version, ['0.11.0']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -206,7 +206,7 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   // 字幕層的 shadow root 是 open（主對話要用 JS 讀它驗證）；例外是懸浮球、反白翻譯、輸入框翻譯提示、寫作面板的宿主（closed，只當樣式封裝）
   const shadows = code.match(/attachShadow\(\s*\{[^}]*\}\s*\)/g) || [];
   assert.ok(shadows.length >= 5);
-  assert.equal(shadows.filter((s) => /mode:\s*'closed'/.test(s)).length, 5, '只有懸浮球、反白宿主、輸入框提示宿主、寫作面板宿主與圖片翻譯宿主是 closed');
+  assert.equal(shadows.filter((s) => /mode:\s*'closed'/.test(s)).length, 6, '只有懸浮球、反白宿主、輸入框提示宿主、寫作面板宿主、圖片翻譯宿主與直播字幕層是 closed');
   const closedRe = /attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/g;
   const selShadow = code.slice(code.indexOf('function startSelection'), code.indexOf('function startInput'));
   assert.equal((selShadow.match(closedRe) || []).length, 1, '反白宿主只建一個 closed shadow root');
@@ -225,8 +225,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.10\.2\b/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.10\.[01]/g) || []).length, 0, '上一版（0.10.0／0.10.1）的版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.11\.0\b/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.10\.\d/g) || []).length, 0, '上一版（0.10.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.9\.[0123]/g) || []).length, 0, '上一版（0.9.0／0.9.1／0.9.2／0.9.3）的版本字串不殘留');
   // 0.9.4～0.9.9：註解裡記的是功能出現在哪一版（例如反白邊翻邊顯示），不算殘留；只看程式行
   const codeLines = SOURCE.split(/\r?\n/).map((l) => l.replace(/^\s*\/\/.*$/, '')).join('\n');

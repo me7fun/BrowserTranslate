@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.10.2
+// @version      0.11.0
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.10.2';
+const VERSION = '0.11.0';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -1773,6 +1773,17 @@ const MESSAGES = Object.freeze({
     imgBlocked: '這個網站不允許顯示譯圖',
     imgRenderOff: '無法產生譯圖：伺服器那台電腦需要 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 opencv 與 pillow）',
     imgRenderFail: '產生譯圖失敗',
+    liveTitle: '直播字幕',
+    liveLoading: '正在載入語音模型…',
+    livePython: '找不到語音辨識環境或模型，請看設定頁',
+    liveLoadFail: '語音模型載入失敗',
+    liveRetry: '語音辨識出錯，稍後自動重試',
+    liveFailed: '直播字幕出錯，已停止',
+    liveReplaced: '已在別的分頁開啟，這裡停止',
+    liveOff: '直播字幕已在設定裡關閉',
+    liveNotLive: '這裡沒有正在直播的播放器',
+    liveNoAudio: '抓不到播放器的聲音',
+    livePaused: '已暫停，繼續播放後自動恢復',
   }),
   en: Object.freeze({
     needSubtitles: 'Turn on subtitles in the player',
@@ -1900,6 +1911,17 @@ const MESSAGES = Object.freeze({
     imgBlocked: "This site doesn't allow showing the translated image",
     imgRenderOff: "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with opencv and pillow)",
     imgRenderFail: "Couldn't make the translated image",
+    liveTitle: 'Live captions',
+    liveLoading: 'Loading the speech model…',
+    livePython: 'Speech recognition setup or model not found. See settings.',
+    liveLoadFail: 'The speech model failed to load',
+    liveRetry: 'Speech recognition error; retrying soon',
+    liveFailed: 'Live captions stopped after an error',
+    liveReplaced: 'Started in another tab; stopped here',
+    liveOff: 'Live captions are turned off in settings',
+    liveNotLive: 'No live stream player here',
+    liveNoAudio: "Can't capture the player's audio",
+    livePaused: 'Paused; resumes when playback continues',
   }),
   ja: Object.freeze({
     needSubtitles: 'プレーヤーの字幕をオンにしてください',
@@ -2027,6 +2049,17 @@ const MESSAGES = Object.freeze({
     imgBlocked: 'このサイトでは翻訳した画像を表示できません',
     imgRenderOff: '翻訳画像を作れません：サーバーのパソコンに Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、opencv と pillow 入り）が必要です',
     imgRenderFail: '翻訳画像を作れませんでした',
+    liveTitle: 'ライブ字幕',
+    liveLoading: '音声モデルを読み込み中…',
+    livePython: '音声認識の環境かモデルがありません。設定ページを確認してください',
+    liveLoadFail: '音声モデルの読み込みに失敗しました',
+    liveRetry: '音声認識エラー。まもなく再試行します',
+    liveFailed: 'エラーのためライブ字幕を停止しました',
+    liveReplaced: 'ほかのタブで開始したため停止しました',
+    liveOff: 'ライブ字幕は設定でオフになっています',
+    liveNotLive: '配信中のプレーヤーがありません',
+    liveNoAudio: 'プレーヤーの音声を取得できません',
+    livePaused: '一時停止中。再生を続けると再開します',
   }),
 });
 
@@ -2822,6 +2855,7 @@ function settingsCacheFrom(settings) {
     input: inputCacheBlock(settings),   // 伺服器沒有 input 區塊 → null（讀回時當成「不知道」）
     write: writeBlockOf(settings),   // 伺服器沒有 write 區塊 → null（同上）
     image: imageBlockOf(settings),   // 同上
+    live: liveBlockOf(settings),
   };
 }
 
@@ -3544,6 +3578,137 @@ function imageOutcome(err) {
   return e.status === 504 ? 'selTimeout' : 'selFailed';
 }
 
+// ---- 直播字幕（純邏輯；plans/imt-lite-m8-twitch.md 第 4 批、修訂 10–14）：不切句，只降到 16 kHz、受限增益、每 0.5 秒一塊 ----
+
+const LIVE_START_PATH = '/translate/live/start';
+const LIVE_CHUNK_PATH = '/translate/live/chunk';
+const LIVE_POLL_PATH = '/translate/live/poll';
+const LIVE_STOP_PATH = '/translate/live/stop';
+const LIVE_SHORTCUTS = Object.freeze(['Alt+L', 'Alt+Shift+L', 'off']);   // 與 config.js 相同
+const LIVE_RATE = 16000;
+const DEFAULT_LIVE = Object.freeze({ enabled: true, displayLines: 3, bilingual: true, shortcut: 'Alt+L' });
+const TWITCH_RESERVED_RE = /^(?:directory|videos|settings|subscriptions|inventory|drops|wallet|search|downloads|jobs|turbo|moderator|popout|friends|messages|payments|prime|store|p)$/i;
+const LIVE_ERROR_KEYS = Object.freeze({
+  WHISPER_PYTHON_NOT_FOUND: 'livePython', WHISPER_DEPS_MISSING: 'livePython', WHISPER_MODEL_MISSING: 'livePython', WHISPER_LOAD_FAILED: 'liveLoadFail', ISOLATION_CHECK_FAILED: 'isolationFailed',
+  SHUTTING_DOWN: 'serverDown', FEATURE_DISABLED: 'liveOff', SESSION_REPLACED: 'liveReplaced',
+});
+
+// Twitch 直播頁的頻道（小寫）；不是回 ''
+function twitchChannelOf(href) {
+  const m = /^https:\/\/(?:www\.|m\.)?twitch\.tv\/(\w{2,25})\/?(?:[?#]|$)/.exec(String(href || ''));
+  return m && !TWITCH_RESERVED_RE.test(m[1]) ? m[1].toLowerCase() : '';
+}
+
+// 主播放器在直播（修訂 12；以真機為準）：有直播標記、已載入、沒結束，duration 不是有限值或大到不像錄影
+function twitchIsLive(o) {
+  const p = isObj(o) ? o : {};
+  const d = Number(p.duration);
+  return p.badge === true && p.ready === true && p.ended !== true && (!Number.isFinite(d) || d > 1e6);
+}
+
+function liveBlockOf(settings) {
+  const x = isObj(settings) && isObj(settings.live) ? settings.live : null;
+  const D = DEFAULT_LIVE;
+  return x && { enabled: boolOr(x.enabled, D.enabled), displayLines: intIn(x.displayLines, 1, 4, D.displayLines),
+    bilingual: boolOr(x.bilingual, D.bilingual), shortcut: LIVE_SHORTCUTS.indexOf(x.shortcut) !== -1 ? x.shortcut : D.shortcut };
+}
+
+function liveSettingsView(settings) {
+  const b = settingsView(settings);
+  const blk = liveBlockOf(settings);
+  return { known: !!blk, targetLang: b.targetLang, uiLang: b.uiLang, disabledSites: b.disabledSites, ...(blk || DEFAULT_LIVE) };
+}
+
+function liveCacheView(raw) {
+  const v = storedObjectOf(raw);
+  return liveSettingsView(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
+}
+
+function matchLiveShortcut(e, s) {
+  return isObj(e) && (s === 'Alt+L' || s === 'Alt+Shift+L') && e.code === 'KeyL' && e.altKey === true && e.ctrlKey !== true && e.metaKey !== true
+    && (e.shiftKey === true) === (s === 'Alt+Shift+L');
+}
+
+// 音訊 → 每 8000 樣本一塊 { pcmBase64, gain }：區間平均降到 16 kHz（餘數留到下一次）；
+// 增益＝0.9 ÷ 最近 3 秒（6 塊）峰值、最多 20 倍（播放器調小聲或靜音也抓得到）
+function createLiveChunker(rate) {
+  const r = Math.max(1, finiteOr(rate, LIVE_RATE) / LIVE_RATE);
+  const acc = new Float32Array(8000);
+  const peaks = [];
+  let carry = new Float32Array(0);
+  let n = 0;
+  function encode() {
+    let pk = 0;
+    for (let i = 0; i < n; i++) pk = Math.max(pk, Math.abs(acc[i]));
+    if (peaks.push(pk) > 6) peaks.shift();
+    const gain = Math.min(20, 0.9 / Math.max(1e-9, ...peaks));
+    let s = '';
+    for (let i = 0; i < n; i++) {
+      const v = Math.max(-32768, Math.min(32767, Math.round(acc[i] * gain * 32767)));
+      s += String.fromCharCode(v & 255, (v >> 8) & 255);
+    }
+    n = 0;
+    return { pcmBase64: btoa(s), gain };
+  }
+  return {
+    push(x) {
+      const buf = new Float32Array(carry.length + x.length);
+      buf.set(carry);
+      buf.set(x, carry.length);
+      const m = Math.floor(buf.length / r);
+      const out = [];
+      for (let i = 0; i < m; i++) {
+        const a = Math.floor(i * r);
+        const b = Math.floor((i + 1) * r);
+        let s = 0;
+        for (let j = a; j < b; j++) s += buf[j];
+        acc[n++] = s / (b - a);
+        if (n === 8000) out.push(encode());
+      }
+      carry = buf.slice(Math.floor(m * r));
+      return out;
+    },
+  };
+}
+
+// /poll 的回應 → { state, errorCode, cursor, items }；形狀不對回 null
+function livePollView(j) {
+  if (!isObj(j) || typeof j.state !== 'string' || !Number.isInteger(j.cursor) || !Array.isArray(j.items)) return null;
+  const str = (v) => (typeof v === 'string' ? v : '');
+  const items = [];
+  for (const it of j.items) {
+    if (!isObj(it) || !Number.isInteger(it.id)) return null;
+    items.push({ id: it.id, src: str(it.src), dst: str(it.dst), lang: str(it.lang), skipped: it.skipped === true, error: str(it.error) });
+  }
+  return { state: j.state, errorCode: str(j.errorCode), cursor: j.cursor, items };
+}
+
+// 畫面上的句子：加上有譯文的新句、去掉超過 15 秒的、最多 max 句（最新在後）
+function liveLinesAfter(lines, items, max, now) {
+  const add = items.filter((it) => !it.skipped && !it.error && it.dst.trim()).map((it) => ({ src: it.src, dst: it.dst, lang: it.lang, at: now }));
+  return lines.concat(add).filter((l) => now - l.at <= 15000).slice(-max);
+}
+
+// 伺服器狀態 → { key（null＝正常出字）, fatal（停止、不自動重開）}
+function liveStatusOf(state, code) {
+  if (state === 'ready') return { key: null, fatal: false };
+  if (state !== 'error') return { key: 'liveLoading', fatal: false };
+  return hasOwnKey(LIVE_ERROR_KEYS, code) ? { key: LIVE_ERROR_KEYS[code], fatal: true } : { key: 'liveRetry', fatal: false };
+}
+
+// 請求結果 → null（成功）或 { key, act: retry｜restart｜stop, code }；FEATURE_DISABLED（403）先於通行碼判斷
+function liveIssueOf(r) {
+  const x = isObj(r) ? r : {};
+  const status = finiteOr(x.status, 0);
+  if (status === 200 || status === 202) return null;
+  const code = errorCodeOf(x.json) || '';
+  if (x.failure || !status) return { key: 'serverDown', act: 'retry', code: x.failure || 'network' };
+  if (code === 'SESSION_NOT_FOUND') return { key: 'liveFailed', act: 'restart', code };
+  if (hasOwnKey(LIVE_ERROR_KEYS, code)) return { key: LIVE_ERROR_KEYS[code], act: 'stop', code };
+  if (status === 401 || status === 403) return { key: 'badToken', act: 'stop', code };
+  return { key: status === 404 ? 'serverOutdated' : 'liveFailed', act: 'stop', code };
+}
+
 // ---- 載入器（純邏輯）：覆蓋版＝伺服器 GET /userscript/latest 提供的同一個檔的新版。啟動時要同步驗簽
 // （不能用非同步的 crypto.subtle），所以 SHA-256 是純 JS 的同步實作 ----
 
@@ -3983,6 +4148,18 @@ const pure = {
   imageOutcome,
   imageDensity,
   cssUrlOf,
+  // 第八階段：直播字幕（純邏輯）
+  twitchChannelOf,
+  twitchIsLive,
+  liveBlockOf,
+  liveSettingsView,
+  liveCacheView,
+  matchLiveShortcut,
+  createLiveChunker,
+  livePollView,
+  liveLinesAfter,
+  liveStatusOf,
+  liveIssueOf,
 };
 
 // ===========================================================================
@@ -4406,6 +4583,7 @@ function startBrowser(loaderHost) {
   let inp = null;
   let wrt = null;
   let img = null;
+  let live = null;
   let started = true;
   // Prime Video 站內播放器開／關（蓋滿分頁但不是全螢幕）：字幕模組偵測到時轉給其他模組；
   // 字幕先啟動，所以其他模組啟動後各補一次目前的值
@@ -4431,8 +4609,15 @@ function startBrowser(loaderHost) {
     diag('startup-error', { message: errMsg(e) });
   }
   if (!settingsPage && (location.protocol === 'https:' || location.protocol === 'http:')) {
+    // 直播字幕只在 twitch.tv 啟動（其他網站回 null）；懸浮球小面板與選單照它多一列
     try {
-      web = startWebpage(diag, host);
+      live = startLive(diag);
+    } catch (e) {
+      live = null;
+      diag('live-error', { where: 'start', message: errMsg(e) });
+    }
+    try {
+      web = startWebpage(diag, host, live);
       if (sitePlayerOpen) web.setSitePlayerOpen(true);
     } catch (e) {
       web = null;
@@ -4471,7 +4656,7 @@ function startBrowser(loaderHost) {
   }
 
   try {
-    registerMenu(diag, pv, pv ? null : web);
+    registerMenu(diag, pv, pv ? null : web, live);
   } catch (e) {
     started = false;
     diag('startup-error', { where: 'menu', message: errMsg(e) });
@@ -4481,7 +4666,7 @@ function startBrowser(loaderHost) {
 
 // ---- 選單（GM_registerMenuCommand）：web 只有一般網頁才傳。選單文字註冊後改不了，
 // 所以「翻譯這一頁／顯示原文」是同一項，照當下狀態切換 ----
-function registerMenu(diag, pv, web) {
+function registerMenu(diag, pv, web, live) {
   const lang = pickUiLang(safeGet('uiLang', ''), navigatorLang());
   GM_registerMenuCommand(t('menuOpenSettings', lang), () => {
     try {
@@ -4508,6 +4693,7 @@ function registerMenu(diag, pv, web) {
       try { web.toggle('menu'); } catch (e) { diag('menu-error', { where: 'web-toggle', message: errMsg(e) }); }
     });
   }
+  if (live) GM_registerMenuCommand(t('liveTitle', lang), () => live.toggle('menu'));
   GM_registerMenuCommand(t('menuSetToken', lang), () => {
     try { askPasscode(diag, lang, pv); } catch (e) { diag('menu-error', { where: 'passcode', message: errMsg(e) }); }
   });
@@ -6049,6 +6235,371 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   // 啟動成功＝fetch 換成了（頁面本來沒有 fetch 也算）且生命週期還活著；都是同步完成，可以同步回報
   const started = (fetchHooked || hookError === 'fetch-missing') && !life.isDead();
   return { toggle, notify, credentialChanged, isDead: () => life.isDead(), started };
+}
+
+// ===========================================================================
+// 直播字幕（Twitch 直播頁手動開啟 → 播放器音訊送本機辨識翻譯 → 字幕疊在播放器上；plans/imt-lite-m8-twitch.md 第 4 批、修訂 10–14）
+// ===========================================================================
+// 只在 twitch.tv 啟動，閒置只聽快捷鍵與 pagehide。請求一次一筆：/stop 插隊、上傳後必接一次取件、閒時每 400 ms 取件。
+// 停止／換台／離開／暫停一律清乾淨（作廢、斷開節點、關 AudioContext、停音軌、拿掉字幕層、送 /stop）。診斷不印文字、音訊、通行碼。
+
+const LIVE_HOST_ID = 'imt-lite-live';
+const LIVE_PLAYER_SEL = '[data-a-target="video-player"]';   // 主播放器（以真機為準）
+const LIVE_BADGE_SEL = '.tw-channel-status-text-indicator,[data-a-target="player-overlay-live-indicator"]';   // 直播標記（以真機為準）
+
+function startLive(diag) {
+  if (!/(?:^|\.)twitch\.tv$/.test(location.hostname)) return null;
+  const sendXhr = GM_xmlhttpRequest;
+  const noProto = () => Object.create(null);
+  const win = window;
+  const doc = document;
+  const stored = (k, d) => { try { return GM_getValue(k, d); } catch (_) { return d; } };
+  const mk = (tag, cls, parent) => { const e = doc.createElement(tag); if (cls) e.className = cls; return parent ? parent.appendChild(e) : e; };
+  let view = liveCacheView(stored(SETTINGS_CACHE_KEY, ''));
+  let dead = false;
+  let on = false;          // 使用者的開關（暫停、播放器重綁時保留）
+  let run = null;          // 進行中的一次（作廢＝換掉這個物件）
+  let autos = 0;           // 重綁的自動重開次數
+  let note = '';
+  let hostEl = null;
+  let stackEl = null;
+  let toastEl = null;
+  let noteTimer = null;
+  let resume = null;
+
+  function g(fn, label) {
+    return function guarded(...args) {
+      if (dead) return undefined;
+      try {
+        return fn.apply(this, args);
+      } catch (e) {
+        diag('live-error', { where: label, message: errMsg(e) });
+        try { off('error'); } catch (_) { /* 忽略 */ }
+        dead = true;
+        return undefined;
+      }
+    };
+  }
+
+  function req(path, body, cb) {
+    let fin = false;
+    const done = g((r) => { if (!fin) { fin = true; cb(r); } }, 'live-request');
+    const origin = pairedOrigin();
+    if (!isAllowedServerOrigin(origin)) return done({ status: 0, failure: 'network' });
+    const o = noProto();
+    o.headers = noProto();
+    o.headers['X-Token'] = readCredential();
+    o.method = body ? 'POST' : 'GET';
+    if (body) { o.headers['Content-Type'] = 'application/json'; o.data = JSON.stringify(body); }
+    o.url = origin + path;
+    o.timeout = 10000;
+    o.anonymous = true;
+    o.onload = (r) => done({ status: r && r.status, json: parseJsonSafe(r && r.responseText) });
+    o.onerror = () => done({ status: 0, failure: 'network' });
+    o.ontimeout = () => done({ status: 0, failure: 'timeout' });
+    o.onabort = () => done({ status: 0, failure: 'abort' });
+    try { return sendXhr(o); } catch (_) { return done({ status: 0, failure: 'network' }); }
+  }
+
+  function probe() {
+    const p = doc.querySelector(LIVE_PLAYER_SEL);
+    const video = p ? p.querySelector('video') : null;
+    const f = { badge: !!doc.querySelector(LIVE_BADGE_SEL), ready: !!video && video.readyState >= 1, ended: !!video && video.ended, duration: video ? video.duration : NaN };
+    return { video, f, live: !!video && twitchIsLive(f) };
+  }
+
+  // 字幕層：播放器裡一個 closed shadow root（全螢幕、劇院模式都跟著播放器）
+  function mount(video) {
+    clearTimeout(noteTimer);
+    const box = video.closest(LIVE_PLAYER_SEL) || video.parentNode;
+    if (!hostEl) {
+      const h = doc.createElement('div');
+      h.id = LIVE_HOST_ID;
+      setImportant(h, { all: 'initial' });
+      setImportant(h, { position: 'absolute', inset: '0', display: 'block', overflow: 'hidden', 'pointer-events': 'none', 'z-index': '2147483640' });
+      const root = h.attachShadow({ mode: 'closed' });
+      mk('style', '', root).textContent = `${LAYER_CSS}\n.off{display:none !important;}.toast{pointer-events:none;cursor:auto;}`;
+      const wrap = mk('div', 'root', root);
+      toastEl = mk('div', 'toast off', mk('div', 'toasts', wrap));
+      stackEl = mk('div', 'stack', wrap);
+      stackEl.style.setProperty('bottom', '12%');
+      hostEl = h;
+    }
+    if (box && hostEl.parentNode !== box) box.appendChild(hostEl);
+  }
+
+  function unmount() {
+    clearTimeout(noteTimer);
+    if (hostEl) hostEl.remove();
+    hostEl = stackEl = toastEl = null;
+  }
+
+  function toast(key) {
+    if (!toastEl) return;
+    toastEl.textContent = key ? t(key, pickUiLang(view.uiLang || stored('uiLang', ''), navigatorLang())) : '';
+    toastEl.className = key ? 'toast' : 'toast off';
+  }
+
+  function render(x) {
+    if (!hostEl || !hostEl.isConnected) mount(x.video);
+    const w = finiteOr(hostEl.getBoundingClientRect().width, 0);
+    const line = (cue, text, tag, pct, color) => {
+      const d = mk('div', 'line', cue);
+      if (tag) d.setAttribute('lang', tag);
+      const s = mk('span', '', d);
+      s.textContent = text;
+      for (const [k, v] of [['font-size', `${Math.max(14, subtitleFontPx(w, pct))}px`], ['font-family', fontFamilyFor(tag)], ['color', color], ['background', bgColorOf(60)]]) s.style.setProperty(k, v);
+    };
+    stackEl.textContent = '';
+    for (const l of x.lines) {
+      const cue = mk('div', 'cue', stackEl);
+      if (view.bilingual && l.src) line(cue, l.src, langTagFor(l.lang), 80, DEFAULT_SOURCE_STYLE.color);
+      line(cue, l.dst, langTagFor(view.targetLang), 100, DEFAULT_TRANSLATION_STYLE.color);
+    }
+    stackEl.className = x.lines.length ? 'stack on' : 'stack';
+  }
+
+  // 開始：讀設定（每次）→ 確認在直播 → 抓音訊 → /start。sc＝快捷鍵觸發時按的鍵（伺服器設定已改就不啟動）
+  function start(trigger, sc) {
+    const channel = twitchChannelOf(location.href);
+    diag('live-toggle', { to: 'on', trigger });
+    if (!channel) return off('note', 'liveNotLive');
+    if (!pairedOrigin() || readCredential() === '') return off('note', 'notPaired');
+    on = true;
+    const x = { channel, sid: '', seq: 0, cursor: 0, queue: [], lines: [], next: 'poll', busy: null, timer: null, state: '', cfails: 0, pfails: 0, restarts: 0, drops: 0, ls: [] };
+    run = x;
+    return req('/api/settings', null, (r) => {
+      if (run !== x) return undefined;
+      if (twitchChannelOf(location.href) !== channel) return off('nav');   // 讀設定期間換台：不擷取新頻道
+      const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
+      if (!out.ok) return off('settings', out.issue);
+      view = liveSettingsView(r.json.settings);
+      storeSettingsCache(r.json.settings);
+      if (!view.known) return off('settings', 'serverOutdated');
+      if (!view.enabled || siteDisabled(location.hostname, view.disabledSites)) return off('settings', 'liveOff');
+      if (sc && sc !== view.shortcut) return off('settings');
+      return capture(x);
+    });
+  }
+
+  function capture(x) {
+    const p = probe();
+    const d = p.f.duration;
+    diag('live-probe', { badge: p.f.badge, ready: p.f.ready, dur: d !== d ? 'nan' : (d === Infinity ? 'inf' : (d > 1e6 ? 'big' : 'finite')), videos: doc.querySelectorAll('video').length });
+    if (!p.live) return off('not-live', 'liveNotLive');
+    const AC = win.AudioContext || win.webkitAudioContext;
+    const v = x.video = p.video;
+    try {
+      const stream = v.captureStream ? v.captureStream() : v.mozCaptureStream();
+      const audio = stream.getAudioTracks();
+      x.tracks = stream.getTracks ? stream.getTracks() : audio;
+      for (const tr of x.tracks) if (tr.kind === 'video') tr.stop();   // 只要聲音
+      audio[0].addEventListener('ended', g(() => { if (run === x) rebind(x); }, 'live-track'));
+      const ctx = x.ctx = new AC();
+      x.src = ctx.createMediaStreamSource(stream);
+      x.proc = ctx.createScriptProcessor(4096, 1, 1);
+      x.mute = ctx.createGain();
+      x.mute.gain.value = 0;   // 只取樣、不重複播放
+      x.src.connect(x.proc).connect(x.mute).connect(ctx.destination);
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      x.chunker = createLiveChunker(ctx.sampleRate);
+    } catch (_) {
+      return off('no-audio', 'liveNoAudio');
+    }
+    x.proc.onaudioprocess = g((e) => onAudio(x, e), 'live-audio');
+    const onPause = g(() => { if (run === x) pause(x); }, 'live-pause');
+    for (const type of ['pause', 'emptied', 'ended']) { v.addEventListener(type, onPause); x.ls.push([v, type, onPause]); }
+    mount(v);
+    toast('liveLoading');
+    return begin(x);
+  }
+
+  // /start 回來時已經關掉（或換成新的一次）→ 那個會話照樣 /stop
+  function begin(x) {
+    const body = noProto();
+    body.targetLang = view.targetLang;
+    req(LIVE_START_PATH, body, (r) => {
+      const j = isObj(r.json) ? r.json : {};
+      const sid = /^[0-9a-f]{32}$/.test(j.sessionId) ? j.sessionId : '';
+      if (run !== x) return sid && sendStop(sid);
+      const iss = liveIssueOf(r);
+      if (iss) return issue(x, iss);
+      if (!sid) return off('start', 'liveFailed');
+      Object.assign(x, { sid, seq: 0, cursor: 0, next: 'poll', cfails: 0, pfails: 0, queue: [] });
+      setState(x, j.state, j.errorCode);
+      return pump();
+    });
+  }
+
+  // 隔離自檢與模型載入中不送（伺服器也不收）；standby、可重試的錯誤照送（伺服器靠 /chunk 重新載入）；最多排 2 塊
+  function onAudio(x, e) {
+    if (run !== x) return;
+    const out = x.chunker.push(e.inputBuffer.getChannelData(0));
+    if (!x.sid || x.state === 'isolation-check' || x.state === 'loading') return;
+    for (const c of out) if (x.queue.push(c) > 2) { x.queue.shift(); x.drops++; }
+    if (out.length) pump();
+  }
+
+  function pump() {
+    const x = run;
+    if (!x || x.busy || !x.sid) return undefined;
+    if (twitchChannelOf(location.href) !== x.channel) return off('nav');
+    if (x.next !== 'poll' && x.queue.length) return send(x, x.queue.shift());
+    if (x.next === 'poll') return send(x, null);
+    if (!x.timer) x.timer = setTimeout(g(() => { x.timer = null; x.next = 'poll'; if (run === x) pump(); }, 'live-timer'), 400);
+    return undefined;
+  }
+
+  function send(x, c) {
+    const body = noProto();
+    body.sessionId = x.sid;
+    if (c) {
+      body.seq = x.seq++;
+      body.sampleRate = LIVE_RATE;
+      body.pcmBase64 = c.pcmBase64;
+    } else {
+      body.after = x.cursor;
+      body.waitMs = 0;
+      clearTimeout(x.timer);
+      x.timer = null;
+    }
+    x.next = c ? 'poll' : 'chunk';
+    x.busy = true;
+    const h = req(c ? LIVE_CHUNK_PATH : LIVE_POLL_PATH, body, (r) => {
+      if (run !== x) return undefined;
+      x.busy = null;
+      const k = c ? 'cfails' : 'pfails';   // 上傳與取件各自計數，各自成功才歸零
+      const iss = liveIssueOf(r);
+      if (iss) return issue(x, iss, k);
+      x[k] = 0;
+      const j = isObj(r.json) ? r.json : {};
+      if (c) setState(x, j.state, j.errorCode);
+      else onPoll(x, j);
+      return pump();
+    });
+    if (x.busy === true) x.busy = h || null;
+  }
+
+  function onPoll(x, j) {
+    const v = livePollView(j);
+    if (!v) return;
+    if (v.cursor > x.cursor) x.cursor = v.cursor;
+    x.lines = liveLinesAfter(x.lines, v.items, view.displayLines, performance.now());
+    setState(x, v.state, v.errorCode);
+    if (run !== x) return;
+    const p = probe();
+    if (p.video !== x.video || !x.video.isConnected) rebind(x);
+    else if (!twitchIsLive({ ...p.f, badge: true })) off('ended', 'liveNotLive');   // 進行中只看影片本身（直播標記可能被藏起來）
+    else render(x);
+  }
+
+  function setState(x, state, code) {
+    if (typeof state !== 'string') return;
+    if (state !== x.state) diag('live-state', { state, code: code || null });
+    x.state = state;
+    if (state === 'ready') autos = 0;
+    const st = liveStatusOf(state, code);
+    if (st.fatal) off(code, st.key);
+    else toast(st.key);
+  }
+
+  // 停止類（別的分頁開了、停用、致命錯誤）不自動重開；SESSION_NOT_FOUND（過期或伺服器重啟）重開一次；連線失敗重試兩次
+  function issue(x, iss, k) {
+    diag('live-issue', { code: iss.code, act: iss.act });
+    if (iss.act === 'retry' && x.sid && k && ++x[k] < 3) return pump();
+    if (iss.act === 'restart' && !x.restarts++) { x.sid = ''; return begin(x); }
+    return off(iss.code, iss.key);
+  }
+
+  // 暫停／播放器重置（pause、ended、emptied）：整個清掉；同一頻道的主播放器 <video>（換過的新元素也算）再播放、
+  // 開關還開著 → 開新會話（唯一不是親手操作的開始）。playing 不冒泡，在 document 的捕獲階段聽
+  function pause(x) {
+    off('pause', 'livePaused', true);
+    const fn = g((e) => {
+      if (e.target !== probe().video) return;
+      unwatch();
+      if (on && !run && twitchChannelOf(location.href) === x.channel) start('resume');
+      else if (!run) on = false;
+    }, 'live-resume');
+    doc.addEventListener('playing', fn, true);
+    resume = fn;
+  }
+
+  function unwatch() {
+    if (resume) doc.removeEventListener('playing', resume, true);
+    resume = null;
+  }
+
+  // 播放器換了 <video> 或音軌結束：同頻道才重抓（沒就緒過連續最多 5 次）；已換台 → 停止、清掉開關
+  function rebind(x) {
+    off('rebind', '', true);
+    if (twitchChannelOf(location.href) !== x.channel) off('nav');
+    else if (on && autos++ < 5) start('rebind');
+    else off('rebind', 'liveFailed');
+  }
+
+  function sendStop(sid) {
+    const b = noProto();
+    b.sessionId = sid;
+    req(LIVE_STOP_PATH, b, () => {});
+  }
+
+  // 停止並清理；key＝要顯示的原因（字幕層留 6 秒）；keep＝保留使用者的開關
+  function off(reason, key, keep) {
+    const x = run;
+    run = null;
+    if (!keep) { on = false; unwatch(); }
+    if (x) {
+      clearTimeout(x.timer);
+      const b = x.busy;
+      x.busy = null;
+      for (const [tg, type, fn] of x.ls) tg.removeEventListener(type, fn);
+      if (x.proc) x.proc.onaudioprocess = null;
+      // 每一步各自收例外：一步失敗不影響其他步
+      const safe = (f) => { try { f(); } catch (_) { /* 忽略 */ } };
+      safe(() => b.abort());
+      for (const n of [x.src, x.proc, x.mute]) safe(() => n.disconnect());
+      for (const tr of x.tracks || []) safe(() => tr.stop());
+      safe(() => x.ctx.close().catch(() => {}));
+      if (x.sid) sendStop(x.sid);
+      diag('live-stop', { reason, chunks: x.seq, drops: x.drops, state: x.state || null });
+    }
+    note = key || '';
+    const v = key && ((x && x.video) || probe().video);
+    if (!v) return unmount();
+    mount(v);
+    stackEl.textContent = '';
+    stackEl.className = 'stack';
+    toast(key);
+    noteTimer = setTimeout(g(unmount, 'live-note'), 6000);
+    return undefined;
+  }
+
+  function toggle(trigger, sc) {
+    autos = 0;
+    if (!run && !on) return start(trigger, sc);
+    diag('live-toggle', { to: 'off', trigger });
+    return off('user');
+  }
+
+  // 快捷鍵：按的是任一支援的直播快捷鍵就算（共用快取可能過時：設定頁存了檔、刷新快取的請求卻失敗）。
+  // 關著時一律先讀伺服器設定，鍵和伺服器上的不符或關閉就不啟動（start 裡比對，讀到的設定順便寫回快取）；
+  // 開著時按的是快取或剛讀到的鍵才關。只有和快取相符時才攔下按鍵（設成不使用時網頁照常收到）
+  function onKey(e) {
+    const sc = e && e.shiftKey === true ? 'Alt+Shift+L' : 'Alt+L';
+    const tg = e && e.target;
+    if (!e || e.isTrusted !== true || e.repeat || !matchLiveShortcut(e, sc)
+      || /^(?:INPUT|TEXTAREA|SELECT)$/.test(tagOf(tg)) || (tg && tg.isContentEditable === true) || isWriteHost(tg)) return;
+    const cached = liveCacheView(stored(SETTINGS_CACHE_KEY, '')).shortcut;
+    if (sc === cached) e.preventDefault();
+    if (!run && !on) toggle('key', sc);
+    else if (sc === cached || sc === view.shortcut) toggle('key');
+  }
+
+  win.addEventListener('keydown', g(onKey, 'live-key'), true);
+  win.addEventListener('pagehide', g(() => { if (run || on) off('pagehide'); }, 'live-pagehide'));
+  diag('live-init', { shortcut: view.shortcut, known: view.known });
+  return { available: () => !!twitchChannelOf(location.href), isOn: () => on || !!run, note: () => note, toggle: g(toggle, 'live-toggle') };
 }
 
 // ===========================================================================
@@ -7721,7 +8272,7 @@ function attrOfEl(el, name) {
   try { return el.getAttribute(name); } catch (_) { return null; }
 }
 
-function startWebpage(diag, loaderHost) {
+function startWebpage(diag, loaderHost, live) {
   // ---- document-start 先留住會用到的內建函式（網頁的程式之後才執行，改不到這些參照）----
   const sendXhr = GM_xmlhttpRequest;
   const getStored = GM_getValue;
@@ -7906,7 +8457,7 @@ function startWebpage(diag, loaderHost) {
     if (WEB_SKIP_CODE.has(tag)) return 'code';
     if (WEB_SKIP_FORM.has(tag)) return 'form';
     const id = el.id;
-    if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === 'dv-web-player') return 'own';
+    if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === LIVE_HOST_ID || id === 'dv-web-player') return 'own';
     const ce = attrOfEl(el, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return 'editable';
     const role = String(attrOfEl(el, 'role') || '').toLowerCase();
@@ -8921,7 +9472,7 @@ function startWebpage(diag, loaderHost) {
   }
 
   function isOwnNode(n) {
-    return !!n && n.nodeType === 1 && (attrOfEl(n, 'data-imt-tr') !== null || n.id === BALL_ID || n.id === WEB_STYLE_ID || n.id === SELECTION_HOST_ID || n.id === INPUT_HOST_ID || n.id === WRITE_HOST_ID || n.id === IMAGE_HOST_ID);
+    return !!n && n.nodeType === 1 && (attrOfEl(n, 'data-imt-tr') !== null || n.id === BALL_ID || n.id === WEB_STYLE_ID || n.id === SELECTION_HOST_ID || n.id === INPUT_HOST_ID || n.id === WRITE_HOST_ID || n.id === IMAGE_HOST_ID || n.id === LIVE_HOST_ID);
   }
 
   // details 展開／收合（不在變動觀察裡）：僅譯文時用現有譯文重新評估藏法（em 尺寸的圖示在字級 0 下會被壓扁）。
@@ -9445,6 +9996,17 @@ function startWebpage(diag, loaderHost) {
     const sw = mk('button', 'sw', '', row);
     sw.setAttribute('role', 'switch');
     sw.setAttribute('aria-label', tx('webAutoSite'));
+    // 直播字幕：只在 Twitch 直播頁多一列（點了關面板、交給直播字幕模組；不寫設定）
+    if (live && live.available()) {
+      const lr = mk('div', 'row', '', p);
+      mk('span', '', tx('liveTitle'), lr);
+      const ls = mk('button', 'sw', '', lr);
+      ls.setAttribute('role', 'switch');
+      ls.setAttribute('aria-label', tx('liveTitle'));
+      ls.setAttribute('aria-checked', String(live.isOn()));
+      on(ls, () => { closePanel('live'); live.toggle('panel'); });
+      if (live.note()) mk('div', 'note', tx(live.note()), p);
+    }
     const note = mk('div', 'note', '', p);
     const msg = mk('div', 'msg', '', p);
     const open = mk('button', 'open', tx('menuOpenSettings'), p);
@@ -9968,7 +10530,7 @@ function startSelection(diag, loaderHost) {
       if (role === 'textbox' || role === 'combobox') return 'editable';
       if (attrOfEl(n, 'data-imt-tr') !== null) return 'own';
       const id = n.id;
-      if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === 'dv-web-player') return 'own';
+      if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === LIVE_HOST_ID || id === 'dv-web-player') return 'own';
       n = parentOf(n);
     }
     return '';
@@ -10011,7 +10573,7 @@ function startSelection(diag, loaderHost) {
     if (tag === 'RT' || tag === 'RP' || WEB_SKIP_MEDIA.has(tag) || WEB_SKIP_FORM.has(tag)) return true;
     if (attrOfEl(n, 'data-imt-tr') !== null) return true;
     const id = n.id;
-    if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID) return true;
+    if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === LIVE_HOST_ID) return true;
     const ce = attrOfEl(n, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return true;
     const role = String(attrOfEl(n, 'role') || '').toLowerCase();

@@ -549,6 +549,8 @@
         <a class="imt-nav-item" href="#subtitles" data-page="subtitles" id="nav-subtitles" hidden><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-cc"/></svg><span data-i18n="nav.subtitles"></span></a>
         <!-- 伺服器有 settings.image 才顯示（舊伺服器沒有這區） -->
         <a class="imt-nav-item" href="#image" data-page="image" id="nav-image" hidden><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-image"/></svg><span data-i18n="nav.image"></span></a>
+        <!-- 伺服器有 settings.live 才顯示（舊伺服器沒有這區） -->
+        <a class="imt-nav-item" href="#live" data-page="live" id="nav-live" hidden><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-mic"/></svg><span data-i18n="nav.live"></span></a>
         <a class="imt-nav-item" href="#models" data-page="models"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chip"/></svg><span data-i18n="nav.models"></span></a>
       </div>
       <div class="imt-nav-group">
@@ -1273,6 +1275,87 @@
         </section>
       </div>
 
+      <!-- ========== 直播字幕（伺服器有 settings.live 才顯示） ========== -->
+      <div id="page-live" class="imt-page" data-page="live" hidden>
+        <section aria-labelledby="h-live">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-live" data-i18n="live.title"></h2>
+            <p class="imt-sec-desc" data-i18n="live.desc"></p>
+          </div></div>
+          <!-- 已安裝的腳本 < 0.11.0 或沒偵測到時提示（只提示，不停用欄位）；renderLiveGate() 決定顯示與文字 -->
+          <div class="imt-banner" id="live-us-gate" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span id="live-us-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
+          </div>
+          <div class="imt-card">
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-live-enabled" data-i18n="live.enabledTitle"></div>
+                <div class="imt-row-desc" data-i18n="live.enabledDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-live-enabled" role="switch" aria-checked="false" aria-labelledby="lbl-live-enabled"></button>
+              </div>
+            </div>
+            <!-- 翻譯模型：和「模型」分頁的 slot-m-live 是同一份 models.live -->
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-live-model" data-i18n="live.modelTitle"></div>
+                <div class="imt-row-desc" data-i18n="live.modelDesc"></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-live-model"></div>
+            </div>
+            <!-- 語音辨識模型：只收 config.js 的 WHISPER_MODELS（修訂 5：不給任意字串） -->
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-live-whisper" data-i18n="live.whisperTitle"></div>
+                <div class="imt-row-desc" data-i18n="live.whisperDesc"></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-live-whisper"></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-live-lines" data-i18n="live.linesTitle"></div>
+                <div class="imt-row-desc" data-i18n="live.linesDesc"></div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-live-lines" min="1" max="4" step="1" inputmode="numeric" aria-labelledby="lbl-live-lines"></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-live-bilingual" data-i18n="live.bilingualTitle"></div>
+                <div class="imt-row-desc" data-i18n="live.bilingualDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-live-bilingual" role="switch" aria-checked="false" aria-labelledby="lbl-live-bilingual"></button>
+              </div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-live-shortcut" data-i18n="live.shortcutTitle"></div>
+                <div class="imt-row-desc" data-i18n="live.shortcutDesc"></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-live-shortcut"></div>
+            </div>
+            <!-- Python 環境：唯讀（修訂 5：設定頁不能改；來源是 /api/status 的 live.pythonPath／pythonFound） -->
+            <div class="imt-row" id="row-live-python">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="live.pythonTitle"></div>
+                <div class="imt-row-desc" data-i18n="live.pythonDesc"></div>
+                <div class="imt-row-desc"><code id="live-python-path"></code> <span id="live-python-state"></span></div>
+              </div>
+            </div>
+            <!-- 用法說明（沒有欄位） -->
+            <div class="imt-row" id="row-live-how">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="live.howTitle"></div>
+                <div class="imt-row-desc" data-i18n="live.howDesc"></div>
+              </div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-live" role="status" aria-live="polite"></div>
+        </section>
+      </div>
+
       <!-- ========== 模型 ========== -->
       <div id="page-models" class="imt-page" data-page="models" hidden>
         <section aria-labelledby="h-models">
@@ -1739,14 +1822,14 @@
       "models.title": "模型",
       "models.desc": "翻譯一律由這台電腦上的 Claude Code 執行；這裡選的是每種用途要用哪個模型。",
       "models.sceneTitle": "場景服務分配",
-      "models.sceneDesc": "改了會立即套用到之後的翻譯。即時語音還沒上線，可以先選好。",
+      "models.sceneDesc": "改了會立即套用到之後的翻譯。",
       "task.webpage": "網頁翻譯",
       "task.selection": "反白翻譯",
       "task.input": "輸入框翻譯",
       "task.write": "寫作輔助",
       "task.subtitles": "影片字幕",
       "task.image": "圖片翻譯",
-      "task.live": "即時語音",
+      "task.live": "直播字幕",
 
       "status.title": "狀態",
       "status.desc": "開著這一頁時每 5 秒自動更新一次。",
@@ -1827,7 +1910,7 @@
       "conn.toWriteTitle": "寫作輔助逾時（秒）",
       "conn.toSubtitlesTitle": "影片字幕逾時（秒）",
       "conn.toImageTitle": "圖片翻譯逾時（秒）",
-      "conn.toLiveTitle": "即時語音逾時（秒）",
+      "conn.toLiveTitle": "直播字幕逾時（秒）",
       "conn.toDesc": "一次翻譯超過這個秒數就中止（1–3600）",
       "conn.errRange": "請輸入 {min}–{max} 之間的整數。",
       "token.show": "顯示",
@@ -1913,6 +1996,53 @@
       "err.IMAGE_FETCH_TIMEOUT": "下載圖片逾時",
       "err.IMAGE_RENDER_UNAVAILABLE": "無法產生譯圖：需要本機 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 opencv 與 pillow）",
       "err.IMAGE_RENDER_FAILED": "產生譯圖失敗",
+      "err.WHISPER_PYTHON_NOT_FOUND": "找不到語音辨識用的 Python（請看「直播字幕」分頁的 Python 環境）",
+      "err.WHISPER_DEPS_MISSING": "Python 環境裡沒有 faster-whisper",
+      "err.WHISPER_MODEL_MISSING": "本機沒有這個語音辨識模型（要先下載）",
+      "err.WHISPER_LOAD_FAILED": "語音辨識模型載入失敗",
+      "err.WHISPER_UNAVAILABLE": "語音辨識連續出錯，稍後會自動重試",
+      "err.WHISPER_CRASHED": "語音辨識程式意外結束",
+      "err.WHISPER_TIMEOUT": "語音辨識逾時",
+      "err.WHISPER_TRANSCRIBE_ERROR": "這段語音辨識失敗",
+      "err.SESSION_REPLACED": "直播字幕已在別的分頁開始",
+      "err.SESSION_NOT_FOUND": "直播字幕的工作階段已結束",
+      "nav.live": "直播字幕",
+      "live.title": "直播字幕",
+      "live.desc": "在 Twitch 直播頁手動開啟後，把播放器的聲音交給本機伺服器：語音只在這台電腦上由 Whisper 轉成文字，不錄音、不存檔；轉出的文字會交給 Claude 翻譯，譯文疊在播放器上。只支援 Twitch 直播頁，而且一定要手動開啟。需要本機的 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 faster-whisper 與語音辨識模型）。",
+      "live.enabledTitle": "啟用直播字幕",
+      "live.enabledDesc": "關掉後網頁上的開關與快捷鍵都不會啟動，正在進行的也會停止。",
+      "live.modelTitle": "翻譯模型",
+      "live.modelDesc": "和「模型」分頁的「直播字幕」是同一個設定。Haiku 最快，建議用它。",
+      "live.whisperTitle": "語音辨識模型",
+      "live.whisperDesc": "越大越準，但越慢、越吃顯示卡記憶體。模型要先下載到本機才能用；改了之後下次開始直播字幕時重新載入。",
+      "live.linesTitle": "顯示行數",
+      "live.linesDesc": "畫面上最多保留幾句（1 到 4）。",
+      "live.bilingualTitle": "顯示原文",
+      "live.bilingualDesc": "開著時每句譯文上方用小字顯示辨識出的原文；關掉只顯示譯文。",
+      "live.shortcutTitle": "快捷鍵",
+      "live.shortcutDesc": "在 Twitch 直播頁按這個鍵開關直播字幕（游標在輸入框裡時不算）。",
+      "live.shortcutOff": "不使用",
+      "live.pythonTitle": "Python 環境",
+      "live.pythonDesc": "伺服器用這個 Python 執行語音辨識。這裡只顯示、不能改；要換路徑請關掉伺服器後手動編輯 config.json 的 live.pythonPath。",
+      "live.pythonFound": "找到了",
+      "live.pythonMissing": "找不到這個檔案",
+      "live.pythonUnknown": "讀不到伺服器狀態",
+      "live.howTitle": "怎麼用",
+      "live.howDesc": "打開正在直播的 Twitch 頻道 → 按懸浮球打開小面板，打開「直播字幕」（或按快捷鍵）→ 第一次要等語音模型載入，之後一句話說完幾秒內出現譯文。暫停播放就停止、繼續播放自動恢復；換台或關掉分頁就停止。同時只能在一個分頁使用。",
+      "us.liveGateOld": "直播字幕要瀏覽器腳本 0.11.0 以上才能用。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。",
+      "us.liveGateNone": "沒有偵測到瀏覽器腳本。直播字幕要安裝腳本（0.11.0 以上）才能用。",
+      "us.liveGateAuto": "直播字幕要瀏覽器腳本 0.11.0 以上。Twitch 會自動更新到 {latest}。新版會在背景下載：開這個設定頁時會檢查（距上次檢查不到 10 分鐘時會略過，請 10 分鐘後再重新整理一次這個設定頁）；下載完後回到 Twitch 重新整理即可。這個設定頁只會用安裝的版本（目前 {version}）；想立即生效，請按「重新安裝腳本」在 Tampermonkey 重新安裝一次。",
+      "field.live": "直播字幕",
+      "field.live.enabled": "啟用直播字幕",
+      "field.live.whisperModel": "語音辨識模型",
+      "field.live.displayLines": "直播字幕顯示行數",
+      "field.live.bilingual": "直播字幕顯示原文",
+      "field.live.shortcut": "直播字幕快捷鍵",
+      "detail.live.enabled": "必須是布林值（true 或 false）",
+      "detail.live.whisperModel": "必須是可用的選項",
+      "detail.live.displayLines": "必須是 1 到 4 之間的整數",
+      "detail.live.bilingual": "必須是布林值（true 或 false）",
+      "detail.live.shortcut": "必須是可用的選項",
 
       "misc.settings": "設定",
       "field.port": "Port",
@@ -1925,7 +2055,7 @@
       "field.timeouts.write": "寫作輔助逾時",
       "field.timeouts.subtitles": "影片字幕逾時",
       "field.timeouts.image": "圖片翻譯逾時",
-      "field.timeouts.live": "即時語音逾時",
+      "field.timeouts.live": "直播字幕逾時",
       "field.timeouts": "逾時",
       "field.models.webpage": "網頁翻譯模型",
       "field.models.selection": "反白翻譯模型",
@@ -1933,7 +2063,7 @@
       "field.models.write": "寫作輔助模型",
       "field.models.subtitles": "影片字幕模型",
       "field.models.image": "圖片翻譯模型",
-      "field.models.live": "即時語音模型",
+      "field.models.live": "直播字幕模型",
       "field.models": "模型",
       "field.general.targetLang": "預設目標語言",
       "field.general.uiLang": "介面語言",
@@ -2278,14 +2408,14 @@
       "models.title": "Models",
       "models.desc": "All translation runs through Claude Code on this computer. Choose a model for each use.",
       "models.sceneTitle": "Model per use",
-      "models.sceneDesc": "Applies to new translations right away. Live voice is coming later; you can choose now.",
+      "models.sceneDesc": "Applies to new translations right away.",
       "task.webpage": "Web page translation",
       "task.selection": "Selected text",
       "task.input": "Input box",
       "task.write": "Writing assistant",
       "task.subtitles": "Video subtitles",
       "task.image": "Image translation",
-      "task.live": "Live voice",
+      "task.live": "Live captions",
 
       "status.title": "Status",
       "status.desc": "Updates every 5 seconds while this page is open.",
@@ -2366,7 +2496,7 @@
       "conn.toWriteTitle": "Writing assistant timeout (s)",
       "conn.toSubtitlesTitle": "Video subtitle timeout (s)",
       "conn.toImageTitle": "Image translation timeout (s)",
-      "conn.toLiveTitle": "Live voice timeout (s)",
+      "conn.toLiveTitle": "Live captions timeout (s)",
       "conn.toDesc": "Stops a translation that runs longer (1–3600)",
       "conn.errRange": "Enter a whole number from {min} to {max}.",
       "token.show": "Show",
@@ -2452,6 +2582,53 @@
       "err.IMAGE_FETCH_TIMEOUT": "Downloading the image timed out",
       "err.IMAGE_RENDER_UNAVAILABLE": "Can't make translated images: needs the local Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with opencv and pillow)",
       "err.IMAGE_RENDER_FAILED": "Couldn't make the translated image",
+      "err.WHISPER_PYTHON_NOT_FOUND": "The Python for speech recognition wasn't found (see Python environment on the Live captions page)",
+      "err.WHISPER_DEPS_MISSING": "faster-whisper isn't installed in the Python environment",
+      "err.WHISPER_MODEL_MISSING": "This speech recognition model isn't on this computer (download it first)",
+      "err.WHISPER_LOAD_FAILED": "The speech recognition model failed to load",
+      "err.WHISPER_UNAVAILABLE": "Speech recognition keeps failing; it will retry shortly",
+      "err.WHISPER_CRASHED": "The speech recognition program stopped unexpectedly",
+      "err.WHISPER_TIMEOUT": "Speech recognition timed out",
+      "err.WHISPER_TRANSCRIBE_ERROR": "Couldn't recognize this piece of speech",
+      "err.SESSION_REPLACED": "Live captions started in another tab",
+      "err.SESSION_NOT_FOUND": "The live captions session has ended",
+      "nav.live": "Live captions",
+      "live.title": "Live captions",
+      "live.desc": "After you turn it on yourself on a Twitch live page, the player's sound goes to the local server: speech is turned into text by Whisper only on this computer and is not recorded or saved; the text is given to Claude to translate, and the translation appears over the player. Only Twitch live pages are supported. Needs the local Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with faster-whisper and a speech recognition model).",
+      "live.enabledTitle": "Turn on live captions",
+      "live.enabledDesc": "When off, the switch on the page and the shortcut do nothing, and captions already running stop.",
+      "live.modelTitle": "Translation model",
+      "live.modelDesc": "Same setting as \"Live captions\" on the Models page. Haiku is the fastest and recommended.",
+      "live.whisperTitle": "Speech recognition model",
+      "live.whisperDesc": "Bigger is more accurate but slower and uses more graphics memory. The model must already be downloaded to this computer; after changing it, it reloads the next time live captions start.",
+      "live.linesTitle": "Lines shown",
+      "live.linesDesc": "How many sentences stay on screen at most (1 to 4).",
+      "live.bilingualTitle": "Show original",
+      "live.bilingualDesc": "When on, the recognized original appears in small text above each translation; when off, only the translation is shown.",
+      "live.shortcutTitle": "Shortcut",
+      "live.shortcutDesc": "Press this key on a Twitch live page to turn live captions on or off (ignored while typing in a text box).",
+      "live.shortcutOff": "Don't use",
+      "live.pythonTitle": "Python environment",
+      "live.pythonDesc": "The server runs speech recognition with this Python. It's shown here but can't be changed; to use a different path, stop the server and edit live.pythonPath in config.json by hand.",
+      "live.pythonFound": "Found",
+      "live.pythonMissing": "File not found",
+      "live.pythonUnknown": "Couldn't read the server status",
+      "live.howTitle": "How to use",
+      "live.howDesc": "Open a Twitch channel that is live → click the floating ball to open the panel and turn on \"Live captions\" (or press the shortcut) → the first time, wait for the speech model to load; after that the translation appears a few seconds after each sentence ends. Pausing stops it and resuming playback starts it again; switching channels or closing the tab stops it. Works in one tab at a time.",
+      "us.liveGateOld": "Live captions need browser script 0.11.0 or later. Currently installed: {version}. Please reinstall it in Tampermonkey.",
+      "us.liveGateNone": "No browser script detected. Live captions need the script (0.11.0 or later) to be installed.",
+      "us.liveGateAuto": "Live captions need browser script 0.11.0 or later. On Twitch the script updates itself to {latest}. The new version downloads in the background: opening this settings page checks for it (the check is skipped if the last one was less than 10 minutes ago; in that case, reload this settings page again after 10 minutes). Once it has downloaded, go back to Twitch and reload the page. This settings page uses only the installed version (currently {version}); to use it right away, click \"Reinstall script\" and reinstall it in Tampermonkey.",
+      "field.live": "Live captions",
+      "field.live.enabled": "Turn on live captions",
+      "field.live.whisperModel": "Speech recognition model",
+      "field.live.displayLines": "Live caption lines shown",
+      "field.live.bilingual": "Show original in live captions",
+      "field.live.shortcut": "Live captions shortcut",
+      "detail.live.enabled": "Must be true or false",
+      "detail.live.whisperModel": "Must be one of the available options",
+      "detail.live.displayLines": "Must be a whole number from 1 to 4",
+      "detail.live.bilingual": "Must be true or false",
+      "detail.live.shortcut": "Must be one of the available options",
 
       "misc.settings": "Settings",
       "field.port": "Port",
@@ -2464,7 +2641,7 @@
       "field.timeouts.write": "Writing assistant timeout",
       "field.timeouts.subtitles": "Video subtitle timeout",
       "field.timeouts.image": "Image translation timeout",
-      "field.timeouts.live": "Live voice timeout",
+      "field.timeouts.live": "Live captions timeout",
       "field.timeouts": "Timeouts",
       "field.models.webpage": "Web page translation model",
       "field.models.selection": "Selected text model",
@@ -2472,7 +2649,7 @@
       "field.models.write": "Writing assistant model",
       "field.models.subtitles": "Video subtitle model",
       "field.models.image": "Image translation model",
-      "field.models.live": "Live voice model",
+      "field.models.live": "Live captions model",
       "field.models": "Models",
       "field.general.targetLang": "Default target language",
       "field.general.uiLang": "Interface language",
@@ -2817,14 +2994,14 @@
       "models.title": "モデル",
       "models.desc": "翻訳はすべてこのパソコン上の Claude Code で実行されます。用途ごとに使うモデルを選びます。",
       "models.sceneTitle": "用途別のモデル",
-      "models.sceneDesc": "変更は以降の翻訳にすぐ適用されます。リアルタイム音声は未公開ですが、先に選んでおけます。",
+      "models.sceneDesc": "変更は以降の翻訳にすぐ適用されます。",
       "task.webpage": "Web ページ翻訳",
       "task.selection": "選択テキスト翻訳",
       "task.input": "入力欄翻訳",
       "task.write": "文章作成アシスト",
       "task.subtitles": "動画字幕",
       "task.image": "画像翻訳",
-      "task.live": "リアルタイム音声",
+      "task.live": "ライブ字幕",
 
       "status.title": "状態",
       "status.desc": "このページを開いている間は 5 秒ごとに自動更新します。",
@@ -2905,7 +3082,7 @@
       "conn.toWriteTitle": "文章作成アシストのタイムアウト（秒）",
       "conn.toSubtitlesTitle": "動画字幕のタイムアウト（秒）",
       "conn.toImageTitle": "画像翻訳のタイムアウト（秒）",
-      "conn.toLiveTitle": "リアルタイム音声のタイムアウト（秒）",
+      "conn.toLiveTitle": "ライブ字幕のタイムアウト（秒）",
       "conn.toDesc": "1 回の翻訳がこの秒数を超えると中止します（1–3600）",
       "conn.errRange": "{min}～{max} の整数を入力してください。",
       "token.show": "表示",
@@ -2991,6 +3168,53 @@
       "err.IMAGE_FETCH_TIMEOUT": "画像のダウンロードがタイムアウトしました",
       "err.IMAGE_RENDER_UNAVAILABLE": "翻訳画像を作れません：このパソコンの Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、opencv と pillow 入り）が必要です",
       "err.IMAGE_RENDER_FAILED": "翻訳画像を作れませんでした",
+      "err.WHISPER_PYTHON_NOT_FOUND": "音声認識用の Python が見つかりません（「ライブ字幕」ページの Python 環境を確認してください）",
+      "err.WHISPER_DEPS_MISSING": "Python 環境に faster-whisper がありません",
+      "err.WHISPER_MODEL_MISSING": "この音声認識モデルがこのパソコンにありません（先にダウンロードしてください）",
+      "err.WHISPER_LOAD_FAILED": "音声認識モデルを読み込めませんでした",
+      "err.WHISPER_UNAVAILABLE": "音声認識のエラーが続いています。まもなく自動で再試行します",
+      "err.WHISPER_CRASHED": "音声認識のプログラムが予期せず終了しました",
+      "err.WHISPER_TIMEOUT": "音声認識がタイムアウトしました",
+      "err.WHISPER_TRANSCRIBE_ERROR": "この部分の音声を認識できませんでした",
+      "err.SESSION_REPLACED": "ほかのタブでライブ字幕が始まりました",
+      "err.SESSION_NOT_FOUND": "ライブ字幕のセッションは終了しています",
+      "nav.live": "ライブ字幕",
+      "live.title": "ライブ字幕",
+      "live.desc": "Twitch の配信ページで手動でオンにすると、プレーヤーの音声をローカルサーバーに渡します。音声はこのパソコンの中だけで Whisper が文字にし、録音も保存もしません。文字にした内容は Claude に渡して翻訳し、訳文をプレーヤーに重ねて表示します。対応しているのは Twitch の配信ページだけで、必ず手動でオンにします。ローカルの Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、faster-whisper と音声認識モデル入り）が必要です。",
+      "live.enabledTitle": "ライブ字幕を有効にする",
+      "live.enabledDesc": "オフにすると、ページ上のスイッチやショートカットでは起動せず、実行中のものも止まります。",
+      "live.modelTitle": "翻訳モデル",
+      "live.modelDesc": "「モデル」ページの「ライブ字幕」と同じ設定です。いちばん速い Haiku がおすすめです。",
+      "live.whisperTitle": "音声認識モデル",
+      "live.whisperDesc": "大きいほど正確ですが、遅くなり、グラフィックメモリも多く使います。モデルは先にこのパソコンにダウンロードしておく必要があります。変更すると、次にライブ字幕を始めたときに読み込み直します。",
+      "live.linesTitle": "表示する行数",
+      "live.linesDesc": "画面に残す文の最大数（1～4）。",
+      "live.bilingualTitle": "原文を表示",
+      "live.bilingualDesc": "オンにすると、各訳文の上に認識した原文を小さく表示します。オフにすると訳文だけを表示します。",
+      "live.shortcutTitle": "ショートカット",
+      "live.shortcutDesc": "Twitch の配信ページでこのキーを押すと、ライブ字幕をオン／オフします（入力欄で入力中は無効）。",
+      "live.shortcutOff": "使わない",
+      "live.pythonTitle": "Python 環境",
+      "live.pythonDesc": "サーバーはこの Python で音声認識を実行します。ここでは表示だけで変更できません。パスを変えるには、サーバーを止めて config.json の live.pythonPath を手で編集してください。",
+      "live.pythonFound": "見つかりました",
+      "live.pythonMissing": "ファイルが見つかりません",
+      "live.pythonUnknown": "サーバーの状態を読み込めません",
+      "live.howTitle": "使い方",
+      "live.howDesc": "配信中の Twitch チャンネルを開く → フローティングボールを押してパネルを開き、「ライブ字幕」をオンにする（またはショートカットを押す）→ 初回は音声モデルの読み込みを待ちます。その後は、ひと言話し終えてから数秒で訳文が出ます。一時停止すると止まり、再生を続けると自動で再開します。チャンネルを変えたりタブを閉じたりすると止まります。同時に使えるのは 1 つのタブだけです。",
+      "us.liveGateOld": "ライブ字幕を使うには、ブラウザスクリプト 0.11.0 以上が必要です。現在インストールされているのは {version} です。Tampermonkey でもう一度インストールしてください。",
+      "us.liveGateNone": "ブラウザスクリプトが検出されません。ライブ字幕を使うには、スクリプト（0.11.0 以上）をインストールしてください。",
+      "us.liveGateAuto": "ライブ字幕を使うには、ブラウザスクリプト 0.11.0 以上が必要です。Twitch では {latest} に自動更新されます。新しいバージョンはバックグラウンドでダウンロードされます。この設定ページを開いたときに確認します（前回の確認から 10 分たっていないときは省略されるので、10 分後にこの設定ページをもう一度再読み込みしてください）。ダウンロード後に Twitch のページを再読み込みすれば使えます。この設定ページではインストールしたバージョン（現在 {version}）だけが使われます。すぐに使いたい場合は、「スクリプトを再インストール」を押して Tampermonkey でもう一度インストールしてください。",
+      "field.live": "ライブ字幕",
+      "field.live.enabled": "ライブ字幕を有効にする",
+      "field.live.whisperModel": "音声認識モデル",
+      "field.live.displayLines": "ライブ字幕の表示行数",
+      "field.live.bilingual": "ライブ字幕の原文表示",
+      "field.live.shortcut": "ライブ字幕のショートカット",
+      "detail.live.enabled": "true または false を指定してください",
+      "detail.live.whisperModel": "使用できる選択肢を指定してください",
+      "detail.live.displayLines": "1～4 の整数を指定してください",
+      "detail.live.bilingual": "true または false を指定してください",
+      "detail.live.shortcut": "使用できる選択肢を指定してください",
 
       "misc.settings": "設定",
       "field.port": "ポート",
@@ -3003,7 +3227,7 @@
       "field.timeouts.write": "文章作成アシストのタイムアウト",
       "field.timeouts.subtitles": "動画字幕のタイムアウト",
       "field.timeouts.image": "画像翻訳のタイムアウト",
-      "field.timeouts.live": "リアルタイム音声のタイムアウト",
+      "field.timeouts.live": "ライブ字幕のタイムアウト",
       "field.timeouts": "タイムアウト",
       "field.models.webpage": "Web ページ翻訳のモデル",
       "field.models.selection": "選択テキスト翻訳のモデル",
@@ -3011,7 +3235,7 @@
       "field.models.write": "文章作成アシストのモデル",
       "field.models.subtitles": "動画字幕のモデル",
       "field.models.image": "画像翻訳のモデル",
-      "field.models.live": "リアルタイム音声のモデル",
+      "field.models.live": "ライブ字幕のモデル",
       "field.models": "モデル",
       "field.general.targetLang": "既定の翻訳先言語",
       "field.general.uiLang": "表示言語",
@@ -3164,8 +3388,8 @@
   /* ================= 常數與小工具 ================= */
   // 全部分頁（載入時一律先藏起來）；subtitles 要伺服器有 settings.subtitles 才能進入，見 resolvePage()
   var PAGES = ['general', 'subtitles', 'models', 'server'];
-  // floating-ball／selection／input／write／image 要伺服器有 settings.floatingBall／settings.selection／settings.input／settings.write 才能進入（同樣見 resolvePage()）
-  var ALL_PAGES = PAGES.concat(['floating-ball', 'selection', 'input', 'write', 'image']);
+  // floating-ball／selection／input／write／image／live 要伺服器有對應的 settings.* 區塊才能進入（同樣見 resolvePage()）
+  var ALL_PAGES = PAGES.concat(['floating-ball', 'selection', 'input', 'write', 'image', 'live']);
   var UI_LANGS = ['zh-TW', 'en', 'ja'];
   var HTML_LANG = { 'zh-TW': 'zh-Hant-TW', en: 'en', ja: 'ja' };
   var LANG_STORE_KEY = 'imt-lite.uiLang';
@@ -3282,6 +3506,22 @@
   var IMG_NUMBER_FIELDS = [
     { id: 'in-img-min-size', section: 'image', min: 32, max: 1000, get: function (s) { return img(s).minSize; }, patch: function (n) { return { image: { minSize: n } }; } }
   ];
+  // 直播字幕：欄位名照伺服器的 settings.live 約定（正本是 config.js；模型與逾時用 models.live、timeouts.live）。
+  // pythonPath 不經設定頁（修訂 5：伺服器的公開設定裡沒有它，送了也會被拒），只在 Python 環境那一列唯讀顯示
+  var LIVE_SWITCHES = [
+    { id: 'sw-live-enabled', section: 'live', get: function (s) { return lv(s).enabled; }, patch: function (on) { return { live: { enabled: on } }; } },
+    { id: 'sw-live-bilingual', section: 'live', get: function (s) { return lv(s).bilingual; }, patch: function (on) { return { live: { bilingual: on } }; } }
+  ];
+  var LIVE_NUMBER_FIELDS = [
+    { id: 'in-live-lines', section: 'live', min: 1, max: 4, get: function (s) { return lv(s).displayLines; }, patch: function (n) { return { live: { displayLines: n } }; } }
+  ];
+  // 快捷鍵選項＝config.js 的 LIVE_SHORTCUTS；語音辨識模型＝WHISPER_MODELS（模型名三種語言相同）
+  var LIVE_SHORTCUT_OPTIONS = [
+    { value: 'Alt+L', label: 'Alt+L' },
+    { value: 'Alt+Shift+L', label: 'Alt+Shift+L' },
+    { value: 'off', key: tk('live.shortcutOff') }
+  ];
+  var LIVE_WHISPER_MODELS = ['large-v3-turbo', 'large-v3', 'medium', 'small'];
   // 「同時翻譯多段」＝伺服器的 ticketMode（交件／取件端點的總開關）
   var TICKET_SWITCH = { id: 'sw-ticket', section: 'conn', get: function (s) { return s ? s.ticketMode : undefined; }, patch: function (on) { return { ticketMode: on }; } };
   // 預覽的譯文示範句依「預設目標語言」挑（字典 sample.*，三種介面語言的值相同）；lang 標籤決定字體
@@ -3370,6 +3610,14 @@
   function img(s) {
     return imageAvailable(s) ? s.image : {};
   }
+  // 舊伺服器沒有 settings.live → 「直播字幕」分頁不出現
+  function liveAvailable(s) {
+    var v = s && s.live;
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  }
+  function lv(s) {
+    return liveAvailable(s) ? s.live : {};
+  }
   function wp(s) {
     return webpageAvailable(s) ? s.webpage : {};
   }
@@ -3391,6 +3639,7 @@
     if (h === 'input') return inputAvailable(s) ? h : 'general';
     if (h === 'write') return writeAvailable(s) ? h : 'general';
     if (h === 'image') return imageAvailable(s) ? h : 'general';
+    if (h === 'live') return liveAvailable(s) ? h : 'general';
     if (PAGES.indexOf(h) === -1) return 'general';
     if (h === 'subtitles' && !subtitlesAvailable(s)) return 'general';
     return h;
@@ -3585,6 +3834,7 @@
     tokenVisible: false,
     lastStatus: null,     // 最近一次成功取得的 /api/status 回應
     lastStatusAt: null,   // 它的取得時間
+    liveStatus: null,     // 最近一次 /api/status 的 live（直播字幕分頁的 Python 環境一列用）
     fatalErr: null        // 整頁錯誤畫面目前顯示的錯誤
   };
 
@@ -3840,7 +4090,7 @@
     }).catch(function () { /* 不讓鏈斷掉 */ }).then(function () {
       savesPending--;
       // 等排隊的都送完才重繪，避免連續操作時畫面來回跳
-      if (savesPending === 0) { renderAll(); renderWebpage(); renderWrite(); renderImage(); }
+      if (savesPending === 0) { renderAll(); renderWebpage(); renderWrite(); renderImage(); renderLive(); }
     });
   }
 
@@ -4465,6 +4715,82 @@
     if (n) $('img-us-gate-text').textContent = t(n.key, n.vars);
   }
 
+  /* ================= 直播字幕 ================= */
+  LIVE_SWITCHES.forEach(bindSwitch);
+  LIVE_NUMBER_FIELDS.forEach(bindNumber);
+  // 翻譯模型直接讀寫 models.live（和「模型」分頁同一份；存檔後兩邊都由伺服器值重畫）
+  var ddLiveModel = createDropdown({
+    labelId: 'lbl-live-model',
+    onChange: function (v) { save('live', { models: { live: v } }); }
+  });
+  var ddLiveWhisper = createDropdown({
+    labelId: 'lbl-live-whisper',
+    onChange: function (v) { save('live', { live: { whisperModel: v } }); }
+  });
+  var ddLiveShortcut = createDropdown({
+    labelId: 'lbl-live-shortcut',
+    onChange: function (v) { save('live', { live: { shortcut: v } }); }
+  });
+  $('slot-live-model').appendChild(ddLiveModel.el);
+  $('slot-live-whisper').appendChild(ddLiveWhisper.el);
+  $('slot-live-shortcut').appendChild(ddLiveShortcut.el);
+  // 下拉選項文字（切換語言時重畫）：翻譯模型清單與「模型」分頁共用 meta.allowedModels
+  function renderLiveOptions() {
+    var meta = state.meta || {};
+    var models = Array.isArray(meta.allowedModels) && meta.allowedModels.length ? meta.allowedModels : Object.keys(MODEL_LABELS);
+    ddLiveModel.setOptions(models.map(function (v) { return { value: v, label: MODEL_LABELS[v] || String(v) }; }));
+    ddLiveWhisper.setOptions(LIVE_WHISPER_MODELS.map(function (v) { return { value: v, label: v }; }));
+    ddLiveShortcut.setOptions(LIVE_SHORTCUT_OPTIONS.map(function (o) { return { value: o.value, label: o.key ? t(o.key) : o.label }; }));
+  }
+  // 依伺服器有沒有 settings.live 決定側欄項目與分頁能不能出現（舊伺服器：藏起來、不碰欄位）；
+  // 正在看這頁卻沒了 → 回基本設定。存檔後與初次載入時跟在 renderImage() 後面呼叫
+  function renderLive() {
+    var s = state.settings;
+    if (!s) return;
+    var on = liveAvailable(s);
+    $('nav-live').hidden = !on;
+    if (!on) $('page-live').hidden = true;
+    if (!on && state.page === 'live') route();
+    if (!on) return;
+    LIVE_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
+    LIVE_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
+    ddLiveModel.setValue(mdl(s).live);
+    ddLiveWhisper.setValue(lv(s).whisperModel);
+    ddLiveShortcut.setValue(lv(s).shortcut);
+  }
+  // Python 環境：唯讀顯示 /api/status 的 live.pythonPath 與找不找得到（舊伺服器或讀不到 → —）；
+  // 語音辨識有錯誤代碼時接在後面（字典 err.*）
+  function renderLivePython() {
+    var st = state.liveStatus;
+    var path = st && typeof st.pythonPath === 'string' ? st.pythonPath : '';
+    $('live-python-path').textContent = path || '—';
+    var parts = [t(!st ? tk('live.pythonUnknown') : (st.pythonFound === true ? tk('live.pythonFound') : tk('live.pythonMissing')))];
+    if (st && st.errorCode) parts.push(formatApiError({ code: st.errorCode }));
+    $('live-python-state').textContent = parts.join(t('iso.sep'));
+  }
+  // 進到 #live 時讀一次狀態（伺服器分頁的定時更新只在伺服器分頁跑）
+  async function refreshLiveStatus() {
+    try {
+      var st = await api('GET', '/api/status');
+      state.liveStatus = st && st.live && typeof st.live === 'object' ? st.live : null;
+    } catch (e) {
+      state.liveStatus = null;
+    }
+    renderLivePython();
+  }
+  // 直播字幕是 0.11.0 才有的功能：已安裝的腳本比這舊或沒偵測到就提示（只提示，不停用欄位）；跟著 renderUserscript() 重畫。
+  // 會自動更新（見 scriptGateNotice）時改成柔性提示
+  function renderLiveGate() {
+    var el = document.documentElement;
+    var n = scriptGateNotice(el.getAttribute('data-imt-userscript'), {
+      min: '0.11.0', oldKey: tk('us.liveGateOld'), noneKey: tk('us.liveGateNone'), autoKey: tk('us.liveGateAuto'),
+      served: (state.meta || {}).userscriptVersion, loader: el.getAttribute('data-imt-loader'),
+      autoUpdate: (state.settings || {}).userscriptAutoUpdate === true,
+    });
+    $('live-us-gate').hidden = !n;
+    if (n) $('live-us-gate-text').textContent = t(n.key, n.vars);
+  }
+
   /* ================= 瀏覽器腳本（伺服器頁的一列） ================= */
   // 腳本裝好後會在 <html> 寫 data-imt-userscript="<版本>"，時間可能晚於本頁腳本，所以一直盯著這個屬性
   function renderUserscript() {
@@ -4476,6 +4802,7 @@
     renderScriptGate();
     renderWriteGate();
     renderImageGate();
+    renderLiveGate();
   }
   // 三處提示跟著同一個屬性走（屬性變動、切換語言、載入時都經 renderUserscript() 重畫）；只提示，不停用任何欄位。
   // 網頁翻譯與懸浮球要 0.6.0；反白翻譯是 0.7.0、輸入框翻譯是 0.8.0 才有的功能
@@ -4572,6 +4899,8 @@
     renderWebpageOptions();
     renderInputOptions();
     renderWriteOptions();
+    renderLiveOptions();
+    renderLivePython();
     renderSites();
     renderToken();
     renderRestart();
@@ -4808,6 +5137,7 @@
       Object.keys(statusData).forEach(fitStatusBox);
       if (changed) window.scrollTo(0, 0);
     }
+    if (state.loaded && changed && page === 'live') refreshLiveStatus();
     syncPolling();
   }
   window.addEventListener('hashchange', route);
@@ -4835,6 +5165,7 @@
       renderWebpage(); // 新欄位的顯示與否要在 route() 之前定好（#floating-ball 依它決定能不能進）
       renderWrite(); // 同上（#write 依它決定能不能進）
       renderImage(); // 同上（#image）
+      renderLive(); // 同上（#live）
       $('loader').hidden = true;
       state.page = null;
       route();
