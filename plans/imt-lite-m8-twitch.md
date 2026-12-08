@@ -296,6 +296,12 @@
 12. **只在真的在直播時啟用**：啟用前確認主要播放器正在直播（播放器上有直播標記元素，且 `video.duration` 為 `Infinity` 或直播特徵成立；以實機查到的條件為準，寫回本計畫），選主播放器的 `<video>`（不是預覽或廣告小窗）；播放器重綁或直播結束時重新驗證，不成立就停止並提示。測試離線頻道、預覽播放器、同網址直播結束。
 13. 自動更新前提：使用者的伺服器已開 `userscriptAutoUpdate`（實機已自動更新到 0.10.1），驗收沿用。既有 HTTP 測試在 `test/security-and-api.test.js` 與各 `*-http.test.js`，直播端點測試照它們的寫法新增 `test/live-http.test.js`。
 14. **切句改在伺服器端用 faster-whisper 內建的 Silero VAD 做（使用者要求多用現成做法）**：腳本不再自己寫 VAD，第 4 批腳本端只剩「抓音訊、降採樣到 16 kHz、音量正規化、每約 0.5–1 秒送一塊、顯示字幕」。`/translate/live/chunk` 改收連續的短音訊塊（單塊 10 ms–2 秒，超過 2 秒 413），不切句；worker 維護會話的滾動緩衝，用 `faster_whisper.vad.get_speech_timestamps`（模型檔隨套件安裝、CPU 的 onnxruntime，不下載，不受 `local_files_only` 影響）找語音區段：一段後面接到 ≥ 500 ms 靜音、或長過 8 秒（`max_speech_duration_s`）就切出來轉文字（`vad_filter=False`），其餘留在緩衝；沒有語音時只留 0.6 秒前置緩衝、緩衝上限 30 秒；音訊塊從送出到處理超過 8 秒就丟（落後丟舊）。worker 協定改為收 `{"type":"audio","session","seq","sentAt","pcmBase64"}`／`{"type":"reset","session"}`，主動吐 `ack`／`transcribing`／`result`／`error`／`dropped`／`device`（詳見 `imt-lite/live/whisper_worker.py` 開頭）。同時只一個會話的規則不變；作廢會話時送 `reset`，worker 立刻丟掉該會話緩衝與未處理音訊。因為切句與丟棄讓完成順序不等於 `seq`，`/poll` 改用伺服器給的遞增 `cursor`（請求帶 `after`），不用 `afterSeq`。
+15. **2.6 真機量測後的調整（第 2b 批）**。量測（真 venv Whisper large-v3-turbo／cuda＋真常駐 claude Haiku、思考關；ja-sample.wav 7 句即時速度每 0.5 秒一塊）：冷載入約 4 秒；句尾→譯文中位數乾淨 1.9 s（帶 `language='ja'`；自動偵測 2.1 s，`whisperMs` 480→342）、粉紅雜訊 −15 dB 2.2 s；第一句因 claude 啟動多 1.2–3.7 s；累加 `input_tokens` 約 13–14 句就輪換；重播 40 句時第 3 個常駐行程後半整輪回 skip。據此：
+   1. **輪換門檻**：不再累加 `input_tokens`；「單輪 `input_tokens`（語境大小）≥ 6000」或「已翻 30 句」任一成立就輪換。
+   2. **連續略過自救**：連續 3 句原文超過 4 個字卻都回 `skip` → 重開常駐 claude 且不帶語境；`prompts/live-v1.md` 加「不要因為和前面的句子重複或相似就略過，每句都要獨立判斷」。預期內的略過不計：模型略過時要回 `reason`（`target-lang`｜`noise`，經驗證），`target-lang` 或 Whisper 偵測的原文語言就是目標語言時不算；兩次自救重開至少隔 60 秒。
+   3. **語言固定**：worker 協定的 `audio` 加選填 `language`、`result` 加 `languageProbability` 與 `hint`（這段轉的時候用的語言提示）。只有沒帶提示的結果算獨立偵測：會話一開始自動偵測，最近 2 段（`languageProbability` ≥ 0.7）一致就固定，之後的音訊帶 `language`；固定期間每 5 段抽 1 段不帶提示獨立偵測——同語言維持、別的語言（同書寫系統也算）解除並以它重新偵測、空結果或低信心連續 3 次解除；舊固定期晚到的帶提示結果忽略（判斷邏輯在 `live.js`）。
+   4. **預熱 claude**：`/start` 後隔離自檢一通過就開好常駐 claude 並送一句暖機（`WARMUP_TEXT`），不回給使用者、不計句數、不進語境；暖機隔離不通過＝會話終止性錯誤，其他失敗只記 log（下一句會重開）。
+   5. **短段合併**：不到 1 秒的語音段，與下一段（真實）間隔不到 1 秒就併進下一段一起辨識；確定沒有下一段（後面靜音滿 1 秒）就單獨送；音訊停了時最晚 1.5 秒後單獨送出；合起來會超過 8 秒時不合併，在兩段之間切開各自送（不在 8 秒處硬切，免得太短的句尾被 VAD 丟掉）；單一段超過 8 秒沿用原本的上限切法（worker 的 `Segmenter`）。
 
 ## 計畫審查紀錄
 - Antigravity 出草案 → Claude 修訂（1–4）→ Codex plan-review 1 次（needs-attention，9 點）→ 全部採納（5–13）。

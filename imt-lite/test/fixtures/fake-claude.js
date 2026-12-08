@@ -506,11 +506,12 @@ async function imageMain() {
 // 啟動紀錄：{ kind:'live', mode, thinkingTokens }；每則：{ kind:'live-turn', n, text, recent（筆數）, targetLang }。
 //   FAKE_CLAUDE_LIVE_INIT   once（預設：第一則訊息時印一次合格 init）｜per-turn（每則都印）｜none（不印）｜
 //                           bad-second（第一則合格、第二則印 tools 不空的 init）｜JSON（覆寫欄位，只印一次）
-//   FAKE_CLAUDE_LIVE_TOKENS 每則結果的 usage.input_tokens（預設 10）
+//   FAKE_CLAUDE_LIVE_TOKENS 每則結果的 usage.input_tokens（預設 10）；FAKE_CLAUDE_LIVE_TOKENS_STEP：每多一則再加多少（模擬語境變大）
 //   FAKE_CLAUDE_LIVE_HOLD_FILE 每則回覆前等這個檔出現
 //   FAKE_CLAUDE_DELAY_MS    每則回覆前先等多久
 // text 裡的標記：QZHANG＝不回（含孫行程，pid 寫到 FAKE_CLAUDE_PIDFILE）｜QZCRASH＝以結束碼 1 結束｜
-//   QZBADJSON＝result 不是 JSON｜QZSCHEMA＝多一個欄位｜QZSKIP＝{"dst":"","skip":true}
+//   QZBADJSON＝result 不是 JSON｜QZSCHEMA＝多一個欄位｜QZSKIP＝{"dst":"","skip":true}｜
+//   QZSKIPTL＝{"dst":"","skip":true,"reason":"target-lang"}
 async function residentMain(reader, firstLine) {
   const thinkingTokens = env.MAX_THINKING_TOKENS === undefined ? null : env.MAX_THINKING_TOKENS;
   const initSpec = env.FAKE_CLAUDE_LIVE_INIT || 'once';
@@ -550,10 +551,12 @@ async function residentMain(reader, firstLine) {
     let result;
     if (text.includes('QZBADJSON')) result = `${text} 不是 JSON`;
     else if (text.includes('QZSCHEMA')) result = JSON.stringify({ dst: `譯:${text}`, note: text });
+    else if (text.includes('QZSKIPTL')) result = JSON.stringify({ dst: '', skip: true, reason: 'target-lang' });
     else if (text.includes('QZSKIP')) result = JSON.stringify({ dst: '', skip: true });
     else result = JSON.stringify({ dst: `譯:${text}` });
     out(JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: result }] } }));
-    out(envelope({ result, num_turns: n, usage: { input_tokens: Number(env.FAKE_CLAUDE_LIVE_TOKENS || 10), output_tokens: 5 } }));
+    const tokens = Number(env.FAKE_CLAUDE_LIVE_TOKENS || 10) + Number(env.FAKE_CLAUDE_LIVE_TOKENS_STEP || 0) * (n - 1);
+    out(envelope({ result, num_turns: n, usage: { input_tokens: tokens, output_tokens: 5 } }));
   }
   logLaunch({ kind: 'live-eof' });
   process.exit(0);

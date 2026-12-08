@@ -58,6 +58,7 @@ async function main() {
   let floor = -1;
   let transcribed = 0;
   let curDevice = dev;
+  let forcedLang = null;  // 最近一塊音訊帶的 language（切出來的那段照它轉）
   const queue = [];
   let waiting = null;
   let buf = '';
@@ -94,7 +95,10 @@ async function main() {
     if (env.FAKE_WHISPER_DELAY_MS) await sleep(Number(env.FAKE_WHISPER_DELAY_MS));
     if (mode === 'error-transcribe') { out({ type: 'error', session, seq, code: 'WHISPER_TRANSCRIBE_ERROR' }); return; }
     if (mode === 'degrade' && transcribed === 1 && curDevice === 'cuda') { curDevice = 'cpu'; out({ type: 'device', device: 'cpu', computeType: 'int8' }); }
-    out({ type: 'result', session, seq, text, language: 'ja', audioMs, whisperMs: 5, device: curDevice });
+    // 語言：音訊帶了 language 就照它（機率 1）；否則「偵測」：文字以 EN: 開頭是 en、其他 ja，含 LOWP 時機率 0.3、否則 0.95
+    const language = forcedLang || (text.startsWith('EN:') ? 'en' : 'ja');
+    const languageProbability = forcedLang ? 1 : (text.includes('LOWP') ? 0.3 : 0.95);
+    out({ type: 'result', session, seq, text, language, languageProbability, hint: forcedLang, audioMs, whisperMs: 5, device: curDevice });
   }
 
   for (;;) {
@@ -110,7 +114,8 @@ async function main() {
     if (mode === 'hang-audio') { setInterval(() => {}, 1000); await new Promise(() => {}); } // 收到音訊就卡住（不 ack、不送 transcribing）
     if (session <= floor) { out({ type: 'ack', session, seq }); continue; }
     const raw = Buffer.from(msg.pcmBase64 || '', 'base64');
-    log({ kind: 'audio', session, seq, bytes: raw.length });
+    forcedLang = typeof msg.language === 'string' ? msg.language : null;
+    log({ kind: 'audio', session, seq, bytes: raw.length, ...(forcedLang ? { language: forcedLang } : {}) });
     if (segSession !== session) { segSession = session; parts = []; speechMs = 0; }
     const silent = raw.every((b) => b === 0);
     out({ type: 'ack', session, seq });

@@ -30,6 +30,7 @@ const claude = require('./claude');
 const WORKER_SCRIPT = path.join(__dirname, 'live', 'whisper_worker.py');
 const WORK_DIR = path.join(os.tmpdir(), 'imt-lite-whisper-cwd');
 const SAMPLE_RATE = 16000;
+const LANG_RE = /^[a-z]{2,3}$/;
 const FATAL_CODES = new Set(['WHISPER_DEPS_MISSING', 'WHISPER_MODEL_MISSING', 'WHISPER_LOAD_FAILED']);
 
 const DEFAULT_LIMITS = Object.freeze({
@@ -222,7 +223,9 @@ function createWhisperManager({
         events.emit('result', {
           session: msg.session, seq: msg.seq,
           text: typeof msg.text === 'string' ? msg.text : '',
-          language: typeof msg.language === 'string' && /^[a-z]{2,3}$/.test(msg.language) ? msg.language : null,
+          language: typeof msg.language === 'string' && LANG_RE.test(msg.language) ? msg.language : null,
+          languageProbability: Number.isFinite(msg.languageProbability) ? msg.languageProbability : null,
+          hint: typeof msg.hint === 'string' && LANG_RE.test(msg.hint) ? msg.hint : null, // 這段轉的時候用的語言提示
           audioMs: Number.isFinite(msg.audioMs) ? msg.audioMs : 0,
           whisperMs: Number.isFinite(msg.whisperMs) ? msg.whisperMs : 0,
         });
@@ -372,7 +375,8 @@ function createWhisperManager({
   }
 
   // 送一塊音訊（呼叫前應確認 state 是 ready）。回 { accepted, dropped }：沒寫入時 accepted:false。
-  function sendAudio(session, seq, pcm) {
+  // language（選填）：Whisper 語言代碼（^[a-z]{2,3}$），帶了就照它轉，不合法的不送（＝自動偵測）。
+  function sendAudio(session, seq, pcm, language) {
     const p = cur;
     if (!p || st.state !== 'ready' || p.retiring || p.killed) return { accepted: false, dropped: false };
     lastActivity = Date.now();
@@ -383,7 +387,9 @@ function createWhisperManager({
     p.unacked.set(key, ms);
     p.unackedMs += ms;
     try {
-      p.child.stdin.write(`${JSON.stringify({ type: 'audio', session, seq, sentAt: Date.now(), pcmBase64: pcm.toString('base64') })}\n`);
+      const msg = { type: 'audio', session, seq, sentAt: Date.now(), pcmBase64: pcm.toString('base64') };
+      if (typeof language === 'string' && LANG_RE.test(language)) msg.language = language;
+      p.child.stdin.write(`${JSON.stringify(msg)}\n`);
     } catch {
       return { accepted: false, dropped: false };
     }

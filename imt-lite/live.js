@@ -14,6 +14,9 @@
 //   state 不是 ready 時 /chunk 回 202 { accepted:false }（音訊不收、不堆）。standby＝worker 閒置釋放了，下一塊音訊會重新載入。
 // - 結果清單只留最近 maxItems 筆；每筆有遞增的 id（完成順序），/poll 用 after（上次拿到的 cursor）領新的。
 // - 待翻的句子最多 claudeBacklog 句，超過丟最舊的（那一筆以 error:'LIVE_DROPPED' 回報，原文保留）。
+// - 預熱：隔離自檢通過後立刻請 live-claude.js 暖機（第一句不用等 claude 啟動）。
+// - 語言固定：每個會話自動偵測，最近 2 段「沒帶提示」的高信心偵測一致就固定（之後的音訊帶 language 給 worker）；
+//   固定期間每 5 段抽 1 段不帶提示獨立偵測，決定維持、改語言或解除（見 updateLanguage）。
 //
 // 隱私：音訊只在記憶體；log 只印事件、毫秒數、位元組數、裝置、錯誤代碼與 token 數，不印原文、譯文、PCM、sessionId、通行碼。
 // 對外錯誤一律是固定代碼＋固定訊息的 HttpError。
@@ -32,6 +35,9 @@ const MAX_CHUNK_B64 = Math.ceil(MAX_CHUNK_BYTES / 3) * 4;
 const SESSION_ID_RE = /^[0-9a-f]{32}$/;
 const B64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 const MAX_SEQ = 2 ** 31 - 1;
+const LANG_CONFIDENCE = 0.7;     // 獨立偵測的語言機率至少這麼高才算數
+const LANG_PROBE_EVERY = 5;      // 固定期間每 5 段抽 1 段不帶提示、獨立偵測
+const LANG_PROBE_FAILS = 3;      // 抽查連續這麼多次無法確認（空結果／低信心）就解除固定
 
 const DEFAULT_LIMITS = Object.freeze({
   ttlMs: 30000,
@@ -184,6 +190,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     const s = active;
     if (!s || !s.valid || s.num !== r.session || s.errorCode) { info('event=whisper-result-stale'); return; }
     const text = String(r.text || '').trim();
+    updateLanguage(s, r, text); // 空結果也算（抽查段）
     if (!text) { info(`event=whisper-empty audioMs=${r.audioMs} whisperMs=${r.whisperMs}`); return; }
     s.claudeQueue.push({ src: text, lang: r.language, audioMs: r.audioMs, whisperMs: r.whisperMs, at: Date.now() });
     while (s.claudeQueue.length > L.claudeBacklog) {
@@ -207,6 +214,70 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
   });
   whisper.events.on('state', () => wake(active));
 
+  // 常駐 claude 隔離不通過＝終止性錯誤：這個會話不再送任何句子給 claude；Whisper 立刻丟掉它的緩衝與未處理音訊
+  function isolationFailed(s) {
+    if (!s.valid || s.errorCode) return;
+    s.errorCode = 'ISOLATION_CHECK_FAILED';
+    s.claudeQueue.length = 0;
+    whisper.reset(s.num);
+    wake(s);
+  }
+
+  // 預熱：隔離自檢通過後先開好常駐 claude（第一句不用等它啟動）。隔離不通過照上面處理；其他失敗只記 log（下一句會重開）
+  function warm(s) {
+    if (!s.valid || typeof translator.warmup !== 'function') return;
+    translator.warmup({ targetLang: s.targetLang, isValid: () => s.valid && !s.errorCode }).then(
+      (r) => info(`event=claude-warmup result=ok claudeMs=${(r && r.ms) || 0}`),
+      (err) => {
+        const code = (err && err.code) || 'CLAUDE_EXIT_ERROR';
+        info(`event=claude-warmup result=${code}`);
+        if (code === 'ISOLATION_CHECK_FAILED') isolationFailed(s);
+      },
+    );
+  }
+
+  // 語言固定。r.hint＝這段轉的時候帶的語言提示：帶了提示的結果是強制解碼（機率一律 1），不是獨立偵測。
+  // - 未固定：只看「沒帶提示」且高信心（≥ LANG_CONFIDENCE、文字非空）的結果；最近 2 段一致就固定。
+  // - 固定期間：帶目前提示的結果只計數，滿 LANG_PROBE_EVERY-1 段後下一段不帶提示（抽查）；抽查結果——
+  //   同語言高信心 → 維持；別的語言高信心 → 解除並以它當第一筆重新偵測（再一段一致就改固定成它）；
+  //   空結果或低信心 → 繼續抽查，連續 LANG_PROBE_FAILS 次 → 解除。
+  // - 帶的提示不是目前固定的語言（舊固定期送出、晚到的段）→ 忽略。
+  function updateLanguage(s, r, text) {
+    const st = s.lang;
+    const hint = r.hint || null;
+    const confident = Boolean(text) && Boolean(r.language) && Number.isFinite(r.languageProbability)
+      && r.languageProbability >= LANG_CONFIDENCE;
+    const unlock = (seed) => {
+      info(`event=language-unlock lang=${st.locked}`);
+      Object.assign(st, { locked: null, recent: seed ? [seed] : [], sinceProbe: 0, probing: false, probeFails: 0 });
+    };
+    if (!st.locked) {
+      if (hint !== null || !confident) return;
+      st.recent.push(r.language);
+      if (st.recent.length > 2) st.recent.shift();
+      if (st.recent.length === 2 && st.recent[0] === st.recent[1]) {
+        Object.assign(st, { locked: r.language, sinceProbe: 0, probing: false, probeFails: 0 });
+        info(`event=language-lock lang=${st.locked}`);
+      }
+      return;
+    }
+    if (hint === st.locked) {
+      if (!st.probing) {
+        st.sinceProbe += 1;
+        if (st.sinceProbe >= LANG_PROBE_EVERY - 1) st.probing = true;
+      }
+      return;
+    }
+    if (hint !== null || !st.probing) return; // 舊固定期的段、或固定前就送出的段：不改狀態
+    if (confident && r.language === st.locked) {
+      Object.assign(st, { sinceProbe: 0, probing: false, probeFails: 0 });
+      return;
+    }
+    if (confident) { unlock(r.language); return; }
+    st.probeFails += 1;
+    if (st.probeFails >= LANG_PROBE_FAILS) unlock(null);
+  }
+
   async function pump(s) {
     if (s.pumping) return;
     s.pumping = true;
@@ -215,17 +286,12 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
         const job = s.claudeQueue.shift();
         let r;
         try {
-          r = await translator.translate({ text: job.src, targetLang: s.targetLang, isValid: () => s.valid && !s.errorCode });
+          r = await translator.translate({ text: job.src, targetLang: s.targetLang, srcLang: job.lang, isValid: () => s.valid && !s.errorCode });
         } catch (err) {
           if (!s.valid) break;
           const code = (err && err.code) || 'CLAUDE_EXIT_ERROR';
           info(`event=sentence result=${code} audioMs=${job.audioMs} whisperMs=${job.whisperMs} claudeMs=${(err && err.ms) || 0}`);
-          if (code === 'ISOLATION_CHECK_FAILED') {
-            // 終止性錯誤：這個會話不再送任何句子給 claude；Whisper 立刻丟掉它的緩衝與未處理音訊
-            s.errorCode = code;
-            s.claudeQueue.length = 0;
-            whisper.reset(s.num);
-          }
+          if (code === 'ISOLATION_CHECK_FAILED') isolationFailed(s);
           pushItem(s, { src: job.src, lang: job.lang, error: code, audioMs: job.audioMs });
           continue;
         }
@@ -259,13 +325,14 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       iso: 'pending', isoCode: null, errorCode: null,
       items: [], cursor: 0, claudeQueue: [], pumping: false, waiters: new Set(),
       sentences: 0, droppedMs: 0, chunks: 0,
+      lang: { locked: null, recent: [], sinceProbe: 0, probing: false, probeFails: 0 },
     };
     active = s;
     stats.sessions += 1;
     startSweep();
     Promise.resolve()
       .then(() => ensureIsolation())
-      .then(() => { s.iso = 'ok'; wake(s); },
+      .then(() => { s.iso = 'ok'; wake(s); warm(s); },
         (err) => { s.iso = 'failed'; s.isoCode = err && err.code === 'SHUTTING_DOWN' ? 'SHUTTING_DOWN' : 'ISOLATION_CHECK_FAILED'; wake(s); });
     whisper.ensureStarted({ userInitiated: true });
     translator.reset('session-start');
@@ -291,7 +358,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       ps = publicState(s);
     }
     if (ps.state !== 'ready') return { accepted: false, dropped: false, ...ps };
-    const r = whisper.sendAudio(s.num, seq, pcm);
+    const r = whisper.sendAudio(s.num, seq, pcm, s.lang.locked && !s.lang.probing ? s.lang.locked : undefined);
     if (r.dropped) {
       s.droppedMs += Math.round((pcm.length / 2) * 1000 / SAMPLE_RATE);
       info(`event=chunk-dropped reason=backlog bytes=${pcm.length}`);

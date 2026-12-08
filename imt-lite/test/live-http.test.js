@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
+const { WARMUP_TEXT } = require('../live-claude');
 
 const FAKE_CLAUDE = path.join(__dirname, 'fixtures', 'fake-claude.js');
 const FAKE_WHISPER = path.join(__dirname, 'fixtures', 'fake-whisper.js');
@@ -168,6 +169,26 @@ test('完整流程（ticketMode 關著也能用）：/start 立即回 → 變 re
   assert.equal(s.srv.history.list().length, 0, '直播字幕不寫翻譯紀錄');
 });
 
+test('2b#3＋#4：/start 自檢通過後就預熱常駐 claude（第一句沿用同一個行程）；前 2 段日文一致後，之後的音訊帶 language=ja', async (t) => {
+  const s = await startServer(t);
+  const id = (await s.start()).json.sessionId;
+  await s.waitReady(id);
+  await until(() => s.claudeRows().some((r) => r.kind === 'live-turn' && r.text === WARMUP_TEXT), '暖機那一句');
+  assert.equal(s.claudeRows().filter((r) => r.kind === 'live').length, 1, '還沒送音訊就已經開好 claude');
+  let seq = 0;
+  for (const [i, word] of ['こんにちは', '世界', 'ありがとう'].entries()) {
+    await s.chunk(id, seq++, SPEECH(word));
+    await s.chunk(id, seq++, SILENCE());
+    await until(async () => (await s.poll(id)).json.items.length === i + 1, `第 ${i + 1} 句`);
+  }
+  await until(async () => (await s.poll(id)).json.items.length === 3, '3 句');
+  const items = (await s.poll(id)).json.items;
+  assert.deepEqual(items.map((i) => i.dst), ['譯:こんにちは', '譯:世界', '譯:ありがとう']);
+  assert.equal(s.claudeRows().filter((r) => r.kind === 'live').length, 1, '第一句沿用暖機的行程');
+  const audio = s.whisperRows().filter((r) => r.kind === 'audio');
+  assert.deepEqual(audio.map((r) => r.language ?? null), [null, null, null, null, 'ja', 'ja'], '第 2 段結果之後才固定');
+});
+
 test('請求驗證：缺內容 400、sampleRate 不對 400、超過 2 秒 413、seq 不遞增 400、不認得的會話 404', async (t) => {
   const s = await startServer(t);
   const { sessionId: id } = (await s.start()).json;
@@ -201,7 +222,7 @@ test('同時只一個會話：第二個 /start 取代第一個（舊的 409 SESS
   await until(async () => (await s.poll(b)).json.items.length === 1, 'B 的結果');
   const lives = s.claudeRows().filter((r) => r.kind === 'live');
   assert.equal(lives.length, 2, '換會話時 claude 重開');
-  const turns = s.claudeRows().filter((r) => r.kind === 'live-turn');
+  const turns = s.claudeRows().filter((r) => r.kind === 'live-turn' && r.text !== WARMUP_TEXT);
   assert.deepEqual(turns.map((r) => [r.text, r.recent]), [['A', 0], ['B', 0]], '新會話不帶前一個頻道的語境');
 });
 
@@ -217,7 +238,7 @@ test('停止與辨識同時：Whisper 轉文字中按停止 → 晚到的結果�
   fs.writeFileSync(hold, '');
   await until(() => s.logs.some((l) => l.includes('event=whisper-result-stale')), '結果被丟棄');
   await sleep(100);
-  assert.equal(s.claudeRows().filter((r) => r.kind === 'live-turn').length, 0);
+  assert.equal(s.claudeRows().filter((r) => r.kind === 'live-turn' && r.text !== WARMUP_TEXT).length, 0);
   assert.ok(s.whisperRows().some((r) => r.kind === 'reset'), 'worker 收到 reset');
 });
 

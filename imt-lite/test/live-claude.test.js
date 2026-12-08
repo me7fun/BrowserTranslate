@@ -66,8 +66,8 @@ const codeOf = (p) => p.then(() => 'OK', (e) => e.code);
 
 test('validateLiveOutput：只收 dst／skip；dst 字串最多 2000、沒略過時不可空白；錯誤訊息不含模型輸出', () => {
   assert.deepEqual(validateLiveOutput({ dst: '你好' }), { dst: '你好', skip: false });
-  assert.deepEqual(validateLiveOutput({ dst: 'x', skip: true }), { dst: '', skip: true });
-  assert.deepEqual(validateLiveOutput({ dst: '', skip: true }), { dst: '', skip: true });
+  assert.deepEqual(validateLiveOutput({ dst: 'x', skip: true }), { dst: '', skip: true, reason: null });
+  assert.deepEqual(validateLiveOutput({ dst: '', skip: true }), { dst: '', skip: true, reason: null });
   for (const bad of [null, [], 'x', { dst: 1 }, { dst: ' ' }, { dst: 'a', extra: 'QZLEAK' }, { dst: 'a', skip: 'yes' }, { dst: 'x'.repeat(2001) }]) {
     assert.throws(() => validateLiveOutput(bad), (e) => !String(e.message).includes('QZLEAK'));
   }
@@ -144,11 +144,92 @@ test('輪換（句數）：滿 3 句後優雅關閉舊行程（stdin 關掉、�
   await until(() => s.children.size === 1, '舊行程從 children 移除');
 });
 
-test('輪換（token）：累計 usage.input_tokens 達門檻就換', async (t) => {
-  const s = setup(t, { env: { FAKE_CLAUDE_LIVE_TOKENS: '100' }, limits: { rotateInputTokens: 250 } });
-  for (const x of ['a', 'b', 'c', 'd']) await s.say(x);
+test('2b#1 輪換（token）：看「單輪」usage.input_tokens（語境大小）達門檻才換，不再累加', async (t) => {
+  // 每輪 input_tokens：100、200、300、400…；門檻 350 → 第 4 輪（400）之後才換（累加的話第 2 輪後就超過）
+  const s = setup(t, { env: { FAKE_CLAUDE_LIVE_TOKENS: '100', FAKE_CLAUDE_LIVE_TOKENS_STEP: '100' }, limits: { rotateInputTokens: 350 } });
+  for (const x of ['a', 'b', 'c', 'd', 'e']) await s.say(x);
+  assert.deepEqual(s.turns().map((r) => r.n), [1, 2, 3, 4, 1]);
   assert.equal(s.launches().length, 2);
   assert.ok(s.logs.some((l) => l.includes('reason=tokens')));
+  const { DEFAULT_LIMITS } = require('../live-claude');
+  assert.equal(DEFAULT_LIMITS.rotateInputTokens, 6000);
+  assert.equal(DEFAULT_LIMITS.rotateSentences, 30);
+});
+
+test('2b#2 連續略過自救：連續 3 句原文超過 4 個字卻都回 skip → 重開行程且不帶語境；短原文的略過或中間有正常譯文都會中斷計數', async (t) => {
+  const s = setup(t);
+  await s.say('ok-1');
+  await s.say('QZSKIP-long-a');
+  await s.say('QZSKIP-long-b');
+  await s.say('ok-2');                 // 中斷
+  await s.say('QZSKIP-long-c');
+  await s.say('QZSKIP');               // 6 個字也算長；先確認 3 連發才觸發
+  assert.equal(s.launches().length, 1, '還沒滿 3 句');
+  await s.say('QZSKIP-long-d');        // 第 3 句長原文的略過 → 收掉
+  await until(() => s.logs.some((l) => l.includes('reason=skip-streak')), 'skip-streak');
+  await s.say('next');
+  assert.equal(s.launches().length, 2);
+  assert.equal(s.turns().at(-1).recent, 0, '重開後不帶語境');
+
+  // 門檻是「超過 skipStreakMinChars 個字」（預設 4）：調成 6 時 'QZSKIP'（6 字）不算長原文，略過再多次也不觸發
+  const tiny = setup(t, { limits: { skipStreakMinChars: 6 } });
+  for (let i = 0; i < 4; i += 1) await tiny.say('QZSKIP');
+  await tiny.say('after');
+  assert.equal(tiny.launches().length, 1, '原文不夠長的略過不計');
+  assert.ok(!tiny.logs.some((l) => l.includes('reason=skip-streak')));
+});
+
+test('2b-R#3 預期內的略過不計入自救：模型註明 reason:"target-lang"、或 Whisper 偵測的語言就是目標語言', async (t) => {
+  const s = setup(t);
+  for (let i = 0; i < 4; i++) await s.say(`QZSKIPTL-long-${i}`);           // reason:'target-lang'
+  for (let i = 0; i < 4; i++) await s.say(`QZSKIP-long-${i}`, 'zh-TW', { srcLang: 'zh' }); // 原文本來就是中文
+  for (let i = 0; i < 4; i++) await s.say(`QZSKIP-long-e${i}`, 'en', { srcLang: 'en' });
+  assert.ok(!s.logs.some((l) => l.includes('reason=skip-streak')));
+  assert.deepEqual(s.launches().length, 2, '只有換目標語言那一次重開');
+  const o = await s.say('QZSKIPTL-x');
+  assert.deepEqual([o.dst, o.skip, o.reason], ['', true, 'target-lang']);
+});
+
+test('2b-R#3 自救重開有冷卻：兩次之間至少 skipStreakCooldownMs，冷卻中不重開', async (t) => {
+  const s = setup(t, { limits: { skipStreakCooldownMs: 60000 } });
+  for (let i = 0; i < 3; i++) await s.say(`QZSKIP-long-a${i}`);
+  await until(() => s.logs.filter((l) => l.includes('reason=skip-streak')).length === 1, '第一次自救');
+  for (let i = 0; i < 6; i++) await s.say(`QZSKIP-long-b${i}`);
+  assert.equal(s.logs.filter((l) => l.includes('reason=skip-streak')).length, 1, '冷卻中不再重開');
+  assert.equal(s.launches().length, 2);
+  const { DEFAULT_LIMITS } = require('../live-claude');
+  assert.equal(DEFAULT_LIMITS.skipStreakCooldownMs, 60000);
+});
+
+test('2b-R#3 validateLiveOutput：skip 時可以帶 reason（target-lang｜noise），其他值或沒略過卻帶 reason 都不行', () => {
+  assert.deepEqual(validateLiveOutput({ dst: '', skip: true, reason: 'target-lang' }), { dst: '', skip: true, reason: 'target-lang' });
+  assert.deepEqual(validateLiveOutput({ dst: '', skip: true, reason: 'noise' }), { dst: '', skip: true, reason: 'noise' });
+  assert.deepEqual(validateLiveOutput({ dst: '', skip: true }), { dst: '', skip: true, reason: null });
+  assert.throws(() => validateLiveOutput({ dst: '', skip: true, reason: 'other' }));
+  assert.throws(() => validateLiveOutput({ dst: 'x', reason: 'noise' }));
+});
+
+test('2b#2 提示詞：不要因為和前面的句子重複或相似就略過', () => {
+  const text = fs.readFileSync(path.join(__dirname, '..', 'prompts', 'live-v1.md'), 'utf8');
+  assert.ok(text.includes('不要因為和前面的句子重複或相似就略過，每句都要獨立判斷'));
+});
+
+test('2b#4 warmup：開好常駐行程並送一句暖機；不計句數、不進語境、之後的句子沿用同一個行程', async (t) => {
+  const s = setup(t, { limits: { rotateSentences: 2 } });
+  await s.tr.warmup({ targetLang: 'zh-TW' });
+  assert.equal(s.launches().length, 1);
+  assert.equal(s.turns().length, 1);
+  assert.equal(s.tr.stats().sentences, 0, '暖機不計句數');
+  await s.say('a');
+  await s.say('b');
+  assert.equal(s.launches().length, 1, '暖機不佔輪換句數');
+  await s.say('c');
+  assert.equal(s.launches().length, 2);
+  assert.deepEqual(s.turns().map((r) => r.recent), [0, 0, 0, 2], '暖機那句不在語境裡');
+  assert.equal(await codeOf(s.tr.warmup({ targetLang: 'zh-TW', isValid: () => false })), 'CANCELLED');
+
+  const bad = setup(t, { env: { FAKE_CLAUDE_LIVE_INIT: '{"tools":["Read"]}' } });
+  assert.equal(await codeOf(bad.tr.warmup({ targetLang: 'zh-TW' })), 'ISOLATION_CHECK_FAILED', '暖機也驗 init');
 });
 
 test('輪換（模型／目標語言改變）：換新行程', async (t) => {

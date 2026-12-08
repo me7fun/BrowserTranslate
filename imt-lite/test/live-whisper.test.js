@@ -111,6 +111,27 @@ test('音訊塊：語音累積、靜音切句 → result 事件；ack 會扣掉�
   assert.equal(s.results[0].language, 'ja');
 });
 
+test('2b#3 語言：sendAudio 的 language 寫進 worker 協定（不合法的不送）；result 帶 languageProbability', async (t) => {
+  const s = setup(t);
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  s.m.sendAudio(1, 0, SPEECH('A'));
+  s.m.sendAudio(1, 1, SILENCE());
+  await until(() => s.results.length === 1, 'r1');
+  assert.deepEqual([s.results[0].language, s.results[0].languageProbability], ['ja', 0.95]);
+  s.m.sendAudio(1, 2, SPEECH('EN:hi'), 'ja');
+  s.m.sendAudio(1, 3, SILENCE(), 'ja');
+  await until(() => s.results.length === 2, 'r2');
+  assert.deepEqual([s.results[1].language, s.results[1].languageProbability], ['ja', 1], '指定語言時照指定的轉');
+  assert.deepEqual([s.results[0].hint, s.results[1].hint], [null, 'ja'], '2b-R#2 結果帶回這段轉的時候用的語言提示');
+  s.m.sendAudio(1, 4, SPEECH('EN:x'), '../evil');
+  s.m.sendAudio(1, 5, SILENCE(), '../evil');
+  await until(() => s.results.length === 3, 'r3');
+  assert.equal(s.results[2].language, 'en', '不合法的 language 不送，worker 自動偵測');
+  const audio = s.rows().filter((r) => r.kind === 'audio');
+  assert.deepEqual(audio.map((r) => r.language ?? null), [null, null, 'ja', 'ja', null, null]);
+});
+
 test('找不到直譯器：WHISPER_PYTHON_NOT_FOUND，不啟動任何行程；userInitiated 才重新檢查', async (t) => {
   const missing = path.join(root, 'nope', 'python.exe');
   const s = setup(t, { cfgPatch: { live: { pythonPath: missing } }, workerCommand: defaultWorkerCommand });
