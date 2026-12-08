@@ -16,6 +16,7 @@ const { WARMUP_TEXT } = require('../live-claude');
 
 const FAKE_CLAUDE = path.join(__dirname, 'fixtures', 'fake-claude.js');
 const FAKE_WHISPER = path.join(__dirname, 'fixtures', 'fake-whisper.js');
+const FAKE_LLAMA = path.join(__dirname, 'fixtures', 'fake-llama-server.js');
 const PATHS = ['/translate/live/start', '/translate/live/chunk', '/translate/live/poll', '/translate/live/stop'];
 
 let root;
@@ -76,7 +77,7 @@ const SPEECH = (label, ms = 500) => {
 const SILENCE = (ms = 500) => Buffer.alloc(ms * 32).toString('base64');
 
 const bodiesSeen = [];
-async function startServer(t, { env = {}, settings = {}, fakeWorker = true, liveLimits = {} } = {}) {
+async function startServer(t, { env = {}, settings = {}, fakeWorker = true, liveLimits = {}, plamo = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
   const token = `QZTOKEN${crypto.randomBytes(24).toString('hex')}`;
@@ -96,7 +97,10 @@ async function startServer(t, { env = {}, settings = {}, fakeWorker = true, live
 
     childEnv: { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_VERSION: 'fake-1.0.0', FAKE_WHISPER_LOG: whisperLog, ...env },
     liveWorkerCommand: fakeWorker ? () => ({ command: process.execPath, args: [FAKE_WHISPER], checkExists: true }) : undefined,
-    liveLimits: { whisper: { shutdownGraceMs: 1000, ...(liveLimits.whisper || {}) }, session: liveLimits.session, claude: liveLimits.claude },
+    liveLimits: { whisper: { shutdownGraceMs: 1000, ...(liveLimits.whisper || {}) }, session: liveLimits.session, claude: liveLimits.claude, plamo: { healthIntervalMs: 10, ...(liveLimits.plamo || {}) } },
+    // 快速模式一律用假 llama-server 與注入的可用性（這台機器的預設位置可能真的有執行檔與模型）
+    livePlamoCommand: (c, port) => ({ command: process.execPath, args: [FAKE_LLAMA, '--host', '127.0.0.1', '--port', String(port)], checkExists: [] }),
+    livePlamoAvailability: () => ({ serverPath: 'QZPLAMOSERVER', modelPath: 'QZPLAMOMODEL', serverFound: plamo.serverFound !== false, modelFound: plamo.modelFound !== false }),
   });
   t.after(() => srv.close());
   await srv.isolationReady;
@@ -339,7 +343,8 @@ test('/api/status 有 live 摘要；server.close() 叫醒等待中的 /poll 並�
   await s.chunk(id, 1, SILENCE());
   await until(async () => (await s.poll(id)).json.items.length === 1, 'item');
   const st = await s.req({ path: '/api/status', headers: s.auth() });
-  assert.deepEqual(Object.keys(st.json.live).sort(), ['activeSessions', 'claude', 'device', 'enabled', 'errorCode', 'loadMs', 'model', 'pythonFound', 'pythonPath', 'restarts', 'whisperState']);
+  assert.deepEqual(Object.keys(st.json.live).sort(), ['activeSessions', 'claude', 'device', 'enabled', 'errorCode', 'loadMs', 'model',
+    'plamoModelFound', 'plamoServerFound', 'plamoState', 'pythonFound', 'pythonPath', 'restarts', 'whisperState']);
   assert.deepEqual([st.json.live.whisperState, st.json.live.activeSessions, st.json.live.device], ['ready', 1, 'cuda']);
   assert.equal(st.json.live.claude.alive, true);
   const waiting = s.poll(id, 1, 1500).catch((e) => ({ status: 'closed', e }));
@@ -353,6 +358,58 @@ test('/api/status 有 live 摘要；server.close() 叫醒等待中的 /poll 並�
   assert.ok(s.claudeRows().some((r) => r.kind === 'live'));
 });
 
+test('快速模式（HTTP）：live.engine=plamo → 不跑 claude，假 llama-server 就緒後翻譯；/api/status 帶 plamo 可用性（不回傳路徑）；/stop 後依 releaseAfterSec 停掉 llama-server 與 Whisper', async (t) => {
+  const s = await startServer(t, { settings: { live: { engine: 'plamo', releaseAfterSec: 0 } }, env: { FAKE_LLAMA_LOAD_MS: '50' } });
+  const st = await s.start({ targetLang: 'zh-TW' });
+  assert.equal(st.status, 200, st.text);
+  assert.ok(['loading', 'ready'].includes(st.json.state), st.json.state);
+  const id = st.json.sessionId;
+  await s.waitReady(id);
+  await s.chunk(id, 0, SPEECH('スパチャありがとう'));
+  await s.chunk(id, 1, SILENCE());
+  let got;
+  await until(async () => { got = (await s.poll(id, 0)).json; return got.items.length === 1; }, 'item');
+  assert.deepEqual(got.items[0], { id: 1, src: 'スパチャありがとう', dst: '譯:スパチャありがとう', lang: 'ja', skipped: false, error: null, audioMs: 500 });
+  assert.deepEqual(Object.keys(got).sort(), ['cursor', 'device', 'droppedMs', 'errorCode', 'items', 'state', 'whisperState'], '/poll 形狀不變');
+  assert.equal(s.claudeRows().filter((r) => r.kind === 'live').length, 0, '沒有開常駐 claude');
+  const status = await s.req({ path: '/api/status', headers: s.auth() });
+  assert.deepEqual([status.json.live.plamoServerFound, status.json.live.plamoModelFound, status.json.live.plamoState], [true, true, 'ready']);
+  assert.ok(!status.text.includes('QZPLAMOSERVER') && !status.text.includes('QZPLAMOMODEL'), '不回傳 PLaMo 路徑');
+  assert.ok(s.logs.some((l) => /event=sentence engine=plamo result=ok .*glossaryHits=1/.test(l)));
+  assert.ok(!s.logs.some((l) => l.includes('スパチャ')), 'log 不含原文');
+  assert.equal(s.srv.children.size, 2, 'Whisper＋llama-server');
+  await s.stop(id);
+  await until(() => s.srv.children.size === 0, 'releaseAfterSec=0：兩個本機程序都釋放');
+  assert.equal((await s.req({ path: '/api/status', headers: s.auth() })).json.live.plamoState, 'stopped');
+  // 再開：重新載入
+  const id2 = (await s.start()).json.sessionId;
+  await s.waitReady(id2);
+  assert.equal(s.srv.children.size, 2);
+});
+
+test('快速模式（HTTP）：缺執行檔或模型 → 會話 error PLAMO_MISSING、不 spawn llama-server；設定頁 PUT 改 plamoServerPath／plamoModelPath 一律 400，engine／releaseAfterSec／plamoGlossary 照常', async (t) => {
+  const s = await startServer(t, { settings: { live: { engine: 'plamo' } }, plamo: { modelFound: false } });
+  const id = (await s.start()).json.sessionId;
+  await until(async () => (await s.poll(id)).json.errorCode === 'PLAMO_MISSING', 'PLAMO_MISSING');
+  assert.equal((await s.poll(id)).json.state, 'error');
+  assert.equal((await s.req({ path: '/api/status', headers: s.auth() })).json.live.plamoModelFound, false);
+  const before = fs.readFileSync(s.configPath, 'utf8');
+  for (const k of ['plamoServerPath', 'plamoModelPath']) {
+    const r = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { [k]: 'C:\\evil.exe' } } });
+    assert.equal(r.status, 400, `${k} ${r.text}`);
+    assert.ok(r.json.error.details.some((d) => d.path === `live.${k}`));
+    const q = await s.req({ method: 'PATCH', path: '/api/settings/quick', headers: s.auth(), body: { live: { [k]: 'C:\\evil.exe' } } });
+    assert.equal(q.status, 400, `PATCH ${k}`);
+  }
+  assert.equal(fs.readFileSync(s.configPath, 'utf8'), before, '檔案不變');
+  assert.deepEqual([s.srv.store.get().live.plamoServerPath, s.srv.store.get().live.plamoModelPath], ['', '']);
+  const ok = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { engine: 'claude', releaseAfterSec: 30, plamoGlossary: [{ source: 'エイム', target: '瞄準' }] } } });
+  assert.equal(ok.status, 200, ok.text);
+  assert.deepEqual([ok.json.settings.live.engine, ok.json.settings.live.releaseAfterSec, ok.json.settings.live.plamoGlossary], ['claude', 30, [{ source: 'エイム', target: '瞄準' }]]);
+  assert.ok(!('plamoServerPath' in ok.json.settings.live) && !('plamoModelPath' in ok.json.settings.live));
+  const bad = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { plamoGlossary: [{ source: 'x', target: '<|plamo:tag|>' }] } } });
+  assert.equal(bad.status, 400);
+});
 test('收尾：所有回應都不含通行碼', () => {
   // 各測試的 token 都以 QZTOKEN 開頭；回應裡不該出現（GET /api/settings 例外：設定頁本來就看得到通行碼）
   for (const text of bodiesSeen) {

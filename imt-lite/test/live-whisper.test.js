@@ -403,3 +403,49 @@ test('close：送 shutdown、行程全部結束、children 清空；之後 ensur
   assert.equal(s.launches().length, 1);
   assert.ok(!s.logs.some((l) => l.includes('QZTEXT')), 'log 不含音訊內容');
 });
+
+test('快速模式修訂 2／4：stop 後馬上 ensureStarted → 舊 worker 確認結束前不 spawn 新的（先回 loading），結束後才啟動並 ready', async (t) => {
+  const s = setup(t);
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  s.m.stop('release');
+  assert.equal(s.m.getStatus().state, 'stopped');
+  assert.equal(s.m.ensureStarted({ userInitiated: true }).state, 'loading');
+  assert.equal(s.children.size, 1, '舊的還在收尾：沒有同時開第二個');
+  await until(() => s.m.getStatus().state === 'ready', '舊的結束後才啟動');
+  assert.equal(s.launches().length, 2);
+  assert.equal(s.children.size, 1);
+  // 等待期間被 stop：不再啟動
+  s.m.stop('release');
+  s.m.ensureStarted({ userInitiated: true });
+  s.m.stop('disabled');
+  await until(() => s.children.size === 0, '收乾淨');
+  await sleep(150);
+  assert.equal(s.launches().length, 2);
+  assert.equal(s.m.getStatus().state, 'stopped');
+});
+
+test('快速模式修訂 4：會話結束 → releaseAfterSec 到期 stop（state stopped、行程結束）→ 下次會話重新 spawn 並 ready；與 idleMs 閒置釋放並存', async (t) => {
+  const { createLiveService } = require('../live');
+  const s = setup(t, { cfgPatch: { live: { releaseAfterSec: 0 } } });
+  const tr = {
+    translate: () => Promise.resolve({ dst: 'x', skip: false, ms: 1, usage: {} }), warmup: () => Promise.resolve({ ms: 1 }),
+    reset: () => {}, close: async () => {}, stats: () => ({}),
+  };
+  const svc = createLiveService({
+    store: { get: () => s.cfg.current }, log: { info: (x) => s.logs.push(String(x)), warn: (x) => s.logs.push(String(x)) },
+    ensureIsolation: () => Promise.resolve(), whisper: s.m, translator: tr,
+  });
+  t.after(() => svc.close());
+  const r = svc.start({});
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  svc.stop({ sessionId: r.sessionId });
+  assert.equal(s.m.getStatus().state, 'stopped');
+  await until(() => s.children.size === 0, '行程結束（釋放顯示卡記憶體）');
+  assert.ok(s.logs.some((l) => l.includes('event=release target=whisper')));
+  assert.ok(s.logs.some((l) => l.includes('event=whisper-shutdown reason=release')));
+  const r2 = svc.start({});
+  await until(() => s.m.getStatus().state === 'ready', '重新載入');
+  assert.equal(s.launches().length, 2);
+  assert.equal((await svc.poll({ sessionId: r2.sessionId })).state, 'ready');
+});

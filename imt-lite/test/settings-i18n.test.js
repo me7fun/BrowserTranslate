@@ -3133,6 +3133,7 @@ test('直播字幕：renderLive() 依伺服器有沒有 settings.live 藏／顯�
       setSwitch: (b, on) => { switches[b.id] = on; }, syncNumber: (input, v) => { numbers[input.id] = v; },
       route: () => { calls.route++; }, mdl: (s) => (s && s.models) || {},
       ddLiveModel: dd('model'), ddLiveWhisper: dd('whisper'), ddLiveShortcut: dd('shortcut'),
+      renderLiveFast: () => {}, // 快速模式的列另有測試
     };
     run({ fns: [...LIVE_FNS, 'renderLive'], vars: ['LIVE_SWITCHES', 'LIVE_NUMBER_FIELDS'], env }, 'renderLive()');
     return { nodes, switches, numbers, values, calls };
@@ -3177,7 +3178,7 @@ test('直播字幕：Python 環境一列唯讀顯示 /api/status 的 live.python
   async function refresh(apiImpl) {
     const state = { liveStatus: 'x' };
     let drawn = 0;
-    const env = { state, api: apiImpl, renderLivePython: () => { drawn++; } };
+    const env = { state, api: apiImpl, renderLivePython: () => { drawn++; }, renderLiveFast: () => {} };
     const fn = new Function(...Object.keys(env), `${liveRefreshSrc()}\nreturn refreshLiveStatus;`)(...Object.values(env));
     await fn();
     return { status: state.liveStatus, drawn };
@@ -3216,4 +3217,174 @@ test('直播字幕的版本提示：< 0.11.0 顯示太舊、偵測不到顯示�
   assert.equal(scenario(usInput.VERSION, usInput.VERSION), null);
   const pageHtml = HTML.slice(HTML.indexOf('id="page-live"'));
   assert.ok(pageHtml.indexOf('id="live-us-gate"') < pageHtml.indexOf('class="imt-card"'));
+});
+
+// ---------------------------------------------------------------------------
+// 直播字幕「快速模式」（plans/imt-lite-live-fast.md）：live.engine、live.releaseAfterSec、live.plamoGlossary。
+// 路徑鍵 plamoServerPath／plamoModelPath 同 pythonPath 不經設定頁；引擎選項依 /api/status 的 plamoServerFound／plamoModelFound。
+// ---------------------------------------------------------------------------
+
+const LIVE_FAST_UI_KEYS = ['live.engineTitle', 'live.engineDesc', 'live.engineClaude', 'live.enginePlamo', 'live.enginePlamoMissingLabel', 'live.enginePlamoMissing',
+  'live.releaseTitle', 'live.releaseDesc', 'live.glTitle', 'live.glDesc', 'live.glPlaceholder', 'live.glSave', 'live.glErrLine', 'live.glErrMax'];
+const LIVE_FAST_FNS = ['plamoFilesFound', 'liveEngineOptions', 'glossaryToText', 'parseGlossary'];
+
+test('快速模式：字典三語都有新鍵與 err.PLAMO_*；新的 live.* 都有 field.* 與 detail.*（詞彙表含 [*] 路徑）；引擎說明寫明快、但俚語可能錯', () => {
+  for (const k of LIVE_FAST_UI_KEYS) for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+  const pub = config.toPublicSettings(config.defaultConfig()).live;
+  const paths = leafPaths({ engine: pub.engine, releaseAfterSec: pub.releaseAfterSec, plamoGlossary: pub.plamoGlossary }, 'live');
+  assert.deepEqual(paths, ['live.engine', 'live.releaseAfterSec', 'live.plamoGlossary']);
+  assert.ok(!('plamoServerPath' in pub) && !('plamoModelPath' in pub), 'PLaMo 路徑不在設定頁看得到的設定裡');
+  for (const p of [...paths, 'live.plamoGlossary[*]', 'live.plamoGlossary[*].source', 'live.plamoGlossary[*].target']) {
+    assert.ok(KEYS.includes(`detail.${p}`), `缺 detail.${p}`);
+  }
+  for (const p of paths) assert.ok(KEYS.includes(`field.${p}`), `缺 field.${p}`);
+  for (const code of ['PLAMO_MISSING', 'PLAMO_LOAD_FAILED', 'PLAMO_CRASHED', 'PLAMO_LANG_UNSUPPORTED']) {
+    for (const lang of LANGS) assert.ok(typeof I18N[lang][`err.${code}`] === 'string' && I18N[lang][`err.${code}`].trim(), `${lang} 缺 err.${code}`);
+  }
+  const env = { I18N, uiLang: 'zh-TW', hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
+  const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
+  assert.equal(formatDetail({ path: 'live.plamoGlossary[3].source', message: 'x' }),
+    `${I18N['zh-TW']['field.live.plamoGlossary']}：${I18N['zh-TW']['detail.live.plamoGlossary[*].source']}`);
+  assert.equal(formatDetail({ path: 'live.releaseAfterSec', message: 'x' }), `${I18N['zh-TW']['field.live.releaseAfterSec']}：必須是 0 到 600 之間的整數`);
+  const want = { 'zh-TW': [/0\.1 秒/, /俚語/, /Claude/], en: [/0\.1 seconds/, /slang/, /Claude/], ja: [/0\.1 秒/, /スラング/, /Claude/] };
+  for (const lang of LANGS) {
+    for (const re of want[lang]) assert.match(I18N[lang]['live.engineDesc'], re, `${lang} live.engineDesc`);
+    assert.match(I18N[lang]['live.releaseDesc'], /600/, `${lang} live.releaseDesc`);
+    assert.match(I18N[lang]['live.enginePlamoMissing'], /imt-lite\\plamo/, `${lang} 寫出要放的位置`);
+    assert.match(I18N[lang]['live.desc'], /Claude/, `${lang} live.desc`);
+  }
+});
+
+test('快速模式：引擎選項——本機檔案確定不在時不列快速模式（目前已選就留著、標示找不到，仍可切回 Claude）；讀不到狀態不擋；送出的部分更新過得了伺服器驗證', () => {
+  const T = run({ fns: LIVE_FAST_FNS, vars: ['LIVE_ENGINES', 'LIVE_FAST_NUMBER_FIELDS', 'LIVE_GL_MAX', 'LIVE_GL_TERM_MAX'], env: { tk: tkId, t: (k) => `<${k}>`, lv: (s) => (s && s.live) || {}, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) } },
+    '{ plamoFilesFound, liveEngineOptions, LIVE_ENGINES, LIVE_FAST_NUMBER_FIELDS }');
+  assert.deepEqual([...T.LIVE_ENGINES], [...config.LIVE_ENGINES]);
+  assert.equal(T.plamoFilesFound(null), null);
+  assert.equal(T.plamoFilesFound({ pythonFound: true }), null, '舊伺服器沒有這兩欄：不知道');
+  assert.equal(T.plamoFilesFound({ plamoServerFound: true, plamoModelFound: true }), true);
+  assert.equal(T.plamoFilesFound({ plamoServerFound: true, plamoModelFound: false }), false);
+  const opts = (cur, found) => T.liveEngineOptions(cur, found).map((o) => `${o.value}${o.label}`);
+  assert.deepEqual(opts('claude', true), ['claude<live.engineClaude>', 'plamo<live.enginePlamo>']);
+  assert.deepEqual(opts('claude', null), ['claude<live.engineClaude>', 'plamo<live.enginePlamo>']);
+  assert.deepEqual(opts('claude', false), ['claude<live.engineClaude>'], '檔案不在：不可選');
+  assert.deepEqual(opts('plamo', false), ['claude<live.engineClaude>', 'plamo<live.enginePlamoMissingLabel>'], '已選快速模式：留著、標示找不到');
+  for (const v of config.LIVE_ENGINES) assert.ok(serverAccepts({ live: { engine: v } }), v);
+  assert.ok(!serverAccepts({ live: { engine: 'local' } }));
+  const [n] = T.LIVE_FAST_NUMBER_FIELDS;
+  assert.equal(n.id, 'in-live-release');
+  assert.deepEqual(n.patch(30), { live: { releaseAfterSec: 30 } });
+  assert.ok(serverAccepts(n.patch(n.min)) && serverAccepts(n.patch(n.max)));
+  assert.ok(!serverAccepts(n.patch(n.min - 1)) && !serverAccepts(n.patch(n.max + 1)));
+  assert.deepEqual([n.min, n.max], [0, config.MAX_RELEASE_AFTER_SEC]);
+  assert.equal(n.get({ live: { releaseAfterSec: 15 } }), 15);
+  const tag = markupTag('in-live-release');
+  assert.deepEqual([attrOf(tag, 'min'), attrOf(tag, 'max'), attrOf(tag, 'aria-labelledby')], ['0', '600', 'lbl-live-release']);
+  assert.match(mainCode, /var ddLiveEngine = createDropdown\(\{[\s\S]{0,120}save\('live', \{ live: \{ engine: v \} \}\)/);
+  assert.match(mainCode, /LIVE_FAST_NUMBER_FIELDS\.forEach\(bindNumber\);/);
+  for (const p of ['plamoServerPath', 'plamoModelPath']) assert.ok(!serverAccepts({ live: { [p]: 'C:/x.exe' } }), p);
+  assert.doesNotMatch(HTML, /plamoServerPath|plamoModelPath/, '設定頁不碰 PLaMo 路徑');
+});
+
+test('快速模式：詞彙表文字 ↔ 清單——一行一條「原文 = 譯文」、空行略過、同原文（不分大小寫）留第一筆、以第一個 = 分開；格式錯回行號、超過上限不送；送出的內容過得了伺服器驗證', () => {
+  const T = run({ fns: LIVE_FAST_FNS, vars: ['LIVE_ENGINES', 'LIVE_GL_MAX', 'LIVE_GL_TERM_MAX'], env: { tk: tkId, t: (k) => k, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) } },
+    '{ glossaryToText, parseGlossary, LIVE_GL_MAX, LIVE_GL_TERM_MAX }');
+  assert.deepEqual([T.LIVE_GL_MAX, T.LIVE_GL_TERM_MAX], [config.MAX_PLAMO_GLOSSARY, config.MAX_PLAMO_TERM_CHARS]);
+  const r = T.parseGlossary(' エイム = 瞄準 \r\n\r\ncracked=超強\nCracked = 別的\na = b = c\n');
+  assert.deepEqual(r, { list: [{ source: 'エイム', target: '瞄準' }, { source: 'cracked', target: '超強' }, { source: 'a', target: 'b = c' }] });
+  assert.ok(serverAccepts({ live: { plamoGlossary: r.list } }));
+  assert.equal(T.glossaryToText(r.list), 'エイム = 瞄準\ncracked = 超強\na = b = c');
+  assert.deepEqual(T.parseGlossary(T.glossaryToText(r.list)), r, '來回一致');
+  assert.deepEqual(T.parseGlossary(''), { list: [] });
+  for (const [text, line] of [['x = y\nno-equals', 2], ['= y', 1], ['x =', 1], [`${'字'.repeat(41)} = y`, 1], ['x = <|plamo:tag|>', 1]]) {
+    assert.deepEqual(T.parseGlossary(text), { error: { key: 'live.glErrLine', vars: { line, max: 40 } } }, text);
+  }
+  assert.deepEqual(T.parseGlossary(`${'字'.repeat(40)} = y`).list.length, 1, '剛好 40 字可以');
+  const many = Array.from({ length: 201 }, (_, i) => `w${i} = t`).join('\n');
+  assert.deepEqual(T.parseGlossary(many), { error: { key: 'live.glErrMax', vars: { max: 200 } } });
+  assert.equal(T.glossaryToText(null), '');
+});
+
+test('快速模式：renderLiveFast() 依伺服器有沒有新鍵藏／顯引擎、釋放秒數、詞彙表；引擎下拉跟著檔案檢查；版面（引擎列在直播字幕卡片內、詞彙表在 st-live 之後、用 textarea）；renderLive／讀狀態／切語言都會叫它', () => {
+  function scenario(settings, liveStatus) {
+    const nodes = {
+      'row-live-engine': { hidden: true }, 'row-live-release': { hidden: true }, 'sec-live-gl': { hidden: true },
+      'live-engine-note': { hidden: true, textContent: '' }, 'in-live-release': { id: 'in-live-release' },
+      'live-gl-text': { value: '', dataset: {} },
+    };
+    const dd = { options: null, value: null, setOptions(o) { this.options = o; }, setValue(v) { this.value = v; } };
+    const numbers = {};
+    const env = {
+      tk: tkId, t: (k) => `<${k}>`, state: { settings, liveStatus }, $: (id) => nodes[id], ddLiveEngine: dd,
+      syncNumber: (input, v) => { numbers[input.id] = v; }, document: { activeElement: null },
+      hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+    };
+    run({ fns: ['liveAvailable', 'lv', ...LIVE_FAST_FNS, 'syncGlossary', 'renderLiveFast'], vars: ['LIVE_ENGINES', 'LIVE_FAST_NUMBER_FIELDS'], env }, 'renderLiveFast()');
+    return { nodes, dd, numbers };
+  }
+  // 舊伺服器（live 沒有新鍵）：三個都藏
+  let r = scenario(livePublic(), null);
+  assert.deepEqual([r.nodes['row-live-engine'].hidden, r.nodes['row-live-release'].hidden, r.nodes['sec-live-gl'].hidden], [true, true, true]);
+  // 新伺服器、預設值
+  const fresh = config.toPublicSettings(config.defaultConfig());
+  r = scenario(fresh, { plamoServerFound: true, plamoModelFound: true });
+  assert.deepEqual([r.nodes['row-live-engine'].hidden, r.nodes['row-live-release'].hidden, r.nodes['sec-live-gl'].hidden], [false, false, false]);
+  assert.equal(r.dd.value, 'claude');
+  assert.deepEqual(r.dd.options.map((o) => o.value), ['claude', 'plamo']);
+  assert.equal(r.nodes['live-engine-note'].hidden, true);
+  assert.deepEqual(r.numbers, { 'in-live-release': 15 });
+  // 檔案不在：快速模式不可選、顯示原因
+  r = scenario(fresh, { plamoServerFound: false, plamoModelFound: true });
+  assert.deepEqual(r.dd.options.map((o) => o.value), ['claude']);
+  assert.equal(r.nodes['live-engine-note'].hidden, false);
+  assert.equal(r.nodes['live-engine-note'].textContent, '<live.enginePlamoMissing>');
+  // 詞彙表畫進文字框
+  const withGl = config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { engine: 'plamo', plamoGlossary: [{ source: 'エイム', target: '瞄準' }] } }));
+  r = scenario(withGl, { plamoServerFound: false, plamoModelFound: false });
+  assert.equal(r.nodes['live-gl-text'].value, 'エイム = 瞄準');
+  // 使用者改了還沒存（沒有焦點也算）：別的欄位存檔後的重畫、或儲存失敗後的重畫都不覆蓋
+  const dirty = (() => {
+    const nodes = { 'live-gl-text': { value: '打到一半 = x', dataset: { synced: 'エイム = 瞄準' } } };
+    run({ fns: ['glossaryToText', 'syncGlossary'], env: { $: (id) => nodes[id], document: { activeElement: null } } }, 'syncGlossary([{ source: \'エイム\', target: \'瞄準\' }])');
+    return nodes['live-gl-text'].value;
+  })();
+  assert.equal(dirty, '打到一半 = x');
+  assert.deepEqual(r.dd.options.map((o) => [o.value, o.label]), [['claude', '<live.engineClaude>'], ['plamo', '<live.enginePlamoMissingLabel>']]);
+  // 版面
+  const card = HTML.slice(HTML.indexOf('id="h-live"'), HTML.indexOf('id="st-live"'));
+  for (const id of ['row-live-engine', 'slot-live-engine', 'live-engine-note', 'row-live-release', 'in-live-release']) assert.ok(card.includes(`id="${id}"`), id);
+  assert.ok(card.indexOf('id="sw-live-enabled"') < card.indexOf('id="row-live-engine"') && card.indexOf('id="row-live-engine"') < card.indexOf('id="slot-live-model"'), '引擎列在啟用開關之後、翻譯模型之前');
+  const page = HTML.slice(HTML.indexOf('id="page-live"'), HTML.indexOf('id="page-models"'));
+  const gl = page.slice(page.indexOf('id="st-live"'));
+  for (const id of ['sec-live-gl', 'h-live-gl', 'live-gl-text', 'live-gl-save', 'st-live-gl']) assert.ok(gl.includes(`id="${id}"`), id);
+  assert.match(markupTag('live-gl-text'), /^<textarea\s/);
+  for (const id of ['row-live-engine', 'row-live-release', 'sec-live-gl']) assert.match(markupTag(id), /\shidden[\s>]/, `${id} 預設隱藏`);
+  assert.match(extractFn('renderLive'), /renderLiveFast\(\);/);
+  assert.match(liveRefreshSrc(), /renderLivePython\(\);\s*renderLiveFast\(\);/);
+  assert.match(extractFn('applyUiLang'), /renderLivePython\(\);\s*renderLiveFast\(\);/);
+  assert.match(mainCode, /save\('live-gl', \{ live: \{ plamoGlossary: r\.list \} \}, function \(ok\) \{\s*if \(!ok\) return;/, '存成功才算已同步');
+});
+
+test('Codex#2 詞彙表儲存中又編輯：成功回呼不蓋掉新編輯、只把基準更新成送出的值（之後的重畫也不覆蓋）；送出後沒再編輯才換成正規化的文字', () => {
+  function scenario(editDuring) {
+    const ta = { value: ' エイム=瞄準 ', dataset: { synced: '' } };
+    let after = null;
+    let sent = null;
+    const env = {
+      $: (id) => (id === 'live-gl-text' ? ta : null), tk: tkId, msg: (k) => k, setStatus() {},
+      hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      save: (k, p, cb) => { sent = { k, p }; after = cb; },
+    };
+    const f = run({ fns: ['glossaryToText', 'parseGlossary', 'syncGlossary', 'saveGlossary'], vars: ['LIVE_GL_MAX', 'LIVE_GL_TERM_MAX'], env }, '{ saveGlossary, syncGlossary }');
+    f.saveGlossary();
+    assert.deepEqual(sent, { k: 'live-gl', p: { live: { plamoGlossary: [{ source: 'エイム', target: '瞄準' }] } } });
+    if (editDuring) ta.value = 'エイム = 瞄準\ncracked = 超強';
+    after(true);
+    f.syncGlossary(sent.p.live.plamoGlossary); // 存檔後的重畫（伺服器回的是送出的清單）
+    return ta;
+  }
+  let ta = scenario(false);
+  assert.deepEqual([ta.value, ta.dataset.synced], ['エイム = 瞄準', 'エイム = 瞄準'], '沒再編輯：換成正規化文字並標成已同步');
+  ta = scenario(true);
+  assert.equal(ta.value, 'エイム = 瞄準\ncracked = 超強', '送出後的新編輯留著');
+  assert.equal(ta.dataset.synced, 'エイム = 瞄準', '基準更新成送出的值（新編輯仍算沒存）');
 });

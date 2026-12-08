@@ -325,6 +325,9 @@
     font-size: 14px; line-height: 21px; color: var(--c-text);
   }
   .imt-input::placeholder { color: var(--c-muted); }
+  /* 快速模式詞彙表（一行一條） */
+  .imt-gl { display: block; width: 100%; min-width: 0; resize: vertical; font-family: inherit; }
+  .imt-gl-actions { display: flex; justify-content: flex-end; }
 
   /* ---------- 可收合卡片 ---------- */
   .imt-fold {
@@ -1297,6 +1300,16 @@
                 <button type="button" class="imt-switch" id="sw-live-enabled" role="switch" aria-checked="false" aria-labelledby="lbl-live-enabled"></button>
               </div>
             </div>
+            <!-- 翻譯引擎（live.engine）：Claude｜快速模式（本機 PLaMo）。伺服器沒有 live.engine（舊伺服器）時整列藏起來；
+                 /api/status 說本機檔案不在時快速模式不列入選項（目前已選快速模式時仍顯示、標示找不到），下面一行顯示原因 -->
+            <div class="imt-row" id="row-live-engine" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-live-engine" data-i18n="live.engineTitle"></div>
+                <div class="imt-row-desc" data-i18n="live.engineDesc"></div>
+                <div class="imt-row-desc" id="live-engine-note" hidden></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-live-engine"></div>
+            </div>
             <!-- 翻譯模型：和「模型」分頁的 slot-m-live 是同一份 models.live -->
             <div class="imt-row">
               <div class="imt-row-text">
@@ -1336,6 +1349,14 @@
               </div>
               <div class="imt-row-ctl" id="slot-live-shortcut"></div>
             </div>
+            <!-- 關閉後幾秒釋放顯示卡記憶體（live.releaseAfterSec，0–600；舊伺服器沒有這個鍵就藏起來） -->
+            <div class="imt-row" id="row-live-release" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-live-release" data-i18n="live.releaseTitle"></div>
+                <div class="imt-row-desc" data-i18n="live.releaseDesc"></div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-live-release" min="0" max="600" step="1" inputmode="numeric" aria-labelledby="lbl-live-release"></div>
+            </div>
             <!-- Python 環境：唯讀（修訂 5：設定頁不能改；來源是 /api/status 的 live.pythonPath／pythonFound） -->
             <div class="imt-row" id="row-live-python">
               <div class="imt-row-text">
@@ -1353,6 +1374,20 @@
             </div>
           </div>
           <div class="imt-status" id="st-live" role="status" aria-live="polite"></div>
+        </section>
+        <!-- 快速模式的詞彙表（live.plamoGlossary；舊伺服器沒有這個鍵就整區藏起來）：一行一條「原文 = 譯文」，按儲存才送 -->
+        <section aria-labelledby="h-live-gl" id="sec-live-gl" hidden>
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-live-gl" data-i18n="live.glTitle"></h2>
+            <p class="imt-sec-desc" data-i18n="live.glDesc"></p>
+          </div></div>
+          <div class="imt-card">
+            <textarea class="imt-input imt-gl" id="live-gl-text" rows="6" spellcheck="false" autocomplete="off" data-i18n-placeholder="live.glPlaceholder" aria-labelledby="h-live-gl"></textarea>
+            <div class="imt-gl-actions">
+              <button type="button" class="imt-btn" id="live-gl-save" data-i18n="live.glSave"></button>
+            </div>
+          </div>
+          <div class="imt-status" id="st-live-gl" role="status" aria-live="polite"></div>
         </section>
       </div>
 
@@ -2001,6 +2036,10 @@
       "err.WHISPER_MODEL_MISSING": "本機沒有這個語音辨識模型（要先下載）",
       "err.WHISPER_LOAD_FAILED": "語音辨識模型載入失敗",
       "err.WHISPER_UNAVAILABLE": "語音辨識連續出錯，稍後會自動重試",
+      "err.PLAMO_MISSING": "找不到本機翻譯模型，請放到 %LOCALAPPDATA%\\imt-lite\\plamo\\ 或改回 Claude",
+      "err.PLAMO_LOAD_FAILED": "本機翻譯模型載入失敗，請改回 Claude",
+      "err.PLAMO_CRASHED": "本機翻譯模型意外結束，請重新開始或改回 Claude",
+      "err.PLAMO_LANG_UNSUPPORTED": "快速模式不支援這個目標語言",
       "err.WHISPER_CRASHED": "語音辨識程式意外結束",
       "err.WHISPER_TIMEOUT": "語音辨識逾時",
       "err.WHISPER_TRANSCRIBE_ERROR": "這段語音辨識失敗",
@@ -2008,11 +2047,11 @@
       "err.SESSION_NOT_FOUND": "直播字幕的工作階段已結束",
       "nav.live": "直播字幕",
       "live.title": "直播字幕",
-      "live.desc": "在 Twitch 或 YouTube 直播頁手動開啟後，把播放器的聲音交給本機伺服器：語音只在這台電腦上由 Whisper 轉成文字，不錄音、不存檔；轉出的文字會交給 Claude 翻譯，譯文疊在播放器上。只支援 Twitch 與 YouTube 直播頁，而且一定要手動開啟。需要本機的 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 faster-whisper 與語音辨識模型）。",
+      "live.desc": "在 Twitch 或 YouTube 直播頁手動開啟後，把播放器的聲音交給本機伺服器：語音只在這台電腦上由 Whisper 轉成文字，不錄音、不存檔；轉出的文字會交給 Claude（或快速模式的本機翻譯模型）翻譯，譯文疊在播放器上。只支援 Twitch 與 YouTube 直播頁，而且一定要手動開啟。需要本機的 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 faster-whisper 與語音辨識模型）。",
       "live.enabledTitle": "啟用直播字幕",
       "live.enabledDesc": "關掉後網頁上的開關與快捷鍵都不會啟動，正在進行的也會停止。",
       "live.modelTitle": "翻譯模型",
-      "live.modelDesc": "和「模型」分頁的「直播字幕」是同一個設定。Haiku 最快，建議用它。",
+      "live.modelDesc": "和「模型」分頁的「直播字幕」是同一個設定。Haiku 最快，建議用它（只用在 Claude 引擎）。",
       "live.whisperTitle": "語音辨識模型",
       "live.whisperDesc": "越大越準，但越慢、越吃顯示卡記憶體。模型要先下載到本機才能用；改了之後下次開始直播字幕時重新載入。",
       "live.linesTitle": "顯示行數",
@@ -2029,6 +2068,20 @@
       "live.pythonUnknown": "讀不到伺服器狀態",
       "live.howTitle": "怎麼用",
       "live.howDesc": "打開正在直播的 Twitch 頻道或 YouTube 直播 → 按懸浮球打開小面板，打開「直播字幕」（或按快捷鍵）→ 第一次要等語音模型載入，之後一句話說完幾秒內出現譯文。暫停播放就停止、繼續播放自動恢復；YouTube 插播廣告時暫停、廣告結束自動恢復；換台、換影片或關掉分頁就停止。同時只能在一個分頁使用。",
+      "live.engineTitle": "翻譯引擎",
+      "live.engineDesc": "Claude 譯得最好（俚語、梗也懂），但每句約要 1 秒、會用到 Claude 額度。快速模式用這台電腦上的本機翻譯模型（PLaMo 3 Translate 2B），每句不到 0.1 秒、不用 Claude，但直播用語和俚語可能翻錯；第一次開啟要多等幾秒載入。下次開始直播字幕時生效。",
+      "live.engineClaude": "Claude（品質優先）",
+      "live.enginePlamo": "快速模式（本機模型）",
+      "live.enginePlamoMissingLabel": "快速模式（找不到本機模型）",
+      "live.enginePlamoMissing": "找不到本機翻譯模型（要放在 %LOCALAPPDATA%\\imt-lite\\plamo\\），快速模式不能選。",
+      "live.releaseTitle": "關閉後釋放顯示卡記憶體",
+      "live.releaseDesc": "關掉直播字幕幾秒後，把語音辨識和本機翻譯模型從顯示卡記憶體卸下（0 到 600 秒；0＝立刻）。這段時間內再打開（例如廣告結束、換台）不用重新載入。",
+      "live.glTitle": "快速模式的詞彙表",
+      "live.glDesc": "只用在快速模式：句子裡出現左邊的詞時，要求本機模型照右邊翻。一行一條，寫成「原文 = 譯文」（最多 200 條、每邊 40 字）。常見的直播用語已內建（例如 スパチャ、草、boss）；這裡補你常看的頻道用語。",
+      "live.glPlaceholder": "エイム = 瞄準\ncracked = 超強",
+      "live.glSave": "儲存詞彙表",
+      "live.glErrLine": "第 {line} 行格式不對：要寫成「原文 = 譯文」，兩邊都要有字、各最多 {max} 字，也不能有「<|」。",
+      "live.glErrMax": "詞彙表最多 {max} 條。",
       "us.liveGateOld": "直播字幕要瀏覽器腳本 0.11.0 以上才能用（YouTube 直播要 0.12.0 以上）。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。",
       "us.liveGateNone": "沒有偵測到瀏覽器腳本。直播字幕要安裝腳本（0.11.0 以上，YouTube 直播要 0.12.0 以上）才能用。",
       "us.liveGateAuto": "直播字幕要瀏覽器腳本 0.11.0 以上（YouTube 直播要 0.12.0 以上）。腳本會自動更新到 {latest}。新版會在背景下載：開這個設定頁時會檢查（距上次檢查不到 10 分鐘時會略過，請 10 分鐘後再重新整理一次這個設定頁）；下載完後回到 Twitch 或 YouTube 的直播頁重新整理即可。這個設定頁只會用安裝的版本（目前 {version}）；想立即生效，請按「重新安裝腳本」在 Tampermonkey 重新安裝一次。",
@@ -2043,6 +2096,15 @@
       "detail.live.displayLines": "必須是 1 到 4 之間的整數",
       "detail.live.bilingual": "必須是布林值（true 或 false）",
       "detail.live.shortcut": "必須是可用的選項",
+      "field.live.engine": "直播字幕翻譯引擎",
+      "field.live.releaseAfterSec": "釋放顯示卡記憶體的秒數",
+      "field.live.plamoGlossary": "快速模式詞彙表",
+      "detail.live.engine": "必須是可用的選項",
+      "detail.live.releaseAfterSec": "必須是 0 到 600 之間的整數",
+      "detail.live.plamoGlossary": "最多 200 條",
+      "detail.live.plamoGlossary[*]": "每條都要有原文與譯文",
+      "detail.live.plamoGlossary[*].source": "原文要 1 到 40 字，不能有「<|」",
+      "detail.live.plamoGlossary[*].target": "譯文要 1 到 40 字，不能有「<|」",
 
       "misc.settings": "設定",
       "field.port": "Port",
@@ -2587,6 +2649,10 @@
       "err.WHISPER_MODEL_MISSING": "This speech recognition model isn't on this computer (download it first)",
       "err.WHISPER_LOAD_FAILED": "The speech recognition model failed to load",
       "err.WHISPER_UNAVAILABLE": "Speech recognition keeps failing; it will retry shortly",
+      "err.PLAMO_MISSING": "The local translation model wasn't found. Put it in %LOCALAPPDATA%\\imt-lite\\plamo\\ or switch back to Claude",
+      "err.PLAMO_LOAD_FAILED": "The local translation model failed to load. Switch back to Claude",
+      "err.PLAMO_CRASHED": "The local translation model stopped unexpectedly. Start again or switch back to Claude",
+      "err.PLAMO_LANG_UNSUPPORTED": "Fast mode doesn't support this target language",
       "err.WHISPER_CRASHED": "The speech recognition program stopped unexpectedly",
       "err.WHISPER_TIMEOUT": "Speech recognition timed out",
       "err.WHISPER_TRANSCRIBE_ERROR": "Couldn't recognize this piece of speech",
@@ -2594,11 +2660,11 @@
       "err.SESSION_NOT_FOUND": "The live captions session has ended",
       "nav.live": "Live captions",
       "live.title": "Live captions",
-      "live.desc": "After you turn it on yourself on a Twitch or YouTube live page, the player's sound goes to the local server: speech is turned into text by Whisper only on this computer and is not recorded or saved; the text is given to Claude to translate, and the translation appears over the player. Only Twitch and YouTube live pages are supported. Needs the local Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with faster-whisper and a speech recognition model).",
+      "live.desc": "After you turn it on yourself on a Twitch or YouTube live page, the player's sound goes to the local server: speech is turned into text by Whisper only on this computer and is not recorded or saved; the text is given to Claude (or, in fast mode, a local translation model) to translate, and the translation appears over the player. Only Twitch and YouTube live pages are supported. Needs the local Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with faster-whisper and a speech recognition model).",
       "live.enabledTitle": "Turn on live captions",
       "live.enabledDesc": "When off, the switch on the page and the shortcut do nothing, and captions already running stop.",
       "live.modelTitle": "Translation model",
-      "live.modelDesc": "Same setting as \"Live captions\" on the Models page. Haiku is the fastest and recommended.",
+      "live.modelDesc": "Same setting as \"Live captions\" on the Models page. Haiku is the fastest and recommended (Claude engine only).",
       "live.whisperTitle": "Speech recognition model",
       "live.whisperDesc": "Bigger is more accurate but slower and uses more graphics memory. The model must already be downloaded to this computer; after changing it, it reloads the next time live captions start.",
       "live.linesTitle": "Lines shown",
@@ -2615,6 +2681,20 @@
       "live.pythonUnknown": "Couldn't read the server status",
       "live.howTitle": "How to use",
       "live.howDesc": "Open a Twitch channel or YouTube stream that is live → click the floating ball to open the panel and turn on \"Live captions\" (or press the shortcut) → the first time, wait for the speech model to load; after that the translation appears a few seconds after each sentence ends. Pausing stops it and resuming playback starts it again; a YouTube ad pauses it until the ad ends; switching channels or videos, or closing the tab, stops it. Works in one tab at a time.",
+      "live.engineTitle": "Translation engine",
+      "live.engineDesc": "Claude translates best (it gets slang and memes) but takes about a second per sentence and uses your Claude quota. Fast mode uses a local translation model on this computer (PLaMo 3 Translate 2B): under 0.1 seconds per sentence and no Claude, but stream slang may come out wrong; the first start takes a few extra seconds to load. Takes effect the next time live captions start.",
+      "live.engineClaude": "Claude (best quality)",
+      "live.enginePlamo": "Fast mode (local model)",
+      "live.enginePlamoMissingLabel": "Fast mode (local model not found)",
+      "live.enginePlamoMissing": "The local translation model wasn't found (it must be in %LOCALAPPDATA%\\imt-lite\\plamo\\), so fast mode can't be selected.",
+      "live.releaseTitle": "Free graphics memory after turning off",
+      "live.releaseDesc": "This many seconds after live captions are turned off, speech recognition and the local translation model are unloaded from graphics memory (0 to 600 seconds; 0 = right away). Turning captions back on within that time (for example after an ad or a channel switch) needs no reload.",
+      "live.glTitle": "Fast mode glossary",
+      "live.glDesc": "Used only in fast mode: when a sentence contains the word on the left, the local model is asked to translate it as written on the right. One per line, written as \"original = translation\" (up to 200 lines, 40 characters per side). Common stream terms are built in (such as スパチャ, 草 and boss); add terms from the channels you watch here.",
+      "live.glPlaceholder": "エイム = aim\ncracked = insanely good",
+      "live.glSave": "Save glossary",
+      "live.glErrLine": "Line {line} isn't valid: write it as \"original = translation\", with text on both sides, up to {max} characters each, and no \"<|\".",
+      "live.glErrMax": "The glossary can have up to {max} lines.",
       "us.liveGateOld": "Live captions need browser script 0.11.0 or later (0.12.0 or later for YouTube live). Currently installed: {version}. Please reinstall it in Tampermonkey.",
       "us.liveGateNone": "No browser script detected. Live captions need the script (0.11.0 or later; 0.12.0 or later for YouTube live) to be installed.",
       "us.liveGateAuto": "Live captions need browser script 0.11.0 or later (0.12.0 or later for YouTube live). The script updates itself to {latest}. The new version downloads in the background: opening this settings page checks for it (the check is skipped if the last one was less than 10 minutes ago; in that case, reload this settings page again after 10 minutes). Once it has downloaded, go back to the Twitch or YouTube live page and reload it. This settings page uses only the installed version (currently {version}); to use it right away, click \"Reinstall script\" and reinstall it in Tampermonkey.",
@@ -2629,6 +2709,15 @@
       "detail.live.displayLines": "Must be a whole number from 1 to 4",
       "detail.live.bilingual": "Must be true or false",
       "detail.live.shortcut": "Must be one of the available options",
+      "field.live.engine": "Live captions translation engine",
+      "field.live.releaseAfterSec": "Seconds before freeing graphics memory",
+      "field.live.plamoGlossary": "Fast mode glossary",
+      "detail.live.engine": "Must be one of the available options",
+      "detail.live.releaseAfterSec": "Must be a whole number from 0 to 600",
+      "detail.live.plamoGlossary": "Up to 200 lines",
+      "detail.live.plamoGlossary[*]": "Each line needs an original and a translation",
+      "detail.live.plamoGlossary[*].source": "The original must be 1 to 40 characters, without \"<|\"",
+      "detail.live.plamoGlossary[*].target": "The translation must be 1 to 40 characters, without \"<|\"",
 
       "misc.settings": "Settings",
       "field.port": "Port",
@@ -3173,6 +3262,10 @@
       "err.WHISPER_MODEL_MISSING": "この音声認識モデルがこのパソコンにありません（先にダウンロードしてください）",
       "err.WHISPER_LOAD_FAILED": "音声認識モデルを読み込めませんでした",
       "err.WHISPER_UNAVAILABLE": "音声認識のエラーが続いています。まもなく自動で再試行します",
+      "err.PLAMO_MISSING": "ローカル翻訳モデルが見つかりません。%LOCALAPPDATA%\\imt-lite\\plamo\\ に置くか、Claude に戻してください",
+      "err.PLAMO_LOAD_FAILED": "ローカル翻訳モデルの読み込みに失敗しました。Claude に戻してください",
+      "err.PLAMO_CRASHED": "ローカル翻訳モデルが予期せず終了しました。もう一度始めるか、Claude に戻してください",
+      "err.PLAMO_LANG_UNSUPPORTED": "高速モードはこの翻訳先言語に対応していません",
       "err.WHISPER_CRASHED": "音声認識のプログラムが予期せず終了しました",
       "err.WHISPER_TIMEOUT": "音声認識がタイムアウトしました",
       "err.WHISPER_TRANSCRIBE_ERROR": "この部分の音声を認識できませんでした",
@@ -3180,11 +3273,11 @@
       "err.SESSION_NOT_FOUND": "ライブ字幕のセッションは終了しています",
       "nav.live": "ライブ字幕",
       "live.title": "ライブ字幕",
-      "live.desc": "Twitch または YouTube の配信ページで手動でオンにすると、プレーヤーの音声をローカルサーバーに渡します。音声はこのパソコンの中だけで Whisper が文字にし、録音も保存もしません。文字にした内容は Claude に渡して翻訳し、訳文をプレーヤーに重ねて表示します。対応しているのは Twitch と YouTube の配信ページだけで、必ず手動でオンにします。ローカルの Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、faster-whisper と音声認識モデル入り）が必要です。",
+      "live.desc": "Twitch または YouTube の配信ページで手動でオンにすると、プレーヤーの音声をローカルサーバーに渡します。音声はこのパソコンの中だけで Whisper が文字にし、録音も保存もしません。文字にした内容は Claude（高速モードではローカル翻訳モデル）に渡して翻訳し、訳文をプレーヤーに重ねて表示します。対応しているのは Twitch と YouTube の配信ページだけで、必ず手動でオンにします。ローカルの Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、faster-whisper と音声認識モデル入り）が必要です。",
       "live.enabledTitle": "ライブ字幕を有効にする",
       "live.enabledDesc": "オフにすると、ページ上のスイッチやショートカットでは起動せず、実行中のものも止まります。",
       "live.modelTitle": "翻訳モデル",
-      "live.modelDesc": "「モデル」ページの「ライブ字幕」と同じ設定です。いちばん速い Haiku がおすすめです。",
+      "live.modelDesc": "「モデル」ページの「ライブ字幕」と同じ設定です。いちばん速い Haiku がおすすめです（Claude エンジンのときだけ使います）。",
       "live.whisperTitle": "音声認識モデル",
       "live.whisperDesc": "大きいほど正確ですが、遅くなり、グラフィックメモリも多く使います。モデルは先にこのパソコンにダウンロードしておく必要があります。変更すると、次にライブ字幕を始めたときに読み込み直します。",
       "live.linesTitle": "表示する行数",
@@ -3201,6 +3294,20 @@
       "live.pythonUnknown": "サーバーの状態を読み込めません",
       "live.howTitle": "使い方",
       "live.howDesc": "配信中の Twitch チャンネルまたは YouTube のライブ配信を開く → フローティングボールを押してパネルを開き、「ライブ字幕」をオンにする（またはショートカットを押す）→ 初回は音声モデルの読み込みを待ちます。その後は、ひと言話し終えてから数秒で訳文が出ます。一時停止すると止まり、再生を続けると自動で再開します。YouTube の広告中は止まり、広告が終わると自動で再開します。チャンネルや動画を変えたりタブを閉じたりすると止まります。同時に使えるのは 1 つのタブだけです。",
+      "live.engineTitle": "翻訳エンジン",
+      "live.engineDesc": "Claude はいちばん上手に訳します（スラングやネタも通じます）が、1 文に約 1 秒かかり、Claude の利用枠を使います。高速モードはこのパソコンのローカル翻訳モデル（PLaMo 3 Translate 2B）を使い、1 文 0.1 秒未満で Claude を使いませんが、配信用語やスラングを誤訳することがあります。初回は読み込みに数秒余分にかかります。次にライブ字幕を始めたときから有効です。",
+      "live.engineClaude": "Claude（品質優先）",
+      "live.enginePlamo": "高速モード（ローカルモデル）",
+      "live.enginePlamoMissingLabel": "高速モード（ローカルモデルが見つかりません）",
+      "live.enginePlamoMissing": "ローカル翻訳モデルが見つからないため（%LOCALAPPDATA%\\imt-lite\\plamo\\ に置く必要があります）、高速モードは選べません。",
+      "live.releaseTitle": "オフにした後でグラフィックメモリを解放",
+      "live.releaseDesc": "ライブ字幕をオフにしてからこの秒数が過ぎると、音声認識とローカル翻訳モデルをグラフィックメモリから外します（0～600 秒、0＝すぐ）。その間にもう一度オンにすれば（広告明けやチャンネル切り替えなど）読み込み直しは不要です。",
+      "live.glTitle": "高速モードの用語集",
+      "live.glDesc": "高速モードでだけ使います。文に左の語が出てきたら、右のとおりに訳すようローカルモデルに指示します。1 行に 1 つ、「原文 = 訳語」の形で書きます（最大 200 行、各 40 文字まで）。よく使う配信用語（スパチャ、草、boss など）は組み込み済みです。よく見るチャンネルの用語をここに足してください。",
+      "live.glPlaceholder": "エイム = 瞄準\ncracked = 超強",
+      "live.glSave": "用語集を保存",
+      "live.glErrLine": "{line} 行目の形式が正しくありません。「原文 = 訳語」の形で両側に文字を入れ、それぞれ {max} 文字以内にしてください。「<|」は使えません。",
+      "live.glErrMax": "用語集は最大 {max} 行です。",
       "us.liveGateOld": "ライブ字幕を使うには、ブラウザスクリプト 0.11.0 以上（YouTube の配信は 0.12.0 以上）が必要です。現在インストールされているのは {version} です。Tampermonkey でもう一度インストールしてください。",
       "us.liveGateNone": "ブラウザスクリプトが検出されません。ライブ字幕を使うには、スクリプト（0.11.0 以上、YouTube の配信は 0.12.0 以上）をインストールしてください。",
       "us.liveGateAuto": "ライブ字幕を使うには、ブラウザスクリプト 0.11.0 以上（YouTube の配信は 0.12.0 以上）が必要です。スクリプトは {latest} に自動更新されます。新しいバージョンはバックグラウンドでダウンロードされます。この設定ページを開いたときに確認します（前回の確認から 10 分たっていないときは省略されるので、10 分後にこの設定ページをもう一度再読み込みしてください）。ダウンロード後に Twitch または YouTube の配信ページを再読み込みすれば使えます。この設定ページではインストールしたバージョン（現在 {version}）だけが使われます。すぐに使いたい場合は、「スクリプトを再インストール」を押して Tampermonkey でもう一度インストールしてください。",
@@ -3215,6 +3322,15 @@
       "detail.live.displayLines": "1～4 の整数を指定してください",
       "detail.live.bilingual": "true または false を指定してください",
       "detail.live.shortcut": "使用できる選択肢を指定してください",
+      "field.live.engine": "ライブ字幕の翻訳エンジン",
+      "field.live.releaseAfterSec": "グラフィックメモリを解放するまでの秒数",
+      "field.live.plamoGlossary": "高速モードの用語集",
+      "detail.live.engine": "使用できる選択肢を指定してください",
+      "detail.live.releaseAfterSec": "0～600 の整数を指定してください",
+      "detail.live.plamoGlossary": "最大 200 行です",
+      "detail.live.plamoGlossary[*]": "各行に原文と訳語が必要です",
+      "detail.live.plamoGlossary[*].source": "原文は 1～40 文字で、「<|」は使えません",
+      "detail.live.plamoGlossary[*].target": "訳語は 1～40 文字で、「<|」は使えません",
 
       "misc.settings": "設定",
       "field.port": "ポート",
@@ -3522,6 +3638,14 @@
     { value: 'off', key: tk('live.shortcutOff') }
   ];
   var LIVE_WHISPER_MODELS = ['large-v3-turbo', 'large-v3', 'medium', 'small'];
+  // 快速模式（本機 PLaMo）：live.engine＝config.js 的 LIVE_ENGINES；releaseAfterSec 0–600；詞彙表上限＝MAX_PLAMO_GLOSSARY／MAX_PLAMO_TERM_CHARS。
+  // 舊伺服器沒有這些鍵 → 對應的列與詞彙表區塊藏起來（renderLiveFast）
+  var LIVE_ENGINES = ['claude', 'plamo'];
+  var LIVE_FAST_NUMBER_FIELDS = [
+    { id: 'in-live-release', section: 'live', min: 0, max: 600, get: function (s) { return lv(s).releaseAfterSec; }, patch: function (n) { return { live: { releaseAfterSec: n } }; } }
+  ];
+  var LIVE_GL_MAX = 200;
+  var LIVE_GL_TERM_MAX = 40;
   // 「同時翻譯多段」＝伺服器的 ticketMode（交件／取件端點的總開關）
   var TICKET_SWITCH = { id: 'sw-ticket', section: 'conn', get: function (s) { return s ? s.ticketMode : undefined; }, patch: function (on) { return { ticketMode: on }; } };
   // 預覽的譯文示範句依「預設目標語言」挑（字典 sample.*，三種介面語言的值相同）；lang 標籤決定字體
@@ -4751,6 +4875,7 @@
     $('nav-live').hidden = !on;
     if (!on) $('page-live').hidden = true;
     if (!on && state.page === 'live') route();
+    renderLiveFast(); // 快速模式的列（引擎、釋放秒數、詞彙表）
     if (!on) return;
     LIVE_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
     LIVE_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
@@ -4777,6 +4902,99 @@
       state.liveStatus = null;
     }
     renderLivePython();
+    renderLiveFast();
+  }
+
+  /* ---- 快速模式：翻譯引擎、釋放秒數、詞彙表 ---- */
+  LIVE_FAST_NUMBER_FIELDS.forEach(bindNumber);
+  var ddLiveEngine = createDropdown({
+    labelId: 'lbl-live-engine',
+    onChange: function (v) { save('live', { live: { engine: v } }); }
+  });
+  $('slot-live-engine').appendChild(ddLiveEngine.el);
+  // 本機 PLaMo 的執行檔與模型在不在（/api/status 的 live.plamoServerFound／plamoModelFound）；讀不到或舊伺服器 → null（不知道，不擋）
+  function plamoFilesFound(st) {
+    if (!st || typeof st.plamoServerFound !== 'boolean' || typeof st.plamoModelFound !== 'boolean') return null;
+    return st.plamoServerFound && st.plamoModelFound;
+  }
+  // 引擎選項：檔案確定不在時不列快速模式（不可選）；目前已經是快速模式就留著並標示找不到，讓使用者看得到、也能切回 Claude
+  function liveEngineOptions(current, found) {
+    return LIVE_ENGINES.filter(function (v) { return v !== 'plamo' || found !== false || current === 'plamo'; }).map(function (v) {
+      var key = v === 'claude' ? tk('live.engineClaude') : found === false ? tk('live.enginePlamoMissingLabel') : tk('live.enginePlamo');
+      return { value: v, label: t(key) };
+    });
+  }
+  // 詞彙表 → 文字：一行一條「原文 = 譯文」
+  function glossaryToText(list) {
+    return (Array.isArray(list) ? list : []).map(function (g) { return g.source + ' = ' + g.target; }).join('\n');
+  }
+  // 文字 → 詞彙表：空行略過；每行以第一個「=」分開、兩邊去空白後都要有字、各最多 LIVE_GL_TERM_MAX 字、不含「<|」；
+  // 同原文（不分大小寫）只留第一筆；最多 LIVE_GL_MAX 條。回 { list } 或 { error: { key, vars } }（不送出）
+  function parseGlossary(text) {
+    var lines = String(text || '').split(/\r?\n/);
+    var list = [];
+    var seen = {};
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line) continue;
+      var at = line.indexOf('=');
+      var src = at > 0 ? line.slice(0, at).trim() : '';
+      var dst = at > 0 ? line.slice(at + 1).trim() : '';
+      if (!src || !dst || Array.from(src).length > LIVE_GL_TERM_MAX || Array.from(dst).length > LIVE_GL_TERM_MAX || /<\|/.test(line)) {
+        return { error: { key: tk('live.glErrLine'), vars: { line: i + 1, max: LIVE_GL_TERM_MAX } } };
+      }
+      var k = src.toLowerCase();
+      if (hasOwn(seen, k)) continue;
+      seen[k] = true;
+      list.push({ source: src, target: dst });
+    }
+    if (list.length > LIVE_GL_MAX) return { error: { key: tk('live.glErrMax'), vars: { max: LIVE_GL_MAX } } };
+    return { list: list };
+  }
+  // 伺服器的詞彙表畫進文字框。文字框和上次畫進去的不同＝使用者改了還沒存（有沒有焦點都算）→ 不覆蓋：
+  // 同頁別的欄位存檔後的重畫、或這次儲存失敗，都不會把使用者打的字換回舊清單
+  function syncGlossary(list) {
+    var ta = $('live-gl-text');
+    if (ta.value !== (ta.dataset.synced || '')) return;
+    var v = glossaryToText(list);
+    ta.value = v;
+    ta.dataset.synced = v;
+  }
+  function saveGlossary() {
+    var ta = $('live-gl-text');
+    var r = parseGlossary(ta.value);
+    if (r.error) { setStatus('live-gl', 'error', msg(r.error.key, r.error.vars)); return; }
+    // 存成功才更新「已同步」基準（after 在存檔後的重畫之前執行）；失敗就留著使用者打的字。
+    // 儲存中又改了文字框 → 只更新基準、不動文字框（新編輯仍算沒存，之後的重畫也不覆蓋）；沒再改才換成正規化的文字
+    var typed = ta.value;
+    var sent = glossaryToText(r.list);
+    save('live-gl', { live: { plamoGlossary: r.list } }, function (ok) {
+      if (!ok) return;
+      if (ta.value === typed) ta.value = sent;
+      ta.dataset.synced = sent;
+    });
+  }
+  $('live-gl-save').addEventListener('click', saveGlossary);
+  // 依伺服器有沒有這些鍵決定各列顯示；引擎選項跟著 /api/status 的檔案檢查。存檔後、初次載入、讀完狀態都會呼叫
+  function renderLiveFast() {
+    var s = state.settings;
+    var on = liveAvailable(s);
+    var L = lv(s);
+    var hasEngine = on && typeof L.engine === 'string';
+    $('row-live-engine').hidden = !hasEngine;
+    $('row-live-release').hidden = !(on && typeof L.releaseAfterSec === 'number');
+    $('sec-live-gl').hidden = !(on && Array.isArray(L.plamoGlossary));
+    if (!on) return;
+    if (hasEngine) {
+      var found = plamoFilesFound(state.liveStatus);
+      ddLiveEngine.setOptions(liveEngineOptions(L.engine, found));
+      ddLiveEngine.setValue(L.engine);
+      var note = $('live-engine-note');
+      note.hidden = found !== false;
+      note.textContent = found === false ? t(tk('live.enginePlamoMissing')) : '';
+    }
+    if (typeof L.releaseAfterSec === 'number') LIVE_FAST_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
+    if (Array.isArray(L.plamoGlossary)) syncGlossary(L.plamoGlossary);
   }
   // 直播字幕是 0.11.0 才有的功能：已安裝的腳本比這舊或沒偵測到就提示（只提示，不停用欄位）；跟著 renderUserscript() 重畫。
   // 會自動更新（見 scriptGateNotice）時改成柔性提示
@@ -4901,6 +5119,7 @@
     renderWriteOptions();
     renderLiveOptions();
     renderLivePython();
+    renderLiveFast();
     renderSites();
     renderToken();
     renderRestart();

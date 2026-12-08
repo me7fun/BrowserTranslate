@@ -23,15 +23,40 @@
 // - 頻道語言（0.11.2）：/chunk 可帶 languages（腳本由頻道標籤推得，白名單 zh｜yue｜ja｜en｜ko、最多 3 個），原樣放進 worker 的
 //   audio 訊息；worker 偵測到清單外的語言且低信心時改用清單內的語言重轉。event=sentence 記 lang／detectLang／detectProb／redetected。
 //
+// - 翻譯引擎（快速模式，plans/imt-lite-live-fast.md 修訂 1）：會話建立時讀 live.engine 並固定在會話上。
+//   claude：照上面（隔離自檢＋常駐 claude）。plamo：本機 PLaMo 3 2B（live-plamo.js 的 llama-server），不等也不碰 Claude 隔離自檢，
+//   就緒＝Whisper ready＋llama-server ready；目標語言 PLaMo 不支援 → 會話錯誤 PLAMO_LANG_UNSUPPORTED。
+//   llama-server 載入失敗／崩潰＝這個會話的終止性錯誤（不自動改用 Claude，免得使用者不知情地用掉額度）；
+//   單句翻譯失敗（逾時、空白、截斷，已在 live-plamo.js 不帶上下文重試過）→ 這句顯示原文、記 log，不擋後面的句子。
+// - 釋放（修訂 2、4）：每個本機程序（Whisper、llama-server）以「目前使用它的會話」計數；沒有會話在用時倒數 live.releaseAfterSec 秒
+//   （0＝立即）後停掉，倒數期間有會話又用到就取消（廣告、換台馬上重開不必重載）。切到 Claude 會話時 llama-server 立即開始倒數。
+//   Whisper 原本「ready 且 idleMs 沒有音訊」的閒置釋放照留，先到先釋放；停掉後的重新啟動由各管理器序列化（舊行程結束才 spawn）。
+//
 // 隱私：音訊只在記憶體；log 只印事件、毫秒數、位元組數、裝置、錯誤代碼與 token 數，不印原文、譯文、PCM、sessionId、通行碼。
 // 對外錯誤一律是固定代碼＋固定訊息的 HttpError。
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const { EventEmitter } = require('node:events');
 
 const { HttpError } = require('./security');
 const { TARGET_LANGS } = require('./config');
 const { resolvePythonPath } = require('./live-whisper');
+const { PLAMO_TARGETS, plamoAvailability } = require('./live-plamo');
+
+// 沒有注入 PLaMo 管理器時的替身（舊的呼叫端與測試）：快速模式一律 PLAMO_MISSING
+function missingPlamo() {
+  return {
+    events: new EventEmitter(),
+    getStatus: () => ({ state: 'error', errorCode: 'PLAMO_MISSING' }),
+    ensureStarted: () => ({ state: 'error', errorCode: 'PLAMO_MISSING' }),
+    stop: () => {},
+    reset: () => {},
+    translate: () => Promise.reject(Object.assign(new Error('PLAMO_MISSING'), { code: 'PLAMO_MISSING' })),
+    close: async () => {},
+    availability: (cfg) => plamoAvailability(cfg),
+  };
+}
 
 const SAMPLE_RATE = 16000;
 const MIN_CHUNK_BYTES = 320;                 // 10 ms
@@ -124,8 +149,9 @@ function validatePollBody(body, maxWait) {
   return { sessionId, after, waitMs };
 }
 
-// deps：store、log、ensureIsolation、whisper（live-whisper.js 的 manager）、translator（live-claude.js）、limits（只供測試）
-function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, translator, limits = {} }) {
+// deps：store、log、ensureIsolation、whisper（live-whisper.js 的 manager）、translator（live-claude.js）、
+//   plamo（live-plamo.js 的 manager；選填，沒給時快速模式一律 PLAMO_MISSING）、limits（只供測試）
+function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, translator, plamo = missingPlamo(), limits = {} }) {
   const L = { ...DEFAULT_LIMITS, ...limits };
   let active = null;
   const tombstones = new Map();   // 被取代的 sessionId → 時間（讓舊分頁收到 SESSION_REPLACED）
@@ -141,6 +167,41 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     for (const w of [...s.waiters]) w();
   }
 
+  // ---- 本機程序的釋放倒數（修訂 2）：目前只有一個活躍會話，所以「使用者」就是 active（有效時）----
+  const releasers = {
+    whisper: { timer: null, wanted: (s) => Boolean(s), stop: (why) => whisper.stop(why), state: () => whisper.getStatus().state },
+    plamo: { timer: null, wanted: (s) => Boolean(s) && s.engine === 'plamo', stop: (why) => plamo.stop(why), state: () => plamo.getStatus().state },
+  };
+  function releaseDelayMs() {
+    const sec = store.get().live.releaseAfterSec;
+    return Number.isInteger(sec) && sec >= 0 ? sec * 1000 : 15000;
+  }
+  // 依目前的活躍會話決定每個程序要留還是開始倒數；有人用 → 取消倒數。start() 在新會話就位後才呼叫（取代舊會話不會誤放）
+  function reconcile() {
+    const s = active && active.valid ? active : null;
+    for (const [name, r] of Object.entries(releasers)) {
+      if (r.wanted(s)) {
+        if (r.timer) { clearTimeout(r.timer); r.timer = null; info(`event=release-cancel target=${name}`); }
+        continue;
+      }
+      if (r.timer || r.state() === 'stopped') continue;
+      const ms = releaseDelayMs();
+      const fire = () => {
+        r.timer = null;
+        if (r.wanted(active && active.valid ? active : null) || r.state() === 'stopped') return;
+        info(`event=release target=${name} afterMs=${ms}`);
+        r.stop('release');
+      };
+      if (ms === 0) { fire(); continue; }
+      info(`event=release-armed target=${name} afterMs=${ms}`);
+      r.timer = setTimeout(fire, ms);
+      if (r.timer.unref) r.timer.unref();
+    }
+  }
+  function clearReleaseTimers() {
+    for (const r of Object.values(releasers)) { clearTimeout(r.timer); r.timer = null; }
+  }
+
   function publicState(s) {
     const w = whisper.getStatus();
     let state;
@@ -148,6 +209,15 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     if (s.errorCode) { state = 'error'; errorCode = s.errorCode; }
     else if (s.iso === 'pending') state = 'isolation-check';
     else if (s.iso === 'failed') { state = 'error'; errorCode = s.isoCode; }
+    else if (s.engine === 'plamo') {
+      // 快速模式：Whisper 與 llama-server 都 ready 才 ready；任一 stopped（釋放了）→ standby（下一塊音訊重新載入）
+      const p = plamo.getStatus();
+      if (!['ready', 'loading', 'stopped'].includes(w.state)) { state = 'error'; errorCode = w.errorCode || 'WHISPER_UNAVAILABLE'; }
+      else if (p.state === 'error') { state = 'error'; errorCode = p.errorCode || 'PLAMO_LOAD_FAILED'; }
+      else if (w.state === 'ready' && p.state === 'ready') state = 'ready';
+      else if (w.state === 'stopped' || p.state === 'stopped') state = 'standby';
+      else state = 'loading';
+    }
     else if (w.state === 'ready') state = 'ready';
     else if (w.state === 'loading') state = 'loading';
     else if (w.state === 'stopped') state = 'standby';
@@ -162,7 +232,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     wake(s);
   }
 
-  function invalidate(s, reason) {
+  // replacing＝start() 取代舊會話：釋放倒數留給 start() 在新會話就位後再算（releaseAfterSec=0 時才不會先把程序停掉又重載）
+  function invalidate(s, reason, replacing = false) {
     if (!s.valid) return;
     s.valid = false;
     s.claudeQueue.length = 0;
@@ -170,9 +241,11 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     if (reason === 'SESSION_REPLACED') tombstones.set(s.id, Date.now());
     whisper.reset(s.num);
     translator.reset(reason === 'SESSION_REPLACED' ? 'session-replaced' : reason);
-    info(`event=session-end reason=${reason} sentences=${s.sentences} droppedMs=${s.droppedMs} ageMs=${Date.now() - s.createdAt}`);
+    if (s.engine === 'plamo') plamo.reset();
+    info(`event=session-end reason=${reason} engine=${s.engine} sentences=${s.sentences} droppedMs=${s.droppedMs} ageMs=${Date.now() - s.createdAt}`);
     wake(s);
     if (!active) stopSweep();
+    if (!replacing && !closing) reconcile();
   }
 
   function startSweep() {
@@ -234,6 +307,16 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     s.droppedMs += d.ms;
   });
   whisper.events.on('state', () => wake(active));
+  if (plamo.events) plamo.events.on('state', () => wake(active));
+
+  // 快速模式的會話終止性錯誤（llama-server 崩潰、目標語言不支援）：不再送句子；Whisper 丟掉它的緩衝
+  function plamoFailed(s, code) {
+    if (!s.valid || s.errorCode) return;
+    s.errorCode = code;
+    s.claudeQueue.length = 0;
+    whisper.reset(s.num);
+    wake(s);
+  }
 
   // 常駐 claude 隔離不通過＝終止性錯誤：這個會話不再送任何句子給 claude；Whisper 立刻丟掉它的緩衝與未處理音訊
   function isolationFailed(s) {
@@ -305,6 +388,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
 
   async function pump(s) {
     if (s.pumping) return;
+    if (s.engine === 'plamo') { pumpPlamo(s); return; }
     s.pumping = true;
     try {
       while (s.valid && !s.errorCode && s.claudeQueue.length) {
@@ -335,6 +419,36 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     }
   }
 
+  // 快速模式：同一條待翻佇列，交給 llama-server。單句失敗 → 這句顯示原文（dst＝原文、不帶 error，腳本照一般譯文畫），記 log
+  async function pumpPlamo(s) {
+    s.pumping = true;
+    try {
+      while (s.valid && !s.errorCode && s.claudeQueue.length) {
+        const job = s.claudeQueue.shift();
+        let r;
+        try {
+          r = await plamo.translate({ text: job.src, targetLang: s.targetLang, srcLang: job.lang, isValid: () => s.valid && !s.errorCode });
+        } catch (err) {
+          if (!s.valid) break;
+          const code = (err && err.code) || 'PLAMO_HTTP_ERROR';
+          if (code === 'CANCELLED') continue;
+          info(`event=sentence engine=plamo result=${code} audioMs=${job.audioMs} whisperMs=${job.whisperMs} plamoMs=${(err && err.ms) || 0} retried=${Boolean(err && err.retried)} ${langFields(job)}`);
+          if (code === 'PLAMO_CRASHED' || code === 'PLAMO_LANG_UNSUPPORTED' || code === 'PLAMO_MISSING') plamoFailed(s, code);
+          pushItem(s, { src: job.src, dst: job.src, lang: job.lang, audioMs: job.audioMs });
+          continue;
+        }
+        if (!s.valid) break;
+        s.sentences += 1;
+        stats.sentences += 1;
+        info(`event=sentence engine=plamo result=ok skipped=${r.skip} audioMs=${job.audioMs} whisperMs=${job.whisperMs} plamoMs=${r.ms} totalMs=${Date.now() - job.at + job.whisperMs}`
+          + ` retried=${r.retried === true} glossaryHits=${r.glossaryHits || 0} ${langFields(job)}`);
+        pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, ...(r.skip && r.reason === 'target-lang' ? { reason: 'target-lang' } : {}), audioMs: job.audioMs });
+      }
+    } finally {
+      s.pumping = false;
+    }
+  }
+
   // ---- 端點 ----
 
   // POST /translate/live/start { targetLang? } → 200 { sessionId, state, errorCode, whisperState, device }
@@ -343,12 +457,15 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     const cfg = store.get();
     requireEnabled();
     const { targetLang } = validateStartBody(body, cfg);
-    if (active) invalidate(active, 'SESSION_REPLACED');
+    const engine = cfg.live.engine === 'plamo' ? 'plamo' : 'claude'; // 固定在會話上（修訂 1）
+    if (active) invalidate(active, 'SESSION_REPLACED', true);
     sessionCounter += 1;
     const s = {
-      id: crypto.randomBytes(16).toString('hex'), num: sessionCounter, targetLang,
+      id: crypto.randomBytes(16).toString('hex'), num: sessionCounter, targetLang, engine,
       createdAt: Date.now(), lastSeen: Date.now(), valid: true, lastSeq: -1,
-      iso: 'pending', isoCode: null, errorCode: null,
+      // 快速模式不經 Claude 隔離自檢（iso 直接算通過）；目標語言 PLaMo 不支援 → 一開始就是會話錯誤
+      iso: engine === 'plamo' ? 'ok' : 'pending', isoCode: null,
+      errorCode: engine === 'plamo' && !PLAMO_TARGETS[targetLang] ? 'PLAMO_LANG_UNSUPPORTED' : null,
       items: [], cursor: 0, claudeQueue: [], pumping: false, waiters: new Set(),
       sentences: 0, droppedMs: 0, chunks: 0,
       lang: { locked: null, recent: [], sinceProbe: 0, probing: false, probeFails: 0 },
@@ -356,14 +473,21 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     active = s;
     stats.sessions += 1;
     startSweep();
-    Promise.resolve()
-      .then(() => ensureIsolation())
-      .then(() => { s.iso = 'ok'; wake(s); warm(s); },
-        (err) => { s.iso = 'failed'; s.isoCode = err && err.code === 'SHUTTING_DOWN' ? 'SHUTTING_DOWN' : 'ISOLATION_CHECK_FAILED'; wake(s); });
-    whisper.ensureStarted({ userInitiated: true });
+    if (engine === 'claude') {
+      Promise.resolve()
+        .then(() => ensureIsolation())
+        .then(() => { s.iso = 'ok'; wake(s); warm(s); },
+          (err) => { s.iso = 'failed'; s.isoCode = err && err.code === 'SHUTTING_DOWN' ? 'SHUTTING_DOWN' : 'ISOLATION_CHECK_FAILED'; wake(s); });
+    }
+    if (!s.errorCode) {
+      whisper.ensureStarted({ userInitiated: true });
+      if (engine === 'plamo') plamo.ensureStarted({ userInitiated: true });
+    }
     translator.reset('session-start');
+    plamo.reset();
+    reconcile(); // 新會話就位後才算釋放：用到的程序取消倒數，沒用到的（例如切回 Claude 時的 llama-server）開始倒數
     const ps = publicState(s);
-    info(`event=session-start state=${ps.state} whisperState=${ps.whisperState}`);
+    info(`event=session-start engine=${engine} state=${ps.state} whisperState=${ps.whisperState}`);
     return { sessionId: s.id, ...ps };
   }
 
@@ -381,6 +505,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     // standby（閒置釋放）→ 重新載入；WHISPER_UNAVAILABLE（連續崩潰）→ 交給管理器，冷卻過了就在同一個會話裡重試
     if (ps.state === 'standby' || (ps.state === 'error' && !s.errorCode && s.iso === 'ok' && ps.errorCode === 'WHISPER_UNAVAILABLE')) {
       whisper.ensureStarted();
+      if (s.engine === 'plamo') plamo.ensureStarted();
       ps = publicState(s);
     }
     if (ps.state !== 'ready') return { accepted: false, dropped: false, ...ps };
@@ -439,7 +564,9 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
   function onSettingsChange(prev, next) {
     if (next.live.enabled !== true) {
       if (active) invalidate(active, 'disabled');
+      clearReleaseTimers();
       whisper.stop('disabled');
+      plamo.stop('disabled');
       translator.reset('disabled');
       return;
     }
@@ -452,6 +579,9 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     const pythonPath = resolvePythonPath(cfg);
     let pythonFound = false;
     try { pythonFound = fs.existsSync(pythonPath); } catch { pythonFound = false; }
+    let avail = {};
+    try { avail = (plamo.availability || plamoAvailability)(cfg) || {}; } catch { avail = {}; }
+    const p = plamo.getStatus();
     return {
       enabled: cfg.live.enabled === true,
       whisperState: w.state,
@@ -464,6 +594,10 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       claude: translator.stats(),
       pythonPath,
       pythonFound,
+      // 快速模式（唯讀）：執行檔與模型在不在（和會話啟動同一個檢查；路徑不回傳）、llama-server 目前狀態
+      plamoServerFound: avail.serverFound === true,
+      plamoModelFound: avail.modelFound === true,
+      plamoState: p.state,
     };
   }
 
@@ -471,9 +605,10 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     if (closing) return;
     closing = true;
     if (active) invalidate(active, 'shutdown');
+    clearReleaseTimers();
     tombstones.clear();
     if (sweepTimer) { clearInterval(sweepTimer); sweepTimer = null; }
-    await Promise.allSettled([whisper.close(), translator.close()]);
+    await Promise.allSettled([whisper.close(), translator.close(), plamo.close()]);
   }
 
   return { start, chunk, poll, stop, onSettingsChange, status, close, _active: () => active, _stats: () => ({ ...stats }) };

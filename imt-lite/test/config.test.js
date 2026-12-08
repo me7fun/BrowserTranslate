@@ -1655,7 +1655,10 @@ test('image：sanitizePatch 放行已知欄位、拒絕未知欄位（例如網�
 
 test('live：預設值、白名單常數；缺欄位時 loadOrCreateConfig 補預設', async () => {
   const { LIVE_SHORTCUTS, WHISPER_MODELS } = require('../config');
-  assert.deepEqual(defaultConfig().live, { enabled: true, pythonPath: '', whisperModel: 'large-v3-turbo', displayLines: 3, bilingual: true, shortcut: 'Alt+L' });
+  assert.deepEqual(defaultConfig().live, {
+    enabled: true, pythonPath: '', whisperModel: 'large-v3-turbo', displayLines: 3, bilingual: true, shortcut: 'Alt+L',
+    engine: 'claude', releaseAfterSec: 15, plamoGlossary: [], plamoServerPath: '', plamoModelPath: '',
+  });
   assert.deepEqual([...LIVE_SHORTCUTS], ['Alt+L', 'Alt+Shift+L', 'off']);
   assert.deepEqual([...WHISPER_MODELS], ['large-v3-turbo', 'large-v3', 'medium', 'small']);
   assert.equal(defaultConfig().models.live, 'haiku');
@@ -1690,7 +1693,7 @@ test('live：validateSettings 的邊界——displayLines 1–4、whisperModel �
 
 test('live：設定頁看不到 pythonPath（toPublicSettings）；sanitizePatch 放行其他欄位、拒絕 pythonPath', () => {
   const pub = toPublicSettings(defaultConfig());
-  assert.deepEqual(Object.keys(pub.live).sort(), ['bilingual', 'displayLines', 'enabled', 'shortcut', 'whisperModel']);
+  assert.deepEqual(Object.keys(pub.live).sort(), ['bilingual', 'displayLines', 'enabled', 'engine', 'plamoGlossary', 'releaseAfterSec', 'shortcut', 'whisperModel']);
   const body = { models: { live: 'sonnet' }, timeouts: { live: 30 }, live: { enabled: false, whisperModel: 'small', displayLines: 2, bilingual: false, shortcut: 'off' } };
   assert.deepEqual(sanitizePatch(body), { errors: [], patch: body });
   assert.deepEqual(sanitizePatch({ live: { pythonPath: 'C:\\evil.exe' } }).errors.map((e) => e.path), ['live.pythonPath']);
@@ -1715,4 +1718,63 @@ test('live：pythonPath 只從 config.json 讀——store.update／mutate 帶了
   const before = fs.readFileSync(p);
   await assert.rejects(store.update({ live: { whisperModel: 'tiny' } }), (err) => err.code === 'INVALID_SETTINGS');
   assert.deepEqual(fs.readFileSync(p), before);
+});
+
+// ---- 快速模式（PLaMo）設定鍵：live.engine、live.releaseAfterSec、live.plamoGlossary；路徑鍵同 pythonPath 不經 API ----
+
+test('live 快速模式：engine 白名單、releaseAfterSec 0–600、詞彙表條數／長度／控制字元／<| 上限與正規化', () => {
+  const { LIVE_ENGINES, MAX_PLAMO_GLOSSARY, MAX_PLAMO_TERM_CHARS } = require('../config');
+  assert.deepEqual([...LIVE_ENGINES], ['claude', 'plamo']);
+  const run = (live) => validateSettings({ ...validBase(), live: { ...defaultConfig().live, ...live } });
+  const ok = (live) => run(live).errors.map((e) => e.path);
+  for (const e of ['claude', 'plamo']) assert.deepEqual(ok({ engine: e }), []);
+  for (const e of ['PLaMo', 'local', '', null, 1]) assert.deepEqual(ok({ engine: e }), ['live.engine'], String(e));
+  for (const n of [0, 15, 600]) assert.deepEqual(ok({ releaseAfterSec: n }), []);
+  for (const n of [-1, 601, 1.5, '15', null]) assert.deepEqual(ok({ releaseAfterSec: n }), ['live.releaseAfterSec'], String(n));
+  // 詞彙表：去頭尾空白、同原文（不分大小寫）只留第一筆
+  const r = run({ plamoGlossary: [{ source: ' エイム ', target: ' 瞄準 ' }, { source: 'Boss', target: '頭目' }, { source: 'boss', target: '老闆' }] });
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.value.live.plamoGlossary, [{ source: 'エイム', target: '瞄準' }, { source: 'Boss', target: '頭目' }]);
+  assert.deepEqual(ok({ plamoGlossary: [{ source: 'a'.repeat(MAX_PLAMO_TERM_CHARS), target: '字'.repeat(MAX_PLAMO_TERM_CHARS) }] }), []);
+  const bad = [
+    [{ source: 'a'.repeat(MAX_PLAMO_TERM_CHARS + 1), target: 'x' }, 'live.plamoGlossary[0].source'],
+    [{ source: 'x', target: '' }, 'live.plamoGlossary[0].target'],
+    [{ source: '   ', target: 'x' }, 'live.plamoGlossary[0].source'],
+    [{ source: 'a\nb', target: 'x' }, 'live.plamoGlossary[0].source'],
+    [{ source: 'x', target: '<|plamo:tag|>input' }, 'live.plamoGlossary[0].target'],
+    [{ source: 'x', target: 'y', note: 'z' }, 'live.plamoGlossary[0]'],
+    ['x=y', 'live.plamoGlossary[0]'],
+  ];
+  for (const [e, path] of bad) assert.deepEqual(ok({ plamoGlossary: [e] }), [path], JSON.stringify(e));
+  assert.deepEqual(ok({ plamoGlossary: 'x' }), ['live.plamoGlossary']);
+  const many = Array.from({ length: MAX_PLAMO_GLOSSARY + 1 }, (_, i) => ({ source: `w${i}`, target: 't' }));
+  assert.deepEqual(ok({ plamoGlossary: many }), ['live.plamoGlossary']);
+  assert.deepEqual(ok({ plamoGlossary: many.slice(0, MAX_PLAMO_GLOSSARY) }), []);
+  // 路徑鍵同 pythonPath 的字串規則
+  for (const k of ['plamoServerPath', 'plamoModelPath']) {
+    assert.deepEqual(ok({ [k]: 'D:\\llama\\llama-server.exe' }), []);
+    for (const v of ['x'.repeat(513), 'a\nb', null]) assert.deepEqual(ok({ [k]: v }), [`live.${k}`], `${k} ${JSON.stringify(v)}`);
+  }
+});
+
+test('live 快速模式：plamoServerPath／plamoModelPath 不在公開設定、PUT／PATCH 一律被拒、store 更新保留原值；engine 等新鍵照常放行', async () => {
+  const pub = toPublicSettings({ ...defaultConfig(), live: { ...defaultConfig().live, plamoServerPath: 'D:\\x.exe', plamoModelPath: 'D:\\m.gguf' } });
+  assert.ok(!('plamoServerPath' in pub.live) && !('plamoModelPath' in pub.live));
+  for (const k of ['plamoServerPath', 'plamoModelPath']) {
+    for (const v of ['', 'C:\\evil.exe']) assert.deepEqual(sanitizePatch({ live: { [k]: v } }).errors.map((e) => e.path), [`live.${k}`]);
+  }
+  const body = { live: { engine: 'plamo', releaseAfterSec: 0, plamoGlossary: [{ source: 'エイム', target: '瞄準' }] } };
+  assert.deepEqual(sanitizePatch(body), { errors: [], patch: body });
+  const p = freshPath('live-plamo');
+  const c = defaultConfig();
+  c.token = 'x'.repeat(64);
+  c.live.plamoServerPath = 'D:\\llama\\llama-server.exe';
+  c.live.plamoModelPath = 'D:\\m.gguf';
+  fs.writeFileSync(p, JSON.stringify(c));
+  const { config } = await loadOrCreateConfig(p);
+  const store = createConfigStore(p, config);
+  await store.update({ live: { plamoServerPath: 'C:\\evil.exe', plamoModelPath: 'C:\\evil.gguf', engine: 'plamo' } });
+  assert.deepEqual([store.get().live.plamoServerPath, store.get().live.plamoModelPath, store.get().live.engine], ['D:\\llama\\llama-server.exe', 'D:\\m.gguf', 'plamo']);
+  await store.mutate(() => ({ live: { plamoServerPath: 'C:\\evil2.exe' } }));
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).live.plamoServerPath, 'D:\\llama\\llama-server.exe');
 });

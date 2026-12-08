@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.12.0
+// @version      0.13.0
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.12.0';
+const VERSION = '0.13.0';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -1777,6 +1777,7 @@ const MESSAGES = Object.freeze({
     liveLoading: '正在載入語音模型…',
     livePython: '找不到語音辨識環境或模型，請看設定頁',
     liveLoadFail: '語音模型載入失敗',
+    livePlamo: '本機翻譯模型無法使用，請在設定頁改回 Claude',
     liveRetry: '語音辨識出錯，稍後自動重試',
     liveFailed: '直播字幕出錯，已停止',
     liveReplaced: '已在別的分頁開啟，這裡停止',
@@ -1916,6 +1917,7 @@ const MESSAGES = Object.freeze({
     liveLoading: 'Loading the speech model…',
     livePython: 'Speech recognition setup or model not found. See settings.',
     liveLoadFail: 'The speech model failed to load',
+    livePlamo: 'The local translation model is unavailable. Switch back to Claude in settings.',
     liveRetry: 'Speech recognition error; retrying soon',
     liveFailed: 'Live captions stopped after an error',
     liveReplaced: 'Started in another tab; stopped here',
@@ -2055,6 +2057,7 @@ const MESSAGES = Object.freeze({
     liveLoading: '音声モデルを読み込み中…',
     livePython: '音声認識の環境かモデルがありません。設定ページを確認してください',
     liveLoadFail: '音声モデルの読み込みに失敗しました',
+    livePlamo: 'ローカル翻訳モデルを使えません。設定ページで Claude に戻してください',
     liveRetry: '音声認識エラー。まもなく再試行します',
     liveFailed: 'エラーのためライブ字幕を停止しました',
     liveReplaced: 'ほかのタブで開始したため停止しました',
@@ -3594,6 +3597,8 @@ const TWITCH_RESERVED_RE = /^(?:directory|videos|settings|subscriptions|inventor
 const LIVE_ERROR_KEYS = Object.freeze({
   WHISPER_PYTHON_NOT_FOUND: 'livePython', WHISPER_DEPS_MISSING: 'livePython', WHISPER_MODEL_MISSING: 'livePython', WHISPER_LOAD_FAILED: 'liveLoadFail', ISOLATION_CHECK_FAILED: 'isolationFailed',
   SHUTTING_DOWN: 'serverDown', FEATURE_DISABLED: 'liveOff', SESSION_REPLACED: 'liveReplaced',
+  // 快速模式（本機 PLaMo）：載入失敗、崩潰、缺檔、目標語言不支援＝停止並提示改回 Claude（伺服器不自動改用 Claude）
+  PLAMO_MISSING: 'livePlamo', PLAMO_LOAD_FAILED: 'livePlamo', PLAMO_CRASHED: 'livePlamo', PLAMO_LANG_UNSUPPORTED: 'livePlamo',
 });
 
 // Twitch 直播頁的頻道（小寫）；不是回 ''
@@ -6716,6 +6721,8 @@ function startLive(diag) {
     if (!v) return;
     if (v.cursor > x.cursor) x.cursor = v.cursor;
     x.lines = liveLinesAfter(x.lines, v.items, view.displayLines, performance.now(), view.targetLang);
+    // 終止錯誤和最後一句（例如退回原文的那句）同一次回來：先畫出來，停止時保留字幕、旁邊顯示錯誤提示
+    if (v.items.length && x.lines.length && x.video && x.video.isConnected && liveStatusOf(v.state, v.errorCode).fatal) { x.keep = true; render(x); }
     setState(x, v.state, v.errorCode);
     if (run !== x) return;
     const p = site.probe();
@@ -6803,8 +6810,7 @@ function startLive(diag) {
     const v = key && ((x && x.video) || site.probe().video);
     if (!v) return unmount();
     mount(v);
-    stackEl.textContent = '';
-    stackEl.className = 'stack';
+    if (!(x && x.keep)) { stackEl.textContent = ''; stackEl.className = 'stack'; }
     toast(key);
     noteTimer = setTimeout(g(unmount, 'live-note'), 6000);
     return undefined;

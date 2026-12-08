@@ -28,6 +28,12 @@ const UI_LANGS = Object.freeze(['zh-TW', 'en', 'ja']); // 設定頁的介面語�
 const LIVE_SHORTCUTS = Object.freeze(['Alt+L', 'Alt+Shift+L', 'off']);
 const WHISPER_MODELS = Object.freeze(['large-v3-turbo', 'large-v3', 'medium', 'small']);
 const MAX_PYTHON_PATH = 512;
+// 直播字幕的翻譯引擎：claude（常駐隔離 claude）｜plamo（快速模式：本機 PLaMo 3 Translate 2B，llama-server）
+const LIVE_ENGINES = Object.freeze(['claude', 'plamo']);
+const MAX_RELEASE_AFTER_SEC = 600;
+// 快速模式的使用者詞彙表：最多這麼多條，原文／譯文各最多這麼多字（去頭尾空白後非空、不含控制字元與 PLaMo 標記 <|）
+const MAX_PLAMO_GLOSSARY = 200;
+const MAX_PLAMO_TERM_CHARS = 40;
 
 // config.json 的預設內容（token 於建檔時另外產生）
 function defaultConfig() {
@@ -123,6 +129,14 @@ function defaultConfig() {
       displayLines: 3,           // 畫面保留最近幾句（1–4）
       bilingual: true,           // true＝原文小字＋譯文；false＝只顯示譯文
       shortcut: 'Alt+L',         // LIVE_SHORTCUTS 其中之一
+      engine: 'claude',          // LIVE_ENGINES 其中之一；會話開始時讀一次並固定在會話上
+      // 本機程序（Whisper、llama-server）沒有會話在用之後幾秒釋放顯示卡記憶體（0–600；0＝會話一結束立即釋放）
+      releaseAfterSec: 15,
+      plamoGlossary: [],         // 快速模式的使用者詞彙表 [{ source, target }]（加在內建詞彙表後面，同原文以使用者的為準）
+      // llama-server 與模型檔路徑：同 pythonPath，只能手動改 config.json（/api/settings 不回傳也不接受）。
+      // 空字串＝%LOCALAPPDATA%\imt-lite\plamo\llama\llama-server.exe 與 ...\plamo\models\plamo-3-translate-2b-Q4_K_M.gguf
+      plamoServerPath: '',
+      plamoModelPath: '',
     },
     claude: { command: 'auto', argsPrefix: [] },
     // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設關；
@@ -163,12 +177,15 @@ function deepFreeze(obj) {
   return obj;
 }
 
-// 設定頁看得到的部分：去掉 claude 整塊與 live.pythonPath（含 token）。
+// 只能手動改 config.json 的 live 路徑鍵（指定伺服器要執行或載入的檔案）：不回傳、不接受、任何更新都保留原值
+const LIVE_LOCAL_PATH_KEYS = Object.freeze(['pythonPath', 'plamoServerPath', 'plamoModelPath']);
+
+// 設定頁看得到的部分：去掉 claude 整塊與 live 的路徑鍵（含 token）。
 // sanitizePatch 用它當白名單模板，所以這裡拿掉的欄位 PUT 送來一律是「不認得的欄位」。
 function toPublicSettings(config) {
   const { claude, ...rest } = config; // eslint-disable-line no-unused-vars
   const out = clone(rest);
-  if (isPlainObject(out.live)) delete out.live.pythonPath;
+  if (isPlainObject(out.live)) for (const k of LIVE_LOCAL_PATH_KEYS) delete out.live[k];
   return out;
 }
 
@@ -266,6 +283,37 @@ function checkSiteList(errors, pathStr, list) {
     errors.push({ path: pathStr, message: '最多 500 筆' });
   }
   return sites;
+}
+
+// 快速模式的使用者詞彙表：[{ source, target }]，兩欄去頭尾空白後非空、各最多 MAX_PLAMO_TERM_CHARS 字、
+// 不含控制字元與 PLaMo 標記開頭 <|（防止詞條改寫提示結構）；同原文（不分大小寫）只留第一筆；最多 MAX_PLAMO_GLOSSARY 條。
+// 陣列本身合法時回傳正規化後的清單；不是陣列回 null。
+const PLAMO_TERM_BAD_RE = /[\u0000-\u001f\u007f]|<\|/;
+function checkPlamoGlossary(errors, pathStr, list) {
+  if (!Array.isArray(list)) {
+    errors.push({ path: pathStr, message: '必須是 { source, target } 物件的陣列' });
+    return null;
+  }
+  const out = [];
+  const seen = new Set();
+  list.forEach((e, i) => {
+    const p = `${pathStr}[${i}]`;
+    if (!isPlainObject(e) || !Object.keys(e).every((k) => k === 'source' || k === 'target')) {
+      errors.push({ path: p, message: '必須是只有 source、target 兩個欄位的物件' });
+      return;
+    }
+    const src = typeof e.source === 'string' ? e.source.trim() : '';
+    const dst = typeof e.target === 'string' ? e.target.trim() : '';
+    for (const [k, v] of [['source', src], ['target', dst]]) {
+      if (!v || [...v].length > MAX_PLAMO_TERM_CHARS || PLAMO_TERM_BAD_RE.test(v)) {
+        errors.push({ path: `${p}.${k}`, message: `必須是 1 到 ${MAX_PLAMO_TERM_CHARS} 字、不含控制字元與「<|」的字串` });
+      }
+    }
+    const key = src.toLowerCase();
+    if (src && dst && !seen.has(key)) { seen.add(key); out.push({ source: src, target: dst }); }
+  });
+  if (out.length > MAX_PLAMO_GLOSSARY) errors.push({ path: pathStr, message: `最多 ${MAX_PLAMO_GLOSSARY} 條` });
+  return out;
 }
 
 // 驗證完整設定（含 claude 區塊）。回傳 { errors, value }，value 為正規化後的設定。
@@ -402,13 +450,19 @@ function validateSettings(input) {
     errors.push({ path: 'live', message: '必須是物件' });
   } else {
     checkBool(errors, 'live.enabled', lv.enabled);
-    if (typeof lv.pythonPath !== 'string' || lv.pythonPath.length > MAX_PYTHON_PATH || /[\u0000-\u001f\u007f]/.test(lv.pythonPath)) {
-      errors.push({ path: 'live.pythonPath', message: `必須是不含控制字元、最長 ${MAX_PYTHON_PATH} 字元的字串（空字串＝預設路徑）` });
+    for (const k of LIVE_LOCAL_PATH_KEYS) {
+      if (typeof lv[k] !== 'string' || lv[k].length > MAX_PYTHON_PATH || /[\u0000-\u001f\u007f]/.test(lv[k])) {
+        errors.push({ path: `live.${k}`, message: `必須是不含控制字元、最長 ${MAX_PYTHON_PATH} 字元的字串（空字串＝預設路徑）` });
+      }
     }
     checkEnum(errors, 'live.whisperModel', lv.whisperModel, WHISPER_MODELS);
     checkInt(errors, 'live.displayLines', lv.displayLines, 1, 4);
     checkBool(errors, 'live.bilingual', lv.bilingual);
     checkEnum(errors, 'live.shortcut', lv.shortcut, LIVE_SHORTCUTS);
+    checkEnum(errors, 'live.engine', lv.engine, LIVE_ENGINES);
+    checkInt(errors, 'live.releaseAfterSec', lv.releaseAfterSec, 0, MAX_RELEASE_AFTER_SEC);
+    const gl = checkPlamoGlossary(errors, 'live.plamoGlossary', lv.plamoGlossary);
+    if (gl) lv.plamoGlossary = gl;
   }
 
   const c = value.claude;
@@ -567,12 +621,12 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises } = {}
       const safePatch = clone(patch);
       delete safePatch.token;
       delete safePatch.claude;
-      if (isPlainObject(safePatch.live)) delete safePatch.live.pythonPath;
+      if (isPlainObject(safePatch.live)) for (const k of LIVE_LOCAL_PATH_KEYS) delete safePatch.live[k];
       const merged = deepMerge(base, safePatch);
       merged.token = base.token;
       merged.claude = clone(base.claude);
-      // live.pythonPath 同 token／claude：只從 config.json 讀，任何更新都保留原值
-      if (isPlainObject(base.live) && isPlainObject(merged.live)) merged.live.pythonPath = base.live.pythonPath;
+      // live 的路徑鍵（pythonPath、plamoServerPath、plamoModelPath）同 token／claude：只從 config.json 讀，任何更新都保留原值
+      if (isPlainObject(base.live) && isPlainObject(merged.live)) for (const k of LIVE_LOCAL_PATH_KEYS) merged.live[k] = base.live[k];
       const { errors, value } = validateSettings(merged);
       if (errors.length) throw new ConfigError('設定值不正確', errors);
       await writeJsonAtomic(configPath, value, fsp);
@@ -623,6 +677,11 @@ module.exports = {
   UI_LANGS,
   LIVE_SHORTCUTS,
   WHISPER_MODELS,
+  LIVE_ENGINES,
+  LIVE_LOCAL_PATH_KEYS,
+  MAX_RELEASE_AFTER_SEC,
+  MAX_PLAMO_GLOSSARY,
+  MAX_PLAMO_TERM_CHARS,
   ConfigError,
   defaultConfig,
   generateToken,

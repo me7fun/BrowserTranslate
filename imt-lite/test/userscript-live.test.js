@@ -1920,3 +1920,29 @@ test('0.12.0 靜態：YouTube 的選擇器與 class 名稱集中成常數（各�
     assert.equal(SOURCE.split(s).length - 1, 1, s);
   }
 });
+
+test('0.13.0 快速模式：PLAMO_* 錯誤碼＝停止並提示改回 Claude（三語都有 livePlamo）；不在清單的碼照舊是可重試', () => {
+  for (const code of ['PLAMO_MISSING', 'PLAMO_LOAD_FAILED', 'PLAMO_CRASHED', 'PLAMO_LANG_UNSUPPORTED']) {
+    assert.deepEqual(us.liveStatusOf('error', code), { key: 'livePlamo', fatal: true }, code);
+  }
+  assert.deepEqual(us.liveStatusOf('error', 'PLAMO_SOMETHING_NEW'), { key: 'liveRetry', fatal: false });
+  for (const lang of ['zh-TW', 'en', 'ja']) assert.match(us.MESSAGES[lang].livePlamo, /Claude/, lang);
+  assert.equal(us.VERSION, '0.13.0');
+});
+test('Codex#4 終止錯誤和退回原文的最後一句同一次回來：先畫出最後一句，停止時保留它並顯示錯誤提示（不清空字幕）', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await turnOn(env);
+  reply(last(env, POLL), 200, pollReply('error', 1, [
+    { id: 1, src: '今日はここまで', dst: '今日はここまで', lang: 'ja', skipped: false, error: null, audioMs: 900 }], 'PLAMO_CRASHED'));
+  await settle(env);
+  assert.deepEqual(cues(env), [[{ text: '今日はここまで', lang: 'zh-Hant-TW' }]], '最後一句（原文）留在畫面上');
+  assert.equal(toastText(env), us.MESSAGES.en.livePlamo);
+  assert.ok(env.by('live-stop').length >= 1, '已停止');
+  // 沒有新句子的終止錯誤：照舊只顯示提示
+  const env2 = makeEnv({ gmStore: paired() });
+  await turnOn(env2);
+  reply(last(env2, POLL), 200, pollReply('error', 0, [], 'PLAMO_CRASHED'));
+  await settle(env2);
+  assert.deepEqual(cues(env2), []);
+  assert.equal(toastText(env2), us.MESSAGES.en.livePlamo);
+});

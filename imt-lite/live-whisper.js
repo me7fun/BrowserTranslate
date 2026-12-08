@@ -84,6 +84,7 @@ function createWhisperManager({
   let idleTimer = null;
   let lastActivity = Date.now();
   let closed = false;
+  let pendingStart = false;  // 舊行程還在結束中時收到的啟動要求（見 ensureStarted）
 
   const info = (msg) => log.info(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
   const warn = (msg) => log.warn(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
@@ -329,7 +330,7 @@ function createWhisperManager({
       p.closed = true;
       clearInterval(p.stallTimer);
       alive.delete(p);
-      if (p !== cur) return;
+      if (p !== cur) { drainPending(); return; }
       cur = null;
       clearTimeout(p.loadTimer);
       errorAt = Date.now();
@@ -343,7 +344,7 @@ function createWhisperManager({
       clearInterval(p.stallTimer);
       alive.delete(p);
       if (track) track.delete(child);
-      if (p !== cur) return; // 已被取代、關閉或殺掉：收尾不影響目前的狀態
+      if (p !== cur) { drainPending(); return; } // 已被取代、關閉或殺掉：收尾不影響目前的狀態（有等著的啟動就現在啟動）
       cur = null;
       info(`event=whisper-exit code=${code}${p.fatal ? ` fatal=${p.fatal}` : ''}`);
       if (p.fatal) {
@@ -374,8 +375,21 @@ function createWhisperManager({
       }
     }
     if (userInitiated) forceCpu = false; // 使用者重新開始：先再試一次 CUDA（改帶 cpu 只用在緊接著的自動重啟）
+    // 停止與重新啟動序列化（快速模式計畫修訂 2）：被 stop()／閒置／釋放收掉的舊行程確認結束前不 spawn 新的
+    //（不讓兩個模型同時佔顯示卡記憶體）；先回 loading，最後一個舊行程結束時再啟動
+    if (alive.size > 0) {
+      pendingStart = true;
+      setState({ state: 'loading', errorCode: null, device: null, computeType: null });
+      return getStatus();
+    }
     start();
     return getStatus();
+  }
+
+  function drainPending() {
+    if (!pendingStart || closed || cur || alive.size > 0) return;
+    pendingStart = false;
+    start();
   }
 
   // 送一塊音訊（呼叫前應確認 state 是 ready）。回 { accepted, dropped }：沒寫入時 accepted:false。
@@ -415,6 +429,7 @@ function createWhisperManager({
   function stop(why = 'config') {
     clearTimeout(restartTimer);
     restartTimer = null;
+    pendingStart = false;
     crashStreak = 0;
     forceCpu = false;
     if (cur) shutdownProc(cur, why);

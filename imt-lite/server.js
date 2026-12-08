@@ -34,6 +34,7 @@ const { translateImage, validateImageRequest } = require('./image');
 const { createWhisperManager } = require('./live-whisper');
 const { createLiveTranslator } = require('./live-claude');
 const { createLiveService } = require('./live');
+const { createPlamoManager } = require('./live-plamo');
 
 const SHUTDOWN_WAIT_MS = 5000;
 const STATUS_BY_CODE = { QUEUE_FULL: 503, SHUTTING_DOWN: 503, ISOLATION_CHECK_FAILED: 503 };
@@ -227,7 +228,9 @@ async function createServer(options = {}) {
     selectionStreamLimits,            // 只供測試：反白串流訂閱表的上限與時間（見 selection.js 的 STREAM_LIMITS）
     fetchImage: injectedFetchImage,   // 只供測試：替換圖片下載器（正式用 image-fetch.js 的 fetchImage）
     liveWorkerCommand,                // 只供測試：直播字幕的 Whisper worker 改成假 worker（見 live-whisper.js 的 workerCommand）
-    liveLimits = {},                  // 只供測試：{ whisper, claude, session } 各自的時限覆寫（見 live-whisper.js／live-claude.js／live.js）
+    liveLimits = {},                  // 只供測試：{ whisper, claude, plamo, session } 各自的時限覆寫（見 live-whisper.js／live-claude.js／live-plamo.js／live.js）
+    livePlamoCommand,                 // 只供測試：快速模式的 llama-server 改成假的（見 live-plamo.js 的 serverCommand）
+    livePlamoAvailability,            // 只供測試：快速模式的執行檔／模型可用性檢查（見 live-plamo.js 的 availability）
   } = options;
 
   const { config, created } = await loadOrCreateConfig(configPath);
@@ -341,8 +344,14 @@ async function createServer(options = {}) {
     getConfig: () => store.get(), resolveCommand, killTree: killFn, log, env: extraChildEnv, track: children,
     cwd: claudeCwd, limits: liveLimits.claude,
   });
+  // 快速模式（live.engine=plamo）：本機 llama-server，只在快速模式的會話用到時才啟動，沒有會話用了倒數 live.releaseAfterSec 秒停掉
+  const livePlamo = createPlamoManager({
+    getConfig: () => store.get(), log, env: extraChildEnv, track: children, killTree: killFn, limits: liveLimits.plamo,
+    ...(livePlamoCommand ? { serverCommand: livePlamoCommand } : {}),
+    ...(livePlamoAvailability ? { availability: livePlamoAvailability } : {}),
+  });
   const liveService = createLiveService({
-    store, log, ensureIsolation, whisper: liveWhisper, translator: liveTranslator, limits: liveLimits.session,
+    store, log, ensureIsolation, whisper: liveWhisper, translator: liveTranslator, plamo: livePlamo, limits: liveLimits.session,
   });
 
   // ---- 路由 ----
@@ -1075,7 +1084,7 @@ async function createServer(options = {}) {
       await new Promise((r) => setImmediate(r));
       tickets.close();
       selectionStreams.close();
-      // 直播字幕：作廢會話、叫醒等待中的 /poll、收掉常駐 Whisper 與 claude（shutdownCtl 管不到這兩個常駐行程）
+      // 直播字幕：作廢會話、叫醒等待中的 /poll、收掉常駐 Whisper、claude 與快速模式的 llama-server（shutdownCtl 管不到這些常駐行程）
       const liveClosed = liveService.close();
       const pending = [drained, isolationPromise, liveClosed, ...activeHandlers].filter(Boolean);
       await Promise.race([Promise.allSettled(pending), delay(Math.max(0, deadline - Date.now()))]);

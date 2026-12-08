@@ -510,7 +510,8 @@ test('status：enabled、Whisper 狀態、活躍會話數、claude 摘要、唯�
   const s = setup(t, { cfgPatch: { live: { pythonPath: 'C:\\nope\\python.exe' } } });
   await s.started({});
   const st = s.svc.status();
-  assert.deepEqual(Object.keys(st).sort(), ['activeSessions', 'claude', 'device', 'enabled', 'errorCode', 'loadMs', 'model', 'pythonFound', 'pythonPath', 'restarts', 'whisperState']);
+  assert.deepEqual(Object.keys(st).sort(), ['activeSessions', 'claude', 'device', 'enabled', 'errorCode', 'loadMs', 'model',
+    'plamoModelFound', 'plamoServerFound', 'plamoState', 'pythonFound', 'pythonPath', 'restarts', 'whisperState']);
   assert.equal(st.activeSessions, 1);
   assert.equal(st.pythonPath, 'C:\\nope\\python.exe');
   assert.equal(st.pythonFound, false);

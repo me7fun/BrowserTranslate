@@ -302,7 +302,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.equal(r.json.settings.ticketMode, false);
     assert.equal(r.json.settings.token, s.token);
     assert.equal(r.json.settings.claude, undefined);
-    assert.deepEqual(Object.keys(r.json.settings.live).sort(), ['bilingual', 'displayLines', 'enabled', 'shortcut', 'whisperModel'], '不含 pythonPath');
+    assert.deepEqual(Object.keys(r.json.settings.live).sort(), ['bilingual', 'displayLines', 'enabled', 'engine', 'plamoGlossary', 'releaseAfterSec', 'shortcut', 'whisperModel'], '不含 pythonPath 與 PLaMo 路徑');
     assert.deepEqual(Object.keys(r.json.settings.general).sort(), ['disabledSites', 'displayMode', 'learningMode', 'targetLang', 'theme', 'translationOrder', 'uiLang']);
     assert.equal(r.json.settings.general.uiLang, 'zh-TW');
     assert.deepEqual(r.json.meta, {
