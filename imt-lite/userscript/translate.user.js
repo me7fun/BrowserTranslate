@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.11.1
+// @version      0.11.2
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.11.1';
+const VERSION = '0.11.2';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -3683,14 +3683,49 @@ function livePollView(j) {
   return { state: j.state, errorCode: str(j.errorCode), cursor: j.cursor, items };
 }
 
+// 頻道標籤文字 → Whisper 語言代碼（plans/imt-lite-live-lang.md 步驟 1）：認不出的忽略、去重、最多 3 個
+const LIVE_TAG_LANGS = { zh: /^(?:中文|chinese|華語|华语|國語|国语|普通話|普通话|漢語|汉语|(?:繁體|繁体|簡體|简体)中文|中文\((?:繁體|繁体|簡體|简体)\))$/,
+  yue: /^(?:粵語|粤语|廣東話|广东话|cantonese)$/, ja: /^(?:日本語|japanese|日文|日語|日语)$/, en: /^(?:english|英文|英語|英语)$/,
+  ko: /^(?:한국어|korean|韓文|韩文|韓語|韩语|韓國語|韩国语)$/ };
+function liveLangsOf(tags) {
+  const out = [];
+  for (const t of Array.isArray(tags) ? tags : []) {
+    const k = String(t).toLowerCase().replace(/\s+/g, '').replace(/（/g, '(').replace(/）/g, ')');
+    for (const c in LIVE_TAG_LANGS) if (LIVE_TAG_LANGS[c].test(k) && out.indexOf(c) === -1 && out.length < 3) out.push(c);
+  }
+  return out;
+}
+
+// 近似重複（修訂 2；a、b 已去掉標點與空白，ra、rb 是原字串）：數字表達（阿拉伯／全形／中文數字含廿卅卌、小數點、正負號，
+// 在原字串上抽；單獨一個「一」如「一直」不算，後面接量詞如「一天」「一半」才算）與否定字數都相同、較短一邊至少 4 字、
+// 相似度（1 − 編輯距離／較長者）≥ 0.8
+function liveNearSame(a, b, ra = a, rb = b) {
+  const x = [...a];
+  const y = [...b];
+  const nums = (s) => String([...s.replace(/[０-９．－＋]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .matchAll(/[-+−負负]?[\d零〇一二兩两三四五六七八九十廿卅卌百千萬万億亿]+(?:[.點点][\d零〇一二兩两三四五六七八九]+)*(?=([天日點点时時小分秒個个次年月週周星人位元塊块張张本件條条號号歲岁倍半成萬千百十])?)/g)]
+    .filter((m) => m[0] !== '一' || m[1]).map((m) => m[0]));
+  const negs = (s) => s.replace(/[^不沒没別别非無无未莫]/g, '').length;
+  if (Math.min(x.length, y.length) < 4 || nums(ra) !== nums(rb) || negs(a) !== negs(b)) return false;
+  let p = Array.from({ length: y.length + 1 }, (_, j) => j);
+  for (let i = 0; i < x.length; i++) {
+    const c = [i + 1];
+    for (let j = 0; j < y.length; j++) c.push(Math.min(p[j + 1] + 1, c[j] + 1, p[j] + (x[i] === y[j] ? 0 : 1)));
+    p = c;
+  }
+  return 1 - p[y.length] / Math.max(x.length, y.length) >= 0.8;
+}
+
 // 畫面上的句子：加上有譯文的新句、去掉超過 15 秒的、最多 max 句（最新在後）。
-// 原文已是目標語言的略過（reason target-lang）顯示一行原文；譯文和原文去掉空白與標點後相同也只顯示一行譯文；其他略過（雜訊）不顯示
-function liveLinesAfter(lines, items, max, now) {
+// 原文已是目標語言的略過（reason target-lang）顯示一行原文；譯文和原文去掉空白與標點後相同也只顯示一行譯文；
+// 原文是 zh、目標也是中文（target）時，近似重複（liveNearSame）也只顯示一行譯文；其他略過（雜訊）不顯示
+function liveLinesAfter(lines, items, max, now, target) {
   // 比對用：去掉空白與句首句尾、詞之間的標點；夾在英數之間的（2.5、1,000、let's）保留
   const bare = (s) => s.replace(/(?<![A-Za-z0-9])\p{P}+|\p{P}+(?![A-Za-z0-9])/gu, '').replace(/\s+/g, '');
+  const one = (it) => { const a = bare(it.src); const b = bare(it.dst); return a === b || (/^zh/.test(target) && it.lang === 'zh' && liveNearSame(a, b, it.src, it.dst)); };
   const add = items.filter((it) => !it.error && (it.skipped ? it.reason === 'target-lang' && it.src.trim() : it.dst.trim()))
     .map((it) => (it.skipped ? { src: '', dst: it.src, lang: it.lang, at: now }
-      : { src: bare(it.src) === bare(it.dst) ? '' : it.src, dst: it.dst, lang: it.lang, at: now }));
+      : { src: one(it) ? '' : it.src, dst: it.dst, lang: it.lang, at: now }));
   return lines.concat(add).filter((l) => now - l.at <= 15000).slice(-max);
 }
 
@@ -4162,6 +4197,8 @@ const pure = {
   matchLiveShortcut,
   createLiveChunker,
   livePollView,
+  liveLangsOf,
+  liveNearSame,
   liveLinesAfter,
   liveStatusOf,
   liveIssueOf,
@@ -6251,6 +6288,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 const LIVE_HOST_ID = 'imt-lite-live';
 const LIVE_PLAYER_SEL = '[data-a-target="video-player"]';   // 主播放器（以真機為準）
 const LIVE_BADGE_SEL = '.tw-channel-status-text-indicator,[data-a-target="player-overlay-live-indicator"]';   // 直播標記（以真機為準）
+const LIVE_TAG_SEL = '#live-channel-stream-information a[href^="/directory/all/tags/"]';   // 目前頻道的標籤（修訂 3；以真機為準）
 
 function startLive(diag) {
   if (!/(?:^|\.)twitch\.tv$/.test(location.hostname)) return null;
@@ -6271,6 +6309,20 @@ function startLive(diag) {
   let toastEl = null;
   let noteTimer = null;
   let resume = null;
+  const tagLangs = noProto();   // 頻道 → 讀到過的語言清單（劇院模式讀不到標籤時沿用；換台不沿用別台的）
+
+  // 頻道標籤（文字與網址末段）→ 語言代碼；讀不到就沿用這個頻道讀到過的
+  function readLangs(x) {
+    const tags = [];
+    for (const a of doc.querySelectorAll(LIVE_TAG_SEL)) {
+      tags.push(a.textContent);
+      try { tags.push(decodeURIComponent(a.getAttribute('href').split('/').pop())); } catch (_) { /* 忽略 */ }
+    }
+    const l = liveLangsOf(tags);
+    if (l.length) tagLangs[x.channel] = l;
+    x.langs = tagLangs[x.channel] || [];
+    if (x.langs.length) diag('live-langs', { langs: x.langs });
+  }
 
   function g(fn, label) {
     return function guarded(...args) {
@@ -6371,7 +6423,7 @@ function startLive(diag) {
     if (!channel) return off('note', 'liveNotLive');
     if (!pairedOrigin() || readCredential() === '') return off('note', 'notPaired');
     on = true;
-    const x = { channel, sid: '', seq: 0, cursor: 0, queue: [], lines: [], next: 'poll', busy: null, timer: null, state: '', cfails: 0, pfails: 0, restarts: 0, drops: 0, ls: [] };
+    const x = { channel, sid: '', seq: 0, cursor: 0, queue: [], lines: [], next: 'poll', busy: null, timer: null, state: '', cfails: 0, pfails: 0, restarts: 0, drops: 0, ls: [], langs: [] };
     run = x;
     return req('/api/settings', null, (r) => {
       if (run !== x) return undefined;
@@ -6459,6 +6511,8 @@ function startLive(diag) {
     const body = noProto();
     body.sessionId = x.sid;
     if (c) {
+      if (!x.langs.length && x.seq % 4 === 0) readLangs(x);   // 第一塊時讀；讀不到每 4 塊（約 2 秒）再讀
+      if (x.langs.length) body.languages = x.langs;
       body.seq = x.seq++;
       body.sampleRate = LIVE_RATE;
       body.pcmBase64 = c.pcmBase64;
@@ -6489,7 +6543,7 @@ function startLive(diag) {
     const v = livePollView(j);
     if (!v) return;
     if (v.cursor > x.cursor) x.cursor = v.cursor;
-    x.lines = liveLinesAfter(x.lines, v.items, view.displayLines, performance.now());
+    x.lines = liveLinesAfter(x.lines, v.items, view.displayLines, performance.now(), view.targetLang);
     setState(x, v.state, v.errorCode);
     if (run !== x) return;
     const p = probe();

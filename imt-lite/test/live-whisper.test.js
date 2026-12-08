@@ -132,6 +132,34 @@ test('2b#3 語言：sendAudio 的 language 寫進 worker 協定（不合法的�
   assert.deepEqual(audio.map((r) => r.language ?? null), [null, null, 'ja', 'ja', null, null]);
 });
 
+test('0.11.2 修訂5／6：sendAudio 的 languages 寫進 audio 訊息（不合法的項目濾掉、空的不送）；result 帶 detectedLanguage／detectedProbability／redetected（欄位白名單）；worker 重啟後下一塊照樣帶', async (t) => {
+  const s = setup(t);
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  s.m.sendAudio(1, 0, SPEECH('EN:LOWP'), undefined, ['zh', '../x', 'ja']);
+  s.m.sendAudio(1, 1, SILENCE(), undefined, ['zh', '../x', 'ja']);
+  await until(() => s.results.length === 1, 'r1');
+  const r1 = s.results[0];
+  assert.deepEqual([r1.language, r1.hint, r1.detectedLanguage, r1.detectedProbability, r1.redetected], ['zh', 'zh', 'en', 0.3, true]);
+  s.m.sendAudio(1, 2, SPEECH('A'), undefined, []);
+  s.m.sendAudio(1, 3, SILENCE());
+  await until(() => s.results.length === 2, 'r2');
+  assert.deepEqual([s.results[1].language, s.results[1].detectedLanguage, s.results[1].redetected], ['ja', 'ja', false]);
+  // 重啟（例如設定改了模型）：新行程的第一塊照樣帶清單
+  s.m.stop('config');
+  await until(() => s.m.getStatus().state === 'stopped', 'stopped');
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready' && s.launches().length === 2, 'ready2');
+  s.m.sendAudio(2, 0, SPEECH('EN:LOWP'), undefined, ['ko']);
+  s.m.sendAudio(2, 1, SILENCE(), undefined, ['ko']);
+  await until(() => s.results.length === 3, 'r3');
+  assert.deepEqual([s.results[2].language, s.results[2].redetected], ['ko', true]);
+  const audio = s.rows().filter((r) => r.kind === 'audio');
+  assert.deepEqual(audio.map((r) => r.languages ?? null), [['zh', 'ja'], ['zh', 'ja'], null, null, ['ko'], ['ko']]);
+  assert.equal(new Set(audio.slice(4).map((r) => r.pid)).size, 1);
+  assert.notEqual(audio[4].pid, audio[0].pid, '重啟後是新行程');
+});
+
 test('找不到直譯器：WHISPER_PYTHON_NOT_FOUND，不啟動任何行程；userInitiated 才重新檢查', async (t) => {
   const missing = path.join(root, 'nope', 'python.exe');
   const s = setup(t, { cfgPatch: { live: { pythonPath: missing } }, workerCommand: defaultWorkerCommand });

@@ -20,6 +20,8 @@
 //   固定每句只省約 0.14 秒，不值得，所以預設關。固定邏輯保留在開關後面（見 updateLanguage）：
 //   最近 2 段「沒帶提示」的高信心偵測一致就固定（之後的音訊帶 language 給 worker）；
 //   固定期間每 5 段抽 1 段不帶提示獨立偵測，決定維持、改語言或解除。
+// - 頻道語言（0.11.2）：/chunk 可帶 languages（腳本由頻道標籤推得，白名單 zh｜yue｜ja｜en｜ko、最多 3 個），原樣放進 worker 的
+//   audio 訊息；worker 偵測到清單外的語言且低信心時改用清單內的語言重轉。event=sentence 記 lang／detectLang／detectProb／redetected。
 //
 // 隱私：音訊只在記憶體；log 只印事件、毫秒數、位元組數、裝置、錯誤代碼與 token 數，不印原文、譯文、PCM、sessionId、通行碼。
 // 對外錯誤一律是固定代碼＋固定訊息的 HttpError。
@@ -42,6 +44,8 @@ const LANGUAGE_LOCK_ENABLED = false; // 語言固定開關（預設關；理由�
 const LANG_CONFIDENCE = 0.7;     // 獨立偵測的語言機率至少這麼高才算數
 const LANG_PROBE_EVERY = 5;      // 固定期間每 5 段抽 1 段不帶提示、獨立偵測
 const LANG_PROBE_FAILS = 3;      // 抽查連續這麼多次無法確認（空結果／低信心）就解除固定
+const LIVE_LANGUAGES = Object.freeze(['zh', 'yue', 'ja', 'en', 'ko']); // /chunk 的 languages 白名單（＝腳本標籤對照表的輸出）
+const MAX_LANGUAGES = 3;
 
 const DEFAULT_LIMITS = Object.freeze({
   ttlMs: 30000,
@@ -80,7 +84,16 @@ function validateStartBody(body, cfg) {
   return { targetLang: lang };
 }
 
-// /chunk：{ sessionId, seq, sampleRate, pcmBase64 }。回 { sessionId, seq, pcm(Buffer) }。
+// languages（選填）：腳本由頻道標籤推得的語言代碼，只收對照表會產生的（LIVE_LANGUAGES）、去重、最多 3 個；空陣列＝沒帶。
+function validateLanguages(v) {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v) || v.length > MAX_LANGUAGES || v.some((l) => !LIVE_LANGUAGES.includes(l))) {
+    throw new HttpError(400, 'INVALID_LANGUAGES', `languages 必須是最多 ${MAX_LANGUAGES} 個語言代碼的陣列（${LIVE_LANGUAGES.join('、')}）`);
+  }
+  return [...new Set(v)];
+}
+
+// /chunk：{ sessionId, seq, sampleRate, pcmBase64, languages? }。回 { sessionId, seq, pcm(Buffer), languages }。
 function validateChunkBody(body) {
   const sessionId = validateSessionId(body);
   if (!Number.isInteger(body.seq) || body.seq < 0 || body.seq > MAX_SEQ) throw invalid('seq 必須是非負整數');
@@ -93,7 +106,7 @@ function validateChunkBody(body) {
   if (pcm.length > MAX_CHUNK_BYTES) throw httpError('PAYLOAD_TOO_LARGE');
   if (pcm.length % 2 !== 0) throw invalid('pcmBase64 的位元組數必須是偶數（16-bit PCM）');
   if (pcm.length < MIN_CHUNK_BYTES) throw invalid(`音訊塊太短（至少 ${MIN_CHUNK_BYTES} 位元組）`);
-  return { sessionId, seq: body.seq, pcm };
+  return { sessionId, seq: body.seq, pcm, languages: validateLanguages(body.languages) };
 }
 
 function validatePollBody(body, maxWait) {
@@ -197,7 +210,10 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     const text = String(r.text || '').trim();
     updateLanguage(s, r, text); // 空結果也算（抽查段）
     if (!text) { info(`event=whisper-empty audioMs=${r.audioMs} whisperMs=${r.whisperMs}`); return; }
-    s.claudeQueue.push({ src: text, lang: r.language, audioMs: r.audioMs, whisperMs: r.whisperMs, at: Date.now() });
+    s.claudeQueue.push({
+      src: text, lang: r.language, audioMs: r.audioMs, whisperMs: r.whisperMs, at: Date.now(),
+      detectLang: r.detectedLanguage || null, detectProb: Number.isFinite(r.detectedProbability) ? r.detectedProbability : null, redetected: r.redetected === true,
+    });
     while (s.claudeQueue.length > L.claudeBacklog) {
       const old = s.claudeQueue.shift();
       stats.dropped += 1;
@@ -284,6 +300,9 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     if (st.probeFails >= LANG_PROBE_FAILS) unlock(null);
   }
 
+  // event=sentence 的語言欄位（調 worker 的 OVERRIDE_BELOW 用；不含文字）：最終語言、第一次自動偵測的語言與分數、是否重轉
+  const langFields = (job) => `lang=${job.lang || '-'} detectLang=${job.detectLang || '-'} detectProb=${job.detectProb === null ? '-' : job.detectProb} redetected=${job.redetected}`;
+
   async function pump(s) {
     if (s.pumping) return;
     s.pumping = true;
@@ -296,7 +315,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
         } catch (err) {
           if (!s.valid) break;
           const code = (err && err.code) || 'CLAUDE_EXIT_ERROR';
-          info(`event=sentence result=${code} audioMs=${job.audioMs} whisperMs=${job.whisperMs} claudeMs=${(err && err.ms) || 0}`);
+          info(`event=sentence result=${code} audioMs=${job.audioMs} whisperMs=${job.whisperMs} claudeMs=${(err && err.ms) || 0} ${langFields(job)}`);
           if (code === 'ISOLATION_CHECK_FAILED') isolationFailed(s);
           pushItem(s, { src: job.src, lang: job.lang, error: code, audioMs: job.audioMs });
           continue;
@@ -307,7 +326,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
         const u = r.usage || {};
         const num = (v) => (Number.isFinite(v) ? v : 0);
         info(`event=sentence result=ok skipped=${r.skip} audioMs=${job.audioMs} whisperMs=${job.whisperMs} claudeMs=${r.ms} totalMs=${Date.now() - job.at + job.whisperMs}`
-          + ` inputTokens=${num(u.input_tokens)} cacheReadTokens=${num(u.cache_read_input_tokens)} cacheWriteTokens=${num(u.cache_creation_input_tokens)} outputTokens=${num(u.output_tokens)}`);
+          + ` inputTokens=${num(u.input_tokens)} cacheReadTokens=${num(u.cache_read_input_tokens)} cacheWriteTokens=${num(u.cache_creation_input_tokens)} outputTokens=${num(u.output_tokens)}`
+          + ` ${langFields(job)}`);
         pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, ...(r.skip && r.reason === 'target-lang' ? { reason: 'target-lang' } : {}), audioMs: job.audioMs });
       }
     } finally {
@@ -350,7 +370,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
   // POST /translate/live/chunk → 202 { accepted, dropped, state, errorCode, whisperState, device }
   function chunk(body) {
     if (closing) throw httpError('SHUTTING_DOWN');
-    const { sessionId, seq, pcm } = validateChunkBody(body);
+    const { sessionId, seq, pcm, languages } = validateChunkBody(body);
     requireEnabled(sessionId);
     const s = lookup(sessionId);
     s.lastSeen = Date.now();
@@ -365,7 +385,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     }
     if (ps.state !== 'ready') return { accepted: false, dropped: false, ...ps };
     const hint = L.languageLock && s.lang.locked && !s.lang.probing ? s.lang.locked : undefined;
-    const r = whisper.sendAudio(s.num, seq, pcm, hint);
+    const r = whisper.sendAudio(s.num, seq, pcm, hint, languages.length ? languages : undefined);
     if (r.dropped) {
       s.droppedMs += Math.round((pcm.length / 2) * 1000 / SAMPLE_RATE);
       info(`event=chunk-dropped reason=backlog bytes=${pcm.length}`);
@@ -465,6 +485,7 @@ module.exports = {
   MAX_CHUNK_BYTES,
   DEFAULT_LIMITS,
   LANGUAGE_LOCK_ENABLED,
+  LIVE_LANGUAGES,
   validateChunkBody,
   createLiveService,
 };

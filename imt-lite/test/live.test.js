@@ -24,8 +24,8 @@ function fakeWhisper(initial = 'ready') {
     sent: [], resets: [], ensure: [], stops: [], closed: false, nextSend: { accepted: true, dropped: false },
     getStatus: () => ({ ...w.st }),
     ensureStarted: (o = {}) => { w.ensure.push(o); return w.getStatus(); },
-    sendAudio: (session, seq, pcm, language) => {
-      w.sent.push(language === undefined ? { session, seq, bytes: pcm.length } : { session, seq, bytes: pcm.length, language });
+    sendAudio: (session, seq, pcm, language, languages) => {
+      w.sent.push({ session, seq, bytes: pcm.length, ...(language === undefined ? {} : { language }), ...(languages === undefined ? {} : { languages }) });
       return { ...w.nextSend };
     },
     reset: (session) => w.resets.push(session),
@@ -542,4 +542,46 @@ test('0.11.1 claude 自己回「原文已是目標語言」的略過 → 項目�
   await until(async () => (await s.svc.poll({ sessionId: r.sessionId })).items.length === 2, '兩句');
   const items = (await s.svc.poll({ sessionId: r.sessionId })).items;
   assert.deepEqual(items.map((i) => [i.src, i.dst, i.skipped, i.reason]), [['QZSAME', '', true, 'target-lang'], ['QZNOISE', '', true, undefined]]);
+});
+
+test('0.11.2 修訂4：/chunk 的 languages 驗證——只收白名單代碼（zh、yue、ja、en、ko）、最多 3 個、不是陣列 → 400 INVALID_LANGUAGES；重複的去掉；空陣列／null＝沒帶', async (t) => {
+  const { LIVE_LANGUAGES } = require('../live');
+  assert.deepEqual([...LIVE_LANGUAGES], ['zh', 'yue', 'ja', 'en', 'ko']);
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  const bad = [['fr'], ['ZH'], ['zh-TW'], ['../x'], [1], ['zh', 'ja', 'en', 'ko'], 'zh', { 0: 'zh' }, true];
+  for (const v of bad) assert.equal(errCode(() => s.chunk(sessionId, 0, { languages: v })), '400 INVALID_LANGUAGES', JSON.stringify(v));
+  assert.equal(s.whisper.sent.length, 0, '不合格的整塊不收');
+  let seq = 0;
+  for (const v of [['zh', 'zh', 'yue'], ['ja', 'en', 'ko'], [], null, undefined]) s.chunk(sessionId, seq++, v === undefined ? {} : { languages: v });
+  assert.deepEqual(s.whisper.sent.map((x) => x.languages ?? null), [['zh', 'yue'], ['ja', 'en', 'ko'], null, null, null]);
+});
+
+test('0.11.2 修訂5：清單跟著每塊音訊走（每塊各自的清單原樣交給 worker）；新會話沒帶清單就不帶；語言固定開關仍預設關（不帶 language）', async (t) => {
+  const s = setup(t);
+  const a = await s.started({});
+  s.chunk(a.sessionId, 0);
+  s.chunk(a.sessionId, 1, { languages: ['zh'] });
+  s.chunk(a.sessionId, 2, { languages: ['zh', 'en'] });
+  const b = await s.started({});
+  s.chunk(b.sessionId, 0);
+  assert.deepEqual(s.whisper.sent.map((x) => [x.session, x.languages ?? null]), [[1, null], [1, ['zh']], [1, ['zh', 'en']], [2, null]]);
+  assert.ok(s.whisper.sent.every((x) => !('language' in x)));
+});
+
+test('0.11.2 修訂6：event=sentence log 記 lang（最終）、detectLang／detectProb（第一次自動偵測，重轉後仍是第一次的分數）、redetected；不印文字；/poll 項目形狀不變', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  s.whisper.result(1, 'QZSRC-ZH', { language: 'zh', languageProbability: 1, hint: 'zh', detectedLanguage: 'en', detectedProbability: 0.42, redetected: true });
+  s.whisper.result(1, 'QZSRC-JA', { language: 'ja', languageProbability: 0.95, hint: null, detectedLanguage: 'ja', detectedProbability: 0.95, redetected: false });
+  s.whisper.result(1, 'QZSRC-OLD'); // 舊 worker 沒有這三個欄位
+  await until(() => s.logs.filter((l) => l.includes('event=sentence ')).length === 3, '三句');
+  const lines = s.logs.filter((l) => l.includes('event=sentence '));
+  assert.ok(lines[0].includes('lang=zh detectLang=en detectProb=0.42 redetected=true'), lines[0]);
+  assert.ok(lines[1].includes('lang=ja detectLang=ja detectProb=0.95 redetected=false'), lines[1]);
+  assert.ok(lines[2].includes('lang=ja detectLang=- detectProb=- redetected=false'), lines[2]);
+  assert.ok(!s.logs.some((l) => l.includes('QZSRC')), 'log 不含原文');
+  const items = (await s.svc.poll({ sessionId })).items;
+  assert.deepEqual(Object.keys(items[0]).sort(), ['audioMs', 'dst', 'error', 'id', 'lang', 'skipped', 'src']);
+  assert.equal(items[0].lang, 'zh', '項目的 lang 是最終語言');
 });

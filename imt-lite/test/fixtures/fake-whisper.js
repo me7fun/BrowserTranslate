@@ -5,8 +5,9 @@
 // 切句模擬（取代 Silero VAD）：全為 0 的音訊塊＝靜音，其他＝語音。語音塊累積起來，遇到靜音塊、或累積滿 8 秒，
 //   就切成一段轉文字。文字：各語音塊的位元組開頭若是「QZTEXT:xxx|」（xxx 是 UTF-8）就取 xxx 串起來，否則是 `QZSRC-<毫秒>`。
 //
+// 語言：音訊帶 language 就照它；否則「偵測」（見 transcribe）；帶 languages 時模擬 0.11.2 重轉（低信心且不在清單 → 清單第一個）。
 // 環境變數：
-//   FAKE_WHISPER_LOG        每次啟動記 { kind:'launch', pid, argv, offline（HF_HUB_OFFLINE）}；每塊音訊記 { kind:'audio', session, seq, bytes }；
+//   FAKE_WHISPER_LOG        每次啟動記 { kind:'launch', pid, argv, offline（HF_HUB_OFFLINE）}；每塊音訊記 { kind:'audio', session, seq, bytes, language?, languages? }；
 //                           每段記 { kind:'transcribe', session, seq, ms }；reset 記 { kind:'reset', session }（不寫音訊內容）
 //   FAKE_WHISPER_MODE       ok（預設）｜cpu（ready 回 device:cpu）｜fatal-deps｜fatal-model｜fatal-load｜exit-loading（載入中以 1 結束）｜
 //                           crash-transcribe（轉第一段時以 1 結束）｜hang-transcribe（送出 transcribing 後不回）｜
@@ -59,6 +60,7 @@ async function main() {
   let transcribed = 0;
   let curDevice = dev;
   let forcedLang = null;  // 最近一塊音訊帶的 language（切出來的那段照它轉）
+  let langs = [];         // 最近一塊音訊帶的 languages
   const queue = [];
   let waiting = null;
   let buf = '';
@@ -98,7 +100,10 @@ async function main() {
     // 語言：音訊帶了 language 就照它（機率 1）；否則「偵測」：文字以 EN: 開頭是 en、其他 ja，含 LOWP 時機率 0.3、否則 0.95
     const language = forcedLang || (text.startsWith('EN:') ? 'en' : 'ja');
     const languageProbability = forcedLang ? 1 : (text.includes('LOWP') ? 0.3 : 0.95);
-    out({ type: 'result', session, seq, text, language, languageProbability, hint: forcedLang, audioMs, whisperMs: 5, device: curDevice });
+    // 0.11.2 重轉（簡化版）：沒指定語言、有 languages、偵測語言不在清單內且低信心 → 改用清單第一個
+    const re = !forcedLang && langs.length && !langs.includes(language) && languageProbability < 0.8 ? langs[0] : null;
+    out({ type: 'result', session, seq, text, language: re || language, languageProbability: re ? 1 : languageProbability, hint: re || forcedLang,
+      detectedLanguage: language, detectedProbability: languageProbability, redetected: !!re, audioMs, whisperMs: 5, device: curDevice });
   }
 
   for (;;) {
@@ -115,7 +120,8 @@ async function main() {
     if (session <= floor) { out({ type: 'ack', session, seq }); continue; }
     const raw = Buffer.from(msg.pcmBase64 || '', 'base64');
     forcedLang = typeof msg.language === 'string' ? msg.language : null;
-    log({ kind: 'audio', session, seq, bytes: raw.length, ...(forcedLang ? { language: forcedLang } : {}) });
+    langs = Array.isArray(msg.languages) ? msg.languages : [];
+    log({ kind: 'audio', session, seq, bytes: raw.length, ...(forcedLang ? { language: forcedLang } : {}), ...(langs.length ? { languages: langs } : {}) });
     if (segSession !== session) { segSession = session; parts = []; speechMs = 0; }
     const silent = raw.every((b) => b === 0);
     out({ type: 'ack', session, seq });

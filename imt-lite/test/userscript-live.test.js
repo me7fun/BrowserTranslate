@@ -182,6 +182,75 @@ test('0.11.1 去重只去掉句首句尾與詞之間的標點／空白：數字�
   assert.deepEqual(lines.map((l) => l.src === ''), [false, true, false, true, false]);
 });
 
+test('0.11.2 步驟1 liveLangsOf：頻道標籤 → 語言代碼（中日英韓粵、大小寫與全形括號、空白）；認不出的忽略、去重、最多 3 個；不是陣列回 []', () => {
+  assert.deepEqual(us.liveLangsOf(['中文', 'Just Chatting', 'English']), ['zh', 'en']);
+  assert.deepEqual(us.liveLangsOf(['Chinese', '中文', '華語', '國語', '普通话', '中文（繁體）', '繁體中文']), ['zh']);
+  assert.deepEqual(us.liveLangsOf(['粵語', 'Cantonese']), ['yue']);
+  assert.deepEqual(us.liveLangsOf(['日本語', 'japanese', '日文']), ['ja']);
+  assert.deepEqual(us.liveLangsOf(['한국어', 'KOREAN', '韓文']), ['ko']);
+  assert.deepEqual(us.liveLangsOf(['中文', '日本語', 'English', '한국어', '粵語']), ['zh', 'ja', 'en'], '最多 3 個');
+  assert.deepEqual(us.liveLangsOf([' English ', '中文 (繁體)']), ['en', 'zh']);
+  assert.deepEqual(us.liveLangsOf(['Gaming', 'VTuber', '中文字幕', 'Englishman', '']), []);
+  assert.deepEqual(us.liveLangsOf(null), []);
+  assert.deepEqual(us.liveLangsOf('中文'), []);
+});
+
+test('0.11.2 修訂2 近似重複：原文 zh、目標中文時，潤飾一字＋標點 → 一行；小數不同、否定字數不同、短字串（< 4 字）不完全相同 → 兩行；日→中高重疊、目標不是中文 → 不套用；短字串完全相同照舊一行', () => {
+  const it = (id, src, dst, lang = 'zh') => ({ id, src, dst, lang, skipped: false, error: '', reason: '' });
+  const two = (items, target = 'zh-TW') => us.liveLinesAfter([], items, 9, 1, target).map((l) => l.src !== '');
+  assert.deepEqual(two([
+    it(1, '我們今天就來玩這個遊戲啊', '我們今天就來玩這個遊戲！'),
+    it(2, '嗯 我們今天要打王了', '我們今天要打王了。'),
+    it(3, '價格是2.5元左右吧', '價格是25元左右吧'),
+    it(4, '我有去過那邊的店', '我沒有去過那邊的店'),
+    it(5, '好啊', '好'),
+    it(6, '好！', '好'),
+    it(7, '东京大学医学部附属病院', '東京大學醫學部附屬醫院', 'ja'),
+    it(8, '東京大學醫學部附屬病院', '東京大學醫學部附屬醫院', 'ja'),
+    it(9, '欢迎来到直播间', '歡迎來到直播間')]), [false, false, true, true, true, false, true, true, true]);
+  assert.deepEqual(two([it(1, '我們今天就來玩這個遊戲啊', '我們今天就來玩這個遊戲！')], 'en'), [true], '目標不是中文不套用');
+  assert.deepEqual(two([it(1, '我們今天就來玩這個遊戲啊', '我們今天就來玩這個遊戲！')], null), [true], '沒帶目標不套用');
+  assert.equal(us.liveLinesAfter([], [it(1, '我們今天就來玩這個遊戲啊', '我們今天就來玩這個遊戲！')], 3, 1)[0].src !== '', true, '四個引數的舊呼叫不套用');
+  assert.equal(us.liveNearSame('版本311更新', '版本3.11更新'), false);
+  assert.equal(us.liveNearSame('甲乙丙丁戊', '甲乙丙丁己'), true, '4/5＝0.8 剛好到門檻');
+  assert.equal(us.liveNearSame('甲乙丙丁', '甲乙戊己'), false);
+});
+
+test('0.11.2 Codex#1 近似重複的數字防護：中文數字、全形數字不同 → 兩行；數字相同只潤飾一字＋標點 → 一行', () => {
+  const it = (id, src, dst) => ({ id, src, dst, lang: 'zh', skipped: false, error: '', reason: '' });
+  const two = (items) => us.liveLinesAfter([], items, 9, 1, 'zh-TW').map((l) => l.src !== '');
+  assert.deepEqual(two([
+    it(1, '明天晚上八點開門', '明天晚上九點開門'),
+    it(2, '我們有兩千人在看', '我們有三千人在看'),
+    it(3, '價格是８元左右吧', '價格是９元左右吧'),
+    it(4, '今天溫度是負三度左右', '今天溫度是三度左右'),
+    it(5, '明天晚上八點開門啊', '明天晚上八點開門！'),
+    it(6, '價格是８元左右吧', '價格是 8 元左右吧。')]), [true, true, true, true, false, false]);
+});
+
+test('0.11.2 Codex驗收#1#3 數字抽取：廿卅卌算數字；單獨的「一」（一直、一點）兩邊都忽略；十一／十二、一點／兩點仍兩行', () => {
+  const it = (id, src, dst) => ({ id, src, dst, lang: 'zh', skipped: false, error: '', reason: '' });
+  const two = (items) => us.liveLinesAfter([], items, 9, 1, 'zh-TW').map((l) => l.src !== '');
+  assert.deepEqual(two([
+    it(1, '這個問題一直都很難解決', '這個問題始終都很難解決'),
+    it(2, '明天晚上一點開門', '明天晚上兩點開門'),
+    it(3, '明天晚上十一點開門', '明天晚上十二點開門'),
+    it(4, '本月廿日開始報名', '本月卅日開始報名'),
+    it(5, '本月卌日開始報名', '本月廿日開始報名')]), [false, true, true, true, true]);
+});
+
+test('0.11.2 單獨的「一」後面接量詞（天、小時、半、個…）算數字 → 和沒有數字的一邊不同就兩行；一直、一起、一樣、一定照舊忽略', () => {
+  const it = (id, src, dst) => ({ id, src, dst, lang: 'zh', skipped: false, error: '', reason: '' });
+  const two = (items) => us.liveLinesAfter([], items, 9, 1, 'zh-TW').map((l) => l.src !== '');
+  assert.deepEqual(two([
+    it(1, '報名將於一天後正式截止', '報名將於稍後正式截止'),
+    it(2, '大概要等一小時左右吧', '大概要等很久左右吧'),
+    it(3, '我們先吃掉一半再說吧', '我們先吃掉大半再說吧'),
+    it(4, '這個問題一直都很難解決', '這個問題始終都很難解決'),
+    it(5, '我們等等一起去吃飯吧', '我們等等一同去吃飯吧'),
+    it(6, '他明天一定會準時到的', '他明天肯定會準時到的')]), [true, true, true, false, false, false]);
+});
+
 test('liveStatusOf／liveIssueOf：狀態與請求結果 → 提示鍵與處置（停止＝不自動重開；SESSION_NOT_FOUND＝重開一次；連線失敗＝重試）', () => {
   assert.deepEqual(us.liveStatusOf('ready', null), { key: null, fatal: false });
   for (const s of ['isolation-check', 'loading', 'standby']) assert.deepEqual(us.liveStatusOf(s, null), { key: 'liveLoading', fatal: false }, s);
@@ -231,14 +300,30 @@ function makeTarget(obj) {
   return obj;
 }
 
+// 支援 [a="v"]、tag[a^="v"]、#id、.class、tag，以及以空白隔開的後代選擇器（0.11.2 頻道標籤）
+function oneMatch(el, s) {
+  let m = /^\[([\w-]+)="([^"]*)"\]$/.exec(s);
+  if (m) return el.getAttribute(m[1]) === m[2];
+  m = /^([a-z]*)\[([\w-]+)\^="([^"]*)"\]$/i.exec(s);
+  if (m) return (!m[1] || el.tagName === m[1].toUpperCase()) && el.getAttribute(m[2]) !== null && el.getAttribute(m[2]).startsWith(m[3]);
+  m = /^#([\w-]+)$/.exec(s);
+  if (m) return el.id === m[1];
+  m = /^\.([\w-]+)$/.exec(s);
+  if (m) return el.classList.contains(m[1]);
+  return /^[a-z]+$/i.test(s) && el.tagName === s.toUpperCase();
+}
 function simpleMatch(el, sel) {
   return String(sel).split(',').some((raw) => {
-    const s = raw.trim();
-    let m = /^\[([\w-]+)="([^"]*)"\]$/.exec(s);
-    if (m) return el.getAttribute(m[1]) === m[2];
-    m = /^\.([\w-]+)$/.exec(s);
-    if (m) return el.classList.contains(m[1]);
-    return /^[a-z]+$/i.test(s) && el.tagName === s.toUpperCase();
+    const parts = raw.trim().split(/\s+/);
+    if (!oneMatch(el, parts.pop())) return false;
+    let n = el.parentNode;
+    while (parts.length) {
+      while (n && n.nodeType === 1 && !oneMatch(n, parts[parts.length - 1])) n = n.parentNode;
+      if (!n || n.nodeType !== 1) return false;
+      parts.pop();
+      n = n.parentNode;
+    }
+    return true;
   });
 }
 
@@ -601,6 +686,106 @@ test('0.11.1 中文直播、目標繁中（雙語模式）：claude 回 target-l
     [{ text: '今天玩什麼？', lang: 'zh-Hant-TW' }],
     [{ text: '欢迎来到直播', lang: 'zh' }, { text: '歡迎來到直播', lang: 'zh-Hant-TW' }],
     [{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]]);
+});
+
+test('0.11.2 修訂2 畫面：中文台目標繁中，譯文只潤飾一字＋標點 → 一行譯文；目標英文時同樣的中文句照常兩行', async () => {
+  const items = [{ id: 1, src: '我們今天就來玩這個遊戲啊', dst: '我們今天就來玩這個遊戲！', lang: 'zh', skipped: false, error: null, audioMs: 900 }];
+  const env = makeEnv({ gmStore: paired() });
+  await turnOn(env);
+  reply(last(env, POLL), 200, pollReply('ready', 1, items));
+  await settle(env);
+  assert.deepEqual(cues(env), [[{ text: '我們今天就來玩這個遊戲！', lang: 'zh-Hant-TW' }]]);
+  const en = makeEnv({ gmStore: paired() });
+  await turnOn(en, { settings: SETTINGS({}, { targetLang: 'en' }) });
+  reply(last(en, POLL), 200, pollReply('ready', 1, items));
+  await settle(en);
+  assert.equal(cues(en)[0].length, 2);
+});
+
+// 頻道資訊區（#live-channel-stream-information）裡放標籤連結；回傳資訊區
+function addTags(env, texts, { inInfo = true } = {}) {
+  let box = env.dom.document.getElementById('live-channel-stream-information');
+  if (inInfo && !box) {
+    box = env.dom.document.createElement('div');
+    box.id = 'live-channel-stream-information';
+    env.dom.body.appendChild(box);
+  }
+  const parent = inInfo ? box : env.dom.body;
+  for (const t of texts) {
+    const a = env.dom.document.createElement('a');
+    a.setAttribute('href', `/directory/all/tags/${encodeURIComponent(t)}`);
+    a.textContent = t;
+    parent.appendChild(a);
+  }
+  return box;
+}
+// 送一塊音訊並回覆，再回覆接著的取件；回傳那一塊的請求內容
+async function oneChunk(env) {
+  feed(env);
+  const c = last(env, CHUNK);
+  reply(c, 202, { accepted: true, dropped: false, state: 'ready', errorCode: null });
+  await settle(env);
+  const p = last(env, POLL);
+  if (p) { reply(p, 200, pollReply('ready', 0)); await settle(env); }
+  return c.body;
+}
+async function readyOn(env) {
+  await turnOn(env);
+  reply(last(env, POLL), 200, pollReply('ready', 0));
+  await settle(env);
+}
+
+test('0.11.2 修訂3：只讀目前頻道資訊區的標籤（頁上其他標籤連結不算）→ 每塊音訊帶 languages；/start 不帶；沒有可認的標籤就不帶；診斷只記代碼', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  addTags(env, ['English', '한국어'], { inInfo: false });   // 推薦頻道等其他地方的標籤
+  addTags(env, ['中文', 'Just Chatting', '日本語']);
+  await readyOn(env);
+  assert.deepEqual(env.requests.find((r) => r.path === START).body, { targetLang: 'zh-TW' });
+  const b0 = await oneChunk(env);
+  const b1 = await oneChunk(env);
+  assert.deepEqual([b0.languages, b1.languages], [['zh', 'ja'], ['zh', 'ja']]);
+  assert.deepEqual(env.by('live-langs'), [{ langs: ['zh', 'ja'] }]);
+  const none = makeEnv({ gmStore: paired() });
+  addTags(none, ['Gaming'], {});
+  addTags(none, ['English'], { inInfo: false });
+  await readyOn(none);
+  const n0 = await oneChunk(none);
+  assert.ok(!('languages' in n0), '認不出就不帶（同 0.11.1）');
+});
+
+test('0.11.2 修訂3：開始時讀不到（資訊區晚載入）→ 每 4 塊（約 2 秒）再讀，讀到就從下一塊開始帶；讀到後不再讀', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await readyOn(env);
+  const got = [];
+  got.push((await oneChunk(env)).languages);
+  addTags(env, ['Chinese']);
+  for (let i = 0; i < 4; i++) got.push((await oneChunk(env)).languages);
+  assert.deepEqual(got, [undefined, undefined, undefined, undefined, ['zh']]);
+  env.dom.document.getElementById('live-channel-stream-information').remove();
+  assert.deepEqual((await oneChunk(env)).languages, ['zh'], '讀到後照用（不因資訊區不見而消失）');
+});
+
+test('0.11.2 修訂3：同一頻道關掉再開、資訊區不見（劇院模式）→ 沿用讀過的清單；換台後新頻道不沿用前一台', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  const box = addTags(env, ['日本語']);
+  await readyOn(env);
+  assert.deepEqual((await oneChunk(env)).languages, ['ja']);
+  key(env);   // 關
+  box.remove();
+  await settle(env);
+  await turnOn(env, { sid: SID2 });
+  reply(last(env, POLL), 200, pollReply('ready', 0));
+  await settle(env);
+  assert.deepEqual((await oneChunk(env)).languages, ['ja'], '劇院模式沿用');
+  // 換台：網址變了 → 停止；在新頻道開啟，沒有資訊區
+  env.loc.href = 'https://www.twitch.tv/otherchan';
+  env.loc.pathname = '/otherchan';
+  feed(env);
+  await settle(env);
+  await turnOn(env);
+  reply(last(env, POLL), 200, pollReply('ready', 0));
+  await settle(env);
+  assert.ok(!('languages' in (await oneChunk(env))), '新頻道不沿用前一台');
 });
 
 test('只顯示譯文（bilingual:false）、顯示行數（displayLines）照設定', async () => {

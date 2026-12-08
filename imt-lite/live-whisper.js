@@ -226,6 +226,10 @@ function createWhisperManager({
           language: typeof msg.language === 'string' && LANG_RE.test(msg.language) ? msg.language : null,
           languageProbability: Number.isFinite(msg.languageProbability) ? msg.languageProbability : null,
           hint: typeof msg.hint === 'string' && LANG_RE.test(msg.hint) ? msg.hint : null, // 這段轉的時候用的語言提示
+          // 第一次自動偵測的結果與是否因 languages 重轉（language 是最終用來解碼的語言）
+          detectedLanguage: typeof msg.detectedLanguage === 'string' && LANG_RE.test(msg.detectedLanguage) ? msg.detectedLanguage : null,
+          detectedProbability: Number.isFinite(msg.detectedProbability) ? msg.detectedProbability : null,
+          redetected: msg.redetected === true,
           audioMs: Number.isFinite(msg.audioMs) ? msg.audioMs : 0,
           whisperMs: Number.isFinite(msg.whisperMs) ? msg.whisperMs : 0,
         });
@@ -376,7 +380,8 @@ function createWhisperManager({
 
   // 送一塊音訊（呼叫前應確認 state 是 ready）。回 { accepted, dropped }：沒寫入時 accepted:false。
   // language（選填）：Whisper 語言代碼（^[a-z]{2,3}$），帶了就照它轉，不合法的不送（＝自動偵測）。
-  function sendAudio(session, seq, pcm, language) {
+  // languages（選填）：頻道可能說的語言（live.js 已驗證）；合法項目最多 3 個，空的不送（worker 照它決定要不要重轉）。
+  function sendAudio(session, seq, pcm, language, languages) {
     const p = cur;
     if (!p || st.state !== 'ready' || p.retiring || p.killed) return { accepted: false, dropped: false };
     lastActivity = Date.now();
@@ -389,6 +394,8 @@ function createWhisperManager({
     try {
       const msg = { type: 'audio', session, seq, sentAt: Date.now(), pcmBase64: pcm.toString('base64') };
       if (typeof language === 'string' && LANG_RE.test(language)) msg.language = language;
+      const langs = Array.isArray(languages) ? languages.filter((l) => typeof l === 'string' && LANG_RE.test(l)).slice(0, 3) : [];
+      if (langs.length) msg.languages = langs;
       p.child.stdin.write(`${JSON.stringify(msg)}\n`);
     } catch {
       return { accepted: false, dropped: false };

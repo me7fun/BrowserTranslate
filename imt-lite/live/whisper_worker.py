@@ -4,6 +4,10 @@
 #   收：{"type":"audio","session":<整數>,"seq":<整數>,"sentAt":<毫秒>,"pcmBase64":"<16 kHz 單聲道 16-bit LE>","language"?:"ja"}
 #       連續的短音訊塊（腳本約每 0.5–1 秒送一塊，不切句）；session 變了就換一份新的緩衝。
 #       language（選填，^[a-z]{2,3}$）：切出來的段用最近一塊帶的語言轉（不帶＝自動偵測）；何時固定由 Node 端（live.js）決定。
+#       languages（選填，最多 3 個語言代碼；頻道標籤推得的「這台可能說的語言」）：切出來的段以最近一塊帶的清單為準。
+#         沒帶 language 時照舊自動偵測；偵測語言不在清單內且 language_probability < OVERRIDE_BELOW，而且清單語言在
+#         all_language_probs 的機率 ≥ MIN_TAG_PROB，就改用其中（模型支援的）機率最高的語言重轉一次（只在 cuda 且第一次
+#         < REDETECT_MAX_FIRST_MS）；重轉空、失敗、或 avg_logprob 比第一次差超過 LOGPROB_DELTA 就回第一次的結果。
 #       {"type":"reset","session":<整數>}：丟掉這個（含更早）會話的緩衝與還沒處理的音訊。
 #       {"type":"shutdown"}，或 stdin 結束：結束（結束碼 0）。
 #   吐：{"type":"status","state":"loading","model":...}
@@ -11,8 +15,11 @@
 #       {"type":"fatal","code":"WHISPER_DEPS_MISSING"|"WHISPER_MODEL_MISSING"|"WHISPER_LOAD_FAILED","reason":...}（之後以 1 結束）
 #       {"type":"ack","session","seq"}：這一塊已處理（放進緩衝或丟掉）
 #       {"type":"transcribing","session","seq"}：開始轉一段（Node 端以此計單段時限）
-#       {"type":"result","session","seq","text","language","languageProbability","hint","audioMs","whisperMs","device"}
-#       （hint＝這段轉的時候用的語言提示，沒有是 null；指定了 language 時 languageProbability 是 1，不是獨立偵測）
+#       {"type":"result","session","seq","text","language","languageProbability","hint","audioMs","whisperMs","device",
+#        "detectedLanguage","detectedProbability","redetected"}
+#       （hint＝這段轉的時候用的語言提示，沒有是 null；指定了 language 時 languageProbability 是 1，不是獨立偵測；
+#        language＝最終用來解碼的語言；detectedLanguage／detectedProbability＝第一次自動偵測的結果；
+#        redetected＝因 languages 改用清單內語言重轉（此時 hint＝該語言）；whisperMs 含重轉時間）
 #       {"type":"error","session","seq","code":"WHISPER_TRANSCRIBE_ERROR"}
 #       {"type":"dropped","session","seq","ms"}：落後太多，丟掉太舊的音訊
 #       {"type":"device","device":"cpu","computeType":"int8"}：推論時 CUDA 出錯，已降級到 CPU（只會降一次）
@@ -48,6 +55,11 @@ SHORT_S = 1.0                               # 短段：不到這麼長的段試�
 MERGE_GAP_S = 1.0                           # 與下一段（真實）間隔不到這麼久才合併
 HOLD_MAX_S = 1.5                            # 下一段遲遲不來（音訊停了）時，短段最晚等這麼久就單獨送
 LANG_RE = re.compile(r'^[a-z]{2,3}$')       # 協定裡的 language（Whisper 的語言代碼）
+MAX_LANGUAGES = 3
+OVERRIDE_BELOW = 0.8                        # 偵測語言不在 languages 內、且機率低於這個值才重轉（真機 log 調整）
+REDETECT_MAX_FIRST_MS = 3000                # 第一次轉已經這麼慢就不重轉（避開 Node 端 15 秒單段時限）
+MIN_TAG_PROB = 0.15                         # 重轉的正面證據 1：清單語言在第一次偵測的 all_language_probs 至少這麼高
+LOGPROB_DELTA = 0.15                        # 重轉的正面證據 2：重轉的 avg_logprob（依 token 加權）不比第一次差超過這麼多
 CUDA_ERROR_RE = re.compile(r'cuda|cublas|cudnn|nvrtc|cufft|curand|gpu|out of memory', re.IGNORECASE)
 
 # os.add_dll_directory 的回傳物件要一直留著：物件被回收時目錄就從搜尋路徑移除
@@ -142,8 +154,20 @@ class Engine:
             condition_on_previous_text=False, no_speech_threshold=0.6,
         )
         # segments 是產生器：真正的推論（與 CUDA 錯誤）發生在這裡逐段取出時
-        text = ''.join(s.text for s in segments).strip()
-        return text, getattr(info, 'language', None), getattr(info, 'language_probability', None)
+        segs = list(segments)
+        text = ''.join(s.text for s in segs).strip()
+        n = sum(len(getattr(s, 'tokens', None) or ()) for s in segs)
+        lp = sum(getattr(s, 'avg_logprob', 0.0) * len(getattr(s, 'tokens', None) or ()) for s in segs) / n if n else None
+        return (text, getattr(info, 'language', None), getattr(info, 'language_probability', None),
+                getattr(info, 'all_language_probs', None), lp)
+
+    def supported(self):
+        """模型支援的語言代碼（集合）；拿不到回 None（不限制）。"""
+        try:
+            langs = self.model.supported_languages
+            return set(langs) if langs else None
+        except Exception:
+            return None
 
     def warmup(self):
         np = self.np
@@ -180,6 +204,67 @@ class Engine:
                 fatal('WHISPER_LOAD_FAILED', e2)
             emit({'type': 'device', 'device': self.device, 'computeType': self.compute})
             return self.run(audio, language)
+
+
+def parse_languages(value):
+    """協定的 languages → 合法、去重、最多 MAX_LANGUAGES 個的清單（不合法的項目略過）。"""
+    out = []
+    if isinstance(value, list):
+        for x in value:
+            if isinstance(x, str) and LANG_RE.match(x) and x not in out:
+                out.append(x)
+    return out[:MAX_LANGUAGES]
+
+
+def pick_redetect(lang, prob, probs, languages, supported):
+    """第一次自動偵測（lang、prob、all_language_probs）→ 要改用哪個清單內語言重轉；不重轉回 None。
+    偵測語言在清單內、或機率 ≥ OVERRIDE_BELOW（真的是別的語言）→ 不重轉；候選只取模型支援、且在 all_language_probs 裡
+    機率 ≥ MIN_TAG_PROB 的語言（正面證據；拿不到分數＝沒有證據，不重轉），取其中機率最高的。"""
+    if not languages or not lang or lang in languages:
+        return None
+    if isinstance(prob, (int, float)) and prob >= OVERRIDE_BELOW:
+        return None
+    cands = [x for x in languages if supported is None or x in supported]
+    if not cands:
+        return None
+    scores = {}
+    for item in probs or ():
+        try:
+            scores[str(item[0])] = float(item[1])
+        except Exception:
+            pass
+    cands = [x for x in cands if scores.get(x, 0.0) >= MIN_TAG_PROB]
+    if not cands:
+        return None
+    return max(cands, key=lambda x: scores[x])
+
+
+def _prob(v):
+    return round(float(v), 3) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def transcribe_segment(engine, audio, language, languages, clock=time.time):
+    """轉一段，回 result 訊息的文字與語言欄位（含 whisperMs）。有 languages、沒帶 language 時套用重轉規則：
+    只在 cuda 且第一次 < REDETECT_MAX_FIRST_MS；第一次是空字串不重轉（免得強制語言從雜訊生出句子）；
+    重轉丟例外、回空字串、或 avg_logprob 比第一次差超過 LOGPROB_DELTA → 用第一次的結果（這段不消失）。
+    第一次的例外照樣往外丟（＝這段轉失敗）。"""
+    t1 = clock()
+    text, lang, prob, probs, lp = engine.transcribe(audio, language)
+    first_ms = (clock() - t1) * 1000
+    out = {'text': text, 'language': lang, 'languageProbability': _prob(prob), 'hint': language,
+           'detectedLanguage': lang, 'detectedProbability': _prob(prob), 'redetected': False}
+    if language is None and languages and text and engine.device == 'cuda' and first_ms < REDETECT_MAX_FIRST_MS:
+        alt = pick_redetect(lang, prob, probs, languages, engine.supported())
+        if alt:
+            try:
+                text2, _, prob2, _, lp2 = engine.run(audio, alt)   # 不走降級：重轉出錯就用第一次的結果
+            except Exception as e:
+                warn('重轉失敗：' + type(e).__name__)
+                text2, lp2 = '', None
+            if text2 and lp is not None and lp2 is not None and lp2 >= lp - LOGPROB_DELTA:
+                out.update(text=text2, language=alt, languageProbability=_prob(prob2), hint=alt, redetected=True)
+    out['whisperMs'] = int((clock() - t1) * 1000)
+    return out
 
 
 class Segmenter:
@@ -356,24 +441,21 @@ def main():
     seg = Segmenter(np, get_speech_timestamps, vad_options)
     lagging = False
     cur_lang = None   # 這個會話最近一塊音訊帶的 language（None＝自動偵測）
+    cur_langs = []    # 這個會話最近一塊音訊帶的 languages（[]＝不限定）
 
-    def transcribe_pieces(session, pieces, language):
+    def transcribe_pieces(session, pieces, language, languages):
         for piece, piece_seq in pieces:
             if stale(session):
                 break
             emit({'type': 'transcribing', 'session': session, 'seq': piece_seq})
-            t1 = time.time()
             try:
-                text, lang, prob = engine.transcribe(piece, language)
+                r = transcribe_segment(engine, piece, language, languages)
             except Exception as e:
                 warn('轉文字失敗：' + type(e).__name__)
                 emit({'type': 'error', 'session': session, 'seq': piece_seq, 'code': 'WHISPER_TRANSCRIBE_ERROR'})
                 continue
-            emit({'type': 'result', 'session': session, 'seq': piece_seq, 'text': text, 'language': lang,
-                  'languageProbability': round(float(prob), 3) if isinstance(prob, (int, float)) else None,
-                  'hint': language,
-                  'audioMs': int(len(piece) * 1000 / SAMPLE_RATE), 'whisperMs': int((time.time() - t1) * 1000),
-                  'device': engine.device})
+            emit({'type': 'result', 'session': session, 'seq': piece_seq, **r,
+                  'audioMs': int(len(piece) * 1000 / SAMPLE_RATE), 'device': engine.device})
 
     while True:
         try:
@@ -381,7 +463,7 @@ def main():
         except queue.Empty:
             # 音訊停了：等待中的短段最晚 HOLD_MAX_S 秒後單獨送
             if seg.session is not None and not stale(seg.session):
-                transcribe_pieces(seg.session, seg.flush_stale(time.time()), cur_lang)
+                transcribe_pieces(seg.session, seg.flush_stale(time.time()), cur_lang, cur_langs)
             continue
         kind = msg.get('type')
         if kind in ('eof', 'shutdown'):
@@ -410,6 +492,7 @@ def main():
             lagging = False
         lang = msg.get('language')
         cur_lang = lang if isinstance(lang, str) and LANG_RE.match(lang) else None
+        cur_langs = parse_languages(msg.get('languages'))
         sent_at = msg.get('sentAt')
         if isinstance(sent_at, (int, float)) and time.time() * 1000 - sent_at > LAG_DROP_MS:
             # 落後丟舊：太舊的音訊直接丟，緩衝也清掉（接不起來了）
@@ -428,7 +511,7 @@ def main():
             seg.clear(session)
             pieces = []
         emit({'type': 'ack', 'session': session, 'seq': seq})
-        transcribe_pieces(session, pieces, cur_lang)
+        transcribe_pieces(session, pieces, cur_lang, cur_langs)
     sys.exit(0)
 
 
