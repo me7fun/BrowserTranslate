@@ -536,7 +536,7 @@ function translateSelectionPlamo(req, deps, { settings, timeoutMs, log }) {
         return done(hit, true, false, durationMs);
       }
       if (!deps.plamo) throw Object.assign(new Error('no plamo'), { code: 'PLAMO_MISSING' });
-      session = deps.plamo.begin({ caller: TASK, timeoutMs, urgent: true, glossary: plamoGlossaryOf(settings) }); // 與指紋同一份設定快照
+      session = deps.plamo.begin({ caller: TASK, timeoutMs, urgent: true, glossary: plamoGlossaryOf(settings), settings }); // 與指紋同一份設定快照（詞彙表與模型）
       started = true;
       if (cancelled) session.cancel();
       let r;

@@ -1454,6 +1454,15 @@
             <p class="imt-sec-desc" data-i18n="plamo.desc"></p>
           </div></div>
           <div class="imt-card">
+            <!-- 模型大小（plamo.size）：設定沒有 plamo（舊伺服器）就藏起來；缺檔的大小不列（目前選著的留著並標示找不到） -->
+            <div class="imt-row" id="row-m-plamo-size" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-m-plamo-size" data-i18n="plamo.sizeTitle"></div>
+                <div class="imt-row-desc" data-i18n="plamo.sizeDesc"></div>
+                <div class="imt-row-desc imt-row-warn" id="m-plamo-size-override" data-i18n="plamo.sizeOverride" hidden></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-m-plamo-size"></div>
+            </div>
             <div class="imt-row" id="row-m-plamo">
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-m-plamo" data-i18n="plamo.stateTitle"></div>
@@ -2151,7 +2160,13 @@
       "plamo.glErrLine": "第 {line} 行格式不對：要寫成「原文 = 譯文」，兩邊都要有字、各最多 {max} 字，也不能有「<|」。",
       "plamo.glErrMax": "詞彙表最多 {max} 條。",
       "plamo.title": "本機翻譯模型（PLaMo 3）",
-      "plamo.desc": "用這台電腦顯示卡跑的本機翻譯模型（PLaMo 3 Translate 2B）：每句不到 1 秒、不用 Claude 額度，但俚語、專有名詞比 Claude 差。上面任何一個功能選了「PLaMo 3（本機）」就會載入並一直留在顯示卡（約 2 GB）；全部改回 Claude 約 1 分鐘後自動釋放。",
+      "plamo.desc": "用這台電腦顯示卡跑的本機翻譯模型（PLaMo 3 Translate，預設 2B）：每句不到 1 秒、不用 Claude 額度，但俚語、專有名詞比 Claude 差。上面任何一個功能選了「PLaMo 3（本機）」就會載入並一直留在顯示卡（2B 約 2 GB、8B 約 5.4 GB）；全部改回 Claude 約 1 分鐘後自動釋放。",
+      "plamo.sizeTitle": "模型大小",
+      "plamo.sizeDesc": "2B（建議）：每句約 0.1 秒、顯示卡記憶體約 2 GB。8B（進階）：較慢（每句約 0.2 秒）、約 5.4 GB，和直播字幕的語音辨識同時開約需 10.5 GB；加了詞彙表時品質和 2B 差不多。已載入時切換會先釋放舊模型再載入新的。模型檔放在 %LOCALAPPDATA%\\imt-lite\\plamo\\models\\，找不到檔案的大小不能選。",
+      "plamo.size2b": "2B（建議）",
+      "plamo.size8b": "8B（進階：較慢、約 5.4 GB）",
+      "plamo.sizeMissing": "{size}（找不到模型檔）",
+      "plamo.sizeOverride": "已用設定檔（config.json）手動指定的模型檔，這裡的大小選項不生效；要改用這個選項，請把設定檔裡的路徑清空。",
       "plamo.stateTitle": "目前狀態",
       "plamo.stateDesc": "倒數釋放中可以按「立即釋放」；載入失敗或意外結束（自動重試 3 次後）可以按「重新載入」。",
       "plamo.loaded": "已載入",
@@ -2188,9 +2203,11 @@
       "field.live.engine": "直播字幕翻譯引擎",
       "field.live.releaseAfterSec": "語音辨識釋放顯示卡記憶體的秒數",
       "field.live.plamoGlossary": "本機模型詞彙表",
+      "field.plamo.size": "本機模型大小",
       "detail.live.engine": "必須是可用的選項",
       "detail.live.releaseAfterSec": "必須是 0 到 600 之間的整數",
       "detail.live.plamoGlossary": "最多 200 條",
+      "detail.plamo.size": "只能選 2B 或 8B",
       "detail.live.plamoGlossary[*]": "每條都要有原文與譯文",
       "detail.live.plamoGlossary[*].source": "原文要 1 到 40 字，不能有「<|」",
       "detail.live.plamoGlossary[*].target": "譯文要 1 到 40 字，不能有「<|」",
@@ -2805,7 +2822,13 @@
       "plamo.glErrLine": "Line {line} isn't valid: write it as \"original = translation\", with text on both sides, up to {max} characters each, and no \"<|\".",
       "plamo.glErrMax": "The glossary can have up to {max} lines.",
       "plamo.title": "Local translation model (PLaMo 3)",
-      "plamo.desc": "A translation model that runs on this computer's graphics card (PLaMo 3 Translate 2B): under a second per sentence and no Claude quota, but slang and proper names come out worse than with Claude. When any feature above is set to \"PLaMo 3 (local)\", it is loaded and stays in graphics memory (about 2 GB); about 1 minute after every feature is back on Claude, it is freed automatically.",
+      "plamo.desc": "A translation model that runs on this computer's graphics card (PLaMo 3 Translate, 2B by default): under a second per sentence and no Claude quota, but slang and proper names come out worse than with Claude. When any feature above is set to \"PLaMo 3 (local)\", it is loaded and stays in graphics memory (about 2 GB for 2B, about 5.4 GB for 8B); about 1 minute after every feature is back on Claude, it is freed automatically.",
+      "plamo.sizeTitle": "Model size",
+      "plamo.sizeDesc": "2B (recommended): about 0.1 seconds per sentence and about 2 GB of graphics memory. 8B (advanced): slower (about 0.2 seconds per sentence) and about 5.4 GB; together with live caption speech recognition it needs about 10.5 GB. With a glossary, its quality is close to 2B. Switching while it is loaded frees the old model before loading the new one. Model files go in %LOCALAPPDATA%\\imt-lite\\plamo\\models\\; a size whose file isn't found can't be selected.",
+      "plamo.size2b": "2B (recommended)",
+      "plamo.size8b": "8B (advanced: slower, about 5.4 GB)",
+      "plamo.sizeMissing": "{size} (model file not found)",
+      "plamo.sizeOverride": "The model file set by hand in the config file (config.json) is used, so this size option has no effect. To use this option, clear that path in the config file.",
       "plamo.stateTitle": "Current state",
       "plamo.stateDesc": "While counting down you can press \"Free now\"; if it failed to load or stopped unexpectedly (after 3 automatic retries) you can press \"Reload\".",
       "plamo.loaded": "Loaded",
@@ -2842,9 +2865,11 @@
       "field.live.engine": "Live captions translation engine",
       "field.live.releaseAfterSec": "Seconds before freeing speech recognition memory",
       "field.live.plamoGlossary": "Local model glossary",
+      "field.plamo.size": "Local model size",
       "detail.live.engine": "Must be one of the available options",
       "detail.live.releaseAfterSec": "Must be a whole number from 0 to 600",
       "detail.live.plamoGlossary": "Up to 200 lines",
+      "detail.plamo.size": "Must be 2B or 8B",
       "detail.live.plamoGlossary[*]": "Each line needs an original and a translation",
       "detail.live.plamoGlossary[*].source": "The original must be 1 to 40 characters, without \"<|\"",
       "detail.live.plamoGlossary[*].target": "The translation must be 1 to 40 characters, without \"<|\"",
@@ -3459,7 +3484,13 @@
       "plamo.glErrLine": "{line} 行目の形式が正しくありません。「原文 = 訳語」の形で両側に文字を入れ、それぞれ {max} 文字以内にしてください。「<|」は使えません。",
       "plamo.glErrMax": "用語集は最大 {max} 行です。",
       "plamo.title": "ローカル翻訳モデル（PLaMo 3）",
-      "plamo.desc": "このパソコンのグラフィックカードで動くローカル翻訳モデル（PLaMo 3 Translate 2B）です。1 文 1 秒未満で Claude の利用枠を使いませんが、スラングや固有名詞は Claude より劣ります。上のどれか 1 つでも「PLaMo 3（ローカル）」を選ぶと読み込まれ、グラフィックメモリに残ります（約 2 GB）。すべて Claude に戻すと約 1 分後に自動で解放します。",
+      "plamo.desc": "このパソコンのグラフィックカードで動くローカル翻訳モデル（PLaMo 3 Translate、標準は 2B）です。1 文 1 秒未満で Claude の利用枠を使いませんが、スラングや固有名詞は Claude より劣ります。上のどれか 1 つでも「PLaMo 3（ローカル）」を選ぶと読み込まれ、グラフィックメモリに残ります（2B は約 2 GB、8B は約 5.4 GB）。すべて Claude に戻すと約 1 分後に自動で解放します。",
+      "plamo.sizeTitle": "モデルサイズ",
+      "plamo.sizeDesc": "2B（おすすめ）：1 文約 0.1 秒、グラフィックメモリ約 2 GB。8B（上級）：遅め（1 文約 0.2 秒）で約 5.4 GB、ライブ字幕の音声認識と同時に使うと約 10.5 GB 必要です。用語集を使うと品質は 2B とあまり変わりません。読み込み済みのときに切り替えると、古いモデルを解放してから新しいモデルを読み込みます。モデルファイルは %LOCALAPPDATA%\\imt-lite\\plamo\\models\\ に置きます。ファイルが見つからないサイズは選べません。",
+      "plamo.size2b": "2B（おすすめ）",
+      "plamo.size8b": "8B（上級：遅め、約 5.4 GB）",
+      "plamo.sizeMissing": "{size}（モデルファイルが見つかりません）",
+      "plamo.sizeOverride": "設定ファイル（config.json）で手動指定したモデルファイルを使っているため、ここのサイズ選択は反映されません。この選択を使うには、設定ファイルのパスを空にしてください。",
       "plamo.stateTitle": "現在の状態",
       "plamo.stateDesc": "解放のカウントダウン中は「今すぐ解放」を押せます。読み込みに失敗したり予期せず終了したりしたとき（自動で 3 回再試行したあと）は「再読み込み」を押せます。",
       "plamo.loaded": "読み込み済み",
@@ -3496,9 +3527,11 @@
       "field.live.engine": "ライブ字幕の翻訳エンジン",
       "field.live.releaseAfterSec": "音声認識のグラフィックメモリを解放するまでの秒数",
       "field.live.plamoGlossary": "ローカルモデルの用語集",
+      "field.plamo.size": "ローカルモデルのサイズ",
       "detail.live.engine": "使用できる選択肢を指定してください",
       "detail.live.releaseAfterSec": "0～600 の整数を指定してください",
       "detail.live.plamoGlossary": "最大 200 行です",
+      "detail.plamo.size": "2B か 8B を選んでください",
       "detail.live.plamoGlossary[*]": "各行に原文と訳語が必要です",
       "detail.live.plamoGlossary[*].source": "原文は 1～40 文字で、「<|」は使えません",
       "detail.live.plamoGlossary[*].target": "訳語は 1～40 文字で、「<|」は使えません",
@@ -3818,6 +3851,7 @@
   var LIVE_GL_TERM_MAX = 40;
   var PLAMO_POLL_MS = 5000;   // 本機翻譯模型倒數或載入中時，重讀狀態的間隔
   var PLAMO_IDLE_POLL_MS = 15000; // 已載入或出錯（有功能選 PLaMo）時，模型分頁開著的重讀間隔（之後崩潰、重啟用完也看得到）
+  var PLAMO_STOPPED_POLL_MS = 30000; // 未載入（stopped）時，模型分頁開著的重讀間隔（之後才放進去的模型檔，大小選項與「找不到模型」會跟著更新）
   var WHISPER_POLL_MS = 5000;   // 語音辨識載入中或倒數中時，直播分頁開著的重讀間隔
   var WHISPER_IDLE_POLL_MS = 15000; // 語音辨識已載入時，直播分頁開著的重讀間隔（會話結束後開始倒數也看得到）
   var WHISPER_STOPPED_POLL_MS = 30000; // 未載入、出錯或第一次就讀不到時，直播分頁開著的重讀間隔（之後開了字幕也看得到）
@@ -4599,6 +4633,13 @@
     $('slot-m-' + task).appendChild(dd.el);
     modelDropdowns[task] = dd;
   });
+  // 本機 PLaMo 的模型大小（plamo.size；清單＝config.js 的 PLAMO_SIZES）：在「模型」分頁的 PLaMo 區塊，跟著模型選單一起重畫（renderModelOptions）
+  var PLAMO_SIZES = ['2b', '8b'];
+  var ddPlamoSize = createDropdown({
+    labelId: 'lbl-m-plamo-size',
+    onChange: function (v) { save('m-plamo', { plamo: { size: v } }); }
+  });
+  $('slot-m-plamo-size').appendChild(ddPlamoSize.el);
   // 本機 PLaMo 3（plans/imt-lite-plamo-all.md）：meta.plamoTasks 列出的用途（網頁、反白、輸入框、影片字幕）可以把 models.<用途> 設成 'plamo'；
   // 直播字幕的引擎另放在 live.engine（models.live 仍是 Claude 的模型）：「模型」分頁的直播下拉選 PLaMo＝live.engine 'plamo'，
   // 選 Claude 模型＝models.live＋live.engine 'claude'（舊伺服器沒有 live.engine 就不列 PLaMo）。寫作、圖片永遠只有 Claude。
@@ -4648,6 +4689,30 @@
       if (state.settings) modelDropdowns[task].setValue(cur);
     });
     $('m-plamo-note').hidden = !plamoTaskList(meta).length;
+    renderPlamoSize();
+  }
+  // 模型大小的選項：缺檔（/api/status 的 plamo.sizes 是 false）的不列；目前選著的留著並標示找不到（看得到、也能改回）。讀不到 sizes → 都列（不擋）
+  function plamoSizeOptions(current, sizes) {
+    return PLAMO_SIZES.filter(function (v) { return !sizes || sizes[v] !== false || v === current; }).map(function (v) {
+      if (sizes && sizes[v] === false) return { value: v, label: t(tk('plamo.sizeMissing'), { size: v.toUpperCase() }) };
+      return { value: v, label: t(v === '8b' ? tk('plamo.size8b') : tk('plamo.size2b')) };
+    });
+  }
+  // 設定沒有 plamo.size（舊伺服器）→ 整列藏起來
+  function renderPlamoSize() {
+    var s = state.settings || {};
+    var P = s.plamo && typeof s.plamo === 'object' ? s.plamo : null;
+    var has = !!P && typeof P.size === 'string';
+    $('row-m-plamo-size').hidden = !has;
+    if (!has) return;
+    var st = state.plamoStatus;
+    var sizes = st && st.sizes && typeof st.sizes === 'object' ? st.sizes : null;
+    ddPlamoSize.setOptions(plamoSizeOptions(P.size, sizes));
+    ddPlamoSize.setValue(P.size);
+    // config.json 手動指定了模型檔（/api/status 的 plamo.overrideActive）：大小選項不生效 → 變灰並說明
+    var override = !!st && st.overrideActive === true;
+    ddPlamoSize.setDisabled(override);
+    $('m-plamo-size-override').hidden = !override;
   }
   // 思考開關：該功能選了 PLaMo 時灰掉並顯示說明（伺服器也忽略）
   function markThinkingNA(swId, noteId, isPlamo) {
@@ -5287,12 +5352,13 @@
     $('m-plamo-release').disabled = state.plamoReleaseBusy === true || !plamoCanRelease(p); // 釋放請求進行中一律灰
     $('m-plamo-reload').hidden = p.state !== 'error';
     $('m-plamo-missing').hidden = plamoFound() !== false;
-    // 模型分頁可見時輪詢：倒數或載入中 5 秒；已載入或出錯且有功能選 PLaMo 15 秒；分頁不可見就停（重新可見時見下方的 visibilitychange）
+    // 模型分頁可見時輪詢：倒數或載入中 5 秒；已載入或出錯且有功能選 PLaMo 15 秒；未載入 30 秒（新放進去的模型檔看得到）；分頁不可見就停（重新可見時見下方的 visibilitychange）
     if (state.page !== 'models' || document.hidden) return;
     var busy = p.state === 'releasing' || p.state === 'loading' || p.state === 'stopping';
     var watch = (p.state === 'loaded' || p.state === 'error') && Array.isArray(p.features) && p.features.length > 0;
-    if (busy || watch) {
-      plamoPollTimer = setTimeout(function () { plamoPollTimer = null; if (state.page === 'models') refreshLiveStatus(); }, busy ? PLAMO_POLL_MS : PLAMO_IDLE_POLL_MS);
+    var idle = p.state === 'stopped';
+    if (busy || watch || idle) {
+      plamoPollTimer = setTimeout(function () { plamoPollTimer = null; if (state.page === 'models') refreshLiveStatus(); }, busy ? PLAMO_POLL_MS : watch ? PLAMO_IDLE_POLL_MS : PLAMO_STOPPED_POLL_MS);
     }
   }
   document.addEventListener('visibilitychange', function () {

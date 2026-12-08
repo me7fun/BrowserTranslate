@@ -2281,7 +2281,7 @@ test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒
 
 // 用設定頁真的 renderOptions() 與 MODEL_LABELS 畫模型下拉，回傳每個下拉拿到的選項
 // 模型下拉的選項與值（renderModelOptions）用到的函式
-const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl'];
+const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl', 'renderPlamoSize', 'plamoSizeOptions'];
 function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null } = {}) {
   const head = '  function renderOptions() {';
   const a = mainCode.indexOf(head);
@@ -2291,11 +2291,12 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   const fake = () => ({ got: null, value: null, setOptions(o) { this.got = o; }, setValue(v) { this.value = v; } });
   const tasks = Object.keys(config.defaultConfig().models);
   const modelDropdowns = Object.fromEntries(tasks.map((k) => [k, fake()]));
-  const nodes = { 'm-plamo-note': { hidden: true } };
+  const nodes = { 'm-plamo-note': { hidden: true }, 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true } };
   const env = {
     state: { meta, settings, plamoStatus, liveStatus }, uiLang: 'zh-TW', UI_LANGS: LANGS,
     TARGET_LANG_FALLBACK: ['zh-TW'], MODEL_LABELS: run({ vars: ['MODEL_LABELS'] }, 'MODEL_LABELS'), THEME_OPTIONS: [], ORDER_OPTIONS: [],
     ddTarget: fake(), ddUiLang: fake(), ddTheme: fake(), ddOrder: fake(), modelDropdowns,
+    PLAMO_SIZES: run({ vars: ['PLAMO_SIZES'] }, 'PLAMO_SIZES'), ddPlamoSize: { ...fake(), setDisabled() {} }, // 模型大小下拉（renderModelOptions 一起重畫；行為見 plamo-size.test.js）
     codeLabel: (p, v) => p + v, t: (k) => `<${k}>`, tk: tkId, $: (id) => nodes[id],
   };
   const names = Object.keys(env);
@@ -3420,7 +3421,7 @@ test('模型分頁的本機翻譯模型區塊：狀態文字三語（已載入�
       setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {},
       plamoPollTimer: null,
     };
-    run({ fns: ['liveAvailable', 'lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo'], vars: ['PLAMO_POLL_MS', 'PLAMO_IDLE_POLL_MS'], env }, 'renderModelsPlamo()');
+    run({ fns: ['liveAvailable', 'lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo'], vars: ['PLAMO_POLL_MS', 'PLAMO_IDLE_POLL_MS', 'PLAMO_STOPPED_POLL_MS'], env }, 'renderModelsPlamo()');
     return {
       hidden: nodes['sec-m-plamo'].hidden, glHidden: nodes['sec-m-plamo-gl'].hidden, gl: nodes['m-plamo-gl-text'].value,
       text: nodes['m-plamo-state'].textContent, disabled: nodes['m-plamo-release'].disabled,
@@ -3441,7 +3442,7 @@ test('模型分頁的本機翻譯模型區塊：狀態文字三語（已載入�
   r = scenario({ ...base, state: 'releasing', releaseInMs: 0, inUse: true });
   assert.deepEqual([r.text, r.disabled], ['plamo.releasingWait', true], '還有請求在用：灰掉');
   r = scenario({ ...base, state: 'stopped' });
-  assert.deepEqual([r.text, r.disabled, r.timers], ['plamo.stopped', true, []]);
+  assert.deepEqual([r.text, r.disabled, r.timers], ['plamo.stopped', true, [30000]], '未載入：30 秒重讀可用性（Codex#4）');
   r = scenario({ ...base, state: 'loading', features: ['live'] });
   assert.deepEqual([r.text, r.disabled, r.timers], ['plamo.loading', true, [5000]]);
   r = scenario({ ...base, state: 'error', errorCode: 'PLAMO_CRASHED', features: ['live'] });
@@ -3534,7 +3535,7 @@ test('Codex#4 模型分頁可見且有功能選 PLaMo 時持續輪詢：loaded�
       formatApiError: (e) => e.code, refreshLiveStatus: () => {},
       setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, plamoPollTimer: null,
     };
-    run({ fns: ['liveAvailable', 'lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo'], vars: ['PLAMO_POLL_MS', 'PLAMO_IDLE_POLL_MS'], env }, 'renderModelsPlamo()');
+    run({ fns: ['liveAvailable', 'lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo'], vars: ['PLAMO_POLL_MS', 'PLAMO_IDLE_POLL_MS', 'PLAMO_STOPPED_POLL_MS'], env }, 'renderModelsPlamo()');
     return timers;
   }
   const base = { releaseInMs: null, inUse: false, errorCode: null, serverFound: true, modelFound: true };
@@ -3543,7 +3544,7 @@ test('Codex#4 模型分頁可見且有功能選 PLaMo 時持續輪詢：loaded�
   assert.deepEqual(timersFor({ ...base, state: 'loading', features: ['webpage'] }), [5000]);
   assert.deepEqual(timersFor({ ...base, state: 'releasing', releaseInMs: 30000, features: [] }), [5000]);
   assert.deepEqual(timersFor({ ...base, state: 'loaded', features: [] }), [], '沒有功能選 PLaMo（例如倒數剛結束的瞬間）不輪詢');
-  assert.deepEqual(timersFor({ ...base, state: 'stopped', features: [] }), []);
+  assert.deepEqual(timersFor({ ...base, state: 'stopped', features: [] }), [30000], '未載入：30 秒重讀可用性（Codex#4）');
   assert.deepEqual(timersFor({ ...base, state: 'loaded', features: ['webpage'] }, { page: 'live' }), [], '不在模型分頁');
   assert.deepEqual(timersFor({ ...base, state: 'loading', features: ['webpage'] }, { hidden: true }), [], '分頁不可見就停');
   assert.equal(run({ vars: ['PLAMO_IDLE_POLL_MS'] }, 'PLAMO_IDLE_POLL_MS'), 15000);
@@ -3567,7 +3568,7 @@ test('Codex 驗收#1 模型分頁輪詢時 /api/status 讀不到：保留上次�
     setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, plamoPollTimer: null,
   };
   const fns = ['liveAvailable', 'lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo'];
-  const src = [extractVar('PLAMO_POLL_MS'), extractVar('PLAMO_IDLE_POLL_MS'), ...fns.map(extractFn), liveRefreshSrc()].join('\n');
+  const src = [extractVar('PLAMO_POLL_MS'), extractVar('PLAMO_IDLE_POLL_MS'), extractVar('PLAMO_STOPPED_POLL_MS'), ...fns.map(extractFn), liveRefreshSrc()].join('\n');
   const names = Object.keys(env);
   const f = new Function(...names, `${src}\nreturn { refreshLiveStatus };`)(...names.map((k) => env[k]));
   await f.refreshLiveStatus();
@@ -3606,7 +3607,7 @@ test('Codex#1 模型（或直播）分頁開著時存設定成功後重讀一次
       setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, plamoPollTimer: null,
     };
     const fns = ['liveAvailable', 'lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo', 'save', 'plamoPage'];
-    const src = [extractVar('PLAMO_POLL_MS'), extractVar('PLAMO_IDLE_POLL_MS'), ...fns.map(extractFn), liveRefreshSrc()].join('\n');
+    const src = [extractVar('PLAMO_POLL_MS'), extractVar('PLAMO_IDLE_POLL_MS'), extractVar('PLAMO_STOPPED_POLL_MS'), ...fns.map(extractFn), liveRefreshSrc()].join('\n');
     const names = Object.keys(env);
     const f = new Function(...names, `${src}\nreturn { save };`)(...names.map((k) => env[k]));
     f.save('models', { models: { webpage: after.features.length ? 'plamo' : 'haiku' } });
@@ -3860,7 +3861,7 @@ test('Codex#2 立即釋放的競態：釋放前送出、釋放後才回來的狀
     setTimeout: () => 0, clearTimeout: () => {}, whisperPollTimer: null, plamoPollTimer: null,
   };
   const plamoFns = ['lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo'];
-  const src = [...WHISPER_VARS.map(extractVar), extractVar('PLAMO_POLL_MS'), extractVar('PLAMO_IDLE_POLL_MS'), ...WHISPER_FNS.map(extractFn), ...plamoFns.map(extractFn),
+  const src = [...WHISPER_VARS.map(extractVar), extractVar('PLAMO_POLL_MS'), extractVar('PLAMO_IDLE_POLL_MS'), extractVar('PLAMO_STOPPED_POLL_MS'), ...WHISPER_FNS.map(extractFn), ...plamoFns.map(extractFn),
     liveRefreshSrc(), extractAsyncFn('releaseWhisperNow'), extractAsyncFn('releasePlamoNow')].join('\n');
   const names = Object.keys(env);
   const f = new Function(...names, `${src}\nreturn { refreshLiveStatus, releaseWhisperNow, releasePlamoNow, renderLiveWhisper, renderModelsPlamo };`)(...names.map((k) => env[k]));

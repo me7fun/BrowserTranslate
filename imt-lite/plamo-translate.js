@@ -9,7 +9,9 @@
 //   每段的輸出上限依長度調整（nPredictFor）；仍被截斷就丟 PLAMO_TRUNCATED（明確失敗，不靜默截斷）。回 { dst, ms, retried }。
 // - 詞彙表：只套使用者詞彙表（live.plamoGlossary，所有功能共用）；內建的直播用語（boss→頭目 等）只給直播字幕，
 //   套到一般文字會翻錯（真機：「My boss said…」→「我的頭目說…」）。extraGlossary（影片字幕的人名對照表）排在最前面。
-//   glossaryFingerprint(cfg)：使用者詞彙表的指紋，PLaMo 的快取輸入加上它（詞彙表改了不命中舊譯文）。
+//   glossaryFingerprint(cfg)：使用者詞彙表（與非預設模型檔）的指紋，PLaMo 的快取輸入加上它（詞彙表或模型大小改了不命中舊譯文）。
+// - 模型釘住：begin({ settings }) 用算指紋的同一份設定快照決定這個請求的模型（沒給就用 begin 當下的設定），lane 只在載入那個模型的
+//   行程上推論；請求途中改了模型大小 → PLAMO_NOT_READY（整個請求失敗、不寫快取），不會把 8B 的譯文寫進 2B 的鍵。
 // - 語氣詞過濾、同語略過只在直播路徑（live-plamo.js 的 translate），這裡不做。
 // - 對外錯誤：PLAMO_PUBLIC（代碼 → [HTTP 狀態, 固定訊息]）；各功能把它併進自己的 PUBLIC_ERRORS。PLAMO_TIMEOUT（單次逾時、已重試）
 //   對外換成 TIMEOUT；QUEUE_FULL、TIMEOUT（整個請求的期限）沿用既有代碼，腳本原本就會處理。
@@ -17,7 +19,7 @@
 
 const crypto = require('node:crypto');
 
-const { PLAMO_TARGETS, PRIORITY, matchGlossary } = require('./live-plamo');
+const { PLAMO_TARGETS, PRIORITY, matchGlossary, plamoModelTag } = require('./live-plamo');
 
 const PLAMO_MODEL = 'plamo';
 
@@ -81,11 +83,13 @@ const isFatal = (err) => FATAL_CODES.has(err && err.code);
 // 設定裡的使用者詞彙表（各功能用請求開始時的設定快照取，再傳給 begin({ glossary })）
 const plamoGlossaryOf = (cfg) => (cfg && cfg.live && Array.isArray(cfg.live.plamoGlossary) ? cfg.live.plamoGlossary : []);
 
-// 詞彙表指紋（16 位十六進位）：這些功能只套使用者詞彙表（內建的直播用語只給直播字幕，見 translate()），所以只算使用者詞彙表
+// 詞彙表＋模型指紋（16 位十六進位）：這些功能只套使用者詞彙表（內建的直播用語只給直播字幕，見 translate()），所以只算使用者詞彙表；
+// 模型不是預設 2B 檔（plamo.size＝8b 或手動覆寫成別的檔）時再加上模型檔名——同一句 2B 與 8B 的譯文不互相命中，2B 的舊快取鍵不變
 function glossaryFingerprint(cfg) {
-  const user = plamoGlossaryOf(cfg);
+  const user = plamoGlossaryOf(cfg).map((g) => [g.source, g.target]);
+  const model = plamoModelTag(cfg);
   const h = crypto.createHash('sha256');
-  h.update(JSON.stringify({ user: user.map((g) => [g.source, g.target]) }));
+  h.update(JSON.stringify(model ? { user, model } : { user }));
   return h.digest('hex').slice(0, 16);
 }
 
@@ -174,18 +178,24 @@ function createPlamoTranslator({ manager, host, getConfig, log, isShuttingDown =
 
   // glossary：這個請求用的使用者詞彙表快照（呼叫端用算快取指紋的同一份設定取；沒給就在這裡取一次）。
   // 整個請求都用這一份，中途改詞彙表不影響（指紋與推論一致，一批不會混兩版）
-  function begin({ caller, timeoutMs, urgent = false, glossary }) {
+  // settings：算快取指紋用的設定快照（決定這個請求要哪個模型）；沒給就用這裡取的設定
+  function begin({ caller, timeoutMs, urgent = false, glossary, settings }) {
     if (isShuttingDown()) throw new PlamoRouteError('SHUTTING_DOWN');
-    const cfg0 = getConfig();
+    const cfg0 = settings && typeof settings === 'object' ? settings : getConfig();
     const userGlossary = (Array.isArray(glossary) ? glossary
       : (cfg0 && cfg0.live && Array.isArray(cfg0.live.plamoGlossary) ? cfg0.live.plamoGlossary : [])).slice();
+    let model = null;
+    try {
+      const a = typeof manager.availability === 'function' ? manager.availability(cfg0) : null;
+      model = a && typeof a.modelPath === 'string' && a.modelPath ? a.modelPath : null;
+    } catch { model = null; }
     const ctl = new AbortController();
     const deadline = Date.now() + Math.max(1, timeoutMs);
     const timer = setTimeout(() => ctl.abort('TIMEOUT'), Math.max(1, timeoutMs));
     if (timer.unref) timer.unref();
     let lane;
     try {
-      lane = manager.openLane({ caller, priority: PRIORITY[caller], urgent, signal: ctl.signal, deadline });
+      lane = manager.openLane({ caller, priority: PRIORITY[caller], urgent, signal: ctl.signal, deadline, model });
     } catch (e) {
       clearTimeout(timer);
       throw new PlamoRouteError(e && e.code ? e.code : 'INTERNAL_ERROR', e);
@@ -213,7 +223,11 @@ function createPlamoTranslator({ manager, host, getConfig, log, isShuttingDown =
         try {
           r = await lane.infer({ text: piece.text, lang, history: hist, glossary, nPredict: nPredictFor(piece.text.length, L.maxNPredict), attemptTimeoutMs });
         } catch (e) {
-          throw new PlamoRouteError(e && e.code ? e.code : 'PLAMO_HTTP_ERROR', e);
+          // 推論中被切換模型大小停掉（PLAMO_SWITCHING）、或其他不是這個請求自己取消的中止 → 回可重試的 PLAMO_NOT_READY；
+          // CANCELLED 在各功能代表「用戶端斷線、不回應」，照原樣丟出去用戶端會一直等不到回應
+          const c = e && e.code;
+          const code = c === 'PLAMO_SWITCHING' || (c === 'CANCELLED' && !ctl.signal.aborted) ? 'PLAMO_NOT_READY' : (c || 'PLAMO_HTTP_ERROR');
+          throw new PlamoRouteError(code, e);
         }
         ms += r.ms;
         retried = retried || r.retried;

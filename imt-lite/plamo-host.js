@@ -8,6 +8,8 @@
 // - sync(reason)：伺服器啟動時、每次設定存檔後呼叫（每次都重新檢查執行檔與模型：管理器在 stopped／error 時 ensureStarted 會先查檔）。
 //   集合非空 → 取消倒數、重設崩潰重啟次數、確保已載入（ensureStarted userInitiated：崩潰／載入失敗後的重試點，管理器在 ready／loading
 //   時不會重開）；集合變空 → 倒數 releaseMs（PLAMO_SWITCH_RELEASE_MS＝60 秒），倒數期間又非空就取消（不重載），到期才停掉 llama-server。
+//   改了模型大小（plamo.size）：集合非空且行程（載入中或已就緒）載入的不是設定要的模型 → 先停舊行程，舊行程確認結束後才以新模型
+//   載入（不重疊佔顯示卡記憶體）；集合是空的（沒在用、倒數中）就不動，之後又有功能選 PLaMo 時才以新模型載入。
 // - hold(name)／release(name)：功能「正在用」的計數（快速模式的直播字幕會話、每一筆 PLaMo 翻譯請求）。倒數到期時還有人在用 → 先不停，
 //   最後一個 release 時若集合仍是空的才停。hold／release 本身不載入也不停。
 // - touch()：請求用完後呼叫：集合是空的、行程還在、又沒在倒數 → 開始倒數（例如功能關掉後還有一筆舊請求把行程叫起來）。
@@ -99,6 +101,14 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
     if (timer.unref) timer.unref();
   }
 
+  // 設定要的模型路徑（plamo.size 或手動覆寫；管理器的 availability 算）；算不出 → null（不判斷切換）
+  function desiredModel() {
+    try {
+      const a = typeof plamo.availability === 'function' ? plamo.availability(getConfig()) : null;
+      return a && typeof a.modelPath === 'string' && a.modelPath ? a.modelPath : null;
+    } catch { return null; }
+  }
+
   function sync(reason = 'settings') {
     if (closed) return;
     const w = wantedNow();
@@ -107,6 +117,14 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
       if (timer) { clearTimeout(timer); timer = null; info('event=plamo-release-cancel'); }
       crashRestarts = 0;
       clearRestart();
+      // 常駐中（載入中或已就緒）的行程不是設定要的模型（改了模型大小）→ 先停；下面的 ensureStarted 會等舊行程確認結束
+      // 才以新模型啟動（管理器的 pendingStart，不讓兩個模型同時佔顯示卡記憶體）。沒有行程就不必停，啟動時本來就讀新設定
+      const running = typeof plamo.modelPath === 'function' ? plamo.modelPath() : null;
+      const desired = running ? desiredModel() : null;
+      if (running && desired && running !== desired) {
+        info(`event=plamo-model-switch reason=${reason} features=${[...w].join(',')}`);
+        plamo.stop('model-switch');
+      }
       const st = plamo.getStatus().state;
       if (st === 'stopped' || st === 'error') info(`event=plamo-load reason=${reason} features=${[...w].join(',')}`);
       plamo.ensureStarted({ userInitiated: true });

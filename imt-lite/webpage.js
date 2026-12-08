@@ -503,7 +503,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
       if (missTexts.length) {
         if (!deps.plamo) throw Object.assign(new Error('no plamo'), { code: 'PLAMO_MISSING' });
         // 詞彙表用算指紋的同一份設定快照（中途改詞彙表不會用新詞彙表翻、卻寫在舊指紋下）
-        session = deps.plamo.begin({ caller: TASK, timeoutMs: settings.timeouts.webpage * 1000, urgent: promoted, glossary: plamoGlossaryOf(settings) });
+        session = deps.plamo.begin({ caller: TASK, timeoutMs: settings.timeouts.webpage * 1000, urgent: promoted, glossary: plamoGlossaryOf(settings), settings }); // 模型也釘在算指紋的同一份設定
         if (cancelled) session.cancel();
         // 每段翻好就寫快取，但不等寫完才送下一段（段與段之間不夾 I/O，排程才會讓這一批接著做完；整批逾時時已翻好的段也留在快取）
         const writes = [];
