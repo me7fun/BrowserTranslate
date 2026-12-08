@@ -2679,8 +2679,21 @@ test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* �
     assert.ok(KEYS.includes(`detail.${p}`), `缺 detail.${p}`);
   }
   assert.ok(KEYS.includes('field.image'));
-  for (const code of ['FEATURE_DISABLED', 'IMAGE_URL_BLOCKED', 'IMAGE_TOO_LARGE', 'IMAGE_UNSUPPORTED', 'IMAGE_FETCH_FAILED', 'IMAGE_FETCH_TIMEOUT']) {
+  for (const code of ['FEATURE_DISABLED', 'IMAGE_URL_BLOCKED', 'IMAGE_TOO_LARGE', 'IMAGE_UNSUPPORTED', 'IMAGE_FETCH_FAILED', 'IMAGE_FETCH_TIMEOUT',
+    'IMAGE_RENDER_UNAVAILABLE', 'IMAGE_RENDER_FAILED']) {
     assert.ok(KEYS.includes(`err.${code}`), code);
+    for (const lang of LANGS) assert.ok(typeof I18N[lang][`err.${code}`] === 'string' && I18N[lang][`err.${code}`].trim(), `${lang} 缺 err.${code}`);
+  }
+  // 沒有 Python 環境時：錯誤說明與分頁說明都寫清楚要什麼、在哪裡（之後在別台電腦遇到時知道原因）
+  for (const lang of LANGS) {
+    for (const k of ['err.IMAGE_RENDER_UNAVAILABLE', 'img.desc']) {
+      for (const s of ['Python', '%LOCALAPPDATA%\\imt-lite\\whisper-venv', 'opencv', 'pillow']) assert.ok(I18N[lang][k].includes(s), `${lang} ${k} 缺 ${s}`);
+    }
+  }
+  // 說明改成「伺服器產生譯圖、換上去」（不再是半透明框疊在原文上）
+  for (const [lang, re] of [['zh-TW', /一樣大的譯圖換上去/], ['en', /swaps in a translated copy of the same size/], ['ja', /同じ大きさの翻訳画像に差し替えます/]]) {
+    assert.match(I18N[lang]['img.desc'], re, lang);
+    assert.doesNotMatch(I18N[lang]['img.desc'], /半透明|semi-transparent/, lang);
   }
   const env = { I18N, uiLang: 'zh-TW', hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
   const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');

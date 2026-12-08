@@ -13,6 +13,19 @@ const { createServer } = require('../server');
 const { defaultConfig, deepMerge, ISOLATION_FLAGS } = { ...require('../config'), ...require('../claude') };
 const { ImageError } = require('../image-fetch');
 const { imageStats } = require('../image');
+const imageRender = require('../image-render');
+
+// 譯圖產生器替身（這個測試檔的行程內換掉預設 renderer；不啟動 Python）
+const RENDERED_B64 = Buffer.from('QZRENDERED-http').toString('base64');
+const renderState = { available: true, error: null, calls: 0 };
+imageRender.setRendererForTests({
+  available: () => renderState.available,
+  render: async (opts) => {
+    renderState.calls += 1;
+    if (renderState.error) throw renderState.error;
+    return { mediaType: 'image/png', base64: RENDERED_B64, stats: { blocks: opts.blocks.length } };
+  },
+});
 
 const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
 const SAMPLE = fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.png'));
@@ -142,7 +155,7 @@ test('安全：沒通行碼／錯通行碼 401、Host 不對 403、非 JSON 415�
   assert.equal(s.launches().length, 0);
 });
 
-test('ticketMode=false（預設）時圖片端點照常可用（字幕的交件是 404）；未命中 → 202 號碼牌 → 取件拿到 { width, height, blocks }；claude 參數與輸入正確', async (t) => {
+test('ticketMode=false（預設）時圖片端點照常可用（字幕的交件是 404）；未命中 → 202 號碼牌 → 取件拿到 { width, height, blocks, rendered }；claude 參數與輸入正確', async (t) => {
   const url = imgUrl('miss');
   const fetcher = fakeFetcher({ [url]: 'hang' });
   const s = await startServer(t, { fetcher });
@@ -156,7 +169,7 @@ test('ticketMode=false（預設）時圖片端點照常可用（字幕的交件�
   const res = await s.pollUntilDone(r.json.ticket);
   assert.equal(res.status, 'done');
   assert.equal(res.cached, false);
-  assert.deepEqual(res.result, { width: 1200, height: 800, blocks: BLOCKS });
+  assert.deepEqual(res.result, { width: 1200, height: 800, blocks: BLOCKS, rendered: { mediaType: 'image/png', base64: RENDERED_B64 } });
   assert.deepEqual(Object.keys(res).sort(), ['cached', 'result', 'status', 'ticket']);
   assert.equal(s.fetcher.calls.length, 1);
   assert.equal(s.fetcher.calls[0].url, url);
@@ -282,6 +295,28 @@ test('claude 失敗時錯誤不帶內容（leak-stderr：原文寫在 stderr）�
   assert.ok(!JSON.stringify(res).includes('QZSRC'));
 });
 
+test('譯圖：伺服器沒有譯圖元件 → 503 IMAGE_RENDER_UNAVAILABLE（不啟動 claude）；render 失敗 → 502 IMAGE_RENDER_FAILED；固定代碼與訊息', async (t) => {
+  const s = await startServer(t, { submitGraceMs: 3000 });
+  renderState.available = false;
+  try {
+    const r = await s.submit(req(imgUrl('norender')));
+    assert.equal(r.status, 503, r.text);
+    assert.deepEqual(r.json, { error: { code: 'IMAGE_RENDER_UNAVAILABLE', message: '無法產生譯圖：需要本機 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 opencv 與 pillow）' } });
+    assert.equal(s.launches().filter((l) => l.task === 'image').length, 0);
+  } finally {
+    renderState.available = true;
+  }
+  renderState.error = imageRender.renderError('IMAGE_RENDER_FAILED', 'timeout');
+  try {
+    const r = await s.submit(req(imgUrl('renderfail')));
+    const res = r.status === 202 ? await s.pollUntilDone(r.json.ticket) : { httpStatus: r.status, error: r.json.error };
+    assert.equal(res.httpStatus, 502);
+    assert.deepEqual(res.error, { code: 'IMAGE_RENDER_FAILED', message: '產生譯圖失敗' });
+  } finally {
+    renderState.error = null;
+  }
+});
+
 test('關機：有下載卡住的圖片時 close() 照常收尾，下載被中止', async (t) => {
   const url = imgUrl('shutdown');
   const fetcher = fakeFetcher({ [url]: 'hang' });
@@ -299,7 +334,7 @@ test('關機：有下載卡住的圖片時 close() 照常收尾，下載被中�
 test('收尾：log 不含完整網址、路徑、查詢字串、網頁路徑、原文／譯文、通行碼', () => {
   for (const logs of allLogs) {
     const all = logs.join('\n');
-    for (const m of ['QZPATH', 'QZQUERY', 'QZPAGEPATH', 'QZPAGEQUERY', 'QZSRC', 'QZDST', 'QZTOKEN', 'https://img', 'page.example']) {
+    for (const m of ['QZPATH', 'QZQUERY', 'QZPAGEPATH', 'QZPAGEQUERY', 'QZSRC', 'QZDST', 'QZTOKEN', 'https://img', 'page.example', RENDERED_B64.slice(0, 12)]) {
       assert.ok(!all.includes(m), `log 含 ${m}：\n${all}`);
     }
     for (const tok of allTokens) assert.ok(!all.includes(tok));

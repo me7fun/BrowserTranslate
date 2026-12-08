@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.10.1
+// @version      0.10.2
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.10.1';
+const VERSION = '0.10.2';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -1769,6 +1769,10 @@ const MESSAGES = Object.freeze({
     imgFormat: '不支援這張圖的格式',
     imgNoText: '這張圖沒有需要翻譯的文字',
     imgOff: '圖片翻譯已在設定裡關閉',
+    imgWorking: '翻譯中…',
+    imgBlocked: '這個網站不允許顯示譯圖',
+    imgRenderOff: '無法產生譯圖：伺服器那台電腦需要 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 opencv 與 pillow）',
+    imgRenderFail: '產生譯圖失敗',
   }),
   en: Object.freeze({
     needSubtitles: 'Turn on subtitles in the player',
@@ -1892,6 +1896,10 @@ const MESSAGES = Object.freeze({
     imgFormat: "This image's format isn't supported",
     imgNoText: 'No text to translate in this image',
     imgOff: 'Image translation is turned off in settings',
+    imgWorking: 'Translating…',
+    imgBlocked: "This site doesn't allow showing the translated image",
+    imgRenderOff: "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with opencv and pillow)",
+    imgRenderFail: "Couldn't make the translated image",
   }),
   ja: Object.freeze({
     needSubtitles: 'プレーヤーの字幕をオンにしてください',
@@ -2015,6 +2023,10 @@ const MESSAGES = Object.freeze({
     imgFormat: 'この画像の形式には対応していません',
     imgNoText: 'この画像には翻訳する文字がありません',
     imgOff: '画像翻訳は設定でオフになっています',
+    imgWorking: '翻訳中…',
+    imgBlocked: 'このサイトでは翻訳した画像を表示できません',
+    imgRenderOff: '翻訳画像を作れません：サーバーのパソコンに Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、opencv と pillow 入り）が必要です',
+    imgRenderFail: '翻訳画像を作れませんでした',
   }),
 });
 
@@ -3484,7 +3496,10 @@ function sameImageFile(bg, url) {
   return typeof bg === 'string' && name.length >= 4 && bg.indexOf(name) !== -1;
 }
 
-// 伺服器的 result → { width, height, blocks:[{ box, dir, dst }] }；任何一塊不對就整份不收（null）
+const IMAGE_RENDERED_MAX = 12 * 1024 * 1024;   // 譯圖 base64 上限（同伺服器）
+
+// 伺服器的 result → { width, height, blocks:[{ box, dir, dst }], rendered:{ mediaType, base64 } | null }；
+// 任何一塊不對、譯圖格式不對就整份不收（null）。rendered 是 null＝沒有文字或舊伺服器（沒有譯圖），由呼叫端分辨
 function validateImageResult(r) {
   if (!isObj(r) || !Array.isArray(r.blocks) || r.blocks.length > 80) return null;
   const { width: W, height: H } = r;
@@ -3495,13 +3510,28 @@ function validateImageResult(r) {
     if (!x.length || typeof b.dst !== 'string' || !b.dst.trim() || !x.every(Number.isFinite) || !(x[0] >= 0 && x[1] >= 0 && x[0] < x[2] && x[1] < x[3] && x[2] <= W && x[3] <= H)) return null;
     blocks.push({ box: x.slice(), dir: b.dir === 'v' ? 'v' : 'h', dst: b.dst });
   }
-  return { width: W, height: H, blocks };
+  const g = r.rendered;
+  if (g !== undefined && g !== null && !(isObj(g) && (g.mediaType === 'image/png' || g.mediaType === 'image/jpeg')
+    && typeof g.base64 === 'string' && g.base64.length > 0 && g.base64.length <= IMAGE_RENDERED_MAX && /^[A-Za-z0-9+/]+={0,2}$/.test(g.base64))) return null;
+  return { width: W, height: H, blocks, rendered: isObj(g) ? { mediaType: g.mediaType, base64: g.base64 } : null };
+}
+
+// 換圖時 srcset 的密度描述：檔案寬（伺服器回的）÷ 圖的 naturalWidth（瀏覽器已依原本的密度換算過），
+// 接近 1 回 1（不用 srcset），其餘取到小數 3 位——換成譯圖後顯示大小不變
+function imageDensity(fileW, naturalW) {
+  const d = finiteOr(fileW, 0) / finiteOr(naturalW, 0);
+  return d > 0 && Number.isFinite(d) && Math.abs(d - 1) >= 0.01 ? Math.round(d * 1000) / 1000 : 1;
+}
+
+// CSS 的 url("…")（跳脫 \ 與 " 與換行）
+function cssUrlOf(u) {
+  return `url("${String(u).replace(/[\\"]/g, '\\$&').replace(/[\n\r\f]/g, '')}")`;
 }
 
 const IMAGE_ERROR_KEYS = Object.freeze({
   FEATURE_DISABLED: 'imgOff', IMAGE_FETCH_FAILED: 'imgFetch', IMAGE_FETCH_TIMEOUT: 'imgFetch', IMAGE_URL_BLOCKED: 'imgFetch',
   IMAGE_TOO_LARGE: 'imgTooLarge', IMAGE_UNSUPPORTED: 'imgFormat', QUEUE_FULL: 'selBusy', ISOLATION_CHECK_FAILED: 'isolationFailed',
-  SHUTTING_DOWN: 'serverDown', TIMEOUT: 'selTimeout',
+  SHUTTING_DOWN: 'serverDown', TIMEOUT: 'selTimeout', IMAGE_RENDER_UNAVAILABLE: 'imgRenderOff', IMAGE_RENDER_FAILED: 'imgRenderFail',
 });
 
 // 傳輸層的錯誤 → 提示鍵（null＝被中止）。FEATURE_DISABLED 也是 403，要先於通行碼判斷
@@ -3512,31 +3542,6 @@ function imageOutcome(err) {
   if (hasOwnKey(IMAGE_ERROR_KEYS, e.code)) return IMAGE_ERROR_KEYS[e.code];
   if (e.status === 401 || e.status === 403) return 'badToken';
   return e.status === 504 ? 'selTimeout' : 'selFailed';
-}
-
-// 整張圖在方框裡的位置。fit：fill｜contain｜cover（其他當 contain）；pos 看不懂的當置中
-function imageContentRect(boxW, boxH, imgW, imgH, fit, pos) {
-  const bw = Math.max(0, finiteOr(boxW, 0));
-  const bh = Math.max(0, finiteOr(boxH, 0));
-  const iw = finiteOr(imgW, 0);
-  const ih = finiteOr(imgH, 0);
-  if (!(iw > 0 && ih > 0 && bw > 0 && bh > 0) || fit === 'fill') return { left: 0, top: 0, width: bw, height: bh };
-  const k = (fit === 'cover' ? Math.max : Math.min)(bw / iw, bh / ih);
-  const p = String(pos || '').trim().split(/\s+/);
-  const at = (tok, free) => {
-    const m = /^(-?[\d.]+)(%|px)$/.exec(tok || '');
-    if (m) return m[2] === '%' ? (free * m[1]) / 100 : Number(m[1]);
-    return tok === 'left' || tok === 'top' ? 0 : (tok === 'right' || tok === 'bottom' ? free : free / 2);
-  };
-  return { left: at(p[0], bw - iw * k), top: at(p[1], bh - ih * k), width: iw * k, height: ih * k };
-}
-
-// 譯文框的字級估計（px）：面積除以字數，夾在 9px 與短邊之間（最大 64px）
-function fitBlockFontPx(w, h, chars) {
-  const W = Math.max(0, finiteOr(w, 0));
-  const H = Math.max(0, finiteOr(h, 0));
-  const px = Math.min(Math.sqrt((W * H) / (Math.max(1, finiteOr(chars, 1)) * 1.3)), Math.min(W, H) * 0.9, 64);
-  return Math.round(Math.max(px, 9) * 10) / 10;
 }
 
 // ---- 載入器（純邏輯）：覆蓋版＝伺服器 GET /userscript/latest 提供的同一個檔的新版。啟動時要同步驗簽
@@ -3976,8 +3981,8 @@ const pure = {
   sameImageFile,
   validateImageResult,
   imageOutcome,
-  imageContentRect,
-  fitBlockFontPx,
+  imageDensity,
+  cssUrlOf,
 };
 
 // ===========================================================================
@@ -6047,9 +6052,16 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 }
 
 // ===========================================================================
-// 圖片翻譯（游標移到圖上 → 角落「譯」→ 交件／取件 → 譯文框；plans/imt-lite-m7-image.md 第 2 批與審查後修訂）
+// 圖片翻譯（游標移到圖上 → 角落「譯」→ 交件／取件 → 伺服器產生的譯圖換掉原圖；plans/imt-lite-m7-image.md、
+// plans/imt-lite-image-render.md 步驟 C 與審查後修訂 1、2）
 // ===========================================================================
-// 閒置只聽事件；有按鈕或譯文層才逐格檢查（修訂 6）。按了才讀設定、交件，不記結果（修訂 5）。診斷不記網址與文字。
+// 閒置只聽事件；有按鈕、狀態框或換過的圖才逐格檢查（修訂 6）。按了才讀設定、交件，不記結果（修訂 5）。診斷不記網址與文字。
+// 換圖：先用獨立的 <img> 驗證候選網址（blob 優先、不行再 data，decode 成功才算），再逐項記下原值換掉
+// （<img> 的 src／srcset／sizes、<picture> 裡每個 <source> 的 srcset；X 是背景兄弟的 background-image）。
+// 還原、取消、換頁、圖被移除、網站自己換圖時，只把「目前值仍是腳本寫入的值」的項目寫回原值，網站改過的保留；blob 一律收回。
+
+const IMG_PROBE_MS = 5000;        // 候選譯圖網址的驗證期限
+const IMG_FAIL_MIN_MS = 1500;     // 失敗訊息至少顯示多久（長訊息照字數延長，最多 4 秒）
 
 const IMG_CSS = [
   '.btn{position:fixed;z-index:2;box-sizing:border-box;width:26px;height:26px;border-radius:50%;background:#ea4c89;color:#fff;display:flex;'
@@ -6057,16 +6069,13 @@ const IMG_CSS = [
     + 'font:600 13px/1 "Segoe UI",system-ui,sans-serif;}',
   '.btn:hover{background:#d63d78;}',
   '.btn.ld{color:transparent;}',
-  '.btn.ld::after{content:"";position:absolute;box-sizing:border-box;width:14px;height:14px;border-radius:50%;border:2px solid #fff6;'
+  '.btn.ld::after,.st.ld::before{content:"";box-sizing:border-box;width:14px;height:14px;border-radius:50%;border:2px solid #fff6;'
     + 'border-top-color:#fff;animation:imt-img-spin 1s linear infinite;}',
+  '.btn.ld::after{position:absolute;}',
+  '.st.ld::before{flex:none;}',
   '@keyframes imt-img-spin{to{transform:rotate(360deg);}}',
-  '.ov{position:fixed;z-index:1;overflow:hidden;pointer-events:none;}',
-  '.in{position:absolute;}',
-  '.b{position:absolute;box-sizing:border-box;display:flex;align-items:center;justify-content:center;padding:2px 4px;border-radius:4px;'
-    + 'background:rgba(20,20,24,.84);box-shadow:0 0 0 1px #fff4;color:#fff;line-height:1.15;text-align:center;white-space:pre-wrap;overflow-wrap:anywhere;}',
-  '.b.v{writing-mode:vertical-rl;text-orientation:mixed;}',
-  '.tip{position:fixed;z-index:3;max-width:260px;padding:6px 10px;border-radius:6px;background:rgba(20,20,20,.88);color:#fff;'
-    + 'font:13px/1.4 "Segoe UI",system-ui,sans-serif;}',
+  '.st{position:fixed;z-index:3;transform:translate(-50%,-50%);box-sizing:border-box;display:flex;align-items:center;gap:8px;max-width:260px;'
+    + 'padding:6px 12px;border-radius:6px;background:rgba(20,20,20,.88);color:#fff;font:13px/1.4 "Segoe UI",system-ui,sans-serif;pointer-events:none;}',
   '.off{display:none !important;}',
 ].join('\n');
 
@@ -6102,13 +6111,15 @@ function startImage(diag, loaderHost) {
   let mv = null;               // 最後一次 pointermove { x, y, target, drag }
   let page = pageKey();
   let playerOpen = false;
-  const ents = new Map();      // <img> → { img, src（按鈕出現時的 currentSrc）, phase: idle｜loading｜done, btn, ov, inn, els, tip, res … }
+  // <img> → { img, src（按鈕出現時的 currentSrc）, sib（X 的背景兄弟）, phase: idle｜loading｜done, btn, st（狀態框）, stTimer,
+  //           req, handle, my（世代號）, swap（換圖紀錄）, blob（要收回的 blob 網址）}
+  const ents = new Map();
   const listeners = [];
 
   function pageKey() { return location.pathname + location.search; }
   function uiLang() { return pickUiLang(view.uiLang || readStored('uiLang', ''), navigatorLang()); }
 
-  // 例外一律收在這裡：記一行、拿掉自己的東西、圖片翻譯停到重新整理
+  // 例外一律收在這裡：記一行、換回原圖、拿掉自己的東西、圖片翻譯停到重新整理
   function g(fn, label) {
     return function guarded(...args) {
       if (dead) return undefined;
@@ -6160,7 +6171,7 @@ function startImage(diag, loaderHost) {
     }
   }
 
-  // ---- 宿主：按鈕、譯文框、提示共用一個 closed shadow root（第一次要出按鈕才掛）----
+  // ---- 宿主：按鈕與狀態框共用一個 closed shadow root（第一次要出按鈕才掛）----
   function ensureHost() {
     if (host) {
       if (host.isConnected === false && doc.documentElement && readds < SEL_HOST_READD_MAX) {
@@ -6188,11 +6199,10 @@ function startImage(diag, loaderHost) {
     return e;
   }
   function px(el, k, v) { el.style.setProperty(k, `${Math.round(v * 10) / 10}px`); }
-  function rect(el, l, t, w, h) { px(el, 'left', l); px(el, 'top', t); px(el, 'width', w); px(el, 'height', h); }
   function show(el, on) { el.classList[on ? 'remove' : 'add']('off'); }
   function urlOf(img) { return String(img.currentSrc || img.src || ''); }
 
-  // X：<img> 透明、前一個兄弟的背景是同一張圖 → 回那個兄弟（譯文框照它的背景幾何；修訂 12）
+  // X：<img> 透明、前一個兄弟的背景是同一張圖 → 回那個兄弟（譯圖換在它的背景上；修訂 12）
   function bgSibling(img, cs) {
     const sib = cs && String(cs.opacity) === '0' ? img.previousElementSibling : null;
     const s = sib ? computed(sib) : null;
@@ -6216,14 +6226,13 @@ function startImage(diag, loaderHost) {
     return el && el.id === IMAGE_HOST_ID ? SELF : (tagOf(el) === 'IMG' ? el : null);
   }
 
-  // 由上往下的第一個「圖、自己的宿主（skipSelf 時跳過）或擋住的元素」；全是透明的回 null
-  function scan(x, y, skipSelf) {
+  // 由上往下的第一個「圖、自己的宿主或擋住的元素」；全是透明的回 null
+  function scan(x, y) {
     let list = [];
     try { list = doc.elementsFromPoint(x, y) || []; } catch (_) { list = []; }
     for (let i = 0; i < list.length && i < 12; i++) {
       const el = list[i];
       const tag = tagOf(el);
-      if (el.id === IMAGE_HOST_ID && skipSelf) continue;
       if (el.id === IMAGE_HOST_ID || tag === 'IMG') return el;
       const cs = computed(el);
       const bg = cs ? String(cs.backgroundColor || '') : '';
@@ -6245,14 +6254,17 @@ function startImage(diag, loaderHost) {
     navCheck();
     const off = playerOpen || doc.fullscreenElement || view.enabled === false || siteDisabled(location.hostname, view.disabledSites);
     const found = off ? null : findAt();
+    const ent = found && found !== SELF ? ents.get(found) : null;
     // 游標在自己的按鈕上：以按鈕的 pointerenter／leave 為準（宿主是 pointer-events:none）
-    if (onBtn || found === SELF || (found && found === hovered && ents.has(found))) return cancelHide();
-    if (found && !mv.drag && eligible(found) && ensureHost()) {
+    if (onBtn || found === SELF || (found && found === hovered && ent)) return cancelHide();
+    // 換過圖、在翻的那張（網址已是譯圖或背景已換）照樣出按鈕，才按得到「原」
+    if (found && !mv.drag && ((ent && ent.phase !== 'idle') || eligible(found)) && ensureHost()) {
       cancelHide();
       const prev = hovered;
       hovered = found;
       if (prev) unhovered(prev);
-      if (!ents.has(found)) addEnt(found);
+      if (!ent) addEnt(found);
+      else place(ent);
       return wake();
     }
     if (hovered && hideTimer === null) {
@@ -6265,17 +6277,17 @@ function startImage(diag, loaderHost) {
     hideTimer = null;
   }
 
-  // 游標離開（150ms 後）：只有按鈕的收掉；在翻、翻好、有提示的留著（按鈕藏不藏由 place 決定）
+  // 游標離開（150ms 後）：只有按鈕的收掉；在翻、換過圖、有狀態框的留著（按鈕藏不藏由 place 決定）
   function unhovered(img) {
     const ent = ents.get(img);
-    if (ent && ent.phase === 'idle' && !ent.tip) drop(ent);
+    if (ent && ent.phase === 'idle' && !ent.st) drop(ent);
     else if (ent) place(ent);
     wake();
   }
 
-  // ---- 一張圖的按鈕、譯文框、提示 ----
+  // ---- 一張圖的按鈕、狀態框 ----
   function addEnt(img) {
-    const ent = { img, src: urlOf(img), phase: 'idle', btn: mk('div', 'btn'), ov: null, tip: null, tipTimer: null, req: null, handle: null, res: null, my: 0, fk: '' };
+    const ent = { img, src: urlOf(img), sib: null, phase: 'idle', btn: mk('div', 'btn'), st: null, stTimer: null, req: null, handle: null, my: 0, swap: null, blob: null };
     ent.btn.setAttribute('role', 'button');   // 不給 tabindex：焦點不會落到宿主上
     ent.btn.addEventListener('pointerdown', g(stop, 'img-press'));
     ent.btn.addEventListener('mousedown', g(stop, 'img-press'));
@@ -6309,16 +6321,17 @@ function startImage(diag, loaderHost) {
     ent.btn.setAttribute('title', t(done ? 'imgOriginal' : 'imgTranslate', lang));
   }
 
-  // 收掉一張：作廢請求、拿掉按鈕／譯文框／提示、拆 load 監聽
+  // 收掉一張：作廢請求、換回原圖、拿掉按鈕／狀態框、拆 load 監聽
   function drop(ent, why) {
     if (ents.get(ent.img) !== ent) return;
     ents.delete(ent.img);
     if (onBtn === ent) onBtn = null;
     ent.my = -1;
     for (const h of [ent.req, ent.handle]) if (h && typeof h.abort === 'function') h.abort();
-    clearTimeout(ent.tipTimer);
+    undoSwap(ent);
+    clearTimeout(ent.stTimer);
     ent.img.removeEventListener('load', ent.onLoad);
-    for (const el of [ent.btn, ent.ov, ent.tip]) if (el) el.remove();
+    for (const el of [ent.btn, ent.st]) if (el) el.remove();
     if (why) diag('img-clear', { why, phase: ent.phase });
   }
 
@@ -6329,13 +6342,15 @@ function startImage(diag, loaderHost) {
     if (transport) transport.reset();
   }
 
+  // 圖被移除 → 收掉；換過圖的：網站動了我們寫的任何一項（或節點被換掉）→ 收掉、不再干預；
+  // 還沒換的：網址變了（換圖）→ 收掉。換過圖、游標不在上面、沒有狀態框的不必重新定位
   function check(ent) {
-    if (ent.img.isConnected === false) drop(ent, 'removed');
-    else if (urlOf(ent.img) !== ent.src) drop(ent, 'swapped');
-    else place(ent);
+    if (ent.img.isConnected === false) return drop(ent, 'removed');
+    if (ent.phase === 'done' ? swapChanged(ent) : urlOf(ent.img) !== ent.src) return drop(ent, ent.phase === 'done' ? 'site' : 'swapped');
+    if (ent.phase !== 'done' || hovered === ent.img || ent.st || onBtn === ent) place(ent);
   }
 
-  // 有按鈕或譯文層才逐格檢查；都沒了就停
+  // 有按鈕、狀態框或換過的圖才逐格檢查；都沒了就停
   function wake() {
     if (!loopRaf && ents.size && raf) loopRaf = raf(g(tick, 'img-tick'));
   }
@@ -6347,7 +6362,7 @@ function startImage(diag, loaderHost) {
     wake();
   }
 
-  // 站內換頁（pathname＋search 變了；不包裝 history）：全部作廢
+  // 站內換頁（pathname＋search 變了；不包裝 history）：全部作廢、換回原圖
   function navCheck() {
     const k = pageKey();
     if (k === page) return false;
@@ -6356,17 +6371,15 @@ function startImage(diag, loaderHost) {
     return true;
   }
 
-  // 方框＝看得到的那一塊（X 是背景兄弟）；整張圖的位置照 object-fit／background-size，比例用伺服器回的寬高
-  // （維基的 naturalWidth 不是檔案寬度；修訂 12）
+  // 按鈕在圖片可見框的右上角、狀態框在可見框中央。可見框＝方框（X 是背景兄弟）∩ 包含塊鏈上 overflow 不是 visible 的祖先
+  //（各軸分開）。absolute 的包含塊是最近的定位祖先、fixed 是視窗，遇到 transform／filter／contain 的祖先也以它為包含塊
   function place(ent) {
     const img = ent.img;
     const cs = computed(img);
-    const sib = bgSibling(img, cs);
+    const sib = ent.sib || bgSibling(img, cs);
     const box = (sib || img).getBoundingClientRect();
     const vw = finiteOr(win.innerWidth, 0);
     const vh = finiteOr(win.innerHeight, 0);
-    // 可見框＝方框 ∩ 包含塊鏈上 overflow 不是 visible 的祖先（各軸分開）。absolute 的包含塊是最近的定位祖先、fixed 是視窗，
-    // 遇到 transform／filter／contain 的祖先也以它為包含塊；不是包含塊的祖先裁不到
     let [l, t, rr, bb] = [box.left, box.top, box.right, box.bottom];
     let pos = ((sib ? computed(sib) : cs) || {}).position;
     for (let n = (sib || img).parentNode, d = 0; n && n.nodeType === 1 && n !== doc.body && d < 64; d++, n = n.parentNode) {
@@ -6385,156 +6398,41 @@ function startImage(diag, loaderHost) {
     const vis = rr > l && bb > t && rr > 0 && bb > 0 && l < vw && t < vh;
     const bl = Math.min(rr, vw) - 32;
     const bt = Math.max(t, 0) + 6;
-    show(ent.btn, vis && (ent.phase === 'loading' || hovered === img || !!ent.tip));
+    show(ent.btn, vis && (ent.phase === 'loading' || hovered === img || !!ent.st));
     px(ent.btn, 'left', bl);
     px(ent.btn, 'top', bt);
-    if (ent.tip) {
-      show(ent.tip, vis);
-      px(ent.tip, 'right', vw - bl - 26);
-      px(ent.tip, 'top', bt + 32);
+    if (ent.st) {
+      show(ent.st, vis);
+      px(ent.st, 'left', (Math.max(l, 0) + Math.min(rr, vw)) / 2);
+      px(ent.st, 'top', (Math.max(t, 0) + Math.min(bb, vh)) / 2);
     }
-    if (!ent.ov) return;
-    show(ent.ov, vis);
-    if (!vis) return;
-    const c = (sib ? computed(sib) : cs) || {};
-    const size = String(c.backgroundSize);
-    const fit = sib ? (size === 'contain' ? 'contain' : (size === '100% 100%' ? 'fill' : 'cover')) : (c.objectFit || 'fill');
-    const r = imageContentRect(box.width, box.height, ent.res.width, ent.res.height, fit, sib ? c.backgroundPosition : c.objectPosition);
-    const ix = box.left + r.left;
-    const iy = box.top + r.top;
-    rect(ent.ov, l, t, rr - l, bb - t);
-    rect(ent.inn, ix - l, iy - t, r.width, r.height);
-    // 尺寸或可見框（.in 座標）變了才重排
-    const V = [Math.max(l - ix, 0), Math.max(t - iy, 0), Math.min(rr - ix, r.width), Math.min(bb - iy, r.height)];
-    const fk = [r.width, r.height, ...V].map(Math.round).join();
-    if (fk !== ent.fk) {
-      ent.fk = fk;
-      layout(ent, r.width, r.height, V);
+  }
+
+  // 狀態框：key＝提示鍵（null 收起）；loading＝前面加轉圈
+  function setStatus(ent, key, loading) {
+    clearTimeout(ent.stTimer);
+    ent.stTimer = null;
+    if (!key) {
+      if (ent.st) ent.st.remove();
+      ent.st = null;
+      return;
     }
-    // 被蓋住的塊藏起來（例如固定頂欄）：塊 ∩ 視窗 ∩ 可見框那一段的上緣、中心、下緣（內縮 2px，最多高度一半），
-    // 最上層都要是這張圖（或 X 的背景兄弟）才顯示
-    ent.lay.forEach((q, i) => {
-      const x0 = Math.max(ix + q[0], l, 0);
-      const x1 = Math.min(ix + q[2], rr, vw);
-      const y0 = Math.max(iy + q[1], t, 0);
-      const y1 = Math.min(iy + q[3], bb, vh);
-      const x = (x0 + x1) / 2;
-      const k = Math.min(2, (y1 - y0) / 2);
-      const ok = x1 <= x0 || y1 <= y0 || [y0 + k, (y0 + y1) / 2, y1 - k].every((y) => {
-        for (let n = scan(x, y, true), d = 0; n && d < 8; d++, n = n.parentNode) if (n === img || n === sib) return true;
-        return false;
-      });
-      show(ent.inn.childNodes[i], ok);
-    });
+    if (!ent.st) ent.st = rootEl.appendChild(mk('div', 'st'));
+    ent.st.classList[loading ? 'add' : 'remove']('ld');
+    ent.st.textContent = t(key, uiLang());
   }
 
-  // 排譯文塊：原框放得下（降到 12px 止）就照原框；否則橫排 12px、寬到 max(原框, min(220, 可見框寬 45%))、高隨內容，
-  // 錨原框上緣中點、夾在可見框內，和已放的塊錯開（先往下、再往上，都不行就重疊）
-  function layout(ent, cw, ch, V) {
-    const { width: W, height: H, blocks } = ent.res;
-    if (!(V[2] > V[0] && V[3] > V[1])) V = [0, 0, cw, ch];
-    const vw = V[2] - V[0];
-    const pct = (v, d) => `${(v / d) * 100}%`;
-    const set = (el, k, v) => el.style.setProperty(k, v);
-    const unset = (el, ...ks) => { for (const k of ks) el.style.removeProperty(k); };
-    const size = (el) => el.getBoundingClientRect();
-    const lay = [];
-    const grow = [];
-    blocks.forEach((b, i) => {
-      const el = ent.inn.childNodes[i];
-      const o = [(b.box[0] * cw) / W, (b.box[1] * ch) / H, (b.box[2] * cw) / W, (b.box[3] * ch) / H];
-      const v = b.dir === 'v' && ent.vert;
-      el.className = v ? 'b v' : 'b';   // 連 off 拿掉才量得到；遮擋同一格重判
-      unset(el, 'min-width', 'max-width', 'z-index', v ? 'width' : 'height');
-      set(el, 'left', pct(b.box[0], W));
-      set(el, 'top', pct(b.box[1], H));
-      px(el, v ? 'height' : 'width', v ? o[3] - o[1] : o[2] - o[0]);
-      let f = Math.max(12, fitBlockFontPx(o[2] - o[0], o[3] - o[1], [...b.dst].length));
-      let ok;
-      for (let k = 0; ; k++) {
-        px(el, 'font-size', f);
-        ok = v ? !(size(el).width > o[2] - o[0] + 1 || el.scrollHeight > el.clientHeight + 1)
-          : !(size(el).height > o[3] - o[1] + 1 || el.scrollWidth > el.clientWidth + 1);
-        if (ok || f <= 12 || k > 8) break;
-        f = Math.max(12, f * 0.8);
-      }
-      if (!ok && o[0] < V[2] && o[2] > V[0] && o[1] < V[3] && o[3] > V[1]) return grow.push([i, el, o]);
-      set(el, 'width', pct(b.box[2] - b.box[0], W));
-      set(el, 'height', pct(b.box[3] - b.box[1], H));
-      lay[i] = o;
-    });
-    grow.sort((a, b) => a[2][1] - b[2][1] || a[2][0] - b[2][0]).forEach(([i, el, o], z) => {
-      el.className = 'b';
-      unset(el, 'width', 'height');
-      px(el, 'font-size', 12);
-      px(el, 'left', 0);   // 量時靠左，免得被 .in 右緣夾窄
-      const lo = Math.min(o[2] - o[0], vw);
-      px(el, 'min-width', lo);
-      px(el, 'max-width', Math.max(lo, Math.min(220, vw * 0.45)));
-      if (size(el).height > V[3] - V[1]) px(el, 'max-width', vw);
-      const w = Math.ceil(finiteOr(size(el).width, lo));
-      const h = finiteOr(size(el).height, o[3] - o[1]);
-      const x = Math.max(V[0], Math.min((o[0] + o[2] - w) / 2, V[2] - w));
-      const y0 = Math.max(V[1], Math.min(o[1], V[3] - h));
-      const hit = (y) => lay.find((q) => q && x < q[2] - 0.5 && q[0] < x + w - 0.5 && y < q[3] - 0.5 && q[1] < y + h - 0.5);
-      let y = y0;
-      for (let d = 1, n = 0, q; (q = hit(y)); n++) {
-        y = d > 0 ? q[3] + 2 : q[1] - h - 2;
-        if (y + h > V[3] + 0.5 || y < V[1] - 0.5 || n > blocks.length) {
-          y = y0;
-          n = 0;
-          if (d < 0) break;
-          d = -1;
-        }
-      }
-      unset(el, 'min-width', 'max-width');
-      px(el, 'width', w);
-      px(el, 'left', x);
-      px(el, 'top', y);
-      set(el, 'z-index', String(z + 1));
-      lay[i] = [x, y, x + w, y + h];
-    });
-    ent.lay = lay;
-  }
-
-  // 一塊一個譯文框，位置與字級由 layout 排。直排框只在目標語言是中日韓時直書
-  function render(ent, lang) {
-    const tag = langTagFor(lang);
-    ent.vert = ['zh-TW', 'zh-CN', 'ja', 'ko'].indexOf(lang) !== -1;
-    const inn = mk('div', 'in');
-    ent.inn = inn;
-    for (const b of ent.res.blocks) {
-      const el = inn.appendChild(mk('div', 'b'));
-      el.textContent = b.dst;
-      el.setAttribute('lang', tag);
-      el.style.setProperty('font-family', fontFamilyFor(tag));
-    }
-    ent.ov = rootEl.appendChild(mk('div', 'ov'));
-    ent.ov.appendChild(inn);
-    ent.fk = '';
-    place(ent);
-  }
-
-  function hideTip(ent) {
-    clearTimeout(ent.tipTimer);
-    if (ent.tip) ent.tip.remove();
-    ent.tip = null;
-  }
-
-  // 回到沒有譯文的狀態；有提示鍵就在角落顯示 4 秒（期間按鈕留著）
+  // 回到原圖的狀態；有提示鍵就在圖中央顯示（1.5 秒起、長訊息照字數延長，期間按鈕留著）
   function idle(ent, key) {
     ent.phase = 'idle';
     ent.req = null;
     ent.handle = null;
-    if (ent.ov) ent.ov.remove();
-    ent.ov = null;
-    ent.res = null;
+    undoSwap(ent);
     label(ent);
-    hideTip(ent);
+    setStatus(ent, key || null, false);
     if (key) {
-      ent.tip = rootEl.appendChild(mk('div', 'tip'));
-      ent.tip.textContent = t(key, uiLang());
-      ent.tipTimer = setTimeout(g(() => { hideTip(ent); idle(ent); }, 'img-tip'), 4000);
+      const ms = Math.min(4000, Math.max(IMG_FAIL_MIN_MS, ent.st.textContent.length * 70));
+      ent.stTimer = setTimeout(g(() => { setStatus(ent, null); idle(ent); }, 'img-tip'), ms);
     }
     if (!key && hovered !== ent.img) drop(ent);
     else place(ent);
@@ -6550,7 +6448,7 @@ function startImage(diag, loaderHost) {
     const my = ++seq;
     ent.my = my;
     ent.phase = 'loading';
-    hideTip(ent);
+    setStatus(ent, 'imgWorking', true);
     label(ent);
     place(ent);
     const box = ent.img.getBoundingClientRect();
@@ -6594,11 +6492,11 @@ function startImage(diag, loaderHost) {
         flushDrops: true,
       });
     }
+    ent.sib = bgSibling(ent.img, computed(ent.img));   // X：譯圖換在背景兄弟上（換了之後就認不出來，先記住）
     const body = noProto();
     body.url = imageRequestUrl(ent.src);
     body.targetLang = view.targetLang;
     body.pageOrigin = location.origin;
-    const lang = view.targetLang;
     const t0 = performance.now();
     // 回應回來時：已經收掉、重按過、換頁了 → 丟棄
     const live = () => ent.my === my && ents.get(ent.img) === ent && !navCheck();
@@ -6607,18 +6505,143 @@ function startImage(diag, loaderHost) {
       if (!live()) return;
       const res = validateImageResult(v.result);
       diag('img-result', { ok: !!res, ms: Math.round(performance.now() - t0), blocks: res ? res.blocks.length : null, cached: v.cached === true });
-      if (!res || !res.blocks.length) return idle(ent, res ? 'imgNoText' : 'selFailed');
+      if (!res) return idle(ent, 'selFailed');
+      if (!res.blocks.length) return idle(ent, 'imgNoText');
+      if (!res.rendered) return idle(ent, 'serverOutdated');   // 舊伺服器：只有文字框、沒有譯圖
       ent.handle = null;
-      ent.res = res;
-      ent.phase = 'done';
-      label(ent);
-      render(ent, lang);
+      swapIn(ent, res, live);
     }, 'img-result'), g((err) => {
       if (!live()) return;
       const e = isObj(err) ? err : {};
       diag('img-result', { ok: false, ms: Math.round(performance.now() - t0), kind: e.kind || null, status: e.status || 0, code: e.code || null });
       idle(ent, imageOutcome(e));
     }, 'img-result'));
+  }
+
+  // ---- 換圖 ----
+  // 候選網址：blob（建得出來才有）→ data。blob 用完要收回
+  function candidates(rendered) {
+    const out = [];
+    try {
+      if (typeof Blob === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof atob === 'function') {
+        const bin = atob(rendered.base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        out.push({ url: URL.createObjectURL(new Blob([bytes], { type: rendered.mediaType })), blob: true });
+      }
+    } catch (_) { /* 建不了 blob 就只試 data */ }
+    out.push({ url: `data:${rendered.mediaType};base64,${rendered.base64}`, blob: false });
+    return out;
+  }
+
+  function revoke(u) {
+    try { URL.revokeObjectURL(u); } catch (_) { /* 已收回 */ }
+  }
+
+  // 用獨立的 <img>（不放進網頁）載入候選網址，decode 成功才算（網站的安全政策擋掉 blob:／data: 時會失敗）；逾時 5 秒
+  function probe(u, cb) {
+    const im = doc.createElement('img');
+    let settled = false;
+    let timer = null;
+    const finish = g((ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cb(ok);
+    }, 'img-probe');
+    timer = setTimeout(() => finish(false), IMG_PROBE_MS);
+    im.setAttribute('src', u);
+    if (typeof im.decode === 'function') im.decode().then(() => finish(true), () => finish(false));
+    else {
+      im.addEventListener('load', () => finish(true));
+      im.addEventListener('error', () => finish(false));
+    }
+  }
+
+  // 依序驗證候選網址，第一個成功的拿來換；都不行 → 保留原圖、提示這個網站不允許
+  function swapIn(ent, res, live) {
+    const list = candidates(res.rendered);
+    const t0 = performance.now();
+    const next = (i) => {
+      if (i >= list.length) {
+        diag('img-swap', { ok: false, tried: list.length });
+        return idle(ent, 'imgBlocked');
+      }
+      const c = list[i];
+      probe(c.url, (ok) => {
+        const alive = live();
+        if (c.blob && (!ok || !alive)) revoke(c.url);
+        if (!alive) { for (const rest of list.slice(i + 1)) if (rest.blob) revoke(rest.url); return; }
+        if (!ok) return next(i + 1);
+        for (const rest of list.slice(i + 1)) if (rest.blob) revoke(rest.url);
+        applySwap(ent, c, res.width);
+        diag('img-swap', { ok: true, kind: c.blob ? 'blob' : 'data', ms: Math.round(performance.now() - t0) });
+      });
+    };
+    next(0);
+  }
+
+  // 逐項記下原值（有沒有這個屬性、原本的值）與寫入後讀回的值，再換：
+  // X → 背景兄弟的 background-image；一般 <img> → <picture> 裡每個 <source> 的 srcset 拿掉、img 的 sizes 拿掉、
+  // srcset 換成帶密度的譯圖（密度≈1 就拿掉）、src 換成譯圖
+  function applySwap(ent, c, fileW) {
+    const items = [];
+    const setAttr = (el, name, value) => {
+      const had = el.hasAttribute(name);
+      const old = el.getAttribute(name);
+      if (value === null) {
+        if (!had) return;
+        el.removeAttribute(name);
+      } else el.setAttribute(name, value);
+      items.push({ el, name, had, old, wrote: el.getAttribute(name) });
+    };
+    if (ent.sib) {
+      const s = ent.sib.style;
+      const old = s.getPropertyValue('background-image');
+      const pri = s.getPropertyPriority('background-image');
+      s.setProperty('background-image', cssUrlOf(c.url), 'important');
+      items.push({ el: ent.sib, prop: 'background-image', had: old !== '', old, pri, wrote: s.getPropertyValue('background-image') });
+    } else {
+      const img = ent.img;
+      const pic = img.parentNode && tagOf(img.parentNode) === 'PICTURE' ? img.parentNode : null;
+      if (pic) for (const s of [...pic.children]) if (tagOf(s) === 'SOURCE') setAttr(s, 'srcset', null);
+      const d = imageDensity(fileW, img.naturalWidth);
+      setAttr(img, 'srcset', d === 1 ? null : `${c.url} ${d}x`);
+      setAttr(img, 'sizes', null);
+      setAttr(img, 'src', c.url);
+    }
+    ent.swap = items;
+    ent.blob = c.blob ? c.url : null;
+    ent.phase = 'done';
+    setStatus(ent, null);
+    label(ent);
+    place(ent);
+  }
+
+  const currentOf = (it) => (it.prop ? it.el.style.getPropertyValue(it.prop) : it.el.getAttribute(it.name));
+
+  // 網站動了我們寫的任何一項（或那個節點已不在網頁上）；X 另外看透明 <img> 的來源是不是當初請求的那張、
+  // 背景兄弟是不是同一個節點（X 重用節點換圖時可能只換 img、不動背景的 inline 樣式）
+  function swapChanged(ent) {
+    if (ent.sib && (urlOf(ent.img) !== ent.src || ent.img.previousElementSibling !== ent.sib)) return true;
+    return (ent.swap || []).some((it) => it.el.isConnected === false || currentOf(it) !== it.wrote);
+  }
+
+  // 只寫回「目前值仍是我們寫的」項目（網站改過的保留）；blob 收回
+  function undoSwap(ent) {
+    const items = ent.swap || [];
+    ent.swap = null;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (currentOf(it) !== it.wrote) continue;
+      if (it.prop) {
+        if (it.had) it.el.style.setProperty(it.prop, it.old, it.pri);
+        else it.el.style.removeProperty(it.prop);
+      } else if (it.had) it.el.setAttribute(it.name, it.old);
+      else it.el.removeAttribute(it.name);
+    }
+    if (ent.blob) revoke(ent.blob);
+    ent.blob = null;
   }
 
   function setSitePlayerOpen(open) {
