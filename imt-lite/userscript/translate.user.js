@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.11.3
+// @version      0.11.4
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.11.3';
+const VERSION = '0.11.4';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -3759,7 +3759,7 @@ function liveIssueOf(r) {
 // ---- 載入器（純邏輯）：覆蓋版＝伺服器 GET /userscript/latest 提供的同一個檔的新版。啟動時要同步驗簽
 // （不能用非同步的 crypto.subtle），所以 SHA-256 是純 JS 的同步實作 ----
 
-const LOADER_MAX_CODE_BYTES = 512 * 1024;   // 與伺服器端點的上限相同
+const LOADER_MAX_CODE_BYTES = 2 * 1024 * 1024;   // 與伺服器端點的上限相同
 const LOADER_SCHEMA = 1;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const LOADER_BAD_MAX = 8;                   // loader.bad 最多記幾個被隔離的版本

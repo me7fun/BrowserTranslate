@@ -459,7 +459,7 @@ test('瀏覽器段（假環境）：設定頁自動配對，寫入 GM 儲存（�
   };
   const env = makeEnv({ href: 'http://127.0.0.1:9123/settings', pageFetch });
   for (let i = 0; i < 20 && !env.by('pair-result').length; i++) await flush();
-  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.11.3');
+  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.11.4');
   assert.equal(typeof env.by('loader-boot')[0].data.evalOk, 'boolean');
   assert.equal(env.gmStore.serverOrigin, 'http://127.0.0.1:9123');
   assert.equal(env.gmStore.token, secret);
@@ -2548,7 +2548,7 @@ test('載入器（背景更新）：拒絕錯簽章、版本沒比較新、太�
     ['bad-signature', () => ({ ...latestBody(secret, '0.11.11'), signature: sign('ff'.repeat(32), 'x') })],
     ['not-newer', () => latestBody(secret, BUILTIN)],
     ['not-newer-than-stored', () => latestBody(secret, '0.11.10')],
-    ['too-large', () => latestBody(secret, '0.11.11', (c) => `${c}\n//${'x'.repeat(512 * 1024)}`)],
+    ['too-large', () => latestBody(secret, '0.11.11', (c) => `${c}\n//${'x'.repeat(2 * 1024 * 1024)}`)],
     ['bad-shape', () => ({ version: '0.11.11' })],
   ];
   const existing = overrideRecord(secret, '0.11.10');

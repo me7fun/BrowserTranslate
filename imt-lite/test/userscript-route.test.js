@@ -253,7 +253,7 @@ test('/userscript/latest：開關關著（預設）→ 403 USERSCRIPT_UPDATE_DIS
   assertNoLeak(s, [none, off]);
 });
 
-test('/userscript/latest：檔案不存在 404、版本不合法 500、超過 512 KiB 500（剛好 512 KiB 可以）', async (t) => {
+test('/userscript/latest：檔案不存在 404、版本不合法 500、超過 2 MiB 500（剛好 2 MiB 可以）', async (t) => {
   const missing = await startServer(t, { userscriptPath: path.join(root, 'no-such', 'x.user.js'), settings: { userscriptAutoUpdate: true } });
   const m = await request(missing.port, { path: LATEST, headers: { 'X-Token': missing.token } });
   assert.equal(m.status, 404);
@@ -272,10 +272,10 @@ test('/userscript/latest：檔案不存在 404、版本不合法 500、超過 51
   assert.equal((await get()).json.error.code, 'USERSCRIPT_VERSION_INVALID');
 
   const head = scriptWith('2.0.0', '');
-  const limit = 512 * 1024;
+  const limit = 2 * 1024 * 1024;
   fs.writeFileSync(file, head + '/'.repeat(limit - Buffer.byteLength(head)));
   const exact = await get();
-  assert.equal(exact.status, 200, '剛好 512 KiB');
+  assert.equal(exact.status, 200, '剛好 2 MiB');
   assert.equal(exact.json.version, '2.0.0');
   fs.writeFileSync(file, head + '/'.repeat(limit - Buffer.byteLength(head) + 1));
   const big = await get();
@@ -284,10 +284,10 @@ test('/userscript/latest：檔案不存在 404、版本不合法 500、超過 51
   assertNoLeak(s, [exact, big].map((r) => ({ text: r.status === 200 ? '' : r.text })));
 });
 
-test('/userscript/latest：先看檔案大小——超過 512 KiB 直接 500、不把檔案讀進記憶體；stat 之後檔案才變大，讀進來後的長度檢查仍擋下', async (t) => {
+test('/userscript/latest：先看檔案大小——超過 2 MiB 直接 500、不把檔案讀進記憶體；stat 之後檔案才變大，讀進來後的長度檢查仍擋下', async (t) => {
   const file = path.join(root, 'latest-stat.user.js');
   const head = scriptWith('2.0.0', '');
-  const limit = 512 * 1024;
+  const limit = 2 * 1024 * 1024;
   fs.writeFileSync(file, head + '/'.repeat(limit - Buffer.byteLength(head) + 1));
   const s = await startServer(t, { userscriptPath: file, settings: { userscriptAutoUpdate: true } });
   const get = () => request(s.port, { path: LATEST, headers: { 'X-Token': s.token } });

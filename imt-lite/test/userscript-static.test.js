@@ -84,7 +84,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.11.3']);
+  assert.deepEqual(h.version, ['0.11.4']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -134,7 +134,7 @@ test('標頭守衛：除了 @version 那一行，標頭逐行和寫死的清單�
 });
 
 test('0.9.4 靜態：腳本大小不超過載入器與伺服器的上限（524,288 位元組）；腳本不送 PUT（寫設定只走 PATCH /api/settings/quick，路徑常數只出現一次）', () => {
-  assert.equal(us.LOADER_MAX_CODE_BYTES, 524288);
+  assert.equal(us.LOADER_MAX_CODE_BYTES, 2097152);
   assert.ok(Buffer.byteLength(SOURCE, 'utf8') <= us.LOADER_MAX_CODE_BYTES, String(Buffer.byteLength(SOURCE, 'utf8')));
   assert.ok(!/['"]PUT['"]/.test(SOURCE), '沒有 PUT 請求');
   assert.equal((SOURCE.match(/'\/api\/settings\/quick'/g) || []).length, 1);
@@ -225,8 +225,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.11\.3\b/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.11\.[012]\b/g) || []).length, 0, '上一版（0.11.0–0.11.2）的版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.11\.4\b/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.11\.[0123]\b/g) || []).length, 0, '上一版（0.11.0–0.11.3）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.10\.\d/g) || []).length, 0, '上一版（0.10.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.9\.[0123]/g) || []).length, 0, '上一版（0.9.0／0.9.1／0.9.2／0.9.3）的版本字串不殘留');
   // 0.9.4～0.9.9：註解裡記的是功能出現在哪一版（例如反白邊翻邊顯示），不算殘留；只看程式行
@@ -816,7 +816,7 @@ function makeRecord({ version = '0.4.1', code, token = TOK, origin = ORIGIN, sch
   const c = code === undefined ? codeOf(version) : code;
   return JSON.stringify({ schema, version, code: c, signature: signature || nodeHmac(Buffer.from(token), Buffer.from(c, 'utf8')), origin, savedAt: 1 });
 }
-const OPTS = { builtinVersion: '0.4.0', token: TOK, origin: ORIGIN, maxBytes: 512 * 1024 };
+const OPTS = { builtinVersion: '0.4.0', token: TOK, origin: ORIGIN, maxBytes: 2 * 1024 * 1024 };
 
 test('validateOverrideRecord：合法 → ok；只有「沒配對（沒有通行碼或伺服器）」保留紀錄，其餘一律清除', () => {
   const ok = us.validateOverrideRecord(makeRecord({ code: codeOf('0.4.1', "const s = '日本語';") }), OPTS);
@@ -857,7 +857,7 @@ test('validateUpdateResponse：形狀、版本（大於內建版與儲存裡的�
     const c = code === undefined ? codeOf(version) : code;
     return { version, code: c, signature: signature || nodeHmac(Buffer.from(token), Buffer.from(c, 'utf8')) };
   };
-  const o = { builtinVersion: '0.4.0', storedOverrideVersion: '0.4.1', token: TOK, badSignatures: [], maxBytes: 512 * 1024 };
+  const o = { builtinVersion: '0.4.0', storedOverrideVersion: '0.4.1', token: TOK, badSignatures: [], maxBytes: 2 * 1024 * 1024 };
   const ok = us.validateUpdateResponse(resp(), o);
   assert.equal(ok.ok, true);
   assert.equal(ok.version, '0.4.2');
@@ -886,7 +886,7 @@ test('validateUpdateResponse：形狀、版本（大於內建版與儲存裡的�
 });
 
 test('decideBoot：設定頁、停用、沒有、合法、保留、清除、被隔離', () => {
-  const base = { isSettings: false, disabled: false, record: '', bad: '', token: TOK, origin: ORIGIN, builtinVersion: '0.4.0', maxBytes: 512 * 1024 };
+  const base = { isSettings: false, disabled: false, record: '', bad: '', token: TOK, origin: ORIGIN, builtinVersion: '0.4.0', maxBytes: 2 * 1024 * 1024 };
   const good = makeRecord();
   const d = (patch) => us.decideBoot({ ...base, ...patch });
 

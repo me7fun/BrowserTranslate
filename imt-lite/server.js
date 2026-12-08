@@ -80,7 +80,7 @@ function parseUserscriptVersion(text) {
 }
 
 // GET /userscript/latest 的上限與版本格式（parseUserscriptVersion 是寬鬆解析，這個端點自己再嚴格檢查）
-const USERSCRIPT_MAX_BYTES = 512 * 1024;
+const USERSCRIPT_MAX_BYTES = 2 * 1024 * 1024;
 const USERSCRIPT_STRICT_VERSION_RE = /^\d+\.\d+\.\d+$/;
 
 function errorBody(code, message, details) {
