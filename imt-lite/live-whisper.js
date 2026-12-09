@@ -66,10 +66,11 @@ function defaultWorkerCommand(cfg) {
 }
 
 // opts：getConfig、log、env（額外環境變數，只供測試）、track（server 的 children）、killTree、
-//   workerCommand(cfg) → { command, args, checkExists }（只供測試替換成假 worker）、limits（只供測試覆寫）
+//   workerCommand(cfg) → { command, args, checkExists }（只供測試替換成假 worker）、limits（只供測試覆寫）、
+//   childMarker()（instance.js 的實例 marker；有給這個選項時命令列多帶 --imt-instance=<marker>，回空值＝實例檔沒寫成 → 不啟動）
 function createWhisperManager({
   getConfig, log = defaultLog, env, track, killTree = claude.killTree,
-  workerCommand = defaultWorkerCommand, limits = {},
+  workerCommand = defaultWorkerCommand, limits = {}, childMarker,
 } = {}) {
   const L = { ...DEFAULT_LIMITS, ...limits };
   const events = new EventEmitter();
@@ -262,6 +263,18 @@ function createWhisperManager({
     }
     const device = forceCpu ? 'cpu' : 'auto';
     const args = [...cmd.args, '--model', model, '--device', device];
+    if (childMarker) {
+      // 實例 marker：whisper_worker.py 的參數迴圈略過不認得的參數；venv 的 python 轉交給系統 python 時命令列原樣帶過去
+      const marker = childMarker();
+      if (!marker) {
+        warn('event=whisper-no-instance');
+        errorAt = Date.now();
+        // 不是缺 Python：實例檔寫不進去（%LOCALAPPDATA% 不能寫），回一般的「無法啟動」
+        setState({ state: 'error', errorCode: 'WHISPER_LOAD_FAILED', device: null, computeType: null, model });
+        return;
+      }
+      args.push(`--imt-instance=${marker}`);
+    }
     let child;
     const spawnedAt = Date.now();
     try {
