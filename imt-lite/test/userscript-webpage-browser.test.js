@@ -1452,6 +1452,26 @@ test('暫時顯示：這一批失敗（逾時重試、略過）→ 收回、頁�
   assert.equal(trCount(env), 0, '略過：保留原文');
 });
 
+test('暫時顯示：號碼牌失效（unknown）重新交件 → 舊號碼牌先顯示的收回；新號碼牌自己的進度才顯示', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+  await trigger(env);
+  env.ts.progress(firstN(2));
+  await settle(env);
+  assert.equal(trCount(env), 2);
+  for (const j of env.ts.jobs.values()) j.state = 'dropped';   // 伺服器忘了這張號碼牌（重啟、過期）
+  env.ts.progress(() => undefined);   // 叫醒掛著的取件 → unknown
+  await settle(env);
+  assert.equal(env.ts.jobs.size, 2, '重新交件');
+  assert.equal(trCount(env), 0, '舊號碼牌先顯示的收回');
+  env.ts.progress(firstN(1, 1, 1, (t) => `新:${t}`));
+  await settle(env);
+  assert.equal(trCount(env), 1);
+  assert.equal(nextTr(byId(env, 'm0')).textContent, '新:Short paragraph number 0 here');
+  env.ts.finish();
+  await settle(env);
+  assert.equal(trCount(env), 3);
+});
+
 test('暫時顯示：還原、切換顯示方式時收回；僅譯文模式原地換字、收回後原文放回', async () => {
   const env = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
   const before = pageSnap(env);

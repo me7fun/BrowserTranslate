@@ -38,6 +38,11 @@ test('順序錯、形狀錯、多出的欄位、空輸入', () => {
   assert.deepEqual(extractItems(full, ['p0']), [{ id: 'p0', text: '甲' }], '最多 ids.length 筆');
   for (const bad of ['', 'abc', '{"items":', '{"items":{}}', '{"other":[{"id":"p0","text":"甲"}]}']) assert.deepEqual(extractItems(bad, ids), [], bad);
   assert.deepEqual(extractItems(null, ids), []);
+  // 巢狀物件裡的 "items" 不算（只認最外層物件自己的鍵）
+  const nested = '{"example":{"items":[{"id":"p0","text":"WRONG"}]},"items":[{"id":"p0","text":"RIGHT"}]}';
+  assert.deepEqual(extractItems(nested, ids), [{ id: 'p0', text: 'RIGHT' }]);
+  assert.deepEqual(extractItems('{"example":{"items":[{"id":"p0","text":"WRONG"}]}', ids), [], '最外層的 items 還沒出現');
+  assert.deepEqual(extractItems('[{"items":[{"id":"p0","text":"x"}]}]', ids), [], '最外層不是物件');
   assert.deepEqual(extractItems(full, []), []);
   assert.deepEqual(extractItems(full, null), []);
 });

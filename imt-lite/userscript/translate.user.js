@@ -1216,6 +1216,9 @@ function ticketPathOr(v, def) {
   return typeof v === 'string' && /^\/[^\s?#]*$/.test(v) ? v : def;
 }
 
+// 重新交件時嘗試編號的偏移（伺服器的嘗試編號每張號碼牌從 1 數、實際最多 2）
+const TICKET_ATTEMPT_STRIDE = 1000;
+
 // 取件回應裡的進度：{ attempt: 1 以上整數, version: 1 以上整數, items: [{ id, text }] }
 function isValidPartial(p) {
   return isObj(p) && Number.isInteger(p.attempt) && p.attempt >= 1 && Number.isInteger(p.version) && p.version >= 1 &&
@@ -1428,13 +1431,20 @@ function createTicketTransport(deps) {
             job.reissued = true;   // 每筆 send 只重新交件一次
             job.ticket = null;
             job.seenV = 0;         // 新號碼牌的進度版本從頭算
+            if (job.onProgress) {
+              // 舊號碼牌先顯示的作廢：交一份新嘗試、沒有段落的進度（顯示端照「換了嘗試」收回）
+              job.attemptBase += TICKET_ATTEMPT_STRIDE;
+              try { job.onProgress({ attempt: job.attemptBase, version: 0, items: [] }); } catch (_) { /* 顯示失敗不影響傳輸 */ }
+            }
             job.state = 'queued';
             enqueue(job, true);
           }
         }
         else if (x.status === 'pending' && job.onProgress && isValidPartial(x.partial) && x.partial.version > job.seenV) {
           job.seenV = x.partial.version;
-          try { job.onProgress(x.partial); } catch (_) { /* 顯示失敗不影響傳輸 */ }
+          // 嘗試編號加上這筆 send 第幾張號碼牌的偏移：重新交件後新號碼牌的嘗試從 1 數，也不會和舊號碼牌的混在一起
+          const p = { attempt: job.attemptBase + x.partial.attempt, version: x.partial.version, items: x.partial.items };
+          try { job.onProgress(p); } catch (_) { /* 顯示失敗不影響傳輸 */ }
         }
         // pending：繼續等
       }
@@ -1462,7 +1472,7 @@ function createTicketTransport(deps) {
     const job = {
       body, urgent: !!(opts && opts.urgent), state: 'queued', ticket: null, reissued: false,
       promoteLate: false, settled: false, timer: null, resolve: null, reject: null,
-      onProgress: opts && typeof opts.onProgress === 'function' ? opts.onProgress : null, seenV: 0,
+      onProgress: opts && typeof opts.onProgress === 'function' ? opts.onProgress : null, seenV: 0, attemptBase: 0,
     };
     const promise = new Promise((resolve, reject) => { job.resolve = resolve; job.reject = reject; });
     const myGen = gen;

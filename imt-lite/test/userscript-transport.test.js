@@ -511,7 +511,7 @@ test('穩健性：request 同步拋例外 → 當成 network；request 同步回
 });
 
 // 翻好一段先顯示（plans/imt-lite-stream-partial.md 第 6 點）
-test('onProgress：有它的號碼牌取件帶 seen；pending＋較新的 partial → 呼叫一次並更新 seen；舊的、格式錯的不叫；重交件從 0 算；沒有它的取件內容不變', async () => {
+test('onProgress：有它的號碼牌取件帶 seen；pending＋較新的 partial → 呼叫一次並更新 seen；舊的、格式錯的不叫；重交件作廢舊進度、從 0 算；沒有它的取件內容不變', async () => {
   const h = rig();
   const got = [];
   const a = h.send(B(1), { onProgress: (p) => got.push(p) });
@@ -537,8 +537,11 @@ test('onProgress：有它的號碼牌取件帶 seen；pending＋較新的 partia
   h.poll(h.last(), [{ ticket: tk(1), status: 'unknown' }, { ticket: tk(2), status: 'pending' }]);
   const re = h.last();
   assert.equal(re.path, SUBMIT);
+  assert.deepEqual(got[1], { attempt: 1000, version: 0, items: [] }, '重新交件：先交一份新嘗試、沒有段落的進度（舊號碼牌先顯示的作廢）');
   h.s202(re, tk(3));
   assert.deepEqual(h.last().body.seen, { [tk(3)]: 0 }, '新號碼牌的進度從 0 算');
+  h.poll(h.last(), [{ ticket: tk(3), status: 'pending', partial: p1 }, { ticket: tk(2), status: 'pending' }]);
+  assert.deepEqual(got[2], { attempt: 1001, version: 1, items: p1.items }, '新號碼牌的嘗試編號帶偏移，不和舊的混在一起');
   h.poll(h.last(), [{ ticket: tk(3), status: 'done', cues: CUES(1), cached: false }, { ticket: tk(2), status: 'done', cues: CUES(2), cached: false }]);
   await flush();
   assert.equal(a.state, 'resolved');

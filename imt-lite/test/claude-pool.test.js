@@ -285,12 +285,6 @@ test('checkIsolation（inputFormat: stream-json）：寫一則訊息後讀 init�
   assert.equal(bad.reasonCode, 'TOOLS_NOT_EMPTY');
 });
 
-test('收尾：所有假替身都已結束', async () => {
-  for (const f of allLogs) rows(f);
-  assert.ok(allPids.size > 5);
-  for (const pid of allPids) assert.equal(await waitGone(pid, 5000), true, `pid ${pid} 仍存在`);
-});
-
 // 翻好一段先顯示（plans/imt-lite-stream-partial.md 第 1 點）：runClaudeJsonFast 的 onText／onReset
 test('onText／onReset：池子與文字輸入兩條路都把累積文字交出去；重試前 onReset；init 不合格時一個字都不交', async () => {
   for (const enabled of [true, false]) {
@@ -330,4 +324,10 @@ test('onText／onReset 丟例外不影響結果', async () => {
   const res = await run(pool, newLog(), { env: { FAKE_CLAUDE_MODE: 'bad-once' }, onText: () => { throw new Error('boom'); }, onReset: () => { throw new Error('boom'); } });
   assert.deepEqual(res.data, GOOD);
   await pool.close();
+});
+
+test('收尾：所有假替身都已結束', async () => {
+  for (const f of allLogs) rows(f);
+  assert.ok(allPids.size > 5);
+  for (const pid of allPids) assert.equal(await waitGone(pid, 5000), true, `pid ${pid} 仍存在`);
 });

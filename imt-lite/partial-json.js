@@ -5,16 +5,18 @@
 // 遇到形狀不對（id、text 不是字串）、順序不對、或還沒寫完就停在那裡，不猜。
 // 最終結果仍由 makeWebpageValidator 整批驗證；這裡的結果只拿來先顯示。純函式。
 
-// 找 "items" 陣列開頭（[ 之後的位置）；找不到回 -1。只看字串外面的 "items"（掃描時跳過字串內容）
+// 找最外層物件的 "items" 陣列開頭（[ 之後的位置）；找不到回 -1。只認最外層物件自己的鍵（巢狀物件裡的 "items" 不算），
+// 掃描時跳過字串內容、追蹤 {／[ 的深度
 function itemsStart(text) {
   let i = 0;
+  let depth = 0;
   const n = text.length;
   while (i < n) {
     const c = text[i];
     if (c === '"') {
       const end = stringEnd(text, i);
       if (end === -1) return -1;
-      if (text.slice(i, end + 1) === '"items"') {
+      if (depth === 1 && text.slice(i, end + 1) === '"items"') {
         let j = end + 1;
         while (j < n && /\s/.test(text[j])) j++;
         if (text[j] !== ':') { i = end + 1; continue; }
@@ -26,6 +28,8 @@ function itemsStart(text) {
       i = end + 1;
       continue;
     }
+    if (c === '{' || c === '[') depth++;
+    else if (c === '}' || c === ']') depth--;
     i++;
   }
   return -1;
