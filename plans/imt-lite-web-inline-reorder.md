@@ -71,6 +71,7 @@
    - 現行標記規則那一節的文字**逐字不變**、`MARKUP_VERSION` 不換（帶 `marks` 的快取不失效）；附加的 inline 一節開頭寫明「只適用於帶 `"inline": true` 的段落；不帶的段落照上一節」。提示變長對現行格式的影響在階段 0 量（同 6 種句型用現行格式各跑 3 輪，對位結果與未加時相同才算過；不同就改成 inline 另開提示、該呼叫 `pool: undefined`，接受每批多 1.5～2 秒冷啟動）。
    - 同一批同時有 `marks` 與 `units` 的段落在協定上允許（伺服器照各自的規則驗）；腳本分批時盡量不混（見四之 9）。
 7. PLaMo 路徑（`translateWebpagePlamo`）：**不支援**。帶 `units` 的段落不呼叫模型，直接回 `fallback: true`，回應最上層多 `noInline: true`；腳本看到就整頁關掉新格式（之後都送現行格式，行為和現在一樣）。鍵照樣帶 `inline`（不會和 Claude 路徑互相命中）。
+7b. Google 路徑（`translateWebpageGoogle`，0.15.18 新增）：和 PLaMo 同一個政策——**不支援**。帶 `units` 的段落在送翻譯、讀寫快取之前就擋下，回 `fallback: true`、回應最上層 `noInline: true`（不然腳本會把目前的伺服器誤認成舊伺服器、多重送一批；也避免沒過 `inlineOk` 的譯文進快取）。整合測試各一條（PLaMo、Google）。同伴的快取編輯（`sourceOf`／`EDITABLE_SOURCE_KEYS`／`validateEditedText`）要認得 `units`：加進 `sourceOf` 與可編輯欄位，改過的譯文用 `inlineOk` 驗。
 8. Claude 路徑的流程（`runSharedJob` 內，改動侷限在「逐段驗證」那幾行）：
    - 第一次回來：`e.units` → `inlineOk`；`e.marks` → `marksOk`（不變）。不合格的進 `bad`。
    - 補翻：沿用現有的一次補翻（同一個期限規則），`bad` 裡兩種都可以有。
@@ -83,7 +84,7 @@
 ### 四、腳本（imt-lite/userscript/translate.user.js）
 1. **`formOf`**：在現行 `marked` 分支之前加一個分支——符合「一」的條件且 `!P.noInline && !P.split` → `{ kind: 'inline', esc, units: [...], items: [{ id, text, units: n, kind? }] }`。編碼用新的純函式 `webInlineEncode(tmpl, tnodes, unitOf)`（`unitOf[i]`＝第 i 個文字節點屬於第幾個單位，直屬文字是 -1；同一個原樣單位的多個文字節點合成一段）。
 2. **`sendBatch`**：重新組請求物件的地方加 `units`（只在有的時候）；收回應時把 `inline: true` 與最上層的 `noInline` 帶回給 `onBatchDone`。（同伴正在改 `sendBatch`／`onBatchDone`／`failBatch`，本計畫只加這幾個欄位，實作在它合進來之後才動，見「分階段」。）
-3. **解碼** `webInlineDecode(out, srcUnits, esc)` → `{ flow: [{ u: k } | { s: '文字' }], units: string[] } | null`：規則和伺服器 `inlineOk` 相同（兩邊各有一份、測試用同一組樣本）；`flow` 是輸出裡由左到右的順序。`resultOf` 的 `inline` 分支回 `{ flow, units }` 或 null。
+3. **解碼** `webInlineDecode(out, src, esc)`（`src`＝送出的那份編碼後原文整段，不是只有單位內容——「原文自由文字有實質內容時輸出的自由文字不可空」這條要看原文的自由文字才判得出來，Codex 第 3 輪）→ `{ flow: [{ u: k } | { s: '文字' }], units: string[] } | null`：規則和伺服器 `inlineOk` 相同（兩邊各有一份、測試用同一組樣本）；`flow` 是輸出裡由左到右的順序。`resultOf` 的 `inline` 分支回 `{ flow, units }` 或 null。
 4. **寫入** `writeInline(P, r)`（`applyTranslation` 在僅譯文模式、結果帶 `flow` 時走這裡；寫入前的「文字與節點沒變」檢查、佔用衝突檢查、`P.res`／`P.state` 的處理和 `writeInPlace` 相同）：
    - **寫入前重新確認資格（Codex 第 2 輪第 2 點）**：譯文在路上的期間，網站可能在單位之間插了圖片、把容器改成 flex、在單位裡加了互動元件，使用者也可能把焦點移到連結上——這些都不改文字與文字節點，現行的「文字與節點沒變」檢查看不出來，而且 `onParaChanged` 在 `sending` 時直接返回。所以任何寫入之前：
      1. 重跑「一」的全部 DOM 條件（和 `formOf` 用同一個函式 `inlineEligible(P)`，不另寫一份）。
@@ -96,7 +97,7 @@
      - 帶字的段 → 依序取用原有的「帶字直屬文字節點」；純空白的段 → 依序取用原有的「只有空白的直屬文字節點」，沒有了再用帶字的；都不夠 → `doc.createTextNode()` 新建，記進 `madeText`（WeakSet）與紀錄的 `made`。取用到的節點寫 `nodeValue`、照現行方式記進 `owned`（`orig`／`written`）。
      - 用不到的直屬文字節點（帶字的、只有空白的都算）：`nodeValue` 寫成空字串（照樣記進 `owned`，還原時放回原文），排在尾側不動的節點之前。
      - `{ u: k }` → 那個單位的元素。可翻單位：它唯一的文字節點寫譯文（去頭尾空白；和原文相同就不寫）。原樣單位：不寫。
-     - 空白：自由文字照模型輸出（連續空白壓成一個）；段與段、段與單位交界兩側都是中日文時不留空白（沿用 `webTightEdge`）。單位內原本的頭尾空白不保留（空白一律由自由文字帶）。
+     - 空白：自由文字照模型輸出（連續空白壓成一個）；段與段、段與單位交界兩側都是中日文時不留空白（沿用 `webTightEdge`）。**譯文裡單位內的頭尾空白不能直接丟**（`⟦1⟧Hello ⟦/1⟧⟦2⟧world⟦/2⟧` 直接去空白會變成 Helloworld——Codex 第 3 輪）：解碼時先把每個單位內容的頭、尾空白**移到相鄰的自由文字段**（頭側空白接到前一段尾、尾側空白接到後一段頭），再對自由文字做上面的正規化；單位內容本身才去頭尾空白。
    - **先算好、再動手**：純函式 `planInline(P, r)` 先算出完整的目標順序、每個節點要寫的字、要新建幾個節點；算不出來（節點不夠對應等）→ 當作解碼不過，一個節點都不動。
    - **新建的節點和既有的節點走不同的路（Codex 第 2 輪第 1 點）**：新建的文字節點還沒接上文件，`moveBefore` 對它會丟 `HierarchyRequestError` → 新建節點一律用 `insertBefore` 放到目標位置；`moveBefore`（Chromium 133+，搬動時保留動畫、焦點、iframe 狀態）只用在「已經是 `P.el` 子節點」的既有節點，沒有這個方法才用 `insertBefore`。由左到右比對目標順序與目前順序，位置不對的才搬；順序本來就相同 → 一次都不搬（效果等同現行原地換字）。
    - **做到一半失敗要整個復原**：寫字、插入、搬動整段包在 `try` 裡；丟例外 → 照四之 6 `restoreOrder`（拿掉已插入的新建節點、既有節點放回 `orig` 的先後）、這一輪寫過的文字節點照 `owned` 放回原文、`P.noInline = true`、照現行格式重排；診斷 `web-inline {"abort":1}`（只記例外型別名稱）。復原本身再丟例外 → 這一段 `giveUp`（不再動它）。
@@ -173,6 +174,8 @@
   - shadow root 裡含兩個普通連結的 `<p>` → 送現行格式（不帶 `units`）。
   - （Codex 第 2 輪補的）譯文需要的自由文字段比原文多（要新建節點），而且測試環境裝了會對「未接上文件的節點」丟 `HierarchyRequestError` 的 `moveBefore` 替身 → 套用成功、新建節點用 `insertBefore`、既有節點用 `moveBefore`。
   - 搬動到一半丟例外（替身在第 2 次搬動時丟）→ `childNodes` 的先後與 `nodeValue` 回到翻譯前、沒有殘留新建節點、段落改用現行格式翻完。
+  - （Codex 第 3 輪補的）輸出的空白寫在標記裡面（`⟦1⟧Hello ⟦/1⟧⟦2⟧world⟦/2⟧`、`⟦1⟧Hello⟦/1⟧⟦2⟧ world⟦/2⟧`）→ 套用後兩個單位之間有一個空白；單位譯文與原文相同時不寫但空白照樣處理。
+  - 兩筆單位內容相同、原文自由文字不同（一筆有整句、一筆只有虛詞）的樣本，輸出都只有標記 → 腳本 `webInlineDecode` 與伺服器 `inlineOk` 的判定逐筆相同（前者不過、後者過）。
   - 延後回應的三種情況：回應回來前在兩個單位之間插入 `<img>`／把 `P.el` 改成 `display:flex`／把焦點移到其中一個連結 → 這份結果不套用（節點先後不變）、改送現行格式。
 - **真機（Edge，逐張看截圖；每一類至少一頁，不是只看出問題的那頁）**：
   - 類型 1：維基 Drum_brake 歷史節 Jaguar 句（連結的字、語序、滑鼠移上連結看網址對不對）、Bicycle_brake 首段、Electric_car 首段。
@@ -210,6 +213,7 @@
 - 第 1 次送審時 Codex 額度用完，額度重置後補送。
 - **Codex 第 1 輪（needs-attention，2 high＋2 medium，全部採納）**：(1) 只比子節點成員偵測不到網站把節點搬回原順序 → 記 `applied` 完整清單、逐一比對先後；(2) 純空白的自由文字段沒有節點承載 → 正規化後非空的每段都配節點；(3) 條件沒排除 shadow root 裡的普通段落 → 加 `rootOf(P.el) === null`；(4) 沿用 `foughtEls` 會整段放棄 → 另存 `inlineFights`，達門檻只改用現行格式。
 - **Codex 第 2 輪（needs-attention，2 high，全部採納）**：(1) 新建的文字節點不能用 `moveBefore` → 新建用 `insertBefore`、既有才用 `moveBefore`，先算好再動手、失敗整個復原；(2) 套用前只查文字與節點不夠 → 寫入前重跑全部資格條件並比對單位對應，不過就不套用、改現行格式。
+- **Codex 第 3 輪（needs-attention，0 high、3 medium；已到 3 輪上限，不再送審）**：三條都採納——(1) Google 路徑沒有 `units` 政策 → 比照 PLaMo 擋下回 `noInline`；(2) 單位內頭尾空白直接去掉會黏字 → 先移到相鄰自由文字；(3) 腳本解碼函式拿不到原文自由文字 → 參數改成整段編碼後原文。實作完成後的 diff 仍會送 Codex 審。
 
 ## 階段 0 結果（2026-12-09，實驗伺服器 8789、haiku、zh-TW）
 
