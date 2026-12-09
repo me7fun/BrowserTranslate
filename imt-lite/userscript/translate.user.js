@@ -8179,7 +8179,12 @@ function startLive(diag) {
 
   function toast(key) {
     if (!toastEl) return;
-    toastEl.textContent = key ? t(key, pickUiLang(view.uiLang || stored('uiLang', ''), navigatorLang())) : '';
+    // 宿主是 all:initial：不設字型會用瀏覽器預設（襯線字）。和字幕行同一套：介面語言的 lang 與字型
+    const lang = pickUiLang(view.uiLang || stored('uiLang', ''), navigatorLang());
+    const tag = langTagFor(lang);
+    toastEl.setAttribute('lang', tag);
+    toastEl.style.setProperty('font-family', fontFamilyFor(tag));
+    toastEl.textContent = key ? t(key, lang) : '';
     toastEl.className = key ? 'toast' : 'toast off';
   }
 
