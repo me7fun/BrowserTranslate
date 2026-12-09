@@ -1280,20 +1280,6 @@ test('PATCH /api/settings/quick：清單滿 500 筆 → 新增 400 不落盤；�
   assert.equal(sites[499], 'one-more.example');
 });
 
-test('收尾：log 與回應都不含 token；所有假替身行程都已結束', async () => {
-  for (const logs of allServerLogs) {
-    for (const line of logs) for (const tok of allTokens) assert.ok(!line.includes(tok), `log 含 token：${line}`);
-  }
-  for (const body of allResponseBodies) {
-    if (body.includes('"settings"')) continue; // GET/PUT /api/settings 本來就回傳 token
-    for (const tok of allTokens) assert.ok(!body.includes(tok), '回應含 token');
-  }
-  assert.ok(allServerLogs.some((logs) => logs.some((l) => /伺服器已啟動：http:\/\/127\.0\.0\.1:\d+/.test(l))));
-  for (const f of allLogFiles) readLaunches(f);
-  assert.ok(allPids.size > 5);
-  await until(() => [...allPids].every((pid) => !isPidAlive(pid)), '所有假替身行程結束');
-});
-
 // Google 官方金鑰（plans/imt-lite-google-html.md）：寫入限定——GET／PUT／quick 的回應都只有 apiKeySet，不含金鑰本身
 test('Google 金鑰：PUT 設定後寫進 config.json；GET／PUT／quick 回應只有 apiKeySet；沒帶鍵不動；空字串清除；apiKeySet 送進來忽略；格式不對 400', async (t) => {
   const KEY = 'AIzaFAKE_key_for_api_test_0123';
@@ -1323,4 +1309,19 @@ test('Google 金鑰：PUT 設定後寫進 config.json；GET／PUT／quick 回應
   const p3 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.sameOrigin(), body: { google: { apiKey: '' } } });
   assert.deepEqual(p3.json.settings.google, { apiKeySet: false });
   assert.equal(JSON.parse(fs.readFileSync(s.configPath, 'utf8')).google.apiKey, '');
+});
+
+test('收尾：log 與回應都不含 token；所有假替身行程都已結束', async () => {
+  for (const logs of allServerLogs) {
+    for (const line of logs) for (const tok of allTokens) assert.ok(!line.includes(tok), `log 含 token：${line}`);
+  }
+  for (const body of allResponseBodies) {
+    if (body.includes('"settings"')) continue; // GET/PUT /api/settings 本來就回傳 token
+    for (const tok of allTokens) assert.ok(!body.includes(tok), '回應含 token');
+  }
+  assert.ok(allServerLogs.some((logs) => logs.some((l) => /伺服器已啟動：http:\/\/127\.0\.0\.1:\d+/.test(l))));
+  for (const f of allLogFiles) readLaunches(f);
+  assert.ok(allPids.size > 5);
+  // 整套測試負載重時 Windows 殺樹可能要好幾秒：放寬到 30 秒（真的漏掉的行程仍會在這裡被抓到）
+  await until(() => [...allPids].every((pid) => !isPidAlive(pid)), '所有假替身行程結束', 30000);
 });
