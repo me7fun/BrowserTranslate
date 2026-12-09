@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.4
+// @version      0.15.5
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.4';
+const VERSION = '0.15.5';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -9360,6 +9360,7 @@ function startWebpage(diag, loaderHost, live) {
   let rootListenMax = WEB_ROOT_LISTEN_MIN;
   let slotSeen = new WeakMap();      // 宿主的子節點 → 掃到時它放進的 <slot>（之後指派變了要重來，見 slotCheck）
   const slotHosts = new Set();       // slot 指派可能變了的宿主（slot／name 屬性變動、slotchange）：下一輪變動處理時核對
+  const slotDirty = new Set();       // 放進來的東西變了的 <slot>（slotchange 的對象、來源被拿掉）：空了就要掃它自己的預設內容
   let revealDue = false;
   let pageHidden = false;            // 整頁（body／<html>）藏著：顯示出來時整頁重掃
   let ballCheck = false;
@@ -9546,7 +9547,7 @@ function startWebpage(diag, loaderHost, live) {
       mo.observe(sr, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: WEB_WATCH_ATTRS });
       rootCount++;
       if (rootListeners.length >= rootListenMax) pruneRootListeners();
-      listen(rootListeners, sr, 'slotchange', () => onSlotChange(sr));
+      listen(rootListeners, sr, 'slotchange', (e) => onSlotChange(sr, e));
     } catch (_) { /* 忽略 */ }
   }
 
@@ -10822,6 +10823,7 @@ function startWebpage(diag, loaderHost, live) {
     rootListenMax = WEB_ROOT_LISTEN_MIN;
     slotSeen = new WeakMap();
     slotHosts.clear();
+    slotDirty.clear();
     revealDue = false;
     pageHidden = false;
     ballCheck = false;
@@ -11044,9 +11046,11 @@ function startWebpage(diag, loaderHost, live) {
     if (sr && seenRoots.has(sr)) slotHosts.add(host);
   }
 
-  function onSlotChange(sr) {
+  function onSlotChange(sr, e) {
     if (state !== 'on' || halted || !sr.host || !seenRoots.has(sr)) return;
     slotHosts.add(sr.host);
+    const slot = e && e.target;
+    if (slot && slot.nodeType === 1 && tagOf(slot) === 'SLOT') slotDirty.add(slot);
     if (mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
   }
 
@@ -11084,6 +11088,23 @@ function startWebpage(diag, loaderHost, live) {
         if (P && P.trEl && P.trEl.parentNode === host && (attrOfEl(P.trEl, 'slot') || '') !== (attrOfEl(c, 'slot') || '')) { moved.add(c); roots.push(c); }
       }
     }
+  }
+
+  // 放進來的東西變了的 slot 現在空了（來源全部被拿掉；我們接在來源後面的譯文元素也清掉了）：畫出來的是它自己的預設內容 → 排進下一輪重掃。
+  // 在一輪變動處理的最後才看：那時作廢段落的譯文元素已經拿掉，不會還佔著 slot。回 true＝有排
+  function slotEmptied() {
+    let due = false;
+    for (const slot of [...slotDirty]) {
+      slotDirty.delete(slot);
+      if (!slot.isConnected) continue;
+      let got = null;
+      try { got = typeof slot.assignedNodes === 'function' ? slot.assignedNodes() : null; } catch (_) { got = null; }
+      if (got && got.length) continue;   // 還有東西放在裡面：由 slotCheck 逐個核對
+      changedNodes.add(slot);
+      addedRoots.add(slot);
+      due = true;
+    }
+    return due;
   }
 
   function onMutations(records) {
@@ -11127,12 +11148,21 @@ function startWebpage(diag, loaderHost, live) {
       // shadow root 自己的子節點增減：算在宿主上（段落表、重掃的起點都是元素）
       const target = r.target && r.target.nodeType === 11 && r.target.host ? r.target.host : r.target;
       changedNodes.add(target);
+      // 宿主的子節點增減：指派跟著變。被拿掉的來源原本待的 slot 記下來（空了要掃預設內容、行內片段要重新分段）
+      for (const n of removed) {
+        const was = slotSeen.get(n);
+        if (!was) continue;
+        slotSeen.delete(n);
+        slotDirty.add(was);
+        removedFrom.add(was);
+      }
+      if (r.target && r.target.nodeType === 1) { const sr = openRoot(r.target); if (sr && seenRoots.has(sr)) slotHosts.add(r.target); }
       if (removed.length && target && target.nodeType === 1) removedFrom.add(target);
       for (const a of added) if (a.nodeType === 1) addedRoots.add(a);
       // 新增文字節點：所在元素當新增子樹重掃
       if (target && target.nodeType === 1 && added.some((a) => a.nodeType === 3)) addedRoots.add(target);
     }
-    if (mutTimer === null && (revealDue || ballCheck || slotHosts.size || changedNodes.size || changedParas.size || addedRoots.size || removedFrom.size)) {
+    if (mutTimer === null && (revealDue || ballCheck || slotHosts.size || slotDirty.size || changedNodes.size || changedParas.size || addedRoots.size || removedFrom.size)) {
       mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
     }
   }
@@ -11267,6 +11297,7 @@ function startWebpage(diag, loaderHost, live) {
     // 換過字、已離開文件的節點不再佔用（記憶體裡的原文移到 lost：網站之後把它放回來時，擷取文字照樣讀原文）
     for (const [n, r] of [...owned]) if (!n.isConnected) { owned.delete(n); lost.set(n, r); }
     if (seen.size || added || pruned) diag('web-mutation', { changed: seen.size, found: added, pruned });
+    if (slotDirty.size && slotEmptied() && mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
   }
 
   function onIntersections(entries) {

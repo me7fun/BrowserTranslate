@@ -5732,3 +5732,75 @@ test('0.15.3 slotchange 監聽的清單不會一直長：聽的 shadow root 到 
   assert.equal([fresh, ...hosts].filter((x) => count(x) !== 0).length, 0, '還原後全部解除');
   assert.deepEqual(env.by('web-error'), []);
 });
+
+// ---------------------------------------------------------------------------
+// 0.15.5（Codex 審查）：具名 slot 的來源全部被拿掉 → slot 自己的預設內容變看得到，要補翻
+// ---------------------------------------------------------------------------
+
+// <tab-box>：<slot name="content"> 有自己的預設內容（<p id="fb">）；宿主有兩個放進這個 slot 的段落
+function fallbackPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  const refs = {};
+  dom.refs = refs;
+  const box = h('tab-box', { id: 'box', css: { display: 'block' } },
+    h('p', { id: 'a', slot: 'content' }, 'Visible panel text here'),
+    h('p', { id: 'a2', slot: 'content' }, 'Second panel text here'));
+  refs.root = box.attachShadow({ mode: 'open' });
+  refs.fb = h('p', { id: 'fb' }, 'Default panel text shown');
+  refs.slot = h('slot', { name: 'content' }, refs.fb);
+  refs.root.appendChild(h('div', {}, refs.slot));
+  dom.body.appendChild(h('main', {}, h('h1', { id: 'title' }, 'Tabbed product details'), box));
+}
+
+for (const mode of ['dual', 'translation']) {
+  for (const events of [true, false]) {
+    test(`0.15.5 Codex 具名 slot 的來源全部拿掉（${mode}，${events ? '照瀏覽器發 slotchange' : '只有子節點變動通知'}）：slot 的預設內容變看得到 → 補翻（譯文元素清掉之後才看得到也一樣）；來源放回來 → 預設內容的譯文拿掉、來源照對照表重現`, async () => {
+      const env = makeEnv({ gmStore: paired(), page: fallbackPage });
+      const r = R(env);
+      const fn = mode === 'translation' ? markEcho : echo;
+      const box = byId(env, 'box');
+      const a = byId(env, 'a');
+      const a2 = byId(env, 'a2');
+      const shown = (el, text) => (mode === 'translation' ? textsUnder(el).join('') === `譯:${text}` : (textsUnder(el).join('') === text && !!nextTr(el) && nextTr(el).textContent === `譯:${text}`));
+      const plain = (el, text) => textsUnder(el).join('') === text && nextTr(el) === null;
+      const slotEvent = () => { if (events) r.root.fire('slotchange', { target: r.slot, isTrusted: true }); };
+      await trigger(env, mode === 'translation' ? TRANSLATION() : SETTINGS());
+      await answerAll(env, fn);
+      assert.ok(shown(a, 'Visible panel text here') && shown(a2, 'Second panel text here'), '前提：放進 slot 的段落已翻');
+      assert.ok(plain(r.fb, 'Default panel text shown'), '前提：有東西放進 slot 時，它的預設內容不畫、不翻');
+      assert.ok(!sentTextsOf(env).includes('Default panel text shown'), '前提：預設內容沒送');
+
+      // 來源全部拿掉：瀏覽器先為「來源離開」發一次 slotchange；我們的譯文元素清掉時再發一次
+      box.removeChild(a);
+      box.removeChild(a2);
+      slotEvent();
+      await settle(env);
+      assert.equal(box.childNodes.length, 0, '來源拿掉後，接在後面的譯文元素也清掉（不留在 slot 裡）');
+      slotEvent();
+      await slotStep(env, fn);
+      assert.ok(sentTextsOf(env).includes('Default panel text shown'), '變看得到的預設內容送去翻');
+      assert.ok(shown(r.fb, 'Default panel text shown'), '預設內容補翻');
+      slotEvent();   // 再來一次也不會壞、不重送
+      const n = env.syncs().length;
+      await slotStep(env, fn);
+      assert.ok(shown(r.fb, 'Default panel text shown'));
+      assert.equal(env.syncs().length, n, '再來一次 slotchange 不重送');
+
+      // 來源放回來：預設內容又不畫了 → 它的譯文拿掉；來源照對照表重現
+      box.appendChild(a);
+      slotEvent();
+      await slotStep(env, fn);
+      assert.ok(plain(r.fb, 'Default panel text shown'), '預設內容不畫了：譯文拿掉');
+      assert.ok(shown(a, 'Visible panel text here'), '放回來的來源：譯文重現');
+      if (mode === 'dual') assert.equal(nextTr(a).assignedSlot, r.slot);
+      assert.equal(env.syncs().length, n, '放回來不重送（對照表）');
+      await quiet(env, '來源放回來之後');
+
+      click(env);   // 還原
+      await settle(env);
+      assert.ok(plain(a, 'Visible panel text here') && plain(r.fb, 'Default panel text shown'));
+      assert.ok(!deepPage(env).includes('譯:'), '還原零殘留');
+      assert.deepEqual(env.by('web-error'), []);
+    });
+  }
+}
