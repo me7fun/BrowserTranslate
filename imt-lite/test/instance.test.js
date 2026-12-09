@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
 
-const { cleanupStale, createInstance, prepareInstance, hasMarker, ownerAlive, defaultRunDir } = require('../instance');
+const { cleanupStale, createInstance, prepareInstance, hasMarker, splitArgs, ownerAlive, defaultRunDir } = require('../instance');
 
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-instance-test-')); });
@@ -43,6 +43,85 @@ test('hasMarker：只認 --imt-instance=<marker> 與 --alias <marker> 兩種帶�
   assert.equal(hasMarker(`tool.exe "say \\"hi\\" --imt-instance=${m}"`, m), false);
   assert.equal(hasMarker(null, m), false);
   assert.equal(hasMarker(`x --alias ${m}`, 'imt-inst-bad'), false);   // marker 格式不對一律不比
+});
+
+// A93：Windows 有兩套拆命令列的規則，只差在「引號裡緊接著的第二個雙引號」——
+//   程式自己的 C 執行階段（argv）：字面引號、仍在引號內；CommandLineToArgvW：字面引號、離開引號。
+// 不知道別的程式用哪一套 → 兩套都拆得出 marker 參數才算是我們的子行程。
+// 對照表 win-argv-truth.json 是在真的 Windows 上量的（下面有一項測試會在 Windows 上重量一次比對）
+const TRUTH = JSON.parse(fs.readFileSync(path.join(__dirname, 'win-argv-truth.json'), 'utf8'));
+
+test('splitArgs：兩套規則各自和 Windows 實測的結果一致（對照表）', () => {
+  assert.ok(TRUTH.length >= 40);
+  for (const row of TRUTH) {
+    const line = `prog.exe ${row.tail}`;
+    assert.deepEqual(splitArgs(line, 'crt'), ['prog.exe', ...row.crt], `crt: ${row.tail}`);
+    assert.deepEqual(splitArgs(line, 'argvw'), ['prog.exe', ...row.argvw], `argvw: ${row.tail}`);
+  }
+  // 程式名（第一個參數）不處理反斜線跳脫；有空白的路徑要靠引號
+  assert.deepEqual(splitArgs('"C:\\Program Files\\x\\tool.exe" a', 'crt'), ['C:\\Program Files\\x\\tool.exe', 'a']);
+  assert.deepEqual(splitArgs('"C:\\Program Files\\x\\tool.exe" a', 'argvw'), ['C:\\Program Files\\x\\tool.exe', 'a']);
+  assert.deepEqual(splitArgs('"C:\\dir\\" a', 'crt'), ['C:\\dir\\', 'a']);
+  assert.deepEqual(splitArgs('"C:\\dir\\" a', 'argvw'), ['C:\\dir\\', 'a']);
+  assert.deepEqual(splitArgs('', 'crt'), ['']);
+});
+
+test('hasMarker：引號裡的連續雙引號——兩套拆法有一套不認就不算（別的程式的命令列不可被當成我們的子行程）', () => {
+  const m = 'imt-inst-0123456789ab';
+  // 一套拆得開、另一套是同一個參數
+  assert.equal(hasMarker(`tool.exe "x""" --alias ${m}`, m), false);
+  assert.equal(hasMarker(`tool.exe "x"" --alias ${m}`, m), false);
+  assert.equal(hasMarker(`tool.exe "q """ --alias ${m}`, m), false);
+  assert.equal(hasMarker(`tool.exe "q """" --alias ${m}`, m), false);
+  assert.equal(hasMarker(`tool.exe x" """ --alias ${m}`, m), false);
+  assert.equal(hasMarker(`tool.exe x" "" --alias ${m}`, m), false);
+  assert.equal(hasMarker(`tool.exe "q ""--alias" ${m}`, m), false);
+  // 兩套都說這個參數帶著字面引號（不等於 marker）
+  assert.equal(hasMarker(`tool.exe --alias """${m}"""`, m), false);
+  // 結尾反斜線吃掉引號：後面整段是同一個參數
+  assert.equal(hasMarker(`tool.exe "C:\\dir\\" --alias ${m}`, m), false);
+  // 兩套都拆得出來的寫法照認
+  assert.equal(hasMarker(`tool.exe "C:\\dir\\\\" --alias ${m}`, m), true);
+  assert.equal(hasMarker(`tool.exe --alias ""${m}""`, m), true);
+  assert.equal(hasMarker(`tool.exe "--alias" ${m}""`, m), true);
+  assert.equal(hasMarker(`tool.exe "" --alias ${m}`, m), true);
+  assert.equal(hasMarker(`tool.exe -m "C:\\a b\\m.gguf" --dir "C:\\a b\\dir\\\\" --alias ${m}`, m), true);
+  assert.equal(hasMarker(`tool.exe -I -u "C:\\a b\\w.py" "" --imt-instance=${m}`, m), true);
+});
+
+// 在真的 Windows 上重量一次：CRT＝node 子行程實際收到的 argv（命令列原樣交給它）；CommandLineToArgvW＝PowerShell 直接呼叫系統函式
+test('splitArgs 的對照表和這台 Windows 實際的拆法一致', { skip: process.platform !== 'win32', timeout: 120000 }, () => {
+  const { spawnSync } = require('node:child_process');
+  const quotedNode = `"${process.execPath}"`;
+  for (const row of TRUTH) {
+    const r = spawnSync(process.execPath, ['-e', '"process.stdout.write(JSON.stringify(process.argv.slice(1)))"', '--', row.tail],
+      { argv0: quotedNode, windowsVerbatimArguments: true, encoding: 'utf8', windowsHide: true });
+    assert.deepEqual(JSON.parse(r.stdout), row.crt, `crt: ${row.tail} ${r.stderr}`);
+  }
+  const casesFile = path.join(root, 'argv-cases.json');
+  fs.writeFileSync(casesFile, JSON.stringify(TRUTH.map((row) => `prog.exe ${row.tail}`)));
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "Add-Type @'",
+    'using System; using System.Runtime.InteropServices;',
+    'public static class ImtArgvW {',
+    '  [DllImport("shell32.dll", SetLastError=true)] static extern IntPtr CommandLineToArgvW([MarshalAs(UnmanagedType.LPWStr)] string lpCmdLine, out int pNumArgs);',
+    '  [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr h);',
+    '  public static string[] Split(string s) {',
+    '    int n; IntPtr p = CommandLineToArgvW(s, out n);',
+    '    if (p == IntPtr.Zero) return null;',
+    '    try { string[] r = new string[n]; for (int i = 0; i < n; i++) r[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(p, i * IntPtr.Size)); return r; }',
+    '    finally { LocalFree(p); }',
+    '  }',
+    '}',
+    "'@",
+    `$cases = Get-Content -LiteralPath '${casesFile.replace(/'/g, "''")}' -Raw -Encoding UTF8 | ConvertFrom-Json`,
+    "$rows = foreach ($c in $cases) { '[' + ((@([ImtArgvW]::Split($c) | Select-Object -Skip 1) | ForEach-Object { ConvertTo-Json ([string]$_) -Compress }) -join ',') + ']' }",
+    "[Console]::Out.Write('[' + ($rows -join ',') + ']')",
+  ].join('\n');
+  const pr = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true });
+  const got = JSON.parse(pr.stdout);
+  assert.deepEqual(got, TRUTH.map((row) => row.argvw), pr.stderr);
 });
 
 test('ownerAlive：pid 在而且建立時間相符才算活著；拿不到建立時間當活著', () => {
@@ -267,20 +346,24 @@ test('cleanupStale（真行程）：找到帶 marker 的行程並結束；不在
   const dir = newDir();
   const id = '0f0f0f0f0f0f';
   const marker = `imt-inst-${id}`;
-  const victim = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', `--imt-instance=${marker}`], { detached: true, stdio: 'ignore', windowsHide: true });
+  // live-whisper.js 的帶法（--imt-instance=<marker> 放最後），前面有帶空白的路徑與空字串參數
+  const victim = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', 'C:\\a b\\worker.py', '', `--imt-instance=${marker}`], { detached: true, stdio: 'ignore', windowsHide: true, shell: false });
   const bystander = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', `--imt-instance=${marker}0`], { detached: true, stdio: 'ignore', windowsHide: true });
-  victim.unref(); bystander.unref();
+  // live-plamo.js 的帶法（--alias <marker> 放最後），前面的參數有空白、結尾反斜線、空字串——Node 幫忙加的引號與跳脫兩套拆法都要認得
+  const victim2 = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', '-m', 'C:\\a b\\m.gguf', '--dir', 'C:\\a b\\dir\\', '', 'say "hi"', '--alias', marker], { detached: true, stdio: 'ignore', windowsHide: true, shell: false });
+  victim.unref(); bystander.unref(); victim2.unref();
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
   try {
     writeRec(dir, id, { pid: 999999, startedAt: 1 });   // 擁有者不存在
     const r = await cleanupStale({ runDir: dir });
     assert.equal(r.ok, true, JSON.stringify(r));
-    assert.deepEqual(r.cleaned.map((c) => c.killed), [[victim.pid]]);
+    assert.deepEqual(r.cleaned.map((c) => [...c.killed].sort((a, b) => a - b)), [[victim.pid, victim2.pid].sort((a, b) => a - b)]);
     assert.equal(alive(victim.pid), false);
+    assert.equal(alive(victim2.pid), false);
     assert.equal(alive(bystander.pid), true);
     assert.deepEqual(fs.readdirSync(dir), []);
   } finally {
-    for (const p of [victim, bystander]) {
+    for (const p of [victim, bystander, victim2]) {
       try { if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(p.pid), '/F'], { stdio: 'ignore' }); else process.kill(p.pid, 'SIGKILL'); } catch { /* 已不在 */ }
     }
   }
