@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.35
+// @version      0.15.36
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.35';
+const VERSION = '0.15.36';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -10142,7 +10142,8 @@ const WEB_FIGHT_MAX = 3;
 const WEB_FIGHT_WINDOW_MS = 10000;
 // 行內重排（plans/imt-lite-web-inline-reorder.md）：搬動會有副作用的元素——單位本身或裡面有這些就不用新格式
 const WEB_INLINE_NO_MOVE = new Set(['IFRAME', 'VIDEO', 'AUDIO', 'OBJECT', 'EMBED', 'CANVAS', 'INPUT', 'SELECT', 'TEXTAREA', 'BUTTON']);
-const WEB_INLINE_SCAN_MAX = 300;           // 一段的單位裡最多看幾個元素（超過就不用新格式）
+const WEB_INLINE_BOX_DEPTH = 3;            // 行內重排往外殼裡最多走幾層（inlineEligible）
+const WEB_INLINE_SCAN_MAX = 300;          // 一段的單位裡最多看幾個元素（超過就不用新格式）
 
 // 強制略過的子樹（挑段落與擷取文字共用同一套）
 const WEB_SKIP_MEDIA = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'MATH', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO']);
@@ -11387,8 +11388,19 @@ function startWebpage(diag, loaderHost, live) {
     if (view().webpage.inlineReorder === false) return no('setting');
     if (inlineOff) return no('off');
     if (P.noInline) return no('para');
-    const el = P.el;
     if (P.tn.length < 2) return no('few');
+    // 外殼（plans/imt-lite-web-inline-box.md）：段落元素底下只有一個帶字的子元素、全部的字都在它裡面，而它裡面又夾著行內元素
+    // （<li><a>4.3. The <code>range()</code> Function</a></li>）→ 在段落這一層是「一個單位裡好幾個文字節點」（nested）。
+    // 這時往裡走一層，把那個子元素當成搬動的範圍（box）；最多走 WEB_INLINE_BOX_DEPTH 層。外殼旁邊不帶字的節點都不動
+    let q = inlineAt(P, P.el);
+    for (let depth = 0; !q.ok && q.inner && depth < WEB_INLINE_BOX_DEPTH; depth++) q = inlineAt(P, q.inner);
+    return q;
+  }
+
+  // el＝搬動的範圍（段落元素，或它裡面唯一帶字的那層外殼）。回傳同 inlineEligible，多 box＝el；
+  // 不行而且原因是「唯一的單位裡有好幾個文字節點」時多 inner＝那個單位的元素（可以再往裡走）
+  function inlineAt(P, el) {
+    const no = (why) => ({ ok: false, why });
     // 只做主文件裡的普通元素：shadow root 裡的、<slot>、有 open shadow root 的照現行格式
     if (tagOf(el) === 'SLOT' || openRoot(el) || rootOf(el)) return no('shadow');
     const kids = movedKids(el) || Array.from(el.childNodes || []);
@@ -11418,7 +11430,7 @@ function startWebpage(diag, loaderHost, live) {
       // 帶字的引用標記拆成好幾個文字節點（日文維基的 [注釈 1]＝「[」「注釈」「 1」「]」）：當原樣單位——不翻、整個跟著搬
       // （和 [17] 同一種待遇；不這樣整段會因為 nested 退回舊格式）。只有一個文字節點的照舊當可翻單位，不改既有行為
       if (real.length && list.length !== 1 && webCiteMark(tagOf(kids[k]), list.map((i) => P.tn[i].text))) real = [];
-      if (real.length && list.length !== 1) return no('nested');
+      if (real.length && list.length !== 1) return { ok: false, why: 'nested', inner: unitAt.size === 1 && !free.size ? kids[k] : null };
       if (real.length) words++;
       for (const i of list) unitOf[i] = els.length;
       els.push(kids[k]);
@@ -11479,7 +11491,7 @@ function startWebpage(diag, loaderHost, live) {
       if (els.indexOf(n) !== -1) return no('focus');
       break;
     }
-    return { ok: true, kids, a, b, free, els, kinds, unitOf, fixed, spacers, tn: P.tn.map((t) => t.node) };
+    return { ok: true, box: el, kids, a, b, free, els, kinds, unitOf, fixed, spacers, tn: P.tn.map((t) => t.node) };
   }
 
   // 段落中間不帶任何要翻的字的元素，能不能留在行內重排的範圍裡（inlineEligible 的 gap 例外）：
@@ -11606,7 +11618,8 @@ function startWebpage(diag, loaderHost, live) {
   // 只做三件事：改文字節點的值、在段落元素底下新建文字節點、在同一個父元素裡搬動既有的子節點；不移除網站的任何節點。
   // 回 true＝有寫進頁面
   function writeInline(P, r) {
-    if (ordered.has(P.el)) restoreOrder(P.el);   // 重套：先回到搬動前的順序
+    const was = P.box || P.el;
+    if (ordered.has(was)) restoreOrder(was);   // 重套：先回到搬動前的順序
     const q = inlineEligible(P);
     const inl = r.inl;
     let why = '';
@@ -11626,7 +11639,7 @@ function startWebpage(diag, loaderHost, live) {
     P.res = { text: r.text, segs: null, inl: r };
     P.state = 'done';
     if (isSameWebTranslation(P.text, r.text)) { restoreOwned(P); return false; }
-    const el = P.el;
+    const el = q.box;   // 搬動的範圍：段落元素，或它裡面唯一帶字的那層外殼
     const touch = plan.writes.map((w) => w[0]);
     const touched = new Set(touch);
     for (const node of P.wrote) if (!touched.has(node)) restoreNode(node, P);
@@ -11638,6 +11651,7 @@ function startWebpage(diag, loaderHost, live) {
     if (pending.length) onMutations(pending);
     try {
       ordered.set(el, rec);
+      P.box = el;
       for (const [node, val] of plan.writes) {
         const o = owned.get(node);
         const orig = o ? o.orig : srcOf(node);
@@ -12188,8 +12202,9 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function restoreOwned(P) {
-    const rec = ordered.get(P.el);
-    if (rec && rec.P === P) restoreOrder(P.el);   // 行內重排搬過的元素先放回原本的順序
+    const box = P.box || P.el;
+    const rec = ordered.get(box);
+    if (rec && rec.P === P) restoreOrder(box);   // 行內重排搬過的元素先放回原本的順序
     for (const n of P.wrote) restoreNode(n, P);
     P.wrote = [];
     if (P.opt) unpinOption(P.opt, P);
@@ -12822,7 +12837,7 @@ function startWebpage(diag, loaderHost, live) {
     if (P.state === 'sending') return;   // 回來時寫入前的核對會處理
     if (P.skip === 'fight') return;      // 和網站拉鋸放棄的段落：不再動
     if (inEditor(P.el)) { if (P.skip !== 'editable') lockPara(P); return; }   // 變成在編輯區裡：不再動（不放回、不重翻）
-    if (orderBroken(P.el)) {
+    if (orderBroken(P.box || P.el)) {
       // 行內重排搬過元素的段落，子節點被網站動過（增減、或只是把既有節點搬回原順序——文字沒變也算，下面的捷徑看不出來）：
       // 先放回原本的順序與原文，再照「內容變了」重來（對照表命中就不重送）；一再發生 → 這一段改用現行格式
       inlineTick(P);
