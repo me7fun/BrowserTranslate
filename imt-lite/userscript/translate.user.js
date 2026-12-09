@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.19
+// @version      0.15.21
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.19';
+const VERSION = '0.15.21';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -6037,13 +6037,32 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
   }
 
+  // 「同一次按鍵」用實體鍵認，不重看字元：先放 Shift 再放句點，keyup 的 key 會從 > 變成 .；
+  // 按下之後工作階段結束也一樣——按下時被我們吃掉的那顆鍵，後面的 keypress／keyup 一律跟著吃掉
+  const swallowedKeys = new Set();
+  function keyIdOf(e) {
+    return e && typeof e.code === 'string' && e.code ? e.code : `key:${e && e.key}`;
+  }
+
   function onOffsetKeyTail(e) {
-    if (offsetKeyFor(e)) swallowKey(e);
+    const id = keyIdOf(e);
+    if (!swallowedKeys.has(id)) return;
+    if (e.type === 'keyup') swallowedKeys.delete(id);
+    swallowKey(e);
+  }
+
+  // 視窗失焦時 keyup 收不到：清掉，免得下次按同一顆鍵被誤擋
+  function onKeyBlur() {
+    swallowedKeys.clear();
   }
 
   function onKeyDown(e) {
     const act = offsetKeyFor(e);
-    if (!act) return;
+    if (!act) {
+      swallowedKeys.delete(keyIdOf(e));   // 這次按下不歸我們 → 它後面的事件也不歸我們（上次的 keyup 可能沒收到）
+      return;
+    }
+    swallowedKeys.add(keyIdOf(e));
     swallowKey(e);
     const before = currentChunk();
     const cur = manualMs();
@@ -7342,6 +7361,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     listen(document, 'keydown', onKeyDown, true);   // < > 微調（播放器可能攔下事件，用捕獲階段）
     listen(document, 'keypress', onOffsetKeyTail, true);   // 同一次按鍵的後兩個事件也不給播放器（它拿 < > 調播放速度）
     listen(document, 'keyup', onOffsetKeyTail, true);
+    listen(window, 'blur', onKeyBlur);
     docObs = new MutationObserver(guard(scheduleScan, 'dom-observer'));
     docObs.observe(document, { childList: true, subtree: true });
     if (document.readyState !== 'loading') scanDom();
