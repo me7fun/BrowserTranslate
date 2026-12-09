@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.9
+// @version      0.15.10
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.9';
+const VERSION = '0.15.10';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -2612,8 +2612,12 @@ const WEB_SYNC_PATH = '/translate/webpage';
 const WEB_SUBMIT_PATH = '/translate/webpage/submit';
 const WEB_POLL_PATH = '/translate/webpage/poll';
 const WEB_RESULT_FIELD = 'items';
-const WEB_BATCH_MAX_ITEMS = 20;           // 每批最多幾段（真機量測：一批的時間幾乎和段數無關，批大一點、呼叫少一點）
-const WEB_BATCH_MAX_CHARS = 4000;         // 每批合計最多幾個字元（同上；與單段上限相同，預設下不會有「單段自己一批」）
+// 每批大小（plans/imt-lite-speed.md 項目 C）：一批的時間和輸出長度成正比（實測 8 段約 1.9 秒、20 段約 3.3 秒），
+// 批小一點第一批就早一點出來；瀏覽器端已能並行送（makeParallelXhr），批數變多不會排隊。
+// 帶標記的段落另外限每批標記總數：批越大，標記越容易對錯位置（主詞跑進冠詞那格），而「每格非空」的檢查擋不住這種錯。
+const WEB_BATCH_MAX_ITEMS = 8;            // 每批最多幾段（逐節點退路一段送多筆：照筆數算）
+const WEB_BATCH_MAX_CHARS = 1600;         // 每批合計最多幾個字元；超過的單段自己一批
+const WEB_BATCH_MAX_MARKS = 24;           // 每批帶標記段落的標記（文字節點）總數上限；單段超過的自己一批
 const WEB_ITEM_MAX_CHARS = 4000;          // 單段上限（與伺服器 MAX_ITEM_CHARS 相同）；超過的段落略過
 const WEB_BATCH_ITEMS_LIMIT = 60;         // maxItems 參數的上限＝伺服器 MAX_ITEMS
 const WEB_BATCH_CHARS_LIMIT = 20000;      // maxChars 參數的上限＝伺服器 MAX_TOTAL_CHARS
@@ -2709,12 +2713,14 @@ function webItemChars(it) {
   return typeof it.text === 'string' ? it.text.length : 0;
 }
 
-// 分批（設計第 5 節）：urgent 另成批在前；每批 ≤ maxItems 筆、≤ maxChars 字元；單段超過 4000 略過。
+// 分批（設計第 5 節）：urgent 另成批在前；每批 ≤ maxItems 筆、≤ maxChars 字元、≤ maxMarks 個標記；單段超過 4000 略過。
 // it.n：這一段實際送幾筆（僅譯文模式的逐節點退路一段送多筆；沒給＝1），算進每批筆數；超過每批筆數上限的自成一批
+// it.marks：這一段送出的標記總數（帶標記的送法才有；沒給＝0）；超過每批標記上限的自成一批
 function planWebBatches(items, opts) {
   const o = isObj(opts) ? opts : {};
   const maxItems = intIn(o.maxItems, 1, WEB_BATCH_ITEMS_LIMIT, WEB_BATCH_MAX_ITEMS);
   const maxChars = intIn(o.maxChars, 1, WEB_BATCH_CHARS_LIMIT, WEB_BATCH_MAX_CHARS);
+  const maxMarks = intIn(o.maxMarks, 1, WEB_BATCH_ITEMS_LIMIT * WEB_MARK_MAX, WEB_BATCH_MAX_MARKS);
   const skipped = [];
   const urgentList = [];
   const normalList = [];
@@ -2723,28 +2729,32 @@ function planWebBatches(items, opts) {
     const chars = webItemChars(it);
     if (chars > WEB_ITEM_MAX_CHARS) { skipped.push(it.id); continue; }
     const n = Number.isInteger(it.n) && it.n > 1 ? it.n : 1;
-    (it.urgent === true ? urgentList : normalList).push({ id: it.id, chars, n });
+    const marks = Number.isInteger(it.marks) && it.marks > 0 ? it.marks : 0;
+    (it.urgent === true ? urgentList : normalList).push({ id: it.id, chars, n, marks });
   }
   const batches = [];
   for (const [list, urgent] of [[urgentList, true], [normalList, false]]) {
     let cur = null;
     let count = 0;
+    let marks = 0;
     const close = () => {
       if (cur) batches.push(cur);
       cur = null;
       count = 0;
+      marks = 0;
     };
     for (const x of list) {
-      if (x.chars > maxChars || x.n > maxItems) {
+      if (x.chars > maxChars || x.n > maxItems || x.marks > maxMarks) {
         close();
         batches.push({ ids: [x.id], chars: x.chars, urgent });
         continue;
       }
-      if (cur && (count + x.n > maxItems || cur.chars + x.chars > maxChars)) close();
+      if (cur && (count + x.n > maxItems || cur.chars + x.chars > maxChars || marks + x.marks > maxMarks)) close();
       if (!cur) cur = { ids: [], chars: 0, urgent };
       cur.ids.push(x.id);
       cur.chars += x.chars;
       count += x.n;
+      marks += x.marks;
     }
     close();
   }
@@ -4745,6 +4755,7 @@ const pure = {
   WEB_RESULT_FIELD,
   WEB_BATCH_MAX_ITEMS,
   WEB_BATCH_MAX_CHARS,
+  WEB_BATCH_MAX_MARKS,
   WEB_ITEM_MAX_CHARS,
   WEB_ACTIVE_UNTIL_MS,
   WEB_ACTIVE_HARD_MS,
@@ -10824,9 +10835,10 @@ function startWebpage(diag, loaderHost, live) {
     const items = [];
     for (const P of list) {
       if (applyMemo(P)) continue;
-      // 字數與筆數照實際送法算（僅譯文的帶標記段較長；逐節點退路一段送多筆）
+      // 字數、筆數、標記數照實際送法算（僅譯文的帶標記段較長；逐節點退路一段送多筆）
       const f = formOf(P);
-      items.push({ id: P.id, chars: f.items.reduce((n, it) => n + it.text.length, 0), n: f.items.length, urgent: P.urgent });
+      items.push({ id: P.id, chars: f.items.reduce((n, it) => n + it.text.length, 0), n: f.items.length,
+        marks: f.items.reduce((n, it) => n + (it.marks || 0), 0), urgent: P.urgent });
     }
     if (items.length) {
       const plan = planWebBatches(items);

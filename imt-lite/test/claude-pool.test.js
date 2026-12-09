@@ -129,7 +129,7 @@ test('第一批冷啟動（同一組 stream-json 引數）並補滿池子；第�
   await pool.close();
 });
 
-test('兩份系統提示交替（一般／帶標記）：兩組各自保留、互不擠掉；第三組出現時結束最久沒用的那組', async () => {
+test('兩份系統提示交替（一般／帶標記）：兩組各自保留、互不擠掉；第三組在兩組都剛用過時不用池子、自己啟動', async () => {
   const { pool } = makePool();
   const logFile = newLog();
   await run(pool, logFile, { systemPrompt: 'A' });
@@ -145,13 +145,37 @@ test('兩份系統提示交替（一般／帶標記）：兩組各自保留、�
   let json = rows(logFile).filter((x) => x.kind === 'json');
   assert.equal(json[2].pid, groupA[0], '回到 A 時用的是 A 組先開好的行程');
   await until(() => pool.idleCount() === 4, '補回');
-  // 第三組 C：最久沒用的是 B → B 組結束，A 組留著
-  await run(pool, logFile, { systemPrompt: 'C' });
-  for (const pid of groupB) assert.equal(await waitGone(pid), true, `B 組的 ${pid} 被結束`);
-  assert.equal(isPidAlive(groupA[1]), true, 'A 組沒被動到');
-  assert.equal(pool.groupCount(), 2);
+  // 第三組 C：兩組都剛用過 → C 不用池子、自己啟動，A、B 都不動
+  const before = pool.idlePids();
+  const rc = await run(pool, logFile, { systemPrompt: 'C' });
+  assert.deepEqual(rc.data, GOOD);
   json = rows(logFile).filter((x) => x.kind === 'json');
-  assert.equal(pool.idlePids().includes(json[3].pid), false, 'C 組第一批冷啟動');
+  assert.equal(before.includes(json[3].pid), false, 'C 是自己啟動的');
+  assert.equal(json[3].pooled, true, '引數照樣是 stream-json 輸入（同一條路）');
+  assert.equal(pool.groupCount(), 2);
+  assert.equal(pool.stats().bypassed, 1);
+  await sleep(200);
+  assert.deepEqual(pool.idlePids().sort(), before.sort(), '沒有補開 C、也沒有結束 A、B');
+  await pool.close();
+});
+
+test('組數滿、最久沒用的那組已閒置 evictAfterMs 以上 → 新條件讓它讓位（例如改了模型）', async () => {
+  const { pool } = makePool({ evictAfterMs: 300 });
+  const logFile = newLog();
+  await run(pool, logFile, { systemPrompt: 'A' });
+  await until(() => pool.idleCount() === 2, 'A 組補滿');
+  const groupA = pool.idlePids();
+  await sleep(400);
+  await run(pool, logFile, { systemPrompt: 'B' });
+  await until(() => pool.idleCount() === 4, 'A、B 各 2 個');
+  const groupB = pool.idlePids().filter((pid) => !groupA.includes(pid));
+  // A 已閒置超過 300ms、B 剛用過 → C 擠掉 A
+  await run(pool, logFile, { systemPrompt: 'C' });
+  assert.equal(pool.stats().bypassed, 0);
+  assert.equal(pool.groupCount(), 2);
+  for (const pid of groupA) assert.equal(await waitGone(pid), true, `A 組的 ${pid} 被結束`);
+  for (const pid of groupB) assert.equal(isPidAlive(pid), true, `B 組的 ${pid} 留著`);
+  await until(() => pool.idleCount() === 4, 'B、C 各 2 個');
   await pool.close();
 });
 

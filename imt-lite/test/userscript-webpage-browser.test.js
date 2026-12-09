@@ -739,8 +739,8 @@ function overrideRecord(secret, version) {
 }
 
 test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀 1 次（核對簽章），之後閒置不再讀、0 筆請求；CSP 擋動態執行時跑內建版也照常掛球', async () => {
-  const env = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.10') }), page: articlePage });
-  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.10']]);
+  const env = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.20') }), page: articlePage });
+  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.20']]);
   assert.equal(env.reads.token, 1, '啟動時讀 1 次');
   env.fireLoad();
   await settle(env);
@@ -750,7 +750,7 @@ test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀 1 次（�
   assert.equal(env.requests.length + env.updates.length + env.ticketReqs.length, 0);
   assert.ok(ballHost(env));
 
-  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.10') }), page: articlePage, evalBlocked: true });
+  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.20') }), page: articlePage, evalBlocked: true });
   assert.deepEqual(blocked.by('loader-fallback').map((d) => d.reason), ['eval-blocked']);
   assert.deepEqual(blocked.by('loader-boot').map((b) => b.mode), ['builtin']);
   assert.ok(ballHost(blocked), '內建版照常掛球');
@@ -814,12 +814,12 @@ test('觸發 → 讀設定（寫回快照、不含通行碼）→ 實際送出�
   assert.equal(cache.schema, 1);
   await settle(env);
   assert.equal(env.ticketReqs.length, 1, '先試交件');
-  assert.equal(env.syncs().length, 1, '交件 404 → 同步端點');
+  assert.equal(env.syncs().length, 2, '交件 404 → 同步端點（11 段，每批 8 段 → 兩批）');
   const req = env.syncs()[0];
   assert.deepEqual(Object.keys(req.body).sort(), ['items', 'targetLang'], '不送標題、網址');
   assert.deepEqual(Object.keys(env.ticketReqs[0].body).sort(), ['items', 'targetLang']);
   assert.equal(req.body.targetLang, 'zh-TW');
-  const texts = req.body.items.map((it) => it.text);
+  const texts = env.syncs().flatMap((r) => r.body.items.map((it) => it.text));
   const all = texts.join('\n');
   for (const bad of ['EDITABLE_SECRET', 'HIDDEN_ATTR', 'HIDDEN_CSS', 'NO_TRANSLATE', 'NOTRANSLATE_CLASS', 'PRE_BLOCK', 'onlyCodeHere',
     'TEXTAREA_TEXT', 'EDITOR_PARAGRAPH', '中文', 'RUBY_READING', 'Navigation menu', 'Footer copyright']) {
@@ -831,7 +831,7 @@ test('觸發 → 讀設定（寫回快照、不含通行碼）→ 實際送出�
   assert.ok(texts.includes('Parent item text'), 'LI 只取巢狀清單前的文字');
   assert.ok(texts.includes('Nested child item'));
   assert.ok(texts.includes('Kanji with reading'));
-  for (const it of req.body.items) assert.equal(typeof it.id, 'string');
+  for (const it of env.syncs().flatMap((r) => r.body.items)) assert.equal(typeof it.id, 'string');
   assert.equal(env.by('web-start')[0].trigger, 'ball');
   noLeak(env, 'First paragraph', 'Second paragraph', 'example.com/article');
 });
@@ -901,12 +901,12 @@ test('僅譯文模式（原地換字）：一般段落、帶巢狀清單的 LI�
 test('晚到的回應：節點被移除、文字被改 → 不寫入（文字被改的重翻）；已翻段落文字被改 → 拿掉舊譯文重翻', async () => {
   const env = makeEnv({ gmStore: paired(), page: articlePage });
   await trigger(env);
-  const req = env.live()[0];
+  const reqs = env.live();   // 11 段，每批 8 段 → 兩批
   const p1 = byId(env, 'p1');
   const li1 = byId(env, 'li1');
   p1.remove();
   li1.childNodes[0].nodeValue = 'Changed list item text';
-  reply(req, 200, echo(req));
+  for (const req of reqs) reply(req, 200, echo(req));
   await settle(env);
   assert.equal(nextTr(p1), null, '被移除的節點不寫入');
   assert.equal(trOf(li1), null, '文字被改：舊結果不寫入');
@@ -934,7 +934,7 @@ test('晚到的回應：節點被移除、文字被改 → 不寫入（文字被
 test('站內換頁（SPA）：在飛的請求作廢、晚到不寫入；連續翻譯開 → 掃新頁接著翻；關 → 切回原文；動態新增的段落跟著翻', async () => {
   const env = makeEnv({ gmStore: paired(), page: articlePage });
   await trigger(env);
-  const old = env.live()[0];
+  const olds = env.live();   // 11 段，每批 8 段 → 兩批
   const p1 = byId(env, 'p1');
   // 換頁（pushState 不發事件；下一次寫入前核對時發現）
   env.loc.href = 'https://example.com/next';
@@ -942,14 +942,14 @@ test('站內換頁（SPA）：在飛的請求作廢、晚到不寫入；連續�
   const main = env.dom.document.querySelector('main');
   main.appendChild(env.h('p', { id: 'np' }, 'Brand new page paragraph'));
   await settle(env);
-  assert.equal(old.aborted, true, '舊頁的請求被取消');
+  assert.ok(olds.every((r) => r.aborted === true), '舊頁的請求被取消');
   assert.equal(env.by('web-nav').length, 1);
-  reply(old, 200, echo(old));
+  for (const old of olds) reply(old, 200, echo(old));
   await settle(env);
   assert.equal(nextTr(p1), null, '晚到的舊頁結果不寫入');
   const fresh = env.live();
-  assert.equal(fresh.length, 1, '連續翻譯：新頁重新送');
-  assert.ok(fresh[0].body.items.some((it) => it.text === 'Brand new page paragraph'));
+  assert.equal(fresh.length, 2, '連續翻譯：新頁重新送（12 段 → 兩批）');
+  assert.ok(fresh.some((r) => r.body.items.some((it) => it.text === 'Brand new page paragraph')));
   await answerAll(env);
   assert.ok(nextTr(byId(env, 'np')));
   // 動態新增（無限捲動）
@@ -988,7 +988,7 @@ test('交件 404＋同步 200 → 走同步；交件 404＋同步 404（舊伺�
   const env = makeEnv({ gmStore: paired(), page: articlePage });
   await trigger(env);
   await answerAll(env);
-  assert.deepEqual(env.by('web-batch').map((b) => [b.ok, b.via]), [[true, 'sync']]);
+  assert.deepEqual(env.by('web-batch').map((b) => [b.ok, b.via]), [[true, 'sync'], [true, 'sync']], '11 段，每批 8 段 → 兩批');
 
   const old = makeEnv({ gmStore: paired(), page: (h, dom) => {
     articlePage(h, dom);
@@ -2133,14 +2133,15 @@ test('F4(b) 換頁之後舊批次才回 INVALID_MODEL_JSON：先照換頁處理�
 test('F4(b) 每頁用量上限暫停期間才回 INVALID_MODEL_JSON：拆出來的單段不送出；使用者再點繼續後先送這些單段', async () => {
   const page = (h, dom) => {
     const main = h('main', {});
-    for (let i = 0; i < 60; i++) main.appendChild(h('p', {}, `Paragraph ${String(i).padStart(2, '0')} ${'word '.repeat(388)}`));
+    // 每段約 760 字：每批 1600 字裝 2 段；140 段合計約 10.7 萬字，超過每頁用量上限（10 萬）
+    for (let i = 0; i < 140; i++) main.appendChild(h('p', {}, `Paragraph ${String(i).padStart(3, '0')} ${'word '.repeat(150)}`));
     dom.body.appendChild(main);
   };
   const env = makeEnv({ gmStore: paired(), page });
   await trigger(env, SETTINGS({ webpage: { translateToBottom: true } }));
   const held = env.live()[0];
   assert.equal(held.body.items.length, 2, '前提：2 段一批');
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 100; i++) {
     const others = env.live().filter((r) => r !== held);
     if (!others.length) break;
     for (const r of others) reply(r, 200, echo(r));
@@ -2182,21 +2183,21 @@ test('審查 #1 拆批時段落文字已被網頁改掉：不送舊文字、不�
 test('審查 #1 (b) 拆批時段落文字已被改、舊文字在對照表裡（另一批剛翻好同一句）：不貼舊文字的譯文', async () => {
   const page = (h, dom) => {
     const main = h('main', {});
-    for (let i = 0; i < 22; i++) main.appendChild(h('p', { id: `q${i}` }, i === 20 ? 'Short paragraph number 0 here' : `Short paragraph number ${i} here`));
+    for (let i = 0; i < 10; i++) main.appendChild(h('p', { id: `q${i}` }, i === 8 ? 'Short paragraph number 0 here' : `Short paragraph number ${i} here`));
     dom.body.appendChild(main);
   };
   const m = makeEnv({ gmStore: paired(), page });
   await trigger(m);
   const [a, b] = m.live();
-  assert.deepEqual([a.body.items.length, b.body.items.length], [20, 2], '前提：20＋2 兩批，第二批的第一段和第一批的第一段同一句');
-  byId(m, 'q20').childNodes[0].nodeValue = 'Changed text for paragraph twenty';
+  assert.deepEqual([a.body.items.length, b.body.items.length], [8, 2], '前提：8＋2 兩批，第二批的第一段和第一批的第一段同一句');
+  byId(m, 'q8').childNodes[0].nodeValue = 'Changed text for paragraph twenty';
   await settle(m);
   reply(a, 200, echo(a));   // 對照表有了舊文字的譯文
   await settle(m);
   reply(b, 502, BAD_JSON);
   await settle(m);
   await answerAll(m);
-  assert.equal(nextTr(byId(m, 'q20')).textContent, '譯:Changed text for paragraph twenty', '不是舊文字的譯文');
+  assert.equal(nextTr(byId(m, 'q8')).textContent, '譯:Changed text for paragraph twenty', '不是舊文字的譯文');
 });
 
 test('審查 #2 原文段落自己有背景（不透明底色或背景圖）：外掛式譯文不帶字色（照父層），其餘四項照帶；透明底色照帶字色', async () => {
