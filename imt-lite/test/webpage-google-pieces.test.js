@@ -160,6 +160,25 @@ test('目標 zh-TW、某一片回簡體 → 那一片先轉繁體（標籤齊全
   assert.match(infoOf(logs), /hant=1/);
   assert.match(infoOf(logs), /pieceFixed=1/);
 
+  // 某一片轉一輪後還有簡體字 → 那一片再轉一輪（同一個 toHant）；再轉那一輪掉了標籤 → 留上一輪的那一片，段落照樣接得回
+  const twoRounds = (dropTag) => fakeGoogle(SRC, toTag(LOOP), (t, i, opts) => {
+    if (opts.sourceLang === 'zh-CN') {
+      if (t.includes('这个')) return t.replace('这个', '這個');
+      return dropTag ? t.replace('们', '們').replace(/<[^>]+>/g, '') : t.replace('们', '們');
+    }
+    return i === 0 ? good(t).replace('譯文', '这个们譯文') : good(t);
+  });
+  const r1 = makeDeps(twoRounds(false));
+  const o1 = await translateWebpage({ items: [{ id: 'a', text: SRC, units: 6 }] }, r1.deps).promise;
+  assert.ok(o1.items[0].text.startsWith('這個們譯文'), o1.items[0].text.slice(0, 20));
+  assert.equal(o1.items[0].inline, true);
+  assert.match(infoOf(r1.logs), /hant=1 hantAgain=1 pieceRetry=1 pieceFixed=1/);
+  const r2 = makeDeps(twoRounds(true));
+  const o2 = await translateWebpage({ items: [{ id: 'a', text: SRC, units: 6 }] }, r2.deps).promise;
+  assert.ok(o2.items[0].text.startsWith('這個们譯文'), o2.items[0].text.slice(0, 20));
+  assert.equal(o2.items[0].inline, true, '上一輪那一片標籤齊全，段落照樣合格');
+  assert.match(infoOf(r2.logs), /hant=1 hantAgain=1 hantLeft=1 pieceRetry=1 pieceFixed=1/);
+
   // 目標 en：原文是中文（片與片之間沒有空白）→ 接回時補一個空格
   const zh = `${M(1, '水壺')}是用來燒水的容器，通常由金屬製成，並且帶有壺嘴與把手，方便倒水。現代的${M(2, '電熱水壺')}會在水燒開之後自動斷電，使用起來相當安全，也比較省電。`;
   const loopEn = `${M(1, 'Kettle')} ${'boils water again and again, '.repeat(5)}${M(2, 'electric kettle')}`;

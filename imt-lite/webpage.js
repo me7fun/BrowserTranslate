@@ -1264,22 +1264,29 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
         const cancelled = () => Object.assign(new Error('cancelled'), { code: 'CANCELLED' });
         // out＝譯文陣列（就地換）、html＝這一批的格式、ok(i, cand)＝第 i 筆轉換後的結果合不合格
         // - Google 的轉換偶爾只轉前半句（回來的字串後半仍是簡體、檢查照過；真機看過，單獨重送同一句就轉得完整）→
-        //   這一輪的結果還有簡體字、而且和送進去的不同，才再轉一輪，最多共 HANT_ROUNDS 輪；結果沒變就停（譯文裡本來就該有的簡體字
-        //   不會一直重送）。後面的輪不合格或那次呼叫失敗 → 留上一輪的結果。hant／hantFail 只算第一輪（意思不變）；
-        //   hantAgain＝多轉過的段數、hantLeft＝轉成功但最後仍有簡體字的段數（照樣回、照樣寫快取）
+        //   第一輪的結果還有簡體字、而且和送進去的不同，才再轉，最多共 HANT_ROUNDS 輪；第一輪就沒變的不再送（譯文裡本來就該有的
+        //   簡體字不會一直重送）。再轉的結果要合格、而且簡體字比上一輪少才採用，否則留上一輪的、那一筆不再送；那次呼叫失敗也留上一輪的。
+        //   再轉的各輪共用同一個時限（從第一輪開始算 timeouts.webpage），不是每輪各給一次。hant／hantFail 只算第一輪（意思不變）；
+        //   hantAgain＝送去再轉過的筆數、hantLeft＝第一輪轉成功但最後仍有簡體字的筆數（這份譯文照樣用）。
+        //   「筆」在一般路徑是段落；切片重送那條路是片，而且不論那一段最後有沒有被採用都算
         const toHant = async (out, html, ok) => {
           if (req.targetLang !== 'zh-TW' || !Array.isArray(out)) return;
           let idx = [];
           out.forEach((v, i) => { if (looksSimplified(v)) idx.push(i); });
           if (!idx.length) return;
           const converted = [];
+          const simplifiedCount = (t) => { let n = 0; for (const ch of String(t)) if (looksSimplified(ch)) n += 1; return n; };
+          const budgetMs = settings.timeouts.webpage * 1000;
+          const deadline = Date.now() + budgetMs;
           for (let round = 0; round < HANT_ROUNDS && idx.length; round++) {
             if (ctl.signal.aborted) throw cancelled();
+            const timeoutMs = round === 0 ? budgetMs : deadline - Date.now();
+            if (timeoutMs <= 0) break;   // 時限用完：留上一輪的
             if (round === 1) hantAgain += idx.length;
             let got;
             try {
               got = await deps.google.translateBatch(idx.map((i) => out[i]), {
-                targetLang: 'zh-TW', sourceLang: 'zh-CN', signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000,
+                targetLang: 'zh-TW', sourceLang: 'zh-CN', signal: ctl.signal, timeoutMs,
                 format: html ? 'html' : 'text', apiKey: html ? apiKey : '',
               });
             } catch (e) {
@@ -1297,10 +1304,16 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
             idx.forEach((i, k) => {
               const cand = Array.isArray(got) ? got[k] : undefined;
               if (!ok(i, cand)) { if (round === 0) hantFail += 1; return; }
-              const changed = cand !== out[i];
+              if (round === 0) {
+                const changed = cand !== out[i];
+                out[i] = cand; hant += 1; converted.push(i);
+                if (changed && looksSimplified(cand)) next.push(i);
+                return;
+              }
+              const left = simplifiedCount(cand);
+              if (left >= simplifiedCount(out[i])) return;   // 沒有變好：留上一輪的，不再送
               out[i] = cand;
-              if (round === 0) { hant += 1; converted.push(i); }
-              if (changed && looksSimplified(cand)) next.push(i);
+              if (left > 0) next.push(i);
             });
             idx = next;
           }
