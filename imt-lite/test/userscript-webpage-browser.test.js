@@ -6430,6 +6430,7 @@ function keepPage(h, dom) {
     h('p', { id: 'deep' }, h('span', {}, h('b', {}, 'An')), ' apple'),
     h('p', { id: 'one' }, 'Only one text node here'),
     h('p', { id: 'n' }, 'Both ⟦y⟧ and 〚z〛 ', h('b', {}, 'appear here')),
+    h('p', { id: 'ref' }, 'The ', h('a', { href: '/m' }, 'Model Y'), ' became the top seller.', h('sup', {}, '[27]'), ' It passed ', h('b', {}, '1,000,000'), ' units sold worldwide.'),
   ));
 }
 const hasKey = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -6449,6 +6450,8 @@ test('0.15.8 keep：帶標記的 item 多帶 keep（1 起算的格號）——�
   assert.ok(hasKey(by(/First line/), 'keep'));
   assert.deepEqual([by(/apple/).marks, by(/apple/).keep], [2, [1]], '行內元素裡（不管幾層）的短字也不可空');
   assert.deepEqual(by(/Only one/), { id: by(/Only one/).id, text: 'Only one text node here' }, '純文字：沒有 marks、沒有 keep');
+  // 0.15.9：原文沒有字母的格（[27]、1,000,000）就算在行內元素裡也不列進 keep——套用時本來就不要求這種格非空，伺服器不能比腳本嚴
+  assert.deepEqual([by(/Model Y/).marks, by(/Model Y/).keep], [7, [2, 3, 7]], 'The、It passed 可丟；[27] 與 1,000,000 沒有字母');
   const nodes = items.filter((it) => /Both|appear/.test(it.text));
   assert.equal(nodes.length, 2);
   for (const it of nodes) assert.deepEqual(Object.keys(it).sort(), ['id', 'text'], '逐節點（跳脫不了）：沒有 marks、沒有 keep');
