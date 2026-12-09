@@ -5967,7 +5967,9 @@ test('0.15.6 框架握手：最上層沒在翻時框架只打一聲招呼、其�
   assert.equal(frame.menu.length, 0, '不註冊選單');
   assert.equal(frame.updates.length, 0, '不查新版');
   for (const ev of ['sel-init', 'inp-init', 'wrt-init', 'img-init', 'live-init', 'script-start']) assert.deepEqual(frame.by(ev), [], `${ev}：框架裡不啟動`);
-  assert.deepEqual(Object.keys(frame.win.listeners).filter((k) => (frame.win.listeners[k] || []).length).sort(), ['hashchange', 'message', 'popstate']);
+  // resize 是外層（載入器）掛的：太小沒打到招呼的框架變大時補打（0.15.12）；內層沒有多掛
+  assert.deepEqual(Object.keys(frame.win.listeners).filter((k) => (frame.win.listeners[k] || []).length).sort(), ['hashchange', 'message', 'popstate', 'resize']);
+  assert.equal(frame.win.listeners.resize.length, 1);
   assert.equal(frame.gmStore.webActiveSites, undefined, '框架不寫連續翻譯清單');
   altA(frame);
   assert.equal(settingsReqs(frame).length, 1, '框架裡按 Alt+A 沒有作用');
@@ -6700,4 +6702,197 @@ test('0.15.11 frag：對照表不跨 frag 共用——同樣的字當片段（�
   assert.deepEqual(textsUnder(p4).map((s) => s.trim()).filter(Boolean), ['甲型', '譯:blood type']);
   for (const it of sentItems(env)) fragShape(it);
   assert.deepEqual(env.by('web-error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 0.15.12：框架補握手（plans/imt-lite-web-embedded.md 實作紀錄；Codex 審查 2 條）
+// 1. 一開始太小的框架後來變大 → 補打一次招呼；2. 最上層的心跳中斷過 → 恢復後請框架再打一次招呼
+// ---------------------------------------------------------------------------
+
+const frameHellos = (top) => top.msgs.filter((m) => m.data.imtLite === 'frame-hello').length;
+const framePings = (top) => top.msgs.filter((m) => m.data.imtLite === 'frame-ping').length;
+const frameSids = (top) => top.msgs.filter((m) => m.data.imtLite === 'frame-sid').map((m) => m.data.n);
+// 框架視窗換大小（i＝最上層的第幾個 <iframe>：它量到的寬高也跟著換），觸發 resize
+function frameResize(top, f, w, h, i) {
+  f.win.innerWidth = w;
+  f.win.innerHeight = h;
+  if (i !== undefined) Object.assign(top.dom.refs.frames[i].rect, { width: w, height: h });
+  f.win.fire('resize');
+}
+
+test('0.15.12 框架變大補握手：已載入的 0×0 框架放大（resize）→ 補打一次招呼、拿到 sid 就啟動；一直很小的不打；已打過招呼的、已啟動的 resize 不重送；連續 resize 只補一次', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[0, 0], [1, 1], [300, 150]]);
+  const grow = makeFrame(top, clk, 0, { href: 'https://grow.example.net/x', size: { w: 0, h: 0 } });
+  const tiny = makeFrame(top, clk, 1, { href: 'https://tiny.example.net/x', size: { w: 1, h: 1 } });
+  const big = makeFrame(top, clk, 2, { href: 'https://big.example.net/x' });
+  const all = [grow, tiny, big];
+  await settleAll([top, ...all]);
+  assert.equal(frameHellos(top), 1, '只有夠大的那個打招呼');
+  // 最上層還沒在翻：已打過招呼的框架 resize 不重送（最上層開始翻譯時會請它再打）
+  frameResize(top, big, 320, 160, 2);
+  await settleAll([top, ...all]);
+  assert.equal(frameHellos(top), 1);
+  assert.equal(big.clock.timers.size, 0);
+
+  await trigger(top);
+  await answerAll(top);
+  await serveFrames(top, all);
+  assert.deepEqual(all.map(booted), [false, false, true], '前提：太小的兩個沒啟動');
+  assert.ok(nextTr(byId(big, 'fp1')));
+  const n0 = frameHellos(top);
+  // 已啟動的 resize 不重送；一直很小的 resize 不送、不留計時器
+  frameResize(top, big, 300, 150, 2);
+  frameResize(top, tiny, 2, 2, 1);
+  frameResize(top, tiny, 39, 400, 1);
+  await settleAll([top, ...all]);
+  assert.equal(frameHellos(top), n0);
+  assert.deepEqual([booted(tiny), tiny.requests.length, tiny.clock.timers.size], [false, 0, 0]);
+  assert.equal(pollTimers(big), 1, '已啟動的照常每秒讀紀錄');
+
+  // Codex 的重現：已載入的 0×0 框架放大成 300×150、觸發 resize（連續幾次）
+  assert.deepEqual([booted(grow), grow.requests.length, grow.clock.timers.size], [false, 0, 0]);
+  frameResize(top, grow, 150, 100, 0);
+  frameResize(top, grow, 300, 150, 0);
+  frameResize(top, grow, 300, 150, 0);
+  await settleAll([top, ...all]);
+  assert.equal(frameHellos(top), n0 + 1, '補打一次招呼（連續 resize 只一次）');
+  assert.equal(booted(grow), true, '拿到 sid、讀到開著的紀錄 → 啟動');
+  assert.deepEqual(top.msgs.filter((m) => m.data.imtLite === 'frame-sid').map((m) => [m.data.n, m.to]).slice(-1), [[2, 'https://grow.example.net']]);
+  await serveFrames(top, all);
+  assert.equal(nextTr(byId(grow, 'fp1')).textContent, '譯:Pledged towards charity today');
+  assert.ok(grow.syncs().length >= 1, '框架自己送翻');
+  // 啟動之後再 resize：不重送
+  frameResize(top, grow, 310, 160, 0);
+  await settleAll([top, ...all]);
+  assert.equal(frameHellos(top), n0 + 1);
+  assert.equal(top.by('web-frame').filter((d) => d.grant === true).length, 2);
+  msgsClean(top);
+  for (const f of [top, ...all]) assert.deepEqual(f.by('web-error'), []);
+});
+
+test('0.15.12 框架變大補握手：最上層請它打招呼時剛好太小（收合中）→ 之後變大補打；最上層沒在翻時補打的招呼不會有回覆、框架照舊不啟動', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[300, 150], [0, 0]]);
+  const fold = makeFrame(top, clk, 0, { href: 'https://fold.example.net/x' });
+  const idle = makeFrame(top, clk, 1, { href: 'https://idle.example.net/x', size: { w: 0, h: 0 } });
+  await settleAll([top, fold, idle]);
+  assert.equal(frameHellos(top), 1);
+  // 最上層沒在翻：0×0 的框架變大 → 補打一次（沒有回覆）；之後再 resize 不重送
+  frameResize(top, idle, 300, 150, 1);
+  await settleAll([top, fold, idle]);
+  assert.equal(frameHellos(top), 2);
+  frameResize(top, idle, 320, 150, 1);
+  await settleAll([top, fold, idle]);
+  assert.equal(frameHellos(top), 2);
+  assert.deepEqual([booted(idle), idle.requests.length, idle.clock.timers.size], [false, 0, 0], '沒在翻：什麼都不啟動');
+  assert.deepEqual(frameKeys(top.gmStore), []);
+  // 收合成 0×0 之後最上層才開始翻譯：ping 來的時候太小、不打
+  frameResize(top, fold, 0, 0, 0);
+  await settleAll([top, fold, idle]);
+  assert.equal(frameHellos(top), 2, '變小不打招呼');
+  await trigger(top);
+  await answerAll(top);
+  await serveFrames(top, [fold, idle]);
+  assert.deepEqual([booted(fold), booted(idle)], [false, true]);
+  const n0 = frameHellos(top);
+  // 展開：補打、啟動
+  frameResize(top, fold, 300, 150, 0);
+  await settleAll([top, fold, idle]);
+  assert.equal(frameHellos(top), n0 + 1);
+  assert.equal(booted(fold), true);
+  await serveFrames(top, [fold, idle]);
+  assert.ok(nextTr(byId(fold, 'fp1')));
+  msgsClean(top);
+  for (const f of [top, fold, idle]) assert.deepEqual(f.by('web-error'), []);
+});
+
+test('0.15.12 框架心跳中斷後接回：計時器晚了超過 2 分鐘、框架先讀到過期的 ts 自己還原 → 最上層恢復後補發一次 ping，框架重新跟上、照對照表重現（不重送）；心跳正常時不多發 ping', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125]]);
+  const frame = makeFrame(top, clk, 0);
+  const before = pageSnap(frame);
+  await trigger(top);
+  await answerAll(top);
+  await serveFrames(top, [frame]);
+  assert.ok(nextTr(byId(frame, 'fp1')), '前提：框架翻好了');
+  const sid = sessOf(top).sid;
+  const p0 = framePings(top);
+  const s0 = frameSids(top).length;
+  // 心跳正常（每 30 秒寫一次 ts）：不發 ping
+  for (let i = 0; i < 4; i++) {
+    clk.t += 31 * 1000;
+    await topBeat(top, [frame]);
+    await frameTicks(top, [frame]);
+  }
+  assert.equal(framePings(top), p0, '心跳正常：不發 ping');
+  assert.ok(nextTr(byId(frame, 'fp1')));
+  // Codex 的重現：兩邊的計時器都晚了 121 秒，框架的輪詢先跑
+  const sent = frame.syncs().length;
+  const settings = settingsReqs(frame).length;
+  clk.t += 121 * 1000;
+  await frameTicks(top, [frame]);
+  assert.equal(pageSnap(frame), before, '框架讀到過期的 ts：自己還原');
+  assert.equal(pollTimers(frame), 0, '停止輪詢');
+  // 最上層的心跳恢復：寫新的 ts，並請框架再打一次招呼
+  await topBeat(top, [frame]);
+  assert.equal(sessOf(top).ts, clk.t);
+  assert.equal(framePings(top), p0 + 1, '心跳中斷過：補發一次 ping');
+  await serveFrames(top, [frame]);
+  assert.equal(nextTr(byId(frame, 'fp1')).textContent, '譯:Pledged towards charity today', '框架重新翻譯');
+  assert.equal(nextTr(byId(frame, 'fp2')).textContent, '譯:Second line inside the frame');
+  assert.equal(pollTimers(frame), 1, '重新每秒讀紀錄');
+  assert.equal(frame.syncs().length, sent, '對照表還在：不重送');
+  assert.equal(settingsReqs(frame).length, settings + 1, '重新跟上時重讀設定');
+  assert.deepEqual([sessOf(top).sid, sessOf(top).seq], [sid, 1], '同一個工作階段、不是新的一輪');
+  assert.deepEqual(frameSids(top).slice(s0), [1], '只多回一次 sid、同一個序號');
+  assert.equal(statOf(top, sid, 1).st, 'on');
+  assert.deepEqual(frame.by('web-frame').filter((d) => d.follow !== undefined).map((d) => (d.follow ? 'follow' : d.why)), ['follow', 'stale', 'follow']);
+  // 之後心跳正常：不再發
+  clk.t += 31 * 1000;
+  await topBeat(top, [frame]);
+  await frameTicks(top, [frame]);
+  assert.equal(framePings(top), p0 + 1);
+  assert.ok(nextTr(byId(frame, 'fp1')));
+  msgsClean(top);
+  assert.deepEqual(top.by('web-error'), []);
+  assert.deepEqual(frame.by('web-error'), []);
+});
+
+test('0.15.12 框架心跳中斷後接回：最上層已經顯示原文時不發 ping，框架維持還原、不會自己翻回來（不留計時器、不送請求）', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125]]);
+  const frame = makeFrame(top, clk, 0);
+  const before = pageSnap(frame);
+  await trigger(top);
+  await answerAll(top);
+  await serveFrames(top, [frame]);
+  assert.ok(nextTr(byId(frame, 'fp1')));
+  const p0 = framePings(top);
+  const h0 = frameHellos(top);
+  // 框架因為過期自己還原；最上層恢復之前使用者按了顯示原文
+  clk.t += 121 * 1000;
+  await frameTicks(top, [frame]);
+  assert.equal(pageSnap(frame), before);
+  const reqs = frame.requests.length;
+  click(top);
+  await settleAll([top, frame]);
+  assert.equal(sessOf(top).on, false);
+  for (let i = 0; i < 3; i++) {
+    clk.t += 200 * 1000;
+    await topBeat(top, [frame]);
+    await frameTicks(top, [frame]);
+  }
+  assert.equal(framePings(top), p0, '工作階段結束了：不發 ping');
+  assert.equal(frameHellos(top), h0);
+  assert.equal(pageSnap(frame), before, '框架維持還原');
+  assert.equal(frame.clock.timers.size, 0, '框架沒有任何計時器');
+  assert.equal(frame.requests.length, reqs, '框架不送任何請求');
+  // 框架視窗這時 resize：不欠招呼，不打
+  frameResize(top, frame, 320, 160, 0);
+  await settleAll([top, frame]);
+  assert.equal(frameHellos(top), h0);
+  assert.equal(pageSnap(frame), before);
+  assert.deepEqual(top.by('web-error'), []);
+  assert.deepEqual(frame.by('web-error'), []);
 });
