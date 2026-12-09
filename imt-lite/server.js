@@ -37,6 +37,7 @@ const { createWhisperManager } = require('./live-whisper');
 const { createLiveTranslator } = require('./live-claude');
 const { createLiveService } = require('./live');
 const { createPlamoManager } = require('./live-plamo');
+const liveHaas = require('./live-haas');
 const { createPlamoHost } = require('./plamo-host');
 const { createPlamoTranslator } = require('./plamo-translate');
 
@@ -87,6 +88,12 @@ function parseUserscriptVersion(text) {
 // GET /userscript/latest 的上限與版本格式（parseUserscriptVersion 是寬鬆解析，這個端點自己再嚴格檢查）
 const USERSCRIPT_MAX_BYTES = 2 * 1024 * 1024;
 const USERSCRIPT_STRICT_VERSION_RE = /^\d+\.\d+\.\d+$/;
+// 這一版腳本至少要搭配第幾版外殼（安裝版那一層）：讀檔內的「const SHELL_NEEDED = 數字;」；沒有這一行的舊檔＝1
+const USERSCRIPT_SHELL_NEEDED_RE = /^const SHELL_NEEDED = (\d{1,4});/m;
+function parseUserscriptShellNeeded(text) {
+  const m = USERSCRIPT_SHELL_NEEDED_RE.exec(text);
+  return m && Number(m[1]) >= 1 ? Number(m[1]) : 1;
+}
 
 function errorBody(code, message, details) {
   const error = { code, message };
@@ -965,8 +972,18 @@ async function createServer(options = {}) {
       // PLaMo 選項不可選）；sizes：各大小的模型檔在不在
       plamo: { ...plamoHost.status(), ...plamoFiles(s) },
       // 直播字幕的語音辨識（Whisper）唯讀狀態：loaded｜loading｜releasing（releaseInMs）｜stopped｜error（設定頁「直播字幕」分頁的狀態列與「立即釋放」用）
-      whisper: liveService.whisperStatus(),
+      // engine＝辨識引擎（whisper｜haas）：worker 在跑或停在錯誤時是它啟動用的那個，否則是設定值（live.asrEngine）
+      whisper: whisperSummary(),
+      // 只在設定選了 Haas（live.asrEngine === 'haas'）時才有：使用者自己執行的 speech.cpp 的唯讀狀態。url／model 只能手動改 config.json
+      //（設定頁只顯示，不在 /api/settings 裡）；reachable＝/v1/models 有回應、modelFound＝清單裡有 model（5 秒快取，最多等 1 秒；不送音訊）
+      ...(s.live.asrEngine === 'haas'
+        ? { haas: { url: s.live.haasUrl, model: s.live.haasModel, ...(await liveHaas.probe(s.live.haasUrl, s.live.haasModel)) } }
+        : {}),
     });
+  }
+  // 語音辨識的狀態摘要（/api/status 與「立即釋放」的回應共用）：live.js 的 whisperStatus() 再加辨識引擎
+  function whisperSummary() {
+    return { ...liveService.whisperStatus(), engine: liveService.asrEngine() };
   }
   function plamoFiles(cfg) {
     let a = {};
@@ -1029,7 +1046,7 @@ async function createServer(options = {}) {
       throw new HttpError(409, r.code, r.code === 'WHISPER_IN_USE' ? '直播字幕還在用語音辨識，關掉直播字幕後才能釋放' : '語音辨識本來就沒載入，不需要釋放');
     }
     await liveService.waitWhisperExited(); // 等 worker 確認結束才回（上限 live.js 的 releaseWaitMs＝5 秒；逾時回 state:'stopping'）
-    sendJson(res, 200, { ok: true, whisper: liveService.whisperStatus() });
+    sendJson(res, 200, { ok: true, whisper: whisperSummary() });
   }
 
   async function handleCacheClear(req, res) {
@@ -1152,6 +1169,7 @@ async function createServer(options = {}) {
 
   // 油猴腳本載入器向伺服器要新版：一律要通行碼（不接受同源豁免）→ 開關 → 每次重讀磁碟 → 大小 → 嚴格版本。
   // code 是檔案原文（不換 @downloadURL 的埠號）；signature＝HMAC-SHA256(通行碼, UTF-8(code))，腳本端用同一把鑰匙驗。
+  // shellNeeded＝這一版至少要第幾版外殼（設定頁拿來提示「安裝的腳本外殼較舊，請重新安裝」；舊腳本不看這一欄）。
   // 這裡不寫 log：通行碼、簽章、程式內容都不可出現在 log。
   async function handleUserscriptLatest(req, res) {
     const cfg = store.get();
@@ -1186,7 +1204,7 @@ async function createServer(options = {}) {
       throw new HttpError(500, 'USERSCRIPT_VERSION_INVALID', '瀏覽器腳本的 @version 必須是 x.y.z（純數字、最長 20 字元）');
     }
     const signature = crypto.createHmac('sha256', cfg.token).update(code, 'utf8').digest('hex');
-    sendJson(res, 200, { version, code, signature });
+    sendJson(res, 200, { version, code, signature, shellNeeded: parseUserscriptShellNeeded(code) });
   }
 
   const routes = {
@@ -1357,7 +1375,7 @@ async function createServer(options = {}) {
   };
 }
 
-module.exports = { createServer, parseUserscriptVersion };
+module.exports = { createServer, parseUserscriptVersion, parseUserscriptShellNeeded };
 
 if (require.main === module) {
   main();

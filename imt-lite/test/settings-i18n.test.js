@@ -297,7 +297,7 @@ function uiLangOptionsFor(meta, currentLang) {
     TARGET_LANG_FALLBACK: ['zh-TW'], MODEL_LABELS: { sonnet: 'Sonnet' }, THEME_OPTIONS: [], ORDER_OPTIONS: [],
     ddTarget: fake(), ddUiLang: fake(), ddTheme: fake(), ddOrder: fake(), modelDropdowns: {},
     codeLabel: (p, v) => p + v, t: (k) => k,
-    renderModelOptions() {}, // 模型下拉另有測試（G3、PLaMo）
+    renderModelOptions() {}, renderLiveAsr() {}, // 模型下拉另有測試（G3、PLaMo）
   };
   const names = Object.keys(env);
   // eslint-disable-next-line no-new-func
@@ -461,7 +461,7 @@ test('影片字幕：舊伺服器時 renderAll() 不丟例外、也不碰字幕�
       gen: (s) => (s && s.general) || {}, mdl: (s) => (s && s.models) || {},
       normLang: (v) => v || 'zh-TW', applyUiLang() {}, storeLang() {}, applyTheme() {},
       ddTarget: dd(), ddUiLang: dd(), ddTheme: dd(), ddOrder: dd(),
-      setSwitch() {}, swLearning: {}, renderMode() {}, modelDropdowns: {}, renderModelOptions() {},
+      setSwitch() {}, swLearning: {}, renderMode() {}, modelDropdowns: {}, renderModelOptions() {}, renderLiveAsr() {},
       NUMBER_FIELDS: [], syncNumber() {}, $: (id) => nodes[id], route() {},
       renderSubtitles: () => { calls.renderSubtitles++; },
     };
@@ -627,7 +627,7 @@ test('瀏覽器腳本列：安裝連結是相對路徑、新分頁開啟；用 M
   assert.equal(attrOf(a, 'href'), '/userscript/translate.user.js');
   assert.equal(attrOf(a, 'target'), '_blank');
   assert.ok((attrOf(a, 'rel') || '').split(/\s+/).includes('noopener'));
-  assert.match(mainCode, /new MutationObserver\(renderUserscript\)\.observe\(document\.documentElement,\s*\{\s*attributes:\s*true,\s*attributeFilter:\s*\['data-imt-userscript'\]\s*\}\)/);
+  assert.match(mainCode, /new MutationObserver\(renderUserscript\)\.observe\(document\.documentElement,\s*\{\s*attributes:\s*true,\s*attributeFilter:\s*\['data-imt-userscript', 'data-imt-shell'\]\s*\}\)/);
   // 切換介面語言時要重畫這一列
   assert.match(extractFn('applyUiLang'), /renderUserscript\(\);/);
   // 版本字串只用 textContent 顯示
@@ -3197,6 +3197,7 @@ test('直播字幕：renderLive() 依伺服器有沒有 settings.live 藏／顯�
       route: () => { calls.route++; }, mdl: (s) => (s && s.models) || {},
       ddLiveModel: dd('model'), ddLiveWhisper: dd('whisper'), ddLiveShortcut: dd('shortcut'),
       renderLiveFast: () => {}, // 快速模式的列另有測試
+      renderLiveAsr: () => {}, // 辨識引擎的列另有測試
     };
     run({ fns: [...LIVE_FNS, 'renderLive'], vars: ['LIVE_SWITCHES', 'LIVE_NUMBER_FIELDS'], env }, 'renderLive()');
     return { nodes, switches, numbers, values, calls };
@@ -3241,7 +3242,7 @@ test('直播字幕：Python 環境一列唯讀顯示 /api/status 的 live.python
   async function refresh(apiImpl) {
     const state = { liveStatus: 'x' };
     let drawn = 0;
-    const env = { state, api: apiImpl, renderLivePython: () => { drawn++; }, renderLiveFast: () => {}, renderModelOptions: () => {}, renderModelsPlamo: () => {}, renderLiveWhisper: () => {} };
+    const env = { state, api: apiImpl, renderLivePython: () => { drawn++; }, renderLiveFast: () => {}, renderModelOptions: () => {}, renderLiveAsr: () => {}, renderModelsPlamo: () => {}, renderLiveWhisper: () => {} };
     const fn = new Function(...Object.keys(env), `${liveRefreshSrc()}\nreturn refreshLiveStatus;`)(...Object.values(env));
     await fn();
     return { status: state.liveStatus, drawn };
@@ -3607,7 +3608,7 @@ test('Codex 驗收#1 模型分頁輪詢時 /api/status 讀不到：保留上次�
   const env = {
     tk: tkId, t: (k) => k, $: (id) => nodes[id], document: { hidden: false }, state,
     api: async () => { if (fail) throw new Error('down'); return { live: {}, plamo: { ...base, state: 'loaded' } }; },
-    formatApiError: (e) => e.code, renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, renderLiveWhisper() {},
+    formatApiError: (e) => e.code, renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, renderLiveAsr() {}, renderLiveWhisper() {},
     setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, plamoPollTimer: null,
   };
   const fns = ['liveAvailable', 'lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo'];
@@ -3646,7 +3647,7 @@ test('Codex#1 模型（或直播）分頁開著時存設定成功後重讀一次
         return { live: { pythonFound: true }, plamo: after };
       },
       renderAll() {}, renderWebpage() {}, renderWrite() {}, renderImage() {}, renderLive() { finish(); },
-      renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, renderLiveWhisper() {},
+      renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, renderLiveAsr() {}, renderLiveWhisper() {},
       setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, plamoPollTimer: null,
     };
     const fns = ['liveAvailable', 'lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo', 'save', 'plamoPage'];
@@ -3726,8 +3727,8 @@ test('思考開關：網頁、反白、影片字幕選了 PLaMo 3（本機）時
 });
 
 // 直播字幕分頁的語音辨識狀態列（A62：Whisper 也要「立即釋放」）
-const WHISPER_FNS = ['liveAvailable', 'whisperStateText', 'whisperCanRelease', 'renderLiveWhisper'];
-const WHISPER_VARS = ['WHISPER_POLL_MS', 'WHISPER_IDLE_POLL_MS', 'WHISPER_STOPPED_POLL_MS'];
+const WHISPER_FNS = ['liveAvailable', 'whisperStateText', 'whisperEngineLabel', 'whisperCanRelease', 'renderLiveWhisper'];
+const WHISPER_VARS = ['WHISPER_POLL_MS', 'WHISPER_IDLE_POLL_MS', 'WHISPER_STOPPED_POLL_MS', 'LIVE_ASR_NAMES'];
 function whisperNodes() {
   return { 'row-live-whisper-state': { hidden: true }, 'live-whisper-state': { textContent: '' }, 'live-whisper-release': { disabled: false } };
 }
@@ -3782,7 +3783,7 @@ test('語音辨識狀態列（A62）：/api/status 讀不到時保留上次的 w
   const env = {
     tk: tkId, t: (k) => k, $: (id) => nodes[id], document: { hidden: false }, state,
     api: async () => { if (fail) throw new Error('down'); return { live: {}, whisper: { ...base, state: 'releasing', releaseInMs: 9000 } }; },
-    formatApiError: (e) => e.code, renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, renderModelsPlamo() {},
+    formatApiError: (e) => e.code, renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, renderLiveAsr() {}, renderModelsPlamo() {},
     setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, whisperPollTimer: null,
   };
   const src = [...WHISPER_VARS.map(extractVar), ...WHISPER_FNS.map(extractFn), liveRefreshSrc()].join('\n');
@@ -3871,7 +3872,7 @@ test('Codex#1 語音辨識狀態列：直播分頁可見時 stopped／error／�
   const env = {
     tk: tkId, t: (k) => k, $: (id) => nodes[id], document: { hidden: false }, state,
     api: async () => { if (mode === 'fail') throw new Error('down'); return { live: {} }; },
-    formatApiError: (e) => e.code, renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, renderModelsPlamo() {},
+    formatApiError: (e) => e.code, renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, renderLiveAsr() {}, renderModelsPlamo() {},
     setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, whisperPollTimer: null,
   };
   const src = [...WHISPER_VARS.map(extractVar), ...WHISPER_FNS.map(extractFn), liveRefreshSrc()].join('\n');
@@ -3900,7 +3901,7 @@ test('Codex#2 立即釋放的競態：釋放前送出、釋放後才回來的狀
   const env = {
     tk: tkId, t: (k) => k, msg: (k) => k, $: (id) => nodes[id], document: { hidden: false }, state,
     api: (m, p) => new Promise((resolve) => { pending.push({ m, p, resolve }); }),
-    formatApiError: (e) => e.code, renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, setStatus() {}, setErrorStatus() {},
+    formatApiError: (e) => e.code, renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, renderLiveAsr() {}, setStatus() {}, setErrorStatus() {},
     setTimeout: () => 0, clearTimeout: () => {}, whisperPollTimer: null, plamoPollTimer: null,
   };
   const plamoFns = ['lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo'];
@@ -3947,6 +3948,170 @@ test('Codex#2 立即釋放的競態：釋放前送出、釋放後才回來的狀
   pending[2].resolve({ live: {}, plamo: { ...base, state: 'stopped', features: [], serverFound: true, modelFound: true } });
   await relP;
   assert.equal(nodes['m-plamo-release'].disabled, true);
+});
+
+// ---------------------------------------------------------------------------
+// 直播字幕的辨識引擎（plans/imt-lite-live-haas.md 階段 2）：live.asrEngine＝whisper｜haas。
+// A76=b：Haas 沒開就停下來顯示錯誤、不自動改用 Whisper；A77=b：非日文直播照設定走；
+// A79=a：live.haasUrl／live.haasModel 設定頁只顯示（來源是 /api/status 的 haas）、不能改。
+// ---------------------------------------------------------------------------
+
+const ASR_UI_KEYS = ['live.asrTitle', 'live.asrDesc', 'live.asrWhisper', 'live.asrHaas', 'live.asrHaasDesc', 'live.asrHaasOk', 'live.asrHaasDown',
+  'live.asrHaasNoModel', 'live.asrHaasUnknown', 'live.asrHaasLocked', 'live.whisperDescHaas'];
+const ASR_FNS = ['liveAvailable', 'lv', 'liveAsrOptions', 'haasStateText', 'renderLiveAsr'];
+const ASR_VARS = ['LIVE_ASR_ENGINES', 'LIVE_ASR_NAMES'];
+
+test('辨識引擎（Haas）：字典三語都有新鍵、佔位符一致；live.asrEngine 有 field.* 與 detail.*；err.HAAS_* 有說明；文案寫明只懂日文、要自己開 speech serve、沒開會停下來不會自動改用 Whisper、位址只能改 config.json 與原因', () => {
+  for (const k of ASR_UI_KEYS) for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    assert.deepEqual(placeholders(d['live.asrHaasDown']), ['{url}'], `${lang} live.asrHaasDown`);
+    assert.deepEqual(placeholders(d['live.asrHaasNoModel']), ['{model}'], `${lang} live.asrHaasNoModel`);
+    for (const k of ['live.asrHaasOk', 'live.asrHaasUnknown', 'live.asrHaasDesc', 'live.asrHaasLocked', 'live.whisperDescHaas']) assert.deepEqual(placeholders(d[k]), [], `${lang} ${k}`);
+    for (const code of ['HAAS_UNAVAILABLE', 'HAAS_MODEL_MISSING']) assert.ok(typeof d[`err.${code}`] === 'string' && d[`err.${code}`].trim(), `${lang} 缺 err.${code}`);
+    assert.ok(d['live.asrHaasDesc'].includes('speech.exe serve Haas-ja-v1.0'), `${lang} 寫出要開的指令（模型名分大小寫）`);
+    assert.ok(d['live.asrHaasDesc'].includes('Whisper'), `${lang} 寫明切回 Whisper`);
+    assert.ok(d['live.asrHaasLocked'].includes('config.json') && d['live.asrHaasLocked'].includes('live.haasUrl') && d['live.asrHaasLocked'].includes('live.haasModel'), `${lang} live.asrHaasLocked`);
+    assert.ok(d['live.asrHaasLocked'].includes(d['conn.tokenTitle']) || d['live.asrHaasLocked'].toLowerCase().includes(d['conn.tokenTitle'].toLowerCase()), `${lang} live.asrHaasLocked 寫明原因（${d['conn.tokenTitle']}）`);
+    assert.ok(d['err.HAAS_UNAVAILABLE'].includes('speech serve') && d['err.HAAS_UNAVAILABLE'].includes('Whisper'), `${lang} err.HAAS_UNAVAILABLE 寫出兩條出路`);
+    assert.ok(d['err.HAAS_MODEL_MISSING'].includes('speech serve'), `${lang} err.HAAS_MODEL_MISSING`);
+    assert.ok(d['live.whisperDescHaas'].includes('Whisper') && d['live.whisperDescHaas'].includes('Haas-ja'), `${lang} live.whisperDescHaas`);
+  }
+  const want = {
+    'zh-TW': { only: /只聽得懂日文/, garbled: /亂七八糟的日文/, stop: /停下來顯示錯誤/, noAuto: /不會自動改用 Whisper/, why: /別的連接埠/ },
+    en: { only: /only Japanese/, garbled: /garbled Japanese/, stop: /stop and show an error/, noAuto: /don't switch to Whisper automatically/, why: /another port/ },
+    ja: { only: /日本語しか聞き取れません/, garbled: /でたらめな日本語/, stop: /止まってエラーを表示/, noAuto: /自動で Whisper には切り替わりません/, why: /別のポート/ },
+  };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    for (const k of ['only', 'garbled', 'stop', 'noAuto']) assert.match(d['live.asrHaasDesc'], want[lang][k], `${lang} live.asrHaasDesc：${k}`);
+    assert.match(d['live.asrHaasLocked'], want[lang].why, `${lang} live.asrHaasLocked 寫明為什麼不開放`);
+  }
+  for (const p of ['live.asrEngine']) {
+    assert.ok(KEYS.includes(`field.${p}`), `缺 field.${p}`);
+    assert.ok(KEYS.includes(`detail.${p}`), `缺 detail.${p}`);
+  }
+  const pub = config.toPublicSettings(config.defaultConfig()).live;
+  assert.equal(pub.asrEngine, 'whisper', '預設仍是 Whisper');
+  assert.ok(!('haasUrl' in pub) && !('haasModel' in pub), 'Haas 的位址與模型名不在設定頁看得到的設定裡');
+  const env = { I18N, uiLang: 'zh-TW', hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
+  const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
+  assert.equal(formatDetail({ path: 'live.asrEngine', message: 'x' }), `${I18N['zh-TW']['field.live.asrEngine']}：${I18N['zh-TW']['detail.live.asrEngine']}`);
+});
+
+test('辨識引擎：選項＝config.js 的 LIVE_ASR_ENGINES、送出的部分更新過得了伺服器驗證；haasUrl／haasModel 任何寫法都被拒、設定頁的程式也不碰這兩個鍵；版面（在翻譯模型之後、語音辨識模型之前，預設隱藏，沒有可輸入的欄位）', () => {
+  const T = run({ fns: ['liveAsrOptions'], vars: ASR_VARS, env: { tk: tkId, t: (k) => `<${k}>` } }, '{ LIVE_ASR_ENGINES, LIVE_ASR_NAMES, liveAsrOptions }');
+  assert.deepEqual([...T.LIVE_ASR_ENGINES], [...config.LIVE_ASR_ENGINES]);
+  assert.deepEqual(Object.keys(T.LIVE_ASR_NAMES).sort(), [...config.LIVE_ASR_ENGINES].sort(), '每個引擎都有顯示名稱');
+  assert.deepEqual(T.liveAsrOptions(), [{ value: 'whisper', label: '<live.asrWhisper>' }, { value: 'haas', label: '<live.asrHaas>' }]);
+  for (const v of config.LIVE_ASR_ENGINES) assert.ok(serverAccepts({ live: { asrEngine: v } }), v);
+  for (const bad of ['auto', '', 'Haas', null, 1]) assert.ok(!serverAccepts({ live: { asrEngine: bad } }), String(bad));
+  for (const [k, v] of [['haasUrl', 'http://127.0.0.1:8080'], ['haasUrl', 'http://127.0.0.1:9999'], ['haasModel', 'Haas-ja-v1.0'], ['haasModel', 'x']]) {
+    assert.ok(!serverAccepts({ live: { [k]: v } }), `${k}=${v}`);
+  }
+  assert.doesNotMatch(mainCode, /haasUrl|haasModel/, '設定頁的程式不讀寫這兩個鍵（位址與模型名只從 /api/status 的 haas 顯示）');
+  assert.match(mainCode, /var ddLiveAsr = createDropdown\(\{[\s\S]{0,120}save\('live', \{ live: \{ asrEngine: v \} \}\)/);
+  assert.match(mainCode, /\$\('slot-live-asr'\)\.appendChild\(ddLiveAsr\.el\);/);
+  assert.match(extractFn('renderLiveOptions'), /ddLiveAsr\.setOptions\(liveAsrOptions\(\)\);/, '切換語言時選項文字跟著重畫');
+  const card = HTML.slice(HTML.indexOf('id="h-live"'), HTML.indexOf('id="st-live"'));
+  const order = ['slot-live-model', 'row-live-asr', 'lbl-live-asr', 'live-asr-haas', 'live-asr-haas-state', 'live-asr-haas-url', 'live-asr-haas-model', 'slot-live-asr',
+    'lbl-live-whisper', 'live-whisper-desc', 'live-whisper-desc-haas', 'slot-live-whisper'].map((id) => card.indexOf(`id="${id}"`));
+  assert.ok(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1])), JSON.stringify(order));
+  for (const id of ['row-live-asr', 'live-asr-haas', 'live-whisper-desc-haas']) assert.match(markupTag(id), /\shidden[\s>]/, `${id} 預設隱藏`);
+  assert.doesNotMatch(markupTag('live-whisper-desc'), /\shidden[\s>]/);
+  assert.equal(attrOf(markupTag('live-whisper-desc'), 'data-i18n'), 'live.whisperDesc');
+  assert.equal(attrOf(markupTag('live-whisper-desc-haas'), 'data-i18n'), 'live.whisperDescHaas');
+  const row = card.slice(card.indexOf('id="row-live-asr"'), card.indexOf('id="lbl-live-whisper"'));
+  assert.doesNotMatch(row, /<input|<textarea|contenteditable/, '位址與模型名唯讀：這一列沒有可輸入的欄位');
+  for (const k of ['live.asrTitle', 'live.asrDesc', 'live.asrHaasDesc', 'live.asrHaasLocked']) assert.ok(row.includes(`data-i18n="${k}"`), k);
+  assert.doesNotMatch(HTML, /in-live-haas|in-live-asr/);
+});
+
+test('辨識引擎：renderLiveAsr()——舊伺服器（沒有 live.asrEngine）整列藏、不碰下拉；選 Whisper 只有下拉；選 Haas 顯示注意事項、服務狀態（已連上／連不上＋位址／找不到模型＋模型名／還沒讀到）、唯讀的位址與模型名，並把語音辨識模型的說明換成「用不到」', () => {
+  function scenario(settings, haasStatus) {
+    const nodes = {
+      'row-live-asr': { hidden: true }, 'live-asr-haas': { hidden: true }, 'live-asr-haas-state': { textContent: '' },
+      'live-asr-haas-url': { textContent: '' }, 'live-asr-haas-model': { textContent: '' },
+      'live-whisper-desc': { hidden: false }, 'live-whisper-desc-haas': { hidden: true },
+    };
+    const dd = { value: undefined, setValue(v) { this.value = v; } };
+    const env = { tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), state: { settings, haasStatus }, $: (id) => nodes[id], ddLiveAsr: dd };
+    run({ fns: ASR_FNS, vars: ASR_VARS, env }, 'renderLiveAsr()');
+    return { nodes, dd };
+  }
+  const withEngine = (v) => config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { asrEngine: v } }));
+  // 舊伺服器：live 沒有 asrEngine、或根本沒有 live
+  for (const old of [livePublic(), { general: {} }, null]) {
+    const r = scenario(old, { url: 'http://127.0.0.1:8080', model: 'Haas-ja-v1.0', reachable: true, modelFound: true });
+    assert.equal(r.nodes['row-live-asr'].hidden, true, JSON.stringify(old));
+    assert.equal(r.dd.value, undefined, '不碰下拉');
+    assert.deepEqual([r.nodes['live-whisper-desc'].hidden, r.nodes['live-whisper-desc-haas'].hidden], [false, true], '語音辨識模型的說明照舊');
+  }
+  // Whisper：只有下拉
+  let r = scenario(withEngine('whisper'), null);
+  assert.deepEqual([r.nodes['row-live-asr'].hidden, r.dd.value, r.nodes['live-asr-haas'].hidden], [false, 'whisper', true]);
+  assert.deepEqual([r.nodes['live-whisper-desc'].hidden, r.nodes['live-whisper-desc-haas'].hidden], [false, true]);
+  assert.equal(r.nodes['live-asr-haas-state'].textContent, '', '沒選 Haas 不畫狀態');
+  // Haas：四種狀態
+  const ok = { url: 'http://127.0.0.1:8080', model: 'Haas-ja-v1.0', reachable: true, modelFound: true };
+  r = scenario(withEngine('haas'), ok);
+  assert.deepEqual([r.nodes['row-live-asr'].hidden, r.dd.value, r.nodes['live-asr-haas'].hidden], [false, 'haas', false]);
+  assert.deepEqual([r.nodes['live-whisper-desc'].hidden, r.nodes['live-whisper-desc-haas'].hidden], [true, false], '語音辨識模型的說明換成「用不到」');
+  assert.deepEqual([r.nodes['live-asr-haas-state'].textContent, r.nodes['live-asr-haas-url'].textContent, r.nodes['live-asr-haas-model'].textContent],
+    ['live.asrHaasOk', 'http://127.0.0.1:8080', 'Haas-ja-v1.0']);
+  r = scenario(withEngine('haas'), { ...ok, reachable: false, modelFound: false });
+  assert.equal(r.nodes['live-asr-haas-state'].textContent, 'live.asrHaasDown|{"url":"http://127.0.0.1:8080"}');
+  r = scenario(withEngine('haas'), { ...ok, modelFound: false });
+  assert.equal(r.nodes['live-asr-haas-state'].textContent, 'live.asrHaasNoModel|{"model":"Haas-ja-v1.0"}');
+  for (const none of [null, undefined, {}, { url: 'http://127.0.0.1:8080' }]) {
+    r = scenario(withEngine('haas'), none);
+    assert.equal(r.nodes['live-asr-haas-state'].textContent, 'live.asrHaasUnknown', JSON.stringify(none));
+    assert.equal(r.nodes['live-asr-haas-model'].textContent, '—');
+  }
+  // 位址與模型名只用 textContent 寫進畫面
+  assert.doesNotMatch(extractFn('renderLiveAsr'), /innerHTML|setAttribute/);
+});
+
+test('辨識引擎：讀狀態時存下 /api/status 的 haas（沒有或讀不到 → null）並重畫；renderLive()、切換語言也會重畫；語音辨識狀態列前面標出實際在跑的引擎（舊伺服器沒有 engine 就不標）、HAAS_* 錯誤照字典說明', async () => {
+  async function refresh(apiImpl) {
+    const state = { haasStatus: 'x' };
+    let drawn = 0;
+    const env = { state, api: apiImpl, renderLivePython() {}, renderLiveFast() {}, renderModelOptions() {}, renderModelsPlamo() {}, renderLiveWhisper() {}, renderLiveAsr: () => { drawn++; } };
+    const fn = new Function(...Object.keys(env), `${liveRefreshSrc()}\nreturn refreshLiveStatus;`)(...Object.values(env));
+    await fn();
+    return { haas: state.haasStatus, drawn };
+  }
+  const h = { url: 'http://127.0.0.1:8080', model: 'Haas-ja-v1.0', reachable: true, modelFound: true };
+  assert.deepEqual(await refresh(async () => ({ live: {}, whisper: {}, haas: h })), { haas: h, drawn: 1 });
+  assert.deepEqual(await refresh(async () => ({ live: {}, whisper: {} })), { haas: null, drawn: 1 }, '設定不是 Haas：伺服器不回 haas');
+  assert.deepEqual(await refresh(async () => ({ live: {}, haas: 'yes' })), { haas: null, drawn: 1 });
+  assert.deepEqual(await refresh(async () => { throw new Error('down'); }), { haas: null, drawn: 1 }, '讀不到：不留舊狀態（畫成「還沒讀到」）');
+  assert.match(liveRefreshSrc(), /renderLiveWhisper\(\);\s*renderLiveAsr\(\);/);
+  assert.match(extractFn('applyUiLang'), /renderLiveWhisper\(\);\s*renderLiveAsr\(\);/);
+  assert.match(extractFn('renderLive'), /renderLiveFast\(\);[^\n]*\n\s*renderLiveAsr\(\);/, '舊伺服器也要走到（把整列藏起來）');
+  // 狀態列：實際在跑的引擎
+  function stateText(whisperStatus) {
+    const nodes = whisperNodes();
+    const env = {
+      tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), $: (id) => nodes[id],
+      state: { settings: config.toPublicSettings(config.defaultConfig()), whisperStatus, whisperStale: false, page: 'models' }, document: { hidden: false },
+      formatApiError: (e) => `err:${e.code}`, refreshLiveStatus: () => {}, setTimeout: () => 0, clearTimeout: () => {}, whisperPollTimer: null,
+    };
+    run({ fns: WHISPER_FNS, vars: WHISPER_VARS, env }, 'renderLiveWhisper()');
+    return nodes['live-whisper-state'].textContent;
+  }
+  const base = { releaseInMs: null, inUse: false, errorCode: null };
+  assert.equal(stateText({ ...base, state: 'loaded', engine: 'haas' }), 'Haas-jaiso.seplive.whisperLoaded');
+  assert.equal(stateText({ ...base, state: 'loaded', engine: 'whisper', inUse: true }), 'Whisperiso.seplive.whisperLoadediso.seplive.whisperInUse');
+  assert.equal(stateText({ ...base, state: 'stopped', engine: 'haas' }), 'Haas-jaiso.seplive.whisperStopped');
+  assert.equal(stateText({ ...base, state: 'error', engine: 'haas', errorCode: 'HAAS_UNAVAILABLE' }), 'Haas-jaiso.seplive.whisperErroriso.seperr:HAAS_UNAVAILABLE');
+  for (const none of [undefined, null, 'other', 3]) assert.equal(stateText({ ...base, state: 'loaded', engine: none }), 'live.whisperLoaded', `engine=${none}：不標`);
+  // 錯誤代碼真的查得到字典（不是顯示代碼本身）
+  for (const lang of LANGS) {
+    const env = { I18N, uiLang: lang, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
+    const hasKey = run({ fns: ['hasKey', 't'], env }, 'hasKey');
+    for (const code of ['HAAS_UNAVAILABLE', 'HAAS_MODEL_MISSING']) assert.equal(hasKey(`err.${code}`), true, `${lang} err.${code}`);
+  }
 });
 
 // ---------------------------------------------------------------------------

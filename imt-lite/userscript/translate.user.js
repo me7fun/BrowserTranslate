@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.24
+// @version      0.15.27
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,13 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.24';
+const VERSION = '0.15.27';
+// 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
+// 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
+// 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
+// 目前是 1：第 2 版外殼只多了「框架啟動片段」，舊外殼跑這一版一切照常（只是用不到片段），不值得為它請使用者重裝；
+// 等下一個非新外殼不可的改動（預計 Haas 接入的腳本階段）再調成 2，重裝併成一次
+const SHELL_NEEDED = 1;
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -2066,6 +2072,8 @@ const MESSAGES = Object.freeze({
     livePython: '找不到語音辨識環境或模型，請看設定頁',
     liveLoadFail: '語音模型載入失敗',
     livePlamo: '本機翻譯模型無法使用，請在設定頁改回 Claude',
+    liveHaas: '連不上 Haas：請先啟動 speech serve，或到設定頁把辨識引擎改回 Whisper',
+    liveHaasModel: '找不到 Haas 模型：請確認 speech serve 載入的模型名，或到設定頁把辨識引擎改回 Whisper',
     liveRetry: '語音辨識出錯，稍後自動重試',
     liveFailed: '直播字幕出錯，已停止',
     liveReplaced: '已在別的分頁開啟，這裡停止',
@@ -2225,6 +2233,8 @@ const MESSAGES = Object.freeze({
     livePython: 'Speech recognition setup or model not found. See settings.',
     liveLoadFail: 'The speech model failed to load',
     livePlamo: 'The local translation model is unavailable. Switch back to Claude in settings.',
+    liveHaas: 'Can\'t reach Haas. Start speech serve first, or switch the recognition engine back to Whisper in settings.',
+    liveHaasModel: 'Haas model not found. Check which model speech serve loaded, or switch the recognition engine back to Whisper in settings.',
     liveRetry: 'Speech recognition error; retrying soon',
     liveFailed: 'Live captions stopped after an error',
     liveReplaced: 'Started in another tab; stopped here',
@@ -2384,6 +2394,8 @@ const MESSAGES = Object.freeze({
     livePython: '音声認識の環境かモデルがありません。設定ページを確認してください',
     liveLoadFail: '音声モデルの読み込みに失敗しました',
     livePlamo: 'ローカル翻訳モデルを使えません。設定ページで Claude に戻してください',
+    liveHaas: 'Haas に接続できません。先に speech serve を起動するか、設定ページで認識エンジンを Whisper に戻してください',
+    liveHaasModel: 'Haas のモデルが見つかりません。speech serve が読み込んだモデル名を確認するか、設定ページで認識エンジンを Whisper に戻してください',
     liveRetry: '音声認識エラー。まもなく再試行します',
     liveFailed: 'エラーのためライブ字幕を停止しました',
     liveReplaced: 'ほかのタブで開始したため停止しました',
@@ -3457,68 +3469,134 @@ function createPageBudget(opts) {
 // ---- 框架（iframe）裡的網頁翻譯（plans/imt-lite-web-embedded.md 第 4 項、修訂 2、3、5）----
 // 每個分頁（最上層）一個工作階段。sid 只是位址，用 postMessage 交給框架；要不要翻、怎麼顯示一律看 GM 儲存的紀錄
 // （只有腳本寫得到，網頁偽造不了）。訊息只帶 sid 與框架序號，不帶通行碼、內文、網址。
-const FRAME_SESS_PREFIX = 'webFrameSess:';     // ＋sid → JSON { origin, on, mode, seq, ts }（最上層寫）
+// 握手雙方都要一致的常數與工具寫在 frameProto 裡（自足，原始碼會發佈成框架啟動片段），這裡解構取用同一份：
+//   FRAME_SESS_PREFIX＝'webFrameSess:'（＋sid → JSON { origin, on, mode, seq, ts }，最上層寫）
+//   FRAME_MAX＝一個工作階段最多幾個框架；FRAME_MIN_PX＝寬高都要有這麼大（追蹤用的 0×0、1×1 框架不啟動）
+//   FRAME_STALE_MS＝ts 這麼久沒更新＝最上層不在了，框架自己還原
+//   FRAME_RESIZE_MS＝框架視窗變大後等多久補打招呼（連續 resize 只打一次）
+const {
+  FRAME_SESS_PREFIX, FRAME_MAX, FRAME_MIN_PX, FRAME_STALE_MS, FRAME_RESIZE_MS, FRAME_SID_RE, FRAME_CAPS,
+  isFrameSid, isFrameSlot, frameSessKey, frameSizeOk, frameCapsOf, frameCapsHas, frameMsg, frameMsgOf,
+  parseFrameSession, frameSessionLive, frameTopOrigin,
+} = frameProto();
 const FRAME_STAT_PREFIX = 'webFrameStat:';     // ＋sid＋':'＋序號 → JSON { id, st, code, used, ts }（框架寫；最上層只清）
 const FRAME_INDEX_KEY = 'webFrameIdx';         // JSON [{ sid, ts }]：清舊紀錄用（沒有「列出所有鍵」的權限）
-const FRAME_MAX = 6;                           // 一個工作階段最多幾個框架
-const FRAME_MIN_PX = 40;                       // 寬高都要有這麼大（追蹤用的 0×0、1×1 框架不啟動）
 const FRAME_BUDGET_CHARS = 20000;              // 每個框架序號、每次開始翻譯累計最多送幾個字元
 const FRAME_POLL_MS = 1000;                    // 框架讀紀錄的間隔（只有跟著某個工作階段時才讀）
 const FRAME_BEAT_MS = 30 * 1000;               // 最上層更新 ts 的間隔
-const FRAME_STALE_MS = 2 * 60 * 1000;          // ts 這麼久沒更新＝最上層不在了，框架自己還原
 const FRAME_LATE_MS = FRAME_STALE_MS / 2;      // 最上層兩次寫 ts 隔了這麼久＝心跳中斷過（計時器被延遲）：框架可能已經自己還原，請它們再打一次招呼
 const FRAME_SID_RESEND_MS = [400, 1500, 4000];  // 交出 sid 後隔這麼久各再送一次（框架那邊讀到剛寫的紀錄可能慢一拍）
-const FRAME_RESIZE_MS = 250;                   // 框架視窗變大後等多久補打招呼（連續 resize 只打一次）
 const FRAME_STAT_POLL_MS = 5000;               // 最上層看框架狀態的間隔
 const FRAME_OLD_MS = 24 * 60 * 60 * 1000;      // 超過這麼久的舊紀錄：開新工作階段時順手清掉
 const FRAME_INDEX_MAX = 40;
-const FRAME_SID_RE = /^[0-9a-f]{32}$/;
 const FRAME_STATES = ['on', 'paused', 'halted', 'error', 'off'];
 
-function isFrameSid(s) { return typeof s === 'string' && FRAME_SID_RE.test(s); }
-function isFrameSlot(n) { return Number.isInteger(n) && n >= 1 && n <= FRAME_MAX; }
-function frameSessKey(sid) { return FRAME_SESS_PREFIX + sid; }
 function frameStatKey(sid, n) { return `${FRAME_STAT_PREFIX}${sid}:${n}`; }
-function frameSizeOk(w, h) { return Number(w) >= FRAME_MIN_PX && Number(h) >= FRAME_MIN_PX; }
 
-// 要送的訊息：type＝'hello'（框架 → 最上層）｜'ping'（最上層 → 框架：請再打一次招呼）｜'sid'（最上層 → 框架）
-function frameMsg(type, sid, n) {
-  const m = { imtLite: `frame-${type}`, v: 1 };
-  if (type === 'sid') { m.sid = sid; m.n = n; }
-  return m;
+// ---- 框架握手協定（frameProto）----
+// 這個函式完全自足：函式裡不引用外面的任何名字（常數、工具都寫在裡面）。它的原始碼會連同 frameBootMain 原樣發佈成
+// 「框架啟動片段」（frameBootSource；安裝版的外殼在框架裡驗過簽章後執行，見載入器的 bootFrame），所以改這裡不用重裝腳本。
+// 腳本自己也用同一份（上面解構取用），不另外寫一套。測試會在乾淨環境執行它，並檢查裡面沒有直接掛事件／計時器的寫法。
+//
+// 協定相容（片段是各分頁共用的：新舊版的最上層與框架會互相遇到，兩個方向都要通）：
+//   1. 基線＝hello／ping／sid 三種訊息與現有欄位（imtLite、v、sid、n）。單靠基線就要能完成握手；
+//      任何一方都不可以「沒收到新欄位就不啟動」。
+//   2. v 永遠是 1。舊版的 frameMsgOf 對 v !== 1 一律丟棄，拿 v 升號會讓舊的一方把整個握手丟掉。
+//   3. 新能力一律選配，名稱放進 caps（字串陣列）。送出的每則訊息都帶自己的 caps（FRAME_CAPS）；
+//      只有已經收過對方帶某項能力的訊息之後才使用那項能力（frameCapsHas），沒收過就當對方只會基線。
+//      舊解析器只看 imtLite／v／sid／n，多出來的 caps 會被忽略。
+function frameProto() {
+  const FRAME_SESS_PREFIX = 'webFrameSess:';
+  const FRAME_MAX = 6;
+  const FRAME_MIN_PX = 40;
+  const FRAME_STALE_MS = 2 * 60 * 1000;
+  const FRAME_RESIZE_MS = 250;
+  const FRAME_SID_RE = /^[0-9a-f]{32}$/;
+  // 這一版會的選配能力。'caps'＝看得懂 caps 欄位本身（目前唯一的一項；之後的新能力加在這裡）
+  const FRAME_CAPS = ['caps'];
+  const FRAME_CAP_RE = /^[a-z0-9-]{1,24}$/;
+  const FRAME_CAPS_MAX = 16;
+  const ORIGIN_RE = /^https?:\/\/[^\s/?#@\\]+$/;
+
+  function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
+  function isWebOrigin(o) { return typeof o === 'string' && o.length <= 300 && ORIGIN_RE.test(o); }
+  // 儲存的原值 → 物件（字串就當 JSON 解析）；不是物件回 null
+  function storedObj(raw) {
+    let v = raw;
+    if (typeof raw === 'string') {
+      if (raw === '') return null;
+      try { v = JSON.parse(raw); } catch (_) { return null; }
+    }
+    return isObj(v) ? v : null;
+  }
+
+  function isFrameSid(s) { return typeof s === 'string' && FRAME_SID_RE.test(s); }
+  function isFrameSlot(n) { return Number.isInteger(n) && n >= 1 && n <= FRAME_MAX; }
+  function frameSessKey(sid) { return FRAME_SESS_PREFIX + sid; }
+  function frameSizeOk(w, h) { return Number(w) >= FRAME_MIN_PX && Number(h) >= FRAME_MIN_PX; }
+
+  // 對方宣告的選配能力 → 乾淨的字串陣列（最多 16 項、每項 1–24 個小寫英數或連字號、不重複）；格式不對的略過
+  function frameCapsOf(v) {
+    const out = [];
+    if (!Array.isArray(v)) return out;
+    for (let i = 0; i < v.length && i < FRAME_CAPS_MAX; i++) {
+      const c = v[i];
+      if (typeof c === 'string' && FRAME_CAP_RE.test(c) && out.indexOf(c) === -1) out.push(c);
+    }
+    return out;
+  }
+  // 對方有沒有宣告過這項能力（list＝目前為止從對方訊息收到的 caps）
+  function frameCapsHas(list, name) { return Array.isArray(list) && list.indexOf(name) !== -1; }
+
+  // 要送的訊息：type＝'hello'（框架 → 最上層）｜'ping'（最上層 → 框架：請再打一次招呼）｜'sid'（最上層 → 框架）
+  function frameMsg(type, sid, n) {
+    const m = { imtLite: `frame-${type}`, v: 1 };
+    if (type === 'sid') { m.sid = sid; m.n = n; }
+    m.caps = FRAME_CAPS.slice();
+    return m;
+  }
+
+  // 收到的訊息內容 → { type: 'hello' | 'ping', caps } 或 { type: 'sid', sid, n, caps }；不是我們的格式回 null。
+  // caps 沒帶（舊版）或格式不對＝空陣列，照樣算合格的訊息
+  function frameMsgOf(data) {
+    if (!isObj(data) || data.v !== 1) return null;
+    const tag = data.imtLite;
+    const caps = frameCapsOf(data.caps);
+    if (tag === 'frame-hello') return { type: 'hello', caps };
+    if (tag === 'frame-ping') return { type: 'ping', caps };
+    if (tag === 'frame-sid' && isFrameSid(data.sid) && isFrameSlot(data.n)) return { type: 'sid', sid: data.sid, n: data.n, caps };
+    return null;
+  }
+
+  // 工作階段紀錄（儲存的原值）→ { origin, on, mode, seq, ts }；格式不對回 null
+  function parseFrameSession(raw) {
+    const o = storedObj(raw);
+    if (!o || !isWebOrigin(o.origin) || typeof o.on !== 'boolean') return null;
+    if (!Number.isInteger(o.seq) || o.seq < 0 || typeof o.ts !== 'number' || !Number.isFinite(o.ts)) return null;
+    return { origin: o.origin, on: o.on, mode: o.mode === 'translation' ? 'translation' : 'dual', seq: o.seq, ts: o.ts };
+  }
+
+  // 這筆紀錄現在算不算開著：on、來源就是這個框架的最上層、ts 在 2 分鐘內（比現在晚太多的也不算）
+  function frameSessionLive(sess, topOrigin, now) {
+    return !!sess && sess.on === true && typeof topOrigin === 'string' && topOrigin !== '' && sess.origin === topOrigin
+      && now - sess.ts <= FRAME_STALE_MS && sess.ts - now <= FRAME_STALE_MS;
+  }
+
+  // 框架認定的最上層來源＝帶 sid 那則訊息的 origin；瀏覽器有 ancestorOrigins 時要和它的最後一項相同（不同回 ''）
+  function frameTopOrigin(ancestors, msgOrigin) {
+    if (!isWebOrigin(msgOrigin)) return '';
+    let last = null;
+    try { if (ancestors && ancestors.length > 0) last = String(ancestors[ancestors.length - 1]); } catch (_) { last = null; }
+    return last === null || last === msgOrigin ? msgOrigin : '';
+  }
+
+  return {
+    FRAME_SESS_PREFIX, FRAME_MAX, FRAME_MIN_PX, FRAME_STALE_MS, FRAME_RESIZE_MS, FRAME_SID_RE, FRAME_CAPS,
+    isFrameSid, isFrameSlot, frameSessKey, frameSizeOk, frameCapsOf, frameCapsHas, frameMsg, frameMsgOf,
+    parseFrameSession, frameSessionLive, frameTopOrigin,
+  };
 }
 
-// 收到的訊息內容 → { type: 'hello' | 'ping' } 或 { type: 'sid', sid, n }；不是我們的格式回 null
-function frameMsgOf(data) {
-  if (!isObj(data) || data.v !== 1) return null;
-  const tag = data.imtLite;
-  if (tag === 'frame-hello') return { type: 'hello' };
-  if (tag === 'frame-ping') return { type: 'ping' };
-  if (tag === 'frame-sid' && isFrameSid(data.sid) && isFrameSlot(data.n)) return { type: 'sid', sid: data.sid, n: data.n };
-  return null;
-}
-
-// 工作階段紀錄（GM 儲存的原值）→ { origin, on, mode, seq, ts }；格式不對回 null
-function parseFrameSession(raw) {
-  const o = storedObjectOf(raw);
-  if (!o || !isWebOrigin(o.origin) || typeof o.on !== 'boolean') return null;
-  if (!Number.isInteger(o.seq) || o.seq < 0 || typeof o.ts !== 'number' || !Number.isFinite(o.ts)) return null;
-  return { origin: o.origin, on: o.on, mode: o.mode === 'translation' ? 'translation' : 'dual', seq: o.seq, ts: o.ts };
-}
-
-// 這筆紀錄現在算不算開著：on、來源就是這個框架的最上層、ts 在 2 分鐘內（比現在晚太多的也不算）
-function frameSessionLive(sess, topOrigin, now) {
-  return !!sess && sess.on === true && typeof topOrigin === 'string' && topOrigin !== '' && sess.origin === topOrigin
-    && now - sess.ts <= FRAME_STALE_MS && sess.ts - now <= FRAME_STALE_MS;
-}
-
-// 框架認定的最上層來源＝帶 sid 那則訊息的 origin；瀏覽器有 ancestorOrigins 時要和它的最後一項相同（不同回 ''）
-function frameTopOrigin(ancestors, msgOrigin) {
-  if (!isWebOrigin(msgOrigin)) return '';
-  let last = null;
-  try { if (ancestors && ancestors.length > 0) last = String(ancestors[ancestors.length - 1]); } catch (_) { last = null; }
-  return last === null || last === msgOrigin ? msgOrigin : '';
-}
 
 // 框架狀態（GM 儲存的原值）→ { id, st, code, used, ts }；格式不對（含被清成空字串）回 null
 function parseFrameStat(raw) {
@@ -4411,6 +4489,9 @@ const LIVE_ERROR_KEYS = Object.freeze({
   SHUTTING_DOWN: 'serverDown', FEATURE_DISABLED: 'liveOff', SESSION_REPLACED: 'liveReplaced',
   // 快速模式（本機 PLaMo）：載入失敗、崩潰、缺檔、目標語言不支援＝停止並提示改回 Claude（伺服器不自動改用 Claude）
   PLAMO_MISSING: 'livePlamo', PLAMO_LOAD_FAILED: 'livePlamo', PLAMO_CRASHED: 'livePlamo', PLAMO_LANG_UNSUPPORTED: 'livePlamo',
+  // 辨識引擎選了 Haas（使用者自己開著的 speech serve）：服務沒開、連續失敗、找不到模型＝停止並提示（伺服器不自動改用 Whisper，
+  // 也不會在同一個會話裡自己重試——不列為終止的話會一直顯示「稍後自動重試」）。再開一次字幕（距上次至少 5 秒）伺服器才重試
+  HAAS_UNAVAILABLE: 'liveHaas', HAAS_MODEL_MISSING: 'liveHaasModel',
 });
 
 // Twitch 直播頁的頻道（小寫）；不是回 ''
@@ -4599,13 +4680,21 @@ function liveIssueOf(r) {
   return { key: status === 404 ? 'serverOutdated' : 'liveFailed', act: 'stop', code };
 }
 
+// [shell-begin] 外殼範圍（共三段，都用這一對標記）：只有重裝才換得掉、新版換不掉的程式——分流、選版本、驗證、執行與隔離、
+// 查新版、bootFrame、交給覆蓋版／片段的 host 介面。這裡面的程式有改，SHELL_VERSION 就要加一，並在
+// test/fixtures/shell-hash.json 加一筆（測試比對標記範圍的雜湊）。frameProto／frameBootMain、查新版的間隔與逾時不算外殼。
+
 // ---- 載入器（純邏輯）：覆蓋版＝伺服器 GET /userscript/latest 提供的同一個檔的新版。啟動時要同步驗簽
 // （不能用非同步的 crypto.subtle），所以 SHA-256 是純 JS 的同步實作 ----
+
+// 外殼自己是第幾版（交給覆蓋版與片段的 host.shell；沒有這一欄的舊外殼＝1）。2＝有 bootFrame（框架啟動片段）、host.configure
+const SHELL_VERSION = 2;
 
 const LOADER_MAX_CODE_BYTES = 2 * 1024 * 1024;   // 與伺服器端點的上限相同
 const LOADER_SCHEMA = 1;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const LOADER_BAD_MAX = 8;                   // loader.bad 最多記幾個被隔離的版本
+const FRAME_BOOT_MAX_BYTES = 64 * 1024;     // 框架啟動片段（loader.frameBoot）的大小上限
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -4769,6 +4858,30 @@ function validateOverrideRecord(raw, opts) {
   return { ok: true, version: rec.version, code: rec.code, signature: rec.signature };
 }
 
+// 框架啟動片段的簽章：HMAC-SHA256(通行碼, 版本 + 換行 + 程式)
+function frameBootSignature(token, version, code) {
+  return hmacSha256Hex(token, `${version}\n${code}`);
+}
+
+// 已存的框架啟動片段 loader.frameBoot（{ schema, version, code, signature, origin, savedAt }）。
+// 失敗時 keep：版本不比安裝版新（留著無妨）與「還沒配對」（可能只是讀不到）保留，其餘清除
+function validateFrameBoot(raw, opts) {
+  const o = isObj(opts) ? opts : {};
+  const fail = (reason, keep) => ({ ok: false, reason, keep: keep === true });
+  let rec;
+  try { rec = JSON.parse(raw); } catch (_) { return fail('bad-json'); }
+  if (!isObj(rec) || rec.schema !== LOADER_SCHEMA) return fail('bad-schema');
+  if (!parseSemver(rec.version)) return fail('bad-version');
+  if (compareVersions(rec.version, o.builtinVersion) !== 1) return fail('not-newer', true);
+  if (typeof rec.code !== 'string' || rec.code === '') return fail('bad-code');
+  if (new TextEncoder().encode(rec.code).length > (Number.isFinite(o.maxBytes) ? o.maxBytes : FRAME_BOOT_MAX_BYTES)) return fail('too-large');
+  if (typeof o.token !== 'string' || o.token === '' || typeof o.origin !== 'string' || o.origin === '') return fail('not-paired', true);
+  if (rec.origin !== o.origin) return fail('origin-mismatch');
+  if (typeof rec.signature !== 'string' || !HEX64_RE.test(rec.signature)
+    || !equalHex(frameBootSignature(o.token, rec.version, rec.code), rec.signature)) return fail('bad-signature');
+  return { ok: true, version: rec.version, code: rec.code, signature: rec.signature };
+}
+
 // GET /userscript/latest 的回應。storedOverrideVersion＝寫入當下儲存裡的覆蓋版版本
 function validateUpdateResponse(json, opts) {
   const o = isObj(opts) ? opts : {};
@@ -4801,9 +4914,18 @@ function decideBoot(input) {
   if (parseBadList(p.bad).some((e) => e.signature === v.signature)) return builtin('quarantined', true);
   return { run: 'override', rec: { version: v.version, code: v.code, signature: v.signature }, reason: 'valid', clearOverride: false };
 }
+// [shell-end]
 
 const pure = {
   VERSION,
+  SHELL_VERSION,
+  SHELL_NEEDED,
+  FRAME_BOOT_MAX_BYTES,
+  frameBootSignature,
+  validateFrameBoot,
+  frameProto,
+  frameBootMain,
+  frameBootSource,
   MAX_SUBTITLE_BYTES,
   SUBTITLE_PATH_RE,
   DIAG_PREFIX,
@@ -5008,6 +5130,9 @@ const pure = {
   FRAME_STALE_MS,
   FRAME_LATE_MS,
   FRAME_RESIZE_MS,
+  FRAME_CAPS,
+  frameCapsOf,
+  frameCapsHas,
   FRAME_SID_RESEND_MS,
   FRAME_STAT_POLL_MS,
   FRAME_OLD_MS,
@@ -5217,19 +5342,91 @@ function isWriteHost(n) {
 // 圖片翻譯的按鈕與譯文框宿主（closed shadow root）：網頁翻譯、反白翻譯不碰它
 const IMAGE_HOST_ID = 'imt-lite-image';
 
+// ---- 框架啟動流程（frameBootMain）----
+// 框架裡（plans/imt-lite-web-embedded.md 第 4 項）：平常只向最上層打一聲招呼、聽它的回覆，其他什麼都不做
+// （不讀設定、不連線、不掛觀察器、不輪詢、不決定跑哪一版）。最上層正在翻譯時才會回一個 sid；
+// 訊息一定要是最上層視窗送的，而且 GM 儲存裡那個 sid 的紀錄確實開著、來源對得上，才啟動（網頁自己發的假訊息拿不出這樣的紀錄）。
+// 啟動之後的事（跟著紀錄開始／還原）都在內層；這裡只繼續回應「再打一次招呼」。
+// 該打招呼的時候（啟動、載入完、最上層來 ping）視窗太小就先欠著（owed），之後變成合格尺寸（resize）補打一次；
+// 沒欠的（已經打過、已啟動）resize 不重送，還是太小的不排計時器。
+//
+// 這個函式和 frameProto 一樣完全自足：只透過 host（外殼給的）與 proto（frameProto() 的回傳值）做事，不引用外面的任何名字。
+// 兩個函式的原始碼合起來就是「框架啟動片段」（frameBootSource），所以改這裡不用重裝腳本；外殼內建的退路也是直接呼叫這一個。
+//   host.boot(frame)＝握手成功後啟動（整個框架只生效一次）；host.safeGet(key, def)＝讀 GM 儲存；host.diag(name, data)＝記診斷；
+//   host.realTop＝外殼取好的真正最上層視窗（沙箱裡看到的可能是包過一層的；拿不到是 null）；
+//   host.on(target, type, fn, opts)＝掛事件；host.timer(fn, ms)／host.clearTimer(id)＝計時器。
+// 事件與計時器一律經 host（外殼才能在片段出錯時解除乾淨；測試會檢查這裡沒有直接掛的寫法）。
+// 這裡丟出去的例外會讓外殼把這一版片段隔離、改跑內建退路，所以只有「環境不給做」的地方才包 try（送訊息、讀頁面狀態）。
+function frameBootMain(host, proto) {
+  const { frameMsg, frameMsgOf, frameSizeOk, frameTopOrigin, parseFrameSession, frameSessionLive, frameSessKey, FRAME_RESIZE_MS } = proto;
+  const top = window.top;
+  const realTop = host.realTop || null;   // 訊息的來源和兩種最上層都比
+  let booted = false;
+  let owed = false;          // 該打招呼卻因為太小沒打
+  let resizeTimer = null;
+  let peerCaps = [];         // 最上層宣告過的選配能力（收過它帶 caps 的訊息才知道；沒收過＝只會基線）
+  const hello = () => {
+    if (!frameSizeOk(window.innerWidth, window.innerHeight)) { owed = true; return; }
+    owed = false;
+    try { top.postMessage(frameMsg('hello'), '*'); } catch (_) { /* 內容沒有祕密：誰收到都無妨；送不出去就等下一次 */ }
+  };
+  host.on(window, 'message', (e) => {
+    if (!e || !e.source || (e.source !== top && e.source !== realTop)) return;
+    const m = frameMsgOf(e.data);
+    if (!m) return;
+    if (m.caps.length > 0) peerCaps = m.caps;
+    if (m.type === 'ping') { hello(); return; }
+    if (m.type !== 'sid' || booted) return;
+    let ancestors;
+    try { ancestors = location.ancestorOrigins; } catch (_) { ancestors = undefined; }
+    const origin = frameTopOrigin(ancestors, e.origin);
+    if (!origin || !frameSessionLive(parseFrameSession(host.safeGet(frameSessKey(m.sid), '')), origin, Date.now())) return;
+    booted = true;
+    host.boot({ sid: m.sid, n: m.n, origin, caps: peerCaps.slice() });
+  });
+  hello();
+  // 剛建立的框架可能還沒排版（寬高是 0）：載入完再打一次
+  let ready = 'complete';
+  try { ready = document.readyState; } catch (_) { ready = 'complete'; }
+  if (ready !== 'complete') host.on(window, 'load', () => hello(), { once: true });
+  // 一開始（或最上層來 ping 時）太小、之後才變大的框架（收合的區塊、晚排版的小工具）：補打一次
+  host.on(window, 'resize', () => {
+    if (!owed) return;
+    if (resizeTimer !== null) { host.clearTimer(resizeTimer); resizeTimer = null; }
+    if (!frameSizeOk(window.innerWidth, window.innerHeight)) return;
+    resizeTimer = host.timer(() => {
+      resizeTimer = null;
+      if (owed) hello();
+    }, FRAME_RESIZE_MS);
+  });
+}
+
+// 框架啟動片段的原始碼：兩個自足函式原樣接起來（正規表示式等常數是字面值，照樣保留）。外殼用 new Function('host', 這段) 執行
+function frameBootSource() {
+  return `(${frameBootMain.toString()})(host, (${frameProto.toString()})())`;
+}
+
 // ===========================================================================
 // 載入器（外層啟動器）
 // ===========================================================================
 // 外層決定執行內建版或 GM 儲存裡較新的覆蓋版（下次載入才生效）。外層不能自己更新，所以只做決策、執行、隔離、計數、選單、背景下載。
 // 保證兩者恰好啟動一個；覆蓋版啟動失敗的那次不再啟動內建版（避免兩份同時動頁面）。
+// [shell-begin]
 
 const LOADER_KEY_OVERRIDE = 'loader.override';   // { schema, version, code, signature, origin, savedAt }；清除＝寫空字串
 const LOADER_KEY_DISABLED = 'loader.disabled';   // 布林：true＝不執行覆蓋版、不背景下載
 const LOADER_KEY_FAIL = 'loader.fail';           // { signature, count }：執行中崩潰的次數（只是計數）
-const LOADER_KEY_BAD = 'loader.bad';             // [{ signature, version, reason, at }]：已隔離的版本，最多 8 筆、新的在前（parseBadList）
+const LOADER_KEY_BAD = 'loader.bad';             // [{ signature, version, reason, at }]：已隔離的版本（覆蓋版與框架啟動片段共用），最多 8 筆、新的在前（parseBadList）
 const LOADER_KEY_LAST_CHECK = 'loader.lastCheckAt'; // 數字：上一次背景檢查送出的時間（各分頁共用 10 分鐘間隔）
-const LOADER_CHECK_GAP_MS = 10 * 60 * 1000;      // 兩次背景檢查至少相隔
-const LOADER_TIMEOUT_MS = 10 * 1000;
+const LOADER_KEY_FRAME_BOOT = 'loader.frameBoot'; // { schema, version, code, signature, origin, savedAt }：框架啟動片段（新版在最上層啟動後發佈，publishFrameBoot）
+const LOADER_KEY_SERVER_OFF = 'loader.serverOff'; // 布林：true＝伺服器回報自動更新已關閉（片段不再發佈、不再執行）；下一次查新版回 200 才解除
+const LOADER_CHECK_GAP_MS = 10 * 60 * 1000;      // 兩次背景檢查至少相隔（預設；新版可經 host.configure 調整）
+const LOADER_TIMEOUT_MS = 10 * 1000;             // 查新版的逾時（預設；同上）
+// host.configure 的安全範圍
+const LOADER_GAP_MIN_MS = 60 * 1000;
+const LOADER_GAP_MAX_MS = 24 * 60 * 60 * 1000;
+const LOADER_TIMEOUT_MIN_MS = 3 * 1000;
+const LOADER_TIMEOUT_MAX_MS = 30 * 1000;
 // 這些在 Tampermonkey 裡是閉包變數，覆蓋版拿不到，一律當參數傳入；順序＝loaderArgs
 const LOADER_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
 
@@ -5262,82 +5459,226 @@ function errName(e) {
   return String((e && e.name) || 'Error').slice(0, 40);
 }
 
-function bootLoader() {
-  if (window.top === window.self) { bootLoaderMain(null); return; }
-  awaitFrameSession(bootLoaderMain);
-}
-
-// 框架裡（plans/imt-lite-web-embedded.md 第 4 項）：平常只向最上層打一聲招呼、聽它的回覆，其他什麼都不做
-// （不讀設定、不連線、不掛觀察器、不輪詢、不決定跑哪一版）。最上層正在翻譯時才會回一個 sid；
-// 訊息一定要是最上層視窗送的，而且 GM 儲存裡那個 sid 的紀錄確實開著、來源對得上，才啟動（網頁自己發的假訊息拿不出這樣的紀錄）。
-// 啟動之後的事（跟著紀錄開始／還原）都在內層；這裡只繼續回應「再打一次招呼」。
-// 該打招呼的時候（啟動、載入完、最上層來 ping）視窗太小就先欠著（owed），之後變成合格尺寸（resize）補打一次；
-// 沒欠的（已經打過、已啟動）resize 不重送，還是太小的不排計時器。
-function awaitFrameSession(boot) {
-  if (!/^https?:$/.test(String(location.protocol)) || isSettingsPage(location.href)) return;
-  const top = window.top;
-  let realTop = null;   // 腳本沙箱裡的 window 可能是包過一層的：event.source 和兩種最上層都比
-  try { realTop = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow.top : null; } catch (_) { realTop = null; }
-  let booted = false;
-  let owed = false;          // 該打招呼卻因為太小沒打
-  let resizeTimer = null;
-  const hello = () => {
-    try {
-      if (!frameSizeOk(window.innerWidth, window.innerHeight)) { owed = true; return; }
-      owed = false;
-      top.postMessage(frameMsg('hello'), '*');   // 內容沒有祕密：誰收到都無妨
-    } catch (_) { /* 忽略 */ }
-  };
-  window.addEventListener('message', (e) => {
-    try {
-      if (!e || !e.source || (e.source !== top && e.source !== realTop)) return;
-      const m = frameMsgOf(e.data);
-      if (!m) return;
-      if (m.type === 'ping') { hello(); return; }
-      if (m.type !== 'sid' || booted) return;
-      const origin = frameTopOrigin(location.ancestorOrigins, e.origin);
-      if (!origin || !frameSessionLive(parseFrameSession(safeGet(frameSessKey(m.sid), '')), origin, Date.now())) return;
-      booted = true;
-      boot({ sid: m.sid, n: m.n, origin });
-    } catch (_) { /* 腳本自己出錯不影響頁面 */ }
-  });
-  hello();
-  // 剛建立的框架可能還沒排版（寬高是 0）：載入完再打一次
-  try { if (document.readyState !== 'complete') window.addEventListener('load', hello, { once: true }); } catch (_) { /* 忽略 */ }
-  // 一開始（或最上層來 ping 時）太小、之後才變大的框架（收合的區塊、晚排版的小工具）：補打一次
-  try {
-    window.addEventListener('resize', () => {
-      try {
-        if (!owed) return;
-        if (resizeTimer !== null) { clearTimeout(resizeTimer); resizeTimer = null; }
-        if (!frameSizeOk(window.innerWidth, window.innerHeight)) return;
-        resizeTimer = setTimeout(() => {
-          resizeTimer = null;
-          if (owed) hello();
-        }, FRAME_RESIZE_MS);
-      } catch (_) { /* 腳本自己出錯不影響頁面 */ }
-    });
-  } catch (_) { /* 忽略 */ }
-}
-
-// frame：null＝最上層；框架裡是 { sid, n, origin }（awaitFrameSession 給的），原樣交給內層。框架裡不註冊選單、不查新版，只用已存的版本
-function bootLoaderMain(frame) {
-  const diag = makeDiag();
-  const write = (k, v) => {
-    try {
-      GM_setValue(k, v);
-      return true;
-    } catch (e) {
-      diag('loader-error', { where: 'write', key: k, name: errName(e) });
-      return false;
-    }
-  };
-  // 這頁准不准動態執行（設定頁的 CSP 不准）：只量一次
-  let evalOk = false;
+// 這頁准不准動態執行（設定頁、X 等網站的 CSP 不准）
+function canEval() {
   try {
     new Function('');
-    evalOk = true;
-  } catch (_) { /* 不准 */ }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+// 寫 GM 儲存：失敗只記一行
+function loaderWrite(diag, k, v) {
+  try {
+    GM_setValue(k, v);
+    return true;
+  } catch (e) {
+    diag('loader-error', { where: 'write', key: k, name: errName(e) });
+    return false;
+  }
+}
+
+function bootLoader() {
+  if (window.top === window.self) { bootLoaderMain(null); return; }
+  bootFrame();
+}
+
+// 框架裡：握手流程（frameBootMain）有兩種來源——GM 儲存裡驗過的「框架啟動片段」（較新的版本在最上層啟動後發佈的），
+// 或外殼內建的同一段流程（退路）。兩種都只透過這裡給的 host 做事；握手成功後 host.boot 才接著跑 bootLoaderMain。
+// 片段是可信程式（和覆蓋版同一把簽章），不是沙箱；事件與計時器經 host 是為了出錯時解除得乾淨。
+function bootFrame() {
+  if (!/^https?:$/.test(String(location.protocol)) || isSettingsPage(location.href)) return;
+  const diag = makeDiag();
+  let realTop = null;   // 腳本沙箱裡的 window 可能是包過一層的；動態編出來的片段拿不到 unsafeWindow，由這裡先取好
+  try { realTop = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow.top : null; } catch (_) { realTop = null; }
+  let bootDone = false;          // boot 整個框架只生效一次（片段與內建退路共用）
+  let builtinStarted = false;
+  let builtinFailNoted = false;
+  let snippetEntered = false;
+
+  const bootOnce = (frame) => {
+    if (bootDone) return;
+    bootDone = true;
+    try {
+      bootLoaderMain(frame);
+    } catch (e) {
+      diag('loader-error', { where: 'frame-boot', name: errName(e) });
+    }
+  };
+
+  // 一次執行（片段或內建退路）用的 host：記下它掛的每個事件與計時器，回呼包一層（丟例外 → onThrow）；
+  // stop() 之後全部解除、之後的回呼都不再執行
+  function makeScope(onThrow) {
+    let dead = false;
+    const regs = [];
+    const timers = new Set();
+    const guard = (fn) => (arg) => {
+      if (dead) return;
+      try {
+        fn(arg);
+      } catch (e) {
+        onThrow('callback', e);
+      }
+    };
+    const host = {
+      shell: SHELL_VERSION,
+      realTop,
+      boot: (frame) => { if (!dead) bootOnce(frame); },
+      safeGet: (key, def) => safeGet(key, def),
+      diag: (name, data) => { diag(String(name).slice(0, 40), data); },
+      on(target, type, fn, opts) {
+        if (dead || typeof fn !== 'function') return;
+        const wrapped = guard(fn);
+        // 頁面環境不給掛（不是片段的錯）：略過
+        try {
+          target.addEventListener(type, wrapped, opts);
+          regs.push({ target, type, wrapped, opts });
+        } catch (_) { /* 忽略 */ }
+      },
+      timer(fn, ms) {
+        if (dead || typeof fn !== 'function') return null;
+        let id = null;
+        const run = guard(() => {
+          timers.delete(id);
+          fn();
+        });
+        try {
+          id = setTimeout(run, ms);
+          timers.add(id);
+        } catch (_) {
+          id = null;
+        }
+        return id;
+      },
+      clearTimer(id) {
+        if (!timers.delete(id)) return;
+        try { clearTimeout(id); } catch (_) { /* 忽略 */ }
+      },
+    };
+    const stop = () => {
+      dead = true;
+      for (const r of regs.splice(0)) {
+        try { r.target.removeEventListener(r.type, r.wrapped, r.opts); } catch (_) { /* 忽略 */ }
+      }
+      for (const id of timers) {
+        try { clearTimeout(id); } catch (_) { /* 忽略 */ }
+      }
+      timers.clear();
+    };
+    return { host, stop };
+  }
+
+  // 內建退路：外殼自己帶的同一段流程。出錯和以前一樣不影響頁面、其餘回呼照常；只記第一次
+  function runBuiltin(reason) {
+    if (builtinStarted) return;
+    builtinStarted = true;
+    diag('loader-frame', { mode: 'builtin', version: VERSION, reason });
+    const note = (phase, e) => {
+      if (builtinFailNoted) return;
+      builtinFailNoted = true;
+      diag('loader-frame-fail', { mode: 'builtin', phase, name: errName(e) });
+    };
+    const scope = makeScope(note);
+    try {
+      frameBootMain(scope.host, frameProto());
+    } catch (e) {
+      note('init', e);
+    }
+  }
+
+  // 隔離片段：記進 loader.bad（之後不執行、同一份也不再發佈）；重讀儲存，仍是失敗的那一份才清
+  // （別的分頁可能剛換成更新的版本，不可清掉人家的）
+  function quarantine(rec, reason) {
+    const entry = { signature: rec.signature, version: rec.version, reason, at: Date.now() };
+    loaderWrite(diag, LOADER_KEY_BAD, JSON.stringify(addBadEntry(safeGet(LOADER_KEY_BAD, ''), entry)));
+    const cur = parseLoaderJson(safeGet(LOADER_KEY_FRAME_BOOT, ''));
+    if (cur && cur.signature === rec.signature) loaderWrite(diag, LOADER_KEY_FRAME_BOOT, '');
+  }
+
+  function runSnippet(rec) {
+    let fn;
+    try {
+      fn = new Function('host', rec.code);
+    } catch (e) {
+      // 編不過（語法錯誤）：還沒有任何副作用，隔離後改跑內建退路
+      quarantine(rec, 'frame-compile');
+      diag('loader-frame-fail', { mode: 'snippet', phase: 'compile', name: errName(e) });
+      runBuiltin('compile-error');
+      return;
+    }
+    let failed = false;
+    let scope = null;
+    // 初始化到一半、或之後某個事件／計時器回呼丟例外：這份片段失效（回呼不再執行）、解除它掛的全部、隔離；
+    // boot 還沒生效過才改跑內建退路（退路自己重新掛、重新打招呼；最上層本來就容忍重複的招呼）
+    const fail = (phase, e) => {
+      if (failed) return;
+      failed = true;
+      scope.stop();
+      quarantine(rec, `frame-${phase}`);
+      diag('loader-frame-fail', { mode: 'snippet', phase, name: errName(e) });
+      if (!bootDone) runBuiltin(`${phase}-error`);
+    };
+    scope = makeScope(fail);
+    snippetEntered = true;
+    diag('loader-frame', { mode: 'snippet', version: rec.version, reason: 'valid' });
+    try {
+      fn(scope.host);
+    } catch (e) {
+      fail('init', e);
+    }
+  }
+
+  // 要不要用片段：任何一項不過就跑內建退路。通行碼只在儲存裡有「比安裝版新」的片段要驗簽時才讀（讀了只用來算簽章，不送出）
+  function pickSnippet() {
+    const raw = safeGet(LOADER_KEY_FRAME_BOOT, '');
+    if (typeof raw !== 'string' || raw === '') return { reason: 'none' };
+    if (safeGet(LOADER_KEY_DISABLED, false) === true) return { reason: 'disabled' };
+    if (safeGet(LOADER_KEY_SERVER_OFF, false) === true) return { reason: 'server-off' };
+    // 版本不比安裝版新就沒有意義（剛重裝完會是這一種）
+    const peek = parseLoaderJson(raw);
+    if (peek && parseSemver(peek.version) && compareVersions(peek.version, VERSION) !== 1) return { reason: 'not-newer' };
+    const v = validateFrameBoot(raw, { builtinVersion: VERSION, token: readCredential(), origin: pairedOrigin(), maxBytes: FRAME_BOOT_MAX_BYTES });
+    // 清紀錄前重讀：儲存裡仍是同一份才清
+    const clear = () => {
+      if (safeGet(LOADER_KEY_FRAME_BOOT, '') === raw) loaderWrite(diag, LOADER_KEY_FRAME_BOOT, '');
+    };
+    if (!v.ok) {
+      if (!v.keep) clear();
+      return { reason: v.reason };
+    }
+    if (parseBadList(safeGet(LOADER_KEY_BAD, '')).some((e) => e.signature === v.signature)) {
+      clear();
+      return { reason: 'quarantined' };
+    }
+    // 這個頁面不准動態執行：不清除、不隔離（換到准的頁面照用）
+    if (!canEval()) return { reason: 'eval-blocked' };
+    return { rec: { version: v.version, code: v.code, signature: v.signature } };
+  }
+
+  let pick = { reason: 'loader-error' };
+  try {
+    pick = pickSnippet();
+  } catch (e) {
+    diag('loader-error', { where: 'frame-pick', name: errName(e) });
+  }
+  try {
+    if (pick.rec) runSnippet(pick.rec);
+    else runBuiltin(pick.reason);
+  } catch (e) {
+    diag('loader-error', { where: 'frame-run', name: errName(e) });
+  }
+  if (!builtinStarted && !snippetEntered) runBuiltin('loader-error');
+}
+
+// frame：null＝最上層；框架裡是 { sid, n, origin, … }（握手流程經 host.boot 給的，見 bootFrame），原樣交給內層。
+// 框架裡不註冊選單、不查新版，只用已存的版本
+function bootLoaderMain(frame) {
+  const diag = makeDiag();
+  const write = (k, v) => loaderWrite(diag, k, v);
+  // 這頁准不准動態執行（設定頁的 CSP 不准）：只量一次
+  const evalOk = canEval();
   const info = { evalOk, ...runtimeInfo() };
   let builtinStarted = false;
   let overrideEntered = false;
@@ -5346,15 +5687,28 @@ function bootLoaderMain(frame) {
   let confirmed = false;     // 覆蓋版在啟動期間同步呼叫過 bootOk
   let checking = false;      // 背景檢查：同時只有一筆
   let lastCheck = -Infinity;
+  let checkGapMs = LOADER_CHECK_GAP_MS;   // 查新版的間隔與逾時：新版啟動時可經 host.configure 調整一次
+  let timeoutMs = LOADER_TIMEOUT_MS;
+  let configured = false;
 
   const notifyPlayerOpen = () => { if (!frame) scheduleCheck(); };
+
+  // host.configure({ checkGapMs, timeoutMs })：只收第一次；值夾在安全範圍內，不是有限數字的那一項維持預設
+  const clampMs = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.round(v)));
+  const configure = (opts) => {
+    if (configured || !isObj(opts)) return;
+    configured = true;
+    if (typeof opts.checkGapMs === 'number' && Number.isFinite(opts.checkGapMs)) checkGapMs = clampMs(opts.checkGapMs, LOADER_GAP_MIN_MS, LOADER_GAP_MAX_MS);
+    if (typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs)) timeoutMs = clampMs(opts.timeoutMs, LOADER_TIMEOUT_MIN_MS, LOADER_TIMEOUT_MAX_MS);
+    diag('loader-configure', { checkGapMs, timeoutMs });
+  };
 
   function runBuiltin(reason) {
     if (builtinStarted || overrideEntered) return;
     builtinStarted = true;
     diag('loader-boot', { mode: 'builtin', active: VERSION, builtin: VERSION, reason, ...info });
     try {
-      startBrowser({ isOverride: false, bootOk() {}, onRuntimeTeardown() {}, notifyPlayerOpen, frame });
+      startBrowser({ isOverride: false, bootOk() {}, onRuntimeTeardown() {}, notifyPlayerOpen, frame, shell: SHELL_VERSION, configure });
     } catch (_) { /* startBrowser 自己會記錄 */ }
   }
 
@@ -5382,6 +5736,8 @@ function bootLoaderMain(frame) {
       onRuntimeTeardown: (reason) => onRuntimeTeardown(reason),
       notifyPlayerOpen,
       frame,
+      shell: SHELL_VERSION,
+      configure,
     };
     overrideEntered = true;
     running = { signature: rec.signature, version: rec.version };
@@ -5421,10 +5777,11 @@ function bootLoaderMain(frame) {
     diag('loader-fallback', { reason: 'runtime-crash', thisPage: 'stopped', count });
   }
 
-  function storedOverrideSig() {
-    const cur = parseLoaderJson(safeGet(LOADER_KEY_OVERRIDE, ''));
+  function storedSig(key) {
+    const cur = parseLoaderJson(safeGet(key, ''));
     return cur && typeof cur.signature === 'string' ? cur.signature : '';
   }
+  const storedOverrideSig = () => storedSig(LOADER_KEY_OVERRIDE);
 
   // 各分頁共用的上次檢查時間；比現在還晚（時鐘被調過）當沒查過
   function sharedLastCheck(now) {
@@ -5432,12 +5789,12 @@ function bootLoaderMain(frame) {
     return typeof v === 'number' && Number.isFinite(v) && v <= now ? v : -Infinity;
   }
 
-  // 背景更新：同時只有一筆、兩次至少隔 10 分鐘（這頁與各分頁共用的都看）
+  // 背景更新：同時只有一筆、兩次至少隔 10 分鐘（這頁與各分頁共用的都看；間隔可經 host.configure 調整）
   function scheduleCheck() {
     try {
       const now = Date.now();
-      if (checking || now - lastCheck < LOADER_CHECK_GAP_MS) return;
-      if (now - sharedLastCheck(now) < LOADER_CHECK_GAP_MS) return;
+      if (checking || now - lastCheck < checkGapMs) return;
+      if (now - sharedLastCheck(now) < checkGapMs) return;
       if (safeGet(LOADER_KEY_DISABLED, false) === true) return;
       const origin = pairedOrigin();
       const pass = readCredential();
@@ -5446,6 +5803,7 @@ function bootLoaderMain(frame) {
       lastCheck = now;
       write(LOADER_KEY_LAST_CHECK, now);
       const sentSig = storedOverrideSig();   // 送出時儲存裡覆蓋版的簽章：403 停用時只清這一份
+      const sentFrameSig = storedSig(LOADER_KEY_FRAME_BOOT);   // 框架啟動片段也一樣
       const failed = (reason) => {
         checking = false;
         diag('loader-update', { ok: false, reason });
@@ -5455,10 +5813,10 @@ function bootLoaderMain(frame) {
         url: `${origin}/userscript/latest`,
         headers: { 'X-Token': pass },
         anonymous: true,
-        timeout: LOADER_TIMEOUT_MS,
+        timeout: timeoutMs,
         onload: (r) => {
           checking = false;
-          onLatest(r, origin, sentSig);
+          onLatest(r, origin, sentSig, sentFrameSig);
         },
         onerror: () => failed('network'),
         ontimeout: () => failed('timeout'),
@@ -5470,20 +5828,24 @@ function bootLoaderMain(frame) {
     }
   }
 
-  // 伺服器把更新關掉（403 USERSCRIPT_UPDATE_DISABLED）：清掉覆蓋版與計數（不是隔離）；先重讀確認仍是送出時那一份
-  function clearForServerOff(sentOrigin, sentSig) {
+  // 伺服器把更新關掉（403 USERSCRIPT_UPDATE_DISABLED）：清掉覆蓋版與計數（不是隔離）；先重讀確認仍是送出時那一份。
+  // 框架啟動片段也跟著停：記下 loader.serverOff（之後不再發佈、框架不再執行片段，下一次查新版回 200 才解除），
+  // 並清掉已存的片段（同樣先重讀確認仍是送出時那一份）
+  function clearForServerOff(sentOrigin, sentSig, sentFrameSig) {
     if (pairedOrigin() !== sentOrigin || safeGet(LOADER_KEY_DISABLED, false) === true) return false;
+    if (safeGet(LOADER_KEY_SERVER_OFF, false) !== true) write(LOADER_KEY_SERVER_OFF, true);
+    if (safeGet(LOADER_KEY_FRAME_BOOT, '') !== '' && storedSig(LOADER_KEY_FRAME_BOOT) === sentFrameSig) write(LOADER_KEY_FRAME_BOOT, '');
     if (storedOverrideSig() !== sentSig) return false;
     if (safeGet(LOADER_KEY_FAIL, '') !== '') write(LOADER_KEY_FAIL, '');
     return safeGet(LOADER_KEY_OVERRIDE, '') !== '' && write(LOADER_KEY_OVERRIDE, '');
   }
 
   // 寫入前全部重讀：伺服器、停用、隔離、當下的覆蓋版版本（新版必須更大）
-  function onLatest(r, sentOrigin, sentSig) {
+  function onLatest(r, sentOrigin, sentSig, sentFrameSig) {
     try {
       const status = r && r.status;
       if (status === 403 && errorCodeOf(parseJsonSafe(r.responseText)) === 'USERSCRIPT_UPDATE_DISABLED') {
-        diag('loader-update', { ok: false, reason: 'server-disabled', cleared: clearForServerOff(sentOrigin, sentSig) });
+        diag('loader-update', { ok: false, reason: 'server-disabled', cleared: clearForServerOff(sentOrigin, sentSig, sentFrameSig) });
         return;
       }
       if (status !== 200) {
@@ -5495,6 +5857,8 @@ function bootLoaderMain(frame) {
         diag('loader-update', { ok: false, reason: 'origin-changed' });
         return;
       }
+      // 查新版回 200＝伺服器的自動更新開著：解除「伺服器已關閉」的記號（片段恢復發佈與執行）
+      if (safeGet(LOADER_KEY_SERVER_OFF, false) === true) write(LOADER_KEY_SERVER_OFF, false);
       if (safeGet(LOADER_KEY_DISABLED, false) === true) {
         diag('loader-update', { ok: false, reason: 'disabled' });
         return;
@@ -5532,13 +5896,14 @@ function bootLoaderMain(frame) {
         write(LOADER_KEY_DISABLED, false);
       } else {
         write(LOADER_KEY_DISABLED, true);
-        for (const k of [LOADER_KEY_OVERRIDE, LOADER_KEY_FAIL, LOADER_KEY_BAD]) write(k, '');
+        for (const k of [LOADER_KEY_OVERRIDE, LOADER_KEY_FAIL, LOADER_KEY_BAD, LOADER_KEY_FRAME_BOOT]) write(k, '');
       }
       diag('loader-menu', { disabled: !off });
     });
   }
 
-  // 設定頁的 <html data-imt-loader>：off／none／已存覆蓋版的版本（不是 x.y.z 寫 invalid）
+  // 設定頁的 <html data-imt-loader>：off／none／已存覆蓋版的版本（不是 x.y.z 寫 invalid）；
+  // <html data-imt-shell>：外殼版本（設定頁據此提示「外殼較舊，請重新安裝」；沒有這個屬性的舊安裝版＝第 1 版）
   function markSettingsPage(disabled, record) {
     let mark = 'none';
     if (disabled) mark = 'off';
@@ -5548,6 +5913,7 @@ function bootLoaderMain(frame) {
     }
     whenDocumentElement((el) => {
       try { el.setAttribute('data-imt-loader', mark); } catch (_) { /* 忽略 */ }
+      try { el.setAttribute('data-imt-shell', String(SHELL_VERSION)); } catch (_) { /* 忽略 */ }
     });
   }
 
@@ -5595,10 +5961,38 @@ function bootLoaderMain(frame) {
     diag('loader-error', { where: 'schedule', name: errName(e) });
   }
 }
+// [shell-end]
 
 // ===========================================================================
 // 載入器（外層啟動器）到此
 // ===========================================================================
+
+// 查新版的間隔與逾時要調整時填這裡（{ checkGapMs, timeoutMs }；外殼會夾在安全範圍內），不用重裝腳本；null＝用外殼的預設
+const LOADER_TUNING = null;
+
+// 最上層啟動成功後：把這一版的框架啟動流程（frameBootSource）連同簽章發佈到 GM 儲存，安裝版的外殼在框架裡驗過就用它
+// （bootFrame）。只有以覆蓋版執行時才發佈——安裝版自己帶的那一份永遠不會比外殼新，發佈了也用不到；
+// 而且覆蓋版啟動前外殼已經為了驗簽讀過通行碼（一般網站閒置時不為了這個多讀一次）。
+// 條件：儲存裡沒有紀錄或紀錄比自己舊、沒停用、伺服器沒把自動更新關掉、這一版的片段沒被隔離過
+function publishFrameBoot(diag) {
+  try {
+    if (safeGet(LOADER_KEY_DISABLED, false) === true || safeGet(LOADER_KEY_SERVER_OFF, false) === true) return;
+    const cur = parseLoaderJson(safeGet(LOADER_KEY_FRAME_BOOT, ''));
+    if (cur && parseSemver(cur.version) && compareVersions(cur.version, VERSION) !== -1) return;
+    const bad = parseBadList(safeGet(LOADER_KEY_BAD, ''));
+    if (bad.some((e) => e.version === VERSION && /^frame-/.test(String(e.reason)))) return;
+    const origin = pairedOrigin();
+    const pass = readCredential();
+    if (!origin || !pass) return;
+    const source = frameBootSource();
+    const sig = frameBootSignature(pass, VERSION, source);
+    if (bad.some((e) => e.signature === sig)) return;
+    GM_setValue(LOADER_KEY_FRAME_BOOT, JSON.stringify({ schema: LOADER_SCHEMA, version: VERSION, code: source, signature: sig, origin, savedAt: Date.now() }));
+    diag('loader-frame-publish', { version: VERSION, chars: source.length });
+  } catch (e) {
+    diag('loader-error', { where: 'frame-publish', name: errName(e) });
+  }
+}
 
 function startBrowser(loaderHost) {
   const host = loaderHost && typeof loaderHost === 'object' ? loaderHost : null;
@@ -5616,6 +6010,10 @@ function startBrowser(loaderHost) {
     return;
   }
   const diag = makeDiag();
+  // 外殼（安裝版那一層）比這一版需要的舊：照樣跑（退到舊外殼做得到的），記一行；沒有 shell 這一欄的舊外殼＝第 1 版
+  const shell = host && Number.isInteger(host.shell) && host.shell > 0 ? host.shell : 1;
+  if (host && shell < SHELL_NEEDED) diag('loader-shell-old', { shell, needed: SHELL_NEEDED });
+  if (LOADER_TUNING) callHost(host, 'configure', LOADER_TUNING);
 
   // 頁面相關的先做（Prime Video 要最早換 fetch），選單最後註冊；必要啟動都完成才回報 bootOk。附加功能啟動失敗只記一行
   let pv = null;
@@ -5703,6 +6101,7 @@ function startBrowser(loaderHost) {
     diag('startup-error', { where: 'menu', message: errMsg(e) });
   }
   if (started) callHost(host, 'bootOk', VERSION);
+  if (started && host && host.isOverride === true) publishFrameBoot(diag);
 }
 
 // ---- 選單（GM_registerMenuCommand）：web 只有一般網頁才傳。選單文字註冊後改不了，
@@ -13208,8 +13607,9 @@ function startWebpage(diag, loaderHost, live) {
     return true;
   }
 
-  // 把 sid 和序號交給這個框架（只送到它打招呼時的來源）。已經給過的再給一次同樣的；已離開的框架讓出序號
-  function frameGrant(src, origin) {
+  // 把 sid 和序號交給這個框架（只送到它打招呼時的來源）。已經給過的再給一次同樣的；已離開的框架讓出序號。
+  // caps＝這個框架在招呼裡宣告的選配能力（舊版框架不帶＝空陣列）：記在 it.caps，要用某項能力前先看 frameCapsHas(it.caps, 名稱)
+  function frameGrant(src, origin, caps) {
     tf.grants = tf.grants.filter((x) => frameAlive(x.win));
     let it = tf.grants.find((x) => x.win === src);
     if (!it) {
@@ -13220,10 +13620,11 @@ function startWebpage(diag, loaderHost, live) {
       }
       let n = 1;
       while (tf.grants.some((x) => x.n === n)) n++;
-      it = { win: src, n };
+      it = { win: src, n, caps: [] };
       tf.grants.push(it);
-      diag('web-frame', { grant: true, n, frames: tf.grants.length });
+      diag('web-frame', { grant: true, n, frames: tf.grants.length, caps: frameCapsHas(caps, 'caps') });
     }
+    if (caps.length > 0) it.caps = caps;
     sessEnsure();
     const sid = tf.sid;
     const send = () => { try { src.postMessage(frameMsg('sid', sid, it.n), isWebOrigin(origin) ? origin : '*'); } catch (_) { /* 忽略 */ } };
@@ -13248,7 +13649,7 @@ function startWebpage(diag, loaderHost, live) {
     const m = frameMsgOf(e.data);
     if (!m || m.type !== 'hello') return;
     if (state !== 'on' || halted || !frameAlive(e.source)) return;
-    frameGrant(e.source, e.origin);
+    frameGrant(e.source, e.origin, m.caps);
   }
 
   // 請現有的框架（含框架裡的框架，最多 60 個、3 層）再打一次招呼
@@ -15372,6 +15773,7 @@ function startInput(diag, loaderHost) {
 }
 
 // ===========================================================================
+// [shell-begin]
 // 分流：Node（測試）只匯出純邏輯；被載入器當覆蓋版執行 → 直接啟動；其餘（Tampermonkey 裝的那一份）→ 外層啟動器
 // ===========================================================================
 
@@ -15382,3 +15784,4 @@ if (typeof module === 'object' && module.exports) {
 } else {
   try { bootLoader(); } catch (_) { /* 腳本自己出錯不影響頁面 */ }
 }
+// [shell-end]
