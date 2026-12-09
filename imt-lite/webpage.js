@@ -193,18 +193,23 @@ function buildWebpagePrompt({ targetLang, items }) {
 // 模型輸出必須與送出的段落逐段對應（數量、順序、id）。只驗證結構，不改寫任何譯文；
 // 唯一看內容的檢查：原文不是空白、譯文卻是空白（明顯無效）→ 判定無效，走重試。
 // 錯誤訊息會進重試提示，所以只講第幾段、數量與「應為」的 id（本模組編的），不帶模型回傳的內容。
-function makeWebpageValidator(items) {
+function makeWebpageValidator(items, onFail) {
+  // onFail(why)：不合格的分類（count｜shape｜id｜text｜empty），只給 server log 診斷，不含內容
+  const bad = (why, msg) => {
+    if (typeof onFail === 'function') { try { onFail(why); } catch (_) { /* 診斷失敗不影響驗證 */ } }
+    return new Error(msg);
+  };
   return (data) => {
-    if (!data || typeof data !== 'object' || !Array.isArray(data.items)) throw new Error('輸出缺少 items 陣列');
+    if (!data || typeof data !== 'object' || !Array.isArray(data.items)) throw bad('shape', '輸出缺少 items 陣列');
     if (data.items.length !== items.length) {
-      throw new Error(`段數不符：輸入 ${items.length} 段，輸出 ${data.items.length} 段`);
+      throw bad('count', `段數不符：輸入 ${items.length} 段，輸出 ${data.items.length} 段`);
     }
     data.items.forEach((it, i) => {
       const expected = String(items[i].id);
-      if (!it || typeof it !== 'object' || Array.isArray(it)) throw new Error(`第 ${i + 1} 段不是物件`);
-      if (String(it.id) !== expected) throw new Error(`第 ${i + 1} 段的 id 不符：應為 "${expected}"`);
-      if (typeof it.text !== 'string') throw new Error(`第 ${i + 1} 段（id "${expected}"）缺少 text 字串`);
-      if (!isBlank(items[i].text) && isBlank(it.text)) throw new Error(`第 ${i + 1} 段（id "${expected}"）的譯文是空的`);
+      if (!it || typeof it !== 'object' || Array.isArray(it)) throw bad('shape', `第 ${i + 1} 段不是物件`);
+      if (String(it.id) !== expected) throw bad('id', `第 ${i + 1} 段的 id 不符：應為 "${expected}"`);
+      if (typeof it.text !== 'string') throw bad('text', `第 ${i + 1} 段（id "${expected}"）缺少 text 字串`);
+      if (!isBlank(items[i].text) && isBlank(it.text)) throw bad('empty', `第 ${i + 1} 段（id "${expected}"）的譯文是空的`);
     });
   };
 }
@@ -365,6 +370,7 @@ async function runSharedJob(entry, ctx) {
     entry.job = queue.enqueue(async () => {
       entry.started = true;
       const start = Date.now();
+      const schemaWhy = [];   // 模型回覆不合格的分類（每次嘗試一筆），只進 server log
       const q = queue.getStats();
       log.info(`[imt-lite] ${ts()} 翻譯開始 task=${TASK} model=${model} items=${todo.length} cached=false active=${q.active} pending=${q.pending}`);
       try {
@@ -378,7 +384,7 @@ async function runSharedJob(entry, ctx) {
           model,
           timeoutMs,
           config: store.get(), // 只用來解析 claude 啟動方式
-          validate: makeWebpageValidator(promptItems),
+          validate: makeWebpageValidator(promptItems, (why) => { schemaWhy.push(why); }),
           // 有帶標記的段落才接上標記規則（只有不帶標記的批次，提示詞和以前逐字相同）
           systemPrompt: marked ? `${loadSystemPrompt()}\n${loadMarkupPrompt()}` : loadSystemPrompt(),
           // 刻意不傳 jsonSchema（不加 --json-schema）：帶了 CLI 內部每次多跑一輪；格式由系統提示要求、makeWebpageValidator 自驗
@@ -406,7 +412,7 @@ async function runSharedJob(entry, ctx) {
         return { translations, failed, cached: false, retried: res.retried, durationMs };
       } catch (err) {
         const pub = publicError(err, log);
-        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${Date.now() - start} result=${pub.code} retried=${pub.retried}${pub.code === 'INVALID_MODEL_JSON' ? formatJsonDiag(err) : ''}`);
+        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${Date.now() - start} result=${pub.code} retried=${pub.retried}${pub.code === 'INVALID_MODEL_JSON' ? formatJsonDiag(err) : ''}${pub.code === 'SCHEMA_MISMATCH' && schemaWhy.length ? ` schemaWhy=${schemaWhy.join(',')}` : ''}`);
         record({ durationMs: Date.now() - start, cached: false, retried: pub.retried, ok: false, error: errorInfo(pub) });
         throw pub;
       }
