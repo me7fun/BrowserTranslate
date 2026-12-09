@@ -9078,13 +9078,44 @@ test('0.15.29 編輯區不翻：designMode 的框架文件、body 是 contentedi
   await scrollAndAnswer(env);
   assert.equal(env.syncs().length, n);
   onlyTextSent(env, 'USER_DRAFT');
+  // 掃到、還在等捲到看得到的段落，之後才打開 designMode（沒有任何變動通知）：送出前再查一次，草稿不送
+  const q = makeEnv({ gmStore: paired(), page: chatPage() });
+  const qr = R(q);
+  await trigger(q);
+  await answerAll(q);
+  const draft = qr.fr.doc.body.appendChild(qr.fr.doc.h('p', {}, 'PRIVATE_DRAFT typed before the scroll'));
+  await settle(q);
+  qr.fr.doc.designMode = 'on';
+  q.ioFire();
+  await settle(q);
+  await answerAll(q);
+  onlyTextSent(q, 'PRIVATE_DRAFT');
+  assert.equal(nextTr(draft), null);
+  // 等回應的期間，網站把外層改成 contenteditable（局部編輯區；框架裡、主文件裡都一樣）：譯文不寫進編輯區
+  const part = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    const fr = blankFrame(dom, h);
+    const box = fr.doc.body.appendChild(fr.doc.h('div', { id: 'box' }, fr.doc.h('p', { id: 'fp' }, 'Frame paragraph inside a late editor')));
+    dom.refs = { fr, box };
+    dom.body.appendChild(h('main', {}, h('div', { id: 'mbox' }, h('p', { id: 'mp' }, 'Main paragraph inside a late editor')), h('p', { id: 'ok' }, 'Plain paragraph stays translatable'), fr.el));
+  };
+  const pe = makeEnv({ gmStore: paired(), page: part });
+  await trigger(pe);
+  assert.equal(pe.live().flatMap(itemsOf).length, 3, '前提：三段都送出了');
+  R(pe).box.setAttribute('contenteditable', 'true');
+  byId(pe, 'mbox').setAttribute('contenteditable', 'true');
+  await answerAll(pe);
+  assert.equal(frameTrs(R(pe).fr.doc).length, 0, '框架裡的編輯區沒有被插入譯文');
+  assert.equal(nextTr(byId(pe, 'mp')), null, '主文件裡的編輯區也沒有');
+  assert.equal(nextTr(byId(pe, 'ok')).textContent, '譯:Plain paragraph stays translatable');
+  assert.deepEqual([textsUnder(R(pe).box), textsUnder(byId(pe, 'mbox'))], [['Frame paragraph inside a late editor'], ['Main paragraph inside a late editor']]);
   // 主文件 designMode：整頁不翻
   const whole = makeEnv({ gmStore: paired(), page: chatPage() });
   whole.dom.document.designMode = 'on';
   await trigger(whole);
   await answerAll(whole);
   assert.deepEqual(sentTextsOf(whole), []);
-  for (const e of [env, whole]) assert.deepEqual(e.by('web-error'), []);
+  for (const e of [env, q, pe, whole]) assert.deepEqual(e.by('web-error'), []);
 });
 
 test('0.15.29 一開始就在、但藏著或太小的框架：之後只改樣式讓它顯示（沒有插入、沒有 load）→ 被翻；太小的在視窗換大小後夠大了 → 被翻', async () => {

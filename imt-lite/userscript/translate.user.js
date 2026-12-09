@@ -10605,6 +10605,14 @@ function startWebpage(diag, loaderHost, live) {
     }
   }
 
+  // 這個元素現在在編輯區裡：所在文件是編輯區（docLocked），或它自己／祖先是 contenteditable（isContentEditable 連繼承來的都算）。
+  // 掃描時 skipOf 已經照屬性排除過；這裡給「掃描之後才變成編輯區」用——送出前、寫入前、重新分類時各查一次
+  // （打開 designMode 沒有任何變動通知；把外層改成 contenteditable 只有屬性變動，已掃到的段落不會重新走訪）
+  function inEditor(el) {
+    if (docLocked(el)) return true;
+    try { return !!el && el.nodeType === 1 && el.isContentEditable === true; } catch (_) { return true; }
+  }
+
   // 框架文件的框架元素（收進來時記的；沒記到就問它的視窗）
   function frameElOf(d) {
     const known = docFrames.get(d);
@@ -11687,7 +11695,7 @@ function startWebpage(diag, loaderHost, live) {
     // 選項與提示字只在僅譯文模式翻；提示字：欄位之後變成不該碰的（改成密碼欄、名稱變敏感、標了不翻譯）就不翻
     if (!why && (P.ph || P.opt) && !inPlace()) why = 'form';
     if (!why && P.ph && (!phWanted(P.el) || phSkip(P.el) === 'no-translate')) why = 'form';
-    if (!why && docLocked(P.el)) why = 'editable';   // 所在文件變成編輯區（designMode）
+    if (!why && inEditor(P.el)) why = 'editable';   // 掃描之後才變成在編輯區裡（designMode、外層改成 contenteditable）
     P.skip = why || null;
   }
 
@@ -11884,7 +11892,7 @@ function startWebpage(diag, loaderHost, live) {
     return true;
   }
 
-  // 段落所在的文件變成編輯區：這一段之後不翻、不寫（在途的結果作廢）；頁面上的東西一個都不動（使用者可能正在編輯）
+  // 段落變成在編輯區裡（inEditor）：這一段之後不翻、不送、不寫（在途的結果作廢）；頁面上的東西一個都不動（使用者可能正在編輯）
   function lockPara(P) {
     P.ver++;
     P.skip = 'editable';
@@ -11924,8 +11932,8 @@ function startWebpage(diag, loaderHost, live) {
   function applyTranslation(P, tr) {
     // 不變式：寫譯文前先收掉暫時顯示（含轉交中）的譯文（P.res 放回套用前的）。暫時顯示自己寫入前已先收回，這裡不會碰到它
     if (P.provisional) removeTr(P);
-    // 寫入前再查一次：段落所在的文件在等譯文的期間變成編輯區（編輯器常在載入後才打開 designMode）→ 不寫、這一段作廢
-    if (docLocked(P.el)) { lockPara(P); return false; }
+    // 寫入前再查一次：段落在等譯文的期間變成在編輯區裡（編輯器常在載入後才打開 designMode、或把外層改成 contenteditable）→ 不寫、這一段作廢
+    if (inEditor(P.el)) { lockPara(P); return false; }
     if (P.ph) return applyPlaceholder(P, isObj(tr) ? '' : String(tr));
     const flow = isObj(tr) && Array.isArray(tr.flow) ? tr : null;   // 行內重排的結果 { flow, units, text, inl }
     const segs = !flow && isObj(tr) && Array.isArray(tr.segs) ? tr.segs : null;
@@ -12324,6 +12332,8 @@ function startWebpage(diag, loaderHost, live) {
         const P = byId.get(id);
         if (!P || P.state !== 'queued') continue;
         if (!paraAlive(P)) { parkDetached(P); continue; }
+        // 排隊之後才變成在編輯區裡（掃到時還不是）：使用者的草稿不送出去
+        if (inEditor(P.el)) { lockPara(P); continue; }
         ps.push(P);
       }
       if (ps.length) sendBatch(ps, b.urgent, b.attempt || 0);   // 重試放回來的批帶著已重試次數
@@ -12712,7 +12722,7 @@ function startWebpage(diag, loaderHost, live) {
     }
     if (P.state === 'sending') return;   // 回來時寫入前的核對會處理
     if (P.skip === 'fight') return;      // 和網站拉鋸放棄的段落：不再動
-    if (docLocked(P.el)) { if (P.skip !== 'editable') lockPara(P); return; }   // 所在文件變成編輯區：不再動（不放回、不重翻）
+    if (inEditor(P.el)) { if (P.skip !== 'editable') lockPara(P); return; }   // 變成在編輯區裡：不再動（不放回、不重翻）
     if (orderBroken(P.el)) {
       // 行內重排搬過元素的段落，子節點被網站動過（增減、或只是把既有節點搬回原順序——文字沒變也算，下面的捷徑看不出來）：
       // 先放回原本的順序與原文，再照「內容變了」重來（對照表命中就不重送）；一再發生 → 這一段改用現行格式
@@ -12751,7 +12761,7 @@ function startWebpage(diag, loaderHost, live) {
     if (!r.t0 || now - r.t0 > WEB_FIGHT_WINDOW_MS) { r.t0 = now; r.hits = 0; }
     r.hits++;
     if (r.hits >= WEB_FIGHT_MAX) { giveUp(r.P); return; }
-    if (docLocked(node)) { owned.delete(node); return; }   // 所在文件變成編輯區：不再寫回，節點交還
+    if (inEditor(upOf(node))) { owned.delete(node); return; }   // 變成在編輯區裡：不再寫回，節點交還
     node.nodeValue = r.written;
   }
 
