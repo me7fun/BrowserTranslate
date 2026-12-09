@@ -823,7 +823,7 @@ test('瀏覽器段（假環境）：伺服器連不上 → 停止、不藏原生
   assert.deepEqual(env.by('error'), []);
 });
 
-test('瀏覽器段（假環境）：播放中 8 秒沒攔到字幕 → 提示一次；選單設定通行碼存進 GM、診斷不含通行碼', async () => {
+test('瀏覽器段（假環境）：修訂7 播放器開著還沒攔到字幕 → 狀態標籤「等待字幕」一直顯示到抓到字幕（取代 8 秒後一次性的提示）；選單設定通行碼存進 GM、診斷不含通行碼', async () => {
   const secret = 'a'.repeat(64);
   const env = makeEnv({
     href: 'https://www.primevideo.com/detail/xyz',
@@ -838,13 +838,18 @@ test('瀏覽器段（假環境）：播放中 8 秒沒攔到字幕 → 提示一
   video.paused = false;
   video.dispatch('play');
   await settle(env);
-  assert.ok(env.clock.delays().includes(8000));
+  assert.equal(statusOf(env), 'Waiting for subtitles (turn them on in the player)');
   env.clock.runTimers(8000);
-  assert.deepEqual(env.by('toast').map((d) => d.data.key), ['needSubtitles']);
   video.dispatch('pause');
   video.dispatch('play');
   env.clock.runTimers(8000);
-  assert.equal(env.by('toast').filter((d) => d.data.key === 'needSubtitles').length, 1, '一個工作階段最多一次');
+  await settle(env);
+  assert.equal(statusOf(env), 'Waiting for subtitles (turn them on in the player)', '一直顯示，不淡出');
+  assert.equal(env.by('toast').filter((d) => d.data.key === 'needSubtitles').length, 0, '不再另外冒一次性提示');
+  // 抓到字幕（這份讀不懂）→ 等待字幕結束
+  await (await env.win.fetch('https://h.example/x.ttml2')).text();
+  await settle(env);
+  assert.equal(statusOf(env), "Can't read this subtitle file");
 
   const fresh = '9'.repeat(64);
   env.win.promptAnswer = `  ${fresh}  `;
@@ -923,7 +928,7 @@ test('瀏覽器段（假環境）：跳到一句的中間、還沒看到原生�
   assert.deepEqual(env.by('error'), []);
 });
 
-test('瀏覽器段（假環境）：「翻譯中 n/m」原地更新；淡出後這個工作階段不再出現', async () => {
+test('瀏覽器段（假環境）：步驟3 狀態標籤「翻譯中 n/m」原地更新，目前位置那段翻好就收起（其他段還在翻也一樣）；跳到還沒翻好的段 → 「這段翻譯中…」；不再冒一次性的「翻譯中」提示', async () => {
   const secret = '5'.repeat(64);
   const many = ['<tt xml:lang="ja"><body><div>'];
   for (let i = 0; i < 61; i++) many.push(`<p begin="${i}s" end="${i + 0.8}s">句${i}</p>`);
@@ -933,28 +938,438 @@ test('瀏覽器段（假環境）：「翻譯中 n/m」原地更新；淡出後�
     pageFetch: async () => new Response(many.join(''), { status: 200 }),
     gmStore: { serverOrigin: 'http://127.0.0.1:9123', token: secret },
   });
-  await openPlaying(env, secret);
+  const { video } = await openPlaying(env, secret);
   await (await env.win.fetch('https://h.example/x.ttml2')).text();
   await settle(env);
   assert.equal(env.by('session-new')[0].data.chunks, 3);
   const L = layerOf(env);
-  const progress = () => L.toasts.children.filter((c) => !c.classList.contains('out'));
-  assert.equal(progress().length, 1);
-  assert.match(progress()[0].textContent, /0\/3/);
+  assert.equal(statusOf(env), 'Translating 0/3');
   const tr = () => env.requests.filter((r) => r.path === '/translate/subtitles');
   const ok = (rec) => reply(rec, 200, { cues: rec.body.cues.map((c) => ({ id: c.id, text: `譯${c.id}` })) });
-  ok(tr()[0]);
+  const chunkReq = (first) => tr().find((r) => !r.aborted && r.body.cues[0].id === first);
+  ok(chunkReq('c31'));                 // 第 2 段先回來：目前（第 1 段）還沒好
   await settle(env);
-  assert.equal(progress().length, 1, '原地更新，不另外冒一個');
-  assert.match(progress()[0].textContent, /1\/3/);
-  env.clock.runTimers(5000);           // 淡出
-  env.clock.runTimers(450);
+  assert.equal(statusOf(env), 'Translating 1/3', '原地更新');
+  ok(chunkReq('c1'));
+  await settle(env);
+  assert.equal(statusOf(env), '', '目前位置翻好 → 收起（第 3 段還沒翻）');
+  // 跳到還沒翻好的第 3 段（60 秒）
+  video.currentTime = 60.2;
+  video.seeking = true;
+  video.dispatch('seeking');
+  video.seeking = false;
+  video.dispatch('seeked');
+  await settle(env);
+  assert.equal(statusOf(env), 'Translating this part…');
+  ok(chunkReq('c61'));
+  await settle(env);
+  assert.equal(statusOf(env), '');
   assert.equal(L.toasts.children.length, 0);
-  ok(tr()[1]);
-  await settle(env);
-  assert.equal(L.toasts.children.length, 0, '淡出後不再出現');
-  assert.equal(env.by('toast').filter((d) => d.data.key === 'translating').length, 1);
+  assert.equal(env.by('toast').filter((d) => d.data.key === 'translating').length, 0);
   assert.deepEqual(env.by('error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 0.14.3 自動對齊、廣告狀態、狀態標籤、< > 微調（plans/imt-lite-subtitle-sync.md 步驟 1–4、修訂 1–8；每條都先在原程式上失敗過）
+// ---------------------------------------------------------------------------
+
+// 100 句：第 i 句在 10+4i 秒開始、長 2 秒，文字「台詞i」→ 4 段（c1–c30 到 128 秒、c31–c60 到 248 秒、c61–c90、c91–c100）
+const SYNC_TTML = (() => {
+  const a = ['<tt xml:lang="ja"><body><div>'];
+  for (let i = 0; i < 100; i++) a.push(`<p begin="${10 + 4 * i}s" end="${12 + 4 * i}s">台詞${i}</p>`);
+  a.push('</div></body></tt>');
+  return a.join('');
+})();
+const DETAIL = 'https://www.primevideo.com/detail/0J0SQMKFG51K9S3UTU9SDEMT7D';
+function statusOf(env) {
+  const L = layerOf(env);
+  const el = L && L.root.querySelector('.status');
+  return el && el.classList.contains('on') ? el.textContent : '';
+}
+function lastToast(env) {
+  const ts = layerOf(env).toasts.children;
+  return ts.length ? ts[ts.length - 1].textContent : '';
+}
+// 播放器在 rawSec 秒換成新的原生字幕（舊的先拿掉；text 為 null＝只拿掉）。同一個同步段換掉，靠節點變動通知觀察
+async function nativeAt(env, player, video, rawSec, text) {
+  for (const p of player.querySelectorAll('p')) p.remove();
+  video.currentTime = rawSec;
+  if (text !== null) nativeNode(env, player).firstElementChild.textContent = text;
+  await settle(env);
+}
+// 只推進播放時間（不動原生字幕）
+async function playTo(env, video, rawSec) {
+  video.currentTime = rawSec;
+  video.dispatch('timeupdate');
+  await settle(env);
+}
+function pressKey(env, key, o = {}) {
+  const target = o.target || env.dom.body;
+  const ev = { type: 'keydown', key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: true, isComposing: false,
+    keyCode: key === '<' ? 188 : 190, target, composedPath: () => [target], ...o };
+  for (const fn of [...(env.dom.document.listeners.keydown || [])]) fn(ev);
+}
+async function openWith(env, secret, patch) {
+  reply(env.requests[0], 200, SETTINGS(secret, patch));
+  const parts = buildPlayer(env);
+  env.clock.runTimers(300);
+  parts.player.classList.add('dv-player-fullscreen');
+  await settle(env);
+  parts.video.paused = false;
+  parts.video.dispatch('play');
+  await settle(env);
+  return parts;
+}
+const replyAll = (env) => { for (const r of trOf(env)) if (!r.aborted && !r.replied) { r.replied = true; okReply(r); } };
+
+test('0.14.3 修訂2、3：廣告後播放時間比字幕檔晚 165 秒——新出現的原生字幕取樣、順序一致的連續 3 句確認才採用；譯文與翻譯排程優先段改用校正後位置', async () => {
+  const secret = '1a'.repeat(32);
+  const env = makeEnv({ href: DETAIL, gmStore: store(secret), pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
+  const { player, video } = await openPlaying(env, secret);
+  video.currentTime = 174;   // 字幕檔時間＝174 − 165 = 9 秒（第一句之前）
+  await (await env.win.fetch('https://h.example/sync.ttml2')).text();
+  await settle(env);
+  assert.equal(env.by('session-new')[0].data.chunks, 4);
+  const firstIds = () => trOf(env).map((r) => r.body.cues[0].id);
+  assert.ok(!firstIds().includes('c1'), '還沒對齊：照播放時間從第 2 段開始送');
+  await nativeAt(env, player, video, 175.3, '台詞0');
+  await nativeAt(env, player, video, 179.7, '台詞1');
+  assert.equal(env.by('align').length, 0, '2 句不採用');
+  await nativeAt(env, player, video, 183.5, '台詞2');
+  const al = env.by('align');
+  assert.equal(al.length, 1);
+  assert.equal(al[0].data.autoMs, 165300, '三筆（165.3／165.7／165.5 秒）取最小值');
+  assert.equal(al[0].data.why, 'confirm');
+  assert.ok(firstIds().includes('c1'), '對齊後目前在第 1 段 → 改排它優先');
+  // 譯文用校正後位置：播放 187.8 秒＝字幕檔 22.5 秒＝第 4 句
+  await nativeAt(env, player, video, 187.8, '台詞3');
+  assert.deepEqual(env.by('render').pop().data.ids, ['c4']);
+  assert.deepEqual(env.by('error'), []);
+  assert.ok(!JSON.stringify(env.logs).includes('台詞'), '診斷不含字幕文字');
+});
+
+test('0.14.3 修訂3：原生字幕缺失判定用「只扣自動偏移」的位置——對齊後關字幕會判 off；手動偏移（offsetMs 2500）不影響判定', async () => {
+  const secret = '2b'.repeat(32);
+  const env = makeEnv({ href: DETAIL, gmStore: store(secret), pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
+  const { player, video } = await openWith(env, secret, { subtitles: { offsetMs: 2500 } });
+  video.currentTime = 609;   // 播放時間比字幕檔晚 600 秒（字幕檔只到 408 秒）
+  await (await env.win.fetch('https://h.example/sync.ttml2')).text();
+  await settle(env);
+  await nativeAt(env, player, video, 610.3, '台詞0');
+  await nativeAt(env, player, video, 614.3, '台詞1');
+  await nativeAt(env, player, video, 618.3, '台詞2');
+  assert.equal(env.by('align').pop()?.data.autoMs, 600300);
+  // 關字幕：在第 4 句（字幕檔 22–24 秒）裡播超過 1 秒都沒有原生字幕 → off
+  await nativeAt(env, player, video, 622.4, null);
+  for (const t of [622.9, 623.4, 623.8]) await playTo(env, video, t);
+  assert.equal(env.by('native-captions').pop()?.data.state, 'off');
+  await nativeAt(env, player, video, 623.9, '（音楽）');
+  assert.equal(env.by('native-captions').pop().data.state, 'on');
+  // 只扣自動偏移時落在兩句之間（24–26 秒）、再扣手動偏移會落在第 4 句裡 → 不能判 off
+  const nOff = env.by('native-captions').filter((d) => d.data.state === 'off').length;
+  await nativeAt(env, player, video, 624.4, null);
+  for (const t of [625.0, 625.6, 626.2]) await playTo(env, video, t);
+  assert.equal(env.by('native-captions').filter((d) => d.data.state === 'off').length, nOff);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('0.14.3 修訂2：初次觀察時已在顯示的字幕不取樣；跳轉時殘留的舊節點與跳轉後第一句不取、樣本清空；換字幕軌沿用偏移、換片（emptied）歸零', async () => {
+  const secret = '3c'.repeat(32);
+  const env = makeEnv({
+    href: DETAIL, gmStore: store(secret),
+    pageFetch: async (input) => new Response(urlOf(input).includes('/b.ttml2') ? SYNC_TTML.replace('台詞99', '台詞九十九') : SYNC_TTML, { status: 200 }),
+  });
+  const { player, video } = await openPlaying(env, secret);
+  video.currentTime = 610.5;
+  nativeNode(env, player).firstElementChild.textContent = '台詞0';   // 抓到字幕前就在顯示
+  await settle(env);
+  await (await env.win.fetch('https://h.example/a.ttml2')).text();
+  await settle(env);
+  await nativeAt(env, player, video, 614.3, '台詞1');
+  await nativeAt(env, player, video, 618.3, '台詞2');
+  assert.equal(env.by('align').length, 0, '台詞0 是初次觀察（不取樣）→ 只有 2 句');
+  await nativeAt(env, player, video, 622.3, '台詞3');
+  assert.equal(env.by('align').pop()?.data.autoMs, 600300);
+  // 偏移變成 700.3 秒（沒有廣告標記的情況）：先取到 2 句，然後跳轉
+  await nativeAt(env, player, video, 726.3, '台詞4');
+  await nativeAt(env, player, video, 730.3, '台詞5');
+  video.currentTime = 769;
+  video.seeking = true;
+  video.dispatch('seeking');                    // 台詞5 的節點還掛著
+  await settle(env);
+  video.seeking = false;
+  video.dispatch('seeked');
+  await settle(env);
+  await nativeAt(env, player, video, 770.3, '台詞15');   // 跳轉後第一句：不取
+  await nativeAt(env, player, video, 774.3, '台詞16');
+  await nativeAt(env, player, video, 778.3, '台詞17');
+  assert.equal(env.by('align').length, 1, '跳轉清空樣本：跳轉前的 2 句不算');
+  await nativeAt(env, player, video, 782.3, '台詞18');
+  assert.equal(env.by('align').length, 2);
+  assert.equal(env.by('align').pop().data.autoMs, 700300);
+  // 換字幕軌（同一個影片來源）：沿用 700.3 秒，不用重新取樣就對
+  await (await env.win.fetch('https://h.example/b.ttml2')).text();
+  await settle(env);
+  assert.equal(env.by('generation').pop().data.reason, 'new-track');
+  await playTo(env, video, 786.8);              // 字幕檔 86.5 秒＝第 20 句
+  assert.deepEqual(env.by('render').pop().data.ids, ['c20']);
+  // 換片：偏移歸零
+  mediaEvent(video, 'emptied');
+  await settle(env);
+  await (await env.win.fetch('https://h.example/a.ttml2')).text();
+  mediaEvent(video, 'loadedmetadata');
+  mediaEvent(video, 'playing');
+  await settle(env);
+  await playTo(env, video, 22.5);
+  assert.deepEqual(env.by('render').pop().data.ids, ['c4']);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('0.14.3 修訂1、步驟2：真機確認的廣告標記（.atvwebplayersdk-ad-timer-remaining-time）出現 → 不顯示譯文、標籤「廣告中」、不判字幕關閉；消失 → 照舊用最後偏移顯示、標籤「字幕對齊中…」到重新確認為止', async () => {
+  const secret = '4d'.repeat(32);
+  const env = makeEnv({ href: DETAIL, gmStore: store(secret), pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
+  const { player, video } = await openPlaying(env, secret);
+  video.currentTime = 174;
+  await (await env.win.fetch('https://h.example/sync.ttml2')).text();
+  await settle(env);
+  await nativeAt(env, player, video, 175.3, '台詞0');
+  await nativeAt(env, player, video, 179.3, '台詞1');
+  await nativeAt(env, player, video, 183.3, '台詞2');
+  assert.equal(env.by('align').pop()?.data.autoMs, 165300);
+  replyAll(env);
+  await settle(env);
+  replyAll(env);
+  await nativeAt(env, player, video, 187.5, '台詞3');
+  assert.ok(hideStyleOf(env), '正片：顯示譯文');
+  assert.equal(statusOf(env), '');
+  // 廣告開始
+  await nativeAt(env, player, video, 188, null);
+  const ad = env.dom.document.createElement('span');
+  ad.className = 'atvwebplayersdk-ad-timer-remaining-time';
+  ad.textContent = '1:00';
+  player.appendChild(ad);
+  await settle(env);
+  assert.equal(env.by('ad').pop()?.data.on, true);
+  assert.equal(hideStyleOf(env), null, '廣告中不顯示譯文');
+  assert.equal(layerOf(env).stack.classList.contains('on'), false);
+  assert.equal(statusOf(env), 'Ad playing');
+  for (let t = 188.5; t < 248; t += 2.5) await playTo(env, video, t);
+  assert.equal(env.by('native-captions').filter((d) => d.data.state === 'off').length, 0, '廣告中沒有原生字幕不算關了');
+  // 廣告結束（60 秒），正片接著播：新偏移 225.3 秒
+  ad.remove();
+  await playTo(env, video, 249.8);
+  assert.equal(env.by('ad').pop().data.on, false);
+  assert.ok(hideStyleOf(env), '廣告結束：照舊用最後偏移顯示譯文（不藏）');
+  assert.equal(statusOf(env), 'Syncing subtitles…');
+  await nativeAt(env, player, video, 251.3, '台詞4');   // 廣告後第一句：不取
+  await nativeAt(env, player, video, 255.3, '台詞5');
+  await nativeAt(env, player, video, 259.3, '台詞6');
+  assert.equal(statusOf(env), 'Syncing subtitles…');
+  await nativeAt(env, player, video, 263.3, '台詞7');
+  assert.equal(env.by('align').pop().data.autoMs, 225300);
+  assert.equal(statusOf(env), '');
+  assert.equal(env.by('native-captions').filter((d) => d.data.state === 'off').length, 0);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('0.14.3 修訂2、6：點進度條跳過廣告標記 → 先播廣告、廣告結束時播放器才跳到點的位置（seeking／seeked 緊接著廣告結束；真機看到的樣子）→ 仍是「字幕對齊中…」、不判字幕關閉，直到重新確認', async () => {
+  const secret = '4e'.repeat(32);
+  const env = makeEnv({ href: DETAIL, gmStore: store(secret), pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
+  const { player, video } = await openPlaying(env, secret);
+  video.currentTime = 174;
+  await (await env.win.fetch('https://h.example/sync.ttml2')).text();
+  await settle(env);
+  await nativeAt(env, player, video, 175.3, '台詞0');
+  await nativeAt(env, player, video, 179.3, '台詞1');
+  await nativeAt(env, player, video, 183.3, '台詞2');
+  replyAll(env);
+  await settle(env);
+  replyAll(env);
+  await settle(env);
+  await nativeAt(env, player, video, 186, null);
+  const ad = env.dom.document.createElement('span');
+  ad.className = 'atvwebplayersdk-ad-timer-remaining-time';
+  player.appendChild(ad);
+  await settle(env);
+  for (let t = 187; t < 290; t += 5) await playTo(env, video, t);
+  // 廣告結束，播放器馬上跳到使用者點的位置（正片 100 秒 → 新偏移 200.3 秒）
+  ad.remove();
+  video.currentTime = 300;
+  video.seeking = true;
+  video.dispatch('seeking');
+  await settle(env);
+  video.seeking = false;
+  video.dispatch('seeked');
+  await settle(env);
+  assert.equal(statusOf(env), 'Syncing subtitles…', '跳轉不結束「對齊中」');
+  for (const t of [300.5, 301.0, 301.5, 302.0]) await playTo(env, video, t);
+  assert.equal(env.by('native-captions').filter((d) => d.data.state === 'off').length, 0, '舊偏移算出的位置有台詞、原生字幕沒有 → 不算關了');
+  await nativeAt(env, player, video, 302.3, '台詞23');   // 跳轉後第一句：不取
+  await nativeAt(env, player, video, 306.3, '台詞24');
+  await nativeAt(env, player, video, 310.3, '台詞25');
+  await nativeAt(env, player, video, 314.3, '台詞26');
+  assert.equal(env.by('align').pop().data.autoMs, 200300);
+  assert.equal(statusOf(env), '');
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('0.14.3 修訂1：沒有廣告標記就不是廣告——沒有台詞的長靜默照常；對不到字幕檔的原生字幕只是不取樣（譯文照舊顯示）；關了字幕顯示「請打開播放器的字幕」', async () => {
+  const secret = '5e'.repeat(32);
+  const env = makeEnv({ href: DETAIL, gmStore: store(secret), pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
+  const { player, video } = await openPlaying(env, secret);
+  video.currentTime = 9;
+  await (await env.win.fetch('https://h.example/sync.ttml2')).text();
+  await settle(env);
+  replyAll(env);
+  await settle(env);
+  await nativeAt(env, player, video, 10.3, '台詞0');
+  assert.ok(hideStyleOf(env));
+  await nativeAt(env, player, video, 12.2, null);
+  for (const t of [12.6, 13.0, 13.4, 13.8]) await playTo(env, video, t);
+  assert.equal(env.by('ad').length, 0);
+  assert.ok(hideStyleOf(env), '靜默：照常');
+  assert.equal(statusOf(env), '');
+  await nativeAt(env, player, video, 14.4, '（字幕檔裡沒有的字）');
+  assert.ok(hideStyleOf(env));
+  assert.deepEqual(env.by('render').pop().data.ids, ['c2']);
+  assert.equal(statusOf(env), '');
+  await nativeAt(env, player, video, 14.5, null);
+  for (const t of [15.0, 15.4, 15.8]) await playTo(env, video, t);
+  assert.equal(env.by('native-captions').pop()?.data.state, 'off');
+  assert.equal(statusOf(env), 'Turn on subtitles in the player');
+  assert.equal(env.by('ad').length, 0);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('0.14.3 步驟4、修訂4、5：< 提早 > 延後每次 0.5 秒、±10 秒；從目前生效的值（offsetMs 是全域預設）開始加減、存在 GM（作品＋字幕軌）；重新載入沿用、換字幕軌不帶過去；輸入框、輸入法、Alt／Ctrl／Meta、還沒抓到字幕都略過', async () => {
+  const secret = '6f'.repeat(32);
+  const gm = store(secret);
+  const mk = () => makeEnv({ href: DETAIL, gmStore: gm, pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
+  const env = mk();
+  const { video } = await openWith(env, secret, { subtitles: { offsetMs: 2000 } });
+  pressKey(env, '>');
+  await settle(env);
+  assert.equal(env.by('offset-manual').length, 0, '還沒抓到字幕 → 略過');
+  video.currentTime = 24.2;
+  await (await env.win.fetch('https://cf.example/v/track-a.ttml2?sig=S1')).text();
+  await settle(env);
+  await playTo(env, video, 24.2);
+  assert.deepEqual(env.by('render').pop().data.ids, ['c4'], 'offsetMs 2000 是預設：24.2 − 2 = 22.2 秒');
+  pressKey(env, '>');
+  await settle(env);
+  assert.equal(lastToast(env), 'Subtitles 0.5 s later (now +2.5 s)');
+  assert.deepEqual(env.by('render').pop().data.ids, [], '24.2 − 2.5 = 21.7 秒（兩句之間）');
+  const stored = JSON.parse(gm.subOffsets);
+  const keys = Object.keys(stored);
+  assert.equal(keys.length, 1);
+  assert.match(keys[0], /^0J0SQMKFG51K9S3UTU9SDEMT7D\|[0-9a-f]{8}$/);
+  assert.equal(stored[keys[0]].ms, 2500);
+  pressKey(env, '<');
+  pressKey(env, '<');
+  await settle(env);
+  assert.equal(lastToast(env), 'Subtitles 0.5 s earlier (now +1.5 s)');
+  assert.equal(layerOf(env).toasts.children.length, 1, '提示原地更新');
+  // 略過條件
+  const input = env.dom.document.createElement('input');
+  env.dom.body.appendChild(input);
+  const n0 = env.by('offset-manual').length;
+  pressKey(env, '<', { target: input });
+  pressKey(env, '<', { isComposing: true });
+  pressKey(env, '<', { keyCode: 229 });
+  for (const m of ['altKey', 'ctrlKey', 'metaKey']) pressKey(env, '<', { [m]: true });
+  pressKey(env, ',');
+  assert.equal(env.by('offset-manual').length, n0);
+  assert.equal(JSON.parse(gm.subOffsets)[keys[0]].ms, 1500);
+  // 到頂
+  for (let i = 0; i < 30; i++) pressKey(env, '<');
+  await settle(env);
+  assert.equal(lastToast(env), 'Reached the ±10 s limit (now −10.0 s)');
+  assert.equal(JSON.parse(gm.subOffsets)[keys[0]].ms, -10000);
+  assert.deepEqual(env.by('error'), []);
+  // 重新載入：同一部、同一條字幕軌（簽名不同）→ 沿用 −10 秒
+  const env2 = mk();
+  const p2 = await openWith(env2, secret, { subtitles: { offsetMs: 2000 } });
+  p2.video.currentTime = 12.5;
+  await (await env2.win.fetch('https://cf.example/v/track-a.ttml2?sig=S2')).text();
+  await settle(env2);
+  await playTo(env2, p2.video, 12.5);
+  assert.deepEqual(env2.by('render').pop().data.ids, ['c4'], '12.5 + 10 = 22.5 秒');
+  // 換字幕軌：回到全域預設 2000
+  await (await env2.win.fetch('https://cf.example/v/track-b.ttml2?sig=S3')).text();
+  await settle(env2);
+  await playTo(env2, p2.video, 24.2);
+  assert.deepEqual(env2.by('render').pop().data.ids, ['c4']);
+  assert.deepEqual(env2.by('error'), []);
+});
+
+test('0.14.3 修訂5：網址沒有作品 ID（識別未確定）→ < > 照樣生效但只存在這次（不寫 GM）', async () => {
+  const secret = '7a'.repeat(32);
+  const gm = store(secret);
+  const env = makeEnv({ href: 'https://www.primevideo.com/storefront', gmStore: gm, pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
+  const { video } = await openPlaying(env, secret);
+  video.currentTime = 22.2;
+  await (await env.win.fetch('https://cf.example/v/track-a.ttml2')).text();
+  await settle(env);
+  await playTo(env, video, 22.2);
+  assert.deepEqual(env.by('render').pop().data.ids, ['c4']);
+  pressKey(env, '>');
+  await settle(env);
+  assert.deepEqual(env.by('render').pop().data.ids, [], '22.2 − 0.5 = 21.7 秒');
+  assert.equal(gm.subOffsets, undefined);
+  assert.equal(env.by('offset-manual').pop().data.stored, 'session');
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('0.14.3 步驟3、修訂7：狀態標籤——讀取設定中 → 等待字幕 → 準備翻譯（等人名對照表）→ 翻譯中 0/1 → 目前位置翻好就收起；連不上伺服器 → 錯誤文字；字幕已是目標語言 → 顯示 5 秒後收起', async () => {
+  const secret = '8b'.repeat(32);
+  const env = makeEnv({ href: PV, gmStore: store(secret), glossary: 'manual', pageFetch: async () => new Response(SAMPLE, { status: 200 }) });
+  const { player, video } = buildPlayer(env);
+  env.clock.runTimers(300);
+  player.classList.add('dv-player-fullscreen');
+  await settle(env);
+  assert.equal(statusOf(env), '讀取設定中…', '設定還沒讀到：照瀏覽器語言');
+  reply(env.requests[0], 200, SETTINGS(secret));
+  await settle(env);
+  assert.equal(statusOf(env), 'Waiting for subtitles (turn them on in the player)');
+  video.paused = false;
+  video.dispatch('playing');
+  await (await env.win.fetch('https://h.example/x.ttml2')).text();
+  await settle(env);
+  assert.equal(statusOf(env), 'Getting ready to translate…');
+  const gl = env.requests.find((r) => r.path === '/translate/glossary');
+  reply(gl, 200, echoGlossary(gl));
+  await settle(env);
+  assert.equal(statusOf(env), 'Translating 0/1');
+  okReply(trOf(env)[0]);
+  await settle(env);
+  assert.equal(statusOf(env), '');
+  const keys = env.by('status').map((d) => d.data.key);
+  assert.deepEqual(keys, ['loadingSettings', 'waitingSubtitles', 'preparing', 'translating', null]);
+  assert.deepEqual(env.by('error'), []);
+
+  // 連不上伺服器
+  const env2 = makeEnv({ href: PV, gmStore: store(secret), pageFetch: async () => new Response(SAMPLE, { status: 200 }) });
+  const p2 = await openPlaying(env2, secret);
+  await (await env2.win.fetch('https://h.example/x.ttml2')).text();
+  await settle(env2);
+  trOf(env2)[0].opts.onerror({});
+  await playTo(env2, p2.video, 3.5);
+  assert.equal(statusOf(env2), "Can't reach the translation server. Make sure it's running.");
+
+  // 字幕已是目標語言
+  const env3 = makeEnv({ href: PV, gmStore: store(secret), pageFetch: async () => new Response(SAMPLE, { status: 200 }) });
+  reply(env3.requests[0], 200, SETTINGS(secret, { general: { targetLang: 'ja' } }));
+  const p3 = buildPlayer(env3);
+  env3.clock.runTimers(300);
+  p3.player.classList.add('dv-player-fullscreen');
+  await settle(env3);
+  await (await env3.win.fetch('https://h.example/x.ttml2')).text();
+  await settle(env3);
+  assert.equal(statusOf(env3), 'Subtitles are already in Japanese; not translating');
+  env3.clock.runTimers(5000);
+  await settle(env3);
+  assert.equal(statusOf(env3), '');
+  assert.deepEqual(env3.by('error'), []);
 });
 
 // ---------------------------------------------------------------------------
