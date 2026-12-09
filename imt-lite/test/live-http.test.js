@@ -451,8 +451,8 @@ test('立即釋放（HTTP）：/api/status 帶 plamo 狀態（loaded／releasing
   const status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json.plamo;
   const release = (headers = s.auth(), body = {}) => s.req({ method: 'POST', path: '/api/plamo/release', headers, body });
   await until(async () => (await status()).state === 'loaded', 'loaded');
-  // slots＝已載入的行程實際同時翻幾段（測試的假命令沒帶格數 → 1）
-  assert.deepEqual(await status(), { state: 'loaded', releaseInMs: null, inUse: false, features: ['live'], errorCode: null, slots: 1, serverFound: true, modelFound: true });
+  // slots＝已載入的行程實際同時翻幾段（測試的假命令沒帶格數 → 1）；設定預設要 3 段，比要的少 → slotsReduced
+  assert.deepEqual(await status(), { state: 'loaded', releaseInMs: null, inUse: false, features: ['live'], errorCode: null, slots: 1, slotsReduced: true, serverFound: true, modelFound: true });
   // 還有功能選 PLaMo：409 不動作
   let r = await release();
   assert.deepEqual([r.status, r.json.error.code], [409, 'PLAMO_NOT_RELEASING']);

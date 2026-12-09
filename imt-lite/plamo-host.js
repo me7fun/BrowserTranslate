@@ -239,9 +239,12 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
     if (p.state === 'error' && restartTimer) return { ...base, state: 'loading' };
     if (p.state === 'error') return { ...base, state: 'error', errorCode: p.errorCode || null };
     if (p.state === 'loading') return { ...base, state: 'loading' };
-    // slots：已載入的行程實際同時翻幾段（顯示卡記憶體不夠退回 1 格、或 llama-server 不支援時會比設定少；設定頁顯示出來）
+    // slots：已載入的行程實際同時翻幾段。slotsReduced：比這個行程啟動時設定要的少（顯示卡記憶體不夠退回 1 格、或 llama-server
+    // 不支援多格）——設定頁據此加一行說明（和啟動時要的比，不和現在的設定比：剛改設定、還沒重新載入完的瞬間不會誤報）
     const slots = typeof plamo.slots === 'function' ? plamo.slots() : null;
-    return { ...base, state: 'loaded', ...(Number.isInteger(slots) ? { slots } : {}) };
+    const want = typeof plamo.parallel === 'function' ? plamo.parallel() : null;
+    if (!Number.isInteger(slots)) return { ...base, state: 'loaded' };
+    return { ...base, state: 'loaded', slots, ...(Number.isInteger(want) && slots < want ? { slotsReduced: true } : {}) };
   }
 
   function releaseNow() {

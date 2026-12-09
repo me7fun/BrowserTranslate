@@ -344,6 +344,9 @@ test('載入失敗後的重試退回 1 格（顯示卡記憶體不夠時至少�
     await until(() => m.getStatus().state === 'ready', `ready（parallel=${parallel}）`);
     assert.deepEqual(calls, [{}, expectOpts], `parallel=${parallel}`);
     assert.deepEqual([m.slots(), m.parallel(), m.getStatus().restarts], [1, parallel, 1], '實際 1 格；設定要的格數照記（不會被當成設定改了）');
+    const host = createPlamoHost({ plamo: m, getConfig: () => withParallel(parallel, { live: { engine: 'plamo' } }), log: { info() {}, warn() {} } });
+    const hs = host.status();
+    assert.deepEqual([hs.state, hs.slots, hs.slotsReduced], ['loaded', 1, parallel > 1 ? true : undefined], '狀態：實際 1 段；比要的少才帶 slotsReduced');
   }
 });
 
@@ -380,7 +383,7 @@ test('常駐中改「同時翻幾段」：先停舊行程再以新格數載入�
   const s = rig(t, { parallel: 2, env: { FAKE_LLAMA_SLOW_MS: '3000' } });
   s.host.sync('startup');
   await s.ready();
-  assert.deepEqual([s.m.slots(), s.m.parallel(), s.host.status().state, s.host.status().slots], [2, 2, 'loaded', 2]);
+  assert.deepEqual([s.m.slots(), s.m.parallel(), s.host.status().state, s.host.status().slots, 'slotsReduced' in s.host.status()], [2, 2, 'loaded', 2, false]);
   s.set({ live: { displayLines: 2 } });
   await sleep(80);
   assert.equal(s.launches().length, 1, '格數沒變：不重載');
@@ -602,19 +605,22 @@ function renderParallel({ settings, plamoStatus }) {
   };
 }
 
-test('設定頁：「同時翻幾段」下拉 1–4、顯示目前的值；舊伺服器（設定沒有這一欄）整列藏；已載入的實際段數比設定少才加說明', () => {
+test('設定頁：「同時翻幾段」下拉 1–4、顯示目前的值；舊伺服器（設定沒有這一欄）整列藏；伺服器回報實際段數比啟動時要的少才加說明', () => {
   const pub = (n) => toPublicSettings(withParallel(n));
-  const loaded = (slots) => ({ state: 'loaded', serverFound: true, modelFound: true, ...(slots === undefined ? {} : { slots }) });
+  const loaded = (slots, reduced) => ({ state: 'loaded', serverFound: true, modelFound: true, ...(slots === undefined ? {} : { slots }), ...(reduced ? { slotsReduced: true } : {}) });
   let r = renderParallel({ settings: pub(3), plamoStatus: loaded(3) });
   assert.deepEqual(r, {
     hidden: false, value: 3, note: null,
     opts: [1, 2, 3, 4].map((n) => [n, `plamo.parallelOpt|{"n":${n}}`]),
   });
-  r = renderParallel({ settings: pub(3), plamoStatus: loaded(1) });
-  assert.equal(r.note, 'plamo.parallelActual|{"n":1}', '實際只有 1 段（退回或不支援）：說明');
+  r = renderParallel({ settings: pub(3), plamoStatus: loaded(1, true) });
+  assert.equal(r.note, 'plamo.parallelActual|{"n":1}', '伺服器回報實際只有 1 段（退回或不支援）：說明');
+  // 剛改設定、狀態還是重新載入前的：實際段數和新設定不同，但伺服器沒說「比要的少」→ 不說明（調大、調小都一樣）
   r = renderParallel({ settings: pub(3), plamoStatus: loaded(4) });
-  assert.equal(r.note, null, '實際比設定多（剛把設定調小、狀態還是重新載入前的）：不說明');
-  r = renderParallel({ settings: pub(2), plamoStatus: { state: 'loading' } });
+  assert.equal(r.note, null, '剛調小');
+  r = renderParallel({ settings: pub(4), plamoStatus: loaded(3) });
+  assert.equal(r.note, null, '剛調大');
+  r = renderParallel({ settings: pub(2), plamoStatus: { state: 'loading', slotsReduced: true } });
   assert.equal(r.note, null, '載入中不說明');
   r = renderParallel({ settings: pub(2), plamoStatus: loaded(undefined) });
   assert.equal(r.note, null, '舊伺服器的狀態沒有 slots：不說明');

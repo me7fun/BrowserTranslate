@@ -1502,7 +1502,7 @@
               </div>
               <div class="imt-row-ctl" id="slot-m-plamo-size"></div>
             </div>
-            <!-- 同時翻幾段（plamo.parallel）：設定沒有這一欄（舊伺服器）就藏起來；/api/status 的 plamo.slots（已載入的實際段數）比設定少時加一行說明 -->
+            <!-- 同時翻幾段（plamo.parallel）：設定沒有這一欄（舊伺服器）就藏起來；/api/status 的 plamo.slotsReduced（已載入的實際段數比啟動時要的少）時加一行說明 -->
             <div class="imt-row" id="row-m-plamo-parallel" hidden>
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-m-plamo-parallel" data-i18n="plamo.parallelTitle"></div>
@@ -4935,8 +4935,8 @@
     ddPlamoSize.setDisabled(override);
     $('m-plamo-size-override').hidden = !override;
   }
-  // 設定沒有 plamo.parallel（舊伺服器）→ 整列藏起來。已載入的實際段數（/api/status 的 plamo.slots）比設定少 → 加一行說明
-  //（比設定多＝剛把設定調小、還沒讀到重新載入後的狀態，不說明）
+  // 設定沒有 plamo.parallel（舊伺服器）→ 整列藏起來。伺服器回報實際段數比啟動時要的少（/api/status 的 plamo.slotsReduced）→ 加一行說明
+  //（不在這裡拿現在的設定去比：剛改設定、狀態還是重新載入前的那一瞬間會誤報）
   function renderPlamoParallel() {
     var s = state.settings || {};
     var P = s.plamo && typeof s.plamo === 'object' ? s.plamo : null;
@@ -4946,7 +4946,7 @@
     ddPlamoParallel.setOptions(PLAMO_PARALLEL.map(function (n) { return { value: n, label: t(tk('plamo.parallelOpt'), { n: n }) }; }));
     ddPlamoParallel.setValue(P.parallel);
     var st = state.plamoStatus;
-    var actual = !!st && st.state === 'loaded' && typeof st.slots === 'number' && st.slots < P.parallel;
+    var actual = !!st && st.state === 'loaded' && typeof st.slots === 'number' && st.slotsReduced === true;
     var note = $('m-plamo-parallel-actual');
     note.hidden = !actual;
     note.textContent = actual ? t(tk('plamo.parallelActual'), { n: st.slots }) : '';
