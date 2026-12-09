@@ -503,7 +503,7 @@ test('Codex#4 設定頁：模型分頁可見、PLaMo stopped（沒功能選、�
       formatApiError: (e) => e.code, refreshLiveStatus: () => {},
       setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, plamoPollTimer: null,
     };
-    const fns = ['liveAvailable', 'lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo'];
+    const fns = ['liveAvailable', 'lv', 'plamoFilesFound', 'plamoFound', 'glossaryToText', 'syncGlossary', 'plamoBlockedKey', 'plamoStateText', 'plamoCanRelease', 'renderModelsPlamo'];
     const src = [varSrc('PLAMO_POLL_MS'), varSrc('PLAMO_IDLE_POLL_MS'), varSrc('PLAMO_STOPPED_POLL_MS'), ...fns.map(fnSrc)].join('\n');
     new Function(...Object.keys(env), `${src}\nrenderModelsPlamo();`)(...Object.values(env)); // eslint-disable-line no-new-func
     return timers;
