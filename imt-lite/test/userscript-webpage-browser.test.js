@@ -3978,6 +3978,23 @@ test('0.15.0 修訂1：整頁一開始藏著（body display:none）→ 之後顯
   assert.deepEqual(env.by('web-error'), []);
 });
 
+test('0.15.0 修訂1：整頁藏在 <html> 上（<html class="loading"> display:none）→ 只拿掉 <html> 的 class、沒有別的變動或操作，也照常掃描翻譯', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.html.css.display = 'none';
+    dom.html.classList.add('loading');
+    dom.body.appendChild(h('main', {}, h('p', {}, 'Content revealed when html is shown')));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  assert.deepEqual(sentTexts(env), [], '前提：整頁藏著不送');
+  env.dom.html.css.display = 'block';
+  env.dom.html.classList.remove('loading');
+  await step(env);
+  assert.deepEqual(sentTexts(env), ['Content revealed when html is shown']);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
 // ---- 步驟 2、6／修訂 5：混合容器的行內段、看實際 display 分段 ----
 
 test('0.15.0 步驟2：區塊旁的行內連結（gaahleri 分類列 <p>…</p><a>New product</a>）自成一段；雙語譯文在連結裡、僅譯文連結裡原地換字；還原和觸發前完全相同', async () => {

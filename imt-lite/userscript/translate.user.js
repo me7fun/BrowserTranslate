@@ -10854,7 +10854,8 @@ function startWebpage(diag, loaderHost, live) {
       mo = new MutationObserver(g(onMutations, 'web-mo'));
       // 屬性只用來重新看「因藏著而略過」的元素（展開選單、切換面板；web-fixes2 步驟 1）
       mo.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: WEB_REVEAL_ATTRS });
-      mo.observe(doc.documentElement, { childList: true });   // 懸浮球被網頁移除時補回
+      // <html>：懸浮球被網頁移除時補回（childList）；整頁藏在 <html> 上（載入中的 class、hidden）解除時重掃（屬性，只看 <html> 自己）
+      mo.observe(doc.documentElement, { childList: true, attributes: true, attributeFilter: WEB_REVEAL_ATTRS });
     }
     listen(activeListeners, win, 'popstate', checkNav);
     listen(activeListeners, win, 'hashchange', checkNav);
