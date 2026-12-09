@@ -216,7 +216,7 @@ test('/userscript/latest：正確通行碼 → 200 { version, code, signature, s
   assert.deepEqual(Object.keys(r.json).sort(), ['code', 'shellNeeded', 'signature', 'version']);
   // shellNeeded＝這一版需要的外殼版本（從檔案裡 const SHELL_NEEDED = N; 那一行讀；設定頁拿它和安裝版的外殼比）
   assert.equal(r.json.shellNeeded, Number(/^const SHELL_NEEDED = (\d+);$/m.exec(r.json.code)[1]));
-  assert.equal(r.json.shellNeeded, 2);
+  assert.equal(r.json.shellNeeded, 1);
   const disk = fs.readFileSync(SCRIPT, 'utf8');
   assert.equal(r.json.code, disk, '不改寫 @downloadURL 的埠號（簽章才不隨埠變動）');
   assert.match(r.json.version, /^\d+\.\d+\.\d+$/);

@@ -8171,7 +8171,7 @@ test('載入器瘦身 發佈條件：只有以覆蓋版執行的最上層才發�
   const under = makeEnv({ gmStore, page: articlePage, host: oldShell });
   assert.deepEqual(calls, [BUILTIN], '照常啟動並回報 bootOk');
   assert.ok(ballHost(under), '懸浮球照掛');
-  assert.deepEqual(under.by('loader-shell-old'), [{ shell: 1, needed: us.SHELL_NEEDED }]);
+  assert.deepEqual(under.by('loader-shell-old'), us.SHELL_NEEDED > 1 ? [{ shell: 1, needed: us.SHELL_NEEDED }] : [], '只有這一版非新外殼不可時才記外殼較舊');
   assert.equal(storedFrameBoot(gmStore).version, BUILTIN);
   assert.deepEqual(under.by('startup-error').concat(under.by('loader-error')), []);
   // 夠新的外殼：不記

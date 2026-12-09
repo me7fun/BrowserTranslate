@@ -602,12 +602,12 @@ test('外殼雜湊與 SHELL_VERSION：標記範圍的程式有改就要加一、
   }
 });
 
-test('SHELL_NEEDED：寫法固定（伺服器用同一個樣式從檔案讀）、不超過這一版自己的外殼版本；這一版要第 2 版外殼', () => {
+test('SHELL_NEEDED：寫法固定（伺服器用同一個樣式從檔案讀）、不超過這一版自己的外殼版本；這一版在第 1 版外殼上照常運作（不提示重裝）', () => {
   const lines = SOURCE.split('\n').filter((l) => /SHELL_NEEDED\s*=/.test(l) && !/^\s*\/\//.test(l));
   assert.deepEqual(lines, [`const SHELL_NEEDED = ${us.SHELL_NEEDED};`], '全檔只有一行、照「const SHELL_NEEDED = 數字;」寫');
   const { parseUserscriptShellNeeded } = require('../server.js');
   assert.equal(parseUserscriptShellNeeded(SOURCE), us.SHELL_NEEDED);
-  assert.equal(us.SHELL_NEEDED, 2);
+  assert.equal(us.SHELL_NEEDED, 1);
   assert.ok(us.SHELL_NEEDED <= us.SHELL_VERSION, '這一版自己帶的外殼一定夠新');
   // 改版前的腳本沒有這一行：當第 1 版
   assert.equal(parseUserscriptShellNeeded(OLD_SOURCE), 1);

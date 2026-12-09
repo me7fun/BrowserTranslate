@@ -27,8 +27,10 @@
 const VERSION = '0.15.25';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
-// 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名
-const SHELL_NEEDED = 2;
+// 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
+// 目前是 1：第 2 版外殼只多了「框架啟動片段」，舊外殼跑這一版一切照常（只是用不到片段），不值得為它請使用者重裝；
+// 等下一個非新外殼不可的改動（預計 Haas 接入的腳本階段）再調成 2，重裝併成一次
+const SHELL_NEEDED = 1;
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
