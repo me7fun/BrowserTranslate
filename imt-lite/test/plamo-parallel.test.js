@@ -374,11 +374,12 @@ test('多格載入逾時（llama-server 卡住沒結束）也退回 1 格再試�
         if (calls.length === 1) return { command: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'], checkExists: [], np: plamoParallelOf(c) };
         return fakeCommand(port, opts && opts.np ? opts.np : plamoParallelOf(c));
       },
-      limits: { healthIntervalMs: 10, loadTimeoutMs: 300 },
+      // 第一次（卡住的）照設計逾時；退回 1 格那次是真的假 llama-server，整套平行跑、機器忙時啟動可能超過 1 秒 → 時限給寬
+      limits: { healthIntervalMs: 10, loadTimeoutMs: 3000 },
     });
     t.after(() => m.close(3000));
     m.ensureStarted({ userInitiated: true });
-    await until(() => m.getStatus().state === expectState, `${expectState}（parallel=${parallel}）`);
+    await until(() => m.getStatus().state === expectState, `${expectState}（parallel=${parallel}）`, 20000);
     assert.deepEqual(calls, expectCalls, `parallel=${parallel}`);
     if (expectState === 'ready') assert.deepEqual([m.slots(), m.parallel(), m.stats().alive], [1, 3, 1]);
     else assert.equal(m.getStatus().errorCode, 'PLAMO_LOAD_FAILED');

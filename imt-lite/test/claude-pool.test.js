@@ -329,5 +329,6 @@ test('onText／onReset 丟例外不影響結果', async () => {
 test('收尾：所有假替身都已結束', async () => {
   for (const f of allLogs) rows(f);
   assert.ok(allPids.size > 5);
-  for (const pid of allPids) assert.equal(await waitGone(pid, 5000), true, `pid ${pid} 仍存在`);
+  // 整套平行跑時結束行程可能慢：每個最多等 15 秒（已結束的立刻過）
+  for (const pid of allPids) assert.equal(await waitGone(pid, 15000), true, `pid ${pid} 仍存在`);
 });

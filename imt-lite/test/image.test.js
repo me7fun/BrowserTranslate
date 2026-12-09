@@ -680,7 +680,8 @@ test('取消：等 claude（排隊中）→ 取消排隊、名額還回、claude
   assert.equal(imageStats(deps.queue).jobs, 2);
   // 執行中、最後一位 → 中止（這個替身不理 signal、照樣回結果：回來時看到已中止就丟掉）
   assert.equal(a.cancel(), true);
-  assert.equal(claude.calls[0].signal.aborted, true);
+  // a、b 同時下載，誰先呼叫 claude 不固定：只數被中止的那一次（b 之後照常拿到結果）
+  assert.equal(claude.calls.filter((x) => x.signal.aborted).length, 1);
   await assert.rejects(a.promise, (e) => e.code === 'CANCELLED');
   claude.open();
   const rb = await b.promise;
