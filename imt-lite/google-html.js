@@ -122,4 +122,14 @@ function fromHtml(html, targetLang, src) {
   return out;
 }
 
-module.exports = { toHtml, fromHtml, decodeText };
+// 目標 zh-TW 時 Google 偶爾整句回簡體（plans/imt-lite-google-html.md「後續：簡體轉繁體」）：
+// 常用的「只在簡體出現」的字（兩岸都用的字如 后、里、台、干、系、只、准、志 不收）。誤判的代價只是多送一次轉換請求
+const SIMPLIFIED_ONLY = new Set(Array.from(
+  '这们个过还进动从实现经种应开关头机带尽离让说国会对发为车来时刹么与样产业东两门问间题见观视觉认识议论语话谁读写书买卖钱银铁错长张场处学习体师举众优伤传价儿党军农冲决况几击刚创别则剧办务劳势区医华单卫历压厂厅厉县参双变叶号叹吗员听启响围园图团坏块坚备复够夺奋妈妇娱孙宁宝审宫宽导将尔尘层岁岛币帮广庆库庙废异弃弹归当录彻忆总恋恶惊惯态怀战户报担拥择挥换据损摄摆数断无旧显晋晓暂术杀权杂极构枪柜标栏树桥档梦检楼欢气汉汤沟没泽洁浅测济浓涂润涨渐温湾满滚滞灭灯灵灾炉点炼烟热爱爷牵犹独狮猎献环电画畅疗盖监盘瞒矿码础确礼祸积称稳穷笔筑签简类粮紧红约级纪纯纲纳线练组织终结给络绝统继绩续维综缓编缘网罗罚职联聪肠肤胜胶脑脏腾舰艺节芦苏苹荐药获萝营蓝虑虽补规览触计订讨训讯记讲许设访证评诉词译试诗诚询该详误请诸调课谈谋谢谨贝负贡财责贤败货质贩贪购贯贵费贴贸资赏赔赖赚赛赞赶趋跃践轨轮软轻载辆辈辉输辩边达迁运远违连迟适选递逻遗邮郑释针钟钢铜铺链销锁锅键闪闭闲闻阅队阳阴阶际陆陈险隐难雾须顶项顺顾顿预领频颜额风飞饭饮饰饱馆马驱驶驾验骑骗鱼鲜鸟鸡鸣麦黄齐齿龙'));
+function looksSimplified(text) {
+  if (typeof text !== 'string') return false;
+  for (const ch of text) if (SIMPLIFIED_ONLY.has(ch)) return true;
+  return false;
+}
+
+module.exports = { toHtml, fromHtml, decodeText, looksSimplified };

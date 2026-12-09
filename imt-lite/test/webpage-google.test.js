@@ -194,3 +194,38 @@ test('Google：整批失敗但前面的塊已翻好 → 已翻好的段落照樣
   const out = await translateWebpage(req, deps).promise;
   assert.deepEqual(out.items, [{ id: 'a', text: '譯:Hello' }, { id: 'b', text: '再:World' }]);
 });
+
+test('Google 目標 zh-TW：含簡體字的段再送一次（sourceLang zh-CN、格式與原請求相同）並以轉好的繁體寫快取；繁體段不送', async () => {
+  const src = `${M(1, 'brake')} is ${M(2, 'here')}`;
+  const seen = [];
+  const google = { translateBatch: async (texts, opts) => {
+    seen.push({ texts, opts });
+    if (opts.sourceLang === 'zh-CN') return texts.map((t) => t.replace('这', '這').replace('刹车', '煞車'));
+    return texts.map((t) => (t === 'Plain' ? '这是刹车' : t === 'Ok' ? '好的' : `${H(1, '刹车')}在${H(2, '这里')}`));
+  } };
+  const { deps, sets, logs } = makeDeps({ google });
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }, { id: 'b', text: 'Ok' }, { id: 'c', text: src, units: 2 }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: '這是煞車' }, { id: 'b', text: '好的' }, { id: 'c', text: `${M(1, '煞車')}在${M(2, '這里')}`, inline: true }]);
+  const conv = seen.filter((c) => c.opts.sourceLang === 'zh-CN');
+  assert.equal(conv.length, 2);
+  assert.deepEqual(conv.find((c) => c.opts.format === 'text').texts, ['这是刹车']);
+  assert.deepEqual(conv.find((c) => c.opts.format === 'html').texts, [`${H(1, '刹车')}在${H(2, '这里')}`]);
+  assert.ok(sets.some((s) => s.v.data.text === '這是煞車'));
+  assert.ok(logs.info.some((l) => / hant=2 /.test(l)));
+});
+
+test('Google 簡體轉繁體失敗 → 保留原譯文、不讓請求失敗；目標 zh-CN 不轉', async () => {
+  const google = { translateBatch: async (texts, opts) => {
+    if (opts.sourceLang === 'zh-CN') throw Object.assign(new Error('x'), { code: 'GOOGLE_UNAVAILABLE' });
+    return texts.map(() => '这是刹车');
+  } };
+  const { deps, logs } = makeDeps({ google });
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: '这是刹车' }]);
+  assert.ok(logs.warn.some((l) => /簡體轉繁體失敗/.test(l)));
+  const seen = [];
+  const g2 = { translateBatch: async (texts, opts) => { seen.push(opts); return texts.map(() => '这是刹车'); } };
+  const d2 = makeDeps({ google: g2 });
+  await translateWebpage({ targetLang: 'zh-CN', items: [{ id: 'a', text: 'Plain' }] }, d2.deps).promise;
+  assert.equal(seen.length, 1);
+});
