@@ -851,7 +851,7 @@ test('同一段同時兩筆 → 只啟動 1 次 claude，兩筆都 200 MISS，�
   assert.equal(s.launches('json').length, 1, '只啟動 1 次');
   const st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
   assert.equal(st.history.length, 1);
-  assert.deepEqual(st.queue, { active: 0, pending: 0, maxConcurrency: 2 });
+  assert.deepEqual(st.queue, { active: 0, pending: 0, maxConcurrency: 4 });
 });
 
 test('同一段兩筆都在排隊、其中一筆斷線 → 另一筆照常 200，佇列工作沒被取消', async (t) => {

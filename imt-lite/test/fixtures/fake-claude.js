@@ -9,7 +9,7 @@
 //   stream-json＋--include-partial-messages（runClaudeJsonStream 的翻譯請求）：讀 stdin、模式與 json 相同，
 //                            輸出改成逐行串流（見 main 裡 emitEnvelope 的說明）；啟動紀錄 kind 仍是 'json'，另記 stream:true。
 //                            額外模式：schema-text-once（反白：第一次 kind:"text" 但多帶 reading，重試時正常）、
-//                            ok-then-exit（正常外殼之後以結束碼 2 結束）
+//                            ok-then-exit（正常外殼之後以結束碼 2 結束）、ok-then-linger（正常外殼之後等 FAKE_CLAUDE_LINGER_MS 才結束）
 //   FAKE_CLAUDE_MODE         json 模式：ok｜bad-once｜bad-always｜schema-once｜schema-always｜fence｜
 //                            exit-error｜is-error｜bad-envelope｜huge｜hang｜
 //                            leak-stderr｜leak-result｜leak-json｜leak-envelope（見下方「外流測試」）｜
@@ -354,6 +354,8 @@ async function main() {
     case 'fence': await emitEnvelope({ result: '```json\n' + JSON.stringify(good) + '\n```' }); break;
     // 成功外殼之後以結束碼 2 結束（結束碼優先：應判 CLAUDE_EXIT_ERROR）
     case 'ok-then-exit': await respondData(good); process.exit(2); break;
+    // 成功外殼之後再等 FAKE_CLAUDE_LINGER_MS（預設 3000）毫秒才以 0 結束（測 runClaudeJsonFast 讀到結果行就結算、不等行程結束）
+    case 'ok-then-linger': await respondData(good); await sleep(Number(env.FAKE_CLAUDE_LINGER_MS || 3000)); process.exit(0); break;
     case 'exit-error': process.stderr.write('fake: something broke\n'); process.exit(2); break;
     case 'is-error': await emitEnvelope({ is_error: true, subtype: 'error_during_execution', result: 'fake failure' }); break;
     case 'bad-envelope': await emitRaw('not an envelope at all'); break;

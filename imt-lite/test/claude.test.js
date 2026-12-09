@@ -936,6 +936,88 @@ test('runClaudeImageJson：逾時 → TIMEOUT，子程序與孫行程都被終�
   assert.equal(await waitGone(s.launches()[0].pid), true);
 });
 
+// ---- runClaudeJsonFast：讀到結果行就結算（plans/imt-lite-speed.md 項目 B）----
+
+function runFast(mode, extra = {}) {
+  const logFile = newLog(`fast-${mode}`);
+  const { log, warns } = quietLog();
+  const p = claude.runClaudeJsonFast({
+    prompt: cuesPrompt(CUES), model: 'haiku', timeoutMs: 15000, config: CONFIG, validate: validateCues,
+    systemPrompt: SYSTEM_PROMPT, log, cwd: cwd(),
+    ...extra,
+    env: { FAKE_CLAUDE_MODE: mode, FAKE_CLAUDE_LOG: logFile, ...(extra.env || {}) },
+  });
+  return { p, logFile, warns, launches: () => readLaunches(logFile) };
+}
+
+test('runClaudeJsonFast：結果與 runClaudeJson 相同；參數是 stream-json＋--include-partial-messages；回傳形狀相同', async () => {
+  const s = runFast('ok');
+  const res = await s.p;
+  assert.deepEqual(res.data, GOOD_CUES);
+  assert.equal(res.retried, false);
+  assert.equal(res.rawEnvelope.type, 'result');
+  assert.equal(typeof res.durationMs, 'number');
+  const [row] = s.launches();
+  assert.deepEqual(row.argv.slice(0, 5), ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages']);
+});
+
+test('runClaudeJsonFast：結果行之後行程還要 3 秒才結束 → 不等它就回傳；行程之後自己結束', async () => {
+  const t0 = Date.now();
+  const s = runFast('ok-then-linger', { env: { FAKE_CLAUDE_LINGER_MS: '3000' } });
+  const res = await s.p;
+  const took = Date.now() - t0;
+  assert.deepEqual(res.data, GOOD_CUES);
+  assert.ok(took < 2500, `應在行程結束前回傳（實際 ${took}ms）`);
+  const pid = s.launches()[0].pid;
+  assert.equal(await waitGone(pid, 8000), true, '行程自己結束');
+});
+
+test('runClaudeJsonFast：結果行之後行程一直不結束 → lingerMs 到了殺樹（結果照樣已回傳）', async () => {
+  const s = runFast('ok-then-linger', { lingerMs: 500, env: { FAKE_CLAUDE_LINGER_MS: '50000' } });
+  const res = await s.p;
+  assert.deepEqual(res.data, GOOD_CUES);
+  const pid = s.launches()[0].pid;
+  assert.equal(await waitGone(pid, 10000), true, '超過 lingerMs 被結束');
+});
+
+test('runClaudeJsonFast：收尾中的行程超過上限 → 啟動新的之前先結束最早的（結果都已回傳）', async () => {
+  const opts = { maxLingering: 1, lingerMs: 50000, env: { FAKE_CLAUDE_LINGER_MS: '50000' } };
+  const a = runFast('ok-then-linger', opts);
+  assert.deepEqual((await a.p).data, GOOD_CUES);
+  const pidA = a.launches()[0].pid;
+  assert.equal(claude.lingeringCount(), 1);
+  const b = runFast('ok-then-linger', opts);
+  assert.deepEqual((await b.p).data, GOOD_CUES);
+  assert.equal(await waitGone(pidA, 10000), true, '第一個在第二個啟動時被結束');
+  const pidB = b.launches()[0].pid;
+  const c = runFast('ok', { maxLingering: 0 });
+  assert.deepEqual((await c.p).data, GOOD_CUES);
+  assert.equal(await waitGone(pidB, 10000), true, '上限 0：啟動前結束全部收尾中的');
+  assert.ok(await until2(() => claude.lingeringCount() === 0, 10000), '清單清空');
+});
+
+async function until2(fn, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (fn()) return true; await new Promise((r) => setTimeout(r, 50)); }
+  return fn();
+}
+
+test('runClaudeJsonFast：成功結果行之後結束碼非 0 → 以結果行為準（已提早結算，看不到結束碼）', async () => {
+  const res = await runFast('ok-then-exit').p;
+  assert.deepEqual(res.data, GOOD_CUES);
+});
+
+test('runClaudeJsonFast：格式錯一次 → 重試成功；is_error → CLAUDE_EXIT_ERROR；沒有結果行就以非 0 結束 → CLAUDE_EXIT_ERROR；都不重試的照舊', async () => {
+  const a = runFast('bad-once');
+  const ra = await a.p;
+  assert.equal(ra.retried, true);
+  assert.deepEqual(ra.data, GOOD_CUES);
+  assert.deepEqual(a.launches().map((r) => r.retry), [false, true]);
+  await assert.rejects(runFast('is-error').p, (e) => e.code === 'CLAUDE_EXIT_ERROR' && e.retried === false);
+  await assert.rejects(runFast('exit-error').p, (e) => e.code === 'CLAUDE_EXIT_ERROR' && e.retried === false);
+  await assert.rejects(runFast('schema-always').p, (e) => e.code === 'SCHEMA_MISMATCH' && e.retried === true);
+});
+
 test('收尾：所有假替身與孫行程都已結束', async () => {
   for (const f of allLogs) readLaunches(f);
   assert.ok(allPids.size > 10);
