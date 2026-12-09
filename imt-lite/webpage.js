@@ -41,6 +41,13 @@ const MARK_REPAIR_MIN_MS = 5000;
 // 只收這四個字樣；帶 kind 的段落在批內身分、快取鍵、送給模型的 items 都多一個 kind（不帶的逐字不變）。
 // PLaMo 不看 kind（譯文不受影響），身分與快取鍵照樣區分
 const ITEM_KINDS = Object.freeze(['nav', 'button', 'label', 'heading']);
+// 片段（frag；plans/imt-lite-web-frag-empty.md）：腳本退到逐節點時，段落直屬的短片段（The、of the）帶 frag:true＝
+// 「這是從句子裡切出來的短片段，模型回空字串不算格式錯誤」。只有純文字的段落能帶（不能和 marks 併用）、值只能是 true。
+// 伺服器只負責不因它整批失敗、空字串照存照回；要不要寫到畫面上由腳本決定。
+// 這次呼叫要翻的段落裡有帶 frag 的 → 系統提示最後接上片段規則；帶 frag 的段落身分、快取鍵多一個 frag（＝規則版本）。
+// 不帶 frag 的段落：身分、快取鍵、送給模型的 JSON、系統提示都逐字不變。PLaMo 路徑不支援（回空照舊 fallback），鍵照樣區分
+const FRAG_VERSION = 'webpage-frag-v1';
+const FRAG_FILE = path.join(__dirname, 'prompts', `${FRAG_VERSION}.md`);
 const MARK_TOKEN_RE = /⟦(\/?)(\d{1,3})⟧/g;
 const MARK_CHAR_RE = /[⟦⟧]/;
 const LETTER_RE = /\p{L}/u;
@@ -66,6 +73,12 @@ let markupPromptCache = null;
 function loadMarkupPrompt() {
   if (markupPromptCache === null) markupPromptCache = fs.readFileSync(MARKUP_FILE, 'utf8');
   return markupPromptCache;
+}
+
+let fragPromptCache = null;
+function loadFragPrompt() {
+  if (fragPromptCache === null) fragPromptCache = fs.readFileSync(FRAG_FILE, 'utf8');
+  return fragPromptCache;
 }
 
 // 帶標記的文字 → n 段（每對標記內的字，去頭尾空白）；不合格回 null。
@@ -129,13 +142,14 @@ function marksOk(src, out, n, keep) {
 // 一段在這一批裡的身分：不帶標記 'P'＋原文、帶標記 'M'＋標記數＋原文（兩種永遠不相撞，去重與共用工作都用它）；
 // 帶 kind 的前面再加 'K'＋類別＋':'（同原文不同類別各算一段；不帶 kind 的身分和以前逐字相同）
 // 帶 keep 的再加 'K'＋格號（同原文、不同的不可留空格各算一段；不帶的身分逐字不變）
-const baseUidOf = (it) => (it.marks ? `M${it.marks}${Array.isArray(it.keep) ? `K${it.keep.join(',')}` : ''}:${it.text}` : `P${it.text}`);
+// 帶 frag 的純文字 'F'＋原文（同樣的字當片段（可空）與當一般文字（不可空）各算一段；不帶的身分逐字不變）
+const baseUidOf = (it) => (it.marks ? `M${it.marks}${Array.isArray(it.keep) ? `K${it.keep.join(',')}` : ''}:${it.text}` : `${it.frag === true ? 'F' : 'P'}${it.text}`);
 const uidOf = (it) => (it.kind ? `K${it.kind}:${baseUidOf(it)}` : baseUidOf(it));
 
 const badRequest = (message) => new HttpError(400, 'INVALID_REQUEST', message);
 const tooLarge = (message) => new HttpError(413, 'PAYLOAD_TOO_LARGE', message);
 
-// 驗證請求並正規化。回傳 { items: [{ id, text, marks?, keep?, kind? }], targetLang }；不合法時丟 HttpError。
+// 驗證請求並正規化。回傳 { items: [{ id, text, marks?, keep?, kind?, frag? }], targetLang }；不合法時丟 HttpError。
 // 多出來的欄位（例如 pageTitle、items[i] 的其他欄位）一律忽略、不往下傳。
 // 錯誤訊息只講欄位名、第幾筆與上限，不帶段落原文，也不帶 id、kind 的值。
 function validateWebpageRequest(body) {
@@ -160,10 +174,14 @@ function validateWebpageRequest(body) {
     const { kind } = it;
     if (kind !== undefined && !ITEM_KINDS.includes(kind)) throw badRequest(`items[${i}].kind 必須是 ${ITEM_KINDS.join('、')} 其中之一`);
     const withKind = (o) => (kind === undefined ? o : { ...o, kind });
+    // frag：沒帶就不留這個鍵（正規化結果和以前一樣）；只能是 true、只有不帶標記的段落能帶
+    const { frag } = it;
+    if (frag !== undefined && frag !== true) throw badRequest(`items[${i}].frag 只能是 true`);
     if (it.marks === undefined) {
       if (it.keep !== undefined) throw badRequest(`items[${i}].keep 只能和 marks 一起帶`);
-      return withKind({ id, text });
+      return withKind(frag === true ? { id, text, frag: true } : { id, text });
     }
+    if (frag === true) throw badRequest(`items[${i}].frag 不能和 marks 一起帶`);
     const { marks } = it;
     if (!Number.isInteger(marks) || marks < 2 || marks > MAX_MARKS) throw badRequest(`items[${i}].marks 必須是 2 到 ${MAX_MARKS} 的整數`);
     const segs = splitMarked(text, marks, true);
@@ -190,18 +208,20 @@ const isBlank = (text) => text.trim() === '';
 // marks：帶標記的段落才有（鍵多一個 markup＝標記規則的版本）；不帶的段落鍵逐字不變
 // kind：帶位置類別的段落才有（鍵多一個 kind）；不帶的段落鍵逐字不變
 // keep：帶標記又帶 keep 的段落才有（鍵多一個 keep）；不帶的段落鍵逐字不變
-function paragraphKey({ model, targetLang, text, thinking = false, plamoGlossary, marks, kind, keep }) {
-  const input = { targetLang, text, thinking: thinking === true ? true : undefined, plamoGlossary, markup: marks ? MARKUP_VERSION : undefined, kind: kind || undefined, keep: marks && Array.isArray(keep) ? keep : undefined };
+// frag：帶 frag 的純文字段落才有（鍵多一個 frag＝片段規則的版本）；不帶的段落鍵逐字不變
+function paragraphKey({ model, targetLang, text, thinking = false, plamoGlossary, marks, kind, keep, frag }) {
+  const input = { targetLang, text, thinking: thinking === true ? true : undefined, plamoGlossary, markup: marks ? MARKUP_VERSION : undefined, kind: kind || undefined, keep: marks && Array.isArray(keep) ? keep : undefined, frag: !marks && frag === true ? FRAG_VERSION : undefined };
   return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input });
 }
 
 // 段落是不可信資料：只放在使用者訊息的 <input> 裡，用 safeJson 呈現（每個 < 都跳脫，偽造不出 </input>）。
 // items 的 id 是本模組自己編的（p0、p1…），不是用戶端送來的。kind 只會是 ITEM_KINDS 裡的字樣（驗證過），沒帶的段落不出現這個鍵。
-// 送給模型的一段：id、text，有才帶 kind、keep（沒帶的段落 JSON 和以前逐字相同）
+// 送給模型的一段：id、text，有才帶 kind、keep、frag（沒帶的段落 JSON 和以前逐字相同）
 function promptItemOf(it) {
   const o = { id: String(it.id), text: it.text };
   if (it.kind) o.kind = it.kind;
   if (Array.isArray(it.keep)) o.keep = it.keep;
+  if (it.frag === true) o.frag = true;
   return o;
 }
 
@@ -215,7 +235,7 @@ function buildWebpagePrompt({ targetLang, items }) {
 }
 
 // 模型輸出必須與送出的段落逐段對應（數量、順序、id）。只驗證結構，不改寫任何譯文；
-// 唯一看內容的檢查：原文不是空白、譯文卻是空白（明顯無效）→ 判定無效，走重試。
+// 唯一看內容的檢查：原文不是空白、譯文卻是空白（明顯無效）→ 判定無效，走重試；帶 frag 的段落（items[i].frag）例外，譯文可以是空的。
 // 錯誤訊息會進重試提示，所以只講第幾段、數量與「應為」的 id（本模組編的），不帶模型回傳的內容。
 function makeWebpageValidator(items, onFail) {
   // onFail(why)：不合格的分類（count｜shape｜id｜text｜empty），只給 server log 診斷，不含內容
@@ -233,7 +253,7 @@ function makeWebpageValidator(items, onFail) {
       if (!it || typeof it !== 'object' || Array.isArray(it)) throw bad('shape', `第 ${i + 1} 段不是物件`);
       if (String(it.id) !== expected) throw bad('id', `第 ${i + 1} 段的 id 不符：應為 "${expected}"`);
       if (typeof it.text !== 'string') throw bad('text', `第 ${i + 1} 段（id "${expected}"）缺少 text 字串`);
-      if (!isBlank(items[i].text) && isBlank(it.text)) throw bad('empty', `第 ${i + 1} 段（id "${expected}"）的譯文是空的`);
+      if (items[i].frag !== true && !isBlank(items[i].text) && isBlank(it.text)) throw bad('empty', `第 ${i + 1} 段（id "${expected}"）的譯文是空的`);
     });
   };
 }
@@ -293,7 +313,8 @@ function formatJsonDiag(err) {
 }
 
 // 讀一段的快取：讀不到（例如檔案被鎖住）當作沒有快取，只記錯誤代碼。回傳譯文字串或 null。
-// 譯文是空白（空字串或只有空白）也當作沒有快取，重新翻譯（呼叫端只對非空白原文查快取）。
+// 譯文是空白（空字串或只有空白）也當作沒有快取，重新翻譯（呼叫端只對非空白原文查快取）；
+// 帶 frag 的段落（entry.frag）例外：字串（含空字串）都算命中——空字串是合格的結果，回傳值用「是不是 null」分辨有沒有命中。
 // entry（帶標記的段落）：快取裡的譯文標記對不上也當作沒有快取
 async function readCachedText(cache, key, log, entry) {
   let hit = null;
@@ -303,12 +324,13 @@ async function readCachedText(cache, key, log, entry) {
     log.warn(`[imt-lite] ${ts()} 警告：讀取網頁翻譯快取失敗，當作沒有快取（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
     return null;
   }
-  const text = hit && hit.data && typeof hit.data.text === 'string' && !isBlank(hit.data.text) ? hit.data.text : null;
+  const raw = hit && hit.data && typeof hit.data.text === 'string' ? hit.data.text : null;
+  const text = raw !== null && (!isBlank(raw) || Boolean(entry && entry.frag === true)) ? raw : null;
   if (text !== null && entry && entry.marks && !marksOk(entry.text, text, entry.marks, entry.keep)) return null;
   return text;
 }
 
-// 批內去重：不是空白的段落依第一次出現的順序，同一段（uidOf）只留一份 → { uids, entries: Map<uid, { text, marks, kind, keep }> }
+// 批內去重：不是空白的段落依第一次出現的順序，同一段（uidOf）只留一份 → { uids, entries: Map<uid, { text, marks, kind, keep, frag }> }
 function dedupeItems(items) {
   const uids = [];
   const entries = new Map();
@@ -316,13 +338,13 @@ function dedupeItems(items) {
     if (isBlank(it.text)) continue;
     const uid = uidOf(it);
     if (entries.has(uid)) continue;
-    entries.set(uid, { text: it.text, marks: it.marks, kind: it.kind, keep: it.keep });
+    entries.set(uid, { text: it.text, marks: it.marks, kind: it.kind, keep: it.keep, frag: it.frag });
     uids.push(uid);
   }
   return { uids, entries };
 }
 
-// 依原順序拼回：空白段原樣、標記不合格（failed）的段回原文＋fallback:true
+// 依原順序拼回：空白段原樣、標記不合格（failed）的段回原文＋fallback:true；譯文可能是空字串（帶 frag 的段落），照樣回
 function assembleItems(items, translations, failed) {
   return items.map((it) => {
     if (isBlank(it.text)) return { id: it.id, text: it.text };
@@ -400,9 +422,12 @@ async function runSharedJob(entry, ctx) {
       try {
         // 排隊期間自檢結果可能已改變：啟動 claude 前再確認一次
         if (ensureIsolation) await ensureIsolation();
-        const promptItemsOf = (list) => list.map((u, i) => ({ id: `p${i}`, text: entries.get(u).text, kind: entries.get(u).kind, keep: entries.get(u).keep }));
+        const promptItemsOf = (list) => list.map((u, i) => ({ id: `p${i}`, text: entries.get(u).text, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag }));
         const promptItems = promptItemsOf(todo);
         const marked = todo.some((u) => entries.get(u).marks);
+        // 這次要翻的段落裡有帶 frag 的：系統提示最後接上片段規則（沒有的呼叫，系統提示和以前逐字相同）
+        const fragged = todo.some((u) => entries.get(u).frag === true);
+        const baseSystemPrompt = marked ? `${loadSystemPrompt()}\n${loadMarkupPrompt()}` : loadSystemPrompt();
         const runOpts = {
           ...claudeOptions,
           prompt: buildWebpagePrompt({ targetLang, items: promptItems }),
@@ -411,10 +436,13 @@ async function runSharedJob(entry, ctx) {
           config: store.get(), // 只用來解析 claude 啟動方式
           validate: makeWebpageValidator(promptItems, (why) => { schemaWhy.push(why); }),
           // 有帶標記的段落才接上標記規則（只有不帶標記的批次，提示詞和以前逐字相同）
-          systemPrompt: marked ? `${loadSystemPrompt()}\n${loadMarkupPrompt()}` : loadSystemPrompt(),
+          systemPrompt: fragged ? `${baseSystemPrompt}\n${loadFragPrompt()}` : baseSystemPrompt,
           // 刻意不傳 jsonSchema（不加 --json-schema）：帶了 CLI 內部每次多跑一輪；格式由系統提示要求、makeWebpageValidator 自驗
-          // 預熱池（項目 D）：開著就用預先開好的行程（runClaudeJsonFast 的 pool 參數）
-          pool: warmPool,
+          // 預熱池（項目 D）：開著就用預先開好的行程（runClaudeJsonFast 的 pool 參數）。
+          // 帶 frag 的呼叫是第三種系統提示：池子依啟動條件分組、最多 2 組（claude-pool.js take）。交給池子的話，
+          // 還沒滿 2 組時它會佔掉一組（之後「帶標記」的批次反而進不了池子），最久沒用的那組閒置夠久時還會把它擠掉
+          // → 這種呼叫一律不傳 pool、現開行程，不佔用也不擠掉「一般」「帶標記」兩組
+          pool: fragged ? undefined : warmPool,
         };
         // 預設關掉延伸思考：關著一批 20 段約 10 秒；開著實測一批 20 段 119–127 秒（期限另見 THINKING_MIN_TIMEOUT_MS）。
         // 開關看請求送出當下的快照（與快取鍵、期限一致），不看這裡的 store.get()；呼叫端 env 的其他鍵保留
@@ -444,6 +472,7 @@ async function runSharedJob(entry, ctx) {
                 timeoutMs: left,
                 validate: makeWebpageValidator(again, (why) => { schemaWhy.push(why); }),
                 systemPrompt: `${loadSystemPrompt()}\n${loadMarkupPrompt()}`,
+                pool: warmPool,   // 補翻一律是「帶標記」那一組的系統提示：第一次因為帶 frag 沒用池子時，補翻照舊用
               });
               if (res2.retried) retried = true;
               res2.data.items.forEach((it, i) => {
@@ -529,7 +558,7 @@ function translateWebpage(body, deps, opts = {}) {
     return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
 
-  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang, text: entries.get(u).text, thinking, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep })]));
+  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang, text: entries.get(u).text, thinking, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag })]));
   const inflight = getInflightMap(queue);
 
   let cancelled = false;
@@ -597,7 +626,7 @@ function translateWebpage(body, deps, opts = {}) {
       }
 
       finished = true;
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 ${summary(t0, 'ok')} cached=${cached} kinds=${req.items.filter((it) => it && it.kind).length}`);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 ${summary(t0, 'ok')} cached=${cached} kinds=${req.items.filter((it) => it && it.kind).length} frags=${req.items.filter((it) => it && it.frag === true).length}`);
       return { items: assembleItems(req.items, translations, failed), cached, retried, durationMs };
     } catch (err) {
       finished = true;
@@ -652,6 +681,8 @@ function translateWebpage(body, deps, opts = {}) {
 // - 帶行內標記的段落（marks）照樣整段送 PLaMo；PLaMo 不保證保留標記，輸出的標記對不上就和翻不出來一樣退回原文、
 //   標 fallback:true、不寫快取（腳本收到後改成逐個文字節點各自翻譯）。
 // - 位置類別（kind）：PLaMo 不看（只送原文），但批內身分與快取鍵照樣帶著（和 Claude 路徑同一套）。
+// - 片段（frag）：這條路徑不支援——帶 frag 的段落照常送翻，回空白照舊退回原文、標 fallback:true、不寫快取；
+//   批內身分與快取鍵照樣帶著（不和 Claude 路徑的空結果、也不和不帶 frag 的同一個字互相命中）。
 // 回傳形狀與 Claude 路徑相同：{ items, cached, retried, durationMs }；紀錄記一筆（model 'plamo'）。
 function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
   const { cache, history } = deps;
@@ -663,7 +694,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
     const items = req.items.map((it) => ({ id: it.id, text: it.text }));
     return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
-  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang: req.targetLang, text: entries.get(u).text, plamoGlossary: fp, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep })]));
+  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang: req.targetLang, text: entries.get(u).text, plamoGlossary: fp, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag })]));
   let session = null;
   let cancelled = false;
   let finished = false;
@@ -757,6 +788,7 @@ module.exports = {
   MAX_ID_LENGTH,
   MAX_MARKS,
   MARKUP_VERSION,
+  FRAG_VERSION,
   ITEM_KINDS,
   PUBLIC_ERRORS,
   validateWebpageRequest,
