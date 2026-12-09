@@ -158,6 +158,8 @@ function Update-Ui {
   $notify.Text = $tip
   $alive = $st -in @('Starting', 'Running', 'Unresponsive')
   if ($script:exiting) { return }
+  # 沒有自己啟動的伺服器（另一個伺服器、已停止、異常結束）時，結束只關圖示
+  $miExit.Text = if ($alive -or $s.Stopping) { '結束（並停止伺服器）' } else { '結束圖示' }
   $miStart.Enabled = -not $alive -and -not $s.Stopping
   $miStop.Enabled = $alive -and -not $s.Stopping
   $miRestart.Enabled = $alive -and -not $s.Stopping
