@@ -1536,6 +1536,15 @@
               </div>
               <div class="imt-row-ctl" id="slot-m-plamo-size"></div>
             </div>
+            <!-- 同時翻幾段（plamo.parallel）：設定沒有這一欄（舊伺服器）就藏起來；/api/status 的 plamo.slotsReduced（已載入的實際段數比啟動時要的少）時加一行說明 -->
+            <div class="imt-row" id="row-m-plamo-parallel" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-m-plamo-parallel" data-i18n="plamo.parallelTitle"></div>
+                <div class="imt-row-desc" data-i18n="plamo.parallelDesc"></div>
+                <div class="imt-row-desc imt-row-warn" id="m-plamo-parallel-actual" hidden></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-m-plamo-parallel"></div>
+            </div>
             <div class="imt-row" id="row-m-plamo">
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-m-plamo" data-i18n="plamo.stateTitle"></div>
@@ -2311,6 +2320,10 @@
       "plamo.size8b": "8B（進階：較慢、約 5.4 GB）",
       "plamo.sizeMissing": "{size}（找不到模型檔）",
       "plamo.sizeOverride": "已用設定檔（config.json）手動指定的模型檔，這裡的大小選項不生效；要改用這個選項，請把設定檔裡的路徑清空。",
+      "plamo.parallelTitle": "同時翻幾段",
+      "plamo.parallelDesc": "本機模型一次處理幾段文字（1–4）。數字越大，網頁翻譯越快；每多一段多用一點顯示卡記憶體，調太高可能和直播字幕的語音辨識搶顯示卡記憶體。直播字幕開著時會留一段給直播。已載入時改這個會重新載入模型（幾秒）。",
+      "plamo.parallelOpt": "{n} 段",
+      "plamo.parallelActual": "目前載入的模型實際一次翻 {n} 段：顯示卡記憶體不夠或 llama-server 版本不支援時會自動降低。可以按「重新載入」再試一次。",
       "plamo.stateTitle": "目前狀態",
       "plamo.stateDesc": "倒數釋放中可以按「立即釋放」；載入失敗或意外結束（自動重試 3 次後）可以按「重新載入」。",
       "plamo.loaded": "已載入",
@@ -2358,10 +2371,12 @@
       "field.live.releaseAfterSec": "語音辨識釋放顯示卡記憶體的秒數",
       "field.live.plamoGlossary": "本機模型詞彙表",
       "field.plamo.size": "本機模型大小",
+      "field.plamo.parallel": "本機模型同時翻幾段",
       "detail.live.engine": "必須是可用的選項",
       "detail.live.releaseAfterSec": "必須是 0 到 600 之間的整數",
       "detail.live.plamoGlossary": "最多 200 條",
       "detail.plamo.size": "只能選 2B 或 8B",
+      "detail.plamo.parallel": "必須是 1 到 4 之間的整數",
       "detail.live.plamoGlossary[*]": "每條都要有原文與譯文",
       "detail.live.plamoGlossary[*].source": "原文要 1 到 40 字，不能有「<|」",
       "detail.live.plamoGlossary[*].target": "譯文要 1 到 40 字，不能有「<|」",
@@ -3037,6 +3052,10 @@
       "plamo.size8b": "8B (advanced: slower, about 5.4 GB)",
       "plamo.sizeMissing": "{size} (model file not found)",
       "plamo.sizeOverride": "The model file set by hand in the config file (config.json) is used, so this size option has no effect. To use this option, clear that path in the config file.",
+      "plamo.parallelTitle": "Segments at once",
+      "plamo.parallelDesc": "How many pieces of text the local model handles at the same time (1–4). A higher number makes page translation faster; each extra one uses a little more graphics memory, and too many may compete with live caption speech recognition for graphics memory. While live captions are on, one is kept free for them. Changing this while the model is loaded reloads it (a few seconds).",
+      "plamo.parallelOpt": "{n}",
+      "plamo.parallelActual": "The loaded model is actually handling {n} at a time: this is lowered automatically when graphics memory runs short or the llama-server version doesn't support it. Press Reload to try again.",
       "plamo.stateTitle": "Current state",
       "plamo.stateDesc": "While counting down you can press \"Free now\"; if it failed to load or stopped unexpectedly (after 3 automatic retries) you can press \"Reload\".",
       "plamo.loaded": "Loaded",
@@ -3084,10 +3103,12 @@
       "field.live.releaseAfterSec": "Seconds before freeing speech recognition memory",
       "field.live.plamoGlossary": "Local model glossary",
       "field.plamo.size": "Local model size",
+      "field.plamo.parallel": "Local model segments at once",
       "detail.live.engine": "Must be one of the available options",
       "detail.live.releaseAfterSec": "Must be a whole number from 0 to 600",
       "detail.live.plamoGlossary": "Up to 200 lines",
       "detail.plamo.size": "Must be 2B or 8B",
+      "detail.plamo.parallel": "Must be a whole number from 1 to 4",
       "detail.live.plamoGlossary[*]": "Each line needs an original and a translation",
       "detail.live.plamoGlossary[*].source": "The original must be 1 to 40 characters, without \"<|\"",
       "detail.live.plamoGlossary[*].target": "The translation must be 1 to 40 characters, without \"<|\"",
@@ -3763,6 +3784,10 @@
       "plamo.size8b": "8B（上級：遅め、約 5.4 GB）",
       "plamo.sizeMissing": "{size}（モデルファイルが見つかりません）",
       "plamo.sizeOverride": "設定ファイル（config.json）で手動指定したモデルファイルを使っているため、ここのサイズ選択は反映されません。この選択を使うには、設定ファイルのパスを空にしてください。",
+      "plamo.parallelTitle": "同時に翻訳する数",
+      "plamo.parallelDesc": "ローカルモデルが同時に処理するテキストの数（1–4）。大きいほどページ翻訳が速くなりますが、1 つ増えるごとにグラフィックメモリを少し多く使い、多すぎるとライブ字幕の音声認識とグラフィックメモリを取り合うことがあります。ライブ字幕の使用中は 1 つをライブ字幕用に空けておきます。読み込み済みのときに変更すると、モデルを読み込み直します（数秒）。",
+      "plamo.parallelOpt": "{n}",
+      "plamo.parallelActual": "読み込み済みのモデルは実際には同時に {n} 件処理しています。グラフィックメモリが足りないときや llama-server のバージョンが対応していないときは自動的に減らします。「再読み込み」でもう一度試せます。",
       "plamo.stateTitle": "現在の状態",
       "plamo.stateDesc": "解放のカウントダウン中は「今すぐ解放」を押せます。読み込みに失敗したり予期せず終了したりしたとき（自動で 3 回再試行したあと）は「再読み込み」を押せます。",
       "plamo.loaded": "読み込み済み",
@@ -3810,10 +3835,12 @@
       "field.live.releaseAfterSec": "音声認識のグラフィックメモリを解放するまでの秒数",
       "field.live.plamoGlossary": "ローカルモデルの用語集",
       "field.plamo.size": "ローカルモデルのサイズ",
+      "field.plamo.parallel": "ローカルモデルが同時に翻訳する数",
       "detail.live.engine": "使用できる選択肢を指定してください",
       "detail.live.releaseAfterSec": "0～600 の整数を指定してください",
       "detail.live.plamoGlossary": "最大 200 行です",
       "detail.plamo.size": "2B か 8B を選んでください",
+      "detail.plamo.parallel": "1～4 の整数を指定してください",
       "detail.live.plamoGlossary[*]": "各行に原文と訳語が必要です",
       "detail.live.plamoGlossary[*].source": "原文は 1～40 文字で、「<|」は使えません",
       "detail.live.plamoGlossary[*].target": "訳語は 1～40 文字で、「<|」は使えません",
@@ -4945,6 +4972,13 @@
     onChange: function (v) { save('m-plamo', { plamo: { size: v } }); }
   });
   $('slot-m-plamo-size').appendChild(ddPlamoSize.el);
+  // 本機 PLaMo 同時翻幾段（plamo.parallel；範圍＝config.js 的 PLAMO_PARALLEL_MIN 到 PLAMO_PARALLEL_MAX）：在模型大小那一列下面，一起重畫
+  var PLAMO_PARALLEL = [1, 2, 3, 4];
+  var ddPlamoParallel = createDropdown({
+    labelId: 'lbl-m-plamo-parallel',
+    onChange: function (v) { save('m-plamo', { plamo: { parallel: v } }); }
+  });
+  $('slot-m-plamo-parallel').appendChild(ddPlamoParallel.el);
   // 本機 PLaMo 3（plans/imt-lite-plamo-all.md）：meta.plamoTasks 列出的用途（網頁、反白、輸入框、影片字幕）可以把 models.<用途> 設成 'plamo'；
   // 直播字幕的引擎另放在 live.engine（models.live 仍是 Claude 的模型）：「模型」分頁的直播下拉選 PLaMo＝live.engine 'plamo'，
   // 選 Claude 模型＝models.live＋live.engine 'claude'（舊伺服器沒有 live.engine 就不列 PLaMo）。寫作、圖片永遠只有 Claude。
@@ -4999,6 +5033,7 @@
     $('m-google-note').hidden = modelValue('webpage', s) !== 'google';
     renderGoogleKey();
     renderPlamoSize();
+    renderPlamoParallel();
   }
   // Google 官方金鑰：設定有 google 區塊才顯示；狀態只看 apiKeySet（伺服器不回金鑰）
   function renderGoogleKey() {
@@ -5044,7 +5079,22 @@
     ddPlamoSize.setDisabled(override);
     $('m-plamo-size-override').hidden = !override;
   }
-  // 思考開關：該功能選了 PLaMo 時灰掉並顯示說明（伺服器也忽略）
+  // 設定沒有 plamo.parallel（舊伺服器）→ 整列藏起來。伺服器回報實際段數比啟動時要的少（/api/status 的 plamo.slotsReduced）→ 加一行說明
+  //（不在這裡拿現在的設定去比：剛改設定、狀態還是重新載入前的那一瞬間會誤報）
+  function renderPlamoParallel() {
+    var s = state.settings || {};
+    var P = s.plamo && typeof s.plamo === 'object' ? s.plamo : null;
+    var has = !!P && typeof P.parallel === 'number';
+    $('row-m-plamo-parallel').hidden = !has;
+    if (!has) return;
+    ddPlamoParallel.setOptions(PLAMO_PARALLEL.map(function (n) { return { value: n, label: t(tk('plamo.parallelOpt'), { n: n }) }; }));
+    ddPlamoParallel.setValue(P.parallel);
+    var st = state.plamoStatus;
+    var actual = !!st && st.state === 'loaded' && typeof st.slots === 'number' && st.slotsReduced === true;
+    var note = $('m-plamo-parallel-actual');
+    note.hidden = !actual;
+    note.textContent = actual ? t(tk('plamo.parallelActual'), { n: st.slots }) : '';
+  }  // 思考開關：該功能選了 PLaMo 時灰掉並顯示說明（伺服器也忽略）
   function markThinkingNA(swId, noteId, isPlamo) {
     $(swId).disabled = !!isPlamo;
     $(noteId).hidden = !isPlamo;
@@ -5725,7 +5775,7 @@
     if (!show) return;
     $('m-plamo-state').textContent = plamoStateText(p) + (state.plamoStale ? t('iso.sep') + t(tk('plamo.unreachable')) : '');
     $('m-plamo-release').disabled = state.plamoReleaseBusy === true || !plamoCanRelease(p); // 釋放請求進行中一律灰
-    $('m-plamo-reload').hidden = p.state !== 'error';
+    $('m-plamo-reload').hidden = !(p.state === 'error' || (p.state === 'loaded' && p.slotsReduced === true)); // 出錯，或實際段數比要的少（按了照設定的段數再載入一次）
     $('m-plamo-missing').hidden = plamoFound() !== false;
     // 模型分頁可見時輪詢：倒數或載入中 5 秒；已載入或出錯且有功能選 PLaMo 15 秒；未載入 30 秒（新放進去的模型檔看得到）；分頁不可見就停（重新可見時見下方的 visibilitychange）
     if (state.page !== 'models' || document.hidden) return;

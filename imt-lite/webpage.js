@@ -23,7 +23,7 @@ const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
 const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal } = require('./plamo-translate');
 const { GOOGLE_MODEL } = require('./config');
-const { toHtml, fromHtml } = require('./google-html');
+const { toHtml, fromHtml, looksSimplified } = require('./google-html');
 
 const TASK = 'webpage';
 const PROMPT_VERSION = 'webpage-v3';
@@ -1108,6 +1108,8 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
     let fallback = 0;
     let markFail = 0;
     let inlineFail = 0;
+    let hant = 0;
+    let hantFail = 0;
     let misses = 0;
     try {
       const translations = new Map();
@@ -1149,13 +1151,32 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
           g.list.map((u) => (g.html ? toHtml(entries.get(u).text) : entries.get(u).text)),
           { targetLang: req.targetLang, signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000, format: g.html ? 'html' : 'text', apiKey: g.html ? apiKey : '' },
         )));
+        // 目標 zh-TW：Google 偶爾整句回簡體 → 含簡體字的段再送一次（sl=zh-CN、tl=zh-TW，格式和原請求相同，
+        // html 的標籤原樣保留）。轉換失敗就保留原譯文，不讓整個請求失敗（plans/imt-lite-google-html.md「後續：簡體轉繁體」）
+        const toHant = async (g, out) => {
+          if (req.targetLang !== 'zh-TW' || !Array.isArray(out) || ctl.signal.aborted) return;
+          const idx = [];
+          out.forEach((v, i) => { if (looksSimplified(v)) idx.push(i); });
+          if (!idx.length) return;
+          try {
+            const got = await deps.google.translateBatch(idx.map((i) => out[i]), {
+              targetLang: 'zh-TW', sourceLang: 'zh-CN', signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000,
+              format: g.html ? 'html' : 'text', apiKey: g.html ? apiKey : '',
+            });
+            idx.forEach((i, k) => { if (typeof got[k] === 'string' && got[k].trim() !== '') out[i] = got[k]; });
+            hant += idx.length;
+          } catch (e) {
+            hantFail += idx.length;
+            log.warn(`[imt-lite] ${ts()} 警告：Google 簡體轉繁體失敗，保留原譯文（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+          }
+        };
         // 已翻好的塊照樣寫快取（腳本重送時不必再送 Google），再讓整個請求失敗
         let firstErr = null;
         for (let k = 0; k < groups.length; k++) {
           const r = results[k];
-          if (r.status === 'fulfilled') await accept(groups[k].list, groups[k].html, r.value, false);
+          if (r.status === 'fulfilled') { await toHant(groups[k], r.value); await accept(groups[k].list, groups[k].html, r.value, false); }
           else {
-            if (r.reason && Array.isArray(r.reason.partial)) await accept(groups[k].list, groups[k].html, r.reason.partial, true);
+            if (r.reason && Array.isArray(r.reason.partial)) { await toHant(groups[k], r.reason.partial); await accept(groups[k].list, groups[k].html, r.reason.partial, true); }
             if (!firstErr) firstErr = r.reason;
           }
         }
@@ -1164,7 +1185,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
       finished = true;
       const durationMs = Date.now() - t0;
       const cached = misses === 0;
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''} durationMs=${durationMs} result=ok cached=${cached}`);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${hant ? ` hant=${hant}` : ''}${hantFail ? ` hantFail=${hantFail}` : ''} durationMs=${durationMs} result=ok cached=${cached}`);
       history.add({ task: TASK, model, count, durationMs, cached, retried: false, ok: true });
       return { items: assembleItems(req.items, translations, fallbackTexts), cached, retried: false, durationMs };
     } catch (err) {

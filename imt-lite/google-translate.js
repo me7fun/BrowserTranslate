@@ -143,13 +143,13 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
   }
 
   // 官方端點送一塊（只支援 html）：回譯文陣列或丟 GoogleError
-  async function sendOfficial(texts, targetLang, signal, apiKey) {
+  async function sendOfficial(texts, targetLang, signal, apiKey, sourceLang) {
     let res;
     try {
       res = await fetchFn(OFFICIAL_ENDPOINT, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json; charset=utf-8', 'X-goog-api-key': apiKey },
-        body: JSON.stringify({ q: texts, target: targetLang, format: 'html' }),
+        body: JSON.stringify(sourceLang === 'auto' ? { q: texts, target: targetLang, format: 'html' } : { q: texts, source: sourceLang, target: targetLang, format: 'html' }),
         credentials: 'omit',
         redirect: 'error',
         signal,
@@ -187,10 +187,10 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
   }
 
   // 送一塊：回譯文陣列或丟 GoogleError
-  async function sendChunk(texts, targetLang, signal, format, apiKey) {
-    if (apiKey) return sendOfficial(texts, targetLang, signal, apiKey);
+  async function sendChunk(texts, targetLang, signal, format, apiKey, sourceLang) {
+    if (apiKey) return sendOfficial(texts, targetLang, signal, apiKey, sourceLang);
     const body = texts.map((t) => `q=${encodeURIComponent(t)}`).join('&');
-    const url = `${ENDPOINT}?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}${format === 'html' ? '&format=html' : ''}`;
+    const url = `${ENDPOINT}?client=gtx&sl=${encodeURIComponent(sourceLang)}&tl=${encodeURIComponent(targetLang)}${format === 'html' ? '&format=html' : ''}`;
     let res;
     try {
       res = await fetchFn(url, {
@@ -222,7 +222,7 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
     return out;
   }
 
-  // texts：字串陣列 → 同順序的譯文陣列。opts：{ targetLang, signal, timeoutMs, format?: 'text'|'html', apiKey? }
+  // texts：字串陣列 → 同順序的譯文陣列。opts：{ targetLang, signal, timeoutMs, format?: 'text'|'html', apiKey?, sourceLang?（預設 'auto'） }
   // 有 apiKey 時只接受 format 'html'（官方端點只做 html）
   // 失敗時丟出的錯誤帶 partial：已翻好的塊的譯文（同順序，沒翻到的位置是 undefined），讓呼叫端照樣寫快取
   async function translateBatch(texts, opts) {
@@ -243,10 +243,11 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
     return e;
   }
 
-  async function runBatch(texts, { targetLang, signal, timeoutMs, format = 'text', apiKey = '' }, out) {
+  async function runBatch(texts, { targetLang, signal, timeoutMs, format = 'text', apiKey = '', sourceLang = 'auto' }, out) {
     if (!Array.isArray(texts) || !texts.every((t) => typeof t === 'string')) throw new TypeError('texts 必須是字串陣列');
     if (typeof targetLang !== 'string' || !/^[A-Za-z-]{2,10}$/.test(targetLang)) throw new TypeError('targetLang 格式不正確');
     if (format !== 'text' && format !== 'html') throw new TypeError('format 必須是 text 或 html');
+    if (typeof sourceLang !== 'string' || !/^(auto|[A-Za-z-]{2,10})$/.test(sourceLang)) throw new TypeError('sourceLang 格式不正確');
     if (apiKey && format !== 'html') throw new TypeError('官方端點只支援 html');
     const ep = apiKey ? 'official' : 'free';
     const t0 = now();
@@ -274,7 +275,7 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
         }
         const c0 = now();
         try {
-          const got = await sendChunk(part, targetLang, combined, format, apiKey);
+          const got = await sendChunk(part, targetLang, combined, format, apiKey, sourceLang);
           got.forEach((v, k) => { out[idx[k]] = v; });
           lastErr = null;
           break;

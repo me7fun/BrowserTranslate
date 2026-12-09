@@ -44,6 +44,11 @@ const LIVE_ENGINES = Object.freeze(['claude', 'plamo']);
 const LIVE_ASR_ENGINES = Object.freeze(['whisper', 'haas']);
 // 本機 PLaMo 的模型大小（plamo.size）：只選 live-plamo.js 的固定檔名（PLAMO_MODEL_FILES），不收任意路徑；2b 是預設（8b 較慢、約 5.4 GB 顯存）
 const PLAMO_SIZES = Object.freeze(['2b', '8b']);
+// 本機 PLaMo 同時翻幾段（plamo.parallel）＝llama-server 的格數（-np）。只在 llama-server 啟動時讀一次（live-plamo.js），
+// 模型常駐中改了會重新載入（格數只能在 llama-server 啟動時給）；每多一格多佔一點顯示卡記憶體（plans/imt-lite-speed.md G）
+const PLAMO_PARALLEL_MIN = 1;
+const PLAMO_PARALLEL_MAX = 4;
+const DEFAULT_PLAMO_PARALLEL = 3;
 const MAX_RELEASE_AFTER_SEC = 600;
 // 快速模式的使用者詞彙表：最多這麼多條，原文／譯文各最多這麼多字（去頭尾空白後非空、不含控制字元與 PLaMo 標記 <|）
 const MAX_PLAMO_GLOSSARY = 200;
@@ -173,7 +178,8 @@ function defaultConfig() {
     },
     // 本機 PLaMo（所有選它的功能共用同一個 llama-server）：size＝PLAMO_SIZES 其中之一，決定載入哪個模型檔
     //（live.plamoModelPath 手動覆寫時以覆寫為準）。常駐中改大小 → 先停舊行程再以新模型載入（plamo-host.js）
-    plamo: { size: '2b' },
+    // parallel＝同時翻幾段（PLAMO_PARALLEL_MIN–MAX；模型常駐中改了會重新載入）
+    plamo: { size: '2b', parallel: DEFAULT_PLAMO_PARALLEL },
     // Google Cloud Translation 官方金鑰（選填，plans/imt-lite-google-html.md）：空字串＝用免費端點。
     // 寫入限定：任何回應都只給 apiKeySet（toPublicSettings），PUT 帶 google.apiKey 字串＝設定（空字串＝清除）、沒帶＝不動
     google: { apiKey: '' },
@@ -523,6 +529,7 @@ function validateSettings(input) {
     errors.push({ path: 'plamo', message: '必須是物件' });
   } else {
     checkEnum(errors, 'plamo.size', pl.size, PLAMO_SIZES);
+    checkInt(errors, 'plamo.parallel', pl.parallel, PLAMO_PARALLEL_MIN, PLAMO_PARALLEL_MAX);
   }
 
   const gk = value.google;
@@ -758,6 +765,9 @@ module.exports = {
   LIVE_ENGINES,
   LIVE_ASR_ENGINES,
   PLAMO_SIZES,
+  PLAMO_PARALLEL_MIN,
+  PLAMO_PARALLEL_MAX,
+  DEFAULT_PLAMO_PARALLEL,
   LIVE_LOCAL_PATH_KEYS,
   LIVE_LOCAL_KEYS,
   MAX_RELEASE_AFTER_SEC,
