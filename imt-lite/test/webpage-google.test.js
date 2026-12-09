@@ -7,12 +7,13 @@ const { translateWebpage, paragraphKey } = require('../webpage');
 const { TaskQueue } = require('../queue');
 const { TranslationHistory } = require('../history');
 const { defaultConfig, validateSettings } = require('../config');
+const { toHtml } = require('../google-html');
 
 const M = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
 
-function makeDeps({ google, models = {} } = {}) {
+function makeDeps({ google, models = {}, settingsPatch = {} } = {}) {
   const base = defaultConfig();
-  const settings = Object.freeze({ ...base, token: 't'.repeat(64), models: { ...base.models, webpage: 'google', ...models } });
+  const settings = Object.freeze({ ...base, token: 't'.repeat(64), models: { ...base.models, webpage: 'google', ...models }, ...settingsPatch });
   const store = new Map();
   const sets = [];
   const logs = { info: [], warn: [] };
@@ -63,16 +64,77 @@ test('Google：快取命中不送；全部命中 cached:true；和 Claude 的快
   assert.equal(calls.length, 1);
 });
 
-test('Google：帶標記的段落整段送；標記合格寫快取；不合格（例如依語序重排）→ fallback、不寫快取、log 記 markFail', async () => {
+const H = (n, s) => `<a i=${n}>${s}</a>`;
+
+test('Google：帶標記的段落用 html 送（⟦k⟧ → <a i=k>）；標記合格寫快取；不合格（例如依語序重排）→ fallback、不寫快取、log 記 markFail', async () => {
   const src = `${M(1, 'red car')} ${M(2, 'of my friend')}`;
-  const google = { translateBatch: async (texts) => texts.map((t) => (t === src ? `${M(2, '我朋友')}的${M(1, '紅車')}` : `${M(1, '紅車')}和${M(2, '朋友')}`)) };
+  const seen = [];
+  const google = { translateBatch: async (texts, opts) => { seen.push({ texts, format: opts.format }); return texts.map((t) => (t === toHtml(src) ? `${H(2, '我朋友')}的${H(1, '紅車')}` : `${H(1, '紅車')}和${H(2, '朋友')}`)); } };
   const { deps, sets, logs } = makeDeps({ google });
   const ok = `${M(1, 'red car')} ${M(2, 'and friend')}`;
   const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: src, marks: 2 }, { id: 'b', text: ok, marks: 2 }] }, deps).promise;
+  assert.deepEqual(seen, [{ texts: [toHtml(src), toHtml(ok)], format: 'html' }]);
   assert.deepEqual(out.items[0], { id: 'a', text: src, fallback: true });
   assert.deepEqual(out.items[1], { id: 'b', text: `${M(1, '紅車')}和${M(2, '朋友')}` });
   assert.equal(sets.length, 1, '只寫合格的那段');
   assert.ok(logs.info.some((l) => / fallback=1 markFail=1 /.test(l)));
+});
+
+test('Google：units 段 html 回來重排 → inline:true；不合格（少一對）→ fallback、log 記 inlineFail；html 看不懂 → fallback', async () => {
+  const src = `${M(1, 'Le Mans')} with ${M(2, 'disc brakes')}`;
+  const src2 = `${M(1, 'Tokyo')} and ${M(2, 'Kyoto')}`;
+  const src3 = `${M(1, 'A')} or ${M(2, 'B')}`;
+  const google = { translateBatch: async (texts) => texts.map((t) => (t === toHtml(src) ? `配備${H(2, '碟煞')}的${H(1, '勒芒')}` : t === toHtml(src2) ? `${H(1, '東京')}與京都` : `<b>${H(1, '甲')}</b>${H(2, '乙')}`)) };
+  const { deps, sets, logs } = makeDeps({ google });
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: src, units: 2 }, { id: 'b', text: src2, units: 2 }, { id: 'c', text: src3, units: 2 }] }, deps).promise;
+  assert.deepEqual(out.items, [
+    { id: 'a', text: `配備${M(2, '碟煞')}的${M(1, '勒芒')}`, inline: true },
+    { id: 'b', text: src2, fallback: true },
+    { id: 'c', text: src3, fallback: true },
+  ]);
+  assert.equal(sets.length, 1);
+  assert.ok(logs.info.some((l) => / fallback=2 inlineFail=1 /.test(l)));
+});
+
+test('Google：純文字段落照舊用文字模式（不跳脫、format text）；和 html 段分兩個請求；一個失敗時另一個的結果照樣寫快取、整批失敗', async () => {
+  const src = `${M(1, 'x & y')} <b> ${M(2, 'z')}`;
+  const seen = [];
+  const google = { translateBatch: async (texts, opts) => {
+    seen.push({ texts, format: opts.format, apiKey: opts.apiKey });
+    if (opts.format === 'html') throw Object.assign(new Error('x'), { code: 'GOOGLE_UNAVAILABLE', partial: [] });
+    return texts.map((t) => `譯:${t}`);
+  } };
+  const { deps, sets } = makeDeps({ google });
+  await assert.rejects(translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'A & B\nC' }, { id: 'b', text: src, units: 2 }] }, deps).promise, (e) => e.code === 'GOOGLE_UNAVAILABLE');
+  const text = seen.find((c) => c.format === 'text');
+  const html = seen.find((c) => c.format === 'html');
+  assert.deepEqual(text.texts, ['A & B\nC']);
+  assert.equal(text.apiKey, '');
+  assert.deepEqual(html.texts, ['<a i=1>x &amp; y</a> &lt;b&gt; <a i=2>z</a>']);
+  assert.equal(sets.length, 1, '文字模式那段已翻好、照樣寫快取');
+});
+
+test('Google：partial（html 塊翻到一半）也要拆標籤、驗證才寫快取', async () => {
+  const s1 = `${M(1, 'One')} two ${M(2, 'Five')}`;
+  const s2 = `${M(1, 'Three')} four ${M(2, 'Six')}`;
+  const google = { translateBatch: async () => { throw Object.assign(new Error('x'), { code: 'TIMEOUT', partial: [`${H(1, '一')}二${H(2, '五')}`, undefined] }); } };
+  const { deps, sets } = makeDeps({ google });
+  await assert.rejects(translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: s1, units: 2 }, { id: 'b', text: s2, units: 2 }] }, deps).promise, (e) => e.code === 'TIMEOUT');
+  assert.equal(sets.length, 1);
+  assert.equal(sets[0].v.data.text, `${M(1, '一')}二${M(2, '五')}`);
+});
+
+test('Google：設定了官方金鑰 → 所有段落都用 html 送並帶金鑰（換行用 <br> 保住）；金鑰不進 log', async () => {
+  const seen = [];
+  const google = { translateBatch: async (texts, opts) => { seen.push({ texts, opts }); return texts.map((t) => t.replaceAll('Line', '行')); } };
+  const { deps, logs } = makeDeps({ google, settingsPatch: { google: { apiKey: 'AIzaTESTKEY123' } } });
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Line1\nLine2 & x' }] }, deps).promise;
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].opts.format, 'html');
+  assert.equal(seen[0].opts.apiKey, 'AIzaTESTKEY123');
+  assert.deepEqual(seen[0].texts, ['Line1<br>Line2 &amp; x']);
+  assert.deepEqual(out.items, [{ id: 'a', text: '行1\n行2 & x' }]);
+  assert.ok(!logs.info.concat(logs.warn).join('\n').includes('AIzaTESTKEY123'));
 });
 
 test('Google：譯文空白 → fallback、不寫快取；frag 段落空白也一樣（Google 不懂可以留空）', async () => {

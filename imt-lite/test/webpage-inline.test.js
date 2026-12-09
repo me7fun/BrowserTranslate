@@ -2,7 +2,7 @@
 // 行內元素重排（units；plans/imt-lite-web-inline-reorder.md 階段 1：伺服器＋提示詞）。
 // 段落帶 units＝n：只有行內元素用 ⟦k⟧…⟦/k⟧ 包住，其餘的字在標記外；模型可以照譯文語序調換整對標記的先後。
 // 這裡驗：splitInline／inlineOk、請求驗證、身分與快取鍵、Claude 路徑（提示、補翻、快取、inline:true）、
-// PLaMo／Google／設定關著時不收（fallback＋noInline）、快取編輯、設定欄位。舊腳本不送 units → 行為逐字不變。
+// PLaMo／設定關著時不收（fallback＋noInline；Google 改送 html 後收）、快取編輯、設定欄位。舊腳本不送 units → 行為逐字不變。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -483,24 +483,28 @@ test('PLaMo：整批都帶 units → 完全不啟動翻譯（沒有 begin、沒�
   assert.deepEqual(plain.items, [{ id: 'b', text: '譯:Plain' }]);
 });
 
-test('Google：帶 units 的段落不送 Google、不讀也不寫快取 → fallback:true、回應最上層 noInline:true；同批其他段落照常翻', async () => {
+test('Google（改送 html 後收 units）：帶 units 的段落用 html 送 Google、合格 → inline:true、寫快取、不帶 noInline；純文字段另送文字模式', async () => {
+  const calls = [];
+  const toTag = (t) => t.replace(/⟦(\d+)⟧/g, '<a i=$1>').replace(/⟦\/\d+⟧/g, '</a>');
+  const google = { translateBatch: async (texts, opts) => { calls.push({ texts, format: opts.format }); return texts.map((t) => (opts.format === 'html' ? toTag(OK) : `譯:${t}`)); } };
+  const { deps, sets, logs } = makeDeps({ google, runClaude: async () => { throw new Error('不該呼叫 Claude'); } }, GOOGLE_SETTINGS);
+  const out = await translateWebpage({ items: [{ id: 'b', text: 'Plain' }, { id: 'a', text: SRC, units: 3 }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'b', text: '譯:Plain' }, { id: 'a', text: OK, inline: true }]);
+  assert.ok(!('noInline' in out));
+  assert.deepEqual(calls.map((c) => c.format).sort(), ['html', 'text']);
+  assert.deepEqual(calls.find((c) => c.format === 'html').texts, [toTag(SRC)]);
+  assert.ok(sets.some((s) => s.k === unitsKey(deps, SRC, 3)), '合格的 units 段寫快取（鍵含 units）');
+  assert.ok(!logs.info.some((l) => /不收行內重排/.test(l)));
+});
+
+test('Google＋設定 webpage.inlineReorder 關著：帶 units 的段落仍不送（fallback＋noInline）', async () => {
   const calls = [];
   const google = { translateBatch: async (texts) => { calls.push(texts); return texts.map((t) => `譯:${t}`); } };
-  const { deps, sets, gets, logs } = makeDeps({ google, runClaude: async () => { throw new Error('不該呼叫 Claude'); } }, GOOGLE_SETTINGS);
+  const { deps } = makeDeps({ google }, { ...GOOGLE_SETTINGS, webpage: { inlineReorder: false } });
   const out = await translateWebpage({ items: [{ id: 'b', text: 'Plain' }, { id: 'a', text: SRC, units: 3 }] }, deps).promise;
   assert.deepEqual(out.items, [{ id: 'b', text: '譯:Plain' }, { id: 'a', text: SRC, fallback: true }]);
   assert.equal(out.noInline, true);
   assert.deepEqual(calls, [['Plain']]);
-  assert.equal(gets.length, 1);
-  assert.deepEqual(sets.map((s) => s.k), [paragraphKey({ model: 'google', targetLang: 'zh-TW', text: 'Plain' })]);
-  assert.ok(logs.info.some((l) => /網頁翻譯不收行內重排 task=webpage model=google items=2 units=1$/.test(l)));
-  // 整批都帶 units：不送、不查
-  const all = await translateWebpage({ items: [{ id: 'a', text: SRC, units: 3 }] }, deps).promise;
-  assert.deepEqual(all.items, [{ id: 'a', text: SRC, fallback: true }]);
-  assert.equal(all.noInline, true);
-  assert.equal(calls.length, 1);
-  assert.equal(gets.length, 1);
-  assert.equal(sets.length, 1);
 });
 
 test('設定 webpage.inlineReorder 關著（Claude 路徑）：帶 units 的段落不送模型、不讀寫快取 → fallback＋noInline；舊設定沒有這個鍵 → 照預設收', async () => {
