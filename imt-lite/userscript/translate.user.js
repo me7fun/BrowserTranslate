@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.34
+// @version      0.15.35
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.34';
+const VERSION = '0.15.35';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -11313,11 +11313,22 @@ function startWebpage(diag, loaderHost, live) {
       let why = skipNote(n);
       // 句子裡的按鍵／範例輸出／變數（行內的 <kbd>／<samp>／<var>）：和行內 <code> 同一個待遇——收進句子、標成程式碼
       // （不翻、不寫；行內重排時是原樣單位）。整個略過的話送出去的句子中間少一塊、譯文語序對不上。
-      // 區塊樣式的、其餘略過條件成立的（藏著、可編輯、標了不翻譯）照舊整個略過
+      // 區塊樣式的、其餘略過條件成立的（藏著、可編輯）照舊整個略過。
+      // 標了不翻譯（translate="no"／.notranslate）的行內程式碼（Sphinx 的 <code class="… notranslate">）也一樣收進來；
+      // 一般元素上的不翻譯標記（品牌名那種 <span>）不動、照舊整個略過
       let lit = false;
-      if (why === 'code' && WEB_INLINE_LITERAL.has(tag)) {
+      const codey = inCode || tag === 'CODE' || WEB_INLINE_LITERAL.has(tag);
+      if ((why === 'code' && WEB_INLINE_LITERAL.has(tag)) || (why === 'no-translate' && codey)) {
         const lcs = computed(n);
-        if (!(lcs && isBlockDisplay(lcs.display))) { why = skipNote(n, true); lit = !why; }
+        if (!(lcs && isBlockDisplay(lcs.display))) {
+          if (why === 'code') why = skipNote(n, true);
+          if (why === 'no-translate') {
+            // skipOf 的不翻譯標記排在「藏著」前面：這裡補看藏不藏（藏著的照舊記下來，之後顯示出來要重掃）
+            why = hiddenReason(n);
+            if (why && hiddenSeen.size < WEB_REVEAL_MAX) hiddenSeen.add(n);
+          }
+          lit = !why;
+        }
       }
       if (why || landmark(n, tag, inSec, scope)) continue;
       // 區塊系 display 或 flex／grid 子項：前後用空白隔開（按鈕裡的 block 子元素不黏字，web-fixes2 步驟 6）
