@@ -357,10 +357,11 @@ function requestJson({ port, method, pathname, body, timeoutMs, signal, maxBytes
 
 // opts：getConfig、log、env（額外環境變數，只供測試）、track（server 的 children）、killTree、
 //   serverCommand(cfg, port) → { command, args, checkExists: [檔案…] }（只供測試換成假 llama-server）、
-//   availability(cfg)（只供測試）、limits（只供測試覆寫）
+//   availability(cfg)（只供測試）、limits（只供測試覆寫）、
+//   childMarker()（instance.js 的實例 marker；有給這個選項時命令列多帶 --alias <marker>，回空值＝實例檔沒寫成 → 不啟動）
 function createPlamoManager({
   getConfig, log = defaultLog, env, track, killTree = claude.killTree,
-  serverCommand = defaultServerCommand, availability = plamoAvailability, limits = {},
+  serverCommand = defaultServerCommand, availability = plamoAvailability, limits = {}, childMarker,
 } = {}) {
   const L = { ...DEFAULT_LIMITS, ...limits };
   const events = new EventEmitter();
@@ -465,6 +466,12 @@ function createPlamoManager({
       || (Array.isArray(cmd.checkExists) && cmd.checkExists.some((f) => !isFile(f)))) {
       fail('PLAMO_MISSING');
       return;
+    }
+    if (childMarker) {
+      // 實例 marker：清理殘留時靠它認出這個 llama-server（--alias 只改回應 JSON 的 model 欄位，本模組不讀）
+      const marker = childMarker();
+      if (!marker) { warn('event=plamo-no-instance'); fail('PLAMO_LOAD_FAILED'); return; }
+      cmd = { ...cmd, args: [...(cmd.args || []), '--alias', marker] };
     }
     let child;
     const spawnedAt = Date.now();

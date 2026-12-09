@@ -1,0 +1,538 @@
+﻿// imt-lite 系統匣啟動器的核心（plans/imt-lite-distribution.md 階段 1）。由 imt-tray.ps1 以 Add-Type 編譯載入。
+// Windows PowerShell 5.1 的 Add-Type 用 C# 5：不能用字串內插、?.、=> 成員。
+//
+// - Logic：純函式（狀態判斷、自動重啟上限），test/tray.test.js 直接呼叫。
+// - Supervisor：啟動器是伺服器的父行程。啟動 node server.js（IMT_TRAY_CONTROL=1）、把輸出寫進紀錄檔（有上限、輪替）、
+//   帶通行碼查既有的 /api/status 當健康檢查、經標準輸入送 stop 優雅關閉（逾時才結束這一個 node 行程，不砍樹）、
+//   異常結束時先跑 node instance.js --cleanup 確認殘留清乾淨，才在上限內自動重啟。
+// - 子行程不另外處理：Windows 上 node 的非 detached 子行程（含 venv 的孫行程）在 node 結束時由系統一起結束；
+//   萬一留下，由 instance.js 依實例 marker 清。
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace ImtTray
+{
+    public enum TrayState { Starting, Running, Unresponsive, Stopped, Crashed, External }
+
+    public static class Logic
+    {
+        public const int StartTimeoutMs = 60000;   // 啟動中最多 60 秒，超過還沒健康過 → 無回應
+        public const int MaxFails = 3;             // 健康檢查連續失敗 3 次 → 無回應
+        public const int RestartLimit = 3;         // 自動重啟最多 3 次／10 分鐘
+        public static readonly TimeSpan RestartWindow = TimeSpan.FromMinutes(10);
+
+        // alive：行程活著；userStopped：使用者按了停止（或還沒啟動過）；everHealthy：這次啟動後健康檢查成功過；
+        // external：連接埠被別的（不是本啟動器啟動的）伺服器占用
+        public static TrayState Compute(bool alive, bool userStopped, bool everHealthy, double msSinceStart, int consecutiveFails, bool external)
+        {
+            if (!alive)
+            {
+                if (external) return TrayState.External;
+                return userStopped ? TrayState.Stopped : TrayState.Crashed;
+            }
+            if (!everHealthy) return msSinceStart < StartTimeoutMs ? TrayState.Starting : TrayState.Unresponsive;
+            return consecutiveFails >= MaxFails ? TrayState.Unresponsive : TrayState.Running;
+        }
+
+        public static bool CanAutoRestart(IList<DateTime> history, DateTime now)
+        {
+            int n = 0;
+            foreach (DateTime t in history) if (now - t < RestartWindow) n++;
+            return n < RestartLimit;
+        }
+
+        // 健康檢查失敗的原因分類（狀態列顯示用）
+        public static string ClassifyFailure(Exception e)
+        {
+            WebException we = e as WebException;
+            if (we != null)
+            {
+                if (we.Status == WebExceptionStatus.Timeout) return "逾時";
+                if (we.Status == WebExceptionStatus.ConnectFailure) return "連不上";
+                HttpWebResponse r = we.Response as HttpWebResponse;
+                if (r != null)
+                {
+                    int code = (int)r.StatusCode;
+                    if (code == 401 || code == 403) return "通行碼不合";
+                    return "HTTP " + code;
+                }
+            }
+            return "其他錯誤";
+        }
+    }
+
+    public class Snapshot
+    {
+        public TrayState State;
+        public bool Stopping;
+        public int Port;
+        public string ScriptVersion;
+        public string Plamo;
+        public string Whisper;
+        public string LastFailReason;
+        public DateTime? LastOk;
+        public int? LastExitCode;
+        public DateTime? LastExitAt;
+        public bool ForcedKill;
+        public string Leftover;          // 異常結束後殘留沒清乾淨的說明（有值 → 不自動重啟）
+        public bool RestartLimited;      // 自動重啟次數用完
+        public int ExitSerial;           // 每次異常結束 +1（介面據此只跳一次氣泡通知）
+        public string LogPath;
+        public string[] Tail;
+    }
+
+    public class Supervisor
+    {
+        const int StopWaitMs = 15000;
+        const long LogMaxBytes = 2 * 1024 * 1024;
+        const int TailLines = 200;
+
+        readonly object lk = new object();
+        readonly object logLk = new object();   // 寫紀錄檔另一把鎖：寫檔慢時不卡住 Snap（介面每秒呼叫）
+        readonly ManualResetEvent stopDone = new ManualResetEvent(true);
+        readonly string nodePath;
+        readonly string serverDir;
+        readonly string logPath;
+        readonly Queue<string> tail = new Queue<string>();
+        readonly List<DateTime> restarts = new List<DateTime>();
+        Process proc;
+        bool userStopped = true;
+        bool stopping;
+        bool external;
+        bool everHealthy;
+        DateTime startedAt;
+        int fails;
+        string lastFailReason;
+        DateTime? lastOk;
+        int? lastExitCode;
+        DateTime? lastExitAt;
+        bool forcedKill;
+        string leftover;
+        bool restartLimited;
+        int exitSerial;
+        string plamo;
+        string whisper;
+        int port = 8787;
+        Timer health;
+        int gen;
+
+        public Supervisor(string nodePath, string serverDir, string logPath)
+        {
+            this.nodePath = nodePath;
+            this.serverDir = serverDir;
+            this.logPath = logPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(logPath));
+            health = new Timer(HealthTick, null, Timeout.Infinite, Timeout.Infinite);
+        }
+
+        // ---- 設定（每次用時重讀：第一次啟動時 config.json 由伺服器建立；使用者可能改 port）----
+        Dictionary<string, object> ReadConfig()
+        {
+            try
+            {
+                string json = File.ReadAllText(Path.Combine(serverDir, "config.json"), Encoding.UTF8);
+                return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+            }
+            catch { return null; }
+        }
+
+        int ConfiguredPort()
+        {
+            Dictionary<string, object> c = ReadConfig();
+            object v;
+            if (c != null && c.TryGetValue("port", out v) && v is int && (int)v > 0 && (int)v < 65536) return (int)v;
+            return 8787;
+        }
+
+        string Token()
+        {
+            Dictionary<string, object> c = ReadConfig();
+            object v;
+            if (c != null && c.TryGetValue("token", out v) && v is string) return (string)v;
+            return null;
+        }
+
+        public string ScriptVersion()
+        {
+            try
+            {
+                string p = Path.Combine(serverDir, "userscript", "translate.user.js");
+                using (StreamReader r = new StreamReader(p, Encoding.UTF8))
+                {
+                    for (int i = 0; i < 40; i++)
+                    {
+                        string line = r.ReadLine();
+                        if (line == null) break;
+                        int k = line.IndexOf("@version");
+                        if (k >= 0) return line.Substring(k + 8).Trim();
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        static bool PortInUse(int p)
+        {
+            try
+            {
+                using (TcpClient c = new TcpClient())
+                {
+                    IAsyncResult ar = c.BeginConnect("127.0.0.1", p, null, null);
+                    if (!ar.AsyncWaitHandle.WaitOne(500)) return false;
+                    c.EndConnect(ar);
+                    return true;
+                }
+            }
+            catch { return false; }
+        }
+
+        // ---- 紀錄檔 ----
+        void Log(string line)
+        {
+            lock (lk)
+            {
+                tail.Enqueue(line);
+                while (tail.Count > TailLines) tail.Dequeue();
+            }
+            lock (logLk)
+            {
+                try
+                {
+                    FileInfo fi = new FileInfo(logPath);
+                    if (fi.Exists && fi.Length > LogMaxBytes)
+                    {
+                        string old = logPath + ".1";
+                        if (File.Exists(old)) File.Delete(old);
+                        File.Move(logPath, old);
+                    }
+                    File.AppendAllText(logPath, line + Environment.NewLine, Encoding.UTF8);
+                }
+                catch { }
+            }
+        }
+
+        void TrayLogLocked(string msg) { TrayLog(msg); }   // lock 可重入：拿著 lk 時呼叫也安全
+
+        void TrayLog(string msg)
+        {
+            Log("[tray] " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + msg);
+        }
+
+        // ---- 啟動 ----
+        // 回 false：已在跑、或連接埠被別的伺服器占用（狀態變「已有另一個伺服器」）
+        public bool Start()
+        {
+            lock (lk) { if (proc != null || stopping) return false; }
+            int cfgPort = ConfiguredPort();
+            bool inUse = PortInUse(cfgPort);   // 連線測試最多 0.5 秒：不拿著鎖做
+            lock (lk)
+            {
+                if (proc != null || stopping) return false;
+                port = cfgPort;
+                if (inUse)
+                {
+                    external = true;
+                    userStopped = true;
+                    TrayLog("連接埠 " + port + " 已被占用（不是由圖示啟動的伺服器），不重複啟動");
+                    return false;
+                }
+                external = false;
+                ProcessStartInfo psi = new ProcessStartInfo(nodePath, "server.js");
+                psi.WorkingDirectory = serverDir;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardInput = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                psi.StandardErrorEncoding = Encoding.UTF8;
+                psi.EnvironmentVariables["IMT_TRAY_CONTROL"] = "1";
+                Process p = new Process();
+                p.StartInfo = psi;
+                p.EnableRaisingEvents = true;
+                p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) Log(e.Data); };
+                p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) Log(e.Data); };
+                int myGen = ++gen;
+                p.Exited += delegate(object s, EventArgs e) { OnExited(p, myGen); };
+                try
+                {
+                    p.Start();
+                }
+                catch (Exception e)
+                {
+                    TrayLog("無法啟動 node：" + e.Message);
+                    userStopped = false;
+                    lastExitCode = null;
+                    lastExitAt = DateTime.Now;
+                    exitSerial++;
+                    return false;
+                }
+                proc = p;
+                p.StandardInput.AutoFlush = true;
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                userStopped = false;
+                everHealthy = false;
+                fails = 0;
+                lastFailReason = null;
+                forcedKill = false;
+                leftover = null;
+                plamo = null;
+                whisper = null;
+                startedAt = DateTime.Now;
+                TrayLog("已啟動伺服器 pid=" + p.Id + "（" + serverDir + "）");
+                health.Change(2000, Timeout.Infinite);
+                return true;
+            }
+        }
+
+        void OnExited(Process p, int myGen)
+        {
+            bool crashed;
+            lock (lk)
+            {
+                crashed = FinishExitLocked(p, myGen);
+            }
+            if (crashed) ThreadPool.QueueUserWorkItem(delegate { AutoRestart(); });
+        }
+
+        // 記下結束（OnExited 與 Stop 都會呼叫，先到的算；回 true＝異常結束）。呼叫端要拿著 lk
+        bool FinishExitLocked(Process p, int myGen)
+        {
+            bool crashed;
+            {
+                if (myGen != gen || proc != p) return false;
+                int code = -1;
+                try { code = p.ExitCode; } catch { }
+                lastExitCode = code;
+                lastExitAt = DateTime.Now;
+                proc = null;
+                health.Change(Timeout.Infinite, Timeout.Infinite);
+                crashed = !userStopped && !stopping;
+                TrayLogLocked("伺服器已結束，代碼 " + code + (crashed ? "（異常結束）" : ""));
+                if (crashed) exitSerial++;
+            }
+            return crashed;
+        }
+
+        void AutoRestart()
+        {
+            lock (lk)
+            {
+                if (!Logic.CanAutoRestart(restarts, DateTime.Now))
+                {
+                    restartLimited = true;
+                    TrayLog("10 分鐘內已自動重啟 " + Logic.RestartLimit + " 次，不再自動重啟");
+                    return;
+                }
+            }
+            string err;
+            if (!Cleanup(out err))
+            {
+                lock (lk) { leftover = err; }
+                TrayLog("殘留子行程沒清乾淨，不自動重啟：" + err);
+                return;
+            }
+            lock (lk)
+            {
+                if (proc != null || userStopped) return;   // 清理期間使用者自己按了啟動或停止
+                restarts.Add(DateTime.Now);
+                restartLimited = false;
+            }
+            TrayLog("自動重啟");
+            Start();
+        }
+
+        // node instance.js --cleanup：結束代碼 0＝確認清乾淨
+        bool Cleanup(out string err)
+        {
+            err = null;
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(nodePath, "instance.js --cleanup");
+                psi.WorkingDirectory = serverDir;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                StringBuilder sb = new StringBuilder();
+                using (Process p = new Process())
+                {
+                    p.StartInfo = psi;
+                    p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) lock (sb) { sb.AppendLine(e.Data); } };
+                    p.Start();
+                    p.BeginOutputReadLine();
+                    if (!p.WaitForExit(60000)) { try { p.Kill(); } catch { } err = "清理逾時"; return false; }
+                    p.WaitForExit();   // 讓非同步讀取讀完
+                    if (p.ExitCode == 0) return true;
+                    lock (sb) { err = sb.ToString().Trim(); }
+                    if (err.Length > 300) err = err.Substring(0, 300);
+                    return false;
+                }
+            }
+            catch (Exception e)
+            {
+                err = e.Message;
+                return false;
+            }
+        }
+
+        // ---- 停止（優雅）：stop 指令 → 等 15 秒 → 只結束這一個 node 行程 ----
+        public void Stop()
+        {
+            Process p;
+            int myGen;
+            bool waitOther = false;
+            lock (lk)
+            {
+                userStopped = true;
+                external = false;
+                p = proc;
+                myGen = gen;
+                if (stopping) waitOther = true;
+                else if (p == null) return;
+                else { stopping = true; stopDone.Reset(); }
+            }
+            if (waitOther)
+            {
+                // 另一個停止正在進行（例如按了停止又按結束）：等它做完（含 15 秒後的強制結束），不要直接回去
+                stopDone.WaitOne(StopWaitMs + 10000);
+                return;
+            }
+            try { StopCore(p, myGen); }
+            finally
+            {
+                lock (lk) { stopping = false; }
+                stopDone.Set();
+            }
+        }
+
+        void StopCore(Process p, int myGen)
+        {
+            TrayLog("送出停止指令");
+            try { p.StandardInput.WriteLine("stop"); } catch { }
+            bool exited = false;
+            try { exited = p.WaitForExit(StopWaitMs); } catch { exited = true; }
+            if (!exited)
+            {
+                TrayLog("15 秒內沒有結束，強制結束 node（只結束這一個行程，可能留下子行程）");
+                try { p.Kill(); } catch { }
+                try { exited = p.WaitForExit(5000); } catch { exited = true; }
+                lock (lk) { forcedKill = true; }
+            }
+            // 確定結束了就在這裡記下（Exited 事件可能還沒跑完，不等它，Restart 才能立刻再啟動）
+            if (exited) lock (lk) { FinishExitLocked(p, myGen); }
+        }
+
+        public void Restart()
+        {
+            Stop();
+            lock (lk) { restartLimited = false; leftover = null; }
+            if (!Start()) TrayLog("重新啟動失敗（伺服器還沒結束，或連接埠被占用）");
+        }
+
+        // ---- 健康檢查：帶通行碼查 /api/status（每次逾時 3 秒；啟動中每 2 秒、之後每 10 秒）----
+        void HealthTick(object state)
+        {
+            int myGen;
+            int p;
+            lock (lk)
+            {
+                if (proc == null) return;
+                myGen = gen;
+                p = port;
+            }
+            bool ok = false;
+            string reason = null;
+            string pl = null, wh = null;
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + p + "/api/status");
+                req.Proxy = null;
+                req.Timeout = 3000;
+                req.ReadWriteTimeout = 3000;
+                string token = Token();
+                if (token != null) req.Headers["X-Token"] = token;
+                using (HttpWebResponse res = (HttpWebResponse)req.GetResponse())
+                using (StreamReader r = new StreamReader(res.GetResponseStream(), Encoding.UTF8))
+                {
+                    string body = r.ReadToEnd();
+                    ok = res.StatusCode == HttpStatusCode.OK;
+                    try
+                    {
+                        Dictionary<string, object> d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(body);
+                        pl = StateOf(d, "plamo");
+                        wh = StateOf(d, "whisper");
+                    }
+                    catch { }
+                }
+            }
+            catch (Exception e)
+            {
+                reason = Logic.ClassifyFailure(e);
+            }
+            lock (lk)
+            {
+                if (myGen != gen || proc == null) return;
+                if (ok)
+                {
+                    everHealthy = true;
+                    fails = 0;
+                    lastOk = DateTime.Now;
+                    plamo = pl;
+                    whisper = wh;
+                }
+                else
+                {
+                    fails++;
+                    lastFailReason = reason;
+                }
+                health.Change(everHealthy ? 10000 : 2000, Timeout.Infinite);
+            }
+        }
+
+        static string StateOf(Dictionary<string, object> d, string key)
+        {
+            object v;
+            if (d == null || !d.TryGetValue(key, out v)) return null;
+            Dictionary<string, object> o = v as Dictionary<string, object>;
+            object s;
+            if (o != null && o.TryGetValue("state", out s)) return s as string;
+            return null;
+        }
+
+        public Snapshot Snap()
+        {
+            lock (lk)
+            {
+                Snapshot s = new Snapshot();
+                bool alive = proc != null;
+                s.State = Logic.Compute(alive, userStopped, everHealthy, (DateTime.Now - startedAt).TotalMilliseconds, fails, external);
+                s.Stopping = stopping;
+                s.Port = port;
+                s.Plamo = plamo;
+                s.Whisper = whisper;
+                s.LastFailReason = lastFailReason;
+                s.LastOk = lastOk;
+                s.LastExitCode = lastExitCode;
+                s.LastExitAt = lastExitAt;
+                s.ForcedKill = forcedKill;
+                s.Leftover = leftover;
+                s.RestartLimited = restartLimited;
+                s.ExitSerial = exitSerial;
+                s.LogPath = logPath;
+                s.Tail = tail.ToArray();
+                return s;
+            }
+        }
+    }
+}
