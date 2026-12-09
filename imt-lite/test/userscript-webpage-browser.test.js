@@ -5518,3 +5518,217 @@ test('0.15.2 halt（後續請求失敗停下）：已換的選項、提示字、
   assert.equal(deepPage(env), before, '還原後連 shadow root、選項、提示字都和觸發前完全相同');
   assert.deepEqual(env.by('web-error'), []);
 });
+
+// ---------------------------------------------------------------------------
+// 0.15.3（Codex 審查）：具名 slot——雙語譯文要跟來源元素進同一個 slot；slot 重新指派要補翻、原本的段落要失效重來
+// ---------------------------------------------------------------------------
+
+// <tab-box>：shadow root 裡只有 <slot name="content">（沒有預設 slot）；宿主的子節點靠 slot 屬性決定畫不畫得出來
+function slotPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  const refs = {};
+  dom.refs = refs;
+  const box = h('tab-box', { id: 'box', css: { display: 'block' } },
+    h('p', { id: 'a', slot: 'content' }, 'Visible panel text here'),
+    h('span', { id: 's1', slot: 'content' }, 'Alpha words inline'), h('b', { id: 's2', slot: 'content' }, 'Beta words inline'),
+    h('p', { id: 'b', slot: 'unused' }, 'Hidden until it is assigned'));
+  refs.root = box.attachShadow({ mode: 'open' });
+  refs.slot = h('slot', { name: 'content' });
+  refs.root.appendChild(h('div', {}, refs.slot));
+  dom.body.appendChild(h('main', {}, h('h1', { id: 'title' }, 'Tabbed product details'), box));
+}
+const slotStep = async (env, fn = echo) => { await settle(env); env.ioFire(); await settle(env); await answerAll(env, fn); };
+const slotListeners = (env) => (R(env).root.listeners.slotchange || []).length;
+
+test('0.15.3 Codex#1 具名 slot（雙語）：放進 <slot name> 的段落，譯文元素帶同一個 slot 屬性、進同一個 slot（沒有預設 slot 也畫得出來）；行內片段的譯文也一樣；還原零殘留', async () => {
+  const env = makeEnv({ gmStore: paired(), page: slotPage });
+  const before = deepPage(env);
+  const r = R(env);
+  await trigger(env);
+  await answerAll(env);
+  assert.deepEqual(sentTextsOf(env).slice().sort(), ['Alpha words inlineBeta words inline', 'Tabbed product details', 'Visible panel text here'], '沒放進 slot 的段落不送');
+  // 區塊段落：譯文是宿主子節點裡接在 <p> 後面的 DIV，要和 <p> 進同一個 slot 才畫得出來
+  const tr = nextTr(byId(env, 'a'));
+  assert.ok(tr, '譯文接在放進 slot 的段落後面');
+  assert.equal(tr.textContent, '譯:Visible panel text here');
+  assert.equal(tr.getAttribute('slot'), 'content', '帶上來源元素的 slot 屬性');
+  assert.equal(tr.assignedSlot, r.slot, '和來源元素進同一個 slot（不然沒有預設 slot 就畫不出來）');
+  // 行內片段（兩個都放進 slot 的行內元素）：譯文接在最後一個後面，同樣要進那個 slot
+  const ftr = nextTr(byId(env, 's2'));
+  assert.ok(ftr, '行內片段的譯文接在最後一個元素後面');
+  assert.equal(ftr.textContent, '譯:Alpha words inlineBeta words inline');
+  assert.equal(ftr.assignedSlot, r.slot, '行內片段的譯文也進同一個 slot');
+  assert.deepEqual(r.slot.assignedNodes().map((n) => n.id || n.getAttribute('data-imt-tr')), ['a', '1', 's1', 's2', '1'], 'slot 裡的順序：原文後面接各自的譯文');
+  assert.equal(nextTr(byId(env, 'b')), null, '沒放進 slot 的段落不插譯文');
+  await quiet(env, '具名 slot 插譯文');
+
+  // 就地切到僅譯文再切回雙語：譯文元素拿掉、放回來都對
+  await switchMode(env, 'translation');
+  await answerAll(env, markEcho);   // 行內片段有兩個文字節點：僅譯文要逐節點的譯文，另送一次（既有行為）
+  assert.equal(nextTr(byId(env, 'a')), null);
+  assert.equal(nextTr(byId(env, 's2')), null);
+  assert.deepEqual(textsUnder(byId(env, 'a')), ['譯:Visible panel text here']);
+  assert.equal(r.slot.assignedNodes().length, 3, '僅譯文：slot 裡沒有譯文元素');
+  await switchMode(env, 'dual');
+  assert.equal(nextTr(byId(env, 'a')).assignedSlot, r.slot);
+  assert.equal(nextTr(byId(env, 's2')).assignedSlot, r.slot);
+  assert.deepEqual(textsUnder(byId(env, 'a')), ['Visible panel text here']);
+  assert.equal(sentTextsOf(env).filter((t) => t === 'Visible panel text here').length, 1, '單一文字節點的段落切換不重送');
+
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(deepPage(env), before, '還原後和觸發前完全相同（帶 slot 屬性的譯文元素也拿掉）');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+for (const mode of ['translation', 'dual']) {
+  test(`0.15.3 Codex#2 slot 重新指派（${mode}，屬性觀察）：既有的宿主子節點從 slot="unused" 改成 slot="content" → 變看得到就補翻；原本看得到的改成放不進去 → 譯文拿掉；再放回來 → 對照表重現不重送；改 <slot> 的 name 也一樣`, async () => {
+    const env = makeEnv({ gmStore: paired(), page: slotPage });
+    const r = R(env);
+    const fn = mode === 'translation' ? markEcho : echo;
+    await trigger(env, mode === 'translation' ? TRANSLATION() : SETTINGS());
+    await answerAll(env, fn);
+    const a = byId(env, 'a');
+    const b = byId(env, 'b');
+    // 這一段現在有沒有譯文（僅譯文：字被換掉；雙語：後面接著譯文元素）
+    const shown = (el, text) => (mode === 'translation' ? textsUnder(el).join('') === `譯:${text}` : (textsUnder(el).join('') === text && !!nextTr(el) && nextTr(el).textContent === `譯:${text}`));
+    const plain = (el, text) => textsUnder(el).join('') === text && nextTr(el) === null;
+    assert.ok(shown(a, 'Visible panel text here'), '前提：放進 slot 的段落已翻');
+    assert.ok(plain(b, 'Hidden until it is assigned'), '前提：沒放進 slot 的段落沒動');
+
+    // 1) 既有內容重新指派：沒有子節點或文字變動，只有 slot 屬性變了
+    b.setAttribute('slot', 'content');
+    await slotStep(env, fn);
+    assert.ok(sentTextsOf(env).includes('Hidden until it is assigned'), '變看得到的段落送去翻');
+    assert.ok(shown(b, 'Hidden until it is assigned'), '變看得到的段落補翻');
+    if (mode === 'dual') assert.equal(nextTr(b).assignedSlot, r.slot, '新的譯文元素也進同一個 slot');
+    assert.ok(shown(a, 'Visible panel text here'), '原本的段落不受影響');
+    assert.equal(sentTextsOf(env).filter((t) => t === 'Visible panel text here').length, 1, '原本的段落不重送');
+    assert.ok(webMo(env).targets.find((t) => t.target === env.dom.body).opts.attributeFilter.includes('slot'), '觀察的屬性含 slot');
+    assert.ok(webMo(env).targets.find((t) => t.target === r.root).opts.attributeFilter.includes('name'), '觀察的屬性含 name（<slot name>）');
+
+    // 2) 原本看得到的改成放不進任何 slot：譯文拿掉（原文放回、譯文元素不留在 slot 裡）
+    a.setAttribute('slot', 'unused');
+    await slotStep(env, fn);
+    assert.ok(plain(a, 'Visible panel text here'), '放不進 slot 的段落：譯文拿掉');
+    assert.ok(!r.slot.assignedNodes().some((n) => n.nodeType === 1 && n.textContent === '譯:Visible panel text here'), 'slot 裡不留孤兒譯文');
+
+    // 3) 再放回來：對照表立即重現、不重送
+    const n = env.syncs().length;
+    a.setAttribute('slot', 'content');
+    await slotStep(env, fn);
+    assert.ok(shown(a, 'Visible panel text here'), '放回來：譯文重現');
+    assert.equal(env.syncs().length, n, '放回來不重送（對照表）');
+
+    // 4) 改 <slot> 的 name：整組指派換掉（原本放進去的都出來）
+    r.slot.setAttribute('name', 'other');
+    await slotStep(env, fn);
+    assert.ok(plain(a, 'Visible panel text here') && plain(b, 'Hidden until it is assigned'), '改了 slot 的 name：出來的段落譯文都拿掉');
+    r.slot.setAttribute('name', 'content');
+    await slotStep(env, fn);
+    assert.ok(shown(a, 'Visible panel text here') && shown(b, 'Hidden until it is assigned'), 'name 改回來：重現');
+    assert.equal(env.syncs().length, n, '都不重送');
+    await quiet(env, 'slot 重新指派之後');
+
+    click(env);   // 還原
+    await settle(env);
+    assert.ok(plain(a, 'Visible panel text here') && plain(b, 'Hidden until it is assigned'));
+    assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0);
+    assert.equal(slotListeners(env), 0, '還原後 slotchange 監聽拿掉');
+    assert.deepEqual(env.by('web-error'), []);
+  });
+}
+
+test('0.15.3 Codex#2 slot 重新指派（slotchange 事件）：指派變了但沒有任何屬性通知（程式指派）→ 靠 shadow root 上的 slotchange 補翻；自己插的譯文引起的 slotchange 不會重掃；halt 後監聽解除', async () => {
+  const env = makeEnv({ gmStore: paired(), page: slotPage });
+  const r = R(env);
+  await trigger(env);
+  await answerAll(env);
+  assert.equal(slotListeners(env), 1, '觀察中的 shadow root 聽 slotchange（一個 root 一個）');
+  const b = byId(env, 'b');
+  // 自己插的譯文元素也會讓瀏覽器發 slotchange：指派的網站節點沒變 → 不理
+  r.root.fire('slotchange', { target: r.slot, isTrusted: true });
+  await quiet(env, '自己插譯文引起的 slotchange');
+  // 指派變了、沒有屬性通知（直接改假 DOM 的屬性表，模擬 slot.assign()）
+  b.attrs.slot = 'content';
+  await settle(env);
+  assert.equal(nextTr(b), null, '前提：沒有任何通知時不會自己發現');
+  r.root.fire('slotchange', { target: r.slot, isTrusted: true });
+  await slotStep(env);
+  assert.ok(nextTr(b), 'slotchange 之後補翻');
+  assert.equal(nextTr(b).textContent, '譯:Hidden until it is assigned');
+  assert.equal(nextTr(b).assignedSlot, r.slot);
+  r.root.fire('slotchange', { target: r.slot, isTrusted: true });
+  await quiet(env, '補翻後再來一次 slotchange');
+  // 程式把它移出去：譯文拿掉
+  delete b.attrs.slot;
+  r.root.fire('slotchange', { target: r.slot, isTrusted: true });
+  await slotStep(env);
+  assert.equal(nextTr(b), null, '移出 slot：譯文拿掉');
+  assert.ok(!byId(env, 'box').childNodes.some((c) => c.nodeType === 1 && c.textContent === '譯:Hidden until it is assigned'), '不留孤兒譯文');
+
+  // halt：監聽跟著解除，之後的 slotchange 不處理
+  const page = (h, dom) => {
+    slotPage(h, dom);
+    const main = dom.body.children.find((c) => c.tagName === 'MAIN');
+    for (let i = 0; i < 30; i++) main.appendChild(h('p', {}, `Short paragraph number ${i} here`));
+  };
+  const env2 = makeEnv({ gmStore: paired(), page });
+  await trigger(env2, SETTINGS(), 'key');
+  const [first, second] = env2.live();
+  reply(first, 200, echo(first));
+  await settle(env2);
+  assert.equal(slotListeners(env2), 1);
+  reply(second, 403, { error: { code: 'FORBIDDEN', message: 'x' } });
+  await settle(env2);
+  assert.deepEqual(env2.by('web-stop').map((d) => d.reason), ['auth'], '前提：已停下');
+  assert.equal(slotListeners(env2), 0, 'halt 後 slotchange 監聽解除');
+  const reqs = env2.requests.length;
+  byId(env2, 'b').setAttribute('slot', 'content');
+  R(env2).root.fire('slotchange', { target: R(env2).slot, isTrusted: true });
+  await settle(env2);
+  assert.equal(env2.requests.length, reqs, '停下後不處理');
+  assert.deepEqual(env2.by('web-error'), []);
+});
+
+test('0.15.3 slotchange 監聽的清單不會一直長：聽的 shadow root 到 200 個時，宿主已離開文件的不再聽；宿主放回來再走到時重新掛', async () => {
+  const hosts = [];
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    const main = h('main', { id: 'm' }, h('h1', {}, 'Many small widgets'));
+    for (let i = 0; i < 200; i++) {
+      const x = h('x-item', { css: { display: 'block' } });
+      x.attachShadow({ mode: 'open' }).appendChild(h('slot', {}));
+      hosts.push(x);
+      main.appendChild(x);
+    }
+    dom.body.appendChild(main);
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const count = (x) => (x.shadowRoot.listeners.slotchange || []).length;
+  await trigger(env);
+  await answerAll(env);
+  assert.equal(hosts.filter((x) => count(x) === 1).length, 200, '前提：200 個 root 各聽一個');
+  const main = byId(env, 'm');
+  const gone = hosts.slice(0, 150);
+  for (const x of gone) main.removeChild(x);
+  await settle(env);
+  assert.equal(gone.filter((x) => count(x) === 1).length, 150, '還沒到清的時候：先留著');
+  // 再走到一個新的 root：清掉宿主已離開文件的
+  const fresh = env.dom.document.createElement('x-item');
+  fresh.css.display = 'block';
+  fresh.attachShadow({ mode: 'open' }).appendChild(env.dom.document.createElement('slot'));
+  main.appendChild(fresh);
+  await settle(env);
+  assert.equal(count(fresh), 1, '新的 root 有聽');
+  assert.equal(gone.filter((x) => count(x) !== 0).length, 0, '宿主已離開文件的 root 不再聽');
+  assert.equal(hosts.slice(150).filter((x) => count(x) === 1).length, 50, '還在文件裡的照舊');
+  // 放回來：再走到時重新掛（一個 root 還是只有一個）
+  main.appendChild(gone[0]);
+  await settle(env);
+  assert.equal(count(gone[0]), 1, '放回來的重新掛');
+  click(env);   // 還原
+  await settle(env);
+  assert.equal([fresh, ...hosts].filter((x) => count(x) !== 0).length, 0, '還原後全部解除');
+  assert.deepEqual(env.by('web-error'), []);
+});
