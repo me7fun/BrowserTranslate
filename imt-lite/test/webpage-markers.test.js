@@ -15,7 +15,7 @@ const { defaultConfig } = require('../config');
 const { makeKey } = require('../cache');
 
 const M = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
-const V1 = fs.readFileSync(path.join(__dirname, '..', 'prompts', 'webpage-v1.md'), 'utf8');
+const BASE = fs.readFileSync(path.join(__dirname, '..', 'prompts', 'webpage-v2.md'), 'utf8');
 
 function makeDeps(overrides = {}, settingsPatch = {}) {
   const settings = Object.freeze({ ...defaultConfig(), token: 't'.repeat(64), ...settingsPatch });
@@ -85,14 +85,14 @@ test('驗證：marks（2..60 的整數）與標記相符才收、正規化後保
 
 test('快取鍵：帶標記的段落多一個 markup（標記規則版本），不帶的鍵和加功能之前逐字相同', () => {
   const base = { model: 'claude-haiku-4-5', targetLang: 'zh-TW', text: 'Hello' };
-  assert.equal(paragraphKey(base), makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v1', input: { targetLang: 'zh-TW', text: 'Hello' } }));
+  assert.equal(paragraphKey(base), makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v2', input: { targetLang: 'zh-TW', text: 'Hello' } }));
   const t = `${M(1, 'Hi')} ${M(2, 'there')}`;
   const marked = paragraphKey({ ...base, text: t, marks: 2 });
-  assert.equal(marked, makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v1', input: { targetLang: 'zh-TW', text: t, markup: 'webpage-markers-v2' } }));
+  assert.equal(marked, makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v2', input: { targetLang: 'zh-TW', text: t, markup: 'webpage-markers-v2' } }));
   assert.notEqual(marked, paragraphKey({ ...base, text: t }));
 });
 
-test('Claude 路徑：有帶標記的段落時系統提示接上標記規則；只有不帶標記的批次系統提示和 webpage-v1 逐字相同', async () => {
+test('Claude 路徑：有帶標記的段落時系統提示接上標記規則；只有不帶標記的批次系統提示和 webpage-v2 逐字相同', async () => {
   const prompts = [];
   const runClaude = async (opts) => {
     prompts.push(opts.systemPrompt);
@@ -101,9 +101,9 @@ test('Claude 路徑：有帶標記的段落時系統提示接上標記規則；�
   };
   const { deps } = makeDeps({ runClaude });
   await translateWebpage({ items: [{ id: 'a', text: 'Plain' }] }, deps).promise;
-  assert.equal(prompts[0], V1);
+  assert.equal(prompts[0], BASE);
   const out = await translateWebpage({ items: [{ id: 'a', text: `${M(1, 'Hi')} ${M(2, 'there')}`, marks: 2 }, { id: 'b', text: 'Plain two' }] }, deps).promise;
-  assert.ok(prompts[1].startsWith(V1));
+  assert.ok(prompts[1].startsWith(BASE));
   assert.match(prompts[1], /⟦1⟧…⟦\/1⟧/);
   assert.deepEqual(out.items, [{ id: 'a', text: `${M(1, '嗨')} ${M(2, '你好')}` }, { id: 'b', text: '純文字 two' }]);
 });

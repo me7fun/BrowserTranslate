@@ -22,7 +22,7 @@ const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang 
 const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal } = require('./plamo-translate');
 
 const TASK = 'webpage';
-const PROMPT_VERSION = 'webpage-v1';
+const PROMPT_VERSION = 'webpage-v2';
 const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
 // 行內標記（僅譯文模式原地換字用，plans/imt-lite-web-redesign.md 修訂 2、3）：段落帶 marks＝n 時，text 是
 // ⟦1⟧…⟦/1⟧ ⟦2⟧…⟦/2⟧ … 共 n 對（每個文字節點一對）。這一批有帶標記的段落時，系統提示後面接上標記規則；
@@ -32,6 +32,10 @@ const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
 const MARKUP_VERSION = 'webpage-markers-v2';
 const MARKUP_FILE = path.join(__dirname, 'prompts', `${MARKUP_VERSION}.md`);
 const MAX_MARKS = 60;
+// 位置類別（webpage-v2）：很短的介面文字由腳本附上 kind＝這段字在網頁上的位置，模型才知道「ホーム」是導覽的「首頁」。
+// 只收這四個字樣；帶 kind 的段落在批內身分、快取鍵、送給模型的 items 都多一個 kind（不帶的逐字不變）。
+// PLaMo 不看 kind（譯文不受影響），身分與快取鍵照樣區分
+const ITEM_KINDS = Object.freeze(['nav', 'button', 'label', 'heading']);
 const MARK_TOKEN_RE = /⟦(\/?)(\d{1,3})⟧/g;
 const MARK_CHAR_RE = /[⟦⟧]/;
 const LETTER_RE = /\p{L}/u;
@@ -116,15 +120,17 @@ function marksOk(src, out, n) {
   return b.some((seg, i) => seg !== '' && letters[i]);
 }
 
-// 一段在這一批裡的身分：不帶標記 'P'＋原文、帶標記 'M'＋標記數＋原文（兩種永遠不相撞，去重與共用工作都用它）
-const uidOf = (it) => (it.marks ? `M${it.marks}:${it.text}` : `P${it.text}`);
+// 一段在這一批裡的身分：不帶標記 'P'＋原文、帶標記 'M'＋標記數＋原文（兩種永遠不相撞，去重與共用工作都用它）；
+// 帶 kind 的前面再加 'K'＋類別＋':'（同原文不同類別各算一段；不帶 kind 的身分和以前逐字相同）
+const baseUidOf = (it) => (it.marks ? `M${it.marks}:${it.text}` : `P${it.text}`);
+const uidOf = (it) => (it.kind ? `K${it.kind}:${baseUidOf(it)}` : baseUidOf(it));
 
 const badRequest = (message) => new HttpError(400, 'INVALID_REQUEST', message);
 const tooLarge = (message) => new HttpError(413, 'PAYLOAD_TOO_LARGE', message);
 
-// 驗證請求並正規化。回傳 { items: [{ id, text }], targetLang }；不合法時丟 HttpError。
+// 驗證請求並正規化。回傳 { items: [{ id, text, marks?, kind? }], targetLang }；不合法時丟 HttpError。
 // 多出來的欄位（例如 pageTitle、items[i] 的其他欄位）一律忽略、不往下傳。
-// 錯誤訊息只講欄位名、第幾筆與上限，不帶段落原文，也不帶 id 的值。
+// 錯誤訊息只講欄位名、第幾筆與上限，不帶段落原文，也不帶 id、kind 的值。
 function validateWebpageRequest(body) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw badRequest('請求內容必須是 JSON 物件');
   const { items } = body;
@@ -143,12 +149,16 @@ function validateWebpageRequest(body) {
     if (seen.has(key)) throw badRequest(`items[${i}].id 與前面重複`);
     seen.add(key);
     totalChars += text.length;
-    if (it.marks === undefined) return { id, text };
+    // kind：沒帶就不留這個鍵（正規化結果和以前一樣）
+    const { kind } = it;
+    if (kind !== undefined && !ITEM_KINDS.includes(kind)) throw badRequest(`items[${i}].kind 必須是 ${ITEM_KINDS.join('、')} 其中之一`);
+    const withKind = (o) => (kind === undefined ? o : { ...o, kind });
+    if (it.marks === undefined) return withKind({ id, text });
     const { marks } = it;
     if (!Number.isInteger(marks) || marks < 2 || marks > MAX_MARKS) throw badRequest(`items[${i}].marks 必須是 2 到 ${MAX_MARKS} 的整數`);
     const segs = splitMarked(text, marks, true);
     if (!segs || segs.some((s) => s === '')) throw badRequest(`items[${i}].text 的行內標記與 marks 不符`);
-    return { id, text, marks };
+    return withKind({ id, text, marks });
   });
   if (totalChars > MAX_TOTAL_CHARS) throw tooLarge(`段落總字數超過 ${MAX_TOTAL_CHARS} 字元上限`);
   const targetLang = normalizeTargetLang(body.targetLang);
@@ -163,18 +173,19 @@ const isBlank = (text) => text.trim() === '';
 // 開著才多一個 thinking:true。共用工作的鍵由段落鍵組成，所以開與關的進行中工作也不共用。
 // plamoGlossary：PLaMo（model 'plamo'）才有的詞彙表指紋；Claude 路徑不傳（undefined → 鍵逐字不變）
 // marks：帶標記的段落才有（鍵多一個 markup＝標記規則的版本）；不帶的段落鍵逐字不變
-function paragraphKey({ model, targetLang, text, thinking = false, plamoGlossary, marks }) {
-  const input = { targetLang, text, thinking: thinking === true ? true : undefined, plamoGlossary, markup: marks ? MARKUP_VERSION : undefined };
+// kind：帶位置類別的段落才有（鍵多一個 kind）；不帶的段落鍵逐字不變
+function paragraphKey({ model, targetLang, text, thinking = false, plamoGlossary, marks, kind }) {
+  const input = { targetLang, text, thinking: thinking === true ? true : undefined, plamoGlossary, markup: marks ? MARKUP_VERSION : undefined, kind: kind || undefined };
   return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input });
 }
 
 // 段落是不可信資料：只放在使用者訊息的 <input> 裡，用 safeJson 呈現（每個 < 都跳脫，偽造不出 </input>）。
-// items 的 id 是本模組自己編的（p0、p1…），不是用戶端送來的。
+// items 的 id 是本模組自己編的（p0、p1…），不是用戶端送來的。kind 只會是 ITEM_KINDS 裡的字樣（驗證過），沒帶的段落不出現這個鍵。
 function buildWebpagePrompt({ targetLang, items }) {
   return [
     `請把 <input> 中的網頁段落翻譯成「${LANG_NAMES[targetLang] || targetLang}」（targetLang = ${targetLang}），依照系統指示只輸出 JSON。`,
     '<input>',
-    safeJson({ targetLang, items: items.map((it) => ({ id: String(it.id), text: it.text })) }),
+    safeJson({ targetLang, items: items.map((it) => (it.kind ? { id: String(it.id), text: it.text, kind: it.kind } : { id: String(it.id), text: it.text })) }),
     '</input>',
   ].join('\n');
 }
@@ -268,7 +279,7 @@ async function readCachedText(cache, key, log, entry) {
   return text;
 }
 
-// 批內去重：不是空白的段落依第一次出現的順序，同一段（uidOf）只留一份 → { uids, entries: Map<uid, { text, marks }> }
+// 批內去重：不是空白的段落依第一次出現的順序，同一段（uidOf）只留一份 → { uids, entries: Map<uid, { text, marks, kind }> }
 function dedupeItems(items) {
   const uids = [];
   const entries = new Map();
@@ -276,7 +287,7 @@ function dedupeItems(items) {
     if (isBlank(it.text)) continue;
     const uid = uidOf(it);
     if (entries.has(uid)) continue;
-    entries.set(uid, { text: it.text, marks: it.marks });
+    entries.set(uid, { text: it.text, marks: it.marks, kind: it.kind });
     uids.push(uid);
   }
   return { uids, entries };
@@ -359,7 +370,7 @@ async function runSharedJob(entry, ctx) {
       try {
         // 排隊期間自檢結果可能已改變：啟動 claude 前再確認一次
         if (ensureIsolation) await ensureIsolation();
-        const promptItems = todo.map((u, i) => ({ id: `p${i}`, text: entries.get(u).text }));
+        const promptItems = todo.map((u, i) => ({ id: `p${i}`, text: entries.get(u).text, kind: entries.get(u).kind }));
         const marked = todo.some((u) => entries.get(u).marks);
         const runOpts = {
           ...claudeOptions,
@@ -448,14 +459,14 @@ function translateWebpage(body, deps, opts = {}) {
   const { targetLang } = req;
   const count = req.items.length;
 
-  // 批內去重：不是空白的段落依第一次出現的順序，同一段（同原文、同樣帶或不帶標記）只留一份
+  // 批內去重：不是空白的段落依第一次出現的順序，同一段（同原文、同樣帶或不帶標記、同位置類別）只留一份
   const { uids: texts, entries } = dedupeItems(req.items);
   if (texts.length === 0) {
     const items = req.items.map((it) => ({ id: it.id, text: it.text }));
     return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
 
-  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang, text: entries.get(u).text, thinking, marks: entries.get(u).marks })]));
+  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang, text: entries.get(u).text, thinking, marks: entries.get(u).marks, kind: entries.get(u).kind })]));
   const inflight = getInflightMap(queue);
 
   let cancelled = false;
@@ -577,6 +588,7 @@ function translateWebpage(body, deps, opts = {}) {
 //   行程無法使用、整個請求逾時、取消、排隊滿 → 整個請求失敗（固定代碼）。
 // - 帶行內標記的段落（marks）照樣整段送 PLaMo；PLaMo 不保證保留標記，輸出的標記對不上就和翻不出來一樣退回原文、
 //   標 fallback:true、不寫快取（腳本收到後改成逐個文字節點各自翻譯）。
+// - 位置類別（kind）：PLaMo 不看（只送原文），但批內身分與快取鍵照樣帶著（和 Claude 路徑同一套）。
 // 回傳形狀與 Claude 路徑相同：{ items, cached, retried, durationMs }；紀錄記一筆（model 'plamo'）。
 function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
   const { cache, history } = deps;
@@ -588,7 +600,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
     const items = req.items.map((it) => ({ id: it.id, text: it.text }));
     return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
-  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang: req.targetLang, text: entries.get(u).text, plamoGlossary: fp, marks: entries.get(u).marks })]));
+  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang: req.targetLang, text: entries.get(u).text, plamoGlossary: fp, marks: entries.get(u).marks, kind: entries.get(u).kind })]));
   let session = null;
   let cancelled = false;
   let finished = false;
@@ -682,6 +694,7 @@ module.exports = {
   MAX_ID_LENGTH,
   MAX_MARKS,
   MARKUP_VERSION,
+  ITEM_KINDS,
   PUBLIC_ERRORS,
   validateWebpageRequest,
   splitMarked,

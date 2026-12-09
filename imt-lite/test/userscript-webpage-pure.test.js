@@ -991,3 +991,71 @@ test('planWebBatches：n（一段實際送幾筆，逐節點退路用）算進�
   const q = us.planWebBatches([{ id: 'x', chars: 5 }, { id: 'y', chars: 5 }], { maxItems: 2 });
   assert.deepEqual(q.batches.map((b) => b.ids), [['x', 'y']], '沒給 n 照舊一段算一筆');
 });
+
+// ---------------------------------------------------------------------------
+// 短字串的位置類別（webKindOf）：chain[0]＝包住這段字的最內層元素，之後是祖先
+// ---------------------------------------------------------------------------
+
+const el = (tag, extra = {}) => ({ tag, role: null, cls: null, label: null, link: false, ...extra });
+
+test('webKindOf：四種類別各自的判斷（標籤、role、麵包屑的 class／aria-label、連結）', () => {
+  assert.equal(us.WEB_KIND_MAX_CHARS, 30);
+  assert.equal(us.WEB_KIND_LEVELS, 12);
+  const kind = (text, ...chain) => us.webKindOf({ text, chain });
+  // nav：nav／role=navigation／header／footer 裡、麵包屑容器裡、或整段就是連結
+  assert.equal(kind('ホーム', el('LI'), el('UL'), el('NAV')), 'nav');
+  assert.equal(kind('ホーム', el('DIV'), el('DIV', { role: 'navigation' })), 'nav');
+  assert.equal(kind('会社概要', el('P'), el('FOOTER')), 'nav');
+  assert.equal(kind('ログイン', el('SPAN'), el('HEADER')), 'nav');
+  assert.equal(kind('ホーム', el('LI'), el('OL', { cls: 'c-Breadcrumbs__list' })), 'nav', 'class 含 breadcrumb（不分大小寫）');
+  assert.equal(kind('ホーム', el('LI'), el('DIV', { label: 'Breadcrumb' })), 'nav', 'aria-label 含 breadcrumb（不分大小寫）');
+  assert.equal(kind('ホーム', el('A', { link: true }), el('LI'), el('UL'), el('DIV')), 'nav', '整段就是連結');
+  assert.equal(kind('ホーム', el('A'), el('LI')), undefined, '沒有 href 的 <a> 不算連結');
+  // button：button／role=button／summary
+  assert.equal(kind('カートに入れる', el('SPAN'), el('BUTTON'), el('FORM')), 'button');
+  assert.equal(kind('追加', el('DIV', { role: 'Button' })), 'button');
+  assert.equal(kind('詳細', el('SUMMARY'), el('DETAILS')), 'button');
+  // label：label／legend／th／dt／caption／option
+  for (const tag of ['LABEL', 'LEGEND', 'TH', 'DT', 'CAPTION', 'OPTION']) assert.equal(kind('数量', el(tag), el('DIV')), 'label', tag);
+  // heading：h1–h6／role=heading
+  for (const tag of ['H1', 'H2', 'H3', 'H4', 'H5', 'H6']) assert.equal(kind('商品説明', el(tag), el('SECTION')), 'heading', tag);
+  assert.equal(kind('商品説明', el('DIV', { role: 'heading' })), 'heading');
+  // 標籤大小寫不拘
+  assert.equal(kind('数量', el('label')), 'label');
+});
+
+test('webKindOf：優先順序 button > label > heading > nav（看整條鏈，不是最近的那一層）', () => {
+  const kind = (...chain) => us.webKindOf({ text: 'メニュー', chain });
+  assert.equal(kind(el('SPAN'), el('BUTTON'), el('NAV')), 'button', '導覽列裡的按鈕');
+  assert.equal(kind(el('BUTTON'), el('LABEL')), 'button');
+  assert.equal(kind(el('LABEL'), el('DIV', { role: 'button' })), 'button', '外層才是按鈕也算按鈕');
+  assert.equal(kind(el('BUTTON'), el('H2')), 'button');
+  assert.equal(kind(el('A', { link: true }), el('TH'), el('TR')), 'label', '表頭裡的連結');
+  assert.equal(kind(el('H3'), el('LEGEND')), 'label');
+  assert.equal(kind(el('A', { link: true }), el('H2'), el('HEADER')), 'heading', '標題連結');
+  assert.equal(kind(el('H2'), el('NAV')), 'heading');
+  assert.equal(kind(el('LI'), el('UL', { cls: 'breadcrumb' }), el('NAV')), 'nav');
+});
+
+test('webKindOf：一般內文、太長的文字、空白、超過層數上限、輸入不對 → undefined（不帶 kind）', () => {
+  assert.equal(us.webKindOf({ text: '本文です', chain: [el('P'), el('ARTICLE'), el('MAIN')] }), undefined, '內文');
+  assert.equal(us.webKindOf({ text: '本文です', chain: [] }), undefined);
+  // 30 個字以內才帶（壓過空白後、依字元數算）
+  const nav = [el('LI'), el('NAV')];
+  assert.equal(us.webKindOf({ text: 'あ'.repeat(30), chain: nav }), 'nav');
+  assert.equal(us.webKindOf({ text: 'あ'.repeat(31), chain: nav }), undefined, '31 個字');
+  assert.equal(us.webKindOf({ text: `  ${'a'.repeat(15)}  \n\t ${'b'.repeat(14)}  `, chain: nav }), 'nav', '連續空白壓成一個再算');
+  assert.equal(us.webKindOf({ text: '😀'.repeat(30), chain: nav }), 'nav', '代理對算一個字');
+  assert.equal(us.webKindOf({ text: 'This sentence is clearly longer than thirty characters.', chain: [el('BUTTON')] }), undefined, '長文字就算在按鈕裡也不帶');
+  assert.equal(us.webKindShort('ホーム'), true);
+  assert.equal(us.webKindShort('   '), false);
+  assert.equal(us.webKindShort(undefined), false);
+  assert.equal(us.webKindOf({ text: '', chain: [el('BUTTON')] }), undefined);
+  // 只看前 12 層
+  const deep = (n) => [...Array.from({ length: n }, () => el('DIV')), el('NAV')];
+  assert.equal(us.webKindOf({ text: 'ホーム', chain: deep(11) }), 'nav', '第 12 層');
+  assert.equal(us.webKindOf({ text: 'ホーム', chain: deep(12) }), undefined, '第 13 層不看');
+  for (const bad of [undefined, null, 'x', 5, [], {}, { text: 'ホーム' }, { text: 'ホーム', chain: 'NAV' }, { text: 'ホーム', chain: [null, 'NAV', 5] }]) {
+    assert.equal(us.webKindOf(bad), undefined, JSON.stringify(bad));
+  }
+});

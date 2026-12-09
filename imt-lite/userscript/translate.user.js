@@ -2897,6 +2897,49 @@ function webMarkJoin(tmpl, segs) {
   return out.join('');
 }
 
+// ---- 短字串的位置類別（伺服器 webpage.js 的 ITEM_KINDS、提示詞 webpage-v2）----
+// 很短的介面文字（麵包屑的「ホーム」、表單的「数量」）單獨送去翻沒有上下文，容易翻錯；送出時附上這段字在網頁上的位置
+// kind＝nav｜button｜label｜heading，其餘（一般內文、較長的段落）不帶。只送類別字樣：標籤、role、class、aria-label
+// 只在瀏覽器裡用來判斷，不送出。
+const WEB_KIND_MAX_CHARS = 30;   // 壓過空白後超過這個字數的段落不帶 kind
+const WEB_KIND_LEVELS = 12;      // 從帶字的元素往上最多看幾層
+const WEB_KIND_BUTTON_TAGS = new Set(['BUTTON', 'SUMMARY']);
+const WEB_KIND_LABEL_TAGS = new Set(['LABEL', 'LEGEND', 'TH', 'DT', 'CAPTION', 'OPTION']);
+const WEB_KIND_HEADING_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
+const WEB_KIND_NAV_TAGS = new Set(['NAV', 'HEADER', 'FOOTER']);
+const WEB_KIND_BREADCRUMB_RE = /breadcrumb/i;
+
+// 夠短才帶 kind（壓過空白後 1～WEB_KIND_MAX_CHARS 個字；帶標記的段落量不含標記的文字）
+function webKindShort(text) {
+  const s = normalizeWebText(text);
+  return s !== '' && Array.from(s).length <= WEB_KIND_MAX_CHARS;
+}
+
+// info：{ text, chain }。chain[0]＝包住這段所有字的最內層元素，之後依序是它的祖先（到 body 之前；只看前 WEB_KIND_LEVELS 層），
+// 每一層 { tag, role, cls（class 屬性）, label（aria-label）, link（是 a[href]）}。
+// 整條鏈上有按鈕 → 'button'；否則有標籤類 → 'label'；否則有標題 → 'heading'；否則在導覽區、麵包屑或連結裡 → 'nav'；
+// 都沒有、或文字太長 → undefined
+function webKindOf(info) {
+  const o = isObj(info) ? info : {};
+  if (!webKindShort(o.text)) return undefined;
+  let label = false;
+  let heading = false;
+  let nav = false;
+  for (const e of (Array.isArray(o.chain) ? o.chain : []).slice(0, WEB_KIND_LEVELS)) {
+    if (!isObj(e)) continue;
+    const tag = String(e.tag || '').toUpperCase();
+    const role = String(e.role || '').trim().toLowerCase();
+    if (WEB_KIND_BUTTON_TAGS.has(tag) || role === 'button') return 'button';
+    if (WEB_KIND_LABEL_TAGS.has(tag)) label = true;
+    else if (WEB_KIND_HEADING_TAGS.has(tag) || role === 'heading') heading = true;
+    else if (WEB_KIND_NAV_TAGS.has(tag) || role === 'navigation' || e.link === true
+      || WEB_KIND_BREADCRUMB_RE.test(String(e.cls || '')) || WEB_KIND_BREADCRUMB_RE.test(String(e.label || ''))) nav = true;
+  }
+  if (label) return 'label';
+  if (heading) return 'heading';
+  return nav ? 'nav' : undefined;
+}
+
 // 完全透明：transparent、斜線後 alpha 是 0／0%、rgba／hsla 第四個值是 0（沒有 alpha 的不算）
 function isTransparentColor(c) {
   const s = String(c || '').trim().toLowerCase();
@@ -4552,6 +4595,10 @@ const pure = {
   webMarkEncode,
   webMarkDecode,
   webMarkJoin,
+  WEB_KIND_MAX_CHARS,
+  WEB_KIND_LEVELS,
+  webKindShort,
+  webKindOf,
   webTightEdge,
   isTransparentColor,
   WEB_TR_MIN_CONTRAST,
@@ -9707,8 +9754,11 @@ function startWebpage(diag, loaderHost, live) {
     return '';
   }
 
-  // 對照表的鍵：帶標記的送法（marks）和純文字分開
-  function memoKey(text, marks) { return marks ? `${view().targetLang}\u0000M\u0000${text}` : `${view().targetLang}\u0000${text}`; }
+  // 對照表的鍵：帶標記的送法（marks）和純文字分開；帶位置類別（kind）的也各自分開（導覽的「ホーム」和內文的「ホーム」譯文可能不同）
+  function memoKey(text, marks, kind) {
+    const head = kind ? `${view().targetLang}\u0000K${kind}` : view().targetLang;
+    return marks ? `${head}\u0000M\u0000${text}` : `${head}\u0000${text}`;
+  }
 
   // 僅譯文模式＝原地換字
   function inPlace() { return view().displayMode === 'translation'; }
@@ -9774,15 +9824,32 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   // ---- 送什麼、對照表 ----
+  // 這一段的位置類別（webKindOf）：整段夠短才看。從包住這段所有文字節點的最內層元素（<li><a>首頁</a></li> → a）往上到 body 之前，
+  // 每層只讀標籤、role、class、aria-label、是不是 a[href]；這些只在這裡判斷，送出的只有類別字樣
+  function kindOf(P) {
+    if (!webKindShort(P.text)) return undefined;
+    let top = P.tn.length ? P.tn[0].node.parentNode : P.el;
+    for (let i = 1; i < P.tn.length && top; i++) while (top && !isWithin(P.tn[i].node, top, P.el)) top = top.parentNode;
+    const chain = [];
+    for (let n = top || P.el; n && n.nodeType === 1 && n !== doc.body && chain.length < WEB_KIND_LEVELS; n = n.parentNode) {
+      const tag = tagOf(n);
+      chain.push({ tag, role: attrOfEl(n, 'role'), cls: attrOfEl(n, 'class'), label: attrOfEl(n, 'aria-label'), link: tag === 'A' && attrOfEl(n, 'href') !== null });
+    }
+    return webKindOf({ text: P.text, chain });
+  }
+
   // 這一段這次要送的內容 { kind, items, esc?, idx? }：
   // - 'plain'：雙語、或只有一個文字節點 → 整段純文字（和以前一樣）
   // - 'marked'：僅譯文且有多個文字節點 → 每個節點一對標記、帶 marks
   // - 'nodes'：標記不合格過（P.split）或跳脫不了 → 逐節點各自送（程式碼、沒有字母、已是目標語言的節點不送，原樣留著）
+  // 段落有位置類別（kindOf）時每一筆 item 都帶 kind（item 的 kind 是位置類別，和這裡回傳的送法 kind 無關）
   function formOf(P) {
-    if (!inPlace() || P.tn.length <= 1) return { kind: 'plain', items: [{ id: P.id, text: P.text }] };
+    const pk = kindOf(P);
+    const item = (it) => { if (pk) it.kind = pk; return it; };
+    if (!inPlace() || P.tn.length <= 1) return { kind: 'plain', items: [item({ id: P.id, text: P.text })] };
     if (!P.split) {
       const enc = webMarkEncode(P.tmpl, P.tn.map((t) => t.text));
-      if (enc && enc.text.length <= WEB_ITEM_MAX_CHARS) return { kind: 'marked', esc: enc.esc, items: [{ id: P.id, text: enc.text, marks: enc.marks }] };
+      if (enc && enc.text.length <= WEB_ITEM_MAX_CHARS) return { kind: 'marked', esc: enc.esc, items: [item({ id: P.id, text: enc.text, marks: enc.marks })] };
     }
     const lang = langOf(P.el);
     const idx = [];
@@ -9790,7 +9857,7 @@ function startWebpage(diag, loaderHost, live) {
     P.tn.forEach((t, i) => {
       if (t.code || webTextSkipReason(t.text, { minChars: 1, targetLang: view().targetLang, langHint: lang })) return;
       idx.push(i);
-      items.push({ id: `${P.id}.${i}`, text: t.text });
+      items.push(item({ id: `${P.id}.${i}`, text: t.text }));
     });
     return { kind: 'nodes', idx, items };
   }
@@ -9800,14 +9867,14 @@ function startWebpage(diag, loaderHost, live) {
     if (f.kind === 'nodes') {
       const out = [];
       for (const it of f.items) {
-        const k = memoKey(it.text);
+        const k = memoKey(it.text, 0, it.kind);
         if (!memo.has(k)) return null;
         out.push(memo.get(k));
       }
       return out;
     }
     const it = f.items[0];
-    const k = memoKey(it.text, it.marks);
+    const k = memoKey(it.text, it.marks, it.kind);
     return memo.has(k) ? memo.get(k) : null;
   }
 
@@ -10210,7 +10277,11 @@ function startWebpage(diag, loaderHost, live) {
       const f = formOf(P);
       if (!f.items.length) { applyTranslation(P, resultOf(P, f, [])); continue; }   // 逐節點卻沒有要送的節點：原樣即完成
       sent.push({ P, f, at: items.length, ver: P.ver, mode: view().displayMode, text: P.text, nodes: P.tn.map((t) => t.node), segs: P.tn.map((t) => t.text) });
-      for (const it of f.items) items.push(it.marks ? { id: it.id, text: it.text, marks: it.marks } : { id: it.id, text: it.text });
+      for (const it of f.items) {
+        const o = it.marks ? { id: it.id, text: it.text, marks: it.marks } : { id: it.id, text: it.text };
+        if (it.kind) o.kind = it.kind;   // 位置類別：只有這個字樣（nav｜button｜label｜heading）
+        items.push(o);
+      }
       live.push(P);
     }
     if (!items.length) return;
@@ -10223,7 +10294,7 @@ function startWebpage(diag, loaderHost, live) {
     }
     inflight.add(rec);
     budget.add(chars);
-    // 只送段落與目標語言：不送網頁標題、網址
+    // 只送段落（文字、標記數、位置類別）與目標語言：不送網頁標題、網址、class 或屬性的內容
     rec.handle = sender.send({ items, targetLang: view().targetLang }, { urgent });
     rec.handle.promise.then(g((res) => onBatchDone(rec, res), 'web-batch-done'), g((err) => onBatchFail(rec, err), 'web-batch-fail'));
   }
@@ -10235,7 +10306,7 @@ function startWebpage(diag, loaderHost, live) {
         const o = out[s.at + k];
         if (!o || o.fallback) return;
         if (it.marks && !webMarkDecode(o.text, s.segs, s.f.esc, [])) return;   // 哪幾段不能空：套用時照段落再驗（resultOf）
-        memo.set(memoKey(it.text, it.marks), o.text);
+        memo.set(memoKey(it.text, it.marks, it.kind), o.text);
       });
     }
   }

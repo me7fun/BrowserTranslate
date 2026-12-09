@@ -1,5 +1,5 @@
 'use strict';
-// 帶行內標記（marks）的網頁段落經 HTTP 端點：交件／取件與同步端點都原樣收下 marks、系統提示接上標記規則、結果照回
+// 帶行內標記（marks）、位置類別（kind）的網頁段落經 HTTP 端點：交件／取件與同步端點都原樣收下 marks、系統提示接上標記規則、結果照回
 // （plans/imt-lite-web-redesign.md 修訂 2；腳本先試交件、404 才走同步）。claude 指向假替身（fixtures/fake-claude.js）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -84,4 +84,20 @@ test('同步端點：帶 marks 的段落照收；marks 不合格 → 400', async
   assert.equal(bad.status, 400);
   const badSub = await request(s.port, s.token, '/translate/webpage/submit', { items: [{ id: 'x', text: M(1, 'only one pair'), marks: 2 }], targetLang: 'zh-TW' });
   assert.ok([400, 404].includes(badSub.status), `交件端點也驗（ticketMode 關時 404）：${badSub.status}`);
+});
+
+test('同步端點：帶 kind（位置類別）的段落照收、kind 送進模型的輸入、回應的 items 只有 id／text；kind 不合格 → 400 且訊息不帶送來的值與原文', async (t) => {
+  const s = await startServer(t, false);
+  const ok = await request(s.port, s.token, '/translate/webpage', { items: [{ id: 'crumb', text: 'ホーム', kind: 'nav' }, { id: 'body', text: 'ホーム' }], targetLang: 'zh-TW' });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.deepEqual(ok.json.items.map((it) => Object.keys(it).sort()), [['id', 'text'], ['id', 'text']]);
+  assert.deepEqual(ok.json.items.map((it) => it.id), ['crumb', 'body']);
+  const prompts = s.launches().map((l) => l.prompt).join('\n');
+  assert.ok(prompts.includes('"kind":"nav"'), 'kind 沒被路由丟掉、進了模型的輸入');
+  assert.equal(prompts.split('"kind"').length - 1, 1, '不帶 kind 的段落沒有這個鍵（同原文各算一段）');
+  const bad = await request(s.port, s.token, '/translate/webpage', { items: [{ id: 'x', text: 'SECRET-TEXT', kind: 'SECRET-KIND' }], targetLang: 'zh-TW' });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.error.code, 'INVALID_REQUEST');
+  assert.match(bad.json.error.message, /items\[0\]\.kind/);
+  assert.ok(!JSON.stringify(bad.json).includes('SECRET'), JSON.stringify(bad.json));
 });

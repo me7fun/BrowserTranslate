@@ -4808,3 +4808,92 @@ test('原地換字：外層區塊收成一整段時，底下先前單獨成段�
   const sentDeep = sentItems(env).filter((it) => /Deep button label/.test(it.text));
   assert.ok(sentDeep.every((it) => !/譯:/.test(it.text)), '送的都是原文');
 });
+
+// ---------------------------------------------------------------------------
+// 短字串的位置類別（kind）：麵包屑、按鈕、欄位名稱、標題的短字送出時帶 kind；內文與長段落不帶
+// ---------------------------------------------------------------------------
+
+const KIND_LONG = 'この商品は天然素材を使用しており、毎日の暮らしに寄り添う丈夫で長持ちする設計になっています。';
+function kindPage(h, dom) {
+  dom.html.setAttribute('lang', 'ja');
+  dom.body.appendChild(h('main', {},
+    h('ol', { class: 'c-breadcrumb KIND_CLASS_SECRET', 'aria-label': 'KIND_ARIA_SECRET' },
+      h('li', { id: 'crumb' }, h('a', { href: '/KIND_HREF_SECRET' }, 'ホーム'))),
+    h('h2', { id: 'hd' }, '商品説明'),
+    h('p', { id: 'long' }, KIND_LONG),
+    h('p', { id: 'short' }, 'ホーム'),
+    h('dl', {}, h('dt', { id: 'qty' }, '数量'), h('dd', { id: 'qtyv' }, '１個から注文できます')),
+    h('div', { id: 'longlabel' }, h('label', {}, `${KIND_LONG}（必須）`)),
+    h('div', { id: 'buywrap' }, h('button', { id: 'buy', type: 'button' }, 'カートに入れる')),
+    h('div', { id: 'twowrap' }, h('button', { id: 'two', type: 'button' }, h('span', {}, 'お気に入りに'), h('span', {}, '追加'))),
+  ));
+}
+// 伺服器替身：帶 kind 的段落譯文前面是「類別:」，不帶的是「譯:」（看得出送出時有沒有帶、帶哪一種）
+const kindEcho = (rec) => ({
+  items: rec.body.items.map((it) => {
+    const tag = it.kind ? `${it.kind}:` : '譯:';
+    return { id: it.id, text: it.marks ? it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, s) => MK(n, `${tag}${s}`)) : `${tag}${it.text}` };
+  }),
+});
+
+test('位置類別：麵包屑連結、按鈕、欄位名稱、標題的短字送出時帶 kind，內文與長段落不帶；只送類別字樣；譯文照常套用；對照表依 kind 分開', async () => {
+  for (const displayMode of ['dual', 'translation']) {
+    const env = makeEnv({ gmStore: paired(), page: kindPage });
+    const before = pageSnap(env);
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    const items = sentItems(env);
+    const plain = (it) => stripMarks(it.text);
+    const kindsOf = (text) => items.filter((it) => plain(it) === text).map((it) => it.kind).sort((a, b) => String(a).localeCompare(String(b)));
+    assert.deepEqual(kindsOf('ホーム'), ['nav', undefined], `${displayMode}：麵包屑的「ホーム」帶 nav、內文的「ホーム」不帶：${JSON.stringify(items)}`);
+    assert.deepEqual(kindsOf('カートに入れる'), ['button']);
+    assert.deepEqual(kindsOf('数量'), ['label']);
+    assert.deepEqual(kindsOf('商品説明'), ['heading']);
+    assert.deepEqual(kindsOf('１個から注文できます'), [undefined], '內文的短字不帶');
+    const two = items.find((it) => plain(it) === 'お気に入りに追加');
+    assert.equal(two.kind, 'button', '多個文字節點的按鈕');
+    assert.equal(two.marks, displayMode === 'translation' ? 2 : undefined, '僅譯文：帶標記的段落也帶 kind（長度量不含標記的文字）');
+    for (const text of [KIND_LONG, `${KIND_LONG}（必須）`]) {
+      const it = items.find((x) => plain(x) === text);
+      assert.ok(it, `長段落照送：${text.slice(0, 8)}`);
+      assert.equal(Object.prototype.hasOwnProperty.call(it, 'kind'), false, '長段落（就算在 label 裡）沒有 kind 這個鍵');
+    }
+    // 送出去的只有 id／text／marks／kind；kind 只會是四個字樣；class、aria-label、href 的內容不出現在任何請求裡
+    for (const it of items) {
+      for (const k of Object.keys(it)) assert.ok(['id', 'text', 'marks', 'kind'].includes(k), `多送了欄位：${k}`);
+      if ('kind' in it) assert.ok(['nav', 'button', 'label', 'heading'].includes(it.kind), String(it.kind));
+    }
+    for (const r of [...env.syncs(), ...env.ticketReqs]) {
+      assert.deepEqual(Object.keys(r.body).sort(), ['items', 'targetLang']);
+      const raw = JSON.stringify(r.body);
+      for (const s of ['KIND_CLASS_SECRET', 'KIND_ARIA_SECRET', 'KIND_HREF_SECRET', 'breadcrumb', 'example.com']) assert.ok(!raw.includes(s), `不該送出：${s}`);
+    }
+
+    // 譯文照常套用（替身依 kind 給不同的譯文）
+    await answerAll(env, kindEcho);
+    const shown = () => (displayMode === 'translation'
+      ? {
+        crumb: textsUnder(byId(env, 'crumb')).join(''), short: textsUnder(byId(env, 'short')).join(''), buy: textsUnder(byId(env, 'buy')).join(''),
+        two: textsUnder(byId(env, 'two')).join('|'), qty: textsUnder(byId(env, 'qty')).join(''), long: textsUnder(byId(env, 'long')).join(''),
+      }
+      : {
+        crumb: trOf(byId(env, 'crumb')).textContent, short: nextTr(byId(env, 'short')).textContent, buy: nextTr(byId(env, 'buywrap')).textContent,
+        two: nextTr(byId(env, 'twowrap')).textContent, qty: trOf(byId(env, 'qty')).textContent, long: nextTr(byId(env, 'long')).textContent,
+      });
+    const want = {
+      crumb: 'nav:ホーム', short: '譯:ホーム', buy: 'button:カートに入れる',
+      two: displayMode === 'translation' ? 'button:お気に入りに|button:追加' : 'button:お気に入りに追加', qty: 'label:数量', long: `譯:${KIND_LONG}`,
+    };
+    assert.deepEqual(shown(), want, `${displayMode}：譯文寫回頁面`);
+
+    // 還原再點：從對照表立即重現、不發請求；同樣是「ホーム」，麵包屑和內文各用各的譯文（對照表的鍵含 kind）
+    click(env);
+    await settle(env);
+    assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
+    const reqs = env.requests.length;
+    click(env);
+    await settle(env);
+    assert.equal(env.requests.length, reqs, '再點不發請求');
+    assert.deepEqual(shown(), want, `${displayMode}：對照表重現的譯文和第一次相同`);
+    noLeak(env, 'ホーム', 'KIND_CLASS_SECRET', 'KIND_ARIA_SECRET', 'KIND_HREF_SECRET');
+  }
+});
