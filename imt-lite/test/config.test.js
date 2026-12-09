@@ -141,7 +141,7 @@ test('非法輸入不寫檔、記憶體不變', async () => {
     });
   }
   assert.deepEqual(fs.readFileSync(p), before);
-  assert.equal(store.get().concurrency, 2);
+  assert.equal(store.get().concurrency, 4);
 });
 
 test('token 與 claude 欄位不可經 update 修改', async () => {

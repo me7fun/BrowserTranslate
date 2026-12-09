@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { makeKey } = require('./cache');
-const { runClaudeJson } = require('./claude');
+const { runClaudeJsonFast } = require('./claude');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
 const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal } = require('./plamo-translate');
@@ -314,7 +314,8 @@ async function runSharedJob(entry, ctx) {
 function translateWebpage(body, deps, opts = {}) {
   const req = validateWebpageRequest(body);
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
-  const runClaude = deps.runClaude || runClaudeJson;
+  // 讀到結果行就結算、不等行程結束（plans/imt-lite-speed.md 項目 B）；參數、重試、錯誤代碼與 runClaudeJson 相同
+  const runClaude = deps.runClaude || runClaudeJsonFast;
   const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
 
   // 一筆請求只取一次設定：之後全部用這一份

@@ -46,7 +46,8 @@ function defaultConfig() {
   return {
     port: 8787,
     token: '',
-    concurrency: 2,
+    // 同時跑幾個 claude（plans/imt-lite-speed.md 項目 C：網頁改成小批多送；腳本號碼牌的在飛上限是 4）
+    concurrency: 4,
     // 字幕「交件／取件」端點的總開關（只在 config.json 或 PUT /api/settings 改，設定頁不顯示）。
     // false 時兩個端點回 404，新腳本自動退回同步送法。
     ticketMode: false,

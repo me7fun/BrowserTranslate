@@ -191,7 +191,7 @@ test('總開關（修訂 15）：write.enabled 為 false → 403 FEATURE_DISABLE
   assert.equal((await s.write(msg(), {})).status, 401);
   assert.equal((await s.write(msg(), s.auth({ 'Content-Type': 'text/plain' }))).status, 415);
   assert.equal(s.launches().length, 0, '關著時不呼叫 claude');
-  assert.deepEqual((await s.status()).queue, { active: 0, pending: 0, maxConcurrency: 2 });
+  assert.deepEqual((await s.status()).queue, { active: 0, pending: 0, maxConcurrency: 4 });
   assert.equal(s.logs.some((l) => /task=write/.test(l)), false, '不寫 task=write 的 log');
   // 其他用途不受影響
   assert.equal((await s.req({ method: 'POST', path: '/translate/input', headers: s.auth(), body: msg() })).status, 200);

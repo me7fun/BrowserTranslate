@@ -24,7 +24,15 @@ const T = { timeout: 20000 };
 
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-webpage-test-')); });
-test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+// 網頁翻譯讀到結果行就結算（runClaudeJsonFast），假 claude 可能還在收尾、佔著暫存目錄：Windows 上刪除會 EPERM，多試幾次
+test.after(async () => {
+  for (let i = 0; ; i++) {
+    try { fs.rmSync(root, { recursive: true, force: true }); return; } catch (e) {
+      if (i >= 100) throw e;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+});
 
 function deferred() {
   let resolve;

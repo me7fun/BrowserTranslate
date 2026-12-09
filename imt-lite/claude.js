@@ -26,6 +26,14 @@ const RETRY_MARKER = '【上一次的回覆無法使用】';
 const MIN_RETRY_MS = 1000;            // 剩不到 1 秒就不重試
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const CLOSE_WAIT_MS = 5000;           // 殺樹後等 close 事件的上限
+// 提早結算（runClaudeJsonFast）之後，等行程自己結束的上限：超過就殺樹（正常情況結果行之後約 0.5 秒就結束）
+const LINGER_MS = 15000;
+// onLine 回這個值＝結果已經拿到：spawnOnce 立刻以 kind:'settled' 回傳，不殺樹，讓行程自己結束（見 spawnOnce）
+const SETTLE_NOW = Symbol('settle-now');
+// 已提早結算、還在收尾的行程最多同時幾個（整個伺服器共用）：結算後佇列名額就釋放、下一批立刻啟動，
+// 收尾慢的行程不設上限會越積越多。要啟動新行程時超過上限 → 先結束最早的那個（它的結果已經交出去，不會遺失）。
+const MAX_LINGERING = 4;
+const lingering = new Set();   // 每個還在收尾的行程：{ stop }（依加入順序）
 const LIST_PROCESSES_TIMEOUT_MS = 5000; // Windows 列行程（powershell）的上限
 const CONFIRM_GONE_MS = 2000;           // 結束後代後確認它們消失的上限
 const ISOLATION_TIMEOUT_MS = 5000;
@@ -380,17 +388,25 @@ async function killTree(child, {
 // ---------------------------------------------------------------------------
 
 // 啟動一次子程序並收集輸出。永不 reject，回傳 { kind, ... }：
-//   kind: 'exit' | 'spawn-error' | 'timeout' | 'overflow' | 'abort' | 'stopped'
+//   kind: 'exit' | 'spawn-error' | 'timeout' | 'overflow' | 'abort' | 'stopped' | 'settled'
+// onLine 回 SETTLE_NOW → 立刻回 { kind:'settled', stdout, stderr }（到這一行為止的輸出），不殺樹：
+//   行程留在 track 裡自己結束；lingerMs 內沒結束、或之後收到中止／輸出過大，照樣殺樹（只記 log，結果已經回了）。
 // keepStdinOpen（預設 false）：false＝寫完 input 就關 stdin（原本的行為）；true＝寫完不關，
 //   onLine 改收兩個參數 (line, { closeStdin })，由呼叫端決定何時關（圖片翻譯讀到結果行才關）。
 //   不關也不會卡住：時限、中止、輸出過大照樣會結束子程序。
 function spawnOnce({
   resolved, args, input = '', timeoutMs, killTree: killFn = killTree, log = defaultLog,
   signal, env, track, maxOutputBytes = MAX_OUTPUT_BYTES, closeWaitMs = CLOSE_WAIT_MS,
-  cwd, onLine, keepStdinOpen = false,
+  cwd, onLine, keepStdinOpen = false, lingerMs = LINGER_MS, maxLingering = MAX_LINGERING,
 }) {
   return new Promise((resolve) => {
     if (signal && signal.aborted) { resolve({ kind: 'abort' }); return; }
+    // 收尾中的行程已達上限：結束最早的（不等它，殺樹在背景進行；它結束時自己從清單移除）
+    for (const l of lingering) {
+      if (lingering.size < Math.max(0, maxLingering)) break;
+      lingering.delete(l);
+      l.stop();
+    }
     let child;
     let spawnedAt;
     try {
@@ -420,6 +436,7 @@ function spawnOnce({
     const decoder = onLine ? new StringDecoder('utf8') : null;
     let stopValue;
     let stdinClosed = false;
+    let settledEarly = false;
     const closeStdin = () => {
       if (stdinClosed) return;
       stdinClosed = true;
@@ -429,9 +446,11 @@ function spawnOnce({
     if (track && child.pid) track.add(child);
     const closed = new Promise((r) => child.once('close', (code, sig) => r({ code, sig })));
 
+    let lingerEntry = null;
     const finish = (result) => {
       if (done) return;
       done = true;
+      if (lingerEntry) lingering.delete(lingerEntry);
       clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', onAbort);
       if (track) track.delete(child);
@@ -452,9 +471,22 @@ function spawnOnce({
         stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
     };
 
+    // 提早結算：先把結果交出去（resolve 只算第一次），計時器改成「等它自己結束」的上限；
+    // 之後 close 事件照常走 finish（從 track 移除、清計時器），逾時則由 terminate 殺樹。
+    const settleEarly = () => {
+      if (settledEarly || reason || done) return;
+      settledEarly = true;
+      resolve({ pid: child.pid, kind: 'settled',
+        stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
+      clearTimeout(timer);
+      timer = setTimeout(() => terminate('timeout'), Math.max(0, lingerMs));
+      lingerEntry = { stop: () => terminate('timeout') };
+      lingering.add(lingerEntry);
+    };
+
     const onAbort = () => { terminate('abort'); };
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
-    const timer = setTimeout(() => terminate('timeout'), Math.max(0, timeoutMs));
+    let timer = setTimeout(() => terminate('timeout'), Math.max(0, timeoutMs));
 
     const collect = (arr) => (chunk) => {
       if (reason) return;
@@ -471,6 +503,7 @@ function spawnOnce({
           from = 0;
           if (!line) continue;
           const v = lineCtl ? onLine(line, lineCtl) : onLine(line);
+          if (v === SETTLE_NOW) { settleEarly(); continue; }
           if (v !== undefined) { stopValue = v; terminate('stopped'); return; }
         }
       }
@@ -614,6 +647,35 @@ async function runClaudeJson(opts) {
   return runAttempts(opts, {
     makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema }),
     newAttempt: () => ({ onLine: undefined, interpret: (r) => interpretExit(r, validate) }),
+  });
+}
+
+// 與 runClaudeJson 相同的參數、重試、時限、錯誤代碼與回傳形狀，差別只有結算時機：改用 stream-json，
+// 讀到 type:"result" 那一行就結算並回傳，不等行程結束（省下結果行之後到行程結束的約 0.5 秒）；
+// 行程的收尾交給 spawnOnce（自己結束，或 LINGER_MS 後殺樹）。
+//   - 已經提早結算的，結束碼看不到：以結果行為準（is_error／subtype、JSON、validate 照 interpretEnvelope 判）。
+//   - 沒讀到結果行就結束的（結束碼非 0、沒有外殼）照 interpretStreamExit 原本的判法。
+//   - 帶 --include-partial-messages：參數與 runClaudeJsonStream 相同（逐字的 delta 這裡不用，之後邊翻邊顯示會用到）。
+async function runClaudeJsonFast(opts) {
+  const { model, systemPrompt, jsonSchema, validate } = opts;
+  return runAttempts(opts, {
+    makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema, outputFormat: 'stream-json', partial: true }),
+    newAttempt: () => {
+      let resultLine = null;
+      return {
+        onLine: (line) => {
+          if (resultLine) return undefined;
+          let msg;
+          try { msg = JSON.parse(line); } catch { return undefined; }
+          if (msg && typeof msg === 'object' && !Array.isArray(msg) && msg.type === 'result') {
+            resultLine = msg;
+            return SETTLE_NOW;
+          }
+          return undefined;
+        },
+        interpret: (r) => (r.kind === 'settled' ? interpretEnvelope(resultLine, validate) : interpretStreamExit(r, resultLine, validate)),
+      };
+    },
   });
 }
 
@@ -761,7 +823,7 @@ async function runAttempts({
   prompt, timeoutMs, config,
   resolveCommand = resolveClaudeCommand,
   killTree: killFn = killTree, log = defaultLog, signal, env, track,
-  maxOutputBytes, closeWaitMs, cwd,
+  maxOutputBytes, closeWaitMs, cwd, lingerMs, maxLingering,
 }, { makeArgs, newAttempt, makeInput, keepStdinOpen = false }) {
   const started = Date.now();
   const deadline = started + timeoutMs;
@@ -788,7 +850,7 @@ async function runAttempts({
     const run = newAttempt();
     const r = await spawnOnce({
       resolved, args, input: makeInput ? makeInput(currentPrompt) : currentPrompt, timeoutMs: remaining,
-      killTree: killFn, log, signal, env, track, maxOutputBytes, closeWaitMs, cwd, onLine: run.onLine, keepStdinOpen,
+      killTree: killFn, log, signal, env, track, maxOutputBytes, closeWaitMs, cwd, onLine: run.onLine, keepStdinOpen, lingerMs, maxLingering,
     });
 
     switch (r.kind) {
@@ -944,6 +1006,10 @@ module.exports = {
   spawnOnce,
   runClaudeJson,
   runClaudeJsonStream,
+  runClaudeJsonFast,
+  LINGER_MS,
+  MAX_LINGERING,
+  lingeringCount: () => lingering.size,
   runClaudeImageJson,
   IMAGE_MEDIA_TYPES,
   getClaudeVersion,
