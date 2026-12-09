@@ -408,19 +408,19 @@ test('禁用名稱檢查（反向）：各種繞過寫法都被擋；一般的�
 // ---------------------------------------------------------------------------
 
 function frameBootRecord(patch = {}, { secret = SECRET, sign = true } = {}) {
-  const rec = { schema: 1, version: '0.15.27', code: us.frameBootSource(), origin: ORIGIN, savedAt: 1, ...patch };
+  const rec = { schema: 1, version: '0.15.28', code: us.frameBootSource(), origin: ORIGIN, savedAt: 1, ...patch };
   if (sign && rec.signature === undefined) rec.signature = hmac(secret, `${rec.version}\n${rec.code}`);
   return rec;
 }
 const check = (rec, opts = {}) => us.validateFrameBoot(typeof rec === 'string' ? rec : JSON.stringify(rec),
-  { builtinVersion: '0.15.26', token: SECRET, origin: ORIGIN, maxBytes: us.FRAME_BOOT_MAX_BYTES, ...opts });
+  { builtinVersion: '0.15.27', token: SECRET, origin: ORIGIN, maxBytes: us.FRAME_BOOT_MAX_BYTES, ...opts });
 
 test('validateFrameBoot：簽章＝HMAC-SHA256(通行碼, 版本＋換行＋程式)；合法且比安裝版新才通過', () => {
   const rec = frameBootRecord();
   assert.equal(us.frameBootSignature(SECRET, rec.version, rec.code), rec.signature, '和 node:crypto 一致');
-  assert.deepEqual(check(rec), { ok: true, version: '0.15.27', code: rec.code, signature: rec.signature });
+  assert.deepEqual(check(rec), { ok: true, version: '0.15.28', code: rec.code, signature: rec.signature });
   // 版本也在簽章裡：同一段程式換個版本號，簽章就不對
-  assert.deepEqual(check({ ...rec, version: '0.15.28' }), { ok: false, reason: 'bad-signature', keep: false });
+  assert.deepEqual(check({ ...rec, version: '0.15.29' }), { ok: false, reason: 'bad-signature', keep: false });
   // 簽的是覆蓋版的算法（只簽程式）也不對
   assert.equal(check({ ...rec, signature: hmac(SECRET, rec.code) }).reason, 'bad-signature');
 });
@@ -434,9 +434,9 @@ test('validateFrameBoot：每一種不合格的原因；只有「版本不比安
     [{ ...rec, schema: 2 }, {}, 'bad-schema', false],
     [{ ...rec, version: '1.2' }, {}, 'bad-version', false],
     [{ ...rec, version: 15 }, {}, 'bad-version', false],
-    [frameBootRecord({ version: '0.15.26' }), {}, 'not-newer', true],
+    [frameBootRecord({ version: '0.15.27' }), {}, 'not-newer', true],
     [frameBootRecord({ version: '0.15.23' }), {}, 'not-newer', true],
-    [rec, { builtinVersion: '0.15.27' }, 'not-newer', true],
+    [rec, { builtinVersion: '0.15.28' }, 'not-newer', true],
     [rec, { builtinVersion: 'x' }, 'not-newer', true],
     [{ ...rec, code: '' }, {}, 'bad-code', false],
     [{ ...rec, code: 42 }, {}, 'bad-code', false],

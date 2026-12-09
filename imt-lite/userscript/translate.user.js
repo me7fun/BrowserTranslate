@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.26
+// @version      0.15.27
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.26';
+const VERSION = '0.15.27';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -2072,6 +2072,8 @@ const MESSAGES = Object.freeze({
     livePython: '找不到語音辨識環境或模型，請看設定頁',
     liveLoadFail: '語音模型載入失敗',
     livePlamo: '本機翻譯模型無法使用，請在設定頁改回 Claude',
+    liveHaas: '連不上 Haas：請先啟動 speech serve，或到設定頁把辨識引擎改回 Whisper',
+    liveHaasModel: '找不到 Haas 模型：請確認 speech serve 載入的模型名，或到設定頁把辨識引擎改回 Whisper',
     liveRetry: '語音辨識出錯，稍後自動重試',
     liveFailed: '直播字幕出錯，已停止',
     liveReplaced: '已在別的分頁開啟，這裡停止',
@@ -2231,6 +2233,8 @@ const MESSAGES = Object.freeze({
     livePython: 'Speech recognition setup or model not found. See settings.',
     liveLoadFail: 'The speech model failed to load',
     livePlamo: 'The local translation model is unavailable. Switch back to Claude in settings.',
+    liveHaas: 'Can\'t reach Haas. Start speech serve first, or switch the recognition engine back to Whisper in settings.',
+    liveHaasModel: 'Haas model not found. Check which model speech serve loaded, or switch the recognition engine back to Whisper in settings.',
     liveRetry: 'Speech recognition error; retrying soon',
     liveFailed: 'Live captions stopped after an error',
     liveReplaced: 'Started in another tab; stopped here',
@@ -2390,6 +2394,8 @@ const MESSAGES = Object.freeze({
     livePython: '音声認識の環境かモデルがありません。設定ページを確認してください',
     liveLoadFail: '音声モデルの読み込みに失敗しました',
     livePlamo: 'ローカル翻訳モデルを使えません。設定ページで Claude に戻してください',
+    liveHaas: 'Haas に接続できません。先に speech serve を起動するか、設定ページで認識エンジンを Whisper に戻してください',
+    liveHaasModel: 'Haas のモデルが見つかりません。speech serve が読み込んだモデル名を確認するか、設定ページで認識エンジンを Whisper に戻してください',
     liveRetry: '音声認識エラー。まもなく再試行します',
     liveFailed: 'エラーのためライブ字幕を停止しました',
     liveReplaced: 'ほかのタブで開始したため停止しました',
@@ -4483,6 +4489,9 @@ const LIVE_ERROR_KEYS = Object.freeze({
   SHUTTING_DOWN: 'serverDown', FEATURE_DISABLED: 'liveOff', SESSION_REPLACED: 'liveReplaced',
   // 快速模式（本機 PLaMo）：載入失敗、崩潰、缺檔、目標語言不支援＝停止並提示改回 Claude（伺服器不自動改用 Claude）
   PLAMO_MISSING: 'livePlamo', PLAMO_LOAD_FAILED: 'livePlamo', PLAMO_CRASHED: 'livePlamo', PLAMO_LANG_UNSUPPORTED: 'livePlamo',
+  // 辨識引擎選了 Haas（使用者自己開著的 speech serve）：服務沒開、連續失敗、找不到模型＝停止並提示（伺服器不自動改用 Whisper，
+  // 也不會在同一個會話裡自己重試——不列為終止的話會一直顯示「稍後自動重試」）。再開一次字幕（距上次至少 5 秒）伺服器才重試
+  HAAS_UNAVAILABLE: 'liveHaas', HAAS_MODEL_MISSING: 'liveHaasModel',
 });
 
 // Twitch 直播頁的頻道（小寫）；不是回 ''
