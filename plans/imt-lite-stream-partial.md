@@ -90,6 +90,30 @@
 - 我改：`claude.js`、新檔 `partial-json.js`、`webpage.js` 的 `runSharedJob`（onText／onReset 與 entry.partial）與 `translateWebpage` 回傳物件、`tickets.js`、`server.js` 取件、腳本的 `createTicketTransport` 與 `sendBatch`／`onBatchDone`／`failBatch` 裡收回暫時顯示的那幾處。
 - 對方改：webpage.js 的驗證、身分、快取鍵、promptItemOf、validator、readCachedText（frag）；腳本的 formOf／resultOf／memoKey 與 iframe。動工前互相通知，以先 commit 的為準、後者合併時處理衝突。
 
+## 六、補充 A7b：整批失敗後還會再送的段落，先顯示的譯文也先留著
+
+- **為什麼**：0.15.16 真機驗收（Regenerative_braking）：一批 3 段兩次都不是合法 JSON → 502 → 腳本拆成單段重送；先顯示的 2 段在拆批時被收回、閃回英文幾秒，單段重送翻好才又出現中文。和 A7 a 同一個問題（使用者選的：不閃回原文），只是發生在「腳本重送」而不是「伺服器重寫」。
+- **做法**（只改腳本；第 7 節「收回以請求為單位」改成下面這樣）：
+  - `onBatchFail`：**重試、退避、拆批**這三個分支（這些段落之後一定會再送）不收回，改成「轉交」：`P.provisional.rec = null`（不屬於任何一筆請求）。拆批分支裡的「內容已變」檢查照舊直接用 `xOf(P).text !== s.text`：`xOf` 本來就略過自己插的譯文元素（skipOf 'own'），原地換字的節點也經 `srcOf` 讀回原文，所以譯文留在畫面上不影響判斷，不必拿掉再套回。內容變了 → 照現有的 `retranslate`（它先 `removeTr`）。
+  - **停止、略過（failBatch）、中止（abort）、mismatch**：照舊收回（這些段落不會再送，或整個停了）。
+  - `sendBatch`：段落帶著轉交中的譯文（`P.provisional && P.provisional.rec === null`）→ 改成這一筆：`rec = 新的 rec`、`attempt = -1`（新請求的任何一次嘗試都比它新：寫到這段才換掉；這一筆成功結束照舊在寫最終譯文前收回）。`sendBatch` 用的是 `P.text`／`P.tn`（記住的原文），不讀頁面，所以送出的是原文不是譯文。
+  - **不變式**：寫最終譯文前，只要 `P.provisional` 存在就先 `removeTr`（放在 `applyTranslation` 入口，涵蓋 `applyMemo`、`sendBatch` 空 items 分支、`onBatchDone`）。
+  - 不在任何請求裡、但畫面上有轉交譯文的段落（等待重試、排隊中）也要收回的情境：`halt`（停止）、`reapplyDisplayMode`（切換顯示方式：保留現有 'sending' 分支（收回＋`P.ver++`）；另加：state 是 waiting／queued 且有 provisional → 只 `removeTr`，不改狀態、不改 ver）、**用量暫停**（`pump` 第一次進入暫停、`pausedNotified` 由 false 變 true 時：所有 `provisional.rec === null` 的段落收回——暫停可能很久，失敗請求留下的未驗證譯文不能看起來像翻完的）、`restore`／換頁（已經對每段 `removeTr`，涵蓋）、`retranslate`／`dropPara`（已經先 `removeTr`，涵蓋）、`parkDetached`（段落不在頁面上：先 `removeTr`）。
+  - 轉交中的譯文不進對照表、不延長連續翻譯（和暫時顯示一樣）。
+- **測試**（`userscript-webpage-browser.test.js`，用現有的假號碼牌伺服器 `ts.progress`／`ts.fail`）：
+  1. 兩段先顯示 → 整批 502 INVALID_MODEL_JSON → 拆成單段重送期間兩段都還是先顯示的譯文（雙語、僅譯文各一）→ 單段結果回來換成最終譯文。
+  2. 先顯示 → 504 逾時重試 → 等待重試期間仍是先顯示的譯文 → 重送的新請求部分結果寫到這段才換掉（attempt -1 → 任何嘗試都換）。
+  3. 先顯示 → 停止類錯誤（例如 401）→ 收回。先顯示 → 略過類錯誤 → 收回。
+  4. 轉交中（等待重試）切換顯示方式 → 收回；按還原 → 收回、頁面和翻譯前相同。
+  5. 拆批時網頁改了那段文字 → 照「內容已變」重翻（不把譯文當原文送出：檢查送出的 items 是原文）。
+  6. A 批等重試時 B 批遇到 401（停止）→ A 的段落收回。
+  7. 等重試期間段落被移出頁面再放回 → 沒有殘留譯文、狀態 idle。
+  8. 轉交中站內換頁（SPA）→ 收回。
+  9. 轉交中遇到用量暫停 → 收回。
+- **不做**：`onBatchDone` 裡「標記不合格改逐節點重送」那條（成功的一批裡單段退回）照舊先收回——少見、而且逐節點重送的結果形狀不同，不轉交。
+
 ## 審查紀錄
+
+- A7b Claude 自審（Codex 額度用完，使用者選自審；needs-attention，5 條全部採納）：拆批不必拿掉再套回（xOf 本來就讀原文），刪掉 provisional.tr；用量暫停時收回轉交譯文；寫最終譯文前一定清 provisional（不變式）；reapplyDisplayMode 分開 sending 與 waiting／queued；補 halt、parkDetached、換頁、暫停的測試。
 
 - Codex 審計畫（needs-attention，2 條全部採納）：腳本收回改成以請求為單位、涵蓋 onBatchFail 所有分支；號碼牌表的進度叫醒改成逐個取件判斷 seen。
