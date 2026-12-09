@@ -4560,8 +4560,8 @@ test('原地換字 修訂3：標記不合格（模型弄丟標記、或伺服器
   assert.equal(retry.length, 1, '標記不合格的段落另送一次');
   const pid = itemOf(env, (it) => it.marks).id;
   assert.deepEqual(retry[0].body.items, [
-    { id: `${pid}.0`, text: 'Click' }, { id: `${pid}.1`, text: 'this link' }, { id: `${pid}.2`, text: 'to continue.' },
-  ], '逐節點、不帶標記');
+    { id: `${pid}.0`, text: 'Click', frag: true }, { id: `${pid}.1`, text: 'this link' }, { id: `${pid}.2`, text: 'to continue.' },
+  ], '逐節點、不帶標記；段落直屬的短片段帶 frag（0.15.11），連結裡的字、有句點的不帶');
   assert.deepEqual(textsUnder(byId(env, 'b')), ['Click ', 'this link', ' to continue.'], '等逐節點結果時原文不動（不塞進第一個節點）');
   reply(retry[0], 200, markEcho(retry[0]));
   await settle(env);
@@ -4920,10 +4920,11 @@ test('位置類別：麵包屑連結、按鈕、欄位名稱、標題的短字�
       assert.ok(it, `長段落照送：${text.slice(0, 8)}`);
       assert.equal(Object.prototype.hasOwnProperty.call(it, 'kind'), false, '長段落（就算在 label 裡）沒有 kind 這個鍵');
     }
-    // 送出去的只有 id／text／marks／keep／kind；kind 只會是四個字樣；class、aria-label、href 的內容不出現在任何請求裡
+    // 送出去的只有 id／text／marks／keep／kind／frag；kind 只會是四個字樣；class、aria-label、href 的內容不出現在任何請求裡
     for (const it of items) {
-      for (const k of Object.keys(it)) assert.ok(['id', 'text', 'marks', 'keep', 'kind'].includes(k), `多送了欄位：${k}`);
+      for (const k of Object.keys(it)) assert.ok(['id', 'text', 'marks', 'keep', 'kind', 'frag'].includes(k), `多送了欄位：${k}`);
       keepShape(it);
+      fragShape(it);
       if ('kind' in it) assert.ok(['nav', 'button', 'label', 'heading'].includes(it.kind), String(it.kind));
     }
     for (const r of [...env.syncs(), ...env.ticketReqs]) {
@@ -4984,11 +4985,18 @@ function keepShape(it) {
   assert.equal(has, !!it.marks, 'keep 只跟著 marks');
   if (has) assert.ok(Array.isArray(it.keep) && it.keep.every((k, j) => Number.isInteger(k) && k >= 1 && k <= it.marks && (j === 0 || k > it.keep[j - 1])), JSON.stringify(it.keep));
 }
-// 送出的每一筆只有 id／text／marks／keep／kind；請求本體只有 items 與 targetLang；secrets 不出現在任何請求裡
+// frag（逐節點退路裡可以留空的片段）：只有不帶 marks 的 item 能帶、值只能是 true（伺服器：其他值、和 marks 併用都是 400）
+function fragShape(it) {
+  if (!Object.prototype.hasOwnProperty.call(it, 'frag')) return;
+  assert.equal(it.frag, true, 'frag 的值只能是 true');
+  assert.ok(!Object.prototype.hasOwnProperty.call(it, 'marks') && !Object.prototype.hasOwnProperty.call(it, 'keep'), 'frag 只能出現在沒有 marks 的 item');
+}
+// 送出的每一筆只有 id／text／marks／keep／kind／frag；請求本體只有 items 與 targetLang；secrets 不出現在任何請求裡
 function onlyTextSent(env, ...secrets) {
   for (const it of sentItems(env)) {
-    for (const k of Object.keys(it)) assert.ok(['id', 'text', 'marks', 'keep', 'kind'].includes(k), `多送了欄位：${k}`);
+    for (const k of Object.keys(it)) assert.ok(['id', 'text', 'marks', 'keep', 'kind', 'frag'].includes(k), `多送了欄位：${k}`);
     keepShape(it);
+    fragShape(it);
     if ('kind' in it) assert.ok(['nav', 'button', 'label', 'heading'].includes(it.kind), String(it.kind));
   }
   for (const r of [...env.syncs(), ...env.ticketReqs]) {
@@ -6455,9 +6463,10 @@ test('0.15.8 keep：帶標記的 item 多帶 keep（1 起算的格號）——�
   assert.deepEqual([by(/Model Y/).marks, by(/Model Y/).keep], [7, [2, 3, 7]], 'The、It passed 可丟；[27] 與 1,000,000 沒有字母');
   const nodes = items.filter((it) => /Both|appear/.test(it.text));
   assert.equal(nodes.length, 2);
-  for (const it of nodes) assert.deepEqual(Object.keys(it).sort(), ['id', 'text'], '逐節點（跳脫不了）：沒有 marks、沒有 keep');
-  // keep 的格式：伺服器只收 1..marks、由小到大、不重複的整數；沒有 marks 就不能帶
-  for (const it of items) keepShape(it);
+  // 0.15.11：逐節點時段落直屬的短片段多帶 frag:true（可以留空），粗體裡的字不帶
+  assert.deepEqual(nodes.map((it) => Object.keys(it).sort()), [['frag', 'id', 'text'], ['id', 'text']], '逐節點（跳脫不了）：沒有 marks、沒有 keep');
+  // keep 的格式：伺服器只收 1..marks、由小到大、不重複的整數；沒有 marks 就不能帶。frag：只有不帶 marks 的、值只能是 true
+  for (const it of items) { keepShape(it); fragShape(it); }
   // 送出的 keep 和套用時驗的是同一個判斷：不在 keep 裡的格留空 → 合格、照套；keep 裡的格留空 → 不合格、改逐節點（逐節點不帶 keep）
   const lid = by(/full story/).id;
   const emptied = (it, drop) => it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, s) => MK(n, drop(Number(n)) ? '' : `譯:${s}`));
@@ -6478,7 +6487,8 @@ test('0.15.8 keep：帶標記的 item 多帶 keep（1 起算的格號）——�
   assert.equal(env.by('web-mark').reduce((n, d) => n + d.fail, 0), 1, '只有連結那格空了的那一段不合格');
   const retry = env.live();
   assert.equal(retry.length, 1);
-  assert.deepEqual(retry[0].body.items, ['Read the', 'full story', 'of the', 'new model', 'right now'].map((text, i) => ({ id: `${lid}.${i}`, text })), '逐節點：只有 id 與 text');
+  assert.deepEqual(retry[0].body.items, ['Read the', 'full story', 'of the', 'new model', 'right now'].map((text, i) => (i % 2 ? { id: `${lid}.${i}`, text } : { id: `${lid}.${i}`, text, frag: true })),
+    '逐節點：id 與 text；段落直屬的短片段（Read the／of the／right now）另帶 frag（0.15.11），連結與斜體裡的不帶');
   reply(retry[0], 200, markEcho(retry[0]));
   await settle(env);
   assert.deepEqual(textsUnder(byId(env, 'l')).map((s) => s.trim()), ['譯:Read the', '譯:full story', '譯:of the', '譯:new model', '譯:right now']);
@@ -6543,5 +6553,151 @@ test('0.15.8 keep：對照表不跨 keep 共用——同樣的帶標記文字、
   assert.equal(env.syncs().length, n + 1, '還原再點不重送');
   assert.deepEqual(textsUnder(byId(env, 'p1')).map((s) => s.trim()).filter(Boolean), ['譯:Open', '譯:the menu']);
   assert.deepEqual(textsUnder(p2), ['打開', '選單']);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 0.15.11：逐節點退路的片段帶 frag（plans/imt-lite-web-frag-empty.md）
+// 真機：en.wikipedia.org/wiki/Electric_car 一段退到逐節點，「The」模型回空字串 → 伺服器整批 SCHEMA_MISMATCH → 整段維持英文
+// ---------------------------------------------------------------------------
+
+const webpageServer = require('../webpage.js');
+// 伺服器替身（照真的規則）：請求先過 validateWebpageRequest，「模型」的輸出再過 makeWebpageValidator；
+// 不合格回 502 SCHEMA_MISMATCH（真的伺服器就是這樣整批失敗）。回 true＝這批有回譯文
+function serverLike(rec, modelText) {
+  const req = webpageServer.validateWebpageRequest(JSON.parse(JSON.stringify(rec.body)));
+  const items = req.items.map((it) => ({ id: it.id, text: modelText(it) }));
+  try {
+    webpageServer.makeWebpageValidator(req.items)({ items });
+  } catch (_) {
+    reply(rec, 502, { error: { code: 'SCHEMA_MISMATCH', message: 'x' } });
+    return false;
+  }
+  reply(rec, 200, { items });
+  return true;
+}
+// 帶標記的那一輪一律退回（fallback:true）：段落改成逐節點各自送
+const markFallback = (rec) => ({ items: rec.body.items.map((it) => (it.marks ? { id: it.id, text: it.text, fallback: true } : { id: it.id, text: `譯:${it.text}` })) });
+function fragPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', { id: 'm' },
+    h('p', { id: 'd' }, 'Do not ', h('a', { href: '/x' }, 'delete files')),
+    h('p', { id: 'b' }, 'A ', h('a', { href: '/b' }, 'blood type')),
+    h('p', { id: 'ref' }, 'The ', h('a', { href: '/m' }, 'Model Y'), ' became the top seller.', h('sup', {}, '[27]'), ' It passed ', h('b', {}, 'An'), ' of the ', h('i', {}, 'electric cars')),
+    h('p', { id: 'one' }, 'Read more'),
+  ));
+}
+
+test('0.15.11 frag：逐節點請求裡只有段落直屬的短片段帶 frag:true（連結／粗體裡的字、有句尾標點的不帶；帶標記與整段純文字的 item 不帶）；帶 frag 的片段模型回空 → 伺服器不再整批失敗，那個節點保留原文、同段其他片段照寫', async () => {
+  const env = makeEnv({ gmStore: paired(), page: fragPage });
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999 } }));
+  // 第一輪：帶標記的段落與整段純文字——沒有任何 item 帶 frag
+  const first = env.live();
+  const firstItems = first.flatMap((r) => r.body.items);
+  assert.equal(firstItems.filter((it) => it.marks).length, 3);
+  assert.deepEqual(firstItems.find((it) => it.text === 'Read more'), { id: firstItems.find((it) => it.text === 'Read more').id, text: 'Read more' }, '整段純文字（就算很短）不帶 frag');
+  for (const it of firstItems) assert.ok(!hasKey(it, 'frag'), `第一輪不該帶 frag：${it.text}`);
+  for (const r of first) reply(r, 200, markFallback(r));
+  await settle(env);
+  // 第二輪：逐節點。攔到的是實際送出的 payload
+  const second = env.live();
+  assert.ok(second.length >= 1);
+  const nodes = second.flatMap((r) => r.body.items);
+  const fragOf = (text) => { const it = nodes.find((x) => x.text === text); assert.ok(it, `沒送：${text}`); return hasKey(it, 'frag') ? it.frag : undefined; };
+  for (const text of ['Do not', 'A', 'The', 'It passed', 'of the']) assert.equal(fragOf(text), true, `段落直屬的短片段要帶 frag：${text}`);
+  for (const text of ['delete files', 'blood type', 'Model Y', 'An', 'electric cars']) assert.equal(fragOf(text), undefined, `連結／粗體／斜體裡的字不帶：${text}`);
+  assert.equal(fragOf('became the top seller.'), undefined, '有句尾標點的是實質內容，不帶');
+  assert.ok(!nodes.some((it) => it.text === '[27]'), '沒有字母的節點照舊不送');
+  for (const it of nodes) {
+    assert.ok(!hasKey(it, 'marks') && !hasKey(it, 'keep'));
+    assert.deepEqual(Object.keys(it).filter((k) => k !== 'frag').sort(), ['id', 'text'], '逐節點：id、text，可空的片段另帶 frag');
+    fragShape(it);
+  }
+  // 「模型」對虛詞回空字串（The、A、of the、Do not）：真的伺服器規則下，帶 frag 的空結果合格、整批不失敗
+  const empties = new Set(['Do not', 'A', 'The', 'of the']);
+  for (const r of second) assert.equal(serverLike(r, (it) => (empties.has(it.text) ? '' : `譯:${it.text}`)), true, '伺服器不該整批 SCHEMA_MISMATCH');
+  await settle(env);
+  assert.deepEqual(textsUnder(byId(env, 'd')), ['Do not ', '譯:delete files'], '回空的片段保留原文（連空白都不動），不丟字');
+  assert.deepEqual(textsUnder(byId(env, 'b')), ['A ', '譯:blood type']);
+  assert.deepEqual(textsUnder(byId(env, 'ref')).map((s) => s.trim()), ['The', '譯:Model Y', '譯:became the top seller.', '[27]', '譯:It passed', '譯:An', 'of the', '譯:electric cars']);
+  assert.equal(env.live().length, 0);
+  assert.deepEqual(env.by('web-error'), []);
+  assert.ok(!env.by('web-mark').some((d) => d.nodesFail), '逐節點沒有失敗');
+  onlyTextSent(env, '/x', '/b', '/m');
+  // 送出的每一筆請求都通過伺服器的請求驗證，而且 frag 原樣留著
+  for (const r of env.syncs()) {
+    const body = JSON.parse(JSON.stringify(r.body));
+    assert.deepEqual(webpageServer.validateWebpageRequest(body).items.map((it) => it.frag), body.items.map((it) => it.frag));
+  }
+});
+
+test('0.15.11 frag：不可空的片段（連結裡的字）模型回空 → 伺服器照舊整批失敗（規則不變）；腳本不把它當完成', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {}, h('p', { id: 'b' }, 'A ', h('a', { href: '/b' }, 'blood type'))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999 } }));
+  for (const r of env.live()) reply(r, 200, markFallback(r));
+  await settle(env);
+  const live = env.live();
+  assert.equal(live.length, 1);
+  assert.equal(serverLike(live[0], (it) => (it.text === 'blood type' ? '' : `譯:${it.text}`)), false);
+  await settle(env);
+  assert.deepEqual(textsUnder(byId(env, 'b')), ['A ', 'blood type'], '整批失敗：這一段維持原文');
+});
+
+test('0.15.11 frag：對照表不跨 frag 共用——同樣的字當片段（可空、回了空字串）與當粗體裡的字（不可空）各記各的；同結構的照舊從對照表重現（空字串也算有記）、不發請求', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', { id: 'm' }, h('p', { id: 'p1' }, 'A ', h('a', { href: '/b' }, 'blood type'))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999 } }));
+  // 帶標記的那一輪退回 → 逐節點
+  const nodeRound = async () => {
+    for (const r of env.live()) { assert.ok(r.body.items.every((it) => it.marks)); reply(r, 200, markFallback(r)); }
+    await settle(env);
+  };
+  const add = async (el) => {
+    byId(env, 'm').appendChild(el);
+    await settle(env);
+    env.ioFire();
+    await settle(env);
+  };
+  await nodeRound();
+  let live = env.live();
+  assert.equal(live.length, 1);
+  assert.deepEqual(live[0].body.items.map((it) => [it.text, it.frag]), [['A', true], ['blood type', undefined]]);
+  reply(live[0], 200, { items: live[0].body.items.map((it) => ({ id: it.id, text: it.frag ? '' : `譯:${it.text}` })) });
+  await settle(env);
+  assert.deepEqual(textsUnder(byId(env, 'p1')), ['A ', '譯:blood type']);
+
+  // 同樣的字、「A」在粗體裡（不可空）：不拿片段那一筆的空字串，另外送、不帶 frag
+  const p2 = env.h('p', { id: 'p2' }, env.h('b', {}, 'A'), ' ', env.h('a', { href: '/b' }, 'blood type'));
+  await add(p2);
+  await nodeRound();
+  live = env.live();
+  assert.equal(live.length, 1, '粗體裡的「A」沒有記過：要送');
+  assert.deepEqual(live[0].body.items.map((it) => [it.text, hasKey(it, 'frag')]), [['A', false], ['blood type', false]]);
+  assert.deepEqual(textsUnder(p2).map((s) => s.trim()).filter(Boolean), ['A', 'blood type'], '還沒回來：不拿片段的結果');
+  reply(live[0], 200, { items: live[0].body.items.map((it) => ({ id: it.id, text: it.text === 'A' ? '甲型' : `譯:${it.text}` })) });
+  await settle(env);
+  assert.deepEqual(textsUnder(p2).map((s) => s.trim()).filter(Boolean), ['甲型', '譯:blood type']);
+  assert.deepEqual(textsUnder(byId(env, 'p1')), ['A ', '譯:blood type'], '片段那一段不受影響');
+
+  // 和第一段同結構：逐節點全部從對照表重現（片段的空字串也算有記）→ 不發逐節點請求、保留原文
+  const p3 = env.h('p', { id: 'p3' }, 'A ', env.h('a', { href: '/b' }, 'blood type'));
+  await add(p3);
+  await nodeRound();
+  assert.equal(env.live().length, 0, '片段的空字串記在對照表裡：不重送');
+  assert.deepEqual(textsUnder(p3), ['A ', '譯:blood type']);
+  // 和第二段同結構：拿粗體那一筆
+  const p4 = env.h('p', { id: 'p4' }, env.h('b', {}, 'A'), ' ', env.h('a', { href: '/b' }, 'blood type'));
+  await add(p4);
+  await nodeRound();
+  assert.equal(env.live().length, 0);
+  assert.deepEqual(textsUnder(p4).map((s) => s.trim()).filter(Boolean), ['甲型', '譯:blood type']);
+  for (const it of sentItems(env)) fragShape(it);
   assert.deepEqual(env.by('web-error'), []);
 });

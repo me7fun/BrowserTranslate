@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.10
+// @version      0.15.11
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.10';
+const VERSION = '0.15.11';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -10291,9 +10291,11 @@ function startWebpage(diag, loaderHost, live) {
 
   // 對照表的鍵：帶標記的送法（marks）和純文字分開；帶位置類別（kind）的也各自分開（導覽的「ホーム」和內文的「ホーム」譯文可能不同）；
   // 帶標記的再加不可留空的格號（keep）：同樣的文字、網頁結構不同（哪幾格可以空不一樣）不共用
-  function memoKey(text, marks, kind, keep) {
+  // 逐節點的片段（frag：譯文可以是空的）和同樣的字當一般文字（不可空）也分開記
+  function memoKey(text, marks, kind, keep, frag) {
     const head = kind ? `${view().targetLang}\u0000K${kind}` : view().targetLang;
-    return marks ? `${head}\u0000M${Array.isArray(keep) ? keep.join(',') : ''}\u0000${text}` : `${head}\u0000${text}`;
+    if (marks) return `${head}\u0000M${Array.isArray(keep) ? keep.join(',') : ''}\u0000${text}`;
+    return frag === true ? `${head}\u0000F\u0000${text}` : `${head}\u0000${text}`;
   }
 
   // 僅譯文模式＝原地換字
@@ -10419,6 +10421,8 @@ function startWebpage(diag, loaderHost, live) {
   // - 'nodes'：標記不合格過（P.split）或跳脫不了 → 逐節點各自送（程式碼、沒有字母、已是目標語言的節點不送，原樣留著）
   // 段落有位置類別（kindOf）時每一筆 item 都帶 kind（item 的 kind 是位置類別，和這裡回傳的送法 kind 無關）
   // marked 的 item 另帶 keep：不可留空的格號（1 起算；mustOf），伺服器照它驗、交給模型；plain、nodes 不帶
+  // nodes 的 item 另帶 frag:true：這個節點的譯文可以留空（mustOf 的反面：段落直屬的短虛詞片段，而且有字母）——
+  // 模型對「The」「of the」回空字串時伺服器不再整批判定格式錯誤；空的譯文照舊保留原文（resultOf），不從畫面拿掉字
   function formOf(P) {
     const pk = kindOf(P);
     const item = (it) => { if (pk) it.kind = pk; return it; };
@@ -10435,10 +10439,13 @@ function startWebpage(diag, loaderHost, live) {
     const lang = langOf(P.el);
     const idx = [];
     const items = [];
+    const must = mustOf(P);
     P.tn.forEach((t, i) => {
       if (t.code || webTextSkipReason(t.text, { minChars: 1, targetLang: view().targetLang, langHint: lang })) return;
       idx.push(i);
-      items.push(item({ id: `${P.id}.${i}`, text: t.text }));
+      const it = { id: `${P.id}.${i}`, text: t.text };
+      if (!must[i] && WEB_LETTER_RE.test(String(t.text))) it.frag = true;
+      items.push(item(it));
     });
     return { kind: 'nodes', idx, items };
   }
@@ -10448,14 +10455,14 @@ function startWebpage(diag, loaderHost, live) {
     if (f.kind === 'nodes') {
       const out = [];
       for (const it of f.items) {
-        const k = memoKey(it.text, 0, it.kind);
+        const k = memoKey(it.text, 0, it.kind, undefined, it.frag);
         if (!memo.has(k)) return null;
         out.push(memo.get(k));
       }
       return out;
     }
     const it = f.items[0];
-    const k = memoKey(it.text, it.marks, it.kind, it.keep);
+    const k = memoKey(it.text, it.marks, it.kind, it.keep, it.frag);
     return memo.has(k) ? memo.get(k) : null;
   }
 
@@ -10902,6 +10909,7 @@ function startWebpage(diag, loaderHost, live) {
       for (const it of f.items) {
         const o = it.marks ? { id: it.id, text: it.text, marks: it.marks, keep: it.keep } : { id: it.id, text: it.text };   // keep：只有格號
         if (it.kind) o.kind = it.kind;   // 位置類別：只有這個字樣（nav｜button｜label｜heading）
+        if (it.frag === true && !it.marks) o.frag = true;   // 可以留空的片段：只有這個記號（逐節點才有；帶標記的不帶）
         items.push(o);
       }
       live.push(P);
@@ -10917,7 +10925,7 @@ function startWebpage(diag, loaderHost, live) {
     inflight.add(rec);
     budget.add(chars);
     frameNote();   // 框架：累計字數記進狀態（同一個序號換了文件也接著算）
-    // 只送段落（文字、標記數、不可留空的格號、位置類別）與目標語言：不送網頁標題、網址、class 或屬性的內容
+    // 只送段落（文字、標記數、不可留空的格號、位置類別、可留空的記號）與目標語言：不送網頁標題、網址、class 或屬性的內容
     rec.handle = sender.send({ items, targetLang: view().targetLang }, { urgent });
     rec.handle.promise.then(g((res) => onBatchDone(rec, res), 'web-batch-done'), g((err) => onBatchFail(rec, err), 'web-batch-fail'));
   }
@@ -10929,7 +10937,7 @@ function startWebpage(diag, loaderHost, live) {
         const o = out[s.at + k];
         if (!o || o.fallback) return;
         if (it.marks && !webMarkDecode(o.text, s.segs, s.f.esc, [])) return;   // 哪幾段不能空：套用時照段落再驗（resultOf）
-        memo.set(memoKey(it.text, it.marks, it.kind, it.keep), o.text);
+        memo.set(memoKey(it.text, it.marks, it.kind, it.keep, it.frag), o.text);
       });
     }
   }

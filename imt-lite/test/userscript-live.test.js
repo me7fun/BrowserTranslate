@@ -2034,7 +2034,7 @@ test('0.13.0 快速模式：PLAMO_* 錯誤碼＝停止並提示改回 Claude（�
   }
   assert.deepEqual(us.liveStatusOf('error', 'PLAMO_SOMETHING_NEW'), { key: 'liveRetry', fatal: false });
   for (const lang of ['zh-TW', 'en', 'ja']) assert.match(us.MESSAGES[lang].livePlamo, /Claude/, lang);
-  assert.equal(us.VERSION, '0.15.10');
+  assert.equal(us.VERSION, '0.15.11');
 });
 test('Codex#4 終止錯誤和退回原文的最後一句同一次回來：先畫出最後一句，停止時保留它並顯示錯誤提示（不清空字幕）', async () => {
   const env = makeEnv({ gmStore: paired() });
