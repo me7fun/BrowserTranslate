@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.11
+// @version      0.15.13
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.11';
+const VERSION = '0.15.13';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -3309,6 +3309,8 @@ const FRAME_BUDGET_CHARS = 20000;              // 每個框架序號、每次開
 const FRAME_POLL_MS = 1000;                    // 框架讀紀錄的間隔（只有跟著某個工作階段時才讀）
 const FRAME_BEAT_MS = 30 * 1000;               // 最上層更新 ts 的間隔
 const FRAME_STALE_MS = 2 * 60 * 1000;          // ts 這麼久沒更新＝最上層不在了，框架自己還原
+const FRAME_LATE_MS = FRAME_STALE_MS / 2;      // 最上層兩次寫 ts 隔了這麼久＝心跳中斷過（計時器被延遲）：框架可能已經自己還原，請它們再打一次招呼
+const FRAME_RESIZE_MS = 250;                   // 框架視窗變大後等多久補打招呼（連續 resize 只打一次）
 const FRAME_STAT_POLL_MS = 5000;               // 最上層看框架狀態的間隔
 const FRAME_OLD_MS = 24 * 60 * 60 * 1000;      // 超過這麼久的舊紀錄：開新工作階段時順手清掉
 const FRAME_INDEX_MAX = 40;
@@ -4840,6 +4842,8 @@ const pure = {
   FRAME_POLL_MS,
   FRAME_BEAT_MS,
   FRAME_STALE_MS,
+  FRAME_LATE_MS,
+  FRAME_RESIZE_MS,
   FRAME_STAT_POLL_MS,
   FRAME_OLD_MS,
   isFrameSid,
@@ -5102,15 +5106,21 @@ function bootLoader() {
 // （不讀設定、不連線、不掛觀察器、不輪詢、不決定跑哪一版）。最上層正在翻譯時才會回一個 sid；
 // 訊息一定要是最上層視窗送的，而且 GM 儲存裡那個 sid 的紀錄確實開著、來源對得上，才啟動（網頁自己發的假訊息拿不出這樣的紀錄）。
 // 啟動之後的事（跟著紀錄開始／還原）都在內層；這裡只繼續回應「再打一次招呼」。
+// 該打招呼的時候（啟動、載入完、最上層來 ping）視窗太小就先欠著（owed），之後變成合格尺寸（resize）補打一次；
+// 沒欠的（已經打過、已啟動）resize 不重送，還是太小的不排計時器。
 function awaitFrameSession(boot) {
   if (!/^https?:$/.test(String(location.protocol)) || isSettingsPage(location.href)) return;
   const top = window.top;
   let realTop = null;   // 腳本沙箱裡的 window 可能是包過一層的：event.source 和兩種最上層都比
   try { realTop = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow.top : null; } catch (_) { realTop = null; }
   let booted = false;
+  let owed = false;          // 該打招呼卻因為太小沒打
+  let resizeTimer = null;
   const hello = () => {
     try {
-      if (frameSizeOk(window.innerWidth, window.innerHeight)) top.postMessage(frameMsg('hello'), '*');   // 內容沒有祕密：誰收到都無妨
+      if (!frameSizeOk(window.innerWidth, window.innerHeight)) { owed = true; return; }
+      owed = false;
+      top.postMessage(frameMsg('hello'), '*');   // 內容沒有祕密：誰收到都無妨
     } catch (_) { /* 忽略 */ }
   };
   window.addEventListener('message', (e) => {
@@ -5129,6 +5139,20 @@ function awaitFrameSession(boot) {
   hello();
   // 剛建立的框架可能還沒排版（寬高是 0）：載入完再打一次
   try { if (document.readyState !== 'complete') window.addEventListener('load', hello, { once: true }); } catch (_) { /* 忽略 */ }
+  // 一開始（或最上層來 ping 時）太小、之後才變大的框架（收合的區塊、晚排版的小工具）：補打一次
+  try {
+    window.addEventListener('resize', () => {
+      try {
+        if (!owed) return;
+        if (resizeTimer !== null) { clearTimeout(resizeTimer); resizeTimer = null; }
+        if (!frameSizeOk(window.innerWidth, window.innerHeight)) return;
+        resizeTimer = setTimeout(() => {
+          resizeTimer = null;
+          if (owed) hello();
+        }, FRAME_RESIZE_MS);
+      } catch (_) { /* 腳本自己出錯不影響頁面 */ }
+    });
+  } catch (_) { /* 忽略 */ }
 }
 
 // frame：null＝最上層；框架裡是 { sid, n, origin }（awaitFrameSession 給的），原樣交給內層。框架裡不註冊選單、不查新版，只用已存的版本
@@ -12472,6 +12496,9 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   // 每 5 秒：滿 30 秒更新一次 ts（框架靠它知道最上層還在）；看框架回報的狀態，有沒翻完的提示一次（只有序號與狀態代碼）
+  // 兩次寫 ts 隔太久（計時器被延遲：分頁在背景、電腦睡眠）或時鐘往回撥：框架可能已經讀到過期的 ts、自己還原並停止輪詢了，
+  // 而它停下來之後只聽訊息 → 寫完新的 ts 再請框架打一次招呼（pingFrames）。還跟著的框架收到同一個 sid 不會有動作；
+  // 工作階段已經結束（顯示原文、停下）時這個計時器不在跑，不會發
   function sessTick() {
     if (tf.timer !== null) clearTimeout(tf.timer);
     tf.timer = setTimeout(g(() => {
@@ -12479,8 +12506,13 @@ function startWebpage(diag, loaderHost, live) {
       if (!tf.on || state !== 'on' || halted) return;
       const now = Date.now();
       if (now - tf.beatAt >= FRAME_BEAT_MS || now < tf.beatAt) {
+        const late = now - tf.beatAt >= FRAME_LATE_MS || now < tf.beatAt;
         tf.beatAt = now;
         writeStored(frameSessKey(tf.sid), toJson({ origin: location.origin, on: true, mode: view().displayMode, seq: tf.seq, ts: now }));
+        if (late) {
+          diag('web-frame', { reping: true });
+          pingFrames();
+        }
       }
       for (let n = 1; n <= FRAME_MAX && !tf.warned; n++) {
         const st = parseFrameStat(readStored(frameStatKey(tf.sid, n), ''));

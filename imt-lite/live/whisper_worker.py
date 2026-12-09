@@ -30,6 +30,9 @@
 #   參數集中在 vad_kwargs()；到上限時 Silero 優先切在最近一個 ≥ 98 ms 的小停頓。
 #   不到 1 秒的短段若與下一段間隔不到 1 秒就併進下一段一起轉；下一段遲遲不來時最晚 1.5 秒後單獨送（見 Segmenter）。
 # 隱私：音訊只在記憶體（base64 → numpy），不建立任何檔案；stdout 只有協定訊息、stderr 不印辨識文字。
+#   唯一例外（只供開發時比對辨識引擎，預設關閉）：啟動時環境變數 IMT_ASR_DUMP_DIR 指到一個「已存在」的資料夾，
+#   才把每個切好的段落存成 16 kHz 單聲道 WAV，並在同資料夾的 segments.jsonl 記下檔名、辨識文字、語言、耗時；
+#   最多 DUMP_MAX_FILES 個，啟動時在 stderr 提示一次。設定頁、config.json 都開不了這個開關。
 # 模型只讀本機快取（HF_HUB_OFFLINE=1＋local_files_only=True），缺模型回 WHISPER_MODEL_MISSING、不下載。
 
 import base64
@@ -43,6 +46,8 @@ import site
 import sys
 import threading
 import time
+import wave
+from array import array
 from pathlib import Path
 
 SAMPLE_RATE = 16000
@@ -70,6 +75,8 @@ OVERRIDE_BELOW = 0.8                        # 偵測語言不在 languages 內�
 REDETECT_MAX_FIRST_MS = 3000                # 第一次轉已經這麼慢就不重轉（避開 Node 端 15 秒單段時限）
 MIN_TAG_PROB = 0.15                         # 重轉的正面證據 1：清單語言在第一次偵測的 all_language_probs 至少這麼高
 LOGPROB_DELTA = 0.15                        # 重轉的正面證據 2：重轉的 avg_logprob（依 token 加權）不比第一次差超過這麼多
+DUMP_ENV = 'IMT_ASR_DUMP_DIR'               # 開發用：設了才把切好的段落存檔（見檔頭「隱私」）
+DUMP_MAX_FILES = 300
 CUDA_ERROR_RE = re.compile(r'cuda|cublas|cudnn|nvrtc|cufft|curand|gpu|out of memory', re.IGNORECASE)
 
 # os.add_dll_directory 的回傳物件要一直留著：物件被回收時目錄就從搜尋路徑移除
@@ -121,6 +128,46 @@ def register_cuda_dlls():
             except OSError:
                 pass
             os.environ['PATH'] = d + os.pathsep + os.environ.get('PATH', '')
+
+
+class Dumper:
+    """開發用：把切好的段落存成 WAV＋一行 JSON。存檔失敗只警告一次，不影響轉文字。"""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.count = 0
+        self.broken = False
+
+    def save(self, audio, session, seq, result):
+        if self.broken or self.count >= DUMP_MAX_FILES:
+            return
+        try:
+            if hasattr(audio, 'astype'):
+                pcm = (audio.clip(-1, 1) * 32767).astype('<i2').tobytes()
+            else:
+                pcm = array('h', (int(max(-1.0, min(1.0, x)) * 32767) for x in audio)).tobytes()
+            name = '%d-%d-%d.wav' % (int(time.time() * 1000), session, seq)
+            with wave.open(os.path.join(self.folder, name), 'wb') as f:
+                f.setnchannels(1)
+                f.setsampwidth(2)
+                f.setframerate(SAMPLE_RATE)
+                f.writeframes(pcm)
+            row = {'file': name, 'text': result.get('text'), 'language': result.get('language'),
+                   'audioMs': len(pcm) // 2 * 1000 // SAMPLE_RATE, 'whisperMs': result.get('whisperMs')}
+            with open(os.path.join(self.folder, 'segments.jsonl'), 'a', encoding='utf-8') as f:
+                f.write(json.dumps(row, ensure_ascii=False) + '\n')
+            self.count += 1
+        except Exception as e:
+            self.broken = True
+            warn('開發用存檔失敗，之後不再存：' + type(e).__name__)
+
+
+def make_dumper(env=None):
+    """IMT_ASR_DUMP_DIR 指到已存在的資料夾才回 Dumper；沒設、不是絕對路徑、資料夾不存在都回 None（不建立資料夾）。"""
+    folder = (os.environ if env is None else env).get(DUMP_ENV) or ''
+    if not folder or not os.path.isabs(folder) or not os.path.isdir(folder):
+        return None
+    return Dumper(folder)
 
 
 def parse_args(argv):
@@ -477,6 +524,9 @@ def main():
     except Exception as e:
         fatal('WHISPER_DEPS_MISSING', e)
 
+    dumper = make_dumper()
+    if dumper:
+        warn('開發用開關已開：切好的段落會存檔（' + DUMP_ENV + '）')
     engine = Engine(np, WhisperModel, model_path)
     try:
         engine.load(args['device'])
@@ -532,6 +582,8 @@ def main():
                 continue
             emit({'type': 'result', 'session': session, 'seq': piece_seq, **r,
                   'audioMs': int(len(piece) * 1000 / SAMPLE_RATE), 'device': engine.device})
+            if dumper:
+                dumper.save(piece, session, piece_seq, r)
 
     while True:
         try:
