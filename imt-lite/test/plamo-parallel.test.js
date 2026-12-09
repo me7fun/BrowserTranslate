@@ -602,7 +602,7 @@ function renderParallel({ settings, plamoStatus }) {
   };
 }
 
-test('設定頁：「同時翻幾段」下拉 1–4、顯示目前的值；舊伺服器（設定沒有這一欄）整列藏；已載入的實際段數和設定不同才加說明', () => {
+test('設定頁：「同時翻幾段」下拉 1–4、顯示目前的值；舊伺服器（設定沒有這一欄）整列藏；已載入的實際段數比設定少才加說明', () => {
   const pub = (n) => toPublicSettings(withParallel(n));
   const loaded = (slots) => ({ state: 'loaded', serverFound: true, modelFound: true, ...(slots === undefined ? {} : { slots }) });
   let r = renderParallel({ settings: pub(3), plamoStatus: loaded(3) });
@@ -612,6 +612,8 @@ test('設定頁：「同時翻幾段」下拉 1–4、顯示目前的值；舊�
   });
   r = renderParallel({ settings: pub(3), plamoStatus: loaded(1) });
   assert.equal(r.note, 'plamo.parallelActual|{"n":1}', '實際只有 1 段（退回或不支援）：說明');
+  r = renderParallel({ settings: pub(3), plamoStatus: loaded(4) });
+  assert.equal(r.note, null, '實際比設定多（剛把設定調小、狀態還是重新載入前的）：不說明');
   r = renderParallel({ settings: pub(2), plamoStatus: { state: 'loading' } });
   assert.equal(r.note, null, '載入中不說明');
   r = renderParallel({ settings: pub(2), plamoStatus: loaded(undefined) });
