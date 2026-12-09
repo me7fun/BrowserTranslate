@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.8
+// @version      0.15.9
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.8';
+const VERSION = '0.15.9';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -10416,7 +10416,8 @@ function startWebpage(diag, loaderHost, live) {
       const enc = webMarkEncode(P.tmpl, P.tn.map((t) => t.text));
       if (enc && enc.text.length <= WEB_ITEM_MAX_CHARS) {
         const keep = [];
-        mustOf(P).forEach((m, i) => { if (m) keep.push(i + 1); });
+        // 和 webMarkDecode 驗的同一個條件：原文沒有字母的格（[1]、數字、符號、空白）留空也算合格，不列進 keep
+        mustOf(P).forEach((m, i) => { if (m && WEB_LETTER_RE.test(String(P.tn[i].text))) keep.push(i + 1); });
         return { kind: 'marked', esc: enc.esc, items: [item({ id: P.id, text: enc.text, marks: enc.marks, keep })] };
       }
     }
