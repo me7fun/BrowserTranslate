@@ -1129,16 +1129,23 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
           { list: missTexts.filter(useHtml), html: true },
         ].filter((g) => g.list.length);
         // 譯文 → 檢查、寫快取（out[i] 是 undefined ＝ 這段所在的塊沒翻到：整批失敗時只處理已翻好的塊）
+        // Google 回來的一段（raw）→ 換回標記並檢查。回 { dst, why }：合格 dst 是譯文；不合格 dst 是 null、why 是原因
+        const checkOut = (u, raw, html) => {
+          const { text, marks, keep, units } = entries.get(u);
+          let dst = typeof raw === 'string' ? raw : null;
+          if (dst !== null && html) dst = fromHtml(dst, req.targetLang, text);
+          if (dst === null || isBlank(dst)) return { dst: null, why: 'blank' };
+          if (units && !inlineOk(text, dst, units)) return { dst: null, why: 'inline' };
+          if (marks && !marksOk(text, dst, marks, keep)) return { dst: null, why: 'marks' };
+          return { dst, why: null };
+        };
         const accept = async (list, html, out, onlyDone) => {
           const writes = [];
           list.forEach((u, i) => {
             if (onlyDone && out[i] === undefined) return;
-            const { text, marks, keep, units } = entries.get(u);
-            let dst = typeof out[i] === 'string' ? out[i] : null;
-            if (dst !== null && html) dst = fromHtml(dst, req.targetLang, text);
-            if (dst !== null && isBlank(dst)) dst = null;
-            if (dst !== null && units && !inlineOk(text, dst, units)) { dst = null; inlineFail += 1; }
-            if (dst !== null && marks && !marksOk(text, dst, marks, keep)) { dst = null; markFail += 1; }
+            const { dst, why } = checkOut(u, out[i], html);
+            if (why === 'inline') inlineFail += 1;
+            if (why === 'marks') markFail += 1;
             if (dst === null) { fallback += 1; fallbackTexts.add(u); return; }
             translations.set(u, dst);
             writes.push(Promise.resolve()
@@ -1152,23 +1159,36 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
           { targetLang: req.targetLang, signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000, format: g.html ? 'html' : 'text', apiKey: g.html ? apiKey : '' },
         )));
         // 目標 zh-TW：Google 偶爾整句回簡體 → 含簡體字的段再送一次（sl=zh-CN、tl=zh-TW，格式和原請求相同，
-        // html 的標籤原樣保留）。轉換失敗就保留原譯文，不讓整個請求失敗（plans/imt-lite-google-html.md「後續：簡體轉繁體」）
+        // html 的標籤原樣保留）。轉換失敗就保留原譯文，不讓整個請求失敗（plans/imt-lite-google-html.md「後續：簡體轉繁體」）。
+        // - 第二次的結果要過和第一次同一套檢查（checkOut：標記齊全、不空白）才換上去；不合格（例如掉了標記）就留第一次的，
+        //   不可以讓一份壞掉的轉換結果蓋掉本來合格的譯文
+        // - 取消／關機不算「轉換失敗」：往上丟，讓整個請求以 CANCELLED／SHUTTING_DOWN 結束——還沒轉繁體的譯文不寫快取
+        //   （寫了之後同一段命中快取，就再也不會去轉）
+        const cancelled = () => Object.assign(new Error('cancelled'), { code: 'CANCELLED' });
         const toHant = async (g, out) => {
-          if (req.targetLang !== 'zh-TW' || !Array.isArray(out) || ctl.signal.aborted) return;
+          if (req.targetLang !== 'zh-TW' || !Array.isArray(out)) return;
           const idx = [];
           out.forEach((v, i) => { if (looksSimplified(v)) idx.push(i); });
           if (!idx.length) return;
+          if (ctl.signal.aborted) throw cancelled();
+          let got;
           try {
-            const got = await deps.google.translateBatch(idx.map((i) => out[i]), {
+            got = await deps.google.translateBatch(idx.map((i) => out[i]), {
               targetLang: 'zh-TW', sourceLang: 'zh-CN', signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000,
               format: g.html ? 'html' : 'text', apiKey: g.html ? apiKey : '',
             });
-            idx.forEach((i, k) => { if (typeof got[k] === 'string' && got[k].trim() !== '') out[i] = got[k]; });
-            hant += idx.length;
           } catch (e) {
+            if (ctl.signal.aborted) throw cancelled();
+            if (e && (e.code === 'CANCELLED' || e.code === 'SHUTTING_DOWN')) throw e;
             hantFail += idx.length;
             log.warn(`[imt-lite] ${ts()} 警告：Google 簡體轉繁體失敗，保留原譯文（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+            return;
           }
+          if (ctl.signal.aborted) throw cancelled();
+          idx.forEach((i, k) => {
+            const cand = Array.isArray(got) ? got[k] : undefined;
+            if (checkOut(g.list[i], cand, g.html).dst !== null) { out[i] = cand; hant += 1; } else hantFail += 1;
+          });
         };
         // 已翻好的塊照樣寫快取（腳本重送時不必再送 Google），再讓整個請求失敗
         let firstErr = null;

@@ -71,16 +71,19 @@ function makeFakeServer(dir, port, token, { cleanupCode = 0 } = {}) {
   fs.mkdirSync(path.join(dir, 'userscript'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ port, token }));
   fs.writeFileSync(path.join(dir, 'userscript', 'translate.user.js'), '// ==UserScript==\n// @version      9.8.7\n// ==/UserScript==\n');
-  fs.writeFileSync(path.join(dir, 'instance.js'), `process.stdout.write('{"ok":${cleanupCode === 0}}\\n'); process.exit(${cleanupCode});\n`);
+  // 兩個假程式都記下自己拿到哪些測試用環境變數（啟動器不可以把它們傳下來）：伺服器印在啟動那一行、清理寫進 cleanup-env.txt
+  const testEnv = `Object.keys(process.env).filter((k) => /^IMT_(TEST_|RUN_DIR$)/i.test(k)).map((k) => k.toUpperCase()).sort().join(',') || 'none'`;
+  fs.writeFileSync(path.join(dir, 'instance.js'), `require('fs').writeFileSync(__dirname + '/cleanup-env.txt', ${testEnv});\nprocess.stdout.write('{"ok":${cleanupCode === 0}}\\n'); process.exit(${cleanupCode});\n`);
   fs.writeFileSync(path.join(dir, 'server.js'), `
 const http = require('http'); const fs = require('fs');
+const testEnv = ${testEnv};
 const mark = __dirname + '/crashed-once';
 if (fs.existsSync(__dirname + '/crash-once') && !fs.existsSync(mark)) { fs.writeFileSync(mark, '1'); console.log('fake: will crash'); setTimeout(() => process.exit(4), 1500); }
 const srv = http.createServer((req, res) => {
   if (req.headers['x-token'] !== ${JSON.stringify(token)}) { res.writeHead(401); res.end('{}'); return; }
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ ok: true, plamo: { state: 'loaded' }, whisper: { state: 'stopped' } }));
-}).listen(${port}, '127.0.0.1', () => console.log('fake: 伺服器已啟動 control=' + process.env.IMT_TRAY_CONTROL));
+}).listen(${port}, '127.0.0.1', () => console.log('fake: 伺服器已啟動 control=' + process.env.IMT_TRAY_CONTROL + ' env=' + testEnv));
 process.stdin.on('data', (d) => { if (String(d).includes('stop')) { console.log('fake: got stop'); srv.close(); process.exit(0); } });
 process.stdin.on('end', () => process.exit(0));
 `);
@@ -168,6 +171,34 @@ $after`);
   assert.equal(a.code, 4);
   assert.equal(a.state, 'Running', a.tail);
   assert.match(a.tail, /自動重啟/);
+});
+
+test('Supervisor：啟動伺服器與跑清理時，不把測試用環境變數（IMT_TEST_*、IMT_RUN_DIR）傳下去', { skip: !win, timeout: 120000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(root, 's-'));
+  const port = await freePort();
+  makeFakeServer(dir, port, 'tok');
+  fs.writeFileSync(path.join(dir, 'crash-once'), '1');   // 異常結束一次 → 啟動器會跑一次清理再自動重啟
+  const out = await ps(`
+$env:IMT_TEST_MODE = '1'; $env:IMT_TEST_CONFIG = 'C:\\nowhere\\config.json'; $env:IMT_TEST_CACHE = 'C:\\nowhere\\cache'; $env:IMT_TEST_PORT = '1'; $env:IMT_RUN_DIR = 'C:\\nowhere\\run'
+$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${dir}', '${path.join(dir, 'l.log')}')
+[void]$sup.Start()
+$t0 = Get-Date
+while (((Get-Date) - $t0).TotalMilliseconds -lt 40000) {
+  $s = $sup.Snap()
+  # 伺服器的輸出是非同步讀進來的：等到兩次啟動的那一行都進了紀錄才往下
+  if ($s.ExitSerial -ge 1 -and [string]$s.State -eq 'Running' -and @($s.Tail | Where-Object { $_ -like '*fake: *control=*' }).Count -ge 2) { break }
+  Start-Sleep -Milliseconds 100
+}
+$s = $sup.Snap()
+$after = ${dump}
+$sup.Stop()
+$after`);
+  const a = JSON.parse(out);
+  assert.equal(a.state, 'Running', a.tail);
+  const lines = a.tail.split('|').filter((l) => /fake: 伺服器已啟動/.test(l));
+  assert.equal(lines.length, 2, a.tail);   // 第一次啟動＋自動重啟
+  for (const l of lines) assert.match(l, /control=1 env=none$/);
+  assert.equal(fs.readFileSync(path.join(dir, 'cleanup-env.txt'), 'utf8'), 'none');
 });
 
 test('Supervisor：異常結束後清理沒通過 → 不自動重啟、狀態留在異常結束並帶殘留說明', { skip: !win, timeout: 120000 }, async () => {

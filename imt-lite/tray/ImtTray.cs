@@ -227,6 +227,15 @@ namespace ImtTray
             Log("[tray] " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + msg);
         }
 
+        // 啟動器啟動的一律是正式伺服器：測試用的環境變數（server.js 的 IMT_TEST_*、instance.js 的 IMT_RUN_DIR）不往下傳，
+        // 啟動器自己的環境裡就算殘留這些變數，也不會把設定檔、快取、連接埠、實例檔帶到別處
+        static readonly string[] TestEnvNames = { "IMT_TEST_MODE", "IMT_TEST_CONFIG", "IMT_TEST_CACHE", "IMT_TEST_PORT", "IMT_RUN_DIR" };
+
+        static void DropTestEnv(ProcessStartInfo psi)
+        {
+            foreach (string name in TestEnvNames) psi.EnvironmentVariables.Remove(name);
+        }
+
         // ---- 啟動 ----
         // 回 false：已在跑、或連接埠被別的伺服器占用（狀態變「已有另一個伺服器」）
         public bool Start()
@@ -256,6 +265,7 @@ namespace ImtTray
                 psi.StandardOutputEncoding = Encoding.UTF8;
                 psi.StandardErrorEncoding = Encoding.UTF8;
                 psi.EnvironmentVariables["IMT_TRAY_CONTROL"] = "1";
+                DropTestEnv(psi);
                 Process p = new Process();
                 p.StartInfo = psi;
                 p.EnableRaisingEvents = true;
@@ -364,6 +374,7 @@ namespace ImtTray
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;
+                DropTestEnv(psi);
                 StringBuilder sb = new StringBuilder();
                 using (Process p = new Process())
                 {
