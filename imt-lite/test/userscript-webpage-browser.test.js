@@ -4516,7 +4516,7 @@ test('原地換字 修訂2：多個文字節點的段落每個節點一個標記
   await trigger(env, TRANSLATION());
   const items = env.live().flatMap((r) => r.body.items);
   const by = (re) => items.find((it) => re.test(it.text));
-  assert.deepEqual(by(/Click/), { id: by(/Click/).id, text: `${MK(1, 'Click')} ${MK(2, 'this link')} ${MK(3, 'to continue.')}`, marks: 3 });
+  assert.deepEqual(by(/Click/), { id: by(/Click/).id, text: `${MK(1, 'Click')} ${MK(2, 'this link')} ${MK(3, 'to continue.')}`, marks: 3, keep: [2, 3] });
   assert.deepEqual([by(/First/).text, by(/First/).marks], [`${MK(1, 'First line')} ${MK(2, 'second line')}`, 2], '<br> 兩側各一個標記');
   assert.deepEqual([by(/Contact/).text, by(/Contact/).marks], [`${MK(1, 'Contact us')} ${MK(2, 'anytime here')}`, 2], 'svg 不算文字');
   assert.deepEqual(by(/Only one/), { id: by(/Only one/).id, text: 'Only one text node here' }, '單一文字節點：純文字、沒有 marks');
@@ -4919,9 +4919,10 @@ test('位置類別：麵包屑連結、按鈕、欄位名稱、標題的短字�
       assert.ok(it, `長段落照送：${text.slice(0, 8)}`);
       assert.equal(Object.prototype.hasOwnProperty.call(it, 'kind'), false, '長段落（就算在 label 裡）沒有 kind 這個鍵');
     }
-    // 送出去的只有 id／text／marks／kind；kind 只會是四個字樣；class、aria-label、href 的內容不出現在任何請求裡
+    // 送出去的只有 id／text／marks／keep／kind；kind 只會是四個字樣；class、aria-label、href 的內容不出現在任何請求裡
     for (const it of items) {
-      for (const k of Object.keys(it)) assert.ok(['id', 'text', 'marks', 'kind'].includes(k), `多送了欄位：${k}`);
+      for (const k of Object.keys(it)) assert.ok(['id', 'text', 'marks', 'keep', 'kind'].includes(k), `多送了欄位：${k}`);
+      keepShape(it);
       if ('kind' in it) assert.ok(['nav', 'button', 'label', 'heading'].includes(it.kind), String(it.kind));
     }
     for (const r of [...env.syncs(), ...env.ticketReqs]) {
@@ -4976,10 +4977,17 @@ const deepPage = (env) => deepSnap(env.dom.head) + deepSnap(env.dom.body);
 const sentTextsOf = (env) => sentItems(env).map((it) => it.text);
 // 網頁翻譯的變動觀察器（有在看 body 的那一個）
 const webMo = (env) => env.mos.find((m) => m.targets.some((t) => t.target === env.dom.body)) || null;
-// 送出的每一筆只有 id／text／marks／kind；請求本體只有 items 與 targetLang；secrets 不出現在任何請求裡
+// keep（不可留空的格號）：只有帶 marks 的才有、而且一定有；內容只會是 1..marks、由小到大、不重複的整數
+function keepShape(it) {
+  const has = Object.prototype.hasOwnProperty.call(it, 'keep');
+  assert.equal(has, !!it.marks, 'keep 只跟著 marks');
+  if (has) assert.ok(Array.isArray(it.keep) && it.keep.every((k, j) => Number.isInteger(k) && k >= 1 && k <= it.marks && (j === 0 || k > it.keep[j - 1])), JSON.stringify(it.keep));
+}
+// 送出的每一筆只有 id／text／marks／keep／kind；請求本體只有 items 與 targetLang；secrets 不出現在任何請求裡
 function onlyTextSent(env, ...secrets) {
   for (const it of sentItems(env)) {
-    for (const k of Object.keys(it)) assert.ok(['id', 'text', 'marks', 'kind'].includes(k), `多送了欄位：${k}`);
+    for (const k of Object.keys(it)) assert.ok(['id', 'text', 'marks', 'keep', 'kind'].includes(k), `多送了欄位：${k}`);
+    keepShape(it);
     if ('kind' in it) assert.ok(['nav', 'button', 'label', 'heading'].includes(it.kind), String(it.kind));
   }
   for (const r of [...env.syncs(), ...env.ticketReqs]) {
@@ -6404,5 +6412,132 @@ test('0.15.7 圖示字型（動態）：之後才加進來的圖示鈕也不翻�
   assert.equal(env.syncs().length, n, '圖示都不送');
   assert.deepEqual(textsUnder(byId(env, 'lateIcon')), ['favorite']);
   assert.deepEqual(textsUnder(byId(env, 'ico')), ['close']);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 0.15.8：帶標記的段落多帶 keep（不可留空的格號；plans/imt-lite-web-marks-keep.md A3）
+// 真機：en.wikipedia.org/wiki/Bicycle_brake 導言 `A <b>bicycle brake</b> reduces…`，模型把名稱放進冠詞那格、粗體那格留空
+// ---------------------------------------------------------------------------
+
+function keepPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {},
+    h('p', { id: 'w' }, 'A ', h('b', {}, 'bicycle brake'), ' reduces the speed of a bicycle.'),
+    h('p', { id: 'l' }, 'Read the ', h('a', { href: '/s' }, 'full story'), ' of the ', h('i', {}, 'new model'), ' right now'),
+    h('p', { id: 'long' }, 'This long warning text has many words ', h('a', { href: '/d' }, 'details')),
+    h('p', { id: 'br' }, 'First line', h('br', {}), 'second line'),
+    h('p', { id: 'deep' }, h('span', {}, h('b', {}, 'An')), ' apple'),
+    h('p', { id: 'one' }, 'Only one text node here'),
+    h('p', { id: 'n' }, 'Both ⟦y⟧ and 〚z〛 ', h('b', {}, 'appear here')),
+  ));
+}
+const hasKey = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+test('0.15.8 keep：帶標記的 item 多帶 keep（1 起算的格號）——連結／粗體裡的格、長句與有句尾標點的格在裡面，段落直屬的短虛詞格不在；全部可丟時是空陣列；純文字與逐節點的 item 沒有 keep 鍵', async () => {
+  const env = makeEnv({ gmStore: paired(), page: keepPage });
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999 } }));
+  const first = env.live();
+  const items = first.flatMap((r) => r.body.items);
+  const by = (re) => items.find((it) => re.test(it.text));
+  assert.deepEqual(by(/bicycle brake/), {
+    id: by(/bicycle brake/).id, text: `${MK(1, 'A')} ${MK(2, 'bicycle brake')} ${MK(3, 'reduces the speed of a bicycle.')}`, marks: 3, keep: [2, 3],
+  }, '冠詞那格可丟；粗體裡的名稱、有句點的那格不可空');
+  assert.deepEqual([by(/full story/).marks, by(/full story/).keep], [5, [2, 4]], '連結與斜體裡的格；Read the／of the／right now 是段落直屬的短片段');
+  assert.deepEqual([by(/long warning/).marks, by(/long warning/).keep], [2, [1, 2]], '超過 4 個詞的直屬文字是實質內容');
+  assert.deepEqual([by(/First line/).marks, by(/First line/).keep], [2, []], '兩格都可丟：空陣列（鍵還是帶著）');
+  assert.ok(hasKey(by(/First line/), 'keep'));
+  assert.deepEqual([by(/apple/).marks, by(/apple/).keep], [2, [1]], '行內元素裡（不管幾層）的短字也不可空');
+  assert.deepEqual(by(/Only one/), { id: by(/Only one/).id, text: 'Only one text node here' }, '純文字：沒有 marks、沒有 keep');
+  const nodes = items.filter((it) => /Both|appear/.test(it.text));
+  assert.equal(nodes.length, 2);
+  for (const it of nodes) assert.deepEqual(Object.keys(it).sort(), ['id', 'text'], '逐節點（跳脫不了）：沒有 marks、沒有 keep');
+  // keep 的格式：伺服器只收 1..marks、由小到大、不重複的整數；沒有 marks 就不能帶
+  for (const it of items) keepShape(it);
+  // 送出的 keep 和套用時驗的是同一個判斷：不在 keep 裡的格留空 → 合格、照套；keep 裡的格留空 → 不合格、改逐節點（逐節點不帶 keep）
+  const lid = by(/full story/).id;
+  const emptied = (it, drop) => it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, s) => MK(n, drop(Number(n)) ? '' : `譯:${s}`));
+  for (const r of first) {
+    reply(r, 200, {
+      items: r.body.items.map((it) => {
+        if (!it.marks) return { id: it.id, text: `譯:${it.text}` };
+        if (it.id === lid) return { id: it.id, text: emptied(it, (n) => n === 2) };              // 連結那格空了
+        if (!it.keep.length) return { id: it.id, text: emptied(it, () => false) };
+        return { id: it.id, text: emptied(it, (n) => !it.keep.includes(n)) };                    // 可丟的格全部留空
+      }),
+    });
+  }
+  await settle(env);
+  assert.deepEqual(textsUnder(byId(env, 'w')).map((s) => s.trim()), ['', '譯:bicycle brake', '譯:reduces the speed of a bicycle.'], '冠詞清掉、不留「A 自行車煞車」');
+  assert.deepEqual(textsUnder(byId(env, 'deep')).map((s) => s.trim()), ['譯:An', '']);
+  assert.deepEqual(textsUnder(byId(env, 'long')).map((s) => s.trim()), ['譯:This long warning text has many words', '譯:details']);
+  assert.equal(env.by('web-mark').reduce((n, d) => n + d.fail, 0), 1, '只有連結那格空了的那一段不合格');
+  const retry = env.live();
+  assert.equal(retry.length, 1);
+  assert.deepEqual(retry[0].body.items, ['Read the', 'full story', 'of the', 'new model', 'right now'].map((text, i) => ({ id: `${lid}.${i}`, text })), '逐節點：只有 id 與 text');
+  reply(retry[0], 200, markEcho(retry[0]));
+  await settle(env);
+  assert.deepEqual(textsUnder(byId(env, 'l')).map((s) => s.trim()), ['譯:Read the', '譯:full story', '譯:of the', '譯:new model', '譯:right now']);
+  onlyTextSent(env, '/s', '/d');
+  // 和伺服器的請求驗證對得上（webpage.js：keep 只能跟著 marks、1..marks、由小到大；不合法會 400），而且 keep 原樣留著
+  const { validateWebpageRequest } = require('../webpage.js');
+  for (const r of env.syncs()) {
+    const body = JSON.parse(JSON.stringify(r.body));
+    assert.deepEqual(validateWebpageRequest(body).items.map((it) => it.keep), body.items.map((it) => it.keep));
+  }
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.8 keep：雙語模式整段送純文字，沒有任何 item 帶 marks 或 keep', async () => {
+  const env = makeEnv({ gmStore: paired(), page: keepPage });
+  await trigger(env, SETTINGS({ webpage: { immediateChars: 99999 } }));
+  const items = env.live().flatMap((r) => r.body.items);
+  assert.ok(items.some((it) => it.text === 'A bicycle brake reduces the speed of a bicycle.'));
+  for (const it of items) assert.deepEqual(Object.keys(it).sort(), ['id', 'text'], it.text);
+  await answerAll(env, echo);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.8 keep：對照表不跨 keep 共用——同樣的帶標記文字、結構不同（不可空的格不同）要另外送；結構相同的照舊立即重現不發請求；還原再點都從對照表重現', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', { id: 'm' }, h('p', { id: 'p1' }, h('b', {}, 'Open'), ' ', h('b', {}, 'the menu'))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999 } }));
+  const TEXT = `${MK(1, 'Open')} ${MK(2, 'the menu')}`;
+  assert.deepEqual(sentItems(env).map((it) => [it.text, it.marks, it.keep]), [[TEXT, 2, [1, 2]]]);
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(byId(env, 'p1')).map((s) => s.trim()).filter(Boolean), ['譯:Open', '譯:the menu']);
+  const n = env.syncs().length;
+  // 同樣的文字、兩格都是段落直屬（都可丟）：keep 不同 → 不拿前一段的譯文，另外送
+  const p2 = env.h('p', { id: 'p2' }, 'Open', env.h('br', {}), 'the menu');
+  byId(env, 'm').appendChild(p2);
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  assert.equal(env.syncs().length, n + 1, '結構不同：另外送一次');
+  const again = env.syncs()[n].body.items;
+  assert.deepEqual(again.map((it) => [it.text, it.marks, it.keep]), [[TEXT, 2, []]], '文字與標記數一樣、keep 不同');
+  assert.deepEqual(textsUnder(p2), ['Open', 'the menu'], '還沒回來：不拿別的結構的譯文');
+  await answerAll(env, (rec) => ({ items: rec.body.items.map((it) => ({ id: it.id, text: `${MK(1, '打開')}${MK(2, '選單')}` })) }));
+  assert.deepEqual(textsUnder(p2), ['打開', '選單']);
+  // 結構和第一段相同：對照表立即重現、不發請求
+  const p3 = env.h('p', { id: 'p3' }, env.h('b', {}, 'Open'), ' ', env.h('b', {}, 'the menu'));
+  byId(env, 'm').appendChild(p3);
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  assert.equal(env.syncs().length, n + 1, '同文字、同 keep：不發請求');
+  assert.deepEqual(textsUnder(p3).map((s) => s.trim()).filter(Boolean), ['譯:Open', '譯:the menu']);
+  // 還原再點：各自從自己的鍵重現
+  click(env);
+  await settle(env);
+  assert.deepEqual(textsUnder(p2), ['Open', 'the menu']);
+  click(env);
+  await settle(env);
+  assert.equal(env.syncs().length, n + 1, '還原再點不重送');
+  assert.deepEqual(textsUnder(byId(env, 'p1')).map((s) => s.trim()).filter(Boolean), ['譯:Open', '譯:the menu']);
+  assert.deepEqual(textsUnder(p2), ['打開', '選單']);
   assert.deepEqual(env.by('web-error'), []);
 });
