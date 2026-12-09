@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.31
+// @version      0.15.32
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.31';
+const VERSION = '0.15.32';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -10246,6 +10246,16 @@ function startWebpage(diag, loaderHost, live) {
       return typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
     } catch (_) { return null; }
   };
+  // 偽元素（'::before'／'::after'）的 content；讀不到回空字串（呼叫端當成「不確定」）
+  const pseudoContent = (el, which) => {
+    try {
+      const d = el.ownerDocument;
+      const v = d && !isMain(d) ? d.defaultView : null;
+      const cs = v && typeof v.getComputedStyle === 'function' ? v.getComputedStyle(el, which)
+        : (typeof getComputedStyle === 'function' ? getComputedStyle(el, which) : null);
+      return cs ? String(cs.content || '').trim() : '';
+    } catch (_) { return ''; }
+  };
   const frame = win.top !== win.self && loaderHost && isObj(loaderHost.frame) ? loaderHost.frame : null;   // null＝最上層
   // 最上層視窗：腳本沙箱裡的 window 可能是包過一層的，和 event.source／別的視窗的 .top 比對時兩種都認
   let realWin = null;
@@ -11395,13 +11405,20 @@ function startWebpage(diag, loaderHost, live) {
     if (els.length > WEB_MARK_MAX) return no('long');
     // 第一個到最後一個帶內容的子節點之間，只能有帶內容的節點、只有空白的文字、註解（<br>、圖片、圖示、略過的子樹都不行：
     // 搬動的元素不可跨過它們）；頭尾外側的不受限、留在原地
+    // 例外（plans/imt-lite-web-inline-filler.md）：不佔畫面的元素（display:none，如維基段落裡的 <link>）留在原本的位置
+    // （fixed，同註解）；只裝空白的行內元素（<span>&nbsp;</span>）搬到這段範圍的最後（spacers）——兩種都不寫、不移除
     let a = -1;
     let b = -1;
     for (let k = 0; k < kids.length; k++) if (free.has(k) || unitAt.has(k)) { if (a === -1) a = k; b = k; }
+    const fixed = new Set();
+    const spacers = new Set();
     for (let k = a + 1; k < b; k++) {
       if (free.has(k) || unitAt.has(k)) continue;
       const c = kids[k];
       if (c.nodeType === 8 || (c.nodeType === 3 && !/\S/.test(srcOf(c)))) continue;
+      const fill = c.nodeType === 1 ? inlineFiller(c) : '';
+      if (fill === 'hidden') { fixed.add(k); continue; }
+      if (fill === 'blank') { spacers.add(k); continue; }
       return no('gap');
     }
     // 段落自己不是 flex／grid 容器（子項的先後是版面）；單位是行內系
@@ -11434,7 +11451,32 @@ function startWebpage(diag, loaderHost, live) {
       if (els.indexOf(n) !== -1) return no('focus');
       break;
     }
-    return { ok: true, kids, a, b, free, els, kinds, unitOf, tn: P.tn.map((t) => t.node) };
+    return { ok: true, kids, a, b, free, els, kinds, unitOf, fixed, spacers, tn: P.tn.map((t) => t.node) };
+  }
+
+  // 段落中間不帶任何要翻的字的元素，能不能留在行內重排的範圍裡（inlineEligible 的 gap 例外）：
+  // 'hidden'＝計算後 display:none（整個不畫，搬動的元素跨過它畫面不變）；
+  // 'blank'＝display 恰好是 inline、沒有子元素、裡面的字不是空的而且全是空白（含 &nbsp;）、::before／::after 沒有內容、
+  //         不是搬動會有副作用的標籤或自訂元素、不可編輯、沒有 shadow root；
+  // ''＝其他（<br>、圖片、用 CSS 畫的圖示、樣式讀不到的）→ 照舊算 gap
+  function inlineFiller(c) {
+    const cs = computed(c);
+    if (!cs) return '';
+    const d = String(cs.display || '').trim();
+    if (d === 'none') return 'hidden';
+    if (d !== 'inline') return '';
+    const tag = tagOf(c);
+    if (WEB_INLINE_NO_MOVE.has(tag) || tag.indexOf('-') !== -1 || openRoot(c)) return '';
+    const ce = attrOfEl(c, 'contenteditable');
+    if (ce !== null && String(ce).toLowerCase() !== 'false') return '';
+    if ((c.children || []).length) return '';
+    const text = String(c.textContent || '');
+    if (text === '' || /\S/.test(text)) return '';
+    for (const which of ['::before', '::after']) {
+      const content = pseudoContent(c, which);
+      if (content !== 'none' && content !== 'normal') return '';
+    }
+    return 'blank';
   }
 
   // 先算好再動手（不碰網頁）：q＝inlineEligible 的結果、r＝webInlineDecode 的結果。
@@ -11496,10 +11538,17 @@ function startWebpage(diag, loaderHost, live) {
       if (v === '') return null;
       writes.push([t.node, normalizeWebText(v) === t.text ? null : v]);
     }
+    // 註解與不佔畫面的元素（q.fixed）留在原本的位置；只裝空白的行內元素（q.spacers）排到最後
+    const fixed = q.fixed || new Set();
+    const spacers = q.spacers || new Set();
     const mid = [];
     let si = 0;
-    for (let k = a; k <= b; k++) mid.push(kids[k].nodeType === 8 ? kids[k] : seq[si++]);
+    for (let k = a; k <= b; k++) {
+      if (spacers.has(k)) continue;
+      mid.push(kids[k].nodeType === 8 || fixed.has(k) ? kids[k] : seq[si++]);
+    }
     while (si < seq.length) mid.push(seq[si++]);
+    for (const k of spacers) mid.push(kids[k]);
     return { target: [...kids.slice(0, a), ...mid, ...kids.slice(b + 1)], writes, make };
   }
 
