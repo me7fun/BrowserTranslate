@@ -685,7 +685,7 @@ test('短的外語段：連續 3 段短段都是同一種外語 → 第 3 段起
   assert.deepEqual(await sentOf([['Hi', 'en', 500], ['Yes', 'en', 500], ['うん', 'ja', 400], ['No', 'en', 500], ['Why', 'en', 500]]), ['うん']);
   assert.equal(switchLogs().length, 0);
   // 夾一段空的辨識結果（音樂、雜音常見）也重算：英文 2 段 → 空 → 英文 2 段，都丟
-  assert.deepEqual(await sentOf([['Hm', 'en', 500], ['Ah', 'en', 500], ['', 'en', 500], ['Oh', 'en', 500], ['Eh', 'en', 500]]), []);
+  assert.deepEqual(await sentOf([['え', 'ja', 400], ['Hm', 'en', 500], ['Ah', 'en', 500], ['', 'en', 500], ['Oh', 'en', 500], ['Eh', 'en', 500]]), ['え']);
   assert.equal(switchLogs().length, 0);
   // 夾一段夠長的日文也重算
   assert.deepEqual(await sentOf([...LONG_JA(1, 6), ['One', 'en', 500], ['Two', 'en', 500]]), ['長い文6']);
