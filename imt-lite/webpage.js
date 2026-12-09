@@ -534,7 +534,7 @@ function translateWebpage(body, deps, opts = {}) {
       }
 
       finished = true;
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 ${summary(t0, 'ok')} cached=${cached}`);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 ${summary(t0, 'ok')} cached=${cached} kinds=${req.items.filter((it) => it && it.kind).length}`);
       return { items: assembleItems(req.items, translations, failed), cached, retried, durationMs };
     } catch (err) {
       finished = true;
