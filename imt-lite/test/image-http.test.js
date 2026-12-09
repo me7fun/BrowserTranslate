@@ -331,6 +331,26 @@ test('關機：有下載卡住的圖片時 close() 照常收尾，下載被中�
   assert.equal(imageStats(s.srv.queue).jobs, 0);
 });
 
+test('0.14.4 舊腳本連新伺服器：claude 回 120 塊（精簡格式）→ 沒宣告 maxBlocks 的交件拿到前 80 塊＋partial（舊腳本的驗證收得下）；宣告 maxBlocks:200 的拿到全部 120 塊', async (t) => {
+  const many = Array.from({ length: 120 }, (_, i) => [10 + (i % 20) * 55, 10 + Math.floor(i / 20) * 30, 60 + (i % 20) * 55, 34 + Math.floor(i / 20) * 30, 'h', `QZSRC${i}`, `QZDST${i}`]);
+  const s = await startServer(t, { submitGraceMs: 3000, env: { FAKE_CLAUDE_IMAGE_BLOCKS: JSON.stringify(many) } });
+  const url = imgUrl('dense');
+  const oldRes = await s.submit(req(url));
+  assert.equal(oldRes.status, 200, oldRes.text);
+  assert.equal(oldRes.json.result.blocks.length, 80);
+  assert.equal(oldRes.json.result.partial, true);
+  const us = require('../userscript/translate.user.js');
+  const legacyValidate = (r) => (Array.isArray(r.blocks) && r.blocks.length <= 80 ? r : null);   // 0.14.1 的腳本：超過 80 塊整份不收
+  assert.ok(legacyValidate(oldRes.json.result));
+  const newRes = await s.submit(req(url, { maxBlocks: 200 }));
+  assert.equal(newRes.status, 200, newRes.text);
+  assert.equal(newRes.headers['x-cache'], 'HIT');
+  assert.equal(newRes.json.result.blocks.length, 120);
+  assert.equal(newRes.json.result.partial, undefined);
+  assert.equal(us.validateImageResult(newRes.json.result).blocks.length, 120);
+  assert.equal(s.launches().filter((l) => l.task === 'image').length, 1);
+});
+
 test('收尾：log 不含完整網址、路徑、查詢字串、網頁路徑、原文／譯文、通行碼', () => {
   for (const logs of allLogs) {
     const all = logs.join('\n');

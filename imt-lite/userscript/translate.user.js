@@ -1998,6 +1998,8 @@ const MESSAGES = Object.freeze({
     imgNoText: '這張圖沒有需要翻譯的文字',
     imgOff: '圖片翻譯已在設定裡關閉',
     imgWorking: '翻譯中…',
+    imgSlow: '圖片字多，翻譯中…（已等 {sec} 秒）',
+    imgPartial: '字太多，部分文字未翻譯',
     imgBlocked: '這個網站不允許顯示譯圖',
     imgRenderOff: '無法產生譯圖：伺服器那台電腦需要 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 opencv 與 pillow）',
     imgRenderFail: '產生譯圖失敗',
@@ -2153,6 +2155,8 @@ const MESSAGES = Object.freeze({
     imgNoText: 'No text to translate in this image',
     imgOff: 'Image translation is turned off in settings',
     imgWorking: 'Translating…',
+    imgSlow: 'Lots of text in this image, still translating… ({sec}s)',
+    imgPartial: "Too much text: some of it wasn't translated",
     imgBlocked: "This site doesn't allow showing the translated image",
     imgRenderOff: "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with opencv and pillow)",
     imgRenderFail: "Couldn't make the translated image",
@@ -2308,6 +2312,8 @@ const MESSAGES = Object.freeze({
     imgNoText: 'この画像には翻訳する文字がありません',
     imgOff: '画像翻訳は設定でオフになっています',
     imgWorking: '翻訳中…',
+    imgSlow: '文字が多い画像です。翻訳中…（{sec} 秒経過）',
+    imgPartial: '文字が多すぎるため、一部は翻訳していません',
     imgBlocked: 'このサイトでは翻訳した画像を表示できません',
     imgRenderOff: '翻訳画像を作れません：サーバーのパソコンに Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、opencv と pillow 入り）が必要です',
     imgRenderFail: '翻訳画像を作れませんでした',
@@ -3900,11 +3906,13 @@ function sameImageFile(bg, url) {
 }
 
 const IMAGE_RENDERED_MAX = 12 * 1024 * 1024;   // 譯圖 base64 上限（同伺服器）
+const IMAGE_MAX_BLOCKS = 200;                  // 一張圖最多幾塊（同伺服器 image.js 的 MAX_BLOCKS；交件時宣告，舊腳本是 80）
 
-// 伺服器的 result → { width, height, blocks:[{ box, dir, dst }], rendered:{ mediaType, base64 } | null }；
-// 任何一塊不對、譯圖格式不對就整份不收（null）。rendered 是 null＝沒有文字或舊伺服器（沒有譯圖），由呼叫端分辨
+// 伺服器的 result → { width, height, blocks:[{ box, dir, dst }], rendered:{ mediaType, base64 } | null, partial?: true }；
+// 任何一塊不對、譯圖格式不對就整份不收（null）。rendered 是 null＝沒有文字或舊伺服器（沒有譯圖），由呼叫端分辨。
+// partial：字太多、有些塊沒翻（伺服器照常給譯圖）
 function validateImageResult(r) {
-  if (!isObj(r) || !Array.isArray(r.blocks) || r.blocks.length > 80) return null;
+  if (!isObj(r) || !Array.isArray(r.blocks) || r.blocks.length > IMAGE_MAX_BLOCKS) return null;
   const { width: W, height: H } = r;
   if (!(Number.isFinite(W) && W > 0 && Number.isFinite(H) && H > 0)) return null;
   const blocks = [];
@@ -3916,7 +3924,9 @@ function validateImageResult(r) {
   const g = r.rendered;
   if (g !== undefined && g !== null && !(isObj(g) && (g.mediaType === 'image/png' || g.mediaType === 'image/jpeg')
     && typeof g.base64 === 'string' && g.base64.length > 0 && g.base64.length <= IMAGE_RENDERED_MAX && /^[A-Za-z0-9+/]+={0,2}$/.test(g.base64))) return null;
-  return { width: W, height: H, blocks, rendered: isObj(g) ? { mediaType: g.mediaType, base64: g.base64 } : null };
+  const out = { width: W, height: H, blocks, rendered: isObj(g) ? { mediaType: g.mediaType, base64: g.base64 } : null };
+  if (r.partial === true) out.partial = true;
+  return out;
 }
 
 // 換圖時 srcset 的密度描述：檔案寬（伺服器回的）÷ 圖的 naturalWidth（瀏覽器已依原本的密度換算過），
@@ -7465,6 +7475,9 @@ function startLive(diag) {
 
 const IMG_PROBE_MS = 5000;        // 候選譯圖網址的驗證期限
 const IMG_FAIL_MIN_MS = 1500;     // 失敗訊息至少顯示多久（長訊息照字數延長，最多 4 秒）
+const IMG_SLOW_MS = 15000;        // 等了這麼久還沒好 → 等待文案改成「圖片字多，翻譯中…（已等 N 秒）」
+const IMG_SLOW_STEP_MS = 5000;    // 之後每隔這麼久更新一次秒數
+const IMG_PARTIAL_MS = 3500;      // 部分結果（字太多、有些沒翻）的提示顯示多久（譯圖照常換上）
 
 const IMG_CSS = [
   '.btn{position:fixed;z-index:2;box-sizing:border-box;width:26px;height:26px;border-radius:50%;background:#ea4c89;color:#fff;display:flex;'
@@ -7811,8 +7824,8 @@ function startImage(diag, loaderHost) {
     }
   }
 
-  // 狀態框：key＝提示鍵（null 收起）；loading＝前面加轉圈
-  function setStatus(ent, key, loading) {
+  // 狀態框：key＝提示鍵（null 收起）；loading＝前面加轉圈；params＝提示裡的 {名稱} 代入值
+  function setStatus(ent, key, loading, params) {
     clearTimeout(ent.stTimer);
     ent.stTimer = null;
     if (!key) {
@@ -7822,7 +7835,7 @@ function startImage(diag, loaderHost) {
     }
     if (!ent.st) ent.st = rootEl.appendChild(mk('div', 'st'));
     ent.st.classList[loading ? 'add' : 'remove']('ld');
-    ent.st.textContent = t(key, uiLang());
+    ent.st.textContent = t(key, uiLang(), params);
   }
 
   // 回到原圖的狀態；有提示鍵就在圖中央顯示（1.5 秒起、長訊息照字數延長，期間按鈕留著）
@@ -7900,16 +7913,33 @@ function startImage(diag, loaderHost) {
     body.url = imageRequestUrl(ent.src);
     body.targetLang = view.targetLang;
     body.pageOrigin = location.origin;
+    body.maxBlocks = IMAGE_MAX_BLOCKS;   // 宣告收得下 200 塊（沒宣告的舊腳本伺服器只給 80 塊）
     const t0 = performance.now();
     // 回應回來時：已經收掉、重按過、換頁了 → 丟棄
     const live = () => ent.my === my && ents.get(ent.img) === ent && !navCheck();
     ent.handle = transport.send(body, { urgent: true, deadlineMs: view.timeoutMs });
+    // 等待文案依已等時間更新（修訂 8）：15 秒起改成「圖片字多，翻譯中…（已等 N 秒）」，之後每 5 秒更新。
+    // 秒數取「計時器排的」與「實際經過的」較大者（背景分頁的計時器會被延後）。計時器掛在 ent.stTimer：
+    // 狀態框換掉或收起（setStatus）、收掉這張（drop）時一起清掉
+    const slow = (delay, sec) => {
+      ent.stTimer = setTimeout(g(() => {
+        if (!live() || ent.phase !== 'loading') return;
+        const shown = Math.max(sec, Math.floor((performance.now() - t0) / 1000));
+        setStatus(ent, 'imgSlow', true, { sec: shown });
+        place(ent);
+        slow(IMG_SLOW_STEP_MS, shown + IMG_SLOW_STEP_MS / 1000);
+      }, 'img-slow'), delay);
+    };
+    slow(IMG_SLOW_MS, IMG_SLOW_MS / 1000);
     ent.handle.promise.then(g((v) => {
       if (!live()) return;
+      clearTimeout(ent.stTimer);
+      ent.stTimer = null;
       const res = validateImageResult(v.result);
-      diag('img-result', { ok: !!res, ms: Math.round(performance.now() - t0), blocks: res ? res.blocks.length : null, cached: v.cached === true });
+      const partial = !!res && res.partial === true;
+      diag('img-result', { ok: !!res, ms: Math.round(performance.now() - t0), blocks: res ? res.blocks.length : null, cached: v.cached === true, partial });
       if (!res) return idle(ent, 'selFailed');
-      if (!res.blocks.length) return idle(ent, 'imgNoText');
+      if (!res.blocks.length) return idle(ent, partial ? 'imgPartial' : 'imgNoText');   // 部分結果卻一塊譯文都沒有：不說「沒有要翻的字」
       if (!res.rendered) return idle(ent, 'serverOutdated');   // 舊伺服器：只有文字框、沒有譯圖
       ent.handle = null;
       swapIn(ent, res, live);
@@ -7977,7 +8007,7 @@ function startImage(diag, loaderHost) {
         if (!alive) { for (const rest of list.slice(i + 1)) if (rest.blob) revoke(rest.url); return; }
         if (!ok) return next(i + 1);
         for (const rest of list.slice(i + 1)) if (rest.blob) revoke(rest.url);
-        applySwap(ent, c, res.width);
+        applySwap(ent, c, res.width, res.partial === true);
         diag('img-swap', { ok: true, kind: c.blob ? 'blob' : 'data', ms: Math.round(performance.now() - t0) });
       });
     };
@@ -7987,7 +8017,8 @@ function startImage(diag, loaderHost) {
   // 逐項記下原值（有沒有這個屬性、原本的值）與寫入後讀回的值，再換：
   // X → 背景兄弟的 background-image；一般 <img> → <picture> 裡每個 <source> 的 srcset 拿掉、img 的 sizes 拿掉、
   // srcset 換成帶密度的譯圖（密度≈1 就拿掉）、src 換成譯圖
-  function applySwap(ent, c, fileW) {
+  // partial：字太多、有些塊沒翻——換上之後在圖中央提示幾秒（譯圖留著）
+  function applySwap(ent, c, fileW, partial) {
     const items = [];
     const setAttr = (el, name, value) => {
       const had = el.hasAttribute(name);
@@ -8017,6 +8048,10 @@ function startImage(diag, loaderHost) {
     ent.blob = c.blob ? c.url : null;
     ent.phase = 'done';
     setStatus(ent, null);
+    if (partial) {
+      setStatus(ent, 'imgPartial', false);
+      ent.stTimer = setTimeout(g(() => { setStatus(ent, null); place(ent); }, 'img-partial'), IMG_PARTIAL_MS);
+    }
     label(ent);
     place(ent);
   }
