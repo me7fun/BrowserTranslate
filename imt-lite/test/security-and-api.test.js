@@ -92,6 +92,8 @@ async function startServer(t, {
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: htmlPath, userscriptPath: scriptPath, port: 0, log, maxPending,
     versionTtlOkMs, resolveCommand, claudeCwd: path.join(dir, 'cwd'), isolationTimeoutMs,
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: FAKE_VERSION, ...env },
+    // 固定成「沒裝 PLaMo 檔」：不看這台機器 %LOCALAPPDATA% 裡有沒有裝（有裝的機器 meta.webpageModels 會多一個 plamo）
+    livePlamoAvailability: () => ({ serverPath: '', modelPath: '', serverFound: false, modelFound: false }),
   });
   t.after(() => srv.close());
   if (waitIsolation) await srv.isolationReady;
