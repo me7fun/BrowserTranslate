@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const {
   loadOrCreateConfig, createConfigStore, sanitizePatch, toResponseSettings, ConfigError,
   siteHostOf, isSiteHost,
-  ALLOWED_MODELS, PLAMO_TASKS, GOOGLE_TASKS, TARGET_LANGS, UI_LANGS,
+  ALLOWED_MODELS, PLAMO_TASKS, GOOGLE_TASKS, TARGET_LANGS, UI_LANGS, PLAMO_MODEL, GOOGLE_MODEL,
 } = require('./config');
 const security = require('./security');
 const { HttpError } = security;
@@ -166,18 +166,26 @@ function validatePollBody(body) {
   return { tickets, waitMs, drop, urgent, seen };
 }
 
+const isPlainObjectBody = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
 // ---- PATCH /api/settings/quick 的內容檢查（值的列舉交給 validateSettings；這裡只管鍵與形狀）----
-const QUICK_KEYS = ['targetLang', 'displayMode', 'scope', 'autoTranslateSite'];
+const QUICK_KEYS = ['targetLang', 'displayMode', 'scope', 'autoTranslateSite', 'webpageModel'];
 const QUICK_SITE_KEYS = ['host', 'enabled'];
 
-// 回傳錯誤明細陣列（空陣列＝可以送進 store）
-function validateQuickBody(body) {
+// 回傳錯誤明細陣列（空陣列＝可以送進 store）。ctx.webpageModels：當下網頁翻譯可選的模型（在授權檢查之後由呼叫端算好）
+function validateQuickBody(body, ctx = {}) {
   if (!isPlainObject(body)) return [{ path: '', message: '請求內容必須是 JSON 物件' }];
   const keys = Object.keys(body);
   if (keys.length === 0) return [{ path: '', message: '至少要有一個設定' }];
   const errors = [];
   for (const k of keys) {
     if (!QUICK_KEYS.includes(k)) errors.push({ path: k, message: '不認得的欄位' });
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'webpageModel')) {
+    const list = Array.isArray(ctx.webpageModels) ? ctx.webpageModels : [];
+    if (typeof body.webpageModel !== 'string' || !list.includes(body.webpageModel)) {
+      errors.push({ path: 'webpageModel', message: `必須是目前可選的模型之一（${list.join('、')}）` });
+    }
   }
   if (Object.prototype.hasOwnProperty.call(body, 'autoTranslateSite')) {
     const site = body.autoTranslateSite;
@@ -216,6 +224,7 @@ function quickPatch(cur, body) {
     if (!enabled && has) webpage.autoTranslateSites = list.filter((e) => siteHostOf(e) !== host);
   }
   if (Object.keys(webpage).length) patch.webpage = webpage;
+  if ('webpageModel' in body) patch.models = { webpage: body.webpageModel };
   return patch;
 }
 
@@ -890,6 +899,7 @@ async function createServer(options = {}) {
         // 可以選「PLaMo 3（本機）」（models.<用途>＝'plamo'）的用途；直播字幕另用 live.engine
         plamoTasks: [...PLAMO_TASKS],
         googleTasks: [...GOOGLE_TASKS],
+        webpageModels: webpageModelsOf(store.get()),
         targetLangs: [...TARGET_LANGS],
         uiLangs: [...UI_LANGS],
         userscriptVersion,
@@ -928,7 +938,9 @@ async function createServer(options = {}) {
     security.requireJsonContentType(req);
     const body = await security.readJsonBody(req);
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    const errors = validateQuickBody(body);
+    // 可選模型清單只在要改模型時才算（要查 PLaMo 檔案在不在）；授權檢查已在上面做完
+    const ctx = isPlainObjectBody(body) && Object.prototype.hasOwnProperty.call(body, 'webpageModel') ? { webpageModels: webpageModelsOf(store.get()) } : {};
+    const errors = validateQuickBody(body, ctx);
     if (errors.length) throw new HttpError(400, 'INVALID_SETTINGS', '設定值不正確', errors);
     let result;
     try {
@@ -937,6 +949,9 @@ async function createServer(options = {}) {
       if (e instanceof ConfigError) throw new HttpError(400, 'INVALID_SETTINGS', '設定值不正確', e.details);
       throw new HttpError(500, 'CONFIG_WRITE_FAILED', `寫入 config.json 失敗：${e.message}`);
     }
+    // 網頁翻譯模型真的換了才同步本機 PLaMo（選了 → 載入；改走 → 倒數釋放）；只改語言等不碰它的崩潰計數
+    const prevModel = result.previous && result.previous.models ? result.previous.models.webpage : undefined;
+    if (result.settings.models && result.settings.models.webpage !== prevModel) plamoHost.sync('settings');
     const { token, ...settings } = toResponseSettings(result.settings); // eslint-disable-line no-unused-vars
     sendJson(res, 200, { ok: true, settings });
   }
@@ -984,6 +999,17 @@ async function createServer(options = {}) {
   // 語音辨識的狀態摘要（/api/status 與「立即釋放」的回應共用）：live.js 的 whisperStatus() 再加辨識引擎
   function whisperSummary() {
     return { ...liveService.whisperStatus(), engine: liveService.asrEngine() };
+  }
+  // 網頁翻譯可選的模型（懸浮球面板的下拉、PATCH /api/settings/quick 的 webpageModel 白名單）：
+  // Claude 模型＋PLaMo（執行檔與所選大小的模型都在才列）＋Google
+  function webpageModelsOf(cfg) {
+    const out = [...ALLOWED_MODELS];
+    if (PLAMO_TASKS.includes('webpage')) {
+      const f = plamoFiles(cfg);
+      if (f.serverFound && f.modelFound) out.push(PLAMO_MODEL);
+    }
+    if (GOOGLE_TASKS.includes('webpage')) out.push(GOOGLE_MODEL);
+    return out;
   }
   function plamoFiles(cfg) {
     let a = {};

@@ -618,7 +618,7 @@ test('懸浮球：位移超過 5px 才算拖曳，剛好 5px 是點擊', () => {
 // ---------------------------------------------------------------------------
 
 const DEFAULT_WEB_VIEW = {
-  targetLang: 'zh-TW', uiLang: '', displayMode: 'dual', disabledSites: [], concurrency: 2,
+  targetLang: 'zh-TW', uiLang: '', displayMode: 'dual', disabledSites: [], concurrency: 2, webpageModel: null,
   webpage: { scope: 'main', continuous: true, autoTranslate: false, autoTranslateSites: [], minChars: 2, immediateChars: 4999, translateToBottom: false, inlineReorder: true },
   floatingBall: { enabled: true, side: 'right', opacity: 85, hiddenSites: [] },
 };
@@ -639,7 +639,7 @@ test('webSettingsView：合法值照用；不合法逐欄退回預設；共用�
   };
   const v = us.webSettingsView(s);
   assert.deepEqual(v, {
-    targetLang: 'ja', uiLang: 'en', displayMode: 'translation', disabledSites: ['x.com'], concurrency: 3,
+    targetLang: 'ja', uiLang: 'en', displayMode: 'translation', disabledSites: ['x.com'], concurrency: 3, webpageModel: null,
     webpage: { scope: 'all', continuous: false, autoTranslate: true, autoTranslateSites: [], minChars: 200, immediateChars: 0, translateToBottom: true, inlineReorder: true },
     floatingBall: { enabled: false, side: 'left', opacity: 10, hiddenSites: ['github.com'] },
   });
@@ -696,6 +696,7 @@ test('settingsCacheFrom：結果絕對沒有通行碼或像通行碼的欄位（
     schema: 1,
     general: { targetLang: 'en', uiLang: 'ja', displayMode: 'translation', disabledSites: ['a.com'] },
     concurrency: 2,
+    models: { webpage: 'haiku' },   // 只留網頁模型（懸浮球面板的下拉要顯示目前的值）
     webpage: { ...DEFAULT_WEB_VIEW.webpage, scope: 'all' },
     floatingBall: { ...DEFAULT_WEB_VIEW.floatingBall, side: 'left', hiddenSites: ['b.com'] },
     selection: { enabled: false, trigger: 'hover', blockedSites: ['c.com'], translateSameLang: true },
@@ -1232,4 +1233,22 @@ test('圖示字型：webIconClass 認 material-icons／material-symbols（含變
   for (const s of ['search', 'arrow_back', ' keyboard_arrow_down ', '3d_rotation', 'add circle', 'chevron-right', 'x'.repeat(40)]) assert.equal(us.webIconTextShape(s), true, s);
   for (const s of ['', '   ', null, 'Hello, world!', 'What?', '搜尋', 'x'.repeat(41), 'a.b', '\ue900']) assert.equal(us.webIconTextShape(s), false, String(s));
   assert.equal(us.WEB_ICON_TEXT_MAX, 40);
+});
+
+test('A12 webSettingsView.webpageModel 與快照：只認五個已知值（其他、非字串 → null）；快照存讀一致、舊快照沒有 → null；webModelsOf 三種狀態', () => {
+  for (const m of ['opus', 'sonnet', 'haiku', 'plamo', 'google']) {
+    assert.equal(us.webSettingsView({ models: { webpage: m } }).webpageModel, m);
+    assert.equal(us.settingsCacheView(us.settingsCacheFrom({ models: { webpage: m } })).webpageModel, m);
+  }
+  for (const bad of ['gpt', 'Opus', 1, null, ['haiku'], { webpage: 'haiku' }]) assert.equal(us.webSettingsView({ models: { webpage: bad } }).webpageModel, null, JSON.stringify(bad));
+  assert.equal(us.webSettingsView({ models: 'haiku' }).webpageModel, null);
+  const old = us.settingsCacheFrom({ general: { targetLang: 'ja' } });
+  delete old.models;
+  assert.equal(us.settingsCacheView(old).webpageModel, null, '舊快照沒有 models');
+  assert.equal(us.settingsCacheView(old).targetLang, 'ja');
+  assert.equal(us.webModelsOf(undefined), null);
+  assert.equal(us.webModelsOf({}), null, '舊伺服器');
+  assert.equal(us.webModelsOf({ webpageModels: 'haiku' }), null);
+  assert.deepEqual(us.webModelsOf({ webpageModels: [] }), []);
+  assert.deepEqual(us.webModelsOf({ webpageModels: ['haiku', 'gpt', 'google', 'haiku', 3, null, 'plamo'] }), ['haiku', 'google', 'plamo'], '只留已知值、去重、照伺服器順序');
 });
