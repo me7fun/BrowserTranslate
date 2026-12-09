@@ -181,10 +181,16 @@ function loopTimes(text, minPeriod = LOOP_MIN_PERIOD) {
   return best;
 }
 // 譯文繞圈（連續 LOOP_MIN_TIMES 份以上）而且份數比原文自己重複的還多 → 不合格。
-// 原文本來就重複的（清單、歌詞、口號三連）照翻不擋；原文重複 3 次、譯文變成十幾次的照擋
+// 原文本來就重複的（清單、歌詞、口號三連）照翻不擋；原文重複 3 次、譯文變成十幾次的照擋。
+// 原文的份數取「照原樣數」與「去掉標點符號、不分大小寫再數」較大的那個：原文三連只差在標點或大小寫
+// （Merci beaucoup ! Merci beaucoup ! Merci beaucoup.）、譯文寫成一模一樣的三句，是照翻不是繞圈
+const LOOP_FOLD_RE = /[\p{P}\p{S}]+/gu;
 function loopsBadly(src, out) {
   const t = loopTimes(out, LOOP_MIN_PERIOD);
-  return t >= LOOP_MIN_TIMES && t > loopTimes(src, LOOP_SRC_MIN_PERIOD);
+  if (t < LOOP_MIN_TIMES) return false;
+  if (t <= loopTimes(src, LOOP_SRC_MIN_PERIOD)) return false;
+  const folded = typeof src === 'string' ? src.replace(LOOP_STRIP_RE, '').replace(LOOP_FOLD_RE, '').toLowerCase() : src;
+  return t > loopTimes(folded, LOOP_SRC_MIN_PERIOD);
 }
 
 // 模型的輸出對得上送出的標記：段數、順序都對；原本有字母的段可以變空（虛詞在譯文裡沒有對應的字，v2；
