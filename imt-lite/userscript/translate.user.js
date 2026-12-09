@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.18
+// @version      0.15.22
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.18';
+const VERSION = '0.15.22';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -1245,7 +1245,12 @@ function createTicketTransport(deps) {
   const submitPath = ticketPathOr(d.submitPath, TICKET_SUBMIT_PATH);
   const pollPath = ticketPathOr(d.pollPath, TICKET_POLL_PATH);
   const resultField = typeof d.resultField === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(d.resultField) ? d.resultField : 'cues';
-  const resultOf = (arr, cached) => ({ [resultField]: arr, cached });
+  // from：那一筆回應（交件當場結束＝整個回應、取件＝那一張號碼牌的結果）；帶 noInline:true（網頁翻譯：不收行內重排）才多這個鍵
+  const resultOf = (arr, cached, from) => {
+    const o = { [resultField]: arr, cached };
+    if (isObj(from) && from.noInline === true) o.noInline = true;
+    return o;
+  };
   let pollWaitMs = clampPollWait(d.pollWaitMs === undefined ? TICKET_POLL_WAIT_MS : d.pollWaitMs);
 
   let gen = 0;
@@ -1380,7 +1385,7 @@ function createTicketTransport(deps) {
       }
       if (json && r.status === 200 && json.status === 'done' && validResult(json[resultField])) {
         supportedState = true;
-        finish(job, true, resultOf(json[resultField], r.xCache === 'HIT'));
+        finish(job, true, resultOf(json[resultField], r.xCache === 'HIT', json));
         return;
       }
       finish(job, false, errorOf(r));   // 已放棄的不會再 reject 一次
@@ -1421,7 +1426,7 @@ function createTicketTransport(deps) {
         const job = held.get(x.ticket);
         if (!job) continue;   // 已放棄或已結束
         if (x.status === 'done') {
-          if (validResult(x[resultField])) finish(job, true, resultOf(x[resultField], x.cached === true));
+          if (validResult(x[resultField])) finish(job, true, resultOf(x[resultField], x.cached === true, x));
           else finish(job, false, { kind: 'http', status: 200, code: '' });
         } else if (x.status === 'error') {
           const code = isObj(x.error) && typeof x.error.code === 'string' ? x.error.code : '';
@@ -2752,6 +2757,8 @@ function webItemChars(it) {
 // 分批（設計第 5 節）：urgent 另成批在前；每批 ≤ maxItems 筆、≤ maxChars 字元、≤ maxMarks 個標記；單段超過 4000 略過。
 // it.n：這一段實際送幾筆（僅譯文模式的逐節點退路一段送多筆；沒給＝1），算進每批筆數；超過每批筆數上限的自成一批
 // it.marks：這一段送出的標記總數（帶標記的送法才有；沒給＝0）；超過每批標記上限的自成一批
+// it.units：行內重排的單位數（帶 units 的送法才有；沒給＝0），同樣算進每批標記總數。
+// 帶 marks 與帶 units 的段落不放同一批（伺服器兩種各用各的系統提示，混在一起回 400）；兩種都不帶的可以和任一種同批
 function planWebBatches(items, opts) {
   const o = isObj(opts) ? opts : {};
   const maxItems = intIn(o.maxItems, 1, WEB_BATCH_ITEMS_LIMIT, WEB_BATCH_MAX_ITEMS);
@@ -2765,19 +2772,22 @@ function planWebBatches(items, opts) {
     const chars = webItemChars(it);
     if (chars > WEB_ITEM_MAX_CHARS) { skipped.push(it.id); continue; }
     const n = Number.isInteger(it.n) && it.n > 1 ? it.n : 1;
-    const marks = Number.isInteger(it.marks) && it.marks > 0 ? it.marks : 0;
-    (it.urgent === true ? urgentList : normalList).push({ id: it.id, chars, n, marks });
+    const units = Number.isInteger(it.units) && it.units > 0 ? it.units : 0;
+    const marks = units || (Number.isInteger(it.marks) && it.marks > 0 ? it.marks : 0);
+    (it.urgent === true ? urgentList : normalList).push({ id: it.id, chars, n, marks, fmt: units ? 'u' : marks ? 'm' : '' });
   }
   const batches = [];
   for (const [list, urgent] of [[urgentList, true], [normalList, false]]) {
     let cur = null;
     let count = 0;
     let marks = 0;
+    let fmt = '';   // 這一批已有的標記種類（'m'＝帶 marks、'u'＝帶 units）
     const close = () => {
       if (cur) batches.push(cur);
       cur = null;
       count = 0;
       marks = 0;
+      fmt = '';
     };
     for (const x of list) {
       if (x.chars > maxChars || x.n > maxItems || x.marks > maxMarks) {
@@ -2785,12 +2795,13 @@ function planWebBatches(items, opts) {
         batches.push({ ids: [x.id], chars: x.chars, urgent });
         continue;
       }
-      if (cur && (count + x.n > maxItems || cur.chars + x.chars > maxChars || marks + x.marks > maxMarks)) close();
+      if (cur && (count + x.n > maxItems || cur.chars + x.chars > maxChars || marks + x.marks > maxMarks || (x.fmt && fmt && x.fmt !== fmt))) close();
       if (!cur) cur = { ids: [], chars: 0, urgent };
       cur.ids.push(x.id);
       cur.chars += x.chars;
       count += x.n;
       marks += x.marks;
+      if (x.fmt) fmt = x.fmt;
     }
     close();
   }
@@ -2807,7 +2818,10 @@ function matchWebItems(sent, res) {
     const s = list[k];
     if (!isObj(r) || !isObj(s) || String(r.id) !== String(s.id) || typeof r.text !== 'string') return null;
     // fallback:true＝伺服器（本機 PLaMo）翻不出來、退回原文：呼叫端不記進對照表、不當完成
-    out.push(r.fallback === true ? { id: s.id, text: r.text, fallback: true } : { id: s.id, text: r.text });
+    // inline:true＝帶 units 的段落、譯文的標記合格（行內重排）；沒有這個記號的回應是不認得 units 的舊伺服器翻的
+    const o = r.fallback === true ? { id: s.id, text: r.text, fallback: true } : { id: s.id, text: r.text };
+    if (r.inline === true && r.fallback !== true) o.inline = true;
+    out.push(o);
   }
   return out;
 }
@@ -2820,7 +2834,9 @@ function webSyncOutcome(raw) {
   const status = Number(r.status) || 0;
   if (status === 404) return { ok: false, error: { kind: 'outdated' } };
   if (status === 200 && isObj(r.json) && Array.isArray(r.json.items)) {
-    return { ok: true, items: r.json.items, cached: r.xCache === 'HIT' };
+    const out = { ok: true, items: r.json.items, cached: r.xCache === 'HIT' };
+    if (r.json.noInline === true) out.noInline = true;   // 這次的引擎或設定不收行內重排（只有這時才有這個鍵）
+    return out;
   }
   const e = { kind: 'http', status, code: errorCodeOf(r.json) || '' };
   if (r.keyHash !== undefined) e.keyHash = r.keyHash;
@@ -2974,6 +2990,127 @@ function webMarkJoin(tmpl, segs) {
     out.push(v);
   }
   return out.join('');
+}
+
+// ---- 行內元素重排（plans/imt-lite-web-inline-reorder.md；伺服器 webpage.js 的 splitInline／inlineOk）----
+// 只標「行內元素單位」（連結、粗體、引用編號），單位之間的字不標、讓模型自由寫；譯文回來照標記出現的先後搬元素。
+// 送出時 item 帶 units＝單位數（和 marks／keep／frag 互斥；同一批不可同時有帶 marks 與帶 units 的段落）。
+
+// tmpl／segs 同 webMarkEncode；unitOf[i]＝第 i 個文字節點屬於第幾個單位（0 起算、依網頁上的先後；段落直屬的文字是 -1）。
+// 同一個單位的多個文字節點合成一段（引用編號 [17] 實際是三個文字節點）。空白照 tmpl：節點之間有空白才放一個，
+// 單位頭尾的空白放在標記外面。回 { text, units, esc }；原文的 ⟦⟧ 先換成 〚〛（esc），同段也有 〚〛 換不回來 → null
+function webInlineEncode(tmpl, segs, unitOf) {
+  const list = Array.isArray(segs) ? segs.map((s) => String(s)) : [];
+  const of = Array.isArray(unitOf) ? unitOf : [];
+  let esc = false;
+  if (list.some((s) => WEB_MARK_CHAR_RE.test(s))) {
+    if (list.some((s) => WEB_MARK_ESC_RE.test(s))) return null;
+    esc = true;
+  }
+  let out = '';
+  let gap = false;
+  let open = -1;   // 目前開著的單位
+  let units = 0;
+  for (const tok of Array.isArray(tmpl) ? tmpl : []) {
+    if (typeof tok !== 'number') { gap = true; continue; }
+    const u = Number.isInteger(of[tok]) && of[tok] >= 0 ? of[tok] : -1;
+    if (open !== -1 && u !== open) { out += `⟦/${open + 1}⟧`; open = -1; }
+    if (gap && out) out += ' ';
+    gap = false;
+    if (u !== -1 && open === -1) {
+      if (u !== units) return null;   // 單位要依序、連續出現
+      out += `⟦${u + 1}⟧`;
+      open = u;
+      units++;
+    }
+    out += esc ? list[tok].replace(/⟦/g, '〚').replace(/⟧/g, '〛') : list[tok];
+  }
+  if (open !== -1) out += `⟦/${open + 1}⟧`;
+  return { text: out, units, esc };
+}
+
+// 帶 units 的文字 → { units: string[n]（各單位標記裡的字，原樣）, free: string[n+1]（標記之間與頭尾的字）, order: number[n]（出現的先後，1 起算）}；
+// 不合格回 null。規則同伺服器 splitInline：每個編號 1..n 恰好一次、成對、不巢狀、標記外不得殘留 ⟦⟧、編號不補零；
+// strict（送出的原文）：編號由小到大、每個單位去空白後非空
+function webInlineSplit(text, n, strict) {
+  const s = String(text);
+  if (!Number.isInteger(n) || n < 1) return null;
+  const units = new Array(n).fill(null);
+  const free = [];
+  const order = [];
+  let pos = 0;
+  let open = 0;
+  let openAt = 0;
+  const re = new RegExp(WEB_MARK_TOKEN_RE.source, 'g');
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    if (WEB_MARK_CHAR_RE.test(s.slice(pos, m.index))) return null;
+    const num = Number(m[2]);
+    if (m[2] !== String(num)) return null;
+    if (m[1] !== '/') {
+      if (open) return null;
+      if (num < 1 || num > n || units[num - 1] !== null) return null;
+      if (strict && num !== order.length + 1) return null;
+      free.push(s.slice(pos, m.index));
+      open = num;
+      openAt = m.index + m[0].length;
+    } else {
+      if (!open || num !== open) return null;
+      units[open - 1] = s.slice(openAt, m.index);
+      order.push(open);
+      open = 0;
+    }
+    pos = m.index + m[0].length;
+  }
+  const tail = s.slice(pos);
+  if (open || order.length !== n || WEB_MARK_CHAR_RE.test(tail)) return null;
+  free.push(tail);
+  if (strict && units.some((u) => u.trim() === '')) return null;
+  return { units, free, order };
+}
+
+// 帶 units 的譯文 → { flow, units, text }；不合格回 null（合不合格和伺服器 inlineOk 同一套，兩邊一致由測試把關）。
+// out＝模型的輸出；src＝送出的那份編碼後原文整段（「原文標記外有實質內容時，輸出標記外不可全空」要看原文才判得出來）。
+// - flow：輸出裡由左到右的順序，{ u: k }＝第 k 個單位（0 起算）、{ s: '字' }＝標記外的一段字（不會是空字串，可以只有一個空白）。
+// - units[k]：第 k 個單位要顯示的字——原文有字母 → 譯文（去頭尾空白）；原文沒有字母（[17]、數字）→ 原文，不採用模型寫的。
+// - text：整段接起來的字（雙語模式用）。
+// 空白：單位內容的頭尾空白先移到相鄰的標記外文字（⟦1⟧Hello ⟦/1⟧⟦2⟧world⟦/2⟧ 才不會黏成 Helloworld），再把連續空白壓成一個；
+// 整段頭尾的空白不要；交界兩側都是中日文（或有全形標點）時不留空白（webTightEdge）。esc：換回 ⟦⟧
+function webInlineDecode(out, src, esc) {
+  const o = String(out === undefined || out === null ? '' : out);
+  const from = String(src === undefined || src === null ? '' : src);
+  if (o.length > WEB_ITEM_MAX_CHARS) return null;
+  const n = (from.match(/⟦\d{1,3}⟧/g) || []).length;
+  const a = webInlineSplit(from, n, true);
+  const b = webInlineSplit(o, n, false);
+  if (!a || !b) return null;
+  if (a.units.some((u, i) => WEB_LETTER_RE.test(u) && b.units[i].trim() === '')) return null;
+  if (a.free.some((f) => WEB_LETTER_RE.test(f) && !webMayDrop(f)) && b.free.join('').trim() === '') return null;
+  const un = (x) => (esc ? x.replace(/〚/g, '⟦').replace(/〛/g, '⟧') : x);
+  const free = b.free.slice();
+  const units = new Array(n);
+  const shown = [];   // 依輸出的先後：各單位顯示的字
+  b.order.forEach((num, j) => {
+    const raw = b.units[num - 1];
+    const lead = /^\s*/.exec(raw)[0];
+    const trail = lead.length === raw.length ? '' : /\s*$/.exec(raw)[0];
+    free[j] += lead;
+    free[j + 1] = trail + free[j + 1];
+    units[num - 1] = un(WEB_LETTER_RE.test(a.units[num - 1]) ? raw.trim() : a.units[num - 1].trim());
+    shown.push(units[num - 1]);
+  });
+  const flow = [];
+  let text = '';
+  for (let j = 0; j <= n; j++) {
+    let f = un(free[j].replace(/\s+/g, ' '));
+    const prev = j > 0 ? shown[j - 1] : '';
+    const next = j < n ? shown[j] : '';
+    if (f.charAt(0) === ' ' && (!prev || webTightEdge(prev, f.trim() || next))) f = f.slice(1);
+    if (f.slice(-1) === ' ' && (!next || webTightEdge(f.trim() || prev, next))) f = f.slice(0, -1);
+    if (f !== '') { flow.push({ s: f }); text += f; }
+    if (j < n) { flow.push({ u: b.order[j] - 1 }); text += shown[j]; }
+  }
+  return { flow, units, text };
 }
 
 // ---- 短字串的位置類別（伺服器 webpage.js 的 ITEM_KINDS、提示詞 webpage-v3）----
@@ -3177,7 +3314,7 @@ function createWebSender(deps) {
       rejectNow = reject;
       const done = (out, via) => {
         if (dead) { reject({ kind: 'abort' }); return; }
-        if (out.ok) resolve({ items: out.items, cached: out.cached === true, via });
+        if (out.ok) resolve(out.noInline === true ? { items: out.items, cached: out.cached === true, via, noInline: true } : { items: out.items, cached: out.cached === true, via });
         else reject(out.error);
       };
       const viaSync = () => { inner = sendSync(body, (out) => done(out, 'sync')); };
@@ -3189,7 +3326,7 @@ function createWebSender(deps) {
         : { urgent: !!(opts && opts.urgent) });
       inner = tk;
       tk.promise.then((res) => {
-        if (isObj(res) && Array.isArray(res.items)) done({ ok: true, items: res.items, cached: res.cached }, 'ticket');
+        if (isObj(res) && Array.isArray(res.items)) done({ ok: true, items: res.items, cached: res.cached, noInline: res.noInline === true }, 'ticket');
         else done({ ok: false, error: { kind: 'http', status: 200, code: '' } }, 'ticket');
       }, (err) => {
         const e = isObj(err) ? err : { kind: 'network' };
@@ -3479,6 +3616,8 @@ function webSettingsView(settings) {
       minChars: intIn(w.minChars, 1, 200, D.minChars),
       immediateChars: intIn(w.immediateChars, 0, 50000, D.immediateChars),
       translateToBottom: boolOr(w.translateToBottom, D.translateToBottom),
+      // 行內重排的總開關（設定頁不顯示，只在 config.json／PUT /api/settings）：明確關著才不用；舊伺服器沒有這個鍵 → 照預設開
+      inlineReorder: boolOr(w.inlineReorder, true),
     },
     floatingBall: {
       enabled: boolOr(f.enabled, B.enabled),
@@ -3512,6 +3651,7 @@ function settingsCacheFrom(settings) {
       minChars: v.webpage.minChars,
       immediateChars: v.webpage.immediateChars,
       translateToBottom: v.webpage.translateToBottom,
+      inlineReorder: v.webpage.inlineReorder,
     },
     floatingBall: {
       enabled: v.floatingBall.enabled,
@@ -4827,6 +4967,9 @@ const pure = {
   webMarkEncode,
   webMarkDecode,
   webMarkJoin,
+  webInlineEncode,
+  webInlineSplit,
+  webInlineDecode,
   WEB_KIND_MAX_CHARS,
   WEB_KIND_LEVELS,
   webKindShort,
@@ -9496,6 +9639,9 @@ const WEB_LATE_HOST_MAX = 300;             // 記住「還沒有 shadow root 的
 // 和網站拉鋸（框架一再把原文寫回、或把換過字的節點換成原文的新節點）：同一節點／同一段在這段時間內第 3 次就放棄
 const WEB_FIGHT_MAX = 3;
 const WEB_FIGHT_WINDOW_MS = 10000;
+// 行內重排（plans/imt-lite-web-inline-reorder.md）：搬動會有副作用的元素——單位本身或裡面有這些就不用新格式
+const WEB_INLINE_NO_MOVE = new Set(['IFRAME', 'VIDEO', 'AUDIO', 'OBJECT', 'EMBED', 'CANVAS', 'INPUT', 'SELECT', 'TEXTAREA', 'BUTTON']);
+const WEB_INLINE_SCAN_MAX = 300;           // 一段的單位裡最多看幾個元素（超過就不用新格式）
 
 // 強制略過的子樹（挑段落與擷取文字共用同一套）
 const WEB_SKIP_MEDIA = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'MATH', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO']);
@@ -9642,6 +9788,13 @@ function startWebpage(diag, loaderHost, live) {
   const fightEls = new WeakMap();    // 段落元素 → { n, t0 }：框架把換過字的節點換成原文新節點的次數
   const lost = new WeakMap();        // 換過字、已離開文件的節點 → 同 owned 的紀錄（被放回來時 srcOf 照樣讀原文）
   const changedParas = new Set();    // 換過字的節點被網站寫成新字的段落（mutationTick 處理）
+  // 行內重排（plans/imt-lite-web-inline-reorder.md）：照譯文的語序在同一個父元素裡搬動行內元素
+  // ordered＝搬過的段落元素 → { orig（搬動前的子節點清單）, applied（搬完後的完整清單，含新建的）, made（腳本新建的文字節點）, P }；
+  // 強參照（同 owned）：還原、段落作廢時放回原順序，元素離開文件時清掉
+  const ordered = new Map();
+  const madeText = new WeakSet();    // 腳本新建的文字節點（承載多出來的標記外文字）：所有走訪都當它不存在
+  const inlineFights = new WeakMap(); // 段落元素 → { n, t0 }：搬過的順序被網站動掉的次數（達上限 → 這一段改用現行格式，不是整段放棄）
+  let inlineOff = '';                // 這一頁不用行內重排的原因（'old-server'｜'server'；空＝可以用）。每次開始翻譯重新試
   // 主文件以外的文字（plans/imt-lite-web-embedded.md）
   const pins = new Map();            // 換字前釘住送出值的 <option>（原本沒有 value 屬性）→ 我們寫的 value
   const selWatch = new Map();        // <select> → 等它進入可視範圍的選項段落（選項自己沒有版面框，觀察不到）
@@ -10162,7 +10315,7 @@ function startWebpage(diag, loaderHost, live) {
     const stack = [frame(rootEl, rootTag, ctx.inSec || WEB_SECTIONING.has(rootTag), null)];
     while (stack.length) {
       const f = stack[stack.length - 1];
-      if (!f.kids) f.kids = kidsOf(f.el);
+      if (!f.kids) f.kids = movedKids(f.el) || kidsOf(f.el);   // 行內重排搬過的段落：照搬動前的順序、不含腳本新建的文字節點
       const kids = f.kids;
       if (f.i < kids.length) {
         const n = kids[f.i++];
@@ -10271,8 +10424,10 @@ function startWebpage(diag, loaderHost, live) {
     const SEP = {};
     const itemsOf = (node) => { const cs = computed(node); return !!cs && /flex|grid/.test(String(cs.display || '')); };
     // nodes：片段段落只讀這幾個（仍在 el 底下的）節點
+    // 行內重排搬過元素的段落（movedKids）：照搬動前的順序讀、略過腳本新建的文字節點——重新取文字時 text、tnodes 和搬動前相同，
+    // 不會被當成「文字變了」而一直重翻
     const pushKids = (node, inCode, inSec, top, cs) => {
-      const all0 = kidsOf(node);
+      const all0 = movedKids(node) || kidsOf(node);
       const kids = top && nodes ? nodes.filter((k) => upOf(k) === el) : all0;
       const list = [];
       for (let i = 0; i < kids.length; i++) {
@@ -10331,6 +10486,345 @@ function startWebpage(diag, loaderHost, live) {
     return r && v === r.written ? r.orig : v;
   }
 
+  // ---- 行內重排（plans/imt-lite-web-inline-reorder.md 四）：只標行內元素單位，譯文回來照標記的先後在同一個父元素裡搬元素 ----
+  function sameList(a, b) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  // 變動觀察器手上還沒送出的紀錄（搬動前先拿出來處理掉網站的；搬完再拿一次丟掉自己造成的）
+  function takeMo() {
+    try { return mo && typeof mo.takeRecords === 'function' ? mo.takeRecords() : []; } catch (_) { return []; }
+  }
+
+  // 搬過元素的段落，子節點的成員或先後被網站動過（增減子節點、或只是把既有節點搬回原本的順序）
+  function orderBroken(el) {
+    const rec = ordered.get(el);
+    return !!rec && !sameList(el.childNodes || [], rec.applied);
+  }
+
+  // 走訪用的子節點（只有搬過元素的段落元素有；其他回 null、照 kidsOf）：
+  // 順序沒被網站動過 → 搬動前的順序（文字與文字節點的先後和搬動前一樣）；被動過 → 目前的順序去掉腳本新建的文字節點
+  // （onParaChanged 會先看 orderBroken 作廢重來；其他呼叫端讀到的文字和原本不同，照「文字變了」處理）
+  function movedKids(el) {
+    const rec = ordered.get(el);
+    if (!rec) return null;
+    const now = el.childNodes || [];
+    if (sameList(now, rec.applied)) return rec.orig;
+    return Array.from(now).filter((k) => !(k.nodeType === 3 && madeText.has(k)));
+  }
+
+  // 這一段能不能用行內重排（計畫「一」的條件；送出前 formOf 和寫入前 writeInline 用同一個）。
+  // 可以 → { ok: true, kids（段落元素的子節點）, a／b（第一個／最後一個帶內容的子節點位置）, free（帶字的直屬文字節點位置）,
+  //          els（各單位的元素，依網頁上的先後）, kinds（'text'＝可翻｜'keep'＝原樣）, unitOf（各文字節點屬於第幾個單位，直屬文字 -1）, tn }
+  // 不行 → { ok: false, why }（why 只是分類字樣，不含內容）
+  function inlineEligible(P) {
+    const no = (why) => ({ ok: false, why });
+    if (!inPlace() || P.ph || P.opt || P.frag || P.prefix) return no('mode');
+    if (view().webpage.inlineReorder === false) return no('setting');
+    if (inlineOff) return no('off');
+    if (P.noInline) return no('para');
+    const el = P.el;
+    if (P.tn.length < 2) return no('few');
+    // 只做主文件裡的普通元素：shadow root 裡的、<slot>、有 open shadow root 的照現行格式
+    if (tagOf(el) === 'SLOT' || openRoot(el) || rootOf(el)) return no('shadow');
+    const kids = movedKids(el) || Array.from(el.childNodes || []);
+    const at = new Map();
+    kids.forEach((k, i) => at.set(k, i));
+    // 每個文字節點在哪個直屬子節點底下（照 parentNode 往上：跨 shadow root、slot 指派進來的走不到 → 不用）
+    const unitAt = new Map();   // 直屬元素子節點的位置 → 它底下的文字節點序號（Map 依插入順序＝網頁上的先後）
+    const free = new Set();     // 帶字的直屬文字節點的位置
+    let last = -1;
+    for (let i = 0; i < P.tn.length; i++) {
+      let c = P.tn[i].node;
+      for (let hop = 0; c && c.parentNode !== el && hop < 64; hop++) c = c.parentNode;
+      const k = c && c.parentNode === el ? at.get(c) : undefined;
+      if (k === undefined || k < last) return no('tree');
+      last = k;
+      if (c.nodeType === 3) { free.add(k); continue; }
+      const list = unitAt.get(k);
+      if (list) list.push(i); else unitAt.set(k, [i]);
+    }
+    // 單位：可翻（整個元素恰好一個文字節點，有字母、不是程式碼）或原樣（裡面的字都沒有字母或都是程式碼）；其他的首版不支援
+    const els = [];
+    const kinds = [];
+    const unitOf = new Array(P.tn.length).fill(-1);
+    let words = 0;
+    for (const [k, list] of unitAt) {
+      const real = list.filter((i) => !P.tn[i].code && WEB_LETTER_RE.test(P.tn[i].text));
+      if (real.length && list.length !== 1) return no('nested');
+      if (real.length) words++;
+      for (const i of list) unitOf[i] = els.length;
+      els.push(kids[k]);
+      kinds.push(real.length ? 'text' : 'keep');
+    }
+    if (words < 2) return no('few');
+    if (els.length > WEB_MARK_MAX) return no('long');
+    // 第一個到最後一個帶內容的子節點之間，只能有帶內容的節點、只有空白的文字、註解（<br>、圖片、圖示、略過的子樹都不行：
+    // 搬動的元素不可跨過它們）；頭尾外側的不受限、留在原地
+    let a = -1;
+    let b = -1;
+    for (let k = 0; k < kids.length; k++) if (free.has(k) || unitAt.has(k)) { if (a === -1) a = k; b = k; }
+    for (let k = a + 1; k < b; k++) {
+      if (free.has(k) || unitAt.has(k)) continue;
+      const c = kids[k];
+      if (c.nodeType === 8 || (c.nodeType === 3 && !/\S/.test(srcOf(c)))) continue;
+      return no('gap');
+    }
+    // 段落自己不是 flex／grid 容器（子項的先後是版面）；單位是行內系
+    const cs = computed(el);
+    if (cs && /flex|grid/.test(String(cs.display || ''))) return no('flex');
+    let scanned = 0;
+    for (const u of els) {
+      const ucs = computed(u);
+      if (ucs && isBlockDisplay(ucs.display)) return no('block');
+      // 單位本身或裡面沒有搬動會有副作用的東西（內嵌框架、影音、表單控制項、可編輯區、自訂元素、shadow root）
+      const stack = [u];
+      while (stack.length) {
+        const e = stack.pop();
+        if (++scanned > WEB_INLINE_SCAN_MAX) return no('big');
+        const tag = tagOf(e);
+        if (WEB_INLINE_NO_MOVE.has(tag)) return no('embed');
+        if (tag.indexOf('-') !== -1) return no('custom');
+        const ce = attrOfEl(e, 'contenteditable');
+        if (ce !== null && String(ce).toLowerCase() !== 'false') return no('embed');
+        if (openRoot(e)) return no('shadow');
+        const sub = e.children || [];
+        for (let i = 0; i < sub.length; i++) stack.push(sub[i]);
+      }
+    }
+    // 焦點不在任何單位裡（搬動會讓焦點跑掉）
+    let ae = null;
+    try { ae = doc.activeElement; } catch (_) { ae = null; }
+    for (let n = ae, hop = 0; n && n !== el && hop < 64; n = n.parentNode, hop++) {
+      if (n.parentNode !== el) continue;
+      if (els.indexOf(n) !== -1) return no('focus');
+      break;
+    }
+    return { ok: true, kids, a, b, free, els, kinds, unitOf, tn: P.tn.map((t) => t.node) };
+  }
+
+  // 先算好再動手（不碰網頁）：q＝inlineEligible 的結果、r＝webInlineDecode 的結果。
+  // 回 { target（段落元素的子節點最後的順序；{ make: i } 是要新建的文字節點）, writes（[既有的文字節點, 要寫的值]；null＝留原文）,
+  //      make（要新建的文字節點的值）}；對不上回 null（一個節點都不動）。
+  // 目標順序＝［頭側不動的節點］＋譯文由左到右的節點＋［用不到的直屬文字節點（寫成空字串）］＋［尾側不動的節點］；
+  // 中間原有的註解留在原本的位置（第幾個還是第幾個）。標記外的每一段字都要有一個文字節點承載（只有一個空白的也是）：
+  // 帶字的段依序用原有帶字的直屬文字節點、只有空白的段先用原有只有空白的，不夠才新建
+  function planInline(P, q, r) {
+    const n = q.els.length;
+    if (!isObj(r) || !Array.isArray(r.flow) || !Array.isArray(r.units) || r.units.length !== n) return null;
+    const seen = new Set();
+    const flow = [];
+    for (const x of r.flow) {
+      if (!isObj(x)) return null;
+      if (x.u !== undefined) {
+        if (!Number.isInteger(x.u) || x.u < 0 || x.u >= n || seen.has(x.u)) return null;
+        seen.add(x.u);
+        flow.push({ u: x.u });
+      } else {
+        if (typeof x.s !== 'string' || x.s === '') return null;
+        flow.push({ s: x.s, node: null });
+      }
+    }
+    if (seen.size !== n) return null;
+    const { kids, a, b } = q;
+    // 段落頭尾原有的空白（第一個／最後一個帶內容的子節點是文字節點時）照原樣留著
+    const lead = kids[a].nodeType === 3 ? /^\s*/.exec(srcOf(kids[a]))[0] : '';
+    const trail = kids[b].nodeType === 3 ? /\s*$/.exec(srcOf(kids[b]))[0] : '';
+    if (lead) { if (flow[0].u === undefined) flow[0].s = lead + flow[0].s; else flow.unshift({ s: lead, node: null }); }
+    if (trail) { const z = flow[flow.length - 1]; if (z.u === undefined) z.s += trail; else flow.push({ s: trail, node: null }); }
+    const wordy = [];
+    const blank = [];
+    for (let k = a; k <= b; k++) if (kids[k].nodeType === 3) (q.free.has(k) ? wordy : blank).push(kids[k]);
+    let wi = 0;
+    let bi = 0;
+    for (const x of flow) if (x.u === undefined && /\S/.test(x.s) && wi < wordy.length) x.node = wordy[wi++];
+    for (const x of flow) {
+      if (x.u !== undefined || /\S/.test(x.s)) continue;
+      if (bi < blank.length) x.node = blank[bi++];
+      else if (wi < wordy.length) x.node = wordy[wi++];
+    }
+    const writes = [];
+    const make = [];
+    const seq = [];
+    for (const x of flow) {
+      if (x.u !== undefined) { seq.push(q.els[x.u]); continue; }
+      if (x.node) { writes.push([x.node, x.s]); seq.push(x.node); continue; }
+      seq.push({ make: make.length });
+      make.push(x.s);
+    }
+    for (; wi < wordy.length; wi++) { writes.push([wordy[wi], '']); seq.push(wordy[wi]); }
+    for (; bi < blank.length; bi++) { writes.push([blank[bi], '']); seq.push(blank[bi]); }
+    // 可翻單位：它唯一的文字節點寫譯文（和原文相同就不寫）；原樣單位不寫
+    for (let k = 0; k < n; k++) {
+      if (q.kinds[k] !== 'text') continue;
+      const t = P.tn[q.unitOf.indexOf(k)];
+      const v = String(r.units[k] === undefined || r.units[k] === null ? '' : r.units[k]).trim();
+      if (v === '') return null;
+      writes.push([t.node, normalizeWebText(v) === t.text ? null : v]);
+    }
+    const mid = [];
+    let si = 0;
+    for (let k = a; k <= b; k++) mid.push(kids[k].nodeType === 8 ? kids[k] : seq[si++]);
+    while (si < seq.length) mid.push(seq[si++]);
+    return { target: [...kids.slice(0, a), ...mid, ...kids.slice(b + 1)], writes, make };
+  }
+
+  // parent 的子節點排成 target 的順序（target＝目前全部的子節點＋還沒接上的新節點）。由左到右比對，位置不對的才搬，
+  // 順序本來就相同 → 一次都不搬。還沒接上的新節點一律 insertBefore（moveBefore 對它會丟 HierarchyRequestError）；
+  // 已經是子節點的用 moveBefore（有的話：搬動時保留動畫、焦點、內嵌框架的狀態），沒有這個方法或它失敗才 insertBefore。
+  // 不移除任何節點。回搬動＋插入的次數
+  function arrange(parent, target) {
+    let moved = 0;
+    for (let i = 0; i < target.length; i++) {
+      const node = target[i];
+      const ref = parent.childNodes[i] || null;
+      if (node === ref) continue;
+      if (node.parentNode === parent && typeof parent.moveBefore === 'function') {
+        try { parent.moveBefore(node, ref); } catch (_) { parent.insertBefore(node, ref); }
+      } else {
+        parent.insertBefore(node, ref);
+      }
+      moved++;
+    }
+    return moved;
+  }
+
+  // 行內重排的寫入（applyTranslation 在僅譯文模式、結果帶 flow 時走這裡）。r＝{ flow, units, text, inl }。
+  // 寫入前重新確認資格並和送出時的單位對應（r.inl）比對：譯文在路上的期間網站可能插了圖片、改成 flex、焦點移到連結上——
+  // 這些不改文字也不改文字節點，「文字與節點沒變」的檢查看不出來。任一不過 → 一個節點都不動，這一段改用現行格式。
+  // 只做三件事：改文字節點的值、在段落元素底下新建文字節點、在同一個父元素裡搬動既有的子節點；不移除網站的任何節點。
+  // 回 true＝有寫進頁面
+  function writeInline(P, r) {
+    if (ordered.has(P.el)) restoreOrder(P.el);   // 重套：先回到搬動前的順序
+    const q = inlineEligible(P);
+    const inl = r.inl;
+    let why = '';
+    if (!q.ok) why = q.why;
+    else if (!isObj(inl) || !sameList(q.els, inl.els) || !sameList(q.unitOf, inl.unitOf) || !sameList(q.tn, inl.tn)) why = 'changed';
+    const plan = why ? null : planInline(P, q, r);
+    if (!plan) { inlineRetreat(P, { stale: 1, why: why || 'plan' }); return false; }
+    // 有節點被另一個還在表上的段落佔用 → 整段不寫（同 writeInPlace）
+    for (const [node] of plan.writes) {
+      const o = owned.get(node);
+      if (o && o.P !== P && paras.get(o.P.key) === o.P) {
+        P.state = 'failed';
+        diag('web-own', { conflict: 1 });
+        return false;
+      }
+    }
+    P.res = { text: r.text, segs: null, inl: r };
+    P.state = 'done';
+    if (isSameWebTranslation(P.text, r.text)) { restoreOwned(P); return false; }
+    const el = P.el;
+    const touch = plan.writes.map((w) => w[0]);
+    const touched = new Set(touch);
+    for (const node of P.wrote) if (!touched.has(node)) restoreNode(node, P);
+    P.wrote = touch;
+    const rec = { orig: q.kids.slice(), applied: [], made: [], P };
+    let moved = 0;
+    let wrote = 0;
+    const pending = takeMo();   // 網站自己的變動先處理掉；之後到最後一次 takeMo 之間的紀錄都是這裡同步造成的
+    if (pending.length) onMutations(pending);
+    try {
+      ordered.set(el, rec);
+      for (const [node, val] of plan.writes) {
+        const o = owned.get(node);
+        const orig = o ? o.orig : srcOf(node);
+        if (val === null || val === orig) { if (o) restoreNode(node, o.P); continue; }
+        selfWrites.delete(node);
+        if (String(node.nodeValue || '') !== val) node.nodeValue = val;
+        owned.set(node, { orig, written: val, P, hits: o ? o.hits : 0, t0: o ? o.t0 : 0 });
+        wrote++;
+      }
+      for (const val of plan.make) {
+        const t = doc.createTextNode(val);
+        madeText.add(t);
+        rec.made.push(t);
+      }
+      moved = arrange(el, plan.target.map((x) => (x.nodeType ? x : rec.made[x.make])));
+      rec.applied = Array.from(el.childNodes);
+    } catch (e) {
+      // 做到一半失敗：整個復原（拿掉已插入的新節點、既有節點放回原本的先後、寫過的字放回原文），這一段改用現行格式
+      takeMo();
+      const back = restoreOrder(el);
+      if (!back) {
+        giveUp(P);   // 連復原都失敗：這一段不再動
+        diag('web-inline', { abort: 1, err: errName(e), undo: 0 });
+        return false;
+      }
+      inlineRetreat(P, { abort: 1, err: errName(e) });
+      return false;
+    }
+    takeMo();
+    if (!moved) ordered.delete(el);   // 順序沒變、也沒新建節點：和現行的原地換字一樣，不必記
+    diag('web-inline', { use: 1, units: q.els.length, moved, made: rec.made.length });
+    return wrote > 0 || moved > 0;
+  }
+
+  function errName(e) {
+    return String(e && e.name ? e.name : 'Error').slice(0, 40);
+  }
+
+  // 這一段不用行內重排了（資格不符、譯文對不上、搬到一半失敗）：自己動過的全部放回，照現行格式重新排（對照表有就直接套）
+  function inlineRetreat(P, data) {
+    restoreOwned(P);
+    P.noInline = true;
+    diag('web-inline', data);
+    P.state = 'idle';
+    enqueue(P, P.urgent);
+  }
+
+  // 放回搬動前的順序（restoreOwned 最前面呼叫：顯示原文、切到雙語、重翻、段落被丟掉、整頁關閉都會走到）。
+  // 腳本新建的文字節點拿掉；原有的節點照原本的先後放回（已不在的略過）；網站後來加進來的節點跟著它後面那個原有的節點走
+  // （後面沒有原有節點的留在最後）。回 false＝放回時出錯
+  function restoreOrder(el) {
+    const rec = ordered.get(el);
+    if (!rec) return true;
+    ordered.delete(el);
+    const pending = takeMo();
+    if (pending.length) onMutations(pending);
+    let ok = true;
+    try {
+      const made = new Set(rec.made);
+      const orig = new Set(rec.orig);
+      const lead = new Map();
+      let group = [];
+      for (const n of Array.from(el.childNodes || [])) {
+        if (made.has(n)) continue;
+        if (!orig.has(n)) { group.push(n); continue; }
+        if (group.length) { lead.set(n, group); group = []; }
+      }
+      for (const n of rec.made) if (n.parentNode === el) el.removeChild(n);   // 腳本自己建的，網站沒有它的參考
+      const target = [];
+      for (const n of rec.orig) {
+        if (n.parentNode !== el) continue;
+        const g = lead.get(n);
+        if (g) for (const x of g) target.push(x);
+        target.push(n);
+      }
+      for (const x of group) target.push(x);
+      arrange(el, target);
+    } catch (_) {
+      ok = false;
+    }
+    takeMo();
+    return ok;
+  }
+
+  // 搬過的順序被網站動掉一次：同一段在 WEB_FIGHT_WINDOW_MS 內第 WEB_FIGHT_MAX 次 → 這一段之後改用現行格式（照樣翻，只是不再搬）。
+  // 計數另外存（inlineFights）：不寫 foughtEls、不呼叫 giveUp——那是「整段放棄不翻」
+  function inlineTick(P) {
+    const now = performance.now();
+    let c = inlineFights.get(P.el);
+    if (!c || now - c.t0 > WEB_FIGHT_WINDOW_MS) { c = { n: 0, t0: now }; inlineFights.set(P.el, c); }
+    c.n++;
+    if (c.n < WEB_FIGHT_MAX) return;
+    P.noInline = 'fight';
+    diag('web-inline', { fight: 1 });
+  }
+
   // 段落目前的文字與結構（片段段落只讀它的節點；提示字段落讀 placeholder 屬性，沒有文字節點）
   function xOf(P) {
     if (P.ph) return { text: normalizeWebText(phSrc(P.el)), codeOnly: false, iconOnly: false, src: P.el, tnodes: [], tmpl: [] };
@@ -10360,8 +10854,10 @@ function startWebpage(diag, loaderHost, live) {
   // 對照表的鍵：帶標記的送法（marks）和純文字分開；帶位置類別（kind）的也各自分開（導覽的「ホーム」和內文的「ホーム」譯文可能不同）；
   // 帶標記的再加不可留空的格號（keep）：同樣的文字、網頁結構不同（哪幾格可以空不一樣）不共用
   // 逐節點的片段（frag：譯文可以是空的）和同樣的字當一般文字（不可空）也分開記
-  function memoKey(text, marks, kind, keep, frag) {
+  // 行內重排（units）的再分開一種：同樣的字、不同的送法（譯文的形狀不同）不共用
+  function memoKey(text, marks, kind, keep, frag, units) {
     const head = kind ? `${view().targetLang}\u0000K${kind}` : view().targetLang;
+    if (units) return `${head}\u0000U\u0000${text}`;
     if (marks) return `${head}\u0000M${Array.isArray(keep) ? keep.join(',') : ''}\u0000${text}`;
     return frag === true ? `${head}\u0000F\u0000${text}` : `${head}\u0000${text}`;
   }
@@ -10389,14 +10885,15 @@ function startWebpage(diag, loaderHost, live) {
   // ctx＝{ scope, inSec }：挑到這段時的範圍資訊，之後每次重新取文字都用它（和挑段落同一套排除）。
   // c.frag：混合容器裡的純文字片段（P.el＝容器、鍵＝片段第一個節點、P.nodes＝片段的節點）。
   // tn／tmpl：段落的文字節點與排法（classify 時更新）；wrote：原地換字佔用的節點；ver：來源版本（作廢在途結果用）；
-  // split：標記不合格過、改逐節點送；res：最後一次套用的譯文 { text, segs }（就地切換顯示方式用）；
+  // split：標記不合格過、改逐節點送；res：最後一次套用的譯文 { text, segs, inl? }（就地切換顯示方式用；inl＝行內重排的結果）；
+  // noInline：這一段不用行內重排（true＝失敗過或資格不符，文字換了會再試；'fight'＝搬過的順序一再被網站動掉，不再試）；
   // ph：這一段是欄位的提示字（el＝欄位，沒有文字節點）；opt：這一段在哪個 <option> 裡（沒有就是 null）
   function register(el, prefix, ctx, c) {
     const frag = !!(c && c.frag);
     const ph = !!(c && c.ph);
     const P = {
       id: `p${++seq}`, el, key: frag ? c.key : el, frag, nodes: frag ? c.nodes.slice() : null, prefix, ctx, text: '', tn: [], tmpl: [],
-      skip: null, state: 'idle', urgent: false, trEl: null, wrote: [], ver: 0, split: false, res: null, batch: null,
+      skip: null, state: 'idle', urgent: false, trEl: null, wrote: [], ver: 0, split: false, noInline: false, res: null, batch: null,
       ph, opt: ph ? null : optionUp(el),
     };
     paras.set(P.key, P);
@@ -10491,17 +10988,32 @@ function startWebpage(diag, loaderHost, live) {
   // marked 的 item 另帶 keep：不可留空的格號（1 起算；mustOf），伺服器照它驗、交給模型；plain、nodes 不帶
   // nodes 的 item 另帶 frag:true：這個節點的譯文可以留空（mustOf 的反面：段落直屬的短虛詞片段，而且有字母）——
   // 模型對「The」「of the」回空字串時伺服器不再整批判定格式錯誤；空的譯文照舊保留原文（resultOf），不從畫面拿掉字
-  function formOf(P) {
+  // - 'inline'：行內重排（inlineEligible 的條件都符合）→ 只標行內元素單位、帶 units；item 不帶 marks／keep／frag。
+  //   回傳多 inl＝{ els, unitOf, tn }（送出時的單位對應，寫入前比對）。不符合或失敗過的照下面三種；noInl＝沒用行內重排的原因（診斷用）
+  // marksOnly：這次不用行內重排（同一筆請求裡已有帶 marks 的段落）
+  function formOf(P, marksOnly) {
     const pk = kindOf(P);
     const item = (it) => { if (pk) it.kind = pk; return it; };
     if (!inPlace() || P.tn.length <= 1) return { kind: 'plain', items: [item({ id: P.id, text: P.text })] };
+    let noInl = 'mode';
     if (!P.split) {
+      if (!marksOnly) {
+        const q = inlineEligible(P);
+        noInl = q.ok ? '' : q.why;
+        if (q.ok) {
+          const ie = webInlineEncode(P.tmpl, P.tn.map((t) => t.text), q.unitOf);
+          if (ie && ie.units === q.els.length && ie.text.length <= WEB_ITEM_MAX_CHARS) {
+            return { kind: 'inline', esc: ie.esc, inl: { els: q.els, unitOf: q.unitOf, tn: q.tn }, items: [item({ id: P.id, text: ie.text, units: ie.units })] };
+          }
+          noInl = ie ? 'long' : 'esc';
+        }
+      }
       const enc = webMarkEncode(P.tmpl, P.tn.map((t) => t.text));
       if (enc && enc.text.length <= WEB_ITEM_MAX_CHARS) {
         const keep = [];
         // 和 webMarkDecode 驗的同一個條件：原文沒有字母的格（[1]、數字、符號、空白）留空也算合格，不列進 keep
         mustOf(P).forEach((m, i) => { if (m && WEB_LETTER_RE.test(String(P.tn[i].text))) keep.push(i + 1); });
-        return { kind: 'marked', esc: enc.esc, items: [item({ id: P.id, text: enc.text, marks: enc.marks, keep })] };
+        return { kind: 'marked', esc: enc.esc, noInl, items: [item({ id: P.id, text: enc.text, marks: enc.marks, keep })] };
       }
     }
     const lang = langOf(P.el);
@@ -10515,7 +11027,7 @@ function startWebpage(diag, loaderHost, live) {
       if (!must[i] && WEB_LETTER_RE.test(String(t.text))) it.frag = true;
       items.push(item(it));
     });
-    return { kind: 'nodes', idx, items };
+    return { kind: 'nodes', idx, noInl, items };
   }
 
   // 對照表裡這個送法的譯文：plain／marked → 字串；nodes → 陣列（每個送出的節點一筆）；缺任何一筆 → null
@@ -10530,13 +11042,18 @@ function startWebpage(diag, loaderHost, live) {
       return out;
     }
     const it = f.items[0];
-    const k = memoKey(it.text, it.marks, it.kind, it.keep, it.frag);
+    const k = memoKey(it.text, it.marks, it.kind, it.keep, it.frag, it.units);
     return memo.has(k) ? memo.get(k) : null;
   }
 
-  // 譯文 → 套用的內容：plain → 字串；marked → { segs }（標記不合格 → null）；nodes → { segs }（沒送的節點保留原文）
+  // 譯文 → 套用的內容：plain → 字串；marked → { segs }（標記不合格 → null）；nodes → { segs }（沒送的節點保留原文）；
+  // inline → { flow, units, text, inl }（webInlineDecode；不合格 → null）
   function resultOf(P, f, out) {
     if (f.kind === 'plain') return String(out);
+    if (f.kind === 'inline') {
+      const d = webInlineDecode(out, f.items[0].text, f.esc);
+      return d ? { flow: d.flow, units: d.units, text: d.text, inl: f.inl } : null;
+    }
     const src = P.tn.map((t) => t.text);
     if (f.kind === 'marked') {
       // 伺服器已照 keep 驗過；這裡照現在的網頁結構再驗一次（舊版伺服器不認得 keep 也擋得住）
@@ -10591,10 +11108,11 @@ function startWebpage(diag, loaderHost, live) {
     // 不變式：寫譯文前先收掉暫時顯示（含轉交中）的譯文（P.res 放回套用前的）。暫時顯示自己寫入前已先收回，這裡不會碰到它
     if (P.provisional) removeTr(P);
     if (P.ph) return applyPlaceholder(P, isObj(tr) ? '' : String(tr));
-    const segs = isObj(tr) && Array.isArray(tr.segs) ? tr.segs : null;
-    const text = segs ? webMarkJoin(P.tmpl, segs) : String(tr);
+    const flow = isObj(tr) && Array.isArray(tr.flow) ? tr : null;   // 行內重排的結果 { flow, units, text, inl }
+    const segs = !flow && isObj(tr) && Array.isArray(tr.segs) ? tr.segs : null;
+    const text = flow ? String(flow.text) : segs ? webMarkJoin(P.tmpl, segs) : String(tr);
     if (inPlace()) {
-      if (!segs && P.tn.length > 1) {
+      if (!segs && !flow && P.tn.length > 1) {
         // 多個文字節點卻只有整段譯文（雙語時翻的）：要逐節點的譯文 → 另送（對照表有就直接套）
         removeTr(P);
         P.ver++;
@@ -10613,6 +11131,7 @@ function startWebpage(diag, loaderHost, live) {
       P.tn = x.tnodes;
       P.tmpl = x.tmpl;
       removeTrEl(P);
+      if (flow) return writeInline(P, flow);   // 行內重排：照譯文的先後搬元素（資格不符就退回現行格式）
       P.res = { text, segs: segs || [text] };
       P.state = 'done';
       if (isSameWebTranslation(P.text, text)) { restoreOwned(P); return false; }
@@ -10620,7 +11139,8 @@ function startWebpage(diag, loaderHost, live) {
     }
     restoreOwned(P);
     removeTrEl(P);
-    P.res = { text, segs: segs || (P.res && P.res.text === text ? P.res.segs : null) };
+    // 雙語：行內重排的結果留著（切回僅譯文時不必重送）
+    P.res = { text, segs: segs || (P.res && P.res.text === text ? P.res.segs : null), inl: flow || (!segs && P.res && P.res.text === text ? P.res.inl : undefined) };
     P.state = 'done';
     if (isSameWebTranslation(P.text, text)) return false;
     const v = view();
@@ -10745,6 +11265,8 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function restoreOwned(P) {
+    const rec = ordered.get(P.el);
+    if (rec && rec.P === P) restoreOrder(P.el);   // 行內重排搬過的元素先放回原本的順序
     for (const n of P.wrote) restoreNode(n, P);
     P.wrote = [];
     if (P.opt) unpinOption(P.opt, P);
@@ -10862,6 +11384,7 @@ function startWebpage(diag, loaderHost, live) {
   // 譯文元素拿掉
   function sweepPage() {
     let removed = 0;
+    for (const el of [...ordered.keys()]) restoreOrder(el);   // 行內重排搬過的順序（漏網的）
     for (const [node, r] of [...owned]) {
       owned.delete(node);
       if (String(node.nodeValue || '') === r.written) { try { node.nodeValue = r.orig; } catch (_) { /* 忽略 */ } }
@@ -10916,7 +11439,7 @@ function startWebpage(diag, loaderHost, live) {
       // 字數、筆數、標記數照實際送法算（僅譯文的帶標記段較長；逐節點退路一段送多筆）
       const f = formOf(P);
       items.push({ id: P.id, chars: f.items.reduce((n, it) => n + it.text.length, 0), n: f.items.length,
-        marks: f.items.reduce((n, it) => n + (it.marks || 0), 0), urgent: P.urgent });
+        marks: f.items.reduce((n, it) => n + (it.marks || 0), 0), units: f.items.reduce((n, it) => n + (it.units || 0), 0), urgent: P.urgent });
     }
     if (items.length) {
       const plan = planWebBatches(items);
@@ -10976,12 +11499,21 @@ function startWebpage(diag, loaderHost, live) {
     const items = [];
     const sent = [];
     const live = [];
-    for (const P of ps) {
-      const f = formOf(P);
+    // 同一筆請求不可同時有帶 marks 與帶 units 的段落（伺服器回 400）。分批時已經分開；送出前網頁變了、重試的批才可能混到
+    // → 這一筆裡本來要用行內重排的改用現行格式
+    let forms = ps.map((P) => formOf(P));
+    if (forms.some((f) => f.kind === 'marked') && forms.some((f) => f.kind === 'inline')) forms = ps.map((P, i) => (forms[i].kind === 'inline' ? formOf(P, true) : forms[i]));
+    const inl = { send: 0, units: 0, skip: {} };   // 診斷：用了行內重排的段數、單位數；沒用的原因（只有分類字樣與數量）
+    for (let pi = 0; pi < ps.length; pi++) {
+      const P = ps[pi];
+      const f = forms[pi];
       if (!f.items.length) { applyTranslation(P, resultOf(P, f, [])); continue; }   // 逐節點卻沒有要送的節點：原樣即完成
+      if (f.kind === 'inline') { inl.send++; inl.units += f.items[0].units; }
+      else if (f.noInl && f.noInl !== 'mode') inl.skip[f.noInl] = (inl.skip[f.noInl] || 0) + 1;
       sent.push({ P, f, at: items.length, ver: P.ver, mode: view().displayMode, text: P.text, nodes: P.tn.map((t) => t.node), segs: P.tn.map((t) => t.text) });
       for (const it of f.items) {
-        const o = it.marks ? { id: it.id, text: it.text, marks: it.marks, keep: it.keep } : { id: it.id, text: it.text };   // keep：只有格號
+        // keep：只有格號；units：只有單位數（行內重排）
+        const o = it.units ? { id: it.id, text: it.text, units: it.units } : it.marks ? { id: it.id, text: it.text, marks: it.marks, keep: it.keep } : { id: it.id, text: it.text };
         if (it.kind) o.kind = it.kind;   // 位置類別：只有這個字樣（nav｜button｜label｜heading）
         if (it.frag === true && !it.marks) o.frag = true;   // 可以留空的片段：只有這個記號（逐節點才有；帶標記的不帶）
         items.push(o);
@@ -10989,6 +11521,7 @@ function startWebpage(diag, loaderHost, live) {
       live.push(P);
     }
     if (!items.length) return;
+    if (inl.send || Object.keys(inl.skip).length) diag('web-inline', inl);
     const chars = items.reduce((n, it) => n + it.text.length, 0);
     const rec = { gen, ps: live, sent, items, urgent, attempt, chars, t0: performance.now(), handle: null };
     for (const P of live) {
@@ -11001,7 +11534,7 @@ function startWebpage(diag, loaderHost, live) {
     inflight.add(rec);
     budget.add(chars);
     frameNote();   // 框架：累計字數記進狀態（同一個序號換了文件也接著算）
-    // 只送段落（文字、標記數、不可留空的格號、位置類別、可留空的記號）與目標語言：不送網頁標題、網址、class 或屬性的內容
+    // 只送段落（文字、標記數或單位數、不可留空的格號、位置類別、可留空的記號）與目標語言：不送網頁標題、網址、class 或屬性的內容
     rec.handle = sender.send({ items, targetLang: view().targetLang }, { urgent, onProgress: g((p) => onBatchProgress(rec, p), 'web-batch-progress') });
     rec.handle.promise.then(g((res) => onBatchDone(rec, res), 'web-batch-done'), g((err) => onBatchFail(rec, err), 'web-batch-fail'));
   }
@@ -11016,7 +11549,7 @@ function startWebpage(diag, loaderHost, live) {
     const texts = new Map(p.items.map((it) => [it.id, it.text]));
     for (const s of rec.sent) {
       const P = s.P;
-      if (s.f.kind === 'nodes' || P.ph) continue;
+      if (s.f.kind === 'nodes' || s.f.kind === 'inline' || P.ph) continue;   // 行內重排：整段合格才回，只走最終結果
       const prov = P.provisional && P.provisional.rec === rec ? P.provisional : null;
       if ((prov && prov.attempt === p.attempt) || byId.get(P.id) !== P || P.batch !== rec || P.state !== 'sending') continue;   // 同一嘗試只增不改
       const text = texts.get(s.f.items[0].id);
@@ -11060,7 +11593,9 @@ function startWebpage(diag, loaderHost, live) {
         const o = out[s.at + k];
         if (!o || o.fallback) return;
         if (it.marks && !webMarkDecode(o.text, s.segs, s.f.esc, [])) return;   // 哪幾段不能空：套用時照段落再驗（resultOf）
-        memo.set(memoKey(it.text, it.marks, it.kind, it.keep, it.frag), o.text);
+        // 行內重排：要有 inline:true（沒有＝不認得 units 的舊伺服器當純文字翻的）而且解得開才記
+        if (it.units && (o.inline !== true || !webInlineDecode(o.text, it.text, s.f.esc))) return;
+        memo.set(memoKey(it.text, it.marks, it.kind, it.keep, it.frag, it.units), o.text);
       });
     }
   }
@@ -11085,6 +11620,11 @@ function startWebpage(diag, loaderHost, live) {
     let stale = 0;
     let markFail = 0;
     let nodesFail = 0;
+    let inlineFail = 0;
+    // 行內重排整頁關掉的兩種情況：伺服器說不收（noInline：PLaMo／Google 引擎、設定關著）；
+    // 帶 units 送出的段落回來既不是 fallback 也沒有 inline:true＝不認得 units 的舊伺服器（當純文字翻了，這份結果不能用）
+    if (res && res.noInline === true) setInlineOff('server');
+    else if (rec.sent.some((s) => s.f.kind === 'inline' && !out[s.at].fallback && out[s.at].inline !== true)) setInlineOff('old-server');
     for (const s of rec.sent) {
       const P = s.P;
       // 暫時顯示的先收回：成功的那段下面立刻寫最終譯文（同一個同步流程，畫面不會閃）
@@ -11097,6 +11637,13 @@ function startWebpage(diag, loaderHost, live) {
       if (!paraAlive(P)) { dropPara(P); stale++; continue; }
       const x = xOf(P);
       if (x.text !== s.text || !sameNodes(x.tnodes, s.nodes)) { stale++; P.state = 'idle'; retranslate(P); continue; }
+      if (s.f.kind === 'inline') {
+        // 退回（伺服器補翻後仍不合格、或不收）、沒有 inline 記號、解不開 → 這一段改用現行格式重送（再不行才逐節點）
+        const tr = outs[0].fallback || outs[0].inline !== true ? null : resultOf(P, s.f, outs[0].text);
+        if (!tr) { inlineFail++; if (!inlineOff) P.noInline = true; P.state = 'idle'; enqueue(P, P.urgent); continue; }
+        if (applyTranslation(P, tr)) written++;
+        continue;
+      }
       if (s.f.kind === 'marked') {
         const tr = outs[0].fallback ? null : resultOf(P, s.f, outs[0].text);
         // 標記不合格（或伺服器退回）：改成逐節點各自翻、重試一次（修訂 3）
@@ -11112,7 +11659,15 @@ function startWebpage(diag, loaderHost, live) {
     extendActiveSite();
     diag('web-batch', { ok: true, items: rec.items.length, written, stale, chars: rec.chars, ms: Math.round(performance.now() - rec.t0), via: res && res.via, cached: !!(res && res.cached === true) });
     if (markFail || nodesFail) diag('web-mark', { fail: markFail, nodesFail });
+    if (inlineFail) diag('web-inline', { fail: inlineFail });
     pump();
+  }
+
+  // 這一頁之後不用行內重排（已送出的段落各自在 onBatchDone 改用現行格式重送）；記一筆原因
+  function setInlineOff(why) {
+    if (inlineOff) return;
+    inlineOff = why;
+    diag('web-inline', { inlineOff: why });
   }
 
   function failBatch(rec, why, quiet) {
@@ -11303,15 +11858,22 @@ function startWebpage(diag, loaderHost, live) {
     }
     if (P.state === 'sending') return;   // 回來時寫入前的核對會處理
     if (P.skip === 'fight') return;      // 和網站拉鋸放棄的段落：不再動
-    const before = P.text;
-    const x = xOf(P);
-    // 原地換過字的段落：文字節點換了（網站把節點換成原文的新節點、增減子節點）也要作廢重建（修訂 4）
-    const nodesChanged = P.wrote.length > 0 && !sameNodes(x.tnodes, P.tn.map((t) => t.node));
-    if (x.text === before && !nodesChanged) {
-      if (P.frag && P.state === 'idle') enqueue(P, false);   // 片段沒有可視範圍觀察：離開又放回來時直接排隊
-      return;
+    if (orderBroken(P.el)) {
+      // 行內重排搬過元素的段落，子節點被網站動過（增減、或只是把既有節點搬回原順序——文字沒變也算，下面的捷徑看不出來）：
+      // 先放回原本的順序與原文，再照「內容變了」重來（對照表命中就不重送）；一再發生 → 這一段改用現行格式
+      inlineTick(P);
+      removeTr(P);
+    } else {
+      const before = P.text;
+      const x = xOf(P);
+      // 原地換過字的段落：文字節點換了（網站把節點換成原文的新節點、增減子節點）也要作廢重建（修訂 4）
+      const nodesChanged = P.wrote.length > 0 && !sameNodes(x.tnodes, P.tn.map((t) => t.node));
+      if (x.text === before && !nodesChanged) {
+        if (P.frag && P.state === 'idle') enqueue(P, false);   // 片段沒有可視範圍觀察：離開又放回來時直接排隊
+        return;
+      }
+      if (x.text === before && fightTick(P)) return;   // 同樣的原文一再被換成新節點：拉鋸上限
     }
-    if (x.text === before && fightTick(P)) return;   // 同樣的原文一再被換成新節點：拉鋸上限
     if (!P.frag && !P.ph && resegment(P)) return;
     retranslate(P);
   }
@@ -11369,7 +11931,10 @@ function startWebpage(diag, loaderHost, live) {
     P.ver++;   // 在途的結果作廢（修訂 1）
     const old = P.text;
     classify(P);
-    if (P.text !== old) P.split = false;   // 內容換了：帶標記重新試一次
+    if (P.text !== old) {
+      P.split = false;   // 內容換了：帶標記重新試一次
+      if (P.noInline !== 'fight') P.noInline = false;   // 行內重排也再試（和網站拉鋸過的不試）
+    }
     if (P.skip) {
       P.state = 'skip';
       if (!P.prefix && !P.frag && !P.ph) readoptButtons(P);
@@ -11418,6 +11983,7 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function isOwnNode(n) {
+    if (n && n.nodeType === 3) return madeText.has(n);   // 行內重排新建的文字節點
     return !!n && n.nodeType === 1 && (attrOfEl(n, 'data-imt-tr') !== null || n.id === BALL_ID || n.id === WEB_STYLE_ID || n.id === SELECTION_HOST_ID || n.id === INPUT_HOST_ID || n.id === WRITE_HOST_ID || n.id === IMAGE_HOST_ID || n.id === LIVE_HOST_ID);
   }
 
@@ -11722,6 +12288,7 @@ function startWebpage(diag, loaderHost, live) {
     }
     // 換過字、已離開文件的節點不再佔用（記憶體裡的原文移到 lost：網站之後把它放回來時，擷取文字照樣讀原文）
     for (const [n, r] of [...owned]) if (!n.isConnected) { owned.delete(n); lost.set(n, r); }
+    for (const el of [...ordered.keys()]) if (!el.isConnected) ordered.delete(el);   // 搬過元素、已離開文件的段落元素：不再記
     if (seen.size || added || pruned) diag('web-mutation', { changed: seen.size, found: added, pruned });
     if (slotDirty.size && slotEmptied() && mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
   }
@@ -11892,6 +12459,7 @@ function startWebpage(diag, loaderHost, live) {
     pageKey = currentPageKey();
     budget.resume();
     pausedNotified = false;
+    inlineOff = '';   // 行內重排：每次開始重新試（換了翻譯引擎、伺服器更新後就能用）
     injectStyle();
     const w = view().webpage;
     if (w.continuous && !restart) {
@@ -11994,7 +12562,7 @@ function startWebpage(diag, loaderHost, live) {
       if (P.provisional) { retractProvisional(P); continue; }   // 等重試、排隊中的轉交譯文：只收回，狀態與版本不動（之後照新的顯示方式送）
       if (P.state === 'skip' && P.skip === 'too-many-nodes') { retranslate(P); continue; }
       if (P.state !== 'done' || !P.res) continue;
-      applyTranslation(P, P.res.segs && inPlace() ? { segs: P.res.segs } : P.res.text);
+      applyTranslation(P, inPlace() && P.res.inl ? P.res.inl : P.res.segs && inPlace() ? { segs: P.res.segs } : P.res.text);
     }
     if (fields && !halted) scanAll(false);
   }

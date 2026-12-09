@@ -619,7 +619,7 @@ test('懸浮球：位移超過 5px 才算拖曳，剛好 5px 是點擊', () => {
 
 const DEFAULT_WEB_VIEW = {
   targetLang: 'zh-TW', uiLang: '', displayMode: 'dual', disabledSites: [], concurrency: 2,
-  webpage: { scope: 'main', continuous: true, autoTranslate: false, autoTranslateSites: [], minChars: 2, immediateChars: 4999, translateToBottom: false },
+  webpage: { scope: 'main', continuous: true, autoTranslate: false, autoTranslateSites: [], minChars: 2, immediateChars: 4999, translateToBottom: false, inlineReorder: true },
   floatingBall: { enabled: true, side: 'right', opacity: 85, hiddenSites: [] },
 };
 
@@ -640,7 +640,7 @@ test('webSettingsView：合法值照用；不合法逐欄退回預設；共用�
   const v = us.webSettingsView(s);
   assert.deepEqual(v, {
     targetLang: 'ja', uiLang: 'en', displayMode: 'translation', disabledSites: ['x.com'], concurrency: 3,
-    webpage: { scope: 'all', continuous: false, autoTranslate: true, autoTranslateSites: [], minChars: 200, immediateChars: 0, translateToBottom: true },
+    webpage: { scope: 'all', continuous: false, autoTranslate: true, autoTranslateSites: [], minChars: 200, immediateChars: 0, translateToBottom: true, inlineReorder: true },
     floatingBall: { enabled: false, side: 'left', opacity: 10, hiddenSites: ['github.com'] },
   });
   const base = us.settingsView(s);

@@ -334,9 +334,11 @@ function makeEnv({
   win.fire = (type, ev = {}) => { for (const fn of [...(win.listeners[type] || [])]) fn({ type, target: win, ...ev }); };
   const isInside = (n, root) => { while (n) { if (n === root) return true; n = n.parentNode; } return false; };
   class MO {
-    constructor(cb) { this.cb = cb; this.targets = []; mos.push(this); }
+    constructor(cb) { this.cb = cb; this.targets = []; this.pending = []; mos.push(this); }
     observe(target, opts) { this.targets.push({ target: target === dom.document ? dom.html : target, opts }); }
-    disconnect() { this.targets = []; }
+    disconnect() { this.targets = []; this.pending = []; }
+    // 0.15.22：和真瀏覽器一樣，還沒送出的紀錄可以先拿走（拿走的不會再進回呼）
+    takeRecords() { return this.pending.splice(0); }
   }
   dom.setHook((rec) => {
     for (const o of mos) {
@@ -346,7 +348,13 @@ function makeEnv({
         if (rec.type === 'childList' && !opts.childList) continue;
         if (rec.type === 'characterData' && !opts.characterData) continue;
         if (rec.type === 'attributes' && (!opts.attributes || (opts.attributeFilter && !opts.attributeFilter.includes(rec.attributeName)))) continue;
-        queueMicrotask(() => { if (o.targets.length) o.cb([rec]); });
+        o.pending.push(rec);
+        queueMicrotask(() => {
+          const at = o.pending.indexOf(rec);
+          if (at === -1) return;   // 被 takeRecords 拿走了
+          o.pending.splice(at, 1);
+          if (o.targets.length) o.cb([rec]);
+        });
         break;
       }
     }
@@ -487,7 +495,8 @@ function makeEnv({
   const answerPoll = (rec) => reply(rec, 200, { results: rec.body.tickets.map((ticket) => {
     const j = ts.jobs.get(ticket);
     if (!j || j.state === 'dropped') return { ticket, status: 'unknown' };
-    if (j.state === 'done') return { ticket, status: 'done', items: (j.out || echo)({ body: j.body }).items, cached: false };
+    // 0.15.22：替身回的 noInline 放在那一張號碼牌的結果物件裡（同伺服器 toPollResult）
+    if (j.state === 'done') { const o = (j.out || echo)({ body: j.body }); return { ticket, status: 'done', items: o.items, cached: false, ...(o.noInline === true ? { noInline: true } : {}) }; }
     if (j.state === 'error') return { ticket, status: 'error', httpStatus: j.error.httpStatus, error: { code: j.error.code, message: 'x' } };
     const seen = rec.body.seen;
     if (j.partial && seen && j.partial.version > (seen[ticket] || 0)) return { ticket, status: 'pending', partial: j.partial };
@@ -771,8 +780,8 @@ function overrideRecord(secret, version) {
 }
 
 test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀 1 次（核對簽章），之後閒置不再讀、0 筆請求；CSP 擋動態執行時跑內建版也照常掛球', async () => {
-  const env = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.20') }), page: articlePage });
-  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.20']]);
+  const env = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.23') }), page: articlePage });
+  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.23']]);
   assert.equal(env.reads.token, 1, '啟動時讀 1 次');
   env.fireLoad();
   await settle(env);
@@ -782,7 +791,7 @@ test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀 1 次（�
   assert.equal(env.requests.length + env.updates.length + env.ticketReqs.length, 0);
   assert.ok(ballHost(env));
 
-  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.20') }), page: articlePage, evalBlocked: true });
+  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.23') }), page: articlePage, evalBlocked: true });
   assert.deepEqual(blocked.by('loader-fallback').map((d) => d.reason), ['eval-blocked']);
   assert.deepEqual(blocked.by('loader-boot').map((b) => b.mode), ['builtin']);
   assert.ok(ballHost(blocked), '內建版照常掛球');
@@ -6822,7 +6831,7 @@ const hasKey = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 test('0.15.8 keep：帶標記的 item 多帶 keep（1 起算的格號）——連結／粗體裡的格、長句與有句尾標點的格在裡面，段落直屬的短虛詞格不在；全部可丟時是空陣列；純文字與逐節點的 item 沒有 keep 鍵', async () => {
   const env = makeEnv({ gmStore: paired(), page: keepPage });
-  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999 } }));
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999, inlineReorder: false } }));   // 0.15.22：有兩個以上行內元素的段落預設改走行內重排；這裡驗的是現行格式（總開關關著時 payload 和以前逐字相同）
   const first = env.live();
   const items = first.flatMap((r) => r.body.items);
   const by = (re) => items.find((it) => re.test(it.text));
@@ -6894,7 +6903,7 @@ test('0.15.8 keep：對照表不跨 keep 共用——同樣的帶標記文字、
     dom.body.appendChild(h('main', { id: 'm' }, h('p', { id: 'p1' }, h('b', {}, 'Open'), ' ', h('b', {}, 'the menu'))));
   };
   const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999 } }));
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999, inlineReorder: false } }));   // 0.15.22：有兩個以上行內元素的段落預設改走行內重排；這裡驗的是現行格式（總開關關著時 payload 和以前逐字相同）
   const TEXT = `${MK(1, 'Open')} ${MK(2, 'the menu')}`;
   assert.deepEqual(sentItems(env).map((it) => [it.text, it.marks, it.keep]), [[TEXT, 2, [1, 2]]]);
   await answerAll(env, markEcho);
@@ -6966,7 +6975,7 @@ function fragPage(h, dom) {
 
 test('0.15.11 frag：逐節點請求裡只有段落直屬的短片段帶 frag:true（連結／粗體裡的字、有句尾標點的不帶；帶標記與整段純文字的 item 不帶）；帶 frag 的片段模型回空 → 伺服器不再整批失敗，那個節點保留原文、同段其他片段照寫', async () => {
   const env = makeEnv({ gmStore: paired(), page: fragPage });
-  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999 } }));
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999, inlineReorder: false } }));   // 0.15.22：有兩個以上行內元素的段落預設改走行內重排；這裡驗的是現行格式（總開關關著時 payload 和以前逐字相同）
   // 第一輪：帶標記的段落與整段純文字——沒有任何 item 帶 frag
   const first = env.live();
   const firstItems = first.flatMap((r) => r.body.items);
@@ -7029,7 +7038,7 @@ test('0.15.11 frag：對照表不跨 frag 共用——同樣的字當片段（�
     dom.body.appendChild(h('main', { id: 'm' }, h('p', { id: 'p1' }, 'A ', h('a', { href: '/b' }, 'blood type'))));
   };
   const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999 } }));
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999, inlineReorder: false } }));   // 0.15.22：有兩個以上行內元素的段落預設改走行內重排；這裡驗的是現行格式（總開關關著時 payload 和以前逐字相同）
   // 帶標記的那一輪退回 → 逐節點
   const nodeRound = async () => {
     for (const r of env.live()) { assert.ok(r.body.items.every((it) => it.marks)); reply(r, 200, markFallback(r)); }
@@ -7294,4 +7303,476 @@ test('0.15.15 框架讀工作階段紀錄慢一拍：收到 sid 時紀錄還沒�
   assert.ok(frameSids(top).length <= 4, '最多送 1＋3 次');
   assert.deepEqual(top.by('web-error'), []);
   assert.deepEqual(frame.by('web-error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 0.15.22：行內元素重排（plans/imt-lite-web-inline-reorder.md 階段 2）
+// 句中有兩個以上可翻的行內元素（連結、粗體）的段落：只標行內元素（units）、譯文回來照標記的先後在同一個父元素裡搬元素
+// 純函式（編碼、解碼、分批）另見 userscript-webpage-inline.test.js
+// ---------------------------------------------------------------------------
+
+const INL = (patch = {}) => TRANSLATION({ ...patch, webpage: { immediateChars: 99999, ...(patch.webpage || {}) } });
+// 伺服器替身：帶 units 的段落回 fn(it)——字串＝合格的譯文（帶 inline:true），物件＝原樣當那一筆的回應；其餘照 markEcho
+const inlineServer = (fn) => (rec) => ({
+  items: rec.body.items.map((it) => {
+    if (!it.units) return markEcho({ body: { items: [it] } }).items[0];
+    const o = fn(it);
+    return typeof o === 'string' ? { id: it.id, text: o, inline: true } : { id: it.id, ...o };
+  }),
+});
+// 段落元素的子節點由左到右：文字節點＝它的字、元素＝<id>＋它的字
+const kidsText = (el) => el.childNodes.map((c) => (c.nodeType === 3 ? c.nodeValue : `<${c.id || c.tagName}>${c.textContent}`));
+const inlineDiag = (env, key) => env.by('web-inline').filter((d) => d[key] !== undefined);
+const skipTotals = (env) => {
+  const out = {};
+  for (const d of inlineDiag(env, 'skip')) for (const [k, v] of Object.entries(d.skip)) out[k] = (out[k] || 0) + v;
+  return out;
+};
+const formsOf = (reqs) => reqs.map((r) => r.body.items.map((it) => [it.marks, hasKey(it, 'units')]));
+
+// 真機：en.wikipedia.org/wiki/Drum_brake 歷史節（三個連結＋引用編號；引用是三個文字節點）
+function jaguarPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', { id: 'm' },
+    h('p', { id: 'j' },
+      h('a', { href: '/jc', id: 'a1' }, 'Jaguar Cars'), ' fielded three cars equipped with ', h('a', { href: '/db', id: 'a2' }, 'disc brakes'),
+      ' at ', h('a', { href: '/lm', id: 'a3' }, 'Le Mans'), ' in 1953, where they won.',
+      h('sup', { id: 'ref' }, h('a', { href: '#c17' }, h('span', {}, '['), '17', h('span', {}, ']'))), ' This spelled the end.'),
+  ));
+}
+const JAG_SRC = `${MK(1, 'Jaguar Cars')} fielded three cars equipped with ${MK(2, 'disc brakes')} at ${MK(3, 'Le Mans')} in 1953, where they won.${MK(4, '[17]')} This spelled the end.`;
+const JAG_OUT = `${MK(1, '捷豹汽車')}於 1953 年在${MK(3, '勒芒')}派出三輛配備${MK(2, '碟式煞車')}的賽車並獲勝。${MK(4, '[17]')}這宣告了終結。`;
+const JAG_KIDS = ['<a1>捷豹汽車', '於 1953 年在', '<a3>勒芒', '派出三輛配備', '<a2>碟式煞車', '的賽車並獲勝。', '<ref>[17]', '這宣告了終結。'];
+const JAG_MARKS = 10;   // 現行格式：每個文字節點一格
+
+test('0.15.22 行內重排：符合條件的段落送 units（只包行內元素）；譯文換了先後 → 元素照譯文排、每個連結是自己的字、引用編號原樣跟著搬、網站的節點一個都沒少；套用後不會自己重翻；還原後和觸發前完全相同；再點從對照表重現', async () => {
+  const env = makeEnv({ gmStore: paired(), page: jaguarPage });
+  const p = byId(env, 'j');
+  const before = pageSnap(env);
+  const kids0 = [...p.childNodes];
+  await trigger(env, INL());
+  assert.deepEqual(sentItems(env), [{ id: sentItems(env)[0].id, text: JAG_SRC, units: 4 }], '只送文字與單位數（沒有 marks、keep）');
+  await answerAll(env, inlineServer(() => JAG_OUT));
+  assert.deepEqual(kidsText(p), JAG_KIDS);
+  assert.equal(p.childNodes.length, kids0.length, '沒有新建節點');
+  assert.deepEqual(new Set(p.childNodes), new Set(kids0), '網站的節點一個都沒被移除');
+  assert.deepEqual(textsUnder(byId(env, 'ref')), ['[', '17', ']'], '引用編號的三個文字節點沒被改');
+  assert.deepEqual(['a1', 'a2', 'a3'].map((id) => byId(env, id).getAttribute('href')), ['/jc', '/db', '/lm'], '連結還是原本的元素');
+  assert.deepEqual(inlineDiag(env, 'send'), [{ send: 1, units: 4, skip: {} }]);
+  assert.deepEqual(inlineDiag(env, 'use'), [{ use: 1, units: 4, moved: 2, made: 0 }]);
+  // 搬動後跑幾輪變動處理：沒有新的請求、沒有被當成網頁變動
+  const n = env.syncs().length;
+  await settle(env);
+  await settle(env);
+  assert.equal(env.syncs().length, n, '自己搬的不會觸發重翻');
+  // 還原：先後與每個節點的字都回到翻譯前
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+  assert.deepEqual([...p.childNodes], kids0, '子節點的先後和翻譯前逐一相同');
+  // 再翻一次：對照表命中、不發請求、結果和第一次相同
+  click(env);
+  await settle(env);
+  assert.deepEqual(kidsText(p), JAG_KIDS);
+  assert.equal(env.syncs().length, n, '再點不重送');
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before);
+  assert.deepEqual(env.by('web-error'), []);
+  noLeak(env, 'Jaguar', '捷豹', 'disc brakes');
+});
+
+function inlineNoPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  const A = (t, extra = {}) => h('a', { href: '/x', ...extra }, t);
+  const card = h('article-card', { id: 'card' });
+  card.attachShadow({ mode: 'open' }).appendChild(h('p', { id: 'sp' }, A('Shadow link'), ' joins ', A('another link'), ' inside the card.'));
+  dom.body.appendChild(h('main', { id: 'm' },
+    h('p', { id: 'one' }, 'Only ', A('one link'), ' in this sentence here.'),
+    h('p', { id: 'ref1' }, A('Model Y'), ' became the top seller.', h('sup', {}, '[27]'), ' It grew fast.'),
+    h('p', { id: 'br' }, A('First link'), ' and then', h('br', {}), A('second link'), ' after a break.'),
+    h('p', { id: 'nest' }, h('a', { href: '/n' }, h('b', {}, 'Jaguar'), ' Cars'), ' raced at ', A('Le Mans'), ' in spring.'),
+    h('p', { id: 'emb' }, h('a', { href: '/v' }, 'Watch video', h('iframe', {})), ' or read ', A('the article'), ' instead.'),
+    h('p', { id: 'cust' }, h('x-chip', {}, 'Chip label'), ' sits beside ', A('plain link'), ' in a row.'),
+    h('p', { id: 'foc' }, A('Focused link', { id: 'fa' }), ' stays near ', A('other link'), ' on the page.'),
+    card,
+  ));
+}
+
+test('0.15.22 行內重排：不符合條件的段落照現行格式送（沒有 units）——只有一個可翻的行內元素、<br> 在中間、元素裡有兩段可翻的字、單位裡有 iframe、自訂元素、焦點在連結上、shadow root 裡的段落；總開關關著時整頁都照現行；雙語不受影響', async () => {
+  const env = makeEnv({ gmStore: paired(), page: inlineNoPage });
+  env.dom.document.activeElement = byId(env, 'fa');
+  await trigger(env, INL());
+  const items = sentItems(env);
+  for (const it of items) assert.ok(!hasKey(it, 'units'), `不該帶 units：${it.text.slice(0, 30)}`);
+  const one = items.find((it) => /one link/.test(it.text));
+  assert.deepEqual(one, { id: one.id, text: `${MK(1, 'Only')} ${MK(2, 'one link')} ${MK(3, 'in this sentence here.')}`, marks: 3, keep: [2, 3] }, 'payload 和改動前逐字相同（marks＋keep）');
+  assert.deepEqual(skipTotals(env), { few: 2, gap: 1, nested: 1, embed: 1, custom: 1, focus: 1, shadow: 1 }, '沒用的原因（只有分類字樣與數量）');
+  assert.deepEqual(inlineDiag(env, 'send').filter((d) => d.send), [], '沒有任何段落用行內重排');
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(byId(env, 'one')), ['譯:Only ', '譯:one link', ' 譯:in this sentence here.']);
+
+  // 總開關（webpage.inlineReorder）關著：符合條件的段落也照現行格式
+  const off = makeEnv({ gmStore: paired(), page: jaguarPage });
+  await trigger(off, INL({ webpage: { inlineReorder: false } }));
+  assert.deepEqual(formsOf(off.syncs()), [[[JAG_MARKS, false]]]);
+  assert.deepEqual(skipTotals(off), { setting: 1 });
+
+  // 雙語模式不受影響：整段純文字
+  const dual = makeEnv({ gmStore: paired(), page: jaguarPage });
+  await trigger(dual, SETTINGS({ webpage: { immediateChars: 99999 } }));
+  assert.deepEqual(sentItems(dual).map((it) => Object.keys(it).sort()), [['id', 'text']]);
+  assert.deepEqual(dual.by('web-inline'), []);
+  for (const e of [env, off, dual]) assert.deepEqual(e.by('web-error'), []);
+});
+
+function inlineCountPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', { id: 'm' },
+    h('p', { id: 'more' }, h('a', { href: '/1', id: 'm1' }, 'Alpha one'), ' ', h('a', { href: '/2', id: 'm2' }, 'Beta two')),
+    h('p', { id: 'less' }, h('a', { href: '/3', id: 'l1' }, 'Red cars'), ' met ', h('a', { href: '/4', id: 'l2' }, 'blue vans'), ' near ',
+      h('a', { href: '/5', id: 'l3' }, 'green hills'), ' today.'),
+  ));
+}
+const countServer = inlineServer((it) => (/Alpha/.test(it.text)
+  ? `先看${MK(2, '乙')}再看${MK(1, '甲')}就好`
+  : `${MK(3, '綠丘')}${MK(1, '紅車')}${MK(2, '藍車')}今天相遇。`));
+const MORE_KIDS = ['先看', '<m2>乙', '再看', '<m1>甲', '就好'];
+
+test('0.15.22 行內重排：標記外的字比原有的文字節點多 → 新建文字節點承載；比原有的少 → 多的節點寫成空字串；還原後新建的不見、先後與字都回來', async () => {
+  const env = makeEnv({ gmStore: paired(), page: inlineCountPage });
+  const more = byId(env, 'more');
+  const less = byId(env, 'less');
+  const before = pageSnap(env);
+  const more0 = [...more.childNodes];
+  const less0 = [...less.childNodes];
+  await trigger(env, INL());
+  assert.deepEqual(sentItems(env).map((it) => [it.text, it.units]), [
+    [`${MK(1, 'Alpha one')} ${MK(2, 'Beta two')}`, 2],
+    [`${MK(1, 'Red cars')} met ${MK(2, 'blue vans')} near ${MK(3, 'green hills')} today.`, 3],
+  ]);
+  await answerAll(env, countServer);
+  assert.deepEqual(kidsText(more).filter((s) => s !== ''), MORE_KIDS);
+  for (const k of more0) assert.equal(k.parentNode, more, '原有的節點都還在');
+  const made = more.childNodes.filter((c) => !more0.includes(c));
+  assert.ok(made.length >= 2 && made.every((c) => c.nodeType === 3), '多出來的字由新建的文字節點承載');
+  assert.deepEqual(kidsText(less).filter((s) => s !== ''), ['<l3>綠丘', '<l1>紅車', '<l2>藍車', '今天相遇。']);
+  assert.deepEqual(new Set(less.childNodes), new Set(less0), '比原有的少：不新建、不移除');
+  assert.equal(less.childNodes.filter((c) => c.nodeType === 3 && c.nodeValue === '').length, 2, '用不到的兩個文字節點寫成空字串');
+  assert.deepEqual(inlineDiag(env, 'use').map((d) => [d.units, d.made]).sort(), [[2, made.length], [3, 0]]);
+  const n = env.syncs().length;
+  await settle(env);
+  await settle(env);
+  assert.equal(env.syncs().length, n, '新建的節點不會被當成網頁變動');
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同（新建的節點不見、空白節點的值回來）');
+  assert.deepEqual([...more.childNodes], more0);
+  assert.deepEqual([...less.childNodes], less0);
+  click(env);
+  await settle(env);
+  assert.deepEqual(kidsText(more).filter((s) => s !== ''), MORE_KIDS, '再點：結果和第一次相同');
+  assert.equal(env.syncs().length, n);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.22 行內重排（Codex 第 2 輪）：瀏覽器有 moveBefore 而且對還沒接上文件的節點會丟 HierarchyRequestError → 新建的節點一律 insertBefore、既有的節點用 moveBefore，套用成功', async () => {
+  const calls = { move: [], insert: [] };
+  const env = makeEnv({ gmStore: paired(), page: inlineCountPage });
+  const more = byId(env, 'more');
+  const more0 = [...more.childNodes];
+  const real = more.insertBefore.bind(more);
+  more.insertBefore = (c, ref) => { calls.insert.push(c); return real(c, ref); };
+  more.moveBefore = (c, ref) => {
+    if (c.parentNode !== more) throw Object.assign(new Error('node is not connected'), { name: 'HierarchyRequestError' });
+    calls.move.push(c);
+    return real(c, ref);
+  };
+  await trigger(env, INL());
+  await answerAll(env, countServer);
+  assert.deepEqual(kidsText(more).filter((s) => s !== ''), MORE_KIDS);
+  assert.deepEqual(inlineDiag(env, 'abort'), [], '沒有因為 moveBefore 丟例外而放棄');
+  assert.ok(calls.insert.length >= 2 && calls.insert.every((c) => c.nodeType === 3 && !more0.includes(c)), '新建的節點都用 insertBefore');
+  assert.ok(calls.move.length > 0 && calls.move.every((c) => more0.includes(c)), '既有的節點用 moveBefore');
+  click(env);
+  await settle(env);
+  assert.deepEqual([...more.childNodes], more0, '還原後先後相同、新建的不見');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.22 行內重排（Codex 第 2 輪）：搬到一半丟例外 → 整個復原（先後與字回到翻譯前、沒有殘留新建節點），這一段改用現行格式翻完', async () => {
+  const env = makeEnv({ gmStore: paired(), page: jaguarPage });
+  const p = byId(env, 'j');
+  const kids0 = [...p.childNodes];
+  const real = p.insertBefore.bind(p);
+  let n = 0;
+  let armed = true;
+  p.insertBefore = (c, ref) => {
+    if (armed && ++n === 2) { armed = false; throw Object.assign(new Error('boom'), { name: 'HierarchyRequestError' }); }
+    return real(c, ref);
+  };
+  await trigger(env, INL());
+  const mid = pageSnap(env);
+  const first = env.live()[0];
+  reply(first, 200, inlineServer(() => JAG_OUT)(first));
+  await settle(env);
+  assert.deepEqual(inlineDiag(env, 'abort'), [{ abort: 1, err: 'HierarchyRequestError' }]);
+  assert.deepEqual([...p.childNodes], kids0, '子節點的先後回到翻譯前、沒有多出來的節點');
+  assert.equal(pageSnap(env), mid, '寫過的字都放回原文');
+  // 改用現行格式重送
+  assert.deepEqual(formsOf(env.live()), [[[JAG_MARKS, false]]]);
+  await answerAll(env, markEcho);
+  assert.deepEqual([...p.childNodes], kids0, '現行格式不搬元素');
+  assert.equal(byId(env, 'a2').textContent, '譯:disc brakes');
+  assert.deepEqual(env.by('web-fight'), []);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.22 行內重排（Codex 第 2 輪）：譯文在路上時網站在單位之間插了圖片／把段落改成 flex／使用者把焦點移到連結 → 這份結果不套用（一個節點都不動），改送現行格式', async () => {
+  const cases = [
+    ['gap', (env, p) => p.insertBefore(env.h('img', {}), byId(env, 'a2'))],
+    ['flex', (env, p) => { p.css.display = 'flex'; }],
+    ['focus', (env) => { env.dom.document.activeElement = byId(env, 'a2'); }],
+  ];
+  for (const [why, change] of cases) {
+    const env = makeEnv({ gmStore: paired(), page: jaguarPage });
+    const p = byId(env, 'j');
+    await trigger(env, INL());
+    const first = env.live()[0];
+    assert.equal(first.body.items[0].units, 4, why);
+    change(env, p);
+    await settle(env);
+    const kids1 = [...p.childNodes];
+    const texts1 = textsUnder(p);
+    reply(first, 200, inlineServer(() => JAG_OUT)(first));
+    await settle(env);
+    assert.deepEqual([...p.childNodes], kids1, `${why}：節點的先後不變`);
+    assert.deepEqual(inlineDiag(env, 'use'), [], why);
+    // 兩道關卡擇一擋下：送出後段落的送法變了（批次那邊判過期、重送時記 skip）或寫入前重驗資格（stale）
+    assert.ok([...inlineDiag(env, 'stale').map((d) => d.why), ...Object.keys(skipTotals(env))].includes(why), `${why}：沒套用的原因有記下來`);
+    assert.ok(env.syncs().every((r, i) => i === 0 || r.body.items.every((it) => !hasKey(it, 'units'))), `${why}：之後不再送 units`);
+    await answerAll(env, markEcho);
+    await answerAll(env, markEcho);
+    assert.equal(byId(env, 'a2').textContent, '譯:disc brakes', `${why}：照現行格式翻完`);
+    assert.deepEqual([...p.childNodes], kids1, why);
+    assert.deepEqual(texts1.length, textsUnder(p).length, why);
+    assert.deepEqual(env.by('web-error'), [], why);
+  }
+});
+
+test('0.15.22 行內重排的退路：伺服器退回（fallback）→ 現行格式 → 再退回 → 逐節點；回應沒有 inline:true（舊伺服器）→ 結果丟掉、整頁關掉、重送現行格式；noInline（同步的在最外層、號碼牌的在那一張的結果裡）→ 整頁關掉', async () => {
+  // 1) 新格式失敗 → 現行固定格 → 逐節點
+  const env = makeEnv({ gmStore: paired(), page: jaguarPage });
+  const p = byId(env, 'j');
+  const kids0 = [...p.childNodes];
+  await trigger(env, INL());
+  let live = env.live();
+  assert.equal(live[0].body.items[0].units, 4);
+  reply(live[0], 200, inlineServer((it) => ({ text: it.text, fallback: true }))(live[0]));
+  await settle(env);
+  assert.deepEqual(inlineDiag(env, 'fail'), [{ fail: 1 }]);
+  assert.deepEqual(inlineDiag(env, 'inlineOff'), [], '只有這一段關，不是整頁');
+  live = env.live();
+  assert.deepEqual(formsOf(live), [[[JAG_MARKS, false]]], '照現行格式重送');
+  reply(live[0], 200, markFallback(live[0]));
+  await settle(env);
+  live = env.live();
+  assert.ok(live[0].body.items.length > 1 && live[0].body.items.every((it) => !it.marks && !it.units), '再不過 → 逐節點');
+  await answerAll(env);
+  assert.equal(byId(env, 'a2').textContent, '譯:disc brakes');
+  assert.deepEqual([...p.childNodes], kids0);
+
+  // 2) 舊伺服器：不認得 units，當純文字翻了、回應沒有 inline:true
+  const old = makeEnv({ gmStore: paired(), page: jaguarPage });
+  const po = byId(old, 'j');
+  const texts0 = textsUnder(po);
+  await trigger(old, INL());
+  live = old.live();
+  reply(live[0], 200, inlineServer((it) => ({ text: `譯:${it.text}` }))(live[0]));
+  await settle(old);
+  assert.deepEqual(textsUnder(po), texts0, '這份結果丟掉不用');
+  assert.deepEqual(inlineDiag(old, 'inlineOff'), [{ inlineOff: 'old-server' }]);
+  assert.deepEqual(formsOf(old.live()), [[[JAG_MARKS, false]]]);
+  await answerAll(old, markEcho);
+  assert.equal(byId(old, 'a2').textContent, '譯:disc brakes');
+  // 之後新出現的段落直接送現行格式（同一頁只浪費一批）
+  byId(old, 'm').appendChild(old.h('p', { id: 'late' }, old.h('a', { href: '/a' }, 'Later link'), ' meets ', old.h('a', { href: '/b' }, 'last link'), ' at the end.'));
+  await settle(old);
+  old.ioFire();
+  await settle(old);
+  assert.deepEqual(formsOf(old.live()), [[[4, false]]]);
+  assert.equal(skipTotals(old).off, 2, '重送的那一段＋新段落：原因都是整頁已關');
+  await answerAll(old, markEcho);
+
+  // 3) noInline（同步端點：回應最外層）
+  const pl = makeEnv({ gmStore: paired(), page: jaguarPage });
+  await trigger(pl, INL());
+  live = pl.live();
+  reply(live[0], 200, { ...inlineServer((it) => ({ text: it.text, fallback: true }))(live[0]), noInline: true });
+  await settle(pl);
+  assert.deepEqual(inlineDiag(pl, 'inlineOff'), [{ inlineOff: 'server' }]);
+  assert.deepEqual(formsOf(pl.live()), [[[JAG_MARKS, false]]]);
+  await answerAll(pl, markEcho);
+  assert.equal(byId(pl, 'a2').textContent, '譯:disc brakes');
+
+  // 4) noInline（號碼牌：那一張的結果物件裡）
+  const tk = makeEnv({ gmStore: paired(), page: jaguarPage, tickets: 'on' });
+  await trigger(tk, INL());
+  const jobs = [...tk.ts.jobs.values()];
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].body.items[0].units, 4);
+  jobs[0].out = (rec) => ({ ...inlineServer((it) => ({ text: it.text, fallback: true }))(rec), noInline: true });
+  tk.ts.finish();
+  await settle(tk);
+  assert.deepEqual(inlineDiag(tk, 'inlineOff'), [{ inlineOff: 'server' }]);
+  const again = [...tk.ts.jobs.values()];
+  assert.equal(again.length, 2, '照現行格式重送');
+  assert.deepEqual(again[1].body.items.map((it) => [it.marks, hasKey(it, 'units')]), [[JAG_MARKS, false]]);
+  again[1].out = markEcho;
+  tk.ts.finish();
+  await settle(tk);
+  assert.equal(byId(tk, 'a2').textContent, '譯:disc brakes');
+  for (const e of [env, old, pl, tk]) assert.deepEqual(e.by('web-error'), []);
+});
+
+test('0.15.22 行內重排：網站在搬過的段落裡加子節點 → 還原後重來（對照表命中、不重送）；同一段連續 3 次 → 這一段改用現行格式（照樣翻，不再搬）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: jaguarPage });
+  const p = byId(env, 'j');
+  const kids0 = [...p.childNodes];
+  await trigger(env, INL());
+  await answerAll(env, inlineServer(() => JAG_OUT));
+  const n = env.syncs().length;
+  const added = [];
+  for (let i = 0; i < 2; i++) {
+    const extra = env.h('i', { id: `x${i}` });
+    added.push(extra);
+    p.appendChild(extra);
+    await settle(env);
+    assert.deepEqual(kidsText(p), [...JAG_KIDS, ...added.map((e) => `<${e.id}>`)], `第 ${i + 1} 次：還原後照對照表重新套用`);
+    assert.equal(env.syncs().length, n, '不重送');
+  }
+  const third = env.h('i', { id: 'x2' });
+  p.appendChild(third);
+  await settle(env);
+  assert.deepEqual(inlineDiag(env, 'fight'), [{ fight: 1 }]);
+  assert.deepEqual([...p.childNodes], [...kids0, ...added, third], '第 3 次：放回原本的順序');
+  assert.deepEqual(formsOf(env.live()), [[[JAG_MARKS, false]]], '改用現行格式送');
+  await answerAll(env, markEcho);
+  assert.equal(byId(env, 'a2').textContent, '譯:disc brakes', '照樣有譯文');
+  assert.deepEqual([...p.childNodes], [...kids0, ...added, third], '不再搬');
+  assert.deepEqual(env.by('web-fight'), [], '不是整段放棄');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.22 行內重排（Codex 第 1 輪）：網站只把既有節點搬回原本的先後（不增不減、文字沒變）→ 偵測得到、還原後重來；連續達門檻 → 改用現行格式繼續翻', async () => {
+  const env = makeEnv({ gmStore: paired(), page: jaguarPage });
+  const p = byId(env, 'j');
+  const kids0 = [...p.childNodes];
+  await trigger(env, INL());
+  await answerAll(env, inlineServer(() => JAG_OUT));
+  const n = env.syncs().length;
+  const putBack = async () => {
+    for (const k of kids0) p.appendChild(k);   // 網站（框架重繪）照自己記得的順序重排：成員相同、先後不同
+    await settle(env);
+  };
+  await putBack();
+  assert.deepEqual(kidsText(p), JAG_KIDS, '第 1 次：重新照譯文排');
+  await putBack();
+  assert.deepEqual(kidsText(p), JAG_KIDS, '第 2 次');
+  assert.equal(env.syncs().length, n);
+  await putBack();
+  assert.deepEqual(inlineDiag(env, 'fight'), [{ fight: 1 }]);
+  assert.deepEqual(formsOf(env.live()), [[[JAG_MARKS, false]]]);
+  await answerAll(env, markEcho);
+  assert.deepEqual([...p.childNodes], kids0, '順序留給網站');
+  assert.equal(byId(env, 'a3').textContent, '譯:Le Mans', '段落最後有譯文');
+  assert.deepEqual(env.by('web-fight'), [], '不是整段放棄');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+function adjacentPage(h, dom) {
+  dom.html.setAttribute('lang', 'ja');
+  dom.body.appendChild(h('main', { id: 'm' },
+    h('p', { id: 'adj' }, h('a', { href: '/t', id: 'k1' }, '東京都'), ' ', h('a', { href: '/o', id: 'k2' }, '大阪府'), 'の話です。'),
+    h('p', { id: 'sp' }, h('a', { href: '/h', id: 's1' }, 'Hello'), h('a', { href: '/w', id: 's2' }, '世界'), 'です'),
+  ));
+}
+const EN = (patch = {}) => INL({ ...patch, general: { targetLang: 'en', ...(patch.general || {}) } });
+
+test('0.15.22 行內重排（Codex 第 1、3 輪）：兩個相鄰連結之間只有一個空白、目標語言英文 → 套用後兩個連結之間仍有一個空白（有節點承載）；空白寫在標記裡也一樣；單位的譯文和原文相同時不寫字但空白照樣處理', async () => {
+  const env = makeEnv({ gmStore: paired(), page: adjacentPage });
+  const adj = byId(env, 'adj');
+  const sp = byId(env, 'sp');
+  const before = pageSnap(env);
+  const blank = adj.childNodes[1];
+  const helloNode = byId(env, 's1').childNodes[0];
+  await trigger(env, EN());
+  assert.deepEqual(sentItems(env).map((it) => [it.text, it.units]), [[`${MK(1, '東京都')} ${MK(2, '大阪府')}の話です。`, 2], [`${MK(1, 'Hello')}${MK(2, '世界')}です`, 2]]);
+  await answerAll(env, inlineServer((it) => (/東京/.test(it.text) ? `About ${MK(2, 'Osaka')} ${MK(1, 'Tokyo')}.` : `${MK(1, 'Hello ')}${MK(2, 'world')}`)));
+  assert.deepEqual(kidsText(adj).filter((s) => s !== ''), ['About ', '<k2>Osaka', ' ', '<k1>Tokyo', '.']);
+  assert.ok(adj.childNodes.includes(blank), '原本那個只有空白的節點還在');
+  assert.deepEqual(kidsText(sp).filter((s) => s !== ''), ['<s1>Hello', ' ', '<s2>world'], '標記裡的空白移到兩個連結之間');
+  assert.equal(byId(env, 's1').childNodes[0], helloNode, '譯文和原文相同的連結：節點與字都沒動');
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後空白節點的值和翻譯前相同');
+  assert.equal(adj.childNodes[1], blank);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.22 行內重排：切換顯示方式——僅譯文 → 雙語（順序放回、譯文＝整段接起來的字）→ 僅譯文（照譯文重排），來回都不重送', async () => {
+  const env = makeEnv({ gmStore: paired(), page: jaguarPage });
+  const p = byId(env, 'j');
+  const before = pageSnap(env);
+  const kids0 = [...p.childNodes];
+  await trigger(env, INL());
+  await answerAll(env, inlineServer(() => JAG_OUT));
+  const n = env.syncs().length;
+  await switchMode(env, 'dual', { immediateChars: 99999 });
+  assert.deepEqual([...p.childNodes].filter((c) => kids0.includes(c)), kids0, '雙語：元素放回原本的順序');
+  assert.equal(byId(env, 'a2').textContent, 'disc brakes', '原文放回');
+  assert.equal(allTr(env).length, 1);
+  assert.equal(allTr(env)[0].textContent, '捷豹汽車於 1953 年在勒芒派出三輛配備碟式煞車的賽車並獲勝。[17]這宣告了終結。');
+  await switchMode(env, 'translation', { immediateChars: 99999 });
+  assert.deepEqual(kidsText(p), JAG_KIDS, '切回僅譯文：照譯文重排');
+  assert.equal(allTr(env).length, 0);
+  assert.equal(env.syncs().length, n, '來回都不重送');
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.22 行內重排：同一筆請求不同時有帶 marks 與帶 units 的段落（伺服器會回 400）；純文字可以和任一種同批', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    const A = (t) => h('a', { href: '/x' }, t);
+    dom.body.appendChild(h('main', { id: 'm' },
+      h('p', {}, 'Plain paragraph number one here'),
+      h('p', {}, A('First link'), ' joins ', A('second link'), ' in a line.'),
+      h('p', {}, 'Just ', A('single link'), ' in this one.'),
+      h('p', {}, A('Third link'), ' meets ', A('fourth link'), ' right here.'),
+      h('p', {}, 'Plain paragraph number two here'),
+    ));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, INL());
+  const seen = [];
+  const done = new Set();
+  for (let i = 0; i < 20 && env.live().length; i++) {
+    for (const r of env.live()) {
+      if (done.has(r)) continue;
+      done.add(r);
+      const kinds = r.body.items.map((it) => (it.units ? 'u' : it.marks ? 'm' : 't'));
+      seen.push(kinds.join(''));
+      assert.ok(!(kinds.includes('u') && kinds.includes('m')), `同一筆混了兩種：${kinds.join('')}`);
+      reply(r, 200, inlineServer((it) => it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, k, s) => MK(k, `譯:${s}`)))(r));
+    }
+    await settle(env);
+  }
+  const all = seen.join('');
+  assert.equal(all.replace(/[^u]/g, '').length, 2, `兩段用行內重排：${seen.join('|')}`);
+  assert.equal(all.replace(/[^m]/g, '').length, 1, '一段照現行格式');
+  assert.equal(all.replace(/[^t]/g, '').length, 2);
+  assert.deepEqual(env.by('web-error'), []);
 });
