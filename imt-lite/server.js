@@ -24,7 +24,7 @@ const { ClaudeError } = claude;
 const { translateSubtitles, validateRequest } = require('./subtitles');
 const { translateGlossary } = require('./glossary');
 // 只引用需要的兩個函式（webpage.js 另有 MAX_TOTAL_CHARS 等常數與 subtitles.js 同名，這裡不引用）
-const { translateWebpage, validateWebpageRequest } = require('./webpage');
+const { translateWebpage, validateWebpageRequest, sourceEditable, validateEditedText } = require('./webpage');
 const {
   translateSelection, validateSelectionRequest, createSelectionStreams, STREAM_ID_RE: SELECTION_STREAM_ID_RE,
   publicError: selectionPublicError,
@@ -1038,6 +1038,67 @@ async function createServer(options = {}) {
     sendJson(res, 200, { ok: true, removedFiles: r.removedFiles, freedBytes: r.freedBytes });
   }
 
+  // ---- 設定頁瀏覽與修改網頁翻譯快取（plans/imt-lite-cache-edit.md）----
+  // 網頁段落的快取檔有上限（原文 4000 字、譯文最多 16000 字，UTF-8 與 JSON 跳脫後遠小於這個值）：更大的檔（字幕、圖片）不讀
+  const CACHE_LIST_MAX_BYTES = 256 * 1024;
+  let cacheListSeq = 0;   // 同一時間只跑一個列出：新的進來，舊的在下一個檔之間停下
+  async function handleCacheList(req, res) {
+    apiAuth(req);
+    const sp = new URL(req.url, 'http://127.0.0.1').searchParams;
+    const q = sp.get('q') || '';
+    if (q.length > 200) throw new HttpError(400, 'INVALID_REQUEST', '搜尋字串最多 200 字');
+    const int = (name, def, min, max) => {
+      const raw = sp.get(name);
+      if (raw === null || raw === '') return def;
+      if (!/^\d{1,6}$/.test(raw)) throw new HttpError(400, 'INVALID_REQUEST', `${name} 必須是整數`);
+      const n = Number(raw);
+      if (n < min || n > max) throw new HttpError(400, 'INVALID_REQUEST', `${name} 必須在 ${min} 到 ${max} 之間`);
+      return n;
+    };
+    const offset = int('offset', 0, 0, 100000);
+    const limit = int('limit', 50, 1, 100);
+    const mine = ++cacheListSeq;
+    const out = await cache.list({ task: 'webpage', query: q, offset, limit, maxBytes: CACHE_LIST_MAX_BYTES, isStale: () => mine !== cacheListSeq });
+    if (out === null) throw new HttpError(409, 'SUPERSEDED', '有更新的列出請求，這一次已停止');
+    sendJson(res, 200, { ...out, entries: out.entries.map((e) => ({ ...e, editable: sourceEditable(e.source) })) });
+  }
+
+  // 前置條件在 cache.update／remove 的回呼裡用剛讀出的項目檢查（不另讀一次）
+  const notWebpage = () => new HttpError(409, 'NOT_EDITABLE', '這一筆不是網頁翻譯的快取');
+  async function handleCacheEdit(req, res, key) {
+    apiAuth(req);
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (body === null || typeof body !== 'object' || Array.isArray(body) || typeof body.text !== 'string') {
+      throw new HttpError(400, 'INVALID_REQUEST', '請求內容必須是 { text: 譯文 }');
+    }
+    const next = await cache.update(key, (entry) => {
+      if (entry.task !== 'webpage') throw notWebpage();
+      if (!sourceEditable(entry.source)) throw new HttpError(409, 'NOT_EDITABLE', '這一筆的格式不能在這裡修改');
+      const why = validateEditedText(entry.source, body.text);
+      if (why) throw new HttpError(400, 'INVALID_TRANSLATION', why);
+      return { ...entry, data: { ...entry.data, text: body.text }, editedAt: new Date().toISOString(), edited: true };
+    });
+    if (!next) throw new HttpError(404, 'NOT_FOUND', '找不到這一筆快取（可能已被清除）');
+    log.info(`[imt-lite] ${ts()} 已修改網頁翻譯快取 key=${key.slice(0, 8)} len=${body.text.length}`);
+    sendJson(res, 200, { ok: true, key, text: next.data.text, editedAt: next.editedAt });
+  }
+
+  async function handleCacheDelete(req, res, key) {
+    apiAuth(req);
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (body !== undefined && (body === null || typeof body !== 'object' || Array.isArray(body))) {
+      throw new HttpError(400, 'INVALID_REQUEST', '請求內容必須是 JSON 物件（例如 {}）');
+    }
+    const removed = await cache.remove(key, (entry) => { if (entry.task !== 'webpage') throw notWebpage(); });
+    if (!removed) throw new HttpError(404, 'NOT_FOUND', '找不到這一筆快取（可能已被清除）');
+    log.info(`[imt-lite] ${ts()} 已刪除網頁翻譯快取 key=${key.slice(0, 8)}`);
+    sendJson(res, 200, { ok: true });
+  }
+  const CACHE_ENTRY_RE = /^\/api\/cache\/webpage\/([0-9a-f]{64})$/;
+  const cacheEntryRoute = { PUT: handleCacheEdit, DELETE: handleCacheDelete };
+
   // 每次請求從磁碟讀 settings.html（改頁面不用重啟）；只檢查 Host
   async function handleSettingsPage(req, res) {
     security.applySettingsSecurityHeaders(res);
@@ -1150,6 +1211,7 @@ async function createServer(options = {}) {
     '/api/plamo/reload': { POST: handlePlamoReload },
     '/api/whisper/release': { POST: handleWhisperRelease },
     '/api/cache/clear': { POST: handleCacheClear },
+    '/api/cache/webpage': { GET: handleCacheList },
   };
 
   const activeHandlers = new Set();
@@ -1177,7 +1239,13 @@ async function createServer(options = {}) {
           : `拒絕的 Host 標頭：請改用 http://127.0.0.1:${listeningPort}`;
         throw new HttpError(403, 'FORBIDDEN', hint);
       }
-      const route = routes[pathname];
+      let route = routes[pathname];
+      let param;
+      // 單筆快取（/api/cache/webpage/<64 個十六進位字元>）：查表失敗才比對；格式不符照舊 404
+      if (!route) {
+        const m = CACHE_ENTRY_RE.exec(pathname);
+        if (m) { route = cacheEntryRoute; param = m[1]; }
+      }
       // 號碼牌總開關關著：交件／取件當作不存在（在通行碼與方法檢查之前，反應與舊伺服器相同）
       const disabled = TICKET_PATHS.has(pathname) && store.get().ticketMode !== true;
       if (!route || disabled) throw new HttpError(404, 'NOT_FOUND', '找不到這個網址');
@@ -1186,7 +1254,7 @@ async function createServer(options = {}) {
         res.setHeader('Allow', Object.keys(route).join(', '));
         throw new HttpError(405, 'METHOD_NOT_ALLOWED', `不支援 ${req.method}，請改用 ${Object.keys(route).join('／')}`);
       }
-      await fn(req, res);
+      await fn(req, res, param);
     } catch (err) {
       sendError(req, res, err, pathname);
     }

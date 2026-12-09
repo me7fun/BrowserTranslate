@@ -89,3 +89,61 @@ test('非法快取鍵被拒絕（防路徑穿越）', async () => {
   const cache = createCache(path.join(root, 'c3'));
   await assert.rejects(cache.get('../../etc/passwd'), /快取鍵/);
 });
+
+// ---- 設定頁修改快取用的 list／update／remove（plans/imt-lite-cache-edit.md）----
+const wkey = (n) => makeKey({ task: 'webpage', model: 'sonnet', promptVersion: 'w1', input: { n } });
+
+test('set：有 source 才寫 source；list 只列出指定 task 且帶 source 的項目，新到舊、可搜尋、分頁', async () => {
+  const cache = createCache(path.join(root, 'list'));
+  const k1 = wkey(1); const k2 = wkey(2); const k3 = wkey(3); const k4 = wkey(4);
+  await cache.set(k1, { task: 'webpage', model: 'sonnet', promptVersion: 'w1', data: { text: '你好' }, source: { text: 'Hello', targetLang: 'zh-TW' } });
+  await new Promise((r) => setTimeout(r, 30));
+  await cache.set(k2, { task: 'webpage', model: 'google', promptVersion: 'w1', data: { text: '世界' }, source: { text: 'World', targetLang: 'zh-TW' } });
+  await cache.set(k3, { task: 'webpage', model: 'sonnet', promptVersion: 'w1', data: { text: '舊的' } });
+  await cache.set(k4, { task: 'subtitles', model: 'sonnet', promptVersion: 's1', data: { text: 'x' }, source: { text: 'x', targetLang: 'zh-TW' } });
+  assert.equal('source' in (await cache.get(k3)), false, '沒給 source 就不寫這個欄位');
+  assert.deepEqual((await cache.get(k1)).source, { text: 'Hello', targetLang: 'zh-TW' });
+
+  const all = await cache.list({ task: 'webpage' });
+  assert.equal(all.total, 2);
+  assert.equal(all.truncated, false);
+  assert.deepEqual(all.entries.map((e) => e.key), [k2, k1], '新到舊');
+  assert.deepEqual(all.entries[1], { key: k1, model: 'sonnet', targetLang: 'zh-TW', source: { text: 'Hello', targetLang: 'zh-TW' }, text: '你好', createdAt: all.entries[1].createdAt, editedAt: null });
+
+  assert.deepEqual((await cache.list({ task: 'webpage', query: 'hello' })).entries.map((e) => e.key), [k1], '原文不分大小寫');
+  assert.deepEqual((await cache.list({ task: 'webpage', query: '世界' })).entries.map((e) => e.key), [k2], '譯文也搜');
+  const page = await cache.list({ task: 'webpage', offset: 1, limit: 1 });
+  assert.deepEqual(page.entries.map((e) => e.key), [k1]);
+  assert.equal(page.total, 2);
+
+  const capped = await cache.list({ task: 'webpage', maxScan: 1 });
+  assert.equal(capped.truncated, true);
+  assert.ok(capped.entries.length <= 1, '只讀了一個候選檔');
+  assert.equal(await cache.list({ task: 'webpage', isStale: () => true }), null, '有更新的請求就停下');
+  assert.equal((await cache.list({ task: 'webpage', maxBytes: 10 })).total, 0, '超過大小上限的檔不讀');
+});
+
+test('update：讀出→改→原子寫回；不存在回 null；mutate 丟錯就不寫；同一鍵依序執行', async () => {
+  const cache = createCache(path.join(root, 'update'));
+  const k = wkey(10);
+  assert.equal(await cache.update(k, () => { throw new Error('不該被呼叫'); }), null);
+  await cache.set(k, { task: 'webpage', model: 'sonnet', promptVersion: 'w1', data: { text: 'a' }, source: { text: 'A', targetLang: 'zh-TW' } });
+  await assert.rejects(cache.update(k, () => { throw new Error('不合格'); }), /不合格/);
+  assert.equal((await cache.get(k)).data.text, 'a');
+  const order = [];
+  await Promise.all([1, 2, 3].map((i) => cache.update(k, (e) => { order.push(i); return { ...e, data: { text: e.data.text + i } }; })));
+  assert.deepEqual(order, [1, 2, 3]);
+  assert.equal((await cache.get(k)).data.text, 'a123', '每次都讀到前一次寫回的結果');
+  assert.throws(() => cache.update('../x', (e) => e), /./, '非法鍵');
+});
+
+test('remove：check 通過才刪；不存在回 false', async () => {
+  const cache = createCache(path.join(root, 'remove'));
+  const k = wkey(20);
+  assert.equal(await cache.remove(k, () => {}), false);
+  await cache.set(k, { task: 'webpage', model: 'sonnet', promptVersion: 'w1', data: { text: 'a' }, source: { text: 'A', targetLang: 'zh-TW' } });
+  await assert.rejects(cache.remove(k, () => { throw new Error('不是網頁'); }), /不是網頁/);
+  assert.ok(await cache.get(k));
+  assert.equal(await cache.remove(k, () => {}), true);
+  assert.equal(await cache.get(k), null);
+});

@@ -22,19 +22,20 @@ function makeDeps(overrides = {}, settingsPatch = {}) {
   const settings = Object.freeze({ ...defaultConfig(), token: 't'.repeat(64), ...settingsPatch });
   const store = new Map();
   const sets = [];
+  const sources = [];
   const logs = { info: [], warn: [] };
   const deps = {
     store: { get: () => settings },
     cache: {
       get: async (k) => (store.has(k) ? { data: { text: store.get(k) } } : null),
-      set: async (k, v) => { sets.push(k); store.set(k, v.data.text); },
+      set: async (k, v) => { sets.push(k); sources.push(v.source); store.set(k, v.data.text); },
     },
     queue: new TaskQueue({ maxConcurrency: 1, maxPending: 20 }),
     history: new TranslationHistory(20),
     log: { info: (m) => logs.info.push(String(m)), warn: (m) => logs.warn.push(String(m)) },
     ...overrides,
   };
-  return { deps, store, sets, logs, settings };
+  return { deps, store, sets, sources, logs, settings };
 }
 
 function inputOf(prompt) {
@@ -174,7 +175,7 @@ test('PLaMo 路徑：不看 kind（只送原文）；批內身分與快取鍵照
       end() {}, cancel() { return true; }, promote() {},
     }),
   };
-  const { deps, sets, settings } = makeDeps({ plamo }, { models: { ...defaultConfig().models, webpage: 'plamo' } });
+  const { deps, sets, sources, settings } = makeDeps({ plamo }, { models: { ...defaultConfig().models, webpage: 'plamo' } });
   const out = await translateWebpage({
     items: [{ id: 'a', text: 'ホーム', kind: 'nav' }, { id: 'b', text: 'ホーム' }, { id: 'c', text: 'ホーム', kind: 'nav' }, { id: 'd', text: '数量', kind: 'label' }],
   }, deps).promise;
@@ -182,6 +183,7 @@ test('PLaMo 路徑：不看 kind（只送原文）；批內身分與快取鍵照
   assert.deepEqual(out.items, [{ id: 'a', text: '譯:ホーム' }, { id: 'b', text: '譯:ホーム' }, { id: 'c', text: '譯:ホーム' }, { id: 'd', text: '譯:数量' }]);
   assert.equal(sets.length, 3);
   assert.equal(new Set(sets).size, 3, '三段各一把鍵');
+  assert.deepEqual(sources[0], { text: 'ホーム', targetLang: 'zh-TW', kind: 'nav', glossary: true }, '快取存原文與「有用詞彙表」（設定頁修改快取用）');
   const { glossaryFingerprint } = require('../plamo-translate');
   const fp = glossaryFingerprint(settings);
   assert.ok(sets.includes(paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: 'ホーム', plamoGlossary: fp, kind: 'nav' })));

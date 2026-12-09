@@ -317,6 +317,7 @@ test('每段落快取：整批未命中 → 一次 claude、逐段寫快取；�
     assert.equal(s.v.promptVersion, 'webpage-v3');
     assert.deepEqual(Object.keys(s.v.data), ['text']);
   }
+  assert.deepEqual(cache.sets.map((x) => x.v.source), ['Alpha', 'Beta', 'Gamma'].map((text) => ({ text, targetLang: 'zh-TW' })), '快取存原文（設定頁修改快取用）');
   const keyAlpha = makeKey({ task: 'webpage', model: settings.models.webpage, promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: 'Alpha' } });
   assert.equal(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'Alpha' }), keyAlpha, '快取鍵不含 id');
   assert.deepEqual(cache.map.get(keyAlpha).data, { text: '譯:Alpha' });

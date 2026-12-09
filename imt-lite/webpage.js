@@ -217,6 +217,44 @@ function paragraphKey({ model, targetLang, text, thinking = false, plamoGlossary
   return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input });
 }
 
+// 快取檔多存的原文（設定頁瀏覽與修改快取用，plans/imt-lite-cache-edit.md）：和 paragraphKey 同一套段落身分，
+// 只在段落有時才帶 marks／keep／kind／frag；thinking:true 只在思考開著時帶；glossary:true 只在 PLaMo 帶詞彙表指紋時帶（不存指紋本身）
+function sourceOf(e, targetLang, { thinking = false, glossary = false } = {}) {
+  const o = { text: e.text, targetLang };
+  if (e.marks) { o.marks = e.marks; if (Array.isArray(e.keep)) o.keep = e.keep; }
+  if (e.kind) o.kind = e.kind;
+  if (!e.marks && e.frag === true) o.frag = true;
+  if (thinking === true) o.thinking = true;
+  if (glossary === true) o.glossary = true;
+  return o;
+}
+
+// 設定頁修改快取：這個編輯器認得的 source 欄位；帶其他欄位（例如之後的行內重排格式）的項目只列出、不能改
+const EDITABLE_SOURCE_KEYS = new Set(['text', 'targetLang', 'marks', 'keep', 'kind', 'frag', 'thinking', 'glossary']);
+const sourceEditable = (src) => !!src && typeof src === 'object' && typeof src.text === 'string' && Object.keys(src).every((k) => EDITABLE_SOURCE_KEYS.has(k));
+
+// 改過的譯文要通過的檢查（和命中快取時 readCachedText 的規則相同）。合格回 null；不合格回固定訊息
+// （只用固定字串與標記編號，不回填送出的文字）
+function validateEditedText(src, text) {
+  if (!sourceEditable(src)) return '這一筆的格式不能在這裡修改';
+  if (typeof text !== 'string') return '譯文必須是文字';
+  if (text.length > MAX_ITEM_CHARS * 4) return `譯文太長（最多 ${MAX_ITEM_CHARS * 4} 字）`;
+  if (src.frag !== true && isBlank(text)) return '譯文不能是空白';
+  if (src.marks) {
+    if (!Number.isInteger(src.marks)) return '這一筆的格式不能在這裡修改';
+    for (let k = 1; k <= src.marks; k++) {
+      const open = text.split(`⟦${k}⟧`).length - 1;
+      const close = text.split(`⟦/${k}⟧`).length - 1;
+      if (open !== 1 || close !== 1) return `⟦${k}⟧…⟦/${k}⟧ 不見了或重複了`;
+    }
+    if (!marksOk(src.text, text, src.marks, src.keep)) {
+      if (Array.isArray(src.keep) && src.keep.length) return `標記要照 1、2、3… 的順序出現，而且第 ${src.keep.join('、')} 個標記裡不能是空的`;
+      return '標記要照 1、2、3… 的順序出現，標記外不能有多的 ⟦ ⟧';
+    }
+  }
+  return null;
+}
+
 // 段落是不可信資料：只放在使用者訊息的 <input> 裡，用 safeJson 呈現（每個 < 都跳脫，偽造不出 </input>）。
 // items 的 id 是本模組自己編的（p0、p1…），不是用戶端送來的。kind 只會是 ITEM_KINDS 裡的字樣（驗證過），沒帶的段落不出現這個鍵。
 // 送給模型的一段：id、text，有才帶 kind、keep、frag（沒帶的段落 JSON 和以前逐字相同）
@@ -549,7 +587,7 @@ async function runSharedJob(entry, ctx) {
         const durationMs = Date.now() - start;
         await Promise.all(todo.filter((u) => !failed.has(u)).map(async (u) => {
           try {
-            await cache.set(keys.get(u), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: translations.get(u) } });
+            await cache.set(keys.get(u), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: translations.get(u) }, source: sourceOf(entries.get(u), targetLang, { thinking }) });
           } catch (e) {
             log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
           }
@@ -845,7 +883,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
             if (dst === null) { fallback += 1; fallbackTexts.add(u); continue; }
             translations.set(u, dst);
             writes.push(Promise.resolve()
-              .then(() => cache.set(keys.get(u), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: dst } }))
+              .then(() => cache.set(keys.get(u), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: dst }, source: sourceOf(entries.get(u), req.targetLang, { glossary: fp !== undefined && fp !== null }) }))
               .catch((e) => log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`)));
           }
         } finally {
@@ -932,7 +970,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
             if (dst === null) { fallback += 1; fallbackTexts.add(u); return; }
             translations.set(u, dst);
             writes.push(Promise.resolve()
-              .then(() => cache.set(keys.get(u), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: dst } }))
+              .then(() => cache.set(keys.get(u), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: dst }, source: sourceOf(entries.get(u), req.targetLang) }))
               .catch((e) => log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`)));
           });
           await Promise.all(writes);
@@ -985,6 +1023,9 @@ module.exports = {
   splitMarked,
   marksOk,
   paragraphKey,
+  sourceOf,
+  sourceEditable,
+  validateEditedText,
   buildWebpagePrompt,
   makeWebpageValidator,
   publicError,

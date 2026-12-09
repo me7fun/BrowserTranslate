@@ -45,6 +45,7 @@ test('Google：未命中的整批送 deps.google、寫快取（鍵 model google�
   assert.equal(sets.length, 2);
   assert.equal(sets[0].k, paragraphKey({ model: 'google', targetLang: 'zh-TW', text: 'Hello' }));
   assert.equal(sets[0].v.model, 'google');
+  assert.deepEqual(sets[0].v.source, { text: 'Hello', targetLang: 'zh-TW' }, '快取存原文（設定頁修改快取用）');
   assert.equal(deps.history.list()[0].model, 'google');
   assert.ok(logs.info.some((l) => / model=google items=3 hits=0 misses=2 fallback=0 .*result=ok/.test(l)));
   assert.ok(!logs.info.join('\n').includes('Hello'), 'log 不帶原文');
