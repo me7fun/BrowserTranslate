@@ -6,8 +6,14 @@
 // - 錯誤代碼：GOOGLE_RATE_LIMITED（429；之後 RATE_LIMIT_COOLDOWN_MS 內新的請求直接回這個、不送出）、
 //   GOOGLE_UNAVAILABLE（其他非 200、連線失敗；同一塊先重試 1 次）、GOOGLE_BAD_RESPONSE（回應形狀不對）、
 //   TIMEOUT、CANCELLED、SHUTTING_DOWN。log 只記代碼、狀態、段數、字數、毫秒，不記原文與譯文。
+// - format 'html'（plans/imt-lite-google-html.md）：免費端點多帶 format=html；回傳 Google 原樣的 HTML（不解碼，
+//   由呼叫端 google-html.js 的 fromHtml 拆標籤後解碼一次）。
+// - apiKey（選填，使用者自己的 Google Cloud 金鑰）：有給就改走官方 v2 端點（只支援 html）；金鑰只放 header，
+//   不進 URL、不進 log。官方錯誤依回應的原因欄分類：金鑰／權限／帳單 → GOOGLE_UNAVAILABLE 不重試；
+//   限流／額度 → GOOGLE_RATE_LIMITED；其他 → GOOGLE_UNAVAILABLE（重試 1 次）。冷卻兩個端點各算各的。
 
 const ENDPOINT = 'https://translate.googleapis.com/translate_a/t';
+const OFFICIAL_ENDPOINT = 'https://translation.googleapis.com/language/translate/v2';
 const MAX_CHUNK_ITEMS = 50;
 const MAX_CHUNK_CHARS = 1800;
 const RATE_LIMIT_COOLDOWN_MS = 30000;
@@ -48,10 +54,10 @@ function decodeEntities(dst, src = '') {
 const isPair = (v) => Array.isArray(v) && v.length >= 1 && typeof v[0] === 'string' && (v.length < 2 || typeof v[1] === 'string');
 const itemText = (v) => (typeof v === 'string' ? v : isPair(v) ? v[0] : null);
 
-// 回應 → 譯文陣列（長度 n）；形狀不對回 null。srcs（選填）：各段原文，給實體解碼比對用。
+// 回應 → 譯文陣列（長度 n）；形狀不對回 null。srcs（選填）：各段原文，給實體解碼比對用；srcs 為 null＝不解碼（html 模式）。
 // n === 1：接受 [[s, lang]]、[s, lang]、"s"；n > 1：長度 n 的陣列，每項是 [s, lang] 或字串
 function parseResponse(data, n, srcs = []) {
-  const dec = (t, i) => decodeEntities(t, srcs[i]);
+  const dec = srcs === null ? (t) => t : (t, i) => decodeEntities(t, srcs[i]);
   if (n === 1) {
     if (typeof data === 'string') return [dec(data, 0)];
     if (Array.isArray(data) && data.length === 1) {
@@ -71,10 +77,41 @@ function parseResponse(data, n, srcs = []) {
   return out;
 }
 
+// 官方 v2 回應 → 譯文陣列；形狀不對回 null（不解碼，html 交給呼叫端）
+function parseOfficialResponse(data, n) {
+  const list = data && data.data && data.data.translations;
+  if (!Array.isArray(list) || list.length !== n) return null;
+  const out = [];
+  for (const t of list) {
+    if (!t || typeof t.translatedText !== 'string') return null;
+    out.push(t.translatedText);
+  }
+  return out;
+}
+
+const KEY_REASONS = /^(keyInvalid|keyExpired|API_KEY_INVALID|API_KEY_EXPIRED|API_KEY_SERVICE_BLOCKED|accessNotConfigured|SERVICE_DISABLED|BILLING_DISABLED|billingNotEnabled|PERMISSION_DENIED|forbidden|ipRefererBlocked|API_KEY_HTTP_REFERRER_BLOCKED|API_KEY_IP_ADDRESS_BLOCKED)$/;
+const LIMIT_REASONS = /^(rateLimitExceeded|userRateLimitExceeded|dailyLimitExceeded|quotaExceeded|RATE_LIMIT_EXCEEDED|RESOURCE_EXHAUSTED)$/;
+
+// 官方錯誤回應 → 'key'｜'limit'｜'other'（看原因欄，不只看狀態碼）＋原因字串（給 log，不含金鑰）
+function classifyOfficialError(status, data) {
+  const err = data && data.error;
+  const reasons = [];
+  if (err) {
+    if (Array.isArray(err.errors)) for (const e of err.errors) if (e && typeof e.reason === 'string') reasons.push(e.reason);
+    if (Array.isArray(err.details)) for (const d of err.details) if (d && typeof d.reason === 'string') reasons.push(d.reason);
+    if (typeof err.status === 'string') reasons.push(err.status);
+  }
+  const reason = reasons.find((r) => /^[A-Za-z_]{1,64}$/.test(r)) || '';
+  if (status === 429 || reasons.some((r) => LIMIT_REASONS.test(r))) return { kind: 'limit', reason };
+  if (reasons.some((r) => KEY_REASONS.test(r))) return { kind: 'key', reason };
+  if (status === 401) return { kind: 'key', reason };
+  return { kind: 'other', reason };
+}
+
 function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurrent = 4, shutdownSignal, now = Date.now, log } = {}) {
   let active = 0;
   const waiters = [];
-  let coolUntil = 0;
+  const coolUntil = { free: 0, official: 0 };   // 429 冷卻：兩個端點各算各的
 
   function acquire(signal) {
     if (active < maxConcurrent) { active += 1; return Promise.resolve(); }
@@ -105,10 +142,55 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
     return new GoogleError('CANCELLED', '翻譯已取消');
   }
 
+  // 官方端點送一塊（只支援 html）：回譯文陣列或丟 GoogleError
+  async function sendOfficial(texts, targetLang, signal, apiKey) {
+    let res;
+    try {
+      res = await fetchFn(OFFICIAL_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8', 'X-goog-api-key': apiKey },
+        body: JSON.stringify({ q: texts, target: targetLang, format: 'html' }),
+        credentials: 'omit',
+        redirect: 'error',
+        signal,
+      });
+    } catch (e) {
+      if (signal && signal.aborted) throw abortError(signal);
+      throw new GoogleError('GOOGLE_UNAVAILABLE', `連不上 Google 官方翻譯（${(e && e.cause && e.cause.code) || (e && e.name) || 'ERROR'}）`);
+    }
+    let text;
+    try {
+      text = await res.text();
+    } catch {
+      if (signal && signal.aborted) throw abortError(signal);
+      throw new GoogleError('GOOGLE_UNAVAILABLE', 'Google 官方翻譯的回應讀取失敗');
+    }
+    let data = null;
+    try { data = JSON.parse(text); } catch { data = null; }
+    if (res.status !== 200) {
+      const { kind, reason } = classifyOfficialError(res.status, data);
+      if (kind === 'limit') {
+        coolUntil.official = now() + RATE_LIMIT_COOLDOWN_MS;
+        throw Object.assign(new GoogleError('GOOGLE_RATE_LIMITED', 'Google 官方翻譯限制了請求次數'), { httpStatus: res.status, reason });
+      }
+      if (kind === 'key') {
+        throw Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', 'Google 官方翻譯拒絕了金鑰（請檢查設定頁的 Google 金鑰）'), { httpStatus: res.status, reason: reason || 'key', noRetry: true });
+      }
+      // 其他 4xx（408 除外）是請求本身的問題，重送也一樣 → 不重試；5xx、408 重試 1 次
+      const permanent = res.status >= 400 && res.status < 500 && res.status !== 408;
+      throw Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', `Google 官方翻譯回 HTTP ${res.status}`), { httpStatus: res.status, reason, noRetry: permanent });
+    }
+    if (data === null) throw new GoogleError('GOOGLE_BAD_RESPONSE', 'Google 官方翻譯的回應不是 JSON');
+    const out = parseOfficialResponse(data, texts.length);
+    if (!out) throw new GoogleError('GOOGLE_BAD_RESPONSE', 'Google 官方翻譯的回應形狀不對');
+    return out;
+  }
+
   // 送一塊：回譯文陣列或丟 GoogleError
-  async function sendChunk(texts, targetLang, signal, deadline) {
+  async function sendChunk(texts, targetLang, signal, format, apiKey) {
+    if (apiKey) return sendOfficial(texts, targetLang, signal, apiKey);
     const body = texts.map((t) => `q=${encodeURIComponent(t)}`).join('&');
-    const url = `${ENDPOINT}?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}`;
+    const url = `${ENDPOINT}?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}${format === 'html' ? '&format=html' : ''}`;
     let res;
     try {
       res = await fetchFn(url, {
@@ -124,7 +206,7 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
       throw new GoogleError('GOOGLE_UNAVAILABLE', `連不上 Google 翻譯（${(e && e.cause && e.cause.code) || (e && e.name) || 'ERROR'}）`);
     }
     if (res.status === 429) {
-      coolUntil = now() + RATE_LIMIT_COOLDOWN_MS;
+      coolUntil.free = now() + RATE_LIMIT_COOLDOWN_MS;
       throw new GoogleError('GOOGLE_RATE_LIMITED', 'Google 翻譯限制了請求次數');
     }
     if (res.status !== 200) throw Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', `Google 翻譯回 HTTP ${res.status}`), { httpStatus: res.status });
@@ -135,12 +217,13 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
       if (signal && signal.aborted) throw abortError(signal);
       throw new GoogleError('GOOGLE_BAD_RESPONSE', 'Google 翻譯的回應不是 JSON');
     }
-    const out = parseResponse(data, texts.length, texts);
+    const out = parseResponse(data, texts.length, format === 'html' ? null : texts);
     if (!out) throw new GoogleError('GOOGLE_BAD_RESPONSE', 'Google 翻譯的回應形狀不對');
     return out;
   }
 
-  // texts：字串陣列 → 同順序的譯文陣列。opts：{ targetLang, signal, timeoutMs }
+  // texts：字串陣列 → 同順序的譯文陣列。opts：{ targetLang, signal, timeoutMs, format?: 'text'|'html', apiKey? }
+  // 有 apiKey 時只接受 format 'html'（官方端點只做 html）
   // 失敗時丟出的錯誤帶 partial：已翻好的塊的譯文（同順序，沒翻到的位置是 undefined），讓呼叫端照樣寫快取
   async function translateBatch(texts, opts) {
     const out = new Array(texts.length);
@@ -160,16 +243,19 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
     return e;
   }
 
-  async function runBatch(texts, { targetLang, signal, timeoutMs }, out) {
+  async function runBatch(texts, { targetLang, signal, timeoutMs, format = 'text', apiKey = '' }, out) {
     if (!Array.isArray(texts) || !texts.every((t) => typeof t === 'string')) throw new TypeError('texts 必須是字串陣列');
     if (typeof targetLang !== 'string' || !/^[A-Za-z-]{2,10}$/.test(targetLang)) throw new TypeError('targetLang 格式不正確');
+    if (format !== 'text' && format !== 'html') throw new TypeError('format 必須是 text 或 html');
+    if (apiKey && format !== 'html') throw new TypeError('官方端點只支援 html');
+    const ep = apiKey ? 'official' : 'free';
     const t0 = now();
     const deadline = t0 + timeoutMs;
     const chunks = chunkTexts(texts);
     for (const idx of chunks) {
       if (shutdownSignal && shutdownSignal.aborted) throw new GoogleError('SHUTTING_DOWN', '伺服器正在關閉');
       if (signal && signal.aborted) throw abortError(signal);
-      if (now() < coolUntil) throw new GoogleError('GOOGLE_RATE_LIMITED', 'Google 翻譯限制了請求次數（冷卻中）');
+      if (now() < coolUntil[ep]) throw new GoogleError('GOOGLE_RATE_LIMITED', 'Google 翻譯限制了請求次數（冷卻中）');
       const part = idx.map((i) => texts[i]);
       let lastErr = null;
       for (let attempt = 1; attempt <= 2; attempt++) {
@@ -188,14 +274,14 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
         }
         const c0 = now();
         try {
-          const got = await sendChunk(part, targetLang, combined, deadline);
+          const got = await sendChunk(part, targetLang, combined, format, apiKey);
           got.forEach((v, k) => { out[idx[k]] = v; });
           lastErr = null;
           break;
         } catch (e) {
           const err = combined.aborted ? abortCause(e, { timer, signal }) : e;
-          if (log) log.warn(`[imt-lite] Google 翻譯一塊失敗 code=${err.code}${err.httpStatus ? ` status=${err.httpStatus}` : ''} items=${part.length} chars=${part.reduce((n, t) => n + t.length, 0)} ms=${now() - c0} attempt=${attempt}`);
-          if (err.code !== 'GOOGLE_UNAVAILABLE') throw err;
+          if (log) log.warn(`[imt-lite] Google 翻譯一塊失敗 endpoint=${ep} code=${err.code}${err.httpStatus ? ` status=${err.httpStatus}` : ''}${err.reason ? ` reason=${err.reason}` : ''} items=${part.length} chars=${part.reduce((n, t) => n + t.length, 0)} ms=${now() - c0} attempt=${attempt}`);
+          if (err.code !== 'GOOGLE_UNAVAILABLE' || err.noRetry) throw err;
           lastErr = err;
         } finally {
           release();
@@ -209,4 +295,4 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
   return { translateBatch };
 }
 
-module.exports = { createGoogleTranslator, chunkTexts, parseResponse, GoogleError, MAX_CHUNK_ITEMS, MAX_CHUNK_CHARS, RATE_LIMIT_COOLDOWN_MS, ENDPOINT };
+module.exports = { createGoogleTranslator, chunkTexts, parseResponse, parseOfficialResponse, classifyOfficialError, GoogleError, OFFICIAL_ENDPOINT, MAX_CHUNK_ITEMS, MAX_CHUNK_CHARS, RATE_LIMIT_COOLDOWN_MS, ENDPOINT };

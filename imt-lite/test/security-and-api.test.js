@@ -298,7 +298,8 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
   await t.test('GET /api/settings 形狀', async () => {
     const r = await s.req({ path: '/api/settings', headers: s.auth() });
     assert.deepEqual(Object.keys(r.json).sort(), ['meta', 'settings']);
-    assert.deepEqual(Object.keys(r.json.settings).sort(), ['concurrency', 'floatingBall', 'general', 'image', 'input', 'live', 'models', 'plamo', 'port', 'selection', 'subtitles', 'ticketMode', 'timeouts', 'token', 'userscriptAutoUpdate', 'webpage', 'write']);
+    assert.deepEqual(Object.keys(r.json.settings).sort(), ['concurrency', 'floatingBall', 'general', 'google', 'image', 'input', 'live', 'models', 'plamo', 'port', 'selection', 'subtitles', 'ticketMode', 'timeouts', 'token', 'userscriptAutoUpdate', 'webpage', 'write']);
+    assert.deepEqual(r.json.settings.google, { apiKeySet: false }, 'Google 金鑰只回有沒有設定');
     assert.equal(r.json.settings.ticketMode, false);
     assert.equal(r.json.settings.token, s.token);
     assert.equal(r.json.settings.claude, undefined);
@@ -1279,6 +1280,37 @@ test('PATCH /api/settings/quick：清單滿 500 筆 → 新增 400 不落盤；�
   assert.equal(sites[499], 'one-more.example');
 });
 
+// Google 官方金鑰（plans/imt-lite-google-html.md）：寫入限定——GET／PUT／quick 的回應都只有 apiKeySet，不含金鑰本身
+test('Google 金鑰：PUT 設定後寫進 config.json；GET／PUT／quick 回應只有 apiKeySet；沒帶鍵不動；空字串清除；apiKeySet 送進來忽略；格式不對 400', async (t) => {
+  const KEY = 'AIzaFAKE_key_for_api_test_0123';
+  const s = await startServer(t);
+  const g0 = await s.req({ path: '/api/settings', headers: s.auth() });
+  assert.deepEqual(g0.json.settings.google, { apiKeySet: false });
+  const p1 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.sameOrigin(), body: { google: { apiKey: KEY } } });
+  assert.equal(p1.status, 200, p1.text);
+  assert.deepEqual(p1.json.settings.google, { apiKeySet: true });
+  assert.ok(!p1.text.includes(KEY));
+  assert.equal(JSON.parse(fs.readFileSync(s.configPath, 'utf8')).google.apiKey, KEY);
+  const g1 = await s.req({ path: '/api/settings', headers: s.auth() });
+  assert.ok(!g1.text.includes(KEY));
+  assert.deepEqual(g1.json.settings.google, { apiKeySet: true });
+  // 其他設定整塊送回（含 apiKeySet）：金鑰不動
+  const p2 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.sameOrigin(), body: { concurrency: 4, google: { apiKeySet: false } } });
+  assert.equal(p2.status, 200, p2.text);
+  assert.equal(JSON.parse(fs.readFileSync(s.configPath, 'utf8')).google.apiKey, KEY);
+  const q = await s.req({ method: 'PATCH', path: '/api/settings/quick', headers: s.auth(), body: { targetLang: 'ja' } });
+  assert.equal(q.status, 200, q.text);
+  assert.ok(!q.text.includes(KEY));
+  for (const bad of ['has space', 'x'.repeat(201), 123, '中文']) {
+    const r = await s.req({ method: 'PUT', path: '/api/settings', headers: s.sameOrigin(), body: { google: { apiKey: bad } } });
+    assert.equal(r.status, 400, String(bad));
+    assert.ok(!r.text.includes(String(bad).slice(0, 20)) || typeof bad === 'number', '錯誤訊息不回顯金鑰');
+  }
+  const p3 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.sameOrigin(), body: { google: { apiKey: '' } } });
+  assert.deepEqual(p3.json.settings.google, { apiKeySet: false });
+  assert.equal(JSON.parse(fs.readFileSync(s.configPath, 'utf8')).google.apiKey, '');
+});
+
 test('收尾：log 與回應都不含 token；所有假替身行程都已結束', async () => {
   for (const logs of allServerLogs) {
     for (const line of logs) for (const tok of allTokens) assert.ok(!line.includes(tok), `log 含 token：${line}`);
@@ -1290,5 +1322,6 @@ test('收尾：log 與回應都不含 token；所有假替身行程都已結束'
   assert.ok(allServerLogs.some((logs) => logs.some((l) => /伺服器已啟動：http:\/\/127\.0\.0\.1:\d+/.test(l))));
   for (const f of allLogFiles) readLaunches(f);
   assert.ok(allPids.size > 5);
-  await until(() => [...allPids].every((pid) => !isPidAlive(pid)), '所有假替身行程結束');
+  // 整套測試負載重時 Windows 殺樹可能要好幾秒：放寬到 30 秒（真的漏掉的行程仍會在這裡被抓到）
+  await until(() => [...allPids].every((pid) => !isPidAlive(pid)), '所有假替身行程結束', 30000);
 });
