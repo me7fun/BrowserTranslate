@@ -1,6 +1,7 @@
 # imt-lite 譯圖產生器：一次性執行（每次請求由 image-render.js 啟動一次）。
 #
-# 協定：stdin 一行 JSON {imageBase64, mediaType, width, height, blocks:[{box,dir,src,dst}], targetLang}
+# 協定：stdin 一行 JSON {imageBase64, mediaType, width, height, blocks:[{box,dir,src,dst}], keep?:[{box,dir}], targetLang}
+#       keep＝純保護框（原文＝譯文的同文塊、伺服器截斷的塊）：不擦不寫，別塊也不擦進來（當成跳過的塊）。
 #       stdout 一行 JSON（只有 ASCII）：成功 {ok:true, mediaType, base64, width, height, stats}；
 #       失敗 {ok:false, code, reason}。code：IMAGE_TOO_LARGE｜IMAGE_UNSUPPORTED｜RENDER_UNAVAILABLE｜RENDER_FAILED。
 # 規則：只用 numpy、cv2、PIL；不連網、不寫檔（只讀系統字型）；stdout／stderr 不印圖、原文、譯文、例外訊息
@@ -44,7 +45,8 @@ except Exception:  # 直譯器裡缺套件：當成「不能產生譯圖」
 MAX_INPUT_BYTES = 24 * 1024 * 1024
 MAX_PIXELS = 12000000
 MAX_SIDE = 4096
-MAX_BLOCKS = 80
+MAX_BLOCKS = 200        # 同 image.js 的 MAX_BLOCKS（密集圖約 150 塊；伺服器先截斷，不會送超過的）
+MAX_KEEP = 400          # 純保護框（同文塊、截斷塊）上限，同 image.js 的 MAX_KEEP
 MAX_DST_CHARS = 2000
 MAX_OUT_BASE64 = 12 * 1024 * 1024
 SUPPORTED_FORMATS = {'PNG', 'JPEG', 'GIF', 'WEBP'}
@@ -457,12 +459,15 @@ def intersects(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
-def ring_pixels(rgb, alpha, r, W, H, width=4):
-    """r 外面一圈 width 寬的像素；另回四邊各自的像素（上、下、左、右，圖邊那一側是空的）。"""
+def ring_pixels(rgb, alpha, r, W, H, width=4, exclude=()):
+    """r 外面一圈 width 寬的像素；另回四邊各自的像素（上、下、左、右，圖邊那一側是空的）。
+    exclude：不算進外圈的矩形（例如框線）。"""
     x1, y1, x2, y2 = r
     X1, Y1, X2, Y2 = max(0, x1 - width), max(0, y1 - width), min(W, x2 + width), min(H, y2 + width)
     m = np.ones((Y2 - Y1, X2 - X1), bool)
     m[(y1 - Y1):(y2 - Y1), (x1 - X1):(x2 - X1)] = False
+    for ex in exclude:
+        m[max(0, ex[1] - Y1):max(0, ex[3] - Y1), max(0, ex[0] - X1):max(0, ex[2] - X1)] = False
     px = rgb[Y1:Y2, X1:X2][m].astype(np.float32)
     a = alpha[Y1:Y2, X1:X2][m] if alpha is not None else None
     sides = [rgb[Y1:y1, x1:x2], rgb[y2:Y2, x1:x2], rgb[y1:y2, X1:x1], rgb[y1:y2, x2:X2]]
@@ -505,6 +510,10 @@ def snap_to_badge(rgb, box, W, H):
     cx, cy, cw, ch, area = st[best]
     if cw * ch > 2.5 * bw * bh or ch > 2 * bh or cw > 1.6 * bw or area < 0.45 * cw * ch:
         return None
+    # 0.14.4：色塊本身要佔閉運算後那一塊的六成以上（徽章上的字只是小部分）；粗黑的小字閉運算後也會黏成一塊，
+    # 但筆畫只佔一半左右（密集圖的「届出 299件」曾被當成黑色徽章、整塊塗黑）
+    if int(raw[labels == best].sum()) < 0.6 * area:
+        return None
     if cx <= 0 or cy <= 0 or cx + cw >= m.shape[1] or cy + ch >= m.shape[0]:
         return None   # 碰到搜尋範圍的邊：不是一塊獨立的徽章
     # 色塊裡的「洞」（閉運算補上的部分＝徽章上的字）顏色要和外面的底色不同；
@@ -524,6 +533,9 @@ def snap_to_badge(rgb, box, W, H):
     return [int(cx + wx1), int(cy + wy1), int(cx + cw + wx1), int(cy + ch + wy1)]
 
 
+_rule_mask = [None]   # 這張圖所有框線的像素（plan_blocks 找完框線後設定；object_mask 不把框線當成物體）
+
+
 def object_mask(rgb, rect, bg, unit, detail=False):
     """rect 範圍內屬於「跨出 rect 的實心物體」（商品照片、背景裝飾色塊）的像素（布林陣列，形狀同 rect）。
     做法：不是底色的像素做開運算（核比筆畫粗：約 0.35 行高、至少 5px），細的筆畫消失、實心的物體留下；
@@ -536,6 +548,8 @@ def object_mask(rgb, rect, bg, unit, detail=False):
     wx1, wy1, wx2, wy2 = max(0, x1 - pad), max(0, y1 - pad), min(W, x2 + pad), min(H, y2 + pad)
     win = rgb[wy1:wy2, wx1:wx2].astype(np.float32)
     nonbg = (np.abs(win - bg).sum(axis=2) > TEXT_DIFF * 0.75).astype(np.uint8)
+    if _rule_mask[0] is not None:
+        nonbg[_rule_mask[0][wy1:wy2, wx1:wx2]] = 0   # 框線（rule_trim）不算物體：碰到框線的字才不會和它黏成一塊「照片」
     keep = np.zeros((y2 - y1, x2 - x1), bool)
     none = (keep, None) if detail else keep
     if not nonbg.any():
@@ -709,12 +723,15 @@ def classify(px, bg, fg, with_core=False):
     return glyph, not_bg & ~glyph
 
 
-def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None):
+def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None, strict=(), gap_strict=1):
     """單色底：E 的某一邊外面一列／一行還有筆畫就往外長。停的條件：有別的東西（照片等）、這一列大半不是底色、
     碰到別塊的文字區、圖邊、長到上限、或連續 gap_limit 列沒有筆畫（退回到最後有筆畫的位置外 2px）。
     碰不碰別塊只看這一列落在「原框（加上已經長出去的部分）」橫跨範圍的那一段：外擴的邊角碰到斜對角的鄰塊不算，
     不然下方／上方有鄰塊時連左右都長不出去（外擴邊角實際擦除時另外避開別塊的文字區，見 paint）。
     看筆畫、照片也只看這一段（外擴邊角碰到旁邊的照片不會擋住沿著字長出去）。
+    strict＝垂直於文字方向的邊（0.14.4 密集圖）：只補被框切到、和框裡筆畫連著的那一截——連續 gap_strict 列沒有筆畫
+    就停（不跨過空白長進上下另一行沒有框的字，例如卡片上的大數字）；長到上限時還在筆畫上＝碰到的是比一行字更大的
+    東西（大數字、圖形），那一邊整個退回不長。
     回 (E, 長了幾邊, cut)：cut[s]＝那一邊緊接著筆畫碰到深色的實心字（標誌字），字沒擦完。"""
     E = list(E)
     start = list(E)
@@ -723,6 +740,8 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None):
     gap = [0, 0, 0, 0]
     active = [True, True, True, True]
     cut = [False, False, False, False]
+    overrun = [False, False, False, False]
+    limits = [gap_strict if s in strict else gap_limit for s in range(4)]
     grown_sides = 0
 
     def core_strip(strip, s):
@@ -739,6 +758,47 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None):
         probe = core_strip(strip, s)
         return any(intersects(probe, g) for g in guard)
 
+    # 「整列幾乎都不是底色」（標誌字、實心圖形）的判斷看外擴後的整條：只有一段式時，垂直方向那兩邊會試探性地
+    # 長過空白（最多 gap_limit 列），那一條自然比框高；兩段式時垂直方向先定了（不再試探），沿著文字方向看的那一條
+    # 照一段式的高度補回 gap_limit——不然一個字的長直筆畫（佔框高七成）就會被當成沒擦完的標誌字
+    span = None
+    if strict:
+        lo_s, hi_s = strict
+        span = (lo_s, hi_s, gap_limit)
+
+    def scan_sides(active):
+        _grow_scan(rgb, E, start, last_ink, gap, cut, overrun, limits, strict, active, bg, fg, W, H, max_grow, core_strip, blocked, span)
+
+    # 有 strict 邊時分兩段：先長完 strict 邊（上限仍在筆畫上的退回），再沿著文字方向長——
+    # 沿著文字方向看的範圍才不會含到 strict 邊試探性長進去、後來退回的那一截（大數字）
+    phases = [[s in strict for s in range(4)], [s not in strict for s in range(4)]] if strict else [list(active)]
+    for phase in phases:
+        active = phase
+        scan_sides(active)
+        for s in strict:
+            if overrun[s]:
+                last_ink[s] = start[s]
+            E[s] = last_ink[s]
+    for s in range(4):
+        E[s] = last_ink[s]
+        if last_ink[s] != start[s]:
+            grown_sides += 1
+    # 最後有筆畫的位置外再留 3px 內距（筆畫邊緣的淡反鋸齒）；內距和掃描一樣不能越過擋住的邊界（別塊的文字區、圖邊）
+    for s in range(4):
+        if last_ink[s] == start[s]:
+            continue
+        for _ in range(3):
+            x1, y1, x2, y2 = E
+            strip = ([x1 - 1, y1, x1, y2], [x1, y1 - 1, x2, y1], [x2, y1, x2 + 1, y2], [x1, y2, x2, y2 + 1])[s]
+            if strip[0] < 0 or strip[1] < 0 or strip[2] > W or strip[3] > H or blocked(strip, s):
+                break
+            E[s] += -1 if s < 2 else 1
+    return clamp_rect(E, W, H), grown_sides, cut
+
+
+def _grow_scan(rgb, E, start, last_ink, gap, cut, overrun, limits, strict, active, bg, fg, W, H, max_grow, core_strip, blocked, span=None):
+    """grow_erase 的掃描迴圈（active 的邊一列一列往外長）；就地更新 E、last_ink、gap、cut、overrun。
+    span＝(垂直方向的兩邊, 補多少)：沿著文字方向判斷「整列幾乎都不是底色」時，那一條往垂直方向兩端各補這麼多。"""
     while any(active):
         for s in range(4):
             if not active[s]:
@@ -758,6 +818,7 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None):
                 continue
             if dist >= max_grow[s]:
                 active[s] = False
+                overrun[s] = s in strict and dist > 0 and gap[s] == 0
                 continue
             c = core_strip(strip, s)
             px = rgb[c[1]:c[3], c[0]:c[2]].reshape(-1, 3).astype(np.float32)
@@ -765,37 +826,37 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None):
             if int(foreign.sum()) > max(2, 0.04 * len(px)):
                 active[s] = False
                 continue
-            full = rgb[strip[1]:strip[3], strip[0]:strip[2]].reshape(-1, 3).astype(np.float32)
+            fs = list(strip)
+            if span is not None and s not in strict:
+                lo_s, hi_s, extra = span
+                fs[lo_s] = max(0, min(fs[lo_s], start[lo_s] - extra))
+                fs[hi_s] = min(W if hi_s == 2 else H, max(fs[hi_s], start[hi_s] + extra))
+            full = rgb[fs[1]:fs[3], fs[0]:fs[2]].reshape(-1, 3).astype(np.float32)
             g_full, _, c_full = classify(full, bg, fg, with_core=True)
             if float(g_full.mean()) > 0.65:   # 連外擴的邊角都算進去，整列幾乎都不是底色：大塊實心的圖形或標誌字
                 active[s] = False
                 # 緊接著筆畫、而且大半是字色（深的實心字，例如標誌字）才算字沒擦完；
                 # 中間色的色塊（背景裝飾）或隔了空白才碰到的是旁邊的東西
                 cut[s] = gap[s] == 0 and float(c_full.mean()) > 0.5
+                if cut[s]:
+                    # 0.14.4：再往外 3px 又是底色＝細的框線（卡片邊框），不是標誌字，只是停在這裡
+                    k = -3 if s < 2 else 3
+                    fs2 = [fs[0] + k, fs[1], fs[2] + k, fs[3]] if s in (0, 2) else [fs[0], fs[1] + k, fs[2], fs[3] + k]
+                    if fs2[0] >= 0 and fs2[1] >= 0 and fs2[2] <= W and fs2[3] <= H:
+                        g2, _ = classify(rgb[fs2[1]:fs2[3], fs2[0]:fs2[2]].reshape(-1, 3).astype(np.float32), bg, fg)
+                        if float(g2.mean()) < 0.35:
+                            cut[s] = False
                 continue
             E[s] += -1 if s < 2 else 1
-            if int(core.sum()) > 0:
+            # strict 邊：筆畫邊緣的淡反鋸齒（字頂端那一列常只有淡色）也算這一行字，但零星一兩點雜訊不算
+            inked = int(core.sum()) > 0 or (s in strict and int(glyph.sum()) >= max(3, 0.05 * len(px)))
+            if inked:
                 gap[s] = 0
                 last_ink[s] = E[s]
             else:
                 gap[s] += 1
-                if gap[s] >= gap_limit:
+                if gap[s] >= limits[s]:
                     active[s] = False
-    for s in range(4):
-        E[s] = last_ink[s]
-        if last_ink[s] != start[s]:
-            grown_sides += 1
-    # 最後有筆畫的位置外再留 3px 內距（筆畫邊緣的淡反鋸齒）；內距和掃描一樣不能越過擋住的邊界（別塊的文字區、圖邊）
-    for s in range(4):
-        if last_ink[s] == start[s]:
-            continue
-        for _ in range(3):
-            x1, y1, x2, y2 = E
-            strip = ([x1 - 1, y1, x1, y2], [x1, y1 - 1, x2, y1], [x2, y1, x2 + 1, y2], [x1, y2, x2, y2 + 1])[s]
-            if strip[0] < 0 or strip[1] < 0 or strip[2] > W or strip[3] > H or blocked(strip, s):
-                break
-            E[s] += -1 if s < 2 else 1
-    return clamp_rect(E, W, H), grown_sides, cut
 
 
 def bbox_of(mask):
@@ -810,12 +871,161 @@ def bbox_of(mask):
 # 規劃
 # ---------------------------------------------------------------------------
 
+RULE_EXT = 4            # 框線要跨出框外兩側各這麼多 px 才算
+RULE_MAX_THICK = 6      # 框線（含反鋸齒）最粗幾 px
+
+
+def _runs(flags):
+    """布林序列裡連續 True 的區段 [(起, 迄)]（迄不含）。"""
+    out = []
+    start = None
+    for i, v in enumerate(list(flags) + [False]):
+        if v and start is None:
+            start = i
+        elif not v and start is not None:
+            out.append((start, i))
+            start = None
+    return out
+
+
+def _ink_rows(rgb, x1, x2, r1, r2, bg):
+    """[r1, r2) 每一列在 [x1, x2) 裡有沒有不是底色的像素（布林陣列）。"""
+    if r2 <= r1:
+        return np.zeros(0, bool)
+    seg = rgb[r1:r2, x1:x2].astype(np.float32)
+    return (np.abs(seg - bg).sum(axis=2) > TEXT_DIFF * 0.75).any(axis=1)
+
+
+def _line_bands(cov, full, keep_range):
+    """full 的連續區段往兩側補上反鋸齒（cov ≥ 0.6）；粗過 RULE_MAX_THICK 的（色塊、照片）不要；
+    和 keep_range（索引範圍）不相交的不要。回 [(起, 迄)]。"""
+    out = []
+    for a, b2 in _runs(full):
+        while a > 0 and cov[a - 1] >= 0.6:
+            a -= 1
+        while b2 < len(cov) and cov[b2] >= 0.6:
+            b2 += 1
+        if b2 - a > RULE_MAX_THICK or b2 <= keep_range[0] or a >= keep_range[1]:
+            continue
+        out.append((a, b2))
+    return out
+
+
+def rule_trim(rgb, box, P, bg, W, H, pad):
+    """框或外擴框蓋到細長的框線（卡片邊框、表格線：≤ RULE_MAX_THICK px 粗、一路跨出框外的直線）時校正框
+    （0.14.4 密集圖：Claude 的框常偏下幾 px、包到卡片的下框線，甚至大半落在框線另一側的空白裡）：
+    - 橫線穿過框：框裡的字在框線哪一側就把框移到那一側——框的這一邊縮到框線前，另一邊從框線起沿著有字的列
+      往外找到字的盡頭（遇到整列空白就停，最多原框高＋3），框就貼著實際的字；外擴框也不越過框線。
+    - 橫線只在外擴的範圍裡、直線（卡片左右框線）在框或外擴框裡：框與外擴框縮到框線之前。
+    - 緊貼在外擴框外面的直線不縮框，只當成擦除區沿著字往左右長時擋住的邊界（不會被當成「沒擦完的標誌字」）。
+    框線不擦、譯文不寫上去（paint 最後照原圖蓋回），擦除區也不沿著框線（常和字同色）一路長出去。
+    框裡的字不會同時「幾乎佔滿一整列（一整行）、又一路跨出框外」。回 (box, P, 框線的矩形清單)。"""
+    box, P = list(box), list(P)
+    rules = []
+    e = RULE_EXT
+    T = RULE_MAX_THICK
+    orig_h = box[3] - box[1]
+    # ---- 橫線：[x1-4, x2+4) 這段九成以上不是底色、而且左右兩端也是 ----
+    x1, x2 = box[0], box[2]
+    if x1 - e >= 0 and x2 + e <= W:
+        r1, r2 = max(0, P[1] - T - 2), min(H, P[3] + T + 2)
+        seg = rgb[r1:r2, x1 - e:x2 + e].astype(np.float32)
+        nb = np.abs(seg - bg).sum(axis=2) > TEXT_DIFF * 0.75
+        cov = nb.mean(axis=1)
+        full = (cov >= 0.9) & (nb[:, :e].mean(axis=1) >= 0.75) & (nb[:, -e:].mean(axis=1) >= 0.75)
+        for a, b2 in _line_bands(cov, full, (P[1] - r1, P[3] - r1)):
+            ra, rb = r1 + a, r1 + b2
+            if ra < box[3] and rb > box[1]:
+                # 框線穿過框：字在框線哪一側（緊貼框線那側有一段字的才算；兩側都有時看框裡哪側的字多）
+                n_up = _ink_extent(_ink_rows(rgb, x1, x2, max(0, ra - orig_h - 3), ra, bg)[::-1])   # 從框線往上
+                n_dn = _ink_extent(_ink_rows(rgb, x1, x2, rb, min(H, rb + orig_h + 3), bg))         # 從框線往下
+                if n_up == 0 and n_dn == 0:
+                    continue
+                if n_up and n_dn:
+                    up_side = int(_ink_rows(rgb, x1, x2, box[1], ra, bg).sum()) >= int(_ink_rows(rgb, x1, x2, rb, box[3], bg).sum())
+                else:
+                    up_side = n_up > 0
+                if up_side:
+                    box[1], box[3] = ra - n_up, ra
+                    P[1], P[3] = max(0, box[1] - pad), ra
+                else:
+                    box[1], box[3] = rb, rb + n_dn
+                    P[1], P[3] = rb, min(H, box[3] + pad)
+            elif rb <= box[1]:
+                P[1] = max(P[1], rb)                    # 框線在框上方的外擴範圍裡
+            else:
+                P[3] = min(P[3], ra)                    # 框線在框下方的外擴範圍裡
+            rules.append([x1 - e, ra, x2 + e, rb])
+    # ---- 直線：外擴框左右再寬 6px 範圍內，框的高度範圍九成以上不是底色、而且往上（或往下）一路延伸超過框高的六成
+    #      （卡片的左右框線；字的直筆畫就算框偏了也只多出一兩 px） ----
+    Y1, Y2 = box[1], box[3]
+    reach = max(8, int(round(0.8 * (Y2 - Y1))))
+    # 框貼著橫框線時，靠那條框線的 3 列不算（卡片的圓角：左右框線在那裡彎掉），往那一側的延伸也不看
+    # （延伸範圍會含到橫框線本身，字的直筆畫接著橫框線就被當成直線）
+    k1 = 3 if any(r[3] == Y1 for r in rules) else 0
+    k2 = 3 if any(r[1] == Y2 for r in rules) else 0
+    y1, y2 = (Y1 + k1, Y2 - k2) if Y2 - Y1 - k1 - k2 >= 3 else (Y1, Y2)
+    w1, w2 = max(0, P[0] - e - 2), min(W, P[2] + e + 2)
+    c1, c2 = max(0, w1 - T - 2), min(W, w2 + T + 2)
+
+    def column_cover(q1, q2):
+        if q1 < 0 or q2 > H or q2 <= q1:
+            return np.zeros(c2 - c1, np.float32)
+        seg = rgb[q1:q2, c1:c2].astype(np.float32)
+        return (np.abs(seg - bg).sum(axis=2) > TEXT_DIFF * 0.75).mean(axis=0)
+    if c2 > c1 and y2 > y1:
+        cov = column_cover(y1, y2)
+        up = column_cover(Y1 - reach, Y1) >= 0.9 if not k1 else np.zeros(c2 - c1, bool)
+        dn = column_cover(Y2, Y2 + reach) >= 0.9 if not k2 else np.zeros(c2 - c1, bool)
+        full = (cov >= 0.9) & (up | dn)
+        for a, b2 in _line_bands(cov, full, (w1 - c1, w2 - c1)):
+            ra, rb = c1 + a, c1 + b2
+            if (ra + rb) / 2 >= (box[0] + box[2]) / 2:
+                if ra - box[0] < 4:
+                    continue                            # 縮了框就幾乎不剩：不是框線壓在框邊
+                box[2] = min(box[2], ra)
+                P[2] = min(P[2], ra)
+            else:
+                if box[2] - rb < 4:
+                    continue
+                box[0] = max(box[0], rb)
+                P[0] = max(P[0], rb)
+            rules.append([ra, y1 - e, rb, y2 + e])
+    return box, P, rules
+
+
+def _ink_extent(ink):
+    """從框線那一側起算的「有字的列」延伸多遠：中間可隔 1 列空白，遇到連續 2 列空白就停；回列數（0＝沒有字）。"""
+    n = 0
+    blank = 0
+    for i, v in enumerate(ink):
+        if v:
+            n = i + 1
+            blank = 0
+        else:
+            blank += 1
+            if blank >= 2 and n:
+                break
+            if blank >= 2 and not n and i >= 3:
+                break   # 框線旁邊 3 列都沒有字：不是這一側
+    return n
+
+def across_sides(direction):
+    """垂直於文字方向的兩邊（grow_erase 的邊索引：0 左、1 上、2 右、3 下）。"""
+    return (1, 3) if direction == 'h' else (0, 2)
+
+
+def keep_block(k):
+    """純保護框（keep）→ 和一般塊同形的內部物件：不擦不寫，當成跳過的塊。"""
+    return {'box': list(k['box']), 'dir': k['dir'], 'src': '', 'dst': '', 'keep': True}
+
+
 def plan_blocks(rgb, alpha, blocks, W, H):
     plans = []
     for b in blocks:
         x1, y1, x2, y2 = b['box']
         box = clamp_rect([math.floor(x1), math.floor(y1), math.ceil(x2), math.ceil(y2)], W, H)
-        snapped = snap_to_badge(rgb, box, W, H)
+        snapped = None if b.get('keep') else snap_to_badge(rgb, box, W, H)
         if snapped is not None:
             box = snapped   # 框只蓋到徽章的一部分（小框常偏幾 px）：改用整個徽章
         bw, bh = box[2] - box[0], box[3] - box[1]
@@ -838,6 +1048,25 @@ def plan_blocks(rgb, alpha, blocks, W, H):
         spread = float(np.mean(ring_d))
         near = float((ring_d.sum(axis=1) <= 36).mean())
         clean_sides = sum(1 for s in sides if len(s) and float((np.abs(s - bg).sum(axis=1) <= 36).mean()) >= 0.8)
+        p['rules'] = []
+        if not p['block'].get('keep') and not clear:
+            box2, P2, p['rules'] = rule_trim(rgb, box, P, bg, W, H, p['pad'])
+            if P2 != P:
+                # 框校正過（移到框線另一側、縮到框線前）：外圈改照新的外擴框重取，框線本身不算外圈
+                box, P = box2, P2
+                ring, ring_a, sides = ring_pixels(rgb, alpha, P, W, H, exclude=p['rules'])
+                if ring_a is not None:
+                    opaque = ring[ring_a >= 128]
+                    if len(opaque) >= 8:
+                        ring = opaque
+                if len(ring) >= 8:
+                    bg = dominant_color(ring)
+                    ring_d = np.abs(ring - bg)
+                    spread = float(np.mean(ring_d))
+                    near = float((ring_d.sum(axis=1) <= 36).mean())
+                    clean_sides = sum(1 for s in sides if len(s) and float((np.abs(s - bg).sum(axis=1) <= 36).mean()) >= 0.8)
+            box = box2
+            p['box'], p['P'] = box, P
         inside = rgb[box[1]:box[3], box[0]:box[2]].astype(np.float32)
         d = np.abs(inside - bg).sum(axis=2)
         tmask = (alpha[box[1]:box[3], box[0]:box[2]] >= 128) if clear else d > TEXT_DIFF
@@ -873,8 +1102,14 @@ def plan_blocks(rgb, alpha, blocks, W, H):
         # 或框裡六成以上就是底色（框外圈一邊貼著照片、另一邊是別行字，外圈不準時看框裡）
         inner_share = border_share(inside, bg) if inner is None and not clear else 0.0
         inside_bg = float((d <= 36).mean()) if inner is None and not clear else 0.0
+        # 0.14.4 密集圖：或外圈除了底色就只有和字同色的筆畫（框偏了碰到上下沒有框的大數字、別行字）——不是照片
+        ring_plain = 0.0
+        if measured and inner is None and not clear and len(ring):
+            _, ring_foreign = classify(ring, bg, fg)
+            ring_plain = 1.0 - float(ring_foreign.mean())
         solid = (spread < SPREAD_SOLID or near >= 0.7 or (clean_sides >= 2 and near >= 0.4)
-                 or (near >= 0.45 and inner_share >= 0.6) or (near >= 0.25 and inside_bg >= 0.6)) and not clear and inner is None
+                 or (near >= 0.45 and inner_share >= 0.6) or (near >= 0.25 and inside_bg >= 0.6)
+                 or (near >= 0.25 and ring_plain >= 0.95)) and not clear and inner is None
         ink = bbox_of(tmask) if int(tmask.sum()) >= 30 else None
         if ink is not None:
             ink = [ink[0] + box[0], ink[1] + box[1], ink[2] + box[0], ink[3] + box[1]]
@@ -889,7 +1124,17 @@ def plan_blocks(rgb, alpha, blocks, W, H):
         n_src = max(1, b.get('src', '').count('\n') + 1)
         # 框裡幾乎沒有字（框放錯地方）：沒有東西可擦，寫上去只會在空白處多一段重複的譯文
         empty = not clear and float((d > TEXT_DIFF).mean()) < 0.03
-        p['skip'] = rotated_tiny(b) or empty or (same_text(b) and p['bands'] <= n_src)
+        p['keep'] = bool(b.get('keep'))   # 純保護框：一律不動
+        p['skip'] = p['keep'] or rotated_tiny(b) or empty or (same_text(b) and p['bands'] <= n_src)
+
+    _rule_mask[0] = None
+    if any(p['rules'] for p in plans):
+        m = np.zeros((H, W), bool)
+        for p in plans:
+            for r in p['rules']:
+                rx1, ry1, rx2, ry2 = clamp_rect(r, W, H)
+                m[ry1:ry2, rx1:rx2] = True
+        _rule_mask[0] = m
 
     # 單色底且量得到字色：擦除區往外長；文字區 T＝原框，長出去的邊跟到最後有筆畫的位置。
     # 不能長進任何別塊的文字區（還沒處理的是原框、處理過的是長過的 T；包括已經和自己外擴框相交的），
@@ -904,8 +1149,9 @@ def plan_blocks(rgb, alpha, blocks, W, H):
             unit = max(1, (box[3] - box[1]) if p['block']['dir'] == 'h' else (box[2] - box[0]))
             along, across = max(4, int(round(2.5 * unit))), max(3, int(round(0.3 * unit)))
             mg = [along, across, along, across] if p['block']['dir'] == 'h' else [across, along, across, along]
-            others = [q['box'] for q in plans if q is not p]   # 不長進別塊的原框
-            E, _, _ = grow_erase(rgb, box, p['bg'], p['fg'], others, W, H, mg, max(3, int(round(0.6 * unit))), box)
+            others = [q['box'] for q in plans if q is not p] + p['rules']   # 不長進別塊的原框、不沿著框線長
+            E, _, _ = grow_erase(rgb, box, p['bg'], p['fg'], others, W, H, mg, max(3, int(round(0.6 * unit))), box,
+                                 strict=across_sides(p['block']['dir']), gap_strict=max(1, int(round(0.12 * unit))))
             p['T'] = clamp_rect([min(box[0], E[0]), min(box[1], E[1]), max(box[2], E[2]), max(box[3], E[3])], W, H)
     for i, p in enumerate(plans):
         if p['skip']:
@@ -913,7 +1159,7 @@ def plan_blocks(rgb, alpha, blocks, W, H):
         box = p['box']
         T = list(box)
         if p['solid'] and p['measured']:
-            guard = [q['T'] for j, q in enumerate(plans) if j != i]
+            guard = [q['T'] for j, q in enumerate(plans) if j != i] + p['rules']
             bw, bh = box[2] - box[0], box[3] - box[1]
             b = p['block']
             n_lines = max(1, b.get('src', '').count('\n') + 1)
@@ -945,7 +1191,11 @@ def plan_blocks(rgb, alpha, blocks, W, H):
                     max_grow[lo_s] = max(max_grow[lo_s], int(round(unit)))
                 if edges[1]:
                     max_grow[hi_s] = max(max_grow[hi_s], int(round(unit)))
-            E, grown, cut = grow_erase(rgb, P, p['bg'], p['fg'], guard, W, H, max_grow, gap_limit, box)
+            # 垂直方向只補和框裡筆畫連著的那一截（見 grow_erase 的 strict）；框漏了幾行時照舊放寬（行與行之間有空白）
+            missing_lines = bool(bands and n_lines > bands)
+            E, grown, cut = grow_erase(rgb, P, p['bg'], p['fg'], guard, W, H, max_grow, gap_limit, box,
+                                       strict=() if missing_lines else across_sides(b['dir']),
+                                       gap_strict=max(1, int(round(0.12 * unit))))
             along_sides = (0, 2) if b['dir'] == 'h' else (1, 3)
             if any(cut[s] for s in along_sides):
                 # 沿著文字方向緊接著是擦不掉的深色實心字（標誌字）：寫上去只會和殘塊疊在一起，
@@ -1314,6 +1564,22 @@ def paint(rgb, alpha, plans, W, H):
     # ⑤ 寫字
     for p in plans:
         draw_block(out, out_a, p, W, H)
+    # ⑥ 框線（rule_trim 找到的卡片邊框、表格線，含兩側反鋸齒的那幾列）一律照原圖蓋在最上層：
+    #    字形邊緣或擴框不會蓋掉框線
+    for p in plans:
+        for r in p.get('rules') or []:
+            x1, y1, x2, y2 = clamp_rect(r, W, H)
+            out[y1:y2, x1:x2] = rgb[y1:y2, x1:x2]
+            if out_a is not None:
+                out_a[y1:y2, x1:x2] = alpha[y1:y2, x1:x2]
+    # ⑦ 純保護框（同文塊、截斷塊）：整個框照原圖蓋回去——模型的框互相蓋到幾 px 時，旁邊那塊的擦字與寫字都不留在保護框裡
+    for p in skipped:   # 純保護框都是跳過的塊（plans 這時只剩要畫的）
+        if not p.get('keep'):
+            continue
+        x1, y1, x2, y2 = clamp_rect(p['block']['box'], W, H)
+        out[y1:y2, x1:x2] = rgb[y1:y2, x1:x2]
+        if out_a is not None:
+            out_a[y1:y2, x1:x2] = alpha[y1:y2, x1:x2]
     return out, out_a
 
 
@@ -1423,11 +1689,22 @@ def validate_request(req):
         if not isinstance(dst, str) or not dst.strip() or len(dst) > MAX_DST_CHARS or not isinstance(src, str):
             raise RenderError('RENDER_FAILED', 'text')
         clean.append({'box': [x1, y1, x2, y2], 'dir': 'v' if b.get('dir') == 'v' else 'h', 'src': src[:1000], 'dst': dst})
+    keep = req.get('keep', [])
+    if not isinstance(keep, list) or len(keep) > MAX_KEEP:
+        raise RenderError('RENDER_FAILED', 'keep')
+    kept = []
+    for k in keep:
+        box = k.get('box') if isinstance(k, dict) else None
+        if (not isinstance(box, list) or len(box) != 4
+                or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in box)
+                or not (0 <= box[0] < box[2] <= W and 0 <= box[1] < box[3] <= H)):
+            raise RenderError('RENDER_FAILED', 'keep')
+        kept.append(keep_block({'box': box, 'dir': 'v' if k.get('dir') == 'v' else 'h'}))
     lang = req.get('targetLang') if isinstance(req.get('targetLang'), str) else ''
     data = req.get('imageBase64')
     if not isinstance(data, str) or not data:
         raise RenderError('RENDER_FAILED', 'image')
-    return W, H, clean, lang, data
+    return W, H, clean, kept, lang, data
 
 
 def exif_orientation(im):
@@ -1498,7 +1775,7 @@ def encode(fmt, out, out_a):
 
 
 def render(req):
-    W, H, blocks, lang, data = validate_request(req)
+    W, H, blocks, keep, lang, data = validate_request(req)
     if len(data) > MAX_INPUT_BYTES:
         raise RenderError('IMAGE_TOO_LARGE', 'bytes')
     try:
@@ -1507,14 +1784,18 @@ def render(req):
         raise RenderError('RENDER_FAILED', 'base64')
     fmt, rgb, alpha = open_image(raw, W, H)
     stats = {'blocks': len(blocks), 'solid': 0, 'busy': 0, 'clear': 0, 'inner': 0, 'grown': 0, 'expanded': 0,
-             'truncated': 0, 'vertical': 0, 'skipped': 0, 'overlap': 0, 'partial': 0, 'fontFallback': 0}
+             'truncated': 0, 'vertical': 0, 'skipped': 0, 'overlap': 0, 'partial': 0, 'fontFallback': 0,
+             'kept': len(keep), 'rules': 0}
     if blocks:
-        plans = plan_blocks(rgb, alpha, blocks, W, H)
+        plans = plan_blocks(rgb, alpha, blocks + keep, W, H)
         layout_blocks(rgb, plans, lang, W, H, stats)
         drawn = [p['Tf'] for p in plans if not p['skip']]
         stats['overlap'] = sum(1 for i in range(len(drawn)) for j in range(i + 1, len(drawn)) if intersects(drawn[i], drawn[j]))  # 文字區互相重疊的對數
         out, out_a = paint(rgb, alpha, plans, W, H)
         for p in plans:
+            stats['rules'] += 1 if p['rules'] else 0   # 框縮到框線之前的塊數
+            if p['keep']:
+                continue
             if p['skip']:
                 stats['skipped'] += 1
                 continue

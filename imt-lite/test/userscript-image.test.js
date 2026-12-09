@@ -83,7 +83,7 @@ test('validateImageResult：形狀正確才收（任何一塊不對、譯圖格�
   assert.equal(us.validateImageResult({ width: 10, height: 10, blocks: [], rendered: { mediaType: 'image/jpeg', base64: '/9j/4AAQ' } }).rendered.mediaType, 'image/jpeg');
   const blk = (b) => ({ width: 100, height: 100, blocks: [{ box: [10, 10, 20, 20], dir: 'h', dst: 'x', ...b }] });
   for (const bad of [null, [], { width: 10, height: 10 }, { width: 0, height: 10, blocks: [] }, { width: 10, height: -1, blocks: [] }, { width: 'a', height: 10, blocks: [] },
-    { width: 10, height: 10, blocks: Array.from({ length: 81 }, () => ({ box: [0, 0, 1, 1], dst: 'x' })) },
+    { width: 10, height: 10, blocks: Array.from({ length: 201 }, () => ({ box: [0, 0, 1, 1], dst: 'x' })) },
     blk({ box: [20, 10, 10, 20] }), blk({ box: [10, 20, 20, 10] }), blk({ box: [-1, 0, 5, 5] }), blk({ box: [0, 0, 101, 5] }), blk({ box: [0, 0, 5, 101] }),
     blk({ box: [0, 0, 5] }), blk({ box: [0, 0, 5, NaN] }), blk({ box: '0,0,5,5' }), blk({ dst: '' }), blk({ dst: '   ' }), blk({ dst: 5 }), { width: 10, height: 10, blocks: [null] },
     { width: 10, height: 10, blocks: [], rendered: { mediaType: 'image/svg+xml', base64: 'AAAA' } },
@@ -636,7 +636,7 @@ test('點「譯」（X）：圖中央出「翻譯中…」狀態框；先讀設�
   assert.equal(st.textContent, 'Translating…');
   assert.ok(st.classList.contains('ld'), '轉圈');
   assert.deepEqual([st.style.props.left, st.style.props.top], ['250px', '250px'], '背景兄弟（100,100 起 300×300）的中央');
-  assert.deepEqual(sub.body, { url: 'https://pbs.twimg.com/media/GabcDEF?format=jpg&name=large', targetLang: 'zh-TW', pageOrigin: 'https://example.com', urgent: true });
+  assert.deepEqual(sub.body, { url: 'https://pbs.twimg.com/media/GabcDEF?format=jpg&name=large', targetLang: 'zh-TW', pageOrigin: 'https://example.com', maxBlocks: 200, urgent: true });
   assert.equal(sub.opts.headers['X-Token'], SECRET);
   assert.equal(sub.opts.anonymous, true);
   assert.deepEqual(JSON.parse(env.gmStore.settingsCache).image, { enabled: true, minSize: 100 });
@@ -1197,4 +1197,80 @@ test('狀態框在可見框中央：圖一部分在輪播容器外 → 以容器
   assert.deepEqual(await centerOf({ imgPos: 'absolute', wrapClip: true }), CLIPPED, '包含塊在 overflow:hidden 的祖先裡 → 照樣裁');
   assert.deepEqual(await centerOf({ imgPos: 'fixed', framePos: 'relative' }), FULL, 'fixed 不被祖先 overflow 裁');
   assert.deepEqual(await centerOf({ imgPos: 'fixed', frameTransform: 'translateX(0px)' }), CLIPPED, 'fixed、祖先有 transform → 裁');
+});
+
+// ===========================================================================
+// 0.14.4 字多的大圖
+// ===========================================================================
+
+test('0.14.4 validateImageResult：最多 200 塊（舊 80）；partial: true 照傳（其他值不收這個旗標）；交件宣告 maxBlocks: 200', async () => {
+  const many = (n, extra = {}) => ({ width: 1200, height: 800, rendered: null, blocks: Array.from({ length: n }, () => ({ box: [0, 0, 1, 1], dst: 'x' })), ...extra });
+  assert.equal(us.validateImageResult(many(200)).blocks.length, 200);
+  assert.equal(us.validateImageResult(many(201)), null);
+  assert.equal(us.validateImageResult(many(3, { partial: true })).partial, true);
+  for (const v of [false, 'true', 1, undefined]) assert.equal('partial' in us.validateImageResult(many(3, { partial: v })), false, String(v));
+  const env = makeEnv({ gmStore: paired() });
+  hover(env, addImg(env));
+  const sub = await trigger(env);
+  assert.equal(sub.body.maxBlocks, 200);
+});
+
+test('0.14.4 等待文案依已等時間更新：15 秒後改成「圖片字多，翻譯中…（已等 15 秒）」、之後每 5 秒更新；拿到結果就收掉、不留計時器（修訂 8）', async () => {
+  for (const lang of ['zh-TW', 'en', 'ja']) for (const k of ['imgSlow', 'imgPartial']) assert.ok(us.MESSAGES[lang][k], `${lang} ${k}`);
+  assert.equal(us.MESSAGES['zh-TW'].imgSlow, '圖片字多，翻譯中…（已等 {sec} 秒）');
+  const env = makeEnv({ gmStore: paired({ uiLang: 'zh-TW' }) });
+  const img = addImg(env);
+  hover(env, img);
+  const sub = await trigger(env, SETTINGS({ general: { uiLang: 'zh-TW' } }));
+  assert.equal(status(env).textContent, '翻譯中…');
+  env.clock.runTimers(14999);
+  assert.equal(status(env).textContent, '翻譯中…', '還沒到 15 秒');
+  env.clock.runTimers(15000);
+  assert.equal(status(env).textContent, '圖片字多，翻譯中…（已等 15 秒）');
+  assert.ok(status(env).classList.contains('ld'), '還在轉圈');
+  env.clock.runTimers(5000);
+  assert.equal(status(env).textContent, '圖片字多，翻譯中…（已等 20 秒）');
+  await done(env, sub);
+  assert.equal(status(env), null);
+  assert.equal(btn(env).textContent, '原');
+  leave(env);
+  assert.equal(env.clock.timers.size, 0, '沒有殘留的計時器');
+  // 等待中放棄（游標移開不算；換頁才算）→ 計時器一起收掉
+  const env2 = makeEnv({ gmStore: paired() });
+  hover(env2, addImg(env2));
+  await trigger(env2);
+  env2.clock.runTimers(15000);
+  env2.loc.pathname = '/next';
+  hover(env2, env2.dom.body);
+  assert.equal(status(env2), null);
+  assert.equal([...env2.clock.timers.values()].filter((t) => t.ms === 5000).length, 0, '換頁後不再更新文案');
+});
+
+test('0.14.4 部分結果（partial）：照常換上譯圖，圖中央提示「字太多，部分文字未翻譯」幾秒後收起（譯圖留著、按鈕是「原」）', async () => {
+  const env = makeEnv({ gmStore: paired({ uiLang: 'zh-TW' }) });
+  const img = addImg(env);
+  hover(env, img);
+  const sub = await trigger(env, SETTINGS({ general: { uiLang: 'zh-TW' } }));
+  await done(env, sub, { ...RESULT, partial: true });
+  assert.match(img.getAttribute('src'), /^blob:/, '照常換圖');
+  assert.equal(btn(env).textContent, '原');
+  const st = status(env);
+  assert.equal(st.textContent, us.MESSAGES['zh-TW'].imgPartial);
+  assert.ok(!st.classList.contains('ld'));
+  env.clock.runTimers(4000);
+  assert.equal(status(env), null);
+  assert.match(img.getAttribute('src'), /^blob:/, '提示收起後譯圖留著');
+  assert.equal(env.by('img-result')[0].partial, true);
+  // 部分結果但一塊譯文都沒有（只剩同文塊或壞掉的塊）→ 提示「部分文字未翻譯」，不說「沒有需要翻譯的文字」
+  const env3 = makeEnv({ gmStore: paired({ uiLang: 'zh-TW' }) });
+  const img3 = addImg(env3);
+  hover(env3, img3);
+  await done(env3, await trigger(env3, SETTINGS({ general: { uiLang: 'zh-TW' } })), { ...RESULT, blocks: [], rendered: undefined, partial: true });
+  assert.equal(status(env3).textContent, us.MESSAGES['zh-TW'].imgPartial);
+  assert.doesNotMatch(String(img3.getAttribute('src')), /^blob:/, '沒有譯圖可換');
+  // 沒有 partial：不提示
+  const env2 = makeEnv({ gmStore: paired() });
+  hover(env2, addImg(env2));
+  await done(env2, await trigger(env2));
+  assert.equal(status(env2), null);
 });
