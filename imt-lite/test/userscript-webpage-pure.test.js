@@ -1064,3 +1064,38 @@ test('webKindOf：一般內文、太長的文字、空白、超過層數上限�
     assert.equal(us.webKindOf(bad), undefined, JSON.stringify(bad));
   }
 });
+
+// ---------------------------------------------------------------------------
+// 0.15.2 輸入框的提示字（webPlaceholderWanted）：哪些欄位的 placeholder 可以送翻
+// ---------------------------------------------------------------------------
+
+test('webPlaceholderWanted：只收 <input>／<textarea> 的非空提示字；密碼、隱藏與沒有文字框的類型不收（屬性或 .type 任一個是就不收）', () => {
+  const want = (meta) => us.webPlaceholderWanted({ tag: 'INPUT', placeholder: 'メールアドレスを入力してください', ...meta });
+  assert.equal(want({}), true, '沒有 type');
+  for (const type of ['text', 'email', 'search', 'tel', 'url', 'number', 'TEXT', ' Email ', 'something-new']) assert.equal(want({ type }), true, type);
+  for (const type of ['password', 'hidden', 'PASSWORD', ' Hidden ', 'checkbox', 'radio', 'file', 'submit', 'button', 'reset', 'image', 'range', 'color',
+    'date', 'datetime-local', 'month', 'week', 'time']) {
+    assert.equal(want({ type }), false, `type 屬性：${type}`);
+    assert.equal(want({ type: 'text', typeProp: type }), false, `.type：${type}`);
+  }
+  assert.equal(want({ tag: 'textarea', type: 'password' }), true, '<textarea> 不看 type');
+  assert.equal(want({ tag: 'TEXTAREA' }), true);
+  for (const tag of ['SELECT', 'DIV', 'BUTTON', '', undefined]) assert.equal(want({ tag }), false, `標籤：${tag}`);
+  for (const placeholder of ['', '   ', '\n\t', null, undefined, 5]) assert.equal(want({ placeholder }), false, `提示字：${JSON.stringify(placeholder)}`);
+  for (const bad of [undefined, null, 'x', 5, []]) assert.equal(us.webPlaceholderWanted(bad), false);
+});
+
+test('webPlaceholderWanted：名稱像敏感欄位（name／id／placeholder／aria-label，沿用 looksSensitiveName）或 autocomplete 是密碼、信用卡、一次性驗證碼的，連提示字都不送', () => {
+  const want = (meta) => us.webPlaceholderWanted({ tag: 'INPUT', type: 'text', placeholder: 'Enter your email address', ...meta });
+  assert.equal(want({ name: 'contact[email]', id: 'NewsletterForm--footer', ariaLabel: 'Email', autocomplete: 'email' }), true, '一般的訂閱欄位');
+  for (const key of ['name', 'id', 'placeholder', 'ariaLabel']) {
+    for (const v of ['user_password', 'otp', 'api_key', 'card number', 'PIN', '請輸入驗證碼', 'パスワード']) {
+      assert.equal(want({ [key]: v }), false, `${key}＝${v}`);
+    }
+  }
+  assert.equal(want({ name: 'shipping', id: 'pinyin' }), true, 'pin 夾在英文字母中間不算');
+  for (const autocomplete of ['current-password', 'new-password', 'cc-number', 'section-x CC-EXP', 'one-time-code']) {
+    assert.equal(want({ autocomplete }), false, autocomplete);
+  }
+  assert.equal(want({ autocomplete: 'shipping street-address' }), true);
+});

@@ -43,6 +43,13 @@ function makeDom() {
       return false;
     }
     remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+    // 0.15.2：放進哪個 <slot>（宿主有 open shadow root、裡面有對得上 name 的 slot；closed 的和真瀏覽器一樣回 null）
+    get assignedSlot() {
+      const p = this.parentNode;
+      if (!p || !p.shadowRoot) return null;
+      const name = this.nodeType === 1 ? (this.getAttribute('slot') || '') : '';
+      return [...p.shadowRoot.descendants()].find((e) => e.tagName === 'SLOT' && (e.getAttribute('name') || '') === name) || null;
+    }
   }
   class Text extends Node {
     constructor(v) { super(3); this._v = String(v); }
@@ -82,6 +89,29 @@ function makeDom() {
     get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
     get id() { return this.attrs.id || ''; }
     set id(v) { this.attrs.id = String(v); }
+    // 0.15.2：<option>.value＝value 屬性，沒有就是它的文字（去頭尾、壓空白）；<select>.value＝選中選項（selected 屬性，沒有就第一個）的值。
+    // 其他元素照舊：指定過才有值
+    get value() {
+      if ('_value' in this) return this._value;
+      if (this.tagName === 'OPTION') {
+        const a = this.getAttribute('value');
+        return a !== null ? a : this.textContent.replace(/\s+/g, ' ').trim();
+      }
+      if (this.tagName === 'SELECT') {
+        const opts = [...this.descendants()].filter((e) => e.tagName === 'OPTION');
+        const sel = opts.find((o) => o.getAttribute('selected') !== null) || opts[0];
+        return sel ? sel.value : '';
+      }
+      return undefined;
+    }
+    set value(v) { this._value = v; }
+    // <slot>.assignedNodes()：宿主自己的子節點裡 slot 名稱對得上的（文字節點進預設 slot）；同名的只有第一個 slot 收得到
+    assignedNodes() {
+      let root = this;
+      while (root.parentNode) root = root.parentNode;
+      if (this.tagName !== 'SLOT' || root.nodeType !== 11 || !root.host) return [];
+      return root.host.childNodes.filter((c) => c.assignedSlot === this);
+    }
     get className() { return this.classList.toString(); }
     set className(v) { const old = this.className; this.classList.set = new Set(String(v).split(/\s+/).filter(Boolean)); attrRec(this, 'class', old); }
     setAttribute(k, v) {
@@ -142,6 +172,7 @@ function makeDom() {
     }
     attachShadow(opts) {
       const r = new El('#shadow-root');
+      r.nodeType = 11;   // 0.15.2：和真瀏覽器一樣是 DocumentFragment（parentNode 是 null、host 是宿主）
       r.host = this;
       r.mode = opts.mode;
       this.shadowRoot = opts.mode === 'open' ? r : null;
@@ -357,6 +388,8 @@ function makeEnv({
   const defaultDisplay = (tag) => {
     if (tag === 'SUMMARY') return 'list-item';
     if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return 'inline-block';
+    if (tag === 'SLOT') return 'contents';
+    if (tag.includes('-')) return 'inline';   // 自訂元素沒有預設樣式
     return INLINE_TAGS.has(tag) ? 'inline' : 'block';
   };
   const pseudoStyle = (el, pseudo) => {
@@ -386,7 +419,7 @@ function makeEnv({
     // 第二個參數是偽元素（'::before'／'::after'／'::marker'）時只回 content（沒設＝none；::marker 沒設＝normal，和真瀏覽器一樣）。
     // SUMMARY 預設和真瀏覽器一樣是 list-item、disclosure-closed（三角形看得到）
     // 0.15.0：偽元素可給物件（content／width／height／fontSize／backgroundImage）；字級沒設就繼承元素的（字級 0 也跟著 0），em 寬高依偽元素字級換算
-    getComputedStyle: (el, pseudo) => (pseudo ? pseudoStyle(el, pseudo) : ((b) => ({
+    getComputedStyle: (el, pseudo) => (pseudo ? pseudoStyle(el, pseudo) : el.nodeType !== 1 ? (() => { throw new TypeError('getComputedStyle：不是元素'); })() : ((b) => ({
       // css.displayWhenNext＝[class, display]：下一個兄弟元素有這個 class 時才套用的 display（模擬 h2:has(+ .edit-link)）。
       // 腳本自己的 .imt-lite-src-hidden 和真瀏覽器一樣是 display:none；沒設 display 的照標籤預設（行內標籤是 inline、按鈕 inline-block）
       display: el.classList.contains('imt-lite-src-hidden') ? 'none' : ((el.css.displayWhenNext && el.nextSibling && el.nextSibling.nodeType === 1 && el.nextSibling.classList.contains(el.css.displayWhenNext[0])
@@ -4899,4 +4932,589 @@ test('位置類別：麵包屑連結、按鈕、欄位名稱、標題的短字�
     assert.deepEqual(shown(), want, `${displayMode}：對照表重現的譯文和第一次相同`);
     noLeak(env, 'ホーム', 'KIND_CLASS_SECRET', 'KIND_ARIA_SECRET', 'KIND_HREF_SECRET');
   }
+});
+
+// ---------------------------------------------------------------------------
+// 0.15.2：主文件以外的文字——下拉選單選項、輸入框提示字、open shadow DOM（plans/imt-lite-web-embedded.md 第 1–3 項）
+// ---------------------------------------------------------------------------
+
+// 連 shadow root（open、closed 都看）一起的快照：snap 不進 shadow root
+function deepSnap(node) {
+  if (node.nodeType === 3) return JSON.stringify(node.nodeValue);
+  const attrs = Object.keys(node.attrs).sort().map((k) => `${k}=${node.attrs[k]}`).join(',');
+  const style = Object.keys(node.style.props).sort().map((k) => `${k}:${node.style.props[k]}`).join(';');
+  const sh = node._shadow ? `#shadow[${node._shadow.childNodes.map(deepSnap).join('')}]` : '';
+  return `<${node.tagName} ${attrs} .${node.className} {${style}}>${sh}${node.childNodes.map(deepSnap).join('')}</${node.tagName}>`;
+}
+const deepPage = (env) => deepSnap(env.dom.head) + deepSnap(env.dom.body);
+const sentTextsOf = (env) => sentItems(env).map((it) => it.text);
+// 網頁翻譯的變動觀察器（有在看 body 的那一個）
+const webMo = (env) => env.mos.find((m) => m.targets.some((t) => t.target === env.dom.body)) || null;
+// 送出的每一筆只有 id／text／marks／kind；請求本體只有 items 與 targetLang；secrets 不出現在任何請求裡
+function onlyTextSent(env, ...secrets) {
+  for (const it of sentItems(env)) {
+    for (const k of Object.keys(it)) assert.ok(['id', 'text', 'marks', 'kind'].includes(k), `多送了欄位：${k}`);
+    if ('kind' in it) assert.ok(['nav', 'button', 'label', 'heading'].includes(it.kind), String(it.kind));
+  }
+  for (const r of [...env.syncs(), ...env.ticketReqs]) {
+    assert.deepEqual(Object.keys(r.body).sort(), ['items', 'targetLang']);
+    const raw = JSON.stringify(r.body);
+    for (const s of secrets) assert.ok(!raw.includes(s), `不該送出：${s}`);
+  }
+}
+// 翻完後多等幾輪：腳本自己的寫入（換字、改屬性、插樣式）不會再觸發翻譯或重掃
+async function quiet(env, label) {
+  const n = env.syncs().length;
+  const m = env.by('web-mutation').length;
+  for (let i = 0; i < 4; i++) await settle(env);
+  assert.equal(env.syncs().length, n, `${label}：自己的寫入不會再觸發翻譯`);
+  assert.equal(env.by('web-mutation').length, m, `${label}：沒有新的 web-mutation（不重掃）`);
+}
+
+function selectPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {},
+    h('p', { id: 'intro' }, 'Choose how to split the donation.'),
+    h('form', { id: 'f' },
+      h('label', { id: 'lab' }, 'Split the donation between ',
+        h('select', { id: 'sel', name: 'split_field_name' },
+          h('option', { id: 'o0', value: '', hidden: '', disabled: '' }, 'Please choose one option'),   // 選中時照樣顯示在收合的選單上
+          h('option', { id: 'o1' }, 'nonprofits to split donations'),
+          h('option', { id: 'o2', selected: '' }, '  Two nonprofits\n  chosen by you  '),
+          h('option', { id: 'o3', value: 'three_value' }, 'Three nonprofits'),
+          h('optgroup', { id: 'og', label: 'More choices here' }, h('option', { id: 'o4' }, 'Let the shop decide for me')),
+          h('option', { id: 'o5' }, '42'),
+          h('option', { id: 'o6' }, '已經是中文的選項'))))));
+}
+const OPT_IDS = ['o0', 'o1', 'o2', 'o3', 'o4', 'o5', 'o6'];
+const optValues = (env) => OPT_IDS.map((id) => byId(env, id).value);
+
+test('0.15.2 選項：僅譯文模式每個 <option> 一段、原地換字、短的帶 kind=label；<select> 自己不成段、<optgroup label> 不動；沒有 value 的選項換字前釘住 value、還原時拿掉——翻譯前／後／還原後 select.value 與各選項的送出值相同', async () => {
+  const env = makeEnv({ gmStore: paired(), page: selectPage });
+  const before = pageSnap(env);
+  const sel = byId(env, 'sel');
+  const v0 = sel.value;
+  const vals0 = optValues(env);
+  assert.equal(v0, 'Two nonprofits chosen by you', '前提：選中的是沒有 value 屬性的選項，送出值＝它的文字');
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const texts = sentTextsOf(env);
+  for (const t of ['Choose how to split the donation.', 'Split the donation between', 'nonprofits to split donations', 'Two nonprofits chosen by you',
+    'Three nonprofits', 'Let the shop decide for me', 'Please choose one option']) assert.ok(texts.includes(t), `要送：${t}（實際：${JSON.stringify(texts)}）`);
+  assert.equal(texts.length, 7, `每個選項各一筆、沒有把整個選單黏成一段：${JSON.stringify(texts)}`);
+  for (const t of ['nonprofits to split donations', 'Two nonprofits chosen by you', 'Three nonprofits', 'Let the shop decide for me']) {
+    assert.equal(itemOf(env, (it) => it.text === t).kind, 'label', `選項的短字帶 kind=label：${t}`);
+  }
+  onlyTextSent(env, 'More choices here', 'three_value', 'split_field_name', '已經是中文');
+  assert.deepEqual(env.by('web-scan')[0].opt, 7, '診斷只記數量');
+
+  // 原地換字（同一個文字節點）、不插元素；屬性只多了釘上去的 value
+  assert.equal(byId(env, 'o1').childNodes[0].nodeValue, '譯:nonprofits to split donations');
+  assert.equal(byId(env, 'o0').childNodes[0].nodeValue, '譯:Please choose one option', '標了 hidden 的預設選項照翻');
+  assert.equal(byId(env, 'o0').getAttribute('value'), '', '原本就有 value（空字串）的不動');
+  assert.equal(byId(env, 'o2').childNodes[0].nodeValue, '  譯:Two nonprofits chosen by you  ', '頭尾空白照原文');
+  assert.equal(byId(env, 'o3').childNodes[0].nodeValue, '譯:Three nonprofits');
+  assert.equal(byId(env, 'o4').childNodes[0].nodeValue, '譯:Let the shop decide for me', '<optgroup> 裡的選項照翻');
+  assert.equal(byId(env, 'o5').childNodes[0].nodeValue, '42');
+  assert.equal(byId(env, 'o6').childNodes[0].nodeValue, '已經是中文的選項');
+  assert.equal(byId(env, 'og').getAttribute('label'), 'More choices here', '<optgroup label> 不動');
+  assert.equal(byId(env, 'lab').childNodes[0].nodeValue, '譯:Split the donation between ', '選單旁的說明文字自成一段照翻');
+  assert.equal(allTr(env).length, 0);
+  assert.equal(sel.childNodes.length, 7, '選單的子節點沒有增減');
+  assert.equal(byId(env, 'o1').getAttribute('value'), 'nonprofits to split donations', '沒有 value 的選項：釘成原文');
+  assert.equal(byId(env, 'o2').getAttribute('value'), 'Two nonprofits chosen by you', '釘的是送出值（去頭尾、壓空白後的原文）');
+  assert.equal(byId(env, 'o3').getAttribute('value'), 'three_value', '原本就有 value 的不動');
+  assert.equal(byId(env, 'o5').getAttribute('value'), null, '沒換字的選項不釘');
+  assert.equal(byId(env, 'o6').getAttribute('value'), null);
+  assert.equal(sel.value, v0, '翻譯後 select.value 不變');
+  assert.deepEqual(optValues(env), vals0, '翻譯後每個選項的送出值不變');
+  await quiet(env, '選項');
+
+  // 網站自己把選項的字換掉：照新的字重翻，釘的值跟著換成新的原文
+  byId(env, 'o1').childNodes[0].nodeValue = 'charities to share the gift';
+  await settle(env);
+  const re = env.live();
+  assert.deepEqual(re.flatMap(itemsOf), ['charities to share the gift']);
+  assert.equal(byId(env, 'o1').value, 'charities to share the gift', '重翻回來之前：送出值已是網站的新字');
+  reply(re[0], 200, markEcho(re[0]));
+  await settle(env);
+  assert.equal(byId(env, 'o1').childNodes[0].nodeValue, '譯:charities to share the gift');
+  assert.equal(byId(env, 'o1').value, 'charities to share the gift');
+  byId(env, 'o1').childNodes[0].nodeValue = 'nonprofits to split donations';   // 網站改回去（對照表有，不送）
+  await settle(env);
+  assert.equal(byId(env, 'o1').childNodes[0].nodeValue, '譯:nonprofits to split donations');
+
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同（釘上去的 value 也拿掉）');
+  assert.equal(sel.value, v0, '還原後 select.value 不變');
+  assert.deepEqual(optValues(env), vals0);
+  noLeak(env, 'nonprofits', 'Three nonprofits', 'charities');
+});
+
+test('0.15.2 選項：選項自己沒有版面框 → 可視範圍看的是 <select>，它進入範圍時整個選單的選項才送；雙語模式不翻選項（選單原樣）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: selectPage });
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 0 } }));
+  assert.deepEqual(sentTextsOf(env), ['Split the donation between'], '還沒進入範圍：選項不送（選單旁的行內片段沒有可視範圍觀察，照舊直接送）');
+  const sel = byId(env, 'sel');
+  assert.ok(env.ios[0].els.has(sel), '觀察 <select>');
+  assert.ok(![...env.ios[0].els].some((el) => el.tagName === 'OPTION'), '不觀察 <option>');
+  env.ioFire((el) => el === sel);
+  await settle(env);
+  assert.deepEqual(sentTextsOf(env).slice(1).sort(), ['Let the shop decide for me', 'Please choose one option', 'Three nonprofits', 'Two nonprofits chosen by you', 'nonprofits to split donations']);
+  await answerAll(env, markEcho);
+  assert.equal(byId(env, 'o4').childNodes[0].nodeValue, '譯:Let the shop decide for me');
+  assert.equal(byId(env, 'intro').childNodes[0].nodeValue, 'Choose how to split the donation.', '還沒進入範圍的段落照舊不送');
+
+  const dual = makeEnv({ gmStore: paired(), page: selectPage });
+  const before = snap(byId(dual, 'sel'));
+  await trigger(dual);
+  await answerAll(dual);
+  assert.deepEqual(sentTextsOf(dual).sort(), ['Choose how to split the donation.', 'Split the donation between'], '雙語：選項不送');
+  assert.equal(snap(byId(dual, 'sel')), before, '雙語：選單裡什麼都沒動（不插譯文元素、不釘 value）');
+  assert.equal(dual.by('web-scan')[0].opt, 0);
+});
+
+function fieldPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {},
+    h('p', { id: 'intro' }, 'Sign up for our newsletter today.'),
+    h('form', { id: 'f' },
+      h('select', { id: 'sel' }, h('option', { id: 'o1' }, 'Monthly product updates'), h('option', { id: 'o2', value: 'w' }, 'Weekly digest email')),
+      h('input', { id: 'email', type: 'email', name: 'contact[email]', class: 'FIELD_CLASS_SECRET', placeholder: 'Enter your email address', value: 'me@example.com' }),
+      h('textarea', { id: 'msg', name: 'note_field', placeholder: 'Tell us what you would like to read about in future issues' }, 'DRAFT_TEXT'),
+      h('input', { id: 'pw', type: 'password', placeholder: 'Choose something memorable' }),
+      h('input', { id: 'hid', type: 'hidden', placeholder: 'Hidden field hint text' }),
+      h('input', { id: 'otp', type: 'text', name: 'otp_code', placeholder: 'Six digits from the app' }),
+      h('input', { id: 'card', type: 'text', autocomplete: 'cc-number', placeholder: 'Number on the front side' }),
+      h('input', { id: 'nt', type: 'text', translate: 'no', placeholder: 'Brand name stays as is' }),
+      h('input', { id: 'gone', type: 'text', css: { display: 'none' }, placeholder: 'Invisible field hint text' }),
+      h('input', { id: 'zh', type: 'text', placeholder: '請輸入電子郵件地址' }),
+      h('input', { id: 'chk', type: 'checkbox', placeholder: 'Checkbox hint never shown' }),
+      h('input', { id: 'bare', type: 'text' }),
+      h('p', { id: 'gop' }, h('button', { id: 'go', type: 'submit' }, 'Subscribe now')))));
+}
+const PH_EMAIL = 'Enter your email address';
+const PH_MSG = 'Tell us what you would like to read about in future issues';
+const ph = (env, id) => byId(env, id).getAttribute('placeholder');
+
+test('0.15.2 提示字：僅譯文模式 <input>／<textarea> 的 placeholder 各當一段送翻（一律 kind=label）、回來改屬性；value 與輸入中的文字不碰；密碼、隱藏、名稱敏感、信用卡、標了不翻譯、藏著、已是目標語言的不送；自己的寫入不造成重掃；還原後完全相同', async () => {
+  const env = makeEnv({ gmStore: paired(), page: fieldPage });
+  const before = pageSnap(env);
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const texts = sentTextsOf(env);
+  assert.deepEqual(texts.slice().sort(), [PH_EMAIL, 'Monthly product updates', 'Sign up for our newsletter today.', 'Subscribe now', PH_MSG, 'Weekly digest email'].sort());
+  assert.equal(itemOf(env, (it) => it.text === PH_EMAIL).kind, 'label');
+  assert.equal(itemOf(env, (it) => it.text === PH_MSG).kind, 'label', '超過 30 字的提示字也帶 kind=label');
+  assert.equal(itemOf(env, (it) => it.text === PH_MSG).marks, undefined);
+  onlyTextSent(env, 'me@example.com', 'DRAFT_TEXT', 'contact[email]', 'note_field', 'otp_code', 'cc-number', 'FIELD_CLASS_SECRET',
+    'memorable', 'Hidden field', 'Six digits', 'Number on the front', 'Brand name', 'Invisible field', '請輸入', 'Checkbox hint');
+  assert.equal(env.by('web-scan')[0].ph, 3, '診斷只記數量（收進來的提示字段落：兩個要翻的＋一個已是目標語言被略過的）');
+
+  assert.equal(ph(env, 'email'), `譯:${PH_EMAIL}`);
+  assert.equal(ph(env, 'msg'), `譯:${PH_MSG}`);
+  assert.equal(byId(env, 'email').getAttribute('value'), 'me@example.com', 'value 不碰');
+  assert.equal(byId(env, 'msg').textContent, 'DRAFT_TEXT', 'textarea 裡的文字不碰');
+  assert.deepEqual(['pw', 'hid', 'otp', 'card', 'nt', 'gone', 'zh', 'chk'].map((id) => ph(env, id)),
+    ['Choose something memorable', 'Hidden field hint text', 'Six digits from the app', 'Number on the front side', 'Brand name stays as is',
+      'Invisible field hint text', '請輸入電子郵件地址', 'Checkbox hint never shown'], '不該碰的欄位原樣');
+  assert.equal(ph(env, 'bare'), null);
+  assert.equal(allTr(env).length, 0);
+  await quiet(env, '提示字');
+
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+  const reqs = env.requests.length;
+  click(env);   // 再點：對照表立即重現
+  await settle(env);
+  assert.equal(env.requests.length, reqs, '再點不發請求');
+  assert.equal(ph(env, 'email'), `譯:${PH_EMAIL}`);
+  noLeak(env, 'Enter your email', 'Tell us what', 'me@example.com');
+});
+
+test('0.15.2 提示字：網站自己改 placeholder——寫成我們的譯文 → 不理；寫成新的字 → 當新原文重送；寫回原文 → 重新寫入譯文，同一欄位短時間內第 3 次就放棄、留網站的值並記一筆；還原時只放回目前值仍是我們寫的', async () => {
+  const env = makeEnv({ gmStore: paired(), page: fieldPage });
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const email = byId(env, 'email');
+  const msg = byId(env, 'msg');
+  const sent = env.syncs().length;
+  // 1) 同一個值再寫一次
+  email.setAttribute('placeholder', `譯:${PH_EMAIL}`);
+  await settle(env);
+  assert.equal(env.syncs().length, sent);
+  // 2) 新的字：重送、套用
+  email.setAttribute('placeholder', 'Your work email please');
+  await settle(env);
+  const re = env.live();
+  assert.deepEqual(re.flatMap((r) => r.body.items.map((it) => [it.text, it.kind])), [['Your work email please', 'label']]);
+  reply(re[0], 200, markEcho(re[0]));
+  await settle(env);
+  assert.equal(ph(env, 'email'), '譯:Your work email please');
+  // 3) 框架一再寫回原文：前兩次補回譯文，第三次放棄
+  const n = env.syncs().length;
+  msg.setAttribute('placeholder', PH_MSG);
+  await settle(env);
+  assert.equal(ph(env, 'msg'), `譯:${PH_MSG}`, '第一次寫回：重新寫入');
+  msg.setAttribute('placeholder', PH_MSG);
+  await settle(env);
+  assert.equal(ph(env, 'msg'), `譯:${PH_MSG}`, '第二次寫回：重新寫入');
+  msg.setAttribute('placeholder', PH_MSG);
+  await settle(env);
+  assert.equal(ph(env, 'msg'), PH_MSG, '第三次：放棄、留網站的原文');
+  assert.deepEqual(env.by('web-fight'), [{ nodes: 0 }], '記一筆（只有數量）');
+  msg.setAttribute('placeholder', 'Another hint from the site');
+  await settle(env);
+  assert.equal(ph(env, 'msg'), 'Another hint from the site', '放棄後不再碰這個欄位');
+  assert.equal(env.syncs().length, n, '拉鋸與放棄之後都沒有翻譯請求');
+  // 4) 打字機式輪播的提示字（一直換新的字）：同樣第 3 次放棄，不會每換一次送一次
+  const bare = byId(env, 'bare');
+  bare.setAttribute('placeholder', 'Search for running shoes');
+  await settle(env);
+  bare.setAttribute('placeholder', 'Search for rain jackets');
+  await settle(env);
+  bare.setAttribute('placeholder', 'Search for wool socks');
+  await settle(env);
+  bare.setAttribute('placeholder', 'Search for trail maps');
+  await settle(env);
+  bare.setAttribute('placeholder', 'Search for water bottles');
+  await settle(env);
+  const typed = env.syncs().slice(n).flatMap(itemsOf);
+  assert.ok(typed.length >= 1 && typed.length <= 3, `輪播的提示字最多送到放棄為止：${JSON.stringify(typed)}`);
+  assert.equal(ph(env, 'bare'), 'Search for water bottles', '放棄後留網站的值');
+  for (const r of env.live()) reply(r, 200, markEcho(r));
+  await settle(env);
+  assert.equal(ph(env, 'bare'), 'Search for water bottles', '晚到的譯文不寫');
+  // 還原：網站改寫過的保留網站的值
+  email.setAttribute('placeholder', 'SITE OWN HINT');
+  click(env);
+  await settle(env);
+  assert.equal(ph(env, 'email'), 'SITE OWN HINT');
+  assert.equal(ph(env, 'msg'), 'Another hint from the site');
+  assert.equal(byId(env, 'o1').childNodes[0].nodeValue, 'Monthly product updates');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.2 提示字：之後才出現的也補翻——新欄位插進已翻的段落裡、既有欄位之後才加上 placeholder、藏著的欄位變看得到', async () => {
+  const env = makeEnv({ gmStore: paired(), page: fieldPage });
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const step = async () => { await settle(env); env.ioFire(); await settle(env); await answerAll(env, markEcho); };
+  const q = env.h('input', { id: 'q', type: 'search', placeholder: 'Search the whole site' });
+  byId(env, 'intro').appendChild(q);
+  await step();
+  assert.equal(ph(env, 'q'), '譯:Search the whole site', '插進已翻段落裡的新欄位');
+  assert.equal(byId(env, 'intro').childNodes[0].nodeValue, '譯:Sign up for our newsletter today.', '段落本身不受影響');
+  byId(env, 'bare').setAttribute('placeholder', 'Type a city name');
+  await step();
+  assert.equal(ph(env, 'bare'), '譯:Type a city name', '之後才加上的 placeholder');
+  const gone = byId(env, 'gone');
+  gone.css.display = 'inline-block';
+  gone.setAttribute('class', 'shown');
+  await step();
+  assert.equal(ph(env, 'gone'), '譯:Invisible field hint text', '藏著的欄位變看得到');
+  assert.equal(sentTextsOf(env).filter((t) => t === 'Sign up for our newsletter today.').length, 1, '既有段落不重送');
+  await quiet(env, '補翻之後');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.2 選項與提示字只在僅譯文模式：雙語不送、不動；就地切到僅譯文 → 補翻；切回雙語 → 選項的字、釘的 value、placeholder 都放回原樣；還原零殘留', async () => {
+  const env = makeEnv({ gmStore: paired(), page: fieldPage });
+  const before = pageSnap(env);
+  const formBefore = snap(byId(env, 'f'));
+  await trigger(env);
+  await answerAll(env);
+  assert.deepEqual(sentTextsOf(env).sort(), ['Sign up for our newsletter today.', 'Subscribe now'], '雙語：選項與提示字都不送');
+  assert.equal(ph(env, 'email'), PH_EMAIL);
+  assert.equal(snap(byId(env, 'sel')), '<SELECT id=sel . {}><OPTION id=o1 . {}>"Monthly product updates"</OPTION><OPTION id=o2,value=w . {}>"Weekly digest email"</OPTION></SELECT>');
+  assert.deepEqual([env.by('web-scan')[0].opt, env.by('web-scan')[0].ph], [0, 0]);
+
+  await switchMode(env, 'translation');
+  env.ioFire();
+  await settle(env);
+  await answerAll(env, markEcho);
+  assert.equal(byId(env, 'o1').childNodes[0].nodeValue, '譯:Monthly product updates', '切到僅譯文：選項補翻');
+  assert.equal(byId(env, 'o1').getAttribute('value'), 'Monthly product updates');
+  assert.equal(ph(env, 'email'), `譯:${PH_EMAIL}`, '切到僅譯文：提示字補翻');
+  assert.equal(byId(env, 'intro').childNodes[0].nodeValue, '譯:Sign up for our newsletter today.');
+  assert.equal(allTr(env).length, 0);
+
+  await switchMode(env, 'dual');
+  assert.equal(byId(env, 'o1').childNodes[0].nodeValue, 'Monthly product updates', '切回雙語：選項放回原文');
+  assert.equal(byId(env, 'o1').getAttribute('value'), null, '釘的 value 拿掉');
+  assert.equal(ph(env, 'email'), PH_EMAIL, '提示字放回原文');
+  assert.equal(ph(env, 'msg'), PH_MSG);
+  assert.equal(byId(env, 'sel').childNodes.length, 2, '選單裡不插譯文元素');
+  assert.ok(nextTr(byId(env, 'intro')), '一般段落照雙語顯示');
+  byId(env, 'email').setAttribute('placeholder', 'Changed while in dual mode');
+  await settle(env);
+  assert.equal(ph(env, 'email'), 'Changed while in dual mode', '雙語模式下網站改 placeholder：不理');
+  byId(env, 'email').setAttribute('placeholder', PH_EMAIL);
+  await settle(env);
+
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+  assert.equal(snap(byId(env, 'f')), formBefore);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// open shadow DOM 的測試頁：refs 收 shadow root 裡的節點（getElementById 找不到）
+function shadowPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  const refs = {};
+  dom.refs = refs;
+  // 1) GAAHLERI 的 <shop-follow-button>：open shadow root 裡一顆帶圖示的按鈕
+  const follow = h('shop-follow-button', { id: 'follow' });
+  refs.fr = follow.attachShadow({ mode: 'open' });
+  refs.fstyle = refs.fr.appendChild(h('style', {}, '.btn{color:red} /* SITE_STYLE_TEXT */'));
+  refs.fbtn = refs.fr.appendChild(h('button', { class: 'btn' }, h('svg', {}, h('path', {})), h('span', {}, 'Follow on Shop')));
+  // 2) 區塊段落＋行內片段（文字直接放在 shadow root 底下）＋連結
+  const card = h('info-card', { id: 'card', css: { display: 'block' } });
+  refs.cr = card.attachShadow({ mode: 'open' });
+  refs.cp = refs.cr.appendChild(h('p', {}, 'Shipping is free over fifty dollars.'));
+  refs.ctext = refs.cr.appendChild(new dom.Text('Questions about an order? '));
+  refs.ca = refs.cr.appendChild(h('a', { href: '/help' }, 'Contact support'));
+  // 3) slot：字在宿主自己的子節點、經 slot 畫出來；沒放進 slot 的（slot="nope"）畫不出來
+  const badge = h('x-badge', { id: 'badge' }, 'Limited edition release', h('b', { slot: 'nope' }, 'UNSLOTTED_TEXT here'));
+  refs.br = badge.attachShadow({ mode: 'open' });
+  refs.br.appendChild(h('span', {}, h('slot', {})));
+  // 4) flex 容器裡的兩個宿主：各自成段（譯文要放進各自的 shadow root）
+  const row = h('div', { id: 'row', css: { display: 'flex' } });
+  refs.tags = [];
+  for (const [id, text] of [['t1', 'Sale ends on Sunday night'], ['t2', 'New colors arrive in March']]) {
+    const host = h('price-tag', { id });
+    const r = host.attachShadow({ mode: 'open' });
+    refs.tags.push({ host, root: r, span: r.appendChild(h('span', {}, text)) });
+    row.appendChild(host);
+  }
+  // 5) closed shadow root：讀不到，不處理
+  const chat = h('chat-widget', { id: 'chat' });
+  refs.closed = chat.attachShadow({ mode: 'closed' });
+  refs.closed.appendChild(h('p', {}, 'CLOSED_ROOT_TEXT stays as is'));
+  // 6) 掃描時還沒升級的自訂元素
+  const late = h('late-panel', { id: 'late', css: { display: 'block' } });
+  dom.body.appendChild(h('main', {},
+    h('h1', { id: 'title' }, 'Product page title here'),
+    follow, card, h('p', { id: 'bp' }, badge), row, chat, late));
+}
+const R = (env) => env.dom.refs;
+
+test('0.15.2 open shadow DOM（僅譯文）：shadow root 裡的按鈕、區塊段落、行內片段、連結、slot 進來的字都原地換字；closed 的不碰；每個走到的 root 掛同一組變動觀察、root 裡之後的新增與改字照樣處理；還原後連 shadow root 都和觸發前相同', async () => {
+  const env = makeEnv({ gmStore: paired(), page: shadowPage });
+  const before = deepPage(env);
+  const r = R(env);
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const texts = sentTextsOf(env);
+  assert.deepEqual(texts.slice().sort(), ['Product page title here', 'Follow on Shop', 'Shipping is free over fifty dollars.', 'Questions about an order?',
+    'Contact support', 'Limited edition release', 'Sale ends on Sunday night', 'New colors arrive in March'].sort());
+  onlyTextSent(env, 'CLOSED_ROOT_TEXT', 'UNSLOTTED_TEXT', 'SITE_STYLE_TEXT', '/help', 'shop-follow-button');
+  assert.equal(itemOf(env, (it) => it.text === 'Follow on Shop').kind, 'button', 'shadow root 裡的按鈕照樣帶位置類別');
+  assert.deepEqual(textsUnder(r.fbtn), ['譯:Follow on Shop'], 'shop-follow-button 的按鈕');
+  assert.equal(r.fbtn.childNodes[0].tagName, 'SVG', '圖示原位不動');
+  assert.deepEqual(textsUnder(r.cp), ['譯:Shipping is free over fifty dollars.'], '區塊段落');
+  assert.equal(r.ctext.nodeValue, '譯:Questions about an order? ', '行內片段（同一個文字節點）');
+  assert.deepEqual(textsUnder(r.ca), ['譯:Contact support'], '連結');
+  assert.equal(byId(env, 'badge').childNodes[0].nodeValue, '譯:Limited edition release', 'slot 進來的字');
+  assert.deepEqual(textsUnder(byId(env, 'badge').childNodes[1]), ['UNSLOTTED_TEXT here'], '沒放進 slot 的不碰');
+  assert.deepEqual(r.tags.map((t) => textsUnder(t.span)), [['譯:Sale ends on Sunday night'], ['譯:New colors arrive in March']]);
+  assert.deepEqual(textsUnder(r.closed), ['CLOSED_ROOT_TEXT stays as is'], 'closed shadow root 不碰');
+  assert.equal(r.fstyle.textContent, '.btn{color:red} /* SITE_STYLE_TEXT */');
+  for (const root of [r.fr, r.cr, r.br, r.tags[0].root, r.tags[1].root]) {
+    assert.equal(root.querySelectorAll('[data-imt-tr]').length, 0);
+    assert.equal(root.children.filter((c) => c.id === 'imt-lite-web-style').length, 0, '僅譯文不放樣式');
+  }
+
+  // 變動觀察：五個 open root 各掛一次、設定和 body 相同；closed 的沒有
+  const mo = webMo(env);
+  const bodyOpts = mo.targets.find((t) => t.target === env.dom.body).opts;
+  assert.ok(bodyOpts.attributeFilter.includes('placeholder') && bodyOpts.attributeFilter.includes('class'));
+  for (const root of [r.fr, r.cr, r.br, r.tags[0].root, r.tags[1].root]) {
+    const hits = mo.targets.filter((t) => t.target === root);
+    assert.equal(hits.length, 1, '每個 root 只掛一次');
+    assert.deepEqual(hits[0].opts, bodyOpts, '設定同主文件');
+  }
+  assert.ok(!mo.targets.some((t) => t.target === r.closed));
+  assert.equal(env.by('web-scan')[0].shadow, 5, '診斷只記數量');
+  await quiet(env, 'shadow root 裡換字');
+
+  // root 裡之後新增的段落、網站改掉換過字的節點
+  const added = env.h('p', {}, 'Newly added shadow paragraph');
+  r.cr.appendChild(added);
+  r.cp.childNodes[0].nodeValue = 'Shipping now takes two days.';
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  assert.deepEqual(env.live().flatMap(itemsOf).sort(), ['Newly added shadow paragraph', 'Shipping now takes two days.']);
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(added), ['譯:Newly added shadow paragraph']);
+  assert.deepEqual(textsUnder(r.cp), ['譯:Shipping now takes two days.']);
+  // 網站把原文寫回（框架重繪）：補回譯文、不送
+  const n = env.syncs().length;
+  r.ctext.nodeValue = 'Questions about an order? ';
+  await settle(env);
+  assert.equal(r.ctext.nodeValue, '譯:Questions about an order? ');
+  assert.equal(env.syncs().length, n);
+
+  added.remove();
+  r.cp.childNodes[0].nodeValue = 'Shipping is free over fifty dollars.';
+  await settle(env);
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(deepPage(env), before, '還原後連 shadow root 裡都和觸發前完全相同');
+  assert.equal(env.mos.every((m) => m.targets.length === 0), true, '觀察器（含 shadow root 的）都停了');
+  noLeak(env, 'Follow on Shop', 'Shipping is free', 'Limited edition');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.2 open shadow DOM（雙語，修訂 4）：第一次在某個 shadow root 插譯文元素時放一份 WEB_PAGE_CSS 的 <style>（每個 root 一份、掃描略過）；區塊段落的譯文接在後面、行內片段與連結的譯文在原位；還原時樣式與譯文都拿掉', async () => {
+  const env = makeEnv({ gmStore: paired(), page: shadowPage });
+  const before = deepPage(env);
+  const r = R(env);
+  await trigger(env);
+  await answerAll(env);
+  const styleOf = (root) => root.children.filter((c) => c.tagName === 'STYLE' && c.id === 'imt-lite-web-style');
+  const trIn = (root) => root.querySelectorAll('[data-imt-tr]');
+  // 區塊段落：譯文是 root 裡接在 <p> 後面的 DIV
+  const blockTr = nextTr(r.cp);
+  assert.ok(blockTr, '區塊段落的譯文接在後面（在 shadow root 裡）');
+  assert.deepEqual([blockTr.tagName, blockTr.className, blockTr.textContent, blockTr.parentNode === r.cr], ['DIV', 'imt-lite-tr', '譯:Shipping is free over fifty dollars.', true]);
+  // 行內片段：譯文是接在那個文字節點後面的 SPAN；連結的譯文在連結裡
+  const fragTr = r.ctext.nextSibling;
+  assert.deepEqual([fragTr.tagName, fragTr.getAttribute('data-imt-tr'), fragTr.textContent, fragTr.parentNode === r.cr], ['SPAN', '1', '譯:Questions about an order?', true]);
+  assert.equal(r.ctext.nodeValue, 'Questions about an order? ', '網站的文字節點不動');
+  assert.equal(trOf(r.ca).textContent, '譯:Contact support');
+  assert.equal(trOf(r.fbtn).textContent, '譯:Follow on Shop', '按鈕：譯文在按鈕裡');
+  // 宿主自己是一段（flex 子項）：譯文放進它的 shadow root，不是畫不出來的宿主子節點
+  for (const t of r.tags) {
+    assert.equal(t.host.childNodes.length, 0, '宿主自己的子節點沒有增加');
+    assert.equal(trIn(t.root).length, 1);
+    assert.equal(trIn(t.root)[0].parentNode, t.root);
+  }
+  // slot 進來的字：段落是外層的 <p>，譯文接在它後面（主文件裡，用主文件的樣式）
+  assert.equal(nextTr(byId(env, 'bp')).textContent, '譯:Limited edition release');
+  // 樣式：插過譯文的 root 各一份、內容同主文件；沒插譯文的 root 與 closed root 沒有
+  for (const root of [r.fr, r.cr, r.tags[0].root, r.tags[1].root]) {
+    assert.equal(styleOf(root).length, 1, '每個 root 一份樣式');
+    assert.equal(styleOf(root)[0].textContent, env.dom.document.getElementById('imt-lite-web-style').textContent, '內容同主文件的樣式');
+    assert.ok(styleOf(root)[0].textContent.includes('.imt-lite-tr{display:block'));
+  }
+  assert.equal(styleOf(r.br).length, 0, '沒有在裡面插譯文的 root 不放');
+  assert.equal(r.closed.children.length, 1);
+  assert.equal(r.cr.children.filter((c) => c.tagName === 'STYLE').length, 1);
+  await quiet(env, '雙語插入 shadow root');
+
+  // 之後這個 root 重掃（新增段落）：樣式的內容不會被送去翻、也不會放第二份
+  const added = env.h('p', {}, 'Newly added shadow paragraph');
+  r.cr.appendChild(added);
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  await answerAll(env);
+  assert.equal(nextTr(added).textContent, '譯:Newly added shadow paragraph');
+  assert.equal(styleOf(r.cr).length, 1);
+  onlyTextSent(env, 'imt-lite-tr', 'display:block', 'SITE_STYLE_TEXT', 'CLOSED_ROOT_TEXT', 'UNSLOTTED_TEXT');
+  assert.equal(sentTextsOf(env).filter((t) => t === 'Shipping is free over fifty dollars.').length, 1, '已翻的段落不重送');
+
+  // 就地切到僅譯文再切回雙語：都對、不重送
+  const n = env.syncs().length;
+  await switchMode(env, 'translation');
+  assert.deepEqual(textsUnder(r.cp), ['譯:Shipping is free over fifty dollars.']);
+  assert.equal(trIn(r.cr).length, 0, '僅譯文：root 裡的譯文元素拿掉');
+  await switchMode(env, 'dual');
+  assert.deepEqual(textsUnder(r.cp), ['Shipping is free over fifty dollars.']);
+  assert.equal(nextTr(r.cp).textContent, '譯:Shipping is free over fifty dollars.');
+  assert.equal(styleOf(r.cr).length, 1);
+  assert.equal(env.syncs().length, n, '切換不送請求');
+
+  added.remove();
+  await settle(env);
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(deepPage(env), before, '還原後連 shadow root 裡都和觸發前完全相同（樣式、譯文元素都拿掉）');
+  for (const root of [r.fr, r.cr, r.br, r.tags[0].root, r.tags[1].root]) assert.equal(styleOf(root).length, 0);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.2 open shadow DOM：掃描時還沒有 shadow root 的自訂元素之後才升級（attachShadow 沒有變動通知）→ 使用者移過去或頁面有別的變動時補掃；shadow root 裡的選項與提示字也照翻、還原', async () => {
+  const env = makeEnv({ gmStore: paired(), page: shadowPage });
+  const before = deepPage(env);
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const late = byId(env, 'late');
+  const lr = late.attachShadow({ mode: 'open' });
+  const lp = lr.appendChild(env.h('p', {}, 'Loaded after the first scan'));
+  const sel = lr.appendChild(env.h('select', {}, env.h('option', {}, 'Ship to my home address'), env.h('option', { value: 'store' }, 'Pick up in store')));
+  const input = lr.appendChild(env.h('input', { type: 'email', placeholder: 'Email for the receipt' }));
+  await settle(env);
+  assert.equal(env.live().length, 0, 'attachShadow 本身沒有任何通知');
+  env.dom.document.fire('mouseover', { isTrusted: true, target: env.dom.body });
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  assert.deepEqual(env.live().flatMap(itemsOf).sort(), ['Email for the receipt', 'Loaded after the first scan', 'Pick up in store', 'Ship to my home address']);
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(lp), ['譯:Loaded after the first scan']);
+  assert.deepEqual(textsUnder(sel), ['譯:Ship to my home address', '譯:Pick up in store']);
+  assert.equal(sel.value, 'Ship to my home address', 'shadow root 裡的選項：送出值不變');
+  assert.equal(input.getAttribute('placeholder'), '譯:Email for the receipt');
+  assert.ok(webMo(env).targets.some((t) => t.target === lr), '補掃到的 root 也掛變動觀察');
+  // root 裡的 placeholder 被網站改掉：照新的字重送（root 的觀察也看 placeholder）
+  input.setAttribute('placeholder', 'Where should we send it');
+  await settle(env);
+  await answerAll(env, markEcho);
+  assert.equal(input.getAttribute('placeholder'), '譯:Where should we send it');
+  click(env);
+  await settle(env);
+  assert.deepEqual(textsUnder(lp), ['Loaded after the first scan']);
+  assert.deepEqual(textsUnder(sel), ['Ship to my home address', 'Pick up in store']);
+  assert.equal(sel.childNodes[0].getAttribute('value'), null, '釘的 value 拿掉');
+  assert.equal(input.getAttribute('placeholder'), 'Where should we send it', '還原成網站最後自己的提示字');
+  lp.remove(); sel.remove(); input.remove();
+  late._shadow = null;
+  late.shadowRoot = null;
+  assert.equal(deepPage(env), before, '其餘部分和觸發前完全相同');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.2 halt（後續請求失敗停下）：已換的選項、提示字、shadow root 裡的字留著，觀察器（含 shadow root 的）全部解除、之後網站改字不再處理；再點一下還原乾淨', async () => {
+  const page = (h, dom) => {
+    shadowPage(h, dom);
+    const main = dom.body.children.find((c) => c.tagName === 'MAIN');
+    main.insertBefore(h('form', { id: 'f' },
+      h('select', { id: 'sel' }, h('option', { id: 'o1' }, 'Monthly product updates')),
+      h('input', { id: 'email', type: 'email', placeholder: 'Enter your email address' })), main.childNodes[0]);
+    for (let i = 0; i < 30; i++) main.appendChild(h('p', {}, `Short paragraph number ${i} here`));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const before = deepPage(env);
+  const r = R(env);
+  await trigger(env, TRANSLATION(), 'key');
+  const [a, b] = env.live();
+  for (const t of ['Monthly product updates', 'Enter your email address', 'Follow on Shop', 'Shipping is free over fifty dollars.']) {
+    assert.ok(itemsOf(a).includes(t), `前提：第一批含 ${t}：${JSON.stringify(itemsOf(a))}`);
+  }
+  reply(a, 200, markEcho(a));
+  await settle(env);
+  reply(b, 403, { error: { code: 'FORBIDDEN', message: 'x' } });
+  await settle(env);
+  assert.deepEqual(env.by('web-stop').map((d) => d.reason), ['auth'], '前提：已停下');
+  const kept = () => [byId(env, 'o1').childNodes[0].nodeValue, byId(env, 'o1').getAttribute('value'), ph(env, 'email'), textsUnder(r.fbtn).join(''), textsUnder(r.cp).join('')];
+  assert.deepEqual(kept(), ['譯:Monthly product updates', 'Monthly product updates', '譯:Enter your email address', '譯:Follow on Shop', '譯:Shipping is free over fifty dollars.'], '已完成的譯文留著');
+  assert.equal(env.mos.every((m) => m.targets.length === 0), true, '觀察器（含 shadow root 的）都解除了');
+  const n = env.requests.length;
+  byId(env, 'email').setAttribute('placeholder', 'Enter your email address');
+  r.cr.appendChild(env.h('p', { id: 'x' }, 'Added after the stop'));
+  await settle(env);
+  assert.equal(ph(env, 'email'), 'Enter your email address', '停下後不再和網站搶');
+  assert.equal(env.requests.length, n, '停下後不送');
+  byId(env, 'email').setAttribute('placeholder', '譯:Enter your email address');
+  r.cr.childNodes[r.cr.childNodes.length - 1].remove();
+  click(env);   // 停下的頁面再點一下＝還原
+  await settle(env);
+  assert.equal(deepPage(env), before, '還原後連 shadow root、選項、提示字都和觸發前完全相同');
+  assert.deepEqual(env.by('web-error'), []);
 });

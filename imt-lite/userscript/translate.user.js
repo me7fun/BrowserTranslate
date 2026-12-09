@@ -2953,6 +2953,31 @@ function webKindOf(info) {
   return nav ? 'nav' : undefined;
 }
 
+// ---- 輸入框的提示字（placeholder；plans/imt-lite-web-embedded.md 第 2 項）----
+// 畫不出提示字、或不該碰的 input 類型（password、hidden 之外的是沒有文字框的類型）
+const WEB_PH_SKIP_TYPES = new Set(['password', 'hidden', 'checkbox', 'radio', 'file', 'submit', 'button', 'reset', 'image', 'range', 'color',
+  'date', 'datetime-local', 'month', 'week', 'time']);
+
+// 這個欄位的提示字要不要翻。meta：{ tag, type（屬性）, typeProp（.type）, name, id, placeholder, ariaLabel, autocomplete }。
+// 只收 <input>／<textarea>、提示字不是空的；密碼、隱藏欄位不收；名稱像敏感欄位（looksSensitiveName：name／id／placeholder／aria-label）
+// 或 autocomplete 是密碼、信用卡、一次性驗證碼的也不收（連提示字都不送）
+function webPlaceholderWanted(meta) {
+  if (!isObj(meta)) return false;
+  const tag = String(meta.tag || '').toUpperCase();
+  if (tag !== 'INPUT' && tag !== 'TEXTAREA') return false;
+  if (typeof meta.placeholder !== 'string' || normalizeWebText(meta.placeholder) === '') return false;
+  if (tag === 'INPUT') {
+    for (const v of [meta.type, meta.typeProp]) {
+      if (WEB_PH_SKIP_TYPES.has(String(v == null ? '' : v).trim().toLowerCase())) return false;
+    }
+  }
+  for (const t0 of String(meta.autocomplete == null ? '' : meta.autocomplete).toLowerCase().split(/\s+/)) {
+    if (t0.indexOf('password') !== -1 || t0.indexOf('cc-') === 0 || t0 === 'one-time-code') return false;
+  }
+  for (const v of [meta.name, meta.id, meta.placeholder, meta.ariaLabel]) if (looksSensitiveName(v)) return false;
+  return true;
+}
+
 // 完全透明：transparent、斜線後 alpha 是 0／0%、rgba／hsla 第四個值是 0（沒有 alpha 的不算）
 function isTransparentColor(c) {
   const s = String(c || '').trim().toLowerCase();
@@ -4612,6 +4637,7 @@ const pure = {
   WEB_KIND_LEVELS,
   webKindShort,
   webKindOf,
+  webPlaceholderWanted,
   webTightEdge,
   webMayDrop,
   isTransparentColor,
@@ -9166,6 +9192,9 @@ const WEB_RETRY_MAX = 1;                   // 伺服器回報逾時（504／TIME
 const WEB_REVEAL_MAX = 1500;               // 記住「因藏著而略過」的元素最多幾個（每次重新檢查都要量樣式）
 // 會讓藏著的東西變看得到的屬性（展開選單、切換面板）
 const WEB_REVEAL_ATTRS = ['class', 'style', 'open', 'hidden', 'aria-hidden', 'aria-expanded'];
+// 變動觀察看的屬性：上面那些＋placeholder（網站自己改提示字；主文件與每個 open shadow root 都用這一組）
+const WEB_WATCH_ATTRS = [...WEB_REVEAL_ATTRS, 'placeholder'];
+const WEB_LATE_HOST_MAX = 300;             // 記住「還沒有 shadow root 的自訂元素」最多幾個（之後才升級的要補掃）
 // 和網站拉鋸（框架一再把原文寫回、或把換過字的節點換成原文的新節點）：同一節點／同一段在這段時間內第 3 次就放棄
 const WEB_FIGHT_MAX = 3;
 const WEB_FIGHT_WINDOW_MS = 10000;
@@ -9175,6 +9204,9 @@ const WEB_SKIP_MEDIA = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG'
 const WEB_NO_RENDER = new Set(['STYLE', 'SCRIPT', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT']);
 const WEB_SKIP_CODE =new Set(['PRE', 'KBD', 'SAMP', 'VAR']);
 const WEB_SKIP_FORM = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
+// 僅譯文模式不略過的表單元素：下拉選單走進去、每個選項一段（原地換字）；雙語模式照舊整個略過
+const WEB_FORM_TEXT = new Set(['SELECT', 'OPTION']);
+const WEB_FIELD_TAGS = new Set(['INPUT', 'TEXTAREA']);   // 有提示字（placeholder）的欄位
 const WEB_BLOCK_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'DD', 'DT', 'FIGCAPTION', 'CAPTION',
   'TD', 'TH', 'SUMMARY', 'DIV', 'SECTION', 'ARTICLE']);
 const WEB_LIST_TAGS = new Set(['UL', 'OL', 'DL', 'TABLE']);
@@ -9296,6 +9328,14 @@ function startWebpage(diag, loaderHost, live) {
   const fightEls = new WeakMap();    // 段落元素 → { n, t0 }：框架把換過字的節點換成原文新節點的次數
   const lost = new WeakMap();        // 換過字、已離開文件的節點 → 同 owned 的紀錄（被放回來時 srcOf 照樣讀原文）
   const changedParas = new Set();    // 換過字的節點被網站寫成新字的段落（mutationTick 處理）
+  // 主文件以外的文字（plans/imt-lite-web-embedded.md）
+  const pins = new Map();            // 換字前釘住送出值的 <option>（原本沒有 value 屬性）→ 我們寫的 value
+  const selWatch = new Map();        // <select> → 等它進入可視範圍的選項段落（選項自己沒有版面框，觀察不到）
+  const phOwned = new WeakMap();     // 換過提示字的欄位 → { orig, written }
+  let seenRoots = new WeakSet();     // 已掛變動觀察的 open shadow root（觀察器解除就換新的）
+  const rootStyles = new Map();      // 放了雙語樣式的 shadow root → 那個 <style>（還原時拿掉）
+  const lateHosts = new Set();       // 掃到時還沒有 shadow root 的自訂元素：之後升級了要補掃
+  let rootCount = 0;                 // 這次翻譯掛了觀察的 shadow root 數（診斷用）
   let revealDue = false;
   let pageHidden = false;            // 整頁（body／<html>）藏著：顯示出來時整頁重掃
   let ballCheck = false;
@@ -9432,21 +9472,165 @@ function startWebpage(diag, loaderHost, live) {
     return transport && transport.supported() === false ? Math.min(cap, WEB_SYNC_MAX_INFLIGHT) : cap;
   }
 
+  // ---- open shadow DOM（plans/imt-lite-web-embedded.md 第 3 項）：掃描、擷取文字、往上找祖先都照「畫面上的樹」走 ----
+  // 元素的 open shadow root（closed 的讀不到 → null，照舊只走它自己的子節點）
+  function openRoot(el) {
+    let sr = null;
+    try { sr = el && el.nodeType === 1 ? el.shadowRoot : null; } catch (_) { sr = null; }
+    return sr && sr.nodeType === 11 && sr.host === el ? sr : null;
+  }
+
+  // 往上一層（closest／parentNode 跨不出 shadow root，往上找祖先一律用這個）：
+  // 放進 <slot> 的節點 → 那個 slot；shadow root 的子節點 → 宿主；其餘 → parentNode
+  function upOf(n) {
+    if (!n) return null;
+    let slot = null;
+    try { slot = n.assignedSlot || null; } catch (_) { slot = null; }
+    if (slot) return slot;
+    const p = n.parentNode;
+    return p && p.nodeType === 11 && p.host ? p.host : (p || null);
+  }
+
+  // 走訪用的子節點：有 open shadow root 的元素 → shadow root 的子節點（它自己的子節點只有放進 <slot> 的才畫得出來，從 slot 走到）；
+  // <slot> → 放進來的節點（沒有就是它自己的預設內容）；其餘 → childNodes。走到的 shadow root 順手掛上變動觀察
+  function kidsOf(el) {
+    const sr = openRoot(el);
+    if (sr) {
+      watchRoot(sr);
+      return sr.childNodes || [];
+    }
+    const tag = tagOf(el);
+    if (tag === 'SLOT') {
+      let got = null;
+      try { got = typeof el.assignedNodes === 'function' ? el.assignedNodes() : null; } catch (_) { got = null; }
+      if (got && got.length) return got;
+    } else if (mo && tag.indexOf('-') !== -1 && lateHosts.size < WEB_LATE_HOST_MAX) {
+      lateHosts.add(el);   // 自訂元素還沒有 shadow root（還沒升級、或是 closed）：之後再看一次
+    }
+    return el.childNodes || [];
+  }
+
+  // 每個走到的 open shadow root 掛變動觀察（設定同主文件；同一個觀察器，halt／還原時一起解除）
+  function watchRoot(sr) {
+    if (!mo || seenRoots.has(sr)) return;
+    seenRoots.add(sr);
+    try {
+      mo.observe(sr, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: WEB_WATCH_ATTRS });
+      rootCount++;
+    } catch (_) { /* 忽略 */ }
+  }
+
+  // 節點所在的 shadow root（在主文件裡 → null）
+  function rootOf(n) {
+    let top = n;
+    while (top && top.parentNode) top = top.parentNode;
+    return top && top.nodeType === 11 && top.host ? top : null;
+  }
+
+  // 雙語模式的譯文元素樣式進不了 shadow root：第一次在某個 root 插譯文時放一份（id 同主文件的，掃描略過；還原時拿掉）
+  function styleRoot(el) {
+    const sr = rootOf(el);
+    if (!sr) return;
+    const had = rootStyles.get(sr);
+    if (had && had.parentNode === sr) return;   // 被網站重繪掉了就再放一份
+    const st = doc.createElement('style');
+    st.id = WEB_STYLE_ID;
+    st.textContent = WEB_PAGE_CSS;
+    sr.appendChild(st);
+    rootStyles.set(sr, st);
+  }
+
+  // ---- 下拉選單選項、輸入框提示字（plans/imt-lite-web-embedded.md 第 1、2 項；只在僅譯文模式）----
+  // 包住 el 的 <option>（el 自己或往上幾層；碰到 <select> 就停）
+  function optionUp(el) {
+    let n = el;
+    for (let i = 0; n && n.nodeType === 1 && i < 4; i++, n = upOf(n)) {
+      const tag = tagOf(n);
+      if (tag === 'OPTION') return n;
+      if (tag === 'SELECT') return null;
+    }
+    return null;
+  }
+
+  // 選項所屬的 <select>（<optgroup> 裡的往上一層）
+  function selectUp(opt) {
+    let n = upOf(opt);
+    for (let i = 0; n && n.nodeType === 1 && i < 3; i++, n = upOf(n)) if (tagOf(n) === 'SELECT') return n;
+    return null;
+  }
+
+  // 沒有 value 屬性的 <option> 送出值就是它的文字：換字前先把原本的值釘成 value 屬性（修訂 1），表單送出值不變
+  function pinOption(opt, P) {
+    const pin = pins.get(opt);
+    if (pin) { pin.users.add(P); return; }
+    if (attrOfEl(opt, 'value') !== null) return;
+    let v = null;
+    try { v = opt.value; } catch (_) { v = null; }
+    if (typeof v !== 'string') return;
+    try { opt.setAttribute('value', v); } catch (_) { return; }
+    pins.set(opt, { v, users: new Set([P]) });
+  }
+
+  // 這一段不再佔用選項的字：沒有別的段落還在用就拿掉釘上去的 value（還是我們寫的那個值才拿）。P 沒給＝不管誰在用都拿掉
+  function unpinOption(opt, P) {
+    const pin = pins.get(opt);
+    if (!pin) return;
+    if (P) { pin.users.delete(P); if (pin.users.size) return; }
+    pins.delete(opt);
+    if (attrOfEl(opt, 'value') === pin.v) { try { opt.removeAttribute('value'); } catch (_) { /* 忽略 */ } }
+  }
+
+  // 欄位的提示字要不要翻（webPlaceholderWanted）：只在這裡讀欄位的名稱類屬性做判斷，送出的只有提示字
+  function phWanted(el) {
+    let typeProp = '';
+    try { typeProp = typeof el.type === 'string' ? el.type : ''; } catch (_) { typeProp = ''; }
+    return webPlaceholderWanted({
+      tag: tagOf(el), type: attrOfEl(el, 'type'), typeProp, name: attrOfEl(el, 'name'), id: attrOfEl(el, 'id'),
+      placeholder: attrOfEl(el, 'placeholder'), ariaLabel: attrOfEl(el, 'aria-label'), autocomplete: attrOfEl(el, 'autocomplete'),
+    });
+  }
+
+  // 欄位略過的原因（欄位本身在 skipOf 一律是 'form'，提示字另外看）：不翻譯標記、藏著
+  function phSkip(el) {
+    if (String(attrOfEl(el, 'translate') || '').toLowerCase() === 'no') return 'no-translate';
+    if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('notranslate')) return 'no-translate';
+    const why = hiddenReason(el);
+    if (why && hiddenSeen.size < WEB_REVEAL_MAX) hiddenSeen.add(el);
+    return why;
+  }
+
+  // 提示字該當成原文的值：換過、目前值還是我們寫的 → 記憶體裡的原文；否則照目前的值
+  function phSrc(el) {
+    const v = attrOfEl(el, 'placeholder');
+    const r = phOwned.get(el);
+    return r && v === r.written ? r.orig : String(v === null ? '' : v);
+  }
+
+  // 放回提示字的原文（目前值仍是我們寫的才放回；網站改寫過的保留網站的值）
+  function restorePh(el) {
+    const r = phOwned.get(el);
+    if (!r) return;
+    phOwned.delete(el);
+    if (attrOfEl(el, 'placeholder') === r.written) { try { el.setAttribute('placeholder', r.orig); } catch (_) { /* 忽略 */ } }
+  }
+
   // ---- 段落偵測（設計第 4 節）----
   // 強制略過的子樹：回原因；'own'＝自己插入的節點（不算被跳過的內容）
   function skipOf(el) {
     const tag = tagOf(el);
     if (WEB_SKIP_MEDIA.has(tag)) return 'media';
     if (WEB_SKIP_CODE.has(tag)) return 'code';
-    if (WEB_SKIP_FORM.has(tag)) return 'form';
+    if (WEB_SKIP_FORM.has(tag) && !(WEB_FORM_TEXT.has(tag) && inPlace())) return 'form';
     const id = el.id;
     if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === LIVE_HOST_ID || id === 'dv-web-player') return 'own';
     const ce = attrOfEl(el, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return 'editable';
     const role = String(attrOfEl(el, 'role') || '').toLowerCase();
-    if (role === 'textbox' || role === 'combobox') return 'editable';
+    if ((role === 'textbox' || role === 'combobox') && tag !== 'SELECT') return 'editable';   // <select role="combobox"> 是原生選單，不是輸入區
     if (String(attrOfEl(el, 'translate') || '').toLowerCase() === 'no') return 'no-translate';
     if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('notranslate')) return 'no-translate';
+    // 選項看不看得到跟著它的 <select>：標了 hidden 的選項（「請選擇」那種預設項）選中時照樣顯示在收合的選單上
+    if (tag === 'OPTION') return '';
     return hiddenReason(el);
   }
 
@@ -9539,7 +9723,7 @@ function startWebpage(diag, loaderHost, live) {
 
   // 祖先（不含自己、到 body 為止）有沒有連結或按鈕：在控制項裡面的子元素不依 display 拆段（重掃與初次掃描要一致）
   function inCtlUp(el) {
-    for (let n = el && el.parentNode; n && n.nodeType === 1 && n !== doc.body; n = n.parentNode) if (isLinkEl(n)) return true;
+    for (let n = upOf(el); n && n.nodeType === 1 && n !== doc.body; n = upOf(n)) if (isLinkEl(n)) return true;
     return false;
   }
 
@@ -9550,13 +9734,16 @@ function startWebpage(diag, loaderHost, live) {
   // - 混合容器（區塊和行內混在同一層）不收整段：區塊各自成段；行內的連續節點裡，每個連結／按鈕各自成段（譯文放在它裡面），
   //   其餘純文字片段合成一段（只有一個元素就用那個元素；有裸文字的片段以第一個節點為鍵、譯文接在片段後面）。
   // ctx：{ scope, inSec, self }；self＝根本身也可以是一段（重新分段時）。scope／inSec 交給 extractPara 套同一個判斷
+  // 內嵌內容（plans/imt-lite-web-embedded.md）：子節點一律經 kidsOf 走（open shadow root、<slot>）；僅譯文模式下
+  // <option> 一律自成一段（<select> 自己不成段）、有提示字的欄位回一筆 { el, ph: true }
   function collectParas(rootEl, ctx) {
     const out = [];
     let order = 0;
+    const fields = inPlace();
     const frame = (el, tag, inSec, parent) => {
       const cs = computed(el);
       const disp = cs ? String(cs.display || '') : '';
-      const hard = WEB_BLOCK_TAGS.has(tag);
+      const hard = WEB_BLOCK_TAGS.has(tag) || tag === 'OPTION';
       const ctl = isLinkEl(el);
       const inCtl = parent ? (parent.inCtl || parent.ctl) : inCtlUp(el);
       const soft = !!parent && !hard && !inCtl && disp !== 'contents' && (parent.items || isBlockDisplay(disp));
@@ -9611,7 +9798,8 @@ function startWebpage(diag, loaderHost, live) {
     const stack = [frame(rootEl, rootTag, ctx.inSec || WEB_SECTIONING.has(rootTag), null)];
     while (stack.length) {
       const f = stack[stack.length - 1];
-      const kids = f.el.childNodes || [];
+      if (!f.kids) f.kids = kidsOf(f.el);
+      const kids = f.kids;
       if (f.i < kids.length) {
         const n = kids[f.i++];
         if (n.nodeType === 3) {
@@ -9626,6 +9814,8 @@ function startWebpage(diag, loaderHost, live) {
         }
         if (n.nodeType !== 1) continue;
         const tag = tagOf(n);
+        // 欄位本身照舊略過；只有提示字另外成一筆（敏感欄位、藏著的、標了不翻譯的不收）
+        if (fields && WEB_FIELD_TAGS.has(tag) && phWanted(n) && !phSkip(n)) out.push({ el: n, ph: true, prefix: false, order: order++, scope: ctx.scope, inSec: f.inSec });
         if (tag === 'RT' || tag === 'RP' || skipNote(n) || landmark(n, tag, f.inSec, ctx.scope)) continue;
         stack.push(frame(n, tag, f.inSec || WEB_SECTIONING.has(tag), f));
         continue;
@@ -9688,7 +9878,7 @@ function startWebpage(diag, loaderHost, live) {
     const itemsOf = (node) => { const cs = computed(node); return !!cs && /flex|grid/.test(String(cs.display || '')); };
     // nodes：片段段落只讀這幾個（仍在 el 底下的）節點
     const pushKids = (node, inCode, inSec, top) => {
-      const kids = top && nodes ? nodes.filter((k) => k.parentNode === el) : (node.childNodes || []);
+      const kids = top && nodes ? nodes.filter((k) => upOf(k) === el) : kidsOf(node);
       const list = [];
       for (let i = 0; i < kids.length; i++) {
         const k = kids[i];
@@ -9713,10 +9903,11 @@ function startWebpage(diag, loaderHost, live) {
           tmpl.push(tnodes.length);
           tnodes.push({ node: n, text: normalizeWebText(s), code: !!inCode });
           if (/\s$/.test(s)) tmpl.push(' ');
-          if (n.parentNode) {
-            const c = (perEl.get(n.parentNode) || 0) + len;
-            perEl.set(n.parentNode, c);
-            if (c > srcChars) { srcChars = c; src = n.parentNode; }
+          const up = upOf(n);
+          if (up) {
+            const c = (perEl.get(up) || 0) + len;
+            perEl.set(up, c);
+            if (c > srcChars) { srcChars = c; src = up; }
           }
         } else if (s) tmpl.push(' ');
         continue;
@@ -9743,14 +9934,15 @@ function startWebpage(diag, loaderHost, live) {
     return r && v === r.written ? r.orig : v;
   }
 
-  // 段落目前的文字與結構（片段段落只讀它的節點）
+  // 段落目前的文字與結構（片段段落只讀它的節點；提示字段落讀 placeholder 屬性，沒有文字節點）
   function xOf(P) {
+    if (P.ph) return { text: normalizeWebText(phSrc(P.el)), codeOnly: false, src: P.el, tnodes: [], tmpl: [] };
     return extractPara(P.el, P.prefix, P.ctx, P.frag ? P.nodes : null);
   }
 
-  // node 是 anc 自己或在 anc 裡面（往上找到 stop 為止）
+  // node 是 anc 自己或在 anc 裡面（往上找到 stop 為止；跨 shadow root）
   function isWithin(node, anc, stop) {
-    for (let n = node; n; n = n.parentNode) {
+    for (let n = node; n; n = upOf(n)) {
       if (n === anc) return true;
       if (n === stop) return false;
     }
@@ -9763,7 +9955,7 @@ function startWebpage(diag, loaderHost, live) {
     while (n && n.nodeType === 1) {
       const l = attrOfEl(n, 'lang');
       if (l) return l;
-      n = n.parentNode;
+      n = upOf(n);
     }
     return '';
   }
@@ -9788,23 +9980,29 @@ function startWebpage(diag, loaderHost, live) {
     if (!why && x.text.length > WEB_ITEM_MAX_CHARS) why = 'too-long';
     if (!why && inPlace() && x.tnodes.length > WEB_MARK_MAX) why = 'too-many-nodes';
     if (!why && (foughtEls.has(P.el) || x.tnodes.some((t) => foughtNodes.has(t.node)))) why = 'fight';
+    // 選項與提示字只在僅譯文模式翻；提示字：欄位之後變成不該碰的（改成密碼欄、名稱變敏感、標了不翻譯）就不翻
+    if (!why && (P.ph || P.opt) && !inPlace()) why = 'form';
+    if (!why && P.ph && (!phWanted(P.el) || phSkip(P.el) === 'no-translate')) why = 'form';
     P.skip = why || null;
   }
 
   // ctx＝{ scope, inSec }：挑到這段時的範圍資訊，之後每次重新取文字都用它（和挑段落同一套排除）。
   // c.frag：混合容器裡的純文字片段（P.el＝容器、鍵＝片段第一個節點、P.nodes＝片段的節點）。
   // tn／tmpl：段落的文字節點與排法（classify 時更新）；wrote：原地換字佔用的節點；ver：來源版本（作廢在途結果用）；
-  // split：標記不合格過、改逐節點送；res：最後一次套用的譯文 { text, segs }（就地切換顯示方式用）
+  // split：標記不合格過、改逐節點送；res：最後一次套用的譯文 { text, segs }（就地切換顯示方式用）；
+  // ph：這一段是欄位的提示字（el＝欄位，沒有文字節點）；opt：這一段在哪個 <option> 裡（沒有就是 null）
   function register(el, prefix, ctx, c) {
     const frag = !!(c && c.frag);
+    const ph = !!(c && c.ph);
     const P = {
       id: `p${++seq}`, el, key: frag ? c.key : el, frag, nodes: frag ? c.nodes.slice() : null, prefix, ctx, text: '', tn: [], tmpl: [],
       skip: null, state: 'idle', urgent: false, trEl: null, wrote: [], ver: 0, split: false, res: null, batch: null,
+      ph, opt: ph ? null : optionUp(el),
     };
     paras.set(P.key, P);
     byId.set(P.id, P);
-    // 不是區塊標籤的段落（按鈕、連結、行內片段、display 才是區塊的）：外層之後被收成一整段時要丟掉
-    if (frag || !WEB_BLOCK_TAGS.has(tagOf(el))) ctlParas.add(P);
+    // 不是區塊標籤的段落（按鈕、連結、行內片段、display 才是區塊的）：外層之後被收成一整段時要丟掉（選項、提示字不算）
+    if (!ph && !P.opt && (frag || !WEB_BLOCK_TAGS.has(tagOf(el)))) ctlParas.add(P);
     classify(P);
     if (P.skip) P.state = 'skip';
     return P;
@@ -9812,12 +10010,37 @@ function startWebpage(diag, loaderHost, live) {
 
   // 段落還在頁面上（片段：鍵節點還在原本的容器裡）
   function paraAlive(P) {
-    return P.frag ? !!P.key && P.key.isConnected && P.key.parentNode === P.el : P.el.isConnected;
+    return P.frag ? !!P.key && P.key.isConnected && upOf(P.key) === P.el : P.el.isConnected;
+  }
+
+  // 交給可視範圍觀察。選項沒有自己的版面框（收合的下拉選單裡觀察不到）：改看它的 <select>，進入範圍時整個選單的選項一起排隊。
+  // 回 false＝沒辦法觀察（呼叫端直接排隊）
+  function ioWatch(P) {
+    if (!io || P.frag) return false;
+    if (!P.opt) { io.observe(P.el); return true; }
+    const sel = selectUp(P.opt);
+    if (!sel) return false;
+    let set = selWatch.get(sel);
+    if (!set) { set = new Set(); selWatch.set(sel, set); io.observe(sel); }
+    set.add(P);
+    return true;
+  }
+
+  function ioUnwatch(P) {
+    if (!io || P.frag) return;
+    try {
+      if (!P.opt) { io.unobserve(P.el); return; }
+      for (const [sel, set] of selWatch) {
+        if (!set.delete(P) || set.size) continue;
+        selWatch.delete(sel);
+        io.unobserve(sel);
+      }
+    } catch (_) { /* 忽略 */ }
   }
 
   function dropPara(P) {
     removeTr(P);
-    if (io && !P.frag) { try { io.unobserve(P.el); } catch (_) { /* 忽略 */ } }
+    ioUnwatch(P);
     if (paras.get(P.key) === P) paras.delete(P.key);
     byId.delete(P.id);
     ctlParas.delete(P);
@@ -9827,13 +10050,13 @@ function startWebpage(diag, loaderHost, live) {
   // 外層區塊被收成一整段：底下先前單獨成段的按鈕、連結、行內片段丟掉（只翻一次；換過的字先放回原文）
   // 走外層段落自己的子樹找（段落不大），不逐一檢查所有行內段落
   function dropInnerButtons(outer) {
-    if (outer.frag || !ctlParas.size) return;
-    const stack = [...(outer.el.childNodes || [])];
+    if (outer.frag || outer.ph || !ctlParas.size) return;
+    const stack = [...kidsOf(outer.el)];
     while (stack.length) {
       const n = stack.pop();
       const B = paras.get(n);
       if (B && B !== outer && ctlParas.has(B)) dropPara(B);
-      if (n.nodeType === 1) { const kids = n.childNodes || []; for (let i = 0; i < kids.length; i++) stack.push(kids[i]); }
+      if (n.nodeType === 1) { const kids = kidsOf(n); for (let i = 0; i < kids.length; i++) stack.push(kids[i]); }
     }
   }
 
@@ -9841,11 +10064,12 @@ function startWebpage(diag, loaderHost, live) {
   // 這一段的位置類別（webKindOf）：整段夠短才看。從包住這段所有文字節點的最內層元素（<li><a>首頁</a></li> → a）往上到 body 之前，
   // 每層只讀標籤、role、class、aria-label、是不是 a[href]；這些只在這裡判斷，送出的只有類別字樣
   function kindOf(P) {
+    if (P.ph) return 'label';   // 提示字一律是欄位說明
     if (!webKindShort(P.text)) return undefined;
-    let top = P.tn.length ? P.tn[0].node.parentNode : P.el;
-    for (let i = 1; i < P.tn.length && top; i++) while (top && !isWithin(P.tn[i].node, top, P.el)) top = top.parentNode;
+    let top = P.tn.length ? upOf(P.tn[0].node) : P.el;
+    for (let i = 1; i < P.tn.length && top; i++) while (top && !isWithin(P.tn[i].node, top, P.el)) top = upOf(top);
     const chain = [];
-    for (let n = top || P.el; n && n.nodeType === 1 && n !== doc.body && chain.length < WEB_KIND_LEVELS; n = n.parentNode) {
+    for (let n = top || P.el; n && n.nodeType === 1 && n !== doc.body && chain.length < WEB_KIND_LEVELS; n = upOf(n)) {
       const tag = tagOf(n);
       chain.push({ tag, role: attrOfEl(n, 'role'), cls: attrOfEl(n, 'class'), label: attrOfEl(n, 'aria-label'), link: tag === 'A' && attrOfEl(n, 'href') !== null });
     }
@@ -9899,7 +10123,7 @@ function startWebpage(diag, loaderHost, live) {
     if (f.kind === 'marked') {
       // 可以留空的只有段落元素自己底下、而且是短虛詞片段的文字節點（連結之間的 a、of the；webMayDrop）；
       // 行內元素（連結、粗體）裡的字、整句的字一定要有
-      const segs = webMarkDecode(out, src, f.esc, P.tn.map((t) => t.node.parentNode !== P.el || !webMayDrop(t.text)));
+      const segs = webMarkDecode(out, src, f.esc, P.tn.map((t) => upOf(t.node) !== P.el || !webMayDrop(t.text)));
       return segs ? { segs } : null;
     }
     const segs = src.slice();
@@ -9920,15 +10144,34 @@ function startWebpage(diag, loaderHost, live) {
   // ---- 譯文套用與還原（設計第 6 節；僅譯文模式改成原地換字）----
   function insideMode(P) {
     // 連結自己是一段（混合容器裡的連結、flex 導覽列的項目）：譯文放在連結裡（保留點擊範圍）
+    if (tagOf(P.el) === 'SLOT') return false;   // 放進 <slot> 裡的東西畫不出來（有內容放進來時）：譯文接在 slot 後面
     if (P.prefix || WEB_INSIDE_TAGS.has(tagOf(P.el)) || isLinkEl(P.el) || !P.el.parentNode) return true;
-    const ps = computed(P.el.parentNode);
+    const ps = computed(upOf(P.el));
     return !!(ps && /flex|grid/.test(String(ps.display || '')));
+  }
+
+  // 提示字的譯文：改 placeholder 屬性、記下 { orig, written }；譯文和原文相同就放回原文。回 true＝有寫進頁面
+  function applyPlaceholder(P, text) {
+    if (!inPlace()) { removeTr(P); return false; }   // 雙語模式不做（切換顯示方式時這種段落會被丟掉）
+    if (xOf(P).text !== P.text) { retranslate(P); return false; }
+    P.res = { text, segs: null };
+    P.state = 'done';
+    const el = P.el;
+    const r = phOwned.get(el);
+    const cur = attrOfEl(el, 'placeholder');
+    const orig = r && cur === r.written ? r.orig : String(cur === null ? '' : cur);
+    const val = String(text).trim();
+    if (val === '' || isSameWebTranslation(P.text, val)) { restorePh(el); return false; }
+    phOwned.set(el, { orig, written: val });
+    if (attrOfEl(el, 'placeholder') !== val) el.setAttribute('placeholder', val);
+    return true;
   }
 
   // 套用譯文。tr：字串（整段譯文）或 { segs }（各文字節點的譯文）。
   // 僅譯文模式 → 原地換字（不插元素、不藏元素）；雙語 → 插入譯文元素（各節點的譯文依原本的空白接成一整段）。
   // 回 true＝有寫進頁面；譯文和原文相同時只標成完成回 false
   function applyTranslation(P, tr) {
+    if (P.ph) return applyPlaceholder(P, isObj(tr) ? '' : String(tr));
     const segs = isObj(tr) && Array.isArray(tr.segs) ? tr.segs : null;
     const text = segs ? webMarkJoin(P.tmpl, segs) : String(tr);
     if (inPlace()) {
@@ -9973,13 +10216,15 @@ function startWebpage(diag, loaderHost, live) {
     el.setAttribute('lang', langTagFor(v.targetLang));
     if (v.targetLang === 'ja') el.style.setProperty('font-family', fontFamilyFor('ja'));
     el.textContent = text;   // 純文字：不解析任何 HTML
+    // 段落元素有 open shadow root：畫出來的是 shadow root 的內容，附掛在裡面的譯文也要放進 shadow root
+    const inner = openRoot(P.el) || P.el;
     if (P.frag) {
       // 行內片段：譯文接在片段最後一個節點後面（在容器裡、沿用容器的字色；不搬動網站的文字節點）
-      const live = P.nodes.filter((k) => k.parentNode === P.el);
+      const live = P.nodes.filter((k) => upOf(k) === P.el);
       const last = live[live.length - 1];
       const color = src !== P.el ? trColorFor(src, scs, P.el) : '';
       if (color) el.style.setProperty('color', color);
-      P.el.insertBefore(el, last ? last.nextSibling : null);
+      (last && last.parentNode ? last.parentNode : inner).insertBefore(el, last ? last.nextSibling : null);
     } else if (!inside) {
       // 外掛式譯文是原文的兄弟、繼承父層樣式：沿用帶字元素的字級、粗細、行高；不帶字型（保留目標語言的字形回退）
       const cs = computed(P.el);
@@ -9989,7 +10234,7 @@ function startWebpage(diag, loaderHost, live) {
         const val = from && from[k] ? String(from[k]) : '';
         if (val) el.style.setProperty(prop, val);
       }
-      const color = trColorFor(src, scs, P.el.parentNode);
+      const color = trColorFor(src, scs, upOf(P.el));
       if (color) el.style.setProperty('color', color);
       P.el.insertAdjacentElement('afterend', el);
     } else {
@@ -9997,15 +10242,16 @@ function startWebpage(diag, loaderHost, live) {
       const color = src !== P.el ? trColorFor(src, scs, P.el) : '';
       if (color) el.style.setProperty('color', color);
       if (P.prefix) {
-        const kids = P.el.childNodes || [];
+        const kids = kidsOf(P.el);
         let before = null;
         for (let i = 0; i < kids.length; i++) if (kids[i].nodeType === 1 && isBlockish(kids[i])) { before = kids[i]; break; }
-        P.el.insertBefore(el, before);
+        (before && before.parentNode ? before.parentNode : inner).insertBefore(el, before);
       } else {
-        P.el.appendChild(el);
+        inner.appendChild(el);
       }
     }
     P.trEl = el;
+    styleRoot(el);   // 譯文落在 shadow root 裡：那個 root 要有自己的一份樣式（修訂 4）
     return true;
   }
 
@@ -10022,6 +10268,7 @@ function startWebpage(diag, loaderHost, live) {
     }
     const keep = new Set(P.tn.map((t) => t.node));
     for (const n of P.wrote) if (!keep.has(n)) restoreNode(n, P);
+    if (P.opt) pinOption(P.opt, P);   // 換字前先釘住選項的送出值（讀的是還沒換字的值）
     let wrote = 0;
     // 各節點最後會顯示的字（沒譯文的是原文）：交界兩側都是中日文時，節點頭尾的詞間空白不留（webTightEdge）
     // 有字母的節點譯文是空的＝這個虛詞（a、of the）在譯文裡沒有對應的字（webMarkDecode 的 must 放行的）：清掉，不留原文
@@ -10061,6 +10308,7 @@ function startWebpage(diag, loaderHost, live) {
       wrote++;
     });
     P.wrote = P.tn.map((t) => t.node);
+    if (P.opt && !P.wrote.some((n) => owned.has(n))) unpinOption(P.opt, P);   // 一個字都沒換：不留釘子
     return wrote > 0;
   }
 
@@ -10077,6 +10325,8 @@ function startWebpage(diag, loaderHost, live) {
   function restoreOwned(P) {
     for (const n of P.wrote) restoreNode(n, P);
     P.wrote = [];
+    if (P.opt) unpinOption(P.opt, P);
+    if (P.ph) restorePh(P.el);
   }
 
   function removeTrEl(P) {
@@ -10104,7 +10354,7 @@ function startWebpage(diag, loaderHost, live) {
     const inherited = hcs && hcs.color ? String(hcs.color) : '';
     if (!srcColor || srcColor === inherited) return '';
     let ownBg = false;
-    for (let n = src; n && n !== host && n.nodeType === 1 && !ownBg; n = n.parentNode) {
+    for (let n = src; n && n !== host && n.nodeType === 1 && !ownBg; n = upOf(n)) {
       const cs = computed(n);
       ownBg = !!cs && ((!!cs.backgroundColor && !isTransparentColor(cs.backgroundColor))
         || (!!cs.backgroundImage && String(cs.backgroundImage) !== 'none'));
@@ -10122,14 +10372,14 @@ function startWebpage(diag, loaderHost, live) {
     let path = null;
     let textPos = false;   // 文字這一側（ref 到 path）有沒有定位的元素（文字疊在兄弟上面）
     if (ref && ref !== el) {
-      for (let c = ref; c && c.parentNode; c = c.parentNode) {
+      for (let c = ref; c && upOf(c); c = upOf(c)) {
         if (isPos(computed(c))) textPos = true;
-        if (c.parentNode === el) { path = c; break; }
+        if (upOf(c) === el) { path = c; break; }
       }
       if (!path) textPos = false;
     }
     let level = 0;
-    for (let n = el; n && n.nodeType === 1; path = n, n = n.parentNode, level++) {
+    for (let n = el; n && n.nodeType === 1; path = n, n = upOf(n), level++) {
       const cs = computed(n);
       if (!cs) continue;
       if (cs.backgroundImage && String(cs.backgroundImage) !== 'none') return null;
@@ -10198,6 +10448,16 @@ function startWebpage(diag, loaderHost, live) {
     } catch (_) { /* 忽略 */ }
     const st = doc.getElementById(WEB_STYLE_ID);
     if (st) st.remove();
+    // shadow root 裡的（主文件的查詢進不去）：放過樣式的 root 就是插過譯文的 root
+    for (const [sr, rst] of [...rootStyles]) {
+      try {
+        for (const el of Array.from(sr.querySelectorAll('[data-imt-tr]'))) { el.remove(); removed++; }
+        rst.remove();
+      } catch (_) { /* 忽略 */ }
+    }
+    rootStyles.clear();
+    // 選項釘上去的 value
+    for (const opt of [...pins.keys()]) unpinOption(opt, null);
     return removed;
   }
 
@@ -10252,7 +10512,7 @@ function startWebpage(diag, loaderHost, live) {
     P.state = 'idle';
     P.batch = null;
     if (io && !P.frag) {
-      try { io.unobserve(P.el); io.observe(P.el); } catch (_) { /* 忽略 */ }
+      try { ioUnwatch(P); ioWatch(P); } catch (_) { /* 忽略 */ }
     }
   }
 
@@ -10305,7 +10565,7 @@ function startWebpage(diag, loaderHost, live) {
     for (const P of live) {
       P.state = 'sending';
       P.batch = rec;
-      if (io && !P.frag) { try { io.unobserve(P.el); } catch (_) { /* 忽略 */ } }
+      ioUnwatch(P);
     }
     inflight.add(rec);
     budget.add(chars);
@@ -10491,6 +10751,9 @@ function startWebpage(diag, loaderHost, live) {
     addedRoots.clear();
     removedFrom.clear();
     hiddenSeen.clear();
+    selWatch.clear();
+    lateHosts.clear();
+    seenRoots = new WeakSet();   // shadow root 的觀察跟著同一個觀察器一起解除了
     revealDue = false;
     pageHidden = false;
     ballCheck = false;
@@ -10500,17 +10763,19 @@ function startWebpage(diag, loaderHost, live) {
   function adopt(found, initial) {
     const w = view().webpage;
     let acc = 0;
-    const counts = { found: found.length, queued: 0, observed: 0, skipped: 0, memo: 0 };
+    const counts = { found: found.length, queued: 0, observed: 0, skipped: 0, memo: 0, opt: 0, ph: 0 };
     for (const c of found) {
       const old = paras.get(c.frag ? c.key : c.el);
-      if (old && old.frag === !!c.frag && old.el === c.el) {
+      if (old && old.frag === !!c.frag && old.el === c.el && old.ph === !!c.ph) {
         if (old.frag) old.nodes = c.nodes.slice();   // 片段的節點以最新一次掃描為準
         onParaChanged(old);
         continue;
       }
       if (old) dropPara(old);   // 同一個節點換了身分（片段 ↔ 一般段落）
       const P = register(c.el, c.prefix, { scope: c.scope, inSec: c.inSec }, c);
-      if (!c.prefix && !P.skip && ctlParas.size) dropInnerButtons(P);   // 外層被略過（不翻）時按鈕段落留著
+      if (P.ph) counts.ph++;
+      else if (P.opt) counts.opt++;
+      if (!c.prefix && !P.ph && !P.skip && ctlParas.size) dropInnerButtons(P);   // 外層被略過（不翻）時按鈕段落留著
       if (P.skip) { counts.skipped++; continue; }
       if (applyMemo(P)) { counts.memo++; continue; }
       if (initial && acc < w.immediateChars) {
@@ -10520,8 +10785,7 @@ function startWebpage(diag, loaderHost, live) {
         continue;
       }
       // 片段段落不交給可視範圍觀察（它的容器可能還有別的段落）：直接排隊
-      if (!io || P.frag) { enqueue(P, false); counts.queued++; continue; }
-      io.observe(P.el);
+      if (!ioWatch(P)) { enqueue(P, false); counts.queued++; continue; }
       counts.observed++;
       if (w.translateToBottom) { enqueue(P, false); counts.queued++; }
     }
@@ -10532,7 +10796,7 @@ function startWebpage(diag, loaderHost, live) {
     const root = scopeRoot();
     if (!root) return;
     const counts = adopt(collectParas(root.el, root), initial);
-    diag('web-scan', { initial, ...counts });
+    diag('web-scan', { initial, ...counts, shadow: rootCount });   // opt／ph／shadow：選項段、提示字段、掛了觀察的 shadow root 數
   }
 
   // 已翻（或排隊中）段落的文字被網頁改掉：拿掉舊譯文、重新排進待翻
@@ -10552,7 +10816,7 @@ function startWebpage(diag, loaderHost, live) {
       return;
     }
     if (x.text === before && fightTick(P)) return;   // 同樣的原文一再被換成新節點：拉鋸上限
-    if (!P.frag && resegment(P)) return;
+    if (!P.frag && !P.ph && resegment(P)) return;
     retranslate(P);
   }
 
@@ -10612,11 +10876,11 @@ function startWebpage(diag, loaderHost, live) {
     if (P.text !== old) P.split = false;   // 內容換了：帶標記重新試一次
     if (P.skip) {
       P.state = 'skip';
-      if (!P.prefix && !P.frag) readoptButtons(P);
+      if (!P.prefix && !P.frag && !P.ph) readoptButtons(P);
       return;
     }
     // 外層原本被略過（例如太長）、改字後變成要翻：底下單獨成段的按鈕丟掉，和登記時一樣只翻一次
-    if (!P.prefix && ctlParas.size) dropInnerButtons(P);
+    if (!P.prefix && !P.ph && ctlParas.size) dropInnerButtons(P);
     if (P.state === 'queued') return;   // 還沒送：送出時用新的文字
     P.state = 'idle';
     enqueue(P, false);
@@ -10624,15 +10888,23 @@ function startWebpage(diag, loaderHost, live) {
 
   // 外層改字後變成略過：先前被丟掉的按鈕重新各自成段（對照表有譯文就立即重現）
   function readoptButtons(P) {
-    if (typeof P.el.querySelectorAll !== 'function') return;
     const root = { el: P.el, scope: P.ctx && P.ctx.scope, inSec: !!(P.ctx && P.ctx.inSec) };
     const found = [];
+    const elsUnder = (el) => Array.from(kidsOf(el)).filter((k) => k.nodeType === 1);
     const hasBlock = (el) => {
-      const stack = [...(el.children || [])];
-      while (stack.length) { const k = stack.pop(); if (isBlockish(k)) return true; stack.push(...(k.children || [])); }
+      const stack = elsUnder(el);
+      while (stack.length) { const k = stack.pop(); if (isBlockish(k)) return true; stack.push(...elsUnder(k)); }
       return false;
     };
-    for (const b of Array.from(P.el.querySelectorAll('button'))) {
+    // 段落裡的按鈕（照文件順序；querySelectorAll 進不了 shadow root，自己走）
+    const buttons = [];
+    const walk = elsUnder(P.el).reverse();
+    while (walk.length) {
+      const k = walk.pop();
+      if (tagOf(k) === 'BUTTON') buttons.push(k);
+      walk.push(...elsUnder(k).reverse());
+    }
+    for (const b of buttons) {
       if (paras.has(b) || hasBlock(b)) continue;
       const a = ancestry(b, root);
       if (!a.excluded) found.push({ el: b, prefix: false, scope: root.scope, inSec: a.inSec });
@@ -10644,7 +10916,7 @@ function startWebpage(diag, loaderHost, live) {
     let n = node;
     while (n && n !== doc.body && n !== doc.documentElement) {
       if (n.nodeType === 1 && paras.has(n)) return paras.get(n);
-      n = n.parentNode;
+      n = upOf(n);
     }
     return null;
   }
@@ -10663,7 +10935,7 @@ function startWebpage(diag, loaderHost, live) {
 
   // 藏著的元素可能變看得到了：節流地重新看一次記下來的清單（不碰已翻段落，只決定要不要重掃）
   function scheduleReveal() {
-    if (!hiddenSeen.size && !pageHidden) return;
+    if (!hiddenSeen.size && !pageHidden && !lateHosts.size) return;
     revealDue = true;
     if (mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
   }
@@ -10674,10 +10946,30 @@ function startWebpage(diag, loaderHost, live) {
     scheduleReveal();
   }
 
+  // 欄位的 placeholder 屬性變了（plans/imt-lite-web-embedded.md 第 2 項）。值是我們寫的 → 不理（自己的寫入不會引起重掃）；
+  // 網站寫回原文 → 重新寫入譯文；網站寫成新的字 → 當新原文重送；還沒登記的欄位交給重掃。
+  // 同一個欄位在 WEB_FIGHT_WINDOW_MS 內被網站改第 WEB_FIGHT_MAX 次（一再寫回、打字機式的輪播提示字）就放棄、留網站的值
+  function onPhAttr(el) {
+    if (!el || el.nodeType !== 1 || !WEB_FIELD_TAGS.has(tagOf(el)) || !inPlace()) return;
+    const v = attrOfEl(el, 'placeholder');
+    const own = phOwned.get(el);
+    if (own && v === own.written) return;
+    const P = paras.get(el);
+    if (!P || !P.ph) { if (v !== null) addedRoots.add(el); return; }
+    if (P.skip === 'fight') return;
+    if (!own && normalizeWebText(v === null ? '' : v) === P.text) return;   // 自己放回原文的那一下、或值沒變
+    if (fightTick(P)) return;
+    if (own && v === own.orig) { el.setAttribute('placeholder', own.written); return; }
+    phOwned.delete(el);
+    P.ver++;
+    changedParas.add(P);
+  }
+
   function onMutations(records) {
     for (const r of records) {
       if (r.type === 'attributes') {
-        if ((hiddenSeen.size || pageHidden) && !isOwnNode(r.target)) revealDue = true;
+        if (r.attributeName === 'placeholder') { onPhAttr(r.target); continue; }
+        if ((hiddenSeen.size || pageHidden || lateHosts.size) && !isOwnNode(r.target)) revealDue = true;
         continue;
       }
       if (r.type === 'characterData') {
@@ -10697,7 +10989,7 @@ function startWebpage(diag, loaderHost, live) {
           selfWrites.delete(node);
           if (sw === String(node.nodeValue || '')) continue;   // 自己放回原文的那一下
         }
-        const parent = r.target && r.target.parentNode;
+        const parent = upOf(r.target);
         if (parent) {
           changedNodes.add(parent);
           // 沒有已登記段落祖先的文字（例如原本只有空白）：也當新增子樹重新掃（mutationTick 會先看 paraOf）
@@ -10710,11 +11002,13 @@ function startWebpage(diag, loaderHost, live) {
       const added = Array.from(r.addedNodes || []).filter((n) => !isOwnNode(n));
       const removed = Array.from(r.removedNodes || []).filter((n) => !isOwnNode(n));
       if (!added.length && !removed.length) continue;   // 只有自己插入／拿掉的譯文
-      changedNodes.add(r.target);
-      if (removed.length && r.target && r.target.nodeType === 1) removedFrom.add(r.target);
+      // shadow root 自己的子節點增減：算在宿主上（段落表、重掃的起點都是元素）
+      const target = r.target && r.target.nodeType === 11 && r.target.host ? r.target.host : r.target;
+      changedNodes.add(target);
+      if (removed.length && target && target.nodeType === 1) removedFrom.add(target);
       for (const a of added) if (a.nodeType === 1) addedRoots.add(a);
       // 新增文字節點：所在元素當新增子樹重掃
-      if (r.target && r.target.nodeType === 1 && added.some((a) => a.nodeType === 3)) addedRoots.add(r.target);
+      if (target && target.nodeType === 1 && added.some((a) => a.nodeType === 3)) addedRoots.add(target);
     }
     if (mutTimer === null && (revealDue || ballCheck || changedNodes.size || changedParas.size || addedRoots.size || removedFrom.size)) {
       mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
@@ -10734,9 +11028,22 @@ function startWebpage(diag, loaderHost, live) {
     if (!root) return;
     for (const el of [...hiddenSeen]) {
       if (!el.isConnected || !isWithin(el, root.el, null)) { hiddenSeen.delete(el); continue; }
-      if (skipOf(el)) continue;
-      if (ancestry(el, root).excluded) continue;   // 祖先還藏著（藏著的祖先已另外記下）
+      // 欄位本身在 skipOf 一律略過：記下來的是「提示字因為欄位藏著沒收」，只看還藏不藏
+      const field = WEB_FIELD_TAGS.has(tagOf(el));
+      if (field ? hiddenReason(el) : skipOf(el)) continue;
+      if (ancestry(field ? upOf(el) : el, root).excluded) continue;   // 祖先還藏著（藏著的祖先已另外記下）
       hiddenSeen.delete(el);
+      changed.push(el);
+      roots.push(el);
+    }
+  }
+
+  // 掃到時還沒有 shadow root 的自訂元素（attachShadow 沒有變動通知、也不 hook）：之後有了 open shadow root 就補掃它
+  function lateCheck(changed, roots) {
+    for (const el of [...lateHosts]) {
+      if (!el.isConnected) { lateHosts.delete(el); continue; }
+      if (!openRoot(el)) continue;
+      lateHosts.delete(el);
       changed.push(el);
       roots.push(el);
     }
@@ -10748,7 +11055,7 @@ function startWebpage(diag, loaderHost, live) {
     let n = node;
     while (n && n !== ctx.el) {
       if (n.nodeType === 1) chain.push(n);
-      n = n.parentNode;
+      n = upOf(n);
     }
     if (n !== ctx.el) return { excluded: true, inSec: false };
     let inSec = ctx.inSec;
@@ -10773,11 +11080,12 @@ function startWebpage(diag, loaderHost, live) {
     if (removedFrom.size) {
       // 拿掉子節點的容器裡有行內段落（連結、片段等）：重新分段（可能要收回成一整段）
       const hosts = new Set();
-      for (const B of ctlParas) hosts.add(B.frag ? B.el : B.el.parentNode);
+      for (const B of ctlParas) hosts.add(B.frag ? B.el : upOf(B.el));
       for (const t of removedFrom) if (hosts.has(t)) roots.push(t);
       removedFrom.clear();
     }
     if (revealDue) revealCheck(changed, roots);
+    if (lateHosts.size) lateCheck(changed, roots);
     const seen = new Set();
     // 換過字的節點被網站寫成新的字：直接找到它的段落（片段段落用 paraOf 找不到）
     for (const P of [...changedParas]) if (byId.get(P.id) === P && !seen.has(P)) { seen.add(P); onParaChanged(P); }
@@ -10790,10 +11098,26 @@ function startWebpage(diag, loaderHost, live) {
     let added = 0;
     if (root) {
       const done = new Set();
+      const fields = inPlace();
       for (const r of roots) {
-        if (!r.isConnected || paraOf(r)) continue;
+        if (!r.isConnected) continue;
+        if (paraOf(r)) {
+          // 已登記段落裡新增的東西由該段的文字比對處理；欄位的提示字不在段落文字裡 → 只另外收提示字（只看新增的這一塊）
+          if (!fields || r.nodeType !== 1 || done.has(r)) continue;
+          done.add(r);
+          const field = WEB_FIELD_TAGS.has(tagOf(r));
+          if (field && paras.has(r)) continue;
+          const a = ancestry(field ? upOf(r) : r, root);
+          if (a.excluded) continue;
+          const ctx = { scope: root.scope, inSec: a.inSec };
+          const phs = field
+            ? (phWanted(r) && !phSkip(r) ? [{ el: r, ph: true, prefix: false, order: 0, scope: ctx.scope, inSec: ctx.inSec }] : [])
+            : collectParas(r, ctx).filter((c) => c.ph);
+          if (phs.length) added += adopt(phs, false).found;
+          continue;
+        }
         let from = r;
-        while (from && from !== root.el && !isBlockish(from) && from.parentNode) from = from.parentNode;
+        while (from && from !== root.el && !isBlockish(from) && upOf(from)) from = upOf(from);
         if (!from || done.has(from)) continue;
         done.add(from);
         const a = ancestry(from, root);
@@ -10818,7 +11142,16 @@ function startWebpage(diag, loaderHost, live) {
     for (const e of entries) {
       if (!e.isIntersecting) continue;
       const P = paras.get(e.target);
-      if (!P) continue;
+      if (!P) {
+        // 下拉選單進入範圍：它的選項段落一起排隊（選項自己觀察不到，見 ioWatch）
+        const set = selWatch.get(e.target);
+        if (!set) continue;
+        selWatch.delete(e.target);
+        if (io) io.unobserve(e.target);
+        const now = inViewport(e.boundingClientRect);
+        for (const Q of set) if (byId.get(Q.id) === Q && Q.state === 'idle') enqueue(Q, now);
+        continue;
+      }
       const urgent = inViewport(e.boundingClientRect);
       if (P.state === 'idle') {
         if (io) io.unobserve(P.el);
@@ -10980,7 +11313,8 @@ function startWebpage(diag, loaderHost, live) {
     if (typeof MutationObserver === 'function' && doc.body) {
       mo = new MutationObserver(g(onMutations, 'web-mo'));
       // 屬性只用來重新看「因藏著而略過」的元素（展開選單、切換面板；web-fixes2 步驟 1）
-      mo.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: WEB_REVEAL_ATTRS });
+      // placeholder：網站自己改提示字（僅譯文模式才用到；open shadow root 走到時各自掛同一組設定，見 watchRoot）
+      mo.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: WEB_WATCH_ATTRS });
       // <html>：懸浮球被網頁移除時補回（childList）；整頁藏在 <html> 上（載入中的 class、hidden）解除時重掃（屬性，只看 <html> 自己）
       mo.observe(doc.documentElement, { childList: true, attributes: true, attributeFilter: WEB_REVEAL_ATTRS });
     }
@@ -10992,6 +11326,7 @@ function startWebpage(diag, loaderHost, live) {
     diag('web-start', { trigger, scope: w.scope, mode: view().displayMode, memo: memo.size });
     hiddenSeen.clear();   // 閒置時抽樣記到的不算
     pageHidden = false;
+    rootCount = 0;
     scanAll(true);
     pump();
   }
@@ -11055,13 +11390,17 @@ function startWebpage(diag, loaderHost, live) {
 
   // 譯文照新的顯示方式重放：雙語 ↔ 僅譯文都用記住的譯文（res），不送請求。例外：雙語翻的多節點段落切到僅譯文
   // 沒有逐節點的譯文 → applyTranslation 會另送一次帶標記的請求。在途的結果作廢（回來時重新照新的顯示方式排）
+  // 選項與提示字只在僅譯文模式翻：切到雙語 → 這些段落丟掉（字、value、placeholder 放回原樣）；切到僅譯文 → 重掃把它們收進來
   function reapplyDisplayMode() {
+    const fields = inPlace();
     for (const P of [...paras.values()]) {
+      if (!fields && (P.ph || P.opt)) { dropPara(P); continue; }
       if (P.state === 'sending') { P.ver++; continue; }
       if (P.state === 'skip' && P.skip === 'too-many-nodes') { retranslate(P); continue; }
       if (P.state !== 'done' || !P.res) continue;
       applyTranslation(P, P.res.segs && inPlace() ? { segs: P.res.segs } : P.res.text);
     }
+    if (fields && !halted) scanAll(false);
   }
 
   // ---- 懸浮球（設計第 7 節）----
@@ -11475,6 +11814,7 @@ function startWebpage(diag, loaderHost, live) {
     let target = 0;
     for (const c of collectParas(root.el, root)) {
       if (total >= WEB_SAMPLE_PARAS) break;
+      if (c.ph) continue;   // 提示字不算進抽樣
       const x = extractPara(c.el, c.prefix, c, c.frag ? c.nodes : null);
       if (x.codeOnly) continue;
       const why = webTextSkipReason(x.text, { minChars: w.minChars, targetLang: view().targetLang, langHint: langOf(c.el) });
