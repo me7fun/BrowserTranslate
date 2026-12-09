@@ -2813,8 +2813,10 @@ function webMarkEncode(tmpl, segs) {
 
 // 譯文 → 各節點的譯文（和 segs 一樣多段）；不合格回 null。一個節點：整段去頭尾空白（空的不合格）。
 // 多個：標記依 1..n 成對、依序、不巢狀，不得殘留 ⟦⟧；標記之間的非空白文字併進前一段（第一對之前的併進第一段）；
-// 原本有字母的段不可變空（連結、按鈕不能沒有字）。esc：換回 ⟦⟧
-function webMarkDecode(out, segs, esc) {
+// 原本有字母的段不可變空（連結、按鈕不能沒有字）。esc：換回 ⟦⟧。
+// must（陣列，可省略）：給了就只有 must[i] 為真的段不可變空（行內元素裡的字），其餘可以空（虛詞在譯文裡沒有對應的字），
+// 但有字母的段不能全空；沒給＝有字母的段都不可空
+function webMarkDecode(out, segs, esc, must) {
   const src = Array.isArray(segs) ? segs : [];
   const n = src.length;
   const s = String(out === undefined || out === null ? '' : out);
@@ -2855,8 +2857,28 @@ function webMarkDecode(out, segs, esc) {
   if (tail.trim()) parts[n - 1] += tail;
   if (lead) parts[0] = lead + parts[0];
   const res = parts.map((x) => unesc(x.trim()));
-  for (let i = 0; i < n; i++) if (res[i] === '' && WEB_LETTER_RE.test(String(src[i]))) return null;
+  const free = Array.isArray(must);
+  let letters = 0;
+  let kept = 0;
+  for (let i = 0; i < n; i++) {
+    if (!WEB_LETTER_RE.test(String(src[i]))) continue;
+    letters++;
+    if (res[i] !== '') { kept++; continue; }
+    if (!free || must[i]) return null;
+  }
+  if (letters && !kept) return null;
   return res;
+}
+
+// 原地換字的節點交界：英文原文留在節點頭尾的詞間空白，換成中日文後是多的（「全電動汽車 ，針對」）。
+// a＝交界前的文字、b＝交界後的文字：任一側是全形標點、或兩側都是中日文字 → true（不留空白）；有一側是英數字就留
+const WEB_CJK_CHAR_RE = /[⺀-⿟぀-ヿ㐀-䶿一-鿿豈-﫿]/;
+const WEB_CJK_PUNCT_RE = /[　-〿！-／：-＠［-｀｛-･]/;
+function webTightEdge(a, b) {
+  const x = String(a === undefined || a === null ? '' : a).slice(-1);
+  const y = String(b === undefined || b === null ? '' : b).charAt(0);
+  if (!x || !y) return false;
+  return WEB_CJK_PUNCT_RE.test(x) || WEB_CJK_PUNCT_RE.test(y) || (WEB_CJK_CHAR_RE.test(x) && WEB_CJK_CHAR_RE.test(y));
 }
 
 // 各節點的譯文依 tmpl 的空白接回一整段（雙語模式、切換顯示方式用）
@@ -4530,6 +4552,7 @@ const pure = {
   webMarkEncode,
   webMarkDecode,
   webMarkJoin,
+  webTightEdge,
   isTransparentColor,
   WEB_TR_MIN_CONTRAST,
   webContrastRatio,
@@ -9793,11 +9816,12 @@ function startWebpage(diag, loaderHost, live) {
     if (f.kind === 'plain') return String(out);
     const src = P.tn.map((t) => t.text);
     if (f.kind === 'marked') {
-      const segs = webMarkDecode(out, src, f.esc);
+      // 可以留空的只有段落元素自己底下的文字節點（連結之間的 a、of the）；行內元素（連結、粗體）裡的字一定要有
+      const segs = webMarkDecode(out, src, f.esc, P.tn.map((t) => t.node.parentNode !== P.el));
       return segs ? { segs } : null;
     }
     const segs = src.slice();
-    f.idx.forEach((i, k) => { segs[i] = String(out[k]).trim(); });
+    f.idx.forEach((i, k) => { const v = String(out[k]).trim(); if (v) segs[i] = v; });   // 空的譯文：保留原文
     return { segs };
   }
 
@@ -9917,15 +9941,32 @@ function startWebpage(diag, loaderHost, live) {
     const keep = new Set(P.tn.map((t) => t.node));
     for (const n of P.wrote) if (!keep.has(n)) restoreNode(n, P);
     let wrote = 0;
+    // 各節點最後會顯示的字（沒譯文的是原文）：交界兩側都是中日文時，節點頭尾的詞間空白不留（webTightEdge）
+    // 有字母的節點譯文是空的＝這個虛詞（a、of the）在譯文裡沒有對應的字（webMarkDecode 的 must 放行的）：清掉，不留原文
+    const fin = P.tn.map((t, i) => {
+      const s = segs[i] === undefined || segs[i] === null ? '' : String(segs[i]).trim();
+      if (s !== '') return s;
+      return WEB_LETTER_RE.test(t.text) ? '' : t.text;
+    });
+    const near = (i, d) => {
+      for (let j = i + d; j >= 0 && j < fin.length; j += d) if (fin[j] !== '') return fin[j];
+      return '';
+    };
     P.tn.forEach((t, i) => {
       const node = t.node;
       const r = owned.get(node);
       const orig = r ? r.orig : srcOf(node);
       const seg = segs[i] === undefined || segs[i] === null ? '' : String(segs[i]);
       let val = orig;
-      if (seg !== '' && normalizeWebText(seg) !== t.text) {
-        const lead = /^\s*/.exec(orig)[0];
-        const trail = /\s*$/.exec(orig.slice(lead.length))[0];
+      if (fin[i] === '') {
+        const pv = near(i, -1);
+        const nx = near(i, 1);   // 前後都還有字、而且不是中文接中文，才留一個空白
+        val = pv && nx && /^\s|\s$/.test(orig) && !webTightEdge(pv, nx) ? ' ' : '';
+      } else if (seg !== '' && normalizeWebText(seg) !== t.text) {
+        let lead = /^\s*/.exec(orig)[0];
+        let trail = /\s*$/.exec(orig.slice(lead.length))[0];
+        if (lead && webTightEdge(near(i, -1), fin[i])) lead = '';
+        if (trail && webTightEdge(fin[i], near(i, 1))) trail = '';
         val = lead + seg + trail;
       }
       if (val === orig) {
@@ -10193,7 +10234,7 @@ function startWebpage(diag, loaderHost, live) {
       s.f.items.forEach((it, k) => {
         const o = out[s.at + k];
         if (!o || o.fallback) return;
-        if (it.marks && !webMarkDecode(o.text, s.segs, s.f.esc)) return;
+        if (it.marks && !webMarkDecode(o.text, s.segs, s.f.esc, [])) return;   // 哪幾段不能空：套用時照段落再驗（resultOf）
         memo.set(memoKey(it.text, it.marks), o.text);
       });
     }

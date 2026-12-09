@@ -29,7 +29,7 @@ const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
 // 帶標記的段落快取鍵多一個 markup（不帶的段落鍵逐字不變，提示詞也和以前一樣）。
 // 模型輸出的標記不合格（數量、順序、巢狀、殘留符號、原本有字的段變空）→ 那段回 fallback:true（不寫快取），
 // 由腳本改成逐個文字節點各自翻譯；不讓整批失敗。
-const MARKUP_VERSION = 'webpage-markers-v1';
+const MARKUP_VERSION = 'webpage-markers-v2';
 const MARKUP_FILE = path.join(__dirname, 'prompts', `${MARKUP_VERSION}.md`);
 const MAX_MARKS = 60;
 const MARK_TOKEN_RE = /⟦(\/?)(\d{1,3})⟧/g;
@@ -105,12 +105,15 @@ function splitMarked(text, n, strict) {
   return segs.map((x) => x.trim());
 }
 
-// 模型的輸出對得上送出的標記：段數、順序都對，原本有字母的段沒有變空
+// 模型的輸出對得上送出的標記：段數、順序都對；原本有字母的段可以變空（虛詞在譯文裡沒有對應的字，v2；
+// 哪幾段不能空由腳本照網頁結構判斷），但不能每一段有字母的都空
 function marksOk(src, out, n) {
   const a = splitMarked(src, n, true);
   const b = splitMarked(out, n, false);
   if (!a || !b) return false;
-  return b.every((seg, i) => seg !== '' || !LETTER_RE.test(a[i]));
+  const letters = a.map((seg) => LETTER_RE.test(seg));
+  if (!letters.some(Boolean)) return true;
+  return b.some((seg, i) => seg !== '' && letters[i]);
 }
 
 // 一段在這一批裡的身分：不帶標記 'P'＋原文、帶標記 'M'＋標記數＋原文（兩種永遠不相撞，去重與共用工作都用它）

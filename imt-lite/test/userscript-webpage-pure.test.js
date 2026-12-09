@@ -956,6 +956,28 @@ test('webMarkDecode：依 1..n 成對、依序才合格；標記外的字併進�
   assert.equal(us.webMarkDecode('   ', ['Plain'], false), null);
 });
 
+test('webMarkDecode 的 must（真機維基百科「電 動汽車」）：給了 must，只有 must 為真的段不可空；其餘有字母的段可以空，但不能全空；沒給照舊', () => {
+  const src = ['An', 'electric car', 'is an', 'automobile'];
+  const out = '⟦1⟧⟦/1⟧⟦2⟧電動汽車⟦/2⟧⟦3⟧是一種⟦/3⟧⟦4⟧汽車⟦/4⟧';
+  assert.equal(us.webMarkDecode(out, src, false), null, '沒給 must：有字母的段不可空');
+  assert.deepEqual(us.webMarkDecode(out, src, false, [false, true, false, true]), ['', '電動汽車', '是一種', '汽車']);
+  assert.equal(us.webMarkDecode('⟦1⟧電動汽車⟦/1⟧⟦2⟧⟦/2⟧⟦3⟧是一種⟦/3⟧⟦4⟧汽車⟦/4⟧', src, false, [false, true, false, true]), null, 'must 的段（連結、粗體裡的字）變空');
+  assert.equal(us.webMarkDecode('⟦1⟧⟦/1⟧⟦2⟧⟦/2⟧', ['An', 'of'], false, [false, false]), null, '有字母的段全空');
+  assert.deepEqual(us.webMarkDecode('⟦1⟧下一頁⟦/1⟧⟦2⟧⟦/2⟧', ['Next', '→'], false, [true, true]), ['下一頁', ''], '只有符號的段照舊可以空');
+});
+
+test('webTightEdge：節點交界要不要去掉空白——任一側全形標點、或兩側都是中日文字才去；有英數字、空字串都不去', () => {
+  assert.equal(us.webTightEdge('我是', '電動車'), true);
+  assert.equal(us.webTightEdge('全電動汽車', '，針對'), true);
+  assert.equal(us.webTightEdge('投資。', 'EV1'), true);
+  assert.equal(us.webTightEdge('ひらがな', 'カタカナ'), true);
+  assert.equal(us.webTightEdge('推出的', 'EV1'), false);
+  assert.equal(us.webTightEdge('EV1', '是第一台'), false);
+  assert.equal(us.webTightEdge('Click', 'here'), false);
+  assert.equal(us.webTightEdge('', '中文'), false);
+  assert.equal(us.webTightEdge('中文', undefined), false);
+});
+
 test('webMarkJoin：各段譯文依 tmpl 的空白接回一整段（雙語、切換顯示方式用）', () => {
   assert.equal(us.webMarkJoin([0, ' ', 1, 2, ' '], ['點擊', '這裡', '繼續']), '點擊 這裡繼續');
   assert.equal(us.webMarkJoin([' ', 0, ' '], ['只有一段']), '只有一段');

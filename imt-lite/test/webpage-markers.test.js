@@ -58,9 +58,11 @@ test('標記解析：依 1..n 成對、依序、不巢狀才合格；標記以�
     `${M(1, 'a')}${M(2, 'b')}⟧`,
     `⟦1⟧a⟦/1⟧⟦2⟧b`,     // 沒關
   ]) assert.equal(splitMarked(bad, 2, false), null, bad);
-  // 模型輸出：原本有字母的段變空 → 不合格；原本只有符號的段變空可以
+  // 模型輸出（v2）：原本有字母的段可以變空（虛詞沒有對應的譯文；哪幾段不能空由腳本判斷），但不能每一段有字母的都空；只有符號的段變空可以
   const src = `${M(1, 'Read')} ${M(2, 'more')}`;
-  assert.equal(marksOk(src, `${M(1, '閱讀更多')}${M(2, '')}`, 2), false);
+  assert.equal(marksOk(src, `${M(1, '閱讀更多')}${M(2, '')}`, 2), true);
+  assert.equal(marksOk(src, `${M(1, '')}${M(2, '')}`, 2), false, '有字母的段全空');
+  assert.equal(marksOk(`${M(1, 'Next')} ${M(2, '→')}`, `${M(1, '')}${M(2, '→')}`, 2), false, '唯一有字母的段變空');
   assert.equal(marksOk(src, `${M(1, '閱讀')}${M(2, '更多')}`, 2), true);
   assert.equal(marksOk(`${M(1, 'Next')} ${M(2, '→')}`, `${M(1, '下一頁')}${M(2, '')}`, 2), true);
   assert.equal(marksOk(src, '閱讀更多', 2), false, '標記全丟');
@@ -86,7 +88,7 @@ test('快取鍵：帶標記的段落多一個 markup（標記規則版本），�
   assert.equal(paragraphKey(base), makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v1', input: { targetLang: 'zh-TW', text: 'Hello' } }));
   const t = `${M(1, 'Hi')} ${M(2, 'there')}`;
   const marked = paragraphKey({ ...base, text: t, marks: 2 });
-  assert.equal(marked, makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v1', input: { targetLang: 'zh-TW', text: t, markup: 'webpage-markers-v1' } }));
+  assert.equal(marked, makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v1', input: { targetLang: 'zh-TW', text: t, markup: 'webpage-markers-v2' } }));
   assert.notEqual(marked, paragraphKey({ ...base, text: t }));
 });
 

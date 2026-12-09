@@ -4378,6 +4378,68 @@ test('原地換字 核心1：僅譯文模式直接改文字節點（同一個節
   noLeak(env, 'Hello world', '譯:');
 });
 
+test('原地換字（真機 Ars Technica）：譯文是中文時，節點交界的英文詞間空白不留（任一側全形標點、或兩側都是中文字）；有一側是英數字就留；還原後和觸發前完全相同', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', { id: 'b' }, 'Release of the ', h('a', { href: '/x', id: 'lnk' }, 'first modern electric car'), ' aimed at a broad market.'),
+      h('p', { id: 'c' }, 'Made by ', h('a', { href: '/y', id: 'l2' }, 'EV1 maker'), ' in 1996 for sale.'),
+    ));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const before = pageSnap(env);
+  const [b0, , b2] = byId(env, 'b').childNodes;
+  const l0 = byId(env, 'lnk').childNodes[0];
+  const [c0, , c2] = byId(env, 'c').childNodes;
+  const l2 = byId(env, 'l2').childNodes[0];
+  const tr = {
+    'Release of the': '推出的', 'first modern electric car': '第一台現代電動汽車', 'aimed at a broad market.': '，針對廣泛的市場。',
+    'Made by': '製造商是', 'EV1 maker': 'EV1 廠商', 'in 1996 for sale.': '1996 年開賣。',
+  };
+  await trigger(env, TRANSLATION());
+  await answerAll(env, (rec) => ({
+    items: rec.body.items.map((it) => ({ id: it.id, text: it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, s) => MK(n, tr[s])) })),
+  }));
+  assert.deepEqual([b0.nodeValue, l0.nodeValue, b2.nodeValue], ['推出的', '第一台現代電動汽車', '，針對廣泛的市場。'], '中文接中文、中文接全形標點：不留空白');
+  assert.deepEqual([c0.nodeValue, l2.nodeValue, c2.nodeValue], ['製造商是 ', 'EV1 廠商', ' 1996 年開賣。'], '有一側是英數字：空白照原文');
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後 head／body 和觸發前完全相同');
+});
+
+test('原地換字（真機維基百科「電 動汽車」）：段落元素自己底下的虛詞節點（An、is an）譯文可以是空的 → 節點清掉、不留原文也不拆字；行內元素裡的字變空 → 標記不合格、改逐節點翻；還原後和觸發前完全相同', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', { id: 'w' }, 'An ', h('b', { id: 'wb' }, 'electric car'), ' is an ', h('a', { href: '/a', id: 'wa' }, 'automobile'), ' powered by motors.'),
+      h('p', { id: 'x' }, 'Read the ', h('a', { href: '/b', id: 'xa' }, 'full story'), ' right here now.'),
+    ));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const before = pageSnap(env);
+  const [w0, , w2, , w4] = byId(env, 'w').childNodes;
+  const wb = byId(env, 'wb').childNodes[0];
+  const wa = byId(env, 'wa').childNodes[0];
+  const [x0, , x2] = byId(env, 'x').childNodes;
+  const xa = byId(env, 'xa').childNodes[0];
+  const tr = {
+    An: '', 'electric car': '電動汽車', 'is an': '是一種', automobile: '汽車', 'powered by motors.': '，由馬達驅動。',
+    'Read the': '在這裡閱讀', 'full story': '', 'right here now.': '完整報導。',
+  };
+  await trigger(env, TRANSLATION());
+  await answerAll(env, (rec) => ({
+    items: rec.body.items.map((it) => ({
+      id: it.id,
+      text: it.marks ? it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, s) => MK(n, tr[s])) : `譯:${it.text}`,
+    })),
+  }));
+  assert.deepEqual([w0.nodeValue, wb.nodeValue, w2.nodeValue, wa.nodeValue, w4.nodeValue], ['', '電動汽車', '是一種', '汽車', '，由馬達驅動。'], '虛詞節點清掉、其餘各自換字');
+  assert.deepEqual([x0.nodeValue, xa.nodeValue, x2.nodeValue], ['譯:Read the ', '譯:full story', ' 譯:right here now.'], '連結裡的字變空 → 不合格 → 逐節點翻（連結有字）');
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後 head／body 和觸發前完全相同');
+});
+
 test('原地換字 修訂2：多個文字節點的段落每個節點一個標記（⟦1⟧…⟦/1⟧，含換行、圖示兩側）、送出時帶 marks；只有一個文字節點的段落照舊送純文字（不帶 marks）', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'en');
@@ -4420,7 +4482,7 @@ test('原地換字 修訂2：原文裡有 ⟦／⟧ 先跳脫成 〚〛 再送�
   assert.deepEqual(n.map((it) => [it.text, it.marks]), [['Both ⟦y⟧ and 〚z〛', undefined], ['appear here', undefined]], '逐節點、不帶標記');
   await answerAll(env, markEcho);
   assert.deepEqual(textsUnder(byId(env, 'e')), ['譯:Use ⟦x⟧ syntax ', '譯:carefully'], '換回原本的符號');
-  assert.deepEqual(textsUnder(byId(env, 'n')), ['譯:Both ⟦y⟧ and 〚z〛 ', '譯:appear here']);
+  assert.deepEqual(textsUnder(byId(env, 'n')), ['譯:Both ⟦y⟧ and 〚z〛', '譯:appear here'], '全形括號後面的節點交界不留空白（webTightEdge）');
 });
 
 test('原地換字 修訂3：標記不合格（模型弄丟標記、或伺服器回 fallback）→ 改成每個文字節點各自翻譯重試一次（短文字、無標記）；逐節點也失敗 → 保留原文不動、記 log；不會把整段塞進第一個節點', async () => {
