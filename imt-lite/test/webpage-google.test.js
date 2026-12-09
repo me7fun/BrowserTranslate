@@ -248,6 +248,108 @@ test('Google 簡體轉繁體：第二次的結果要過和第一次同一套檢�
   assert.ok(logs.info.some((l) => / fallback=0 hant=1 hantFail=2 /.test(l)), logs.info.join('\n'));
 });
 
+// Google 的轉換偶爾只轉前半句（真機看過：轉換那一次回來的字串後半仍是簡體、檢查照過）→ 還有簡體而且和送進去的不同就再轉，最多共 3 輪
+const convOnly = (seen) => seen.filter((c) => c.opts.sourceLang === 'zh-CN');
+const infoLine = (logs) => logs.info.find((l) => /網頁翻譯 task=/.test(l)) || '';
+
+test('Google 簡體轉繁體：轉一輪後還有簡體字 → 再轉一輪，轉完的才寫快取；log 記 hantAgain', async () => {
+  const seen = [];
+  const google = { translateBatch: async (texts, opts) => {
+    seen.push({ texts, opts });
+    if (opts.sourceLang !== 'zh-CN') return texts.map((t) => (t === 'Plain' ? '这是刹车' : '这样好'));
+    return texts.map((t) => (t === '这是刹车' ? '這是刹车' : t === '這是刹车' ? '這是煞車' : t === '这样好' ? '這樣好' : t));
+  } };
+  const { deps, sets, logs } = makeDeps({ google });
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }, { id: 'b', text: 'Other' }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: '這是煞車' }, { id: 'b', text: '這樣好' }]);
+  const conv = convOnly(seen);
+  assert.deepEqual(conv.map((c) => c.texts), [['这是刹车', '这样好'], ['這是刹车']], '第二輪只送還有簡體的那一段');
+  assert.equal(conv[1].opts.format, 'text');
+  assert.deepEqual(sets.map((s) => s.v.data.text).sort(), ['這是煞車', '這樣好'].sort());
+  assert.match(infoLine(logs), / hant=2 hantAgain=1 durationMs=/, '轉了 2 段、其中 1 段多轉一輪、沒有轉完仍有簡體的');
+});
+
+test('Google 簡體轉繁體：再轉的結果和送進去的一樣就停；每輪都有變也最多共 3 輪；轉完仍有簡體 → log 記 hantLeft、譯文照樣回', async () => {
+  // 第二輪沒變
+  let seen = [];
+  let google = { translateBatch: async (texts, opts) => {
+    seen.push({ texts, opts });
+    if (opts.sourceLang !== 'zh-CN') return texts.map(() => '这是刹车');
+    return texts.map((t) => t.replace('这', '這'));
+  } };
+  let d = makeDeps({ google });
+  let out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }] }, d.deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: '這是刹车' }]);
+  assert.equal(convOnly(seen).length, 2, '第二輪結果沒變就不送第三輪');
+  assert.match(infoLine(d.logs), / hant=1 hantAgain=1 hantLeft=1 durationMs=/);
+  // 第一輪就沒變（譯文裡本來就該有的簡體字）：不再送
+  seen = [];
+  google = { translateBatch: async (texts, opts) => { seen.push({ texts, opts }); return texts.map((t) => (opts.sourceLang === 'zh-CN' ? t : '这是刹车')); } };
+  d = makeDeps({ google });
+  out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }] }, d.deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: '这是刹车' }]);
+  assert.equal(convOnly(seen).length, 1);
+  assert.match(infoLine(d.logs), / hant=1 hantLeft=1 durationMs=/);
+  // 每輪都有變、永遠轉不完：最多共 3 輪
+  seen = [];
+  google = { translateBatch: async (texts, opts) => { seen.push({ texts, opts }); return texts.map((t) => (opts.sourceLang === 'zh-CN' ? `${t}。` : '这是刹车')); } };
+  d = makeDeps({ google });
+  out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }] }, d.deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: '这是刹车。。。' }]);
+  assert.equal(convOnly(seen).length, 3);
+  assert.match(infoLine(d.logs), / hant=1 hantAgain=1 hantLeft=1 durationMs=/);
+});
+
+test('Google 簡體轉繁體：再轉那一輪不合格（掉了標記）或那次呼叫失敗 → 留上一輪的結果、請求照樣成功；hant／hantFail 的算法不變', async () => {
+  const src = `${M(1, 'brake')} is ${M(2, 'here')}`;
+  const first = `${H(1, '刹车')}在${H(2, '这里')}`;
+  const half = `${H(1, '煞車')}在${H(2, '这里')}`;
+  // 第二輪掉了標記
+  let google = { translateBatch: async (texts, opts) => {
+    if (opts.sourceLang !== 'zh-CN') return texts.map(() => first);
+    return texts.map((t) => (t === first ? half : '煞車在這裡'));
+  } };
+  let d = makeDeps({ google });
+  let out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'c', text: src, units: 2 }] }, d.deps).promise;
+  assert.deepEqual(out.items, [{ id: 'c', text: `${M(1, '煞車')}在${M(2, '这里')}`, inline: true }]);
+  assert.match(infoLine(d.logs), / fallback=0 hant=1 hantAgain=1 hantLeft=1 durationMs=/, '第二輪不合格不算 hantFail（第一輪已經轉成功）');
+  assert.equal(d.sets.length, 1);
+  // 第二輪那次呼叫失敗
+  let n = 0;
+  google = { translateBatch: async (texts, opts) => {
+    if (opts.sourceLang !== 'zh-CN') return texts.map(() => '这是刹车');
+    n += 1;
+    if (n >= 2) throw Object.assign(new Error('x'), { code: 'GOOGLE_RATE_LIMITED' });
+    return texts.map(() => '這是刹车');
+  } };
+  d = makeDeps({ google });
+  out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }] }, d.deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: '這是刹车' }]);
+  assert.ok(d.logs.warn.some((l) => /簡體轉繁體失敗/.test(l) && /GOOGLE_RATE_LIMITED/.test(l)));
+  assert.match(infoLine(d.logs), / hant=1 hantAgain=1 hantLeft=1 durationMs=/);
+  assert.ok(!/hantFail/.test(infoLine(d.logs)));
+});
+
+test('Google 簡體轉繁體：再轉那一輪進行中取消 → 整個請求 CANCELLED，不寫快取', async () => {
+  let second = null;
+  let n = 0;
+  const google = { translateBatch: (texts, opts) => {
+    if (opts.sourceLang !== 'zh-CN') return Promise.resolve(texts.map(() => '这是刹车'));
+    n += 1;
+    if (n === 1) return Promise.resolve(texts.map(() => '這是刹车'));
+    second = opts.signal;
+    return new Promise((resolve, reject) => { opts.signal.addEventListener('abort', () => reject(Object.assign(new Error('x'), { code: 'CANCELLED' }))); });
+  } };
+  const { deps, sets, logs } = makeDeps({ google });
+  const job = translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }] }, deps);
+  for (let i = 0; i < 50 && !second; i++) await new Promise((r) => setImmediate(r));
+  assert.ok(second, '已送出第二輪');
+  assert.equal(job.cancel(), true);
+  await assert.rejects(job.promise, (e) => e.code === 'CANCELLED');
+  assert.equal(sets.length, 0);
+  assert.ok(!logs.warn.some((l) => /簡體轉繁體失敗/.test(l)), '取消不算轉換失敗');
+});
+
 test('Google 簡體轉繁體：轉換那一次請求進行中取消／伺服器關機 → 整個請求以 CANCELLED／SHUTTING_DOWN 結束，還沒轉繁體的譯文不寫快取、不記成功（Codex 審 diff）', async () => {
   // 取消
   let convSignal = null;
