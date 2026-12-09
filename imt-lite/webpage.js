@@ -149,9 +149,48 @@ function splitMarked(text, n, strict) {
   return segs.map((x) => x.trim());
 }
 
+// ---- 繞圈重複 ----
+// 模型偶爾會把同一句話一直重複（Google 帶很多行內標籤的段落、LLM 的長段落）：標記都在、結構合格，內容卻是壞的。
+// loopTimes：去掉 ⟦k⟧／⟦/k⟧ 與所有空白後，「同一段字連續出現」最多幾份（沒有重複回 1）。
+// - 那一段至少 minPeriod 個字、最多 LOOP_MAX_PERIOD 個字，而且要含字母（「--------」「……」這種分隔線不算）。
+// - 做法：對每個週期 p 掃一次，數 s[i] === s[i+p] 的連續長度 run；一串結束時份數＝floor(run / p) + 1。
+// - 只看前 LOOP_MAX_CHARS 個字；最壞約 LOOP_MAX_CHARS × LOOP_MAX_PERIOD 次比較（週期有上限，不是 n²）。
+const LOOP_MIN_PERIOD = 8;       // 譯文：重複的那一段至少幾個字
+const LOOP_SRC_MIN_PERIOD = 2;   // 原文：放寬（原文 hello ×3 譯成較長的句子 ×3 是照翻，不是繞圈）
+const LOOP_MIN_TIMES = 3;        // 譯文連續幾份以上才算繞圈
+const LOOP_MAX_PERIOD = 400;
+const LOOP_MAX_CHARS = MAX_ITEM_CHARS * 4;
+const LOOP_STRIP_RE = /⟦\/?\d{1,3}⟧|\s+/g;
+function loopTimes(text, minPeriod = LOOP_MIN_PERIOD) {
+  if (typeof text !== 'string') return 1;
+  const s = Array.from(text.replace(LOOP_STRIP_RE, '')).slice(0, LOOP_MAX_CHARS);
+  const n = s.length;
+  const maxP = Math.min(LOOP_MAX_PERIOD, Math.floor(n / 2));
+  let best = 1;
+  for (let p = minPeriod; p <= maxP; p++) {
+    let run = 0;
+    for (let i = 0; i <= n - p; i++) {
+      if (i < n - p && s[i] === s[i + p]) { run += 1; continue; }
+      if (run >= p) {
+        const times = Math.floor(run / p) + 1;
+        if (times > best && LETTER_RE.test(s.slice(i - run, i - run + p).join(''))) best = times;
+      }
+      run = 0;
+    }
+  }
+  return best;
+}
+// 譯文繞圈（連續 LOOP_MIN_TIMES 份以上）而且份數比原文自己重複的還多 → 不合格。
+// 原文本來就重複的（清單、歌詞、口號三連）照翻不擋；原文重複 3 次、譯文變成十幾次的照擋
+function loopsBadly(src, out) {
+  const t = loopTimes(out, LOOP_MIN_PERIOD);
+  return t >= LOOP_MIN_TIMES && t > loopTimes(src, LOOP_SRC_MIN_PERIOD);
+}
+
 // 模型的輸出對得上送出的標記：段數、順序都對；原本有字母的段可以變空（虛詞在譯文裡沒有對應的字，v2；
 // 哪幾段不能空由腳本照網頁結構判斷：有帶 keep 就照它查，沒帶就不查個別的格），但不能每一段有字母的都空
-function marksOk(src, out, n, keep) {
+// marksStructOk 只看標記結構（部分進度用：每次更新都會跑，不查繞圈）；marksOk 再加「不是繞圈重複」（最終結果、快取、編輯器）
+function marksStructOk(src, out, n, keep) {
   const a = splitMarked(src, n, true);
   const b = splitMarked(out, n, false);
   if (!a || !b) return false;
@@ -160,6 +199,7 @@ function marksOk(src, out, n, keep) {
   if (!letters.some(Boolean)) return true;
   return b.some((seg, i) => seg !== '' && letters[i]);
 }
+const marksOk = (src, out, n, keep) => marksStructOk(src, out, n, keep) && !loopsBadly(src, out);
 
 // ---- 行內重排（units）----
 // 帶 units 的文字 → { units: string[n]（第 k 個單位標記裡的字，原樣不去空白）, free: string[n+1]（標記之間與頭尾的字，可空）,
@@ -228,6 +268,7 @@ function inlineOk(src, out, n) {
   if (!a || !b) return false;
   if (a.units.some((u, i) => LETTER_RE.test(u) && b.units[i].trim() === '')) return false;
   if (a.free.some((f) => LETTER_RE.test(f) && !inlineMayDrop(f)) && b.free.join('').trim() === '') return false;
+  if (loopsBadly(src, out)) return false;   // 同一句一直重複
   return true;
 }
 
@@ -354,6 +395,8 @@ function validateEditedText(src, text) {
   if (typeof text !== 'string') return '譯文必須是文字';
   if (text.length > MAX_ITEM_CHARS * 4) return `譯文太長（最多 ${MAX_ITEM_CHARS * 4} 字）`;
   if (src.frag !== true && isBlank(text)) return '譯文不能是空白';
+  // 繞圈重複給專屬訊息（inlineOk／marksOk 也會擋，但那邊的訊息講的是標記）；放在標記齊全的檢查之後
+  const LOOP_MSG = '同一段字連續重複了三次以上（原文沒有這樣重複）';
   if (src.units !== undefined) {
     // 行內重排：和命中快取時同一個檢查（inlineOk）；先後可以調換，所以不查順序
     if (!Number.isInteger(src.units) || src.marks !== undefined || src.keep !== undefined || src.frag !== undefined) return '這一筆的格式不能在這裡修改';
@@ -363,6 +406,7 @@ function validateEditedText(src, text) {
       const close = text.split(`⟦/${k}⟧`).length - 1;
       if (open !== 1 || close !== 1) return `⟦${k}⟧…⟦/${k}⟧ 不見了或重複了`;
     }
+    if (loopsBadly(src.text, text)) return LOOP_MSG;
     if (!inlineOk(src.text, text, src.units)) return '每一對標記要完整、不能套在別的標記裡，標記外不能有多的 ⟦ ⟧；原本有字的標記裡不能是空的，標記外的字也不能全部刪掉';
     return null;
   }
@@ -373,6 +417,7 @@ function validateEditedText(src, text) {
       const close = text.split(`⟦/${k}⟧`).length - 1;
       if (open !== 1 || close !== 1) return `⟦${k}⟧…⟦/${k}⟧ 不見了或重複了`;
     }
+    if (loopsBadly(src.text, text)) return LOOP_MSG;
     if (!marksOk(src.text, text, src.marks, src.keep)) {
       if (Array.isArray(src.keep) && src.keep.length) return `標記要照 1、2、3… 的順序出現，而且第 ${src.keep.join('、')} 個標記裡不能是空的`;
       return '標記要照 1、2、3… 的順序出現，標記外不能有多的 ⟦ ⟧';
@@ -586,7 +631,7 @@ function bumpPartial(entry) {
 function partialOk(e, text) {
   if (e.units) return false;
   if (!isBlank(e.text) && isBlank(text)) return false;
-  if (e.marks && !marksOk(e.text, text, e.marks, e.keep)) return false;
+  if (e.marks && !marksStructOk(e.text, text, e.marks, e.keep)) return false;   // 繞圈只在最終結果查（marksOk）
   return true;
 }
 
@@ -1271,6 +1316,8 @@ module.exports = {
   validateWebpageRequest,
   splitMarked,
   marksOk,
+  loopTimes,
+  loopsBadly,
   splitInline,
   inlineOk,
   inlinePieceOk,

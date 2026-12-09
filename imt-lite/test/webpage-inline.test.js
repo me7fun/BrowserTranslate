@@ -127,7 +127,10 @@ test('inlineOk：調換先後合格；結構不合格、有字母的單位變空
   // 總長
   const long = `${M(1, '巴黎')}${'字'.repeat(MAX_ITEM_CHARS)}${M(2, '[17]')}`;
   assert.equal(inlineOk(cite, long, 2), false, '超過單段上限');
-  assert.equal(inlineOk(cite, `${M(1, '巴')}${'字'.repeat(MAX_ITEM_CHARS - 22)}${M(2, '')}`, 2), true, '剛好在上限內');
+  // 填充用不重複的字（同一個字重複幾千次會被當成繞圈重複擋下，見 webpage-loop.test.js）
+  const filler = Array.from({ length: MAX_ITEM_CHARS - 22 }, (_, i) => String.fromCharCode(0x4e00 + i)).join('');
+  assert.equal(inlineOk(cite, `${M(1, '巴')}${filler}${M(2, '')}`, 2), true, '剛好在上限內');
+  assert.equal(inlineOk(cite, `${M(1, '巴')}${'字'.repeat(MAX_ITEM_CHARS - 22)}${M(2, '')}`, 2), false, '同一個字重複幾千次＝繞圈重複');
   // 原文本身不合格、輸出不是字串
   assert.equal(inlineOk(OK, OK, 3), false, '原文要是 strict 合格的');
   assert.equal(inlineOk(SRC, null, 3), false);
