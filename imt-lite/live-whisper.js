@@ -17,6 +17,12 @@
 // - 閒置 idleMs 沒有任何音訊 → 優雅關閉釋放顯示卡記憶體（state 回 stopped，下次有音訊再載入）。
 // - 每個子行程的事件都先確認「還是目前那一個」才處理，舊行程收尾時改不到新行程的狀態。
 // - log 只印事件、裝置、毫秒數、結束碼與錯誤代碼；stderr 讀掉丟棄（不進 log）。
+// - 辨識引擎（plans/imt-lite-live-haas.md）：live.asrEngine 是 haas 時，同一個 worker 以 --engine haas --haas-url … --haas-model … 啟動
+//   （切句照舊，每一段改送使用者自己執行的 speech.cpp；不載入 Whisper 模型）。是 whisper 時啟動參數、log、事件和以前一模一樣。
+//   位址與模型名啟動前再驗一次（live-haas.js；worker 自己還會再驗），不合格 → error HAAS_UNAVAILABLE、不啟動行程。
+//   worker 回報 HAAS_UNAVAILABLE（服務沒開、暖機失敗、連續幾段失敗）／HAAS_MODEL_MISSING → 和其他 fatal 一樣停在 error，
+//   **不會改用 Whisper**（使用者決定）；使用者再按開始才重試。getStatus().engine＝這次（或上一次）啟動用的引擎。
+//   asrEngine／haasUrl／haasModel 改了 → 同改模型：停掉 worker，下次有音訊用新設定啟動。
 
 const { spawn } = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
@@ -26,12 +32,14 @@ const os = require('node:os');
 const path = require('node:path');
 
 const claude = require('./claude');
+const { validateHaasUrl, validateHaasModel } = require('./live-haas');
 
 const WORKER_SCRIPT = path.join(__dirname, 'live', 'whisper_worker.py');
 const WORK_DIR = path.join(os.tmpdir(), 'imt-lite-whisper-cwd');
 const SAMPLE_RATE = 16000;
 const LANG_RE = /^[a-z]{2,3}$/;
 const FATAL_CODES = new Set(['WHISPER_DEPS_MISSING', 'WHISPER_MODEL_MISSING', 'WHISPER_LOAD_FAILED']);
+const HAAS_FATAL_CODES = new Set(['HAAS_UNAVAILABLE', 'HAAS_MODEL_MISSING']); // 只有以 Haas 啟動的 worker 回報時才認
 
 const DEFAULT_LIMITS = Object.freeze({
   loadTimeoutMs: 10 * 60 * 1000,
@@ -75,7 +83,8 @@ function createWhisperManager({
   const L = { ...DEFAULT_LIMITS, ...limits };
   const events = new EventEmitter();
   events.setMaxListeners(50);
-  let st = { state: 'stopped', device: null, computeType: null, model: null, errorCode: null, restarts: 0, loadMs: null };
+  // engine＝這次（或上一次）啟動用的辨識引擎：'whisper'｜'haas'；還沒啟動過是 null
+  let st = { state: 'stopped', device: null, computeType: null, model: null, errorCode: null, restarts: 0, loadMs: null, engine: null };
   let cur = null;            // 目前的行程紀錄
   const alive = new Set();   // 還沒結束的行程（含正在收尾的）
   let crashStreak = 0;
@@ -161,7 +170,7 @@ function createWhisperManager({
     p.busy = null;
     if (busy) events.emit('item-error', { session: busy.session, seq: busy.seq, code });
     crashStreak += 1;
-    if (!p.everReady && !p.fatal && p.device === 'auto') forceCpu = true;
+    if (!p.everReady && !p.fatal && p.device === 'auto' && p.engine !== 'haas') forceCpu = true; // Haas 不用顯示卡，沒有「改用 CPU」這回事
     if (crashStreak >= L.maxCrashes) {
       warn(`event=whisper-unavailable crashes=${crashStreak}`);
       errorAt = Date.now();
@@ -188,7 +197,7 @@ function createWhisperManager({
         info(`event=whisper-ready device=${msg.device} computeType=${msg.computeType} loadMs=${msg.loadMs}`);
         setState({
           state: 'ready', errorCode: null,
-          device: msg.device === 'cuda' || msg.device === 'cpu' ? msg.device : null,
+          device: msg.device === 'cuda' || msg.device === 'cpu' || (p.engine === 'haas' && msg.device === 'haas') ? msg.device : null,
           computeType: typeof msg.computeType === 'string' ? msg.computeType.slice(0, 20) : null,
         });
         break;
@@ -197,7 +206,9 @@ function createWhisperManager({
         setState({ device: msg.device === 'cpu' ? 'cpu' : st.device, computeType: typeof msg.computeType === 'string' ? msg.computeType.slice(0, 20) : null });
         break;
       case 'fatal': {
-        const code = FATAL_CODES.has(msg.code) ? msg.code : 'WHISPER_LOAD_FAILED';
+        // Haas 的代碼只在 Haas 模式認；Haas 模式下不認得的代碼也歸 HAAS_UNAVAILABLE（不讓使用者看到「Whisper 載入失敗」）
+        const code = FATAL_CODES.has(msg.code) || (p.engine === 'haas' && HAAS_FATAL_CODES.has(msg.code)) ? msg.code
+          : p.engine === 'haas' ? 'HAAS_UNAVAILABLE' : 'WHISPER_LOAD_FAILED';
         p.fatal = code;
         warn(`event=whisper-fatal code=${code} reason=${String(msg.reason || '').replace(/[\r\n]+/g, ' ').slice(0, 300)}`);
         break;
@@ -234,6 +245,8 @@ function createWhisperManager({
           redetected: msg.redetected === true,
           audioMs: Number.isFinite(msg.audioMs) ? msg.audioMs : 0,
           whisperMs: Number.isFinite(msg.whisperMs) ? msg.whisperMs : 0,
+          // 只有 Haas 產生的結果帶 engine（沒有這個欄位＝Whisper）；以「這個 worker 是用哪個引擎啟動的」為準，不只看訊息自己說的
+          ...(p.engine === 'haas' && msg.engine === 'haas' ? { engine: 'haas' } : {}),
         });
         break;
       case 'error':
@@ -263,6 +276,22 @@ function createWhisperManager({
     }
     const device = forceCpu ? 'cpu' : 'auto';
     const args = [...cmd.args, '--model', model, '--device', device];
+    // 辨識引擎：haas 才多帶三個參數（whisper 的參數和以前逐字相同）。位址、模型名不合規則 → 不啟動
+    const engine = cfg.live.asrEngine === 'haas' ? 'haas' : 'whisper';
+    if (engine === 'haas') {
+      let haasUrl;
+      let haasModel;
+      try {
+        haasUrl = validateHaasUrl(cfg.live.haasUrl, cfg.port);
+        haasModel = validateHaasModel(cfg.live.haasModel);
+      } catch {
+        warn('event=haas-config-invalid');
+        errorAt = Date.now();
+        setState({ state: 'error', errorCode: 'HAAS_UNAVAILABLE', device: null, computeType: null, model, engine });
+        return;
+      }
+      args.push('--engine', 'haas', '--haas-url', haasUrl, '--haas-model', haasModel);
+    }
     if (childMarker) {
       // 實例 marker：whisper_worker.py 的參數迴圈略過不認得的參數；venv 的 python 轉交給系統 python 時命令列原樣帶過去
       const marker = childMarker();
@@ -293,7 +322,7 @@ function createWhisperManager({
       return;
     }
     const p = {
-      child, spawnedAt, device, everReady: false, fatal: null, busy: null, busyTimer: null, loadTimer: null,
+      child, spawnedAt, device, engine, everReady: false, fatal: null, busy: null, busyTimer: null, loadTimer: null,
       graceTimer: null, unacked: new Map(), unackedMs: 0, killed: false, retiring: false, closed: false,
       lastProgress: Date.now(), stallTimer: null,
     };
@@ -310,8 +339,8 @@ function createWhisperManager({
     if (track && child.pid) track.add(child);
     lastActivity = Date.now();
     armIdle();
-    info(`event=whisper-spawn model=${model} device=${device}`);
-    setState({ state: 'loading', errorCode: null, device: null, computeType: null, model });
+    info(`event=whisper-spawn model=${model} device=${device}${engine === 'haas' ? ' asr=haas' : ''}`);
+    setState({ state: 'loading', errorCode: null, device: null, computeType: null, model, engine });
     p.loadTimer = setTimeout(() => {
       if (p !== cur || p.everReady) return;
       warn('event=whisper-load-timeout');
@@ -452,7 +481,8 @@ function createWhisperManager({
   function onConfigChange(prev, next) {
     const a = prev && prev.live ? prev.live : {};
     const b = next && next.live ? next.live : {};
-    if (a.whisperModel !== b.whisperModel || a.pythonPath !== b.pythonPath) {
+    if (a.whisperModel !== b.whisperModel || a.pythonPath !== b.pythonPath
+      || a.asrEngine !== b.asrEngine || a.haasUrl !== b.haasUrl || a.haasModel !== b.haasModel) {
       forceCpu = false;
       if (cur || st.state !== 'stopped') stop('config');
       return true;

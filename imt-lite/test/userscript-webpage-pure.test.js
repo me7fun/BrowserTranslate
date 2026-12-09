@@ -618,7 +618,7 @@ test('懸浮球：位移超過 5px 才算拖曳，剛好 5px 是點擊', () => {
 // ---------------------------------------------------------------------------
 
 const DEFAULT_WEB_VIEW = {
-  targetLang: 'zh-TW', uiLang: '', displayMode: 'dual', disabledSites: [], concurrency: 2,
+  targetLang: 'zh-TW', uiLang: '', displayMode: 'dual', disabledSites: [], concurrency: 2, webpageModel: null,
   webpage: { scope: 'main', continuous: true, autoTranslate: false, autoTranslateSites: [], minChars: 2, immediateChars: 4999, translateToBottom: false, inlineReorder: true },
   floatingBall: { enabled: true, side: 'right', opacity: 85, hiddenSites: [] },
 };
@@ -639,7 +639,7 @@ test('webSettingsView：合法值照用；不合法逐欄退回預設；共用�
   };
   const v = us.webSettingsView(s);
   assert.deepEqual(v, {
-    targetLang: 'ja', uiLang: 'en', displayMode: 'translation', disabledSites: ['x.com'], concurrency: 3,
+    targetLang: 'ja', uiLang: 'en', displayMode: 'translation', disabledSites: ['x.com'], concurrency: 3, webpageModel: null,
     webpage: { scope: 'all', continuous: false, autoTranslate: true, autoTranslateSites: [], minChars: 200, immediateChars: 0, translateToBottom: true, inlineReorder: true },
     floatingBall: { enabled: false, side: 'left', opacity: 10, hiddenSites: ['github.com'] },
   });
@@ -696,6 +696,7 @@ test('settingsCacheFrom：結果絕對沒有通行碼或像通行碼的欄位（
     schema: 1,
     general: { targetLang: 'en', uiLang: 'ja', displayMode: 'translation', disabledSites: ['a.com'] },
     concurrency: 2,
+    models: { webpage: 'haiku' },   // 只留網頁模型（懸浮球面板的下拉要顯示目前的值）
     webpage: { ...DEFAULT_WEB_VIEW.webpage, scope: 'all' },
     floatingBall: { ...DEFAULT_WEB_VIEW.floatingBall, side: 'left', hiddenSites: ['b.com'] },
     selection: { enabled: false, trigger: 'hover', blockedSites: ['c.com'], translateSameLang: true },
@@ -1127,12 +1128,26 @@ test('webPlaceholderWanted：名稱像敏感欄位（name／id／placeholder／a
 
 test('框架訊息：frameMsg／frameMsgOf 只認三種形狀；sid 是 32 個十六進位字元、序號 1–6', () => {
   const sid = 'ab'.repeat(16);
-  assert.deepEqual(us.frameMsg('hello'), { imtLite: 'frame-hello', v: 1 });
-  assert.deepEqual(us.frameMsg('ping'), { imtLite: 'frame-ping', v: 1 });
-  assert.deepEqual(us.frameMsg('sid', sid, 3), { imtLite: 'frame-sid', v: 1, sid, n: 3 });
-  assert.deepEqual(us.frameMsgOf(us.frameMsg('hello')), { type: 'hello' });
-  assert.deepEqual(us.frameMsgOf(us.frameMsg('ping')), { type: 'ping' });
-  assert.deepEqual(us.frameMsgOf(us.frameMsg('sid', sid, 6)), { type: 'sid', sid, n: 6 });
+  // 每則訊息都帶 v: 1（永遠是 1）與這一版的選配能力 caps；解析結果多一欄 caps（對方宣告的）
+  const caps = ['caps'];
+  assert.deepEqual(us.FRAME_CAPS, caps);
+  assert.deepEqual(us.frameMsg('hello'), { imtLite: 'frame-hello', v: 1, caps });
+  assert.deepEqual(us.frameMsg('ping'), { imtLite: 'frame-ping', v: 1, caps });
+  assert.deepEqual(us.frameMsg('sid', sid, 3), { imtLite: 'frame-sid', v: 1, sid, n: 3, caps });
+  assert.deepEqual(us.frameMsgOf(us.frameMsg('hello')), { type: 'hello', caps });
+  assert.deepEqual(us.frameMsgOf(us.frameMsg('ping')), { type: 'ping', caps });
+  assert.deepEqual(us.frameMsgOf(us.frameMsg('sid', sid, 6)), { type: 'sid', sid, n: 6, caps });
+  // 基線（舊版送的，不帶 caps）照樣合格；caps 格式不對的當沒帶，不影響握手
+  assert.deepEqual(us.frameMsgOf({ imtLite: 'frame-hello', v: 1 }), { type: 'hello', caps: [] });
+  assert.deepEqual(us.frameMsgOf({ imtLite: 'frame-sid', v: 1, sid, n: 2 }), { type: 'sid', sid, n: 2, caps: [] });
+  for (const junk of ['caps', { 0: 'caps' }, 7, null, [1, null, {}, 'UPPER', 'has space', 'x'.repeat(25), '']]) {
+    assert.deepEqual(us.frameMsgOf({ imtLite: 'frame-ping', v: 1, caps: junk }), { type: 'ping', caps: [] }, JSON.stringify(junk));
+  }
+  assert.deepEqual(us.frameCapsOf(['caps', 'ack-1', 'caps', 'x'.repeat(24)]), ['caps', 'ack-1', 'x'.repeat(24)], '不重複');
+  assert.equal(us.frameCapsOf(Array.from({ length: 40 }, (_, i) => `c${i}`)).length, 16, '最多 16 項');
+  assert.deepEqual([us.frameCapsHas(['caps'], 'caps'), us.frameCapsHas([], 'caps'), us.frameCapsHas(undefined, 'caps'), us.frameCapsHas(['caps'], 'ack')], [true, false, false, false]);
+  // v 不是 1 的一律丟棄（所以新能力不可以靠 v 升號宣告）
+  for (const v of [2, '1', undefined, 0]) assert.equal(us.frameMsgOf({ imtLite: 'frame-hello', v, caps }), null);
   for (const bad of [null, undefined, 'frame-hello', 1, [], {}, { imtLite: 'frame-hello' }, { imtLite: 'frame-hello', v: 2 }, { imtLite: 'other', v: 1 },
     us.frameMsg('sid', sid, 0), us.frameMsg('sid', sid, 7), us.frameMsg('sid', sid, 1.5), us.frameMsg('sid', sid.toUpperCase(), 1),
     us.frameMsg('sid', sid.slice(1), 1), us.frameMsg('sid', `${sid}0`, 1), us.frameMsg('sid', 'token', 1), us.frameMsg('sid', undefined, 1)]) {
@@ -1218,4 +1233,22 @@ test('圖示字型：webIconClass 認 material-icons／material-symbols（含變
   for (const s of ['search', 'arrow_back', ' keyboard_arrow_down ', '3d_rotation', 'add circle', 'chevron-right', 'x'.repeat(40)]) assert.equal(us.webIconTextShape(s), true, s);
   for (const s of ['', '   ', null, 'Hello, world!', 'What?', '搜尋', 'x'.repeat(41), 'a.b', '\ue900']) assert.equal(us.webIconTextShape(s), false, String(s));
   assert.equal(us.WEB_ICON_TEXT_MAX, 40);
+});
+
+test('A12 webSettingsView.webpageModel 與快照：只認五個已知值（其他、非字串 → null）；快照存讀一致、舊快照沒有 → null；webModelsOf 三種狀態', () => {
+  for (const m of ['opus', 'sonnet', 'haiku', 'plamo', 'google']) {
+    assert.equal(us.webSettingsView({ models: { webpage: m } }).webpageModel, m);
+    assert.equal(us.settingsCacheView(us.settingsCacheFrom({ models: { webpage: m } })).webpageModel, m);
+  }
+  for (const bad of ['gpt', 'Opus', 1, null, ['haiku'], { webpage: 'haiku' }]) assert.equal(us.webSettingsView({ models: { webpage: bad } }).webpageModel, null, JSON.stringify(bad));
+  assert.equal(us.webSettingsView({ models: 'haiku' }).webpageModel, null);
+  const old = us.settingsCacheFrom({ general: { targetLang: 'ja' } });
+  delete old.models;
+  assert.equal(us.settingsCacheView(old).webpageModel, null, '舊快照沒有 models');
+  assert.equal(us.settingsCacheView(old).targetLang, 'ja');
+  assert.equal(us.webModelsOf(undefined), null);
+  assert.equal(us.webModelsOf({}), null, '舊伺服器');
+  assert.equal(us.webModelsOf({ webpageModels: 'haiku' }), null);
+  assert.deepEqual(us.webModelsOf({ webpageModels: [] }), []);
+  assert.deepEqual(us.webModelsOf({ webpageModels: ['haiku', 'gpt', 'google', 'haiku', 3, null, 'plamo'] }), ['haiku', 'google', 'plamo'], '只留已知值、去重、照伺服器順序');
 });

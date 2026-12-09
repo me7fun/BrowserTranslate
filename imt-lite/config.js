@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
+const { DEFAULT_HAAS_URL, DEFAULT_HAAS_MODEL, validateHaasUrl, validateHaasModel } = require('./live-haas'); // 只有常數與純函式，載入時不做 I/O
+
 const ALLOWED_MODELS = Object.freeze(['opus', 'sonnet', 'haiku']);   // 順序＝設定頁模型選單的順序（由強到弱）；只有 Claude 模型
 // 本機 PLaMo 3（llama-server）：只有這幾個用途的 models.<用途> 可以設成 'plamo'（plans/imt-lite-plamo-all.md）。
 // 寫作輔助（要改寫潤飾）、圖片翻譯（要讀圖）不提供；直播字幕另用 live.engine 選引擎（models.live 仍是 Claude 模型）
@@ -37,6 +39,9 @@ const WHISPER_MODELS = Object.freeze(['large-v3-turbo', 'large-v3', 'medium', 's
 const MAX_PYTHON_PATH = 512;
 // 直播字幕的翻譯引擎：claude（常駐隔離 claude）｜plamo（快速模式：本機 PLaMo 3 Translate 2B，llama-server）
 const LIVE_ENGINES = Object.freeze(['claude', 'plamo']);
+// 直播字幕的「語音辨識」引擎（和上面的翻譯引擎 live.engine 無關）：whisper＝內建的 faster-whisper；
+// haas＝使用者自己執行的 speech.cpp（Haas-ja，只有日文）
+const LIVE_ASR_ENGINES = Object.freeze(['whisper', 'haas']);
 // 本機 PLaMo 的模型大小（plamo.size）：只選 live-plamo.js 的固定檔名（PLAMO_MODEL_FILES），不收任意路徑；2b 是預設（8b 較慢、約 5.4 GB 顯存）
 const PLAMO_SIZES = Object.freeze(['2b', '8b']);
 // 本機 PLaMo 同時翻幾段（plamo.parallel）＝llama-server 的格數（-np）。只在 llama-server 啟動時讀一次（live-plamo.js），
@@ -159,6 +164,17 @@ function defaultConfig() {
       // 空字串＝%LOCALAPPDATA%\imt-lite\plamo\llama\llama-server.exe 與 ...\plamo\models\plamo-3-translate-2b-Q4_K_M.gguf
       plamoServerPath: '',
       plamoModelPath: '',
+      // 語音辨識引擎（LIVE_ASR_ENGINES 其中之一）。haas＝把切好的段落送給使用者自己開著的 speech.cpp（speech serve Haas-ja-v1.0）；
+      // 只有日文。沒開、找不到模型、連續失敗 → 直播字幕停在錯誤狀態（HAAS_UNAVAILABLE／HAAS_MODEL_MISSING），不會自動改用 Whisper。
+      asrEngine: 'whisper',
+      // Haas 服務的位址與模型名：只能手動改 config.json（/api/settings 不回傳也不接受，任何更新都保留原值；設定頁只顯示）。
+      // 為什麼不開放設定頁改（使用者決定，2026-12-09）：設定頁的寫入端點（PUT /api/settings）只要有通行碼就能呼叫。位址若能從那裡改，
+      // 任何拿到通行碼的程式（或被誘導的腳本）都能把直播的聲音改送到這台電腦上別的連接埠——即使只收本機位址，本機上搶聽某個埠的
+      // 程式就能收到音訊。只能改檔案的話，要改位址得先有這台電腦的檔案寫入權，門檻高一級。
+      // 以後若要改成設定頁可改，至少要先做到：改位址時在設定頁另外確認一次、啟動時核對 /v1/models 的模型名，並重新評估本機搶埠的風險。
+      // 位址規則見 live-haas.js 的 validateHaasUrl（只收 http://127.0.0.1｜[::1]｜localhost:<埠>；localhost 會改寫成 127.0.0.1）
+      haasUrl: DEFAULT_HAAS_URL,
+      haasModel: DEFAULT_HAAS_MODEL, // 名稱分大小寫（speech.cpp 的 /v1/models 回什麼就要寫什麼）
     },
     // 本機 PLaMo（所有選它的功能共用同一個 llama-server）：size＝PLAMO_SIZES 其中之一，決定載入哪個模型檔
     //（live.plamoModelPath 手動覆寫時以覆寫為準）。常駐中改大小 → 先停舊行程再以新模型載入（plamo-host.js）
@@ -208,6 +224,8 @@ function deepFreeze(obj) {
 
 // 只能手動改 config.json 的 live 路徑鍵（指定伺服器要執行或載入的檔案）：不回傳、不接受、任何更新都保留原值
 const LIVE_LOCAL_PATH_KEYS = Object.freeze(['pythonPath', 'plamoServerPath', 'plamoModelPath']);
+// 只能手動改 config.json 的 live 鍵（全部）：上面的路徑鍵＋Haas 服務的位址與模型名（理由見 defaultConfig 的 live.haasUrl）
+const LIVE_LOCAL_KEYS = Object.freeze([...LIVE_LOCAL_PATH_KEYS, 'haasUrl', 'haasModel']);
 const MAX_GOOGLE_API_KEY = 200;
 const GOOGLE_API_KEY_RE = /^[\x21-\x7e]*$/;   // 只允許可見 ASCII（空字串＝沒設定）
 
@@ -216,7 +234,7 @@ const GOOGLE_API_KEY_RE = /^[\x21-\x7e]*$/;   // 只允許可見 ASCII（空字�
 function toPublicSettings(config) {
   const { claude, ...rest } = config; // eslint-disable-line no-unused-vars
   const out = clone(rest);
-  if (isPlainObject(out.live)) for (const k of LIVE_LOCAL_PATH_KEYS) delete out.live[k];
+  if (isPlainObject(out.live)) for (const k of LIVE_LOCAL_KEYS) delete out.live[k];
   if (isPlainObject(out.google)) out.google = { apiKeySet: typeof out.google.apiKey === 'string' && out.google.apiKey !== '' };
   return out;
 }
@@ -500,6 +518,12 @@ function validateSettings(input) {
     checkInt(errors, 'live.releaseAfterSec', lv.releaseAfterSec, 0, MAX_RELEASE_AFTER_SEC);
     const gl = checkPlamoGlossary(errors, 'live.plamoGlossary', lv.plamoGlossary);
     if (gl) lv.plamoGlossary = gl;
+    checkEnum(errors, 'live.asrEngine', lv.asrEngine, LIVE_ASR_ENGINES);
+    // Haas 服務的位址：通過就存正規化後的寫法（localhost → 127.0.0.1、去掉結尾的 /）。
+    // 「埠不可等於伺服器自己的埠」只在選了 Haas 時才擋：沒選的人（含舊設定檔補進來的預設 8080）伺服器剛好開在同一個埠也要能啟動、能改埠；
+    // 真的要用 Haas 時（切換引擎、啟動 worker）會再擋一次
+    try { lv.haasUrl = validateHaasUrl(lv.haasUrl, lv.asrEngine === 'haas' ? value.port : undefined); } catch (err) { errors.push({ path: 'live.haasUrl', message: err.message }); }
+    try { validateHaasModel(lv.haasModel); } catch (err) { errors.push({ path: 'live.haasModel', message: err.message }); }
   }
 
   const pl = value.plamo;
@@ -675,12 +699,12 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises } = {}
       const safePatch = clone(patch);
       delete safePatch.token;
       delete safePatch.claude;
-      if (isPlainObject(safePatch.live)) for (const k of LIVE_LOCAL_PATH_KEYS) delete safePatch.live[k];
+      if (isPlainObject(safePatch.live)) for (const k of LIVE_LOCAL_KEYS) delete safePatch.live[k];
       const merged = deepMerge(base, safePatch);
       merged.token = base.token;
       merged.claude = clone(base.claude);
-      // live 的路徑鍵（pythonPath、plamoServerPath、plamoModelPath）同 token／claude：只從 config.json 讀，任何更新都保留原值
-      if (isPlainObject(base.live) && isPlainObject(merged.live)) for (const k of LIVE_LOCAL_PATH_KEYS) merged.live[k] = base.live[k];
+      // live 的路徑鍵（pythonPath、plamoServerPath、plamoModelPath）與 Haas 的位址、模型名同 token／claude：只從 config.json 讀，任何更新都保留原值
+      if (isPlainObject(base.live) && isPlainObject(merged.live)) for (const k of LIVE_LOCAL_KEYS) merged.live[k] = base.live[k];
       // 閱讀方式改了：live.bilingual 跟著寫（還沒更新的舊腳本靠它決定直播字幕要不要顯示原文）
       const mode = isPlainObject(merged.general) ? merged.general.displayMode : undefined;
       if (isPlainObject(merged.live) && DISPLAY_MODES.includes(mode) && !(isPlainObject(base.general) && base.general.displayMode === mode)) {
@@ -741,11 +765,13 @@ module.exports = {
   LIVE_SHORTCUTS,
   WHISPER_MODELS,
   LIVE_ENGINES,
+  LIVE_ASR_ENGINES,
   PLAMO_SIZES,
   PLAMO_PARALLEL_MIN,
   PLAMO_PARALLEL_MAX,
   DEFAULT_PLAMO_PARALLEL,
   LIVE_LOCAL_PATH_KEYS,
+  LIVE_LOCAL_KEYS,
   MAX_RELEASE_AFTER_SEC,
   MAX_PLAMO_GLOSSARY,
   MAX_PLAMO_TERM_CHARS,

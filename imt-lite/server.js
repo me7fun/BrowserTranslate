@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const {
   loadOrCreateConfig, createConfigStore, sanitizePatch, toResponseSettings, ConfigError,
   siteHostOf, isSiteHost,
-  ALLOWED_MODELS, PLAMO_TASKS, GOOGLE_TASKS, TARGET_LANGS, UI_LANGS,
+  ALLOWED_MODELS, PLAMO_TASKS, GOOGLE_TASKS, TARGET_LANGS, UI_LANGS, PLAMO_MODEL, GOOGLE_MODEL,
 } = require('./config');
 const security = require('./security');
 const { HttpError } = security;
@@ -37,6 +37,7 @@ const { createWhisperManager } = require('./live-whisper');
 const { createLiveTranslator } = require('./live-claude');
 const { createLiveService } = require('./live');
 const { createPlamoManager } = require('./live-plamo');
+const liveHaas = require('./live-haas');
 const { createPlamoHost } = require('./plamo-host');
 const { createPlamoTranslator } = require('./plamo-translate');
 
@@ -87,6 +88,12 @@ function parseUserscriptVersion(text) {
 // GET /userscript/latest 的上限與版本格式（parseUserscriptVersion 是寬鬆解析，這個端點自己再嚴格檢查）
 const USERSCRIPT_MAX_BYTES = 2 * 1024 * 1024;
 const USERSCRIPT_STRICT_VERSION_RE = /^\d+\.\d+\.\d+$/;
+// 這一版腳本至少要搭配第幾版外殼（安裝版那一層）：讀檔內的「const SHELL_NEEDED = 數字;」；沒有這一行的舊檔＝1
+const USERSCRIPT_SHELL_NEEDED_RE = /^const SHELL_NEEDED = (\d{1,4});/m;
+function parseUserscriptShellNeeded(text) {
+  const m = USERSCRIPT_SHELL_NEEDED_RE.exec(text);
+  return m && Number(m[1]) >= 1 ? Number(m[1]) : 1;
+}
 
 function errorBody(code, message, details) {
   const error = { code, message };
@@ -159,18 +166,26 @@ function validatePollBody(body) {
   return { tickets, waitMs, drop, urgent, seen };
 }
 
+const isPlainObjectBody = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
 // ---- PATCH /api/settings/quick 的內容檢查（值的列舉交給 validateSettings；這裡只管鍵與形狀）----
-const QUICK_KEYS = ['targetLang', 'displayMode', 'scope', 'autoTranslateSite'];
+const QUICK_KEYS = ['targetLang', 'displayMode', 'scope', 'autoTranslateSite', 'webpageModel'];
 const QUICK_SITE_KEYS = ['host', 'enabled'];
 
-// 回傳錯誤明細陣列（空陣列＝可以送進 store）
-function validateQuickBody(body) {
+// 回傳錯誤明細陣列（空陣列＝可以送進 store）。ctx.webpageModels：當下網頁翻譯可選的模型（在授權檢查之後由呼叫端算好）
+function validateQuickBody(body, ctx = {}) {
   if (!isPlainObject(body)) return [{ path: '', message: '請求內容必須是 JSON 物件' }];
   const keys = Object.keys(body);
   if (keys.length === 0) return [{ path: '', message: '至少要有一個設定' }];
   const errors = [];
   for (const k of keys) {
     if (!QUICK_KEYS.includes(k)) errors.push({ path: k, message: '不認得的欄位' });
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'webpageModel')) {
+    const list = Array.isArray(ctx.webpageModels) ? ctx.webpageModels : [];
+    if (typeof body.webpageModel !== 'string' || !list.includes(body.webpageModel)) {
+      errors.push({ path: 'webpageModel', message: `必須是目前可選的模型之一（${list.join('、')}）` });
+    }
   }
   if (Object.prototype.hasOwnProperty.call(body, 'autoTranslateSite')) {
     const site = body.autoTranslateSite;
@@ -209,6 +224,7 @@ function quickPatch(cur, body) {
     if (!enabled && has) webpage.autoTranslateSites = list.filter((e) => siteHostOf(e) !== host);
   }
   if (Object.keys(webpage).length) patch.webpage = webpage;
+  if ('webpageModel' in body) patch.models = { webpage: body.webpageModel };
   return patch;
 }
 
@@ -883,6 +899,7 @@ async function createServer(options = {}) {
         // 可以選「PLaMo 3（本機）」（models.<用途>＝'plamo'）的用途；直播字幕另用 live.engine
         plamoTasks: [...PLAMO_TASKS],
         googleTasks: [...GOOGLE_TASKS],
+        webpageModels: webpageModelsOf(store.get()),
         targetLangs: [...TARGET_LANGS],
         uiLangs: [...UI_LANGS],
         userscriptVersion,
@@ -921,7 +938,9 @@ async function createServer(options = {}) {
     security.requireJsonContentType(req);
     const body = await security.readJsonBody(req);
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    const errors = validateQuickBody(body);
+    // 可選模型清單只在要改模型時才算（要查 PLaMo 檔案在不在）；授權檢查已在上面做完
+    const ctx = isPlainObjectBody(body) && Object.prototype.hasOwnProperty.call(body, 'webpageModel') ? { webpageModels: webpageModelsOf(store.get()) } : {};
+    const errors = validateQuickBody(body, ctx);
     if (errors.length) throw new HttpError(400, 'INVALID_SETTINGS', '設定值不正確', errors);
     let result;
     try {
@@ -930,6 +949,9 @@ async function createServer(options = {}) {
       if (e instanceof ConfigError) throw new HttpError(400, 'INVALID_SETTINGS', '設定值不正確', e.details);
       throw new HttpError(500, 'CONFIG_WRITE_FAILED', `寫入 config.json 失敗：${e.message}`);
     }
+    // 網頁翻譯模型真的換了才同步本機 PLaMo（選了 → 載入；改走 → 倒數釋放）；只改語言等不碰它的崩潰計數
+    const prevModel = result.previous && result.previous.models ? result.previous.models.webpage : undefined;
+    if (result.settings.models && result.settings.models.webpage !== prevModel) plamoHost.sync('settings');
     const { token, ...settings } = toResponseSettings(result.settings); // eslint-disable-line no-unused-vars
     sendJson(res, 200, { ok: true, settings });
   }
@@ -965,8 +987,29 @@ async function createServer(options = {}) {
       // PLaMo 選項不可選）；sizes：各大小的模型檔在不在
       plamo: { ...plamoHost.status(), ...plamoFiles(s) },
       // 直播字幕的語音辨識（Whisper）唯讀狀態：loaded｜loading｜releasing（releaseInMs）｜stopped｜error（設定頁「直播字幕」分頁的狀態列與「立即釋放」用）
-      whisper: liveService.whisperStatus(),
+      // engine＝辨識引擎（whisper｜haas）：worker 在跑或停在錯誤時是它啟動用的那個，否則是設定值（live.asrEngine）
+      whisper: whisperSummary(),
+      // 只在設定選了 Haas（live.asrEngine === 'haas'）時才有：使用者自己執行的 speech.cpp 的唯讀狀態。url／model 只能手動改 config.json
+      //（設定頁只顯示，不在 /api/settings 裡）；reachable＝/v1/models 有回應、modelFound＝清單裡有 model（5 秒快取，最多等 1 秒；不送音訊）
+      ...(s.live.asrEngine === 'haas'
+        ? { haas: { url: s.live.haasUrl, model: s.live.haasModel, ...(await liveHaas.probe(s.live.haasUrl, s.live.haasModel)) } }
+        : {}),
     });
+  }
+  // 語音辨識的狀態摘要（/api/status 與「立即釋放」的回應共用）：live.js 的 whisperStatus() 再加辨識引擎
+  function whisperSummary() {
+    return { ...liveService.whisperStatus(), engine: liveService.asrEngine() };
+  }
+  // 網頁翻譯可選的模型（懸浮球面板的下拉、PATCH /api/settings/quick 的 webpageModel 白名單）：
+  // Claude 模型＋PLaMo（執行檔與所選大小的模型都在才列）＋Google
+  function webpageModelsOf(cfg) {
+    const out = [...ALLOWED_MODELS];
+    if (PLAMO_TASKS.includes('webpage')) {
+      const f = plamoFiles(cfg);
+      if (f.serverFound && f.modelFound) out.push(PLAMO_MODEL);
+    }
+    if (GOOGLE_TASKS.includes('webpage')) out.push(GOOGLE_MODEL);
+    return out;
   }
   function plamoFiles(cfg) {
     let a = {};
@@ -1029,7 +1072,7 @@ async function createServer(options = {}) {
       throw new HttpError(409, r.code, r.code === 'WHISPER_IN_USE' ? '直播字幕還在用語音辨識，關掉直播字幕後才能釋放' : '語音辨識本來就沒載入，不需要釋放');
     }
     await liveService.waitWhisperExited(); // 等 worker 確認結束才回（上限 live.js 的 releaseWaitMs＝5 秒；逾時回 state:'stopping'）
-    sendJson(res, 200, { ok: true, whisper: liveService.whisperStatus() });
+    sendJson(res, 200, { ok: true, whisper: whisperSummary() });
   }
 
   async function handleCacheClear(req, res) {
@@ -1152,6 +1195,7 @@ async function createServer(options = {}) {
 
   // 油猴腳本載入器向伺服器要新版：一律要通行碼（不接受同源豁免）→ 開關 → 每次重讀磁碟 → 大小 → 嚴格版本。
   // code 是檔案原文（不換 @downloadURL 的埠號）；signature＝HMAC-SHA256(通行碼, UTF-8(code))，腳本端用同一把鑰匙驗。
+  // shellNeeded＝這一版至少要第幾版外殼（設定頁拿來提示「安裝的腳本外殼較舊，請重新安裝」；舊腳本不看這一欄）。
   // 這裡不寫 log：通行碼、簽章、程式內容都不可出現在 log。
   async function handleUserscriptLatest(req, res) {
     const cfg = store.get();
@@ -1186,7 +1230,7 @@ async function createServer(options = {}) {
       throw new HttpError(500, 'USERSCRIPT_VERSION_INVALID', '瀏覽器腳本的 @version 必須是 x.y.z（純數字、最長 20 字元）');
     }
     const signature = crypto.createHmac('sha256', cfg.token).update(code, 'utf8').digest('hex');
-    sendJson(res, 200, { version, code, signature });
+    sendJson(res, 200, { version, code, signature, shellNeeded: parseUserscriptShellNeeded(code) });
   }
 
   const routes = {
@@ -1357,7 +1401,7 @@ async function createServer(options = {}) {
   };
 }
 
-module.exports = { createServer, parseUserscriptVersion };
+module.exports = { createServer, parseUserscriptVersion, parseUserscriptShellNeeded };
 
 if (require.main === module) {
   main();

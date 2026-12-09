@@ -513,3 +513,38 @@ test('Claude 路徑的快取鍵逐字不變：paragraphKey／selectionCacheKey �
   assert.equal(selection.selectionCacheKey({ model: 'haiku', targetLang: 'en', text: 'y', context: 'ctx' }),
     makeKey({ task: 'selection', model: 'haiku', promptVersion: selection.PROMPT_VERSION, input: { targetLang: 'en', text: 'y', contextHash: h } }));
 });
+
+test('A12 懸浮球面板換網頁模型：meta.webpageModels 依 PLaMo 檔案列出；quick 寫 webpageModel 成功寫檔、改成 plamo 會載入、改走會倒數釋放；不在清單／缺檔選 plamo → 400 不落盤；沒通行碼 401 不落盤', async (t) => {
+  const meta = async (s) => (await s.req({ path: '/api/settings', headers: s.auth() })).json.meta.webpageModels;
+  const quick = (s, body, headers) => s.req({ method: 'PATCH', path: '/api/settings/quick', headers: headers || s.auth(), body });
+  const disk = (s) => JSON.parse(fs.readFileSync(path.join(s.dir, 'config.json'), 'utf8'));
+
+  const missing = await startServer(t, { plamo: { modelFound: false } });
+  assert.deepEqual(await meta(missing), ['opus', 'sonnet', 'haiku', 'google'], '缺模型檔：不列 plamo');
+  const before = fs.readFileSync(path.join(missing.dir, 'config.json'));
+  for (const body of [{ webpageModel: 'plamo' }, { webpageModel: 'gpt' }, { webpageModel: 1 }, { webpageModel: null }, { webpageModel: 'google', targetLang: 'xx' }]) {
+    const r = await quick(missing, body);
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.ok(r.json.error.details.some((d) => d.path === (body.targetLang ? 'general.targetLang' : 'webpageModel')), JSON.stringify(body));
+  }
+  const noTok = await quick(missing, { webpageModel: 'google' }, {});
+  assert.equal(noTok.status, 401);
+  assert.deepEqual(fs.readFileSync(path.join(missing.dir, 'config.json')), before, '400／401 都不落盤');
+
+  const s = await startServer(t, { liveLimits: { plamoHost: { releaseMs: 100 } } });
+  assert.deepEqual(await meta(s), ['opus', 'sonnet', 'haiku', 'plamo', 'google']);
+  let r = await quick(s, { webpageModel: 'google' });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.settings.models.webpage, 'google');
+  assert.ok(!r.text.includes(s.token), '回應不含通行碼');
+  assert.equal(disk(s).models.webpage, 'google');
+  assert.equal(disk(s).models.selection, defaultConfig().models.selection, '其他用途的模型不動');
+
+  r = await quick(s, { webpageModel: 'plamo' });
+  assert.equal(r.status, 200, r.text);
+  await until(async () => (await s.status()).plamo.state === 'loaded', '改成 plamo → 載入');
+  r = await quick(s, { webpageModel: 'haiku', targetLang: 'ja' });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual([disk(s).models.webpage, disk(s).general.targetLang], ['haiku', 'ja']);
+  await until(() => s.srv.children.size === 0, '改走 → 倒數後釋放');
+});

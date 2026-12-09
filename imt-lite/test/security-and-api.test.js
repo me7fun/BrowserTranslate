@@ -303,13 +303,14 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.equal(r.json.settings.ticketMode, false);
     assert.equal(r.json.settings.token, s.token);
     assert.equal(r.json.settings.claude, undefined);
-    assert.deepEqual(Object.keys(r.json.settings.live).sort(), ['bilingual', 'displayLines', 'enabled', 'engine', 'plamoGlossary', 'releaseAfterSec', 'shortcut', 'whisperModel'], '不含 pythonPath 與 PLaMo 路徑');
+    assert.deepEqual(Object.keys(r.json.settings.live).sort(), ['asrEngine', 'bilingual', 'displayLines', 'enabled', 'engine', 'plamoGlossary', 'releaseAfterSec', 'shortcut', 'whisperModel'], '不含 pythonPath、PLaMo 路徑、Haas 的位址與模型名');
     assert.deepEqual(Object.keys(r.json.settings.general).sort(), ['disabledSites', 'displayMode', 'learningMode', 'targetLang', 'theme', 'translationOrder', 'uiLang']);
     assert.equal(r.json.settings.general.uiLang, 'zh-TW');
     assert.deepEqual(r.json.meta, {
       listeningPort: s.port, restartRequired: true, // 測試監聽隨機 port，與設定的 8787 不同
       allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage'], targetLangs: ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'],
       uiLangs: ['zh-TW', 'en', 'ja'], userscriptVersion: TEST_SCRIPT_VERSION,
+      webpageModels: ['opus', 'sonnet', 'haiku', 'google'], // 測試機沒有 PLaMo 檔 → 不列 plamo
     });
     assert.deepEqual(r.json.settings.subtitles, defaultConfig().subtitles);
     // 網頁與反白的思考開關：預設關，公開設定看得到（設定頁靠它決定要不要顯示開關）

@@ -450,11 +450,168 @@ test('快速模式修訂 4：會話結束 → releaseAfterSec 到期 stop（stat
   assert.equal(s.launches().length, 2);
   assert.equal((await svc.poll({ sessionId: r2.sessionId })).state, 'ready');
 });
+// ---- 辨識引擎 Haas（plans/imt-lite-live-haas.md 階段 1）----
+const HAAS_CFG = { live: { asrEngine: 'haas' } };
+const HAAS_ARGS = ['--engine', 'haas', '--haas-url', 'http://127.0.0.1:8080', '--haas-model', 'Haas-ja-v1.0'];
+const strip = (l) => l.replace(/^.*task=live /, '');
+
+test('Haas：沒選 Haas 時啟動參數與 log 逐字不變（不帶 --engine／--haas-*、spawn 那一行沒有 asr=）；result 事件沒有 engine 欄位', async (t) => {
+  const s = setup(t);
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  const [l] = s.launches();
+  assert.deepEqual(l.argv, ['--model', 'large-v3-turbo', '--device', 'auto']);
+  assert.ok(s.logs.map(strip).includes('event=whisper-spawn model=large-v3-turbo device=auto'));
+  assert.ok(s.logs.map(strip).includes('event=whisper-ready device=cuda computeType=float16 loadMs=30'));
+  assert.equal(s.m.getStatus().engine, 'whisper');
+  s.m.sendAudio(1, 0, SPEECH('A'));
+  s.m.sendAudio(1, 1, SILENCE());
+  await until(() => s.results.length === 1, 'result');
+  assert.equal('engine' in s.results[0], false);
+  assert.deepEqual(Object.keys(s.results[0]).sort(), ['audioMs', 'detectedLanguage', 'detectedProbability', 'hint', 'language', 'languageProbability', 'redetected', 'seq', 'session', 'text', 'whisperMs']);
+});
+
+test('Haas：選了 Haas → 同一組參數後面多帶 --engine haas --haas-url --haas-model；ready 的 device 是 haas；result 帶 engine:haas（語言固定 ja）；位址的 localhost 改寫成 127.0.0.1', async (t) => {
+  const s = setup(t, { cfgPatch: HAAS_CFG });
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  assert.deepEqual(s.launches()[0].argv, ['--model', 'large-v3-turbo', '--device', 'auto', ...HAAS_ARGS]);
+  const st = s.m.getStatus();
+  assert.deepEqual([st.device, st.computeType, st.engine], ['haas', null, 'haas']);
+  assert.ok(s.logs.map(strip).includes('event=whisper-spawn model=large-v3-turbo device=auto asr=haas'));
+  s.m.sendAudio(1, 0, SPEECH('EN:not english for haas'), 'en', ['zh']);
+  s.m.sendAudio(1, 1, SILENCE());
+  await until(() => s.results.length === 1, 'result');
+  const r = s.results[0];
+  assert.deepEqual([r.engine, r.language, r.languageProbability, r.hint, r.redetected], ['haas', 'ja', 1, null, false]);
+  // 設定檔裡手寫的 localhost（繞過 config.js 的正規化，直接給管理器）：傳給 worker 前改寫
+  const b = setup(t, { cfgPatch: { live: { asrEngine: 'haas', haasUrl: 'http://localhost:9000/', haasModel: 'my.model_1' } } });
+  b.m.ensureStarted();
+  await until(() => b.m.getStatus().state === 'ready', 'ready');
+  assert.deepEqual(b.launches()[0].argv.slice(-6), ['--engine', 'haas', '--haas-url', 'http://127.0.0.1:9000', '--haas-model', 'my.model_1']);
+});
+
+test('Haas：位址或模型名不合規則（區網 IP、https、帶路徑、和伺服器同一個埠、模型名有空白）→ error HAAS_UNAVAILABLE、不啟動任何行程', async (t) => {
+  const port = defaultConfig().port;
+  for (const live of [
+    { haasUrl: 'http://192.168.1.10:8080' }, { haasUrl: 'https://127.0.0.1:8080' }, { haasUrl: 'http://127.0.0.1:8080/v1' },
+    { haasUrl: 'http://127.0.0.2:8080' }, { haasUrl: 'http://2130706433:8080' }, { haasUrl: 'http://user:pw@127.0.0.1:8080' },
+    { haasUrl: `http://127.0.0.1:${port}` }, { haasModel: 'bad model' }, { haasModel: '' }, { haasUrl: null },
+  ]) {
+    const s = setup(t, { cfgPatch: { live: { asrEngine: 'haas', ...live } } });
+    s.m.ensureStarted({ userInitiated: true });
+    const st = s.m.getStatus();
+    assert.deepEqual([st.state, st.errorCode, st.engine], ['error', 'HAAS_UNAVAILABLE', 'haas'], JSON.stringify(live));
+    await sleep(40);
+    assert.equal(s.launches().length, 0, JSON.stringify(live));
+    assert.equal(s.children.size, 0);
+    assert.ok(s.logs.some((l) => l.includes('event=haas-config-invalid')));
+    assert.ok(!s.logs.some((l) => l.includes('192.168') || l.includes('user:pw')), 'log 不印位址');
+  }
+});
+
+for (const [mode, code] of [['fatal-haas', 'HAAS_UNAVAILABLE'], ['fatal-haas-model', 'HAAS_MODEL_MISSING'], ['fatal-haas-warmup', 'HAAS_UNAVAILABLE']]) {
+  test(`Haas fatal（${mode}）：停在 ${code}、不自動重啟、不改用 Whisper（沒有任何一次不帶 --engine haas 的啟動）；使用者再按開始且過了重試間隔才重試（還是 Haas）`, async (t) => {
+    const s = setup(t, { cfgPatch: HAAS_CFG, env: { FAKE_WHISPER_MODE: mode } });
+    s.m.ensureStarted({ userInitiated: true });
+    await until(() => s.m.getStatus().state === 'error', 'error');
+    assert.deepEqual([s.m.getStatus().errorCode, s.m.getStatus().engine, s.m.getStatus().device], [code, 'haas', null]);
+    await sleep(150);
+    assert.equal(s.launches().length, 1, '不自動重啟');
+    s.m.ensureStarted();
+    assert.equal(s.launches().length, 1, '非使用者觸發不重試');
+    s.m.ensureStarted({ userInitiated: true });
+    await until(() => s.launches().length === 2, '使用者觸發重試');
+    await until(() => s.m.getStatus().state === 'error', 'error2');
+    for (const l of s.launches()) assert.deepEqual(l.argv.slice(-6), HAAS_ARGS, '每次啟動都是 Haas');
+    assert.ok(!s.logs.some((l) => l.includes('asr-fallback')));
+    assert.ok(s.logs.some((l) => l.includes(`event=whisper-fatal code=${code}`)));
+  });
+}
+
+test('Haas：ready 之後連續失敗（worker 送 fatal HAAS_UNAVAILABLE 後結束）→ 前兩段各回 item-error、第三段以 WHISPER_CRASHED 回報，狀態停在 error HAAS_UNAVAILABLE，不重啟', async (t) => {
+  const s = setup(t, { cfgPatch: HAAS_CFG, env: { FAKE_WHISPER_MODE: 'haas-down' } });
+  s.m.ensureStarted({ userInitiated: true });
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  for (let i = 0; i < 3; i++) {
+    s.m.sendAudio(1, i * 2, SPEECH(`S${i}`));
+    s.m.sendAudio(1, i * 2 + 1, SILENCE());
+    await until(() => s.itemErrors.length === i + 1, `item-error ${i}`);
+  }
+  await until(() => s.m.getStatus().state === 'error', 'error');
+  assert.equal(s.m.getStatus().errorCode, 'HAAS_UNAVAILABLE');
+  assert.deepEqual(s.itemErrors.map((e) => e.code), ['WHISPER_TRANSCRIBE_ERROR', 'WHISPER_TRANSCRIBE_ERROR', 'WHISPER_CRASHED']);
+  assert.equal(s.results.length, 0);
+  await sleep(120);
+  assert.equal(s.launches().length, 1, '不自動重啟、也沒有改用 Whisper');
+  assert.deepEqual(s.m.sendAudio(1, 9, SPEECH('X')), { accepted: false, dropped: false });
+});
+
+test('Haas：Whisper 模式的 worker 自稱 HAAS_* 的 fatal 不採信（歸 WHISPER_LOAD_FAILED）；自稱 engine:haas 的結果也不帶 engine', async (t) => {
+  const s = setup(t, { env: { FAKE_WHISPER_MODE: 'fatal-haas' } });
+  s.m.ensureStarted({ userInitiated: true });
+  await until(() => s.m.getStatus().state === 'error', 'error');
+  assert.equal(s.m.getStatus().errorCode, 'WHISPER_LOAD_FAILED');
+  // 假 worker 以 --engine haas 的行為回結果，但管理器是用 Whisper 啟動它的（workerCommand 偷加參數）
+  const b = setup(t, { workerCommand: () => ({ command: process.execPath, args: [FAKE, '--engine', 'haas'], checkExists: true }) });
+  b.m.ensureStarted();
+  await until(() => b.m.getStatus().state === 'ready', 'ready');
+  assert.deepEqual([b.m.getStatus().device, b.m.getStatus().engine], [null, 'whisper'], 'Whisper 模式不接受 device:haas');
+  b.m.sendAudio(1, 0, SPEECH('A'));
+  b.m.sendAudio(1, 1, SILENCE());
+  await until(() => b.results.length === 1, 'result');
+  assert.equal('engine' in b.results[0], false);
+});
+
+test('Haas：改 asrEngine／haasUrl／haasModel 都會停掉 worker，下次用新設定啟動；從 HAAS 的錯誤狀態切回 Whisper 也能馬上重來', async (t) => {
+  const s = setup(t);
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  const change = async (patch) => {
+    const prev = s.cfg.current;
+    s.cfg.current = deepMerge(prev, { live: patch });
+    assert.equal(s.m.onConfigChange(prev, s.cfg.current), true, JSON.stringify(patch));
+    assert.equal(s.m.getStatus().state, 'stopped');
+    await until(() => s.children.size === 0, '舊 worker 結束');
+    s.m.ensureStarted();
+    await until(() => s.m.getStatus().state === 'ready', 'ready');
+    return s.launches().at(-1).argv;
+  };
+  assert.deepEqual((await change({ asrEngine: 'haas' })).slice(-6), HAAS_ARGS);
+  assert.deepEqual((await change({ haasUrl: 'http://127.0.0.1:8090' })).slice(-6), ['--engine', 'haas', '--haas-url', 'http://127.0.0.1:8090', '--haas-model', 'Haas-ja-v1.0']);
+  assert.deepEqual((await change({ haasModel: 'Other-1' })).slice(-2), ['--haas-model', 'Other-1']);
+  assert.deepEqual((await change({ asrEngine: 'whisper' })).slice(-4), ['--model', 'large-v3-turbo', '--device', 'auto']);
+  assert.equal(s.m.getStatus().engine, 'whisper');
+  assert.equal(s.launches().length, 5);
+  // 錯誤狀態切回 Whisper
+  const e = setup(t, { cfgPatch: HAAS_CFG, env: { FAKE_WHISPER_MODE: 'fatal-haas' } });
+  e.m.ensureStarted({ userInitiated: true });
+  await until(() => e.m.getStatus().state === 'error', 'error');
+  const prev = e.cfg.current;
+  e.cfg.current = deepMerge(prev, { live: { asrEngine: 'whisper' } });
+  assert.equal(e.m.onConfigChange(prev, e.cfg.current), true);
+  assert.deepEqual([e.m.getStatus().state, e.m.getStatus().errorCode], ['stopped', null]);
+  e.m.ensureStarted();   // 不必 userInitiated、不必等重試間隔
+  await until(() => e.launches().length === 2, '以 Whisper 啟動');
+  assert.deepEqual(e.launches()[1].argv.slice(-4), ['--model', 'large-v3-turbo', '--device', 'auto']);
+});
+
+test('Haas：還沒 ready 就無聲結束不會把之後的啟動改成 --device cpu（Haas 不用顯示卡）', async (t) => {
+  const s = setup(t, { cfgPatch: HAAS_CFG, env: { FAKE_WHISPER_MODE: 'exit-loading' }, limits: { maxCrashes: 2 } });
+  s.m.ensureStarted();
+  await until(() => s.launches().length === 2, '重啟一次');
+  for (const l of s.launches()) assert.deepEqual(l.argv.slice(0, 4), ['--model', 'large-v3-turbo', '--device', 'auto']);
+});
 test('實例 marker：有給 childMarker 時命令列最後多帶 --imt-instance=<marker>；回空值 → 不啟動、error', async (t) => {
   const s = setup(t, { childMarker: () => 'imt-inst-0123456789ab' });
   s.m.ensureStarted();
   await until(() => s.m.getStatus().state === 'ready', 'ready');
   assert.deepEqual(s.launches()[0].argv.slice(-5), ['--model', 'large-v3-turbo', '--device', 'auto', '--imt-instance=imt-inst-0123456789ab']);
+  // Haas 引擎也帶 marker，而且 marker 永遠在最後（清殘留靠它認行程）
+  const h = setup(t, { cfgPatch: HAAS_CFG, childMarker: () => 'imt-inst-0123456789ab' });
+  h.m.ensureStarted();
+  await until(() => h.m.getStatus().state === 'ready', 'haas ready');
+  assert.deepEqual(h.launches()[0].argv.slice(-7), [...HAAS_ARGS, '--imt-instance=imt-inst-0123456789ab']);
   const s2 = setup(t, { childMarker: () => null });
   s2.m.ensureStarted();
   await until(() => s2.m.getStatus().state === 'error', 'error');

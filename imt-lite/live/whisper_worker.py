@@ -34,10 +34,26 @@
 #   才把每個切好的段落存成 16 kHz 單聲道 WAV，並在同資料夾的 segments.jsonl 記下檔名、辨識文字、語言、耗時；
 #   最多 DUMP_MAX_FILES 個，啟動時在 stderr 提示一次。設定頁、config.json 都開不了這個開關。
 # 模型只讀本機快取（HF_HUB_OFFLINE=1＋local_files_only=True），缺模型回 WHISPER_MODEL_MISSING、不下載。
+#
+# 辨識引擎（plans/imt-lite-live-haas.md）：啟動參數 --engine whisper（預設；不帶這個參數時上面的一切照舊，一個位元組都不變）｜haas。
+#   --engine haas --haas-url http://127.0.0.1:<埠> --haas-model <名稱>：切句照舊（Silero VAD），切好的每一段不交給 Whisper，
+#   改以 HTTP 送給使用者自己執行的 speech.cpp（Haas-ja，只有日文；OpenAI 相容 API）。這個模式不載入 Whisper 模型、不碰顯示卡。
+#   - 位址在這裡再驗一次（不相信呼叫端）：只收 http://127.0.0.1｜[::1]｜localhost:<埠>（localhost 改寫成 127.0.0.1，之後不做名稱解析），
+#     不可帶帳密、路徑、查詢字串；不合格 → fatal HAAS_UNAVAILABLE，一個請求都不送。
+#   - 請求明確不走任何代理（urllib 預設會讀環境變數與 Windows 的系統代理設定）、不跟隨轉址（3xx＝失敗）、回應最多讀 64 KB；
+#     音訊在記憶體裡包成 16 kHz 單聲道 WAV，不建立任何檔案。
+#   - 啟動：GET /v1/models 連不上 → fatal HAAS_UNAVAILABLE；清單裡沒有設定的模型名（大小寫要完全相同）→ fatal HAAS_MODEL_MISSING；
+#     再送一次暖機音訊，失敗 → fatal HAAS_UNAVAILABLE（reason 以 warmup 開頭）。都過了才發 ready（device 是 "haas"、computeType 是 null）。
+#   - ready 之後：單段失敗照舊吐 error；連續 HAAS_MAX_FAILS 段失敗 → fatal HAAS_UNAVAILABLE 後結束（成功一次就歸零）。
+#     Node 端收到 HAAS_* 的 fatal 就停在錯誤狀態，不會改用 Whisper。
+#   - 只有這個模式的 result 多一個欄位 "engine":"haas"（language 固定 "ja"、languageProbability 1；不重轉）；存檔開關的 segments.jsonl 同。
+#   隱私（補充）：選 haas 時，切好的段落會以 HTTP 送到本機回送位址上使用者自己執行的服務；fatal 的 reason 只有分類與例外類別，不含回應內容。
+#   殘餘風險：本機有別的程式搶先聽那個埠時音訊會送給它；/v1/models 的模型名核對擋得掉「剛好有別的服務」，擋不了刻意偽裝的本機程式。
 
 import base64
 import gc
 import glob
+import io
 import json
 import os
 import queue
@@ -46,6 +62,9 @@ import site
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
+import uuid
 import wave
 from array import array
 from pathlib import Path
@@ -78,6 +97,15 @@ LOGPROB_DELTA = 0.15                        # 重轉的正面證據 2：重轉�
 DUMP_ENV = 'IMT_ASR_DUMP_DIR'               # 開發用：設了才把切好的段落存檔（見檔頭「隱私」）
 DUMP_MAX_FILES = 300
 CUDA_ERROR_RE = re.compile(r'cuda|cublas|cudnn|nvrtc|cufft|curand|gpu|out of memory', re.IGNORECASE)
+# Haas（--engine haas；規則同 live-haas.js 的 validateHaasUrl／validateHaasModel）
+HAAS_URL_RE = re.compile(r'http://(127\.0\.0\.1|\[::1\]|localhost):([1-9][0-9]{0,4})/?')   # 一律用 fullmatch
+HAAS_MODEL_RE = re.compile(r'[A-Za-z0-9._-]{1,64}')
+HAAS_MODELS_TIMEOUT_S = 2.0                 # 啟動時問模型清單
+HAAS_WARMUP_TIMEOUT_S = 30.0                # 啟動時的暖機請求（第一次含載入模型）
+HAAS_TIMEOUT_S = 5.0                        # 之後每一段（Node 端的單段時限 15 秒是最後一道）
+HAAS_MAX_BODY = 64 * 1024                   # 回應最多讀這麼多位元組，超過算失敗
+HAAS_MAX_TEXT = 2000                        # 辨識文字超過這麼多字就截斷
+HAAS_MAX_FAILS = 3                          # ready 之後連續這麼多段失敗 → fatal HAAS_UNAVAILABLE
 
 # os.add_dll_directory 的回傳物件要一直留著：物件被回收時目錄就從搜尋路徑移除
 _DLL_HANDLES = []
@@ -154,6 +182,8 @@ class Dumper:
                 f.writeframes(pcm)
             row = {'file': name, 'text': result.get('text'), 'language': result.get('language'),
                    'audioMs': len(pcm) // 2 * 1000 // SAMPLE_RATE, 'whisperMs': result.get('whisperMs')}
+            if result.get('engine'):   # 只有 Haas 產生的段才有（Whisper 的那一行不變）
+                row['engine'] = result.get('engine')
             with open(os.path.join(self.folder, 'segments.jsonl'), 'a', encoding='utf-8') as f:
                 f.write(json.dumps(row, ensure_ascii=False) + '\n')
             self.count += 1
@@ -171,18 +201,167 @@ def make_dumper(env=None):
 
 
 def parse_args(argv):
-    out = {'model': 'large-v3-turbo', 'device': 'auto'}
+    out = {'model': 'large-v3-turbo', 'device': 'auto', 'engine': 'whisper', 'haas_url': None, 'haas_model': None}
+    keys = {'--model': 'model', '--device': 'device', '--engine': 'engine', '--haas-url': 'haas_url', '--haas-model': 'haas_model'}
     i = 0
     while i < len(argv):
-        if argv[i] == '--model' and i + 1 < len(argv):
-            out['model'] = argv[i + 1]
-            i += 2
-        elif argv[i] == '--device' and i + 1 < len(argv):
-            out['device'] = argv[i + 1]
+        if argv[i] in keys and i + 1 < len(argv):
+            out[keys[argv[i]]] = argv[i + 1]
             i += 2
         else:
             i += 1
     return out
+
+
+def validate_haas_url(value):
+    """--haas-url → 正規化後的位址（http://127.0.0.1:<埠> 或 http://[::1]:<埠>）；不合規則丟 ValueError（訊息不含輸入值）。
+    規則同 live-haas.js：只收 http、主機只收字面的 127.0.0.1／[::1]／localhost（改寫成 127.0.0.1）、一定要寫埠、
+    不可帶帳密、查詢字串、片段，路徑只能是空或一個「/」。"""
+    m = HAAS_URL_RE.fullmatch(value) if isinstance(value, str) else None
+    if not m or int(m.group(2)) > 65535:
+        raise ValueError('haas-url 必須是本機回送位址（http://127.0.0.1:<埠>）')
+    return 'http://%s:%d' % ('127.0.0.1' if m.group(1) == 'localhost' else m.group(1), int(m.group(2)))
+
+
+def validate_haas_model(value):
+    if not isinstance(value, str) or not HAAS_MODEL_RE.fullmatch(value):
+        raise ValueError('haas-model 不合規則')
+    return value
+
+
+class HaasError(Exception):
+    """Haas 請求失敗的分類（http-<狀態碼>、too-large、bad-json、no-text）；訊息只有分類，不含回應內容。"""
+
+
+def haas_reason(kind, e):
+    """fatal 的 reason：分類＋例外類別（HaasError 再加它自己的分類）；不含位址以外的任何內容、不含回應內容。"""
+    if e is None:
+        return kind
+    return ('%s: %s' % (kind, e if isinstance(e, HaasError) else type(e).__name__))[:120]
+
+
+def haas_fatal(code, kind, e=None):
+    emit({'type': 'fatal', 'code': code, 'reason': haas_reason(kind, e)})
+    sys.exit(1)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None   # 不跟隨轉址：3xx 交給預設處理變成 HTTPError（＝失敗）
+
+
+def haas_model_ids(body):
+    """/v1/models 的回應 → 模型名清單（OpenAI 相容：{data:[{id}]}；也接受 {models:[...]}、直接是陣列、項目是字串）。看不懂＝空清單。"""
+    items = body if isinstance(body, list) else []
+    if isinstance(body, dict):
+        for k in ('data', 'models'):
+            if isinstance(body.get(k), list):
+                items = body[k]
+                break
+    out = []
+    for it in items[:1000]:
+        if isinstance(it, str):
+            out.append(it)
+        elif isinstance(it, dict):
+            out.extend(it[k] for k in ('id', 'name', 'model') if isinstance(it.get(k), str))
+    return out
+
+
+class HaasEngine:
+    """Haas-ja（使用者自己執行的 speech.cpp）：和 Engine 同一個介面，每一段以 HTTP 送到本機回送位址。說明見檔頭「辨識引擎」。"""
+
+    name = 'haas'
+    device = 'haas'
+    compute = None
+
+    def __init__(self, np, base, model):
+        self.np = np
+        self.base = validate_haas_url(base)     # 建構時再驗一次：這個類別不會對回送位址以外的地方送請求
+        self.model = validate_haas_model(model)
+        self.fails = 0
+        # ProxyHandler({})＝明確不走任何代理（不讀 HTTP_PROXY 等環境變數，也不讀 Windows 的系統代理設定）
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+    def supported(self):
+        return {'ja'}
+
+    def _fetch(self, path, timeout, data=None, headers=None):
+        """送一個請求，回解析後的 JSON。非 200、超過 HAAS_MAX_BODY、不是 JSON → HaasError；連不上、逾時 → urllib／socket 的例外。"""
+        req = urllib.request.Request(self.base + path, data=data, headers=headers or {})
+        try:
+            with self.opener.open(req, timeout=timeout) as r:
+                status = getattr(r, 'status', None)
+                body = r.read(HAAS_MAX_BODY + 1)
+        except urllib.error.HTTPError as e:
+            code = e.code
+            e.close()
+            raise HaasError('http-%d' % code) from None
+        if status != 200:
+            raise HaasError('http-%s' % status)
+        if len(body) > HAAS_MAX_BODY:
+            raise HaasError('too-large')
+        try:
+            return json.loads(body.decode('utf-8'))
+        except Exception:
+            raise HaasError('bad-json') from None
+
+    def _wav(self, audio):
+        if hasattr(audio, 'astype'):
+            pcm = (audio.clip(-1, 1) * 32767).astype('<i2').tobytes()
+        else:
+            pcm = array('h', (int(max(-1.0, min(1.0, x)) * 32767) for x in audio)).tobytes()
+        buf = io.BytesIO()   # 只在記憶體，不建立檔案
+        with wave.open(buf, 'wb') as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(SAMPLE_RATE)
+            f.writeframes(pcm)
+        return buf.getvalue()
+
+    def _recognize(self, audio, timeout):
+        boundary = uuid.uuid4().hex
+        parts = []
+        for k, v in (('model', self.model), ('response_format', 'json'), ('language', 'ja')):
+            parts.append(('--%s\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (boundary, k, v)).encode('utf-8'))
+        parts.append(('--%s\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\nContent-Type: audio/wav\r\n\r\n' % boundary).encode('utf-8'))
+        parts.append(self._wav(audio))
+        parts.append(('\r\n--%s--\r\n' % boundary).encode('utf-8'))
+        body = self._fetch('/v1/audio/transcriptions', timeout, data=b''.join(parts),
+                           headers={'Content-Type': 'multipart/form-data; boundary=' + boundary})
+        text = body.get('text') if isinstance(body, dict) else None
+        if not isinstance(text, str):
+            raise HaasError('no-text')
+        return text.strip()[:HAAS_MAX_TEXT]
+
+    def load(self):
+        """啟動檢查：模型清單 → 暖機。任何一步失敗都是 Haas 自己的 fatal（不發 ready、不會變成 WHISPER_LOAD_FAILED）。"""
+        try:
+            ids = haas_model_ids(self._fetch('/v1/models', HAAS_MODELS_TIMEOUT_S))
+        except Exception as e:
+            haas_fatal('HAAS_UNAVAILABLE', 'models', e)
+        if self.model not in ids:   # 大小寫要完全相同
+            haas_fatal('HAAS_MODEL_MISSING', 'models')
+        np = self.np
+        tone = (0.3 * np.sin(2 * np.pi * 440 * np.arange(SAMPLE_RATE // 2) / SAMPLE_RATE)).astype(np.float32)
+        try:
+            self._recognize(tone, HAAS_WARMUP_TIMEOUT_S)
+        except Exception as e:
+            haas_fatal('HAAS_UNAVAILABLE', 'warmup', e)
+
+    def transcribe(self, audio, language=None):
+        """language 忽略（Haas 只有日文）。失敗往外丟（＝這段轉失敗）；連續 HAAS_MAX_FAILS 段失敗 → fatal 後結束。"""
+        try:
+            text = self._recognize(audio, HAAS_TIMEOUT_S)
+        except Exception as e:
+            self.fails += 1
+            warn('Haas 請求失敗（連續 %d 次）：%s' % (self.fails, haas_reason('transcribe', e)))
+            if self.fails >= HAAS_MAX_FAILS:
+                haas_fatal('HAAS_UNAVAILABLE', 'transcribe', e)
+            raise
+        self.fails = 0
+        return (text, 'ja', 1.0, None, None)
+
+    run = transcribe
 
 
 class Engine:
@@ -327,6 +506,8 @@ def transcribe_segment(engine, audio, language, languages, clock=time.time):
             if text2 and lp is not None and lp2 is not None and lp2 >= lp - LOGPROB_DELTA:
                 out.update(text=text2, language=alt, languageProbability=_prob(prob2), hint=alt, redetected=True)
     out['whisperMs'] = int((clock() - t1) * 1000)
+    if getattr(engine, 'name', None) == 'haas':   # 只有 Haas 產生的結果帶這個欄位；Whisper 的結果和以前一模一樣
+        out['engine'] = 'haas'
     return out
 
 
@@ -497,26 +678,39 @@ def main():
 
     args = parse_args(sys.argv[1:])
     model_name = args['model']
+    haas = args['engine'] == 'haas'   # 辨識引擎（見檔頭）；沒帶 --engine＝whisper，以下每一步都和以前一樣
     emit({'type': 'status', 'state': 'loading', 'model': model_name})
-    if model_name not in MODELS:
+    if haas:
+        # 位址與模型名先驗（不相信呼叫端）：不合格就結束，連相依套件都還沒載入、一個請求都不會送
+        try:
+            haas_url = validate_haas_url(args['haas_url'])
+            haas_model = validate_haas_model(args['haas_model'])
+        except ValueError:
+            haas_fatal('HAAS_UNAVAILABLE', 'config')
+    elif args['engine'] != 'whisper':
+        fatal('WHISPER_LOAD_FAILED', ValueError('不支援的辨識引擎'))
+    elif model_name not in MODELS:
         fatal('WHISPER_LOAD_FAILED', ValueError('不支援的模型'))
 
     os.environ['HF_HUB_OFFLINE'] = '1'
     os.environ['HF_HUB_DISABLE_TELEMETRY'] = '1'
-    register_cuda_dlls()
+    if not haas:
+        register_cuda_dlls()
     try:
         import numpy as np
-        from faster_whisper import WhisperModel
-        from faster_whisper.utils import download_model
+        if not haas:   # Haas 模式不載入 Whisper（不佔顯示卡記憶體）；切句用的 Silero VAD 照用同一個 venv
+            from faster_whisper import WhisperModel
+            from faster_whisper.utils import download_model
         from faster_whisper.vad import VadOptions, get_speech_timestamps
     except Exception as e:
         fatal('WHISPER_DEPS_MISSING', e)
 
     t0 = time.time()
-    try:
-        model_path = download_model(model_name, local_files_only=True)
-    except Exception as e:
-        fatal('WHISPER_MODEL_MISSING', e)
+    if not haas:
+        try:
+            model_path = download_model(model_name, local_files_only=True)
+        except Exception as e:
+            fatal('WHISPER_MODEL_MISSING', e)
 
     vad_options = VadOptions(**vad_kwargs())
     try:
@@ -527,11 +721,19 @@ def main():
     dumper = make_dumper()
     if dumper:
         warn('開發用開關已開：切好的段落會存檔（' + DUMP_ENV + '）')
-    engine = Engine(np, WhisperModel, model_path)
-    try:
-        engine.load(args['device'])
-    except Exception as e:
-        fatal('WHISPER_LOAD_FAILED', e)
+    if haas:
+        # 啟動檢查失敗一律是 Haas 自己的 fatal（HaasEngine.load 內已分類；這裡接住其餘意外，不讓它變成 WHISPER_LOAD_FAILED）
+        try:
+            engine = HaasEngine(np, haas_url, haas_model)
+            engine.load()
+        except Exception as e:
+            haas_fatal('HAAS_UNAVAILABLE', 'load', e)
+    else:
+        engine = Engine(np, WhisperModel, model_path)
+        try:
+            engine.load(args['device'])
+        except Exception as e:
+            fatal('WHISPER_LOAD_FAILED', e)
     emit({'type': 'ready', 'device': engine.device, 'computeType': engine.compute,
           'loadMs': int((time.time() - t0) * 1000)})
 

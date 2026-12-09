@@ -2034,7 +2034,88 @@ test('0.13.0 快速模式：PLAMO_* 錯誤碼＝停止並提示改回 Claude（�
   }
   assert.deepEqual(us.liveStatusOf('error', 'PLAMO_SOMETHING_NEW'), { key: 'liveRetry', fatal: false });
   for (const lang of ['zh-TW', 'en', 'ja']) assert.match(us.MESSAGES[lang].livePlamo, /Claude/, lang);
-  assert.equal(us.VERSION, '0.15.24');
+  assert.equal(us.VERSION, '0.15.28');
+});
+test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止並顯示專屬提示（三語都寫明 speech serve 與改回 Whisper）；/start 就回錯誤、中途才出錯都一樣停止、送 /stop、不再送音訊', async () => {
+  assert.deepEqual(us.liveStatusOf('error', 'HAAS_UNAVAILABLE'), { key: 'liveHaas', fatal: true });
+  assert.deepEqual(us.liveStatusOf('error', 'HAAS_MODEL_MISSING'), { key: 'liveHaasModel', fatal: true });
+  assert.deepEqual(us.liveStatusOf('error', 'HAAS_SOMETHING_NEW'), { key: 'liveRetry', fatal: false }, '不在清單的碼照舊是可重試');
+  assert.deepEqual(us.liveIssueOf({ status: 503, json: { error: { code: 'HAAS_UNAVAILABLE' } } }), { key: 'liveHaas', act: 'stop', code: 'HAAS_UNAVAILABLE' });
+  for (const lang of LANGS) {
+    for (const k of ['liveHaas', 'liveHaasModel']) {
+      assert.ok(us.MESSAGES[lang][k].includes('speech serve'), `${lang} ${k}：寫明要開 speech serve`);
+      assert.ok(us.MESSAGES[lang][k].includes('Whisper'), `${lang} ${k}：寫明可改回 Whisper`);
+    }
+    assert.notEqual(us.MESSAGES[lang].liveHaas, us.MESSAGES[lang].liveHaasModel, lang);
+  }
+  assert.equal(us.MESSAGES['zh-TW'].liveHaas, '連不上 Haas：請先啟動 speech serve，或到設定頁把辨識引擎改回 Whisper');
+  // /start 就回錯誤（服務沒開）：不進「稍後自動重試」，直接停
+  const env = makeEnv({ gmStore: paired() });
+  key(env);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  reply(last(env, START), 200, { sessionId: SID, state: 'error', errorCode: 'HAAS_UNAVAILABLE', whisperState: 'error', device: null });
+  await settle(env);
+  assert.equal(toastText(env), us.MESSAGES.en.liveHaas);
+  assert.deepEqual(last(env, STOP).body, { sessionId: SID });
+  assert.equal(env.audio.contexts[0].closed, 1, '停止擷取');
+  assert.equal(pending(env, POLL).length + pending(env, CHUNK).length, 0, '不再取件、不再送音訊');
+  assert.ok(env.by('live-stop').length >= 1);
+  // 中途才出錯（speech serve 被關掉、連續幾段失敗）：取件回來是 error
+  const env2 = makeEnv({ gmStore: paired() });
+  await turnOn(env2);
+  reply(last(env2, POLL), 200, pollReply('error', 0, [], 'HAAS_UNAVAILABLE'));
+  await settle(env2);
+  assert.equal(toastText(env2), us.MESSAGES.en.liveHaas);
+  assert.deepEqual(last(env2, STOP).body, { sessionId: SID });
+  assert.equal(pending(env2, POLL).length + pending(env2, CHUNK).length, 0);
+  // 上傳音訊的回應帶 error 也一樣
+  const env3 = makeEnv({ gmStore: paired() });
+  await turnOn(env3);
+  reply(last(env3, POLL), 200, pollReply('ready'));
+  await settle(env3);
+  feed(env3);
+  await settle(env3);
+  reply(last(env3, CHUNK), 202, { accepted: false, dropped: false, state: 'error', errorCode: 'HAAS_MODEL_MISSING', whisperState: 'error', device: null });
+  await settle(env3);
+  assert.equal(toastText(env3), us.MESSAGES.en.liveHaasModel);
+  assert.deepEqual(last(env3, STOP).body, { sessionId: SID });
+});
+
+test('0.15.27 Haas 錯誤後可恢復：停止後不自動重開（不會一直重試）；使用者再按一次 → 新的 /start，這次 ready 就照常取件、出字；還是錯就再顯示一次提示', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await turnOn(env, { state: 'loading' });
+  reply(last(env, POLL), 200, pollReply('error', 0, [], 'HAAS_UNAVAILABLE'));
+  await settle(env);
+  reply(last(env, STOP), 200, { ok: true });
+  const starts = () => env.requests.filter((r) => r.path === START).length;
+  assert.equal(starts(), 1);
+  // 放著不管：沒有任何重試（擷取已經停了，也沒有音訊可送）
+  assert.equal(env.audio.contexts[0].closed, 1);
+  env.clock.runTimers(60000);
+  await settle(env);
+  assert.equal(starts(), 1, '不自動重開');
+  assert.equal(pending(env, POLL).length + pending(env, CHUNK).length, 0);
+  // 再按一次，伺服器還是連不上 Haas（/start 直接回 error）
+  key(env);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  assert.equal(starts(), 2, '使用者再按才送新的 /start');
+  reply(last(env, START), 200, { sessionId: SID2, state: 'error', errorCode: 'HAAS_UNAVAILABLE', whisperState: 'error', device: null });
+  await settle(env);
+  assert.equal(toastText(env), us.MESSAGES.en.liveHaas);
+  assert.deepEqual(last(env, STOP).body, { sessionId: SID2 });
+  reply(last(env, STOP), 200, { ok: true });
+  // 開了 speech serve（或在設定頁改回 Whisper）之後再按：照常
+  const SID3 = 'c3'.repeat(16);
+  await turnOn(env, { sid: SID3 });
+  assert.equal(starts(), 3);
+  const p = last(env, POLL);
+  assert.deepEqual(p.body, { sessionId: SID3, after: 0, waitMs: 0 });
+  reply(p, 200, pollReply('ready', 1, [{ id: 1, src: 'こんにちは', dst: '你好', lang: 'ja', skipped: false, error: null, audioMs: 900 }]));
+  await settle(env);
+  assert.ok(cues(env).some((c) => c.some((l) => l.text === '你好')), '恢復後照常出字');
+  assert.equal(toastText(env), '', '錯誤提示收掉');
 });
 test('Codex#4 終止錯誤和退回原文的最後一句同一次回來：先畫出最後一句，停止時保留它並顯示錯誤提示（不清空字幕）', async () => {
   const env = makeEnv({ gmStore: paired() });
