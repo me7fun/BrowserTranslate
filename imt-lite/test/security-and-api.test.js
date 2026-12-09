@@ -313,6 +313,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
       allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage'], targetLangs: ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'],
       uiLangs: ['zh-TW', 'en', 'ja'], userscriptVersion: TEST_SCRIPT_VERSION,
       webpageModels: ['opus', 'sonnet', 'haiku', 'google'], // 測試機沒有 PLaMo 檔 → 不列 plamo
+      inlineMinUnits: 1, // 行內重排最少收幾個單位（腳本看到 1 才把單一連結段落送成 units）
     });
     assert.deepEqual(r.json.settings.subtitles, defaultConfig().subtitles);
     // 網頁與反白的思考開關：預設關，公開設定看得到（設定頁靠它決定要不要顯示開關）

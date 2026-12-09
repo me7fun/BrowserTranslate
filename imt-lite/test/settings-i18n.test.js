@@ -3025,17 +3025,17 @@ test('自動更新提示：三語都有新鍵、佔位符一致；寫明門檻�
 
 test('安裝版較舊的提醒（每個分頁上方）：伺服器上的腳本比安裝的新才提醒；會自動更新的說明 YouTube／X 要重裝、不會的直接請重裝；一樣新、較舊、沒裝、伺服器沒腳本都不提醒', () => {
   const notice = run({ fns: ['validScriptVersion', 'compareVersions', 'scriptStatus', 'scriptOutdatedNotice'], env: { tk: tkId } }, 'scriptOutdatedNotice');
-  const vars = { latest: '0.15.29', current: '0.15.28' };
-  assert.deepEqual(notice('0.15.28', '0.15.29', 'none', true), { key: 'us.outdatedAuto', vars });
-  assert.deepEqual(notice('0.15.28', '0.15.29', '0.15.29', true), { key: 'us.outdatedAuto', vars }, '覆蓋版已經是新的，安裝版還是舊的：照樣提醒');
-  assert.deepEqual(notice('0.15.28', '0.15.29', 'off', true), { key: 'us.outdated', vars }, '載入器停用');
-  assert.deepEqual(notice('0.15.28', '0.15.29', 'none', false), { key: 'us.outdated', vars }, '伺服器沒開自動更新');
-  assert.deepEqual(notice('0.7.0', '0.15.29', 'none', true), { key: 'us.outdated', vars: { latest: '0.15.29', current: '0.7.0' } }, '0.8.0 以前沒有載入器');
-  assert.equal(notice('0.15.29', '0.15.29', 'none', true), null);
-  assert.equal(notice('0.15.30', '0.15.29', 'none', true), null, '安裝的比較新');
-  assert.equal(notice(null, '0.15.29', 'none', true), null, '沒裝：另有「未偵測到」的提示');
-  assert.equal(notice('<img src=x>', '0.15.29', 'none', true), null);
-  assert.equal(notice('0.15.28', null, 'none', true), null, '伺服器沒有提供腳本');
+  const vars = { latest: '0.20.2', current: '0.20.1' };
+  assert.deepEqual(notice('0.20.1', '0.20.2', 'none', true), { key: 'us.outdatedAuto', vars });
+  assert.deepEqual(notice('0.20.1', '0.20.2', '0.20.2', true), { key: 'us.outdatedAuto', vars }, '覆蓋版已經是新的，安裝版還是舊的：照樣提醒');
+  assert.deepEqual(notice('0.20.1', '0.20.2', 'off', true), { key: 'us.outdated', vars }, '載入器停用');
+  assert.deepEqual(notice('0.20.1', '0.20.2', 'none', false), { key: 'us.outdated', vars }, '伺服器沒開自動更新');
+  assert.deepEqual(notice('0.7.0', '0.20.2', 'none', true), { key: 'us.outdated', vars: { latest: '0.20.2', current: '0.7.0' } }, '0.8.0 以前沒有載入器');
+  assert.equal(notice('0.20.2', '0.20.2', 'none', true), null);
+  assert.equal(notice('0.20.3', '0.20.2', 'none', true), null, '安裝的比較新');
+  assert.equal(notice(null, '0.20.2', 'none', true), null, '沒裝：另有「未偵測到」的提示');
+  assert.equal(notice('<img src=x>', '0.20.2', 'none', true), null);
+  assert.equal(notice('0.20.1', null, 'none', true), null, '伺服器沒有提供腳本');
   // 畫面：#us-outdated 在各分頁之前（每個分頁都看得到）、帶重新安裝連結；renderUserscript() 一起重畫
   const at = HTML.indexOf('id="us-outdated"');
   assert.ok(at > 0 && at < HTML.indexOf('id="page-general"'), '提醒放在所有分頁之前');

@@ -69,6 +69,7 @@ const MARK_CHAR_RE = /[⟦⟧]/;
 const LETTER_RE = /\p{L}/u;
 const MAX_ITEMS = 60;
 const MAX_ITEM_CHARS = 4000;
+const MIN_UNITS = 1;   // 帶 units 的段落最少幾個單位（GET /api/settings 的 meta.inlineMinUnits 告訴腳本）
 const MAX_TOTAL_CHARS = 20000;
 const MAX_ID_LENGTH = 128;
 // 設定 webpage.thinking 為 false（預設）時給子行程的環境變數：要求模型不思考（0＝不思考）。
@@ -327,7 +328,8 @@ function validateWebpageRequest(body) {
     if (it.units !== undefined) {
       if (it.marks !== undefined || it.keep !== undefined || frag !== undefined) throw badRequest(`items[${i}].units 不能和 marks、keep、frag 一起帶`);
       const { units } = it;
-      if (!Number.isInteger(units) || units < 2 || units > MAX_MARKS) throw badRequest(`items[${i}].units 必須是 2 到 ${MAX_MARKS} 的整數`);
+      // 下限 1：只有一個行內元素的段落也收（腳本只在 Google／PLaMo 這樣送——它們會搬標籤，舊格式要求照順序所以常對不上）
+      if (!Number.isInteger(units) || units < MIN_UNITS || units > MAX_MARKS) throw badRequest(`items[${i}].units 必須是 ${MIN_UNITS} 到 ${MAX_MARKS} 的整數`);
       if (!splitInline(text, units, true)) throw badRequest(`items[${i}].text 的行內標記與 units 不符`);
       return withKind({ id, text, units });
     }
@@ -1308,6 +1310,7 @@ module.exports = {
   MAX_TOTAL_CHARS,
   MAX_ID_LENGTH,
   MAX_MARKS,
+  MIN_UNITS,
   MARKUP_VERSION,
   FRAG_VERSION,
   INLINE_VERSION,

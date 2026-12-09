@@ -843,11 +843,11 @@ function overrideRecord(secret, version) {
 }
 
 test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀（外殼核對簽章 1 次；這一版第一次發佈框架啟動片段再 1 次），之後閒置不再讀、0 筆請求；片段已發佈後每次啟動只讀 1 次；CSP 擋動態執行時跑內建版也照常掛球', async () => {
-  const gmStore = paired({ 'loader.override': overrideRecord(SECRET, '0.15.30') });
+  const gmStore = paired({ 'loader.override': overrideRecord(SECRET, '0.15.31') });
   const env = makeEnv({ gmStore, page: articlePage });
-  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.30']]);
+  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.31']]);
   assert.equal(env.reads.token, 2, '啟動時讀 2 次：核對覆蓋版簽章、發佈片段時算簽章');
-  assert.deepEqual(env.by('loader-frame-publish').map((d) => d.version), ['0.15.30']);
+  assert.deepEqual(env.by('loader-frame-publish').map((d) => d.version), ['0.15.31']);
   env.fireLoad();
   await settle(env);
   env.clock.runTimers();
@@ -857,11 +857,11 @@ test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀（外殼�
   assert.ok(ballHost(env));
   // 片段已經在儲存裡（同一版）：下一次啟動不再發佈，通行碼只讀核對簽章那 1 次
   const again = makeEnv({ gmStore, page: articlePage });
-  assert.deepEqual(again.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.30']]);
+  assert.deepEqual(again.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.31']]);
   assert.equal(again.reads.token, 1, '已發佈：只讀 1 次');
   assert.deepEqual(again.by('loader-frame-publish'), []);
 
-  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.30') }), page: articlePage, evalBlocked: true });
+  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.31') }), page: articlePage, evalBlocked: true });
   assert.deepEqual(blocked.by('loader-fallback').map((d) => d.reason), ['eval-blocked']);
   assert.deepEqual(blocked.by('loader-boot').map((b) => b.mode), ['builtin']);
   assert.ok(ballHost(blocked), '內建版照常掛球');
@@ -6450,7 +6450,7 @@ for (const mode of ['dual', 'translation']) {
 const FRAME_T0 = 1750000000000;
 // 載入器瘦身（plans/imt-lite-loader-thin.md）：框架裡的握手流程有兩種跑法——外殼內建的退路，或 GM 儲存裡驗過簽章、比安裝版新的
 // 「框架啟動片段」（同一份程式的原始碼）。握手的既有測試兩種各跑一次（frameTest），結果要相同。
-const SNIPPET_VERSION = '0.15.30';   // 比內建版新
+const SNIPPET_VERSION = '0.15.31';   // 比內建版新
 const frameBootRecord = (secret = SECRET, version = SNIPPET_VERSION, { code = us.frameBootSource(), origin = ORIGIN } = {}) => {
   const signature = crypto.createHmac('sha256', secret).update(`${version}\n${code}`, 'utf8').digest('hex');
   return { raw: JSON.stringify({ schema: 1, version, code, signature, origin, savedAt: 1 }), code, signature, version };
@@ -7688,6 +7688,65 @@ test('0.15.22 行內重排：不符合條件的段落照現行格式送（沒有
   for (const e of [env, off, dual]) assert.deepEqual(e.by('web-error'), []);
 });
 
+// 0.15.30：只有一個可翻行內元素的段落（plans/imt-lite-web-inline-single.md）
+function inlineOnePage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  const A = (t, extra = {}) => h('a', { href: '/x', ...extra }, t);
+  dom.body.appendChild(h('main', { id: 'm' },
+    h('p', { id: 'one' }, 'Teapots are essential to make ', A('Moroccan mint tea', { id: 'o1' }), ' in Morocco.'),
+    h('p', { id: 'ref1' }, A('Model Y', { id: 'r1' }), ' became the top seller.', h('sup', { id: 'rs' }, '[27]'), ' It grew fast.'),
+  ));
+}
+const ONE_SRC = `Teapots are essential to make ${MK(1, 'Moroccan mint tea')} in Morocco.`;
+const ONE_OUT = `${MK(1, '摩洛哥薄荷茶')}在摩洛哥少不了茶壺。`;
+const REF1_SRC = `${MK(1, 'Model Y')} became the top seller.${MK(2, '[27]')} It grew fast.`;
+const REF1_OUT = `最暢銷的是${MK(1, 'Model Y')}。${MK(2, '[27]')}成長很快。`;
+const INL_M = (model, meta, patch = {}) => INL({ ...patch, models: { webpage: model }, meta });
+
+test('0.15.30 只有一個可翻行內元素的段落：Google／PLaMo 而且伺服器說收 1 個單位（meta.inlineMinUnits＝1）→ 送 units（1 個、或 1 個＋引用編號）；譯文把連結搬到句首 → 元素照搬、網站的節點沒少；還原後和觸發前相同', async () => {
+  for (const model of ['google', 'plamo']) {
+    const env = makeEnv({ gmStore: paired(), page: inlineOnePage });
+    const before = pageSnap(env);
+    const kids0 = [...byId(env, 'one').childNodes];
+    await trigger(env, INL_M(model, { inlineMinUnits: 1 }));
+    const items = sentItems(env);
+    assert.deepEqual(items.map((it) => [it.text, it.units, hasKey(it, 'marks')]), [[ONE_SRC, 1, false], [REF1_SRC, 2, false]], model);
+    assert.deepEqual(skipTotals(env), {}, '沒有被擋下的段落');
+    await answerAll(env, inlineServer((it) => (it.units === 1 ? ONE_OUT : REF1_OUT)));
+    assert.deepEqual(kidsText(byId(env, 'one')), ['<o1>摩洛哥薄荷茶', '在摩洛哥少不了茶壺。', ''], '連結搬到句首、是它自己的字');
+    assert.deepEqual(new Set(byId(env, 'one').childNodes), new Set(kids0), '網站的節點一個都沒被移除');
+    assert.equal(byId(env, 'o1').getAttribute('href'), '/x');
+    assert.deepEqual(kidsText(byId(env, 'ref1')), ['最暢銷的是', '<r1>Model Y', '。', '<rs>[27]', '成長很快。']);
+    click(env);
+    await settle(env);
+    assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+    assert.deepEqual(env.by('web-error'), []);
+    noLeak(env, 'Moroccan', '摩洛哥', 'Model Y');
+  }
+});
+
+test('0.15.30 只有一個可翻行內元素的段落：舊伺服器（meta 沒有 inlineMinUnits）、值不是 1、Claude 模型 → 照現行格式（marks），原因記 few', async () => {
+  const cases = [
+    ['google', {}],                        // 舊伺服器：送 units:1 會被 400
+    ['google', { inlineMinUnits: 2 }],
+    ['google', { inlineMinUnits: '1' }],   // 只認數字 1
+    ['plamo', {}],
+    ['haiku', { inlineMinUnits: 1 }],      // Claude 照順序寫得好：不變（快取鍵、預熱池都不動）
+    [undefined, { inlineMinUnits: 1 }],    // 沒帶模型（舊伺服器的設定）
+  ];
+  for (const [model, meta] of cases) {
+    const env = makeEnv({ gmStore: paired(), page: inlineOnePage });
+    await trigger(env, model ? INL_M(model, meta) : INL({ meta }));
+    const items = sentItems(env);
+    const tag = `${model}／${JSON.stringify(meta)}`;
+    for (const it of items) assert.ok(!hasKey(it, 'units'), `不該帶 units：${tag}`);
+    const one = items.find((it) => /Moroccan/.test(it.text));
+    assert.deepEqual(one, { id: one.id, text: `${MK(1, 'Teapots are essential to make')} ${MK(2, 'Moroccan mint tea')} ${MK(3, 'in Morocco.')}`, marks: 3, keep: [1, 2, 3] }, `payload 和改動前逐字相同：${tag}`);
+    assert.deepEqual(skipTotals(env), { few: 2 }, tag);
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
 function inlineCountPage(h, dom) {
   dom.html.setAttribute('lang', 'en');
   dom.body.appendChild(h('main', { id: 'm' },
@@ -8192,7 +8251,7 @@ test('載入器瘦身 片段初始化到一半丟例外：它掛的事件與計�
     code: "host.on(window, 'message', function () { host.diag('snippet-msg', {}); });\nhost.timer(function () { host.diag('snippet-timer', {}); }, 50);\nthrow new TypeError('init boom');",
   });
   // 整段流程都跑完（招呼打了、事件掛了）才丟例外
-  const late = frameBootRecord(SECRET, '0.15.31', { code: `${SNIPPET};\nthrow new TypeError('late boom');` });
+  const late = frameBootRecord(SECRET, '0.15.32', { code: `${SNIPPET};\nthrow new TypeError('late boom');` });
   for (const [label, rec, hellosBefore] of [['掛到一半', half, 1], ['整段跑完才丟', late, 2]]) {
     const clk = frameClock();
     const top = makeEnv({ gmStore: paired({ 'loader.frameBoot': rec.raw }), page: frameHost([[760, 125]]), now: clk.now });
@@ -8310,52 +8369,52 @@ test('載入器瘦身 片段的事件回呼／計時器回呼丟例外：解除�
 test('載入器瘦身 失敗之後：同一份片段不會被重新發佈（隔離清單擋下）；失敗的當下儲存裡已被別的分頁換成更新的紀錄 → 不清掉那份新的', async () => {
   // 新版（覆蓋版 0.15.25）的框架啟動流程有錯：最上層來 ping 時丟例外
   const breakPing = (c) => mustEdit(c, "    if (m.type === 'ping') { hello(); return; }", "    if (m.type === 'ping') { throw new RangeError('ping boom'); }");
-  const ov = overrideWith('0.15.30', breakPing);
+  const ov = overrideWith('0.15.31', breakPing);
   const clk = frameClock();
   const gmStore = paired({ 'loader.override': ov.raw });
   const top = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(top.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.30']]);
-  assert.deepEqual(top.by('loader-frame-publish').map((d) => d.version), ['0.15.30'], '最上層啟動成功後發佈');
+  assert.deepEqual(top.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.31']]);
+  assert.deepEqual(top.by('loader-frame-publish').map((d) => d.version), ['0.15.31'], '最上層啟動成功後發佈');
   const published = storedFrameBoot(gmStore);
-  assert.deepEqual([published.schema, published.version, published.origin, typeof published.savedAt], [1, '0.15.30', ORIGIN, 'number']);
-  assert.equal(published.signature, crypto.createHmac('sha256', SECRET).update(`0.15.30\n${published.code}`, 'utf8').digest('hex'), '簽章＝HMAC(通行碼, 版本＋換行＋程式)');
+  assert.deepEqual([published.schema, published.version, published.origin, typeof published.savedAt], [1, '0.15.31', ORIGIN, 'number']);
+  assert.equal(published.signature, crypto.createHmac('sha256', SECRET).update(`0.15.31\n${published.code}`, 'utf8').digest('hex'), '簽章＝HMAC(通行碼, 版本＋換行＋程式)');
   assert.ok(published.code.includes("throw new RangeError('ping boom')"), '發佈的是這一版自己的流程');
   noLeak(top, published.signature);
   // 安裝版（0.15.24 的外殼）在框架裡用了它 → 出錯 → 隔離、內建退路接手
   const frame = rawFrame(top, clk, 0);
-  assert.deepEqual(frameModeOf(frame), [['snippet', '0.15.30', 'valid']]);
+  assert.deepEqual(frameModeOf(frame), [['snippet', '0.15.31', 'valid']]);
   await handshake(top, [frame]);
   assert.deepEqual(frameFails(frame), [['snippet', 'callback', 'RangeError']]);
   assert.equal(gmStore['loader.frameBoot'], '');
-  assert.deepEqual(badListOf(gmStore).map((e) => [e.signature, e.version, e.reason]), [[published.signature, '0.15.30', 'frame-callback']]);
+  assert.deepEqual(badListOf(gmStore).map((e) => [e.signature, e.version, e.reason]), [[published.signature, '0.15.31', 'frame-callback']]);
   assert.equal(nextTr(byId(frame, 'fp1')).textContent, '譯:Pledged towards charity today');
   // 之後同一版再啟動（別的分頁、重新整理）：不重新發佈
   const again = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(again.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.30']], '覆蓋版本身沒被隔離（壞的只是片段）');
+  assert.deepEqual(again.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.31']], '覆蓋版本身沒被隔離（壞的只是片段）');
   assert.deepEqual(again.by('loader-frame-publish'), []);
   assert.equal(gmStore['loader.frameBoot'], '');
   // 更新的一版（0.15.26，修好了）照常發佈、框架改用它
-  gmStore['loader.override'] = overrideWith('0.15.31').raw;
+  gmStore['loader.override'] = overrideWith('0.15.32').raw;
   const fixed = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(fixed.by('loader-frame-publish').map((d) => d.version), ['0.15.31']);
+  assert.deepEqual(fixed.by('loader-frame-publish').map((d) => d.version), ['0.15.32']);
   const fixedFrame = rawFrame(fixed, clk, 0);
-  assert.deepEqual(frameModeOf(fixedFrame), [['snippet', '0.15.31', 'valid']]);
+  assert.deepEqual(frameModeOf(fixedFrame), [['snippet', '0.15.32', 'valid']]);
   // 已經有同版或更新的紀錄：不覆寫（0.15.25 的分頁不會把 0.15.26 的蓋掉；同一版也不重寫）
   const kept = gmStore['loader.frameBoot'];
   gmStore['loader.bad'] = '';
-  gmStore['loader.override'] = overrideWith('0.15.30').raw;
+  gmStore['loader.override'] = overrideWith('0.15.31').raw;
   const older = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(older.by('loader-boot').map((b) => b.active), ['0.15.30']);
+  assert.deepEqual(older.by('loader-boot').map((b) => b.active), ['0.15.31']);
   assert.deepEqual(older.by('loader-frame-publish'), []);
   assert.equal(gmStore['loader.frameBoot'], kept);
 
   // 失敗的當下，儲存裡已被別的分頁換成更新的紀錄：照樣隔離失敗的那一份，但不清人家的
-  const bad = frameBootRecord(SECRET, '0.15.30', { code: breakPing(SNIPPET) });
-  const newer = frameBootRecord(SECRET, '0.15.32');
+  const bad = frameBootRecord(SECRET, '0.15.31', { code: breakPing(SNIPPET) });
+  const newer = frameBootRecord(SECRET, '0.15.33');
   const clk2 = frameClock();
   const top2 = makeEnv({ gmStore: paired({ 'loader.frameBoot': bad.raw }), page: frameHost([[760, 125]]), now: clk2.now });
   const frame2 = rawFrame(top2, clk2, 0);
-  assert.deepEqual(frameModeOf(frame2), [['snippet', '0.15.30', 'valid']]);
+  assert.deepEqual(frameModeOf(frame2), [['snippet', '0.15.31', 'valid']]);
   top2.gmStore['loader.frameBoot'] = newer.raw;
   await handshake(top2, [frame2]);
   assert.deepEqual(frameFails(frame2), [['snippet', 'callback', 'RangeError']]);
@@ -8369,22 +8428,22 @@ test('載入器瘦身 發佈條件：只有以覆蓋版執行的最上層才發�
   assert.deepEqual(builtin.by('loader-frame-publish'), []);
   assert.equal(builtin.gmStore['loader.frameBoot'], undefined, '安裝版自己帶的流程永遠不會比外殼新：不發佈');
   assert.equal(builtin.reads.token || 0, 0, '閒置不讀通行碼');
-  const ov = overrideWith('0.15.30');
+  const ov = overrideWith('0.15.31');
   for (const [label, extra, publishes] of [
     ['一般', {}, true],
     ['伺服器回報自動更新已關閉', { 'loader.serverOff': true }, false],
-    ['同一版的片段被隔離過（簽章不同也算：通行碼換過）', { 'loader.bad': JSON.stringify([{ signature: 'ab'.repeat(32), version: '0.15.30', reason: 'frame-init', at: 1 }]) }, false],
-    ['隔離清單裡是別的東西（覆蓋版、別的版本的片段）', { 'loader.bad': JSON.stringify([{ signature: 'ab'.repeat(32), version: '0.15.30', reason: 'boot-threw', at: 1 }, { signature: 'cd'.repeat(32), version: '0.15.1', reason: 'frame-init', at: 1 }]) }, true],
+    ['同一版的片段被隔離過（簽章不同也算：通行碼換過）', { 'loader.bad': JSON.stringify([{ signature: 'ab'.repeat(32), version: '0.15.31', reason: 'frame-init', at: 1 }]) }, false],
+    ['隔離清單裡是別的東西（覆蓋版、別的版本的片段）', { 'loader.bad': JSON.stringify([{ signature: 'ab'.repeat(32), version: '0.15.31', reason: 'boot-threw', at: 1 }, { signature: 'cd'.repeat(32), version: '0.15.1', reason: 'frame-init', at: 1 }]) }, true],
     ['已有較舊的紀錄', { 'loader.frameBoot': frameBootRecord(SECRET, '0.15.1').raw }, true],
     ['已有壞掉的紀錄', { 'loader.frameBoot': '{oops' }, true],
-    ['已有更新的紀錄', { 'loader.frameBoot': frameBootRecord(SECRET, '0.15.32').raw }, false],
+    ['已有更新的紀錄', { 'loader.frameBoot': frameBootRecord(SECRET, '0.15.33').raw }, false],
   ]) {
     const gmStore = paired({ 'loader.override': ov.raw, ...extra });
     const before = gmStore['loader.frameBoot'];
     const env = makeEnv({ gmStore, page: articlePage });
     assert.deepEqual(env.by('loader-boot').map((b) => b.mode), ['override'], label);
-    assert.deepEqual(env.by('loader-frame-publish').map((d) => d.version), publishes ? ['0.15.30'] : [], label);
-    if (publishes) assert.equal(storedFrameBoot(gmStore).version, '0.15.30', label);
+    assert.deepEqual(env.by('loader-frame-publish').map((d) => d.version), publishes ? ['0.15.31'] : [], label);
+    if (publishes) assert.equal(storedFrameBoot(gmStore).version, '0.15.31', label);
     else assert.equal(gmStore['loader.frameBoot'], before, label);
     assert.deepEqual(env.by('loader-error'), [], label);
   }
@@ -8449,10 +8508,10 @@ test('載入器瘦身 協定相容（整份腳本實際握手）：新版最上�
 });
 
 test('載入器瘦身 停用選單：「停用伺服器更新並清除」同時清掉框架啟動片段；之後的框架跑內建退路、新版也不再發佈', async () => {
-  const ov = overrideWith('0.15.30');
+  const ov = overrideWith('0.15.31');
   const gmStore = paired({ 'loader.override': ov.raw });
   const env = makeEnv({ gmStore, page: articlePage });
-  assert.equal(storedFrameBoot(gmStore).version, '0.15.30', '前提：片段已發佈');
+  assert.equal(storedFrameBoot(gmStore).version, '0.15.31', '前提：片段已發佈');
   const item = env.menu.find((m) => m.label === 'Disable server updates and clear downloaded code');
   item.fn();
   assert.deepEqual([gmStore['loader.disabled'], gmStore['loader.override'], gmStore['loader.frameBoot'], gmStore['loader.bad'], gmStore['loader.fail']], [true, '', '', '', '']);
@@ -8471,13 +8530,13 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
   const PV_URL = 'https://www.primevideo.com/detail/x';
   const pvFetch = async () => new Response('{}');
   let now = 80_000_000;
-  const ov = overrideWith('0.15.30');
+  const ov = overrideWith('0.15.31');
   const gmStore = paired({ 'loader.override': ov.raw });
   // 新版在最上層啟動、發佈片段；框架用它
   const clk = { now: () => now };
   const first = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.equal(storedFrameBoot(gmStore).version, '0.15.30');
-  assert.deepEqual(frameModeOf(rawFrame(first, clk, 0)), [['snippet', '0.15.30', 'valid']]);
+  assert.equal(storedFrameBoot(gmStore).version, '0.15.31');
+  assert.deepEqual(frameModeOf(rawFrame(first, clk, 0)), [['snippet', '0.15.31', 'valid']]);
   const publishedSig = storedFrameBoot(gmStore).signature;
   // Prime Video 頁載入完查新版 → 伺服器回「已關閉」
   const pv = makeEnv({ href: PV_URL, gmStore, pageFetch: pvFetch, now: clk.now });
@@ -8492,7 +8551,7 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
   const second = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
   assert.deepEqual(frameModeOf(rawFrame(second, clk, 0)), [['builtin', BUILTIN, 'none']]);
   // 別的分頁在這段時間又放了片段與覆蓋版（還開著的新版、晚到的寫入）：框架照樣不用、新版啟動也不再發佈
-  const leftover = frameBootRecord(SECRET, '0.15.30').raw;
+  const leftover = frameBootRecord(SECRET, '0.15.31').raw;
   gmStore['loader.frameBoot'] = leftover;
   const clkF = frameClock();
   const third = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clkF.now });
@@ -8504,7 +8563,7 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
   gmStore['loader.frameBoot'] = '';
   gmStore['loader.override'] = ov.raw;
   const stillNew = makeEnv({ gmStore, page: articlePage, now: clk.now });
-  assert.deepEqual(stillNew.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.30']]);
+  assert.deepEqual(stillNew.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.31']]);
   assert.deepEqual(stillNew.by('loader-frame-publish'), [], '伺服器關閉期間不發佈');
   assert.equal(gmStore['loader.frameBoot'], '');
   // 再查一次還是關著：片段要是又出現（送出時就有的那一份）照樣清掉
@@ -8529,11 +8588,11 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
   const pv4 = makeEnv({ href: PV_URL, gmStore, pageFetch: pvFetch, now: clk.now });
   pv4.clock.runTimers(0);
   reply(pv4.updates[0], 200, { version: ov.version, code: ov.code, signature: ov.signature });
-  assert.deepEqual(pv4.by('loader-update'), [{ ok: true, version: '0.15.30' }]);
+  assert.deepEqual(pv4.by('loader-update'), [{ ok: true, version: '0.15.31' }]);
   assert.equal(gmStore['loader.serverOff'], false);
   const back = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(back.by('loader-frame-publish').map((d) => d.version), ['0.15.30'], '恢復發佈');
-  assert.deepEqual(frameModeOf(rawFrame(back, clk, 0)), [['snippet', '0.15.30', 'valid']]);
+  assert.deepEqual(back.by('loader-frame-publish').map((d) => d.version), ['0.15.31'], '恢復發佈');
+  assert.deepEqual(frameModeOf(rawFrame(back, clk, 0)), [['snippet', '0.15.31', 'valid']]);
   // 200 但內容不合格（例如不比現有的新）也算「伺服器開著」
   gmStore['loader.serverOff'] = true;
   now += 11 * 60 * 1000;
@@ -8556,7 +8615,7 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
 test('載入器瘦身 host.configure：新版啟動時可調查新版的間隔與逾時一次，外殼夾在安全範圍內（間隔 1 分鐘～24 小時、逾時 3～30 秒）；沒調就是預設（10 分鐘、10 秒）', async () => {
   const PV_URL = 'https://www.primevideo.com/detail/x';
   const pvFetch = async () => new Response('{}');
-  const tuned = (tuning) => overrideWith('0.15.30', (c) => mustEdit(c, 'const LOADER_TUNING = null;', `const LOADER_TUNING = ${tuning};`));
+  const tuned = (tuning) => overrideWith('0.15.31', (c) => mustEdit(c, 'const LOADER_TUNING = null;', `const LOADER_TUNING = ${tuning};`));
   // [新版要的值, 外殼採用的間隔, 逾時]
   const cases = [
     ['{ checkGapMs: 5, timeoutMs: 999999 }', 60 * 1000, 30 * 1000],
@@ -8584,12 +8643,12 @@ test('載入器瘦身 host.configure：新版啟動時可調查新版的間隔�
     assert.equal(again(), 1, `${tuning}：到了間隔`);
   }
   // 沒調（LOADER_TUNING 是 null，現在的預設）：不呼叫 configure，10 分鐘、10 秒
-  const plain = makeEnv({ href: PV_URL, gmStore: paired({ 'loader.override': overrideWith('0.15.30').raw }), pageFetch: pvFetch });
+  const plain = makeEnv({ href: PV_URL, gmStore: paired({ 'loader.override': overrideWith('0.15.31').raw }), pageFetch: pvFetch });
   assert.deepEqual(plain.by('loader-configure'), []);
   plain.clock.runTimers(0);
   assert.equal(plain.updates[0].opts.timeout, 10000);
   // 只收第一次；不是物件的不算
-  const twice = overrideWith('0.15.30', (c) => mustEdit(c, "  if (LOADER_TUNING) callHost(host, 'configure', LOADER_TUNING);",
+  const twice = overrideWith('0.15.31', (c) => mustEdit(c, "  if (LOADER_TUNING) callHost(host, 'configure', LOADER_TUNING);",
     "  callHost(host, 'configure', 'fast');\n  callHost(host, 'configure', { timeoutMs: 4000 });\n  callHost(host, 'configure', { timeoutMs: 25000 });"));
   const env2 = makeEnv({ href: PV_URL, gmStore: paired({ 'loader.override': twice.raw }), pageFetch: pvFetch });
   assert.deepEqual(env2.by('loader-configure'), [{ checkGapMs: 10 * 60 * 1000, timeoutMs: 4000 }]);
@@ -8650,8 +8709,8 @@ test('載入器瘦身 設定頁提示：改版前（0.15.18）的實際腳本在
   assert.equal(shellGateOn({ 'data-imt-loader': 'none' }, 2), null);
   // 外來字串：格式不對的當沒偵測到／當第 1 版
   assert.equal(shellGateOn({ 'data-imt-userscript': '<b>' }, 2), null);
-  assert.equal(shellGateOn({ 'data-imt-userscript': '0.15.29', 'data-imt-shell': 'x' }, 2), 'us.shellOld');
-  assert.equal(shellGateOn({ 'data-imt-userscript': '0.15.29', 'data-imt-shell': '2' }, 2), null);
+  assert.equal(shellGateOn({ 'data-imt-userscript': '0.15.30', 'data-imt-shell': 'x' }, 2), 'us.shellOld');
+  assert.equal(shellGateOn({ 'data-imt-userscript': '0.15.30', 'data-imt-shell': '2' }, 2), null);
   for (const junk of ['2', NaN, 0, -1, undefined, Infinity]) assert.equal(shellGateOn(oldAttrs, junk), null, String(junk));
   // 一般網站不標這些（只有設定頁）
   const site = makeEnv({ gmStore: paired(), page: articlePage });

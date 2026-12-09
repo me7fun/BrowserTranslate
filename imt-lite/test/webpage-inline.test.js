@@ -149,17 +149,23 @@ test('門檻函式：伺服器的 inlineMayDrop 和腳本的 webMayDrop 對同�
   assert.equal(inlineMayDrop(null), false);
 });
 
-test('請求驗證：units 收 2 到 MAX_MARKS 的整數、text 的標記要對得上；正規化 { id, text, units, kind? }；錯誤訊息不帶原文', () => {
+test('請求驗證：units 收 1 到 MAX_MARKS 的整數（1＝只有一個行內元素的段落）、text 的標記要對得上；正規化 { id, text, units, kind? }；錯誤訊息不帶原文', () => {
   const ok = validateWebpageRequest({ items: [{ id: 'a', text: SRC, units: 3, extra: 1 }, { id: 'b', text: SRC2, units: 2, kind: 'heading' }, { id: 'c', text: 'Plain' }, { id: 'd', text: 'The', frag: true }] });
   assert.deepEqual(ok.items, [{ id: 'a', text: SRC, units: 3 }, { id: 'b', text: SRC2, units: 2, kind: 'heading' }, { id: 'c', text: 'Plain' }, { id: 'd', text: 'The', frag: true }]);
   assert.ok(!('units' in ok.items[2]), '沒帶就不留這個鍵');
   const many = Array.from({ length: MAX_MARKS }, (_, i) => M(i + 1, `w${i}`)).join(' ');
   assert.equal(validateWebpageRequest({ items: [{ id: 'a', text: many, units: MAX_MARKS }] }).items[0].units, MAX_MARKS);
-  for (const units of [0, 1, MAX_MARKS + 1, -2, 2.5, '3', true, null, [3], {}, NaN]) {
+  // 只有一個單位的段落也收（Google／PLaMo 的單一連結段落；plans/imt-lite-web-inline-single.md）
+  const one = `The ${M(1, 'kyūsu')} is a traditional Japanese teapot.`;
+  assert.deepEqual(validateWebpageRequest({ items: [{ id: 'a', text: one, units: 1 }] }).items, [{ id: 'a', text: one, units: 1 }]);
+  assert.equal(wp.MIN_UNITS, 1);
+  assert.throws(() => validateWebpageRequest({ items: [{ id: 'a', text: `QZSECRET ${SRC}`, units: 0 }] }), (e) => is400(e) && /必須是 1 到 \d+ 的整數/.test(e.message));
+  for (const units of [0, MAX_MARKS + 1, -2, 2.5, '3', true, null, [3], {}, NaN]) {
     assert.throws(() => validateWebpageRequest({ items: [{ id: 'a', text: `QZSECRET ${SRC}`, units }] }), is400, JSON.stringify(units));
   }
   const badText = [
     [`${M(1, 'QZSECRET')}`, 2, '對數不符'],
+    [`${M(1, 'QZSECRET')} ${M(2, 'b')}`, 1, 'units 是 1 但有兩對'],
     [`${M(2, 'QZSECRET')} ${M(1, 'b')}`, 2, '沒有由小到大'],
     [`${M(1, 'QZSECRET')} ${M(2, ' ')}`, 2, '單位是空的'],
     [`${M(1, 'QZSECRET')} ⟦ ${M(2, 'b')}`, 2, '殘留符號'],
@@ -634,6 +640,22 @@ test('Google（改送 html 後收 units）：帶 units 的段落用 html 送 Goo
   assert.deepEqual(calls.find((c) => c.format === 'html').texts, [toTag(SRC)]);
   assert.ok(sets.some((s) => s.k === unitsKey(deps, SRC, 3)), '合格的 units 段寫快取（鍵含 units）');
   assert.ok(!logs.info.some((l) => /不收行內重排/.test(l)));
+});
+
+test('Google：只有一個單位的段落（units: 1）——Google 把連結搬到句首也合格 → inline:true、寫快取', async () => {
+  const src = `In Morocco, teapots are essential to make ${M(1, 'Moroccan mint tea')}.`;
+  const dst = `在摩洛哥，製作${M(1, '摩洛哥薄荷茶')}不可或缺的是茶壺。`;
+  const toTag = (t) => t.replace(/⟦(\d+)⟧/g, '<a i=$1>').replace(/⟦\/\d+⟧/g, '</a>');
+  const calls = [];
+  const google = { translateBatch: async (texts, opts) => { calls.push({ texts, format: opts.format }); return texts.map(() => toTag(dst)); } };
+  const { deps, sets } = makeDeps({ google, runClaude: async () => { throw new Error('不該呼叫 Claude'); } }, GOOGLE_SETTINGS);
+  const out = await translateWebpage({ items: [{ id: 'a', text: src, units: 1 }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: dst, inline: true }]);
+  assert.deepEqual(calls, [{ texts: [toTag(src)], format: 'html' }]);
+  assert.ok(sets.some((s) => s.k === unitsKey(deps, src, 1)));
+  assert.notEqual(unitsKey(deps, src, 1), paragraphKey({ model: modelOf(deps), targetLang: 'zh-TW', text: src }), '和不帶 units 的鍵不同（多一個 inline 規則版本）');
+  assert.equal(inlineOk(src, dst, 1), true);
+  assert.equal(inlineOk(src, '在摩洛哥，茶壺不可或缺。', 1), false, '標記不見了');
 });
 
 test('Google＋設定 webpage.inlineReorder 關著：帶 units 的段落仍不送（fallback＋noInline）', async () => {

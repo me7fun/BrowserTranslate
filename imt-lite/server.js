@@ -24,7 +24,7 @@ const { ClaudeError } = claude;
 const { translateSubtitles, validateRequest } = require('./subtitles');
 const { translateGlossary } = require('./glossary');
 // 只引用需要的兩個函式（webpage.js 另有 MAX_TOTAL_CHARS 等常數與 subtitles.js 同名，這裡不引用）
-const { translateWebpage, validateWebpageRequest, sourceEditable, validateEditedText } = require('./webpage');
+const { translateWebpage, validateWebpageRequest, sourceEditable, validateEditedText, MIN_UNITS } = require('./webpage');
 const {
   translateSelection, validateSelectionRequest, createSelectionStreams, STREAM_ID_RE: SELECTION_STREAM_ID_RE,
   publicError: selectionPublicError,
@@ -901,6 +901,7 @@ async function createServer(options = {}) {
         plamoTasks: [...PLAMO_TASKS],
         googleTasks: [...GOOGLE_TASKS],
         webpageModels: webpageModelsOf(store.get()),
+        inlineMinUnits: MIN_UNITS,   // 帶 units 的段落最少幾個單位（腳本讀到 1 才會送只有一個單位的段落；舊伺服器沒有這個鍵）
         targetLangs: [...TARGET_LANGS],
         uiLangs: [...UI_LANGS],
         userscriptVersion,

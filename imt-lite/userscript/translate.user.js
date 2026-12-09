@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.29
+// @version      0.15.30
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.29';
+const VERSION = '0.15.30';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -10358,6 +10358,7 @@ function startWebpage(diag, loaderHost, live) {
   let settingsEpoch = 0;             // liveView 每換一次加一
   let reading = null;                // 進行中的設定讀取
   let memoModel;                     // 對照表（memo）裡的譯文是哪個網頁模型翻的（undefined＝還沒讀過設定）。框架每輪把 liveView 清掉重讀，所以另外記
+  let inlineMin = 2;                 // 伺服器收的行內重排最少單位數（meta.inlineMinUnits；還沒讀到、舊伺服器＝2）
   let webModels;                     // 面板可選的網頁模型：undefined＝還沒讀到；null＝舊伺服器（沒有 meta.webpageModels）；陣列＝清單
   let startTrigger = '';
 
@@ -11375,7 +11376,10 @@ function startWebpage(diag, loaderHost, live) {
       els.push(kids[k]);
       kinds.push(real.length ? 'text' : 'keep');
     }
-    if (words < 2) return no('few');
+    // 可翻單位至少 2 個。Google／PLaMo 會照譯文語序搬標籤，舊格式（每格照原順序）常對不上 → 伺服器收 1 個單位時，1 個也用新格式
+    // （Claude 不變：照順序寫得好，放寬只會讓快取鍵變、不用預熱池；plans/imt-lite-web-inline-single.md）
+    const wm = view().webpageModel;
+    if (words < (inlineMin === 1 && (wm === 'google' || wm === 'plamo') ? 1 : 2)) return no('few');
     if (els.length > WEB_MARK_MAX) return no('long');
     // 第一個到最後一個帶內容的子節點之間，只能有帶內容的節點、只有空白的文字、註解（<br>、圖片、圖示、略過的子樹都不行：
     // 搬動的元素不可跨過它們）；頭尾外側的不受限、留在原地
@@ -13407,7 +13411,10 @@ function startWebpage(diag, loaderHost, live) {
     webRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (r) => {
       if (reading === rd) reading = null;
       const stale = rd.epoch !== settingsEpoch;
-      if (r.status === 200 && isObj(r.json) && isObj(r.json.settings)) webModels = webModelsOf(r.json.meta);   // 伺服器能力，與設定新舊無關
+      if (r.status === 200 && isObj(r.json) && isObj(r.json.settings)) {   // 伺服器能力，與設定新舊無關
+        webModels = webModelsOf(r.json.meta);
+        inlineMin = isObj(r.json.meta) && r.json.meta.inlineMinUnits === 1 ? 1 : 2;
+      }
       for (const f of rd.cbs) f(r, stale);
     });
   }
