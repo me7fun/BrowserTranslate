@@ -21,7 +21,7 @@ const { runClaudeJsonFast, SPOT_CLASSES } = require('./claude');
 const { extractItems } = require('./partial-json');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
-const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal } = require('./plamo-translate');
+const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal, splitHtmlForPlamo, sameTags } = require('./plamo-translate');
 const { GOOGLE_MODEL } = require('./config');
 const { toHtml, fromHtml, looksSimplified } = require('./google-html');
 
@@ -1163,11 +1163,24 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
 // - 帶行內標記（marks）或行內重排（units）的段落：用 html 模式另送一個請求（⟦k⟧ → <a i=k>，google-html.js），
 //   Google 會把標籤照語序搬到對的詞上；回來 fromHtml 換回並解碼，units 用 inlineOk、marks 用 marksOk 驗，
 //   不合格 → fallback、不寫快取（腳本收到後改成逐節點各自翻）。合格的 units 段回 inline:true（assembleItems）。
+// - 帶 units 而 inlineOk 不合格的段落（多半是同一句繞圈重複）：切成小片再送一次（retryPieces；plans/imt-lite-google-piece-retry.md），
+//   每片標籤齊全、接回後合格才算數（寫快取、回 inline:true）；還是不行、或那次呼叫失敗 → 維持 fallback，不讓整個請求失敗。
 // - 設定了官方金鑰（settings.google.apiKey）：改走官方端點，只支援 html → 所有段落都走 html（換行用 <br> 保住）。
 // - 片段（frag）：空白一律當沒翻成（Google 不懂「可以留空」）→ fallback。
 // - 位置類別（kind）：Google 不看，鍵照樣帶（和其他路徑同一套身分）。
 // - 整批錯誤（GOOGLE_*、TIMEOUT、CANCELLED、SHUTTING_DOWN）→ 整個請求失敗（固定代碼）。不提供 progress／onProgress。
 // 回傳形狀與其他路徑相同：{ items, cached, retried, durationMs }；紀錄記一筆（model 'google'）。
+// 切片重送時每片的字數上限（html 的字數）：段落的一半，夾在 80 到 300 之間——片越大越通順，但至少要切得出兩片
+const GOOGLE_PIECE_MAX = 300;
+const GOOGLE_PIECE_MIN = 80;
+// 切片的譯文接回（pieces＝splitHtmlForPlamo 的結果）：原文片與片之間的空白，目標是中日文不放、其他語言放（原文沒有也補一個）
+function joinGooglePieces(pieces, outs, targetLang) {
+  const tight = /^(zh|ja)\b/i.test(String(targetLang || ''));
+  let out = '';
+  outs.forEach((o, i) => { out += o; if (i < outs.length - 1) out += tight ? '' : (pieces[i].sep || ' '); });
+  return out;
+}
+
 function translateWebpageGoogle(req, deps, { settings, log }) {
   const { cache, history } = deps;
   const model = GOOGLE_MODEL;
@@ -1188,6 +1201,8 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
     let inlineFail = 0;
     let hant = 0;
     let hantFail = 0;
+    let pieceRetry = 0;   // 切片重送的段數
+    let pieceFixed = 0;   // 其中救回的段數
     let misses = 0;
     try {
       const translations = new Map();
@@ -1217,18 +1232,20 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
           if (marks && !marksOk(text, dst, marks, keep)) return { dst: null, why: 'marks' };
           return { dst, why: null };
         };
+        const inlineBad = new Set();   // 帶 units、第一次 inlineOk 不合格的段（切片重送的候選）
+        const writeCache = (u, dst) => Promise.resolve()
+          .then(() => cache.set(keys.get(u), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: dst }, source: sourceOf(entries.get(u), req.targetLang) }))
+          .catch((e) => log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`));
         const accept = async (list, html, out, onlyDone) => {
           const writes = [];
           list.forEach((u, i) => {
             if (onlyDone && out[i] === undefined) return;
             const { dst, why } = checkOut(u, out[i], html);
-            if (why === 'inline') inlineFail += 1;
+            if (why === 'inline') { inlineFail += 1; inlineBad.add(u); }
             if (why === 'marks') markFail += 1;
             if (dst === null) { fallback += 1; fallbackTexts.add(u); return; }
             translations.set(u, dst);
-            writes.push(Promise.resolve()
-              .then(() => cache.set(keys.get(u), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: dst }, source: sourceOf(entries.get(u), req.targetLang) }))
-              .catch((e) => log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`)));
+            writes.push(writeCache(u, dst));
           });
           await Promise.all(writes);
         };
@@ -1243,7 +1260,8 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
         // - 取消／關機不算「轉換失敗」：往上丟，讓整個請求以 CANCELLED／SHUTTING_DOWN 結束——還沒轉繁體的譯文不寫快取
         //   （寫了之後同一段命中快取，就再也不會去轉）
         const cancelled = () => Object.assign(new Error('cancelled'), { code: 'CANCELLED' });
-        const toHant = async (g, out) => {
+        // out＝譯文陣列（就地換）、html＝這一批的格式、ok(i, cand)＝第 i 筆轉換後的結果合不合格
+        const toHant = async (out, html, ok) => {
           if (req.targetLang !== 'zh-TW' || !Array.isArray(out)) return;
           const idx = [];
           out.forEach((v, i) => { if (looksSimplified(v)) idx.push(i); });
@@ -1253,7 +1271,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
           try {
             got = await deps.google.translateBatch(idx.map((i) => out[i]), {
               targetLang: 'zh-TW', sourceLang: 'zh-CN', signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000,
-              format: g.html ? 'html' : 'text', apiKey: g.html ? apiKey : '',
+              format: html ? 'html' : 'text', apiKey: html ? apiKey : '',
             });
           } catch (e) {
             if (ctl.signal.aborted) throw cancelled();
@@ -1265,25 +1283,70 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
           if (ctl.signal.aborted) throw cancelled();
           idx.forEach((i, k) => {
             const cand = Array.isArray(got) ? got[k] : undefined;
-            if (checkOut(g.list[i], cand, g.html).dst !== null) { out[i] = cand; hant += 1; } else hantFail += 1;
+            if (ok(i, cand)) { out[i] = cand; hant += 1; } else hantFail += 1;
           });
         };
         // 已翻好的塊照樣寫快取（腳本重送時不必再送 Google），再讓整個請求失敗
         let firstErr = null;
         for (let k = 0; k < groups.length; k++) {
           const r = results[k];
-          if (r.status === 'fulfilled') { await toHant(groups[k], r.value); await accept(groups[k].list, groups[k].html, r.value, false); }
+          const g = groups[k];
+          const okOf = (i, cand) => checkOut(g.list[i], cand, g.html).dst !== null;
+          if (r.status === 'fulfilled') { await toHant(r.value, g.html, okOf); await accept(g.list, g.html, r.value, false); }
           else {
-            if (r.reason && Array.isArray(r.reason.partial)) { await toHant(groups[k], r.reason.partial); await accept(groups[k].list, groups[k].html, r.reason.partial, true); }
+            if (r.reason && Array.isArray(r.reason.partial)) { await toHant(r.reason.partial, g.html, okOf); await accept(g.list, g.html, r.reason.partial, true); }
             if (!firstErr) firstErr = r.reason;
           }
         }
         if (firstErr) throw ctl.signal.aborted ? Object.assign(new Error('cancelled'), { code: 'CANCELLED' }) : firstErr;
+        // 帶 units 而第一次不合格的段落：切成小片再送一次（全部候選合成一次呼叫）。
+        // 每一片的標籤編號要和那一片原文相同（片與片之間不會互相借標籤）、接回後過同一套 checkOut 才算數；
+        // 這次呼叫失敗（Google 錯誤、逾時）只記警告、維持 fallback；取消／關機往上丟（同 toHant）
+        const jobs = [];
+        for (const u of inlineBad) {
+          const html = toHtml(entries.get(u).text);
+          const pieces = splitHtmlForPlamo(html, Math.min(GOOGLE_PIECE_MAX, Math.max(GOOGLE_PIECE_MIN, Math.ceil(html.length / 2))));
+          if (pieces.length >= 2) jobs.push({ u, pieces });
+        }
+        if (jobs.length) {
+          if (ctl.signal.aborted) throw cancelled();
+          pieceRetry = jobs.length;
+          const flat = jobs.flatMap((j) => j.pieces.map((p) => p.text));
+          let got = null;
+          try {
+            got = await deps.google.translateBatch(flat, { targetLang: req.targetLang, signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000, format: 'html', apiKey });
+          } catch (e) {
+            if (ctl.signal.aborted) throw cancelled();
+            if (e && (e.code === 'CANCELLED' || e.code === 'SHUTTING_DOWN')) throw e;
+            log.warn(`[imt-lite] ${ts()} 警告：Google 切片重送失敗，這幾段維持退回（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+          }
+          if (ctl.signal.aborted) throw cancelled();
+          if (Array.isArray(got) && got.length === flat.length) {
+            const tagsOk = (i, cand) => typeof cand === 'string' && sameTags(flat[i], cand);
+            await toHant(got, true, tagsOk);
+            const writes = [];
+            let at = 0;
+            for (const j of jobs) {
+              const from = at;
+              at += j.pieces.length;
+              const outs = got.slice(from, at);
+              if (!outs.every((o, i) => tagsOk(from + i, o))) continue;
+              const { dst } = checkOut(j.u, joinGooglePieces(j.pieces, outs, req.targetLang), true);
+              if (dst === null) continue;
+              translations.set(j.u, dst);
+              fallbackTexts.delete(j.u);
+              fallback -= 1;
+              pieceFixed += 1;
+              writes.push(writeCache(j.u, dst));
+            }
+            await Promise.all(writes);
+          }
+        }
       }
       finished = true;
       const durationMs = Date.now() - t0;
       const cached = misses === 0;
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${hant ? ` hant=${hant}` : ''}${hantFail ? ` hantFail=${hantFail}` : ''} durationMs=${durationMs} result=ok cached=${cached}`);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${hant ? ` hant=${hant}` : ''}${hantFail ? ` hantFail=${hantFail}` : ''}${pieceRetry ? ` pieceRetry=${pieceRetry} pieceFixed=${pieceFixed}` : ''} durationMs=${durationMs} result=ok cached=${cached}`);
       history.add({ task: TASK, model, count, durationMs, cached, retried: false, ok: true });
       return { items: assembleItems(req.items, translations, fallbackTexts), cached, retried: false, durationMs };
     } catch (err) {

@@ -364,6 +364,7 @@ module.exports = {
   nPredictFor,
   splitForPlamo,
   splitHtmlForPlamo,
+  sameTags,
   joinPieces,
   createPlamoTranslator,
 };
