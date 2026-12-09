@@ -2910,7 +2910,7 @@ function webMarkJoin(tmpl, segs) {
   return out.join('');
 }
 
-// ---- 短字串的位置類別（伺服器 webpage.js 的 ITEM_KINDS、提示詞 webpage-v2）----
+// ---- 短字串的位置類別（伺服器 webpage.js 的 ITEM_KINDS、提示詞 webpage-v3）----
 // 很短的介面文字（麵包屑的「ホーム」、表單的「数量」）單獨送去翻沒有上下文，容易翻錯；送出時附上這段字在網頁上的位置
 // kind＝nav｜button｜label｜heading，其餘（一般內文、較長的段落）不帶。只送類別字樣：標籤、role、class、aria-label
 // 只在瀏覽器裡用來判斷，不送出。

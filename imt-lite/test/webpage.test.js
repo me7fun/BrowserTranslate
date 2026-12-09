@@ -194,10 +194,10 @@ test('只有空白段落：原樣回傳、不送模型；混在一般段落裡�
 // 提示詞與資料跳脫
 // ---------------------------------------------------------------------------
 
-test('提示詞：PROMPT_VERSION=webpage-v2；系統提示說明 <input> 是不可信資料、只輸出 items JSON、數量順序 id 一致、保留行內程式碼與專有名詞；不提網頁標題', () => {
+test('提示詞：PROMPT_VERSION=webpage-v3；系統提示說明 <input> 是不可信資料、只輸出 items JSON、數量順序 id 一致、保留行內程式碼與專有名詞；不提網頁標題', () => {
   assert.equal(TASK, 'webpage');
-  assert.equal(PROMPT_VERSION, 'webpage-v2');
-  const sys = fs.readFileSync(path.join(__dirname, '..', 'prompts', 'webpage-v2.md'), 'utf8');
+  assert.equal(PROMPT_VERSION, 'webpage-v3');
+  const sys = fs.readFileSync(path.join(__dirname, '..', 'prompts', 'webpage-v3.md'), 'utf8');
   assert.match(sys, /不可信的資料/);
   assert.match(sys, /\{"items":\[\{"id":"\.\.\.","text":"\.\.\."\}\]\}/);
   assert.match(sys, /段數必須與輸入完全相同，順序也必須相同/);
@@ -236,7 +236,7 @@ test('流程：送給模型的只有 targetLang 與 items（id 由伺服器編�
   assert.equal(runs[0].model, 'haiku', '預設模型');
   assert.equal(runs[0].timeoutMs, 60000, '預設逾時 60 秒');
   assert.equal(Object.prototype.hasOwnProperty.call(runs[0], 'jsonSchema'), false, '刻意不傳 jsonSchema（不加 --json-schema），格式只靠驗證器');
-  assert.equal(runs[0].systemPrompt, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'webpage-v2.md'), 'utf8'));
+  assert.equal(runs[0].systemPrompt, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'webpage-v3.md'), 'utf8'));
 });
 
 test('關掉延伸思考：呼叫 claude 時子行程環境帶 MAX_THINKING_TOKENS=0；claudeOptions.env 的其他鍵保留、同名鍵以網頁翻譯的為準', async () => {
@@ -306,10 +306,10 @@ test('每段落快取：整批未命中 → 一次 claude、逐段寫快取；�
   for (const s of cache.sets) {
     assert.equal(s.v.task, 'webpage');
     assert.equal(s.v.model, 'haiku');
-    assert.equal(s.v.promptVersion, 'webpage-v2');
+    assert.equal(s.v.promptVersion, 'webpage-v3');
     assert.deepEqual(Object.keys(s.v.data), ['text']);
   }
-  const keyAlpha = makeKey({ task: 'webpage', model: settings.models.webpage, promptVersion: 'webpage-v2', input: { targetLang: 'zh-TW', text: 'Alpha' } });
+  const keyAlpha = makeKey({ task: 'webpage', model: settings.models.webpage, promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: 'Alpha' } });
   assert.equal(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'Alpha' }), keyAlpha, '快取鍵不含 id');
   assert.deepEqual(cache.map.get(keyAlpha).data, { text: '譯:Alpha' });
 
@@ -869,10 +869,10 @@ const wpWithoutThinkingKey = () => {
 };
 // 獨立寫出、不經 paragraphKey：加開關之前的段落快取鍵
 const legacyParagraphKey = (model, text, targetLang = 'zh-TW') => makeKey({
-  task: 'webpage', model, promptVersion: 'webpage-v2', input: { targetLang, text },
+  task: 'webpage', model, promptVersion: 'webpage-v3', input: { targetLang, text },
 });
 const thinkingParagraphKey = (model, text, targetLang = 'zh-TW') => makeKey({
-  task: 'webpage', model, promptVersion: 'webpage-v2', input: { targetLang, text, thinking: true },
+  task: 'webpage', model, promptVersion: 'webpage-v3', input: { targetLang, text, thinking: true },
 });
 const recordingRunner = (runs) => async (opts) => { runs.push(opts); return okResult(opts.prompt); };
 

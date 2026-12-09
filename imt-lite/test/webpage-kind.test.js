@@ -1,5 +1,5 @@
 'use strict';
-// 網頁翻譯的位置類別 kind（提示詞 webpage-v2）的伺服器端：很短的介面文字由腳本附上 kind＝這段字在網頁上的位置
+// 網頁翻譯的位置類別 kind（提示詞 webpage-v3）的伺服器端：很短的介面文字由腳本附上 kind＝這段字在網頁上的位置
 // （nav｜button｜label｜heading），模型才知道「ホーム」是導覽的「首頁」。
 // 請求的 kind 欄位驗證、批內身分與快取鍵區分（不帶 kind 的逐字不變）、送給模型的 items 帶 kind、
 // 輸出不帶 kind、PLaMo 路徑不看 kind 但身分與快取鍵照樣區分。
@@ -16,7 +16,7 @@ const { defaultConfig } = require('../config');
 const { makeKey } = require('../cache');
 
 const M = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
-const PROMPT = fs.readFileSync(path.join(__dirname, '..', 'prompts', 'webpage-v2.md'), 'utf8');
+const PROMPT = fs.readFileSync(path.join(__dirname, '..', 'prompts', 'webpage-v3.md'), 'utf8');
 
 function makeDeps(overrides = {}, settingsPatch = {}) {
   const settings = Object.freeze({ ...defaultConfig(), token: 't'.repeat(64), ...settingsPatch });
@@ -80,21 +80,21 @@ test('驗證：kind 是 nav／button／label／heading 才收、正規化後保�
 test('快取鍵：帶 kind 的段落鍵多一個 kind，不帶的鍵和加功能之前逐字相同；不同 kind 各一把鍵；帶標記時 markup 與 kind 並存', () => {
   const base = { model: 'claude-haiku-4-5', targetLang: 'zh-TW', text: 'ホーム' };
   // 獨立寫出、不經 paragraphKey：加 kind 之前的鍵
-  const legacy = makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v2', input: { targetLang: 'zh-TW', text: 'ホーム' } });
+  const legacy = makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: 'ホーム' } });
   assert.equal(paragraphKey(base), legacy);
   assert.equal(paragraphKey({ ...base, kind: undefined }), legacy);
   const nav = paragraphKey({ ...base, kind: 'nav' });
-  assert.equal(nav, makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v2', input: { targetLang: 'zh-TW', text: 'ホーム', kind: 'nav' } }));
+  assert.equal(nav, makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: 'ホーム', kind: 'nav' } }));
   assert.notEqual(nav, legacy);
   assert.equal(new Set([legacy, ...wp.ITEM_KINDS.map((kind) => paragraphKey({ ...base, kind }))]).size, 5, '四種 kind 與不帶 kind 的鍵都不同');
   const t = `${M(1, 'Add')} ${M(2, 'to cart')}`;
   assert.equal(paragraphKey({ ...base, text: t, marks: 2, kind: 'button' }),
-    makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v2', input: { targetLang: 'zh-TW', text: t, markup: 'webpage-markers-v2', kind: 'button' } }));
+    makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: t, markup: 'webpage-markers-v2', kind: 'button' } }));
   // PLaMo、思考開關的鍵也一樣：不帶 kind 逐字不變、帶了才多一個
   assert.equal(paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: 'ホーム', plamoGlossary: 'fp' }),
-    makeKey({ task: 'webpage', model: 'plamo', promptVersion: 'webpage-v2', input: { targetLang: 'zh-TW', text: 'ホーム', plamoGlossary: 'fp' } }));
+    makeKey({ task: 'webpage', model: 'plamo', promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: 'ホーム', plamoGlossary: 'fp' } }));
   assert.equal(paragraphKey({ ...base, thinking: true, kind: 'label' }),
-    makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v2', input: { targetLang: 'zh-TW', text: 'ホーム', thinking: true, kind: 'label' } }));
+    makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: 'ホーム', thinking: true, kind: 'label' } }));
 });
 
 test('使用者訊息：帶 kind 的段落在 <input> 的 items 多一個 kind，不帶的段落沒有這個鍵（和以前逐字相同）；輸出驗證照舊只看 id／text', () => {
@@ -110,7 +110,7 @@ test('使用者訊息：帶 kind 的段落在 <input> 的 items 多一個 kind�
   assert.throws(() => v({ items: [{ id: 'p0', text: '首頁' }, { id: 'p1', text: '這是內文' }, { id: 'p2', text: '  ' }] }), /譯文是空的/);
 });
 
-test('Claude 路徑：同原文不同 kind（含不帶）在同一批各算一段、各自送模型、各自的快取鍵；回傳的 items 只有 id／text；系統提示是 webpage-v2 原檔', async () => {
+test('Claude 路徑：同原文不同 kind（含不帶）在同一批各算一段、各自送模型、各自的快取鍵；回傳的 items 只有 id／text；系統提示是 webpage-v3 原檔', async () => {
   const runs = [];
   const { deps, sets } = makeDeps({ runClaude: kindRunner(runs) });
   const model = deps.store.get().models.webpage;
@@ -191,9 +191,9 @@ test('PLaMo 路徑：不看 kind（只送原文）；批內身分與快取鍵照
   assert.equal(sent.length, 3, '命中快取不再送 PLaMo');
 });
 
-test('提示詞 webpage-v2：輸入說明 kind 的四個值；規則 10 說 nav／button／label 是介面用語、舉例、看同批其他段落判斷網站類型、輸出不可帶 kind；原有九條規則都在', () => {
-  assert.equal(wp.PROMPT_VERSION, 'webpage-v2');
-  assert.equal(fs.existsSync(path.join(__dirname, '..', 'prompts', 'webpage-v1.md')), false, 'v1 檔已改名成 v2');
+test('提示詞 webpage-v3：輸入說明 kind 的四個值；規則 10 說 nav／button／label 是介面用語、舉例、看同批其他段落判斷網站類型、輸出不可帶 kind；原有九條規則都在', () => {
+  assert.equal(wp.PROMPT_VERSION, 'webpage-v3');
+  for (const old of ['webpage-v1.md', 'webpage-v2.md']) assert.equal(fs.existsSync(path.join(__dirname, '..', 'prompts', old)), false, `${old} 已改名`);
   for (const k of wp.ITEM_KINDS) assert.ok(PROMPT.includes(`\`${k}\` 是`), `輸入段說明 ${k}`);
   const rule = PROMPT.split('\n').find((l) => l.startsWith('10. '));
   assert.ok(rule, '有第 10 條規則');
@@ -202,6 +202,9 @@ test('提示詞 webpage-v2：輸入說明 kind 的四個值；規則 10 說 nav�
   for (const ex of ['`ホーム`／`Home` →「首頁」', '`数量`／`Qty` →「數量」', '`カート`／`Cart` →「購物車」', '`10%オフ`／`10% OFF` →「10% 折扣」']) assert.ok(rule.includes(ex), ex);
   assert.match(rule, /同一批的其他段落判斷這是哪一類網站（購物、新聞、文件）/);
   assert.match(rule, /輸出的 JSON 不可以帶 `kind`/);
+  // v3（真機：`でフォロー` 當按鈕送會被翻成「取消追蹤」）：慣用說法不可改變原意；助詞開頭的片段只翻那幾個字
+  assert.match(rule, /不可加上原文沒有的否定、取消或相反的動作（`フォロー`／`Follow` →「追蹤」，不可寫成「取消追蹤」）/);
+  assert.match(rule, /開頭是助詞或介系詞的片段（`でフォロー`、`で購入`）.*只翻這幾個字（「追蹤」「購買」），不要補上原文沒有的動作或名稱/);
   assert.ok(rule.includes('{"items":[{"id":"...","text":"..."}]}'), '輸出格式不變');
   for (let n = 1; n <= 9; n += 1) assert.ok(PROMPT.split('\n').some((l) => l.startsWith(`${n}. `)), `規則 ${n} 還在`);
 });

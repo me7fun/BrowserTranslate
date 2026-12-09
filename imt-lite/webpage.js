@@ -22,7 +22,7 @@ const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang 
 const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal } = require('./plamo-translate');
 
 const TASK = 'webpage';
-const PROMPT_VERSION = 'webpage-v2';
+const PROMPT_VERSION = 'webpage-v3';
 const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
 // 行內標記（僅譯文模式原地換字用，plans/imt-lite-web-redesign.md 修訂 2、3）：段落帶 marks＝n 時，text 是
 // ⟦1⟧…⟦/1⟧ ⟦2⟧…⟦/2⟧ … 共 n 對（每個文字節點一對）。這一批有帶標記的段落時，系統提示後面接上標記規則；
@@ -32,7 +32,7 @@ const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
 const MARKUP_VERSION = 'webpage-markers-v2';
 const MARKUP_FILE = path.join(__dirname, 'prompts', `${MARKUP_VERSION}.md`);
 const MAX_MARKS = 60;
-// 位置類別（webpage-v2）：很短的介面文字由腳本附上 kind＝這段字在網頁上的位置，模型才知道「ホーム」是導覽的「首頁」。
+// 位置類別（webpage-v3）：很短的介面文字由腳本附上 kind＝這段字在網頁上的位置，模型才知道「ホーム」是導覽的「首頁」。
 // 只收這四個字樣；帶 kind 的段落在批內身分、快取鍵、送給模型的 items 都多一個 kind（不帶的逐字不變）。
 // PLaMo 不看 kind（譯文不受影響），身分與快取鍵照樣區分
 const ITEM_KINDS = Object.freeze(['nav', 'button', 'label', 'heading']);
