@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.38
+// @version      0.15.39
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.38';
+const VERSION = '0.15.39';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -3105,18 +3105,24 @@ function webInlineSplit(text, n, strict) {
   return { units, free, order };
 }
 
-// 原樣單位（不採用模型寫的字）的標記裡，模型寫的字不含原文、而且比原文長得多 → 多半是把旁邊的句子寫進來了（用原文蓋掉就丟字）。
-// 長度：去空白後的字數，中日文一個字算兩個；門檻＝原文的 1.5 倍再加 2（body → 正文 這種單純改寫不算）。伺服器 inlineSwallowed 同一套
+// 原樣單位（不採用模型寫的字）的標記裡找原文——不管空白（fetch () 也算找到）。回 [起點, 長度]；找不到回 null
 const WEB_INLINE_PROSE_RE = /[\p{L}\p{N}\p{Sm}]/u;   // 有實質內容的字：字母、數字、數學符號（伺服器 inlinePieceOk 同一套）
-function webInlineWeight(text) {
-  let n = 0;
-  for (const ch of String(text).replace(/\s+/g, '')) n += WEB_CJK_CHAR_RE.test(ch) ? 2 : 1;
-  return n;
+function webInlineFindOwn(own, raw) {
+  const chars = Array.from(String(own).replace(/\s+/g, ''));
+  if (!chars.length) return null;
+  const m = new RegExp(chars.map((c) => c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('\\s*'), 'u').exec(String(raw));
+  return m ? [m.index, m[0].length] : null;
 }
+// 原樣單位的標記裡找不到原文、模型卻寫了帶字母的字 → 分不出是單純改寫（body → 正文）還是把旁邊的句子寫進來了
+// （長度看不出來：識別字越長、能吞的字越多），用原文蓋掉就可能丟字 → 不合格、改用舊格式。照收的改寫只有兩種：
+// 只有標點／數字的（[27] → 〔27〕）；原文和輸出都是一對括號包著的短標記（[note 1] → [註 1]、[17] → 〔十七〕：改寫的是標記自己）。
+// 伺服器 inlineSwallowed 同一套（它只看得到「原文沒有字母」的單位）
+const WEB_INLINE_BRACKETED_RE = /^[[(（［〔【][^[\]()（）［］〔〕【】。．！？!?]{1,24}[\])）］〕】]$/u;
 function webInlineSwallowed(own, raw) {
-  const o = String(own).trim();
+  if (webInlineFindOwn(own, raw)) return false;
   const r = String(raw).trim();
-  return r.indexOf(o) === -1 && webInlineWeight(r) > webInlineWeight(o) * 1.5 + 2;
+  if (!WEB_LETTER_RE.test(r)) return false;
+  return !(WEB_INLINE_BRACKETED_RE.test(String(own).trim()) && WEB_INLINE_BRACKETED_RE.test(r));
 }
 
 // 帶 units 的譯文 → { flow, units, text }；不合格回 null（合不合格和伺服器 inlineOk 同一套，兩邊一致由測試把關；
@@ -3147,11 +3153,11 @@ function webInlineDecode(out, src, esc, keep) {
     const own = a.units[num - 1].trim();
     const asIs = !WEB_LETTER_RE.test(own) || !!(keep && keep[num - 1]);
     // 原樣單位顯示原文、標記裡模型寫的字不用——模型把旁邊的句子寫進這對標記裡時（⟦1⟧fetch() 函式會拒絕⟦/1⟧），那些字會跟著不見：
-    // 標記裡找得到原文 → 前後多出來的字移到相鄰的標記外；找不到而且比原文長得多（webInlineSwallowed）→ 整段不合格
-    const at = asIs ? raw.indexOf(own) : -1;
-    if (at !== -1) {
-      free[j] += raw.slice(0, at);
-      free[j + 1] = raw.slice(at + own.length) + free[j + 1];
+    // 標記裡找得到原文 → 前後多出來的字移到相鄰的標記外；找不到而且寫了帶字母的字（webInlineSwallowed）→ 整段不合格
+    const hit = asIs ? webInlineFindOwn(own, raw) : null;
+    if (hit) {
+      free[j] += raw.slice(0, hit[0]);
+      free[j + 1] = raw.slice(hit[0] + hit[1]) + free[j + 1];
     } else {
       if (asIs && webInlineSwallowed(own, raw)) swallowed = true;
       const lead = /^\s*/.exec(raw)[0];

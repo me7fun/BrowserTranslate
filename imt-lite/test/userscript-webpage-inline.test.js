@@ -112,7 +112,7 @@ test('webInlineDecode 與伺服器 inlineOk 的判定逐筆相同（含 Codex �
     // 0.15.38：原文沒有字母的單位（腳本顯示原文）裡被寫進別的句子、又不含原文 → 不合格；含原文的照收（腳本把多的字移出來）
     [`It was fast.${MK(1, '[27]')} Then it fell down the hill.`, `它很快。${MK(1, '然後它從山坡上掉了下來')}`, false],
     [`It was fast.${MK(1, '[27]')} Then it fell down the hill.`, `它很快。${MK(1, '[27] 然後它掉了下來。')}`, true],
-    [`Errors like ${MK(1, '404')} are not rejected by the promise at all.`, `像${MK(1, '四零四')}這樣的錯誤不會被拒絕。`, true],
+    [`Errors like ${MK(1, '404')} are not rejected by the promise at all.`, `像${MK(1, '四零四')}這樣的錯誤不會被拒絕。`, false],   // 0.15.39：寫了帶字母的字又找不到原文 → 不合格
   ];
   for (const [src, out, expect] of samples) {
     const n = (src.match(/⟦\d+⟧/g) || []).length;
@@ -179,14 +179,16 @@ test('設定檢視：webpage.inlineReorder 預設開、明確關著才是 false�
 test('webInlineDecode（Codex 審 diff）：keep 標成原樣的單位（程式碼等）一律用原文，模型改寫了也不採用；沒標的照譯文', () => {
   const src = `Call ${MK(1, 'getValue()')} from the ${MK(2, 'settings page')} or the ${MK(3, 'docs')}.`;
   const out = `從${MK(2, '設定頁')}或${MK(3, '文件')}呼叫${MK(1, '取得值()')}。`;
-  const kept = us.webInlineDecode(out, src, false, [true, false, false]);
+  // 0.15.39：改寫成別的字、找不到原文 → 整段不合格（分不出是改寫還是吞了旁邊的字）；原樣寫回來的才用
+  assert.equal(us.webInlineDecode(out, src, false, [true, false, false]), null);
+  const kept = us.webInlineDecode(out.replace('取得值()', 'getValue ()'), src, false, [true, false, false]);
   assert.deepEqual(kept.units, ['getValue()', '設定頁', '文件']);
-  assert.ok(kept.text.includes('getValue()') && !kept.text.includes('取得值'), '整段譯文（雙語模式用）也是原樣的識別字');
+  assert.ok(kept.text.includes('getValue()'), '整段譯文（雙語模式用）是原樣的識別字');
   assert.deepEqual(us.webInlineDecode(out, src, false).units, ['取得值()', '設定頁', '文件'], '沒給 keep：照譯文（原行為）');
   assert.deepEqual(us.webInlineDecode(out, src, false, []).units, ['取得值()', '設定頁', '文件']);
 });
 
-test('0.15.38 webInlineDecode：原樣單位的標記裡被模型寫進旁邊的字 → 含原文：多的字移到標記外、一個字都不丟；不含原文而且長得多：整段不合格；單純改寫照舊用原文', () => {
+test('0.15.38 webInlineDecode：原樣單位的標記裡被模型寫進旁邊的字 → 含原文：多的字移到標記外、一個字都不丟；找不到原文又寫了別的字：整段不合格（0.15.39 起改寫也算）', () => {
   const textOf = (d) => d.flow.map((x) => (x.s !== undefined ? x.s : `<${d.units[x.u]}>`)).join('');
   // 程式碼（keep）：後面的字被包進來
   const s1 = `The ${MK(1, 'fetch()')} function will reject the promise on some errors.`;
@@ -201,10 +203,18 @@ test('0.15.38 webInlineDecode：原樣單位的標記裡被模型寫進旁邊的
   // 不含原文、長得多 → 不合格（走舊格式）
   assert.equal(us.webInlineDecode(`${MK(1, '將其作為正文選項傳遞')}：`, `Pass it as the ${MK(1, 'body')} option:`, false, [true]), null);
   assert.ok(us.webInlineSwallowed('body', '將其作為正文選項傳遞'));
-  // 單純改寫（body → 正文）：用原文，不算吞字
-  const d5 = us.webInlineDecode(`把它當作${MK(1, '正文')}選項傳入：`, `Pass it as the ${MK(1, 'body')} option:`, false, [true]);
-  assert.equal(textOf(d5), '把它當作<body>選項傳入：');
-  assert.ok(!us.webInlineSwallowed('[27]', '〔27〕') && !us.webInlineSwallowed('fetch()', 'fetch ()'));
+  // 0.15.39（Codex 審 diff）：改寫成別的字也不合格——長度分不出改寫和吞字（識別字越長能吞的字越多）
+  assert.equal(us.webInlineDecode(`把它當作${MK(1, '正文')}選項傳入：`, `Pass it as the ${MK(1, 'body')} option:`, false, [true]), null);
+  assert.equal(us.webInlineDecode(`繼續之前，${MK(1, '取得使用者設定並呼叫它')}。`, `Call ${MK(1, 'getUserConfiguration()')} before continuing.`, false, [true]), null);
+  // 只差空白、只有標點／數字的改寫照收
+  const d5 = us.webInlineDecode(`繼續之前先呼叫 ${MK(1, 'fetch ()')}。`, `Call ${MK(1, 'fetch()')} before continuing.`, false, [true]);
+  assert.equal(textOf(d5), '繼續之前先呼叫 <fetch()>。');
+  assert.ok(!us.webInlineSwallowed('[27]', '〔27〕') && !us.webInlineSwallowed('fetch()', 'fetch ()') && !us.webInlineSwallowed('a-b/c', 'a-b/c'));
+  // 原文和輸出都是一對括號包著的短標記：改寫的是標記自己，照收（[note 1] → [註 1]）；括號外還有字、括號裡有句尾標點、原文不是括號標記的都不算
+  assert.ok(!us.webInlineSwallowed('[note 1]', '[註 1]') && !us.webInlineSwallowed('[17]', '〔十七〕'));
+  assert.ok(us.webInlineSwallowed('[17]', '〔十七〕然後它掉了') && us.webInlineSwallowed('[17]', '〔它掉了。十七〕') && us.webInlineSwallowed('getUser()', '（取得使用者）'));
+  const d7 = us.webInlineDecode(`它很快。${MK(1, '[註 1]')}`, `It was fast.${MK(1, '[note 1]')}`, false, [true]);
+  assert.equal(textOf(d7), '它很快。<[note 1]>');
   // 可翻單位（沒標 keep、有字母）不受影響
   const d6 = us.webInlineDecode(`閱讀${MK(1, '這份很長很長很長的指南文件')}。`, `Read ${MK(1, 'it')} now please today ok.`, false);
   assert.deepEqual(d6.units, ['這份很長很長很長的指南文件']);
