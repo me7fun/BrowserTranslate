@@ -168,3 +168,13 @@ test('設定檢視：webpage.inlineReorder 預設開、明確關著才是 false�
   assert.equal(us.settingsCacheFrom(s).webpage.inlineReorder, false);
   assert.equal(us.settingsCacheView(us.settingsCacheFrom(s)).webpage.inlineReorder, false);
 });
+
+test('webInlineDecode（Codex 審 diff）：keep 標成原樣的單位（程式碼等）一律用原文，模型改寫了也不採用；沒標的照譯文', () => {
+  const src = `Call ${MK(1, 'getValue()')} from the ${MK(2, 'settings page')} or the ${MK(3, 'docs')}.`;
+  const out = `從${MK(2, '設定頁')}或${MK(3, '文件')}呼叫${MK(1, '取得值()')}。`;
+  const kept = us.webInlineDecode(out, src, false, [true, false, false]);
+  assert.deepEqual(kept.units, ['getValue()', '設定頁', '文件']);
+  assert.ok(kept.text.includes('getValue()') && !kept.text.includes('取得值'), '整段譯文（雙語模式用）也是原樣的識別字');
+  assert.deepEqual(us.webInlineDecode(out, src, false).units, ['取得值()', '設定頁', '文件'], '沒給 keep：照譯文（原行為）');
+  assert.deepEqual(us.webInlineDecode(out, src, false, []).units, ['取得值()', '設定頁', '文件']);
+});

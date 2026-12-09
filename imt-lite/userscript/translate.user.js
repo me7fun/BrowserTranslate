@@ -3073,10 +3073,11 @@ function webInlineSplit(text, n, strict) {
 // out＝模型的輸出；src＝送出的那份編碼後原文整段（「原文標記外有實質內容時，輸出標記外不可全空」要看原文才判得出來）。
 // - flow：輸出裡由左到右的順序，{ u: k }＝第 k 個單位（0 起算）、{ s: '字' }＝標記外的一段字（不會是空字串，可以只有一個空白）。
 // - units[k]：第 k 個單位要顯示的字——原文有字母 → 譯文（去頭尾空白）；原文沒有字母（[17]、數字）→ 原文，不採用模型寫的。
+//   keep[k] 為真（網頁上是原樣單位：程式碼、縮寫等，planInline 不會寫它）→ 也一律用原文，雙語模式的整段譯文才不會出現被模型改寫的識別字。
 // - text：整段接起來的字（雙語模式用）。
 // 空白：單位內容的頭尾空白先移到相鄰的標記外文字（⟦1⟧Hello ⟦/1⟧⟦2⟧world⟦/2⟧ 才不會黏成 Helloworld），再把連續空白壓成一個；
 // 整段頭尾的空白不要；交界兩側都是中日文（或有全形標點）時不留空白（webTightEdge）。esc：換回 ⟦⟧
-function webInlineDecode(out, src, esc) {
+function webInlineDecode(out, src, esc, keep) {
   const o = String(out === undefined || out === null ? '' : out);
   const from = String(src === undefined || src === null ? '' : src);
   if (o.length > WEB_ITEM_MAX_CHARS) return null;
@@ -3096,7 +3097,8 @@ function webInlineDecode(out, src, esc) {
     const trail = lead.length === raw.length ? '' : /\s*$/.exec(raw)[0];
     free[j] += lead;
     free[j + 1] = trail + free[j + 1];
-    units[num - 1] = un(WEB_LETTER_RE.test(a.units[num - 1]) ? raw.trim() : a.units[num - 1].trim());
+    const asIs = !WEB_LETTER_RE.test(a.units[num - 1]) || !!(keep && keep[num - 1]);
+    units[num - 1] = un(asIs ? a.units[num - 1].trim() : raw.trim());
     shown.push(units[num - 1]);
   });
   const flow = [];
@@ -11044,7 +11046,7 @@ function startWebpage(diag, loaderHost, live) {
         if (q.ok) {
           const ie = webInlineEncode(P.tmpl, P.tn.map((t) => t.text), q.unitOf);
           if (ie && ie.units === q.els.length && ie.text.length <= WEB_ITEM_MAX_CHARS) {
-            return { kind: 'inline', esc: ie.esc, inl: { els: q.els, unitOf: q.unitOf, tn: q.tn }, items: [item({ id: P.id, text: ie.text, units: ie.units })] };
+            return { kind: 'inline', esc: ie.esc, keep: q.kinds.map((x) => x !== 'text'), inl: { els: q.els, unitOf: q.unitOf, tn: q.tn }, items: [item({ id: P.id, text: ie.text, units: ie.units })] };
           }
           noInl = ie ? 'long' : 'esc';
         }
@@ -11092,7 +11094,7 @@ function startWebpage(diag, loaderHost, live) {
   function resultOf(P, f, out) {
     if (f.kind === 'plain') return String(out);
     if (f.kind === 'inline') {
-      const d = webInlineDecode(out, f.items[0].text, f.esc);
+      const d = webInlineDecode(out, f.items[0].text, f.esc, f.keep);
       return d ? { flow: d.flow, units: d.units, text: d.text, inl: f.inl } : null;
     }
     const src = P.tn.map((t) => t.text);
