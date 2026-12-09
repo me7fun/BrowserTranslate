@@ -244,3 +244,15 @@ test('冷卻兩個端點各算各的：官方被限流不擋免費端點；官�
   const g2 = createGoogleTranslator({ fetch: async () => resp(200, { nope: 1 }) });
   await assert.rejects(g2.translateBatch(['x'], { targetLang: 'zh-TW', timeoutMs: 5000, format: 'html', apiKey: KEY }), (e) => e.code === 'GOOGLE_BAD_RESPONSE');
 });
+
+test('sourceLang：免費端點 sl= 換成指定語言；官方端點帶 source；格式不對 TypeError', async () => {
+  const calls = [];
+  const g = createGoogleTranslator({ fetch: echoFetch(calls) });
+  await g.translateBatch(['x'], { targetLang: 'zh-TW', timeoutMs: 5000, sourceLang: 'zh-CN' });
+  assert.ok(calls[0].url.includes('sl=zh-CN&tl=zh-TW'));
+  const oc = [];
+  const g2 = createGoogleTranslator({ fetch: async (url, init) => { oc.push(JSON.parse(init.body)); return resp(200, { data: { translations: [{ translatedText: 'y' }] } }); } });
+  await g2.translateBatch(['x'], { targetLang: 'zh-TW', timeoutMs: 5000, format: 'html', apiKey: KEY, sourceLang: 'zh-CN' });
+  assert.equal(oc[0].source, 'zh-CN');
+  await assert.rejects(g.translateBatch(['x'], { targetLang: 'zh-TW', timeoutMs: 5000, sourceLang: 'zh CN' }), TypeError);
+});

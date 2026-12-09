@@ -51,3 +51,13 @@ test('fromHtml 空白：有給原文時，原文那個邊界兩側是拉丁字�
   assert.equal(fromHtml('the<a i=1>brake</a>was', 'en', `das ${M(1, 'Bremse')} war`), `the ${M(1, 'brake')} was`);
   assert.equal(fromHtml('the<a i=1>brake</a>was', 'en', `${M(1, 'ブレーキ')}は`), `the ${M(1, 'brake')} was`);
 });
+
+const { looksSimplified } = require('../google-html');
+test('looksSimplified：簡體句判得出；繁體句、英文、兩岸共用字（后、里、台、干）不誤判', () => {
+  assert.equal(looksSimplified('这种做法在最早的带有踏板的自行车上得到了延续'), true);
+  assert.equal(looksSimplified('有了刹车意味着骑手可以'), true);
+  assert.equal(looksSimplified('這種做法在最早的配備踏板的自行車上得到了延續'), false);
+  assert.equal(looksSimplified('皇后在公里外的台灣，干涉系統只准有志'), false);
+  assert.equal(looksSimplified('Hello <a i=1>world</a>'), false);
+  assert.equal(looksSimplified(undefined), false);
+});
