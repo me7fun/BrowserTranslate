@@ -1443,24 +1443,234 @@ test('暫時顯示：伺服器重寫（attempt 變大）→ 上一次的留著�
   }
 });
 
-test('暫時顯示：這一批失敗（逾時重試、略過）→ 收回、頁面回到送出前；新的請求不吃舊請求的部分結果', async () => {
+test('暫時顯示：逾時重試（A7b）→ 等重試期間先顯示的留著；重送的新請求寫到同一段才換；新請求再失敗（略過）→ 收回', async () => {
+  for (const mode of ['dual', 'translation']) {
+    const env = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+    await trigger(env, mode === 'dual' ? SETTINGS() : TRANSLATION());
+    const shown = (i) => (mode === 'dual' ? (nextTr(byId(env, `m${i}`)) || { textContent: null }).textContent : byId(env, `m${i}`).textContent);
+    const orig = (i) => `Short paragraph number ${i} here`;
+    env.ts.progress(firstN(2));
+    await settle(env);
+    env.ts.fail({ httpStatus: 504, code: 'TIMEOUT' });
+    await settle(env);
+    assert.equal(env.by('web-batch').at(-1).action, 'retry');
+    assert.equal(shown(0), `先:${orig(0)}`, `${mode}：等重試期間留著（不閃回原文）`);
+    assert.equal(shown(1), `先:${orig(1)}`, mode);
+    env.clock.runTimers(5000);   // 重試計時器到期 → 新的交件
+    await settle(env);
+    assert.equal(env.ts.jobs.size, 2, '重試送出新的號碼牌');
+    const resent = [...env.ts.jobs.values()][1].body.items.map((it) => it.text);
+    assert.deepEqual(resent, [0, 1, 2].map(orig), `${mode}：送出的是原文，不是畫面上的譯文`);
+    assert.equal(shown(0), `先:${orig(0)}`, `${mode}：新請求還沒進度 → 舊的留著`);
+    env.ts.progress(firstN(1, 1, 1, (t) => `新:${t}`));
+    await settle(env);
+    assert.equal(shown(0), `新:${orig(0)}`, `${mode}：新請求寫到第一段 → 換掉`);
+    assert.equal(shown(1), `先:${orig(1)}`, mode);
+    if (mode === 'dual') assert.equal(trCount(env), 2);
+    env.ts.fail({ httpStatus: 500, code: 'CLAUDE_EXIT_ERROR' });
+    await settle(env);
+    for (let i = 0; i < 3; i++) assert.equal(shown(i), mode === 'dual' ? null : orig(i), `${mode}：略過 → 收回、保留原文`);
+    assert.equal(trCount(env), 0);
+  }
+});
+
+test('暫時顯示：整批不是 JSON 拆成單段重送（A7b）→ 拆批期間先顯示的留著、送出的是原文；單段結果回來換成最終譯文', async () => {
+  for (const mode of ['dual', 'translation']) {
+    const env = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+    await trigger(env, mode === 'dual' ? SETTINGS() : TRANSLATION());
+    const shown = (i) => (mode === 'dual' ? (nextTr(byId(env, `m${i}`)) || { textContent: null }).textContent : byId(env, `m${i}`).textContent);
+    const orig = (i) => `Short paragraph number ${i} here`;
+    env.ts.progress(firstN(2));
+    await settle(env);
+    env.ts.fail({ httpStatus: 502, code: 'INVALID_MODEL_JSON' });
+    await settle(env);
+    assert.deepEqual(env.by('web-batch').filter((b) => b.action === 'split').map((b) => b.splitCount), [3], mode);
+    assert.equal(shown(0), `先:${orig(0)}`, `${mode}：拆批期間留著`);
+    assert.equal(shown(1), `先:${orig(1)}`, mode);
+    assert.equal(shown(2), mode === 'dual' ? null : orig(2), mode);
+    const singles = () => [...env.ts.jobs.values()].slice(1).map((j) => j.body.items.map((it) => it.text));
+    assert.deepEqual(singles(), [[orig(0)], [orig(1)]], `${mode}：單段送的是原文（同時最多 2 筆在途）`);
+    env.ts.finish();
+    await settle(env);
+    env.ts.finish();
+    await settle(env);
+    assert.deepEqual(singles(), [[orig(0)], [orig(1)], [orig(2)]], mode);
+    for (let i = 0; i < 3; i++) assert.equal(shown(i), `譯:${orig(i)}`, mode);
+    if (mode === 'dual') assert.equal(trCount(env), 3, '每段只有一個譯文元素');
+  }
+});
+
+test('暫時顯示：轉交中（等重試）遇到停止（401）、切換顯示方式、站內換頁 → 都收回', async () => {
+  // 停止：重送的新請求回 401 → halt 收回（轉交過來的、已歸新請求的都收）
+  const st = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+  await trigger(st);
+  st.ts.progress(firstN(2));
+  await settle(st);
+  st.ts.fail({ httpStatus: 504, code: 'TIMEOUT' });
+  await settle(st);
+  assert.equal(trCount(st), 2, '前提：轉交中');
+  st.clock.runTimers(5000);
+  await settle(st);
+  st.ts.fail({ httpStatus: 401, code: 'UNAUTHORIZED' });
+  await settle(st);
+  assert.equal(st.by('web-stop').length, 1, '前提：停止');
+  assert.equal(trCount(st), 0, '停止：轉交的譯文收回');
+
+  // 切換顯示方式：等重試期間切到僅譯文 → 轉交的雙語譯文收回、原文不動
+  const md = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+  await trigger(md);
+  md.ts.progress(firstN(2));
+  await settle(md);
+  md.ts.fail({ httpStatus: 504, code: 'TIMEOUT' });
+  await settle(md);
+  assert.equal(trCount(md), 2, '前提：轉交中');
+  ballClick(md);
+  tap(seg(md, 'mode', 'translation'));
+  reply(lastQuick(md), 200, quickOk({ general: { displayMode: 'translation' } }));
+  await settle(md);
+  assert.equal(trCount(md), 0, '切換顯示方式：轉交的譯文收回');
+  assert.equal(byId(md, 'm0').textContent, 'Short paragraph number 0 here', '原文不動（還沒有新的譯文）');
+
+  // 站內換頁（連續翻譯關）：等重試期間 pushState 換頁 → 還原，轉交的收回
+  const nv = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+  const before = pageSnap(nv);
+  await trigger(nv, SETTINGS({ webpage: { continuous: false } }));
+  nv.ts.progress(firstN(2));
+  await settle(nv);
+  nv.ts.fail({ httpStatus: 504, code: 'TIMEOUT' });
+  await settle(nv);
+  assert.equal(trCount(nv), 2, '前提：轉交中');
+  nv.loc.href = 'https://example.com/next';
+  nv.loc.pathname = '/next';
+  nv.clock.runTimers(5000);   // 重試送出（pushState 不發事件；結果回來寫入前核對時發現換頁）
+  await settle(nv);
+  nv.ts.finish();
+  await settle(nv);
+  assert.equal(nv.by('web-nav').length, 1, '前提：發現換頁');
+  assert.equal(trCount(nv), 0, '換頁：轉交的譯文收回');
+  assert.equal(pageSnap(nv), before, '頁面回到翻譯前');
+});
+
+test('暫時顯示：轉交中（僅譯文、原地換字）段落被移出頁面 → 原文放回、不留譯文；重試的那一筆不含它', async () => {
   const env = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+  await trigger(env, TRANSLATION());
+  env.ts.progress(firstN(2));
+  await settle(env);
+  env.ts.fail({ httpStatus: 504, code: 'TIMEOUT' });
+  await settle(env);
+  const p0 = byId(env, 'm0');
+  assert.equal(p0.textContent, '先:Short paragraph number 0 here', '前提：轉交中、原地換字');
+  const parent = p0.parentNode;
+  parent.removeChild(p0);
+  env.clock.runTimers(5000);   // 重試到期：m0 不在頁面上
+  await settle(env);
+  assert.equal(p0.textContent, 'Short paragraph number 0 here', '原文放回（不留未驗證的譯文）');
+  const resent = [...env.ts.jobs.values()][1].body.items.map((it) => it.text);
+  assert.ok(!resent.includes('Short paragraph number 0 here'), '重試的那一筆不含不在頁面上的段落');
+  assert.ok(resent.includes('Short paragraph number 1 here'));
+});
+
+test('暫時顯示：A 批等重試（轉交中）時 B 批遇到 401 停止 → A 的轉交譯文也收回', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(10), tickets: 'on' });
+  await trigger(env, SETTINGS({ webpage: { translateToBottom: true } }));
+  const [a, b] = [...env.ts.jobs.values()];
+  assert.ok(a && b, '前提：兩批');
+  env.ts.progress(firstN(1));
+  await settle(env);
+  assert.equal(trCount(env), 2, '前提：兩批各先顯示一段');
+  a.state = 'error';
+  a.error = { httpStatus: 504, code: 'TIMEOUT' };
+  env.ts.progress(() => undefined);
+  await settle(env);
+  assert.equal(trCount(env), 2, '前提：A 轉交中（等重試）');
+  b.state = 'error';
+  b.error = { httpStatus: 401, code: 'UNAUTHORIZED' };
+  env.ts.progress(() => undefined);
+  await settle(env);
+  assert.equal(env.by('web-stop').length, 1, '前提：停止');
+  assert.equal(trCount(env), 0, '停止：不在任何在途請求裡的轉交譯文也收回');
+});
+
+test('暫時顯示：轉交中按還原 → 收回、頁面和翻譯前一樣；拆批時網頁改了那段 → 送新的原文、舊譯文收掉', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+  const before = pageSnap(env);
   await trigger(env);
   env.ts.progress(firstN(2));
   await settle(env);
-  assert.equal(trCount(env), 2);
   env.ts.fail({ httpStatus: 504, code: 'TIMEOUT' });
   await settle(env);
-  assert.equal(trCount(env), 0, '逾時：等重試之前先收回');
-  assert.equal(env.by('web-batch').at(-1).action, 'retry');
-  // 重試的那一筆（新的號碼牌）沒有部分結果 → 什麼都不顯示，直到它自己的結果
-  env.clock.runTimers(5000);   // 重試計時器到期 → 新的交件
+  assert.equal(trCount(env), 2, '前提：轉交中');
+  click(env);   // 還原
   await settle(env);
-  assert.equal(env.ts.jobs.size, 2, '重試送出新的號碼牌');
-  assert.equal(trCount(env), 0, '新的號碼牌還沒有自己的進度：什麼都不顯示');
-  env.ts.fail({ httpStatus: 500, code: 'CLAUDE_EXIT_ERROR' });
+  assert.equal(trCount(env), 0);
+  assert.equal(pageSnap(env), before, '還原後和觸發前一模一樣');
+
+  const ch = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+  await trigger(ch);
+  ch.ts.progress(firstN(2));
+  await settle(ch);
+  byId(ch, 'm0').childNodes[0].nodeValue = 'Changed paragraph zero text';
+  ch.ts.fail({ httpStatus: 502, code: 'INVALID_MODEL_JSON' });
+  await settle(ch);
+  assert.equal(nextTr(byId(ch, 'm0')), null, '內容變了：舊的暫時譯文收掉');
+  assert.equal(nextTr(byId(ch, 'm1')).textContent, '先:Short paragraph number 1 here', '沒變的段落照樣轉交');
+  for (let i = 0; i < 3; i++) { ch.ts.finish(); await settle(ch); }
+  const sent = [...ch.ts.jobs.values()].slice(1).flatMap((j) => j.body.items.map((it) => it.text));
+  assert.ok(sent.includes('Changed paragraph zero text'), '送新的原文');
+  assert.ok(!sent.some((t) => t.startsWith('先:')), '不把譯文當原文送');
+  assert.equal(nextTr(byId(ch, 'm0')).textContent, '譯:Changed paragraph zero text');
+});
+
+test('暫時顯示：退避中（轉交、計時器還沒到）遇到每頁用量暫停 → 也收回', async () => {
+  const page = (h, dom) => {
+    const main = h('main', {});
+    for (let i = 0; i < 140; i++) main.appendChild(h('p', { id: `b${i}` }, `Paragraph ${String(i).padStart(3, '0')} ${'word '.repeat(150)}`));
+    dom.body.appendChild(main);
+  };
+  const env = makeEnv({ gmStore: paired(), page, tickets: 'on' });
+  await trigger(env, SETTINGS({ webpage: { translateToBottom: true } }));
+  const first = [...env.ts.jobs.values()][0];
+  env.ts.progress((j) => (j === first ? firstN(2)(j) : undefined));
   await settle(env);
-  assert.equal(trCount(env), 0, '略過：保留原文');
+  assert.ok(nextTr(byId(env, 'b0')), '前提：第一批先顯示了');
+  first.state = 'error';
+  first.error = { httpStatus: 503, code: 'QUEUE_FULL' };   // 退避（計時器不跑 → 一直在等）
+  env.ts.progress(() => undefined);
+  await settle(env);
+  assert.equal(env.by('web-batch').at(-1).action, 'backoff');
+  assert.ok(nextTr(byId(env, 'b0')), '前提：退避中轉交');
+  for (let i = 0; i < 200 && !env.by('web-budget').length; i++) { env.ts.finish(); await settle(env); }
+  assert.ok(env.by('web-budget').length, '前提：已暫停');
+  assert.equal(nextTr(byId(env, 'b0')), null, '暫停：退避中的轉交譯文收回');
+});
+
+test('暫時顯示：轉交中遇到每頁用量暫停 → 收回（失敗請求留下的未驗證譯文不能看起來像翻完的）', async () => {
+  const page = (h, dom) => {
+    const main = h('main', {});
+    for (let i = 0; i < 140; i++) main.appendChild(h('p', { id: `b${i}` }, `Paragraph ${String(i).padStart(3, '0')} ${'word '.repeat(150)}`));
+    dom.body.appendChild(main);
+  };
+  const env = makeEnv({ gmStore: paired(), page, tickets: 'on' });
+  await trigger(env, SETTINGS({ webpage: { translateToBottom: true } }));
+  const first = [...env.ts.jobs.values()][0];
+  assert.equal(first.body.items.length, 2, '前提：2 段一批');
+  for (let i = 0; i < 200 && !env.by('web-budget').length; i++) {
+    first.state = 'frozen';   // finish 只結束 pending 的；第一批的取件照舊回 pending
+    env.ts.finish();
+    first.state = 'pending';
+    await settle(env);
+  }
+  assert.ok(env.by('web-budget').length, `前提：已暫停（jobs=${env.ts.jobs.size}）`);
+  env.ts.progress((j) => (j === first ? firstN(2)(j) : undefined));
+  await settle(env);
+  assert.ok(nextTr(byId(env, 'b0')), '前提：第一批先顯示了');
+  first.state = 'error';
+  first.error = { httpStatus: 502, code: 'INVALID_MODEL_JSON' };
+  env.ts.progress(() => undefined);
+  await settle(env);
+  assert.deepEqual(env.by('web-batch').filter((b) => b.action === 'split').map((b) => b.splitCount), [2]);
+  assert.equal(nextTr(byId(env, 'b0')), null, '暫停中：拆出來的單段不送，轉交的譯文收回');
+  assert.equal(nextTr(byId(env, 'b1')), null);
 });
 
 test('暫時顯示：號碼牌失效（unknown）重新交件 → 舊號碼牌先顯示的留著，新號碼牌寫到同一段才換', async () => {

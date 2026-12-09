@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.16
+// @version      0.15.17
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.16';
+const VERSION = '0.15.17';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -10581,6 +10581,8 @@ function startWebpage(diag, loaderHost, live) {
   // 僅譯文模式 → 原地換字（不插元素、不藏元素）；雙語 → 插入譯文元素（各節點的譯文依原本的空白接成一整段）。
   // 回 true＝有寫進頁面；譯文和原文相同時只標成完成回 false
   function applyTranslation(P, tr) {
+    // 不變式：寫譯文前先收掉暫時顯示（含轉交中）的譯文（P.res 放回套用前的）。暫時顯示自己寫入前已先收回，這裡不會碰到它
+    if (P.provisional) removeTr(P);
     if (P.ph) return applyPlaceholder(P, isObj(tr) ? '' : String(tr));
     const segs = isObj(tr) && Array.isArray(tr.segs) ? tr.segs : null;
     const text = segs ? webMarkJoin(P.tmpl, segs) : String(tr);
@@ -10924,6 +10926,7 @@ function startWebpage(diag, loaderHost, live) {
 
   // 送出前或重試到期時段落不在頁面上：改回閒置並重新交給可視範圍觀察（放回來會再排隊；沒放回由變動清理拿掉）
   function parkDetached(P) {
+    if (P.provisional) removeTr(P);   // 轉交中的暫時譯文一起收掉（放回來會重新排隊）
     P.state = 'idle';
     P.batch = null;
     if (io && !P.frag) {
@@ -10935,6 +10938,8 @@ function startWebpage(diag, loaderHost, live) {
     if (state !== 'on' || halted) { refreshBall(); return; }
     while (batchQueue.length && inflight.size < inflightLimit()) {
       if (budget.paused()) {
+        // 暫停可能很久：失敗請求轉交下來的未驗證譯文（排隊中、等重試中）先收回（不能看起來像翻完的）
+        for (const Q of paras.values()) if (Q.provisional && Q.provisional.rec === null) removeTr(Q);
         if (!pausedNotified) {
           pausedNotified = true;
           diag('web-budget', { paused: true, used: budget.used(), waiting: batchQueue.length });
@@ -10982,6 +10987,8 @@ function startWebpage(diag, loaderHost, live) {
     for (const P of live) {
       P.state = 'sending';
       P.batch = rec;
+      // 轉交中的暫時譯文（上一筆失敗、這段再送）：改歸這一筆；attempt -1 → 這一筆任何一次嘗試寫到這段就換掉
+      if (P.provisional && P.provisional.rec === null) { P.provisional.rec = rec; P.provisional.attempt = -1; }
       ioUnwatch(P);
     }
     inflight.add(rec);
@@ -10994,7 +11001,8 @@ function startWebpage(diag, loaderHost, live) {
 
   // 翻好一段先顯示（伺服器的部分結果）：只做整段送的（plain、marked）；逐節點、提示字等最終結果。
   // 暫時顯示的段落狀態維持 'sending'、P.batch 不變、記 P.provisional = { rec, attempt, res（套用前的 P.res）}；
-  // 不進對照表、不延長連續翻譯。這一筆請求不是成功結束、換頁、還原、切換顯示方式 → 收回（retractProvisional）。
+  // 不進對照表、不延長連續翻譯。換頁、還原、切換顯示方式、這一筆停止／略過／中止 → 收回（retractProvisional）；
+  // 這一筆失敗但段落還會再送（重試、退避、拆批）→ 轉交給下一筆（carryBatch，A7b），下一筆寫到這段才換掉。
   // 伺服器重寫（換了嘗試）：上一次的先留著，新的嘗試寫出同一段才換掉（使用者選的：不閃回原文）
   function onBatchProgress(rec, p) {
     if (rec.gen !== gen || state !== 'on' || !inflight.has(rec)) return;
@@ -11030,6 +11038,12 @@ function startWebpage(diag, loaderHost, live) {
   // 收回這一筆請求暫時顯示的所有段落
   function retractBatch(rec) {
     for (const P of rec.ps) if (P.provisional && P.provisional.rec === rec) retractProvisional(P);
+  }
+
+  // 這一筆失敗、段落之後一定會再送（重試、退避、拆批）：暫時顯示的譯文留在畫面上「轉交」給下一筆（rec 設成 null），
+  // 下一筆寫到這段才換掉（使用者選的：不閃回原文）。停止、略過、中止、mismatch 照舊收回
+  function carryBatch(rec) {
+    for (const P of rec.ps) if (P.provisional && P.provisional.rec === rec) P.provisional.rec = null;
   }
 
   // 結果記進對照表（還原後保留，再點立即重現）：退回原文的（fallback）不記；帶標記的要標記合格才記
@@ -11108,12 +11122,12 @@ function startWebpage(diag, loaderHost, live) {
   function onBatchFail(rec, err) {
     inflight.delete(rec);
     if (rec.gen !== gen || state !== 'on') return;
-    retractBatch(rec);   // 不是成功結束：重試、退避、拆批、停止、略過都先收回暫時顯示的
     const e = isObj(err) ? err : { kind: 'network' };
-    if (e.kind === 'abort') return;
+    if (e.kind === 'abort') { retractBatch(rec); return; }
     const parts = errorParts(e);
     const cls = classifyWebError(e);
     if (cls === 'stop') {
+      retractBatch(rec);
       halt(webStopReasonOf(e) || 'unreachable', parts);
       return;
     }
@@ -11121,6 +11135,7 @@ function startWebpage(diag, loaderHost, live) {
     if (cls === 'retry' && rec.attempt < WEB_RETRY_MAX) delay = RETRY_DELAY_MS;
     else if (cls === 'backoff') delay = backoffDelay(rec.attempt + 1, Math.random);
     if (delay !== null) {
+      carryBatch(rec);   // 等重試期間先顯示的譯文留著
       diag('web-batch', { ok: false, items: rec.items.length, kind: parts.kind, status: parts.status, code: parts.code, action: cls, delayMs: delay });
       const myGen = gen;
       for (const P of rec.ps) if (P.batch === rec) P.state = 'waiting';
@@ -11150,6 +11165,9 @@ function startWebpage(diag, loaderHost, live) {
     if (shouldSplitWebBatch(e, rec.sent.length)) {
       // 整批不是 JSON：先確認沒換頁，再拆成單段放回最前面（由 pump 看在飛與用量上限）
       if (checkNav()) return;
+      // 先顯示的譯文留著轉交給單段重送。xOf 略過自己插的譯文元素、原地換的字經 srcOf 讀回原文，下面的「內容已變」判斷不受影響；
+      // 內容變了走 retranslate、不在頁面上走 parkDetached、對照表命中走 applyTranslation，都會先收掉轉交的譯文
+      carryBatch(rec);
       const singles = [];
       for (const s of rec.sent) {
         const P = s.P;
@@ -11172,7 +11190,7 @@ function startWebpage(diag, loaderHost, live) {
       return;
     }
     diag('web-batch', { ok: false, items: rec.items.length, kind: parts.kind, status: parts.status, code: parts.code, action: 'skip' });
-    failBatch(rec, 'error', true);
+    failBatch(rec, 'error', true);   // 收回暫時顯示的
     pump();
   }
 
@@ -11180,6 +11198,7 @@ function startWebpage(diag, loaderHost, live) {
   function halt(reason, parts) {
     halted = reason;
     abortInflight();
+    for (const P of paras.values()) if (P.provisional) retractProvisional(P);   // 等重試、排隊中的轉交譯文（不在任何在途請求裡）
     clearQueues();
     disconnectObservers();
     unlistenAll(activeListeners);   // 停到使用者再點為止：換頁也不自己重新開始
@@ -11965,6 +11984,7 @@ function startWebpage(diag, loaderHost, live) {
     for (const P of [...paras.values()]) {
       if (!fields && (P.ph || P.opt)) { dropPara(P); continue; }
       if (P.state === 'sending') { retractProvisional(P); P.ver++; continue; }
+      if (P.provisional) { retractProvisional(P); continue; }   // 等重試、排隊中的轉交譯文：只收回，狀態與版本不動（之後照新的顯示方式送）
       if (P.state === 'skip' && P.skip === 'too-many-nodes') { retranslate(P); continue; }
       if (P.state !== 'done' || !P.res) continue;
       applyTranslation(P, P.res.segs && inPlace() ? { segs: P.res.segs } : P.res.text);
