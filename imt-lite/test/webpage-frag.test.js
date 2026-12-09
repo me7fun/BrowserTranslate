@@ -199,7 +199,7 @@ test('整合：送給模型的實際 prompt 看得到 "frag":true、拿到的 va
   assert.equal(store.get(kFrag), '', '空字串照樣寫進快取');
   assert.equal(store.get(kPlain), '譯:The');
   assert.equal(store.get(paragraphKey({ model, targetLang: 'zh-TW', text: 'Home', kind: 'nav', frag: true })), '');
-  assert.match(logs.info.find((l) => /網頁翻譯 task=webpage/.test(l)), / result=ok cached=false kinds=1 frags=4$/);
+  assert.match(logs.info.find((l) => /網頁翻譯 task=webpage/.test(l)), / result=ok cached=false kinds=1 frags=4 units=0$/);
   assert.ok(![...logs.info, ...logs.warn].join('\n').includes('Home'), 'log 不帶原文');
 });
 

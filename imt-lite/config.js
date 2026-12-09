@@ -86,6 +86,9 @@ function defaultConfig() {
       translateToBottom: false,  // 進入翻譯後不等捲動、一路翻到底
       // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0；true＝不干預（照 claude -p 的預設）
       thinking: false,
+      // 行內重排（plans/imt-lite-web-inline-reorder.md）：腳本看它決定要不要送新格式（帶 units 的段落）；關著時伺服器也不收
+      //（回 fallback＋noInline）。設定頁不顯示，只在 config.json 或 PUT /api/settings 改——出狀況時不用改版就能整個關掉
+      inlineReorder: true,
       // 總是自動翻譯的網站（網站清單；比對規則同其他清單：清單網域涵蓋其子網域）。
       // 設定頁整組改（PUT /api/settings）；腳本面板只能經 PATCH /api/settings/quick 單項新增／移除
       autoTranslateSites: [],
@@ -392,6 +395,7 @@ function validateSettings(input) {
     checkInt(errors, 'webpage.immediateChars', wp.immediateChars, 0, 50000);
     checkBool(errors, 'webpage.translateToBottom', wp.translateToBottom);
     checkBool(errors, 'webpage.thinking', wp.thinking);
+    checkBool(errors, 'webpage.inlineReorder', wp.inlineReorder);
     const autoSites = checkSiteList(errors, 'webpage.autoTranslateSites', wp.autoTranslateSites);
     if (autoSites) wp.autoTranslateSites = autoSites;
   }

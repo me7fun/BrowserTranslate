@@ -588,6 +588,7 @@ const WEBPAGE_DEFAULT = {
   immediateChars: 4999,
   translateToBottom: false,
   thinking: false,
+  inlineReorder: true,
   autoTranslateSites: [],
 };
 const BALL_DEFAULT = { enabled: true, side: 'right', opacity: 85, hiddenSites: [] };
@@ -681,7 +682,7 @@ test('webpage 區塊：scope 列舉、布林欄位、minChars 1–200、immediat
   for (const s of ['sidebar', 'Main', '', null, 1]) {
     assert.deepEqual(checkPatch({ webpage: { scope: s } }).paths, ['webpage.scope'], JSON.stringify(s));
   }
-  for (const key of ['continuous', 'autoTranslate', 'translateToBottom', 'thinking']) {
+  for (const key of ['continuous', 'autoTranslate', 'translateToBottom', 'thinking', 'inlineReorder']) {
     for (const v of [true, false]) assert.deepEqual(checkPatch({ webpage: { [key]: v } }).paths, [], `${key}=${v}`);
     for (const v of ['true', 1, 0, null, {}]) {
       const r = checkPatch({ webpage: { [key]: v } });

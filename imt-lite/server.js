@@ -479,7 +479,8 @@ async function createServer(options = {}) {
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
     job = translateWebpage(body, subtitleDeps);
     const out = await job.promise;
-    sendJson(res, 200, { items: out.items }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+    // noInline：這次的引擎或設定不收行內重排（webpage.js refuseInline），腳本看到就整頁改回現行格式
+    sendJson(res, 200, out.noInline === true ? { items: out.items, noInline: true } : { items: out.items }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
   }
 
   // 反白翻譯：結構與 handleTranslateWebpage 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）。
@@ -708,6 +709,8 @@ async function createServer(options = {}) {
   //   deps：交給 translate 的依賴（預設 subtitleDeps：字幕與網頁不傳，行為不變；圖片傳 imageDeps）
   function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '', deps = subtitleDeps }) {
     const table = tickets.forKind(kind);
+    // 網頁翻譯的結果帶 noInline（這次的引擎或設定不收行內重排）時，原樣放在那一筆結果的最上層；其他種類沒有這個欄位
+    const noInlineOf = (value) => (value && value.noInline === true ? { noInline: true } : {});
     const logSubmit = (result, extra = '') => {
       log.info(`[imt-lite] ${ts()} 交件 result=${result}${extra} held=${tickets.stats().total}${logSuffix}`);
     };
@@ -773,12 +776,12 @@ async function createServer(options = {}) {
       }
       const out = outcome.value;
       logSubmit('done', ` cached=${out.cached} urgent=${urgent}`);
-      sendJson(res, 200, { status: 'done', [resultField]: out[resultField] }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+      sendJson(res, 200, { status: 'done', [resultField]: out[resultField], ...noInlineOf(out) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
     }
 
     // 號碼牌表的一筆 → 取件回應的一筆（seen：這次取件看過的進度版本；有比它新的進度才帶 partial）
     function toPollResult(r, seen) {
-      if (r.state === 'done') return { ticket: r.id, status: 'done', [resultField]: r.value[resultField], cached: r.value.cached };
+      if (r.state === 'done') return { ticket: r.id, status: 'done', [resultField]: r.value[resultField], cached: r.value.cached, ...noInlineOf(r.value) };
       if (r.state === 'error') {
         const d = describeError(r.error);
         if (!d) return { ticket: r.id, status: 'unknown' }; // 工作被取消：當成不認得，腳本重新交件

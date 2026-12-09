@@ -51,6 +51,17 @@ const ITEM_KINDS = Object.freeze(['nav', 'button', 'label', 'heading']);
 // 不帶 frag 的段落：身分、快取鍵、送給模型的 JSON、系統提示都逐字不變。PLaMo 路徑不支援（回空照舊 fallback），鍵照樣區分
 const FRAG_VERSION = 'webpage-frag-v1';
 const FRAG_FILE = path.join(__dirname, 'prompts', `${FRAG_VERSION}.md`);
+// 行內重排（units；plans/imt-lite-web-inline-reorder.md）：段落帶 units＝n 時，text 裡只有行內元素（連結、粗體、引用編號）
+// 用 ⟦1⟧…⟦/1⟧ … ⟦n⟧…⟦/n⟧ 包住，其餘的字（自由文字）在標記外；模型可以照譯文的語序調換整對標記的先後。
+// - 和 marks／keep／frag 互斥；同一批不可同時有帶 marks 與帶 units 的段落（兩種各用各的系統提示）。
+// - 這次呼叫要翻的段落裡有帶 units 的 → 系統提示＝一般規則＋inline 規則（不含現行標記規則），而且不用預熱池
+//   （第三種系統提示會佔掉、擠掉池子的兩組，理由同 frag）。現行「帶標記」的提示與 MARKUP_VERSION 都不動。
+// - 身分 'U'＋單位數＋':'＋原文、快取鍵多一個 inline（＝規則版本）；不帶 units 的段落身分、鍵、送給模型的 JSON、系統提示逐字不變。
+// - 輸出不合格（inlineOk）→ 沿用標記那一套：補翻一次，仍不合格就不寫快取、回 fallback:true。合格的回應 item 多 inline:true。
+// - PLaMo、Google、或設定 webpage.inlineReorder 關著：不收（refuseInline）——帶 units 的段落不送翻譯、不讀寫快取，
+//   回 fallback:true，回應最上層多 noInline:true（腳本看到就整頁改回現行格式）。
+const INLINE_VERSION = 'webpage-inline-v1';
+const INLINE_FILE = path.join(__dirname, 'prompts', `${INLINE_VERSION}.md`);
 const MARK_TOKEN_RE = /⟦(\/?)(\d{1,3})⟧/g;
 const MARK_CHAR_RE = /[⟦⟧]/;
 const LETTER_RE = /\p{L}/u;
@@ -82,6 +93,12 @@ let fragPromptCache = null;
 function loadFragPrompt() {
   if (fragPromptCache === null) fragPromptCache = fs.readFileSync(FRAG_FILE, 'utf8');
   return fragPromptCache;
+}
+
+let inlinePromptCache = null;
+function loadInlinePrompt() {
+  if (inlinePromptCache === null) inlinePromptCache = fs.readFileSync(INLINE_FILE, 'utf8');
+  return inlinePromptCache;
 }
 
 // 帶標記的文字 → n 段（每對標記內的字，去頭尾空白）；不合格回 null。
@@ -142,17 +159,88 @@ function marksOk(src, out, n, keep) {
   return b.some((seg, i) => seg !== '' && letters[i]);
 }
 
+// ---- 行內重排（units）----
+// 帶 units 的文字 → { units: string[n]（第 k 個單位標記裡的字，原樣不去空白）, free: string[n+1]（標記之間與頭尾的字，可空）,
+// order: number[n]（單位出現的先後）}；不合格回 null。
+// 每個編號 1..n 恰好一次、成對、不巢狀，標記以外不得殘留 ⟦／⟧，編號不可補零。
+// strict（送來的段落）：編號要由小到大（腳本照網頁上的先後編）、每個單位去空白後非空；否則（模型的輸出）先後不限、內容可空
+function splitInline(text, n, strict) {
+  const s = String(text);
+  if (!Number.isInteger(n) || n < 1) return null;
+  const units = new Array(n).fill(null);
+  const free = [];
+  const order = [];
+  let pos = 0;
+  let open = 0;
+  let openAt = 0;
+  const re = new RegExp(MARK_TOKEN_RE.source, 'g');
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    if (MARK_CHAR_RE.test(s.slice(pos, m.index))) return null;
+    const num = Number(m[2]);
+    if (m[2] !== String(num)) return null;
+    if (m[1] !== '/') {
+      if (open) return null;                                             // 巢狀
+      if (num < 1 || num > n || units[num - 1] !== null) return null;    // 超出範圍、重複
+      if (strict && num !== order.length + 1) return null;
+      free.push(s.slice(pos, m.index));
+      open = num;
+      openAt = m.index + m[0].length;
+    } else {
+      if (!open || num !== open) return null;
+      units[open - 1] = s.slice(openAt, m.index);
+      order.push(open);
+      open = 0;
+    }
+    pos = m.index + m[0].length;
+  }
+  const tail = s.slice(pos);
+  if (open || order.length !== n || MARK_CHAR_RE.test(tail)) return null;
+  free.push(tail);
+  if (strict && units.some((u) => u.trim() === '')) return null;
+  return { units, free, order };
+}
+
+// 標記外的一段字是不是「可以整段不翻出來的短虛詞」（a、of the、の）：和腳本的 webMayDrop 同一套門檻
+// （有句子標點就不是；中日文最多 6 個字；其他最多 30 個字而且最多 4 個詞）。伺服器自己一份，兩邊一致由測試把關
+const INLINE_CJK_RE = /[\u2e80-\u2fdf\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+const INLINE_DROP_MAX_CHARS = 30;
+const INLINE_DROP_MAX_WORDS = 4;
+const INLINE_DROP_MAX_CJK = 6;
+function inlineMayDrop(text) {
+  const s = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : '';
+  if (s === '' || /[.!?。！？]/.test(s)) return false;
+  const n = Array.from(s).length;
+  if (INLINE_CJK_RE.test(s)) return n <= INLINE_DROP_MAX_CJK;
+  return n <= INLINE_DROP_MAX_CHARS && s.split(' ').length <= INLINE_DROP_MAX_WORDS;
+}
+
+// 模型的輸出合不合格（只看結構，不改寫譯文）：
+// - 每對標記恰好一次（先後可以調換）；總長不超過單段上限。
+// - 原文有字母的單位，輸出不可空；原文沒有字母的單位（[17] 這種，腳本不會寫它）內容不驗。
+// - 原文標記外的字有實質內容（任一段有字母、而且不是短虛詞）→ 輸出標記外的字不可全空（防止只回標記、把句子丟掉）
+function inlineOk(src, out, n) {
+  if (typeof out !== 'string' || out.length > MAX_ITEM_CHARS) return false;
+  const a = splitInline(src, n, true);
+  const b = splitInline(out, n, false);
+  if (!a || !b) return false;
+  if (a.units.some((u, i) => LETTER_RE.test(u) && b.units[i].trim() === '')) return false;
+  if (a.free.some((f) => LETTER_RE.test(f) && !inlineMayDrop(f)) && b.free.join('').trim() === '') return false;
+  return true;
+}
+
 // 一段在這一批裡的身分：不帶標記 'P'＋原文、帶標記 'M'＋標記數＋原文（兩種永遠不相撞，去重與共用工作都用它）；
 // 帶 kind 的前面再加 'K'＋類別＋':'（同原文不同類別各算一段；不帶 kind 的身分和以前逐字相同）
 // 帶 keep 的再加 'K'＋格號（同原文、不同的不可留空格各算一段；不帶的身分逐字不變）
 // 帶 frag 的純文字 'F'＋原文（同樣的字當片段（可空）與當一般文字（不可空）各算一段；不帶的身分逐字不變）
-const baseUidOf = (it) => (it.marks ? `M${it.marks}${Array.isArray(it.keep) ? `K${it.keep.join(',')}` : ''}:${it.text}` : `${it.frag === true ? 'F' : 'P'}${it.text}`);
+// 帶 units 的 'U'＋單位數＋':'＋原文（和 M、P、F 都不相撞；不帶的身分逐字不變）
+const baseUidOf = (it) => (it.units ? `U${it.units}:${it.text}` : it.marks ? `M${it.marks}${Array.isArray(it.keep) ? `K${it.keep.join(',')}` : ''}:${it.text}` : `${it.frag === true ? 'F' : 'P'}${it.text}`);
 const uidOf = (it) => (it.kind ? `K${it.kind}:${baseUidOf(it)}` : baseUidOf(it));
 
 const badRequest = (message) => new HttpError(400, 'INVALID_REQUEST', message);
 const tooLarge = (message) => new HttpError(413, 'PAYLOAD_TOO_LARGE', message);
 
-// 驗證請求並正規化。回傳 { items: [{ id, text, marks?, keep?, kind?, frag? }], targetLang }；不合法時丟 HttpError。
+// 驗證請求並正規化。回傳 { items: [{ id, text, marks?, keep?, kind?, frag?, units? }], targetLang }；不合法時丟 HttpError。
 // 多出來的欄位（例如 pageTitle、items[i] 的其他欄位）一律忽略、不往下傳。
 // 錯誤訊息只講欄位名、第幾筆與上限，不帶段落原文，也不帶 id、kind 的值。
 function validateWebpageRequest(body) {
@@ -180,6 +268,14 @@ function validateWebpageRequest(body) {
     // frag：沒帶就不留這個鍵（正規化結果和以前一樣）；只能是 true、只有不帶標記的段落能帶
     const { frag } = it;
     if (frag !== undefined && frag !== true) throw badRequest(`items[${i}].frag 只能是 true`);
+    // units（行內重排）：沒帶就不留這個鍵（正規化結果和以前一樣）；不能和 marks、keep、frag 一起帶
+    if (it.units !== undefined) {
+      if (it.marks !== undefined || it.keep !== undefined || frag !== undefined) throw badRequest(`items[${i}].units 不能和 marks、keep、frag 一起帶`);
+      const { units } = it;
+      if (!Number.isInteger(units) || units < 2 || units > MAX_MARKS) throw badRequest(`items[${i}].units 必須是 2 到 ${MAX_MARKS} 的整數`);
+      if (!splitInline(text, units, true)) throw badRequest(`items[${i}].text 的行內標記與 units 不符`);
+      return withKind({ id, text, units });
+    }
     if (it.marks === undefined) {
       if (it.keep !== undefined) throw badRequest(`items[${i}].keep 只能和 marks 一起帶`);
       return withKind(frag === true ? { id, text, frag: true } : { id, text });
@@ -197,6 +293,8 @@ function validateWebpageRequest(body) {
     return withKind({ id, text, marks, keep: keep.slice() });
   });
   if (totalChars > MAX_TOTAL_CHARS) throw tooLarge(`段落總字數超過 ${MAX_TOTAL_CHARS} 字元上限`);
+  // 帶 marks 與帶 units 的段落各用各的系統提示：同一批不可兩種都有（純文字、frag 可以和任一種同批）
+  if (out.some((it) => it.units) && out.some((it) => it.marks)) throw badRequest('同一批不能同時有帶 marks 與帶 units 的段落');
   const targetLang = normalizeTargetLang(body.targetLang);
   return { items: out, targetLang };
 }
@@ -212,25 +310,27 @@ const isBlank = (text) => text.trim() === '';
 // kind：帶位置類別的段落才有（鍵多一個 kind）；不帶的段落鍵逐字不變
 // keep：帶標記又帶 keep 的段落才有（鍵多一個 keep）；不帶的段落鍵逐字不變
 // frag：帶 frag 的純文字段落才有（鍵多一個 frag＝片段規則的版本）；不帶的段落鍵逐字不變
-function paragraphKey({ model, targetLang, text, thinking = false, plamoGlossary, marks, kind, keep, frag }) {
-  const input = { targetLang, text, thinking: thinking === true ? true : undefined, plamoGlossary, markup: marks ? MARKUP_VERSION : undefined, kind: kind || undefined, keep: marks && Array.isArray(keep) ? keep : undefined, frag: !marks && frag === true ? FRAG_VERSION : undefined };
+// units：帶 units 的段落才有（鍵多一個 inline＝行內重排規則的版本）；不帶的段落鍵逐字不變
+function paragraphKey({ model, targetLang, text, thinking = false, plamoGlossary, marks, kind, keep, frag, units }) {
+  const input = { inline: units ? INLINE_VERSION : undefined, targetLang, text, thinking: thinking === true ? true : undefined, plamoGlossary, markup: marks ? MARKUP_VERSION : undefined, kind: kind || undefined, keep: marks && Array.isArray(keep) ? keep : undefined, frag: !marks && frag === true ? FRAG_VERSION : undefined };
   return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input });
 }
 
 // 快取檔多存的原文（設定頁瀏覽與修改快取用，plans/imt-lite-cache-edit.md）：和 paragraphKey 同一套段落身分，
-// 只在段落有時才帶 marks／keep／kind／frag；thinking:true 只在思考開著時帶；glossary:true 只在 PLaMo 帶詞彙表指紋時帶（不存指紋本身）
+// 只在段落有時才帶 marks／keep／kind／frag／units；thinking:true 只在思考開著時帶；glossary:true 只在 PLaMo 帶詞彙表指紋時帶（不存指紋本身）
 function sourceOf(e, targetLang, { thinking = false, glossary = false } = {}) {
   const o = { text: e.text, targetLang };
   if (e.marks) { o.marks = e.marks; if (Array.isArray(e.keep)) o.keep = e.keep; }
   if (e.kind) o.kind = e.kind;
   if (!e.marks && e.frag === true) o.frag = true;
+  if (e.units) o.units = e.units;
   if (thinking === true) o.thinking = true;
   if (glossary === true) o.glossary = true;
   return o;
 }
 
-// 設定頁修改快取：這個編輯器認得的 source 欄位；帶其他欄位（例如之後的行內重排格式）的項目只列出、不能改
-const EDITABLE_SOURCE_KEYS = new Set(['text', 'targetLang', 'marks', 'keep', 'kind', 'frag', 'thinking', 'glossary']);
+// 設定頁修改快取：這個編輯器認得的 source 欄位；帶其他欄位的項目只列出、不能改
+const EDITABLE_SOURCE_KEYS = new Set(['text', 'targetLang', 'marks', 'keep', 'kind', 'frag', 'units', 'thinking', 'glossary']);
 const sourceEditable = (src) => !!src && typeof src === 'object' && typeof src.text === 'string' && Object.keys(src).every((k) => EDITABLE_SOURCE_KEYS.has(k));
 
 // 改過的譯文要通過的檢查（和命中快取時 readCachedText 的規則相同）。合格回 null；不合格回固定訊息
@@ -240,6 +340,18 @@ function validateEditedText(src, text) {
   if (typeof text !== 'string') return '譯文必須是文字';
   if (text.length > MAX_ITEM_CHARS * 4) return `譯文太長（最多 ${MAX_ITEM_CHARS * 4} 字）`;
   if (src.frag !== true && isBlank(text)) return '譯文不能是空白';
+  if (src.units !== undefined) {
+    // 行內重排：和命中快取時同一個檢查（inlineOk）；先後可以調換，所以不查順序
+    if (!Number.isInteger(src.units) || src.marks !== undefined || src.keep !== undefined || src.frag !== undefined) return '這一筆的格式不能在這裡修改';
+    if (text.length > MAX_ITEM_CHARS) return `譯文太長（最多 ${MAX_ITEM_CHARS} 字）`;
+    for (let k = 1; k <= src.units; k++) {
+      const open = text.split(`⟦${k}⟧`).length - 1;
+      const close = text.split(`⟦/${k}⟧`).length - 1;
+      if (open !== 1 || close !== 1) return `⟦${k}⟧…⟦/${k}⟧ 不見了或重複了`;
+    }
+    if (!inlineOk(src.text, text, src.units)) return '每一對標記要完整、不能套在別的標記裡，標記外不能有多的 ⟦ ⟧；原本有字的標記裡不能是空的，標記外的字也不能全部刪掉';
+    return null;
+  }
   if (src.marks) {
     if (!Number.isInteger(src.marks)) return '這一筆的格式不能在這裡修改';
     for (let k = 1; k <= src.marks; k++) {
@@ -257,9 +369,11 @@ function validateEditedText(src, text) {
 
 // 段落是不可信資料：只放在使用者訊息的 <input> 裡，用 safeJson 呈現（每個 < 都跳脫，偽造不出 </input>）。
 // items 的 id 是本模組自己編的（p0、p1…），不是用戶端送來的。kind 只會是 ITEM_KINDS 裡的字樣（驗證過），沒帶的段落不出現這個鍵。
-// 送給模型的一段：id、text，有才帶 kind、keep、frag（沒帶的段落 JSON 和以前逐字相同）
+// 送給模型的一段：id、text，有才帶 inline、kind、keep、frag（沒帶的段落 JSON 和以前逐字相同）。
+// 帶 units 的段落只送 inline:true（告訴模型這段適用行內元素那一節規則），不送單位數
 function promptItemOf(it) {
   const o = { id: String(it.id), text: it.text };
+  if (it.units) o.inline = true;
   if (it.kind) o.kind = it.kind;
   if (Array.isArray(it.keep)) o.keep = it.keep;
   if (it.frag === true) o.frag = true;
@@ -372,7 +486,7 @@ function formatJsonDiag(err) {
 // 讀一段的快取：讀不到（例如檔案被鎖住）當作沒有快取，只記錯誤代碼。回傳譯文字串或 null。
 // 譯文是空白（空字串或只有空白）也當作沒有快取，重新翻譯（呼叫端只對非空白原文查快取）；
 // 帶 frag 的段落（entry.frag）例外：字串（含空字串）都算命中——空字串是合格的結果，回傳值用「是不是 null」分辨有沒有命中。
-// entry（帶標記的段落）：快取裡的譯文標記對不上也當作沒有快取
+// entry（帶標記或帶 units 的段落）：快取裡的譯文標記對不上也當作沒有快取
 async function readCachedText(cache, key, log, entry) {
   let hit = null;
   try {
@@ -383,11 +497,12 @@ async function readCachedText(cache, key, log, entry) {
   }
   const raw = hit && hit.data && typeof hit.data.text === 'string' ? hit.data.text : null;
   const text = raw !== null && (!isBlank(raw) || Boolean(entry && entry.frag === true)) ? raw : null;
+  if (text !== null && entry && entry.units && !inlineOk(entry.text, text, entry.units)) return null;
   if (text !== null && entry && entry.marks && !marksOk(entry.text, text, entry.marks, entry.keep)) return null;
   return text;
 }
 
-// 批內去重：不是空白的段落依第一次出現的順序，同一段（uidOf）只留一份 → { uids, entries: Map<uid, { text, marks, kind, keep, frag }> }
+// 批內去重：不是空白的段落依第一次出現的順序，同一段（uidOf）只留一份 → { uids, entries: Map<uid, { text, marks, kind, keep, frag, units }> }
 function dedupeItems(items) {
   const uids = [];
   const entries = new Map();
@@ -395,19 +510,20 @@ function dedupeItems(items) {
     if (isBlank(it.text)) continue;
     const uid = uidOf(it);
     if (entries.has(uid)) continue;
-    entries.set(uid, { text: it.text, marks: it.marks, kind: it.kind, keep: it.keep, frag: it.frag });
+    entries.set(uid, { text: it.text, marks: it.marks, kind: it.kind, keep: it.keep, frag: it.frag, units: it.units });
     uids.push(uid);
   }
   return { uids, entries };
 }
 
-// 依原順序拼回：空白段原樣、標記不合格（failed）的段回原文＋fallback:true；譯文可能是空字串（帶 frag 的段落），照樣回
+// 依原順序拼回：空白段原樣、標記不合格（failed）的段回原文＋fallback:true；譯文可能是空字串（帶 frag 的段落），照樣回。
+// 帶 units 而且有譯文的段多 inline:true（看的是這一段的身分，不是這次有沒有呼叫模型：快取命中、共用工作、批內重複的段都有）
 function assembleItems(items, translations, failed) {
   return items.map((it) => {
     if (isBlank(it.text)) return { id: it.id, text: it.text };
     const uid = uidOf(it);
     if (failed && failed.has(uid)) return { id: it.id, text: it.text, fallback: true };
-    return { id: it.id, text: translations.get(uid) };
+    return it.units ? { id: it.id, text: translations.get(uid), inline: true } : { id: it.id, text: translations.get(uid) };
   });
 }
 
@@ -451,8 +567,10 @@ function bumpPartial(entry) {
   }
 }
 
-// 一段的部分譯文能不能先顯示：原文有字、譯文空白不收（frag 的空譯文只走最終結果）；帶標記的要標記對得上
+// 一段的部分譯文能不能先顯示：原文有字、譯文空白不收（frag 的空譯文只走最終結果）；帶標記的要標記對得上；
+// 帶 units 的一律不給（整段合格才回，而且要帶 inline:true，只走最終結果）
 function partialOk(e, text) {
+  if (e.units) return false;
   if (!isBlank(e.text) && isBlank(text)) return false;
   if (e.marks && !marksOk(e.text, text, e.marks, e.keep)) return false;
   return true;
@@ -500,12 +618,16 @@ async function runSharedJob(entry, ctx) {
       try {
         // 排隊期間自檢結果可能已改變：啟動 claude 前再確認一次
         if (ensureIsolation) await ensureIsolation();
-        const promptItemsOf = (list) => list.map((u, i) => ({ id: `p${i}`, text: entries.get(u).text, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag }));
+        const promptItemsOf = (list) => list.map((u, i) => ({ id: `p${i}`, text: entries.get(u).text, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag, units: entries.get(u).units }));
         const promptItems = promptItemsOf(todo);
         const marked = todo.some((u) => entries.get(u).marks);
+        // 這次要翻的段落裡有帶 units 的：系統提示＝一般規則＋inline 規則（自己一份，不含現行標記規則）。
+        // 同一筆請求不會同時有 marks 與 units（validateWebpageRequest），共用工作的段落都來自同一筆請求，所以這裡兩種不會並存
+        const inlined = todo.some((u) => entries.get(u).units);
+        const inlineSystemPrompt = () => `${loadSystemPrompt()}\n${loadInlinePrompt()}`;
         // 這次要翻的段落裡有帶 frag 的：系統提示最後接上片段規則（沒有的呼叫，系統提示和以前逐字相同）
         const fragged = todo.some((u) => entries.get(u).frag === true);
-        const baseSystemPrompt = marked ? `${loadSystemPrompt()}\n${loadMarkupPrompt()}` : loadSystemPrompt();
+        const baseSystemPrompt = inlined ? inlineSystemPrompt() : marked ? `${loadSystemPrompt()}\n${loadMarkupPrompt()}` : loadSystemPrompt();
         const runOpts = {
           ...claudeOptions,
           prompt: buildWebpagePrompt({ targetLang, items: promptItems }),
@@ -519,8 +641,8 @@ async function runSharedJob(entry, ctx) {
           // 預熱池（項目 D）：開著就用預先開好的行程（runClaudeJsonFast 的 pool 參數）。
           // 帶 frag 的呼叫是第三種系統提示：池子依啟動條件分組、最多 2 組（claude-pool.js take）。交給池子的話，
           // 還沒滿 2 組時它會佔掉一組（之後「帶標記」的批次反而進不了池子），最久沒用的那組閒置夠久時還會把它擠掉
-          // → 這種呼叫一律不傳 pool、現開行程，不佔用也不擠掉「一般」「帶標記」兩組
-          pool: fragged ? undefined : warmPool,
+          // → 這種呼叫一律不傳 pool、現開行程，不佔用也不擠掉「一般」「帶標記」兩組。帶 units 的呼叫（inline 提示）同理
+          pool: fragged || inlined ? undefined : warmPool,
         };
         // 預設關掉延伸思考：關著一批 20 段約 10 秒；開著實測一批 20 段 119–127 秒（期限另見 THINKING_MIN_TIMEOUT_MS）。
         // 開關看請求送出當下的快照（與快取鍵、期限一致），不看這裡的 store.get()；呼叫端 env 的其他鍵保留
@@ -553,10 +675,11 @@ async function runSharedJob(entry, ctx) {
         const bad = [];
         res.data.items.forEach((it, i) => {
           const e = entries.get(todo[i]);
-          if (e.marks && !marksOk(e.text, it.text, e.marks, e.keep)) bad.push(todo[i]);
-          else translations.set(todo[i], it.text);
+          const ok = e.units ? inlineOk(e.text, it.text, e.units) : (!e.marks || marksOk(e.text, it.text, e.marks, e.keep));
+          if (ok) translations.set(todo[i], it.text);
+          else bad.push(todo[i]);
         });
-        // 標記對不上的段落：先補翻一次（只送這幾段；和第一次共用期限，過半或所剩無幾就不補），
+        // 標記對不上的段落（帶 marks 的照 marksOk、帶 units 的照 inlineOk）：先補翻一次（只送這幾段；和第一次共用期限，過半或所剩無幾就不補），
         // 補翻失敗或仍對不上 → 這段不寫快取、回 fallback（腳本改逐節點翻）；第一次合格的段落不受影響
         let markRetry = 0;
         let markFixed = 0;
@@ -572,18 +695,24 @@ async function runSharedJob(entry, ctx) {
                 prompt: buildWebpagePrompt({ targetLang, items: again }),
                 timeoutMs: left,
                 validate: makeWebpageValidator(again, (why) => { schemaWhy.push(why); }),
-                systemPrompt: `${loadSystemPrompt()}\n${loadMarkupPrompt()}`,
-                pool: warmPool,   // 補翻一律是「帶標記」那一組的系統提示：第一次因為帶 frag 沒用池子時，補翻照舊用
+                // 補翻用這幾段自己那一種規則：帶 units 的＝inline 提示、不用池子；帶 marks 的＝「帶標記」那一組的系統提示
+                //（第一次因為帶 frag 沒用池子時，補翻照舊用池子）
+                systemPrompt: inlined ? inlineSystemPrompt() : `${loadSystemPrompt()}\n${loadMarkupPrompt()}`,
+                pool: inlined ? undefined : warmPool,
               });
               if (res2.retried) retried = true;
               res2.data.items.forEach((it, i) => {
                 const e = entries.get(bad[i]);
-                if (marksOk(e.text, it.text, e.marks, e.keep)) { translations.set(bad[i], it.text); markFixed += 1; }
+                const ok = e.units ? inlineOk(e.text, it.text, e.units) : marksOk(e.text, it.text, e.marks, e.keep);
+                if (ok) { translations.set(bad[i], it.text); markFixed += 1; }
               });
             } catch (_) { /* 補翻失敗（格式不合、逾時、取消）：這幾段照舊回 fallback */ }
           }
           for (const u of bad) if (!translations.has(u)) failed.add(u);
         }
+        // 仍不合格的段數，分兩種記（只記數量）：帶 marks 的 markFail、帶 units 的 inlineFail
+        const inlineFail = [...failed].filter((u) => entries.get(u).units).length;
+        const markFail = failed.size - inlineFail;
         const durationMs = Date.now() - start;
         await Promise.all(todo.filter((u) => !failed.has(u)).map(async (u) => {
           try {
@@ -592,7 +721,7 @@ async function runSharedJob(entry, ctx) {
             log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
           }
         }));
-        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${durationMs} result=ok retried=${retried}${retryWhy(res.retried, firstWhy)}${res.retried && !firstWhy.length && Array.isArray(res.jsonDiags) && res.jsonDiags.length ? formatJsonDiag({ code: 'INVALID_MODEL_JSON', jsonDiag: res.jsonDiags[0] }) : ''}${failed.size ? ` markFail=${failed.size}` : ''}${markRetry ? ` markRetry=${markRetry} markFixed=${markFixed}` : ''}${formatUsage(res.rawEnvelope)}`);
+        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${durationMs} result=ok retried=${retried}${retryWhy(res.retried, firstWhy)}${res.retried && !firstWhy.length && Array.isArray(res.jsonDiags) && res.jsonDiags.length ? formatJsonDiag({ code: 'INVALID_MODEL_JSON', jsonDiag: res.jsonDiags[0] }) : ''}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${markRetry ? ` markRetry=${markRetry} markFixed=${markFixed}` : ''}${formatUsage(res.rawEnvelope)}`);
         record({ durationMs, cached: false, retried, ok: true });
         return { translations, failed, cached: false, retried, durationMs };
       } catch (err) {
@@ -625,7 +754,7 @@ async function runSharedJob(entry, ctx) {
 //   warmPool 是 claude-pool.js 的預熱池，沒給就每批啟動新行程）
 // opts: { urgent }——urgent 的工作在佇列裡插隊（可臨時多跑 1 個，見 queue.js）。
 // 回傳 { promise, cancel, promote }：
-//   promise 成功值 { items: [{ id, text }], cached, retried, durationMs }——items 與請求同數量、同順序、
+//   promise 成功值 { items: [{ id, text, fallback?, inline? }], cached, retried, durationMs, noInline? }——items 與請求同數量、同順序、
 //   id 原樣（型別不變）；cached＝這一批完全沒有呼叫 claude、全部來自快取（給 X-Cache: HIT）。
 //   失敗時丟出 publicError（code／status／固定 message）；CANCELLED 表示這一筆被取消。
 //   cancel()：取消這一筆（排隊中或還沒接上共用工作時有效；執行中、已結束回 false）。
@@ -634,13 +763,39 @@ async function runSharedJob(entry, ctx) {
 // 空陣列、或全部是空白段落：直接原樣回傳（不等自檢、不進佇列、不記紀錄、cached=false）。
 function translateWebpage(body, deps, opts = {}) {
   const req = validateWebpageRequest(body);
+  const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
+  // 一筆請求只取一次設定：之後全部用這一份
+  const settings = deps.store.get();
+  const model = settings.models.webpage;
+  const run = (r) => routeWebpage(r, deps, opts, { settings, log });
+  // 不收行內重排（units）的情況：PLaMo、Google 不支援；設定 webpage.inlineReorder 明確關著（舊設定沒有這個鍵 → 照預設收）
+  const refuse = model === PLAMO_MODEL || model === GOOGLE_MODEL || Boolean(settings.webpage && settings.webpage.inlineReorder === false);
+  return refuse && req.items.some((it) => it.units) ? refuseInline(req, run, { log, model }) : run(req);
+}
+
+// 不收行內重排：帶 units 的段落不往下送（不呼叫翻譯、不讀也不寫快取、不進紀錄），回原文＋fallback:true；
+// 其餘段落照常交給 run。結果最上層多 noInline:true（腳本看到就整頁改回現行格式重送）。
+// cancel／promote／progress／onProgress 照 run 回來的那一份（部分結果裡本來就只有其餘的段落）
+function refuseInline(req, run, { log, model }) {
+  const rest = req.items.filter((it) => !it.units);
+  log.info(`[imt-lite] ${ts()} 網頁翻譯不收行內重排 task=${TASK} model=${model} items=${req.items.length} units=${req.items.length - rest.length}`);
+  const merge = (out) => {
+    let j = 0;
+    const items = req.items.map((it) => (it.units ? { id: it.id, text: it.text, fallback: true } : out.items[j++]));
+    return { ...out, items, noInline: true };
+  };
+  if (rest.length === 0) {
+    return { promise: Promise.resolve(merge({ items: [], cached: false, retried: false, durationMs: 0 })), cancel: () => false, promote: () => false };
+  }
+  const job = run({ ...req, items: rest });
+  return { ...job, promise: job.promise.then(merge) };
+}
+
+// 已驗證的請求 → 依設定的引擎分路（settings、log 由 translateWebpage 取好傳進來）
+function routeWebpage(req, deps, opts, { settings, log }) {
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
   // 讀到結果行就結算、不等行程結束（plans/imt-lite-speed.md 項目 B）；參數、重試、錯誤代碼與 runClaudeJson 相同
   const runClaude = deps.runClaude || runClaudeJsonFast;
-  const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
-
-  // 一筆請求只取一次設定：之後全部用這一份
-  const settings = store.get();
   const model = settings.models.webpage;
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md）
   if (model === PLAMO_MODEL) return translateWebpagePlamo(req, deps, { settings, log, urgent: opts.urgent === true });
@@ -661,7 +816,7 @@ function translateWebpage(body, deps, opts = {}) {
     return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
 
-  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang, text: entries.get(u).text, thinking, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag })]));
+  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang, text: entries.get(u).text, thinking, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag, units: entries.get(u).units })]));
   const inflight = getInflightMap(queue);
 
   let cancelled = false;
@@ -742,7 +897,7 @@ function translateWebpage(body, deps, opts = {}) {
       }
 
       finished = true;
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 ${summary(t0, 'ok')} cached=${cached} kinds=${req.items.filter((it) => it && it.kind).length} frags=${req.items.filter((it) => it && it.frag === true).length}`);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 ${summary(t0, 'ok')} cached=${cached} kinds=${req.items.filter((it) => it && it.kind).length} frags=${req.items.filter((it) => it && it.frag === true).length} units=${req.items.filter((it) => it && it.units).length}`);
       return { items: assembleItems(req.items, translations, failed), cached, retried, durationMs };
     } catch (err) {
       finished = true;
@@ -796,7 +951,7 @@ function translateWebpage(body, deps, opts = {}) {
     if (version === 0) return null;
     const items = [];
     for (const it of req.items) {
-      if (isBlank(it.text)) continue;
+      if (isBlank(it.text) || it.units) continue;   // 帶 units 的段落不先顯示（快取命中的也等最終結果，才帶得上 inline:true）
       const u = uidOf(it);
       let text;
       if (hitTexts && hitTexts.has(u)) text = hitTexts.get(u);
@@ -823,6 +978,7 @@ function translateWebpage(body, deps, opts = {}) {
 // - 帶行內標記的段落（marks）照樣整段送 PLaMo；PLaMo 不保證保留標記，輸出的標記對不上就和翻不出來一樣退回原文、
 //   標 fallback:true、不寫快取（腳本收到後改成逐個文字節點各自翻譯）。
 // - 位置類別（kind）：PLaMo 不看（只送原文），但批內身分與快取鍵照樣帶著（和 Claude 路徑同一套）。
+// - 行內重排（units）：這條路徑不支援——帶 units 的段落在 translateWebpage 就擋下（refuseInline），不會進到這裡。
 // - 片段（frag）：這條路徑不支援——帶 frag 的段落照常送翻，回空白照舊退回原文、標 fallback:true、不寫快取；
 //   批內身分與快取鍵照樣帶著（不和 Claude 路徑的空結果、也不和不帶 frag 的同一個字互相命中）。
 // 回傳形狀與 Claude 路徑相同：{ items, cached, retried, durationMs }；紀錄記一筆（model 'plamo'）。
@@ -836,7 +992,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
     const items = req.items.map((it) => ({ id: it.id, text: it.text }));
     return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
-  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang: req.targetLang, text: entries.get(u).text, plamoGlossary: fp, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag })]));
+  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang: req.targetLang, text: entries.get(u).text, plamoGlossary: fp, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag, units: entries.get(u).units })]));
   let session = null;
   let cancelled = false;
   let finished = false;
@@ -925,7 +1081,8 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
 // - 批內去重、逐段查快取（鍵：model 'google'，不含思考開關與詞彙表）→ 未命中的整批交給 deps.google.translateBatch（自己分塊、限併發）。
 // - 純文字段落：譯文空白 → 退回原文、fallback:true、不寫快取。
 // - 帶行內標記的段落（marks）照樣整段送（Google 會保留 ⟦k⟧，但可能依語序重排順序）；marksOk 不合格 → fallback、不寫快取
-//   （腳本收到後改成逐節點各自翻）。行內重排（units）落地後再讓這條路徑支援重排。
+//   （腳本收到後改成逐節點各自翻）。
+// - 行內重排（units）：這條路徑不支援——帶 units 的段落在 translateWebpage 就擋下（refuseInline），不會進到這裡。
 // - 片段（frag）：照樣送；空白一律當沒翻成（Google 不懂「可以留空」）→ fallback。
 // - 位置類別（kind）：Google 不看，鍵照樣帶（和其他路徑同一套身分）。
 // - 整批錯誤（GOOGLE_*、TIMEOUT、CANCELLED、SHUTTING_DOWN）→ 整個請求失敗（固定代碼）。不提供 progress／onProgress。
@@ -939,7 +1096,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
     const items = req.items.map((it) => ({ id: it.id, text: it.text }));
     return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
-  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang: req.targetLang, text: entries.get(u).text, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag })]));
+  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang: req.targetLang, text: entries.get(u).text, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag, units: entries.get(u).units })]));
   const ctl = new AbortController();
   let finished = false;
   const promise = (async () => {
@@ -1017,11 +1174,15 @@ module.exports = {
   MAX_MARKS,
   MARKUP_VERSION,
   FRAG_VERSION,
+  INLINE_VERSION,
   ITEM_KINDS,
   PUBLIC_ERRORS,
   validateWebpageRequest,
   splitMarked,
   marksOk,
+  splitInline,
+  inlineOk,
+  inlineMayDrop,
   paragraphKey,
   sourceOf,
   sourceEditable,
