@@ -231,7 +231,7 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   }
   // 版本字串只在標頭與 VERSION 常數
   assert.equal((SOURCE.match(/0\.15\.22\b/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.15\.17\b/g) || []).length, 0, '上一版（0.15.17）的版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.15\.21\b/g) || []).length, 0, '上一版（0.15.21）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.14\.\d/g) || []).length, 0, '上一版（0.14.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.13\.\d/g) || []).length, 0, '上一版（0.13.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.1[12]\.\d/g) || []).length, 0, '上一版（0.11.x、0.12.x）的版本字串不殘留');

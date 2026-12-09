@@ -1003,11 +1003,23 @@ async function playTo(env, video, rawSec) {
   video.dispatch('timeupdate');
   await settle(env);
 }
+// 回傳三個事件各自有沒有被擋下（preventDefault＋stopImmediatePropagation 都叫了才算）
+// o.types＝只送其中幾種事件；o.per[type]＝只蓋那一種事件的欄位（例如先放 Shift，keyup 的 key 就變了）
 function pressKey(env, key, o = {}) {
-  const target = o.target || env.dom.body;
-  const ev = { type: 'keydown', key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: true, isComposing: false,
-    keyCode: key === '<' ? 188 : 190, target, composedPath: () => [target], ...o };
-  for (const fn of [...(env.dom.document.listeners.keydown || [])]) fn(ev);
+  const { types, per, ...rest } = o;
+  const target = rest.target || env.dom.body;
+  const comma = key === '<' || key === ',';
+  const swallowed = {};
+  for (const type of types || ['keydown', 'keypress', 'keyup']) {
+    let prevented = false;
+    let stopped = false;
+    const ev = { type, key, code: comma ? 'Comma' : 'Period', altKey: false, ctrlKey: false, metaKey: false, shiftKey: true, isComposing: false,
+      keyCode: comma ? 188 : 190, target, composedPath: () => [target],
+      preventDefault() { prevented = true; }, stopImmediatePropagation() { stopped = true; }, ...rest, ...((per && per[type]) || {}) };
+    for (const fn of [...(env.dom.document.listeners[type] || [])]) fn(ev);
+    swallowed[type] = prevented && stopped;
+  }
+  return swallowed;
 }
 async function openWith(env, secret, patch) {
   reply(env.requests[0], 200, SETTINGS(secret, patch));
@@ -1247,7 +1259,9 @@ test('0.14.3 步驟4、修訂4、5：< 提早 > 延後每次 0.5 秒、±10 秒�
   const mk = () => makeEnv({ href: DETAIL, gmStore: gm, pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
   const env = mk();
   const { video } = await openWith(env, secret, { subtitles: { offsetMs: 2000 } });
-  pressKey(env, '>');
+  const NONE = { keydown: false, keypress: false, keyup: false };
+  const ALL = { keydown: true, keypress: true, keyup: true };
+  assert.deepEqual(pressKey(env, '>'), NONE, '還沒抓到字幕 → 不攔，播放器照常收到（它拿 < > 調播放速度）');
   await settle(env);
   assert.equal(env.by('offset-manual').length, 0, '還沒抓到字幕 → 略過');
   video.currentTime = 24.2;
@@ -1255,7 +1269,7 @@ test('0.14.3 步驟4、修訂4、5：< 提早 > 延後每次 0.5 秒、±10 秒�
   await settle(env);
   await playTo(env, video, 24.2);
   assert.deepEqual(env.by('render').pop().data.ids, ['c4'], 'offsetMs 2000 是預設：24.2 − 2 = 22.2 秒');
-  pressKey(env, '>');
+  assert.deepEqual(pressKey(env, '>'), ALL, '由我們處理的那次按鍵，三個事件都不往下傳（不然播放器會跟著改播放速度）');
   await settle(env);
   assert.equal(lastToast(env), 'Subtitles 0.5 s later (now +2.5 s)');
   assert.deepEqual(env.by('render').pop().data.ids, [], '24.2 − 2.5 = 21.7 秒（兩句之間）');
@@ -1273,13 +1287,30 @@ test('0.14.3 步驟4、修訂4、5：< 提早 > 延後每次 0.5 秒、±10 秒�
   const input = env.dom.document.createElement('input');
   env.dom.body.appendChild(input);
   const n0 = env.by('offset-manual').length;
-  pressKey(env, '<', { target: input });
-  pressKey(env, '<', { isComposing: true });
-  pressKey(env, '<', { keyCode: 229 });
-  for (const m of ['altKey', 'ctrlKey', 'metaKey']) pressKey(env, '<', { [m]: true });
-  pressKey(env, ',');
+  assert.deepEqual(pressKey(env, '<', { target: input }), NONE, '游標在輸入框 → 不攔');
+  assert.deepEqual(pressKey(env, '<', { isComposing: true }), NONE);
+  assert.deepEqual(pressKey(env, '<', { keyCode: 229 }), NONE);
+  for (const m of ['altKey', 'ctrlKey', 'metaKey']) assert.deepEqual(pressKey(env, '<', { [m]: true }), NONE, m);
+  assert.deepEqual(pressKey(env, ','), NONE, '不是微調鍵 → 不攔');
   assert.equal(env.by('offset-manual').length, n0);
   assert.equal(JSON.parse(gm.subOffsets)[keys[0]].ms, 1500);
+  // 同一次按鍵用實體鍵認：先放 Shift 再放句點，keyup 的 key 變成 .，照樣不給播放器
+  const PLAIN = { key: '.', shiftKey: false };
+  assert.deepEqual(pressKey(env, '>', { per: { keyup: PLAIN } }), ALL, '按下時被我們吃掉 → 放開時字元變了也吃掉');
+  assert.deepEqual(pressKey(env, '.', { shiftKey: false }), NONE, '放開之後就不記了：單按句點照常給播放器');
+  // keyup 沒收到（視窗失焦）→ 不留到下一次
+  assert.deepEqual(pressKey(env, '>', { types: ['keydown'] }), { keydown: true });
+  for (const fn of [...(env.win.listeners.blur || [])]) fn({ type: 'blur' });
+  assert.deepEqual(pressKey(env, '.', { types: ['keyup'], shiftKey: false }), { keyup: false }, '失焦後清掉');
+  assert.deepEqual(pressKey(env, '>', { types: ['keydown'] }), { keydown: true });
+  assert.deepEqual(pressKey(env, '.', { shiftKey: false }), NONE, '沒失焦事件也一樣：下一次按下不歸我們，就整次放行');
+  // 按下時不歸我們（游標在輸入框）→ 後兩個事件不因為字元是 > 就被擋
+  assert.deepEqual(pressKey(env, '>', { per: { keydown: { target: input, composedPath: () => [input] } } }), NONE);
+  pressKey(env, '<');
+  pressKey(env, '<');
+  pressKey(env, '<');
+  await settle(env);
+  assert.equal(JSON.parse(gm.subOffsets)[keys[0]].ms, 1500, '上面多按的三次 > 用三次 < 抵回');
   // 到頂
   for (let i = 0; i < 30; i++) pressKey(env, '<');
   await settle(env);
