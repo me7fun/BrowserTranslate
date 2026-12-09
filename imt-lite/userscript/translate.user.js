@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.18
+// @version      0.15.19
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.18';
+const VERSION = '0.15.19';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -6018,14 +6018,33 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return 'session';
   }
 
-  // 快捷鍵只在字幕工作階段有效（播放器開著、已抓到字幕、要翻譯）
-  function onKeyDown(e) {
+  // 快捷鍵只在字幕工作階段有效（播放器開著、已抓到字幕、要翻譯）。
+  // 這次按鍵是不是微調鍵、而且現在該由我們處理：是 → 'earlier'｜'later'；不是 → null
+  function offsetKeyFor(e) {
     const path = e && typeof e.composedPath === 'function' ? e.composedPath() : [];
     const el = (path && path[0]) || (e && e.target);
     const editable = !!el && (el.isContentEditable === true || /^(INPUT|TEXTAREA|SELECT)$/.test(String(el.tagName || '').toUpperCase()));
     const act = offsetKeyAction(e, editable);
+    if (!act) return null;
+    if (life.isDead() || !playerOpen || feature().state !== 'on' || S.trackKey === null || S.cues.length === 0 || S.skipped) return null;
+    return act;
+  }
+
+  // 播放器自己把 < > 當成「播放速度」快捷鍵：由我們處理的那次按鍵不讓它往下傳，否則每調一次字幕速度就跟著變。
+  // 不知道播放器聽的是 keydown、keypress 還是 keyup，所以三種都擋；不歸我們處理時（輸入框、沒有字幕工作階段）一律放行
+  function swallowKey(e) {
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+    if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+  }
+
+  function onOffsetKeyTail(e) {
+    if (offsetKeyFor(e)) swallowKey(e);
+  }
+
+  function onKeyDown(e) {
+    const act = offsetKeyFor(e);
     if (!act) return;
-    if (life.isDead() || !playerOpen || feature().state !== 'on' || S.trackKey === null || S.cues.length === 0 || S.skipped) return;
+    swallowKey(e);
     const before = currentChunk();
     const cur = manualMs();
     const r = stepManualOffset(cur, act === 'earlier' ? -1 : 1);
@@ -7321,6 +7340,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     listen(document, 'fullscreenchange', refresh);
     listen(document, 'DOMContentLoaded', scanDom);
     listen(document, 'keydown', onKeyDown, true);   // < > 微調（播放器可能攔下事件，用捕獲階段）
+    listen(document, 'keypress', onOffsetKeyTail, true);   // 同一次按鍵的後兩個事件也不給播放器（它拿 < > 調播放速度）
+    listen(document, 'keyup', onOffsetKeyTail, true);
     docObs = new MutationObserver(guard(scheduleScan, 'dom-observer'));
     docObs.observe(document, { childList: true, subtree: true });
     if (document.readyState !== 'loading') scanDom();
