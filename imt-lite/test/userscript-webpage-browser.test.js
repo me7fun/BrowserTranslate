@@ -6311,3 +6311,98 @@ test('0.15.6 框架由覆蓋版啟動（外層交來 host.frame）：照樣只�
   assert.equal(f.menu.length, 0);
   assert.deepEqual(f.by('web-error'), []);
 });
+
+// ---------------------------------------------------------------------------
+// 0.15.7：圖示字型的連字（Material Icons 的 <i class="material-icons">search</i>：字是圖示名稱，翻掉圖示就壞了）
+// ---------------------------------------------------------------------------
+
+function iconPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  const icon = (font) => ({ css: { fontFamily: font } });
+  dom.body.appendChild(h('main', {},
+    h('h1', {}, 'Game catalog and news'),
+    // 真實例子（capcom-games.com 的搜尋鈕）：整個鈕只有一個圖示
+    h('div', { id: 'sbtn', class: 'search-btn-ic' }, h('i', { id: 'ico', class: 'material-icons SearchKeywordClick' }, 'search')),
+    h('p', { id: 'plain' }, 'search'),                                                       // 旁邊正常的英文字樣
+    h('button', { id: 'back' }, h('span', { id: 'sym', class: 'material-symbols-outlined' }, 'arrow_back'), ' Back to list'),
+    h('p', { id: 'famOnly' }, h('span', { id: 'famIcon', ...icon('"Material Icons"') }, 'menu')),          // 沒有 class，字型命中
+    h('p', { id: 'mix' }, h('i', { id: 'moon', ...icon('icomoon, sans-serif') }, 'cart'), ' Shopping cart items'),
+    h('p', { id: 'faOnly' }, h('span', { id: 'fa', ...icon("'Font Awesome 6 Free'") }, 'bars')),
+    // 不該誤傷
+    h('p', { id: 'normal', ...icon('Roboto, "Material Icons"') }, 'home'),                                // 圖示字型不是第一個字族
+    h('div', { id: 'wrap', class: 'material-icons' }, h('span', { id: 'inner', ...icon('Roboto') }, 'Normal words inside')),   // 祖先有圖示 class，字不是它直接帶的
+    h('p', { id: 'long', ...icon('"Material Icons"') }, 'This sentence is far longer than any icon name could be'),
+    h('p', { id: 'punct', ...icon('Ionicons') }, 'Hello, world!'),
+  ));
+}
+const ICON_SENT = ['Back to list', 'Game catalog and news', 'Hello, world!', 'Normal words inside', 'Shopping cart items',
+  'This sentence is far longer than any icon name could be', 'home', 'search'];
+
+for (const mode of ['translation', 'dual']) {
+  test(`0.15.7 圖示字型（${mode}）：material-icons／material-symbols 的圖示名稱不送翻、不換字（整段只有圖示的記成略過）；同段的其他字照翻；font-family 命中也一樣；旁邊正常的 search、長句、有標點的字、子元素裡的字照翻`, async () => {
+    const env = makeEnv({ gmStore: paired(), page: iconPage });
+    const before = pageSnap(env);
+    const fn = mode === 'translation' ? markEcho : echo;
+    await trigger(env, (mode === 'translation' ? TRANSLATION : SETTINGS)({ webpage: { immediateChars: 99999 } }));
+    await answerAll(env, fn);
+    assert.deepEqual(sentItems(env).map((it) => stripMarks(it.text)).sort(), ICON_SENT, '圖示名稱（search／arrow_back／menu／cart／bars）都沒送');
+    assert.ok(!JSON.stringify(env.syncs().map((r) => r.body)).includes('arrow_back'));
+    // 圖示元素的字原封不動
+    for (const [id, name] of [['ico', 'search'], ['sym', 'arrow_back'], ['famIcon', 'menu'], ['moon', 'cart'], ['fa', 'bars']]) {
+      assert.deepEqual(textsUnder(byId(env, id)), [name], `${id}：圖示名稱不換字`);
+      assert.equal(trOf(byId(env, id)), null, `${id}：圖示裡不插譯文`);
+    }
+    for (const id of ['sbtn', 'famOnly', 'faOnly']) {
+      assert.equal(nextTr(byId(env, id)), null, `${id}：只有圖示的段落不插譯文`);
+      assert.equal(trOf(byId(env, id)), null);
+    }
+    // 整段只有圖示：記成略過（web-scan 只有數量）
+    const scan = env.by('web-scan')[0];
+    assert.equal(scan.skipped, 3, '只有圖示的 3 段算進 skipped');
+    // 同段的其他字照翻、正常的字照翻
+    if (mode === 'translation') {
+      assert.deepEqual(textsUnder(byId(env, 'back')), ['arrow_back', ' 譯:Back to list']);
+      assert.deepEqual(textsUnder(byId(env, 'mix')), ['cart', ' 譯:Shopping cart items']);
+      assert.deepEqual(textsUnder(byId(env, 'plain')), ['譯:search'], '正常的 search 照翻');
+      assert.deepEqual(textsUnder(byId(env, 'normal')), ['譯:home']);
+      assert.deepEqual(textsUnder(byId(env, 'inner')), ['譯:Normal words inside']);
+      assert.deepEqual(textsUnder(byId(env, 'long')), ['譯:This sentence is far longer than any icon name could be']);
+      assert.deepEqual(textsUnder(byId(env, 'punct')), ['譯:Hello, world!']);
+    } else {
+      assert.equal(trOf(byId(env, 'back')).textContent, '譯:Back to list');
+      assert.equal(nextTr(byId(env, 'mix')).textContent, '譯:Shopping cart items');
+      assert.equal(nextTr(byId(env, 'plain')).textContent, '譯:search', '正常的 search 照翻');
+      assert.equal(nextTr(byId(env, 'normal')).textContent, '譯:home');
+      assert.equal(nextTr(byId(env, 'long')).textContent, '譯:This sentence is far longer than any icon name could be');
+      assert.equal(nextTr(byId(env, 'punct')).textContent, '譯:Hello, world!');
+      assert.ok(deepPage(env).includes('譯:Normal words inside'));
+    }
+    await quiet(env, '圖示字型');
+    click(env);   // 還原
+    await settle(env);
+    assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+    noLeak(env, 'arrow_back', 'Shopping cart items');
+    assert.deepEqual(env.by('web-error'), []);
+  });
+}
+
+test('0.15.7 圖示字型（動態）：之後才加進來的圖示鈕也不翻；圖示換了名字（網站自己改）不會被當成新原文送出', async () => {
+  const env = makeEnv({ gmStore: paired(), page: iconPage });
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999 } }));
+  await answerAll(env, markEcho);
+  const n = env.syncs().length;
+  const main = env.dom.body.children.find((c) => c.tagName === 'MAIN');
+  const btn = env.h('div', { id: 'late' }, env.h('i', { id: 'lateIcon', class: 'material-icons' }, 'favorite'));
+  main.appendChild(btn);
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  byId(env, 'ico').childNodes[0].nodeValue = 'close';   // 搜尋鈕變成關閉鈕
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  assert.equal(env.syncs().length, n, '圖示都不送');
+  assert.deepEqual(textsUnder(byId(env, 'lateIcon')), ['favorite']);
+  assert.deepEqual(textsUnder(byId(env, 'ico')), ['close']);
+  assert.deepEqual(env.by('web-error'), []);
+});

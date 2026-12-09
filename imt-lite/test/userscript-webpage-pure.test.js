@@ -1174,3 +1174,27 @@ test('框架狀態與索引：parseFrameStat 清成空字串＝沒有；frameInd
   assert.equal(m.keep.length, 40);
   assert.deepEqual(m.drop, many.slice(40).map((e) => e.sid));
 });
+
+// ---------------------------------------------------------------------------
+// 0.15.7：圖示字型的連字
+// ---------------------------------------------------------------------------
+
+test('圖示字型：webIconClass 認 material-icons／material-symbols（含變體）；webIconFamily 只看第一個字族；webIconTextShape 只是量樣式前的篩子', () => {
+  for (const c of ['material-icons', 'material-icons SearchKeywordClick', 'btn  material-icons-outlined', 'material-icons-round', 'material-icons-two-tone',
+    'material-symbols-outlined', 'material-symbols-rounded md-18', 'MATERIAL-SYMBOLS-SHARP', 'x material-symbols']) {
+    assert.equal(us.webIconClass(c), true, c);
+  }
+  for (const c of ['', null, undefined, 'icon', 'material', 'material-ui', 'material-icon', 'my-material-icons', 'material-iconset-x material', 'fa fa-search', 'search-btn-ic']) {
+    assert.equal(us.webIconClass(c), false, String(c));
+  }
+  for (const f of ['Material Icons', '"Material Icons"', "'Material Icons Outlined', sans-serif", 'Material Symbols Rounded', '"Font Awesome 6 Free"', 'Font Awesome 5 Brands',
+    'FontAwesome', 'fontawesome, serif', 'icomoon', 'icomoon-free', 'Ionicons', '"Glyphicons Halflings"', 'bootstrap-icons', 'dashicons', 'remixicon', 'swiper-icons']) {
+    assert.equal(us.webIconFamily(f), true, f);
+  }
+  for (const f of ['', null, undefined, 'Roboto', 'Roboto, "Material Icons"', 'system-ui, FontAwesome', '"Material Iconsx"', 'Materially', 'icomoonlight', 'Noto Sans TC', 'serif']) {
+    assert.equal(us.webIconFamily(f), false, String(f));
+  }
+  for (const s of ['search', 'arrow_back', ' keyboard_arrow_down ', '3d_rotation', 'add circle', 'chevron-right', 'x'.repeat(40)]) assert.equal(us.webIconTextShape(s), true, s);
+  for (const s of ['', '   ', null, 'Hello, world!', 'What?', '搜尋', 'x'.repeat(41), 'a.b', '\ue900']) assert.equal(us.webIconTextShape(s), false, String(s));
+  assert.equal(us.WEB_ICON_TEXT_MAX, 40);
+});

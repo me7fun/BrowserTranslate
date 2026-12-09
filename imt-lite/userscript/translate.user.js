@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.6
+// @version      0.15.7
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.6';
+const VERSION = '0.15.7';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -2998,6 +2998,30 @@ function webPlaceholderWanted(meta) {
   return true;
 }
 
+// ---- 圖示字型的連字：<i class="material-icons">search</i> 的字是圖示名稱，畫出來是一個圖示；翻掉（或換字）圖示就壞了 ----
+const WEB_ICON_TEXT_MAX = 40;
+const WEB_ICON_CLASS_RE = /^material-(?:icons|symbols)(?:-[a-z0-9-]+)?$/;   // material-icons、material-symbols-outlined／-rounded／-sharp…
+const WEB_ICON_FAMILY_RE = /^(?:material icons|material symbols|font ?awesome|icomoon|ionicons|glyphicons|bootstrap-icons|dashicons|octicons|remixicon|themify|fontello|typicons|linearicons|simple-line-icons|swiper-icons)(?![a-z])/;
+
+// class 裡有圖示字型的類別
+function webIconClass(cls) {
+  const s = String(cls == null ? '' : cls).toLowerCase();
+  if (s.indexOf('material-') === -1) return false;
+  return s.split(/\s+/).some((c) => WEB_ICON_CLASS_RE.test(c));
+}
+
+// 計算後的 font-family 第一個字族是已知的圖示字型（排在後面當備援的不算）
+function webIconFamily(fontFamily) {
+  const first = String(fontFamily == null ? '' : fontFamily).split(',')[0].trim().replace(/^["']+|["']+$/g, '').trim().toLowerCase();
+  return first !== '' && WEB_ICON_FAMILY_RE.test(first);
+}
+
+// 字的樣子可能是圖示名稱：很短、只有英數、底線、連字號與空白（量 font-family 有成本，先用這個篩；不拿它單獨當判斷）
+function webIconTextShape(text) {
+  const s = String(text == null ? '' : text).trim();
+  return s.length > 0 && s.length <= WEB_ICON_TEXT_MAX && /^[A-Za-z0-9_\- ]+$/.test(s);
+}
+
 // 完全透明：transparent、斜線後 alpha 是 0／0%、rgba／hsla 第四個值是 0（沒有 alpha 的不算）
 function isTransparentColor(c) {
   const s = String(c || '').trim().toLowerCase();
@@ -4752,6 +4776,10 @@ const pure = {
   webKindShort,
   webKindOf,
   webPlaceholderWanted,
+  WEB_ICON_TEXT_MAX,
+  webIconClass,
+  webIconFamily,
+  webIconTextShape,
   webTightEdge,
   webMayDrop,
   isTransparentColor,
@@ -9539,6 +9567,7 @@ function startWebpage(diag, loaderHost, live) {
   const pins = new Map();            // 換字前釘住送出值的 <option>（原本沒有 value 屬性）→ 我們寫的 value
   const selWatch = new Map();        // <select> → 等它進入可視範圍的選項段落（選項自己沒有版面框，觀察不到）
   const phOwned = new WeakMap();     // 換過提示字的欄位 → { orig, written }
+  const iconSeen = new WeakMap();    // 量過 font-family 的元素 → { t（它直接帶的字）, c（class）, v（是不是圖示字型）}
   let seenRoots = new WeakSet();     // 已掛變動觀察的 open shadow root（觀察器解除就換新的）
   const rootStyles = new Map();      // 放了雙語樣式的 shadow root → 那個 <style>（還原時拿掉）
   const lateHosts = new Set();       // 掃到時還沒有 shadow root 的自訂元素：之後升級了要補掃
@@ -10116,9 +10145,38 @@ function startWebpage(diag, loaderHost, live) {
     return out;
   }
 
-  // 擷取段落文字：強制略過的子樹與範圍外的區塊跳過；<rt>／<rp> 不算、<br> 當空白。
-  // 回 { text, codeOnly, src, tnodes, tmpl }：tnodes＝有字的文字節點（依 DOM 順序：{ node, text（壓過空白）, code }），
-  // tmpl＝tnodes 的序號與空白（' '），原地換字的標記與接回一整段都照它排。文字節點一律經 srcOf 讀（換過字的讀原文）
+  // el 自己直接帶的字是不是圖示字型的連字（圖示名稱）。kids＝它的子節點；cs＝已經量好的樣式（沒有就需要時才量）。
+  // 先看 class（material-icons／material-symbols…）；沒中才量 font-family，而且只量「沒有子元素、字很短、只有英數底線」的元素。
+  // 只管 el 直接帶的文字節點：子元素各自判斷，不因為祖先用了圖示字型就整片略過
+  function iconTextEl(el, kids, cs) {
+    let own = '';
+    let has = false;
+    let leaf = true;
+    for (let i = 0; i < kids.length; i++) {
+      const k = kids[i];
+      if (k.nodeType === 3) {
+        has = true;
+        if (own.length <= WEB_ICON_TEXT_MAX) own += srcOf(k);
+      } else if (k.nodeType === 1 && !isOwnNode(k)) {
+        leaf = false;
+      }
+    }
+    if (!has) return false;
+    const cls = String(attrOfEl(el, 'class') || '');
+    if (webIconClass(cls)) return true;
+    if (!leaf || !webIconTextShape(own)) return false;
+    const had = iconSeen.get(el);
+    if (had && had.t === own && had.c === cls) return had.v;
+    const s = cs || computed(el);
+    const v = webIconFamily(s ? s.fontFamily : '');
+    iconSeen.set(el, { t: own, c: cls, v });
+    return v;
+  }
+
+  // 擷取段落文字：強制略過的子樹與範圍外的區塊跳過；<rt>／<rp> 不算、<br> 當空白；圖示字型的連字（iconTextEl）不收、原樣留著。
+  // 回 { text, codeOnly, iconOnly, src, tnodes, tmpl }：tnodes＝有字的文字節點（依 DOM 順序：{ node, text（壓過空白）, code }），
+  // tmpl＝tnodes 的序號與空白（' '），原地換字的標記與接回一整段都照它排。文字節點一律經 srcOf 讀（換過字的讀原文）。
+  // iconOnly＝整段只有圖示名稱（沒有別的字）
   function extractPara(el, prefixOnly, ctx, nodes) {
     const scope = ctx && ctx.scope;
     const parts = [];
@@ -10126,6 +10184,7 @@ function startWebpage(diag, loaderHost, live) {
     const tmpl = [];
     let all = 0;
     let code = 0;
+    let icons = 0;
     const perEl = new Map();
     let src = el;
     let srcChars = 0;
@@ -10133,8 +10192,9 @@ function startWebpage(diag, loaderHost, live) {
     const SEP = {};
     const itemsOf = (node) => { const cs = computed(node); return !!cs && /flex|grid/.test(String(cs.display || '')); };
     // nodes：片段段落只讀這幾個（仍在 el 底下的）節點
-    const pushKids = (node, inCode, inSec, top) => {
-      const kids = top && nodes ? nodes.filter((k) => upOf(k) === el) : kidsOf(node);
+    const pushKids = (node, inCode, inSec, top, cs) => {
+      const all0 = kidsOf(node);
+      const kids = top && nodes ? nodes.filter((k) => upOf(k) === el) : all0;
       const list = [];
       for (let i = 0; i < kids.length; i++) {
         const k = kids[i];
@@ -10142,13 +10202,15 @@ function startWebpage(diag, loaderHost, live) {
         list.push(k);
       }
       const items = list.some((k) => k.nodeType === 1) && itemsOf(node);
-      for (let i = list.length - 1; i >= 0; i--) stack.push([list[i], inCode, inSec, items]);
+      const icon = iconTextEl(node, all0, cs);   // node 直接帶的文字節點是圖示名稱
+      for (let i = list.length - 1; i >= 0; i--) stack.push([list[i], inCode, inSec, items, icon && list[i].nodeType === 3]);
     };
-    pushKids(el, false, !!(ctx && ctx.inSec), true);
+    pushKids(el, false, !!(ctx && ctx.inSec), true, null);
     while (stack.length) {
-      const [n, inCode, inSec, inItems] = stack.pop();
+      const [n, inCode, inSec, inItems, isIcon] = stack.pop();
       if (n === SEP) { parts.push(' '); tmpl.push(' '); continue; }
       if (n.nodeType === 3) {
+        if (isIcon) { icons += srcOf(n).replace(/\s+/g, '').length; continue; }
         const s = srcOf(n);
         parts.push(s);
         const len = s.replace(/\s+/g, '').length;
@@ -10178,9 +10240,9 @@ function startWebpage(diag, loaderHost, live) {
       const ncs = inItems ? null : computed(n);
       const sep = inItems || (!!ncs && isBlockDisplay(ncs.display));
       if (sep) { parts.push(' '); tmpl.push(' '); stack.push([SEP]); }
-      pushKids(n, inCode || tag === 'CODE', inSec || WEB_SECTIONING.has(tag), false);
+      pushKids(n, inCode || tag === 'CODE', inSec || WEB_SECTIONING.has(tag), false, ncs);
     }
-    return { text: normalizeWebText(parts.join('')), codeOnly: all > 0 && code === all, src, tnodes, tmpl };
+    return { text: normalizeWebText(parts.join('')), codeOnly: all > 0 && code === all, iconOnly: all === 0 && icons > 0, src, tnodes, tmpl };
   }
 
   // 文字節點該當成原文的值：換過字、目前值還是我們寫的 → 記憶體裡的原文；否則照目前的值
@@ -10192,7 +10254,7 @@ function startWebpage(diag, loaderHost, live) {
 
   // 段落目前的文字與結構（片段段落只讀它的節點；提示字段落讀 placeholder 屬性，沒有文字節點）
   function xOf(P) {
-    if (P.ph) return { text: normalizeWebText(phSrc(P.el)), codeOnly: false, src: P.el, tnodes: [], tmpl: [] };
+    if (P.ph) return { text: normalizeWebText(phSrc(P.el)), codeOnly: false, iconOnly: false, src: P.el, tnodes: [], tmpl: [] };
     return extractPara(P.el, P.prefix, P.ctx, P.frag ? P.nodes : null);
   }
 
@@ -10232,7 +10294,7 @@ function startWebpage(diag, loaderHost, live) {
     P.text = x.text;
     P.tn = x.tnodes;
     P.tmpl = x.tmpl;
-    let why = x.codeOnly ? 'code' : webTextSkipReason(x.text, { minChars: w.minChars, targetLang: view().targetLang, langHint: langOf(P.el) });
+    let why = x.codeOnly ? 'code' : x.iconOnly ? 'icon-font' : webTextSkipReason(x.text, { minChars: w.minChars, targetLang: view().targetLang, langHint: langOf(P.el) });
     if (!why && x.text.length > WEB_ITEM_MAX_CHARS) why = 'too-long';
     if (!why && inPlace() && x.tnodes.length > WEB_MARK_MAX) why = 'too-many-nodes';
     if (!why && (foughtEls.has(P.el) || x.tnodes.some((t) => foughtNodes.has(t.node)))) why = 'fight';
