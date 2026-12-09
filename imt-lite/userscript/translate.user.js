@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.32
+// @version      0.15.33
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.32';
+const VERSION = '0.15.33';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -11400,8 +11400,10 @@ function startWebpage(diag, loaderHost, live) {
     }
     // 可翻單位至少 2 個。Google／PLaMo 會照譯文語序搬標籤，舊格式（每格照原順序）常對不上 → 伺服器收 1 個單位時，1 個也用新格式
     // （Claude 不變：照順序寫得好，放寬只會讓快取鍵變、不用預熱池；plans/imt-lite-web-inline-single.md）
+    // 同樣的理由，只有原樣單位（行內程式碼、引用編號）的段落也用新格式：舊格式下 Google 會把字挪進程式碼那一格
+    // （`body` 變「正文」、`fetch()` 被拆開）；新格式的原樣單位不寫、只跟著搬（plans/imt-lite-web-inline-code.md）
     const wm = view().webpageModel;
-    if (words < (inlineMin === 1 && (wm === 'google' || wm === 'plamo') ? 1 : 2)) return no('few');
+    if (inlineMin === 1 && (wm === 'google' || wm === 'plamo') ? els.length < 1 : words < 2) return no('few');
     if (els.length > WEB_MARK_MAX) return no('long');
     // 第一個到最後一個帶內容的子節點之間，只能有帶內容的節點、只有空白的文字、註解（<br>、圖片、圖示、略過的子樹都不行：
     // 搬動的元素不可跨過它們）；頭尾外側的不受限、留在原地
@@ -11940,6 +11942,9 @@ function startWebpage(diag, loaderHost, live) {
     if (f.kind === 'marked') {
       // 伺服器已照 keep 驗過；這裡照現在的網頁結構再驗一次（舊版伺服器不認得 keep 也擋得住）
       const segs = webMarkDecode(out, src, f.esc, mustOf(P));
+      // 程式碼那幾格要和原文一樣（壓過空白後）：被改寫（識別字被翻成中文）或別格的字被挪進來 → 當成標記不合格，
+      // 改逐節點送（程式碼節點不送、原樣留著）
+      if (segs && P.tn.some((t, i) => t.code && normalizeWebText(segs[i]) !== normalizeWebText(src[i]))) return null;
       return segs ? { segs } : null;
     }
     const segs = src.slice();
