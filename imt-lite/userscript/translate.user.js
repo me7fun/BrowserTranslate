@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.33
+// @version      0.15.34
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.33';
+const VERSION = '0.15.34';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -10148,6 +10148,8 @@ const WEB_INLINE_SCAN_MAX = 300;           // 一段的單位裡最多看幾個�
 const WEB_SKIP_MEDIA = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'MATH', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO']);
 const WEB_NO_RENDER = new Set(['STYLE', 'SCRIPT', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT']);
 const WEB_SKIP_CODE =new Set(['PRE', 'KBD', 'SAMP', 'VAR']);
+// 其中出現在句子裡（行內）時當程式碼收進段落的：按鍵、範例輸出、變數（plans/imt-lite-web-inline-literal.md）
+const WEB_INLINE_LITERAL = new Set(['KBD', 'SAMP', 'VAR']);
 const WEB_SKIP_FORM = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
 // 僅譯文模式不略過的表單元素：下拉選單走進去、每個選項一段（原地換字）；雙語模式照舊整個略過
 const WEB_FORM_TEXT = new Set(['SELECT', 'OPTION']);
@@ -10956,11 +10958,12 @@ function startWebpage(diag, loaderHost, live) {
 
   // ---- 段落偵測（設計第 4 節）----
   // 強制略過的子樹：回原因；'own'＝自己插入的節點（不算被跳過的內容）
-  function skipOf(el) {
+  // noCode：不看「程式碼標籤」那一條（extractPara 判斷行內的 <kbd>／<samp>／<var> 其餘條件時用）
+  function skipOf(el, noCode) {
     const tag = tagOf(el);
     // 沒有網址的同源框架（frameDocOf）不算媒體：走進去掃它的文件；其餘框架照舊整個略過
     if (WEB_SKIP_MEDIA.has(tag) && !(tag === 'IFRAME' && frameDocOf(el))) return 'media';
-    if (WEB_SKIP_CODE.has(tag)) return 'code';
+    if (!noCode && WEB_SKIP_CODE.has(tag)) return 'code';
     if (WEB_SKIP_FORM.has(tag) && !(WEB_FORM_TEXT.has(tag) && inPlace())) return 'form';
     const id = el.id;
     if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === LIVE_HOST_ID || id === 'dv-web-player') return 'own';
@@ -11003,8 +11006,8 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   // skipOf＋把「因藏著而略過」的元素記下來（挑段落、擷取文字、祖先檢查都用這個）
-  function skipNote(el) {
-    const why = skipOf(el);
+  function skipNote(el, noCode) {
+    const why = skipOf(el, noCode);
     if ((why === 'hidden' || why === 'sr-only') && hiddenSeen.size < WEB_REVEAL_MAX) hiddenSeen.add(el);
     return why;
   }
@@ -11251,6 +11254,7 @@ function startWebpage(diag, loaderHost, live) {
     const tmpl = [];
     let all = 0;
     let code = 0;
+    let wordy = false;   // 程式碼以外的字有字母
     let icons = 0;
     const perEl = new Map();
     let src = el;
@@ -11285,6 +11289,7 @@ function startWebpage(diag, loaderHost, live) {
         const len = s.replace(/\s+/g, '').length;
         all += len;
         if (inCode) code += len;
+        else if (!wordy && WEB_LETTER_RE.test(s)) wordy = true;
         if (len) {
           if (/^\s/.test(s)) tmpl.push(' ');
           tmpl.push(tnodes.length);
@@ -11305,14 +11310,24 @@ function startWebpage(diag, loaderHost, live) {
       if (tag === 'BR') { parts.push(' '); tmpl.push(' '); continue; }
       if (tag === 'IFRAME') continue;   // 框架裡的字不算外層段落的（裡面的段落各自成段，見 collectParas）
       // 跳過的子樹（含只給讀屏的文字、自己插的譯文）與範圍外的區塊：不收、原樣留著
-      if (skipNote(n) || landmark(n, tag, inSec, scope)) continue;
+      let why = skipNote(n);
+      // 句子裡的按鍵／範例輸出／變數（行內的 <kbd>／<samp>／<var>）：和行內 <code> 同一個待遇——收進句子、標成程式碼
+      // （不翻、不寫；行內重排時是原樣單位）。整個略過的話送出去的句子中間少一塊、譯文語序對不上。
+      // 區塊樣式的、其餘略過條件成立的（藏著、可編輯、標了不翻譯）照舊整個略過
+      let lit = false;
+      if (why === 'code' && WEB_INLINE_LITERAL.has(tag)) {
+        const lcs = computed(n);
+        if (!(lcs && isBlockDisplay(lcs.display))) { why = skipNote(n, true); lit = !why; }
+      }
+      if (why || landmark(n, tag, inSec, scope)) continue;
       // 區塊系 display 或 flex／grid 子項：前後用空白隔開（按鈕裡的 block 子元素不黏字，web-fixes2 步驟 6）
       const ncs = inItems ? null : computed(n);
       const sep = inItems || (!!ncs && isBlockDisplay(ncs.display));
       if (sep) { parts.push(' '); tmpl.push(' '); stack.push([SEP]); }
-      pushKids(n, inCode || tag === 'CODE', inSec || WEB_SECTIONING.has(tag), false, ncs);
+      pushKids(n, inCode || lit || tag === 'CODE', inSec || WEB_SECTIONING.has(tag), false, ncs);
     }
-    return { text: normalizeWebText(parts.join('')), codeOnly: all > 0 && code === all, iconOnly: all === 0 && icons > 0, src, tnodes, tmpl };
+    // 只有程式碼：全部的字都在程式碼裡，或程式碼以外的字沒有任何字母（<kbd>Ctrl</kbd>+<kbd>C</kbd>、<code>a</code> + <code>b</code>）
+    return { text: normalizeWebText(parts.join('')), codeOnly: all > 0 && (code === all || (code > 0 && !wordy)), iconOnly: all === 0 && icons > 0, src, tnodes, tmpl };
   }
 
   // 文字節點該當成原文的值：換過字、目前值還是我們寫的 → 記憶體裡的原文；否則照目前的值
