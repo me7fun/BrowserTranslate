@@ -305,6 +305,13 @@ const errorInfo = (pub) => ({ code: pub.code, message: pub.message });
 const INVALID_JSON_KINDS = new Set(['empty', 'extra_text', 'truncated', 'other']);
 const validJsonDiag = (d) => !!d && typeof d === 'object' && typeof d.kind === 'string' && INVALID_JSON_KINDS.has(d.kind)
   && Number.isSafeInteger(d.len) && d.len >= 0;
+// 主要那次呼叫重試後成功：第一次為什麼不合格（只進 server log）。同一次呼叫會重試的只有兩種：
+// 驗證器退回（那次呼叫的分類非空）或不是合法 JSON。補翻那次自己的重試不算在這裡
+function retryWhy(retried, schemaWhy) {
+  if (!retried) return '';
+  return schemaWhy.length ? ` schemaWhy=${schemaWhy.join(',')}` : ' retryWhy=INVALID_MODEL_JSON';
+}
+
 function formatJsonDiag(err) {
   if (!err || err.code !== 'INVALID_MODEL_JSON' || !validJsonDiag(err.jsonDiag)) return '';
   let s = ` jsonKind=${err.jsonDiag.kind} jsonLen=${err.jsonDiag.len}`;
@@ -493,6 +500,7 @@ async function runSharedJob(entry, ctx) {
           },
         });
         let retried = res.retried;
+        const firstWhy = schemaWhy.slice();   // 第一次呼叫的不合格分類（補翻那次另外記進 schemaWhy，不混進 retryWhy）
         const bad = [];
         res.data.items.forEach((it, i) => {
           const e = entries.get(todo[i]);
@@ -535,7 +543,7 @@ async function runSharedJob(entry, ctx) {
             log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
           }
         }));
-        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${durationMs} result=ok retried=${retried}${failed.size ? ` markFail=${failed.size}` : ''}${markRetry ? ` markRetry=${markRetry} markFixed=${markFixed}` : ''}${formatUsage(res.rawEnvelope)}`);
+        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${durationMs} result=ok retried=${retried}${retryWhy(res.retried, firstWhy)}${failed.size ? ` markFail=${failed.size}` : ''}${markRetry ? ` markRetry=${markRetry} markFixed=${markFixed}` : ''}${formatUsage(res.rawEnvelope)}`);
         record({ durationMs, cached: false, retried, ok: true });
         return { translations, failed, cached: false, retried, durationMs };
       } catch (err) {

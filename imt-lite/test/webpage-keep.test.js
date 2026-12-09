@@ -132,7 +132,7 @@ test('補翻一次：第一次放錯格、補翻合格 → 回譯文並寫快取
   assert.deepEqual(out.items, [{ id: 'x', text: '譯:Plain' }, { id: 'y', text: RIGHT }]);
   assert.equal(sets.length, 2);
   const line = logs.info.find((l) => /翻譯結束/.test(l));
-  assert.match(line, / result=ok retried=true markRetry=1 markFixed=1/, '第一次內部重試過也照樣補翻');
+  assert.match(line, / result=ok retried=true retryWhy=INVALID_MODEL_JSON markRetry=1 markFixed=1/, '第一次內部重試過也照樣補翻');
   assert.ok(!/markFail=/.test(line));
   assert.ok(![...logs.info, ...logs.warn].join('\n').includes('bicycle'), 'log 不帶原文');
 });

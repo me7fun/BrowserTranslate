@@ -1202,3 +1202,19 @@ test('部分進度：快取命中的先給；共用同一份工作、順序與 i
   assert.deepEqual(ob.items.map((it) => it.id), ['b0', 'b1']);
   assert.equal(r.calls.length, 2, '共用：claude 只多叫一次');
 });
+
+test('log：重試後成功也印第一次不合格的原因（驗證器分類或 INVALID_MODEL_JSON）；沒重試不印', T, async () => {
+  for (const [why, re] of [[null, /retryWhy=INVALID_MODEL_JSON/], ['bad-ids', /schemaWhy=/]]) {
+    const { deps, logs } = makeDeps({
+      runClaude: async (opts) => {
+        if (why) { try { opts.validate({ items: [] }); } catch (_) { /* 讓驗證器記一筆分類 */ } }
+        return { ...okResult(opts.prompt), retried: true };
+      },
+    });
+    await translateWebpage(body(`Retry ${why}`), deps).promise;
+    assert.ok(logs.info.some((l) => /翻譯結束 .*result=ok retried=true/.test(l) && re.test(l)), logs.info.join('\n'));
+  }
+  const { deps, logs } = makeDeps({ runClaude: async (opts) => okResult(opts.prompt) });
+  await translateWebpage(body('No retry'), deps).promise;
+  assert.ok(logs.info.some((l) => /result=ok retried=false/.test(l) && !/retryWhy|schemaWhy/.test(l)));
+});

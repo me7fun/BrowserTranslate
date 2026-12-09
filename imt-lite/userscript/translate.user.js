@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.15
+// @version      0.15.16
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.15';
+const VERSION = '0.15.16';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -1432,7 +1432,7 @@ function createTicketTransport(deps) {
             job.ticket = null;
             job.seenV = 0;         // 新號碼牌的進度版本從頭算
             if (job.onProgress) {
-              // 舊號碼牌先顯示的作廢：交一份新嘗試、沒有段落的進度（顯示端照「換了嘗試」收回）
+              // 換了號碼牌＝換了嘗試：交一份新嘗試、沒有段落的進度（顯示端留著舊的，新號碼牌寫到同一段才換）
               job.attemptBase += TICKET_ATTEMPT_STRIDE;
               try { job.onProgress({ attempt: job.attemptBase, version: 0, items: [] }); } catch (_) { /* 顯示失敗不影響傳輸 */ }
             }
@@ -10994,23 +10994,26 @@ function startWebpage(diag, loaderHost, live) {
 
   // 翻好一段先顯示（伺服器的部分結果）：只做整段送的（plain、marked）；逐節點、提示字等最終結果。
   // 暫時顯示的段落狀態維持 'sending'、P.batch 不變、記 P.provisional = { rec, attempt, res（套用前的 P.res）}；
-  // 不進對照表、不延長連續翻譯。這一筆請求不是成功結束、換了嘗試、換頁、還原、切換顯示方式 → 收回（retractProvisional）
+  // 不進對照表、不延長連續翻譯。這一筆請求不是成功結束、換頁、還原、切換顯示方式 → 收回（retractProvisional）。
+  // 伺服器重寫（換了嘗試）：上一次的先留著，新的嘗試寫出同一段才換掉（使用者選的：不閃回原文）
   function onBatchProgress(rec, p) {
     if (rec.gen !== gen || state !== 'on' || !inflight.has(rec)) return;
     const texts = new Map(p.items.map((it) => [it.id, it.text]));
     for (const s of rec.sent) {
       const P = s.P;
       if (s.f.kind === 'nodes' || P.ph) continue;
-      if (P.provisional && P.provisional.rec === rec && P.provisional.attempt !== p.attempt) retractProvisional(P);   // 伺服器重試：上一次嘗試的不算
-      if (P.provisional || byId.get(P.id) !== P || P.batch !== rec || P.state !== 'sending') continue;   // 同一嘗試只增不改
+      const prov = P.provisional && P.provisional.rec === rec ? P.provisional : null;
+      if ((prov && prov.attempt === p.attempt) || byId.get(P.id) !== P || P.batch !== rec || P.state !== 'sending') continue;   // 同一嘗試只增不改
       const text = texts.get(s.f.items[0].id);
-      if (text === undefined) continue;
+      if (text === undefined) continue;   // 新的嘗試還沒寫到這段：上一次的留著
       // 和 onBatchDone 寫入前同樣的核對：顯示方式、來源版本、段落還在、文字與文字節點都和送出時相同
       if (s.mode !== view().displayMode || s.ver !== P.ver || !paraAlive(P)) continue;
+      const tr = resultOf(P, s.f, text);   // 只用送出時記下的原文，不讀頁面
+      if (tr === null) continue;
+      // 上一次嘗試的先拿掉再讀頁面（原地換字時頁面上是上一次的譯文）；接著寫這一次的，同一個同步流程，畫面不會閃
+      if (prov) retractProvisional(P);
       const x = xOf(P);
       if (x.text !== s.text || !sameNodes(x.tnodes, s.nodes)) continue;
-      const tr = resultOf(P, s.f, text);
-      if (tr === null) continue;
       const res = P.res;
       applyTranslation(P, tr);
       if (P.state !== 'done') { removeTr(P); P.res = res; P.state = 'sending'; continue; }   // 沒寫成（例如節點被別段佔用）：等最終結果

@@ -1414,22 +1414,33 @@ test('暫時顯示（雙語）：部分結果先插入譯文、取件帶 seen；
   assert.equal(env.by('web-batch')[0].written, 3);
 });
 
-test('暫時顯示：伺服器換了嘗試（attempt 變大）→ 上一次嘗試的先收回，新的嘗試有才再顯示', async () => {
-  const env = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
-  await trigger(env);
-  env.ts.progress(firstN(2));
-  await settle(env);
-  assert.equal(trCount(env), 2);
-  env.ts.progress(firstN(0, 2, 2));
-  await settle(env);
-  assert.equal(trCount(env), 0, '重試：上一次的全部收回');
-  env.ts.progress(firstN(1, 2, 3, (t) => `再:${t}`));
-  await settle(env);
-  assert.equal(trCount(env), 1);
-  assert.equal(nextTr(byId(env, 'm0')).textContent, '再:Short paragraph number 0 here');
-  env.ts.finish();
-  await settle(env);
-  assert.equal(trCount(env), 3);
+test('暫時顯示：伺服器重寫（attempt 變大）→ 上一次的留著（不閃回原文），新的嘗試寫到同一段才換掉；最後照最終結果', async () => {
+  for (const mode of ['dual', 'translation']) {
+    const env = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+    await trigger(env, mode === 'dual' ? SETTINGS() : TRANSLATION());
+    const shown = (i) => (mode === 'dual' ? (nextTr(byId(env, `m${i}`)) || { textContent: null }).textContent : byId(env, `m${i}`).textContent);
+    const orig = (i) => `Short paragraph number ${i} here`;
+    env.ts.progress(firstN(2));
+    await settle(env);
+    assert.equal(shown(0), `先:${orig(0)}`, mode);
+    assert.equal(shown(1), `先:${orig(1)}`, mode);
+    env.ts.progress(firstN(0, 2, 2));
+    await settle(env);
+    assert.equal(shown(0), `先:${orig(0)}`, `${mode}：重寫還沒寫到 → 上一次的留著`);
+    assert.equal(shown(1), `先:${orig(1)}`, mode);
+    env.ts.progress(firstN(1, 2, 3, (t) => `再:${t}`));
+    await settle(env);
+    assert.equal(shown(0), `再:${orig(0)}`, `${mode}：新的嘗試寫到第一段 → 換掉`);
+    assert.equal(shown(1), `先:${orig(1)}`, `${mode}：還沒寫到的第二段留著上一次的`);
+    if (mode === 'dual') assert.equal(trCount(env), 2, '換掉不是多插一個');
+    env.ts.progress(firstN(1, 2, 4, (t) => `又:${t}`));
+    await settle(env);
+    assert.equal(shown(0), `再:${orig(0)}`, `${mode}：同一嘗試只增不改`);
+    env.ts.finish();
+    await settle(env);
+    for (let i = 0; i < 3; i++) assert.equal(shown(i), `譯:${orig(i)}`, mode);
+    if (mode === 'dual') assert.equal(trCount(env), 3);
+  }
 });
 
 test('暫時顯示：這一批失敗（逾時重試、略過）→ 收回、頁面回到送出前；新的請求不吃舊請求的部分結果', async () => {
@@ -1452,7 +1463,7 @@ test('暫時顯示：這一批失敗（逾時重試、略過）→ 收回、頁�
   assert.equal(trCount(env), 0, '略過：保留原文');
 });
 
-test('暫時顯示：號碼牌失效（unknown）重新交件 → 舊號碼牌先顯示的收回；新號碼牌自己的進度才顯示', async () => {
+test('暫時顯示：號碼牌失效（unknown）重新交件 → 舊號碼牌先顯示的留著，新號碼牌寫到同一段才換', async () => {
   const env = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
   await trigger(env);
   env.ts.progress(firstN(2));
@@ -1462,11 +1473,12 @@ test('暫時顯示：號碼牌失效（unknown）重新交件 → 舊號碼牌�
   env.ts.progress(() => undefined);   // 叫醒掛著的取件 → unknown
   await settle(env);
   assert.equal(env.ts.jobs.size, 2, '重新交件');
-  assert.equal(trCount(env), 0, '舊號碼牌先顯示的收回');
+  assert.equal(trCount(env), 2, '舊號碼牌先顯示的留著（不閃回原文），等新號碼牌寫到同一段才換');
   env.ts.progress(firstN(1, 1, 1, (t) => `新:${t}`));
   await settle(env);
-  assert.equal(trCount(env), 1);
-  assert.equal(nextTr(byId(env, 'm0')).textContent, '新:Short paragraph number 0 here');
+  assert.equal(trCount(env), 2);
+  assert.equal(nextTr(byId(env, 'm0')).textContent, '新:Short paragraph number 0 here', '新號碼牌的嘗試編號不同 → 換掉');
+  assert.equal(nextTr(byId(env, 'm1')).textContent, '先:Short paragraph number 1 here');
   env.ts.finish();
   await settle(env);
   assert.equal(trCount(env), 3);
