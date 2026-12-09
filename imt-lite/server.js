@@ -268,6 +268,7 @@ async function createServer(options = {}) {
     warmPool: warmPoolOptions = {},   // 只供測試：預熱池 { disabled, idleMs }（見 claude-pool.js）
     googleFetch,                      // 只供測試：Google 翻譯的 fetch 替身（見 google-translate.js）
     childMarker,                      // 直接執行本檔時給：instance.js 的實例 marker（llama-server、Whisper 命令列帶它；回空值＝不啟動它們）
+    instanceStatus,                   // 直接執行本檔時給：() → { ok, reasonCode, reason }，原樣放進 /api/status 的 instance（ok=false＝本機模型與語音辨識不會啟動）
   } = options;
 
   const { config, created } = await loadOrCreateConfig(configPath);
@@ -989,6 +990,9 @@ async function createServer(options = {}) {
       // 直播字幕的語音辨識（Whisper）唯讀狀態：loaded｜loading｜releasing（releaseInMs）｜stopped｜error（設定頁「直播字幕」分頁的狀態列與「立即釋放」用）
       // engine＝辨識引擎（whisper｜haas）：worker 在跑或停在錯誤時是它啟動用的那個，否則是設定值（live.asrEngine）
       whisper: whisperSummary(),
+      // 只在直接執行 server.js 時才有：實例檔的狀態。ok=false＝本機模型與語音辨識不會啟動；
+      // reasonCode：CLEANUP_INCOMPLETE（上次留下的子行程沒清乾淨）｜INSTANCE_FILE（實例檔寫不進去），reason 是細節
+      ...(typeof instanceStatus === 'function' ? { instance: instanceStatus() } : {}),
       // 只在設定選了 Haas（live.asrEngine === 'haas'）時才有：使用者自己執行的 speech.cpp 的唯讀狀態。url／model 只能手動改 config.json
       //（設定頁只顯示，不在 /api/settings 裡）；reachable＝/v1/models 有回應、modelFound＝清單裡有 model（5 秒快取，最多等 1 秒；不送音訊）
       ...(s.live.asrEngine === 'haas'
@@ -1401,7 +1405,19 @@ async function createServer(options = {}) {
   };
 }
 
-module.exports = { createServer, parseUserscriptVersion, parseUserscriptShellNeeded };
+// 直接執行本檔時的測試用覆寫：IMT_TEST_CONFIG／IMT_TEST_CACHE／IMT_TEST_PORT（test/server-main.test.js 用暫存設定檔與 port 0 跑本檔）。
+// 要同時設測試總開關 IMT_TEST_MODE=1 才認：正式環境裡殘留的同名環境變數不能改掉設定檔、快取位置與連接埠
+//（系統匣啟動器啟動伺服器時另外把這幾個變數清掉，見 tray/ImtTray.cs 的 DropTestEnv）
+function testOptionsFromEnv(env) {
+  const opts = {};
+  if (!env || env.IMT_TEST_MODE !== '1') return opts;
+  if (env.IMT_TEST_CONFIG) opts.configPath = env.IMT_TEST_CONFIG;
+  if (env.IMT_TEST_CACHE) opts.cacheDir = env.IMT_TEST_CACHE;
+  if (env.IMT_TEST_PORT) opts.port = Number(env.IMT_TEST_PORT);
+  return opts;
+}
+
+module.exports = { createServer, parseUserscriptVersion, parseUserscriptShellNeeded, testOptionsFromEnv };
 
 if (require.main === module) {
   main();
@@ -1418,18 +1434,21 @@ async function main() {
   if (cleanup && cleanup.cleaned.length > 0) {
     console.log(`[imt-lite] ${ts()} 清掉上次異常結束留下的子行程：${cleanup.cleaned.map((c) => `${c.id}（${c.killed.length} 個）`).join('、')}`);
   }
-  if (cleanup && !cleanup.ok) {
-    console.warn(`[imt-lite] ${ts()} 殘留子行程沒清乾淨：${cleanup.error || cleanup.leftover.map((l) => `${l.id} pid=${l.pids.join(',')}`).join('；')}`);
+  // 沒有實例（殘留沒清乾淨、或實例檔寫不進去）：伺服器照常啟動（設定頁、Claude／Google 翻譯都能用），
+  // 但 childMarker 回空值 → 本機模型與語音辨識不啟動；原因記在 log 與 /api/status 的 instance
+  const reasonCode = instance ? null : (prepared.reasonCode || 'INSTANCE_FILE');
+  if (reasonCode === 'CLEANUP_INCOMPLETE') {
+    console.warn(`[imt-lite] ${ts()} 上次留下的子行程沒清乾淨（${prepared.error}），這次不啟動本機模型與語音辨識；清掉殘留後重新啟動伺服器即可`);
+  } else if (!instance) {
+    console.warn(`[imt-lite] ${ts()} 無法寫實例檔（${prepared.error}），本機模型與語音辨識不會啟動`);
   }
-  if (!instance) console.warn(`[imt-lite] ${ts()} 無法寫實例檔（${prepared.error}），本機模型與語音辨識不會啟動`);
   let srv;
   try {
-    // IMT_TEST_CONFIG／IMT_TEST_CACHE／IMT_TEST_PORT 只供測試（test/server-main.test.js 用暫存設定檔與 port 0 跑本檔）
-    const testOpts = {};
-    if (process.env.IMT_TEST_CONFIG) testOpts.configPath = process.env.IMT_TEST_CONFIG;
-    if (process.env.IMT_TEST_CACHE) testOpts.cacheDir = process.env.IMT_TEST_CACHE;
-    if (process.env.IMT_TEST_PORT) testOpts.port = Number(process.env.IMT_TEST_PORT);
-    srv = await createServer({ ...testOpts, childMarker: () => (instance ? instance.marker : null) });
+    srv = await createServer({
+      ...testOptionsFromEnv(process.env),
+      childMarker: () => (instance ? instance.marker : null),
+      instanceStatus: () => ({ ok: !!instance, reasonCode, reason: instance ? null : (prepared.error || null) }),
+    });
   } catch (err) {
     if (instance) instance.remove();
     console.error(`[imt-lite] ${ts()} 無法啟動：${err.message}`);
