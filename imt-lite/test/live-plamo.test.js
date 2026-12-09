@@ -37,7 +37,7 @@ async function fastKill(child) {
   return { clean: true };
 }
 
-function setup(t, { env = {}, limits = {}, cfgPatch = {}, avail = { serverFound: true, modelFound: true } } = {}) {
+function setup(t, { env = {}, limits = {}, cfgPatch = {}, avail = { serverFound: true, modelFound: true }, childMarker } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'm-'));
   const logFile = path.join(dir, 'fake.log');
   const cfg = { current: deepMerge(defaultConfig(), cfgPatch) };
@@ -53,6 +53,7 @@ function setup(t, { env = {}, limits = {}, cfgPatch = {}, avail = { serverFound:
     availability: () => ({ serverPath: 'x', modelPath: 'y', ...avail }),
     serverCommand: (c, port) => { ports.push(port); return { command: process.execPath, args: [FAKE, '--host', '127.0.0.1', '--port', String(port)], checkExists: [] }; },
     limits: { healthIntervalMs: 10, requestTimeoutMs: 400, loadTimeoutMs: 3000, ...limits },
+    ...(childMarker ? { childMarker } : {}),
   });
   t.after(() => m.close(3000));
   const rows = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
@@ -418,4 +419,18 @@ test('Codex#3b Windows 磁碟根相對路徑（\\models\\m.gguf：isAbsolute 為
     const a = plamoAvailability(cfg);
     assert.deepEqual([a.serverPath, a.modelPath], [p.serverPath, p.modelPath]);
   }
+});
+test('實例 marker：有給 childMarker 時命令列最後多帶 --alias <marker>；回空值 → 不啟動、PLAMO_LOAD_FAILED；沒給時命令列不變', async (t) => {
+  const s = setup(t, { childMarker: () => 'imt-inst-0123456789ab' });
+  await s.ready();
+  assert.deepEqual(s.launches()[0].argv.slice(-2), ['--alias', 'imt-inst-0123456789ab']);
+  const s2 = setup(t, { childMarker: () => null });
+  s2.m.ensureStarted({ userInitiated: true });
+  await until(() => s2.m.getStatus().state === 'error', 'error');
+  assert.equal(s2.m.getStatus().errorCode, 'PLAMO_LOAD_FAILED');
+  assert.equal(s2.launches().length, 0);
+  assert.ok(s2.logs.some((l) => l.includes('event=plamo-no-instance')));
+  const s3 = setup(t);
+  await s3.ready();
+  assert.ok(!s3.launches()[0].argv.includes('--alias'));
 });

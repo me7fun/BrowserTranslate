@@ -258,6 +258,7 @@ async function createServer(options = {}) {
     livePlamoAvailability,            // 只供測試：快速模式的執行檔／模型可用性檢查（見 live-plamo.js 的 availability）
     warmPool: warmPoolOptions = {},   // 只供測試：預熱池 { disabled, idleMs }（見 claude-pool.js）
     googleFetch,                      // 只供測試：Google 翻譯的 fetch 替身（見 google-translate.js）
+    childMarker,                      // 直接執行本檔時給：instance.js 的實例 marker（llama-server、Whisper 命令列帶它；回空值＝不啟動它們）
   } = options;
 
   const { config, created } = await loadOrCreateConfig(configPath);
@@ -399,6 +400,7 @@ async function createServer(options = {}) {
     getConfig: () => store.get(), log, env: extraChildEnv, track: children, killTree: killFn, limits: liveLimits.plamo,
     ...(livePlamoCommand ? { serverCommand: livePlamoCommand } : {}),
     ...(livePlamoAvailability ? { availability: livePlamoAvailability } : {}),
+    ...(childMarker ? { childMarker } : {}),
   });
   const plamoHost = createPlamoHost({ plamo: livePlamo, getConfig: () => store.get(), log, limits: liveLimits.plamoHost });
   const plamoTranslator = createPlamoTranslator({
@@ -421,6 +423,7 @@ async function createServer(options = {}) {
   const liveWhisper = createWhisperManager({
     getConfig: () => store.get(), log, env: extraChildEnv, track: children, killTree: killFn,
     ...(liveWorkerCommand ? { workerCommand: liveWorkerCommand } : {}), limits: liveLimits.whisper,
+    ...(childMarker ? { childMarker } : {}),
   });
   const liveTranslator = createLiveTranslator({
     getConfig: () => store.get(), resolveCommand, killTree: killFn, log, env: extraChildEnv, track: children,
@@ -1338,7 +1341,8 @@ async function createServer(options = {}) {
       await Promise.race([Promise.allSettled(pending), delay(Math.max(0, deadline - Date.now()))]);
       // 等子程序清單清空（④ 最多等到時限）
       while (children.size > 0 && Date.now() < deadline) await delay(25);
-      if (children.size > 0) {
+      const drainedChildren = children.size === 0;
+      if (!drainedChildren) {
         log.warn(`[imt-lite] ${ts()} 關機時仍未清掉的子行程 pid：${[...children].map((c) => c.pid).join(', ')}`);
       }
       // 讓已寫出的回應送完，最後才關掉所有連線
@@ -1348,6 +1352,7 @@ async function createServer(options = {}) {
         const t = setTimeout(() => server.closeAllConnections(), 300);
         if (t.unref) t.unref();
       });
+      return { drainedChildren };
     })();
     return closing;
   }
@@ -1373,18 +1378,65 @@ async function createServer(options = {}) {
 module.exports = { createServer, parseUserscriptVersion, parseUserscriptShellNeeded };
 
 if (require.main === module) {
-  createServer().then((srv) => {
-    let stopping = false;
-    const onSignal = (sig) => {
-      if (stopping) return;
-      stopping = true;
-      console.log(`[imt-lite] ${ts()} 收到 ${sig}，正在關閉…`);
-      srv.close().then(() => process.exit(0), () => process.exit(1));
-    };
-    process.on('SIGINT', () => onSignal('SIGINT'));
-    process.on('SIGTERM', () => onSignal('SIGTERM'));
-  }).catch((err) => {
+  main();
+}
+
+// 直接執行：先清殘留、寫實例檔（instance.js），再啟動。
+// 由系統匣啟動器啟動時（環境變數 IMT_TRAY_CONTROL=1）讀標準輸入：一行 stop → 收尾；標準輸入結束（啟動器不見了）→ 也收尾，
+// 不留一個沒人管、也沒有控制管道的伺服器。收尾和 SIGINT／SIGTERM 是同一段。
+async function main() {
+  const { prepareInstance } = require('./instance');
+  let prepared;
+  try { prepared = await prepareInstance(); } catch (e) { prepared = { instance: null, cleanup: null, error: e.message }; }
+  const { instance, cleanup } = prepared;
+  if (cleanup && cleanup.cleaned.length > 0) {
+    console.log(`[imt-lite] ${ts()} 清掉上次異常結束留下的子行程：${cleanup.cleaned.map((c) => `${c.id}（${c.killed.length} 個）`).join('、')}`);
+  }
+  if (cleanup && !cleanup.ok) {
+    console.warn(`[imt-lite] ${ts()} 殘留子行程沒清乾淨：${cleanup.error || cleanup.leftover.map((l) => `${l.id} pid=${l.pids.join(',')}`).join('；')}`);
+  }
+  if (!instance) console.warn(`[imt-lite] ${ts()} 無法寫實例檔（${prepared.error}），本機模型與語音辨識不會啟動`);
+  let srv;
+  try {
+    // IMT_TEST_CONFIG／IMT_TEST_CACHE／IMT_TEST_PORT 只供測試（test/server-main.test.js 用暫存設定檔與 port 0 跑本檔）
+    const testOpts = {};
+    if (process.env.IMT_TEST_CONFIG) testOpts.configPath = process.env.IMT_TEST_CONFIG;
+    if (process.env.IMT_TEST_CACHE) testOpts.cacheDir = process.env.IMT_TEST_CACHE;
+    if (process.env.IMT_TEST_PORT) testOpts.port = Number(process.env.IMT_TEST_PORT);
+    srv = await createServer({ ...testOpts, childMarker: () => (instance ? instance.marker : null) });
+  } catch (err) {
+    if (instance) instance.remove();
     console.error(`[imt-lite] ${ts()} 無法啟動：${err.message}`);
     process.exitCode = 1;
-  });
+    return;
+  }
+  let stopping = false;
+  const stop = (why) => {
+    if (stopping) return;
+    stopping = true;
+    console.log(`[imt-lite] ${ts()} 收到 ${why}，正在關閉…`);
+    srv.close().then((r) => {
+      // 子行程沒收乾淨就留著實例檔：下次啟動時擁有者已不在，cleanupStale 會依 marker 找到並結束它們
+      if (instance && r && r.drainedChildren) instance.remove();
+      process.exit(0);
+    }, () => process.exit(1));
+  };
+  process.on('SIGINT', () => stop('SIGINT'));
+  process.on('SIGTERM', () => stop('SIGTERM'));
+  if (process.env.IMT_TRAY_CONTROL === '1') {
+    let buf = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      buf += chunk;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (line === 'stop') stop('啟動器的停止指令');
+      }
+      if (buf.length > 1024) buf = '';
+    });
+    process.stdin.on('end', () => stop('標準輸入結束（啟動器已不在）'));
+    process.stdin.on('error', () => stop('標準輸入錯誤（啟動器已不在）'));
+  }
 }

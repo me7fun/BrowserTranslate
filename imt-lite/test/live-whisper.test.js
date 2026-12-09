@@ -42,7 +42,7 @@ const SPEECH = (label, ms = 500) => {
 };
 const SILENCE = (ms = 500) => Buffer.alloc(Math.round(ms * 32));
 
-function setup(t, { env = {}, limits = {}, cfgPatch = {}, workerCommand } = {}) {
+function setup(t, { env = {}, limits = {}, cfgPatch = {}, workerCommand, childMarker } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'm-'));
   const logFile = path.join(dir, 'fake.log');
   const cfg = { current: deepMerge(defaultConfig(), cfgPatch) };
@@ -56,6 +56,7 @@ function setup(t, { env = {}, limits = {}, cfgPatch = {}, workerCommand } = {}) 
     killTree: fastKill,
     workerCommand: workerCommand || (() => ({ command: process.execPath, args: [FAKE], checkExists: true })),
     limits: { restartBackoffMs: [20, 20, 20], cooldownMs: 300, fatalRetryMs: 100, shutdownGraceMs: 500, ...limits },
+    ...(childMarker ? { childMarker } : {}),
   });
   const results = [];
   const itemErrors = [];
@@ -600,4 +601,20 @@ test('Haas：還沒 ready 就無聲結束不會把之後的啟動改成 --device
   s.m.ensureStarted();
   await until(() => s.launches().length === 2, '重啟一次');
   for (const l of s.launches()) assert.deepEqual(l.argv.slice(0, 4), ['--model', 'large-v3-turbo', '--device', 'auto']);
+});
+test('實例 marker：有給 childMarker 時命令列最後多帶 --imt-instance=<marker>；回空值 → 不啟動、error', async (t) => {
+  const s = setup(t, { childMarker: () => 'imt-inst-0123456789ab' });
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  assert.deepEqual(s.launches()[0].argv.slice(-5), ['--model', 'large-v3-turbo', '--device', 'auto', '--imt-instance=imt-inst-0123456789ab']);
+  // Haas 引擎也帶 marker，而且 marker 永遠在最後（清殘留靠它認行程）
+  const h = setup(t, { cfgPatch: HAAS_CFG, childMarker: () => 'imt-inst-0123456789ab' });
+  h.m.ensureStarted();
+  await until(() => h.m.getStatus().state === 'ready', 'haas ready');
+  assert.deepEqual(h.launches()[0].argv.slice(-7), [...HAAS_ARGS, '--imt-instance=imt-inst-0123456789ab']);
+  const s2 = setup(t, { childMarker: () => null });
+  s2.m.ensureStarted();
+  await until(() => s2.m.getStatus().state === 'error', 'error');
+  assert.equal(s2.launches().length, 0);
+  assert.ok(s2.logs.some((l) => l.includes('event=whisper-no-instance')));
 });
