@@ -378,25 +378,28 @@ test('webTextSkipReason：純表情符號序列（含 Unicode 歸為字母的 �
 
 const P = (id, chars, urgent) => (urgent === undefined ? { id, chars } : { id, chars, urgent });
 
-test('planWebBatches：預設每批最多 20 段、合計 4000 字元（與單段上限相同）', () => {
-  assert.equal(us.WEB_BATCH_MAX_ITEMS, 20);
-  assert.equal(us.WEB_BATCH_MAX_CHARS, 4000);
+test('planWebBatches：預設每批最多 8 段、合計 1600 字元、標記 24 個（單段上限仍是 4000）', () => {
+  assert.equal(us.WEB_BATCH_MAX_ITEMS, 8);
+  assert.equal(us.WEB_BATCH_MAX_CHARS, 1600);
+  assert.equal(us.WEB_BATCH_MAX_MARKS, 24);
   assert.equal(us.WEB_ITEM_MAX_CHARS, 4000);
-  const items = Array.from({ length: 41 }, (_, i) => P(`p${i}`, 10));
+  const items = Array.from({ length: 17 }, (_, i) => P(`p${i}`, 10));
   const { batches, skipped } = us.planWebBatches(items);
-  assert.deepEqual(batches.map((b) => b.ids.length), [20, 20, 1]);
+  assert.deepEqual(batches.map((b) => b.ids.length), [8, 8, 1]);
   assert.deepEqual(batches.flatMap((b) => b.ids), items.map((x) => x.id), '保持輸入順序');
-  assert.deepEqual(batches.map((b) => b.chars), [200, 200, 10]);
+  assert.deepEqual(batches.map((b) => b.chars), [80, 80, 10]);
   assert.ok(batches.every((b) => b.urgent === false));
   assert.deepEqual(skipped, []);
 });
 
-test('planWebBatches：合計字元上限（預設 4000）——剛好等於上限同一批、多 1 個字元就換批', () => {
-  const r1 = us.planWebBatches([P('a', 1000), P('b', 3000), P('c', 1)]);
+test('planWebBatches：合計字元上限（預設 1600）——剛好等於上限同一批、多 1 個字元就換批；超過的單段自己一批', () => {
+  const r1 = us.planWebBatches([P('a', 600), P('b', 1000), P('c', 1)]);
   assert.deepEqual(r1.batches.map((b) => b.ids), [['a', 'b'], ['c']]);
-  assert.deepEqual(r1.batches.map((b) => b.chars), [4000, 1]);
-  const r2 = us.planWebBatches([P('a', 1000), P('b', 3001)]);
+  assert.deepEqual(r1.batches.map((b) => b.chars), [1600, 1]);
+  const r2 = us.planWebBatches([P('a', 600), P('b', 1001)]);
   assert.deepEqual(r2.batches.map((b) => b.ids), [['a'], ['b']]);
+  const r4 = us.planWebBatches([P('s', 10), P('big', 3000), P('t', 10)]);
+  assert.deepEqual(r4.batches.map((b) => b.ids), [['s'], ['big'], ['t']], '1601～4000 字的單段自己一批');
   // 指定上限 2500 時同理
   const r3 = us.planWebBatches([P('a', 1000), P('b', 1500), P('c', 1)], { maxChars: 2500 });
   assert.deepEqual(r3.batches.map((b) => b.chars), [2500, 1]);
@@ -988,11 +991,26 @@ test('webMarkJoin：各段譯文依 tmpl 的空白接回一整段（雙語、切
   assert.equal(us.webMarkJoin([' ', 0, ' '], ['只有一段']), '只有一段');
 });
 
+test('planWebBatches：marks（一段的標記數）算進每批標記總數——剛好 24 同一批、多 1 個就換批；單段超過自己一批；可調、不合法用預設', () => {
+  const M = (id, marks) => ({ id, chars: 10, marks });
+  assert.deepEqual(us.planWebBatches([M('a', 10), M('b', 14), M('c', 1)]).batches.map((b) => b.ids), [['a', 'b'], ['c']]);
+  assert.deepEqual(us.planWebBatches([M('a', 10), M('b', 15)]).batches.map((b) => b.ids), [['a'], ['b']]);
+  assert.deepEqual(us.planWebBatches([M('s', 0), M('big', 30), M('t', 0)]).batches.map((b) => b.ids), [['s'], ['big'], ['t']]);
+  // 不帶標記的段落（marks 0／沒給）不受影響：照段數 8 切
+  assert.deepEqual(us.planWebBatches([M('a', 20), ...Array.from({ length: 7 }, (_, i) => M(`p${i}`, 0)), M('z', 0)]).batches.map((b) => b.ids.length), [8, 1]);
+  assert.deepEqual(us.planWebBatches([M('a', 3), M('b', 3), M('c', 3)], { maxMarks: 6 }).batches.map((b) => b.ids), [['a', 'b'], ['c']]);
+  assert.deepEqual(us.planWebBatches([M('a', 20), M('b', 4)], { maxMarks: 0 }).batches.map((b) => b.ids), [['a', 'b']], 'maxMarks 不合法 → 預設 24');
+  assert.deepEqual(us.planWebBatches([M('a', -3), M('b', 2.5), M('c', '9')]).batches.map((b) => b.ids), [['a', 'b', 'c']], '壞值當 0');
+});
+
 test('planWebBatches：n（一段實際送幾筆，逐節點退路用）算進每批筆數；單段超過每批筆數上限自成一批', () => {
   const p = us.planWebBatches([
     { id: 'a', chars: 10, n: 8 }, { id: 'b', chars: 10, n: 8 }, { id: 'c', chars: 10, n: 8 }, { id: 'd', chars: 10, n: 30 }, { id: 'e', chars: 10 },
-  ]);
+  ], { maxItems: 20 });
   assert.deepEqual(p.batches.map((b) => b.ids), [['a', 'b'], ['c'], ['d'], ['e']]);
+  // 預設每批 8 筆：一段 30 筆（逐節點退路）照樣自己一批送出（伺服器上限 60）
+  const d = us.planWebBatches([{ id: 'a', chars: 10, n: 3 }, { id: 'b', chars: 10, n: 30 }, { id: 'c', chars: 10, n: 5 }, { id: 'e', chars: 10, n: 4 }]);
+  assert.deepEqual(d.batches.map((b) => b.ids), [['a'], ['b'], ['c'], ['e']]);
   const q = us.planWebBatches([{ id: 'x', chars: 5 }, { id: 'y', chars: 5 }], { maxItems: 2 });
   assert.deepEqual(q.batches.map((b) => b.ids), [['x', 'y']], '沒給 n 照舊一段算一筆');
 });
