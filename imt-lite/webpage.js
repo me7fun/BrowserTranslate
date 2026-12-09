@@ -23,6 +23,7 @@ const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
 const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal } = require('./plamo-translate');
 const { GOOGLE_MODEL } = require('./config');
+const { toHtml, fromHtml } = require('./google-html');
 
 const TASK = 'webpage';
 const PROMPT_VERSION = 'webpage-v3';
@@ -58,7 +59,7 @@ const FRAG_FILE = path.join(__dirname, 'prompts', `${FRAG_VERSION}.md`);
 //   （第三種系統提示會佔掉、擠掉池子的兩組，理由同 frag）。現行「帶標記」的提示與 MARKUP_VERSION 都不動。
 // - 身分 'U'＋單位數＋':'＋原文、快取鍵多一個 inline（＝規則版本）；不帶 units 的段落身分、鍵、送給模型的 JSON、系統提示逐字不變。
 // - 輸出不合格（inlineOk）→ 沿用標記那一套：補翻一次，仍不合格就不寫快取、回 fallback:true。合格的回應 item 多 inline:true。
-// - PLaMo、Google、或設定 webpage.inlineReorder 關著：不收（refuseInline）——帶 units 的段落不送翻譯、不讀寫快取，
+// - PLaMo、或設定 webpage.inlineReorder 關著：不收（refuseInline）——帶 units 的段落不送翻譯、不讀寫快取，
 //   回 fallback:true，回應最上層多 noInline:true（腳本看到就整頁改回現行格式）。
 const INLINE_VERSION = 'webpage-inline-v1';
 const INLINE_FILE = path.join(__dirname, 'prompts', `${INLINE_VERSION}.md`);
@@ -768,8 +769,9 @@ function translateWebpage(body, deps, opts = {}) {
   const settings = deps.store.get();
   const model = settings.models.webpage;
   const run = (r) => routeWebpage(r, deps, opts, { settings, log });
-  // 不收行內重排（units）的情況：PLaMo、Google 不支援；設定 webpage.inlineReorder 明確關著（舊設定沒有這個鍵 → 照預設收）
-  const refuse = model === PLAMO_MODEL || model === GOOGLE_MODEL || Boolean(settings.webpage && settings.webpage.inlineReorder === false);
+  // 不收行內重排（units）的情況：PLaMo 不支援；設定 webpage.inlineReorder 明確關著（舊設定沒有這個鍵 → 照預設收）。
+  // Google 改送 html 後收 units（plans/imt-lite-google-html.md）
+  const refuse = model === PLAMO_MODEL || Boolean(settings.webpage && settings.webpage.inlineReorder === false);
   return refuse && req.items.some((it) => it.units) ? refuseInline(req, run, { log, model }) : run(req);
 }
 
@@ -1079,11 +1081,12 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
 
 // 網頁翻譯走 Google 翻譯（models.webpage＝'google'）：
 // - 批內去重、逐段查快取（鍵：model 'google'，不含思考開關與詞彙表）→ 未命中的整批交給 deps.google.translateBatch（自己分塊、限併發）。
-// - 純文字段落：譯文空白 → 退回原文、fallback:true、不寫快取。
-// - 帶行內標記的段落（marks）照樣整段送（Google 會保留 ⟦k⟧，但可能依語序重排順序）；marksOk 不合格 → fallback、不寫快取
-//   （腳本收到後改成逐節點各自翻）。
-// - 行內重排（units）：這條路徑不支援——帶 units 的段落在 translateWebpage 就擋下（refuseInline），不會進到這裡。
-// - 片段（frag）：照樣送；空白一律當沒翻成（Google 不懂「可以留空」）→ fallback。
+// - 純文字段落與片段：照舊用文字模式送（html 會把換行與連續空白壓掉）；譯文空白 → 退回原文、fallback:true、不寫快取。
+// - 帶行內標記（marks）或行內重排（units）的段落：用 html 模式另送一個請求（⟦k⟧ → <a i=k>，google-html.js），
+//   Google 會把標籤照語序搬到對的詞上；回來 fromHtml 換回並解碼，units 用 inlineOk、marks 用 marksOk 驗，
+//   不合格 → fallback、不寫快取（腳本收到後改成逐節點各自翻）。合格的 units 段回 inline:true（assembleItems）。
+// - 設定了官方金鑰（settings.google.apiKey）：改走官方端點，只支援 html → 所有段落都走 html（換行用 <br> 保住）。
+// - 片段（frag）：空白一律當沒翻成（Google 不懂「可以留空」）→ fallback。
 // - 位置類別（kind）：Google 不看，鍵照樣帶（和其他路徑同一套身分）。
 // - 整批錯誤（GOOGLE_*、TIMEOUT、CANCELLED、SHUTTING_DOWN）→ 整個請求失敗（固定代碼）。不提供 progress／onProgress。
 // 回傳形狀與其他路徑相同：{ items, cached, retried, durationMs }；紀錄記一筆（model 'google'）。
@@ -1104,6 +1107,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
     let hits = 0;
     let fallback = 0;
     let markFail = 0;
+    let inlineFail = 0;
     let misses = 0;
     try {
       const translations = new Map();
@@ -1116,13 +1120,22 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
       if (ctl.signal.aborted) throw publicError({ code: 'CANCELLED' });
       if (missTexts.length) {
         if (!deps.google) throw Object.assign(new Error('no google'), { code: 'GOOGLE_UNAVAILABLE' });
+        const apiKey = (settings.google && typeof settings.google.apiKey === 'string') ? settings.google.apiKey : '';
+        const useHtml = (u) => Boolean(apiKey) || Boolean(entries.get(u).units || entries.get(u).marks);
+        const groups = [
+          { list: missTexts.filter((u) => !useHtml(u)), html: false },
+          { list: missTexts.filter(useHtml), html: true },
+        ].filter((g) => g.list.length);
         // 譯文 → 檢查、寫快取（out[i] 是 undefined ＝ 這段所在的塊沒翻到：整批失敗時只處理已翻好的塊）
-        const accept = async (out, onlyDone) => {
+        const accept = async (list, html, out, onlyDone) => {
           const writes = [];
-          missTexts.forEach((u, i) => {
+          list.forEach((u, i) => {
             if (onlyDone && out[i] === undefined) return;
-            const { text, marks, keep } = entries.get(u);
-            let dst = typeof out[i] === 'string' && !isBlank(out[i]) ? out[i] : null;
+            const { text, marks, keep, units } = entries.get(u);
+            let dst = typeof out[i] === 'string' ? out[i] : null;
+            if (dst !== null && html) dst = fromHtml(dst, req.targetLang);
+            if (dst !== null && isBlank(dst)) dst = null;
+            if (dst !== null && units && !inlineOk(text, dst, units)) { dst = null; inlineFail += 1; }
             if (dst !== null && marks && !marksOk(text, dst, marks, keep)) { dst = null; markFail += 1; }
             if (dst === null) { fallback += 1; fallbackTexts.add(u); return; }
             translations.set(u, dst);
@@ -1132,20 +1145,26 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
           });
           await Promise.all(writes);
         };
-        let out;
-        try {
-          out = await deps.google.translateBatch(missTexts.map((u) => entries.get(u).text), { targetLang: req.targetLang, signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000 });
-        } catch (e) {
-          // 已翻好的塊照樣寫快取（腳本重送時不必再送 Google），再讓整個請求失敗
-          if (e && Array.isArray(e.partial)) await accept(e.partial, true);
-          throw ctl.signal.aborted ? Object.assign(new Error('cancelled'), { code: 'CANCELLED' }) : e;
+        const results = await Promise.allSettled(groups.map((g) => deps.google.translateBatch(
+          g.list.map((u) => (g.html ? toHtml(entries.get(u).text) : entries.get(u).text)),
+          { targetLang: req.targetLang, signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000, format: g.html ? 'html' : 'text', apiKey: g.html ? apiKey : '' },
+        )));
+        // 已翻好的塊照樣寫快取（腳本重送時不必再送 Google），再讓整個請求失敗
+        let firstErr = null;
+        for (let k = 0; k < groups.length; k++) {
+          const r = results[k];
+          if (r.status === 'fulfilled') await accept(groups[k].list, groups[k].html, r.value, false);
+          else {
+            if (r.reason && Array.isArray(r.reason.partial)) await accept(groups[k].list, groups[k].html, r.reason.partial, true);
+            if (!firstErr) firstErr = r.reason;
+          }
         }
-        await accept(out, false);
+        if (firstErr) throw ctl.signal.aborted ? Object.assign(new Error('cancelled'), { code: 'CANCELLED' }) : firstErr;
       }
       finished = true;
       const durationMs = Date.now() - t0;
       const cached = misses === 0;
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''} durationMs=${durationMs} result=ok cached=${cached}`);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''} durationMs=${durationMs} result=ok cached=${cached}`);
       history.add({ task: TASK, model, count, durationMs, cached, retried: false, ok: true });
       return { items: assembleItems(req.items, translations, fallbackTexts), cached, retried: false, durationMs };
     } catch (err) {

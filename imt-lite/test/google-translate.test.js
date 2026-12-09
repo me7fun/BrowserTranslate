@@ -175,3 +175,68 @@ test('排隊等名額時逾時 → TIMEOUT、關機 → SHUTTING_DOWN（不是 C
     return true;
   });
 });
+
+// ---- html 模式與官方金鑰（plans/imt-lite-google-html.md）----
+const { OFFICIAL_ENDPOINT, classifyOfficialError, parseOfficialResponse } = require('../google-translate');
+const KEY = 'AIzaFAKEKEY_for_tests_only';
+
+test('html 模式：免費端點 URL 多 format=html；回應原樣回傳（不解碼實體）', async () => {
+  const calls = [];
+  const fetch = async (url, init) => { calls.push({ url, init }); return resp(200, [['<a i=1>甲</a> &amp;lt;', 'en']]); };
+  const g = createGoogleTranslator({ fetch });
+  const out = await g.translateBatch(['<a i=1>A</a> &amp;lt;'], { targetLang: 'zh-TW', timeoutMs: 5000, format: 'html' });
+  assert.deepEqual(out, ['<a i=1>甲</a> &amp;lt;']);
+  assert.ok(calls[0].url.startsWith(ENDPOINT) && calls[0].url.endsWith('&format=html'));
+  const t = await createGoogleTranslator({ fetch: echoFetch([]) }).translateBatch(['x'], { targetLang: 'ja', timeoutMs: 5000 });
+  assert.deepEqual(t, ['譯:x'], '文字模式照舊');
+});
+
+test('官方金鑰：走官方端點、金鑰只在 header（URL、body 都沒有）、JSON body 形狀；回應 data.translations 原樣回傳', async () => {
+  const calls = [];
+  const fetch = async (url, init) => { calls.push({ url, init }); const b = JSON.parse(init.body); return resp(200, { data: { translations: b.q.map((q) => ({ translatedText: `譯:${q}`, detectedSourceLanguage: 'en' })) } }); };
+  const g = createGoogleTranslator({ fetch });
+  const out = await g.translateBatch(['A &amp; B', 'C'], { targetLang: 'zh-TW', timeoutMs: 5000, format: 'html', apiKey: KEY });
+  assert.deepEqual(out, ['譯:A &amp; B', '譯:C']);
+  assert.equal(calls[0].url, OFFICIAL_ENDPOINT);
+  assert.equal(calls[0].init.headers['X-goog-api-key'], KEY);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { q: ['A &amp; B', 'C'], target: 'zh-TW', format: 'html' });
+  assert.ok(!calls[0].url.includes(KEY) && !calls[0].init.body.includes(KEY));
+  assert.equal(calls[0].init.credentials, 'omit');
+  await assert.rejects(g.translateBatch(['x'], { targetLang: 'zh-TW', timeoutMs: 5000, apiKey: KEY }), TypeError, '官方端點只支援 html');
+});
+
+test('官方錯誤依原因欄分類：金鑰類 → GOOGLE_UNAVAILABLE 不重試；403＋額度原因 → RATE_LIMITED；500 重試一次；log 不含金鑰', async () => {
+  const keyBody = { error: { code: 400, message: `API key not valid ${KEY}`, status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] } };
+  let n = 0;
+  const { warns, log } = quietLog();
+  const g = createGoogleTranslator({ fetch: async () => { n += 1; return resp(400, keyBody); }, log });
+  await assert.rejects(g.translateBatch(['x'], { targetLang: 'zh-TW', timeoutMs: 5000, format: 'html', apiKey: KEY }), (e) => e.code === 'GOOGLE_UNAVAILABLE' && !e.message.includes(KEY));
+  assert.equal(n, 1, '金鑰錯誤不重試');
+  assert.ok(warns.some((w) => /endpoint=official .*status=400 reason=API_KEY_INVALID/.test(w)));
+  assert.ok(!warns.join('\n').includes(KEY));
+
+  assert.equal(classifyOfficialError(403, { error: { errors: [{ reason: 'dailyLimitExceeded' }] } }).kind, 'limit');
+  assert.equal(classifyOfficialError(403, { error: { errors: [{ reason: 'accessNotConfigured' }] } }).kind, 'key');
+  assert.equal(classifyOfficialError(403, { error: { status: 'PERMISSION_DENIED' } }).kind, 'key');
+  assert.equal(classifyOfficialError(429, null).kind, 'limit');
+  assert.equal(classifyOfficialError(400, { error: { errors: [{ reason: 'invalid' }] } }).kind, 'other');
+  assert.equal(classifyOfficialError(500, 'x').kind, 'other');
+
+  let m = 0;
+  const g2 = createGoogleTranslator({ fetch: async () => { m += 1; return resp(500, 'oops'); }, log });
+  await assert.rejects(g2.translateBatch(['x'], { targetLang: 'zh-TW', timeoutMs: 5000, format: 'html', apiKey: KEY }), (e) => e.code === 'GOOGLE_UNAVAILABLE');
+  assert.equal(m, 2, '其他錯誤重試一次');
+});
+
+test('冷卻兩個端點各算各的：官方被限流不擋免費端點；官方回應形狀不對 → GOOGLE_BAD_RESPONSE', async () => {
+  let t = 1000;
+  const fetch = async (url, init) => (url === OFFICIAL_ENDPOINT ? resp(403, { error: { errors: [{ reason: 'rateLimitExceeded' }] } }) : echoFetch([])(url, init));
+  const g = createGoogleTranslator({ fetch, now: () => t });
+  await assert.rejects(g.translateBatch(['x'], { targetLang: 'zh-TW', timeoutMs: 5000, format: 'html', apiKey: KEY }), (e) => e.code === 'GOOGLE_RATE_LIMITED');
+  assert.deepEqual(await g.translateBatch(['x'], { targetLang: 'zh-TW', timeoutMs: 5000 }), ['譯:x']);
+  await assert.rejects(g.translateBatch(['x'], { targetLang: 'zh-TW', timeoutMs: 5000, format: 'html', apiKey: KEY }), (e) => e.code === 'GOOGLE_RATE_LIMITED' && /冷卻/.test(e.message));
+  assert.equal(parseOfficialResponse({ data: { translations: [{}] } }, 1), null);
+  assert.equal(parseOfficialResponse({ data: { translations: [] } }, 1), null);
+  const g2 = createGoogleTranslator({ fetch: async () => resp(200, { nope: 1 }) });
+  await assert.rejects(g2.translateBatch(['x'], { targetLang: 'zh-TW', timeoutMs: 5000, format: 'html', apiKey: KEY }), (e) => e.code === 'GOOGLE_BAD_RESPONSE');
+});
