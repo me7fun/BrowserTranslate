@@ -182,10 +182,16 @@ function loopTimes(text, minPeriod = LOOP_MIN_PERIOD) {
   return best;
 }
 // 譯文繞圈（連續 LOOP_MIN_TIMES 份以上）而且份數比原文自己重複的還多 → 不合格。
-// 原文本來就重複的（清單、歌詞、口號三連）照翻不擋；原文重複 3 次、譯文變成十幾次的照擋
+// 原文本來就重複的（清單、歌詞、口號三連）照翻不擋；原文重複 3 次、譯文變成十幾次的照擋。
+// 原文的份數取「照原樣數」與「去掉標點符號、不分大小寫再數」較大的那個：原文三連只差在標點或大小寫
+// （Merci beaucoup ! Merci beaucoup ! Merci beaucoup.）、譯文寫成一模一樣的三句，是照翻不是繞圈
+const LOOP_FOLD_RE = /[\p{P}\p{S}]+/gu;
 function loopsBadly(src, out) {
   const t = loopTimes(out, LOOP_MIN_PERIOD);
-  return t >= LOOP_MIN_TIMES && t > loopTimes(src, LOOP_SRC_MIN_PERIOD);
+  if (t < LOOP_MIN_TIMES) return false;
+  if (t <= loopTimes(src, LOOP_SRC_MIN_PERIOD)) return false;
+  const folded = typeof src === 'string' ? src.replace(LOOP_STRIP_RE, '').replace(LOOP_FOLD_RE, '').toLowerCase() : src;
+  return t > loopTimes(folded, LOOP_SRC_MIN_PERIOD);
 }
 
 // 模型的輸出對得上送出的標記：段數、順序都對；原本有字母的段可以變空（虛詞在譯文裡沒有對應的字，v2；
@@ -275,18 +281,18 @@ function inlineOk(src, out, n) {
   return true;
 }
 
-// 原文沒有字母的單位（[17]、404；腳本顯示原文、不採用模型寫的）：模型在標記裡寫的字不含原文、而且比原文長得多 →
-// 多半把旁邊的句子寫進來了（腳本用原文蓋掉就丟字）→ 不合格。含原文而前後多了字的照收（腳本會把多的字移到標記外）。
-// 長度：去空白後的字數，中日文一個字算兩個；門檻＝原文的 1.5 倍再加 2。和腳本的 webInlineSwallowed 同一套
-function inlineWeight(text) {
-  let n = 0;
-  for (const ch of String(text).replace(/\s+/g, '')) n += INLINE_CJK_RE.test(ch) ? 2 : 1;
-  return n;
-}
+// 原文沒有字母的單位（[17]、404；腳本顯示原文、不採用模型寫的）：模型在標記裡寫了帶字母的字、又找不到原文（不管空白）→
+// 分不出是改寫還是把旁邊的句子寫進來了（腳本用原文蓋掉就可能丟字）→ 不合格。含原文而前後多了字的照收（腳本會把多的字
+// 移到標記外）；只有標點／數字的改寫（[27] → 〔27〕）、原文和輸出都是一對括號包著的短標記（[17] → 〔十七〕）照收。
+// 和腳本的 webInlineSwallowed 同一套
+const INLINE_BRACKETED_RE = /^[[(（［〔【][^[\]()（）［］〔〕【】。．！？!?]{1,24}[\])）］〕】]$/u;
 function inlineSwallowed(own, raw) {
-  const o = String(own).trim();
+  const chars = Array.from(String(own).replace(/\s+/g, ''));
+  if (!chars.length) return false;
+  if (new RegExp(chars.map((c) => c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('\\s*'), 'u').test(String(raw))) return false;
   const r = String(raw).trim();
-  return r.indexOf(o) === -1 && inlineWeight(r) > inlineWeight(o) * 1.5 + 2;
+  if (!LETTER_RE.test(r)) return false;
+  return !(INLINE_BRACKETED_RE.test(String(own).trim()) && INLINE_BRACKETED_RE.test(r));
 }
 
 // 行內重排的段落切片送（PLaMo 的長段落）時，其中一片合不合格——兩邊都是 <a i=k>…</a> 寫法（google-html.js）。

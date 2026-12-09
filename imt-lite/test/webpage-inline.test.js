@@ -122,7 +122,12 @@ test('inlineOk：調換先後合格；結構不合格、有字母的單位變空
   // 原樣單位：[17] 這種沒有字母的單位，輸出裡的內容不驗（被改、變空都合格）
   const cite = `${M(1, 'Paris')} is the capital of France.${M(2, '[17]')}`;
   assert.equal(inlineOk(cite, `${M(1, '巴黎')}是法國的首都。${M(2, '[17]')}`, 2), true);
-  assert.equal(inlineOk(cite, `${M(1, '巴黎')}是法國的首都。${M(2, '〔十七〕')}`, 2), true);
+  assert.equal(inlineOk(cite, `${M(1, '巴黎')}是法國的首都。${M(2, '〔十七〕')}`, 2), true, '一對括號包著的短標記：改寫的是標記自己');
+  assert.equal(inlineOk(cite, `${M(1, '巴黎')}是法國的首都。${M(2, '〔17〕')}`, 2), true, '只有標點／數字的改寫');
+  // 0.15.39：找不到原文、又寫了帶字母的字（不是一對括號包著的短標記）→ 分不出改寫還是吞了旁邊的字 → 不合格
+  assert.equal(inlineOk(cite, `${M(1, '巴黎')}是法國的首都。${M(2, '參考資料十七')}`, 2), false);
+  assert.equal(inlineOk(cite, `${M(1, '巴黎')}${M(2, '〔十七〕是法國的首都')}`, 2), false, '括號後面還有字');
+  assert.equal(inlineOk(cite, `${M(1, '巴黎')}${M(2, '〔是法國的首都。十七〕')}`, 2), false, '括號裡有句尾標點');
   assert.equal(inlineOk(cite, `${M(1, '巴黎')}是法國的首都。${M(2, '')}`, 2), true);
   // 總長
   const long = `${M(1, '巴黎')}${'字'.repeat(MAX_ITEM_CHARS)}${M(2, '[17]')}`;

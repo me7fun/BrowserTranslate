@@ -85,36 +85,74 @@ function defaultKillProcess(pid) {
   });
 }
 
-// 把命令列拆成參數：空白分隔；雙引號包住的空白不拆、引號本身拿掉；前面有奇數個反斜線的引號是字面引號（留在參數裡）。
-// 只用來做「整個參數相等」的比對，不還原反斜線（marker 參數裡沒有反斜線，帶反斜線的參數本來就不會相等）
-function splitArgs(commandLine) {
+// 把命令列照 Windows 的規則拆成參數（第一個是程式名）。Windows 有兩套拆法，程式用哪一套由它自己決定：
+//   'crt'   ＝C 執行庫給程式的 argv（node、python、llama-server 這類一般程式）
+//   'argvw' ＝CommandLineToArgvW 這個系統函式
+// 兩套共同的部分：空格與 Tab 在引號外才分隔；引號前有 2n 個反斜線＝n 個反斜線、引號當開關；2n+1 個＝n 個反斜線加一個字面引號；
+// 其他位置的反斜線照字面。只差在「引號裡緊接著的第二個雙引號」：兩套都算一個字面引號，crt 繼續留在引號裡、argvw 離開引號。
+// 程式名另有規則（反斜線一律照字面）：crt 把引號當開關、到引號外的空白為止；argvw 以引號開頭就到下一個引號為止，否則到空白為止。
+// 對照表見 test/win-argv-truth.json（在 Windows 上實測得來）
+function splitArgs(commandLine, rule = 'crt') {
+  const s = commandLine;
+  const n = s.length;
+  const isWs = (c) => c === ' ' || c === '\t';
   const out = [];
+  let i = 0;
   let cur = '';
-  let has = false;
-  let inQuote = false;
-  let slashes = 0;
-  for (const ch of commandLine) {
-    if (ch === '"' && slashes % 2 === 0) { inQuote = !inQuote; has = true; slashes = 0; continue; }
-    slashes = ch === '\\' ? slashes + 1 : 0;
-    if (!inQuote && /\s/.test(ch)) {
-      if (has) out.push(cur);
-      cur = ''; has = false;
-      continue;
+  if (rule === 'argvw') {
+    if (s[0] === '"') {
+      i = 1;
+      while (i < n && s[i] !== '"') cur += s[i++];
+      if (i < n) i++;
+    } else {
+      while (i < n && !isWs(s[i])) cur += s[i++];
     }
-    cur += ch; has = true;
+  } else {
+    let q = false;
+    while (i < n && (q || !isWs(s[i]))) {
+      if (s[i] === '"') q = !q; else cur += s[i];
+      i++;
+    }
   }
-  if (has) out.push(cur);
+  out.push(cur);
+  for (;;) {
+    while (i < n && isWs(s[i])) i++;
+    if (i >= n) break;
+    cur = '';
+    let inQuote = false;
+    for (;;) {
+      let slashes = 0;
+      while (i < n && s[i] === '\\') { slashes++; i++; }
+      if (i < n && s[i] === '"') {
+        cur += '\\'.repeat(slashes >> 1);
+        if (slashes % 2 === 1) { cur += '"'; i++; continue; }   // 字面引號
+        if (inQuote && s[i + 1] === '"') {                        // 引號裡的連續雙引號
+          cur += '"'; i += 2;
+          if (rule === 'argvw') inQuote = false;
+          continue;
+        }
+        inQuote = !inQuote; i++;
+        continue;
+      }
+      cur += '\\'.repeat(slashes);
+      if (i >= n) break;
+      if (!inQuote && isWs(s[i])) break;
+      cur += s[i++];
+    }
+    out.push(cur);
+  }
   return out;
 }
 
 // 命令列是否帶這個 marker。只認本專案實際的兩種帶法，而且要整個參數相等（左右都有邊界）：
 //   --imt-instance=<marker>（live-whisper.js）、--alias <marker>（live-plamo.js：--alias 的下一個參數）
-// 別的程式命令列裡碰巧含這串字（例如 --output=backup-imt-inst-….txt、路徑的一部分）不算
+// 別的程式命令列裡碰巧含這串字（例如 --output=backup-imt-inst-….txt、路徑的一部分）不算。
+// 不知道別的程式用哪一套拆法，所以兩套都拆得出 marker 參數才算；我們自己的子行程由 Node 加引號（不會在引號裡寫連續雙引號），兩套拆出來一樣
 function hasMarker(commandLine, marker) {
   if (typeof commandLine !== 'string' || !MARKER_RE.test(marker)) return false;
-  const args = splitArgs(commandLine);
   const whole = `--imt-instance=${marker}`;
-  return args.some((a, i) => a === whole || (a === marker && i > 0 && args[i - 1] === '--alias'));
+  const hit = (args) => args.some((a, i) => a === whole || (a === marker && i > 0 && args[i - 1] === '--alias'));
+  return hit(splitArgs(commandLine, 'crt')) && hit(splitArgs(commandLine, 'argvw'));
 }
 
 function ownerAlive(rec, procs) {
@@ -289,7 +327,7 @@ async function prepareInstance(opts = {}) {
   }
 }
 
-module.exports = { cleanupStale, createInstance, prepareInstance, hasMarker, ownerAlive, defaultRunDir, describeCleanup, MARKER_PREFIX };
+module.exports = { cleanupStale, createInstance, prepareInstance, hasMarker, splitArgs, ownerAlive, defaultRunDir, describeCleanup, MARKER_PREFIX };
 
 if (require.main === module && process.argv.includes('--cleanup')) {
   cleanupStale().then((r) => {
