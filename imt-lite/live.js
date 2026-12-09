@@ -22,6 +22,9 @@
 //   固定期間每 5 段抽 1 段不帶提示獨立偵測，決定維持、改語言或解除。
 // - 頻道語言（0.11.2）：/chunk 可帶 languages（腳本由頻道標籤推得，白名單 zh｜yue｜ja｜en｜ko、最多 3 個），原樣放進 worker 的
 //   audio 訊息；worker 偵測到清單外的語言且低信心時改用清單內的語言重轉。event=sentence 記 lang／detectLang／detectProb／redetected。
+// - 短的外語段（dropOffLang，預設開）：只有音樂／雜音的短段常被 Whisper 認成別的語言（You、Bye.、É isso）。會話的「主要語言」＝
+//   最近 6 段夠長（≥ 2 秒）且有文字的段落裡同一語言佔 4 段以上；有主要語言時，短於 2 秒、語言不是主要語言、不是帶提示轉的、
+//   也不在頻道語言清單裡的段落直接丟掉（不翻、不出字幕），只記 event=drop-offlang（不含文字）。夠長的外語段照常處理（可能真的換語言）。
 //
 // - 翻譯引擎（快速模式，plans/imt-lite-live-fast.md 修訂 1）：會話建立時讀 live.engine 並固定在會話上。
 //   claude：照上面（隔離自檢＋常駐 claude）。plamo：本機 PLaMo 3 2B（live-plamo.js 的 llama-server），不等也不碰 Claude 隔離自檢，
@@ -73,6 +76,9 @@ const LANGUAGE_LOCK_ENABLED = false; // 語言固定開關（預設關；理由�
 const LANG_CONFIDENCE = 0.7;     // 獨立偵測的語言機率至少這麼高才算數
 const LANG_PROBE_EVERY = 5;      // 固定期間每 5 段抽 1 段不帶提示、獨立偵測
 const LANG_PROBE_FAILS = 3;      // 抽查連續這麼多次無法確認（空結果／低信心）就解除固定
+const OFFLANG_MAX_MS = 2000;     // 短於這個長度、又被認成非主要語言的段落丟掉（見檔頭「短的外語段」）
+const OFFLANG_WINDOW = 6;        // 主要語言看最近幾段「夠長且有文字」的段落
+const OFFLANG_MIN_SAME = 4;      // 其中同一語言至少這麼多段才算有主要語言
 const LIVE_LANGUAGES = Object.freeze(['zh', 'yue', 'ja', 'en', 'ko']); // /chunk 的 languages 白名單（＝腳本標籤對照表的輸出）
 const MAX_LANGUAGES = 3;
 
@@ -84,6 +90,7 @@ const DEFAULT_LIMITS = Object.freeze({
   maxPollWaitMs: 1500,
   claudeBacklog: 4,                // 待翻上限：claude 忙時連來幾句短句也不會把已排隊的句子擠掉（超過才丟最舊）
   languageLock: LANGUAGE_LOCK_ENABLED, // 測試可覆寫成 true 來驗固定邏輯
+  dropOffLang: true,               // 丟掉短的外語段（見檔頭）；測試可覆寫成 false
   releaseWaitMs: 5000,             // 設定頁「立即釋放」等 Whisper 行程確認結束的上限（逾時回 stopping）
 });
 
@@ -329,6 +336,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     const text = String(r.text || '').trim();
     updateLanguage(s, r, text); // 空結果也算（抽查段）
     if (!text) { info(`event=whisper-empty audioMs=${r.audioMs} whisperMs=${r.whisperMs}`); return; }
+    if (offLang(s, r)) return;
     s.claudeQueue.push({
       src: text, lang: r.language, audioMs: r.audioMs, whisperMs: r.whisperMs, at: Date.now(),
       detectLang: r.detectedLanguage || null, detectProb: Number.isFinite(r.detectedProbability) ? r.detectedProbability : null, redetected: r.redetected === true,
@@ -384,6 +392,20 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
         if (code === 'ISOLATION_CHECK_FAILED') isolationFailed(s);
       },
     );
+  }
+
+  // 短的外語段（見檔頭）：回 true＝這段丟掉。夠長的段落算進主要語言的統計、一律不丟；被丟的段不算進統計
+  function offLang(s, r) {
+    if (!L.dropOffLang || !r.language || !Number.isFinite(r.audioMs)) return false;
+    if (r.audioMs >= OFFLANG_MAX_MS) {
+      s.longLangs.push(r.language);
+      if (s.longLangs.length > OFFLANG_WINDOW) s.longLangs.shift();
+      return false;
+    }
+    const main = s.longLangs.find((x) => s.longLangs.filter((y) => y === x).length >= OFFLANG_MIN_SAME);
+    if (!main || r.language === main || r.hint || s.languages.includes(r.language)) return false;
+    info(`event=drop-offlang lang=${r.language} main=${main} audioMs=${r.audioMs}`);
+    return true;
   }
 
   // 語言固定。r.hint＝這段轉的時候帶的語言提示：帶了提示的結果是強制解碼（機率一律 1），不是獨立偵測。
@@ -515,6 +537,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       items: [], cursor: 0, claudeQueue: [], pumping: false, waiters: new Set(),
       sentences: 0, droppedMs: 0, chunks: 0,
       lang: { locked: null, recent: [], sinceProbe: 0, probing: false, probeFails: 0 },
+      longLangs: [], languages: [],   // 最近幾段夠長的段落的語言（算主要語言用）；最近一塊音訊帶的頻道語言清單
     };
     active = s;
     stats.sessions += 1;
@@ -556,6 +579,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       ps = publicState(s);
     }
     if (ps.state !== 'ready') return { accepted: false, dropped: false, ...ps };
+    s.languages = languages;
     const hint = L.languageLock && s.lang.locked && !s.lang.probing ? s.lang.locked : undefined;
     const r = whisper.sendAudio(s.num, seq, pcm, hint, languages.length ? languages : undefined);
     if (r.dropped) {

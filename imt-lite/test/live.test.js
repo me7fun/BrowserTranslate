@@ -586,3 +586,83 @@ test('0.11.2 修訂6：event=sentence log 記 lang（最終）、detectLang／de
   assert.deepEqual(Object.keys(items[0]).sort(), ['audioMs', 'dst', 'error', 'id', 'lang', 'skipped', 'src']);
   assert.equal(items[0].lang, 'zh', '項目的 lang 是最終語言');
 });
+
+// ---- 短的外語段（dropOffLang）----
+// 送幾段結果給活躍會話，回「送去翻譯的原文」清單
+async function feed(s, rows) {
+  for (const [text, language, audioMs, extra] of rows) s.whisper.result(1, text, { language, audioMs, ...(extra || {}) });
+  await sleep(0); await sleep(0);
+  return s.translator.calls.map((c) => c.text);
+}
+const LONG_JA = (n, from = 0) => Array.from({ length: n }, (_, i) => [`長い文${from + i}`, 'ja', 3000]);
+const dropLogs = (s) => s.logs.filter((l) => l.includes('event=drop-offlang'));
+
+test('短的外語段：主要語言成立前不丟；成立後（最近 6 段夠長的裡同語言 ≥ 4）短於 2 秒的外語段丟掉，夠長的外語段照常翻', async (t) => {
+  const { DEFAULT_LIMITS } = require('../live');
+  assert.equal(DEFAULT_LIMITS.dropOffLang, true, '預設開');
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  // 還沒有主要語言（夠長的只有 3 段）：短的外語段照常送翻
+  let sent = await feed(s, [...LONG_JA(3), ['You', 'en', 600]]);
+  assert.deepEqual(sent, ['長い文0', '長い文1', '長い文2', 'You']);
+  assert.equal(dropLogs(s).length, 0);
+  // 第 4 段夠長的日文 → 主要語言＝ja：短的英文、葡文、韓文段丟掉；短的日文段、夠長的英文段不丟
+  await feed(s, [...LONG_JA(1, 3), ['Bye.', 'en', 500], ['É isso', 'pt', 1000], ['MBC 뉴스', 'ko', 1999]]);
+  sent = await feed(s, [['うん', 'ja', 400], ['This is a real English sentence', 'en', 2000]]);
+  assert.deepEqual(sent.slice(4), ['長い文3', 'うん', 'This is a real English sentence']);
+  assert.deepEqual(dropLogs(s).map((l) => l.replace(/^.*event=/, 'event=')), [
+    'event=drop-offlang lang=en main=ja audioMs=500',
+    'event=drop-offlang lang=pt main=ja audioMs=1000',
+    'event=drop-offlang lang=ko main=ja audioMs=1999',
+  ]);
+  for (const txt of ['Bye.', 'É isso', 'MBC', '뉴스']) assert.ok(!s.logs.some((l) => l.includes(txt)), `log 不含文字：${txt}`);
+  // 被丟的段不出字幕
+  const { items } = await s.svc.poll({ sessionId });
+  assert.ok(items.length > 0 && !items.some((it) => /Bye|isso|MBC/.test(JSON.stringify(it))), '被丟的段不在結果清單裡');
+});
+
+test('短的外語段：帶語言提示轉出來的不丟；語言在頻道語言清單裡的不丟；沒帶語言或長度的結果不丟', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  s.chunk(sessionId, 0, { languages: ['ja', 'ko'] });
+  await feed(s, LONG_JA(4));
+  const sent = await feed(s, [
+    ['hinted english', 'en', 500, { hint: 'en' }],        // 固定語言轉的
+    ['안녕하세요', 'ko', 500],                             // 頻道語言清單裡有 ko
+    ['no length', 'en', undefined],                        // 長度不明
+    ['Thanks', 'en', 500],                                 // 這個才丟
+  ]);
+  assert.deepEqual(sent.slice(4), ['hinted english', '안녕하세요', 'no length']);
+  assert.deepEqual(dropLogs(s).map((l) => l.replace(/^.*event=/, 'event=')), ['event=drop-offlang lang=en main=ja audioMs=500']);
+  // 頻道語言清單以最近一塊音訊帶的為準：之後不帶清單 → ko 的短段也丟
+  s.chunk(sessionId, 1);
+  const after = await feed(s, [['또 만나요', 'ko', 500]]);
+  assert.ok(!after.includes('또 만나요'));
+  assert.equal(dropLogs(s).length, 2);
+});
+
+test('短的外語段：主要語言跟著換（連續多段另一語言的長段之後，原本的語言變成外語）；新會話重新算；dropOffLang 關掉就不丟', async (t) => {
+  const s = setup(t);
+  await s.started({});
+  const en = (n) => Array.from({ length: n }, (_, i) => [`A long English sentence ${i}`, 'en', 3000]);
+  // ja 成立 → 連 3 段長英文：視窗 [ja,ja,ja,en,en,en]，沒有任何語言 ≥ 4 → 暫時不過濾
+  await feed(s, LONG_JA(4));
+  await feed(s, en(3));
+  let sent = await feed(s, [['え', 'ja', 400], ['Yes', 'en', 400]]);
+  assert.ok(sent.includes('え') && sent.includes('Yes'), '換語言中：都不丟');
+  // 第 4 段長英文：主要語言＝en → 短的日文段丟、短的英文段不丟
+  sent = await feed(s, [['A long English sentence 3', 'en', 3000], ['はい', 'ja', 400], ['OK', 'en', 400]]);
+  assert.ok(!sent.includes('はい') && sent.includes('OK'));
+  assert.deepEqual(dropLogs(s).map((l) => l.replace(/^.*event=/, 'event=')), ['event=drop-offlang lang=ja main=en audioMs=400']);
+  // 新會話：統計從頭算
+  await s.started({});
+  s.whisper.result(2, 'はい', { language: 'ja', audioMs: 400 });
+  await sleep(0);
+  assert.ok(s.translator.calls.some((c) => c.text === 'はい'), '新會話還沒有主要語言：不丟');
+
+  const off = setup(t, { limits: { dropOffLang: false } });
+  await off.started({});
+  const all = await feed(off, [...LONG_JA(4), ['You', 'en', 500]]);
+  assert.ok(all.includes('You'));
+  assert.equal(dropLogs(off).length, 0);
+});
