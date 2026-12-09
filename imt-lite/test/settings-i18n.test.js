@@ -3510,6 +3510,10 @@ test('模型分頁的本機翻譯模型區塊：狀態文字三語（已載入�
   assert.deepEqual([r.text, r.reloadDisabled], ['plamo.erroriso.seperr:PLAMO_LOAD_FAILED', false], '舊伺服器沒有 instance：照舊');
   r = scenario(failed, { instanceStatus: null, reloadBusy: true });
   assert.equal(r.reloadDisabled, true, '重新載入的請求還在途：重畫不把按鈕打開');
+  // 這兩句的鍵是函式回傳的（測試裡的 t 只回鍵名），字典裡有沒有要另外驗：真機上漏過一次，畫面直接印出鍵名
+  for (const lang of LANGS) {
+    for (const k of ['plamo.noInstanceCleanup', 'plamo.noInstanceFile']) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].length > 10, `${lang} 缺 ${k}`);
+  }
   // 詞彙表畫進文字框；使用者改了還沒存（沒有焦點也算）不覆蓋
   const withGl = config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { plamoGlossary: [{ source: 'エイム', target: '瞄準' }] } }));
   r = scenario({ ...base, state: 'loaded' }, { settings: withGl });
