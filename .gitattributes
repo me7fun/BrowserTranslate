@@ -1,1 +1,3 @@
+# 文字檔一律用 LF 檢出（Windows 的 core.autocrlf=true 會把 .md／.html 檢出成 CRLF，提示詞與設定頁的測試、雜湊都以 LF 為準）
+* text=auto eol=lf
 imt-lite/userscript/*.user.js text eol=lf

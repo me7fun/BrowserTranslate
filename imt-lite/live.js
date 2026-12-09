@@ -25,7 +25,7 @@
 // - 短的外語段（dropOffLang，預設開）：只有音樂／雜音的短段常被 Whisper 認成別的語言（You、Bye.、É isso）。會話的「主要語言」＝
 //   最近 6 段夠長（≥ 2 秒）且有文字的段落裡同一語言佔 4 段以上；有主要語言時，短於 2 秒、語言不是主要語言、不是帶提示轉的、
 //   也不在頻道語言清單裡的段落直接丟掉（不翻、不出字幕），只記 event=drop-offlang（不含文字）。夠長的外語段照常處理（可能真的換語言）。
-//   講者改用另一種語言、但句句都短於 2 秒時不能一直丟：連續 3 段短段都是同一種外語（中間沒有任何沒被丟的段）→ 從第 3 段起
+//   講者改用另一種語言、但句句都短於 2 秒時不能一直丟：連續 3 段短段都是同一種外語（中間沒有任何沒被丟的段，也沒有空結果）→ 從第 3 段起
 //   當成真的換語言——不丟、算進主要語言的統計（記 event=offlang-switch），視窗裡原本的語言不足 4 段後就不再過濾。
 //   雜音段的語言通常每段不同、又夾在主要語言的句子之間，湊不到連續 3 段；代價是純音樂連出 3 段同語言的幻聽時第 3 段會出字幕。
 //
@@ -339,7 +339,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     if (!s || !s.valid || s.num !== r.session || s.errorCode) { info('event=whisper-result-stale'); return; }
     const text = String(r.text || '').trim();
     updateLanguage(s, r, text); // 空結果也算（抽查段）
-    if (!text) { info(`event=whisper-empty audioMs=${r.audioMs} whisperMs=${r.whisperMs}`); return; }
+    if (!text) { s.offRun = null; info(`event=whisper-empty audioMs=${r.audioMs} whisperMs=${r.whisperMs}`); return; } // 空結果也打斷「連續同一外語」的計數
     if (offLang(s, r)) return;
     s.claudeQueue.push({
       src: text, lang: r.language, audioMs: r.audioMs, whisperMs: r.whisperMs, at: Date.now(),
@@ -399,7 +399,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
   }
 
   // 短的外語段（見檔頭）：回 true＝這段丟掉。夠長的段落算進主要語言的統計、一律不丟；被丟的段不算進統計。
-  // s.offRun＝目前連續被判成同一種外語的短段（{ lang, n }）；任何沒被丟的段都會把它清掉
+  // s.offRun＝目前連續被判成同一種外語的短段（{ lang, n }）；任何沒被丟的段、空的辨識結果都會把它清掉
   function offLang(s, r) {
     if (!L.dropOffLang || !r.language || !Number.isFinite(r.audioMs)) return false;
     if (r.audioMs >= OFFLANG_MAX_MS) {
