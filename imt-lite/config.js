@@ -158,6 +158,9 @@ function defaultConfig() {
     // 本機 PLaMo（所有選它的功能共用同一個 llama-server）：size＝PLAMO_SIZES 其中之一，決定載入哪個模型檔
     //（live.plamoModelPath 手動覆寫時以覆寫為準）。常駐中改大小 → 先停舊行程再以新模型載入（plamo-host.js）
     plamo: { size: '2b' },
+    // Google Cloud Translation 官方金鑰（選填，plans/imt-lite-google-html.md）：空字串＝用免費端點。
+    // 寫入限定：任何回應都只給 apiKeySet（toPublicSettings），PUT 帶 google.apiKey 字串＝設定（空字串＝清除）、沒帶＝不動
+    google: { apiKey: '' },
     claude: { command: 'auto', argsPrefix: [] },
     // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設關；
     // 打開＝信任能拿到通行碼的本機程式在影片頁執行程式）。設定頁不放開關，只能改 config.json 或 PUT /api/settings。
@@ -199,13 +202,16 @@ function deepFreeze(obj) {
 
 // 只能手動改 config.json 的 live 路徑鍵（指定伺服器要執行或載入的檔案）：不回傳、不接受、任何更新都保留原值
 const LIVE_LOCAL_PATH_KEYS = Object.freeze(['pythonPath', 'plamoServerPath', 'plamoModelPath']);
+const MAX_GOOGLE_API_KEY = 200;
+const GOOGLE_API_KEY_RE = /^[\x21-\x7e]*$/;   // 只允許可見 ASCII（空字串＝沒設定）
 
-// 設定頁看得到的部分：去掉 claude 整塊與 live 的路徑鍵（含 token）。
-// sanitizePatch 用它當白名單模板，所以這裡拿掉的欄位 PUT 送來一律是「不認得的欄位」。
+// 設定頁看得到的部分：去掉 claude 整塊與 live 的路徑鍵（含 token）；Google 金鑰換成 apiKeySet（不回傳金鑰本身）。
+// sanitizePatch 用它當白名單模板，所以這裡拿掉的欄位 PUT 送來一律是「不認得的欄位」（google.apiKey 例外，見 sanitizePatch）。
 function toPublicSettings(config) {
   const { claude, ...rest } = config; // eslint-disable-line no-unused-vars
   const out = clone(rest);
   if (isPlainObject(out.live)) for (const k of LIVE_LOCAL_PATH_KEYS) delete out.live[k];
+  if (isPlainObject(out.google)) out.google = { apiKeySet: typeof out.google.apiKey === 'string' && out.google.apiKey !== '' };
   return out;
 }
 
@@ -497,6 +503,13 @@ function validateSettings(input) {
     checkEnum(errors, 'plamo.size', pl.size, PLAMO_SIZES);
   }
 
+  const gk = value.google;
+  if (!isPlainObject(gk)) {
+    errors.push({ path: 'google', message: '必須是物件' });
+  } else if (typeof gk.apiKey !== 'string' || gk.apiKey.length > MAX_GOOGLE_API_KEY || !GOOGLE_API_KEY_RE.test(gk.apiKey)) {
+    errors.push({ path: 'google.apiKey', message: `必須是最長 ${MAX_GOOGLE_API_KEY} 字元、只含可見英數符號的字串（空字串＝不用金鑰）` });
+  }
+
   const c = value.claude;
   if (!isPlainObject(c)) {
     errors.push({ path: 'claude', message: '必須是物件' });
@@ -528,6 +541,8 @@ function sanitizePatch(input) {
       const p = prefix ? `${prefix}.${key}` : key;
       if (!prefix && (key === 'token' || key === 'claude')) continue; // 唯讀欄位：忽略
       if (prefix === 'input' && key === 'triggerSpaces') continue; // 已退役欄位（0.9.6）：還開著的舊設定頁送來時安靜忽略
+      if (prefix === 'google' && key === 'apiKeySet') continue;    // 唯讀（回應才有）：設定頁整塊送回時忽略
+      if (prefix === 'google' && key === 'apiKey') { out[key] = obj[key]; continue; }   // 寫入限定：值的檢查交給 validateSettings
       if (!Object.prototype.hasOwnProperty.call(tmpl, key)) {
         errors.push({ path: p, message: '不認得的欄位' });
         continue;
