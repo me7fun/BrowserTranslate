@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.27
+// @version      0.15.28
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.27';
+const VERSION = '0.15.28';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -1970,6 +1970,11 @@ const MESSAGES = Object.freeze({
     webPanelScope: '翻譯範圍',
     webPanelMain: '主要內容',
     webPanelAll: '網頁全部區域',
+    webPanelModel: '翻譯模型',
+    webPanelModelMissing: '（找不到）',
+    webPanelModelOld: '伺服器要更新（重開）才能在這裡切換',
+    webModelPlamo: 'PLaMo 3（本機）',
+    webModelGoogle: 'Google 翻譯',
     webPanelResume: '繼續翻譯',
     webAutoSite: '這個網站總是翻譯',
     webAutoAll: '所有網站都會自動翻譯，請到設定頁調整',
@@ -2135,6 +2140,11 @@ const MESSAGES = Object.freeze({
     webPanelScope: 'Translation area',
     webPanelMain: 'Main content',
     webPanelAll: 'Entire page',
+    webPanelModel: 'Model',
+    webPanelModelMissing: ' (not found)',
+    webPanelModelOld: 'Update (restart) the server to switch here',
+    webModelPlamo: 'PLaMo 3 (local)',
+    webModelGoogle: 'Google Translate',
     webPanelResume: 'Continue translating',
     webAutoSite: 'Always translate this site',
     webAutoAll: 'All sites are translated automatically. Change this on the settings page.',
@@ -2296,6 +2306,11 @@ const MESSAGES = Object.freeze({
     webPanelScope: '翻訳範囲',
     webPanelMain: 'メインコンテンツ',
     webPanelAll: 'ページ全体',
+    webPanelModel: '翻訳モデル',
+    webPanelModelMissing: '（見つかりません）',
+    webPanelModelOld: 'ここで切り替えるにはサーバーの更新（再起動）が必要です',
+    webModelPlamo: 'PLaMo 3（ローカル）',
+    webModelGoogle: 'Google 翻訳',
     webPanelResume: '翻訳を続ける',
     webAutoSite: 'このサイトは常に翻訳',
     webAutoAll: 'すべてのサイトが自動翻訳されます。設定ページで変更してください',
@@ -3675,6 +3690,20 @@ function siteListOf(v) {
   return Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, 500) : [];
 }
 
+// 網頁翻譯可以選的模型（懸浮球面板的下拉只認這幾個；伺服器的 meta.webpageModels 決定實際能選哪些）
+const WEB_MODEL_LIST = ['opus', 'sonnet', 'haiku', 'plamo', 'google'];
+// 顯示名稱：Claude 三個模型三語同名（不放進 MESSAGES）；PLaMo 與 Google 照設定頁的用字
+const WEB_MODEL_NAMES = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' };
+const WEB_MODEL_KEYS = { plamo: 'webModelPlamo', google: 'webModelGoogle' };
+
+// meta.webpageModels → 已知值、去重；舊伺服器沒有這個鍵 → null（面板只顯示、不能切換）
+function webModelsOf(meta) {
+  if (!isObj(meta) || !Array.isArray(meta.webpageModels)) return null;
+  const out = [];
+  for (const m of meta.webpageModels) if (WEB_MODEL_LIST.indexOf(m) !== -1 && out.indexOf(m) === -1) out.push(m);
+  return out;
+}
+
 // 網頁翻譯要用的設定欄位（逐欄驗證、不複製通行碼）；settingsView 的形狀不動（字幕在用），共用欄位取它的結果
 function webSettingsView(settings) {
   const s = isObj(settings) ? settings : {};
@@ -3683,12 +3712,14 @@ function webSettingsView(settings) {
   const f = isObj(s.floatingBall) ? s.floatingBall : {};
   const D = DEFAULT_WEBPAGE;
   const B = DEFAULT_FLOATING_BALL;
+  const wm = isObj(s.models) ? s.models.webpage : null;
   return {
     targetLang: base.targetLang,
     uiLang: base.uiLang,
     displayMode: base.displayMode,
     disabledSites: base.disabledSites,
     concurrency: base.concurrency,
+    webpageModel: WEB_MODEL_LIST.indexOf(wm) !== -1 ? wm : null,   // 不認得、舊快照沒有 → null
     webpage: {
       scope: WEB_SCOPES.indexOf(w.scope) !== -1 ? w.scope : D.scope,
       continuous: boolOr(w.continuous, D.continuous),
@@ -3724,6 +3755,7 @@ function settingsCacheFrom(settings) {
     schema: SETTINGS_CACHE_SCHEMA,
     general: { targetLang: v.targetLang, uiLang: v.uiLang, displayMode: v.displayMode, disabledSites: v.disabledSites.slice() },
     concurrency: v.concurrency,
+    models: { webpage: v.webpageModel },
     webpage: {
       scope: v.webpage.scope,
       continuous: v.webpage.continuous,
@@ -5153,6 +5185,7 @@ const pure = {
   ballPercentOf,
   isBallDrag,
   webSettingsView,
+  webModelsOf,
   settingsCacheFrom,
   settingsCacheView,
   webSiteDecision,
@@ -10151,8 +10184,8 @@ const BALL_CSS = [
   '.panel .sw{flex:none;position:relative;width:34px;height:20px;padding:0;border:0;border-radius:10px;background:#bbb;}',
   '.sw::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#fff;}',
   '.sw[aria-checked="true"]::after{left:17px;}',
-  '.note,.msg{margin-top:6px;font-size:12px;}',
-  '.note{opacity:.75;}',
+  '.note,.mnote,.msg{margin-top:6px;font-size:12px;}',
+  '.note,.mnote{opacity:.75;}',
   '.msg{color:#d33;}',
   '.panel .open{display:block;margin-top:10px;padding:0;border:0;color:#1a73e8;text-align:left;}',
   '@media (prefers-color-scheme: dark){.panel{background:#2b2b2b;color:#eee;}.panel .open{color:#8ab4f8;}}',
@@ -10293,6 +10326,8 @@ function startWebpage(diag, loaderHost, live) {
   let saving = null;                 // 寫入中 { key, shown }
   let settingsEpoch = 0;             // liveView 每換一次加一
   let reading = null;                // 進行中的設定讀取
+  let memoModel;                     // 對照表（memo）裡的譯文是哪個網頁模型翻的（undefined＝還沒讀過設定）。框架每輪把 liveView 清掉重讀，所以另外記
+  let webModels;                     // 面板可選的網頁模型：undefined＝還沒讀到；null＝舊伺服器（沒有 meta.webpageModels）；陣列＝清單
   let startTrigger = '';
 
   function view() { return liveView || cacheView; }
@@ -12975,6 +13010,7 @@ function startWebpage(diag, loaderHost, live) {
     webRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (r) => {
       if (reading === rd) reading = null;
       const stale = rd.epoch !== settingsEpoch;
+      if (r.status === 200 && isObj(r.json) && isObj(r.json.settings)) webModels = webModelsOf(r.json.meta);   // 伺服器能力，與設定新舊無關
       for (const f of rd.cbs) f(r, stale);
     });
   }
@@ -12986,7 +13022,16 @@ function startWebpage(diag, loaderHost, live) {
     settingsEpoch++;
     writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
     decision = decide(liveView);
+    // 換了網頁模型（面板、設定頁、別的分頁都算）：記住的譯文是舊模型翻的（對照表的鍵不含模型）→ 丟掉；
+    // 翻譯中或已停下（例如 Google／PLaMo 出錯停下）→ 整頁用新模型重翻（也清掉停止原因、行內重排重新試）
+    if (memoModel !== undefined && memoModel !== liveView.webpageModel) {
+      diag('web-model', { from: memoModel, to: liveView.webpageModel, state, memo: memo.size });
+      memo.clear();
+    }
+    memoModel = liveView.webpageModel;
+    const modelChanged = !!old && old.webpageModel !== liveView.webpageModel;
     if (!old || state !== 'on') return;
+    if (modelChanged) { restartForSettings(); return; }
     // 已停止的頁面：只還原成原文，不重新開始（停止的原因還在）
     if (old.targetLang !== liveView.targetLang || old.webpage.scope !== liveView.webpage.scope) { if (halted) restore('settings'); else restartForSettings(); }
     else if (old.displayMode !== liveView.displayMode) reapplyDisplayMode();
@@ -13183,6 +13228,10 @@ function startWebpage(diag, loaderHost, live) {
     const sel = mk('select', 'lang', '', p);
     for (const v of TARGET_LANG_LIST) mk('option', '', tx(WRT_LANG_KEYS[v]), sel).value = v;
     sel.addEventListener('change', g((e) => { if (trusted(e)) saveQuick('targetLang', sel.value); }, 'web-panel'));
+    mk('div', 'lbl', tx('webPanelModel'), p);
+    const msel = mk('select', 'model', '', p);
+    msel.addEventListener('change', g((e) => { if (trusted(e)) saveQuick('webpageModel', msel.value); }, 'web-panel'));
+    const mnote = mk('div', 'mnote', tx('webPanelModelOld'), p);
     const seg = (cls, key, label, opts) => {
       mk('div', 'lbl', tx(label), p);
       const box = mk('div', `seg ${cls}`, '', p);
@@ -13235,10 +13284,11 @@ function startWebpage(diag, loaderHost, live) {
     p.addEventListener('mousedown', keep);
     ballRoot.appendChild(p);
     panelEl = p;
-    pnl = { sel, mode, scope, resume, main, sw, note, msg, go: tx('menuTranslatePage') + (lang === 'en' ? ' (Alt+A)' : '（Alt+A）') };
+    pnl = { sel, msel, mnote, mkey: null, mode, scope, resume, main, sw, note, msg, go: tx('menuTranslatePage') + (lang === 'en' ? ' (Alt+A)' : '（Alt+A）') };
     listen(panelListeners, win, 'pointerdown', onPanelOutside, true);
-    // 先用手上的設定畫；這一頁還沒讀過設定才（檢查配對後）在背景讀
-    const read = !liveView && !!pairedOrigin() && readCredential() !== '';
+    // 先用手上的設定畫，每次打開都（檢查配對後）在背景重讀：拿到最新的模型與 PLaMo 能不能選（別的分頁改過也看得到）。
+    // 舊伺服器（沒有 meta.webpageModels）讀過一次就不再每次重讀
+    const read = (!liveView || webModels !== null) && !!pairedOrigin() && readCredential() !== '';
     panelMsg = liveView || read ? '' : 'notPaired';
     if (read) readSettings(onPanelRead);
     syncPanel();
@@ -13278,6 +13328,7 @@ function startWebpage(diag, loaderHost, live) {
     const shown = (k, cur) => (busy && saving.key === k ? saving.shown : cur);
     pnl.sel.value = shown('targetLang', v.targetLang);
     pnl.sel.disabled = busy;
+    syncModelSelect(shown('webpageModel', v.webpageModel), busy, lang);
     for (const [box, k, cur] of [[pnl.mode, 'displayMode', v.displayMode], [pnl.scope, 'scope', v.webpage.scope]]) {
       for (const b of box.children) {
         b.setAttribute('aria-pressed', String(b.getAttribute('data-v') === shown(k, cur)));
@@ -13294,6 +13345,27 @@ function startWebpage(diag, loaderHost, live) {
     pnl.msg.textContent = panelMsg ? t(panelMsg, lang) : '';
     pnl.msg.hidden = !panelMsg;
     placePanel();
+  }
+
+  // 翻譯模型下拉：選項＝伺服器的清單；目前的值不在清單（例如 PLaMo 檔案被刪）照樣列出並標「找不到」；
+  // 還沒讀到清單 → 只列目前的值、不能選；舊伺服器 → 同上，再加一行說明
+  function syncModelSelect(cur, busy, lang) {
+    const list = Array.isArray(webModels) ? webModels : [];
+    const opts = list.slice();
+    if (cur && opts.indexOf(cur) === -1) opts.push(cur);
+    const key = `${opts.join(',')}|${Array.isArray(webModels) ? list.join(',') : String(webModels)}|${lang}`;
+    if (pnl.mkey !== key) {
+      pnl.mkey = key;
+      for (const c of [...pnl.msel.childNodes]) pnl.msel.removeChild(c);
+      if (!opts.length) mk('option', '', '—', pnl.msel).value = '';
+      for (const m of opts) {
+        const missing = Array.isArray(webModels) && list.indexOf(m) === -1;
+        mk('option', '', (WEB_MODEL_NAMES[m] || t(WEB_MODEL_KEYS[m], lang)) + (missing ? t('webPanelModelMissing', lang) : ''), pnl.msel).value = m;
+      }
+    }
+    pnl.msel.value = cur || '';
+    pnl.msel.disabled = busy || !list.length;
+    pnl.mnote.hidden = webModels !== null;
   }
 
   function placePanel() {
@@ -13322,8 +13394,11 @@ function startWebpage(diag, loaderHost, live) {
   // 寫一項設定：一次只送一筆；沒配對只提示。內容用無原型物件；通行碼由 webRequest 送出當下才讀
   function saveQuick(key, value, shown) {
     const v = view();
-    const cur = key === 'targetLang' ? v.targetLang : key === 'displayMode' ? v.displayMode : key === 'scope' ? v.webpage.scope : null;
-    if (saving || cur === value || (key === 'targetLang' && TARGET_LANG_LIST.indexOf(value) === -1)) { syncPanel(); return; }
+    const cur = key === 'targetLang' ? v.targetLang : key === 'displayMode' ? v.displayMode : key === 'scope' ? v.webpage.scope
+      : key === 'webpageModel' ? v.webpageModel : null;
+    const bad = (key === 'targetLang' && TARGET_LANG_LIST.indexOf(value) === -1)
+      || (key === 'webpageModel' && (!Array.isArray(webModels) || webModels.indexOf(value) === -1));   // 只送伺服器清單裡的
+    if (saving || cur === value || bad) { syncPanel(); return; }
     if (!pairedOrigin() || readCredential() === '') { panelMsg = 'notPaired'; syncPanel(); return; }
     const body = noProto();
     body[key] = value;
