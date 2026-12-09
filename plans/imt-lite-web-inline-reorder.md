@@ -31,7 +31,7 @@
 
 ### 一、什麼段落用新格式（腳本判斷，全部成立才用；否則照現行 `formOf`）
 1. 僅譯文模式（`inPlace()`）、不是提示字／下拉選項／行內片段／前綴段落（`P.ph`、`P.opt`、`P.frag`、`P.prefix` 都為假）。
-2. `P.el` 不是 `<slot>`、沒有 open shadow root；每個收進來的文字節點所在的直屬子節點，其 `parentNode === P.el`（不跨 shadow／slot 指派）。
+2. `P.el` 在主文件裡、不在任何 shadow root 裡（`rootOf(P.el) === null`；shadow root 裡的普通 `<p>` 也照現行格式——Codex 審計畫第 3 點）；`P.el` 不是 `<slot>`、沒有 open shadow root；每個收進來的文字節點所在的直屬子節點，其 `parentNode === P.el`（不跨 shadow／slot 指派）。
 3. `P.el` 自己不是 flex／grid 容器（`itemsOf(P.el)` 為假：flex 子項的先後是版面，不可搬）；每個單位的 `display` 是行內系（不是 `isBlockDisplay`）。
 4. **可翻單位 ≥ 2 個**（0～1 個時現行固定格沒有對調問題，維持現狀，縮小影響面）。
 5. 每個帶字的直屬元素子節點都是「可翻單位」或「原樣單位」（一個元素裡有 2 個以上可翻的文字節點，例如 `<a><b>Jaguar</b> Cars</a>` → 首版不支援，整段照現行）。
@@ -86,28 +86,30 @@
 3. **解碼** `webInlineDecode(out, srcUnits, esc)` → `{ flow: [{ u: k } | { s: '文字' }], units: string[] } | null`：規則和伺服器 `inlineOk` 相同（兩邊各有一份、測試用同一組樣本）；`flow` 是輸出裡由左到右的順序。`resultOf` 的 `inline` 分支回 `{ flow, units }` 或 null。
 4. **寫入** `writeInline(P, r)`（`applyTranslation` 在僅譯文模式、結果帶 `flow` 時走這裡；寫入前的「文字與節點沒變」檢查、佔用衝突檢查、`P.res`／`P.state` 的處理和 `writeInPlace` 相同）：
    - **不移除網站的任何節點**（React 等框架握著節點參考，移除會讓它之後的 `removeChild`／`insertBefore` 丟例外）。只做三件事：改文字節點的 `nodeValue`（現行做法）、在 `P.el` 底下新建文字節點、在 `P.el` **同一個父元素內**搬動既有的直屬子節點。
-   - 記下原本的順序：`ordered.set(P.el, { orig: [...P.el.childNodes 當下的清單（不含腳本自己的節點）], made: [], P, hits })`（WeakMap）。已有紀錄（重套）→ 先照五之 1 還原再重做。
-   - 目標順序＝［頭側不動的節點］＋ `flow` 依序對應的節點 ＋［只有空白的直屬文字節點］＋［用不到的直屬文字節點］＋［尾側不動的節點］。
-     - `flow` 的第 j 段非空自由文字 → 第 j 個原有的「帶字直屬文字節點」（照原文順序取用），寫 `nodeValue`、照現行方式記進 `owned`（`orig`／`written`）。不夠用 → `doc.createTextNode()` 新建，記進 `madeText`（WeakSet）與紀錄的 `made`。
-     - 用不到的帶字直屬文字節點：`nodeValue` 寫成空字串（照樣記進 `owned`，還原時放回原文）。
+   - 記下原本的順序：`ordered.set(P.el, { orig: [...P.el.childNodes 當下的清單（不含腳本自己的節點）], applied: [], made: [], P })`（WeakMap）。已有紀錄（重套）→ 先照四之 6 還原再重做。**`applied`＝寫完、搬完之後 `P.el.childNodes` 的完整清單（含腳本新建的節點）**，之後用它偵測網站動過順序（見 5）。
+   - 目標順序＝［頭側不動的節點］＋ `flow` 依序對應的節點 ＋［用不到的直屬文字節點］＋［尾側不動的節點］。
+     - 自由文字先正規化：連續空白壓成一個；交界兩側都是中日文的純空白段刪掉（`webTightEdge`）。**正規化後長度大於 0 的每一段都要有一個文字節點承載，純空白的段也一樣**（兩個相鄰連結之間只隔一個空白、目標語言是英文時，這個空白不能掉——Codex 審計畫第 2 點）。
+     - 帶字的段 → 依序取用原有的「帶字直屬文字節點」；純空白的段 → 依序取用原有的「只有空白的直屬文字節點」，沒有了再用帶字的；都不夠 → `doc.createTextNode()` 新建，記進 `madeText`（WeakSet）與紀錄的 `made`。取用到的節點寫 `nodeValue`、照現行方式記進 `owned`（`orig`／`written`）。
+     - 用不到的直屬文字節點（帶字的、只有空白的都算）：`nodeValue` 寫成空字串（照樣記進 `owned`，還原時放回原文），排在尾側不動的節點之前。
      - `{ u: k }` → 那個單位的元素。可翻單位：它唯一的文字節點寫譯文（去頭尾空白；和原文相同就不寫）。原樣單位：不寫。
      - 空白：自由文字照模型輸出（連續空白壓成一個）；段與段、段與單位交界兩側都是中日文時不留空白（沿用 `webTightEdge`）。單位內原本的頭尾空白不保留（空白一律由自由文字帶）。
    - 搬動：由左到右比對目標順序與目前順序，位置不對的才搬；有 `Element.prototype.moveBefore`（Chromium 133+，搬動時保留動畫、焦點、iframe 狀態）就用它，沒有才用 `insertBefore`。順序本來就相同 → 一次都不搬（效果等同現行原地換字）。
    - 自己造成的變動不可觸發重翻：搬動前 `const pending = mo.takeRecords(); if (pending.length) onMutations(pending);`（先把網站的變動處理掉），搬完再 `mo.takeRecords()` 把這一段同步程式碼造成的紀錄丟掉（同步執行期間網站的程式跑不了，丟掉的只會是自己的）。`mo` 是頁面與各 shadow root 共用的那一個觀察器；本功能不進 shadow root（條件 2），所以只有這一個。
 5. **取文字要看「原本的順序」**：`extractPara` 最上層列舉 `P.el` 子節點的地方（`pushKids(el, …, top)`）改成：`ordered` 有這個元素的紀錄 → 用紀錄的 `orig` 清單（略過 `madeText` 的節點）。這樣已搬動的段落重新取文字時，`x.text`、`x.tnodes` 和搬動前相同，不會被當成「文字變了」而無限重翻。
-   - 列舉時發現目前的子節點集合（扣掉 `madeText`）和 `orig` 不一樣＝網站增減了子節點 → 這份紀錄作廢：`retranslate(P)`（它會 `removeTr` → 還原順序、放回原文 → 重新分類、重排；對照表命中就不重送）。
+   - 列舉時把目前的 `P.el.childNodes` 和紀錄的 `applied` **逐一比對（數量、成員、先後都要相同）**。不同＝網站增減了子節點，或只是把既有節點搬回原本的順序（成員相同、先後不同——只比成員會漏掉這種，Codex 審計畫第 1 點）→ 這份紀錄作廢：算一次 inline 拉鋸（見 7）、`retranslate(P)`（它會 `removeTr` → 還原順序、放回原文 → 重新分類、重排；對照表命中就不重送）。
+   - 網站只改順序時文字沒變，現有「文字與節點相同就不動」的捷徑會直接略過 → `onParaChanged` 在那個捷徑之前先做上面的 `applied` 比對（有 `ordered` 紀錄的段落才比）。
    - `madeText` 的節點對其他所有走訪都要隱形：`extractPara` 一律略過；`isOwnNode` 加上「是 `madeText` 裡的文字節點」；實作時逐一檢查網頁翻譯模組裡 `kidsOf`／`childNodes` 的呼叫點（挑段落、行內片段分段、slot 指派）並列在 commit 訊息裡。
 6. **還原** `restoreOrder(P)`（`restoreOwned` 最前面呼叫；所以「顯示原文」、切到雙語、`retranslate`、段落被丟掉、整頁關閉都會走到）：
    - `made` 的節點：`parentNode === P.el` 才 `remove()`（是腳本自己建的，網站沒有它的參考）。
    - `orig` 裡仍是 `P.el` 子節點的，照原本的先後一個接一個放回（`moveBefore`／`insertBefore`，同一個父元素）；已不在的略過；網站後來加進來的節點不動。
    - 同樣用 `takeRecords` 前後包住；`ordered.delete(P.el)`。之後 `restoreNode` 照現行把文字放回。
    - 「再翻一次」：對照表命中 → `applyMemo` → `writeInline` 重套（同一份輸出，結果相同）。
-7. **拉鋸**：網站自己把順序改回去、或每次重繪都重建子節點 → 會進 5 的「紀錄作廢」。同一個段落在現行拉鋸時間窗內第 3 次作廢 → `P.noInline = true`（這一段之後用現行格式），不再搬。沿用現有 `foughtEls`／`hits` 的門檻與診斷 `web-own`，多一個 `{"order":1}`。
+7. **拉鋸**：網站自己把順序改回去、或每次重繪都重建子節點 → 會進 5 的「紀錄作廢」。計數另外存一份 `inlineFights`（WeakMap：`P.el` → `{ n, t0 }`），**只共用現行的時間窗與次數常數（`WEB_FIGHT_WINDOW_MS`、`WEB_FIGHT_MAX`），不寫 `foughtEls`、不呼叫 `giveUp`／`fightTick`**（那兩個是「整段放棄不翻」，這裡要的是「這一段改用現行格式繼續翻」——Codex 審計畫第 4 點）。同一個段落在時間窗內作廢達門檻 → 還原順序、`P.noInline = true`、照現行格式重排；診斷 `web-inline {"fight":1}`。
 8. **退路順序**（每段）：新格式（伺服器內含補翻一次）→ 回 `fallback` 或腳本解碼不過 → `P.noInline = true`、照現行固定格重送 → 再不過 → `P.split = true` 逐節點（現行）。對照表鍵 `memoKey` 多一種：帶 `units` 的是 `` `${head}\u0000U\u0000${text}` ``，不和 `M`、`F`、純文字共用。
 9. **分批** `planWebBatches`：帶 `units` 的 item 的標記數＝單位數，照 `WEB_BATCH_MAX_MARKS`（24）計；同一批裡不同時放 `marks` 與 `units` 的段落（純文字可以和任一種同批）——少一個模型要同時套兩節規則的變數。
 10. **雙語對照模式**：不受影響（`formOf` 在非僅譯文模式照舊回 `plain`）。從僅譯文切到雙語：`restoreOwned` → 順序還原；雙語的譯文＝`flow` 各段接起來的字（`P.res.text`）。從雙語切回：照現行，多節點且沒有逐節點結果 → 重排、對照表命中。
 11. **診斷**：`web-inline {"use":1,"units":n,"moved":m,"made":k}`、不符合條件的原因分類、`inlineOff`（整頁關掉的原因：old-server／plamo／setting）。
-12. 版本：0.15.14 已被同伴預約 → 本功能用 **0.15.15 以後**。
+12. 版本：0.15.18 以前都已用掉 → 本功能用 **0.15.19 以後**。
 
 ### 五、提示詞草稿（prompts/webpage-inline-v1.md；例句不用測試句）
 ```
@@ -160,6 +162,9 @@
   - 退路：回 `fallback` → 現行格式 → 逐節點；回應沒有 `inline: true`（舊伺服器）→ 丟掉結果、整頁關、重送現行格式；`noInline` → 整頁關。
   - 切換顯示方式（僅譯文 ↔ 雙語）來回各一次，順序與文字都正確。
   - 同批不混 `marks` 與 `units`。
+  - （Codex 審計畫第 1 輪補的）網站只把既有節點搬回原本的先後、不增不減 → 偵測到、還原後重翻，連續達門檻 → 改用現行格式**繼續翻**（不是整段放棄：`foughtEls` 沒有這個元素、段落最後有譯文）。
+  - 兩個相鄰連結之間只有一個空白、目標語言英文 → 套用後兩個連結之間仍有一個空白；譯文只有空白的自由文字段有節點承載；還原後空白節點的 `nodeValue` 與翻譯前相同。
+  - shadow root 裡含兩個普通連結的 `<p>` → 送現行格式（不帶 `units`）。
 - **真機（Edge，逐張看截圖；每一類至少一頁，不是只看出問題的那頁）**：
   - 類型 1：維基 Drum_brake 歷史節 Jaguar 句（連結的字、語序、滑鼠移上連結看網址對不對）、Bicycle_brake 首段、Electric_car 首段。
   - 類型 2：Electric_car「In 2023…」段（引用編號的位置）。
@@ -193,7 +198,8 @@
 - 和同伴的改動撞在同幾個函式：階段 1、2 都排在它合進來之後；本計畫在 `sendBatch` 只加欄位。
 
 ## 審查紀錄
-- **尚未經 Codex 審查**：第 1 次送審時 Codex 額度用完（已用 95%，額度重置後再送）。審過之前不實作。
+- 第 1 次送審時 Codex 額度用完，額度重置後補送。
+- **Codex 第 1 輪（needs-attention，2 high＋2 medium，全部採納）**：(1) 只比子節點成員偵測不到網站把節點搬回原順序 → 記 `applied` 完整清單、逐一比對先後；(2) 純空白的自由文字段沒有節點承載 → 正規化後非空的每段都配節點；(3) 條件沒排除 shadow root 裡的普通段落 → 加 `rootOf(P.el) === null`；(4) 沿用 `foughtEls` 會整段放棄 → 另存 `inlineFights`，達門檻只改用現行格式。
 
 ## 階段 0 結果（2026-12-09，實驗伺服器 8789、haiku、zh-TW）
 
