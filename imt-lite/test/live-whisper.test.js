@@ -42,7 +42,7 @@ const SPEECH = (label, ms = 500) => {
 };
 const SILENCE = (ms = 500) => Buffer.alloc(Math.round(ms * 32));
 
-function setup(t, { env = {}, limits = {}, cfgPatch = {}, workerCommand } = {}) {
+function setup(t, { env = {}, limits = {}, cfgPatch = {}, workerCommand, childMarker } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'm-'));
   const logFile = path.join(dir, 'fake.log');
   const cfg = { current: deepMerge(defaultConfig(), cfgPatch) };
@@ -56,6 +56,7 @@ function setup(t, { env = {}, limits = {}, cfgPatch = {}, workerCommand } = {}) 
     killTree: fastKill,
     workerCommand: workerCommand || (() => ({ command: process.execPath, args: [FAKE], checkExists: true })),
     limits: { restartBackoffMs: [20, 20, 20], cooldownMs: 300, fatalRetryMs: 100, shutdownGraceMs: 500, ...limits },
+    ...(childMarker ? { childMarker } : {}),
   });
   const results = [];
   const itemErrors = [];
@@ -448,4 +449,15 @@ test('快速模式修訂 4：會話結束 → releaseAfterSec 到期 stop（stat
   await until(() => s.m.getStatus().state === 'ready', '重新載入');
   assert.equal(s.launches().length, 2);
   assert.equal((await svc.poll({ sessionId: r2.sessionId })).state, 'ready');
+});
+test('實例 marker：有給 childMarker 時命令列最後多帶 --imt-instance=<marker>；回空值 → 不啟動、error', async (t) => {
+  const s = setup(t, { childMarker: () => 'imt-inst-0123456789ab' });
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  assert.deepEqual(s.launches()[0].argv.slice(-5), ['--model', 'large-v3-turbo', '--device', 'auto', '--imt-instance=imt-inst-0123456789ab']);
+  const s2 = setup(t, { childMarker: () => null });
+  s2.m.ensureStarted();
+  await until(() => s2.m.getStatus().state === 'error', 'error');
+  assert.equal(s2.launches().length, 0);
+  assert.ok(s2.logs.some((l) => l.includes('event=whisper-no-instance')));
 });

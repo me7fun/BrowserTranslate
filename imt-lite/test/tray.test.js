@@ -1,0 +1,223 @@
+'use strict';
+// 系統匣啟動器的核心（tray/ImtTray.cs）：用 Windows PowerShell 的 Add-Type 編譯後直接呼叫。
+// 只在 Windows 跑（啟動器只做 Windows）。選單與圖示靠真機截圖驗收。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFile } = require('node:child_process');
+
+const CS = path.join(__dirname, '..', 'tray', 'ImtTray.cs');
+const win = process.platform === 'win32';
+
+function ps(script, timeoutMs = 120000) {
+  return new Promise((resolve, reject) => {
+    const full = `$ErrorActionPreference = 'Stop'\nAdd-Type -Path '${CS}' -ReferencedAssemblies 'System.Web.Extensions'\n${script}`;
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', full], { windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (err) { reject(new Error(`${err.message}\n${stderr}`)); return; }
+        resolve(String(stdout).trim());
+      });
+  });
+}
+
+let root;
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-tray-test-')); });
+test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+test('ImtTray.cs 是 UTF-8 BOM、imt-tray.ps1 是 UTF-8 BOM、imt-tray.vbs 只有 ASCII（Windows 的工具用系統字碼頁讀沒有 BOM 的檔）', () => {
+  for (const f of ['ImtTray.cs', 'imt-tray.ps1']) {
+    const b = fs.readFileSync(path.join(__dirname, '..', 'tray', f));
+    assert.deepEqual([...b.subarray(0, 3)], [0xef, 0xbb, 0xbf], f);
+  }
+  const v = fs.readFileSync(path.join(__dirname, '..', 'tray', 'imt-tray.vbs'));
+  assert.ok(v.every((x) => x < 0x80), 'vbs 只能有 ASCII');
+});
+
+test('Logic.Compute：五種狀態＋另一個伺服器', { skip: !win, timeout: 120000 }, async () => {
+  const out = await ps(`
+$c = @(
+  [ImtTray.Logic]::Compute($false, $true,  $false, 0, 0, $false),
+  [ImtTray.Logic]::Compute($false, $false, $true,  0, 0, $false),
+  [ImtTray.Logic]::Compute($false, $true,  $false, 0, 0, $true),
+  [ImtTray.Logic]::Compute($true,  $false, $false, 59999, 5, $false),
+  [ImtTray.Logic]::Compute($true,  $false, $false, 60000, 0, $false),
+  [ImtTray.Logic]::Compute($true,  $false, $true,  99999, 2, $false),
+  [ImtTray.Logic]::Compute($true,  $false, $true,  99999, 3, $false)
+)
+($c | ForEach-Object { [string]$_ }) -join ','`);
+  assert.equal(out, 'Stopped,Crashed,External,Starting,Unresponsive,Running,Unresponsive');
+});
+
+test('Logic.CanAutoRestart：10 分鐘內最多 3 次', { skip: !win, timeout: 120000 }, async () => {
+  const out = await ps(`
+$now = Get-Date
+$h = New-Object 'System.Collections.Generic.List[datetime]'
+$r = @([ImtTray.Logic]::CanAutoRestart($h, $now))
+$h.Add($now.AddMinutes(-1)); $h.Add($now.AddMinutes(-2))
+$r += [ImtTray.Logic]::CanAutoRestart($h, $now)
+$h.Add($now.AddMinutes(-3))
+$r += [ImtTray.Logic]::CanAutoRestart($h, $now)
+$h.Clear(); $h.Add($now.AddMinutes(-11)); $h.Add($now.AddMinutes(-12)); $h.Add($now.AddMinutes(-13))
+$r += [ImtTray.Logic]::CanAutoRestart($h, $now)
+($r | ForEach-Object { [string]$_ }) -join ','`);
+  assert.equal(out, 'True,True,False,True');
+});
+
+// 假伺服器：server.js 讀 IMT_TRAY_CONTROL 與標準輸入的 stop、提供 /api/status（檢查 X-Token）；
+// 環境 FAKE_MODE=crash-once：第一次啟動 1.5 秒後以代碼 4 結束（記在 marker 檔），之後正常。instance.js --cleanup 永遠回 0（或照 FAKE_CLEANUP 回）
+function makeFakeServer(dir, port, token, { cleanupCode = 0 } = {}) {
+  fs.mkdirSync(path.join(dir, 'userscript'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ port, token }));
+  fs.writeFileSync(path.join(dir, 'userscript', 'translate.user.js'), '// ==UserScript==\n// @version      9.8.7\n// ==/UserScript==\n');
+  fs.writeFileSync(path.join(dir, 'instance.js'), `process.stdout.write('{"ok":${cleanupCode === 0}}\\n'); process.exit(${cleanupCode});\n`);
+  fs.writeFileSync(path.join(dir, 'server.js'), `
+const http = require('http'); const fs = require('fs');
+const mark = __dirname + '/crashed-once';
+if (fs.existsSync(__dirname + '/crash-once') && !fs.existsSync(mark)) { fs.writeFileSync(mark, '1'); console.log('fake: will crash'); setTimeout(() => process.exit(4), 1500); }
+const srv = http.createServer((req, res) => {
+  if (req.headers['x-token'] !== ${JSON.stringify(token)}) { res.writeHead(401); res.end('{}'); return; }
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ ok: true, plamo: { state: 'loaded' }, whisper: { state: 'stopped' } }));
+}).listen(${port}, '127.0.0.1', () => console.log('fake: 伺服器已啟動 control=' + process.env.IMT_TRAY_CONTROL));
+process.stdin.on('data', (d) => { if (String(d).includes('stop')) { console.log('fake: got stop'); srv.close(); process.exit(0); } });
+process.stdin.on('end', () => process.exit(0));
+`);
+}
+
+function freePort() {
+  return new Promise((resolve) => {
+    const s = require('node:net').createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
+  });
+}
+
+// 等狀態（PowerShell 迴圈）：回傳一行 JSON
+const waitState = (want, ms = 20000) => `
+$t0 = Get-Date
+while (((Get-Date) - $t0).TotalMilliseconds -lt ${ms}) { $s = $sup.Snap(); if ([string]$s.State -eq '${want}' -and -not $s.Stopping) { break }; Start-Sleep -Milliseconds 100 }
+$s = $sup.Snap()
+`;
+const dump = `[pscustomobject]@{ state = [string]$s.State; plamo = $s.Plamo; whisper = $s.Whisper; code = $s.LastExitCode; serial = $s.ExitSerial; leftover = $s.Leftover; tail = ($s.Tail -join '|') } | ConvertTo-Json -Compress`;
+
+test('Supervisor：啟動中 → 執行中（健康檢查帶通行碼）→ 停止送 stop、已停止；腳本版本從標頭讀', { skip: !win, timeout: 120000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(root, 's-'));
+  const port = await freePort();
+  makeFakeServer(dir, port, 'tok-123');
+  const log = path.join(dir, 'logs', 'server.log');
+  const out = await ps(`
+$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${dir}', '${log}')
+$v = $sup.ScriptVersion()
+$started = $sup.Start()
+$first = [string]$sup.Snap().State
+${waitState('Running')}
+$run = ${dump}
+$sup.Stop()
+${waitState('Stopped')}
+$stop = ${dump}
+"$v;$started;$first;$run;$stop"`);
+  const [v, started, first, run, stop] = out.split(';');
+  assert.equal(v, '9.8.7');
+  assert.equal(started, 'True');
+  assert.equal(first, 'Starting');
+  const r = JSON.parse(run);
+  assert.equal(r.state, 'Running');
+  assert.equal(r.plamo, 'loaded');
+  assert.equal(r.whisper, 'stopped');
+  assert.match(r.tail, /fake: 伺服器已啟動 control=1/);
+  const s = JSON.parse(stop);
+  assert.equal(s.state, 'Stopped');
+  assert.equal(s.code, 0);
+  assert.equal(s.serial, 0, '使用者停止不算異常結束');
+  assert.match(s.tail, /fake: got stop/);
+  assert.match(fs.readFileSync(log, 'utf8'), /伺服器已啟動/);
+});
+
+test('Supervisor：連接埠已被別人占用 → 不啟動、狀態是另一個伺服器', { skip: !win, timeout: 120000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(root, 's-'));
+  const blocker = require('node:net').createServer();
+  await new Promise((r) => blocker.listen(0, '127.0.0.1', r));
+  const port = blocker.address().port;
+  makeFakeServer(dir, port, 't');
+  try {
+    const out = await ps(`
+$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${dir}', '${path.join(dir, 'l.log')}')
+$started = $sup.Start()
+"$started;" + [string]$sup.Snap().State`);
+    assert.equal(out, 'False;External');
+  } finally { blocker.close(); }
+});
+
+test('Supervisor：異常結束 → 異常結束（代碼）→ 清理通過後自動重啟回到執行中', { skip: !win, timeout: 120000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(root, 's-'));
+  const port = await freePort();
+  makeFakeServer(dir, port, 'tok');
+  fs.writeFileSync(path.join(dir, 'crash-once'), '1');
+  const out = await ps(`
+$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${dir}', '${path.join(dir, 'l.log')}')
+[void]$sup.Start()
+${waitState('Running')}
+$t0 = Get-Date
+while (((Get-Date) - $t0).TotalMilliseconds -lt 20000) { $s = $sup.Snap(); if ($s.ExitSerial -ge 1 -and [string]$s.State -eq 'Running') { break }; Start-Sleep -Milliseconds 100 }
+$s = $sup.Snap()
+$after = ${dump}
+$sup.Stop()
+$after`);
+  const a = JSON.parse(out);
+  assert.equal(a.serial, 1);
+  assert.equal(a.code, 4);
+  assert.equal(a.state, 'Running', a.tail);
+  assert.match(a.tail, /自動重啟/);
+});
+
+test('Supervisor：異常結束後清理沒通過 → 不自動重啟、狀態留在異常結束並帶殘留說明', { skip: !win, timeout: 120000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(root, 's-'));
+  const port = await freePort();
+  makeFakeServer(dir, port, 'tok', { cleanupCode: 2 });
+  fs.writeFileSync(path.join(dir, 'crash-once'), '1');
+  const out = await ps(`
+$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${dir}', '${path.join(dir, 'l.log')}')
+[void]$sup.Start()
+$t0 = Get-Date
+while (((Get-Date) - $t0).TotalMilliseconds -lt 20000) { $s = $sup.Snap(); if ($s.Leftover) { break }; Start-Sleep -Milliseconds 100 }
+Start-Sleep -Milliseconds 500
+$s = $sup.Snap()
+${dump}`);
+  const a = JSON.parse(out);
+  assert.equal(a.state, 'Crashed');
+  assert.equal(a.code, 4);
+  assert.match(a.leftover, /"ok":false/);
+});
+
+test('imt-tray.ps1 能被 Windows PowerShell 解析（沒有語法錯誤）', { skip: !win, timeout: 60000 }, async () => {
+  const file = path.join(__dirname, '..', 'tray', 'imt-tray.ps1');
+  const out = await new Promise((resolve, reject) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${file}', [ref]$null, [ref]$e); ($e | ForEach-Object { $_.Message }) -join '|'`],
+    { windowsHide: true }, (err, stdout) => (err ? reject(err) : resolve(String(stdout).trim())));
+  });
+  assert.equal(out, '');
+});
+
+test('Supervisor：重新啟動回到執行中（新的 pid）；停止進行中再按一次停止會等它做完才回來', { skip: !win, timeout: 120000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(root, 's-'));
+  const port = await freePort();
+  makeFakeServer(dir, port, 'tok');
+  const out = await ps(`
+$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${dir}', '${path.join(dir, 'l.log')}')
+[void]$sup.Start()
+${waitState('Running')}
+$sup.Restart()
+${waitState('Running')}
+$r = [string]$s.State
+$bg = [PowerShell]::Create(); [void]$bg.AddScript({ param($x) $x.Stop() }).AddArgument($sup); $h = $bg.BeginInvoke()
+$t0 = Get-Date; while (-not $sup.Snap().Stopping -and ((Get-Date) - $t0).TotalSeconds -lt 5) { Start-Sleep -Milliseconds 5 }
+$sup.Stop()
+$after = [string]$sup.Snap().State
+[void]$bg.EndInvoke($h)
+"$r;$after;" + (($sup.Snap().Tail | Where-Object { $_ -like '*已啟動伺服器*' }).Count)`);
+  const [r, after, starts] = out.split(';');
+  assert.equal(r, 'Running');
+  assert.equal(after, 'Stopped', '第二次 Stop 回來時已經停好');
+  assert.equal(starts, '2');
+});
