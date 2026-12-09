@@ -88,7 +88,7 @@ test('快取鍵：帶標記的段落多一個 markup（標記規則版本），�
   assert.equal(paragraphKey(base), makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: 'Hello' } }));
   const t = `${M(1, 'Hi')} ${M(2, 'there')}`;
   const marked = paragraphKey({ ...base, text: t, marks: 2 });
-  assert.equal(marked, makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: t, markup: 'webpage-markers-v3' } }));
+  assert.equal(marked, makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: t, markup: 'webpage-markers-v4' } }));
   assert.notEqual(marked, paragraphKey({ ...base, text: t }));
 });
 
@@ -178,10 +178,10 @@ test('PLaMo 路徑：帶標記的段落整段送；標記保留 → 寫快取；
 // 真機 GAAHLERI 徽章 <span>10</span> %オフ：兩個節點各一對標記，模型把「%」漏掉變成「10折扣」
 test('標記提示詞 v3：數字、百分比、貨幣符號、單位不可因為分在不同標記而漏掉（附例）；舊版檔名不留', () => {
   const dir = path.join(__dirname, '..', 'prompts');
-  const md = fs.readFileSync(path.join(dir, 'webpage-markers-v3.md'), 'utf8');
+  const md = fs.readFileSync(path.join(dir, 'webpage-markers-v4.md'), 'utf8');
   const rule = md.split('\n').find((l) => l.startsWith('6. '));
   assert.ok(rule, '有第 6 條規則');
   assert.match(rule, /數字、百分比、貨幣符號與單位.*不可因為被分在不同的標記裡而漏掉或重複/);
   assert.ok(rule.includes('`⟦1⟧10⟦/1⟧⟦2⟧ %オフ⟦/2⟧` → `⟦1⟧10⟦/1⟧⟦2⟧% 折扣⟦/2⟧`'));
-  for (const old of ['webpage-markers-v1.md', 'webpage-markers-v2.md']) assert.equal(fs.existsSync(path.join(dir, old)), false, `${old} 已改名`);
+  for (const old of ['webpage-markers-v1.md', 'webpage-markers-v2.md', 'webpage-markers-v3.md']) assert.equal(fs.existsSync(path.join(dir, old)), false, `${old} 已改名`);
 });

@@ -89,7 +89,7 @@ test('快取鍵：帶 kind 的段落鍵多一個 kind，不帶的鍵和加功能
   assert.equal(new Set([legacy, ...wp.ITEM_KINDS.map((kind) => paragraphKey({ ...base, kind }))]).size, 5, '四種 kind 與不帶 kind 的鍵都不同');
   const t = `${M(1, 'Add')} ${M(2, 'to cart')}`;
   assert.equal(paragraphKey({ ...base, text: t, marks: 2, kind: 'button' }),
-    makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: t, markup: 'webpage-markers-v3', kind: 'button' } }));
+    makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: t, markup: 'webpage-markers-v4', kind: 'button' } }));
   // PLaMo、思考開關的鍵也一樣：不帶 kind 逐字不變、帶了才多一個
   assert.equal(paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: 'ホーム', plamoGlossary: 'fp' }),
     makeKey({ task: 'webpage', model: 'plamo', promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: 'ホーム', plamoGlossary: 'fp' } }));
