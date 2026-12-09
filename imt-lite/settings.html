@@ -615,6 +615,13 @@
         <button type="button" class="imt-btn" id="fatal-retry"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-refresh"/></svg><span data-i18n="fatal.retry"></span></button>
       </div>
 
+      <!-- 安裝的腳本比伺服器上的舊：每個分頁上方都提醒重新安裝（YouTube、X 等禁止動態執行的網站只跑安裝版，要重裝才會用到新版）；
+           renderOutdated() 決定顯示與文字 -->
+      <div class="imt-banner" id="us-outdated" role="status" hidden>
+        <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+        <span><span id="us-outdated-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
+      </div>
+
       <!-- ========== 基本設定 ========== -->
       <div id="page-general" class="imt-page" data-page="general" hidden>
         <section aria-labelledby="h-prefs">
@@ -2138,6 +2145,8 @@
       "us.imgGateAuto": "圖片翻譯要瀏覽器腳本 0.10.0 以上。大多數網站會自動更新到 {latest}。新版會在背景下載：開這個設定頁時會檢查（距上次檢查不到 10 分鐘時會略過，請 10 分鐘後再重新整理一次這個設定頁）；下載完後回到該網頁重新整理即可。這個設定頁與 X 等禁止動態執行的網站只會用安裝的版本（目前 {version}）；想立即生效、或在 X 等網站使用圖片翻譯，請按「重新安裝腳本」在 Tampermonkey 重新安裝一次。",
       "us.reinstall": "重新安裝腳本",
       "us.shellOld": "安裝的腳本外殼較舊，請按「重新安裝腳本」。",
+      "us.outdated": "安裝的瀏覽器腳本是 {current}，伺服器上的是 {latest}。請按「重新安裝腳本」更新。",
+      "us.outdatedAuto": "安裝的瀏覽器腳本是 {current}，伺服器上的是 {latest}。大多數網站會自動用新版；YouTube、X 等禁止動態執行的網站只會用安裝的版本，要在這些網站用到新版，請按「重新安裝腳本」。",
 
       "cache.title": "快取",
       "cache.desc": "翻過的內容會存成快取，同樣的內容再翻時直接用，不必再呼叫 Claude。",
@@ -2872,6 +2881,8 @@
       "us.imgGateAuto": "Image translation needs browser script 0.10.0 or later. On most sites the script updates itself to {latest}. The new version downloads in the background: opening this settings page checks for it (the check is skipped if the last one was less than 10 minutes ago; in that case, reload this settings page again after 10 minutes). Once it has downloaded, go back to that site and reload the page. This settings page and sites that block dynamic code, such as X, use only the installed version (currently {version}); to use it right away, or to use image translation on X and similar sites, click \"Reinstall script\" and reinstall it in Tampermonkey.",
       "us.reinstall": "Reinstall script",
       "us.shellOld": "The installed script's outer shell is outdated. Please click \"Reinstall script\".",
+      "us.outdated": "The installed browser script is {current}; the server has {latest}. Please click \"Reinstall script\" to update.",
+      "us.outdatedAuto": "The installed browser script is {current}; the server has {latest}. Most sites use the new version automatically; sites that block dynamic code, such as YouTube and X, use only the installed version. To get the new version on those sites, click \"Reinstall script\".",
 
       "cache.title": "Cache",
       "cache.desc": "Translations are cached, so repeated content is reused without calling Claude again.",
@@ -3606,6 +3617,8 @@
       "us.imgGateAuto": "画像翻訳を使うには、ブラウザスクリプト 0.10.0 以上が必要です。ほとんどのサイトでは {latest} に自動更新されます。新しいバージョンはバックグラウンドでダウンロードされます。この設定ページを開いたときに確認します（前回の確認から 10 分たっていないときは省略されるので、10 分後にこの設定ページをもう一度再読み込みしてください）。ダウンロード後にそのサイトのページを再読み込みすれば使えます。この設定ページと、X など動的実行を禁止しているサイトでは、インストールしたバージョン（現在 {version}）だけが使われます。すぐに使いたい場合や、X などのサイトで画像翻訳を使うには、「スクリプトを再インストール」を押して Tampermonkey でもう一度インストールしてください。",
       "us.reinstall": "スクリプトを再インストール",
       "us.shellOld": "インストール済みスクリプトの外殻が古くなっています。「スクリプトを再インストール」を押してください。",
+      "us.outdated": "インストール済みのブラウザスクリプトは {current}、サーバー上は {latest} です。「スクリプトを再インストール」を押して更新してください。",
+      "us.outdatedAuto": "インストール済みのブラウザスクリプトは {current}、サーバー上は {latest} です。ほとんどのサイトでは自動的に新しいバージョンが使われますが、YouTube や X など動的実行を禁止しているサイトではインストールしたバージョンだけが使われます。それらのサイトで新しいバージョンを使うには「スクリプトを再インストール」を押してください。",
 
       "cache.title": "キャッシュ",
       "cache.desc": "翻訳結果はキャッシュされ、同じ内容は Claude を呼び出さずに再利用されます。",
@@ -4340,6 +4353,14 @@
     if (c > 0) return { key: tk('us.update'), vars: { latest: latest, current: cur }, canInstall: true };
     if (c < 0) return { key: tk('us.newer'), vars: { latest: latest, current: cur }, canInstall: true };
     return { key: tk('us.installed'), vars: { v: cur }, canInstall: true };
+  }
+  // 每個分頁上方的提醒：安裝的腳本比伺服器上的舊。和「瀏覽器腳本」一列同一個判斷（scriptStatus），不必提醒回 null。
+  // 其他網頁會自動換新版的（us.autoUpdate）→ 說明哪些網站只跑安裝版、要重裝；不會自動換的（us.update）→ 直接請重裝
+  function scriptOutdatedNotice(installedRaw, servedRaw, loaderRaw, autoUpdate) {
+    var st = scriptStatus(installedRaw, servedRaw, loaderRaw, autoUpdate);
+    if (st.key === tk('us.autoUpdate')) return { key: tk('us.outdatedAuto'), vars: st.vars };
+    if (st.key === tk('us.update')) return { key: tk('us.outdated'), vars: st.vars };
+    return null;
   }
   // 「網頁翻譯」卡片與「懸浮球」分頁上方的提示：這些設定要已安裝的腳本 >= 0.6.0 才會在一般網站生效
   // （0.6.0 才把腳本能執行的網站放寬到所有網站）。回 null＝不必提示；否則回字典鍵與參數。
@@ -5923,11 +5944,19 @@
     $('us-state').textContent = t(st.key, st.vars);
     $('us-install').hidden = !st.canInstall;
     $('us-help').hidden = !st.canInstall;
+    renderOutdated();
     renderScriptGate();
     renderWriteGate();
     renderImageGate();
     renderLiveGate();
     renderShellGate();
+  }
+  // 每個分頁上方的「安裝的腳本比伺服器上的舊」提醒：跟著同一組屬性與設定走
+  function renderOutdated() {
+    var el = document.documentElement;
+    var n = scriptOutdatedNotice(el.getAttribute('data-imt-userscript'), (state.meta || {}).userscriptVersion, el.getAttribute('data-imt-loader'), (state.settings || {}).userscriptAutoUpdate === true);
+    $('us-outdated').hidden = !n;
+    if (n) $('us-outdated-text').textContent = t(n.key, n.vars);
   }
   // 「網頁翻譯」區的外殼提示：跟著同一組屬性走（等 data-imt-userscript 出現才判斷，不在一載入就下結論）
   function renderShellGate() {
