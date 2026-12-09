@@ -213,7 +213,7 @@ function demoteEntry(entry) {
 // 結果形狀 { translations: Map<原文, 譯文>, cached, retried, durationMs }；history 只記一筆。
 // 結算給等待者的錯誤一律是 publicError。整段不丟出、不留未處理的拒絕。
 async function runSharedJob(entry, ctx) {
-  const { missTexts, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, inflight } = ctx;
+  const { missTexts, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, warmPool, inflight } = ctx;
   const t0 = Date.now();
   const count = missTexts.length;
   let recorded = false;
@@ -258,6 +258,8 @@ async function runSharedJob(entry, ctx) {
           validate: makeWebpageValidator(promptItems),
           systemPrompt: loadSystemPrompt(),
           // 刻意不傳 jsonSchema（不加 --json-schema）：帶了 CLI 內部每次多跑一輪；格式由系統提示要求、makeWebpageValidator 自驗
+          // 預熱池（項目 D）：開著就用預先開好的行程（runClaudeJsonFast 的 pool 參數）
+          pool: warmPool,
         };
         // 預設關掉延伸思考：關著一批 20 段約 10 秒；開著實測一批 20 段 119–127 秒（期限另見 THINKING_MIN_TIMEOUT_MS）。
         // 開關看請求送出當下的快照（與快取鍵、期限一致），不看這裡的 store.get()；呼叫端 env 的其他鍵保留
@@ -301,7 +303,8 @@ async function runSharedJob(entry, ctx) {
   }
 }
 
-// deps: { store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions }（與 translateSubtitles 相同）
+// deps: { store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, warmPool? }（與 translateSubtitles 相同；
+//   warmPool 是 claude-pool.js 的預熱池，沒給就每批啟動新行程）
 // opts: { urgent }——urgent 的工作在佇列裡插隊（可臨時多跑 1 個，見 queue.js）。
 // 回傳 { promise, cancel, promote }：
 //   promise 成功值 { items: [{ id, text }], cached, retried, durationMs }——items 與請求同數量、同順序、
@@ -397,7 +400,7 @@ function translateWebpage(body, deps, opts = {}) {
           inflight.set(jobKey, entry);
           runSharedJob(entry, {
             missTexts, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log,
-            ensureIsolation, runClaude, claudeOptions, inflight,
+            ensureIsolation, runClaude, claudeOptions, warmPool: deps.warmPool, inflight,
           }).catch(() => log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯共用工作意外錯誤`));
         }
         const shared = await waited;

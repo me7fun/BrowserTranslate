@@ -10,6 +10,13 @@
 //                            輸出改成逐行串流（見 main 裡 emitEnvelope 的說明）；啟動紀錄 kind 仍是 'json'，另記 stream:true。
 //                            額外模式：schema-text-once（反白：第一次 kind:"text" 但多帶 reading，重試時正常）、
 //                            ok-then-exit（正常外殼之後以結束碼 2 結束）、ok-then-linger（正常外殼之後等 FAKE_CLAUDE_LINGER_MS 才結束）
+//   --input-format stream-json＋--include-partial-messages（預熱池的網頁翻譯，runClaudeJsonFast 帶 pool；
+//                            啟動自檢的預熱池模式也是這一組）：一啟動就記 { kind:'pool-spawn', at }，等 stdin 結束後
+//                            從第一行 user 訊息取出文字區塊當提示，之後和 stream-json＋--include-partial-messages 完全相同
+//                           （啟動紀錄另記 pooled:true）。訊息裡沒有 <input> 的是預熱池模式的啟動自檢：
+//                            記 { kind:'pool-check' }、印 init 後掛著（和文字輸入的隔離自檢一樣等著被殺）。
+//   FAKE_CLAUDE_POOL_INIT    只影響上一行那種行程：JSON 覆寫 init 欄位（例如 {"tools":["Read"]}）；'none'＝不印 init
+//   FAKE_CLAUDE_POOL_EXIT_MS 只影響上一行那種行程：閒置（還沒收到訊息）這麼多毫秒就自己以 0 結束
 //   FAKE_CLAUDE_MODE         json 模式：ok｜bad-once｜bad-always｜schema-once｜schema-always｜fence｜
 //                            exit-error｜is-error｜bad-envelope｜huge｜hang｜
 //                            leak-stderr｜leak-result｜leak-json｜leak-envelope（見下方「外流測試」）｜
@@ -110,6 +117,17 @@ function parseCues(prompt) {
   return parseInput(prompt).cues || [];
 }
 
+// 預熱池的 stdin：第一行是一則 user 訊息，content＝[{type:'text', text}]；取出文字（不是這個形狀就回空字串）
+function pooledPrompt(raw) {
+  const line = String(raw).split('\n')[0];
+  try {
+    const msg = JSON.parse(line);
+    const content = msg && msg.type === 'user' && msg.message && msg.message.content;
+    if (Array.isArray(content)) return content.filter((c) => c && c.type === 'text').map((c) => String(c.text)).join('\n');
+  } catch { /* 不是 JSON */ }
+  return '';
+}
+
 function isWebpageRequest(prompt) {
   const input = parseInput(prompt);
   return Array.isArray(input.items) && !('cues' in input) && !('speakers' in input);
@@ -181,8 +199,17 @@ async function main() {
     return;
   }
 
-  // 帶 --input-format stream-json 的是圖片翻譯（runClaudeImageJson），要在隔離自檢的分支之前分出去
-  if (argValue('--input-format') === 'stream-json') { await imageMain(); return; }
+  // 帶 --input-format stream-json＋--include-partial-messages 的是預熱池的網頁翻譯（runClaudeJsonFast 帶 pool）
+  const pooled = argValue('--input-format') === 'stream-json' && argv.includes('--include-partial-messages');
+  // 其他帶 --input-format stream-json 的是圖片翻譯（runClaudeImageJson）／直播，要在隔離自檢的分支之前分出去
+  if (argValue('--input-format') === 'stream-json' && !pooled) { await imageMain(); return; }
+  let idleExit = null;
+  if (pooled) {
+    logLaunch({ kind: 'pool-spawn', at: Date.now() });
+    setTimeout(() => process.exit(3), MAX_LIFE_MS).unref();
+    if (env.FAKE_CLAUDE_POOL_EXIT_MS) idleExit = setTimeout(() => process.exit(0), Number(env.FAKE_CLAUDE_POOL_EXIT_MS));
+    process.stdin.once('data', () => clearTimeout(idleExit));
+  }
 
   const format = argValue('--output-format');
   // 帶 --include-partial-messages 的 stream-json 是翻譯請求（runClaudeJsonStream），走下面和 json 相同的模式
@@ -207,7 +234,20 @@ async function main() {
   }
 
   // --output-format json
-  const prompt = await readStdin();
+  const prompt = pooled ? pooledPrompt(await readStdin()) : await readStdin();
+  // 預熱池模式的啟動自檢（訊息裡沒有 <input>）：記 { kind:'pool-check' }、印 init（照 FAKE_CLAUDE_POOL_INIT）後掛著
+  if (pooled && !prompt.includes('<input>')) {
+    logLaunch({ kind: 'pool-check' });
+    const spec = env.FAKE_CLAUDE_POOL_INIT || '{}';
+    if (spec !== 'none') {
+      process.stdout.write(JSON.stringify({
+        type: 'system', subtype: 'init', cwd: process.cwd(), session_id: 'fake-session',
+        tools: [], mcp_servers: [], model: argValue('--model'), permissionMode: 'dontAsk', ...JSON.parse(spec),
+      }) + '\n');
+    }
+    hangForever();
+    return;
+  }
   const glossaryReq = isGlossaryRequest(prompt);
   const mode = glossaryReq ? glossaryMode() : (env.FAKE_CLAUDE_MODE || 'ok');
   const webpageReq = !glossaryReq && isWebpageRequest(prompt);
@@ -218,7 +258,7 @@ async function main() {
   const selectionLog = selectionReq ? { task: 'selection', thinkingTokens } : {};
   const inputLog = inputReq ? { task: 'input', thinkingTokens } : {};
   const writeLog = writeReq ? { task: 'write', thinkingTokens } : {};
-  logLaunch({ kind: 'json', ...(streaming ? { stream: true } : {}), mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}), ...selectionLog, ...inputLog, ...writeLog });
+  logLaunch({ kind: 'json', ...(streaming ? { stream: true } : {}), ...(pooled ? { pooled: true } : {}), mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}), ...selectionLog, ...inputLog, ...writeLog });
 
   if (mode === 'hang') {
     const grand = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${MAX_LIFE_MS})`], { stdio: 'ignore', windowsHide: true });
@@ -302,10 +342,12 @@ async function main() {
     }
     process.stdout.write(buf);
   };
-  const streamInit = () => writeLine(JSON.stringify({
+  const poolInit = pooled ? (env.FAKE_CLAUDE_POOL_INIT || '{}') : '{}';
+  const streamInit = () => (poolInit === 'none' ? Promise.resolve() : writeLine(JSON.stringify({
     type: 'system', subtype: 'init', cwd: process.cwd(), session_id: 'fake-session',
     tools: [], mcp_servers: [], model: argValue('--model'), permissionMode: 'dontAsk',
-  }));
+    ...JSON.parse(poolInit),
+  })));
   const delta = (d) => JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: d } });
   const emitEnvelope = async (fields) => {
     if (!streaming) { process.stdout.write(envelope(fields)); return; }

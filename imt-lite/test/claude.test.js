@@ -1021,5 +1021,6 @@ test('runClaudeJsonFast：格式錯一次 → 重試成功；is_error → CLAUDE
 test('收尾：所有假替身與孫行程都已結束', async () => {
   for (const f of allLogs) readLaunches(f);
   assert.ok(allPids.size > 10);
-  for (const pid of allPids) assert.equal(await waitGone(pid, 3000), true, `pid ${pid} 仍存在`);
+  // 讀到結果行就結算的（runClaudeJsonFast）回傳時行程可能還在自己收尾；整套測試並行跑、機器忙時收尾會超過 3 秒
+  for (const pid of allPids) assert.equal(await waitGone(pid, 10000), true, `pid ${pid} 仍存在`);
 });

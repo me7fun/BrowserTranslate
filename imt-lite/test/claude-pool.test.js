@@ -1,0 +1,257 @@
+'use strict';
+// 預熱行程池（claude-pool.js）與 runClaudeJsonFast 帶 pool 的路徑（plans/imt-lite-speed.md 項目 D）。
+// claude 指向假替身：--input-format stream-json＋--include-partial-messages 的行程一啟動就記 pool-spawn，
+// 收到訊息後記 kind:'json'（pooled:true），見 fixtures/fake-claude.js。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const claude = require('../claude');
+const { createWarmPool, MAX_SIZE } = require('../claude-pool');
+
+const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const CONFIG = Object.freeze({ claude: { command: process.execPath, argsPrefix: [FAKE] } });
+const RESOLVED = claude.resolveClaudeCommand(CONFIG);
+const CUES = [{ id: 'c1', text: 'こんにちは' }, { id: 'c2', text: 'さようなら' }];
+const GOOD = { cues: [{ id: 'c1', text: '譯:こんにちは' }, { id: 'c2', text: '譯:さようなら' }] };
+
+let root;
+const allPids = new Set();
+const allLogs = [];
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-pool-test-')); });
+test.after(async () => {
+  for (let i = 0; i < 40; i++) {
+    try { fs.rmSync(root, { recursive: true, force: true }); return; } catch { await sleep(100); }
+  }
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const cwd = () => path.join(root, 'cwd');
+
+function isPidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+async function waitGone(pid, ms = 5000) {
+  const end = Date.now() + ms;
+  while (isPidAlive(pid)) { if (Date.now() > end) return false; await sleep(25); }
+  return true;
+}
+async function until(fn, label, ms = 8000) {
+  const end = Date.now() + ms;
+  while (!(await fn())) { if (Date.now() > end) throw new Error(`等待逾時：${label}`); await sleep(20); }
+}
+
+function newLog() {
+  const f = path.join(root, `log-${allLogs.length}.log`);
+  allLogs.push(f);
+  return f;
+}
+function rows(file) {
+  if (!fs.existsSync(file)) return [];
+  const list = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  list.forEach((r) => allPids.add(r.pid));
+  return list;
+}
+
+// 測試用殺樹：直接結束本體（真的列行程殺樹由 claude.test.js 測）
+async function fastKill(child) {
+  try { child.kill(); } catch { /* 已結束 */ }
+  return { clean: true };
+}
+
+function quietLog() {
+  const lines = [];
+  return { lines, log: { info: (m) => lines.push(String(m)), warn: (m) => lines.push(String(m)) } };
+}
+
+function validateCues(data) {
+  if (!data || !Array.isArray(data.cues) || data.cues.length !== CUES.length) return { ok: false, message: 'cues 不符' };
+  return { ok: true, data };
+}
+
+function makePool(extra = {}) {
+  const { log, lines } = quietLog();
+  const pool = createWarmPool({ getSize: () => 2, log, killTree: fastKill, ...extra });
+  pool.setEnabled(true);
+  return { pool, lines };
+}
+
+// env 每次相同（鍵才會相同）；mode 走 FAKE_CLAUDE_MODE
+function run(pool, logFile, { env = {}, systemPrompt = '測試用系統提示', ...extra } = {}) {
+  return claude.runClaudeJsonFast({
+    prompt: `請翻譯\n<input>\n${JSON.stringify({ cues: CUES })}\n</input>`, model: 'haiku', timeoutMs: 15000, config: CONFIG,
+    validate: validateCues, systemPrompt, log: quietLog().log, cwd: cwd(), killTree: fastKill, pool,
+    env: { FAKE_CLAUDE_LOG: logFile, ...env }, ...extra,
+  });
+}
+
+test('池子關著：take 回 null、不啟動任何行程；runClaudeJsonFast 帶它也走文字輸入（沒有 --input-format）', async () => {
+  const { pool } = makePool();
+  pool.setEnabled(false);
+  const logFile = newLog();
+  assert.equal(pool.take({ resolved: RESOLVED, args: ['-p'], env: {}, cwd: cwd() }), null);
+  assert.equal(pool.idleCount(), 0);
+  const res = await run(pool, logFile);
+  assert.deepEqual(res.data, GOOD);
+  const r = rows(logFile);
+  assert.equal(r.filter((x) => x.kind === 'pool-spawn').length, 0);
+  const json = r.find((x) => x.kind === 'json');
+  assert.equal(json.argv.includes('--input-format'), false);
+  await pool.close();
+});
+
+test('第一批冷啟動（同一組 stream-json 引數）並補滿池子；第二批用的是預先開好的行程，用完再補滿', async () => {
+  const { pool } = makePool();
+  const logFile = newLog();
+  const r1 = await run(pool, logFile);
+  assert.deepEqual(r1.data, GOOD);
+  let r = rows(logFile);
+  const first = r.find((x) => x.kind === 'json');
+  assert.equal(first.pooled, true);
+  assert.deepEqual(first.argv.slice(0, 7), ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--input-format', 'stream-json']);
+  assert.ok(first.argv.includes('--strict-mcp-config'), '隔離旗標照帶');
+  await until(() => pool.idleCount() === 2, '補滿 2 個');
+  const idle = pool.idlePids();
+  assert.equal(idle.includes(first.pid), false, '第一批是自己啟動的，不是池子裡的');
+  await sleep(150);
+  const t0 = Date.now();
+  const r2 = await run(pool, logFile);
+  assert.deepEqual(r2.data, GOOD);
+  r = rows(logFile);
+  const second = r.filter((x) => x.kind === 'json')[1];
+  assert.equal(second.pid, idle[0], '用的是最早開好的那一個');
+  const spawnRow = r.find((x) => x.kind === 'pool-spawn' && x.pid === second.pid);
+  assert.ok(spawnRow.at < t0, '行程在這一批開始之前就啟動了');
+  await until(() => pool.idleCount() === 2, '用掉一個後補回 2 個');
+  assert.deepEqual(pool.stats().taken, 1);
+  await pool.close();
+});
+
+test('條件改變（系統提示不同）：閒置的全部結束、改開新條件的；新條件第一批冷啟動', async () => {
+  const { pool } = makePool();
+  const logFile = newLog();
+  await run(pool, logFile);
+  await until(() => pool.idleCount() === 2, '補滿');
+  const old = pool.idlePids();
+  const res = await run(pool, logFile, { systemPrompt: '另一份系統提示' });
+  assert.deepEqual(res.data, GOOD);
+  for (const pid of old) assert.equal(await waitGone(pid), true, `舊條件的 ${pid} 被結束`);
+  const json = rows(logFile).filter((x) => x.kind === 'json');
+  assert.equal(old.includes(json[1].pid), false);
+  await until(() => pool.idleCount() === 2, '新條件補滿');
+  await pool.close();
+});
+
+test('閒置 idleMs 沒人拿：全部結束、不再補；下一次 take 才重新補', async () => {
+  const { pool } = makePool({ idleMs: 400 });
+  const logFile = newLog();
+  await run(pool, logFile);
+  await until(() => pool.idleCount() === 2, '補滿');
+  const pids = pool.idlePids();
+  await until(() => pool.idleCount() === 0, '閒置收掉', 3000);
+  for (const pid of pids) assert.equal(await waitGone(pid), true);
+  await sleep(200);
+  assert.equal(pool.idleCount(), 0, '不會自己再補');
+  await run(pool, logFile);
+  await until(() => pool.idleCount() === 2, '再次使用後補滿');
+  await pool.close();
+});
+
+test('閒置中自己結束的行程：從池子移除、不立刻補（記一筆警告）', async () => {
+  const { pool, lines } = makePool();
+  const logFile = newLog();
+  await run(pool, logFile, { env: { FAKE_CLAUDE_POOL_EXIT_MS: '300' } });
+  await until(() => pool.stats().diedIdle === 2, '兩個都自己結束', 5000);
+  assert.equal(pool.idleCount(), 0);
+  await sleep(200);
+  assert.equal(pool.idleCount(), 0, '不立刻補');
+  assert.ok(lines.some((l) => l.includes('閒置中自己結束')));
+  await pool.close();
+});
+
+test('close()：閒置的全部結束；之後 take 回 null、不再補', async () => {
+  const { pool } = makePool();
+  const logFile = newLog();
+  await run(pool, logFile);
+  await until(() => pool.idleCount() === 2, '補滿');
+  const pids = pool.idlePids();
+  await pool.close();
+  for (const pid of pids) assert.equal(await waitGone(pid), true);
+  assert.equal(pool.enabled(), false);
+  assert.equal(pool.take({ resolved: RESOLVED, args: ['-p'], env: {}, cwd: cwd() }), null);
+  assert.equal(pool.idleCount(), 0);
+});
+
+test('預開數夾在 0～MAX_SIZE：getSize 回 99 也只開 MAX_SIZE 個；回 0 不開', async () => {
+  const big = makePool({ getSize: () => 99 });
+  const logFile = newLog();
+  await run(big.pool, logFile);
+  await until(() => big.pool.idleCount() === MAX_SIZE, `開到 ${MAX_SIZE}`);
+  await sleep(200);
+  assert.equal(big.pool.idleCount(), MAX_SIZE);
+  await big.pool.close();
+  const zero = makePool({ getSize: () => 0 });
+  await run(zero.pool, newLog());
+  await sleep(200);
+  assert.equal(zero.pool.idleCount(), 0);
+  await zero.pool.close();
+});
+
+test('每個行程各自驗 init：不合格（拿得到工具）或結果行先於 init → ISOLATION_CHECK_FAILED、不重試、不採用結果', async () => {
+  for (const init of ['{"tools":["Read"]}', '{"mcp_servers":[{"name":"x"}]}', '{"permissionMode":"bypassPermissions"}', 'none']) {
+    const { pool } = makePool({ getSize: () => 0 });
+    const logFile = newLog();
+    await assert.rejects(run(pool, logFile, { env: { FAKE_CLAUDE_POOL_INIT: init } }),
+      (e) => e.code === 'ISOLATION_CHECK_FAILED' && e.retried === false, init);
+    assert.equal(rows(logFile).filter((x) => x.kind === 'json').length, 1, `${init}：只啟動一次`);
+    await pool.close();
+  }
+});
+
+test('重試也走池子：格式錯一次 → 第一次冷啟動，重試拿第一次啟動時補進來的行程、帶重試提示', async () => {
+  const { pool } = makePool();
+  const logFile = newLog();
+  const res = await run(pool, logFile, { env: { FAKE_CLAUDE_MODE: 'bad-once' } });
+  assert.equal(res.retried, true);
+  assert.deepEqual(res.data, GOOD);
+  const json = rows(logFile).filter((x) => x.kind === 'json');
+  assert.deepEqual(json.map((x) => x.retry), [false, true]);
+  assert.ok(json.every((x) => x.pooled === true));
+  assert.deepEqual([pool.stats().missed, pool.stats().taken], [1, 1]);
+  await pool.close();
+});
+
+test('中止：已中止的請求不向池子拿行程（池子裡的行程原封不動）', async () => {
+  const { pool } = makePool();
+  const logFile = newLog();
+  await run(pool, logFile);
+  await until(() => pool.idleCount() === 2, '補滿');
+  const before = pool.idlePids();
+  const ctl = new AbortController();
+  ctl.abort();
+  await assert.rejects(run(pool, logFile, { signal: ctl.signal }), (e) => e.code === 'SHUTTING_DOWN');
+  assert.deepEqual(pool.idlePids(), before);
+  await pool.close();
+});
+
+test('checkIsolation（inputFormat: stream-json）：寫一則訊息後讀 init；合格 ok、拿得到工具 TOOLS_NOT_EMPTY', async () => {
+  const logFile = newLog();
+  const ok = await claude.checkIsolation({ config: CONFIG, cwd: cwd(), killTree: fastKill, inputFormat: 'stream-json', env: { FAKE_CLAUDE_LOG: logFile } });
+  assert.equal(ok.ok, true, ok.reason);
+  const r = rows(logFile);
+  assert.ok(r.some((x) => x.kind === 'pool-check'));
+  const spawn = r.find((x) => x.kind === 'pool-spawn');
+  assert.ok(spawn.argv.includes('--input-format') && spawn.argv.includes('--include-partial-messages'));
+  const bad = await claude.checkIsolation({ config: CONFIG, cwd: cwd(), killTree: fastKill, inputFormat: 'stream-json',
+    env: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_POOL_INIT: '{"tools":["Bash"]}' } });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.reasonCode, 'TOOLS_NOT_EMPTY');
+});
+
+test('收尾：所有假替身都已結束', async () => {
+  for (const f of allLogs) rows(f);
+  assert.ok(allPids.size > 5);
+  for (const pid of allPids) assert.equal(await waitGone(pid, 5000), true, `pid ${pid} 仍存在`);
+});

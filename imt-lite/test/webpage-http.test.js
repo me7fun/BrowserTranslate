@@ -580,6 +580,53 @@ test('關機（號碼牌）：等待中的網頁取件會回應、不留懸掛�
   assert.equal(s.srv.children.size, 0);
 });
 
+// ---- 預熱池（plans/imt-lite-speed.md 項目 D）----
+
+test('預熱池：啟動自檢之後另驗一次 stream-json 輸入模式 → 打開；網頁翻譯第二批起用預先開好的行程；關機把閒置的全部結束', async (t) => {
+  const s = await startServer(t, { ticketMode: false });
+  await until(() => s.srv.warmPool.enabled(), '預熱池打開');
+  assert.ok(s.logs.some((l) => l.includes('預熱池的隔離自檢通過')));
+  const r1 = await s.sync(para());
+  assert.equal(r1.status, 200, r1.text);
+  await until(() => s.srv.warmPool.idleCount() === 4, '補到並行數（預設 4）');
+  const idle = s.srv.warmPool.idlePids();
+  const r2 = await s.sync(para());
+  assert.equal(r2.status, 200, r2.text);
+  const json = s.launches();
+  assert.equal(json.length, 2);
+  assert.ok(json.every((r) => r.pooled === true && r.task === 'webpage'));
+  assert.equal(json[1].pid, idle[0], '第二批用的是池子裡最早開好的行程');
+  // 剛結算的那一批行程可能還在收尾（讀到結果行就回應）；等它結束後 children 只剩 0：閒置的預熱行程不算在內
+  await until(() => s.srv.children.size === 0, '閒置的預熱行程不算進行中的子程序');
+  assert.equal(s.srv.warmPool.idleCount(), 4);
+  const pids = s.srv.warmPool.idlePids();
+  await s.srv.close();
+  for (const pid of pids) await until(() => !isPidAlive(pid), `閒置的 ${pid} 已結束`);
+});
+
+test('預熱池：stream-json 輸入模式的自檢不通過 → 池子維持關閉（log 警告），網頁翻譯照舊用文字輸入、每批啟動新行程', async (t) => {
+  const s = await startServer(t, { ticketMode: false, env: { FAKE_CLAUDE_POOL_INIT: '{"tools":["Read"]}' } });
+  await until(() => s.logs.some((l) => l.includes('預熱池的隔離自檢不通過')), '預熱池自檢結果');
+  assert.equal(s.srv.warmPool.enabled(), false);
+  const r = await s.sync(para());
+  assert.equal(r.status, 200, r.text);
+  const [row] = s.launches();
+  assert.equal(row.pooled, undefined);
+  assert.equal(row.argv.includes('--input-format'), false);
+  assert.equal(s.srv.warmPool.idleCount(), 0);
+});
+
+test('預熱池：字幕翻譯不用它（只給網頁翻譯）', async (t) => {
+  const s = await startServer(t, { ticketMode: false });
+  await until(() => s.srv.warmPool.enabled(), '預熱池打開');
+  const c = cue();
+  const r = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: c });
+  assert.equal(r.status, 200, r.text);
+  const [row] = s.launches();
+  assert.equal(row.pooled, undefined);
+  assert.equal(s.srv.warmPool.idleCount(), 0);
+});
+
 test('收尾：log 不含號碼牌 id、通行碼、段落文字', () => {
   assert.ok(allTicketIds.size >= 10, `收集到 ${allTicketIds.size} 張號碼牌`);
   assert.ok(allServerLogs.some((logs) => logs.some((l) => /交件 .*task=webpage/.test(l))));

@@ -94,6 +94,8 @@ async function startServer(t, { env = {}, settings = {}, fakeWorker = true, live
   const srv = await createServer({
     configPath, cacheDir, settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
     port: 0, log, claudeCwd, killTree: fastKill, // 真的殺樹（列行程）由 live-claude.test.js 測
+    // 預熱池（網頁翻譯用）關掉：它的啟動自檢行程會短暫出現在 children，這裡的子行程計數只看直播（預熱池由 claude-pool.test.js 測）
+    warmPool: { disabled: true },
 
     childEnv: { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_VERSION: 'fake-1.0.0', FAKE_WHISPER_LOG: whisperLog, ...env },
     liveWorkerCommand: fakeWorker ? () => ({ command: process.execPath, args: [FAKE_WHISPER], checkExists: true }) : undefined,

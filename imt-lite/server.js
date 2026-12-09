@@ -18,6 +18,7 @@ const { createCache } = require('./cache');
 const { TaskQueue, DEFAULT_MAX_PENDING } = require('./queue');
 const { TranslationHistory } = require('./history');
 const claude = require('./claude');
+const { createWarmPool } = require('./claude-pool');
 const { ClaudeError } = claude;
 const { translateSubtitles, validateRequest } = require('./subtitles');
 const { translateGlossary } = require('./glossary');
@@ -233,6 +234,7 @@ async function createServer(options = {}) {
     liveLimits = {},                  // 只供測試：{ whisper, claude, plamo, plamoHost, session } 各自的時限覆寫（見 live-whisper.js／live-claude.js／live-plamo.js／plamo-host.js／live.js）
     livePlamoCommand,                 // 只供測試：快速模式的 llama-server 改成假的（見 live-plamo.js 的 serverCommand）
     livePlamoAvailability,            // 只供測試：快速模式的執行檔／模型可用性檢查（見 live-plamo.js 的 availability）
+    warmPool: warmPoolOptions = {},   // 只供測試：預熱池 { disabled, idleMs }（見 claude-pool.js）
   } = options;
 
   const { config, created } = await loadOrCreateConfig(configPath);
@@ -263,6 +265,12 @@ async function createServer(options = {}) {
     cwd: claudeCwd,
   };
 
+  // 網頁翻譯的預熱池（plans/imt-lite-speed.md 項目 D）：預開數＝並行數（最多 4）；
+  // 同一種輸入模式的啟動自檢（poolCheck）通過才打開，沒通過就照舊每批冷啟動
+  const warmPool = createWarmPool({
+    getSize: () => store.get().concurrency, idleMs: warmPoolOptions.idleMs, log, killTree: killFn,
+  });
+
   // ---- claude 版本（記憶體快取）----
   const versionCache = {};
   function getVersion(force = false) {
@@ -275,11 +283,14 @@ async function createServer(options = {}) {
   // ---- 隔離自檢 ----
   let isolation = { ok: null, reason: null, reasonCode: null, checkedVersion: null, init: null };
   let isolationPromise = null;
+  let isolationGen = 0;          // 每次重新自檢加一（預熱池自檢的結果只對同一輪有效）
   let shuttingDown = false;
 
   function startIsolation() {
     if (isolationPromise) return isolationPromise;
     isolation = { ok: null, reason: null, reasonCode: null, checkedVersion: null, init: null };
+    isolationGen += 1;
+    warmPool.setEnabled(false); // 重新自檢期間（含 claude 版本變更）預熱池先關，等 poolCheck 再開
     const p = (async () => {
       let res;
       try {
@@ -297,6 +308,7 @@ async function createServer(options = {}) {
       isolation = res;
       if (res.ok) {
         log.info(`[imt-lite] ${ts()} 隔離自檢通過（claude ${res.checkedVersion || '版本不明'}；tools=${res.init.tools.length}、mcp_servers=${res.init.mcp_servers.length}、permissionMode=${res.init.permissionMode}）`);
+        startPoolCheck(res.checkedVersion);
       } else if (!shuttingDown) {
         log.warn(`[imt-lite] ${ts()} 隔離自檢不通過，翻譯暫停：${res.reason}`);
       }
@@ -305,6 +317,34 @@ async function createServer(options = {}) {
     isolationPromise = p;
     p.finally(() => { if (isolationPromise === p) isolationPromise = null; });
     return p;
+  }
+
+  // 預熱池用的輸入模式（--input-format stream-json）另外自檢一次：文字輸入的自檢涵蓋不到它。
+  // 不擋翻譯（翻譯只等主要自檢）；通過才打開預熱池，不通過、出錯就維持每批冷啟動。
+  let poolCheckPromise = null;
+  function startPoolCheck(version) {
+    if (warmPoolOptions.disabled || shuttingDown) return;
+    const gen = isolationGen;
+    const p = (async () => {
+      let res;
+      try {
+        res = await claude.checkIsolation({
+          ...claudeOptions, config: store.get(), version, timeoutMs: isolationTimeoutMs, inputFormat: 'stream-json',
+        });
+      } catch (e) {
+        res = { ok: false, reason: e.message };
+      }
+      // 這段期間又開始了新的自檢（版本變更）：結果作廢，交給新的那一輪
+      if (gen !== isolationGen || shuttingDown || !isolation.ok) return;
+      if (res.ok) {
+        warmPool.setEnabled(true);
+        log.info(`[imt-lite] ${ts()} 預熱池的隔離自檢通過，網頁翻譯改用預先開好的 claude 行程`);
+      } else {
+        log.warn(`[imt-lite] ${ts()} 預熱池的隔離自檢不通過，網頁翻譯維持每批啟動新行程：${res.reason}`);
+      }
+    })();
+    poolCheckPromise = p;
+    p.finally(() => { if (poolCheckPromise === p) poolCheckPromise = null; });
   }
 
   // 版本字串和上次自檢時不同（CLI 自動更新了）→ 重新自檢
@@ -342,7 +382,8 @@ async function createServer(options = {}) {
     manager: livePlamo, host: plamoHost, getConfig: () => store.get(), log, isShuttingDown: () => shuttingDown, limits: liveLimits.plamoTranslate,
   });
 
-  const subtitleDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, plamo: plamoTranslator };
+  // warmPool 只有網頁翻譯會用（字幕忽略）
+  const subtitleDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, warmPool };
   // 輸入框翻譯刻意不給 cache、history：使用者打的字不落地、不進翻譯紀錄
   const inputDeps = { store, queue, log, ensureIsolation, claudeOptions, plamo: plamoTranslator };
   // 寫作輔助同理：草稿與參考內容不落地、不進翻譯紀錄
@@ -1175,7 +1216,8 @@ async function createServer(options = {}) {
       //（其中一個卡住也不會讓 llama-server 沒被要求停止就退出）
       const liveClosed = liveService.close();
       const plamoClosed = plamoHost.close();
-      const pending = [drained, isolationPromise, liveClosed, plamoClosed, ...activeHandlers].filter(Boolean);
+      const poolClosed = warmPool.close(); // 閒置的預熱行程不在 children 裡，由它自己殺乾淨
+      const pending = [drained, isolationPromise, poolCheckPromise, liveClosed, plamoClosed, poolClosed, ...activeHandlers].filter(Boolean);
       await Promise.race([Promise.allSettled(pending), delay(Math.max(0, deadline - Date.now()))]);
       // 等子程序清單清空（④ 最多等到時限）
       while (children.size > 0 && Date.now() < deadline) await delay(25);
@@ -1206,6 +1248,7 @@ async function createServer(options = {}) {
     liveService,
     isolationReady,
     getIsolation: () => isolation,
+    warmPool,
     close,
   };
 }

@@ -394,10 +394,28 @@ async function killTree(child, {
 // keepStdinOpen（預設 false）：false＝寫完 input 就關 stdin（原本的行為）；true＝寫完不關，
 //   onLine 改收兩個參數 (line, { closeStdin })，由呼叫端決定何時關（圖片翻譯讀到結果行才關）。
 //   不關也不會卡住：時限、中止、輸出過大照樣會結束子程序。
+// 啟動一個 claude 子程序（stdio 全部 pipe、不經 shell），回 { child, spawnedAt }；啟動失敗直接丟例外。
+// spawnOnce 與預熱池（claude-pool.js）共用，兩邊的啟動方式逐字相同。
+function spawnChild({ resolved, args, env, cwd }) {
+  const workDir = ensureWorkDir(cwd || WORK_DIR);
+  const spawnedAt = Date.now(); // 交給 killTree 分辨真正的後代（建立時間要落在這之後）
+  const child = spawn(resolved.command, [...resolved.prefixArgs, ...args], {
+    cwd: workDir,
+    env: childEnv(env),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+    detached: process.platform !== 'win32',
+    shell: false,
+  });
+  return { child, spawnedAt };
+}
+
+// warm（選填）：預熱池交出的已啟動行程 { child, spawnedAt, out:[Buffer], err:[Buffer] }（out／err 是交出前收到的輸出）。
+//   給了就不再啟動新的，直接寫入 input；之前收到的輸出照順序先餵進來（計入輸出上限、逐行解析）。
 function spawnOnce({
   resolved, args, input = '', timeoutMs, killTree: killFn = killTree, log = defaultLog,
   signal, env, track, maxOutputBytes = MAX_OUTPUT_BYTES, closeWaitMs = CLOSE_WAIT_MS,
-  cwd, onLine, keepStdinOpen = false, lingerMs = LINGER_MS, maxLingering = MAX_LINGERING,
+  cwd, onLine, keepStdinOpen = false, lingerMs = LINGER_MS, maxLingering = MAX_LINGERING, warm,
 }) {
   return new Promise((resolve) => {
     if (signal && signal.aborted) { resolve({ kind: 'abort' }); return; }
@@ -409,20 +427,15 @@ function spawnOnce({
     }
     let child;
     let spawnedAt;
-    try {
-      const workDir = ensureWorkDir(cwd || WORK_DIR);
-      spawnedAt = Date.now(); // 交給 killTree 分辨真正的後代（建立時間要落在這之後）
-      child = spawn(resolved.command, [...resolved.prefixArgs, ...args], {
-        cwd: workDir,
-        env: childEnv(env),
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-        detached: process.platform !== 'win32',
-        shell: false,
-      });
-    } catch (error) {
-      resolve({ kind: 'spawn-error', error });
-      return;
+    if (warm) {
+      ({ child, spawnedAt } = warm);
+    } else {
+      try {
+        ({ child, spawnedAt } = spawnChild({ resolved, args, env, cwd }));
+      } catch (error) {
+        resolve({ kind: 'spawn-error', error });
+        return;
+      }
     }
 
     const out = [];
@@ -508,8 +521,14 @@ function spawnOnce({
         }
       }
     };
-    child.stdout.on('data', collect(out));
-    child.stderr.on('data', collect(err));
+    const onOut = collect(out);
+    const onErr = collect(err);
+    if (warm) {
+      for (const c of warm.err || []) onErr(c);
+      for (const c of warm.out || []) onOut(c);
+    }
+    child.stdout.on('data', onOut);
+    child.stderr.on('data', onErr);
     child.stdin.on('error', () => { /* 子程序提早結束時的 EPIPE */ });
 
     child.once('error', (error) => {
@@ -521,7 +540,7 @@ function spawnOnce({
         stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
     });
 
-    if (child.pid) {
+    if (child.pid && !reason) {
       if (lineCtl) child.stdin.write(input, 'utf8');
       else child.stdin.end(input, 'utf8');
     }
@@ -656,27 +675,62 @@ async function runClaudeJson(opts) {
 //   - 已經提早結算的，結束碼看不到：以結果行為準（is_error／subtype、JSON、validate 照 interpretEnvelope 判）。
 //   - 沒讀到結果行就結束的（結束碼非 0、沒有外殼）照 interpretStreamExit 原本的判法。
 //   - 帶 --include-partial-messages：參數與 runClaudeJsonStream 相同（逐字的 delta 這裡不用，之後邊翻邊顯示會用到）。
+// pool（選填，claude-pool.js 的預熱池，plans/imt-lite-speed.md 項目 D）：池子開著（pool.enabled()）就改用
+//   --input-format stream-json，提示包成一則 user 訊息寫入後關 stdin；每次啟動先向池子要一個已開好的行程，
+//   沒有才自己啟動（同一組引數）。這條路的 init 要等訊息送出後才出現，所以每個行程各自驗 init：
+//   合格的 init 出現之前讀到結果行、或 init 不合格 → 立刻結束子程序、丟掉輸出、ISOLATION_CHECK_FAILED（不重試）。
 async function runClaudeJsonFast(opts) {
-  const { model, systemPrompt, jsonSchema, validate } = opts;
+  const { model, systemPrompt, jsonSchema, validate, pool } = opts;
+  const pooled = Boolean(pool && typeof pool.enabled === 'function' && pool.enabled());
   return runAttempts(opts, {
-    makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema, outputFormat: 'stream-json', partial: true }),
+    makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema, outputFormat: 'stream-json', partial: true,
+      inputFormat: pooled ? 'stream-json' : undefined }),
+    makeInput: pooled ? userMessageLine : undefined,
+    takeWarm: pooled ? (spec) => pool.take(spec) : undefined,
     newAttempt: () => {
       let resultLine = null;
+      let initOk = !pooled; // 文字輸入的路徑由啟動自檢涵蓋；stream-json 輸入要每個行程自己驗
+      let problem = null;
       return {
         onLine: (line) => {
           if (resultLine) return undefined;
           let msg;
           try { msg = JSON.parse(line); } catch { return undefined; }
-          if (msg && typeof msg === 'object' && !Array.isArray(msg) && msg.type === 'result') {
+          if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return undefined;
+          if (pooled && msg.type === 'system' && msg.subtype === 'init') {
+            const p = initProblem(msg);
+            if (p) { initOk = false; problem = p; return { isolation: p }; } // 回非 undefined → spawnOnce 立刻結束子程序
+            initOk = true;
+            return undefined;
+          }
+          if (msg.type === 'result') {
+            if (!initOk) { problem = '沒有讀到合格的初始化訊息就出現結果'; return { isolation: problem }; }
             resultLine = msg;
             return SETTLE_NOW;
           }
           return undefined;
         },
-        interpret: (r) => (r.kind === 'settled' ? interpretEnvelope(resultLine, validate) : interpretStreamExit(r, resultLine, validate)),
+        interpret: (r) => {
+          if (pooled) {
+            const isolationFailed = (why) => ({ ok: false, retryable: false, code: 'ISOLATION_CHECK_FAILED',
+              message: `網頁翻譯（預熱行程）的隔離檢查不通過，已結束 claude 子程序：${why}` });
+            if (r.kind === 'stopped') return isolationFailed(problem || '初始化訊息不合格');
+            if (r.kind !== 'settled') {
+              if (r.code !== 0) return interpretStreamExit(r, null, validate);
+              // 擋在 interpretStreamExit 之前：它會從 stdout 結尾補讀沒有換行的結果行，那一行沒經過 init 檢查
+              if (!initOk) return isolationFailed('沒有讀到合格的初始化訊息');
+            }
+          }
+          return r.kind === 'settled' ? interpretEnvelope(resultLine, validate) : interpretStreamExit(r, resultLine, validate);
+        },
       };
     },
   });
+}
+
+// --input-format stream-json 的一則文字 user 訊息（一行 JSON＋換行）
+function userMessageLine(text) {
+  return `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })}\n`;
 }
 
 // stream-json 的結算：行程結束後才判斷（與 json 路徑相同的時機）。先看結束碼（非 0 一律 CLAUDE_EXIT_ERROR，
@@ -819,12 +873,13 @@ async function runClaudeImageJson(opts) {
 //   newAttempt()：每次啟動前呼叫，回 { onLine, interpret(r) }
 //   makeInput(prompt)（選填）：把這次的文字提示包成寫進 stdin 的內容；沒給＝文字提示原樣寫入
 //   keepStdinOpen（選填，預設 false）：交給 spawnOnce（見該處說明）
+//   takeWarm({ resolved, args, env, cwd })（選填）：每次啟動前向預熱池要一個同一組引數的已開好行程；回 null 就自己啟動
 async function runAttempts({
   prompt, timeoutMs, config,
   resolveCommand = resolveClaudeCommand,
   killTree: killFn = killTree, log = defaultLog, signal, env, track,
   maxOutputBytes, closeWaitMs, cwd, lingerMs, maxLingering,
-}, { makeArgs, newAttempt, makeInput, keepStdinOpen = false }) {
+}, { makeArgs, newAttempt, makeInput, keepStdinOpen = false, takeWarm }) {
   const started = Date.now();
   const deadline = started + timeoutMs;
   let resolved;
@@ -848,9 +903,12 @@ async function runAttempts({
     if (remaining <= 0) throw new ClaudeError('TIMEOUT', `翻譯超過時限 ${timeoutSec} 秒`, { retried });
 
     const run = newAttempt();
+    // 已經中止的不向預熱池拿行程（拿了也只會被 spawnOnce 原封不動丟著）
+    const warm = takeWarm && !(signal && signal.aborted) ? takeWarm({ resolved, args, env, cwd }) : null;
     const r = await spawnOnce({
       resolved, args, input: makeInput ? makeInput(currentPrompt) : currentPrompt, timeoutMs: remaining,
       killTree: killFn, log, signal, env, track, maxOutputBytes, closeWaitMs, cwd, onLine: run.onLine, keepStdinOpen, lingerMs, maxLingering,
+      warm: warm || undefined,
     });
 
     switch (r.kind) {
@@ -943,10 +1001,12 @@ const ISOLATION_REASON_CODES = Object.freeze([
 // 用同一組旗標、改 stream-json 啟動一次，讀到 init 就殺樹。
 // 回傳 { ok, reason, reasonCode, checkedVersion, init }，永不 reject。
 // maxOutputBytes 只供測試覆寫。
+// inputFormat：'stream-json' ＝ 檢查預熱池用的輸入模式（--input-format stream-json＋--include-partial-messages，
+//   與 runClaudeJsonFast 帶 pool 時的引數同一組）：這個模式的 init 要等第一則訊息送出後才出現，所以寫一則 user 訊息再等 init。
 async function checkIsolation({
   config, resolveCommand = resolveClaudeCommand, killTree: killFn = killTree,
   timeoutMs = ISOLATION_TIMEOUT_MS, log = defaultLog, env, track, signal, version = null, cwd,
-  maxOutputBytes,
+  maxOutputBytes, inputFormat,
 } = {}) {
   const fail = (reasonCode, reason, init = null) => ({ ok: false, reason, reasonCode, checkedVersion: version, init });
   let resolved;
@@ -954,11 +1014,13 @@ async function checkIsolation({
   let args;
   try {
     // 模型用最便宜的 haiku：萬一在被殺前開始回話，花費最少
-    args = buildArgs({ model: 'haiku', systemPrompt: '只回覆 OK。', outputFormat: 'stream-json' });
+    args = inputFormat === 'stream-json'
+      ? buildArgs({ model: 'haiku', systemPrompt: '只回覆 OK。', outputFormat: 'stream-json', partial: true, inputFormat: 'stream-json' })
+      : buildArgs({ model: 'haiku', systemPrompt: '只回覆 OK。', outputFormat: 'stream-json' });
   } catch (e) { return fail('CHECK_ERROR', e.message); }
 
   const r = await spawnOnce({
-    resolved, args, input: 'ping', timeoutMs, killTree: killFn, log, env, track, signal, cwd, maxOutputBytes,
+    resolved, args, input: inputFormat === 'stream-json' ? userMessageLine('ping') : 'ping', timeoutMs, killTree: killFn, log, env, track, signal, cwd, maxOutputBytes,
     onLine: (line) => {
       let msg;
       try { msg = JSON.parse(line); } catch { return undefined; }
@@ -1004,6 +1066,7 @@ module.exports = {
   parseProcessList,
   selectDescendants,
   spawnOnce,
+  spawnChild,
   runClaudeJson,
   runClaudeJsonStream,
   runClaudeJsonFast,
