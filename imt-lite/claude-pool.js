@@ -3,7 +3,9 @@
 // 網頁翻譯來一批就交出一個，省下每批約 0.7 秒的啟動時間。
 // - 一個行程只翻一批：交出去之後由 spawnOnce 全權管理（寫入訊息、關 stdin、結算、收尾、殺樹），池子不再碰它。
 // - 依啟動條件（啟動方式＋引數＋額外環境變數＋工作目錄＝鍵）分組：同一頁的批次會在「一般」與「帶標記」
-//   兩份系統提示之間交替，所以同時保留最多 MAX_GROUPS 組，每組各補到 size()；第三組出現時結束最久沒用的那組。
+//   兩份系統提示之間交替，所以同時保留最多 MAX_GROUPS 組，每組各補到 size()。
+//   組數已滿時出現新的條件：最久沒用的那組已閒置 EVICT_AFTER_MS 以上才讓位（例如改了模型）；
+//   否則這一批不用池子、自己啟動（例如偶爾出現的第三種系統提示），不擠掉正在用的兩組。
 //   模型、思考開關改變 → 舊組不再被拿，閒置 idleMs 後收掉（或被新組擠掉）。
 // - 交出一個就把那組補到 size()；某組閒置 idleMs 沒人拿就整組結束、不再補，直到下一次 take。
 // - 閒置中自己結束的行程只從池子移除、不立刻補（避免一直啟動、一直死的迴圈）；下一次 take 才補。
@@ -15,6 +17,7 @@ const claude = require('./claude');
 const IDLE_MS = 5 * 60 * 1000;         // 閒置多久收掉
 const MAX_SIZE = 4;                    // 每組最多預開幾個（每個約百 MB 級記憶體）
 const MAX_GROUPS = 2;                  // 同時保留幾組啟動條件
+const EVICT_AFTER_MS = 60 * 1000;      // 組數滿時，最久沒用的那組要閒置多久才讓位給新條件
 const MAX_IDLE_OUTPUT_BYTES = 64 * 1024; // 閒置中收到的輸出上限（正常是 0：init 要等訊息送出後才出現）
 
 const defaultLog = {
@@ -29,14 +32,14 @@ function keyOf({ resolved, args, env, cwd }) {
 
 // getSize()：目前要預開幾個（呼叫端依設定算；會再夾在 0～MAX_SIZE）
 function createWarmPool({
-  getSize = () => MAX_SIZE, idleMs = IDLE_MS, log = defaultLog,
+  getSize = () => MAX_SIZE, idleMs = IDLE_MS, evictAfterMs = EVICT_AFTER_MS, log = defaultLog,
   killTree = claude.killTree, spawnChild = claude.spawnChild,
 } = {}) {
   let enabled = false;
   let closed = false;
   const groups = new Map();      // 鍵 → { spec, idle:[行程（先開的在前）], timer }；Map 的順序＝最近使用的在後
   const killing = new Set();     // 正在殺樹的 Promise
-  const stats = { spawned: 0, taken: 0, missed: 0, diedIdle: 0 };
+  const stats = { spawned: 0, taken: 0, missed: 0, diedIdle: 0, bypassed: 0 };
 
   const size = () => {
     const n = Number(getSize());
@@ -150,10 +153,15 @@ function createWarmPool({
       groups.delete(key); // 移到最後＝最近使用
       groups.set(key, g);
     } else {
-      while (groups.size >= MAX_GROUPS) dropGroup(groups.keys().next().value);
-      g = { spec: { resolved: want.resolved, args: want.args, env: want.env, cwd: want.cwd }, idle: [], timer: null };
+      if (groups.size >= MAX_GROUPS) {
+        const oldestKey = groups.keys().next().value;
+        if (Date.now() - groups.get(oldestKey).lastUsed < evictAfterMs) { stats.bypassed += 1; return null; }
+        dropGroup(oldestKey);
+      }
+      g = { spec: { resolved: want.resolved, args: want.args, env: want.env, cwd: want.cwd }, idle: [], timer: null, lastUsed: 0 };
       groups.set(key, g);
     }
+    g.lastUsed = Date.now();
     let got = null;
     while (g.idle.length) {
       const e = g.idle.shift();
@@ -199,4 +207,4 @@ function createWarmPool({
   };
 }
 
-module.exports = { createWarmPool, IDLE_MS, MAX_SIZE, MAX_GROUPS, keyOf };
+module.exports = { createWarmPool, IDLE_MS, MAX_SIZE, MAX_GROUPS, EVICT_AFTER_MS, keyOf };
