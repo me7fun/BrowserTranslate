@@ -509,3 +509,47 @@ test('穩健性：request 同步拋例外 → 當成 network；request 同步回
   assert.deepEqual([b.value, c.value], [{ kind: 'unsupported' }, { kind: 'unsupported' }]);
   assert.equal(h2.reqs.length, 1);
 });
+
+// 翻好一段先顯示（plans/imt-lite-stream-partial.md 第 6 點）
+test('onProgress：有它的號碼牌取件帶 seen；pending＋較新的 partial → 呼叫一次並更新 seen；舊的、格式錯的不叫；重交件從 0 算；沒有它的取件內容不變', async () => {
+  const h = rig();
+  const got = [];
+  const a = h.send(B(1), { onProgress: (p) => got.push(p) });
+  const b = h.send(B(2));
+  h.s202(h.reqs[0], tk(1));
+  h.s202(h.reqs[1], tk(2));
+  assert.deepEqual(h.reqs[2].body, { tickets: [tk(1), tk(2)], waitMs: 1000, seen: { [tk(1)]: 0 } }, '只有帶 onProgress 的號碼牌進 seen');
+  const p1 = { attempt: 1, version: 1, items: [{ id: 'c1', text: '先' }] };
+  h.poll(h.reqs[2], [{ ticket: tk(1), status: 'pending', partial: p1 }, { ticket: tk(2), status: 'pending', partial: p1 }]);
+  assert.deepEqual(got, [p1]);
+  assert.deepEqual(h.reqs[3].body.seen, { [tk(1)]: 1 });
+  const bads = [
+    { attempt: 1, version: 1, items: [] },                 // 不比 seen 新
+    { attempt: 0, version: 5, items: [] },
+    { attempt: 1, version: 5, items: [{ id: 1, text: 'x' }] },
+    { attempt: 1, version: 5, items: 'x' },
+    null,
+  ];
+  for (const bad of bads) {
+    h.poll(h.last(), [{ ticket: tk(1), status: 'pending', partial: bad }, { ticket: tk(2), status: 'pending' }]);
+  }
+  assert.equal(got.length, 1, '舊版本與格式錯的都不叫');
+  h.poll(h.last(), [{ ticket: tk(1), status: 'unknown' }, { ticket: tk(2), status: 'pending' }]);
+  const re = h.last();
+  assert.equal(re.path, SUBMIT);
+  h.s202(re, tk(3));
+  assert.deepEqual(h.last().body.seen, { [tk(3)]: 0 }, '新號碼牌的進度從 0 算');
+  h.poll(h.last(), [{ ticket: tk(3), status: 'done', cues: CUES(1), cached: false }, { ticket: tk(2), status: 'done', cues: CUES(2), cached: false }]);
+  await flush();
+  assert.equal(a.state, 'resolved');
+  assert.equal(b.state, 'resolved');
+
+  // onProgress 丟例外不影響傳輸
+  const h2 = rig();
+  const c = h2.send(B(3), { onProgress: () => { throw new Error('boom'); } });
+  h2.s202(h2.reqs[0], tk(9));
+  h2.poll(h2.reqs[1], [{ ticket: tk(9), status: 'pending', partial: p1 }]);
+  h2.poll(h2.reqs[2], [{ ticket: tk(9), status: 'done', cues: CUES(3), cached: false }]);
+  await flush();
+  assert.equal(c.state, 'resolved');
+});

@@ -1106,3 +1106,99 @@ test('INVALID_MODEL_JSON 的分類只認白名單字樣與非負整數長度：�
   assert.match(await endLine(fail('INVALID_MODEL_JSON', {})), /result=INVALID_MODEL_JSON retried=true$/, '沒有分類：照舊');
   assert.match(await endLine(fail('SCHEMA_MISMATCH', { jsonDiag: { kind: 'other', len: 2 } })), /result=SCHEMA_MISMATCH retried=true$/, '只有 INVALID_MODEL_JSON 才記');
 });
+
+// ---------------------------------------------------------------------------
+// 部分進度（翻好一段先顯示，plans/imt-lite-stream-partial.md 第 3、4 點）
+// ---------------------------------------------------------------------------
+
+// runClaude 替身：記下 opts，測試用 c.text(n) 餵「前 n 段已寫完」的輸出、c.reset() 模擬重試、c.resolve() 結束
+function partialRunner(outText = (t) => `譯:${t}`) {
+  const calls = [];
+  const runClaude = (opts) => new Promise((resolve, reject) => {
+    const items = parsePromptInput(opts.prompt).items;
+    const out = items.map((it) => ({ id: it.id, text: outText(it.text) }));
+    const c = {
+      opts, items, reject,
+      text: (n, extra = '') => opts.onText && opts.onText(`{"items":[${out.slice(0, n).map((o) => JSON.stringify(o)).join(',')}${extra}`),
+      reset: () => opts.onReset && opts.onReset(),
+      resolve: () => resolve({ data: { items: out }, rawEnvelope: { usage: {} }, retried: false, durationMs: 1 }),
+    };
+    calls.push(c);
+  });
+  return { calls, runClaude };
+}
+
+test('部分進度：照自己的 id 給已寫完的段落、版本遞增；空白原文不給；重試換嘗試並清空；結束後回 null、不寫快取', T, async () => {
+  const r = partialRunner();
+  const cache = memCache();
+  const { deps } = makeDeps({ runClaude: r.runClaude, cache });
+  const job = translateWebpage({ items: [{ id: 'x', text: 'One' }, { id: 'blank', text: ' ' }, { id: 'y', text: 'Two' }, { id: 'z', text: 'Three' }] }, deps);
+  let wakes = 0;
+  job.onProgress(() => { wakes += 1; });
+  await until(() => r.calls.length === 1, 'claude 被呼叫');
+  assert.equal(job.progress(), null, '還沒有進度');
+  r.calls[0].text(0);
+  assert.equal(wakes, 0, '沒有寫完的段落：不叫醒');
+  r.calls[0].text(1, ',{"id":"p1","te');
+  assert.deepEqual(job.progress(), { attempt: 1, version: 1, items: [{ id: 'x', text: '譯:One' }] });
+  assert.equal(wakes, 1);
+  r.calls[0].text(1);
+  assert.equal(wakes, 1, '沒有新段落：版本不變、不叫醒');
+  r.calls[0].text(2);
+  assert.deepEqual(job.progress(), { attempt: 1, version: 2, items: [{ id: 'x', text: '譯:One' }, { id: 'y', text: '譯:Two' }] });
+  r.calls[0].reset();
+  assert.deepEqual(job.progress(), { attempt: 2, version: 3, items: [] }, '重試：換嘗試、清空、版本照樣遞增');
+  r.calls[0].text(1);
+  assert.deepEqual(job.progress(), { attempt: 2, version: 4, items: [{ id: 'x', text: '譯:One' }] });
+  assert.equal(cache.sets.length, 0, '部分結果不寫快取');
+  r.calls[0].resolve();
+  const out = await job.promise;
+  assert.equal(out.items.length, 4);
+  assert.equal(job.progress(), null, '結束後沒有進度');
+  const after = wakes;
+  r.calls[0].text(3);
+  assert.equal(wakes, after, '結算後不再變');
+});
+
+test('部分進度：原文有字但譯文空白的段落不先給（之後照最終結果）', T, async () => {
+  const r = partialRunner((t) => (t === 'Gone' ? '' : `譯:${t}`));
+  const { deps } = makeDeps({ runClaude: r.runClaude });
+  const job = translateWebpage(body('Gone', 'Kept'), deps);
+  job.promise.catch(() => {});
+  await until(() => r.calls.length === 1, 'claude 被呼叫');
+  r.calls[0].text(2);
+  assert.deepEqual(job.progress(), { attempt: 1, version: 1, items: [{ id: 'i1', text: '譯:Kept' }] });
+  r.calls[0].reject(new Error('結束'));
+  await job.promise.catch(() => {});
+});
+
+test('部分進度：快取命中的先給；共用同一份工作、順序與 id 不同的兩筆各自對應自己的 id；中途接上拿得到現有進度', T, async () => {
+  const r = partialRunner();
+  const cache = memCache();
+  const { deps, logs } = makeDeps({ runClaude: r.runClaude, cache, queue: new TaskQueue({ maxConcurrency: 2, maxPending: 20 }) });
+  // 先翻一次 Hit，讓它進快取
+  const warm = translateWebpage(body('Hit'), deps);
+  await until(() => r.calls.length === 1, '暖快取');
+  r.calls[0].resolve();
+  await warm.promise;
+  const a = translateWebpage({ items: [{ id: 'a0', text: 'Hit' }, { id: 'a1', text: 'Alpha' }, { id: 'a2', text: 'Beta' }] }, deps);
+  await until(() => a.progress() !== null, 'A 有快取命中的進度');
+  assert.deepEqual(a.progress(), { attempt: 1, version: 1, items: [{ id: 'a0', text: '譯:Hit' }] });
+  await until(() => r.calls.length === 2, 'A 的共用工作開始');
+  r.calls[1].text(1);
+  assert.deepEqual(a.progress().items, [{ id: 'a0', text: '譯:Hit' }, { id: 'a1', text: '譯:Alpha' }]);
+  assert.equal(a.progress().version, 2);
+  let bWakes = 0;
+  const b = translateWebpage({ items: [{ id: 'b0', text: 'Beta' }, { id: 'b1', text: 'Alpha' }] }, deps);
+  b.onProgress(() => { bWakes += 1; });
+  await until(() => hasLog(logs, SHARED_RE), 'B 接上 A 的工作');
+  await until(() => bWakes > 0, 'B 接上時拿到現有進度');
+  assert.deepEqual(b.progress().items, [{ id: 'b1', text: '譯:Alpha' }]);
+  r.calls[1].text(2);
+  assert.deepEqual(b.progress().items, [{ id: 'b0', text: '譯:Beta' }, { id: 'b1', text: '譯:Alpha' }]);
+  r.calls[1].resolve();
+  const [oa, ob] = await Promise.all([a.promise, b.promise]);
+  assert.deepEqual(oa.items.map((it) => it.id), ['a0', 'a1', 'a2']);
+  assert.deepEqual(ob.items.map((it) => it.id), ['b0', 'b1']);
+  assert.equal(r.calls.length, 2, '共用：claude 只多叫一次');
+});

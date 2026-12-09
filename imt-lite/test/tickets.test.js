@@ -489,3 +489,78 @@ test('forKind：別種類的號碼牌一律當作不認得——peek 回 unknown
   assert.throws(() => table.forKind(''), TypeError);
   table.close();
 });
+
+// ---------------------------------------------------------------------------
+// 部分進度（網頁翻譯「翻好一段先顯示」，plans/imt-lite-stream-partial.md 第 5 點）
+// ---------------------------------------------------------------------------
+
+function progressJob() {
+  const job = fakeJob();
+  job.prog = null;
+  job.subs = [];
+  job.progress = () => job.prog;
+  job.onProgress = (fn) => { job.subs.push(fn); };
+  job.bump = (p) => { job.prog = p; for (const fn of job.subs) fn(); };
+  return job;
+}
+
+test('進度：peek 帶 progress；結算後不再帶；沒有 progress 的工作照舊', async () => {
+  const { table } = makeTable();
+  const job = progressJob();
+  const id = table.reserve().issue(job);
+  const plain = issue(table);
+  assert.deepEqual(table.peek([id]), [{ id, state: 'pending' }], '還沒有進度');
+  job.bump({ attempt: 1, version: 1, items: [{ id: 'a', text: '甲' }] });
+  assert.deepEqual(table.peek([id])[0], { id, state: 'pending', progress: { attempt: 1, version: 1, items: [{ id: 'a', text: '甲' }] } });
+  assert.deepEqual(table.peek([plain.id])[0], { id: plain.id, state: 'pending' });
+  job.resolve({ items: [] });
+  await flush();
+  assert.equal(table.peek([id])[0].state, 'done');
+  assert.equal(table.peek([id])[0].progress, undefined);
+});
+
+test('進度：只叫醒帶 seen 且看過的版本較舊的取件；沒帶 seen 的照舊等；已有較新進度立刻回', async () => {
+  const { clock, table } = makeTable();
+  const job = progressJob();
+  const id = table.reserve().issue(job);
+  const old = track(table.wait([id], 10_000));
+  const fresh = track(table.wait([id], 10_000, undefined, undefined, { [id]: 0 }));
+  const ahead = track(table.wait([id], 10_000, undefined, undefined, { [id]: 2 }));
+  await flush();
+  job.bump({ attempt: 1, version: 1, items: [] });
+  await flush();
+  assert.equal(fresh.done(), true, '看過 0、現在 1 → 叫醒');
+  assert.equal(old.done(), false, '沒帶 seen：不因進度回');
+  assert.equal(ahead.done(), false, '看過 2：版本 1 不算新');
+  const now = track(table.wait([id], 10_000, undefined, undefined, { [id]: 0 }));
+  await flush();
+  assert.equal(now.done(), true, '已有比 seen 新的進度：立刻回');
+  const same = track(table.wait([id], 10_000, undefined, undefined, { [id]: 1 }));
+  await flush();
+  assert.equal(same.done(), false);
+  job.bump({ attempt: 1, version: 2, items: [] });
+  await flush();
+  assert.equal(same.done(), true);
+  assert.equal(ahead.done(), false, '版本 2 仍不比看過的 2 新');
+  job.resolve({ items: [] });
+  await flush();
+  assert.equal(old.done(), true, '有結果才回');
+  assert.equal(ahead.done(), true);
+  await clock.advance(10_000);
+});
+
+test('進度：forKind 的 wait 把 seen 傳下去；progress() 丟例外當作沒有進度', async () => {
+  const { table } = makeTable();
+  const web = table.forKind('webpage');
+  const job = progressJob();
+  const id = web.reserve().issue(job);
+  job.bump({ attempt: 1, version: 3, items: [] });
+  const w = track(web.wait([id], 10_000, undefined, { [id]: 0 }));
+  await flush();
+  assert.equal(w.done(), true);
+  job.progress = () => { throw new Error('壞了'); };
+  const bad = createTicketTable();
+  const id2 = bad.reserve().issue({ promise: new Promise(() => {}), progress: () => { throw new Error('x'); } });
+  assert.deepEqual(bad.peek([id2]), [{ id: id2, state: 'pending' }]);
+  bad.close();
+});

@@ -627,6 +627,56 @@ test('預熱池：字幕翻譯不用它（只給網頁翻譯）', async (t) => {
   assert.equal(s.srv.warmPool.idleCount(), 0);
 });
 
+test('部分進度：帶 seen 的取件在先寫完的段落出來時提早回 pending＋partial；沒帶 seen 的回應逐字不變；seen 驗證 400', async (t) => {
+  const hold = holdPath();
+  const s = await startServer(t, { env: { FAKE_CLAUDE_STREAM_HOLD_FILE: hold, FAKE_CLAUDE_DELTA_CHARS: '4' }, settings: { concurrency: 1 } });
+  const texts = ['Alpha', 'Bravo', 'Charlie'].map((w) => para(w).items[0]);
+  const body = { items: texts.map((it, i) => ({ id: `q${i}`, text: it.text })), targetLang: 'zh-TW' };
+  const id = ticketOf(await s.submit(body));
+  await until(() => s.launches().length === 1, 'claude 開始執行');
+
+  // seen 驗證
+  for (const bad of [[], 'x', { ['f'.repeat(24)]: 0 }, { [id]: -1 }, { [id]: 1.5 }, { [id]: '1' }]) {
+    const r = await s.poll({ tickets: [id], waitMs: 0, seen: bad });
+    assert.equal(r.status, 400, JSON.stringify(bad));
+    assert.equal(r.json.error.code, 'INVALID_REQUEST');
+  }
+
+  const t0 = Date.now();
+  const p1 = await s.poll({ tickets: [id], waitMs: 3000, seen: { [id]: 0 } });
+  assert.ok(Date.now() - t0 < 2800, '有進度就提早回');
+  assert.equal(p1.status, 200, p1.text);
+  const r1 = p1.json.results[0];
+  assert.equal(r1.status, 'pending');
+  assert.deepEqual(Object.keys(r1), ['ticket', 'status', 'partial']);
+  assert.equal(r1.partial.attempt, 1);
+  assert.ok(r1.partial.version >= 1);
+  assert.ok(r1.partial.items.length >= 1 && r1.partial.items.length < 3, JSON.stringify(r1.partial));
+  assert.deepEqual(r1.partial.items[0], { id: 'q0', text: `譯:${texts[0].text}` });
+
+  // 沒帶 seen：和以前逐字相同；看過現在的版本：不帶 partial、等滿才回
+  const p2 = await s.poll({ tickets: [id], waitMs: 0 });
+  assert.equal(p2.text, JSON.stringify({ results: [{ ticket: id, status: 'pending' }] }));
+  const t1 = Date.now();
+  const p3 = await s.poll({ tickets: [id], waitMs: 300, seen: { [id]: r1.partial.version } });
+  assert.ok(Date.now() - t1 >= 250, '沒有更新的進度：等滿 waitMs');
+  assert.deepEqual(p3.json.results, [{ ticket: id, status: 'pending' }]);
+
+  fs.writeFileSync(hold, '');
+  // 之後的取件：進度可能再更新幾次，最後拿到最終結果（不帶 partial）
+  let done = null;
+  let seenV = r1.partial.version;
+  for (let i = 0; i < 20; i++) {
+    done = (await s.poll({ tickets: [id], waitMs: 1000, seen: { [id]: seenV } })).json.results[0];
+    if (done.status !== 'pending') break;
+    if (done.partial) seenV = done.partial.version;
+  }
+  assert.equal(done.status, 'done');
+  assert.equal(done.partial, undefined);
+  assert.deepEqual(done.items.map((it) => it.id), ['q0', 'q1', 'q2']);
+  for (const l of s.logs) for (const it of texts) assert.ok(!l.includes(it.text), 'log 不含段落');
+});
+
 test('收尾：log 不含號碼牌 id、通行碼、段落文字', () => {
   assert.ok(allTicketIds.size >= 10, `收集到 ${allTicketIds.size} 張號碼牌`);
   assert.ok(allServerLogs.some((logs) => logs.some((l) => /交件 .*task=webpage/.test(l))));

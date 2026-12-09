@@ -679,18 +679,26 @@ async function runClaudeJson(opts) {
 //   --input-format stream-json，提示包成一則 user 訊息寫入後關 stdin；每次啟動先向池子要一個已開好的行程，
 //   沒有才自己啟動（同一組引數）。這條路的 init 要等訊息送出後才出現，所以每個行程各自驗 init：
 //   合格的 init 出現之前讀到結果行、或 init 不合格 → 立刻結束子程序、丟掉輸出、ISOLATION_CHECK_FAILED（不重試）。
+// onText(累積文字)／onReset()（選填，網頁翻譯的「翻好一段先顯示」用，plans/imt-lite-stream-partial.md）：語意同 runClaudeJsonStream——
+//   每個 text_delta 呼叫一次（參數是這次嘗試到目前為止的全部文字），第二次嘗試開始前呼叫 onReset；丟例外不影響翻譯。
+//   預熱池路徑在合格的 init 出現之前不呼叫 onText（合格前不發布任何部分結果）。
 async function runClaudeJsonFast(opts) {
-  const { model, systemPrompt, jsonSchema, validate, pool } = opts;
+  const { model, systemPrompt, jsonSchema, validate, pool, onText, onReset } = opts;
   const pooled = Boolean(pool && typeof pool.enabled === 'function' && pool.enabled());
+  const safe = (fn, ...a) => { if (typeof fn === 'function') { try { fn(...a); } catch { /* 不影響翻譯 */ } } };
+  let attempts = 0;
   return runAttempts(opts, {
     makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema, outputFormat: 'stream-json', partial: true,
       inputFormat: pooled ? 'stream-json' : undefined }),
     makeInput: pooled ? userMessageLine : undefined,
     takeWarm: pooled ? (spec) => pool.take(spec) : undefined,
     newAttempt: () => {
+      attempts += 1;
+      if (attempts > 1) safe(onReset);
       let resultLine = null;
       let initOk = !pooled; // 文字輸入的路徑由啟動自檢涵蓋；stream-json 輸入要每個行程自己驗
       let problem = null;
+      let text = '';
       return {
         onLine: (line) => {
           if (resultLine) return undefined;
@@ -707,6 +715,11 @@ async function runClaudeJsonFast(opts) {
             if (!initOk) { problem = '沒有讀到合格的初始化訊息就出現結果'; return { isolation: problem }; }
             resultLine = msg;
             return SETTLE_NOW;
+          }
+          if (onText && initOk && msg.type === 'stream_event' && msg.event && msg.event.type === 'content_block_delta'
+            && msg.event.delta && msg.event.delta.type === 'text_delta' && typeof msg.event.delta.text === 'string') {
+            text += msg.event.delta.text;
+            safe(onText, text);
           }
           return undefined;
         },

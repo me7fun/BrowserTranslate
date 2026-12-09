@@ -61,6 +61,31 @@ function createTicketTable({
     for (const w of [...waiters]) if (w.ids.has(id)) w.finish();
   }
 
+  // 還在等的號碼牌目前的進度版本（沒有進度回 0）
+  function progressVersion(t) {
+    if (!t || t.state !== 'pending' || !t.progress) return 0;
+    try {
+      const p = t.progress();
+      return p && Number.isInteger(p.version) ? p.version : 0;
+    } catch { return 0; }
+  }
+
+  // 有一張號碼牌的進度比這次取件看過的新（seen 沒給＝舊取件，不看進度）
+  function hasNewProgress(ids, seen, kind) {
+    if (!seen) return false;
+    return ids.some((id) => progressVersion(lookup(id, kind)) > (seen[id] || 0));
+  }
+
+  // 進度變了：只叫醒「帶了 seen、而且看過的版本比現在舊」的取件；舊取件、看過這個版本的不叫
+  function wakeProgress(id) {
+    const t = tickets.get(id);
+    const v = progressVersion(t);
+    if (!v) return;
+    for (const w of [...waiters]) {
+      if (w.seen && w.ids.has(id) && v > (w.seen[id] || 0)) w.finish();
+    }
+  }
+
   function remove(id) {
     if (!tickets.delete(id)) return;
     wake(id);
@@ -74,6 +99,7 @@ function createTicketTable({
     ticket.settledAt = now();
     ticket.cancel = null;
     ticket.promote = null;
+    ticket.progress = null;
     wake(ticket.id);
   }
 
@@ -145,8 +171,13 @@ function createTicketTable({
           cancel: job.cancel || null, promote: job.promote || null,
           kind: scopeKind !== undefined ? scopeKind : (job.kind ?? null),
           createdAt: t, lastSeenAt: t, settledAt: null, collected: false,
+          // 部分進度（網頁翻譯「翻好一段先顯示」；字幕、圖片沒有）：progress() → { attempt, version, items } | null
+          progress: typeof job.progress === 'function' ? job.progress : null,
         };
         tickets.set(ticket.id, ticket);
+        if (ticket.progress && typeof job.onProgress === 'function') {
+          try { job.onProgress(() => wakeProgress(ticket.id)); } catch { /* 註冊失敗：只是不會提早叫醒 */ }
+        }
         Promise.resolve(job.promise).then((v) => settle(ticket, true, v), (e) => settle(ticket, false, e));
         return ticket.id;
       },
@@ -160,14 +191,16 @@ function createTicketTable({
 
   // 任何一張已有結果（含不認得）、之後有結果、等滿 waitMs、signal 中止、或表關閉時 resolve
   // kind：只認同種類（forKind 用）；別種類的號碼牌當作不認得，也就是「已有結果」，立刻 resolve
-  function wait(ids, waitMs, signal, kind) {
+  // seen（選填）：{ 號碼牌: 看過的進度版本 }；給了的話，有一張的進度比它新也算「有結果」（現在就有或之後變了都算）
+  function wait(ids, waitMs, signal, kind, seen) {
     return new Promise((resolve) => {
-      if (closed || !(waitMs > 0) || (signal && signal.aborted) || ids.some((id) => hasResult(id, kind))) {
+      if (closed || !(waitMs > 0) || (signal && signal.aborted) || ids.some((id) => hasResult(id, kind))
+        || hasNewProgress(ids, seen, kind)) {
         resolve();
         return;
       }
       let timer = null;
-      const w = { ids: new Set(ids), finish: null };
+      const w = { ids: new Set(ids), seen: seen || null, finish: null };
       w.finish = () => {
         if (!waiters.delete(w)) return;
         clearTimer(timer);
@@ -218,6 +251,11 @@ function createTicketTable({
       if (!t) return { id, state: 'unknown' };
       if (t.state === 'done') return { id, state: 'done', value: t.value };
       if (t.state === 'error') return { id, state: 'error', error: t.error };
+      if (t.progress) {
+        let p = null;
+        try { p = t.progress(); } catch { p = null; }
+        if (p) return { id, state: 'pending', progress: p };
+      }
       return { id, state: 'pending' };
     });
   }
@@ -236,7 +274,7 @@ function createTicketTable({
     return {
       kind,
       reserve: () => reserve(kind),
-      wait: (ids, waitMs, signal) => wait(ids, waitMs, signal, kind),
+      wait: (ids, waitMs, signal, seen) => wait(ids, waitMs, signal, kind, seen),
       drop: (ids) => drop(ids, kind),
       promote: (ids) => promote(ids, kind),
       touch: (ids) => touch(ids, kind),

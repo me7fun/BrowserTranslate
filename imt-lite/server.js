@@ -128,7 +128,9 @@ function validateSubmitBody(body, validateTranslateBody) {
   return { urgent: urgent === true, drop: dropIds, translateBody };
 }
 
-// 取件：{ tickets, waitMs?, drop?, urgent? }
+// 取件：{ tickets, waitMs?, drop?, urgent?, seen? }
+// seen（選填，網頁翻譯「翻好一段先顯示」）：{ 號碼牌: 看過的進度版本（0 以上整數） }；鍵必須是這次 tickets 裡的號碼牌。
+// 帶了 seen 的取件，進度比它新也會提早回，還在等的號碼牌回應多帶 partial；沒帶的取件回應和以前逐字相同
 function validatePollBody(body) {
   if (!isPlainObject(body)) throw invalid('請求內容必須是 JSON 物件');
   const tickets = checkTicketList(body.tickets, 'tickets', true);
@@ -141,7 +143,19 @@ function validatePollBody(body) {
   }
   const drop = checkTicketList(body.drop, 'drop', false);
   const urgent = checkTicketList(body.urgent, 'urgent', false);
-  return { tickets, waitMs, drop, urgent };
+  let seen = null;
+  if (body.seen !== undefined) {
+    if (!isPlainObject(body.seen)) throw invalid('seen 必須是物件');
+    const entries = Object.entries(body.seen);
+    if (entries.length > tickets.length) throw invalid('seen 的號碼牌比 tickets 多');
+    seen = Object.create(null);
+    for (const [id, v] of entries) {
+      if (!tickets.includes(id)) throw invalid('seen 的號碼牌必須在 tickets 裡');
+      if (!Number.isInteger(v) || v < 0) throw invalid('seen 的值必須是 0 以上的整數');
+      seen[id] = v;
+    }
+  }
+  return { tickets, waitMs, drop, urgent, seen };
 }
 
 // ---- PATCH /api/settings/quick 的內容檢查（值的列舉交給 validateSettings；這裡只管鍵與形狀）----
@@ -741,7 +755,7 @@ async function createServer(options = {}) {
           if (d && !d.expected) log.warn(`[imt-lite] ${ts()} 未預期的錯誤（號碼牌）：${err && err.stack ? err.stack : err}`);
           throw err;
         });
-        const id = slot.issue({ promise, cancel: job.cancel, promote: job.promote });
+        const id = slot.issue({ promise, cancel: job.cancel, promote: job.promote, progress: job.progress, onProgress: job.onProgress });
         issued = true;
         logSubmit('pending', ` cached=- urgent=${urgent}`);
         sendJson(res, 202, { status: 'pending', ticket: id, pollWaitMs: POLL_WAIT_MS });
@@ -757,13 +771,17 @@ async function createServer(options = {}) {
       sendJson(res, 200, { status: 'done', [resultField]: out[resultField] }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
     }
 
-    // 號碼牌表的一筆 → 取件回應的一筆
-    function toPollResult(r) {
+    // 號碼牌表的一筆 → 取件回應的一筆（seen：這次取件看過的進度版本；有比它新的進度才帶 partial）
+    function toPollResult(r, seen) {
       if (r.state === 'done') return { ticket: r.id, status: 'done', [resultField]: r.value[resultField], cached: r.value.cached };
       if (r.state === 'error') {
         const d = describeError(r.error);
         if (!d) return { ticket: r.id, status: 'unknown' }; // 工作被取消：當成不認得，腳本重新交件
         return { ticket: r.id, status: 'error', httpStatus: d.status, error: { code: d.body.error.code, message: d.body.error.message } };
+      }
+      if (seen && r.state === 'pending' && r.progress && r.progress.version > (seen[r.id] || 0)) {
+        const p = r.progress;
+        return { ticket: r.id, status: 'pending', partial: { attempt: p.attempt, version: p.version, items: p.items } };
       }
       return { ticket: r.id, status: r.state }; // pending／unknown
     }
@@ -779,19 +797,20 @@ async function createServer(options = {}) {
       if (disconnect.signal.aborted) return;
       if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
       if (shuttingDown) throw shuttingDownError();
-      const { tickets: ids, waitMs, drop, urgent } = validatePollBody(body);
+      const { tickets: ids, waitMs, drop, urgent, seen } = validatePollBody(body);
       table.drop(drop);
       table.promote(urgent);
       table.touch(ids);
-      await table.wait(ids, waitMs, disconnect.signal);
+      await table.wait(ids, waitMs, disconnect.signal, seen);
       if (disconnect.signal.aborted) return; // 結果留在表裡，下一筆取件領得到
-      const results = table.peek(ids).map(toPollResult);
+      const results = table.peek(ids).map((r) => toPollResult(r, seen));
       sendJson(res, 200, { results });
       if (res.writableEnded) table.markCollected(ids); // 真的送出了才算「已被領過」
       const n = { done: 0, error: 0, pending: 0, unknown: 0 };
       for (const r of results) n[r.status] += 1;
+      const partialN = results.filter((r) => r.partial).length;
       if (n.pending < results.length) {
-        log.info(`[imt-lite] ${ts()} 取件 tickets=${results.length} done=${n.done} error=${n.error} pending=${n.pending} unknown=${n.unknown} held=${tickets.stats().total}${logSuffix}`);
+        log.info(`[imt-lite] ${ts()} 取件 tickets=${results.length} done=${n.done} error=${n.error} pending=${n.pending} unknown=${n.unknown}${partialN ? ` partial=${partialN}` : ''} held=${tickets.stats().total}${logSuffix}`);
       }
     }
 

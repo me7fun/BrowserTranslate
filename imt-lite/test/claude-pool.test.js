@@ -290,3 +290,44 @@ test('收尾：所有假替身都已結束', async () => {
   assert.ok(allPids.size > 5);
   for (const pid of allPids) assert.equal(await waitGone(pid, 5000), true, `pid ${pid} 仍存在`);
 });
+
+// 翻好一段先顯示（plans/imt-lite-stream-partial.md 第 1 點）：runClaudeJsonFast 的 onText／onReset
+test('onText／onReset：池子與文字輸入兩條路都把累積文字交出去；重試前 onReset；init 不合格時一個字都不交', async () => {
+  for (const enabled of [true, false]) {
+    const { pool } = makePool();
+    pool.setEnabled(enabled);
+    const logFile = newLog();
+    const texts = [];
+    let resets = 0;
+    const res = await run(pool, logFile, { onText: (t) => texts.push(t), onReset: () => { resets += 1; texts.push(null); } });
+    assert.deepEqual(res.data, GOOD);
+    assert.ok(texts.length >= 2, `${enabled}：onText 次數 ${texts.length}`);
+    for (let i = 1; i < texts.length; i++) assert.ok(texts[i].startsWith(texts[i - 1]), '每次都是下一次的前綴');
+    assert.equal(texts.at(-1), JSON.stringify(GOOD));
+    assert.equal(resets, 0);
+    const again = [];
+    let r2 = 0;
+    const res2 = await run(pool, logFile, { env: { FAKE_CLAUDE_MODE: 'bad-once' }, onText: (t) => again.push(t), onReset: () => { r2 += 1; again.push(null); } });
+    assert.equal(res2.retried, true);
+    assert.equal(r2, 1);
+    const at = again.indexOf(null);
+    assert.ok(at > 0 && again[at - 1] === '這不是 JSON {', '第一次的文字在 reset 之前');
+    assert.equal(again.at(-1), JSON.stringify(GOOD));
+    await pool.close();
+  }
+  for (const init of ['{"tools":["Read"]}', 'none']) {
+    const { pool } = makePool({ getSize: () => 0 });
+    const texts = [];
+    await assert.rejects(run(pool, newLog(), { env: { FAKE_CLAUDE_POOL_INIT: init }, onText: (t) => texts.push(t) }),
+      (e) => e.code === 'ISOLATION_CHECK_FAILED');
+    assert.deepEqual(texts, [], `${init}：合格的 init 出現前不交出任何文字`);
+    await pool.close();
+  }
+});
+
+test('onText／onReset 丟例外不影響結果', async () => {
+  const { pool } = makePool();
+  const res = await run(pool, newLog(), { env: { FAKE_CLAUDE_MODE: 'bad-once' }, onText: () => { throw new Error('boom'); }, onReset: () => { throw new Error('boom'); } });
+  assert.deepEqual(res.data, GOOD);
+  await pool.close();
+});

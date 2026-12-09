@@ -17,6 +17,7 @@ const path = require('node:path');
 
 const { makeKey } = require('./cache');
 const { runClaudeJsonFast } = require('./claude');
+const { extractItems } = require('./partial-json');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
 const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal } = require('./plamo-translate');
@@ -380,6 +381,27 @@ function demoteEntry(entry) {
   if (entry.job) entry.job.demote();
 }
 
+// ---- 翻好一段先顯示一段（plans/imt-lite-stream-partial.md）----
+// 共用工作的部分進度：entry.partial = { attempt, version, texts: Map<uid, 譯文> }；entry.subs：進度變了要叫的回呼。
+// 部分結果是暫時的：不寫快取；整批驗證通過才換成最終結果（取件端照最終結果回）。
+function newPartial() {
+  return { attempt: 1, version: 0, texts: new Map() };
+}
+
+function bumpPartial(entry) {
+  entry.partial.version += 1;
+  for (const fn of [...entry.subs]) {
+    try { fn(); } catch (_) { /* 叫醒失敗不影響翻譯 */ }
+  }
+}
+
+// 一段的部分譯文能不能先顯示：原文有字、譯文空白不收（frag 的空譯文只走最終結果）；帶標記的要標記對得上
+function partialOk(e, text) {
+  if (!isBlank(e.text) && isBlank(text)) return false;
+  if (e.marks && !marksOk(e.text, text, e.marks, e.keep)) return false;
+  return true;
+}
+
 // 一個共用工作只跑一次：再查一次快取（關掉「前一份工作剛寫完快取、這份才登記」的空窗）→
 //（還有沒命中且還有人在等）排隊呼叫 claude → 逐段寫快取 → 結算。
 // 結果形狀 { translations: Map<uid, 譯文>, failed: Set<uid>（標記不合格）, cached, retried, durationMs }；history 只記一筆。
@@ -447,7 +469,29 @@ async function runSharedJob(entry, ctx) {
         // 預設關掉延伸思考：關著一批 20 段約 10 秒；開著實測一批 20 段 119–127 秒（期限另見 THINKING_MIN_TIMEOUT_MS）。
         // 開關看請求送出當下的快照（與快取鍵、期限一致），不看這裡的 store.get()；呼叫端 env 的其他鍵保留
         if (!thinking) runOpts.env = { ...claudeOptions.env, ...THINKING_OFF_ENV };
-        const res = await runClaude(runOpts);
+        // 部分進度：只收「從頭連續、id 依序」已寫完的段落，逐段過單段檢查；同一次嘗試裡收過的段不再改。重試 → 換下一次嘗試、清空
+        const partialIds = promptItems.map((it) => it.id);
+        const sharedRunOpts = runOpts;
+        const res = await runClaude({
+          ...runOpts,
+          onText: (txt) => {
+            if (entry.settled) return;
+            let added = 0;
+            extractItems(txt, partialIds).forEach((it, i) => {
+              const u = todo[i];
+              if (entry.partial.texts.has(u) || !partialOk(entries.get(u), it.text)) return;
+              entry.partial.texts.set(u, it.text);
+              added += 1;
+            });
+            if (added) bumpPartial(entry);
+          },
+          onReset: () => {
+            if (entry.settled) return;
+            entry.partial.attempt += 1;
+            entry.partial.texts.clear();
+            bumpPartial(entry);
+          },
+        });
         let retried = res.retried;
         const bad = [];
         res.data.items.forEach((it, i) => {
@@ -467,7 +511,7 @@ async function runSharedJob(entry, ctx) {
             try {
               const again = promptItemsOf(bad);
               const res2 = await runClaude({
-                ...runOpts,
+                ...sharedRunOpts,   // 補翻不給部分結果（不帶 onText／onReset）：補翻的段落只等最終結果
                 prompt: buildWebpagePrompt({ targetLang, items: again }),
                 timeoutMs: left,
                 validate: makeWebpageValidator(again, (why) => { schemaWhy.push(why); }),
@@ -568,6 +612,14 @@ function translateWebpage(body, deps, opts = {}) {
   let urgent = opts.urgent === true; // 還沒接上共用工作前被 promote() 也記在這裡
   let hits = 0;
   let misses = texts.length;
+  // 部分進度（號碼牌取件用）：第一次讀快取命中的段落＋共用工作的部分譯文
+  let hitTexts = null;              // Map<uid, 譯文>：第一次讀快取命中的
+  const progressSubs = new Set();   // onProgress 註冊的回呼
+  const notifyProgress = () => {
+    for (const fn of [...progressSubs]) {
+      try { fn(); } catch (_) { /* 叫醒失敗不影響翻譯 */ }
+    }
+  };
   const cancelledError = () => publicError({ code: 'CANCELLED' });
   const summary = (t0, result) => `task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} durationMs=${Date.now() - t0} result=${result}`;
 
@@ -585,6 +637,7 @@ function translateWebpage(body, deps, opts = {}) {
       hits = texts.length - missTexts.length;
       misses = missTexts.length;
       if (cancelled) throw cancelledError();
+      if (hits > 0 && missTexts.length > 0) { hitTexts = new Map(translations); notifyProgress(); }
 
       let cached = true;
       let retried = false;
@@ -608,14 +661,18 @@ function translateWebpage(body, deps, opts = {}) {
           const q = queue.getStats();
           log.info(`[imt-lite] ${ts()} 翻譯共用進行中工作 task=${TASK} model=${model} items=${misses} started=${entry.started} waiters=${entry.waiters.size} active=${q.active} pending=${q.pending}`);
         } else {
-          entry = { key: jobKey, started: false, settled: false, urgent, urgentWaiters: urgent ? 1 : 0, waiters: new Set([waiter]), job: null };
+          entry = { key: jobKey, started: false, settled: false, urgent, urgentWaiters: urgent ? 1 : 0, waiters: new Set([waiter]), job: null,
+            partial: newPartial(), subs: new Set() };
           inflight.set(jobKey, entry);
           runSharedJob(entry, {
             missUids: missTexts, entries, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log,
             ensureIsolation, runClaude, claudeOptions, warmPool: deps.warmPool, inflight,
           }).catch(() => log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯共用工作意外錯誤`));
         }
-        const shared = await waited;
+        // 共用工作的進度變了 → 叫醒這一筆的取件；中途才接上的，現有的進度馬上算數
+        entry.subs.add(notifyProgress);
+        if (entry.partial.version > 0) notifyProgress();
+        const shared = await waited.finally(() => entry.subs.delete(notifyProgress));
         for (const u of missTexts) {
           if (shared.failed && shared.failed.has(u)) failed.add(u);
           else translations.set(u, shared.translations.get(u));
@@ -670,7 +727,33 @@ function translateWebpage(body, deps, opts = {}) {
     return promoteEntry(entry);
   };
 
-  return { promise, cancel, promote };
+  // 目前可以先顯示的段落：{ attempt, version, items: [{ id, text }] }（這一筆請求自己的原始 id；同一段出現多次每個 id 都給）；
+  // 沒有任何進度（還沒讀完快取、沒命中也還沒有部分譯文）或已經結束回 null。version 只增不減。
+  const progress = () => {
+    if (finished) return null;
+    const shared = entry && entry.partial ? entry.partial : null;
+    const hitN = hitTexts ? 1 : 0;
+    const version = hitN + (shared ? shared.version : 0);
+    if (version === 0) return null;
+    const items = [];
+    for (const it of req.items) {
+      if (isBlank(it.text)) continue;
+      const u = uidOf(it);
+      let text;
+      if (hitTexts && hitTexts.has(u)) text = hitTexts.get(u);
+      else if (shared && shared.texts.has(u)) text = shared.texts.get(u);
+      else continue;
+      items.push({ id: it.id, text });
+    }
+    return { attempt: shared ? shared.attempt : 1, version, items };
+  };
+  const onProgress = (fn) => {
+    if (typeof fn !== 'function') return () => {};
+    progressSubs.add(fn);
+    return () => progressSubs.delete(fn);
+  };
+
+  return { promise, cancel, promote, progress, onProgress };
 }
 
 // 網頁翻譯走本機 PLaMo（models.webpage＝'plamo'）：

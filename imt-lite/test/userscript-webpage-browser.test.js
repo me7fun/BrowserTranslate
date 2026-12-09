@@ -487,9 +487,28 @@ function makeEnv({
   const answerPoll = (rec) => reply(rec, 200, { results: rec.body.tickets.map((ticket) => {
     const j = ts.jobs.get(ticket);
     if (!j || j.state === 'dropped') return { ticket, status: 'unknown' };
-    if (j.state === 'done') return { ticket, status: 'done', items: echo({ body: j.body }).items, cached: false };
+    if (j.state === 'done') return { ticket, status: 'done', items: (j.out || echo)({ body: j.body }).items, cached: false };
+    if (j.state === 'error') return { ticket, status: 'error', httpStatus: j.error.httpStatus, error: { code: j.error.code, message: 'x' } };
+    const seen = rec.body.seen;
+    if (j.partial && seen && j.partial.version > (seen[ticket] || 0)) return { ticket, status: 'pending', partial: j.partial };
     return { ticket, status: 'pending' };
   }) });
+  // 這筆取件現在就該回：有號碼牌有結果，或帶了 seen 而有比它新的進度
+  const pollReady = (rec) => rec.body.tickets.some((t) => {
+    const j = ts.jobs.get(t);
+    if (!j || j.state !== 'pending') return true;
+    const seen = rec.body.seen;
+    return !!(j.partial && seen && j.partial.version > (seen[t] || 0));
+  });
+  const flushHeld = () => {
+    const list = ts.held;
+    ts.held = [];
+    for (const rec of list) {
+      if (rec.aborted) continue;
+      if (pollReady(rec)) answerPoll(rec);
+      else ts.held.push(rec);
+    }
+  };
   ts.handle = (rec) => {
     for (const t of rec.body.drop || []) {
       ts.dropped.push(t);
@@ -504,9 +523,22 @@ function makeEnv({
       reply(rec, 202, { status: 'pending', ticket, pollWaitMs: 1000 });
       return;
     }
-    const ready = rec.body.tickets.some((t) => { const j = ts.jobs.get(t); return !j || j.state !== 'pending'; });
-    if (rec.body.waitMs === 0 || ready) answerPoll(rec);
+    if (rec.body.waitMs === 0 || pollReady(rec)) answerPoll(rec);
     else ts.held.push(rec);
+  };
+  // 部分進度：fn(job) → partial（{ attempt, version, items }）或 undefined（不變）；只給還在等的號碼牌
+  ts.progress = (fn) => {
+    for (const j of ts.jobs.values()) {
+      if (j.state !== 'pending') continue;
+      const p = fn(j);
+      if (p !== undefined) j.partial = p;
+    }
+    flushHeld();
+  };
+  // 還在等的號碼牌全部以錯誤結束（{ httpStatus, code }）
+  ts.fail = (error) => {
+    for (const j of ts.jobs.values()) if (j.state === 'pending') { j.state = 'error'; j.error = error; }
+    flushHeld();
   };
   ts.finish = () => {
     for (const j of ts.jobs.values()) if (j.state === 'pending') j.state = 'done';
@@ -1352,6 +1384,96 @@ test('號碼牌模式（使用者的伺服器 ticketMode 開著）：交件 202 
   assert.equal(next.path, SUBMIT);
   assert.ok(Array.isArray(next.body.drop), '下一筆交件帶 drop');
   assert.deepEqual(held.filter((t) => !next.body.drop.includes(t)), [], '被放棄的號碼牌都送去 drop');
+});
+
+// ---- 翻好一段先顯示（plans/imt-lite-stream-partial.md 第 7 點）----
+// 每張號碼牌：前 n 段（照送出的順序）先給譯文
+const firstN = (n, attempt = 1, version = 1, tr = (t) => `先:${t}`) => (j) => ({
+  attempt, version, items: j.body.items.slice(0, n).map((it) => ({ id: it.id, text: tr(it.text) })),
+});
+const trCount = (env) => env.dom.document.querySelectorAll('[data-imt-tr]').length;
+
+test('暫時顯示（雙語）：部分結果先插入譯文、取件帶 seen；最終結果取代（不重複插入）；暫時的不算完成', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+  await trigger(env);
+  assert.equal(trCount(env), 0);
+  env.ts.progress(firstN(1));
+  await settle(env);
+  assert.equal(nextTr(byId(env, 'm0')).textContent, '先:Short paragraph number 0 here', '第一段先顯示');
+  assert.equal(nextTr(byId(env, 'm1')), null, '還沒給的段落不動');
+  assert.ok(env.ticketReqs.some((r) => r.path === POLL && r.body.seen), '取件帶 seen');
+  assert.equal(env.by('web-batch').length, 0, '暫時的不算這一批完成');
+  env.ts.progress(firstN(2, 1, 2));
+  await settle(env);
+  assert.equal(nextTr(byId(env, 'm0')).textContent, '先:Short paragraph number 0 here', '同一嘗試只增不改');
+  assert.equal(nextTr(byId(env, 'm1')).textContent, '先:Short paragraph number 1 here');
+  env.ts.finish();
+  await settle(env);
+  assert.equal(trCount(env), 3, '每段只有一個譯文元素');
+  for (let i = 0; i < 3; i++) assert.equal(nextTr(byId(env, `m${i}`)).textContent, `譯:Short paragraph number ${i} here`);
+  assert.equal(env.by('web-batch')[0].written, 3);
+});
+
+test('暫時顯示：伺服器換了嘗試（attempt 變大）→ 上一次嘗試的先收回，新的嘗試有才再顯示', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+  await trigger(env);
+  env.ts.progress(firstN(2));
+  await settle(env);
+  assert.equal(trCount(env), 2);
+  env.ts.progress(firstN(0, 2, 2));
+  await settle(env);
+  assert.equal(trCount(env), 0, '重試：上一次的全部收回');
+  env.ts.progress(firstN(1, 2, 3, (t) => `再:${t}`));
+  await settle(env);
+  assert.equal(trCount(env), 1);
+  assert.equal(nextTr(byId(env, 'm0')).textContent, '再:Short paragraph number 0 here');
+  env.ts.finish();
+  await settle(env);
+  assert.equal(trCount(env), 3);
+});
+
+test('暫時顯示：這一批失敗（逾時重試、略過）→ 收回、頁面回到送出前；新的請求不吃舊請求的部分結果', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+  await trigger(env);
+  env.ts.progress(firstN(2));
+  await settle(env);
+  assert.equal(trCount(env), 2);
+  env.ts.fail({ httpStatus: 504, code: 'TIMEOUT' });
+  await settle(env);
+  assert.equal(trCount(env), 0, '逾時：等重試之前先收回');
+  assert.equal(env.by('web-batch').at(-1).action, 'retry');
+  // 重試的那一筆（新的號碼牌）沒有部分結果 → 什麼都不顯示，直到它自己的結果
+  env.clock.runTimers(5000);   // 重試計時器到期 → 新的交件
+  await settle(env);
+  assert.equal(env.ts.jobs.size, 2, '重試送出新的號碼牌');
+  assert.equal(trCount(env), 0, '新的號碼牌還沒有自己的進度：什麼都不顯示');
+  env.ts.fail({ httpStatus: 500, code: 'CLAUDE_EXIT_ERROR' });
+  await settle(env);
+  assert.equal(trCount(env), 0, '略過：保留原文');
+});
+
+test('暫時顯示：還原、切換顯示方式時收回；僅譯文模式原地換字、收回後原文放回', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+  const before = pageSnap(env);
+  await trigger(env);
+  env.ts.progress(firstN(2));
+  await settle(env);
+  assert.equal(trCount(env), 2);
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(trCount(env), 0);
+  assert.equal(pageSnap(env), before, '還原後和觸發前一模一樣');
+
+  const tr = makeEnv({ gmStore: paired(), page: manyPage(3), tickets: 'on' });
+  const before2 = snap(tr.dom.body);
+  await trigger(tr, TRANSLATION());
+  tr.ts.progress(firstN(1));
+  await settle(tr);
+  assert.equal(byId(tr, 'm0').textContent, '先:Short paragraph number 0 here', '僅譯文：原地換字');
+  tr.ts.fail({ httpStatus: 500, code: 'CLAUDE_EXIT_ERROR' });
+  await settle(tr);
+  assert.equal(byId(tr, 'm0').textContent, 'Short paragraph number 0 here', '失敗：原文放回');
+  assert.equal(snap(tr.dom.body), before2, '正文和送出前一模一樣（樣式表留在 head）');
 });
 
 test('伺服器回報逾時（504／TIMEOUT）重試 1 次；佇列滿（QUEUE_FULL）退避後重送；再失敗就跳過該批、保留原文', async () => {

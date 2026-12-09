@@ -1216,7 +1216,15 @@ function ticketPathOr(v, def) {
   return typeof v === 'string' && /^\/[^\s?#]*$/.test(v) ? v : def;
 }
 
-// request(path, body, timeoutMs, cb) 回可 abort() 的控制柄。對外：send(body, { urgent, deadlineMs }) → { promise, abort, promote }。
+// 取件回應裡的進度：{ attempt: 1 以上整數, version: 1 以上整數, items: [{ id, text }] }
+function isValidPartial(p) {
+  return isObj(p) && Number.isInteger(p.attempt) && p.attempt >= 1 && Number.isInteger(p.version) && p.version >= 1 &&
+    Array.isArray(p.items) && p.items.every((it) => isObj(it) && typeof it.id === 'string' && typeof it.text === 'string');
+}
+
+// request(path, body, timeoutMs, cb) 回可 abort() 的控制柄。對外：send(body, { urgent, deadlineMs, onProgress }) → { promise, abort, promote }。
+// onProgress（選填，網頁翻譯「翻好一段先顯示」）：取件時帶 seen，還在等的號碼牌有更新的進度就呼叫 onProgress({ attempt, version, items })；
+// 沒有任何一筆帶 onProgress 時取件內容和以前逐字相同
 // 選填：submitPath／pollPath／resultField（不傳＝字幕）、validResult（預設 Array.isArray）、
 // flushDrops（圖片：沒號碼牌可取件時也送出待丟的、reset 不清掉）
 function createTicketTransport(deps) {
@@ -1382,6 +1390,12 @@ function createTicketTransport(deps) {
     const body = { tickets, waitMs };
     if (drop.length) body.drop = drop;
     if (urgent.length) body.urgent = urgent;
+    let seen = null;
+    for (const id of tickets) {
+      const job = held.get(id);
+      if (job && job.onProgress) { if (!seen) seen = {}; seen[id] = job.seenV; }
+    }
+    if (seen) body.seen = seen;
     dispatch('poll', pollPath, body, waitMs + TICKET_POLL_EXTRA_MS, (r) => {
       if (r.failure) {
         if (r.failure === 'timeout' && ++pollTimeouts < TICKET_POLL_TIMEOUTS_MAX) return;   // pump 會再取件
@@ -1413,9 +1427,14 @@ function createTicketTransport(deps) {
           } else {
             job.reissued = true;   // 每筆 send 只重新交件一次
             job.ticket = null;
+            job.seenV = 0;         // 新號碼牌的進度版本從頭算
             job.state = 'queued';
             enqueue(job, true);
           }
+        }
+        else if (x.status === 'pending' && job.onProgress && isValidPartial(x.partial) && x.partial.version > job.seenV) {
+          job.seenV = x.partial.version;
+          try { job.onProgress(x.partial); } catch (_) { /* 顯示失敗不影響傳輸 */ }
         }
         // pending：繼續等
       }
@@ -1443,6 +1462,7 @@ function createTicketTransport(deps) {
     const job = {
       body, urgent: !!(opts && opts.urgent), state: 'queued', ticket: null, reissued: false,
       promoteLate: false, settled: false, timer: null, resolve: null, reject: null,
+      onProgress: opts && typeof opts.onProgress === 'function' ? opts.onProgress : null, seenV: 0,
     };
     const promise = new Promise((resolve, reject) => { job.resolve = resolve; job.reject = reject; });
     const myGen = gen;
@@ -3108,6 +3128,7 @@ function webStopMessageKey(reason) {
 }
 
 // 網頁翻譯的送出：交件／取件；交件端點 404 → 同一個控制柄改走同步端點，同步也 404 → { kind: 'outdated' }。
+// send(body, { urgent, onProgress })：onProgress 交給號碼牌送法（同步送法沒有部分結果）
 // abort() 後立刻以 { kind: 'abort' } reject
 function createWebSender(deps) {
   const d = deps || {};
@@ -3144,7 +3165,11 @@ function createWebSender(deps) {
       };
       const viaSync = () => { inner = sendSync(body, (out) => done(out, 'sync')); };
       if (!transport || transport.supported() === false) { viaSync(); return; }
-      const tk = transport.send(body, { urgent: !!(opts && opts.urgent) });
+      // onProgress（翻好一段先顯示）只有號碼牌送法有；被作廢（dead）之後不再往上交
+      const onProgress = opts && typeof opts.onProgress === 'function' ? opts.onProgress : null;
+      const tk = transport.send(body, onProgress
+        ? { urgent: !!(opts && opts.urgent), onProgress: (p) => { if (!dead) onProgress(p); } }
+        : { urgent: !!(opts && opts.urgent) });
       inner = tk;
       tk.promise.then((res) => {
         if (isObj(res) && Array.isArray(res.items)) done({ ok: true, items: res.items, cached: res.cached }, 'ticket');
@@ -10687,10 +10712,11 @@ function startWebpage(diag, loaderHost, live) {
     P.trEl = null;
   }
 
-  // 拿掉這一段在頁面上的譯文（雙語的譯文元素、原地換的字）
+  // 拿掉這一段在頁面上的譯文（雙語的譯文元素、原地換的字）；暫時顯示的譯文一起作廢（P.res 放回套用前的）
   function removeTr(P) {
     removeTrEl(P);
     restoreOwned(P);
+    if (P.provisional) { P.res = P.provisional.res; P.provisional = null; }
   }
 
   // 連結（a[href]）或按鈕
@@ -10926,8 +10952,45 @@ function startWebpage(diag, loaderHost, live) {
     budget.add(chars);
     frameNote();   // 框架：累計字數記進狀態（同一個序號換了文件也接著算）
     // 只送段落（文字、標記數、不可留空的格號、位置類別、可留空的記號）與目標語言：不送網頁標題、網址、class 或屬性的內容
-    rec.handle = sender.send({ items, targetLang: view().targetLang }, { urgent });
+    rec.handle = sender.send({ items, targetLang: view().targetLang }, { urgent, onProgress: g((p) => onBatchProgress(rec, p), 'web-batch-progress') });
     rec.handle.promise.then(g((res) => onBatchDone(rec, res), 'web-batch-done'), g((err) => onBatchFail(rec, err), 'web-batch-fail'));
+  }
+
+  // 翻好一段先顯示（伺服器的部分結果）：只做整段送的（plain、marked）；逐節點、提示字等最終結果。
+  // 暫時顯示的段落狀態維持 'sending'、P.batch 不變、記 P.provisional = { rec, attempt, res（套用前的 P.res）}；
+  // 不進對照表、不延長連續翻譯。這一筆請求不是成功結束、換了嘗試、換頁、還原、切換顯示方式 → 收回（retractProvisional）
+  function onBatchProgress(rec, p) {
+    if (rec.gen !== gen || state !== 'on' || !inflight.has(rec)) return;
+    const texts = new Map(p.items.map((it) => [it.id, it.text]));
+    for (const s of rec.sent) {
+      const P = s.P;
+      if (s.f.kind === 'nodes' || P.ph) continue;
+      if (P.provisional && P.provisional.rec === rec && P.provisional.attempt !== p.attempt) retractProvisional(P);   // 伺服器重試：上一次嘗試的不算
+      if (P.provisional || byId.get(P.id) !== P || P.batch !== rec || P.state !== 'sending') continue;   // 同一嘗試只增不改
+      const text = texts.get(s.f.items[0].id);
+      if (text === undefined) continue;
+      // 和 onBatchDone 寫入前同樣的核對：顯示方式、來源版本、段落還在、文字與文字節點都和送出時相同
+      if (s.mode !== view().displayMode || s.ver !== P.ver || !paraAlive(P)) continue;
+      const x = xOf(P);
+      if (x.text !== s.text || !sameNodes(x.tnodes, s.nodes)) continue;
+      const tr = resultOf(P, s.f, text);
+      if (tr === null) continue;
+      const res = P.res;
+      applyTranslation(P, tr);
+      if (P.state !== 'done') { removeTr(P); P.res = res; P.state = 'sending'; continue; }   // 沒寫成（例如節點被別段佔用）：等最終結果
+      P.state = 'sending';
+      P.provisional = { rec, attempt: p.attempt, res };
+    }
+  }
+
+  // 收回暫時顯示的譯文：恢復成送出前的樣子（狀態不動，還在等這一批）
+  function retractProvisional(P) {
+    if (P.provisional) removeTr(P);
+  }
+
+  // 收回這一筆請求暫時顯示的所有段落
+  function retractBatch(rec) {
+    for (const P of rec.ps) if (P.provisional && P.provisional.rec === rec) retractProvisional(P);
   }
 
   // 結果記進對照表（還原後保留，再點立即重現）：退回原文的（fallback）不記；帶標記的要標記合格才記
@@ -10964,6 +11027,8 @@ function startWebpage(diag, loaderHost, live) {
     let nodesFail = 0;
     for (const s of rec.sent) {
       const P = s.P;
+      // 暫時顯示的先收回：成功的那段下面立刻寫最終譯文（同一個同步流程，畫面不會閃）
+      if (P.provisional && P.provisional.rec === rec) retractProvisional(P);
       if (byId.get(P.id) !== P || P.batch !== rec || P.state !== 'sending') { stale++; continue; }
       P.batch = null;
       const outs = out.slice(s.at, s.at + s.f.items.length);
@@ -10991,6 +11056,7 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function failBatch(rec, why, quiet) {
+    retractBatch(rec);
     for (const P of rec.ps) {
       if (P.batch === rec) {
         P.batch = null;
@@ -11003,6 +11069,7 @@ function startWebpage(diag, loaderHost, live) {
   function onBatchFail(rec, err) {
     inflight.delete(rec);
     if (rec.gen !== gen || state !== 'on') return;
+    retractBatch(rec);   // 不是成功結束：重試、退避、拆批、停止、略過都先收回暫時顯示的
     const e = isObj(err) ? err : { kind: 'network' };
     if (e.kind === 'abort') return;
     const parts = errorParts(e);
@@ -11087,6 +11154,7 @@ function startWebpage(diag, loaderHost, live) {
   function abortInflight() {
     for (const rec of [...inflight]) {
       inflight.delete(rec);
+      retractBatch(rec);
       for (const P of rec.ps) if (P.batch === rec) { P.batch = null; if (P.state === 'sending') P.state = 'idle'; }
       try { if (rec.handle) rec.handle.abort(); } catch (_) { /* 忽略 */ }
     }
@@ -11857,7 +11925,7 @@ function startWebpage(diag, loaderHost, live) {
     const fields = inPlace();
     for (const P of [...paras.values()]) {
       if (!fields && (P.ph || P.opt)) { dropPara(P); continue; }
-      if (P.state === 'sending') { P.ver++; continue; }
+      if (P.state === 'sending') { retractProvisional(P); P.ver++; continue; }
       if (P.state === 'skip' && P.skip === 'too-many-nodes') { retranslate(P); continue; }
       if (P.state !== 'done' || !P.res) continue;
       applyTranslation(P, P.res.segs && inPlace() ? { segs: P.res.segs } : P.res.text);
