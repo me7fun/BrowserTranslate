@@ -40,7 +40,7 @@ const LIVE_ENGINES = Object.freeze(['claude', 'plamo']);
 // 本機 PLaMo 的模型大小（plamo.size）：只選 live-plamo.js 的固定檔名（PLAMO_MODEL_FILES），不收任意路徑；2b 是預設（8b 較慢、約 5.4 GB 顯存）
 const PLAMO_SIZES = Object.freeze(['2b', '8b']);
 // 本機 PLaMo 同時翻幾段（plamo.parallel）＝llama-server 的格數（-np）。只在 llama-server 啟動時讀一次（live-plamo.js），
-// 改了要等下一次載入模型才生效；每多一格多佔一點顯示卡記憶體（plans/imt-lite-speed.md G）
+// 模型常駐中改了會重新載入（格數只能在 llama-server 啟動時給）；每多一格多佔一點顯示卡記憶體（plans/imt-lite-speed.md G）
 const PLAMO_PARALLEL_MIN = 1;
 const PLAMO_PARALLEL_MAX = 4;
 const DEFAULT_PLAMO_PARALLEL = 3;
@@ -162,7 +162,7 @@ function defaultConfig() {
     },
     // 本機 PLaMo（所有選它的功能共用同一個 llama-server）：size＝PLAMO_SIZES 其中之一，決定載入哪個模型檔
     //（live.plamoModelPath 手動覆寫時以覆寫為準）。常駐中改大小 → 先停舊行程再以新模型載入（plamo-host.js）
-    // parallel＝同時翻幾段（PLAMO_PARALLEL_MIN–MAX；下一次載入模型才生效）
+    // parallel＝同時翻幾段（PLAMO_PARALLEL_MIN–MAX；模型常駐中改了會重新載入）
     plamo: { size: '2b', parallel: DEFAULT_PLAMO_PARALLEL },
     claude: { command: 'auto', argsPrefix: [] },
     // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設關；

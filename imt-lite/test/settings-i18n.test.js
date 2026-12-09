@@ -3457,6 +3457,13 @@ test('模型分頁的本機翻譯模型區塊：狀態文字三語（已載入�
   assert.equal(r.glHidden, true, '設定沒有 live.plamoGlossary：詞彙表藏起來');
   r = scenario({ ...base, state: 'loaded', features: ['webpage'] });
   assert.deepEqual([r.hidden, r.text, r.disabled, r.reload, r.missing, r.timers], [false, 'plamo.loaded', true, false, false, [15000]], 'Codex#4：已載入也每 15 秒看一次');
+  // 已載入但實際段數比啟動時要的少（伺服器回報 slotsReduced）：也給「重新載入」（照設定的段數再載入一次）；載入中帶著這個欄位不算
+  r = scenario({ ...base, state: 'loaded', slots: 1, slotsReduced: true, features: ['webpage'] });
+  assert.deepEqual([r.text, r.reload], ['plamo.loaded', true], '段數被降低：重新載入出現');
+  r = scenario({ ...base, state: 'loaded', slots: 3, features: ['webpage'] });
+  assert.equal(r.reload, false, '段數正常：不出現');
+  r = scenario({ ...base, state: 'loading', slotsReduced: true, features: ['webpage'] });
+  assert.equal(r.reload, false);
   r = scenario({ ...base, state: 'releasing', releaseInMs: 41200 });
   assert.deepEqual([r.text, r.disabled, r.timers], ['plamo.releasing|{"sec":42}', false, [5000]], '倒數中：按鈕亮、5 秒後重讀');
   r = scenario({ ...base, state: 'releasing', releaseInMs: 41200 }, { page: 'live' });

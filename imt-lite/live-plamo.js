@@ -383,6 +383,7 @@ function createPlamoManager({
   let cur = null;            // 目前的行程紀錄（loading 或 ready）
   const alive = new Set();   // 還沒結束的行程（含正在被停掉的）
   let pendingStart = false;  // 舊行程還在結束中時收到的啟動要求
+  let pendingAttempt = 0;    // 那次啟動算第幾次（1＝載入逾時後退回 1 格的那次重試；stop() 歸零）
   let gen = 0;               // stop() 遞增：等埠期間被停掉的啟動作廢
   let starting = null;       // 正在等空埠的那次啟動屬於哪一代（gen）；沒有就是 null
   let startingModel = null;  // 正在等空埠的那次要載入的模型路徑
@@ -453,24 +454,31 @@ function createPlamoManager({
   }
 
   // 啟動後檢查一次（只有多格時）：/props 回報的格數要等於命令列的格數、每格 context 不小於 SLOT_CTX 才用多格；
-  // 讀不到、格數不對、每格太小 → 記警告、容量當 1（一次送一筆，和以前相同；換了不支援多格的 llama-server 版本時不會同時塞進去）
-  function checkProps(p) {
+  // 讀不到、格數不對、每格太小 → 記警告、容量當 1（一次送一筆，和以前相同；換了不支援多格的 llama-server 版本時不會同時塞進去）。
+  // 讀不到（不是 200、連不上）會再讀一次才認定：容量定了就跟著這個行程到結束，一次暫時的失敗不該讓它整段只用 1 格；
+  // 讀到了但格數／每格大小不合格的不重讀（再讀也一樣）
+  function checkProps(p, tries = 0) {
     const done = (cap, why) => {
       if (p !== cur || p.killed || p.ready) return;
       p.cap = cap;
       if (why) warn(`event=plamo-props-mismatch np=${p.np} ${why} capacity=1`);
       markReady(p);
     };
+    const unreadable = (why) => {
+      if (p !== cur || p.killed || p.ready) return;
+      if (tries >= 1) { done(1, why); return; }
+      p.healthTimer = setTimeout(() => checkProps(p, tries + 1), L.healthIntervalMs);
+    };
     requestJson({ port: p.port, method: 'GET', pathname: '/props', timeoutMs: L.healthRequestMs }).then(
       (r) => {
         const j = r.status === 200 && isPlainObject(r.json) ? r.json : null;
         const slots = j ? j.total_slots : undefined;
         const ctx = j && isPlainObject(j.default_generation_settings) ? j.default_generation_settings.n_ctx : undefined;
-        if (!j) done(1, `status=${r.status}`);
+        if (!j) unreadable(`status=${r.status}`);
         else if (slots !== p.np || !Number.isFinite(ctx) || ctx < SLOT_CTX) done(1, `slots=${slots} ctx=${ctx}`);
         else done(p.np, '');
       },
-      () => done(1, 'status=unreachable'),
+      () => unreadable('status=unreachable'),
     );
   }
 
@@ -560,8 +568,12 @@ function createPlamoManager({
     child.stderr.on('data', () => { /* 讀掉丟棄：llama-server 的 log 很多，不讀會塞住管線 */ });
     p.loadTimer = setTimeout(() => {
       if (p !== cur || p.ready) return;
-      warn('event=plamo-load-timeout');
+      warn(`event=plamo-load-timeout attempt=${attempt} np=${p.np}`);
+      // 多格的第一次載入卡住沒結束（顯示卡記憶體不夠時常見的樣子之一）：和「還沒就緒就結束」同樣退回 1 格再試一次。
+      // 要等這個行程確認結束才啟動下一個（見下面 close 事件的 retryGen；期間被 stop() 就作廢）。本來就 1 格的照舊直接失敗
+      const retry = attempt === 0 && p.np > 1 && !closed;
       killProc(p, 'load-timeout');
+      if (retry) { p.retryGen = gen; setState({ restarts: st.restarts + 1 }); return; }
       fail('PLAMO_LOAD_FAILED');
     }, L.loadTimeoutMs);
     if (p.loadTimer.unref) p.loadTimer.unref();
@@ -591,6 +603,10 @@ function createPlamoManager({
           abortInflight();
           fail('PLAMO_CRASHED');
         }
+      } else if (p.retryGen === gen && !closed) {
+        // 載入逾時被停掉的多格行程確認結束了、期間沒有被 stop()：排一次「退回 1 格」的啟動（期間收到的啟動要求由這一次一併滿足）
+        pendingStart = true;
+        pendingAttempt = 1;
       }
       drainPending();
     });
@@ -601,7 +617,9 @@ function createPlamoManager({
   function drainPending() {
     if (!pendingStart || closed || alive.size > 0 || cur || starting !== null) return;
     pendingStart = false;
-    spawnProc(0);
+    const attempt = pendingAttempt;
+    pendingAttempt = 0;
+    spawnProc(attempt);
   }
 
   // 需要 PLaMo 時呼叫：stopped → 啟動；error → 只有 userInitiated（會話開始）才重試；loading／ready → 不動。
@@ -624,6 +642,7 @@ function createPlamoManager({
   function stop(why = 'release') {
     gen += 1;
     pendingStart = false;
+    pendingAttempt = 0;
     abortInflight();
     const p = cur;
     if (p) killProc(p, why);
@@ -765,12 +784,14 @@ function createPlamoManager({
     for (const x of [...inflight]) if (x.lane === lane) { try { x.abort.abort(); } catch { /* ignore */ } }
   }
 
-  // 直播會話開始／結束（plamo-host.js 通知）。結束時空出留給直播的那一格 → 馬上補上等著的請求
+  // 直播會話開始／結束（plamo-host.js 通知）。結束時空出留給直播的那一格 → 補上等著的請求。
+  // 補的動作排到這一拍之後、到時再看 liveHeld：換會話是同一拍先結束舊的再開新的（live.js 的 start），
+  // 當場就補的話會把那一格讓給等著的網頁，新會話的第一句就得等它翻完
   function setLiveActive(on) {
     const next = on === true;
     if (next === liveHeld) return;
     liveHeld = next;
-    if (!next) pump();
+    if (!next) setImmediate(() => { if (!closed && !liveHeld) pump(); });
   }
 
   const RETRYABLE = new Set(['PLAMO_EMPTY', 'PLAMO_TRUNCATED', 'PLAMO_TIMEOUT', 'PLAMO_HTTP_ERROR']);

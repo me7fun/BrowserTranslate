@@ -272,6 +272,14 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
     crashRestarts = 0;
     clearRestart();
     info(`event=plamo-load reason=manual features=${[...w].join(',')}`);
+    // 已載入但實際格數比啟動時要的少（載入失敗退回 1 格、或 /props 檢查沒過）：先停，下面的 ensureStarted 等舊行程確認結束後
+    // 照設定的格數重新載入——退回 1 格之後要回到多格只有這條路（存設定不會重載，免得記憶體真的不夠時一直重試）
+    const want = typeof plamo.parallel === 'function' ? plamo.parallel() : null;
+    const slots = typeof plamo.slots === 'function' ? plamo.slots() : null;
+    if (Number.isInteger(want) && Number.isInteger(slots) && slots < want) {
+      info(`event=plamo-parallel-retry from=${slots} to=${want}`);
+      plamo.stop('model-switch'); // 在途的推論回可重試的錯誤（同換模型大小）
+    }
     plamo.ensureStarted({ userInitiated: true });
     return { ok: true };
   }

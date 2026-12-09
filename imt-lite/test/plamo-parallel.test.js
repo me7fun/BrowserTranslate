@@ -48,10 +48,11 @@ const infer = (lane, text, extra = {}) => lane.infer({ text, lang: 'zh-hant', ..
 const withParallel = (n, patch = {}) => deepMerge(deepMerge(defaultConfig(), patch), { plamo: { parallel: n } });
 const argAfter = (argv, name) => argv[argv.indexOf(name) + 1];
 const readRows = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-// 假替身的命令列：np 沒給＝舊的寫法（不帶 -np、不回 np）
+// 假替身的命令列：np 沒給＝舊的寫法（不帶 -np、不回 np）。--fake-width 8：替身自己最多讓 8 筆同時算（比任何設定的格數都多），
+// 所以測試量到的「同時在算幾筆」是排程層決定的，不是替身擋下來的（/props 仍回報 -np 的格數）
 const fakeCommand = (port, np) => ({
   command: process.execPath,
-  args: [FAKE, ...(np ? ['-np', String(np), '-c', String(4096 * np)] : []), '--host', '127.0.0.1', '--port', String(port)],
+  args: [FAKE, ...(np ? ['-np', String(np), '-c', String(4096 * np)] : []), '--fake-width', '8', '--host', '127.0.0.1', '--port', String(port)],
   checkExists: [],
   ...(np ? { np } : {}),
 });
@@ -79,6 +80,7 @@ async function setup(t, { np, env = {}, limits = {} } = {}) {
     m, logs,
     done: () => rows().filter((r) => r.kind === 'done'),
     received: () => rows().filter((r) => r.kind === 'completion').length,
+    prompts: () => rows().filter((r) => r.kind === 'completion').map((r) => r.prompt),
     peak: () => Math.max(0, ...rows().filter((r) => r.kind === 'done').map((r) => r.active)),
     row: (text) => rows().find((r) => r.kind === 'done' && r.text === text),
   };
@@ -173,14 +175,17 @@ test('多格時優先權照舊：兩格都忙時進來的直播 > 反白 > 字�
   const w2 = s.m.openLane({ caller: 'webpage' });
   const sub = s.m.openLane({ caller: 'subtitles' });
   const sel = s.m.openLane({ caller: 'selection' });
-  const first = [infer(w1, 'QZSLOW佔一'), infer(w2, 'QZSLOW佔二')];
+  // 兩格錯開 80 毫秒佔住 → 之後一次空出一格，補上的順序看得出四種的先後
+  const first = [infer(w1, 'QZSLOW佔一')];
+  await until(() => s.received() === 1, '第一格忙');
+  await sleep(80);
+  first.push(infer(w2, 'QZSLOW佔二'));
   await until(() => s.received() === 2, '兩格都忙');
   const later = [infer(w1, 'QZSLOW網頁'), infer(sub, 'QZSLOW字幕'), infer(sel, 'QZSLOW反白')];
   const live = s.m.translate({ text: 'QZSLOW直播', targetLang: 'zh-TW', srcLang: 'ja' });
   await Promise.all([...first, ...later, live]);
   const started = s.done().sort((x, y) => x.startedAt - y.startedAt).map((r) => r.text).slice(2);
-  assert.deepEqual(started.slice(0, 2).sort(), ['QZSLOW反白', 'QZSLOW直播'], '先補上直播與反白');
-  assert.deepEqual(started.slice(2).sort(), ['QZSLOW字幕', 'QZSLOW網頁']);
+  assert.deepEqual(started, ['QZSLOW直播', 'QZSLOW反白', 'QZSLOW字幕', 'QZSLOW網頁'], '空出的格子依優先權補上');
   assert.equal(s.peak(), 2);
   for (const l of [w1, w2, sub, sel]) l.close();
 });
@@ -252,6 +257,13 @@ test('直播句的先後順序不亂：直播自己仍一次一句（多格也�
   const live = s.done().filter((r) => texts.includes(r.text)).sort((a, b) => a.startedAt - b.startedAt);
   assert.deepEqual(live.map((r) => r.text), texts, '照送進來的順序');
   for (let i = 1; i < live.length; i++) assert.ok(live[i].startedAt >= live[i - 1].endedAt, '前一句做完才送下一句');
+  // 上下文：每句的提示帶著前面幾句（原文與譯文），順序和送進來的相同
+  const prompts = s.prompts().filter((p) => texts.some((x) => p.endsWith(`${x}<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>zh-hant<|plamo:msg|>`)));
+  assert.equal(prompts.length, 4);
+  assert.ok(!prompts[0].includes('譯:'), '第一句沒有上下文');
+  assert.ok(prompts[1].includes('QZSLOW一') && prompts[1].includes('譯:QZSLOW一'), '第二句帶第一句');
+  const p4 = prompts[3];
+  assert.ok(p4.indexOf('譯:QZSLOW一') < p4.indexOf('譯:QZSLOW二') && p4.indexOf('譯:QZSLOW二') < p4.indexOf('譯:QZSLOW三'), '第四句的上下文照順序');
   web.close();
 });
 
@@ -350,9 +362,96 @@ test('載入失敗後的重試退回 1 格（顯示卡記憶體不夠時至少�
   }
 });
 
+test('多格載入逾時（llama-server 卡住沒結束）也退回 1 格再試一次；本來就 1 格的照舊直接失敗', async (t) => {
+  for (const [parallel, expectCalls, expectState] of [[3, [{}, { np: 1 }], 'ready'], [1, [{}], 'error']]) {
+    const calls = [];
+    const m = createPlamoManager({
+      getConfig: () => withParallel(parallel),
+      log: { info() {}, warn() {} }, track: new Set(), killTree: fastKill,
+      availability: () => ({ serverFound: true, modelFound: true }),
+      serverCommand: (c, port, opts) => {
+        calls.push(opts);
+        if (calls.length === 1) return { command: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'], checkExists: [], np: plamoParallelOf(c) };
+        return fakeCommand(port, opts && opts.np ? opts.np : plamoParallelOf(c));
+      },
+      limits: { healthIntervalMs: 10, loadTimeoutMs: 300 },
+    });
+    t.after(() => m.close(3000));
+    m.ensureStarted({ userInitiated: true });
+    await until(() => m.getStatus().state === expectState, `${expectState}（parallel=${parallel}）`);
+    assert.deepEqual(calls, expectCalls, `parallel=${parallel}`);
+    if (expectState === 'ready') assert.deepEqual([m.slots(), m.parallel(), m.stats().alive], [1, 3, 1]);
+    else assert.equal(m.getStatus().errorCode, 'PLAMO_LOAD_FAILED');
+  }
+});
+
+test('啟動後檢查：/props 第一次讀不到會再試一次（一次暫時的失敗不會整個行程都只用 1 格）；兩次都讀不到才當 1', async (t) => {
+  const once = await setup(t, { np: 3, env: { FAKE_LLAMA_PROPS_FAIL_FIRST: '1' } });
+  assert.deepEqual([once.m.slots(), once.logs.some((l) => l.includes('plamo-props-mismatch'))], [3, false]);
+  const twice = await setup(t, { np: 3, env: { FAKE_LLAMA_PROPS_FAIL_FIRST: '2' } });
+  assert.equal(twice.m.slots(), 1);
+  assert.ok(twice.logs.some((l) => /event=plamo-props-mismatch np=3 status=500 capacity=1/.test(l)));
+});
+
 // ---------------------------------------------------------------------------
 // 常駐規則（plamo-host.js）：改設定就重新載入、直播會話通知排程層
 // ---------------------------------------------------------------------------
+
+test('退回 1 格之後：存設定不會一直重載；按「重新載入」（host.reload）會先停再照設定的格數載入，回到多格', async (t) => {
+  const dir = fs.mkdtempSync(path.join(root, 'fb-'));
+  const logFile = path.join(dir, 'fake.log');
+  const cfg = withParallel(3, { live: { engine: 'plamo' } });
+  const calls = [];
+  const m = createPlamoManager({
+    getConfig: () => cfg, log: { info() {}, warn() {} }, env: { FAKE_LLAMA_LOG: logFile }, killTree: fastKill,
+    availability: () => ({ serverPath: 'S', modelPath: 'M', serverFound: true, modelFound: true }),
+    serverCommand: (c, port, opts = {}) => {
+      calls.push(opts);
+      if (calls.length === 1) return { command: process.execPath, args: ['-e', 'process.exit(1)'], checkExists: [], np: 3 };
+      return fakeCommand(port, opts.np || plamoParallelOf(c));
+    },
+    limits: { healthIntervalMs: 10 },
+  });
+  const host = createPlamoHost({ plamo: m, getConfig: () => cfg, log: { info() {}, warn() {} }, limits: { releaseMs: 60000 } });
+  t.after(async () => { await host.close(); });
+  host.sync('startup');
+  await until(() => m.getStatus().state === 'ready', '退回 1 格後就緒');
+  assert.deepEqual([host.status().slots, host.status().slotsReduced, calls.length], [1, true, 2]);
+  host.sync('settings');
+  await sleep(80);
+  assert.equal(calls.length, 2, '設定沒改：不重載');
+  assert.deepEqual(host.reload(), { ok: true });
+  await until(() => m.getStatus().state === 'ready' && m.slots() === 3, '重新載入後回到 3 格');
+  assert.deepEqual(calls, [{}, { np: 1 }, {}]);
+  assert.deepEqual([host.status().slots, 'slotsReduced' in host.status(), m.stats().alive], [3, false, 1]);
+  // 已經是要的格數：再按重新載入不會重啟
+  assert.deepEqual(host.reload(), { ok: true });
+  await sleep(80);
+  assert.equal(calls.length, 3);
+});
+
+test('直播會話換新（同一拍先 release 再 hold）：留給直播的那一格不會被等著的網頁搶走', async (t) => {
+  const s = rig(t, { parallel: 2, env: { FAKE_LLAMA_SLOW_MS: '400' } });
+  s.host.sync('startup');
+  await s.ready();
+  s.host.hold('live');
+  const lanes = [0, 1].map(() => s.m.openLane({ caller: 'webpage' }));
+  const jobs = lanes.map((l, i) => infer(l, `QZSLOW換${i}`));
+  await until(() => s.received() === 1, '只送一批');
+  // live.js 換會話：作廢舊會話（release）後馬上開新會話（hold），中間沒有讓出執行權
+  s.m.reset();
+  s.host.release('live');
+  s.host.hold('live');
+  await sleep(100);
+  assert.deepEqual([s.received(), s.m.queueStats().inflight, s.m.queueStats().waiting], [1, 1, 1], '第二批還在等：那一格仍留給直播');
+  const t0 = Date.now();
+  const live = await s.m.translate({ text: '直播', targetLang: 'zh-TW', srcLang: 'ja' });
+  assert.equal(live.dst, '譯:直播');
+  assert.ok(Date.now() - t0 < 300, `直播句不用等網頁那一段（${Date.now() - t0}ms）`);
+  s.host.release('live');
+  await Promise.all(jobs);
+  lanes.forEach((l) => l.close());
+});
 
 function rig(t, { parallel = 2, env = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'rig-'));
