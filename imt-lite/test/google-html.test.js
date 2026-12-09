@@ -44,3 +44,10 @@ test('fromHtml 空白：en 目標標籤旁空白被吃掉 → 補回（放在標
 test('decodeText：超出範圍的數字實體原樣留著', () => {
   assert.equal(decodeText('&#0;&#xD800;&#x110000;'), '&#0;&#xD800;&#x110000;');
 });
+
+test('fromHtml 空白：有給原文時，原文那個邊界兩側是拉丁字母且黏在一起就不補；中日文原文照樣補', () => {
+  assert.equal(fromHtml('<a i=1>Wiki</a>pedia', 'en', `${M(1, 'Wiki')}pedia`), `${M(1, 'Wiki')}pedia`);
+  assert.equal(fromHtml('Auto<a i=1>bahn</a>', 'en', `Auto${M(1, 'bahn')}`), `Auto${M(1, 'bahn')}`);
+  assert.equal(fromHtml('the<a i=1>brake</a>was', 'en', `das ${M(1, 'Bremse')} war`), `the ${M(1, 'brake')} was`);
+  assert.equal(fromHtml('the<a i=1>brake</a>was', 'en', `${M(1, 'ブレーキ')}は`), `the ${M(1, 'brake')} was`);
+});

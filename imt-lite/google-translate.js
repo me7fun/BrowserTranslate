@@ -176,7 +176,9 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
       if (kind === 'key') {
         throw Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', 'Google 官方翻譯拒絕了金鑰（請檢查設定頁的 Google 金鑰）'), { httpStatus: res.status, reason: reason || 'key', noRetry: true });
       }
-      throw Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', `Google 官方翻譯回 HTTP ${res.status}`), { httpStatus: res.status, reason });
+      // 其他 4xx（408 除外）是請求本身的問題，重送也一樣 → 不重試；5xx、408 重試 1 次
+      const permanent = res.status >= 400 && res.status < 500 && res.status !== 408;
+      throw Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', `Google 官方翻譯回 HTTP ${res.status}`), { httpStatus: res.status, reason, noRetry: permanent });
     }
     if (data === null) throw new GoogleError('GOOGLE_BAD_RESPONSE', 'Google 官方翻譯的回應不是 JSON');
     const out = parseOfficialResponse(data, texts.length);

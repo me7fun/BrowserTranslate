@@ -1133,7 +1133,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
             if (onlyDone && out[i] === undefined) return;
             const { text, marks, keep, units } = entries.get(u);
             let dst = typeof out[i] === 'string' ? out[i] : null;
-            if (dst !== null && html) dst = fromHtml(dst, req.targetLang);
+            if (dst !== null && html) dst = fromHtml(dst, req.targetLang, text);
             if (dst !== null && isBlank(dst)) dst = null;
             if (dst !== null && units && !inlineOk(text, dst, units)) { dst = null; inlineFail += 1; }
             if (dst !== null && marks && !marksOk(text, dst, marks, keep)) { dst = null; markFail += 1; }

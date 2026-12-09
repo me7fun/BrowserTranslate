@@ -6,6 +6,7 @@
 //   原文字面上的 &lt;a i=1&gt; 才不會被解兩次變成假標籤）。看不懂的標籤、沒配對、巢狀 → null（呼叫端當沒翻成）。
 // - 空白：Google 常吃掉標籤旁的空白。目標語言不是中文／日文時，標籤邊界兩側都是拉丁字母或數字而中間沒空白 → 補一個空白
 //   （韓文助詞本來就黏著前一個字，只看拉丁字母不會誤補）。多出來的空白交給腳本既有的 trim。
+//   有給原文（src）時，原文那個邊界兩側是拉丁字母且黏在一起（Wiki⟦1⟧pedia⟦/1⟧）就不補。
 
 const TOKEN_RE = /⟦(\/?)(\d{1,3})⟧/g;
 const MARK_CHAR_RE = /[⟦⟧]/;
@@ -47,7 +48,24 @@ function decodeText(s) {
 
 const spacedTarget = (lang) => !/^(zh|ja)\b/i.test(String(lang || ''));
 
-function fromHtml(html, targetLang) {
+// 原文裡「拉丁字母直接黏著標記邊界」的地方：{ before: Set<k>（⟦k⟧ 前後都是拉丁字母，例 Wiki⟦1⟧pedia⟦/1⟧ 的 pedia 開頭）,
+// after: Set<k>（⟦/k⟧ 前後都是拉丁字母）}。這些邊界本來就是同一個字，不補空白；中日文原文沒有空白不算黏著（照樣補）。
+function sourceJoined(src) {
+  const before = new Set();
+  const after = new Set();
+  const s = String(src);
+  const plain = (i, step) => { let j = i; while (j >= 0 && j < s.length) { const t = s.slice(0, j + 1).match(/⟦\/?\d{1,3}⟧$/); if (step < 0 && t) { j -= t[0].length; continue; } const f = s.slice(j).match(/^⟦\/?\d{1,3}⟧/); if (step > 0 && f) { j += f[0].length; continue; } return s[j]; } return undefined; };
+  TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = TOKEN_RE.exec(s)) !== null) {
+    const l = plain(m.index - 1, -1);
+    const r = plain(m.index + m[0].length, 1);
+    if (l && r && LATIN_RE.test(l) && LATIN_RE.test(r)) (m[1] === '/' ? after : before).add(m[2]);
+  }
+  return { before, after };
+}
+
+function fromHtml(html, targetLang, src) {
   if (typeof html !== 'string') return null;
   // 先切成 [文字, 標記, 文字, 標記, …]
   const parts = [];
@@ -64,10 +82,10 @@ function fromHtml(html, targetLang) {
     if ((t = OPEN_RE.exec(tag))) {
       if (open) return null;                     // 巢狀
       open = Number(t[2]);
-      parts.push({ tok: `⟦${t[2]}⟧`, kind: 'open' });
+      parts.push({ tok: `⟦${t[2]}⟧`, kind: 'open', k: t[2] });
     } else if (CLOSE_RE.test(tag)) {
       if (!open) return null;                    // 沒配對
-      parts.push({ tok: `⟦/${open}⟧`, kind: 'close' });
+      parts.push({ tok: `⟦/${open}⟧`, kind: 'close', k: String(open) });
       open = 0;
     } else if (BR_RE.test(tag)) {
       parts.push({ tok: '\n', kind: 'br' });
@@ -82,11 +100,12 @@ function fromHtml(html, targetLang) {
   if (parts.some((p) => p.text !== undefined && MARK_CHAR_RE.test(p.text))) return null;
 
   const spaced = spacedTarget(targetLang);
+  const joined = typeof src === 'string' ? sourceJoined(src) : null;
   let out = '';
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
     if (p.text !== undefined) { out += p.text; continue; }
-    if (spaced && (p.kind === 'open' || p.kind === 'close')) {
+    if (spaced && (p.kind === 'open' || p.kind === 'close') && !(joined && (p.kind === 'open' ? joined.before : joined.after).has(p.k))) {
       // 標籤前一個實際字元與後一個實際字元（跨過相鄰的標籤）都是拉丁字母或數字 → 中間補一個空白
       const before = out.replace(/⟦\/?\d{1,3}⟧/g, '').slice(-1);
       let after = '';

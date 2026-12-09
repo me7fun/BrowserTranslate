@@ -221,6 +221,10 @@ test('官方錯誤依原因欄分類：金鑰類 → GOOGLE_UNAVAILABLE 不重�
   assert.equal(classifyOfficialError(429, null).kind, 'limit');
   assert.equal(classifyOfficialError(400, { error: { errors: [{ reason: 'invalid' }] } }).kind, 'other');
   assert.equal(classifyOfficialError(500, 'x').kind, 'other');
+  let k = 0;
+  const g400 = createGoogleTranslator({ fetch: async () => { k += 1; return resp(400, { error: { errors: [{ reason: 'invalid' }] } }); }, log });
+  await assert.rejects(g400.translateBatch(['x'], { targetLang: 'zh-TW', timeoutMs: 5000, format: 'html', apiKey: KEY }), (e) => e.code === 'GOOGLE_UNAVAILABLE');
+  assert.equal(k, 1, '其他 4xx 不重試');
 
   let m = 0;
   const g2 = createGoogleTranslator({ fetch: async () => { m += 1; return resp(500, 'oops'); }, log });
