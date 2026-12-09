@@ -161,6 +161,18 @@ test('classifyInvalidJson：empty／extra_text／truncated／other 四類＋原�
   assert.deepEqual(classifyInvalidJson(evil), { kind: 'empty', len: 0 });
 });
 
+test('jsonErrorSpot：JSON.parse 報錯的位置＋前後字類別（沒跳脫的引號 → quote|cjk）；讀不到位置回 null、不拋例外', () => {
+  const { jsonErrorSpot } = claude;
+  const spot = (raw) => { try { JSON.parse(raw); return 'parsed'; } catch (e) { return jsonErrorSpot(raw, e); } };
+  assert.deepEqual(spot('{"items":[{"id":"p0","text":"他說"手剎"好"}]}'), { at: 32, near: 'quote|cjk' });
+  const fenced = '```json\n{"a":"x"y"}\n```';
+  let err; try { JSON.parse('{"a":"x"y"}'); } catch (e) { err = e; }
+  assert.deepEqual(jsonErrorSpot(fenced, err), { at: 8, near: 'quote|letter' }, '位置照去掉圍欄後的文字算（和實際解析的字串一致）');
+  assert.equal(jsonErrorSpot('x', new Error('no position here')), null);
+  assert.equal(jsonErrorSpot(42, new Error('at position 3')), null);
+  assert.equal(jsonErrorSpot('ab', { get message() { throw new Error('boom'); } }), null);
+});
+
 test('審查 #5 classifyInvalidJson：括號配錯（收尾和開頭不是一對）歸 other，不當成被截斷；配對正確的截斷、多餘文字照舊', () => {
   const { classifyInvalidJson } = claude;
   for (const raw of ['{"a":[} junk', '[1}', '{"a":1]', '{"a":[1,2}]', '[{]}']) {
@@ -171,7 +183,7 @@ test('審查 #5 classifyInvalidJson：括號配錯（收尾和開頭不是一對
   assert.equal(classifyInvalidJson('{"a":[1]').kind, 'truncated');
 });
 
-test('INVALID_MODEL_JSON 的錯誤多帶 jsonDiag（最後一次）與 jsonDiags（每次）：只有分類與長度；代碼、狀態、訊息、retried 照舊；其他錯誤不帶', async () => {
+test('INVALID_MODEL_JSON 的錯誤多帶 jsonDiag（最後一次）與 jsonDiags（每次）：只有分類、長度與報錯位置的字元類別；代碼、狀態、訊息、retried 照舊；其他錯誤不帶', async () => {
   const { p } = run('bad-always');
   await assert.rejects(p, (e) => {
     assert.equal(e.code, 'INVALID_MODEL_JSON');
@@ -184,7 +196,7 @@ test('INVALID_MODEL_JSON 的錯誤多帶 jsonDiag（最後一次）與 jsonDiags
   });
   const t = run('bad-text-always', { env: { FAKE_CLAUDE_BAD_TEXT: '{"cues":[{"id":"1","text":"QZTRUNC' } });
   await assert.rejects(t.p, (e) => {
-    assert.deepEqual(e.jsonDiags, [{ kind: 'truncated', len: 34 }, { kind: 'truncated', len: 34 }]);
+    assert.deepEqual(e.jsonDiags, [{ kind: 'truncated', len: 34, at: 34, near: 'letter|none' }, { kind: 'truncated', len: 34, at: 34, near: 'letter|none' }]);
     assert.ok(!JSON.stringify({ d: e.jsonDiag, ds: e.jsonDiags }).includes('QZTRUNC'));
     return true;
   });

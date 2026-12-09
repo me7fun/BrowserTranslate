@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { makeKey } = require('./cache');
-const { runClaudeJsonFast } = require('./claude');
+const { runClaudeJsonFast, SPOT_CLASSES } = require('./claude');
 const { extractItems } = require('./partial-json');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
@@ -312,9 +312,14 @@ function retryWhy(retried, schemaWhy) {
   return schemaWhy.length ? ` schemaWhy=${schemaWhy.join(',')}` : ' retryWhy=INVALID_MODEL_JSON';
 }
 
+// 解析報錯的位置與前後字的類別（claude.js 的 jsonErrorSpot）：位置是非負整數、類別在白名單裡才記
+const validSpot = (d) => Number.isSafeInteger(d.at) && d.at >= 0 && typeof d.near === 'string'
+  && d.near.split('|').length === 2 && d.near.split('|').every((c) => SPOT_CLASSES.includes(c));
+
 function formatJsonDiag(err) {
   if (!err || err.code !== 'INVALID_MODEL_JSON' || !validJsonDiag(err.jsonDiag)) return '';
   let s = ` jsonKind=${err.jsonDiag.kind} jsonLen=${err.jsonDiag.len}`;
+  if (validSpot(err.jsonDiag)) s += ` jsonAt=${err.jsonDiag.at} jsonNear=${err.jsonDiag.near}`;
   const list = err.jsonDiags;
   if (Array.isArray(list) && list.length > 1 && list.every(validJsonDiag)) s += ` jsonAttempts=${list.map((d) => `${d.kind}:${d.len}`).join(',')}`;
   return s;
@@ -543,7 +548,7 @@ async function runSharedJob(entry, ctx) {
             log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
           }
         }));
-        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${durationMs} result=ok retried=${retried}${retryWhy(res.retried, firstWhy)}${failed.size ? ` markFail=${failed.size}` : ''}${markRetry ? ` markRetry=${markRetry} markFixed=${markFixed}` : ''}${formatUsage(res.rawEnvelope)}`);
+        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${durationMs} result=ok retried=${retried}${retryWhy(res.retried, firstWhy)}${res.retried && !firstWhy.length && Array.isArray(res.jsonDiags) && res.jsonDiags.length ? formatJsonDiag({ code: 'INVALID_MODEL_JSON', jsonDiag: res.jsonDiags[0] }) : ''}${failed.size ? ` markFail=${failed.size}` : ''}${markRetry ? ` markRetry=${markRetry} markFixed=${markFixed}` : ''}${formatUsage(res.rawEnvelope)}`);
         record({ durationMs, cached: false, retried, ok: true });
         return { translations, failed, cached: false, retried, durationMs };
       } catch (err) {

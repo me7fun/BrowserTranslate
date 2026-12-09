@@ -1068,7 +1068,7 @@ for (const [mode, env, kind] of INVALID_JSON_CASES) {
     assert.equal(caught.jsonDiags, undefined);
     const end = logs.info.filter((l) => /翻譯結束 task=webpage/.test(l));
     assert.equal(end.length, 1);
-    assert.match(end[0], new RegExp(`result=INVALID_MODEL_JSON retried=true jsonKind=${kind} jsonLen=\\d+ jsonAttempts=${kind}:\\d+,${kind}:\\d+$`), end[0]);
+    assert.match(end[0], new RegExp(`result=INVALID_MODEL_JSON retried=true jsonKind=${kind} jsonLen=\\d+(?: jsonAt=\\d+ jsonNear=[a-z]+\\|[a-z]+)? jsonAttempts=${kind}:\\d+,${kind}:\\d+$`), end[0]);
     const summary = logs.info.filter((l) => /網頁翻譯 task=webpage/.test(l));
     assert.equal(summary.length, 1);
     assert.doesNotMatch(summary[0], /jsonKind|jsonLen|jsonAttempts/, '摘要 log 不帶分類');

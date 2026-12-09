@@ -137,6 +137,29 @@ test('補翻一次：第一次放錯格、補翻合格 → 回譯文並寫快取
   assert.ok(![...logs.info, ...logs.warn].join('\n').includes('bicycle'), 'log 不帶原文');
 });
 
+test('重試後成功、第一次不是合法 JSON：結束 log 帶第一次的分類與報錯位置（只有類別字樣，不帶內容）', async () => {
+  const runClaude = async (opts) => {
+    const r = reply(inputOf(opts.prompt).items.map((it) => ({ id: it.id, text: `譯:${it.text}` })), true);
+    return { ...r, jsonDiags: [{ kind: 'other', len: 445, at: 32, near: 'quote|cjk' }] };
+  };
+  const { deps, logs } = makeDeps({ runClaude });
+  await translateWebpage({ items: [{ id: 'x', text: 'Plain' }] }, deps).promise;
+  const line = logs.info.find((l) => /翻譯結束/.test(l));
+  assert.match(line, / retried=true retryWhy=INVALID_MODEL_JSON jsonKind=other jsonLen=445 jsonAt=32 jsonNear=quote\|cjk/);
+});
+
+test('重試後成功：jsonDiags 的類別不在白名單 → 不記位置', async () => {
+  const runClaude = async (opts) => {
+    const r = reply(inputOf(opts.prompt).items.map((it) => ({ id: it.id, text: `譯:${it.text}` })), true);
+    return { ...r, jsonDiags: [{ kind: 'other', len: 9, at: 3, near: 'quote|<b>' }] };
+  };
+  const { deps, logs } = makeDeps({ runClaude });
+  await translateWebpage({ items: [{ id: 'x', text: 'Plain' }] }, deps).promise;
+  const line = logs.info.find((l) => /翻譯結束/.test(l));
+  assert.match(line, / jsonKind=other jsonLen=9/);
+  assert.ok(!/jsonAt=/.test(line));
+});
+
 test('補翻後仍放錯格 → 那段 fallback:true、不寫快取；最多補翻一次', async () => {
   let calls = 0;
   const runClaude = async (opts) => { calls += 1; return reply(inputOf(opts.prompt).items.map((it) => ({ id: it.id, text: it.text.includes('⟦') ? SHIFTED : `譯:${it.text}` }))); };
