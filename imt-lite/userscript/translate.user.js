@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.36
+// @version      0.15.37
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.36';
+const VERSION = '0.15.37';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -11156,6 +11156,7 @@ function startWebpage(diag, loaderHost, live) {
       if (f.i < kids.length) {
         const n = kids[f.i++];
         if (n.nodeType === 3) {
+          if (madeText.has(n)) continue;   // 腳本新建的文字節點：不是網站的字
           const has = /\S/.test(n.nodeValue || '');
           if (has) {
             f.text = true;
@@ -11284,6 +11285,7 @@ function startWebpage(diag, loaderHost, live) {
       const [n, inCode, inSec, inItems, isIcon] = stack.pop();
       if (n === SEP) { parts.push(' '); tmpl.push(' '); continue; }
       if (n.nodeType === 3) {
+        if (madeText.has(n)) continue;   // 腳本新建的文字節點（被網站連同兄弟搬到別的父元素時 movedKids 濾不到）
         if (isIcon) { icons += srcOf(n).replace(/\s+/g, '').length; continue; }
         const s = srcOf(n);
         parts.push(s);
@@ -11296,7 +11298,8 @@ function startWebpage(diag, loaderHost, live) {
           tmpl.push(tnodes.length);
           tnodes.push({ node: n, text: normalizeWebText(s), code: !!inCode });
           if (/\s$/.test(s)) tmpl.push(' ');
-          const up = upOf(n);
+          // 雙語譯文行的樣式來源＝帶最多「要翻的字」的元素；程式碼裡的字不算（不然譯文行會抄到 <code>／<kbd> 的等寬小字與字色）
+          const up = inCode ? null : upOf(n);
           if (up) {
             const c = (perEl.get(up) || 0) + len;
             perEl.set(up, c);
@@ -11322,12 +11325,9 @@ function startWebpage(diag, loaderHost, live) {
       if ((why === 'code' && WEB_INLINE_LITERAL.has(tag)) || (why === 'no-translate' && codey)) {
         const lcs = computed(n);
         if (!(lcs && isBlockDisplay(lcs.display))) {
-          if (why === 'code') why = skipNote(n, true);
-          if (why === 'no-translate') {
-            // skipOf 的不翻譯標記排在「藏著」前面：這裡補看藏不藏（藏著的照舊記下來，之後顯示出來要重掃）
-            why = hiddenReason(n);
-            if (why && hiddenSeen.size < WEB_REVEAL_MAX) hiddenSeen.add(n);
-          }
+          // 藏著的不記進 hiddenSeen：revealCheck／ancestry 對這些元素一律回「略過」，記了也不會重掃、只會佔名額
+          if (why === 'code') why = skipOf(n, true);
+          if (why === 'no-translate') why = hiddenReason(n);   // skipOf 的不翻譯標記排在「藏著」前面：這裡補看藏不藏
           lit = !why;
         }
       }
@@ -11362,9 +11362,9 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   // 搬過元素的段落，子節點的成員或先後被網站動過（增減子節點、或只是把既有節點搬回原本的順序）
-  function orderBroken(el) {
+  function orderBroken(el, P) {
     const rec = ordered.get(el);
-    return !!rec && !sameList(el.childNodes || [], rec.applied);
+    return !!rec && (!P || rec.P === P) && !sameList(el.childNodes || [], rec.applied);
   }
 
   // 走訪用的子節點（只有搬過元素的段落元素有；其他回 null、照 kidsOf）：
@@ -11618,12 +11618,12 @@ function startWebpage(diag, loaderHost, live) {
   // 只做三件事：改文字節點的值、在段落元素底下新建文字節點、在同一個父元素裡搬動既有的子節點；不移除網站的任何節點。
   // 回 true＝有寫進頁面
   function writeInline(P, r) {
-    const was = P.box || P.el;
-    if (ordered.has(was)) restoreOrder(was);   // 重套：先回到搬動前的順序
+    restoreBox(P);   // 重套：先回到搬動前的順序
     const q = inlineEligible(P);
     const inl = r.inl;
     let why = '';
     if (!q.ok) why = q.why;
+    else if (ordered.has(q.box)) why = 'busy';   // 這個外殼上還有別的段落的搬動紀錄（外殼被網站搬到這一段來）：不蓋掉它
     else if (!isObj(inl) || !sameList(q.els, inl.els) || !sameList(q.unitOf, inl.unitOf) || !sameList(q.tn, inl.tn)) why = 'changed';
     const plan = why ? null : planInline(P, q, r);
     if (!plan) { inlineRetreat(P, { stale: 1, why: why || 'plan' }); return false; }
@@ -11719,7 +11719,8 @@ function startWebpage(diag, loaderHost, live) {
         if (!orig.has(n)) { group.push(n); continue; }
         if (group.length) { lead.set(n, group); group = []; }
       }
-      for (const n of rec.made) if (n.parentNode === el) el.removeChild(n);   // 腳本自己建的，網站沒有它的參考
+      // 腳本自己建的，網站沒有它的參考；被網站連同兄弟搬到別的父元素的也拿掉（不然譯文片段留在頁面上）
+      for (const n of rec.made) if (n.parentNode) n.parentNode.removeChild(n);
       const target = [];
       for (const n of rec.orig) {
         if (n.parentNode !== el) continue;
@@ -12201,10 +12202,16 @@ function startWebpage(diag, loaderHost, live) {
     try { node.nodeValue = r.orig; } catch (_) { /* 忽略 */ }
   }
 
-  function restoreOwned(P) {
+  // 這一段搬過的那一層（段落元素或外殼）放回原本的順序；紀錄是別的段落的（外殼被網站搬走後別段用了它）不動
+  function restoreBox(P) {
     const box = P.box || P.el;
+    P.box = null;
     const rec = ordered.get(box);
-    if (rec && rec.P === P) restoreOrder(box);   // 行內重排搬過的元素先放回原本的順序
+    return rec && rec.P === P ? restoreOrder(box) : true;
+  }
+
+  function restoreOwned(P) {
+    restoreBox(P);   // 行內重排搬過的元素先放回原本的順序
     for (const n of P.wrote) restoreNode(n, P);
     P.wrote = [];
     if (P.opt) unpinOption(P.opt, P);
@@ -12837,7 +12844,7 @@ function startWebpage(diag, loaderHost, live) {
     if (P.state === 'sending') return;   // 回來時寫入前的核對會處理
     if (P.skip === 'fight') return;      // 和網站拉鋸放棄的段落：不再動
     if (inEditor(P.el)) { if (P.skip !== 'editable') lockPara(P); return; }   // 變成在編輯區裡：不再動（不放回、不重翻）
-    if (orderBroken(P.box || P.el)) {
+    if (orderBroken(P.box || P.el, P)) {
       // 行內重排搬過元素的段落，子節點被網站動過（增減、或只是把既有節點搬回原順序——文字沒變也算，下面的捷徑看不出來）：
       // 先放回原本的順序與原文，再照「內容變了」重來（對照表命中就不重送）；一再發生 → 這一段改用現行格式
       inlineTick(P);
