@@ -987,7 +987,10 @@ test('webTightEdge：節點交界要不要去掉空白——任一側全形標�
 });
 
 test('webMarkJoin：各段譯文依 tmpl 的空白接回一整段（雙語、切換顯示方式用）', () => {
-  assert.equal(us.webMarkJoin([0, ' ', 1, 2, ' '], ['點擊', '這裡', '繼續']), '點擊 這裡繼續');
+  assert.equal(us.webMarkJoin([0, ' ', 1, 2, ' '], ['點擊', '這裡', '繼續']), '點擊這裡繼續', '兩側都是中日文：原文的空白不留（0.15.23；雙語模式的整段譯文才不會字字隔開）');
+  assert.equal(us.webMarkJoin([0, ' ', 1, ' ', 2], ['使用', 'React', '建立']), '使用 React 建立', '中英之間照留');
+  assert.equal(us.webMarkJoin([0, ' ', 1, ' ', 2], ['Click', 'here', 'now']), 'Click here now');
+  assert.equal(us.webMarkJoin([0, ' ', 1], ['請協助', '，方法是']), '請協助，方法是', '全形標點旁不留');
   assert.equal(us.webMarkJoin([' ', 0, ' '], ['只有一段']), '只有一段');
 });
 

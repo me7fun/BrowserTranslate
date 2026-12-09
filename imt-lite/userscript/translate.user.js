@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.22
+// @version      0.15.23
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.22';
+const VERSION = '0.15.23';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -2985,7 +2985,7 @@ function webMarkJoin(tmpl, segs) {
     if (typeof tok !== 'number') { gap = true; continue; }
     const v = String(list[tok] === undefined ? '' : list[tok]);
     if (v === '') continue;
-    if (gap && out.length) out.push(' ');
+    if (gap && out.length && !webTightEdge(out[out.length - 1], v)) out.push(' ');   // 兩側都是中日文（或有全形標點）就不留空白
     gap = false;
     out.push(v);
   }
