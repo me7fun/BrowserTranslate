@@ -1058,7 +1058,10 @@ async function createServer(options = {}) {
     const offset = int('offset', 0, 0, 100000);
     const limit = int('limit', 50, 1, 100);
     const mine = ++cacheListSeq;
-    const out = await cache.list({ task: 'webpage', query: q, offset, limit, maxBytes: CACHE_LIST_MAX_BYTES, isStale: () => mine !== cacheListSeq });
+    // 用戶端放棄（逾時、關頁）也停下：回應還沒送就關了連線
+    let gone = false;
+    res.on('close', () => { if (!res.writableEnded) gone = true; });
+    const out = await cache.list({ task: 'webpage', query: q, offset, limit, maxBytes: CACHE_LIST_MAX_BYTES, isStale: () => gone || mine !== cacheListSeq });
     if (out === null) throw new HttpError(409, 'SUPERSEDED', '有更新的列出請求，這一次已停止');
     sendJson(res, 200, { ...out, entries: out.entries.map((e) => ({ ...e, editable: sourceEditable(e.source) })) });
   }

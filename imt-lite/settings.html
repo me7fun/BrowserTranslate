@@ -432,6 +432,42 @@
   .imt-actions { display: flex; justify-content: flex-end; gap: 12px; margin-left: auto; }
   a.imt-btn { text-decoration: none; }
 
+  /* ---------- 瀏覽與修改網頁翻譯快取 ---------- */
+  .imt-ce { margin-top: 12px; }
+  .imt-ce-body { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+  .imt-ce-notes { margin: 0; padding-left: 18px; font-size: 12px; line-height: 18px; color: var(--c-muted); }
+  .imt-ce-search { width: 100%; min-width: 0; }
+  .imt-ce-summary { font-size: 12px; line-height: 18px; color: var(--c-muted); }
+  .imt-ce-summary.is-error { color: var(--c-error); }
+  .imt-ce-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .imt-ce-row {
+    background: var(--c-surface); border: 0.5px solid var(--c-border); border-radius: 12px;
+    padding: 12px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .imt-ce-main { display: flex; gap: 12px; align-items: flex-start; }
+  .imt-ce-texts { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .imt-ce-src, .imt-ce-dst {
+    font-size: 13px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+  }
+  .imt-ce-src { color: var(--c-muted); }
+  .imt-ce-dst { color: var(--c-text); }
+  .imt-ce-meta { font-size: 12px; line-height: 18px; color: var(--c-muted); }
+  .imt-ce-meta .is-edited { color: var(--c-accent); font-weight: 500; }
+  .imt-ce-row .imt-btn { height: 32px; padding: 4px 10px; }
+  .imt-ce-editor { display: flex; flex-direction: column; gap: 8px; border-top: 0.5px solid var(--c-border); padding-top: 12px; }
+  .imt-ce-label { font-size: 12px; line-height: 18px; font-weight: 500; color: var(--c-secondary); }
+  .imt-ce-full {
+    font-size: 13px; line-height: 20px; color: var(--c-muted); white-space: pre-wrap; overflow-wrap: anywhere;
+    max-height: 200px; overflow: auto;
+  }
+  .imt-ce-hint { font-size: 12px; line-height: 18px; color: var(--c-text); }
+  .imt-ce-err { font-size: 12px; line-height: 18px; color: var(--c-error); }
+  .imt-ce-err:empty { display: none; }
+  .imt-ce-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .imt-ce-actions .imt-ce-del { margin-right: auto; }
+  .imt-ce-more { display: flex; justify-content: center; }
+
   /* ---------- 影片字幕頁 ---------- */
   /* 卡片內的小分組（譯文／原文／位置）：標題與第一列之間 8px，列與列之間沿用卡片的 24px */
   .imt-group { display: flex; flex-direction: column; gap: 24px; }
@@ -1705,6 +1741,27 @@
             </div>
           </div>
           <div class="imt-status" id="st-cache" role="status" aria-live="polite"></div>
+          <!-- 瀏覽與修改網頁翻譯快取（plans/imt-lite-cache-edit.md）：展開才載入；原文與譯文一律 textContent -->
+          <details class="imt-fold imt-ce" id="ce-fold">
+            <summary>
+              <span class="imt-fold-title" data-i18n="ce.title"></span>
+              <span class="imt-fold-desc" data-i18n="ce.desc"></span>
+              <svg class="imt-ic imt-fold-arrow" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </summary>
+            <div class="imt-fold-body imt-ce-body">
+              <ul class="imt-ce-notes">
+                <li data-i18n="ce.note1"></li>
+                <li data-i18n="ce.note2"></li>
+                <li data-i18n="ce.note3"></li>
+                <li data-i18n="ce.note4"></li>
+              </ul>
+              <input type="search" class="imt-input imt-ce-search" id="ce-q" maxlength="200" autocomplete="off" spellcheck="false" data-i18n-placeholder="ce.search" data-i18n-aria-label="ce.search">
+              <div class="imt-ce-summary" id="ce-summary" role="status" aria-live="polite"></div>
+              <ul class="imt-ce-list" id="ce-list"></ul>
+              <div class="imt-ce-more"><button type="button" class="imt-btn" id="ce-more" data-i18n="ce.more" hidden></button></div>
+            </div>
+          </details>
+          <div class="imt-status" id="st-ce" role="status" aria-live="polite"></div>
         </section>
       </div>
     </div>
@@ -2043,11 +2100,44 @@
       "cache.filesTitle": "快取檔案",
       "cache.summary": "共 {files} 個檔案，{size}",
       "cache.clear": "清除快取",
-      "cache.confirm": "確定要清除全部快取嗎？之後相同的內容會重新翻譯。",
+      "cache.confirm": "確定要清除全部快取嗎？之後相同的內容會重新翻譯，改過的網頁譯文也會一起清掉。",
       "cache.cancel": "取消",
       "cache.ok": "確定清除",
       "cache.clearing": "清除中…",
       "cache.cleared": "已清除 {files} 個檔案，釋放 {size}",
+      "ce.title": "瀏覽與修改網頁翻譯",
+      "ce.desc": "譯文不順時可以在這裡改，之後翻到同一段就用改過的譯文。",
+      "ce.note1": "只列得出這個版本之後翻的段落。",
+      "ce.note2": "修改只影響那個設定下的快取：換模型、切換思考、改 PLaMo 詞彙表或清除快取後會重新翻譯。",
+      "ce.note3": "快取現在會存網頁原文（才能在這裡顯示）；清除快取會一起清掉。",
+      "ce.note4": "改完要重新整理網頁才會看到（已開著的網頁有自己的記憶）。",
+      "ce.search": "搜尋原文或譯文",
+      "ce.loading": "載入中…",
+      "ce.empty": "還沒有可以修改的網頁翻譯。",
+      "ce.noMatch": "找不到符合的段落。",
+      "ce.count": "顯示 {shown} 筆，共 {total} 筆",
+      "ce.truncated": "（只查了最新的 5000 個快取檔）",
+      "ce.more": "載入更多",
+      "ce.edit": "修改",
+      "ce.readonly": "這一筆的格式不能在這裡修改",
+      "ce.thinking": "思考",
+      "ce.edited": "已修改",
+      "ce.srcLabel": "原文",
+      "ce.dstLabel": "譯文",
+      "ce.markHint": "⟦1⟧…⟦/1⟧ 標出連結、粗體等格式的位置：每一組都要保留，順序不能調換，標記裡放對應的譯文。",
+      "ce.save": "儲存",
+      "ce.saving": "儲存中…",
+      "ce.cancel": "取消",
+      "ce.delete": "刪除這筆",
+      "ce.delConfirm": "確定刪除這一筆嗎？下次翻到這一段會重新翻譯。",
+      "ce.delOk": "確定刪除",
+      "ce.saved": "已儲存。重新整理網頁就會看到。",
+      "ce.deleted": "已刪除這一筆。",
+      "ce.gone": "這一筆已經不在了（可能已被清除），請重新搜尋。",
+      "ce.badText": "譯文不符合規則（標記缺漏、順序調換或是空白）。",
+      "err.INVALID_TRANSLATION": "譯文不符合規則。",
+      "err.NOT_EDITABLE": "這一筆不能在這裡修改。",
+      "err.SUPERSEDED": "有更新的查詢，這一次已停止。",
 
       "save.pending": "儲存中…",
       "save.ok": "已儲存",
@@ -2711,11 +2801,44 @@
       "cache.filesTitle": "Cache files",
       "cache.summary": "Files: {files} · {size}",
       "cache.clear": "Clear cache",
-      "cache.confirm": "Clear the entire cache? Repeated content will be translated again.",
+      "cache.confirm": "Clear the entire cache? Repeated content will be translated again, and edited webpage translations are removed too.",
       "cache.cancel": "Cancel",
       "cache.ok": "Clear",
       "cache.clearing": "Clearing…",
       "cache.cleared": "Cache cleared (files: {files}, freed: {size})",
+      "ce.title": "Browse and edit webpage translations",
+      "ce.desc": "Fix awkward translations here; the same paragraph will then use your version.",
+      "ce.note1": "Only paragraphs translated after this version are listed.",
+      "ce.note2": "An edit only applies to the cache for that setting: switching models, toggling thinking, changing the PLaMo glossary, or clearing the cache translates it again.",
+      "ce.note3": "The cache now stores the original webpage text (so it can be shown here); clearing the cache removes it too.",
+      "ce.note4": "Reload the web page to see your edit (pages already open keep their own copy).",
+      "ce.search": "Search original or translation",
+      "ce.loading": "Loading…",
+      "ce.empty": "No webpage translations to edit yet.",
+      "ce.noMatch": "No matching paragraphs.",
+      "ce.count": "Showing {shown} of {total}",
+      "ce.truncated": " (only the newest 5000 cache files were searched)",
+      "ce.more": "Load more",
+      "ce.edit": "Edit",
+      "ce.readonly": "This entry can't be edited here",
+      "ce.thinking": "Thinking",
+      "ce.edited": "Edited",
+      "ce.srcLabel": "Original",
+      "ce.dstLabel": "Translation",
+      "ce.markHint": "⟦1⟧…⟦/1⟧ mark where links, bold text and similar formatting go: keep every pair, keep them in order, and put the matching translation inside.",
+      "ce.save": "Save",
+      "ce.saving": "Saving…",
+      "ce.cancel": "Cancel",
+      "ce.delete": "Delete entry",
+      "ce.delConfirm": "Delete this entry? The paragraph will be translated again next time.",
+      "ce.delOk": "Delete",
+      "ce.saved": "Saved. Reload the web page to see it.",
+      "ce.deleted": "Entry deleted.",
+      "ce.gone": "This entry no longer exists (the cache may have been cleared). Search again.",
+      "ce.badText": "The translation breaks the rules (a marker is missing, out of order, or the text is blank).",
+      "err.INVALID_TRANSLATION": "The translation breaks the rules.",
+      "err.NOT_EDITABLE": "This entry can't be edited here.",
+      "err.SUPERSEDED": "A newer search replaced this one.",
 
       "save.pending": "Saving…",
       "save.ok": "Saved",
@@ -3379,11 +3502,44 @@
       "cache.filesTitle": "キャッシュファイル",
       "cache.summary": "{files} 個のファイル、{size}",
       "cache.clear": "キャッシュを消去",
-      "cache.confirm": "キャッシュをすべて消去しますか？同じ内容は再翻訳されます。",
+      "cache.confirm": "キャッシュをすべて消去しますか？同じ内容は再翻訳され、修正したウェブページ翻訳も消えます。",
       "cache.cancel": "キャンセル",
       "cache.ok": "消去する",
       "cache.clearing": "消去中…",
       "cache.cleared": "{files} 個のファイルを消去し、{size} を解放しました",
+      "ce.title": "ウェブページ翻訳の確認と修正",
+      "ce.desc": "不自然な訳はここで直せます。以後、同じ段落には修正した訳が使われます。",
+      "ce.note1": "このバージョン以降に翻訳した段落だけが表示されます。",
+      "ce.note2": "修正はその設定のキャッシュにだけ反映されます。モデルの変更、思考の切り替え、PLaMo 用語集の変更、キャッシュの消去を行うと再翻訳されます。",
+      "ce.note3": "キャッシュにはウェブページの原文も保存されます（ここに表示するため）。キャッシュを消去すると一緒に消えます。",
+      "ce.note4": "修正後はウェブページを再読み込みすると反映されます（開いているページは独自に記憶しています）。",
+      "ce.search": "原文または訳文を検索",
+      "ce.loading": "読み込み中…",
+      "ce.empty": "修正できるウェブページ翻訳はまだありません。",
+      "ce.noMatch": "一致する段落がありません。",
+      "ce.count": "{total} 件中 {shown} 件を表示",
+      "ce.truncated": "（新しい 5000 個のキャッシュファイルだけを検索）",
+      "ce.more": "さらに読み込む",
+      "ce.edit": "修正",
+      "ce.readonly": "この項目はここでは修正できません",
+      "ce.thinking": "思考",
+      "ce.edited": "修正済み",
+      "ce.srcLabel": "原文",
+      "ce.dstLabel": "訳文",
+      "ce.markHint": "⟦1⟧…⟦/1⟧ はリンクや太字などの位置を示します。すべての組を残し、順番を入れ替えず、中に対応する訳文を入れてください。",
+      "ce.save": "保存",
+      "ce.saving": "保存中…",
+      "ce.cancel": "キャンセル",
+      "ce.delete": "この項目を削除",
+      "ce.delConfirm": "この項目を削除しますか？次回この段落は再翻訳されます。",
+      "ce.delOk": "削除する",
+      "ce.saved": "保存しました。ウェブページを再読み込みすると反映されます。",
+      "ce.deleted": "項目を削除しました。",
+      "ce.gone": "この項目はもうありません（キャッシュが消去された可能性があります）。もう一度検索してください。",
+      "ce.badText": "訳文がルールに合いません（マーカーの欠落、順番の入れ替え、または空白）。",
+      "err.INVALID_TRANSLATION": "訳文がルールに合いません。",
+      "err.NOT_EDITABLE": "この項目はここでは修正できません。",
+      "err.SUPERSEDED": "新しい検索に置き換えられました。",
 
       "save.pending": "保存中…",
       "save.ok": "保存しました",
@@ -5615,6 +5771,7 @@
     drawStatus();
     drawFatal();
     redrawStatusBoxes();
+    if (typeof ce !== 'undefined' && ce) drawCe();
   }
 
   /* ================= 全部重繪（以伺服器值為準） ================= */
@@ -5815,6 +5972,7 @@
       setStatus('cache', 'success', msg('cache.cleared', { files: Number(res.removedFiles) || 0, size: formatBytes(res.freedBytes) }));
       hideConfirm(true);
       refreshStatus(false);
+      if (ce.loaded) ceLoad(true);
     } catch (err) {
       setErrorStatus('cache', err);
     } finally {
@@ -5822,6 +5980,247 @@
       cancelBtn.disabled = false;
     }
   });
+
+  /* ================= 瀏覽與修改網頁翻譯快取（plans/imt-lite-cache-edit.md） ================= */
+  // 原文與譯文都來自網頁：一律經 el()／textContent／value 寫入，不經任何會解析 HTML 的 API
+  var CE_PAGE = 50;
+  var CE_MAX_TEXT = 16000;   // 和伺服器 validateEditedText 的上限相同（MAX_ITEM_CHARS × 4）
+  var ce = { loaded: false, loading: false, err: null, q: '', entries: [], keys: {}, offset: 0, total: 0, truncated: false, seq: 0, timer: null, editing: null };
+  function ceModelLabel(m) {
+    if (m === 'google') return 'Google';
+    if (m === 'plamo') return 'PLaMo';
+    return MODEL_LABELS[m] || String(m == null ? '—' : m);
+  }
+  function ceListQuery(q, offset) {
+    return '?limit=' + CE_PAGE + '&offset=' + offset + (q ? '&q=' + encodeURIComponent(q) : '');
+  }
+  // 儲存失敗的訊息：標記規則的伺服器訊息是固定的繁體中文字串（不含送出的文字），繁中介面直接顯示；其他語言顯示通用說明
+  function ceErrorText(err) {
+    var code = err && err.code;
+    if (code === 'INVALID_TRANSLATION') return uiLang === 'zh-TW' && serverText(err) ? serverText(err) : t('ce.badText');
+    if (code === 'NOT_FOUND') return t('ce.gone');
+    return formatApiError(err);
+  }
+  function ceFind(key) {
+    for (var i = 0; i < ce.entries.length; i++) if (ce.entries[i].key === key) return ce.entries[i];
+    return null;
+  }
+  // reset：一開始就清掉上一次查詢的列與分頁位置（失敗時不會留著舊查詢的列，「載入更多」也不會混進兩種查詢）。
+  // 正在修改的那一筆（含草稿）先留著，新結果裡還有它就接回去
+  async function ceLoad(reset) {
+    var my = ++ce.seq;
+    if (reset) { ce.entries = []; ce.keys = {}; ce.offset = 0; ce.total = 0; ce.truncated = false; }
+    var offset = ce.offset;
+    ce.loading = true;
+    ce.err = null;
+    drawCe();
+    try {
+      var res = await api('GET', '/api/cache/webpage' + ceListQuery(ce.q, offset), undefined, LOAD_TIMEOUT_MS * 2);
+      if (my !== ce.seq) return;
+      var list = Array.isArray(res.entries) ? res.entries : [];
+      ce.offset += list.length;
+      list.forEach(function (e) {
+        if (!e || typeof e.key !== 'string' || ce.keys[e.key]) return;   // 載入更多時順序因新寫入位移：依 key 去重
+        ce.keys[e.key] = true;
+        ce.entries.push(e);
+      });
+      ce.total = Number(res.total) || 0;
+      ce.truncated = res.truncated === true;
+      ce.loaded = true;
+      if (ce.editing && !ce.keys[ce.editing.key] && !ce.editing.busy) ce.editing = null;
+    } catch (err) {
+      if (my !== ce.seq) return;   // 這一頁自己發了更新的查詢；伺服器回的 SUPERSEDED（別的分頁同時在列）照樣顯示成錯誤
+      ce.err = err;
+    } finally {
+      if (my === ce.seq) { ce.loading = false; drawCe(); }
+    }
+  }
+  function drawCeSummary() {
+    var box = $('ce-summary');
+    var showErr = !!(ce.err && !ce.loading);
+    box.classList.toggle('is-error', showErr);
+    if (ce.loading) box.textContent = t('ce.loading');
+    else if (ce.err) box.textContent = formatApiError(ce.err);
+    else if (!ce.loaded) box.textContent = '';
+    else if (!ce.entries.length) box.textContent = ce.q ? t('ce.noMatch') : t('ce.empty');
+    else box.textContent = t('ce.count', { shown: ce.entries.length, total: ce.total }) + (ce.truncated ? t('ce.truncated') : '');
+    setTitle(box, showErr ? serverText(ce.err) : '');
+  }
+  function drawCe() {
+    if (!$('ce-list')) return;
+    drawCeSummary();
+    var list = $('ce-list');
+    list.replaceChildren();
+    ce.entries.forEach(function (e) { list.appendChild(ceRow(e)); });
+    $('ce-more').hidden = !ce.loaded || ce.loading || !!ce.err || ce.offset >= ce.total;
+  }
+  function ceRow(e) {
+    var src = e.source && typeof e.source.text === 'string' ? e.source.text : '';
+    var li = el('li', 'imt-ce-row');
+    li.dataset.key = e.key;
+    var main = el('div', 'imt-ce-main');
+    var texts = el('div', 'imt-ce-texts');
+    texts.appendChild(el('div', 'imt-ce-src', src));
+    texts.appendChild(el('div', 'imt-ce-dst', e.text));
+    var meta = el('div', 'imt-ce-meta');
+    var bits = [ceModelLabel(e.model)];
+    if (e.source && e.source.thinking === true) bits.push(t('ce.thinking'));
+    if (e.targetLang) bits.push(String(e.targetLang));
+    bits.push(formatTime(e.editedAt || e.createdAt));
+    meta.appendChild(document.createTextNode(bits.join(' · ')));
+    if (e.editedAt) {
+      meta.appendChild(document.createTextNode(' · '));
+      meta.appendChild(el('span', 'is-edited', t('ce.edited')));
+    }
+    texts.appendChild(meta);
+    main.appendChild(texts);
+    var editing = !!(ce.editing && ce.editing.key === e.key);
+    if (!editing) {
+      var btn = el('button', 'imt-btn', t('ce.edit'));
+      btn.type = 'button';
+      if (e.editable === false) { btn.disabled = true; setTitle(btn, t('ce.readonly')); }
+      btn.addEventListener('click', function () { ceOpen(e.key); });
+      main.appendChild(btn);
+    }
+    li.appendChild(main);
+    if (editing) li.appendChild(ceEditor(e, src));
+    return li;
+  }
+  function ceRowNode(key) {
+    return Array.prototype.find.call($('ce-list').children, function (n) { return n.dataset.key === key; }) || null;
+  }
+  function ceOpen(key) {
+    var e = ceFind(key);
+    if (!e || (ce.editing && ce.editing.busy)) return;
+    ce.editing = { key: key, draft: e.text, err: null, busy: false, confirmDel: false };
+    drawCe();
+    var row = ceRowNode(key);
+    var ta = row && row.querySelector('textarea');
+    if (ta) ta.focus();
+  }
+  function ceClose(key) {
+    ce.editing = null;
+    drawCe();
+    var row = ceRowNode(key);
+    var btn = row && row.querySelector('button');
+    if (btn) btn.focus();
+  }
+  function ceEditor(e, src) {
+    var ed = ce.editing;
+    var box = el('div', 'imt-ce-editor');
+    box.appendChild(el('div', 'imt-ce-label', t('ce.srcLabel')));
+    box.appendChild(el('div', 'imt-ce-full', src));
+    var taId = 'ce-ta-' + e.key.slice(0, 12);
+    var lbl = el('label', 'imt-ce-label', t('ce.dstLabel'));
+    lbl.htmlFor = taId;
+    box.appendChild(lbl);
+    if (e.source && e.source.marks) box.appendChild(el('div', 'imt-ce-hint', t('ce.markHint')));
+    var ta = document.createElement('textarea');
+    ta.className = 'imt-input imt-gl';
+    ta.id = taId;
+    ta.rows = 5;
+    ta.spellcheck = false;
+    ta.maxLength = CE_MAX_TEXT;
+    ta.value = ed.draft;
+    ta.disabled = ed.busy;
+    ta.addEventListener('input', function () { ed.draft = ta.value; });
+    box.appendChild(ta);
+    var errBox = el('div', 'imt-ce-err', ed.err ? ceErrorText(ed.err) : '');
+    errBox.setAttribute('role', 'alert');
+    if (ed.err) setTitle(errBox, serverText(ed.err));
+    box.appendChild(errBox);
+    var actions = el('div', 'imt-ce-actions');
+    function button(text, cls, fn) {
+      var b = el('button', 'imt-btn' + (cls ? ' ' + cls : ''), text);
+      b.type = 'button';
+      b.disabled = ed.busy;
+      b.addEventListener('click', fn);
+      actions.appendChild(b);
+      return b;
+    }
+    if (ed.confirmDel) {
+      actions.appendChild(el('span', 'imt-ce-hint imt-ce-del', t('ce.delConfirm')));
+      button(t('ce.cancel'), '', function () { ed.confirmDel = false; drawCe(); });
+      button(t('ce.delOk'), 'imt-btn--primary', function () { ceDelete(e.key); });
+    } else {
+      button(t('ce.delete'), 'imt-ce-del', function () { ed.confirmDel = true; drawCe(); });
+      button(t('ce.cancel'), '', function () { ceClose(e.key); });
+      button(ed.busy ? t('ce.saving') : t('ce.save'), 'imt-btn--primary', function () { ceSave(e.key); });
+    }
+    box.appendChild(actions);
+    box.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Escape' || ed.busy) return;
+      ev.preventDefault();
+      if (ed.confirmDel) { ed.confirmDel = false; drawCe(); } else ceClose(e.key);
+    });
+    return box;
+  }
+  async function ceSave(key) {
+    var ed = ce.editing;
+    if (!ed || ed.key !== key || ed.busy) return;
+    ed.busy = true;
+    ed.err = null;
+    drawCe();
+    try {
+      var res = await api('PUT', '/api/cache/webpage/' + encodeURIComponent(key), { text: ed.draft }, LOAD_TIMEOUT_MS);
+      var e = ceFind(key);
+      if (e) { e.text = typeof res.text === 'string' ? res.text : ed.draft; e.editedAt = res.editedAt || new Date().toISOString(); }
+      if (ce.editing === ed) ce.editing = null;
+      drawCe();
+      setStatus('ce', 'success', msg('ce.saved'));
+    } catch (err) {
+      ed.busy = false;
+      ed.err = err;
+      if (ce.editing === ed) drawCe();
+      else ceReportLost(err);
+    }
+  }
+  // 送出後使用者已換到別筆或重新搜尋：錯誤改由區塊下方的狀態列報（不默默吞掉）
+  function ceReportLost(err) {
+    setStatus('ce', 'error', function () { return ceErrorText(err); }, null, serverText(err));
+  }
+  async function ceDelete(key) {
+    var ed = ce.editing;
+    if (!ed || ed.key !== key || ed.busy) return;
+    ed.busy = true;
+    drawCe();
+    try {
+      await api('DELETE', '/api/cache/webpage/' + encodeURIComponent(key), {}, LOAD_TIMEOUT_MS);
+      ceForget(key);
+      setStatus('ce', 'success', msg('ce.deleted'));
+    } catch (err) {
+      if (err && err.code === 'NOT_FOUND') { ceForget(key); setStatus('ce', 'error', msg('ce.gone')); return; }
+      ed.busy = false;
+      ed.confirmDel = false;
+      ed.err = err;
+      if (ce.editing === ed) drawCe();
+      else ceReportLost(err);
+    }
+  }
+  function ceForget(key) {
+    var before = ce.entries.length;
+    ce.entries = ce.entries.filter(function (x) { return x.key !== key; });
+    delete ce.keys[key];
+    if (ce.entries.length < before) {
+      ce.total = Math.max(0, ce.total - 1);
+      ce.offset = Math.max(0, ce.offset - 1);
+    }
+    if (ce.editing && ce.editing.key === key) ce.editing = null;
+    drawCe();
+  }
+  $('ce-fold').addEventListener('toggle', function () {
+    if ($('ce-fold').open && !ce.loaded && !ce.loading) ceLoad(true);
+  });
+  $('ce-q').addEventListener('input', function () {
+    clearTimeout(ce.timer);
+    ce.timer = setTimeout(function () {
+      var q = $('ce-q').value.trim().slice(0, 200);
+      if (q === ce.q && ce.loaded) return;
+      ce.q = q;
+      ceLoad(true);
+    }, 300);
+  });
+  $('ce-more').addEventListener('click', function () { ceLoad(false); });
 
   /* ================= 分頁切換 ================= */
   var navLinks = Array.prototype.slice.call(document.querySelectorAll('.imt-nav-item'));

@@ -274,7 +274,8 @@ test('腳本只用 fetch 連同源的相對路徑；不用其他連線方式', (
   assert.ok(calls.length >= 4, 'api() 呼叫數量異常少，解析可能壞了');
   for (const m of calls) {
     const target = m[2].trim();
-    assert.match(target, /^'\/[^/'][^']*'$/, `api('${m[1]}', ${target}) 的對象必須是以單一 / 開頭的字面路徑`);
+    // 字面路徑，或字面路徑開頭再接上查詢字串／編碼過的鍵（開頭固定是同源的 /，接什麼都出不了同源）
+    assert.match(target, /^'\/[^/'][^']*'( \+ .+)?$/, `api('${m[1]}', ${target}) 的對象必須是以單一 / 開頭的字面路徑`);
   }
 });
 
@@ -982,8 +983,10 @@ test('不顯示懸浮球的網站：網站清單元件存到 floatingBall.hidden
 });
 
 test('存檔事件：PUT /api/settings 成功後對 document 發 imt-lite:settings-saved（不帶資料）；失敗時不發；頁面只有一個 PUT 路徑', () => {
-  const puts = [...mainCode.matchAll(/api\(\s*'PUT'/g)];
-  assert.equal(puts.length, 1, '送 PUT 的地方不只一處：每個存檔成功的路徑都要發 imt-lite:settings-saved');
+  const puts = [...mainCode.matchAll(/api\(\s*'PUT',\s*'\/api\/settings'/g)];
+  assert.equal(puts.length, 1, '送 PUT /api/settings 的地方不只一處：每個存檔成功的路徑都要發 imt-lite:settings-saved');
+  const otherPuts = [...mainCode.matchAll(/api\(\s*'PUT',\s*([^,]+)/g)].map((m) => m[1].trim()).filter((x) => !x.startsWith("'/api/settings'"));
+  assert.deepEqual(otherPuts, ["'/api/cache/webpage/' + encodeURIComponent(key)"], '其他 PUT 只有修改網頁翻譯快取（不是設定，不發存檔事件）');
   assert.match(extractFn('save'), /api\('PUT', '\/api\/settings', patch\)/);
   assert.match(extractFn('save'), /document\.dispatchEvent\(new CustomEvent\('imt-lite:settings-saved'\)\);/);
 
@@ -3921,4 +3924,123 @@ test('Codex#2 立即釋放的競態：釋放前送出、釋放後才回來的狀
   pending[2].resolve({ live: {}, plamo: { ...base, state: 'stopped', features: [], serverFound: true, modelFound: true } });
   await relP;
   assert.equal(nodes['m-plamo-release'].disabled, true);
+});
+
+// ---------------------------------------------------------------------------
+// 瀏覽與修改網頁翻譯快取（plans/imt-lite-cache-edit.md）
+// ---------------------------------------------------------------------------
+
+test('修改快取：區塊預設收合、在快取區塊裡；模型標籤、查詢字串、錯誤訊息；刪掉一筆時計數與分頁位置一起減', () => {
+  const fold = markupTag('ce-fold');
+  assert.doesNotMatch(fold, /\sopen[\s>]/, '預設收合（展開才載入）');
+  const sec = markup.match(/<section aria-labelledby="h-cache">[\s\S]*?<\/section>/)[0];
+  for (const id of ['ce-fold', 'ce-q', 'ce-summary', 'ce-list', 'ce-more', 'st-ce']) assert.ok(sec.includes(`id="${id}"`), id);
+  assert.equal(attrOf(markupTag('ce-q'), 'maxlength'), '200');
+
+  const { ceModelLabel, ceListQuery } = run({ vars: ['MODEL_LABELS', 'CE_PAGE'], fns: ['ceModelLabel', 'ceListQuery'] }, '{ ceModelLabel, ceListQuery }');
+  assert.deepEqual(['haiku', 'sonnet', 'opus', 'plamo', 'google'].map(ceModelLabel), ['Haiku', 'Sonnet', 'Opus', 'PLaMo', 'Google']);
+  assert.equal(ceListQuery('', 0), '?limit=50&offset=0');
+  assert.equal(ceListQuery('a&b=c', 50), '?limit=50&offset=50&q=a%26b%3Dc', '搜尋字串要編碼');
+
+  const errText = (lang, err) => run({ fns: ['ceErrorText'], env: {
+    uiLang: lang, t: (k) => `<${k}>`, serverText: (e) => (e && e.serverMessage) || '', formatApiError: (e) => `fmt:${e.code}`,
+  } }, 'ceErrorText')(err);
+  const bad = { code: 'INVALID_TRANSLATION', serverMessage: '⟦2⟧…⟦/2⟧ 不見了或重複了' };
+  assert.equal(errText('zh-TW', bad), bad.serverMessage, '繁中介面顯示伺服器的固定訊息');
+  assert.equal(errText('en', bad), '<ce.badText>');
+  assert.equal(errText('ja', bad), '<ce.badText>');
+  assert.equal(errText('zh-TW', { code: 'NOT_FOUND' }), '<ce.gone>');
+  assert.equal(errText('en', { code: 'NETWORK' }), 'fmt:NETWORK');
+
+  const env = { drawCe() {} };
+  const ce = run({ vars: ['ce'], fns: ['ceForget'], env }, '(ce.entries = [{ key: "a" }, { key: "b" }], ce.keys = { a: true, b: true }, ce.total = 7, ce.offset = 2, ce.editing = { key: "a" }, ceForget("a"), ceForget("zz"), ce)');
+  assert.deepEqual(ce.entries.map((e) => e.key), ['b']);
+  assert.equal(ce.total, 6, '不在列表裡的鍵不重複扣');
+  assert.equal(ce.offset, 1);
+  assert.equal(ce.editing, null);
+  assert.deepEqual(ce.keys, { b: true });
+});
+
+test('修改快取：原文與譯文都只經 el()／textContent／value 寫進畫面；api 只打 /api/cache/webpage', () => {
+  const row = extractFn('ceRow');
+  assert.match(row, /el\('div', 'imt-ce-src', src\)/);
+  assert.match(row, /el\('div', 'imt-ce-dst', e\.text\)/);
+  const ed = extractFn('ceEditor');
+  assert.match(ed, /el\('div', 'imt-ce-full', src\)/);
+  assert.match(ed, /ta\.value = ed\.draft;/);
+  const calls = [...mainCode.matchAll(/api\(\s*'(GET|PUT|DELETE)',\s*'\/api\/cache\/webpage[^']*'/g)].map((m) => m[1]).sort();
+  assert.deepEqual(calls, ['DELETE', 'GET', 'PUT']);
+});
+
+// 抽出主腳本裡的 async function（extractFn 只認一般 function）
+function extractAsyncFn(name) {
+  const head = `\n  async function ${name}(`;
+  const a = mainCode.indexOf(head);
+  assert.ok(a >= 0, `找不到 async ${name}()，解析可能壞了`);
+  const b = mainCode.indexOf('\n  }\n', a + 1);
+  return mainCode.slice(a + 1, b + 4);
+}
+function ceHarness(apiImpl) {
+  const statuses = [];
+  const env = {
+    api: apiImpl, LOAD_TIMEOUT_MS: 8000, drawCe() {}, t: (k) => k, msg: (k) => () => k, serverText: () => '', formatApiError: (e) => e.code, uiLang: 'en',
+    setStatus: (key, kind, text) => statuses.push({ key, kind, text: typeof text === 'function' ? text() : text }),
+  };
+  const src = [extractVar('CE_PAGE'), extractVar('ce'), extractFn('ceListQuery'), extractFn('ceFind'), extractFn('ceErrorText'), extractFn('ceReportLost'), extractAsyncFn('ceLoad'), extractAsyncFn('ceSave')].join('\n');
+  const names = Object.keys(env);
+  // eslint-disable-next-line no-new-func
+  const api = new Function(...names, `${src}\nreturn { ce, ceLoad, ceSave };`)(...names.map((k) => env[k]));
+  return { ...api, statuses };
+}
+
+test('修改快取：重新查詢失敗（含別的分頁造成的 SUPERSEDED）不留上一次查詢的列與分頁位置', async () => {
+  const replies = [];
+  const h = ceHarness(async (method, url) => { const r = replies.shift(); if (r instanceof Error) throw r; return r; });
+  replies.push({ entries: [{ key: 'a' }, { key: 'b' }], total: 120 });
+  h.ce.q = 'foo';
+  await h.ceLoad(true);
+  assert.equal(h.ce.offset, 2);
+  for (const code of ['REQUEST_TIMEOUT', 'SUPERSEDED']) {
+    replies.push(Object.assign(new Error(code), { code }));
+    h.ce.q = 'bar';
+    await h.ceLoad(true);
+    assert.deepEqual(h.ce.entries, [], code);
+    assert.equal(h.ce.offset, 0, code);
+    assert.equal(h.ce.total, 0, code);
+    assert.equal(h.ce.err.code, code, '別的分頁同時在列也要顯示錯誤，不能默默留著空列');
+    assert.equal(h.ce.loading, false);
+  }
+});
+
+test('修改快取：重新查詢後，正在修改的那筆還在結果裡就保留草稿，不在就關掉；送出中換頁也不丟', async () => {
+  const replies = [];
+  const h = ceHarness(async () => replies.shift());
+  replies.push({ entries: [{ key: 'a', text: 'x' }, { key: 'b', text: 'y' }], total: 2 });
+  await h.ceLoad(true);
+  h.ce.editing = { key: 'b', draft: '草稿', busy: false };
+  replies.push({ entries: [{ key: 'b', text: 'y' }], total: 1 });
+  await h.ceLoad(true);
+  assert.equal(h.ce.editing.draft, '草稿');
+  replies.push({ entries: [{ key: 'a', text: 'x' }], total: 1 });
+  await h.ceLoad(true);
+  assert.equal(h.ce.editing, null);
+});
+
+test('修改快取：儲存失敗 → 留著草稿與錯誤；送出後已換到別筆 → 錯誤改由狀態列報', async () => {
+  let fail;
+  const h = ceHarness(async (method) => { if (method === 'PUT') { await new Promise((r) => setTimeout(r, 5)); throw fail; } return { entries: [{ key: 'a', text: 'x' }, { key: 'b', text: 'y' }], total: 2 }; });
+  await h.ceLoad(true);
+  fail = Object.assign(new Error(), { code: 'INVALID_TRANSLATION' });
+  const ed = { key: 'a', draft: '新譯文', busy: false, err: null };
+  h.ce.editing = ed;
+  await h.ceSave('a');
+  assert.equal(h.ce.editing, ed);
+  assert.equal(ed.draft, '新譯文');
+  assert.equal(ed.err.code, 'INVALID_TRANSLATION');
+  assert.equal(ed.busy, false);
+  assert.deepEqual(h.statuses, []);
+  const p = h.ceSave('a');
+  h.ce.editing = null;   // 送出途中被重新搜尋關掉
+  await p;
+  assert.deepEqual(h.statuses, [{ key: 'ce', kind: 'error', text: 'ce.badText' }]);
 });
