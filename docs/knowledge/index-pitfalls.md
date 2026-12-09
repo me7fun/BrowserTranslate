@@ -8,5 +8,6 @@
 - [userscript-loader-cannot-change-metadata](/pitfalls/userscript-loader-cannot-change-metadata.md) — 油猴腳本的載入器換得了程式、換不了標頭：@match／@grant／@connect 的改動仍要重裝，不准動態執行的網頁只跑安裝的那一版
 - [injected-text-style-and-hiding-original](/pitfalls/injected-text-style-and-hiding-original.md) — 往別人的網頁插文字：字級與字色從實際帶字的那一層量，字色依所在位置底色的對比決定；藏原文用「畫面上看不到」的寫法並避開帶圖示的元素
 - [llm-per-slot-output-must-allow-empty](/pitfalls/llm-per-slot-output-must-allow-empty.md) — 請模型把譯文填回原文的每個小格子時不能規定每格必填：會逼模型拆詞；哪些格子可以空由程式照結構判斷，提示詞明說可以留空
+- [llm-short-strings-latitude-needs-meaning-guard](/pitfalls/llm-short-strings-latitude-needs-meaning-guard.md) — 讓模型對短字串「不要照字面」時要同時寫明意思不變、數字符號每個都留、半句話只翻那幾個字，並用真實失敗的字串實測
 - [page-element-replaced-while-awaiting](/pitfalls/page-element-replaced-while-awaiting.md) — 等非同步結果時記住的網頁元素可能被網站換成一樣的新元素：元素離開頁面才找接手的，條件要嚴，找不到就放棄
-- [verify-on-real-sites-not-own-fixtures](/pitfalls/verify-on-real-sites-not-own-fixtures.md) — 會改別人網頁的功能，自製測試頁全過不能當驗收通過：驗收拿真實網站、含語序不同的語言組合，自製頁只做重現與回歸
+- [verify-on-real-sites-not-own-fixtures](/pitfalls/verify-on-real-sites-not-own-fixtures.md) — 會改別人網頁的功能，自製測試頁全過不能當驗收通過：驗收拿真實網站、含語序不同的語言組合，自製頁只做重現與回歸；怪譯文先讀網站原文
