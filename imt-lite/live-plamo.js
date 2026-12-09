@@ -193,12 +193,24 @@ function plamoAvailability(cfg, opts = {}) {
   return { serverPath, modelPath, serverFound: isFile(serverPath), modelFound: isFile(modelPath), sizes };
 }
 
-function defaultServerCommand(cfg, port) {
+// 同時翻幾段（plamo.parallel＝llama-server 的格數 -np）：1 到 PLAMO_MAX_PARALLEL 的整數；沒有這一欄或不合法 → 1
+const PLAMO_MAX_PARALLEL = 4;
+const SLOT_CTX = 4096; // 每一格的 context（-c 給的是所有格合計）
+function plamoParallelOf(cfg) {
+  const n = cfg && cfg.plamo ? cfg.plamo.parallel : undefined;
+  return Number.isInteger(n) && n >= 1 && n <= PLAMO_MAX_PARALLEL ? n : 1;
+}
+
+// opts.np：這次強制用幾格（載入失敗後退回 1 格重試時給 1）；沒給就照設定。回傳的 np＝命令列實際帶的格數，
+// 管理器用它當排程容量的上限（沒帶 np 的自訂命令＝1 格）
+function defaultServerCommand(cfg, port, opts = {}) {
   const { serverPath, modelPath } = resolvePlamoPaths(cfg);
+  const np = Number.isInteger(opts.np) && opts.np >= 1 && opts.np <= PLAMO_MAX_PARALLEL ? opts.np : plamoParallelOf(cfg);
   return {
     command: serverPath,
-    args: ['-m', modelPath, '-ngl', '99', '-c', '4096', '-np', '1', '--host', '127.0.0.1', '--port', String(port), '--no-webui'],
+    args: ['-m', modelPath, '-ngl', '99', '-c', String(SLOT_CTX * np), '-np', String(np), '--host', '127.0.0.1', '--port', String(port), '--no-webui'],
     checkExists: [serverPath, modelPath],
+    np,
   };
 }
 
@@ -356,7 +368,8 @@ function requestJson({ port, method, pathname, body, timeoutMs, signal, maxBytes
 // ---------------------------------------------------------------------------
 
 // opts：getConfig、log、env（額外環境變數，只供測試）、track（server 的 children）、killTree、
-//   serverCommand(cfg, port) → { command, args, checkExists: [檔案…] }（只供測試換成假 llama-server）、
+//   serverCommand(cfg, port, { np? }) → { command, args, checkExists: [檔案…], np? }（只供測試換成假 llama-server；
+//     np＝命令列帶的格數，沒回就是 1 格、不查 /props）、
 //   availability(cfg)（只供測試）、limits（只供測試覆寫）、
 //   childMarker()（instance.js 的實例 marker；有給這個選項時命令列多帶 --alias <marker>，回空值＝實例檔沒寫成 → 不啟動）
 function createPlamoManager({
@@ -370,12 +383,16 @@ function createPlamoManager({
   let cur = null;            // 目前的行程紀錄（loading 或 ready）
   const alive = new Set();   // 還沒結束的行程（含正在被停掉的）
   let pendingStart = false;  // 舊行程還在結束中時收到的啟動要求
+  let pendingAttempt = 0;    // 那次啟動算第幾次（1＝載入逾時後退回 1 格的那次重試；stop() 歸零）
   let gen = 0;               // stop() 遞增：等埠期間被停掉的啟動作廢
   let starting = null;       // 正在等空埠的那次啟動屬於哪一代（gen）；沒有就是 null
   let startingModel = null;  // 正在等空埠的那次要載入的模型路徑
+  let startingWant = null;   // 正在等空埠的那次，設定要的格數（plamo.parallel）
   let recent = [];           // 直播字幕自己的上下文（只有 translate() 用；其他呼叫端自帶 history）
   let chain = Promise.resolve();
-  let inflight = null;       // { abort: AbortController, lane }（正在跑的那一次 /completion）
+  // 正在跑的 /completion：每筆 { abort: AbortController, lane }。同時最多 capacity() 筆（＝目前行程的格數；1 格時和以前一次一筆相同）
+  const inflight = new Set();
+  let liveHeld = false;      // 直播會話開著（plamo-host.js 在 hold('live')／release('live') 時通知）：格數 ≥2 時留一格給直播
   let closed = false;
   let spawns = 0;
   // 共用推論層：lane＝一個請求（直播的一句、反白一段、網頁一批…）；每次 /completion 是 lane 的一個 attempt，
@@ -398,7 +415,17 @@ function createPlamoManager({
   function getStatus() { return { ...st }; }
 
   function abortInflight() {
-    if (inflight) { try { inflight.abort.abort(); } catch { /* ignore */ } }
+    for (const x of [...inflight]) { try { x.abort.abort(); } catch { /* ignore */ } }
+  }
+
+  // 排程容量：已就緒行程的有效格數（p.cap：/props 檢查過才等於命令列的格數，否則 1）；沒有就緒的行程 → 1
+  const capacity = () => (cur && cur.ready && Number.isInteger(cur.cap) && cur.cap >= 1 ? cur.cap : 1);
+  // 直播以外的請求現在還能再跑幾筆：直播會話開著且格數 ≥2 時留一格給直播
+  function nonLiveRoom() {
+    const cap = capacity();
+    let busy = 0;
+    for (const x of inflight) if (x.lane.caller !== 'live') busy += 1;
+    return cap - (liveHeld && cap >= 2 ? 1 : 0) - busy;
   }
 
   function killProc(p, why) {
@@ -418,17 +445,51 @@ function createPlamoManager({
     setState({ state: 'error', errorCode: code, loadMs: null });
   }
 
+  function markReady(p) {
+    p.ready = true;
+    clearTimeout(p.loadTimer);
+    const loadMs = Date.now() - p.spawnedAt;
+    info(`event=plamo-ready loadMs=${loadMs} np=${p.np} capacity=${p.cap}`);
+    setState({ state: 'ready', errorCode: null, loadMs });
+  }
+
+  // 啟動後檢查一次（只有多格時）：/props 回報的格數要等於命令列的格數、每格 context 不小於 SLOT_CTX 才用多格；
+  // 讀不到、格數不對、每格太小 → 記警告、容量當 1（一次送一筆，和以前相同；換了不支援多格的 llama-server 版本時不會同時塞進去）。
+  // 讀不到（不是 200、連不上）會再讀一次才認定：容量定了就跟著這個行程到結束，一次暫時的失敗不該讓它整段只用 1 格；
+  // 讀到了但格數／每格大小不合格的不重讀（再讀也一樣）
+  function checkProps(p, tries = 0) {
+    const done = (cap, why) => {
+      if (p !== cur || p.killed || p.ready) return;
+      p.cap = cap;
+      if (why) warn(`event=plamo-props-mismatch np=${p.np} ${why} capacity=1`);
+      markReady(p);
+    };
+    const unreadable = (why) => {
+      if (p !== cur || p.killed || p.ready) return;
+      if (tries >= 1) { done(1, why); return; }
+      p.healthTimer = setTimeout(() => checkProps(p, tries + 1), L.healthIntervalMs);
+    };
+    requestJson({ port: p.port, method: 'GET', pathname: '/props', timeoutMs: L.healthRequestMs }).then(
+      (r) => {
+        const j = r.status === 200 && isPlainObject(r.json) ? r.json : null;
+        const slots = j ? j.total_slots : undefined;
+        const ctx = j && isPlainObject(j.default_generation_settings) ? j.default_generation_settings.n_ctx : undefined;
+        if (!j) unreadable(`status=${r.status}`);
+        else if (slots !== p.np || !Number.isFinite(ctx) || ctx < SLOT_CTX) done(1, `slots=${slots} ctx=${ctx}`);
+        else done(p.np, '');
+      },
+      () => unreadable('status=unreachable'),
+    );
+  }
+
   function pollHealth(p) {
     if (p !== cur || p.killed || p.ready) return;
     requestJson({ port: p.port, method: 'GET', pathname: '/health', timeoutMs: L.healthRequestMs }).then(
       (r) => {
         if (p !== cur || p.killed || p.ready) return;
         if (r.status === 200) {
-          p.ready = true;
-          clearTimeout(p.loadTimer);
-          const loadMs = Date.now() - p.spawnedAt;
-          info(`event=plamo-ready loadMs=${loadMs}`);
-          setState({ state: 'ready', errorCode: null, loadMs });
+          // 多格：先確認 llama-server 真的照要的格數、每格 context 開好了，再開放（確認前不算就緒，沒有「先當 n 格再降」的空窗）
+          if (p.np > 1) checkProps(p); else markReady(p);
           return;
         }
         p.healthTimer = setTimeout(() => pollHealth(p), L.healthIntervalMs);
@@ -455,13 +516,18 @@ function createPlamoManager({
     // 這個行程載入的模型（和下面 serverCommand 用同一份 cfg 算）
     const modelPath = typeof avail.modelPath === 'string' && avail.modelPath ? avail.modelPath : null;
     startingModel = modelPath;
+    // 設定要的格數（常駐中改了它 → plamo-host.js 的 sync 會先停再載入）。第一次載入失敗後的那次重試退回 1 格：
+    // 多格多佔顯示卡記憶體，記憶體不夠時至少還能用（狀態會顯示實際格數）
+    const want = plamoParallelOf(cfg);
+    startingWant = want;
+    const cmdOpts = attempt > 0 && want > 1 ? { np: 1 } : {};
     let port;
     try { port = await freePort(); } catch { port = 0; }
     starting = null;
     if (closed || myGen !== gen) { drainPending(); return; } // 等埠期間被停掉：作廢（之後又被要求啟動的話 drainPending 會接手）
     if (!port) { fail('PLAMO_LOAD_FAILED'); return; }
     let cmd;
-    try { cmd = serverCommand(cfg, port); } catch { cmd = null; }
+    try { cmd = serverCommand(cfg, port, cmdOpts); } catch { cmd = null; }
     if (!cmd || typeof cmd.command !== 'string' || !cmd.command
       || (Array.isArray(cmd.checkExists) && cmd.checkExists.some((f) => !isFile(f)))) {
       fail('PLAMO_MISSING');
@@ -490,18 +556,24 @@ function createPlamoManager({
       return;
     }
     spawns += 1;
-    const p = { child, port, spawnedAt, attempt, modelPath, ready: false, killed: false, closed: false, loadTimer: null, healthTimer: null };
+    // np＝命令列帶的格數（命令沒回 np → 1）；cap＝排程實際用的容量（多格要等 /props 檢查過才升上去）；want＝設定要的格數
+    const np = Number.isInteger(cmd.np) && cmd.np >= 1 && cmd.np <= PLAMO_MAX_PARALLEL ? cmd.np : 1;
+    const p = { child, port, spawnedAt, attempt, modelPath, want, np, cap: 1, ready: false, killed: false, closed: false, loadTimer: null, healthTimer: null };
     p.exited = new Promise((r) => { child.once('close', r); child.once('error', () => { if (!child.pid) r(); }); });
     cur = p;
     alive.add(p);
     if (track && child.pid) track.add(child);
-    info(`event=plamo-spawn attempt=${attempt} spawns=${spawns}`);
+    info(`event=plamo-spawn attempt=${attempt} spawns=${spawns} np=${np} want=${want}`);
     child.stdout.on('data', () => { /* 讀掉丟棄 */ });
     child.stderr.on('data', () => { /* 讀掉丟棄：llama-server 的 log 很多，不讀會塞住管線 */ });
     p.loadTimer = setTimeout(() => {
       if (p !== cur || p.ready) return;
-      warn('event=plamo-load-timeout');
+      warn(`event=plamo-load-timeout attempt=${attempt} np=${p.np}`);
+      // 多格的第一次載入卡住沒結束（顯示卡記憶體不夠時常見的樣子之一）：和「還沒就緒就結束」同樣退回 1 格再試一次。
+      // 要等這個行程確認結束才啟動下一個（見下面 close 事件的 retryGen；期間被 stop() 就作廢）。本來就 1 格的照舊直接失敗
+      const retry = attempt === 0 && p.np > 1 && !closed;
       killProc(p, 'load-timeout');
+      if (retry) { p.retryGen = gen; setState({ restarts: st.restarts + 1 }); return; }
       fail('PLAMO_LOAD_FAILED');
     }, L.loadTimeoutMs);
     if (p.loadTimer.unref) p.loadTimer.unref();
@@ -531,6 +603,10 @@ function createPlamoManager({
           abortInflight();
           fail('PLAMO_CRASHED');
         }
+      } else if (p.retryGen === gen && !closed) {
+        // 載入逾時被停掉的多格行程確認結束了、期間沒有被 stop()：排一次「退回 1 格」的啟動（期間收到的啟動要求由這一次一併滿足）
+        pendingStart = true;
+        pendingAttempt = 1;
       }
       drainPending();
     });
@@ -541,7 +617,9 @@ function createPlamoManager({
   function drainPending() {
     if (!pendingStart || closed || alive.size > 0 || cur || starting !== null) return;
     pendingStart = false;
-    spawnProc(0);
+    const attempt = pendingAttempt;
+    pendingAttempt = 0;
+    spawnProc(attempt);
   }
 
   // 需要 PLaMo 時呼叫：stopped → 啟動；error → 只有 userInitiated（會話開始）才重試；loading／ready → 不動。
@@ -564,6 +642,7 @@ function createPlamoManager({
   function stop(why = 'release') {
     gen += 1;
     pendingStart = false;
+    pendingAttempt = 0;
     abortInflight();
     const p = cur;
     if (p) killProc(p, why);
@@ -612,8 +691,17 @@ function createPlamoManager({
       : a.lane.seq !== b.lane.seq ? a.lane.seq < b.lane.seq : a.seq < b.seq);
 
   // 挑下一個 attempt 的索引（沒有 → -1）。有低優先在等時，連續選了 starveEvery 次高優先 → 這次選等最久的低優先
+  // 留給直播的那一格只有直播的請求能用：直播以外沒有名額時（nonLiveRoom() ≤ 0），只在直播的 attempt 裡挑，
+  // 而且不動防餓死的計數（低優先不是被高優先擠掉，是在等名額）。有名額時和以前逐字相同
   function pick() {
     if (!waiting.length) return -1;
+    if (nonLiveRoom() <= 0) {
+      let live = -1;
+      for (let i = 0; i < waiting.length; i++) {
+        if (waiting[i].lane.caller === 'live' && (live === -1 || before(waiting[i], waiting[live]))) live = i;
+      }
+      return live;
+    }
     let best = 0;
     for (let i = 1; i < waiting.length; i++) if (before(waiting[i], waiting[best])) best = i;
     const top = waiting[best].lane.priority;
@@ -629,17 +717,23 @@ function createPlamoManager({
     return best;
   }
 
+  // 把空格填滿。這一輪最多挑「進來時的空格數」筆：還沒送出就結束的 attempt（還沒就緒、已取消、期限已過）是同步跑完的，
+  // 不設上限會在同一拍把等待列清光（1 格時就不再是「一次一筆、下一筆晚一拍再挑」）
   function pump() {
-    if (inflight || closed) return;
-    const i = pick();
-    if (i < 0) return;
-    runAttempt(waiting.splice(i, 1)[0]);
+    if (closed) return;
+    let free = capacity() - inflight.size;
+    while (free > 0) {
+      const i = pick();
+      if (i < 0) return;
+      free -= 1;
+      runAttempt(waiting.splice(i, 1)[0]);
+    }
   }
 
   async function runAttempt(item) {
     const { lane } = item;
     const mine = { abort: new AbortController(), lane };
-    inflight = mine;
+    inflight.add(mine);
     let r;
     try {
       const p = cur;
@@ -663,7 +757,7 @@ function createPlamoManager({
     } catch {
       r = { ok: false, code: 'PLAMO_HTTP_ERROR', ms: 0 };
     } finally {
-      if (inflight === mine) inflight = null;
+      inflight.delete(mine);
     }
     item.resolve(r);
     // 下一個晚一拍再挑：剛結束的呼叫端（一段接一段送的網頁、字幕）先把它的下一段排進來（attempt() 會自己 pump），
@@ -682,12 +776,22 @@ function createPlamoManager({
     });
   }
 
-  // lane 被取消（請求的 signal 中止或 close）：排隊中的 attempt 直接結束，在途的那次中止
+  // lane 被取消（請求的 signal 中止或 close）：排隊中的 attempt 直接結束，它在途的那幾次中止（別的 lane 不動）
   function cancelLane(lane, code) {
     for (let i = waiting.length - 1; i >= 0; i--) {
       if (waiting[i].lane === lane) waiting.splice(i, 1)[0].resolve({ ok: false, code, ms: 0 });
     }
-    if (inflight && inflight.lane === lane) { try { inflight.abort.abort(); } catch { /* ignore */ } }
+    for (const x of [...inflight]) if (x.lane === lane) { try { x.abort.abort(); } catch { /* ignore */ } }
+  }
+
+  // 直播會話開始／結束（plamo-host.js 通知）。結束時空出留給直播的那一格 → 補上等著的請求。
+  // 補的動作排到這一拍之後、到時再看 liveHeld：換會話是同一拍先結束舊的再開新的（live.js 的 start），
+  // 當場就補的話會把那一格讓給等著的網頁，新會話的第一句就得等它翻完
+  function setLiveActive(on) {
+    const next = on === true;
+    if (next === liveHeld) return;
+    liveHeld = next;
+    if (!next) setImmediate(() => { if (!closed && !liveHeld) pump(); });
   }
 
   const RETRYABLE = new Set(['PLAMO_EMPTY', 'PLAMO_TRUNCATED', 'PLAMO_TIMEOUT', 'PLAMO_HTTP_ERROR']);
@@ -820,12 +924,17 @@ function createPlamoManager({
   }
 
   return {
-    events, getStatus, ensureStarted, stop, reset, translate, openLane, close,
+    events, getStatus, ensureStarted, stop, reset, translate, openLane, close, setLiveActive,
     availability: (cfg) => availability(cfg),
+    // 目前行程（含正在等空埠的那次）啟動時設定要的格數；沒有行程 → null。plamo-host.js 拿它和現在的設定比，不同就重新載入
+    parallel: () => (cur ? cur.want : (starting !== null && starting === gen ? startingWant : null)),
+    parallelOf: (cfg) => plamoParallelOf(cfg),
+    // 已就緒行程實際同時翻幾段（載入失敗退回 1 格、或 /props 檢查不合格時會比設定少）；還沒就緒 → null
+    slots: () => (cur && cur.ready ? capacity() : null),
     // 目前行程（載入中或已就緒，含正在等空埠的那次）的模型路徑；沒有行程（stopped／error／等舊行程結束才要啟動）→ null
     modelPath: () => (cur ? cur.modelPath || null : (starting !== null && starting === gen ? startingModel : null)),
     stats: () => ({ spawns, alive: alive.size }),
-    queueStats: () => ({ waiting: waiting.length, lanes: lanes.size, busy: inflight !== null }),
+    queueStats: () => ({ waiting: waiting.length, lanes: lanes.size, busy: inflight.size > 0, inflight: inflight.size, capacity: capacity() }),
     _alive: () => [...alive].filter((p) => p.child).length,
     _port: () => (cur ? cur.port : null),
     _pid: () => (cur && cur.child ? cur.child.pid : null),
@@ -845,6 +954,9 @@ module.exports = {
   plamoRoot,
   resolvePlamoPaths,
   plamoSizeOf,
+  plamoParallelOf,
+  PLAMO_MAX_PARALLEL,
+  SLOT_CTX,
   plamoModelTag,
   plamoAvailability,
   defaultServerCommand,

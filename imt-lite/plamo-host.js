@@ -121,9 +121,16 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
       // 才以新模型啟動（管理器的 pendingStart，不讓兩個模型同時佔顯示卡記憶體）。沒有行程就不必停，啟動時本來就讀新設定
       const running = typeof plamo.modelPath === 'function' ? plamo.modelPath() : null;
       const desired = running ? desiredModel() : null;
+      // 同時翻幾段（plamo.parallel）也一樣：格數只能在 llama-server 啟動時給，常駐中改了就先停再載入
+      //（選了 PLaMo 的功能在，行程就不會閒置釋放；不重載的話新設定要等到重開伺服器才生效）
+      const runningN = typeof plamo.parallel === 'function' ? plamo.parallel() : null;
+      const desiredN = Number.isInteger(runningN) && typeof plamo.parallelOf === 'function' ? plamo.parallelOf(getConfig()) : null;
       if (running && desired && running !== desired) {
         info(`event=plamo-model-switch reason=${reason} features=${[...w].join(',')}`);
         plamo.stop('model-switch');
+      } else if (Number.isInteger(runningN) && Number.isInteger(desiredN) && runningN !== desiredN) {
+        info(`event=plamo-parallel-switch reason=${reason} from=${runningN} to=${desiredN}`);
+        plamo.stop('model-switch'); // 同換模型大小：在途的推論回可重試的錯誤（live-plamo.js 的 PLAMO_SWITCHING）
       }
       const st = plamo.getStatus().state;
       if (st === 'stopped' || st === 'error') info(`event=plamo-load reason=${reason} features=${[...w].join(',')}`);
@@ -156,13 +163,20 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
   }
   if (plamo && plamo.events && typeof plamo.events.on === 'function') plamo.events.on('state', onState);
 
+  // 直播會話開著沒（hold('live') 到 release('live')）告訴排程層：多格時它留一格給直播（管理器沒有這個方法就不通知）
+  function notifyLive() {
+    if (plamo && typeof plamo.setLiveActive === 'function') plamo.setLiveActive((holds.get('live') || 0) > 0);
+  }
+
   function hold(name) {
     holds.set(name, (holds.get(name) || 0) + 1);
+    if (name === 'live') notifyLive();
   }
 
   function release(name) {
     const n = (holds.get(name) || 0) - 1;
     if (n > 0) holds.set(name, n); else holds.delete(name);
+    if (name === 'live') notifyLive();
     if (deferred && !inUse() && !closed) {
       deferred = false;
       if (!wantedNow().size) stopUnused();
@@ -225,7 +239,12 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
     if (p.state === 'error' && restartTimer) return { ...base, state: 'loading' };
     if (p.state === 'error') return { ...base, state: 'error', errorCode: p.errorCode || null };
     if (p.state === 'loading') return { ...base, state: 'loading' };
-    return { ...base, state: 'loaded' };
+    // slots：已載入的行程實際同時翻幾段。slotsReduced：比這個行程啟動時設定要的少（顯示卡記憶體不夠退回 1 格、或 llama-server
+    // 不支援多格）——設定頁據此加一行說明（和啟動時要的比，不和現在的設定比：剛改設定、還沒重新載入完的瞬間不會誤報）
+    const slots = typeof plamo.slots === 'function' ? plamo.slots() : null;
+    const want = typeof plamo.parallel === 'function' ? plamo.parallel() : null;
+    if (!Number.isInteger(slots)) return { ...base, state: 'loaded' };
+    return { ...base, state: 'loaded', slots, ...(Number.isInteger(want) && slots < want ? { slotsReduced: true } : {}) };
   }
 
   function releaseNow() {
@@ -253,6 +272,14 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
     crashRestarts = 0;
     clearRestart();
     info(`event=plamo-load reason=manual features=${[...w].join(',')}`);
+    // 已載入但實際格數比啟動時要的少（載入失敗退回 1 格、或 /props 檢查沒過）：先停，下面的 ensureStarted 等舊行程確認結束後
+    // 照設定的格數重新載入——退回 1 格之後要回到多格只有這條路（存設定不會重載，免得記憶體真的不夠時一直重試）
+    const want = typeof plamo.parallel === 'function' ? plamo.parallel() : null;
+    const slots = typeof plamo.slots === 'function' ? plamo.slots() : null;
+    if (Number.isInteger(want) && Number.isInteger(slots) && slots < want) {
+      info(`event=plamo-parallel-retry from=${slots} to=${want}`);
+      plamo.stop('model-switch'); // 在途的推論回可重試的錯誤（同換模型大小）
+    }
     plamo.ensureStarted({ userInitiated: true });
     return { ok: true };
   }

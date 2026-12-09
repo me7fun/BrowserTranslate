@@ -17,6 +17,13 @@
 //   FAKE_LLAMA_MODE  ok（預設）｜exit-loading（載入中以 1 結束）｜never-ready（/health 一直 503）
 //   FAKE_LLAMA_ECHO_MODEL 有設 → 一般回應改成 `譯[<-m 引數>]:<原文>`（測切換模型大小後確實換了模型）
 // launch 記錄另帶 at（啟動的毫秒時間，測「舊行程結束後才啟動新的」）。
+// 格數（同時翻幾段）：-np <n>（預設 1）、-c <整體 context>（預設 4096）。同時在算的 /completion 最多 n 個，多的排隊（同真的 llama-server）。
+//   --fake-width <m>：同時在算的上限改用 m（/props 仍回報 -np 的格數）。測「排程層自己不會超送」時給比格數大的 m，
+//   這樣同時在算的筆數是排程層決定的，不是替身擋下來的。
+//   每個 /completion 回應時另記 { kind:'done', text, startedAt, endedAt, active }（active＝開始算時連自己同時在算幾個）；
+//   既有的 completion 那一筆不加欄位。
+// GET /props：回 { total_slots: n, default_generation_settings: { n_ctx: 每格 context＝floor(c / n) } }（同真的 llama-server 實測）。
+//   FAKE_LLAMA_PROPS_FAIL_FIRST=<k> → 前 k 次 /props 回 500（測讀不到時重試一次）；FAKE_LLAMA_PROPS=404 → 沒有這個端點；FAKE_LLAMA_PROPS_SLOTS／FAKE_LLAMA_PROPS_CTX → 覆寫回報的格數／每格 context（測啟動後檢查不合格）
 // 最多活 60 秒。
 
 const http = require('node:http');
@@ -36,6 +43,14 @@ const started = Date.now();
 const loadMs = Number(env.FAKE_LLAMA_LOAD_MS || 30);
 if (mode === 'exit-loading') setTimeout(() => process.exit(1), Math.min(loadMs, 20));
 
+const np = Math.max(1, Number(argValue('-np')) || 1);
+const ctxTotal = Number(argValue('-c')) || 4096;
+let active = 0;
+const slotWaiters = [];
+const freeSlot = () => { const next = slotWaiters.shift(); if (next) next(); else active -= 1; };
+const width = Math.max(1, Number(argValue('--fake-width')) || np);
+let propsCalls = 0;
+
 const TAG = '<|plamo:tag|>';
 function lastInput(prompt) {
   const k = `${TAG}input<|plamo:msg|>`;
@@ -53,6 +68,15 @@ const server = http.createServer((req, res) => {
     if (mode === 'never-ready' || Date.now() - started < loadMs) return send(res, 503, { error: { message: 'Loading model' } });
     return send(res, 200, { status: 'ok' });
   }
+  if (req.method === 'GET' && req.url === '/props') {
+    if (env.FAKE_LLAMA_PROPS === '404') return send(res, 404, { error: 'not found' });
+    propsCalls += 1;
+    if (propsCalls <= Number(env.FAKE_LLAMA_PROPS_FAIL_FIRST || 0)) return send(res, 500, { error: 'x' });
+    return send(res, 200, {
+      total_slots: env.FAKE_LLAMA_PROPS_SLOTS ? Number(env.FAKE_LLAMA_PROPS_SLOTS) : np,
+      default_generation_settings: { n_ctx: env.FAKE_LLAMA_PROPS_CTX ? Number(env.FAKE_LLAMA_PROPS_CTX) : Math.floor(ctxTotal / np) },
+    });
+  }
   if (req.method === 'POST' && req.url === '/completion') {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
@@ -65,15 +89,33 @@ const server = http.createServer((req, res) => {
       const inputs = prompt.split(`${TAG}input<|plamo:msg|>`).length - 1;
       if (text.includes('QZCRASH')) process.exit(1);
       if (text.includes('QZ500')) return send(res, 500, { error: 'x' });
+      let startedAt = 0;
+      let activeAtStart = 0;
+      let state = 'queued'; // queued（等格子）→ running（在算）→ done
+      let timer = null;
+      const release = () => { state = 'done'; clearTimeout(timer); freeSlot(); };
       const reply = () => {
+        if (state !== 'running') return undefined;
+        log({ kind: 'done', text, startedAt, endedAt: Date.now(), active: activeAtStart });
+        release();
         if (text.includes('QZEMPTY') || (text.includes('QZCTXBAD') && inputs > 1)) return send(res, 200, { content: '  ', stop_type: 'eos' });
         if (text.includes('QZLIMIT')) return send(res, 200, { content: `譯:${text}…`, stop_type: 'limit' });
         if (env.FAKE_LLAMA_LIMIT_CHARS && text.length > Number(env.FAKE_LLAMA_LIMIT_CHARS)) return send(res, 200, { content: `譯:${text.slice(0, 5)}`, stop_type: 'limit' });
         const head = env.FAKE_LLAMA_ECHO_MODEL ? `譯[${argValue('-m')}]:` : '譯:';
         return send(res, 200, { content: `${head}${text}${TAG}`, stop_type: 'eos' });
       };
-      if (text.includes('QZSLOW')) setTimeout(reply, Number(env.FAKE_LLAMA_SLOW_MS || 20000));
-      else reply();
+      const start = () => {
+        if (state !== 'queued') { freeSlot(); return; } // 排隊時連線已經斷了：格子讓給下一個
+        state = 'running';
+        startedAt = Date.now();
+        activeAtStart = active;
+        if (text.includes('QZSLOW')) timer = setTimeout(reply, Number(env.FAKE_LLAMA_SLOW_MS || 20000));
+        else reply();
+      };
+      // 呼叫端中途斷線（取消、逾時）：在算的馬上讓出格子；還在排隊的輪到時直接讓出
+      //（真的 llama-server 實測要 0.5–0.7 秒才讓出，這裡不模擬那段延遲——見 plans/imt-lite-speed.md G 的已知限制）
+      res.on('close', () => { if (state === 'running') release(); else if (state === 'queued') state = 'done'; });
+      if (active < width) { active += 1; start(); } else slotWaiters.push(start);
     });
     return undefined;
   }

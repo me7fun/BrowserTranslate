@@ -2284,7 +2284,7 @@ test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒
 
 // 用設定頁真的 renderOptions() 與 MODEL_LABELS 畫模型下拉，回傳每個下拉拿到的選項
 // 模型下拉的選項與值（renderModelOptions）用到的函式
-const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl', 'renderPlamoSize', 'plamoSizeOptions', 'renderGoogleKey'];
+const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl', 'renderPlamoSize', 'plamoSizeOptions', 'renderPlamoParallel', 'renderGoogleKey'];
 function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null } = {}) {
   const head = '  function renderOptions() {';
   const a = mainCode.indexOf(head);
@@ -2294,12 +2294,15 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   const fake = () => ({ got: null, value: null, setOptions(o) { this.got = o; }, setValue(v) { this.value = v; } });
   const tasks = Object.keys(config.defaultConfig().models);
   const modelDropdowns = Object.fromEntries(tasks.map((k) => [k, fake()]));
-  const nodes = { 'm-plamo-note': { hidden: true }, 'm-google-note': { hidden: true }, 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true }, 'm-google-key': { hidden: true }, 'm-google-key-state': { textContent: '' }, 'm-google-key-clear': { disabled: false } };
+  const nodes = { 'm-plamo-note': { hidden: true }, 'm-google-note': { hidden: true }, 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true },
+    'row-m-plamo-parallel': { hidden: true }, 'm-plamo-parallel-actual': { hidden: true, textContent: '' },
+    'm-google-key': { hidden: true }, 'm-google-key-state': { textContent: '' }, 'm-google-key-clear': { disabled: false } };
   const env = {
     state: { meta, settings, plamoStatus, liveStatus }, uiLang: 'zh-TW', UI_LANGS: LANGS,
     TARGET_LANG_FALLBACK: ['zh-TW'], MODEL_LABELS: run({ vars: ['MODEL_LABELS'] }, 'MODEL_LABELS'), THEME_OPTIONS: [], ORDER_OPTIONS: [],
     ddTarget: fake(), ddUiLang: fake(), ddTheme: fake(), ddOrder: fake(), modelDropdowns,
     PLAMO_SIZES: run({ vars: ['PLAMO_SIZES'] }, 'PLAMO_SIZES'), ddPlamoSize: { ...fake(), setDisabled() {} }, // 模型大小下拉（renderModelOptions 一起重畫；行為見 plamo-size.test.js）
+    PLAMO_PARALLEL: run({ vars: ['PLAMO_PARALLEL'] }, 'PLAMO_PARALLEL'), ddPlamoParallel: fake(), // 同時翻幾段下拉（行為見 plamo-parallel.test.js）
     codeLabel: (p, v) => p + v, t: (k) => `<${k}>`, tk: tkId, $: (id) => nodes[id],
   };
   const names = Object.keys(env);
@@ -3468,6 +3471,13 @@ test('模型分頁的本機翻譯模型區塊：狀態文字三語（已載入�
   assert.equal(r.glHidden, true, '設定沒有 live.plamoGlossary：詞彙表藏起來');
   r = scenario({ ...base, state: 'loaded', features: ['webpage'] });
   assert.deepEqual([r.hidden, r.text, r.disabled, r.reload, r.missing, r.timers], [false, 'plamo.loaded', true, false, false, [15000]], 'Codex#4：已載入也每 15 秒看一次');
+  // 已載入但實際段數比啟動時要的少（伺服器回報 slotsReduced）：也給「重新載入」（照設定的段數再載入一次）；載入中帶著這個欄位不算
+  r = scenario({ ...base, state: 'loaded', slots: 1, slotsReduced: true, features: ['webpage'] });
+  assert.deepEqual([r.text, r.reload], ['plamo.loaded', true], '段數被降低：重新載入出現');
+  r = scenario({ ...base, state: 'loaded', slots: 3, features: ['webpage'] });
+  assert.equal(r.reload, false, '段數正常：不出現');
+  r = scenario({ ...base, state: 'loading', slotsReduced: true, features: ['webpage'] });
+  assert.equal(r.reload, false);
   r = scenario({ ...base, state: 'releasing', releaseInMs: 41200 });
   assert.deepEqual([r.text, r.disabled, r.timers], ['plamo.releasing|{"sec":42}', false, [5000]], '倒數中：按鈕亮、5 秒後重讀');
   r = scenario({ ...base, state: 'releasing', releaseInMs: 41200 }, { page: 'live' });
