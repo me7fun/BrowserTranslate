@@ -1659,6 +1659,7 @@ test('live：預設值、白名單常數；缺欄位時 loadOrCreateConfig 補�
   assert.deepEqual(defaultConfig().live, {
     enabled: true, pythonPath: '', whisperModel: 'large-v3-turbo', displayLines: 3, bilingual: true, shortcut: 'Alt+L',
     engine: 'claude', releaseAfterSec: 300, plamoGlossary: [], plamoServerPath: '', plamoModelPath: '',
+    asrEngine: 'whisper', haasUrl: 'http://127.0.0.1:8080', haasModel: 'Haas-ja-v1.0',
   });
   assert.deepEqual([...LIVE_SHORTCUTS], ['Alt+L', 'Alt+Shift+L', 'off']);
   assert.deepEqual([...WHISPER_MODELS], ['large-v3-turbo', 'large-v3', 'medium', 'small']);
@@ -1694,7 +1695,7 @@ test('live：validateSettings 的邊界——displayLines 1–4、whisperModel �
 
 test('live：設定頁看不到 pythonPath（toPublicSettings）；sanitizePatch 放行其他欄位、拒絕 pythonPath', () => {
   const pub = toPublicSettings(defaultConfig());
-  assert.deepEqual(Object.keys(pub.live).sort(), ['bilingual', 'displayLines', 'enabled', 'engine', 'plamoGlossary', 'releaseAfterSec', 'shortcut', 'whisperModel']);
+  assert.deepEqual(Object.keys(pub.live).sort(), ['asrEngine', 'bilingual', 'displayLines', 'enabled', 'engine', 'plamoGlossary', 'releaseAfterSec', 'shortcut', 'whisperModel']);
   const body = { models: { live: 'sonnet' }, timeouts: { live: 30 }, live: { enabled: false, whisperModel: 'small', displayLines: 2, bilingual: false, shortcut: 'off' } };
   assert.deepEqual(sanitizePatch(body), { errors: [], patch: body });
   assert.deepEqual(sanitizePatch({ live: { pythonPath: 'C:\\evil.exe' } }).errors.map((e) => e.path), ['live.pythonPath']);

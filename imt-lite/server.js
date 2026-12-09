@@ -37,6 +37,7 @@ const { createWhisperManager } = require('./live-whisper');
 const { createLiveTranslator } = require('./live-claude');
 const { createLiveService } = require('./live');
 const { createPlamoManager } = require('./live-plamo');
+const liveHaas = require('./live-haas');
 const { createPlamoHost } = require('./plamo-host');
 const { createPlamoTranslator } = require('./plamo-translate');
 
@@ -968,8 +969,18 @@ async function createServer(options = {}) {
       // PLaMo 選項不可選）；sizes：各大小的模型檔在不在
       plamo: { ...plamoHost.status(), ...plamoFiles(s) },
       // 直播字幕的語音辨識（Whisper）唯讀狀態：loaded｜loading｜releasing（releaseInMs）｜stopped｜error（設定頁「直播字幕」分頁的狀態列與「立即釋放」用）
-      whisper: liveService.whisperStatus(),
+      // engine＝辨識引擎（whisper｜haas）：worker 在跑或停在錯誤時是它啟動用的那個，否則是設定值（live.asrEngine）
+      whisper: whisperSummary(),
+      // 只在設定選了 Haas（live.asrEngine === 'haas'）時才有：使用者自己執行的 speech.cpp 的唯讀狀態。url／model 只能手動改 config.json
+      //（設定頁只顯示，不在 /api/settings 裡）；reachable＝/v1/models 有回應、modelFound＝清單裡有 model（5 秒快取，最多等 1 秒；不送音訊）
+      ...(s.live.asrEngine === 'haas'
+        ? { haas: { url: s.live.haasUrl, model: s.live.haasModel, ...(await liveHaas.probe(s.live.haasUrl, s.live.haasModel)) } }
+        : {}),
     });
+  }
+  // 語音辨識的狀態摘要（/api/status 與「立即釋放」的回應共用）：live.js 的 whisperStatus() 再加辨識引擎
+  function whisperSummary() {
+    return { ...liveService.whisperStatus(), engine: liveService.asrEngine() };
   }
   function plamoFiles(cfg) {
     let a = {};
@@ -1032,7 +1043,7 @@ async function createServer(options = {}) {
       throw new HttpError(409, r.code, r.code === 'WHISPER_IN_USE' ? '直播字幕還在用語音辨識，關掉直播字幕後才能釋放' : '語音辨識本來就沒載入，不需要釋放');
     }
     await liveService.waitWhisperExited(); // 等 worker 確認結束才回（上限 live.js 的 releaseWaitMs＝5 秒；逾時回 state:'stopping'）
-    sendJson(res, 200, { ok: true, whisper: liveService.whisperStatus() });
+    sendJson(res, 200, { ok: true, whisper: whisperSummary() });
   }
 
   async function handleCacheClear(req, res) {

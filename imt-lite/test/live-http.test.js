@@ -484,13 +484,13 @@ test('語音辨識立即釋放（HTTP）：/api/status 帶 whisper 狀態（stop
   const status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json.whisper;
   const release = (headers = s.auth()) => s.req({ method: 'POST', path: '/api/whisper/release', headers, body: {} });
   const launches = () => s.whisperRows().filter((r) => r.kind === 'launch');
-  assert.deepEqual(await status(), { state: 'stopped', releaseInMs: null, inUse: false, errorCode: null });
+  assert.deepEqual(await status(), { state: 'stopped', releaseInMs: null, inUse: false, errorCode: null, engine: 'whisper' });
   let r = await release();
   assert.deepEqual([r.status, r.json.error.code], [409, 'WHISPER_NOT_LOADED']);
   // 會話中：409、不動作
   const id = (await s.start()).json.sessionId;
   await s.waitReady(id);
-  assert.deepEqual(await status(), { state: 'loaded', releaseInMs: null, inUse: true, errorCode: null });
+  assert.deepEqual(await status(), { state: 'loaded', releaseInMs: null, inUse: true, errorCode: null, engine: 'whisper' });
   r = await release();
   assert.deepEqual([r.status, r.json.error.code], [409, 'WHISPER_IN_USE']);
   assert.equal(launches().length, 1);
@@ -508,7 +508,7 @@ test('語音辨識立即釋放（HTTP）：/api/status 帶 whisper 狀態（stop
   assert.ok(st.releaseInMs > 590000 && st.releaseInMs <= 600000, String(st.releaseInMs));
   r = await release();
   assert.equal(r.status, 200, r.text);
-  assert.deepEqual(r.json.whisper, { state: 'stopped', releaseInMs: null, inUse: false, errorCode: null });
+  assert.deepEqual(r.json.whisper, { state: 'stopped', releaseInMs: null, inUse: false, errorCode: null, engine: 'whisper' });
   assert.equal(pidAlive(pid), false, 'Codex#3：回應前 worker 已確認結束（不是只送出結束要求）');
   assert.equal((await status()).state, 'stopped');
   assert.ok(s.logs.some((l) => l.includes('event=release target=whisper reason=manual')));
@@ -589,3 +589,94 @@ test('收尾：所有回應都不含通行碼', () => {
     assert.ok(!text.includes('QZTOKEN'), text.slice(0, 80));
   }
 });
+
+// ---- 辨識引擎 Haas（plans/imt-lite-live-haas.md 階段 1）：端到端（假 worker 以 --engine haas 的行為回應；Haas 服務是測試裡開的本機 HTTP 伺服器）----
+function fakeHaasService(t, ids = ['Haas-ja-v1.0']) {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ data: ids.map((id) => ({ id })) }));
+  });
+  t.after(() => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }));
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ seen, port: server.address().port, url: `http://127.0.0.1:${server.address().port}` })));
+}
+
+test('Haas（HTTP）：選了 Haas → worker 多帶 --engine haas 與位址、模型名；/chunk → /poll 照常領到譯文（device 是 haas）；/api/status 的 whisper.engine 與 haas 摘要；設定回應裡沒有位址與模型名', async (t) => {
+  require('../live-haas')._clearProbeCache();
+  const svc = await fakeHaasService(t);
+  const s = await startServer(t, { settings: { live: { asrEngine: 'haas', haasUrl: svc.url } } });
+  let st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  assert.deepEqual(st.whisper, { state: 'stopped', releaseInMs: null, inUse: false, errorCode: null, engine: 'haas' });
+  assert.deepEqual(st.haas, { url: svc.url, model: 'Haas-ja-v1.0', reachable: true, modelFound: true });
+  assert.deepEqual(svc.seen, ['GET /v1/models'], '狀態探測只問模型清單');
+  const id = (await s.start()).json.sessionId;
+  await s.waitReady(id);
+  const launch = s.whisperRows().find((r) => r.kind === 'launch');
+  assert.deepEqual(launch.argv.slice(-10), ['--model', 'large-v3-turbo', '--device', 'auto', '--engine', 'haas', '--haas-url', svc.url, '--haas-model', 'Haas-ja-v1.0']);
+  const c1 = await s.chunk(id, 0, SPEECH('ニュース'));
+  assert.deepEqual([c1.json.accepted, c1.json.state, c1.json.device], [true, 'ready', 'haas']);
+  await s.chunk(id, 1, SILENCE());
+  let got;
+  await until(async () => { got = (await s.poll(id, 0)).json; return got.items.length === 1; }, 'item');
+  assert.deepEqual(got.items[0], { id: 1, src: 'ニュース', dst: '譯:ニュース', lang: 'ja', skipped: false, error: null, audioMs: 500 });
+  assert.ok(s.logs.some((l) => /event=sentence result=ok .* asr=haas$/.test(l)));
+  st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  assert.deepEqual([st.whisper.state, st.whisper.engine, st.whisper.inUse], ['loaded', 'haas', true]);
+  // 位址與模型名不在設定回應裡，也不能從 PUT 改
+  const g = (await s.req({ path: '/api/settings', headers: s.auth() })).json;
+  const live = (g.settings || g).live;
+  assert.equal(live.asrEngine, 'haas');
+  assert.equal('haasUrl' in live, false);
+  assert.equal('haasModel' in live, false);
+  for (const body of [{ live: { haasUrl: 'http://127.0.0.1:9' } }, { live: { haasModel: 'x' } }]) {
+    const r = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body });
+    assert.equal(r.status, 400, r.text);
+  }
+  assert.equal(JSON.parse(fs.readFileSync(s.configPath, 'utf8')).live.haasUrl, svc.url);
+});
+
+test('Haas（HTTP）：沒選 Haas 時 /api/status 沒有 haas 欄位、不探測；選了但服務沒開 → reachable:false；模型名對不上 → modelFound:false', async (t) => {
+  require('../live-haas')._clearProbeCache();
+  const svc = await fakeHaasService(t, ['other-model']);
+  const a = await startServer(t, { settings: { live: { haasUrl: svc.url } } });
+  const sa = (await a.req({ path: '/api/status', headers: a.auth() })).json;
+  assert.equal('haas' in sa, false);
+  assert.equal(sa.whisper.engine, 'whisper');
+  assert.deepEqual(svc.seen, []);
+  const b = await startServer(t, { settings: { live: { asrEngine: 'haas', haasUrl: svc.url } } });
+  assert.deepEqual((await b.req({ path: '/api/status', headers: b.auth() })).json.haas, { url: svc.url, model: 'Haas-ja-v1.0', reachable: true, modelFound: false });
+  const dead = await new Promise((resolve) => { const x = http.createServer(); x.listen(0, '127.0.0.1', () => { const p = x.address().port; x.close(() => resolve(p)); }); });
+  const c = await startServer(t, { settings: { live: { asrEngine: 'haas', haasUrl: `http://127.0.0.1:${dead}` } } });
+  assert.deepEqual((await c.req({ path: '/api/status', headers: c.auth() })).json.haas, { url: `http://127.0.0.1:${dead}`, model: 'Haas-ja-v1.0', reachable: false, modelFound: false });
+});
+
+for (const [mode, code] of [['fatal-haas', 'HAAS_UNAVAILABLE'], ['fatal-haas-model', 'HAAS_MODEL_MISSING']]) {
+  test(`Haas（HTTP，使用者決定）：${code} → 會話停在 error＋這個代碼、/chunk 不收音訊、不會改用 Whisper（沒有任何不帶 --engine haas 的啟動）；到設定把引擎改回 Whisper → 同一個會話接著用 Whisper`, async (t) => {
+    const s = await startServer(t, { env: { FAKE_WHISPER_MODE_FILE: path.join(root, `mode-${mode}`) }, settings: { live: { asrEngine: 'haas' } } });
+    fs.writeFileSync(path.join(root, `mode-${mode}`), mode);
+    t.after(() => fs.rmSync(path.join(root, `mode-${mode}`), { force: true }));
+    const id = (await s.start()).json.sessionId;
+    let p;
+    await until(async () => { p = (await s.poll(id)).json; return p.state === 'error'; }, 'error');
+    assert.deepEqual([p.state, p.errorCode, p.whisperState], ['error', code, 'error']);
+    const c = await s.chunk(id, 0, SPEECH('A'));
+    assert.deepEqual([c.status, c.json.accepted, c.json.errorCode], [202, false, code]);
+    await sleep(150);
+    const launches = () => s.whisperRows().filter((r) => r.kind === 'launch');
+    assert.equal(launches().length, 1, '不自動重試');
+    assert.ok(launches()[0].argv.includes('haas'));
+    const st = (await s.req({ path: '/api/status', headers: s.auth() })).json.whisper;
+    assert.deepEqual([st.state, st.errorCode, st.engine], ['error', code, 'haas']);
+    // 使用者到設定頁把辨識引擎改回 Whisper（這時假 worker 換回正常模式）
+    fs.rmSync(path.join(root, `mode-${mode}`), { force: true });
+    const put = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { asrEngine: 'whisper' } } });
+    assert.equal(put.status, 200, put.text);
+    await s.waitReady(id);
+    assert.deepEqual(launches()[1].argv.slice(-4), ['--model', 'large-v3-turbo', '--device', 'auto'], '改回 Whisper 後的啟動不帶任何 Haas 參數');
+    await s.chunk(id, 1, SPEECH('やあ'));
+    await s.chunk(id, 2, SILENCE());
+    await until(async () => (await s.poll(id, 0)).json.items.length === 1, 'item');
+    assert.ok(s.logs.some((l) => l.includes('event=asr-switch reason=config')));
+  });
+}

@@ -181,3 +181,218 @@ test('開發用存檔開關：IMT_ASR_DUMP_DIR 沒設／空／相對路徑／資
   assert.ok(src.slice(0, src.indexOf('import ')).includes('IMT_ASR_DUMP_DIR'));
   assert.equal((src.match(/make_dumper\(\)/g) || []).length, 1);
 });
+
+// ---- 辨識引擎 Haas（plans/imt-lite-live-haas.md 階段 1）：真的 worker 程式碼＋假的本機 HTTP 服務（不連真的 speech.cpp）----
+const HAAS_CHECK = path.join(__dirname, 'fixtures', 'worker_haas_check.py');
+const URL_CASES = require('./fixtures/haas-url-cases.json');
+let haas = null;
+function loadHaas(t) {
+  if (haas) return haas;
+  const os = require('node:os');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-haas-'));
+  try {
+    const r = spawnSync(VENV, ['-I', '-B', '-X', 'utf8', HAAS_CHECK, WORKER_SCRIPT, tmp, path.join(__dirname, 'fixtures', 'haas-url-cases.json')], { encoding: 'utf8', timeout: 120000, windowsHide: true });
+    assert.equal(r.status, 0, r.stderr);
+    haas = JSON.parse(r.stdout.trim().split('\n').pop());
+  } finally {
+    // Windows 上剛寫完的檔可能還被掃毒程式開著：重試幾次，清不掉也不算測試失敗
+    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* 留給系統清暫存 */ }
+  }
+  return haas;
+}
+
+test('Haas worker：位址規則和 live-haas.js 一模一樣（同一張表逐項比對）；模型名規則；非回送位址建構就丟錯、一個請求都沒送', { skip }, () => {
+  const c = loadHaas();
+  const { validateHaasUrl } = require('../live-haas');
+  const js = URL_CASES.map(([u]) => { try { return validateHaasUrl(u); } catch { return null; } });
+  assert.deepEqual(c.urls, URL_CASES.map(([, want]) => want));
+  assert.deepEqual(c.urls, js, 'Python 與 Node 兩份實作結果相同');
+  assert.deepEqual(c.models, [true, true, true, false, false, false, false, false, false, false]);
+  assert.deepEqual(c.ctorReject, [['raise', 'ValueError'], ['raise', 'ValueError'], ['raise', 'ValueError'], ['raise', 'ValueError']]);
+  assert.deepEqual(c.ctorRejectModel, ['raise', 'ValueError']);
+  assert.equal(c.ctorRequests, 0);
+});
+
+test('Haas worker：啟動檢查通過＝GET /v1/models → POST 暖機；請求是 multipart（model、response_format=json、language=ja、16 kHz 單聲道 16-bit WAV）；localhost 改寫成 127.0.0.1', { skip }, () => {
+  const c = loadHaas();
+  assert.equal(c.base, true);
+  assert.equal(c.load, 'ok');
+  assert.deepEqual(c.loadPaths, [['GET', '/v1/models'], ['POST', '/v1/audio/transcriptions']]);
+  assert.deepEqual(c.warmFields, { model: 'Haas-ja-v1.0', response_format: 'json', language: 'ja' });
+  assert.deepEqual(c.warmWav, [1, 2, 16000, 8000], '0.5 秒');
+  assert.equal(c.warmCt, true);
+  assert.deepEqual(c.loadEmitted, [], 'load 自己不發任何訊息（ready 由 main 發）');
+  assert.deepEqual(c.engineAttrs, ['haas', null, ['ja'], 'haas']);
+  for (const k of ['okModelsKey', 'okArray']) assert.deepEqual(c.boot[k], ['ok'], `模型清單的其他寫法：${k}`);
+});
+
+test('Haas worker：轉一段——language 參數忽略（送出去永遠是 ja）、結果固定 ja／1.0、文字去頭尾空白；result 的欄位只有 Haas 多 engine:haas，有頻道語言清單也不重轉；Whisper 的結果欄位不變', { skip }, () => {
+  const c = loadHaas();
+  assert.deepEqual(c.transcribe, ['ok', ['ニュースです', 'ja', 1, null, null]]);
+  assert.deepEqual(c.segFields, { model: 'Haas-ja-v1.0', response_format: 'json', language: 'ja' });
+  assert.deepEqual(c.segWav, [1, 2, 16000, 16000]);
+  assert.deepEqual(c.segment, { text: 'ニュースです', language: 'ja', languageProbability: 1, hint: null, detectedLanguage: 'ja', detectedProbability: 1, redetected: false, whisperMs: 250, engine: 'haas' });
+  assert.equal(c.segmentRequests, 2, 'transcribe_segment 只送一個請求（不重轉）');
+  assert.deepEqual(c.whisperKeys, ['detectedLanguage', 'detectedProbability', 'hint', 'language', 'languageProbability', 'redetected', 'text', 'whisperMs'], 'Whisper 的結果沒有 engine 欄位');
+  assert.deepEqual(c.dumpKeys, [['audioMs', 'engine', 'file', 'language', 'text', 'whisperMs'], ['audioMs', 'file', 'language', 'text', 'whisperMs']], '存檔紀錄：只有 Haas 那一行多 engine');
+});
+
+test('Haas worker：單段失敗的分類——非 200、轉址（不跟隨：沒有第二個請求）、不是 JSON、沒有 text、回應超過 64 KB、逾時；訊息不含回應內容；空字串／超長文字照收（截到 2000 字）', { skip }, () => {
+  const c = loadHaas();
+  const one = [['POST', '/v1/audio/transcriptions']];
+  assert.deepEqual(c.fail.http500, ['raise', 'HaasError', 'http-500', one]);
+  assert.deepEqual(c.fail.http404, ['raise', 'HaasError', 'http-404', one]);
+  assert.deepEqual(c.fail.redirect302, ['raise', 'HaasError', 'http-302', one], '302 不跟隨、只有一個請求');
+  assert.deepEqual(c.fail.redirect307, ['raise', 'HaasError', 'http-307', one]);
+  assert.deepEqual(c.fail.notJson, ['raise', 'HaasError', 'bad-json', one]);
+  for (const k of ['noText', 'textNotString', 'array']) assert.deepEqual(c.fail[k], ['raise', 'HaasError', 'no-text', one], k);
+  assert.deepEqual(c.fail.tooLarge, ['raise', 'HaasError', 'too-large', one]);
+  assert.equal(c.fail.timeout[0], 'raise');
+  assert.match(c.fail.timeout[1], /^(TimeoutError|timeout|URLError)$/);
+  assert.deepEqual(c.okEdge, { empty: ['ok', ''], blank: ['ok', ''], long: 2000, justUnder: 2000 });
+  assert.equal(c.leak, false, '回應內容不出現在任何訊息或 fatal 的 reason 裡');
+});
+
+test('Haas worker：不走代理——環境變數設了 HTTP_PROXY／ALL_PROXY，啟動檢查與轉文字的請求都直接到本機服務（代理一個都沒收到）；對照：預設的 urlopen 會走代理', { skip }, () => {
+  const c = loadHaas();
+  assert.equal(c.proxyLoad, 'ok');
+  assert.deepEqual(c.proxyTranscribe, ['ok', 'こんにちは']);
+  assert.equal(c.proxySeen, 0);
+  assert.equal(c.proxyDirect, 3, '模型清單、暖機、一段');
+  assert.ok(c.proxyControl >= 1, '對照組：同一個環境下預設的 urlopen 真的會走代理');
+});
+
+test('Haas worker：連續 3 段失敗 → fatal HAAS_UNAVAILABLE 後以 1 結束；中間成功一次就歸零（失敗 2、成功、失敗 2 都只是該段失敗）', { skip }, () => {
+  const c = loadHaas();
+  assert.deepEqual(c.streak.slice(0, 5), [
+    ['raise', 'HaasError', 'http-500'], ['raise', 'HaasError', 'http-500'], ['ok', 'はい'],
+    ['raise', 'HaasError', 'http-500'], ['raise', 'HaasError', 'http-500'],
+  ]);
+  assert.deepEqual(c.streak[5], ['exit', 1, { type: 'fatal', code: 'HAAS_UNAVAILABLE', reason: 'transcribe: http-500' }]);
+});
+
+test('Haas worker（Codex#3）：啟動檢查失敗都是 Haas 自己的 fatal、不發 ready——服務沒開／清單回錯 → HAAS_UNAVAILABLE（models）；清單沒有模型或大小寫不同 → HAAS_MODEL_MISSING（不送暖機）；暖機回 500／不是 JSON／沒有 text／轉址／逾時 → HAAS_UNAVAILABLE（warmup）', { skip }, () => {
+  const b = loadHaas().boot;
+  const fatalOf = (k) => { assert.deepEqual([b[k][0], b[k][1]], ['exit', 1], k); return b[k][2]; };
+  assert.equal(fatalOf('down').code, 'HAAS_UNAVAILABLE');
+  assert.match(fatalOf('down').reason, /^models: [A-Za-z]+$/);
+  assert.deepEqual(fatalOf('models500'), { type: 'fatal', code: 'HAAS_UNAVAILABLE', reason: 'models: http-500' });
+  assert.deepEqual(fatalOf('modelsNotJson'), { type: 'fatal', code: 'HAAS_UNAVAILABLE', reason: 'models: bad-json' });
+  for (const k of ['modelMissing', 'modelCase']) {
+    assert.deepEqual(fatalOf(k), { type: 'fatal', code: 'HAAS_MODEL_MISSING', reason: 'models' }, k);
+    assert.deepEqual(b[k][3], [['GET', '/v1/models']], `${k}：找不到模型就不送暖機音訊`);
+  }
+  for (const [k, reason] of [['warmup500', 'warmup: http-500'], ['warmupNotJson', 'warmup: bad-json'], ['warmupNoText', 'warmup: no-text'], ['warmupRedirect', 'warmup: http-302']]) {
+    assert.deepEqual(fatalOf(k), { type: 'fatal', code: 'HAAS_UNAVAILABLE', reason }, k);
+    assert.deepEqual(b[k][3], [['GET', '/v1/models'], ['POST', '/v1/audio/transcriptions']], k);
+    assert.deepEqual(b[k][4], ['fatal'], `${k}：只有一則 fatal，沒有 ready`);
+  }
+  assert.equal(fatalOf('warmupTimeout').code, 'HAAS_UNAVAILABLE');
+  assert.match(fatalOf('warmupTimeout').reason, /^warmup: [A-Za-z]+$/);
+  for (const k of Object.keys(b)) if (b[k][0] === 'exit') assert.notEqual(b[k][2].code, 'WHISPER_LOAD_FAILED', k);
+});
+
+test('Haas worker：啟動參數——不帶 --engine＝whisper（其餘預設不變）；--engine haas 帶位址與模型名；原始碼裡 Haas 模式不建暫存檔', { skip }, () => {
+  const c = loadHaas();
+  assert.deepEqual(c.args[0], { model: 'large-v3-turbo', device: 'auto', engine: 'whisper', haas_url: null, haas_model: null });
+  assert.deepEqual(c.args[1], { model: 'small', device: 'cpu', engine: 'whisper', haas_url: null, haas_model: null });
+  assert.deepEqual(c.args[2], { model: 'small', device: 'auto', engine: 'haas', haas_url: 'http://127.0.0.1:8080', haas_model: 'Haas-ja-v1.0' });
+  assert.equal(c.args[3].engine, 'whisper', '--engine 後面沒有值：當沒帶');
+  assert.deepEqual(c.tmpFiles, ['jsonl', 'wav', 'wav'], '暫存資料夾裡只有存檔開關寫的檔');
+  const src = fs.readFileSync(WORKER_SCRIPT, 'utf8');
+  assert.doesNotMatch(src, /import tempfile|NamedTemporaryFile|mkstemp/);
+  assert.match(src, /build_opener\(urllib\.request\.ProxyHandler\(\{\}\), _NoRedirect\(\)\)/);
+  const head = src.slice(0, src.indexOf('import '));
+  for (const k of ['--engine', 'HAAS_UNAVAILABLE', 'HAAS_MODEL_MISSING', '不走任何代理', '不跟隨轉址', '回送位址']) assert.ok(head.includes(k), k);
+});
+
+// ---- 真的啟動 worker 行程（main()）：Haas 模式不載入 Whisper 模型。用空的 HF_HOME 讓「找模型」一定失敗來證明 ----
+function runWorker(args, { env = {}, onReady } = {}) {
+  const { spawn } = require('node:child_process');
+  return new Promise((resolve, reject) => {
+    const child = spawn(VENV, ['-I', '-u', WORKER_SCRIPT, ...args], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const msgs = [];
+    let buf = '';
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`worker 沒在時限內結束：${JSON.stringify(msgs)}`)); }, 90000);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (c) => {
+      buf += c;
+      let i;
+      while ((i = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (!line) continue;
+        const m = JSON.parse(line);
+        msgs.push(m);
+        if (m.type === 'ready') { if (onReady) onReady(m); child.stdin.write('{"type":"shutdown"}\n'); child.stdin.end(); }
+      }
+    });
+    child.stderr.on('data', () => {});
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, msgs }); });
+  });
+}
+
+function fakeHaasServer(t, { models = ['Haas-ja-v1.0'] } = {}) {
+  const http = require('node:http');
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      seen.push({ method: req.method, url: req.url, bytes: Buffer.concat(chunks).length, type: req.headers['content-type'] || '' });
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/v1/models') res.end(JSON.stringify({ object: 'list', data: models.map((id) => ({ id, object: 'model' })) }));
+      else res.end(JSON.stringify({ text: 'テスト' }));
+    });
+  });
+  t.after(() => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }));
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ seen, port: server.address().port })));
+}
+
+test('Haas worker（真的行程）：--engine haas → 模型清單與暖機過了就 ready（device haas、computeType null），不找也不載入 Whisper 模型；對照：同一個空的模型資料夾下，不帶 --engine 與 --engine whisper 都停在 WHISPER_MODEL_MISSING、訊息完全相同', { skip, timeout: 240000 }, async (t) => {
+  const os = require('node:os');
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-haas-hf-'));
+  t.after(() => { try { fs.rmSync(emptyHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* 留給系統清暫存 */ } });
+  const env = { HF_HOME: emptyHome, HF_HUB_CACHE: path.join(emptyHome, 'hub'), HUGGINGFACE_HUB_CACHE: path.join(emptyHome, 'hub'), HTTP_PROXY: 'http://127.0.0.1:9', ALL_PROXY: 'http://127.0.0.1:9' };
+  const srv = await fakeHaasServer(t);
+  const base = ['--model', 'large-v3-turbo', '--device', 'auto'];
+  // 一個一個跑（每個行程都要載入相依套件；同時跑會拖慢整套測試裡其他計時類的測試）
+  const plain = await runWorker(base, { env });
+  const whisper = await runWorker([...base, '--engine', 'whisper'], { env });
+  const haasRun = await runWorker([...base, '--engine', 'haas', '--haas-url', `http://127.0.0.1:${srv.port}`, '--haas-model', 'Haas-ja-v1.0'], { env });
+  // 對照組：這個環境下 Whisper 一定找不到模型
+  assert.equal(plain.code, 1);
+  assert.deepEqual(plain.msgs.map((m) => [m.type, m.code || m.state]), [['status', 'loading'], ['fatal', 'WHISPER_MODEL_MISSING']]);
+  assert.deepEqual(whisper.msgs, plain.msgs, '帶 --engine whisper 和不帶：訊息一模一樣');
+  assert.equal(whisper.code, 1);
+  // Haas：同一個環境照樣 ready
+  assert.equal(haasRun.code, 0, JSON.stringify(haasRun.msgs));
+  assert.deepEqual(haasRun.msgs.map((m) => m.type), ['status', 'ready']);
+  const ready = haasRun.msgs[1];
+  assert.deepEqual([ready.device, ready.computeType], ['haas', null]);
+  assert.ok(Number.isInteger(ready.loadMs));
+  assert.deepEqual(srv.seen.map((r) => [r.method, r.url]), [['GET', '/v1/models'], ['POST', '/v1/audio/transcriptions']], '設了代理環境變數也直接連到本機服務');
+  assert.match(srv.seen[1].type, /^multipart\/form-data; boundary=/);
+});
+
+test('Haas worker（真的行程）：位址不是回送位址 → fatal HAAS_UNAVAILABLE（config）、沒有 ready、對外一個請求都沒有；服務沒開 → HAAS_UNAVAILABLE（models）；清單裡沒有模型 → HAAS_MODEL_MISSING', { skip, timeout: 240000 }, async (t) => {
+  const srv = await fakeHaasServer(t, { models: ['other-model'] });
+  const base = ['--model', 'large-v3-turbo', '--device', 'auto', '--engine', 'haas'];
+  const net = require('node:net');
+  const closedPort = await new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+  const lan = await runWorker([...base, '--haas-url', `http://192.168.0.1:${srv.port}`, '--haas-model', 'Haas-ja-v1.0']);
+  const noUrl = await runWorker([...base, '--haas-model', 'Haas-ja-v1.0']);
+  const down = await runWorker([...base, '--haas-url', `http://127.0.0.1:${closedPort}`, '--haas-model', 'Haas-ja-v1.0']);
+  const missing = await runWorker([...base, '--haas-url', `http://127.0.0.1:${srv.port}`, '--haas-model', 'Haas-ja-v1.0']);
+  for (const r of [lan, noUrl]) {
+    assert.equal(r.code, 1);
+    assert.deepEqual(r.msgs.slice(1), [{ type: 'fatal', code: 'HAAS_UNAVAILABLE', reason: 'config' }]);
+  }
+  assert.equal(down.code, 1);
+  assert.deepEqual(down.msgs.map((m) => [m.type, m.code || m.state]), [['status', 'loading'], ['fatal', 'HAAS_UNAVAILABLE']]);
+  assert.match(down.msgs[1].reason, /^models: [A-Za-z]+$/);
+  assert.equal(missing.code, 1);
+  assert.deepEqual(missing.msgs.slice(1), [{ type: 'fatal', code: 'HAAS_MODEL_MISSING', reason: 'models' }]);
+  assert.deepEqual(srv.seen.map((r) => [r.method, r.url]), [['GET', '/v1/models']], '只有「清單裡沒有模型」那一次問了清單；其餘沒有任何請求到這個服務');
+});

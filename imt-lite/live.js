@@ -28,6 +28,15 @@
 //   講者改用另一種語言、但句句都短於 2 秒時不能一直丟：連續 3 段短段都是同一種外語（中間沒有任何沒被丟的段，也沒有空結果）→ 從第 3 段起
 //   當成真的換語言——不丟、算進主要語言的統計（記 event=offlang-switch），視窗裡原本的語言不足 4 段後就不再過濾。
 //   雜音段的語言通常每段不同、又夾在主要語言的句子之間，湊不到連續 3 段；代價是純音樂連出 3 段同語言的幻聽時第 3 段會出字幕。
+// - 辨識引擎（plans/imt-lite-live-haas.md）：live.asrEngine＝whisper（預設）｜haas（使用者自己執行的 speech.cpp，只有日文）。
+//   由 live-whisper.js 依設定啟動同一個 worker；這裡只看每筆結果是哪個引擎產生的（結果帶 engine:'haas'，沒有＝Whisper）。
+//   - Haas 不做語言辨識（結果一律 ja、機率 1）：它的結果直接略過上面三項語言機制——不算進語言固定、不算進「主要語言」的統計、
+//     也不會被當成短的外語段丟掉；Haas 沒開、找不到模型、連續失敗 → Whisper 管理器停在 error（HAAS_UNAVAILABLE／HAAS_MODEL_MISSING），
+//     會話的 state 跟著是 error＋該代碼，**不自動改用 Whisper**（使用者決定）；使用者重新按開始才重試。
+//   - 不依頻道語言自動換引擎（使用者決定：照設定走，非日文直播選 Haas 會得到亂七八糟的日文）；Haas 的短雜字不過濾（使用者決定）。
+//   - 引擎一換（設定改了；或同一個會話接連收到不同引擎產生的結果）就清掉這個會話的語言狀態（語言固定、主要語言統計、連續外語計數）：
+//     兩個引擎的語言資訊不能混用——Whisper 累積的非日文主要語言會讓切回來之後的統計失真，Haas 的 ja 也不能算進 Whisper 的統計。
+//   - event=sentence：只有 Haas 產生的句子多 asr=haas（Whisper 的那一行和以前一樣）。
 //
 // - 翻譯引擎（快速模式，plans/imt-lite-live-fast.md 修訂 1）：會話建立時讀 live.engine 並固定在會話上。
 //   claude：照上面（隔離自檢＋常駐 claude）。plamo：本機 PLaMo 3 2B（live-plamo.js 的 llama-server），不等也不碰 Claude 隔離自檢，
@@ -338,12 +347,21 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     const s = active;
     if (!s || !s.valid || s.num !== r.session || s.errorCode) { info('event=whisper-result-stale'); return; }
     const text = String(r.text || '').trim();
-    updateLanguage(s, r, text); // 空結果也算（抽查段）
-    if (!text) { s.offRun = null; info(`event=whisper-empty audioMs=${r.audioMs} whisperMs=${r.whisperMs}`); return; } // 空結果也打斷「連續同一外語」的計數
-    if (offLang(s, r)) return;
+    // 辨識引擎（見檔頭）：這筆是哪個引擎產生的；和這個會話上一筆不同＝引擎換了 → 語言狀態從頭來
+    const asr = r.engine === 'haas' ? 'haas' : 'whisper';
+    if (s.asr !== asr) { if (s.asr) resetLanguageState(s, 'result'); s.asr = asr; }
+    if (asr === 'haas') {
+      // Haas 不做語言辨識：略過語言固定、短外語段過濾，也不寫進主要語言的統計
+      if (!text) { info(`event=whisper-empty audioMs=${r.audioMs} whisperMs=${r.whisperMs} asr=haas`); return; }
+    } else {
+      updateLanguage(s, r, text); // 空結果也算（抽查段）
+      if (!text) { s.offRun = null; info(`event=whisper-empty audioMs=${r.audioMs} whisperMs=${r.whisperMs}`); return; } // 空結果也打斷「連續同一外語」的計數
+      if (offLang(s, r)) return;
+    }
     s.claudeQueue.push({
       src: text, lang: r.language, audioMs: r.audioMs, whisperMs: r.whisperMs, at: Date.now(),
       detectLang: r.detectedLanguage || null, detectProb: Number.isFinite(r.detectedProbability) ? r.detectedProbability : null, redetected: r.redetected === true,
+      ...(asr === 'haas' ? { asr } : {}),
     });
     while (s.claudeQueue.length > L.claudeBacklog) {
       const old = s.claudeQueue.shift();
@@ -396,6 +414,15 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
         if (code === 'ISOLATION_CHECK_FAILED') isolationFailed(s);
       },
     );
+  }
+
+  // 辨識引擎換了（見檔頭）：清掉這個會話的語言狀態——語言固定（含抽查計數；之後的音訊不再帶舊的語言提示）、
+  // 主要語言的統計、連續外語短段的計數。頻道語言清單（s.languages）是腳本每塊音訊帶來的，不屬於引擎，不清。
+  function resetLanguageState(s, why) {
+    s.lang = { locked: null, recent: [], sinceProbe: 0, probing: false, probeFails: 0 };
+    s.longLangs = [];
+    s.offRun = null;
+    info(`event=asr-switch reason=${why}`);
   }
 
   // 短的外語段（見檔頭）：回 true＝這段丟掉。夠長的段落算進主要語言的統計、一律不丟；被丟的段不算進統計。
@@ -466,7 +493,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
   }
 
   // event=sentence 的語言欄位（調 worker 的 OVERRIDE_BELOW 用；不含文字）：最終語言、第一次自動偵測的語言與分數、是否重轉
-  const langFields = (job) => `lang=${job.lang || '-'} detectLang=${job.detectLang || '-'} detectProb=${job.detectProb === null ? '-' : job.detectProb} redetected=${job.redetected}`;
+  // Haas 產生的句子多一個 asr=haas（Whisper 的那一行不變）
+  const langFields = (job) => `lang=${job.lang || '-'} detectLang=${job.detectLang || '-'} detectProb=${job.detectProb === null ? '-' : job.detectProb} redetected=${job.redetected}${job.asr === 'haas' ? ' asr=haas' : ''}`;
 
   async function pump(s) {
     if (s.pumping) return;
@@ -552,6 +580,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       sentences: 0, droppedMs: 0, chunks: 0,
       lang: { locked: null, recent: [], sinceProbe: 0, probing: false, probeFails: 0 },
       longLangs: [], offRun: null, languages: [],   // 最近幾段夠長的段落的語言（算主要語言用）；最近一塊音訊帶的頻道語言清單
+      asr: null,                                    // 這個會話最近一筆辨識結果是哪個引擎產生的（'whisper'｜'haas'；還沒有結果是 null）
     };
     active = s;
     stats.sessions += 1;
@@ -654,7 +683,21 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       translator.reset('disabled');
       return;
     }
+    // 辨識引擎改了：這個會話的語言狀態從頭來（見檔頭；舊引擎晚到的結果會被 worker 的重啟丟掉，就算漏進來也會再清一次）
+    const wasHaas = Boolean(prev && prev.live && prev.live.asrEngine === 'haas');
+    if (active && active.valid && wasHaas !== (next.live.asrEngine === 'haas')) {
+      resetLanguageState(active, 'config');
+      active.asr = null;
+    }
+    // 改了引擎也走這裡：停在 HAAS_* 錯誤時把引擎切回 Whisper → onConfigChange 先把狀態清回 stopped，這裡就用新設定啟動
     if (whisper.onConfigChange(prev, next) && active) whisper.ensureStarted();
+  }
+
+  // 目前的辨識引擎（/api/status 的 whisper.engine）：worker 在跑（或停在錯誤）時是它啟動用的引擎，否則是設定值
+  function asrEngine() {
+    const w = whisper.getStatus();
+    if (w.state !== 'stopped' && (w.engine === 'haas' || w.engine === 'whisper')) return w.engine;
+    return store.get().live.asrEngine === 'haas' ? 'haas' : 'whisper';
   }
 
   function status() {
@@ -695,7 +738,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     await Promise.allSettled([whisper.close(), translator.close()]); // llama-server 由 server.js 的 plamoHost.close() 收
   }
 
-  return { start, chunk, poll, stop, onSettingsChange, status, whisperStatus, releaseWhisperNow, waitWhisperExited, close, _active: () => active, _stats: () => ({ ...stats }) };
+  return { start, chunk, poll, stop, onSettingsChange, status, whisperStatus, asrEngine, releaseWhisperNow, waitWhisperExited, close, _active: () => active, _stats: () => ({ ...stats }) };
 }
 
 module.exports = {

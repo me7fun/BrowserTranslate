@@ -712,3 +712,148 @@ test('短的外語段：連續 3 段短段都是同一種外語 → 第 3 段起
   assert.ok(s.translator.calls.some((c) => c.text === 'Fresh'));
   assert.equal(switchLogs().length, 3);
 });
+
+// ---- 辨識引擎 Haas（plans/imt-lite-live-haas.md 階段 1）：live.js 只看每筆結果是哪個引擎產生的（engine:'haas'；沒有＝Whisper）----
+const HAAS = { engine: 'haas', language: 'ja', languageProbability: 1, detectedLanguage: 'ja', detectedProbability: 1, hint: null };
+const sentenceLogs = (s) => s.logs.filter((l) => l.includes('event=sentence ')).map((l) => l.replace(/^.*event=/, 'event='));
+
+test('Haas：結果照常送去翻譯、出字幕；event=sentence 只有 Haas 的句子多 asr=haas（Whisper 的那一行不變）；空結果不翻', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  s.whisper.result(1, 'こんにちは', { audioMs: 1200 });
+  await sleep(0); await sleep(0);
+  s.whisper.result(1, 'ニュースです', { ...HAAS, audioMs: 1500 });
+  s.whisper.result(1, '', { ...HAAS, audioMs: 600 });
+  await sleep(0); await sleep(0);
+  assert.deepEqual(s.translator.calls.map((c) => c.text), ['こんにちは', 'ニュースです']);
+  const r = await s.svc.poll({ sessionId });
+  assert.deepEqual(r.items.map((it) => [it.src, it.dst, it.lang, it.error]), [['こんにちは', '譯:こんにちは', 'ja', null], ['ニュースです', '譯:ニュースです', 'ja', null]]);
+  const lines = sentenceLogs(s);
+  assert.equal(lines.length, 2);
+  assert.ok(!lines[0].includes('asr='), `Whisper 的句子沒有 asr 欄位：${lines[0]}`);
+  assert.match(lines[0], / lang=ja detectLang=- detectProb=- redetected=false$/);
+  assert.match(lines[1], / lang=ja detectLang=ja detectProb=1 redetected=false asr=haas$/);
+  assert.ok(s.logs.some((l) => /event=whisper-empty audioMs=600 whisperMs=50 asr=haas$/.test(l)));
+  assert.ok(!s.logs.some((l) => l.includes('ニュース') || l.includes('こんにちは')), 'log 不含文字');
+});
+
+test('Haas（Codex#1）：它的結果略過短外語段過濾與主要語言統計——Whisper 累積了英文為主要語言後切到 Haas，短的日文句不被丟；設定切換會清掉語言狀態', async (t) => {
+  const s = setup(t);
+  await s.started({});
+  const en = (n, from = 0) => Array.from({ length: n }, (_, i) => [`A long English sentence ${from + i}`, 'en', 3000]);
+  const one = async (row) => { const before = s.translator.calls.length; await feed(s, [row]); return s.translator.calls.slice(before).map((c) => c.text); };
+  for (const row of en(5)) await one(row);
+  // 對照：這時 Whisper 的短日文段會被丟（主要語言是 en）
+  assert.deepEqual(await one(['はい', 'ja', 400]), []);
+  assert.equal(dropLogs(s).length, 1);
+  // 使用者把辨識引擎改成 Haas
+  const prev = s.cfg.current;
+  s.cfg.current = deepMerge(prev, { live: { asrEngine: 'haas' } });
+  s.svc.onSettingsChange(prev, s.cfg.current);
+  assert.ok(s.logs.some((l) => l.includes('event=asr-switch reason=config')));
+  assert.deepEqual(s.svc._active().longLangs, [], '主要語言的統計清掉了');
+  // Haas 的短日文句：一句都不丟（也不寫進統計）
+  for (const txt of ['うん', 'よし', 'ねっ', 'はい']) assert.deepEqual(await one([txt, 'ja', 400, HAAS]), [txt]);
+  for (let i = 0; i < 6; i++) await one([`長い日本語の文${i}`, 'ja', 3000, HAAS]);
+  assert.equal(dropLogs(s).length, 1, 'Haas 的結果沒有任何一段被當成外語丟掉');
+  assert.deepEqual(s.svc._active().longLangs, [], 'Haas 的 ja 不算進主要語言的統計');
+  assert.equal(s.svc._active().offRun, null);
+  // 切回 Whisper：語言狀態再清一次，主要語言重新累積——還沒湊滿之前短的英文段不丟
+  const prev2 = s.cfg.current;
+  s.cfg.current = deepMerge(prev2, { live: { asrEngine: 'whisper' } });
+  s.svc.onSettingsChange(prev2, s.cfg.current);
+  assert.equal(s.logs.filter((l) => l.includes('event=asr-switch reason=config')).length, 2);
+  assert.deepEqual(await one(['Yes', 'en', 400]), ['Yes'], '剛切回來：沒有主要語言，不丟');
+  for (const row of LONG_JA(4, 20)) await one(row);
+  assert.deepEqual(s.svc._active().longLangs, ['ja', 'ja', 'ja', 'ja'], '切回後主要語言從頭累積（沒有殘留先前的 en）');
+  assert.deepEqual(await one(['Bye.', 'en', 400]), [], '主要語言重新成立（ja）後，短的英文段才又被丟');
+  assert.equal(dropLogs(s).length, 2);
+});
+
+test('Haas（Codex#1）：沒有改設定、同一個會話接連收到不同引擎的結果也會清語言狀態（例如晚到的結果）；Whisper → Haas → Whisper 來回都清', async (t) => {
+  const s = setup(t);
+  await s.started({});
+  const one = async (row) => { const before = s.translator.calls.length; await feed(s, [row]); return s.translator.calls.slice(before).map((c) => c.text); };
+  for (const row of LONG_JA(5)) await one(row);
+  assert.equal(s.svc._active().longLangs.length, 5);
+  await one(['ピンポン', 'ja', 400, HAAS]);
+  assert.deepEqual(s.svc._active().longLangs, []);
+  assert.equal(s.svc._active().asr, 'haas');
+  await one(['Long English sentence from whisper', 'en', 3000]);
+  assert.deepEqual(s.svc._active().longLangs, ['en'], '切回 Whisper 的第一筆從空的統計開始');
+  assert.equal(s.logs.filter((l) => l.includes('event=asr-switch reason=result')).length, 2);
+  // 會話的第一筆結果不算「換引擎」
+  const b = setup(t);
+  await b.started({});
+  b.whisper.result(1, 'はじめ', { ...HAAS, audioMs: 900 });
+  await sleep(0);
+  assert.equal(b.logs.filter((l) => l.includes('event=asr-switch')).length, 0);
+});
+
+test('Haas（Codex#1）：語言固定開著時，Haas 連續兩筆 ja（機率 1）不會觸發固定；Whisper 已固定的語言在切到 Haas 時解除（之後的音訊不帶舊提示）', async (t) => {
+  const s = setup(t, LOCK_ON);
+  const { sessionId } = await s.started({});
+  let seq = 0;
+  const lastLang = () => { s.chunk(sessionId, seq++); return s.whisper.sent.at(-1).language; };
+  s.whisper.result(1, 'ニュース', { ...HAAS });
+  s.whisper.result(1, 'です', { ...HAAS });
+  s.whisper.result(1, 'はい', { ...HAAS });
+  assert.equal(lastLang(), undefined, 'Haas 的結果不算進語言固定');
+  assert.ok(!s.logs.some((l) => l.includes('event=language-lock')));
+  // 另一個會話：Whisper 先固定成 en，再把引擎改成 Haas
+  const k = await lockedSession(t, 'en');
+  const prev = k.s.cfg.current;
+  k.s.cfg.current = deepMerge(prev, { live: { asrEngine: 'haas' } });
+  k.s.svc.onSettingsChange(prev, k.s.cfg.current);
+  assert.equal(k.next(), undefined, '固定解除：之後的音訊不再帶 en');
+  k.s.whisper.result(1, 'やあ', { ...HAAS });
+  k.s.whisper.result(1, 'どうも', { ...HAAS });
+  assert.equal(k.next(), undefined);
+});
+
+test('Haas（使用者決定）：服務沒開／找不到模型 → 會話停在 error＋該代碼，不收音訊、不自動重試、不改用 Whisper；頻道語言不含 ja 也照設定走；短雜字不過濾', async (t) => {
+  for (const code of ['HAAS_UNAVAILABLE', 'HAAS_MODEL_MISSING']) {
+    const s = setup(t, { cfgPatch: { live: { asrEngine: 'haas' } } });
+    const { sessionId } = await s.started({});
+    s.whisper.set({ state: 'error', errorCode: code, device: null, engine: 'haas' });
+    s.whisper.ensure.length = 0;
+    const c = s.chunk(sessionId, 0);
+    assert.deepEqual([c.accepted, c.state, c.errorCode], [false, 'error', code]);
+    const p = await s.svc.poll({ sessionId });
+    assert.deepEqual([p.state, p.errorCode], ['error', code]);
+    assert.deepEqual(s.whisper.ensure, [], '停在錯誤：/chunk 不會自己重試（要使用者重新按開始）');
+    assert.equal(s.whisper.sent.length, 0);
+    assert.equal(s.svc.asrEngine(), 'haas', '沒有偷偷換成 Whisper');
+    assert.deepEqual(s.whisper.stops, []);
+    // 使用者重新按開始：以 userInitiated 再試一次
+    await s.started({});
+    assert.deepEqual(s.whisper.ensure, [{ userInitiated: true }]);
+  }
+  // 頻道語言清單不含日文：照樣把音訊交給（Haas 啟動的）worker，不換引擎、不重啟
+  const s = setup(t, { cfgPatch: { live: { asrEngine: 'haas' } } });
+  const { sessionId } = await s.started({});
+  s.whisper.set({ engine: 'haas', device: 'haas' });
+  s.whisper.ensure.length = 0;
+  assert.equal(s.chunk(sessionId, 0, { languages: ['en', 'ko'] }).accepted, true);
+  assert.deepEqual([s.whisper.ensure, s.whisper.stops], [[], []]);
+  assert.equal(s.svc.asrEngine(), 'haas');
+  // 短雜字（不到 2 秒、3 個字以內）不丟
+  for (const txt of ['うん', 'ピンポン', 'ここ']) s.whisper.result(1, txt, { ...HAAS, audioMs: 500 });
+  await sleep(0); await sleep(0);
+  assert.deepEqual(s.translator.calls.map((c) => c.text), ['うん', 'ピンポン', 'ここ']);
+  assert.ok(!s.logs.some((l) => l.includes('drop-short-noise') || l.includes('asr-fallback')));
+});
+
+test('Haas：asrEngine()——worker 在跑或停在錯誤時回它啟動用的引擎，停著時回設定值；設定不認得的值當 whisper', (t) => {
+  const s = setup(t, { whisperState: 'stopped' });
+  assert.equal(s.svc.asrEngine(), 'whisper');
+  s.cfg.current = deepMerge(s.cfg.current, { live: { asrEngine: 'haas' } });
+  assert.equal(s.svc.asrEngine(), 'haas', '停著：看設定');
+  s.whisper.set({ state: 'ready', engine: 'whisper' });
+  assert.equal(s.svc.asrEngine(), 'whisper', '還在跑的是 Whisper 啟動的 worker');
+  s.whisper.set({ state: 'error', errorCode: 'HAAS_UNAVAILABLE', engine: 'haas' });
+  assert.equal(s.svc.asrEngine(), 'haas');
+  s.whisper.set({ state: 'stopped', engine: 'haas' });
+  s.cfg.current = deepMerge(s.cfg.current, { live: { asrEngine: 'bogus' } });
+  assert.equal(s.svc.asrEngine(), 'whisper');
+});

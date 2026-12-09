@@ -14,6 +14,10 @@
 //                           fatal-transcribe（轉第一段時送 fatal WHISPER_LOAD_FAILED 後以 1 結束：模擬降級到 CPU 也建不起來）｜
 //                           hang-audio（收到第一塊音訊就卡住：不 ack、不送 transcribing，模擬 VAD 卡死）｜
 //                           error-transcribe（每段回 error）｜degrade（第一段先送 device:cpu 再回結果）
+//                           Haas（啟動引數帶 --engine haas 時；ready 的 device 是 haas、每筆結果是 ja＋engine:'haas'、不看 language／languages）：
+//                           fatal-haas（載入時 fatal HAAS_UNAVAILABLE）｜fatal-haas-model（HAAS_MODEL_MISSING）｜
+//                           fatal-haas-warmup（HAAS_UNAVAILABLE，reason 以 warmup 開頭）｜
+//                           haas-down（前兩段回 error，第三段送 fatal HAAS_UNAVAILABLE 後以 1 結束：模擬連續 3 段失敗）
 //   FAKE_WHISPER_MODE_FILE  這個檔存在時改用檔案內容當模式（啟動時讀；測重啟後換行為）
 //   FAKE_WHISPER_LOAD_MS    loading → ready 之間等多久（預設 30）
 //   FAKE_WHISPER_HOLD_FILE  每段轉文字前等這個檔出現（transcribing 已送出）
@@ -51,8 +55,12 @@ async function main() {
   if (mode === 'fatal-model') { out({ type: 'fatal', code: 'WHISPER_MODEL_MISSING', reason: 'LocalEntryNotFoundError: not cached' }); process.exit(1); }
   if (mode === 'fatal-load') { out({ type: 'fatal', code: 'WHISPER_LOAD_FAILED', reason: 'RuntimeError: x' }); process.exit(1); }
   if (mode === 'exit-loading') process.exit(1);
-  const dev = mode === 'cpu' || device === 'cpu' ? 'cpu' : 'cuda';
-  out({ type: 'ready', device: dev, computeType: dev === 'cuda' ? 'float16' : 'int8', loadMs: 30 });
+  const haas = argValue('--engine') === 'haas';
+  if (mode === 'fatal-haas') { out({ type: 'fatal', code: 'HAAS_UNAVAILABLE', reason: 'models: URLError' }); process.exit(1); }
+  if (mode === 'fatal-haas-model') { out({ type: 'fatal', code: 'HAAS_MODEL_MISSING', reason: 'models' }); process.exit(1); }
+  if (mode === 'fatal-haas-warmup') { out({ type: 'fatal', code: 'HAAS_UNAVAILABLE', reason: 'warmup: http-500' }); process.exit(1); }
+  const dev = haas ? 'haas' : mode === 'cpu' || device === 'cpu' ? 'cpu' : 'cuda';
+  out({ type: 'ready', device: dev, computeType: haas ? null : dev === 'cuda' ? 'float16' : 'int8', loadMs: 30 });
 
   let segSession = null;
   let parts = [];     // 累積的語音塊文字
@@ -97,6 +105,17 @@ async function main() {
     if (env.FAKE_WHISPER_HOLD_FILE) await waitForFile(env.FAKE_WHISPER_HOLD_FILE);
     if (env.FAKE_WHISPER_DELAY_MS) await sleep(Number(env.FAKE_WHISPER_DELAY_MS));
     if (mode === 'error-transcribe') { out({ type: 'error', session, seq, code: 'WHISPER_TRANSCRIBE_ERROR' }); return; }
+    if (mode === 'haas-down') {
+      if (transcribed >= 3) { out({ type: 'fatal', code: 'HAAS_UNAVAILABLE', reason: 'transcribe: URLError' }); process.exit(1); }
+      out({ type: 'error', session, seq, code: 'WHISPER_TRANSCRIBE_ERROR' });
+      return;
+    }
+    if (haas) {
+      // Haas：不做語言辨識（一律 ja、機率 1）、不看語言提示與頻道語言清單、不重轉；只有它的結果帶 engine
+      out({ type: 'result', session, seq, text, language: 'ja', languageProbability: 1, hint: null,
+        detectedLanguage: 'ja', detectedProbability: 1, redetected: false, audioMs, whisperMs: 5, engine: 'haas', device: 'haas' });
+      return;
+    }
     if (mode === 'degrade' && transcribed === 1 && curDevice === 'cuda') { curDevice = 'cpu'; out({ type: 'device', device: 'cpu', computeType: 'int8' }); }
     // 語言：音訊帶了 language 就照它（機率 1）；否則「偵測」：文字以 EN: 開頭是 en、其他 ja，含 LOWP 時機率 0.3、否則 0.95
     const language = forcedLang || (text.startsWith('EN:') ? 'en' : 'ja');

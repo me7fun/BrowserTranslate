@@ -1,6 +1,6 @@
 # imt-lite 直播字幕：Haas-ja 接成可選的語音辨識引擎
 
-狀態：計畫草稿，**尚未經 Codex 審查、審過前不實作**。使用者在進度報告選了「接成可選引擎，預設仍是 Whisper」。
+狀態：計畫已審 1 輪（見文末）；**階段 1（伺服器端）已實作**（分支 imt-haas，diff 尚未經 Codex 審；與計畫的差異見文末「階段 1 實作紀錄」）；階段 2（設定頁）、階段 3（腳本的錯誤文字）未做。使用者在進度報告選了「接成可選引擎，預設仍是 Whisper」。文末「使用者決定」「Codex 審計畫第 1 輪」與前文衝突處，前文作廢。
 
 ## 一、背景與量測
 
@@ -204,3 +204,22 @@ Haas-ja 是只支援日文的語音辨識模型，由使用者自己下載、自
    - 測試「`--engine whisper`（或不帶）→ 啟動流程與訊息和現在逐位元相同」照原樣保留。
 3. **暖機失敗要有自己的結局**。`load()` 裡模型清單查得到、但暖機請求逾時／回錯／回應格式不對時：立刻 `fatal HAAS_UNAVAILABLE`（訊息分類寫 `warmup`）結束、**不發 `ready`、不載入 Whisper**；不可以落到 `main()` 現有的一般例外處理（那會變成 `WHISPER_LOAD_FAILED`，使用者會看到 Whisper 載入錯誤）。「連續 3 段失敗」的規則只管 `ready` 之後的辨識。照使用者決定 A76=b，Node 收到後停下來顯示錯誤、不自動改用 Whisper。
    - 測試：模型清單正常但暖機逾時、回 500、回應不是 JSON／沒有 text 三種，都得到 Haas 專屬的 fatal、沒有 `ready`。
+
+## 階段 1 實作紀錄（分支 imt-haas；和上文不同的地方）
+
+做了：`live-haas.js`（位址／模型名驗證、狀態探測）、`config.js` 三個鍵、worker 的 `HaasEngine`、管理器依引擎組參數、`live.js` 的語言狀態處理、`/api/status` 摘要；測試不連真的 speech.cpp。照使用者決定沒做的：退回 Whisper、依頻道語言換引擎、過濾短雜字。
+
+和計畫不同、或計畫沒寫到的地方：
+
+1. **位址一定要寫埠**（`http://127.0.0.1:8080`；不寫埠＝不合規則）。計畫只說「埠 1–65535」，沒說省略時怎麼辦；一律要寫比較不會誤會。
+2. **沒有 `fallback` 欄位**（不退回就用不到）。`/api/status` 的 `whisper` 多 `engine`（「立即釋放」的回應也有）；`haas` 摘要除了 `url／reachable／modelFound` 另帶 `model`（位址與模型名不在 `/api/settings` 裡，設定頁只能從這裡拿來顯示）。
+3. **worker 不檢查「埠不可等於伺服器的埠」**（它不知道伺服器的埠）；這一條只在 Node 端（config 載入、管理器啟動前）檢查。副作用：把伺服器的埠改成和 `haasUrl` 同一個時，設定會被拒絕、錯誤指向 `live.haasUrl`。
+4. **連續第 3 段失敗的那一段**以 `WHISPER_CRASHED` 回報（worker 在轉那段時送 fatal 後結束），不是 `WHISPER_TRANSCRIBE_ERROR`；前兩段照舊是 `WHISPER_TRANSCRIBE_ERROR`。
+5. **停在 `HAAS_*` 錯誤後 `/chunk` 不會自己重試**：要重新 `/start`（使用者把字幕關掉再開），或到設定把引擎改回 Whisper（同一個會話會接著用 Whisper）。腳本目前沒有這兩個代碼的專屬文字（階段 3）。
+6. **config.json 裡寫了不合規則的 `haasUrl`／`haasModel` → 伺服器啟動時就報錯**（和其他不合法的設定值一樣），不是等到開直播字幕才報。
+7. **`/api/status` 在選了 Haas 且服務沒回應時最多多等 1 秒**（結果快取 5 秒）。
+8. 暖機音訊是 0.5 秒的單音（沒有前面的 1 秒靜音）。
+9. 新的 log：`event=asr-switch reason=config|result`（清語言狀態）、`event=haas-config-invalid`；Haas 的空結果那一行尾巴多 `asr=haas`。
+10. Haas 模式仍可能回報 `WHISPER_DEPS_MISSING`（切句要用的 venv 套件不在時）。
+
+真機驗收前要手動做的事：`speech serve Haas-ja-v1.0` 開著（預設 8080）；`config.json` 的 `live.asrEngine` 改成 `"haas"`（位址、模型名用預設值就不必寫）；伺服器要重開才會載入新程式。
