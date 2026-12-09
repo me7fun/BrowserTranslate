@@ -231,6 +231,18 @@ function inlineOk(src, out, n) {
   return true;
 }
 
+// 行內重排的段落切片送（PLaMo 的長段落）時，其中一片合不合格——兩邊都是 <a i=k>…</a> 寫法（google-html.js）。
+// 那一片原文標記外有實質內容、譯文標記外卻全空 → 不合格（那一片的句子被丟掉了）。整段的 inlineOk 只看得出
+// 「整段的標記外全空」，別的片有字時看不出來；標籤編號由呼叫端另外比對
+const INLINE_PAIR_RE = /⟦(\d{1,3})⟧[\s\S]*?⟦\/\1⟧/g;
+function inlinePieceOk(srcHtml, outHtml) {
+  const freeOf = (h) => { const t = fromHtml(h); return t === null ? null : t.replace(INLINE_PAIR_RE, '\u0000').split('\u0000'); };
+  const a = freeOf(srcHtml);
+  const b = freeOf(outHtml);
+  if (!a || !b) return true;   // 解不開的不在這裡判（標籤不合格由呼叫端與整段的 inlineOk 擋）
+  return !(a.some((f) => LETTER_RE.test(f) && !inlineMayDrop(f)) && b.join('').trim() === '');
+}
+
 // 一段在這一批裡的身分：不帶標記 'P'＋原文、帶標記 'M'＋標記數＋原文（兩種永遠不相撞，去重與共用工作都用它）；
 // 帶 kind 的前面再加 'K'＋類別＋':'（同原文不同類別各算一段；不帶 kind 的身分和以前逐字相同）
 // 帶 keep 的再加 'K'＋格號（同原文、不同的不可留空格各算一段；不帶的身分逐字不變）
@@ -1032,10 +1044,11 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
             let r;
             try {
               // 帶 units 的段落換成 <a i=k> 標籤送；其他（純文字、片段、帶 marks 的）照舊原樣送，呼叫和以前逐字相同
-              r = units ? await session.translate(toHtml(text), { targetLang: req.targetLang, html: true })
+              r = units ? await session.translate(toHtml(text), { targetLang: req.targetLang, html: true, pieceOk: inlinePieceOk })
                 : await session.translate(text, { targetLang: req.targetLang });
             } catch (e) {
               if (isFatal(e)) throw e;
+              retried = retried || Boolean(e && e.retried);   // 重試過仍翻不出來的也算重試過
               fallback += 1;
               if (units && e && e.code === 'PLAMO_TAGS') inlineFail += 1;
               log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯 model=${model} 一段翻不出來，退回原文、不寫快取（${e && e.code}）`);
@@ -1240,6 +1253,7 @@ module.exports = {
   marksOk,
   splitInline,
   inlineOk,
+  inlinePieceOk,
   inlineMayDrop,
   paragraphKey,
   sourceOf,

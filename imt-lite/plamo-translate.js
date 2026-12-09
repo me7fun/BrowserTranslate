@@ -168,31 +168,38 @@ function splitForPlamo(text, max) {
 const HTML_ATOM_RE = /<a\b[^<>]*>[\s\S]*?<\/a>|<[^<>]*>|&(?:#[xX][0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z]{2,8});/g;
 
 // toHtml 的輸出切片：把不能切開的成分遮成同樣長度的字母，用 splitForPlamo 找切點，再照長度切回原字串——
-// 句末標點、逗號、空白只剩標籤外的才算切點。切點落在被遮住的範圍裡（只能硬切時：單一連結比 max 長、
-// 相鄰的長連結之間沒有可切的地方）→ 整段不切、回一片（寧可那一段太長翻不出來而退回，也不送出不完整的標籤）
+// 句末標點、逗號、空白只剩標籤外的才算切點。一次只取第一片、從切點重新找下一片（切點沒被挪動時結果和 splitForPlamo 整段切相同）。
+// 切點落在被遮住的成分裡面（只能硬切時才會）→ 退到那個成分的開頭；成分就在片頭（它自己比 max 長）→ 整個成分自己一片，
+// 只有這一片會超過 max（太長翻不出來就那一段退回，不送出不完整的標籤）。所有字都在、每片的標籤都成對
 function splitHtmlForPlamo(html, max) {
   const s = String(html || '');
-  const whole = [{ text: s, sep: '' }];
-  if (s.length <= max) return whole;
+  if (s.length <= max) return [{ text: s, sep: '' }];
   const ranges = [];
   const masked = s.replace(HTML_ATOM_RE, (m, off) => { ranges.push([off, off + m.length]); return 'x'.repeat(m.length); });
-  let r = 0;
-  const inside = (i) => {
-    while (r < ranges.length && ranges[r][1] <= i) r += 1;
-    return r < ranges.length && ranges[r][0] < i;
-  };
+  const atomAt = (i) => ranges.find(([a, b]) => a < i && i < b) || null;   // 切點 i 落在哪個成分裡面（不含兩端）
   const out = [];
-  let pos = 0;
-  for (const p of splitForPlamo(masked, max)) {
-    const text = s.slice(pos, pos + p.text.length);
-    pos += p.text.length;
-    if (inside(pos)) return whole;
-    const sep = s.slice(pos, pos + p.sep.length);
-    pos += p.sep.length;
-    if (inside(pos)) return whole;
-    out.push({ text, sep });
+  // s[from, to) → 一片：尾端的空白當 sep；只有空白的併進前一片的 sep（同 splitForPlamo）
+  const push = (from, to) => {
+    const chunk = s.slice(from, to);
+    const ws = /\s*$/.exec(chunk)[0];
+    const body = chunk.slice(0, chunk.length - ws.length);
+    if (body === '' && out.length) out[out.length - 1].sep += ws;
+    else out.push({ text: body, sep: ws });
+  };
+  let start = 0;
+  while (start < s.length) {
+    if (s.length - start <= max) { push(start, s.length); break; }
+    const first = splitForPlamo(masked.slice(start), max)[0];
+    let cut = start + first.text.length + first.sep.length;
+    const hit = atomAt(cut);
+    if (hit) {
+      if (hit[0] > start) cut = hit[0];
+      else { cut = hit[1]; while (cut < s.length && /\s/.test(s[cut])) cut += 1; }
+    }
+    push(start, cut);
+    start = cut;
   }
-  return pos === s.length ? out : whole;
+  return out;
 }
 
 // 一片譯文的標籤編號是不是和那一片原文完全相同（每個各一次，先後可以不同）。
@@ -260,8 +267,9 @@ function createPlamoTranslator({ manager, host, getConfig, log, isShuttingDown =
 
     // html（網頁的行內重排）：text 是 toHtml 的輸出——切片不切開標籤與實體、詞彙表比對用去掉標籤的文字，
     // 每一片翻完就比對標籤編號（和那一片原文不同 → PLAMO_TAGS；不是致命錯誤，呼叫端那一段退回原文）。
-    // 逐片比而不是只看整段：第一片把 1 寫成 2、第二片又把 2 寫成 1 時，整段看「每個編號各一次」會矇混過去
-    async function translate(text, { targetLang, history = [], extraGlossary = [], html = false } = {}) {
+    // 逐片比而不是只看整段：第一片把 1 寫成 2、第二片又把 2 寫成 1 時，整段看「每個編號各一次」會矇混過去。
+    // pieceOk(那一片原文, 那一片譯文)：呼叫端另外要逐片檢查的事（標籤編號合格後才叫；回 false 同樣丟 PLAMO_TAGS）
+    async function translate(text, { targetLang, history = [], extraGlossary = [], html = false, pieceOk = null } = {}) {
       const lang = PLAMO_TARGETS[targetLang];
       if (!lang) throw new PlamoRouteError('PLAMO_LANG_UNSUPPORTED');
       if (!ready) ready = host.waitReady({ signal: ctl.signal, timeoutMs: limits.readyWaitMs });
@@ -287,7 +295,7 @@ function createPlamoTranslator({ manager, host, getConfig, log, isShuttingDown =
         }
         ms += r.ms;
         retried = retried || r.retried;
-        if (html && !sameTags(piece.text, r.dst)) throw new PlamoRouteError('PLAMO_TAGS', { retried });
+        if (html && !(sameTags(piece.text, r.dst) && (typeof pieceOk !== 'function' || pieceOk(piece.text, r.dst)))) throw new PlamoRouteError('PLAMO_TAGS', { retried });
         outs.push(r.dst);
         hist = [{ src: piece.text, dst: r.dst }];
       }

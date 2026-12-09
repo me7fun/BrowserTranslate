@@ -471,9 +471,9 @@ test('PLaMo（改送 <a i=k> 後收 units）：units 段換成標籤送且帶 ht
   assert.ok(!('noInline' in out));
   assert.equal(out.cached, false);
   assert.deepEqual(p.calls, [
-    { text: toTag(SRC), opts: { targetLang: 'zh-TW', html: true } },
+    { text: toTag(SRC), opts: { targetLang: 'zh-TW', html: true, pieceOk: wp.inlinePieceOk } },
     { text: 'Plain', opts: { targetLang: 'zh-TW' } },
-    { text: toTag(SRC2), opts: { targetLang: 'zh-TW', html: true } },
+    { text: toTag(SRC2), opts: { targetLang: 'zh-TW', html: true, pieceOk: wp.inlinePieceOk } },
   ], '批內同一段只送一次；純文字的呼叫和以前逐字相同');
   const a = sets.find((s) => s.k === plamoKey(settings, SRC, 3));
   const c = sets.find((s) => s.k === plamoKey(settings, SRC2, 2, { kind: 'heading' }));
@@ -531,6 +531,25 @@ test('PLaMo 收 units：那一段翻不出來（空白、截斷等一般錯誤�
   const p = plamoStub(() => { throw Object.assign(new Error('x'), { code: 'PLAMO_CRASHED' }); });
   const { deps } = makeDeps({ plamo: p.plamo }, PLAMO_SETTINGS);
   await assert.rejects(translateWebpage({ items: [{ id: 'u', text: SRC2, units: 2 }] }, deps).promise, (e) => e.code === 'PLAMO_CRASHED');
+  // 重試過仍不合格而退回的段：這一批的 retried 照樣是 true（回應與紀錄）
+  for (const retried of [true, false]) {
+    const q = plamoStub(() => { throw Object.assign(new Error('x'), { code: 'PLAMO_TAGS', retried }); });
+    const d = makeDeps({ plamo: q.plamo }, PLAMO_SETTINGS);
+    const out = await translateWebpage({ items: [{ id: 'u', text: SRC2, units: 2 }] }, d.deps).promise;
+    assert.equal(out.retried, retried);
+    assert.equal(d.deps.history.list()[0].retried, retried);
+  }
+});
+
+test('inlinePieceOk（切片送時逐片檢查）：那一片原文標記外有實質內容、譯文標記外全空 → 不合格；標記外只有短虛詞或本來就沒字 → 不驗；解不開的不在這裡判', () => {
+  const { inlinePieceOk } = wp;
+  const src = 'Important warning: do not restart. <a i=1>Manual</a>';
+  assert.equal(inlinePieceOk(src, '<a i=1>手冊</a>'), false, '整句警告被丟掉');
+  assert.equal(inlinePieceOk(src, ' <a i=1>手冊</a> <br>'), false, '只剩空白與換行也算空');
+  assert.equal(inlinePieceOk(src, '重要警告：不要重新啟動。<a i=1>手冊</a>'), true);
+  assert.equal(inlinePieceOk('<a i=1>R&amp;D</a> is <a i=2>here</a>', '<a i=2>這裡</a><a i=1>研發</a>'), true, '標記外只有短虛詞：可以不翻出來');
+  assert.equal(inlinePieceOk('<a i=1>甲</a><a i=2>乙</a>', '<a i=2>B</a><a i=1>A</a>'), true, '原文標記外沒有字');
+  assert.equal(inlinePieceOk(src, '<b>壞掉'), true, '標籤不合格由別處擋');
 });
 
 test('PLaMo 收 units：原文的 & < > 與字面上的 <a i=1>、換行都跳脫後送，回來解成原樣；目標是英文時標籤旁被吃掉的空白補回、中文不補', async () => {
@@ -547,7 +566,7 @@ test('PLaMo 收 units：原文的 & < > 與字面上的 <a i=1>、換行都跳�
   const glued = plamoStub(() => '<a i=1>Tokyo</a>and<a i=2>Kyoto</a>');
   const en = await translateWebpage({ targetLang: 'en', items: [{ id: 'u', text: ja, units: 2 }] }, makeDeps({ plamo: glued.plamo }, PLAMO_SETTINGS).deps).promise;
   assert.deepEqual(en.items, [{ id: 'u', text: `${M(1, 'Tokyo')} and ${M(2, 'Kyoto')}`, inline: true }]);
-  assert.deepEqual(glued.calls[0].opts, { targetLang: 'en', html: true });
+  assert.deepEqual(glued.calls[0].opts, { targetLang: 'en', html: true, pieceOk: wp.inlinePieceOk });
   const zh = await translateWebpage({ items: [{ id: 'u', text: ja, units: 2 }] }, makeDeps({ plamo: glued.plamo }, PLAMO_SETTINGS).deps).promise;
   assert.deepEqual(zh.items, [{ id: 'u', text: `${M(1, 'Tokyo')}and${M(2, 'Kyoto')}`, inline: true }]);
 });

@@ -113,15 +113,25 @@ test('行內重排 splitHtmlForPlamo：不超過上限原樣一片；超過時�
   assert.equal(joined(splitHtmlForPlamo(emoji, 100)), emoji);
 });
 
-test('行內重排 splitHtmlForPlamo：切點會落在標籤、<br>、實體裡面（只能硬切時）→ 整段不切、回一片（不送出不完整的標籤）', () => {
-  const cases = {
-    '單一連結比上限長': `<a i=1>${'z'.repeat(150)}</a> tail. More.`,
-    '相鄰兩個長連結（裡面的空白被遮住，找不到切點）': `<a i=1>${'p '.repeat(30)}</a><a i=2>${'q '.repeat(30)}</a>`,
-    '硬切會切開 &amp;': `${'a'.repeat(97)}&amp;${'b'.repeat(50)}`,
-    '硬切會切開 <br>': `${'あ'.repeat(98)}<br>${'い'.repeat(50)}`,
-    '硬切會切開數字實體': `${'a'.repeat(96)}&#x1F600;${'b'.repeat(50)}`,
-  };
-  for (const [name, html] of Object.entries(cases)) assert.deepEqual(splitHtmlForPlamo(html, 100), [{ text: html, sep: '' }], name);
+test('行內重排 splitHtmlForPlamo：只能硬切、切點落在標籤、<br>、實體裡面時 → 退到那個成分的開頭再切（其他地方照常切）；單一成分本身比上限長 → 只有它自己那一片超過上限', () => {
+  const texts = (html) => splitHtmlForPlamo(html, 100).map((x) => x.text);
+  const two = `<a i=1>${'p '.repeat(30)}</a><a i=2>${'q '.repeat(30)}</a>`;
+  assert.deepEqual(texts(two), [`<a i=1>${'p '.repeat(30)}</a>`, `<a i=2>${'q '.repeat(30)}</a>`], '相鄰兩個長連結（裡面的空白被遮住）：從兩個連結之間切');
+  assert.deepEqual(texts(`${'a'.repeat(97)}&amp;${'b'.repeat(50)}`), ['a'.repeat(97), `&amp;${'b'.repeat(50)}`], '不切開 &amp;');
+  assert.deepEqual(texts(`${'あ'.repeat(98)}<br>${'い'.repeat(50)}`), ['あ'.repeat(98), `<br>${'い'.repeat(50)}`], '不切開 <br>');
+  assert.deepEqual(texts(`${'a'.repeat(96)}&#x1F600;${'b'.repeat(50)}`), ['a'.repeat(96), `&#x1F600;${'b'.repeat(50)}`], '不切開數字實體');
+  // 單一連結比上限長：它自己一片（超過上限），前後照常切；後面的空白當 sep
+  const big = `<a i=1>${'z'.repeat(150)}</a>`;
+  assert.deepEqual(splitHtmlForPlamo(`${big} tail. More.`, 100), [{ text: big, sep: ' ' }, { text: 'tail. More.', sep: '' }]);
+  const mid = `${'あ'.repeat(90)}${big}${'い'.repeat(90)}`;
+  assert.deepEqual(texts(mid), ['あ'.repeat(90), big, 'い'.repeat(90)]);
+  // 沒有空白的長段落、切點剛好落在短連結裡：只有那個切點往前退，其餘照樣切成不超過上限的片（不會整段一次送）
+  const long = `${'字'.repeat(395)}<a i=1>乙</a>${'文'.repeat(2000)}`;
+  const p = splitHtmlForPlamo(long, 400);
+  assert.equal(joined(p), long);
+  assert.ok(p.length >= 6 && p.every((x) => x.text.length <= 400 && pairsOk(x.text)), JSON.stringify(p.map((x) => x.text.length)));
+  assert.equal(p[0].text, '字'.repeat(395));
+  for (const html of [two, mid, long]) assert.equal(joined(splitHtmlForPlamo(html, 100)), html);
 });
 
 test('修訂 8 詞彙表指紋：使用者詞彙表改了就不同；預設相同；16 位十六進位', () => {
@@ -359,4 +369,18 @@ test('行內重排 html 模式逐片驗標籤：片內缺標籤、多標籤、�
   for (const out of ['<a i=2>B</a> and <a i=1>A</a>', '<a i="1">A</a> and <a i=\'2\'>B</a>', '<a i=1>A</a><br>&amp; <a i=2>B</a>']) {
     assert.equal((await fakeTranslator(() => out).run(src, { html: true })).dst, out);
   }
+});
+
+test('行內重排 html 模式的 pieceOk：呼叫端給的逐片檢查（那一片原文, 那一片譯文）回 false → PLAMO_TAGS；標籤編號先驗、不合格就不呼叫它；沒給就只驗標籤', async () => {
+  const html = `${'あ'.repeat(40)}<a i=1>甲</a>。${'い'.repeat(40)}<a i=2>乙</a>。`;
+  const seen = [];
+  const tr = fakeTranslator((x) => `譯:${x}`);
+  const r = await tr.run(html, { html: true, pieceOk: (src, out) => { seen.push([src, out]); return true; } });
+  assert.deepEqual(seen, tr.seen.map((x) => [x, `譯:${x}`]), '每一片各叫一次');
+  assert.equal(r.pieces, 2);
+  const no = fakeTranslator((x) => x);
+  assert.equal(await codeOf(no.run(html, { html: true, pieceOk: (src) => !src.includes('i=2') })), 'PLAMO_TAGS');
+  let called = 0;
+  assert.equal(await codeOf(fakeTranslator(() => 'no tags').run(html, { html: true, pieceOk: () => { called += 1; return true; } })), 'PLAMO_TAGS');
+  assert.equal(called, 0);
 });
