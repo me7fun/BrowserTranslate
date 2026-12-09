@@ -307,7 +307,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.equal(r.json.settings.general.uiLang, 'zh-TW');
     assert.deepEqual(r.json.meta, {
       listeningPort: s.port, restartRequired: true, // 測試監聽隨機 port，與設定的 8787 不同
-      allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], targetLangs: ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'],
+      allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage'], targetLangs: ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'],
       uiLangs: ['zh-TW', 'en', 'ja'], userscriptVersion: TEST_SCRIPT_VERSION,
     });
     assert.deepEqual(r.json.settings.subtitles, defaultConfig().subtitles);

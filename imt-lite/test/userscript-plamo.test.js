@@ -27,6 +27,17 @@ test('0.14.0 字幕／網頁：PLAMO_MISSING／LOAD_FAILED／CRASHED → 停下�
   assert.equal(us.toastKeyForStatus({ state: 'stopped', stopReason: 'isolation' }), 'isolationFailed');
 });
 
+test('Google 翻譯引擎（plans/imt-lite-google.md）：GOOGLE_UNAVAILABLE／BAD_RESPONSE → 停下（原因 google）並顯示 googleUnavailable；GOOGLE_RATE_LIMITED → 退避', () => {
+  for (const code of ['GOOGLE_UNAVAILABLE', 'GOOGLE_BAD_RESPONSE']) {
+    const e = { kind: 'http', status: 502, code };
+    assert.equal(us.stopReasonOf(e), 'google', code);
+    assert.equal(us.classifyError(e), 'stop', code);
+    assert.equal(us.webStopReasonOf(e), 'google', code);
+  }
+  assert.equal(us.webStopMessageKey('google'), 'googleUnavailable');
+  assert.equal(us.classifyError({ kind: 'http', status: 503, code: 'GOOGLE_RATE_LIMITED' }), 'backoff');
+});
+
 test('0.14.0 反白、輸入框：PLAMO_MISSING／LOAD_FAILED／CRASHED／NOT_READY → plamoUnavailable；PLaMo 回的 dictionary:false 一般翻譯照常收', () => {
   for (const code of ['PLAMO_MISSING', 'PLAMO_LOAD_FAILED', 'PLAMO_CRASHED', 'PLAMO_NOT_READY']) {
     assert.deepEqual(us.selectionOutcome(http(503, code)), { ok: false, key: 'plamoUnavailable', status: 503, code }, code);
@@ -53,5 +64,5 @@ test('0.14.0 提示文字三語都有，寫明去設定頁「模型」分頁或�
   assert.match(us.t('plamoUnavailable', 'zh-TW'), /模型/);
   assert.match(us.t('plamoUnavailable', 'en'), /Models/);
   assert.match(us.t('plamoUnavailable', 'ja'), /モデル/);
-  assert.equal(us.VERSION, '0.15.17');
+  assert.equal(us.VERSION, '0.15.18');
 });

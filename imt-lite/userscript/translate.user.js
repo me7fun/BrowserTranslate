@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.17
+// @version      0.15.18
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.17';
+const VERSION = '0.15.18';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -855,6 +855,9 @@ const STOP_REASON_BY_CODE = Object.freeze({
   PLAMO_MISSING: 'plamo',
   PLAMO_LOAD_FAILED: 'plamo',
   PLAMO_CRASHED: 'plamo',
+  // 網頁翻譯選了 Google 翻譯、但連不上或回應壞掉（伺服器已重試過 1 次）：停下並提示，不自動改用別的引擎
+  GOOGLE_UNAVAILABLE: 'google',
+  GOOGLE_BAD_RESPONSE: 'google',
 });
 // 反白、輸入框：這些錯誤碼顯示「本機模型無法使用」
 const PLAMO_UNAVAILABLE_CODES = Object.freeze(['PLAMO_MISSING', 'PLAMO_LOAD_FAILED', 'PLAMO_CRASHED', 'PLAMO_NOT_READY']);
@@ -874,7 +877,7 @@ function classifyError(err) {
   const { kind, status, code } = errorParts(err);
   if (kind === 'timeout' || kind === 'abort') return 'fail';
   if (stopReasonOf(err)) return 'stop';
-  if (code === 'QUEUE_FULL') return 'backoff';
+  if (code === 'QUEUE_FULL' || code === 'GOOGLE_RATE_LIMITED') return 'backoff';   // Google 限流：同樣等一會兒再送
   if (status === 504 || code === 'TIMEOUT') return 'retry';
   return 'fail';
 }
@@ -1907,6 +1910,7 @@ const MESSAGES = Object.freeze({
     notPaired: '還沒配對，請開一次設定頁',
     isolationFailed: '伺服器的 Claude 檢查沒過，請看設定頁',
     plamoUnavailable: '本機翻譯模型無法使用，請到設定頁「模型」分頁查看，或改回 Claude',
+    googleUnavailable: 'Google 翻譯目前無法使用，可到設定頁「模型」分頁換回 Claude',
     translating: '翻譯中 {done}/{total}',
     partialFailed: '部分字幕翻譯失敗',
     unreadable: '看不懂這份字幕',
@@ -2072,6 +2076,7 @@ const MESSAGES = Object.freeze({
     notPaired: 'Not paired yet. Open the settings page once.',
     isolationFailed: "The server's Claude check failed. See the settings page.",
     plamoUnavailable: 'The local translation model is unavailable. Check the Models page in settings, or switch back to Claude.',
+    googleUnavailable: 'Google Translate is unavailable right now. You can switch back to Claude on the Models page in settings.',
     translating: 'Translating {done}/{total}',
     partialFailed: "Some subtitles couldn't be translated",
     unreadable: "Can't read this subtitle file",
@@ -2230,6 +2235,7 @@ const MESSAGES = Object.freeze({
     notPaired: 'まだペアリングされていません。設定ページを一度開いてください',
     isolationFailed: 'サーバーの Claude チェックに合格しませんでした。設定ページを確認してください',
     plamoUnavailable: 'ローカル翻訳モデルを使えません。設定ページの「モデル」タブを確認するか、Claude に戻してください',
+    googleUnavailable: 'Google 翻訳を現在使えません。設定ページの「モデル」タブで Claude に戻せます',
     translating: '翻訳中 {done}/{total}',
     partialFailed: '一部の字幕を翻訳できませんでした',
     unreadable: 'この字幕ファイルを読み取れません',
@@ -3133,6 +3139,7 @@ function webStopMessageKey(reason) {
   if (reason === 'auth') return 'badToken';
   if (reason === 'isolation') return 'isolationFailed';
   if (reason === 'plamo') return 'plamoUnavailable';
+  if (reason === 'google') return 'googleUnavailable';
   if (reason === 'unreachable' || reason === 'shutdown') return 'serverDown';
   return null;
 }

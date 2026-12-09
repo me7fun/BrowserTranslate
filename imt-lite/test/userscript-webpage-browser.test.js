@@ -1718,6 +1718,16 @@ test('暫時顯示：還原、切換顯示方式時收回；僅譯文模式原�
   assert.equal(snap(tr.dom.body), before2, '正文和送出前一模一樣（樣式表留在 head）');
 });
 
+test('Google 翻譯引擎連不上（GOOGLE_UNAVAILABLE）→ 停下並提示可換回 Claude（不自動改用別的引擎）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: manyPage(3) });
+  await trigger(env);
+  reply(env.live()[0], 502, { error: { code: 'GOOGLE_UNAVAILABLE', message: 'x' } });
+  await settle(env);
+  assert.deepEqual(env.by('web-stop').map((d) => d.reason), ['google']);
+  assert.equal(bubbleText(env), 'Google Translate is unavailable right now. You can switch back to Claude on the Models page in settings.');
+  assert.equal(env.live().length, 0, '不再送');
+});
+
 test('伺服器回報逾時（504／TIMEOUT）重試 1 次；佇列滿（QUEUE_FULL）退避後重送；再失敗就跳過該批、保留原文', async () => {
   const env = makeEnv({ gmStore: paired(), page: manyPage(3) });
   await trigger(env);

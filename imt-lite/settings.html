@@ -709,6 +709,7 @@
                 <div class="imt-row-desc" data-i18n="webpage.thinkingDesc"></div>
                 <!-- 模型選 PLaMo 3（本機）時：開關灰掉、顯示這行（伺服器也忽略這個開關） -->
                 <div class="imt-row-desc imt-row-warn" id="wp-thinking-na" data-i18n="plamo.thinkingNA" hidden></div>
+                <div class="imt-row-desc imt-row-warn" id="wp-thinking-na-google" data-i18n="google.thinkingNA" hidden></div>
               </div>
               <div class="imt-row-ctl">
                 <button type="button" class="imt-switch" id="sw-wp-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-wp-thinking"></button>
@@ -1442,6 +1443,8 @@
               </div>
               <!-- 伺服器有 meta.plamoTasks（會列出「PLaMo 3（本機）」選項）才顯示 -->
               <p class="imt-row-desc" id="m-plamo-note" data-i18n="models.plamoNote" hidden></p>
+              <!-- 網頁翻譯選了「Google 翻譯」才顯示：內容會送到 Google（plans/imt-lite-google.md） -->
+              <p class="imt-row-desc imt-row-warn" id="m-google-note" data-i18n="models.googleNote" hidden></p>
             </div>
           </details>
           <div class="imt-status" id="st-models" role="status" aria-live="polite"></div>
@@ -2077,6 +2080,9 @@
       "err.SCHEMA_MISMATCH": "模型回傳的內容格式不符",
       "err.ISOLATION_CHECK_FAILED": "隔離自檢不通過，暫停翻譯",
       "err.QUEUE_FULL": "排隊中的翻譯太多了，請稍後再試",
+      "err.GOOGLE_UNAVAILABLE": "Google 翻譯目前無法使用",
+      "err.GOOGLE_RATE_LIMITED": "Google 翻譯限制了請求次數，請稍後再試",
+      "err.GOOGLE_BAD_RESPONSE": "Google 翻譯的回應格式不正確",
       "err.SHUTTING_DOWN": "伺服器正在關閉",
       "err.CANCELLED": "已取消",
       "err.UNKNOWN": "未知錯誤",
@@ -2186,6 +2192,9 @@
       "model.plamo": "PLaMo 3（本機）",
       "model.plamoMissing": "PLaMo 3（本機，找不到模型）",
       "models.plamoNote": "「PLaMo 3（本機）」用這台電腦上的本機翻譯模型：快、不用 Claude 額度，但品質比 Claude 差。狀態與詞彙表在下方。",
+      "model.google": "Google 翻譯（免費，內容送到 Google）",
+      "models.googleNote": "網頁翻譯選了「Google 翻譯」：網頁內容會送到 Google 翻譯（非官方的免費端點，可能被限流或失效；自動翻譯的網站也會送過去；需要代理伺服器的網路連不上）。詞彙表與思考開關不適用。",
+      "google.thinkingNA": "網頁翻譯選了「Google 翻譯」，思考開關不適用。",
       "us.liveGateOld": "直播字幕要瀏覽器腳本 0.11.0 以上才能用（YouTube 直播要 0.12.0 以上）。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。",
       "us.liveGateNone": "沒有偵測到瀏覽器腳本。直播字幕要安裝腳本（0.11.0 以上，YouTube 直播要 0.12.0 以上）才能用。",
       "us.liveGateAuto": "直播字幕要瀏覽器腳本 0.11.0 以上（YouTube 直播要 0.12.0 以上）。腳本會自動更新到 {latest}。新版會在背景下載：開這個設定頁時會檢查（距上次檢查不到 10 分鐘時會略過，請 10 分鐘後再重新整理一次這個設定頁）；下載完後回到 Twitch 或 YouTube 的直播頁重新整理即可。這個設定頁只會用安裝的版本（目前 {version}）；想立即生效，請按「重新安裝腳本」在 Tampermonkey 重新安裝一次。",
@@ -2739,6 +2748,9 @@
       "err.SCHEMA_MISMATCH": "The model's reply didn't match the expected format",
       "err.ISOLATION_CHECK_FAILED": "Isolation check failed; translation is paused",
       "err.QUEUE_FULL": "Too many translations queued; try again later",
+      "err.GOOGLE_UNAVAILABLE": "Google Translate is unavailable right now",
+      "err.GOOGLE_RATE_LIMITED": "Google Translate is limiting requests; try again later",
+      "err.GOOGLE_BAD_RESPONSE": "Google Translate sent a response in an unexpected format",
       "err.SHUTTING_DOWN": "The server is shutting down",
       "err.CANCELLED": "Cancelled",
       "err.UNKNOWN": "Unknown error",
@@ -2848,6 +2860,9 @@
       "model.plamo": "PLaMo 3 (local)",
       "model.plamoMissing": "PLaMo 3 (local, model not found)",
       "models.plamoNote": "\"PLaMo 3 (local)\" uses a translation model on this computer: fast and no Claude quota, but lower quality than Claude. Its state and glossary are below.",
+      "model.google": "Google Translate (free, content goes to Google)",
+      "models.googleNote": "Web page translation is set to \"Google Translate\": page content is sent to Google Translate (an unofficial free endpoint that may be rate-limited or stop working; sites set to translate automatically are sent too; networks that need a proxy can't reach it). The glossary and the thinking switch don't apply.",
+      "google.thinkingNA": "Web page translation is set to \"Google Translate\", so the thinking switch doesn't apply.",
       "us.liveGateOld": "Live captions need browser script 0.11.0 or later (0.12.0 or later for YouTube live). Currently installed: {version}. Please reinstall it in Tampermonkey.",
       "us.liveGateNone": "No browser script detected. Live captions need the script (0.11.0 or later; 0.12.0 or later for YouTube live) to be installed.",
       "us.liveGateAuto": "Live captions need browser script 0.11.0 or later (0.12.0 or later for YouTube live). The script updates itself to {latest}. The new version downloads in the background: opening this settings page checks for it (the check is skipped if the last one was less than 10 minutes ago; in that case, reload this settings page again after 10 minutes). Once it has downloaded, go back to the Twitch or YouTube live page and reload it. This settings page uses only the installed version (currently {version}); to use it right away, click \"Reinstall script\" and reinstall it in Tampermonkey.",
@@ -3401,6 +3416,9 @@
       "err.SCHEMA_MISMATCH": "モデルの応答が想定の形式と一致しません",
       "err.ISOLATION_CHECK_FAILED": "分離チェックに合格しなかったため、翻訳を停止しています",
       "err.QUEUE_FULL": "翻訳の待ちが多すぎます。しばらくしてから再試行してください",
+      "err.GOOGLE_UNAVAILABLE": "Google 翻訳を現在使えません",
+      "err.GOOGLE_RATE_LIMITED": "Google 翻訳がリクエスト数を制限しています。しばらくしてから再試行してください",
+      "err.GOOGLE_BAD_RESPONSE": "Google 翻訳の応答の形式が正しくありません",
       "err.SHUTTING_DOWN": "サーバーを終了しています",
       "err.CANCELLED": "キャンセルされました",
       "err.UNKNOWN": "不明なエラー",
@@ -3510,6 +3528,9 @@
       "model.plamo": "PLaMo 3（ローカル）",
       "model.plamoMissing": "PLaMo 3（ローカル、モデルが見つかりません）",
       "models.plamoNote": "「PLaMo 3（ローカル）」はこのパソコン上のローカル翻訳モデルを使います。速く、Claude の利用枠を使いませんが、品質は Claude より劣ります。状態と用語集は下にあります。",
+      "model.google": "Google 翻訳（無料、内容は Google に送信）",
+      "models.googleNote": "ウェブページ翻訳に「Google 翻訳」を選んでいます。ページの内容は Google 翻訳に送られます（非公式の無料エンドポイントのため、制限されたり使えなくなったりすることがあります。自動翻訳のサイトも送られます。プロキシが必要なネットワークでは接続できません）。用語集と思考のスイッチは使われません。",
+      "google.thinkingNA": "ウェブページ翻訳に「Google 翻訳」を選んでいるため、思考のスイッチは使われません。",
       "us.liveGateOld": "ライブ字幕を使うには、ブラウザスクリプト 0.11.0 以上（YouTube の配信は 0.12.0 以上）が必要です。現在インストールされているのは {version} です。Tampermonkey でもう一度インストールしてください。",
       "us.liveGateNone": "ブラウザスクリプトが検出されません。ライブ字幕を使うには、スクリプト（0.11.0 以上、YouTube の配信は 0.12.0 以上）をインストールしてください。",
       "us.liveGateAuto": "ライブ字幕を使うには、ブラウザスクリプト 0.11.0 以上（YouTube の配信は 0.12.0 以上）が必要です。スクリプトは {latest} に自動更新されます。新しいバージョンはバックグラウンドでダウンロードされます。この設定ページを開いたときに確認します（前回の確認から 10 分たっていないときは省略されるので、10 分後にこの設定ページをもう一度再読み込みしてください）。ダウンロード後に Twitch または YouTube の配信ページを再読み込みすれば使えます。この設定ページではインストールしたバージョン（現在 {version}）だけが使われます。すぐに使いたい場合は、「スクリプトを再インストール」を押して Tampermonkey でもう一度インストールしてください。",
@@ -4677,6 +4698,8 @@
     if (plamoSelectable(task, state.settings, meta) && (found !== false || current === 'plamo')) {
       opts.push({ value: 'plamo', label: t(found === false ? tk('model.plamoMissing') : tk('model.plamo')) });
     }
+    // Google 翻譯：伺服器的 meta.googleTasks 列出的用途才有（舊伺服器沒有這個鍵 → 不列）
+    if (Array.isArray(meta && meta.googleTasks) && meta.googleTasks.indexOf(task) !== -1) opts.push({ value: 'google', label: t(tk('model.google')) });
     return opts;
   }
   function renderModelOptions() {
@@ -4689,6 +4712,7 @@
       if (state.settings) modelDropdowns[task].setValue(cur);
     });
     $('m-plamo-note').hidden = !plamoTaskList(meta).length;
+    $('m-google-note').hidden = modelValue('webpage', s) !== 'google';
     renderPlamoSize();
   }
   // 模型大小的選項：缺檔（/api/status 的 plamo.sizes 是 false）的不列；目前選著的留著並標示找不到（看得到、也能改回）。讀不到 sizes → 都列（不擋）
@@ -4963,6 +4987,9 @@
       WEB_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
       WEB_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
       markThinkingNA('sw-wp-thinking', 'wp-thinking-na', mdl(s).webpage === 'plamo');
+      // Google 翻譯：思考開關同樣不適用（說明文字另一行）
+      if (mdl(s).webpage === 'google') $('sw-wp-thinking').disabled = true;
+      $('wp-thinking-na-google').hidden = mdl(s).webpage !== 'google';
     }
     if (ballOn) {
       ddSide.setValue(ball(s).side);
@@ -5628,7 +5655,7 @@
       var tr = el('tr');
       tr.appendChild(el('td', 'is-nowrap', formatTime(h.timestamp)));
       tr.appendChild(el('td', 'is-nowrap', codeLabel('task.', h.task)));
-      tr.appendChild(el('td', 'is-nowrap', MODEL_LABELS[h.model] || String(h.model == null ? '—' : h.model)));
+      tr.appendChild(el('td', 'is-nowrap', h.model === 'google' ? 'Google' : (MODEL_LABELS[h.model] || String(h.model == null ? '—' : h.model))));
       tr.appendChild(el('td', 'is-nowrap', h.count == null ? '—' : String(h.count)));
       tr.appendChild(el('td', 'is-nowrap', formatDuration(h.durationMs)));
       tr.appendChild(el('td', 'is-nowrap', h.cached ? t('history.hit') : '—'));

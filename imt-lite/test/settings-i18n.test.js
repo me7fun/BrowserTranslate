@@ -2291,7 +2291,7 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   const fake = () => ({ got: null, value: null, setOptions(o) { this.got = o; }, setValue(v) { this.value = v; } });
   const tasks = Object.keys(config.defaultConfig().models);
   const modelDropdowns = Object.fromEntries(tasks.map((k) => [k, fake()]));
-  const nodes = { 'm-plamo-note': { hidden: true }, 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true } };
+  const nodes = { 'm-plamo-note': { hidden: true }, 'm-google-note': { hidden: true }, 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true } };
   const env = {
     state: { meta, settings, plamoStatus, liveStatus }, uiLang: 'zh-TW', UI_LANGS: LANGS,
     TARGET_LANG_FALLBACK: ['zh-TW'], MODEL_LABELS: run({ vars: ['MODEL_LABELS'] }, 'MODEL_LABELS'), THEME_OPTIONS: [], ORDER_OPTIONS: [],
@@ -2305,8 +2305,25 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   const out = Object.fromEntries(tasks.map((k) => [k, modelDropdowns[k].got.map((o) => [o.value, o.label.replace(/^<|>$/g, '')])]));
   Object.defineProperty(out, '_values', { value: Object.fromEntries(tasks.map((k) => [k, modelDropdowns[k].value])) });
   Object.defineProperty(out, '_note', { value: nodes['m-plamo-note'].hidden });
+  Object.defineProperty(out, '_googleNote', { value: nodes['m-google-note'].hidden });
   return out;
 }
+
+test('模型分頁的 Google 選項（plans/imt-lite-google.md）：meta.googleTasks 列出的用途（只有網頁）多一個「Google 翻譯」，其他用途沒有；舊伺服器沒有這個鍵 → 不列；網頁選了 google 才顯示送到 Google 的說明', () => {
+  const base = config.defaultConfig();
+  const meta = { allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: [], googleTasks: ['webpage'] };
+  const on = modelOptionsFor(meta, { settings: { ...base, models: { ...base.models, webpage: 'google' } } });
+  assert.deepEqual(on.webpage.map((o) => o[0]), ['opus', 'sonnet', 'haiku', 'google']);
+  assert.equal(on.webpage[3][1], 'model.google');
+  for (const task of Object.keys(base.models)) if (task !== 'webpage') assert.ok(!on[task].some((o) => o[0] === 'google'), task);
+  assert.equal(on._values.webpage, 'google');
+  assert.equal(on._googleNote, false, '選了 google：顯示說明');
+  const off = modelOptionsFor(meta, { settings: base });
+  assert.equal(off._googleNote, true, '沒選 google：不顯示');
+  const old = modelOptionsFor({ allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: [] }, { settings: base });
+  assert.ok(!old.webpage.some((o) => o[0] === 'google'), '舊伺服器：不列');
+  assert.ok(config.validateSettings({ ...base, token: 't'.repeat(64), models: { ...base.models, webpage: 'google' } }).errors.length === 0, '送出的值過得了伺服器驗證');
+});
 
 test('G3 模型選單由強到弱：伺服器的 ALLOWED_MODELS 與設定頁的 MODEL_LABELS 備援都是 Opus → Sonnet → Haiku；每個功能的模型下拉都照這個順序', () => {
   assert.deepEqual([...config.ALLOWED_MODELS], ['opus', 'sonnet', 'haiku']);

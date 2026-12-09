@@ -10,10 +10,11 @@ const crypto = require('node:crypto');
 const {
   loadOrCreateConfig, createConfigStore, sanitizePatch, toResponseSettings, ConfigError,
   siteHostOf, isSiteHost,
-  ALLOWED_MODELS, PLAMO_TASKS, TARGET_LANGS, UI_LANGS,
+  ALLOWED_MODELS, PLAMO_TASKS, GOOGLE_TASKS, TARGET_LANGS, UI_LANGS,
 } = require('./config');
 const security = require('./security');
 const { HttpError } = security;
+const { createGoogleTranslator } = require('./google-translate');
 const { createCache } = require('./cache');
 const { TaskQueue, DEFAULT_MAX_PENDING } = require('./queue');
 const { TranslationHistory } = require('./history');
@@ -249,6 +250,7 @@ async function createServer(options = {}) {
     livePlamoCommand,                 // 只供測試：快速模式的 llama-server 改成假的（見 live-plamo.js 的 serverCommand）
     livePlamoAvailability,            // 只供測試：快速模式的執行檔／模型可用性檢查（見 live-plamo.js 的 availability）
     warmPool: warmPoolOptions = {},   // 只供測試：預熱池 { disabled, idleMs }（見 claude-pool.js）
+    googleFetch,                      // 只供測試：Google 翻譯的 fetch 替身（見 google-translate.js）
   } = options;
 
   const { config, created } = await loadOrCreateConfig(configPath);
@@ -396,8 +398,11 @@ async function createServer(options = {}) {
     manager: livePlamo, host: plamoHost, getConfig: () => store.get(), log, isShuttingDown: () => shuttingDown, limits: liveLimits.plamoTranslate,
   });
 
-  // warmPool 只有網頁翻譯會用（字幕忽略）
-  const subtitleDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, warmPool };
+  // Google 翻譯引擎（只有網頁翻譯選 'google' 時會用；關機時中止在途請求）
+  const googleTranslator = createGoogleTranslator({ ...(googleFetch ? { fetch: googleFetch } : {}), shutdownSignal: shutdownCtl.signal, log });
+
+  // warmPool、google 只有網頁翻譯會用（字幕忽略）
+  const subtitleDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, warmPool, google: googleTranslator };
   // 輸入框翻譯刻意不給 cache、history：使用者打的字不落地、不進翻譯紀錄
   const inputDeps = { store, queue, log, ensureIsolation, claudeOptions, plamo: plamoTranslator };
   // 寫作輔助同理：草稿與參考內容不落地、不進翻譯紀錄
@@ -871,6 +876,7 @@ async function createServer(options = {}) {
         allowedModels: [...ALLOWED_MODELS],
         // 可以選「PLaMo 3（本機）」（models.<用途>＝'plamo'）的用途；直播字幕另用 live.engine
         plamoTasks: [...PLAMO_TASKS],
+        googleTasks: [...GOOGLE_TASKS],
         targetLangs: [...TARGET_LANGS],
         uiLangs: [...UI_LANGS],
         userscriptVersion,

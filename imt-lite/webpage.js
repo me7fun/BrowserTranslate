@@ -10,6 +10,7 @@
 // - log 只印數量、耗時、結果代碼，不印任何段落文字、譯文、id。
 // - 對外丟出的錯誤（HTTP 回應、號碼牌結果）、翻譯紀錄一律換成「固定代碼＋固定訊息」：
 //   claude.js 的錯誤訊息可能夾帶模型輸出或 stderr 的片段。換的時候建立新的 Error（stack 也只有固定訊息）。
+// - 例外：使用者把網頁翻譯的引擎選成 Google（models.webpage＝'google'）時，段落文字會送到 Google 翻譯（設定頁有說明）。
 // 只引用 subtitles.js（不反向引用）。
 
 const fs = require('node:fs');
@@ -21,6 +22,7 @@ const { extractItems } = require('./partial-json');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
 const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal } = require('./plamo-translate');
+const { GOOGLE_MODEL } = require('./config');
 
 const TASK = 'webpage';
 const PROMPT_VERSION = 'webpage-v3';
@@ -273,6 +275,10 @@ const PUBLIC_ERRORS = Object.freeze({
   SCHEMA_MISMATCH: [502, '模型回覆的段落與輸入對不上'],
   INTERNAL_ERROR: [500, '網頁翻譯發生內部錯誤'],
   ...PLAMO_PUBLIC,
+  // Google 翻譯引擎（plans/imt-lite-google.md）
+  GOOGLE_UNAVAILABLE: [502, 'Google 翻譯目前無法使用'],
+  GOOGLE_RATE_LIMITED: [503, 'Google 翻譯限制了請求次數，請稍後再試'],
+  GOOGLE_BAD_RESPONSE: [502, 'Google 翻譯的回應格式不正確'],
 });
 const PUBLIC_MARK = Symbol('imt-lite.webpage.publicError');
 
@@ -600,6 +606,8 @@ function translateWebpage(body, deps, opts = {}) {
   const model = settings.models.webpage;
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md）
   if (model === PLAMO_MODEL) return translateWebpagePlamo(req, deps, { settings, log, urgent: opts.urgent === true });
+  // Google 翻譯：不經 Claude 隔離自檢與佇列、不給部分進度（plans/imt-lite-google.md）
+  if (model === GOOGLE_MODEL) return translateWebpageGoogle(req, deps, { settings, log });
   // 只有明確設成 true 才開（舊設定沒有這個鍵 → 照舊不思考）
   const thinking = Boolean(settings.webpage && settings.webpage.thinking === true);
   // 這一批的期限：關著照設定值；開著至少 THINKING_MIN_TIMEOUT_MS（設定比它長就照設定）
@@ -873,6 +881,92 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
     return true;
   };
   return { promise, cancel, promote };
+}
+
+// 網頁翻譯走 Google 翻譯（models.webpage＝'google'）：
+// - 批內去重、逐段查快取（鍵：model 'google'，不含思考開關與詞彙表）→ 未命中的整批交給 deps.google.translateBatch（自己分塊、限併發）。
+// - 純文字段落：譯文空白 → 退回原文、fallback:true、不寫快取。
+// - 帶行內標記的段落（marks）照樣整段送（Google 會保留 ⟦k⟧，但可能依語序重排順序）；marksOk 不合格 → fallback、不寫快取
+//   （腳本收到後改成逐節點各自翻）。行內重排（units）落地後再讓這條路徑支援重排。
+// - 片段（frag）：照樣送；空白一律當沒翻成（Google 不懂「可以留空」）→ fallback。
+// - 位置類別（kind）：Google 不看，鍵照樣帶（和其他路徑同一套身分）。
+// - 整批錯誤（GOOGLE_*、TIMEOUT、CANCELLED、SHUTTING_DOWN）→ 整個請求失敗（固定代碼）。不提供 progress／onProgress。
+// 回傳形狀與其他路徑相同：{ items, cached, retried, durationMs }；紀錄記一筆（model 'google'）。
+function translateWebpageGoogle(req, deps, { settings, log }) {
+  const { cache, history } = deps;
+  const model = GOOGLE_MODEL;
+  const count = req.items.length;
+  const { uids: texts, entries } = dedupeItems(req.items);
+  if (texts.length === 0) {
+    const items = req.items.map((it) => ({ id: it.id, text: it.text }));
+    return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
+  }
+  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang: req.targetLang, text: entries.get(u).text, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag })]));
+  const ctl = new AbortController();
+  let finished = false;
+  const promise = (async () => {
+    const t0 = Date.now();
+    let hits = 0;
+    let fallback = 0;
+    let markFail = 0;
+    let misses = 0;
+    try {
+      const translations = new Map();
+      const fallbackTexts = new Set();
+      const reads = await Promise.all(texts.map((u) => readCachedText(cache, keys.get(u), log, entries.get(u))));
+      reads.forEach((v, i) => { if (v !== null) translations.set(texts[i], v); });
+      const missTexts = texts.filter((u) => !translations.has(u));
+      misses = missTexts.length;
+      hits = texts.length - misses;
+      if (ctl.signal.aborted) throw publicError({ code: 'CANCELLED' });
+      if (missTexts.length) {
+        if (!deps.google) throw Object.assign(new Error('no google'), { code: 'GOOGLE_UNAVAILABLE' });
+        // 譯文 → 檢查、寫快取（out[i] 是 undefined ＝ 這段所在的塊沒翻到：整批失敗時只處理已翻好的塊）
+        const accept = async (out, onlyDone) => {
+          const writes = [];
+          missTexts.forEach((u, i) => {
+            if (onlyDone && out[i] === undefined) return;
+            const { text, marks, keep } = entries.get(u);
+            let dst = typeof out[i] === 'string' && !isBlank(out[i]) ? out[i] : null;
+            if (dst !== null && marks && !marksOk(text, dst, marks, keep)) { dst = null; markFail += 1; }
+            if (dst === null) { fallback += 1; fallbackTexts.add(u); return; }
+            translations.set(u, dst);
+            writes.push(Promise.resolve()
+              .then(() => cache.set(keys.get(u), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: dst } }))
+              .catch((e) => log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`)));
+          });
+          await Promise.all(writes);
+        };
+        let out;
+        try {
+          out = await deps.google.translateBatch(missTexts.map((u) => entries.get(u).text), { targetLang: req.targetLang, signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000 });
+        } catch (e) {
+          // 已翻好的塊照樣寫快取（腳本重送時不必再送 Google），再讓整個請求失敗
+          if (e && Array.isArray(e.partial)) await accept(e.partial, true);
+          throw ctl.signal.aborted ? Object.assign(new Error('cancelled'), { code: 'CANCELLED' }) : e;
+        }
+        await accept(out, false);
+      }
+      finished = true;
+      const durationMs = Date.now() - t0;
+      const cached = misses === 0;
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''} durationMs=${durationMs} result=ok cached=${cached}`);
+      history.add({ task: TASK, model, count, durationMs, cached, retried: false, ok: true });
+      return { items: assembleItems(req.items, translations, fallbackTexts), cached, retried: false, durationMs };
+    } catch (err) {
+      finished = true;
+      const pub = publicError(err, log);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} durationMs=${Date.now() - t0} result=${pub.code}`);
+      if (pub.code !== 'CANCELLED') history.add({ task: TASK, model, count, durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(pub) });
+      throw pub;
+    }
+  })();
+  const cancel = () => {
+    if (finished || ctl.signal.aborted) return false;
+    ctl.abort();
+    return true;
+  };
+  return { promise, cancel, promote: () => false };
 }
 
 module.exports = {
