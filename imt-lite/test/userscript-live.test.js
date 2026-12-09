@@ -2034,7 +2034,7 @@ test('0.13.0 快速模式：PLAMO_* 錯誤碼＝停止並提示改回 Claude（�
   }
   assert.deepEqual(us.liveStatusOf('error', 'PLAMO_SOMETHING_NEW'), { key: 'liveRetry', fatal: false });
   for (const lang of ['zh-TW', 'en', 'ja']) assert.match(us.MESSAGES[lang].livePlamo, /Claude/, lang);
-  assert.equal(us.VERSION, '0.15.28');
+  assert.equal(us.VERSION, '0.15.29');
 });
 test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止並顯示專屬提示（三語都寫明 speech serve 與改回 Whisper）；/start 就回錯誤、中途才出錯都一樣停止、送 /stop、不再送音訊', async () => {
   assert.deepEqual(us.liveStatusOf('error', 'HAAS_UNAVAILABLE'), { key: 'liveHaas', fatal: true });
@@ -2080,6 +2080,27 @@ test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止
   await settle(env3);
   assert.equal(toastText(env3), us.MESSAGES.en.liveHaasModel);
   assert.deepEqual(last(env3, STOP).body, { sessionId: SID });
+});
+
+test('0.15.29 字幕層的提示框帶介面語言的 lang 與字型（宿主是 all:initial，不設就是瀏覽器預設的襯線字）：三種介面語言各自一套、和字幕行同一份字型表', async () => {
+  const want = { 'zh-TW': 'zh-Hant-TW', en: 'en', ja: 'ja' };
+  const fonts = new Set();
+  for (const lang of LANGS) {
+    const env = makeEnv({ gmStore: paired({ uiLang: lang }) });
+    key(env);
+    reply(last(env, '/api/settings'), 200, SETTINGS({}, { uiLang: lang }));
+    await settle(env);
+    reply(last(env, START), 200, { sessionId: SID, state: 'error', errorCode: 'HAAS_UNAVAILABLE', whisperState: 'error', device: null });
+    await settle(env);
+    assert.equal(toastText(env), us.MESSAGES[lang].liveHaas, lang);
+    const el = find(shadow(env), 'toast')[0];
+    assert.equal(el.getAttribute('lang'), want[lang], lang);
+    const font = el.style.getPropertyValue('font-family');
+    assert.equal(font, us.fontFamilyFor(want[lang]), lang);
+    assert.ok(/sans-serif$/.test(font), `${lang}：無襯線`);
+    fonts.add(font);
+  }
+  assert.equal(fonts.size, 3, '三種語言字型各不相同');
 });
 
 test('0.15.27 Haas 錯誤後可恢復：停止後不自動重開（不會一直重試）；使用者再按一次 → 新的 /start，這次 ready 就照常取件、出字；還是錯就再顯示一次提示', async () => {
