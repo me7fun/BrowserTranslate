@@ -129,18 +129,29 @@ test('第一批冷啟動（同一組 stream-json 引數）並補滿池子；第�
   await pool.close();
 });
 
-test('條件改變（系統提示不同）：閒置的全部結束、改開新條件的；新條件第一批冷啟動', async () => {
+test('兩份系統提示交替（一般／帶標記）：兩組各自保留、互不擠掉；第三組出現時結束最久沒用的那組', async () => {
   const { pool } = makePool();
   const logFile = newLog();
-  await run(pool, logFile);
-  await until(() => pool.idleCount() === 2, '補滿');
-  const old = pool.idlePids();
-  const res = await run(pool, logFile, { systemPrompt: '另一份系統提示' });
-  assert.deepEqual(res.data, GOOD);
-  for (const pid of old) assert.equal(await waitGone(pid), true, `舊條件的 ${pid} 被結束`);
-  const json = rows(logFile).filter((x) => x.kind === 'json');
-  assert.equal(old.includes(json[1].pid), false);
-  await until(() => pool.idleCount() === 2, '新條件補滿');
+  await run(pool, logFile, { systemPrompt: 'A' });
+  await until(() => pool.idleCount() === 2, 'A 組補滿');
+  const groupA = pool.idlePids();
+  await run(pool, logFile, { systemPrompt: 'B' }); // B 組第一批冷啟動
+  await until(() => pool.idleCount() === 4, 'A、B 各 2 個');
+  assert.equal(pool.groupCount(), 2);
+  const groupB = pool.idlePids().filter((pid) => !groupA.includes(pid));
+  assert.equal(groupB.length, 2);
+  const r = await run(pool, logFile, { systemPrompt: 'A' });
+  assert.deepEqual(r.data, GOOD);
+  let json = rows(logFile).filter((x) => x.kind === 'json');
+  assert.equal(json[2].pid, groupA[0], '回到 A 時用的是 A 組先開好的行程');
+  await until(() => pool.idleCount() === 4, '補回');
+  // 第三組 C：最久沒用的是 B → B 組結束，A 組留著
+  await run(pool, logFile, { systemPrompt: 'C' });
+  for (const pid of groupB) assert.equal(await waitGone(pid), true, `B 組的 ${pid} 被結束`);
+  assert.equal(isPidAlive(groupA[1]), true, 'A 組沒被動到');
+  assert.equal(pool.groupCount(), 2);
+  json = rows(logFile).filter((x) => x.kind === 'json');
+  assert.equal(pool.idlePids().includes(json[3].pid), false, 'C 組第一批冷啟動');
   await pool.close();
 });
 
