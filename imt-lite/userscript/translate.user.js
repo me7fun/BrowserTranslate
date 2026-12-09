@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.28
+// @version      0.15.29
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.28';
+const VERSION = '0.15.29';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -10123,6 +10123,11 @@ const WEB_REVEAL_ATTRS = ['class', 'style', 'open', 'hidden', 'aria-hidden', 'ar
 const WEB_WATCH_ATTRS = [...WEB_REVEAL_ATTRS, 'placeholder', 'slot', 'name'];
 const WEB_ROOT_LISTEN_MIN = 200;           // 聽 slotchange 的 shadow root 超過這個數就清掉宿主已離開文件的
 const WEB_LATE_HOST_MAX = 300;             // 記住「還沒有 shadow root 的自訂元素」最多幾個（之後才升級的要補掃）
+// 沒有網址的同源內嵌框架（about:blank／srcdoc；plans/imt-lite-web-blank-frames.md）：框架文件當成主頁面的另一個根來掃
+const WEB_BLANK_FRAME_MAX = 8;             // 同一頁最多收幾份框架文件（廣告程式大量開的空白框架不多花額度）
+const WEB_FRAME_CAND_MAX = WEB_BLANK_FRAME_MAX * 2;   // 候選名單（同源、about: 網址，但還沒收：太小、藏著、還沒載入）最多記幾個
+const WEB_FRAME_SWEEP_MAX = 64;            // 「顯示出來」訊號或視窗換大小時，重新看主文件的前幾個 <iframe>
+const WEB_FRAME_SWEEP_GAP_MS = 1000;       // 上面那個重看最短隔多久一次
 // 和網站拉鋸（框架一再把原文寫回、或把換過字的節點換成原文的新節點）：同一節點／同一段在這段時間內第 3 次就放棄
 const WEB_FIGHT_MAX = 3;
 const WEB_FIGHT_WINDOW_MS = 10000;
@@ -10220,8 +10225,17 @@ function startWebpage(diag, loaderHost, live) {
   const parseSafe = (text) => { try { return fromJson(text); } catch (_) { return undefined; } };
   const win = window;
   const doc = document;
+  // 是不是主文件。沙箱裡拿到的 document 萬一和節點的 ownerDocument 不是同一個物件（包過一層），改用 <html> 元素認（元素的比對一向可靠）
+  const isMain = (d) => d === doc || (!!d && !!doc.documentElement && d.documentElement === doc.documentElement);
+  // 計算後樣式：元素在沒有網址的同源框架文件裡（見 frameDocOf）→ 用那份文件自己視窗的；拿不到再退回主視窗的
   const computed = (el) => {
-    try { return el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null; } catch (_) { return null; }
+    try {
+      if (!el) return null;
+      const d = el.ownerDocument;
+      const v = d && !isMain(d) ? d.defaultView : null;
+      if (v && typeof v.getComputedStyle === 'function') return v.getComputedStyle(el);
+      return typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+    } catch (_) { return null; }
   };
   const frame = win.top !== win.self && loaderHost && isObj(loaderHost.frame) ? loaderHost.frame : null;   // null＝最上層
   // 最上層視窗：腳本沙箱裡的 window 可能是包過一層的，和 event.source／別的視窗的 .top 比對時兩種都認
@@ -10291,6 +10305,18 @@ function startWebpage(diag, loaderHost, live) {
   const rootStyles = new Map();      // 放了雙語樣式的 shadow root → 那個 <style>（還原時拿掉）
   const lateHosts = new Set();       // 掃到時還沒有 shadow root 的自訂元素：之後升級了要補掃
   let rootCount = 0;                 // 這次翻譯掛了觀察的 shadow root 數（診斷用）
+  // 沒有網址的同源框架（plans/imt-lite-web-blank-frames.md）
+  const frameDocs = new Map();       // 收進來的框架元素 → { doc, body, onLoad, miss }（文件或 body 被換掉時和這裡比對）
+  let docFrames = new WeakMap();     // 收進來的框架文件 → 它的框架元素（往上找祖先穿過框架邊界用）
+  let watchedDocs = new WeakSet();   // 已掛變動觀察的框架文件（觀察器解除就換新的）
+  const frameCands = new Map();      // 候選：同源、about: 網址，但還沒收的框架元素 → load 監聽（依登記先後）
+  const frameDirty = new Set();      // 文件／body 可能換了、剛載入完的框架元素：下一輪變動處理時核對
+  let frameOverflow = false;         // 候選名單滿過（有框架沒登記到）：之後靠有上限的重看找回來
+  let frameSweepDue = false;         // 該重新看一次主文件的 <iframe>
+  let frameSweepAt = -Infinity;      // 上次重看的時間
+  let frameSweepTimer = null;
+  let frameMiss = false;             // 有收進來的框架現在不能掃（藏起來、縮小）：之後顯示出來要補掃
+  let frameResizeOn = false;         // 已經在聽視窗的 resize（頁面上有這種框架才聽）
   const rootListeners = [];          // 各 shadow root 的 slotchange 監聽（和變動觀察一起掛、一起解除）
   let rootListenMax = WEB_ROOT_LISTEN_MIN;
   let slotSeen = new WeakMap();      // 宿主的子節點 → 掃到時它放進的 <slot>（之後指派變了要重來，見 slotCheck）
@@ -10457,6 +10483,7 @@ function startWebpage(diag, loaderHost, live) {
     try { slot = n.assignedSlot || null; } catch (_) { slot = null; }
     if (slot) return slot;
     const p = n.parentNode;
+    if (p && p.nodeType === 9 && !isMain(p)) return frameElOf(p);   // 框架文件的 <html> → 框架元素（穿過框架邊界）
     return p && p.nodeType === 11 && p.host ? p.host : (p || null);
   }
 
@@ -10469,6 +10496,12 @@ function startWebpage(diag, loaderHost, live) {
       return sr.childNodes || [];
     }
     const tag = tagOf(el);
+    if (tag === 'IFRAME') {
+      // 沒有網址的同源框架：畫面上接在它底下的是框架文件的 body（走到時順手記下來、掛變動觀察）
+      const fd = frameDocOf(el);
+      if (fd) { frameAdopt(el, fd); return fd.body ? [fd.body] : []; }
+      return el.childNodes || [];
+    }
     if (tag === 'SLOT') {
       let got = null;
       try { got = typeof el.assignedNodes === 'function' ? el.assignedNodes() : null; } catch (_) { got = null; }
@@ -10526,24 +10559,297 @@ function startWebpage(diag, loaderHost, live) {
     if (name) el.setAttribute('slot', name);
   }
 
-  // 節點所在的 shadow root（在主文件裡 → null）
+  // 節點所在的 shadow root 或框架文件（在主文件裡 → null）
   function rootOf(n) {
     let top = n;
     while (top && top.parentNode) top = top.parentNode;
-    return top && top.nodeType === 11 && top.host ? top : null;
+    if (top && top.nodeType === 11 && top.host) return top;
+    return top && top.nodeType === 9 && !isMain(top) ? top : null;
   }
 
-  // 雙語模式的譯文元素樣式進不了 shadow root：第一次在某個 root 插譯文時放一份（id 同主文件的，掃描略過；還原時拿掉）
+  // 雙語模式的譯文元素樣式進不了 shadow root／框架文件：第一次在某個 root 插譯文時放一份（id 同主文件的，掃描略過；還原時拿掉）。
+  // 框架文件的放進它的 head（沒有就 <html>）；「還在不在」shadow root 看樣式的父節點是不是它，文件看樣式還接在這份文件上
+  // （只換 body 時 head 裡的樣式還在，不重放）
   function styleRoot(el) {
     const sr = rootOf(el);
     if (!sr) return;
+    const isDoc = sr.nodeType === 9;
     const had = rootStyles.get(sr);
-    if (had && had.parentNode === sr) return;   // 被網站重繪掉了就再放一份
-    const st = doc.createElement('style');
+    if (had && (isDoc ? had.isConnected && had.ownerDocument === sr : had.parentNode === sr)) return;   // 被網站重繪掉了就再放一份
+    const st = docOf(el).createElement('style');
     st.id = WEB_STYLE_ID;
     st.textContent = WEB_PAGE_CSS;
-    sr.appendChild(st);
+    (isDoc ? (sr.head || sr.documentElement) : sr).appendChild(st);
     rootStyles.set(sr, st);
+  }
+
+  // ---- 沒有網址的同源內嵌框架（about:blank／srcdoc；plans/imt-lite-web-blank-frames.md）----
+  // 油猴不會注入這種框架，裡面的字由這一份腳本直接掃：框架文件和 shadow root 一樣是「另一棵樹，畫面上接在某個元素底下」。
+  // 不握手、不占框架名額、不另開佇列（算這一頁的一部分）；有網址的同源／跨網域框架照舊走握手那條路，這裡不碰。
+  // 跨 realm：不用 instanceof；建節點用節點所在的文件（docOf）、量樣式用那份文件的視窗（computed）
+
+  // 節點所在的文件（拿不到就當主文件）
+  function docOf(ref) {
+    return (ref && ref.ownerDocument) || doc;
+  }
+
+  // 節點所在的文件是編輯區（所見即所得編輯器）：designMode 開著（沒有 contenteditable 屬性，skipOf 的屬性判斷看不到）；
+  // 框架文件另看 body 是不是可編輯。讀不到一律當成是（不寫）
+  function docLocked(node) {
+    try {
+      const d = node && node.nodeType === 9 ? node : docOf(node);
+      if (d.designMode === 'on') return true;
+      return !isMain(d) && !!d.body && d.body.isContentEditable === true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  // 框架文件的框架元素（收進來時記的；沒記到就問它的視窗）
+  function frameElOf(d) {
+    const known = docFrames.get(d);
+    if (known) return known;
+    try {
+      const w = d.defaultView;
+      const fe = w ? w.frameElement : null;
+      return fe && tagOf(fe) === 'IFRAME' ? fe : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // 節點還在畫面上的樹裡。在框架文件裡的：框架元素也要還連著、而且框架現在的文件還是這一份
+  // （框架被拿掉或換了文件之後，裡面的節點對那份已丟棄的文件仍然是 isConnected）
+  function alive(n) {
+    if (!n || !n.isConnected) return false;
+    const d = n.ownerDocument;
+    if (!d || isMain(d)) return true;
+    const fe = frameElOf(d);
+    if (!fe || !fe.isConnected) return false;
+    try { return fe.contentDocument === d; } catch (_) { return false; }
+  }
+
+  // 框架元素現在的文件：同源讀得到（丟例外或 null＝不同源，不碰）而且框架視窗的網址是 about:（about:blank／about:srcdoc）。
+  // 有 http(s) 網址的同源框架油猴會注入、走握手那條路（不能兩邊都翻）；blob:／data: 不收。
+  // 例外：空白框架被這一頁用 document.open() 重寫之後，瀏覽器照規格把它的網址改成呼叫那一頁的網址——沒有換頁、油猴一樣不會注入。
+  // 認定條件：網址（不看 #）和這一頁相同，而且 <iframe> 沒有 src（或 src 是 about:）；真的把自己這一頁再載入一次的框架有 src，不算。
+  // 已經來打過招呼的框架視窗（握手那條路在管）一律不碰
+  function frameProbe(el) {
+    try {
+      const d = el.contentDocument;
+      const w = el.contentWindow;
+      if (!d || !w || d.nodeType !== 9 || isMain(d)) return null;
+      const href = String(w.location.href);
+      // 已經收進來的那一份文件不再看網址（之後這一頁站內換頁、網址變了，那份文件還是同一份；真的換頁會是另一個 Document）
+      if (href.slice(0, 6) !== 'about:' && docFrames.get(d) !== el) {
+        const src = attrOfEl(el, 'src');
+        if (src !== null && src !== '' && String(src).trim().slice(0, 6).toLowerCase() !== 'about:') return null;
+        if (href.split('#')[0] !== String(location.href).split('#')[0]) return null;
+      }
+      for (const x of tf.grants) if (x.win === w) return null;
+      return d;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // 這份框架文件現在能不能掃：已載入而且有 body、不是編輯區、框架元素沒藏著、尺寸過 frameSizeOk（1×1 追蹤框架、收起來的廣告框架不收）
+  function frameUsable(el, d) {
+    try {
+      if (d.readyState === 'loading' || !d.body) return false;
+    } catch (_) {
+      return false;
+    }
+    if (docLocked(d) || hiddenReason(el) === 'hidden') return false;
+    let r = null;
+    try { r = el.getBoundingClientRect(); } catch (_) { r = null; }
+    return !!r && frameSizeOk(r.width, r.height);
+  }
+
+  // el 是不是要掃的「沒有網址的同源框架」：是就回它的文件，不是回 null。
+  // 只收一層（框架元素要在主文件裡）；同頁最多 WEB_BLANK_FRAME_MAX 份。同源、about: 網址這兩關過了就先登記成候選
+  // （在尺寸／可見判斷之前：一開始太小、藏著、還沒載入的，之後再看一次）
+  function frameDocOf(el) {
+    if (tagOf(el) !== 'IFRAME' || !isMain(docOf(el))) return null;
+    const d = frameProbe(el);
+    if (!d) return null;
+    const rec = frameDocs.get(el);
+    if (!rec) candNote(el);
+    if (!frameUsable(el, d)) { if (rec) { rec.miss = true; frameMiss = true; } return null; }
+    if (!rec && frameDocs.size >= WEB_BLANK_FRAME_MAX) {
+      for (const k of [...frameDocs.keys()]) if (!k.isConnected) frameForget(k);   // 已離開文件的先讓出名額
+      if (frameDocs.size >= WEB_BLANK_FRAME_MAX) return null;
+    }
+    return d;
+  }
+
+  // 登記候選並聽它的 load（翻譯中才記）。名單滿了：先淘汰已離開文件的，再淘汰登記最久的
+  function candNote(el) {
+    if (!mo || frameCands.has(el)) return;
+    if (frameCands.size >= WEB_FRAME_CAND_MAX) {
+      frameOverflow = true;
+      let out = null;
+      for (const c of frameCands.keys()) if (!c.isConnected) { out = c; break; }
+      candDrop(out || frameCands.keys().next().value);
+    }
+    const h = g(() => onFrameLoad(el), 'web-frame-load');
+    try { el.addEventListener('load', h); } catch (_) { return; }
+    frameCands.set(el, h);
+    watchResize();
+  }
+
+  // 視窗換大小時重看框架：頁面上有這種框架才聽（跟著 activeListeners 一起解除）
+  function watchResize() {
+    if (frameResizeOn) return;
+    frameResizeOn = true;
+    listen(activeListeners, win, 'resize', onFrameResize, { passive: true });
+  }
+
+  function candDrop(el) {
+    const h = frameCands.get(el);
+    if (h === undefined) return;
+    frameCands.delete(el);
+    try { el.removeEventListener('load', h); } catch (_) { /* 忽略 */ }
+  }
+
+  // 框架文件掛變動觀察：掛在 Document 節點本身（<html>／<body> 被換掉、document.open() 重寫時，紀錄的目標是 Document 或 <html>，
+  // 照樣收得到；只掛在 body 的話重寫之後就掛在已經不在文件裡的舊 body 上）。設定同主文件、同一個觀察器
+  function watchDoc(d) {
+    if (!mo || watchedDocs.has(d)) return;
+    watchedDocs.add(d);
+    try {
+      mo.observe(d, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: WEB_WATCH_ATTRS });
+    } catch (_) { /* 忽略 */ }
+  }
+
+  // 走訪到框架時（kidsOf）：第一次 → 記下 { doc, body }、掛觀察、聽 load；記過 → 和現在的比對（不一樣先把舊的作廢）
+  function frameAdopt(el, d) {
+    if (!mo) return;
+    let rec = frameDocs.get(el);
+    if (rec && (rec.doc !== d || rec.body !== d.body)) { frameSync(el); rec = frameDocs.get(el); }
+    if (rec) { rec.miss = false; return; }
+    let h = frameCands.get(el);
+    if (h !== undefined) {
+      frameCands.delete(el);   // 候選轉正：load 監聽沿用
+    } else {
+      h = g(() => onFrameLoad(el), 'web-frame-load');
+      try { el.addEventListener('load', h); } catch (_) { h = null; }
+    }
+    frameDocs.set(el, { doc: d, body: d.body, onLoad: h, miss: false });
+    docFrames.set(d, el);
+    watchDoc(d);
+    watchResize();
+    diag('web-blank-frame', { add: 1, n: frameDocs.size });   // 只有數量
+  }
+
+  // 不再記這個框架（離開文件、變成有網址）：解除 load 監聽、放過的樣式紀錄跟著刪
+  function frameForget(el) {
+    const rec = frameDocs.get(el);
+    if (!rec) return;
+    frameDocs.delete(el);
+    if (rec.onLoad) { try { el.removeEventListener('load', rec.onLoad); } catch (_) { /* 忽略 */ } }
+    const st = rootStyles.get(rec.doc);
+    if (st) { rootStyles.delete(rec.doc); try { st.remove(); } catch (_) { /* 忽略 */ } }
+  }
+
+  // 比對框架「現在的文件與 body」和記下來的（三個地方會問：變動紀錄的目標是框架的 Document／<html>、走訪到這個框架、框架的 load）。
+  // 不一樣 → 舊文件裡的段落全部作廢（譯文拿掉、換過的字不再佔用、在途的結果回來不寫），記錄更新；回 true＝換過（呼叫端排重掃）。
+  // 文件換了（改 src／srcdoc、重新載入）：樣式紀錄刪掉、新文件重新掛觀察；變成有網址或讀不到 → 不再當根。
+  // 文件沒換、只換了 body（含 document.open() 重寫：同一個 Document 物件）：head 裡的樣式還接在這份文件上就留著紀錄、不重放
+  function frameSync(el) {
+    const rec = frameDocs.get(el);
+    if (!rec) return false;
+    const d = frameProbe(el);
+    const body = d ? d.body || null : null;
+    if (d === rec.doc && body === rec.body) return false;
+    const old = rec.doc;
+    let dropped = 0;
+    for (const P of [...paras.values()]) if (docOf(P.el) === old) { dropPara(P); dropped++; }
+    if (d !== old) {
+      if (!d) {
+        frameForget(el);
+      } else {
+        const st = rootStyles.get(old);
+        if (st) { rootStyles.delete(old); try { st.remove(); } catch (_) { /* 忽略 */ } }
+        rec.doc = d;
+        rec.body = body;
+        docFrames.set(d, el);
+        watchDoc(d);
+      }
+    } else {
+      const st = rootStyles.get(old);
+      if (st && !(st.isConnected && st.ownerDocument === old)) rootStyles.delete(old);
+      rec.body = body;
+    }
+    diag('web-blank-frame', { reset: d === old ? 'body' : 'doc', dropped, n: frameDocs.size });
+    return true;
+  }
+
+  function onFrameLoad(el) {
+    if (state !== 'on' || halted) return;
+    frameDirty.add(el);
+    if (mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
+  }
+
+  // 視窗換大小：原本太小的框架可能夠大了
+  function onFrameResize() {
+    if (state !== 'on' || halted || (!frameCands.size && !frameDocs.size && !frameOverflow)) return;
+    if (frameOverflow) frameSweepDue = true;
+    if (mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
+  }
+
+  // 每輪變動處理看一次框架（和 lateHosts 同一個時機）：
+  // - 收進來的：框架離開文件 → 不再記（裡面的段落由 paraAlive 清掉）；文件或 body 換了 → 重掃；之前變得不能掃（藏起來、縮小）現在又可以 → 重掃
+  // - 剛 load 的、候選名單裡的：現在符合條件 → 重掃（走訪到時才正式收進來）
+  // - 候選名單滿過（frameOverflow：有框架沒登記到）而且有「顯示出來」訊號或視窗換大小：重新看主文件的前 WEB_FRAME_SWEEP_MAX 個 <iframe>，
+  //   符合條件的一律重掃（和名單滿不滿無關）；最短隔 WEB_FRAME_SWEEP_GAP_MS，沒到就等到了再看一次
+  function frameCheck(changed, roots) {
+    const hit = (el) => {
+      const rec = frameDocs.get(el);
+      changed.push(el);
+      roots.push(rec && rec.body ? rec.body : el);
+    };
+    for (const [el, rec] of [...frameDocs]) {
+      if (!el.isConnected) { frameForget(el); continue; }
+      if (frameSync(el)) { if (frameDocs.has(el)) hit(el); continue; }
+      if (rec.miss && frameDocOf(el)) { rec.miss = false; hit(el); }
+    }
+    frameMiss = false;
+    for (const rec of frameDocs.values()) if (rec.miss) { frameMiss = true; break; }
+    const retry = (el) => {
+      if (frameDocs.has(el)) return;
+      const d = frameDocOf(el);
+      if (!d) return;
+      if (paraOf(el)) frameAdopt(el, d);   // 在已登記的段落裡：段落文字沒變就不會重新走訪，這裡直接收
+      hit(el);
+    };
+    for (const el of [...frameDirty]) if (el.isConnected) retry(el);
+    frameDirty.clear();
+    for (const el of [...frameCands.keys()]) {
+      if (!el.isConnected || !frameProbe(el)) { candDrop(el); continue; }   // 離開文件、變成有網址或讀不到了：不再記
+      retry(el);
+    }
+    if (!frameSweepDue) return;
+    const now = performance.now();
+    if (now - frameSweepAt < WEB_FRAME_SWEEP_GAP_MS) {
+      if (frameSweepTimer === null) frameSweepTimer = setTimeout(g(frameSweepTick, 'web-frame-sweep'), Math.ceil(WEB_FRAME_SWEEP_GAP_MS - (now - frameSweepAt)));
+      return;
+    }
+    frameSweepDue = false;
+    frameSweepAt = now;
+    let list = [];
+    try { list = doc.querySelectorAll('iframe') || []; } catch (_) { list = []; }
+    for (let i = 0; i < list.length && i < WEB_FRAME_SWEEP_MAX; i++) {
+      const el = list[i];
+      if (frameDocs.has(el) || frameCands.has(el)) continue;   // 上面看過了
+      retry(el);
+    }
+  }
+
+  function frameSweepTick() {
+    frameSweepTimer = null;
+    if (state !== 'on' || halted || !frameSweepDue) return;
+    if (mutTimer === null) mutationTick();   // 已經排了一輪的話，那一輪會看
   }
 
   // ---- 下拉選單選項、輸入框提示字（plans/imt-lite-web-embedded.md 第 1、2 項；只在僅譯文模式）----
@@ -10624,11 +10930,13 @@ function startWebpage(diag, loaderHost, live) {
   // 強制略過的子樹：回原因；'own'＝自己插入的節點（不算被跳過的內容）
   function skipOf(el) {
     const tag = tagOf(el);
-    if (WEB_SKIP_MEDIA.has(tag)) return 'media';
+    // 沒有網址的同源框架（frameDocOf）不算媒體：走進去掃它的文件；其餘框架照舊整個略過
+    if (WEB_SKIP_MEDIA.has(tag) && !(tag === 'IFRAME' && frameDocOf(el))) return 'media';
     if (WEB_SKIP_CODE.has(tag)) return 'code';
     if (WEB_SKIP_FORM.has(tag) && !(WEB_FORM_TEXT.has(tag) && inPlace())) return 'form';
     const id = el.id;
     if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === LIVE_HOST_ID || id === 'dv-web-player') return 'own';
+    if (docLocked(el)) return 'editable';   // 所在文件是編輯區（designMode；主文件也適用）：使用者的草稿不送、不改
     const ce = attrOfEl(el, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return 'editable';
     const role = String(attrOfEl(el, 'role') || '').toLowerCase();
@@ -10685,7 +10993,14 @@ function startWebpage(diag, loaderHost, live) {
 
   function isBlockish(el) {
     const tag = tagOf(el);
-    return WEB_BLOCK_TAGS.has(tag) || WEB_LIST_TAGS.has(tag);
+    return WEB_BLOCK_TAGS.has(tag) || WEB_LIST_TAGS.has(tag) || isFrameBody(el);
+  }
+
+  // 框架文件的 body：一律當區塊（段落不跨框架邊界——框架外的字和框架裡的字不併成一段；重掃也只需要從它開始）
+  function isFrameBody(el) {
+    if (tagOf(el) !== 'BODY') return false;
+    const d = el.ownerDocument;
+    return !!d && !isMain(d) && d.body === el;
   }
 
   // 第一個自己和祖先都沒被排除的 main（只對候選往上查，不對每個元素算樣式）；都不合格回 null
@@ -10749,7 +11064,7 @@ function startWebpage(diag, loaderHost, live) {
     const frame = (el, tag, inSec, parent) => {
       const cs = computed(el);
       const disp = cs ? String(cs.display || '') : '';
-      const hard = WEB_BLOCK_TAGS.has(tag) || tag === 'OPTION';
+      const hard = WEB_BLOCK_TAGS.has(tag) || tag === 'OPTION' || isFrameBody(el);
       const ctl = isLinkEl(el);
       const inCtl = parent ? (parent.inCtl || parent.ctl) : inCtlUp(el);
       const soft = !!parent && !hard && !inCtl && disp !== 'contents' && (parent.items || isBlockDisplay(disp));
@@ -10836,6 +11151,9 @@ function startWebpage(diag, loaderHost, live) {
       if (mixed) emitSegments(f);
       if (f.isBlock && !mixed && !f.soft && f.text) emit(f.el, false, f.order, f.inSec);
       if (!parent) continue;
+      // 框架（沒有網址的同源框架，見 frameDocOf）：裡面的段落各自成段，對外層來說和以前一樣是一個略過的元素
+      // （外層不因為框架裡有字而變成混合容器、也不把框架裡的字併進自己的段落）
+      if (f.tag === 'IFRAME') continue;
       if (f.isBlock || (mixed && (f.text || f.blockText))) {
         if (f.soft && !mixed && f.text) {
           // soft 區塊先當候選：上一層決定要拆（各自成段）還是整段（併進去）
@@ -10957,6 +11275,7 @@ function startWebpage(diag, loaderHost, live) {
       const tag = tagOf(n);
       if (tag === 'RT' || tag === 'RP') continue;
       if (tag === 'BR') { parts.push(' '); tmpl.push(' '); continue; }
+      if (tag === 'IFRAME') continue;   // 框架裡的字不算外層段落的（裡面的段落各自成段，見 collectParas）
       // 跳過的子樹（含只給讀屏的文字、自己插的譯文）與範圍外的區塊：不收、原樣留著
       if (skipNote(n) || landmark(n, tag, inSec, scope)) continue;
       // 區塊系 display 或 flex／grid 子項：前後用空白隔開（按鈕裡的 block 子元素不黏字，web-fixes2 步驟 6）
@@ -11085,7 +11404,7 @@ function startWebpage(diag, loaderHost, live) {
     }
     // 焦點不在任何單位裡（搬動會讓焦點跑掉）
     let ae = null;
-    try { ae = doc.activeElement; } catch (_) { ae = null; }
+    try { ae = docOf(el).activeElement; } catch (_) { ae = null; }
     for (let n = ae, hop = 0; n && n !== el && hop < 64; n = n.parentNode, hop++) {
       if (n.parentNode !== el) continue;
       if (els.indexOf(n) !== -1) return no('focus');
@@ -11228,7 +11547,7 @@ function startWebpage(diag, loaderHost, live) {
         wrote++;
       }
       for (const val of plan.make) {
-        const t = doc.createTextNode(val);
+        const t = docOf(el).createTextNode(val);   // 用段落所在的文件建（框架文件裡的段落）
         madeText.add(t);
         rec.made.push(t);
       }
@@ -11368,6 +11687,7 @@ function startWebpage(diag, loaderHost, live) {
     // 選項與提示字只在僅譯文模式翻；提示字：欄位之後變成不該碰的（改成密碼欄、名稱變敏感、標了不翻譯）就不翻
     if (!why && (P.ph || P.opt) && !inPlace()) why = 'form';
     if (!why && P.ph && (!phWanted(P.el) || phSkip(P.el) === 'no-translate')) why = 'form';
+    if (!why && docLocked(P.el)) why = 'editable';   // 所在文件變成編輯區（designMode）
     P.skip = why || null;
   }
 
@@ -11388,7 +11708,7 @@ function startWebpage(diag, loaderHost, live) {
     paras.set(P.key, P);
     byId.set(P.id, P);
     // 不是區塊標籤的段落（按鈕、連結、行內片段、display 才是區塊的）：外層之後被收成一整段時要丟掉（選項、提示字不算）
-    if (!ph && !P.opt && (frag || !WEB_BLOCK_TAGS.has(tagOf(el)))) ctlParas.add(P);
+    if (!ph && !P.opt && (frag || !(WEB_BLOCK_TAGS.has(tagOf(el)) || isFrameBody(el)))) ctlParas.add(P);
     classify(P);
     if (P.skip) P.state = 'skip';
     return P;
@@ -11396,7 +11716,7 @@ function startWebpage(diag, loaderHost, live) {
 
   // 段落還在頁面上（片段：鍵節點還在原本的容器裡）
   function paraAlive(P) {
-    return P.frag ? !!P.key && P.key.isConnected && upOf(P.key) === P.el : P.el.isConnected;
+    return P.frag ? !!P.key && alive(P.key) && upOf(P.key) === P.el : alive(P.el);
   }
 
   // 交給可視範圍觀察。選項沒有自己的版面框（收合的下拉選單裡觀察不到）：改看它的 <select>，進入範圍時整個選單的選項一起排隊。
@@ -11442,7 +11762,7 @@ function startWebpage(diag, loaderHost, live) {
       const n = stack.pop();
       const B = paras.get(n);
       if (B && B !== outer && ctlParas.has(B)) dropPara(B);
-      if (n.nodeType === 1) { const kids = kidsOf(n); for (let i = 0; i < kids.length; i++) stack.push(kids[i]); }
+      if (n.nodeType === 1 && tagOf(n) !== 'IFRAME') { const kids = kidsOf(n); for (let i = 0; i < kids.length; i++) stack.push(kids[i]); }   // 框架裡的段落不算外層的
     }
   }
 
@@ -11564,11 +11884,19 @@ function startWebpage(diag, loaderHost, live) {
     return true;
   }
 
+  // 段落所在的文件變成編輯區：這一段之後不翻、不寫（在途的結果作廢）；頁面上的東西一個都不動（使用者可能正在編輯）
+  function lockPara(P) {
+    P.ver++;
+    P.skip = 'editable';
+    P.state = 'skip';
+    diag('web-blank-frame', { locked: 1 });
+  }
+
   // ---- 譯文套用與還原（設計第 6 節；僅譯文模式改成原地換字）----
   function insideMode(P) {
     // 連結自己是一段（混合容器裡的連結、flex 導覽列的項目）：譯文放在連結裡（保留點擊範圍）
     if (tagOf(P.el) === 'SLOT') return false;   // 放進 <slot> 裡的東西畫不出來（有內容放進來時）：譯文接在 slot 後面
-    if (P.prefix || WEB_INSIDE_TAGS.has(tagOf(P.el)) || isLinkEl(P.el) || !P.el.parentNode) return true;
+    if (P.prefix || WEB_INSIDE_TAGS.has(tagOf(P.el)) || isLinkEl(P.el) || !P.el.parentNode || isFrameBody(P.el)) return true;
     const ps = computed(upOf(P.el));
     return !!(ps && /flex|grid/.test(String(ps.display || '')));
   }
@@ -11596,6 +11924,8 @@ function startWebpage(diag, loaderHost, live) {
   function applyTranslation(P, tr) {
     // 不變式：寫譯文前先收掉暫時顯示（含轉交中）的譯文（P.res 放回套用前的）。暫時顯示自己寫入前已先收回，這裡不會碰到它
     if (P.provisional) removeTr(P);
+    // 寫入前再查一次：段落所在的文件在等譯文的期間變成編輯區（編輯器常在載入後才打開 designMode）→ 不寫、這一段作廢
+    if (docLocked(P.el)) { lockPara(P); return false; }
     if (P.ph) return applyPlaceholder(P, isObj(tr) ? '' : String(tr));
     const flow = isObj(tr) && Array.isArray(tr.flow) ? tr : null;   // 行內重排的結果 { flow, units, text, inl }
     const segs = !flow && isObj(tr) && Array.isArray(tr.segs) ? tr.segs : null;
@@ -11638,7 +11968,7 @@ function startWebpage(diag, loaderHost, live) {
     const src = x.src;
     const scs = computed(src);
     const inside = P.frag ? true : insideMode(P);
-    const el = doc.createElement(inside ? 'span' : 'div');
+    const el = docOf(P.el).createElement(inside ? 'span' : 'div');   // 用段落所在的文件建（框架文件裡的段落）
     el.className = 'imt-lite-tr';
     el.setAttribute('data-imt-tr', '1');
     el.setAttribute('lang', langTagFor(v.targetLang));
@@ -11836,6 +12166,7 @@ function startWebpage(diag, loaderHost, live) {
   // n 底下（不含文字那一支 path）有沒有蓋住 ref 整個文字框的 img／video：要定位（它或它到 n 之間的祖先是 absolute／fixed），
   // 或文字那一側是定位的（疊在圖上）。只往下看 3 層、每層前 20 個，不掃整棵樹
   function mediaUnder(n, path, ref, textPos) {
+    if (docOf(n) !== docOf(ref)) return false;   // 往上穿過了框架邊界：兩份文件的座標不能直接比
     let r = null;
     try { r = ref.getBoundingClientRect(); } catch (_) { r = null; }
     if (!r || !(r.width > 0) || !(r.height > 0)) return false;
@@ -11891,6 +12222,13 @@ function startWebpage(diag, loaderHost, live) {
       } catch (_) { /* 忽略 */ }
     }
     rootStyles.clear();
+    // 沒有網址的同源框架文件（主文件的查詢進不去）：收進來的每一份都清（僅譯文模式沒放樣式，不在 rootStyles 裡）
+    for (const rec of frameDocs.values()) {
+      try {
+        for (const el of Array.from(rec.doc.querySelectorAll('[data-imt-tr]'))) { el.remove(); removed++; }
+        for (const st of Array.from(rec.doc.querySelectorAll(`#${WEB_STYLE_ID}`))) st.remove();
+      } catch (_) { /* 忽略 */ }
+    }
     // 選項釘上去的 value
     for (const opt of [...pins.keys()]) unpinOption(opt, null);
     return removed;
@@ -11900,6 +12238,18 @@ function startWebpage(diag, loaderHost, live) {
   function inViewport(rect) {
     const h = finiteOr(win.innerHeight, 0);
     return !!rect && h > 0 && rect.top < h && rect.bottom > 0;
+  }
+
+  // 可視範圍觀察回報的位置是元素所在那份文件的座標：框架文件裡的元素要加上框架元素在主視窗裡的位置，才能跟主視窗的高度比
+  function inViewportOf(el, rect) {
+    const d = el && rect ? el.ownerDocument : null;
+    if (!d || isMain(d)) return inViewport(rect);
+    const fe = frameElOf(d);
+    let fr = null;
+    try { fr = fe ? fe.getBoundingClientRect() : null; } catch (_) { fr = null; }
+    if (!fr) return inViewport(rect);
+    const dy = finiteOr(fr.top, 0) + finiteOr(fe.clientTop, 0);
+    return inViewport({ top: rect.top + dy, bottom: rect.bottom + dy });
   }
 
   function enqueue(P, urgent) {
@@ -12297,6 +12647,20 @@ function startWebpage(diag, loaderHost, live) {
     revealDue = false;
     pageHidden = false;
     ballCheck = false;
+    // 沒有網址的同源框架：候選名單清掉、load 監聽全部解除；框架文件的觀察跟著同一個觀察器一起解除了。
+    // 收進來的紀錄（frameDocs）留到還原：停下來後頁面上還有譯文，還原時要進每一份框架文件清乾淨（sweepPage）
+    for (const el of [...frameCands.keys()]) candDrop(el);
+    for (const [el, rec] of frameDocs) {
+      if (rec.onLoad) { try { el.removeEventListener('load', rec.onLoad); } catch (_) { /* 忽略 */ } }
+      rec.onLoad = null;
+    }
+    frameDirty.clear();
+    watchedDocs = new WeakSet();
+    frameOverflow = false;
+    frameMiss = false;
+    frameSweepDue = false;
+    frameResizeOn = false;   // 監聽在 activeListeners 裡，呼叫端接著一起解除
+    if (frameSweepTimer !== null) { clearTimeout(frameSweepTimer); frameSweepTimer = null; }
   }
 
   // ---- 掃描與動態內容 ----
@@ -12336,7 +12700,8 @@ function startWebpage(diag, loaderHost, live) {
     const root = scopeRoot();
     if (!root) return;
     const counts = adopt(collectParas(root.el, root), initial);
-    diag('web-scan', { initial, ...counts, shadow: rootCount });   // opt／ph／shadow：選項段、提示字段、掛了觀察的 shadow root 數
+    // opt／ph／shadow／bf：選項段、提示字段、掛了觀察的 shadow root 數、收進來的沒有網址的同源框架數
+    diag('web-scan', { initial, ...counts, shadow: rootCount, bf: frameDocs.size });
   }
 
   // 已翻（或排隊中）段落的文字被網頁改掉：拿掉舊譯文、重新排進待翻
@@ -12347,6 +12712,7 @@ function startWebpage(diag, loaderHost, live) {
     }
     if (P.state === 'sending') return;   // 回來時寫入前的核對會處理
     if (P.skip === 'fight') return;      // 和網站拉鋸放棄的段落：不再動
+    if (docLocked(P.el)) { if (P.skip !== 'editable') lockPara(P); return; }   // 所在文件變成編輯區：不再動（不放回、不重翻）
     if (orderBroken(P.el)) {
       // 行內重排搬過元素的段落，子節點被網站動過（增減、或只是把既有節點搬回原順序——文字沒變也算，下面的捷徑看不出來）：
       // 先放回原本的順序與原文，再照「內容變了」重來（對照表命中就不重送）；一再發生 → 這一段改用現行格式
@@ -12385,6 +12751,7 @@ function startWebpage(diag, loaderHost, live) {
     if (!r.t0 || now - r.t0 > WEB_FIGHT_WINDOW_MS) { r.t0 = now; r.hits = 0; }
     r.hits++;
     if (r.hits >= WEB_FIGHT_MAX) { giveUp(r.P); return; }
+    if (docLocked(node)) { owned.delete(node); return; }   // 所在文件變成編輯區：不再寫回，節點交還
     node.nodeValue = r.written;
   }
 
@@ -12440,7 +12807,7 @@ function startWebpage(diag, loaderHost, live) {
   function readoptButtons(P) {
     const root = { el: P.el, scope: P.ctx && P.ctx.scope, inSec: !!(P.ctx && P.ctx.inSec) };
     const found = [];
-    const elsUnder = (el) => Array.from(kidsOf(el)).filter((k) => k.nodeType === 1);
+    const elsUnder = (el) => (tagOf(el) === 'IFRAME' ? [] : Array.from(kidsOf(el)).filter((k) => k.nodeType === 1));   // 不進框架
     const hasBlock = (el) => {
       const stack = elsUnder(el);
       while (stack.length) { const k = stack.pop(); if (isBlockish(k)) return true; stack.push(...elsUnder(k)); }
@@ -12466,6 +12833,7 @@ function startWebpage(diag, loaderHost, live) {
     let n = node;
     while (n && n !== doc.body && n !== doc.documentElement) {
       if (n.nodeType === 1 && paras.has(n)) return paras.get(n);
+      if (n.nodeType === 1 && isFrameBody(n)) return null;   // 段落不跨框架邊界：框架裡的節點不算外層段落的
       n = upOf(n);
     }
     return null;
@@ -12486,7 +12854,7 @@ function startWebpage(diag, loaderHost, live) {
 
   // 藏著的元素可能變看得到了：節流地重新看一次記下來的清單（不碰已翻段落，只決定要不要重掃）
   function scheduleReveal() {
-    if (!hiddenSeen.size && !pageHidden && !lateHosts.size) return;
+    if (!hiddenSeen.size && !pageHidden && !lateHosts.size && !frameCands.size && !frameOverflow && !frameMiss) return;
     revealDue = true;
     if (mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
   }
@@ -12593,7 +12961,7 @@ function startWebpage(diag, loaderHost, live) {
       if (r.type === 'attributes') {
         if (r.attributeName === 'placeholder') { onPhAttr(r.target); continue; }
         if (r.attributeName === 'slot' || r.attributeName === 'name') { onSlotAttr(r.target, r.attributeName); continue; }
-        if ((hiddenSeen.size || pageHidden || lateHosts.size) && !isOwnNode(r.target)) revealDue = true;
+        if ((hiddenSeen.size || pageHidden || lateHosts.size || frameCands.size || frameOverflow || frameMiss) && !isOwnNode(r.target)) revealDue = true;
         continue;
       }
       if (r.type === 'characterData') {
@@ -12623,6 +12991,14 @@ function startWebpage(diag, loaderHost, live) {
       }
       if (r.type !== 'childList') continue;
       if (r.target === doc.documentElement) { ballCheck = true; continue; }
+      // 框架文件的 Document／<html> 的子節點變了（document.open() 重寫、<html>／<body> 被換掉）：記下那個框架，變動處理時核對
+      const rt = r.target;
+      const fdoc = rt && rt.nodeType === 9 ? rt : (rt && rt.nodeType === 1 && rt.parentNode && rt.parentNode.nodeType === 9 ? rt.parentNode : null);
+      if (fdoc && !isMain(fdoc)) {
+        const fe = frameElOf(fdoc);
+        if (fe) frameDirty.add(fe);
+        continue;
+      }
       const added = Array.from(r.addedNodes || []).filter((n) => !isOwnNode(n));
       const removed = Array.from(r.removedNodes || []).filter((n) => !isOwnNode(n));
       if (!added.length && !removed.length) continue;   // 只有自己插入／拿掉的譯文
@@ -12643,7 +13019,7 @@ function startWebpage(diag, loaderHost, live) {
       // 新增文字節點：所在元素當新增子樹重掃
       if (target && target.nodeType === 1 && added.some((a) => a.nodeType === 3)) addedRoots.add(target);
     }
-    if (mutTimer === null && (revealDue || ballCheck || slotHosts.size || slotDirty.size || changedNodes.size || changedParas.size || addedRoots.size || removedFrom.size)) {
+    if (mutTimer === null && (revealDue || ballCheck || frameDirty.size || slotHosts.size || slotDirty.size || changedNodes.size || changedParas.size || addedRoots.size || removedFrom.size)) {
       mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
     }
   }
@@ -12660,7 +13036,7 @@ function startWebpage(diag, loaderHost, live) {
     const root = scopeRoot();
     if (!root) return;
     for (const el of [...hiddenSeen]) {
-      if (!el.isConnected || !isWithin(el, root.el, null)) { hiddenSeen.delete(el); continue; }
+      if (!alive(el) || !isWithin(el, root.el, null)) { hiddenSeen.delete(el); continue; }
       // 欄位本身在 skipOf 一律略過：記下來的是「提示字因為欄位藏著沒收」，只看還藏不藏
       const field = WEB_FIELD_TAGS.has(tagOf(el));
       if (field ? hiddenReason(el) : skipOf(el)) continue;
@@ -12718,8 +13094,10 @@ function startWebpage(diag, loaderHost, live) {
       for (const t of removedFrom) if (hosts.has(t)) roots.push(t);
       removedFrom.clear();
     }
+    if (revealDue && frameOverflow) frameSweepDue = true;   // 「顯示出來」訊號：候選名單滿過的話，另外重新看一次主文件的框架
     if (revealDue) revealCheck(changed, roots);
     if (lateHosts.size) lateCheck(changed, roots);
+    if (frameDocs.size || frameCands.size || frameDirty.size || frameSweepDue) frameCheck(changed, roots);
     let pruned = 0;
     if (slotHosts.size) {
       const moved = new Set();
@@ -12745,7 +13123,7 @@ function startWebpage(diag, loaderHost, live) {
       const done = new Set();
       const fields = inPlace();
       for (const r of roots) {
-        if (!r.isConnected) continue;
+        if (!alive(r)) continue;
         if (paraOf(r)) {
           // 已登記段落裡新增的東西由該段的文字比對處理；欄位的提示字不在段落文字裡 → 只另外收提示字（只看新增的這一塊）
           if (!fields || r.nodeType !== 1 || done.has(r)) continue;
@@ -12776,8 +13154,8 @@ function startWebpage(diag, loaderHost, live) {
       if (P.state !== 'sending' && !paraAlive(P)) { dropPara(P); pruned++; }
     }
     // 換過字、已離開文件的節點不再佔用（記憶體裡的原文移到 lost：網站之後把它放回來時，擷取文字照樣讀原文）
-    for (const [n, r] of [...owned]) if (!n.isConnected) { owned.delete(n); lost.set(n, r); }
-    for (const el of [...ordered.keys()]) if (!el.isConnected) ordered.delete(el);   // 搬過元素、已離開文件的段落元素：不再記
+    for (const [n, r] of [...owned]) if (!alive(n)) { owned.delete(n); lost.set(n, r); }
+    for (const el of [...ordered.keys()]) if (!alive(el)) ordered.delete(el);   // 搬過元素、已離開文件的段落元素：不再記
     if (seen.size || added || pruned) diag('web-mutation', { changed: seen.size, found: added, pruned });
     if (slotDirty.size && slotEmptied() && mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
   }
@@ -12794,11 +13172,11 @@ function startWebpage(diag, loaderHost, live) {
         if (!set) continue;
         selWatch.delete(e.target);
         if (io) io.unobserve(e.target);
-        const now = inViewport(e.boundingClientRect);
+        const now = inViewportOf(e.target, e.boundingClientRect);
         for (const Q of set) if (byId.get(Q.id) === Q && Q.state === 'idle') enqueue(Q, now);
         continue;
       }
-      const urgent = inViewport(e.boundingClientRect);
+      const urgent = inViewportOf(e.target, e.boundingClientRect);
       if (P.state === 'idle') {
         if (io) io.unobserve(P.el);
         enqueue(P, urgent);
@@ -12997,6 +13375,7 @@ function startWebpage(diag, loaderHost, live) {
     byId.clear();
     ctlParas.clear();
     const swept = sweepPage();
+    frameDocs.clear();
     state = 'off';
     halted = null;
     budget.resume();
@@ -13703,6 +14082,10 @@ function startWebpage(diag, loaderHost, live) {
       it = { win: src, n, caps: [] };
       tf.grants.push(it);
       diag('web-frame', { grant: true, n, frames: tf.grants.length, caps: frameCapsHas(caps, 'caps') });
+      // 這個框架由它自己那份腳本翻：先前若把它當成沒有網址的同源框架收進來（或列為候選），下一輪變動處理時放掉（frameProbe 不再認它）
+      if ((frameDocs.size || frameCands.size) && state === 'on' && !halted && mutTimer === null) {
+        mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
+      }
     }
     if (caps.length > 0) it.caps = caps;
     sessEnsure();
