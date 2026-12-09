@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.37
+// @version      0.15.38
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.37';
+const VERSION = '0.15.38';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -3105,7 +3105,22 @@ function webInlineSplit(text, n, strict) {
   return { units, free, order };
 }
 
-// 帶 units 的譯文 → { flow, units, text }；不合格回 null（合不合格和伺服器 inlineOk 同一套，兩邊一致由測試把關）。
+// 原樣單位（不採用模型寫的字）的標記裡，模型寫的字不含原文、而且比原文長得多 → 多半是把旁邊的句子寫進來了（用原文蓋掉就丟字）。
+// 長度：去空白後的字數，中日文一個字算兩個；門檻＝原文的 1.5 倍再加 2（body → 正文 這種單純改寫不算）。伺服器 inlineSwallowed 同一套
+const WEB_INLINE_PROSE_RE = /[\p{L}\p{N}\p{Sm}]/u;   // 有實質內容的字：字母、數字、數學符號（伺服器 inlinePieceOk 同一套）
+function webInlineWeight(text) {
+  let n = 0;
+  for (const ch of String(text).replace(/\s+/g, '')) n += WEB_CJK_CHAR_RE.test(ch) ? 2 : 1;
+  return n;
+}
+function webInlineSwallowed(own, raw) {
+  const o = String(own).trim();
+  const r = String(raw).trim();
+  return r.indexOf(o) === -1 && webInlineWeight(r) > webInlineWeight(o) * 1.5 + 2;
+}
+
+// 帶 units 的譯文 → { flow, units, text }；不合格回 null（合不合格和伺服器 inlineOk 同一套，兩邊一致由測試把關；
+// 例外：原樣單位吞字的檢查，伺服器只看得到「原文沒有字母」的單位，keep 指定的那些只有這裡驗）。
 // out＝模型的輸出；src＝送出的那份編碼後原文整段（「原文標記外有實質內容時，輸出標記外不可全空」要看原文才判得出來）。
 // - flow：輸出裡由左到右的順序，{ u: k }＝第 k 個單位（0 起算）、{ s: '字' }＝標記外的一段字（不會是空字串，可以只有一個空白）。
 // - units[k]：第 k 個單位要顯示的字——原文有字母 → 譯文（去頭尾空白）；原文沒有字母（[17]、數字）→ 原文，不採用模型寫的。
@@ -3122,21 +3137,35 @@ function webInlineDecode(out, src, esc, keep) {
   const b = webInlineSplit(o, n, false);
   if (!a || !b) return null;
   if (a.units.some((u, i) => WEB_LETTER_RE.test(u) && b.units[i].trim() === '')) return null;
-  if (a.free.some((f) => WEB_LETTER_RE.test(f) && !webMayDrop(f)) && b.free.join('').trim() === '') return null;
-  const un = (x) => (esc ? x.replace(/〚/g, '⟦').replace(/〛/g, '⟧') : x);
+  const un =(x) => (esc ? x.replace(/〚/g, '⟦').replace(/〛/g, '⟧') : x);
   const free = b.free.slice();
   const units = new Array(n);
   const shown = [];   // 依輸出的先後：各單位顯示的字
+  let swallowed = false;
   b.order.forEach((num, j) => {
     const raw = b.units[num - 1];
-    const lead = /^\s*/.exec(raw)[0];
-    const trail = lead.length === raw.length ? '' : /\s*$/.exec(raw)[0];
-    free[j] += lead;
-    free[j + 1] = trail + free[j + 1];
-    const asIs = !WEB_LETTER_RE.test(a.units[num - 1]) || !!(keep && keep[num - 1]);
-    units[num - 1] = un(asIs ? a.units[num - 1].trim() : raw.trim());
+    const own = a.units[num - 1].trim();
+    const asIs = !WEB_LETTER_RE.test(own) || !!(keep && keep[num - 1]);
+    // 原樣單位顯示原文、標記裡模型寫的字不用——模型把旁邊的句子寫進這對標記裡時（⟦1⟧fetch() 函式會拒絕⟦/1⟧），那些字會跟著不見：
+    // 標記裡找得到原文 → 前後多出來的字移到相鄰的標記外；找不到而且比原文長得多（webInlineSwallowed）→ 整段不合格
+    const at = asIs ? raw.indexOf(own) : -1;
+    if (at !== -1) {
+      free[j] += raw.slice(0, at);
+      free[j + 1] = raw.slice(at + own.length) + free[j + 1];
+    } else {
+      if (asIs && webInlineSwallowed(own, raw)) swallowed = true;
+      const lead = /^\s*/.exec(raw)[0];
+      const trail = lead.length === raw.length ? '' : /\s*$/.exec(raw)[0];
+      free[j] += lead;
+      free[j + 1] = trail + free[j + 1];
+    }
+    units[num - 1] = un(asIs ? own : raw.trim());
     shown.push(units[num - 1]);
   });
+  if (swallowed) return null;
+  // 原文標記外有實質內容 → 輸出標記外不可全空；只剩標點也算全空（整句被寫進連結裡、外面只留一個句號）。
+  // 在上面把原樣單位裡多出來的字移出來之後才看（伺服器看的是移之前的，比這裡嚴：那種它直接退回、不會送到這裡）
+  if (a.free.some((f) => WEB_LETTER_RE.test(f) && !webMayDrop(f)) && !WEB_INLINE_PROSE_RE.test(free.join(''))) return null;
   const flow = [];
   let text = '';
   for (let j = 0; j <= n; j++) {
@@ -5136,6 +5165,7 @@ const pure = {
   webInlineEncode,
   webInlineSplit,
   webInlineDecode,
+  webInlineSwallowed,
   WEB_KIND_MAX_CHARS,
   WEB_KIND_LEVELS,
   webKindShort,
@@ -11503,10 +11533,22 @@ function startWebpage(diag, loaderHost, live) {
     const cs = computed(c);
     if (!cs) return '';
     const d = String(cs.display || '').trim();
-    if (d === 'none') return 'hidden';
-    if (d !== 'inline') return '';
     const tag = tagOf(c);
-    if (WEB_INLINE_NO_MOVE.has(tag) || tag.indexOf('-') !== -1 || openRoot(c)) return '';
+    const touchy = (e, t) => WEB_INLINE_NO_MOVE.has(t) || t.indexOf('-') !== -1 || !!openRoot(e);
+    if (touchy(c, tag)) return '';
+    if (d === 'none') {
+      // 藏著的也可能被挪到（左邊有節點被拉過去時它得跟著重插）：裡面有搬動會有副作用的元素（框架、影音、自訂元素）就不算
+      const stack = Array.from(c.children || []);
+      for (let seen = 0; stack.length; seen++) {
+        if (seen >= WEB_INLINE_SCAN_MAX) return '';
+        const e = stack.pop();
+        if (touchy(e, tagOf(e))) return '';
+        const sub = e.children || [];
+        for (let i = 0; i < sub.length; i++) stack.push(sub[i]);
+      }
+      return 'hidden';
+    }
+    if (d !== 'inline') return '';
     const ce = attrOfEl(c, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return '';
     if ((c.children || []).length) return '';
@@ -11515,6 +11557,19 @@ function startWebpage(diag, loaderHost, live) {
     for (const which of ['::before', '::after']) {
       const content = pseudoContent(c, which);
       if (content !== 'none' && content !== 'normal') return '';
+    }
+    // 空白上畫了東西（填空題的底線 <u>&nbsp;&nbsp;</u>、背景色塊、邊框）：看得到，位置有意義 → 不算填充
+    const val = (v) => String(v === undefined || v === null ? '' : v).trim();
+    const deco = val(cs.textDecorationLine);
+    if (deco !== '' && deco !== 'none') return '';
+    const bg = val(cs.backgroundColor);
+    if (bg !== '' && bg !== 'transparent' && !/^rgba\([^)]*,\s*0\)$/.test(bg)) return '';
+    const img = val(cs.backgroundImage);
+    if (img !== '' && img !== 'none') return '';
+    for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+      const w = parseFloat(val(cs[`border${side}Width`]));
+      const st = val(cs[`border${side}Style`]);
+      if (w > 0 && st !== 'none' && st !== 'hidden') return '';
     }
     return 'blank';
   }
@@ -11984,8 +12039,12 @@ function startWebpage(diag, loaderHost, live) {
       // 伺服器已照 keep 驗過；這裡照現在的網頁結構再驗一次（舊版伺服器不認得 keep 也擋得住）
       const segs = webMarkDecode(out, src, f.esc, mustOf(P));
       // 程式碼那幾格要和原文一樣（壓過空白後）：被改寫（識別字被翻成中文）或別格的字被挪進來 → 當成標記不合格，
-      // 改逐節點送（程式碼節點不送、原樣留著）
-      if (segs && P.tn.some((t, i) => t.code && normalizeWebText(segs[i]) !== normalizeWebText(src[i]))) return null;
+      // 改逐節點送（程式碼節點不送、原樣留著）。沒有字母的程式碼格（404）留空不算——那一格本來就允許空、寫入時照樣留原文
+      if (segs && P.tn.some((t, i) => {
+        if (!t.code) return false;
+        const got = normalizeWebText(segs[i]);
+        return got !== normalizeWebText(src[i]) && !(got === '' && !WEB_LETTER_RE.test(src[i]));
+      })) return null;
       return segs ? { segs } : null;
     }
     const segs = src.slice();

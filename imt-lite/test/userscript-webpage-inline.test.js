@@ -106,6 +106,13 @@ test('webInlineDecode 與伺服器 inlineOk 的判定逐筆相同（含 Codex �
     [`${MK(1, '東京')}と${MK(2, '大阪')}を結ぶ新しい路線`, `${MK(1, 'Tokyo')}${MK(2, 'Osaka')}`, false],
     [full, `${MK(1, '豐田')}⟦3⟧x⟦/3⟧${MK(2, '歐洲')}`, false], [full, `${MK(1, '豐田')}在⟦02⟧歐洲⟦/02⟧`, false],
     [tiny, `${MK(1, '豐田')}的${MK(2, '歐洲')}${'字'.repeat(4001)}`, false],
+    // 0.15.38：標記外只剩標點＝整句被寫進連結裡 → 不合格
+    [`In Morocco, the teapot is essential to make ${MK(1, 'Moroccan mint tea')}.`, `${MK(1, '在摩洛哥，茶壺是製作摩洛哥薄荷茶必不可少的')}。`, false],
+    [`In Morocco, the teapot is essential to make ${MK(1, 'Moroccan mint tea')}.`, `在摩洛哥，茶壺是製作${MK(1, '摩洛哥薄荷茶')}必不可少的。`, true],
+    // 0.15.38：原文沒有字母的單位（腳本顯示原文）裡被寫進別的句子、又不含原文 → 不合格；含原文的照收（腳本把多的字移出來）
+    [`It was fast.${MK(1, '[27]')} Then it fell down the hill.`, `它很快。${MK(1, '然後它從山坡上掉了下來')}`, false],
+    [`It was fast.${MK(1, '[27]')} Then it fell down the hill.`, `它很快。${MK(1, '[27] 然後它掉了下來。')}`, true],
+    [`Errors like ${MK(1, '404')} are not rejected by the promise at all.`, `像${MK(1, '四零四')}這樣的錯誤不會被拒絕。`, true],
   ];
   for (const [src, out, expect] of samples) {
     const n = (src.match(/⟦\d+⟧/g) || []).length;
@@ -177,4 +184,28 @@ test('webInlineDecode（Codex 審 diff）：keep 標成原樣的單位（程式�
   assert.ok(kept.text.includes('getValue()') && !kept.text.includes('取得值'), '整段譯文（雙語模式用）也是原樣的識別字');
   assert.deepEqual(us.webInlineDecode(out, src, false).units, ['取得值()', '設定頁', '文件'], '沒給 keep：照譯文（原行為）');
   assert.deepEqual(us.webInlineDecode(out, src, false, []).units, ['取得值()', '設定頁', '文件']);
+});
+
+test('0.15.38 webInlineDecode：原樣單位的標記裡被模型寫進旁邊的字 → 含原文：多的字移到標記外、一個字都不丟；不含原文而且長得多：整段不合格；單純改寫照舊用原文', () => {
+  const textOf = (d) => d.flow.map((x) => (x.s !== undefined ? x.s : `<${d.units[x.u]}>`)).join('');
+  // 程式碼（keep）：後面的字被包進來
+  const s1 = `The ${MK(1, 'fetch()')} function will reject the promise on some errors.`;
+  const d1 = us.webInlineDecode(`${MK(1, 'fetch() 函式在某些錯誤時會拒絕')}`, s1, false, [true]);
+  assert.equal(textOf(d1), '<fetch()> 函式在某些錯誤時會拒絕');
+  // 前後都有
+  const d2 = us.webInlineDecode(`${MK(1, '像 404 之類的錯誤狀態')}不會被拒絕。`, `Statuses like ${MK(1, '404')} are not rejected.`, false);
+  assert.equal(textOf(d2), '像 <404> 之類的錯誤狀態不會被拒絕。');
+  // 引用編號：後半句被包進來
+  const d3 = us.webInlineDecode(`它很快。${MK(1, '[27] 然後它掉了下來。')}`, `It was fast.${MK(1, '[27]')} Then it fell down.`, false);
+  assert.equal(textOf(d3), '它很快。<[27]> 然後它掉了下來。');
+  // 不含原文、長得多 → 不合格（走舊格式）
+  assert.equal(us.webInlineDecode(`${MK(1, '將其作為正文選項傳遞')}：`, `Pass it as the ${MK(1, 'body')} option:`, false, [true]), null);
+  assert.ok(us.webInlineSwallowed('body', '將其作為正文選項傳遞'));
+  // 單純改寫（body → 正文）：用原文，不算吞字
+  const d5 = us.webInlineDecode(`把它當作${MK(1, '正文')}選項傳入：`, `Pass it as the ${MK(1, 'body')} option:`, false, [true]);
+  assert.equal(textOf(d5), '把它當作<body>選項傳入：');
+  assert.ok(!us.webInlineSwallowed('[27]', '〔27〕') && !us.webInlineSwallowed('fetch()', 'fetch ()'));
+  // 可翻單位（沒標 keep、有字母）不受影響
+  const d6 = us.webInlineDecode(`閱讀${MK(1, '這份很長很長很長的指南文件')}。`, `Read ${MK(1, 'it')} now please today ok.`, false);
+  assert.deepEqual(d6.units, ['這份很長很長很長的指南文件']);
 });

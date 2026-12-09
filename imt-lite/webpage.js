@@ -268,9 +268,25 @@ function inlineOk(src, out, n) {
   const b = splitInline(out, n, false);
   if (!a || !b) return false;
   if (a.units.some((u, i) => LETTER_RE.test(u) && b.units[i].trim() === '')) return false;
-  if (a.free.some((f) => LETTER_RE.test(f) && !inlineMayDrop(f)) && b.free.join('').trim() === '') return false;
+  if (a.units.some((u, i) => !LETTER_RE.test(u) && inlineSwallowed(u, b.units[i]))) return false;
+  // 標記外只剩標點也算「全空」（整句被寫進連結裡、外面只留一個句號）
+  if (a.free.some((f) => LETTER_RE.test(f) && !inlineMayDrop(f)) && !/[\p{L}\p{N}\p{Sm}]/u.test(b.free.join(''))) return false;
   if (loopsBadly(src, out)) return false;   // 同一句一直重複
   return true;
+}
+
+// 原文沒有字母的單位（[17]、404；腳本顯示原文、不採用模型寫的）：模型在標記裡寫的字不含原文、而且比原文長得多 →
+// 多半把旁邊的句子寫進來了（腳本用原文蓋掉就丟字）→ 不合格。含原文而前後多了字的照收（腳本會把多的字移到標記外）。
+// 長度：去空白後的字數，中日文一個字算兩個；門檻＝原文的 1.5 倍再加 2。和腳本的 webInlineSwallowed 同一套
+function inlineWeight(text) {
+  let n = 0;
+  for (const ch of String(text).replace(/\s+/g, '')) n += INLINE_CJK_RE.test(ch) ? 2 : 1;
+  return n;
+}
+function inlineSwallowed(own, raw) {
+  const o = String(own).trim();
+  const r = String(raw).trim();
+  return r.indexOf(o) === -1 && inlineWeight(r) > inlineWeight(o) * 1.5 + 2;
 }
 
 // 行內重排的段落切片送（PLaMo 的長段落）時，其中一片合不合格——兩邊都是 <a i=k>…</a> 寫法（google-html.js）。
