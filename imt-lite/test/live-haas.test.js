@@ -161,8 +161,12 @@ test('設定：驗證——asrEngine 只收 whisper｜haas；haasUrl 照位址�
     if (want === null) assert.deepEqual(r.errors.map((e) => e.path), ['live.haasUrl'], JSON.stringify(input));
     else { assert.deepEqual(r.errors, [], JSON.stringify(input)); assert.equal(r.value.live.haasUrl, want); }
   }
-  assert.deepEqual(liveErrors({ haasUrl: 'http://127.0.0.1:9100' }, { port: 9100 }), ['live.haasUrl'], '和伺服器同一個埠');
-  assert.deepEqual(liveErrors({ haasUrl: 'http://127.0.0.1:9100' }, { port: 9101 }), []);
+  assert.deepEqual(liveErrors({ asrEngine: 'haas', haasUrl: 'http://127.0.0.1:9100' }, { port: 9100 }), ['live.haasUrl'], '選了 Haas：和伺服器同一個埠');
+  assert.deepEqual(liveErrors({ asrEngine: 'haas', haasUrl: 'http://127.0.0.1:9100' }, { port: 9101 }), []);
+  // 沒選 Haas：伺服器剛好開在預設 Haas 埠（舊設定檔 port=8080 升級後補進預設 haasUrl）也要能啟動、能改埠（Codex 審 diff）
+  assert.deepEqual(liveErrors({ haasUrl: 'http://127.0.0.1:9100' }, { port: 9100 }), []);
+  assert.deepEqual(liveErrors({}, { port: 8080 }), [], '預設 haasUrl 是 8080、伺服器也開在 8080、引擎是 whisper');
+  assert.deepEqual(liveErrors({ asrEngine: 'haas' }, { port: 8080 }), ['live.haasUrl'], '這時切到 Haas 才擋');
   for (const bad of ['', 'bad model', 'x'.repeat(65), null]) assert.deepEqual(liveErrors({ haasModel: bad }), ['live.haasModel'], JSON.stringify(bad));
   const msg = validateSettings(baseConfig({ haasUrl: 'http://user:secretpw@127.0.0.1:8080' })).errors[0].message;
   assert.ok(!msg.includes('secretpw'), '錯誤訊息不含輸入值');

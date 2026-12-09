@@ -519,8 +519,10 @@ function validateSettings(input) {
     const gl = checkPlamoGlossary(errors, 'live.plamoGlossary', lv.plamoGlossary);
     if (gl) lv.plamoGlossary = gl;
     checkEnum(errors, 'live.asrEngine', lv.asrEngine, LIVE_ASR_ENGINES);
-    // Haas 服務的位址：通過就存正規化後的寫法（localhost → 127.0.0.1、去掉結尾的 /）；埠不可等於伺服器自己的埠（value.port）
-    try { lv.haasUrl = validateHaasUrl(lv.haasUrl, value.port); } catch (err) { errors.push({ path: 'live.haasUrl', message: err.message }); }
+    // Haas 服務的位址：通過就存正規化後的寫法（localhost → 127.0.0.1、去掉結尾的 /）。
+    // 「埠不可等於伺服器自己的埠」只在選了 Haas 時才擋：沒選的人（含舊設定檔補進來的預設 8080）伺服器剛好開在同一個埠也要能啟動、能改埠；
+    // 真的要用 Haas 時（切換引擎、啟動 worker）會再擋一次
+    try { lv.haasUrl = validateHaasUrl(lv.haasUrl, lv.asrEngine === 'haas' ? value.port : undefined); } catch (err) { errors.push({ path: 'live.haasUrl', message: err.message }); }
     try { validateHaasModel(lv.haasModel); } catch (err) { errors.push({ path: 'live.haasModel', message: err.message }); }
   }
 
