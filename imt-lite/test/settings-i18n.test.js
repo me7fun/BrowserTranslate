@@ -3787,7 +3787,7 @@ function whisperNodes() {
   return { 'row-live-whisper-state': { hidden: true }, 'live-whisper-state': { textContent: '' }, 'live-whisper-release': { disabled: false } };
 }
 
-test('語音辨識狀態列：伺服器這次沒有實例（/api/status 的 instance.ok=false）→ 狀態改寫原因與做法（和「模型」分頁同一句，不論哪個辨識引擎）、「立即釋放」不能按；實例正常、舊伺服器（沒有這一欄）照舊', () => {
+test('語音辨識狀態列：伺服器這次沒有實例（/api/status 的 instance.ok=false）→ 狀態改寫原因與做法（和「模型」分頁同一句，不論哪個辨識引擎）；「立即釋放」照原本的規則（這時狀態只會是出錯或未載入，本來就不能按）；實例正常、舊伺服器（沒有這一欄）照舊', () => {
   function scenario(whisperStatus, instanceStatus, { stale = false } = {}) {
     const nodes = whisperNodes();
     const env = {

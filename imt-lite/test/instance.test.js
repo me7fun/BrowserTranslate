@@ -64,6 +64,13 @@ test('splitArgs：兩套規則各自和 Windows 實測的結果一致（對照�
   assert.deepEqual(splitArgs('"C:\\dir\\" a', 'crt'), ['C:\\dir\\', 'a']);
   assert.deepEqual(splitArgs('"C:\\dir\\" a', 'argvw'), ['C:\\dir\\', 'a']);
   assert.deepEqual(splitArgs('', 'crt'), ['']);
+  // 程式名中間有引號：兩套規則在這裡不同（下面「和這台 Windows 實際的拆法一致」那項會拿真的結果再比一次）
+  assert.deepEqual(splitArgs('a"b c"d.exe r1 --alias m', 'crt'), ['ab cd.exe', 'r1', '--alias', 'm']);
+  assert.deepEqual(splitArgs('a"b c"d.exe r1 --alias m', 'argvw'), ['a"b', 'cd.exe r1 --alias m']);
+  assert.deepEqual(splitArgs('"a b""c d"e.exe r1', 'crt'), ['a bc de.exe', 'r1']);
+  assert.deepEqual(splitArgs('"a b""c d"e.exe r1', 'argvw'), ['a b', 'c de.exe', 'r1']);
+  assert.deepEqual(splitArgs('x\\"y z\\".exe r1', 'crt'), ['x\\y z\\.exe', 'r1']);
+  assert.deepEqual(splitArgs('x\\"y z\\".exe r1', 'argvw'), ['x\\"y', 'z".exe', 'r1']);
 });
 
 test('hasMarker：引號裡的連續雙引號——兩套拆法有一套不認就不算（別的程式的命令列不可被當成我們的子行程）', () => {
@@ -90,6 +97,12 @@ test('hasMarker：引號裡的連續雙引號——兩套拆法有一套不認�
 });
 
 // 在真的 Windows 上重量一次：CRT＝node 子行程實際收到的 argv（命令列原樣交給它）；CommandLineToArgvW＝PowerShell 直接呼叫系統函式
+// 程式名的寫法（引號都有關上；子行程要靠它正常啟動）與只給系統函式比的寫法（引號沒關）
+const PROG_TOKENS = ['plain.exe', 'a"b c"d.exe', '"a b"c.exe', '"a b""c d"e.exe', 'x\\"y z\\".exe', '"C:\\d e\\"', 'a""b.exe'];
+const PROG_TAIL = 'r1 "r 2" --alias m';
+const PROG_LINES = PROG_TOKENS.map((p) => `${p} ${PROG_TAIL}`);
+const PROG_LINES_ARGVW_ONLY = ['ab"c d --alias m', '"ab c --alias m', '"" --alias m', ' lead.exe --alias m', 'a\\"b" c" --alias m'];
+
 test('splitArgs 的對照表和這台 Windows 實際的拆法一致', { skip: process.platform !== 'win32', timeout: 120000 }, () => {
   const { spawnSync } = require('node:child_process');
   const quotedNode = `"${process.execPath}"`;
@@ -98,8 +111,15 @@ test('splitArgs 的對照表和這台 Windows 實際的拆法一致', { skip: pr
       { argv0: quotedNode, windowsVerbatimArguments: true, encoding: 'utf8', windowsHide: true });
     assert.deepEqual(JSON.parse(r.stdout), row.crt, `crt: ${row.tail} ${r.stderr}`);
   }
+  // 程式名那一段：讓子行程的命令列以這個寫法開頭，看它實際拿到的 argv[0]（process.argv0）與後面的參數
+  for (const prog of PROG_TOKENS) {
+    const r = spawnSync(process.execPath, ['-e', '"process.stdout.write(JSON.stringify([process.argv0].concat(process.argv.slice(1))))"', '--', PROG_TAIL],
+      { argv0: prog, windowsVerbatimArguments: true, encoding: 'utf8', windowsHide: true, timeout: 20000 });
+    const want = splitArgs(`${prog} ${PROG_TAIL}`, 'crt');
+    assert.deepEqual(JSON.parse(r.stdout || 'null'), want, `crt 程式名: ${prog} ${r.stderr}`);
+  }
   const casesFile = path.join(root, 'argv-cases.json');
-  fs.writeFileSync(casesFile, JSON.stringify(TRUTH.map((row) => `prog.exe ${row.tail}`)));
+  fs.writeFileSync(casesFile, JSON.stringify([...TRUTH.map((row) => `prog.exe ${row.tail}`), ...PROG_LINES, ...PROG_LINES_ARGVW_ONLY]));
   const script = [
     "$ErrorActionPreference = 'Stop'",
     "Add-Type @'",
@@ -116,12 +136,15 @@ test('splitArgs 的對照表和這台 Windows 實際的拆法一致', { skip: pr
     '}',
     "'@",
     `$cases = Get-Content -LiteralPath '${casesFile.replace(/'/g, "''")}' -Raw -Encoding UTF8 | ConvertFrom-Json`,
-    "$rows = foreach ($c in $cases) { '[' + ((@([ImtArgvW]::Split($c) | Select-Object -Skip 1) | ForEach-Object { ConvertTo-Json ([string]$_) -Compress }) -join ',') + ']' }",
+    "$rows = foreach ($c in $cases) { '[' + ((@([ImtArgvW]::Split($c)) | ForEach-Object { ConvertTo-Json ([string]$_) -Compress }) -join ',') + ']' }",
     "[Console]::Out.Write('[' + ($rows -join ',') + ']')",
   ].join('\n');
   const pr = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true });
   const got = JSON.parse(pr.stdout);
-  assert.deepEqual(got, TRUTH.map((row) => row.argvw), pr.stderr);
+  assert.deepEqual(got.slice(0, TRUTH.length), TRUTH.map((row) => ['prog.exe', ...row.argvw]), pr.stderr);
+  // 程式名那一段（引號在中間、反斜線接引號、引號沒關）：整條命令列直接和系統函式的結果比
+  const progLines = [...PROG_LINES, ...PROG_LINES_ARGVW_ONLY];
+  progLines.forEach((line, i) => assert.deepEqual(splitArgs(line, 'argvw'), got[TRUTH.length + i], `argvw 程式名: ${line}`));
 });
 
 test('ownerAlive：pid 在而且建立時間相符才算活著；拿不到建立時間當活著', () => {
