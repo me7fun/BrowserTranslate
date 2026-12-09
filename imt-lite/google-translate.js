@@ -1,6 +1,6 @@
 'use strict';
 // Google 翻譯（非官方免費端點 translate_a/t?client=gtx）：網頁翻譯的引擎選項（plans/imt-lite-google.md）。
-// - 只送段落文字（每段一個 q=）與來源／目標語言；不帶 cookie、不帶金鑰（不使用任何別人產品內嵌的金鑰）。
+// - 只送段落文字（每段一個 q=）與來源／目標語言；不帶 cookie、不帶金鑰。
 // - 一批切成塊：每塊最多 MAX_CHUNK_ITEMS 段、q 合計最多 MAX_CHUNK_CHARS 字（一段超過就自己一塊），塊與塊依序送。
 // - 整個伺服器同時最多 maxConcurrent 個請求在途（其餘排隊；取消時從佇列拿掉）。
 // - 錯誤代碼：GOOGLE_RATE_LIMITED（429；之後 RATE_LIMIT_COOLDOWN_MS 內新的請求直接回這個、不送出）、

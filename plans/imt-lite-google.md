@@ -59,7 +59,7 @@
 - 設定頁：`meta.googleTasks` 有 `webpage` 才列這個選項（舊伺服器不列）。選了之後在下拉下方顯示一行：「網頁內容會送到 Google 翻譯（非官方免費端點，可能被限流或失效；詞彙表、思考開關不適用；自動翻譯的網站也會送過去；需要代理伺服器的網路連不上）」。
 - 思考開關的「不適用」：現有說明 `plamo.thinkingNA` 寫死 PLaMo → 新增 `google.thinkingNA`（zh/en/ja），`markThinkingNA` 改成可指定說明鍵；同步更新 settings-i18n 的 regex 測試。
 - `webpage.js` 檔頭「不讓網頁內容外流」的原則註解補上例外：使用者選了 Google 引擎時，段落文字送到 Google。
-- 不加 API 金鑰欄位（官方 Cloud Translation API 之後另議）；**不使用任何別人產品內嵌的金鑰**。
+- 不加 API 金鑰欄位（官方 Cloud Translation API 之後另議）。
 
 ### 4. 腳本
 
@@ -78,7 +78,7 @@
 
 ## 不做什麼
 
-- 不做 Bing、不做官方 API 金鑰、不用別人內嵌的金鑰。
+- 不做 Bing、不做官方 API 金鑰。
 - 不做反白、輸入框、字幕、直播、圖片的 Google 選項。
 - Google 失敗不自動改用 Claude（使用者要知道是哪個引擎翻的）。
 - 不給部分進度、不進預熱池。

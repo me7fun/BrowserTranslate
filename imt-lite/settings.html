@@ -2342,6 +2342,8 @@
       "plamo.releasingWait": "正在用的翻譯或直播字幕結束後釋放",
       "plamo.stopped": "未載入",
       "plamo.error": "載入失敗",
+      "plamo.noInstanceCleanup": "這次沒有啟動本機模型與語音辨識：上次留下的模型行程沒清乾淨。重新啟動伺服器會再清一次；還是一樣就看伺服器紀錄。",
+      "plamo.noInstanceFile": "這次沒有啟動本機模型與語音辨識：伺服器寫不了自己的執行紀錄檔。排除後重新啟動伺服器。",
       "plamo.release": "立即釋放",
       "plamo.reload": "重新載入",
       "plamo.unreachable": "讀不到最新狀態（顯示的是上次讀到的），稍後會再試",
@@ -3076,6 +3078,8 @@
       "plamo.releasingWait": "Freed when the translations or live captions using it end",
       "plamo.stopped": "Not loaded",
       "plamo.error": "Failed to load",
+      "plamo.noInstanceCleanup": "The local model and speech recognition were not started this time: model processes left over from the last run could not be cleaned up. Restarting the server tries the cleanup again; if this stays, check the server log.",
+      "plamo.noInstanceFile": "The local model and speech recognition were not started this time: the server could not write its own run record file. Fix that, then restart the server.",
       "plamo.release": "Free now",
       "plamo.reload": "Reload",
       "plamo.unreachable": "Couldn't read the latest state (showing the last one); will try again shortly",
@@ -3810,6 +3814,8 @@
       "plamo.releasingWait": "使用中の翻訳やライブ字幕が終わったら解放",
       "plamo.stopped": "読み込まれていません",
       "plamo.error": "読み込みに失敗しました",
+      "plamo.noInstanceCleanup": "今回はローカルモデルと音声認識を起動していません：前回残ったモデルのプロセスを片付けられませんでした。サーバーを再起動するともう一度片付けます。直らない場合はサーバーのログを確認してください。",
+      "plamo.noInstanceFile": "今回はローカルモデルと音声認識を起動していません：サーバーが自分の実行記録ファイルを書き込めませんでした。原因を取り除いてからサーバーを再起動してください。",
       "plamo.release": "今すぐ解放",
       "plamo.reload": "再読み込み",
       "plamo.unreachable": "最新の状態を読み取れません（前回の状態を表示しています）。少ししてから再試行します",
@@ -5653,6 +5659,7 @@
       state.liveStatus = st && st.live && typeof st.live === 'object' ? st.live : null;
       state.plamoStatus = st && st.plamo && typeof st.plamo === 'object' ? st.plamo : null;
       state.plamoStale = false;
+      state.instanceStatus = st && st.instance && typeof st.instance === 'object' ? st.instance : null; // 舊伺服器沒有這一欄 → null
       // 回應成功但沒有 whisper＝舊伺服器（整列藏、不重讀）；和「讀取失敗」（whisperFailed，照排重讀）分開
       state.whisperStatus = st && st.whisper && typeof st.whisper === 'object' ? st.whisper : null;
       state.whisperStale = false;
@@ -5772,6 +5779,13 @@
   // 檔案不在的原因、詞彙表。/api/status 沒有 plamo（舊伺服器或讀不到）→ 狀態區塊藏起來；設定沒有 live.plamoGlossary → 詞彙表藏起來。
   // 倒數或載入中、正在看「模型」分頁時每 PLAMO_POLL_MS 重讀一次狀態（不高頻輪詢）
   var plamoPollTimer = null;
+  // 伺服器這次沒有實例（/api/status 的 instance.ok=false：上次留下的子行程沒清乾淨，或實例檔寫不進去）＝本機模型與語音辨識這次不會啟動，
+  // 按「重新載入」也沒用，要重新啟動伺服器 → 回要顯示的那句文字的鍵；實例正常、舊伺服器（沒有這一欄）回空字串
+  function plamoBlockedKey() {
+    var i = state.instanceStatus;
+    if (!i || i.ok !== false) return '';
+    return i.reasonCode === 'CLEANUP_INCOMPLETE' ? tk('plamo.noInstanceCleanup') : tk('plamo.noInstanceFile');
+  }
   function plamoStateText(p) {
     if (p.state === 'stopping') return t(tk('plamo.stopping'));
     if (p.state === 'releasing') return p.releaseInMs > 0 ? t(tk('plamo.releasing'), { sec: Math.ceil(p.releaseInMs / 1000) }) : t(tk('plamo.releasingWait'));
@@ -5794,9 +5808,11 @@
     clearTimeout(plamoPollTimer);
     plamoPollTimer = null;
     if (!show) return;
-    $('m-plamo-state').textContent = plamoStateText(p) + (state.plamoStale ? t('iso.sep') + t(tk('plamo.unreachable')) : '');
+    var blockedKey = plamoBlockedKey();
+    $('m-plamo-state').textContent = (blockedKey ? t(blockedKey) : plamoStateText(p)) + (state.plamoStale ? t('iso.sep') + t(tk('plamo.unreachable')) : '');
     $('m-plamo-release').disabled = state.plamoReleaseBusy === true || !plamoCanRelease(p); // 釋放請求進行中一律灰
     $('m-plamo-reload').hidden = !(p.state === 'error' || (p.state === 'loaded' && p.slotsReduced === true)); // 出錯，或實際段數比要的少（按了照設定的段數再載入一次）
+    $('m-plamo-reload').disabled = !!blockedKey || state.plamoReloadBusy === true; // 沒有實例時按了也不會載入；請求在途時重畫不把它打開
     $('m-plamo-missing').hidden = plamoFound() !== false;
     // 模型分頁可見時輪詢：倒數或載入中 5 秒；已載入或出錯且有功能選 PLaMo 15 秒；未載入 30 秒（新放進去的模型檔看得到）；分頁不可見就停（重新可見時見下方的 visibilitychange）
     if (state.page !== 'models' || document.hidden) return;
@@ -5829,6 +5845,7 @@
   async function reloadPlamoNow() {
     var btn = $('m-plamo-reload');
     btn.disabled = true;
+    state.plamoReloadBusy = true;
     try {
       var r = await api('POST', '/api/plamo/reload', {});
       if (r && r.plamo && typeof r.plamo === 'object') state.plamoStatus = r.plamo;
@@ -5836,6 +5853,7 @@
     } catch (err) {
       setErrorStatus('m-plamo', err);
     }
+    state.plamoReloadBusy = false;
     btn.disabled = false;
     await refreshLiveStatus();
   }
