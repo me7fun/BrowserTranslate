@@ -59,8 +59,9 @@ const FRAG_FILE = path.join(__dirname, 'prompts', `${FRAG_VERSION}.md`);
 //   （第三種系統提示會佔掉、擠掉池子的兩組，理由同 frag）。現行「帶標記」的提示與 MARKUP_VERSION 都不動。
 // - 身分 'U'＋單位數＋':'＋原文、快取鍵多一個 inline（＝規則版本）；不帶 units 的段落身分、鍵、送給模型的 JSON、系統提示逐字不變。
 // - 輸出不合格（inlineOk）→ 沿用標記那一套：補翻一次，仍不合格就不寫快取、回 fallback:true。合格的回應 item 多 inline:true。
-// - PLaMo、或設定 webpage.inlineReorder 關著：不收（refuseInline）——帶 units 的段落不送翻譯、不讀寫快取，
+// - 設定 webpage.inlineReorder 關著：不收（refuseInline）——帶 units 的段落不送翻譯、不讀寫快取，
 //   回 fallback:true，回應最上層多 noInline:true（腳本看到就整頁改回現行格式）。
+// - PLaMo、Google：⟦k⟧ 換成 <a i=k>…</a> 送（google-html.js），回來換回 ⟦k⟧ 再用 inlineOk 驗；不合格 → 那一段 fallback、不補翻。
 const INLINE_VERSION = 'webpage-inline-v1';
 const INLINE_FILE = path.join(__dirname, 'prompts', `${INLINE_VERSION}.md`);
 const MARK_TOKEN_RE = /⟦(\/?)(\d{1,3})⟧/g;
@@ -228,6 +229,18 @@ function inlineOk(src, out, n) {
   if (a.units.some((u, i) => LETTER_RE.test(u) && b.units[i].trim() === '')) return false;
   if (a.free.some((f) => LETTER_RE.test(f) && !inlineMayDrop(f)) && b.free.join('').trim() === '') return false;
   return true;
+}
+
+// 行內重排的段落切片送（PLaMo 的長段落）時，其中一片合不合格——兩邊都是 <a i=k>…</a> 寫法（google-html.js）。
+// 那一片原文標記外有實質內容、譯文標記外卻沒有任何字母、數字或數學符號（全空、只剩空白或標點）→ 不合格（那一片的句子被丟掉了）。
+// 整段的 inlineOk 只看得出「整段的標記外全空」，別的片有字時看不出來；標籤編號由呼叫端另外比對
+const INLINE_PAIR_RE = /⟦(\d{1,3})⟧[\s\S]*?⟦\/\1⟧/g;
+function inlinePieceOk(srcHtml, outHtml) {
+  const freeOf = (h) => { const t = fromHtml(h); return t === null ? null : t.replace(INLINE_PAIR_RE, '\u0000').split('\u0000'); };
+  const a = freeOf(srcHtml);
+  const b = freeOf(outHtml);
+  if (!a || !b) return true;   // 解不開的不在這裡判（標籤不合格由呼叫端與整段的 inlineOk 擋）
+  return !(a.some((f) => LETTER_RE.test(f) && !inlineMayDrop(f)) && !/[\p{L}\p{N}\p{Sm}]/u.test(b.join('')));
 }
 
 // 一段在這一批裡的身分：不帶標記 'P'＋原文、帶標記 'M'＋標記數＋原文（兩種永遠不相撞，去重與共用工作都用它）；
@@ -769,9 +782,9 @@ function translateWebpage(body, deps, opts = {}) {
   const settings = deps.store.get();
   const model = settings.models.webpage;
   const run = (r) => routeWebpage(r, deps, opts, { settings, log });
-  // 不收行內重排（units）的情況：PLaMo 不支援；設定 webpage.inlineReorder 明確關著（舊設定沒有這個鍵 → 照預設收）。
-  // Google 改送 html 後收 units（plans/imt-lite-google-html.md）
-  const refuse = model === PLAMO_MODEL || Boolean(settings.webpage && settings.webpage.inlineReorder === false);
+  // 不收行內重排（units）的情況：設定 webpage.inlineReorder 明確關著（舊設定沒有這個鍵 → 照預設收）。
+  // Google、PLaMo 改送 <a i=k> 標籤後都收（plans/imt-lite-google-html.md、plans/imt-lite-plamo-inline.md）
+  const refuse = Boolean(settings.webpage && settings.webpage.inlineReorder === false);
   return refuse && req.items.some((it) => it.units) ? refuseInline(req, run, { log, model }) : run(req);
 }
 
@@ -980,7 +993,10 @@ function routeWebpage(req, deps, opts, { settings, log }) {
 // - 帶行內標記的段落（marks）照樣整段送 PLaMo；PLaMo 不保證保留標記，輸出的標記對不上就和翻不出來一樣退回原文、
 //   標 fallback:true、不寫快取（腳本收到後改成逐個文字節點各自翻譯）。
 // - 位置類別（kind）：PLaMo 不看（只送原文），但批內身分與快取鍵照樣帶著（和 Claude 路徑同一套）。
-// - 行內重排（units）：這條路徑不支援——帶 units 的段落在 translateWebpage 就擋下（refuseInline），不會進到這裡。
+// - 行內重排（units；plans/imt-lite-plamo-inline.md）：⟦k⟧ 換成 <a i=k>…</a> 送（toHtml；session.translate 帶 html:true——
+//   切片不切開標籤、每一片各自比對標籤編號），回來 fromHtml 換回 ⟦k⟧ 並解碼，再用 inlineOk 驗。PLaMo 會照譯文語序搬整對標籤
+//   （⟦k⟧ 原樣送它保不住）。不合格（含某一片編號不符 PLAMO_TAGS）→ 那一段 fallback、不寫快取、不補翻（腳本改用現行格式重送）。
+//   摘要 log：這一批有送出帶 units 的段落才多 inline=段數，有不合格的再多 inlineFail=段數（都沒有時和以前逐字相同）。
 // - 片段（frag）：這條路徑不支援——帶 frag 的段落照常送翻，回空白照舊退回原文、標 fallback:true、不寫快取；
 //   批內身分與快取鍵照樣帶著（不和 Claude 路徑的空結果、也不和不帶 frag 的同一個字互相命中）。
 // 回傳形狀與 Claude 路徑相同：{ items, cached, retried, durationMs }；紀錄記一筆（model 'plamo'）。
@@ -1003,6 +1019,8 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
     const t0 = Date.now();
     let hits = 0;
     let fallback = 0;
+    let inlineSent = 0;   // 這一批送出的帶 units 段數
+    let inlineFail = 0;   // 其中標籤不合格的段數
     const fallbackTexts = new Set();
     try {
       const translations = new Map();
@@ -1021,19 +1039,32 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
         const writes = [];
         try {
           for (const u of missTexts) {
-            const { text, marks, keep } = entries.get(u);
+            const { text, marks, keep, units } = entries.get(u);
+            if (units) inlineSent += 1;
             let r;
             try {
-              r = await session.translate(text, { targetLang: req.targetLang });
+              // 帶 units 的段落換成 <a i=k> 標籤送；其他（純文字、片段、帶 marks 的）照舊原樣送，呼叫和以前逐字相同
+              r = units ? await session.translate(toHtml(text), { targetLang: req.targetLang, html: true, pieceOk: inlinePieceOk })
+                : await session.translate(text, { targetLang: req.targetLang });
             } catch (e) {
               if (isFatal(e)) throw e;
+              retried = retried || Boolean(e && e.retried);   // 重試過仍翻不出來的也算重試過
               fallback += 1;
+              if (units && e && e.code === 'PLAMO_TAGS') inlineFail += 1;
               log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯 model=${model} 一段翻不出來，退回原文、不寫快取（${e && e.code}）`);
               fallbackTexts.add(u);
               continue;
             }
             retried = retried || r.retried;
             let dst = isBlank(r.dst) ? null : r.dst;
+            if (dst !== null && units) {
+              dst = fromHtml(dst, req.targetLang, text);
+              if (dst === null || isBlank(dst) || !inlineOk(text, dst, units)) {
+                dst = null;
+                inlineFail += 1;
+                log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯 model=${model} 一段的行內重排標記對不上，退回原文、不寫快取`);
+              }
+            }
             if (dst !== null && marks && !marksOk(text, dst, marks, keep)) {
               dst = null;
               log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯 model=${model} 一段的行內標記對不上，退回原文、不寫快取`);
@@ -1052,7 +1083,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
       finished = true;
       const durationMs = Date.now() - t0;
       const cached = missTexts.length === 0;
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${missTexts.length} fallback=${fallback} durationMs=${durationMs} result=ok cached=${cached}`);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${missTexts.length} fallback=${fallback} durationMs=${durationMs} result=ok cached=${cached}${inlineSent ? ` inline=${inlineSent}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}`);
       history.add({ task: TASK, model, count, durationMs, cached, retried, ok: true });
       // 退回原文的段標 fallback:true：腳本不把它當完成記進對照表，之後可重試（交件／取件的 items 原樣帶著）
       return { items: assembleItems(req.items, translations, fallbackTexts), cached, retried, durationMs };
@@ -1242,6 +1273,7 @@ module.exports = {
   marksOk,
   splitInline,
   inlineOk,
+  inlinePieceOk,
   inlineMayDrop,
   paragraphKey,
   sourceOf,

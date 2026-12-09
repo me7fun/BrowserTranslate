@@ -8,8 +8,10 @@ const os = require('node:os');
 const path = require('node:path');
 
 const {
-  splitForPlamo, joinPieces, nPredictFor, glossaryFingerprint, createPlamoTranslator, CALLER_LIMITS, PLAMO_PUBLIC, httpError, publicCode,
+  splitForPlamo, splitHtmlForPlamo, joinPieces, nPredictFor, glossaryFingerprint, createPlamoTranslator, CALLER_LIMITS, PLAMO_PUBLIC, httpError, publicCode, isFatal,
 } = require('../plamo-translate');
+const { toHtml, fromHtml } = require('../google-html');
+const { inlineOk } = require('../webpage');
 const { createPlamoManager } = require('../live-plamo');
 const { createPlamoHost } = require('../plamo-host');
 const { defaultConfig, deepMerge } = require('../config');
@@ -69,6 +71,67 @@ test('修訂 4 接回與輸出上限：照原文的空白接；原文沒空白�
   assert.equal(nPredictFor(400, 1536), 864);
   assert.equal(nPredictFor(5000, 1024), 1024);
   assert.deepEqual(Object.keys(CALLER_LIMITS).sort(), ['input', 'selection', 'subtitles', 'webpage'], '各呼叫端各自的上限');
+});
+
+// 一段 html 裡的 <a i=k>…</a> 是不是都成對、不巢狀
+const pairsOk = (s) => {
+  let open = false;
+  for (const m of s.matchAll(/<a i=\d+>|<\/a>/g)) {
+    if (m[0] === '</a>') { if (!open) return false; open = false; } else { if (open) return false; open = true; }
+  }
+  return !open;
+};
+const joined = (p) => p.map((x) => x.text + x.sep).join('');
+
+test('行內重排 splitHtmlForPlamo：不超過上限原樣一片；超過時不從 <a i=k>…</a> 裡面切（連結文字裡的句點、問號、空白都不是切點），每片標籤成對、所有字都在', () => {
+  assert.deepEqual(splitHtmlForPlamo('<a i=1>x</a> y', 400), [{ text: '<a i=1>x</a> y', sep: '' }]);
+  // 連結文字裡有句末標點：照純文字的切法會切在標籤裡面，這裡不會
+  const a = `${'Word '.repeat(12)}<a i=1>Dr. Smith</a> met <a i=2>What?</a> and <a i=3>あ。い</a> again. ${'More words here. '.repeat(6)}End`;
+  assert.ok(!splitForPlamo(a, 100).every((x) => pairsOk(x.text)), '前提：照純文字切會切壞（這條測試才有意義）');
+  const p = splitHtmlForPlamo(a, 100);
+  assert.ok(p.length > 1);
+  assert.ok(p.every((x) => x.text.length <= 100 && pairsOk(x.text)));
+  assert.equal(joined(p), a);
+  // 沒有句末標點的長句：只在標籤外的空白切，不切在連結文字的空白
+  const soft = `${'a'.repeat(70)} <a i=1>${'b '.repeat(20)}</a> ${'c'.repeat(70)}`;
+  const q = splitHtmlForPlamo(soft, 100);
+  assert.deepEqual(q.map((x) => x.text), ['a'.repeat(70), `<a i=1>${'b '.repeat(20)}</a>`, 'c'.repeat(70)]);
+  assert.equal(joined(q), soft);
+  // 連結文字裡有 <br>：整對不切開
+  const br = `${'あ'.repeat(60)}。<a i=1>first<br>second</a>${'い'.repeat(60)}。${'う'.repeat(30)}`;
+  const r = splitHtmlForPlamo(br, 100);
+  assert.ok(r.length > 1 && r.every((x) => pairsOk(x.text)));
+  assert.ok(r.some((x) => x.text.includes('<a i=1>first<br>second</a>')));
+  assert.equal(joined(r), br);
+  // 標籤外的 <br>：不會被切成兩半、不會消失
+  const br2 = `${'あ'.repeat(60)}。<br>${'い'.repeat(60)}。`;
+  const s = splitHtmlForPlamo(br2, 100);
+  assert.deepEqual(s.map((x) => x.text), [`${'あ'.repeat(60)}。`, `<br>${'い'.repeat(60)}。`]);
+  // 代理對照舊不切開
+  const emoji = `${'a'.repeat(99)}😀${'b'.repeat(20)}`;
+  assert.equal(splitHtmlForPlamo(emoji, 100)[0].text.length, 99);
+  assert.equal(joined(splitHtmlForPlamo(emoji, 100)), emoji);
+});
+
+test('行內重排 splitHtmlForPlamo：只能硬切、切點落在標籤、<br>、實體裡面時 → 退到那個成分的開頭再切（其他地方照常切）；單一成分本身比上限長 → 只有它自己那一片超過上限', () => {
+  const texts = (html) => splitHtmlForPlamo(html, 100).map((x) => x.text);
+  const two = `<a i=1>${'p '.repeat(30)}</a><a i=2>${'q '.repeat(30)}</a>`;
+  assert.deepEqual(texts(two), [`<a i=1>${'p '.repeat(30)}</a>`, `<a i=2>${'q '.repeat(30)}</a>`], '相鄰兩個長連結（裡面的空白被遮住）：從兩個連結之間切');
+  assert.deepEqual(texts(`${'a'.repeat(97)}&amp;${'b'.repeat(50)}`), ['a'.repeat(97), `&amp;${'b'.repeat(50)}`], '不切開 &amp;');
+  assert.deepEqual(texts(`${'あ'.repeat(98)}<br>${'い'.repeat(50)}`), ['あ'.repeat(98), `<br>${'い'.repeat(50)}`], '不切開 <br>');
+  assert.deepEqual(texts(`${'a'.repeat(96)}&#x1F600;${'b'.repeat(50)}`), ['a'.repeat(96), `&#x1F600;${'b'.repeat(50)}`], '不切開數字實體');
+  // 單一連結比上限長：它自己一片（超過上限），前後照常切；後面的空白當 sep
+  const big = `<a i=1>${'z'.repeat(150)}</a>`;
+  assert.deepEqual(splitHtmlForPlamo(`${big} tail. More.`, 100), [{ text: big, sep: ' ' }, { text: 'tail. More.', sep: '' }]);
+  const mid = `${'あ'.repeat(90)}${big}${'い'.repeat(90)}`;
+  assert.deepEqual(texts(mid), ['あ'.repeat(90), big, 'い'.repeat(90)]);
+  // 沒有空白的長段落、切點剛好落在短連結裡：只有那個切點往前退，其餘照樣切成不超過上限的片（不會整段一次送）
+  const long = `${'字'.repeat(395)}<a i=1>乙</a>${'文'.repeat(2000)}`;
+  const p = splitHtmlForPlamo(long, 400);
+  assert.equal(joined(p), long);
+  assert.ok(p.length >= 6 && p.every((x) => x.text.length <= 400 && pairsOk(x.text)), JSON.stringify(p.map((x) => x.text.length)));
+  assert.equal(p[0].text, '字'.repeat(395));
+  for (const html of [two, mid, long]) assert.equal(joined(splitHtmlForPlamo(html, 100)), html);
 });
 
 test('修訂 8 詞彙表指紋：使用者詞彙表改了就不同；預設相同；16 位十六進位', () => {
@@ -209,4 +272,146 @@ test('決策 a：「My boss said…」走網頁、反白、輸入框都不套 bo
   await s.manager.translate({ text: 'The boss is broken', targetLang: 'zh-TW', srcLang: 'en' });
   const live = s.completions().at(-1).prompt;
   assert.ok(live.includes('<|plamo:index|>boss<|plamo:item|>頭目') && live.includes('<|plamo:index|>broken<|plamo:item|>超OP'), '直播字幕照套');
+});
+
+// ---------------------------------------------------------------------------
+// 行內重排（html 模式；plans/imt-lite-plamo-inline.md）
+// ---------------------------------------------------------------------------
+
+// 提示裡最後一段 input（這一次要翻的原文）
+const lastInputOf = (prompt) => {
+  const k = '<|plamo:tag|>input<|plamo:msg|>';
+  const rest = prompt.slice(prompt.lastIndexOf(k) + k.length);
+  const j = rest.indexOf('<|plamo:tag|>');
+  return j === -1 ? rest : rest.slice(0, j);
+};
+
+test('行內重排 html 模式（假 llama-server）：超過上限的段落逐片送，每次送出的原文標籤成對、標籤與 &amp; 逐字不變；接回後 fromHtml＋inlineOk 合格', async (t) => {
+  const s = setup(t, { limits: { callers: { webpage: { maxChunkChars: 100 } } } });
+  s.host.sync('startup');
+  const M = (n, x) => `⟦${n}⟧${x}⟦/${n}⟧`;
+  const src = `${'Word '.repeat(12)}${M(1, 'Dr. Smith')} met ${M(2, 'R&D')} staff. ${'More words here. '.repeat(6)}${M(3, 'End')}`;
+  const html = toHtml(src);
+  const pieces = splitHtmlForPlamo(html, 100);
+  assert.ok(pieces.length > 1);
+  const sess = s.tr.begin({ caller: 'webpage', timeoutMs: 10000 });
+  const r = await sess.translate(html, { targetLang: 'zh-TW', html: true });
+  sess.end();
+  const inputs = s.completions().map((c) => lastInputOf(c.prompt));
+  assert.deepEqual(inputs, pieces.map((x) => x.text), '送出的原文＝切好的每一片（推論層不改標籤、不改實體）');
+  assert.ok(inputs.every(pairsOk));
+  assert.ok(inputs.some((x) => x.includes('<a i=1>Dr. Smith</a>')) && inputs.some((x) => x.includes('<a i=2>R&amp;D</a>')));
+  assert.equal(r.dst, joinPieces(pieces, pieces.map((x) => `譯:${x.text}`), 'zh-TW'));
+  assert.equal(r.pieces, pieces.length);
+  const back = fromHtml(r.dst, 'zh-TW', src);
+  assert.ok(back.includes(M(2, 'R&D')), '實體解回來');
+  assert.equal(inlineOk(src, back, 3), true);
+});
+
+test('行內重排 html 模式的詞彙表：比對用去掉標籤、解開實體的文字（AT&T 命中、<br> 不會讓「br」命中）；不帶 html 時照舊用原字串比對', async (t) => {
+  const s = setup(t, { cfgPatch: { live: { plamoGlossary: [{ source: 'AT&T', target: '美國電話電報' }, { source: 'br', target: '不該出現' }] } } });
+  s.host.sync('startup');
+  const sess = s.tr.begin({ caller: 'webpage', timeoutMs: 10000 });
+  await sess.translate('<a i=1>AT&amp;T</a> rocks<br>ok <a i=2>now</a>', { targetLang: 'zh-TW', html: true });
+  await sess.translate('AT&amp;T and <br> as plain text', { targetLang: 'zh-TW' });
+  sess.end();
+  const [h, plain] = s.completions().map((c) => c.prompt);
+  assert.ok(h.includes('<|plamo:index|>AT&T<|plamo:item|>美國電話電報'));
+  assert.ok(!h.includes('不該出現'));
+  assert.ok(!plain.includes('美國電話電報') && plain.includes('<|plamo:index|>br<|plamo:item|>不該出現'), '純文字模式照舊');
+});
+
+// 假的推論層：infer 回 reply(那一片原文, 第幾片)
+function fakeTranslator(reply, max = 60) {
+  const seen = [];
+  const manager = {
+    availability: () => ({ modelPath: 'QZM' }),
+    openLane: () => ({ infer: async ({ text }) => { seen.push(text); return { dst: reply(text, seen.length), ms: 1, retried: false }; }, close() {}, promote() {} }),
+  };
+  const host = { hold() {}, release() {}, touch() {}, waitReady: async () => {} };
+  const tr = createPlamoTranslator({ manager, host, getConfig: () => defaultConfig(), log: { info() {}, warn() {} }, limits: { callers: { webpage: { maxChunkChars: max } } } });
+  const run = async (text, opts) => {
+    const sess = tr.begin({ caller: 'webpage', timeoutMs: 10000 });
+    try { return await sess.translate(text, { targetLang: 'zh-TW', ...opts }); } finally { sess.end(); }
+  };
+  return { run, seen };
+}
+
+test('行內重排 html 模式逐片驗標籤：某一片譯文的 <a i=k> 編號和那一片原文不同（第一片把 1 寫成 2、第二片把 2 寫成 1，整段看各一次）→ PLAMO_TAGS（不是致命錯誤）；不帶 html 不檢查', async () => {
+  const html = `${'あ'.repeat(40)}<a i=1>甲</a>。${'い'.repeat(40)}<a i=2>乙</a>。`;
+  assert.equal(splitHtmlForPlamo(html, 60).length, 2);
+  const swap = (x) => x.replace(/i=(\d)/, (m, d) => `i=${3 - Number(d)}`);
+  const bad = fakeTranslator(swap);
+  assert.equal(await codeOf(bad.run(html, { html: true })), 'PLAMO_TAGS');
+  assert.equal(bad.seen.length, 1, '第一片不合格就停，不再送下一片');
+  assert.equal(isFatal({ code: 'PLAMO_TAGS' }), false);
+  // 每片各自合格（片內調換先後可以）→ 照常接回
+  const ok = fakeTranslator((x) => x);
+  assert.equal((await ok.run(html, { html: true })).dst, html);
+  // 不帶 html：同樣的輸出照舊原樣回（純文字、marks 路徑不受影響）
+  const plain = fakeTranslator(swap);
+  assert.equal((await plain.run(html, {})).dst, swap(`${'あ'.repeat(40)}<a i=1>甲</a>。`) + swap(`${'い'.repeat(40)}<a i=2>乙</a>。`));
+});
+
+test('行內重排 html 模式逐片驗標籤：片內缺標籤、多標籤、重複、沒閉合、巢狀、看不懂的標籤、沒跳脫的 < → PLAMO_TAGS；屬性加引號、片內調換先後算合格', async () => {
+  const src = '<a i=1>甲</a>和<a i=2>乙</a>';
+  const bad = {
+    缺一對: '<a i=1>A</a> and B',
+    多一對: '<a i=1>A</a> and <a i=2>B</a><a i=3>C</a>',
+    重複: '<a i=1>A</a> and <a i=1>B</a>',
+    沒閉合: '<a i=1>A</a> and <a i=2>B',
+    巢狀: '<a i=1>A and <a i=2>B</a></a>',
+    看不懂的標籤: '<b><a i=1>A</a></b> and <a i=2>B</a>',
+    '沒跳脫的 <': '<a i=1>A</a> < <a i=2>B</a>',
+    補零: '<a i=01>A</a> and <a i=02>B</a>',
+  };
+  for (const [name, out] of Object.entries(bad)) assert.equal(await codeOf(fakeTranslator(() => out).run(src, { html: true })), 'PLAMO_TAGS', name);
+  for (const out of ['<a i=2>B</a> and <a i=1>A</a>', '<a i="1">A</a> and <a i=\'2\'>B</a>', '<a i=1>A</a><br>&amp; <a i=2>B</a>']) {
+    assert.equal((await fakeTranslator(() => out).run(src, { html: true })).dst, out);
+  }
+});
+
+test('行內重排 html 模式：上一個 <a> 還沒關就開下一個 → 先補上 </a>（瀏覽器解析 HTML 的規則；真機上 PLaMo 偶爾漏寫）；補完多出 </a> 的（真的巢狀）、結尾沒關的照舊不合格；不帶 html 不動', async () => {
+  const src = '<a i=1>甲</a>在<a i=2>乙</a>裡';
+  const run = (out, opts = { html: true }) => fakeTranslator(() => out).run(src, opts);
+  assert.equal((await run('在<a i=2>水中<a i=1>浸泡</a>。')).dst, '在<a i=2>水中</a><a i=1>浸泡</a>。');
+  assert.equal((await run('<a i=2>water <a i=1>steep</a> it')).dst, '<a i=2>water</a> <a i=1>steep</a> it', '尾端的空白留在標籤外');
+  assert.equal((await run('<A I="2">水中<a i=1>浸泡</a>')).dst, '<A I="2">水中</a><a i=1>浸泡</a>');
+  assert.equal(await codeOf(run('<a i=2>水中<a i=1>浸泡</a></a>')), 'PLAMO_TAGS', '真的巢狀：補完多一個 </a>');
+  assert.equal(await codeOf(run('<a i=2>水中</a><a i=1>浸泡')), 'PLAMO_TAGS', '結尾沒關的不補');
+  assert.equal((await run('<a i=2>水中<a i=1>浸泡</a>', {})).dst, '<a i=2>水中<a i=1>浸泡</a>', '純文字模式原樣回');
+});
+
+test('行內重排 html 模式的 pieceOk：呼叫端給的逐片檢查（那一片原文, 那一片譯文）回 false → PLAMO_TAGS；標籤編號先驗、不合格就不呼叫它；沒給就只驗標籤', async () => {
+  const html = `${'あ'.repeat(40)}<a i=1>甲</a>。${'い'.repeat(40)}<a i=2>乙</a>。`;
+  const seen = [];
+  const tr = fakeTranslator((x) => `譯:${x}`);
+  const r = await tr.run(html, { html: true, pieceOk: (src, out) => { seen.push([src, out]); return true; } });
+  assert.deepEqual(seen, tr.seen.map((x) => [x, `譯:${x}`]), '每一片各叫一次');
+  assert.equal(r.pieces, 2);
+  const no = fakeTranslator((x) => x);
+  assert.equal(await codeOf(no.run(html, { html: true, pieceOk: (src) => !src.includes('i=2') })), 'PLAMO_TAGS');
+  let called = 0;
+  assert.equal(await codeOf(fakeTranslator(() => 'no tags').run(html, { html: true, pieceOk: () => { called += 1; return true; } })), 'PLAMO_TAGS');
+  assert.equal(called, 0);
+});
+
+test('切片送時的 retried：前面的片重試過、後面的片才失敗（那一次沒重試）→ 丟出的錯誤仍帶 retried:true（純文字與 html 模式都一樣）', async () => {
+  const text = `${'あ'.repeat(40)}<a i=1>甲</a>。${'い'.repeat(40)}<a i=2>乙</a>。`;
+  for (const opts of [{ html: true }, {}]) {
+    let n = 0;
+    const manager = {
+      availability: () => ({ modelPath: 'QZM' }),
+      openLane: () => ({
+        infer: async ({ text: x }) => { n += 1; if (n === 1) return { dst: x, ms: 1, retried: true }; throw Object.assign(new Error('x'), { code: 'PLAMO_HTTP_ERROR', retried: false }); },
+        close() {}, promote() {},
+      }),
+    };
+    const host = { hold() {}, release() {}, touch() {}, waitReady: async () => {} };
+    const tr = createPlamoTranslator({ manager, host, getConfig: () => defaultConfig(), log: { info() {}, warn() {} }, limits: { callers: { webpage: { maxChunkChars: 60 } } } });
+    const sess = tr.begin({ caller: 'webpage', timeoutMs: 10000 });
+    const err = await sess.translate(text, { targetLang: 'zh-TW', ...opts }).then(() => null, (e) => e);
+    sess.end();
+    assert.deepEqual([err.code, err.retried, n], ['PLAMO_HTTP_ERROR', true, 2]);
+  }
 });
