@@ -35,14 +35,21 @@ function start(t, { control = true } = {}) {
   child.stderr.on('data', (d) => { out += d; });
   const exited = new Promise((r) => child.once('exit', (code) => r(code)));
   t.after(() => { if (child.exitCode === null) child.kill(); });
-  const listening = (async () => {
+  const waitFor = (re, what) => (async () => {
     const t0 = Date.now();
-    while (!/伺服器已啟動：http:\/\/127\.0\.0\.1:(\d+)/.test(out)) {
-      if (child.exitCode !== null || Date.now() - t0 > 20000) throw new Error(`沒有啟動：${out}`);
+    while (!re.test(out)) {
+      if (child.exitCode !== null || Date.now() - t0 > 30000) throw new Error(`${what}：${out}`);
       await new Promise((r) => setTimeout(r, 50));
     }
   })();
-  return { child, runDir, exited, listening, out: () => out };
+  const listening = waitFor(/伺服器已啟動：http:\/\/127\.0\.0\.1:(\d+)/, '沒有啟動');
+  // 啟動時的兩輪隔離自檢（各開一個假 claude 子行程）都結束了。關機只等子行程 5 秒，整套測試負載重時
+  // 自檢的子行程可能來不及結束 → 伺服器照設計保留實例檔（下次啟動清），刪檔的斷言就會失敗。所以先等自檢跑完再送 stop。
+  const settled = async () => {
+    await waitFor(/隔離自檢(通過|不通過)/, '主要隔離自檢沒有結束');
+    await waitFor(/預熱池的隔離自檢/, '預熱池的隔離自檢沒有結束');
+  };
+  return { child, runDir, exited, listening, settled, out: () => out };
 }
 
 const files = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : []);
@@ -50,6 +57,7 @@ const files = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : []);
 test('stop 指令：收尾、結束代碼 0、刪掉自己的實例檔', { timeout: 60000 }, async (t) => {
   const s = start(t);
   await s.listening;
+  await s.settled();
   const f = files(s.runDir);
   assert.equal(f.length, 1);
   assert.match(f[0], /^instance-[0-9a-f]{12}\.json$/);
@@ -64,6 +72,7 @@ test('stop 指令：收尾、結束代碼 0、刪掉自己的實例檔', { timeo
 test('標準輸入結束（啟動器不見了）：同樣收尾、結束代碼 0', { timeout: 60000 }, async (t) => {
   const s = start(t);
   await s.listening;
+  await s.settled();
   s.child.stdin.end();
   assert.equal(await s.exited, 0, s.out());
   assert.match(s.out(), /標準輸入結束/);
