@@ -202,6 +202,31 @@ function splitHtmlForPlamo(html, max) {
   return out;
 }
 
+// 上一個 <a …> 還沒關就遇到下一個 <a …> → 先補一個 </a>（HTML 的解析規則：<a> 裡不能有 <a>，開新的就先關舊的）。
+// PLaMo 搬動標籤時偶爾漏寫 </a>（真機：「<a i=5>水中<a i=2>浸泡</a>」）。補在前一個連結文字尾端的空白之前；
+// 其他不合格的（補完多出來的 </a>＝真的巢狀、結尾沒關）不動，照舊由 sameTags 擋下
+const A_TAG_RE = /<\s*a\b[^<>]*>|<\s*\/\s*a\s*>/gi;
+function closeOpenLinks(html) {
+  const s = String(html);
+  let out = '';
+  let pos = 0;
+  let open = false;
+  let m;
+  A_TAG_RE.lastIndex = 0;
+  while ((m = A_TAG_RE.exec(s)) !== null) {
+    const isClose = /^<\s*\//.test(m[0]);
+    let chunk = s.slice(pos, m.index);
+    if (!isClose && open) {
+      const ws = /\s*$/.exec(chunk)[0];
+      chunk = `${chunk.slice(0, chunk.length - ws.length)}</a>${ws}`;
+    }
+    out += chunk + m[0];
+    open = !isClose;
+    pos = m.index + m[0].length;
+  }
+  return out + s.slice(pos);
+}
+
 // 一片譯文的標籤編號是不是和那一片原文完全相同（每個各一次，先後可以不同）。
 // 原文是 toHtml 的輸出（寫法固定），直接取編號；譯文用 fromHtml 判——和網頁那邊整段驗的是同一套
 // （巢狀、沒閉合、看不懂的標籤、沒跳脫的 < > 都不合格；屬性加引號、多空白照收）
@@ -295,9 +320,10 @@ function createPlamoTranslator({ manager, host, getConfig, log, isShuttingDown =
         }
         ms += r.ms;
         retried = retried || r.retried;
-        if (html && !(sameTags(piece.text, r.dst) && (typeof pieceOk !== 'function' || pieceOk(piece.text, r.dst)))) throw new PlamoRouteError('PLAMO_TAGS', { retried });
-        outs.push(r.dst);
-        hist = [{ src: piece.text, dst: r.dst }];
+        const dst = html ? closeOpenLinks(r.dst) : r.dst;
+        if (html && !(sameTags(piece.text, dst) && (typeof pieceOk !== 'function' || pieceOk(piece.text, dst)))) throw new PlamoRouteError('PLAMO_TAGS', { retried });
+        outs.push(dst);
+        hist = [{ src: piece.text, dst }];
       }
       return { dst: joinPieces(pieces, outs, targetLang), ms, retried, pieces: pieces.length };
     }

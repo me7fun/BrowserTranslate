@@ -371,6 +371,17 @@ test('行內重排 html 模式逐片驗標籤：片內缺標籤、多標籤、�
   }
 });
 
+test('行內重排 html 模式：上一個 <a> 還沒關就開下一個 → 先補上 </a>（瀏覽器解析 HTML 的規則；真機上 PLaMo 偶爾漏寫）；補完多出 </a> 的（真的巢狀）、結尾沒關的照舊不合格；不帶 html 不動', async () => {
+  const src = '<a i=1>甲</a>在<a i=2>乙</a>裡';
+  const run = (out, opts = { html: true }) => fakeTranslator(() => out).run(src, opts);
+  assert.equal((await run('在<a i=2>水中<a i=1>浸泡</a>。')).dst, '在<a i=2>水中</a><a i=1>浸泡</a>。');
+  assert.equal((await run('<a i=2>water <a i=1>steep</a> it')).dst, '<a i=2>water</a> <a i=1>steep</a> it', '尾端的空白留在標籤外');
+  assert.equal((await run('<A I="2">水中<a i=1>浸泡</a>')).dst, '<A I="2">水中</a><a i=1>浸泡</a>');
+  assert.equal(await codeOf(run('<a i=2>水中<a i=1>浸泡</a></a>')), 'PLAMO_TAGS', '真的巢狀：補完多一個 </a>');
+  assert.equal(await codeOf(run('<a i=2>水中</a><a i=1>浸泡')), 'PLAMO_TAGS', '結尾沒關的不補');
+  assert.equal((await run('<a i=2>水中<a i=1>浸泡</a>', {})).dst, '<a i=2>水中<a i=1>浸泡</a>', '純文字模式原樣回');
+});
+
 test('行內重排 html 模式的 pieceOk：呼叫端給的逐片檢查（那一片原文, 那一片譯文）回 false → PLAMO_TAGS；標籤編號先驗、不合格就不呼叫它；沒給就只驗標籤', async () => {
   const html = `${'あ'.repeat(40)}<a i=1>甲</a>。${'い'.repeat(40)}<a i=2>乙</a>。`;
   const seen = [];
