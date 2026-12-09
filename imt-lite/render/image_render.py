@@ -1572,6 +1572,14 @@ def paint(rgb, alpha, plans, W, H):
             out[y1:y2, x1:x2] = rgb[y1:y2, x1:x2]
             if out_a is not None:
                 out_a[y1:y2, x1:x2] = alpha[y1:y2, x1:x2]
+    # ⑦ 純保護框（同文塊、截斷塊）：整個框照原圖蓋回去——模型的框互相蓋到幾 px 時，旁邊那塊的擦字與寫字都不留在保護框裡
+    for p in skipped:   # 純保護框都是跳過的塊（plans 這時只剩要畫的）
+        if not p.get('keep'):
+            continue
+        x1, y1, x2, y2 = clamp_rect(p['block']['box'], W, H)
+        out[y1:y2, x1:x2] = rgb[y1:y2, x1:x2]
+        if out_a is not None:
+            out_a[y1:y2, x1:x2] = alpha[y1:y2, x1:x2]
     return out, out_a
 
 

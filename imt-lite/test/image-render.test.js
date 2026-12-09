@@ -352,6 +352,17 @@ test('真 renderer（Codex 驗收回歸）：要翻譯的塊緊貼一個「原�
   }
 });
 
+test('真 renderer（Codex 0.14.4 #2）：純保護框和要翻譯的框重疊（模型的框互相蓋到幾 px）→ 保護框裡的像素完全不動（擦字、寫字都不進去）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  // 「期間限定キャンペーン実施中」（60–532）：要翻譯的框多蓋到保護框 12px
+  const K = [258, 142, 532, 176];
+  const out = await real().render(req({ blocks: [{ box: [60, 142, 270, 176], dir: 'h', src: '期間限定キ', dst: '限時活動限時活動限時活動' }], keep: [{ box: K, dir: 'h' }] }));
+  assert.equal(out.stats.kept, 1);
+  const before = decodeRgbaPng(SAMPLE);
+  const after = decodeRgbaPng(decode(out));
+  assert.equal(sameRegion(before, after, K), null, '保護框被改了');
+  assert.ok(sameRegion(before, after, [60, 142, 240, 176]) !== null, '左邊那塊照常換成譯文');
+});
+
 // ---- 實機（Ado 商品圖、image-v2 輸出）看到的問題的最小重現 ----
 
 function sameRegion(a, b, rect) {

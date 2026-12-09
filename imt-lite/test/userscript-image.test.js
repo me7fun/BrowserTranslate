@@ -1261,6 +1261,13 @@ test('0.14.4 部分結果（partial）：照常換上譯圖，圖中央提示「
   assert.equal(status(env), null);
   assert.match(img.getAttribute('src'), /^blob:/, '提示收起後譯圖留著');
   assert.equal(env.by('img-result')[0].partial, true);
+  // 部分結果但一塊譯文都沒有（只剩同文塊或壞掉的塊）→ 提示「部分文字未翻譯」，不說「沒有需要翻譯的文字」
+  const env3 = makeEnv({ gmStore: paired({ uiLang: 'zh-TW' }) });
+  const img3 = addImg(env3);
+  hover(env3, img3);
+  await done(env3, await trigger(env3, SETTINGS({ general: { uiLang: 'zh-TW' } })), { ...RESULT, blocks: [], rendered: undefined, partial: true });
+  assert.equal(status(env3).textContent, us.MESSAGES['zh-TW'].imgPartial);
+  assert.doesNotMatch(String(img3.getAttribute('src')), /^blob:/, '沒有譯圖可換');
   // 沒有 partial：不提示
   const env2 = makeEnv({ gmStore: paired() });
   hover(env2, addImg(env2));

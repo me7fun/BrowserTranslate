@@ -7835,7 +7835,7 @@ function startImage(diag, loaderHost) {
       const partial = !!res && res.partial === true;
       diag('img-result', { ok: !!res, ms: Math.round(performance.now() - t0), blocks: res ? res.blocks.length : null, cached: v.cached === true, partial });
       if (!res) return idle(ent, 'selFailed');
-      if (!res.blocks.length) return idle(ent, 'imgNoText');
+      if (!res.blocks.length) return idle(ent, partial ? 'imgPartial' : 'imgNoText');   // 部分結果卻一塊譯文都沒有：不說「沒有要翻的字」
       if (!res.rendered) return idle(ent, 'serverOutdated');   // 舊伺服器：只有文字框、沒有譯圖
       ent.handle = null;
       swapIn(ent, res, live);

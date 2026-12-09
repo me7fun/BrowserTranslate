@@ -801,6 +801,12 @@ test('0.14.4 decodeImageOutput（單一解碼點）：精簡陣列 → 內部物
   // 合法空結果、全部是同文塊：都合格（不重試）
   assert.deepEqual(image.decodeImageOutput({ blocks: [] }, WH), { blocks: [], keep: [], dropped: 0, truncated: 0 });
   assert.deepEqual(image.decodeImageOutput({ blocks: [cSame(0)] }, WH).keep, [{ box: cBox(0), dir: 'h' }]);
+  // 同文塊只認 6 個值、最後是 "same" 的陣列：物件少了 src／dst 是壞的塊（丟掉並計數、框留作保護框），不當成同文塊
+  const lost = image.decodeImageOutput({ blocks: [[10, 20, 110, 60, 'h', '原文', '譯文'], { box: [1, 1, 20, 20], dir: 'h' }, { box: [2, 2, 21, 21], dir: 'h', src: 'a' }] }, WH);
+  assert.equal(lost.blocks.length, 1);
+  assert.deepEqual(lost.keep, [{ box: [1, 1, 20, 20], dir: 'h' }, { box: [2, 2, 21, 21], dir: 'h' }]);
+  assert.deepEqual([lost.dropped, lost.truncated], [2, 0]);
+  assert.throws(() => image.decodeImageOutput({ blocks: [{ box: [1, 1, 20, 20], dir: 'h' }] }, WH), /沒有任何一塊合格.*第 1 塊的 src/);
   // 結構壞掉、或原始回覆非空但一塊都不合格 → 丟錯（走重試）；訊息不帶模型輸出
   for (const [data, re] of [
     [null, /JSON 物件/], [[], /JSON 物件/], [{ items: [] }, /blocks 必須是陣列/], [{ blocks: 'x' }, /blocks 必須是陣列/],

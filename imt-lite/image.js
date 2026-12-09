@@ -150,17 +150,20 @@ function validateImageOutput(data, { width, height }) {
 
 // 模型的一塊 → { box, dir, src, dst } 或同文塊 { box, dir, same: true }；不合格丟錯（訊息只講第幾塊、欄位與上下限）。
 // 精簡格式：[x1,y1,x2,y2,"h|v",原文,譯文]（7 個）或 [x1,y1,x2,y2,"h|v","same"]（6 個）；也收物件格式 {box,dir,src,dst}。
+// 同文塊只認那個 6 個值的陣列：物件少了 src／dst 是壞的塊（不然壞掉的輸出會被當成「不用翻」寫進快取）。
 function decodeEntry(e, n, wh) {
   let box;
   let dir;
   let src;
   let dst;
+  let same = false;
   if (Array.isArray(e)) {
     if (e.length !== 6 && e.length !== 7) throw new Error(`第 ${n} 塊必須是 [x1,y1,x2,y2,"h|v",原文,譯文] 或 [x1,y1,x2,y2,"h|v","same"]`);
     box = e.slice(0, 4);
     [, , , , dir] = e;
     if (e.length === 6) {
       if (e[5] !== SAME_MARK) throw new Error(`第 ${n} 塊有 6 個值時最後一個必須是 "same"`);
+      same = true;
     } else {
       [, , , , , src, dst] = e;
     }
@@ -172,7 +175,7 @@ function decodeEntry(e, n, wh) {
   }
   const b = checkBox(box, `第 ${n} 塊`, wh);
   if (dir !== 'h' && dir !== 'v') throw new Error(`第 ${n} 塊的 dir 必須是 "h" 或 "v"`);
-  if (src === undefined && dst === undefined) return { box: b, dir, same: true };
+  if (same) return { box: b, dir, same: true };
   checkText(src, `第 ${n} 塊的 src`, MAX_SRC_CHARS);
   checkText(dst, `第 ${n} 塊的 dst`, MAX_DST_CHARS);
   return { box: b, dir, src, dst };
