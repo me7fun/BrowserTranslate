@@ -546,6 +546,9 @@ test('inlinePieceOk（切片送時逐片檢查）：那一片原文標記外有�
   const src = 'Important warning: do not restart. <a i=1>Manual</a>';
   assert.equal(inlinePieceOk(src, '<a i=1>手冊</a>'), false, '整句警告被丟掉');
   assert.equal(inlinePieceOk(src, ' <a i=1>手冊</a> <br>'), false, '只剩空白與換行也算空');
+  assert.equal(inlinePieceOk(src, '. <a i=1>手冊</a>。'), false, '只剩標點也算空（要有字母或數字）');
+  assert.equal(inlinePieceOk(src, '<a i=1>手冊</a> 2'), true, '有數字就算有內容');
+  assert.equal(inlinePieceOk('Must be greater than or equal to <a i=1>10</a>.', '≥ <a i=1>10</a>'), true, '數學符號也算有內容');
   assert.equal(inlinePieceOk(src, '重要警告：不要重新啟動。<a i=1>手冊</a>'), true);
   assert.equal(inlinePieceOk('<a i=1>R&amp;D</a> is <a i=2>here</a>', '<a i=2>這裡</a><a i=1>研發</a>'), true, '標記外只有短虛詞：可以不翻出來');
   assert.equal(inlinePieceOk('<a i=1>甲</a><a i=2>乙</a>', '<a i=2>B</a><a i=1>A</a>'), true, '原文標記外沒有字');

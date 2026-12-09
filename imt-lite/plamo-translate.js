@@ -291,7 +291,7 @@ function createPlamoTranslator({ manager, host, getConfig, log, isShuttingDown =
           // CANCELLED 在各功能代表「用戶端斷線、不回應」，照原樣丟出去用戶端會一直等不到回應
           const c = e && e.code;
           const code = c === 'PLAMO_SWITCHING' || (c === 'CANCELLED' && !ctl.signal.aborted) ? 'PLAMO_NOT_READY' : (c || 'PLAMO_HTTP_ERROR');
-          throw new PlamoRouteError(code, e);
+          throw new PlamoRouteError(code, { retried: retried || Boolean(e && e.retried) });   // 前面的片重試過也算
         }
         ms += r.ms;
         retried = retried || r.retried;

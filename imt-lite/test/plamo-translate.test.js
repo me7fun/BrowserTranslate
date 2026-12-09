@@ -384,3 +384,23 @@ test('行內重排 html 模式的 pieceOk：呼叫端給的逐片檢查（那一
   assert.equal(await codeOf(fakeTranslator(() => 'no tags').run(html, { html: true, pieceOk: () => { called += 1; return true; } })), 'PLAMO_TAGS');
   assert.equal(called, 0);
 });
+
+test('切片送時的 retried：前面的片重試過、後面的片才失敗（那一次沒重試）→ 丟出的錯誤仍帶 retried:true（純文字與 html 模式都一樣）', async () => {
+  const text = `${'あ'.repeat(40)}<a i=1>甲</a>。${'い'.repeat(40)}<a i=2>乙</a>。`;
+  for (const opts of [{ html: true }, {}]) {
+    let n = 0;
+    const manager = {
+      availability: () => ({ modelPath: 'QZM' }),
+      openLane: () => ({
+        infer: async ({ text: x }) => { n += 1; if (n === 1) return { dst: x, ms: 1, retried: true }; throw Object.assign(new Error('x'), { code: 'PLAMO_HTTP_ERROR', retried: false }); },
+        close() {}, promote() {},
+      }),
+    };
+    const host = { hold() {}, release() {}, touch() {}, waitReady: async () => {} };
+    const tr = createPlamoTranslator({ manager, host, getConfig: () => defaultConfig(), log: { info() {}, warn() {} }, limits: { callers: { webpage: { maxChunkChars: 60 } } } });
+    const sess = tr.begin({ caller: 'webpage', timeoutMs: 10000 });
+    const err = await sess.translate(text, { targetLang: 'zh-TW', ...opts }).then(() => null, (e) => e);
+    sess.end();
+    assert.deepEqual([err.code, err.retried, n], ['PLAMO_HTTP_ERROR', true, 2]);
+  }
+});

@@ -232,15 +232,15 @@ function inlineOk(src, out, n) {
 }
 
 // 行內重排的段落切片送（PLaMo 的長段落）時，其中一片合不合格——兩邊都是 <a i=k>…</a> 寫法（google-html.js）。
-// 那一片原文標記外有實質內容、譯文標記外卻全空 → 不合格（那一片的句子被丟掉了）。整段的 inlineOk 只看得出
-// 「整段的標記外全空」，別的片有字時看不出來；標籤編號由呼叫端另外比對
+// 那一片原文標記外有實質內容、譯文標記外卻沒有任何字母、數字或數學符號（全空、只剩空白或標點）→ 不合格（那一片的句子被丟掉了）。
+// 整段的 inlineOk 只看得出「整段的標記外全空」，別的片有字時看不出來；標籤編號由呼叫端另外比對
 const INLINE_PAIR_RE = /⟦(\d{1,3})⟧[\s\S]*?⟦\/\1⟧/g;
 function inlinePieceOk(srcHtml, outHtml) {
   const freeOf = (h) => { const t = fromHtml(h); return t === null ? null : t.replace(INLINE_PAIR_RE, '\u0000').split('\u0000'); };
   const a = freeOf(srcHtml);
   const b = freeOf(outHtml);
   if (!a || !b) return true;   // 解不開的不在這裡判（標籤不合格由呼叫端與整段的 inlineOk 擋）
-  return !(a.some((f) => LETTER_RE.test(f) && !inlineMayDrop(f)) && b.join('').trim() === '');
+  return !(a.some((f) => LETTER_RE.test(f) && !inlineMayDrop(f)) && !/[\p{L}\p{N}\p{Sm}]/u.test(b.join('')));
 }
 
 // 一段在這一批裡的身分：不帶標記 'P'＋原文、帶標記 'M'＋標記數＋原文（兩種永遠不相撞，去重與共用工作都用它）；
