@@ -163,3 +163,21 @@ test('0.11.2 修訂5：worker 以最近一塊音訊帶的 languages 為準（兩
   const head = src.slice(0, src.indexOf('import '));
   for (const k of ['languages', 'detectedLanguage', 'detectedProbability', 'redetected', 'OVERRIDE_BELOW']) assert.ok(head.includes(k), k);
 });
+
+test('開發用存檔開關：IMT_ASR_DUMP_DIR 沒設／空／相對路徑／資料夾不存在都不存檔也不建立資料夾；指到已存在的資料夾才存 16 kHz 單聲道 WAV＋一行紀錄，超過上限就停', { skip }, (t) => {
+  const os = require('node:os');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-dump-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const r = spawnSync(VENV, ['-I', '-B', path.join(__dirname, 'fixtures', 'worker_dump_check.py'), WORKER_SCRIPT, tmp], { encoding: 'utf8', timeout: 60000, windowsHide: true });
+  assert.equal(r.status, 0, r.stderr);
+  const c = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.deepEqual([c.unset, c.empty, c.relative, c.missing, c.missingCreated], [true, true, true, true, false]);
+  assert.deepEqual(c.wav, [1, 2, 16000, 16000]);
+  assert.deepEqual(c.rows, [{ file: c.rows[0].file, text: 'こんにちは', language: 'ja', audioMs: 1000, whisperMs: 123 }]);
+  assert.equal(c.nameOk, true);
+  assert.equal(c.capped, 2, '上限 2：第三段不存');
+  // 預設關閉寫在檔頭，而且只有 main() 一處讀這個開關
+  const src = fs.readFileSync(WORKER_SCRIPT, 'utf8');
+  assert.ok(src.slice(0, src.indexOf('import ')).includes('IMT_ASR_DUMP_DIR'));
+  assert.equal((src.match(/make_dumper\(\)/g) || []).length, 1);
+});
