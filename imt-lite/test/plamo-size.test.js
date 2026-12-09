@@ -45,15 +45,15 @@ const codeOf = (p) => p.then(() => 'OK', (e) => e.code);
 
 test('設定：plamo.size 預設 2b、白名單 2b｜8b；缺 plamo 區塊報錯；設定頁看得到、PUT 可改；舊 config.json 沒有這區塊時補預設', async () => {
   assert.deepEqual([...config.PLAMO_SIZES], ['2b', '8b']);
-  assert.deepEqual(defaultConfig().plamo, { size: '2b' });
+  assert.deepEqual(defaultConfig().plamo, { size: '2b', parallel: 3 });
   const base = deepMerge(defaultConfig(), { token: 'x'.repeat(64) });
-  const errs = (plamo) => validateSettings({ ...base, plamo }).errors.map((e) => e.path);
+  const errs = (plamo) => validateSettings({ ...base, plamo: { parallel: 3, ...plamo } }).errors.map((e) => e.path);
   for (const s of ['2b', '8b']) assert.deepEqual(errs({ size: s }), [], s);
   for (const s of ['8B', '4b', '', null, 8, '../m.gguf', 'D:\\m.gguf']) assert.deepEqual(errs({ size: s }), ['plamo.size'], JSON.stringify(s));
   const missing = { ...base };
   delete missing.plamo;
   assert.deepEqual(validateSettings(missing).errors.map((e) => e.path), ['plamo']);
-  assert.deepEqual(toPublicSettings(defaultConfig()).plamo, { size: '2b' });
+  assert.deepEqual(toPublicSettings(defaultConfig()).plamo, { size: '2b', parallel: 3 });
   assert.deepEqual(sanitizePatch({ plamo: { size: '8b' } }), { errors: [], patch: { plamo: { size: '8b' } } });
   assert.deepEqual(sanitizePatch({ plamo: { modelPath: 'C:\\evil.gguf' } }).errors.map((e) => e.path), ['plamo.modelPath'], '只選大小、不收任意路徑');
   const dir = fs.mkdtempSync(path.join(root, 'cfg-'));
@@ -62,7 +62,7 @@ test('設定：plamo.size 預設 2b、白名單 2b｜8b；缺 plamo 區塊報錯
   old.token = 'x'.repeat(64);
   delete old.plamo;
   fs.writeFileSync(p, JSON.stringify(old));
-  assert.deepEqual((await loadOrCreateConfig(p)).config.plamo, { size: '2b' });
+  assert.deepEqual((await loadOrCreateConfig(p)).config.plamo, { size: '2b', parallel: 3 });
 });
 
 // ---------------------------------------------------------------------------

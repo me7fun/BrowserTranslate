@@ -2284,7 +2284,7 @@ test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒
 
 // 用設定頁真的 renderOptions() 與 MODEL_LABELS 畫模型下拉，回傳每個下拉拿到的選項
 // 模型下拉的選項與值（renderModelOptions）用到的函式
-const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl', 'renderPlamoSize', 'plamoSizeOptions'];
+const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl', 'renderPlamoSize', 'plamoSizeOptions', 'renderPlamoParallel'];
 function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null } = {}) {
   const head = '  function renderOptions() {';
   const a = mainCode.indexOf(head);
@@ -2294,12 +2294,14 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   const fake = () => ({ got: null, value: null, setOptions(o) { this.got = o; }, setValue(v) { this.value = v; } });
   const tasks = Object.keys(config.defaultConfig().models);
   const modelDropdowns = Object.fromEntries(tasks.map((k) => [k, fake()]));
-  const nodes = { 'm-plamo-note': { hidden: true }, 'm-google-note': { hidden: true }, 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true } };
+  const nodes = { 'm-plamo-note': { hidden: true }, 'm-google-note': { hidden: true }, 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true },
+    'row-m-plamo-parallel': { hidden: true }, 'm-plamo-parallel-actual': { hidden: true, textContent: '' } };
   const env = {
     state: { meta, settings, plamoStatus, liveStatus }, uiLang: 'zh-TW', UI_LANGS: LANGS,
     TARGET_LANG_FALLBACK: ['zh-TW'], MODEL_LABELS: run({ vars: ['MODEL_LABELS'] }, 'MODEL_LABELS'), THEME_OPTIONS: [], ORDER_OPTIONS: [],
     ddTarget: fake(), ddUiLang: fake(), ddTheme: fake(), ddOrder: fake(), modelDropdowns,
     PLAMO_SIZES: run({ vars: ['PLAMO_SIZES'] }, 'PLAMO_SIZES'), ddPlamoSize: { ...fake(), setDisabled() {} }, // 模型大小下拉（renderModelOptions 一起重畫；行為見 plamo-size.test.js）
+    PLAMO_PARALLEL: run({ vars: ['PLAMO_PARALLEL'] }, 'PLAMO_PARALLEL'), ddPlamoParallel: fake(), // 同時翻幾段下拉（行為見 plamo-parallel.test.js）
     codeLabel: (p, v) => p + v, t: (k) => `<${k}>`, tk: tkId, $: (id) => nodes[id],
   };
   const names = Object.keys(env);
