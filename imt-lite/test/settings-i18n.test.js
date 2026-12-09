@@ -627,7 +627,7 @@ test('瀏覽器腳本列：安裝連結是相對路徑、新分頁開啟；用 M
   assert.equal(attrOf(a, 'href'), '/userscript/translate.user.js');
   assert.equal(attrOf(a, 'target'), '_blank');
   assert.ok((attrOf(a, 'rel') || '').split(/\s+/).includes('noopener'));
-  assert.match(mainCode, /new MutationObserver\(renderUserscript\)\.observe\(document\.documentElement,\s*\{\s*attributes:\s*true,\s*attributeFilter:\s*\['data-imt-userscript'\]\s*\}\)/);
+  assert.match(mainCode, /new MutationObserver\(renderUserscript\)\.observe\(document\.documentElement,\s*\{\s*attributes:\s*true,\s*attributeFilter:\s*\['data-imt-userscript', 'data-imt-shell'\]\s*\}\)/);
   // 切換介面語言時要重畫這一列
   assert.match(extractFn('applyUiLang'), /renderUserscript\(\);/);
   // 版本字串只用 textContent 顯示

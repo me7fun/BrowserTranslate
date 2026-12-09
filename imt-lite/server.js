@@ -87,6 +87,12 @@ function parseUserscriptVersion(text) {
 // GET /userscript/latest 的上限與版本格式（parseUserscriptVersion 是寬鬆解析，這個端點自己再嚴格檢查）
 const USERSCRIPT_MAX_BYTES = 2 * 1024 * 1024;
 const USERSCRIPT_STRICT_VERSION_RE = /^\d+\.\d+\.\d+$/;
+// 這一版腳本至少要搭配第幾版外殼（安裝版那一層）：讀檔內的「const SHELL_NEEDED = 數字;」；沒有這一行的舊檔＝1
+const USERSCRIPT_SHELL_NEEDED_RE = /^const SHELL_NEEDED = (\d{1,4});/m;
+function parseUserscriptShellNeeded(text) {
+  const m = USERSCRIPT_SHELL_NEEDED_RE.exec(text);
+  return m && Number(m[1]) >= 1 ? Number(m[1]) : 1;
+}
 
 function errorBody(code, message, details) {
   const error = { code, message };
@@ -1149,6 +1155,7 @@ async function createServer(options = {}) {
 
   // 油猴腳本載入器向伺服器要新版：一律要通行碼（不接受同源豁免）→ 開關 → 每次重讀磁碟 → 大小 → 嚴格版本。
   // code 是檔案原文（不換 @downloadURL 的埠號）；signature＝HMAC-SHA256(通行碼, UTF-8(code))，腳本端用同一把鑰匙驗。
+  // shellNeeded＝這一版至少要第幾版外殼（設定頁拿來提示「安裝的腳本外殼較舊，請重新安裝」；舊腳本不看這一欄）。
   // 這裡不寫 log：通行碼、簽章、程式內容都不可出現在 log。
   async function handleUserscriptLatest(req, res) {
     const cfg = store.get();
@@ -1183,7 +1190,7 @@ async function createServer(options = {}) {
       throw new HttpError(500, 'USERSCRIPT_VERSION_INVALID', '瀏覽器腳本的 @version 必須是 x.y.z（純數字、最長 20 字元）');
     }
     const signature = crypto.createHmac('sha256', cfg.token).update(code, 'utf8').digest('hex');
-    sendJson(res, 200, { version, code, signature });
+    sendJson(res, 200, { version, code, signature, shellNeeded: parseUserscriptShellNeeded(code) });
   }
 
   const routes = {
@@ -1352,7 +1359,7 @@ async function createServer(options = {}) {
   };
 }
 
-module.exports = { createServer, parseUserscriptVersion };
+module.exports = { createServer, parseUserscriptVersion, parseUserscriptShellNeeded };
 
 if (require.main === module) {
   createServer().then((srv) => {

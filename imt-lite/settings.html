@@ -703,6 +703,11 @@
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span id="wp-us-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
           </div>
+          <!-- 安裝的腳本外殼（Tampermonkey 裝的那一層）比伺服器上那一版需要的舊時提示重新安裝（只提示，不停用欄位）；renderShellGate() 決定顯示 -->
+          <div class="imt-banner" id="wp-shell-gate" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span id="wp-shell-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
+          </div>
           <div class="imt-card">
             <div class="imt-row">
               <div class="imt-row-text">
@@ -2094,6 +2099,7 @@
       "us.wrtGateAuto": "寫作輔助要瀏覽器腳本 0.9.0 以上。大多數網站會自動更新到 {latest}。新版會在背景下載：開這個設定頁時會檢查（距上次檢查不到 10 分鐘時會略過，請 10 分鐘後再重新整理一次這個設定頁）；下載完後回到該網頁重新整理即可。這個設定頁與 X 等禁止動態執行的網站只會用安裝的版本（目前 {version}）；想立即生效、或在 X 等網站使用寫作輔助，請按「重新安裝腳本」在 Tampermonkey 重新安裝一次。",
       "us.imgGateAuto": "圖片翻譯要瀏覽器腳本 0.10.0 以上。大多數網站會自動更新到 {latest}。新版會在背景下載：開這個設定頁時會檢查（距上次檢查不到 10 分鐘時會略過，請 10 分鐘後再重新整理一次這個設定頁）；下載完後回到該網頁重新整理即可。這個設定頁與 X 等禁止動態執行的網站只會用安裝的版本（目前 {version}）；想立即生效、或在 X 等網站使用圖片翻譯，請按「重新安裝腳本」在 Tampermonkey 重新安裝一次。",
       "us.reinstall": "重新安裝腳本",
+      "us.shellOld": "安裝的腳本外殼較舊，請按「重新安裝腳本」。",
 
       "cache.title": "快取",
       "cache.desc": "翻過的內容會存成快取，同樣的內容再翻時直接用，不必再呼叫 Claude。",
@@ -2797,6 +2803,7 @@
       "us.wrtGateAuto": "The writing assistant needs browser script 0.9.0 or later. On most sites the script updates itself to {latest}. The new version downloads in the background: opening this settings page checks for it (the check is skipped if the last one was less than 10 minutes ago; in that case, reload this settings page again after 10 minutes). Once it has downloaded, go back to that site and reload the page. This settings page and sites that block dynamic code, such as X, use only the installed version (currently {version}); to use it right away, or to use the writing assistant on X and similar sites, click \"Reinstall script\" and reinstall it in Tampermonkey.",
       "us.imgGateAuto": "Image translation needs browser script 0.10.0 or later. On most sites the script updates itself to {latest}. The new version downloads in the background: opening this settings page checks for it (the check is skipped if the last one was less than 10 minutes ago; in that case, reload this settings page again after 10 minutes). Once it has downloaded, go back to that site and reload the page. This settings page and sites that block dynamic code, such as X, use only the installed version (currently {version}); to use it right away, or to use image translation on X and similar sites, click \"Reinstall script\" and reinstall it in Tampermonkey.",
       "us.reinstall": "Reinstall script",
+      "us.shellOld": "The installed script's outer shell is outdated. Please click \"Reinstall script\".",
 
       "cache.title": "Cache",
       "cache.desc": "Translations are cached, so repeated content is reused without calling Claude again.",
@@ -3500,6 +3507,7 @@
       "us.wrtGateAuto": "文章作成アシストを使うには、ブラウザスクリプト 0.9.0 以上が必要です。ほとんどのサイトでは {latest} に自動更新されます。新しいバージョンはバックグラウンドでダウンロードされます。この設定ページを開いたときに確認します（前回の確認から 10 分たっていないときは省略されるので、10 分後にこの設定ページをもう一度再読み込みしてください）。ダウンロード後にそのサイトのページを再読み込みすれば使えます。この設定ページと、X など動的実行を禁止しているサイトでは、インストールしたバージョン（現在 {version}）だけが使われます。すぐに使いたい場合や、X などのサイトで文章作成アシストを使うには、「スクリプトを再インストール」を押して Tampermonkey でもう一度インストールしてください。",
       "us.imgGateAuto": "画像翻訳を使うには、ブラウザスクリプト 0.10.0 以上が必要です。ほとんどのサイトでは {latest} に自動更新されます。新しいバージョンはバックグラウンドでダウンロードされます。この設定ページを開いたときに確認します（前回の確認から 10 分たっていないときは省略されるので、10 分後にこの設定ページをもう一度再読み込みしてください）。ダウンロード後にそのサイトのページを再読み込みすれば使えます。この設定ページと、X など動的実行を禁止しているサイトでは、インストールしたバージョン（現在 {version}）だけが使われます。すぐに使いたい場合や、X などのサイトで画像翻訳を使うには、「スクリプトを再インストール」を押して Tampermonkey でもう一度インストールしてください。",
       "us.reinstall": "スクリプトを再インストール",
+      "us.shellOld": "インストール済みスクリプトの外殻が古くなっています。「スクリプトを再インストール」を押してください。",
 
       "cache.title": "キャッシュ",
       "cache.desc": "翻訳結果はキャッシュされ、同じ内容は Claude を呼び出さずに再利用されます。",
@@ -4219,6 +4227,18 @@
     }
     return { key: gate ? gate.oldKey : tk('us.gateOld'), vars: { version: cur } };
   }
+  // 外殼（Tampermonkey 裝的那一層；框架啟動、選版本、查新版都在這層，只有重裝才換得掉）夠不夠新。
+  // installedRaw＝<html data-imt-userscript>（舊版也會標；沒有＝沒裝，這裡不提示——未安裝另有提示）；
+  // shellRaw＝<html data-imt-shell>（外殼第 2 版起才標；有裝卻沒有這個屬性＝第 1 版）；
+  // needed＝伺服器上那一版腳本至少要第幾版外殼（GET /userscript/latest 的 shellNeeded；還不知道是 null → 不提示）。
+  // 回 true＝要提示「安裝的腳本外殼較舊，請重新安裝」
+  function shellOutdated(installedRaw, shellRaw, needed) {
+    var cur = typeof installedRaw === 'string' ? validScriptVersion(installedRaw.replace(/_/g, '.')) : null;
+    if (!cur) return false;
+    if (typeof needed !== 'number' || !isFinite(needed) || needed < 1) return false;
+    var shell = typeof shellRaw === 'string' && /^\d{1,4}$/.test(shellRaw) ? Number(shellRaw) : 1;
+    return shell < needed;
+  }
 
   /* ================= 介面語言 ================= */
   var uiLang = 'zh-TW';
@@ -4299,8 +4319,10 @@
     this.serverMessage = typeof serverMessage === 'string' ? serverMessage : '';
     this.details = details || [];
   }
-  async function api(method, path, body, timeoutMs) {
+  // headers（可省略）：額外的請求標頭（/userscript/latest 一律要 X-Token，不接受同源豁免）
+  async function api(method, path, body, timeoutMs, headers) {
     var init = { method: method, cache: 'no-store', credentials: 'same-origin', headers: {} };
+    if (headers) Object.keys(headers).forEach(function (k) { init.headers[k] = headers[k]; });
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);
@@ -4348,6 +4370,7 @@
     configuredPort: null,
     listeningPort: null,
     tokenVisible: false,
+    shellNeeded: null,    // 伺服器上那一版腳本至少要第幾版外殼（loadShellNeeded()；不知道是 null）
     lastStatus: null,     // 最近一次成功取得的 /api/status 回應
     lastStatusAt: null,   // 它的取得時間
     liveStatus: null,     // 最近一次 /api/status 的 live（直播字幕分頁的 Python 環境一列用）
@@ -5668,6 +5691,30 @@
     renderWriteGate();
     renderImageGate();
     renderLiveGate();
+    renderShellGate();
+  }
+  // 「網頁翻譯」區的外殼提示：跟著同一組屬性走（等 data-imt-userscript 出現才判斷，不在一載入就下結論）
+  function renderShellGate() {
+    var el = document.documentElement;
+    var old = shellOutdated(el.getAttribute('data-imt-userscript'), el.getAttribute('data-imt-shell'), state.shellNeeded);
+    $('wp-shell-gate').hidden = !old;
+    if (old) $('wp-shell-gate-text').textContent = t(tk('us.shellOld'));
+  }
+  // 伺服器上那一版腳本需要的外殼版本：GET /userscript/latest 的 shellNeeded（一律要通行碼）。伺服器沒開自動更新時這個端點回 403
+  // → 不提示（那時安裝版不會被拿來跑較新的版本；版本落後另有「瀏覽器腳本」一列的提示）。讀不到就當不知道
+  async function loadShellNeeded() {
+    var needed = null;
+    var cfg = state.settings || {};
+    if (cfg.userscriptAutoUpdate === true && typeof cfg.token === 'string' && cfg.token) {
+      try {
+        var data = await api('GET', '/userscript/latest', undefined, LOAD_TIMEOUT_MS, { 'X-Token': cfg.token });
+        if (typeof data.shellNeeded === 'number' && isFinite(data.shellNeeded)) needed = data.shellNeeded;
+      } catch (e) {
+        needed = null;
+      }
+    }
+    state.shellNeeded = needed;
+    renderShellGate();
   }
   // 三處提示跟著同一個屬性走（屬性變動、切換語言、載入時都經 renderUserscript() 重畫）；只提示，不停用任何欄位。
   // 網頁翻譯與懸浮球要 0.6.0；反白翻譯是 0.7.0、輸入框翻譯是 0.8.0 才有的功能
@@ -5685,7 +5732,7 @@
   }
   // data-imt-loader 不用盯：載入器在設定頁先寫它、才啟動內建版寫 data-imt-userscript
   if (typeof MutationObserver === 'function') {
-    new MutationObserver(renderUserscript).observe(document.documentElement, { attributes: true, attributeFilter: ['data-imt-userscript'] });
+    new MutationObserver(renderUserscript).observe(document.documentElement, { attributes: true, attributeFilter: ['data-imt-userscript', 'data-imt-shell'] });
   }
 
   /* ================= 需重啟提示 ================= */
@@ -6278,6 +6325,7 @@
       $('loader').hidden = true;
       state.page = null;
       route();
+      loadShellNeeded(); // 不等它：只影響「外殼較舊」那一則提示
     } catch (err) {
       state.loaded = false;
       state.fatalErr = err;
