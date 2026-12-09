@@ -11,4 +11,4 @@
 - [llm-per-slot-output-must-allow-empty](/pitfalls/llm-per-slot-output-must-allow-empty.md) — 請模型把譯文填回原文的每個小格子時不能規定每格必填：會逼模型拆詞；哪些格子可以空由程式照結構判斷並交給模型與寫快取的那一層，提示詞明說可以留空
 - [llm-short-strings-latitude-needs-meaning-guard](/pitfalls/llm-short-strings-latitude-needs-meaning-guard.md) — 讓模型對短字串「不要照字面」時要同時寫明意思不變、數字符號每個都留、半句話只翻那幾個字，並用真實失敗的字串實測
 - [page-element-replaced-while-awaiting](/pitfalls/page-element-replaced-while-awaiting.md) — 等非同步結果時記住的網頁元素可能被網站換成一樣的新元素：元素離開頁面才找接手的，條件要嚴，找不到就放棄
-- [verify-on-real-sites-not-own-fixtures](/pitfalls/verify-on-real-sites-not-own-fixtures.md) — 會改別人網頁的功能，自製測試頁全過不能當驗收通過：驗收拿真實網站、含語序不同的語言組合，自製頁只做重現與回歸；怪譯文先讀網站原文
+- [verify-on-real-sites-not-own-fixtures](/pitfalls/verify-on-real-sites-not-own-fixtures.md) — 會改別人網頁的功能，自製測試頁全過不能當驗收通過：驗收拿真實網站、含語序不同的語言組合，自製頁只做重現與回歸；怪譯文先讀網站原文；bug 按問題類型歸類、改完每類看一頁代表頁
