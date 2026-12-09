@@ -9091,6 +9091,24 @@ test('0.15.29 編輯區不翻：designMode 的框架文件、body 是 contentedi
   await answerAll(q);
   onlyTextSent(q, 'PRIVATE_DRAFT');
   assert.equal(nextTr(draft), null);
+  // 段落本身不是編輯區、但排隊之後裡面的子元素改成 contenteditable（不在觀察的屬性裡）：送出前重新取文字，編輯區裡的字不送
+  const n2 = makeEnv({ gmStore: paired(), page: (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {}, h('h1', {}, 'Product page title here')));
+  } });
+  await trigger(n2);
+  await answerAll(n2);
+  const span = n2.h('span', {}, 'NESTED_DRAFT typed by the user');
+  const np2 = n2.h('p', {}, 'Paragraph around a late editor: ', span, ' and the rest.');
+  n2.dom.body.childNodes[0].appendChild(np2);
+  await settle(n2);
+  span.setAttribute('contenteditable', 'true');
+  n2.ioFire();
+  await settle(n2);
+  await answerAll(n2);
+  onlyTextSent(n2, 'NESTED_DRAFT');
+  assert.deepEqual(textsUnder(span), ['NESTED_DRAFT typed by the user']);
+  assert.equal(nextTr(np2).textContent, '譯:Paragraph around a late editor: and the rest.', '編輯區以外的字照翻');
   // 等回應的期間，網站把外層改成 contenteditable（局部編輯區；框架裡、主文件裡都一樣）：譯文不寫進編輯區
   const part = (h, dom) => {
     dom.html.setAttribute('lang', 'en');
@@ -9115,7 +9133,7 @@ test('0.15.29 編輯區不翻：designMode 的框架文件、body 是 contentedi
   await trigger(whole);
   await answerAll(whole);
   assert.deepEqual(sentTextsOf(whole), []);
-  for (const e of [env, q, pe, whole]) assert.deepEqual(e.by('web-error'), []);
+  for (const e of [env, q, n2, pe, whole]) assert.deepEqual(e.by('web-error'), []);
 });
 
 test('0.15.29 一開始就在、但藏著或太小的框架：之後只改樣式讓它顯示（沒有插入、沒有 load）→ 被翻；太小的在視窗換大小後夠大了 → 被翻', async () => {

@@ -12334,6 +12334,9 @@ function startWebpage(diag, loaderHost, live) {
         if (!paraAlive(P)) { parkDetached(P); continue; }
         // 排隊之後才變成在編輯區裡（掃到時還不是）：使用者的草稿不送出去
         if (inEditor(P.el)) { lockPara(P); continue; }
+        // 段落裡的子元素排隊之後才變成不該送的（改成 contenteditable：不在觀察的屬性裡，段落不會重新取文字）：
+        // 送出前照現在的頁面重新取一次，和排隊時記的不一樣就不送這一份，照「文字變了」重排（重新取的文字不含編輯區）
+        if (xOf(P).text !== P.text) { P.state = 'idle'; retranslate(P); continue; }
         ps.push(P);
       }
       if (ps.length) sendBatch(ps, b.urgent, b.attempt || 0);   // 重試放回來的批帶著已重試次數
