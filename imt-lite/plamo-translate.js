@@ -103,13 +103,8 @@ function nPredictFor(chars, max) {
 const SENTENCE_END_RE = /[。！？!?．…]/;
 const SOFT_BREAK_RE = /[、，,；;：:\s]/;
 
-// 切成每段不超過 max 字（UTF-16）的片段：[{ text, sep }]——sep 是原文裡緊接在這段後面的空白（換行、空格；最後一段是 ''），
-// 接回譯文時照用。先依換行分，再依句末標點（句號、問號、驚嘆號；英文句號後要接空白）分，太長的句子依逗號、空白分，
-// 還是太長才硬切（不切開代理對）。所有原文都會送出，不丟任何字。
-function splitForPlamo(text, max) {
-  const s = String(text || '');
-  if (s.length <= max) return [{ text: s, sep: '' }];
-  // 1) 原子：句子（含句末標點與後面的空白）
+// 切成句子（含句末標點與後面的空白）：換行、句末標點（連續的算一個）、英文句號後接空白或結尾。接起來等於原字串
+function sentenceAtoms(s) {
   const atoms = [];
   let cur = '';
   for (let i = 0; i < s.length; i++) {
@@ -126,6 +121,17 @@ function splitForPlamo(text, max) {
     }
   }
   if (cur) atoms.push(cur);
+  return atoms;
+}
+
+// 切成每段不超過 max 字（UTF-16）的片段：[{ text, sep }]——sep 是原文裡緊接在這段後面的空白（換行、空格；最後一段是 ''），
+// 接回譯文時照用。先依換行分，再依句末標點（句號、問號、驚嘆號；英文句號後要接空白）分，太長的句子依逗號、空白分，
+// 還是太長才硬切（不切開代理對）。所有原文都會送出，不丟任何字。
+function splitForPlamo(text, max) {
+  const s = String(text || '');
+  if (s.length <= max) return [{ text: s, sep: '' }];
+  // 1) 原子：句子（含句末標點與後面的空白）
+  const atoms = sentenceAtoms(s);
   // 2) 太長的原子再依逗號／空白切，還是太長就硬切
   const pieces = [];
   for (const a of atoms) {
@@ -199,6 +205,31 @@ function splitHtmlForPlamo(html, max) {
     push(start, cut);
     start = cut;
   }
+  return out;
+}
+
+// toHtml 的輸出只在句子之間切（Google 的切片重送用；plans/imt-lite-google-piece-retry.md）：相鄰的句子合併到不超過 max，
+// 比 max 長的句子自己一片——不在句子中間切（半句各自翻再接起來語序會錯，而且結構上驗不出來）。
+// 標籤對、實體裡面的標點不算切點（同 splitHtmlForPlamo 的遮法）。回 [{ text, sep }]，所有字都在
+function splitHtmlSentences(html, max) {
+  const s = String(html || '');
+  const masked = s.replace(HTML_ATOM_RE, (m) => 'x'.repeat(m.length));
+  const out = [];
+  let from = 0;
+  let pos = 0;
+  const push = (to) => {
+    const chunk = s.slice(from, to);
+    const ws = /\s*$/.exec(chunk)[0];
+    const body = chunk.slice(0, chunk.length - ws.length);
+    if (body === '' && out.length) out[out.length - 1].sep += ws;
+    else out.push({ text: body, sep: ws });
+    from = to;
+  };
+  for (const a of sentenceAtoms(masked)) {
+    if (pos > from && pos - from + a.length > max) push(pos);
+    pos += a.length;
+  }
+  if (from < s.length) push(s.length);
   return out;
 }
 
@@ -364,6 +395,7 @@ module.exports = {
   nPredictFor,
   splitForPlamo,
   splitHtmlForPlamo,
+  splitHtmlSentences,
   sameTags,
   joinPieces,
   createPlamoTranslator,
