@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.25
+// @version      0.15.26
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.25';
+const VERSION = '0.15.26';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -1674,7 +1674,7 @@ const ALIGN_WINDOW = 8;               // 微調看最近幾句
 const ALIGN_MAX_CANDIDATES = 64;      // 重複台詞最多留幾個候選
 const ALIGN_MAX_ABS_MS = 4 * 3600 * 1000;
 const ALIGN_PENDING_MS = 20000;       // 廣告結束後最多等多久重新確認（期間不判原生字幕關閉）
-const MANUAL_STEP_MS = 500;           // < > 每按一次
+const MANUAL_STEP_MS = 500;           // 微調鍵每按一次
 const MANUAL_MAX_MS = 10000;          // ±10 秒（和設定頁 offsetMs 範圍相同）
 const OFFSET_STORE_KEY = 'subOffsets';   // GM 儲存：{ "作品ID|字幕軌雜湊": { ms, at } }
 const OFFSET_STORE_MAX = 200;
@@ -1832,13 +1832,14 @@ function formatOffsetSec(ms) {
   return `${ms < 0 ? '−' : '+'}${(Math.abs(ms) / 1000).toFixed(1)}`;
 }
 
-// 鍵盤事件 → 'earlier'（<）｜'later'（>）｜null。可編輯元素、輸入法選字、Alt／Ctrl／Meta 都略過
+// 鍵盤事件 → 'earlier'（Alt＋逗號）｜'later'（Alt＋句點）｜null。用實體鍵（e.code）認，Shift 有沒有按都算。
+// 可編輯元素、輸入法選字、沒按 Alt、帶 Ctrl／Meta（AltGr 是 Ctrl＋Alt）都略過；單按 < > 不歸我們，留給播放器調播放速度
 function offsetKeyAction(e, editable) {
   if (!e || typeof e !== 'object' || editable) return null;
   if (e.isComposing || e.keyCode === 229) return null;
-  if (e.altKey || e.ctrlKey || e.metaKey) return null;
-  if (e.key === '<') return 'earlier';
-  if (e.key === '>') return 'later';
+  if (e.altKey !== true || e.ctrlKey || e.metaKey) return null;
+  if (e.code === 'Comma') return 'earlier';
+  if (e.code === 'Period') return 'later';
   return null;
 }
 
@@ -1936,7 +1937,7 @@ const MESSAGES = Object.freeze({
     setTokenPrompt: '請貼上設定頁顯示的通行碼',
     tokenSaved: '通行碼已儲存',
     tokenInvalid: '通行碼格式不對，沒有儲存',
-    // Prime Video 狀態標籤與 < > 微調
+    // Prime Video 狀態標籤與字幕時間微調
     loadingSettings: '讀取設定中…',
     waitingSubtitles: '等待字幕（請打開播放器字幕）',
     preparing: '準備翻譯…',
@@ -6281,7 +6282,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   let statusEl = null;             // 常駐狀態標籤（字幕層裡）
   let statusText = null;           // 目前顯示的文字（null＝還沒畫過）
   let statusKey = null;            // 目前的狀態鍵（診斷只在變化時記）
-  let offsetEl = null;             // < > 微調的提示（原地更新）
+  let offsetEl = null;             // 微調的提示（原地更新）
   let offsetTimer = null;
   let adOn = false;                // 播放器的廣告倒數在不在（SEL_AD_TIMER）
   let alignAuto = null;            // 自動偏移（毫秒）；跟著影片來源，換字幕軌沿用、換片歸零
@@ -6565,14 +6566,14 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return act;
   }
 
-  // 播放器自己把 < > 當成「播放速度」快捷鍵：由我們處理的那次按鍵不讓它往下傳，否則每調一次字幕速度就跟著變。
-  // 不知道播放器聽的是 keydown、keypress 還是 keyup，所以三種都擋；不歸我們處理時（輸入框、沒有字幕工作階段）一律放行
+  // 由我們處理的那次按鍵不讓它往下傳：播放器自己有鍵盤快捷鍵（單按 < > 是調播放速度，所以微調用 Alt＋逗號／句點，單按的留給它）。
+  // 不知道播放器聽的是 keydown、keypress 還是 keyup，所以三種都擋；不歸我們處理時（輸入框、沒有字幕工作階段、沒按 Alt）一律放行
   function swallowKey(e) {
     if (typeof e.preventDefault === 'function') e.preventDefault();
     if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
   }
 
-  // 「同一次按鍵」用實體鍵認，不重看字元：先放 Shift 再放句點，keyup 的 key 會從 > 變成 .；
+  // 「同一次按鍵」用實體鍵認，不重看字元與修飾鍵：先放 Alt 再放句點，keyup 已經沒有 Alt；
   // 按下之後工作階段結束也一樣——按下時被我們吃掉的那顆鍵，後面的 keypress／keyup 一律跟著吃掉
   const swallowedKeys = new Set();
   function keyIdOf(e) {
@@ -6594,7 +6595,13 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   function onKeyDown(e) {
     const act = offsetKeyFor(e);
     if (!act) {
-      swallowedKeys.delete(keyIdOf(e));   // 這次按下不歸我們 → 它後面的事件也不歸我們（上次的 keyup 可能沒收到）
+      const id = keyIdOf(e);
+      // 按住連發途中先放開 Alt：後面重複的 keydown 還是同一次按鍵，照樣擋、不再調整（不然 Alt＋Shift＋句點會漏一個 > 給播放器）
+      if (e.repeat === true && swallowedKeys.has(id)) {
+        swallowKey(e);
+        return;
+      }
+      swallowedKeys.delete(id);   // 新的一次按下不歸我們 → 它後面的事件也不歸我們（上次的 keyup 可能沒收到）
       return;
     }
     swallowedKeys.add(keyIdOf(e));
@@ -6643,7 +6650,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return i < 0 ? 0 : i;
   }
 
-  // 偏移變了（自動確認或 < >）：目前所在段跟著變才重排（scheduler.seek 會取消在飛的請求）
+  // 偏移變了（自動確認或手動微調）：目前所在段跟著變才重排（scheduler.seek 會取消在飛的請求）
   function recheckChunk(before) {
     if (!S.scheduler || S.chunks.length === 0) return;
     const now = currentChunk();
@@ -7664,7 +7671,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return true;
   }
 
-  // < > 微調的提示：原地更新、最後一次按下後 2 秒淡出
+  // 微調的提示：原地更新、最後一次按下後 2 秒淡出
   function showOffsetHint(key, cur) {
     if (!toastsEl || !host || !host.isConnected) return;
     const text = t(key, toastLang().lang, { cur });
@@ -7893,8 +7900,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     listen(window, 'resize', refresh);
     listen(document, 'fullscreenchange', refresh);
     listen(document, 'DOMContentLoaded', scanDom);
-    listen(document, 'keydown', onKeyDown, true);   // < > 微調（播放器可能攔下事件，用捕獲階段）
-    listen(document, 'keypress', onOffsetKeyTail, true);   // 同一次按鍵的後兩個事件也不給播放器（它拿 < > 調播放速度）
+    listen(document, 'keydown', onKeyDown, true);   // Alt＋逗號／句點微調（播放器可能攔下事件，用捕獲階段）
+    listen(document, 'keypress', onOffsetKeyTail, true);   // 同一次按鍵的後兩個事件也不給播放器
     listen(document, 'keyup', onOffsetKeyTail, true);
     listen(window, 'blur', onKeyBlur);
     docObs = new MutationObserver(guard(scheduleScan, 'dom-observer'));

@@ -1,5 +1,5 @@
 'use strict';
-// Prime Video 雙語字幕：自動對齊、廣告狀態、狀態標籤、< > 手動微調的純函式（plans/imt-lite-subtitle-sync.md 步驟 1–4、修訂 1–8）。
+// Prime Video 雙語字幕：自動對齊、廣告狀態、狀態標籤、手動微調（Alt＋逗號／句點）的純函式（plans/imt-lite-subtitle-sync.md 步驟 1–4、修訂 1–8）。
 // 流程（假 DOM）在 userscript-browser.test.js 的「0.14.3」段。
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -182,15 +182,25 @@ test('步驟4 手動微調：每次 0.5 秒、範圍 ±10 秒（到頂回 clampe
   assert.equal(us.formatOffsetSec(-10000), '−10.0');
 });
 
-test('修訂5 快捷鍵判斷：看 e.key 的 < >；可編輯元素、輸入法選字（isComposing／keyCode 229）、帶 Alt／Ctrl／Meta 都略過；Shift 可以', () => {
-  const ev = (o) => ({ key: '<', altKey: false, ctrlKey: false, metaKey: false, shiftKey: true, isComposing: false, keyCode: 188, ...o });
+test('修訂5 快捷鍵判斷：Alt＋逗號提早、Alt＋句點延後，用實體鍵（e.code）認、Shift 有沒有按都算；沒按 Alt（單按 < >）、帶 Ctrl／Meta、可編輯元素、輸入法選字（isComposing／keyCode 229）都略過', () => {
+  const ev = (o) => ({ key: ',', code: 'Comma', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, isComposing: false, keyCode: 188, ...o });
+  const PERIOD = { key: '.', code: 'Period', keyCode: 190 };
   assert.equal(us.offsetKeyAction(ev({}), false), 'earlier');
-  assert.equal(us.offsetKeyAction(ev({ key: '>', keyCode: 190 }), false), 'later');
-  assert.equal(us.offsetKeyAction(ev({ key: ',' }), false), null);
+  assert.equal(us.offsetKeyAction(ev(PERIOD), false), 'later');
+  assert.equal(us.offsetKeyAction(ev({ key: '<', shiftKey: true }), false), 'earlier', 'Alt＋Shift＋逗號也算');
+  assert.equal(us.offsetKeyAction(ev({ ...PERIOD, key: '>', shiftKey: true }), false), 'later', 'Alt＋Shift＋句點也算');
+  assert.equal(us.offsetKeyAction(ev({ key: '≤' }), false), 'earlier', '看實體鍵，不看字元');
+  // 沒按 Alt：單按 < > , . 都不歸我們（< > 留給播放器調播放速度）
+  for (const o of [{ key: '<', shiftKey: true }, { ...PERIOD, key: '>', shiftKey: true }, {}, PERIOD]) {
+    assert.equal(us.offsetKeyAction(ev({ ...o, altKey: false }), false), null, `沒按 Alt：${o.key || ','}`);
+  }
+  assert.equal(us.offsetKeyAction(ev({ key: 'a', code: 'KeyA', keyCode: 65 }), false), null, '別的鍵');
+  assert.equal(us.offsetKeyAction(ev({ code: '' }), false), null, '沒有 code 就不認（不退回看字元）');
+  assert.equal(us.offsetKeyAction(ev({ code: undefined }), false), null);
   assert.equal(us.offsetKeyAction(ev({}), true), null, '游標在輸入框');
   assert.equal(us.offsetKeyAction(ev({ isComposing: true }), false), null);
   assert.equal(us.offsetKeyAction(ev({ keyCode: 229 }), false), null);
-  for (const m of ['altKey', 'ctrlKey', 'metaKey']) assert.equal(us.offsetKeyAction(ev({ [m]: true }), false), null, m);
+  for (const m of ['ctrlKey', 'metaKey']) assert.equal(us.offsetKeyAction(ev({ [m]: true }), false), null, `${m}（AltGr 是 Ctrl＋Alt）`);
   assert.equal(us.offsetKeyAction(null, false), null);
 });
 
@@ -226,21 +236,32 @@ test('修訂1 overlayDecision：廣告中不顯示（原因 ad）；沒有廣告
   assert.deepEqual(us.overlayDecision(ok), { show: true, reason: 'active' });
 });
 
-// 設定頁「影片字幕」分頁：時間區塊的說明三語都寫到 < > 兩個鍵（每次 0.5 秒、±10 秒），偏移欄位寫明是全域預設
+// 設定頁「影片字幕」分頁：時間區塊的說明三語都寫到 Alt＋逗號／句點兩組鍵（每次 0.5 秒、±10 秒），偏移欄位寫明是全域預設
 function settingsTimeTexts(html) {
   const pick = (key) => (html.match(new RegExp(`"${key.replace('.', '\\.')}": "([^"]*)"`, 'g')) || []).map((s) => s.slice(s.indexOf(': "') + 3, -1));
   return { time: pick('sub.timeDesc'), offset: pick('sub.offsetDesc') };
 }
-test('步驟4 設定頁影片字幕分頁：「時間」說明三語都寫 < 提早、> 延後、每次 0.5 秒、最多 ±10 秒；偏移欄位寫明是所有作品的預設', () => {
+test('步驟4 設定頁影片字幕分頁：「時間」說明三語都寫 Alt＋逗號提早、Alt＋句點延後、每次 0.5 秒、最多 ±10 秒，不再寫 < >；偏移欄位寫明是所有作品的預設', () => {
   const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'settings.html'), 'utf8');
   const { time, offset } = settingsTimeTexts(html);
   assert.equal(time.length, 3);
   assert.equal(offset.length, 3);
+  const COMMA = /逗號|comma|カンマ/;
+  const PERIOD = /句點|period|ピリオド/;
   for (const s of time) {
-    assert.ok(s.includes('<') && s.includes('>'), s);
+    assert.equal((s.match(/Alt/g) || []).length, 2, s);
+    assert.ok(COMMA.test(s) && PERIOD.test(s), s);
+    assert.ok(s.includes('（,）') || s.includes('(,)'), s);
+    assert.ok(s.includes('（.）') || s.includes('(.)'), s);
     assert.ok(s.includes('0.5') && s.includes('±10'), s);
+    assert.ok(!/[<>]/.test(s), `不再寫 < >：${s}`);
+    // 方向不能寫反：逗號那一鍵配「提早」、句點那一鍵配「延後」
+    assert.match(s, /(逗號|comma|カンマ)[^]*?(提早|earlier|早く)[^]*?(句點|period|ピリオド)[^]*?(延後|later|遅く)/, `方向：${s}`);
   }
-  for (const s of offset) assert.ok(s.includes('< >'), s);
+  for (const s of offset) {
+    assert.ok(s.includes('Alt') && COMMA.test(s) && PERIOD.test(s), s);
+    assert.ok(!/[<>]/.test(s), `不再寫 < >：${s}`);
+  }
 });
 
 test('步驟3、4 提示文字三語都有：狀態標籤與微調提示；語言名稱給「字幕已是…」用', () => {

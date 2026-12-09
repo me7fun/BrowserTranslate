@@ -459,7 +459,7 @@ test('瀏覽器段（假環境）：設定頁自動配對，寫入 GM 儲存（�
   };
   const env = makeEnv({ href: 'http://127.0.0.1:9123/settings', pageFetch });
   for (let i = 0; i < 20 && !env.by('pair-result').length; i++) await flush();
-  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.15.25');
+  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.15.26');
   assert.equal(typeof env.by('loader-boot')[0].data.evalOk, 'boolean');
   assert.equal(env.gmStore.serverOrigin, 'http://127.0.0.1:9123');
   assert.equal(env.gmStore.token, secret);
@@ -970,7 +970,7 @@ test('瀏覽器段（假環境）：步驟3 狀態標籤「翻譯中 n/m」原�
 });
 
 // ---------------------------------------------------------------------------
-// 0.14.3 自動對齊、廣告狀態、狀態標籤、< > 微調（plans/imt-lite-subtitle-sync.md 步驟 1–4、修訂 1–8；每條都先在原程式上失敗過）
+// 0.14.3 自動對齊、廣告狀態、狀態標籤、Alt＋逗號／句點微調（plans/imt-lite-subtitle-sync.md 步驟 1–4、修訂 1–8；每條都先在原程式上失敗過）
 // ---------------------------------------------------------------------------
 
 // 100 句：第 i 句在 10+4i 秒開始、長 2 秒，文字「台詞i」→ 4 段（c1–c30 到 128 秒、c31–c60 到 248 秒、c61–c90、c91–c100）
@@ -1005,6 +1005,9 @@ async function playTo(env, video, rawSec) {
 }
 // 回傳三個事件各自有沒有被擋下（preventDefault＋stopImmediatePropagation 都叫了才算）
 // o.types＝只送其中幾種事件；o.per[type]＝只蓋那一種事件的欄位（例如先放 Shift，keyup 的 key 就變了）
+// 微調鍵：'<'＝Alt＋逗號（提早）、'>'＝Alt＋句點（延後）。預設送 Alt 有按、Shift 沒按；要送「單按 < >」用 PLAIN_LT／PLAIN_GT 蓋掉
+const PLAIN_LT = { altKey: false, shiftKey: true, key: '<' };
+const PLAIN_GT = { altKey: false, shiftKey: true, key: '>' };
 function pressKey(env, key, o = {}) {
   const { types, per, ...rest } = o;
   const target = rest.target || env.dom.body;
@@ -1013,7 +1016,7 @@ function pressKey(env, key, o = {}) {
   for (const type of types || ['keydown', 'keypress', 'keyup']) {
     let prevented = false;
     let stopped = false;
-    const ev = { type, key, code: comma ? 'Comma' : 'Period', altKey: false, ctrlKey: false, metaKey: false, shiftKey: true, isComposing: false,
+    const ev = { type, key: comma ? ',' : '.', code: comma ? 'Comma' : 'Period', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, repeat: false, isComposing: false,
       keyCode: comma ? 188 : 190, target, composedPath: () => [target],
       preventDefault() { prevented = true; }, stopImmediatePropagation() { stopped = true; }, ...rest, ...((per && per[type]) || {}) };
     for (const fn of [...(env.dom.document.listeners[type] || [])]) fn(ev);
@@ -1253,7 +1256,7 @@ test('0.14.3 修訂1：沒有廣告標記就不是廣告——沒有台詞的長
   assert.deepEqual(env.by('error'), []);
 });
 
-test('0.14.3 步驟4、修訂4、5：< 提早 > 延後每次 0.5 秒、±10 秒；從目前生效的值（offsetMs 是全域預設）開始加減、存在 GM（作品＋字幕軌）；重新載入沿用、換字幕軌不帶過去；輸入框、輸入法、Alt／Ctrl／Meta、還沒抓到字幕都略過', async () => {
+test('0.14.3 步驟4、修訂4、5：Alt＋逗號提早、Alt＋句點延後每次 0.5 秒、±10 秒；從目前生效的值（offsetMs 是全域預設）開始加減、存在 GM（作品＋字幕軌）；重新載入沿用、換字幕軌不帶過去；輸入框、輸入法、Ctrl／Meta、沒按 Alt（單按 < >）、還沒抓到字幕都略過', async () => {
   const secret = '6f'.repeat(32);
   const gm = store(secret);
   const mk = () => makeEnv({ href: DETAIL, gmStore: gm, pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
@@ -1261,7 +1264,7 @@ test('0.14.3 步驟4、修訂4、5：< 提早 > 延後每次 0.5 秒、±10 秒�
   const { video } = await openWith(env, secret, { subtitles: { offsetMs: 2000 } });
   const NONE = { keydown: false, keypress: false, keyup: false };
   const ALL = { keydown: true, keypress: true, keyup: true };
-  assert.deepEqual(pressKey(env, '>'), NONE, '還沒抓到字幕 → 不攔，播放器照常收到（它拿 < > 調播放速度）');
+  assert.deepEqual(pressKey(env, '>'), NONE, '還沒抓到字幕 → 不攔，播放器照常收到');
   await settle(env);
   assert.equal(env.by('offset-manual').length, 0, '還沒抓到字幕 → 略過');
   video.currentTime = 24.2;
@@ -1269,7 +1272,7 @@ test('0.14.3 步驟4、修訂4、5：< 提早 > 延後每次 0.5 秒、±10 秒�
   await settle(env);
   await playTo(env, video, 24.2);
   assert.deepEqual(env.by('render').pop().data.ids, ['c4'], 'offsetMs 2000 是預設：24.2 − 2 = 22.2 秒');
-  assert.deepEqual(pressKey(env, '>'), ALL, '由我們處理的那次按鍵，三個事件都不往下傳（不然播放器會跟著改播放速度）');
+  assert.deepEqual(pressKey(env, '>'), ALL, '由我們處理的那次按鍵，三個事件都不往下傳');
   await settle(env);
   assert.equal(lastToast(env), 'Subtitles 0.5 s later (now +2.5 s)');
   assert.deepEqual(env.by('render').pop().data.ids, [], '24.2 − 2.5 = 21.7 秒（兩句之間）');
@@ -1290,27 +1293,41 @@ test('0.14.3 步驟4、修訂4、5：< 提早 > 延後每次 0.5 秒、±10 秒�
   assert.deepEqual(pressKey(env, '<', { target: input }), NONE, '游標在輸入框 → 不攔');
   assert.deepEqual(pressKey(env, '<', { isComposing: true }), NONE);
   assert.deepEqual(pressKey(env, '<', { keyCode: 229 }), NONE);
-  for (const m of ['altKey', 'ctrlKey', 'metaKey']) assert.deepEqual(pressKey(env, '<', { [m]: true }), NONE, m);
-  assert.deepEqual(pressKey(env, ','), NONE, '不是微調鍵 → 不攔');
+  for (const m of ['ctrlKey', 'metaKey']) assert.deepEqual(pressKey(env, '<', { [m]: true }), NONE, m);
+  assert.deepEqual(pressKey(env, '<', PLAIN_LT), NONE, '沒按 Alt：單按 < 不歸我們，留給播放器調播放速度');
+  assert.deepEqual(pressKey(env, '>', PLAIN_GT), NONE, '沒按 Alt：單按 > 也一樣');
+  assert.deepEqual(pressKey(env, '>', { altKey: false }), NONE, '單按句點');
   assert.equal(env.by('offset-manual').length, n0);
   assert.equal(JSON.parse(gm.subOffsets)[keys[0]].ms, 1500);
-  // 同一次按鍵用實體鍵認：先放 Shift 再放句點，keyup 的 key 變成 .，照樣不給播放器
-  const PLAIN = { key: '.', shiftKey: false };
-  assert.deepEqual(pressKey(env, '>', { per: { keyup: PLAIN } }), ALL, '按下時被我們吃掉 → 放開時字元變了也吃掉');
-  assert.deepEqual(pressKey(env, '.', { shiftKey: false }), NONE, '放開之後就不記了：單按句點照常給播放器');
+  // 同一次按鍵用實體鍵認：先放 Alt 再放句點，keyup 已經沒有 Alt，照樣不給播放器
+  const NO_ALT = { altKey: false };
+  assert.deepEqual(pressKey(env, '>', { per: { keyup: NO_ALT } }), ALL, '按下時被我們吃掉 → 放開時 Alt 已經放掉也吃掉');
+  assert.deepEqual(pressKey(env, '>', { types: ['keydown'], ...NO_ALT, repeat: true }), { keydown: false }, '放開之後就不記了：之後的連發不會被當成同一次按鍵');
+  assert.deepEqual(pressKey(env, '>', NO_ALT), NONE, '單按句點照常給播放器');
   // keyup 沒收到（視窗失焦）→ 不留到下一次
   assert.deepEqual(pressKey(env, '>', { types: ['keydown'] }), { keydown: true });
   for (const fn of [...(env.win.listeners.blur || [])]) fn({ type: 'blur' });
-  assert.deepEqual(pressKey(env, '.', { types: ['keyup'], shiftKey: false }), { keyup: false }, '失焦後清掉');
+  assert.deepEqual(pressKey(env, '>', { types: ['keyup'], ...NO_ALT }), { keyup: false }, '失焦後清掉');
   assert.deepEqual(pressKey(env, '>', { types: ['keydown'] }), { keydown: true });
-  assert.deepEqual(pressKey(env, '.', { shiftKey: false }), NONE, '沒失焦事件也一樣：下一次按下不歸我們，就整次放行');
-  // 按下時不歸我們（游標在輸入框）→ 後兩個事件不因為字元是 > 就被擋
+  assert.deepEqual(pressKey(env, '>', NO_ALT), NONE, '沒失焦事件也一樣：下一次按下不歸我們，就整次放行');
+  // 按下時不歸我們（游標在輸入框）→ 後兩個事件不因為是那顆鍵就被擋
   assert.deepEqual(pressKey(env, '>', { per: { keydown: { target: input, composedPath: () => [input] } } }), NONE);
-  pressKey(env, '<');
-  pressKey(env, '<');
-  pressKey(env, '<');
+  // 按住連發途中先放開 Alt：重複的 keydown 已經沒有 Alt，還是同一次按鍵 → 照樣擋、不再調整；
+  // 帶 Shift 的按法放開 Alt 後字元是 >，漏出去播放器會變速
+  const n1 = env.by('offset-manual').length;
+  assert.deepEqual(pressKey(env, '>', { types: ['keydown'], shiftKey: true, key: '>' }), { keydown: true });
+  assert.deepEqual(pressKey(env, '>', { types: ['keydown'], shiftKey: true, key: '>', repeat: true }), { keydown: true }, 'Alt 還按著的連發：照常再調一次');
+  assert.equal(env.by('offset-manual').length, n1 + 2);
+  assert.deepEqual(pressKey(env, '>', { types: ['keydown'], shiftKey: true, key: '>', repeat: true, ctrlKey: true }), { keydown: true }, 'Alt 還按著、但這一下不歸我們（多按了 Ctrl）：同一次按鍵照樣擋');
+  assert.equal(env.by('offset-manual').length, n1 + 2, '不歸我們的那一下不調整');
+  assert.deepEqual(pressKey(env, '>', { types: ['keydown'], ...PLAIN_GT, repeat: true }), { keydown: true }, '放開 Alt 後的連發：擋掉');
+  assert.deepEqual(pressKey(env, '>', { types: ['keydown'], ...PLAIN_GT, repeat: true }), { keydown: true }, '連續幾個都擋');
+  assert.equal(env.by('offset-manual').length, n1 + 2, '放開 Alt 後的連發不再調整');
+  assert.deepEqual(pressKey(env, '>', { types: ['keyup'], ...PLAIN_GT }), { keyup: true }, '這次按鍵的 keyup 也擋');
+  assert.deepEqual(pressKey(env, '>', { types: ['keydown'], ...PLAIN_GT, repeat: true }), { keydown: false }, '放開之後，別的連發不歸我們');
+  for (let i = 0; i < 5; i++) pressKey(env, '<');
   await settle(env);
-  assert.equal(JSON.parse(gm.subOffsets)[keys[0]].ms, 1500, '上面多按的三次 > 用三次 < 抵回');
+  assert.equal(JSON.parse(gm.subOffsets)[keys[0]].ms, 1500, '上面多按的五次延後用五次提早抵回');
   // 到頂
   for (let i = 0; i < 30; i++) pressKey(env, '<');
   await settle(env);
@@ -1333,7 +1350,7 @@ test('0.14.3 步驟4、修訂4、5：< 提早 > 延後每次 0.5 秒、±10 秒�
   assert.deepEqual(env2.by('error'), []);
 });
 
-test('0.14.3 修訂5：網址沒有作品 ID（識別未確定）→ < > 照樣生效但只存在這次（不寫 GM）', async () => {
+test('0.14.3 修訂5：網址沒有作品 ID（識別未確定）→ Alt＋逗號／句點照樣生效但只存在這次（不寫 GM）', async () => {
   const secret = '7a'.repeat(32);
   const gm = store(secret);
   const env = makeEnv({ href: 'https://www.primevideo.com/storefront', gmStore: gm, pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
@@ -2694,7 +2711,7 @@ function overrideCode(version, edit) {
   return edit ? edit(code) : code;
 }
 // GM 儲存裡的 loader.override 紀錄（簽章用 node:crypto）
-function overrideRecord(secret, version = '0.15.26', { edit, origin = ORIGIN } = {}) {
+function overrideRecord(secret, version = '0.15.27', { edit, origin = ORIGIN } = {}) {
   const code = overrideCode(version, edit);
   const signature = sign(secret, code);
   return { raw: JSON.stringify({ schema: 1, version, code, signature, origin, savedAt: 1 }), code, signature, version };
@@ -2729,11 +2746,11 @@ async function openPlayer(env) {
 
 test('載入器：儲存裡有較新的合法覆蓋版 → Prime Video 執行覆蓋版（只有一份、沒有遞迴）；GM_* 只靠參數傳入也能運作', async () => {
   const secret = 'a7'.repeat(32);
-  const ov = overrideRecord(secret, '0.15.26');
+  const ov = overrideRecord(secret, '0.15.27');
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.override': ov.raw }) });
   assert.equal(env.ctx.GM_getValue, undefined, 'GM_* 不是全域（和 Tampermonkey 一樣是閉包變數）');
-  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.active, b.builtin, b.evalOk]), [['override', '0.15.26', BUILTIN, true]]);
-  assert.deepEqual(startsOf(env), ['0.15.26'], '只啟動覆蓋版一次；內建版沒有被啟動');
+  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.active, b.builtin, b.evalOk]), [['override', '0.15.27', BUILTIN, true]]);
+  assert.deepEqual(startsOf(env), ['0.15.27'], '只啟動覆蓋版一次；內建版沒有被啟動');
   assert.deepEqual(fallbacksOf(env), []);
   assert.notEqual(env.win.fetch, okPage, 'fetch 由覆蓋版接手');
   assert.equal(env.by('script-start')[0].data.fetchHooked, true);
@@ -2759,7 +2776,7 @@ test('載入器：儲存裡有較新的合法覆蓋版 → Prime Video 執行覆
 
 test('載入器：覆蓋版語法錯誤 → 隔離該簽章、清掉，同一次載入改跑內建版（只有一份）', () => {
   const secret = 'a8'.repeat(32);
-  const ov = overrideRecord(secret, '0.15.26', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
+  const ov = overrideRecord(secret, '0.15.27', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.override': ov.raw }) });
   assert.deepEqual(fallbacksOf(env), [{ reason: 'compile-error', thisPage: 'builtin' }]);
   assert.deepEqual(bootOf(env).map((b) => [b.mode, b.active, b.reason]), [['builtin', BUILTIN, 'compile-error']]);
@@ -2767,7 +2784,7 @@ test('載入器：覆蓋版語法錯誤 → 隔離該簽章、清掉，同一次
   assert.equal(env.gmStore['loader.override'], '');
   assert.equal(jsonOf(env.gmStore['loader.bad']).length, 1);
   const bad = badOf(env.gmStore);
-  assert.deepEqual([bad.signature, bad.version, bad.reason, typeof bad.at], [ov.signature, '0.15.26', 'compile-error', 'number']);
+  assert.deepEqual([bad.signature, bad.version, bad.reason, typeof bad.at], [ov.signature, '0.15.27', 'compile-error', 'number']);
   assert.equal(env.menu.length, 4);
   assert.equal(env.menu[3].label, MENU_OFF);
   noLeak(env, secret, ov.signature, 'const = ;');
@@ -2776,8 +2793,8 @@ test('載入器：覆蓋版語法錯誤 → 隔離該簽章、清掉，同一次
 test('載入器（隔離清單）：A 被隔離 → B 被隔離 → 伺服器再提供 A：不下載、不執行；直接放進儲存也認得', () => {
   const secret = 'c6'.repeat(32);
   const crashBoot = (c) => mustReplace(c, 'function startBrowser(loaderHost) {', "function startBrowser(loaderHost) {\n  if (loaderHost && loaderHost.isOverride) throw new Error('boom');");
-  const A = latestBody(secret, '0.15.26', crashBoot);
-  const B = latestBody(secret, '0.15.27', crashBoot);
+  const A = latestBody(secret, '0.15.27', crashBoot);
+  const B = latestBody(secret, '0.15.28', crashBoot);
   const gmStore = pvStore(secret);
   // 下載 X → 下一次載入啟動失敗、被隔離
   const downloadThenQuarantine = (body) => {
@@ -2793,7 +2810,7 @@ test('載入器（隔離清單）：A 被隔離 → B 被隔離 → 伺服器再
   downloadThenQuarantine(A);
   downloadThenQuarantine(B);
   assert.deepEqual(jsonOf(gmStore['loader.bad']).map((e) => [e.signature, e.version, e.reason]),
-    [[B.signature, '0.15.27', 'boot-threw'], [A.signature, '0.15.26', 'boot-threw']], 'B 在前、A 沒被忘掉');
+    [[B.signature, '0.15.28', 'boot-threw'], [A.signature, '0.15.27', 'boot-threw']], 'B 在前、A 沒被忘掉');
   // 伺服器再提供 A：不下載
   delete gmStore['loader.lastCheckAt'];   // 模擬過了 10 分鐘
   const again = makeEnv({ href: PV, pageFetch: okPage, gmStore });
@@ -2812,7 +2829,7 @@ test('載入器（隔離清單）：A 被隔離 → B 被隔離 → 伺服器再
 
 test('載入器（隔離清單）：最多 8 筆，第 9 筆進來擠掉最舊的；舊格式單一物件當一筆保留', () => {
   const secret = 'c7'.repeat(32);
-  const broken = overrideRecord(secret, '0.15.26', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
+  const broken = overrideRecord(secret, '0.15.27', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
   const old = (i) => ({ signature: i.toString(16).padStart(64, 'e'), version: '0.6.0', reason: 'boot-threw', at: i });
   const eight = [8, 7, 6, 5, 4, 3, 2, 1].map(old);
   const gmStore = pvStore(secret, { 'loader.override': broken.raw, 'loader.bad': JSON.stringify(eight) });
@@ -2826,8 +2843,8 @@ test('載入器（隔離清單）：最多 8 筆，第 9 筆進來擠掉最舊�
   const legacy = pvStore(secret, { 'loader.override': broken.raw, 'loader.bad': JSON.stringify(old(1)) });
   makeEnv({ href: PV, pageFetch: okPage, gmStore: legacy });
   assert.deepEqual(jsonOf(legacy['loader.bad']).map((e) => e.signature), [broken.signature, old(1).signature]);
-  const good = overrideRecord(secret, '0.15.26');
-  const legacy2 = pvStore(secret, { 'loader.override': good.raw, 'loader.bad': JSON.stringify({ signature: good.signature, version: '0.15.26', reason: 'boot-threw', at: 1 }) });
+  const good = overrideRecord(secret, '0.15.27');
+  const legacy2 = pvStore(secret, { 'loader.override': good.raw, 'loader.bad': JSON.stringify({ signature: good.signature, version: '0.15.27', reason: 'boot-threw', at: 1 }) });
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: legacy2 });
   assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason]), [['builtin', 'quarantined']]);
   // 壞資料當空清單：照常執行合法覆蓋版
@@ -2839,11 +2856,11 @@ test('載入器：覆蓋版啟動丟例外／沒呼叫 bootOk（init 把生命�
   const secret = 'a9'.repeat(32);
   const variants = [
     ['boot-threw', (c) => mustReplace(c, 'function startBrowser(loaderHost) {', "function startBrowser(loaderHost) {\n  if (loaderHost && loaderHost.isOverride) throw new Error('boom');"), {}, [], 1],
-    ['no-boot-ok', (c) => mustReplace(c, "loadSettings('start');", "throw new Error('init-boom');"), {}, ['0.15.26'], 4],
-    ['no-boot-ok', undefined, { fetchLocked: true }, ['0.15.26'], 4],
+    ['no-boot-ok', (c) => mustReplace(c, "loadSettings('start');", "throw new Error('init-boom');"), {}, ['0.15.27'], 4],
+    ['no-boot-ok', undefined, { fetchLocked: true }, ['0.15.27'], 4],
   ];
   for (const [reason, edit, envOpts, starts, menuLen] of variants) {
-    const ov = overrideRecord(secret, '0.15.26', { edit });
+    const ov = overrideRecord(secret, '0.15.27', { edit });
     const gmStore = pvStore(secret, { 'loader.override': ov.raw });
     const env = makeEnv({ href: PV, pageFetch: okPage, gmStore, ...envOpts });
     assert.deepEqual(fallbacksOf(env), [{ reason, thisPage: 'no-script' }], reason);
@@ -2867,7 +2884,7 @@ test('載入器：覆蓋版啟動丟例外／沒呼叫 bootOk（init 把生命�
 
 test('載入器：頁面不准動態執行 → 用內建版、不清除也不隔離覆蓋版；沒有覆蓋版時 evalOk 照記', () => {
   const secret = 'b0'.repeat(32);
-  const ov = overrideRecord(secret, '0.15.26');
+  const ov = overrideRecord(secret, '0.15.27');
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.override': ov.raw }), evalBlocked: true });
   assert.deepEqual(fallbacksOf(env), [{ reason: 'eval-blocked', thisPage: 'builtin' }]);
   assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason, b.evalOk]), [['builtin', 'eval-blocked', false]]);
@@ -2881,13 +2898,13 @@ test('載入器：頁面不准動態執行 → 用內建版、不清除也不隔
 
 test('載入器（設定頁）：有合法覆蓋版也跑內建版、不動覆蓋版；<html> 標 data-imt-loader；選單原有 2 項＋外層 1 項；照樣背景更新', async () => {
   const secret = 'b1'.repeat(32);
-  const ov = overrideRecord(secret, '0.15.26');
+  const ov = overrideRecord(secret, '0.15.27');
   const env = makeEnv({ href: SETTINGS_URL, pageFetch: failPage, readyState: 'complete', gmStore: pvStore(secret, { 'loader.override': ov.raw }) });
   await flush();
   assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason]), [['builtin', 'settings-page']]);
   assert.deepEqual(startsOf(env), [BUILTIN]);
   assert.equal(env.dom.html.attrs['data-imt-userscript'], BUILTIN);
-  assert.equal(env.dom.html.attrs['data-imt-loader'], '0.15.26');
+  assert.equal(env.dom.html.attrs['data-imt-loader'], '0.15.27');
   assert.deepEqual(env.menu.map((m) => m.label), ['Open settings', 'Set access token', MENU_OFF]);
   assert.equal(env.gmStore['loader.override'], ov.raw);
   assert.deepEqual(fallbacksOf(env), []);
@@ -2913,7 +2930,7 @@ test('載入器（設定頁）：有合法覆蓋版也跑內建版、不動覆�
 
 test('載入器：沒有通行碼 → 內建版、覆蓋版保留、不發更新請求（載入完成、開播放器都不發）；選單文字照介面語言', async () => {
   const old = 'b2'.repeat(32);
-  const ov = overrideRecord(old, '0.15.26');
+  const ov = overrideRecord(old, '0.15.27');
   const env = makeEnv({ href: PV, pageFetch: okPage, readyState: 'complete', gmStore: { serverOrigin: ORIGIN, 'loader.override': ov.raw } });
   assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason]), [['builtin', 'not-paired']]);
   assert.equal(env.gmStore['loader.override'], ov.raw);
@@ -2927,8 +2944,8 @@ test('載入器：沒有通行碼 → 內建版、覆蓋版保留、不發更新
 
 test('載入器：每一種 GM 儲存讀／寫丟例外 → 內建版或覆蓋版恰好啟動一次', () => {
   const secret = 'b3'.repeat(32);
-  const good = overrideRecord(secret, '0.15.26');
-  const broken = overrideRecord(secret, '0.15.26', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
+  const good = overrideRecord(secret, '0.15.27');
+  const broken = overrideRecord(secret, '0.15.27', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
   const keys = ['loader.override', 'loader.disabled', 'loader.bad', 'loader.fail', 'token', 'serverOrigin', 'uiLang'];
   const specs = [...keys.map((k) => ({ get: [k] })), { get: true }, { set: true }, ...keys.map((k) => ({ set: [k] })), { get: true, set: true }];
   for (const gmThrow of specs) {
@@ -2946,7 +2963,7 @@ test('載入器：每一種 GM 儲存讀／寫丟例外 → 內建版或覆蓋�
 test('載入器：通行碼換過 → 舊覆蓋版被清掉；背景更新用新通行碼下載到新版（這一次不切換），下一次啟動生效', () => {
   const old = 'b4'.repeat(32);
   const fresh = 'b5'.repeat(32);
-  const ov = overrideRecord(old, '0.15.26');
+  const ov = overrideRecord(old, '0.15.27');
   const gmStore = pvStore(fresh, { 'loader.override': ov.raw });
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore });
   assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason]), [['builtin', 'bad-signature']]);
@@ -2954,16 +2971,16 @@ test('載入器：通行碼換過 → 舊覆蓋版被清掉；背景更新用新
   env.fireLoad();
   assert.equal(env.updates.length, 1);
   assert.equal(env.updates[0].opts.headers['X-Token'], fresh);
-  const body = latestBody(fresh, '0.15.27');
+  const body = latestBody(fresh, '0.15.28');
   reply(env.updates[0], 200, body);
-  assert.deepEqual(updatesOf(env), [{ ok: true, version: '0.15.27' }]);
+  assert.deepEqual(updatesOf(env), [{ ok: true, version: '0.15.28' }]);
   const saved = jsonOf(gmStore['loader.override']);
-  assert.deepEqual([saved.schema, saved.version, saved.signature, saved.origin, typeof saved.savedAt], [1, '0.15.27', body.signature, ORIGIN, 'number']);
+  assert.deepEqual([saved.schema, saved.version, saved.signature, saved.origin, typeof saved.savedAt], [1, '0.15.28', body.signature, ORIGIN, 'number']);
   assert.equal(saved.code, body.code);
   assert.deepEqual(startsOf(env), [BUILTIN], '這一次載入不切換');
   const next = makeEnv({ href: PV, pageFetch: okPage, gmStore });
-  assert.deepEqual(bootOf(next).map((b) => [b.mode, b.active]), [['override', '0.15.27']]);
-  assert.deepEqual(startsOf(next), ['0.15.27']);
+  assert.deepEqual(bootOf(next).map((b) => [b.mode, b.active]), [['override', '0.15.28']]);
+  assert.deepEqual(startsOf(next), ['0.15.28']);
   noLeak(env, old, fresh, ov.signature, body.signature);
 });
 
@@ -2976,8 +2993,8 @@ test('載入器（背景更新）：readyState 已 complete 不等 load；loadin
   assert.equal(env.updates.length, 1);
   const u = env.updates[0].opts;
   assert.deepEqual([u.method, u.url, u.headers['X-Token'], u.anonymous, u.timeout], ['GET', `${ORIGIN}/userscript/latest`, secret, true, 10000]);
-  reply(env.updates[0], 200, latestBody(secret, '0.15.26'));
-  assert.equal(jsonOf(env.gmStore['loader.override']).version, '0.15.26');
+  reply(env.updates[0], 200, latestBody(secret, '0.15.27'));
+  assert.equal(jsonOf(env.gmStore['loader.override']).version, '0.15.27');
   assert.equal(env.gmStore['loader.fail'], '', '新的一版重新計數');
   assert.deepEqual(startsOf(env), [BUILTIN]);
 
@@ -2991,13 +3008,13 @@ test('載入器（背景更新）：readyState 已 complete 不等 load；loadin
 test('載入器（背景更新）：拒絕錯簽章、版本沒比較新、太大、形狀不對、被隔離的簽章；其他 403／401／404／500／連不上不動已存的覆蓋版', () => {
   const secret = 'b7'.repeat(32);
   const cases = [
-    ['bad-signature', () => ({ ...latestBody(secret, '0.15.27'), signature: sign('ff'.repeat(32), 'x') })],
+    ['bad-signature', () => ({ ...latestBody(secret, '0.15.28'), signature: sign('ff'.repeat(32), 'x') })],
     ['not-newer', () => latestBody(secret, BUILTIN)],
-    ['not-newer-than-stored', () => latestBody(secret, '0.15.26')],
-    ['too-large', () => latestBody(secret, '0.15.27', (c) => `${c}\n//${'x'.repeat(2 * 1024 * 1024)}`)],
-    ['bad-shape', () => ({ version: '0.15.27' })],
+    ['not-newer-than-stored', () => latestBody(secret, '0.15.27')],
+    ['too-large', () => latestBody(secret, '0.15.28', (c) => `${c}\n//${'x'.repeat(2 * 1024 * 1024)}`)],
+    ['bad-shape', () => ({ version: '0.15.28' })],
   ];
-  const existing = overrideRecord(secret, '0.15.26');
+  const existing = overrideRecord(secret, '0.15.27');
   for (const [reason, mk] of cases) {
     const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.override': existing.raw }) });
     env.fireLoad();
@@ -3006,8 +3023,8 @@ test('載入器（背景更新）：拒絕錯簽章、版本沒比較新、太�
     assert.equal(env.gmStore['loader.override'], existing.raw, reason);
   }
   // 被隔離的簽章不再下載
-  const q = latestBody(secret, '0.15.27');
-  const envQ = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.bad': JSON.stringify({ signature: q.signature, version: '0.15.27', reason: 'boot-threw', at: 1 }) }) });
+  const q = latestBody(secret, '0.15.28');
+  const envQ = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.bad': JSON.stringify({ signature: q.signature, version: '0.15.28', reason: 'boot-threw', at: 1 }) }) });
   envQ.fireLoad();
   reply(envQ.updates[0], 200, q);
   assert.deepEqual(updatesOf(envQ), [{ ok: false, reason: 'quarantined' }]);
@@ -3031,9 +3048,9 @@ test('載入器（背景更新）：拒絕錯簽章、版本沒比較新、太�
     assert.deepEqual(updatesOf(env), [{ ok: false, status, reason }], `${status} ${reason}`);
     assert.equal(gmStore['loader.override'], existing.raw, `${status}`);
     assert.deepEqual(jsonOf(gmStore['loader.fail']), { signature: existing.signature, count: 1 }, `${status}`);
-    assert.deepEqual(startsOf(env), ['0.15.26'], '已存的覆蓋版照用');
+    assert.deepEqual(startsOf(env), ['0.15.27'], '已存的覆蓋版照用');
     const next = makeEnv({ href: PV, pageFetch: okPage, gmStore });
-    assert.deepEqual(bootOf(next).map((b) => [b.mode, b.active]), [['override', '0.15.26']], `${status}：下一次仍跑覆蓋版`);
+    assert.deepEqual(bootOf(next).map((b) => [b.mode, b.active]), [['override', '0.15.27']], `${status}：下一次仍跑覆蓋版`);
   }
   // 連不上／逾時
   for (const [fire, reason] of [['onerror', 'network'], ['ontimeout', 'timeout']]) {
@@ -3059,7 +3076,7 @@ test('m8-youtube 修訂1 舊載入器（上限 512 KB，使用者還沒重裝）
   assert.ok(Buffer.byteLength(small, 'utf8') <= 512 * 1024, String(Buffer.byteLength(small, 'utf8')));
   const stored = JSON.stringify({ schema: 1, version: '0.11.4', code: small, signature: sign(secret, small), origin: ORIGIN, savedAt: 1 });
   // 伺服器上的新版：補到確定超過 512 KB（仍在新上限 2 MB 內）
-  const big = latestBody(secret, '0.15.26', (c) => `${c}\n//${'x'.repeat(Math.max(0, 512 * 1024 + 4096 - Buffer.byteLength(c, 'utf8')))}`);
+  const big = latestBody(secret, '0.15.27', (c) => `${c}\n//${'x'.repeat(Math.max(0, 512 * 1024 + 4096 - Buffer.byteLength(c, 'utf8')))}`);
   assert.ok(Buffer.byteLength(big.code, 'utf8') > 512 * 1024 && Buffer.byteLength(big.code, 'utf8') < 2 * 1024 * 1024);
   for (const [label, extra, runs] of [['有已存的覆蓋版', { 'loader.override': stored }, '0.11.4'], ['沒有覆蓋版', {}, OLD]]) {
     const gmStore = pvStore(secret, extra);
@@ -3080,17 +3097,17 @@ test('m8-youtube 修訂1 舊載入器（上限 512 KB，使用者還沒重裝）
 test('載入器（背景更新）：伺服器把更新關掉（403＋USERSCRIPT_UPDATE_DISABLED）→ 清掉覆蓋版與 loader.fail、不隔離；這一次照跑、下一次內建版；重新打開後同一版可再下載並生效', () => {
   const secret = 'c4'.repeat(32);
   const disabledReply = (rec) => reply(rec, 403, { error: { code: 'USERSCRIPT_UPDATE_DISABLED', message: 'x' } });
-  const ov = overrideRecord(secret, '0.15.26');
+  const ov = overrideRecord(secret, '0.15.27');
   const gmStore = pvStore(secret, { 'loader.override': ov.raw, 'loader.fail': JSON.stringify({ signature: ov.signature, count: 1 }) });
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore });
-  assert.deepEqual(startsOf(env), ['0.15.26']);
+  assert.deepEqual(startsOf(env), ['0.15.27']);
   env.fireLoad();
   disabledReply(env.updates[0]);
   assert.deepEqual(updatesOf(env), [{ ok: false, reason: 'server-disabled', cleared: true }]);
   assert.equal(gmStore['loader.override'], '');
   assert.equal(gmStore['loader.fail'], '');
   assert.equal(gmStore['loader.bad'], undefined, '不是隔離：不寫 loader.bad');
-  assert.deepEqual(startsOf(env), ['0.15.26'], '這一次載入不切換');
+  assert.deepEqual(startsOf(env), ['0.15.27'], '這一次載入不切換');
   assert.deepEqual(fallbacksOf(env), []);
   noLeak(env, secret, ov.signature);
 
@@ -3102,10 +3119,10 @@ test('載入器（背景更新）：伺服器把更新關掉（403＋USERSCRIPT_
   delete gmStore['loader.lastCheckAt'];   // 模擬過了 10 分鐘（各分頁共用的檢查間隔）
   next.fireLoad();
   reply(next.updates[0], 200, { version: ov.version, code: ov.code, signature: ov.signature });
-  assert.deepEqual(updatesOf(next), [{ ok: true, version: '0.15.26' }]);
+  assert.deepEqual(updatesOf(next), [{ ok: true, version: '0.15.27' }]);
   const third = makeEnv({ href: PV, pageFetch: okPage, gmStore });
-  assert.deepEqual(bootOf(third).map((b) => [b.mode, b.active]), [['override', '0.15.26']]);
-  assert.deepEqual(startsOf(third), ['0.15.26']);
+  assert.deepEqual(bootOf(third).map((b) => [b.mode, b.active]), [['override', '0.15.27']]);
+  assert.deepEqual(startsOf(third), ['0.15.27']);
 
   // 本來就沒有覆蓋版：不寫入、cleared=false（伺服器預設關，沒用覆蓋版的人每次檢查都會收到這個 403）
   const empty = pvStore(secret);
@@ -3130,8 +3147,8 @@ test('載入器（背景更新）：伺服器把更新關掉（403＋USERSCRIPT_
 test('載入器（背景更新）：403＋USERSCRIPT_UPDATE_DISABLED 晚到、這段時間別的分頁已存了另一份覆蓋版 → 不清它、不清 loader.fail（cleared=false）', () => {
   const secret = 'c5'.repeat(32);
   const disabledReply = (rec) => reply(rec, 403, { error: { code: 'USERSCRIPT_UPDATE_DISABLED', message: 'x' } });
-  const x = overrideRecord(secret, '0.15.26');
-  const y = overrideRecord(secret, '0.15.27');
+  const x = overrideRecord(secret, '0.15.27');
+  const y = overrideRecord(secret, '0.15.28');
   const yFail = JSON.stringify({ signature: y.signature, count: 1 });
   // 送出時是 X／送出時沒有覆蓋版 → 回應回來前別的分頁換成 Y（伺服器中途被打開）
   for (const [label, extra] of [['送出時是 X', { 'loader.override': x.raw }], ['送出時沒有覆蓋版', {}]]) {
@@ -3161,30 +3178,30 @@ test('載入器（背景更新）：回應回來時別的分頁已存了更新�
   const secret = 'b8'.repeat(32);
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret) });
   env.fireLoad();
-  const newer = overrideRecord(secret, '0.15.28');
+  const newer = overrideRecord(secret, '0.15.29');
   env.gmStore['loader.override'] = newer.raw;          // 別的分頁先存了 0.6.5
-  reply(env.updates[0], 200, latestBody(secret, '0.15.27'));
+  reply(env.updates[0], 200, latestBody(secret, '0.15.28'));
   assert.deepEqual(updatesOf(env), [{ ok: false, reason: 'not-newer-than-stored' }]);
   assert.equal(env.gmStore['loader.override'], newer.raw);
 
   const env2 = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret) });
   env2.fireLoad();
   env2.gmStore.serverOrigin = 'http://127.0.0.1:9999';  // 中途重新配對到別的伺服器
-  reply(env2.updates[0], 200, latestBody(secret, '0.15.27'));
+  reply(env2.updates[0], 200, latestBody(secret, '0.15.28'));
   assert.deepEqual(updatesOf(env2), [{ ok: false, reason: 'origin-changed' }]);
   assert.equal(env2.gmStore['loader.override'], undefined);
 
   const env3 = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret) });
   env3.fireLoad();
   env3.gmStore.token = 'b9'.repeat(32);                 // 中途換了通行碼：舊通行碼簽的不收
-  reply(env3.updates[0], 200, latestBody(secret, '0.15.27'));
+  reply(env3.updates[0], 200, latestBody(secret, '0.15.28'));
   assert.deepEqual(updatesOf(env3), [{ ok: false, reason: 'bad-signature' }]);
   assert.equal(env3.gmStore['loader.override'], undefined);
 
   const env4 = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret) });
   env4.fireLoad();
   env4.gmStore['loader.disabled'] = true;               // 中途從選單停用
-  reply(env4.updates[0], 200, latestBody(secret, '0.15.27'));
+  reply(env4.updates[0], 200, latestBody(secret, '0.15.28'));
   assert.deepEqual(updatesOf(env4), [{ ok: false, reason: 'disabled' }]);
   assert.equal(env4.gmStore['loader.override'], undefined);
 });
@@ -3219,7 +3236,7 @@ test('載入器：覆蓋版執行中 teardown(error)——第一次只加計數�
   const secret = 'c1'.repeat(32);
   const crash = (c) => mustReplace(c, "const notify = guard((key) => { showToast(key); }, 'menu-notify');",
     "const notify = guard(() => { throw new Error('crash'); }, 'menu-notify');");
-  const ov = overrideRecord(secret, '0.15.26', { edit: crash });
+  const ov = overrideRecord(secret, '0.15.27', { edit: crash });
   const gmStore = pvStore(secret, { 'loader.override': ov.raw });
   const crashOnce = () => {
     const env = makeEnv({ href: PV, pageFetch: okPage, gmStore });
@@ -3244,7 +3261,7 @@ test('載入器：覆蓋版執行中 teardown(error)——第一次只加計數�
   // 別的分頁已把儲存換成新的一版：這個實例崩潰不動它
   const store2 = pvStore(secret, { 'loader.override': ov.raw });
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: store2 });
-  const other = overrideRecord(secret, '0.15.27');
+  const other = overrideRecord(secret, '0.15.28');
   store2['loader.override'] = other.raw;
   env.win.promptAnswer = 'short';
   env.menu[2].fn();
@@ -3256,7 +3273,7 @@ test('載入器：覆蓋版執行中 teardown(error)——第一次只加計數�
 
 test('載入器（外層選單）：停用並清除 → 下一次跑內建版、不發更新請求；再點「重新啟用」恢復', () => {
   const secret = 'c2'.repeat(32);
-  const ov = overrideRecord(secret, '0.15.26');
+  const ov = overrideRecord(secret, '0.15.27');
   const gmStore = pvStore(secret, {
     'loader.override': ov.raw,
     'loader.fail': JSON.stringify({ signature: ov.signature, count: 1 }),
@@ -3288,10 +3305,10 @@ test('載入器（外層選單）：停用並清除 → 下一次跑內建版、
 
 test('載入器：頁面本來就沒有 fetch（環境問題，內建版也一樣）→ 覆蓋版仍算啟動成功，不隔離', () => {
   const secret = 'c3'.repeat(32);
-  const ov = overrideRecord(secret, '0.15.26');
+  const ov = overrideRecord(secret, '0.15.27');
   const env = makeEnv({ href: PV, pageFetch: undefined, gmStore: pvStore(secret, { 'loader.override': ov.raw }) });
   assert.equal(env.by('script-start')[0].data.hookError, 'fetch-missing');
-  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.active]), [['override', '0.15.26']]);
+  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.active]), [['override', '0.15.27']]);
   assert.deepEqual(fallbacksOf(env), []);
   assert.equal(env.gmStore['loader.override'], ov.raw);
   assert.equal(env.gmStore['loader.bad'], undefined);
