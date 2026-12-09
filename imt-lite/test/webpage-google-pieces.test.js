@@ -22,7 +22,9 @@ const LOOP = `${M(1, '水壺')}是燒水的容器。${'它們通常是用來燒�
 // 一片的正常譯文：標籤照留、連結的字換成「詞k」、其餘的字換成「譯」開頭的中文
 // 一片 html 逐段改寫：連結整對交給 link(k)、標籤外的字交給 text(s)
 const mapPiece = (piece, text, link) => String(piece).split(/(<a i=\d+>[^<]*<\/a>)/).map((seg) => { const m = /^<a i=(\d+)>/.exec(seg); return m ? link(m[1]) : text(seg); }).join('');
-const good = (piece) => `譯文${mapPiece(piece, (s) => s.replace(/[A-Za-z][A-Za-z ]*/g, '字'), (k) => `<a i=${k}>詞${k}</a>`)}`;
+// 引用編號（單位 5 的 [1]）原樣寫回：0.15.39 起原樣單位被改寫成帶字母的別的字就不合格
+const linkOf = (k) => `<a i=${k}>${k === '5' ? '[1]' : `詞${k}`}</a>`;
+const good = (piece) => `譯文${mapPiece(piece, (s) => s.replace(/[A-Za-z][A-Za-z ]*/g, '字'), linkOf)}`;
 
 function makeDeps(google, patch = {}) {
   const settings = Object.freeze(deepMerge({ ...defaultConfig(), token: 't'.repeat(64) }, { models: { webpage: 'google' }, ...patch }));
@@ -86,7 +88,7 @@ test('切片後還是不行 → 維持 fallback、不寫快取：某一片掉了
   const cases = [
     ['掉標籤', (t, i) => (i === 1 ? good(t).replace(/<a i=\d+>([^<]*)<\/a>/, '$1') : good(t))],
     ['借了別片的標籤', (t, i) => (i === 0 ? `${good(t)}<a i=6>詞6</a>` : good(t))],
-    ['仍繞圈', (t, i) => (i === 1 ? `${mapPiece(t, () => '', (k) => `<a i=${k}>詞${k}</a>`)}${'這一句話一直重複出現，'.repeat(5)}` : good(t))],
+    ['仍繞圈', (t, i) => (i === 1 ? `${mapPiece(t, () => '', linkOf)}${'這一句話一直重複出現，'.repeat(5)}` : good(t))],
     ['不是字串', (t, i) => (i === 0 ? null : good(t))],
   ];
   for (const [name, piece] of cases) {
@@ -216,7 +218,7 @@ test('切片只在句子之間切：長句不在中間切（自己一片）；�
 
 test('切片重送：某一片的句子被丟掉（只回標籤）、或原樣退回沒翻 → 那一段維持 fallback、不寫快取', async () => {
   const cases = [
-    ['句子不見', (t, i) => (i === 1 ? mapPiece(t, () => '', (k) => `<a i=${k}>詞${k}</a>`) : good(t))],
+    ['句子不見', (t, i) => (i === 1 ? mapPiece(t, () => '', linkOf) : good(t))],
     ['沒翻', (t, i) => (i === 1 ? t : good(t))],
   ];
   for (const [name, piece] of cases) {
