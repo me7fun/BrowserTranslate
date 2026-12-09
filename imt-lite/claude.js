@@ -567,6 +567,33 @@ function stripFence(text) {
 //   truncated：開頭是 { 或 [，到結尾還在字串裡或括號沒閉合
 //   other：其餘（不含括號的純文字、括號閉合但裡面語法錯）
 // 各模組共用的 interpretExit 會呼叫：任何輸入都不拋例外。
+// JSON.parse 報錯的位置（只給 log 診斷）：{ at（去圍欄、去空白後的字元位置）, near（前一字｜該字的類別）}；讀不到位置回 null。
+// 類別只會是 quote｜backslash｜cjk｜letter｜digit｜space｜punct｜other｜none，不帶任何模型輸出的內容。
+const SPOT_CLASSES = ['quote', 'backslash', 'cjk', 'letter', 'digit', 'space', 'punct', 'other', 'none'];
+function charClass(c) {
+  if (c === undefined) return 'none';
+  if (c === '"') return 'quote';
+  if (c === '\\') return 'backslash';
+  if (/[\u3000-\u303f\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(c)) return 'cjk';
+  if (/[A-Za-z]/.test(c)) return 'letter';
+  if (/[0-9]/.test(c)) return 'digit';
+  if (/\s/.test(c)) return 'space';
+  if (/[!-\/:-@[-`{-~]/.test(c)) return 'punct';
+  return 'other';
+}
+function jsonErrorSpot(raw, err) {
+  try {
+    const m = /position (\d+)/.exec(String(err && err.message));
+    if (typeof raw !== 'string' || !m) return null;
+    const t = stripFence(raw).trim();
+    const at = Number(m[1]);
+    if (!Number.isSafeInteger(at) || at > t.length) return null;
+    return { at, near: `${charClass(t[at - 1])}|${charClass(t[at])}` };
+  } catch {
+    return null;
+  }
+}
+
 function classifyInvalidJson(raw) {
   if (typeof raw !== 'string') return { kind: 'empty', len: 0 };
   const len = raw.length;
@@ -642,7 +669,8 @@ function interpretEnvelope(envelope, validate) {
       data = JSON.parse(stripFence(envelope.result));
     } catch (e) {
       return { ok: false, retryable: true, code: 'INVALID_MODEL_JSON', envelope,
-        message: `模型回覆不是合法 JSON（${e.message}）`, retryHint: RETRY_HINT_INVALID_JSON, jsonDiag: classifyInvalidJson(envelope.result) };
+        message: `模型回覆不是合法 JSON（${e.message}）`, retryHint: RETRY_HINT_INVALID_JSON,
+        jsonDiag: { ...classifyInvalidJson(envelope.result), ...(jsonErrorSpot(envelope.result, e) || {}) } };
     }
   }
   if (validate) {
@@ -939,7 +967,9 @@ async function runAttempts({
 
     const outcome = run.interpret(r);
     if (outcome.ok) {
-      return { data: outcome.data, rawEnvelope: outcome.envelope, retried, durationMs: Date.now() - started };
+      const ok = { data: outcome.data, rawEnvelope: outcome.envelope, retried, durationMs: Date.now() - started };
+      if (jsonDiags.length) ok.jsonDiags = jsonDiags;   // 重試後成功：第一次不是合法 JSON 的分類（只給 log 診斷）
+      return ok;
     }
     if (!outcome.retryable) throw new ClaudeError(outcome.code, outcome.message, { retried });
     lastFailure = outcome;
@@ -1095,4 +1125,6 @@ module.exports = {
   interpretEnvelope,
   stripFence,
   classifyInvalidJson,
+  jsonErrorSpot,
+  SPOT_CLASSES,
 };
