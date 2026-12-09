@@ -138,7 +138,7 @@ $stop = ${dump}
 });
 
 // 中文字串的比對都在 PowerShell 裡做完、只印 True／False（不靠主控台的字碼頁把中文帶回來）
-test('Logic.InstanceNotice：沒有實例才有說明（兩種原因各一句、都叫人重新啟動）；實例正常、回應沒有這一欄 → 空', { skip: !win, timeout: 120000 }, async () => {
+test('Logic.InstanceNotice：沒有實例才有說明（兩種原因各一句、都叫人重新啟動；沒清乾淨那句還寫重啟後一樣時看紀錄）；實例正常、回應沒有這一欄 → 空', { skip: !win, timeout: 120000 }, async () => {
   const out = await ps(`
 $a = [ImtTray.Logic]::InstanceNotice($true, $false, 'CLEANUP_INCOMPLETE')
 $b = [ImtTray.Logic]::InstanceNotice($true, $false, 'INSTANCE_FILE')
@@ -147,12 +147,13 @@ $r = @(
   ($null -eq [ImtTray.Logic]::InstanceNotice($true, $true, $null)),
   ($null -eq [ImtTray.Logic]::InstanceNotice($false, $false, 'CLEANUP_INCOMPLETE')),
   ($a.Contains('沒清乾淨') -and $a.Contains('重新啟動') -and $a.Contains('語音辨識')),
+  ($a.Contains('看紀錄')),
   ($b.Contains('執行紀錄檔') -and $b.Contains('重新啟動') -and $b.Contains('語音辨識')),
   ($a -ne $b),
   ($c -eq $b)
 )
 ($r | ForEach-Object { [string]$_ }) -join ','`);
-  assert.equal(out, 'True,True,True,True,True,True');
+  assert.equal(out, 'True,True,True,True,True,True,True');
 });
 
 test('Supervisor：/api/status 的 instance.ok=false → Snapshot 帶說明（照原因代碼）；ok=true → 沒有說明', { skip: !win, timeout: 120000 }, async () => {
@@ -188,9 +189,11 @@ test('imt-tray.ps1 讀的 Snapshot 欄位都是 ImtTray.cs 宣告過的（PowerS
   assert.ok(fields.has('State') && fields.has('InstanceNotice'), [...fields].join(','));
   const ps1 = fs.readFileSync(path.join(__dirname, '..', 'tray', 'imt-tray.ps1'), 'utf8');
   // $s.Stop() 這類後面接括號的是方法呼叫（背景工作裡 $s 是 Supervisor），不算欄位
-  const used = new Set([...ps1.matchAll(/\$s\.(\w+)(?!\w|\()/g)].map((m) => m[1]));
+  // 另一種讀法是直接接在 $sup.Snap() 後面
+  const used = new Set([...ps1.matchAll(/(?:\$s|\.Snap\(\))\.(\w+)(?!\w|\()/g)].map((m) => m[1]));
   assert.ok(used.has('InstanceNotice'), '選單要讀 InstanceNotice');
-  for (const name of used) assert.ok(fields.has(name), `imt-tray.ps1 用了 $s.${name}，Snapshot 沒有這個欄位`);
+  assert.ok(used.has('Port'), '要認得 $sup.Snap().Port 這種讀法');
+  for (const name of used) assert.ok(fields.has(name), `imt-tray.ps1 讀了 ${name}，Snapshot 沒有這個欄位`);
 });
 
 test('Supervisor：連接埠已被別人占用 → 不啟動、狀態是另一個伺服器', { skip: !win, timeout: 120000 }, async () => {

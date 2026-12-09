@@ -73,7 +73,7 @@ namespace ImtTray
         public static string InstanceNotice(bool hasInstance, bool ok, string reasonCode)
         {
             if (!hasInstance || ok) return null;
-            if (reasonCode == "CLEANUP_INCOMPLETE") return "本機模型與語音辨識這次沒啟動：上次的模型行程沒清乾淨，請按「重新啟動」";
+            if (reasonCode == "CLEANUP_INCOMPLETE") return "本機模型與語音辨識這次沒啟動：上次的模型行程沒清乾淨，請按「重新啟動」；還是一樣請按「看紀錄」";
             return "本機模型與語音辨識這次沒啟動：寫不了執行紀錄檔，排除後請按「重新啟動」";
         }
     }
