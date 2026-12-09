@@ -25,7 +25,8 @@ const KILL_WAIT_MS = 10000;
 const POLL_MS = 250;
 
 function defaultRunDir(env = process.env) {
-  if (env.IMT_RUN_DIR) return env.IMT_RUN_DIR;   // 只供測試
+  // 只供測試，而且要同時設測試總開關 IMT_TEST_MODE=1 才認（正式環境殘留的環境變數不能把實例檔帶到別處）
+  if (env.IMT_TEST_MODE === '1' && env.IMT_RUN_DIR) return env.IMT_RUN_DIR;
   const base = env.LOCALAPPDATA;
   return base ? path.join(base, 'imt-lite', 'run') : null;
 }
@@ -84,16 +85,36 @@ function defaultKillProcess(pid) {
   });
 }
 
-// 命令列是否帶這個 marker（整個字詞相符；不會把 imt-inst-abc 當成 imt-inst-abcd 的一部分）
+// 把命令列拆成參數：空白分隔；雙引號包住的空白不拆、引號本身拿掉；前面有奇數個反斜線的引號是字面引號（留在參數裡）。
+// 只用來做「整個參數相等」的比對，不還原反斜線（marker 參數裡沒有反斜線，帶反斜線的參數本來就不會相等）
+function splitArgs(commandLine) {
+  const out = [];
+  let cur = '';
+  let has = false;
+  let inQuote = false;
+  let slashes = 0;
+  for (const ch of commandLine) {
+    if (ch === '"' && slashes % 2 === 0) { inQuote = !inQuote; has = true; slashes = 0; continue; }
+    slashes = ch === '\\' ? slashes + 1 : 0;
+    if (!inQuote && /\s/.test(ch)) {
+      if (has) out.push(cur);
+      cur = ''; has = false;
+      continue;
+    }
+    cur += ch; has = true;
+  }
+  if (has) out.push(cur);
+  return out;
+}
+
+// 命令列是否帶這個 marker。只認本專案實際的兩種帶法，而且要整個參數相等（左右都有邊界）：
+//   --imt-instance=<marker>（live-whisper.js）、--alias <marker>（live-plamo.js：--alias 的下一個參數）
+// 別的程式命令列裡碰巧含這串字（例如 --output=backup-imt-inst-….txt、路徑的一部分）不算
 function hasMarker(commandLine, marker) {
   if (typeof commandLine !== 'string' || !MARKER_RE.test(marker)) return false;
-  let i = commandLine.indexOf(marker);
-  while (i >= 0) {
-    const after = commandLine.charAt(i + marker.length);
-    if (!/[0-9a-zA-Z_-]/.test(after)) return true;
-    i = commandLine.indexOf(marker, i + 1);
-  }
-  return false;
+  const args = splitArgs(commandLine);
+  const whole = `--imt-instance=${marker}`;
+  return args.some((a, i) => a === whole || (a === marker && i > 0 && args[i - 1] === '--alias'));
 }
 
 function ownerAlive(rec, procs) {
@@ -104,55 +125,106 @@ function ownerAlive(rec, procs) {
   return Math.abs(p.createdAt - rec.startedAt) <= START_TOLERANCE_MS;
 }
 
-function readRecord(file) {
-  try {
-    const v = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!v || typeof v !== 'object' || !MARKER_RE.test(v.marker) || !Number.isInteger(v.pid)) return null;
-    return v;
-  } catch { return null; }
+// 讀實例檔。回 { kind, rec, code }，三種「讀不到可用內容」要分開，後面處理不同：
+//   ok（rec 可用）｜missing（檔案已經不在）｜bad（讀得到但內容不對）｜unreadable（讀不到：沒權限、被別人鎖住…；code＝錯誤代碼）
+function readRecord(file, readFile = fs.readFileSync) {
+  let text;
+  try { text = readFile(file, 'utf8'); } catch (e) {
+    if (e && e.code === 'ENOENT') return { kind: 'missing' };
+    return { kind: 'unreadable', code: (e && e.code) || 'ERROR' };
+  }
+  let v;
+  try { v = JSON.parse(text); } catch { return { kind: 'bad' }; }
+  if (!v || typeof v !== 'object' || !MARKER_RE.test(v.marker) || !Number.isInteger(v.pid)) return { kind: 'bad' };
+  return { kind: 'ok', rec: v };
 }
 
-// 清理擁有者已不在的實例。回 { ok, cleaned: [{ id, killed: [pid] }], leftover: [{ id, pids: [pid] }], skipped: [id], error }
-// ok=false：列不出行程、或有殺不掉的行程（呼叫端據此決定不自動重啟）
+// 兩次列表裡的是不是同一個行程：pid 相同而且建立時間相同（兩次都拿不到建立時間 → 只能靠呼叫端再比 marker）
+function sameProcess(a, b) {
+  if (!a || !b || a.pid !== b.pid) return false;
+  const fa = Number.isFinite(a.createdAt);
+  const fb = Number.isFinite(b.createdAt);
+  if (fa !== fb) return false;
+  return fa ? a.createdAt === b.createdAt : true;
+}
+
+// 清理擁有者已不在的實例。
+// 回 { ok, cleaned: [{ id, killed: [pid] }], leftover: [{ id, pids: [pid], reason? }], skipped: [id], error }
+// ok=false（呼叫端據此不自動重啟、不啟動本機模型）：
+//   列不出行程、有殺不掉的行程、實例檔讀不到（不刪）、實例檔內容壞了而帶它 marker 的行程還在（不殺也不刪）
 async function cleanupStale({
   runDir = defaultRunDir(), listProcesses = defaultListProcesses, killProcess = defaultKillProcess,
-  exceptId = null, killWaitMs = KILL_WAIT_MS, pollMs = POLL_MS,
+  exceptId = null, killWaitMs = KILL_WAIT_MS, pollMs = POLL_MS, readFile = fs.readFileSync,
 } = {}) {
   const result = { ok: true, cleaned: [], leftover: [], skipped: [], error: null };
+  const fail = (msg) => { result.ok = false; result.error = result.error ? `${result.error}; ${msg}` : msg; };
   if (!runDir) return result;
   let names;
   try { names = fs.readdirSync(runDir); } catch (e) {
     if (e.code === 'ENOENT') return result;
-    return { ...result, ok: false, error: `READ_DIR: ${e.code || e.message}` };
+    fail(`READ_DIR: ${e.code || e.message}`);
+    return result;
   }
   const recs = [];
+  const bad = [];
   for (const name of names) {
     const m = FILE_RE.exec(name);
     if (!m || m[1] === exceptId) continue;
     const file = path.join(runDir, name);
-    const rec = readRecord(file);
-    if (!rec || rec.marker !== MARKER_PREFIX + m[1]) {
-      // 壞檔：沒有 marker 就找不到它的子行程，只能刪掉（不然永遠留著）
-      try { fs.unlinkSync(file); } catch { /* 忽略 */ }
+    const r = readRecord(file, readFile);
+    if (r.kind === 'missing') continue;   // 列目錄之後被擁有者自己刪掉了
+    if (r.kind === 'unreadable') {
+      // 讀不到不等於壞掉：不刪（可能是正常實例的檔，只是此刻讀不到），也不能說清乾淨
+      fail(`READ_INSTANCE: ${name} ${r.code}`);
       continue;
     }
-    recs.push({ id: m[1], file, rec });
+    if (r.kind === 'bad' || r.rec.marker !== MARKER_PREFIX + m[1]) { bad.push({ id: m[1], file }); continue; }
+    recs.push({ id: m[1], file, rec: r.rec });
   }
-  if (recs.length === 0) return result;
+  if (recs.length === 0 && bad.length === 0) return result;
   let procs;
   try { procs = await listProcesses(); } catch (e) {
-    return { ...result, ok: false, error: `LIST_PROCESSES: ${e.message}` };
+    fail(`LIST_PROCESSES: ${e.message}`);
+    return result;
+  }
+  // 內容壞掉的檔：marker 由檔名推得（建立時檔名和 marker 用同一個代號）。帶這個 marker 的行程還在 → 不知道擁有者是誰、
+  // 還在不在，不殺（可能是正常實例的子行程）、不刪檔、回 ok=false；一個都沒有 → 沒東西要清，刪檔
+  for (const { id, file } of bad) {
+    const pids = procs.filter((p) => hasMarker(p.commandLine, MARKER_PREFIX + id)).map((p) => p.pid);
+    if (pids.length > 0) {
+      result.ok = false;
+      result.leftover.push({ id, pids, reason: 'BAD_INSTANCE_FILE' });
+      continue;
+    }
+    try { fs.unlinkSync(file); } catch { /* 忽略 */ }
   }
   for (const { id, file, rec } of recs) {
     if (ownerAlive(rec, procs)) { result.skipped.push(id); continue; }
-    const targets = procs.filter((p) => hasMarker(p.commandLine, rec.marker)).map((p) => p.pid);
-    for (const pid of targets) await killProcess(pid);
-    let remaining = targets;
+    const targets = procs.filter((p) => hasMarker(p.commandLine, rec.marker));
+    const killed = [];
+    let listFailed = false;
+    for (const t of targets) {
+      // 動手前重新列一次、再確認是同一個行程：pid、建立時間、marker 都要相符。
+      // 第一次列表到這裡之間（前面的實例可能各等了好幾秒）它可能已經結束、pid 被別的行程拿去用
+      let now;
+      try { now = await listProcesses(); } catch (e) {
+        fail(`LIST_PROCESSES: ${e.message}`);
+        listFailed = true;
+        break;
+      }
+      const cur = now.find((p) => p.pid === t.pid);
+      if (!sameProcess(cur, t) || !hasMarker(cur.commandLine, rec.marker)) continue;
+      await killProcess(t.pid);
+      killed.push(t.pid);
+    }
+    if (listFailed) continue;   // 沒辦法確認：實例檔留著，下次再清
+    let remaining = targets.map((p) => p.pid);
     const deadline = Date.now() + killWaitMs;
     while (remaining.length > 0) {
       let now;
       try { now = await listProcesses(); } catch (e) {
-        result.ok = false; result.error = `LIST_PROCESSES: ${e.message}`; break;
+        fail(`LIST_PROCESSES: ${e.message}`);
+        break;
       }
       remaining = now.filter((p) => hasMarker(p.commandLine, rec.marker)).map((p) => p.pid);
       if (remaining.length === 0 || Date.now() >= deadline) break;
@@ -164,7 +236,7 @@ async function cleanupStale({
       continue;   // 還有殘留：實例檔留著，下次再清
     }
     try { fs.unlinkSync(file); } catch { /* 忽略 */ }
-    result.cleaned.push({ id, killed: targets });
+    result.cleaned.push({ id, killed });
   }
   return result;
 }
@@ -192,17 +264,32 @@ function createInstance({ runDir = defaultRunDir(), port = null, dataDir = null,
   };
 }
 
-// 啟動時用：先清別人的殘留，再寫自己的。回 { instance, cleanup, error }；instance=null 表示寫不進去
+// 清理結果的一行說明（log 與 /api/status 用）
+function describeCleanup(c) {
+  const parts = [];
+  if (c && c.error) parts.push(c.error);
+  for (const l of (c && c.leftover) || []) parts.push(`${l.id} pid=${l.pids.join(',')}${l.reason ? ` ${l.reason}` : ''}`);
+  return parts.join('; ');
+}
+
+// 啟動時用：先清別人的殘留，再寫自己的。回 { instance, cleanup, error, reasonCode }。
+// instance=null → 呼叫端不啟動長時間存在的子行程（本機模型、語音辨識）：
+//   reasonCode=CLEANUP_INCOMPLETE：殘留沒清乾淨（上次的模型可能還占著顯示卡與連接埠，不能再疊一份上去）——初次啟動、
+//     手動重啟、自動重啟都一樣，不寫新的實例檔；
+//   reasonCode=INSTANCE_FILE：實例檔寫不進去
 async function prepareInstance(opts = {}) {
   const cleanup = await cleanupStale(opts);
+  if (!cleanup.ok) {
+    return { instance: null, cleanup, error: describeCleanup(cleanup) || 'CLEANUP_INCOMPLETE', reasonCode: 'CLEANUP_INCOMPLETE' };
+  }
   try {
-    return { instance: createInstance(opts), cleanup, error: null };
+    return { instance: createInstance(opts), cleanup, error: null, reasonCode: null };
   } catch (e) {
-    return { instance: null, cleanup, error: e.message };
+    return { instance: null, cleanup, error: e.message, reasonCode: 'INSTANCE_FILE' };
   }
 }
 
-module.exports = { cleanupStale, createInstance, prepareInstance, hasMarker, ownerAlive, defaultRunDir, MARKER_PREFIX };
+module.exports = { cleanupStale, createInstance, prepareInstance, hasMarker, ownerAlive, defaultRunDir, describeCleanup, MARKER_PREFIX };
 
 if (require.main === module && process.argv.includes('--cleanup')) {
   cleanupStale().then((r) => {

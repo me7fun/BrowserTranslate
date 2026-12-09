@@ -229,3 +229,60 @@ test('Google 簡體轉繁體失敗 → 保留原譯文、不讓請求失敗；�
   await translateWebpage({ targetLang: 'zh-CN', items: [{ id: 'a', text: 'Plain' }] }, d2.deps).promise;
   assert.equal(seen.length, 1);
 });
+
+test('Google 簡體轉繁體：第二次的結果要過和第一次同一套檢查才換——掉了標記／空白就留第一次的譯文（不退回原文、照樣寫快取）；log 記 hantFail（Codex 審 diff）', async () => {
+  const src = `${M(1, 'brake')} is ${M(2, 'here')}`;
+  const first = `${H(1, '刹车')}在${H(2, '这里')}`;
+  const google = { translateBatch: async (texts, opts) => {
+    if (opts.sourceLang === 'zh-CN') return texts.map((t) => (t === first ? '煞車在這裡' : t === '这是刹车' ? '   ' : t.replace('这', '這')));
+    return texts.map((t) => (t === 'Plain' ? '这是刹车' : t === 'Other' ? '这样' : first));
+  } };
+  const { deps, sets, logs } = makeDeps({ google });
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }, { id: 'b', text: 'Other' }, { id: 'c', text: src, units: 2 }] }, deps).promise;
+  assert.deepEqual(out.items, [
+    { id: 'a', text: '这是刹车' },                                              // 第二次回空白：留第一次的
+    { id: 'b', text: '這样' },                                                  // 第二次合格：換上去
+    { id: 'c', text: `${M(1, '刹车')}在${M(2, '这里')}`, inline: true },        // 第二次掉了標記：留第一次的（本來合格）
+  ]);
+  assert.equal(sets.length, 3, '三段都寫快取（沒有任何一段因為轉換壞掉而退回原文）');
+  assert.ok(logs.info.some((l) => / fallback=0 hant=1 hantFail=2 /.test(l)), logs.info.join('\n'));
+});
+
+test('Google 簡體轉繁體：轉換那一次請求進行中取消／伺服器關機 → 整個請求以 CANCELLED／SHUTTING_DOWN 結束，還沒轉繁體的譯文不寫快取、不記成功（Codex 審 diff）', async () => {
+  // 取消
+  let convSignal = null;
+  const google = { translateBatch: (texts, opts) => {
+    if (opts.sourceLang !== 'zh-CN') return Promise.resolve(texts.map(() => '这是刹车'));
+    convSignal = opts.signal;
+    return new Promise((resolve, reject) => { opts.signal.addEventListener('abort', () => reject(Object.assign(new Error('x'), { code: 'CANCELLED' }))); });
+  } };
+  const { deps, sets, logs } = makeDeps({ google });
+  const job = translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }] }, deps);
+  for (let i = 0; i < 50 && !convSignal; i++) await new Promise((r) => setImmediate(r));
+  assert.ok(convSignal, '已送出轉繁體的請求');
+  assert.equal(job.cancel(), true);
+  await assert.rejects(job.promise, (e) => e.code === 'CANCELLED');
+  assert.equal(sets.length, 0, '沒轉繁體的譯文不寫快取');
+  assert.equal(deps.history.list().length, 0, '取消不記紀錄');
+  assert.ok(!logs.warn.some((l) => /簡體轉繁體失敗/.test(l)), '取消不算轉換失敗');
+  // 轉換的回應回來之後才發現已取消（請求沒有被中止）：一樣算取消
+  let late = null;
+  const g2 = { translateBatch: async (texts, opts) => {
+    if (opts.sourceLang !== 'zh-CN') return texts.map(() => '这是刹车');
+    late.cancel();
+    return texts.map(() => '這是煞車');
+  } };
+  const d2 = makeDeps({ google: g2 });
+  late = translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }] }, d2.deps);
+  await assert.rejects(late.promise, (e) => e.code === 'CANCELLED');
+  assert.equal(d2.sets.length, 0);
+  // 關機
+  const g3 = { translateBatch: async (texts, opts) => {
+    if (opts.sourceLang === 'zh-CN') throw Object.assign(new Error('x'), { code: 'SHUTTING_DOWN' });
+    return texts.map(() => '这是刹车');
+  } };
+  const d3 = makeDeps({ google: g3 });
+  await assert.rejects(translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }] }, d3.deps).promise, (e) => e.code === 'SHUTTING_DOWN');
+  assert.equal(d3.sets.length, 0);
+  assert.equal(d3.deps.history.list()[0].ok, false);
+});
