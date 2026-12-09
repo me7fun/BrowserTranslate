@@ -666,3 +666,46 @@ test('短的外語段：主要語言跟著換（連續多段另一語言的長�
   assert.ok(all.includes('You'));
   assert.equal(dropLogs(off).length, 0);
 });
+
+test('短的外語段：連續 3 段短段都是同一種外語 → 第 3 段起當成換語言（不丟、算進統計）；中間夾一段沒被丟的就重算；不同外語不累計', async (t) => {
+  const s = setup(t);
+  await s.started({});
+  // 一段一段送（一次塞太多會被「排隊上限」丟掉舊的），回這一批裡實際送去翻譯的原文
+  const sentOf = async (rows) => {
+    const before = s.translator.calls.length;
+    for (const row of rows) await feed(s, [row]);
+    return s.translator.calls.slice(before).map((c) => c.text);
+  };
+  const switchLogs = () => s.logs.filter((l) => l.includes('event=offlang-switch')).map((l) => l.replace(/^.*event=/, 'event='));
+  await sentOf(LONG_JA(6));
+  // 不同外語輪流出現（雜音）：同一種外語最多連 2 段，全丟
+  assert.deepEqual(await sentOf([['You', 'en', 500], ['É isso', 'pt', 500], ['Bye.', 'en', 500], ['OK', 'en', 500], ['Tak', 'pl', 500]]), []);
+  assert.equal(dropLogs(s).length, 5);
+  // 英文短段 2 段後夾一段日文短段（沒被丟）→ 重算：再來 2 段英文還是丟
+  assert.deepEqual(await sentOf([['Hi', 'en', 500], ['Yes', 'en', 500], ['うん', 'ja', 400], ['No', 'en', 500], ['Why', 'en', 500]]), ['うん']);
+  assert.equal(switchLogs().length, 0);
+  // 夾一段夠長的日文也重算
+  assert.deepEqual(await sentOf([...LONG_JA(1, 6), ['One', 'en', 500], ['Two', 'en', 500]]), ['長い文6']);
+  // 接著第 3 段連續的英文短段 → 不丟、記 offlang-switch；第 4、5 段照樣不丟並算進統計
+  assert.deepEqual(await sentOf([['Three', 'en', 500], ['Four', 'en', 500], ['Five', 'en', 500]]), ['Three', 'Four', 'Five']);
+  assert.deepEqual(switchLogs(), [
+    'event=offlang-switch lang=en main=ja run=3 audioMs=500',
+    'event=offlang-switch lang=en main=ja run=4 audioMs=500',
+    'event=offlang-switch lang=en main=ja run=5 audioMs=500',
+  ]);
+  for (const txt of ['Three', 'Four', 'Five']) assert.ok(!s.logs.some((l) => l.includes('event=offlang-switch') && l.includes(txt)), 'offlang-switch 那行不含文字');
+  // 視窗 [ja,ja,ja,en,en,en]：沒有主要語言 → 短的英文、日文都不丟
+  const drops = dropLogs(s).length;
+  assert.deepEqual(await sentOf([['Six', 'en', 500], ['はい', 'ja', 400]]), ['Six', 'はい']);
+  assert.equal(dropLogs(s).length, drops);
+  // 日文長段回來 4 段以上 → 主要語言又是 ja，英文短段又從頭算（第 1 段丟）
+  await sentOf(LONG_JA(4, 10));
+  assert.deepEqual(await sentOf([['Again', 'en', 500]]), []);
+  assert.equal(dropLogs(s).length, drops + 1);
+  // 新會話：連續計數歸零（前一個會話最後一段是被丟的英文短段；新會話還沒有主要語言，不丟也不記 switch）
+  await s.started({});
+  s.whisper.result(2, 'Fresh', { language: 'en', audioMs: 500 });
+  await sleep(0); await sleep(0);
+  assert.ok(s.translator.calls.some((c) => c.text === 'Fresh'));
+  assert.equal(switchLogs().length, 3);
+});
