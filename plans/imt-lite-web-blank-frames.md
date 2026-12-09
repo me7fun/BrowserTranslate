@@ -126,3 +126,37 @@
 2. 框架是點了按鈕才插進 DOM、內容再晚一點才寫入 → 第二節 3 的 `lateFrames`＋`load` 兩條路都要有；
    另外 `watchFrameDoc` 掛上去之後內容才寫入的情形靠變動觀察接住（測試第 8 條涵蓋）。
 3. 階段 2 的代表頁：客服面板首屏（「Hi／お問い合わせ…／チャットでお問…」那幾段）要翻、按鈕能按、關掉再開還是翻好的。
+
+## 七、Codex 審計畫第 1 輪（needs-attention，2 high＋1 medium；全部採納，和前文不一致時以本段為準）
+
+### 1. 文件被重寫、body 被換掉都要接得住（high）
+
+前文第二節 3 把 `document.open()` 當成「文件被換掉」，並且只觀察 `body`、把文件記進 `seenRoots`——不對：`document.open()` 重用同一個 Document 物件、只把裡面的內容清掉重寫；直接換掉 `body` 也不會有框架的 `load` 事件。只觀察舊 `body` 的話，重寫之後觀察器掛在已經不在文件裡的舊 `body` 上，而 `seenRoots` 又擋住重新掛上。改成：
+
+- 每個收進來的框架記一筆 `frameDocs.get(框架元素) = { doc, body }`（不用 `seenRoots` 記文件）。
+- **觀察器掛在 Document 節點本身**（`mo.observe(frameDoc, { childList, subtree, characterData, attributes… })`），不是掛在 `body`：`<html>`／`<body>` 被換掉時，變動紀錄的目標是 Document 或 `<html>`，照樣收得到。
+- 三個地方都比對「現在的 `框架.contentDocument` 與它的 `body`」和記下來的是不是同一個：(a) 收到目標是框架文件的 Document／`<html>` 的子節點變動時；(b) 每次走訪到這個框架（`kidsOf`）時；(c) 框架的 `load` 事件。
+- 不一樣（文件換了、或文件沒換但 `body` 換了）→ 舊 `body` 底下的段落全部作廢（`dropPara`、清掉它們在 `owned` 的紀錄、`rootStyles` 那筆刪掉）、Document 換了就對新 Document 重新掛觀察、更新記錄、對框架元素排一次重掃。
+- 測試：`document.open()`／`write()`／`close()` 重寫後新內容被翻、**之後再加一段內容也被翻**（確認觀察還在）；直接 `documentElement.replaceChild(新 body, 舊 body)` 同樣兩步；重寫後舊段落不再收到寫入。
+
+### 2. `designMode` 的文件不翻（high）
+
+現有的「可編輯區不翻」（`skipOf`）只看 `contenteditable` 屬性和 `textbox`／`combobox` 角色，**沒有檢查 `designMode`**。用空白框架當編輯區的所見即所得編輯器常常是 `designMode = 'on'`、沒有 `contenteditable` 屬性——照前文會被走訪、把使用者的草稿送出去翻，還改掉編輯器內容。改成明確的要求：
+
+- `frameDocOf`：文件 `designMode === 'on'`、或 `body.isContentEditable` 為真 → 不收。
+- `skipOf` 加一條通用規則：元素所在文件的 `designMode === 'on'` → 略過（主文件也適用）。
+- **寫入前再查一次**：譯文回來要寫入時，段落所在文件已變成 `designMode === 'on'`（或 `body` 變成可編輯）→ 不寫、段落作廢（編輯器常在載入後才打開編輯模式）。
+- 測試（兩種各一條）：`designMode` 的框架、`contenteditable` 的 `body` 的框架——裡面的字沒有出現在送出的請求裡、內容沒有被改；翻譯途中才切成 `designMode` → 結果不寫入。
+
+### 3. 一開始就在、但藏著的框架，顯示出來時要重新發現（medium）
+
+前文的 `lateFrames` 只收「後來才加進 DOM 的框架」。翻譯開始時已經在頁面上、但藏著（或太小）的框架，之後顯示出來既不會有插入、也不會再有 `load`；而且 `skipOf` 對 `IFRAME` 在隱藏判斷之前就回 `media`，不會進現有的 `hiddenSeen`。改成：
+
+- 候選名單 `frameCands`（上限同 `WEB_BLANK_FRAME_MAX` 的 2 倍）：**初次走訪與變動處理都會登記**——只要是同源、`about:` 網址的框架，在做尺寸／可見判斷**之前**就登記；因為太小或藏著而沒收的留在名單裡。
+- 重試時機：現有的「顯示出來」訊號（`WEB_REVEAL_ATTRS` 的屬性變動，沿用處理 `hiddenSeen` 的那一段）、視窗 `resize`、框架的 `load`；加上和 `lateHosts` 共用的計時器補一次。重試時符合條件就收進來並掃描。
+- 清理：框架離開文件、`halt`、還原時從名單移除並解除它的 `load` 監聽。
+- 測試：翻譯開始時框架已載入但 `display:none` → 之後只改樣式讓它顯示（沒有插入、沒有 `load`）→ 裡面的內容被翻。
+
+### 4. 順帶修正
+
+- 第二節 4 表格「可視範圍觀察」那列：以第六節的量測為準，沿用主文件的觀察器。
