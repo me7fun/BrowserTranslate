@@ -6987,7 +6987,7 @@ test('0.15.12 框架心跳中斷後接回：計時器晚了超過 2 分鐘、框
   assert.equal(frame.syncs().length, sent, '對照表還在：不重送');
   assert.equal(settingsReqs(frame).length, settings + 1, '重新跟上時重讀設定');
   assert.deepEqual([sessOf(top).sid, sessOf(top).seq], [sid, 1], '同一個工作階段、不是新的一輪');
-  assert.deepEqual(frameSids(top).slice(s0), [1], '只多回一次 sid、同一個序號');
+  assert.deepEqual(frameSids(top).slice(s0), [1, 1, 1, 1], '回一次 sid、隔一下再送 3 次（0.15.15），都是同一個序號');
   assert.equal(statOf(top, sid, 1).st, 'on');
   assert.deepEqual(frame.by('web-frame').filter((d) => d.follow !== undefined).map((d) => (d.follow ? 'follow' : d.why)), ['follow', 'stale', 'follow']);
   // 之後心跳正常：不再發
@@ -7035,6 +7035,31 @@ test('0.15.12 框架心跳中斷後接回：最上層已經顯示原文時不發
   await settleAll([top, frame]);
   assert.equal(frameHellos(top), h0);
   assert.equal(pageSnap(frame), before);
+  assert.deepEqual(top.by('web-error'), []);
+  assert.deepEqual(frame.by('web-error'), []);
+});
+
+test('0.15.15 框架讀工作階段紀錄慢一拍：收到 sid 時紀錄還沒傳到就不啟動 → 最上層隔一下重送同一個 sid，紀錄到了就啟動並翻譯', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[300, 150]]);
+  const lag = { ...top.gmStore };   // 框架這邊看到的儲存：配對資料有了，最上層剛寫的工作階段紀錄還沒傳到
+  const frame = makeFrame(top, clk, 0, { gmStore: lag });
+  await settleAll([top, frame]);
+  await trigger(top);
+  await answerAll(top);
+  await settleAll([top, frame]);
+  const sess = sessOf(top);
+  assert.ok(sess && sess.on, '最上層的紀錄寫好了');
+  assert.ok(frameSids(top).length >= 1, 'sid 送出去了');
+  assert.equal(booted(frame), false, '框架讀不到紀錄：不啟動');
+  // 紀錄傳到框架這邊了；最上層的重送還沒送完 → 下一次重送框架就啟動
+  Object.assign(lag, top.gmStore);
+  top.clock.runTimers(4000);
+  await serveFrames(top, [frame]);
+  assert.equal(booted(frame), true, '重送的 sid 讓框架啟動');
+  assert.equal(nextTr(byId(frame, 'fp1')).textContent, '譯:Pledged towards charity today');
+  assert.deepEqual([...new Set(frameSids(top))], [1], '重送的是同一個序號');
+  assert.ok(frameSids(top).length <= 4, '最多送 1＋3 次');
   assert.deepEqual(top.by('web-error'), []);
   assert.deepEqual(frame.by('web-error'), []);
 });

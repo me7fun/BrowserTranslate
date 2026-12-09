@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.14
+// @version      0.15.15
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.14';
+const VERSION = '0.15.15';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -3320,6 +3320,7 @@ const FRAME_POLL_MS = 1000;                    // 框架讀紀錄的間隔（只
 const FRAME_BEAT_MS = 30 * 1000;               // 最上層更新 ts 的間隔
 const FRAME_STALE_MS = 2 * 60 * 1000;          // ts 這麼久沒更新＝最上層不在了，框架自己還原
 const FRAME_LATE_MS = FRAME_STALE_MS / 2;      // 最上層兩次寫 ts 隔了這麼久＝心跳中斷過（計時器被延遲）：框架可能已經自己還原，請它們再打一次招呼
+const FRAME_SID_RESEND_MS = [400, 1500, 4000];  // 交出 sid 後隔這麼久各再送一次（框架那邊讀到剛寫的紀錄可能慢一拍）
 const FRAME_RESIZE_MS = 250;                   // 框架視窗變大後等多久補打招呼（連續 resize 只打一次）
 const FRAME_STAT_POLL_MS = 5000;               // 最上層看框架狀態的間隔
 const FRAME_OLD_MS = 24 * 60 * 60 * 1000;      // 超過這麼久的舊紀錄：開新工作階段時順手清掉
@@ -4854,6 +4855,7 @@ const pure = {
   FRAME_STALE_MS,
   FRAME_LATE_MS,
   FRAME_RESIZE_MS,
+  FRAME_SID_RESEND_MS,
   FRAME_STAT_POLL_MS,
   FRAME_OLD_MS,
   isFrameSid,
@@ -12575,7 +12577,21 @@ function startWebpage(diag, loaderHost, live) {
       diag('web-frame', { grant: true, n, frames: tf.grants.length });
     }
     sessEnsure();
-    try { src.postMessage(frameMsg('sid', tf.sid, it.n), isWebOrigin(origin) ? origin : '*'); } catch (_) { /* 忽略 */ }
+    const sid = tf.sid;
+    const send = () => { try { src.postMessage(frameMsg('sid', sid, it.n), isWebOrigin(origin) ? origin : '*'); } catch (_) { /* 忽略 */ } };
+    send();
+    // 框架收到 sid 會去讀工作階段紀錄，讀不到「開著」就不啟動、之後也不會再問。紀錄可能是剛剛才寫的（翻譯是使用者後來才按的），
+    // 而油猴的儲存值傳到別的框架會慢一拍 → 同一個 sid 隔一下再送幾次（已啟動的框架收到同一個 sid 不會有動作）
+    if (it.resend) return;
+    it.resend = true;
+    let left = FRAME_SID_RESEND_MS.length;
+    FRAME_SID_RESEND_MS.forEach((ms) => {
+      setTimeout(g(() => {
+        left -= 1;
+        if (left === 0) it.resend = false;
+        if (tf.sid === sid && tf.on && state === 'on' && !halted && frameAlive(src)) send();
+      }, 'web-frame-resend'), ms);
+    });
   }
 
   // 框架打招呼：這一頁正在翻才回（沒在翻就不回，框架繼續睡）。來源一定要是這一頁底下的框架視窗
