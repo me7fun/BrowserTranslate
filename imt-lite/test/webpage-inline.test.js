@@ -2,7 +2,7 @@
 // 行內元素重排（units；plans/imt-lite-web-inline-reorder.md 階段 1：伺服器＋提示詞）。
 // 段落帶 units＝n：只有行內元素用 ⟦k⟧…⟦/k⟧ 包住，其餘的字在標記外；模型可以照譯文語序調換整對標記的先後。
 // 這裡驗：splitInline／inlineOk、請求驗證、身分與快取鍵、Claude 路徑（提示、補翻、快取、inline:true）、
-// PLaMo／設定關著時不收（fallback＋noInline；Google 改送 html 後收）、快取編輯、設定欄位。舊腳本不送 units → 行為逐字不變。
+// PLaMo、Google 改送 <a i=k> 標籤後收；設定關著時不收（fallback＋noInline）、快取編輯、設定欄位。舊腳本不送 units → 行為逐字不變。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,6 +15,7 @@ const { TaskQueue } = require('../queue');
 const { TranslationHistory } = require('../history');
 const { defaultConfig, validateSettings, sanitizePatch, toResponseSettings, deepMerge } = require('../config');
 const { makeKey } = require('../cache');
+const { glossaryFingerprint } = require('../plamo-translate');
 const us = require('../userscript/translate.user.js');
 
 const PROMPTS = path.join(__dirname, '..', 'prompts');
@@ -437,26 +438,139 @@ test('部分結果：帶 units 的段落一律不先給（模型寫完了、快�
 });
 
 // ---------------------------------------------------------------------------
-// 不收行內重排的路徑：PLaMo、Google、設定關著
+// 其他引擎：PLaMo、Google（都改送 <a i=k> 標籤後收 units）；設定關著時不收
 // ---------------------------------------------------------------------------
 
-function plamoStub() {
+// PLaMo 替身：out(送來的字, opts, 第幾次) 回譯文（可以丟錯）；sent 記送來的字、calls 記 { text, opts }
+function plamoStub(out = (text) => `譯:${text}`) {
   const sent = [];
+  const calls = [];
   let begins = 0;
   const plamo = {
     begin: () => {
       begins += 1;
-      return { translate: async (text) => { sent.push(text); return { dst: `譯:${text}`, retried: false }; }, end() {}, cancel() { return true; }, promote() {} };
+      return { translate: async (text, opts) => { sent.push(text); calls.push({ text, opts }); return { dst: out(text, opts, calls.length), retried: false }; }, end() {}, cancel() { return true; }, promote() {} };
     },
   };
-  return { plamo, sent, begins: () => begins };
+  return { plamo, sent, calls, begins: () => begins };
 }
 const PLAMO_SETTINGS = { models: { webpage: 'plamo' } };
+const PLAMO_OFF = { ...PLAMO_SETTINGS, webpage: { inlineReorder: false } };
 const GOOGLE_SETTINGS = { models: { webpage: 'google' } };
+const toTag = (t) => t.replace(/⟦(\d+)⟧/g, '<a i=$1>').replace(/⟦\/\d+⟧/g, '</a>');
+const plamoKey = (settings, text, units, extra = {}) => paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text, units, plamoGlossary: glossaryFingerprint(settings), ...extra });
+const noClaude = async () => { throw new Error('不該呼叫 Claude'); };
+const allLogs = (logs) => [...logs.info, ...logs.warn].join('\n');
 
-test('PLaMo：帶 units 的段落不呼叫翻譯、不讀也不寫快取 → fallback:true、回應最上層 noInline:true；同批其他段落照常翻', async () => {
+test('PLaMo（改送 <a i=k> 後收 units）：units 段換成標籤送且帶 html:true、純文字原樣送不帶；調換先後合格 → inline:true、寫快取（存 ⟦k⟧）、不帶 noInline；再送一次全命中快取；log 有 inline= 且不印內容', async () => {
+  const p = plamoStub((text, opts) => (!opts.html ? `譯:${text}` : toTag(text === toTag(SRC) ? OK : OK2)));
+  const { deps, sets, logs, settings } = makeDeps({ plamo: p.plamo, runClaude: noClaude }, PLAMO_SETTINGS);
+  const body = { items: [{ id: 'a', text: SRC, units: 3 }, { id: 'b', text: 'Plain' }, { id: 'e', text: '  ' }, { id: 'c', text: SRC2, units: 2, kind: 'heading' }, { id: 'd', text: SRC, units: 3 }] };
+  const out = await translateWebpage(body, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: OK, inline: true }, { id: 'b', text: '譯:Plain' }, { id: 'e', text: '  ' }, { id: 'c', text: OK2, inline: true }, { id: 'd', text: OK, inline: true }]);
+  assert.ok(!('noInline' in out));
+  assert.equal(out.cached, false);
+  assert.deepEqual(p.calls, [
+    { text: toTag(SRC), opts: { targetLang: 'zh-TW', html: true } },
+    { text: 'Plain', opts: { targetLang: 'zh-TW' } },
+    { text: toTag(SRC2), opts: { targetLang: 'zh-TW', html: true } },
+  ], '批內同一段只送一次；純文字的呼叫和以前逐字相同');
+  const a = sets.find((s) => s.k === plamoKey(settings, SRC, 3));
+  const c = sets.find((s) => s.k === plamoKey(settings, SRC2, 2, { kind: 'heading' }));
+  assert.deepEqual([a.v.data.text, a.v.model, a.v.source], [OK, 'plamo', { text: SRC, targetLang: 'zh-TW', units: 3, glossary: true }]);
+  assert.deepEqual([c.v.data.text, c.v.source], [OK2, { text: SRC2, targetLang: 'zh-TW', kind: 'heading', units: 2, glossary: true }]);
+  assert.equal(sets.length, 3);
+  assert.ok(logs.info.some((l) => /網頁翻譯 task=webpage model=plamo items=5 hits=0 misses=3 fallback=0 durationMs=\d+ result=ok cached=false inline=2$/.test(l)), logs.info.join('\n'));
+  assert.ok(!logs.info.some((l) => /不收行內重排/.test(l)));
+  // 再送一次：全部來自快取、不呼叫 PLaMo、仍帶 inline:true；log 沒有 inline=（這次沒有送出）
+  const again = await translateWebpage(body, deps).promise;
+  assert.deepEqual(again.items, out.items);
+  assert.equal(again.cached, true);
+  assert.equal(p.calls.length, 3);
+  assert.ok(logs.info.some((l) => /hits=3 misses=0 fallback=0 durationMs=\d+ result=ok cached=true$/.test(l)));
+  assert.ok(!/Curie|居禮|Tokyo|<a i=|⟦/.test(allLogs(logs)), 'log 不印原文、譯文、標籤');
+});
+
+test('PLaMo 收 units：輸出不合格（巢狀、沒閉合、看不懂的標籤、沒跳脫的 <、缺對、重複、補零、單位變空、標記外全空、留著 ⟦⟧、某一片編號不符）→ 那段 fallback（原文、不帶 inline）、不寫快取、log 記 inlineFail；同批其他段照常', async () => {
+  const tagsErr = () => { throw Object.assign(new Error('PLAMO_TAGS'), { code: 'PLAMO_TAGS' }); };
+  const cases = [
+    ['巢狀', SRC2, 2, '<a i=1>東京與<a i=2>京都</a></a>'],
+    ['沒閉合', SRC2, 2, '<a i=2>京都</a>與<a i=1>東京'],
+    ['看不懂的標籤', SRC2, 2, '<b><a i=2>京都</a></b>與<a i=1>東京</a>'],
+    ['沒跳脫的 <', SRC2, 2, '<a i=2>京都</a> < <a i=1>東京</a>'],
+    ['缺一對', SRC2, 2, '<a i=2>京都</a>與東京'],
+    ['重複', SRC2, 2, '<a i=2>京都</a>與<a i=2>東京</a>'],
+    ['補零', SRC2, 2, '<a i=02>京都</a>與<a i=01>東京</a>'],
+    ['原本有字的單位變空', SRC2, 2, '<a i=2></a>與<a i=1>東京</a>'],
+    ['標記外的句子全丟', SRC, 3, '<a i=1>瑪麗・居禮</a><a i=2>諾貝爾獎</a><a i=3>斯德哥爾摩</a>'],
+    ['留著 ⟦⟧', SRC2, 2, OK2],
+    ['某一片的編號和原文不同（PLAMO_TAGS）', SRC2, 2, tagsErr],
+  ];
+  for (const [name, src, units, bad] of cases) {
+    const p = plamoStub((text, opts) => (!opts.html ? `譯:${text}` : typeof bad === 'function' ? bad() : bad));
+    const { deps, sets, logs, settings } = makeDeps({ plamo: p.plamo, runClaude: noClaude }, PLAMO_SETTINGS);
+    const out = await translateWebpage({ items: [{ id: 'u', text: src, units }, { id: 'p', text: 'Plain' }] }, deps).promise;
+    assert.deepEqual(out.items, [{ id: 'u', text: src, fallback: true }, { id: 'p', text: '譯:Plain' }], name);
+    assert.ok(!('noInline' in out), `${name}：這條路徑支援 units，不合格只是這一段 fallback`);
+    assert.deepEqual(sets.map((s) => s.k), [paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: 'Plain', plamoGlossary: glossaryFingerprint(settings) })], `${name}：不合格的不寫快取`);
+    assert.ok(logs.info.some((l) => /items=2 hits=0 misses=2 fallback=1 durationMs=\d+ result=ok cached=false inline=1 inlineFail=1$/.test(l)), `${name}\n${logs.info.join('\n')}`);
+    assert.equal(logs.warn.length, 1, name);
+    assert.ok(!/Tokyo|Curie|京都|居禮|<a i=|<b>|⟦/.test(allLogs(logs)), `${name}：log 不印內容`);
+  }
+});
+
+test('PLaMo 收 units：那一段翻不出來（空白、截斷等一般錯誤）→ fallback、不寫快取，但不算 inlineFail；致命錯誤照舊整批失敗', async () => {
+  for (const bad of [() => '   ', () => { throw Object.assign(new Error('x'), { code: 'PLAMO_TRUNCATED' }); }]) {
+    const p = plamoStub((text, opts) => (opts.html ? bad() : `譯:${text}`));
+    const { deps, sets, logs } = makeDeps({ plamo: p.plamo }, PLAMO_SETTINGS);
+    const out = await translateWebpage({ items: [{ id: 'u', text: SRC2, units: 2 }, { id: 'p', text: 'Plain' }] }, deps).promise;
+    assert.deepEqual(out.items, [{ id: 'u', text: SRC2, fallback: true }, { id: 'p', text: '譯:Plain' }]);
+    assert.equal(sets.length, 1);
+    assert.ok(logs.info.some((l) => /fallback=1 durationMs=\d+ result=ok cached=false inline=1$/.test(l)), logs.info.join('\n'));
+  }
+  const p = plamoStub(() => { throw Object.assign(new Error('x'), { code: 'PLAMO_CRASHED' }); });
+  const { deps } = makeDeps({ plamo: p.plamo }, PLAMO_SETTINGS);
+  await assert.rejects(translateWebpage({ items: [{ id: 'u', text: SRC2, units: 2 }] }, deps).promise, (e) => e.code === 'PLAMO_CRASHED');
+});
+
+test('PLaMo 收 units：原文的 & < > 與字面上的 <a i=1>、換行都跳脫後送，回來解成原樣；目標是英文時標籤旁被吃掉的空白補回、中文不補', async () => {
+  const src = `${M(1, 'R&D')} if a < b > c: literal <a i=1> &amp;\nnext ${M(2, 'Q&A')}`;
+  const sentHtml = '<a i=1>R&amp;D</a> if a &lt; b &gt; c: literal &lt;a i=1&gt; &amp;amp;<br>next <a i=2>Q&amp;A</a>';
+  const echo = plamoStub((text) => text);
+  const a = makeDeps({ plamo: echo.plamo }, PLAMO_SETTINGS);
+  const out = await translateWebpage({ items: [{ id: 'u', text: src, units: 2 }] }, a.deps).promise;
+  assert.deepEqual(echo.sent, [sentHtml]);
+  assert.deepEqual(out.items, [{ id: 'u', text: src, inline: true }], '來回不變（實體只解一次）');
+  assert.equal(a.sets[0].v.data.text, src, '快取存的是 ⟦k⟧ 寫法、已解碼');
+  // 目標 en：<a> 兩側黏著拉丁字母 → 補空白；zh-TW 不補
+  const ja = `${M(1, '東京')}と${M(2, '京都')}`;
+  const glued = plamoStub(() => '<a i=1>Tokyo</a>and<a i=2>Kyoto</a>');
+  const en = await translateWebpage({ targetLang: 'en', items: [{ id: 'u', text: ja, units: 2 }] }, makeDeps({ plamo: glued.plamo }, PLAMO_SETTINGS).deps).promise;
+  assert.deepEqual(en.items, [{ id: 'u', text: `${M(1, 'Tokyo')} and ${M(2, 'Kyoto')}`, inline: true }]);
+  assert.deepEqual(glued.calls[0].opts, { targetLang: 'en', html: true });
+  const zh = await translateWebpage({ items: [{ id: 'u', text: ja, units: 2 }] }, makeDeps({ plamo: glued.plamo }, PLAMO_SETTINGS).deps).promise;
+  assert.deepEqual(zh.items, [{ id: 'u', text: `${M(1, 'Tokyo')}and${M(2, 'Kyoto')}`, inline: true }]);
+});
+
+test('PLaMo 收 units：快取裡的壞資料（標記對不上、存成 <a> 的）當沒有快取 → 重翻並覆蓋；帶 marks 的段落照舊原樣送（不換成標籤、不帶 html）', async () => {
+  const p = plamoStub((text, opts) => (opts.html ? toTag(OK2) : text));
+  const { deps, store, settings, logs } = makeDeps({ plamo: p.plamo }, PLAMO_SETTINGS);
+  const key = plamoKey(settings, SRC2, 2);
+  store.set(key, toTag(OK2));
+  const out = await translateWebpage({ items: [{ id: 'u', text: SRC2, units: 2 }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'u', text: OK2, inline: true }]);
+  assert.equal(p.calls.length, 1);
+  assert.equal(store.get(key), OK2);
+  const marked = `${M(1, 'Hello ')}${M(2, 'world')}`;
+  const m = await translateWebpage({ items: [{ id: 'm', text: marked, marks: 2 }] }, deps).promise;
+  assert.deepEqual(m.items, [{ id: 'm', text: marked }]);
+  assert.deepEqual(p.calls[1], { text: marked, opts: { targetLang: 'zh-TW' } });
+  assert.ok(!/inline=/.test(logs.info.at(-1)), '沒有 units 的批次，摘要 log 和以前逐字相同');
+});
+
+test('PLaMo＋設定 webpage.inlineReorder 關著：帶 units 的段落不呼叫翻譯、不讀也不寫快取 → fallback:true、回應最上層 noInline:true；同批其他段落照常翻', async () => {
   const p = plamoStub();
-  const { deps, sets, gets, logs } = makeDeps({ plamo: p.plamo, runClaude: async () => { throw new Error('不該呼叫 Claude'); } }, PLAMO_SETTINGS);
+  const { deps, sets, gets, logs } = makeDeps({ plamo: p.plamo, runClaude: noClaude }, PLAMO_OFF);
   const out = await translateWebpage({ items: [{ id: 'a', text: SRC, units: 3 }, { id: 'b', text: 'Plain' }, { id: 'c', text: SRC2, units: 2, kind: 'heading' }] }, deps).promise;
   assert.deepEqual(out.items, [{ id: 'a', text: SRC, fallback: true }, { id: 'b', text: '譯:Plain' }, { id: 'c', text: SRC2, fallback: true }]);
   assert.equal(out.noInline, true);
@@ -467,9 +581,9 @@ test('PLaMo：帶 units 的段落不呼叫翻譯、不讀也不寫快取 → fal
   assert.ok(![...logs.info, ...logs.warn].join('\n').includes('Curie'));
 });
 
-test('PLaMo：整批都帶 units → 完全不啟動翻譯（沒有 begin、沒有快取讀寫、不進紀錄），全部 fallback＋noInline；沒有 units 的請求不帶 noInline', async () => {
+test('PLaMo＋設定關著：整批都帶 units → 完全不啟動翻譯（沒有 begin、沒有快取讀寫、不進紀錄），全部 fallback＋noInline；沒有 units 的請求不帶 noInline', async () => {
   const p = plamoStub();
-  const { deps, sets, gets } = makeDeps({ plamo: p.plamo }, PLAMO_SETTINGS);
+  const { deps, sets, gets } = makeDeps({ plamo: p.plamo }, PLAMO_OFF);
   const job = translateWebpage({ items: [{ id: 'a', text: SRC, units: 3 }, { id: 'c', text: SRC2, units: 2 }] }, deps);
   const out = await job.promise;
   assert.deepEqual(out, { items: [{ id: 'a', text: SRC, fallback: true }, { id: 'c', text: SRC2, fallback: true }], cached: false, retried: false, durationMs: 0, noInline: true });

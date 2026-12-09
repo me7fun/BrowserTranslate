@@ -390,6 +390,51 @@ test('Codex#1 網頁：PLaMo 翻不出來、退回原文的段在回應裡標 fa
   assert.deepEqual(items, [{ id: 'a', text: 'QZEMPTY又壞', fallback: true }]);
 });
 
+test('行內重排（PLaMo，HTTP）：帶 units 的段落（短的、超過 400 字要切片的）回 inline:true、沒有 noInline，第一次 MISS、再送 HIT；翻不出來的段 fallback、不寫快取；交件／取件也帶 inline；設定關掉後回 noInline', async (t) => {
+  const s = await startServer(t, { settings: { ...ALL_PLAMO, ticketMode: true } });
+  const M = (n, x) => `⟦${n}⟧${x}⟦/${n}⟧`;
+  const short = `${M(1, 'Tokyo')} and ${M(2, 'Kyoto')}`;
+  const long = `${'Plain words go here. '.repeat(15)}${M(1, 'Dr. Smith')} met ${M(2, 'R&D')} people. ${'More words follow. '.repeat(10)}${M(3, 'End')}`;
+  const body = { targetLang: 'zh-TW', items: [{ id: 'a', text: short, units: 2 }, { id: 'b', text: long, units: 3 }, { id: 'c', text: 'Plain' }] };
+  const r1 = await s.post('/translate/webpage', body);
+  assert.equal(r1.status, 200, r1.text);
+  assert.equal(r1.headers['x-cache'], 'MISS');
+  assert.ok(!('noInline' in r1.json));
+  const [a, b, c] = r1.json.items;
+  assert.deepEqual(a, { id: 'a', text: `譯:${short}`, inline: true });
+  assert.deepEqual(c, { id: 'c', text: '譯:Plain' });
+  assert.equal(b.inline, true);
+  assert.equal(webpage.inlineOk(long, b.text, 3), true);
+  assert.ok(b.text.includes(M(1, 'Dr. Smith')) && b.text.includes(M(2, 'R&D')), '標籤換回 ⟦k⟧、實體解回來');
+  const sent = s.completions().length;
+  assert.ok(sent > 3, '長段落切成幾片送');
+  assert.ok(s.completions().every((x) => (x.prompt.match(/<a i=\d+>/g) || []).length === (x.prompt.match(/<\/a>/g) || []).length), '每次送出的標籤都成對');
+  const r2 = await s.post('/translate/webpage', body);
+  assert.equal(r2.headers['x-cache'], 'HIT');
+  assert.deepEqual(r2.json, r1.json);
+  assert.equal(s.completions().length, sent);
+  assert.ok(s.logs.some((l) => /model=plamo items=3 .* inline=2$/.test(l)), s.logs.join('\n'));
+  assert.ok(!s.logs.some((l) => l.includes('Smith') || l.includes('<a i=')), 'log 不印內容');
+  // 翻不出來的段：fallback、不寫快取（再送仍是 MISS）
+  const bad = { items: [{ id: 'x', text: `${M(1, 'QZEMPTY')} and ${M(2, 'Kyoto')}`, units: 2 }] };
+  const f1 = await s.post('/translate/webpage', bad);
+  assert.deepEqual(f1.json, { items: [{ id: 'x', text: bad.items[0].text, fallback: true }] });
+  const f2 = await s.post('/translate/webpage', bad);
+  assert.equal(f2.headers['x-cache'], 'MISS');
+  assert.equal(s.completions().length, sent + 4, '兩次都真的送了（空白→重試，各 2 次）');
+  // 交件／取件
+  const sub = await s.post('/translate/webpage/submit', { items: [{ id: 'n', text: `${M(1, 'Osaka')} and ${M(2, 'Nara')}`, units: 2 }] });
+  let items = sub.json.items;
+  if (sub.status === 202) {
+    await until(async () => { const p = await s.post('/translate/webpage/poll', { tickets: [sub.json.ticket] }); const x = p.json.results[0]; if (x.status === 'done') { items = x.items; return true; } return false; }, '取件');
+  }
+  assert.deepEqual(items, [{ id: 'n', text: `譯:${M(1, 'Osaka')} and ${M(2, 'Nara')}`, inline: true }]);
+  // 設定關掉：不收（即使快取裡有）
+  assert.equal((await s.put({ webpage: { inlineReorder: false } })).status, 200);
+  const off = await s.post('/translate/webpage', { items: [{ id: 'a', text: short, units: 2 }] });
+  assert.deepEqual(off.json, { items: [{ id: 'a', text: short, fallback: true }], noInline: true });
+});
+
 test('Codex#2 詞彙表快照：一批網頁翻到一半改了詞彙表 → 這批後面的段仍用請求開始時的詞彙表翻，寫在同一個（舊）指紋下；下一批才用新的', async (t) => {
   const s = await startServer(t, { settings: { ...ALL_PLAMO, live: { plamoGlossary: [{ source: 'エイム', target: '瞄準' }] } }, env: { FAKE_LLAMA_SLOW_MS: '500' } });
   await until(async () => (await s.status()).plamo.state === 'loaded', 'loaded');

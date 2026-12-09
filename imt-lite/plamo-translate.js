@@ -4,9 +4,10 @@
 // - begin({ caller, timeoutMs, urgent })：一個請求開始。建立整個請求的期限（排隊＋推論＋重試都算在內，照各功能的 timeouts 設定）
 //   與取消；hold 住常駐行程（用完 release＋touch）；向共用推論層開一個 lane（直播以外同時最多 maxLanes 個，超過 QUEUE_FULL）。
 //   回 session { translate(text, opts), promote(), cancel(), end(), signal }。
-// - session.translate(text, { targetLang, history, extraGlossary })：先等行程就緒（上限 30 秒；缺檔等錯誤立刻失敗），
+// - session.translate(text, { targetLang, history, extraGlossary, html })：先等行程就緒（上限 30 秒；缺檔等錯誤立刻失敗），
 //   長文字依句號／換行切成每段不超過 maxChunkChars 的片段逐段送（片段之間帶上一段原文＋譯文當上下文），
 //   每段的輸出上限依長度調整（nPredictFor）；仍被截斷就丟 PLAMO_TRUNCATED（明確失敗，不靜默截斷）。回 { dst, ms, retried }。
+//   html:true（網頁的行內重排）：text 是 <a i=k>…</a> 寫法，切片不切開標籤，每片譯文的標籤編號對不上丟 PLAMO_TAGS（見 translate）。
 // - 詞彙表：只套使用者詞彙表（live.plamoGlossary，所有功能共用）；內建的直播用語（boss→頭目 等）只給直播字幕，
 //   套到一般文字會翻錯（真機：「My boss said…」→「我的頭目說…」）。extraGlossary（影片字幕的人名對照表）排在最前面。
 //   glossaryFingerprint(cfg)：使用者詞彙表（與非預設模型檔）的指紋，PLaMo 的快取輸入加上它（詞彙表或模型大小改了不命中舊譯文）。
@@ -20,6 +21,7 @@
 const crypto = require('node:crypto');
 
 const { PLAMO_TARGETS, PRIORITY, matchGlossary, plamoModelTag } = require('./live-plamo');
+const { fromHtml, decodeText } = require('./google-html');
 
 const PLAMO_MODEL = 'plamo';
 
@@ -159,6 +161,57 @@ function splitForPlamo(text, max) {
   return out;
 }
 
+// ---- 行內重排（html 模式；plans/imt-lite-plamo-inline.md）----
+// 網頁的帶 units 段落改用 <a i=k>…</a> 送（google-html.js 的 toHtml）：PLaMo 會照譯文語序搬整對標籤，⟦k⟧ 原樣送它保不住。
+
+// html 裡不能切開的成分：<a …> 到下一個 </a> 整對（裡面有什麼都算）、其他單一標籤（<br>）、實體
+const HTML_ATOM_RE = /<a\b[^<>]*>[\s\S]*?<\/a>|<[^<>]*>|&(?:#[xX][0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z]{2,8});/g;
+
+// toHtml 的輸出切片：把不能切開的成分遮成同樣長度的字母，用 splitForPlamo 找切點，再照長度切回原字串——
+// 句末標點、逗號、空白只剩標籤外的才算切點。切點落在被遮住的範圍裡（只能硬切時：單一連結比 max 長、
+// 相鄰的長連結之間沒有可切的地方）→ 整段不切、回一片（寧可那一段太長翻不出來而退回，也不送出不完整的標籤）
+function splitHtmlForPlamo(html, max) {
+  const s = String(html || '');
+  const whole = [{ text: s, sep: '' }];
+  if (s.length <= max) return whole;
+  const ranges = [];
+  const masked = s.replace(HTML_ATOM_RE, (m, off) => { ranges.push([off, off + m.length]); return 'x'.repeat(m.length); });
+  let r = 0;
+  const inside = (i) => {
+    while (r < ranges.length && ranges[r][1] <= i) r += 1;
+    return r < ranges.length && ranges[r][0] < i;
+  };
+  const out = [];
+  let pos = 0;
+  for (const p of splitForPlamo(masked, max)) {
+    const text = s.slice(pos, pos + p.text.length);
+    pos += p.text.length;
+    if (inside(pos)) return whole;
+    const sep = s.slice(pos, pos + p.sep.length);
+    pos += p.sep.length;
+    if (inside(pos)) return whole;
+    out.push({ text, sep });
+  }
+  return pos === s.length ? out : whole;
+}
+
+// 一片譯文的標籤編號是不是和那一片原文完全相同（每個各一次，先後可以不同）。
+// 原文是 toHtml 的輸出（寫法固定），直接取編號；譯文用 fromHtml 判——和網頁那邊整段驗的是同一套
+// （巢狀、沒閉合、看不懂的標籤、沒跳脫的 < > 都不合格；屬性加引號、多空白照收）
+function sameTags(src, out) {
+  const want = new Set(Array.from(String(src).matchAll(/<a i=(\d{1,3})>/g), (m) => m[1]));
+  const back = fromHtml(out);
+  if (back === null) return false;
+  const got = Array.from(back.matchAll(/⟦(\d{1,3})⟧/g), (m) => m[1]);
+  return got.length === want.size && new Set(got).size === got.length && got.every((k) => want.has(k));
+}
+
+// 詞彙表比對用的文字：去掉標籤（<br> 當換行）、解開實體；解不開就用原字串
+function plainOf(html) {
+  const t = decodeText(String(html).replace(/<\s*br\s*\/?\s*>/gi, '\n').replace(/<[^<>]*>/g, ''));
+  return t === null ? String(html) : t;
+}
+
 // 譯文接回：照原文的空白；原文兩段之間沒有空白而目標是拼音文字（en、ko）→ 補一個空格
 function joinPieces(pieces, outs, targetLang) {
   const spaced = targetLang === 'en' || targetLang === 'ko';
@@ -205,20 +258,23 @@ function createPlamoTranslator({ manager, host, getConfig, log, isShuttingDown =
     let ready = null;
     const L = callerLimits(caller);
 
-    async function translate(text, { targetLang, history = [], extraGlossary = [] } = {}) {
+    // html（網頁的行內重排）：text 是 toHtml 的輸出——切片不切開標籤與實體、詞彙表比對用去掉標籤的文字，
+    // 每一片翻完就比對標籤編號（和那一片原文不同 → PLAMO_TAGS；不是致命錯誤，呼叫端那一段退回原文）。
+    // 逐片比而不是只看整段：第一片把 1 寫成 2、第二片又把 2 寫成 1 時，整段看「每個編號各一次」會矇混過去
+    async function translate(text, { targetLang, history = [], extraGlossary = [], html = false } = {}) {
       const lang = PLAMO_TARGETS[targetLang];
       if (!lang) throw new PlamoRouteError('PLAMO_LANG_UNSUPPORTED');
       if (!ready) ready = host.waitReady({ signal: ctl.signal, timeoutMs: limits.readyWaitMs });
       try { await ready; } catch (e) { throw new PlamoRouteError(e && e.code ? e.code : 'PLAMO_NOT_READY', e); }
       const user = [...(Array.isArray(extraGlossary) ? extraGlossary : []), ...userGlossary];
-      const pieces = splitForPlamo(String(text), L.maxChunkChars);
+      const pieces = html ? splitHtmlForPlamo(String(text), L.maxChunkChars) : splitForPlamo(String(text), L.maxChunkChars);
       const outs = [];
       let ms = 0;
       let retried = false;
       let hist = Array.isArray(history) ? history : [];
       for (const piece of pieces) {
         if (piece.text.trim() === '') { outs.push(piece.text); continue; }
-        const glossary = matchGlossary(piece.text, { targetLang, user, builtin: false });
+        const glossary = matchGlossary(html ? plainOf(piece.text) : piece.text, { targetLang, user, builtin: false });
         let r;
         try {
           r = await lane.infer({ text: piece.text, lang, history: hist, glossary, nPredict: nPredictFor(piece.text.length, L.maxNPredict), attemptTimeoutMs });
@@ -231,6 +287,7 @@ function createPlamoTranslator({ manager, host, getConfig, log, isShuttingDown =
         }
         ms += r.ms;
         retried = retried || r.retried;
+        if (html && !sameTags(piece.text, r.dst)) throw new PlamoRouteError('PLAMO_TAGS', { retried });
         outs.push(r.dst);
         hist = [{ src: piece.text, dst: r.dst }];
       }
@@ -272,6 +329,7 @@ module.exports = {
   plamoGlossaryOf,
   nPredictFor,
   splitForPlamo,
+  splitHtmlForPlamo,
   joinPieces,
   createPlamoTranslator,
 };
