@@ -207,4 +207,6 @@ test('提示詞 webpage-v3：輸入說明 kind 的四個值；規則 10 說 nav�
   assert.match(rule, /開頭是助詞或介系詞的片段（`でフォロー`、`で購入`）.*只翻這幾個字（「追蹤」「購買」），不要補上原文沒有的動作或名稱/);
   assert.ok(rule.includes('{"items":[{"id":"...","text":"..."}]}'), '輸出格式不變');
   for (let n = 1; n <= 9; n += 1) assert.ok(PROMPT.split('\n').some((l) => l.startsWith(`${n}. `)), `規則 ${n} 還在`);
+  // v3（真機：徽章 <span>10</span> %オフ 只送後半「%オフ」，譯文漏掉 %）
+  assert.ok(PROMPT.split('\n').find((l) => l.startsWith('11. ')).includes('`%オフ`／`% OFF` →「% 折扣」，不可只寫「折扣」'));
 });
