@@ -1658,10 +1658,16 @@ function alignCandidates(lookup, index, text, rawMs, expectOff) {
 }
 
 // 最近 3 筆樣本（舊→新）裡有沒有一組句子位置遞增、偏移彼此差 ≤ ALIGN_AGREE_MS 的；有 → { off：三筆最小值, spread }
-function alignConfirm(samples) {
+// 重複的一串台詞（副歌、同樣三句在兩處）會有好幾組都成立、偏移卻差很多：有一組和目前偏移 cur 一致就回那一組（不換）；
+// 都不一致就回 null（分不出是哪一處，等之後的樣本）。
+function alignConfirm(samples, cur) {
   if (!Array.isArray(samples) || samples.length < ALIGN_CONFIRM_N) return null;
   const [a, b, c] = samples.slice(-ALIGN_CONFIRM_N).map((s) => (s && Array.isArray(s.cands) ? s.cands : []));
+  const hasCur = Number.isFinite(cur);
   let best = null;
+  let near = null;
+  let min = Infinity;
+  let max = -Infinity;
   for (const z of c) {
     for (const y of b) {
       if (!(y.idx < z.idx) || Math.abs(y.off - z.off) > ALIGN_AGREE_MS) continue;
@@ -1670,11 +1676,15 @@ function alignConfirm(samples) {
         const lo = Math.min(x.off, y.off, z.off);
         const spread = Math.max(x.off, y.off, z.off) - lo;
         if (spread > ALIGN_AGREE_MS) continue;
+        if (lo < min) min = lo;
+        if (lo > max) max = lo;
         if (!best || spread < best.spread) best = { off: lo, spread };
+        if (hasCur && Math.abs(lo - cur) <= ALIGN_BIG_MS && (!near || Math.abs(lo - cur) < Math.abs(near.off - cur))) near = { off: lo, spread };
       }
     }
   }
-  return best;
+  if (!best || max - min <= ALIGN_AGREE_MS) return best;
+  return near;
 }
 
 // 收一筆樣本（cands）後的狀態。大變化（> 1 秒）要 3 句確認；和目前一致的樣本只往下微調
@@ -1685,7 +1695,7 @@ function alignStep(st, cands) {
   const prev = Number.isFinite(s.autoMs) ? s.autoMs : null;
   const cur = prev === null ? 0 : prev;
   const samples = (Array.isArray(s.samples) ? s.samples : []).concat([{ cands: Array.isArray(cands) ? cands : [] }]).slice(-ALIGN_WINDOW);
-  const big = alignConfirm(samples);
+  const big = alignConfirm(samples, cur);
   if (big && Math.abs(big.off - cur) > ALIGN_BIG_MS) {
     return { samples: samples.slice(-ALIGN_CONFIRM_N), autoMs: big.off, changed: true, confirmed: true, why: 'confirm' };
   }

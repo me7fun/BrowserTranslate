@@ -52,6 +52,37 @@ test('修訂2 重複台詞：靠「三句順序一致且偏移一致」選出正
   assert.deepEqual(us.alignConfirm([a, b, c]).off, 165200);
 });
 
+test('重複的一串台詞（同樣三句在兩處）：有一組和目前偏移一致就不換；都不一致就先不採用，等分得出來的樣本', () => {
+  // A/B/C 在 0/4/8 秒，60/64/68 秒又出現一次；之後是不重複的 D/E/F
+  const cues = [];
+  ['A', 'B', 'C'].forEach((t, i) => cues.push({ id: `p${i}`, begin: i * 4000, end: i * 4000 + 2000, text: t }));
+  ['A', 'B', 'C'].forEach((t, i) => cues.push({ id: `q${i}`, begin: 60000 + i * 4000, end: 62000 + i * 4000, text: t }));
+  ['D', 'E', 'F'].forEach((t, i) => cues.push({ id: `r${i}`, begin: 72000 + i * 4000, end: 74000 + i * 4000, text: t }));
+  const idx = us.buildCueIndex(cues);
+  const lk = us.buildTextLookup(idx);
+  const c = (t, rawMs) => us.alignCandidates(lk, idx, t, rawMs, 0);
+  // 沒有廣告（偏移 0）：第二次的 A/B/C 晚 0.2 秒出現 → 維持原樣，不跳到 +60 秒
+  let st = { samples: [], autoMs: null };
+  st = us.alignStep(st, c('A', 60200)); st = us.alignStep(st, c('B', 64200)); st = us.alignStep(st, c('C', 68200));
+  assert.equal(st.autoMs, null, '和目前偏移一致的那一組存在 → 不換');
+  assert.equal(st.changed, false);
+  assert.equal(st.confirmed, true);
+  // 目前偏移 0、兩組（+30.2 秒、−29.8 秒）都不一致 → 分不出來，先不採用
+  st = { samples: [], autoMs: null };
+  st = us.alignStep(st, c('A', 30200)); st = us.alignStep(st, c('B', 34200)); st = us.alignStep(st, c('C', 38200));
+  assert.equal(st.autoMs, null, '兩處都說得通 → 不採用');
+  assert.equal(st.changed, false);
+  assert.equal(st.confirmed, false);
+  assert.equal(us.alignConfirm(st.samples), null);
+  // 接著不重複的 D（實際偏移 −29.8 秒）：B/C/D 只剩第二處那一組說得通 → 確認
+  st = us.alignStep(st, c('D', 42200));
+  assert.equal(st.autoMs, -29800);
+  assert.equal(st.why, 'confirm');
+  st = us.alignStep(st, c('E', 46200)); st = us.alignStep(st, c('F', 50200));
+  assert.equal(st.autoMs, -29800);
+  assert.equal(st.changed, false);
+});
+
 test('修訂2 alignStep：大變化（> 1 秒）要 3 句確認才採用、可接受 +165 秒；同一群樣本的下緣差 ≥ 250 毫秒才微調；沒有廣告的片維持 0', () => {
   let st = { samples: [], autoMs: null };
   const feed = (i, shift, lag) => { st = us.alignStep(st, cand(i, at(i, shift, lag))); return st; };
