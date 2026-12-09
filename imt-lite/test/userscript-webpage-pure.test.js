@@ -966,6 +966,11 @@ test('webMarkDecode 的 must（真機維基百科「電 動汽車」）：給了
   assert.deepEqual(us.webMarkDecode('⟦1⟧下一頁⟦/1⟧⟦2⟧⟦/2⟧', ['Next', '→'], false, [true, true]), ['下一頁', ''], '只有符號的段照舊可以空');
 });
 
+test('webMayDrop（Codex：整句被清空）：只有短的虛詞片段可以留空；有句尾標點、太長、中日文超過 6 個字都不行', () => {
+  for (const ok of ['An', ' of the ', 'is an', 'released after the review', 'の', 'について']) assert.equal(us.webMayDrop(ok), true, ok);
+  for (const no of ['Do not take this medicine with alcohol.', 'Read more.', 'which was first released in the early nineties', 'この商品は期間限定です', '', '   ']) assert.equal(us.webMayDrop(no), false, no);
+});
+
 test('webTightEdge：節點交界要不要去掉空白——任一側全形標點、或兩側都是中日文字才去；有英數字、空字串都不去', () => {
   assert.equal(us.webTightEdge('我是', '電動車'), true);
   assert.equal(us.webTightEdge('全電動汽車', '，針對'), true);

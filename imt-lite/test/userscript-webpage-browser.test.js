@@ -4413,6 +4413,7 @@ test('原地換字（真機維基百科「電 動汽車」）：段落元素自�
     dom.body.appendChild(h('main', {},
       h('p', { id: 'w' }, 'An ', h('b', { id: 'wb' }, 'electric car'), ' is an ', h('a', { href: '/a', id: 'wa' }, 'automobile'), ' powered by motors.'),
       h('p', { id: 'x' }, 'Read the ', h('a', { href: '/b', id: 'xa' }, 'full story'), ' right here now.'),
+      h('p', { id: 'y' }, 'Do not take this medicine with alcohol. ', h('a', { href: '/c', id: 'ya' }, 'Learn more')),
     ));
   };
   const env = makeEnv({ gmStore: paired(), page });
@@ -4425,6 +4426,7 @@ test('原地換字（真機維基百科「電 動汽車」）：段落元素自�
   const tr = {
     An: '', 'electric car': '電動汽車', 'is an': '是一種', automobile: '汽車', 'powered by motors.': '，由馬達驅動。',
     'Read the': '在這裡閱讀', 'full story': '', 'right here now.': '完整報導。',
+    'Do not take this medicine with alcohol.': '', 'Learn more': '瞭解更多',
   };
   await trigger(env, TRANSLATION());
   await answerAll(env, (rec) => ({
@@ -4435,6 +4437,7 @@ test('原地換字（真機維基百科「電 動汽車」）：段落元素自�
   }));
   assert.deepEqual([w0.nodeValue, wb.nodeValue, w2.nodeValue, wa.nodeValue, w4.nodeValue], ['', '電動汽車', '是一種', '汽車', '，由馬達驅動。'], '虛詞節點清掉、其餘各自換字');
   assert.deepEqual([x0.nodeValue, xa.nodeValue, x2.nodeValue], ['譯:Read the ', '譯:full story', ' 譯:right here now.'], '連結裡的字變空 → 不合格 → 逐節點翻（連結有字）');
+  assert.deepEqual([byId(env, 'y').childNodes[0].nodeValue, byId(env, 'ya').childNodes[0].nodeValue], ['譯:Do not take this medicine with alcohol. ', '譯:Learn more'], 'Codex：整句（警語）不可被清空 → 不合格 → 逐節點翻');
   click(env);   // 還原
   await settle(env);
   assert.equal(pageSnap(env), before, '還原後 head／body 和觸發前完全相同');

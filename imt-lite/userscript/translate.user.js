@@ -2881,6 +2881,19 @@ function webTightEdge(a, b) {
   return WEB_CJK_PUNCT_RE.test(x) || WEB_CJK_PUNCT_RE.test(y) || (WEB_CJK_CHAR_RE.test(x) && WEB_CJK_CHAR_RE.test(y));
 }
 
+// 這個文字節點的譯文可不可以是空的：只有短的虛詞片段可以（An、of the、released after the；中日文 6 個字以內）。
+// 有句尾標點、超過 4 個詞或 30 個字的是實質內容（警語、整句），不可以空（Codex：整句被清空）
+const WEB_DROP_MAX_CHARS = 30;
+const WEB_DROP_MAX_WORDS = 4;
+const WEB_DROP_MAX_CJK = 6;
+function webMayDrop(text) {
+  const s = normalizeWebText(text);
+  if (s === '' || /[.!?。！？]/.test(s)) return false;
+  const n = Array.from(s).length;
+  if (WEB_CJK_CHAR_RE.test(s)) return n <= WEB_DROP_MAX_CJK;
+  return n <= WEB_DROP_MAX_CHARS && s.split(' ').length <= WEB_DROP_MAX_WORDS;
+}
+
 // 各節點的譯文依 tmpl 的空白接回一整段（雙語模式、切換顯示方式用）
 function webMarkJoin(tmpl, segs) {
   const list = Array.isArray(segs) ? segs : [];
@@ -4600,6 +4613,7 @@ const pure = {
   webKindShort,
   webKindOf,
   webTightEdge,
+  webMayDrop,
   isTransparentColor,
   WEB_TR_MIN_CONTRAST,
   webContrastRatio,
@@ -9883,8 +9897,9 @@ function startWebpage(diag, loaderHost, live) {
     if (f.kind === 'plain') return String(out);
     const src = P.tn.map((t) => t.text);
     if (f.kind === 'marked') {
-      // 可以留空的只有段落元素自己底下的文字節點（連結之間的 a、of the）；行內元素（連結、粗體）裡的字一定要有
-      const segs = webMarkDecode(out, src, f.esc, P.tn.map((t) => t.node.parentNode !== P.el));
+      // 可以留空的只有段落元素自己底下、而且是短虛詞片段的文字節點（連結之間的 a、of the；webMayDrop）；
+      // 行內元素（連結、粗體）裡的字、整句的字一定要有
+      const segs = webMarkDecode(out, src, f.esc, P.tn.map((t) => t.node.parentNode !== P.el || !webMayDrop(t.text)));
       return segs ? { segs } : null;
     }
     const segs = src.slice();
