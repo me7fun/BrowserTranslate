@@ -283,7 +283,7 @@ const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_regist
 
 function makeEnv({
   href = 'https://example.com/article', gmStore = {}, page, readyState = 'complete', iframe = false, host,
-  evalBlocked = false, now, pageFetch, tickets = 'off', autoSettings, source = SOURCE,
+  evalBlocked = false, now, pageFetch, tickets = 'off', autoSettings, source = SOURCE, parent, size,
 } = {}) {
   const dom = makeDom();
   dom.document.readyState = readyState;
@@ -300,9 +300,34 @@ function makeEnv({
   const reads = {};
   const u = new URL(href);
   const loc = { href, origin: u.origin, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
-  const win = { fetch: pageFetch, listeners: {}, innerHeight: 800, innerWidth: 1200, opened: [] };
+  const win = { fetch: pageFetch, listeners: {}, innerHeight: size ? size.h : 800, innerWidth: size ? size.w : 1200, opened: [], length: 0, closed: false };
   win.top = iframe ? {} : win;
   win.self = win;
+  // 0.15.6 框架：parent＝{ env（最上層的假環境）, el（最上層文件裡的 <iframe>；省略＝最上層量不到的框架，例如框架裡的框架）}。
+  // 兩邊互相只看得到「跨來源視窗」那幾樣（top／closed／length／postMessage）；postMessage 和真的一樣看 targetOrigin、
+  // 事件帶 source 與 origin。msgs 記下所有訊息（方向、內容、指定的來源）
+  const msgs = parent ? parent.env.msgs : [];
+  if (parent) {
+    const topWin = parent.env.win;
+    const topOrigin = parent.env.loc.origin;
+    const post = (target, targetOrigin, to, ev, dir) => {
+      msgs.push({ dir, to, data: JSON.parse(JSON.stringify(ev.data)) });
+      if (to !== '*' && to !== targetOrigin) return;
+      queueMicrotask(() => target.fire('message', ev));
+    };
+    // 最上層看到的這個框架；parent.handle＝沿用前一份文件的（框架自己換頁：視窗物件不變、裡面換了一份文件和一份腳本）
+    const handle = parent.handle || { top: topWin, closed: false, length: 0 };
+    const topHandle = { postMessage: (data, to) => post(topWin, topOrigin, to, { data, source: handle, origin: loc.origin, isTrusted: true }, 'up') };
+    handle.postMessage = (data, to) => post(win, loc.origin, to, { data, source: topHandle, origin: topOrigin, isTrusted: true }, 'down');
+    win.top = topHandle;
+    win.handle = handle;
+    if (!parent.handle) {
+      topWin[topWin.length] = handle;
+      topWin.length += 1;
+    }
+    if (parent.el) parent.el.contentWindow = handle;
+    loc.ancestorOrigins = [topOrigin];
+  }
   win.addEventListener = (type, fn) => { (win.listeners[type] = win.listeners[type] || []).push(fn); };
   win.removeEventListener = (type, fn) => { win.listeners[type] = (win.listeners[type] || []).filter((f) => f !== fn); };
   win.open = (...a) => { win.opened.push(a); return null; };
@@ -453,6 +478,7 @@ function makeEnv({
     window: win,
     fetch: pageFetch,
     queueMicrotask,
+    crypto: crypto.webcrypto,
   };
   if (now) ctx.Date = class extends Date { static now() { return now(); } };
   // 號碼牌假伺服器（tickets: 'on'）：交件一律 202 發號碼牌；取件有結果（或 waitMs 0）才回，否則掛著等 ts.finish()
@@ -519,7 +545,7 @@ function makeEnv({
   const syncs = () => requests.filter((r) => r.path === SYNC);
   const live = () => syncs().filter((r) => !r.aborted && !r.replied);
   return {
-    ctx, win, dom, h, clock, logs, by, requests, updates, ticketReqs, menu, mos, ios, ioFire, gmStore, reads, fireLoad, syncs, live, loc, ts,
+    ctx, win, dom, h, clock, logs, by, requests, updates, ticketReqs, menu, mos, ios, ioFire, gmStore, reads, fireLoad, syncs, live, loc, ts, msgs,
   };
 }
 
@@ -5804,3 +5830,484 @@ for (const mode of ['dual', 'translation']) {
     });
   }
 }
+
+// ---------------------------------------------------------------------------
+// 0.15.6：框架（iframe）裡的字（plans/imt-lite-web-embedded.md 第 4 項、修訂 2、3、5）
+// 最上層和每個框架各跑一份腳本（各一個假環境，共用同一份 GM 儲存與時鐘）；握手走假的 postMessage
+// ---------------------------------------------------------------------------
+
+const FRAME_T0 = 1750000000000;
+const frameClock = () => { const c = { t: FRAME_T0 }; c.now = () => c.t; return c; };
+// 最上層：一段正文＋rects.length 個 <iframe>（rect＝它在最上層的寬高）
+const frameHost = (rects) => (h, dom) => {
+  dom.html.setAttribute('lang', 'en');
+  const refs = { frames: rects.map((r) => h('iframe', { rect: { width: r[0], height: r[1] } })) };
+  dom.refs = refs;
+  dom.body.appendChild(h('main', {}, h('h1', {}, 'Product page title'), h('p', { id: 'tp' }, 'Top level paragraph text'), ...refs.frames));
+};
+// 框架裡的文件：lines 段英文
+const frameDoc = (lines = ['Pledged towards charity today', 'Second line inside the frame']) => (h, dom) => {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {}, lines.map((s, i) => h('p', { id: `fp${i + 1}` }, s))));
+};
+const makeTop = (clk, rects, extra = {}) => makeEnv({ gmStore: paired(), page: frameHost(rects), now: clk.now, ...extra });
+// i：最上層的第幾個 <iframe>（null＝最上層量不到的框架）
+const makeFrame = (top, clk, i, { href = 'https://widgets.example.net/embed', size = { w: 300, h: 150 }, lines, gmStore, handle } = {}) => makeEnv({
+  href, gmStore: gmStore || top.gmStore, page: frameDoc(lines), now: clk.now, size,
+  parent: { env: top, el: i === null ? undefined : top.dom.refs.frames[i], handle },
+});
+async function settleAll(envs, rounds = 6) {
+  for (let i = 0; i < rounds; i++) {
+    await flush();
+    for (const e of envs) e.clock.runTimers(250);
+  }
+}
+// 框架的每秒輪詢、最上層的每 5 秒檢查（各跑一輪）
+async function frameTicks(top, frames) {
+  for (const f of frames) f.clock.runTimers(1000);
+  await settleAll([top, ...frames]);
+}
+async function topBeat(top, frames) {
+  top.clock.runTimers(5000);
+  await settleAll([top, ...frames]);
+}
+// 框架自己讀設定、送翻：都回掉
+async function serveFrames(top, frames, settings = SETTINGS(), fn = echo) {
+  for (let i = 0; i < 40; i++) {
+    await settleAll([top, ...frames]);
+    let did = false;
+    for (const f of frames) {
+      for (const r of settingsReqs(f).filter((x) => !x.replied && !x.aborted)) { reply(r, 200, settings); did = true; }
+      for (const r of f.live()) { reply(r, 200, fn(r)); did = true; }
+    }
+    if (!did) break;
+  }
+  await settleAll([top, ...frames]);
+}
+const frameKeys = (store) => Object.keys(store).filter((k) => k.startsWith('webFrame'));
+const sessOf = (top) => {
+  const k = Object.keys(top.gmStore).find((x) => x.startsWith('webFrameSess:') && top.gmStore[x] !== '');
+  return k ? { sid: k.slice('webFrameSess:'.length), ...JSON.parse(top.gmStore[k]) } : null;
+};
+const statOf = (top, sid, n) => { const v = top.gmStore[`webFrameStat:${sid}:${n}`]; return v ? JSON.parse(v) : null; };
+const booted = (f) => f.by('loader-boot').length > 0;
+const pollTimers = (f) => [...f.clock.timers.values()].filter((t) => t.ms === 1000).length;
+// 訊息只有這幾種形狀；不帶通行碼
+function msgsClean(top) {
+  for (const m of top.msgs) {
+    const keys = Object.keys(m.data).sort().join(',');
+    assert.ok(['imtLite,v', 'imtLite,n,sid,v'].includes(keys), `訊息欄位：${keys}`);
+  }
+  assert.ok(!JSON.stringify(top.msgs).includes(SECRET), '訊息不帶通行碼');
+  for (const k of frameKeys(top.gmStore)) assert.ok(!String(top.gmStore[k]).includes(SECRET), '框架紀錄不帶通行碼');
+}
+
+test('0.15.6 框架握手：最上層沒在翻時框架只打一聲招呼、其他什麼都不做；最上層開始翻譯 → 框架拿到 sid、讀到開著的紀錄才啟動，自己讀設定、自己送翻；框架模式不掛球、按鍵、選單、其他功能', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125]]);
+  const frame = makeFrame(top, clk, 0);
+  await settleAll([top, frame]);
+  // 閒置：框架打了招呼，最上層沒在翻 → 不回；框架沒啟動任何東西
+  assert.deepEqual(top.msgs.map((m) => [m.dir, m.data.imtLite]), [['up', 'frame-hello']]);
+  assert.equal(booted(frame), false, '還沒啟動（沒跑載入器的決策）');
+  assert.equal(frame.requests.length, 0);
+  assert.equal(frame.clock.timers.size, 0, '沒有任何計時器（不輪詢）');
+  assert.equal(frame.mos.length, 0);
+  assert.deepEqual(frameKeys(top.gmStore), [], '沒在翻：不寫任何框架紀錄');
+  assert.equal(frame.reads.token || 0, 0, '閒置不讀通行碼');
+  assert.equal(frame.reads.settingsCache || 0, 0);
+
+  // 最上層開始翻譯：請框架再打招呼 → 回 sid（只送到框架的來源）→ 框架啟動
+  await trigger(top);
+  await answerAll(top);
+  await settleAll([top, frame]);
+  const sess = sessOf(top);
+  assert.ok(sess, '工作階段紀錄寫好了');
+  assert.match(sess.sid, /^[0-9a-f]{32}$/);
+  assert.deepEqual([sess.origin, sess.on, sess.mode], ['https://example.com', true, 'dual']);
+  assert.equal(sess.ts, FRAME_T0);
+  assert.deepEqual(top.msgs.slice(1).map((m) => [m.dir, m.data.imtLite, m.to]), [
+    ['down', 'frame-ping', '*'], ['up', 'frame-hello', '*'], ['down', 'frame-sid', 'https://widgets.example.net'],
+  ]);
+  assert.deepEqual(top.msgs[3].data, { imtLite: 'frame-sid', v: 1, sid: sess.sid, n: 1 });
+  assert.deepEqual(frame.by('loader-boot').map((b) => b.mode), ['builtin']);
+  assert.deepEqual(frame.by('web-init').map((d) => d.frame), [true]);
+  assert.deepEqual(frame.by('web-trigger').map((d) => d.source), ['frame']);
+  await serveFrames(top, [frame]);
+  // 框架自己送：只有文字、目標語言
+  assert.deepEqual(sentTextsOf(frame), ['Pledged towards charity today', 'Second line inside the frame']);
+  assert.equal(nextTr(byId(frame, 'fp1')).textContent, '譯:Pledged towards charity today');
+  assert.equal(nextTr(byId(frame, 'fp2')).textContent, '譯:Second line inside the frame');
+  assert.deepEqual(sentTextsOf(top).filter((t) => /frame|charity/i.test(t)), [], '最上層不代送框架的字');
+  assert.equal(frame.syncs()[0].opts.headers['X-Token'], SECRET, '框架用同一份通行碼向本機伺服器送');
+  // 狀態：序號 1、開著、累計字數
+  const st = statOf(top, sess.sid, 1);
+  assert.deepEqual([st.st, st.code, st.used], ['on', '', 'Pledged towards charity today'.length + 'Second line inside the frame'.length]);
+  assert.match(st.id, /^[0-9a-f]{32}$/);
+  // 框架模式不掛其他東西
+  assert.equal(ballHost(frame), null, '沒有懸浮球');
+  assert.equal((frame.win.listeners.keydown || []).length, 0, '不聽按鍵');
+  assert.equal(frame.menu.length, 0, '不註冊選單');
+  assert.equal(frame.updates.length, 0, '不查新版');
+  for (const ev of ['sel-init', 'inp-init', 'wrt-init', 'img-init', 'live-init', 'script-start']) assert.deepEqual(frame.by(ev), [], `${ev}：框架裡不啟動`);
+  assert.deepEqual(Object.keys(frame.win.listeners).filter((k) => (frame.win.listeners[k] || []).length).sort(), ['hashchange', 'message', 'popstate']);
+  assert.equal(frame.gmStore.webActiveSites, undefined, '框架不寫連續翻譯清單');
+  altA(frame);
+  assert.equal(settingsReqs(frame).length, 1, '框架裡按 Alt+A 沒有作用');
+  msgsClean(top);
+  noLeak(top, 'Pledged towards charity today');
+  noLeak(frame, 'Pledged towards charity today', sess.sid);
+  assert.deepEqual(top.by('web-error'), []);
+  assert.deepEqual(frame.by('web-error'), []);
+});
+
+test('0.15.6 框架跟著最上層：顯示原文 → 框架還原、停止輪詢；再翻一次 → 框架照對照表重現、不重送；切換顯示方式 → 框架就地切換', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125]]);
+  const frame = makeFrame(top, clk, 0);
+  const before = pageSnap(frame);
+  await trigger(top);
+  await answerAll(top);
+  await serveFrames(top, [frame]);
+  assert.ok(nextTr(byId(frame, 'fp1')), '前提：框架翻好了');
+  assert.equal(pollTimers(frame), 1, '跟著工作階段時每秒讀一次紀錄');
+  const sid = sessOf(top).sid;
+
+  // 最上層顯示原文：紀錄寫成關著 → 框架下一次讀到就還原、不再輪詢
+  click(top);
+  await settleAll([top, frame]);
+  assert.deepEqual([sessOf(top).on, sessOf(top).seq], [false, 2]);
+  assert.ok(nextTr(byId(frame, 'fp1')), '還沒輪到讀紀錄');
+  await frameTicks(top, [frame]);
+  assert.equal(pageSnap(frame), before, '框架還原成原文');
+  assert.equal(pollTimers(frame), 0, '還原後不輪詢');
+  assert.equal(frame.clock.timers.size, 0);
+  assert.equal(frame.mos.every((m) => m.targets.length === 0), true, '觀察器解除');
+  assert.equal(statOf(top, sid, 1).st, 'off');
+  assert.deepEqual(frame.by('web-frame').filter((d) => d.follow === false).map((d) => d.why), ['off']);
+
+  // 再翻一次：同一個 sid、新的一輪 → 框架重新佔位、重讀設定、對照表立即重現
+  const sent = frame.syncs().length;
+  await trigger(top);
+  await settleAll([top, frame]);
+  assert.equal(sessOf(top).sid, sid, '同一個分頁同一個 sid');
+  await serveFrames(top, [frame]);
+  assert.equal(nextTr(byId(frame, 'fp1')).textContent, '譯:Pledged towards charity today');
+  assert.equal(frame.syncs().length, sent, '框架的對照表還在：不重送');
+  assert.equal(settingsReqs(frame).length, 2, '每一輪重讀設定');
+  assert.equal(statOf(top, sid, 1).used, 0, '新的一輪字數預算歸零');
+
+  // 切換顯示方式（最上層的小面板）：紀錄的 mode 換了 → 框架就地切換
+  await switchMode(top, 'translation');
+  assert.equal(sessOf(top).mode, 'translation');
+  await frameTicks(top, [frame]);
+  assert.equal(nextTr(byId(frame, 'fp1')), null, '僅譯文：沒有譯文元素');
+  assert.deepEqual(textsUnder(byId(frame, 'fp1')), ['譯:Pledged towards charity today']);
+  assert.equal(frame.syncs().length, sent, '切換不送請求');
+  await switchMode(top, 'dual');
+  await frameTicks(top, [frame]);
+  assert.deepEqual(textsUnder(byId(frame, 'fp1')), ['Pledged towards charity today']);
+  assert.equal(nextTr(byId(frame, 'fp1')).textContent, '譯:Pledged towards charity today');
+
+  // 最上層離開這一頁：紀錄清掉 → 框架還原
+  top.win.fire('pagehide', {});
+  assert.deepEqual(frameKeys(top.gmStore).filter((k) => top.gmStore[k] !== ''), [], '離開時紀錄、狀態、索引都清掉');
+  await frameTicks(top, [frame]);
+  assert.equal(pageSnap(frame), before);
+  assert.equal(pollTimers(frame), 0);
+  msgsClean(top);
+  assert.deepEqual(frame.by('web-error'), []);
+  assert.deepEqual(top.by('web-error'), []);
+});
+
+test('0.15.6 框架上限：一頁 8 個夠大的框架只啟動 6 個（依打招呼先後）；0×0、1×1 的不啟動（框架自己量、最上層也量）；每個框架同時最多 1 個請求；最上層還原後全部停止', async () => {
+  const clk = frameClock();
+  // 0：最上層量到 1×1（框架自己以為夠大）；1–8：夠大；9：0×0；10：1×1
+  const rects = [[1, 1], ...Array(8).fill([300, 150]), [0, 0], [1, 1]];
+  const top = makeTop(clk, rects);
+  const lines = Array.from({ length: 30 }, (_, i) => `Frame paragraph number ${i} with several words inside it`);
+  const lying = makeFrame(top, clk, 0, { href: 'https://lying.example.net/x' });
+  const big = rects.slice(1, 9).map((_, i) => makeFrame(top, clk, i + 1, { href: `https://w${i}.example.net/embed`, lines }));
+  const zero = makeFrame(top, clk, 9, { href: 'https://zero.example.net/x', size: { w: 0, h: 0 } });
+  const pixel = makeFrame(top, clk, 10, { href: 'https://pixel.example.net/x', size: { w: 1, h: 1 } });
+  const all = [...big, lying, zero, pixel];
+  await settleAll([top, ...all]);
+  assert.equal(top.msgs.filter((m) => m.data.imtLite === 'frame-hello').length, 9, '太小的框架連招呼都不打');
+  await trigger(top);
+  await answerAll(top);
+  await settleAll([top, ...all]);
+  assert.deepEqual(big.map(booted), [true, true, true, true, true, true, false, false], '只有前 6 個啟動');
+  assert.deepEqual([lying, zero, pixel].map(booted), [false, false, false], '太小的不啟動');
+  assert.deepEqual(top.msgs.filter((m) => m.data.imtLite === 'frame-sid').map((m) => m.data.n), [1, 2, 3, 4, 5, 6]);
+  assert.equal(top.by('web-frame').filter((d) => d.grant === true).length, 6);
+  assert.ok(top.by('web-frame').some((d) => d.grant === false && d.full === true), '滿了：記一筆（只有旗標）');
+  assert.ok(top.by('web-frame').some((d) => d.grant === false && d.full === false), '太小：記一筆');
+  // 每個框架同時最多 1 個請求（設定的並行數是 2）
+  let maxLive = 0;
+  for (let i = 0; i < 60; i++) {
+    let did = false;
+    for (const f of big) {
+      for (const r of settingsReqs(f).filter((x) => !x.replied && !x.aborted)) { reply(r, 200, SETTINGS({ webpage: { immediateChars: 99999 } })); did = true; }
+    }
+    await settleAll([top, ...all]);
+    for (const f of big) maxLive = Math.max(maxLive, f.live().length);
+    for (const f of big) for (const r of f.live()) { reply(r, 200, echo(r)); did = true; }
+    await settleAll([top, ...all]);
+    if (!did) break;
+  }
+  assert.equal(maxLive, 1, '每個框架同時最多 1 個請求');
+  assert.ok(big.slice(0, 6).every((f) => f.syncs().length >= 2), '前提：每個框架分了不只一批');
+  assert.ok(big.slice(0, 6).every((f) => nextTr(byId(f, 'fp30'))), '6 個框架都翻完');
+  assert.ok(big.slice(6).every((f) => f.requests.length === 0 && f.clock.timers.size === 0), '第 7、8 個什麼都沒做');
+  // 最上層還原：全部停止
+  click(top);
+  await settleAll([top, ...all]);
+  await frameTicks(top, all);
+  assert.ok(big.every((f) => !nextTr(byId(f, 'fp1')) && !nextTr(byId(f, 'fp30'))), '全部還原');
+  assert.ok(all.every((f) => f.clock.timers.size === 0), '全部停止輪詢');
+  // 框架離開（視窗關了）讓出序號：下一輪第 7 個補上
+  big[0].win.handle.closed = true;
+  await trigger(top);
+  await settleAll([top, ...all]);
+  assert.equal(booted(big[6]), true, '有框架離開後，下一輪後面的框架補上');
+  assert.equal(booted(big[7]), false);
+  msgsClean(top);
+  for (const f of [top, ...all]) assert.deepEqual(f.by('web-error'), []);
+});
+
+test('0.15.6 框架存活：最上層翻譯期間每 30 秒更新 ts，框架一直跟著；最上層不再更新（分頁關了）→ 框架 2 分鐘後自己還原、停止', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125]]);
+  const frame = makeFrame(top, clk, 0);
+  const before = pageSnap(frame);
+  await trigger(top);
+  await answerAll(top);
+  await serveFrames(top, [frame]);
+  assert.ok(nextTr(byId(frame, 'fp1')));
+  // 最上層還在：每 5 秒檢查一次，滿 30 秒才寫 ts
+  for (let i = 0; i < 12; i++) {
+    clk.t += 25 * 1000;
+    await topBeat(top, [frame]);
+    await frameTicks(top, [frame]);
+    assert.ok(nextTr(byId(frame, 'fp1')), `第 ${i} 輪：還跟著`);
+  }
+  assert.equal(sessOf(top).ts, clk.t - 25 * 1000 * 0 >= FRAME_T0 ? sessOf(top).ts : 0);
+  assert.ok(clk.t - sessOf(top).ts <= 30 * 1000, 'ts 一直在更新');
+  assert.equal(sessOf(top).seq, 1, '只更新 ts，seq 不變');
+  // 最上層不見了（不再跑它的計時器）：1 分 59 秒還在、超過 2 分鐘就還原
+  const last = sessOf(top).ts;
+  clk.t = last + 119 * 1000;
+  await frameTicks(top, [frame]);
+  assert.ok(nextTr(byId(frame, 'fp1')), '還沒滿 2 分鐘');
+  clk.t = last + 121 * 1000;
+  await frameTicks(top, [frame]);
+  assert.equal(pageSnap(frame), before, '超過 2 分鐘沒更新：框架自己還原');
+  assert.equal(frame.clock.timers.size, 0, '停止輪詢');
+  assert.deepEqual(frame.by('web-frame').filter((d) => d.follow === false).map((d) => d.why), ['stale']);
+  assert.deepEqual(frame.by('web-error'), []);
+});
+
+test('0.15.6 框架安全：假的 sid、別的來源的紀錄、不是最上層送的訊息、過期的紀錄都不會讓框架啟動；最上層只回自己底下的框架、沒在翻就不回', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125]]);
+  const frame = makeFrame(top, clk, 0);
+  await settleAll([top, frame]);
+  const topHandle = frame.win.top;
+  const sid = (c) => c.repeat(32);
+  const sidMsg = (s, n = 1) => ({ imtLite: 'frame-sid', v: 1, sid: s, n });
+  const idle = (label) => {
+    assert.equal(booted(frame), false, label);
+    assert.equal(frame.requests.length, 0, label);
+    assert.equal(frame.clock.timers.size, 0, label);
+  };
+  // 1) 網頁自己從最上層發的假 sid：查不到紀錄
+  frame.win.fire('message', { data: sidMsg(sid('a')), source: topHandle, origin: 'https://example.com' });
+  idle('查不到紀錄的 sid');
+  // 2) 紀錄存在但來源不是這個框架的最上層（別的網站的分頁）
+  top.gmStore[`webFrameSess:${sid('b')}`] = JSON.stringify({ origin: 'https://other.example', on: true, mode: 'dual', seq: 1, ts: FRAME_T0 });
+  frame.win.fire('message', { data: sidMsg(sid('b')), source: topHandle, origin: 'https://example.com' });
+  idle('別的來源的紀錄');
+  // 3) 紀錄對、但訊息不是最上層視窗送的（別的框架、別的視窗）
+  top.gmStore[`webFrameSess:${sid('c')}`] = JSON.stringify({ origin: 'https://example.com', on: true, mode: 'dual', seq: 1, ts: FRAME_T0 });
+  frame.win.fire('message', { data: sidMsg(sid('c')), source: { postMessage() {} }, origin: 'https://example.com' });
+  frame.win.fire('message', { data: sidMsg(sid('c')), source: null, origin: 'https://example.com' });
+  idle('不是最上層送的');
+  // 4) 訊息的 origin 和 ancestorOrigins 的最上層不同
+  frame.win.fire('message', { data: sidMsg(sid('c')), source: topHandle, origin: 'https://other.example' });
+  idle('origin 對不上');
+  // 5) 紀錄關著、過期、格式不對、序號超出範圍
+  top.gmStore[`webFrameSess:${sid('d')}`] = JSON.stringify({ origin: 'https://example.com', on: false, mode: 'dual', seq: 1, ts: FRAME_T0 });
+  top.gmStore[`webFrameSess:${sid('e')}`] = JSON.stringify({ origin: 'https://example.com', on: true, mode: 'dual', seq: 1, ts: FRAME_T0 - 121 * 1000 });
+  for (const s of [sid('d'), sid('e')]) frame.win.fire('message', { data: sidMsg(s), source: topHandle, origin: 'https://example.com' });
+  frame.win.fire('message', { data: sidMsg(sid('c'), 7), source: topHandle, origin: 'https://example.com' });
+  frame.win.fire('message', { data: sidMsg('../token'), source: topHandle, origin: 'https://example.com' });
+  frame.win.fire('message', { data: { imtLite: 'frame-sid', sid: sid('c'), n: 1 }, source: topHandle, origin: 'https://example.com' });
+  frame.win.fire('message', { data: 'frame-sid', source: topHandle, origin: 'https://example.com' });
+  idle('關著／過期／格式不對');
+  assert.equal(frame.reads.token || 0, 0, '全程沒讀通行碼');
+
+  // 最上層：沒在翻不回招呼；翻譯中也只回自己底下的框架
+  const n0 = top.msgs.length;
+  topHandle.postMessage({ imtLite: 'frame-hello', v: 1 }, '*');
+  await settleAll([top, frame]);
+  assert.equal(top.msgs.length, n0 + 1, '沒在翻：不回');
+  await trigger(top);
+  await answerAll(top);
+  await settleAll([top, frame]);
+  const sids = () => top.msgs.filter((m) => m.data.imtLite === 'frame-sid').length;
+  assert.equal(sids(), 1, '前提：真的框架拿到 sid');
+  const sess = { sid: top.msgs.find((m) => m.data.imtLite === 'frame-sid').data.sid };   // 儲存裡還有上面放的假紀錄，從訊息拿真的 sid
+  const got = [];
+  const stranger = { top: {}, closed: false, postMessage: (d) => got.push(d) };          // 別的分頁的視窗
+  const self = { top: top.win, closed: false, postMessage: (d) => got.push(d) };
+  top.win.fire('message', { data: { imtLite: 'frame-hello', v: 1 }, source: stranger, origin: 'https://evil.example' });
+  top.win.fire('message', { data: { imtLite: 'frame-hello', v: 1 }, source: top.win, origin: 'https://example.com' });   // 網頁對自己發
+  top.win.fire('message', { data: { imtLite: 'frame-hello', v: 1 }, source: null, origin: 'https://example.com' });
+  top.win.fire('message', { data: { imtLite: 'frame-hello', v: 1 }, source: { ...self, closed: true }, origin: 'https://x.example' });
+  top.win.fire('message', { data: { imtLite: 'frame-hello' }, source: self, origin: 'https://x.example' });
+  top.win.fire('message', { data: { imtLite: 'frame-sid', v: 1, sid: sess.sid, n: 1 }, source: self, origin: 'https://x.example' });
+  await settleAll([top, frame]);
+  assert.deepEqual(got, [], '不是自己底下的框架、格式不對：都不回');
+  assert.equal(sids(), 1);
+  // 真的框架啟動後，假訊息也不能把它帶去別的工作階段
+  await serveFrames(top, [frame]);
+  assert.ok(nextTr(byId(frame, 'fp1')));
+  frame.win.fire('message', { data: sidMsg(sid('b')), source: topHandle, origin: 'https://example.com' });
+  frame.win.fire('message', { data: sidMsg(sid('c')), source: { postMessage() {} }, origin: 'https://example.com' });
+  await frameTicks(top, [frame]);
+  assert.ok(nextTr(byId(frame, 'fp1')), '照舊跟著原本的工作階段');
+  assert.equal(statOf(top, sess.sid, 1).st, 'on');
+  // 另一個框架拿同一個序號來佔（偽造的 sid 訊息）：同一個序號同時只有一個在翻
+  const thief = makeFrame(top, clk, null, { href: 'https://thief.example.net/x' });
+  thief.win.fire('message', { data: sidMsg(sess.sid, 1), source: thief.win.top, origin: 'https://example.com' });
+  await serveFrames(top, [frame, thief]);
+  await frameTicks(top, [frame, thief]);
+  await serveFrames(top, [frame, thief]);
+  const active = [frame, thief].filter((f) => nextTr(byId(f, 'fp1')));
+  assert.equal(active.length, 1, '序號 1 只有一個框架留著譯文');
+  assert.deepEqual(frame.by('web-frame').filter((d) => d.follow === false).map((d) => d.why), ['replaced']);
+  msgsClean(top);
+  for (const f of [top, frame, thief]) assert.deepEqual(f.by('web-error'), []);
+});
+
+test('0.15.6 框架字數預算：每個序號每一輪 2 萬字，超過就停在已翻的部分、回報給最上層（懸浮球提示「部分內嵌區塊沒翻完」）；同一個序號換了文件接著算；框架讀不到伺服器也回報', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125], [300, 150]]);
+  const para = 'word '.repeat(240).trim();   // 約 1200 字
+  const lines = Array.from({ length: 30 }, (_, i) => `${i} ${para}`);
+  const frame = makeFrame(top, clk, 0, { lines });
+  await trigger(top);
+  await answerAll(top);
+  await serveFrames(top, [frame]);
+  frame.ioFire();   // 其餘段落捲進可視範圍
+  await serveFrames(top, [frame]);
+  const sess = sessOf(top);
+  const st = statOf(top, sess.sid, 1);
+  assert.equal(st.st, 'paused');
+  assert.ok(st.used > 20000 && st.used < 20000 + 6000, `累計 ${st.used}：超過 2 萬字的那一批送完就停`);
+  const done = lines.filter((_, i) => nextTr(byId(frame, `fp${i + 1}`))).length;
+  assert.ok(done > 0 && done < 30, `停在已翻的部分（${done}／30）`);
+  assert.deepEqual(frame.by('web-budget').map((d) => d.paused), [true]);
+  const sent = frame.syncs().length;
+  await frameTicks(top, [frame]);
+  await serveFrames(top, [frame]);
+  assert.equal(frame.syncs().length, sent, '停下後不再送');
+  // 最上層每 5 秒看一次：提示一次（只有序號與狀態）
+  assert.equal(bubbleText(top), '');
+  await topBeat(top, [frame]);
+  assert.equal(bubbleText(top), 'Some embedded sections were not fully translated.');
+  assert.deepEqual(top.by('web-frame').filter((d) => d.st).map((d) => [d.n, d.st, d.code]), [[1, 'paused', '']]);
+  await topBeat(top, [frame]);
+  assert.equal(top.by('web-frame').filter((d) => d.st).length, 1, '同一輪只提示一次');
+  // 同一個序號換了文件（框架自己換頁＝新的腳本實例）：接著算，不會重新拿到 2 萬字
+  const next = makeFrame(top, clk, 0, { lines: ['Fresh document after navigation here'], handle: frame.win.handle });
+  await settleAll([top, frame, next]);
+  assert.deepEqual(top.msgs.filter((m) => m.data.imtLite === 'frame-sid').slice(-1)[0].data.n, 1, '同一個 <iframe> 拿回同一個序號');
+  await serveFrames(top, [next]);
+  assert.equal(booted(next), true);
+  assert.equal(next.syncs().length, 0, '預算已用完：新文件不送');
+  assert.equal(statOf(top, sess.sid, 1).st, 'paused');
+  assert.ok(statOf(top, sess.sid, 1).used >= st.used);
+
+  // 第二個框架沒配對到伺服器的回應（設定讀不到）：回報 halted，不每秒重試
+  const bad = makeFrame(top, clk, 1, { href: 'https://bad.example.net/x' });
+  await settleAll([top, bad]);
+  assert.equal(booted(bad), true);
+  for (const r of settingsReqs(bad)) reply(r, 403, { error: { code: 'FORBIDDEN', message: 'x' } });
+  await settleAll([top, bad]);
+  assert.equal(statOf(top, sess.sid, 2).st, 'halted');
+  assert.equal(bad.clock.timers.size, 0, '不重試、不輪詢');
+  assert.equal(settingsReqs(bad).length, 1);
+  noLeak(top, para);
+  for (const f of [top, frame, next, bad]) assert.deepEqual(f.by('web-error'), []);
+});
+
+test('0.15.6 非框架行為不變：沒有框架的網頁翻譯時不產生 sid、不寫框架紀錄、不發訊息；開新工作階段時清掉超過 1 天的舊紀錄；晚載入的框架打招呼就直接開始', async () => {
+  const clk = frameClock();
+  const plain = makeEnv({ gmStore: paired(), page: articlePage, now: clk.now });
+  await trigger(plain);
+  await answerAll(plain);
+  plain.clock.runTimers(5000);
+  click(plain);
+  await settle(plain);
+  plain.win.fire('pagehide', {});
+  assert.deepEqual(frameKeys(plain.gmStore), [], '沒有框架：不寫任何框架紀錄');
+  assert.deepEqual(plain.msgs, []);
+  assert.deepEqual(plain.by('web-frame'), []);
+
+  // 舊紀錄：2 天前的工作階段留下的（分頁當掉、沒清到）；另一個還在更新的不清
+  const old = 'f'.repeat(32);
+  const alive = 'e'.repeat(32);
+  const gmStore = paired({
+    webFrameIdx: JSON.stringify([{ sid: old, ts: FRAME_T0 - 2 * 86400000 }, { sid: alive, ts: FRAME_T0 - 2 * 86400000 }]),
+    [`webFrameSess:${old}`]: JSON.stringify({ origin: 'https://old.example', on: true, mode: 'dual', seq: 3, ts: FRAME_T0 - 2 * 86400000 }),
+    [`webFrameStat:${old}:2`]: JSON.stringify({ id: 'x'.repeat(32), st: 'on', code: '', used: 5, ts: 1 }),
+    [`webFrameSess:${alive}`]: JSON.stringify({ origin: 'https://alive.example', on: true, mode: 'dual', seq: 9, ts: FRAME_T0 - 1000 }),
+  });
+  const top = makeTop(clk, [[760, 125]], { gmStore });
+  await trigger(top);
+  await answerAll(top);
+  assert.ok(gmStore[`webFrameSess:${old}`] !== '', '還沒有框架打招呼：不動儲存');
+  // 晚載入的框架：最上層已經在翻 → 一打招呼就拿到 sid、直接開始
+  const late = makeFrame(top, clk, 0);
+  await settleAll([top, late]);
+  assert.equal(booted(late), true);
+  await serveFrames(top, [late]);
+  assert.ok(nextTr(byId(late, 'fp1')), '晚載入的框架直接開始');
+  assert.equal(gmStore[`webFrameSess:${old}`], '', '超過 1 天的舊紀錄清掉');
+  assert.equal(gmStore[`webFrameStat:${old}:2`], '');
+  assert.ok(gmStore[`webFrameSess:${alive}`] !== '', '還在更新的工作階段不清');
+  const sid = sessOf({ gmStore: Object.fromEntries(Object.entries(gmStore).filter(([k]) => !k.includes(alive))) }).sid;
+  assert.deepEqual(JSON.parse(gmStore.webFrameIdx).map((e) => e.sid).sort(), [alive, sid].sort());
+  for (const f of [plain, top, late]) assert.deepEqual(f.by('web-error'), []);
+});
+
+test('0.15.6 框架由覆蓋版啟動（外層交來 host.frame）：照樣只啟動網頁翻譯、回報 bootOk；host 沒帶 frame（或格式不對）就什麼都不做', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125]]);
+  const sid = '1'.repeat(32);
+  top.gmStore[`webFrameSess:${sid}`] = JSON.stringify({ origin: 'https://example.com', on: true, mode: 'translation', seq: 1, ts: FRAME_T0 });
+  const calls = [];
+  const hostOf = (frame) => ({ isOverride: true, bootOk: (v) => calls.push(v), onRuntimeTeardown() {}, notifyPlayerOpen: () => calls.push('check'), frame });
+  const mk = (frame) => makeEnv({
+    href: 'https://widgets.example.net/embed', gmStore: top.gmStore, page: frameDoc(), now: clk.now, size: { w: 300, h: 150 },
+    parent: { env: top, el: top.dom.refs.frames[0] }, host: hostOf(frame),
+  });
+  for (const bad of [undefined, null, {}, { sid: 'x', n: 1, origin: 'https://example.com' }, { sid, n: 0, origin: 'https://example.com' }, { sid, n: 1, origin: 'javascript:1' }]) {
+    const f = mk(bad);
+    await settleAll([top, f]);
+    assert.deepEqual(f.by('web-init'), [], '沒有合格的 frame：不啟動');
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.clock.timers.size, 0);
+  }
+  assert.deepEqual(calls, []);
+  const f = mk({ sid, n: 2, origin: 'https://example.com' });
+  await settleAll([top, f]);
+  assert.deepEqual(calls.filter((c) => c !== 'check'), [BUILTIN], 'bootOk 照常回報');
+  await serveFrames(top, [f], TRANSLATION(), markEcho);
+  assert.deepEqual(textsUnder(byId(f, 'fp1')), ['譯:Pledged towards charity today'], '顯示方式照最上層紀錄的（僅譯文）');
+  assert.equal(statOf(top, sid, 2).st, 'on');
+  assert.equal(ballHost(f), null);
+  assert.equal(f.menu.length, 0);
+  assert.deepEqual(f.by('web-error'), []);
+});

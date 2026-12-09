@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.5
+// @version      0.15.6
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.5';
+const VERSION = '0.15.6';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -1912,6 +1912,7 @@ const MESSAGES = Object.freeze({
     webShowOriginal: '顯示原文',
     serverOutdated: '本機伺服器需要更新（請重新啟動伺服器）',
     webBudgetPaused: '這一頁已翻很多內容，再點一下繼續',
+    webFramePartial: '部分內嵌區塊沒翻完',
     menuTranslatePage: '翻譯這一頁',
     menuShowOriginal: '顯示原文',
     // 懸浮球小面板（用字照設定頁）
@@ -2074,6 +2075,7 @@ const MESSAGES = Object.freeze({
     webShowOriginal: 'Show original',
     serverOutdated: 'The local server needs an update (restart the server)',
     webBudgetPaused: 'A lot of this page has been translated. Click again to continue.',
+    webFramePartial: 'Some embedded sections were not fully translated.',
     menuTranslatePage: 'Translate this page',
     menuShowOriginal: 'Show original',
     webBallTitle: 'Page translation (click to open the panel)',
@@ -2231,6 +2233,7 @@ const MESSAGES = Object.freeze({
     webShowOriginal: '原文を表示',
     serverOutdated: 'ローカルサーバーの更新が必要です（サーバーを再起動してください）',
     webBudgetPaused: 'このページはたくさん翻訳しました。続けるにはもう一度クリックしてください',
+    webFramePartial: '一部の埋め込みブロックは翻訳しきれませんでした',
     menuTranslatePage: 'このページを翻訳',
     menuShowOriginal: '原文を表示',
     webBallTitle: 'ページ翻訳（クリックでパネルを開く）',
@@ -3233,6 +3236,99 @@ function createPageBudget(opts) {
       paused = false;
     },
   };
+}
+
+// ---- 框架（iframe）裡的網頁翻譯（plans/imt-lite-web-embedded.md 第 4 項、修訂 2、3、5）----
+// 每個分頁（最上層）一個工作階段。sid 只是位址，用 postMessage 交給框架；要不要翻、怎麼顯示一律看 GM 儲存的紀錄
+// （只有腳本寫得到，網頁偽造不了）。訊息只帶 sid 與框架序號，不帶通行碼、內文、網址。
+const FRAME_SESS_PREFIX = 'webFrameSess:';     // ＋sid → JSON { origin, on, mode, seq, ts }（最上層寫）
+const FRAME_STAT_PREFIX = 'webFrameStat:';     // ＋sid＋':'＋序號 → JSON { id, st, code, used, ts }（框架寫；最上層只清）
+const FRAME_INDEX_KEY = 'webFrameIdx';         // JSON [{ sid, ts }]：清舊紀錄用（沒有「列出所有鍵」的權限）
+const FRAME_MAX = 6;                           // 一個工作階段最多幾個框架
+const FRAME_MIN_PX = 40;                       // 寬高都要有這麼大（追蹤用的 0×0、1×1 框架不啟動）
+const FRAME_BUDGET_CHARS = 20000;              // 每個框架序號、每次開始翻譯累計最多送幾個字元
+const FRAME_POLL_MS = 1000;                    // 框架讀紀錄的間隔（只有跟著某個工作階段時才讀）
+const FRAME_BEAT_MS = 30 * 1000;               // 最上層更新 ts 的間隔
+const FRAME_STALE_MS = 2 * 60 * 1000;          // ts 這麼久沒更新＝最上層不在了，框架自己還原
+const FRAME_STAT_POLL_MS = 5000;               // 最上層看框架狀態的間隔
+const FRAME_OLD_MS = 24 * 60 * 60 * 1000;      // 超過這麼久的舊紀錄：開新工作階段時順手清掉
+const FRAME_INDEX_MAX = 40;
+const FRAME_SID_RE = /^[0-9a-f]{32}$/;
+const FRAME_STATES = ['on', 'paused', 'halted', 'error', 'off'];
+
+function isFrameSid(s) { return typeof s === 'string' && FRAME_SID_RE.test(s); }
+function isFrameSlot(n) { return Number.isInteger(n) && n >= 1 && n <= FRAME_MAX; }
+function frameSessKey(sid) { return FRAME_SESS_PREFIX + sid; }
+function frameStatKey(sid, n) { return `${FRAME_STAT_PREFIX}${sid}:${n}`; }
+function frameSizeOk(w, h) { return Number(w) >= FRAME_MIN_PX && Number(h) >= FRAME_MIN_PX; }
+
+// 要送的訊息：type＝'hello'（框架 → 最上層）｜'ping'（最上層 → 框架：請再打一次招呼）｜'sid'（最上層 → 框架）
+function frameMsg(type, sid, n) {
+  const m = { imtLite: `frame-${type}`, v: 1 };
+  if (type === 'sid') { m.sid = sid; m.n = n; }
+  return m;
+}
+
+// 收到的訊息內容 → { type: 'hello' | 'ping' } 或 { type: 'sid', sid, n }；不是我們的格式回 null
+function frameMsgOf(data) {
+  if (!isObj(data) || data.v !== 1) return null;
+  const tag = data.imtLite;
+  if (tag === 'frame-hello') return { type: 'hello' };
+  if (tag === 'frame-ping') return { type: 'ping' };
+  if (tag === 'frame-sid' && isFrameSid(data.sid) && isFrameSlot(data.n)) return { type: 'sid', sid: data.sid, n: data.n };
+  return null;
+}
+
+// 工作階段紀錄（GM 儲存的原值）→ { origin, on, mode, seq, ts }；格式不對回 null
+function parseFrameSession(raw) {
+  const o = storedObjectOf(raw);
+  if (!o || !isWebOrigin(o.origin) || typeof o.on !== 'boolean') return null;
+  if (!Number.isInteger(o.seq) || o.seq < 0 || typeof o.ts !== 'number' || !Number.isFinite(o.ts)) return null;
+  return { origin: o.origin, on: o.on, mode: o.mode === 'translation' ? 'translation' : 'dual', seq: o.seq, ts: o.ts };
+}
+
+// 這筆紀錄現在算不算開著：on、來源就是這個框架的最上層、ts 在 2 分鐘內（比現在晚太多的也不算）
+function frameSessionLive(sess, topOrigin, now) {
+  return !!sess && sess.on === true && typeof topOrigin === 'string' && topOrigin !== '' && sess.origin === topOrigin
+    && now - sess.ts <= FRAME_STALE_MS && sess.ts - now <= FRAME_STALE_MS;
+}
+
+// 框架認定的最上層來源＝帶 sid 那則訊息的 origin；瀏覽器有 ancestorOrigins 時要和它的最後一項相同（不同回 ''）
+function frameTopOrigin(ancestors, msgOrigin) {
+  if (!isWebOrigin(msgOrigin)) return '';
+  let last = null;
+  try { if (ancestors && ancestors.length > 0) last = String(ancestors[ancestors.length - 1]); } catch (_) { last = null; }
+  return last === null || last === msgOrigin ? msgOrigin : '';
+}
+
+// 框架狀態（GM 儲存的原值）→ { id, st, code, used, ts }；格式不對（含被清成空字串）回 null
+function parseFrameStat(raw) {
+  const o = storedObjectOf(raw);
+  if (!o || typeof o.id !== 'string' || o.id === '' || FRAME_STATES.indexOf(o.st) === -1) return null;
+  return {
+    id: o.id.slice(0, 40), st: o.st, code: typeof o.code === 'string' ? o.code.slice(0, 40) : '',
+    used: typeof o.used === 'number' && Number.isFinite(o.used) && o.used > 0 ? o.used : 0, ts: finiteOr(o.ts, 0),
+  };
+}
+
+// 工作階段索引（GM 儲存的原值）→ { keep: [{ sid, ts }]（新的在前、最多 40 筆）, drop: [sid]（超過 1 天或擠出去的）}
+function frameIndexSplit(raw, now) {
+  const v = typeof raw === 'string' ? parseJsonSafe(raw) : raw;
+  const seen = new Set();
+  const list = [];
+  for (const e of Array.isArray(v) ? v : []) {
+    if (!isObj(e) || !isFrameSid(e.sid) || typeof e.ts !== 'number' || !Number.isFinite(e.ts) || seen.has(e.sid)) continue;
+    seen.add(e.sid);
+    list.push({ sid: e.sid, ts: e.ts });
+  }
+  list.sort((a, b) => b.ts - a.ts);
+  const keep = [];
+  const drop = [];
+  for (const e of list) {
+    if (keep.length < FRAME_INDEX_MAX && now - e.ts <= FRAME_OLD_MS && e.ts - now <= FRAME_OLD_MS) keep.push(e);
+    else drop.push(e.sid);
+  }
+  return { keep, drop };
 }
 
 // ---- 懸浮球位置（設計第 7 節）：存「球上緣在視窗高度的 %」，畫的時候夾在上下留邊的範圍內 ----
@@ -4671,6 +4767,29 @@ const pure = {
   activeSitesAdd,
   activeSitesRemove,
   createPageBudget,
+  FRAME_SESS_PREFIX,
+  FRAME_STAT_PREFIX,
+  FRAME_INDEX_KEY,
+  FRAME_MAX,
+  FRAME_MIN_PX,
+  FRAME_BUDGET_CHARS,
+  FRAME_POLL_MS,
+  FRAME_BEAT_MS,
+  FRAME_STALE_MS,
+  FRAME_STAT_POLL_MS,
+  FRAME_OLD_MS,
+  isFrameSid,
+  isFrameSlot,
+  frameSessKey,
+  frameStatKey,
+  frameSizeOk,
+  frameMsg,
+  frameMsgOf,
+  parseFrameSession,
+  frameSessionLive,
+  frameTopOrigin,
+  parseFrameStat,
+  frameIndexSplit,
   clampBallPercent,
   ballTopPx,
   ballPercentOf,
@@ -4911,7 +5030,45 @@ function errName(e) {
 }
 
 function bootLoader() {
-  if (window.top !== window.self) return;   // 不是最上層框架：什麼都不做
+  if (window.top === window.self) { bootLoaderMain(null); return; }
+  awaitFrameSession(bootLoaderMain);
+}
+
+// 框架裡（plans/imt-lite-web-embedded.md 第 4 項）：平常只向最上層打一聲招呼、聽它的回覆，其他什麼都不做
+// （不讀設定、不連線、不掛觀察器、不輪詢、不決定跑哪一版）。最上層正在翻譯時才會回一個 sid；
+// 訊息一定要是最上層視窗送的，而且 GM 儲存裡那個 sid 的紀錄確實開著、來源對得上，才啟動（網頁自己發的假訊息拿不出這樣的紀錄）。
+// 啟動之後的事（跟著紀錄開始／還原）都在內層；這裡只繼續回應「再打一次招呼」。
+function awaitFrameSession(boot) {
+  if (!/^https?:$/.test(String(location.protocol)) || isSettingsPage(location.href)) return;
+  const top = window.top;
+  let realTop = null;   // 腳本沙箱裡的 window 可能是包過一層的：event.source 和兩種最上層都比
+  try { realTop = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow.top : null; } catch (_) { realTop = null; }
+  let booted = false;
+  const hello = () => {
+    try {
+      if (frameSizeOk(window.innerWidth, window.innerHeight)) top.postMessage(frameMsg('hello'), '*');   // 內容沒有祕密：誰收到都無妨
+    } catch (_) { /* 忽略 */ }
+  };
+  window.addEventListener('message', (e) => {
+    try {
+      if (!e || !e.source || (e.source !== top && e.source !== realTop)) return;
+      const m = frameMsgOf(e.data);
+      if (!m) return;
+      if (m.type === 'ping') { hello(); return; }
+      if (m.type !== 'sid' || booted) return;
+      const origin = frameTopOrigin(location.ancestorOrigins, e.origin);
+      if (!origin || !frameSessionLive(parseFrameSession(safeGet(frameSessKey(m.sid), '')), origin, Date.now())) return;
+      booted = true;
+      boot({ sid: m.sid, n: m.n, origin });
+    } catch (_) { /* 腳本自己出錯不影響頁面 */ }
+  });
+  hello();
+  // 剛建立的框架可能還沒排版（寬高是 0）：載入完再打一次
+  try { if (document.readyState !== 'complete') window.addEventListener('load', hello, { once: true }); } catch (_) { /* 忽略 */ }
+}
+
+// frame：null＝最上層；框架裡是 { sid, n, origin }（awaitFrameSession 給的），原樣交給內層。框架裡不註冊選單、不查新版，只用已存的版本
+function bootLoaderMain(frame) {
   const diag = makeDiag();
   const write = (k, v) => {
     try {
@@ -4937,14 +5094,14 @@ function bootLoader() {
   let checking = false;      // 背景檢查：同時只有一筆
   let lastCheck = -Infinity;
 
-  const notifyPlayerOpen = () => scheduleCheck();
+  const notifyPlayerOpen = () => { if (!frame) scheduleCheck(); };
 
   function runBuiltin(reason) {
     if (builtinStarted || overrideEntered) return;
     builtinStarted = true;
     diag('loader-boot', { mode: 'builtin', active: VERSION, builtin: VERSION, reason, ...info });
     try {
-      startBrowser({ isOverride: false, bootOk() {}, onRuntimeTeardown() {}, notifyPlayerOpen });
+      startBrowser({ isOverride: false, bootOk() {}, onRuntimeTeardown() {}, notifyPlayerOpen, frame });
     } catch (_) { /* startBrowser 自己會記錄 */ }
   }
 
@@ -4971,6 +5128,7 @@ function bootLoader() {
       bootOk() { if (booting) confirmed = true; },
       onRuntimeTeardown: (reason) => onRuntimeTeardown(reason),
       notifyPlayerOpen,
+      frame,
     };
     overrideEntered = true;
     running = { signature: rec.signature, version: rec.version };
@@ -5166,6 +5324,7 @@ function bootLoader() {
     diag('loader-error', { where: 'boot', name: errName(e) });
   }
   if (!builtinStarted && !overrideEntered) runBuiltin('loader-error');
+  if (frame) return;
 
   try {
     registerLoaderMenu();
@@ -5189,8 +5348,20 @@ function bootLoader() {
 // ===========================================================================
 
 function startBrowser(loaderHost) {
-  if (window.top !== window.self) return; // 只在最上層框架啟動
   const host = loaderHost && typeof loaderHost === 'object' ? loaderHost : null;
+  if (window.top !== window.self) {
+    // 框架裡：載入器交來工作階段（host.frame）才啟動，而且只啟動網頁翻譯（沒有懸浮球、快捷鍵、選單、反白、輸入框、寫作、圖片、字幕、設定頁）
+    const f = host && isObj(host.frame) ? host.frame : null;
+    if (!f || !isFrameSid(f.sid) || !isFrameSlot(f.n) || !isWebOrigin(f.origin)) return;
+    const fdiag = makeDiag();
+    try {
+      startWebpage(fdiag, host, null);
+    } catch (e) {
+      fdiag('web-error', { where: 'start', message: errMsg(e) });
+    }
+    callHost(host, 'bootOk', VERSION);
+    return;
+  }
   const diag = makeDiag();
 
   // 頁面相關的先做（Prime Video 要最早換 fetch），選單最後註冊；必要啟動都完成才回報 bootOk。附加功能啟動失敗只記一行
@@ -9293,6 +9464,8 @@ function attrOfEl(el, name) {
   try { return el.getAttribute(name); } catch (_) { return null; }
 }
 
+// 在框架裡啟動時（startBrowser 已核對過 loaderHost.frame＝{ sid, n, origin }，最上層給的工作階段，見「框架裡的字」一節）是框架模式，
+// 只跟著最上層開始／還原：沒有懸浮球、快捷鍵、自動翻譯、連續翻譯清單，同時只送 1 批、字數預算另計
 function startWebpage(diag, loaderHost, live) {
   // ---- document-start 先留住會用到的內建函式（網頁的程式之後才執行，改不到這些參照）----
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
@@ -9310,11 +9483,25 @@ function startWebpage(diag, loaderHost, live) {
   const computed = (el) => {
     try { return el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null; } catch (_) { return null; }
   };
+  const frame = win.top !== win.self && loaderHost && isObj(loaderHost.frame) ? loaderHost.frame : null;   // null＝最上層
+  // 最上層視窗：腳本沙箱裡的 window 可能是包過一層的，和 event.source／別的視窗的 .top 比對時兩種都認
+  let realWin = null;
+  let topWin = null;
+  let realTop = null;
+  try { realWin = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : null; } catch (_) { realWin = null; }
+  try { topWin = win.top; } catch (_) { topWin = null; }
+  try { realTop = realWin ? realWin.top : null; } catch (_) { realTop = null; }
+  const cryptoObj = typeof crypto === 'object' && crypto ? crypto : null;
+  // 這個網站要不要翻、掛不掛球；框架裡一律「翻、不掛球」（要不要翻只看最上層）
+  const decide = (v) => {
+    const d = webSiteDecision(location.hostname, v);
+    return frame ? { ...d, active: true, showBall: false } : d;
+  };
 
   // ---- 狀態 ----
   let cacheView = settingsCacheView(readStored(SETTINGS_CACHE_KEY, ''));   // 閒置時只看快照
   let liveView = null;               // 觸發後從伺服器讀到的設定（webSettingsView）；這一頁讀過就沿用
-  let decision = webSiteDecision(location.hostname, cacheView);
+  let decision = decide(cacheView);
   let dead = false;
   let state = 'off';                 // off｜starting｜on
   let halted = null;                 // 停止原因（on 但不再送）
@@ -9364,8 +9551,13 @@ function startWebpage(diag, loaderHost, live) {
   let revealDue = false;
   let pageHidden = false;            // 整頁（body／<html>）藏著：顯示出來時整頁重掃
   let ballCheck = false;
-  const budget = createPageBudget();
+  let budget = createPageBudget();   // 框架模式佔到序號時換成那個序號的（frameBudget）
   let pausedNotified = false;
+  // 框架裡的字（plans/imt-lite-web-embedded.md 第 4 項）
+  // 最上層：這個分頁的工作階段。sid 有框架來打招呼才產生；grants＝拿到 sid 的框架 [{ win, n }]（最多 FRAME_MAX 個）
+  const tf = { sid: '', seq: 0, on: false, timer: null, beatAt: 0, grants: [], warned: false };
+  // 框架：跟著的工作階段。id＝佔住序號用的隨機值（空＝還沒佔）；st／code＝回報給最上層的狀態
+  const fs = frame ? { sid: frame.sid, n: frame.n, origin: frame.origin, id: '', mode: 'dual', st: 'off', code: '', timer: null, following: false } : null;
   let transport = null;
   let sender = null;
   const idleListeners = [];
@@ -9413,6 +9605,7 @@ function startWebpage(diag, loaderHost, live) {
     if (dead) return;
     diag('web-error', { where: label || null, message: errMsg(e) });
     try { restore('error'); } catch (_) { /* 忽略 */ }
+    try { if (fs) frameStop('error', 'error'); } catch (_) { /* 忽略 */ }
     dead = true;
     for (const [target, type, fn, opts] of idleListeners.splice(0)) {
       try { target.removeEventListener(type, fn, opts); } catch (_) { /* 忽略 */ }
@@ -9493,6 +9686,7 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function inflightLimit() {
+    if (frame) return 1;   // 框架同時只送 1 批（修訂 5）
     // 同步送法與號碼牌同一個上限：請求帶 redirect:'manual'＋不重複網址後，瀏覽器不再把它們排成一筆一筆（makeParallelXhr）
     return Math.max(1, Math.min(view().concurrency, WEB_MAX_INFLIGHT));
   }
@@ -10589,6 +10783,7 @@ function startWebpage(diag, loaderHost, live) {
           pausedNotified = true;
           diag('web-budget', { paused: true, used: budget.used(), waiting: batchQueue.length });
           showBubble('webBudgetPaused');
+          frameNote('paused', '');   // 框架：停在已翻的部分，回報給最上層
         }
         break;
       }
@@ -10634,6 +10829,7 @@ function startWebpage(diag, loaderHost, live) {
     }
     inflight.add(rec);
     budget.add(chars);
+    frameNote();   // 框架：累計字數記進狀態（同一個序號換了文件也接著算）
     // 只送段落（文字、標記數、位置類別）與目標語言：不送網頁標題、網址、class 或屬性的內容
     rec.handle = sender.send({ items, targetLang: view().targetLang }, { urgent });
     rec.handle.promise.then(g((res) => onBatchDone(rec, res), 'web-batch-done'), g((err) => onBatchFail(rec, err), 'web-batch-fail'));
@@ -10787,6 +10983,8 @@ function startWebpage(diag, loaderHost, live) {
     disconnectObservers();
     unlistenAll(activeListeners);   // 停到使用者再點為止：換頁也不自己重新開始
     diag('web-stop', { reason, status: parts ? parts.status : 0, code: parts ? parts.code : '' });
+    sessEnd();
+    frameNote('halted', String(reason || ''));
     showBubble(webStopMessageKey(reason) || 'serverDown');
     refreshBall();
   }
@@ -11348,7 +11546,7 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function onNav() {
-    const continuous = view().webpage.continuous;
+    const continuous = frame ? true : view().webpage.continuous;   // 框架：照最上層的工作階段接著翻
     diag('web-nav', { continuous });
     if (!continuous) {
       restore('nav');
@@ -11362,7 +11560,7 @@ function startWebpage(diag, loaderHost, live) {
     budget.resume();
     pausedNotified = false;
     for (const P of [...paras.values()]) if (P.state !== 'done' || !paraAlive(P)) dropPara(P);
-    extendActiveSite();
+    if (!frame) extendActiveSite();
     scanAll(true);
     pump();
   }
@@ -11408,7 +11606,7 @@ function startWebpage(diag, loaderHost, live) {
     pump();
   }
 
-  // trigger：'ball'｜'key'｜'menu'（使用者親手）、'continuous'（連續翻譯清單）、'auto'（總是自動翻譯）
+  // trigger：'ball'｜'key'｜'menu'（使用者親手）、'continuous'（連續翻譯清單）、'auto'（總是自動翻譯）、'frame'（框架跟著最上層）
   function start(trigger) {
     state = 'starting';
     halted = null;
@@ -11431,6 +11629,7 @@ function startWebpage(diag, loaderHost, live) {
       }
       // 回應裡的 settings 含通行碼：只抽白名單欄位。stale＝送出後面板已寫入成功，沿用那份
       if (!stale) adoptSettings(r.json.settings);
+      if (fs && liveView) liveView = { ...liveView, displayMode: fs.mode };   // 框架：顯示方式照最上層的
       diag('web-settings', { ok: true, status: r.status, active: decision.active, ball: decision.showBall });
       syncBall();
       if (!decision.active || (trigger === 'auto' && !webAutoWanted(location.hostname, liveView.webpage))
@@ -11449,6 +11648,7 @@ function startWebpage(diag, loaderHost, live) {
   function startFailed(trigger, issue, status, failure) {
     state = 'off';
     diag('web-settings', { ok: false, status: Number(status) || 0, failure: failure || null, issue, trigger });
+    if (fs) frameStop('failed', 'halted', String(issue || ''));   // 框架：不每秒重試，等最上層下一次開始
     refreshBall();
     if (isUserTrigger(trigger)) showBubble(issue);
   }
@@ -11488,6 +11688,7 @@ function startWebpage(diag, loaderHost, live) {
     listen(activeListeners, doc, 'mouseover', onRevealHint, { capture: true, passive: true });
     listen(activeListeners, doc, 'focusin', onRevealHint, { capture: true, passive: true });
     diag('web-start', { trigger, scope: w.scope, mode: view().displayMode, memo: memo.size });
+    sessBegin();
     hiddenSeen.clear();   // 閒置時抽樣記到的不算
     pageHidden = false;
     rootCount = 0;
@@ -11500,6 +11701,7 @@ function startWebpage(diag, loaderHost, live) {
     const wasOn = state !== 'off';
     startSeq++;
     gen++;
+    sessEnd();
     abortInflight();
     clearQueues();
     disconnectObservers();
@@ -11538,7 +11740,7 @@ function startWebpage(diag, loaderHost, live) {
     liveView = webSettingsView(settings);
     settingsEpoch++;
     writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
-    decision = webSiteDecision(location.hostname, liveView);
+    decision = decide(liveView);
     if (!old || state !== 'on') return;
     // 已停止的頁面：只還原成原文，不重新開始（停止的原因還在）
     if (old.targetLang !== liveView.targetLang || old.webpage.scope !== liveView.webpage.scope) { if (halted) restore('settings'); else restartForSettings(); }
@@ -11556,6 +11758,7 @@ function startWebpage(diag, loaderHost, live) {
   // 沒有逐節點的譯文 → applyTranslation 會另送一次帶標記的請求。在途的結果作廢（回來時重新照新的顯示方式排）
   // 選項與提示字只在僅譯文模式翻：切到雙語 → 這些段落丟掉（字、value、placeholder 放回原樣）；切到僅譯文 → 重掃把它們收進來
   function reapplyDisplayMode() {
+    sessMode();
     const fields = inPlace();
     for (const P of [...paras.values()]) {
       if (!fields && (P.ph || P.opt)) { dropPara(P); continue; }
@@ -12016,9 +12219,338 @@ function startWebpage(diag, loaderHost, live) {
     autoCheck('ready');
   }
 
+  // ---- 框架裡的字（plans/imt-lite-web-embedded.md 第 4 項、修訂 2、3、5）----
+  // 最上層和每個框架各跑一份腳本、各自向本機伺服器送翻；最上層只負責「要不要翻、怎麼顯示」：寫在 GM 儲存的工作階段紀錄裡。
+  // 框架靠 postMessage 拿到 sid（只是位址），之後每秒讀那筆紀錄照做；訊息與紀錄都不帶通行碼、內文、網址。
+  function randomHex() {
+    const b = new Uint8Array(16);
+    try {
+      cryptoObj.getRandomValues(b);
+    } catch (_) {
+      for (let i = 0; i < b.length; i++) b[i] = Math.floor(Math.random() * 256);
+    }
+    let s = '';
+    for (let i = 0; i < b.length; i++) s += (b[i] + 256).toString(16).slice(1);
+    return s;
+  }
+
+  // 沒有刪除儲存值的權限：清掉＝寫成空字串（原本就沒有的不寫，不多留一個鍵）
+  function clearStored(k) {
+    if (readStored(k, '') !== '') writeStored(k, '');
+  }
+
+  function isTopWin(w) {
+    return !!w && (w === topWin || (realTop !== null && w === realTop));
+  }
+
+  // == 最上層 ==
+  function sessWrite(on) {
+    tf.on = on;
+    tf.seq++;
+    tf.beatAt = Date.now();
+    writeStored(frameSessKey(tf.sid), toJson({ origin: location.origin, on, mode: view().displayMode, seq: tf.seq, ts: tf.beatAt }));
+  }
+
+  function sessForget(sid) {
+    clearStored(frameSessKey(sid));
+    for (let n = 1; n <= FRAME_MAX; n++) clearStored(frameStatKey(sid, n));
+  }
+
+  // 工作階段索引：加上（或拿掉）自己，順手清掉超過 1 天的舊紀錄（那個分頁的紀錄還在更新就留著）
+  function sessIndex(add) {
+    const now = Date.now();
+    const split = frameIndexSplit(readStored(FRAME_INDEX_KEY, ''), now);
+    const keep = split.keep.filter((e) => e.sid !== tf.sid);
+    for (const sid of split.drop) {
+      if (sid === tf.sid) continue;
+      const s = parseFrameSession(readStored(frameSessKey(sid), ''));
+      if (s && s.on && now - s.ts <= FRAME_STALE_MS) { keep.push({ sid, ts: now }); continue; }
+      sessForget(sid);
+    }
+    if (add) keep.unshift({ sid: tf.sid, ts: now });
+    if (keep.length) writeStored(FRAME_INDEX_KEY, toJson(keep));
+    else clearStored(FRAME_INDEX_KEY);
+  }
+
+  // 有框架拿到 sid 了：開（或重開）工作階段。沒有框架的網頁不產生 sid、不寫任何儲存值
+  function sessEnsure() {
+    if (!tf.sid) {
+      tf.sid = randomHex();
+      sessIndex(true);
+    }
+    if (!tf.on) {
+      sessWrite(true);
+      sessTick();
+    }
+  }
+
+  // 開始翻譯＝新的一輪：框架的狀態（含累計字數）清掉、紀錄寫成開著，再請現有的框架打一次招呼
+  function sessBegin() {
+    if (frame) return;
+    tf.warned = false;
+    if (tf.sid) {
+      for (let n = 1; n <= FRAME_MAX; n++) clearStored(frameStatKey(tf.sid, n));
+      sessWrite(true);
+      sessTick();
+    }
+    pingFrames();
+  }
+
+  // 還原、停下：紀錄寫成關著（框架讀到就還原）
+  function sessEnd() {
+    if (frame) return;
+    if (tf.timer !== null) { clearTimeout(tf.timer); tf.timer = null; }
+    if (tf.sid && tf.on) sessWrite(false);
+  }
+
+  // 顯示方式換了：紀錄跟著換（seq 加一）
+  function sessMode() {
+    if (!frame && tf.sid && tf.on) sessWrite(true);
+  }
+
+  // 每 5 秒：滿 30 秒更新一次 ts（框架靠它知道最上層還在）；看框架回報的狀態，有沒翻完的提示一次（只有序號與狀態代碼）
+  function sessTick() {
+    if (tf.timer !== null) clearTimeout(tf.timer);
+    tf.timer = setTimeout(g(() => {
+      tf.timer = null;
+      if (!tf.on || state !== 'on' || halted) return;
+      const now = Date.now();
+      if (now - tf.beatAt >= FRAME_BEAT_MS || now < tf.beatAt) {
+        tf.beatAt = now;
+        writeStored(frameSessKey(tf.sid), toJson({ origin: location.origin, on: true, mode: view().displayMode, seq: tf.seq, ts: now }));
+      }
+      for (let n = 1; n <= FRAME_MAX && !tf.warned; n++) {
+        const st = parseFrameStat(readStored(frameStatKey(tf.sid, n), ''));
+        if (!st || (st.st !== 'paused' && st.st !== 'halted' && st.st !== 'error')) continue;
+        tf.warned = true;
+        diag('web-frame', { n, st: st.st, code: st.code });
+        showBubble('webFramePartial');
+      }
+      sessTick();
+    }, 'web-frame-beat'), FRAME_STAT_POLL_MS);
+  }
+
+  function sameTop(w) {
+    return w === win || w === topWin || (realWin !== null && w === realWin);
+  }
+
+  // 這個視窗是這一頁底下的框架（含框架裡的框架），而且還在
+  function frameAlive(w) {
+    try { return !!w && w.closed !== true && !sameTop(w) && sameTop(w.top); } catch (_) { return false; }
+  }
+
+  // 直接放在這份文件裡的框架：量它的 <iframe>（寬高都要 ≥ 40px）；找不到元素的（框架裡的框架、shadow root 裡的）由框架自己量
+  function frameBigEnough(src) {
+    let list = [];
+    try { list = doc.querySelectorAll('iframe'); } catch (_) { list = []; }
+    for (let i = 0; i < list.length; i++) {
+      let cw = null;
+      try { cw = list[i].contentWindow; } catch (_) { cw = null; }
+      if (cw !== src) continue;
+      const r = list[i].getBoundingClientRect();
+      return frameSizeOk(r.width, r.height);
+    }
+    return true;
+  }
+
+  // 把 sid 和序號交給這個框架（只送到它打招呼時的來源）。已經給過的再給一次同樣的；已離開的框架讓出序號
+  function frameGrant(src, origin) {
+    tf.grants = tf.grants.filter((x) => frameAlive(x.win));
+    let it = tf.grants.find((x) => x.win === src);
+    if (!it) {
+      const full = tf.grants.length >= FRAME_MAX;
+      if (full || !frameBigEnough(src)) {
+        diag('web-frame', { grant: false, full });
+        return;
+      }
+      let n = 1;
+      while (tf.grants.some((x) => x.n === n)) n++;
+      it = { win: src, n };
+      tf.grants.push(it);
+      diag('web-frame', { grant: true, n, frames: tf.grants.length });
+    }
+    sessEnsure();
+    try { src.postMessage(frameMsg('sid', tf.sid, it.n), isWebOrigin(origin) ? origin : '*'); } catch (_) { /* 忽略 */ }
+  }
+
+  // 框架打招呼：這一頁正在翻才回（沒在翻就不回，框架繼續睡）。來源一定要是這一頁底下的框架視窗
+  function onFrameHello(e) {
+    if (frame || !e) return;
+    const m = frameMsgOf(e.data);
+    if (!m || m.type !== 'hello') return;
+    if (state !== 'on' || halted || !frameAlive(e.source)) return;
+    frameGrant(e.source, e.origin);
+  }
+
+  // 請現有的框架（含框架裡的框架，最多 60 個、3 層）再打一次招呼
+  function pingFrames() {
+    const seen = new Set();
+    const post = (w) => {
+      if (!w || seen.has(w) || seen.size >= 60) return false;
+      seen.add(w);
+      try { w.postMessage(frameMsg('ping'), '*'); } catch (_) { /* 忽略 */ }
+      return true;
+    };
+    const walk = (w, depth) => {
+      let n = 0;
+      try { n = Math.min(Number(w.length) || 0, 60); } catch (_) { n = 0; }
+      for (let i = 0; i < n; i++) {
+        let c = null;
+        try { c = w[i]; } catch (_) { c = null; }
+        if (post(c) && depth < 3) walk(c, depth + 1);
+      }
+    };
+    let list = [];
+    try { list = doc.querySelectorAll('iframe'); } catch (_) { list = []; }
+    for (let i = 0; i < list.length; i++) {
+      let cw = null;
+      try { cw = list[i].contentWindow; } catch (_) { cw = null; }
+      if (post(cw)) walk(cw, 2);
+    }
+    walk(realWin || win, 1);
+  }
+
+  // 離開這一頁：紀錄清掉（框架讀不到就還原）；從上一頁／下一頁快取回來而且還在翻：重新寫上、請框架再打招呼
+  function onPageHide() {
+    if (frame || !tf.sid) return;
+    if (tf.timer !== null) { clearTimeout(tf.timer); tf.timer = null; }
+    tf.on = false;
+    sessForget(tf.sid);
+    sessIndex(false);
+  }
+
+  function onPageShow(e) {
+    if (frame || !e || e.persisted !== true || state !== 'on' || halted) return;
+    if (tf.sid) {
+      sessIndex(true);
+      sessWrite(true);
+      sessTick();
+    }
+    pingFrames();
+  }
+
+  // == 框架 ==
+  // 這個序號這一輪的字數預算：接著前一個佔用者的累計（框架換了文件、或別的框架接手同一個序號都算在一起）；還原、換頁不歸零
+  function frameBudget(used0) {
+    const b = createPageBudget({ limit: FRAME_BUDGET_CHARS });
+    b.add(used0);
+    return { add: b.add, paused: b.paused, used: b.used, resume() {} };
+  }
+
+  function statWrite(st, code) {
+    fs.st = st;
+    fs.code = code;
+    writeStored(frameStatKey(fs.sid, fs.n), toJson({ id: fs.id, st, code, used: budget.used(), ts: Date.now() }));
+  }
+
+  // 回報狀態給最上層（只有狀態、代碼、累計字數）。不給參數＝狀態不變、只更新字數。最上層模式什麼都不做
+  function frameNote(st, code) {
+    if (!fs || !fs.id) return;
+    if (st === undefined) statWrite(fs.st, fs.code);
+    else statWrite(st, code || '');
+  }
+
+  // 我佔的序號現在是誰的：'mine'｜'other'（別的框架佔走了）｜'none'（被最上層清掉＝新的一輪）
+  function frameSlot() {
+    const s = parseFrameStat(readStored(frameStatKey(fs.sid, fs.n), ''));
+    if (!s) return 'none';
+    return s.id === fs.id ? 'mine' : 'other';
+  }
+
+  // 開始跟著一個工作階段（呼叫前已確認那筆紀錄開著、來源對得上）
+  function frameFollow(sid, n, origin) {
+    if (fs.following && fs.sid === sid) return;
+    if (fs.following) frameStop('switch');
+    fs.sid = sid;
+    fs.n = n;
+    fs.origin = origin;
+    fs.following = true;
+    frameTick();
+  }
+
+  // 不跟了：還原、停止輪詢（之後最上層再開始翻譯，會再送一次 sid 過來）。序號還是自己的才寫最後的狀態
+  function frameStop(why, st, code) {
+    if (fs.timer !== null) { clearTimeout(fs.timer); fs.timer = null; }
+    const was = fs.following;
+    fs.following = false;
+    if (fs.id) {
+      if (frameSlot() === 'mine') statWrite(st || 'off', code || '');
+      fs.id = '';
+    }
+    if (state !== 'off') restore('frame');
+    if (was) diag('web-frame', { follow: false, why });
+  }
+
+  // 每秒讀一次紀錄：關了、過期、來源不對 → 還原並停止；序號被別的框架佔走 → 還原並停止；
+  // 狀態被清掉（最上層開始新的一輪）→ 還原後重新佔位、重讀設定再開始；顯示方式換了 → 就地切換
+  function frameTick() {
+    fs.timer = null;
+    if (!fs.following) return;
+    const sess = parseFrameSession(readStored(frameSessKey(fs.sid), ''));
+    if (!frameSessionLive(sess, fs.origin, Date.now())) {
+      frameStop(sess && sess.on ? 'stale' : 'off');
+      return;
+    }
+    if (fs.id) {
+      const slot = frameSlot();
+      if (slot === 'other') { frameStop('replaced'); return; }
+      if (slot === 'none') {
+        fs.id = '';
+        if (state !== 'off') restore('frame');
+      }
+    }
+    if (!fs.id) {
+      // 太小的框架不翻（最上層量不到的框架靠這裡擋）；文件還沒準備好就下一秒再看
+      if (!frameSizeOk(win.innerWidth, win.innerHeight)) { frameStop('small'); return; }
+      if (doc.readyState !== 'loading' && doc.body) frameClaim(sess);
+    } else if (sess.mode !== fs.mode) {
+      frameMode(sess.mode);
+    }
+    if (fs.following) fs.timer = setTimeout(g(frameTick, 'web-frame-tick'), FRAME_POLL_MS);
+  }
+
+  // 佔住序號（寫上自己的隨機值；同一個序號同時只有一個框架在翻）、接著前一個佔用者的字數，然後開始
+  function frameClaim(sess) {
+    const prev = parseFrameStat(readStored(frameStatKey(fs.sid, fs.n), ''));
+    fs.id = randomHex();
+    fs.mode = sess.mode;
+    budget = frameBudget(prev ? prev.used : 0);
+    pausedNotified = false;
+    liveView = null;   // 每一輪重讀設定（最上層可能剛換了目標語言）
+    statWrite('on', '');
+    diag('web-frame', { follow: true, n: fs.n, mode: fs.mode });
+    start('frame');
+  }
+
+  function frameMode(mode) {
+    fs.mode = mode;
+    if (!liveView || liveView.displayMode === mode) return;
+    liveView = { ...liveView, displayMode: mode };
+    if (state === 'on') reapplyDisplayMode();
+  }
+
+  // 啟動後最上層再送 sid 來（上次還原之後又開始翻譯）：一樣要是最上層視窗送的、紀錄確實開著才跟
+  function onFrameSid(e) {
+    if (!fs || !e || !isTopWin(e.source)) return;
+    const m = frameMsgOf(e.data);
+    if (!m || m.type !== 'sid') return;
+    const origin = frameTopOrigin(location.ancestorOrigins, e.origin);
+    if (!origin || !frameSessionLive(parseFrameSession(readStored(frameSessKey(m.sid), '')), origin, Date.now())) return;
+    frameFollow(m.sid, m.n, origin);
+  }
+
   // ---- 啟動（閒置）：只讀快照、掛球、聽按鍵／全螢幕／視窗大小 ----
-  diag('web-init', { ball: decision.showBall, reason: decision.reason, cache: readStored(SETTINGS_CACHE_KEY, '') !== '' });
-  if (decision.active || decision.showBall) {
+  diag('web-init', { ball: decision.showBall, reason: decision.reason, cache: readStored(SETTINGS_CACHE_KEY, '') !== '', frame: !!frame });
+  if (frame) {
+    // 框架模式：只聽最上層的訊息、跟著工作階段；其餘（球、按鍵、自動翻譯）都不掛
+    listen(idleListeners, win, 'message', onFrameSid);
+    g(() => frameFollow(frame.sid, frame.n, frame.origin), 'web-frame-start')();
+  } else if (decision.active || decision.showBall) {
+    if (decision.active) {
+      listen(idleListeners, win, 'message', onFrameHello);
+      listen(idleListeners, win, 'pagehide', onPageHide);
+      listen(idleListeners, win, 'pageshow', onPageShow);
+    }
     listen(idleListeners, win, 'keydown', onKeyDown, true);
     listen(idleListeners, doc, 'fullscreenchange', applyFullscreen);
     listen(idleListeners, win, 'resize', () => { placeBall(readStored(BALL_KEY_TOP, BALL_DEFAULT_TOP_PERCENT)); placePanel(); });

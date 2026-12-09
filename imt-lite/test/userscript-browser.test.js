@@ -459,7 +459,7 @@ test('瀏覽器段（假環境）：設定頁自動配對，寫入 GM 儲存（�
   };
   const env = makeEnv({ href: 'http://127.0.0.1:9123/settings', pageFetch });
   for (let i = 0; i < 20 && !env.by('pair-result').length; i++) await flush();
-  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.15.5');
+  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.15.6');
   assert.equal(typeof env.by('loader-boot')[0].data.evalOk, 'boolean');
   assert.equal(env.gmStore.serverOrigin, 'http://127.0.0.1:9123');
   assert.equal(env.gmStore.token, secret);
@@ -3022,8 +3022,8 @@ test('m8-youtube 修訂1 舊載入器（上限 512 KB，使用者還沒重裝）
   old = mustReplace(old, `const VERSION = '${BUILTIN}';`, `const VERSION = '${OLD}';`);
   old = mustReplace(old, LIMIT, 'const LOADER_MAX_CODE_BYTES = 512 * 1024;');
   const secret = 'c9'.repeat(32);
-  // 已存的覆蓋版＝舊上限內的一版（拿掉整行註解縮到 512 KB 以下）
-  const small = mustReplace(mustReplace(old, `// @version      ${OLD}`, '// @version      0.11.4'), `const VERSION = '${OLD}';`, "const VERSION = '0.11.4';").replace(/^[ \t]*\/\/(?! ?[@=]).*\n/gm, '');
+  // 已存的覆蓋版＝舊上限內的一版（拿掉整行註解、行首縮排，縮到 512 KB 以下；腳本長大後只拿掉註解已經不夠）
+  const small = mustReplace(mustReplace(old, `// @version      ${OLD}`, '// @version      0.11.4'), `const VERSION = '${OLD}';`, "const VERSION = '0.11.4';").replace(/^[ \t]*\/\/(?! ?[@=]).*\n/gm, '').replace(/^[ \t]+/gm, '');
   assert.ok(Buffer.byteLength(small, 'utf8') <= 512 * 1024, String(Buffer.byteLength(small, 'utf8')));
   const stored = JSON.stringify({ schema: 1, version: '0.11.4', code: small, signature: sign(secret, small), origin: ORIGIN, savedAt: 1 });
   // 伺服器上的新版：補到確定超過 512 KB（仍在新上限 2 MB 內）

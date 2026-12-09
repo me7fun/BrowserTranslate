@@ -1099,3 +1099,78 @@ test('webPlaceholderWanted：名稱像敏感欄位（name／id／placeholder／a
   }
   assert.equal(want({ autocomplete: 'shipping street-address' }), true);
 });
+
+// ---------------------------------------------------------------------------
+// 0.15.6：框架（iframe）工作階段的純邏輯
+// ---------------------------------------------------------------------------
+
+test('框架訊息：frameMsg／frameMsgOf 只認三種形狀；sid 是 32 個十六進位字元、序號 1–6', () => {
+  const sid = 'ab'.repeat(16);
+  assert.deepEqual(us.frameMsg('hello'), { imtLite: 'frame-hello', v: 1 });
+  assert.deepEqual(us.frameMsg('ping'), { imtLite: 'frame-ping', v: 1 });
+  assert.deepEqual(us.frameMsg('sid', sid, 3), { imtLite: 'frame-sid', v: 1, sid, n: 3 });
+  assert.deepEqual(us.frameMsgOf(us.frameMsg('hello')), { type: 'hello' });
+  assert.deepEqual(us.frameMsgOf(us.frameMsg('ping')), { type: 'ping' });
+  assert.deepEqual(us.frameMsgOf(us.frameMsg('sid', sid, 6)), { type: 'sid', sid, n: 6 });
+  for (const bad of [null, undefined, 'frame-hello', 1, [], {}, { imtLite: 'frame-hello' }, { imtLite: 'frame-hello', v: 2 }, { imtLite: 'other', v: 1 },
+    us.frameMsg('sid', sid, 0), us.frameMsg('sid', sid, 7), us.frameMsg('sid', sid, 1.5), us.frameMsg('sid', sid.toUpperCase(), 1),
+    us.frameMsg('sid', sid.slice(1), 1), us.frameMsg('sid', `${sid}0`, 1), us.frameMsg('sid', 'token', 1), us.frameMsg('sid', undefined, 1)]) {
+    assert.equal(us.frameMsgOf(bad), null, JSON.stringify(bad));
+  }
+  assert.equal(us.isFrameSid(sid), true);
+  assert.equal(us.isFrameSid('__proto__'), false);
+  assert.equal(us.frameSessKey(sid), `webFrameSess:${sid}`);
+  assert.equal(us.frameStatKey(sid, 4), `webFrameStat:${sid}:4`);
+  assert.deepEqual([us.frameSizeOk(40, 40), us.frameSizeOk(39, 400), us.frameSizeOk(400, 39), us.frameSizeOk(0, 0), us.frameSizeOk(1, 1), us.frameSizeOk(undefined, 100)],
+    [true, false, false, false, false, false]);
+  assert.deepEqual([us.FRAME_MAX, us.FRAME_MIN_PX, us.FRAME_BUDGET_CHARS, us.FRAME_POLL_MS, us.FRAME_BEAT_MS, us.FRAME_STALE_MS], [6, 40, 20000, 1000, 30000, 120000]);
+});
+
+test('框架工作階段紀錄：parseFrameSession 格式不對回 null；frameSessionLive 要 on、來源相同、ts 在 2 分鐘內；frameTopOrigin 要和 ancestorOrigins 的最上層相同', () => {
+  const now = 1750000000000;
+  const rec = (patch = {}) => JSON.stringify({ origin: 'https://shop.example', on: true, mode: 'translation', seq: 4, ts: now, ...patch });
+  assert.deepEqual(us.parseFrameSession(rec()), { origin: 'https://shop.example', on: true, mode: 'translation', seq: 4, ts: now });
+  assert.equal(us.parseFrameSession(rec({ mode: 'weird' })).mode, 'dual');
+  assert.deepEqual(us.parseFrameSession({ origin: 'https://shop.example', on: false, mode: 'dual', seq: 0, ts: 1 }), { origin: 'https://shop.example', on: false, mode: 'dual', seq: 0, ts: 1 });
+  for (const bad of ['', undefined, null, 'x', '[]', rec({ origin: 'shop.example' }), rec({ origin: 'https://a.example/path' }), rec({ on: 'true' }), rec({ on: 1 }),
+    rec({ seq: -1 }), rec({ seq: 1.5 }), rec({ seq: '1' }), rec({ ts: 'now' }), rec({ ts: null })]) {
+    assert.equal(us.parseFrameSession(bad), null, String(bad));
+  }
+  const live = (patch, origin = 'https://shop.example', at = now) => us.frameSessionLive(us.parseFrameSession(rec(patch)), origin, at);
+  assert.equal(live({}), true);
+  assert.equal(live({ on: false }), false);
+  assert.equal(live({}, 'https://other.example'), false, '別的最上層');
+  assert.equal(live({}, ''), false);
+  assert.equal(live({}, 'https://shop.example', now + 120000), true);
+  assert.equal(live({}, 'https://shop.example', now + 120001), false, '超過 2 分鐘沒更新');
+  assert.equal(live({ ts: now + 120001 }), false, '比現在晚太多（時鐘被調過）也不算');
+  assert.equal(us.frameSessionLive(null, 'https://shop.example', now), false);
+  // 最上層來源
+  assert.equal(us.frameTopOrigin(['https://mid.example', 'https://shop.example'], 'https://shop.example'), 'https://shop.example');
+  assert.equal(us.frameTopOrigin(['https://shop.example'], 'https://evil.example'), '', '訊息的來源不是最上層');
+  assert.equal(us.frameTopOrigin(undefined, 'https://shop.example'), 'https://shop.example', '沒有 ancestorOrigins 的瀏覽器：用訊息的來源');
+  assert.equal(us.frameTopOrigin([], 'https://shop.example'), 'https://shop.example');
+  assert.equal(us.frameTopOrigin(['https://shop.example'], 'null'), '');
+  assert.equal(us.frameTopOrigin(['https://shop.example'], undefined), '');
+});
+
+test('框架狀態與索引：parseFrameStat 清成空字串＝沒有；frameIndexSplit 留 1 天內、最多 40 筆、新的在前，其餘列進 drop', () => {
+  const id = 'c'.repeat(32);
+  assert.deepEqual(us.parseFrameStat(JSON.stringify({ id, st: 'paused', code: '', used: 20500, ts: 5 })), { id, st: 'paused', code: '', used: 20500, ts: 5 });
+  assert.deepEqual(us.parseFrameStat({ id, st: 'halted', code: 'auth', used: -3 }), { id, st: 'halted', code: 'auth', used: 0, ts: 0 });
+  for (const bad of ['', undefined, null, '{}', JSON.stringify({ id: '', st: 'on' }), JSON.stringify({ id, st: 'weird' }), JSON.stringify({ st: 'on' })]) {
+    assert.equal(us.parseFrameStat(bad), null, String(bad));
+  }
+  const now = 1750000000000;
+  const sid = (i) => i.toString(16).padStart(32, '0');
+  const idx = [{ sid: sid(1), ts: now - 1000 }, { sid: sid(2), ts: now - 86400001 }, { sid: sid(3), ts: now }, { sid: sid(1), ts: now }, { sid: 'bad', ts: now }, { sid: sid(4) }, 'x'];
+  const s = us.frameIndexSplit(JSON.stringify(idx), now);
+  assert.deepEqual(s.keep, [{ sid: sid(3), ts: now }, { sid: sid(1), ts: now - 1000 }]);
+  assert.deepEqual(s.drop, [sid(2)]);
+  assert.deepEqual(us.frameIndexSplit('', now), { keep: [], drop: [] });
+  assert.deepEqual(us.frameIndexSplit('not json', now), { keep: [], drop: [] });
+  const many = Array.from({ length: 45 }, (_, i) => ({ sid: sid(100 + i), ts: now - i }));
+  const m = us.frameIndexSplit(many, now);
+  assert.equal(m.keep.length, 40);
+  assert.deepEqual(m.drop, many.slice(40).map((e) => e.sid));
+});

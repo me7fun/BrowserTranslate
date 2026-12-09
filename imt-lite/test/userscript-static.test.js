@@ -84,7 +84,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.15.5']);
+  assert.deepEqual(h.version, ['0.15.6']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -185,9 +185,14 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   assert.ok(!/pageWin\[/.test(code));
   assert.ok(!/(?:defineProperty|defineProperties|assign)\(\s*(?:pageWin|unsafeWindow)/.test(code));
   assert.ok(!/\bexportFunction\b|\bcloneInto\b/.test(code));
-  // 不聽頁面的訊息或自訂事件
-  assert.ok(!/postMessage/.test(SOURCE));
-  assert.ok(!/addEventListener\(\s*['"]message['"]/.test(SOURCE));
+  // 頁面訊息只用在框架握手（plans/imt-lite-web-embedded.md 第 4 項；之前是「完全不用」）：送出的一律是 frameMsg(...)
+  // （只有類型、sid、序號），聽 message 的只有三處（框架裡的載入器、框架模式、最上層收招呼）；仍然不聽自訂事件
+  const posts = code.match(/\.postMessage\([^\n]*/g) || [];
+  assert.equal(posts.length, 3);
+  for (const p of posts) assert.match(p, /^\.postMessage\(frameMsg\('(?:hello|sid|ping)'/);
+  assert.equal((SOURCE.match(/addEventListener\(\s*['"]message['"]/g) || []).length, 1);
+  assert.equal((SOURCE.match(/listen\(idleListeners, win, 'message', (?:onFrameSid|onFrameHello)\)/g) || []).length, 2);
+  assert.equal((SOURCE.match(/['"]message['"]/g) || []).length, 3);
   // 不發自訂事件；dispatchEvent 只在輸入框翻譯的備援寫回一處（原生 input 事件，讓網站的框架收到新值）
   assert.ok(!/new\s+CustomEvent/.test(code));
   const dispatches = code.split('\n').filter((l) => /dispatchEvent\(/.test(l));
@@ -225,7 +230,7 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.15\.5\b/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.15\.6\b/g) || []).length, 2);
   assert.equal((SOURCE.match(/0\.14\.\d/g) || []).length, 0, '上一版（0.14.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.13\.\d/g) || []).length, 0, '上一版（0.13.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.1[12]\.\d/g) || []).length, 0, '上一版（0.11.x、0.12.x）的版本字串不殘留');
