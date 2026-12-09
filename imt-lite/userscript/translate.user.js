@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.14.4
+// @version      0.14.5
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.14.4';
+const VERSION = '0.14.5';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -135,6 +135,23 @@ function getHeader(rawHeaders, name) {
     if (i > 0 && line.slice(0, i).trim().toLowerCase() === want) return line.slice(i + 1).trim();
   }
   return null;
+}
+
+// 送往本機伺服器的請求要真的並行（plans/imt-lite-speed.md 項目 A）：Tampermonkey 5.3.2 起，GM_xmlhttpRequest 帶
+// redirect:'manual' 才不會把同時送出的請求排成一筆一筆；但網址完全相同的請求仍會排隊（Edge＋Tampermonkey 5.5.1 實測），
+// 所以每筆再加一個不重複的 _r 查詢參數（含亂數：別的分頁同時送也不會撞到同一個網址）。伺服器只看路徑、不讀查詢字串。
+// 本機伺服器不會轉址：萬一收到 3xx，照一般非 2xx 回應處理（不跟隨）。
+// 直接改呼叫端交來的那個選項物件（不複製）：呼叫端刻意用沒有原型的物件，複製成一般物件會失去這層保護。
+let parallelXhrSeq = 0;
+function makeParallelXhr(raw) {
+  return function parallelXhr(details) {
+    const url = String(details.url);
+    parallelXhrSeq += 1;
+    const tag = parallelXhrSeq.toString(36) + Math.floor(Math.random() * 0x100000).toString(36);
+    details.url = `${url}${url.indexOf('?') === -1 ? '?' : '&'}_r=${tag}`;
+    details.redirect = 'manual';
+    return raw(details);
+  };
 }
 
 function parseJsonSafe(text) {
@@ -4281,6 +4298,7 @@ const pure = {
   firstCueText,
   hasCjk,
   getHeader,
+  makeParallelXhr,
   parseJsonSafe,
   sortedKeys,
   errorCodeOf,
@@ -5194,6 +5212,7 @@ function storeSettingsCache(settings) {
 
 // ---- Prime Video：攔字幕 → 分段送翻譯 → 疊字幕。onPlayerOpenChange：播放器開關變化時通知 ----
 function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
+  const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
   // ---- 狀態（全部宣告在最前面，之後才掛 fetch 與觀察器）----
@@ -5705,7 +5724,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       finished = true;
       cb(r);
     };
-    return GM_xmlhttpRequest({
+    return sendXhr({
       method,
       url: (pairedOrigin() || DEFAULT_SERVER_ORIGIN) + path,
       headers,
@@ -6845,7 +6864,7 @@ const YT_NAV_EVENT = 'yt-navigate-finish';
 function startLive(diag) {
   const yt = location.hostname === 'www.youtube.com';
   if (!yt && !/(?:^|\.)twitch\.tv$/.test(location.hostname)) return null;
-  const sendXhr = GM_xmlhttpRequest;
+  const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const noProto = () => Object.create(null);
   const win = window;
   const doc = document;
@@ -7392,7 +7411,7 @@ const IMG_CSS = [
 ].join('\n');
 
 function startImage(diag, loaderHost) {
-  const sendXhr = GM_xmlhttpRequest;
+  const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const getStored = GM_getValue;
   const putStored = GM_setValue;
   const toJson = JSON.stringify;
@@ -8057,7 +8076,7 @@ const WRT_CSS = [
 // field：startInput 回傳的欄位小工具 { eligible, deepActive, replaceValue }；沒有（輸入框翻譯沒啟動成功）＝不能插入
 function startWrite(diag, loaderHost, field) {
   // ---- document-start 先留住會用到的內建函式（網頁的程式之後才執行，改不到這些參照）----
-  const sendXhr = GM_xmlhttpRequest;
+  const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const getStored = GM_getValue;
   const putStored = GM_setValue;
   const toJson = JSON.stringify;
@@ -8973,7 +8992,6 @@ const WEB_MUTATION_DEBOUNCE_MS = 250;
 const WEB_IO_MARGIN = '400px 0px 800px 0px';
 const WEB_SAMPLE_PARAS = 10;               // 「總是自動翻譯」抽樣幾段
 const WEB_MAX_INFLIGHT = 4;                // 同時在飛的批數上限（號碼牌）
-const WEB_SYNC_MAX_INFLIGHT = 2;           // 走同步送法時
 const WEB_RETRY_MAX = 1;                   // 伺服器回報逾時（504／TIMEOUT）重試幾次
 
 // 強制略過的子樹（挑段落與擷取文字共用同一套）
@@ -9057,7 +9075,7 @@ function attrOfEl(el, name) {
 
 function startWebpage(diag, loaderHost, live) {
   // ---- document-start 先留住會用到的內建函式（網頁的程式之後才執行，改不到這些參照）----
-  const sendXhr = GM_xmlhttpRequest;
+  const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const getStored = GM_getValue;
   const putStored = GM_setValue;
   const toJson = JSON.stringify;
@@ -9228,8 +9246,8 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function inflightLimit() {
-    const cap = Math.max(1, Math.min(view().concurrency, WEB_MAX_INFLIGHT));
-    return transport && transport.supported() === false ? Math.min(cap, WEB_SYNC_MAX_INFLIGHT) : cap;
+    // 同步送法與號碼牌同一個上限：請求帶 redirect:'manual'＋不重複網址後，瀏覽器不再把它們排成一筆一筆（makeParallelXhr）
+    return Math.max(1, Math.min(view().concurrency, WEB_MAX_INFLIGHT));
   }
 
   // ---- 段落偵測（設計第 4 節）----
@@ -11110,7 +11128,7 @@ const SEL_CSS = [
 
 function startSelection(diag, loaderHost) {
   // ---- document-start 先留住會用到的內建函式（網頁的程式之後才執行，改不到這些參照）----
-  const sendXhr = GM_xmlhttpRequest;
+  const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const getStored = GM_getValue;
   const putStored = GM_setValue;
   const toJson = JSON.stringify;
@@ -12208,7 +12226,7 @@ const INP_CSS = [
 
 function startInput(diag, loaderHost) {
   // ---- document-start 先留住會用到的內建函式（網頁的程式之後才執行，改不到這些參照）----
-  const sendXhr = GM_xmlhttpRequest;
+  const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const getStored = GM_getValue;
   const putStored = GM_setValue;
   const toJson = JSON.stringify;

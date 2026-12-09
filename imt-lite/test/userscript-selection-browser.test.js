@@ -549,7 +549,8 @@ test('click（預設）：選取只出圖示（點之前 0 請求、通行碼讀
   assert.equal(reqs.length, 1);
   const r = reqs[0];
   assert.equal(r.opts.method, 'POST');
-  assert.equal(r.opts.url, `${ORIGIN}/translate/selection/start`);
+  assert.match(r.opts.url, new RegExp(`^${ORIGIN}/translate/selection/start\\?_r=[0-9a-z]+$`), '本機請求帶不重複的 _r 參數（瀏覽器端並行）');
+  assert.equal(r.opts.redirect, 'manual', '帶 redirect:manual（瀏覽器端並行）');
   assert.equal(Object.getPrototypeOf(r.opts), null, '選項是無原型物件');
   assert.equal(Object.getPrototypeOf(r.opts.headers), null, '標頭是無原型物件');
   assert.equal(r.opts.headers['X-Token'], SECRET);
@@ -1809,7 +1810,7 @@ test('0.9.5 邊翻邊顯示：202 → 等待畫面 → 半截（文字節點、�
   assert.ok(find(panelBody(env), 'loading'), '拿到編號後仍是等待畫面');
   const p1 = lastLive(env, POLL_PATH);
   assert.equal(p1.opts.method, 'POST');
-  assert.equal(p1.opts.url, `${ORIGIN}${POLL_PATH}`);
+  assert.equal(new URL(p1.opts.url).pathname, POLL_PATH);
   assert.equal(p1.opts.timeout, 5000, '每一筆取件自己的逾時 5 秒');
   assert.equal(p1.opts.headers['X-Token'], SECRET);
   assert.deepEqual(p1.body, { id: SID });
