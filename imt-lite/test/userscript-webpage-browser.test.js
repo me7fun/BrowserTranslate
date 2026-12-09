@@ -43,6 +43,13 @@ function makeDom() {
       return false;
     }
     remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+    // 0.15.2：放進哪個 <slot>（宿主有 open shadow root、裡面有對得上 name 的 slot；closed 的和真瀏覽器一樣回 null）
+    get assignedSlot() {
+      const p = this.parentNode;
+      if (!p || !p.shadowRoot) return null;
+      const name = this.nodeType === 1 ? (this.getAttribute('slot') || '') : '';
+      return [...p.shadowRoot.descendants()].find((e) => e.tagName === 'SLOT' && (e.getAttribute('name') || '') === name) || null;
+    }
   }
   class Text extends Node {
     constructor(v) { super(3); this._v = String(v); }
@@ -51,26 +58,28 @@ function makeDom() {
     get data() { return this._v; }
     get textContent() { return this._v; }
   }
+  // 0.15.0：class／style／屬性變動和真瀏覽器一樣發 attributes 通知（含腳本自己的寫入）
+  const attrRec = (target, attributeName, oldValue) => notify({ type: 'attributes', target, attributeName, oldValue, addedNodes: [], removedNodes: [] });
   class ClassList {
-    constructor() { this.set = new Set(); }
-    add(...c) { for (const x of c) this.set.add(x); }
-    remove(...c) { for (const x of c) this.set.delete(x); }
+    constructor(owner) { this.set = new Set(); this.owner = owner; }
+    add(...c) { const old = this.toString(); for (const x of c) this.set.add(x); if (this.owner && old !== this.toString()) attrRec(this.owner, 'class', old); }
+    remove(...c) { const old = this.toString(); for (const x of c) this.set.delete(x); if (this.owner && old !== this.toString()) attrRec(this.owner, 'class', old); }
     contains(c) { return this.set.has(c); }
     toString() { return [...this.set].join(' '); }
   }
   class Style {
-    constructor() { this.props = {}; this.prio = {}; }
-    setProperty(k, v, p) { this.props[k] = String(v); this.prio[k] = p || ''; }
+    constructor(owner) { this.props = {}; this.prio = {}; this.owner = owner; }
+    setProperty(k, v, p) { this.props[k] = String(v); this.prio[k] = p || ''; if (this.owner) attrRec(this.owner, 'style', null); }
     getPropertyValue(k) { return this.props[k] || ''; }
-    removeProperty(k) { delete this.props[k]; delete this.prio[k]; }
+    removeProperty(k) { const had = k in this.props; delete this.props[k]; delete this.prio[k]; if (had && this.owner) attrRec(this.owner, 'style', null); }
   }
   class El extends Node {
     constructor(tag) {
       super(1);
       this.tagName = String(tag).toUpperCase();
       this.attrs = {};
-      this.classList = new ClassList();
-      this.style = new Style();
+      this.classList = new ClassList(this);
+      this.style = new Style(this);
       this.listeners = {};
       this.css = {};          // 假的計算後樣式（display／visibility／fontSize）
       this.rect = { top: 0, bottom: 20, left: 0, right: 100, width: 100, height: 20 };
@@ -80,14 +89,46 @@ function makeDom() {
     get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
     get id() { return this.attrs.id || ''; }
     set id(v) { this.attrs.id = String(v); }
+    // 0.15.2：<option>.value＝value 屬性，沒有就是它的文字（去頭尾、壓空白）；<select>.value＝選中選項（selected 屬性，沒有就第一個）的值。
+    // 其他元素照舊：指定過才有值
+    get value() {
+      if ('_value' in this) return this._value;
+      if (this.tagName === 'OPTION') {
+        const a = this.getAttribute('value');
+        return a !== null ? a : this.textContent.replace(/\s+/g, ' ').trim();
+      }
+      if (this.tagName === 'SELECT') {
+        const opts = [...this.descendants()].filter((e) => e.tagName === 'OPTION');
+        const sel = opts.find((o) => o.getAttribute('selected') !== null) || opts[0];
+        return sel ? sel.value : '';
+      }
+      return undefined;
+    }
+    set value(v) { this._value = v; }
+    // <slot>.assignedNodes()：宿主自己的子節點裡 slot 名稱對得上的（文字節點進預設 slot）；同名的只有第一個 slot 收得到
+    assignedNodes() {
+      let root = this;
+      while (root.parentNode) root = root.parentNode;
+      if (this.tagName !== 'SLOT' || root.nodeType !== 11 || !root.host) return [];
+      return root.host.childNodes.filter((c) => c.assignedSlot === this);
+    }
     get className() { return this.classList.toString(); }
-    set className(v) { this.classList.set = new Set(String(v).split(/\s+/).filter(Boolean)); }
-    setAttribute(k, v) { if (k === 'class') this.className = v; else this.attrs[k] = String(v); }
+    set className(v) { const old = this.className; this.classList.set = new Set(String(v).split(/\s+/).filter(Boolean)); attrRec(this, 'class', old); }
+    setAttribute(k, v) {
+      if (k === 'class') { this.className = v; return; }
+      const old = this.getAttribute(k);
+      this.attrs[k] = String(v);
+      attrRec(this, k, old);
+    }
     getAttribute(k) {
       if (k === 'class') return this.classList.set.size ? this.className : null;
       return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
     }
-    removeAttribute(k) { if (k === 'class') this.classList.set.clear(); else delete this.attrs[k]; }
+    removeAttribute(k) {
+      const old = this.getAttribute(k);
+      if (k === 'class') this.classList.set.clear(); else delete this.attrs[k];
+      if (old !== null) attrRec(this, k, old);
+    }
     hasAttribute(k) { return this.getAttribute(k) !== null; }
     get isContentEditable() {
       let n = this;
@@ -131,6 +172,7 @@ function makeDom() {
     }
     attachShadow(opts) {
       const r = new El('#shadow-root');
+      r.nodeType = 11;   // 0.15.2：和真瀏覽器一樣是 DocumentFragment（parentNode 是 null、host 是宿主）
       r.host = this;
       r.mode = opts.mode;
       this.shadowRoot = opts.mode === 'open' ? r : null;
@@ -199,7 +241,9 @@ function builder(dom) {
     const el = new dom.El(tag);
     for (const [k, v] of Object.entries(attrs || {})) {
       if (k === 'css') Object.assign(el.css, v);
-      else if (k === 'pseudo') el.pseudo = v;   // 假的偽元素計算後樣式：{ '::before': 'content 的值' }
+      else if (k === 'rect') Object.assign(el.rect, v);   // 假的版面位置（getBoundingClientRect）
+      // 假的偽元素計算後樣式：{ '::before': 'content 的值' } 或 { '::after': { content, width, height, fontSize, backgroundImage } }
+      else if (k === 'pseudo') el.pseudo = v;
       else el.setAttribute(k, v);
     }
     for (const k of kids.flat()) el.appendChild(typeof k === 'string' ? new dom.Text(k) : k);
@@ -239,7 +283,7 @@ const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_regist
 
 function makeEnv({
   href = 'https://example.com/article', gmStore = {}, page, readyState = 'complete', iframe = false, host,
-  evalBlocked = false, now, pageFetch, tickets = 'off', autoSettings, source = SOURCE,
+  evalBlocked = false, now, pageFetch, tickets = 'off', autoSettings, source = SOURCE, parent, size,
 } = {}) {
   const dom = makeDom();
   dom.document.readyState = readyState;
@@ -256,9 +300,34 @@ function makeEnv({
   const reads = {};
   const u = new URL(href);
   const loc = { href, origin: u.origin, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
-  const win = { fetch: pageFetch, listeners: {}, innerHeight: 800, innerWidth: 1200, opened: [] };
+  const win = { fetch: pageFetch, listeners: {}, innerHeight: size ? size.h : 800, innerWidth: size ? size.w : 1200, opened: [], length: 0, closed: false };
   win.top = iframe ? {} : win;
   win.self = win;
+  // 0.15.6 框架：parent＝{ env（最上層的假環境）, el（最上層文件裡的 <iframe>；省略＝最上層量不到的框架，例如框架裡的框架）}。
+  // 兩邊互相只看得到「跨來源視窗」那幾樣（top／closed／length／postMessage）；postMessage 和真的一樣看 targetOrigin、
+  // 事件帶 source 與 origin。msgs 記下所有訊息（方向、內容、指定的來源）
+  const msgs = parent ? parent.env.msgs : [];
+  if (parent) {
+    const topWin = parent.env.win;
+    const topOrigin = parent.env.loc.origin;
+    const post = (target, targetOrigin, to, ev, dir) => {
+      msgs.push({ dir, to, data: JSON.parse(JSON.stringify(ev.data)) });
+      if (to !== '*' && to !== targetOrigin) return;
+      queueMicrotask(() => target.fire('message', ev));
+    };
+    // 最上層看到的這個框架；parent.handle＝沿用前一份文件的（框架自己換頁：視窗物件不變、裡面換了一份文件和一份腳本）
+    const handle = parent.handle || { top: topWin, closed: false, length: 0 };
+    const topHandle = { postMessage: (data, to) => post(topWin, topOrigin, to, { data, source: handle, origin: loc.origin, isTrusted: true }, 'up') };
+    handle.postMessage = (data, to) => post(win, loc.origin, to, { data, source: topHandle, origin: topOrigin, isTrusted: true }, 'down');
+    win.top = topHandle;
+    win.handle = handle;
+    if (!parent.handle) {
+      topWin[topWin.length] = handle;
+      topWin.length += 1;
+    }
+    if (parent.el) parent.el.contentWindow = handle;
+    loc.ancestorOrigins = [topOrigin];
+  }
   win.addEventListener = (type, fn) => { (win.listeners[type] = win.listeners[type] || []).push(fn); };
   win.removeEventListener = (type, fn) => { win.listeners[type] = (win.listeners[type] || []).filter((f) => f !== fn); };
   win.open = (...a) => { win.opened.push(a); return null; };
@@ -276,6 +345,7 @@ function makeEnv({
         if (!inScope) continue;
         if (rec.type === 'childList' && !opts.childList) continue;
         if (rec.type === 'characterData' && !opts.characterData) continue;
+        if (rec.type === 'attributes' && (!opts.attributes || (opts.attributeFilter && !opts.attributeFilter.includes(rec.attributeName)))) continue;
         queueMicrotask(() => { if (o.targets.length) o.cb([rec]); });
         break;
       }
@@ -337,6 +407,30 @@ function makeEnv({
   // 只在 details[open] 底下才套用的寬高（模擬 details[open] svg{width:1em}）
   const inOpenDetails = (el) => { for (let n = el.parentNode; n && n.css; n = n.parentNode) if (n.tagName === 'DETAILS' && n.getAttribute('open') !== null) return true; return false; };
   const sizeKey = (el, k) => (el.css[`open${k[0].toUpperCase()}${k.slice(1)}`] && inOpenDetails(el) ? `open${k[0].toUpperCase()}${k.slice(1)}` : k);
+  // 標籤預設的 display（只分到測試用得到的程度：行內標籤 inline、按鈕／輸入框 inline-block、SUMMARY list-item，其餘 block）
+  const INLINE_TAGS = new Set(['A', 'SPAN', 'B', 'STRONG', 'EM', 'I', 'U', 'S', 'SMALL', 'CODE', 'ABBR', 'LABEL', 'MARK', 'SUB', 'SUP', 'Q',
+    'CITE', 'TIME', 'FONT', 'KBD', 'VAR', 'SAMP', 'BDI', 'BDO', 'BR', 'DATA', 'DFN', 'INS', 'DEL', 'IMG', 'SVG', 'PATH', 'PICTURE', 'CANVAS', 'VIDEO', 'RUBY', 'RT', 'RP']);
+  const defaultDisplay = (tag) => {
+    if (tag === 'SUMMARY') return 'list-item';
+    if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return 'inline-block';
+    if (tag === 'SLOT') return 'contents';
+    if (tag.includes('-')) return 'inline';   // 自訂元素沒有預設樣式
+    return INLINE_TAGS.has(tag) ? 'inline' : 'block';
+  };
+  const pseudoStyle = (el, pseudo) => {
+    const raw = el.pseudo && el.pseudo[pseudo];
+    const o = typeof raw === 'string' ? { content: raw } : (raw || {});
+    const content = o.content || (pseudo === '::marker' ? 'normal' : 'none');
+    const fs = o.fontSize ? parseFloat(o.fontSize) : fontPx(el);
+    // 百分比和真瀏覽器一樣回實際的 px：依宿主的寬（行內樣式釘住的寬優先；宿主字級 0 時沒有字、縮成只剩左右內距）
+    const hostW = () => {
+      if (el.style.props.width) return parseFloat(el.style.props.width);
+      if (fontPx(el) === 0) return (parseFloat(el.css.paddingLeft) || 0) + (parseFloat(el.css.paddingRight) || 0);
+      return el.rect.width;
+    };
+    const size = (v) => (!v ? 'auto' : (/em$/.test(v) ? `${parseFloat(v) * fs}px` : (/%$/.test(v) ? `${parseFloat(v) / 100 * hostW()}px` : v)));
+    return { content, width: size(o.width), height: size(o.height), fontSize: `${fs}px`, backgroundImage: o.backgroundImage || 'none' };
+  };
   const ctx = {
     console: { info: (...a) => logs.push(a), log: () => {}, warn: () => {}, error: () => {} },
     performance, URL, Response, TextDecoder, TextEncoder, Promise, Math, JSON,
@@ -349,13 +443,23 @@ function makeEnv({
     ResizeObserver: class { observe() {} disconnect() {} },
     // 第二個參數是偽元素（'::before'／'::after'／'::marker'）時只回 content（沒設＝none；::marker 沒設＝normal，和真瀏覽器一樣）。
     // SUMMARY 預設和真瀏覽器一樣是 list-item、disclosure-closed（三角形看得到）
-    getComputedStyle: (el, pseudo) => (pseudo ? { content: (el.pseudo && el.pseudo[pseudo]) || (pseudo === '::marker' ? 'normal' : 'none') } : ((b) => ({
-      // css.displayWhenNext＝[class, display]：下一個兄弟元素有這個 class 時才套用的 display（模擬 h2:has(+ .edit-link)）
-      display: (el.css.displayWhenNext && el.nextSibling && el.nextSibling.nodeType === 1 && el.nextSibling.classList.contains(el.css.displayWhenNext[0])
-        ? el.css.displayWhenNext[1] : el.css.display) || (el.tagName === 'SUMMARY' ? 'list-item' : 'block'),
+    // 0.15.0：偽元素可給物件（content／width／height／fontSize／backgroundImage）；字級沒設就繼承元素的（字級 0 也跟著 0），em 寬高依偽元素字級換算
+    getComputedStyle: (el, pseudo) => (pseudo ? pseudoStyle(el, pseudo) : el.nodeType !== 1 ? (() => { throw new TypeError('getComputedStyle：不是元素'); })() : ((b) => ({
+      // css.displayWhenNext＝[class, display]：下一個兄弟元素有這個 class 時才套用的 display（模擬 h2:has(+ .edit-link)）。
+      // 腳本自己的 .imt-lite-src-hidden 和真瀏覽器一樣是 display:none；沒設 display 的照標籤預設（行內標籤是 inline、按鈕 inline-block）
+      display: el.classList.contains('imt-lite-src-hidden') ? 'none' : ((el.css.displayWhenNext && el.nextSibling && el.nextSibling.nodeType === 1 && el.nextSibling.classList.contains(el.css.displayWhenNext[0])
+        ? el.css.displayWhenNext[1] : el.css.display) || defaultDisplay(el.tagName)),
       visibility: el.css.visibility || 'visible',
+      // 腳本自己的 .imt-lite-part-hidden（1px＋clip）也照真的樣式回
+      position: el.classList.contains('imt-lite-part-hidden') ? 'absolute' : (el.css.position || 'static'),
+      overflow: el.classList.contains('imt-lite-part-hidden') ? 'hidden' : (el.css.overflow || 'visible'),
+      clip: el.classList.contains('imt-lite-part-hidden') ? 'rect(0px, 0px, 0px, 0px)' : (el.css.clip || 'auto'),
+      clipPath: el.css.clipPath || 'none',
+      webkitLineClamp: el.css.webkitLineClamp || 'none',
+      maxHeight: boxPx(el, 'maxHeight', 'none', b),
       listStyleType: el.css.listStyleType || (el.tagName === 'SUMMARY' ? 'disclosure-closed' : ''), listStyleImage: el.css.listStyleImage || 'none',
-      width: boxPx(el, sizeKey(el, 'width'), 'auto', b), height: boxPx(el, sizeKey(el, 'height'), 'auto', b),
+      width: el.classList.contains('imt-lite-part-hidden') ? '1px' : boxPx(el, sizeKey(el, 'width'), 'auto', b),
+      height: el.classList.contains('imt-lite-part-hidden') ? '1px' : boxPx(el, sizeKey(el, 'height'), 'auto', b),
       fontSize: fontSizeOf(el), lineHeight: el.css.lineHeight || '24px',
       // 文字樣式（外掛式譯文要沿用原文的）：沒設回空字串
       // 字色和真瀏覽器一樣會繼承（往上找第一個有設的，都沒有＝黑色）；其餘文字樣式沒設回空字串
@@ -374,6 +478,7 @@ function makeEnv({
     window: win,
     fetch: pageFetch,
     queueMicrotask,
+    crypto: crypto.webcrypto,
   };
   if (now) ctx.Date = class extends Date { static now() { return now(); } };
   // 號碼牌假伺服器（tickets: 'on'）：交件一律 202 發號碼牌；取件有結果（或 waitMs 0）才回，否則掛著等 ts.finish()
@@ -440,7 +545,7 @@ function makeEnv({
   const syncs = () => requests.filter((r) => r.path === SYNC);
   const live = () => syncs().filter((r) => !r.aborted && !r.replied);
   return {
-    ctx, win, dom, h, clock, logs, by, requests, updates, ticketReqs, menu, mos, ios, ioFire, gmStore, reads, fireLoad, syncs, live, loc, ts,
+    ctx, win, dom, h, clock, logs, by, requests, updates, ticketReqs, menu, mos, ios, ioFire, gmStore, reads, fireLoad, syncs, live, loc, ts, msgs,
   };
 }
 
@@ -555,6 +660,34 @@ function articlePage(h, dom) {
 
 const byId = (env, id) => env.dom.document.getElementById(id);
 
+// 僅譯文模式改成原地換字（plans/imt-lite-web-redesign.md）用的工具
+const TRANSLATION = (patch = {}) => SETTINGS({ ...patch, general: { displayMode: 'translation', ...(patch.general || {}) } });
+const MK = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
+// 伺服器替身：帶標記的段落每對標記內各自加「譯:」；不帶的整段加「譯:」
+const markEcho = (rec) => ({
+  items: rec.body.items.map((it) => ({
+    id: it.id,
+    text: it.marks ? it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, s) => MK(n, `譯:${s}`)) : `譯:${it.text}`,
+  })),
+});
+const sentItems = (env) => env.syncs().flatMap((r) => r.body.items);
+const itemOf = (env, pred) => sentItems(env).find(pred);
+const stripMarks = (s) => String(s).replace(/\u27e6\/?\d+\u27e7/g, '');
+// 版面形狀（標籤、屬性、class、行內樣式；不含文字）：原地換字前後要一模一樣
+function shape(node) {
+  if (node.nodeType === 3) return '#';
+  const attrs = Object.keys(node.attrs).sort().map((k) => `${k}=${node.attrs[k]}`).join(',');
+  const style = Object.keys(node.style.props).sort().map((k) => `${k}:${node.style.props[k]}`).join(';');
+  return `<${node.tagName} ${attrs} .${node.className} {${style}}>${node.childNodes.map(shape).join('')}</${node.tagName}>`;
+}
+const textsUnder = (el) => {
+  const out = [];
+  const walk = (n) => { if (n.nodeType === 3) out.push(n.nodeValue); else n.childNodes.forEach(walk); };
+  walk(el);
+  return out;
+};
+
+
 // ===========================================================================
 
 test('isPrimeVideoPage：和原本三條 @match 等價（只認 https；*.網域含網域本身；路徑＋查詢字串裡有 video）', () => {
@@ -606,8 +739,8 @@ function overrideRecord(secret, version) {
 }
 
 test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀 1 次（核對簽章），之後閒置不再讀、0 筆請求；CSP 擋動態執行時跑內建版也照常掛球', async () => {
-  const env = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.14.10') }), page: articlePage });
-  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.14.10']]);
+  const env = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.10') }), page: articlePage });
+  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.10']]);
   assert.equal(env.reads.token, 1, '啟動時讀 1 次');
   env.fireLoad();
   await settle(env);
@@ -617,7 +750,7 @@ test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀 1 次（�
   assert.equal(env.requests.length + env.updates.length + env.ticketReqs.length, 0);
   assert.ok(ballHost(env));
 
-  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.14.10') }), page: articlePage, evalBlocked: true });
+  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.10') }), page: articlePage, evalBlocked: true });
   assert.deepEqual(blocked.by('loader-fallback').map((d) => d.reason), ['eval-blocked']);
   assert.deepEqual(blocked.by('loader-boot').map((b) => b.mode), ['builtin']);
   assert.ok(ballHost(blocked), '內建版照常掛球');
@@ -745,23 +878,24 @@ test('雙語插入（區塊後面／容器內部）、譯文只以純文字出�
   noLeak(env, 'First paragraph', '譯:');
 });
 
-test('僅譯文模式：單純段落藏原文；帶巢狀清單的 LI、SUMMARY、有被跳過內容的段落維持雙語', async () => {
+test('僅譯文模式（原地換字）：一般段落、帶巢狀清單的 LI（只換前置文字）、SUMMARY、夾著被跳過內容的段落都原地換字；被跳過的內容原樣；不插任何譯文元素；還原後完全相同', async () => {
   const env = makeEnv({ gmStore: paired(), page: articlePage });
+  const before = pageSnap(env);
   await trigger(env, SETTINGS({ general: { displayMode: 'translation' } }));
-  await answerAll(env);
-  assert.equal(byId(env, 'p1').classList.contains('imt-lite-src-hidden'), true, '一般區塊：藏原文');
-  assert.equal(byId(env, 'p2').classList.contains('imt-lite-src-hidden'), false, '有被跳過的子樹 → 雙語');
-  assert.equal(byId(env, 'li1').getAttribute('data-imt-tr-only'), '1', '單純 LI：父層字級 0、譯文還原字級');
-  assert.equal(trOf(byId(env, 'li1')).style.props['font-size'], '16px');
-  assert.equal(byId(env, 'li2').getAttribute('data-imt-tr-only'), null, '帶巢狀清單的 LI 維持雙語');
-  assert.equal(byId(env, 'li3').getAttribute('data-imt-tr-only'), '1');
-  assert.equal(byId(env, 'sum').getAttribute('data-imt-tr-only'), null, 'SUMMARY 維持雙語');
+  await answerAll(env, markEcho);
+  assert.equal(byId(env, 'p1').childNodes[0].nodeValue, '譯:First paragraph with ', '一般段落：原地換字');
+  assert.equal(byId(env, 'p1').childNodes[1].childNodes[0].nodeValue, '譯:inline()', '行內 code 也有自己的標記（模型照原樣保留）');
+  const p2 = textsUnder(byId(env, 'p2'));
+  for (const kept of ['EDITABLE_SECRET', 'HIDDEN_ATTR', 'HIDDEN_CSS', 'NO_TRANSLATE', 'NOTRANSLATE_CLASS']) assert.ok(p2.includes(kept), `被跳過的內容原樣：${kept}`);
+  assert.equal(p2[0], '譯:Second paragraph ', '夾著被跳過內容的段落其餘照換');
+  assert.equal(byId(env, 'li2').childNodes[0].nodeValue, '譯:Parent item text', '帶巢狀清單的 LI：前置文字');
+  assert.equal(byId(env, 'li3').childNodes[0].nodeValue, '譯:Nested child item');
+  assert.equal(byId(env, 'sum').childNodes[0].nodeValue, '譯:Summary toggle text', 'SUMMARY');
   assert.ok(byId(env, 'li2').childNodes.some((c) => c.tagName === 'UL'), '巢狀清單還在');
-  const before = byId(env, 'p1');
-  click(env);
-  assert.equal(before.classList.contains('imt-lite-src-hidden'), false);
-  assert.equal(byId(env, 'li1').getAttribute('data-imt-tr-only'), null);
   assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0);
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before);
 });
 
 test('晚到的回應：節點被移除、文字被改 → 不寫入（文字被改的重翻）；已翻段落文字被改 → 拿掉舊譯文重翻', async () => {
@@ -1312,15 +1446,17 @@ test('findMain：藏起來的 main（自己 hidden／在 display:none 容器裡�
 });
 
 test('extractPara 也套地標排除：<div>文章開頭<nav>帳號選單</nav></div> 在主要內容範圍不送 nav 的字；「網頁全部區域」照該範圍規則整段送', async () => {
+  // 0.15.0：地標元素設成 display:inline（區塊系 display 的兄弟會依步驟 6 各自成段，這裡只測地標排除）
+  const IN = { css: { display: 'inline' } };
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'en');
     dom.body.appendChild(h('main', {},
-      h('div', { id: 'lead' }, 'Article opening words ', h('nav', {}, 'ACCOUNT_MENU link')),
-      h('div', { id: 'side' }, 'Paragraph with aside ', h('aside', {}, 'SIDEBAR_NOTE text')),
+      h('div', { id: 'lead' }, 'Article opening words ', h('nav', IN, 'ACCOUNT_MENU link')),
+      h('div', { id: 'side' }, 'Paragraph with aside ', h('aside', IN, 'SIDEBAR_NOTE text')),
     ));
     // 沒有 sectioning 祖先的 header 是整頁頁首；在 article 裡的不是
-    dom.body.appendChild(h('div', { id: 'top' }, 'Top level lead text ', h('header', {}, 'PAGE_HEADER words')));
-    dom.body.appendChild(h('article', {}, h('div', { id: 'art' }, 'Article lead text ', h('header', {}, 'Article header words'))));
+    dom.body.appendChild(h('div', { id: 'top' }, 'Top level lead text ', h('header', IN, 'PAGE_HEADER words')));
+    dom.body.appendChild(h('article', {}, h('div', { id: 'art' }, 'Article lead text ', h('header', IN, 'Article header words'))));
   };
   const env = makeEnv({ gmStore: paired(), page });
   await trigger(env);
@@ -1341,9 +1477,9 @@ test('extractPara 也套地標排除：<div>文章開頭<nav>帳號選單</nav><
   // 主要內容＋側欄（沒有 main 的頁面）：header 只有在 sectioning 祖先裡才取
   const side = makeEnv({ gmStore: paired(), page: (h, dom) => {
     dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('div', {}, 'Top level lead text ', h('header', {}, 'PAGE_HEADER words')));
-    dom.body.appendChild(h('article', {}, h('div', {}, 'Article lead text ', h('header', {}, 'Article header words'))));
-    dom.body.appendChild(h('div', {}, 'Lead with sidebar ', h('aside', {}, 'Sidebar words')));
+    dom.body.appendChild(h('div', {}, 'Top level lead text ', h('header', IN, 'PAGE_HEADER words')));
+    dom.body.appendChild(h('article', {}, h('div', {}, 'Article lead text ', h('header', IN, 'Article header words'))));
+    dom.body.appendChild(h('div', {}, 'Lead with sidebar ', h('aside', IN, 'Sidebar words')));
   } });
   await trigger(side, SETTINGS({ webpage: { scope: 'main-and-sidebar' } }));
   const t3 = sentTexts(side);
@@ -1710,8 +1846,14 @@ function nhkPage(h, dom) {
   ));
 }
 
-test('F1 外掛式譯文沿用原文量到的文字色、字級、粗細、行高、對齊（不帶字型與字距）；兩種顯示模式都一樣；透明色不帶；內嵌式不走這條；還原無殘留', async () => {
-  for (const displayMode of ['dual', 'translation']) {
+test('F1 外掛式譯文沿用原文量到的文字色、字級、粗細、行高、對齊（不帶字型與字距）；透明色不帶；內嵌式不走這條；還原無殘留；僅譯文模式原地換字、不寫任何樣式', async () => {
+  const tenv = makeEnv({ gmStore: paired(), page: nhkPage });
+  const shapeBefore = shape(tenv.dom.body);
+  await trigger(tenv, SETTINGS({ general: { displayMode: 'translation' } }));
+  await answerAll(tenv, markEcho);
+  assert.match(byId(tenv, 'head').childNodes[0].nodeValue, /^譯:/);
+  assert.equal(shape(tenv.dom.body), shapeBefore, '僅譯文：沒有譯文元素、沒有寫樣式');
+  for (const displayMode of ['dual']) {
     const env = makeEnv({ gmStore: paired(), page: nhkPage });
     const before = pageSnap(env);
     await trigger(env, SETTINGS({ general: { displayMode } }));
@@ -1724,7 +1866,6 @@ test('F1 外掛式譯文沿用原文量到的文字色、字級、粗細、行�
       ['rgb(240, 240, 240)', '22px', '700', '27.5px', 'center'], `${displayMode}：${JSON.stringify(s)}`);
     assert.equal(s['font-family'], undefined, '不帶原文字型');
     assert.equal(s['letter-spacing'], undefined, '不帶字距');
-    assert.equal(head.classList.contains('imt-lite-src-hidden'), displayMode === 'translation');
     // 透明色（漸層字常見寫法）：不帶 color，其餘照帶
     for (const id of ['grad', 'clear']) {
       const g = nextTr(byId(env, id)).style.props;
@@ -1767,12 +1908,14 @@ test('F3 譯文和原文相同：不插譯文、不藏原文（外掛式與內�
     await answerAll(env, sameEcho);
     const same = byId(env, 'same');
     const li = byId(env, 'sameli');
+    const tm = displayMode === 'translation';
     assert.equal(nextTr(same), null, `${displayMode}：外掛式不插譯文`);
     assert.equal(trOf(li), null, `${displayMode}：內嵌式不插譯文`);
-    assert.equal(same.classList.contains('imt-lite-src-hidden'), false, '不藏原文');
-    assert.equal(li.getAttribute('data-imt-tr-only'), null, '不藏原文');
-    assert.equal(nextTr(byId(env, 'diff')).textContent, '譯:A normal sentence to translate', '其他段落照常');
-    assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 1);
+    assert.equal(same.childNodes[0].nodeValue, 'Steam Deck OLED', '原文不動（不換成多了空白的同一串字）');
+    assert.equal(li.childNodes[0].nodeValue, 'Monster Hunter Wilds');
+    if (tm) assert.equal(byId(env, 'diff').childNodes[0].nodeValue, '譯:A normal sentence to translate', '其他段落照常（原地換字）');
+    else assert.equal(nextTr(byId(env, 'diff')).textContent, '譯:A normal sentence to translate', '其他段落照常');
+    assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, tm ? 0 : 1);
     assert.deepEqual(env.by('web-batch').map((b) => [b.ok, b.items, b.written]), [[true, 3, 1]], '寫進頁面的只算 1 段');
     // 不會再排進待翻：捲動、變動合併都不重送
     const n = env.syncs().length;
@@ -1786,15 +1929,16 @@ test('F3 譯文和原文相同：不插譯文、不藏原文（外掛式與內�
     await settle(env);
     assert.equal(env.syncs().length, n, '還原再點不重送');
     assert.equal(nextTr(byId(env, 'same')), null);
-    assert.ok(nextTr(byId(env, 'diff')), '其他段落立即重現');
+    if (tm) assert.equal(byId(env, 'diff').childNodes[0].nodeValue, '譯:A normal sentence to translate', '其他段落立即重現');
+    else assert.ok(nextTr(byId(env, 'diff')), '其他段落立即重現');
     // 網頁之後把文字改掉：照常重翻並顯示
     byId(env, 'same').childNodes[0].nodeValue = 'Steam Deck OLED is now on sale';
     await settle(env);
     const re = env.live();
     assert.deepEqual(re.map((r) => r.body.items.map((it) => it.text)), [['Steam Deck OLED is now on sale']]);
     await answerAll(env, sameEcho);
-    assert.equal(nextTr(byId(env, 'same')).textContent, '譯:Steam Deck OLED is now on sale');
-    assert.equal(byId(env, 'same').classList.contains('imt-lite-src-hidden'), displayMode === 'translation');
+    if (tm) assert.equal(byId(env, 'same').childNodes[0].nodeValue, '譯:Steam Deck OLED is now on sale');
+    else assert.equal(nextTr(byId(env, 'same')).textContent, '譯:Steam Deck OLED is now on sale');
   }
 });
 
@@ -1824,18 +1968,20 @@ test('Codex#1 PLaMo：伺服器標 fallback 的段（本機模型翻不出來、
 
 // CAPCOM 商店首頁的按鈕形狀（37 顆裡 32 顆）：外層 flex DIV 只有 FORM；FORM 裡同層有一個有文字的 DIV；
 // 按鈕文字在 BUTTON 裡的 SPAN（不是 BUTTON 的直接文字節點）
-function capcomForm(h, n) {
+// btnDisplay：0.15.0 起 display:flex（區塊層級）的按鈕和旁邊的行內字依步驟 6 本來就各自成段；
+// 要測「外層收成一整段（按鈕併進去）」的測試傳 'inline-flex'
+function capcomForm(h, n, btnDisplay = 'flex') {
   return h('div', { css: { display: 'flex' } },
     h('form', {},
       h('input', { type: 'hidden', name: 'a' }), h('input', { type: 'hidden', name: 'b' }), h('input', { type: 'hidden', name: 'c' }),
       h('div', { id: `info${n}` }, `ダウンロード版の商品説明${n}`),
-      h('button', { id: `btn${n}`, type: 'submit', disabled: '', css: { display: 'flex' } },
+      h('button', { id: `btn${n}`, type: 'submit', disabled: '', css: { display: btnDisplay } },
         h('span', {}, h('svg', {}, h('path', {}))),
         h('span', { css: { display: 'block' } }, 'カートに追加する')),
       h('input', { type: 'hidden', name: 'd' }), h('input', { type: 'hidden', name: 'e' })));
 }
 
-test('F2 表單按鈕：外層區塊因為同層有區塊文字而不收時，按鈕自己當一段（內嵌；僅譯文模式不把按鈕字級設 0、只藏按鈕裡帶字的子元素）；整段收的 <p> 裡的按鈕不另外收；還原無殘留', async () => {
+test('F2 表單按鈕：外層區塊因為同層有區塊文字而不收時，按鈕自己當一段（雙語內嵌；僅譯文原地換按鈕裡的字、圖示不動）；整段收的 <p> 裡的按鈕不另外收；還原無殘留', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'ja');
     dom.body.appendChild(h('main', {},
@@ -1848,29 +1994,30 @@ test('F2 表單按鈕：外層區塊因為同層有區塊文字而不收時，�
     const env = makeEnv({ gmStore: paired(), page });
     const before = pageSnap(env);
     await trigger(env, SETTINGS({ general: { displayMode } }));
-    const texts = sentTexts(env);
+    const texts = sentTexts(env).map(stripMarks);
     assert.deepEqual([env.by('web-scan')[0].found, env.by('web-scan')[0].skipped], [5, 0], `挑段落這一關就要挑到兩顆按鈕：${JSON.stringify(env.by('web-scan'))}`);
     assert.ok(texts.includes('ダウンロード版の商品説明1'), `對照：同層有文字的 DIV 照送：${JSON.stringify(texts)}`);
     assert.equal(texts.filter((t) => t === 'カートに追加する').length, 2, `兩顆按鈕的文字都送：${JSON.stringify(texts)}`);
     assert.equal(texts.filter((t) => /Save/.test(t)).length, 1, '行內按鈕只出現一次');
     assert.ok(texts.includes('Click Save to continue'), '行內按鈕的 <p> 維持整段一起翻');
-    await answerAll(env);
+    await answerAll(env, markEcho);
     for (const n of [1, 2]) {
       const btn = byId(env, `btn${n}`);
+      const [icon, label] = btn.children;
+      if (displayMode === 'translation') {
+        assert.equal(trOf(btn), null, '僅譯文：不插譯文元素');
+        assert.equal(label.childNodes[0].nodeValue, '譯:カートに追加する', '按鈕裡的字原地換');
+        assert.ok(icon.querySelector('svg'), '圖示不動');
+        continue;
+      }
       const t = trOf(btn);
       assert.ok(t, `${displayMode}：譯文放在按鈕裡`);
       assert.equal(t.tagName, 'SPAN');
       assert.equal(t.textContent, '譯:カートに追加する');
-      assert.equal(btn.getAttribute('data-imt-tr-only'), null, '僅譯文模式也不把按鈕字級設 0');
-      assert.equal(btn.classList.contains('imt-lite-src-hidden'), false, '不藏按鈕');
-      const [icon, label] = btn.children;
-      assert.equal(label.classList.contains('imt-lite-part-hidden'), displayMode === 'translation', `${displayMode}：只在僅譯文模式藏帶字的子元素`);
-      assert.equal(icon.classList.contains('imt-lite-part-hidden'), false, '圖示不藏');
-      assert.equal(t.classList.contains('imt-lite-part-hidden'), false, '譯文不藏');
-      assert.equal(btn.classList.contains('imt-lite-part-hidden'), false, '按鈕本身不藏');
     }
     assert.equal(trOf(byId(env, 'save')), null, '行內按鈕不另外插譯文');
-    assert.ok(nextTr(byId(env, 'inline')));
+    if (displayMode === 'translation') assert.deepEqual(textsUnder(byId(env, 'inline')), ['譯:Click ', '譯:Save', ' 譯:to continue'], '段落和裡面的按鈕各節點原地換');
+    else assert.ok(nextTr(byId(env, 'inline')));
     click(env);   // 還原
     await settle(env);
     assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
@@ -2061,7 +2208,8 @@ test('審查 #2 原文段落自己有背景（不透明底色或背景圖）：�
       h('p', { id: 'clearbg', css: { backgroundColor: 'rgba(0, 0, 80, 0)', color: 'rgb(200, 0, 0)' } }, 'Red text without own background'),
     ));
   };
-  for (const displayMode of ['dual', 'translation']) {
+  // 只有雙語有譯文元素（僅譯文原地換字，字色就是網站自己的）
+  for (const displayMode of ['dual']) {
     const env = makeEnv({ gmStore: paired(), page });
     await trigger(env, SETTINGS({ general: { displayMode } }));
     await answerAll(env);
@@ -2078,7 +2226,7 @@ test('審查 #2 原文段落自己有背景（不透明底色或背景圖）：�
 test('審查 #3 按鈕已單獨成段後，網頁把同層的區塊換成行內文字、外層區塊被收成一段：丟掉按鈕段落與它的譯文，按鈕文字只翻一次', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'ja');
-    dom.body.appendChild(h('main', {}, capcomForm(h, 1)));
+    dom.body.appendChild(h('main', {}, capcomForm(h, 1, 'inline-flex')));
   };
   const env = makeEnv({ gmStore: paired(), page });
   await trigger(env);
@@ -2116,7 +2264,7 @@ test('審查 #3 按鈕已單獨成段後，網頁把同層的區塊換成行內�
 test('驗收 #1 外層區塊被收成一段但被略過（太長）：不丟底下已翻好的按鈕段落與譯文', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'ja');
-    dom.body.appendChild(h('main', {}, capcomForm(h, 1)));
+    dom.body.appendChild(h('main', {}, capcomForm(h, 1, 'inline-flex')));
   };
   const env = makeEnv({ gmStore: paired(), page });
   await trigger(env);
@@ -2146,7 +2294,8 @@ test('驗收 #2 原文自己有背景、父層字色透明：仍帶原文的字�
         h('p', { id: 'op', css: { color: 'rgb(255, 255, 255)', backgroundColor: 'rgb(0, 0, 80)' } }, 'White text on dark box, opaque parent')),
     ));
   };
-  for (const displayMode of ['dual', 'translation']) {
+  // 只有雙語有譯文元素（僅譯文原地換字，字色就是網站自己的）
+  for (const displayMode of ['dual']) {
     const env = makeEnv({ gmStore: paired(), page });
     await trigger(env, SETTINGS({ general: { displayMode } }));
     await answerAll(env);
@@ -2177,22 +2326,16 @@ function nhkShell(dom) {
 
 const NHK_SHAPES = [
   {
-    name: 'A 內嵌式 DIV[flex]（黑字）、字在子元素 A（226、12px）；僅譯文模式（0.9.7：譯文放進連結裡，字級 0 設在連結上）',
+    name: 'A 內嵌式 DIV[flex]（黑字）、字在子元素 A（226、12px）；僅譯文模式（原地換字：字色、字級就是連結自己的）',
     displayMode: 'translation',
     build: (h) => h('div', { css: { display: 'flex' } },
       h('div', { id: 'sh', css: { display: 'flex', color: 'rgb(0, 0, 0)' } }, h('a', { href: '#', css: { color: 'rgb(226, 226, 226)', fontSize: '12px', lineHeight: '18px' } }, 'Weather forecast for the weekend'))),
     check: (env, el) => {
       const a = el.children[0];
-      const t = trOf(a);
-      assert.ok(t, '譯文在連結裡');
-      assert.equal(trOf(el), null, '不在連結外面');
-      assert.equal(t.style.props.color, undefined, '沿用連結自己的字色（226）');
-      assert.equal(env.ctx.getComputedStyle(t).color, 'rgb(226, 226, 226)');
-      assert.equal(t.style.props['font-size'], '12px', '僅譯文：字級照帶字的元素');
-      assert.equal(t.style.prio['font-size'], 'important');
-      assert.equal(t.style.props['line-height'], '18px');
-      assert.equal(a.getAttribute('data-imt-tr-only'), '1');
-      assert.equal(el.getAttribute('data-imt-tr-only'), null, '外層不設字級 0');
+      assert.equal(trOf(a), null, '不插譯文元素');
+      assert.equal(a.childNodes[0].nodeValue, '譯:Weather forecast for the weekend', '連結裡的字原地換（字色、字級照連結自己的）');
+      assert.equal(env.ctx.getComputedStyle(a).color, 'rgb(226, 226, 226)');
+      assert.deepEqual(a.style.props, {}, '沒有寫樣式');
     },
   },
   {
@@ -2205,11 +2348,19 @@ const NHK_SHAPES = [
     },
   },
   {
+    // 0.15.0（步驟 6／修訂 5）：flex 容器的兩個子項各自成段、譯文在各自的 SPAN 裡（沿用 SPAN 的字色）
     name: 'C 內嵌式 DIV[flex]（黑字）、字在多個 SPAN（249、16px）',
     build: (h) => h('div', { css: { display: 'flex' } },
       h('div', { id: 'sh', css: { display: 'flex', color: 'rgb(0, 0, 0)' } },
         h('span', { css: { color: 'rgb(249, 249, 249)' } }, 'Economy'), ' ', h('span', { css: { color: 'rgb(249, 249, 249)' } }, 'Markets close higher today'))),
-    check: (env, el) => assert.ok(visibleOnBlack(trOf(el).style.props.color), JSON.stringify(trOf(el).style.props)),
+    check: (env, el) => {
+      assert.equal(trOf(el), null, '不合成一段');
+      for (const s of el.children) {
+        const t = trOf(s);
+        assert.ok(t, `${s.textContent}：譯文在 SPAN 裡`);
+        assert.ok(visibleOnBlack(env.ctx.getComputedStyle(t).color), JSON.stringify(t.style.props));
+      }
+    },
   },
   {
     name: 'D 內嵌式 LI[grid]（黑字）、字在 SPAN（249、16px）',
@@ -2256,7 +2407,7 @@ for (const shape of NHK_SHAPES) {
 test('0.9.2 按鈕被翻兩次的剩餘情況：外層因太長被略過、之後網頁縮短變成可翻 → 重新分類時丟掉底下的按鈕段落與譯文，按鈕文字只翻一次', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'ja');
-    dom.body.appendChild(h('main', {}, capcomForm(h, 1)));
+    dom.body.appendChild(h('main', {}, capcomForm(h, 1, 'inline-flex')));
   };
   const env = makeEnv({ gmStore: paired(), page });
   await trigger(env);
@@ -2337,7 +2488,7 @@ test('0.9.2 審查 #2 底色不知道（外層有背景圖）或顏色讀不懂�
 test('0.9.2 審查 #3 長 → 短 → 再變長：外層再度變成略過時，按鈕重新收成一段、譯文回來', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'ja');
-    dom.body.appendChild(h('main', {}, capcomForm(h, 1)));
+    dom.body.appendChild(h('main', {}, capcomForm(h, 1, 'inline-flex')));
   };
   const env = makeEnv({ gmStore: paired(), page });
   await trigger(env);
@@ -2362,7 +2513,7 @@ test('0.9.2 審查 #3 長 → 短 → 再變長：外層再度變成略過時，
 });
 
 // ---------------------------------------------------------------------------
-// 0.9.3 G5：單獨成段的按鈕在「只顯示譯文」時藏掉帶字的子元素（imt-lite-part-hidden：畫面上看不到、掃描讀得到）
+// 0.9.3 G5：單獨成段的按鈕在「只顯示譯文」時的呈現（原地換字後：只換文字節點）
 // ---------------------------------------------------------------------------
 
 // CAPCOM 形狀的表單，按鈕換成指定的內容
@@ -2371,139 +2522,98 @@ function formWith(h, n, button) {
     h('form', {}, h('div', { id: `info${n}` }, `ダウンロード版の商品説明${n}`), button));
 }
 const TR_ONLY = SETTINGS({ general: { displayMode: 'translation' } });
-const partHidden = (env) => env.dom.document.querySelectorAll('.imt-lite-part-hidden');
 
-test('G5 樣式：imt-lite-part-hidden 用「畫面上看不到、但不是 display:none／visibility:hidden」的寫法（掃描的 isHiddenEl 照舊讀得到原文）', async () => {
-  const env = makeEnv({ gmStore: paired(), page: (h, dom) => { dom.html.setAttribute('lang', 'ja'); dom.body.appendChild(h('main', {}, capcomForm(h, 1))); } });
-  await trigger(env, TR_ONLY);
-  const css = env.dom.document.getElementById('imt-lite-web-style').textContent;
-  const rule = css.split('\n').find((l) => l.startsWith('.imt-lite-part-hidden{'));
-  assert.ok(rule, css);
-  assert.doesNotMatch(rule, /display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0/);
-  for (const k of ['position:absolute', 'width:1px', 'height:1px', 'overflow:hidden', 'clip:rect(0 0 0 0)', 'white-space:nowrap']) assert.ok(rule.includes(k), k);
-});
-
-test('G5 直接文字節點的按鈕（文字就在按鈕裡）、帶字的子元素裡也有圖示：僅譯文模式都不藏（維持雙語）', async () => {
+// 原地換字之後（plans/imt-lite-web-redesign.md）：按鈕不再藏帶字的子元素，一律原地換字；圖示（svg、img、CSS 背景圖、
+// 字型圖示 ::before、mask）原封不動。以下取代原本 G5 的藏法測試
+test('G5→原地換字：直接文字的按鈕、帶字子元素裡有 svg／img、CSS 背景圖／字型圖示／mask 畫的圖示 → 都只換文字節點，圖示與按鈕的樣式、class 不動；還原後和觸發前完全相同', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'ja');
     dom.body.appendChild(h('main', {},
       formWith(h, 1, h('button', { id: 'direct', type: 'submit' }, 'カートに追加する')),
-      formWith(h, 2, h('button', { id: 'iconin', type: 'submit', css: { display: 'flex' } },
-        h('span', { id: 'lbl2' }, h('svg', {}, h('path', {})), '今すぐ購入する'))),
+      formWith(h, 2, h('button', { id: 'iconin', type: 'submit', css: { display: 'flex' } }, h('span', { id: 'lbl2' }, h('svg', {}, h('path', {})), '今すぐ購入する'))),
       formWith(h, 3, h('button', { id: 'imgin', type: 'submit' }, h('span', { id: 'lbl3' }, h('img', { src: 'x.png', alt: '' }), 'お気に入りに追加'))),
+      formWith(h, 4, h('button', { id: 'bg', type: 'submit' }, h('span', { id: 'lbl4', css: { backgroundImage: 'url("cart.svg")' } }, '比較リストに追加'))),
+      formWith(h, 5, h('button', { id: 'font', type: 'submit' }, h('span', { id: 'lbl5', pseudo: { '::before': '"\\e900"' } }, '詳しく見る'))),
+      formWith(h, 6, h('button', { id: 'mask', type: 'submit' }, h('span', { id: 'lbl6' }, h('span', { css: { maskImage: 'url("cart.svg")' } }), '予約する'))),
     ));
   };
   const env = makeEnv({ gmStore: paired(), page });
   const before = pageSnap(env);
+  const shapeBefore = shape(env.dom.body);
   await trigger(env, TR_ONLY);
-  await answerAll(env);
-  for (const id of ['direct', 'iconin', 'imgin']) {
-    const b = byId(env, id);
-    assert.ok(trOf(b), `${id}：前提：譯文放在按鈕裡`);
-    assert.equal(b.getAttribute('data-imt-tr-only'), null, id);
-    assert.equal(b.classList.contains('imt-lite-src-hidden'), false, id);
+  await answerAll(env, markEcho);
+  const want = { direct: '譯:カートに追加する', lbl2: '譯:今すぐ購入する', lbl3: '譯:お気に入りに追加', lbl4: '譯:比較リストに追加', lbl5: '譯:詳しく見る', lbl6: '譯:予約する' };
+  for (const [id, text] of Object.entries(want)) {
+    const el = byId(env, id);
+    const t = el.childNodes.find((c) => c.nodeType === 3);
+    assert.equal(t.nodeValue, text, id);
   }
-  assert.deepEqual(partHidden(env), [], '一個都不藏');
+  assert.ok(byId(env, 'lbl2').querySelector('svg') && byId(env, 'lbl3').querySelector('img'), '圖示元素原封不動');
+  assert.equal(shape(env.dom.body), shapeBefore, '沒有插入、藏任何元素，沒有改 class／樣式');
   click(env);
   await settle(env);
   assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
 });
 
-test('G5 套用後：按鈕裡其他節點變動觸發重掃 → 原文讀值不變、不重翻、帶字元素照樣藏著；網站之後自己把帶字元素設成 hidden → 照網站的（拿掉譯文與標記）', async () => {
+test('G5→原地換字：按鈕裡其他節點變動觸發重掃 → 原文讀值不變、不重翻；網站之後自己把帶字元素設成 hidden → 照網站的（那段沒有字、放回原文、不送）', async () => {
   const page = (h, dom) => { dom.html.setAttribute('lang', 'ja'); dom.body.appendChild(h('main', {}, capcomForm(h, 1))); };
   const env = makeEnv({ gmStore: paired(), page });
   await trigger(env, TR_ONLY);
-  await answerAll(env);
+  await answerAll(env, markEcho);
   const btn = byId(env, 'btn1');
   const [icon, label] = btn.children;
-  assert.ok(label.classList.contains('imt-lite-part-hidden'), '前提：帶字元素藏著');
+  assert.equal(label.childNodes[0].nodeValue, '譯:カートに追加する', '前提：原地換字');
   const n = env.syncs().length;
   icon.appendChild(env.h('i', {}));   // 網站動了圖示（按鈕段落的重掃）
   await settle(env);
   env.ioFire();
   await settle(env);
   assert.equal(env.syncs().length, n, '不重翻');
-  assert.equal(trOf(btn).textContent, '譯:カートに追加する', '譯文還在');
-  assert.ok(label.classList.contains('imt-lite-part-hidden'), '照樣藏著');
-  // 網站自己把帶字元素藏起來（hidden 屬性）再動一次：照網站的——這段沒有字了，譯文與標記拿掉
+  assert.equal(label.childNodes[0].nodeValue, '譯:カートに追加する', '譯文還在');
   label.setAttribute('hidden', '');
   icon.appendChild(env.h('i', {}));
   await settle(env);
   env.ioFire();
   await settle(env);
-  assert.equal(trOf(btn), null, '譯文拿掉');
-  assert.equal(label.classList.contains('imt-lite-part-hidden'), false, '標記拿掉');
+  assert.equal(label.childNodes[0].nodeValue, 'カートに追加する', '這段沒有字了：放回原文');
   assert.equal(env.syncs().length, n, '沒有字：不送');
   assert.deepEqual(env.by('web-error'), []);
 });
 
-test('G5 按鈕段落被丟掉（外層收成一段）或收回（外層又變略過）時：imt-lite-part-hidden 零殘留／跟著譯文回來；還原後和觸發前完全相同', async () => {
-  const page = (h, dom) => { dom.html.setAttribute('lang', 'ja'); dom.body.appendChild(h('main', {}, capcomForm(h, 1))); };
+test('G5→原地換字：按鈕段落被丟掉（外層收成一段）或收回（外層又變略過）時按鈕的字只換一次、不會把譯文當原文送；還原後和觸發前完全相同', async () => {
+  const page = (h, dom) => { dom.html.setAttribute('lang', 'ja'); dom.body.appendChild(h('main', {}, capcomForm(h, 1, 'inline-flex'))); };
   const env = makeEnv({ gmStore: paired(), page });
   const before = pageSnap(env);
   await trigger(env, TR_ONLY);
-  await answerAll(env);
+  await answerAll(env, markEcho);
   const btn = byId(env, 'btn1');
   const label = btn.children[1];
-  assert.ok(label.classList.contains('imt-lite-part-hidden'), '前提：帶字元素藏著');
+  assert.equal(label.childNodes[0].nodeValue, '譯:カートに追加する');
   const info = byId(env, 'info1');
   const form = info.parentNode;
   const span = env.h('span', {}, '数量限定の新しい説明');
   form.insertBefore(span, info);
   info.remove();
-  const step = async () => { await settle(env); env.ioFire(); await settle(env); await answerAll(env); };
+  const step = async () => { await settle(env); env.ioFire(); await settle(env); await answerAll(env, markEcho); };
   await step();
-  assert.equal(trOf(btn), null, '前提：外層收成一段、按鈕段落被丟');
-  assert.equal(label.classList.contains('imt-lite-part-hidden'), false, '丟掉時標記一起拿掉');
-  assert.deepEqual(partHidden(env), []);
+  assert.equal(label.childNodes[0].nodeValue, '譯:カートに追加する', '外層收成一段：按鈕的字由外層這段換、只換一次');
   span.childNodes[0].nodeValue = 'かきく'.repeat(1400);   // 外層又變太長、略過 → 按鈕收回
   await step();
-  assert.ok(trOf(btn), '前提：按鈕的譯文回來');
-  assert.ok(label.classList.contains('imt-lite-part-hidden'), '收回時照樣藏帶字元素');
-  assert.deepEqual(partHidden(env), [label]);
-  // 還原：網頁自己換掉的部分換回原樣後比對（只看腳本有沒有留下東西）
+  assert.equal(label.childNodes[0].nodeValue, '譯:カートに追加する', '收回：按鈕自己一段（對照表）');
+  assert.ok(!sentItems(env).some((it) => /譯:/.test(it.text)), '送出的都是原文');
   click(env);
   await settle(env);
-  assert.deepEqual(partHidden(env), [], '還原零殘留');
   assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0);
   form.insertBefore(info, span);
   span.remove();
   assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
 });
 
-test('G5 一般段落的僅譯文行為不變：外掛式藏整段、內嵌式字級 0；重新掃描（新增段落）後照舊、不重翻、沒有 imt-lite-part-hidden', async () => {
-  const env = makeEnv({ gmStore: paired(), page: articlePage });
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const check = (tag) => {
-    assert.equal(byId(env, 'p1').classList.contains('imt-lite-src-hidden'), true, `${tag}：一般區塊藏原文`);
-    assert.equal(byId(env, 'p2').classList.contains('imt-lite-src-hidden'), false, `${tag}：有被跳過的子樹 → 雙語`);
-    assert.equal(byId(env, 'li1').getAttribute('data-imt-tr-only'), '1', `${tag}：單純 LI`);
-    assert.equal(byId(env, 'sum').getAttribute('data-imt-tr-only'), null, `${tag}：SUMMARY 雙語`);
-    assert.deepEqual(partHidden(env), [], `${tag}：一般段落不用新標記`);
-  };
-  check('套用後');
-  const n = env.syncs().length;
-  byId(env, 'p1').parentNode.appendChild(env.h('p', { id: 'late' }, 'A paragraph added later by the page'));
-  await settle(env);
-  env.ioFire();
-  await settle(env);
-  const sent = env.syncs().slice(n).flatMap((r) => r.body.items.map((it) => it.text));
-  assert.deepEqual(sent, ['A paragraph added later by the page'], '只送新段落');
-  await answerAll(env);
-  check('重掃後');
-  assert.equal(byId(env, 'late').classList.contains('imt-lite-src-hidden'), true, '新段落照一般規則');
-});
-
-// ---------------------------------------------------------------------------
-// 0.9.3 G5（Codex 審查後）：帶字元素被網站換掉、帶字元素自己用 CSS 畫圖示
-// ---------------------------------------------------------------------------
-
-test('G5 套用後網站把按鈕裡帶字的 span 換成同文字的新 span：標記移到新 span、舊的拿掉；不重翻、不重送、譯文節點不變；新 span 裡有圖示時只拿掉舊的；還原零殘留', async () => {
+test('G5→原地換字：網站把按鈕裡帶字的 span 換成同文字的新 span（含新 span 裡多了圖示）→ 新 span 的字照對照表換、不重送；離開文件的舊 span 不動；還原零殘留', async () => {
   const page = (h, dom) => { dom.html.setAttribute('lang', 'ja'); dom.body.appendChild(h('main', {}, capcomForm(h, 1), capcomForm(h, 2))); };
   const env = makeEnv({ gmStore: paired(), page });
   await trigger(env, TR_ONLY);
-  await answerAll(env);
+  await answerAll(env, markEcho);
   const n = env.syncs().length;
   const swapLabel = (btn, extra) => {
     const old = btn.children[1];
@@ -2512,73 +2622,19 @@ test('G5 套用後網站把按鈕裡帶字的 span 換成同文字的新 span：
     old.remove();
     return { old, next };
   };
-  const b1 = byId(env, 'btn1');
-  const b2 = byId(env, 'btn2');
-  const tr1 = trOf(b1);
-  assert.ok(b1.children[1].classList.contains('imt-lite-part-hidden'), '前提：帶字元素藏著');
-  const s1 = swapLabel(b1);
-  const s2 = swapLabel(b2, env.h('svg', {}, env.h('path', {})));
+  const s1 = swapLabel(byId(env, 'btn1'));
+  const s2 = swapLabel(byId(env, 'btn2'), env.h('svg', {}, env.h('path', {})));
   await settle(env);
   env.ioFire();
   await settle(env);
-  assert.ok(s1.next.classList.contains('imt-lite-part-hidden'), '新的帶字 span 藏起來');
-  assert.equal(s1.old.classList.contains('imt-lite-part-hidden'), false, '離開文件的舊 span 不留標記');
-  assert.equal(trOf(b1), tr1, '譯文節點還是同一個');
-  assert.equal(b1.querySelectorAll('[data-imt-tr]').length, 1);
-  assert.equal(s2.next.classList.contains('imt-lite-part-hidden'), false, '新 span 裡有圖示：不藏（維持雙語）');
-  assert.equal(s2.old.classList.contains('imt-lite-part-hidden'), false, '舊的照樣拿掉');
-  assert.ok(trOf(b2), '譯文還在');
+  assert.equal(s1.next.childNodes[0].nodeValue, '譯:カートに追加する');
+  assert.equal(s2.next.childNodes[1].nodeValue, '譯:カートに追加する');
+  assert.ok(s2.next.querySelector('svg'), '圖示原封不動');
   assert.equal(env.syncs().length, n, '不重翻、不重送');
   click(env);
   await settle(env);
-  assert.deepEqual(partHidden(env), [], '還原零殘留');
-  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0);
+  assert.equal(s1.next.childNodes[0].nodeValue, 'カートに追加する', '還原：新 span 放回原文');
   assert.deepEqual(env.by('web-error'), []);
-});
-
-test('G5 帶字的元素自己（或底下的元素）用 CSS 畫圖示（背景圖、::before／::after 的 content）：不藏、維持雙語；一般 span 照舊藏', async () => {
-  const label = (n, attrs, kids) => (h0) => h0('button', { id: `b${n}`, type: 'submit', css: { display: 'flex' } }, h0('span', { id: `l${n}`, ...attrs }, ...kids(h0)));
-  const cases = [
-    [1, { css: { backgroundImage: 'url("cart.svg")' } }, () => ['カートに追加する'], false],
-    [2, { pseudo: { '::before': '"\\e900"' } }, () => ['今すぐ購入する'], false],
-    [3, { pseudo: { '::after': 'url("arrow.svg")' } }, () => ['詳しく見る'], false],
-    [4, {}, (h0) => [h0('i', { pseudo: { '::before': '"★"' } }), 'お気に入りに追加'], false],
-    [5, {}, (h0) => [h0('i', { css: { backgroundImage: 'url("x.png")' } }), '比較リストに追加'], false],
-    [6, { pseudo: { '::before': 'none', '::after': 'normal' } }, () => ['予約する'], true],
-    [7, {}, () => ['ダウンロードする'], true],
-  ];
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'ja');
-    dom.body.appendChild(h('main', {}, ...cases.map(([n, attrs, kids]) => formWith(h, n, label(n, attrs, kids)(h)))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  for (const [n, , , hide] of cases) {
-    assert.ok(trOf(byId(env, `b${n}`)), `b${n}：前提：有譯文`);
-    assert.equal(byId(env, `l${n}`).classList.contains('imt-lite-part-hidden'), hide, `b${n}`);
-  }
-});
-
-test('G5 帶字元素用 CSS mask 畫圖示（mask-image／-webkit-mask-image）：底下有 mask 的空 span、自己帶 mask 都不藏；沒有 mask 的照舊藏', async () => {
-  const cases = [
-    [1, (h) => h('span', { id: 'l1' }, h('span', { css: { backgroundColor: 'rgb(0, 0, 0)', maskImage: 'url("cart.svg")' } }), 'カートに追加する'), false],
-    [2, (h) => h('span', { id: 'l2' }, h('span', { css: { backgroundColor: 'rgb(0, 0, 0)', webkitMaskImage: 'url("cart.svg")' } }), '今すぐ購入する'), false],
-    [3, (h) => h('span', { id: 'l3', css: { maskImage: 'url("arrow.svg")' } }, '詳しく見る'), false],
-    [4, (h) => h('span', { id: 'l4', css: { webkitMaskImage: 'url("arrow.svg")' } }, 'お気に入りに追加'), false],
-    [5, (h) => h('span', { id: 'l5' }, h('span', { css: { backgroundColor: 'rgb(0, 0, 0)' } }), '予約する'), true],
-  ];
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'ja');
-    dom.body.appendChild(h('main', {}, ...cases.map(([n, lbl]) => formWith(h, n, h('button', { id: `b${n}`, type: 'submit', css: { display: 'flex' } }, lbl(h))))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  for (const [n, , hide] of cases) {
-    assert.ok(trOf(byId(env, `b${n}`)), `b${n}：前提：有譯文`);
-    assert.equal(byId(env, `l${n}`).classList.contains('imt-lite-part-hidden'), hide, `b${n}`);
-  }
 });
 
 // ---------------------------------------------------------------------------
@@ -2962,24 +3018,23 @@ test('0.9.4 C9：已翻譯時切顯示方式——畫面立刻變、沒有翻譯
   await trigger(env, SETTINGS(), 'key');
   await answerAll(env);
   const jp = byId(env, 'jp');
+  const label = byId(env, 'btn1').children[1];
   assert.ok(nextTr(jp), '前提：一般段落已翻');
   assert.ok(trOf(byId(env, 'btn1')), '前提：按鈕段落已翻');
-  assert.equal(jp.classList.contains('imt-lite-src-hidden'), false);
-  assert.equal(partHidden(env).length, 0);
   const sent = env.syncs().length + env.ticketReqs.length;
   ballClick(env);
   tap(seg(env, 'mode', 'translation'));
   reply(lastQuick(env), 200, quickOk({ general: { displayMode: 'translation' } }));
-  assert.equal(jp.classList.contains('imt-lite-src-hidden'), true, '一般段落：立刻藏原文');
-  assert.equal(partHidden(env).length, 1, '按鈕段落：只藏帶字的子元素');
-  assert.ok(nextTr(jp) && trOf(byId(env, 'btn1')), '譯文都在');
+  assert.equal(jp.childNodes[0].nodeValue, '譯:これは日本語の段落です。', '一般段落：立刻原地換字');
+  assert.equal(label.childNodes[0].nodeValue, '譯:カートに追加する', '按鈕段落：立刻原地換字');
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0, '譯文元素拿掉');
   await settle(env);
   assert.equal(env.syncs().length + env.ticketReqs.length, sent, '沒有翻譯請求');
   tap(seg(env, 'mode', 'dual'));
   reply(lastQuick(env), 200, quickOk());
-  assert.equal(jp.classList.contains('imt-lite-src-hidden'), false, '切回雙語');
-  assert.equal(partHidden(env).length, 0);
-  assert.ok(nextTr(jp));
+  assert.equal(jp.childNodes[0].nodeValue, 'これは日本語の段落です。', '切回雙語：原文放回');
+  assert.equal(label.childNodes[0].nodeValue, 'カートに追加する');
+  assert.ok(nextTr(jp) && trOf(byId(env, 'btn1')), '譯文元素回來');
   await settle(env);
   assert.equal(env.syncs().length + env.ticketReqs.length, sent);
   assert.equal(env.by('web-restore').length, 0, '不重新開始');
@@ -3218,8 +3273,8 @@ test('0.9.4 審查 #1：已停止（halted）的頁面改語言或範圍 → 存
   ballClick(env);
   tap(seg(env, 'mode', 'translation'));
   reply(lastQuick(env), 200, quickOk({ general: { displayMode: 'translation' } }));
-  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, n);
-  assert.equal(env.dom.document.querySelectorAll('.imt-lite-src-hidden').length, n, '就地藏原文');
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0, '譯文元素拿掉');
+  assert.equal(textsUnder(env.dom.body).filter((s) => /^譯:/.test(s)).length, n, '已翻的段落就地換字');
   assert.equal(env.by('web-restore').length, 0);
 });
 
@@ -3240,8 +3295,8 @@ test('0.9.4 審查 #2：清單同時有這個主機與上層網域 → 關掉後
 });
 
 // ---------------------------------------------------------------------------
-// 0.9.7：僅譯文模式下帶小圖示的段落（mixed）只藏「帶字的根」（收進來的文字節點的最近共同祖先），
-// 譯文緊接在它後面（同一個父元素裡）；條件不成立的維持雙語。按鈕併進同一套規則。
+// 0.9.7：帶小圖示的段落、連結硬條件（譯文要在連結裡、點得到）。原地換字之後（plans/imt-lite-web-redesign.md）
+// 僅譯文模式不再有藏法：每個文字節點原地換字，連結、按鈕、圖示都是原本的元素；雙語的插入位置照舊
 // ---------------------------------------------------------------------------
 
 const isTr = (n) => !!n && n.nodeType === 1 && n.getAttribute('data-imt-tr') === '1';
@@ -3274,24 +3329,17 @@ function iconLinkPage(h, dom) {
 }
 
 function checkIconLinks(env, mode, tag) {
-  for (const [p, a, icon, label] of [['a1', 'la1', 'ia1', 'ta1'], ['b1', 'lb1', 'ib1', 'tb1'], ['c1', 'lc1', 'fc1', 'tc1']]) {
+  for (const [p, label] of [['a1', 'ta1'], ['b1', 'tb1'], ['c1', 'tc1']]) {
     const P = byId(env, p);
-    const A = byId(env, a);
     const L = byId(env, label);
     const at = `${tag}／${p}`;
-    assert.equal(P.classList.contains('imt-lite-src-hidden'), false, `${at}：段落不整段藏`);
-    assert.equal(P.getAttribute('data-imt-tr-only'), null, `${at}：段落字級不設 0`);
-    assert.equal(byId(env, icon).classList.contains('imt-lite-part-hidden'), false, `${at}：圖示那層不藏`);
-    assert.equal(A.classList.contains('imt-lite-part-hidden'), false, `${at}：連結不藏`);
-    const trs = allTr(env).filter((t) => within(t, P) || t === P.nextSibling);
-    assert.equal(trs.length, 1, `${at}：一段一個譯文`);
     if (mode === 'translation') {
-      assert.equal(L.classList.contains('imt-lite-part-hidden'), true, `${at}：帶字的 SPAN 藏起來`);
-      assert.ok(isTr(L.nextSibling), `${at}：譯文緊接在帶字 SPAN 後面`);
-      assert.equal(L.nextSibling.parentNode, A, `${at}：譯文在連結裡`);
-      assert.equal(L.nextSibling.tagName, 'SPAN');
+      assert.equal(L.childNodes[0].nodeValue, `譯:${L.childNodes[0].nodeValue.replace(/^譯:/, '')}`, `${at}：帶字的 SPAN 原地換字`);
+      assert.match(L.childNodes[0].nodeValue, /^譯:/, at);
+      assert.equal(allTr(env).filter((t) => within(t, P) || t === P.nextSibling).length, 0, `${at}：沒有譯文元素`);
     } else {
-      assert.equal(L.classList.contains('imt-lite-part-hidden'), false, `${at}：雙語不藏`);
+      const trs = allTr(env).filter((t) => within(t, P) || t === P.nextSibling);
+      assert.equal(trs.length, 1, `${at}：一段一個譯文`);
       assert.equal(isTr(L.nextSibling), false, `${at}：雙語時位置照舊（不插在帶字 SPAN 後面）`);
       if (p === 'c1') assert.ok(nextTr(P), `${at}：外掛式照舊插在段落後面`);
       else assert.equal(P.childNodes[P.childNodes.length - 1], trOf(P), `${at}：內嵌式照舊在段落最後`);
@@ -3299,25 +3347,16 @@ function checkIconLinks(env, mode, tag) {
   }
 }
 
-test('0.9.7 帶小圖示的連結（三種商店形狀）：僅譯文只藏帶字的 SPAN、譯文緊接在它後面且在連結裡；雙語不藏、位置照舊；還原和觸發前完全相同', async () => {
+test('0.9.7→原地換字 帶小圖示的連結（三種商店形狀）：僅譯文只換帶字 SPAN 裡的文字、圖示與連結原封不動；雙語位置照舊；還原和觸發前完全相同', async () => {
   for (const displayMode of ['dual', 'translation']) {
     const env = makeEnv({ gmStore: paired(), page: iconLinkPage });
     const before = pageSnap(env);
+    const shapeBefore = shape(env.dom.body);
     await trigger(env, SETTINGS({ general: { displayMode } }));
     assert.deepEqual(sentTexts(env).sort(), ['Check your order history', 'Limited edition bundle set', 'Open the user guide']);
     await answerAll(env);
     checkIconLinks(env, displayMode, displayMode);
-    if (displayMode === 'translation') {
-      // 譯文沿用帶字元素量到的字級、粗細、行高、字色（對比夠）；取代原文的位置：不留上邊距、不半透明
-      const t = byId(env, 'ta1').nextSibling;
-      assert.equal(t.textContent, '譯:Open the user guide');
-      assert.equal(t.style.props['font-size'], '13px');
-      assert.equal(t.style.props['font-weight'], '700');
-      assert.equal(t.style.props['line-height'], '18px');
-      assert.equal(t.style.props.color, 'rgb(150, 0, 0)');
-      assert.equal(t.style.props['margin-top'], '0');
-      assert.equal(t.style.props.opacity, '1');
-    }
+    if (displayMode === 'translation') assert.equal(shape(env.dom.body), shapeBefore, '版面形狀不變');
     click(env);
     await settle(env);
     assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
@@ -3325,181 +3364,37 @@ test('0.9.7 帶小圖示的連結（三種商店形狀）：僅譯文只藏帶�
   }
 });
 
-test('0.9.7 文字分散在多個子元素：帶字的根是段落自己 → 不藏（雙語）；帶字的根是包住兩者的 SPAN → 藏那個 SPAN；按鈕也照帶字的根藏（不只藏字最多的那個）', async () => {
+test('0.9.7→原地換字 文字分散在多個子元素、帶字的根裡有被跳過的內容或表單元件、SUMMARY 旁有藏著的圖示：每個文字節點各自換字；被跳過的內容、輸入框原樣；按鈕在段落裡也照換', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'en');
     dom.body.appendChild(h('main', {},
       h('ul', {},
         h('li', { id: 'd1' }, h('svg', {}, h('path', {})), h('span', { id: 'd1s' }, 'Free shipping '), h('b', { id: 'd1b' }, 'on every order')),
         h('li', { id: 'd2' }, h('a', { id: 'd2a', href: '/x', css: { display: 'flex' } }, h('svg', {}, h('path', {})),
-          h('span', { id: 'd2w' }, h('span', {}, 'Members get '), h('b', {}, 'early access to sales'))))),
-      formWith(h, 1, h('button', { id: 'bw', type: 'submit', css: { display: 'flex' } },
-        h('span', {}, h('svg', {}, h('path', {}))),
-        h('span', { id: 'bwl' }, h('span', { id: 'bw1' }, 'Add to '), h('span', { id: 'bw2' }, 'wish list now'))))));
+          h('span', { id: 'd2w' }, h('span', {}, 'Members get '), h('b', {}, 'early access to sales')))),
+        h('li', { id: 'e1' }, h('span', {}, h('svg', {}, h('path', {}))), h('label', { id: 'e1l' }, 'Quantity to order ', h('input', { type: 'number' }))),
+        h('li', { id: 'e2' }, h('span', {}, h('svg', {}, h('path', {}))), h('span', { id: 'e2s' }, 'Read the ', h('span', { class: 'notranslate' }, 'Brandname'), ' review')),
+        h('li', { id: 'e3' }, h('span', {}, h('svg', {}, h('path', {}))), h('span', { id: 'e3s' }, 'Press ', h('button', { type: 'button' }, 'here'), ' to continue'))),
+      h('details', {}, h('summary', { id: 's1' }, 'Shipping and returns', h('span', { css: { display: 'none' } }, h('svg', {}, h('path', {})))),
+        h('p', {}, 'Orders ship within two days'))));
   };
   const env = makeEnv({ gmStore: paired(), page });
   const before = pageSnap(env);
   await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const d1 = byId(env, 'd1');
-  assert.ok(trOf(d1), 'd1：有譯文（照舊在段落裡）');
-  for (const id of ['d1', 'd1s', 'd1b']) assert.equal(byId(env, id).classList.contains('imt-lite-part-hidden'), false, `${id}：根是段落自己 → 不藏`);
-  assert.equal(d1.getAttribute('data-imt-tr-only'), null);
-  const w = byId(env, 'd2w');
-  assert.ok(w.classList.contains('imt-lite-part-hidden'), 'd2：藏包住兩者的 SPAN');
-  assert.ok(isTr(w.nextSibling), 'd2：譯文緊接在它後面');
-  assert.equal(w.nextSibling.parentNode, byId(env, 'd2a'));
-  assert.equal(w.nextSibling.textContent, '譯:Members get early access to sales');
-  const bwl = byId(env, 'bwl');
-  assert.ok(bwl.classList.contains('imt-lite-part-hidden'), '按鈕：藏包住兩個帶字元素的 SPAN');
-  for (const id of ['bw1', 'bw2']) assert.equal(byId(env, id).classList.contains('imt-lite-part-hidden'), false, `${id}：不另外標`);
-  assert.ok(isTr(bwl.nextSibling), '按鈕：譯文緊接在帶字的根後面');
-  assert.equal(trOf(byId(env, 'bw')), bwl.nextSibling, '按鈕：譯文仍在按鈕裡');
-  assert.deepEqual(partHidden(env).map((e) => e.id).sort(), ['bwl', 'd2w']);
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(byId(env, 'd1')), ['譯:Free shipping ', '譯:on every order']);
+  assert.deepEqual(textsUnder(byId(env, 'd2a')), ['譯:Members get ', '譯:early access to sales'], '連結裡的兩個節點各自換、連結還是原本的元素');
+  assert.deepEqual(textsUnder(byId(env, 'e1l')), ['譯:Quantity to order ']);
+  assert.ok(byId(env, 'e1l').querySelector('input'), '輸入框原樣');
+  assert.deepEqual(textsUnder(byId(env, 'e2s')), ['譯:Read the ', 'Brandname', ' 譯:review'], '不翻譯的字原樣');
+  assert.deepEqual(textsUnder(byId(env, 'e3s')), ['譯:Press ', '譯:here', ' 譯:to continue']);
+  assert.deepEqual(textsUnder(byId(env, 's1')), ['譯:Shipping and returns'], 'SUMMARY：藏著的圖示不動');
+  assert.equal(allTr(env).length, 0);
   click(env);
   await settle(env);
   assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
   assert.deepEqual(env.by('web-error'), []);
 });
-
-test('0.9.7 帶字的根裡有被跳過的內容或表單元件（輸入框、按鈕、不翻譯的字）：不藏（維持雙語）', async () => {
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('main', {}, h('ul', {},
-      h('li', { id: 'e1' }, h('span', {}, h('svg', {}, h('path', {}))), h('label', { id: 'e1l' }, 'Quantity to order ', h('input', { type: 'number' }))),
-      h('li', { id: 'e2' }, h('span', {}, h('svg', {}, h('path', {}))), h('span', { id: 'e2s' }, 'Read the ', h('span', { class: 'notranslate' }, 'Brandname'), ' review')),
-      h('li', { id: 'e3' }, h('span', {}, h('svg', {}, h('path', {}))), h('span', { id: 'e3s' }, 'Press ', h('button', { type: 'button' }, 'here'), ' to continue')))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  for (const id of ['e1', 'e2', 'e3']) assert.ok(trOf(byId(env, id)), `${id}：有譯文、照舊在段落裡`);
-  assert.deepEqual(partHidden(env), [], '一個都不藏');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.7 SUMMARY 的字直接在自己身上（旁邊一個 display:none 的圖示）：維持雙語、不藏', async () => {
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('main', {}, h('details', {},
-      h('summary', { id: 's1' }, 'Shipping and returns', h('span', { css: { display: 'none' } }, h('svg', {}, h('path', {})))),
-      h('p', {}, 'Orders ship within two days'))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const s = byId(env, 's1');
-  assert.ok(trOf(s), '譯文在 SUMMARY 裡');
-  assert.equal(s.getAttribute('data-imt-tr-only'), null);
-  assert.equal(s.classList.contains('imt-lite-src-hidden'), false);
-  assert.deepEqual(partHidden(env), []);
-});
-
-test('0.9.7 顯示方式就地切換：僅譯文 → 雙語 → 僅譯文都對、不重送；還原後沒有殘留（class、譯文、原文位置）', async () => {
-  const env = makeEnv({ gmStore: paired(), page: iconLinkPage });
-  const before = pageSnap(env);
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const n = env.syncs().length;
-  checkIconLinks(env, 'translation', '僅譯文');
-  await switchMode(env, 'dual');
-  checkIconLinks(env, 'dual', '切到雙語');
-  assert.deepEqual(partHidden(env), []);
-  await switchMode(env, 'translation');
-  checkIconLinks(env, 'translation', '切回僅譯文');
-  assert.equal(env.syncs().length, n, '切換不送請求');
-  click(env);
-  await settle(env);
-  assert.deepEqual(partHidden(env), [], '還原零殘留');
-  assert.equal(allTr(env).length, 0);
-  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.7 網站把連結裡帶字的 SPAN 換成同文字的新 SPAN（插在譯文後面）、或把整個連結換掉：標記與同一個譯文節點跟到新 SPAN 後面；不重送；還原零殘留', async () => {
-  const env = makeEnv({ gmStore: paired(), page: iconLinkPage });
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const n = env.syncs().length;
-  const step = async () => { await settle(env); env.ioFire(); await settle(env); };
-  // (1) A 裡的帶字 SPAN 換新、新的插在譯文後面
-  const la1 = byId(env, 'la1');
-  const old1 = byId(env, 'ta1');
-  const tr1 = old1.nextSibling;
-  assert.ok(isTr(tr1), '前提');
-  const next1 = env.h('span', { css: { display: 'block' } }, 'Open the user guide');
-  la1.appendChild(next1);
-  old1.remove();
-  await step();
-  assert.equal(old1.classList.contains('imt-lite-part-hidden'), false, '舊 SPAN 不留標記');
-  assert.ok(next1.classList.contains('imt-lite-part-hidden'), '新 SPAN 藏起來');
-  assert.equal(next1.nextSibling, tr1, '同一個譯文節點搬到新 SPAN 後面');
-  assert.equal(la1.querySelectorAll('[data-imt-tr]').length, 1);
-  // (2) 整個連結換掉（舊譯文跟著舊連結離開）
-  const li = byId(env, 'b1');
-  const oldA = byId(env, 'lb1');
-  const tr2 = byId(env, 'tb1').nextSibling;
-  assert.ok(isTr(tr2), '前提');
-  const label2 = env.h('span', { css: { display: 'block' } }, 'Check your order history');
-  const newA = env.h('a', { href: '/orders', css: { display: 'flex' } }, env.h('span', {}, env.h('svg', {}, env.h('path', {}))), label2);
-  li.insertBefore(newA, oldA);
-  oldA.remove();
-  await step();
-  assert.ok(label2.classList.contains('imt-lite-part-hidden'), '新連結裡的帶字 SPAN 藏起來');
-  assert.ok(isTr(label2.nextSibling), '譯文在新連結裡、緊接在帶字 SPAN 後面');
-  assert.equal(label2.nextSibling.textContent, '譯:Check your order history');
-  assert.equal(allTr(env).filter((t) => within(t, li)).length, 1);
-  // (3) 整個連結換成帶字的 SPAN 裡也有圖示的新連結：不能單獨藏 → 拿掉標記、譯文回到雙語的一般位置（段落最後）
-  const li3 = byId(env, 'a1');
-  const oldA3 = byId(env, 'la1');
-  const label3 = env.h('span', { css: { display: 'block' } }, env.h('svg', {}, env.h('path', {})), 'Open the user guide');
-  li3.insertBefore(env.h('a', { href: '/guide', css: { display: 'flex' } }, label3), oldA3);
-  oldA3.remove();
-  await step();
-  assert.equal(label3.classList.contains('imt-lite-part-hidden'), false, '新的帶字 SPAN 裡有圖示：不藏');
-  assert.equal(next1.classList.contains('imt-lite-part-hidden'), false, '舊的標記拿掉');
-  const trs3 = allTr(env).filter((t) => within(t, li3));
-  assert.equal(trs3.length, 1, '一個譯文');
-  assert.equal(li3.childNodes[li3.childNodes.length - 1], trs3[0], '譯文在段落最後（雙語的一般位置）');
-  assert.equal(trs3[0].textContent, '譯:Open the user guide');
-  assert.equal(trs3[0].style.props['margin-top'], undefined, '取代用的樣式不留');
-  assert.deepEqual(partHidden(env), [label2, byId(env, 'tc1')], '其他段落照舊藏著');
-  assert.equal(env.syncs().length, n, '不重翻、不重送');
-  click(env);
-  await settle(env);
-  assert.deepEqual(partHidden(env), [], '還原零殘留');
-  assert.equal(allTr(env).length, 0);
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-// ---------------------------------------------------------------------------
-// 0.9.7 硬條件：僅譯文模式下，帶字的根在連結（a[href]）或按鈕裡時，譯文一定留在那個連結裡、點得到；
-// 連結本身不藏、不因藏原文縮成 0（做不到就維持雙語）
-// ---------------------------------------------------------------------------
-
-const trOnlyEls = (env) => env.dom.document.querySelectorAll('[data-imt-tr-only]');
-// 「點得到」：譯文在連結裡；連結和它的祖先都沒有被藏（part-hidden／src-hidden），祖先也沒有字級 0；
-// 譯文到連結之間沒有被藏的元素；連結自己字級 0 時，譯文是它的直接子節點並用 important 還原成實際字級
-function assertClickable(env, a, at) {
-  const trs = allTr(env).filter((t) => within(t, a));
-  assert.equal(trs.length, 1, `${at}：連結裡恰好一個譯文`);
-  const t = trs[0];
-  for (let n = a; n && n !== env.dom.body; n = n.parentNode) {
-    assert.equal(n.classList.contains('imt-lite-part-hidden'), false, `${at}：${n.tagName} 沒有 part-hidden`);
-    assert.equal(n.classList.contains('imt-lite-src-hidden'), false, `${at}：${n.tagName} 沒有 src-hidden`);
-    if (n !== a) assert.equal(n.getAttribute('data-imt-tr-only'), null, `${at}：連結外層 ${n.tagName} 沒有字級 0`);
-  }
-  for (let n = t; n && n !== a; n = n.parentNode) {
-    assert.equal(n.classList.contains('imt-lite-part-hidden'), false, `${at}：譯文這一路沒有被藏`);
-    if (n !== t) assert.equal(n.getAttribute('data-imt-tr-only'), null, `${at}：譯文這一路沒有字級 0`);
-  }
-  if (a.getAttribute('data-imt-tr-only') !== null) {
-    assert.equal(t.parentNode, a, `${at}：連結字級 0 時譯文是它的直接子節點`);
-    assert.equal(t.style.prio['font-size'], 'important', `${at}：譯文還原字級`);
-    assert.notEqual(parseFloat(t.style.props['font-size']), 0, `${at}：譯文字級不是 0`);
-  }
-  return t;
-}
 
 const svg0 = (h) => h('svg', {}, h('path', {}));
 function linkRulePage(h, dom) {
@@ -3518,61 +3413,38 @@ function linkRulePage(h, dom) {
     h('p', { id: 'l6' }, h('a', { id: 'l6a', href: '/f' }, 'Read the full announcement'))));
 }
 
+// 雙語：插入位置照舊（段落最後／段落後面）；僅譯文：每個連結裡的字原地換、譯文就在連結裡（點得到）
 function checkLinkRule(env, mode, tag) {
-  const tr = mode === 'translation';
-  // L1 LI > svg + A(字)、L2 LI > A(字) + UL、L6 P > A(字)：字直接在連結上 → 連結字級 0、譯文放進連結；圖示不動
-  for (const [id, aId] of [['l1', 'l1a'], ['l2', 'l2a'], ['l6', 'l6a']]) {
-    const a = byId(env, aId);
-    if (tr) {
-      assertClickable(env, a, `${tag}／${id}`);
-      assert.equal(a.getAttribute('data-imt-tr-only'), '1', `${tag}／${id}：字級 0 設在連結上`);
-    }
+  if (mode === 'translation') {
+    const want = {
+      l1a: ['譯:Download the latest manual'], l2a: ['譯:Account settings overview'], l2c: ['譯:Change your password here'],
+      l3a: ['譯:Spring sale ', '譯:starts this week'], l4a: ['譯:Contact customer support'], l5a: ['譯:Privacy policy statement'],
+      l6a: ['譯:Read the full announcement'], l7s: ['譯:Read ', '譯:the full guide', ' 譯:before ordering'],
+    };
+    for (const [id, texts] of Object.entries(want)) assert.deepEqual(textsUnder(byId(env, id)), texts, `${tag}／${id}`);
+    assert.equal(allTr(env).length, 0, `${tag}：沒有譯文元素`);
+    return;
   }
-  if (tr) {
-    // L3 A > svg + SPAN + B：藏兩個帶字的子元素、譯文接在後面（在連結裡）
-    const t3 = assertClickable(env, byId(env, 'l3a'), `${tag}／L3`);
-    assert.deepEqual(['l3s', 'l3b'].map((i) => byId(env, i).classList.contains('imt-lite-part-hidden')), [true, true]);
-    assert.equal(byId(env, 'l3b').nextSibling, t3, 'L3：譯文接在最後一個帶字元素後面');
-    assert.equal(byId(env, 'l3a').getAttribute('data-imt-tr-only'), null);
-    // L5 LI > A[flex] > SPAN[block](字)（沒有圖示、原本整段藏）：藏 SPAN、譯文接在後面；LI 不設字級 0
-    const t5 = assertClickable(env, byId(env, 'l5a'), `${tag}／L5`);
-    assert.equal(byId(env, 'l5s').nextSibling, t5);
-    assert.ok(byId(env, 'l5s').classList.contains('imt-lite-part-hidden'));
-    assert.equal(byId(env, 'l5').getAttribute('data-imt-tr-only'), null, 'L5：LI 不設字級 0');
-    // L6 P > A(字)（外掛式）：段落不整段藏
-    assert.equal(byId(env, 'l6').classList.contains('imt-lite-src-hidden'), false, 'L6：段落不藏');
-    assert.equal(nextTr(byId(env, 'l6')), null, 'L6：譯文不在段落後面');
-    // L2 子清單照一般規則（單純 LI：字級 0）
-    assert.equal(byId(env, 'l2c').getAttribute('data-imt-tr-only'), '1');
-    assert.equal(byId(env, 'l2').getAttribute('data-imt-tr-only'), null, 'L2：外層 LI 不設字級 0');
-  }
-  // L4 A > svg + 字（字直接在連結上、連結裡有圖示）、L7 帶字的根裡有連結：做不到 → 雙語（什麼都不藏、譯文照舊在段落最後）
-  for (const id of ['l4', 'l7']) {
+  for (const id of ['l1', 'l2', 'l3', 'l4', 'l5', 'l7']) {
     const li = byId(env, id);
-    assert.equal(li.childNodes[li.childNodes.length - 1], trOf(li), `${tag}／${id}：譯文照舊在段落最後`);
-    assert.equal(li.getAttribute('data-imt-tr-only'), null, `${tag}／${id}`);
-    assert.equal([...li.descendants()].some((n) => n.classList.contains('imt-lite-part-hidden') || n.getAttribute('data-imt-tr-only') !== null), false, `${tag}／${id}：不藏`);
+    const t = trOf(li);
+    assert.ok(t, `${tag}／${id}：雙語照舊在段落裡`);
+    if (id !== 'l2') assert.equal(li.childNodes[li.childNodes.length - 1], t, `${tag}／${id}：在段落最後`);
   }
-  if (!tr) {
-    assert.deepEqual(partHidden(env), [], `${tag}：雙語不藏`);
-    assert.deepEqual(trOnlyEls(env), [], `${tag}：雙語沒有字級 0`);
-    for (const id of ['l1', 'l2', 'l3', 'l5']) {
-      const li = byId(env, id);
-      const t = trOf(li);
-      assert.ok(t, `${tag}／${id}：雙語照舊在段落裡`);
-      if (id !== 'l2') assert.equal(li.childNodes[li.childNodes.length - 1], t, `${tag}／${id}：在段落最後`);
-    }
-    assert.ok(nextTr(byId(env, 'l6')), `${tag}／L6：雙語照舊接在段落後面`);
-  }
+  assert.ok(nextTr(byId(env, 'l6')), `${tag}／L6：雙語照舊接在段落後面`);
 }
 
-test('0.9.7 連結硬條件：LI > svg + A(字)、LI > A(字) + UL、A > svg + SPAN + B、LI > A[flex] > SPAN(字)、P > A(字) 的譯文都在連結裡且點得到；A > svg + 字、根裡有連結的維持雙語；雙語不變；還原和觸發前完全相同', async () => {
+test('0.9.7→原地換字 連結硬條件：各種連結形狀（LI > svg + A、A > svg + SPAN + B、A[flex] > SPAN、P > A、段落裡夾連結）僅譯文都在連結裡原地換字；雙語位置照舊；還原和觸發前完全相同', async () => {
   for (const displayMode of ['translation', 'dual']) {
     const env = makeEnv({ gmStore: paired(), page: linkRulePage });
     const before = pageSnap(env);
+    let clicks = 0;
+    byId(env, 'l1a').addEventListener('click', () => { clicks++; });
     await trigger(env, SETTINGS({ general: { displayMode } }));
-    await answerAll(env);
+    await answerAll(env, markEcho);
     checkLinkRule(env, displayMode, displayMode);
+    byId(env, 'l1a').fire('click');
+    assert.equal(clicks, 1, '連結還是原本的元素、點得到');
     click(env);
     await settle(env);
     assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
@@ -3580,418 +3452,66 @@ test('0.9.7 連結硬條件：LI > svg + A(字)、LI > A(字) + UL、A > svg + S
   }
 });
 
-test('0.9.7 連結硬條件：僅譯文 → 雙語 → 僅譯文就地切換都對（切到雙語時連結沒有字級 0、沒有被藏的子元素）、不重送；還原零殘留', async () => {
-  const env = makeEnv({ gmStore: paired(), page: linkRulePage });
-  const before = pageSnap(env);
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const n = env.syncs().length;
-  checkLinkRule(env, 'translation', '僅譯文');
-  await switchMode(env, 'dual');
-  checkLinkRule(env, 'dual', '切到雙語');
-  for (const id of ['l1a', 'l2a', 'l3a', 'l5a', 'l6a']) assert.equal(byId(env, id).getAttribute('data-imt-tr-only'), null, `${id}：切到雙語拿掉字級 0`);
-  await switchMode(env, 'translation');
-  checkLinkRule(env, 'translation', '切回僅譯文');
-  assert.equal(env.syncs().length, n, '切換不送請求');
-  click(env);
-  await settle(env);
-  assert.deepEqual(partHidden(env), []);
-  assert.deepEqual(trOnlyEls(env), []);
-  assert.equal(allTr(env).length, 0);
-  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
-  assert.deepEqual(env.by('web-error'), []);
+test('0.9.7→原地換字 顯示方式就地切換：僅譯文 → 雙語 → 僅譯文都對、不重送；還原零殘留', async () => {
+  for (const page of [iconLinkPage, linkRulePage]) {
+    const env = makeEnv({ gmStore: paired(), page });
+    const before = pageSnap(env);
+    await trigger(env, TR_ONLY);
+    await answerAll(env, markEcho);
+    const n = env.syncs().length;
+    const check = page === iconLinkPage ? checkIconLinks : checkLinkRule;
+    check(env, 'translation', '僅譯文');
+    await switchMode(env, 'dual');
+    check(env, 'dual', '切到雙語');
+    await switchMode(env, 'translation');
+    check(env, 'translation', '切回僅譯文');
+    assert.equal(env.syncs().length, n, '切換不送請求');
+    click(env);
+    await settle(env);
+    assert.equal(allTr(env).length, 0);
+    assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+    assert.deepEqual(env.by('web-error'), []);
+  }
 });
 
-test('0.9.7 連結硬條件：字直接在連結上（連結字級 0）時網站把整個連結換成同文字的新連結 → 譯文跟到新連結裡、舊連結不留標記；不重送；還原零殘留', async () => {
-  const env = makeEnv({ gmStore: paired(), page: linkRulePage });
+test('0.9.7→原地換字 網站把連結裡帶字的 SPAN 換成同文字的新 SPAN、把整個連結換成同文字的新連結（含帶圖示的）→ 新節點照對照表換字、不重送；還原零殘留', async () => {
+  const env = makeEnv({ gmStore: paired(), page: iconLinkPage });
   await trigger(env, TR_ONLY);
-  await answerAll(env);
+  await answerAll(env, markEcho);
   const n = env.syncs().length;
-  const li = byId(env, 'l1');
-  const oldA = byId(env, 'l1a');
-  assert.equal(oldA.getAttribute('data-imt-tr-only'), '1', '前提');
-  const newA = env.h('a', { href: '/a' }, 'Download the latest manual');
-  li.insertBefore(newA, oldA);
+  const step = async () => { await settle(env); env.ioFire(); await settle(env); };
+  const la1 = byId(env, 'la1');
+  const old1 = byId(env, 'ta1');
+  const next1 = env.h('span', { css: { display: 'block' } }, 'Open the user guide');
+  la1.appendChild(next1);
+  old1.remove();
+  await step();
+  assert.deepEqual(textsUnder(next1), ['譯:Open the user guide'], '新 SPAN 換字');
+  const li = byId(env, 'b1');
+  const oldA = byId(env, 'lb1');
+  const label2 = env.h('span', { css: { display: 'block' } }, 'Check your order history');
+  li.insertBefore(env.h('a', { href: '/orders', css: { display: 'flex' } }, env.h('span', {}, env.h('svg', {}, env.h('path', {}))), label2), oldA);
   oldA.remove();
-  await settle(env);
-  env.ioFire();
-  await settle(env);
-  assertClickable(env, newA, '換新後');
-  assert.equal(newA.getAttribute('data-imt-tr-only'), '1');
-  assert.equal(oldA.getAttribute('data-imt-tr-only'), null, '舊連結不留標記');
-  assert.equal(allTr(env).filter((t) => within(t, li)).length, 1);
+  await step();
+  assert.deepEqual(textsUnder(label2), ['譯:Check your order history'], '新連結裡的字換好');
+  const li3 = byId(env, 'a1');
+  const label3 = env.h('span', { css: { display: 'block' } }, env.h('svg', {}, env.h('path', {})), 'Open the user guide');
+  li3.insertBefore(env.h('a', { href: '/guide', css: { display: 'flex' } }, label3), la1);
+  la1.remove();
+  await step();
+  assert.deepEqual(textsUnder(label3), ['譯:Open the user guide'], '帶圖示的新 SPAN：只換字');
   assert.equal(env.syncs().length, n, '不重翻、不重送');
-  click(env);
-  await settle(env);
-  assert.deepEqual(trOnlyEls(env), []);
-  assert.deepEqual(partHidden(env), []);
   assert.equal(allTr(env).length, 0);
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-// ---------------------------------------------------------------------------
-// 0.9.7 Codex 審查後
-// ---------------------------------------------------------------------------
-
-// 元素自己或祖先（到 body 為止）被藏：part-hidden／src-hidden／字級 0
-const hiddenByUs = (env, n) => {
-  for (let k = n; k && k !== env.dom.body; k = k.parentNode) {
-    if (k.classList.contains('imt-lite-part-hidden') || k.classList.contains('imt-lite-src-hidden') || k.getAttribute('data-imt-tr-only') !== null) return true;
-  }
-  return false;
-};
-
-test('0.9.7 審查 #1：僅譯文時網站把只有字的連結換成「同樣文字＋圖示／輸入框」（文字沒變）→ 依當下內容重算藏法：新的圖示、輸入框不跟著藏；不重送', async () => {
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('main', {},
-      h('p', { id: 'm1' }, h('a', { id: 'm1a', href: '/x' }, 'Track your delivery status')),
-      h('p', { id: 'm2' }, h('a', { id: 'm2a', href: '/y' }, 'Choose the gift quantity'))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const n = env.syncs().length;
-  assert.equal(byId(env, 'm1a').getAttribute('data-imt-tr-only'), '1', '前提：字直接在連結上');
-  const icon = env.h('svg', {}, env.h('path', {}));
-  const input = env.h('input', { type: 'number' });
-  const m1 = byId(env, 'm1');
-  const m2 = byId(env, 'm2');
-  m1.insertBefore(env.h('span', {}, 'Track your delivery status'), byId(env, 'm1a'));
-  m1.insertBefore(icon, byId(env, 'm1a'));
-  byId(env, 'm1a').remove();
-  m2.insertBefore(env.h('span', {}, 'Choose the gift quantity'), byId(env, 'm2a'));
-  m2.insertBefore(input, byId(env, 'm2a'));
-  byId(env, 'm2a').remove();
-  await settle(env);
-  env.ioFire();
-  await settle(env);
-  assert.equal(hiddenByUs(env, icon), false, '新的圖示不藏');
-  assert.equal(hiddenByUs(env, input), false, '新的輸入框不藏');
-  for (const p of [m1, m2]) assert.equal(allTr(env).filter((t) => within(t, p) || t === p.nextSibling).length, 1, '譯文還在');
-  assert.equal(env.syncs().length, n, '不重送');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.7 審查 #2：帶字的根自己或裡面有可聚焦元素（tabindex ≥ 0）或互動角色（role=button 等）→ 不局部藏（雙語）；tabindex=-1 照常藏', async () => {
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('main', {}, h('ul', {},
-      h('li', { id: 'r1' }, svg0(h), h('span', { id: 'r1s', role: 'button', tabindex: '0' }, 'Add to favourites')),
-      h('li', { id: 'r2' }, svg0(h), h('span', { id: 'r2s' }, h('span', { tabindex: '0' }, 'Compare'), ' with similar items')),
-      h('li', { id: 'r4' }, svg0(h), h('span', { id: 'r4s', role: 'switch' }, 'Notify me when available')),
-      h('li', { id: 'r3' }, svg0(h), h('span', { id: 'r3s', tabindex: '-1' }, 'Shipping information')))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  for (const id of ['r1s', 'r2s', 'r4s']) assert.equal(byId(env, id).classList.contains('imt-lite-part-hidden'), false, `${id}：不藏`);
-  for (const id of ['r1', 'r2', 'r4']) assert.ok(trOf(byId(env, id)), `${id}：雙語，譯文照舊在段落裡`);
-  assert.ok(byId(env, 'r3s').classList.contains('imt-lite-part-hidden'), 'r3：tabindex=-1 照常藏');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.7 審查 #3：字直接在連結上、連結的內距或最小寬高用 em 設（字級 0 會縮成 0）→ 不設字級 0、維持雙語；用 px 設的照常放進連結', async () => {
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('main', {},
-      h('p', { id: 'e1' }, h('a', { id: 'e1a', href: '/a', css: { paddingLeft: '1em', paddingRight: '1em' } }, 'View all new arrivals')),
-      h('p', { id: 'e3' }, h('a', { id: 'e3a', href: '/c', css: { minHeight: '2.5em' } }, 'Open the store locator')),
-      h('p', { id: 'e2' }, h('a', { id: 'e2a', href: '/b', css: { paddingLeft: '8px', minHeight: '40px' } }, 'View all best sellers'))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  const before = pageSnap(env);
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  for (const id of ['e1', 'e3']) {
-    const a = byId(env, `${id}a`);
-    assert.equal(a.getAttribute('data-imt-tr-only'), null, `${id}：連結不設字級 0`);
-    assert.equal(env.ctx.getComputedStyle(a)[id === 'e1' ? 'paddingLeft' : 'minHeight'], id === 'e1' ? '16px' : '40px', `${id}：點擊範圍不變`);
-    assert.ok(nextTr(byId(env, id)), `${id}：雙語，譯文照舊接在段落後面`);
-    assert.equal(byId(env, id).classList.contains('imt-lite-src-hidden'), false);
-  }
-  assertClickable(env, byId(env, 'e2a'), 'e2');
-  assert.equal(byId(env, 'e2a').getAttribute('data-imt-tr-only'), '1', 'e2：px 的照常');
   click(env);
   await settle(env);
-  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.7 審查 #4：網站把藏著的行內帶字元素換成同文字、樣式不同的區塊元素 → 同一個譯文節點搬過去並依新的元素重算 display／字級／粗細／字色；不重送', async () => {
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('main', {}, h('ul', {},
-      h('li', { id: 'w1' }, h('a', { id: 'w1a', href: '/x', css: { display: 'flex' } }, svg0(h),
-        h('span', { id: 'w1s', css: { display: 'inline', fontSize: '13px', fontWeight: '400', color: 'rgb(150, 0, 0)' } }, 'Weekly deals and offers'))))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const n = env.syncs().length;
-  const old = byId(env, 'w1s');
-  const t = old.nextSibling;
-  assert.ok(isTr(t), '前提');
-  assert.deepEqual([t.style.props.display, t.style.props['font-size'], t.style.props.color], ['inline', '13px', 'rgb(150, 0, 0)'], '前提');
-  const next = env.h('div', { css: { display: 'block', fontSize: '20px', fontWeight: '700', color: 'rgb(0, 90, 0)' } }, 'Weekly deals and offers');
-  byId(env, 'w1a').appendChild(next);
-  old.remove();
-  await settle(env);
-  env.ioFire();
-  await settle(env);
-  assert.ok(next.classList.contains('imt-lite-part-hidden'), '新的元素藏起來');
-  assert.equal(next.nextSibling, t, '同一個譯文節點');
-  assert.deepEqual([t.style.props.display, t.style.props['font-size'], t.style.props['font-weight'], t.style.props.color],
-    ['block', '20px', '700', 'rgb(0, 90, 0)'], '依新的元素重算');
-  assert.equal(t.style.props['margin-top'], '0');
-  assert.equal(env.syncs().length, n, '不重送');
+  assert.deepEqual(textsUnder(label3), ['Open the user guide'], '還原：放回原文');
+  assert.deepEqual(textsUnder(label2), ['Check your order history']);
   assert.deepEqual(env.by('web-error'), []);
 });
 
 // ---------------------------------------------------------------------------
-// 0.9.7 Codex 驗收後（變形）
-// ---------------------------------------------------------------------------
-
-test('0.9.7 驗收 #1：原本整段藏的段落（字直接在段落上＋連結），網站把連結換成同文字＋圖示／輸入框 → 重新評估藏法：新的圖示、輸入框不跟著藏；沿用現有譯文、不重送', async () => {
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('main', {},
-      h('p', { id: 'z1' }, 'Please read our ', h('a', { id: 'z1a', href: '/r' }, 'return policy')),
-      h('p', { id: 'z2' }, 'Please pick a ', h('a', { id: 'z2a', href: '/s' }, 'size option'))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const n = env.syncs().length;
-  const z1 = byId(env, 'z1');
-  const z2 = byId(env, 'z2');
-  assert.ok(z1.classList.contains('imt-lite-src-hidden'), '前提：整段藏');
-  const icon = env.h('svg', {}, env.h('path', {}));
-  const input = env.h('input', { type: 'text' });
-  z1.insertBefore(env.h('span', {}, 'return policy'), byId(env, 'z1a'));
-  z1.insertBefore(icon, byId(env, 'z1a'));
-  byId(env, 'z1a').remove();
-  z2.insertBefore(env.h('span', {}, 'size option'), byId(env, 'z2a'));
-  z2.insertBefore(input, byId(env, 'z2a'));
-  byId(env, 'z2a').remove();
-  await settle(env);
-  env.ioFire();
-  await settle(env);
-  assert.equal(hiddenByUs(env, icon), false, '新的圖示不藏');
-  assert.equal(hiddenByUs(env, input), false, '新的輸入框不藏');
-  for (const p of [z1, z2]) {
-    assert.ok(nextTr(p), '譯文還在（雙語）');
-    assert.equal(nextTr(p).textContent, `譯:${p === z1 ? 'Please read our return policy' : 'Please pick a size option'}`);
-  }
-  assert.equal(env.syncs().length, n, '不重送');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.7 驗收 #3：連結有轉場時，試設字級 0 量內距不會讀到轉場起點的舊值（量的期間關掉轉場）；量完不留痕跡；字級 0 的樣式規則不永久關轉場', async () => {
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('main', {},
-      h('p', { id: 't1' }, h('a', { id: 't1a', href: '/a', css: { paddingLeft: '1em', transition: 'padding 0.2s' } }, 'See every color option')),
-      h('p', { id: 't2' }, h('a', { id: 't2a', href: '/b', css: { paddingLeft: '8px', transition: 'all 0.2s' } }, 'See every size option'))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  const before = pageSnap(env);
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const t1a = byId(env, 't1a');
-  assert.equal(t1a.getAttribute('data-imt-tr-only'), null, 't1：em 內距＋轉場 → 不設字級 0');
-  assert.ok(nextTr(byId(env, 't1')), 't1：雙語');
-  assert.equal(t1a.style.props.transition, undefined, 't1：量完不留行內轉場');
-  assert.equal(t1a.getAttribute('style'), null, 't1：不留 style 屬性');
-  assert.equal(byId(env, 't2a').getAttribute('data-imt-tr-only'), '1', 't2：px 內距照常');
-  assert.equal(byId(env, 't2a').style.props.transition, undefined, 't2：不留行內轉場');
-  const css = env.dom.document.getElementById('imt-lite-web-style').textContent;
-  assert.ok(css.split('\n').includes('[data-imt-tr-only]{font-size:0 !important;}'), css);
-  assert.doesNotMatch(css, /transition/, '樣式表裡沒有永久的轉場覆寫');
-  click(env);
-  await settle(env);
-  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.7 驗收 #4：搬移譯文時先量新的帶字元素再插入（依兄弟位置的樣式，例如 :last-child，和第一次插入時量的一致）', async () => {
-  const label = (h0, id) => h0('span', { id, css: { display: 'block', fontSize: '13px', lastChildFontSize: '20px' } }, 'Weekly deals and offers');
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('main', {}, h('ul', {},
-      h('li', { id: 'v1' }, h('a', { id: 'v1a', href: '/x', css: { display: 'flex' } }, svg0(h), label(h, 'v1s'))))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const old = byId(env, 'v1s');
-  const t = old.nextSibling;
-  assert.ok(isTr(t), '前提');
-  assert.equal(t.style.props['font-size'], '20px', '前提：第一次插入時量的是插入前（帶字元素是最後一個子節點）');
-  const next = label(env.h, 'v1n');
-  byId(env, 'v1a').appendChild(next);   // 新的帶字元素在譯文後面、是最後一個子節點
-  old.remove();
-  await settle(env);
-  env.ioFire();
-  await settle(env);
-  assert.equal(next.nextSibling, t, '同一個譯文節點搬到新元素後面');
-  assert.equal(t.style.props['font-size'], '20px', '搬移時也是插入前量');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-// ---------------------------------------------------------------------------
-// 0.9.7 Codex 最後驗收後
-// ---------------------------------------------------------------------------
-
-// 段落相關的譯文（段落裡或緊接在段落後面）
-const trsOf = (env, p) => allTr(env).filter((t) => within(t, p) || t === p.nextSibling);
-
-test('0.9.7 終驗 #1：整段藏的段落（外掛式／內嵌式），網站把內容換成同文字的「連結（圖示＋帶字 SPAN）」或「只有字的連結」→ 舊的整段藏清乾淨、改成在連結裡藏；圖示看得到、譯文點得到；不重送', async () => {
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('main', {},
-      h('p', { id: 'y1' }, 'Read the full buying guide'),
-      h('ul', {}, h('li', { id: 'y2' }, 'Open your account settings')),
-      h('p', { id: 'y4' }, 'Read our privacy policy')));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  const before = pageSnap(env);
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const n = env.syncs().length;
-  const [y1, y2, y4] = ['y1', 'y2', 'y4'].map((id) => byId(env, id));
-  assert.ok(y1.classList.contains('imt-lite-src-hidden'), '前提：外掛式整段藏');
-  assert.equal(y2.getAttribute('data-imt-tr-only'), '1', '前提：內嵌式整段藏');
-  assert.ok(y4.classList.contains('imt-lite-src-hidden'), '前提');
-  const swap = (p, a) => { const old = p.childNodes[0]; p.appendChild(a); old.remove(); };
-  const icon1 = svg0(env.h);
-  const s1 = env.h('span', {}, 'Read the full buying guide');
-  const a1 = env.h('a', { href: '/g', css: { display: 'flex' } }, icon1, s1);
-  const icon2 = svg0(env.h);
-  const s2 = env.h('span', {}, 'Open your account settings');
-  const a2 = env.h('a', { href: '/s', css: { display: 'flex' } }, icon2, s2);
-  const a4 = env.h('a', { href: '/p' }, 'Read our privacy policy');
-  swap(y1, a1);
-  swap(y2, a2);
-  swap(y4, a4);
-  await settle(env);
-  env.ioFire();
-  await settle(env);
-  assert.equal(y1.classList.contains('imt-lite-src-hidden'), false, 'y1：整段藏的 class 清掉');
-  assert.equal(y2.getAttribute('data-imt-tr-only'), null, 'y2：段落的字級 0 清掉');
-  assert.equal(y4.classList.contains('imt-lite-src-hidden'), false, 'y4：整段藏的 class 清掉');
-  for (const [p, a, s, icon] of [[y1, a1, s1, icon1], [y2, a2, s2, icon2]]) {
-    assert.equal(hiddenByUs(env, icon), false, `${p.id}：圖示看得到`);
-    assert.ok(s.classList.contains('imt-lite-part-hidden'), `${p.id}：只藏帶字的 SPAN`);
-    assert.equal(s.nextSibling, assertClickable(env, a, p.id), `${p.id}：譯文緊接在 SPAN 後面、點得到`);
-    assert.equal(trsOf(env, p).length, 1, `${p.id}：只有一個譯文`);
-  }
-  assertClickable(env, a4, 'y4');
-  assert.equal(a4.getAttribute('data-imt-tr-only'), '1', 'y4：字直接在連結上 → 連結字級 0');
-  assert.equal(trsOf(env, y4).length, 1);
-  assert.equal(env.syncs().length, n, '不重送');
-  click(env);
-  await settle(env);
-  assert.deepEqual(partHidden(env), []);
-  assert.deepEqual(trOnlyEls(env), []);
-  assert.equal(env.dom.document.querySelectorAll('.imt-lite-src-hidden').length, 0);
-  assert.equal(allTr(env).length, 0);
-  assert.notEqual(pageSnap(env), before, '（網站自己換過內容，只比對沒有殘留）');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.7 終驗 #1（反向）：局部藏的段落，網站把圖示拿掉（文字不變、變成可整段藏）→ 局部藏清乾淨、改成整段藏；不重送', async () => {
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('main', {}, h('ul', {}, h('li', { id: 'y3' }, h('span', { id: 'y3i' }, svg0(h)), h('span', { id: 'y3s' }, 'Shipping information details')))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const n = env.syncs().length;
-  const li = byId(env, 'y3');
-  const s = byId(env, 'y3s');
-  assert.ok(s.classList.contains('imt-lite-part-hidden'), '前提：局部藏');
-  byId(env, 'y3i').remove();
-  await settle(env);
-  env.ioFire();
-  await settle(env);
-  assert.equal(s.classList.contains('imt-lite-part-hidden'), false, '局部藏的 class 清掉');
-  assert.equal(li.getAttribute('data-imt-tr-only'), '1', '改成整段藏');
-  assert.equal(trsOf(env, li).length, 1, '只有一個譯文');
-  assert.equal(li.childNodes[li.childNodes.length - 1], trOf(li), '譯文在段落最後');
-  assert.equal(trOf(li).style.props['margin-top'], undefined, '取代用的樣式不留');
-  assert.equal(env.syncs().length, n, '不重送');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.7 自查：整段藏的段落被網站用同樣文字整個重寫（譯文跟著被拿掉）→ 譯文用現有內容補回、不重送；不會留下「字級 0 卻沒有譯文」', async () => {
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('main', {}, h('ul', {}, h('li', { id: 'k1' }, 'Members save ten percent today')),
-      h('p', { id: 'k2' }, 'Orders over fifty dollars ship free')));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const n = env.syncs().length;
-  const li = byId(env, 'k1');
-  const p = byId(env, 'k2');
-  assert.equal(li.getAttribute('data-imt-tr-only'), '1', '前提：內嵌式整段藏');
-  assert.ok(p.classList.contains('imt-lite-src-hidden'), '前提：外掛式整段藏');
-  li.textContent = 'Members save ten percent today';   // 連同裡面的譯文一起換掉
-  p.textContent = 'Orders over fifty dollars ship free';
-  await settle(env);
-  env.ioFire();
-  await settle(env);
-  assert.equal(li.getAttribute('data-imt-tr-only'), '1', 'k1：照舊整段藏');
-  assert.ok(trOf(li), 'k1：譯文補回段落裡');
-  assert.equal(trOf(li).textContent, '譯:Members save ten percent today');
-  assert.equal(trsOf(env, li).length, 1);
-  assert.ok(nextTr(p), 'k2：外掛式譯文還在段落後面');
-  assert.equal(trsOf(env, p).length, 1);
-  assert.equal(env.syncs().length, n, '不重送');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.7 終驗 #3：不永久關網站的轉場——固定 px 內距、有底色轉場的連結翻譯後轉場仍在；整段藏的段落正式套用字級 0 時不播縮小動畫（套用那一刻關轉場），套用後轉場恢復；都不留 style 痕跡', async () => {
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('main', {},
-      h('p', { id: 'u1' }, h('a', { id: 'u1a', href: '/a', css: { paddingLeft: '12px', transition: 'background-color 0.2s' } }, 'Browse the spring collection')),
-      h('ul', {}, h('li', { id: 'u2', css: { paddingLeft: '1em', transition: 'padding 0.2s' } }, 'Free returns within thirty days'))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  const before = pageSnap(env);
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const css = env.dom.document.getElementById('imt-lite-web-style').textContent;
-  assert.doesNotMatch(css, /transition/, '樣式表裡沒有永久的轉場覆寫');
-  const a = byId(env, 'u1a');
-  assert.equal(a.getAttribute('data-imt-tr-only'), '1', 'u1：前提：連結字級 0');
-  assert.equal(env.ctx.getComputedStyle(a).transition, 'background-color 0.2s', 'u1：轉場仍在');
-  const li = byId(env, 'u2');
-  assert.equal(li.getAttribute('data-imt-tr-only'), '1', 'u2：前提：整段藏（內嵌式）');
-  assert.equal(env.ctx.getComputedStyle(li).paddingLeft, '0px', 'u2：套用時沒有播縮小動畫（直接是新值）');
-  assert.equal(env.ctx.getComputedStyle(li).transition, 'padding 0.2s', 'u2：套用後轉場恢復');
-  for (const el of [a, li]) {
-    assert.equal(el.style.props.transition, undefined, `${el.id}：不留行內轉場`);
-    assert.equal(el.getAttribute('style'), null, `${el.id}：不留 style 屬性`);
-  }
-  // 切到雙語再切回來：同樣不留痕跡
-  await switchMode(env, 'dual');
-  await switchMode(env, 'translation');
-  assert.equal(env.ctx.getComputedStyle(li).paddingLeft, '0px', 'u2：再套用一次也沒有動畫');
-  for (const el of [a, li]) assert.equal(el.style.props.transition, undefined, `${el.id}：切換後不留行內轉場`);
-  click(env);
-  await settle(env);
-  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-// ---------------------------------------------------------------------------
-// 0.9.8：SUMMARY 的字直接在自己身上、marker（三角形）不會顯示時，和「字直接在連結上」一樣設字級 0、譯文放進 SUMMARY；
-// 試設前後內距、最小寬高、底下所有 svg／img 的寬高有變就維持雙語；marker 會顯示的維持雙語
+// 0.9.8：頁首選單 SUMMARY。原地換字之後（plans/imt-lite-web-redesign.md）不再設字級 0：SUMMARY 裡的文字節點原地換，
+// marker、::before／::after 箭頭、背景圖、em 尺寸的 svg 都不受影響（不用再量、不用維持雙語）
 // ---------------------------------------------------------------------------
 
 const ALL_SCOPE = (displayMode) => SETTINGS({ general: { displayMode }, webpage: { scope: 'all' } });
@@ -4007,59 +3527,64 @@ const headerPage = (...builds) => (h, dom) => {
   dom.html.setAttribute('lang', 'en');
   dom.body.appendChild(h('header', {}, ...builds.map((b) => b(h))));
 };
-// 僅譯文時 SUMMARY 走字級 0：SUMMARY 自己設字級 0、譯文是它的直接子節點並用 important 還原成實際字級；圖示那層沒被動到
-function assertSummaryTrOnly(env, id, at) {
+// 僅譯文：SUMMARY 的第一個文字節點原地換、沒有譯文元素、沒有寫樣式或屬性
+function assertSummaryInPlace(env, id, at) {
   const s = byId(env, id);
-  assert.equal(s.getAttribute('data-imt-tr-only'), '1', `${at}：SUMMARY 字級 0`);
-  const t = trOf(s);
-  assert.ok(t, `${at}：譯文是 SUMMARY 的直接子節點`);
-  assert.ok(t.textContent.startsWith(`譯:Menu section ${id} items`), t.textContent);
-  assert.equal(t.style.prio['font-size'], 'important', `${at}：譯文還原字級`);
-  assert.notEqual(parseFloat(t.style.props['font-size']), 0);
-  assert.equal(s.classList.contains('imt-lite-src-hidden'), false);
-  assert.equal(byId(env, `${id}i`).classList.contains('imt-lite-part-hidden'), false, `${at}：圖示那層不加標記`);
+  assert.equal(s.childNodes[0].nodeValue, `譯:Menu section ${id} items`, `${at}：原地換字`);
+  assert.equal(allTr(env).filter((x) => within(x, s)).length, 0, `${at}：沒有譯文元素`);
   assert.equal(s.getAttribute('style'), null, `${at}：不留 style 屬性`);
-  assert.equal(allTr(env).filter((x) => within(x, s)).length, 1);
+  assert.equal(s.getAttribute('data-imt-tr-only'), null, `${at}：沒有字級 0`);
 }
 function assertSummaryDual(env, id, at) {
   const s = byId(env, id);
-  assert.equal(s.getAttribute('data-imt-tr-only'), null, `${at}：SUMMARY 不設字級 0`);
   assert.ok(trOf(s), `${at}：雙語，譯文照舊在 SUMMARY 裡`);
-  assert.equal([...s.descendants()].some((n) => n.classList.contains('imt-lite-part-hidden')), false, `${at}：不藏`);
+  assert.equal(s.childNodes[0].nodeValue, `Menu section ${id} items`, `${at}：原文不動`);
   assert.equal(s.getAttribute('style'), null, `${at}：不留 style 屬性`);
-  assert.equal(s.style.props.transition, undefined, `${at}：不留行內轉場`);
 }
 
-test('0.9.8 頁首選單 SUMMARY（字直接在 SUMMARY 上、marker 不顯示、旁邊 display:none 的 svg）：僅譯文設字級 0、譯文放進 SUMMARY；svg 尺寸不變；雙語不變；展開／收合不影響；還原和觸發前完全相同', async () => {
+test('0.9.8→原地換字 頁首選單 SUMMARY 各種形狀（marker 顯示與否、em 的 svg、em 內距、::before／::after 箭頭、背景圖、裡面有不翻譯的字或連結、子元素自己定字級）：僅譯文都原地換字、圖示尺寸不變；雙語照舊；展開／收合不影響、不重送；還原和觸發前完全相同', async () => {
+  const builds = [
+    (h) => capSummary(h, 'm1'),
+    (h) => capSummary(h, 'q1', { svgCss: { width: '1em', height: '1em' } }),
+    (h) => capSummary(h, 'q2', { summaryCss: { paddingLeft: '1.5em' } }),
+    (h) => capSummary(h, 'q4', { extra: [h('span', { class: 'notranslate' }, ' BrandX')] }),
+    (h) => capSummary(h, 'q5', { extra: [' ', h('a', { href: '/all' }, 'see all')] }),
+    (h) => capSummary(h, 'k1', { summaryCss: { listStyleType: 'disclosure-closed' } }),
+    (h) => capSummary(h, 'c1', { pseudo: { '::after': '"▸"' } }),
+    (h) => capSummary(h, 'c3', { summaryCss: { backgroundImage: 'url("arrow.svg")' } }),
+    (h) => capSummary(h, 'f1', { extra: [h('strong', { id: 'f1s', css: { fontSize: '14px' } }, ' settings panel')] }),
+  ];
+  const ids = ['m1', 'q1', 'q2', 'q4', 'q5', 'k1', 'c1', 'c3', 'f1'];
   for (const displayMode of ['translation', 'dual']) {
-    const env = makeEnv({ gmStore: paired(), page: headerPage(...['m1', 'm2', 'm3'].map((id) => (h) => capSummary(h, id))) });
+    const env = makeEnv({ gmStore: paired(), page: headerPage(...builds) });
     const before = pageSnap(env);
     await trigger(env, ALL_SCOPE(displayMode));
-    await answerAll(env);
+    await answerAll(env, markEcho);
     const n = env.syncs().length;
-    for (const id of ['m1', 'm2', 'm3']) {
-      if (displayMode === 'translation') assertSummaryTrOnly(env, id, `${displayMode}／${id}`);
-      else {
-        assertSummaryDual(env, id, `${displayMode}／${id}`);
-        const s = byId(env, id);
-        assert.equal(s.childNodes[s.childNodes.length - 1], trOf(s), '雙語：照舊在 SUMMARY 最後');
-      }
-      assert.equal(env.ctx.getComputedStyle(byId(env, `${id}v`)).width, '16px', `${displayMode}／${id}：svg 尺寸不變`);
+    for (const id of ids) {
+      if (displayMode === 'translation') assertSummaryInPlace(env, id, `${displayMode}／${id}`);
+      else assertSummaryDual(env, id, `${displayMode}／${id}`);
     }
-    // 展開／收合（open 屬性切換）：譯文與藏法不變、不重送
-    const t1 = trOf(byId(env, 'm1'));
+    assert.equal(env.ctx.getComputedStyle(byId(env, 'q1v')).width, '16px', 'em 的 svg 不被壓扁');
+    if (displayMode === 'translation') {
+      assert.deepEqual(textsUnder(byId(env, 'q4')).slice(0, 2), ['譯:Menu section q4 items', ' BrandX'], '不翻譯的字原樣');
+      assert.deepEqual(textsUnder(byId(env, 'q5')).slice(0, 3), ['譯:Menu section q5 items', ' ', '譯:see all'], 'SUMMARY 裡的連結也原地換');
+      assert.deepEqual(textsUnder(byId(env, 'f1s')), [' 譯:settings panel']);
+    }
+    // 展開／收合（open 屬性切換）：不影響、不重送
+    const first = byId(env, 'm1').childNodes[0].nodeValue;
     byId(env, 'm1d').setAttribute('open', '');
+    env.dom.document.fire('toggle', { target: byId(env, 'm1d') });
     await settle(env);
     env.ioFire();
     await settle(env);
-    assert.equal(trOf(byId(env, 'm1')), t1, `${displayMode}：展開後譯文節點不變`);
-    assert.equal(byId(env, 'm1').getAttribute('data-imt-tr-only'), displayMode === 'translation' ? '1' : null);
     byId(env, 'm1d').removeAttribute('open');
+    env.dom.document.fire('toggle', { target: byId(env, 'm1d') });
     await settle(env);
-    env.ioFire();
-    await settle(env);
-    assert.equal(trOf(byId(env, 'm1')), t1, `${displayMode}：收合後譯文節點不變`);
-    assert.equal(env.syncs().length, n, '展開／收合不重送');
+    assert.equal(byId(env, 'm1').childNodes[0].nodeValue, first, `${displayMode}：展開／收合後不變`);
+    assert.ok(env.syncs().length >= n, '前提');
+    assert.ok(!env.syncs().slice(n).flatMap((r) => r.body.items).some((it) => /Menu section/.test(it.text)), '展開／收合不重送 SUMMARY');
+    await answerAll(env, markEcho);
     click(env);
     await settle(env);
     assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
@@ -4067,164 +3592,29 @@ test('0.9.8 頁首選單 SUMMARY（字直接在 SUMMARY 上、marker 不顯示�
   }
 });
 
-test('0.9.8 SUMMARY 字級 0 會壓扁東西時維持雙語：底下 svg 用 em 定尺寸（含 display:none 的）、SUMMARY 內距或最小高度用 em；裡面有不翻譯的字或連結也維持雙語；都不留痕跡', async () => {
-  const page = headerPage(
-    (h) => capSummary(h, 'q1', { svgCss: { width: '1em', height: '1em' } }),
-    (h) => capSummary(h, 'q2', { summaryCss: { paddingLeft: '1.5em' } }),
-    (h) => capSummary(h, 'q3', { summaryCss: { minHeight: '3em' } }),
-    (h) => capSummary(h, 'q4', { extra: [h('span', { class: 'notranslate' }, ' BrandX')] }),
-    (h) => capSummary(h, 'q5', { extra: [' ', h('a', { href: '/all' }, 'see all')] }),
-    (h) => capSummary(h, 'q6'));
-  const env = makeEnv({ gmStore: paired(), page });
-  const before = pageSnap(env);
-  await trigger(env, ALL_SCOPE('translation'));
-  await answerAll(env);
-  for (const id of ['q1', 'q2', 'q3', 'q4', 'q5']) assertSummaryDual(env, id, id);
-  assert.equal(env.ctx.getComputedStyle(byId(env, 'q1v')).width, '16px', 'q1：em 的 svg 沒被壓扁');
-  assertSummaryTrOnly(env, 'q6', 'q6（對照：px 的照常）');
-  click(env);
-  await settle(env);
-  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.8 SUMMARY 的 marker 會顯示（list-item＋非 none 的 list-style-type＋::marker 有內容）時維持雙語；display 不是 list-item、或 ::marker 內容為空時照常設字級 0', async () => {
-  const page = headerPage(
-    (h) => capSummary(h, 'k1', { summaryCss: { listStyleType: 'disclosure-closed' } }),
-    (h) => capSummary(h, 'k2', { summaryCss: { listStyleType: 'disclosure-closed' }, pseudo: { '::marker': 'normal' } }),
-    (h) => capSummary(h, 'k3', { summaryCss: { display: 'block', listStyleType: 'disclosure-closed' } }),
-    (h) => capSummary(h, 'k4', { summaryCss: { listStyleType: 'disclosure-closed' }, pseudo: { '::marker': '""' } }),
-    (h) => capSummary(h, 'k5', { summaryCss: { display: 'flex', listStyleType: '' } }));
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, ALL_SCOPE('translation'));
-  await answerAll(env);
-  for (const id of ['k1', 'k2']) assertSummaryDual(env, id, `${id}：marker 看得到`);
-  for (const id of ['k3', 'k4', 'k5']) assertSummaryTrOnly(env, id, `${id}：marker 不會顯示`);
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.8 SUMMARY：僅譯文 → 雙語 → 僅譯文就地切換都對、不重送；還原零殘留', async () => {
+test('0.9.8→原地換字 SUMMARY：僅譯文 → 雙語 → 僅譯文就地切換都對、不重送；還原零殘留', async () => {
   const env = makeEnv({ gmStore: paired(), page: headerPage((h) => capSummary(h, 'w1'), (h) => capSummary(h, 'w2', { svgCss: { width: '1em', height: '1em' } })) });
   const before = pageSnap(env);
   await trigger(env, ALL_SCOPE('translation'));
-  await answerAll(env);
+  await answerAll(env, markEcho);
   const n = env.syncs().length;
-  assertSummaryTrOnly(env, 'w1', '僅譯文');
-  assertSummaryDual(env, 'w2', '僅譯文（em svg）');
+  for (const id of ['w1', 'w2']) assertSummaryInPlace(env, id, '僅譯文');
   await switchMode(env, 'dual', { scope: 'all' });
   assert.equal(env.by('web-restore').length, 0, '前提：只換顯示方式、沒有重新開始');
   for (const id of ['w1', 'w2']) assertSummaryDual(env, id, `切到雙語／${id}`);
-  assert.deepEqual(trOnlyEls(env), []);
   await switchMode(env, 'translation', { scope: 'all' });
-  assertSummaryTrOnly(env, 'w1', '切回僅譯文');
-  assertSummaryDual(env, 'w2', '切回僅譯文（em svg）');
+  for (const id of ['w1', 'w2']) assertSummaryInPlace(env, id, '切回僅譯文');
   assert.equal(env.syncs().length, n, '切換不送請求');
   click(env);
   await settle(env);
-  assert.deepEqual(trOnlyEls(env), []);
-  assert.deepEqual(partHidden(env), []);
   assert.equal(allTr(env).length, 0);
   assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
   assert.deepEqual(env.by('web-error'), []);
 });
 
-// ---------------------------------------------------------------------------
-// 0.9.8 Codex 審查後
-// ---------------------------------------------------------------------------
-
-test('0.9.8 審查 #1：字級 0 時有帶字的子孫自己用 px 定字級（字級 0 藏不掉）→ SUMMARY 維持雙語；沒自己定字級的照常；連結裡的這種子元素本來就另外藏（照常放進連結）', async () => {
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('header', {},
-      capSummary(h, 'f1', { extra: [h('strong', { id: 'f1s', css: { fontSize: '14px' } }, ' settings panel')] }),
-      capSummary(h, 'f3', { extra: [h('span', {}, h('strong', { css: { fontSize: '14px' } }, ' deep entry'))] }),
-      capSummary(h, 'f2', { extra: [h('strong', {}, ' settings panel')] })));
-    dom.body.appendChild(h('main', {}, h('p', { id: 'f4' }, h('a', { id: 'f4a', href: '/x' }, 'Account ', h('strong', { id: 'f4s', css: { fontSize: '14px' } }, 'settings page')))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  const before = pageSnap(env);
-  await trigger(env, ALL_SCOPE('translation'));
-  await answerAll(env);
-  assertSummaryDual(env, 'f1', 'f1：子元素自己 14px');
-  assertSummaryDual(env, 'f3', 'f3：孫元素自己 14px');
-  assertSummaryTrOnly(env, 'f2', 'f2：子元素沒自己定字級（繼承 0）');
-  assert.equal(env.ctx.getComputedStyle(byId(env, 'f1s')).fontSize, '14px', '前提：f1 的子元素字級不受影響');
-  const a = byId(env, 'f4a');
-  assertClickable(env, a, 'f4');
-  assert.equal(a.getAttribute('data-imt-tr-only'), '1', 'f4：連結照常字級 0');
-  assert.ok(byId(env, 'f4s').classList.contains('imt-lite-part-hidden'), 'f4：自己定字級的子元素另外藏');
-  click(env);
-  await settle(env);
-  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.8 審查 #2：SUMMARY 自己（或底下）用 ::before／::after、背景圖畫箭頭 → 維持雙語（字級 0 會讓它消失）', async () => {
-  const page = headerPage(
-    (h) => capSummary(h, 'c1', { pseudo: { '::after': '"▸"' } }),
-    (h) => capSummary(h, 'c2', { pseudo: { '::before': '"›"' } }),
-    (h) => capSummary(h, 'c3', { summaryCss: { backgroundImage: 'url("arrow.svg")' } }),
-    (h) => capSummary(h, 'c4'));
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, ALL_SCOPE('translation'));
-  await answerAll(env);
-  for (const id of ['c1', 'c2', 'c3']) assertSummaryDual(env, id, id);
-  assertSummaryTrOnly(env, 'c4', 'c4（對照）');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.8 審查 #3：list-style-type:none 但 ::marker 明確給內容、或有 list-style-image → marker 會顯示 → 維持雙語；content 為 normal 且 none、沒有圖片的照常', async () => {
-  const page = headerPage(
-    (h) => capSummary(h, 'n1', { pseudo: { '::marker': '"▸"' } }),
-    (h) => capSummary(h, 'n2', { summaryCss: { listStyleImage: 'url("tri.png")' } }),
-    (h) => capSummary(h, 'n3'));
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, ALL_SCOPE('translation'));
-  await answerAll(env);
-  assertSummaryDual(env, 'n1', 'n1：::marker 明確內容');
-  assertSummaryDual(env, 'n2', 'n2：list-style-image');
-  assertSummaryTrOnly(env, 'n3', 'n3（對照）');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.8 審查 #4：展開（toggle）後才用 em 定尺寸的 svg：展開時重新評估 → 維持雙語、svg 不被壓扁；收合後又回到字級 0；沿用現有譯文、不重送；還原零殘留', async () => {
-  const env = makeEnv({ gmStore: paired(), page: headerPage((h) => capSummary(h, 'g1', { svgCss: { width: '16px', height: '16px', openWidth: '1em', openHeight: '1em' } })) });
-  const before = pageSnap(env);
-  await trigger(env, ALL_SCOPE('translation'));
-  await answerAll(env);
-  const n = env.syncs().length;
-  const d = byId(env, 'g1d');
-  const svg = byId(env, 'g1v');
-  assertSummaryTrOnly(env, 'g1', '收合時');
-  const toggle = async (open) => {
-    if (open) d.setAttribute('open', ''); else d.removeAttribute('open');
-    env.dom.document.fire('toggle', { target: d });   // toggle 不冒泡：在 document 的捕獲階段接得到
-    await settle(env);
-  };
-  await toggle(true);
-  assertSummaryDual(env, 'g1', '展開後');
-  assert.equal(env.ctx.getComputedStyle(svg).width, '16px', '展開後 svg 沒被壓扁（1em＝16px）');
-  await toggle(false);
-  assertSummaryTrOnly(env, 'g1', '收合後');
-  assert.equal(env.syncs().length, n, '不重送');
-  click(env);
-  await settle(env);
-  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-// ---------------------------------------------------------------------------
-// 0.9.8 Codex 驗收後
-// ---------------------------------------------------------------------------
-
-const fireToggle = async (env, d, open) => {
-  if (open) d.setAttribute('open', ''); else d.removeAttribute('open');
-  env.dom.document.fire('toggle', { target: d });
-  await settle(env);
-};
 const toggleListeners = (env) => (env.dom.document.listeners.toggle || []).length;
 
-test('0.9.8 驗收 A：翻譯因後續請求失敗停下（halt）後，頁面上已完成的 SUMMARY 仍是字級 0 → 展開／收合照樣重新評估（em 圖示不被壓扁）；只有還原原文才拿掉這個監聽', async () => {
+test('0.9.8→原地換字 翻譯因後續請求失敗停下（halt）後：已換的字留著、展開／收合不出錯也不重送；再點一下還原成原文並拿掉監聽', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'en');
     dom.body.appendChild(h('header', {}, capSummary(h, 'h1', { svgCss: { width: '16px', height: '16px', openWidth: '1em', openHeight: '1em' } })));
@@ -4233,56 +3623,36 @@ test('0.9.8 驗收 A：翻譯因後續請求失敗停下（halt）後，頁面�
     dom.body.appendChild(main);
   };
   const env = makeEnv({ gmStore: paired(), page });
+  const before = pageSnap(env);
   await trigger(env, ALL_SCOPE('translation'), 'key');
   const [a, b] = env.live();
   assert.ok(itemsOf(a).includes('Menu section h1 items'), `前提：第一批含 SUMMARY：${JSON.stringify(itemsOf(a))}`);
-  reply(a, 200, echo(a));
+  reply(a, 200, markEcho(a));
   await settle(env);
   reply(b, 403, { error: { code: 'FORBIDDEN', message: 'x' } });
   await settle(env);
   assert.deepEqual(env.by('web-stop').map((d) => d.reason), ['auth'], '前提：已停下');
-  assertSummaryTrOnly(env, 'h1', '停下後');
-  assert.ok(toggleListeners(env) > 0, '停下後 toggle 監聽還在');
+  assertSummaryInPlace(env, 'h1', '停下後');
   const n = env.syncs().length;
-  await fireToggle(env, byId(env, 'h1d'), true);
-  assertSummaryDual(env, 'h1', '停下後展開');
-  assert.equal(env.ctx.getComputedStyle(byId(env, 'h1v')).width, '16px', 'em 圖示沒被壓扁');
-  await fireToggle(env, byId(env, 'h1d'), false);
-  assertSummaryTrOnly(env, 'h1', '停下後收合');
+  const d = byId(env, 'h1d');
+  for (const open of [true, false]) {
+    if (open) d.setAttribute('open', ''); else d.removeAttribute('open');
+    env.dom.document.fire('toggle', { target: d });
+    await settle(env);
+  }
+  assertSummaryInPlace(env, 'h1', '停下後展開／收合');
   assert.equal(env.syncs().length, n, '不重送');
   click(env);   // 停下的頁面再點一下＝還原
   await settle(env);
   assert.equal(toggleListeners(env), 0, '還原原文後拿掉 toggle 監聽');
-  assert.deepEqual(trOnlyEls(env), []);
-  assert.equal(allTr(env).length, 0);
-});
-
-test('0.9.8 驗收 B：展開／收合後藏法沒變 → 不重建譯文節點（SUMMARY 與 details 裡的段落都保留原節點）；試設不留痕跡', async () => {
-  const env = makeEnv({ gmStore: paired(), page: headerPage((h) => capSummary(h, 'p1')) });
-  await trigger(env, ALL_SCOPE('translation'));
-  await answerAll(env);
-  const s = byId(env, 'p1');
-  const d = byId(env, 'p1d');
-  const li = d.querySelector('li');
-  assertSummaryTrOnly(env, 'p1', '前提');
-  assert.equal(li.getAttribute('data-imt-tr-only'), '1', '前提：details 裡的 LI 整段藏');
-  const ts = trOf(s);
-  const tl = trOf(li);
-  for (const open of [true, false, true]) {
-    await fireToggle(env, d, open);
-    assert.equal(trOf(s), ts, `${open ? '展開' : '收合'}後 SUMMARY 的譯文節點不變`);
-    assert.equal(trOf(li), tl, `${open ? '展開' : '收合'}後 LI 的譯文節點不變`);
-    assertSummaryTrOnly(env, 'p1', open ? '展開後' : '收合後');
-    assert.equal(li.getAttribute('data-imt-tr-only'), '1');
-  }
-  assert.deepEqual(env.by('web-error'), []);
+  assert.equal(pageSnap(env), before);
 });
 
 // ---------------------------------------------------------------------------
 // 0.9.9：維基百科（MediaWiki）
 // ---------------------------------------------------------------------------
 
-test('0.9.9 不會呈現的元素（STYLE、LINK、SCRIPT、META、TEMPLATE、NOSCRIPT）跳過但不算 mixed：引用模板插的 <style>／<link> 不讓段落維持雙語；一般 display:none 的元素照舊雙語；雙語不變', async () => {
+test('0.9.9 不會呈現的元素（STYLE、LINK、SCRIPT、META、TEMPLATE、NOSCRIPT）跳過、內容不收；僅譯文只換段落裡的文字節點（這些元素與一般 display:none 的元素原樣）；雙語不變', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'en');
     dom.body.appendChild(h('main', {},
@@ -4299,12 +3669,20 @@ test('0.9.9 不會呈現的元素（STYLE、LINK、SCRIPT、META、TEMPLATE、NO
     const env = makeEnv({ gmStore: paired(), page });
     const before = pageSnap(env);
     await trigger(env, SETTINGS({ general: { displayMode } }));
-    assert.ok(sentTexts(env).includes('Signboards are boards used for display[1] in many shops.'), JSON.stringify(sentTexts(env)));
-    await answerAll(env);
+    const texts = sentTexts(env).map(stripMarks);
+    assert.ok(texts.includes('Signboards are boards used for display[1] in many shops.'), JSON.stringify(texts));
+    await answerAll(env, markEcho);
     const wk1 = byId(env, 'wk1');
-    assert.equal(wk1.classList.contains('imt-lite-src-hidden'), displayMode === 'translation', `${displayMode}：wk1 僅譯文整段藏`);
-    assert.ok(nextTr(wk1), `${displayMode}：wk1 譯文接在段落後面`);
-    assert.equal(byId(env, 'wk2').classList.contains('imt-lite-src-hidden'), false, `${displayMode}：wk2 有一般 display:none 的元素 → 照舊雙語`);
+    if (displayMode === 'translation') {
+      const t = textsUnder(wk1);
+      assert.deepEqual([t[0], t[1], t[2], t[3]], ['譯:Signboards are ', '譯:boards', ' 譯:used for display', '譯:[1]']);
+      assert.ok(t.includes('.mw-ref{color:red}') && t.includes('var x = 1;'), 'STYLE／SCRIPT 的內容原樣');
+      assert.equal(t[t.length - 1], ' 譯:in many shops.');
+      assert.deepEqual(textsUnder(byId(env, 'wk2')), ['譯:Shop signs come in many sizes', 'hidden note', ' 譯:and colors.'], 'wk2：藏著的元素原樣、其餘照換');
+      assert.equal(allTr(env).length, 0);
+    } else {
+      assert.ok(nextTr(wk1), `${displayMode}：wk1 譯文接在段落後面`);
+    }
     click(env);
     await settle(env);
     assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
@@ -4312,7 +3690,7 @@ test('0.9.9 不會呈現的元素（STYLE、LINK、SCRIPT、META、TEMPLATE、NO
   }
 });
 
-test('0.9.9 標題整段藏（外掛式）時譯文沿用原文的計算後 display（inline 的 H2＋旁邊的 [編輯] 仍同一行）；block 的照舊；雙語不改', async () => {
+test('0.9.9 標題（inline 的 H2＋旁邊的 [編輯]）：雙語外掛式譯文接在標題後面、不改 display；僅譯文原地換字、[編輯] 照樣在同一行', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'en');
     dom.body.appendChild(h('main', {},
@@ -4324,22 +3702,25 @@ test('0.9.9 標題整段藏（外掛式）時譯文沿用原文的計算後 disp
   for (const displayMode of ['translation', 'dual']) {
     const env = makeEnv({ gmStore: paired(), page });
     const before = pageSnap(env);
+    const shapeBefore = shape(env.dom.body);
     await trigger(env, SETTINGS({ general: { displayMode } }));
-    await answerAll(env);
-    for (const [id, disp] of [['hd1', 'inline'], ['hd2', 'inline-block'], ['hd3', 'block']]) {
+    await answerAll(env, markEcho);
+    for (const id of ['hd1', 'hd2', 'hd3']) {
       const hd = byId(env, id);
+      if (displayMode === 'translation') {
+        assert.match(hd.childNodes[0].nodeValue, /^譯:/, `${id}：原地換字`);
+        continue;
+      }
       const t = nextTr(hd);
       assert.ok(t, `${displayMode}／${id}：外掛式譯文接在標題後面`);
-      assert.equal(hd.classList.contains('imt-lite-src-hidden'), displayMode === 'translation');
-      if (displayMode === 'translation' && disp !== 'block') {
-        assert.equal(t.style.props.display, disp, `${id}：譯文 display 和原文一致`);
-        assert.equal(t.style.prio.display, 'important');
-        assert.equal(t.style.props['margin-top'], '0', `${id}：不留上邊距`);
-      } else {
-        assert.equal(t.style.props.display, undefined, `${displayMode}／${id}：不改 display`);
-      }
+      assert.equal(t.style.props.display, undefined, `${displayMode}／${id}：不改 display`);
     }
-    assert.equal(nextTr(byId(env, 'hd1')).nextSibling, byId(env, 'ed1'), `${displayMode}：[編輯] 緊接在譯文後面（同一個父元素）`);
+    if (displayMode === 'translation') {
+      assert.equal(byId(env, 'hd1').nextSibling, byId(env, 'ed1'), '[編輯] 緊接在標題後面（沒有插東西）');
+      assert.equal(shape(env.dom.body), shapeBefore);
+    } else {
+      assert.equal(nextTr(byId(env, 'hd1')).nextSibling, byId(env, 'ed1'), `${displayMode}：[編輯] 緊接在譯文後面（同一個父元素）`);
+    }
     click(env);
     await settle(env);
     assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
@@ -4347,23 +3728,7 @@ test('0.9.9 標題整段藏（外掛式）時譯文沿用原文的計算後 disp
   }
 });
 
-test('0.9.9 審查 #1：原文的 display 在插入譯文之前量（依兄弟的樣式，例如 h2:has(+ .edit-link)，插入後就不成立）', async () => {
-  const page = (h, dom) => {
-    dom.html.setAttribute('lang', 'en');
-    dom.body.appendChild(h('main', {}, h('div', {},
-      h('h2', { id: 'hs1', css: { displayWhenNext: ['edit-link', 'inline'] } }, 'Signboard lighting history'),
-      h('span', { class: 'edit-link' }, h('a', { href: '?edit' }, 'edit')))));
-  };
-  const env = makeEnv({ gmStore: paired(), page });
-  await trigger(env, TR_ONLY);
-  await answerAll(env);
-  const t = nextTr(byId(env, 'hs1'));
-  assert.ok(t, '前提：外掛式譯文');
-  assert.equal(t.style.props.display, 'inline', '用插入前量到的 display');
-  assert.deepEqual(env.by('web-error'), []);
-});
-
-test('0.9.9 審查 #2：STYLE 等只有計算後 display 是 none 才不算 mixed；頁面把 STYLE 顯示出來（display:block）的照舊算 mixed（維持雙語）；內容一律不收進翻譯文字', async () => {
+test('0.9.9 審查 #2：STYLE 的內容一律不收進翻譯文字（顯示出來的也一樣）；僅譯文只換文字節點、STYLE 原樣', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'en');
     dom.body.appendChild(h('main', {},
@@ -4372,12 +3737,2807 @@ test('0.9.9 審查 #2：STYLE 等只有計算後 display 是 none 才不算 mixe
   };
   const env = makeEnv({ gmStore: paired(), page });
   await trigger(env, TR_ONLY);
-  const texts = sentTexts(env);
+  const texts = sentTexts(env).map(stripMarks);
   assert.ok(texts.includes('Try editing this rule to see the change.'), JSON.stringify(texts));
   assert.equal(texts.some((s) => /color/.test(s)), false, 'STYLE 的內容不收');
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(byId(env, 'sv1')), ['譯:Try editing this rule ', '.demo{color:red}', ' 譯:to see the change.']);
+  assert.deepEqual(textsUnder(byId(env, 'sv2')), ['譯:Hidden rules do not count ', '.x{color:blue}', ' 譯:here.']);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// ===========================================================================
+// 0.15.0 網頁翻譯修正第二批（plans/imt-lite-web-fixes2.md 步驟 1–9，以「審查後修訂」1–7 為準）
+// ===========================================================================
+
+const step = async (env) => { await settle(env); env.ioFire(); await settle(env); await answerAll(env); };
+const sentSince = (env, n) => env.syncs().slice(n).flatMap((r) => r.body.items.map((it) => it.text));
+const trTexts = (env) => allTr(env).map((t) => t.textContent);
+
+test('0.15.0 步驟5→原地換字：已翻段落所在的容器被網站動到（加了空的小標記）→ 重掃不重複成段、不重送、按鈕的字不重複換', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'ja');
+    dom.body.appendChild(h('main', {}, h('div', { id: 'box' },
+      h('h3', { id: 'hd' }, '期間限定のセール商品'),
+      h('button', { id: 'buy', type: 'button' }, '今すぐ注文する'))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TR_ONLY);
   await answerAll(env);
-  assert.equal(byId(env, 'sv1').classList.contains('imt-lite-src-hidden'), false, 'sv1：顯示出來的 STYLE → mixed、雙語');
-  assert.ok(nextTr(byId(env, 'sv1')));
-  assert.ok(byId(env, 'sv2').classList.contains('imt-lite-src-hidden'), 'sv2：看不到的 STYLE → 照常整段藏');
+  assert.deepEqual(textsUnder(byId(env, 'box')), ['譯:期間限定のセール商品', '譯:今すぐ注文する'], '前提：原地換字');
+  const n = env.syncs().length;
+  byId(env, 'box').appendChild(env.h('span', { id: 'badge' }));   // 網站在容器裡加了一個空的小標記
+  await step(env);
+  assert.deepEqual(sentSince(env, n), [], '沒有新段落要送');
+  assert.deepEqual(textsUnder(byId(env, 'box')), ['譯:期間限定のセール商品', '譯:今すぐ注文する'], '不重複換、不重複成段');
+  assert.equal(allTr(env).length, 0);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.0 修訂2：同一容器同時有既有段落的文字更新與新加的未翻文字 → 既有段落照更新流程重翻、新加的連結自成一段（譯文在連結裡）、沒改的段落不重送、容器不成段', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {}, h('div', { id: 'box' },
+      h('h3', { id: 'hd' }, 'Weekly featured products'),
+      h('p', { id: 'body' }, 'Hand made in small batches every week'))));
+  };
+  for (const displayMode of ['dual', 'translation']) {
+    const env = makeEnv({ gmStore: paired(), page });
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    await answerAll(env);
+    const n = env.syncs().length;
+    byId(env, 'hd').childNodes[0].nodeValue = 'Monthly featured products';
+    const a = env.h('a', { id: 'more', href: '/new' }, 'See the new arrivals');
+    byId(env, 'box').appendChild(a);
+    await step(env);
+    assert.deepEqual(sentSince(env, n).sort(), ['Monthly featured products', 'See the new arrivals'], `${displayMode}：只送改過的標題與新連結`);
+    if (displayMode === 'translation') {
+      assert.deepEqual(textsUnder(byId(env, 'box')), ['譯:Monthly featured products', '譯:Hand made in small batches every week', '譯:See the new arrivals'],
+        '標題換成新譯文、新連結在連結裡換字、沒改的段落不重複');
+      assert.equal(allTr(env).length, 0);
+    } else {
+      assert.equal(nextTr(byId(env, 'hd')).textContent, '譯:Monthly featured products', `${displayMode}：標題譯文更新`);
+      assert.ok(trOf(a), `${displayMode}：新連結的譯文在連結裡`);
+      assert.equal(trOf(a).textContent, '譯:See the new arrivals');
+      assert.equal(nextTr(byId(env, 'box')), null, `${displayMode}：容器後面沒有自己的譯文`);
+      assert.deepEqual(allTr(env).filter((t) => t.parentNode === byId(env, 'box')).map((t) => t.textContent).sort(),
+        ['譯:Hand made in small batches every week', '譯:Monthly featured products'], `${displayMode}：容器裡只有兩段的譯文`);
+      assert.equal(trTexts(env).filter((t) => t.includes('Hand made')).length, 1, `${displayMode}：沒改的段落不重複`);
+    }
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+// 只給讀屏的文字（三種常見寫法）
+const SR_CLIP = { position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clip: 'rect(0px, 0px, 0px, 0px)' };
+const SR_CLIP_PATH = { position: 'absolute', width: '1px', height: '1px', clipPath: 'inset(50%)' };
+const SR_OVERFLOW = { position: 'absolute', width: '1px', height: '1px', overflow: 'hidden' };
+
+test('0.15.0 步驟7：讀屏專用文字（1px＋clip、clip-path、absolute＋overflow:hidden）不翻、保持原樣；段落裡夾一段讀屏文字時其餘照翻；正常大小的同樣寫法照翻', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('div', { id: 'logo' }, h('a', { id: 'home', href: '/' }, h('svg', {}, h('path', {})), h('span', { id: 'sr1', class: 'sr-only', css: SR_CLIP }, 'Ars Technica home'))),
+      h('div', { id: 'dlg' }, h('button', { id: 'close', type: 'button' }, h('svg', {}, h('path', {})), h('span', { id: 'sr2', css: SR_CLIP_PATH }, 'Close dialog'))),
+      h('div', { id: 'srch' }, h('a', { href: '/search' }, h('span', { id: 'sr3', css: SR_OVERFLOW }, 'Open the search box'))),
+      h('p', { id: 'price' }, 'Price is now lower ', h('span', { css: SR_CLIP }, '(screen reader note)'), ' for members'),
+      h('p', { id: 'big' }, h('span', { css: { position: 'absolute', width: '200px', height: '20px', overflow: 'hidden', clip: 'auto' } }, 'Normal sized absolute label'))));
+  };
+  for (const displayMode of ['dual', 'translation']) {
+    const env = makeEnv({ gmStore: paired(), page });
+    const before = pageSnap(env);
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    assert.deepEqual(sentTexts(env).map(stripMarks).sort(), ['Normal sized absolute label', 'Price is now lower for members'], `${displayMode}：讀屏文字不送`);
+    await answerAll(env, markEcho);
+    for (const id of ['sr1', 'sr2', 'sr3']) assert.equal(byId(env, id).textContent.includes('譯:'), false, `${displayMode}／${id}：不動`);
+    assert.equal(byId(env, 'close').querySelectorAll('[data-imt-tr]').length, 0, `${displayMode}：按鈕裡沒有譯文`);
+    if (displayMode === 'translation') assert.deepEqual(textsUnder(byId(env, 'price')), ['譯:Price is now lower ', '(screen reader note)', ' 譯:for members'], '僅譯文：讀屏文字原樣、其餘照換');
+    click(env);
+    await settle(env);
+    assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+// ---- 步驟 1／修訂 1：藏著時略過的元素記下來，之後變看得到就補翻 ----
+
+const MODES = ['dual', 'translation'];
+// 這個元素目前顯示的譯文：雙語＝它裡面或後面的譯文元素；僅譯文＝它底下換過字的文字接起來（沒有 → null）
+function shownTr(env, el, mode) {
+  if (mode === 'translation') {
+    const t = textsUnder(el).filter((s) => /譯:/.test(s));
+    return t.length ? t.join('') : null;
+  }
+  const t = trOf(el) || nextTr(el);
+  return t ? t.textContent : null;
+}
+
+test('0.15.0 步驟1：<details> 大選單（沒展開時網站 CSS 讓內容 display:none）→ 展開（open 屬性）後補翻選單內容；收合再展開不重送；兩種顯示模式', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', {}, 'Always visible intro text'),
+      h('details', { id: 'menu' }, h('summary', {}, 'Shop by category'),
+        h('div', { id: 'panel', css: { display: 'none' } },
+          h('ul', {}, h('li', { id: 'm1' }, 'Leather wallets and cases'), h('li', { id: 'm2' }, 'Canvas tote bags'))))));
+  };
+  for (const displayMode of MODES) {
+    const env = makeEnv({ gmStore: paired(), page });
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    await answerAll(env);
+    assert.equal(sentTexts(env).some((t) => /wallets|tote/.test(t)), false, `${displayMode}：前提：藏著時不送`);
+    const n = env.syncs().length;
+    const d = byId(env, 'menu');
+    byId(env, 'panel').css.display = 'block';   // details[open] .panel{display:block}
+    d.setAttribute('open', '');
+    await step(env);
+    assert.deepEqual(sentSince(env, n).sort(), ['Canvas tote bags', 'Leather wallets and cases'], `${displayMode}：展開後補翻`);
+    assert.equal(shownTr(env, byId(env, 'm1'), displayMode), '譯:Leather wallets and cases', `${displayMode}：選單項目有譯文`);
+    const m = env.syncs().length;
+    byId(env, 'panel').css.display = 'none';
+    d.removeAttribute('open');
+    await step(env);
+    byId(env, 'panel').css.display = 'block';
+    d.setAttribute('open', '');
+    env.dom.document.fire('toggle', { target: d });
+    await step(env);
+    assert.equal(env.syncs().length, m, `${displayMode}：收合再展開不重送`);
+    assert.equal(shownTr(env, byId(env, 'm1'), displayMode), '譯:Leather wallets and cases', `${displayMode}：不重複`);
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+test('0.15.0 修訂1：外部按鈕控制的面板（只改按鈕的 aria-expanded，面板靠 CSS 兄弟選擇器顯示）、祖先 class 控制的大選單 → 變看得到就補翻；兩種顯示模式', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('header', { id: 'hdr' },
+      h('div', { id: 'mega', css: { display: 'none' } }, h('h3', {}, 'New arrivals for spring'), h('p', {}, 'Lightweight running shoes'))));
+    dom.body.appendChild(h('main', {},
+      h('div', {}, h('button', { id: 'cat', type: 'button', 'aria-expanded': 'false' }, 'All product categories'),
+        h('div', { id: 'catp', css: { display: 'none' } }, h('ul', {}, h('li', {}, 'Sofas and armchairs'), h('li', {}, 'Dining tables'))))));
+  };
+  for (const displayMode of MODES) {
+    const env = makeEnv({ gmStore: paired(), page });
+    await trigger(env, SETTINGS({ general: { displayMode }, webpage: { scope: 'all' } }));
+    await answerAll(env);
+    assert.equal(sentTexts(env).some((t) => /Sofas|spring|running/.test(t)), false, `${displayMode}：前提：藏著時不送`);
+    let n = env.syncs().length;
+    byId(env, 'catp').css.display = 'block';            // [aria-expanded=true] + div{display:block}
+    byId(env, 'cat').setAttribute('aria-expanded', 'true');
+    await step(env);
+    assert.deepEqual(sentSince(env, n).sort(), ['Dining tables', 'Sofas and armchairs'], `${displayMode}：外部按鈕控制的面板補翻`);
+    n = env.syncs().length;
+    byId(env, 'mega').css.display = 'block';            // header.menu-open #mega{display:block}
+    byId(env, 'hdr').classList.add('menu-open');
+    await step(env);
+    assert.deepEqual(sentSince(env, n).sort(), ['Lightweight running shoes', 'New arrivals for spring'], `${displayMode}：祖先 class 控制的大選單補翻`);
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+test('0.15.0 修訂1：網站在藏著的容器裡新增內容（祖先藏著被排除）→ 之後容器變看得到就補翻；visibility:hidden 變 visible 也算；display:contents 的容器不算藏著', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('div', { id: 'drawer', css: { display: 'none' } }),
+      h('div', { id: 'pop', css: { visibility: 'hidden' } }, h('p', { id: 'popp' }, 'Subscribe to our newsletter')),
+      h('div', { id: 'cont', css: { display: 'contents' } }, h('p', { id: 'contp' }, 'Inside a display contents wrapper'))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TR_ONLY);
+  await answerAll(env);
+  assert.deepEqual(sentTexts(env), ['Inside a display contents wrapper'], 'display:contents 照翻；其餘藏著不送');
+  const n = env.syncs().length;
+  byId(env, 'drawer').appendChild(env.h('p', { id: 'late' }, 'Your shopping cart is empty'));
+  await step(env);
+  assert.deepEqual(sentSince(env, n), [], '前提：藏著的容器裡新增的不送');
+  byId(env, 'drawer').css.display = 'block';
+  byId(env, 'drawer').classList.add('open');
+  byId(env, 'pop').css.visibility = 'visible';
+  byId(env, 'pop').setAttribute('style', 'visibility: visible');
+  await step(env);
+  assert.deepEqual(sentSince(env, n).sort(), ['Subscribe to our newsletter', 'Your shopping cart is empty']);
+  assert.deepEqual(textsUnder(byId(env, 'late')), ['譯:Your shopping cart is empty'], '補翻的照僅譯文規則原地換字');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.0 修訂1：段落裡藏著的行內字變看得到 → 照「文字已變」重翻整段（不另外成段）；輪播（class 每次換一張）來回切換不重複翻、不重複換字', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', { id: 'pp' }, 'Free shipping on orders ', h('span', { id: 'extra', css: { display: 'none' } }, 'over fifty dollars'), ' this week'),
+      h('div', { id: 'car' },
+        h('div', { id: 's1', class: 'slide active' }, h('p', {}, 'First slide headline text')),
+        h('div', { id: 's2', class: 'slide', css: { display: 'none' } }, h('p', {}, 'Second slide headline text')))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const stepM = async () => { await settle(env); env.ioFire(); await settle(env); await answerAll(env, markEcho); };
+  await trigger(env, TR_ONLY);
+  await answerAll(env, markEcho);
+  let n = env.syncs().length;
+  byId(env, 'extra').css.display = 'inline';
+  byId(env, 'extra').classList.add('shown');
+  await stepM();
+  assert.deepEqual(sentSince(env, n).map(stripMarks), ['Free shipping on orders over fifty dollars this week'], '整段用新文字重翻');
+  assert.deepEqual(textsUnder(byId(env, 'pp')), ['譯:Free shipping on orders ', '譯:over fifty dollars', ' 譯:this week'], '只換一次');
+  const show = (a, b) => {
+    byId(env, a).css.display = 'none'; byId(env, a).classList.remove('active');
+    byId(env, b).css.display = 'block'; byId(env, b).classList.add('active');
+  };
+  n = env.syncs().length;
+  show('s1', 's2');
+  await stepM();
+  assert.deepEqual(sentSince(env, n), ['Second slide headline text'], '第二張第一次出現時補翻');
+  const m = env.syncs().length;
+  for (let i = 0; i < 4; i++) {
+    show('s2', 's1');
+    byId(env, 'car').appendChild(env.h('span', {}));   // 輪播順便動 DOM（觸發容器重掃）
+    await stepM();
+    show('s1', 's2');
+    await stepM();
+  }
+  assert.equal(env.syncs().length, m, '來回切換不重送');
+  assert.deepEqual(textsUnder(byId(env, 's1')), ['譯:First slide headline text']);
+  assert.deepEqual(textsUnder(byId(env, 's2')), ['譯:Second slide headline text']);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.0 修訂1：腳本自己的寫入（雙語插譯文、僅譯文換字）不會造成重掃迴圈——翻完後多等幾輪：不送請求、譯文不變、沒有新的 web-mutation', async () => {
+  for (const displayMode of MODES) {
+    const env = makeEnv({ gmStore: paired(), page: iconLinkPage });
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    await answerAll(env);
+    await step(env);
+    const n = env.syncs().length;
+    const trs = allTr(env);
+    const texts = textsUnder(env.dom.body);
+    const muts = env.by('web-mutation').length;
+    for (let i = 0; i < 5; i++) await step(env);
+    assert.equal(env.syncs().length, n, `${displayMode}：不送`);
+    assert.deepEqual(allTr(env), trs, `${displayMode}：譯文節點不變`);
+    assert.deepEqual(textsUnder(env.dom.body), texts, `${displayMode}：文字不變`);
+    assert.equal(env.by('web-mutation').length, muts, `${displayMode}：沒有新的變動處理`);
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+test('0.15.0 修訂1：純 CSS :hover／:focus 才出現的選單（沒有任何屬性變動）→ 使用者移過去或 Tab 到時重新檢查、補翻；網頁自己發的假事件不算', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {}, h('div', {}, h('a', { href: '/m' }, 'Account menu'),
+      h('div', { id: 'dd', css: { display: 'none' } }, h('p', {}, 'Order history and returns')))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  await answerAll(env);
+  const n = env.syncs().length;
+  byId(env, 'dd').css.display = 'block';   // .menu:hover #dd{display:block}
+  env.dom.document.fire('mouseover', { isTrusted: false });
+  await step(env);
+  assert.deepEqual(sentSince(env, n), [], '假事件不算');
+  env.dom.document.fire('mouseover', { isTrusted: true });
+  await step(env);
+  assert.deepEqual(sentSince(env, n), ['Order history and returns']);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.0 修訂1：整頁一開始藏著（body display:none）→ 之後顯示出來就照常掃描翻譯', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.css.display = 'none';
+    dom.body.appendChild(h('main', {}, h('p', {}, 'Content revealed after the loader')));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  assert.deepEqual(sentTexts(env), [], '前提：整頁藏著不送');
+  env.dom.body.css.display = 'block';
+  env.dom.body.classList.add('loaded');
+  await step(env);
+  assert.deepEqual(sentTexts(env), ['Content revealed after the loader']);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.0 修訂1：整頁藏在 <html> 上（<html class="loading"> display:none）→ 只拿掉 <html> 的 class、沒有別的變動或操作，也照常掃描翻譯', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.html.css.display = 'none';
+    dom.html.classList.add('loading');
+    dom.body.appendChild(h('main', {}, h('p', {}, 'Content revealed when html is shown')));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  assert.deepEqual(sentTexts(env), [], '前提：整頁藏著不送');
+  env.dom.html.css.display = 'block';
+  env.dom.html.classList.remove('loading');
+  await step(env);
+  assert.deepEqual(sentTexts(env), ['Content revealed when html is shown']);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// ---- 步驟 2、6／修訂 5：混合容器的行內段、看實際 display 分段 ----
+
+test('0.15.0 步驟2：區塊旁的行內連結（gaahleri 分類列 <p>…</p><a>New product</a>）自成一段；雙語譯文在連結裡、僅譯文連結裡原地換字；還原和觸發前完全相同', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {}, h('div', { id: 'cat' }, h('p', { id: 'cp' }, 'Leather goods made by hand'), h('a', { id: 'newp', href: '/new' }, 'New product'))));
+  };
+  for (const displayMode of MODES) {
+    const env = makeEnv({ gmStore: paired(), page });
+    const before = pageSnap(env);
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    assert.deepEqual(sentTexts(env).sort(), ['Leather goods made by hand', 'New product'], displayMode);
+    await answerAll(env);
+    const a = byId(env, 'newp');
+    if (displayMode === 'translation') assert.deepEqual(textsUnder(a), ['譯:New product'], '僅譯文：連結裡原地換字');
+    else {
+      assert.ok(trOf(a), `${displayMode}：譯文在連結裡`);
+      assert.equal(trOf(a).textContent, '譯:New product');
+    }
+    click(env);
+    await settle(env);
+    assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+test('0.15.0 修訂5：混合容器裡「文字＋兩個連結」→ 每個連結各自成段；純文字片段各自一段（雙語譯文接在片段原位；僅譯文原地換字）；網站的文字節點不被搬走', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {}, h('div', { id: 'ft' },
+      h('h4', {}, 'Customer care center'),
+      'Questions? ', h('a', { id: 'l1', href: '/contact' }, 'Contact us'), ' any time, or ', h('a', { id: 'l2', href: '/faq' }, 'read the FAQ'))));
+  };
+  for (const displayMode of MODES) {
+    const env = makeEnv({ gmStore: paired(), page });
+    const before = pageSnap(env);
+    const ft = byId(env, 'ft');
+    const textNodes = ft.childNodes.filter((c) => c.nodeType === 3);
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    assert.deepEqual(sentTexts(env).sort(), ['Contact us', 'Customer care center', 'Questions?', 'any time, or', 'read the FAQ'], displayMode);
+    await answerAll(env);
+    if (displayMode === 'translation') {
+      assert.deepEqual(textNodes.map((t) => t.nodeValue), ['譯:Questions? ', ' 譯:any time, or '], '片段原地換字（頭尾空白照原文）');
+      assert.deepEqual([textsUnder(byId(env, 'l1')), textsUnder(byId(env, 'l2'))], [['譯:Contact us'], ['譯:read the FAQ']]);
+      assert.equal(allTr(env).length, 0);
+    } else {
+      for (const id of ['l1', 'l2']) assert.ok(trOf(byId(env, id)), `${displayMode}／${id}：譯文在連結裡`);
+      const kids = ft.childNodes;
+      const iq = kids.indexOf(textNodes[0]);
+      assert.ok(isTr(kids[iq + 1]) && kids[iq + 1].textContent === '譯:Questions?', `${displayMode}：片段譯文接在片段後面`);
+      assert.ok(isTr(byId(env, 'l1').nextSibling.nextSibling), `${displayMode}：第二個片段的譯文接在它後面`);
+      assert.equal(byId(env, 'l1').nextSibling.nextSibling.textContent, '譯:any time, or');
+    }
+    for (const t of textNodes) assert.equal(t.parentNode, ft, `${displayMode}：網站的文字節點沒有被搬走`);
+    click(env);
+    await settle(env);
+    assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+test('0.15.0 修訂5：混合容器裡只有元素的片段（小標 SPAN、SPAN＋B）→ 一個元素自成一段；多個元素合成一段（雙語譯文接在後面；僅譯文各元素原地換字）', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {}, h('div', { id: 'col' },
+      h('span', { id: 'hd' }, 'More from the newsroom'),
+      h('ul', {}, h('li', {}, 'Science coverage index')),
+      h('span', { id: 'g1' }, 'Free shipping'), ' ', h('b', { id: 'g2' }, 'on every order'))));
+  };
+  for (const displayMode of MODES) {
+    const env = makeEnv({ gmStore: paired(), page });
+    const before = pageSnap(env);
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    assert.deepEqual(sentTexts(env).map(stripMarks).sort(), ['Free shipping on every order', 'More from the newsroom', 'Science coverage index'], displayMode);
+    await answerAll(env, markEcho);
+    if (displayMode === 'translation') {
+      assert.deepEqual(textsUnder(byId(env, 'hd')), ['譯:More from the newsroom']);
+      assert.deepEqual([textsUnder(byId(env, 'g1')), textsUnder(byId(env, 'g2'))], [['譯:Free shipping'], ['譯:on every order']], '片段的兩個元素各自換字');
+      assert.equal(allTr(env).length, 0);
+    } else {
+      assert.ok(nextTr(byId(env, 'hd')), `${displayMode}：小標的譯文接在後面`);
+      assert.ok(nextTr(byId(env, 'g2')), `${displayMode}：兩個元素的片段譯文接在最後一個後面`);
+      assert.equal(nextTr(byId(env, 'g2')).textContent, '譯:Free shipping on every order');
+    }
+    click(env);
+    await settle(env);
+    assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+test('0.15.0 步驟6／修訂5：flex 容器裡的連結列（allbirds 頁首導覽 4 項 display:block、頁尾連結列）每項各自成段、譯文在各自連結裡；只有一個子項的 flex 容器照舊整段', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('header', {}, h('div', { id: 'hn', css: { display: 'flex' } },
+      ...['Men', 'Women', 'Socks', 'Sale'].map((t, i) => h('a', { id: `n${i}`, href: `/${t}`, css: { display: 'block' } }, t)))));
+    dom.body.appendChild(h('main', {},
+      h('div', { id: 'row', css: { display: 'flex' } }, h('a', { href: '/p' }, 'Privacy policy'), h('a', { href: '/t' }, 'Terms of use')),
+      h('div', { id: 'one', css: { display: 'flex' } }, h('a', { href: '/w' }, 'Weather forecast for the weekend'))));
+  };
+  for (const displayMode of MODES) {
+    const env = makeEnv({ gmStore: paired(), page });
+    await trigger(env, SETTINGS({ general: { displayMode }, webpage: { scope: 'all' } }));
+    assert.deepEqual(sentTexts(env).sort(), ['Men', 'Privacy policy', 'Sale', 'Socks', 'Terms of use', 'Weather forecast for the weekend', 'Women'], displayMode);
+    await answerAll(env);
+    const one = byId(env, 'one');
+    if (displayMode === 'translation') {
+      for (let i = 0; i < 4; i++) assert.match(byId(env, `n${i}`).childNodes[0].nodeValue, /^譯:/, `導覽第 ${i + 1} 項原地換字`);
+      assert.deepEqual(textsUnder(one), ['譯:Weather forecast for the weekend']);
+      assert.equal(allTr(env).length, 0);
+    } else {
+      for (let i = 0; i < 4; i++) assert.ok(trOf(byId(env, `n${i}`)), `${displayMode}：導覽第 ${i + 1} 項的譯文在連結裡`);
+      assert.equal(trOf(byId(env, 'hn')), null, '導覽列容器沒有合併的譯文');
+      assert.ok(nextTr(one), '單一子項：照舊整段（外掛式接在容器後面）');
+    }
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+test('0.15.0 步驟6：沒有 flex 的同層 display:block 兄弟各自成段；inline-flex 按鈕裡的 block 子元素用空白分隔（不黏字）、不拆成兩段', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('div', { id: 'bs' }, h('span', { id: 'b1', css: { display: 'block' } }, 'First line label'), h('span', { id: 'b2', css: { display: 'block' } }, 'Second line label')),
+      h('div', {}, h('h3', {}, 'Limited edition sneakers'),
+        h('button', { id: 'atc', type: 'button', css: { display: 'inline-flex' } }, h('span', { css: { display: 'block' } }, 'Add to'), h('span', { css: { display: 'block' } }, 'cart')))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env);
+  assert.deepEqual(sentTexts(env).sort(), ['Add to cart', 'First line label', 'Limited edition sneakers', 'Second line label']);
+  await answerAll(env);
+  assert.ok(nextTr(byId(env, 'b1')) || trOf(byId(env, 'b1')), 'b1 自己一段');
+  assert.ok(trOf(byId(env, 'atc')), '按鈕的譯文在按鈕裡');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.0 修訂5：混合容器裡 inline-flex 的連結（svg＋字）算行內、自成一段，裡面的 flex 子項不拆；雙語譯文在連結裡、僅譯文只換字（svg 不動）', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {}, h('div', {}, h('p', {}, 'Need help with an order'),
+      h('a', { id: 'trk', href: '/track', css: { display: 'inline-flex' } }, h('svg', {}, h('path', {})), h('span', { id: 'trks' }, 'Track your order')))));
+  };
+  for (const displayMode of MODES) {
+    const env = makeEnv({ gmStore: paired(), page });
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    assert.deepEqual(sentTexts(env).sort(), ['Need help with an order', 'Track your order'], displayMode);
+    await answerAll(env);
+    const a = byId(env, 'trk');
+    if (displayMode === 'translation') {
+      assert.deepEqual(textsUnder(byId(env, 'trks')), ['譯:Track your order']);
+      assert.ok(a.querySelector('svg'));
+    } else assert.equal(a.querySelectorAll('[data-imt-tr]').length, 1, `${displayMode}：連結裡一個譯文`);
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+test('0.15.0 修訂5：已登記的整段被網站插入區塊（變成混合容器）→ 舊的整段丟掉、改成行內片段＋連結＋新段；反過來區塊被拿掉 → 收回成一整段、行內段丟掉；譯文都只有一份', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {}, h('div', { id: 'w' }, 'Shipping information ', h('a', { id: 'wl', href: '/s' }, 'and details'))));
+  };
+  for (const displayMode of MODES) {
+    const env = makeEnv({ gmStore: paired(), page });
+    const stepM = async () => { await settle(env); env.ioFire(); await settle(env); await answerAll(env, markEcho); };
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    assert.deepEqual(sentTexts(env).map(stripMarks), ['Shipping information and details']);
+    await answerAll(env, markEcho);
+    const w = byId(env, 'w');
+    let n = env.syncs().length;
+    const p = env.h('p', { id: 'np' }, 'Orders ship within two days');
+    w.appendChild(p);
+    await stepM();
+    assert.deepEqual(sentSince(env, n).sort(), ['Orders ship within two days', 'Shipping information', 'and details'], `${displayMode}：拆開重翻`);
+    if (displayMode === 'translation') {
+      assert.deepEqual(textsUnder(w), ['譯:Shipping information ', '譯:and details', '譯:Orders ship within two days'], '各段換字、沒有重複');
+    } else {
+      assert.equal(trTexts(env).filter((t) => t.includes('Shipping information and details')).length, 0, `${displayMode}：舊的整段譯文拿掉`);
+      assert.ok(trOf(byId(env, 'wl')), `${displayMode}：連結的譯文在連結裡`);
+    }
+    n = env.syncs().length;
+    p.remove();
+    await stepM();
+    assert.deepEqual(sentSince(env, n), [], `${displayMode}：收回成一整段（對照表有譯文、不重送）`);
+    if (displayMode === 'translation') assert.deepEqual(textsUnder(w), ['譯:Shipping information ', '譯:and details'], '收回後仍各節點換字（整段的對照表）');
+    else assert.deepEqual(trTexts(env), ['譯:Shipping information and details'], `${displayMode}：只剩整段的一份譯文`);
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+// ---- 步驟 3／修訂 4：按鈕（原地換字之後：按鈕本身、屬性、事件都不動，只換文字節點） ----
+
+test('0.15.0 步驟3／修訂4：純文字按鈕（單獨成段、包在段落裡）：僅譯文原地換字（按鈕本身、屬性、事件不變；不新增 aria-label；input[type=submit] 不動）；雙語譯文在按鈕裡；還原後 textContent 完全相同', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('div', { id: 'box' }, h('h3', {}, 'Limited time offer for members'),
+        h('button', { id: 'b1', type: 'button' }, 'Add to cart'),
+        h('button', { id: 'b2', type: 'button', 'aria-label': 'Add this item to your wish list' }, 'Save for later')),
+      h('form', { id: 'f' }, h('p', {}, 'Join our newsletter today'),
+        h('button', { id: 'b3', type: 'submit' }, 'Subscribe now'),
+        h('input', { id: 'in', type: 'submit', value: 'Send message' })),
+      h('ul', {}, h('li', { id: 'li' }, h('button', { id: 'b4', type: 'button' }, 'Show more results')))));
+  };
+  for (const displayMode of MODES) {
+    const env = makeEnv({ gmStore: paired(), page });
+    const before = pageSnap(env);
+    const btns = ['b1', 'b2', 'b3', 'b4'].map((id) => byId(env, id));
+    const texts = btns.map((b) => b.textContent);
+    const fired = [];
+    for (const b of btns) for (const type of ['click', 'keydown']) b.addEventListener(type, (e) => fired.push(`${b.id}:${e.type}:${e.key || ''}`));
+    byId(env, 'f').addEventListener('submit', () => fired.push('f:submit'));
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    assert.ok(!sentTexts(env).includes('Send message'), `${displayMode}：input 的值不送`);
+    await answerAll(env);
+    for (const b of btns) {
+      if (displayMode === 'translation') { assert.equal(b.textContent, `譯:${texts[btns.indexOf(b)]}`, `${b.id}：按鈕的字原地換`); continue; }
+      // 雙語時 LI 裡唯一的按鈕照舊是 LI 一整段（譯文在 LI 最後）
+      if (b.id === 'b4') { assert.ok(trOf(byId(env, 'li')), 'dual／b4：照舊在 LI 裡'); continue; }
+      assert.equal(b.querySelectorAll('[data-imt-tr]').length, 1, `${displayMode}／${b.id}：譯文在按鈕裡`);
+    }
+    assert.equal(byId(env, 'b1').getAttribute('aria-label'), null, '原本沒有 aria-label：不新增');
+    assert.equal(byId(env, 'b2').getAttribute('aria-label'), 'Add this item to your wish list', '原本有的不動');
+    assert.equal(byId(env, 'b3').getAttribute('type'), 'submit', '表單按鈕的 type 不變');
+    assert.equal(byId(env, 'in').getAttribute('value'), 'Send message', 'input[type=submit] 不動');
+    assert.equal(byId(env, 'b3').parentNode, byId(env, 'f'), '按鈕還在原本的表單裡');
+    for (const b of btns) { b.fire('click'); b.fire('keydown', { key: 'Enter' }); b.fire('keydown', { key: ' ' }); }
+    byId(env, 'f').fire('submit');
+    assert.deepEqual(fired, [...btns.flatMap((b) => [`${b.id}:click:`, `${b.id}:keydown:Enter`, `${b.id}:keydown: `]), 'f:submit'], `${displayMode}：網站的事件照常`);
+    click(env);
+    await settle(env);
+    assert.deepEqual(btns.map((b) => b.textContent), texts, `${displayMode}：還原後 textContent 和原本完全相同`);
+    assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
+    assert.deepEqual(env.by('web-error'), []);
+  }
+});
+
+test('0.15.0 修訂4→原地換字：按鈕裡有輸入元件、可聚焦的子元素、內距用 em；段落中間夾按鈕（Click [Save] to continue）→ 都只換文字節點（輸入元件、可聚焦元素、樣式不動）', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {}, h('div', {}, h('h3', {}, 'Product options and sizes'),
+      h('button', { id: 'q', type: 'button' }, 'Quantity ', h('input', { type: 'number' })),
+      h('button', { id: 'f', type: 'button' }, 'Open menu ', h('span', { tabindex: '0' }, 'more')),
+      h('button', { id: 'em', type: 'button', css: { paddingLeft: '1em', paddingRight: '1em' } }, 'Checkout securely')),
+      h('p', { id: 'inl' }, 'Click ', h('button', { id: 'sv', type: 'button' }, 'Save'), ' to continue editing')));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const shapeBefore = shape(env.dom.body);
+  await trigger(env, TR_ONLY);
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(byId(env, 'q')), ['譯:Quantity ']);
+  assert.ok(byId(env, 'q').querySelector('input'), '輸入元件不動');
+  assert.deepEqual(textsUnder(byId(env, 'f')), ['譯:Open menu ', '譯:more']);
+  assert.deepEqual(textsUnder(byId(env, 'em')), ['譯:Checkout securely']);
+  assert.deepEqual(textsUnder(byId(env, 'inl')), ['譯:Click ', '譯:Save', ' 譯:to continue editing'], '夾按鈕的段落：各節點換字、按鈕還在');
+  assert.equal(shape(env.dom.body), shapeBefore);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// ---- 步驟 4／修訂 3：圖示（原地換字之後不用量：圖示元素、偽元素都不受影響） ----
+
+test('0.15.0 步驟4／修訂3→原地換字：連結的 ::after（空字串、em 寬度）、px／em 尺寸的 svg、帶尺寸或背景圖的 ::before、kao 式圖示容器 → 只換文字節點；圖示原位不動、字色是網站自己的；還原和觸發前完全相同', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'ja');
+    dom.body.appendChild(h('main', {},
+      h('div', {}, h('p', {}, '期間限定のセールを開催中です'),
+        h('a', { id: 'hdt', href: '/buy', class: 'hdt-btn', rect: { width: 160 }, css: { display: 'inline-block', paddingLeft: '18px', paddingRight: '18px' },
+          pseudo: { '::after': { content: '""', width: '100%', height: '2px' } } }, '今すぐ注文する'),
+        h('a', { id: 'ul', href: '/u', pseudo: { '::after': { content: '""', width: '1em', height: '1px' } } }, '詳しくはこちら'),
+        h('a', { id: 'ic', href: '/i' }, h('svg', { css: { width: '16px', height: '16px' } }, h('path', {})), 'お問い合わせ'),
+        h('a', { id: 'icem', href: '/e' }, h('svg', { css: { width: '1em', height: '1em' } }, h('path', {})), 'よくある質問')),
+      h('ul', {},
+        h('li', {}, h('a', { href: '/2', css: { display: 'flex' } }, h('svg', {}, h('path', {})), h('span', { id: 's2', pseudo: { '::before': { content: '""', width: '12px', height: '12px' } } }, '店舗検索'))),
+        h('li', { id: 'k1' }, h('a', { id: 'ka', href: '/k', css: { color: 'rgb(0, 0, 238)' } },
+          h('span', { id: 'kw', class: 'icon-wrap' }, h('svg', { css: { width: '12px', height: '12px' } }, h('path', {})),
+            h('span', { id: 'kl', css: { color: 'rgb(51, 51, 51)' } }, '製品情報'), h('span', { css: { color: 'rgb(51, 51, 51)' } }, 'を見る')))))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const before = pageSnap(env);
+  const shapeBefore = shape(env.dom.body);
+  await trigger(env, TR_ONLY);
+  await answerAll(env, markEcho);
+  for (const [id, want] of [['hdt', ['譯:今すぐ注文する']], ['ul', ['譯:詳しくはこちら']], ['ic', ['譯:お問い合わせ']], ['icem', ['譯:よくある質問']], ['s2', ['譯:店舗検索']], ['kw', ['譯:製品情報', '譯:を見る']]]) {
+    assert.deepEqual(textsUnder(byId(env, id)), want, id);
+  }
+  assert.equal(byId(env, 'ic').querySelector('svg').parentNode, byId(env, 'ic'), 'svg 留在原位');
+  assert.equal(env.ctx.getComputedStyle(byId(env, 'kl')).color, 'rgb(51, 51, 51)', '字色是網站自己的（不變成連結的藍）');
+  assert.equal(shape(env.dom.body), shapeBefore, '沒有藏任何元素、沒有寫樣式');
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// ---- 步驟 8／修訂 6：文字畫在 <img> 上 ----
+
+test('0.15.0 步驟8／修訂6：橫幅文字畫在定位的 <img>／<picture> 上（gaahleri 綠／紅橫幅：白字、外層深色字）→ 雙語量不到底色、譯文用原文的白字；圖片沒蓋住文字框、沒有定位、或段落自己有底色時照舊；僅譯文原地換字（字色本來就是網站的）', async () => {
+  // 每組放在不同高度（y＝第幾組 × 1000），圖只會蓋住同一組的文字
+  const at = (y, r) => ({ ...r, top: r.top + y, bottom: r.bottom + y });
+  const BIG = { top: 0, bottom: 300, left: 0, right: 1000, width: 1000, height: 300 };
+  const TXT = { top: 100, bottom: 130, left: 100, right: 600, width: 500, height: 30 };
+  const SMALL = { top: 100, bottom: 116, left: 80, right: 96, width: 16, height: 16 };
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.css.color = 'rgb(51, 51, 51)';
+    dom.body.appendChild(h('main', {},
+      h('div', { id: 'g1', css: { position: 'relative' } }, h('img', { src: 'green.jpg', css: { position: 'absolute' }, rect: at(0, BIG) }),
+        h('div', {}, h('p', { id: 't1', css: { color: 'rgb(255, 255, 255)' }, rect: at(0, TXT) }, 'Free shipping on all spring orders'))),
+      h('div', { id: 'g2' }, h('picture', { css: { position: 'absolute' } }, h('img', { src: 'red.jpg', rect: at(1000, BIG) })),
+        h('div', { css: { position: 'absolute' } }, h('p', { id: 't2', css: { color: 'rgb(255, 255, 255)' }, rect: at(1000, TXT) }, 'Members get early access today'))),
+      h('div', {}, h('img', { src: 'icon.png', css: { position: 'absolute' }, rect: at(2000, SMALL) }),
+        h('div', {}, h('p', { id: 't3', css: { color: 'rgb(255, 255, 255)' }, rect: at(2000, TXT) }, 'Small icon next to the text'))),
+      h('div', {}, h('img', { src: 'flow.jpg', rect: at(3000, BIG) }),
+        h('div', {}, h('p', { id: 't4', css: { color: 'rgb(255, 255, 255)' }, rect: at(3000, TXT) }, 'Image in normal flow above'))),
+      h('div', { css: { position: 'relative' } }, h('img', { src: 'green.jpg', css: { position: 'absolute' }, rect: at(4000, BIG) }),
+        h('div', {}, h('p', { id: 't5', css: { color: 'rgb(255, 255, 255)', backgroundColor: 'rgb(255, 255, 255)' }, rect: at(4000, TXT) }, 'Paragraph with its own white box')))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, SETTINGS({ general: { displayMode: 'dual' } }));
+  await answerAll(env);
+  const col = (id) => nextTr(byId(env, id)).style.props.color;
+  assert.equal(col('t1'), 'rgb(255, 255, 255)', '定位的 img 蓋住文字 → 白字');
+  assert.equal(col('t2'), 'rgb(255, 255, 255)', 'picture 裡的 img、文字那層定位 → 白字');
+  assert.equal(col('t3'), undefined, '小圖示沒蓋住文字框 → 照舊（白底算法，不帶白字）');
+  assert.equal(col('t4'), undefined, '沒有定位的圖片 → 照舊');
+  assert.equal(col('t5'), undefined, '段落自己有底色 → 照舊');
+  assert.deepEqual(env.by('web-error'), []);
+  const tenv = makeEnv({ gmStore: paired(), page });
+  await trigger(tenv, TR_ONLY);
+  await answerAll(tenv);
+  for (const id of ['t1', 't2', 't3', 't4', 't5']) {
+    assert.match(byId(tenv, id).childNodes[0].nodeValue, /^譯:/, `${id}：原地換字`);
+    assert.equal(byId(tenv, id).style.props.color, undefined, `${id}：不寫字色`);
+  }
+});
+
+// ===========================================================================
+// 僅譯文模式改成原地換字（plans/imt-lite-web-redesign.md 核心 1–5、審查後修訂 1–6）：
+// 每個文字節點的原文存在記憶體、直接改 nodeValue；不插元素、不藏元素；還原放回原文。
+// ===========================================================================
+
+function inplacePage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {},
+    h('p', { id: 'a' }, 'Hello world paragraph'),
+    h('p', { id: 'b' }, 'Click ', h('a', { href: '/x', id: 'lnk' }, 'this link'), ' to continue.'),
+    h('div', { id: 'box' }, h('p', {}, 'Block sibling text'), h('button', { id: 'btn' }, 'Save changes')),
+    h('form', { id: 'f' }, h('input', { type: 'submit', value: 'Send it', id: 'sub' })),
+  ));
+}
+
+test('原地換字 核心1：僅譯文模式直接改文字節點（同一個節點物件）、不插元素不藏元素、版面形狀不變；連結與按鈕仍是原本的元素（點擊、送出照常）；input[type=submit] 不動；還原後和觸發前完全相同', async () => {
+  const env = makeEnv({ gmStore: paired(), page: inplacePage });
+  const before = pageSnap(env);
+  const shapeBefore = shape(env.dom.body);
+  const a0 = byId(env, 'a').childNodes[0];
+  const [b0, , b2] = byId(env, 'b').childNodes;
+  const l0 = byId(env, 'lnk').childNodes[0];
+  let clicks = 0;
+  let submits = 0;
+  byId(env, 'lnk').addEventListener('click', () => { clicks++; });
+  byId(env, 'f').addEventListener('submit', () => { submits++; });
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  assert.equal(byId(env, 'a').childNodes[0], a0, '同一個文字節點');
+  assert.equal(a0.nodeValue, '譯:Hello world paragraph');
+  assert.deepEqual([b0.nodeValue, l0.nodeValue, b2.nodeValue], ['譯:Click ', '譯:this link', ' 譯:to continue.'], '每個文字節點各自換字、頭尾空白照原文');
+  assert.equal(byId(env, 'btn').childNodes[0].nodeValue, '譯:Save changes', '按鈕裡的字原地換');
+  assert.equal(byId(env, 'sub').getAttribute('value'), 'Send it', 'input[type=submit] 不動');
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0, '沒有插入任何譯文元素');
+  assert.equal(shape(env.dom.body), shapeBefore, '標籤、屬性、class、行內樣式都沒變（沒有藏任何元素）');
+  byId(env, 'lnk').fire('click');
+  byId(env, 'f').fire('submit');
+  assert.deepEqual([clicks, submits], [1, 1], '連結點擊與表單送出照常');
+  const sent = env.syncs().length;
+  for (let i = 0; i < 5; i++) await settle(env);
+  assert.equal(env.syncs().length, sent, '自己改的字不會再觸發翻譯');
+  assert.deepEqual(env.by('web-mutation'), [], '自己改的字不算網站變動');
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後 head／body 和觸發前完全相同');
+  noLeak(env, 'Hello world', '譯:');
+});
+
+test('原地換字（真機 Ars Technica）：譯文是中文時，節點交界的英文詞間空白不留（任一側全形標點、或兩側都是中文字）；有一側是英數字就留；還原後和觸發前完全相同', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', { id: 'b' }, 'Release of the ', h('a', { href: '/x', id: 'lnk' }, 'first modern electric car'), ' aimed at a broad market.'),
+      h('p', { id: 'c' }, 'Made by ', h('a', { href: '/y', id: 'l2' }, 'EV1 maker'), ' in 1996 for sale.'),
+    ));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const before = pageSnap(env);
+  const [b0, , b2] = byId(env, 'b').childNodes;
+  const l0 = byId(env, 'lnk').childNodes[0];
+  const [c0, , c2] = byId(env, 'c').childNodes;
+  const l2 = byId(env, 'l2').childNodes[0];
+  const tr = {
+    'Release of the': '推出的', 'first modern electric car': '第一台現代電動汽車', 'aimed at a broad market.': '，針對廣泛的市場。',
+    'Made by': '製造商是', 'EV1 maker': 'EV1 廠商', 'in 1996 for sale.': '1996 年開賣。',
+  };
+  await trigger(env, TRANSLATION());
+  await answerAll(env, (rec) => ({
+    items: rec.body.items.map((it) => ({ id: it.id, text: it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, s) => MK(n, tr[s])) })),
+  }));
+  assert.deepEqual([b0.nodeValue, l0.nodeValue, b2.nodeValue], ['推出的', '第一台現代電動汽車', '，針對廣泛的市場。'], '中文接中文、中文接全形標點：不留空白');
+  assert.deepEqual([c0.nodeValue, l2.nodeValue, c2.nodeValue], ['製造商是 ', 'EV1 廠商', ' 1996 年開賣。'], '有一側是英數字：空白照原文');
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後 head／body 和觸發前完全相同');
+});
+
+test('原地換字（真機維基百科「電 動汽車」）：段落元素自己底下的虛詞節點（An、is an）譯文可以是空的 → 節點清掉、不留原文也不拆字；行內元素裡的字變空 → 標記不合格、改逐節點翻；還原後和觸發前完全相同', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', { id: 'w' }, 'An ', h('b', { id: 'wb' }, 'electric car'), ' is an ', h('a', { href: '/a', id: 'wa' }, 'automobile'), ' powered by motors.'),
+      h('p', { id: 'x' }, 'Read the ', h('a', { href: '/b', id: 'xa' }, 'full story'), ' right here now.'),
+      h('p', { id: 'y' }, 'Do not take this medicine with alcohol. ', h('a', { href: '/c', id: 'ya' }, 'Learn more')),
+    ));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const before = pageSnap(env);
+  const [w0, , w2, , w4] = byId(env, 'w').childNodes;
+  const wb = byId(env, 'wb').childNodes[0];
+  const wa = byId(env, 'wa').childNodes[0];
+  const [x0, , x2] = byId(env, 'x').childNodes;
+  const xa = byId(env, 'xa').childNodes[0];
+  const tr = {
+    An: '', 'electric car': '電動汽車', 'is an': '是一種', automobile: '汽車', 'powered by motors.': '，由馬達驅動。',
+    'Read the': '在這裡閱讀', 'full story': '', 'right here now.': '完整報導。',
+    'Do not take this medicine with alcohol.': '', 'Learn more': '瞭解更多',
+  };
+  await trigger(env, TRANSLATION());
+  await answerAll(env, (rec) => ({
+    items: rec.body.items.map((it) => ({
+      id: it.id,
+      text: it.marks ? it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, s) => MK(n, tr[s])) : `譯:${it.text}`,
+    })),
+  }));
+  assert.deepEqual([w0.nodeValue, wb.nodeValue, w2.nodeValue, wa.nodeValue, w4.nodeValue], ['', '電動汽車', '是一種', '汽車', '，由馬達驅動。'], '虛詞節點清掉、其餘各自換字');
+  assert.deepEqual([x0.nodeValue, xa.nodeValue, x2.nodeValue], ['譯:Read the ', '譯:full story', ' 譯:right here now.'], '連結裡的字變空 → 不合格 → 逐節點翻（連結有字）');
+  assert.deepEqual([byId(env, 'y').childNodes[0].nodeValue, byId(env, 'ya').childNodes[0].nodeValue], ['譯:Do not take this medicine with alcohol. ', '譯:Learn more'], 'Codex：整句（警語）不可被清空 → 不合格 → 逐節點翻');
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後 head／body 和觸發前完全相同');
+});
+
+test('原地換字 修訂2：多個文字節點的段落每個節點一個標記（⟦1⟧…⟦/1⟧，含換行、圖示兩側）、送出時帶 marks；只有一個文字節點的段落照舊送純文字（不帶 marks）', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', { id: 'b' }, 'Click ', h('a', { href: '/x' }, 'this link'), ' to continue.'),
+      h('p', { id: 'br' }, 'First line', h('br', {}), 'second line'),
+      h('p', { id: 'ic' }, h('a', { href: '/i' }, h('svg', {}, h('path', {})), 'Contact us'), ' anytime here'),
+      h('p', { id: 'one' }, 'Only one text node here'),
+    ));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TRANSLATION());
+  const items = env.live().flatMap((r) => r.body.items);
+  const by = (re) => items.find((it) => re.test(it.text));
+  assert.deepEqual(by(/Click/), { id: by(/Click/).id, text: `${MK(1, 'Click')} ${MK(2, 'this link')} ${MK(3, 'to continue.')}`, marks: 3, keep: [2, 3] });
+  assert.deepEqual([by(/First/).text, by(/First/).marks], [`${MK(1, 'First line')} ${MK(2, 'second line')}`, 2], '<br> 兩側各一個標記');
+  assert.deepEqual([by(/Contact/).text, by(/Contact/).marks], [`${MK(1, 'Contact us')} ${MK(2, 'anytime here')}`, 2], 'svg 不算文字');
+  assert.deepEqual(by(/Only one/), { id: by(/Only one/).id, text: 'Only one text node here' }, '單一文字節點：純文字、沒有 marks');
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(byId(env, 'br')), ['譯:First line', '譯:second line']);
+  assert.deepEqual(textsUnder(byId(env, 'ic')), ['譯:Contact us', ' 譯:anytime here']);
+  assert.ok(byId(env, 'ic').querySelector('svg'), '圖示原封不動');
+});
+
+test('原地換字 修訂2：原文裡有 ⟦／⟧ 先跳脫成 〚〛 再送、譯文回來換回；跳脫不了（同段也有 〚〛）→ 直接逐節點翻', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', { id: 'e' }, 'Use ⟦x⟧ syntax ', h('b', {}, 'carefully')),
+      h('p', { id: 'n' }, 'Both ⟦y⟧ and 〚z〛 ', h('b', {}, 'appear here')),
+    ));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TRANSLATION());
+  const items = env.live().flatMap((r) => r.body.items);
+  const e = items.find((it) => /Use/.test(it.text));
+  assert.equal(e.text, `${MK(1, 'Use 〚x〛 syntax')} ${MK(2, 'carefully')}`);
+  assert.equal(e.marks, 2);
+  const n = items.filter((it) => /Both|appear/.test(it.text));
+  assert.deepEqual(n.map((it) => [it.text, it.marks]), [['Both ⟦y⟧ and 〚z〛', undefined], ['appear here', undefined]], '逐節點、不帶標記');
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(byId(env, 'e')), ['譯:Use ⟦x⟧ syntax ', '譯:carefully'], '換回原本的符號');
+  assert.deepEqual(textsUnder(byId(env, 'n')), ['譯:Both ⟦y⟧ and 〚z〛', '譯:appear here'], '全形括號後面的節點交界不留空白（webTightEdge）');
+});
+
+test('原地換字 修訂3：標記不合格（模型弄丟標記、或伺服器回 fallback）→ 改成每個文字節點各自翻譯重試一次（短文字、無標記）；逐節點也失敗 → 保留原文不動、記 log；不會把整段塞進第一個節點', async () => {
+  const env = makeEnv({ gmStore: paired(), page: inplacePage });
+  await trigger(env, TRANSLATION());
+  const first = env.live();
+  for (const r of first) {
+    reply(r, 200, { items: r.body.items.map((it) => (it.marks ? { id: it.id, text: '整段塞在一起沒有標記' } : { id: it.id, text: `譯:${it.text}` })) });
+  }
+  await settle(env);
+  const retry = env.live();
+  assert.equal(retry.length, 1, '標記不合格的段落另送一次');
+  const pid = itemOf(env, (it) => it.marks).id;
+  assert.deepEqual(retry[0].body.items, [
+    { id: `${pid}.0`, text: 'Click' }, { id: `${pid}.1`, text: 'this link' }, { id: `${pid}.2`, text: 'to continue.' },
+  ], '逐節點、不帶標記');
+  assert.deepEqual(textsUnder(byId(env, 'b')), ['Click ', 'this link', ' to continue.'], '等逐節點結果時原文不動（不塞進第一個節點）');
+  reply(retry[0], 200, markEcho(retry[0]));
+  await settle(env);
+  assert.deepEqual(textsUnder(byId(env, 'b')), ['譯:Click ', '譯:this link', ' 譯:to continue.']);
+  assert.equal(env.by('web-mark').reduce((n, d) => n + d.fail, 0), 1, '記一筆（只有數量）');
+
+  // 伺服器回 fallback（標記不合格、PLaMo 翻不出來）→ 同樣逐節點；逐節點有一段 fallback → 整段保留原文
+  const env2 = makeEnv({ gmStore: paired(), page: inplacePage });
+  await trigger(env2, TRANSLATION());
+  for (const r of env2.live()) reply(r, 200, { items: r.body.items.map((it) => (it.marks ? { id: it.id, text: it.text, fallback: true } : { id: it.id, text: `譯:${it.text}` })) });
+  await settle(env2);
+  const r2 = env2.live();
+  assert.equal(r2.length, 1);
+  reply(r2[0], 200, { items: r2[0].body.items.map((it, i) => (i === 1 ? { id: it.id, text: it.text, fallback: true } : { id: it.id, text: `譯:${it.text}` })) });
+  await settle(env2);
+  assert.deepEqual(textsUnder(byId(env2, 'b')), ['Click ', 'this link', ' to continue.'], '逐節點也失敗：保留原文');
+  assert.equal(byId(env2, 'a').childNodes[0].nodeValue, '譯:Hello world paragraph', '其他段落照常');
+  assert.ok(env2.by('web-mark').some((d) => d.nodesFail === 1));
+  await settle(env2);
+  assert.equal(env2.live().length, 0, '不再重送');
+  noLeak(env2, 'Click', 'this link');
+});
+
+test('原地換字 修訂1：套用前逐項確認——在途時網站改了節點的字、換掉節點、切換顯示方式 → 丟棄這次結果、該段重新排程；其他段照常套用', async () => {
+  // 網站改字（第三種文字）
+  const env = makeEnv({ gmStore: paired(), page: inplacePage });
+  await trigger(env, TRANSLATION());
+  const req = env.live()[0];
+  const b0 = byId(env, 'b').childNodes[0];
+  b0.nodeValue = 'Press ';
+  reply(req, 200, markEcho(req));
+  await settle(env);
+  assert.equal(b0.nodeValue, 'Press ', '舊結果不寫入');
+  assert.equal(byId(env, 'lnk').childNodes[0].nodeValue, 'this link', '同段其他節點也不寫');
+  assert.equal(byId(env, 'a').childNodes[0].nodeValue, '譯:Hello world paragraph', '其他段照常');
+  const re = env.live();
+  assert.equal(re.length, 1);
+  assert.equal(re[0].body.items[0].text, `${MK(1, 'Press')} ${MK(2, 'this link')} ${MK(3, 'to continue.')}`);
+  reply(re[0], 200, markEcho(re[0]));
+  await settle(env);
+  assert.equal(b0.nodeValue, '譯:Press ');
+
+  // 網站把連結裡的文字節點換成同文字的新節點：舊節點不寫；新節點拿到譯文（對照表已有，不再送）
+  const env2 = makeEnv({ gmStore: paired(), page: inplacePage });
+  await trigger(env2, TRANSLATION());
+  const req2 = env2.live()[0];
+  const lnk = byId(env2, 'lnk');
+  const old = lnk.childNodes[0];
+  const fresh = env2.dom.document.createTextNode('this link');
+  lnk.removeChild(old);
+  lnk.appendChild(fresh);
+  reply(req2, 200, markEcho(req2));
+  await settle(env2);
+  assert.equal(old.nodeValue, 'this link', '離開文件的舊節點不寫');
+  assert.equal(fresh.nodeValue, '譯:this link', '新節點照對照表換字');
+  assert.equal(env2.live().length, 0, '不再送');
+
+  // 在途時切換顯示方式（僅譯文 → 雙語）：結果作廢，照雙語重新送（純文字）
+  const env3 = makeEnv({ gmStore: paired(), page: inplacePage });
+  await trigger(env3, TRANSLATION());
+  const req3 = env3.live()[0];
+  ballClick(env3);
+  tap(seg(env3, 'mode', 'dual'));
+  reply(lastQuick(env3), 200, quickOk());
+  reply(req3, 200, markEcho(req3));
+  await settle(env3);
+  assert.deepEqual(textsUnder(byId(env3, 'b')).slice(0, 3), ['Click ', 'this link', ' to continue.'], '僅譯文的結果不寫進雙語模式');
+  const re3 = env3.live();
+  assert.ok(re3.length >= 1);
+  assert.ok(re3.flatMap((r) => r.body.items).some((it) => it.text === 'Click this link to continue.' && it.marks === undefined), '照雙語重送整段純文字');
+  await answerAll(env3);
+  assert.equal(nextTr(byId(env3, 'b')).textContent, '譯:Click this link to continue.');
+});
+
+test('原地換字 核心3：網站改字三種情況——寫成我們的譯文 → 不理；寫回原文 → 重新寫入譯文，同一節點短時間內寫回 3 次就放棄該段、恢復原文並記 log；寫成新的字 → 當原文更新、重新送翻', async () => {
+  const env = makeEnv({ gmStore: paired(), page: inplacePage });
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const a0 = byId(env, 'a').childNodes[0];
+  const sent = env.syncs().length;
+  // 1) 網站把同一個值再寫一次
+  a0.nodeValue = '譯:Hello world paragraph';
+  await settle(env);
+  assert.equal(env.syncs().length, sent);
+  assert.equal(a0.nodeValue, '譯:Hello world paragraph');
+  // 2) 寫回原文（框架重繪）：重新寫入譯文
+  a0.nodeValue = 'Hello world paragraph';
+  await settle(env);
+  assert.equal(a0.nodeValue, '譯:Hello world paragraph', '第一次寫回：重新寫入');
+  a0.nodeValue = 'Hello world paragraph';
+  await settle(env);
+  assert.equal(a0.nodeValue, '譯:Hello world paragraph', '第二次寫回：重新寫入');
+  a0.nodeValue = 'Hello world paragraph';
+  await settle(env);
+  assert.equal(a0.nodeValue, 'Hello world paragraph', '第三次：放棄、保留網站的原文');
+  assert.equal(env.by('web-fight').length, 1, '記一筆');
+  a0.nodeValue = 'Hello world paragraph';
+  await settle(env);
+  assert.equal(a0.nodeValue, 'Hello world paragraph', '放棄後不再拉鋸');
+  assert.equal(env.syncs().length, sent, '拉鋸期間沒有翻譯請求');
+  // 3) 寫成新的字：重新送翻（同段其他節點先恢復原文）
+  const b0 = byId(env, 'b').childNodes[0];
+  b0.nodeValue = 'Tap ';
+  await settle(env);
+  assert.deepEqual(textsUnder(byId(env, 'b')), ['Tap ', 'this link', ' to continue.']);
+  const re = env.live();
+  assert.equal(re.length, 1);
+  assert.equal(re[0].body.items[0].text, `${MK(1, 'Tap')} ${MK(2, 'this link')} ${MK(3, 'to continue.')}`);
+  reply(re[0], 200, markEcho(re[0]));
+  await settle(env);
+  assert.deepEqual(textsUnder(byId(env, 'b')), ['譯:Tap ', '譯:this link', ' 譯:to continue.']);
+  // 還原：只還原目前值仍是我們寫的節點；網站改寫過的保留網站的值
+  byId(env, 'lnk').childNodes[0].nodeValue = 'SITE OWN TEXT';
+  click(env);
+  await settle(env);
+  assert.deepEqual(textsUnder(byId(env, 'b')), ['Tap ', 'SITE OWN TEXT', ' to continue.'], '還原成網站最後自己的文字');
+  assert.equal(a0.nodeValue, 'Hello world paragraph');
+  noLeak(env, 'Hello world', 'Tap');
+});
+
+test('原地換字 核心3：框架一再把文字節點換成原文的新節點（React 式重繪）→ 每次都補上譯文，同一段短時間內 3 次就放棄、恢復原文並記 log；之後同一段不再換字', async () => {
+  const env = makeEnv({ gmStore: paired(), page: inplacePage });
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const p = byId(env, 'a');
+  const rerender = () => { p.textContent = 'Hello world paragraph'; };
+  rerender();
+  await settle(env);
+  assert.equal(p.childNodes[0].nodeValue, '譯:Hello world paragraph', '重繪後補上（對照表，不送）');
+  rerender();
+  await settle(env);
+  assert.equal(p.childNodes[0].nodeValue, '譯:Hello world paragraph');
+  rerender();
+  await settle(env);
+  assert.equal(p.childNodes[0].nodeValue, 'Hello world paragraph', '第三次：放棄');
+  assert.equal(env.by('web-fight').length, 1);
+  rerender();
+  await settle(env);
+  assert.equal(p.childNodes[0].nodeValue, 'Hello world paragraph', '放棄後不再補');
+  assert.equal(env.live().length, 0);
+});
+
+test('原地換字 修訂4：段落子節點增減、分段邊界改變 → 作廢並重建受影響的段（仍擁有的節點用記憶體裡的原文組回）；不重複翻、沒有殘留', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {}, h('div', { id: 'd' }, 'Intro text of the box ', h('a', { href: '/m' }, 'More details'))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const before = pageSnap(env);
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const d = byId(env, 'd');
+  assert.deepEqual(textsUnder(d), ['譯:Intro text of the box ', '譯:More details']);
+  // 網站在段落裡插入一個區塊：變成混合容器 → 原段落作廢、照新的分段重翻
+  d.appendChild(env.h('p', {}, 'Inserted block paragraph'));
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  const items = env.live().flatMap((r) => r.body.items);
+  assert.ok(items.some((it) => it.text === 'Inserted block paragraph'), '新區塊成段');
+  assert.ok(!items.some((it) => /譯:/.test(it.text)), '送出的是原文（用記憶體裡的原文組回，不會把譯文當原文送）');
+  await answerAll(env, markEcho);
+  const texts = textsUnder(d);
+  assert.equal(texts.filter((t) => /譯:譯:/.test(t)).length, 0, '沒有重複翻');
+  assert.equal(texts[texts.length - 1], '譯:Inserted block paragraph');
+  d.removeChild(d.childNodes[d.childNodes.length - 1]);
+  await settle(env);
+  await answerAll(env, markEcho);
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前相同');
+});
+
+test('原地換字：顯示方式就地切換——單一文字節點的段落兩個方向都不送請求；多節點段落僅譯文 → 雙語用接起來的譯文、再切回僅譯文沿用各節點譯文（都不送）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: inplacePage });
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const sent = env.syncs().length + env.ticketReqs.length;
+  ballClick(env);
+  tap(seg(env, 'mode', 'dual'));
+  reply(lastQuick(env), 200, quickOk());
+  assert.equal(byId(env, 'a').childNodes[0].nodeValue, 'Hello world paragraph', '雙語：原文放回');
+  assert.equal(nextTr(byId(env, 'a')).textContent, '譯:Hello world paragraph');
+  assert.deepEqual(textsUnder(byId(env, 'b')).slice(0, 3), ['Click ', 'this link', ' to continue.']);
+  assert.equal(nextTr(byId(env, 'b')).textContent, '譯:Click 譯:this link 譯:to continue.', '多節點：各節點譯文依原本的空白接起來');
+  tap(seg(env, 'mode', 'translation'));
+  reply(lastQuick(env), 200, quickOk({ general: { displayMode: 'translation' } }));
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0, '譯文元素拿掉');
+  assert.deepEqual(textsUnder(byId(env, 'b')), ['譯:Click ', '譯:this link', ' 譯:to continue.']);
+  await settle(env);
+  assert.equal(env.syncs().length + env.ticketReqs.length, sent, '沒有翻譯請求');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('原地換字：雙語翻好後切到僅譯文——單一文字節點的段落直接換字；多節點段落要逐節點譯文 → 另送一次帶標記的請求（對照表有就不送）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: inplacePage });
+  await trigger(env);
+  await answerAll(env);
+  const sent = env.syncs().length;
+  ballClick(env);
+  tap(seg(env, 'mode', 'translation'));
+  reply(lastQuick(env), 200, quickOk({ general: { displayMode: 'translation' } }));
+  assert.equal(byId(env, 'a').childNodes[0].nodeValue, '譯:Hello world paragraph');
+  assert.equal(nextTr(byId(env, 'a')), null);
+  await settle(env);
+  const re = env.syncs().slice(sent);
+  assert.equal(re.length, 1);
+  assert.deepEqual(re[0].body.items.map((it) => it.marks), [3], '只送多節點的那一段');
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(byId(env, 'b')), ['譯:Click ', '譯:this link', ' 譯:to continue.']);
+});
+
+test('原地換字 修訂6／各內容類型：導覽列（flex）、details 大選單展開補翻、帶 svg／::after 的連結、可聚焦 line-clamp 簡介＋更多、商品卡、讀屏文字、圖片上的字——畫面上看不到原文（讀屏文字除外）、圖示原封不動、沒有插入或藏任何元素', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'ja');
+    dom.body.appendChild(h('header', {},
+      h('nav', { css: { display: 'flex' } },
+        h('a', { href: '/1', id: 'n1' }, '新着商品'), h('a', { href: '/2', id: 'n2', pseudo: { '::after': '""' } }, 'ランキング'),
+        h('a', { href: '/3', id: 'n3' }, h('svg', { css: { width: '16px', height: '16px' } }, h('path', {})), 'お問い合わせ')),
+      h('details', { id: 'menu' }, h('summary', { id: 'sm' }, 'カテゴリ'),
+        h('div', { id: 'panel', css: { display: 'none' } }, h('a', { href: '/c', id: 'c1' }, 'ソファ'), h('a', { href: '/d', id: 'c2' }, 'ベッド')))));
+    dom.body.appendChild(h('main', {},
+      h('div', { id: 'syn', tabindex: '0', role: 'button', css: { webkitLineClamp: '3' } }, '主人公が旅に出る物語です。', h('span', { id: 'more' }, 'もっと見る')),
+      h('ul', { css: { display: 'grid' } },
+        h('li', { id: 'card' }, h('img', { src: '/p.jpg' }), h('p', { id: 'cn' }, 'ウールのスニーカー'), h('p', { id: 'cp' }, '税込 価格です'))),
+      h('p', { id: 'sr' }, h('span', { id: 'srs', css: { width: '1px', height: '1px', clip: 'rect(0px, 0px, 0px, 0px)', position: 'absolute' } }, 'ホームページへ移動'), '見える文字です'),
+      h('div', { id: 'hero', css: { position: 'relative' } }, h('img', { src: '/h.jpg', css: { position: 'absolute' } }), h('p', { id: 'ht', css: { color: 'rgb(255, 255, 255)' } }, '期間限定のセールを開催中')),
+    ));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const before = pageSnap(env);
+  const shapeBefore = shape(env.dom.body);
+  await trigger(env, TRANSLATION({ webpage: { scope: 'all' } }));
+  await answerAll(env, markEcho);
+  const t = (id) => textsUnder(byId(env, id));
+  assert.deepEqual([t('n1'), t('n2'), t('n3')], [['譯:新着商品'], ['譯:ランキング'], ['譯:お問い合わせ']], '導覽列：每個連結各自換字');
+  assert.ok(byId(env, 'n3').querySelector('svg'), 'svg 圖示原封不動');
+  assert.deepEqual(t('sm'), ['譯:カテゴリ'], 'SUMMARY 原地換字（marker 不受影響）');
+  assert.deepEqual(t('syn'), ['譯:主人公が旅に出る物語です。', '譯:もっと見る'], '可聚焦簡介＋更多：各節點換字（不在框外撐開）');
+  assert.deepEqual([t('cn'), t('cp')], [['譯:ウールのスニーカー'], ['譯:税込 価格です']], '商品卡：每個欄位分開');
+  assert.deepEqual(t('srs'), ['ホームページへ移動'], '讀屏文字保持原樣');
+  assert.deepEqual(t('sr').slice(1), ['譯:見える文字です']);
+  assert.deepEqual(t('ht'), ['譯:期間限定のセールを開催中'], '圖片上的字：原地換字（字色沿用網站的）');
+  assert.equal(byId(env, 'ht').style.props.color, undefined, '不寫字色');
+  assert.equal(shape(env.dom.body), shapeBefore, '沒有插入或藏任何元素、沒有改 class／樣式');
+  // 展開大選單：補翻
+  byId(env, 'panel').css.display = 'block';
+  byId(env, 'menu').setAttribute('open', '');
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  await answerAll(env, markEcho);
+  assert.deepEqual([t('c1'), t('c2')], [['譯:ソファ'], ['譯:ベッド']], '展開後補翻');
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0);
+  click(env);
+  await settle(env);
+  byId(env, 'menu').removeAttribute('open');
+  byId(env, 'panel').css.display = 'none';
+  assert.equal(pageSnap(env), before);
+});
+
+test('原地換字 修訂6：React 式元件把原文寫回（值相同）時補回譯文；表單送出按鈕 input 不動、button 照換；送出事件照常', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('div', { id: 'cmp' }, h('h2', { id: 'h' }, 'Product details'), h('p', { id: 'desc' }, 'Soft wool runners for everyday wear')),
+      h('form', { id: 'f' }, h('label', {}, 'Your email address'), h('input', { type: 'button', value: 'Check it' }), h('button', { type: 'submit', id: 'go' }, 'Subscribe now'))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  let submits = 0;
+  byId(env, 'f').addEventListener('submit', () => { submits++; });
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(byId(env, 'go')), ['譯:Subscribe now']);
+  assert.equal(byId(env, 'f').querySelector('input').getAttribute('value'), 'Check it');
+  byId(env, 'desc').childNodes[0].nodeValue = 'Soft wool runners for everyday wear';   // 元件重繪寫回原文
+  await settle(env);
+  assert.deepEqual(textsUnder(byId(env, 'desc')), ['譯:Soft wool runners for everyday wear']);
+  byId(env, 'go').fire('click');
+  byId(env, 'f').fire('submit');
+  assert.equal(submits, 1);
+});
+
+test('原地換字：外層區塊收成一整段時，底下先前單獨成段的按鈕（含包在幾層行內元素裡的）丟掉、只翻一次；按鈕的字由外層這段換', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {}, h('div', { id: 'o' },
+      h('p', { id: 'blk' }, 'Block paragraph inside'),
+      h('span', {}, h('em', {}, h('button', { id: 'deep' }, 'Deep button label'))))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(byId(env, 'deep')), ['譯:Deep button label'], '前提：按鈕單獨成段');
+  // 網站把區塊換成一段行內文字 → 外層 div 只剩行內內容、收成一整段（外層登記時要把包在 span > em 裡的按鈕段丟掉）
+  const o = byId(env, 'o');
+  o.insertBefore(env.dom.document.createTextNode('Now inline intro text '), byId(env, 'blk'));
+  o.removeChild(byId(env, 'blk'));
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  const outer = sentItems(env).find((it) => /Now inline intro text/.test(it.text));
+  assert.ok(outer && outer.marks === 2, '外層收成一整段、帶標記（兩個文字節點）');
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(byId(env, 'deep')), ['譯:Deep button label'], '只翻一次、不重複「譯:譯:」');
+  assert.equal(o.childNodes[0].nodeValue, '譯:Now inline intro text ');
+  const sentDeep = sentItems(env).filter((it) => /Deep button label/.test(it.text));
+  assert.ok(sentDeep.every((it) => !/譯:/.test(it.text)), '送的都是原文');
+});
+
+// ---------------------------------------------------------------------------
+// 短字串的位置類別（kind）：麵包屑、按鈕、欄位名稱、標題的短字送出時帶 kind；內文與長段落不帶
+// ---------------------------------------------------------------------------
+
+const KIND_LONG = 'この商品は天然素材を使用しており、毎日の暮らしに寄り添う丈夫で長持ちする設計になっています。';
+function kindPage(h, dom) {
+  dom.html.setAttribute('lang', 'ja');
+  dom.body.appendChild(h('main', {},
+    h('ol', { class: 'c-breadcrumb KIND_CLASS_SECRET', 'aria-label': 'KIND_ARIA_SECRET' },
+      h('li', { id: 'crumb' }, h('a', { href: '/KIND_HREF_SECRET' }, 'ホーム'))),
+    h('h2', { id: 'hd' }, '商品説明'),
+    h('p', { id: 'long' }, KIND_LONG),
+    h('p', { id: 'short' }, 'ホーム'),
+    h('dl', {}, h('dt', { id: 'qty' }, '数量'), h('dd', { id: 'qtyv' }, '１個から注文できます')),
+    h('div', { id: 'longlabel' }, h('label', {}, `${KIND_LONG}（必須）`)),
+    h('div', { id: 'buywrap' }, h('button', { id: 'buy', type: 'button' }, 'カートに入れる')),
+    h('div', { id: 'twowrap' }, h('button', { id: 'two', type: 'button' }, h('span', {}, 'お気に入りに'), h('span', {}, '追加'))),
+  ));
+}
+// 伺服器替身：帶 kind 的段落譯文前面是「類別:」，不帶的是「譯:」（看得出送出時有沒有帶、帶哪一種）
+const kindEcho = (rec) => ({
+  items: rec.body.items.map((it) => {
+    const tag = it.kind ? `${it.kind}:` : '譯:';
+    return { id: it.id, text: it.marks ? it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, s) => MK(n, `${tag}${s}`)) : `${tag}${it.text}` };
+  }),
+});
+
+test('位置類別：麵包屑連結、按鈕、欄位名稱、標題的短字送出時帶 kind，內文與長段落不帶；只送類別字樣；譯文照常套用；對照表依 kind 分開', async () => {
+  for (const displayMode of ['dual', 'translation']) {
+    const env = makeEnv({ gmStore: paired(), page: kindPage });
+    const before = pageSnap(env);
+    await trigger(env, SETTINGS({ general: { displayMode } }));
+    const items = sentItems(env);
+    const plain = (it) => stripMarks(it.text);
+    const kindsOf = (text) => items.filter((it) => plain(it) === text).map((it) => it.kind).sort((a, b) => String(a).localeCompare(String(b)));
+    assert.deepEqual(kindsOf('ホーム'), ['nav', undefined], `${displayMode}：麵包屑的「ホーム」帶 nav、內文的「ホーム」不帶：${JSON.stringify(items)}`);
+    assert.deepEqual(kindsOf('カートに入れる'), ['button']);
+    assert.deepEqual(kindsOf('数量'), ['label']);
+    assert.deepEqual(kindsOf('商品説明'), ['heading']);
+    assert.deepEqual(kindsOf('１個から注文できます'), [undefined], '內文的短字不帶');
+    const two = items.find((it) => plain(it) === 'お気に入りに追加');
+    assert.equal(two.kind, 'button', '多個文字節點的按鈕');
+    assert.equal(two.marks, displayMode === 'translation' ? 2 : undefined, '僅譯文：帶標記的段落也帶 kind（長度量不含標記的文字）');
+    for (const text of [KIND_LONG, `${KIND_LONG}（必須）`]) {
+      const it = items.find((x) => plain(x) === text);
+      assert.ok(it, `長段落照送：${text.slice(0, 8)}`);
+      assert.equal(Object.prototype.hasOwnProperty.call(it, 'kind'), false, '長段落（就算在 label 裡）沒有 kind 這個鍵');
+    }
+    // 送出去的只有 id／text／marks／keep／kind；kind 只會是四個字樣；class、aria-label、href 的內容不出現在任何請求裡
+    for (const it of items) {
+      for (const k of Object.keys(it)) assert.ok(['id', 'text', 'marks', 'keep', 'kind'].includes(k), `多送了欄位：${k}`);
+      keepShape(it);
+      if ('kind' in it) assert.ok(['nav', 'button', 'label', 'heading'].includes(it.kind), String(it.kind));
+    }
+    for (const r of [...env.syncs(), ...env.ticketReqs]) {
+      assert.deepEqual(Object.keys(r.body).sort(), ['items', 'targetLang']);
+      const raw = JSON.stringify(r.body);
+      for (const s of ['KIND_CLASS_SECRET', 'KIND_ARIA_SECRET', 'KIND_HREF_SECRET', 'breadcrumb', 'example.com']) assert.ok(!raw.includes(s), `不該送出：${s}`);
+    }
+
+    // 譯文照常套用（替身依 kind 給不同的譯文）
+    await answerAll(env, kindEcho);
+    const shown = () => (displayMode === 'translation'
+      ? {
+        crumb: textsUnder(byId(env, 'crumb')).join(''), short: textsUnder(byId(env, 'short')).join(''), buy: textsUnder(byId(env, 'buy')).join(''),
+        two: textsUnder(byId(env, 'two')).join('|'), qty: textsUnder(byId(env, 'qty')).join(''), long: textsUnder(byId(env, 'long')).join(''),
+      }
+      : {
+        crumb: trOf(byId(env, 'crumb')).textContent, short: nextTr(byId(env, 'short')).textContent, buy: nextTr(byId(env, 'buywrap')).textContent,
+        two: nextTr(byId(env, 'twowrap')).textContent, qty: trOf(byId(env, 'qty')).textContent, long: nextTr(byId(env, 'long')).textContent,
+      });
+    const want = {
+      crumb: 'nav:ホーム', short: '譯:ホーム', buy: 'button:カートに入れる',
+      two: displayMode === 'translation' ? 'button:お気に入りに|button:追加' : 'button:お気に入りに追加', qty: 'label:数量', long: `譯:${KIND_LONG}`,
+    };
+    assert.deepEqual(shown(), want, `${displayMode}：譯文寫回頁面`);
+
+    // 還原再點：從對照表立即重現、不發請求；同樣是「ホーム」，麵包屑和內文各用各的譯文（對照表的鍵含 kind）
+    click(env);
+    await settle(env);
+    assert.equal(pageSnap(env), before, `${displayMode}：還原後和觸發前完全相同`);
+    const reqs = env.requests.length;
+    click(env);
+    await settle(env);
+    assert.equal(env.requests.length, reqs, '再點不發請求');
+    assert.deepEqual(shown(), want, `${displayMode}：對照表重現的譯文和第一次相同`);
+    noLeak(env, 'ホーム', 'KIND_CLASS_SECRET', 'KIND_ARIA_SECRET', 'KIND_HREF_SECRET');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 0.15.2：主文件以外的文字——下拉選單選項、輸入框提示字、open shadow DOM（plans/imt-lite-web-embedded.md 第 1–3 項）
+// ---------------------------------------------------------------------------
+
+// 連 shadow root（open、closed 都看）一起的快照：snap 不進 shadow root
+function deepSnap(node) {
+  if (node.nodeType === 3) return JSON.stringify(node.nodeValue);
+  const attrs = Object.keys(node.attrs).sort().map((k) => `${k}=${node.attrs[k]}`).join(',');
+  const style = Object.keys(node.style.props).sort().map((k) => `${k}:${node.style.props[k]}`).join(';');
+  const sh = node._shadow ? `#shadow[${node._shadow.childNodes.map(deepSnap).join('')}]` : '';
+  return `<${node.tagName} ${attrs} .${node.className} {${style}}>${sh}${node.childNodes.map(deepSnap).join('')}</${node.tagName}>`;
+}
+const deepPage = (env) => deepSnap(env.dom.head) + deepSnap(env.dom.body);
+const sentTextsOf = (env) => sentItems(env).map((it) => it.text);
+// 網頁翻譯的變動觀察器（有在看 body 的那一個）
+const webMo = (env) => env.mos.find((m) => m.targets.some((t) => t.target === env.dom.body)) || null;
+// keep（不可留空的格號）：只有帶 marks 的才有、而且一定有；內容只會是 1..marks、由小到大、不重複的整數
+function keepShape(it) {
+  const has = Object.prototype.hasOwnProperty.call(it, 'keep');
+  assert.equal(has, !!it.marks, 'keep 只跟著 marks');
+  if (has) assert.ok(Array.isArray(it.keep) && it.keep.every((k, j) => Number.isInteger(k) && k >= 1 && k <= it.marks && (j === 0 || k > it.keep[j - 1])), JSON.stringify(it.keep));
+}
+// 送出的每一筆只有 id／text／marks／keep／kind；請求本體只有 items 與 targetLang；secrets 不出現在任何請求裡
+function onlyTextSent(env, ...secrets) {
+  for (const it of sentItems(env)) {
+    for (const k of Object.keys(it)) assert.ok(['id', 'text', 'marks', 'keep', 'kind'].includes(k), `多送了欄位：${k}`);
+    keepShape(it);
+    if ('kind' in it) assert.ok(['nav', 'button', 'label', 'heading'].includes(it.kind), String(it.kind));
+  }
+  for (const r of [...env.syncs(), ...env.ticketReqs]) {
+    assert.deepEqual(Object.keys(r.body).sort(), ['items', 'targetLang']);
+    const raw = JSON.stringify(r.body);
+    for (const s of secrets) assert.ok(!raw.includes(s), `不該送出：${s}`);
+  }
+}
+// 翻完後多等幾輪：腳本自己的寫入（換字、改屬性、插樣式）不會再觸發翻譯或重掃
+async function quiet(env, label) {
+  const n = env.syncs().length;
+  const m = env.by('web-mutation').length;
+  for (let i = 0; i < 4; i++) await settle(env);
+  assert.equal(env.syncs().length, n, `${label}：自己的寫入不會再觸發翻譯`);
+  assert.equal(env.by('web-mutation').length, m, `${label}：沒有新的 web-mutation（不重掃）`);
+}
+
+function selectPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {},
+    h('p', { id: 'intro' }, 'Choose how to split the donation.'),
+    h('form', { id: 'f' },
+      h('label', { id: 'lab' }, 'Split the donation between ',
+        h('select', { id: 'sel', name: 'split_field_name' },
+          h('option', { id: 'o0', value: '', hidden: '', disabled: '' }, 'Please choose one option'),   // 選中時照樣顯示在收合的選單上
+          h('option', { id: 'o1' }, 'nonprofits to split donations'),
+          h('option', { id: 'o2', selected: '' }, '  Two nonprofits\n  chosen by you  '),
+          h('option', { id: 'o3', value: 'three_value' }, 'Three nonprofits'),
+          h('optgroup', { id: 'og', label: 'More choices here' }, h('option', { id: 'o4' }, 'Let the shop decide for me')),
+          h('option', { id: 'o5' }, '42'),
+          h('option', { id: 'o6' }, '已經是中文的選項'))))));
+}
+const OPT_IDS = ['o0', 'o1', 'o2', 'o3', 'o4', 'o5', 'o6'];
+const optValues = (env) => OPT_IDS.map((id) => byId(env, id).value);
+
+test('0.15.2 選項：僅譯文模式每個 <option> 一段、原地換字、短的帶 kind=label；<select> 自己不成段、<optgroup label> 不動；沒有 value 的選項換字前釘住 value、還原時拿掉——翻譯前／後／還原後 select.value 與各選項的送出值相同', async () => {
+  const env = makeEnv({ gmStore: paired(), page: selectPage });
+  const before = pageSnap(env);
+  const sel = byId(env, 'sel');
+  const v0 = sel.value;
+  const vals0 = optValues(env);
+  assert.equal(v0, 'Two nonprofits chosen by you', '前提：選中的是沒有 value 屬性的選項，送出值＝它的文字');
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const texts = sentTextsOf(env);
+  for (const t of ['Choose how to split the donation.', 'Split the donation between', 'nonprofits to split donations', 'Two nonprofits chosen by you',
+    'Three nonprofits', 'Let the shop decide for me', 'Please choose one option']) assert.ok(texts.includes(t), `要送：${t}（實際：${JSON.stringify(texts)}）`);
+  assert.equal(texts.length, 7, `每個選項各一筆、沒有把整個選單黏成一段：${JSON.stringify(texts)}`);
+  for (const t of ['nonprofits to split donations', 'Two nonprofits chosen by you', 'Three nonprofits', 'Let the shop decide for me']) {
+    assert.equal(itemOf(env, (it) => it.text === t).kind, 'label', `選項的短字帶 kind=label：${t}`);
+  }
+  onlyTextSent(env, 'More choices here', 'three_value', 'split_field_name', '已經是中文');
+  assert.deepEqual(env.by('web-scan')[0].opt, 7, '診斷只記數量');
+
+  // 原地換字（同一個文字節點）、不插元素；屬性只多了釘上去的 value
+  assert.equal(byId(env, 'o1').childNodes[0].nodeValue, '譯:nonprofits to split donations');
+  assert.equal(byId(env, 'o0').childNodes[0].nodeValue, '譯:Please choose one option', '標了 hidden 的預設選項照翻');
+  assert.equal(byId(env, 'o0').getAttribute('value'), '', '原本就有 value（空字串）的不動');
+  assert.equal(byId(env, 'o2').childNodes[0].nodeValue, '  譯:Two nonprofits chosen by you  ', '頭尾空白照原文');
+  assert.equal(byId(env, 'o3').childNodes[0].nodeValue, '譯:Three nonprofits');
+  assert.equal(byId(env, 'o4').childNodes[0].nodeValue, '譯:Let the shop decide for me', '<optgroup> 裡的選項照翻');
+  assert.equal(byId(env, 'o5').childNodes[0].nodeValue, '42');
+  assert.equal(byId(env, 'o6').childNodes[0].nodeValue, '已經是中文的選項');
+  assert.equal(byId(env, 'og').getAttribute('label'), 'More choices here', '<optgroup label> 不動');
+  assert.equal(byId(env, 'lab').childNodes[0].nodeValue, '譯:Split the donation between ', '選單旁的說明文字自成一段照翻');
+  assert.equal(allTr(env).length, 0);
+  assert.equal(sel.childNodes.length, 7, '選單的子節點沒有增減');
+  assert.equal(byId(env, 'o1').getAttribute('value'), 'nonprofits to split donations', '沒有 value 的選項：釘成原文');
+  assert.equal(byId(env, 'o2').getAttribute('value'), 'Two nonprofits chosen by you', '釘的是送出值（去頭尾、壓空白後的原文）');
+  assert.equal(byId(env, 'o3').getAttribute('value'), 'three_value', '原本就有 value 的不動');
+  assert.equal(byId(env, 'o5').getAttribute('value'), null, '沒換字的選項不釘');
+  assert.equal(byId(env, 'o6').getAttribute('value'), null);
+  assert.equal(sel.value, v0, '翻譯後 select.value 不變');
+  assert.deepEqual(optValues(env), vals0, '翻譯後每個選項的送出值不變');
+  await quiet(env, '選項');
+
+  // 網站自己把選項的字換掉：照新的字重翻，釘的值跟著換成新的原文
+  byId(env, 'o1').childNodes[0].nodeValue = 'charities to share the gift';
+  await settle(env);
+  const re = env.live();
+  assert.deepEqual(re.flatMap(itemsOf), ['charities to share the gift']);
+  assert.equal(byId(env, 'o1').value, 'charities to share the gift', '重翻回來之前：送出值已是網站的新字');
+  reply(re[0], 200, markEcho(re[0]));
+  await settle(env);
+  assert.equal(byId(env, 'o1').childNodes[0].nodeValue, '譯:charities to share the gift');
+  assert.equal(byId(env, 'o1').value, 'charities to share the gift');
+  byId(env, 'o1').childNodes[0].nodeValue = 'nonprofits to split donations';   // 網站改回去（對照表有，不送）
+  await settle(env);
+  assert.equal(byId(env, 'o1').childNodes[0].nodeValue, '譯:nonprofits to split donations');
+
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同（釘上去的 value 也拿掉）');
+  assert.equal(sel.value, v0, '還原後 select.value 不變');
+  assert.deepEqual(optValues(env), vals0);
+  noLeak(env, 'nonprofits', 'Three nonprofits', 'charities');
+});
+
+test('0.15.2 選項：選項自己沒有版面框 → 可視範圍看的是 <select>，它進入範圍時整個選單的選項才送；雙語模式不翻選項（選單原樣）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: selectPage });
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 0 } }));
+  assert.deepEqual(sentTextsOf(env), ['Split the donation between'], '還沒進入範圍：選項不送（選單旁的行內片段沒有可視範圍觀察，照舊直接送）');
+  const sel = byId(env, 'sel');
+  assert.ok(env.ios[0].els.has(sel), '觀察 <select>');
+  assert.ok(![...env.ios[0].els].some((el) => el.tagName === 'OPTION'), '不觀察 <option>');
+  env.ioFire((el) => el === sel);
+  await settle(env);
+  assert.deepEqual(sentTextsOf(env).slice(1).sort(), ['Let the shop decide for me', 'Please choose one option', 'Three nonprofits', 'Two nonprofits chosen by you', 'nonprofits to split donations']);
+  await answerAll(env, markEcho);
+  assert.equal(byId(env, 'o4').childNodes[0].nodeValue, '譯:Let the shop decide for me');
+  assert.equal(byId(env, 'intro').childNodes[0].nodeValue, 'Choose how to split the donation.', '還沒進入範圍的段落照舊不送');
+
+  const dual = makeEnv({ gmStore: paired(), page: selectPage });
+  const before = snap(byId(dual, 'sel'));
+  await trigger(dual);
+  await answerAll(dual);
+  assert.deepEqual(sentTextsOf(dual).sort(), ['Choose how to split the donation.', 'Split the donation between'], '雙語：選項不送');
+  assert.equal(snap(byId(dual, 'sel')), before, '雙語：選單裡什麼都沒動（不插譯文元素、不釘 value）');
+  assert.equal(dual.by('web-scan')[0].opt, 0);
+});
+
+function fieldPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {},
+    h('p', { id: 'intro' }, 'Sign up for our newsletter today.'),
+    h('form', { id: 'f' },
+      h('select', { id: 'sel' }, h('option', { id: 'o1' }, 'Monthly product updates'), h('option', { id: 'o2', value: 'w' }, 'Weekly digest email')),
+      h('input', { id: 'email', type: 'email', name: 'contact[email]', class: 'FIELD_CLASS_SECRET', placeholder: 'Enter your email address', value: 'me@example.com' }),
+      h('textarea', { id: 'msg', name: 'note_field', placeholder: 'Tell us what you would like to read about in future issues' }, 'DRAFT_TEXT'),
+      h('input', { id: 'pw', type: 'password', placeholder: 'Choose something memorable' }),
+      h('input', { id: 'hid', type: 'hidden', placeholder: 'Hidden field hint text' }),
+      h('input', { id: 'otp', type: 'text', name: 'otp_code', placeholder: 'Six digits from the app' }),
+      h('input', { id: 'card', type: 'text', autocomplete: 'cc-number', placeholder: 'Number on the front side' }),
+      h('input', { id: 'nt', type: 'text', translate: 'no', placeholder: 'Brand name stays as is' }),
+      h('input', { id: 'gone', type: 'text', css: { display: 'none' }, placeholder: 'Invisible field hint text' }),
+      h('input', { id: 'zh', type: 'text', placeholder: '請輸入電子郵件地址' }),
+      h('input', { id: 'chk', type: 'checkbox', placeholder: 'Checkbox hint never shown' }),
+      h('input', { id: 'bare', type: 'text' }),
+      h('p', { id: 'gop' }, h('button', { id: 'go', type: 'submit' }, 'Subscribe now')))));
+}
+const PH_EMAIL = 'Enter your email address';
+const PH_MSG = 'Tell us what you would like to read about in future issues';
+const ph = (env, id) => byId(env, id).getAttribute('placeholder');
+
+test('0.15.2 提示字：僅譯文模式 <input>／<textarea> 的 placeholder 各當一段送翻（一律 kind=label）、回來改屬性；value 與輸入中的文字不碰；密碼、隱藏、名稱敏感、信用卡、標了不翻譯、藏著、已是目標語言的不送；自己的寫入不造成重掃；還原後完全相同', async () => {
+  const env = makeEnv({ gmStore: paired(), page: fieldPage });
+  const before = pageSnap(env);
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const texts = sentTextsOf(env);
+  assert.deepEqual(texts.slice().sort(), [PH_EMAIL, 'Monthly product updates', 'Sign up for our newsletter today.', 'Subscribe now', PH_MSG, 'Weekly digest email'].sort());
+  assert.equal(itemOf(env, (it) => it.text === PH_EMAIL).kind, 'label');
+  assert.equal(itemOf(env, (it) => it.text === PH_MSG).kind, 'label', '超過 30 字的提示字也帶 kind=label');
+  assert.equal(itemOf(env, (it) => it.text === PH_MSG).marks, undefined);
+  onlyTextSent(env, 'me@example.com', 'DRAFT_TEXT', 'contact[email]', 'note_field', 'otp_code', 'cc-number', 'FIELD_CLASS_SECRET',
+    'memorable', 'Hidden field', 'Six digits', 'Number on the front', 'Brand name', 'Invisible field', '請輸入', 'Checkbox hint');
+  assert.equal(env.by('web-scan')[0].ph, 3, '診斷只記數量（收進來的提示字段落：兩個要翻的＋一個已是目標語言被略過的）');
+
+  assert.equal(ph(env, 'email'), `譯:${PH_EMAIL}`);
+  assert.equal(ph(env, 'msg'), `譯:${PH_MSG}`);
+  assert.equal(byId(env, 'email').getAttribute('value'), 'me@example.com', 'value 不碰');
+  assert.equal(byId(env, 'msg').textContent, 'DRAFT_TEXT', 'textarea 裡的文字不碰');
+  assert.deepEqual(['pw', 'hid', 'otp', 'card', 'nt', 'gone', 'zh', 'chk'].map((id) => ph(env, id)),
+    ['Choose something memorable', 'Hidden field hint text', 'Six digits from the app', 'Number on the front side', 'Brand name stays as is',
+      'Invisible field hint text', '請輸入電子郵件地址', 'Checkbox hint never shown'], '不該碰的欄位原樣');
+  assert.equal(ph(env, 'bare'), null);
+  assert.equal(allTr(env).length, 0);
+  await quiet(env, '提示字');
+
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+  const reqs = env.requests.length;
+  click(env);   // 再點：對照表立即重現
+  await settle(env);
+  assert.equal(env.requests.length, reqs, '再點不發請求');
+  assert.equal(ph(env, 'email'), `譯:${PH_EMAIL}`);
+  noLeak(env, 'Enter your email', 'Tell us what', 'me@example.com');
+});
+
+test('0.15.2 提示字：網站自己改 placeholder——寫成我們的譯文 → 不理；寫成新的字 → 當新原文重送；寫回原文 → 重新寫入譯文，同一欄位短時間內第 3 次就放棄、留網站的值並記一筆；還原時只放回目前值仍是我們寫的', async () => {
+  const env = makeEnv({ gmStore: paired(), page: fieldPage });
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const email = byId(env, 'email');
+  const msg = byId(env, 'msg');
+  const sent = env.syncs().length;
+  // 1) 同一個值再寫一次
+  email.setAttribute('placeholder', `譯:${PH_EMAIL}`);
+  await settle(env);
+  assert.equal(env.syncs().length, sent);
+  // 2) 新的字：重送、套用
+  email.setAttribute('placeholder', 'Your work email please');
+  await settle(env);
+  const re = env.live();
+  assert.deepEqual(re.flatMap((r) => r.body.items.map((it) => [it.text, it.kind])), [['Your work email please', 'label']]);
+  reply(re[0], 200, markEcho(re[0]));
+  await settle(env);
+  assert.equal(ph(env, 'email'), '譯:Your work email please');
+  // 3) 框架一再寫回原文：前兩次補回譯文，第三次放棄
+  const n = env.syncs().length;
+  msg.setAttribute('placeholder', PH_MSG);
+  await settle(env);
+  assert.equal(ph(env, 'msg'), `譯:${PH_MSG}`, '第一次寫回：重新寫入');
+  msg.setAttribute('placeholder', PH_MSG);
+  await settle(env);
+  assert.equal(ph(env, 'msg'), `譯:${PH_MSG}`, '第二次寫回：重新寫入');
+  msg.setAttribute('placeholder', PH_MSG);
+  await settle(env);
+  assert.equal(ph(env, 'msg'), PH_MSG, '第三次：放棄、留網站的原文');
+  assert.deepEqual(env.by('web-fight'), [{ nodes: 0 }], '記一筆（只有數量）');
+  msg.setAttribute('placeholder', 'Another hint from the site');
+  await settle(env);
+  assert.equal(ph(env, 'msg'), 'Another hint from the site', '放棄後不再碰這個欄位');
+  assert.equal(env.syncs().length, n, '拉鋸與放棄之後都沒有翻譯請求');
+  // 4) 打字機式輪播的提示字（一直換新的字）：同樣第 3 次放棄，不會每換一次送一次
+  const bare = byId(env, 'bare');
+  bare.setAttribute('placeholder', 'Search for running shoes');
+  await settle(env);
+  bare.setAttribute('placeholder', 'Search for rain jackets');
+  await settle(env);
+  bare.setAttribute('placeholder', 'Search for wool socks');
+  await settle(env);
+  bare.setAttribute('placeholder', 'Search for trail maps');
+  await settle(env);
+  bare.setAttribute('placeholder', 'Search for water bottles');
+  await settle(env);
+  const typed = env.syncs().slice(n).flatMap(itemsOf);
+  assert.ok(typed.length >= 1 && typed.length <= 3, `輪播的提示字最多送到放棄為止：${JSON.stringify(typed)}`);
+  assert.equal(ph(env, 'bare'), 'Search for water bottles', '放棄後留網站的值');
+  for (const r of env.live()) reply(r, 200, markEcho(r));
+  await settle(env);
+  assert.equal(ph(env, 'bare'), 'Search for water bottles', '晚到的譯文不寫');
+  // 還原：網站改寫過的保留網站的值
+  email.setAttribute('placeholder', 'SITE OWN HINT');
+  click(env);
+  await settle(env);
+  assert.equal(ph(env, 'email'), 'SITE OWN HINT');
+  assert.equal(ph(env, 'msg'), 'Another hint from the site');
+  assert.equal(byId(env, 'o1').childNodes[0].nodeValue, 'Monthly product updates');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.2 提示字：之後才出現的也補翻——新欄位插進已翻的段落裡、既有欄位之後才加上 placeholder、藏著的欄位變看得到', async () => {
+  const env = makeEnv({ gmStore: paired(), page: fieldPage });
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const step = async () => { await settle(env); env.ioFire(); await settle(env); await answerAll(env, markEcho); };
+  const q = env.h('input', { id: 'q', type: 'search', placeholder: 'Search the whole site' });
+  byId(env, 'intro').appendChild(q);
+  await step();
+  assert.equal(ph(env, 'q'), '譯:Search the whole site', '插進已翻段落裡的新欄位');
+  assert.equal(byId(env, 'intro').childNodes[0].nodeValue, '譯:Sign up for our newsletter today.', '段落本身不受影響');
+  byId(env, 'bare').setAttribute('placeholder', 'Type a city name');
+  await step();
+  assert.equal(ph(env, 'bare'), '譯:Type a city name', '之後才加上的 placeholder');
+  const gone = byId(env, 'gone');
+  gone.css.display = 'inline-block';
+  gone.setAttribute('class', 'shown');
+  await step();
+  assert.equal(ph(env, 'gone'), '譯:Invisible field hint text', '藏著的欄位變看得到');
+  assert.equal(sentTextsOf(env).filter((t) => t === 'Sign up for our newsletter today.').length, 1, '既有段落不重送');
+  await quiet(env, '補翻之後');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.2 選項與提示字只在僅譯文模式：雙語不送、不動；就地切到僅譯文 → 補翻；切回雙語 → 選項的字、釘的 value、placeholder 都放回原樣；還原零殘留', async () => {
+  const env = makeEnv({ gmStore: paired(), page: fieldPage });
+  const before = pageSnap(env);
+  const formBefore = snap(byId(env, 'f'));
+  await trigger(env);
+  await answerAll(env);
+  assert.deepEqual(sentTextsOf(env).sort(), ['Sign up for our newsletter today.', 'Subscribe now'], '雙語：選項與提示字都不送');
+  assert.equal(ph(env, 'email'), PH_EMAIL);
+  assert.equal(snap(byId(env, 'sel')), '<SELECT id=sel . {}><OPTION id=o1 . {}>"Monthly product updates"</OPTION><OPTION id=o2,value=w . {}>"Weekly digest email"</OPTION></SELECT>');
+  assert.deepEqual([env.by('web-scan')[0].opt, env.by('web-scan')[0].ph], [0, 0]);
+
+  await switchMode(env, 'translation');
+  env.ioFire();
+  await settle(env);
+  await answerAll(env, markEcho);
+  assert.equal(byId(env, 'o1').childNodes[0].nodeValue, '譯:Monthly product updates', '切到僅譯文：選項補翻');
+  assert.equal(byId(env, 'o1').getAttribute('value'), 'Monthly product updates');
+  assert.equal(ph(env, 'email'), `譯:${PH_EMAIL}`, '切到僅譯文：提示字補翻');
+  assert.equal(byId(env, 'intro').childNodes[0].nodeValue, '譯:Sign up for our newsletter today.');
+  assert.equal(allTr(env).length, 0);
+
+  await switchMode(env, 'dual');
+  assert.equal(byId(env, 'o1').childNodes[0].nodeValue, 'Monthly product updates', '切回雙語：選項放回原文');
+  assert.equal(byId(env, 'o1').getAttribute('value'), null, '釘的 value 拿掉');
+  assert.equal(ph(env, 'email'), PH_EMAIL, '提示字放回原文');
+  assert.equal(ph(env, 'msg'), PH_MSG);
+  assert.equal(byId(env, 'sel').childNodes.length, 2, '選單裡不插譯文元素');
+  assert.ok(nextTr(byId(env, 'intro')), '一般段落照雙語顯示');
+  byId(env, 'email').setAttribute('placeholder', 'Changed while in dual mode');
+  await settle(env);
+  assert.equal(ph(env, 'email'), 'Changed while in dual mode', '雙語模式下網站改 placeholder：不理');
+  byId(env, 'email').setAttribute('placeholder', PH_EMAIL);
+  await settle(env);
+
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+  assert.equal(snap(byId(env, 'f')), formBefore);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// open shadow DOM 的測試頁：refs 收 shadow root 裡的節點（getElementById 找不到）
+function shadowPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  const refs = {};
+  dom.refs = refs;
+  // 1) GAAHLERI 的 <shop-follow-button>：open shadow root 裡一顆帶圖示的按鈕
+  const follow = h('shop-follow-button', { id: 'follow' });
+  refs.fr = follow.attachShadow({ mode: 'open' });
+  refs.fstyle = refs.fr.appendChild(h('style', {}, '.btn{color:red} /* SITE_STYLE_TEXT */'));
+  refs.fbtn = refs.fr.appendChild(h('button', { class: 'btn' }, h('svg', {}, h('path', {})), h('span', {}, 'Follow on Shop')));
+  // 2) 區塊段落＋行內片段（文字直接放在 shadow root 底下）＋連結
+  const card = h('info-card', { id: 'card', css: { display: 'block' } });
+  refs.cr = card.attachShadow({ mode: 'open' });
+  refs.cp = refs.cr.appendChild(h('p', {}, 'Shipping is free over fifty dollars.'));
+  refs.ctext = refs.cr.appendChild(new dom.Text('Questions about an order? '));
+  refs.ca = refs.cr.appendChild(h('a', { href: '/help' }, 'Contact support'));
+  // 3) slot：字在宿主自己的子節點、經 slot 畫出來；沒放進 slot 的（slot="nope"）畫不出來
+  const badge = h('x-badge', { id: 'badge' }, 'Limited edition release', h('b', { slot: 'nope' }, 'UNSLOTTED_TEXT here'));
+  refs.br = badge.attachShadow({ mode: 'open' });
+  refs.br.appendChild(h('span', {}, h('slot', {})));
+  // 4) flex 容器裡的兩個宿主：各自成段（譯文要放進各自的 shadow root）
+  const row = h('div', { id: 'row', css: { display: 'flex' } });
+  refs.tags = [];
+  for (const [id, text] of [['t1', 'Sale ends on Sunday night'], ['t2', 'New colors arrive in March']]) {
+    const host = h('price-tag', { id });
+    const r = host.attachShadow({ mode: 'open' });
+    refs.tags.push({ host, root: r, span: r.appendChild(h('span', {}, text)) });
+    row.appendChild(host);
+  }
+  // 5) closed shadow root：讀不到，不處理
+  const chat = h('chat-widget', { id: 'chat' });
+  refs.closed = chat.attachShadow({ mode: 'closed' });
+  refs.closed.appendChild(h('p', {}, 'CLOSED_ROOT_TEXT stays as is'));
+  // 6) 掃描時還沒升級的自訂元素
+  const late = h('late-panel', { id: 'late', css: { display: 'block' } });
+  dom.body.appendChild(h('main', {},
+    h('h1', { id: 'title' }, 'Product page title here'),
+    follow, card, h('p', { id: 'bp' }, badge), row, chat, late));
+}
+const R = (env) => env.dom.refs;
+
+test('0.15.2 open shadow DOM（僅譯文）：shadow root 裡的按鈕、區塊段落、行內片段、連結、slot 進來的字都原地換字；closed 的不碰；每個走到的 root 掛同一組變動觀察、root 裡之後的新增與改字照樣處理；還原後連 shadow root 都和觸發前相同', async () => {
+  const env = makeEnv({ gmStore: paired(), page: shadowPage });
+  const before = deepPage(env);
+  const r = R(env);
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const texts = sentTextsOf(env);
+  assert.deepEqual(texts.slice().sort(), ['Product page title here', 'Follow on Shop', 'Shipping is free over fifty dollars.', 'Questions about an order?',
+    'Contact support', 'Limited edition release', 'Sale ends on Sunday night', 'New colors arrive in March'].sort());
+  onlyTextSent(env, 'CLOSED_ROOT_TEXT', 'UNSLOTTED_TEXT', 'SITE_STYLE_TEXT', '/help', 'shop-follow-button');
+  assert.equal(itemOf(env, (it) => it.text === 'Follow on Shop').kind, 'button', 'shadow root 裡的按鈕照樣帶位置類別');
+  assert.deepEqual(textsUnder(r.fbtn), ['譯:Follow on Shop'], 'shop-follow-button 的按鈕');
+  assert.equal(r.fbtn.childNodes[0].tagName, 'SVG', '圖示原位不動');
+  assert.deepEqual(textsUnder(r.cp), ['譯:Shipping is free over fifty dollars.'], '區塊段落');
+  assert.equal(r.ctext.nodeValue, '譯:Questions about an order? ', '行內片段（同一個文字節點）');
+  assert.deepEqual(textsUnder(r.ca), ['譯:Contact support'], '連結');
+  assert.equal(byId(env, 'badge').childNodes[0].nodeValue, '譯:Limited edition release', 'slot 進來的字');
+  assert.deepEqual(textsUnder(byId(env, 'badge').childNodes[1]), ['UNSLOTTED_TEXT here'], '沒放進 slot 的不碰');
+  assert.deepEqual(r.tags.map((t) => textsUnder(t.span)), [['譯:Sale ends on Sunday night'], ['譯:New colors arrive in March']]);
+  assert.deepEqual(textsUnder(r.closed), ['CLOSED_ROOT_TEXT stays as is'], 'closed shadow root 不碰');
+  assert.equal(r.fstyle.textContent, '.btn{color:red} /* SITE_STYLE_TEXT */');
+  for (const root of [r.fr, r.cr, r.br, r.tags[0].root, r.tags[1].root]) {
+    assert.equal(root.querySelectorAll('[data-imt-tr]').length, 0);
+    assert.equal(root.children.filter((c) => c.id === 'imt-lite-web-style').length, 0, '僅譯文不放樣式');
+  }
+
+  // 變動觀察：五個 open root 各掛一次、設定和 body 相同；closed 的沒有
+  const mo = webMo(env);
+  const bodyOpts = mo.targets.find((t) => t.target === env.dom.body).opts;
+  assert.ok(bodyOpts.attributeFilter.includes('placeholder') && bodyOpts.attributeFilter.includes('class'));
+  for (const root of [r.fr, r.cr, r.br, r.tags[0].root, r.tags[1].root]) {
+    const hits = mo.targets.filter((t) => t.target === root);
+    assert.equal(hits.length, 1, '每個 root 只掛一次');
+    assert.deepEqual(hits[0].opts, bodyOpts, '設定同主文件');
+  }
+  assert.ok(!mo.targets.some((t) => t.target === r.closed));
+  assert.equal(env.by('web-scan')[0].shadow, 5, '診斷只記數量');
+  await quiet(env, 'shadow root 裡換字');
+
+  // root 裡之後新增的段落、網站改掉換過字的節點
+  const added = env.h('p', {}, 'Newly added shadow paragraph');
+  r.cr.appendChild(added);
+  r.cp.childNodes[0].nodeValue = 'Shipping now takes two days.';
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  assert.deepEqual(env.live().flatMap(itemsOf).sort(), ['Newly added shadow paragraph', 'Shipping now takes two days.']);
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(added), ['譯:Newly added shadow paragraph']);
+  assert.deepEqual(textsUnder(r.cp), ['譯:Shipping now takes two days.']);
+  // 網站把原文寫回（框架重繪）：補回譯文、不送
+  const n = env.syncs().length;
+  r.ctext.nodeValue = 'Questions about an order? ';
+  await settle(env);
+  assert.equal(r.ctext.nodeValue, '譯:Questions about an order? ');
+  assert.equal(env.syncs().length, n);
+
+  added.remove();
+  r.cp.childNodes[0].nodeValue = 'Shipping is free over fifty dollars.';
+  await settle(env);
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(deepPage(env), before, '還原後連 shadow root 裡都和觸發前完全相同');
+  assert.equal(env.mos.every((m) => m.targets.length === 0), true, '觀察器（含 shadow root 的）都停了');
+  noLeak(env, 'Follow on Shop', 'Shipping is free', 'Limited edition');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.2 open shadow DOM（雙語，修訂 4）：第一次在某個 shadow root 插譯文元素時放一份 WEB_PAGE_CSS 的 <style>（每個 root 一份、掃描略過）；區塊段落的譯文接在後面、行內片段與連結的譯文在原位；還原時樣式與譯文都拿掉', async () => {
+  const env = makeEnv({ gmStore: paired(), page: shadowPage });
+  const before = deepPage(env);
+  const r = R(env);
+  await trigger(env);
+  await answerAll(env);
+  const styleOf = (root) => root.children.filter((c) => c.tagName === 'STYLE' && c.id === 'imt-lite-web-style');
+  const trIn = (root) => root.querySelectorAll('[data-imt-tr]');
+  // 區塊段落：譯文是 root 裡接在 <p> 後面的 DIV
+  const blockTr = nextTr(r.cp);
+  assert.ok(blockTr, '區塊段落的譯文接在後面（在 shadow root 裡）');
+  assert.deepEqual([blockTr.tagName, blockTr.className, blockTr.textContent, blockTr.parentNode === r.cr], ['DIV', 'imt-lite-tr', '譯:Shipping is free over fifty dollars.', true]);
+  // 行內片段：譯文是接在那個文字節點後面的 SPAN；連結的譯文在連結裡
+  const fragTr = r.ctext.nextSibling;
+  assert.deepEqual([fragTr.tagName, fragTr.getAttribute('data-imt-tr'), fragTr.textContent, fragTr.parentNode === r.cr], ['SPAN', '1', '譯:Questions about an order?', true]);
+  assert.equal(r.ctext.nodeValue, 'Questions about an order? ', '網站的文字節點不動');
+  assert.equal(trOf(r.ca).textContent, '譯:Contact support');
+  assert.equal(trOf(r.fbtn).textContent, '譯:Follow on Shop', '按鈕：譯文在按鈕裡');
+  // 宿主自己是一段（flex 子項）：譯文放進它的 shadow root，不是畫不出來的宿主子節點
+  for (const t of r.tags) {
+    assert.equal(t.host.childNodes.length, 0, '宿主自己的子節點沒有增加');
+    assert.equal(trIn(t.root).length, 1);
+    assert.equal(trIn(t.root)[0].parentNode, t.root);
+  }
+  // slot 進來的字：段落是外層的 <p>，譯文接在它後面（主文件裡，用主文件的樣式）
+  assert.equal(nextTr(byId(env, 'bp')).textContent, '譯:Limited edition release');
+  // 樣式：插過譯文的 root 各一份、內容同主文件；沒插譯文的 root 與 closed root 沒有
+  for (const root of [r.fr, r.cr, r.tags[0].root, r.tags[1].root]) {
+    assert.equal(styleOf(root).length, 1, '每個 root 一份樣式');
+    assert.equal(styleOf(root)[0].textContent, env.dom.document.getElementById('imt-lite-web-style').textContent, '內容同主文件的樣式');
+    assert.ok(styleOf(root)[0].textContent.includes('.imt-lite-tr{display:block'));
+  }
+  assert.equal(styleOf(r.br).length, 0, '沒有在裡面插譯文的 root 不放');
+  assert.equal(r.closed.children.length, 1);
+  assert.equal(r.cr.children.filter((c) => c.tagName === 'STYLE').length, 1);
+  await quiet(env, '雙語插入 shadow root');
+
+  // 之後這個 root 重掃（新增段落）：樣式的內容不會被送去翻、也不會放第二份
+  const added = env.h('p', {}, 'Newly added shadow paragraph');
+  r.cr.appendChild(added);
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  await answerAll(env);
+  assert.equal(nextTr(added).textContent, '譯:Newly added shadow paragraph');
+  assert.equal(styleOf(r.cr).length, 1);
+  onlyTextSent(env, 'imt-lite-tr', 'display:block', 'SITE_STYLE_TEXT', 'CLOSED_ROOT_TEXT', 'UNSLOTTED_TEXT');
+  assert.equal(sentTextsOf(env).filter((t) => t === 'Shipping is free over fifty dollars.').length, 1, '已翻的段落不重送');
+
+  // 就地切到僅譯文再切回雙語：都對、不重送
+  const n = env.syncs().length;
+  await switchMode(env, 'translation');
+  assert.deepEqual(textsUnder(r.cp), ['譯:Shipping is free over fifty dollars.']);
+  assert.equal(trIn(r.cr).length, 0, '僅譯文：root 裡的譯文元素拿掉');
+  await switchMode(env, 'dual');
+  assert.deepEqual(textsUnder(r.cp), ['Shipping is free over fifty dollars.']);
+  assert.equal(nextTr(r.cp).textContent, '譯:Shipping is free over fifty dollars.');
+  assert.equal(styleOf(r.cr).length, 1);
+  assert.equal(env.syncs().length, n, '切換不送請求');
+
+  added.remove();
+  await settle(env);
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(deepPage(env), before, '還原後連 shadow root 裡都和觸發前完全相同（樣式、譯文元素都拿掉）');
+  for (const root of [r.fr, r.cr, r.br, r.tags[0].root, r.tags[1].root]) assert.equal(styleOf(root).length, 0);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.2 open shadow DOM：掃描時還沒有 shadow root 的自訂元素之後才升級（attachShadow 沒有變動通知）→ 使用者移過去或頁面有別的變動時補掃；shadow root 裡的選項與提示字也照翻、還原', async () => {
+  const env = makeEnv({ gmStore: paired(), page: shadowPage });
+  const before = deepPage(env);
+  await trigger(env, TRANSLATION());
+  await answerAll(env, markEcho);
+  const late = byId(env, 'late');
+  const lr = late.attachShadow({ mode: 'open' });
+  const lp = lr.appendChild(env.h('p', {}, 'Loaded after the first scan'));
+  const sel = lr.appendChild(env.h('select', {}, env.h('option', {}, 'Ship to my home address'), env.h('option', { value: 'store' }, 'Pick up in store')));
+  const input = lr.appendChild(env.h('input', { type: 'email', placeholder: 'Email for the receipt' }));
+  await settle(env);
+  assert.equal(env.live().length, 0, 'attachShadow 本身沒有任何通知');
+  env.dom.document.fire('mouseover', { isTrusted: true, target: env.dom.body });
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  assert.deepEqual(env.live().flatMap(itemsOf).sort(), ['Email for the receipt', 'Loaded after the first scan', 'Pick up in store', 'Ship to my home address']);
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(lp), ['譯:Loaded after the first scan']);
+  assert.deepEqual(textsUnder(sel), ['譯:Ship to my home address', '譯:Pick up in store']);
+  assert.equal(sel.value, 'Ship to my home address', 'shadow root 裡的選項：送出值不變');
+  assert.equal(input.getAttribute('placeholder'), '譯:Email for the receipt');
+  assert.ok(webMo(env).targets.some((t) => t.target === lr), '補掃到的 root 也掛變動觀察');
+  // root 裡的 placeholder 被網站改掉：照新的字重送（root 的觀察也看 placeholder）
+  input.setAttribute('placeholder', 'Where should we send it');
+  await settle(env);
+  await answerAll(env, markEcho);
+  assert.equal(input.getAttribute('placeholder'), '譯:Where should we send it');
+  click(env);
+  await settle(env);
+  assert.deepEqual(textsUnder(lp), ['Loaded after the first scan']);
+  assert.deepEqual(textsUnder(sel), ['Ship to my home address', 'Pick up in store']);
+  assert.equal(sel.childNodes[0].getAttribute('value'), null, '釘的 value 拿掉');
+  assert.equal(input.getAttribute('placeholder'), 'Where should we send it', '還原成網站最後自己的提示字');
+  lp.remove(); sel.remove(); input.remove();
+  late._shadow = null;
+  late.shadowRoot = null;
+  assert.equal(deepPage(env), before, '其餘部分和觸發前完全相同');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.2 halt（後續請求失敗停下）：已換的選項、提示字、shadow root 裡的字留著，觀察器（含 shadow root 的）全部解除、之後網站改字不再處理；再點一下還原乾淨', async () => {
+  const page = (h, dom) => {
+    shadowPage(h, dom);
+    const main = dom.body.children.find((c) => c.tagName === 'MAIN');
+    main.insertBefore(h('form', { id: 'f' },
+      h('select', { id: 'sel' }, h('option', { id: 'o1' }, 'Monthly product updates')),
+      h('input', { id: 'email', type: 'email', placeholder: 'Enter your email address' })), main.childNodes[0]);
+    for (let i = 0; i < 30; i++) main.appendChild(h('p', {}, `Short paragraph number ${i} here`));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const before = deepPage(env);
+  const r = R(env);
+  await trigger(env, TRANSLATION(), 'key');
+  const [a, b] = env.live();
+  for (const t of ['Monthly product updates', 'Enter your email address', 'Follow on Shop', 'Shipping is free over fifty dollars.']) {
+    assert.ok(itemsOf(a).includes(t), `前提：第一批含 ${t}：${JSON.stringify(itemsOf(a))}`);
+  }
+  reply(a, 200, markEcho(a));
+  await settle(env);
+  reply(b, 403, { error: { code: 'FORBIDDEN', message: 'x' } });
+  await settle(env);
+  assert.deepEqual(env.by('web-stop').map((d) => d.reason), ['auth'], '前提：已停下');
+  const kept = () => [byId(env, 'o1').childNodes[0].nodeValue, byId(env, 'o1').getAttribute('value'), ph(env, 'email'), textsUnder(r.fbtn).join(''), textsUnder(r.cp).join('')];
+  assert.deepEqual(kept(), ['譯:Monthly product updates', 'Monthly product updates', '譯:Enter your email address', '譯:Follow on Shop', '譯:Shipping is free over fifty dollars.'], '已完成的譯文留著');
+  assert.equal(env.mos.every((m) => m.targets.length === 0), true, '觀察器（含 shadow root 的）都解除了');
+  const n = env.requests.length;
+  byId(env, 'email').setAttribute('placeholder', 'Enter your email address');
+  r.cr.appendChild(env.h('p', { id: 'x' }, 'Added after the stop'));
+  await settle(env);
+  assert.equal(ph(env, 'email'), 'Enter your email address', '停下後不再和網站搶');
+  assert.equal(env.requests.length, n, '停下後不送');
+  byId(env, 'email').setAttribute('placeholder', '譯:Enter your email address');
+  r.cr.childNodes[r.cr.childNodes.length - 1].remove();
+  click(env);   // 停下的頁面再點一下＝還原
+  await settle(env);
+  assert.equal(deepPage(env), before, '還原後連 shadow root、選項、提示字都和觸發前完全相同');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 0.15.3（Codex 審查）：具名 slot——雙語譯文要跟來源元素進同一個 slot；slot 重新指派要補翻、原本的段落要失效重來
+// ---------------------------------------------------------------------------
+
+// <tab-box>：shadow root 裡只有 <slot name="content">（沒有預設 slot）；宿主的子節點靠 slot 屬性決定畫不畫得出來
+function slotPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  const refs = {};
+  dom.refs = refs;
+  const box = h('tab-box', { id: 'box', css: { display: 'block' } },
+    h('p', { id: 'a', slot: 'content' }, 'Visible panel text here'),
+    h('span', { id: 's1', slot: 'content' }, 'Alpha words inline'), h('b', { id: 's2', slot: 'content' }, 'Beta words inline'),
+    h('p', { id: 'b', slot: 'unused' }, 'Hidden until it is assigned'));
+  refs.root = box.attachShadow({ mode: 'open' });
+  refs.slot = h('slot', { name: 'content' });
+  refs.root.appendChild(h('div', {}, refs.slot));
+  dom.body.appendChild(h('main', {}, h('h1', { id: 'title' }, 'Tabbed product details'), box));
+}
+const slotStep = async (env, fn = echo) => { await settle(env); env.ioFire(); await settle(env); await answerAll(env, fn); };
+const slotListeners = (env) => (R(env).root.listeners.slotchange || []).length;
+
+test('0.15.3 Codex#1 具名 slot（雙語）：放進 <slot name> 的段落，譯文元素帶同一個 slot 屬性、進同一個 slot（沒有預設 slot 也畫得出來）；行內片段的譯文也一樣；還原零殘留', async () => {
+  const env = makeEnv({ gmStore: paired(), page: slotPage });
+  const before = deepPage(env);
+  const r = R(env);
+  await trigger(env);
+  await answerAll(env);
+  assert.deepEqual(sentTextsOf(env).slice().sort(), ['Alpha words inlineBeta words inline', 'Tabbed product details', 'Visible panel text here'], '沒放進 slot 的段落不送');
+  // 區塊段落：譯文是宿主子節點裡接在 <p> 後面的 DIV，要和 <p> 進同一個 slot 才畫得出來
+  const tr = nextTr(byId(env, 'a'));
+  assert.ok(tr, '譯文接在放進 slot 的段落後面');
+  assert.equal(tr.textContent, '譯:Visible panel text here');
+  assert.equal(tr.getAttribute('slot'), 'content', '帶上來源元素的 slot 屬性');
+  assert.equal(tr.assignedSlot, r.slot, '和來源元素進同一個 slot（不然沒有預設 slot 就畫不出來）');
+  // 行內片段（兩個都放進 slot 的行內元素）：譯文接在最後一個後面，同樣要進那個 slot
+  const ftr = nextTr(byId(env, 's2'));
+  assert.ok(ftr, '行內片段的譯文接在最後一個元素後面');
+  assert.equal(ftr.textContent, '譯:Alpha words inlineBeta words inline');
+  assert.equal(ftr.assignedSlot, r.slot, '行內片段的譯文也進同一個 slot');
+  assert.deepEqual(r.slot.assignedNodes().map((n) => n.id || n.getAttribute('data-imt-tr')), ['a', '1', 's1', 's2', '1'], 'slot 裡的順序：原文後面接各自的譯文');
+  assert.equal(nextTr(byId(env, 'b')), null, '沒放進 slot 的段落不插譯文');
+  await quiet(env, '具名 slot 插譯文');
+
+  // 就地切到僅譯文再切回雙語：譯文元素拿掉、放回來都對
+  await switchMode(env, 'translation');
+  await answerAll(env, markEcho);   // 行內片段有兩個文字節點：僅譯文要逐節點的譯文，另送一次（既有行為）
+  assert.equal(nextTr(byId(env, 'a')), null);
+  assert.equal(nextTr(byId(env, 's2')), null);
+  assert.deepEqual(textsUnder(byId(env, 'a')), ['譯:Visible panel text here']);
+  assert.equal(r.slot.assignedNodes().length, 3, '僅譯文：slot 裡沒有譯文元素');
+  await switchMode(env, 'dual');
+  assert.equal(nextTr(byId(env, 'a')).assignedSlot, r.slot);
+  assert.equal(nextTr(byId(env, 's2')).assignedSlot, r.slot);
+  assert.deepEqual(textsUnder(byId(env, 'a')), ['Visible panel text here']);
+  assert.equal(sentTextsOf(env).filter((t) => t === 'Visible panel text here').length, 1, '單一文字節點的段落切換不重送');
+
+  click(env);   // 還原
+  await settle(env);
+  assert.equal(deepPage(env), before, '還原後和觸發前完全相同（帶 slot 屬性的譯文元素也拿掉）');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+for (const mode of ['translation', 'dual']) {
+  test(`0.15.3 Codex#2 slot 重新指派（${mode}，屬性觀察）：既有的宿主子節點從 slot="unused" 改成 slot="content" → 變看得到就補翻；原本看得到的改成放不進去 → 譯文拿掉；再放回來 → 對照表重現不重送；改 <slot> 的 name 也一樣`, async () => {
+    const env = makeEnv({ gmStore: paired(), page: slotPage });
+    const r = R(env);
+    const fn = mode === 'translation' ? markEcho : echo;
+    await trigger(env, mode === 'translation' ? TRANSLATION() : SETTINGS());
+    await answerAll(env, fn);
+    const a = byId(env, 'a');
+    const b = byId(env, 'b');
+    // 這一段現在有沒有譯文（僅譯文：字被換掉；雙語：後面接著譯文元素）
+    const shown = (el, text) => (mode === 'translation' ? textsUnder(el).join('') === `譯:${text}` : (textsUnder(el).join('') === text && !!nextTr(el) && nextTr(el).textContent === `譯:${text}`));
+    const plain = (el, text) => textsUnder(el).join('') === text && nextTr(el) === null;
+    assert.ok(shown(a, 'Visible panel text here'), '前提：放進 slot 的段落已翻');
+    assert.ok(plain(b, 'Hidden until it is assigned'), '前提：沒放進 slot 的段落沒動');
+
+    // 1) 既有內容重新指派：沒有子節點或文字變動，只有 slot 屬性變了
+    b.setAttribute('slot', 'content');
+    await slotStep(env, fn);
+    assert.ok(sentTextsOf(env).includes('Hidden until it is assigned'), '變看得到的段落送去翻');
+    assert.ok(shown(b, 'Hidden until it is assigned'), '變看得到的段落補翻');
+    if (mode === 'dual') assert.equal(nextTr(b).assignedSlot, r.slot, '新的譯文元素也進同一個 slot');
+    assert.ok(shown(a, 'Visible panel text here'), '原本的段落不受影響');
+    assert.equal(sentTextsOf(env).filter((t) => t === 'Visible panel text here').length, 1, '原本的段落不重送');
+    assert.ok(webMo(env).targets.find((t) => t.target === env.dom.body).opts.attributeFilter.includes('slot'), '觀察的屬性含 slot');
+    assert.ok(webMo(env).targets.find((t) => t.target === r.root).opts.attributeFilter.includes('name'), '觀察的屬性含 name（<slot name>）');
+
+    // 2) 原本看得到的改成放不進任何 slot：譯文拿掉（原文放回、譯文元素不留在 slot 裡）
+    a.setAttribute('slot', 'unused');
+    await slotStep(env, fn);
+    assert.ok(plain(a, 'Visible panel text here'), '放不進 slot 的段落：譯文拿掉');
+    assert.ok(!r.slot.assignedNodes().some((n) => n.nodeType === 1 && n.textContent === '譯:Visible panel text here'), 'slot 裡不留孤兒譯文');
+
+    // 3) 再放回來：對照表立即重現、不重送
+    const n = env.syncs().length;
+    a.setAttribute('slot', 'content');
+    await slotStep(env, fn);
+    assert.ok(shown(a, 'Visible panel text here'), '放回來：譯文重現');
+    assert.equal(env.syncs().length, n, '放回來不重送（對照表）');
+
+    // 4) 改 <slot> 的 name：整組指派換掉（原本放進去的都出來）
+    r.slot.setAttribute('name', 'other');
+    await slotStep(env, fn);
+    assert.ok(plain(a, 'Visible panel text here') && plain(b, 'Hidden until it is assigned'), '改了 slot 的 name：出來的段落譯文都拿掉');
+    r.slot.setAttribute('name', 'content');
+    await slotStep(env, fn);
+    assert.ok(shown(a, 'Visible panel text here') && shown(b, 'Hidden until it is assigned'), 'name 改回來：重現');
+    assert.equal(env.syncs().length, n, '都不重送');
+    await quiet(env, 'slot 重新指派之後');
+
+    click(env);   // 還原
+    await settle(env);
+    assert.ok(plain(a, 'Visible panel text here') && plain(b, 'Hidden until it is assigned'));
+    assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0);
+    assert.equal(slotListeners(env), 0, '還原後 slotchange 監聽拿掉');
+    assert.deepEqual(env.by('web-error'), []);
+  });
+}
+
+test('0.15.3 Codex#2 slot 重新指派（slotchange 事件）：指派變了但沒有任何屬性通知（程式指派）→ 靠 shadow root 上的 slotchange 補翻；自己插的譯文引起的 slotchange 不會重掃；halt 後監聽解除', async () => {
+  const env = makeEnv({ gmStore: paired(), page: slotPage });
+  const r = R(env);
+  await trigger(env);
+  await answerAll(env);
+  assert.equal(slotListeners(env), 1, '觀察中的 shadow root 聽 slotchange（一個 root 一個）');
+  const b = byId(env, 'b');
+  // 自己插的譯文元素也會讓瀏覽器發 slotchange：指派的網站節點沒變 → 不理
+  r.root.fire('slotchange', { target: r.slot, isTrusted: true });
+  await quiet(env, '自己插譯文引起的 slotchange');
+  // 指派變了、沒有屬性通知（直接改假 DOM 的屬性表，模擬 slot.assign()）
+  b.attrs.slot = 'content';
+  await settle(env);
+  assert.equal(nextTr(b), null, '前提：沒有任何通知時不會自己發現');
+  r.root.fire('slotchange', { target: r.slot, isTrusted: true });
+  await slotStep(env);
+  assert.ok(nextTr(b), 'slotchange 之後補翻');
+  assert.equal(nextTr(b).textContent, '譯:Hidden until it is assigned');
+  assert.equal(nextTr(b).assignedSlot, r.slot);
+  r.root.fire('slotchange', { target: r.slot, isTrusted: true });
+  await quiet(env, '補翻後再來一次 slotchange');
+  // 程式把它移出去：譯文拿掉
+  delete b.attrs.slot;
+  r.root.fire('slotchange', { target: r.slot, isTrusted: true });
+  await slotStep(env);
+  assert.equal(nextTr(b), null, '移出 slot：譯文拿掉');
+  assert.ok(!byId(env, 'box').childNodes.some((c) => c.nodeType === 1 && c.textContent === '譯:Hidden until it is assigned'), '不留孤兒譯文');
+
+  // halt：監聽跟著解除，之後的 slotchange 不處理
+  const page = (h, dom) => {
+    slotPage(h, dom);
+    const main = dom.body.children.find((c) => c.tagName === 'MAIN');
+    for (let i = 0; i < 30; i++) main.appendChild(h('p', {}, `Short paragraph number ${i} here`));
+  };
+  const env2 = makeEnv({ gmStore: paired(), page });
+  await trigger(env2, SETTINGS(), 'key');
+  const [first, second] = env2.live();
+  reply(first, 200, echo(first));
+  await settle(env2);
+  assert.equal(slotListeners(env2), 1);
+  reply(second, 403, { error: { code: 'FORBIDDEN', message: 'x' } });
+  await settle(env2);
+  assert.deepEqual(env2.by('web-stop').map((d) => d.reason), ['auth'], '前提：已停下');
+  assert.equal(slotListeners(env2), 0, 'halt 後 slotchange 監聽解除');
+  const reqs = env2.requests.length;
+  byId(env2, 'b').setAttribute('slot', 'content');
+  R(env2).root.fire('slotchange', { target: R(env2).slot, isTrusted: true });
+  await settle(env2);
+  assert.equal(env2.requests.length, reqs, '停下後不處理');
+  assert.deepEqual(env2.by('web-error'), []);
+});
+
+test('0.15.3 slotchange 監聽的清單不會一直長：聽的 shadow root 到 200 個時，宿主已離開文件的不再聽；宿主放回來再走到時重新掛', async () => {
+  const hosts = [];
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    const main = h('main', { id: 'm' }, h('h1', {}, 'Many small widgets'));
+    for (let i = 0; i < 200; i++) {
+      const x = h('x-item', { css: { display: 'block' } });
+      x.attachShadow({ mode: 'open' }).appendChild(h('slot', {}));
+      hosts.push(x);
+      main.appendChild(x);
+    }
+    dom.body.appendChild(main);
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const count = (x) => (x.shadowRoot.listeners.slotchange || []).length;
+  await trigger(env);
+  await answerAll(env);
+  assert.equal(hosts.filter((x) => count(x) === 1).length, 200, '前提：200 個 root 各聽一個');
+  const main = byId(env, 'm');
+  const gone = hosts.slice(0, 150);
+  for (const x of gone) main.removeChild(x);
+  await settle(env);
+  assert.equal(gone.filter((x) => count(x) === 1).length, 150, '還沒到清的時候：先留著');
+  // 再走到一個新的 root：清掉宿主已離開文件的
+  const fresh = env.dom.document.createElement('x-item');
+  fresh.css.display = 'block';
+  fresh.attachShadow({ mode: 'open' }).appendChild(env.dom.document.createElement('slot'));
+  main.appendChild(fresh);
+  await settle(env);
+  assert.equal(count(fresh), 1, '新的 root 有聽');
+  assert.equal(gone.filter((x) => count(x) !== 0).length, 0, '宿主已離開文件的 root 不再聽');
+  assert.equal(hosts.slice(150).filter((x) => count(x) === 1).length, 50, '還在文件裡的照舊');
+  // 放回來：再走到時重新掛（一個 root 還是只有一個）
+  main.appendChild(gone[0]);
+  await settle(env);
+  assert.equal(count(gone[0]), 1, '放回來的重新掛');
+  click(env);   // 還原
+  await settle(env);
+  assert.equal([fresh, ...hosts].filter((x) => count(x) !== 0).length, 0, '還原後全部解除');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 0.15.5（Codex 審查）：具名 slot 的來源全部被拿掉 → slot 自己的預設內容變看得到，要補翻
+// ---------------------------------------------------------------------------
+
+// <tab-box>：<slot name="content"> 有自己的預設內容（<p id="fb">）；宿主有兩個放進這個 slot 的段落
+function fallbackPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  const refs = {};
+  dom.refs = refs;
+  const box = h('tab-box', { id: 'box', css: { display: 'block' } },
+    h('p', { id: 'a', slot: 'content' }, 'Visible panel text here'),
+    h('p', { id: 'a2', slot: 'content' }, 'Second panel text here'));
+  refs.root = box.attachShadow({ mode: 'open' });
+  refs.fb = h('p', { id: 'fb' }, 'Default panel text shown');
+  refs.slot = h('slot', { name: 'content' }, refs.fb);
+  refs.root.appendChild(h('div', {}, refs.slot));
+  dom.body.appendChild(h('main', {}, h('h1', { id: 'title' }, 'Tabbed product details'), box));
+}
+
+for (const mode of ['dual', 'translation']) {
+  for (const events of [true, false]) {
+    test(`0.15.5 Codex 具名 slot 的來源全部拿掉（${mode}，${events ? '照瀏覽器發 slotchange' : '只有子節點變動通知'}）：slot 的預設內容變看得到 → 補翻（譯文元素清掉之後才看得到也一樣）；來源放回來 → 預設內容的譯文拿掉、來源照對照表重現`, async () => {
+      const env = makeEnv({ gmStore: paired(), page: fallbackPage });
+      const r = R(env);
+      const fn = mode === 'translation' ? markEcho : echo;
+      const box = byId(env, 'box');
+      const a = byId(env, 'a');
+      const a2 = byId(env, 'a2');
+      const shown = (el, text) => (mode === 'translation' ? textsUnder(el).join('') === `譯:${text}` : (textsUnder(el).join('') === text && !!nextTr(el) && nextTr(el).textContent === `譯:${text}`));
+      const plain = (el, text) => textsUnder(el).join('') === text && nextTr(el) === null;
+      const slotEvent = () => { if (events) r.root.fire('slotchange', { target: r.slot, isTrusted: true }); };
+      await trigger(env, mode === 'translation' ? TRANSLATION() : SETTINGS());
+      await answerAll(env, fn);
+      assert.ok(shown(a, 'Visible panel text here') && shown(a2, 'Second panel text here'), '前提：放進 slot 的段落已翻');
+      assert.ok(plain(r.fb, 'Default panel text shown'), '前提：有東西放進 slot 時，它的預設內容不畫、不翻');
+      assert.ok(!sentTextsOf(env).includes('Default panel text shown'), '前提：預設內容沒送');
+
+      // 來源全部拿掉：瀏覽器先為「來源離開」發一次 slotchange；我們的譯文元素清掉時再發一次
+      box.removeChild(a);
+      box.removeChild(a2);
+      slotEvent();
+      await settle(env);
+      assert.equal(box.childNodes.length, 0, '來源拿掉後，接在後面的譯文元素也清掉（不留在 slot 裡）');
+      slotEvent();
+      await slotStep(env, fn);
+      assert.ok(sentTextsOf(env).includes('Default panel text shown'), '變看得到的預設內容送去翻');
+      assert.ok(shown(r.fb, 'Default panel text shown'), '預設內容補翻');
+      slotEvent();   // 再來一次也不會壞、不重送
+      const n = env.syncs().length;
+      await slotStep(env, fn);
+      assert.ok(shown(r.fb, 'Default panel text shown'));
+      assert.equal(env.syncs().length, n, '再來一次 slotchange 不重送');
+
+      // 來源放回來：預設內容又不畫了 → 它的譯文拿掉；來源照對照表重現
+      box.appendChild(a);
+      slotEvent();
+      await slotStep(env, fn);
+      assert.ok(plain(r.fb, 'Default panel text shown'), '預設內容不畫了：譯文拿掉');
+      assert.ok(shown(a, 'Visible panel text here'), '放回來的來源：譯文重現');
+      if (mode === 'dual') assert.equal(nextTr(a).assignedSlot, r.slot);
+      assert.equal(env.syncs().length, n, '放回來不重送（對照表）');
+      await quiet(env, '來源放回來之後');
+
+      click(env);   // 還原
+      await settle(env);
+      assert.ok(plain(a, 'Visible panel text here') && plain(r.fb, 'Default panel text shown'));
+      assert.ok(!deepPage(env).includes('譯:'), '還原零殘留');
+      assert.deepEqual(env.by('web-error'), []);
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 0.15.6：框架（iframe）裡的字（plans/imt-lite-web-embedded.md 第 4 項、修訂 2、3、5）
+// 最上層和每個框架各跑一份腳本（各一個假環境，共用同一份 GM 儲存與時鐘）；握手走假的 postMessage
+// ---------------------------------------------------------------------------
+
+const FRAME_T0 = 1750000000000;
+const frameClock = () => { const c = { t: FRAME_T0 }; c.now = () => c.t; return c; };
+// 最上層：一段正文＋rects.length 個 <iframe>（rect＝它在最上層的寬高）
+const frameHost = (rects) => (h, dom) => {
+  dom.html.setAttribute('lang', 'en');
+  const refs = { frames: rects.map((r) => h('iframe', { rect: { width: r[0], height: r[1] } })) };
+  dom.refs = refs;
+  dom.body.appendChild(h('main', {}, h('h1', {}, 'Product page title'), h('p', { id: 'tp' }, 'Top level paragraph text'), ...refs.frames));
+};
+// 框架裡的文件：lines 段英文
+const frameDoc = (lines = ['Pledged towards charity today', 'Second line inside the frame']) => (h, dom) => {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {}, lines.map((s, i) => h('p', { id: `fp${i + 1}` }, s))));
+};
+const makeTop = (clk, rects, extra = {}) => makeEnv({ gmStore: paired(), page: frameHost(rects), now: clk.now, ...extra });
+// i：最上層的第幾個 <iframe>（null＝最上層量不到的框架）
+const makeFrame = (top, clk, i, { href = 'https://widgets.example.net/embed', size = { w: 300, h: 150 }, lines, gmStore, handle } = {}) => makeEnv({
+  href, gmStore: gmStore || top.gmStore, page: frameDoc(lines), now: clk.now, size,
+  parent: { env: top, el: i === null ? undefined : top.dom.refs.frames[i], handle },
+});
+async function settleAll(envs, rounds = 6) {
+  for (let i = 0; i < rounds; i++) {
+    await flush();
+    for (const e of envs) e.clock.runTimers(250);
+  }
+}
+// 框架的每秒輪詢、最上層的每 5 秒檢查（各跑一輪）
+async function frameTicks(top, frames) {
+  for (const f of frames) f.clock.runTimers(1000);
+  await settleAll([top, ...frames]);
+}
+async function topBeat(top, frames) {
+  top.clock.runTimers(5000);
+  await settleAll([top, ...frames]);
+}
+// 框架自己讀設定、送翻：都回掉
+async function serveFrames(top, frames, settings = SETTINGS(), fn = echo) {
+  for (let i = 0; i < 40; i++) {
+    await settleAll([top, ...frames]);
+    let did = false;
+    for (const f of frames) {
+      for (const r of settingsReqs(f).filter((x) => !x.replied && !x.aborted)) { reply(r, 200, settings); did = true; }
+      for (const r of f.live()) { reply(r, 200, fn(r)); did = true; }
+    }
+    if (!did) break;
+  }
+  await settleAll([top, ...frames]);
+}
+const frameKeys = (store) => Object.keys(store).filter((k) => k.startsWith('webFrame'));
+const sessOf = (top) => {
+  const k = Object.keys(top.gmStore).find((x) => x.startsWith('webFrameSess:') && top.gmStore[x] !== '');
+  return k ? { sid: k.slice('webFrameSess:'.length), ...JSON.parse(top.gmStore[k]) } : null;
+};
+const statOf = (top, sid, n) => { const v = top.gmStore[`webFrameStat:${sid}:${n}`]; return v ? JSON.parse(v) : null; };
+const booted = (f) => f.by('loader-boot').length > 0;
+const pollTimers = (f) => [...f.clock.timers.values()].filter((t) => t.ms === 1000).length;
+// 訊息只有這幾種形狀；不帶通行碼
+function msgsClean(top) {
+  for (const m of top.msgs) {
+    const keys = Object.keys(m.data).sort().join(',');
+    assert.ok(['imtLite,v', 'imtLite,n,sid,v'].includes(keys), `訊息欄位：${keys}`);
+  }
+  assert.ok(!JSON.stringify(top.msgs).includes(SECRET), '訊息不帶通行碼');
+  for (const k of frameKeys(top.gmStore)) assert.ok(!String(top.gmStore[k]).includes(SECRET), '框架紀錄不帶通行碼');
+}
+
+test('0.15.6 框架握手：最上層沒在翻時框架只打一聲招呼、其他什麼都不做；最上層開始翻譯 → 框架拿到 sid、讀到開著的紀錄才啟動，自己讀設定、自己送翻；框架模式不掛球、按鍵、選單、其他功能', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125]]);
+  const frame = makeFrame(top, clk, 0);
+  await settleAll([top, frame]);
+  // 閒置：框架打了招呼，最上層沒在翻 → 不回；框架沒啟動任何東西
+  assert.deepEqual(top.msgs.map((m) => [m.dir, m.data.imtLite]), [['up', 'frame-hello']]);
+  assert.equal(booted(frame), false, '還沒啟動（沒跑載入器的決策）');
+  assert.equal(frame.requests.length, 0);
+  assert.equal(frame.clock.timers.size, 0, '沒有任何計時器（不輪詢）');
+  assert.equal(frame.mos.length, 0);
+  assert.deepEqual(frameKeys(top.gmStore), [], '沒在翻：不寫任何框架紀錄');
+  assert.equal(frame.reads.token || 0, 0, '閒置不讀通行碼');
+  assert.equal(frame.reads.settingsCache || 0, 0);
+
+  // 最上層開始翻譯：請框架再打招呼 → 回 sid（只送到框架的來源）→ 框架啟動
+  await trigger(top);
+  await answerAll(top);
+  await settleAll([top, frame]);
+  const sess = sessOf(top);
+  assert.ok(sess, '工作階段紀錄寫好了');
+  assert.match(sess.sid, /^[0-9a-f]{32}$/);
+  assert.deepEqual([sess.origin, sess.on, sess.mode], ['https://example.com', true, 'dual']);
+  assert.equal(sess.ts, FRAME_T0);
+  assert.deepEqual(top.msgs.slice(1).map((m) => [m.dir, m.data.imtLite, m.to]), [
+    ['down', 'frame-ping', '*'], ['up', 'frame-hello', '*'], ['down', 'frame-sid', 'https://widgets.example.net'],
+  ]);
+  assert.deepEqual(top.msgs[3].data, { imtLite: 'frame-sid', v: 1, sid: sess.sid, n: 1 });
+  assert.deepEqual(frame.by('loader-boot').map((b) => b.mode), ['builtin']);
+  assert.deepEqual(frame.by('web-init').map((d) => d.frame), [true]);
+  assert.deepEqual(frame.by('web-trigger').map((d) => d.source), ['frame']);
+  await serveFrames(top, [frame]);
+  // 框架自己送：只有文字、目標語言
+  assert.deepEqual(sentTextsOf(frame), ['Pledged towards charity today', 'Second line inside the frame']);
+  assert.equal(nextTr(byId(frame, 'fp1')).textContent, '譯:Pledged towards charity today');
+  assert.equal(nextTr(byId(frame, 'fp2')).textContent, '譯:Second line inside the frame');
+  assert.deepEqual(sentTextsOf(top).filter((t) => /frame|charity/i.test(t)), [], '最上層不代送框架的字');
+  assert.equal(frame.syncs()[0].opts.headers['X-Token'], SECRET, '框架用同一份通行碼向本機伺服器送');
+  // 狀態：序號 1、開著、累計字數
+  const st = statOf(top, sess.sid, 1);
+  assert.deepEqual([st.st, st.code, st.used], ['on', '', 'Pledged towards charity today'.length + 'Second line inside the frame'.length]);
+  assert.match(st.id, /^[0-9a-f]{32}$/);
+  // 框架模式不掛其他東西
+  assert.equal(ballHost(frame), null, '沒有懸浮球');
+  assert.equal((frame.win.listeners.keydown || []).length, 0, '不聽按鍵');
+  assert.equal(frame.menu.length, 0, '不註冊選單');
+  assert.equal(frame.updates.length, 0, '不查新版');
+  for (const ev of ['sel-init', 'inp-init', 'wrt-init', 'img-init', 'live-init', 'script-start']) assert.deepEqual(frame.by(ev), [], `${ev}：框架裡不啟動`);
+  assert.deepEqual(Object.keys(frame.win.listeners).filter((k) => (frame.win.listeners[k] || []).length).sort(), ['hashchange', 'message', 'popstate']);
+  assert.equal(frame.gmStore.webActiveSites, undefined, '框架不寫連續翻譯清單');
+  altA(frame);
+  assert.equal(settingsReqs(frame).length, 1, '框架裡按 Alt+A 沒有作用');
+  msgsClean(top);
+  noLeak(top, 'Pledged towards charity today');
+  noLeak(frame, 'Pledged towards charity today', sess.sid);
+  assert.deepEqual(top.by('web-error'), []);
+  assert.deepEqual(frame.by('web-error'), []);
+});
+
+test('0.15.6 框架跟著最上層：顯示原文 → 框架還原、停止輪詢；再翻一次 → 框架照對照表重現、不重送；切換顯示方式 → 框架就地切換', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125]]);
+  const frame = makeFrame(top, clk, 0);
+  const before = pageSnap(frame);
+  await trigger(top);
+  await answerAll(top);
+  await serveFrames(top, [frame]);
+  assert.ok(nextTr(byId(frame, 'fp1')), '前提：框架翻好了');
+  assert.equal(pollTimers(frame), 1, '跟著工作階段時每秒讀一次紀錄');
+  const sid = sessOf(top).sid;
+
+  // 最上層顯示原文：紀錄寫成關著 → 框架下一次讀到就還原、不再輪詢
+  click(top);
+  await settleAll([top, frame]);
+  assert.deepEqual([sessOf(top).on, sessOf(top).seq], [false, 2]);
+  assert.ok(nextTr(byId(frame, 'fp1')), '還沒輪到讀紀錄');
+  await frameTicks(top, [frame]);
+  assert.equal(pageSnap(frame), before, '框架還原成原文');
+  assert.equal(pollTimers(frame), 0, '還原後不輪詢');
+  assert.equal(frame.clock.timers.size, 0);
+  assert.equal(frame.mos.every((m) => m.targets.length === 0), true, '觀察器解除');
+  assert.equal(statOf(top, sid, 1).st, 'off');
+  assert.deepEqual(frame.by('web-frame').filter((d) => d.follow === false).map((d) => d.why), ['off']);
+
+  // 再翻一次：同一個 sid、新的一輪 → 框架重新佔位、重讀設定、對照表立即重現
+  const sent = frame.syncs().length;
+  await trigger(top);
+  await settleAll([top, frame]);
+  assert.equal(sessOf(top).sid, sid, '同一個分頁同一個 sid');
+  await serveFrames(top, [frame]);
+  assert.equal(nextTr(byId(frame, 'fp1')).textContent, '譯:Pledged towards charity today');
+  assert.equal(frame.syncs().length, sent, '框架的對照表還在：不重送');
+  assert.equal(settingsReqs(frame).length, 2, '每一輪重讀設定');
+  assert.equal(statOf(top, sid, 1).used, 0, '新的一輪字數預算歸零');
+
+  // 切換顯示方式（最上層的小面板）：紀錄的 mode 換了 → 框架就地切換
+  await switchMode(top, 'translation');
+  assert.equal(sessOf(top).mode, 'translation');
+  await frameTicks(top, [frame]);
+  assert.equal(nextTr(byId(frame, 'fp1')), null, '僅譯文：沒有譯文元素');
+  assert.deepEqual(textsUnder(byId(frame, 'fp1')), ['譯:Pledged towards charity today']);
+  assert.equal(frame.syncs().length, sent, '切換不送請求');
+  await switchMode(top, 'dual');
+  await frameTicks(top, [frame]);
+  assert.deepEqual(textsUnder(byId(frame, 'fp1')), ['Pledged towards charity today']);
+  assert.equal(nextTr(byId(frame, 'fp1')).textContent, '譯:Pledged towards charity today');
+
+  // 最上層離開這一頁：紀錄清掉 → 框架還原
+  top.win.fire('pagehide', {});
+  assert.deepEqual(frameKeys(top.gmStore).filter((k) => top.gmStore[k] !== ''), [], '離開時紀錄、狀態、索引都清掉');
+  await frameTicks(top, [frame]);
+  assert.equal(pageSnap(frame), before);
+  assert.equal(pollTimers(frame), 0);
+  msgsClean(top);
+  assert.deepEqual(frame.by('web-error'), []);
+  assert.deepEqual(top.by('web-error'), []);
+});
+
+test('0.15.6 框架上限：一頁 8 個夠大的框架只啟動 6 個（依打招呼先後）；0×0、1×1 的不啟動（框架自己量、最上層也量）；每個框架同時最多 1 個請求；最上層還原後全部停止', async () => {
+  const clk = frameClock();
+  // 0：最上層量到 1×1（框架自己以為夠大）；1–8：夠大；9：0×0；10：1×1
+  const rects = [[1, 1], ...Array(8).fill([300, 150]), [0, 0], [1, 1]];
+  const top = makeTop(clk, rects);
+  const lines = Array.from({ length: 30 }, (_, i) => `Frame paragraph number ${i} with several words inside it`);
+  const lying = makeFrame(top, clk, 0, { href: 'https://lying.example.net/x' });
+  const big = rects.slice(1, 9).map((_, i) => makeFrame(top, clk, i + 1, { href: `https://w${i}.example.net/embed`, lines }));
+  const zero = makeFrame(top, clk, 9, { href: 'https://zero.example.net/x', size: { w: 0, h: 0 } });
+  const pixel = makeFrame(top, clk, 10, { href: 'https://pixel.example.net/x', size: { w: 1, h: 1 } });
+  const all = [...big, lying, zero, pixel];
+  await settleAll([top, ...all]);
+  assert.equal(top.msgs.filter((m) => m.data.imtLite === 'frame-hello').length, 9, '太小的框架連招呼都不打');
+  await trigger(top);
+  await answerAll(top);
+  await settleAll([top, ...all]);
+  assert.deepEqual(big.map(booted), [true, true, true, true, true, true, false, false], '只有前 6 個啟動');
+  assert.deepEqual([lying, zero, pixel].map(booted), [false, false, false], '太小的不啟動');
+  assert.deepEqual(top.msgs.filter((m) => m.data.imtLite === 'frame-sid').map((m) => m.data.n), [1, 2, 3, 4, 5, 6]);
+  assert.equal(top.by('web-frame').filter((d) => d.grant === true).length, 6);
+  assert.ok(top.by('web-frame').some((d) => d.grant === false && d.full === true), '滿了：記一筆（只有旗標）');
+  assert.ok(top.by('web-frame').some((d) => d.grant === false && d.full === false), '太小：記一筆');
+  // 每個框架同時最多 1 個請求（設定的並行數是 2）
+  let maxLive = 0;
+  for (let i = 0; i < 60; i++) {
+    let did = false;
+    for (const f of big) {
+      for (const r of settingsReqs(f).filter((x) => !x.replied && !x.aborted)) { reply(r, 200, SETTINGS({ webpage: { immediateChars: 99999 } })); did = true; }
+    }
+    await settleAll([top, ...all]);
+    for (const f of big) maxLive = Math.max(maxLive, f.live().length);
+    for (const f of big) for (const r of f.live()) { reply(r, 200, echo(r)); did = true; }
+    await settleAll([top, ...all]);
+    if (!did) break;
+  }
+  assert.equal(maxLive, 1, '每個框架同時最多 1 個請求');
+  assert.ok(big.slice(0, 6).every((f) => f.syncs().length >= 2), '前提：每個框架分了不只一批');
+  assert.ok(big.slice(0, 6).every((f) => nextTr(byId(f, 'fp30'))), '6 個框架都翻完');
+  assert.ok(big.slice(6).every((f) => f.requests.length === 0 && f.clock.timers.size === 0), '第 7、8 個什麼都沒做');
+  // 最上層還原：全部停止
+  click(top);
+  await settleAll([top, ...all]);
+  await frameTicks(top, all);
+  assert.ok(big.every((f) => !nextTr(byId(f, 'fp1')) && !nextTr(byId(f, 'fp30'))), '全部還原');
+  assert.ok(all.every((f) => f.clock.timers.size === 0), '全部停止輪詢');
+  // 框架離開（視窗關了）讓出序號：下一輪第 7 個補上
+  big[0].win.handle.closed = true;
+  await trigger(top);
+  await settleAll([top, ...all]);
+  assert.equal(booted(big[6]), true, '有框架離開後，下一輪後面的框架補上');
+  assert.equal(booted(big[7]), false);
+  msgsClean(top);
+  for (const f of [top, ...all]) assert.deepEqual(f.by('web-error'), []);
+});
+
+test('0.15.6 框架存活：最上層翻譯期間每 30 秒更新 ts，框架一直跟著；最上層不再更新（分頁關了）→ 框架 2 分鐘後自己還原、停止', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125]]);
+  const frame = makeFrame(top, clk, 0);
+  const before = pageSnap(frame);
+  await trigger(top);
+  await answerAll(top);
+  await serveFrames(top, [frame]);
+  assert.ok(nextTr(byId(frame, 'fp1')));
+  // 最上層還在：每 5 秒檢查一次，滿 30 秒才寫 ts
+  for (let i = 0; i < 12; i++) {
+    clk.t += 25 * 1000;
+    await topBeat(top, [frame]);
+    await frameTicks(top, [frame]);
+    assert.ok(nextTr(byId(frame, 'fp1')), `第 ${i} 輪：還跟著`);
+  }
+  assert.equal(sessOf(top).ts, clk.t - 25 * 1000 * 0 >= FRAME_T0 ? sessOf(top).ts : 0);
+  assert.ok(clk.t - sessOf(top).ts <= 30 * 1000, 'ts 一直在更新');
+  assert.equal(sessOf(top).seq, 1, '只更新 ts，seq 不變');
+  // 最上層不見了（不再跑它的計時器）：1 分 59 秒還在、超過 2 分鐘就還原
+  const last = sessOf(top).ts;
+  clk.t = last + 119 * 1000;
+  await frameTicks(top, [frame]);
+  assert.ok(nextTr(byId(frame, 'fp1')), '還沒滿 2 分鐘');
+  clk.t = last + 121 * 1000;
+  await frameTicks(top, [frame]);
+  assert.equal(pageSnap(frame), before, '超過 2 分鐘沒更新：框架自己還原');
+  assert.equal(frame.clock.timers.size, 0, '停止輪詢');
+  assert.deepEqual(frame.by('web-frame').filter((d) => d.follow === false).map((d) => d.why), ['stale']);
+  assert.deepEqual(frame.by('web-error'), []);
+});
+
+test('0.15.6 框架安全：假的 sid、別的來源的紀錄、不是最上層送的訊息、過期的紀錄都不會讓框架啟動；最上層只回自己底下的框架、沒在翻就不回', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125]]);
+  const frame = makeFrame(top, clk, 0);
+  await settleAll([top, frame]);
+  const topHandle = frame.win.top;
+  const sid = (c) => c.repeat(32);
+  const sidMsg = (s, n = 1) => ({ imtLite: 'frame-sid', v: 1, sid: s, n });
+  const idle = (label) => {
+    assert.equal(booted(frame), false, label);
+    assert.equal(frame.requests.length, 0, label);
+    assert.equal(frame.clock.timers.size, 0, label);
+  };
+  // 1) 網頁自己從最上層發的假 sid：查不到紀錄
+  frame.win.fire('message', { data: sidMsg(sid('a')), source: topHandle, origin: 'https://example.com' });
+  idle('查不到紀錄的 sid');
+  // 2) 紀錄存在但來源不是這個框架的最上層（別的網站的分頁）
+  top.gmStore[`webFrameSess:${sid('b')}`] = JSON.stringify({ origin: 'https://other.example', on: true, mode: 'dual', seq: 1, ts: FRAME_T0 });
+  frame.win.fire('message', { data: sidMsg(sid('b')), source: topHandle, origin: 'https://example.com' });
+  idle('別的來源的紀錄');
+  // 3) 紀錄對、但訊息不是最上層視窗送的（別的框架、別的視窗）
+  top.gmStore[`webFrameSess:${sid('c')}`] = JSON.stringify({ origin: 'https://example.com', on: true, mode: 'dual', seq: 1, ts: FRAME_T0 });
+  frame.win.fire('message', { data: sidMsg(sid('c')), source: { postMessage() {} }, origin: 'https://example.com' });
+  frame.win.fire('message', { data: sidMsg(sid('c')), source: null, origin: 'https://example.com' });
+  idle('不是最上層送的');
+  // 4) 訊息的 origin 和 ancestorOrigins 的最上層不同
+  frame.win.fire('message', { data: sidMsg(sid('c')), source: topHandle, origin: 'https://other.example' });
+  idle('origin 對不上');
+  // 5) 紀錄關著、過期、格式不對、序號超出範圍
+  top.gmStore[`webFrameSess:${sid('d')}`] = JSON.stringify({ origin: 'https://example.com', on: false, mode: 'dual', seq: 1, ts: FRAME_T0 });
+  top.gmStore[`webFrameSess:${sid('e')}`] = JSON.stringify({ origin: 'https://example.com', on: true, mode: 'dual', seq: 1, ts: FRAME_T0 - 121 * 1000 });
+  for (const s of [sid('d'), sid('e')]) frame.win.fire('message', { data: sidMsg(s), source: topHandle, origin: 'https://example.com' });
+  frame.win.fire('message', { data: sidMsg(sid('c'), 7), source: topHandle, origin: 'https://example.com' });
+  frame.win.fire('message', { data: sidMsg('../token'), source: topHandle, origin: 'https://example.com' });
+  frame.win.fire('message', { data: { imtLite: 'frame-sid', sid: sid('c'), n: 1 }, source: topHandle, origin: 'https://example.com' });
+  frame.win.fire('message', { data: 'frame-sid', source: topHandle, origin: 'https://example.com' });
+  idle('關著／過期／格式不對');
+  assert.equal(frame.reads.token || 0, 0, '全程沒讀通行碼');
+
+  // 最上層：沒在翻不回招呼；翻譯中也只回自己底下的框架
+  const n0 = top.msgs.length;
+  topHandle.postMessage({ imtLite: 'frame-hello', v: 1 }, '*');
+  await settleAll([top, frame]);
+  assert.equal(top.msgs.length, n0 + 1, '沒在翻：不回');
+  await trigger(top);
+  await answerAll(top);
+  await settleAll([top, frame]);
+  const sids = () => top.msgs.filter((m) => m.data.imtLite === 'frame-sid').length;
+  assert.equal(sids(), 1, '前提：真的框架拿到 sid');
+  const sess = { sid: top.msgs.find((m) => m.data.imtLite === 'frame-sid').data.sid };   // 儲存裡還有上面放的假紀錄，從訊息拿真的 sid
+  const got = [];
+  const stranger = { top: {}, closed: false, postMessage: (d) => got.push(d) };          // 別的分頁的視窗
+  const self = { top: top.win, closed: false, postMessage: (d) => got.push(d) };
+  top.win.fire('message', { data: { imtLite: 'frame-hello', v: 1 }, source: stranger, origin: 'https://evil.example' });
+  top.win.fire('message', { data: { imtLite: 'frame-hello', v: 1 }, source: top.win, origin: 'https://example.com' });   // 網頁對自己發
+  top.win.fire('message', { data: { imtLite: 'frame-hello', v: 1 }, source: null, origin: 'https://example.com' });
+  top.win.fire('message', { data: { imtLite: 'frame-hello', v: 1 }, source: { ...self, closed: true }, origin: 'https://x.example' });
+  top.win.fire('message', { data: { imtLite: 'frame-hello' }, source: self, origin: 'https://x.example' });
+  top.win.fire('message', { data: { imtLite: 'frame-sid', v: 1, sid: sess.sid, n: 1 }, source: self, origin: 'https://x.example' });
+  await settleAll([top, frame]);
+  assert.deepEqual(got, [], '不是自己底下的框架、格式不對：都不回');
+  assert.equal(sids(), 1);
+  // 真的框架啟動後，假訊息也不能把它帶去別的工作階段
+  await serveFrames(top, [frame]);
+  assert.ok(nextTr(byId(frame, 'fp1')));
+  frame.win.fire('message', { data: sidMsg(sid('b')), source: topHandle, origin: 'https://example.com' });
+  frame.win.fire('message', { data: sidMsg(sid('c')), source: { postMessage() {} }, origin: 'https://example.com' });
+  await frameTicks(top, [frame]);
+  assert.ok(nextTr(byId(frame, 'fp1')), '照舊跟著原本的工作階段');
+  assert.equal(statOf(top, sess.sid, 1).st, 'on');
+  // 另一個框架拿同一個序號來佔（偽造的 sid 訊息）：同一個序號同時只有一個在翻
+  const thief = makeFrame(top, clk, null, { href: 'https://thief.example.net/x' });
+  thief.win.fire('message', { data: sidMsg(sess.sid, 1), source: thief.win.top, origin: 'https://example.com' });
+  await serveFrames(top, [frame, thief]);
+  await frameTicks(top, [frame, thief]);
+  await serveFrames(top, [frame, thief]);
+  const active = [frame, thief].filter((f) => nextTr(byId(f, 'fp1')));
+  assert.equal(active.length, 1, '序號 1 只有一個框架留著譯文');
+  assert.deepEqual(frame.by('web-frame').filter((d) => d.follow === false).map((d) => d.why), ['replaced']);
+  msgsClean(top);
+  for (const f of [top, frame, thief]) assert.deepEqual(f.by('web-error'), []);
+});
+
+test('0.15.6 框架字數預算：每個序號每一輪 2 萬字，超過就停在已翻的部分、回報給最上層（懸浮球提示「部分內嵌區塊沒翻完」）；同一個序號換了文件接著算；框架讀不到伺服器也回報', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125], [300, 150]]);
+  const para = 'word '.repeat(240).trim();   // 約 1200 字
+  const lines = Array.from({ length: 30 }, (_, i) => `${i} ${para}`);
+  const frame = makeFrame(top, clk, 0, { lines });
+  await trigger(top);
+  await answerAll(top);
+  await serveFrames(top, [frame]);
+  frame.ioFire();   // 其餘段落捲進可視範圍
+  await serveFrames(top, [frame]);
+  const sess = sessOf(top);
+  const st = statOf(top, sess.sid, 1);
+  assert.equal(st.st, 'paused');
+  assert.ok(st.used > 20000 && st.used < 20000 + 6000, `累計 ${st.used}：超過 2 萬字的那一批送完就停`);
+  const done = lines.filter((_, i) => nextTr(byId(frame, `fp${i + 1}`))).length;
+  assert.ok(done > 0 && done < 30, `停在已翻的部分（${done}／30）`);
+  assert.deepEqual(frame.by('web-budget').map((d) => d.paused), [true]);
+  const sent = frame.syncs().length;
+  await frameTicks(top, [frame]);
+  await serveFrames(top, [frame]);
+  assert.equal(frame.syncs().length, sent, '停下後不再送');
+  // 最上層每 5 秒看一次：提示一次（只有序號與狀態）
+  assert.equal(bubbleText(top), '');
+  await topBeat(top, [frame]);
+  assert.equal(bubbleText(top), 'Some embedded sections were not fully translated.');
+  assert.deepEqual(top.by('web-frame').filter((d) => d.st).map((d) => [d.n, d.st, d.code]), [[1, 'paused', '']]);
+  await topBeat(top, [frame]);
+  assert.equal(top.by('web-frame').filter((d) => d.st).length, 1, '同一輪只提示一次');
+  // 同一個序號換了文件（框架自己換頁＝新的腳本實例）：接著算，不會重新拿到 2 萬字
+  const next = makeFrame(top, clk, 0, { lines: ['Fresh document after navigation here'], handle: frame.win.handle });
+  await settleAll([top, frame, next]);
+  assert.deepEqual(top.msgs.filter((m) => m.data.imtLite === 'frame-sid').slice(-1)[0].data.n, 1, '同一個 <iframe> 拿回同一個序號');
+  await serveFrames(top, [next]);
+  assert.equal(booted(next), true);
+  assert.equal(next.syncs().length, 0, '預算已用完：新文件不送');
+  assert.equal(statOf(top, sess.sid, 1).st, 'paused');
+  assert.ok(statOf(top, sess.sid, 1).used >= st.used);
+
+  // 第二個框架沒配對到伺服器的回應（設定讀不到）：回報 halted，不每秒重試
+  const bad = makeFrame(top, clk, 1, { href: 'https://bad.example.net/x' });
+  await settleAll([top, bad]);
+  assert.equal(booted(bad), true);
+  for (const r of settingsReqs(bad)) reply(r, 403, { error: { code: 'FORBIDDEN', message: 'x' } });
+  await settleAll([top, bad]);
+  assert.equal(statOf(top, sess.sid, 2).st, 'halted');
+  assert.equal(bad.clock.timers.size, 0, '不重試、不輪詢');
+  assert.equal(settingsReqs(bad).length, 1);
+  noLeak(top, para);
+  for (const f of [top, frame, next, bad]) assert.deepEqual(f.by('web-error'), []);
+});
+
+test('0.15.6 非框架行為不變：沒有框架的網頁翻譯時不產生 sid、不寫框架紀錄、不發訊息；開新工作階段時清掉超過 1 天的舊紀錄；晚載入的框架打招呼就直接開始', async () => {
+  const clk = frameClock();
+  const plain = makeEnv({ gmStore: paired(), page: articlePage, now: clk.now });
+  await trigger(plain);
+  await answerAll(plain);
+  plain.clock.runTimers(5000);
+  click(plain);
+  await settle(plain);
+  plain.win.fire('pagehide', {});
+  assert.deepEqual(frameKeys(plain.gmStore), [], '沒有框架：不寫任何框架紀錄');
+  assert.deepEqual(plain.msgs, []);
+  assert.deepEqual(plain.by('web-frame'), []);
+
+  // 舊紀錄：2 天前的工作階段留下的（分頁當掉、沒清到）；另一個還在更新的不清
+  const old = 'f'.repeat(32);
+  const alive = 'e'.repeat(32);
+  const gmStore = paired({
+    webFrameIdx: JSON.stringify([{ sid: old, ts: FRAME_T0 - 2 * 86400000 }, { sid: alive, ts: FRAME_T0 - 2 * 86400000 }]),
+    [`webFrameSess:${old}`]: JSON.stringify({ origin: 'https://old.example', on: true, mode: 'dual', seq: 3, ts: FRAME_T0 - 2 * 86400000 }),
+    [`webFrameStat:${old}:2`]: JSON.stringify({ id: 'x'.repeat(32), st: 'on', code: '', used: 5, ts: 1 }),
+    [`webFrameSess:${alive}`]: JSON.stringify({ origin: 'https://alive.example', on: true, mode: 'dual', seq: 9, ts: FRAME_T0 - 1000 }),
+  });
+  const top = makeTop(clk, [[760, 125]], { gmStore });
+  await trigger(top);
+  await answerAll(top);
+  assert.ok(gmStore[`webFrameSess:${old}`] !== '', '還沒有框架打招呼：不動儲存');
+  // 晚載入的框架：最上層已經在翻 → 一打招呼就拿到 sid、直接開始
+  const late = makeFrame(top, clk, 0);
+  await settleAll([top, late]);
+  assert.equal(booted(late), true);
+  await serveFrames(top, [late]);
+  assert.ok(nextTr(byId(late, 'fp1')), '晚載入的框架直接開始');
+  assert.equal(gmStore[`webFrameSess:${old}`], '', '超過 1 天的舊紀錄清掉');
+  assert.equal(gmStore[`webFrameStat:${old}:2`], '');
+  assert.ok(gmStore[`webFrameSess:${alive}`] !== '', '還在更新的工作階段不清');
+  const sid = sessOf({ gmStore: Object.fromEntries(Object.entries(gmStore).filter(([k]) => !k.includes(alive))) }).sid;
+  assert.deepEqual(JSON.parse(gmStore.webFrameIdx).map((e) => e.sid).sort(), [alive, sid].sort());
+  for (const f of [plain, top, late]) assert.deepEqual(f.by('web-error'), []);
+});
+
+test('0.15.6 框架由覆蓋版啟動（外層交來 host.frame）：照樣只啟動網頁翻譯、回報 bootOk；host 沒帶 frame（或格式不對）就什麼都不做', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125]]);
+  const sid = '1'.repeat(32);
+  top.gmStore[`webFrameSess:${sid}`] = JSON.stringify({ origin: 'https://example.com', on: true, mode: 'translation', seq: 1, ts: FRAME_T0 });
+  const calls = [];
+  const hostOf = (frame) => ({ isOverride: true, bootOk: (v) => calls.push(v), onRuntimeTeardown() {}, notifyPlayerOpen: () => calls.push('check'), frame });
+  const mk = (frame) => makeEnv({
+    href: 'https://widgets.example.net/embed', gmStore: top.gmStore, page: frameDoc(), now: clk.now, size: { w: 300, h: 150 },
+    parent: { env: top, el: top.dom.refs.frames[0] }, host: hostOf(frame),
+  });
+  for (const bad of [undefined, null, {}, { sid: 'x', n: 1, origin: 'https://example.com' }, { sid, n: 0, origin: 'https://example.com' }, { sid, n: 1, origin: 'javascript:1' }]) {
+    const f = mk(bad);
+    await settleAll([top, f]);
+    assert.deepEqual(f.by('web-init'), [], '沒有合格的 frame：不啟動');
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.clock.timers.size, 0);
+  }
+  assert.deepEqual(calls, []);
+  const f = mk({ sid, n: 2, origin: 'https://example.com' });
+  await settleAll([top, f]);
+  assert.deepEqual(calls.filter((c) => c !== 'check'), [BUILTIN], 'bootOk 照常回報');
+  await serveFrames(top, [f], TRANSLATION(), markEcho);
+  assert.deepEqual(textsUnder(byId(f, 'fp1')), ['譯:Pledged towards charity today'], '顯示方式照最上層紀錄的（僅譯文）');
+  assert.equal(statOf(top, sid, 2).st, 'on');
+  assert.equal(ballHost(f), null);
+  assert.equal(f.menu.length, 0);
+  assert.deepEqual(f.by('web-error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 0.15.7：圖示字型的連字（Material Icons 的 <i class="material-icons">search</i>：字是圖示名稱，翻掉圖示就壞了）
+// ---------------------------------------------------------------------------
+
+function iconPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  const icon = (font) => ({ css: { fontFamily: font } });
+  dom.body.appendChild(h('main', {},
+    h('h1', {}, 'Game catalog and news'),
+    // 真實例子（capcom-games.com 的搜尋鈕）：整個鈕只有一個圖示
+    h('div', { id: 'sbtn', class: 'search-btn-ic' }, h('i', { id: 'ico', class: 'material-icons SearchKeywordClick' }, 'search')),
+    h('p', { id: 'plain' }, 'search'),                                                       // 旁邊正常的英文字樣
+    h('button', { id: 'back' }, h('span', { id: 'sym', class: 'material-symbols-outlined' }, 'arrow_back'), ' Back to list'),
+    h('p', { id: 'famOnly' }, h('span', { id: 'famIcon', ...icon('"Material Icons"') }, 'menu')),          // 沒有 class，字型命中
+    h('p', { id: 'mix' }, h('i', { id: 'moon', ...icon('icomoon, sans-serif') }, 'cart'), ' Shopping cart items'),
+    h('p', { id: 'faOnly' }, h('span', { id: 'fa', ...icon("'Font Awesome 6 Free'") }, 'bars')),
+    // 不該誤傷
+    h('p', { id: 'normal', ...icon('Roboto, "Material Icons"') }, 'home'),                                // 圖示字型不是第一個字族
+    h('div', { id: 'wrap', class: 'material-icons' }, h('span', { id: 'inner', ...icon('Roboto') }, 'Normal words inside')),   // 祖先有圖示 class，字不是它直接帶的
+    h('p', { id: 'long', ...icon('"Material Icons"') }, 'This sentence is far longer than any icon name could be'),
+    h('p', { id: 'punct', ...icon('Ionicons') }, 'Hello, world!'),
+  ));
+}
+const ICON_SENT = ['Back to list', 'Game catalog and news', 'Hello, world!', 'Normal words inside', 'Shopping cart items',
+  'This sentence is far longer than any icon name could be', 'home', 'search'];
+
+for (const mode of ['translation', 'dual']) {
+  test(`0.15.7 圖示字型（${mode}）：material-icons／material-symbols 的圖示名稱不送翻、不換字（整段只有圖示的記成略過）；同段的其他字照翻；font-family 命中也一樣；旁邊正常的 search、長句、有標點的字、子元素裡的字照翻`, async () => {
+    const env = makeEnv({ gmStore: paired(), page: iconPage });
+    const before = pageSnap(env);
+    const fn = mode === 'translation' ? markEcho : echo;
+    await trigger(env, (mode === 'translation' ? TRANSLATION : SETTINGS)({ webpage: { immediateChars: 99999 } }));
+    await answerAll(env, fn);
+    assert.deepEqual(sentItems(env).map((it) => stripMarks(it.text)).sort(), ICON_SENT, '圖示名稱（search／arrow_back／menu／cart／bars）都沒送');
+    assert.ok(!JSON.stringify(env.syncs().map((r) => r.body)).includes('arrow_back'));
+    // 圖示元素的字原封不動
+    for (const [id, name] of [['ico', 'search'], ['sym', 'arrow_back'], ['famIcon', 'menu'], ['moon', 'cart'], ['fa', 'bars']]) {
+      assert.deepEqual(textsUnder(byId(env, id)), [name], `${id}：圖示名稱不換字`);
+      assert.equal(trOf(byId(env, id)), null, `${id}：圖示裡不插譯文`);
+    }
+    for (const id of ['sbtn', 'famOnly', 'faOnly']) {
+      assert.equal(nextTr(byId(env, id)), null, `${id}：只有圖示的段落不插譯文`);
+      assert.equal(trOf(byId(env, id)), null);
+    }
+    // 整段只有圖示：記成略過（web-scan 只有數量）
+    const scan = env.by('web-scan')[0];
+    assert.equal(scan.skipped, 3, '只有圖示的 3 段算進 skipped');
+    // 同段的其他字照翻、正常的字照翻
+    if (mode === 'translation') {
+      assert.deepEqual(textsUnder(byId(env, 'back')), ['arrow_back', ' 譯:Back to list']);
+      assert.deepEqual(textsUnder(byId(env, 'mix')), ['cart', ' 譯:Shopping cart items']);
+      assert.deepEqual(textsUnder(byId(env, 'plain')), ['譯:search'], '正常的 search 照翻');
+      assert.deepEqual(textsUnder(byId(env, 'normal')), ['譯:home']);
+      assert.deepEqual(textsUnder(byId(env, 'inner')), ['譯:Normal words inside']);
+      assert.deepEqual(textsUnder(byId(env, 'long')), ['譯:This sentence is far longer than any icon name could be']);
+      assert.deepEqual(textsUnder(byId(env, 'punct')), ['譯:Hello, world!']);
+    } else {
+      assert.equal(trOf(byId(env, 'back')).textContent, '譯:Back to list');
+      assert.equal(nextTr(byId(env, 'mix')).textContent, '譯:Shopping cart items');
+      assert.equal(nextTr(byId(env, 'plain')).textContent, '譯:search', '正常的 search 照翻');
+      assert.equal(nextTr(byId(env, 'normal')).textContent, '譯:home');
+      assert.equal(nextTr(byId(env, 'long')).textContent, '譯:This sentence is far longer than any icon name could be');
+      assert.equal(nextTr(byId(env, 'punct')).textContent, '譯:Hello, world!');
+      assert.ok(deepPage(env).includes('譯:Normal words inside'));
+    }
+    await quiet(env, '圖示字型');
+    click(env);   // 還原
+    await settle(env);
+    assert.equal(pageSnap(env), before, '還原後和觸發前完全相同');
+    noLeak(env, 'arrow_back', 'Shopping cart items');
+    assert.deepEqual(env.by('web-error'), []);
+  });
+}
+
+test('0.15.7 圖示字型（動態）：之後才加進來的圖示鈕也不翻；圖示換了名字（網站自己改）不會被當成新原文送出', async () => {
+  const env = makeEnv({ gmStore: paired(), page: iconPage });
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999 } }));
+  await answerAll(env, markEcho);
+  const n = env.syncs().length;
+  const main = env.dom.body.children.find((c) => c.tagName === 'MAIN');
+  const btn = env.h('div', { id: 'late' }, env.h('i', { id: 'lateIcon', class: 'material-icons' }, 'favorite'));
+  main.appendChild(btn);
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  byId(env, 'ico').childNodes[0].nodeValue = 'close';   // 搜尋鈕變成關閉鈕
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  assert.equal(env.syncs().length, n, '圖示都不送');
+  assert.deepEqual(textsUnder(byId(env, 'lateIcon')), ['favorite']);
+  assert.deepEqual(textsUnder(byId(env, 'ico')), ['close']);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// 0.15.8：帶標記的段落多帶 keep（不可留空的格號；plans/imt-lite-web-marks-keep.md A3）
+// 真機：en.wikipedia.org/wiki/Bicycle_brake 導言 `A <b>bicycle brake</b> reduces…`，模型把名稱放進冠詞那格、粗體那格留空
+// ---------------------------------------------------------------------------
+
+function keepPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {},
+    h('p', { id: 'w' }, 'A ', h('b', {}, 'bicycle brake'), ' reduces the speed of a bicycle.'),
+    h('p', { id: 'l' }, 'Read the ', h('a', { href: '/s' }, 'full story'), ' of the ', h('i', {}, 'new model'), ' right now'),
+    h('p', { id: 'long' }, 'This long warning text has many words ', h('a', { href: '/d' }, 'details')),
+    h('p', { id: 'br' }, 'First line', h('br', {}), 'second line'),
+    h('p', { id: 'deep' }, h('span', {}, h('b', {}, 'An')), ' apple'),
+    h('p', { id: 'one' }, 'Only one text node here'),
+    h('p', { id: 'n' }, 'Both ⟦y⟧ and 〚z〛 ', h('b', {}, 'appear here')),
+  ));
+}
+const hasKey = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+test('0.15.8 keep：帶標記的 item 多帶 keep（1 起算的格號）——連結／粗體裡的格、長句與有句尾標點的格在裡面，段落直屬的短虛詞格不在；全部可丟時是空陣列；純文字與逐節點的 item 沒有 keep 鍵', async () => {
+  const env = makeEnv({ gmStore: paired(), page: keepPage });
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999 } }));
+  const first = env.live();
+  const items = first.flatMap((r) => r.body.items);
+  const by = (re) => items.find((it) => re.test(it.text));
+  assert.deepEqual(by(/bicycle brake/), {
+    id: by(/bicycle brake/).id, text: `${MK(1, 'A')} ${MK(2, 'bicycle brake')} ${MK(3, 'reduces the speed of a bicycle.')}`, marks: 3, keep: [2, 3],
+  }, '冠詞那格可丟；粗體裡的名稱、有句點的那格不可空');
+  assert.deepEqual([by(/full story/).marks, by(/full story/).keep], [5, [2, 4]], '連結與斜體裡的格；Read the／of the／right now 是段落直屬的短片段');
+  assert.deepEqual([by(/long warning/).marks, by(/long warning/).keep], [2, [1, 2]], '超過 4 個詞的直屬文字是實質內容');
+  assert.deepEqual([by(/First line/).marks, by(/First line/).keep], [2, []], '兩格都可丟：空陣列（鍵還是帶著）');
+  assert.ok(hasKey(by(/First line/), 'keep'));
+  assert.deepEqual([by(/apple/).marks, by(/apple/).keep], [2, [1]], '行內元素裡（不管幾層）的短字也不可空');
+  assert.deepEqual(by(/Only one/), { id: by(/Only one/).id, text: 'Only one text node here' }, '純文字：沒有 marks、沒有 keep');
+  const nodes = items.filter((it) => /Both|appear/.test(it.text));
+  assert.equal(nodes.length, 2);
+  for (const it of nodes) assert.deepEqual(Object.keys(it).sort(), ['id', 'text'], '逐節點（跳脫不了）：沒有 marks、沒有 keep');
+  // keep 的格式：伺服器只收 1..marks、由小到大、不重複的整數；沒有 marks 就不能帶
+  for (const it of items) keepShape(it);
+  // 送出的 keep 和套用時驗的是同一個判斷：不在 keep 裡的格留空 → 合格、照套；keep 裡的格留空 → 不合格、改逐節點（逐節點不帶 keep）
+  const lid = by(/full story/).id;
+  const emptied = (it, drop) => it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, s) => MK(n, drop(Number(n)) ? '' : `譯:${s}`));
+  for (const r of first) {
+    reply(r, 200, {
+      items: r.body.items.map((it) => {
+        if (!it.marks) return { id: it.id, text: `譯:${it.text}` };
+        if (it.id === lid) return { id: it.id, text: emptied(it, (n) => n === 2) };              // 連結那格空了
+        if (!it.keep.length) return { id: it.id, text: emptied(it, () => false) };
+        return { id: it.id, text: emptied(it, (n) => !it.keep.includes(n)) };                    // 可丟的格全部留空
+      }),
+    });
+  }
+  await settle(env);
+  assert.deepEqual(textsUnder(byId(env, 'w')).map((s) => s.trim()), ['', '譯:bicycle brake', '譯:reduces the speed of a bicycle.'], '冠詞清掉、不留「A 自行車煞車」');
+  assert.deepEqual(textsUnder(byId(env, 'deep')).map((s) => s.trim()), ['譯:An', '']);
+  assert.deepEqual(textsUnder(byId(env, 'long')).map((s) => s.trim()), ['譯:This long warning text has many words', '譯:details']);
+  assert.equal(env.by('web-mark').reduce((n, d) => n + d.fail, 0), 1, '只有連結那格空了的那一段不合格');
+  const retry = env.live();
+  assert.equal(retry.length, 1);
+  assert.deepEqual(retry[0].body.items, ['Read the', 'full story', 'of the', 'new model', 'right now'].map((text, i) => ({ id: `${lid}.${i}`, text })), '逐節點：只有 id 與 text');
+  reply(retry[0], 200, markEcho(retry[0]));
+  await settle(env);
+  assert.deepEqual(textsUnder(byId(env, 'l')).map((s) => s.trim()), ['譯:Read the', '譯:full story', '譯:of the', '譯:new model', '譯:right now']);
+  onlyTextSent(env, '/s', '/d');
+  // 和伺服器的請求驗證對得上（webpage.js：keep 只能跟著 marks、1..marks、由小到大；不合法會 400），而且 keep 原樣留著
+  const { validateWebpageRequest } = require('../webpage.js');
+  for (const r of env.syncs()) {
+    const body = JSON.parse(JSON.stringify(r.body));
+    assert.deepEqual(validateWebpageRequest(body).items.map((it) => it.keep), body.items.map((it) => it.keep));
+  }
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.8 keep：雙語模式整段送純文字，沒有任何 item 帶 marks 或 keep', async () => {
+  const env = makeEnv({ gmStore: paired(), page: keepPage });
+  await trigger(env, SETTINGS({ webpage: { immediateChars: 99999 } }));
+  const items = env.live().flatMap((r) => r.body.items);
+  assert.ok(items.some((it) => it.text === 'A bicycle brake reduces the speed of a bicycle.'));
+  for (const it of items) assert.deepEqual(Object.keys(it).sort(), ['id', 'text'], it.text);
+  await answerAll(env, echo);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.8 keep：對照表不跨 keep 共用——同樣的帶標記文字、結構不同（不可空的格不同）要另外送；結構相同的照舊立即重現不發請求；還原再點都從對照表重現', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', { id: 'm' }, h('p', { id: 'p1' }, h('b', {}, 'Open'), ' ', h('b', {}, 'the menu'))));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await trigger(env, TRANSLATION({ webpage: { immediateChars: 99999 } }));
+  const TEXT = `${MK(1, 'Open')} ${MK(2, 'the menu')}`;
+  assert.deepEqual(sentItems(env).map((it) => [it.text, it.marks, it.keep]), [[TEXT, 2, [1, 2]]]);
+  await answerAll(env, markEcho);
+  assert.deepEqual(textsUnder(byId(env, 'p1')).map((s) => s.trim()).filter(Boolean), ['譯:Open', '譯:the menu']);
+  const n = env.syncs().length;
+  // 同樣的文字、兩格都是段落直屬（都可丟）：keep 不同 → 不拿前一段的譯文，另外送
+  const p2 = env.h('p', { id: 'p2' }, 'Open', env.h('br', {}), 'the menu');
+  byId(env, 'm').appendChild(p2);
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  assert.equal(env.syncs().length, n + 1, '結構不同：另外送一次');
+  const again = env.syncs()[n].body.items;
+  assert.deepEqual(again.map((it) => [it.text, it.marks, it.keep]), [[TEXT, 2, []]], '文字與標記數一樣、keep 不同');
+  assert.deepEqual(textsUnder(p2), ['Open', 'the menu'], '還沒回來：不拿別的結構的譯文');
+  await answerAll(env, (rec) => ({ items: rec.body.items.map((it) => ({ id: it.id, text: `${MK(1, '打開')}${MK(2, '選單')}` })) }));
+  assert.deepEqual(textsUnder(p2), ['打開', '選單']);
+  // 結構和第一段相同：對照表立即重現、不發請求
+  const p3 = env.h('p', { id: 'p3' }, env.h('b', {}, 'Open'), ' ', env.h('b', {}, 'the menu'));
+  byId(env, 'm').appendChild(p3);
+  await settle(env);
+  env.ioFire();
+  await settle(env);
+  assert.equal(env.syncs().length, n + 1, '同文字、同 keep：不發請求');
+  assert.deepEqual(textsUnder(p3).map((s) => s.trim()).filter(Boolean), ['譯:Open', '譯:the menu']);
+  // 還原再點：各自從自己的鍵重現
+  click(env);
+  await settle(env);
+  assert.deepEqual(textsUnder(p2), ['Open', 'the menu']);
+  click(env);
+  await settle(env);
+  assert.equal(env.syncs().length, n + 1, '還原再點不重送');
+  assert.deepEqual(textsUnder(byId(env, 'p1')).map((s) => s.trim()).filter(Boolean), ['譯:Open', '譯:the menu']);
+  assert.deepEqual(textsUnder(p2), ['打開', '選單']);
   assert.deepEqual(env.by('web-error'), []);
 });

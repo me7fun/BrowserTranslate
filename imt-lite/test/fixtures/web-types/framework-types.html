@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<!--
+  imt-lite 網頁翻譯「僅顯示譯文」原地換字：內容類型測試頁 3／3（框架式重繪；需要隔離時序所以分開）——plans/imt-lite-web-redesign.md
+  開法：node <scratchpad>/redesign/serve-web-types.js，在 Edge 開 http://127.0.0.1:<埠>/framework-types.html
+  設定：顯示方式「僅顯示譯文」、目標繁體中文。翻譯整頁後依序按各區塊的按鈕。
+  通過條件（截圖逐步看）：
+    A. 「Re-render (same text)」：元件把同樣的英文寫回文字節點一次 → 幾乎立刻又是中文（不送新請求、不閃爍很久）。
+    B. 「Re-render (replace node)」：元件用新的文字節點重畫同樣的英文一次 → 一下子變回中文（用記住的譯文）。
+    C. 「Update price」：元件把價格句子換成新的英文 → 該句先回到英文、幾秒內換成新句子的中文；同一段其他字不重複。
+    D. 「Fight (write back every 300 ms）」：元件一直把英文寫回 → 最多來回 3 次後停在英文（放棄這一段，不再拉鋸、不卡頁面）；
+       同頁其他段落照常是中文。
+    E. 「Start ticker」：每秒更新的計數句子會跟著重翻或保持英文都可以，但頁面不卡、其他段落不閃。
+    F. 「顯示原文」後：A–C 的文字回到元件最後自己寫的英文（例：價格是更新後的那句英文），D 保持英文。
+  例外（不算失敗）：D 那一段放棄後保持英文；E 的計數句子保持英文。
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>web-types: framework</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 24px; color: #222; max-width: 760px; }
+  section { border: 1px solid #ddd; padding: 10px 14px; margin: 12px 0; }
+  button { margin-right: 6px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Product details</h1>
+  <section><p id="a">Soft wool runners for everyday wear.</p><button type="button" id="ba">Re-render (same text)</button></section>
+  <section><p id="b">Machine washable and easy to clean.</p><button type="button" id="bb">Re-render (replace node)</button></section>
+  <section><p id="c">Price today: <strong id="cp">forty dollars</strong> with free returns.</p><button type="button" id="bc">Update price</button></section>
+  <section><p id="d">This sentence is controlled by a stubborn widget.</p><button type="button" id="bd">Fight (write back every 300 ms)</button></section>
+  <section><p id="e">Visitors right now: 1</p><button type="button" id="be">Start ticker</button></section>
+  <p>Unrelated paragraph that should stay translated the whole time.</p>
+</main>
+<script>
+  var orig = {
+    a: document.getElementById('a').firstChild.nodeValue,
+    b: document.getElementById('b').firstChild.nodeValue,
+    d: document.getElementById('d').firstChild.nodeValue,
+  };
+  document.getElementById('ba').onclick = function () { document.getElementById('a').firstChild.nodeValue = orig.a; };
+  document.getElementById('bb').onclick = function () { document.getElementById('b').textContent = orig.b; };
+  document.getElementById('bc').onclick = function () { document.getElementById('cp').firstChild.nodeValue = 'thirty-five dollars'; };
+  document.getElementById('bd').onclick = function () {
+    var n = 0; var t = setInterval(function () { document.getElementById('d').firstChild.nodeValue = orig.d; if (++n > 20) clearInterval(t); }, 300);
+  };
+  document.getElementById('be').onclick = function () {
+    var k = 1; setInterval(function () { document.getElementById('e').firstChild.nodeValue = 'Visitors right now: ' + (++k); }, 1000);
+  };
+</script>
+</body>
+</html>

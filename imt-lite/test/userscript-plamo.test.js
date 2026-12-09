@@ -53,5 +53,5 @@ test('0.14.0 提示文字三語都有，寫明去設定頁「模型」分頁或�
   assert.match(us.t('plamoUnavailable', 'zh-TW'), /模型/);
   assert.match(us.t('plamoUnavailable', 'en'), /Models/);
   assert.match(us.t('plamoUnavailable', 'ja'), /モデル/);
-  assert.equal(us.VERSION, '0.14.5');
+  assert.equal(us.VERSION, '0.15.8');
 });

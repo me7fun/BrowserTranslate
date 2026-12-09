@@ -930,3 +930,271 @@ test('0.9.4 MESSAGES：面板的新鍵三語都有；快速設定的路徑常數
   }
   assert.equal(us.QUICK_SETTINGS_PATH, '/api/settings/quick');
 });
+
+// ---- 僅譯文模式原地換字的行內標記（plans/imt-lite-web-redesign.md 修訂 2、3）----
+const MKP = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
+
+test('webMarkEncode：每個文字節點一對標記（依 tmpl 的空白接）、只有一個節點送純文字；原文的 ⟦⟧ 跳脫成 〚〛，同段也有 〚〛 → null', () => {
+  assert.equal(typeof us.webMarkEncode, 'function');
+  assert.deepEqual(us.webMarkEncode([0, ' ', 1, 2, ' ', ' '], ['Click', 'here', 'now']), { text: `${MKP(1, 'Click')} ${MKP(2, 'here')}${MKP(3, 'now')}`, marks: 3, esc: false });
+  assert.deepEqual(us.webMarkEncode([' ', 0, ' '], ['Only']), { text: 'Only', marks: 0, esc: false });
+  assert.deepEqual(us.webMarkEncode([0, ' ', 1], ['a ⟦b⟧', 'c']), { text: `${MKP(1, 'a 〚b〛')} ${MKP(2, 'c')}`, marks: 2, esc: true });
+  assert.equal(us.webMarkEncode([0, 1], ['⟦x', '〚y']), null);
+});
+
+test('webMarkDecode：依 1..n 成對、依序才合格；標記外的字併進前一段；原本有字母的段變空、殘留符號、巢狀、重排 → null；esc 時換回 ⟦⟧', () => {
+  const src = ['Click', 'here', '→'];
+  assert.deepEqual(us.webMarkDecode(`${MKP(1, '點擊')}${MKP(2, '這裡')}${MKP(3, '→')}`, src, false), ['點擊', '這裡', '→']);
+  assert.deepEqual(us.webMarkDecode(`「${MKP(1, '點擊')}」${MKP(2, '這裡')}${MKP(3, '')}。`, src, false), ['「點擊」', '這裡', '。'], '標點併進前一段；只有符號的段可以變空');
+  assert.equal(us.webMarkDecode(`${MKP(1, '點擊這裡')}${MKP(2, '')}${MKP(3, '→')}`, src, false), null, '有字的段變空');
+  assert.equal(us.webMarkDecode(`${MKP(2, '這裡')}${MKP(1, '點擊')}${MKP(3, '→')}`, src, false), null, '重排');
+  assert.equal(us.webMarkDecode('點擊這裡→', src, false), null, '標記全丟');
+  assert.equal(us.webMarkDecode(`${MKP(1, '點⟦擊')}${MKP(2, '這裡')}${MKP(3, '→')}`, src, false), null);
+  assert.equal(us.webMarkDecode(`⟦1⟧a⟦2⟧b⟦/2⟧⟦/1⟧${MKP(3, 'c')}`, src, false), null, '巢狀');
+  assert.deepEqual(us.webMarkDecode(`${MKP(1, '用 〚x〛')}${MKP(2, '語法')}`, ['Use ⟦x⟧', 'syntax'], true), ['用 ⟦x⟧', '語法']);
+  assert.deepEqual(us.webMarkDecode('  純文字  ', ['Plain'], false), ['純文字'], '一個節點：整段就是那一段');
+  assert.equal(us.webMarkDecode('   ', ['Plain'], false), null);
+});
+
+test('webMarkDecode 的 must（真機維基百科「電 動汽車」）：給了 must，只有 must 為真的段不可空；其餘有字母的段可以空，但不能全空；沒給照舊', () => {
+  const src = ['An', 'electric car', 'is an', 'automobile'];
+  const out = '⟦1⟧⟦/1⟧⟦2⟧電動汽車⟦/2⟧⟦3⟧是一種⟦/3⟧⟦4⟧汽車⟦/4⟧';
+  assert.equal(us.webMarkDecode(out, src, false), null, '沒給 must：有字母的段不可空');
+  assert.deepEqual(us.webMarkDecode(out, src, false, [false, true, false, true]), ['', '電動汽車', '是一種', '汽車']);
+  assert.equal(us.webMarkDecode('⟦1⟧電動汽車⟦/1⟧⟦2⟧⟦/2⟧⟦3⟧是一種⟦/3⟧⟦4⟧汽車⟦/4⟧', src, false, [false, true, false, true]), null, 'must 的段（連結、粗體裡的字）變空');
+  assert.equal(us.webMarkDecode('⟦1⟧⟦/1⟧⟦2⟧⟦/2⟧', ['An', 'of'], false, [false, false]), null, '有字母的段全空');
+  assert.deepEqual(us.webMarkDecode('⟦1⟧下一頁⟦/1⟧⟦2⟧⟦/2⟧', ['Next', '→'], false, [true, true]), ['下一頁', ''], '只有符號的段照舊可以空');
+});
+
+test('webMayDrop（Codex：整句被清空）：只有短的虛詞片段可以留空；有句尾標點、太長、中日文超過 6 個字都不行', () => {
+  for (const ok of ['An', ' of the ', 'is an', 'released after the review', 'の', 'について']) assert.equal(us.webMayDrop(ok), true, ok);
+  for (const no of ['Do not take this medicine with alcohol.', 'Read more.', 'which was first released in the early nineties', 'この商品は期間限定です', '', '   ']) assert.equal(us.webMayDrop(no), false, no);
+});
+
+test('webTightEdge：節點交界要不要去掉空白——任一側全形標點、或兩側都是中日文字才去；有英數字、空字串都不去', () => {
+  assert.equal(us.webTightEdge('我是', '電動車'), true);
+  assert.equal(us.webTightEdge('全電動汽車', '，針對'), true);
+  assert.equal(us.webTightEdge('投資。', 'EV1'), true);
+  assert.equal(us.webTightEdge('ひらがな', 'カタカナ'), true);
+  assert.equal(us.webTightEdge('推出的', 'EV1'), false);
+  assert.equal(us.webTightEdge('EV1', '是第一台'), false);
+  assert.equal(us.webTightEdge('Click', 'here'), false);
+  assert.equal(us.webTightEdge('', '中文'), false);
+  assert.equal(us.webTightEdge('中文', undefined), false);
+});
+
+test('webMarkJoin：各段譯文依 tmpl 的空白接回一整段（雙語、切換顯示方式用）', () => {
+  assert.equal(us.webMarkJoin([0, ' ', 1, 2, ' '], ['點擊', '這裡', '繼續']), '點擊 這裡繼續');
+  assert.equal(us.webMarkJoin([' ', 0, ' '], ['只有一段']), '只有一段');
+});
+
+test('planWebBatches：n（一段實際送幾筆，逐節點退路用）算進每批筆數；單段超過每批筆數上限自成一批', () => {
+  const p = us.planWebBatches([
+    { id: 'a', chars: 10, n: 8 }, { id: 'b', chars: 10, n: 8 }, { id: 'c', chars: 10, n: 8 }, { id: 'd', chars: 10, n: 30 }, { id: 'e', chars: 10 },
+  ]);
+  assert.deepEqual(p.batches.map((b) => b.ids), [['a', 'b'], ['c'], ['d'], ['e']]);
+  const q = us.planWebBatches([{ id: 'x', chars: 5 }, { id: 'y', chars: 5 }], { maxItems: 2 });
+  assert.deepEqual(q.batches.map((b) => b.ids), [['x', 'y']], '沒給 n 照舊一段算一筆');
+});
+
+// ---------------------------------------------------------------------------
+// 短字串的位置類別（webKindOf）：chain[0]＝包住這段字的最內層元素，之後是祖先
+// ---------------------------------------------------------------------------
+
+const el = (tag, extra = {}) => ({ tag, role: null, cls: null, label: null, link: false, ...extra });
+
+test('webKindOf：四種類別各自的判斷（標籤、role、麵包屑的 class／aria-label、連結）', () => {
+  assert.equal(us.WEB_KIND_MAX_CHARS, 30);
+  assert.equal(us.WEB_KIND_LEVELS, 12);
+  const kind = (text, ...chain) => us.webKindOf({ text, chain });
+  // nav：nav／role=navigation／header／footer 裡、麵包屑容器裡、或整段就是連結
+  assert.equal(kind('ホーム', el('LI'), el('UL'), el('NAV')), 'nav');
+  assert.equal(kind('ホーム', el('DIV'), el('DIV', { role: 'navigation' })), 'nav');
+  assert.equal(kind('会社概要', el('P'), el('FOOTER')), 'nav');
+  assert.equal(kind('ログイン', el('SPAN'), el('HEADER')), 'nav');
+  assert.equal(kind('ホーム', el('LI'), el('OL', { cls: 'c-Breadcrumbs__list' })), 'nav', 'class 含 breadcrumb（不分大小寫）');
+  assert.equal(kind('ホーム', el('LI'), el('DIV', { label: 'Breadcrumb' })), 'nav', 'aria-label 含 breadcrumb（不分大小寫）');
+  assert.equal(kind('ホーム', el('A', { link: true }), el('LI'), el('UL'), el('DIV')), 'nav', '整段就是連結');
+  assert.equal(kind('ホーム', el('A'), el('LI')), undefined, '沒有 href 的 <a> 不算連結');
+  // button：button／role=button／summary
+  assert.equal(kind('カートに入れる', el('SPAN'), el('BUTTON'), el('FORM')), 'button');
+  assert.equal(kind('追加', el('DIV', { role: 'Button' })), 'button');
+  assert.equal(kind('詳細', el('SUMMARY'), el('DETAILS')), 'button');
+  // label：label／legend／th／dt／caption／option
+  for (const tag of ['LABEL', 'LEGEND', 'TH', 'DT', 'CAPTION', 'OPTION']) assert.equal(kind('数量', el(tag), el('DIV')), 'label', tag);
+  // heading：h1–h6／role=heading
+  for (const tag of ['H1', 'H2', 'H3', 'H4', 'H5', 'H6']) assert.equal(kind('商品説明', el(tag), el('SECTION')), 'heading', tag);
+  assert.equal(kind('商品説明', el('DIV', { role: 'heading' })), 'heading');
+  // 標籤大小寫不拘
+  assert.equal(kind('数量', el('label')), 'label');
+});
+
+test('webKindOf：優先順序 button > label > heading > nav（看整條鏈，不是最近的那一層）', () => {
+  const kind = (...chain) => us.webKindOf({ text: 'メニュー', chain });
+  assert.equal(kind(el('SPAN'), el('BUTTON'), el('NAV')), 'button', '導覽列裡的按鈕');
+  assert.equal(kind(el('BUTTON'), el('LABEL')), 'button');
+  assert.equal(kind(el('LABEL'), el('DIV', { role: 'button' })), 'button', '外層才是按鈕也算按鈕');
+  assert.equal(kind(el('BUTTON'), el('H2')), 'button');
+  assert.equal(kind(el('A', { link: true }), el('TH'), el('TR')), 'label', '表頭裡的連結');
+  assert.equal(kind(el('H3'), el('LEGEND')), 'label');
+  assert.equal(kind(el('A', { link: true }), el('H2'), el('HEADER')), 'heading', '標題連結');
+  assert.equal(kind(el('H2'), el('NAV')), 'heading');
+  assert.equal(kind(el('LI'), el('UL', { cls: 'breadcrumb' }), el('NAV')), 'nav');
+});
+
+test('webKindOf：一般內文、太長的文字、空白、超過層數上限、輸入不對 → undefined（不帶 kind）', () => {
+  assert.equal(us.webKindOf({ text: '本文です', chain: [el('P'), el('ARTICLE'), el('MAIN')] }), undefined, '內文');
+  assert.equal(us.webKindOf({ text: '本文です', chain: [] }), undefined);
+  // 30 個字以內才帶（壓過空白後、依字元數算）
+  const nav = [el('LI'), el('NAV')];
+  assert.equal(us.webKindOf({ text: 'あ'.repeat(30), chain: nav }), 'nav');
+  assert.equal(us.webKindOf({ text: 'あ'.repeat(31), chain: nav }), undefined, '31 個字');
+  assert.equal(us.webKindOf({ text: `  ${'a'.repeat(15)}  \n\t ${'b'.repeat(14)}  `, chain: nav }), 'nav', '連續空白壓成一個再算');
+  assert.equal(us.webKindOf({ text: '😀'.repeat(30), chain: nav }), 'nav', '代理對算一個字');
+  assert.equal(us.webKindOf({ text: 'This sentence is clearly longer than thirty characters.', chain: [el('BUTTON')] }), undefined, '長文字就算在按鈕裡也不帶');
+  assert.equal(us.webKindShort('ホーム'), true);
+  assert.equal(us.webKindShort('   '), false);
+  assert.equal(us.webKindShort(undefined), false);
+  assert.equal(us.webKindOf({ text: '', chain: [el('BUTTON')] }), undefined);
+  // 只看前 12 層
+  const deep = (n) => [...Array.from({ length: n }, () => el('DIV')), el('NAV')];
+  assert.equal(us.webKindOf({ text: 'ホーム', chain: deep(11) }), 'nav', '第 12 層');
+  assert.equal(us.webKindOf({ text: 'ホーム', chain: deep(12) }), undefined, '第 13 層不看');
+  for (const bad of [undefined, null, 'x', 5, [], {}, { text: 'ホーム' }, { text: 'ホーム', chain: 'NAV' }, { text: 'ホーム', chain: [null, 'NAV', 5] }]) {
+    assert.equal(us.webKindOf(bad), undefined, JSON.stringify(bad));
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 0.15.2 輸入框的提示字（webPlaceholderWanted）：哪些欄位的 placeholder 可以送翻
+// ---------------------------------------------------------------------------
+
+test('webPlaceholderWanted：只收 <input>／<textarea> 的非空提示字；密碼、隱藏與沒有文字框的類型不收（屬性或 .type 任一個是就不收）', () => {
+  const want = (meta) => us.webPlaceholderWanted({ tag: 'INPUT', placeholder: 'メールアドレスを入力してください', ...meta });
+  assert.equal(want({}), true, '沒有 type');
+  for (const type of ['text', 'email', 'search', 'tel', 'url', 'number', 'TEXT', ' Email ', 'something-new']) assert.equal(want({ type }), true, type);
+  for (const type of ['password', 'hidden', 'PASSWORD', ' Hidden ', 'checkbox', 'radio', 'file', 'submit', 'button', 'reset', 'image', 'range', 'color',
+    'date', 'datetime-local', 'month', 'week', 'time']) {
+    assert.equal(want({ type }), false, `type 屬性：${type}`);
+    assert.equal(want({ type: 'text', typeProp: type }), false, `.type：${type}`);
+  }
+  assert.equal(want({ tag: 'textarea', type: 'password' }), true, '<textarea> 不看 type');
+  assert.equal(want({ tag: 'TEXTAREA' }), true);
+  for (const tag of ['SELECT', 'DIV', 'BUTTON', '', undefined]) assert.equal(want({ tag }), false, `標籤：${tag}`);
+  for (const placeholder of ['', '   ', '\n\t', null, undefined, 5]) assert.equal(want({ placeholder }), false, `提示字：${JSON.stringify(placeholder)}`);
+  for (const bad of [undefined, null, 'x', 5, []]) assert.equal(us.webPlaceholderWanted(bad), false);
+});
+
+test('webPlaceholderWanted：名稱像敏感欄位（name／id／placeholder／aria-label，沿用 looksSensitiveName）或 autocomplete 是密碼、信用卡、一次性驗證碼的，連提示字都不送', () => {
+  const want = (meta) => us.webPlaceholderWanted({ tag: 'INPUT', type: 'text', placeholder: 'Enter your email address', ...meta });
+  assert.equal(want({ name: 'contact[email]', id: 'NewsletterForm--footer', ariaLabel: 'Email', autocomplete: 'email' }), true, '一般的訂閱欄位');
+  for (const key of ['name', 'id', 'placeholder', 'ariaLabel']) {
+    for (const v of ['user_password', 'otp', 'api_key', 'card number', 'PIN', '請輸入驗證碼', 'パスワード']) {
+      assert.equal(want({ [key]: v }), false, `${key}＝${v}`);
+    }
+  }
+  assert.equal(want({ name: 'shipping', id: 'pinyin' }), true, 'pin 夾在英文字母中間不算');
+  for (const autocomplete of ['current-password', 'new-password', 'cc-number', 'section-x CC-EXP', 'one-time-code']) {
+    assert.equal(want({ autocomplete }), false, autocomplete);
+  }
+  assert.equal(want({ autocomplete: 'shipping street-address' }), true);
+});
+
+// ---------------------------------------------------------------------------
+// 0.15.6：框架（iframe）工作階段的純邏輯
+// ---------------------------------------------------------------------------
+
+test('框架訊息：frameMsg／frameMsgOf 只認三種形狀；sid 是 32 個十六進位字元、序號 1–6', () => {
+  const sid = 'ab'.repeat(16);
+  assert.deepEqual(us.frameMsg('hello'), { imtLite: 'frame-hello', v: 1 });
+  assert.deepEqual(us.frameMsg('ping'), { imtLite: 'frame-ping', v: 1 });
+  assert.deepEqual(us.frameMsg('sid', sid, 3), { imtLite: 'frame-sid', v: 1, sid, n: 3 });
+  assert.deepEqual(us.frameMsgOf(us.frameMsg('hello')), { type: 'hello' });
+  assert.deepEqual(us.frameMsgOf(us.frameMsg('ping')), { type: 'ping' });
+  assert.deepEqual(us.frameMsgOf(us.frameMsg('sid', sid, 6)), { type: 'sid', sid, n: 6 });
+  for (const bad of [null, undefined, 'frame-hello', 1, [], {}, { imtLite: 'frame-hello' }, { imtLite: 'frame-hello', v: 2 }, { imtLite: 'other', v: 1 },
+    us.frameMsg('sid', sid, 0), us.frameMsg('sid', sid, 7), us.frameMsg('sid', sid, 1.5), us.frameMsg('sid', sid.toUpperCase(), 1),
+    us.frameMsg('sid', sid.slice(1), 1), us.frameMsg('sid', `${sid}0`, 1), us.frameMsg('sid', 'token', 1), us.frameMsg('sid', undefined, 1)]) {
+    assert.equal(us.frameMsgOf(bad), null, JSON.stringify(bad));
+  }
+  assert.equal(us.isFrameSid(sid), true);
+  assert.equal(us.isFrameSid('__proto__'), false);
+  assert.equal(us.frameSessKey(sid), `webFrameSess:${sid}`);
+  assert.equal(us.frameStatKey(sid, 4), `webFrameStat:${sid}:4`);
+  assert.deepEqual([us.frameSizeOk(40, 40), us.frameSizeOk(39, 400), us.frameSizeOk(400, 39), us.frameSizeOk(0, 0), us.frameSizeOk(1, 1), us.frameSizeOk(undefined, 100)],
+    [true, false, false, false, false, false]);
+  assert.deepEqual([us.FRAME_MAX, us.FRAME_MIN_PX, us.FRAME_BUDGET_CHARS, us.FRAME_POLL_MS, us.FRAME_BEAT_MS, us.FRAME_STALE_MS], [6, 40, 20000, 1000, 30000, 120000]);
+});
+
+test('框架工作階段紀錄：parseFrameSession 格式不對回 null；frameSessionLive 要 on、來源相同、ts 在 2 分鐘內；frameTopOrigin 要和 ancestorOrigins 的最上層相同', () => {
+  const now = 1750000000000;
+  const rec = (patch = {}) => JSON.stringify({ origin: 'https://shop.example', on: true, mode: 'translation', seq: 4, ts: now, ...patch });
+  assert.deepEqual(us.parseFrameSession(rec()), { origin: 'https://shop.example', on: true, mode: 'translation', seq: 4, ts: now });
+  assert.equal(us.parseFrameSession(rec({ mode: 'weird' })).mode, 'dual');
+  assert.deepEqual(us.parseFrameSession({ origin: 'https://shop.example', on: false, mode: 'dual', seq: 0, ts: 1 }), { origin: 'https://shop.example', on: false, mode: 'dual', seq: 0, ts: 1 });
+  for (const bad of ['', undefined, null, 'x', '[]', rec({ origin: 'shop.example' }), rec({ origin: 'https://a.example/path' }), rec({ on: 'true' }), rec({ on: 1 }),
+    rec({ seq: -1 }), rec({ seq: 1.5 }), rec({ seq: '1' }), rec({ ts: 'now' }), rec({ ts: null })]) {
+    assert.equal(us.parseFrameSession(bad), null, String(bad));
+  }
+  const live = (patch, origin = 'https://shop.example', at = now) => us.frameSessionLive(us.parseFrameSession(rec(patch)), origin, at);
+  assert.equal(live({}), true);
+  assert.equal(live({ on: false }), false);
+  assert.equal(live({}, 'https://other.example'), false, '別的最上層');
+  assert.equal(live({}, ''), false);
+  assert.equal(live({}, 'https://shop.example', now + 120000), true);
+  assert.equal(live({}, 'https://shop.example', now + 120001), false, '超過 2 分鐘沒更新');
+  assert.equal(live({ ts: now + 120001 }), false, '比現在晚太多（時鐘被調過）也不算');
+  assert.equal(us.frameSessionLive(null, 'https://shop.example', now), false);
+  // 最上層來源
+  assert.equal(us.frameTopOrigin(['https://mid.example', 'https://shop.example'], 'https://shop.example'), 'https://shop.example');
+  assert.equal(us.frameTopOrigin(['https://shop.example'], 'https://evil.example'), '', '訊息的來源不是最上層');
+  assert.equal(us.frameTopOrigin(undefined, 'https://shop.example'), 'https://shop.example', '沒有 ancestorOrigins 的瀏覽器：用訊息的來源');
+  assert.equal(us.frameTopOrigin([], 'https://shop.example'), 'https://shop.example');
+  assert.equal(us.frameTopOrigin(['https://shop.example'], 'null'), '');
+  assert.equal(us.frameTopOrigin(['https://shop.example'], undefined), '');
+});
+
+test('框架狀態與索引：parseFrameStat 清成空字串＝沒有；frameIndexSplit 留 1 天內、最多 40 筆、新的在前，其餘列進 drop', () => {
+  const id = 'c'.repeat(32);
+  assert.deepEqual(us.parseFrameStat(JSON.stringify({ id, st: 'paused', code: '', used: 20500, ts: 5 })), { id, st: 'paused', code: '', used: 20500, ts: 5 });
+  assert.deepEqual(us.parseFrameStat({ id, st: 'halted', code: 'auth', used: -3 }), { id, st: 'halted', code: 'auth', used: 0, ts: 0 });
+  for (const bad of ['', undefined, null, '{}', JSON.stringify({ id: '', st: 'on' }), JSON.stringify({ id, st: 'weird' }), JSON.stringify({ st: 'on' })]) {
+    assert.equal(us.parseFrameStat(bad), null, String(bad));
+  }
+  const now = 1750000000000;
+  const sid = (i) => i.toString(16).padStart(32, '0');
+  const idx = [{ sid: sid(1), ts: now - 1000 }, { sid: sid(2), ts: now - 86400001 }, { sid: sid(3), ts: now }, { sid: sid(1), ts: now }, { sid: 'bad', ts: now }, { sid: sid(4) }, 'x'];
+  const s = us.frameIndexSplit(JSON.stringify(idx), now);
+  assert.deepEqual(s.keep, [{ sid: sid(3), ts: now }, { sid: sid(1), ts: now - 1000 }]);
+  assert.deepEqual(s.drop, [sid(2)]);
+  assert.deepEqual(us.frameIndexSplit('', now), { keep: [], drop: [] });
+  assert.deepEqual(us.frameIndexSplit('not json', now), { keep: [], drop: [] });
+  const many = Array.from({ length: 45 }, (_, i) => ({ sid: sid(100 + i), ts: now - i }));
+  const m = us.frameIndexSplit(many, now);
+  assert.equal(m.keep.length, 40);
+  assert.deepEqual(m.drop, many.slice(40).map((e) => e.sid));
+});
+
+// ---------------------------------------------------------------------------
+// 0.15.7：圖示字型的連字
+// ---------------------------------------------------------------------------
+
+test('圖示字型：webIconClass 認 material-icons／material-symbols（含變體）；webIconFamily 只看第一個字族；webIconTextShape 只是量樣式前的篩子', () => {
+  for (const c of ['material-icons', 'material-icons SearchKeywordClick', 'btn  material-icons-outlined', 'material-icons-round', 'material-icons-two-tone',
+    'material-symbols-outlined', 'material-symbols-rounded md-18', 'MATERIAL-SYMBOLS-SHARP', 'x material-symbols']) {
+    assert.equal(us.webIconClass(c), true, c);
+  }
+  for (const c of ['', null, undefined, 'icon', 'material', 'material-ui', 'material-icon', 'my-material-icons', 'material-iconset-x material', 'fa fa-search', 'search-btn-ic']) {
+    assert.equal(us.webIconClass(c), false, String(c));
+  }
+  for (const f of ['Material Icons', '"Material Icons"', "'Material Icons Outlined', sans-serif", 'Material Symbols Rounded', '"Font Awesome 6 Free"', 'Font Awesome 5 Brands',
+    'FontAwesome', 'fontawesome, serif', 'icomoon', 'icomoon-free', 'Ionicons', '"Glyphicons Halflings"', 'bootstrap-icons', 'dashicons', 'remixicon', 'swiper-icons']) {
+    assert.equal(us.webIconFamily(f), true, f);
+  }
+  for (const f of ['', null, undefined, 'Roboto', 'Roboto, "Material Icons"', 'system-ui, FontAwesome', '"Material Iconsx"', 'Materially', 'icomoonlight', 'Noto Sans TC', 'serif']) {
+    assert.equal(us.webIconFamily(f), false, String(f));
+  }
+  for (const s of ['search', 'arrow_back', ' keyboard_arrow_down ', '3d_rotation', 'add circle', 'chevron-right', 'x'.repeat(40)]) assert.equal(us.webIconTextShape(s), true, s);
+  for (const s of ['', '   ', null, 'Hello, world!', 'What?', '搜尋', 'x'.repeat(41), 'a.b', '\ue900']) assert.equal(us.webIconTextShape(s), false, String(s));
+  assert.equal(us.WEB_ICON_TEXT_MAX, 40);
+});

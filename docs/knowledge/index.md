@@ -23,5 +23,5 @@
 |---|---|---|---|
 | 架构 | 0 | [index-architecture.md](index-architecture.md) | 架构, architecture, 分层, 模块, 依赖, 初始化, 启动 |
 | 对接与整合 | 1 | [index-integrations.md](index-integrations.md) | api, server, 对接, 第三方, sdk, 协议, 栏位, claude-cli, 思考, 耗时, 输出格式, json-schema, 程式检查, 圖片輸入, 讀圖, 提示快取, 啟動時間, 預熱 |
-| 坑与排错 | 11 | [index-pitfalls.md](index-pitfalls.md) | 坑, pitfall, bug, 根因, 排错, debug, 陷阱, 油猴, 并行, 排队, 模型输出, 后处理, 沙箱, 隔离, 载入器, 自动更新, 译文样式, 字色, 对比, 深色网站, 输入框, 元素被换, 每格必填, 拆词, 对位, 虚词, 验收, 真实网站, 自制测试页, 先查原文, 短字串, 惯用说法, 改变原意, 符号遗漏, 片段 |
+| 坑与排错 | 12 | [index-pitfalls.md](index-pitfalls.md) | 坑, pitfall, bug, 根因, 排错, debug, 陷阱, 油猴, 并行, 排队, 模型输出, 后处理, 沙箱, 隔离, 载入器, 自动更新, 译文样式, 字色, 对比, 深色网站, 输入框, 元素被换, 每格必填, 拆词, 对位, 虚词, 验收, 真实网站, 自制测试页, 先查原文, 短字串, 惯用说法, 改变原意, 符号遗漏, 片段, 图示字型, 连字, 略过, 快取验证, 填错格 |
 | 决策 | 0 | [index-decisions.md](index-decisions.md) | 决策, decision, 为什么, 取舍, 方案, 弃用 |

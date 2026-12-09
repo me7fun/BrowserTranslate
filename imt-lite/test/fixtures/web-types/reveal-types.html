@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<!--
+  imt-lite 網頁翻譯「僅顯示譯文」原地換字：內容類型測試頁 2／3（收起來、晚出現的內容；需要時序所以分開）——plans/imt-lite-web-redesign.md
+  開法：node <scratchpad>/redesign/serve-web-types.js，在 Edge 開 http://127.0.0.1:<埠>/reveal-types.html
+  設定：顯示方式「僅顯示譯文」、翻譯範圍「網頁全部區域」、目標繁體中文。先翻譯整頁，再依序操作。
+  通過條件（截圖逐步看）：
+    1. 頁首「Shop by category」（details）：展開後選單項目（Sofas…、Dining…）幾秒內變成中文；收合再展開不會出現重複的字。
+    2. 「All product categories」按鈕（只改 aria-expanded，面板靠 CSS 顯示）：按下後面板內容變成中文。
+    3. 大選單「Menu」（祖先加 class 才顯示）：打開後「New arrivals for spring」等變成中文。
+    4. 輪播（每 2 秒換一張）：每一張第一次出現後變成中文；來回切換不會疊出兩份字、不會一直閃回英文。
+    5. 「Load more reviews」：按下後新加的評論變成中文。
+    6. 以上各處的圖示（▸ 箭頭、圓點）都還在；版面沒有被撐開或擠壓。
+    7. 「顯示原文」後全部回到英文、和翻譯前一字不差（輪播會自己換張，看文字本身即可）。
+  例外：無。
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>web-types: reveal</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 24px; color: #222; max-width: 760px; }
+  details summary { list-style: none; cursor: pointer; font-weight: 600; }
+  details summary::before { content: "\25B8"; margin-right: 6px; }
+  details .panel { display: none; padding: 6px 18px; }
+  details[open] .panel { display: block; }
+  #catp { display: none; border: 1px solid #ccc; padding: 6px 12px; }
+  [aria-expanded="true"] + #catp { display: block; }
+  #mega { display: none; background: #f6f6f6; padding: 8px 16px; }
+  .menu-open #mega { display: block; }
+  .slide { display: none; padding: 16px; background: #eef; }
+  .slide.active { display: block; }
+  .rev { border-top: 1px solid #ddd; padding: 6px 0; }
+  .rev::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #fa0; margin-right: 6px; }
+</style>
+</head>
+<body>
+<header id="hdr">
+  <details id="cat"><summary>Shop by category</summary>
+    <div class="panel"><ul><li><a href="#s">Sofas and armchairs</a></li><li><a href="#d">Dining tables and chairs</a></li><li><a href="#b">Beds and mattresses</a></li></ul></div>
+  </details>
+  <button type="button" id="megaBtn">Menu</button>
+  <div id="mega"><h3>New arrivals for spring</h3><p>Lightweight running shoes and breathable socks</p></div>
+</header>
+<main>
+  <h2>Browse the store</h2>
+  <div><button type="button" id="catBtn" aria-expanded="false">All product categories</button>
+    <div id="catp"><ul><li>Kitchen and dining</li><li>Bathroom storage</li><li>Outdoor furniture</li></ul></div>
+  </div>
+  <div id="car">
+    <div class="slide active"><p>First slide: free delivery on large items</p></div>
+    <div class="slide"><p>Second slide: new colours for the classic sofa</p></div>
+    <div class="slide"><p>Third slide: visit our showroom this weekend</p></div>
+  </div>
+  <h3>Customer reviews</h3>
+  <div id="reviews"><p class="rev">Comfortable and easy to assemble.</p></div>
+  <button type="button" id="more">Load more reviews</button>
+</main>
+<script>
+  document.getElementById('megaBtn').addEventListener('click', function () { document.getElementById('hdr').classList.toggle('menu-open'); });
+  document.getElementById('catBtn').addEventListener('click', function () { this.setAttribute('aria-expanded', this.getAttribute('aria-expanded') === 'true' ? 'false' : 'true'); });
+  var slides = document.querySelectorAll('.slide'); var i = 0;
+  setInterval(function () { slides[i].classList.remove('active'); i = (i + 1) % slides.length; slides[i].classList.add('active'); }, 2000);
+  var extra = ['The fabric feels soft and looks great.', 'Delivery was fast and the box was well packed.', 'A little smaller than I expected, but nice.'];
+  document.getElementById('more').addEventListener('click', function () {
+    var p = document.createElement('p'); p.className = 'rev'; p.textContent = extra.shift() || 'No more reviews to show.';
+    document.getElementById('reviews').appendChild(p);
+  });
+</script>
+</body>
+</html>
