@@ -190,3 +190,17 @@ Haas-ja 是只支援日文的語音辨識模型，由使用者自己下載、自
    - 為什麼不選 b（設定頁可改）——使用者要求寫下來，免得以後忘記：設定頁的寫入端點（PUT /api/settings）只要有通行碼就能呼叫。若位址可以從那裡改，任何拿到通行碼的程式（或被誘導的腳本）都能把直播的聲音改送到這台電腦上別的連接埠——即使只收本機位址，本機上搶聽某個埠的程式就能收到音訊。只能改檔案的話，要改位址得先有這台電腦的檔案寫入權，門檻高一級。
    - 同一段說明要寫進 `config.js` 這兩個欄位旁的註解，以及設定頁唯讀欄位的提示文字（白話一句）。
    - 以後若要改成設定頁可改，至少要先做到：改位址時要求在設定頁另外確認一次、啟動時核對 `/v1/models` 的模型名，並重新評估本機搶埠的風險。
+
+## Codex 審計畫第 1 輪（needs-attention，0 high、3 medium；全部採納，以本段為準）
+
+1. **切換引擎時清掉會話的語言狀態**。前面寫「Haas 結果永遠是 ja，所以 `dropOffLang`、`languageLock` 不會觸發」不對：
+   `onSettingsChange` 只重啟 worker、不清會話的 `longLangs`；同一個會話先用 Whisper 累積了非日文的主要語言再切到 Haas，`offLang` 會把短的日文結果丟掉；反過來切回 Whisper 也會被 Haas 累積的 ja 影響；`languageLock` 開著時連續兩筆 ja、機率 1.0 也會觸發固定。改成：
+   - 引擎一換（設定改了、或退回／停下後重啟成不同引擎）就清掉這個會話的 `longLangs`、語言固定狀態、重轉相關的暫存。
+   - Haas 產生的結果**直接略過** `dropOffLang`、`languageLock`、`languages` 重轉這三段判斷（它不做語言辨識，這些判斷對它沒有意義），也不寫進 `longLangs`。
+   - 測試：同一個會話 Whisper → Haas → Whisper 來回切，短日文句不被誤丟、切回後主要語言重新累積。
+2. **「沒選 Haas 時逐位元不變」維持，新欄位只在 Haas 路徑出現**。前面「result 訊息一律多 `engine`」「`segments.jsonl` 每行多記 `engine`」「sentence log 一律多 `asr=`」和設計前提第 2 點衝突，改成：
+   - worker 的 result 訊息、存檔的 `segments.jsonl`：只有 Haas 產生的才帶 `engine: 'haas'`；Whisper 的不帶，和現在一模一樣。Node 把沒有 `engine` 的結果當成 Whisper。
+   - `event=sentence` 的 log：只有 Haas 的句子多 `asr=haas`；Whisper 的那一行不變。
+   - 測試「`--engine whisper`（或不帶）→ 啟動流程與訊息和現在逐位元相同」照原樣保留。
+3. **暖機失敗要有自己的結局**。`load()` 裡模型清單查得到、但暖機請求逾時／回錯／回應格式不對時：立刻 `fatal HAAS_UNAVAILABLE`（訊息分類寫 `warmup`）結束、**不發 `ready`、不載入 Whisper**；不可以落到 `main()` 現有的一般例外處理（那會變成 `WHISPER_LOAD_FAILED`，使用者會看到 Whisper 載入錯誤）。「連續 3 段失敗」的規則只管 `ready` 之後的辨識。照使用者決定 A76=b，Node 收到後停下來顯示錯誤、不自動改用 Whisper。
+   - 測試：模型清單正常但暖機逾時、回 500、回應不是 JSON／沒有 text 三種，都得到 Haas 專屬的 fatal、沒有 `ready`。
