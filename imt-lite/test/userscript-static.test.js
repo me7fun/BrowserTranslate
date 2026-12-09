@@ -488,7 +488,7 @@ test('靜態（圖片翻譯）：診斷不印網址／原文／譯文；交件�
   // 按鈕：按下與點擊 preventDefault＋stopPropagation；點擊只認 isTrusted
   assert.match(code, /function stop\(e\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*\}/);
   assert.match(code, /if \(e\.isTrusted !== true \|\|/);
-  // 計時器只有六處（游標離開的緩衝、失敗訊息、傳輸層的期限、譯圖網址驗證的期限、0.14.2 的等待文案更新與部分結果提示）；逐格檢查用 rAF；沒有 setInterval
+  // 計時器只有六處（游標離開的緩衝、失敗訊息、傳輸層的期限、譯圖網址驗證的期限、0.14.4 的等待文案更新與部分結果提示）；逐格檢查用 rAF；沒有 setInterval
   assert.equal((code.match(/\bsetTimeout\(/g) || []).length, 6);
   // 換圖不用 innerHTML、不改 <img> 以外的網頁結構：只動 src／srcset／sizes、<source> 的 srcset、X 背景兄弟的 background-image
   const attrs = [...code.matchAll(/setAttr\([^,]+, '([a-z-]+)'/g)].map((m) => m[1]);

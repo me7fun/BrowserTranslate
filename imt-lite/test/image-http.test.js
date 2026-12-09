@@ -331,7 +331,7 @@ test('關機：有下載卡住的圖片時 close() 照常收尾，下載被中�
   assert.equal(imageStats(s.srv.queue).jobs, 0);
 });
 
-test('0.14.2 舊腳本連新伺服器：claude 回 120 塊（精簡格式）→ 沒宣告 maxBlocks 的交件拿到前 80 塊＋partial（舊腳本的驗證收得下）；宣告 maxBlocks:200 的拿到全部 120 塊', async (t) => {
+test('0.14.4 舊腳本連新伺服器：claude 回 120 塊（精簡格式）→ 沒宣告 maxBlocks 的交件拿到前 80 塊＋partial（舊腳本的驗證收得下）；宣告 maxBlocks:200 的拿到全部 120 塊', async (t) => {
   const many = Array.from({ length: 120 }, (_, i) => [10 + (i % 20) * 55, 10 + Math.floor(i / 20) * 30, 60 + (i % 20) * 55, 34 + Math.floor(i / 20) * 30, 'h', `QZSRC${i}`, `QZDST${i}`]);
   const s = await startServer(t, { submitGraceMs: 3000, env: { FAKE_CLAUDE_IMAGE_BLOCKS: JSON.stringify(many) } });
   const url = imgUrl('dense');

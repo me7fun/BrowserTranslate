@@ -171,12 +171,12 @@ const blk = (over = {}) => ({ box: [10, 20, 110, 60], dir: 'h', src: '原文', d
 test('validateImageOutput：合法輸出正規化（只留白名單欄位、建新物件）；blocks: [] 合法；邊界值（x2=width、y2=height、小數）合法', () => {
   const data = { blocks: [blk(), blk({ box: [0, 0, 1200, 800], dir: 'v' }), blk({ box: [0.5, 1.25, 2.75, 3.5] })] };
   const out = validateImageOutput(data, WH);
-  assert.deepEqual(out, { ...data, keep: [] }, '0.14.2：一律回 keep（沒有就是空陣列）');
+  assert.deepEqual(out, { ...data, keep: [] }, '0.14.4：一律回 keep（沒有就是空陣列）');
   assert.notEqual(out.blocks[0], data.blocks[0]);
   assert.notEqual(out.blocks[0].box, data.blocks[0].box);
   assert.deepEqual(validateImageOutput({ blocks: [] }, WH), { blocks: [], keep: [] });
   assert.equal(validateImageOutput({ blocks: Array.from({ length: MAX_BLOCKS }, () => blk()) }, WH).blocks.length, 200);
-  // 0.14.2：快取裡的內部物件另有 keep（純保護框，只有 box、dir）
+  // 0.14.4：快取裡的內部物件另有 keep（純保護框，只有 box、dir）
   assert.deepEqual(validateImageOutput({ blocks: [blk()], keep: [{ box: [1, 2, 3, 4], dir: 'v' }] }, WH), { blocks: [blk()], keep: [{ box: [1, 2, 3, 4], dir: 'v' }] });
 });
 
@@ -664,7 +664,7 @@ test('取消：等下載名額 → 移出等待、名額還回；下載中 → �
   await until(() => imageStats(deps.queue).jobs === 0 && imageStats(deps.queue).downloads.active === 0, '全部收掉');
 });
 
-test('取消：等 claude（排隊中）→ 取消排隊、名額還回、claude 不會跑；claude 已在跑（0.14.2 起）→ 最後一位退出就中止 claude、不寫快取', async () => {
+test('取消：等 claude（排隊中）→ 取消排隊、名額還回、claude 不會跑；claude 已在跑（0.14.4 起）→ 最後一位退出就中止 claude、不寫快取', async () => {
   const claude = fakeClaude({ hold: true });
   const { deps } = makeDeps({ claude, concurrency: 1 });
   // 佔住佇列：urgent 可多跑 1 個（concurrency 1 → 2 個執行中），第三個才會排隊
@@ -762,7 +762,7 @@ test('關機：關機當下還在等自檢的工作，之後醒來也不會開�
 });
 
 // ---------------------------------------------------------------------------
-// 0.14.2 字多的大圖（plans/imt-lite-image-dense.md 與審查後修訂 1–8）
+// 0.14.4 字多的大圖（plans/imt-lite-image-dense.md 與審查後修訂 1–8）
 // ---------------------------------------------------------------------------
 
 const image = require('../image');
@@ -770,9 +770,9 @@ const image = require('../image');
 const cBox = (i) => [10 + (i % 20) * 55, 10 + Math.floor(i / 20) * 30, 60 + (i % 20) * 55, 34 + Math.floor(i / 20) * 30];
 const cBlk = (i) => [...cBox(i), 'h', `原${i}`, `譯${i}`];
 const cSame = (i) => [...cBox(i), 'h', 'same'];
-const NEW_SCRIPT = { maxBlocks: 200 };   // 0.14.2 起的腳本在交件時宣告
+const NEW_SCRIPT = { maxBlocks: 200 };   // 0.14.4 起的腳本在交件時宣告
 
-test('0.14.2 上限 200 四處一致（image.js、renderer、腳本、提示詞）；舊腳本的 80 另有常數', () => {
+test('0.14.4 上限 200 四處一致（image.js、renderer、腳本、提示詞）；舊腳本的 80 另有常數', () => {
   assert.equal(MAX_BLOCKS, 200);
   assert.equal(image.LEGACY_MAX_BLOCKS, 80);
   const py = fs.readFileSync(path.join(__dirname, '..', 'render', 'image_render.py'), 'utf8');
@@ -785,7 +785,7 @@ test('0.14.2 上限 200 四處一致（image.js、renderer、腳本、提示詞�
   assert.match(loadSystemPrompt(), /最多 200 塊/);
 });
 
-test('0.14.2 decodeImageOutput（單一解碼點）：精簡陣列 → 內部物件（譯文塊進 blocks、同文塊只留框進 keep）；也收物件格式；壞的塊丟掉並計數（框合格的留作保護框）、好的留下', () => {
+test('0.14.4 decodeImageOutput（單一解碼點）：精簡陣列 → 內部物件（譯文塊進 blocks、同文塊只留框進 keep）；也收物件格式；壞的塊丟掉並計數（框合格的留作保護框）、好的留下', () => {
   const out = image.decodeImageOutput({ blocks: [
     [10, 20, 110, 60, 'h', '原文', '譯文'],
     [0, 0, 1200, 800, 'v', 'same'],
@@ -815,7 +815,7 @@ test('0.14.2 decodeImageOutput（單一解碼點）：精簡陣列 → 內部物
   }
 });
 
-test('0.14.2 超過 200 塊：先篩有效塊再取前 200（之後的當純保護框）、不重試；有丟棄或截斷 → partial、兩種快取都不寫（下次重新呼叫 claude）', async () => {
+test('0.14.4 超過 200 塊：先篩有效塊再取前 200（之後的當純保護框）、不重試；有丟棄或截斷 → partial、兩種快取都不寫（下次重新呼叫 claude）', async () => {
   const raw = [[0, 0, 1201, 10, 'h', 'a', 'b'], [0, 0, 5, 5, 'h', '', 'b'], ['bad'], ...Array.from({ length: 205 }, (_, i) => cBlk(i))];
   const { deps, claude, renderer, logs } = makeDeps({ claude: fakeClaude({ data: { blocks: raw } }) });
   const out = await translateImage(body(URL_A, NEW_SCRIPT), deps).promise;
@@ -836,7 +836,7 @@ test('0.14.2 超過 200 塊：先篩有效塊再取前 200（之後的當純保�
   assert.equal(renderer.calls.length, 2, 'partial 不寫譯圖快取');
 });
 
-test('0.14.2 合法空結果直接接受（不重試、照常寫快取）；原始回覆非空但全部無效 → 驗證失敗才重試，重試成功照常寫快取；log 記 retried 與各階段耗時', async () => {
+test('0.14.4 合法空結果直接接受（不重試、照常寫快取）；原始回覆非空但全部無效 → 驗證失敗才重試，重試成功照常寫快取；log 記 retried 與各階段耗時', async () => {
   // 空結果
   const empty = makeDeps({ claude: fakeClaude({ data: { blocks: [] } }) });
   assert.doesNotThrow(() => image.decodeImageOutput({ blocks: [] }, WH));
@@ -869,7 +869,7 @@ test('0.14.2 合法空結果直接接受（不重試、照常寫快取）；原�
   assert.equal((await translateImage(body(URL_A, NEW_SCRIPT), deps).promise).cached, true);
 });
 
-test('0.14.2 端到端：Claude 精簡回覆 → 只解碼一次成內部物件 → render（譯文塊＋同文塊保護框）→ 回傳 → 第二次請求命中譯圖快取；快取存的是內部物件格式', async () => {
+test('0.14.4 端到端：Claude 精簡回覆 → 只解碼一次成內部物件 → render（譯文塊＋同文塊保護框）→ 回傳 → 第二次請求命中譯圖快取；快取存的是內部物件格式', async () => {
   const data = { blocks: [cBlk(0), cSame(1), cBlk(2)] };
   const { deps, claude, renderer } = makeDeps({ claude: fakeClaude({ data }) });
   const first = await translateImage(body(URL_A, NEW_SCRIPT), deps).promise;
@@ -889,7 +889,7 @@ test('0.14.2 端到端：Claude 精簡回覆 → 只解碼一次成內部物件 
   assert.deepEqual(rk.data.keep, [{ box: cBox(1), dir: 'h' }]);
 });
 
-test('0.14.2 舊腳本相容：沒宣告 maxBlocks（0.14.1 以前）→ 只回前 80 塊並標 partial；新腳本 → 最多 200 塊；同網址同時送共用一次 claude、各自照自己的上限', async () => {
+test('0.14.4 舊腳本相容：沒宣告 maxBlocks（0.14.3 以前）→ 只回前 80 塊並標 partial；新腳本 → 最多 200 塊；同網址同時送共用一次 claude、各自照自己的上限', async () => {
   const claude = fakeClaude({ hold: true, data: { blocks: Array.from({ length: 120 }, (_, i) => cBlk(i)) } });
   const { deps } = makeDeps({ claude });
   const oldJob = translateImage(body(), deps);
@@ -931,7 +931,7 @@ function abortableClaude({ data } = {}) {
   return { fn, calls, open: () => { for (const r of waiting.splice(0)) r(); } };
 }
 
-test('0.14.2 取消（步驟 7）：claude 執行中、最後一位等待者退出 → 觸發 claude 的 AbortSignal、CANCELLED、不記失敗、不寫快取；立即重送 → 新的一次', async () => {
+test('0.14.4 取消（步驟 7）：claude 執行中、最後一位等待者退出 → 觸發 claude 的 AbortSignal、CANCELLED、不記失敗、不寫快取；立即重送 → 新的一次', async () => {
   const claude = abortableClaude();
   const { deps } = makeDeps({ claude });
   const j = translateImage(body(), deps);
@@ -953,7 +953,7 @@ test('0.14.2 取消（步驟 7）：claude 執行中、最後一位等待者退�
   assert.equal(deps.history.list().filter((r) => r.ok === false).length, 0, '取消不記失敗');
 });
 
-test('0.14.2 取消：同網址共用、跨網址同內容共用 → 只退出、不中止 claude；取消與完成競態 → 一律 CANCELLED、不寫快取、狀態收乾淨', async () => {
+test('0.14.4 取消：同網址共用、跨網址同內容共用 → 只退出、不中止 claude；取消與完成競態 → 一律 CANCELLED、不寫快取、狀態收乾淨', async () => {
   // 同網址兩位等待者
   {
     const claude = abortableClaude();
@@ -999,7 +999,7 @@ test('0.14.2 取消：同網址共用、跨網址同內容共用 → 只退出�
   }
 });
 
-test('0.14.2 耗時：排隊中的那張 log 記得到排隊時間（queueMs）與各階段（downloadMs、claudeMs、renderMs）', async () => {
+test('0.14.4 耗時：排隊中的那張 log 記得到排隊時間（queueMs）與各階段（downloadMs、claudeMs、renderMs）', async () => {
   const claude = fakeClaude({ hold: true });
   const { deps, logs } = makeDeps({ claude, concurrency: 1 });
   const a = translateImage(body('https://a.example/1.png'), deps);

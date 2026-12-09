@@ -1200,10 +1200,10 @@ test('狀態框在可見框中央：圖一部分在輪播容器外 → 以容器
 });
 
 // ===========================================================================
-// 0.14.2 字多的大圖
+// 0.14.4 字多的大圖
 // ===========================================================================
 
-test('0.14.2 validateImageResult：最多 200 塊（舊 80）；partial: true 照傳（其他值不收這個旗標）；交件宣告 maxBlocks: 200', async () => {
+test('0.14.4 validateImageResult：最多 200 塊（舊 80）；partial: true 照傳（其他值不收這個旗標）；交件宣告 maxBlocks: 200', async () => {
   const many = (n, extra = {}) => ({ width: 1200, height: 800, rendered: null, blocks: Array.from({ length: n }, () => ({ box: [0, 0, 1, 1], dst: 'x' })), ...extra });
   assert.equal(us.validateImageResult(many(200)).blocks.length, 200);
   assert.equal(us.validateImageResult(many(201)), null);
@@ -1215,7 +1215,7 @@ test('0.14.2 validateImageResult：最多 200 塊（舊 80）；partial: true �
   assert.equal(sub.body.maxBlocks, 200);
 });
 
-test('0.14.2 等待文案依已等時間更新：15 秒後改成「圖片字多，翻譯中…（已等 15 秒）」、之後每 5 秒更新；拿到結果就收掉、不留計時器（修訂 8）', async () => {
+test('0.14.4 等待文案依已等時間更新：15 秒後改成「圖片字多，翻譯中…（已等 15 秒）」、之後每 5 秒更新；拿到結果就收掉、不留計時器（修訂 8）', async () => {
   for (const lang of ['zh-TW', 'en', 'ja']) for (const k of ['imgSlow', 'imgPartial']) assert.ok(us.MESSAGES[lang][k], `${lang} ${k}`);
   assert.equal(us.MESSAGES['zh-TW'].imgSlow, '圖片字多，翻譯中…（已等 {sec} 秒）');
   const env = makeEnv({ gmStore: paired({ uiLang: 'zh-TW' }) });
@@ -1246,7 +1246,7 @@ test('0.14.2 等待文案依已等時間更新：15 秒後改成「圖片字多�
   assert.equal([...env2.clock.timers.values()].filter((t) => t.ms === 5000).length, 0, '換頁後不再更新文案');
 });
 
-test('0.14.2 部分結果（partial）：照常換上譯圖，圖中央提示「字太多，部分文字未翻譯」幾秒後收起（譯圖留著、按鈕是「原」）', async () => {
+test('0.14.4 部分結果（partial）：照常換上譯圖，圖中央提示「字太多，部分文字未翻譯」幾秒後收起（譯圖留著、按鈕是「原」）', async () => {
   const env = makeEnv({ gmStore: paired({ uiLang: 'zh-TW' }) });
   const img = addImg(env);
   hover(env, img);

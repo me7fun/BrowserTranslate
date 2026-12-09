@@ -16,7 +16,7 @@
 // - 下載另有名額（MAX_DOWNLOADS）：慢站只卡在下載階段，不佔 TaskQueue 的 claude 名額。
 // - render 另有名額（MAX_RENDERS＝1）：同時只跑一個 Python，不佔 claude 名額。
 // - 取消（cancel）：只有最後一位等待者取消才真的取消工作——等下載名額就移出等待、下載中就中止下載、
-//   等 claude 就取消排隊（同內容的別張圖也在等時只退出、不取消）；claude 已經在跑就中止（0.14.2：觸發 claude 的
+//   等 claude 就取消排隊（同內容的別張圖也在等時只退出、不取消）；claude 已經在跑就中止（0.14.4：觸發 claude 的
 //   AbortSignal，不寫快取、不記失敗）；等 render 名額就移出等待、render 中就中止（呼叫器結束子行程）。
 //   真的取消時當下就收掉這份工作、還回名額。
 // - 伺服器關機（claudeOptions.signal）：中止所有下載與 render、清空下載與 render 等待；排隊與執行中的 claude
@@ -45,9 +45,9 @@ const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
 const MAX_URL_CHARS = 4096;
 const MAX_ORIGIN_CHARS = 256;
 // 一張圖最多幾塊（譯文塊＋同文塊）。早期的 80 是保守值：密集的資訊圖（47 張縣卡×3 塊＋頁首尾）要 150 塊上下，
-// 超過就整批被退回、重試再逾時（0.14.2）。和 render/image_render.py、腳本的 validateImageResult、提示詞同步。
+// 超過就整批被退回、重試再逾時（0.14.4）。和 render/image_render.py、腳本的 validateImageResult、提示詞同步。
 const MAX_BLOCKS = 200;
-// 0.14.1 以前的腳本收到超過 80 塊會整份拒絕：沒在交件時宣告 maxBlocks 的請求只回前 80 塊並標 partial
+// 0.14.3 以前的腳本收到超過 80 塊會整份拒絕：沒在交件時宣告 maxBlocks 的請求只回前 80 塊並標 partial
 const LEGACY_MAX_BLOCKS = 80;
 // 純保護框（同文塊、截斷塊、框合格的壞塊）上限：交給 renderer「不擦不寫、別塊也不擦進來」
 const MAX_KEEP = 400;
@@ -230,7 +230,7 @@ function decodeImageOutput(data, wh) {
   return { blocks, keep, dropped, truncated };
 }
 
-// 交件時腳本宣告能收幾塊（0.14.2 起送 maxBlocks: 200）；沒宣告或不合法＝舊腳本（80）
+// 交件時腳本宣告能收幾塊（0.14.4 起送 maxBlocks: 200）；沒宣告或不合法＝舊腳本（80）
 function blockLimitOf(body) {
   const v = isPlainObject(body) ? body.maxBlocks : undefined;
   return Number.isInteger(v) && v >= 1 ? Math.min(v, MAX_BLOCKS) : LEGACY_MAX_BLOCKS;
@@ -512,7 +512,7 @@ async function runImageJob(entry, ctx) {
     const value = await rec.promise;
     if (entry.settled) return;
     d.blocks = value.result.blocks.length;
-    // 各階段耗時（0.14.2 修訂 5）：下載、排隊（等 claude 名額）、claude、render（沒做的階段是 0）
+    // 各階段耗時（0.14.4 修訂 5）：下載、排隊（等 claude 名額）、claude、render（沒做的階段是 0）
     const tm = value.timing || {};
     const stages = `downloadMs=${downloadMs} queueMs=${tm.queueMs || 0} claudeMs=${tm.claudeMs || 0} renderMs=${tm.renderMs || 0} `;
     const part = value.result.partial ? 'partial=true ' : '';
@@ -534,7 +534,7 @@ async function runImageJob(entry, ctx) {
 }
 
 // 同內容同設定共用的一份「claude（或文字框快取）→ render」。回 rec：
-//   { key, count, phase, started, job, ctl, renderWait, promise }
+//   { key, count, phase, job, ctl, renderWait, promise }
 //   phase：'wait-claude'（claude 排隊中）｜'claude'（claude 執行中）｜'wait-render'｜'rendering'
 //   promise 成功值 { result: { width, height, blocks, keep, rendered, partial? }, cached（沒有呼叫 claude）, retried, durationMs,
 //   timing: { queueMs, claudeMs, renderMs } }；失敗丟 publicError（已記過紀錄的帶 RECORDED）。rec 結束時自己從 state.claude 移除。
@@ -547,12 +547,11 @@ function startShared(ctx) {
   } = ctx;
   let { buffer } = ctx;
   const { width, height, mediaType } = header;
-  const rec = { key: renderKey, count: 0, phase: 'wait-claude', started: false, job: null, ctl: new AbortController(), renderWait: null, promise: null };
+  const rec = { key: renderKey, count: 0, phase: 'wait-claude', job: null, ctl: new AbortController(), renderWait: null, promise: null };
   const stopped = () => Object.assign(new Error('stopped'), { code: state.closed ? 'SHUTTING_DOWN' : 'CANCELLED' });
   const timing = { queueMs: 0, claudeMs: 0, renderMs: 0 };
 
   const claudeJob = () => { const enqueuedAt = Date.now(); return queue.enqueue(async () => {
-    rec.started = true;
     rec.phase = 'claude';
     const start = Date.now();
     timing.queueMs = start - enqueuedAt;
@@ -688,7 +687,7 @@ function startShared(ctx) {
 }
 
 // 最後一位等待者取消：依階段真的取消工作。回 true＝已取消（呼叫端接著收掉 entry）。
-// 0.14.2 起 claude 執行中也中止（觸發 claude 的 AbortSignal，子程序由 runAttempts 結束、不寫快取）；
+// 0.14.4 起 claude 執行中也中止（觸發 claude 的 AbortSignal，子程序由 runAttempts 結束、不寫快取）；
 // 同內容的別張圖也在等時只退出。
 function abortEntry(state, entry) {
   switch (entry.stage) {
@@ -722,7 +721,7 @@ function abortEntry(state, entry) {
 // opts：與字幕／網頁的號碼牌介面相同（{ urgent }），圖片一律 urgent，所以不用。
 // 回傳 { promise, cancel, promote }：
 //   promise 成功值 { result: { width, height, blocks, rendered, partial? }, cached, retried, durationMs }（cached＝沒有呼叫 claude）；
-//   blocks 最多照 body.maxBlocks（0.14.2 起的腳本宣告 200；沒宣告＝舊腳本 80，多的截掉並標 partial）。
+//   blocks 最多照 body.maxBlocks（0.14.4 起的腳本宣告 200；沒宣告＝舊腳本 80，多的截掉並標 partial）。
 //   失敗時丟出 publicError（code／status／固定 message）；CANCELLED 表示這一筆被取消。
 //   cancel()：取消這一筆（見檔頭的取消規則；已結束回 false）。
 //   promote()：圖片一律 urgent，固定回 false。

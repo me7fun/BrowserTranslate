@@ -510,7 +510,7 @@ def snap_to_badge(rgb, box, W, H):
     cx, cy, cw, ch, area = st[best]
     if cw * ch > 2.5 * bw * bh or ch > 2 * bh or cw > 1.6 * bw or area < 0.45 * cw * ch:
         return None
-    # 0.14.2：色塊本身要佔閉運算後那一塊的六成以上（徽章上的字只是小部分）；粗黑的小字閉運算後也會黏成一塊，
+    # 0.14.4：色塊本身要佔閉運算後那一塊的六成以上（徽章上的字只是小部分）；粗黑的小字閉運算後也會黏成一塊，
     # 但筆畫只佔一半左右（密集圖的「届出 299件」曾被當成黑色徽章、整塊塗黑）
     if int(raw[labels == best].sum()) < 0.6 * area:
         return None
@@ -729,7 +729,7 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None, stric
     碰不碰別塊只看這一列落在「原框（加上已經長出去的部分）」橫跨範圍的那一段：外擴的邊角碰到斜對角的鄰塊不算，
     不然下方／上方有鄰塊時連左右都長不出去（外擴邊角實際擦除時另外避開別塊的文字區，見 paint）。
     看筆畫、照片也只看這一段（外擴邊角碰到旁邊的照片不會擋住沿著字長出去）。
-    strict＝垂直於文字方向的邊（0.14.2 密集圖）：只補被框切到、和框裡筆畫連著的那一截——連續 gap_strict 列沒有筆畫
+    strict＝垂直於文字方向的邊（0.14.4 密集圖）：只補被框切到、和框裡筆畫連著的那一截——連續 gap_strict 列沒有筆畫
     就停（不跨過空白長進上下另一行沒有框的字，例如卡片上的大數字）；長到上限時還在筆畫上＝碰到的是比一行字更大的
     東西（大數字、圖形），那一邊整個退回不長。
     回 (E, 長了幾邊, cut)：cut[s]＝那一邊緊接著筆畫碰到深色的實心字（標誌字），字沒擦完。"""
@@ -839,7 +839,7 @@ def _grow_scan(rgb, E, start, last_ink, gap, cut, overrun, limits, strict, activ
                 # 中間色的色塊（背景裝飾）或隔了空白才碰到的是旁邊的東西
                 cut[s] = gap[s] == 0 and float(c_full.mean()) > 0.5
                 if cut[s]:
-                    # 0.14.2：再往外 3px 又是底色＝細的框線（卡片邊框），不是標誌字，只是停在這裡
+                    # 0.14.4：再往外 3px 又是底色＝細的框線（卡片邊框），不是標誌字，只是停在這裡
                     k = -3 if s < 2 else 3
                     fs2 = [fs[0] + k, fs[1], fs[2] + k, fs[3]] if s in (0, 2) else [fs[0], fs[1] + k, fs[2], fs[3] + k]
                     if fs2[0] >= 0 and fs2[1] >= 0 and fs2[2] <= W and fs2[3] <= H:
@@ -913,7 +913,7 @@ def _line_bands(cov, full, keep_range):
 
 def rule_trim(rgb, box, P, bg, W, H, pad):
     """框或外擴框蓋到細長的框線（卡片邊框、表格線：≤ RULE_MAX_THICK px 粗、一路跨出框外的直線）時校正框
-    （0.14.2 密集圖：Claude 的框常偏下幾 px、包到卡片的下框線，甚至大半落在框線另一側的空白裡）：
+    （0.14.4 密集圖：Claude 的框常偏下幾 px、包到卡片的下框線，甚至大半落在框線另一側的空白裡）：
     - 橫線穿過框：框裡的字在框線哪一側就把框移到那一側——框的這一邊縮到框線前，另一邊從框線起沿著有字的列
       往外找到字的盡頭（遇到整列空白就停，最多原框高＋3），框就貼著實際的字；外擴框也不越過框線。
     - 橫線只在外擴的範圍裡、直線（卡片左右框線）在框或外擴框裡：框與外擴框縮到框線之前。
@@ -1102,7 +1102,7 @@ def plan_blocks(rgb, alpha, blocks, W, H):
         # 或框裡六成以上就是底色（框外圈一邊貼著照片、另一邊是別行字，外圈不準時看框裡）
         inner_share = border_share(inside, bg) if inner is None and not clear else 0.0
         inside_bg = float((d <= 36).mean()) if inner is None and not clear else 0.0
-        # 0.14.2 密集圖：或外圈除了底色就只有和字同色的筆畫（框偏了碰到上下沒有框的大數字、別行字）——不是照片
+        # 0.14.4 密集圖：或外圈除了底色就只有和字同色的筆畫（框偏了碰到上下沒有框的大數字、別行字）——不是照片
         ring_plain = 0.0
         if measured and inner is None and not clear and len(ring):
             _, ring_foreign = classify(ring, bg, fg)

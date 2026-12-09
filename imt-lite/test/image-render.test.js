@@ -125,7 +125,7 @@ test('render：一行請求（圖、寬高、塊、目標語言）→ 一行結�
   assert.deepEqual(line, { blocks: BLOCKS, targetLang: 'zh-TW', width: SAMPLE_HDR.width, height: SAMPLE_HDR.height, mediaType: 'image/png', imageBytes: SAMPLE.length });
 });
 
-test('0.14.2 純保護框：render 帶 keep（同文塊、截斷塊的框）→ 原樣送給 renderer（只留 box、dir）；沒有 keep 時請求不帶這個欄位', async () => {
+test('0.14.4 純保護框：render 帶 keep（同文塊、截斷塊的框）→ 原樣送給 renderer（只留 box、dir）；沒有 keep 時請求不帶這個欄位', async () => {
   const logFile = path.join(root, 'keep.log');
   const { r } = fake({ FAKE_RENDER_LOG: logFile });
   const keep = [{ box: [10, 10, 40, 30], dir: 'h', src: 'QZKEEP', extra: 1 }, { box: [50, 10, 60, 90], dir: 'v' }];
@@ -703,7 +703,7 @@ test('真 renderer（Codex #2）：上下相鄰、外擴擦除框互相重疊的
   assert.equal(roomy.stats.expanded, 1);
 });
 
-// ---- 0.14.2 密集圖（字多的大圖）：實圖裁下的四張縣卡（render-dense-cards.png，248×195；框是 Claude 對整張圖的實際輸出換算過來的） ----
+// ---- 0.14.4 密集圖（字多的大圖）：實圖裁下的四張縣卡（render-dense-cards.png，248×195；框是 Claude 對整張圖的實際輸出換算過來的） ----
 // 每張卡：縣名（色條上，原文＝譯文 → 純保護框）、「届出 N件」、沒有框的大數字（提示詞規定純數字不輸出）、「10万人あたり N位」。
 // 實際的框偏下 1–3px、「10万人あたり」的框還包到卡片下框線。
 const DENSE = () => FIX('render-dense-cards.png');
@@ -734,7 +734,7 @@ const changedIn = (a, b, rect) => {
   return n;
 };
 
-test('真 renderer（0.14.2 密集圖 #1）：框偏下、上下緊鄰沒有框的大數字 → 擦字不削到大數字（擦除區垂直方向只沿著連續的筆畫長、碰到空白就停）；小字照常換成譯文', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+test('真 renderer（0.14.4 密集圖 #1）：框偏下、上下緊鄰沒有框的大數字 → 擦字不削到大數字（擦除區垂直方向只沿著連續的筆畫長、碰到空白就停）；小字照常換成譯文', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
   const out = await real().render(denseReq({ keep: DENSE_KEEP }));
   const before = decodeRgbaPng(DENSE(), { rgbOk: true });
   const after = decodeRgbaPng(decode(out), { rgbOk: true });
@@ -743,7 +743,7 @@ test('真 renderer（0.14.2 密集圖 #1）：框偏下、上下緊鄰沒有框�
   assert.equal(out.stats.skipped, 0, JSON.stringify(out.stats));
 });
 
-test('真 renderer（0.14.2 密集圖 #2）：同文塊（縣名）以純保護框交給 renderer → 像素完全不動、不算在 blocks；框包到卡片框線（初始框偏移、和框線重疊）→ 框線不被擦、譯文不寫上去', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+test('真 renderer（0.14.4 密集圖 #2）：同文塊（縣名）以純保護框交給 renderer → 像素完全不動、不算在 blocks；框包到卡片框線（初始框偏移、和框線重疊）→ 框線不被擦、譯文不寫上去', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
   const out = await real().render(denseReq({ keep: DENSE_KEEP }));
   const before = decodeRgbaPng(DENSE(), { rgbOk: true });
   const after = decodeRgbaPng(decode(out), { rgbOk: true });
@@ -753,7 +753,7 @@ test('真 renderer（0.14.2 密集圖 #2）：同文塊（縣名）以純保護�
   for (const r of DENSE_RULES) assert.equal(sameRegion(before, after, r), null, `卡片框線 ${r} 被改了`);
 });
 
-test('真 renderer（0.14.2）：一次可畫到 200 塊（舊上限 80）；超過 200 塊 → RENDER_FAILED（伺服器先截斷，不會送超過的）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+test('真 renderer（0.14.4）：一次可畫到 200 塊（舊上限 80）；超過 200 塊 → RENDER_FAILED（伺服器先截斷，不會送超過的）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
   const grid = (n) => Array.from({ length: n }, (_, i) => ({ box: [(i % 20) * 60, 300 + Math.floor(i / 20) * 20, (i % 20) * 60 + 50, 300 + Math.floor(i / 20) * 20 + 16], dir: 'h', src: 'x', dst: '譯' }));
   const ok = await real().render(req({ blocks: grid(200) }));
   assert.equal(ok.stats.blocks, 200);
