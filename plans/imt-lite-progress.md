@@ -2,7 +2,28 @@
 
 讀者：在另一台電腦或雲端接手這個專案的人（或對話）。這份檔跟著每次 commit 更新；它和 `plans/` 裡各階段的計畫檔一起讀就能接著做。
 
-最後更新：2026-12-08
+最後更新：2026-12-09
+
+## 先看這裡：未完成的工作（2026-12-09 換電腦時記）
+
+`main` 已上線到腳本 0.14.1（直播字幕跟「閱讀方式」走、切句縮短）；另外已上線 PLaMo 模型大小選項（2B 預設／8B）與「語音辨識立即釋放」按鈕。下面三件做到一半，各放在自己的分支，都從 `main` 的 325380a 分出來：
+
+| 分支 | 內容 | 計畫檔 | 狀態 | 接著做 |
+| --- | --- | --- | --- | --- |
+| `imt-write` | 影片字幕：自動對齊（避開廣告時間）、常駐狀態標籤、`<` `>` 每次調 0.5 秒（±10 秒、逐作品記住），腳本 0.14.3 | `plans/imt-lite-subtitle-sync.md` | 程式寫完，`npm test` 1727/1727 全過 | 送 Codex 審 diff → 合進 `main` → 真機驗收（Prime Video《極限返航》：片頭到 6:38、跨過 30:46 的廣告、片尾） |
+| `imt-fix` | 圖片：字多、大圖跑不出來（上限 80 塊 → 200、提示詞 image-v4 精簡格式、部分結果不快取、擦字保護），腳本 0.14.2 | `plans/imt-lite-image-dense.md` | 做到一半（伺服器端與提示詞大致完成；最後在改計時器相關測試，測試還沒全跑） | 跑 `npm test` 修到全過 → 對照計畫補完 → Codex → 上線 → 用 X 上字多的大圖驗收 |
+| `imt-web2` | 網頁「僅顯示譯文」改版：依內容類型處理、原地換字（不再插譯文再藏原文）、每個文字節點一個標記、套用前檢查擁有權 | `plans/imt-lite-web-redesign.md`（前一版逐症狀修的 `plans/imt-lite-web-fixes2.md` 只沿用分段、展開補翻、讀屏文字） | 做到一半（還沒跑真 Claude 測試與全部測試） | 跑測試 → 用 `imt-lite/test/fixtures/web-types/` 類型測試頁驗 → Codex → 各站驗收（GAAHLERI、NITORI、Allbirds、Ars Technica、花王、Prime Video 作品簡介、維基、CAPCOM） |
+
+接手步驟：
+
+1. `git fetch`，`git worktree add .claude/worktrees/<名稱> <分支>`（或直接 `git checkout <分支>`）。
+2. 先讀該分支的計畫檔（含「審查後修訂」與審查紀錄），再看 `git diff main...<分支>`。
+3. 三個分支都改了 `translate.user.js` 與幾個共用測試，合進 `main` 時一個一個來，後合的要重新整合版本號（0.14.2／0.14.3 依合入順序調整）。
+4. 新電腦要先裝好本機環境才能真機驗收：`imt-lite/config.json`（通行碼，不在 git）、Python venv（Whisper、opencv、pillow）、PLaMo 的 llama-server 與模型檔（不在 git），伺服器 `node imt-lite/server.js`。
+
+還在等使用者回答：A66 —《極限返航》字幕從第幾分鐘開始對不上（決定驗收重點；不回答就照上面三個時間點驗）。
+
+之後再做（不急）：圖片分批並行與改用較快模型、YouTube／X 自動更新（目前被擋 eval，只跑安裝版）、簡體原文兩行、本機 `plamo-test` 資料夾（約 3.9 GB）可刪（要使用者同意）。
 
 ## 這是什麼
 

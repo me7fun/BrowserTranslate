@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.14.2
+// @version      0.14.4
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.14.2';
+const VERSION = '0.14.4';
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -1602,6 +1602,212 @@ function nativeMissingStep(prev, o) {
   return { accMs: acc, atMs: t, seenAtMs, activeMs: acc, pausedOff };
 }
 
+// ---- 自動對齊、手動微調、狀態標籤（plans/imt-lite-subtitle-sync.md 步驟 1–4、修訂 1–8）----
+// 有廣告的片：播放時間含廣告、字幕檔只有正片時間。拿播放器自己的原生字幕（藏著仍在 DOM）出現的那一刻比對字幕檔，
+// 偏移＝播放時間 − 該句開始。真機：原生字幕比台詞晚 0.2–0.95 秒才出現（不會早），所以取一群樣本的最小值。
+const ALIGN_CONFIRM_N = 3;            // 新的偏移：順序一致的連續 3 句同意才採用（修訂 2）
+const ALIGN_AGREE_MS = 1200;          // 同一個偏移的樣本彼此差多少以內算一致
+const ALIGN_BIG_MS = 1000;            // 和目前偏移差超過 1 秒才算新的偏移（步驟 1）
+const ALIGN_REFINE_MS = 250;          // 和目前一致的樣本，下緣差這麼多才微調
+const ALIGN_WINDOW = 8;               // 微調看最近幾句
+const ALIGN_MAX_CANDIDATES = 64;      // 重複台詞最多留幾個候選
+const ALIGN_MAX_ABS_MS = 4 * 3600 * 1000;
+const ALIGN_PENDING_MS = 20000;       // 廣告結束後最多等多久重新確認（期間不判原生字幕關閉）
+const MANUAL_STEP_MS = 500;           // < > 每按一次
+const MANUAL_MAX_MS = 10000;          // ±10 秒（和設定頁 offsetMs 範圍相同）
+const OFFSET_STORE_KEY = 'subOffsets';   // GM 儲存：{ "作品ID|字幕軌雜湊": { ms, at } }
+const OFFSET_STORE_MAX = 200;
+const SKIP_NOTICE_MS = 5000;          // 「字幕已是…」顯示多久
+const OFFSET_HINT_MS = 2000;          // 「字幕提早 0.5 秒」提示顯示多久
+
+function normCaptionText(s) {
+  return typeof s === 'string' ? s.replace(/\s+/g, '') : '';
+}
+
+// 字幕檔文字（去空白）→ 在索引裡的位置（index.cues 依開始時間排序）
+function buildTextLookup(index) {
+  const map = new Map();
+  const cues = index && Array.isArray(index.cues) ? index.cues : [];
+  cues.forEach((c, i) => {
+    const k = normCaptionText(cueTextOf(c));
+    if (!k) return;
+    const a = map.get(k);
+    if (a) a.push(i);
+    else map.set(k, [i]);
+  });
+  return map;
+}
+
+// 一句新出現的原生字幕 → 候選 [{ idx, off }]；重複台詞每個位置都是候選（太多時留離 expectOff 近的）
+function alignCandidates(lookup, index, text, rawMs, expectOff) {
+  const k = normCaptionText(text);
+  const list = k && lookup && typeof lookup.get === 'function' ? lookup.get(k) : null;
+  const t = Number(rawMs);
+  if (!list || !Number.isFinite(t) || !index || !Array.isArray(index.cues)) return [];
+  const e = Number.isFinite(expectOff) ? expectOff : 0;
+  const out = [];
+  for (const i of list) {
+    const off = Math.round(t - index.cues[i].begin);
+    if (Math.abs(off) <= ALIGN_MAX_ABS_MS) out.push({ idx: i, off });
+  }
+  if (out.length > ALIGN_MAX_CANDIDATES) {
+    out.sort((a, b) => Math.abs(a.off - e) - Math.abs(b.off - e) || a.idx - b.idx);
+    out.length = ALIGN_MAX_CANDIDATES;
+  }
+  return out;
+}
+
+// 最近 3 筆樣本（舊→新）裡有沒有一組句子位置遞增、偏移彼此差 ≤ ALIGN_AGREE_MS 的；有 → { off：三筆最小值, spread }
+// 重複的一串台詞（副歌、同樣三句在兩處）會有好幾組都成立、偏移卻差很多：有一組和目前偏移 cur 一致就回那一組（不換）；
+// 都不一致就回 null（分不出是哪一處，等之後的樣本）。
+function alignConfirm(samples, cur) {
+  if (!Array.isArray(samples) || samples.length < ALIGN_CONFIRM_N) return null;
+  const [a, b, c] = samples.slice(-ALIGN_CONFIRM_N).map((s) => (s && Array.isArray(s.cands) ? s.cands : []));
+  const hasCur = Number.isFinite(cur);
+  let best = null;
+  let near = null;
+  let min = Infinity;
+  let max = -Infinity;
+  for (const z of c) {
+    for (const y of b) {
+      if (!(y.idx < z.idx) || Math.abs(y.off - z.off) > ALIGN_AGREE_MS) continue;
+      for (const x of a) {
+        if (!(x.idx < y.idx)) continue;
+        const lo = Math.min(x.off, y.off, z.off);
+        const spread = Math.max(x.off, y.off, z.off) - lo;
+        if (spread > ALIGN_AGREE_MS) continue;
+        if (lo < min) min = lo;
+        if (lo > max) max = lo;
+        if (!best || spread < best.spread) best = { off: lo, spread };
+        if (hasCur && Math.abs(lo - cur) <= ALIGN_BIG_MS && (!near || Math.abs(lo - cur) < Math.abs(near.off - cur))) near = { off: lo, spread };
+      }
+    }
+  }
+  if (!best || max - min <= ALIGN_AGREE_MS) return best;
+  return near;
+}
+
+// 收一筆樣本（cands）後的狀態。大變化（> 1 秒）要 3 句確認；和目前一致的樣本只往下微調
+// （原生字幕只會晚出現，樣本下緣比目前低才代表目前偏移取得太大；重複台詞的樣本不拿來微調）。
+// 回 { samples, autoMs, changed, confirmed（目前偏移已被樣本確認）, why }
+function alignStep(st, cands) {
+  const s = isObj(st) ? st : {};
+  const prev = Number.isFinite(s.autoMs) ? s.autoMs : null;
+  const cur = prev === null ? 0 : prev;
+  const samples = (Array.isArray(s.samples) ? s.samples : []).concat([{ cands: Array.isArray(cands) ? cands : [] }]).slice(-ALIGN_WINDOW);
+  const big = alignConfirm(samples, cur);
+  if (big && Math.abs(big.off - cur) > ALIGN_BIG_MS) {
+    return { samples: samples.slice(-ALIGN_CONFIRM_N), autoMs: big.off, changed: true, confirmed: true, why: 'confirm' };
+  }
+  let near = 0;
+  let low = Infinity;
+  for (const x of samples) {
+    let pick = null;
+    for (const c of x.cands) if (pick === null || Math.abs(c.off - cur) < Math.abs(pick - cur)) pick = c.off;
+    if (pick === null || Math.abs(pick - cur) > ALIGN_AGREE_MS) continue;
+    near++;
+    if (x.cands.length === 1 && pick < low) low = pick;
+  }
+  if (near >= ALIGN_CONFIRM_N) {
+    if (cur - low >= ALIGN_REFINE_MS) return { samples, autoMs: low, changed: true, confirmed: true, why: 'refine' };
+    return { samples, autoMs: prev, changed: false, confirmed: true, why: null };
+  }
+  return { samples, autoMs: prev, changed: false, confirmed: !!big, why: null };
+}
+
+// 作品 ID：網址的 /detail/<ID> 或 /dp/<ID>（含 /gp/video/detail/）；認不出回 ''（只存在這次）
+function workIdOf(pathname) {
+  const m = /\/(?:detail|dp)\/([A-Za-z0-9]{8,64})(?:[/?#]|$)/.exec(typeof pathname === 'string' ? pathname : '');
+  return m ? m[1] : '';
+}
+
+// 逐作品微調的儲存鍵：作品 ID ＋ 字幕檔網址路徑的雜湊（不含主機、查詢字串與簽名）
+function offsetKeyOf(workId, url) {
+  if (typeof workId !== 'string' || !workId || typeof url !== 'string' || !url) return '';
+  let path = '';
+  try { path = new URL(url).pathname; } catch (_) { path = stripQuery(url); }
+  return path ? `${workId}|${shortHash(path)}` : '';
+}
+
+function parseOffsetStore(raw) {
+  const o = typeof raw === 'string' ? parseJsonSafe(raw) : null;
+  return isObj(o) ? o : {};
+}
+
+function validOffsetMs(v) {
+  return Number.isInteger(v) && Math.abs(v) <= MANUAL_MAX_MS;
+}
+
+function readStoredOffset(raw, key) {
+  const o = parseOffsetStore(raw);
+  const e = typeof key === 'string' && key && hasOwnKey(o, key) ? o[key] : null;
+  return isObj(e) && validOffsetMs(e.ms) ? e.ms : null;
+}
+
+// 寫一筆並回新的 JSON；超過上限丟最舊的（at 最小）
+function writeStoredOffset(raw, key, ms, now) {
+  const o = parseOffsetStore(raw);
+  const out = {};
+  for (const k of Object.keys(o)) if (isObj(o[k]) && validOffsetMs(o[k].ms)) out[k] = { ms: o[k].ms, at: finiteOr(o[k].at, 0) };
+  out[key] = { ms, at: finiteOr(now, 0) };
+  const keys = Object.keys(out);
+  if (keys.length > OFFSET_STORE_MAX) {
+    keys.sort((a, b) => out[a].at - out[b].at);
+    for (const k of keys.slice(0, keys.length - OFFSET_STORE_MAX)) delete out[k];
+  }
+  return JSON.stringify(out);
+}
+
+// dir：-1＝提早、+1＝延後
+function stepManualOffset(ms, dir) {
+  const cur = Number.isFinite(ms) ? ms : 0;
+  const want = cur + (dir < 0 ? -MANUAL_STEP_MS : MANUAL_STEP_MS);
+  const next = Math.min(Math.max(want, -MANUAL_MAX_MS), MANUAL_MAX_MS);
+  return { ms: next, clamped: next === cur };
+}
+
+function formatOffsetSec(ms) {
+  if (!Number.isFinite(ms) || ms === 0) return '0';
+  return `${ms < 0 ? '−' : '+'}${(Math.abs(ms) / 1000).toFixed(1)}`;
+}
+
+// 鍵盤事件 → 'earlier'（<）｜'later'（>）｜null。可編輯元素、輸入法選字、Alt／Ctrl／Meta 都略過
+function offsetKeyAction(e, editable) {
+  if (!e || typeof e !== 'object' || editable) return null;
+  if (e.isComposing || e.keyCode === 229) return null;
+  if (e.altKey || e.ctrlKey || e.metaKey) return null;
+  if (e.key === '<') return 'earlier';
+  if (e.key === '>') return 'later';
+  return null;
+}
+
+// 狀態標籤：固定優先順序，第一個成立的就是；null＝收起（修訂 7、8）。
+// 「翻譯中 n/m」＝這次播放還沒跳轉過；跳轉到還沒翻好的段之後＝「這段翻譯中…」
+function statusLabel(o) {
+  const p = isObj(o) ? o : {};
+  if (p.dead || !p.playerOpen || p.feature === 'off') return null;
+  if (p.settingsIssue) return { key: p.settingsIssue };
+  if (p.feature !== 'on') return { key: 'loadingSettings' };
+  if (p.ad) return { key: 'adPlaying' };
+  if (!p.hasTrack) return { key: 'waitingSubtitles' };
+  if (p.unreadable) return { key: 'unreadable' };
+  if (p.skippedLang) return p.skipNoticeDone ? null : { key: 'alreadyTarget' };
+  if (p.native === 'off') return { key: 'needSubtitles' };
+  if (p.stopKey) return { key: p.stopKey };
+  if (p.currentReady) return p.aligning ? { key: 'aligning' } : null;
+  if (p.schedState === 'translating') {
+    return p.seeked ? { key: 'translatingHere' } : { key: 'translating', params: { done: p.done, total: p.total } };
+  }
+  if (p.schedState === 'partial') return { key: 'partialFailed' };
+  return { key: 'preparing' };
+}
+
+// 目標語言 → 語言名稱的提示鍵（「字幕已是中文」）
+function langNameKey(lang) {
+  const base = typeof lang === 'string' ? lang.toLowerCase().split('-')[0] : '';
+  return { zh: 'langZh', en: 'langEn', ja: 'langJa', ko: 'langKo' }[base] || '';
+}
+
 // ---- 生命週期：guard／teardown（計畫 4.10）----
 
 // guard 包的函式丟例外 → 記錄＋teardown('error')，不往外丟；teardown 只執行第一次
@@ -1668,6 +1874,21 @@ const MESSAGES = Object.freeze({
     setTokenPrompt: '請貼上設定頁顯示的通行碼',
     tokenSaved: '通行碼已儲存',
     tokenInvalid: '通行碼格式不對，沒有儲存',
+    // Prime Video 狀態標籤與 < > 微調
+    loadingSettings: '讀取設定中…',
+    waitingSubtitles: '等待字幕（請打開播放器字幕）',
+    preparing: '準備翻譯…',
+    translatingHere: '這段翻譯中…',
+    alreadyTarget: '字幕已是{lang}，不翻譯',
+    adPlaying: '廣告中',
+    aligning: '字幕對齊中…',
+    offsetEarlier: '字幕提早 0.5 秒（目前 {cur} 秒）',
+    offsetLater: '字幕延後 0.5 秒（目前 {cur} 秒）',
+    offsetLimit: '已到調整上限 ±10 秒（目前 {cur} 秒）',
+    langZh: '中文',
+    langEn: '英文',
+    langJa: '日文',
+    langKo: '韓文',
     // 網頁文字翻譯（懸浮球提示與選單）
     webTranslating: '翻譯中…',
     webTranslated: '已翻譯',
@@ -1817,6 +2038,20 @@ const MESSAGES = Object.freeze({
     setTokenPrompt: 'Paste the access token shown on the settings page',
     tokenSaved: 'Access token saved',
     tokenInvalid: "That doesn't look like an access token. Nothing was saved.",
+    loadingSettings: 'Loading settings…',
+    waitingSubtitles: 'Waiting for subtitles (turn them on in the player)',
+    preparing: 'Getting ready to translate…',
+    translatingHere: 'Translating this part…',
+    alreadyTarget: 'Subtitles are already in {lang}; not translating',
+    adPlaying: 'Ad playing',
+    aligning: 'Syncing subtitles…',
+    offsetEarlier: 'Subtitles 0.5 s earlier (now {cur} s)',
+    offsetLater: 'Subtitles 0.5 s later (now {cur} s)',
+    offsetLimit: 'Reached the ±10 s limit (now {cur} s)',
+    langZh: 'Chinese',
+    langEn: 'English',
+    langJa: 'Japanese',
+    langKo: 'Korean',
     webTranslating: 'Translating…',
     webTranslated: 'Translated',
     webShowOriginal: 'Show original',
@@ -1960,6 +2195,20 @@ const MESSAGES = Object.freeze({
     setTokenPrompt: '設定ページに表示されているアクセストークンを貼り付けてください',
     tokenSaved: 'アクセストークンを保存しました',
     tokenInvalid: 'アクセストークンの形式が正しくないため、保存しませんでした',
+    loadingSettings: '設定を読み込み中…',
+    waitingSubtitles: '字幕を待っています（プレーヤーの字幕をオンにしてください）',
+    preparing: '翻訳の準備中…',
+    translatingHere: 'この部分を翻訳中…',
+    alreadyTarget: '字幕はすでに{lang}のため、翻訳しません',
+    adPlaying: '広告中',
+    aligning: '字幕を同期中…',
+    offsetEarlier: '字幕を 0.5 秒早めました（現在 {cur} 秒）',
+    offsetLater: '字幕を 0.5 秒遅らせました（現在 {cur} 秒）',
+    offsetLimit: '調整できるのは ±10 秒までです（現在 {cur} 秒）',
+    langZh: '中国語',
+    langEn: '英語',
+    langJa: '日本語',
+    langKo: '韓国語',
     webTranslating: '翻訳中…',
     webTranslated: '翻訳済み',
     webShowOriginal: '原文を表示',
@@ -2115,7 +2364,6 @@ const CONTROLS_FALLBACK_RATIO = 0.3;    // 找不到把手時抬到畫面高 30%
 const STACK_MAX_RATIO = 0.8;            // 下緣距離最多到畫面高 80%（避免整塊被推出畫面）
 const HEALTH_POLL_MS = 15000;
 const SETTINGS_RETRY_MS = 15000;
-const NO_SUBTITLE_TOAST_MS = 8000;
 const TOAST_MS = 5000;
 
 const TARGET_LANG_LIST = Object.freeze(['zh-TW', 'zh-CN', 'en', 'ja', 'ko']);
@@ -2267,6 +2515,7 @@ function overlayDecision(o) {
   if (p.dead) return { show: false, reason: 'error' };
   if (p.feature !== 'on') return { show: false, reason: p.feature === 'unknown' ? 'settings-pending' : 'disabled' };
   if (!p.playerOpen) return { show: false, reason: 'player-closed' };
+  if (p.ad) return { show: false, reason: 'ad' };
   if (!p.hasCues) return { show: false, reason: 'no-subtitles' };
   if (p.skipped) return { show: false, reason: 'skipped' };
   if (p.native === 'off') return { show: false, reason: 'native-off' };
@@ -4084,6 +4333,30 @@ const pure = {
   pickTitle,
   nativeCaptionsNext,
   nativeMissingStep,
+  // 自動對齊、手動微調、狀態標籤（plans/imt-lite-subtitle-sync.md）
+  ALIGN_CONFIRM_N,
+  ALIGN_AGREE_MS,
+  ALIGN_BIG_MS,
+  ALIGN_REFINE_MS,
+  ALIGN_WINDOW,
+  MANUAL_STEP_MS,
+  MANUAL_MAX_MS,
+  OFFSET_STORE_KEY,
+  OFFSET_STORE_MAX,
+  normCaptionText,
+  buildTextLookup,
+  alignCandidates,
+  alignConfirm,
+  alignStep,
+  workIdOf,
+  offsetKeyOf,
+  readStoredOffset,
+  writeStoredOffset,
+  stepManualOffset,
+  formatOffsetSec,
+  offsetKeyAction,
+  statusLabel,
+  langNameKey,
   createLifecycle,
   MESSAGES,
   t,
@@ -4093,7 +4366,6 @@ const pure = {
   LINE_GAP_PX,
   CONTROLS_GAP_PX,
   HEALTH_POLL_MS,
-  NO_SUBTITLE_TOAST_MS,
   pictureRect,
   layerRect,
   stackBottomPx,
@@ -4287,6 +4559,8 @@ const SEL_NATIVE_TEXT = '.atvwebplayersdk-captions-text';
 const SEL_CONTROLS_TITLE = '.atvwebplayersdk-title-text';
 const SEL_HANDLE = '.atvwebplayersdk-progress-bar-handle';
 const SEL_H1_TITLE = 'h1[data-automation-id="title"]';
+// 廣告倒數（真機 Edge 2026-12 確認：廣告整段都在、結束即移除；其他廣告元素的 class 是雜湊、不穩定）
+const SEL_AD_TIMER = '.atvwebplayersdk-ad-timer-remaining-time';
 const PLAYER_OPEN_CLASS = 'dv-player-fullscreen';
 const DOM_SCAN_MS = 300;
 const POSITION_WAIT_MS = 2000;           // 播放位置一直不知道（影片停著不播）也在這之後開始翻
@@ -4303,6 +4577,9 @@ const LAYER_CSS = [
   '.toasts{position:absolute;top:6%;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;max-width:80%;pointer-events:none;}',
   '.toast{pointer-events:auto;cursor:pointer;font-size:15px;line-height:1.4;color:#fff;background:rgba(20,20,20,.85);padding:6px 14px;border-radius:6px;opacity:1;transition:opacity .4s;text-align:center;white-space:pre-line;}',
   '.toast.out{opacity:0;}',
+  // 常駐狀態標籤（畫面左上角）
+  '.status{position:absolute;top:3%;left:2%;display:none;max-width:60%;pointer-events:none;font-size:13px;line-height:1.4;color:#fff;background:rgba(20,20,20,.7);padding:3px 10px;border-radius:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+  '.status.on{display:block;}',
 ].join('\n');
 
 function errMsg(e) {
@@ -4954,10 +5231,16 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   let frameCheckId = null;
   let healthTimer = null;
   let healthInFlight = false;
-  let noSubTimer = null;
   let docScanTimer = null;
-  let progressEl = null;
-  let progressTimer = null;
+  let statusEl = null;             // 常駐狀態標籤（字幕層裡）
+  let statusText = null;           // 目前顯示的文字（null＝還沒畫過）
+  let statusKey = null;            // 目前的狀態鍵（診斷只在變化時記）
+  let offsetEl = null;             // < > 微調的提示（原地更新）
+  let offsetTimer = null;
+  let adOn = false;                // 播放器的廣告倒數在不在（SEL_AD_TIMER）
+  let alignAuto = null;            // 自動偏移（毫秒）；跟著影片來源，換字幕軌沿用、換片歸零
+  let alignAutoSeq = -1;           // alignAuto 屬於哪個影片來源序號
+  const sessionOffsets = new Map(); // 認不出作品時的手動微調：字幕軌雜湊 → 毫秒（只在這次）
   let resizeObs = null;
   let playerClassObs = null;
   let playerTreeObs = null;
@@ -4991,6 +5274,20 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       nativeMiss: null,            // nativeMissingStep 的狀態（累計、上次觀察、在哪個位置看到過節點；null＝重新開始）
       nativeStaleKey: '',          // 最近一次跳轉當下掛著的原生字幕節點 key（身分＋內容雜湊；''＝沒有）
       lastRenderKey: null,
+      // 自動對齊（修訂 2）
+      textLookup: null,            // 字幕檔文字 → 位置（第一次取樣時才建）
+      alignLastKey: null,          // 上次看到的原生字幕 key（null＝還沒觀察過：第一次只當基準）
+      alignSkip: false,            // 跳轉／廣告結束後第一句不取（多半從句子中間開始）
+      alignSamples: [],
+      aligning: false,             // 廣告結束後、重新確認前
+      aligningUntil: 0,            // 最多等到這個播放時間（毫秒）
+      // 手動微調（修訂 4、5）
+      offsetKey: '',               // GM 儲存鍵（作品 ID｜字幕軌雜湊）；''＝認不出作品，只存在這次
+      offsetPathKey: '',           // 字幕軌雜湊（只存在這次時用）
+      manualMs: null,              // 這條字幕軌的手動偏移；null＝用設定的 offsetMs（全域預設）
+      seeked: false,               // 開始翻譯後跳轉過（狀態標籤用「這段翻譯中…」）
+      skipNoticeDone: false,       // 「字幕已是…」顯示過了
+      skipNoticeTimer: false,
     };
   }
   let S = newSessionState(0);
@@ -5121,7 +5418,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     }
     if (dl > adoptedDl) adoptedDl = dl;
     newGeneration('new-track');
-    beginSession(key, parsed);
+    beginSession(key, parsed, url);
   }
 
   // ---- 3) 播放工作階段（世代）----
@@ -5132,8 +5429,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     clearHealthPoll();
     clearAuthWatch();
     clearPosWait();
-    clearNoSubTimer();
-    hideProgress();
     S = newSessionState(old.gen + 1);
     if (stackEl) stackEl.replaceChildren();
     diag('generation', { gen: S.gen, reason });
@@ -5153,9 +5448,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return { title, source };
   }
 
-  function beginSession(key, parsed) {
+  function beginSession(key, parsed, url) {
     S.trackKey = key;
     markNativeAnchor();
+    loadManualOffset(url);
     S.lang = parsed.lang;
     const base = { gen: S.gen, track: shortHash(key), cues: parsed.cues.length, lang: parsed.lang || null };
     if (parsed.cues.length === 0) {
@@ -5183,8 +5479,53 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const ti = decideTitle();
     S.title = ti.title;
     diag('session-new', { ...base, chunks: chunks.length, longCues: skipped.length, skipped: false, reason: null, titleSource: ti.source, speakers: speakers.length });
-    clearNoSubTimer();
     ensureTranslating(false);
+    refresh();
+  }
+
+  // ---- 手動微調（步驟 4、修訂 4、5）：逐作品＋字幕軌存 GM；認不出作品只存在這次。沒有存過 → 用設定的 offsetMs ----
+  function loadManualOffset(url) {
+    let path = '';
+    try { path = new URL(String(url || '')).pathname; } catch (_) { path = stripQuery(String(url || '')); }
+    S.offsetPathKey = path ? shortHash(path) : '';
+    S.offsetKey = offsetKeyOf(workIdOf(location.pathname), String(url || ''));
+    let ms = null;
+    if (S.offsetKey) ms = readStoredOffset(safeGet(OFFSET_STORE_KEY, ''), S.offsetKey);
+    else if (S.offsetPathKey && sessionOffsets.has(S.offsetPathKey)) ms = sessionOffsets.get(S.offsetPathKey);
+    S.manualMs = ms;
+    if (ms !== null) diag('offset-manual', { gen: S.gen, ms, stored: S.offsetKey ? 'gm' : 'session', why: 'load' });
+  }
+
+  function saveManualOffset(ms) {
+    if (S.offsetKey) {
+      try {
+        GM_setValue(OFFSET_STORE_KEY, writeStoredOffset(safeGet(OFFSET_STORE_KEY, ''), S.offsetKey, ms, Date.now()));
+        return 'gm';
+      } catch (_) { /* 存不了就只在這次 */ }
+    }
+    if (S.offsetPathKey) sessionOffsets.set(S.offsetPathKey, ms);
+    return 'session';
+  }
+
+  // 快捷鍵只在字幕工作階段有效（播放器開著、已抓到字幕、要翻譯）
+  function onKeyDown(e) {
+    const path = e && typeof e.composedPath === 'function' ? e.composedPath() : [];
+    const el = (path && path[0]) || (e && e.target);
+    const editable = !!el && (el.isContentEditable === true || /^(INPUT|TEXTAREA|SELECT)$/.test(String(el.tagName || '').toUpperCase()));
+    const act = offsetKeyAction(e, editable);
+    if (!act) return;
+    if (life.isDead() || !playerOpen || feature().state !== 'on' || S.trackKey === null || S.cues.length === 0 || S.skipped) return;
+    const before = currentChunk();
+    const cur = manualMs();
+    const r = stepManualOffset(cur, act === 'earlier' ? -1 : 1);
+    let stored = null;
+    if (!r.clamped) {
+      S.manualMs = r.ms;
+      stored = saveManualOffset(r.ms);
+    }
+    diag('offset-manual', { gen: S.gen, ms: r.ms, clamped: r.clamped, stored, why: act });
+    showOffsetHint(r.clamped ? 'offsetLimit' : (act === 'earlier' ? 'offsetEarlier' : 'offsetLater'), formatOffsetSec(r.ms));
+    recheckChunk(before);
     refresh();
   }
 
@@ -5193,15 +5534,36 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return !life.isDead() && feature().state === 'on' && playerOpen && S.chunks.length > 0 && !S.skipped;
   }
 
-  function mediaTimeMs() {
+  // 時間基準（修訂 3）：校正後位置＝播放時間 − 自動偏移 − 手動偏移（渲染與排程優先段用）；
+  // 原生字幕缺失判定只扣自動偏移（rawTimeMs() − autoMs()）
+  function rawTimeMs() {
     if (!video) return 0;
     const t = Number(video.currentTime) * 1000;
-    return (Number.isFinite(t) ? t : 0) - (view ? view.offsetMs : 0);
+    return Number.isFinite(t) ? t : 0;
+  }
+
+  function autoMs() {
+    return alignAutoSeq === mediaSeq && Number.isFinite(alignAuto) ? alignAuto : 0;
+  }
+
+  function manualMs() {
+    return Number.isFinite(S.manualMs) ? S.manualMs : (view ? view.offsetMs : 0);
+  }
+
+  function mediaTimeMs() {
+    return rawTimeMs() - autoMs() - manualMs();
   }
 
   function currentChunk() {
     const i = chunkIndexAt(S.chunks, mediaTimeMs());
     return i < 0 ? 0 : i;
+  }
+
+  // 偏移變了（自動確認或 < >）：目前所在段跟著變才重排（scheduler.seek 會取消在飛的請求）
+  function recheckChunk(before) {
+    if (!S.scheduler || S.chunks.length === 0) return;
+    const now = currentChunk();
+    if (now !== before) S.scheduler.seek(now);
   }
 
   // force：使用者重新開啟或重設通行碼時，連因錯誤停止的也重新開始
@@ -5311,7 +5673,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     clearHealthPoll();
     clearAuthWatch();
     clearPosWait();
-    hideProgress();
     if (!S.scheduler) return;
     S.scheduler.stop();
     const st = S.scheduler.getState();
@@ -5500,12 +5861,9 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       ensureTranslating(true);
       return;
     }
+    // 「翻譯中 n/m」改在常駐狀態標籤（步驟 3）；其餘照舊一次性提示
     const key = toastKeyForStatus(st);
-    if (key === 'translating') showProgress(st);
-    else {
-      hideProgress();
-      if (key) showToastOnce(key);
-    }
+    if (key && key !== 'translating') showToastOnce(key);
     if (st.state === 'stopped' && (st.stopReason === 'unreachable' || st.stopReason === 'shutdown')) startHealthPoll();
     if (st.state === 'stopped' && st.stopReason === 'auth') startAuthWatch();
     refresh();
@@ -5705,7 +6063,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         diag('glossary-abort', { gen: S.gen, why: 'player-closed' });
       }
       stopTranslating('player-closed');
-      clearNoSubTimer();
     }
     refresh();
   }
@@ -5797,13 +6154,18 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 
   function onSeeking() {
     markNativeAnchor(true);
+    resetAlignSamples();
     refresh();
   }
 
   function onSeeked() {
     markNativeAnchor(true);
+    resetAlignSamples();
     onPositionKnown('seeked');
-    if (S.scheduler) S.scheduler.seek(currentChunk());
+    if (S.scheduler) {
+      S.seeked = true;
+      S.scheduler.seek(currentChunk());
+    }
     refresh();
   }
 
@@ -5860,14 +6222,19 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     stack.className = 'stack';
     const toasts = document.createElement('div');
     toasts.className = 'toasts';
+    const status = document.createElement('div');
+    status.className = 'status';
     root.appendChild(stack);
     root.appendChild(toasts);
+    root.appendChild(status);
     shadow.appendChild(style);
     shadow.appendChild(root);
     container.appendChild(h);
     host = h;
     stackEl = stack;
     toastsEl = toasts;
+    statusEl = status;
+    statusText = null;
     stackShown = false;
     layout = null;
     S.lastRenderKey = null;
@@ -5876,11 +6243,13 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 
   function unmountHost(reason) {
     setHideStyle(false, reason);
-    hideProgress();
+    hideOffsetHint();
     const h = host;
     host = null;
     stackEl = null;
     toastsEl = null;
+    statusEl = null;
+    statusText = null;
     stackShown = false;
     layout = null;
     if (h) {
@@ -5977,19 +6346,93 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return `${id}|${shortHash(String(el.textContent || ''))}`;
   }
 
+  // ---- 自動對齊（步驟 1、修訂 2）：只在「新字幕剛出現」那一刻取一筆樣本 ----
+  // 跳轉不結束「對齊中」：點進度條越過廣告標記時，播放器先播廣告、廣告一結束才跳到點的位置（真機）
+  function resetAlignSamples() {
+    S.alignSamples = [];
+    S.alignSkip = true;
+    S.alignLastKey = player ? nativeNodeKey(player.querySelector(SEL_NATIVE_TEXT)) : '';
+  }
+
+  function observeAlign(node, rawT) {
+    const key = nativeNodeKey(node);
+    const prev = S.alignLastKey;
+    S.alignLastKey = key;
+    if (prev === null || key === prev || key === '') return;   // 第一次只當基準；節點拿掉不算
+    const playing = !video.paused && !video.ended && !video.seeking && video.readyState >= 3;
+    if (adOn || !playing) return;
+    if (S.alignSkip) {
+      S.alignSkip = false;
+      return;
+    }
+    if (!S.textLookup) S.textLookup = buildTextLookup(S.index);
+    let text = '';
+    for (const n of player.querySelectorAll(SEL_NATIVE_TEXT)) text += String(n.textContent || '');
+    const cands = alignCandidates(S.textLookup, S.index, text, rawT, autoMs());
+    if (cands.length === 0) return;   // 對不到字幕檔：不取樣（譯文照舊用最後偏移，修訂 1）
+    const prevAuto = alignAutoSeq === mediaSeq ? alignAuto : null;
+    const r = alignStep({ samples: S.alignSamples, autoMs: prevAuto }, cands);
+    S.alignSamples = r.samples;
+    if (r.confirmed && S.aligning) {
+      S.aligning = false;
+      S.nativeMiss = null;
+      S.nativeAnchorMs = rawT;
+    }
+    if (!r.changed) return;
+    const before = currentChunk();
+    alignAuto = r.autoMs;
+    alignAutoSeq = mediaSeq;
+    // 時間基準變了：缺失判定重新起算
+    S.nativeMiss = null;
+    S.nativeAnchorMs = rawT;
+    diag('align', { gen: S.gen, autoMs: r.autoMs, from: prevAuto, why: r.why, samples: r.samples.length, tMs: Math.round(rawT) });
+    recheckChunk(before);
+  }
+
+  // 廣告（步驟 2、修訂 1）：只看真機確認的廣告倒數；消失即退出、清樣本、重新確認前沿用最後偏移
+  function updateAd() {
+    const on = !!(player && playerOpen && player.querySelector(SEL_AD_TIMER));
+    if (on === adOn) return;
+    adOn = on;
+    const rawT = rawTimeMs();
+    diag('ad', { gen: S.gen, on, tMs: Math.round(rawT) });
+    resetAlignSamples();
+    S.nativeMiss = null;
+    if (on) return;
+    S.nativeAnchorMs = rawT;
+    S.aligning = S.cues.length > 0 && !S.skipped;
+    S.aligningUntil = rawT + ALIGN_PENDING_MS;
+  }
+
   function updateNative() {
     if (!player || !video || !S.index || !playerOpen) return;
     const rawT = Number(video.currentTime) * 1000;
     if (!Number.isFinite(rawT)) return;
-    if (S.nativeAnchorMs === null || rawT < S.nativeAnchorMs) S.nativeAnchorMs = rawT;
     const node = player.querySelector(SEL_NATIVE_TEXT);
     const present = !!node;
+    observeAlign(node, rawT);
+    if (S.aligning && rawT > S.aligningUntil) {
+      S.aligning = false;
+      S.nativeAnchorMs = rawT;
+    }
+    // 廣告中、廣告結束到重新確認前：位置對不準，不累計「有台詞卻沒有原生字幕」
+    if (adOn || S.aligning) {
+      S.nativeMiss = null;
+      if (present && S.native !== 'on') {
+        S.native = 'on';
+        diag('native-captions', { gen: S.gen, state: 'on', tMs: Math.round(rawT), by: 'node' });
+      }
+      return;
+    }
+    if (S.nativeAnchorMs === null || rawT < S.nativeAnchorMs) S.nativeAnchorMs = rawT;
+    const auto = autoMs();
+    const t = rawT - auto;
     // 跳轉當下沒有節點（''）就不用比；有的話才算 key（每幀的路徑不多做事）
     const staleNode = present && S.nativeStaleKey !== '' && nativeNodeKey(node) === S.nativeStaleKey;
     const playing = !video.paused && !video.ended && video.readyState >= 3;
-    const active = activeCues(S.index, rawT);
+    const active = activeCues(S.index, t);
     const miss = nativeMissingStep(S.nativeMiss, {
-      nativePresent: present, tMs: rawT, active, anchorMs: S.nativeAnchorMs,
+      nativePresent: present, tMs: t, active, anchorMs: S.nativeAnchorMs - auto,
       paused: !!video.paused && !video.ended, seeking: !!video.seeking, staleNode,
     });
     S.nativeMiss = miss;
@@ -6045,6 +6488,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       dead: life.isDead(),
       feature: feature().state,
       playerOpen,
+      ad: adOn,
       hasCues: S.cues.length > 0,
       skipped: S.skipped,
       native: S.native,
@@ -6136,37 +6580,34 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return true;
   }
 
-  // 「翻譯中 n/m」：原地更新、最後一次更新後淡出；之後這個工作階段不再出現
-  function showProgress(st) {
+  // < > 微調的提示：原地更新、最後一次按下後 2 秒淡出
+  function showOffsetHint(key, cur) {
     if (!toastsEl || !host || !host.isConnected) return;
-    const text = t('translating', toastLang().lang, { done: st.done, total: st.total });
-    if (progressEl && progressEl.isConnected) {
-      progressEl.textContent = text;
-    } else {
-      if (S.toasts.has('translating')) return;
-      S.toasts.add('translating');
-      progressEl = makeToastEl(text, () => hideProgress());
-      toastsEl.appendChild(progressEl);
-      diag('toast', { key: 'translating', gen: S.gen });
+    const text = t(key, toastLang().lang, { cur });
+    if (offsetEl && offsetEl.isConnected) offsetEl.textContent = text;
+    else {
+      offsetEl = makeToastEl(text, () => hideOffsetHint());
+      toastsEl.appendChild(offsetEl);
     }
-    if (progressTimer !== null) clearTimeout(progressTimer);
-    const el = progressEl;
-    progressTimer = setTimeout(guard(() => {
-      progressTimer = null;
-      if (progressEl === el) progressEl = null;
+    diag('toast', { key, gen: S.gen });
+    if (offsetTimer !== null) clearTimeout(offsetTimer);
+    const el = offsetEl;
+    offsetTimer = setTimeout(guard(() => {
+      offsetTimer = null;
+      if (offsetEl === el) offsetEl = null;
       el.classList.add('out');
       setTimeout(guard(() => el.remove(), 'toast-remove'), 450);
-    }, 'progress-fade'), TOAST_MS);
+    }, 'offset-hint-fade'), OFFSET_HINT_MS);
   }
 
-  function hideProgress() {
-    if (progressTimer !== null) {
-      clearTimeout(progressTimer);
-      progressTimer = null;
+  function hideOffsetHint() {
+    if (offsetTimer !== null) {
+      clearTimeout(offsetTimer);
+      offsetTimer = null;
     }
-    if (progressEl) {
-      try { progressEl.remove(); } catch (_) { /* 忽略 */ }
-      progressEl = null;
+    if (offsetEl) {
+      try { offsetEl.remove(); } catch (_) { /* 忽略 */ }
+      offsetEl = null;
     }
   }
 
@@ -6178,28 +6619,63 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (key) showToastOnce(key);
   }
 
-  function clearNoSubTimer() {
-    if (noSubTimer !== null) {
-      clearTimeout(noSubTimer);
-      noSubTimer = null;
+  // ---- 常駐狀態標籤（步驟 3、修訂 7、8）：字幕區塊藏著時也顯示（讀設定、等字幕、廣告中）----
+  function statusInput() {
+    const st = S.schedStatus;
+    const chunks = S.chunks.length;
+    return {
+      dead: life.isDead(),
+      playerOpen,
+      feature: feature().state,
+      settingsIssue,
+      ad: adOn,
+      hasTrack: S.trackKey !== null || !!stash,
+      unreadable: S.trackKey !== null && S.skipped && S.cues.length === 0,
+      skippedLang: S.skipped && S.cues.length > 0,
+      skipNoticeDone: S.skipNoticeDone,
+      native: S.native,
+      stopKey: st && st.state === 'stopped' ? toastKeyForStatus(st) : null,
+      currentReady: chunks === 0 || S.doneChunks.has(currentChunk()),
+      schedState: st ? st.state : (S.scheduler ? 'idle' : 'none'),
+      done: st ? st.done : 0,
+      total: st ? st.total : chunks,
+      seeked: S.seeked,
+      aligning: S.aligning,
+    };
+  }
+
+  function updateStatus() {
+    if (!statusEl) return;
+    const d = statusLabel(statusInput());
+    const key = d ? d.key : null;
+    // 「字幕已是…」顯示一段時間就收起（整部片都掛著會擋畫面）
+    if (key === 'alreadyTarget' && !S.skipNoticeTimer) {
+      S.skipNoticeTimer = true;
+      const sess = S;
+      setTimeout(guard(() => {
+        if (S !== sess) return;
+        sess.skipNoticeDone = true;
+        refresh();
+      }, 'skip-notice'), SKIP_NOTICE_MS);
     }
-  }
-
-  function noSubtitleYet() {
-    return playerOpen && !!video && !video.paused && !video.ended
-      && S.trackKey === null && !stash && feature().state !== 'off';
-  }
-
-  // 播放器開著、在播、8 秒都沒攔到字幕 → 提示打開字幕
-  function updateNoSubTimer() {
-    const want = noSubtitleYet() && !S.toasts.has('needSubtitles');
-    if (want && noSubTimer === null) {
-      noSubTimer = setTimeout(guard(() => {
-        noSubTimer = null;
-        if (noSubtitleYet()) showToastOnce('needSubtitles');
-      }, 'no-subtitle-timer'), NO_SUBTITLE_TOAST_MS);
-    } else if (!want) {
-      clearNoSubTimer();
+    const { lang, tag } = toastLang();
+    let params = d && d.params;
+    if (key === 'alreadyTarget') params = { lang: t(langNameKey(view ? view.targetLang : ''), lang) };
+    const text = d ? t(key, lang, params) : '';
+    if (key !== statusKey) {
+      statusKey = key;
+      diag('status', { gen: S.gen, key });
+    }
+    if (text === statusText) return;
+    statusText = text;
+    if (text) {
+      statusEl.textContent = text;
+      statusEl.setAttribute('lang', tag);
+      statusEl.style.fontFamily = fontFamilyFor(tag);
+      statusEl.classList.add('on');
+    } else {
+      statusEl.classList.remove('on');
+      statusEl.textContent = '';
     }
   }
 
@@ -6208,10 +6684,11 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (life.isDead()) return;
     ensureHost();
     updateLayout();
+    updateAd();
     updateNative();
     applyOverlay();
     renderNow();
-    updateNoSubTimer();
+    updateStatus();
     flushIssueToast();
   }
 
@@ -6224,7 +6701,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       showToast('toggledOn');
     } else {
       stopTranslating('user-off');
-      clearNoSubTimer();
       showToast('toggledOff');
     }
     refresh();
@@ -6287,12 +6763,11 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       () => clearHealthPoll(),
       () => clearAuthWatch(),
       () => clearPosWait(),
-      () => clearNoSubTimer(),
       () => clearSettingsTimer(),
       () => { if (docScanTimer !== null) clearTimeout(docScanTimer); docScanTimer = null; },
       () => stopRaf(),
       () => { if (frameCheckId !== null) cancelAnimationFrame(frameCheckId); frameCheckId = null; },
-      () => hideProgress(),
+      () => hideOffsetHint(),
       () => detachVideoListeners(),
       () => {
         for (const [target, type, fn, opts] of pageListeners) target.removeEventListener(type, fn, opts);
@@ -6306,6 +6781,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         host = null;
         stackEl = null;
         toastsEl = null;
+        statusEl = null;
         stackShown = false;
         if (h) {
           h.remove();
@@ -6333,6 +6809,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     listen(window, 'resize', refresh);
     listen(document, 'fullscreenchange', refresh);
     listen(document, 'DOMContentLoaded', scanDom);
+    listen(document, 'keydown', onKeyDown, true);   // < > 微調（播放器可能攔下事件，用捕獲階段）
     docObs = new MutationObserver(guard(scheduleScan, 'dom-observer'));
     docObs.observe(document, { childList: true, subtree: true });
     if (document.readyState !== 'loading') scanDom();
