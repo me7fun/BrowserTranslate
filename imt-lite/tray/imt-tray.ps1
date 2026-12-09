@@ -90,6 +90,10 @@ $miStatus = $menu.Items.Add('imt-lite')
 $miStatus.Enabled = $false
 $miDetail = $menu.Items.Add('')
 $miDetail.Enabled = $false
+# 伺服器這次沒有實例（本機模型與語音辨識不會啟動）時的說明；有字才顯示
+$miNotice = $menu.Items.Add('')
+$miNotice.Enabled = $false
+$miNotice.Visible = $false
 [void]$menu.Items.Add('-')
 $miSettings = $menu.Items.Add('開設定頁')
 $miStart = $menu.Items.Add('啟動')
@@ -152,6 +156,9 @@ function Update-Ui {
   }
   $miDetail.Text = $detail
   $miDetail.Visible = [bool]$detail
+  $notice = if ($st -eq 'Running') { [string]$s.InstanceNotice } else { '' }
+  $miNotice.Text = $notice
+  $miNotice.Visible = [bool]$notice
   $notify.Icon = $icons[$st]
   $tip = 'imt-lite：' + $label
   if ($tip.Length -gt 63) { $tip = $tip.Substring(0, 63) }

@@ -68,6 +68,22 @@ test('loopsBadly：譯文連續 3 份以上、而且比原文自己重複的份�
   assert.equal(loopsBadly(KETTLE_SRC, KETTLE_GOOD), false);
 });
 
+test('loopsBadly（Codex 審 diff）：原文三連只差在標點或大小寫、譯文寫成一模一樣的三句 → 照翻不擋；真的多出來的重複照擋；inlineOk／marksOk 一致', () => {
+  const src = 'Merci beaucoup ! Merci beaucoup ! Merci beaucoup.';
+  const en = 'Thank you very much! ';
+  assert.equal(loopTimes(src, 2), 2, '照原樣數只有兩份（最後一句的標點不同）');
+  assert.equal(loopsBadly(src, en.repeat(3)), false);
+  assert.equal(loopsBadly('THANK YOU. Thank you! thank you?', '非常感謝你的幫忙。'.repeat(3)), false, '大小寫不同也算同一句');
+  assert.equal(loopsBadly(src, en.repeat(9)), true, '原文 3 份、譯文 9 份：擋');
+  assert.equal(loopsBadly('Merci beaucoup pour le thé.', en.repeat(3)), true, '原文沒有重複：擋');
+  // 每一句各在一對標記裡
+  const M = (k, s) => `⟦${k}⟧${s}⟦/${k}⟧`;
+  const msrc = `${M(1, 'Merci beaucoup !')} ${M(2, 'Merci beaucoup !')} ${M(3, 'Merci beaucoup.')}`;
+  const mout = `${M(1, 'Thank you very much!')} ${M(2, 'Thank you very much!')} ${M(3, 'Thank you very much!')}`;
+  assert.equal(inlineOk(msrc, mout, 3), true);
+  assert.equal(marksOk(msrc, mout, 3), true);
+});
+
 test('inlineOk／marksOk：真實的 Kettle 繞圈輸出（12 對標記都在）→ 不合格；正常譯文照舊合格', () => {
   assert.equal(inlineOk(KETTLE_SRC, KETTLE_LOOP, 12), false);
   assert.equal(inlineOk(KETTLE_SRC, KETTLE_GOOD, 12), true);

@@ -3781,11 +3781,36 @@ test('思考開關：網頁、反白、影片字幕選了 PLaMo 3（本機）時
 });
 
 // 直播字幕分頁的語音辨識狀態列（A62：Whisper 也要「立即釋放」）
-const WHISPER_FNS = ['liveAvailable', 'whisperStateText', 'whisperEngineLabel', 'whisperCanRelease', 'renderLiveWhisper'];
+const WHISPER_FNS = ['liveAvailable', 'plamoBlockedKey', 'whisperStateText', 'whisperEngineLabel', 'whisperCanRelease', 'renderLiveWhisper'];
 const WHISPER_VARS = ['WHISPER_POLL_MS', 'WHISPER_IDLE_POLL_MS', 'WHISPER_STOPPED_POLL_MS', 'LIVE_ASR_NAMES'];
 function whisperNodes() {
   return { 'row-live-whisper-state': { hidden: true }, 'live-whisper-state': { textContent: '' }, 'live-whisper-release': { disabled: false } };
 }
+
+test('語音辨識狀態列：伺服器這次沒有實例（/api/status 的 instance.ok=false）→ 狀態改寫原因與做法（和「模型」分頁同一句，不論哪個辨識引擎）；「立即釋放」照原本的規則（這時狀態只會是出錯或未載入，本來就不能按）；實例正常、舊伺服器（沒有這一欄）照舊', () => {
+  function scenario(whisperStatus, instanceStatus, { stale = false } = {}) {
+    const nodes = whisperNodes();
+    const env = {
+      tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), $: (id) => nodes[id],
+      state: { settings: config.toPublicSettings(config.defaultConfig()), whisperStatus, instanceStatus, whisperStale: stale, page: 'live' }, document: { hidden: false },
+      formatApiError: (e) => `err:${e.code}`, refreshLiveStatus: () => {},
+      setTimeout: () => 1, clearTimeout: () => {}, whisperPollTimer: null,
+    };
+    run({ fns: WHISPER_FNS, vars: WHISPER_VARS, env }, 'renderLiveWhisper()');
+    return { hidden: nodes['row-live-whisper-state'].hidden, text: nodes['live-whisper-state'].textContent, disabled: nodes['live-whisper-release'].disabled };
+  }
+  const base = { releaseInMs: null, inUse: false, errorCode: null };
+  let r = scenario({ ...base, state: 'error', errorCode: 'WHISPER_LOAD_FAILED', engine: 'whisper' }, { ok: false, reasonCode: 'CLEANUP_INCOMPLETE', reason: 'x' });
+  assert.deepEqual([r.hidden, r.text, r.disabled], [false, 'plamo.noInstanceCleanup', true], '殘留沒清乾淨：寫原因（不再只寫載入失敗）');
+  r = scenario({ ...base, state: 'stopped', engine: 'haas' }, { ok: false, reasonCode: 'INSTANCE_FILE', reason: 'x' });
+  assert.deepEqual([r.text, r.disabled], ['plamo.noInstanceFile', true], '實例檔寫不進去、另一個引擎、還沒載入過：也寫原因');
+  r = scenario({ ...base, state: 'stopped' }, { ok: false, reasonCode: 'CLEANUP_INCOMPLETE' }, { stale: true });
+  assert.equal(r.text, 'plamo.noInstanceCleanupiso.seplive.whisperUnreachable', '讀不到最新狀態的標示照舊接在後面');
+  r = scenario({ ...base, state: 'loaded' }, { ok: true, reasonCode: null, reason: null });
+  assert.deepEqual([r.text, r.disabled], ['live.whisperLoaded', false], '實例正常：照舊');
+  r = scenario({ ...base, state: 'loaded' }, null);
+  assert.deepEqual([r.text, r.disabled], ['live.whisperLoaded', false], '舊伺服器沒有這一欄：照舊');
+});
 
 test('語音辨識狀態列（A62）：狀態文字（已載入／使用中／約 N 秒後釋放／載入中／未載入／出錯）；「立即釋放」只在沒有會話在用且已載入、載入中或倒數中時亮；直播分頁可見時 loading／releasing 每 5 秒、loaded 每 15 秒重讀，別的分頁或不可見就停；舊伺服器（沒有 whisper）或沒有 settings.live 整列藏起來', () => {
   function scenario(whisperStatus, { page = 'live', hidden = false, stale = false, settings = config.toPublicSettings(config.defaultConfig()) } = {}) {

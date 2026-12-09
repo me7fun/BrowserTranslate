@@ -67,6 +67,15 @@ namespace ImtTray
             }
             return "其他錯誤";
         }
+
+        // 伺服器這次沒有實例（/api/status 的 instance.ok=false）時選單上的說明：本機模型與語音辨識這次不會啟動，要重新啟動伺服器。
+        // hasInstance：回應裡有 instance 這一欄（舊伺服器沒有）；實例正常、沒有這一欄 → null（不顯示）
+        public static string InstanceNotice(bool hasInstance, bool ok, string reasonCode)
+        {
+            if (!hasInstance || ok) return null;
+            if (reasonCode == "CLEANUP_INCOMPLETE") return "本機模型與語音辨識這次沒啟動：上次的模型行程沒清乾淨，請按「重新啟動」；還是一樣請按「看紀錄」";
+            return "本機模型與語音辨識這次沒啟動：寫不了執行紀錄檔，排除後請按「重新啟動」";
+        }
     }
 
     public class Snapshot
@@ -77,6 +86,7 @@ namespace ImtTray
         public string ScriptVersion;
         public string Plamo;
         public string Whisper;
+        public string InstanceNotice;    // 伺服器這次沒有實例時的說明（有值 → 選單多一列）
         public string LastFailReason;
         public DateTime? LastOk;
         public int? LastExitCode;
@@ -120,6 +130,7 @@ namespace ImtTray
         int exitSerial;
         string plamo;
         string whisper;
+        string instanceNotice;
         int port = 8787;
         Timer health;
         int gen;
@@ -298,6 +309,7 @@ namespace ImtTray
                 leftover = null;
                 plamo = null;
                 whisper = null;
+                instanceNotice = null;
                 startedAt = DateTime.Now;
                 TrayLog("已啟動伺服器 pid=" + p.Id + "（" + serverDir + "）");
                 health.Change(2000, Timeout.Infinite);
@@ -464,7 +476,7 @@ namespace ImtTray
             }
             bool ok = false;
             string reason = null;
-            string pl = null, wh = null;
+            string pl = null, wh = null, notice = null;
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + p + "/api/status");
@@ -483,6 +495,7 @@ namespace ImtTray
                         Dictionary<string, object> d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(body);
                         pl = StateOf(d, "plamo");
                         wh = StateOf(d, "whisper");
+                        notice = NoticeOf(d);
                     }
                     catch { }
                 }
@@ -501,6 +514,7 @@ namespace ImtTray
                     lastOk = DateTime.Now;
                     plamo = pl;
                     whisper = wh;
+                    instanceNotice = notice;
                 }
                 else
                 {
@@ -521,6 +535,19 @@ namespace ImtTray
             return null;
         }
 
+        // /api/status 的 instance：{ ok, reasonCode, reason }
+        static string NoticeOf(Dictionary<string, object> d)
+        {
+            object v;
+            if (d == null || !d.TryGetValue("instance", out v)) return null;
+            Dictionary<string, object> o = v as Dictionary<string, object>;
+            if (o == null) return null;
+            object ok, code;
+            bool isOk = !(o.TryGetValue("ok", out ok) && ok is bool && !(bool)ok);   // 只有明確的 false 才算沒有實例
+            o.TryGetValue("reasonCode", out code);
+            return Logic.InstanceNotice(true, isOk, code as string);
+        }
+
         public Snapshot Snap()
         {
             lock (lk)
@@ -532,6 +559,7 @@ namespace ImtTray
                 s.Port = port;
                 s.Plamo = plamo;
                 s.Whisper = whisper;
+                s.InstanceNotice = instanceNotice;
                 s.LastFailReason = lastFailReason;
                 s.LastOk = lastOk;
                 s.LastExitCode = lastExitCode;

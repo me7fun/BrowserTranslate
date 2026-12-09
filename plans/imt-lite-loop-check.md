@@ -87,3 +87,7 @@ const loopsBadly = (src, out) => hasLoop(out) && !hasLoop(src);
 - 自動：整套測試。
 - 真機（這台 Edge，Google）：維基 Kettle 字源段不再重複（清掉那一筆快取或靠讀取淘汰）；頁首、正文、頁尾、選單截圖逐張看；
   另抽一頁（Teapot）確認正常段落沒有被誤擋（log 的 `inlineFail` 不暴增）。
+
+## 後續（Codex 審 diff）
+
+原文的份數取「照原樣數」與「去掉標點符號、不分大小寫再數」較大的那個：原文三連只差在標點或大小寫（Merci beaucoup ! Merci beaucoup ! Merci beaucoup.）、譯文寫成一模一樣的三句是照翻，不擋。譯文那邊不做這個正規化（放寬只放原文這一側）。

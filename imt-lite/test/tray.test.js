@@ -67,7 +67,7 @@ $r += [ImtTray.Logic]::CanAutoRestart($h, $now)
 
 // 假伺服器：server.js 讀 IMT_TRAY_CONTROL 與標準輸入的 stop、提供 /api/status（檢查 X-Token）；
 // 環境 FAKE_MODE=crash-once：第一次啟動 1.5 秒後以代碼 4 結束（記在 marker 檔），之後正常。instance.js --cleanup 永遠回 0（或照 FAKE_CLEANUP 回）
-function makeFakeServer(dir, port, token, { cleanupCode = 0 } = {}) {
+function makeFakeServer(dir, port, token, { cleanupCode = 0, instance } = {}) {
   fs.mkdirSync(path.join(dir, 'userscript'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ port, token }));
   fs.writeFileSync(path.join(dir, 'userscript', 'translate.user.js'), '// ==UserScript==\n// @version      9.8.7\n// ==/UserScript==\n');
@@ -82,7 +82,7 @@ if (fs.existsSync(__dirname + '/crash-once') && !fs.existsSync(mark)) { fs.write
 const srv = http.createServer((req, res) => {
   if (req.headers['x-token'] !== ${JSON.stringify(token)}) { res.writeHead(401); res.end('{}'); return; }
   res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ ok: true, plamo: { state: 'loaded' }, whisper: { state: 'stopped' } }));
+  res.end(JSON.stringify({ ok: true, plamo: { state: 'loaded' }, whisper: { state: 'stopped' }${instance === undefined ? '' : `, instance: ${JSON.stringify(instance)}`} }));
 }).listen(${port}, '127.0.0.1', () => console.log('fake: 伺服器已啟動 control=' + process.env.IMT_TRAY_CONTROL + ' env=' + testEnv));
 process.stdin.on('data', (d) => { if (String(d).includes('stop')) { console.log('fake: got stop'); srv.close(); process.exit(0); } });
 process.stdin.on('end', () => process.exit(0));
@@ -101,7 +101,7 @@ $t0 = Get-Date
 while (((Get-Date) - $t0).TotalMilliseconds -lt ${ms}) { $s = $sup.Snap(); if ([string]$s.State -eq '${want}' -and -not $s.Stopping) { break }; Start-Sleep -Milliseconds 100 }
 $s = $sup.Snap()
 `;
-const dump = `[pscustomobject]@{ state = [string]$s.State; plamo = $s.Plamo; whisper = $s.Whisper; code = $s.LastExitCode; serial = $s.ExitSerial; leftover = $s.Leftover; tail = ($s.Tail -join '|') } | ConvertTo-Json -Compress`;
+const dump = `[pscustomobject]@{ state = [string]$s.State; plamo = $s.Plamo; whisper = $s.Whisper; code = $s.LastExitCode; serial = $s.ExitSerial; leftover = $s.Leftover; notice = $s.InstanceNotice; tail = ($s.Tail -join '|') } | ConvertTo-Json -Compress`;
 
 test('Supervisor：啟動中 → 執行中（健康檢查帶通行碼）→ 停止送 stop、已停止；腳本版本從標頭讀', { skip: !win, timeout: 120000 }, async () => {
   const dir = fs.mkdtempSync(path.join(root, 's-'));
@@ -127,6 +127,7 @@ $stop = ${dump}
   assert.equal(r.state, 'Running');
   assert.equal(r.plamo, 'loaded');
   assert.equal(r.whisper, 'stopped');
+  assert.equal(r.notice, null, '回應沒有 instance 這一欄（舊伺服器）：選單不多那一列');
   assert.match(r.tail, /fake: 伺服器已啟動 control=1/);
   const s = JSON.parse(stop);
   assert.equal(s.state, 'Stopped');
@@ -134,6 +135,65 @@ $stop = ${dump}
   assert.equal(s.serial, 0, '使用者停止不算異常結束');
   assert.match(s.tail, /fake: got stop/);
   assert.match(fs.readFileSync(log, 'utf8'), /伺服器已啟動/);
+});
+
+// 中文字串的比對都在 PowerShell 裡做完、只印 True／False（不靠主控台的字碼頁把中文帶回來）
+test('Logic.InstanceNotice：沒有實例才有說明（兩種原因各一句、都叫人重新啟動；沒清乾淨那句還寫重啟後一樣時看紀錄）；實例正常、回應沒有這一欄 → 空', { skip: !win, timeout: 120000 }, async () => {
+  const out = await ps(`
+$a = [ImtTray.Logic]::InstanceNotice($true, $false, 'CLEANUP_INCOMPLETE')
+$b = [ImtTray.Logic]::InstanceNotice($true, $false, 'INSTANCE_FILE')
+$c = [ImtTray.Logic]::InstanceNotice($true, $false, $null)
+$r = @(
+  ($null -eq [ImtTray.Logic]::InstanceNotice($true, $true, $null)),
+  ($null -eq [ImtTray.Logic]::InstanceNotice($false, $false, 'CLEANUP_INCOMPLETE')),
+  ($a.Contains('沒清乾淨') -and $a.Contains('重新啟動') -and $a.Contains('語音辨識')),
+  ($a.Contains('看紀錄')),
+  ($b.Contains('執行紀錄檔') -and $b.Contains('重新啟動') -and $b.Contains('語音辨識')),
+  ($a -ne $b),
+  ($c -eq $b)
+)
+($r | ForEach-Object { [string]$_ }) -join ','`);
+  assert.equal(out, 'True,True,True,True,True,True,True');
+});
+
+test('Supervisor：/api/status 的 instance.ok=false → Snapshot 帶說明（照原因代碼）；ok=true → 沒有說明', { skip: !win, timeout: 120000 }, async () => {
+  const cases = [
+    { instance: { ok: false, reasonCode: 'CLEANUP_INCOMPLETE', reason: 'x' }, want: `[ImtTray.Logic]::InstanceNotice($true, $false, 'CLEANUP_INCOMPLETE')` },
+    { instance: { ok: false, reasonCode: 'INSTANCE_FILE', reason: 'x' }, want: `[ImtTray.Logic]::InstanceNotice($true, $false, 'INSTANCE_FILE')` },
+    { instance: { ok: true, reasonCode: null, reason: null }, want: '$null' },
+  ];
+  let script = '$r = @()\n';
+  for (const c of cases) {
+    const dir = fs.mkdtempSync(path.join(root, 'n-'));
+    const port = await freePort();
+    makeFakeServer(dir, port, 'tok-n', { instance: c.instance });
+    script += `
+$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${dir}', '${path.join(dir, 'logs', 'server.log')}')
+[void]$sup.Start()
+${waitState('Running')}
+$want = ${c.want}
+$r += ([string]$s.State + ':' + [string]($s.InstanceNotice -eq $want) + ':' + [string]($null -eq $s.InstanceNotice))
+$sup.Stop()
+${waitState('Stopped')}
+`;
+  }
+  const out = await ps(`${script}\n$r -join ','`);
+  assert.equal(out, 'Running:True:False,Running:True:False,Running:True:True');
+});
+
+test('imt-tray.ps1 讀的 Snapshot 欄位都是 ImtTray.cs 宣告過的（PowerShell 讀到打錯的屬性名只會安靜拿到空值）', () => {
+  const cs = fs.readFileSync(CS, 'utf8');
+  const cls = /public class Snapshot\s*\{([\s\S]*?)\n {4}\}/.exec(cs);
+  assert.ok(cls, '找不到 Snapshot 類別');
+  const fields = new Set([...cls[1].matchAll(/public\s+[\w.<>?[\]]+\s+(\w+)\s*;/g)].map((m) => m[1]));
+  assert.ok(fields.has('State') && fields.has('InstanceNotice'), [...fields].join(','));
+  const ps1 = fs.readFileSync(path.join(__dirname, '..', 'tray', 'imt-tray.ps1'), 'utf8');
+  // $s.Stop() 這類後面接括號的是方法呼叫（背景工作裡 $s 是 Supervisor），不算欄位
+  // 另一種讀法是直接接在 $sup.Snap() 後面
+  const used = new Set([...ps1.matchAll(/(?:\$s|\.Snap\(\))\.(\w+)(?!\w|\()/g)].map((m) => m[1]));
+  assert.ok(used.has('InstanceNotice'), '選單要讀 InstanceNotice');
+  assert.ok(used.has('Port'), '要認得 $sup.Snap().Port 這種讀法');
+  for (const name of used) assert.ok(fields.has(name), `imt-tray.ps1 讀了 ${name}，Snapshot 沒有這個欄位`);
 });
 
 test('Supervisor：連接埠已被別人占用 → 不啟動、狀態是另一個伺服器', { skip: !win, timeout: 120000 }, async () => {
