@@ -5889,7 +5889,9 @@
     clearTimeout(whisperPollTimer);
     whisperPollTimer = null;
     if (show) {
-      $('live-whisper-state').textContent = whisperEngineLabel(w) + whisperStateText(w) + (state.whisperStale ? t('iso.sep') + t(tk('live.whisperUnreachable')) : '');
+      // 伺服器這次沒有實例 → 語音辨識（兩個引擎共用同一個子行程）也不會啟動：寫和「模型」分頁同一句原因，不寫成一般的載入失敗
+      var blockedKey = plamoBlockedKey();
+      $('live-whisper-state').textContent = (blockedKey ? t(blockedKey) : whisperEngineLabel(w) + whisperStateText(w)) + (state.whisperStale ? t('iso.sep') + t(tk('live.whisperUnreachable')) : '');
       $('live-whisper-release').disabled = state.whisperReleaseBusy === true || !whisperCanRelease(w);
     }
     if (!on || state.page !== 'live' || document.hidden) return;
