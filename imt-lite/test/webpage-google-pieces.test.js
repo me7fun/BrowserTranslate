@@ -189,3 +189,63 @@ test('目標 zh-TW、某一片回簡體 → 那一片先轉繁體（標籤齊全
   assert.match(out2.items[0].text, /\. \S/, '片與片之間有空格');
   assert.ok(d2.sets.some((s) => s.k === keyOf(zh, 2, 'en')));
 });
+
+// ---- 獨立審查後補的檢查（切片只驗標籤不夠）----
+const { splitHtmlSentences } = require('../plamo-translate');
+
+test('切片只在句子之間切：長句不在中間切（自己一片）；只有一句的段落不重送；標籤對裡的句號不算切點', async () => {
+  // 兩句：短的 + 比上限長的（上限＝段長一半）
+  const two = `${M(1, 'Kettles')} boil water. They are used in almost every single kitchen around the world every single day for boiling water on a ${M(2, 'stove')} or with electricity today.`;
+  const html = toTag(two);
+  const pieces = splitHtmlSentences(html, Math.ceil(html.length / 2));
+  assert.deepEqual(pieces.map((p) => p.text), [toTag(`${M(1, 'Kettles')} boil water.`), html.slice(html.indexOf('They'))]);
+  assert.equal(pieces.map((p) => p.text + p.sep).join(''), html, '所有字都在');
+  // 標籤對裡的句號
+  const inTag = toTag(`See ${M(1, 'Mr. Smith. Jr')} for details and more information here. Then go home.`);
+  assert.ok(splitHtmlSentences(inTag, 40).every((p) => balanced(p.text)));
+  // 一整句（沒有句子邊界）→ 一片 → 不重送
+  const one = `${M(1, 'Kettles')} are vessels used for boiling water on a stove or with electricity in almost every kitchen around the ${M(2, 'world')} today`;
+  const loop1 = `${M(1, '水壺')}${'是用來燒水的容器，'.repeat(6)}${M(2, '世界')}`;
+  const g = fakeGoogle(one, toTag(loop1), (t) => good(t));
+  const { deps, logs } = makeDeps(g);
+  const out = await translateWebpage({ items: [{ id: 'a', text: one, units: 2 }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: one, fallback: true }]);
+  assert.equal(g.calls.length, 1, '沒有重送');
+  assert.ok(!/pieceRetry/.test(infoOf(logs)));
+});
+
+test('切片重送：某一片的句子被丟掉（只回標籤）、或原樣退回沒翻 → 那一段維持 fallback、不寫快取', async () => {
+  const cases = [
+    ['句子不見', (t, i) => (i === 1 ? mapPiece(t, () => '', (k) => `<a i=${k}>詞${k}</a>`) : good(t))],
+    ['沒翻', (t, i) => (i === 1 ? t : good(t))],
+  ];
+  for (const [name, piece] of cases) {
+    const g = fakeGoogle(SRC, toTag(LOOP), piece);
+    const { deps, sets, logs } = makeDeps(g);
+    const out = await translateWebpage({ items: [{ id: 'a', text: SRC, units: 6 }] }, deps).promise;
+    assert.deepEqual(out.items, [{ id: 'a', text: SRC, fallback: true }], name);
+    assert.equal(sets.length, 0, `${name}：不寫快取`);
+    assert.match(infoOf(logs), /pieceRetry=1 pieceFixed=0/, name);
+  }
+});
+
+test('切片重送：目標中文、前一片以英文詞結尾而後一片以英文詞開頭 → 補一個空格不黏字；一批最多重送 20 段；時間共用', async () => {
+  const g = fakeGoogle(SRC, toTag(LOOP), (t, i) => (i === 0 ? `${good(t)}Apple` : `Watch${good(t)}`));
+  const { deps } = makeDeps(g);
+  const out = await translateWebpage({ items: [{ id: 'a', text: SRC, units: 6 }] }, deps).promise;
+  assert.equal(out.items[0].inline, true);
+  assert.ok(out.items[0].text.includes('Apple Watch'), out.items[0].text);
+
+  // 25 段都不合格 → 只重送 20 段；重送的時限不超過「兩個時限」剩下的
+  const many = Array.from({ length: 25 }, (_, n) => SRC.replace('Kettles', `Kettles${n}x`));
+  const calls = [];
+  const g2 = { translateBatch: async (texts, opts) => { calls.push({ n: texts.length, timeoutMs: opts.timeoutMs }); return texts.map((t) => (many.some((s) => toTag(s) === t) ? toTag(LOOP) : good(t))); } };
+  const d2 = makeDeps(g2);
+  const out2 = await translateWebpage({ items: many.map((text, n) => ({ id: `p${n}`, text, units: 6 })) }, d2.deps).promise;
+  assert.equal(out2.items.filter((it) => it.inline).length, 20);
+  assert.equal(out2.items.filter((it) => it.fallback).length, 5);
+  assert.match(infoOf(d2.logs), /pieceRetry=20 pieceFixed=20/);
+  const budget = d2.deps.store.get().timeouts.webpage * 1000;
+  assert.equal(calls[0].timeoutMs, budget);
+  assert.ok(calls[1].timeoutMs > budget && calls[1].timeoutMs <= 2 * budget, `重送拿剩下的時間：${calls[1].timeoutMs}`);
+});

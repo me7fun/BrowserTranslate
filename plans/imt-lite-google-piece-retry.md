@@ -19,7 +19,7 @@ Google 偶爾把一整段翻成「同一句重複很多次」（英文維基 Ket
 | 每片 ≤200（4 片） | 同上 |
 | 每片 ≤300（3 片） | 同上，讀起來最通順（片越大越通順） |
 
-切片用現成的 `splitHtmlForPlamo`（PLaMo 長段落在用：標籤整對不切開，先句末、再逗號／空白）。
+切片只在句子之間切（`splitHtmlSentences`：標籤整對不切開；相鄰的句子合併到不超過上限，比上限長的句子自己一片）。不在句子中間切——半句各自翻再接起來語序會錯，而且結構上驗不出來（獨立審查後修訂；原本用 `splitHtmlForPlamo`，會退到逗號／空白）。
 
 ## 三、做法（只改伺服器 `webpage.js` 的 Google 路徑；不動腳本）
 
@@ -28,11 +28,11 @@ Google 偶爾把一整段翻成「同一句重複很多次」（英文維基 Ket
 1. 候選＝這次**帶 units、而且 `inlineOk` 不合格**的段落（`why === 'inline'`：繞圈、標記掉了、標記外全空）。
    帶 marks 的不做（它不合格多半是順序被搬動，切片幫不上；數量多，重送會讓請求量加倍）。
 2. 每段：`html = toHtml(text)`，每片上限 `max = min(300, max(80, ceil(html.length / 2)))`，
-   `pieces = splitHtmlForPlamo(html, max)`；切不出 2 片以上的不重送。
-3. 所有候選段的片合成**一次** `translateBatch`（html 模式；和第一次同樣的逾時、金鑰）。
+   `pieces = splitHtmlSentences(html, max)`；切不出 2 片以上的（只有一句）不重送。一批最多重送 20 段。
+3. 所有候選段的片合成**一次** `translateBatch`（html 模式；和第一次同樣的金鑰）。時間：重送和它的簡轉繁共用「第一次＋簡轉繁」兩個時限剩下的部分（剩不到 3 秒就不重送）——整個請求最久和沒有重送時一樣。
 4. 目標 zh-TW：片的譯文照現有規則做簡體轉繁體（共用 `toHant`；轉換後那一片標籤不齊就留轉換前的）。
-5. 每段：每一片的標籤編號要和那一片原文完全相同（`sameTags`，從 `plamo-translate.js` 匯出共用）→
-   接回（原文片與片之間的空白：目標是中日文不放、其他語言放）→ `fromHtml` → `inlineOk`（含繞圈檢查）。
+5. 每段：每一片的標籤編號要和那一片原文完全相同（`sameTags`，從 `plamo-translate.js` 匯出共用）、那一片的句子沒被丟掉（`inlinePieceOk`）、不是原樣退回沒翻（`pieceUntranslated`）→
+   接回（原文片與片之間的空白：目標是中日文不放、其他語言放；中日文時前片以拉丁字母／數字結尾、後片以拉丁字母／數字開頭仍補一個空格）→ `fromHtml` → `inlineOk`（含繞圈檢查）。
    合格 → 當這段的譯文：寫快取、回 `inline:true`、從 fallback 名單拿掉。不合格 → 維持 fallback（腳本逐節點翻，和現在一樣）。
 6. 重送那一次呼叫失敗（Google 錯誤、逾時）→ 記警告、維持 fallback，**不讓整個請求失敗**；
    取消／關機照舊往上丟（和 `toHant` 同一套）。第一次就有整組失敗（`firstErr`）時不重送。
@@ -49,7 +49,7 @@ Google 偶爾把一整段翻成「同一句重複很多次」（英文維基 Ket
 - 有不合格段落時多一次 Google 呼叫（那一筆請求多等一次翻譯的時間）；這種段落很少（先前兩頁 380 段 1 段）。
 - 目標 zh-TW 而重送的片回簡體時，另外加簡體轉繁體的呼叫：最多 3 輪（見 `plans/imt-lite-google-html.md`「後續：簡體轉繁體」），所以最多再多 3 次。
 
-## 四、測試（`webpage-loop.test.js`）
+## 四、測試（`test/webpage-google-pieces.test.js`）
 
 - 整段回繞圈譯文、切片後各片回正常譯文 → 那段 `inline:true`、寫快取、log 有 `inlineFail=1 pieceRetry=1 pieceFixed=1`；
   第二次呼叫送的是切好的片（每片標籤成對）、html 模式。
