@@ -22,6 +22,8 @@ const { GLOSSARY_FALLBACK_MODEL } = require('../glossary');
 
 const FAKE_CLAUDE = path.join(__dirname, 'fixtures', 'fake-claude.js');
 const FAKE_LLAMA = path.join(__dirname, 'fixtures', 'fake-llama-server.js');
+// srv.children 也記 claude 的版本查詢／自檢子行程（整套平行跑、機器忙時可能還沒結束）：常駐規則只數 llama-server
+const llamaKids = (s) => [...s.srv.children].filter((c) => (c.spawnargs || []).includes(FAKE_LLAMA)).length;
 
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-plamo-routes-')); });
@@ -132,10 +134,10 @@ test('常駐規則（HTTP）：伺服器啟動時已有功能選 PLaMo 就載入
   assert.deepEqual([st.plamo.features, st.plamo.serverFound, st.plamo.modelFound], [['webpage', 'live'], true, true]);
   assert.equal((await s.put({ live: { engine: 'claude' } })).status, 200);
   await sleep(250);
-  assert.equal(s.srv.children.size, 1, '直播改回 Claude、網頁還選著：llama-server 不停');
+  assert.equal(llamaKids(s), 1, '直播改回 Claude、網頁還選著：llama-server 不停');
   assert.equal((await s.status()).plamo.state, 'loaded');
   assert.equal((await s.put({ models: { webpage: 'haiku' } })).status, 200);
-  await until(() => s.srv.children.size === 0, '全部不選 → 倒數後停');
+  await until(() => llamaKids(s) === 0, '全部不選 → 倒數後停');
 });
 
 test('網頁翻譯（PLaMo）：回應格式同 Claude（items 同數量同順序、id 原樣、空白段原樣）；不呼叫 claude；快取鍵 model plamo＋詞彙表指紋、思考開關不影響；詞彙表改了不命中舊譯文', async (t) => {
@@ -411,13 +413,13 @@ test('Codex#3 常駐只看模型／引擎選擇、不看功能開關：關掉輸
   await until(async () => (await s.status()).plamo.state === 'loaded', 'loaded');
   assert.equal((await s.put({ input: { enabled: false } })).status, 200);
   await sleep(300);
-  assert.equal(s.srv.children.size, 1, '輸入框關掉、模型仍選 PLaMo：不釋放');
+  assert.equal(llamaKids(s), 1, '輸入框關掉、模型仍選 PLaMo：不釋放');
   assert.deepEqual((await s.status()).plamo.features, ['input']);
   assert.equal((await s.put({ models: { input: 'haiku' }, live: { engine: 'plamo', enabled: false } })).status, 200);
   await sleep(300);
-  assert.equal(s.srv.children.size, 1, '直播停用、引擎仍是 plamo：不釋放');
+  assert.equal(llamaKids(s), 1, '直播停用、引擎仍是 plamo：不釋放');
   assert.equal((await s.put({ live: { engine: 'claude' } })).status, 200);
-  await until(() => s.srv.children.size === 0, '都不選才釋放');
+  await until(() => llamaKids(s) === 0, '都不選才釋放');
 });
 
 test('Codex#5 字幕的前文：取送來的前文最後 2 句（合計有上限）先翻、當第一句的上下文；快取鍵只含實際送進推論的前文', async (t) => {
@@ -501,5 +503,5 @@ test('A12 懸浮球面板換網頁模型：meta.webpageModels 依 PLaMo 檔案�
   r = await quick(s, { webpageModel: 'haiku', targetLang: 'ja' });
   assert.equal(r.status, 200, r.text);
   assert.deepEqual([disk(s).models.webpage, disk(s).general.targetLang], ['haiku', 'ja']);
-  await until(() => s.srv.children.size === 0, '改走 → 倒數後釋放');
+  await until(() => llamaKids(s) === 0, '改走 → 倒數後釋放');
 });
