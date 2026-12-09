@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.30
+// @version      0.15.31
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.30';
+const VERSION = '0.15.31';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -3024,6 +3024,14 @@ function webMarkJoin(tmpl, segs) {
 // 只標「行內元素單位」（連結、粗體、引用編號），單位之間的字不標、讓模型自由寫；譯文回來照標記出現的先後搬元素。
 // 送出時 item 帶 units＝單位數（和 marks／keep／frag 互斥；同一批不可同時有帶 marks 與帶 units 的段落）。
 
+// 引用標記：<sup> 裡的字合起來是「[＋最多 20 個字＋數字＋]」（[注釈 1]、[note 2]、[nb 3]）。只在這個元素有好幾個文字節點時問
+// （inlineEligible）：是 → 整個當原樣單位（不翻、跟著搬）。[citation needed] 這種沒有編號的說明不算（它要翻）
+const WEB_CITE_MARK_RE = /^\[[^[\]]{0,20}\d{1,4}\]$/;
+function webCiteMark(tag, texts) {
+  if (String(tag).toUpperCase() !== 'SUP' || !Array.isArray(texts)) return false;
+  return WEB_CITE_MARK_RE.test(texts.map((s) => String(s)).join('').replace(/\s+/g, ''));
+}
+
 // tmpl／segs 同 webMarkEncode；unitOf[i]＝第 i 個文字節點屬於第幾個單位（0 起算、依網頁上的先後；段落直屬的文字是 -1）。
 // 同一個單位的多個文字節點合成一段（引用編號 [17] 實際是三個文字節點）。空白照 tmpl：節點之間有空白才放一個，
 // 單位頭尾的空白放在標記外面。回 { text, units, esc }；原文的 ⟦⟧ 先換成 〚〛（esc），同段也有 〚〛 換不回來 → null
@@ -5124,6 +5132,7 @@ const pure = {
   webMarkEncode,
   webMarkDecode,
   webMarkJoin,
+  webCiteMark,
   webInlineEncode,
   webInlineSplit,
   webInlineDecode,
@@ -11369,7 +11378,10 @@ function startWebpage(diag, loaderHost, live) {
     const unitOf = new Array(P.tn.length).fill(-1);
     let words = 0;
     for (const [k, list] of unitAt) {
-      const real = list.filter((i) => !P.tn[i].code && WEB_LETTER_RE.test(P.tn[i].text));
+      let real = list.filter((i) => !P.tn[i].code && WEB_LETTER_RE.test(P.tn[i].text));
+      // 帶字的引用標記拆成好幾個文字節點（日文維基的 [注釈 1]＝「[」「注釈」「 1」「]」）：當原樣單位——不翻、整個跟著搬
+      // （和 [17] 同一種待遇；不這樣整段會因為 nested 退回舊格式）。只有一個文字節點的照舊當可翻單位，不改既有行為
+      if (real.length && list.length !== 1 && webCiteMark(tagOf(kids[k]), list.map((i) => P.tn[i].text))) real = [];
       if (real.length && list.length !== 1) return no('nested');
       if (real.length) words++;
       for (const i of list) unitOf[i] = els.length;
