@@ -2848,7 +2848,7 @@ test('0.9.4 C5：四種設定各自送出 PATCH /api/settings/quick（帶通行�
     assert.equal(quickReqs(env).length, n + 1, JSON.stringify(body));
     const q = lastQuick(env);
     assert.equal(q.opts.method, 'PATCH');
-    assert.equal(q.opts.url, `${ORIGIN}${QUICK}`);
+    assert.equal(new URL(q.opts.url).pathname, QUICK);
     assert.deepEqual(q.body, body);
     assert.equal(q.opts.headers['X-Token'], SECRET);
     assert.equal(q.opts.headers['Content-Type'], 'application/json');

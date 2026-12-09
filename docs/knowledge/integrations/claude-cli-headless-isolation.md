@@ -2,10 +2,11 @@
 type: Guide
 title: 由程式呼叫 claude -p 要帶整組隔離旗標並自檢
 description: 不隔離的話，使用者平常的 Claude Code 設定（略過權限確認、全部工具、外掛）會被帶進程式啟動的 claude；要整組旗標一起用，並在啟動時驗證工具清單是空的。
-tags: [claude-cli, headless, isolation, security, windows, thinking, json-schema, output-format, image-input]
+tags: [claude-cli, headless, isolation, security, windows, thinking, json-schema, output-format, image-input, latency, prompt-cache]
 status: stable
 sources:
   - plans/imt-lite-m1.md
+  - plans/imt-lite-speed.md
 ---
 
 # 由程式呼叫 claude -p 要帶整組隔離旗標並自檢
@@ -67,3 +68,20 @@ sources:
 - 通則：凡是程式判斷得出來的事（格式、欄位、長度、有沒有保留網址），就用程式檢查，不要為了檢查再叫一次模型。程式檢查不花用量、幾乎不花時間；多叫一次模型要等它讀、想、回，又慢又貴。
 - 只有程式判斷不了的事（譯文通不通順、意思對不對）才值得交給模型，而且要先確認這一步的等待使用者等得起。
 - 形狀複雜、一次回很多筆、漏一筆代價高的用途（例如整批字幕）可以繼續帶，換取格式穩定；要不要帶以實測的耗時與失敗率決定。
+
+## 每次呼叫的時間組成與能省的部分
+
+一次 `claude -p` 呼叫的時間大致分四段（例：Haiku、思考關、一批約 640 個輸出 token）：
+
+| 階段 | 時間 |
+|---|---|
+| 啟動行程到 `init`（Claude Code 自己的啟動） | 約 0.7–0.8 秒 |
+| `init` 到第一個字 | 約 1.0–1.2 秒 |
+| 產生輸出 | 和輸出長度成正比（例中約 3.3 秒） |
+| 結果行出來到行程真的結束 | 約 0.5 秒 |
+
+- **讀到結果行就可以先用**：stream-json 的 `type:"result"` 那一行出來，結果就已經完整；不必等行程結束，行程的收尾交給背景處理。
+- **啟動時間可以移出等待**：用 `--input-format stream-json` 先把行程開好放著，有工作再寫入訊息，送出到第一個字的時間就少掉啟動那一段。一個行程只送一則訊息、用完就讓它結束，就不會變成越接越長的對話。
+- **隔離檢查的時機**：用 stream-json 輸入時，`init` 那一筆要等送出第一則訊息之後才出現，所以做不到「先驗完隔離、再送內容」。只能在發布任何結果（含邊收邊顯示的部分結果）之前驗 `init`，不合格就丟掉輸出、結束行程。
+- **提示快取不一定有**：系統提示太短時根本不會快取。判斷方法是看結果裡 `usage` 的 `cache_read_input_tokens` 與 `cache_creation_input_tokens` 是不是都是 0，不要假設有快取。就算有，省的也只是讀輸入的時間，產生輸出的時間不會變。
+- **要縮短等待，優先縮短輸出**：產生輸出通常是最大的一段，一次要的輸出越少（例如一批的段數少一點），回得越快。

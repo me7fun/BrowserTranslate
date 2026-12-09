@@ -34,6 +34,7 @@
 
 ## 計畫審查紀錄
 - Claude 撰寫 → Codex plan-review 1 次（needs-attention，8 點）→ 全部採納（修訂 1–8）。
+- 實作後 Codex 審 diff 1 次（1 條：重複的一串台詞會讓偏移跳到另一處）→ 已修＋回歸測試。
 
 ## 不做什麼
 

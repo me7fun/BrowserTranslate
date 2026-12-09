@@ -44,7 +44,7 @@ test('Codex#1 matchWebItems：伺服器標 fallback:true 的段保留這個標�
     [{ id: 'a', text: 'x', fallback: true }, { id: 'b', text: '譯:y' }]);
 });
 
-test('0.14.0 提示文字三語都有，寫明去設定頁「模型」分頁或改回 Claude；版本 0.14.4', () => {
+test('0.14.0 提示文字三語都有，寫明去設定頁「模型」分頁或改回 Claude；版本 0.14.5', () => {
   for (const lang of ['zh-TW', 'en', 'ja']) {
     const s = us.t('plamoUnavailable', lang);
     assert.ok(typeof s === 'string' && s.trim() && s !== 'plamoUnavailable', lang);
@@ -53,5 +53,5 @@ test('0.14.0 提示文字三語都有，寫明去設定頁「模型」分頁或�
   assert.match(us.t('plamoUnavailable', 'zh-TW'), /模型/);
   assert.match(us.t('plamoUnavailable', 'en'), /Models/);
   assert.match(us.t('plamoUnavailable', 'ja'), /モデル/);
-  assert.equal(us.VERSION, '0.15.3');
+  assert.equal(us.VERSION, '0.15.4');
 });

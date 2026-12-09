@@ -4,22 +4,28 @@
 
 最後更新：2026-12-09
 
-## 先看這裡：未完成的工作（2026-12-09 換電腦時記）
+## 先看這裡：未完成的工作（2026-12-09 在新電腦接手後記）
 
-`main` 已上線到腳本 0.14.1（直播字幕跟「閱讀方式」走、切句縮短）；另外已上線 PLaMo 模型大小選項（2B 預設／8B）與「語音辨識立即釋放」按鈕。下面三件做到一半，各放在自己的分支，都從 `main` 的 325380a 分出來：
+`main` 目前是腳本 0.14.4：0.14.1 之後又合進兩件（都過了 Codex 審 diff、`npm test` 全過，**還沒真機驗收**）：
 
-| 分支 | 內容 | 計畫檔 | 狀態 | 接著做 |
+| 內容 | 計畫檔 | Codex 審 diff | 還要做 |
+| --- | --- | --- | --- |
+| 影片字幕自動對齊（避開廣告時間）、常駐狀態標籤、`<` `>` 每次調 0.5 秒（腳本 0.14.3） | `plans/imt-lite-subtitle-sync.md` | 1 次、1 條（重複的一串台詞會讓偏移跳到另一處）已修 | 真機：Prime Video《極限返航》片頭到 6:38、跨過 30:46 的廣告、片尾；`<` `>` 實按 |
+| 圖片字多的大圖：上限 200 塊、提示詞 image-v4 精簡格式、部分結果不快取、擦字保護、執行中可取消（腳本 0.14.4；程式裡原本標 0.14.2 的地方已改成 0.14.4） | `plans/imt-lite-image-dense.md` | 1 次、3 條（物件少了 src／dst 被當同文塊；保護框被重疊的框蓋到；空的部分結果顯示成沒有字）已修 | 真 Claude 跑一張字多的大圖（記塊數、耗時）；真機用 X 上字多的大圖截圖驗收 |
+
+還在分支上、沒合進 `main`：
+
+| 分支 | 內容 | 計畫檔 | 狀態 | 還要做 |
 | --- | --- | --- | --- | --- |
-| `imt-write` | 影片字幕：自動對齊（避開廣告時間）、常駐狀態標籤、`<` `>` 每次調 0.5 秒（±10 秒、逐作品記住），腳本 0.14.3 | `plans/imt-lite-subtitle-sync.md` | 程式寫完，`npm test` 1727/1727 全過 | 送 Codex 審 diff → 合進 `main` → 真機驗收（Prime Video《極限返航》：片頭到 6:38、跨過 30:46 的廣告、片尾） |
-| `imt-fix` | 圖片：字多、大圖跑不出來（上限 80 塊 → 200、提示詞 image-v4 精簡格式、部分結果不快取、擦字保護），腳本 0.14.2 | `plans/imt-lite-image-dense.md` | 做到一半（伺服器端與提示詞大致完成；最後在改計時器相關測試，測試還沒全跑） | 跑 `npm test` 修到全過 → 對照計畫補完 → Codex → 上線 → 用 X 上字多的大圖驗收 |
-| `imt-web2` | 網頁「僅顯示譯文」改版：依內容類型處理、原地換字（不再插譯文再藏原文）、每個文字節點一個標記、套用前檢查擁有權 | `plans/imt-lite-web-redesign.md`（前一版逐症狀修的 `plans/imt-lite-web-fixes2.md` 只沿用分段、展開補翻、讀屏文字） | 做到一半（還沒跑真 Claude 測試與全部測試） | 跑測試 → 用 `imt-lite/test/fixtures/web-types/` 類型測試頁驗 → Codex → 各站驗收（GAAHLERI、NITORI、Allbirds、Ars Technica、花王、Prime Video 作品簡介、維基、CAPCOM） |
+| `imt-web2` | 網頁「僅顯示譯文」改版：原地換字、每個文字節點一個標記、套用前檢查擁有權、展開補翻（腳本 0.15.0） | `plans/imt-lite-web-redesign.md` | 已併入最新 `main`、`npm test` 全過；Codex 審 diff 1 次、1 條（整頁藏在 `<html>` 上時解除不重掃）已修；真 Claude 標記冒煙 8/8 | 真機：先跑 `imt-lite/test/fixtures/web-types/` 三頁（靜態伺服器腳本要自己放 scratchpad，只綁 127.0.0.1），再跑 GAAHLERI、NITORI、Allbirds、Ars Technica、花王、Prime Video 作品簡介、維基、CAPCOM；都過了才合進 `main` |
 
-接手步驟：
+`imt-web2` 的已知限制：僅譯文模式下一段超過 60 個文字節點整段不翻（見計畫檔「已知限制」），驗收時在維基看會不會遇到。
 
-1. `git fetch`，`git worktree add .claude/worktrees/<名稱> <分支>`（或直接 `git checkout <分支>`）。
-2. 先讀該分支的計畫檔（含「審查後修訂」與審查紀錄），再看 `git diff main...<分支>`。
-3. 三個分支都改了 `translate.user.js` 與幾個共用測試，合進 `main` 時一個一個來，後合的要重新整合版本號（0.14.2／0.14.3 依合入順序調整）。
-4. 新電腦要先裝好本機環境才能真機驗收：`imt-lite/config.json`（通行碼，不在 git）、Python venv（Whisper、opencv、pillow）、PLaMo 的 llama-server 與模型檔（不在 git），伺服器 `node imt-lite/server.js`。
+換電腦要注意：
+
+1. Windows 要先 `git config core.autocrlf false` 再 checkout（設定頁測試照 LF 解析；CRLF 會讓約 95 個測試失敗）。
+2. 本機環境：`imt-lite/config.json`（通行碼，不在 git，第一次啟動自動建立）、Python venv `%LOCALAPPDATA%\imt-lite\whisper-venv`（`opencv-python-headless`、`pillow`、`faster-whisper`；沒有 venv 時真 renderer 與切句測試會略過；venv 有了但缺 `faster-whisper` 時切句測試會失敗）、PLaMo 的 llama-server 與模型檔（不在 git）。
+3. 整套測試和別的重負載同時跑時，「行程都已結束」「逾時」這類計時測試偶爾失敗；單獨重跑會過。
 
 還在等使用者回答：A66 —《極限返航》字幕從第幾分鐘開始對不上（決定驗收重點；不回答就照上面三個時間點驗）。
 

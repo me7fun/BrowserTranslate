@@ -37,6 +37,7 @@
 
 ## 計畫審查紀錄
 - Claude 撰寫 → Codex plan-review 1 次（needs-attention，8 點）→ 全部採納（修訂 1–8）。
+- 實作後 Codex 審 diff 1 次（3 條：物件少了 src／dst 被當同文塊、保護框被重疊的框蓋到、空的部分結果顯示成沒有字）→ 全部已修＋回歸測試。
 
 ## 不做什麼
 
