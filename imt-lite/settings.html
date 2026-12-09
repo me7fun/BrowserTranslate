@@ -1367,11 +1367,28 @@
               </div>
               <div class="imt-row-ctl" id="slot-live-model"></div>
             </div>
-            <!-- 語音辨識模型：只收 config.js 的 WHISPER_MODELS（修訂 5：不給任意字串） -->
+            <!-- 辨識引擎（live.asrEngine）：Whisper｜Haas-ja（使用者自己開著的 speech serve）。舊伺服器沒有這個鍵 → 整列藏起來。
+                 選 Haas 時下面多三行：注意事項、服務狀態（/api/status 的 haas）、唯讀的位址與模型名。
+                 位址與模型名只顯示、不能改（只能手動改 config.json）：設定頁能改的話，拿到通行碼的程式就能把直播的聲音改送到本機別的連接埠 -->
+            <div class="imt-row" id="row-live-asr" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-live-asr" data-i18n="live.asrTitle"></div>
+                <div class="imt-row-desc" data-i18n="live.asrDesc"></div>
+                <div id="live-asr-haas" hidden>
+                  <div class="imt-row-desc imt-row-warn" data-i18n="live.asrHaasDesc"></div>
+                  <div class="imt-row-desc imt-row-warn" id="live-asr-haas-state"></div>
+                  <div class="imt-row-desc"><code id="live-asr-haas-url"></code> <code id="live-asr-haas-model"></code></div>
+                  <div class="imt-row-desc" data-i18n="live.asrHaasLocked"></div>
+                </div>
+              </div>
+              <div class="imt-row-ctl" id="slot-live-asr"></div>
+            </div>
+            <!-- 語音辨識模型：只收 config.js 的 WHISPER_MODELS（修訂 5：不給任意字串）。選 Haas 時說明換成「用不到」那一句 -->
             <div class="imt-row">
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-live-whisper" data-i18n="live.whisperTitle"></div>
-                <div class="imt-row-desc" data-i18n="live.whisperDesc"></div>
+                <div class="imt-row-desc" id="live-whisper-desc" data-i18n="live.whisperDesc"></div>
+                <div class="imt-row-desc" id="live-whisper-desc-haas" data-i18n="live.whisperDescHaas" hidden></div>
               </div>
               <div class="imt-row-ctl" id="slot-live-whisper"></div>
             </div>
@@ -2211,6 +2228,8 @@
       "err.WHISPER_CRASHED": "語音辨識程式意外結束",
       "err.WHISPER_TIMEOUT": "語音辨識逾時",
       "err.WHISPER_TRANSCRIBE_ERROR": "這段語音辨識失敗",
+      "err.HAAS_UNAVAILABLE": "連不上 Haas 服務（請先啟動 speech serve，或把辨識引擎改回 Whisper）",
+      "err.HAAS_MODEL_MISSING": "Haas 服務裡找不到設定的模型（請確認 speech serve 載入的模型名）",
       "err.SESSION_REPLACED": "直播字幕已在別的分頁開始",
       "err.SESSION_NOT_FOUND": "直播字幕的工作階段已結束",
       "nav.live": "直播字幕",
@@ -2255,6 +2274,17 @@
       "live.whisperError": "出錯",
       "live.whisperRelease": "立即釋放",
       "live.whisperUnreachable": "讀不到最新狀態（顯示的是上次讀到的），稍後會再試",
+      "live.asrTitle": "辨識引擎",
+      "live.asrDesc": "把直播的聲音轉成文字的程式。Whisper 聽得懂多國語言；Haas-ja 只聽得懂日文，但快很多，日文也比較準。",
+      "live.asrWhisper": "Whisper（多國語言）",
+      "live.asrHaas": "Haas-ja（只有日文，較快）",
+      "live.asrHaasDesc": "Haas-ja 只聽得懂日文：不是日文的直播會出現亂七八糟的日文，要自己切回 Whisper。要先自己開著 speech.exe serve Haas-ja-v1.0；沒開的話直播字幕會停下來顯示錯誤，不會自動改用 Whisper。",
+      "live.asrHaasOk": "Haas 服務：已連上",
+      "live.asrHaasDown": "Haas 服務：連不上（位址 {url}）",
+      "live.asrHaasNoModel": "Haas 服務：連上了，但找不到模型 {model}",
+      "live.asrHaasUnknown": "Haas 服務：還沒讀到狀態",
+      "live.asrHaasLocked": "位址與模型名只能看、不能在這裡改；要改請關掉伺服器後手動編輯 config.json 的 live.haasUrl／live.haasModel。不開放在這裡改，是避免拿到通行碼的程式把直播的聲音改送到這台電腦上別的連接埠。",
+      "live.whisperDescHaas": "選 Haas-ja 時用不到；切回 Whisper 時用這個模型。",
       "plamo.glTitle": "本機模型的詞彙表",
       "plamo.glDesc": "選「PLaMo 3（本機）」的功能都會用（網頁、反白、輸入框、影片字幕、直播字幕的快速模式）：句子裡出現左邊的詞時，要求本機模型照右邊翻。一行一條，寫成「原文 = 譯文」（最多 200 條、每邊 40 字）。常見的直播用語已內建（例如 スパチャ、草、boss），但只用在直播字幕；這裡補你常看的頻道或網站用語。改了之後，舊的本機譯文不會再沿用。",
       "plamo.glPlaceholder": "エイム = 瞄準\ncracked = 超強",
@@ -2316,6 +2346,8 @@
       "detail.live.plamoGlossary[*]": "每條都要有原文與譯文",
       "detail.live.plamoGlossary[*].source": "原文要 1 到 40 字，不能有「<|」",
       "detail.live.plamoGlossary[*].target": "譯文要 1 到 40 字，不能有「<|」",
+      "field.live.asrEngine": "直播字幕辨識引擎",
+      "detail.live.asrEngine": "必須是可用的選項",
 
       "misc.settings": "設定",
       "field.port": "Port",
@@ -2915,6 +2947,8 @@
       "err.WHISPER_CRASHED": "The speech recognition program stopped unexpectedly",
       "err.WHISPER_TIMEOUT": "Speech recognition timed out",
       "err.WHISPER_TRANSCRIBE_ERROR": "Couldn't recognize this piece of speech",
+      "err.HAAS_UNAVAILABLE": "Can't reach the Haas service (start speech serve first, or switch the recognition engine back to Whisper)",
+      "err.HAAS_MODEL_MISSING": "The configured model wasn't found in the Haas service (check which model speech serve loaded)",
       "err.SESSION_REPLACED": "Live captions started in another tab",
       "err.SESSION_NOT_FOUND": "The live captions session has ended",
       "nav.live": "Live captions",
@@ -2959,6 +2993,17 @@
       "live.whisperError": "Error",
       "live.whisperRelease": "Free now",
       "live.whisperUnreachable": "Couldn't read the latest state (showing the last one); will try again shortly",
+      "live.asrTitle": "Speech recognition engine",
+      "live.asrDesc": "The program that turns the stream's audio into text. Whisper understands many languages; Haas-ja understands only Japanese, but is much faster and more accurate for Japanese.",
+      "live.asrWhisper": "Whisper (many languages)",
+      "live.asrHaas": "Haas-ja (Japanese only, faster)",
+      "live.asrHaasDesc": "Haas-ja understands only Japanese: on a stream in another language you'll get garbled Japanese, so switch back to Whisper yourself. You need to keep speech.exe serve Haas-ja-v1.0 running yourself; if it isn't running, live captions stop and show an error. They don't switch to Whisper automatically.",
+      "live.asrHaasOk": "Haas service: connected",
+      "live.asrHaasDown": "Haas service: can't connect (address {url})",
+      "live.asrHaasNoModel": "Haas service: connected, but the model {model} wasn't found",
+      "live.asrHaasUnknown": "Haas service: status not read yet",
+      "live.asrHaasLocked": "The address and model name are shown here but can't be changed; to change them, stop the server and edit live.haasUrl / live.haasModel in config.json by hand. They aren't editable here so that a program that gets hold of the access token can't redirect the stream's audio to another port on this computer.",
+      "live.whisperDescHaas": "Not used while Haas-ja is selected; this model is used when you switch back to Whisper.",
       "plamo.glTitle": "Local model glossary",
       "plamo.glDesc": "Used by every feature set to \"PLaMo 3 (local)\" (web pages, selected text, input boxes, video subtitles, and live captions in fast mode): when a sentence contains the word on the left, the local model is asked to translate it as written on the right. One per line, written as \"original = translation\" (up to 200 lines, 40 characters per side). Common stream terms are built in (such as スパチャ, 草 and boss), but only for live captions; add terms from the channels or sites you visit here. After a change, earlier local translations are no longer reused.",
       "plamo.glPlaceholder": "エイム = aim\ncracked = insanely good",
@@ -3020,6 +3065,8 @@
       "detail.live.plamoGlossary[*]": "Each line needs an original and a translation",
       "detail.live.plamoGlossary[*].source": "The original must be 1 to 40 characters, without \"<|\"",
       "detail.live.plamoGlossary[*].target": "The translation must be 1 to 40 characters, without \"<|\"",
+      "field.live.asrEngine": "Live captions recognition engine",
+      "detail.live.asrEngine": "Must be one of the available options",
 
       "misc.settings": "Settings",
       "field.port": "Port",
@@ -3619,6 +3666,8 @@
       "err.WHISPER_CRASHED": "音声認識のプログラムが予期せず終了しました",
       "err.WHISPER_TIMEOUT": "音声認識がタイムアウトしました",
       "err.WHISPER_TRANSCRIBE_ERROR": "この部分の音声を認識できませんでした",
+      "err.HAAS_UNAVAILABLE": "Haas サービスに接続できません（先に speech serve を起動するか、認識エンジンを Whisper に戻してください）",
+      "err.HAAS_MODEL_MISSING": "設定したモデルが Haas サービスに見つかりません（speech serve が読み込んだモデル名を確認してください）",
       "err.SESSION_REPLACED": "ほかのタブでライブ字幕が始まりました",
       "err.SESSION_NOT_FOUND": "ライブ字幕のセッションは終了しています",
       "nav.live": "ライブ字幕",
@@ -3663,6 +3712,17 @@
       "live.whisperError": "エラー",
       "live.whisperRelease": "今すぐ解放",
       "live.whisperUnreachable": "最新の状態を読み取れません（前回の状態を表示しています）。少ししてから再試行します",
+      "live.asrTitle": "認識エンジン",
+      "live.asrDesc": "配信の音声を文字にするプログラムです。Whisper は多くの言語に対応します。Haas-ja は日本語だけですが、ずっと速く、日本語の精度も高めです。",
+      "live.asrWhisper": "Whisper（多言語）",
+      "live.asrHaas": "Haas-ja（日本語のみ・高速）",
+      "live.asrHaasDesc": "Haas-ja は日本語しか聞き取れません。日本語以外の配信ではでたらめな日本語が出るので、自分で Whisper に戻してください。speech.exe serve Haas-ja-v1.0 を自分で起動したままにしておく必要があります。起動していないとライブ字幕は止まってエラーを表示し、自動で Whisper には切り替わりません。",
+      "live.asrHaasOk": "Haas サービス：接続済み",
+      "live.asrHaasDown": "Haas サービス：接続できません（アドレス {url}）",
+      "live.asrHaasNoModel": "Haas サービス：接続できましたが、モデル {model} が見つかりません",
+      "live.asrHaasUnknown": "Haas サービス：状態をまだ読み取れていません",
+      "live.asrHaasLocked": "アドレスとモデル名は表示のみで、ここでは変更できません。変更するにはサーバーを止めてから config.json の live.haasUrl／live.haasModel を手で編集してください。ここで変更できないのは、アクセストークンを手に入れたプログラムが配信の音声をこのパソコンの別のポートへ送らせるのを防ぐためです。",
+      "live.whisperDescHaas": "Haas-ja を選んでいる間は使いません。Whisper に戻したときにこのモデルを使います。",
       "plamo.glTitle": "ローカルモデルの用語集",
       "plamo.glDesc": "「PLaMo 3（ローカル）」を選んだ機能すべて（Web ページ、選択テキスト、入力欄、動画字幕、ライブ字幕の高速モード）で使います。文に左の語が出てきたら、右のとおりに訳すようローカルモデルに指示します。1 行に 1 つ、「原文 = 訳語」の形で書きます（最大 200 行、各 40 文字まで）。よく使う配信用語（スパチャ、草、boss など）は組み込み済みですが、ライブ字幕でだけ使います。よく見るチャンネルやサイトの用語をここに足してください。変更すると、以前のローカル訳は使い回されなくなります。",
       "plamo.glPlaceholder": "エイム = 瞄準\ncracked = 超強",
@@ -3724,6 +3784,8 @@
       "detail.live.plamoGlossary[*]": "各行に原文と訳語が必要です",
       "detail.live.plamoGlossary[*].source": "原文は 1～40 文字で、「<|」は使えません",
       "detail.live.plamoGlossary[*].target": "訳語は 1～40 文字で、「<|」は使えません",
+      "field.live.asrEngine": "ライブ字幕の認識エンジン",
+      "detail.live.asrEngine": "使用できる選択肢を指定してください",
 
       "misc.settings": "設定",
       "field.port": "ポート",
@@ -4032,6 +4094,10 @@
     { value: 'off', key: tk('live.shortcutOff') }
   ];
   var LIVE_WHISPER_MODELS = ['large-v3-turbo', 'large-v3', 'medium', 'small'];
+  // 辨識引擎＝config.js 的 LIVE_ASR_ENGINES（live.asrEngine）；舊伺服器沒有這個鍵 → 整列藏起來（renderLiveAsr）。
+  // 名稱是產品名，三種語言相同（狀態列顯示「實際在跑的引擎」用）
+  var LIVE_ASR_ENGINES = ['whisper', 'haas'];
+  var LIVE_ASR_NAMES = { whisper: 'Whisper', haas: 'Haas-ja' };
   // 快速模式（本機 PLaMo）：live.engine＝config.js 的 LIVE_ENGINES；releaseAfterSec 0–600；詞彙表上限＝MAX_PLAMO_GLOSSARY／MAX_PLAMO_TERM_CHARS。
   // 舊伺服器沒有這些鍵 → 對應的列與詞彙表區塊藏起來（renderLiveFast）
   var LIVE_ENGINES = ['claude', 'plamo'];
@@ -5368,6 +5434,11 @@
     labelId: 'lbl-live-shortcut',
     onChange: function (v) { save('live', { live: { shortcut: v } }); }
   });
+  var ddLiveAsr = createDropdown({
+    labelId: 'lbl-live-asr',
+    onChange: function (v) { save('live', { live: { asrEngine: v } }); }
+  });
+  $('slot-live-asr').appendChild(ddLiveAsr.el);
   $('slot-live-model').appendChild(ddLiveModel.el);
   $('slot-live-whisper').appendChild(ddLiveWhisper.el);
   $('slot-live-shortcut').appendChild(ddLiveShortcut.el);
@@ -5378,6 +5449,38 @@
     ddLiveModel.setOptions(models.map(function (v) { return { value: v, label: MODEL_LABELS[v] || String(v) }; }));
     ddLiveWhisper.setOptions(LIVE_WHISPER_MODELS.map(function (v) { return { value: v, label: v }; }));
     ddLiveShortcut.setOptions(LIVE_SHORTCUT_OPTIONS.map(function (o) { return { value: o.value, label: o.key ? t(o.key) : o.label }; }));
+    ddLiveAsr.setOptions(liveAsrOptions());
+  }
+  function liveAsrOptions() {
+    return LIVE_ASR_ENGINES.map(function (v) { return { value: v, label: t(v === 'haas' ? tk('live.asrHaas') : tk('live.asrWhisper')) }; });
+  }
+  // Haas 服務狀態一行：/api/status 的 haas（{ url, model, reachable, modelFound }；只在設定選了 Haas 時才有）。
+  // 還沒讀到、讀不到、或剛切到 Haas 還沒重讀 → 「還沒讀到狀態」
+  function haasStateText(h) {
+    if (!h || typeof h.reachable !== 'boolean') return t(tk('live.asrHaasUnknown'));
+    if (!h.reachable) return t(tk('live.asrHaasDown'), { url: typeof h.url === 'string' ? h.url : '—' });
+    if (h.modelFound !== true) return t(tk('live.asrHaasNoModel'), { model: typeof h.model === 'string' ? h.model : '—' });
+    return t(tk('live.asrHaasOk'));
+  }
+  // 辨識引擎那一列：伺服器沒有 live.asrEngine（舊伺服器）→ 整列藏起來、不碰欄位。選 Haas 時顯示注意事項、服務狀態、
+  // 唯讀的位址與模型名（只來自 /api/status；設定頁讀不到、也送不出這兩個鍵），並把「語音辨識模型」的說明換成「用不到」那一句。
+  // renderLive()、讀完狀態、切換語言都會呼叫
+  function renderLiveAsr() {
+    var s = state.settings;
+    var L = lv(s);
+    var has = liveAvailable(s) && typeof L.asrEngine === 'string';
+    var haas = has && L.asrEngine === 'haas';
+    $('row-live-asr').hidden = !has;
+    $('live-whisper-desc').hidden = haas;
+    $('live-whisper-desc-haas').hidden = !haas;
+    if (!has) return;
+    ddLiveAsr.setValue(L.asrEngine);
+    $('live-asr-haas').hidden = !haas;
+    if (!haas) return;
+    var h = state.haasStatus;
+    $('live-asr-haas-state').textContent = haasStateText(h);
+    $('live-asr-haas-url').textContent = h && typeof h.url === 'string' ? h.url : '—';
+    $('live-asr-haas-model').textContent = h && typeof h.model === 'string' ? h.model : '—';
   }
   // 依伺服器有沒有 settings.live 決定側欄項目與分頁能不能出現（舊伺服器：藏起來、不碰欄位）；
   // 正在看這頁卻沒了 → 回基本設定。存檔後與初次載入時跟在 renderImage() 後面呼叫
@@ -5389,6 +5492,7 @@
     if (!on) $('page-live').hidden = true;
     if (!on && state.page === 'live') route();
     renderLiveFast(); // 快速模式的列（引擎、釋放秒數、詞彙表）
+    renderLiveAsr(); // 辨識引擎的列（Whisper／Haas）
     if (!on) return;
     LIVE_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
     LIVE_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
@@ -5427,8 +5531,11 @@
       state.whisperStatus = st && st.whisper && typeof st.whisper === 'object' ? st.whisper : null;
       state.whisperStale = false;
       state.whisperFailed = false;
+      // Haas 服務的唯讀狀態：只在設定選了 Haas 時伺服器才回（沒有就是 null）
+      state.haasStatus = st && st.haas && typeof st.haas === 'object' ? st.haas : null;
     } else {
       state.liveStatus = null;
+      state.haasStatus = null;
       // 本機模型的狀態：讀不到時保留上次的、標「讀不到狀態」（區塊不藏，模型分頁照排下一次輪詢）；從來沒讀到過就維持 null
       state.plamoStale = !!state.plamoStatus;
       state.whisperStale = !!state.whisperStatus; // 語音辨識狀態列同上（直播分頁）
@@ -5439,6 +5546,7 @@
     renderModelOptions();
     renderModelsPlamo();
     renderLiveWhisper();
+    renderLiveAsr();
   }
   // 這兩頁會顯示本機模型的狀態：存檔後、進頁時重讀
   function plamoPage(page) {
@@ -5621,6 +5729,11 @@
     if (w.state === 'error') return t(tk('live.whisperError')) + (w.errorCode ? t('iso.sep') + formatApiError({ code: w.errorCode }) : '');
     return t(tk('live.whisperStopped'));
   }
+  // 實際在跑的辨識引擎（/api/status 的 whisper.engine：whisper｜haas）；舊伺服器沒有這一欄 → 不顯示
+  function whisperEngineLabel(w) {
+    var name = w && (w.engine === 'whisper' || w.engine === 'haas') ? LIVE_ASR_NAMES[w.engine] : '';
+    return name ? name + t('iso.sep') : '';
+  }
   function whisperCanRelease(w) {
     return !!w && w.inUse !== true && (w.state === 'releasing' || w.state === 'loaded' || w.state === 'loading');
   }
@@ -5632,7 +5745,7 @@
     clearTimeout(whisperPollTimer);
     whisperPollTimer = null;
     if (show) {
-      $('live-whisper-state').textContent = whisperStateText(w) + (state.whisperStale ? t('iso.sep') + t(tk('live.whisperUnreachable')) : '');
+      $('live-whisper-state').textContent = whisperEngineLabel(w) + whisperStateText(w) + (state.whisperStale ? t('iso.sep') + t(tk('live.whisperUnreachable')) : '');
       $('live-whisper-release').disabled = state.whisperReleaseBusy === true || !whisperCanRelease(w);
     }
     if (!on || state.page !== 'live' || document.hidden) return;
@@ -5814,6 +5927,7 @@
     renderLiveFast();
     renderModelsPlamo();
     renderLiveWhisper();
+    renderLiveAsr();
     renderSites();
     renderToken();
     renderRestart();
