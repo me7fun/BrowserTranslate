@@ -234,7 +234,7 @@ test('並行證據：連續交件兩段 → 兩個 claude 同時在跑（log 出
   const a = ticketOf(await s.submit(seg()));
   const b = ticketOf(await s.submit(seg()));
   await until(() => s.launches().length === 2, '兩個假 claude 都被啟動');
-  assert.deepEqual((await s.status()).queue, { active: 2, pending: 0, maxConcurrency: 2 });
+  assert.deepEqual((await s.status()).queue, { active: 2, pending: 0, maxConcurrency: 4 });
   assert.ok(s.logs.some((l) => /翻譯開始 task=subtitles .* active=2 pending=0/.test(l)), s.logs.join('\n'));
   fs.writeFileSync(hold, '');
   await until(async () => (await s.poll({ tickets: [a, b], waitMs: 0 })).json.results.every((x) => x.status === 'done'), '兩段都完成');
@@ -403,7 +403,7 @@ test('號碼牌表滿載、佇列還有空位 → 交件 503 QUEUE_FULL，不啟
   assert.equal(full.json.error.code, 'QUEUE_FULL');
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(s.launches().length, 1, '沒有啟動翻譯');
-  assert.deepEqual((await s.status()).queue, { active: 1, pending: 0, maxConcurrency: 2 }, '佇列有空位卻沒收新工作');
+  assert.deepEqual((await s.status()).queue, { active: 1, pending: 0, maxConcurrency: 4 }, '佇列有空位卻沒收新工作');
   assert.ok(s.logs.some((l) => /交件 result=full held=1/.test(l)), s.logs.join('\n'));
   assert.equal(s.logs.filter((l) => /翻譯開始|翻譯共用進行中工作|翻譯命中快取/.test(l)).length, 1);
   // 已結束而且領過的可以被淘汰，之後就有位置（淘汰發生在真的發號碼牌時：先擋住假替身，確保回 202）
