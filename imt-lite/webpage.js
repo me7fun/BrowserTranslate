@@ -29,7 +29,7 @@ const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
 // 帶標記的段落快取鍵多一個 markup（不帶的段落鍵逐字不變，提示詞也和以前一樣）。
 // 模型輸出的標記不合格（數量、順序、巢狀、殘留符號、原本有字的段變空）→ 那段回 fallback:true（不寫快取），
 // 由腳本改成逐個文字節點各自翻譯；不讓整批失敗。
-const MARKUP_VERSION = 'webpage-markers-v2';
+const MARKUP_VERSION = 'webpage-markers-v3';
 const MARKUP_FILE = path.join(__dirname, 'prompts', `${MARKUP_VERSION}.md`);
 const MAX_MARKS = 60;
 // 位置類別（webpage-v3）：很短的介面文字由腳本附上 kind＝這段字在網頁上的位置，模型才知道「ホーム」是導覽的「首頁」。
