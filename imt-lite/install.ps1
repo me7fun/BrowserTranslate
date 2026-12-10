@@ -290,7 +290,7 @@ function Start-Installed($Paths, [string]$DataDir) {
 
 # ---- 主流程：回結束代碼 ----
 function Invoke-Install {
-  param([string]$SourceDir, [string]$ImportFrom, [switch]$NoStart, [switch]$Autostart, [string]$NodeZip, [string]$StartMenuDir, [scriptblock]$Downloader = $DefaultDownloader)
+  param([string]$SourceDir, [string]$ImportFrom, [switch]$NoStart, [switch]$Autostart, [string]$NodeZip, [string]$StartMenuDir, [scriptblock]$Downloader = $DefaultDownloader, [scriptblock]$OnPhase)
 
   # 1. 只讀的檢查（任何一項不過：什麼都不建）
   if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) { Say '找不到 LOCALAPPDATA 環境變數，無法決定安裝位置。'; return 1 }
@@ -357,6 +357,25 @@ function Invoke-Install {
     Move-FileReplace $tmp $paths.Launch
     Write-FileAtomic $paths.Current ('{ "version": "' + $manifest.Version + '", "dir": "' + $dirName + '" }' + "`n")
     Say "已安裝 imt-lite $($manifest.Version)"
+    if ($OnPhase) { & $OnPhase 'installed' }   # 測試用：停在這裡時鎖還拿著
+
+    # 6. 裝好之後的附帶工作（匯入資料、捷徑、開機啟動）也在鎖內做完：失敗只提示，不算安裝失敗
+    $dataDir = (Resolve-DataDir $final $env:IMT_DATA_DIR $true $env:LOCALAPPDATA).dir
+    if ($ImportFrom) {
+      try { Copy-ImportData $ImportFrom $dataDir } catch { Say ("匯入舊資料失敗（可以之後手動把 config.json 與 cache 複製到 $dataDir）：" + $_.Exception.Message) }
+    }
+    try {
+      New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
+      New-Shortcut (Join-Path $StartMenuDir $ShortcutName) $paths.Launch $paths.App
+      Say "已在開始功能表建立捷徑：$(Join-Path $StartMenuDir $ShortcutName)"
+    } catch { Say ('建立捷徑失敗：' + $_.Exception.Message) }
+    if ($Autostart) {
+      try {
+        $e = Get-AutostartEntry $paths.Launch
+        New-ItemProperty -Path $RunKeyPath -Name $e.Name -Value $e.Command -PropertyType String -Force | Out-Null
+        Say '已開啟開機自動啟動（之後可以在圖示的右鍵選單關掉）'
+      } catch { Say ('開啟開機自動啟動失敗：' + $_.Exception.Message) }
+    }
   } catch {
     Say ('安裝失敗：' + $_.Exception.Message)
     return 1
@@ -365,23 +384,7 @@ function Invoke-Install {
     $lock.Dispose()
   }
 
-  # 6. 裝好之後的附帶工作：失敗只提示，不算安裝失敗
-  $dataDir = (Resolve-DataDir $final $env:IMT_DATA_DIR $true $env:LOCALAPPDATA).dir
-  if ($ImportFrom) {
-    try { Copy-ImportData $ImportFrom $dataDir } catch { Say ("匯入舊資料失敗（可以之後手動把 config.json 與 cache 複製到 $dataDir）：" + $_.Exception.Message) }
-  }
-  try {
-    New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
-    New-Shortcut (Join-Path $StartMenuDir $ShortcutName) $paths.Launch $paths.App
-    Say "已在開始功能表建立捷徑：$(Join-Path $StartMenuDir $ShortcutName)"
-  } catch { Say ('建立捷徑失敗：' + $_.Exception.Message) }
-  if ($Autostart) {
-    try {
-      $e = Get-AutostartEntry $paths.Launch
-      New-ItemProperty -Path $RunKeyPath -Name $e.Name -Value $e.Command -PropertyType String -Force | Out-Null
-      Say '已開啟開機自動啟動（之後可以在圖示的右鍵選單關掉）'
-    } catch { Say ('開啟開機自動啟動失敗：' + $_.Exception.Message) }
-  }
+  # 7. 啟動（放掉鎖之後：只啟動、不改檔）
   if (-not $NoStart) {
     try { Start-Installed $paths $dataDir } catch { Say ('啟動失敗：' + $_.Exception.Message) }
   }

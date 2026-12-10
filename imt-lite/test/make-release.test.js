@@ -151,6 +151,77 @@ test('打包時暫存區多了不該有的檔（config.json、白名單外的檔
   assert.equal(fs.existsSync(path.join(out, 'SHA256SUMS.txt')), false);
 });
 
+// V2：zip 先寫暫時檔名，全部檢查通過才改名；任何失敗都不留新的 zip、暫時檔與雜湊檔，原本就有的同名舊檔維持原狀
+function outEntries(out) {
+  return fs.existsSync(out) ? fs.readdirSync(out).sort() : [];
+}
+
+function seedOld(out) {
+  fs.mkdirSync(out, { recursive: true });
+  fs.writeFileSync(path.join(out, 'imt-lite-1.2.3.zip'), 'old zip');
+  fs.writeFileSync(path.join(out, 'SHA256SUMS.txt'), 'old sums');
+}
+
+function assertOldKept(out) {
+  assert.deepEqual(outEntries(out), ['SHA256SUMS.txt', 'imt-lite-1.2.3.zip'], '只剩原本的兩個檔（沒有暫時檔）');
+  assert.equal(fs.readFileSync(path.join(out, 'imt-lite-1.2.3.zip'), 'utf8'), 'old zip', '舊的 zip 要保留');
+  assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), 'old sums', '舊的雜湊檔要保留');
+}
+
+const realTar = (args) => execFileSync(TAR, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+
+test('V2：tar 壓縮到一半失敗（已經寫出部分檔案）→ 丟例外，dist 裡沒有新的 zip、暫時檔、雜湊檔；原本的同名舊檔不動', { skip: !win, timeout: 120000 }, () => {
+  for (const pre of [false, true]) {
+    const repo = fakeRepo();
+    const out = path.join(root, `out-tarfail-${pre}`);
+    if (pre) seedOld(out);
+    let target = null;
+    expectProblem(() => rel.buildRelease({
+      repoRoot: repo, outDir: out, allowDirty: true,
+      hooks: { runTar(args) {
+        if (args.includes('-c')) { target = args[args.indexOf('-f') + 1]; fs.writeFileSync(target, 'partial'); throw new Error('tar: simulated failure'); }
+        return realTar(args);
+      } },
+    }), /simulated failure/);
+    assert.ok(target && path.dirname(target) === out && path.basename(target) !== 'imt-lite-1.2.3.zip' && /tmp/i.test(path.basename(target)), `寫到同資料夾的暫時檔名：${target}`);
+    if (pre) assertOldKept(out); else assert.deepEqual(outEntries(out), []);
+  }
+});
+
+test('V2：驗證用的解壓失敗 → 丟例外，dist 裡沒有新的 zip、暫時檔、雜湊檔；原本的同名舊檔不動', { skip: !win, timeout: 120000 }, () => {
+  for (const pre of [false, true]) {
+    const repo = fakeRepo();
+    const out = path.join(root, `out-xfail-${pre}`);
+    if (pre) seedOld(out);
+    expectProblem(() => rel.buildRelease({
+      repoRoot: repo, outDir: out, allowDirty: true,
+      hooks: { runTar(args) { if (args.includes('-x')) throw new Error('tar: simulated extract failure'); return realTar(args); } },
+    }), /simulated extract failure/);
+    if (pre) assertOldKept(out); else assert.deepEqual(outEntries(out), []);
+  }
+});
+
+test('V2：打包後檢查沒過 → 原本的同名舊 zip 與雜湊檔不刪、也不留暫時檔', { skip: !win, timeout: 120000 }, () => {
+  const repo = fakeRepo();
+  const out = path.join(root, 'out-postfail-old');
+  seedOld(out);
+  expectProblem(() => rel.buildRelease({
+    repoRoot: repo, outDir: out, allowDirty: true,
+    hooks: { beforeZip(dir) { fs.writeFileSync(path.join(dir, 'config.json'), '{}'); } },
+  }), /config\.json/);
+  assertOldKept(out);
+});
+
+test('V2：成功時蓋掉同名舊檔、不留暫時檔', { skip: !win, timeout: 120000 }, () => {
+  const repo = fakeRepo();
+  const out = path.join(root, 'out-replace');
+  seedOld(out);
+  const r = rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true });
+  assert.deepEqual(outEntries(out), ['SHA256SUMS.txt', 'imt-lite-1.2.3.zip']);
+  assert.notEqual(fs.readFileSync(r.zipPath, 'utf8').slice(0, 7), 'old zip');
+  assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), `${r.sha256}  imt-lite-1.2.3.zip\n`);
+});
+
 test('compareListing：多的、少的、大小不符都列出來', () => {
   const p = rel.compareListing(
     [{ path: 'a.js', size: 1 }, { path: 'b.js', size: 5 }, { path: 'x.js', size: 1 }],

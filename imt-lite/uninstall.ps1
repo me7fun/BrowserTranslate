@@ -2,8 +2,8 @@
 #   powershell -ExecutionPolicy Bypass -File uninstall.ps1 [-Components ask|keep|remove] [-Data ask|keep|remove]
 #
 # 順序：拿更新鎖（拿不到＝安裝或更新在跑 → 停下、不動任何檔）→ 停止這個安裝的系統匣圖示與伺服器 →
-#   移除開機啟動項（只移除指向這個安裝的 launch.vbs 的那一個）與開始功能表捷徑 → 刪 app\（程式、node\、launch.vbs、current.json）→
-#   刪公開版的伺服器紀錄檔（logs\server-release.log*；git clone 的紀錄檔不碰）。
+#   移除開機啟動項（只移除指向這個安裝的 launch.vbs 的那一個）與開始功能表捷徑 → 刪 app\ 裡除了鎖檔以外的東西（程式、node\、launch.vbs、current.json）→
+#   刪公開版的伺服器紀錄檔（logs\server-release.log*；git clone 的紀錄檔不碰）→ 可選元件與 data\ → 最後才放鎖（鎖檔跟著消失）、刪空的 app\。
 # 可選元件（python\、whisper-venv\、plamo\、models\、components\、downloads\）與 data\（設定與翻譯快取）各問一次才刪，預設保留；
 #   -Components／-Data 給 keep 或 remove 就不問；不能互動時（-NonInteractive、輸入被導向）「ask」一律當成保留。
 #   Python 是官方 NuGet 套件解開的（沒有安裝程式、不寫登錄檔），刪 python\ 資料夾就是移除。
@@ -37,8 +37,9 @@ function Get-InstallPaths([string]$Root) {
   }
 }
 
-function Open-UpdateLock([string]$LockPath) {
-  try { return [IO.File]::Open($LockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) } catch { return $null }
+# 移除用的鎖：和 install.ps1 的 Open-UpdateLock 一樣獨占（同一個 app\update.lock），另外「關閉時刪除」——放鎖的同時鎖檔就消失（之後才刪空的 app\）
+function Open-UninstallLock([string]$LockPath) {
+  try { return New-Object IO.FileStream($LockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose) } catch { return $null }
 }
 
 # 從行程清單（ProcessId、ParentProcessId、Name、CommandLine、ExecutablePath）挑出這個安裝的：
@@ -128,47 +129,57 @@ function Remove-Dir([string]$Path) {
 }
 
 function Invoke-Uninstall {
-  param([string]$Components = 'ask', [string]$Data = 'ask', [string]$StartMenuDir, [string]$RunKey)
+  param([string]$Components = 'ask', [string]$Data = 'ask', [string]$StartMenuDir, [string]$RunKey, [scriptblock]$OnPhase)
   if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) { Say '找不到 LOCALAPPDATA 環境變數。'; return 1 }
   $paths = Get-InstallPaths (Join-Path $env:LOCALAPPDATA 'imt-lite')
   if (-not $StartMenuDir) { $StartMenuDir = [Environment]::GetFolderPath('Programs') }
   $ok = $true
 
-  if (Test-Path -LiteralPath $paths.App) {
-    $lock = Open-UpdateLock $paths.Lock
-    if ($null -eq $lock) { Say '另一個 imt-lite 的安裝、移除或更新正在進行，請等它結束再試一次。'; return 2 }
-    try {
+  # 整段破壞性動作都拿著更新鎖（鎖檔在 app\ 裡：先清掉 app\ 裡除了鎖檔以外的東西，可選元件與 data\ 處理完才放鎖；
+  # 鎖用「關閉時刪除」開，放鎖的同時鎖檔就不見，接著再刪空的 app\）
+  $hadApp = Test-Path -LiteralPath $paths.App
+  New-Item -ItemType Directory -Force -Path $paths.App | Out-Null
+  $lock = Open-UninstallLock $paths.Lock
+  if ($null -eq $lock) { Say '另一個 imt-lite 的安裝、移除或更新正在進行，請等它結束再試一次。'; return 2 }
+  $logs = Join-Path $paths.Root 'logs'
+  try {
+    $installed = $hadApp -and @(Get-ChildItem -LiteralPath $paths.App -Force | Where-Object { $_.Name -ne 'update.lock' }).Count -gt 0
+    if ($installed) {
       Stop-ImtProcesses $paths.App
       $v = (Get-ItemProperty -Path $RunKey -Name $RunName -ErrorAction SilentlyContinue).$RunName
       if (Test-OwnsRunValue $v $paths.Launch) { Remove-ItemProperty -Path $RunKey -Name $RunName; Say '已移除開機自動啟動' }
       Remove-Shortcut (Join-Path $StartMenuDir $ShortcutName) $paths.Launch
-    } finally { $lock.Dispose() }
-    Set-Location -LiteralPath $env:LOCALAPPDATA   # 目前目錄在 app\ 裡面時刪不掉
-    if (Remove-Dir $paths.App) { Say "已刪除程式：$($paths.App)" } else { $ok = $false }
-  } else {
-    Say "沒有找到安裝的程式（$($paths.App)）。"
-  }
-  $logs = Join-Path $paths.Root 'logs'
-  foreach ($n in @('server-release.log', 'server-release.log.1')) {
-    $f = Join-Path $logs $n
-    if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
-  }
+      Set-Location -LiteralPath $env:LOCALAPPDATA   # 目前目錄在 app\ 裡面時刪不掉
+      $left = 0
+      foreach ($item in @(Get-ChildItem -LiteralPath $paths.App -Force | Where-Object { $_.Name -ne 'update.lock' })) {
+        if (-not (Remove-Dir $item.FullName)) { $left++ }
+      }
+      if ($left -eq 0) { Say "已刪除程式：$($paths.App)" } else { $ok = $false }
+    } else {
+      Say "沒有找到安裝的程式（$($paths.App)）。"
+    }
+    if ($OnPhase) { & $OnPhase 'app-cleared' }   # 測試用：停在這裡時鎖還拿著
+    foreach ($n in @('server-release.log', 'server-release.log.1')) {
+      $f = Join-Path $logs $n
+      if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+    }
 
-  $present = @($OptionalDirs | Where-Object { Test-Path -LiteralPath (Join-Path $paths.Root $_) })
-  if ($present.Count) {
-    $c = Resolve-Choice $Components ('要一起刪除可選元件嗎？（' + ($present -join '、') + '；git clone 版的 imt-lite 也會用到）')
-    if ($c -eq 'remove') {
-      foreach ($d in $present) { if (-not (Remove-Dir (Join-Path $paths.Root $d))) { $ok = $false } }
-      Say '已刪除可選元件'
-    } else { Say ('保留可選元件：' + ($present -join '、')) }
-  }
-  $dataDir = Join-Path $paths.Root 'data'
-  if (Test-Path -LiteralPath $dataDir) {
-    $c = Resolve-Choice $Data "要一起刪除設定與翻譯快取嗎？（$dataDir）"
-    if ($c -eq 'remove') { if (Remove-Dir $dataDir) { Say '已刪除設定與翻譯快取' } else { $ok = $false } }
-    else { Say "保留設定與翻譯快取：$dataDir" }
-  }
-  foreach ($d in @($logs, $paths.Root)) {
+    $present = @($OptionalDirs | Where-Object { Test-Path -LiteralPath (Join-Path $paths.Root $_) })
+    if ($present.Count) {
+      $c = Resolve-Choice $Components ('要一起刪除可選元件嗎？（' + ($present -join '、') + '；git clone 版的 imt-lite 也會用到）')
+      if ($c -eq 'remove') {
+        foreach ($d in $present) { if (-not (Remove-Dir (Join-Path $paths.Root $d))) { $ok = $false } }
+        Say '已刪除可選元件'
+      } else { Say ('保留可選元件：' + ($present -join '、')) }
+    }
+    $dataDir = Join-Path $paths.Root 'data'
+    if (Test-Path -LiteralPath $dataDir) {
+      $c = Resolve-Choice $Data "要一起刪除設定與翻譯快取嗎？（$dataDir）"
+      if ($c -eq 'remove') { if (Remove-Dir $dataDir) { Say '已刪除設定與翻譯快取' } else { $ok = $false } }
+      else { Say "保留設定與翻譯快取：$dataDir" }
+    }
+  } finally { $lock.Dispose() }
+  foreach ($d in @($paths.App, $logs, $paths.Root)) {
     if ((Test-Path -LiteralPath $d) -and -not (Get-ChildItem -LiteralPath $d -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue }
   }
   if ($ok) { Say 'imt-lite 已移除。'; return 0 }

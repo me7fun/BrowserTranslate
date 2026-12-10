@@ -530,6 +530,83 @@ test('安裝→移除→再安裝：移除後可以重新安裝（current.json �
   assertInstalled(L.app, '1.2.3', '1.2.3', files);
 });
 
+// ---------------------------------------------------------------------------
+// V1：安裝與移除的破壞性動作從頭到尾都拿著更新鎖。用 -OnPhase（主流程函式的參數，不是腳本參數）停在中途，
+// 這時另一個安裝／移除要拿不到鎖（結束代碼 2）或因已安裝而停下（3），而且不動任何檔
+// ---------------------------------------------------------------------------
+
+function startPaused(file, invoke, phase, env) {
+  const d = fs.mkdtempSync(path.join(root, 'pause-'));
+  const ready = path.join(d, 'ready');
+  const go = path.join(d, 'go');
+  const script = `$ErrorActionPreference = 'Stop'
+. '${file}'
+$pause = { param($p) if ($p -eq '${phase}') { New-Item -ItemType File -Path '${ready}' | Out-Null; while (-not (Test-Path -LiteralPath '${go}')) { Start-Sleep -Milliseconds 100 } } }
+$code = ${invoke} -OnPhase $pause
+exit ([int]@($code)[-1])`;
+  let exited = null;
+  const done = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { env, timeout: 170000 })
+    .then((r) => { exited = r; return r; });
+  const waitReady = async () => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < 90000) {
+      if (fs.existsSync(ready)) return;
+      if (exited) throw new Error(`沒有停在 ${phase} 就結束了：exit ${exited.code}\n${exited.stdout}\n${exited.stderr}`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error(`等不到 ${phase}`);
+  };
+  return { done, waitReady, release: () => fs.writeFileSync(go, '1') };
+}
+
+test('V1：移除進行到「app 已清、還沒處理可選元件與 data」時仍拿著鎖：另一個安裝、另一個移除都拿不到鎖（結束代碼 2）、不動任何檔；之後第一個移除做完並清掉鎖檔與空的 app', { skip: !win, timeout: 180000 }, async () => {
+  const { dir } = fakeRelease('1.2.3');
+  const L = newLocal();
+  assert.equal((await install(dir, L)).code, 0);
+  const r = seedOptional(L);
+  const p = startPaused(UNINSTALL, `Invoke-Uninstall -Components remove -Data remove -StartMenuDir '${L.sm}' -RunKey '${FAKE_RUNKEY}'`, 'app-cleared', baseEnv({ LOCALAPPDATA: L.local }));
+  try {
+    await p.waitReady();
+    assert.deepEqual(fs.readdirSync(L.app), ['update.lock'], 'app 裡只剩鎖檔');
+    assert.ok(fs.existsSync(path.join(r, 'data', 'config.json')), '還沒處理 data');
+    const before = snapshot(L.local, L.sm);
+    const i2 = await install(dir, L);
+    assert.equal(i2.code, 2, `另一個安裝：${i2.stdout}${i2.stderr}`);
+    const u2 = await uninstall(L, ['-Components', 'remove', '-Data', 'remove']);
+    assert.equal(u2.code, 2, `另一個移除：${u2.stdout}${u2.stderr}`);
+    assert.deepEqual(snapshot(L.local, L.sm), before, '不動任何檔');
+  } finally { p.release(); }
+  const first = await p.done;
+  assert.equal(first.code, 0, first.stdout + first.stderr);
+  assert.equal(fs.existsSync(L.app), false, '鎖檔與空的 app 最後也清掉');
+  assert.equal(fs.existsSync(path.join(r, 'data')), false);
+  assert.equal(fs.existsSync(path.join(r, 'python')), false);
+});
+
+test('V1：安裝在寫好 current.json、還沒匯入資料與建捷徑時仍拿著鎖：移除拿不到鎖（2）、再安裝停在已安裝（3），都不動任何檔；之後匯入與捷徑在鎖內做完', { skip: !win, timeout: 180000 }, async () => {
+  const { dir } = fakeRelease('1.2.3');
+  const L = newLocal();
+  const old = fs.mkdtempSync(path.join(root, 'old-'));
+  write(old, 'config.json', '{"token":"old-token-v1"}');
+  const p = startPaused(path.join(dir, 'install.ps1'), `Invoke-Install -SourceDir '${dir}' -ImportFrom '${old}' -NoStart -StartMenuDir '${L.sm}'`, 'installed', baseEnv({ LOCALAPPDATA: L.local }));
+  try {
+    await p.waitReady();
+    assert.ok(fs.existsSync(path.join(L.app, 'current.json')), '已寫 current.json');
+    assert.equal(fs.existsSync(path.join(L.local, 'imt-lite', 'data')), false, '還沒匯入');
+    assert.deepEqual(fs.readdirSync(L.sm), [], '還沒建捷徑');
+    const before = snapshot(L.local, L.sm);
+    const u2 = await uninstall(L, ['-Components', 'remove', '-Data', 'remove']);
+    assert.equal(u2.code, 2, `移除：${u2.stdout}${u2.stderr}`);
+    const i2 = await install(dir, L);
+    assert.equal(i2.code, 3, `再安裝：${i2.stdout}${i2.stderr}`);
+    assert.deepEqual(snapshot(L.local, L.sm), before, '不動任何檔');
+  } finally { p.release(); }
+  const first = await p.done;
+  assert.equal(first.code, 0, first.stdout + first.stderr);
+  assert.equal(fs.readFileSync(path.join(L.local, 'imt-lite', 'data', 'config.json'), 'utf8'), '{"token":"old-token-v1"}');
+  assert.ok(fs.existsSync(path.join(L.sm, 'imt-lite.lnk')));
+});
+
 // 整支 sha 計算的健全性（避免測試自己算錯而誤判）
 test('測試輔助：Get-FileHash 與 Node 的 sha256 一致', { skip: !win, timeout: 60000 }, async () => {
   const f = path.join(root, 'h.bin');

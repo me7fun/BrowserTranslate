@@ -12,7 +12,8 @@
 //   程式目錄裡有 release.json 就是公開版（data-dir.js 與 ImtTray.cs 的資料位置規則看它）。
 // - 打包前檢查：工作區沒有未提交的修改（--allow-dirty 跳過）、腳本版本格式、白名單上的檔都在。
 //   打包後檢查：把 zip 解到暫存資料夾，檔案清單與大小要和 release.json＋白名單完全一致、沒有任何 config.json、
-//   沒有 C:\Users\… 之類的私人路徑字串。任何一項不過就刪掉 zip、不寫 SHA256SUMS.txt。
+//   沒有 C:\Users\… 之類的私人路徑字串。zip 與 SHA256SUMS.txt 先寫成同資料夾的暫時檔（.imt-lite-<版本>.zip.tmp），
+//   全部檢查通過才改名成正式檔名；任何失敗（tar、驗證用的解壓、檢查不過）都刪掉暫時檔，原本的同名舊檔維持原狀。
 // - 壓縮與解壓都用 Windows 內建的 tar.exe（System32 那一個；Git 附的 GNU tar 不會做 zip）。
 // - 預設輸出到 repo 根目錄的 dist\（.gitignore 已排除）。
 
@@ -188,6 +189,11 @@ function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, 
   const zipName = `imt-lite-${version}.zip`;
   const zipPath = path.join(outDir, zipName);
   const sumsPath = path.join(outDir, 'SHA256SUMS.txt');
+  // 先寫到同資料夾的暫時檔名，打包後的檢查全部通過才改名成正式檔名；失敗時刪暫時檔，原本的同名舊檔不動
+  const tmpZip = path.join(outDir, `.${zipName}.tmp`);
+  const tmpSums = path.join(outDir, '.SHA256SUMS.txt.tmp');
+  const runTar = typeof hooks.runTar === 'function' ? hooks.runTar
+    : (args) => execFileSync(tarExe(), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   try {
     // ---- 複製到暫存區、寫 release.json ----
     for (const f of files) {
@@ -202,16 +208,17 @@ function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, 
 
     // ---- 壓縮：暫存區裡實際有的檔全部壓進去（多出來的檔由打包後的檢查抓） ----
     fs.mkdirSync(outDir, { recursive: true });
-    fs.rmSync(zipPath, { force: true });
-    fs.rmSync(sumsPath, { force: true });
+    fs.rmSync(tmpZip, { force: true });
+    fs.rmSync(tmpSums, { force: true });
     const listPath = path.join(extract, '..', `${path.basename(extract)}.list`);
     fs.writeFileSync(listPath, `${listFiles(staging).map((f) => f.path).join('\n')}\n`);
     try {
-      execFileSync(tarExe(), ['-a', '-c', '-f', zipPath, '-C', staging, '-T', listPath], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      // 暫時檔名結尾是 .tmp（-a 照副檔名選格式會選錯），所以明確指定 zip
+      runTar(['--format', 'zip', '-c', '-f', tmpZip, '-C', staging, '-T', listPath]);
     } finally { fs.rmSync(listPath, { force: true }); }
 
     // ---- 打包後檢查：解開來看 ----
-    execFileSync(tarExe(), ['-x', '-f', zipPath, '-C', extract], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    runTar(['-x', '-f', tmpZip, '-C', extract]);
     const post = [];
     const actual = listFiles(extract);
     const expected = [...manifestFiles, { path: MANIFEST_NAME, size: fs.statSync(path.join(staging, MANIFEST_NAME)).size }];
@@ -221,16 +228,17 @@ function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, 
       const hits = checkPrivateStrings(fs.readFileSync(toFs(extract, f.path), 'utf8'));
       if (hits.length) post.push(`有私人路徑字串：${f.path}（${hits.join('、')}）`);
     }
-    if (post.length) {
-      fs.rmSync(zipPath, { force: true });
-      throw fail('打包後檢查沒過（zip 已刪除）：', post);
-    }
+    if (post.length) throw fail('打包後檢查沒過（沒有產生 zip）：', post);
 
-    const buf = fs.readFileSync(zipPath);
+    const buf = fs.readFileSync(tmpZip);
     const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-    fs.writeFileSync(sumsPath, `${sha256}  ${zipName}\n`);
+    fs.writeFileSync(tmpSums, `${sha256}  ${zipName}\n`);
+    fs.renameSync(tmpZip, zipPath);
+    fs.renameSync(tmpSums, sumsPath);
     return { version, zipPath, sumsPath, zipSize: buf.length, sha256, files: actual };
   } finally {
+    fs.rmSync(tmpZip, { force: true });
+    fs.rmSync(tmpSums, { force: true });
     fs.rmSync(staging, { recursive: true, force: true });
     fs.rmSync(extract, { recursive: true, force: true });
   }
