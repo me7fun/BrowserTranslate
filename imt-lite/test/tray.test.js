@@ -21,7 +21,7 @@ function psEnv() {
 
 function ps(script, timeoutMs = 120000) {
   return new Promise((resolve, reject) => {
-    const full = `$ErrorActionPreference = 'Stop'\nAdd-Type -Path '${CS}' -ReferencedAssemblies 'System.Web.Extensions'\n${script}`;
+    const full = `$ErrorActionPreference = 'Stop'\nAdd-Type -Path '${CS}' -ReferencedAssemblies 'System.Web.Extensions', 'System.IO.Compression'\n${script}`;
     execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', full], { env: psEnv(), windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
       (err, stdout, stderr) => {
         if (err) { reject(new Error(`${err.message}\n${stderr}`)); return; }
@@ -548,13 +548,13 @@ test('Logic.PickNode：參數指定而且檔案存在 → 用它；沒指定或�
   assert.equal(out, 'C:\\app\\node\\node.exe|C:\\p\\node.exe|C:\\p\\node.exe|C:\\p\\node.exe|True|True');
 });
 
-test('imt-tray.ps1：mutex、紀錄檔名、開機啟動都改用 Logic.Identity；node 用 Logic.PickNode（參數 -Node → PATH）；收 -Node、-Launcher 與 3d 預留的 -ApplyStaged、-ResumeUpdate', () => {
+test('imt-tray.ps1：單一實例（mutex）、紀錄檔名、開機啟動都改用 Logic.Identity；node 用 Logic.PickNode（參數 -Node → PATH）；收 -Node、-Launcher 與 3d 的 -ApplyStaged、-ResumeUpdate', () => {
   const ps1 = fs.readFileSync(path.join(__dirname, '..', 'tray', 'imt-tray.ps1'), 'utf8');
   const param = /param\(([\s\S]*?)\)\s*\n/.exec(ps1)[1];
   for (const p of ['$ServerDir', '$Node', '$Launcher', '$ApplyStaged', '$ResumeUpdate']) assert.ok(param.includes(p), `param 少了 ${p}`);
   assert.match(ps1, /\[ImtTray\.Logic\]::Identity\(/);
   assert.match(ps1, /\[ImtTray\.Logic\]::PickNode\(/);
-  assert.match(ps1, /Mutex\(\$true, \$id\.MutexName/);
+  assert.match(ps1, /New-Object ImtTray\.InstanceLock\(\$id\.MutexName\)/);
   assert.match(ps1, /\$id\.LogFileName/);
   assert.match(ps1, /\$id\.RunName/);
   assert.match(ps1, /\$id\.RunCommand/);

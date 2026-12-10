@@ -5,11 +5,16 @@
 #   versions\<版本>\  這個 zip 的內容（先放 versions\.staging-<隨機>\、照 release.json 的清單核對完整才改名；不原地覆蓋任何已存在的資料夾）
 #   launch.vbs        固定入口（捷徑、開機啟動都指向它）；current.json 最後才寫（{ version, dir }）
 #   node\             電腦上沒有夠新的 Node 時才下載官方免安裝版（寫死版本與 SHA-256，雜湊不符就停、不安裝）
-#   update.lock       整個安裝過程都拿著（拿不到＝另一個安裝或更新在跑 → 停下、不動任何檔）
-# 已經安裝過（有 current.json）：3d（更新交易）還沒做，只顯示「已經安裝，請先移除再安裝」，不做任何更動。
+#   update.lock       整個安裝過程都拿著（拿不到＝另一個安裝、移除或更新在跑 → 停下、不動任何檔）
+# 已經安裝過（有 current.json；plans/imt-lite-dist-stage3.md 3b 第 4 點、3d）：不自己切換。新的那份一樣先放暫存、核對完整，
+#   改名成 versions\<版本>\（同一版的修復放 versions\<版本>-<時間戳>\），寫交易紀錄 update.json（staged，來源標成 install），
+#   放掉鎖，然後叫系統匣套用（launch.vbs -ApplyStaged：圖示沒在跑就啟動它；已經在跑就由新開的那一個通知它）——
+#   之後的備份設定、停伺服器、切換、健康檢查、失敗回復全部由系統匣的更新交易做（tray\ImtTray.cs 的 Updater）。
+#   -NoStart：不啟動任何東西，只通知已經在跑的圖示；圖示沒在跑時，下次開啟圖示會先套用。
+#   上一次的更新還沒收尾（update.json 停在 switching／verifying／rollback-needs-restore）：不放新版，請先開圖示讓它處理完。
 # -ImportFrom：把舊資料夾（git clone 的 imt-lite）的 config.json 與 cache\ 複製到資料位置（%LOCALAPPDATA%\imt-lite\data\；已經有的檔不覆蓋）。
 # -NodeZip：用已經下載好的 Node zip（離線安裝；一樣驗寫死的 SHA-256）。-StartMenuDir：捷徑放哪個資料夾（預設開始功能表的「程式集」）。
-# 結束代碼：0＝完成、1＝失敗（沒有裝上）、2＝拿不到更新鎖、3＝已經安裝。
+# 結束代碼：0＝完成（第一次安裝裝好、或已安裝時新版放好並交給系統匣）、1＝失敗（沒有裝上）、2＝拿不到更新鎖或上一次的更新還沒收尾。
 # 被點來源（. .\install.ps1）時只定義函式、不執行（test/install.test.js 用）。
 param(
   [string]$ImportFrom,
@@ -34,8 +39,11 @@ $RunName = 'imt-lite-tray'   # 和 tray\ImtTray.cs 的 Logic.ReleaseRunName 相�
 
 function Get-InstallMessage([string]$Key) {
   switch ($Key) {
-    'AlreadyInstalled' { return 'imt-lite 已經安裝，請先移除再安裝（執行 uninstall.ps1）。更新功能還沒有做好。' }
     'LockBusy' { return '另一個 imt-lite 的安裝、移除或更新正在進行，請等它結束再試一次。' }
+    'UpdatePending' { return '上一次的更新還沒收尾：請先開啟 imt-lite 圖示（開始功能表的 imt-lite），讓它把上一次的更新處理完，再執行一次安裝。' }
+    'Staged' { return '已經放好新版，交給右下角的 imt-lite 圖示套用：它會停止伺服器、換成新版、確認正常；不正常會自動回到原本的版本。結果會顯示在圖示的通知。' }
+    'StagedNoStart' { return '已經放好新版（-NoStart：沒有啟動任何東西）。圖示已經在跑就會馬上套用；沒在跑的話，下次開啟 imt-lite 圖示時套用。' }
+    'BrokenCurrent' { return '安裝資料不完整（current.json 讀不懂）：請先執行 uninstall.ps1 移除，再重新安裝。' }
   }
   return $Key
 }
@@ -120,6 +128,7 @@ function Get-InstallPaths([string]$Root) {
     Versions = Join-Path $app 'versions'
     Current  = Join-Path $app 'current.json'
     Lock     = Join-Path $app 'update.lock'
+    Txn      = Join-Path $app 'update.json'
     Launch   = Join-Path $app 'launch.vbs'
     NodeDir  = $nodeDir
     NodeExe  = Join-Path $nodeDir 'node.exe'
@@ -225,6 +234,51 @@ function Move-FileReplace([string]$From, [string]$To) {
   if (Test-Path -LiteralPath $To) { [IO.File]::Replace($From, $To, [NullString]::Value) } else { [IO.File]::Move($From, $To) }
 }
 
+# ---- 已安裝時：current.json 與交易紀錄 update.json（格式和 tray\ImtTray.cs 的 CurrentStore、UpdateTxn 相同）----
+# current.json → { version, dir }；讀不懂回 $null
+function Read-CurrentJson([string]$Path) {
+  try {
+    $c = Get-Content -Raw -Encoding UTF8 -LiteralPath $Path | ConvertFrom-Json
+    if (([string]$c.version -cmatch '^\d+\.\d+\.\d+$') -and ([string]$c.dir -cmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$') -and -not ([string]$c.dir).Contains('..')) {
+      return [pscustomobject]@{ version = [string]$c.version; dir = [string]$c.dir }
+    }
+  } catch { }
+  return $null
+}
+
+# update.json 的階段：沒有 → $null；讀不懂 → 'unreadable'（系統匣也當成沒有交易，可以覆蓋）
+function Get-TxnPhase([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+  try { return [string](Get-Content -Raw -Encoding UTF8 -LiteralPath $Path | ConvertFrom-Json).phase } catch { return 'unreadable' }
+}
+
+# 這些階段的紀錄還在進行或等使用者回答，不可以覆蓋
+function Test-TxnPending([string]$Phase) { return $Phase -in @('switching', 'verifying', 'rollback-needs-restore') }
+
+function New-StagedTxnJson($From, [string]$Version, [string]$Dir) {
+  $o = [ordered]@{
+    schema = 1; id = (New-RandomName); source = 'install'; phase = 'staged'
+    from = [ordered]@{ version = $From.version; dir = $From.dir }
+    to = [ordered]@{ version = $Version; dir = $Dir }
+    backup = $null; rollingBack = $false; handoff = $null; failReason = $null; recoverError = $null
+    updatedAt = (Get-Date).ToString('o')
+  }
+  return ($o | ConvertTo-Json -Depth 4 -Compress) + "`n"
+}
+
+# 叫系統匣套用 staged：沒帶 -NoStart → wscript launch.vbs -ApplyStaged（圖示沒在跑就啟動；已經在跑時新開的那一個只通知它）；
+# 帶 -NoStart → 只通知已經在跑的圖示（開不到通知＝圖示沒在跑：什麼都不做，下次開啟圖示時套用）。
+# 通知的名稱和 tray\ImtTray.cs 的 UpdateController.ApplyEventName 相同
+$DefaultStartStaged = {
+  param([string]$LaunchVbs, [bool]$NoStart)
+  if (-not $NoStart) {
+    Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\wscript.exe') -ArgumentList ('"' + $LaunchVbs + '" -ApplyStaged')
+    return
+  }
+  $ev = $null
+  if ([System.Threading.EventWaitHandle]::TryOpenExisting('Local\imt-lite-tray-release-apply', [ref]$ev)) { [void]$ev.Set(); $ev.Dispose() }
+}
+
 function Get-AutostartEntry([string]$LaunchVbs) {
   return [pscustomobject]@{ Name = $RunName; Command = 'wscript.exe "' + $LaunchVbs + '"' }
 }
@@ -290,7 +344,8 @@ function Start-Installed($Paths, [string]$DataDir) {
 
 # ---- 主流程：回結束代碼 ----
 function Invoke-Install {
-  param([string]$SourceDir, [string]$ImportFrom, [switch]$NoStart, [switch]$Autostart, [string]$NodeZip, [string]$StartMenuDir, [scriptblock]$Downloader = $DefaultDownloader, [scriptblock]$OnPhase)
+  param([string]$SourceDir, [string]$ImportFrom, [switch]$NoStart, [switch]$Autostart, [string]$NodeZip, [string]$StartMenuDir, [scriptblock]$Downloader = $DefaultDownloader, [scriptblock]$OnPhase,
+    [scriptblock]$StartStaged = $DefaultStartStaged)
 
   # 1. 只讀的檢查（任何一項不過：什麼都不建）
   if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) { Say '找不到 LOCALAPPDATA 環境變數，無法決定安裝位置。'; return 1 }
@@ -308,16 +363,22 @@ function Invoke-Install {
     }
     $ImportFrom = (Resolve-Path -LiteralPath $ImportFrom).Path
   }
-  if (Test-Path -LiteralPath $paths.Current) { Say (Get-InstallMessage 'AlreadyInstalled'); return 3 }
   if (-not $StartMenuDir) { $StartMenuDir = [Environment]::GetFolderPath('Programs') }
 
-  # 2. 拿更新鎖（整個安裝過程都拿著）
+  # 2. 拿更新鎖（整個安裝過程都拿著；已安裝時放好新版、寫完交易紀錄就放掉，交給系統匣）
   New-Item -ItemType Directory -Force -Path $paths.App | Out-Null
   $lock = Open-UpdateLock $paths.Lock
   if ($null -eq $lock) { Say (Get-InstallMessage 'LockBusy'); return 2 }
   $staging = $null
+  $staged = $null
   try {
-    if (Test-Path -LiteralPath $paths.Current) { Say (Get-InstallMessage 'AlreadyInstalled'); return 3 }
+    # 已經安裝（有 current.json）→ 走更新：上一次的更新還沒收尾就停下（不動任何檔）
+    $from = $null
+    if (Test-Path -LiteralPath $paths.Current) {
+      $from = Read-CurrentJson $paths.Current
+      if ($null -eq $from) { Say (Get-InstallMessage 'BrokenCurrent'); return 1 }
+      if (Test-TxnPending (Get-TxnPhase $paths.Txn)) { Say (Get-InstallMessage 'UpdatePending'); return 2 }
+    }
     Remove-Leftovers $paths
 
     # 3. Node
@@ -351,13 +412,21 @@ function Invoke-Install {
     $staging = $null
     Say "已放好 $final"
 
-    # 5. launch.vbs → current.json（最後才寫）
-    $tmp = $paths.Launch + '.tmp-' + (New-RandomName)
-    [IO.File]::Copy((Join-Path $final 'launch.vbs'), $tmp)
-    Move-FileReplace $tmp $paths.Launch
-    Write-FileAtomic $paths.Current ('{ "version": "' + $manifest.Version + '", "dir": "' + $dirName + '" }' + "`n")
-    Say "已安裝 imt-lite $($manifest.Version)"
-    if ($OnPhase) { & $OnPhase 'installed' }   # 測試用：停在這裡時鎖還拿著
+    if ($null -ne $from) {
+      # 5'. 已經安裝：寫交易紀錄（staged，來源 install）就結束這一段；切換由系統匣做（不改 current.json、launch.vbs）
+      Write-FileAtomic $paths.Txn (New-StagedTxnJson $from $manifest.Version $dirName)
+      $staged = [pscustomobject]@{ From = $from.version; To = $manifest.Version; Dir = $dirName }
+      Say "已準備從 $($from.version) 更新到 $($manifest.Version)（$dirName）"
+      if ($OnPhase) { & $OnPhase 'staged' }   # 測試用：停在這裡時鎖還拿著
+    } else {
+      # 5. 第一次安裝：launch.vbs → current.json（最後才寫）
+      $tmp = $paths.Launch + '.tmp-' + (New-RandomName)
+      [IO.File]::Copy((Join-Path $final 'launch.vbs'), $tmp)
+      Move-FileReplace $tmp $paths.Launch
+      Write-FileAtomic $paths.Current ('{ "version": "' + $manifest.Version + '", "dir": "' + $dirName + '" }' + "`n")
+      Say "已安裝 imt-lite $($manifest.Version)"
+      if ($OnPhase) { & $OnPhase 'installed' }   # 測試用：停在這裡時鎖還拿著
+    }
 
     # 6. 裝好之後的附帶工作（匯入資料、捷徑、開機啟動）也在鎖內做完：失敗只提示，不算安裝失敗
     $dataDir = (Resolve-DataDir $final $env:IMT_DATA_DIR $true $env:LOCALAPPDATA).dir
@@ -382,6 +451,13 @@ function Invoke-Install {
   } finally {
     if ($staging -and (Test-Path -LiteralPath $staging)) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
     $lock.Dispose()
+  }
+
+  # 7'. 已經安裝：放掉鎖之後叫系統匣套用（之後全部走系統匣的更新交易）
+  if ($staged) {
+    try { & $StartStaged $paths.Launch ([bool]$NoStart) } catch { Say ('叫 imt-lite 圖示套用時出錯（下次開啟圖示時會套用）：' + $_.Exception.Message) }
+    Say (Get-InstallMessage $(if ($NoStart) { 'StagedNoStart' } else { 'Staged' }))
+    return 0
   }
 
   # 7. 啟動（放掉鎖之後：只啟動、不改檔）

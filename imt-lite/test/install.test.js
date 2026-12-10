@@ -249,7 +249,7 @@ $left = @(Get-ChildItem -LiteralPath $p.App -Force | Where-Object { $_.Name -lik
 test('Get-AutostartEntry：名稱與指令和系統匣（ImtTray.cs 的 Logic.Identity）公開版寫的一樣（兩邊開關同一個登錄值）', { skip: !win, timeout: 120000 }, async () => {
   const cs = path.join(IMT, 'tray', 'ImtTray.cs');
   const out = await lib(INSTALL, `
-Add-Type -Path '${cs}' -ReferencedAssemblies 'System.Web.Extensions'
+Add-Type -Path '${cs}' -ReferencedAssemblies 'System.Web.Extensions', 'System.IO.Compression'
 $launch = 'C:\\L\\imt-lite\\app\\launch.vbs'
 $e = Get-AutostartEntry $launch
 $id = [ImtTray.Logic]::Identity('C:\\L\\imt-lite\\app\\versions\\1.2.3', $true, 'C:\\L\\imt-lite\\app\\versions\\1.2.3\\tray\\imt-tray.vbs', $launch)
@@ -305,18 +305,95 @@ test('改名成正式資料夾之後、寫 current.json 之前中斷：重跑不
   assert.equal(fs.statSync(path.join(L.app, 'versions', '1.2.3', 'server.js')).mtimeMs, before);
 });
 
-test('已經安裝（有 current.json）：只說「已經安裝，請先移除再安裝」、結束代碼 3、不動任何檔（連更新鎖都不建）', { skip: !win, timeout: 180000 }, async () => {
-  const { dir } = fakeRelease('1.2.4');
-  const L = newLocal();
-  write(L.app, 'current.json', '{"version":"1.2.3","dir":"1.2.3"}');
-  write(L.app, 'versions/1.2.3/server.js', '// installed');
+// ---------------------------------------------------------------------------
+// 已經安裝（有 current.json）：不自己切換，放好新版、寫 update.json（staged，來源＝安裝腳本）、放掉鎖，交給系統匣套用（3d）
+// ---------------------------------------------------------------------------
+
+function installed(L, version = '1.2.3') {
+  write(L.app, 'current.json', `{"version":"${version}","dir":"${version}"}`);
+  write(L.app, `versions/${version}/server.js`, '// installed');
   write(L.app, 'launch.vbs', "' installed\n");
-  const before = snapshot(L.local, L.sm);
+}
+
+test('已經安裝、裝新版：放到 versions\\<新版>、寫 update.json（staged、來源 install、from＝目前版）；不改 current.json 與 launch.vbs、不切換；結束代碼 0、鎖已放掉', { skip: !win, timeout: 180000 }, async () => {
+  const { dir, files } = fakeRelease('1.2.4');
+  const L = newLocal();
+  installed(L);
   const r = await install(dir, L);
-  assert.equal(r.code, 3, r.stdout + r.stderr);
-  assert.deepEqual(snapshot(L.local, L.sm), before);
-  const msg = await lib(INSTALL, `[string]((Get-InstallMessage 'AlreadyInstalled').Contains('已經安裝') -and (Get-InstallMessage 'AlreadyInstalled').Contains('請先移除再安裝'))`);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(L.app, 'current.json'), 'utf8')), { version: '1.2.3', dir: '1.2.3' }, '不改 current.json');
+  assert.equal(fs.readFileSync(path.join(L.app, 'launch.vbs'), 'utf8'), "' installed\n");
+  for (const f of files) assert.equal(fs.statSync(path.join(L.app, 'versions', '1.2.4', ...f.path.split('/'))).size, f.size, f.path);
+  const t = JSON.parse(fs.readFileSync(path.join(L.app, 'update.json'), 'utf8'));
+  assert.equal(t.phase, 'staged');
+  assert.equal(t.source, 'install');
+  assert.deepEqual(t.from, { version: '1.2.3', dir: '1.2.3' });
+  assert.deepEqual(t.to, { version: '1.2.4', dir: '1.2.4' });
+  assert.equal(t.handoff, null);
+  assert.equal(t.rollingBack, false);
+  assert.ok(fs.readFileSync(path.join(L.app, 'versions', '1.2.3', 'server.js'), 'utf8') === '// installed', '目前版原封不動');
+  assert.deepEqual(fs.readdirSync(path.join(L.app, 'versions')).filter((n) => n.startsWith('.')), [], '不留 .staging-*');
+  // 鎖已經放掉：馬上拿得到
+  const lk = await lib(INSTALL, `$l = Open-UpdateLock '${path.join(L.app, 'update.lock')}'; [string]($null -ne $l)`);
+  assert.equal(lk, 'True');
+});
+
+test('已經安裝、裝同一版（修復）：放到 <版本>-<時間戳>，不覆蓋原本的資料夾；update.json 的 to 指那個資料夾', { skip: !win, timeout: 180000 }, async () => {
+  const { dir } = fakeRelease('1.2.3');
+  const L = newLocal();
+  installed(L, '1.2.3');
+  const r = await install(dir, L);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const t = JSON.parse(fs.readFileSync(path.join(L.app, 'update.json'), 'utf8'));
+  assert.match(t.to.dir, /^1\.2\.3-\d{14}$/);
+  assert.equal(t.to.version, '1.2.3');
+  assert.equal(fs.readFileSync(path.join(L.app, 'versions', '1.2.3', 'server.js'), 'utf8'), '// installed');
+  assert.ok(fs.existsSync(path.join(L.app, 'versions', t.to.dir, 'release.json')));
+});
+
+test('已經安裝、上一次的更新還沒收尾（switching／verifying／rollback-needs-restore）：不放新版、不動任何檔、結束代碼 2 並說明；staged／committed／rolledback 的舊紀錄可以覆蓋', { skip: !win, timeout: 240000 }, async () => {
+  const { dir } = fakeRelease('1.2.4');
+  for (const phase of ['switching', 'verifying', 'rollback-needs-restore']) {
+    const L = newLocal();
+    installed(L);
+    write(L.app, 'update.json', JSON.stringify({ schema: 1, phase, source: 'tray', from: { version: '1.2.3', dir: '1.2.3' }, to: { version: '1.2.9', dir: '1.2.9' } }));
+    const before = snapshot(L.local, L.sm);
+    const r = await install(dir, L);
+    assert.equal(r.code, 2, `${phase}: ${r.stdout}${r.stderr}`);
+    // 鎖檔是第一次拿鎖時建的；除此之外不動任何檔
+    assert.deepEqual(snapshot(L.local, L.sm).filter((s) => !s.includes('update.lock')), before, phase);
+  }
+  const L = newLocal();
+  installed(L);
+  write(L.app, 'update.json', JSON.stringify({ schema: 1, phase: 'staged', source: 'install', from: { version: '1.2.3', dir: '1.2.3' }, to: { version: '1.2.9', dir: '1.2.9' } }));
+  const r = await install(dir, L);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(L.app, 'update.json'), 'utf8')).to.version, '1.2.4');
+  const msg = await lib(INSTALL, `[string]((Get-InstallMessage 'UpdatePending').Contains('上一次的更新還沒收尾'))`);
   assert.equal(msg, 'True');
+});
+
+test('已經安裝：放好之後叫系統匣套用——沒帶 -NoStart 執行 launch.vbs -ApplyStaged（圖示沒在跑就啟動它）；帶 -NoStart 只通知已經在跑的圖示、不啟動任何東西', { skip: !win, timeout: 240000 }, async () => {
+  const { dir } = fakeRelease('1.2.4');
+  const run1 = async (noStart) => {
+    const L = newLocal();
+    installed(L);
+    const out = await lib(path.join(dir, 'install.ps1'), `
+$global:calls = @()
+$code = Invoke-Install -SourceDir '${dir}' ${noStart ? '-NoStart' : ''} -StartMenuDir '${L.sm}' -StartStaged { param($launch, $noStart) $global:calls += ('start:' + $launch + ':' + $noStart) }
+[string]@($code)[-1] + '|' + ($global:calls -join ';')`, baseEnv({ LOCALAPPDATA: L.local }));
+    return { out, L };
+  };
+  const a = await run1(false);
+  assert.equal(a.out, `0|start:${path.join(a.L.app, 'launch.vbs')}:False`);
+  const b = await run1(true);
+  assert.equal(b.out, `0|start:${path.join(b.L.app, 'launch.vbs')}:True`);
+  // 預設的做法：沒帶 -NoStart → wscript launch.vbs -ApplyStaged；帶 -NoStart → 只開已存在的通知（不建立）
+  const s = fs.readFileSync(INSTALL, 'utf8');
+  assert.match(s, /-ApplyStaged/);
+  assert.match(s, /EventWaitHandle\]::TryOpenExisting\('Local\\imt-lite-tray-release-apply'/);
+  const cs = fs.readFileSync(path.join(IMT, 'tray', 'ImtTray.cs'), 'utf8');
+  assert.match(cs, /ApplyEventName = "Local\\\\imt-lite-tray-release-apply"/, '和系統匣同一個通知名稱');
 });
 
 test('拿不到更新鎖（另一個安裝或更新在跑）：結束代碼 2、不動任何檔', { skip: !win, timeout: 180000 }, async () => {
@@ -412,6 +489,9 @@ test('launch.vbs：照 current.json 執行那一版的 tray\\imt-tray.vbs，帶�
   const bdir = path.join(b, 'versions', '1.2.3');
   const r2 = await launchDry(b, ['-ApplyStaged']);
   assert.equal(r2.stdout.trim(), `wscript.exe "${bdir}\\tray\\imt-tray.vbs" "${bdir}" -Node "${b}\\node\\node.exe" -Launcher "${b}\\launch.vbs" -ApplyStaged`);
+  // 更新交接（3d）：系統匣用 launch.vbs -ResumeUpdate 啟動那一版的啟動器；真機演練時另外帶測試來源（值加引號原樣往下傳）
+  const r3 = await launchDry(a, ['-ResumeUpdate', '-UpdateTest', '-UpdateTestSource', 'http://127.0.0.1:9/latest.json']);
+  assert.equal(r3.stdout.trim(), `wscript.exe "${vdir}\\tray\\imt-tray.vbs" "${vdir}" -Launcher "${a}\\launch.vbs" -ResumeUpdate -UpdateTest -UpdateTestSource "http://127.0.0.1:9/latest.json"`);
 });
 
 test('launch.vbs：沒有 current.json、dir 有 .. 或斜線、那一版沒有 imt-tray.vbs → 不執行任何東西、結束代碼非 0', { skip: !win, timeout: 60000 }, async () => {
@@ -583,7 +663,7 @@ test('V1：移除進行到「app 已清、還沒處理可選元件與 data」時
   assert.equal(fs.existsSync(path.join(r, 'python')), false);
 });
 
-test('V1：安裝在寫好 current.json、還沒匯入資料與建捷徑時仍拿著鎖：移除拿不到鎖（2）、再安裝停在已安裝（3），都不動任何檔；之後匯入與捷徑在鎖內做完', { skip: !win, timeout: 180000 }, async () => {
+test('V1：安裝在寫好 current.json、還沒匯入資料與建捷徑時仍拿著鎖：移除拿不到鎖（2）、再安裝也拿不到鎖（2），都不動任何檔；之後匯入與捷徑在鎖內做完', { skip: !win, timeout: 180000 }, async () => {
   const { dir } = fakeRelease('1.2.3');
   const L = newLocal();
   const old = fs.mkdtempSync(path.join(root, 'old-'));
@@ -598,7 +678,7 @@ test('V1：安裝在寫好 current.json、還沒匯入資料與建捷徑時仍�
     const u2 = await uninstall(L, ['-Components', 'remove', '-Data', 'remove']);
     assert.equal(u2.code, 2, `移除：${u2.stdout}${u2.stderr}`);
     const i2 = await install(dir, L);
-    assert.equal(i2.code, 3, `再安裝：${i2.stdout}${i2.stderr}`);
+    assert.equal(i2.code, 2, `再安裝（拿不到鎖）：${i2.stdout}${i2.stderr}`);
     assert.deepEqual(snapshot(L.local, L.sm), before, '不動任何檔');
   } finally { p.release(); }
   const first = await p.done;
