@@ -714,25 +714,27 @@ test('真 renderer（Codex #2）：上下相鄰、外擴擦除框互相重疊的
   assert.equal(roomy.stats.expanded, 1);
 });
 
-// ---- 0.14.4 密集圖（字多的大圖）：實圖裁下的四張縣卡（render-dense-cards.png，248×195；框是 Claude 對整張圖的實際輸出換算過來的） ----
-// 每張卡：縣名（色條上，原文＝譯文 → 純保護框）、「届出 N件」、沒有框的大數字（提示詞規定純數字不輸出）、「10万人あたり N位」。
-// 實際的框偏下 1–3px、「10万人あたり」的框還包到卡片下框線。
+// ---- 0.14.4 密集圖：統計小卡（render-dense-cards.png，312×286） ----
+// 來源：東京都新型コロナウイルス感染症対策サイト的儲存庫（MIT）裡的 static/ogp/number-of-confirmed-cases.png，
+// 裁切左上角（出處與授權見 THIRD-PARTY.md）。卡片上由上而下：區塊標題（灰底）、卡片標題、沒有框的大數字「3,124」
+// （提示詞規定純數字不輸出）與單位「人」、緊貼在大數字下方的日期與前日比、細框線的連結按鈕、細框線的切換鈕（「日別」是深色膠囊）。
+// 「人」「累計」譯成繁中不變（原文＝譯文 → 純保護框）。框照 Claude 的輸出方式給：偏下 1–2px，都沒有碰到框線
+// （這張圖的字離細框線至少 6px；框包到框線的情形這張圖沒有涵蓋）。
 const DENSE = () => FIX('render-dense-cards.png');
 const DENSE_BLOCKS = [
-  { box: [39, 39, 101, 52], dir: 'h', src: '届出 130件', dst: '申報 130件' },
-  { box: [159, 39, 221, 52], dir: 'h', src: '届出 275件', dst: '申報 275件' },
-  { box: [26, 86, 114, 99], dir: 'h', src: '10万人あたり42位', dst: '每10萬人第42名' },
-  { box: [146, 86, 234, 99], dir: 'h', src: '10万人あたり26位', dst: '每10萬人第26名' },
-  { box: [39, 132, 101, 145], dir: 'h', src: '届出 272件', dst: '申報 272件' },
-  { box: [159, 132, 221, 145], dir: 'h', src: '届出 505件', dst: '申報 505件' },
-  { box: [26, 179, 114, 192], dir: 'h', src: '10万人あたり17位', dst: '每10萬人第17名' },
-  { box: [146, 179, 234, 192], dir: 'h', src: '10万人あたり28位', dst: '每10萬人第28名' },
+  { box: [42, 9, 161, 33], dir: 'h', src: '注目の指標', dst: '關注指標' },
+  { box: [29, 76, 307, 95], dir: 'h', src: '報告日別による陽性者数の推移', dst: '依通報日期的陽性人數變化' },
+  { box: [29, 148, 151, 161], dir: 'h', src: '2022年1月13日 日別値', dst: '2022年1月13日 單日數值' },
+  { box: [159, 148, 256, 161], dir: 'h', src: '（前日比: +926 人）', dst: '（較前日：+926 人）' },
+  { box: [32, 195, 282, 210], dir: 'h', src: '発症日別による陽性者数の推移はこちら', dst: '依發病日期的陽性人數變化請點此' },
+  { box: [40, 258, 66, 271], dir: 'h', src: '日別', dst: '單日' },
 ];
-const DENSE_KEEP = [[52, 16, 88, 30], [172, 16, 208, 30], [52, 109, 88, 123], [172, 109, 208, 123]].map((box) => ({ box, dir: 'h' }));
-const DENSE_DIGITS = [[36, 57, 100, 79], [156, 57, 220, 79], [36, 150, 100, 172], [156, 150, 220, 172]];   // 大數字（沒有框；筆畫範圍外加 1px）
+const DENSE_KEEP = [[107, 119, 125, 138], [97, 256, 123, 270]].map((box) => ({ box, dir: 'h' }));   // 「人」「累計」
+const DENSE_DIGITS = [[28, 112, 101, 141]];   // 大數字「3,124」（沒有框；筆畫範圍外加 1px）
 const DENSE_RULES = [
-  [16, 93, 118, 96], [136, 93, 236, 96], [16, 186, 118, 189], [136, 186, 236, 189],   // 卡片下框線
-  [13, 20, 15, 92], [120, 20, 122, 92], [130, 20, 132, 92], [238, 20, 240, 92],       // 第一排卡片左右框線
+  [24, 184, 292, 185], [24, 216, 292, 217], [23, 185, 24, 216], [292, 185, 293, 216],   // 連結按鈕的上下左右框線
+  [24, 247, 137, 248], [24, 277, 137, 278], [23, 248, 24, 277], [137, 248, 138, 277],   // 切換鈕的上下左右框線
+  [1, 46, 312, 47], [0, 47, 1, 286],                                                     // 卡片的上框線、左框線
 ];
 const denseReq = (extra = {}) => {
   const buf = DENSE();
@@ -745,7 +747,7 @@ const changedIn = (a, b, rect) => {
   return n;
 };
 
-test('真 renderer（0.14.4 密集圖 #1）：框偏下、上下緊鄰沒有框的大數字 → 擦字不削到大數字（擦除區垂直方向只沿著連續的筆畫長、碰到空白就停）；小字照常換成譯文', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+test('真 renderer（0.14.4 密集圖 #1）：框偏下、緊貼在沒有框的大數字下方 → 擦字不削到大數字（擦除區垂直方向只沿著連續的筆畫長、碰到空白就停）；小字照常換成譯文', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
   const out = await real().render(denseReq({ keep: DENSE_KEEP }));
   const before = decodeRgbaPng(DENSE(), { rgbOk: true });
   const after = decodeRgbaPng(decode(out), { rgbOk: true });
@@ -754,14 +756,14 @@ test('真 renderer（0.14.4 密集圖 #1）：框偏下、上下緊鄰沒有框�
   assert.equal(out.stats.skipped, 0, JSON.stringify(out.stats));
 });
 
-test('真 renderer（0.14.4 密集圖 #2）：同文塊（縣名）以純保護框交給 renderer → 像素完全不動、不算在 blocks；框包到卡片框線（初始框偏移、和框線重疊）→ 框線不被擦、譯文不寫上去', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+test('真 renderer（0.14.4 密集圖 #2）：同文塊（「人」「累計」）以純保護框交給 renderer → 像素完全不動、不算在 blocks；框旁邊的按鈕、切換鈕、卡片細框線都不被擦、譯文不寫上去', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
   const out = await real().render(denseReq({ keep: DENSE_KEEP }));
   const before = decodeRgbaPng(DENSE(), { rgbOk: true });
   const after = decodeRgbaPng(decode(out), { rgbOk: true });
   for (const k of DENSE_KEEP) assert.equal(sameRegion(before, after, k.box), null, `保護框 ${k.box} 被改了`);
   assert.equal(out.stats.blocks, DENSE_BLOCKS.length);
   assert.equal(out.stats.kept, DENSE_KEEP.length);
-  for (const r of DENSE_RULES) assert.equal(sameRegion(before, after, r), null, `卡片框線 ${r} 被改了`);
+  for (const r of DENSE_RULES) assert.equal(sameRegion(before, after, r), null, `框線 ${r} 被改了`);
 });
 
 test('真 renderer（0.14.4）：一次可畫到 200 塊（舊上限 80）；超過 200 塊 → RENDER_FAILED（伺服器先截斷，不會送超過的）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {

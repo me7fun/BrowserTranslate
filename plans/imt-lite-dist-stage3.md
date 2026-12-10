@@ -13,7 +13,7 @@
 - 伺服器異常結束的殘留清理、啟動器不見時伺服器自己收尾（標準輸入 EOF）已經有（階段 1）。
 - 腳本版本只有一個來源：`userscript/translate.user.js` 的 `@version`／`VERSION`；`package.json` 沒有 `version`。伺服器 `/api/settings` 的 `meta.userscriptVersion` 回這個值。設定頁側欄另有寫死的 `0.1.0`。
 - 腳本與伺服器之間目前沒有「腳本太舊」的機制（只有反方向：設定頁提示腳本比伺服器舊）。
-- repo 沒有 README、LICENSE、`.github/`。追蹤的檔案裡沒有私人路徑與信箱（已掃）；`test/fixtures/render-dense-cards.png` 是從真實網頁圖片裁下來的（其他樣本是自製的或沒確認）。
+- repo 沒有 README、LICENSE、`.github/`。追蹤的檔案裡沒有私人路徑與信箱（已掃）；`test/fixtures/render-dense-cards.png` 原本是從真實網頁圖片裁下來的，已換成授權明確的圖（見 3e；其他樣本是自製的或沒確認）。
 - Node：這台 v24.11.1；v24 是 LTS（維護期），最新 v24.24.0 的 Windows x64 免安裝 zip 與 SHA-256 已查到（`.claude/state/dist-stage2-sources.md`）。
 
 ## 發佈後的目錄（使用者層級，全部在 `%LOCALAPPDATA%\imt-lite\`）
@@ -87,7 +87,7 @@ data\
 ### 3e 公開前檢查與第一個 Release
 
 - 掃追蹤的檔：個人資訊、本機路徑、通行碼格式的字串（`make-release.js` 的檢查擴大到整個 repo 跑一次）。
-- `test/fixtures/render-dense-cards.png`（真實網頁圖片的裁切）換成自製的同類圖（四張卡片、同樣的版面特徵），對應測試的期望值跟著調；換不出等效的就保留並在 `THIRD-PARTY.md` 註明來源性質——這一項做之前先把兩張圖給使用者看。
+- `test/fixtures/render-dense-cards.png`（原本是真實網頁圖片的裁切）換成授權允許再散布的圖：東京都新型コロナウイルス感染症対策サイト儲存庫（MIT）裡的一張統計卡片截圖，裁切左上角；對應測試的框與期望值跟著改，出處、授權與修改寫在 `THIRD-PARTY.md`。新圖沒有「字貼著細框線、框包到框線」的版面，那一類回歸（框線校正）不再由這張圖涵蓋。
 - 在一台乾淨的環境（至少：新的 Windows 使用者帳號、沒有 Node）照 README 從 zip 裝到能翻譯網頁，逐步截圖。
 - 建 tag、發 GitHub Release（附 zip 與 `SHA256SUMS.txt`）：**發佈前先問使用者**（這是公開發佈）。
 
