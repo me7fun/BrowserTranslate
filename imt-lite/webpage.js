@@ -343,6 +343,22 @@ function pieceUntranslated(srcHtml, outHtml) {
   return !!f && freeHasProse(f);
 }
 
+// 字都沒翻、只把單位換了順序（只用在 Google 路徑、帶 units、而且 inlineOk 已經合格的輸出；呼叫端先驗結構）。兩件都成立才 true：
+// - 單位順序被換：譯文裡單位編號出現的先後和原文（1..n）不同
+// - 字沒翻：兩邊拿掉標記記號（⟦k⟧、⟦/k⟧，標記裡的字留著）後做 NFKC、轉小寫，只留字母（含附加符號）與數字，完全相同
+// 為什麼要有：Google 主端點（translate-pa）對不翻譯的程式碼樣段落（方法簽名 list.remove(value, /)）會不翻、只打亂標籤順序
+//（真機還順手併掉一個逗號）；inlineOk 允許照語序搬單位，所以照過，畫面變成「list.remove ( value ) ( /」。
+// 順序沒變的（只多空白、只改標點、數字格式在地化 1.299,00 → 1,299.00）不算——那可能是真的翻譯，照舊用 Google 的結果
+const INLINE_MARK_TOKEN_RE = /⟦\/?\d+⟧/g;
+const lettersOnly = (s) => s.replace(INLINE_MARK_TOKEN_RE, '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
+function movedOnly(src, dst, n) {
+  if (typeof src !== 'string' || typeof dst !== 'string' || dst === src) return false;
+  const a = splitInline(src, n, true);
+  const b = splitInline(dst, n, false);
+  if (!a || !b || a.order.every((k, i) => k === b.order[i])) return false;
+  return lettersOnly(src) === lettersOnly(dst);
+}
+
 // 一段在這一批裡的身分：不帶標記 'P'＋原文、帶標記 'M'＋標記數＋原文（兩種永遠不相撞，去重與共用工作都用它）；
 // 帶 kind 的前面再加 'K'＋類別＋':'（同原文不同類別各算一段；不帶 kind 的身分和以前逐字相同）
 // 帶 keep 的再加 'K'＋格號（同原文、不同的不可留空格各算一段；不帶的身分逐字不變）
@@ -458,6 +474,7 @@ const sourceEditable = (src) => !!src && typeof src === 'object' && typeof src.t
 
 // 改過的譯文要通過的檢查（和命中快取時 readCachedText 的規則相同）。合格回 null；不合格回固定訊息
 // （只用固定字串與標記編號，不回填送出的文字）
+// 例外：Google 引擎讀快取時，帶 units、字沒翻而單位順序被換的譯文（movedOnly）會回原文——在這裡改成那樣的譯文存得進去，但顯示的是原文
 function validateEditedText(src, text) {
   if (!sourceEditable(src)) return '這一筆的格式不能在這裡修改';
   if (typeof text !== 'string') return '譯文必須是文字';
@@ -1313,12 +1330,19 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
     let pieceRetry = 0;   // 切片重送的段數
     let pieceFixed = 0;   // 其中救回的段數
     let misses = 0;
+    let moved = 0;   // 字沒翻、只換了單位順序而改回原文的段數（第一次翻譯、切片重送與讀快取合計）
     const epStats = { pa: 0, free: 0, fallbacks: 0 };   // 三處 translateBatch 共用（google-translate.js 累計）
     try {
       const translations = new Map();
       const fallbackTexts = new Set();
       const reads = await Promise.all(texts.map((u) => readCachedText(cache, keys.get(u), log, entries.get(u), entries.get(u).asIs)));
-      reads.forEach((v, i) => { if (v !== null) translations.set(texts[i], v); });
+      // 快取裡是「字沒翻、只換了單位順序」（movedOnly；readCachedText 已用 inlineOk 驗過結構）→ 回原文原樣、計入 moved（快取檔不改寫）
+      reads.forEach((v, i) => {
+        if (v === null) return;
+        const e = entries.get(texts[i]);
+        if (e.units && movedOnly(e.text, v, e.units)) { moved += 1; translations.set(texts[i], e.text); return; }
+        translations.set(texts[i], v);
+      });
       const missTexts = texts.filter((u) => !translations.has(u));
       misses = missTexts.length;
       hits = texts.length - misses;
@@ -1333,6 +1357,9 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
         ].filter((g) => g.list.length);
         // 譯文 → 檢查、寫快取（out[i] 是 undefined ＝ 這段所在的塊沒翻到：整批失敗時只處理已翻好的塊）
         // Google 回來的一段（raw）→ 換回標記並檢查。回 { dst, why }：合格 dst 是譯文；不合格 dst 是 null、why 是原因
+        // 帶 units、inlineOk 合格之後，「字沒翻、只換了單位順序」（movedOnly：主端點對不翻譯的程式碼樣段落會打亂標籤順序）
+        // → 換成原文原樣（moved:true），照常寫快取（寫進去的是原文）。結構不合格的照舊 fallback／切片重送；marks 不套（換順序本來就過不了 marksOk）。
+        // 三條路都經過這裡：第一次翻譯與簡轉繁後的結果（accept）、簡轉繁的合格判斷（okOf，不計數）、切片重送接回後的整段
         const checkOut = (u, raw, html) => {
           const { text, marks, keep, units, asIs } = entries.get(u);
           let dst = typeof raw === 'string' ? raw : null;
@@ -1340,6 +1367,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
           if (dst === null || isBlank(dst)) return { dst: null, why: 'blank' };
           if (units && !inlineOk(text, dst, units, asIs)) return { dst: null, why: 'inline' };
           if (marks && !marksOk(text, dst, marks, keep)) return { dst: null, why: 'marks' };
+          if (units && movedOnly(text, dst, units)) return { dst: text, why: null, moved: true };
           return { dst, why: null };
         };
         const inlineBad = new Set();   // 帶 units、第一次 inlineOk 不合格的段（切片重送的候選）
@@ -1350,7 +1378,8 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
           const writes = [];
           list.forEach((u, i) => {
             if (onlyDone && out[i] === undefined) return;
-            const { dst, why } = checkOut(u, out[i], html);
+            const { dst, why, moved: back } = checkOut(u, out[i], html);
+            if (back) moved += 1;
             if (why === 'inline') { inlineFail += 1; inlineBad.add(u); }
             if (why === 'marks') markFail += 1;
             if (dst === null) { fallback += 1; fallbackTexts.add(u); return; }
@@ -1478,8 +1507,9 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
               at += j.pieces.length;
               const outs = got.slice(from, at);
               if (!outs.every((o, i) => tagsOk(from + i, o))) continue;
-              const { dst } = checkOut(j.u, joinGooglePieces(j.pieces, outs, req.targetLang), true);
+              const { dst, moved: back } = checkOut(j.u, joinGooglePieces(j.pieces, outs, req.targetLang), true);
               if (dst === null) continue;
+              if (back) moved += 1;
               translations.set(j.u, dst);
               fallbackTexts.delete(j.u);
               fallback -= 1;
@@ -1493,7 +1523,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
       finished = true;
       const durationMs = Date.now() - t0;
       const cached = misses === 0;
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${hant ? ` hant=${hant}` : ''}${hantFail ? ` hantFail=${hantFail}` : ''}${hantAgain ? ` hantAgain=${hantAgain}` : ''}${hantLeft ? ` hantLeft=${hantLeft}` : ''}${pieceRetry ? ` pieceRetry=${pieceRetry} pieceFixed=${pieceFixed}` : ''}${asIsItems ? ` asIs=${asIsItems}` : ''} durationMs=${durationMs} result=ok cached=${cached}${googleEpFields(epStats)}`);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${hant ? ` hant=${hant}` : ''}${hantFail ? ` hantFail=${hantFail}` : ''}${hantAgain ? ` hantAgain=${hantAgain}` : ''}${hantLeft ? ` hantLeft=${hantLeft}` : ''}${pieceRetry ? ` pieceRetry=${pieceRetry} pieceFixed=${pieceFixed}` : ''}${asIsItems ? ` asIs=${asIsItems}` : ''}${moved ? ` moved=${moved}` : ''} durationMs=${durationMs} result=ok cached=${cached}${googleEpFields(epStats)}`);
       history.add({ task: TASK, model, count, durationMs, cached, retried: false, ok: true });
       return { items: assembleItems(req.items, translations, fallbackTexts), cached, retried: false, durationMs };
     } catch (err) {

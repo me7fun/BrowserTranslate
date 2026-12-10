@@ -8,6 +8,7 @@ const { TaskQueue } = require('../queue');
 const { TranslationHistory } = require('../history');
 const { defaultConfig, validateSettings } = require('../config');
 const { toHtml } = require('../google-html');
+const { glossaryFingerprint } = require('../plamo-translate');
 
 const M = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
 
@@ -473,4 +474,205 @@ test('Google 簡體轉繁體：轉換那一次請求進行中取消／伺服器�
   await assert.rejects(translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }] }, d3.deps).promise, (e) => e.code === 'SHUTTING_DOWN');
   assert.equal(d3.sets.length, 0);
   assert.equal(d3.deps.history.list()[0].ok, false);
+});
+
+// 字沒翻、只換了單位順序（plans/imt-lite-google-pa.md 審查紀錄）：主端點對方法簽名這種不翻譯的段落會打亂標籤順序
+//（真機 docs.python.org Data Structures 頁，順序 1,2,4,6,3,5，還併掉了一個逗號）→ 帶 units、inlineOk 合格、字母數字沒變、單位順序被換，才回原文原樣
+const SIG = `${M(1, 'list.')}${M(2, 'remove')}${M(3, '(')}${M(4, 'value')}, ${M(5, '/')}${M(6, ')')}`;
+const SIG_SCRAMBLED_HTML = `${H(1, 'list.remove')} ${H(2, '(')} ${H(4, 'value')} ${H(6, ')')} ${H(3, '(')} ${H(5, '/')}`;
+const SIG_SCRAMBLED = `${M(1, 'list.remove')} ${M(2, '(')} ${M(4, 'value')} ${M(6, ')')} ${M(3, '(')} ${M(5, '/')}`;
+
+test('Google 沒翻只換單位順序：方法簽名回來字沒變、單位順序被打亂 → 回原文原樣並寫進快取、log 記 moved=1；再送一次命中快取也是原文（不再記 moved）', async () => {
+  const google = { translateBatch: async (texts) => texts.map((t) => (t === toHtml(SIG) ? SIG_SCRAMBLED_HTML : `譯:${t}`)) };
+  const { deps, sets, logs } = makeDeps({ google });
+  const req = { targetLang: 'zh-TW', items: [{ id: 'a', text: SIG, units: 6, kind: 'label' }] };
+  const out = await translateWebpage(req, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: SIG, inline: true }]);
+  assert.equal(sets.length, 1);
+  assert.equal(sets[0].v.data.text, SIG, '快取寫的是原文原樣');
+  assert.match(infoLine(logs), / fallback=0 .*moved=1 durationMs=/);
+  assert.ok(!/inlineFail=/.test(infoLine(logs)));
+  logs.info.length = 0;
+  const again = await translateWebpage(req, deps).promise;
+  assert.equal(again.cached, true);
+  assert.deepEqual(again.items, [{ id: 'a', text: SIG, inline: true }]);
+  assert.ok(!/moved=/.test(infoLine(logs)), '快取裡已經是原文：不算 moved');
+});
+
+test('Google 沒翻只換單位順序：快取裡已經存了打亂的舊譯文 → 讀出來是原文原樣、不送 Google、log 記 moved=1（帶 asIs 的請求也一樣）；快取檔不改寫', async () => {
+  const { deps, store, sets, calls, logs } = makeDeps();
+  const key = paragraphKey({ model: 'google', targetLang: 'zh-TW', text: SIG, kind: 'label', units: 6 });
+  store.set(key, SIG_SCRAMBLED);
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: SIG, units: 6, kind: 'label' }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: SIG, inline: true }]);
+  assert.equal(out.cached, true);
+  assert.match(infoLine(logs), / hits=1 misses=0 .*moved=1 durationMs=/);
+  const withAsIs = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: SIG, units: 6, kind: 'label', asIs: [3, 5, 6] }] }, deps).promise;
+  assert.deepEqual(withAsIs.items, [{ id: 'a', text: SIG, inline: true }]);
+  assert.equal(calls.length, 0);
+  assert.equal(sets.length, 0);
+  assert.equal(store.get(key), SIG_SCRAMBLED, '讀快取時不改寫快取檔');
+});
+
+test('Google 沒翻只換單位順序：大小寫不同（List.remove 開頭大寫）也算沒翻 → 回原文', async () => {
+  const google = { translateBatch: async (texts) => texts.map((t) => (t === toHtml(SIG) ? SIG_SCRAMBLED_HTML.replace('list.remove', 'List.remove') : `譯:${t}`)) };
+  const { deps } = makeDeps({ google });
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: SIG, units: 6, kind: 'label' }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: SIG, inline: true }]);
+});
+
+test('Google 沒翻只換單位順序：全形字母（ｖａｌｕｅ）與 NFD 分解形（valué 預組 → e＋結合重音）也算沒翻 → 回原文、log 記 moved=1（比之前做 NFKC）', async () => {
+  const SIG_E = SIG.replace('value', 'valué');
+  const google = { translateBatch: async (texts) => texts.map((t) => (
+    t === toHtml(SIG) ? SIG_SCRAMBLED_HTML.replace('value', 'ｖａｌｕｅ')
+      : t === toHtml(SIG_E) ? SIG_SCRAMBLED_HTML.replace('value', 'valué')
+        : `譯:${t}`)) };
+  for (const src of [SIG, SIG_E]) {
+    const { deps, sets, logs } = makeDeps({ google });
+    const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: src, units: 6 }] }, deps).promise;
+    assert.deepEqual(out.items, [{ id: 'a', text: src, inline: true }]);
+    assert.equal(sets[0].v.data.text, src);
+    assert.match(infoLine(logs), / moved=1 durationMs=/);
+  }
+});
+
+test('Google 沒翻只換單位順序：目標 zh-TW、同一批另一段要簡轉繁 → 換回原文的那段不送去轉、照樣回原文；另一段照常轉', async () => {
+  const seen = [];
+  const google = { translateBatch: async (texts, opts) => {
+    seen.push({ texts, opts });
+    if (opts.sourceLang === 'zh-CN') return texts.map(() => '這是煞車');
+    return texts.map((t) => (t === toHtml(SIG) ? SIG_SCRAMBLED_HTML : '这是刹车'));
+  } };
+  const { deps, sets, logs } = makeDeps({ google });
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: SIG, units: 6 }, { id: 'b', text: 'Brake' }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: SIG, inline: true }, { id: 'b', text: '這是煞車' }]);
+  const conv = convOnly(seen);
+  assert.equal(conv.length, 1);
+  assert.deepEqual(conv[0].texts, ['这是刹车'], '只送簡體的那段');
+  assert.deepEqual(sets.map((x) => x.v.data.text).sort(), [SIG, '這是煞車'].sort());
+  assert.match(infoLine(logs), / hant=1 .*moved=1 durationMs=/);
+});
+
+test('Google 沒翻只換單位順序：簡體中文段落（目標 zh-TW）第一次就沒翻只換順序、簡轉繁那次原樣回 → 回原文、快取存原文、log hant=1 且 moved=1（只算一次）；第二次不打 Google', async () => {
+  const src = `${M(1, '设置.')}${M(2, '删除')}${M(3, '(')}${M(4, '数值')}, ${M(5, '/')}${M(6, ')')}`;
+  const scrambled = `${H(1, '设置.删除')} ${H(2, '(')} ${H(4, '数值')} ${H(6, ')')} ${H(3, '(')} ${H(5, '/')}`;
+  const seen = [];
+  const google = { translateBatch: async (texts, opts) => {
+    seen.push({ texts, opts });
+    if (opts.sourceLang === 'zh-CN') return texts.slice();   // 簡轉繁原樣回
+    return texts.map((t) => (t === toHtml(src) ? scrambled : `譯:${t}`));
+  } };
+  const { deps, sets, logs } = makeDeps({ google });
+  const req = { targetLang: 'zh-TW', items: [{ id: 'a', text: src, units: 6 }] };
+  const out = await translateWebpage(req, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: src, inline: true }]);
+  assert.deepEqual(convOnly(seen).map((c) => c.texts), [[scrambled]], '真的送去轉了一次');
+  assert.deepEqual(sets.map((x) => x.v.data.text), [src], '快取存的是原文');
+  const line = infoLine(logs);
+  assert.match(line, / hant=1 /);
+  assert.ok(!/hantFail=/.test(line));
+  assert.equal((line.match(/ moved=\d+/g) || []).join(','), ' moved=1');
+  const calls = seen.length;
+  const again = await translateWebpage(req, deps).promise;
+  assert.equal(again.cached, true);
+  assert.deepEqual(again.items, [{ id: 'a', text: src, inline: true }]);
+  assert.equal(seen.length, calls, '第二次不打 Google');
+});
+
+test('Google 沒翻只換單位順序：第一次不合格（掉了標籤）→ 切片重送，接回後的整段是沒翻只換順序 → 回原文、寫快取、log 記 pieceFixed=1 moved=1', async () => {
+  const src = `${M(1, 'Kettles')} and ${M(2, 'pots')} are vessels for boiling water at home. ${M(3, 'Copper')} and ${M(4, 'steel')} are the usual materials for them.`;
+  const swap = { 1: 2, 2: 1, 3: 4, 4: 3 };
+  const pieces = [];
+  const google = { translateBatch: async (texts) => texts.map((t) => {
+    if (t === toHtml(src)) return t.replace(/<\/?a[^>]*>/g, '');   // 整段：標籤全掉 → inlineOk 不合格
+    pieces.push(t);
+    return t.replace(/<a i=(\d+)>/g, (m, k) => `<a i=${swap[k]}>`);   // 每片：字沒翻、只把兩個單位的編號對調
+  }) };
+  const { deps, sets, logs } = makeDeps({ google });
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: src, units: 4 }] }, deps).promise;
+  assert.ok(pieces.length >= 2, '真的切片重送了');
+  assert.deepEqual(out.items, [{ id: 'a', text: src, inline: true }]);
+  assert.deepEqual(sets.map((x) => x.v.data.text), [src]);
+  assert.match(infoLine(logs), / inlineFail=1 .*pieceRetry=1 pieceFixed=1 .*moved=1 durationMs=/);
+});
+
+test('Google 沒翻只換單位順序（對照，同 HEAD）：只改標點或數字格式、單位順序沒變 → 照 Google 的結果回，不換回原文、不記 moved', async () => {
+  const cases = [
+    [`${M(1, '1.299,00')} €`, `€${H(1, '1,299.00')}`, `€${M(1, '1,299.00')}`, 1],
+    [`${M(1, '3,5')} kg (${M(2, 'USB')})`, `${H(1, '3.5')} kg (${H(2, 'USB')})`, `${M(1, '3.5')} kg (${M(2, 'USB')})`, 2],
+    [`${M(1, '你好')}, 世界!`, `${H(1, '你好')}，世界！`, `${M(1, '你好')}，世界！`, 1],
+  ];
+  const google = { translateBatch: async (texts) => texts.map((t) => { const c = cases.find(([src]) => toHtml(src) === t); return c ? c[1] : `譯:${t}`; }) };
+  const { deps, sets, logs } = makeDeps({ google });
+  const out = await translateWebpage({ targetLang: 'en', items: cases.map(([text, , , units], i) => ({ id: `p${i}`, text, units })) }, deps).promise;
+  assert.deepEqual(out.items, cases.map(([, , want], i) => ({ id: `p${i}`, text: want, inline: true })));
+  assert.equal(sets.length, 3);
+  assert.ok(!/moved=/.test(infoLine(logs)));
+});
+
+test('Google 沒翻只換單位順序（對照，同 HEAD）：結構不合格的照舊退回——units 掉了標籤 → fallback、inlineFail=1、不寫快取；marks 標籤編號換成 2,1 → fallback、markFail=1、不寫快取', async () => {
+  const lost = `See ${M(1, 'the docs')} for more details about this.`;
+  const marked = `${M(1, 'Please read')} ${M(2, 'the manual first')}`;
+  const google = { translateBatch: async (texts) => texts.map((t) => (
+    t === toHtml(lost) ? 'See the docs for more details about this.'
+      : t === toHtml(marked) ? `${H(2, 'Please read')} ${H(1, 'the manual first')}`
+        : `譯:${t}`)) };
+  const { deps, sets, logs } = makeDeps({ google });
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: lost, units: 1 }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: lost, fallback: true }]);
+  assert.match(infoLine(logs), / fallback=1 inlineFail=1 /);
+  logs.info.length = 0;
+  const out2 = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'b', text: marked, marks: 2 }] }, deps).promise;
+  assert.deepEqual(out2.items, [{ id: 'b', text: marked, fallback: true }]);
+  assert.match(infoLine(logs), / fallback=1 markFail=1 /);
+  assert.equal(sets.length, 0);
+  assert.ok(!logs.info.some((l) => /moved=/.test(l)));
+});
+
+test('Google 沒翻只換單位順序（對照，同 HEAD）：有翻譯又換了順序的照常回譯文；沒翻、順序沒變只差空白的照 Google 的結果回；marks 只搬了標記邊界的照 Google 的結果回', async () => {
+  const moved = `${M(1, 'Kettles')} are made of ${M(2, 'steel')}.`;
+  const spaced = `${M(1, 'Tokyo')} and ${M(2, 'Kyoto')}`;
+  const marked = `${M(1, 'red car')} ${M(2, 'of my friend')}`;
+  const google = { translateBatch: async (texts) => texts.map((t) => (
+    t === toHtml(moved) ? `由${H(2, '鋼')}製成的${H(1, '水壺')}。`
+      : t === toHtml(spaced) ? `${H(1, 'Tokyo')} and${H(2, 'Kyoto')}`
+        : t === toHtml(marked) ? `${H(1, 'red car of')} ${H(2, 'my friend')}`
+          : `譯:${t}`)) };
+  const { deps, sets, logs } = makeDeps({ google });
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [
+    { id: 'a', text: moved, units: 2 },
+    { id: 'b', text: spaced, units: 2 },
+  ] }, deps).promise;
+  assert.deepEqual(out.items, [
+    { id: 'a', text: `由${M(2, '鋼')}製成的${M(1, '水壺')}。`, inline: true },
+    { id: 'b', text: `${M(1, 'Tokyo')} and${M(2, 'Kyoto')}`, inline: true },
+  ]);
+  // 同一批不能同時帶 marks 與 units：marks 另送
+  const out2 = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'c', text: marked, marks: 2 }] }, deps).promise;
+  assert.deepEqual(out2.items, [{ id: 'c', text: `${M(1, 'red car of')} ${M(2, 'my friend')}` }]);
+  assert.equal(sets.length, 3);
+  assert.equal(logs.info.filter((l) => / fallback=0 /.test(l) && !/(markFail|inlineFail|moved)=/.test(l)).length, 2);
+});
+
+test('Google 沒翻只換單位順序（對照）：快取編輯頁改過的譯文只改了標點、單位順序沒變 → 讀出來是改過的譯文', async () => {
+  const { deps, store, calls } = makeDeps();
+  const src = `${M(1, 'iPhone')}, ${M(2, 'iPad')}`;
+  const edited = `${M(1, 'iPhone')}、${M(2, 'iPad')}`;
+  store.set(paragraphKey({ model: 'google', targetLang: 'zh-TW', text: src, units: 2 }), edited);
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: src, units: 2 }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: edited, inline: true }]);
+  assert.equal(calls.length, 0);
+});
+
+test('Google 沒翻只換單位順序：只套 Google——Claude、PLaMo 讀到同樣打亂的快取照舊（不換成原文）', async () => {
+  const { deps, store } = makeDeps({ models: { webpage: 'haiku' } });
+  deps.ensureIsolation = async () => {};   // 全部命中快取：不會呼叫 Claude
+  store.set(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: SIG, kind: 'label', units: 6 }), SIG_SCRAMBLED);
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: SIG, units: 6, kind: 'label' }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: SIG_SCRAMBLED, inline: true }]);
+  const p = makeDeps({ models: { webpage: 'plamo' } });
+  const fp = glossaryFingerprint(p.settings);
+  p.store.set(paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: SIG, plamoGlossary: fp, kind: 'label', units: 6 }), SIG_SCRAMBLED);
+  const outP = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: SIG, units: 6, kind: 'label' }] }, p.deps).promise;
+  assert.deepEqual(outP.items, [{ id: 'a', text: SIG_SCRAMBLED, inline: true }]);
 });
