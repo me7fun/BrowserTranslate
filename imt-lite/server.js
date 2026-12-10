@@ -8,7 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const {
-  loadOrCreateConfig, createConfigStore, sanitizePatch, toResponseSettings, ConfigError,
+  loadOrCreateConfig, createConfigStore, sanitizePatch, toResponseSettings, ConfigError, describeFallback,
   siteHostOf, isSiteHost,
   ALLOWED_MODELS, PLAMO_TASKS, GOOGLE_TASKS, TARGET_LANGS, UI_LANGS, PLAMO_MODEL, GOOGLE_MODEL,
 } = require('./config');
@@ -41,7 +41,7 @@ const liveHaas = require('./live-haas');
 const { createPlamoHost } = require('./plamo-host');
 const { createPlamoTranslator } = require('./plamo-translate');
 const { createComponents, createMaintenance, defaultRoot: defaultComponentsRoot } = require('./components');
-const { dataDirFromEnv } = require('./data-dir');
+const { dataDirFromEnv, dataDirWarning } = require('./data-dir');
 
 const SHUTDOWN_WAIT_MS = 5000;
 const STATUS_BY_CODE = { QUEUE_FULL: 503, SHUTTING_DOWN: 503, ISOLATION_CHECK_FAILED: 503 };
@@ -315,10 +315,10 @@ async function createServer(options = {}) {
   } = options;
   if (!parseScriptVersion(minScriptVersion)) throw new Error(`minScriptVersion 必須是 x.y.z：${minScriptVersion}`);
 
-  const { config, created, warnings: configWarnings } = await loadOrCreateConfig(configPath);
-  // 值不合、改用預設值的鍵（只記鍵名與原因，不記值）；檔案不改，之後存設定時才寫進去
-  for (const w of configWarnings || []) log.warn(`[imt-lite] ${ts()} config.json 的 ${w.path} 不正確（${w.message}），這次先用預設值`);
-  const store = createConfigStore(configPath, config);
+  const { config, created, warnings: configWarnings, preserved: configPreserved } = await loadOrCreateConfig(configPath);
+  // 值不合、用了替代值的鍵（只記鍵名、原因與替代方式，不記值）；檔案上的原值由 store 在存檔時寫回（config.js 的 settleConfig）
+  for (const w of configWarnings || []) log.warn(`[imt-lite] ${ts()} config.json 的 ${describeFallback(w)}`);
+  const store = createConfigStore(configPath, config, { preserved: configPreserved });
   const cache = createCache(cacheDir);
   const queue = new TaskQueue({ maxConcurrency: config.concurrency, maxPending });
   const history = new TranslationHistory(20);
@@ -1595,11 +1595,13 @@ if (require.main === module) {
 // 不啟動伺服器、不建立設定檔、不寫實例檔、不改任何檔；不印通行碼與設定值（ConfigError 的訊息本來就不含）。
 async function checkConfigMain(env = process.env) {
   const { configPath = path.join(__dirname, 'config.json') } = startupPaths(env);
+  const rejected = dataDirWarning(env);
+  if (rejected) console.warn(`[imt-lite] ${rejected}`);
   const where = dataDirFromEnv({ programDir: __dirname, env });
   console.log(`[imt-lite] 資料位置（${where.source}）：${where.dir}`);
   try {
     const { warnings } = await require('./config').loadConfig(configPath);
-    for (const w of warnings) console.log(`[imt-lite] ${w.path} 不正確（${w.message}），啟動時會先用預設值`);
+    for (const w of warnings) console.log(`[imt-lite] ${describeFallback(w)}`);
     console.log(`[imt-lite] 設定檔讀得進去：${configPath}`);
     process.exitCode = 0;
   } catch (e) {
@@ -1633,6 +1635,8 @@ async function main() {
     console.warn(`[imt-lite] ${ts()} 無法寫實例檔（${prepared.error}），本機模型與語音辨識不會啟動`);
   }
   // 資料位置不在程式目錄（公開版或 IMT_DATA_DIR）時記一行；沒有 LOCALAPPDATA 的公開版退回程式目錄，另外警告
+  const rejectedDataDir = dataDirWarning(process.env);
+  if (rejectedDataDir) console.warn(`[imt-lite] ${ts()} ${rejectedDataDir}`);
   const where = dataDirFromEnv({ programDir: __dirname, env: process.env });
   if (where.source === 'release-no-localappdata') console.warn(`[imt-lite] ${ts()} 找不到 LOCALAPPDATA，設定與快取暫時放在程式目錄：${where.dir}`);
   else if (where.source !== 'program') console.log(`[imt-lite] ${ts()} 設定與快取的位置（${where.source}）：${where.dir}`);

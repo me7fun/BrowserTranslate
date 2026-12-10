@@ -46,12 +46,26 @@ namespace ImtTray
         // （test/fixtures/data-dir-cases.json；改規則時兩邊與案例表一起改）----
         // 1. IMT_DATA_DIR 是絕對路徑 → 照原樣用；2. 程式目錄有 release.json → %LOCALAPPDATA%\imt-lite\data（沒有 LOCALAPPDATA → 程式目錄）；
         // 3. 都沒有（git clone 的開發環境）→ 程式目錄
-        // 「絕對路徑」只認磁碟代號＋斜線（C:\、C:/）與網路路徑（\\主機、//主機）；C:data、\data 不算（Path.IsPathRooted 會算，所以不用它）
+        // 「絕對路徑」只認磁碟代號＋斜線（C:\、C:/）與網路路徑（\\主機、//主機）；C:data、\data 不算（Path.IsPathRooted 會算，所以不用它）。
+        // 另外不認 \\?\、\\.\ 前綴（PowerShell 5.1 的 .NET 會丟例外）與某一段以 . 或空白結尾的路徑（.NET 會正規化掉、Node 不會）
         public static bool IsAbsoluteDataDir(string p)
         {
             if (string.IsNullOrEmpty(p)) return false;
-            if (p.Length >= 3 && IsAsciiLetter(p[0]) && p[1] == ':' && IsSlash(p[2])) return true;
-            return p.Length >= 3 && IsSlash(p[0]) && IsSlash(p[1]) && !IsSlash(p[2]);
+            bool drive = p.Length >= 3 && IsAsciiLetter(p[0]) && p[1] == ':' && IsSlash(p[2]);
+            bool unc = p.Length >= 3 && IsSlash(p[0]) && IsSlash(p[1]) && !IsSlash(p[2]);
+            if (!drive && !unc) return false;
+            if (unc && p.Length >= 4 && (p[2] == '?' || p[2] == '.') && IsSlash(p[3])) return false;
+            foreach (string seg in p.Split('\\', '/'))
+            {
+                if (seg.Length > 0 && (seg[seg.Length - 1] == '.' || seg[seg.Length - 1] == ' ')) return false;
+            }
+            return true;
+        }
+
+        // IMT_DATA_DIR 有設（不是空字串）但不認 → true（啟動時記一行警告；和 data-dir.js 的 envDataDirRejected 相同）
+        public static bool EnvDataDirRejected(string v)
+        {
+            return !string.IsNullOrEmpty(v) && !IsAbsoluteDataDir(v);
         }
 
         static bool IsAsciiLetter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
@@ -87,11 +101,24 @@ namespace ImtTray
             return Path.Combine(dir, "config.json");
         }
 
-        // 設定檔裡的連接埠：和伺服器一樣只收 1024–65535 的整數，不合就用 8787（伺服器載入時也改用預設值 8787）
+        // 設定檔裡的連接埠：和伺服器一樣只收 1024–65535 的整數，不合就用 8787（伺服器載入時也改用預設值 8787）。
+        // JSON 的 9000.0、9e3 在 Node 是整數 9000，在 JavaScriptSerializer 是 Decimal／Double：整數值的 long／decimal／double 都收
         public static int PortFromConfig(object v)
         {
-            if (v is int && (int)v >= 1024 && (int)v <= 65535) return (int)v;
-            return 8787;
+            double d;
+            if (v is int) d = (int)v;
+            else if (v is long) d = (long)v;
+            else if (v is decimal)
+            {
+                decimal m = (decimal)v;
+                if (m != decimal.Truncate(m)) return 8787;
+                if (m < 1024m || m > 65535m) return 8787;
+                return (int)m;
+            }
+            else if (v is double) d = (double)v;
+            else return 8787;
+            if (double.IsNaN(d) || double.IsInfinity(d) || d != Math.Floor(d) || d < 1024 || d > 65535) return 8787;
+            return (int)d;
         }
 
         public static bool CanAutoRestart(IList<DateTime> history, DateTime now)
@@ -320,6 +347,9 @@ namespace ImtTray
                     return false;
                 }
                 external = false;
+                string envDataDir = Environment.GetEnvironmentVariable("IMT_DATA_DIR");
+                if (Logic.EnvDataDirRejected(envDataDir))
+                    TrayLog("IMT_DATA_DIR 不是可用的絕對路徑，已忽略（照下一條規則找設定與快取）：" + envDataDir);
                 ProcessStartInfo psi = new ProcessStartInfo(nodePath, "server.js");
                 psi.WorkingDirectory = serverDir;
                 psi.UseShellExecute = false;

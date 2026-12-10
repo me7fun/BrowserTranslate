@@ -11,10 +11,18 @@ const { execFile } = require('node:child_process');
 const CS = path.join(__dirname, '..', 'tray', 'ImtTray.cs');
 const win = process.platform === 'win32';
 
+// 明確傳入的環境：拿掉開發者自己可能設著的 IMT_DATA_DIR 與 IMT_TEST_*（否則 Supervisor 會照資料位置規則去讀真的設定檔）；
+// 需要的測試在腳本裡自己設 $env:…
+function psEnv() {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (/^IMT_(DATA_DIR$|TEST_)/i.test(k)) delete env[k];
+  return env;
+}
+
 function ps(script, timeoutMs = 120000) {
   return new Promise((resolve, reject) => {
     const full = `$ErrorActionPreference = 'Stop'\nAdd-Type -Path '${CS}' -ReferencedAssemblies 'System.Web.Extensions'\n${script}`;
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', full], { windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', full], { env: psEnv(), windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
       (err, stdout, stderr) => {
         if (err) { reject(new Error(`${err.message}\n${stderr}`)); return; }
         resolve(String(stdout).trim());
@@ -25,6 +33,21 @@ function ps(script, timeoutMs = 120000) {
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-tray-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+test('S4：ps() 不把開發者環境裡的 IMT_DATA_DIR、IMT_TEST_* 帶進 PowerShell（舊的 Supervisor 測試不會去讀真的設定檔、打真的連接埠）', { skip: !win, timeout: 120000 }, async () => {
+  const saved = { IMT_DATA_DIR: process.env.IMT_DATA_DIR, IMT_TEST_MODE: process.env.IMT_TEST_MODE, IMT_TEST_CONFIG: process.env.IMT_TEST_CONFIG };
+  process.env.IMT_DATA_DIR = 'C:\\dev-data';
+  process.env.IMT_TEST_MODE = '1';
+  process.env.IMT_TEST_CONFIG = 'C:\\dev-data\\config.json';
+  try {
+    const out = await ps('"[" + [string]$env:IMT_DATA_DIR + "|" + [string]$env:IMT_TEST_MODE + "|" + [string]$env:IMT_TEST_CONFIG + "]"');
+    assert.equal(out, '[||]');
+    // 需要的測試自己在腳本裡設（$env:IMT_DATA_DIR = …），照樣生效
+    assert.equal(await ps("$env:IMT_DATA_DIR = 'D:\\x'; [string]$env:IMT_DATA_DIR"), 'D:\\x');
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
 
 test('ImtTray.cs 是 UTF-8 BOM、imt-tray.ps1 是 UTF-8 BOM、imt-tray.vbs 只有 ASCII（Windows 的工具用系統字碼頁讀沒有 BOM 的檔）', () => {
   for (const f of ['ImtTray.cs', 'imt-tray.ps1']) {
@@ -339,14 +362,49 @@ ConvertTo-Json -InputObject @($r) -Compress`);
   });
 });
 
-test('Logic.PortFromConfig：和伺服器一樣只收 1024–65535 的整數，不合用 8787', { skip: !win, timeout: 120000 }, async () => {
+test('S5：Logic.EnvDataDirRejected 和 data-dir.js 的 envDataDirRejected 對案例表每一筆結果相同', { skip: !win, timeout: 120000 }, async () => {
+  const { cases } = JSON.parse(fs.readFileSync(DATA_DIR_CASES, 'utf8'));
   const out = await ps(`
+$cases = (Get-Content -Raw -Encoding UTF8 '${DATA_DIR_CASES}' | ConvertFrom-Json).cases
+(@($cases | ForEach-Object { [string][ImtTray.Logic]::EnvDataDirRejected($_.envDataDir) })) -join ','`);
+  const { envDataDirRejected } = require('../data-dir');
+  assert.deepEqual(out.split(','), cases.map((c) => (c.envRejected === true ? 'True' : 'False')));
+  assert.deepEqual(cases.map((c) => envDataDirRejected(c.envDataDir)), cases.map((c) => c.envRejected === true));
+});
+
+test('Logic.PortFromConfig：和伺服器一樣只收 1024–65535 的整數，不合用 8787；JSON 的 9000.0、9e3（Decimal／Double）也算整數', { skip: !win, timeout: 120000 }, async () => {
+  const out = await ps(`
+$js = New-Object System.Web.Script.Serialization.JavaScriptSerializer
 $r = @(
   [ImtTray.Logic]::PortFromConfig(9000), [ImtTray.Logic]::PortFromConfig(1024), [ImtTray.Logic]::PortFromConfig(65535),
-  [ImtTray.Logic]::PortFromConfig(80), [ImtTray.Logic]::PortFromConfig(70000), [ImtTray.Logic]::PortFromConfig('9000'), [ImtTray.Logic]::PortFromConfig($null)
+  [ImtTray.Logic]::PortFromConfig(80), [ImtTray.Logic]::PortFromConfig(70000), [ImtTray.Logic]::PortFromConfig('9000'), [ImtTray.Logic]::PortFromConfig($null),
+  [ImtTray.Logic]::PortFromConfig($js.DeserializeObject('{"port":9000.0}')['port']),
+  [ImtTray.Logic]::PortFromConfig($js.DeserializeObject('{"port":9e3}')['port']),
+  [ImtTray.Logic]::PortFromConfig([long]9001), [ImtTray.Logic]::PortFromConfig([decimal]9002), [ImtTray.Logic]::PortFromConfig([double]9003),
+  [ImtTray.Logic]::PortFromConfig($js.DeserializeObject('{"port":9000.5}')['port']), [ImtTray.Logic]::PortFromConfig([double]::NaN), [ImtTray.Logic]::PortFromConfig([double]1e300)
 )
 $r -join ','`);
-  assert.equal(out, '9000,1024,65535,8787,8787,8787,8787');
+  assert.equal(out, '9000,1024,65535,8787,8787,8787,8787,9000,9000,9001,9002,9003,8787,8787,8787');
+  // 伺服器那邊同一份 JSON 讀成同一個埠
+  assert.equal(JSON.parse('{"port":9000.0}').port, 9000);
+  assert.equal(JSON.parse('{"port":9e3}').port, 9000);
+});
+
+test('S5：Supervisor：IMT_DATA_DIR 有設但不認 → 紀錄一行警告（帶那個路徑），照下一條規則讀程式目錄的設定', { skip: !win, timeout: 120000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(root, 'rej-'));
+  const port = await freePort();
+  makeFakeServer(dir, port, 'tok-rej');
+  const out = await ps(`
+$env:IMT_DATA_DIR = 'relative-data'
+$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${dir}', '${path.join(dir, 'l.log')}')
+[void]$sup.Start()
+${waitState('Running')}
+$r = ${dump}
+$sup.Stop()
+$r`);
+  const r = JSON.parse(out);
+  assert.equal(r.state, 'Running', r.tail);
+  assert.match(r.tail, /IMT_DATA_DIR[^|]*relative-data/);
 });
 
 // 公開版的配置：程式目錄有 release.json，設定檔在 %LOCALAPPDATA%\imt-lite\data\config.json（自訂連接埠＋通行碼）。

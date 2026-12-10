@@ -16,9 +16,26 @@ const path = require('node:path');
 const RELEASE_MARKER = 'release.json';
 
 // 「絕對路徑」只認兩種寫法：磁碟代號＋斜線（C:\…、C:/…）與網路路徑（\\主機\…、//主機/…）。
-// C:data（磁碟代號後沒有斜線）與 \data（沒有磁碟代號）都不算——它們的意思取決於目前目錄，C# 與 Node 的判斷也不一致
+// 不認（兩份實作對同一個字串可能指到不同地方，或一邊能用一邊不能）：
+// - C:data（磁碟代號後沒有斜線）與 \data（沒有磁碟代號）：意思取決於目前目錄
+// - \\?\、\\.\ 前綴（含 //?/、//./）：Node 能用，Windows PowerShell 5.1 的 .NET 會丟例外
+// - 某一段以 . 或空白結尾（含 . 與 ..）：.NET 會把它正規化掉，Node 不會
 function isAbsoluteDataDir(p) {
-  return typeof p === 'string' && (/^[A-Za-z]:[\\/]/.test(p) || /^[\\/]{2}[^\\/]/.test(p));
+  if (typeof p !== 'string') return false;
+  if (!(/^[A-Za-z]:[\\/]/.test(p) || /^[\\/]{2}[^\\/]/.test(p))) return false;
+  if (/^[\\/]{2}[?.][\\/]/.test(p)) return false;
+  return !p.split(/[\\/]/).some((seg) => seg !== '' && /[. ]$/.test(seg));
+}
+
+// IMT_DATA_DIR 有設（不是空字串）但不認 → true（伺服器與系統匣各記一行警告）
+function envDataDirRejected(v) {
+  return typeof v === 'string' && v !== '' && !isAbsoluteDataDir(v);
+}
+
+// 警告的文字（只帶被拒絕的路徑本身）；沒有要警告的回 null
+function dataDirWarning(env) {
+  const v = env ? env.IMT_DATA_DIR : undefined;
+  return envDataDirRejected(v) ? `IMT_DATA_DIR 不是可用的絕對路徑，已忽略（照下一條規則找設定與快取）：${v}` : null;
 }
 
 // 純函式：輸入都由呼叫端給（不讀環境、不碰檔案）。回 { dir, source }，source＝env｜release｜release-no-localappdata｜program
@@ -53,4 +70,4 @@ function dataPathsFromEnv(opts = {}) {
   return { ...d, configPath: path.join(d.dir, 'config.json'), cacheDir: path.join(d.dir, 'cache') };
 }
 
-module.exports = { RELEASE_MARKER, isAbsoluteDataDir, resolveDataDir, dataDirFromEnv, dataPathsFromEnv };
+module.exports = { RELEASE_MARKER, isAbsoluteDataDir, envDataDirRejected, dataDirWarning, resolveDataDir, dataDirFromEnv, dataPathsFromEnv };

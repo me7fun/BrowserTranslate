@@ -8,7 +8,8 @@
 //   不可以在同一個鍵上用不相容的方式改寫既有的檔——舊版會讀到看不懂的內容（誤用），或把它當成壞檔刪掉。
 // - 相容的變更（多一個舊版不看的欄位，例：網頁翻譯的 source、設定頁修改的 editedAt）可以直接加。
 // - 保險：檔案可以帶 format（數字）。比 CACHE_FORMAT 新的檔，get／list／update／remove 一律當成沒有，
-//   不誤用、不刪（讀到 JSON 壞掉或缺 data 的檔才當成壞檔刪掉）。現行版本寫出去的檔不帶 format（＝1，和以前逐字相同）。
+//   不誤用、不刪（先看格式；讀到 JSON 壞掉或缺 data 的現行格式檔才當成壞檔刪掉）；set 遇到同一個鍵是新版格式的檔也不寫
+//  （這筆這次不進快取），不蓋掉新版的資料。現行版本寫出去的檔不帶 format（＝1，和以前逐字相同）。
 // 測試：test/cache.test.js 的「格式規則」幾項（新版寫入後，舊版讀取不會誤用、也不會刪掉新版的資料）。
 
 const fs = require('node:fs');
@@ -53,19 +54,35 @@ function createCache(cacheDir) {
     let entry;
     try {
       entry = JSON.parse(text);
-      if (!entry || typeof entry !== 'object' || !('data' in entry)) throw new Error('缺少 data');
     } catch {
+      entry = null;
+    }
+    // 先看格式：新版寫的檔不管長什麼樣子都不是壞檔（不刪），只是這一版看不懂
+    if (entry && typeof entry === 'object' && isNewerFormat(entry)) return null;
+    if (!entry || typeof entry !== 'object' || !('data' in entry)) {
       try { await fs.promises.unlink(file); } catch { /* 刪不掉就算了，下次再略過 */ }
       return null;
     }
-    return isNewerFormat(entry) ? null : entry;
+    return entry;
+  }
+
+  // 這個鍵現在的檔是新版格式（get 回 null 的那種）→ true。讀不到、壞掉、現行格式 → false
+  async function holdsNewerFormat(file) {
+    try {
+      const entry = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+      return !!entry && typeof entry === 'object' && isNewerFormat(entry);
+    } catch {
+      return false;
+    }
   }
 
   // 寫入；entry 內記 task（用途），之後可依用途清除。
   // source（選填，網頁翻譯才給）：段落原文與身分，設定頁瀏覽與修改快取用；不給時檔案內容和以前逐字相同
+  // 同一個鍵已經有新版格式的檔：不寫（這筆這次不進快取），新版的資料不被蓋掉
   async function set(key, { task, model, promptVersion, data, source }) {
     const entry = { task, model, promptVersion, createdAt: new Date().toISOString(), data };
     if (source !== undefined) entry.source = source;
+    if (await holdsNewerFormat(fileFor(key))) return;
     await writeEntry(key, entry);
   }
 

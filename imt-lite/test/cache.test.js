@@ -219,6 +219,40 @@ test('格式規則：同一個鍵碰到標了較新格式版號（format > 1）�
   assert.deepEqual((await cache.get(k)).data, { text: '譯文' });
 });
 
+test('S3：新格式的檔沒有 data 欄位（{"format":2,"payload":…}）→ 先看格式：當成沒有、不刪', async () => {
+  const dir = dirOf('fmt-nodata');
+  const cache = createCache(dir);
+  const k = makeKey(base);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${k}.json`);
+  const future = JSON.stringify({ format: 2, payload: { anything: 1 } });
+  fs.writeFileSync(file, future);
+  assert.equal(await cache.get(k), null);
+  assert.equal(fs.readFileSync(file, 'utf8'), future, '沒有被當成壞檔刪掉');
+});
+
+test('S3：讀不到（新格式）→ 翻完寫入同一個鍵：不蓋掉新版的檔（這筆這次不進快取）；舊格式／沒有檔照常寫', async () => {
+  const dir = dirOf('fmt-noset');
+  const cache = createCache(dir);
+  const k = makeKey(base);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${k}.json`);
+  const future = JSON.stringify({ format: 2, task: 'subtitles', data: { shape: 'v2' } });
+  fs.writeFileSync(file, future);
+  assert.equal(await cache.get(k), null);
+  await cache.set(k, { task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v1', data: { cues: [] } });
+  assert.equal(fs.readFileSync(file, 'utf8'), future, '新版的檔還在');
+  assert.deepEqual(filesIn(dir), [`${k}.json`], '沒有留下暫存檔');
+  // 現行格式的檔：照常覆寫
+  fs.writeFileSync(file, JSON.stringify({ task: 'subtitles', data: { cues: ['old'] } }));
+  await cache.set(k, { task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v1', data: { cues: ['new'] } });
+  assert.deepEqual((await cache.get(k)).data, { cues: ['new'] });
+  // 壞掉的檔：照常覆寫
+  fs.writeFileSync(file, '{ broken');
+  await cache.set(k, { task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v1', data: { cues: ['again'] } });
+  assert.deepEqual((await cache.get(k)).data, { cues: ['again'] });
+});
+
 test('cache.js 檔頭寫明格式規則（新目錄或鍵裡加格式版號；舊版不誤用、不刪）', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'cache.js'), 'utf8');
   const head = src.slice(0, src.indexOf("const fs = require"));

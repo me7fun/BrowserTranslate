@@ -630,32 +630,81 @@ class ConfigError extends Error {
   }
 }
 
-// 錯誤明細的 path（例 general.disabledSites[3]、subtitles.translation.color）→ 要換回預設值的鍵路徑（陣列項目算整個清單）
+// 錯誤明細的 path（例 general.disabledSites[3]、subtitles.translation.color）→ 鍵路徑（陣列項目算整個清單）
 function settingKeyPath(errPath) {
   return String(errPath).split('[')[0].split('.').filter(Boolean);
 }
 
-// 把 obj 在 keys 的值換成 defaults 在同一路徑的值（中間層不是物件就從那一層整塊換掉）
-function resetToDefault(obj, defaults, keys) {
+function getAt(obj, keys) {
   let o = obj;
-  let d = defaults;
-  for (let i = 0; i < keys.length - 1; i++) {
-    const k = keys[i];
-    if (!isPlainObject(d) || !(k in d)) return false;
-    if (!isPlainObject(o[k])) { o[k] = clone(d[k]); return true; }
+  for (const k of keys) {
+    if (!isPlainObject(o) || !Object.prototype.hasOwnProperty.call(o, k)) return { has: false, value: undefined };
     o = o[k];
-    d = d[k];
   }
-  const last = keys[keys.length - 1];
-  if (!isPlainObject(d) || !(last in d)) return false;
-  o[last] = clone(d[last]);
-  return true;
+  return { has: true, value: o };
 }
 
-// 讀進來的內容 → { config, warnings }（不碰檔案）。規則（plans/imt-lite-dist-stage3.md 3a；新版寫過的設定檔，舊版也要讀得進去）：
+function setAt(obj, keys, value) {
+  let o = obj;
+  for (let i = 0; i < keys.length - 1; i++) {
+    if (!isPlainObject(o[keys[i]])) o[keys[i]] = {};
+    o = o[keys[i]];
+  }
+  o[keys[keys.length - 1]] = value;
+}
+
+// 值不合時「退到保守的那一邊」的鍵（審查 S2）：預設值是「開」或「放行」，換成預設等於把使用者關掉的東西打開。
+// 開關 → false（不啟動那個功能／不自動翻／不自動換腳本）；快捷鍵 → 'off'（不搶網站的按鍵）。
+// 網站清單（排除、封鎖、隱藏懸浮球、總是自動翻譯）另外處理：只丟掉不合的那幾筆（LIST_KEYS）
+const CONSERVATIVE_KEYS = Object.freeze({
+  userscriptAutoUpdate: false,
+  'floatingBall.enabled': false,
+  'selection.enabled': false,
+  'input.enabled': false,
+  'write.enabled': false,
+  'image.enabled': false,
+  'live.enabled': false,
+  'subtitles.primeVideo': false,
+  'webpage.autoTranslate': false,
+  'input.shortcut': 'off',
+  'write.shortcut': 'off',
+  'live.shortcut': 'off',
+});
+
+// 清單型的鍵：值不合時只丟掉不合的項目，其餘照用（整個不是陣列＝沒有合格的項目 → 空清單）；超過上限留前面的
+const SITE_LIST_KEYS = Object.freeze([
+  'general.disabledSites', 'floatingBall.hiddenSites', 'selection.blockedSites', 'input.blockedSites', 'write.blockedSites',
+  'webpage.autoTranslateSites',
+]);
+function keepValidItems(pathStr, list) {
+  if (!Array.isArray(list)) return [];
+  if (pathStr === 'live.plamoGlossary') {
+    const out = [];
+    for (const item of list) {
+      const errs = [];
+      const one = checkPlamoGlossary(errs, pathStr, [item]);
+      if (!errs.length && one.length && !out.some((e) => e.source.toLowerCase() === one[0].source.toLowerCase())) out.push(one[0]);
+    }
+    return out.slice(0, MAX_PLAMO_GLOSSARY);
+  }
+  const out = [];
+  for (const item of list) {
+    const errs = [];
+    const one = checkSiteList(errs, pathStr, [item]);
+    if (!errs.length && !out.includes(one[0])) out.push(one[0]);
+  }
+  return out.slice(0, 500);
+}
+const isListKey = (p) => SITE_LIST_KEYS.includes(p) || p === 'live.plamoGlossary';
+
+// 讀進來的內容 → { config, warnings, preserved }（不碰檔案）。規則（plans/imt-lite-dist-stage3.md 3a；新版寫過的設定檔，舊版也要讀得進去）：
 // - 缺的欄位以預設值補上（記憶體）
 // - 不認得的鍵：不檢查、原樣留著（存設定時一起寫回，不刪）；已退役的 google、input.triggerSpaces 照舊安靜丟掉
-// - 值不合：改用預設值，每個鍵記一筆 { path, message }（不含值；呼叫端寫進 log）
+// - 值不合：記憶體裡用替代值，每個鍵記一筆 { path, message, fallback }（不含值；呼叫端寫進 log）。替代值：
+//     清單型（網站清單、詞彙表）→ 只丟掉不合的項目（fallback 'items'）；CONSERVATIVE_KEYS → 保守值（'conservative'）；
+//     其餘（外觀、調校類）→ 預設值（'default'）。整塊換掉時，裡面的 CONSERVATIVE_KEYS 也用保守值
+// - 用了替代值的鍵，檔案上的原值記在 preserved（[{ keys, value }]）：createConfigStore 存檔時寫回原值，
+//   除非那次存檔改到那個鍵（審查 S1：退回舊版的伺服器不會因為一次不相關的存檔，把新版寫的值換成舊版的預設）
 // - 通行碼缺或格式不對：仍然算錯（丟 ConfigError），不自動產生新的——換了通行碼，配對過的腳本全都會失效
 function settleConfig(parsed, configPath) {
   const defaults = defaultConfig();
@@ -665,25 +714,77 @@ function settleConfig(parsed, configPath) {
     throw new ConfigError(`config.json 的通行碼遺失或格式不正確（${configPath}）：請改回原本的通行碼，或刪掉 config.json 讓伺服器重新建立（會產生新的通行碼，腳本要重新配對）`, [detail]);
   }
   const warnings = [];
+  const preserved = [];
+  const note = (keys, message, fallback) => {
+    const p = keys.join('.');
+    const w = warnings.find((x) => x.path === p);
+    if (w) { w.fallback = fallback; return; }
+    warnings.push({ path: p, message, fallback });
+    const raw = getAt(parsed, keys);
+    if (raw.has) preserved.push({ keys: keys.slice(), value: clone(raw.value) });
+  };
   for (let round = 0; round < 3; round++) {
     const { errors, value } = validateSettings(merged);
-    if (!errors.length) return { config: value, warnings };
+    if (!errors.length) return { config: value, warnings, preserved };
     let changed = false;
+    const seen = new Set();   // 同一個鍵一輪只處理一次（清單有好幾筆不合時會有好幾個錯誤）
     for (const e of errors) {
       const keys = settingKeyPath(e.path);
       if (!keys.length || keys[0] === 'token') continue;
-      if (resetToDefault(merged, defaults, keys)) {
-        changed = true;
-        if (!warnings.some((w) => w.path === keys.join('.'))) warnings.push({ path: keys.join('.'), message: e.message });
+      const p = keys.join('.');
+      if (seen.has(p)) continue;
+      seen.add(p);
+      const def = getAt(defaults, keys);
+      if (!def.has) continue;
+      const cur = getAt(merged, keys).value;
+      let next;
+      let fallback;
+      if (isListKey(p)) {
+        next = keepValidItems(p, cur);
+        fallback = 'items';
+        // 已經是只留合格項目的結果還是不合（不該發生）→ 預設值
+        if (JSON.stringify(next) === JSON.stringify(cur)) { next = clone(def.value); fallback = 'default'; }
+      } else if (Object.prototype.hasOwnProperty.call(CONSERVATIVE_KEYS, p) && cur !== CONSERVATIVE_KEYS[p]) {
+        next = CONSERVATIVE_KEYS[p];
+        fallback = 'conservative';
+      } else {
+        next = clone(def.value);
+        fallback = 'default';
+        // 整塊換掉：裡面「關掉」性質的開關用保守值
+        for (const [ck, cv] of Object.entries(CONSERVATIVE_KEYS)) {
+          if (ck.startsWith(`${p}.`) && isPlainObject(next)) setAt(next, ck.split('.').slice(keys.length), cv);
+        }
       }
+      setAt(merged, keys, next);
+      changed = true;
+      note(keys, e.message, fallback);
     }
     if (!changed) break;
   }
-  // 換回預設值還是不合（例：選了 Haas 而預設位址的埠剛好等於伺服器的埠）→ 照舊算錯
+  // 換回替代值還是不合（例：選了 Haas 而預設位址的埠剛好等於伺服器的埠）→ 照舊算錯
   const { errors } = validateSettings(merged);
   const lines = errors.map((e) => `${e.path}：${e.message}`).join('；');
   throw new ConfigError(`config.json 有不正確的設定值（${configPath}）：${lines}`, errors);
 }
+
+// 一筆替代值紀錄 → 給人看的說明（log 與 --check-config 共用；只有鍵名、原因與用了哪一種替代值，不含值）
+function describeFallback(w) {
+  const how = w.fallback === 'conservative' ? '退到保守值（關掉／不用快捷鍵）'
+    : w.fallback === 'items' ? '只丟掉清單裡不合的項目、其餘照用' : '改用預設值';
+  return `${w.path} 不正確（${w.message}），這次${how}；檔案裡的原值不會被改掉`;
+}
+
+// patch（物件）→ 改到的鍵路徑（逐層展開到不是物件的值）
+function patchLeafPaths(patch, prefix = []) {
+  const out = [];
+  for (const k of Object.keys(patch)) {
+    const keys = [...prefix, k];
+    if (isPlainObject(patch[k])) out.push(...patchLeafPaths(patch[k], keys));   // 空物件＝沒改到什麼
+    else out.push(keys);
+  }
+  return out;
+}
+const startsWithKeys = (a, b) => b.length <= a.length && b.every((k, i) => a[i] === k);
 
 function parseConfigText(text, configPath) {
   let parsed;
@@ -714,7 +815,8 @@ async function loadConfig(configPath, { fsp = fs.promises } = {}) {
 }
 
 // 讀取 config.json；不存在就建立（含新 token）。讀既有的檔不會寫檔。
-// 回傳 { config, created, warnings }（warnings：改用預設值的鍵，見 settleConfig）。內容有誤時丟 ConfigError（訊息不含 token）。
+// 回傳 { config, created, warnings, preserved }（warnings：用了替代值的鍵；preserved：那些鍵在檔案上的原值，
+// 交給 createConfigStore 的 preserved 選項。見 settleConfig）。內容有誤時丟 ConfigError（訊息不含 token）。
 async function loadOrCreateConfig(configPath, { fsp = fs.promises } = {}) {
   let text = null;
   try {
@@ -727,17 +829,29 @@ async function loadOrCreateConfig(configPath, { fsp = fs.promises } = {}) {
     const config = defaultConfig();
     config.token = generateToken();
     await writeJsonAtomic(configPath, config, fsp);
-    return { config, created: true, warnings: [] };
+    return { config, created: true, warnings: [], preserved: [] };
   }
 
-  const { config, warnings } = settleConfig(parseConfigText(text, configPath), configPath);
-  return { config, created: false, warnings };
+  const { config, warnings, preserved } = settleConfig(parseConfigText(text, configPath), configPath);
+  return { config, created: false, warnings, preserved };
 }
 
 // 設定儲存器：記憶體中的設定與「讀→合併→驗證→寫→換」整段序列化的更新。
-function createConfigStore(configPath, initialConfig, { fsp = fs.promises } = {}) {
+// preserved（選填，loadOrCreateConfig 的回傳）：載入時用了替代值的鍵與它們在檔案上的原值。存檔時這些鍵寫原值
+// （記憶體照用替代值），直到某一次存檔改到那個鍵（寫新值，之後不再保留）
+function createConfigStore(configPath, initialConfig, { fsp = fs.promises, preserved: initialPreserved = [] } = {}) {
   let current = deepFreeze(clone(initialConfig));
   let chain = Promise.resolve();
+  let preserved = Array.isArray(initialPreserved) ? initialPreserved.map((x) => ({ keys: x.keys.slice(), value: clone(x.value) })) : [];
+
+  // 要寫進檔案的內容：驗證過的設定，再把還保留著的原值放回去
+  function fileContent(value, touched) {
+    preserved = preserved.filter((x) => !touched.some((t) => startsWithKeys(t, x.keys) || startsWithKeys(x.keys, t)));
+    if (!preserved.length) return value;
+    const out = clone(value);
+    for (const x of preserved) setAt(out, x.keys, clone(x.value));
+    return out;
+  }
 
   function get() {
     return current;
@@ -761,12 +875,20 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises } = {}
       if (isPlainObject(base.live) && isPlainObject(merged.live)) for (const k of LIVE_LOCAL_KEYS) merged.live[k] = base.live[k];
       // 閱讀方式改了：live.bilingual 跟著寫（還沒更新的舊腳本靠它決定直播字幕要不要顯示原文）
       const mode = isPlainObject(merged.general) ? merged.general.displayMode : undefined;
+      const touched = patchLeafPaths(safePatch);
       if (isPlainObject(merged.live) && DISPLAY_MODES.includes(mode) && !(isPlainObject(base.general) && base.general.displayMode === mode)) {
         merged.live.bilingual = mode === 'dual';
+        touched.push(['live', 'bilingual']);
       }
       const { errors, value } = validateSettings(merged);
       if (errors.length) throw new ConfigError('設定值不正確', errors);
-      await writeJsonAtomic(configPath, value, fsp);
+      const keep = preserved;
+      try {
+        await writeJsonAtomic(configPath, fileContent(value, touched), fsp);
+      } catch (err) {
+        preserved = keep; // 沒寫成：保留清單照舊
+        throw err;
+      }
       current = deepFreeze(value);
       return { previous: base, settings: current };
     };
@@ -842,5 +964,8 @@ module.exports = {
   writeJsonAtomic,
   loadConfig,
   loadOrCreateConfig,
+  CONSERVATIVE_KEYS,
+  SITE_LIST_KEYS,
+  describeFallback,
   createConfigStore,
 };

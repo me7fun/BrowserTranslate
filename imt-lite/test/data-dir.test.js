@@ -30,9 +30,31 @@ test('案例表涵蓋三種情況（IMT_DATA_DIR、有 release.json、都沒有�
   for (const s of ['env', 'release', 'program']) assert.ok(sources.has(s), s);
 });
 
-test('isAbsoluteDataDir：只認「磁碟代號＋斜線」或網路路徑', () => {
-  for (const p of ['C:\\a', 'c:/a', 'D:\\', '\\\\nas\\share', '//nas/share']) assert.equal(isAbsoluteDataDir(p), true, p);
-  for (const p of ['', ' ', 'a', '.\\a', 'C:a', '\\a', '/a', null, undefined, 5]) assert.equal(isAbsoluteDataDir(p), false, String(p));
+test('isAbsoluteDataDir：只認「磁碟代號＋斜線」或網路路徑；\\\\?\\、\\\\.\\ 前綴與以 . 或空白結尾的段不認', () => {
+  for (const p of ['C:\\a', 'c:/a', 'D:\\', '\\\\nas\\share', '//nas/share', 'D:\\a.b\\c']) assert.equal(isAbsoluteDataDir(p), true, p);
+  for (const p of ['', ' ', 'a', '.\\a', 'C:a', '\\a', '/a', null, undefined, 5,
+    '\\\\?\\C:\\data', '\\\\.\\C:\\data', '//?/C:/data', '//./C:/data', 'D:\\data.', 'D:\\data \\x', 'D:\\a\\..\\b', 'D:\\a\\.\\b', 'D:\\a\\ ']) {
+    assert.equal(isAbsoluteDataDir(p), false, String(p));
+  }
+});
+
+test('S5：IMT_DATA_DIR 有設但不認 → envDataDirRejected 為真（案例表的 envRejected）；沒設或空字串不算', () => {
+  const { envDataDirRejected, dataDirWarning } = require('../data-dir');
+  for (const c of CASES) assert.equal(envDataDirRejected(c.envDataDir), c.envRejected === true, c.name);
+  assert.equal(dataDirWarning({}), null);
+  assert.equal(dataDirWarning({ IMT_DATA_DIR: 'D:\\ok' }), null);
+  const w = dataDirWarning({ IMT_DATA_DIR: 'relative\\dir', IMT_OTHER: 'secret-value' });
+  assert.match(w, /IMT_DATA_DIR/);
+  assert.ok(w.includes('relative\\dir'), '印出被拒絕的路徑');
+  assert.ok(!w.includes('secret-value'));
+});
+
+test('S5：伺服器正式啟動與 --check-config 都會記「IMT_DATA_DIR 不認」那一行（共用 dataDirWarning）', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const main = src.slice(src.indexOf('async function main()'));
+  assert.match(main, /dataDirWarning\(process\.env\)/);
+  const check = src.slice(src.indexOf('async function checkConfigMain('), src.indexOf('async function main()') > src.indexOf('async function checkConfigMain(') ? src.indexOf('async function main()') : undefined);
+  assert.match(check, /dataDirWarning\(env\)/);
 });
 
 test('dataDirFromEnv：release.json 要是檔案才算（同名資料夾不算），讀實際的檔案系統', () => {

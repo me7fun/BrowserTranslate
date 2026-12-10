@@ -367,7 +367,7 @@ test('userscriptAutoUpdate：舊設定檔沒有這欄 → 載入後補 true、�
   assert.equal((await loadOrCreateConfig(on)).config.userscriptAutoUpdate, true);
 });
 
-test('userscriptAutoUpdate：只收布林；設定檔裡寫錯 → 啟動時改用預設值並記一筆', async () => {
+test('userscriptAutoUpdate：只收布林；設定檔裡寫錯 → 啟動時退到保守值（關）並記一筆', async () => {
   for (const v of [true, false]) assert.deepEqual(validateSettings({ ...validBase(), userscriptAutoUpdate: v }).errors, []);
   for (const v of ['true', 1, 0, null, {}]) {
     const r = validateSettings({ ...validBase(), userscriptAutoUpdate: v });
@@ -376,7 +376,7 @@ test('userscriptAutoUpdate：只收布林；設定檔裡寫錯 → 啟動時改�
   }
   const p = freshPath('auto-update-bad');
   fs.writeFileSync(p, JSON.stringify({ token: 'c'.repeat(64), userscriptAutoUpdate: 'yes' }));
-  const r = await loadsWithDefault(p, 'userscriptAutoUpdate', true);
+  const r = await loadsWithDefault(p, 'userscriptAutoUpdate', false);
   assert.deepEqual(r.warnings.map((w) => w.path), ['userscriptAutoUpdate']);
 });
 
@@ -1045,7 +1045,7 @@ test('input：舊設定檔缺 input／models.input／timeouts.input → 記憶�
 
   const bad = freshPath('input-bad');
   fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), input: { shortcut: 'Alt+A' } }));
-  await loadsWithDefault(bad, 'input.shortcut', 'Alt+I');
+  await loadsWithDefault(bad, 'input.shortcut', 'off');
 });
 
 test('input：models.input 只收可用模型、timeouts.input 1–3600（由 TASKS 迴圈驗證）', () => {
@@ -1321,7 +1321,7 @@ test('write：舊設定檔缺 write／models.write／timeouts.write → 記憶�
 
   const bad = freshPath('write-bad');
   fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), write: { shortcut: 'Alt+E' } }));
-  await loadsWithDefault(bad, 'write.shortcut', 'Alt+W');
+  await loadsWithDefault(bad, 'write.shortcut', 'off');
 });
 
 test('write：models.write 只收可用模型、timeouts.write 1–3600（由 TASKS 迴圈驗證）', () => {
@@ -1487,10 +1487,10 @@ test('webpage.autoTranslateSites：預設 []、新建檔寫入、公開設定帶
   const bad = freshPath('auto-sites-bad');
   fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), webpage: { autoTranslateSites: 'a.com' } }));
   await loadsWithDefault(bad, 'webpage.autoTranslateSites', []);
-  // 清單裡有一筆不合：整個清單改用預設（不猜哪幾筆可以留）
+  // 清單裡有一筆不合：只丟掉不合的那幾筆，其餘照用
   const badItem = freshPath('auto-sites-bad-item');
   fs.writeFileSync(badItem, JSON.stringify({ token: 'c'.repeat(64), webpage: { autoTranslateSites: ['ok.com', ''] } }));
-  await loadsWithDefault(badItem, 'webpage.autoTranslateSites', []);
+  await loadsWithDefault(badItem, 'webpage.autoTranslateSites', ['ok.com']);
 });
 
 test('webpage.autoTranslateSites：規則同其他網站清單（去空白、去重、每筆 ≤256、最多 500 筆）；sanitizePatch 放行', () => {
@@ -1843,7 +1843,7 @@ test('放寬：值不合（含型別錯、整個區塊不是物件、多個鍵�
   assert.equal(config.concurrency, d.concurrency);
   assert.equal(config.models.webpage, d.models.webpage);
   assert.equal(config.models.write, 'opus');
-  assert.deepEqual(config.floatingBall, d.floatingBall);
+  assert.deepEqual(config.floatingBall, { ...d.floatingBall, enabled: false }, '整塊換掉時，裡面「關掉」性質的開關也退到保守值');
   assert.equal(config.general.theme, d.general.theme);
   assert.equal(config.general.targetLang, 'ja');
   assert.equal(config.claude.command, 'auto');
@@ -1851,10 +1851,121 @@ test('放寬：值不合（含型別錯、整個區塊不是物件、多個鍵�
   assert.deepEqual(warnings.map((w) => w.path).sort(), ['claude.command', 'concurrency', 'floatingBall', 'general.theme', 'models.webpage']);
   for (const w of warnings) assert.ok(typeof w.message === 'string' && w.message.length > 0);
   assert.deepEqual(fs.readFileSync(p), before, '載入不改檔');
-  // 改用預設的值只在記憶體：之後的存檔才寫進去
+  // 替代值只用在記憶體：之後不相關的存檔，檔案上原本的值照寫回去（新版寫的值退回舊版再升回新版不會弄丟）
+  const { preserved } = await loadOrCreateConfig(p);
+  const store = createConfigStore(p, config, { preserved });
+  await store.update({ general: { targetLang: 'en' } });
+  const disk = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.equal(disk.concurrency, 99);
+  assert.equal(disk.models.webpage, 'gpt-9');
+  assert.equal(disk.floatingBall, 'big');
+  assert.equal(disk.general.theme, 'neon');
+  assert.equal(disk.claude.command, '');
+  assert.equal(disk.general.targetLang, 'en', '這次改的鍵照寫');
+  assert.equal(store.get().concurrency, d.concurrency, '記憶體照用替代值');
+});
+
+// ---------------------------------------------------------------------------
+// 放寬第二輪（審查 S1、S2）：替代值不寫回檔案、清單只丟不合的那幾筆、「關掉／排除」性質的鍵退到保守的那一邊
+// ---------------------------------------------------------------------------
+
+test('S1：不相關的存檔不會把替代值寫進檔案（字串的 port、網站清單、詞彙表）；這次改到的鍵才寫新值', async () => {
+  const p = freshPath('s1-preserve');
+  const raw = {
+    token: 'a'.repeat(64), port: '9100',
+    general: { disabledSites: ['bank.example', 'work.example', ''] },
+    live: { plamoGlossary: [{ source: 'エイム', target: '瞄準' }, { source: '', target: 'x' }] },
+  };
+  fs.writeFileSync(p, JSON.stringify(raw));
+  const { config, warnings, preserved } = await loadOrCreateConfig(p);
+  assert.equal(config.port, 8787);
+  assert.deepEqual(config.general.disabledSites, ['bank.example', 'work.example'], '只丟掉不合的那一筆');
+  assert.deepEqual(config.live.plamoGlossary, [{ source: 'エイム', target: '瞄準' }]);
+  assert.deepEqual(warnings.map((w) => w.path).sort(), ['general.disabledSites', 'live.plamoGlossary', 'port']);
+  const store = createConfigStore(p, config, { preserved });
+  await store.update({ general: { theme: 'dark' } });
+  let disk = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.equal(disk.port, '9100');
+  assert.deepEqual(disk.general.disabledSites, raw.general.disabledSites);
+  assert.deepEqual(disk.live.plamoGlossary, raw.live.plamoGlossary);
+  assert.equal(disk.general.theme, 'dark');
+  // 改到 disabledSites 本身 → 寫新值（之後也不再保留舊值）；port 仍保留
+  await store.update({ general: { disabledSites: ['bank.example'] } });
+  await store.update({ concurrency: 3 });
+  disk = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.deepEqual(disk.general.disabledSites, ['bank.example']);
+  assert.equal(disk.port, '9100');
+  // 改到 port → 寫新值
+  await store.update({ port: 9200 });
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).port, 9200);
+});
+
+test('S1：mutate（懸浮球面板）改到別的鍵也保留；整個區塊被替換時，只要這次沒動那個區塊就寫回原值', async () => {
+  const p = freshPath('s1-mutate');
+  fs.writeFileSync(p, JSON.stringify({ token: 'a'.repeat(64), subtitles: 7, webpage: { autoTranslateSites: ['a.com', 5] } }));
+  const { config, preserved } = await loadOrCreateConfig(p);
+  const store = createConfigStore(p, config, { preserved });
+  await store.mutate(() => ({ general: { targetLang: 'ja' } }));
+  let disk = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.equal(disk.subtitles, 7);
+  assert.deepEqual(disk.webpage.autoTranslateSites, ['a.com', 5]);
+  await store.mutate((cur) => ({ webpage: { autoTranslateSites: [...cur.webpage.autoTranslateSites, 'b.com'] } }));
+  await store.update({ subtitles: { offsetMs: 100 } });
+  disk = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.deepEqual(disk.webpage.autoTranslateSites, ['a.com', 'b.com']);
+  assert.equal(disk.subtitles.offsetMs, 100);
+});
+
+test('S1：沒有給 preserved 的 store（舊的呼叫法）照舊寫記憶體裡的值', async () => {
+  const p = freshPath('s1-legacy');
+  fs.writeFileSync(p, JSON.stringify({ token: 'a'.repeat(64), concurrency: 99 }));
+  const { config } = await loadOrCreateConfig(p);
   const store = createConfigStore(p, config);
   await store.update({ general: { theme: 'dark' } });
-  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).concurrency, d.concurrency);
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).concurrency, defaultConfig().concurrency);
+});
+
+test('S2：「關掉／排除」性質的鍵值不合 → 退到保守的那一邊（開關＝false、快捷鍵＝off、清單＝只留合格的項目），紀錄標明 conservative', async () => {
+  const { CONSERVATIVE_KEYS } = require('../config');
+  assert.deepEqual(Object.keys(CONSERVATIVE_KEYS).sort(), [
+    'floatingBall.enabled', 'image.enabled', 'input.enabled', 'input.shortcut', 'live.enabled', 'live.shortcut',
+    'selection.enabled', 'subtitles.primeVideo', 'userscriptAutoUpdate', 'webpage.autoTranslate', 'write.enabled', 'write.shortcut',
+  ]);
+  const p = freshPath('s2');
+  fs.writeFileSync(p, JSON.stringify({
+    token: 'a'.repeat(64), userscriptAutoUpdate: 'false',
+    image: { enabled: 'false' }, selection: { enabled: 0, blockedSites: ['a.com', ''] }, input: { enabled: 'no', shortcut: 'Alt+Q', blockedSites: [1, 'b.com'] },
+    write: { enabled: null, shortcut: 'F1', blockedSites: ['c.com', '   '] }, live: { enabled: 'off', shortcut: 'Ctrl+L' },
+    floatingBall: { enabled: 'x', hiddenSites: ['d.com', ''] }, subtitles: { primeVideo: 'yes' }, webpage: { autoTranslate: 'true' },
+    general: { disabledSites: ['e.com', null], theme: 'neon' },
+  }));
+  const { config, warnings } = await loadOrCreateConfig(p);
+  for (const k of ['userscriptAutoUpdate']) assert.equal(config[k], false, k);
+  for (const k of ['image', 'selection', 'input', 'write', 'live', 'floatingBall']) assert.equal(config[k].enabled, false, `${k}.enabled`);
+  assert.equal(config.subtitles.primeVideo, false);
+  assert.equal(config.webpage.autoTranslate, false);
+  for (const k of ['input', 'write', 'live']) assert.equal(config[k].shortcut, 'off', `${k}.shortcut`);
+  assert.deepEqual(config.selection.blockedSites, ['a.com']);
+  assert.deepEqual(config.input.blockedSites, ['b.com']);
+  assert.deepEqual(config.write.blockedSites, ['c.com']);
+  assert.deepEqual(config.floatingBall.hiddenSites, ['d.com']);
+  assert.deepEqual(config.general.disabledSites, ['e.com']);
+  assert.equal(config.general.theme, defaultConfig().general.theme, '外觀類照舊用預設值');
+  const byPath = Object.fromEntries(warnings.map((w) => [w.path, w.fallback]));
+  assert.equal(byPath.userscriptAutoUpdate, 'conservative');
+  assert.equal(byPath['image.enabled'], 'conservative');
+  assert.equal(byPath['input.shortcut'], 'conservative');
+  assert.equal(byPath['selection.blockedSites'], 'items');
+  assert.equal(byPath['general.theme'], 'default');
+});
+
+test('S2：清單本身不是陣列 → 空清單（沒有合格的項目）；超過上限 → 留前面合格的', async () => {
+  const p = freshPath('s2-list');
+  const many = Array.from({ length: 510 }, (_, i) => `s${i}.com`);
+  fs.writeFileSync(p, JSON.stringify({ token: 'a'.repeat(64), general: { disabledSites: 'a.com' }, selection: { blockedSites: many } }));
+  const { config } = await loadOrCreateConfig(p);
+  assert.deepEqual(config.general.disabledSites, []);
+  assert.deepEqual(config.selection.blockedSites, many.slice(0, 500));
 });
 
 test('放寬：通行碼缺、是空字串、格式不對 → 仍然算錯（不自動產生新的、不寫檔），訊息不含檔案裡的值', async () => {

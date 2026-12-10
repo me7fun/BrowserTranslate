@@ -70,6 +70,21 @@ test('值不合的鍵 → 仍然 0（改用預設值），每個鍵印一行；�
   assert.deepEqual(snapshot(dir), before);
 });
 
+test('S2：輸出分得出哪些鍵退到保守值（關掉／off）、哪些清單丟掉了不合的項目、哪些改用預設值', async () => {
+  const dir = fs.mkdtempSync(path.join(root, 'conservative-'));
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
+    token: TOKEN, userscriptAutoUpdate: 'false', image: { enabled: 'false' }, selection: { blockedSites: ['a.com', ''] }, general: { theme: 'neon' },
+  }));
+  const r = await run({ IMT_DATA_DIR: dir });
+  assert.equal(r.code, 0, r.out);
+  const line = (key) => r.out.split(/\r?\n/).find((l) => l.includes(` ${key} `)) || '';
+  assert.match(line('userscriptAutoUpdate'), /保守值/, r.out);
+  assert.match(line('image.enabled'), /保守值/, r.out);
+  assert.match(line('selection.blockedSites'), /不合的項目/, r.out);
+  assert.match(line('general.theme'), /預設值/, r.out);
+  assert.doesNotMatch(line('general.theme'), /保守值/);
+});
+
 test('讀不進去（語法錯、通行碼缺或格式不對、內容不是物件）→ 結束碼 1 並印原因；不印通行碼、不改檔', async () => {
   const cases = [
     ['syntax', `{ "port": 8787, "token": "${TOKEN}" x }`, /不是合法的 JSON/],
@@ -112,6 +127,18 @@ test('不啟動伺服器：設定的連接埠沒有被占用，行程自己很�
     assert.ok(!/已被占用|伺服器已啟動/.test(r.out), r.out);
     assert.ok(Date.now() - t0 < 15000);
   } finally { blocker.close(); }
+});
+
+test('S5：IMT_DATA_DIR 有設但不認（\\\\?\\ 前綴）→ 印一行警告（帶那個路徑），照下一條規則找設定檔', async () => {
+  // 設定檔用測試模式指到暫存（不去讀程式目錄裡可能存在的真設定檔）
+  const dir = fs.mkdtempSync(path.join(root, 'rejected-'));
+  fs.writeFileSync(path.join(dir, 'c.json'), JSON.stringify({ token: TOKEN }));
+  const r = await run({ IMT_DATA_DIR: '\\\\?\\C:\\nowhere-imt', IMT_TEST_MODE: '1', IMT_TEST_CONFIG: path.join(dir, 'c.json') });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /IMT_DATA_DIR/);
+  assert.ok(r.out.includes('\\\\?\\C:\\nowhere-imt'), r.out);
+  assert.match(r.out, /資料位置（program）/, '照下一條規則（這裡是開發環境 → 程式目錄）');
+  noTokenIn(r.out);
 });
 
 test('位置規則和正式啟動相同：測試模式的 IMT_TEST_CONFIG 優先於 IMT_DATA_DIR', async () => {
