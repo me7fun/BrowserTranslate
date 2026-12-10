@@ -2912,7 +2912,7 @@ test('圖片翻譯的版本提示：< 0.10.0 顯示太舊、偵測不到顯示�
 // ---------------------------------------------------------------------------
 // 載入器自動更新時的柔性提示：設定頁上載入器刻意只跑內建版，<html data-imt-userscript> 永遠是安裝時的版本；
 // 0.8.0 以上的安裝會把伺服器上的新版下載下來在其他網頁跑（X 等禁止動態執行的網站除外）。
-// 前提是伺服器開了 userscriptAutoUpdate（預設 false；關著時 /userscript/latest 回 403、不會自動更新）
+// 前提是伺服器開了 userscriptAutoUpdate（預設 true；關著時 /userscript/latest 回 403、不會自動更新）
 // ---------------------------------------------------------------------------
 
 // GET /api/settings 實際回的設定形狀；auto＝userscriptAutoUpdate 的值，'missing'＝舊伺服器沒有這欄
@@ -2976,7 +2976,7 @@ test('自動更新提示：伺服器沒開 userscriptAutoUpdate（false、舊伺
     assert.equal(autoGateScenario(fn, '0.8.0', '0.10.0', 'none', serverSettings(true)), `${auto}|${JSON.stringify({ latest: '0.10.0', version: '0.8.0' })}`, `${fn} true`);
     assert.match(extractFn(fn), /\(state\.settings \|\| \{\}\)\.userscriptAutoUpdate === true/);
   }
-  assert.equal(serverSettings(false).userscriptAutoUpdate, false, '伺服器預設關');
+  assert.equal(serverSettings(false).userscriptAutoUpdate, false, '伺服器關著');
   assert.ok(!('userscriptAutoUpdate' in serverSettings('missing')));
 });
 

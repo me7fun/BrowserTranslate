@@ -167,7 +167,7 @@ test('每次請求從磁碟讀：改檔不用重啟；port 只換兩個標頭行
 });
 
 // ---------------------------------------------------------------------------
-// GET /userscript/latest：油猴腳本載入器向伺服器要新版（一律要通行碼；伺服器開關預設關）
+// GET /userscript/latest：油猴腳本載入器向伺服器要新版（一律要通行碼；伺服器開關預設開）
 // ---------------------------------------------------------------------------
 
 const LATEST = '/userscript/latest';
@@ -245,8 +245,8 @@ test('/userscript/latest：每次請求重讀磁碟——改了檔案，下一�
   assert.notEqual(b.json.signature, a.json.signature);
 });
 
-test('/userscript/latest：開關關著（預設）→ 403 USERSCRIPT_UPDATE_DISABLED；不帶通行碼仍是 401（不透露開關）', async (t) => {
-  const s = await startServer(t);
+test('/userscript/latest：開關關著 → 403 USERSCRIPT_UPDATE_DISABLED；不帶通行碼仍是 401（不透露開關）', async (t) => {
+  const s = await startServer(t, { settings: { userscriptAutoUpdate: false } });
   const none = await request(s.port, { path: LATEST });
   assert.equal(none.status, 401);
   const off = await request(s.port, { path: LATEST, headers: { 'X-Token': s.token } });
@@ -319,7 +319,7 @@ test('/userscript/latest：先看檔案大小——超過 2 MiB 直接 500、不
 test('/userscript/latest：PUT /api/settings 打開開關 → 寫回 config.json，重啟後仍有效；再關掉回 403', async (t) => {
   const file = path.join(root, 'latest-toggle.user.js');
   fs.writeFileSync(file, scriptWith('3.1.4'));
-  const s = await startServer(t, { userscriptPath: file });
+  const s = await startServer(t, { userscriptPath: file, settings: { userscriptAutoUpdate: false } });
   const get = (srv) => request(srv.port, { path: LATEST, headers: { 'X-Token': s.token } });
   assert.equal((await get(s)).status, 403);
   const put = await request(s.port, {

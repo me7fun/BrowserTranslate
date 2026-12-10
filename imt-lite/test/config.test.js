@@ -331,24 +331,27 @@ test('ticketMode：sanitizePatch 放行（PUT /api/settings 可即時切換）',
 });
 
 // ---------------------------------------------------------------------------
-// 油猴腳本載入器的伺服器開關 userscriptAutoUpdate（頂層布林，預設關）
+// 油猴腳本載入器的伺服器開關 userscriptAutoUpdate（頂層布林，預設開；設定檔寫明 false 的照舊關著）
 // ---------------------------------------------------------------------------
 
-test('userscriptAutoUpdate：預設 false、首次建檔即寫入、公開設定帶出', async () => {
-  assert.equal(defaultConfig().userscriptAutoUpdate, false);
+test('userscriptAutoUpdate：預設 true、首次建檔即寫入、公開設定帶出', async () => {
+  assert.equal(defaultConfig().userscriptAutoUpdate, true);
   const p = freshPath('auto-update-create');
   const { config } = await loadOrCreateConfig(p);
-  assert.equal(config.userscriptAutoUpdate, false);
-  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).userscriptAutoUpdate, false);
-  assert.equal(toPublicSettings(config).userscriptAutoUpdate, false);
+  assert.equal(config.userscriptAutoUpdate, true);
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).userscriptAutoUpdate, true);
+  assert.equal(toPublicSettings(config).userscriptAutoUpdate, true);
 });
 
-test('userscriptAutoUpdate：舊設定檔沒有這欄 → 載入後補 false、其他值保留', async () => {
+test('userscriptAutoUpdate：舊設定檔沒有這欄 → 載入後補 true、其他值保留；寫明 false 或 true 的照設定檔', async () => {
   const p = freshPath('auto-update-old');
   fs.writeFileSync(p, JSON.stringify({ token: 'a'.repeat(64), port: 9002 }));
   const { config } = await loadOrCreateConfig(p);
-  assert.equal(config.userscriptAutoUpdate, false);
+  assert.equal(config.userscriptAutoUpdate, true);
   assert.equal(config.port, 9002);
+  const off = freshPath('auto-update-off');
+  fs.writeFileSync(off, JSON.stringify({ token: 'a'.repeat(64), userscriptAutoUpdate: false }));
+  assert.equal((await loadOrCreateConfig(off)).config.userscriptAutoUpdate, false);
   const on = freshPath('auto-update-on');
   fs.writeFileSync(on, JSON.stringify({ token: 'a'.repeat(64), userscriptAutoUpdate: true }));
   assert.equal((await loadOrCreateConfig(on)).config.userscriptAutoUpdate, true);

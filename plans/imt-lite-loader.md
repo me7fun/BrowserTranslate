@@ -36,7 +36,7 @@
 
 ## 涉及檔案
 
-- `imt-lite/config.js`：頂層布林 `userscriptAutoUpdate`（**預設 `false`**；要用載入器的人自己打開）；`validateSettings` 檢查布林。設定頁不加開關、不加文字（`PUT /api/settings` 與 `config.json` 可改）。
+- `imt-lite/config.js`：頂層布林 `userscriptAutoUpdate`（原本**預設 `false`**、要用載入器的人自己打開；後來使用者決定改成預設 `true`）；`validateSettings` 檢查布林。設定頁不加開關、不加文字（`PUT /api/settings` 與 `config.json` 可改）。
 - `imt-lite/server.js`：新路由 `GET /userscript/latest`。
 - `imt-lite/userscript/translate.user.js`：純邏輯段加 SHA-256／HMAC、版本比較、檢查與決策函式；瀏覽器段加 `bootLoader()`；`startBrowser(loaderHost)`、`startPrimeVideo`、`startSettingsPage` 小改（回報啟動結果、通知播放器開啟）；檔尾分流改三路；版本 `0.4.0`（基於 `0.3.4`；號碼牌的腳本那一批改成 `0.5.0`，之後透過載入器送）。`@grant`／`@match`／`@include`／`@connect` 不變。0.3.4 的探針 `probeRuntime()` 併入載入器的診斷後移除。
 - 測試：`test/config.test.js`、`test/userscript-route.test.js`、`test/userscript-static.test.js`、`test/userscript-browser.test.js`。

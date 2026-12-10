@@ -3464,7 +3464,7 @@ test('載入器（背景更新）：伺服器把更新關掉（403＋USERSCRIPT_
   assert.deepEqual(bootOf(third).map((b) => [b.mode, b.active]), [['override', '0.15.44']]);
   assert.deepEqual(startsOf(third), ['0.15.44']);
 
-  // 本來就沒有覆蓋版：不寫入、cleared=false（伺服器預設關，沒用覆蓋版的人每次檢查都會收到這個 403）
+  // 本來就沒有覆蓋版：不寫入、cleared=false（伺服器關著時，沒用覆蓋版的人每次檢查都會收到這個 403）
   const empty = pvStore(secret);
   const e2 = makeEnv({ href: PV, pageFetch: okPage, gmStore: empty });
   e2.fireLoad();

@@ -181,9 +181,9 @@ function defaultConfig() {
     // parallel＝同時翻幾段（PLAMO_PARALLEL_MIN–MAX；模型常駐中改了會重新載入）
     plamo: { size: '2b', parallel: DEFAULT_PLAMO_PARALLEL },
     claude: { command: 'auto', argsPrefix: [] },
-    // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設關；
+    // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設開；
     // 打開＝信任能拿到通行碼的本機程式在影片頁執行程式）。設定頁不放開關，只能改 config.json 或 PUT /api/settings。
-    userscriptAutoUpdate: false,
+    userscriptAutoUpdate: true,
   };
 }
 
