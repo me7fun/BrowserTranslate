@@ -124,7 +124,7 @@ function lookupUiWord(text, kind, targetLang) {
 | `store` | 導覽列是「商店」，技術／工具介面是「儲存」 |
 | `history` | 瀏覽器／維基是「歷史紀錄」，百科分類導覽是「歷史（學科）」 |
 | `clear` | 按鈕是「清除」，天氣／篩選標籤可能是「晴朗／透明」 |
-| `file`／`play`／`run`／`free` | 在不同類型網站介面上皆有兩種以上常見字義 |
+| `file`／`play`／`run`／`free` | 在不同類型網站介面上皆有兩種以上常見字義（後續：`run` 改成只在 `button` 收「執行」，見 `plans/imt-lite-short-words.md`） |
 | `X`／`Threads` | `X` 與關閉按鈕符號重疊；`Threads` 在論壇／開發文件是「討論串／執行緒」 |
 | `Line`／`line` | 在圖表、地址表單、行號標籤是「折線／行」，僅全大寫 `LINE` 才屬通訊軟體 |
 | `ライブ` | 日文同時高度常用於「直播」與「現場演唱會（Live）」，易在音樂／售票頁誤翻 |

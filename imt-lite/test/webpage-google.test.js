@@ -788,3 +788,120 @@ test('Google 介面字表：只套 Google——Claude、PLaMo 讀到快取裡的
   assert.deepEqual(outP.items, [{ id: 'a', text: '汽車' }]);
   assert.ok(!logs.info.concat(p.logs.info).some((l) => / ui=/.test(l)));
 });
+
+// 單獨短字（plans/imt-lite-short-words.md）：對照表認得頭尾箭頭、限定 kind 的 Run、Bookmarks／Premium；
+// 全大寫 2–10 字母的單字（任何 kind）在查表之後、讀快取之前原樣回傳，摘要行記 caps=N（接在 ui= 後面，0 不記）
+test('Google 全大寫單字：NASA（heading／nav／沒帶 kind）都回原文、不讀快取、不送 Google、不寫快取；摘要行 caps=3', async () => {
+  const { deps, sets, calls, logs } = makeDeps();
+  const gets = countGets(deps);
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [
+    { id: 'a', text: 'NASA', kind: 'heading' },
+    { id: 'b', text: 'NASA', kind: 'nav' },
+    { id: 'c', text: ' NASA ' },
+  ] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: 'NASA' }, { id: 'b', text: 'NASA' }, { id: 'c', text: 'NASA' }]);
+  assert.equal(out.cached, true);
+  assert.equal(calls.length, 0, '不送 Google');
+  assert.equal(gets.length, 0, '不讀快取');
+  assert.equal(sets.length, 0, '不寫快取');
+  assert.match(infoLine(logs), / items=3 hits=0 misses=0 fallback=0 caps=3 durationMs=\d+ result=ok cached=true$/);
+  assert.ok(!/ ui=/.test(infoLine(logs)), '沒有對照表命中就不記 ui=');
+});
+
+test('Google 全大寫單字：快取裡存著舊的錯譯（NASA→在）→ 仍回 NASA，沒有去讀快取，快取檔不改寫', async () => {
+  const { deps, store, sets, calls } = makeDeps();
+  const keys = [
+    paragraphKey({ model: 'google', targetLang: 'zh-TW', text: 'NASA', kind: 'heading' }),
+    paragraphKey({ model: 'google', targetLang: 'zh-TW', text: 'NASA', kind: 'nav' }),
+    paragraphKey({ model: 'google', targetLang: 'zh-TW', text: 'NASA' }),
+  ];
+  for (const k of keys) store.set(k, '在');
+  const gets = countGets(deps);
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [
+    { id: 'a', text: 'NASA', kind: 'heading' }, { id: 'b', text: 'NASA', kind: 'nav' }, { id: 'c', text: 'NASA' },
+  ] }, deps).promise;
+  assert.deepEqual(out.items.map((i) => i.text), ['NASA', 'NASA', 'NASA']);
+  assert.deepEqual(gets, [], '沒有去讀快取');
+  assert.equal(calls.length, 0);
+  assert.equal(sets.length, 0);
+  for (const k of keys) assert.equal(store.get(k), '在', '快取檔不改寫');
+});
+
+test('Google 全大寫單字：對照表優先——HOME（nav）→ 首頁算 ui；HOME（沒帶 kind）→ HOME 算 caps；混合批次欄位順序 … ui=N caps=N durationMs= …；失敗行也記', async () => {
+  const stats = (fn) => ({ translateBatch: async (texts, opts) => { opts.stats.pa += 1; return fn(texts, opts); } });
+  const seen = [];
+  const d = makeDeps({ google: stats((texts) => { seen.push(texts); return texts.map((t) => `譯:${t}`); }) });
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [
+    { id: 'a', text: 'HOME', kind: 'nav' },
+    { id: 'b', text: 'HOME' },
+    { id: 'c', text: 'LINE', kind: 'heading' },
+    { id: 'd', text: 'World' },
+  ] }, d.deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: '首頁' }, { id: 'b', text: 'HOME' }, { id: 'c', text: 'LINE' }, { id: 'd', text: '譯:World' }]);
+  assert.deepEqual(seen, [['World']], 'Google 只收到沒命中的');
+  assert.deepEqual(d.sets.map((s) => s.v.data.text), ['譯:World']);
+  assert.match(infoLine(d.logs), / items=4 hits=0 misses=1 fallback=0 ui=1 caps=2 durationMs=\d+ result=ok cached=false ep=pa$/);
+  const f = makeDeps({ google: { translateBatch: async (texts, opts) => { opts.stats.pa += 1; throw Object.assign(new Error('x'), { code: 'GOOGLE_UNAVAILABLE' }); } } });
+  await assert.rejects(translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Auto', kind: 'label' }, { id: 'b', text: 'NASA' }, { id: 'c', text: 'World' }] }, f.deps).promise, (e) => e.code === 'GOOGLE_UNAVAILABLE');
+  assert.match(infoLine(f.logs), / items=3 hits=0 ui=1 caps=1 durationMs=\d+ result=GOOGLE_UNAVAILABLE ep=pa$/);
+});
+
+test('Google 全大寫單字：不套用的情況照舊讀快取、送 Google、寫快取，摘要行沒有 caps=——多字、大小寫混合、帶 units、帶 marks、frag、目標 ja／zh-CN', async () => {
+  const cases = [
+    { name: '多字', targetLang: 'zh-TW', item: { text: 'NASA is here' } },
+    { name: '大小寫混合', targetLang: 'zh-TW', item: { text: 'Nasa', kind: 'nav' } },
+    { name: 'units', targetLang: 'zh-TW', item: { text: M(1, 'NASA'), units: 1 } },
+    { name: 'marks', targetLang: 'zh-TW', item: { text: `${M(1, 'NASA')} ${M(2, 'ESA')}`, marks: 2 } },
+    { name: 'frag', targetLang: 'zh-TW', item: { text: 'NASA', frag: true } },
+    { name: 'ja', targetLang: 'ja', item: { text: 'NASA', kind: 'heading' } },
+    { name: 'zh-CN', targetLang: 'zh-CN', item: { text: 'NASA' } },
+  ];
+  for (const c of cases) {
+    const seen = [];
+    const google = { translateBatch: async (texts) => { seen.push(texts); return texts.map((t) => t.replace(/NASA|Nasa|ESA/g, '在')); } };
+    const { deps, sets, logs } = makeDeps({ google });
+    const gets = countGets(deps);
+    const out = await translateWebpage({ targetLang: c.targetLang, items: [{ id: 'a', ...c.item }] }, deps).promise;
+    assert.equal(gets.length, 1, `${c.name}：讀了快取`);
+    assert.equal(seen.length, 1, `${c.name}：送了 Google`);
+    assert.equal(sets.length, 1, `${c.name}：寫了快取`);
+    assert.ok(out.items[0].text.includes('在'), `${c.name}：${out.items[0].text}`);
+    assert.ok(!/ caps=/.test(infoLine(logs)), `${c.name}：${infoLine(logs)}`);
+  }
+});
+
+test('Google 箭頭與加字：Run ❯（button）→ 執行 ❯、Premium（nav）→ Premium、Bookmarks（nav）→ 書籤，都不送 Google；快取裡的舊錯譯不被讀到；Run ❯（nav）照舊送', async () => {
+  const { deps, store, sets, calls, logs } = makeDeps();
+  const kRun = paragraphKey({ model: 'google', targetLang: 'zh-TW', text: 'Run ❯', kind: 'button' });
+  const kPremium = paragraphKey({ model: 'google', targetLang: 'zh-TW', text: 'Premium', kind: 'nav' });
+  store.set(kRun, '跑步 ❯');
+  store.set(kPremium, '優質的');
+  const gets = countGets(deps);
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [
+    { id: 'a', text: 'Run ❯', kind: 'button' },
+    { id: 'b', text: 'Premium', kind: 'nav' },
+    { id: 'c', text: 'Bookmarks', kind: 'nav' },
+    { id: 'd', text: 'Run ❯', kind: 'nav' },
+  ] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: '執行 ❯' }, { id: 'b', text: 'Premium' }, { id: 'c', text: '書籤' }, { id: 'd', text: '譯:Run ❯' }]);
+  assert.equal(gets.length, 1, '只讀了 nav 的 Run ❯');
+  assert.deepEqual(calls.map((c) => c.texts), [['Run ❯']]);
+  assert.equal(sets.length, 1);
+  assert.equal(store.get(kRun), '跑步 ❯', '快取檔不改寫');
+  assert.equal(store.get(kPremium), '優質的', '快取檔不改寫');
+  assert.match(infoLine(logs), / items=4 hits=0 misses=1 fallback=0 ui=3 durationMs=/);
+});
+
+test('Google 全大寫單字：只套 Google——Claude、PLaMo 讀到快取裡的 NASA→在 照舊（不換成原文），摘要行沒有 caps=', async () => {
+  const { deps, store, logs } = makeDeps({ models: { webpage: 'haiku' } });
+  deps.ensureIsolation = async () => {};   // 全部命中快取：不會呼叫 Claude
+  store.set(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'NASA', kind: 'heading' }), '在');
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'NASA', kind: 'heading' }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: '在' }]);
+  const p = makeDeps({ models: { webpage: 'plamo' } });
+  const fp = glossaryFingerprint(p.settings);
+  p.store.set(paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: 'NASA', plamoGlossary: fp, kind: 'heading' }), '在');
+  const outP = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'NASA', kind: 'heading' }] }, p.deps).promise;
+  assert.deepEqual(outP.items, [{ id: 'a', text: '在' }]);
+  assert.ok(!logs.info.concat(p.logs.info).some((l) => / caps=/.test(l)));
+});

@@ -3,7 +3,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { UI_WORD_KINDS, UI_WORDS, UI_NAMES_EXACT, UI_NAMES, normalizeUiWord, lookupUiWord } = require('../ui-words');
+const {
+  UI_WORD_KINDS, UI_WORDS, UI_WORDS_BY_KIND, UI_NAMES_EXACT, UI_NAMES, UI_ARROWS,
+  normalizeUiWord, splitUiArrows, lookupUiWord, keepCapsWord,
+} = require('../ui-words');
 
 const look = (text, kind = 'label', lang = 'zh-TW') => lookupUiWord(text, kind, lang);
 
@@ -73,19 +76,108 @@ test('介面字表：normalizeUiWord——非字串回空字串；lower:false �
   assert.equal(normalizeUiWord('ﾌｫﾛｰ中'), 'フォロー中');
 });
 
-test('介面字表：表結構——無原型、凍結、鍵都已正規化、值都是非空字串；筆數（英文 62＋日文 33、專有名稱 1＋5）', () => {
+test('介面字表：表結構——無原型、凍結、鍵都已正規化、值都是非空字串；筆數（英文 63＋日文 33、專有名稱 1＋6）', () => {
   assert.equal(Object.getPrototypeOf(UI_WORDS), null);
   assert.ok(Object.isFrozen(UI_WORDS));
   const keys = Object.keys(UI_WORDS);
-  assert.equal(keys.length, 95);
+  assert.equal(keys.length, 96);
   for (const k of keys) {
     assert.equal(normalizeUiWord(k), k, k);
     assert.equal(typeof UI_WORDS[k], 'string', k);
     assert.ok(UI_WORDS[k].trim() !== '', k);
   }
-  assert.equal(keys.filter((k) => /^[a-z ]+$/.test(k)).length, 62, '英文 62 筆');
+  assert.equal(keys.filter((k) => /^[a-z ]+$/.test(k)).length, 63, '英文 63 筆');
   assert.deepEqual([...UI_NAMES_EXACT], ['LINE']);
-  assert.equal(UI_NAMES.size, 5);
+  assert.equal(UI_NAMES.size, 6);
+  assert.ok(UI_NAMES.has('premium'));
   for (const n of UI_NAMES) assert.equal(normalizeUiWord(n), n, n);
   for (const n of [...UI_NAMES, 'line']) assert.ok(!(n in UI_WORDS), `${n} 不在一般表`);
+});
+
+// ---- plans/imt-lite-short-words.md：限定 kind 的字、頭尾箭頭、加字、全大寫單字 ----
+
+test('限定 kind 的表：結構——無原型、凍結（內層也是）、只有 button 的 run；run 不在一般表', () => {
+  assert.equal(Object.getPrototypeOf(UI_WORDS_BY_KIND), null);
+  assert.ok(Object.isFrozen(UI_WORDS_BY_KIND));
+  assert.deepEqual(Object.keys(UI_WORDS_BY_KIND), ['button']);
+  assert.equal(Object.getPrototypeOf(UI_WORDS_BY_KIND.button), null);
+  assert.ok(Object.isFrozen(UI_WORDS_BY_KIND.button));
+  assert.deepEqual({ ...UI_WORDS_BY_KIND.button }, { run: '執行' });
+  for (const t of Object.values(UI_WORDS_BY_KIND)) for (const k of Object.keys(t)) assert.equal(normalizeUiWord(k), k, k);
+  assert.ok(!('run' in UI_WORDS), 'run 不在一般表');
+  for (const s of ['toString', 'constructor', '__proto__']) assert.equal(look(s, 'button'), null, s);
+});
+
+test('限定 kind 的表：Run 只在 button 是「執行」；nav／label 照舊 null', () => {
+  assert.equal(look('Run', 'button'), '執行');
+  assert.equal(look(' RUN ', 'button'), '執行');
+  assert.equal(look('Run', 'nav'), null);
+  assert.equal(look('Run', 'label'), null);
+  assert.equal(lookupUiWord('Run', 'heading', 'zh-TW'), null);
+  assert.equal(lookupUiWord('Run', 'button', 'ja'), null);
+});
+
+test('箭頭拆解 splitUiArrows：頭尾連續的箭頭與空白原樣保留；只有箭頭、沒有箭頭、箭頭在中間 → null', () => {
+  assert.deepEqual(splitUiArrows('Run ❯'), { lead: '', core: 'Run', trail: ' ❯' });
+  assert.deepEqual(splitUiArrows('‹ Back'), { lead: '‹ ', core: 'Back', trail: '' });
+  assert.deepEqual(splitUiArrows('» More «'), { lead: '» ', core: 'More', trail: ' «' });
+  assert.deepEqual(splitUiArrows('Next >'), { lead: '', core: 'Next', trail: ' >' });
+  assert.deepEqual(splitUiArrows('<< Prev'), { lead: '<< ', core: 'Prev', trail: '' });
+  assert.equal(splitUiArrows('❯'), null, '只有箭頭');
+  assert.equal(splitUiArrows('» «'), null, '只有箭頭與空白');
+  assert.equal(splitUiArrows('Run'), null, '沒有箭頭');
+  assert.equal(splitUiArrows('Home > Docs'), null, '箭頭在中間');
+  assert.equal(splitUiArrows(''), null);
+  assert.equal(splitUiArrows(null), null);
+  assert.deepEqual([...UI_ARROWS], ['❯', '❮', '›', '‹', '»', '«', '→', '←', '▶', '◀', '▸', '◂', '➜', '➔', '⟩', '⟨', '>', '<']);
+  assert.ok(Object.isFrozen(UI_ARROWS));
+});
+
+test('箭頭查表：核心詞命中 → 箭頭原樣接回；名稱 → 整段原文；限定 kind 的字也照 kind', () => {
+  assert.equal(look('Run ❯', 'button'), '執行 ❯');
+  assert.equal(look('Run ❯', 'nav'), null);
+  assert.equal(look('Home ›', 'nav'), '首頁 ›');
+  assert.equal(look('‹ Back', 'nav'), '‹ 返回');
+  assert.equal(look('» More «', 'nav'), '» 更多 «');
+  assert.equal(look('  Next   →  ', 'button'), '下一個 →', '先 keepText 再拆');
+  assert.equal(look('ホーム ▶', 'nav'), '首頁 ▶');
+  assert.equal(look('Ｈｏｍｅ ›', 'nav'), '首頁 ›', '核心詞照樣 NFKC');
+  assert.equal(look('YouTube ›', 'nav'), 'YouTube ›');
+  assert.equal(look('LINE →', 'nav'), 'LINE →');
+  assert.equal(look('Line →', 'nav'), null, 'Line 不是名稱');
+  assert.equal(lookupUiWord('Home ›', 'heading', 'zh-TW'), null, 'kind 條件照舊');
+  assert.equal(lookupUiWord('Home ›', 'nav', 'en'), null, '目標語言條件照舊');
+});
+
+test('箭頭查表：照舊回 null——其他符號、核心詞不在表、只有箭頭、箭頭在中間', () => {
+  for (const s of ['Save:', 'More...', 'More…', '+ Add', 'Learn more ›', '❯', '› ‹', 'Home > Docs', 'Run ❯ now']) {
+    assert.equal(look(s, 'nav'), null, s);
+    assert.equal(look(s, 'button'), null, s);
+  }
+});
+
+test('加字：Bookmarks→書籤；Premium 是名稱（回原文、不改大小寫）', () => {
+  assert.equal(look('Bookmarks', 'nav'), '書籤');
+  assert.equal(look('Premium', 'nav'), 'Premium');
+  assert.equal(look('premium', 'nav'), 'premium');
+  assert.equal(look(' PREMIUM ', 'button'), 'PREMIUM');
+  assert.equal(lookupUiWord('Premium', 'heading', 'zh-TW'), null);
+});
+
+test('全大寫單字 keepCapsWord：2–10 個 A–Z 回原文（不改全形半形，只去頭尾空白）', () => {
+  const caps = (s, lang = 'zh-TW') => keepCapsWord(s, lang);
+  assert.equal(caps('NASA'), 'NASA');
+  assert.equal(caps(' NASA '), 'NASA');
+  assert.equal(caps('ＮＡＳＡ'), 'ＮＡＳＡ');
+  assert.equal(caps('OK'), 'OK');
+  assert.equal(caps('ABCDEFGHIJ'), 'ABCDEFGHIJ', '10 個字母');
+});
+
+test('全大寫單字 keepCapsWord：其餘 null——大小寫混合、單一字母、超過 10 個、帶數字符號、多字、空白、非字串、其他目標語言', () => {
+  const caps = (s, lang = 'zh-TW') => keepCapsWord(s, lang);
+  for (const s of ['Nasa', 'nasa', 'N', 'ABCDEFGHIJK', 'AT&T', 'COVID-19', 'F1', '3D', 'NASA is here', 'NASA TV', '', '   ']) {
+    assert.equal(caps(s), null, JSON.stringify(s));
+  }
+  for (const v of [undefined, null, 1, {}, ['NASA']]) assert.equal(caps(v), null, String(v));
+  for (const lang of ['ja', 'zh-CN', 'en', undefined, 'zh-tw']) assert.equal(keepCapsWord('NASA', lang), null, String(lang));
 });
