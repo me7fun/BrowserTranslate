@@ -4860,19 +4860,20 @@ function livePollView(j) {
 }
 
 const LIVE_INTERIM_MAX_AGE_MS = 8000;   // 暫定這麼久沒有更新（伺服器那邊卡住、沒有定稿來取代）就自己清掉
-// 暫定的狀態 { rev, it（目前的暫定或 null）, at（內容最後一次變的時間）} ＋這次的 /poll（livePollView）→ 下一個狀態。
+// 暫定的狀態 { rev, it（目前的暫定或 null）, at（這份內容第一次被採用的時間）, dead?（已過期的版本）} ＋這次的 /poll（livePollView）→ 下一個狀態。
 // 舊伺服器（沒有 interimRev）不動；interimRev 比手上舊（亂序的舊快照）整份不採用；同一次回來的定稿編號 ≥ 暫定的編號 → 清掉；
-// 內容沒變不更新 at；maxAgeMs 沒變就清掉
+// 內容沒變不更新 at（重複收到同一份快照不重設年齡）；maxAgeMs 沒變就清掉並記下過期的版本——之後同一個版本的快照
+// （伺服器那邊還沒動，每次取件都會再回同一份）不再復活，版本變大（新的暫定或同一句更新）才再顯示
 function liveInterimNext(prev, v, now, maxAgeMs = LIVE_INTERIM_MAX_AGE_MS) {
   let s = prev;
-  if (isObj(v) && Number.isInteger(v.interimRev) && !(prev && v.interimRev < prev.rev)) {
+  if (isObj(v) && Number.isInteger(v.interimRev) && !(prev && (v.interimRev < prev.rev || v.interimRev === prev.dead))) {
     const old = prev && prev.it;
     const it = v.interim || null;
     const same = !!old && !!it && old.uttId === it.uttId && old.src === it.src && old.dst === it.dst;
     s = { rev: v.interimRev, it: same ? old : it, at: same ? prev.at : now };
     if (s.it && Array.isArray(v.items) && v.items.some((x) => Number.isInteger(x.uttId) && x.uttId >= s.it.uttId)) s = { ...s, it: null, at: now };
   }
-  if (s && s.it && now - s.at > maxAgeMs) s = { ...s, it: null, at: now };
+  if (s && s.it && now - s.at > maxAgeMs) s = { ...s, it: null, at: now, dead: s.rev };
   return s;
 }
 

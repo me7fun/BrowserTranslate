@@ -2365,3 +2365,24 @@ test('暫定字幕（版面）：顯示行數是定稿的上限，暫定另算�
   await settle(env);
   assert.equal(interimCue(env).length, 1, '舊快照沒有清掉暫定');
 });
+
+test('暫定字幕 liveInterimNext（Codex 審查）：過期是「這個版本已經顯示夠久」——同一個 interimRev 的快照過期後再來仍然不顯示；年齡從第一次採用算起，重複收到同一份快照不重設；版本變大（新的暫定、同一句更新）才再顯示；過期後同一句的定稿照常取代', () => {
+  const it = (uttId, src, dst = '') => ({ uttId, src, dst, lang: 'ja', audioMs: 1, whisperMs: 1, firstSentAt: 0 });
+  const view = (interimRev, interim, items = []) => ({ state: 'ready', items, interimRev, interim });
+  let s = us.liveInterimNext(null, view(5, it(3, 'あい')), 0);
+  s = us.liveInterimNext(s, view(5, it(3, 'あい')), 4000);
+  assert.equal(s.at, 0, '沒過期時重複收到同一份快照：時間戳不重設');
+  s = us.liveInterimNext(s, view(5, it(3, 'あい')), 8001);
+  assert.equal(s.it, null, '從第一次採用算起 8 秒 → 過期');
+  for (const t of [8500, 9000, 20000]) {
+    s = us.liveInterimNext(s, view(5, it(3, 'あい')), t);
+    assert.equal(s.it, null, `同一個版本的快照在 ${t} ms 又來：不復活`);
+  }
+  const upd = us.liveInterimNext(s, view(6, it(3, 'あいう')), 21000);
+  assert.deepEqual([upd.it && upd.it.src, upd.at], ['あいう', 21000], '同一句的新版本：顯示、年齡從這次算');
+  const next = us.liveInterimNext(s, view(6, it(4, 'か')), 21000);
+  assert.equal(next.it && next.it.uttId, 4, '新的一句：顯示');
+  const fin = us.liveInterimNext(s, view(6, null, [{ id: 9, uttId: 3 }]), 21000);
+  assert.equal(fin.it, null, '過期後同一句的定稿到：暫定照舊是空的');
+  assert.equal(us.liveLinesAfter([], [{ id: 9, src: 'あいう', dst: '啊', lang: 'ja', skipped: false, error: '', uttId: 3 }], 3, 21000).length, 1, '定稿照常上畫面');
+});
