@@ -28,6 +28,12 @@
 //   FAKE_WHISPER_INTERIM    ok（預設）｜fail（transcribing 後直接 interim-done ok:false）｜hang（transcribing 後卡住）｜crash（transcribing 後以 1 結束）
 //   FAKE_WHISPER_UTT        1＝每段 result 都帶 uttId／waitedMs／firstSentAt／lastSentAt（同真的新版 worker）；沒設時只有送過 interim:true 的會話才帶
 //   語段編號 uttId 行程內遞增：送出一段、換會話、reset 都換下一個號碼（同真的 worker）。log 的 audio 紀錄多 interim:true（有帶時）
+// 一般影片（plans/imt-lite-vod-speech.md）：音訊帶 vod:true 的會話（或 FAKE_WHISPER_SPAN=1）的 transcribing／result／error 帶
+//   span（語段第一塊語音的開頭到最後一塊語音的結尾）、interim 帶 startSeq；vod 會話每塊處理完送 settled（講話中＝語段第一塊的開頭、
+//   沒在講＝最後一塊的結尾）。音訊帶 seg 且和上一塊不同 → 先把進行中的語音切成一段；{"type":"flush","session","seg"} 只在
+//   目前是同一段時切。log 的 audio 紀錄多 vod／seg（有帶時），flush 記 { kind:'flush', session, seg }。
+//   FAKE_WHISPER_SPAN        1＝一律帶 span；bad＝帶不合法的 span（startSeq:-1）
+//   FAKE_WHISPER_RAW_LOG     每一行 stdin 原樣附加到這個檔（測「寫出的 JSON 逐字相同」）
 // 所有「掛著」的情況最多活 60 秒。
 
 const fs = require('node:fs');
@@ -80,9 +86,19 @@ async function main() {
   let lastSent = null;
   let attempt = 0;
   let sawInterim = false; // 這個會話送過 interim:true
+  let sawVod = false;     // 這個會話送過 vod:true
+  let curSeg = null;      // 目前緩衝屬於第幾段（音訊帶 seg 才有）
+  let firstPos = null;    // 進行中語段第一塊語音的 seq
+  let lastPos = null;     // 進行中語段最後一塊語音 [seq, ms]
+  let endPos = null;      // 最後一塊音訊的結尾 [seq, ms]
   const interimMode = env.FAKE_WHISPER_INTERIM || 'ok';
   const uttFields = () => (env.FAKE_WHISPER_UTT === '1' || sawInterim
     ? { uttId: utt, waitedMs: 0, ...(firstSent === null ? {} : { firstSentAt: firstSent }), ...(lastSent === null ? {} : { lastSentAt: lastSent }) } : {});
+  const spanFields = () => {
+    if (env.FAKE_WHISPER_SPAN === 'bad') return { span: { startSeq: -1, startMs: 0, endSeq: 0, endMs: 0 } };
+    if (!(env.FAKE_WHISPER_SPAN === '1' || sawVod) || firstPos === null) return {};
+    return { span: { startSeq: firstPos, startMs: 0, endSeq: lastPos[0], endMs: lastPos[1] } };
+  };
   const queue = [];
   let waiting = null;
   let buf = '';
@@ -94,6 +110,7 @@ async function main() {
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
       if (!line) continue;
+      if (env.FAKE_WHISPER_RAW_LOG) fs.appendFileSync(env.FAKE_WHISPER_RAW_LOG, `${line}\n`);
       let msg;
       try { msg = JSON.parse(line); } catch { continue; }
       if (msg.type === 'reset' && Number.isInteger(msg.session)) floor = Math.max(floor, msg.session);
@@ -108,14 +125,24 @@ async function main() {
     const text = parts.join('') || `QZSRC-${speechMs}`;
     const audioMs = speechMs;
     const extra = uttFields();
+    const sp = spanFields();
     parts = [];
     speechMs = 0;
     utt += 1;
     firstSent = null;
     lastSent = null;
+    firstPos = null;
+    lastPos = null;
     const outRaw = out;
-    const out2 = (o) => outRaw(o.type === 'result' ? { ...o, ...extra } : o.type === 'error' && extra.uttId ? { ...o, uttId: extra.uttId } : o);
+    const out2 = (o) => outRaw(o.type === 'result' ? { ...o, ...extra, ...sp }
+      : o.type === 'error' ? { ...o, ...(extra.uttId ? { uttId: extra.uttId } : {}), ...sp }
+        : o.type === 'transcribing' ? { ...o, ...sp } : o);
     return transcribeOut(out2, session, seq, text, audioMs);
+  }
+  function settled(session) {
+    if (!sawVod) return;
+    const pos = firstPos !== null ? [firstPos, 0] : endPos;
+    if (pos) out({ type: 'settled', session, pos: { seq: pos[0], ms: pos[1] } });
   }
 
   async function interimOnce(session, seq) {
@@ -128,7 +155,7 @@ async function main() {
     if (interimMode === 'fail') { out({ type: 'interim-done', session, attempt: n, ok: false }); return; }
     out({ type: 'interim', session, seq, attempt: n, uttId: utt, text: parts.join('') || `QZSRC-${speechMs}`, language: haas ? 'ja' : 'ja',
       audioMs: speechMs, whisperMs: 3, device: curDevice, ...(firstSent === null ? {} : { firstSentAt: firstSent }), ...(lastSent === null ? {} : { lastSentAt: lastSent }),
-      ...(haas ? { engine: 'haas' } : {}) });
+      ...(firstPos === null ? {} : { startSeq: firstPos }), ...(haas ? { engine: 'haas' } : {}) });
     out({ type: 'interim-done', session, attempt: n, ok: true });
   }
 
@@ -171,7 +198,15 @@ async function main() {
     }
     if (msg.type === 'reset') {
       log({ kind: 'reset', session: msg.session });
-      if (segSession !== null && segSession <= floor) { parts = []; speechMs = 0; utt += 1; firstSent = null; lastSent = null; }
+      if (segSession !== null && segSession <= floor) { parts = []; speechMs = 0; utt += 1; firstSent = null; lastSent = null; firstPos = null; lastPos = null; curSeg = null; }
+      continue;
+    }
+    if (msg.type === 'flush') {
+      log({ kind: 'flush', session: msg.session, seg: msg.seg });
+      if (msg.session === segSession && msg.seg === curSeg && msg.session > floor) {
+        if (speechMs > 0) await transcribe(msg.session, endPos ? endPos[0] : 0);
+        settled(msg.session);
+      }
       continue;
     }
     if (msg.type !== 'audio') continue;
@@ -181,23 +216,35 @@ async function main() {
     const raw = Buffer.from(msg.pcmBase64 || '', 'base64');
     forcedLang = typeof msg.language === 'string' ? msg.language : null;
     langs = Array.isArray(msg.languages) ? msg.languages : [];
-    log({ kind: 'audio', session, seq, bytes: raw.length, ...(forcedLang ? { language: forcedLang } : {}), ...(langs.length ? { languages: langs } : {}), ...(msg.interim === true ? { interim: true } : {}) });
-    if (segSession !== session) { segSession = session; parts = []; speechMs = 0; utt += 1; firstSent = null; lastSent = null; sawInterim = false; }
+    log({ kind: 'audio', session, seq, bytes: raw.length, ...(forcedLang ? { language: forcedLang } : {}), ...(langs.length ? { languages: langs } : {}), ...(msg.interim === true ? { interim: true } : {}),
+      ...(msg.vod === true ? { vod: true } : {}), ...(Number.isInteger(msg.seg) ? { seg: msg.seg } : {}) });
+    if (segSession !== session) { segSession = session; parts = []; speechMs = 0; utt += 1; firstSent = null; lastSent = null; sawInterim = false; sawVod = false; firstPos = null; lastPos = null; curSeg = null; endPos = null; }
     if (msg.interim === true) sawInterim = true;
+    if (msg.vod === true) sawVod = true;
+    if (Number.isInteger(msg.seg)) {
+      if (curSeg !== null && msg.seg !== curSeg && speechMs > 0) await transcribe(session, seq);   // 換段先切
+      curSeg = msg.seg;
+    }
     const silent = raw.every((b) => b === 0);
+    const ms = Math.round((raw.length / 2) * 1000 / SR);
+    endPos = [seq, ms];
     out({ type: 'ack', session, seq });
     if (silent) {
       if (speechMs > 0) await transcribe(session, seq);
+      settled(session);
       continue;
     }
     if (raw.subarray(0, 7).toString('latin1') === 'QZTEXT:') {
       const end = raw.indexOf(0x7c, 7); // '|'
       if (end !== -1 && end < 400) parts.push(raw.subarray(7, end).toString('utf8'));
     }
-    speechMs += Math.round((raw.length / 2) * 1000 / SR);
+    speechMs += ms;
+    if (firstPos === null) firstPos = seq;
+    lastPos = [seq, ms];
     if (Number.isFinite(msg.sentAt)) { if (firstSent === null) firstSent = msg.sentAt; lastSent = msg.sentAt; }
     if (speechMs >= 5000) await transcribe(session, seq);
     else if (msg.interim === true && speechMs >= 500) await interimOnce(session, seq);
+    settled(session);
   }
   process.exit(0);
 }

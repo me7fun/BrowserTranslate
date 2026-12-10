@@ -45,13 +45,14 @@ const SILENCE = (ms = 500) => Buffer.alloc(Math.round(ms * 32));
 function setup(t, { env = {}, limits = {}, cfgPatch = {}, workerCommand, childMarker } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'm-'));
   const logFile = path.join(dir, 'fake.log');
+  const rawFile = path.join(dir, 'raw.log');
   const cfg = { current: deepMerge(defaultConfig(), cfgPatch) };
   const logs = [];
   const children = new Set();
   const m = createWhisperManager({
     getConfig: () => cfg.current,
     log: { info: (s) => logs.push(String(s)), warn: (s) => logs.push(String(s)) },
-    env: { FAKE_WHISPER_LOG: logFile, ...env },
+    env: { FAKE_WHISPER_LOG: logFile, FAKE_WHISPER_RAW_LOG: rawFile, ...env },
     track: children,
     killTree: fastKill,
     workerCommand: workerCommand || (() => ({ command: process.execPath, args: [FAKE], checkExists: true })),
@@ -64,7 +65,8 @@ function setup(t, { env = {}, limits = {}, cfgPatch = {}, workerCommand, childMa
   m.events.on('item-error', (e) => itemErrors.push(e));
   t.after(() => m.close(2000));
   const rows = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-  return { m, cfg, logs, children, results, itemErrors, rows, launches: () => rows().filter((r) => r.kind === 'launch'), dir };
+  const raw = () => (fs.existsSync(rawFile) ? fs.readFileSync(rawFile, 'utf8').split('\n').filter(Boolean) : []);
+  return { m, cfg, logs, children, results, itemErrors, rows, raw, launches: () => rows().filter((r) => r.kind === 'launch'), dir };
 }
 
 test('resolvePythonPath：自訂路徑去空白；空字串時用 %LOCALAPPDATA% 的 venv；預設啟動帶 -I -u 與 worker 腳本', () => {
@@ -832,4 +834,96 @@ test('暫定字幕：result／error 帶 uttId 時才多帶 spawn（每次啟動 
   assert.equal(s.itemErrors[0].spawn, 1);
   const src = fs.readFileSync(path.join(__dirname, '..', 'live-whisper.js'), 'utf8');
   assert.match(src, /event=interim-backoff/);
+});
+
+// ---- YouTube 一般影片（plans/imt-lite-vod-speech.md 包 2、修訂 1）：sendAudio 的 vod／seg、flush、span／settled／startSeq 的轉發 ----
+const audioLines = (s) => s.raw().map((l) => JSON.parse(l)).filter((o) => o.type === 'audio');
+
+test('一般影片：sendAudio 不帶選項 → 寫出的那一行和以前逐字相同（鍵與順序：type、session、seq、sentAt、pcmBase64）；{ vod: true, seg } 才多 vod:true、seg；不合法的 vod／seg 不寫', async (t) => {
+  const s = setup(t);
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  const pcm = SPEECH('A');
+  s.m.sendAudio(1, 0, pcm);
+  s.m.sendAudio(1, 1, pcm, undefined, undefined, { interim: true });
+  s.m.sendAudio(1, 2, pcm, undefined, undefined, { vod: true, seg: 3 });
+  s.m.sendAudio(1, 3, pcm, undefined, undefined, { vod: true, seg: 3, interim: true });
+  s.m.sendAudio(1, 4, pcm, undefined, undefined, { vod: 'yes', seg: -1 });
+  s.m.sendAudio(1, 5, pcm, undefined, undefined, { vod: true, seg: 1.5 });
+  await until(() => audioLines(s).length === 6, '六塊');
+  const lines = s.raw().filter((l) => JSON.parse(l).type === 'audio');
+  const a = JSON.parse(lines[0]);
+  assert.equal(lines[0], JSON.stringify({ type: 'audio', session: 1, seq: 0, sentAt: a.sentAt, pcmBase64: pcm.toString('base64') }), '逐字相同');
+  assert.deepEqual(audioLines(s).map((o) => Object.keys(o).filter((k) => !['type', 'session', 'seq', 'sentAt', 'pcmBase64'].includes(k))),
+    [[], ['interim'], ['vod', 'seg'], ['interim', 'vod', 'seg'], [], ['vod']]);
+  assert.deepEqual(audioLines(s).slice(2, 4).map((o) => [o.vod, o.seg]), [[true, 3], [true, 3]]);
+});
+
+test('一般影片：flush(session, seg) 寫出一行 {"type":"flush","session","seg"}、回 true；還沒啟動、seg 不合法 → 不寫、回 false', async (t) => {
+  const s = setup(t);
+  assert.equal(s.m.flush(1, 2), false, '還沒有行程');
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  assert.equal(s.m.flush(1, 2), true);
+  assert.equal(s.m.flush(1, -1), false);
+  assert.equal(s.m.flush(1, 'x'), false);
+  await until(() => s.rows().some((r) => r.kind === 'flush'), 'flush');
+  assert.deepEqual(s.raw().filter((l) => l.includes('"flush"')), ['{"type":"flush","session":1,"seg":2}']);
+});
+
+test('一般影片：result／item-error 帶驗證過的 span（四個非負整數；不合法就不帶）；settled 事件轉發位置；暫定帶 startSeq；flush 切出最後一句', async (t) => {
+  const s = setup(t);
+  const settled = [];
+  const interims = [];
+  s.m.events.on('settled', (e) => settled.push(e));
+  s.m.events.on('interim', (e) => interims.push(e));
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  const o = { vod: true, seg: 1 };
+  s.m.sendAudio(1, 0, SILENCE(), undefined, undefined, o);
+  s.m.sendAudio(1, 1, SPEECH('A'), undefined, undefined, { ...o, interim: true });
+  s.m.sendAudio(1, 2, SPEECH('B'), undefined, undefined, { ...o, interim: true });
+  await until(() => interims.length >= 1, '暫定');
+  assert.equal(interims[0].startSeq, 1);
+  assert.ok(s.m.flush(1, 1));
+  await until(() => s.results.length === 1, 'flush 切出');
+  assert.deepEqual(s.results[0].span, { startSeq: 1, startMs: 0, endSeq: 2, endMs: 500 });
+  assert.equal(s.results[0].text, 'AB');
+  await until(() => settled.some((e) => e.pos.seq === 2 && e.pos.ms === 500), 'settled 推到最後一塊結尾');
+  assert.deepEqual(settled[0], { session: 1, pos: { seq: 0, ms: 500 } });
+  // 直播的會話：result 沒有 span（fake 只在 vod 會話帶）、沒有 settled
+  const n = settled.length;
+  s.m.sendAudio(2, 0, SPEECH('X'));
+  s.m.sendAudio(2, 1, SILENCE());
+  await until(() => s.results.length === 2, 'live result');
+  assert.ok(!('span' in s.results[1]));
+  assert.equal(settled.length, n);
+});
+
+test('一般影片：worker 的 span 不合法（負數）→ result 不帶 span；辨識錯誤的 item-error 帶 span', async (t) => {
+  const bad = setup(t, { env: { FAKE_WHISPER_SPAN: 'bad' } });
+  bad.m.ensureStarted();
+  await until(() => bad.m.getStatus().state === 'ready', 'ready');
+  bad.m.sendAudio(1, 0, SPEECH('A'));
+  bad.m.sendAudio(1, 1, SILENCE());
+  await until(() => bad.results.length === 1, 'result');
+  assert.ok(!('span' in bad.results[0]));
+  const er = setup(t, { env: { FAKE_WHISPER_SPAN: '1', FAKE_WHISPER_MODE: 'error-transcribe' } });
+  er.m.ensureStarted();
+  await until(() => er.m.getStatus().state === 'ready', 'ready');
+  er.m.sendAudio(1, 4, SPEECH('A'));
+  er.m.sendAudio(1, 5, SILENCE());
+  await until(() => er.itemErrors.length === 1, 'error');
+  assert.deepEqual(er.itemErrors[0].span, { startSeq: 4, startMs: 0, endSeq: 4, endMs: 500 });
+});
+
+test('一般影片：轉文字時崩潰 → 在途那段的 item-error 帶 transcribing 記下的 span', async (t) => {
+  const s = setup(t, { env: { FAKE_WHISPER_SPAN: '1', FAKE_WHISPER_MODE: 'crash-transcribe' } });
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  s.m.sendAudio(1, 7, SPEECH('A'));
+  s.m.sendAudio(1, 8, SILENCE());
+  await until(() => s.itemErrors.length === 1, 'crash');
+  assert.equal(s.itemErrors[0].code, 'WHISPER_CRASHED');
+  assert.deepEqual(s.itemErrors[0].span, { startSeq: 7, startMs: 0, endSeq: 7, endMs: 500 });
 });

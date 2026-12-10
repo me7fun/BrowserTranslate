@@ -30,6 +30,12 @@
 //   啟動 worker；worker 重啟後語段編號從頭算，live.js 以 (spawn, uttId) 對應成會話內的編號）。result 另轉 waitedMs、firstSentAt、lastSentAt。
 //   暫定的 transcribing（interim:true, attempt）照樣計單段時限（真的卡住照舊殺樹重啟），由同一個 attempt 的 interim-done 解除；
 //   暫定進行中逾時或崩潰不發定稿的 item-error（那不是哪一句定稿失敗）。interim-backoff 只記 log。
+// - YouTube 一般影片（plans/imt-lite-vod-speech.md 包 2、修訂 1）：sendAudio 的第 6 個參數多收 { vod: true, seg: <非負整數> }
+//   （只有 vod === true 才寫 vod:true；seg 合法才寫；不帶＝和以前逐字相同）。flush(session, seg) 寫出一行
+//   {"type":"flush","session","seg"}（回 true＝已寫出；worker 依 stdin 順序排在之前的音訊後面處理）。
+//   worker 的 transcribing／result／error 帶 span 時轉發驗證過的 span（四個非負整數；不合法就不帶）——result、item-error 多 span，
+//   崩潰或逾時的 item-error 用 transcribing 記下的 span；interim 的 startSeq（非負整數）照轉；settled → 'settled' 事件 { session, pos }。
+//   worker 沒帶這些欄位時事件和以前逐字相同。
 
 const { spawn } = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
@@ -71,6 +77,11 @@ const sentFields = (msg) => ({
   ...(Number.isFinite(msg.lastSentAt) && msg.lastSentAt > 0 ? { lastSentAt: msg.lastSentAt } : {}),
 });
 const defaultLog = { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
+// 一般影片：worker 帶的音訊位置（span 的四個欄位、settled 的 seq／ms）只收非負整數；不合法回 null（不轉）
+const posInt = (v) => Number.isInteger(v) && v >= 0;
+const spanOf = (v) => (v && typeof v === 'object' && !Array.isArray(v) && ['startSeq', 'startMs', 'endSeq', 'endMs'].every((k) => posInt(v[k]))
+  ? { startSeq: v.startSeq, startMs: v.startMs, endSeq: v.endSeq, endMs: v.endMs } : null);
+const spanFields = (v) => { const s = spanOf(v); return s ? { span: s } : {}; };
 
 // 直譯器路徑：live.pythonPath（去頭尾空白後非空）或 %LOCALAPPDATA%\imt-lite\whisper-venv\Scripts\python.exe
 function resolvePythonPath(cfg, { env = process.env, platform = process.platform } = {}) {
@@ -203,7 +214,7 @@ function createWhisperManager({
   function onCrash(p, code) {
     const busy = p.busy;
     p.busy = null;
-    if (busy && !busy.interim) events.emit('item-error', { session: busy.session, seq: busy.seq, code }); // 暫定進行中出事不是哪一句定稿失敗
+    if (busy && !busy.interim) events.emit('item-error', { session: busy.session, seq: busy.seq, code, ...spanFields(busy.span) }); // 暫定進行中出事不是哪一句定稿失敗
     crashStreak += 1;
     if (!p.everReady && !p.fatal && p.device === 'auto' && p.engine !== 'haas') forceCpu = true; // Haas 不用顯示卡，沒有「改用 CPU」這回事
     if (crashStreak >= L.maxCrashes) {
@@ -257,7 +268,7 @@ function createWhisperManager({
       case 'transcribing':
         // 暫定（interim:true）也計單段時限：沒有對應的 interim-done＝真的卡住，照舊殺樹重啟（但不發定稿的 item-error）
         p.busy = msg.interim === true ? { session: msg.session, seq: msg.seq, interim: true, attempt: Number.isInteger(msg.attempt) ? msg.attempt : null }
-          : { session: msg.session, seq: msg.seq };
+          : { session: msg.session, seq: msg.seq, ...(spanOf(msg.span) ? { span: spanOf(msg.span) } : {}) };
         clearTimeout(p.busyTimer);
         p.busyTimer = setTimeout(() => {
           if (p !== cur) return;
@@ -289,7 +300,13 @@ function createWhisperManager({
             uttId: msg.uttId, spawn: p.spawn, waitedMs: Number.isFinite(msg.waitedMs) && msg.waitedMs >= 0 ? Math.round(msg.waitedMs) : 0,
             ...sentFields(msg),
           } : {}),
+          ...spanFields(msg.span),   // 一般影片：這段在音訊裡的位置（worker 沒帶或不合法就沒有這個鍵）
         });
+        break;
+      case 'settled':
+        if (Number.isInteger(msg.session) && msg.pos && posInt(msg.pos.seq) && posInt(msg.pos.ms)) {
+          events.emit('settled', { session: msg.session, pos: { seq: msg.pos.seq, ms: msg.pos.ms } });
+        }
         break;
       case 'interim':
         if (!Number.isInteger(msg.uttId) || typeof msg.text !== 'string') break;
@@ -300,6 +317,7 @@ function createWhisperManager({
           whisperMs: Number.isFinite(msg.whisperMs) ? msg.whisperMs : 0,
           ...sentFields(msg),
           ...(p.engine === 'haas' && msg.engine === 'haas' ? { engine: 'haas' } : {}),
+          ...(posInt(msg.startSeq) ? { startSeq: msg.startSeq } : {}),
         });
         break;
       case 'interim-done':
@@ -315,7 +333,7 @@ function createWhisperManager({
       case 'error':
         clearTimeout(p.busyTimer);
         p.busy = null;
-        events.emit('item-error', { session: msg.session, seq: msg.seq, code: 'WHISPER_TRANSCRIBE_ERROR', ...(Number.isInteger(msg.uttId) ? { uttId: msg.uttId, spawn: p.spawn } : {}) });
+        events.emit('item-error', { session: msg.session, seq: msg.seq, code: 'WHISPER_TRANSCRIBE_ERROR', ...(Number.isInteger(msg.uttId) ? { uttId: msg.uttId, spawn: p.spawn } : {}), ...spanFields(msg.span) });
         break;
       case 'dropped':
         events.emit('dropped', { session: msg.session, seq: msg.seq, ms: Number.isFinite(msg.ms) ? msg.ms : 0 });
@@ -464,7 +482,7 @@ function createWhisperManager({
       if (p.fatal) {
         errorAt = Date.now();
         const busy = p.busy;
-        if (busy && !busy.interim) events.emit('item-error', { session: busy.session, seq: busy.seq, code: 'WHISPER_CRASHED' });
+        if (busy && !busy.interim) events.emit('item-error', { session: busy.session, seq: busy.seq, code: 'WHISPER_CRASHED', ...spanFields(busy.span) });
         setState({ state: 'error', errorCode: p.fatal, device: null, computeType: null });
         return;
       }
@@ -512,6 +530,7 @@ function createWhisperManager({
   // language（選填）：Whisper 語言代碼（^[a-z]{2,3}$），帶了就照它轉，不合法的不送（＝自動偵測）。
   // languages（選填）：頻道可能說的語言（live.js 已驗證）；合法項目最多 3 個，空的不送（worker 照它決定要不要重轉）。
   // opts.interim（選填）：只有 true 才帶 interim:true（這個會話要暫定字幕）；不帶＝送出的那一行和以前逐字相同。
+  // opts.vod（選填）：只有 true 才帶 vod:true（一般影片：worker 不丟舊、回報 settled）；opts.seg（選填，非負整數）：腳本的段號
   function sendAudio(session, seq, pcm, language, languages, opts) {
     const p = cur;
     if (!p || st.state !== 'ready' || p.retiring || p.killed) return { accepted: false, dropped: false };
@@ -528,11 +547,26 @@ function createWhisperManager({
       const langs = Array.isArray(languages) ? languages.filter((l) => typeof l === 'string' && LANG_RE.test(l)).slice(0, 3) : [];
       if (langs.length) msg.languages = langs;
       if (opts && opts.interim === true) msg.interim = true;
+      if (opts && opts.vod === true) msg.vod = true;
+      if (opts && posInt(opts.seg)) msg.seg = opts.seg;
       p.child.stdin.write(`${JSON.stringify(msg)}\n`);
     } catch {
       return { accepted: false, dropped: false };
     }
     return { accepted: true, dropped: false };
+  }
+
+  // 一般影片的切斷（plans/imt-lite-vod-speech.md 修訂 1 的 R1）：叫 worker 把這個會話第 seg 段進行中的語音切成一段。
+  // 回 true＝已寫出（worker 依 stdin 順序在之前的音訊之後處理）；沒有可用的行程、seg 不合法 → false（呼叫端下次再送）
+  function flush(session, seg) {
+    const p = cur;
+    if (!p || st.state !== 'ready' || p.retiring || p.killed || !Number.isInteger(session) || !posInt(seg)) return false;
+    try {
+      p.child.stdin.write(`${JSON.stringify({ type: 'flush', session, seg })}\n`);
+    } catch {
+      return false;
+    }
+    return true;
   }
 
   // 作廢某個會話：worker 立刻丟掉它（含更早）的緩衝與還沒處理的音訊。
@@ -581,7 +615,7 @@ function createWhisperManager({
   }
 
   return {
-    events, getStatus, ensureStarted, sendAudio, reset, stop, onConfigChange, close,
+    events, getStatus, ensureStarted, sendAudio, flush, reset, stop, onConfigChange, close,
     aliveCount: () => alive.size, // 還沒結束的行程數（含正在收尾的）：設定頁「立即釋放」等它歸零才回報已釋放
     _alive: () => alive.size,
   };
