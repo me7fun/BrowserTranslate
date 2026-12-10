@@ -9,6 +9,11 @@
 #         all_language_probs 的機率 ≥ MIN_TAG_PROB，就改用其中（模型支援的）機率最高的語言重轉一次（只在 cuda 且第一次
 #         < REDETECT_MAX_FIRST_MS）；重轉空、失敗、或 avg_logprob 比第一次差超過 LOGPROB_DELTA 就回第一次的結果。
 #       interim（選填，只有 true 算數）：這個會話要暫定字幕（見下方「暫定字幕」）；不帶＝不做暫定辨識。
+#       vod（選填，只有 true 算數）：一般影片的會話（plans/imt-lite-vod-speech.md）——這一塊不做 LAG_DROP_MS 的落後丟舊，
+#         處理完回報 settled。seg（選填，非負整數）：這一塊屬於腳本的第幾段；和緩衝目前的段不同 → 先把緩衝裡進行中的語音
+#         切成一段（flush_all）再放進新的這一塊，兩段的音訊不會接成一句。都不帶＝和以前逐字相同。
+#       {"type":"flush","session":<整數>,"seg":<整數>}：一般影片的切斷（暫停、影片結束這類後面沒有下一塊的情況）——只在
+#         「目前緩衝屬於這個會話的第 seg 段」時把進行中的語音切成一段送辨識並清空緩衝；已換段、會話不同就什麼都不做（重複、晚到都無害）。
 #       {"type":"reset","session":<整數>}：丟掉這個（含更早）會話的緩衝與還沒處理的音訊。
 #       {"type":"shutdown"}，或 stdin 結束：結束（結束碼 0）。
 #   吐：{"type":"status","state":"loading","model":...}
@@ -25,13 +30,18 @@
 #        waitedMs＝這段在佇列裡等暫定推論結束的毫秒數（沒等＝0）；
 #        firstSentAt／lastSentAt＝這段第一個／最後一個語音樣本所在那一塊音訊的 sentAt（Node 的時鐘；音訊沒帶 sentAt 時不帶）。
 #        這四個欄位一律都有（不看 interim），Node 端沒開暫定時不用它們）
-#       {"type":"error","session","seq","code":"WHISPER_TRANSCRIBE_ERROR","uttId"}
+#       transcribing／result／error 另帶 "span":{"startSeq","startMs","endSeq","endMs"}：這一段音訊（含前後留白）在輸入塊裡的位置——
+#        第一個樣本在第 startSeq 塊的第 startMs 毫秒，結尾（不含）在最後一個樣本所在的第 endSeq 塊的第 endMs 毫秒（樣本數精確，
+#        毫秒無條件捨去）。一律都有（不看 vod）；Node 端只在一般影片的會話轉給腳本。
+#       {"type":"settled","session","pos":{"seq","ms"}}：只有 vod 會話——這個位置之前的音訊都已經切成段（結果、錯誤已在這一則之前
+#        送出）或當靜音丟掉。每塊音訊處理完、flush、短段逾時送出之後各發一次
+#       {"type":"error","session","seq","code":"WHISPER_TRANSCRIBE_ERROR","uttId","span"}
 #       {"type":"dropped","session","seq","ms"}：落後太多，丟掉太舊的音訊
 #       {"type":"device","device":"cpu","computeType":"int8"}：推論時 CUDA 出錯，已降級到 CPU（只會降一次）
 #       暫定字幕（只有最近一塊音訊帶 interim:true 的會話才有；plans/imt-lite-live-interim.md）：
 #       {"type":"transcribing","session","seq","interim":true,"attempt":N}：開始一次暫定辨識（attempt＝行程內遞增的嘗試編號）
-#       {"type":"interim","session","seq","attempt","uttId","text","language","audioMs","whisperMs","device","firstSentAt"?,"lastSentAt"?}
-#         （Haas 多 "engine":"haas"）：進行中語段到目前為止的辨識原文（同一個 uttId 之後由 result 取代）
+#       {"type":"interim","session","seq","attempt","uttId","text","language","audioMs","whisperMs","device","firstSentAt"?,"lastSentAt"?,"startSeq"?}
+#         （Haas 多 "engine":"haas"）：進行中語段到目前為止的辨識原文（同一個 uttId 之後由 result 取代）；startSeq＝語段第一塊的序號
 #       {"type":"interim-done","session","attempt","ok"}：每一次暫定嘗試一定有這一則（成功、失敗、推論後發現會話過期而丟棄都有；
 #         ok＝這次有送出 interim）。暫定失敗不送 error、不算進 Haas 的連續失敗
 #       {"type":"interim-backoff","reason":"budget","pauseMs"}｜{"type":"interim-backoff","reason":"waited","minIntervalMs"}：
@@ -646,13 +656,15 @@ class InterimPacer:
 
 class Piece(tuple):
     """切好的一段：照舊可以 `for audio, seq in pieces` 解包；另帶 utt（語段編號）、first_at／last_at
-    （這段第一個／最後一個語音樣本所在那一塊音訊的 sentAt；音訊沒帶 sentAt 時是 None）。"""
+    （這段第一個／最後一個語音樣本所在那一塊音訊的 sentAt；音訊沒帶 sentAt 時是 None）、
+    span（這段音訊在輸入塊裡的位置 {startSeq, startMs, endSeq, endMs}，見 Segmenter._span；算不出是 None）。"""
 
-    def __new__(cls, audio, seq, utt=None, first_at=None, last_at=None):
+    def __new__(cls, audio, seq, utt=None, first_at=None, last_at=None, span=None):
         t = tuple.__new__(cls, (audio, seq))
         t.utt = utt
         t.first_at = first_at
         t.last_at = last_at
+        t.span = span
         return t
 
 
@@ -668,7 +680,10 @@ class Segmenter:
       間隔不到 min_silence 的語音＝到上限才被切開的接續（例如一句最後的一個短字），不論多短都保留；
       其他不到 min_speech 的才當雜訊丟掉。留白照 Silero 的規則加（間隔不到兩倍留白就各分一半）。
     Silero 到上限硬切時，切點可能已經落在句尾後的靜音裡（還沒滿 98 ms 停頓就到上限）：這種段的語音結尾往前
-    算 CAP_SLACK_MS 再判斷接續，免得句尾後的孤立雜訊被當成接續送去辨識。"""
+    算 CAP_SLACK_MS 再判斷接續，免得句尾後的孤立雜訊被當成接續送去辨識。
+    逐塊記錄（self.marks）：每一塊音訊在緩衝裡的起點、送出時間與序號。暫定字幕的送出時間與一般影片的位置（span、
+    base_pos）都從這一份算。一般影片（plans/imt-lite-vod-speech.md）另有：seg_id＝目前緩衝屬於腳本的第幾段（換段先
+    flush_all）；flush_all() 把進行中的語音切成一段並清空緩衝；base_pos()＝緩衝裡最早還留著的位置（之前的音訊都已切出或丟掉）。"""
 
     def __init__(self, np, get_speech_timestamps, vad_options):
         self.np = np
@@ -695,7 +710,10 @@ class Segmenter:
         self.tail_sil = int(SAMPLE_RATE * INTERIM_TAIL_SILENCE_MS / 1000)
         self.utt_seq = 0
         self.utt = self._next_utt()
-        self.marks = []          # [(buf 座標, sentAt)]：每一塊音訊在緩衝裡的起點與送出時間（第一個可為負＝涵蓋緩衝開頭）
+        self.marks = []          # [(buf 座標, sentAt, seq)]：每一塊音訊在緩衝裡的起點、送出時間與序號（第一個可為負＝涵蓋緩衝開頭）
+        self.seg_id = None       # 一般影片：目前緩衝屬於腳本的第幾段（音訊帶 seg 才有；None＝沒帶）
+        self.last_seq = None     # 最後一塊音訊的序號（flush_all 切出的段以它當觸發塊）
+        self.end_pos = None      # 最後一塊音訊的結尾位置 (seq, ms)：緩衝空了時的 base_pos
         # Silero 的段長上限（未加留白；同 get_speech_timestamps 的 max_speech_samples）
         self.cap_raw = int(SAMPLE_RATE * raw['max_speech_duration_s']) - 512
         self.session = None
@@ -716,6 +734,9 @@ class Segmenter:
         self.hold_since = None
         self.last_end = None
         self.marks = []
+        self.seg_id = None
+        self.last_seq = None
+        self.end_pos = None
         self.utt = self._next_utt()   # 進行中的語段（若有）作廢：之後的音訊算新的一段
 
     def _drop(self, k):
@@ -723,29 +744,75 @@ class Segmenter:
         if self.last_end is not None:
             self.last_end -= k
         if self.marks:
-            m = [(o - k, t) for o, t in self.marks]
+            m = [(o - k, t, q) for o, t, q in self.marks]
             i = 0
             while i + 1 < len(m) and m[i + 1][0] <= 0:   # 只留最後一個起點 ≤ 0 的（它涵蓋新的緩衝開頭）
                 i += 1
             self.marks = m[i:]
 
+    def _mark_of(self, i):
+        """緩衝第 i 個樣本所在那一塊的紀錄 (起點, sentAt, seq)；不知道 → None。"""
+        hit = None
+        for mk in self.marks:
+            if mk[0] > i:
+                break
+            hit = mk
+        return hit
+
     def _sent_at(self, i):
         """緩衝第 i 個樣本所在那一塊音訊的 sentAt（不知道 → None）。"""
-        t = None
-        for o, s in self.marks:
-            if o > i:
-                break
-            t = s
-        return t
+        mk = self._mark_of(i)
+        return mk[1] if mk else None
+
+    def _pos(self, i, end=False):
+        """緩衝座標 i 在輸入塊裡的位置 (seq, 塊內毫秒，無條件捨去)。end＝i 是結尾（不含）：以第 i-1 個樣本所在的塊為準，
+        毫秒可以等於那一塊的長度。樣本數是精確的，所以位置也是精確的（只有捨去到毫秒）。不知道 → None。"""
+        mk = self._mark_of(i - 1 if end else i)
+        if mk is None or not isinstance(mk[2], int):
+            return None
+        return (mk[2], (i - mk[0]) * 1000 // SAMPLE_RATE)
+
+    def _span(self, a, b):
+        """緩衝 [a, b) 這段音訊的位置：{startSeq, startMs}＝第一個樣本、{endSeq, endMs}＝結尾（最後一個樣本所在的塊）。"""
+        s, e = self._pos(a), self._pos(b, end=True)
+        if s is None or e is None:
+            return None
+        return {'startSeq': s[0], 'startMs': s[1], 'endSeq': e[0], 'endMs': e[1]}
+
+    def base_pos(self):
+        """緩衝裡最早還留著的位置 (seq, ms)：在它之前的音訊都已經切成段送出（或當靜音丟掉）。緩衝空了＝最後一塊的結尾。"""
+        if len(self.buf):
+            return self._pos(0)
+        return self.end_pos
 
     def _emit(self, out, a, b, raw_end, seq):
         # 語段的第一個語音樣本≈開頭留白之後（a＋pad）；最後一個＝未加留白的結尾前一個樣本
         first = self._sent_at(max(a, min(a + self.pad, b - 1)))
         last = self._sent_at(max(a, min(int(raw_end), b) - 1))
-        out.append(Piece(self.buf[a:b], seq, self.utt, first, last))
+        out.append(Piece(self.buf[a:b], seq, self.utt, first, last, self._span(a, b)))
         self.utt = self._next_utt()
         self.last_end = raw_end
         self._drop(b)
+
+    def flush_all(self):
+        """一般影片的切斷（暫停、影片結束、換段）：緩衝裡有語音 → 「第一個語音片段開頭到緩衝結尾」當成一段送出（用掉一個
+        語段編號）；沒有語音 → 只清空（進行中的語段號碼作廢）。之後緩衝是空的；會話、地板、seg_id 由呼叫端決定。回 [Piece]。"""
+        out = []
+        n = len(self.buf)
+        spans = self._spans() if n >= 512 else []
+        if spans:
+            self.hold_since = None
+            self._emit(out, spans[0]['start'], n, min(spans[-1]['re'], n), self.last_seq)
+        session, seg_id, last_seq, end_pos = self.session, self.seg_id, self.last_seq, self.end_pos
+        if out:
+            utt = self.utt
+            self.clear(session)
+            self.utt_seq -= 1     # clear 會再換一個號碼；_emit 已經換過了，不要再多用一號
+            self.utt = utt
+        else:
+            self.clear(session)
+        self.seg_id, self.last_seq, self.end_pos = seg_id, last_seq, end_pos
+        return out
 
     def peek_interim(self):
         """進行中的語段能做暫定 → {'audio'（緩衝的複本）, 'utt', 'firstSentAt', 'lastSentAt', 'samples'}；否則 None。不改任何狀態。
@@ -763,8 +830,10 @@ class Segmenter:
         speech = sum(int(s['end']) - int(s['start']) for s in spans)
         if speech < SAMPLE_RATE * MIN_INTERIM_SPEECH_MS / 1000:
             return None
+        start = self._pos(0)
         return {'audio': self.buf.copy(), 'utt': self.utt, 'samples': n,
-                'firstSentAt': self._sent_at(min(int(spans[0]['start']), n - 1)), 'lastSentAt': self._sent_at(n - 1)}
+                'firstSentAt': self._sent_at(min(int(spans[0]['start']), n - 1)), 'lastSentAt': self._sent_at(n - 1),
+                'startSeq': start[0] if start else None}
 
     def _spans(self):
         """VAD → [{start, end（加了留白）, rs, re（未加留白）, last（判斷接續用的語音結尾）, joined（與前一段是接續）}]。"""
@@ -810,7 +879,10 @@ class Segmenter:
         np = self.np
         if now is None:
             now = time.time()
-        self.marks.append((len(self.buf), sent_at if isinstance(sent_at, (int, float)) and not isinstance(sent_at, bool) else None))
+        self.marks.append((len(self.buf), sent_at if isinstance(sent_at, (int, float)) and not isinstance(sent_at, bool) else None,
+                           seq if isinstance(seq, int) and not isinstance(seq, bool) else None))
+        self.last_seq = seq
+        self.end_pos = (seq, len(audio) * 1000 // SAMPLE_RATE) if isinstance(seq, int) else None
         self.buf = np.concatenate([self.buf, audio])
         out = []
         max_utt = int(MAX_UTTERANCE_S * SAMPLE_RATE)
@@ -985,6 +1057,7 @@ def run_loop(inbox, engine, seg, stale, dumper=None, clock=time.time):
     cur_lang = None   # 這個會話最近一塊音訊帶的 language（None＝自動偵測）
     cur_langs = []    # 這個會話最近一塊音訊帶的 languages（[]＝不限定）
     cur_interim = False   # 這個會話最近一塊音訊有沒有帶 interim:true（要不要做暫定）
+    cur_vod = False   # 這個會話最近一塊音訊有沒有帶 vod:true（一般影片：不丟舊、回報 settled）
     cur_rx = None     # 正在處理的那塊音訊讀進來的時間（它切出的定稿算 waitedMs；等待中短段逾時送出的段是 None）
     pacer = InterimPacer(getattr(engine, 'name', 'whisper'))
     attempts = 0
@@ -996,19 +1069,21 @@ def run_loop(inbox, engine, seg, stale, dumper=None, clock=time.time):
             if stale(session):
                 break
             utt = getattr(p, 'utt', None)
-            emit({'type': 'transcribing', 'session': session, 'seq': piece_seq})
+            span = getattr(p, 'span', None)
+            at = {'span': span} if span else {}
+            emit({'type': 'transcribing', 'session': session, 'seq': piece_seq, **at})
             try:
                 r = transcribe_segment(engine, piece, language, languages)
             except Exception as e:
                 warn('轉文字失敗：' + type(e).__name__)
-                emit({'type': 'error', 'session': session, 'seq': piece_seq, 'code': 'WHISPER_TRANSCRIBE_ERROR', 'uttId': utt})
+                emit({'type': 'error', 'session': session, 'seq': piece_seq, 'code': 'WHISPER_TRANSCRIBE_ERROR', 'uttId': utt, **at})
                 continue
             extra = {'uttId': utt, 'waitedMs': waited}
             for k, v in (('firstSentAt', getattr(p, 'first_at', None)), ('lastSentAt', getattr(p, 'last_at', None))):
                 if v is not None:
                     extra[k] = v
             emit({'type': 'result', 'session': session, 'seq': piece_seq, **r,
-                  'audioMs': int(len(piece) * 1000 / SAMPLE_RATE), 'device': engine.device, **extra})
+                  'audioMs': int(len(piece) * 1000 / SAMPLE_RATE), 'device': engine.device, **extra, **at})
             if dumper:
                 dumper.save(piece, session, piece_seq, r)
             if pacer.note_final(waited):
@@ -1038,8 +1113,8 @@ def run_loop(inbox, engine, seg, stale, dumper=None, clock=time.time):
                 msg = {'type': 'interim', 'session': session, 'seq': seq, 'attempt': n, 'uttId': peek['utt'],
                        'text': r['text'], 'language': r['language'], 'audioMs': int(peek['samples'] * 1000 / SAMPLE_RATE),
                        'whisperMs': r['whisperMs'], 'device': engine.device}
-                for k in ('firstSentAt', 'lastSentAt'):
-                    if peek[k] is not None:
+                for k in ('firstSentAt', 'lastSentAt', 'startSeq'):
+                    if peek.get(k) is not None:
                         msg[k] = peek[k]
                 if r.get('engine'):
                     msg['engine'] = r['engine']
@@ -1053,6 +1128,14 @@ def run_loop(inbox, engine, seg, stale, dumper=None, clock=time.time):
                 emit({'type': 'interim-backoff', 'reason': 'budget', 'pauseMs': INTERIM_PAUSE_MS})
             emit({'type': 'interim-done', 'session': session, 'attempt': n, 'ok': ok})
 
+    def report_settled(session):
+        """一般影片：這個位置之前的音訊都已經切出（結果已在上面送出）或當靜音丟掉 → settled（直播不發）。"""
+        if not cur_vod or stale(session):
+            return
+        pos = seg.base_pos()
+        if pos is not None:
+            emit({'type': 'settled', 'session': session, 'pos': {'seq': pos[0], 'ms': pos[1]}})
+
     while True:
         try:
             msg = inbox.get(timeout=0.25)
@@ -1060,7 +1143,10 @@ def run_loop(inbox, engine, seg, stale, dumper=None, clock=time.time):
             # 音訊停了：等待中的短段最晚 HOLD_MAX_S 秒後單獨送
             cur_rx = None
             if seg.session is not None and not stale(seg.session):
-                transcribe_pieces(seg.session, seg.flush_stale(clock()), cur_lang, cur_langs)
+                pieces = seg.flush_stale(clock())
+                transcribe_pieces(seg.session, pieces, cur_lang, cur_langs)
+                if pieces:
+                    report_settled(seg.session)
             continue
         kind = msg.get('type')
         if kind in ('eof', 'shutdown'):
@@ -1068,6 +1154,15 @@ def run_loop(inbox, engine, seg, stale, dumper=None, clock=time.time):
         if kind == 'reset':
             if seg.session is not None and stale(seg.session):
                 seg.clear()
+            continue
+        if kind == 'flush':
+            # 一般影片的切斷（暫停、影片結束）：只在「目前緩衝屬於這個會話的這一段」時切；已經換段、會話不同就什麼都不做
+            fs, fseg = msg.get('session'), msg.get('seg')
+            if (isinstance(fs, int) and isinstance(fseg, int) and fs == seg.session and seg.seg_id == fseg
+                    and not stale(fs)):
+                cur_rx = None
+                transcribe_pieces(fs, seg.flush_all(), cur_lang, cur_langs)
+                report_settled(fs)
             continue
         if kind != 'audio':
             continue
@@ -1091,9 +1186,18 @@ def run_loop(inbox, engine, seg, stale, dumper=None, clock=time.time):
         cur_lang = lang if isinstance(lang, str) and LANG_RE.match(lang) else None
         cur_langs = parse_languages(msg.get('languages'))
         cur_interim = msg.get('interim') is True
+        cur_vod = msg.get('vod') is True
         cur_rx = msg.get('_rx')
         sent_at = msg.get('sentAt')
-        if isinstance(sent_at, (int, float)) and clock() * 1000 - sent_at > LAG_DROP_MS:
+        new_seg = msg.get('seg')
+        new_seg = new_seg if isinstance(new_seg, int) and not isinstance(new_seg, bool) and new_seg >= 0 else None
+        if new_seg is not None and seg.seg_id is not None and new_seg != seg.seg_id:
+            # 一般影片換段（跳轉、恢復播放）：先把上一段進行中的語音切掉，兩段的音訊不會接成一句（不管切斷指令有沒有先到）
+            transcribe_pieces(session, seg.flush_all(), cur_lang, cur_langs)
+        if new_seg is not None:
+            seg.seg_id = new_seg
+        if not cur_vod and isinstance(sent_at, (int, float)) and clock() * 1000 - sent_at > LAG_DROP_MS:
+            # （一般影片不丟舊：使用者可以暫停讓它追上，丟掉的段落回看時會是空白；上限由 Node 端的未確認音訊上限把關）
             # 落後丟舊：太舊的音訊直接丟，緩衝也清掉（接不起來了）
             emit({'type': 'dropped', 'session': session, 'seq': seq, 'ms': len(raw) // 2 * 1000 // SAMPLE_RATE})
             if not lagging:
@@ -1111,6 +1215,7 @@ def run_loop(inbox, engine, seg, stale, dumper=None, clock=time.time):
             pieces = []
         emit({'type': 'ack', 'session': session, 'seq': seq})
         transcribe_pieces(session, pieces, cur_lang, cur_langs)
+        report_settled(session)
         # 暫定（定稿優先）：這一塊沒切出定稿、後面沒有排隊的訊息、會話要暫定、不是 CPU（CPU 推論太慢，會直接拖垮定稿）
         if not pieces and cur_interim and getattr(engine, 'device', None) != 'cpu' and inbox.empty() and not stale(session):
             try_interim(session, seq)

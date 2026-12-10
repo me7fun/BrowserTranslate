@@ -309,10 +309,112 @@ test('暫定字幕：協定寫在檔頭（interim、interim-done、attempt、utt
   assert.match(src, /run_loop\(inbox, engine, seg, stale, dumper\)/);
 });
 
+// ---- YouTube 一般影片（plans/imt-lite-vod-speech.md 包 1、修訂 1 的 R1／R2）：真的 Segmenter／run_loop，假 Silero＋假時鐘＋假引擎 ----
+const VOD_CHECK = path.join(__dirname, 'fixtures', 'worker_vod_check.py');
+let vod = null;
+function loadVod() {
+  if (vod) return vod;
+  const r = spawnSync(VENV, ['-I', '-B', '-X', 'utf8', VOD_CHECK, WORKER_SCRIPT], { encoding: 'utf8', timeout: 120000, windowsHide: true });
+  assert.equal(r.status, 0, r.stderr);
+  vod = JSON.parse(r.stdout.trim().split('\n').pop());
+  return vod;
+}
+const SPAN_KEYS = ['endMs', 'endSeq', 'startMs', 'startSeq'];
+
+test('一般影片 span：一般切段、長句到上限硬切、小停頓切開、短段合併、合起來超過上限各自送、短段等待逾時單獨送、切剩的尾巴、clear 之後、緩衝截斷——每段的 span 都等於用輸入塊算出的真實起訖（0 誤差）', { skip }, () => {
+  const s = loadVod().spans;
+  for (const k of ['endOfSentence', 'longNoPause', 'longWithBreath', 'shortMerge', 'shortMergeCap', 'holdStale', 'capTail', 'afterClear', 'maxBuffer']) {
+    assert.ok(s[k].n >= 1, k);
+    assert.ok(s[k].ok, `${k}：${JSON.stringify(s[k].rows)}`);
+    for (const r of s[k].rows) assert.deepEqual(Object.keys(r.span).sort(), SPAN_KEYS, k);
+  }
+  assert.equal(s.longNoPause.n, 3);
+  // 0.3 秒靜音後開口、講 2.1 秒：VAD 以 32 ms 一窗，語音從 0.32 秒算起、往前留白 200 ms；句尾 2.4 秒＋留白 200 ms（第 5 塊的 92 ms）
+  assert.deepEqual(s.endOfSentence.rows[0].span, { startSeq: 0, startMs: 120, endSeq: 5, endMs: 92 });
+});
+
+test('一般影片 span：中間有一塊被 Node 端拒收（worker 看到的 seq 不連續）→ span 仍對到正確的 seq', { skip }, () => {
+  const g = loadVod().spans.seqGap;
+  assert.ok(g.ok, JSON.stringify(g.rows));
+  const sp = g.rows[0].span;
+  assert.ok(sp.startSeq <= 2 && sp.endSeq >= 4, JSON.stringify(sp));
+});
+
+test('一般影片 flush_all：講到一半 → 「語音開頭到緩衝結尾」切成一段（span 正確、語音一個不少）並清空；沒有語音 → 只清空；短段等待中也切出；語段編號單調不重設；之後 peek_interim 回 None；base_pos＝最後一塊的結尾', { skip }, () => {
+  const f = loadVod().flush;
+  const m = f.midSpeech;
+  assert.deepEqual([m.before, m.n, m.ok, m.bufAfter, m.peek, m.endsAtBufferEnd], [0, 1, true, 0, true, true], JSON.stringify(m));
+  assert.equal(m.speechIn[0], 1.7 * 16000, '語音一個樣本都不少');
+  assert.deepEqual(m.pieceUtt, [m.uttBefore], '切出的段用進行中語段的編號');
+  assert.ok(m.uttAfter > m.uttBefore);
+  assert.deepEqual(m.base, m.lastChunk);
+  const n = f.noSpeech;
+  assert.deepEqual([n.n, n.bufAfter, n.peek], [0, 0, true]);
+  assert.ok(n.uttAfter > n.uttBefore, '進行中語段的號碼作廢、不重用');
+  assert.deepEqual(n.base, n.lastChunk);
+  const h = f.held;
+  assert.deepEqual([h.before, h.n, h.ok, h.bufAfter], [0, 1, true, 0], JSON.stringify(h));
+  assert.equal(h.speechIn[0], 0.4 * 16000);
+});
+
+test('一般影片 主迴圈：audio 帶 vod:true 時 sentAt 超過 LAG_DROP_MS 也不丟、不發 dropped；不帶時照舊丟', { skip }, () => {
+  const L = loadVod().loop;
+  assert.deepEqual(L.lagVod, { dropped: 0, results: 1 });
+  assert.equal(L.lagLive.results, 0);
+  assert.ok(L.lagLive.dropped >= 1);
+});
+
+test('一般影片 主迴圈（R1）：flush 排在之前的音訊後面處理（所有塊確認之後才切）；新段的塊比切斷指令先到 → 仍是兩句、span 不跨段；flushSeg 晚到（已換段）→ 不切；連續三次換段 → 三段各自成句；暫停後沒有新塊 → flush 把最後一句切出來', { skip }, () => {
+  const L = loadVod().loop;
+  const f = L.flushOrder;
+  assert.equal(f.results.length, 1);
+  assert.ok(f.resultAt > f.lastAck, '切出的段在最後一塊確認之後');
+  assert.deepEqual([f.results[0].span.endSeq, f.results[0].span.endMs], [f.nChunks - 1, 500], '涵蓋到最後一塊的結尾');
+  const [x, y] = L.segSwitch.spans;
+  assert.equal(L.segSwitch.spans.length, 2);
+  assert.ok(x.endSeq <= L.segSwitch.aSeqs[L.segSwitch.aSeqs.length - 1], JSON.stringify(x));
+  assert.ok(y.startSeq >= L.segSwitch.bSeqs[0], JSON.stringify(y));
+  assert.equal(L.lateFlush.spans.length, 2, '晚到的切斷指令不會把第二段切成兩句');
+  assert.equal(L.lateFlush.spans[1].startSeq, L.lateFlush.bSeqs[0]);
+  assert.equal(L.threeSegs.spans.length, 3);
+  L.threeSegs.spans.forEach((sp, i) => {
+    const seqs = L.threeSegs.seqs[i];
+    assert.ok(sp.startSeq >= seqs[0] && sp.endSeq <= seqs[seqs.length - 1], `第 ${i + 1} 段：${JSON.stringify(sp)}`);
+  });
+  const p = L.pauseFlush;
+  assert.equal(p.results, 1);
+  assert.deepEqual(p.settled[p.settled.length - 1], { seq: p.lastSeq, ms: 500 }, 'flush 之後 settled 推到最後一塊的結尾');
+  assert.equal(p.types[p.types.length - 1], 'settled');
+  assert.ok(p.types.lastIndexOf('result') < p.types.lastIndexOf('settled'), '結果先送、settled 後送');
+});
+
+test('一般影片 主迴圈（R2）：vod 會話每塊處理完回報 settled（只往前推、在對應結果之後）；直播不發 settled；直播的 result 只多 span、其他欄位不變；transcribing／error 帶 span；暫定帶 startSeq', { skip }, () => {
+  const L = loadVod().loop;
+  const st = L.flushOrder.settled;
+  assert.ok(st.length >= L.flushOrder.nChunks);
+  for (let i = 1; i < st.length; i++) assert.ok(st[i].seq > st[i - 1].seq || (st[i].seq === st[i - 1].seq && st[i].ms >= st[i - 1].ms), JSON.stringify(st));
+  assert.equal(L.liveSettled, 0);
+  assert.deepEqual(L.liveKeys, ['audioMs', 'detectedLanguage', 'detectedProbability', 'device', 'firstSentAt', 'hint', 'language', 'languageProbability',
+    'lastSentAt', 'redetected', 'seq', 'session', 'span', 'text', 'type', 'uttId', 'waitedMs', 'whisperMs']);
+  assert.deepEqual(L.transcribingSpan, [true]);
+  assert.equal(L.errorSpan.length, 1);
+  assert.deepEqual(Object.keys(L.errorSpan[0]).sort(), SPAN_KEYS);
+  assert.ok(L.interimStart.length >= 1 && L.interimStart.every((x) => x === 0), JSON.stringify(L.interimStart));
+});
+
+test('一般影片：協定寫在檔頭（vod、seg、flush、span、settled、startSeq）', () => {
+  const src = fs.readFileSync(WORKER_SCRIPT, 'utf8');
+  const head = src.slice(0, src.indexOf('import '));
+  for (const k of ['vod（選填', 'seg（選填', '"type":"flush"', '"span"', '"type":"settled"', 'startSeq']) assert.ok(head.includes(k), k);
+});
+
 test('0.11.2 修訂5：worker 以最近一塊音訊帶的 languages 為準（兩個轉文字呼叫點都帶），協定說明寫在檔頭', () => {
   const src = fs.readFileSync(WORKER_SCRIPT, 'utf8');
   assert.match(src, /cur_langs = parse_languages\(msg\.get\('languages'\)\)/);
-  assert.equal((src.match(/^\s+transcribe_pieces\(.*, cur_lang, cur_langs\)\r?$/gm) || []).length, 2);
+  // 每個轉文字呼叫點（一般音訊、短段逾時；一般影片另有換段先切、flush 兩處）都帶 cur_langs
+  const calls = src.match(/^\s+transcribe_pieces\(.*$/gm) || [];
+  assert.ok(calls.length >= 2, JSON.stringify(calls));
+  for (const c of calls) assert.match(c, /, cur_lang, cur_langs\)\r?$/, c);
   const head = src.slice(0, src.indexOf('import '));
   for (const k of ['languages', 'detectedLanguage', 'detectedProbability', 'redetected', 'OVERRIDE_BELOW']) assert.ok(head.includes(k), k);
 });
