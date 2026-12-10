@@ -288,10 +288,16 @@ async function createServer(options = {}) {
   // 啟動解析只做一次並記住
   let resolved = null;
   let resolveError = null;
+  let resolveDetail = '';        // 解析失敗的原始原因（隔離自檢的 reason 用：CLAUDE_UNUSABLE 時設定頁直接顯示）
   try {
     resolved = (injectedResolve || claude.resolveClaudeCommand)(config);
   } catch (e) {
-    resolveError = e instanceof ClaudeError ? e : new ClaudeError('SPAWN_ERROR', e.message);
+    // 錯誤碼都是 SPAWN_ERROR；訊息先講白話，原本的細節接在後面。
+    // 完全找不到任何可執行檔（notFound）才叫人安裝；CLAUDE_BIN 指到不存在的檔、.cmd 包裝等「有裝但不能用」只說無法啟動＋細節
+    resolveDetail = e && e.message ? String(e.message) : '';
+    resolveError = e && e.notFound === true
+      ? new ClaudeError('SPAWN_ERROR', `找不到 Claude Code。請安裝 Claude Code，或到「模型」改用其他引擎${resolveDetail ? `（細節：${resolveDetail}）` : ''}`, { notFound: true })
+      : new ClaudeError('SPAWN_ERROR', `無法啟動 Claude Code${resolveDetail ? `：${resolveDetail}` : ''}`);
   }
   const resolveCommand = () => {
     if (resolveError) throw resolveError;
@@ -341,7 +347,9 @@ async function createServer(options = {}) {
       try {
         const v = await getVersion(true);
         if (resolveError) {
-          res = { ok: false, reason: resolveError.message, reasonCode: 'CLAUDE_NOT_FOUND', checkedVersion: null, init: null };
+          res = resolveError.notFound
+            ? { ok: false, reason: resolveError.message, reasonCode: 'CLAUDE_NOT_FOUND', checkedVersion: null, init: null }
+            : { ok: false, reason: resolveDetail || resolveError.message, reasonCode: 'CLAUDE_UNUSABLE', checkedVersion: null, init: null };
         } else {
           res = await claude.checkIsolation({
             ...claudeOptions, config: store.get(), version: v.ok ? v.version : null, timeoutMs: isolationTimeoutMs,
@@ -483,7 +491,8 @@ async function createServer(options = {}) {
       },
       claudeInfo: async () => {
         const v = await getVersion();
-        return { found: !resolveError, version: v.ok ? v.version : null };
+        // found=false 只在完全找不到可執行檔時（和 isolation.reasonCode 的 CLAUDE_NOT_FOUND 同一件事）；有裝但不能用不算找不到
+        return { found: !(resolveError && resolveError.notFound), version: v.ok ? v.version : null };
       },
     },
     ...componentsOptions,

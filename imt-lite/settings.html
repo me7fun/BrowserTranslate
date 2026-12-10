@@ -537,6 +537,52 @@
   .imt-fatal-title { margin: 0 0 8px; font-size: 18px; line-height: 27px; font-weight: 700; color: var(--c-error); }
   .imt-fatal-msg { margin: 0 0 4px; overflow-wrap: anywhere; }
   .imt-fatal-hint { margin: 0 0 20px; font-size: 12px; line-height: 18px; color: var(--c-muted); }
+
+  /* ---------- 環境頁：可選元件 ---------- */
+  .imt-badge.is-warn { color: var(--c-warning); }
+  /* 「需要 Claude Code」小標籤（模型分頁只能選 Claude 的那幾列） */
+  .imt-tag {
+    display: inline-flex; align-items: center;
+    padding: 0 6px; border: 1px solid var(--c-warning); border-radius: 999px;
+    font-size: 12px; line-height: 18px; font-weight: 500; color: var(--c-warning);
+    white-space: nowrap;
+  }
+  .imt-scene { height: auto; min-height: 52px; }
+  .imt-scene-name { flex-wrap: wrap; }
+  .imt-comp-list { gap: 0; padding-top: 4px; padding-bottom: 4px; }
+  .imt-comp {
+    display: flex; flex-direction: column; gap: 12px;
+    padding: 14px 0; border-top: 0.5px solid var(--c-border);
+  }
+  .imt-comp:first-child { border-top: none; }
+  .imt-comp:focus { outline: none; }
+  .imt-comp-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 24px; }
+  .imt-comp-text { flex: 1 1 260px; min-width: 0; }
+  .imt-comp-name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; }
+  .imt-comp-name .imt-badge { font-size: 12px; line-height: 18px; }
+  .imt-comp-actions { flex: none; display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+  .imt-comp-actions .imt-btn { height: 32px; padding: 4px 12px; }
+  .imt-comp-notes { margin: 4px 0 0; padding-left: 18px; font-size: 12px; line-height: 18px; color: var(--c-secondary); overflow-wrap: anywhere; }
+  .imt-comp-notes .is-bad { color: var(--c-error); }
+  .imt-comp-notes .is-warn { color: var(--c-warning); }
+  .imt-comp-job { display: flex; flex-direction: column; gap: 6px; }
+  .imt-comp-job-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 12px; line-height: 18px; color: var(--c-secondary); }
+  .imt-comp-job-num { font-variant-numeric: tabular-nums; color: var(--c-muted); }
+  .imt-progress {
+    position: relative; overflow: hidden;
+    height: 6px; border-radius: 999px;
+    background: var(--c-control-border);
+  }
+  .imt-progress-bar { height: 100%; width: 0; border-radius: 999px; background: var(--c-accent); transition: width .3s; }
+  /* 沒有進度數字（安裝程式、pip 等）：一小段來回移動 */
+  .imt-progress.is-indeterminate .imt-progress-bar { width: 30%; animation: imt-indet 1.4s ease-in-out infinite; }
+  @keyframes imt-indet { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  @media (prefers-reduced-motion: reduce) { .imt-progress.is-indeterminate .imt-progress-bar { animation-duration: 4s; } }
+  .imt-comp .imt-confirm { align-items: flex-end; }
+  .imt-comp-cf-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 260px; }
+  .imt-comp-cf-title { font-weight: 500; }
+  .imt-comp-cf-line { font-size: 12px; line-height: 18px; color: var(--c-secondary); overflow-wrap: anywhere; }
+  #env-notices:empty { display: none; }
 </style>
 </head>
 <body>
@@ -558,10 +604,12 @@
   <symbol id="i-select" viewBox="0 0 16 16"><rect x="1.5" y="5.5" width="8.5" height="5" rx="1"/><path d="M12.5 3v10M11 3h3M11 13h3"/></symbol>
   <symbol id="i-input" viewBox="0 0 16 16"><rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6"/></symbol>
   <symbol id="i-write" viewBox="0 0 16 16"><path d="M10.5 2.5l3 3L6 13H3v-3z"/><path d="M9 4l3 3M2 14.5h12"/></symbol>
+  <symbol id="i-box" viewBox="0 0 16 16"><path d="M8 1.5 14 4.5v7L8 14.5 2 11.5v-7z"/><path d="M2 4.5l6 3 6-3M8 7.5v7"/></symbol>
 </svg>
 
 <template id="tpl-chevron"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chevron"/></svg></template>
 <template id="tpl-x"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-x"/></svg></template>
+<template id="tpl-warn"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg></template>
 
 <div class="imt-shell">
   <!-- ================= 側欄 ================= -->
@@ -596,6 +644,8 @@
       </div>
       <div class="imt-nav-group">
         <h2 class="imt-nav-title" data-i18n="nav.groupMore"></h2>
+        <!-- 環境與可選元件（固定顯示；GET /api/components） -->
+        <a class="imt-nav-item" href="#env" data-page="env"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-box"/></svg><span data-i18n="nav.env"></span></a>
         <a class="imt-nav-item" href="#server" data-page="server"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-server"/></svg><span data-i18n="nav.server"></span></a>
       </div>
     </nav>
@@ -1060,6 +1110,11 @@
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span id="wrt-us-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
           </div>
+          <!-- 找不到 Claude Code（/api/status 的 isolation.reasonCode＝CLAUDE_NOT_FOUND）時提示；renderClaudeMarks() 決定顯示 -->
+          <div class="imt-banner" id="wrt-claude-gate" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span data-i18n="claude.needPage"></span> <a href="#env" data-i18n="claude.seeEnv"></a></span>
+          </div>
           <div class="imt-card">
             <div class="imt-row">
               <div class="imt-row-text">
@@ -1295,6 +1350,11 @@
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span id="img-us-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
           </div>
+          <!-- 找不到 Claude Code 時提示（圖片翻譯只能用 Claude）；renderClaudeMarks() 決定顯示 -->
+          <div class="imt-banner" id="img-claude-gate" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span data-i18n="claude.needPage"></span> <a href="#env" data-i18n="claude.seeEnv"></a></span>
+          </div>
           <div class="imt-card">
             <div class="imt-row">
               <div class="imt-row-text">
@@ -1344,6 +1404,11 @@
           <div class="imt-banner" id="live-us-gate" role="status" hidden>
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span id="live-us-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
+          </div>
+          <!-- 找不到 Claude Code、而且翻譯引擎選的是 Claude 時提示（快速模式不用 Claude）；renderClaudeMarks() 決定顯示 -->
+          <div class="imt-banner" id="live-claude-gate" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span data-i18n="claude.needLive"></span> <a href="#env" data-i18n="claude.seeEnv"></a></span>
           </div>
           <div class="imt-card">
             <div class="imt-row">
@@ -1476,34 +1541,34 @@
             <div class="imt-fold-body">
               <!-- 伺服器有 settings.models.webpage 才顯示 -->
               <div class="imt-scene" id="scene-m-webpage" hidden>
-                <span class="imt-scene-name" id="lbl-m-webpage"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-globe"/></svg><span data-i18n="task.webpage"></span></span>
+                <span class="imt-scene-name" id="lbl-m-webpage"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-globe"/></svg><span data-i18n="task.webpage"></span><span class="imt-tag" id="m-claude-webpage" data-i18n="claude.needTag" hidden></span></span>
                 <span id="slot-m-webpage"></span>
               </div>
               <!-- 伺服器有 settings.models.selection 才顯示 -->
               <div class="imt-scene" id="scene-m-selection" hidden>
-                <span class="imt-scene-name" id="lbl-m-selection"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-select"/></svg><span data-i18n="task.selection"></span></span>
+                <span class="imt-scene-name" id="lbl-m-selection"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-select"/></svg><span data-i18n="task.selection"></span><span class="imt-tag" id="m-claude-selection" data-i18n="claude.needTag" hidden></span></span>
                 <span id="slot-m-selection"></span>
               </div>
               <!-- 伺服器有 settings.models.input 才顯示 -->
               <div class="imt-scene" id="scene-m-input" hidden>
-                <span class="imt-scene-name" id="lbl-m-input"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-input"/></svg><span data-i18n="task.input"></span></span>
+                <span class="imt-scene-name" id="lbl-m-input"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-input"/></svg><span data-i18n="task.input"></span><span class="imt-tag" id="m-claude-input" data-i18n="claude.needTag" hidden></span></span>
                 <span id="slot-m-input"></span>
               </div>
               <!-- 伺服器有 settings.models.write 才顯示 -->
               <div class="imt-scene" id="scene-m-write" hidden>
-                <span class="imt-scene-name" id="lbl-m-write"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-write"/></svg><span data-i18n="task.write"></span></span>
+                <span class="imt-scene-name" id="lbl-m-write"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-write"/></svg><span data-i18n="task.write"></span><span class="imt-tag" id="m-claude-write" data-i18n="claude.needTag" hidden></span></span>
                 <span id="slot-m-write"></span>
               </div>
               <div class="imt-scene">
-                <span class="imt-scene-name" id="lbl-m-subtitles"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-cc"/></svg><span data-i18n="task.subtitles"></span></span>
+                <span class="imt-scene-name" id="lbl-m-subtitles"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-cc"/></svg><span data-i18n="task.subtitles"></span><span class="imt-tag" id="m-claude-subtitles" data-i18n="claude.needTag" hidden></span></span>
                 <span id="slot-m-subtitles"></span>
               </div>
               <div class="imt-scene">
-                <span class="imt-scene-name" id="lbl-m-image"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-image"/></svg><span data-i18n="task.image"></span></span>
+                <span class="imt-scene-name" id="lbl-m-image"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-image"/></svg><span data-i18n="task.image"></span><span class="imt-tag" id="m-claude-image" data-i18n="claude.needTag" hidden></span></span>
                 <span id="slot-m-image"></span>
               </div>
               <div class="imt-scene">
-                <span class="imt-scene-name" id="lbl-m-live"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-mic"/></svg><span data-i18n="task.live"></span></span>
+                <span class="imt-scene-name" id="lbl-m-live"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-mic"/></svg><span data-i18n="task.live"></span><span class="imt-tag" id="m-claude-live" data-i18n="claude.needTag" hidden></span></span>
                 <span id="slot-m-live"></span>
               </div>
               <!-- 伺服器有 meta.plamoTasks（會列出「PLaMo 3（本機）」選項）才顯示 -->
@@ -1574,6 +1639,64 @@
             </div>
           </div>
           <div class="imt-status" id="st-m-plamo-gl" role="status" aria-live="polite"></div>
+        </section>
+      </div>
+
+      <!-- ========== 環境（固定顯示；plans/imt-lite-dist-stage2.md「設定頁」） ==========
+           上半：Node、Claude Code、顯示卡、磁碟（GET /api/components 的 env）；下半：可選元件一列一個（renderCompList()）。
+           有安裝／移除在進行時每秒重讀一次，沒有就不輪詢；不在這一頁或分頁不可見時也不輪詢 -->
+      <div id="page-env" class="imt-page" data-page="env" hidden>
+        <section aria-labelledby="h-env">
+          <div class="imt-sec-head">
+            <div>
+              <h2 class="imt-sec-title" id="h-env" data-i18n="env.title"></h2>
+              <p class="imt-sec-desc" data-i18n="env.desc"></p>
+            </div>
+            <button type="button" class="imt-btn" id="env-recheck"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-refresh"/></svg><span data-i18n="env.recheck"></span></button>
+          </div>
+          <!-- 找不到 Claude Code：沒有它也能用哪些功能（renderClaudeMarks()） -->
+          <div class="imt-banner" id="env-claude-banner" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span data-i18n="claude.envNotice"></span> <a href="#models" data-i18n="claude.envNoticeLink"></a></span>
+          </div>
+          <!-- 清單無效、上次的工作沒收完、安裝紀錄讀不懂：各一則（renderEnvNotices()） -->
+          <div id="env-notices"></div>
+          <div class="imt-card">
+            <div class="imt-row">
+              <div class="imt-row-text"><div class="imt-row-title" data-i18n="env.nodeTitle"></div></div>
+              <div class="imt-row-ctl"><span class="imt-val" id="env-node">—</span></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="env.claudeTitle"></div>
+                <div class="imt-row-desc imt-reason" id="env-claude-reason" hidden></div>
+              </div>
+              <div class="imt-row-ctl"><span class="imt-val" id="env-claude">—</span></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="env.gpuTitle"></div>
+                <div class="imt-row-desc" data-i18n="env.gpuDesc"></div>
+              </div>
+              <div class="imt-row-ctl"><span class="imt-val" id="env-gpu">—</span></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="env.diskTitle"></div>
+                <div class="imt-row-desc" data-i18n="env.diskDesc"></div>
+              </div>
+              <div class="imt-row-ctl"><span class="imt-val" id="env-disk">—</span></div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-env" role="status" aria-live="polite"></div>
+        </section>
+        <section aria-labelledby="h-comp">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-comp" data-i18n="comp.title"></h2>
+            <p class="imt-sec-desc" data-i18n="comp.desc"></p>
+          </div></div>
+          <div class="imt-card imt-comp-list" id="comp-list"></div>
+          <div class="imt-status" id="st-comp" role="status" aria-live="polite"></div>
         </section>
       </div>
 
@@ -2050,7 +2173,8 @@
       "iso.perm": "權限模式 {mode}",
       "iso.sep": "・",
       "iso.reason": "原因：{msg}",
-      "isoReason.CLAUDE_NOT_FOUND": "找不到或無法啟動 Claude Code",
+      "isoReason.CLAUDE_NOT_FOUND": "找不到 Claude Code。請安裝 Claude Code，或到「模型」改用其他引擎",
+      "isoReason.CLAUDE_UNUSABLE": "無法啟動 Claude Code",
       "isoReason.NO_INIT": "時限內沒有讀到 Claude Code 的初始化訊息",
       "isoReason.EXITED_BEFORE_INIT": "Claude Code 在送出初始化訊息前就結束了",
       "isoReason.OUTPUT_TOO_LARGE": "自檢時 Claude Code 的輸出過大",
@@ -2062,6 +2186,7 @@
       "isoReason.CHECK_ERROR": "自檢時發生錯誤",
       "iso.reasonGeneric": "隔離自檢沒有通過",
       "iso.reasonUnknown": "隔離自檢沒有通過（代碼 {code}）",
+      "iso.reasonDetail": "{msg}（細節：{detail}）",
       "restart.text": "port 已改，重啟伺服器後生效。",
       "restart.textPorts": "port 已改，重啟伺服器後生效（目前監聽 {listening}，重啟後改用 {configured}）。",
 
@@ -2203,7 +2328,7 @@
       "err.CONFIG_WRITE_FAILED": "寫入 config.json 失敗。",
       "err.SETTINGS_PAGE_MISSING": "設定頁檔案 settings.html 不存在。",
       "err.INTERNAL_ERROR": "伺服器內部錯誤。",
-      "err.SPAWN_ERROR": "無法啟動 Claude Code",
+      "err.SPAWN_ERROR": "無法啟動 Claude Code。請到設定頁的「環境」分頁看原因",
       "err.TIMEOUT": "翻譯逾時",
       "err.CLAUDE_EXIT_ERROR": "Claude Code 異常結束",
       "err.CLAUDE_ENVELOPE_ERROR": "Claude Code 的輸出格式不正確",
@@ -2250,6 +2375,149 @@
       "err.HAAS_MODEL_MISSING": "Haas 服務裡找不到設定的模型（請確認 speech serve 載入的模型名）",
       "err.SESSION_REPLACED": "直播字幕已在別的分頁開始",
       "err.SESSION_NOT_FOUND": "直播字幕的工作階段已結束",
+      "nav.env": "環境",
+      "env.title": "環境",
+      "env.desc": "這台電腦上的執行環境與可選元件。按「重新檢查」會重新偵測顯示卡與已裝好的元件。",
+      "env.recheck": "重新檢查",
+      "env.rechecking": "檢查中…",
+      "env.nodeTitle": "Node.js 版本",
+      "env.claudeTitle": "Claude Code",
+      "env.claudeFound": "找到了（版本 {v}）",
+      "env.claudeFoundNoVer": "找到了（版本不明）",
+      "env.claudeMissing": "找不到",
+      "env.claudeUnusable": "無法啟動",
+      "env.gpuTitle": "顯示卡",
+      "env.gpuDesc": "直播字幕的語音辨識與本機翻譯模型會用到 NVIDIA 顯示卡；圖片翻譯不需要",
+      "env.gpuValue": "{name}（顯示卡記憶體 {vram}）",
+      "env.gpuNone": "沒有 NVIDIA 顯示卡",
+      "env.diskTitle": "磁碟剩餘空間",
+      "env.diskDesc": "安裝位置（%LOCALAPPDATA%\\imt-lite\\）所在的磁碟",
+      "claude.envNotice": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁翻譯可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。寫作輔助與圖片翻譯一定要 Claude Code；裝好後請重新啟動伺服器。",
+      "claude.envNoticeLink": "到「模型」分頁換引擎",
+      "claude.needPage": "這個功能需要 Claude Code，這台電腦上找不到。請安裝 Claude Code，裝好後重新啟動伺服器。",
+      "claude.needLive": "翻譯引擎選的是 Claude，但這台電腦上找不到 Claude Code。請安裝 Claude Code（裝好後重新啟動伺服器），或把翻譯引擎改成快速模式（本機模型）。",
+      "claude.seeEnv": "查看「環境」",
+      "claude.needTag": "需要 Claude Code",
+      "comp.title": "可選元件",
+      "comp.desc": "圖片翻譯、直播字幕與本機翻譯要用到的程式和模型，裝在 %LOCALAPPDATA%\\imt-lite\\ 底下。已經手動裝好的會顯示「已經有了」，這裡不會動它。",
+      "comp.loading": "讀取中…",
+      "comp.disabled": "目前不能在這裡管理元件（原因見上方）。",
+      "comp.namePython": "Python 環境",
+      "comp.nameImage": "圖片翻譯的 Python 套件",
+      "comp.nameAsr": "語音辨識（faster-whisper 與模型）",
+      "comp.nameLlama": "本機翻譯程式（llama-server）",
+      "comp.namePlamo2b": "本機翻譯模型 PLaMo 3（2B）",
+      "comp.namePlamo8b": "本機翻譯模型 PLaMo 3（8B）",
+      "comp.stMissing": "沒有",
+      "comp.stInstalled": "已安裝",
+      "comp.stExternal": "已經有了（不是由這裡安裝）",
+      "comp.stInstalling": "安裝中",
+      "comp.stRemoving": "移除中",
+      "comp.stRecovering": "收拾上次沒做完的工作",
+      "comp.stFailed": "失敗",
+      "comp.stUnavailable": "還不能自動安裝",
+      "comp.stBlocked": "現在不能安裝",
+      "comp.featPlamo": "本機翻譯（PLaMo）",
+      "comp.listSep": "、",
+      "comp.usedBy": "用到它的功能：{list}",
+      "comp.needs": "要先有：{list}",
+      "comp.version": "版本 {v}",
+      "comp.download": "下載 {size}",
+      "comp.installedSize": "裝好後 {size}",
+      "comp.bkNeedsPython": "要先安裝「Python 環境」",
+      "comp.bkNeedsLlama": "要先安裝「本機翻譯程式（llama-server）」",
+      "comp.bkNoGpu": "沒有 NVIDIA 顯示卡（這個元件只能用 NVIDIA 顯示卡）",
+      "comp.bkLowVram": "顯示卡記憶體不夠",
+      "comp.bkLowDisk": "磁碟空間不夠（要有下載大小加裝好後的大小，再多 1 GB）",
+      "comp.bkExternalEnv": "這個 Python 環境不是由這裡安裝的：請手動補套件，或把它改名後由這裡重新安裝",
+      "comp.bkTargetExists": "安裝位置已經有別的檔案（不是由這裡安裝的）：請先移走或改名",
+      "comp.bkUnknown": "前置條件不符（代碼 {code}）",
+      "comp.warnNoGpu": "沒有顯示卡會用 CPU，很慢",
+      "comp.warnUnknown": "注意（代碼 {code}）",
+      "comp.customOk": "設定檔（config.json）指定了自訂路徑：功能用的是那個路徑，不是這裡裝的。",
+      "comp.customMissing": "設定檔（config.json）指定了自訂路徑，而且那個路徑找不到；在這裡安裝不會讓功能恢復，要先把 config.json 裡那個鍵清空。",
+      "comp.failedReason": "原因：{reason}",
+      "comp.lastError": "上次的工作失敗：{reason}",
+      "comp.manualPython": "要手動安裝的話：裝好 Python 3.13，在 %LOCALAPPDATA%\\imt-lite\\whisper-venv\\ 建立虛擬環境。",
+      "comp.manualImage": "要手動安裝的話：在 whisper-venv 裡用 pip 安裝 numpy、opencv-python-headless、pillow。",
+      "comp.manualAsr": "要手動安裝的話：在 whisper-venv 裡用 pip 安裝 faster-whisper；語音辨識模型從 Hugging Face 的快取讀取。",
+      "comp.manualLlama": "要手動安裝的話：把 llama.cpp 的 llama-server.exe（含 CUDA 執行庫）放到 %LOCALAPPDATA%\\imt-lite\\plamo\\llama\\。",
+      "comp.manualPlamo": "要手動安裝的話：把模型檔 {file} 放到 %LOCALAPPDATA%\\imt-lite\\plamo\\models\\。",
+      "comp.install": "安裝",
+      "comp.retry": "再試一次",
+      "comp.repair": "修復",
+      "comp.remove": "移除",
+      "comp.cancel": "取消",
+      "comp.cancelling": "取消中…",
+      "comp.cancelDeferred": "這一步不能中途停下：會在這一步做完後停止並還原。",
+      "comp.cancelQueued": "已要求取消，會在這個步驟結束後停下並還原",
+      "comp.sending": "送出中…",
+      "comp.phStopping": "準備中（停下閒置的相關程式）",
+      "comp.phDownload": "下載中",
+      "comp.phPipDownload": "下載 Python 套件",
+      "comp.phPythonInstall": "安裝 Python",
+      "comp.phVenv": "建立虛擬環境",
+      "comp.phPipInstall": "安裝 Python 套件",
+      "comp.phPlace": "放置檔案",
+      "comp.phExtract": "解壓縮",
+      "comp.phSwap": "換上新檔案",
+      "comp.phSelftest": "自我檢查",
+      "comp.phCommitting": "寫入安裝紀錄",
+      "comp.phCleanup": "清理暫存檔",
+      "comp.phRollback": "失敗，正在還原",
+      "comp.phCancelRollback": "正在取消並還原",
+      "comp.phRemoving": "刪除檔案",
+      "comp.phRecovering": "收拾上次沒做完的工作",
+      "comp.phUnknown": "處理中（{phase}）",
+      "comp.progress": "{done} / {total}（{pct}%）",
+      "comp.cfInstall": "要安裝「{name}」嗎？",
+      "comp.cfRemove": "要移除「{name}」嗎？這裡裝的檔案會被刪除，之後要用再安裝一次。",
+      "comp.cfDownload": "下載大小：{size}",
+      "comp.cfInstalled": "裝好後占用：{size}",
+      "comp.cfSource": "來源：",
+      "comp.cfLicense": "授權：",
+      "comp.cfLicenseLink": "授權條款",
+      "comp.cfUnknown": "不明",
+      "comp.cfOkInstall": "確定安裝",
+      "comp.cfOkRemove": "確定移除",
+      "comp.cfCancel": "取消",
+      "comp.noticeManifest": "元件清單（components-manifest.json）讀不到或內容不正確，安裝與移除停用；其他功能照常。（代碼 {code}）",
+      "comp.noticeNoRoot": "找不到安裝位置（%LOCALAPPDATA%），安裝與移除停用；其他功能照常。（代碼 {code}）",
+      "comp.noticeRecovery": "「{name}」上次的安裝或移除沒有收完（例如檔案被占用）。請按它的「修復」再試一次，或重新啟動伺服器。（代碼 {code}）",
+      "comp.noticeRecoveryBad": "上次的安裝或移除紀錄讀不懂，安裝與移除暫停。請看伺服器紀錄。（代碼 {code}）",
+      "comp.noticeState": "元件的安裝紀錄（components\\state.json）讀不懂，安裝與移除停用。請看伺服器紀錄。（代碼 {code}）",
+      "err.COMPONENT_MAINTENANCE": "正在安裝或移除元件，請稍後再試",
+      "err.COMPONENT_BUSY": "已經有一個安裝或移除在進行，請等它結束",
+      "err.COMPONENT_UNKNOWN": "不認得的元件",
+      "err.CONFIRM_REQUIRED": "需要先確認",
+      "err.COMPONENTS_DISABLED": "元件清單無效或找不到安裝位置，安裝與移除停用",
+      "err.COMPONENT_STATE_UNREADABLE": "元件的安裝紀錄讀不懂，安裝與移除停用",
+      "err.COMPONENT_RECOVERY_PENDING": "另一個元件上次的工作沒有收完，請先處理它",
+      "err.COMPONENT_ALREADY_PRESENT": "這個元件已經有了",
+      "err.COMPONENT_UNAVAILABLE": "這個元件還不能自動安裝",
+      "err.COMPONENT_BLOCKED": "前置條件不符，不能安裝",
+      "err.COMPONENT_NOT_INSTALLABLE": "這個元件現在不能安裝",
+      "err.COMPONENT_EXTERNAL": "這個元件不是由這裡安裝的，不能在這裡移除",
+      "err.COMPONENT_HAS_DEPENDENTS": "還有依賴它的元件，請先移除那些",
+      "err.COMPONENT_NOT_INSTALLED": "這個元件不是由這裡安裝的",
+      "err.COMPONENT_IN_USE": "相關功能正在使用中（直播字幕、本機翻譯或譯圖），結束後再試",
+      "err.COMPONENT_NO_JOB": "這個元件沒有進行中的安裝",
+      "err.COMPONENT_NOT_CANCELLABLE": "移除不能取消",
+      "err.COMPONENT_INTERNAL": "安裝時發生內部錯誤",
+      "err.COMPONENT_PIP_FAILED": "安裝 Python 套件失敗",
+      "err.COMPONENT_PIN_CONFLICT": "Python 環境裡已經有同名但版本不同的套件；為了不換掉它，沒有安裝",
+      "err.COMPONENT_DAMAGED": "安裝紀錄和實際檔案對不上（檔案可能被改過或刪掉）",
+      "err.RECOVERY_INCOMPLETE": "上次的安裝或移除沒有收完（可能有檔案被占用）",
+      "err.COMPONENT_DOWNLOAD_FAILED": "下載失敗",
+      "err.COMPONENT_REDIRECT_BLOCKED": "下載被轉到不允許的網站，已停止",
+      "err.COMPONENT_HASH_MISMATCH": "下載的檔案和清單記載的不符（大小或雜湊），已刪除",
+      "err.COMPONENT_SELFTEST_FAILED": "裝好後的自我檢查沒有通過，已還原",
+      "err.COMPONENT_INSTALLER_FAILED": "Python 安裝程式執行失敗",
+      "err.COMPONENT_VENV_FAILED": "建立 Python 虛擬環境失敗",
+      "err.COMPONENT_BAD_ARCHIVE": "壓縮檔的內容不安全或損壞，已拒絕",
+      "err.COMPONENT_EXTRACT_FAILED": "解壓縮失敗",
+      "err.COMPONENT_INSTALLER_MISSING": "找不到當初的 Python 安裝程式，無法移除（請到 Windows 的「已安裝的應用程式」手動移除）",
+      "err.COMPONENT_UNINSTALL_FAILED": "解除安裝失敗",
       "nav.live": "直播字幕",
       "live.title": "直播字幕",
       "live.desc": "在 Twitch 或 YouTube 直播頁手動開啟後，把播放器的聲音交給本機伺服器：語音只在這台電腦上由 Whisper 轉成文字，不錄音、不存檔；轉出的文字會交給 Claude（或快速模式的本機翻譯模型）翻譯，譯文疊在播放器上。只支援 Twitch 與 YouTube 直播頁，而且一定要手動開啟。需要本機的 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 faster-whisper 與語音辨識模型）。",
@@ -2779,7 +3047,8 @@
       "iso.perm": "Permission mode {mode}",
       "iso.sep": " · ",
       "iso.reason": "Reason: {msg}",
-      "isoReason.CLAUDE_NOT_FOUND": "Claude Code wasn't found or couldn't start",
+      "isoReason.CLAUDE_NOT_FOUND": "Claude Code wasn't found. Install Claude Code, or switch to another engine on the Models tab",
+      "isoReason.CLAUDE_UNUSABLE": "Couldn't start Claude Code",
       "isoReason.NO_INIT": "Claude Code didn't report its setup in time",
       "isoReason.EXITED_BEFORE_INIT": "Claude Code exited before reporting its setup",
       "isoReason.OUTPUT_TOO_LARGE": "Claude Code produced too much output during the check",
@@ -2791,6 +3060,7 @@
       "isoReason.CHECK_ERROR": "An error occurred during the check",
       "iso.reasonGeneric": "The isolation check failed",
       "iso.reasonUnknown": "The isolation check failed (code {code})",
+      "iso.reasonDetail": "{msg} (details: {detail})",
       "restart.text": "Port changed. Restart the server to apply.",
       "restart.textPorts": "Port changed. Restart the server to apply (now {listening}, then {configured}).",
 
@@ -2932,7 +3202,7 @@
       "err.CONFIG_WRITE_FAILED": "Couldn't write config.json.",
       "err.SETTINGS_PAGE_MISSING": "The settings page file settings.html is missing.",
       "err.INTERNAL_ERROR": "Internal server error.",
-      "err.SPAWN_ERROR": "Couldn't start Claude Code",
+      "err.SPAWN_ERROR": "Couldn't start Claude Code. See the Environment tab in Settings for the reason",
       "err.TIMEOUT": "Translation timed out",
       "err.CLAUDE_EXIT_ERROR": "Claude Code exited with an error",
       "err.CLAUDE_ENVELOPE_ERROR": "Claude Code's output was malformed",
@@ -2979,6 +3249,149 @@
       "err.HAAS_MODEL_MISSING": "The configured model wasn't found in the Haas service (check which model speech serve loaded)",
       "err.SESSION_REPLACED": "Live captions started in another tab",
       "err.SESSION_NOT_FOUND": "The live captions session has ended",
+      "nav.env": "Environment",
+      "env.title": "Environment",
+      "env.desc": "The runtime environment and optional components on this computer. Click \"Recheck\" to detect the graphics card and installed components again.",
+      "env.recheck": "Recheck",
+      "env.rechecking": "Checking…",
+      "env.nodeTitle": "Node.js version",
+      "env.claudeTitle": "Claude Code",
+      "env.claudeFound": "Found (version {v})",
+      "env.claudeFoundNoVer": "Found (version unknown)",
+      "env.claudeMissing": "Not found",
+      "env.claudeUnusable": "Can't start",
+      "env.gpuTitle": "Graphics card",
+      "env.gpuDesc": "Live-caption speech recognition and the local translation model use an NVIDIA graphics card; image translation does not",
+      "env.gpuValue": "{name} ({vram} video memory)",
+      "env.gpuNone": "No NVIDIA graphics card",
+      "env.diskTitle": "Free disk space",
+      "env.diskDesc": "On the drive that holds the install location (%LOCALAPPDATA%\\imt-lite\\)",
+      "claude.envNotice": "Claude Code wasn't found on this computer. You can still use imt-lite without it: web page translation can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). The writing assistant and image translation require Claude Code; after installing it, restart the server.",
+      "claude.envNoticeLink": "Change engines on the Models tab",
+      "claude.needPage": "This feature needs Claude Code, which wasn't found on this computer. Install Claude Code, then restart the server.",
+      "claude.needLive": "The translation engine is set to Claude, but Claude Code wasn't found on this computer. Install Claude Code (then restart the server), or switch the translation engine to fast mode (local model).",
+      "claude.seeEnv": "See Environment",
+      "claude.needTag": "Needs Claude Code",
+      "comp.title": "Optional components",
+      "comp.desc": "Programs and models used by image translation, live captions and local translation, installed under %LOCALAPPDATA%\\imt-lite\\. Anything you already installed by hand shows as \"Already present\" and is left alone.",
+      "comp.loading": "Loading…",
+      "comp.disabled": "Components can't be managed here right now (see the notice above).",
+      "comp.namePython": "Python environment",
+      "comp.nameImage": "Python packages for image translation",
+      "comp.nameAsr": "Speech recognition (faster-whisper and model)",
+      "comp.nameLlama": "Local translation server (llama-server)",
+      "comp.namePlamo2b": "Local translation model PLaMo 3 (2B)",
+      "comp.namePlamo8b": "Local translation model PLaMo 3 (8B)",
+      "comp.stMissing": "Not installed",
+      "comp.stInstalled": "Installed",
+      "comp.stExternal": "Already present (not installed from here)",
+      "comp.stInstalling": "Installing",
+      "comp.stRemoving": "Removing",
+      "comp.stRecovering": "Finishing the previous job",
+      "comp.stFailed": "Failed",
+      "comp.stUnavailable": "Can't be installed automatically yet",
+      "comp.stBlocked": "Can't be installed now",
+      "comp.featPlamo": "Local translation (PLaMo)",
+      "comp.listSep": ", ",
+      "comp.usedBy": "Used by: {list}",
+      "comp.needs": "Requires: {list}",
+      "comp.version": "Version {v}",
+      "comp.download": "Download {size}",
+      "comp.installedSize": "Installed {size}",
+      "comp.bkNeedsPython": "Install \"Python environment\" first",
+      "comp.bkNeedsLlama": "Install \"Local translation server (llama-server)\" first",
+      "comp.bkNoGpu": "No NVIDIA graphics card (this component needs one)",
+      "comp.bkLowVram": "Not enough video memory",
+      "comp.bkLowDisk": "Not enough disk space (needs the download size plus the installed size, plus 1 GB)",
+      "comp.bkExternalEnv": "This Python environment was not installed from here: add the packages by hand, or rename it and reinstall it from here",
+      "comp.bkTargetExists": "Other files are already at the install location (not installed from here): move or rename them first",
+      "comp.bkUnknown": "A requirement is not met (code {code})",
+      "comp.warnNoGpu": "Without a graphics card it runs on the CPU, which is very slow",
+      "comp.warnUnknown": "Note (code {code})",
+      "comp.customOk": "The config file (config.json) sets a custom path: the feature uses that path, not what is installed here.",
+      "comp.customMissing": "The config file (config.json) sets a custom path that can't be found. Installing here won't fix the feature; clear that key in config.json first.",
+      "comp.failedReason": "Reason: {reason}",
+      "comp.lastError": "The last job failed: {reason}",
+      "comp.manualPython": "To install by hand: install Python 3.13 and create a virtual environment at %LOCALAPPDATA%\\imt-lite\\whisper-venv\\.",
+      "comp.manualImage": "To install by hand: use pip in whisper-venv to install numpy, opencv-python-headless and pillow.",
+      "comp.manualAsr": "To install by hand: use pip in whisper-venv to install faster-whisper; the speech recognition model is read from the Hugging Face cache.",
+      "comp.manualLlama": "To install by hand: put llama.cpp's llama-server.exe (with the CUDA runtime) in %LOCALAPPDATA%\\imt-lite\\plamo\\llama\\.",
+      "comp.manualPlamo": "To install by hand: put the model file {file} in %LOCALAPPDATA%\\imt-lite\\plamo\\models\\.",
+      "comp.install": "Install",
+      "comp.retry": "Try again",
+      "comp.repair": "Repair",
+      "comp.remove": "Remove",
+      "comp.cancel": "Cancel",
+      "comp.cancelling": "Cancelling…",
+      "comp.cancelDeferred": "This step can't be stopped midway: it will stop and roll back once this step finishes.",
+      "comp.cancelQueued": "Cancellation requested: it will stop and roll back when this step finishes",
+      "comp.sending": "Sending…",
+      "comp.phStopping": "Preparing (stopping idle related programs)",
+      "comp.phDownload": "Downloading",
+      "comp.phPipDownload": "Downloading Python packages",
+      "comp.phPythonInstall": "Installing Python",
+      "comp.phVenv": "Creating the virtual environment",
+      "comp.phPipInstall": "Installing Python packages",
+      "comp.phPlace": "Placing files",
+      "comp.phExtract": "Extracting",
+      "comp.phSwap": "Swapping in the new files",
+      "comp.phSelftest": "Self-check",
+      "comp.phCommitting": "Saving the install record",
+      "comp.phCleanup": "Cleaning up temporary files",
+      "comp.phRollback": "Failed, rolling back",
+      "comp.phCancelRollback": "Cancelling and rolling back",
+      "comp.phRemoving": "Deleting files",
+      "comp.phRecovering": "Finishing the previous job",
+      "comp.phUnknown": "Working ({phase})",
+      "comp.progress": "{done} / {total} ({pct}%)",
+      "comp.cfInstall": "Install \"{name}\"?",
+      "comp.cfRemove": "Remove \"{name}\"? The files installed here will be deleted; install it again when you need it.",
+      "comp.cfDownload": "Download size: {size}",
+      "comp.cfInstalled": "Space used after install: {size}",
+      "comp.cfSource": "Source: ",
+      "comp.cfLicense": "License: ",
+      "comp.cfLicenseLink": "License terms",
+      "comp.cfUnknown": "Unknown",
+      "comp.cfOkInstall": "Install",
+      "comp.cfOkRemove": "Remove",
+      "comp.cfCancel": "Cancel",
+      "comp.noticeManifest": "The component list (components-manifest.json) couldn't be read or is invalid, so installing and removing are disabled; other features work as usual. (code {code})",
+      "comp.noticeNoRoot": "The install location (%LOCALAPPDATA%) couldn't be found, so installing and removing are disabled; other features work as usual. (code {code})",
+      "comp.noticeRecovery": "The last install or removal of \"{name}\" did not finish cleanly (for example, a file was in use). Click its \"Repair\" button to try again, or restart the server. (code {code})",
+      "comp.noticeRecoveryBad": "The record of the last install or removal can't be read, so installing and removing are paused. Check the server log. (code {code})",
+      "comp.noticeState": "The component install record (components\\state.json) can't be read, so installing and removing are disabled. Check the server log. (code {code})",
+      "err.COMPONENT_MAINTENANCE": "A component is being installed or removed; please try again later",
+      "err.COMPONENT_BUSY": "Another install or removal is in progress; wait for it to finish",
+      "err.COMPONENT_UNKNOWN": "Unknown component",
+      "err.CONFIRM_REQUIRED": "Confirmation is required",
+      "err.COMPONENTS_DISABLED": "The component list is invalid or the install location is missing; installing and removing are disabled",
+      "err.COMPONENT_STATE_UNREADABLE": "The component install record can't be read; installing and removing are disabled",
+      "err.COMPONENT_RECOVERY_PENDING": "Another component's last job didn't finish; deal with it first",
+      "err.COMPONENT_ALREADY_PRESENT": "This component is already present",
+      "err.COMPONENT_UNAVAILABLE": "This component can't be installed automatically yet",
+      "err.COMPONENT_BLOCKED": "A requirement isn't met, so it can't be installed",
+      "err.COMPONENT_NOT_INSTALLABLE": "This component can't be installed right now",
+      "err.COMPONENT_EXTERNAL": "This component wasn't installed from here, so it can't be removed here",
+      "err.COMPONENT_HAS_DEPENDENTS": "Other components depend on it; remove those first",
+      "err.COMPONENT_NOT_INSTALLED": "This component wasn't installed from here",
+      "err.COMPONENT_IN_USE": "A related feature is in use (live captions, local translation or image rendering); try again when it finishes",
+      "err.COMPONENT_NO_JOB": "This component has no install in progress",
+      "err.COMPONENT_NOT_CANCELLABLE": "A removal can't be cancelled",
+      "err.COMPONENT_INTERNAL": "An internal error occurred during installation",
+      "err.COMPONENT_PIP_FAILED": "Installing the Python packages failed",
+      "err.COMPONENT_PIN_CONFLICT": "The Python environment already has a package with the same name but a different version; nothing was installed so it would not be replaced",
+      "err.COMPONENT_DAMAGED": "The install record doesn't match the files (they may have been changed or deleted)",
+      "err.RECOVERY_INCOMPLETE": "The last install or removal didn't finish cleanly (a file may be in use)",
+      "err.COMPONENT_DOWNLOAD_FAILED": "The download failed",
+      "err.COMPONENT_REDIRECT_BLOCKED": "The download was redirected to a site that is not allowed, so it was stopped",
+      "err.COMPONENT_HASH_MISMATCH": "The downloaded file didn't match the list (size or hash) and was deleted",
+      "err.COMPONENT_SELFTEST_FAILED": "The self-check after installing failed, so it was rolled back",
+      "err.COMPONENT_INSTALLER_FAILED": "The Python installer failed",
+      "err.COMPONENT_VENV_FAILED": "Creating the Python virtual environment failed",
+      "err.COMPONENT_BAD_ARCHIVE": "The archive contents are unsafe or damaged and were rejected",
+      "err.COMPONENT_EXTRACT_FAILED": "Extracting failed",
+      "err.COMPONENT_INSTALLER_MISSING": "The original Python installer is missing, so it can't be removed (remove it by hand under \"Installed apps\" in Windows)",
+      "err.COMPONENT_UNINSTALL_FAILED": "Uninstalling failed",
       "nav.live": "Live captions",
       "live.title": "Live captions",
       "live.desc": "After you turn it on yourself on a Twitch or YouTube live page, the player's sound goes to the local server: speech is turned into text by Whisper only on this computer and is not recorded or saved; the text is given to Claude (or, in fast mode, a local translation model) to translate, and the translation appears over the player. Only Twitch and YouTube live pages are supported. Needs the local Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with faster-whisper and a speech recognition model).",
@@ -3508,7 +3921,8 @@
       "iso.perm": "権限モード {mode}",
       "iso.sep": "・",
       "iso.reason": "原因：{msg}",
-      "isoReason.CLAUDE_NOT_FOUND": "Claude Code が見つからないか、起動できません",
+      "isoReason.CLAUDE_NOT_FOUND": "Claude Code が見つかりません。Claude Code をインストールするか、「モデル」で別のエンジンに切り替えてください",
+      "isoReason.CLAUDE_UNUSABLE": "Claude Code を起動できません",
       "isoReason.NO_INIT": "制限時間内に Claude Code の初期化メッセージを受け取れませんでした",
       "isoReason.EXITED_BEFORE_INIT": "Claude Code が初期化メッセージを送る前に終了しました",
       "isoReason.OUTPUT_TOO_LARGE": "チェック中の Claude Code の出力が大きすぎます",
@@ -3520,6 +3934,7 @@
       "isoReason.CHECK_ERROR": "チェック中にエラーが発生しました",
       "iso.reasonGeneric": "分離チェックに合格しませんでした",
       "iso.reasonUnknown": "分離チェックに合格しませんでした（コード {code}）",
+      "iso.reasonDetail": "{msg}（詳細：{detail}）",
       "restart.text": "ポートを変更しました。サーバーを再起動すると有効になります。",
       "restart.textPorts": "ポートを変更しました。サーバーを再起動すると有効になります（現在 {listening}、再起動後 {configured}）。",
 
@@ -3661,7 +4076,7 @@
       "err.CONFIG_WRITE_FAILED": "config.json に書き込めませんでした。",
       "err.SETTINGS_PAGE_MISSING": "設定ページのファイル settings.html がありません。",
       "err.INTERNAL_ERROR": "サーバー内部エラーです。",
-      "err.SPAWN_ERROR": "Claude Code を起動できません",
+      "err.SPAWN_ERROR": "Claude Code を起動できません。設定ページの「環境」タブで原因を確認してください",
       "err.TIMEOUT": "翻訳がタイムアウトしました",
       "err.CLAUDE_EXIT_ERROR": "Claude Code が異常終了しました",
       "err.CLAUDE_ENVELOPE_ERROR": "Claude Code の出力形式が正しくありません",
@@ -3708,6 +4123,149 @@
       "err.HAAS_MODEL_MISSING": "設定したモデルが Haas サービスに見つかりません（speech serve が読み込んだモデル名を確認してください）",
       "err.SESSION_REPLACED": "ほかのタブでライブ字幕が始まりました",
       "err.SESSION_NOT_FOUND": "ライブ字幕のセッションは終了しています",
+      "nav.env": "環境",
+      "env.title": "環境",
+      "env.desc": "このパソコンの実行環境とオプションのコンポーネントです。「再チェック」を押すと、グラフィックカードとインストール済みのコンポーネントを検出し直します。",
+      "env.recheck": "再チェック",
+      "env.rechecking": "チェック中…",
+      "env.nodeTitle": "Node.js のバージョン",
+      "env.claudeTitle": "Claude Code",
+      "env.claudeFound": "見つかりました（バージョン {v}）",
+      "env.claudeFoundNoVer": "見つかりました（バージョン不明）",
+      "env.claudeMissing": "見つかりません",
+      "env.claudeUnusable": "起動できません",
+      "env.gpuTitle": "グラフィックカード",
+      "env.gpuDesc": "ライブ字幕の音声認識とローカル翻訳モデルは NVIDIA のグラフィックカードを使います。画像翻訳には不要です",
+      "env.gpuValue": "{name}（ビデオメモリ {vram}）",
+      "env.gpuNone": "NVIDIA のグラフィックカードがありません",
+      "env.diskTitle": "ディスクの空き容量",
+      "env.diskDesc": "インストール先（%LOCALAPPDATA%\\imt-lite\\）のあるドライブ",
+      "claude.envNotice": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ翻訳は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。文章作成アシストと画像翻訳には Claude Code が必要です。インストールしたらサーバーを再起動してください。",
+      "claude.envNoticeLink": "「モデル」タブでエンジンを変更",
+      "claude.needPage": "この機能には Claude Code が必要ですが、このパソコンに見つかりません。Claude Code をインストールして、サーバーを再起動してください。",
+      "claude.needLive": "翻訳エンジンが Claude になっていますが、このパソコンに Claude Code が見つかりません。Claude Code をインストールする（その後サーバーを再起動）か、翻訳エンジンを高速モード（ローカルモデル）に切り替えてください。",
+      "claude.seeEnv": "「環境」を見る",
+      "claude.needTag": "Claude Code が必要",
+      "comp.title": "オプションのコンポーネント",
+      "comp.desc": "画像翻訳、ライブ字幕、ローカル翻訳で使うプログラムとモデルで、%LOCALAPPDATA%\\imt-lite\\ の下にインストールします。手動でインストール済みのものは「すでにあります」と表示され、ここでは変更しません。",
+      "comp.loading": "読み込み中…",
+      "comp.disabled": "現在ここではコンポーネントを管理できません（理由は上を参照）。",
+      "comp.namePython": "Python 環境",
+      "comp.nameImage": "画像翻訳用の Python パッケージ",
+      "comp.nameAsr": "音声認識（faster-whisper とモデル）",
+      "comp.nameLlama": "ローカル翻訳プログラム（llama-server）",
+      "comp.namePlamo2b": "ローカル翻訳モデル PLaMo 3（2B）",
+      "comp.namePlamo8b": "ローカル翻訳モデル PLaMo 3（8B）",
+      "comp.stMissing": "未インストール",
+      "comp.stInstalled": "インストール済み",
+      "comp.stExternal": "すでにあります（ここからのインストールではありません）",
+      "comp.stInstalling": "インストール中",
+      "comp.stRemoving": "削除中",
+      "comp.stRecovering": "前回の作業の後始末中",
+      "comp.stFailed": "失敗",
+      "comp.stUnavailable": "まだ自動インストールできません",
+      "comp.stBlocked": "今はインストールできません",
+      "comp.featPlamo": "ローカル翻訳（PLaMo）",
+      "comp.listSep": "、",
+      "comp.usedBy": "使う機能：{list}",
+      "comp.needs": "先に必要：{list}",
+      "comp.version": "バージョン {v}",
+      "comp.download": "ダウンロード {size}",
+      "comp.installedSize": "インストール後 {size}",
+      "comp.bkNeedsPython": "先に「Python 環境」をインストールしてください",
+      "comp.bkNeedsLlama": "先に「ローカル翻訳プログラム（llama-server）」をインストールしてください",
+      "comp.bkNoGpu": "NVIDIA のグラフィックカードがありません（このコンポーネントには必要です）",
+      "comp.bkLowVram": "ビデオメモリが足りません",
+      "comp.bkLowDisk": "ディスクの空きが足りません（ダウンロードサイズとインストール後のサイズに加えて 1 GB 必要です）",
+      "comp.bkExternalEnv": "この Python 環境はここからインストールしたものではありません。パッケージを手動で追加するか、名前を変えてからここで入れ直してください",
+      "comp.bkTargetExists": "インストール先に別のファイルがあります（ここからのインストールではありません）。先に移動するか名前を変えてください",
+      "comp.bkUnknown": "前提条件を満たしていません（コード {code}）",
+      "comp.warnNoGpu": "グラフィックカードがないと CPU で動くため、とても遅くなります",
+      "comp.warnUnknown": "注意（コード {code}）",
+      "comp.customOk": "設定ファイル（config.json）でカスタムパスが指定されています。機能はここでインストールしたものではなく、そのパスを使います。",
+      "comp.customMissing": "設定ファイル（config.json）で指定されたカスタムパスが見つかりません。ここでインストールしても機能は戻りません。先に config.json のそのキーを空にしてください。",
+      "comp.failedReason": "原因：{reason}",
+      "comp.lastError": "前回の作業は失敗しました：{reason}",
+      "comp.manualPython": "手動でインストールする場合：Python 3.13 を入れて、%LOCALAPPDATA%\\imt-lite\\whisper-venv\\ に仮想環境を作ってください。",
+      "comp.manualImage": "手動でインストールする場合：whisper-venv で pip を使って numpy、opencv-python-headless、pillow を入れてください。",
+      "comp.manualAsr": "手動でインストールする場合：whisper-venv で pip を使って faster-whisper を入れてください。音声認識モデルは Hugging Face のキャッシュから読み込みます。",
+      "comp.manualLlama": "手動でインストールする場合：llama.cpp の llama-server.exe（CUDA ランタイムを含む）を %LOCALAPPDATA%\\imt-lite\\plamo\\llama\\ に置いてください。",
+      "comp.manualPlamo": "手動でインストールする場合：モデルファイル {file} を %LOCALAPPDATA%\\imt-lite\\plamo\\models\\ に置いてください。",
+      "comp.install": "インストール",
+      "comp.retry": "もう一度試す",
+      "comp.repair": "修復",
+      "comp.remove": "削除",
+      "comp.cancel": "キャンセル",
+      "comp.cancelling": "キャンセル中…",
+      "comp.cancelDeferred": "この手順は途中で止められません。この手順が終わってから停止して元に戻します。",
+      "comp.cancelQueued": "キャンセルを受け付けました。この手順が終わったら停止して元に戻します",
+      "comp.sending": "送信中…",
+      "comp.phStopping": "準備中（待機中の関連プログラムを停止）",
+      "comp.phDownload": "ダウンロード中",
+      "comp.phPipDownload": "Python パッケージをダウンロード中",
+      "comp.phPythonInstall": "Python をインストール中",
+      "comp.phVenv": "仮想環境を作成中",
+      "comp.phPipInstall": "Python パッケージをインストール中",
+      "comp.phPlace": "ファイルを配置中",
+      "comp.phExtract": "展開中",
+      "comp.phSwap": "新しいファイルに入れ替え中",
+      "comp.phSelftest": "セルフチェック中",
+      "comp.phCommitting": "インストール記録を保存中",
+      "comp.phCleanup": "一時ファイルを片付け中",
+      "comp.phRollback": "失敗したため元に戻しています",
+      "comp.phCancelRollback": "キャンセルして元に戻しています",
+      "comp.phRemoving": "ファイルを削除中",
+      "comp.phRecovering": "前回の作業の後始末中",
+      "comp.phUnknown": "処理中（{phase}）",
+      "comp.progress": "{done} / {total}（{pct}%）",
+      "comp.cfInstall": "「{name}」をインストールしますか？",
+      "comp.cfRemove": "「{name}」を削除しますか？ここでインストールしたファイルは削除されます。必要になったらもう一度インストールしてください。",
+      "comp.cfDownload": "ダウンロードサイズ：{size}",
+      "comp.cfInstalled": "インストール後の使用量：{size}",
+      "comp.cfSource": "入手元：",
+      "comp.cfLicense": "ライセンス：",
+      "comp.cfLicenseLink": "ライセンス条項",
+      "comp.cfUnknown": "不明",
+      "comp.cfOkInstall": "インストールする",
+      "comp.cfOkRemove": "削除する",
+      "comp.cfCancel": "キャンセル",
+      "comp.noticeManifest": "コンポーネント一覧（components-manifest.json）を読めないか内容が正しくないため、インストールと削除は無効です。ほかの機能は通常どおり使えます。（コード {code}）",
+      "comp.noticeNoRoot": "インストール先（%LOCALAPPDATA%）が見つからないため、インストールと削除は無効です。ほかの機能は通常どおり使えます。（コード {code}）",
+      "comp.noticeRecovery": "「{name}」の前回のインストールまたは削除が最後まで終わっていません（ファイルが使用中だった場合など）。「修復」を押してやり直すか、サーバーを再起動してください。（コード {code}）",
+      "comp.noticeRecoveryBad": "前回のインストールまたは削除の記録を読めないため、インストールと削除を停止しています。サーバーのログを確認してください。（コード {code}）",
+      "comp.noticeState": "コンポーネントのインストール記録（components\\state.json）を読めないため、インストールと削除は無効です。サーバーのログを確認してください。（コード {code}）",
+      "err.COMPONENT_MAINTENANCE": "コンポーネントをインストールまたは削除しています。しばらくしてからもう一度お試しください",
+      "err.COMPONENT_BUSY": "別のインストールまたは削除が進行中です。終わるまでお待ちください",
+      "err.COMPONENT_UNKNOWN": "不明なコンポーネントです",
+      "err.CONFIRM_REQUIRED": "確認が必要です",
+      "err.COMPONENTS_DISABLED": "コンポーネント一覧が無効か、インストール先が見つからないため、インストールと削除は無効です",
+      "err.COMPONENT_STATE_UNREADABLE": "コンポーネントのインストール記録を読めないため、インストールと削除は無効です",
+      "err.COMPONENT_RECOVERY_PENDING": "別のコンポーネントの前回の作業が終わっていません。先にそちらを処理してください",
+      "err.COMPONENT_ALREADY_PRESENT": "このコンポーネントはすでにあります",
+      "err.COMPONENT_UNAVAILABLE": "このコンポーネントはまだ自動インストールできません",
+      "err.COMPONENT_BLOCKED": "前提条件を満たしていないため、インストールできません",
+      "err.COMPONENT_NOT_INSTALLABLE": "このコンポーネントは今はインストールできません",
+      "err.COMPONENT_EXTERNAL": "このコンポーネントはここからインストールしたものではないため、ここでは削除できません",
+      "err.COMPONENT_HAS_DEPENDENTS": "これに依存するコンポーネントがあります。先にそれらを削除してください",
+      "err.COMPONENT_NOT_INSTALLED": "このコンポーネントはここからインストールしたものではありません",
+      "err.COMPONENT_IN_USE": "関連する機能が使用中です（ライブ字幕、ローカル翻訳、画像の描き替え）。終わってからもう一度お試しください",
+      "err.COMPONENT_NO_JOB": "このコンポーネントには進行中のインストールがありません",
+      "err.COMPONENT_NOT_CANCELLABLE": "削除はキャンセルできません",
+      "err.COMPONENT_INTERNAL": "インストール中に内部エラーが発生しました",
+      "err.COMPONENT_PIP_FAILED": "Python パッケージのインストールに失敗しました",
+      "err.COMPONENT_PIN_CONFLICT": "Python 環境に同じ名前で別バージョンのパッケージがあります。置き換えないようにするため、インストールしませんでした",
+      "err.COMPONENT_DAMAGED": "インストール記録と実際のファイルが一致しません（変更または削除された可能性があります）",
+      "err.RECOVERY_INCOMPLETE": "前回のインストールまたは削除が最後まで終わっていません（ファイルが使用中の可能性があります）",
+      "err.COMPONENT_DOWNLOAD_FAILED": "ダウンロードに失敗しました",
+      "err.COMPONENT_REDIRECT_BLOCKED": "ダウンロードが許可されていないサイトに転送されたため、停止しました",
+      "err.COMPONENT_HASH_MISMATCH": "ダウンロードしたファイルが一覧の記載（サイズまたはハッシュ）と一致しないため、削除しました",
+      "err.COMPONENT_SELFTEST_FAILED": "インストール後のセルフチェックに失敗したため、元に戻しました",
+      "err.COMPONENT_INSTALLER_FAILED": "Python のインストーラーが失敗しました",
+      "err.COMPONENT_VENV_FAILED": "Python の仮想環境の作成に失敗しました",
+      "err.COMPONENT_BAD_ARCHIVE": "アーカイブの内容が安全でないか壊れているため、拒否しました",
+      "err.COMPONENT_EXTRACT_FAILED": "展開に失敗しました",
+      "err.COMPONENT_INSTALLER_MISSING": "元の Python インストーラーが見つからないため削除できません（Windows の「インストールされているアプリ」から手動で削除してください）",
+      "err.COMPONENT_UNINSTALL_FAILED": "アンインストールに失敗しました",
       "nav.live": "ライブ字幕",
       "live.title": "ライブ字幕",
       "live.desc": "Twitch または YouTube の配信ページで手動でオンにすると、プレーヤーの音声をローカルサーバーに渡します。音声はこのパソコンの中だけで Whisper が文字にし、録音も保存もしません。文字にした内容は Claude（高速モードではローカル翻訳モデル）に渡して翻訳し、訳文をプレーヤーに重ねて表示します。対応しているのは Twitch と YouTube の配信ページだけで、必ず手動でオンにします。ローカルの Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、faster-whisper と音声認識モデル入り）が必要です。",
@@ -4005,8 +4563,8 @@
   } /* I18N_END */;
 
   /* ================= 常數與小工具 ================= */
-  // 全部分頁（載入時一律先藏起來）；subtitles 要伺服器有 settings.subtitles 才能進入，見 resolvePage()
-  var PAGES = ['general', 'subtitles', 'models', 'server'];
+  // 全部分頁（載入時一律先藏起來）；subtitles 要伺服器有 settings.subtitles 才能進入，見 resolvePage()；env（環境與可選元件）固定顯示
+  var PAGES = ['general', 'subtitles', 'models', 'env', 'server'];
   // floating-ball／selection／input／write／image／live 要伺服器有對應的 settings.* 區塊才能進入（同樣見 resolvePage()）
   var ALL_PAGES = PAGES.concat(['floating-ball', 'selection', 'input', 'write', 'image', 'live']);
   var UI_LANGS = ['zh-TW', 'en', 'ja'];
@@ -4166,6 +4724,42 @@
   var SITE_MAX_COUNT = 500;
   var POLL_MS = 5000;
   var LOAD_TIMEOUT_MS = 8000;
+  // 環境頁（GET /api/components）：有安裝／移除在進行時每秒重讀；讀取要跑各元件的自檢（import 套件、llama-server --version、nvidia-smi），給長一點的期限
+  var COMP_POLL_MS = 1000;
+  var COMP_LOAD_TIMEOUT_MS = 120000;
+  // 「找不到 Claude Code」的標示看 /api/status 的 isolation：自檢還在跑（ok 是 null）時隔一會再讀，最多幾次
+  var CLAUDE_STATUS_RETRY_MS = 3000;
+  var CLAUDE_STATUS_TRIES = 10;
+  // 可選元件：代號、狀態、階段、原因碼 → 字典鍵（代號與碼的正本是 components.js；不認得的顯示通用句＋代碼本身）
+  var COMP_ACTIONS = ['install', 'remove', 'cancel'];
+  var COMP_NAMES = {
+    'python-env': tk('comp.namePython'), 'image-render': tk('comp.nameImage'), asr: tk('comp.nameAsr'),
+    'llama-server': tk('comp.nameLlama'), 'plamo-2b': tk('comp.namePlamo2b'), 'plamo-8b': tk('comp.namePlamo8b')
+  };
+  var COMP_STATUS = {
+    missing: tk('comp.stMissing'), installed: tk('comp.stInstalled'), external: tk('comp.stExternal'),
+    installing: tk('comp.stInstalling'), removing: tk('comp.stRemoving'), failed: tk('comp.stFailed'),
+    unavailable: tk('comp.stUnavailable'), blocked: tk('comp.stBlocked')
+  };
+  var COMP_PHASES = {
+    stopping: tk('comp.phStopping'), download: tk('comp.phDownload'), 'pip-download': tk('comp.phPipDownload'),
+    'python-install': tk('comp.phPythonInstall'), venv: tk('comp.phVenv'), 'pip-install': tk('comp.phPipInstall'),
+    place: tk('comp.phPlace'), extract: tk('comp.phExtract'), swap: tk('comp.phSwap'), selftest: tk('comp.phSelftest'),
+    committing: tk('comp.phCommitting'), cleanup: tk('comp.phCleanup'), rollback: tk('comp.phRollback'),
+    removing: tk('comp.phRemoving'), recovering: tk('comp.phRecovering')
+  };
+  var COMP_BLOCKERS = {
+    NEEDS_PYTHON_ENV: tk('comp.bkNeedsPython'), NEEDS_LLAMA_SERVER: tk('comp.bkNeedsLlama'), NO_NVIDIA_GPU: tk('comp.bkNoGpu'),
+    LOW_VRAM: tk('comp.bkLowVram'), LOW_DISK: tk('comp.bkLowDisk'), EXTERNAL_ENV: tk('comp.bkExternalEnv'), TARGET_EXISTS: tk('comp.bkTargetExists')
+  };
+  var COMP_WARNINGS = { NO_NVIDIA_GPU: tk('comp.warnNoGpu') };
+  var COMP_FEATURES = { image: tk('task.image'), live: tk('task.live'), plamo: tk('comp.featPlamo') };
+  // 「還不能自動安裝」時的手動放檔說明；PLaMo 的檔名＝live-plamo.js 的 PLAMO_MODEL_FILES
+  var COMP_MANUAL = {
+    'python-env': tk('comp.manualPython'), 'image-render': tk('comp.manualImage'), asr: tk('comp.manualAsr'),
+    'llama-server': tk('comp.manualLlama'), 'plamo-2b': tk('comp.manualPlamo'), 'plamo-8b': tk('comp.manualPlamo')
+  };
+  var COMP_PLAMO_FILES = { 'plamo-2b': 'plamo-3-translate-2b-Q4_K_M.gguf', 'plamo-8b': 'plamo-3-translate-8b-Q4_K_M.gguf' };
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
@@ -4416,6 +5010,14 @@
     if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
     return (n / (1024 * 1024)).toFixed(2) + ' MB';
   }
+  // 元件的大小（下載／安裝後／磁碟剩餘）：1 GB 以上用 GB（一位小數），以下用 MB（100 MB 以上取整數）；不是數字回 null
+  function formatSize(b) {
+    var n = Number(b);
+    if (b == null || b === '' || !isFinite(n) || n < 0) return null;
+    if (n >= 1073741824) return (n / 1073741824).toFixed(1) + ' GB';
+    var mb = n / 1048576;
+    return (mb >= 100 ? String(Math.round(mb)) : mb.toFixed(1)) + ' MB';
+  }
   function formatDuration(ms) {
     var n = Number(ms);
     if (!isFinite(n) || n < 0) return '—';
@@ -4495,6 +5097,11 @@
     lastStatusAt: null,   // 它的取得時間
     liveStatus: null,     // 最近一次 /api/status 的 live（直播字幕分頁的 Python 環境一列用）
     plamoStatus: null,    // 最近一次 /api/status 的 plamo（本機翻譯模型的狀態列與「立即釋放」按鈕用）
+    iso: null,            // 最近一次 /api/status 的 isolation（「找不到 Claude Code」的標示與環境頁的原因用）
+    comp: null,           // 最近一次成功的 GET /api/components（環境頁）
+    compErr: null,        // 最近一次 GET /api/components 的錯誤（成功就清掉）
+    compBusy: null,       // 送出中的 POST /api/components/*：{ id, action }
+    compConfirm: null,    // 打開中的確認框：{ id, action }（install｜remove）
     fatalErr: null        // 整頁錯誤畫面目前顯示的錯誤
   };
 
@@ -5570,6 +6177,7 @@
     if (!on && state.page === 'live') route();
     renderLiveFast(); // 快速模式的列（引擎、釋放秒數、詞彙表）
     renderLiveAsr(); // 辨識引擎的列（Whisper／Haas）
+    renderClaudeMarks(); // 「需要 Claude Code」的標示（直播看翻譯引擎；存檔後與初次載入都經過這裡）
     if (!on) return;
     LIVE_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
     LIVE_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
@@ -6031,6 +6639,7 @@
     renderToken();
     renderRestart();
     renderUserscript();
+    renderEnv(); // 環境頁（列的簽名含介面語言：語言沒變的列不重建）
     if (!changed) return;
     applyDocLang(true);
     applyStatic(document);
@@ -6100,6 +6709,18 @@
     $('history-wrap').hidden = rows.length === 0;
     $('history-empty').hidden = rows.length !== 0;
   }
+  // 隔離自檢沒過的原因（字典 isoReason.*；不認得的代碼顯示代碼本身）；通過或還在檢查回空字串。
+  // CLAUDE_UNUSABLE（有裝但不能用，例如設定指到 .cmd 包裝）：伺服器的 reason 就是要使用者照著改的細節，直接接在後面
+  function isoReasonText(iso) {
+    if (!iso || iso.ok !== false) return '';
+    var rc = iso.reasonCode ? String(iso.reasonCode) : '';
+    if (rc === 'CLAUDE_UNUSABLE' && hasKey('isoReason.' + rc) && typeof iso.reason === 'string' && iso.reason) {
+      return t('iso.reasonDetail', { msg: t('isoReason.' + rc), detail: iso.reason });
+    }
+    if (rc && hasKey('isoReason.' + rc)) return t('isoReason.' + rc);
+    if (rc) return t('iso.reasonUnknown', { code: rc });
+    return t('iso.reasonGeneric');
+  }
   // 接收：記下資料與取得時間，並以這份回應更新重啟狀態；畫面交給 drawStatus()
   function receiveStatus(st) {
     state.lastStatus = st;
@@ -6107,6 +6728,7 @@
     statusFailed = false;
     setRestart(!!st.restartRequired, st.configuredPort, st.listeningPort);
     drawStatus();
+    noteIsolation(st); // 伺服器分頁的定時更新也順便更新「找不到 Claude Code」的標示
   }
   // 重畫：只用已記下的資料寫文字（切換語言時也走這裡）
   function drawStatus() {
@@ -6151,13 +6773,7 @@
     if (iso.permissionMode) parts.push(t('iso.perm', { mode: iso.permissionMode }));
     $('s-iso-detail').textContent = parts.length ? parts.join(t('iso.sep')) : t('status.isoDesc');
     var reason = $('s-iso-reason');
-    var why = '';
-    if (iso.ok === false) {
-      var rc = iso.reasonCode ? String(iso.reasonCode) : '';
-      if (rc && hasKey('isoReason.' + rc)) why = t('isoReason.' + rc);
-      else if (rc) why = t('iso.reasonUnknown', { code: rc });
-      else why = t('iso.reasonGeneric');
-    }
+    var why = isoReasonText(iso);
     reason.textContent = why ? t('iso.reason', { msg: why }) : '';
     setTitle(reason, why ? iso.reason : ''); // 伺服器原文只放 title
     reason.hidden = !why;
@@ -6488,6 +7104,555 @@
   });
   $('ce-more').addEventListener('click', function () { ceLoad(false); });
 
+  /* ================= 找不到 Claude Code 的標示 ================= */
+  // 「找不到 Claude Code」＝/api/status 的 isolation.reasonCode 是 CLAUDE_NOT_FOUND，或 GET /api/components 的 env.claude.found 是 false
+  //（兩者都來自伺服器啟動時的同一次解析）。CLAUDE_UNUSABLE（有裝但不能用）不算：不給安裝建議、不標「需要 Claude Code」
+  function claudeMissing() {
+    if (state.iso && state.iso.reasonCode === 'CLAUDE_NOT_FOUND') return true;
+    if (state.iso && state.iso.reasonCode === 'CLAUDE_UNUSABLE') return false;
+    var c = state.comp && state.comp.env && state.comp.env.claude;
+    return !!c && c.found === false;
+  }
+  // 模型分頁裡只能選 Claude 的用途：沒有「PLaMo 3（本機）」也沒有「Google 翻譯」可選（寫作、圖片永遠是；其他看伺服器的 meta）
+  function claudeOnlyTask(task, s, meta) {
+    if (plamoSelectable(task, s, meta)) return false;
+    return !(Array.isArray(meta && meta.googleTasks) && meta.googleTasks.indexOf(task) !== -1);
+  }
+  // 環境頁最上面的提示、寫作輔助／圖片翻譯／直播字幕（翻譯引擎是 Claude 時）的頁首提示、模型分頁只能選 Claude 那幾列的小標籤。
+  // 文字都是靜態的 data-i18n，這裡只切顯示；讀完狀態、存檔後（renderLive）、讀完元件清單都會呼叫
+  function renderClaudeMarks() {
+    var s = state.settings;
+    if (!s) return;
+    var meta = state.meta || {};
+    var missing = claudeMissing();
+    $('env-claude-banner').hidden = !missing;
+    $('wrt-claude-gate').hidden = !missing;
+    $('img-claude-gate').hidden = !missing;
+    $('live-claude-gate').hidden = !(missing && lv(s).engine !== 'plamo');
+    ['webpage', 'selection', 'input', 'write', 'subtitles', 'image', 'live'].forEach(function (task) {
+      $('m-claude-' + task).hidden = !(missing && claudeOnlyTask(task, s, meta));
+    });
+  }
+  // 記下 /api/status 的 isolation（伺服器分頁的定時更新、載入時與進環境頁時的讀取都經過這裡）
+  function noteIsolation(st) {
+    state.iso = st && st.isolation && typeof st.isolation === 'object' ? st.isolation : null;
+    renderClaudeMarks();
+    renderEnvInfo();
+  }
+  // 載入時、進環境頁時、按「重新檢查」時讀一次 /api/status；隔離自檢還在跑（ok 是 null）就隔 CLAUDE_STATUS_RETRY_MS 再讀，
+  // 每一輪最多 CLAUDE_STATUS_TRIES 次（呼叫端開始的一輪從 0 算，fromTimer＝計時器觸發的重讀才累加）。
+  // 讀不到就保留上次的判斷（不因為連不上就說找不到 Claude）
+  var claudeStatusTimer = null;
+  var claudeStatusTries = 0;
+  async function refreshClaudeStatus(fromTimer) {
+    clearTimeout(claudeStatusTimer);
+    claudeStatusTimer = null;
+    if (fromTimer !== true) claudeStatusTries = 0;
+    var st;
+    try {
+      st = await api('GET', '/api/status', undefined, LOAD_TIMEOUT_MS);
+    } catch (e) {
+      return;
+    }
+    noteIsolation(st);
+    if (state.iso && state.iso.ok === null && claudeStatusTries < CLAUDE_STATUS_TRIES) {
+      claudeStatusTries++;
+      claudeStatusTimer = setTimeout(function () { refreshClaudeStatus(true); }, CLAUDE_STATUS_RETRY_MS);
+    }
+  }
+
+  /* ================= 環境與可選元件（plans/imt-lite-dist-stage2.md「設定頁」） ================= */
+  // 資料：GET /api/components → { manifestError, env, job, recovery, stateUnreadable, components }（正本是 components.js 的 describe()）。
+  // 有工作（安裝、移除、啟動時的復原）時每 COMP_POLL_MS 重讀一次；沒有工作、不在環境頁、分頁不可見都不輪詢。
+  // 按「安裝」「移除」先在那一列打開確認框，按確定才送 POST（內文只有 { id, confirm: true }）；「取消」照 actions.cancel 可按
+  //（不能中途停的階段伺服器會延到安全點）
+  var compPollTimer = null;
+  var compSeq = 0;
+  var compRecheckBusy = false;
+  var compRefreshQueued = false; // 重新檢查在途時有一般重讀被擋下：重新檢查回來後補讀一次
+  var compRows = {};          // 代號 → { sig, node, track, bar, num }：內容沒變的列不重建（進度條原地更新，焦點不會掉）
+  var compPlaceholder = false; // 清單目前顯示的是「讀取中…」之類的一行字
+  var envNoticeSig = '';
+  function compName(id) { return hasOwn(COMP_NAMES, id) ? t(COMP_NAMES[id]) : String(id); }
+  function compStatusText(c) {
+    if (c.job && c.job.action === 'recover') return t(tk('comp.stRecovering'));
+    return hasOwn(COMP_STATUS, c.status) ? t(COMP_STATUS[c.status]) : String(c.status);
+  }
+  function compBadgeClass(c) {
+    if (c.status === 'installed' || c.status === 'external') return 'is-ok';
+    if (c.status === 'failed') return 'is-bad';
+    if (c.status === 'blocked') return 'is-warn';
+    return 'is-wait';
+  }
+  function compPhaseText(job) {
+    var p = job && job.phase;
+    // 使用者要求取消後的還原：不是「失敗」
+    if (p === 'rollback' && job.cancelRequested === true) return t(tk('comp.phCancelRollback'));
+    return hasOwn(COMP_PHASES, p) ? t(COMP_PHASES[p]) : t(tk('comp.phUnknown'), { phase: String(p) });
+  }
+  // 進度百分比：progress 有 done／total 才算；沒有（安裝程式、pip 等）回 null＝不確定進度的樣式
+  function compProgressPct(p) {
+    if (!p || typeof p !== 'object') return null;
+    var done = Number(p.done);
+    var total = Number(p.total);
+    if (!isFinite(done) || !isFinite(total) || total <= 0) return null;
+    return Math.max(0, Math.min(100, Math.floor(done / total * 100)));
+  }
+  function compHasJob(d) {
+    if (!d || typeof d !== 'object') return false;
+    if (d.job) return true;
+    return Array.isArray(d.components) && d.components.some(function (c) { return !!(c && c.job); });
+  }
+  function compList(keys) {
+    return keys.map(function (k) { return t(k); }).join(t('comp.listSep'));
+  }
+  // 元件的大小：0 與非正數都當成不知道（清單沒寫大小的元件伺服器回 downloadSize: 0）→ null
+  function compSize(n) {
+    return typeof n === 'number' && n > 0 ? formatSize(n) : null;
+  }
+  // 版本、下載大小、裝好後的大小（有值的才列）。版本：由這裡裝的用安裝紀錄的版本；external 不列（伺服器回的是清單上的版本，
+  // 不是手動裝的那一份的版本）；其他（沒有、失敗、不能裝）列清單上可以裝的版本。
+  // 大小：external（已經有了）、unavailable（不能裝）不列
+  function compMetaLine(c) {
+    var parts = [];
+    var ver = c.status === 'installed' || c.status === 'removing' ? c.version : c.status === 'external' ? null : c.availableVersion;
+    if (typeof ver === 'string' && ver) parts.push(t(tk('comp.version'), { v: ver }));
+    if (c.status !== 'external' && c.status !== 'unavailable') {
+      var dl = compSize(c.downloadSize);
+      if (dl) parts.push(t(tk('comp.download'), { size: dl }));
+      var inst = compSize(c.installedSize);
+      if (inst) parts.push(t(tk('comp.installedSize'), { size: inst }));
+    }
+    return parts.join(t('iso.sep'));
+  }
+  // 用到它的功能、要先有哪些元件
+  function compUsesLine(c) {
+    var parts = [];
+    var feats = (Array.isArray(c.features) ? c.features : []).filter(function (f) { return hasOwn(COMP_FEATURES, f); });
+    if (feats.length) parts.push(t(tk('comp.usedBy'), { list: compList(feats.map(function (f) { return COMP_FEATURES[f]; })) }));
+    var deps = Array.isArray(c.deps) ? c.deps : [];
+    if (deps.length) parts.push(t(tk('comp.needs'), { list: deps.map(compName).join(t('comp.listSep')) }));
+    return parts.join(t('iso.sep'));
+  }
+  // 那一列下面的說明：失敗原因、不能安裝的原因、自訂路徑、提醒、手動放檔的位置。kind：bad＝紅字、warn＝橘字、''＝一般
+  function compNotes(c) {
+    var notes = [];
+    if (c.errorCode) {
+      var reason = formatApiError({ code: c.errorCode });
+      if (c.status === 'failed') notes.push({ kind: 'bad', text: t(tk('comp.failedReason'), { reason: reason }) });
+      else if (c.status !== 'installing' && c.status !== 'removing') notes.push({ kind: 'bad', text: t(tk('comp.lastError'), { reason: reason }) });
+    }
+    // 不能裝（unavailable）的列不列前置條件：反正不能裝，只留「還不能自動安裝」與手動放檔的說明
+    (c.status !== 'unavailable' && Array.isArray(c.blockers) ? c.blockers : []).forEach(function (b) {
+      notes.push({ kind: 'warn', text: hasOwn(COMP_BLOCKERS, b) ? t(COMP_BLOCKERS[b]) : t(tk('comp.bkUnknown'), { code: String(b) }) });
+    });
+    var eff = c.effective && typeof c.effective === 'object' ? c.effective : null;
+    if (eff && eff.using === 'custom') {
+      if (eff.customFound === false) notes.push({ kind: 'bad', text: t(tk('comp.customMissing')) });
+      else notes.push({ kind: '', text: t(tk('comp.customOk')) });
+    }
+    (Array.isArray(c.warnings) ? c.warnings : []).forEach(function (w) {
+      notes.push({ kind: 'warn', text: hasOwn(COMP_WARNINGS, w) ? t(COMP_WARNINGS[w]) : t(tk('comp.warnUnknown'), { code: String(w) }) });
+    });
+    if (c.status === 'unavailable' && hasOwn(COMP_MANUAL, c.id)) {
+      notes.push({ kind: '', text: t(COMP_MANUAL[c.id], { file: hasOwn(COMP_PLAMO_FILES, c.id) ? COMP_PLAMO_FILES[c.id] : '' }) });
+    }
+    return notes;
+  }
+  // 頁首的提示（清單無效、上次的工作沒收完、安裝紀錄讀不懂）：白話＋代碼
+  function envNotices(d) {
+    var out = [];
+    if (!d || typeof d !== 'object') return out;
+    if (d.manifestError) {
+      var code = d.manifestError.code ? String(d.manifestError.code) : 'UNKNOWN';
+      out.push(t(code === 'NO_ROOT' ? tk('comp.noticeNoRoot') : tk('comp.noticeManifest'), { code: code }));
+    }
+    if (d.stateUnreadable === true) out.push(t(tk('comp.noticeState'), { code: 'COMPONENT_STATE_UNREADABLE' }));
+    if (d.recovery && typeof d.recovery === 'object') {
+      if (typeof d.recovery.id === 'string' && d.recovery.id) out.push(t(tk('comp.noticeRecovery'), { name: compName(d.recovery.id), code: 'RECOVERY_INCOMPLETE' }));
+      else out.push(t(tk('comp.noticeRecoveryBad'), { code: 'COMPONENT_RECOVERY_PENDING' }));
+    }
+    return out;
+  }
+  // 來源頁、授權頁只收 https、不含帳密（伺服器的清單驗證也是這個規則）；其他一律不做成連結
+  function safeHttpsUrl(u) {
+    if (typeof u !== 'string' || u.length > 500) return '';
+    try {
+      var x = new URL(u);
+      return x.protocol === 'https:' && !x.username && !x.password ? x.href : '';
+    } catch (e) {
+      return '';
+    }
+  }
+  function siteName(u) {
+    var safe = safeHttpsUrl(u);
+    return safe ? new URL(safe).hostname.replace(/^www\./, '') : '';
+  }
+
+  // 上半：Node、Claude Code（找不到或自檢沒過時另寫原因）、顯示卡與顯示卡記憶體、磁碟剩餘空間
+  function renderEnvInfo() {
+    var d = state.comp;
+    var env = d && d.env && typeof d.env === 'object' ? d.env : null;
+    $('env-node').textContent = env && typeof env.node === 'string' && env.node ? env.node : '—';
+    var c = env && env.claude && typeof env.claude === 'object' ? env.claude : null;
+    var claudeText = '—';
+    if (state.iso && state.iso.reasonCode === 'CLAUDE_UNUSABLE') claudeText = t(tk('env.claudeUnusable'));
+    else if (c && c.found === true) claudeText = typeof c.version === 'string' && c.version ? t(tk('env.claudeFound'), { v: c.version }) : t(tk('env.claudeFoundNoVer'));
+    else if (claudeMissing()) claudeText = t(tk('env.claudeMissing'));
+    $('env-claude').textContent = claudeText;
+    // 隔離自檢沒過（含找不到 Claude Code）的原因：err.SPAWN_ERROR 說「到環境看原因」就是看這一行；
+    // 伺服器原文放 title（CLAUDE_UNUSABLE 另外直接寫在這一行，見 isoReasonText）
+    var why = isoReasonText(state.iso);
+    var reason = $('env-claude-reason');
+    reason.textContent = why ? t('iso.reason', { msg: why }) : '';
+    setTitle(reason, why && state.iso ? state.iso.reason : '');
+    reason.hidden = !why;
+    // 顯示卡：沒有安裝位置（NO_ROOT）時伺服器不查，顯示 —；查了沒有＝沒有 NVIDIA 顯示卡
+    var gpuText = '—';
+    var noRoot = !!(d && d.manifestError && d.manifestError.code === 'NO_ROOT');
+    if (env && env.gpu && typeof env.gpu.name === 'string') {
+      var vram = Number(env.gpu.vramMb);
+      gpuText = isFinite(vram) && vram > 0 ? t(tk('env.gpuValue'), { name: env.gpu.name, vram: (vram / 1024).toFixed(1) + ' GB' }) : env.gpu.name;
+    } else if (env && !noRoot) {
+      gpuText = t(tk('env.gpuNone'));
+    }
+    $('env-gpu').textContent = gpuText;
+    $('env-disk').textContent = (env && formatSize(env.diskFreeBytes)) || '—';
+  }
+  function renderEnvNotices() {
+    var list = envNotices(state.comp);
+    var sig = JSON.stringify(list);
+    if (sig === envNoticeSig) return; // 一樣就不重畫：role=status 換掉同樣的文字會被再唸一次（每秒輪詢時）
+    envNoticeSig = sig;
+    var box = $('env-notices');
+    box.replaceChildren();
+    list.forEach(function (text) {
+      var b = el('div', 'imt-banner');
+      b.setAttribute('role', 'status');
+      b.appendChild(cloneTpl('tpl-warn'));
+      b.appendChild(el('span', null, text));
+      box.appendChild(b);
+    });
+  }
+  function compButton(text, act, disabled, onClick) {
+    var b = el('button', 'imt-btn', text);
+    b.type = 'button';
+    b.dataset.act = act;
+    b.disabled = !!disabled;
+    b.addEventListener('click', onClick);
+    return b;
+  }
+  function compLinkLine(labelKey, url, text) {
+    var line = el('div', 'imt-comp-cf-line');
+    line.appendChild(document.createTextNode(t(labelKey)));
+    var safe = safeHttpsUrl(url);
+    if (safe && text) {
+      var a = el('a', null, text);
+      a.href = safe;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      setTitle(a, safe);
+      line.appendChild(a);
+    } else {
+      line.appendChild(document.createTextNode(t(tk('comp.cfUnknown'))));
+    }
+    return line;
+  }
+  // 一列的「內容簽名」：除了進度數字以外的全部（含介面語言、確認框、送出中、重新檢查在途、復原沒做完）；簽名沒變就不重建那一列
+  function compRowSig(c) {
+    var job = c.job && typeof c.job === 'object' ? [c.job.action, c.job.phase, c.job.cancelRequested, c.job.cancellable] : null;
+    var plain = {};
+    Object.keys(c).forEach(function (k) { if (k !== 'job') plain[k] = c[k]; });
+    var cf = state.compConfirm && state.compConfirm.id === c.id ? state.compConfirm.action : '';
+    var repair = !!(state.comp && state.comp.recovery && state.comp.recovery.id === c.id);
+    return JSON.stringify([uiLang, !!state.compBusy, compRecheckBusy, repair, cf, job, plain]);
+  }
+  function buildCompRow(c) {
+    var rec = { node: null, track: null, bar: null, num: null };
+    var nameId = 'comp-name-' + c.id;
+    var row = el('div', 'imt-comp');
+    row.dataset.id = c.id;
+    row.tabIndex = -1;
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-labelledby', nameId);
+    var head = el('div', 'imt-comp-head');
+    var text = el('div', 'imt-comp-text');
+    var title = el('div', 'imt-comp-name');
+    var name = el('span', 'imt-row-title', compName(c.id));
+    name.id = nameId;
+    title.appendChild(name);
+    title.appendChild(el('span', 'imt-badge ' + compBadgeClass(c), compStatusText(c)));
+    text.appendChild(title);
+    var uses = compUsesLine(c);
+    if (uses) text.appendChild(el('div', 'imt-row-desc', uses));
+    var meta = compMetaLine(c);
+    if (meta) text.appendChild(el('div', 'imt-row-desc', meta));
+    var notes = compNotes(c);
+    if (notes.length) {
+      var ul = el('ul', 'imt-comp-notes');
+      notes.forEach(function (n) { ul.appendChild(el('li', n.kind ? 'is-' + n.kind : null, n.text)); });
+      text.appendChild(ul);
+    }
+    head.appendChild(text);
+
+    // 按鈕照伺服器的 actions 決定（external、unavailable 都沒有按鈕）；送出中、重新檢查在途時都停用。
+    // 「取消」：伺服器在任何安裝階段都收（不能中途停的階段延到安全點），所以只看 actions.cancel，不看 cancellable
+    var acts = c.actions && typeof c.actions === 'object' ? c.actions : {};
+    var job = c.job && typeof c.job === 'object' ? c.job : null;
+    var busy = !!state.compBusy || compRecheckBusy;
+    var actions = el('div', 'imt-comp-actions');
+    if (job && job.action === 'install') {
+      actions.appendChild(compButton(t(job.cancelRequested ? tk('comp.cancelling') : tk('comp.cancel')), 'cancel',
+        busy || job.cancelRequested === true || acts.cancel !== true,
+        function () { compSend(c.id, 'cancel'); }));
+    }
+    if (acts.install === true) {
+      // 復原沒做完（頁首提示叫人按「修復」）：同一個伺服器工作階段裡 errorCode 是原本的失敗碼，所以也看 recovery
+      var recovering = c.errorCode === 'RECOVERY_INCOMPLETE' || !!(state.comp && state.comp.recovery && state.comp.recovery.id === c.id);
+      var label = recovering ? tk('comp.repair') : c.status !== 'failed' ? tk('comp.install') : tk('comp.retry');
+      actions.appendChild(compButton(t(label), 'install', busy, function () { compOpenConfirm(c.id, 'install'); }));
+    }
+    if (acts.remove === true) {
+      actions.appendChild(compButton(t(tk('comp.remove')), 'remove', busy, function () { compOpenConfirm(c.id, 'remove'); }));
+    }
+    if (actions.children.length) head.appendChild(actions);
+    row.appendChild(head);
+
+    // 進行中：階段文字＋進度條（數字由 updateCompProgress() 原地更新）
+    if (job) {
+      var box = el('div', 'imt-comp-job');
+      var line = el('div', 'imt-comp-job-line');
+      line.appendChild(el('span', null, compPhaseText(job)));
+      rec.num = el('span', 'imt-comp-job-num', '');
+      line.appendChild(rec.num);
+      box.appendChild(line);
+      rec.track = el('div', 'imt-progress');
+      rec.track.setAttribute('role', 'progressbar');
+      rec.track.setAttribute('aria-labelledby', nameId);
+      rec.track.setAttribute('aria-valuemin', '0');
+      rec.track.setAttribute('aria-valuemax', '100');
+      rec.bar = el('div', 'imt-progress-bar');
+      rec.track.appendChild(rec.bar);
+      box.appendChild(rec.track);
+      if (job.cancelRequested === true && job.cancellable !== true) box.appendChild(el('div', 'imt-row-desc', t(tk('comp.cancelDeferred'))));
+      row.appendChild(box);
+    }
+
+    // 確認框（沿用快取「清除」那種卡片內的確認列；Esc＝取消）
+    var cf = state.compConfirm && state.compConfirm.id === c.id ? state.compConfirm.action : '';
+    if (cf === 'install' || cf === 'remove') {
+      var cbox = el('div', 'imt-confirm');
+      cbox.setAttribute('role', 'group');
+      var cfId = 'comp-cf-' + c.id;
+      cbox.setAttribute('aria-labelledby', cfId);
+      var ctext = el('div', 'imt-comp-cf-text');
+      var ctitle = el('div', 'imt-comp-cf-title', t(cf === 'install' ? tk('comp.cfInstall') : tk('comp.cfRemove'), { name: compName(c.id) }));
+      ctitle.id = cfId;
+      ctext.appendChild(ctitle);
+      if (cf === 'install') {
+        ctext.appendChild(el('div', 'imt-comp-cf-line', t(tk('comp.cfDownload'), { size: compSize(c.downloadSize) || t(tk('comp.cfUnknown')) })));
+        ctext.appendChild(el('div', 'imt-comp-cf-line', t(tk('comp.cfInstalled'), { size: compSize(c.installedSize) || t(tk('comp.cfUnknown')) })));
+        ctext.appendChild(compLinkLine(tk('comp.cfSource'), c.sourcePage, siteName(c.sourcePage)));
+        ctext.appendChild(compLinkLine(tk('comp.cfLicense'), c.licensePage, t(tk('comp.cfLicenseLink'))));
+      }
+      cbox.appendChild(ctext);
+      var cacts = el('div', 'imt-actions');
+      cacts.appendChild(compButton(t(tk('comp.cfCancel')), 'cf-cancel', false, function () { compCloseConfirm(true); }));
+      var ok = compButton(t(cf === 'install' ? tk('comp.cfOkInstall') : tk('comp.cfOkRemove')), 'cf-ok', busy, function () { compSend(c.id, cf); });
+      ok.classList.add('imt-btn--primary');
+      cacts.appendChild(ok);
+      cbox.appendChild(cacts);
+      cbox.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') { e.preventDefault(); compCloseConfirm(true); }
+      });
+      row.appendChild(cbox);
+    }
+    rec.node = row;
+    return rec;
+  }
+  function updateCompProgress(rec, job) {
+    if (!rec.track) return;
+    var pct = compProgressPct(job && job.progress);
+    rec.track.classList.toggle('is-indeterminate', pct === null);
+    if (pct === null) {
+      rec.track.removeAttribute('aria-valuenow');
+      rec.bar.style.width = '';
+      rec.num.textContent = '';
+      return;
+    }
+    rec.track.setAttribute('aria-valuenow', String(pct));
+    rec.bar.style.width = pct + '%';
+    rec.num.textContent = t(tk('comp.progress'), { done: formatSize(job.progress.done), total: formatSize(job.progress.total), pct: pct });
+  }
+  // 重建後把焦點放回同一個按鈕；那個按鈕不在了（例如確認後確認框收起）就依序找「取消」、第一個可按的按鈕、整列
+  function compRestoreFocus(rec, act) {
+    var order = [act, 'cancel', 'install', 'remove'];
+    for (var i = 0; i < order.length; i++) {
+      var b = order[i] ? rec.node.querySelector('[data-act="' + order[i] + '"]') : null;
+      if (b && !b.disabled) { b.focus(); return; }
+    }
+    rec.node.focus();
+  }
+  function compFocus(id, act) {
+    var rec = compRows[id];
+    if (rec) compRestoreFocus(rec, act);
+  }
+  // 下半：一列一個元件。沒有資料時顯示一行字（讀取中、讀不到的原因、元件功能停用）
+  function renderCompList() {
+    var list = $('comp-list');
+    var d = state.comp;
+    var comps = d && Array.isArray(d.components) ? d.components.filter(function (c) { return !!c && typeof c.id === 'string'; }) : [];
+    if (!comps.length) {
+      compRows = {};
+      compPlaceholder = true;
+      var text = d ? t(tk('comp.disabled')) : state.compErr ? formatApiError(state.compErr) : t(tk('comp.loading'));
+      var p = el('p', 'imt-empty', text);
+      if (!d && state.compErr) setTitle(p, serverText(state.compErr));
+      list.replaceChildren(p);
+      return;
+    }
+    if (compPlaceholder) { list.replaceChildren(); compPlaceholder = false; }
+    var seen = {};
+    var prev = null;
+    comps.forEach(function (c) {
+      seen[c.id] = true;
+      var sig = compRowSig(c);
+      var rec = compRows[c.id];
+      if (!rec || rec.sig !== sig) {
+        var active = document.activeElement;
+        var restore = rec && active && rec.node.contains(active) ? ((active.dataset && active.dataset.act) || '') : null;
+        var fresh = buildCompRow(c);
+        fresh.sig = sig;
+        if (rec) list.replaceChild(fresh.node, rec.node);
+        else list.appendChild(fresh.node);
+        compRows[c.id] = fresh;
+        rec = fresh;
+        if (restore !== null) compRestoreFocus(fresh, restore);
+      }
+      var want = prev ? prev.nextSibling : list.firstChild;
+      if (rec.node !== want) list.insertBefore(rec.node, want);
+      updateCompProgress(rec, c.job);
+      prev = rec.node;
+    });
+    Object.keys(compRows).forEach(function (id) {
+      if (!seen[id]) { compRows[id].node.remove(); delete compRows[id]; }
+    });
+  }
+  function renderEnv() {
+    renderEnvInfo();
+    renderEnvNotices();
+    renderCompList();
+    renderClaudeMarks();
+  }
+  function stopCompPolling() {
+    clearTimeout(compPollTimer);
+    compPollTimer = null;
+  }
+  // 有工作、在環境頁、分頁可見才排下一次（每次讀完才排，不會疊在一起）
+  function scheduleCompPoll() {
+    stopCompPolling();
+    if (!state.loaded || state.page !== 'env' || document.hidden || !compHasJob(state.comp)) return;
+    compPollTimer = setTimeout(function () {
+      compPollTimer = null;
+      if (state.page === 'env' && !document.hidden) refreshComponents(false);
+    }, COMP_POLL_MS);
+  }
+  // 讀 GET /api/components（recheck＝重跑自檢、重查顯示卡）。每次帶遞增序號：之後又送出的讀取回來前，這次的回應作廢。
+  // 重新檢查在途時，一般重讀（切回分頁、進環境頁、送出後的重讀、輪詢）不發、不取代它：記下來，等重新檢查回來再補讀一次。
+  // 任何一次讀取結束時，沒有重新檢查在途而 env 還掛著「檢查中…」就清掉。
+  // 讀不到時保留上次的資料（有工作就照排下一次）；從來沒讀到就在清單位置顯示原因
+  async function refreshComponents(recheck) {
+    if (!recheck && compRecheckBusy) { compRefreshQueued = true; return; }
+    var seq = ++compSeq;
+    stopCompPolling();
+    if (recheck) {
+      compRecheckBusy = true;
+      compRefreshQueued = false;
+      $('env-recheck').disabled = true;
+      setStatus('env', 'pending', msg('env.rechecking'));
+      renderCompList(); // 各列的動作按鈕停用
+    }
+    var d = null;
+    var failed = null;
+    try {
+      d = await api('GET', '/api/components' + (recheck ? '?recheck=1' : ''), undefined, COMP_LOAD_TIMEOUT_MS);
+    } catch (err) {
+      failed = err;
+    }
+    if (recheck) {
+      compRecheckBusy = false;
+      $('env-recheck').disabled = false;
+    }
+    if (seq !== compSeq) {
+      if (!compRecheckBusy && statusData.env && statusData.env.kind === 'pending') setStatus('env', '', null);
+      if (recheck) renderCompList();
+      return;
+    }
+    if (failed) {
+      state.compErr = failed;
+      if (state.comp || recheck) setStatus('env', 'error', function () { return formatApiError(failed); }, null, serverText(failed));
+    } else {
+      state.comp = d;
+      state.compErr = null;
+      if (recheck) setStatus('env', 'success', msg('status.refreshed'));
+      else if (statusData.env && (statusData.env.kind === 'error' || statusData.env.kind === 'pending')) setStatus('env', '', null);
+    }
+    renderEnv();
+    scheduleCompPoll();
+    if (recheck && compRefreshQueued) {
+      compRefreshQueued = false;
+      await refreshComponents(false);
+    }
+  }
+  function compOpenConfirm(id, action) {
+    if (state.compBusy || compRecheckBusy || (action !== 'install' && action !== 'remove')) return;
+    state.compConfirm = { id: id, action: action };
+    renderCompList();
+    compFocus(id, 'cf-cancel');
+  }
+  function compCloseConfirm(focusBack) {
+    var cf = state.compConfirm;
+    state.compConfirm = null;
+    renderCompList();
+    if (focusBack && cf) compFocus(cf.id, cf.action);
+  }
+  // 送出安裝／移除／取消（回 202，之後靠輪詢看進度）；錯誤碼照字典說明（不認得的顯示通用句＋代碼）。
+  // 逾時用元件 GET 的長逾時（伺服器開始工作前要先跑自檢）；還是逾時的話，送出後那次重讀若看到工作在跑＝其實開始了，清掉錯誤。
+  // 取消：伺服器回 deferred（這一步不能中途停）就說會在這一步結束後停下並還原
+  async function compSend(id, action) {
+    if (COMP_ACTIONS.indexOf(action) === -1 || state.compBusy || compRecheckBusy) return;
+    state.compBusy = { id: id, action: action };
+    state.compConfirm = null;
+    setStatus('comp', 'pending', msg('comp.sending'));
+    renderCompList();
+    var body = action === 'cancel' ? { id: id } : { id: id, confirm: true };
+    var timedOut = false;
+    try {
+      var r = await api('POST', '/api/components/' + action, body, COMP_LOAD_TIMEOUT_MS);
+      if (action === 'cancel' && r && r.deferred === true) setStatus('comp', 'success', msg('comp.cancelQueued'));
+      else setStatus('comp', '', null);
+    } catch (err) {
+      timedOut = !!(err && err.code === 'REQUEST_TIMEOUT');
+      setStatus('comp', 'error', function () { return formatApiError(err); }, null, serverText(err));
+    }
+    state.compBusy = null;
+    await refreshComponents(false);
+    if (timedOut) {
+      var job = state.comp && state.comp.job;
+      var started = !!(job && job.id === id && (action === 'cancel' ? job.cancelRequested === true : job.action === action));
+      if (started) setStatus('comp', '', null);
+    }
+  }
+  $('env-recheck').addEventListener('click', function () {
+    if (compRecheckBusy) return;
+    refreshComponents(true);
+    refreshClaudeStatus();
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) { stopCompPolling(); return; }
+    if (state.loaded && state.page === 'env') refreshComponents(false);
+  });
+
   /* ================= 分頁切換 ================= */
   var navLinks = Array.prototype.slice.call(document.querySelectorAll('.imt-nav-item'));
   function route() {
@@ -6507,6 +7672,12 @@
       if (changed) window.scrollTo(0, 0);
     }
     if (state.loaded && changed && plamoPage(page)) refreshLiveStatus();
+    // 環境頁：進頁時讀一次元件與 Claude 的狀態（之後有工作才每秒重讀）；離開就停、收起確認框（重畫，回來時才不會還留著）
+    if (state.loaded && changed && page === 'env') { refreshComponents(false); refreshClaudeStatus(); }
+    if (page !== 'env') {
+      stopCompPolling();
+      if (state.compConfirm) { state.compConfirm = null; renderCompList(); }
+    }
     syncPolling();
   }
   window.addEventListener('hashchange', route);
@@ -6539,6 +7710,7 @@
       state.page = null;
       route();
       loadShellNeeded(); // 不等它：只影響「外殼較舊」那一則提示
+      refreshClaudeStatus(); // 不等它：只影響「需要 Claude Code」的標示
     } catch (err) {
       state.loaded = false;
       state.fatalErr = err;

@@ -408,7 +408,7 @@ test('影片字幕：側欄項目在「服務與功能」群組、「模型」�
   assert.match(page, /\shidden[\s>]/);
   assert.equal(attrOf(page, 'data-page'), 'subtitles');
   const PAGES = run({ vars: ['PAGES'] }, 'PAGES');
-  assert.deepEqual(PAGES, ['general', 'subtitles', 'models', 'server']);
+  assert.deepEqual(PAGES, ['general', 'subtitles', 'models', 'env', 'server']);
 });
 
 test('影片字幕：舊伺服器（沒有 settings.subtitles）時 #subtitles 落在基本設定、其他分頁照常', () => {
@@ -716,7 +716,7 @@ test('懸浮球：側欄項目在「基礎功能」群組、基本設定下方�
   assert.match(page, /\shidden[\s>]/);
   assert.equal(attrOf(page, 'data-page'), 'floating-ball');
   const ALL_PAGES = run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES');
-  assert.deepEqual([...ALL_PAGES].sort(), ['floating-ball', 'general', 'image', 'input', 'live', 'models', 'selection', 'server', 'subtitles', 'write']);
+  assert.deepEqual([...ALL_PAGES].sort(), ['env', 'floating-ball', 'general', 'image', 'input', 'live', 'models', 'selection', 'server', 'subtitles', 'write']);
   // route() 與 load() 藏／顯分頁時要涵蓋懸浮球分頁
   assert.match(extractFn('route'), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = p !== page; \}\);/);
   assert.match(loadSrc(), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = true; \}\);/);
@@ -1287,7 +1287,7 @@ test('反白翻譯：側欄項目在「基礎功能」群組、懸浮球下方�
   const page = markupTag('page-selection');
   assert.match(page, /\shidden[\s>]/);
   assert.equal(attrOf(page, 'data-page'), 'selection');
-  assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'server']);
+  assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'env', 'server']);
   assert.ok(run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES').includes('selection'));
   for (const id of ['st-selection', 'st-sel-sites']) markupTag(id);
   assert.ok(markup.includes('id="h-sel-trigger"'), '觸發方式的標題要在');
@@ -1768,7 +1768,7 @@ test('輸入框翻譯：側欄項目在「基礎功能」群組、反白翻譯�
   const page = markupTag('page-input');
   assert.match(page, /\shidden[\s>]/);
   assert.equal(attrOf(page, 'data-page'), 'input');
-  assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'server']);
+  assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'env', 'server']);
   assert.ok(run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES').includes('input'));
   for (const id of ['st-input', 'st-inp-sites', 'slot-inp-target', 'slot-inp-shortcut', 'lbl-inp-target', 'lbl-inp-shortcut']) markupTag(id);
   assert.ok(markup.includes('<symbol id="i-input"'), '圖示');
@@ -2070,7 +2070,7 @@ test('寫作輔助：側欄項目在「基礎功能」群組、輸入框翻譯�
   const page = markupTag('page-write');
   assert.match(page, /\shidden[\s>]/);
   assert.equal(attrOf(page, 'data-page'), 'write');
-  assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'server']);
+  assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'env', 'server']);
   assert.ok(run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES').includes('write'));
   for (const id of ['st-write', 'st-wrt-sites', 'slot-wrt-shortcut', 'slot-wrt-target', 'slot-wrt-tone', 'lbl-wrt-shortcut', 'lbl-wrt-target', 'lbl-wrt-tone',
     'row-wrt-how', 'row-wrt-reply', 'row-wrt-insert']) markupTag(id);
@@ -2798,7 +2798,7 @@ test('圖片翻譯：側欄項目在「服務與功能」群組、影片字幕�
   const page = markupTag('page-image');
   assert.match(page, /\shidden[\s>]/);
   assert.equal(attrOf(page, 'data-page'), 'image');
-  assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'server']);
+  assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'env', 'server']);
   assert.ok(run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES').includes('image'));
   const card = HTML.slice(HTML.indexOf('id="h-img"'), HTML.indexOf('id="st-image"'));
   const order = ['img-us-gate', 'sw-img-enabled', 'in-img-min-size', 'sw-img-thinking', 'row-img-how'].map((id) => card.indexOf(`id="${id}"`));
@@ -3245,6 +3245,7 @@ test('直播字幕：renderLive() 依伺服器有沒有 settings.live 藏／顯�
       ddLiveModel: dd('model'), ddLiveWhisper: dd('whisper'), ddLiveShortcut: dd('shortcut'),
       renderLiveFast: () => {}, // 快速模式的列另有測試
       renderLiveAsr: () => {}, // 辨識引擎的列另有測試
+      renderClaudeMarks: () => {}, // 「需要 Claude Code」的標示另有測試
     };
     run({ fns: [...LIVE_FNS, 'renderLive'], vars: ['LIVE_SWITCHES', 'LIVE_NUMBER_FIELDS'], env }, 'renderLive()');
     return { nodes, switches, numbers, values, calls };
@@ -4324,4 +4325,751 @@ test('修改快取：儲存失敗 → 留著草稿與錯誤；送出後已換到
   h.ce.editing = null;   // 送出途中被重新搜尋關掉
   await p;
   assert.deepEqual(h.statuses, [{ key: 'ce', kind: 'error', text: 'ce.badText' }]);
+});
+
+// ---------------------------------------------------------------------------
+// 環境分頁與可選元件（plans/imt-lite-dist-stage2.md 第 2 包「2b 設定頁與 Claude 可選」）
+// ---------------------------------------------------------------------------
+
+const COMPONENTS_SRC = fs.readFileSync(path.join(__dirname, '..', 'components.js'), 'utf8');
+const componentsMod = require('../components');
+
+// 只夠 buildCompRow()／renderCompList() 用的假 DOM（元素、文字節點、data-act 查詢、焦點）
+function fakeDom() {
+  const doc = { activeElement: null };
+  class FakeNode {
+    constructor(tag) {
+      this.tagName = tag; this.children = []; this.attrs = {}; this.dataset = {}; this.className = ''; this._text = '';
+      this.listeners = {}; this.style = {}; this.parentNode = null; this.disabled = false; this.hidden = false;
+      const self = this;
+      const list = () => self.className.split(/\s+/).filter(Boolean);
+      this.classList = {
+        add: (c) => { if (!list().includes(c)) self.className = [...list(), c].join(' '); },
+        remove: (c) => { self.className = list().filter((x) => x !== c).join(' '); },
+        contains: (c) => list().includes(c),
+        toggle: (c, on) => { if (on === undefined ? !list().includes(c) : on) self.classList.add(c); else self.classList.remove(c); },
+      };
+    }
+    appendChild(n) { if (n.parentNode) n.parentNode._detach(n); n.parentNode = this; this.children.push(n); return n; }
+    _detach(n) { this.children = this.children.filter((x) => x !== n); n.parentNode = null; }
+    insertBefore(n, ref) {
+      if (n.parentNode) n.parentNode._detach(n);
+      const i = ref ? this.children.indexOf(ref) : -1;
+      n.parentNode = this;
+      if (i < 0) this.children.push(n); else this.children.splice(i, 0, n);
+      return n;
+    }
+    replaceChild(n, old) { const i = this.children.indexOf(old); n.parentNode = this; old.parentNode = null; this.children[i] = n; return old; }
+    replaceChildren(...nodes) { this.children.forEach((c) => { c.parentNode = null; }); this.children = []; nodes.forEach((n) => this.appendChild(n)); }
+    remove() { if (this.parentNode) this.parentNode._detach(this); }
+    get firstChild() { return this.children[0] || null; }
+    get nextSibling() { if (!this.parentNode) return null; const s = this.parentNode.children; return s[s.indexOf(this) + 1] || null; }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    removeAttribute(k) { delete this.attrs[k]; }
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+    click() { (this.listeners.click || []).forEach((fn) => fn({})); }
+    get textContent() { return this._text + this.children.map((c) => c.textContent).join(''); }
+    set textContent(v) { this._text = String(v); this.children = []; }
+    focus() { doc.activeElement = this; }
+    contains(n) { for (let x = n; x; x = x.parentNode) if (x === this) return true; return false; }
+    all() { return this.children.flatMap((c) => (c instanceof FakeNode ? [c, ...c.all()] : [])); }
+    querySelector(sel) {
+      const m = /^\[data-act="([^"]+)"\]$/.exec(sel);
+      assert.ok(m, `假 DOM 只認 [data-act="..."]：${sel}`);
+      return this.all().find((n) => n.dataset.act === m[1]) || null;
+    }
+    buttons() { return this.all().filter((n) => n.tagName === 'button'); }
+    links() { return this.all().filter((n) => n.tagName === 'a'); }
+  }
+  doc.createElement = (tag) => new FakeNode(tag);
+  doc.createTextNode = (s) => ({ textContent: String(s), parentNode: null });
+  return { document: doc, FakeNode };
+}
+
+const COMP_VARS = ['COMP_ACTIONS', 'COMP_NAMES', 'COMP_STATUS', 'COMP_PHASES', 'COMP_BLOCKERS', 'COMP_WARNINGS', 'COMP_FEATURES', 'COMP_MANUAL', 'COMP_PLAMO_FILES'];
+const COMP_ROW_FNS = ['el', 'hasOwn', 'setTitle', 'formatSize', 'compSize', 'compName', 'compStatusText', 'compBadgeClass', 'compPhaseText', 'compProgressPct', 'compList',
+  'compMetaLine', 'compUsesLine', 'compNotes', 'safeHttpsUrl', 'siteName', 'compButton', 'compLinkLine', 'compRowSig', 'buildCompRow', 'updateCompProgress',
+  'compRestoreFocus', 'renderCompList'];
+const tVars = (k, vars) => (vars ? `${k}|${JSON.stringify(vars)}` : k);
+// 組一個能畫元件列的環境；回傳畫列的函式與假 DOM
+function compHarness({ state = {}, calls = [], recheckBusy = false } = {}) {
+  const dom = fakeDom();
+  const list = dom.document.createElement('div');
+  const env = {
+    document: dom.document, state: { compBusy: null, compConfirm: null, comp: null, compErr: null, ...state }, uiLang: 'zh-TW',
+    t: tVars, tk: tkId, formatApiError: (e) => `err:${e.code}`, serverText: () => '', $: (id) => (id === 'comp-list' ? list : null),
+    compRows: {}, compPlaceholder: false, compRecheckBusy: recheckBusy,
+    compSend: (id, action) => calls.push(['send', id, action]),
+    compOpenConfirm: (id, action) => calls.push(['open', id, action]),
+    compCloseConfirm: (focusBack) => calls.push(['close', focusBack]),
+  };
+  const src = [...COMP_VARS.map(extractVar), ...COMP_ROW_FNS.map(extractFn)].join('\n');
+  const names = Object.keys(env);
+  // eslint-disable-next-line no-new-func
+  const api = new Function(...names, `${src}\nreturn { buildCompRow, renderCompList, compNotes, rows: () => compRows };`)(...names.map((k) => env[k]));
+  return { ...api, env, dom, list, calls };
+}
+const compBase = (over = {}) => ({
+  id: 'python-env', status: 'missing', version: null, availableVersion: null, downloadSize: null, installedSize: null, sourcePage: null, licensePage: null,
+  features: ['image', 'live'], deps: [], blockers: [], warnings: [], errorCode: null, effective: { using: 'managed' },
+  actions: { install: false, remove: false, cancel: false }, job: null, ...over,
+});
+
+test('環境分頁：側欄項目在「更多」群組、伺服器之前，固定顯示（不藏）；分頁一開始隱藏；PAGES 有 env、#env 可以直接進', () => {
+  assert.match(markup, /<a class="imt-nav-item" href="#env" data-page="env">/, '側欄有 #env 項目，而且沒有 hidden');
+  const group = markup.match(/<div class="imt-nav-group">(?:(?!<div class="imt-nav-group">)[\s\S])*?data-i18n="nav\.groupMore"[\s\S]*?<\/div>/);
+  assert.ok(group && group[0].indexOf('href="#env"') >= 0 && group[0].indexOf('href="#env"') < group[0].indexOf('href="#server"'), '在「更多」群組、伺服器上方');
+  assert.match(markupTag('page-env'), /\shidden[\s>]/);
+  assert.ok(run({ vars: ['PAGES'] }, 'PAGES').includes('env'));
+  const { resolvePage } = run({ vars: ['PAGES'], fns: ['subtitlesAvailable', 'floatingBallAvailable', 'selectionAvailable', 'inputAvailable', 'writeAvailable', 'imageAvailable', 'liveAvailable', 'resolvePage'] }, '{ resolvePage }');
+  assert.equal(resolvePage('#env', {}), 'env', '舊伺服器（設定沒有新區塊）也進得去');
+  assert.equal(resolvePage('#env', null), 'env');
+  for (const id of ['env-recheck', 'env-node', 'env-claude', 'env-claude-reason', 'env-gpu', 'env-disk', 'env-notices', 'comp-list', 'st-env', 'st-comp', 'env-claude-banner']) markupTag(id);
+  assert.equal(attrOf(markupTag('env-claude-banner'), 'class'), 'imt-banner', '提示沿用 .imt-banner');
+  assert.match(markup, /<a href="#models" data-i18n="claude\.envNoticeLink"><\/a>/, '環境頁的提示附到「模型」分頁的連結');
+});
+
+test('可選元件的字典：每個請求錯誤碼與工作失敗碼（取自 components.js）都有 err.*，COMPONENT_MAINTENANCE 也有；不認得的碼顯示通用句＋代碼', () => {
+  const codes = new Set(['COMPONENT_MAINTENANCE', 'RECOVERY_INCOMPLETE', 'COMPONENT_DAMAGED', 'CONFIRM_REQUIRED', 'COMPONENTS_DISABLED']);
+  for (const m of COMPONENTS_SRC.matchAll(/new ComponentError\('([A-Z_]+)'/g)) codes.add(m[1]);
+  for (const m of COMPONENTS_SRC.matchAll(/httpErr\(\d{3}, '([A-Z_]+)'/g)) codes.add(m[1]);
+  for (const m of COMPONENTS_SRC.matchAll(/'(COMPONENT_[A-Z_]+)'/g)) codes.add(m[1]);
+  assert.ok(codes.has('COMPONENT_PIN_CONFLICT') && codes.has('COMPONENT_BUSY') && codes.has('COMPONENT_HASH_MISMATCH') && codes.has('COMPONENT_INSTALLER_FAILED'), '抽取壞了');
+  const missing = [...codes].filter((c) => !KEYS.includes(`err.${c}`));
+  assert.deepEqual(missing, []);
+  assert.equal(I18N['zh-TW']['err.COMPONENT_MAINTENANCE'], componentsMod.MAINTENANCE_MESSAGE, '和伺服器的訊息同一句');
+  const formatApiError = run({ fns: ['formatApiError'], env: { hasKey: (k) => k === 'err.COMPONENT_BUSY', t: tVars } }, 'formatApiError');
+  assert.equal(formatApiError({ code: 'COMPONENT_BUSY' }), 'err.COMPONENT_BUSY');
+  assert.equal(formatApiError({ code: 'COMPONENT_SOMETHING_NEW' }), 'error.generic|{"code":"COMPONENT_SOMETHING_NEW"}');
+});
+
+test('可選元件的對照表：代號、狀態、階段、原因碼、功能都和 components.js 一致（每個都有字典鍵）', () => {
+  const v = run({ vars: COMP_VARS, env: { tk: tkId } }, `{ ${COMP_VARS.join(', ')} }`);
+  assert.deepEqual(Object.keys(v.COMP_NAMES).sort(), [...componentsMod.COMPONENT_IDS].sort());
+  assert.deepEqual(Object.keys(v.COMP_STATUS).sort(), ['blocked', 'external', 'failed', 'installed', 'installing', 'missing', 'removing', 'unavailable']);
+  const phases = new Set();
+  for (const m of COMPONENTS_SRC.matchAll(/setPhase\('([a-z-]+)'\)|phase: '([a-z-]+)'/g)) phases.add(m[1] || m[2]);
+  assert.ok(phases.size >= 14, '抽取壞了');
+  assert.deepEqual([...phases].filter((p) => !Object.prototype.hasOwnProperty.call(v.COMP_PHASES, p)), [], '每個階段都有文字');
+  const blockers = new Set();
+  for (const m of COMPONENTS_SRC.matchAll(/blockers\.push\('([A-Z_]+)'\)/g)) blockers.add(m[1]);
+  for (const def of Object.values(componentsMod.DEFS)) for (const d of def.deps) blockers.add(`NEEDS_${d.toUpperCase().replace(/-/g, '_')}`);
+  assert.deepEqual([...blockers].sort(), Object.keys(v.COMP_BLOCKERS).sort());
+  const warnings = [...COMPONENTS_SRC.matchAll(/warnings\.push\('([A-Z_]+)'\)/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(warnings)].sort(), Object.keys(v.COMP_WARNINGS).sort());
+  const feats = new Set(Object.values(componentsMod.DEFS).flatMap((d) => d.features));
+  assert.deepEqual([...feats].sort(), Object.keys(v.COMP_FEATURES).sort());
+  assert.deepEqual(Object.keys(v.COMP_MANUAL).sort(), [...componentsMod.COMPONENT_IDS].sort());
+  const { PLAMO_MODEL_FILES } = require('../live-plamo');
+  assert.deepEqual(v.COMP_PLAMO_FILES, { 'plamo-2b': PLAMO_MODEL_FILES['2b'], 'plamo-8b': PLAMO_MODEL_FILES['8b'] }, '手動放檔的檔名＝live-plamo.js 找的檔名');
+  for (const table of [v.COMP_NAMES, v.COMP_STATUS, v.COMP_PHASES, v.COMP_BLOCKERS, v.COMP_WARNINGS, v.COMP_FEATURES, v.COMP_MANUAL]) {
+    for (const k of Object.values(table)) assert.ok(KEYS.includes(k), k);
+  }
+  for (const lang of LANGS) {
+    assert.ok(I18N[lang]['comp.manualPlamo'].includes('{file}') && I18N[lang]['comp.manualPlamo'].includes('plamo\\models\\'), `${lang} PLaMo 手動放檔的位置`);
+    assert.ok(I18N[lang]['comp.manualLlama'].includes('plamo\\llama\\'), `${lang} llama-server 手動放檔的位置`);
+  }
+});
+
+test('可選元件的文案：external／unavailable／EXTERNAL_ENV／自訂路徑失效／沒有顯示卡／Claude 提示照計畫寫；err.SPAWN_ERROR 指到「環境」、CLAUDE_NOT_FOUND 寫做法', () => {
+  const zh = I18N['zh-TW'];
+  assert.equal(zh['comp.stExternal'], '已經有了（不是由這裡安裝）');
+  assert.equal(zh['comp.stUnavailable'], '還不能自動安裝');
+  assert.equal(zh['comp.bkExternalEnv'], '這個 Python 環境不是由這裡安裝的：請手動補套件，或把它改名後由這裡重新安裝');
+  assert.match(zh['comp.customMissing'], /找不到；在這裡安裝不會讓功能恢復，要先把 config\.json 裡那個鍵清空/);
+  assert.equal(zh['comp.warnNoGpu'], '沒有顯示卡會用 CPU，很慢');
+  assert.match(zh['claude.envNotice'], /沒有 Claude Code 也能用.*Google 翻譯.*NVIDIA 顯示卡.*本機模型/);
+  assert.equal(zh['claude.needTag'], '需要 Claude Code');
+  assert.equal(zh['err.SPAWN_ERROR'], '無法啟動 Claude Code。請到設定頁的「環境」分頁看原因');
+  assert.equal(zh['isoReason.CLAUDE_NOT_FOUND'], '找不到 Claude Code。請安裝 Claude Code，或到「模型」改用其他引擎');
+  assert.match(I18N.en['err.SPAWN_ERROR'], /Environment/);
+  assert.match(I18N.ja['err.SPAWN_ERROR'], /環境/);
+  for (const lang of LANGS) assert.match(I18N[lang]['isoReason.CLAUDE_NOT_FOUND'], /Claude Code/);
+});
+
+test('formatSize：1 GB 以上用 GB（一位小數），以下用 MB（100 MB 以上取整數）；不是數字回 null', () => {
+  const formatSize = run({ fns: ['formatSize'] }, 'formatSize');
+  assert.equal(formatSize(0), '0.0 MB');
+  assert.equal(formatSize(25 * 1048576), '25.0 MB');
+  assert.equal(formatSize(512.4 * 1048576), '512 MB');
+  assert.equal(formatSize(1073741824), '1.0 GB');
+  assert.equal(formatSize(2.56 * 1073741824), '2.6 GB');
+  for (const bad of [null, undefined, '', 'x', -1, NaN, Infinity]) assert.equal(formatSize(bad), null, String(bad));
+});
+
+test('環境頁的輪詢：有工作、在環境頁、分頁可見才每秒排一次；沒有工作、別的分頁、不可見都不排；離開環境頁會停', () => {
+  function timersFor(comp, { page = 'env', hidden = false, loaded = true } = {}) {
+    const timers = [];
+    const env = {
+      state: { comp, page, loaded }, document: { hidden }, compPollTimer: null,
+      setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, refreshComponents() {},
+    };
+    run({ vars: ['COMP_POLL_MS'], fns: ['compHasJob', 'stopCompPolling', 'scheduleCompPoll'], env }, 'scheduleCompPoll()');
+    return timers;
+  }
+  const job = { id: 'asr', action: 'install', phase: 'download', progress: { done: 1, total: 2 }, cancelRequested: false, cancellable: true };
+  assert.deepEqual(timersFor({ job, components: [] }), [1000]);
+  assert.deepEqual(timersFor({ job: null, components: [{ id: 'asr', job }] }), [1000], '只有元件上有 job 也算');
+  assert.deepEqual(timersFor({ job: { ...job, action: 'recover', phase: 'recovering' }, components: [] }), [1000], '啟動時的復原也輪詢');
+  assert.deepEqual(timersFor({ job: null, components: [{ id: 'asr', job: null }] }), [], '沒有工作不輪詢');
+  assert.deepEqual(timersFor(null), []);
+  assert.deepEqual(timersFor({ job, components: [] }, { page: 'server' }), [], '不在環境頁');
+  assert.deepEqual(timersFor({ job, components: [] }, { hidden: true }), [], '分頁不可見');
+  assert.deepEqual(timersFor({ job, components: [] }, { loaded: false }), []);
+  const route = extractFn('route');
+  assert.match(route, /if \(state\.loaded && changed && page === 'env'\) \{ refreshComponents\(false\); refreshClaudeStatus\(\); \}/, '進環境頁讀一次');
+  assert.match(route, /if \(page !== 'env'\) \{\s*stopCompPolling\(\);/, '離開就停');
+});
+
+test('環境頁的讀取：成功就畫、排下一次；讀不到保留上次資料；「重新檢查」帶 ?recheck=1；舊的回應（之後又送出新的讀取）作廢', async () => {
+  const calls = [];
+  const replies = [];
+  const statuses = [];
+  const state = { comp: null, compErr: null, page: 'env', loaded: true };
+  const env = {
+    state, statusData: {}, compSeq: 0, compRecheckBusy: false, compRefreshQueued: false, COMP_LOAD_TIMEOUT_MS: 120000, renderCompList() {},
+    api: (method, url) => { calls.push(`${method} ${url}`); return replies.shift()(); },
+    $: () => ({ disabled: false }), msg: (k) => () => k, formatApiError: (e) => e.code, serverText: () => '',
+    setStatus: (key, kind, text) => statuses.push([key, kind, typeof text === 'function' ? text() : text]),
+    renderEnv: () => calls.push('render'), scheduleCompPoll: () => calls.push('schedule'), stopCompPolling() {},
+  };
+  const names = Object.keys(env);
+  // eslint-disable-next-line no-new-func
+  const refresh = new Function(...names, `${extractAsyncFn('refreshComponents')}\nreturn refreshComponents;`)(...names.map((k) => env[k]));
+  replies.push(async () => ({ components: [{ id: 'asr' }] }));
+  await refresh(false);
+  assert.deepEqual(calls, ['GET /api/components', 'render', 'schedule']);
+  assert.deepEqual(state.comp, { components: [{ id: 'asr' }] });
+  calls.length = 0;
+  replies.push(async () => { throw Object.assign(new Error('x'), { code: 'NETWORK' }); });
+  await refresh(false);
+  assert.deepEqual(state.comp, { components: [{ id: 'asr' }] }, '讀不到保留上次的資料');
+  assert.equal(state.compErr.code, 'NETWORK');
+  assert.deepEqual(statuses.pop(), ['env', 'error', 'NETWORK']);
+  calls.length = 0;
+  replies.push(async () => ({ components: [] }));
+  await refresh(true);
+  assert.deepEqual(calls, ['GET /api/components?recheck=1', 'render', 'schedule']);
+  assert.deepEqual(statuses.slice(-2), [['env', 'pending', 'env.rechecking'], ['env', 'success', 'status.refreshed']]);
+  let release;
+  replies.push(() => new Promise((r) => { release = () => r({ components: [{ id: 'old' }] }); }));
+  replies.push(async () => ({ components: [{ id: 'new' }] }));
+  const p1 = refresh(false);
+  await refresh(false);
+  release();
+  await p1;
+  assert.deepEqual(state.comp, { components: [{ id: 'new' }] }, '先送出、後回來的舊讀取作廢');
+});
+
+test('安裝／移除／取消：POST 的路徑與內文只有 { id, confirm: true }（取消只有 { id }）；錯誤碼照字典顯示；送出後重讀；不認得的動作不送', async () => {
+  async function send(id, action, fail) {
+    const calls = [];
+    const statuses = [];
+    const state = { compBusy: null, compConfirm: { id, action }, comp: null };
+    const env = {
+      state, COMP_ACTIONS: run({ vars: ['COMP_ACTIONS'] }, 'COMP_ACTIONS'), LOAD_TIMEOUT_MS: 8000, COMP_LOAD_TIMEOUT_MS: 120000, compRecheckBusy: false,
+      api: async (method, url, body) => { calls.push([method, url, body]); if (fail) throw Object.assign(new Error(), { code: fail }); return { ok: true }; },
+      msg: (k) => () => k, formatApiError: (e) => `err:${e.code}`, serverText: () => '',
+      setStatus: (key, kind, text) => statuses.push([key, kind, typeof text === 'function' ? text() : text]),
+      renderCompList() { calls.push(['render', state.compBusy && state.compBusy.action, state.compConfirm]); },
+      refreshComponents: async () => { calls.push(['refresh', state.compBusy]); },
+    };
+    const names = Object.keys(env);
+    // eslint-disable-next-line no-new-func
+    const f = new Function(...names, `${extractAsyncFn('compSend')}\nreturn compSend;`)(...names.map((k) => env[k]));
+    await f(id, action);
+    return { calls, statuses };
+  }
+  let r = await send('image-render', 'install');
+  assert.deepEqual(r.calls, [['render', 'install', null], ['POST', '/api/components/install', { id: 'image-render', confirm: true }], ['refresh', null]], '送出前收起確認框、標示送出中；送完重讀');
+  r = await send('asr', 'remove');
+  assert.deepEqual(r.calls[1], ['POST', '/api/components/remove', { id: 'asr', confirm: true }]);
+  r = await send('asr', 'cancel');
+  assert.deepEqual(r.calls[1], ['POST', '/api/components/cancel', { id: 'asr' }]);
+  r = await send('asr', 'install', 'COMPONENT_IN_USE');
+  assert.deepEqual(r.statuses.pop(), ['comp', 'error', 'err:COMPONENT_IN_USE']);
+  assert.deepEqual(r.calls.pop(), ['refresh', null], '失敗也重讀');
+  r = await send('asr', 'upgrade');
+  assert.deepEqual(r.calls, [], '不認得的動作不送');
+});
+
+test('元件列：external 只顯示「已經有了」沒有按鈕；unavailable 寫手動放檔的位置；blocked 逐條列原因；按鈕照 actions', () => {
+  let h = compHarness();
+  let row = h.buildCompRow(compBase({ status: 'external', version: '3.13.1', availableVersion: '3.13.1' })).node;
+  assert.deepEqual(row.buttons(), []);
+  assert.ok(!row.textContent.includes('comp.version'), 'external 不列版本（伺服器回的是清單上的版本，不是手動裝的那一份）');
+  assert.ok(h.buildCompRow(compBase({ status: 'missing', version: '3.13.1', availableVersion: '3.13.1' })).node.textContent.includes('comp.version|{"v":"3.13.1"}'), '沒裝的列可以裝的版本');
+  assert.match(row.textContent, /comp\.stExternal/);
+  assert.ok(row.textContent.includes('comp.usedBy|{"list":"task.imagecomp.listSeptask.live"}'), '列出用到它的功能');
+  row = h.buildCompRow(compBase({ id: 'plamo-2b', status: 'unavailable', features: ['plamo'], deps: ['llama-server'], blockers: ['NEEDS_LLAMA_SERVER'] })).node;
+  assert.deepEqual(row.buttons(), []);
+  assert.ok(row.textContent.includes('comp.manualPlamo|{"file":"plamo-3-translate-2b-Q4_K_M.gguf"}'));
+  assert.ok(row.textContent.includes('comp.needs|{"list":"comp.nameLlama"}'));
+  row = h.buildCompRow(compBase({ id: 'image-render', status: 'blocked', blockers: ['EXTERNAL_ENV', 'LOW_DISK', 'SOMETHING_NEW'] })).node;
+  assert.deepEqual(row.buttons(), []);
+  const text = row.textContent;
+  assert.ok(text.includes('comp.bkExternalEnv') && text.includes('comp.bkLowDisk') && text.includes('comp.bkUnknown|{"code":"SOMETHING_NEW"}'), '每條原因都列、不認得的顯示代碼');
+  row = h.buildCompRow(compBase({ status: 'installed', version: '3.13.1', downloadSize: 26214400, installedSize: 104857600, actions: { install: false, remove: true, cancel: false } })).node;
+  assert.deepEqual(row.buttons().map((b) => [b.dataset.act, b.textContent]), [['remove', 'comp.remove']]);
+  assert.ok(row.textContent.includes('comp.version|{"v":"3.13.1"}iso.sepcomp.download|{"size":"25.0 MB"}iso.sepcomp.installedSize|{"size":"100 MB"}'));
+  row = h.buildCompRow(compBase({ actions: { install: true, remove: false, cancel: false } })).node;
+  assert.deepEqual(row.buttons().map((b) => b.textContent), ['comp.install']);
+  row.buttons()[0].click();
+  assert.deepEqual(h.calls.pop(), ['open', 'python-env', 'install'], '按安裝先打開確認框，不直接送');
+  row = h.buildCompRow(compBase({ status: 'failed', errorCode: 'COMPONENT_HASH_MISMATCH', actions: { install: true, remove: false, cancel: false } })).node;
+  assert.deepEqual(row.buttons().map((b) => b.textContent), ['comp.retry'], '失敗＝再試一次');
+  assert.ok(row.textContent.includes('comp.failedReason|{"reason":"err:COMPONENT_HASH_MISMATCH"}'));
+  row = h.buildCompRow(compBase({ status: 'failed', errorCode: 'RECOVERY_INCOMPLETE', actions: { install: true, remove: true, cancel: false } })).node;
+  assert.deepEqual(row.buttons().map((b) => b.textContent), ['comp.repair', 'comp.remove'], '沒收完＝修復');
+  h = compHarness({ state: { compBusy: { id: 'asr', action: 'install' } } });
+  row = h.buildCompRow(compBase({ actions: { install: true, remove: false, cancel: false } })).node;
+  assert.equal(row.buttons()[0].disabled, true, '送出中其他按鈕都灰');
+});
+
+test('元件列：自訂路徑（有效／失效）、沒有顯示卡的提醒、上次移除失敗的原因', () => {
+  const h = compHarness();
+  let notes = h.compNotes(compBase({ status: 'external', effective: { using: 'custom', customFound: true } }));
+  assert.deepEqual(notes, [{ kind: '', text: 'comp.customOk' }]);
+  notes = h.compNotes(compBase({ id: 'asr', status: 'external', effective: { using: 'custom', customFound: false }, warnings: ['NO_NVIDIA_GPU'] }));
+  assert.deepEqual(notes, [{ kind: 'bad', text: 'comp.customMissing' }, { kind: 'warn', text: 'comp.warnNoGpu' }]);
+  notes = h.compNotes(compBase({ status: 'installed', errorCode: 'COMPONENT_UNINSTALL_FAILED' }));
+  assert.deepEqual(notes, [{ kind: 'bad', text: 'comp.lastError|{"reason":"err:COMPONENT_UNINSTALL_FAILED"}' }]);
+  notes = h.compNotes(compBase({ status: 'installing', errorCode: 'X', job: { action: 'install', phase: 'download' } }));
+  assert.deepEqual(notes, [], '進行中不顯示舊的錯誤');
+});
+
+test('元件列：進行中顯示階段文字＋進度條（有數字就是百分比、沒有就是不確定進度），「取消」照 actions.cancel 可按，取消中顯示「取消中…」', () => {
+  const h = compHarness();
+  const job = { id: 'asr', action: 'install', phase: 'download', progress: { done: 524288000, total: 1048576000 }, cancelRequested: false, cancellable: true };
+  let rec = h.buildCompRow(compBase({ id: 'asr', status: 'installing', job, actions: { install: false, remove: false, cancel: true } }));
+  assert.deepEqual(rec.node.buttons().map((b) => [b.textContent, b.disabled]), [['comp.cancel', false]]);
+  assert.match(rec.node.textContent, /comp\.phDownload/);
+  rec.node.buttons()[0].click();
+  assert.deepEqual(h.calls.pop(), ['send', 'asr', 'cancel'], '取消直接送（不用確認）');
+  const fmt = run({ fns: ['formatSize'] }, 'formatSize');
+  // eslint-disable-next-line no-new-func
+  const update = new Function('formatSize', 't', 'tk', `${extractFn('compProgressPct')}\n${extractFn('updateCompProgress')}\nreturn updateCompProgress;`)(fmt, tVars, tkId);
+  update(rec, job);
+  assert.equal(rec.bar.style.width, '50%');
+  assert.equal(rec.track.getAttribute('aria-valuenow'), '50');
+  assert.equal(rec.track.classList.contains('is-indeterminate'), false);
+  assert.equal(rec.num.textContent, 'comp.progress|{"done":"500 MB","total":"1000 MB","pct":50}');
+  update(rec, { ...job, progress: null });
+  assert.equal(rec.track.classList.contains('is-indeterminate'), true, '沒有數字＝不確定進度');
+  assert.equal(rec.track.getAttribute('aria-valuenow'), null);
+  rec = h.buildCompRow(compBase({ id: 'asr', status: 'installing', job: { ...job, phase: 'pip-install', cancellable: false }, actions: { install: false, remove: false, cancel: true } }));
+  assert.equal(rec.node.buttons()[0].disabled, false, '不能中途停的階段也可以按（伺服器會延到安全點）');
+  rec = h.buildCompRow(compBase({ id: 'asr', status: 'installing', job: { ...job, phase: 'pip-install', cancellable: false, cancelRequested: true }, actions: { install: false, remove: false, cancel: false } }));
+  assert.deepEqual(rec.node.buttons().map((b) => [b.textContent, b.disabled]), [['comp.cancelling', true]]);
+  assert.match(rec.node.textContent, /comp\.cancelDeferred/, '取消會等到這一步做完');
+  rec = h.buildCompRow(compBase({ status: 'removing', job: { ...job, action: 'remove', phase: 'removing', progress: null, cancellable: false } }));
+  assert.deepEqual(rec.node.buttons(), [], '移除沒有取消鈕');
+  rec = h.buildCompRow(compBase({ status: 'installing', job: { ...job, action: 'recover', phase: 'recovering', progress: null, cancellable: false } }));
+  assert.match(rec.node.textContent, /comp\.stRecovering/);
+  assert.match(rec.node.textContent, /comp\.phRecovering/);
+});
+
+test('確認框：安裝寫下載大小、裝好後占多少、來源（網站名稱＋https 連結）、授權連結；不是 https 的網址不做成連結；移除也要確認；Esc＝取消', () => {
+  const c = compBase({ downloadSize: 26214400, installedSize: 1610612736, sourcePage: 'https://www.python.org/downloads/', licensePage: 'https://docs.python.org/3/license.html', actions: { install: true, remove: false, cancel: false } });
+  let h = compHarness({ state: { compConfirm: { id: 'python-env', action: 'install' } } });
+  let row = h.buildCompRow(c).node;
+  const text = row.textContent;
+  assert.ok(text.includes('comp.cfInstall|{"name":"comp.namePython"}'));
+  assert.ok(text.includes('comp.cfDownload|{"size":"25.0 MB"}'));
+  assert.ok(text.includes('comp.cfInstalled|{"size":"1.5 GB"}'));
+  assert.deepEqual(row.links().map((a) => [a.textContent, a.href, a.target, a.rel]), [
+    ['python.org', 'https://www.python.org/downloads/', '_blank', 'noopener noreferrer'],
+    ['comp.cfLicenseLink', 'https://docs.python.org/3/license.html', '_blank', 'noopener noreferrer'],
+  ]);
+  assert.deepEqual(row.buttons().map((b) => b.dataset.act), ['install', 'cf-cancel', 'cf-ok']);
+  row.querySelector('[data-act="cf-ok"]').click();
+  assert.deepEqual(h.calls.pop(), ['send', 'python-env', 'install'], '按確定才送');
+  const confirmBox = row.all().find((n) => n.className === 'imt-confirm');
+  confirmBox.listeners.keydown[0]({ key: 'Escape', preventDefault() {} });
+  assert.deepEqual(h.calls.pop(), ['close', true], 'Esc 收起確認框、焦點回按鈕');
+  row = h.buildCompRow({ ...c, sourcePage: 'javascript:alert(1)', licensePage: 'http://example.com/', downloadSize: null }).node;
+  assert.deepEqual(row.links(), [], '不是 https 的網址不做成連結');
+  assert.ok(row.textContent.includes('comp.cfDownload|{"size":"comp.cfUnknown"}'), '大小不明寫「不明」');
+  h = compHarness({ state: { compConfirm: { id: 'python-env', action: 'remove' } } });
+  row = h.buildCompRow({ ...c, status: 'installed', actions: { install: false, remove: true, cancel: false } }).node;
+  assert.ok(row.textContent.includes('comp.cfRemove|{"name":"comp.namePython"}'));
+  assert.equal(row.querySelector('[data-act="cf-ok"]').textContent, 'comp.cfOkRemove');
+});
+
+test('元件清單：內容沒變的列不重建（進度條原地更新、焦點不掉）；變了才重建並把焦點放回同一個按鈕；沒有資料時顯示一行字', () => {
+  const h = compHarness();
+  const job = { id: 'asr', action: 'install', phase: 'download', progress: { done: 1, total: 4 }, cancelRequested: false, cancellable: true };
+  const comps = (j) => [compBase({ status: 'external' }), compBase({ id: 'asr', status: 'installing', job: j, actions: { install: false, remove: false, cancel: true } })];
+  h.renderCompList();
+  assert.equal(h.list.textContent, 'comp.loading');
+  h.env.state.comp = { components: comps(job) };
+  h.renderCompList();
+  assert.equal(h.list.children.length, 2);
+  const node = h.rows().asr.node;
+  const cancel = node.querySelector('[data-act="cancel"]');
+  cancel.focus();
+  h.env.state.comp = { components: comps({ ...job, progress: { done: 3, total: 4 } }) };
+  h.renderCompList();
+  assert.equal(h.rows().asr.node, node, '只有進度變了：同一個節點');
+  assert.equal(h.rows().asr.bar.style.width, '75%');
+  assert.equal(h.dom.document.activeElement, cancel);
+  h.env.state.comp = { components: comps({ ...job, phase: 'pip-download' }) };
+  h.renderCompList();
+  assert.notEqual(h.rows().asr.node, node, '階段變了：重建');
+  assert.equal(h.dom.document.activeElement, h.rows().asr.node.querySelector('[data-act="cancel"]'), '焦點放回新的「取消」');
+  assert.deepEqual(h.list.children.map((n) => n.dataset.id), ['python-env', 'asr'], '順序照伺服器');
+  h.env.state.comp = { manifestError: { code: 'MANIFEST_INVALID', details: [] }, components: [] };
+  h.renderCompList();
+  assert.equal(h.list.textContent, 'comp.disabled');
+  h.env.state.comp = null;
+  h.env.state.compErr = { code: 'NOT_FOUND' };
+  h.renderCompList();
+  assert.equal(h.list.textContent, 'err:NOT_FOUND', '從來沒讀到：顯示原因');
+});
+
+test('環境頁的頁首提示：清單無效、找不到安裝位置、安裝紀錄讀不懂、上次的工作沒收完（有代號／讀不懂）各一則，都帶代碼', () => {
+  const envNotices = run({ vars: ['COMP_NAMES'], fns: ['hasOwn', 'compName', 'envNotices'], env: { t: tVars, tk: tkId } }, 'envNotices');
+  assert.deepEqual(envNotices(null), []);
+  assert.deepEqual(envNotices({ manifestError: null, recovery: null, stateUnreadable: false, components: [] }), []);
+  assert.deepEqual(envNotices({ manifestError: { code: 'MANIFEST_INVALID', details: [] } }), ['comp.noticeManifest|{"code":"MANIFEST_INVALID"}']);
+  assert.deepEqual(envNotices({ manifestError: { code: 'NO_ROOT', details: [] } }), ['comp.noticeNoRoot|{"code":"NO_ROOT"}']);
+  assert.deepEqual(envNotices({ manifestError: null, stateUnreadable: true, recovery: { id: 'asr' } }), [
+    'comp.noticeState|{"code":"COMPONENT_STATE_UNREADABLE"}', 'comp.noticeRecovery|{"name":"comp.nameAsr","code":"RECOVERY_INCOMPLETE"}',
+  ]);
+  assert.deepEqual(envNotices({ recovery: { id: null } }), ['comp.noticeRecoveryBad|{"code":"COMPONENT_RECOVERY_PENDING"}']);
+  for (const k of ['comp.noticeManifest', 'comp.noticeNoRoot', 'comp.noticeState', 'comp.noticeRecovery', 'comp.noticeRecoveryBad']) {
+    for (const lang of LANGS) assert.ok(I18N[lang][k].includes('{code}'), `${lang} ${k} 帶代碼`);
+  }
+});
+
+test('環境頁的上半：Node、Claude Code（找到與版本／找不到＋原因）、顯示卡與顯示卡記憶體（沒有就寫沒有 NVIDIA 顯示卡）、磁碟剩餘空間', () => {
+  function draw(comp, iso = null) {
+    const nodes = {};
+    const $ = (id) => (nodes[id] = nodes[id] || { textContent: '', hidden: false, removeAttribute() {} });
+    run({ fns: ['isoReasonText', 'claudeMissing', 'setTitle', 'formatSize', 'renderEnvInfo'],
+      env: { state: { comp, iso }, $, t: tVars, tk: tkId, hasKey: (k) => k === 'isoReason.CLAUDE_NOT_FOUND' } }, 'renderEnvInfo()');
+    return Object.fromEntries(['env-node', 'env-claude', 'env-claude-reason', 'env-gpu', 'env-disk'].map((k) => [k, nodes[k].hidden ? '(hidden)' : nodes[k].textContent]));
+  }
+  assert.deepEqual(draw({ env: { node: 'v22.12.0', claude: { found: true, version: '2.1.0' }, gpu: { name: 'NVIDIA GeForce RTX 4070', vramMb: 12282 }, diskFreeBytes: 214748364800 } }), {
+    'env-node': 'v22.12.0', 'env-claude': 'env.claudeFound|{"v":"2.1.0"}', 'env-claude-reason': '(hidden)',
+    'env-gpu': 'env.gpuValue|{"name":"NVIDIA GeForce RTX 4070","vram":"12.0 GB"}', 'env-disk': '200.0 GB',
+  });
+  assert.deepEqual(draw({ env: { node: 'v22.12.0', claude: { found: false, version: null }, gpu: null, diskFreeBytes: null } }, { ok: false, reasonCode: 'CLAUDE_NOT_FOUND', reason: '...' }), {
+    'env-node': 'v22.12.0', 'env-claude': 'env.claudeMissing', 'env-claude-reason': 'iso.reason|{"msg":"isoReason.CLAUDE_NOT_FOUND"}',
+    'env-gpu': 'env.gpuNone', 'env-disk': '—',
+  });
+  assert.equal(draw({ manifestError: { code: 'NO_ROOT' }, env: { node: 'v22', claude: null, gpu: null, diskFreeBytes: null } })['env-gpu'], '—', '沒有安裝位置時伺服器不查顯示卡');
+  assert.equal(draw(null)['env-node'], '—');
+});
+
+test('找不到 Claude Code 的標示：環境頁、寫作輔助、圖片翻譯、直播字幕（引擎是 Claude 時）的頁首提示，與模型分頁只能選 Claude 的那幾列', () => {
+  const TASKS = ['webpage', 'selection', 'input', 'write', 'subtitles', 'image', 'live'];
+  function marks({ iso = null, comp = null, engine = 'claude', meta = { plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage'] } } = {}) {
+    const nodes = {};
+    const $ = (id) => (nodes[id] = nodes[id] || { hidden: true });
+    const settings = { ...config.toPublicSettings(config.defaultConfig()) };
+    settings.live = { ...settings.live, engine };
+    run({ fns: ['liveAvailable', 'lv', 'plamoTaskList', 'plamoSelectable', 'claudeMissing', 'claudeOnlyTask', 'renderClaudeMarks'], env: { state: { settings, meta, iso, comp }, $ } }, 'renderClaudeMarks()');
+    return Object.keys(nodes).filter((k) => !nodes[k].hidden).sort();
+  }
+  const ALL = ['env-claude-banner', 'img-claude-gate', 'live-claude-gate', 'm-claude-image', 'm-claude-write', 'wrt-claude-gate'];
+  assert.deepEqual(marks(), [], 'Claude 找得到：都不顯示');
+  assert.deepEqual(marks({ iso: { ok: false, reasonCode: 'TOOLS_NOT_EMPTY' } }), [], '別的自檢原因不算');
+  assert.deepEqual(marks({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' } }), ALL);
+  assert.deepEqual(marks({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }, engine: 'plamo' }), ALL.filter((k) => k !== 'live-claude-gate'), '直播選快速模式不提示');
+  assert.deepEqual(marks({ comp: { env: { claude: { found: false } } } }), ALL, '元件清單的 env.claude.found=false 也算');
+  assert.deepEqual(marks({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }, meta: {} }).filter((k) => k.startsWith('m-claude-')), TASKS.map((k) => `m-claude-${k}`).sort(), '舊伺服器（沒有 PLaMo／Google 選項）：每一列都只能選 Claude');
+  for (const task of TASKS) {
+    const tag = markupTag(`m-claude-${task}`);
+    assert.equal(attrOf(tag, 'data-i18n'), 'claude.needTag');
+    assert.match(tag, /\shidden[\s>]/);
+    assert.match(markup, new RegExp(`<span class="imt-scene-name" id="lbl-m-${task}">(?:(?!</span></span>).)*id="m-claude-${task}"`), `${task} 的標籤在那一列的名稱裡`);
+  }
+  for (const [id, page, gate] of [['wrt-claude-gate', 'write', 'wrt-us-gate'], ['img-claude-gate', 'image', 'img-us-gate'], ['live-claude-gate', 'live', 'live-us-gate']]) {
+    const tag = markupTag(id);
+    assert.equal(attrOf(tag, 'class'), 'imt-banner', `${id} 沿用 .imt-banner`);
+    assert.match(tag, /\shidden[\s>]/);
+    const pageAt = markup.indexOf(`id="page-${page}"`);
+    const cardAt = markup.indexOf('class="imt-card"', pageAt);
+    const at = markup.indexOf(`id="${id}"`);
+    assert.ok(at > markup.indexOf(`id="${gate}"`) && at < cardAt, `${id} 在分頁上方、第一張卡片之前`);
+  }
+  assert.match(extractFn('renderLive'), /renderClaudeMarks\(\);/, '存檔後與初次載入都重畫（直播看翻譯引擎）');
+  assert.match(extractFn('receiveStatus'), /noteIsolation\(st\);/, '伺服器分頁的定時更新也更新標示');
+  assert.match(loadSrc(), /refreshClaudeStatus\(\);/, '載入時讀一次 /api/status');
+});
+
+test('讀 Claude 狀態：隔離自檢還在跑（ok 是 null）就隔一會再讀、有上限；讀不到保留上次的判斷；呼叫端開始的一輪先歸零、只有計時器的重讀才累加', async () => {
+  const replies = [];
+  const timers = [];
+  const state = { iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' } };
+  const env = {
+    state, LOAD_TIMEOUT_MS: 8000, CLAUDE_STATUS_RETRY_MS: 3000, CLAUDE_STATUS_TRIES: 2, claudeStatusTimer: null, claudeStatusTries: 0,
+    api: async () => { const r = replies.shift(); if (r instanceof Error) throw r; return r; },
+    renderClaudeMarks() {}, renderEnvInfo() {},
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {},
+  };
+  const src = [extractFn('noteIsolation'), extractAsyncFn('refreshClaudeStatus')].join('\n');
+  const names = Object.keys(env);
+  // eslint-disable-next-line no-new-func
+  const refresh = new Function(...names, `${src}\nreturn refreshClaudeStatus;`)(...names.map((k) => env[k]));
+  const pending = () => ({ isolation: { ok: null, reasonCode: null } });
+  // 計時器觸發的重讀：等它讀完
+  async function fire() {
+    const t = timers.shift();
+    assert.ok(t, '應該排了下一次');
+    assert.equal(t.ms, 3000);
+    replies.push(pending());
+    await t.fn();
+    await new Promise((r) => setImmediate(r));
+  }
+  replies.push(new Error('down'));
+  await refresh();
+  assert.deepEqual(state.iso, { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }, '讀不到：保留');
+  assert.equal(timers.length, 0);
+  replies.push(pending());
+  await refresh();
+  await fire();
+  await fire();
+  assert.equal(timers.length, 0, '計時器的重讀最多 CLAUDE_STATUS_TRIES 次');
+  // 再由呼叫端（進環境頁、重新檢查）開始一輪：重新從 0 算
+  replies.push(pending());
+  await refresh();
+  assert.equal(timers.length, 1, '新的一輪又可以重讀');
+  await fire();
+  await fire();
+  assert.equal(timers.length, 0);
+  replies.push({ isolation: { ok: true, reasonCode: null } });
+  await refresh();
+  assert.equal(state.iso.ok, true);
+});
+
+// ---------------------------------------------------------------------------
+// 環境分頁：獨立審查的 8 條（plans/imt-lite-dist-stage2.md 第 2 包的修正）
+// ---------------------------------------------------------------------------
+
+test('審查#1 有裝但不能用（CLAUDE_UNUSABLE）：原因行寫「無法啟動 Claude Code」＋伺服器的細節（看得到，不只在 title）；不叫人安裝、不標「需要 Claude Code」', () => {
+  for (const lang of LANGS) {
+    const v = I18N[lang]['isoReason.CLAUDE_UNUSABLE'];
+    assert.match(v, /Claude Code/, lang);
+    assert.doesNotMatch(v, /安裝|install|インストール|モデル|Models|模型/i, `${lang}：不叫人安裝、不叫人換引擎`);
+    assert.ok(I18N[lang]['iso.reasonDetail'].includes('{msg}') && I18N[lang]['iso.reasonDetail'].includes('{detail}'), lang);
+  }
+  assert.equal(I18N['zh-TW']['isoReason.CLAUDE_UNUSABLE'], '無法啟動 Claude Code');
+  const detail = '不支援用 .cmd 包裝檔啟動 claude（必須經 shell，引數無法安全跳脫）：請改指向 claude.exe 或 cli.js';
+  const unusable = { ok: false, reasonCode: 'CLAUDE_UNUSABLE', reason: detail };
+  const isoReasonText = run({ fns: ['isoReasonText'], env: { t: tVars, hasKey: (k) => k === 'isoReason.CLAUDE_UNUSABLE' || k === 'isoReason.CLAUDE_NOT_FOUND' } }, 'isoReasonText');
+  assert.equal(isoReasonText(unusable), `iso.reasonDetail|${JSON.stringify({ msg: 'isoReason.CLAUDE_UNUSABLE', detail })}`, '細節直接寫出來（伺服器分頁的狀態卡與環境頁都用這個）');
+  assert.equal(isoReasonText({ ok: false, reasonCode: 'CLAUDE_UNUSABLE', reason: null }), 'isoReason.CLAUDE_UNUSABLE', '沒有細節就只寫代碼的說明');
+  assert.equal(isoReasonText({ ok: false, reasonCode: 'CLAUDE_NOT_FOUND', reason: '找不到…' }), 'isoReason.CLAUDE_NOT_FOUND', '找不到：照舊（細節只放 title）');
+  assert.match(extractFn('drawStatus'), /var why = isoReasonText\(iso\);/, '伺服器分頁的狀態卡也走 isoReasonText');
+
+  // 環境頁 Claude 那一列：寫「無法啟動」，不寫「找不到」也不寫「找到了」
+  const nodes = {};
+  const $ = (id) => (nodes[id] = nodes[id] || { textContent: '', hidden: false, removeAttribute() {} });
+  run({ fns: ['isoReasonText', 'claudeMissing', 'setTitle', 'formatSize', 'renderEnvInfo'],
+    env: { state: { comp: { env: { node: 'v22', claude: { found: true, version: null }, gpu: null, diskFreeBytes: null } }, iso: unusable }, $, t: tVars, tk: tkId,
+      hasKey: (k) => k === 'isoReason.CLAUDE_UNUSABLE' } }, 'renderEnvInfo()');
+  assert.equal(nodes['env-claude'].textContent, 'env.claudeUnusable');
+  assert.equal(nodes['env-claude-reason'].hidden, false);
+  assert.ok(nodes['env-claude-reason'].textContent.includes(detail), '原因行看得到細節');
+
+  // 「需要 Claude Code」的標示：不能用≠沒裝
+  function marks(iso, comp = null) {
+    const ns = {};
+    const $$ = (id) => (ns[id] = ns[id] || { hidden: true });
+    const settings = { ...config.toPublicSettings(config.defaultConfig()) };
+    run({ fns: ['liveAvailable', 'lv', 'plamoTaskList', 'plamoSelectable', 'claudeMissing', 'claudeOnlyTask', 'renderClaudeMarks'],
+      env: { state: { settings, meta: { plamoTasks: [], googleTasks: [] }, iso, comp }, $: $$ } }, 'renderClaudeMarks()');
+    return Object.keys(ns).filter((k) => !ns[k].hidden);
+  }
+  assert.deepEqual(marks(unusable), []);
+  assert.deepEqual(marks(unusable, { env: { claude: { found: false } } }), [], '舊伺服器把不能用也回 found:false：以自檢的代碼為準');
+  assert.ok(marks({ ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }).includes('env-claude-banner'), '找不到才標');
+  for (const lang of LANGS) assert.ok(I18N[lang]['env.claudeUnusable'], lang);
+});
+
+test('審查#2 大小：0 當成不知道（不顯示；確認框寫「不明」）；external／unavailable 不列大小；unavailable 不列 blockers——用 components.js 真的 describe() 輸出', async () => {
+  const os = require('node:os');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-settings-comp-'));
+  const ids = [...componentsMod.COMPONENT_IDS];
+  const comps = componentsMod.createComponents({
+    root, hfHubDir: path.join(root, 'hf'), manifest: { schema: 1, components: Object.fromEntries(ids.map((id) => [id, { available: false }])) },
+    execGpu: async () => null, diskFree: () => 500 * 1073741824, log: { info() {}, warn() {} },
+  });
+  const d = await comps.describe();
+  fs.rmSync(root, { recursive: true, force: true });
+  const plamo = d.components.find((c) => c.id === 'plamo-2b');
+  assert.equal(plamo.status, 'unavailable');
+  assert.equal(plamo.downloadSize, 0, '伺服器真的回 0');
+  assert.equal(plamo.installedSize, null);
+  assert.ok(plamo.blockers.length > 0, '伺服器還是會回 blockers（NEEDS_LLAMA_SERVER／NO_NVIDIA_GPU）');
+  const h = compHarness();
+  for (const c of d.components) {
+    const text = h.buildCompRow(c).node.textContent;
+    assert.ok(!text.includes('comp.download') && !text.includes('comp.installedSize'), `${c.id}：不列「下載 0.0 MB」`);
+    assert.ok(!text.includes('0.0 MB'), c.id);
+    if (c.status === 'unavailable') assert.ok(!/comp\.bk[A-Z]/.test(text), `${c.id}：不能裝就不列前置條件`);
+  }
+  assert.deepEqual(h.compNotes(plamo).map((n) => n.text), ['comp.manualPlamo|{"file":"plamo-3-translate-2b-Q4_K_M.gguf"}'], 'unavailable 只留手動放檔說明');
+  // missing 但大小是 0／null：不列；確認框寫「不明」
+  const h2 = compHarness({ state: { compConfirm: { id: 'python-env', action: 'install' } } });
+  const row = h2.buildCompRow(compBase({ downloadSize: 0, installedSize: null, actions: { install: true, remove: false, cancel: false } })).node;
+  assert.ok(!row.textContent.includes('comp.download|'));
+  assert.ok(row.textContent.includes('comp.cfDownload|{"size":"comp.cfUnknown"}'));
+  assert.ok(row.textContent.includes('comp.cfInstalled|{"size":"comp.cfUnknown"}'));
+  // external／unavailable 就算有大小也不列
+  for (const status of ['external', 'unavailable']) {
+    const t = h.buildCompRow(compBase({ status, downloadSize: 26214400, installedSize: 104857600 })).node.textContent;
+    assert.ok(!t.includes('comp.download') && !t.includes('comp.installedSize'), status);
+  }
+  const t2 = h.buildCompRow(compBase({ status: 'missing', downloadSize: 26214400, installedSize: 104857600 })).node.textContent;
+  assert.ok(t2.includes('comp.download|{"size":"25.0 MB"}') && t2.includes('comp.installedSize|{"size":"100 MB"}'), '有值的照列');
+});
+
+test('審查#3 重新檢查在途時，一般重讀（切回分頁、進環境頁、送出後重讀）不發、等它回來再讀；「檢查中…」不會留在畫面上', async () => {
+  const calls = [];
+  const replies = [];
+  const statusData = {};
+  const state = { comp: null, compErr: null, page: 'env', loaded: true };
+  const env = {
+    state, statusData, compSeq: 0, compRecheckBusy: false, compRefreshQueued: false, COMP_LOAD_TIMEOUT_MS: 120000,
+    api: (method, url) => { calls.push(`${method} ${url}`); return replies.shift()(); },
+    $: () => ({ disabled: false }), msg: (k) => () => k, formatApiError: (e) => e.code, serverText: () => '',
+    setStatus: (key, kind, text) => { statusData[key] = text ? { kind, text: typeof text === 'function' ? text() : text } : null; },
+    renderEnv() {}, renderCompList() {}, scheduleCompPoll() {}, stopCompPolling() {},
+  };
+  const names = Object.keys(env);
+  // eslint-disable-next-line no-new-func
+  const refresh = new Function(...names, `${extractAsyncFn('refreshComponents')}\nreturn refreshComponents;`)(...names.map((k) => env[k]));
+  let release;
+  replies.push(() => new Promise((r) => { release = () => r({ components: [{ id: 'rechecked' }] }); }));
+  replies.push(async () => ({ components: [{ id: 'after' }] }));
+  const p1 = refresh(true);
+  assert.equal(statusData.env.kind, 'pending');
+  await refresh(false); // visibilitychange 的重讀
+  assert.deepEqual(calls, ['GET /api/components?recheck=1'], '重新檢查在途：一般重讀不發');
+  release();
+  await p1;
+  await new Promise((r) => setImmediate(r));
+  assert.notEqual(statusData.env && statusData.env.kind, 'pending', '「檢查中…」清掉了');
+  assert.equal(statusData.env.kind, 'success');
+  assert.deepEqual(calls, ['GET /api/components?recheck=1', 'GET /api/components'], '重新檢查回來後補讀一次');
+  assert.deepEqual(state.comp, { components: [{ id: 'after' }] });
+
+  // 舊的一般讀取被新的取代時，若 env 還掛著 pending 也清掉
+  statusData.env = { kind: 'pending', text: 'env.rechecking' };
+  let releaseOld;
+  replies.push(() => new Promise((r) => { releaseOld = () => r({ components: [{ id: 'old' }] }); }));
+  replies.push(async () => ({ components: [{ id: 'new' }] }));
+  const p2 = refresh(false);
+  await refresh(false);
+  releaseOld();
+  await p2;
+  assert.equal(statusData.env, null, '讀取結束時沒有重新檢查在途：pending 清掉');
+});
+
+test('審查#4 復原沒做完（state.comp.recovery 指到這個元件）時按鈕是「修復」，不是「再試一次」', () => {
+  const h = compHarness({ state: { comp: { recovery: { id: 'python-env' } } } });
+  let row = h.buildCompRow(compBase({ status: 'failed', errorCode: 'COMPONENT_HASH_MISMATCH', actions: { install: true, remove: false, cancel: false } })).node;
+  assert.deepEqual(row.buttons().map((b) => b.textContent), ['comp.repair']);
+  row = h.buildCompRow(compBase({ id: 'asr', status: 'failed', errorCode: 'COMPONENT_HASH_MISMATCH', actions: { install: true, remove: false, cancel: false } })).node;
+  assert.deepEqual(row.buttons().map((b) => b.textContent), ['comp.retry'], '別的元件照舊');
+});
+
+test('審查#5 動作的 POST 用元件的長逾時；重新檢查在途時各列的動作按鈕停用；逾時後重讀看到工作在跑就清掉那則錯誤', async () => {
+  async function send(id, action, { fail, after } = {}) {
+    const calls = [];
+    const statuses = [];
+    const state = { compBusy: null, compConfirm: null, comp: null };
+    const env = {
+      state, COMP_ACTIONS: ['install', 'remove', 'cancel'], LOAD_TIMEOUT_MS: 8000, COMP_LOAD_TIMEOUT_MS: 120000, compRecheckBusy: false,
+      api: async (method, url, body, timeout) => { calls.push([method, url, timeout]); if (fail) throw Object.assign(new Error(), { code: fail }); return { ok: true }; },
+      msg: (k) => () => k, formatApiError: (e) => `err:${e.code}`, serverText: () => '',
+      setStatus: (key, kind, text) => statuses.push([key, kind, typeof text === 'function' ? text() : text]),
+      renderCompList() {},
+      refreshComponents: async () => { if (after) state.comp = after; },
+    };
+    const names = Object.keys(env);
+    // eslint-disable-next-line no-new-func
+    const f = new Function(...names, `${extractAsyncFn('compSend')}\nreturn compSend;`)(...names.map((k) => env[k]));
+    await f(id, action);
+    return { calls, statuses };
+  }
+  let r = await send('asr', 'install');
+  assert.deepEqual(r.calls, [['POST', '/api/components/install', 120000]], '和元件 GET 一樣的長逾時');
+  const running = { job: { id: 'asr', action: 'install', phase: 'stopping' }, components: [] };
+  r = await send('asr', 'install', { fail: 'REQUEST_TIMEOUT', after: running });
+  assert.deepEqual(r.statuses.pop(), ['comp', '', null], '逾時但工作其實開始了：清掉錯誤');
+  r = await send('asr', 'install', { fail: 'REQUEST_TIMEOUT', after: { job: null, components: [] } });
+  assert.deepEqual(r.statuses.pop(), ['comp', 'error', 'err:REQUEST_TIMEOUT'], '沒有工作：錯誤留著');
+  r = await send('asr', 'install', { fail: 'COMPONENT_IN_USE', after: running });
+  assert.deepEqual(r.statuses.pop(), ['comp', 'error', 'err:COMPONENT_IN_USE'], '不是逾時的錯誤不清');
+
+  const h = compHarness({ recheckBusy: true });
+  let row = h.buildCompRow(compBase({ status: 'installed', actions: { install: false, remove: true, cancel: false } })).node;
+  assert.deepEqual(row.buttons().map((b) => [b.dataset.act, b.disabled]), [['remove', true]], '重新檢查在途：動作按鈕停用');
+  const job = { id: 'asr', action: 'install', phase: 'download', progress: null, cancelRequested: false, cancellable: true };
+  row = h.buildCompRow(compBase({ id: 'asr', status: 'installing', job, actions: { install: false, remove: false, cancel: true } })).node;
+  assert.equal(row.querySelector('[data-act="cancel"]').disabled, true);
+  const h2 = compHarness();
+  assert.notEqual(h2.env.compRecheckBusy, true);
+  assert.match(extractAsyncFn('refreshComponents'), /compRecheckBusy = true;[\s\S]*?renderCompList\(\);/, '開始重新檢查時重畫清單（按鈕才會停用）');
+  assert.match(extractFn('compRowSig'), /compRecheckBusy/, '列的簽名含重新檢查在途');
+});
+
+test('審查#6 延後取消：actions.cancel 就可按；不能中途停的階段按了顯示「已要求取消…」；取消中停用；取消後的還原寫「正在取消並還原」', async () => {
+  const h = compHarness();
+  const job = { id: 'asr', action: 'install', phase: 'pip-install', progress: null, cancelRequested: false, cancellable: false };
+  let row = h.buildCompRow(compBase({ id: 'asr', status: 'installing', job, actions: { install: false, remove: false, cancel: true } })).node;
+  const btn = row.querySelector('[data-act="cancel"]');
+  assert.equal(btn.disabled, false);
+  btn.click();
+  assert.deepEqual(h.calls.pop(), ['send', 'asr', 'cancel']);
+  row = h.buildCompRow(compBase({ id: 'asr', status: 'installing', job: { ...job, cancelRequested: true }, actions: { install: false, remove: false, cancel: false } })).node;
+  assert.deepEqual(row.buttons().map((b) => [b.textContent, b.disabled]), [['comp.cancelling', true]]);
+  row = h.buildCompRow(compBase({ id: 'asr', status: 'installing', job: { ...job, phase: 'rollback', cancelRequested: true }, actions: { install: false, remove: false, cancel: false } })).node;
+  assert.ok(row.textContent.includes('comp.phCancelRollback') && !row.textContent.includes('comp.phRollback'), '使用者要求取消後的還原');
+  row = h.buildCompRow(compBase({ id: 'asr', status: 'installing', job: { ...job, phase: 'rollback' }, actions: { install: false, remove: false, cancel: true } })).node;
+  assert.ok(row.textContent.includes('comp.phRollback'), '失敗後的還原照舊');
+
+  // 送出取消：伺服器回 deferred → 狀態列寫「已要求取消，會在這個步驟結束後停下並還原」
+  const statuses = [];
+  const state = { compBusy: null, compConfirm: null, comp: null };
+  const env = {
+    state, COMP_ACTIONS: ['install', 'remove', 'cancel'], LOAD_TIMEOUT_MS: 8000, COMP_LOAD_TIMEOUT_MS: 120000, compRecheckBusy: false,
+    api: async () => ({ ok: true, id: 'asr', cancelRequested: true, deferred: true }),
+    msg: (k) => () => k, formatApiError: (e) => `err:${e.code}`, serverText: () => '',
+    setStatus: (key, kind, text) => statuses.push([key, kind, typeof text === 'function' ? text() : text]),
+    renderCompList() {}, refreshComponents: async () => {},
+  };
+  const names = Object.keys(env);
+  // eslint-disable-next-line no-new-func
+  const f = new Function(...names, `${extractAsyncFn('compSend')}\nreturn compSend;`)(...names.map((k) => env[k]));
+  await f('asr', 'cancel');
+  assert.deepEqual(statuses.pop(), ['comp', 'success', 'comp.cancelQueued']);
+  assert.equal(I18N['zh-TW']['comp.cancelQueued'], '已要求取消，會在這個步驟結束後停下並還原');
+  assert.equal(I18N['zh-TW']['comp.phCancelRollback'], '正在取消並還原');
+  for (const lang of LANGS) assert.ok(I18N[lang]['comp.cancelQueued'] && I18N[lang]['comp.phCancelRollback'], lang);
+});
+
+test('審查#8 離開環境頁時，開著的確認框收起並重畫清單（回來不會還留著、還能按）', () => {
+  function go(hash, { page = 'env', confirm = { id: 'asr', action: 'install' } } = {}) {
+    const calls = [];
+    const state = { page, loaded: true, settings: {}, compConfirm: confirm };
+    const env = {
+      state, location: { hash }, navLinks: [], openDropdown: null, ALL_PAGES: ['env', 'server'], statusData: {}, window: { scrollTo() {} },
+      $: () => ({ hidden: false }), resolvePage: (h) => h.slice(1), fitStatusBox() {}, plamoPage: () => false, refreshLiveStatus() {},
+      refreshComponents: () => calls.push('refreshComponents'), refreshClaudeStatus: () => calls.push('refreshClaudeStatus'),
+      stopCompPolling: () => calls.push('stop'), renderCompList: () => calls.push(['render', state.compConfirm]), syncPolling() {},
+    };
+    run({ fns: ['route'], env }, 'route()');
+    return { calls, state };
+  }
+  let r = go('#server');
+  assert.deepEqual(r.calls, ['stop', ['render', null]], '確認框收起後重畫');
+  assert.equal(r.state.compConfirm, null);
+  r = go('#server', { confirm: null });
+  assert.deepEqual(r.calls, ['stop'], '沒有確認框就不重畫');
 });

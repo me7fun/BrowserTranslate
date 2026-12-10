@@ -408,19 +408,26 @@ test('隔離自檢 reasonCode：通過為 null；各種不通過情況各回穩�
   for (const { res } of [ok, noInit, overflow]) assert.ok(res.reasonCode === null || claude.ISOLATION_REASON_CODES.includes(res.reasonCode));
 });
 
-test('隔離自檢 reasonCode：找不到／啟動不了 claude、被中止（都不會啟動假替身）', async () => {
-  const notFound = await checkIsolation({
-    config: CONFIG, resolveCommand: () => { throw new ClaudeError('SPAWN_ERROR', '找不到 claude（測試）'); }, cwd: cwd(),
-  });
+test('隔離自檢 reasonCode：完全找不到＝CLAUDE_NOT_FOUND；有設定但不能用（包裝檔、CLAUDE_BIN 指到不存在的檔、啟動失敗）＝CLAUDE_UNUSABLE；被中止（都不會啟動假替身）', async () => {
+  const auto = { claude: { command: 'auto', argsPrefix: [] } };
+  const none = { platform: 'win32', execPath: 'NODE', env: {}, findCandidates: () => [], exists: () => false };
+  const notFound = await checkIsolation({ config: auto, resolveCommand: (cfg) => resolveClaudeCommand(cfg, none), cwd: cwd() });
   assert.equal(notFound.ok, false);
   assert.equal(notFound.reasonCode, 'CLAUDE_NOT_FOUND');
-  assert.match(notFound.reason, /找不到 claude（測試）/);
+  assert.match(notFound.reason, /找不到 claude 可執行檔/);
+
+  const wrapper = await checkIsolation({ config: { claude: { command: 'C:\\x\\claude.cmd', argsPrefix: [] } }, cwd: cwd() });
+  assert.equal(wrapper.reasonCode, 'CLAUDE_UNUSABLE', '.cmd 包裝：有裝，但要改指到 claude.exe 或 cli.js');
+  assert.match(wrapper.reason, /\.cmd 包裝檔/);
+  const badBin = await checkIsolation({ config: auto, resolveCommand: (cfg) => resolveClaudeCommand(cfg, { ...none, env: { CLAUDE_BIN: 'D:\\missing\\claude.exe' } }), cwd: cwd() });
+  assert.equal(badBin.reasonCode, 'CLAUDE_UNUSABLE', 'CLAUDE_BIN 指到不存在的檔');
+  assert.match(badBin.reason, /CLAUDE_BIN/);
 
   const cannotSpawn = await checkIsolation({
     config: { claude: { command: path.join(root, 'nope.exe'), argsPrefix: [] } }, log: quietLog().log, cwd: cwd(),
   });
   assert.equal(cannotSpawn.ok, false);
-  assert.equal(cannotSpawn.reasonCode, 'CLAUDE_NOT_FOUND');
+  assert.equal(cannotSpawn.reasonCode, 'CLAUDE_UNUSABLE', '設定了路徑但啟動不了');
   assert.match(cannotSpawn.reason, /無法啟動 claude/);
 
   const ctl = new AbortController();
@@ -431,7 +438,26 @@ test('隔離自檢 reasonCode：找不到／啟動不了 claude、被中止（�
   assert.equal(aborted.reasonCode, 'ABORTED');
   assert.deepEqual(readLaunches(logFile), []);
 
-  for (const r of [notFound, cannotSpawn, aborted]) assert.ok(claude.ISOLATION_REASON_CODES.includes(r.reasonCode));
+  for (const r of [notFound, wrapper, badBin, cannotSpawn, aborted]) assert.ok(claude.ISOLATION_REASON_CODES.includes(r.reasonCode));
+});
+
+test('resolveClaudeCommand：只有完全找不到任何可執行檔才標 notFound；CLAUDE_BIN 指到不存在的檔、.cmd／.bat／.ps1 包裝不標（錯誤碼都是 SPAWN_ERROR）', () => {
+  const auto = { claude: { command: 'auto', argsPrefix: [] } };
+  const none = { platform: 'win32', execPath: 'NODE', env: {}, findCandidates: () => [], exists: () => false };
+  const caught = (fn) => { try { fn(); } catch (e) { return e; } assert.fail('應該丟錯'); return null; };
+  const missing = caught(() => resolveClaudeCommand(auto, none));
+  assert.equal(missing.code, 'SPAWN_ERROR');
+  assert.equal(missing.notFound, true);
+  const cases = [
+    caught(() => resolveClaudeCommand(auto, { ...none, env: { CLAUDE_BIN: 'D:\\missing\\claude.exe' } })),
+    caught(() => resolveClaudeCommand({ claude: { command: 'C:\\x\\claude.cmd', argsPrefix: [] } })),
+    caught(() => resolveClaudeCommand({ claude: { command: 'C:\\x\\claude.bat', argsPrefix: [] } })),
+    caught(() => resolveClaudeCommand(auto, { ...none, env: { CLAUDE_BIN: 'D:\\bin\\claude.ps1' }, exists: (p) => p === 'D:\\bin\\claude.ps1' })),
+  ];
+  for (const e of cases) {
+    assert.equal(e.code, 'SPAWN_ERROR', e.message);
+    assert.notEqual(e.notFound, true, e.message);
+  }
 });
 
 test('resolveClaudeCommand：設定值優先、.js 用 node 執行、包裝檔拒絕', () => {

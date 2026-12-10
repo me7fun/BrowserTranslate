@@ -121,7 +121,9 @@ function toCommand(file, prefix, execPath) {
   return { command: file, prefixArgs: [...prefix] };
 }
 
-// 回傳 { command, prefixArgs }；找不到時丟 ClaudeError('SPAWN_ERROR')。
+// 回傳 { command, prefixArgs }；不行時丟 ClaudeError('SPAWN_ERROR')。
+// 只有「完全找不到任何可執行檔」的錯誤帶 notFound: true（隔離自檢報 CLAUDE_NOT_FOUND、設定頁給安裝建議）；
+// CLAUDE_BIN 指到不存在的檔、設定的是 .cmd／.bat／.ps1 包裝＝有裝但要改設定，不帶（報 CLAUDE_UNUSABLE）。
 // deps 讓測試替換所有外部查詢（環境變數、where.exe、檔案存在、讀檔）。
 function resolveClaudeCommand(config, deps = {}) {
   const {
@@ -173,7 +175,7 @@ function resolveClaudeCommand(config, deps = {}) {
     if (exists(guess)) return toCommand(guess, prefix, execPath);
   }
 
-  throw new ClaudeError('SPAWN_ERROR', '找不到 claude 可執行檔。請先安裝 Claude Code，或設定環境變數 CLAUDE_BIN 指向 claude.exe 的完整路徑');
+  throw new ClaudeError('SPAWN_ERROR', '找不到 claude 可執行檔。請先安裝 Claude Code，或設定環境變數 CLAUDE_BIN 指向 claude.exe 的完整路徑', { notFound: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -1025,7 +1027,8 @@ async function getClaudeVersion({
 // ---------------------------------------------------------------------------
 
 // 不通過原因的穩定代碼（設定頁依此顯示各語言說明；reason 是給人看的原文）。
-//   CLAUDE_NOT_FOUND    找不到或啟動不了 claude（含 server.js 啟動解析失敗）
+//   CLAUDE_NOT_FOUND    完全找不到任何 claude 可執行檔（resolveClaudeCommand 的錯誤帶 notFound；含 server.js 啟動解析失敗）
+//   CLAUDE_UNUSABLE     有設定或找到了但不能用：CLAUDE_BIN 指到不存在的檔、.cmd／.bat／.ps1 包裝、啟動失敗（reason 是細節）
 //   NO_INIT             時限內沒有讀到 init
 //   EXITED_BEFORE_INIT  claude 在送出 init 前就結束
 //   OUTPUT_TOO_LARGE    自檢時輸出過大
@@ -1037,7 +1040,7 @@ async function getClaudeVersion({
 //   CHECK_ERROR         其他例外
 // init 有多個問題時，reasonCode 取檢查順序中的第一個（tools → mcp_servers → permissionMode）。
 const ISOLATION_REASON_CODES = Object.freeze([
-  'CLAUDE_NOT_FOUND', 'NO_INIT', 'EXITED_BEFORE_INIT', 'OUTPUT_TOO_LARGE', 'ABORTED',
+  'CLAUDE_NOT_FOUND', 'CLAUDE_UNUSABLE', 'NO_INIT', 'EXITED_BEFORE_INIT', 'OUTPUT_TOO_LARGE', 'ABORTED',
   'INIT_INVALID', 'TOOLS_NOT_EMPTY', 'MCP_NOT_EMPTY', 'PERMISSION_BYPASS', 'CHECK_ERROR',
 ]);
 
@@ -1053,7 +1056,7 @@ async function checkIsolation({
 } = {}) {
   const fail = (reasonCode, reason, init = null) => ({ ok: false, reason, reasonCode, checkedVersion: version, init });
   let resolved;
-  try { resolved = resolveCommand(config); } catch (e) { return fail('CLAUDE_NOT_FOUND', e.message); }
+  try { resolved = resolveCommand(config); } catch (e) { return fail(e && e.notFound === true ? 'CLAUDE_NOT_FOUND' : 'CLAUDE_UNUSABLE', e.message); }
   let args;
   try {
     // 模型用最便宜的 haiku：萬一在被殺前開始回話，花費最少
@@ -1072,7 +1075,7 @@ async function checkIsolation({
     },
   });
 
-  if (r.kind === 'spawn-error') return fail('CLAUDE_NOT_FOUND', `無法啟動 claude：${r.error && r.error.message}`);
+  if (r.kind === 'spawn-error') return fail('CLAUDE_UNUSABLE', `無法啟動 claude：${r.error && r.error.message}`);
   if (r.kind === 'timeout') return fail('NO_INIT', `${timeoutMs / 1000} 秒內沒有讀到 claude 的初始化訊息，無法確認隔離狀態`);
   if (r.kind === 'abort') return fail('ABORTED', '隔離自檢被中止（伺服器正在關閉）');
   if (r.kind === 'overflow') return fail('OUTPUT_TOO_LARGE', '隔離自檢時 claude 輸出過大');

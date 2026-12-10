@@ -11,7 +11,7 @@ const crypto = require('node:crypto');
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
 const { makeKey } = require('../cache');
-const { ClaudeError, ISOLATION_FLAGS } = require('../claude');
+const { ClaudeError, ISOLATION_FLAGS, resolveClaudeCommand } = require('../claude');
 const { SETTINGS_CSP } = require('../security');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
@@ -65,7 +65,7 @@ async function until(cond, label, timeoutMs = 8000) {
 // reuse：沿用前一個 startServer 的資料夾與 config.json（模擬重啟），不重寫設定檔
 async function startServer(t, {
   env = {}, settings = {}, maxPending, html = true, versionTtlOkMs, resolveCommand, reuse,
-  isolationTimeoutMs, waitIsolation = true, userscriptPath,
+  isolationTimeoutMs, waitIsolation = true, userscriptPath, components,
 } = {}) {
   const dir = reuse ? reuse.dir : fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
@@ -94,6 +94,7 @@ async function startServer(t, {
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: FAKE_VERSION, ...env },
     // 固定成「沒裝 PLaMo 檔」：不看這台機器 %LOCALAPPDATA% 裡有沒有裝（有裝的機器 meta.webpageModels 會多一個 plamo）
     livePlamoAvailability: () => ({ serverPath: '', modelPath: '', serverFound: false, modelFound: false }),
+    ...(components ? { components } : {}),
   });
   t.after(() => srv.close());
   if (waitIsolation) await srv.isolationReady;
@@ -601,7 +602,8 @@ test('隔離自檢不通過 → /translate 503、/health ok:false；/settings �
 
 test('找不到 claude → /health ok:false 附白話原因；伺服器照常啟動', async (t) => {
   const s = await startServer(t, {
-    resolveCommand: () => { throw new ClaudeError('SPAWN_ERROR', '找不到 claude 可執行檔（測試）'); },
+    resolveCommand: () => { throw new ClaudeError('SPAWN_ERROR', '找不到 claude 可執行檔（測試）', { notFound: true }); },
+    components: { root: null },
   });
   const h = await s.req({ path: '/health', headers: s.auth() });
   assert.equal(h.json.ok, false);
@@ -615,6 +617,39 @@ test('找不到 claude → /health ok:false 附白話原因；伺服器照常啟
   assert.equal(st.isolation.ok, false);
   assert.equal(st.isolation.reasonCode, 'CLAUDE_NOT_FOUND');
   assert.match(st.isolation.reason, /找不到 claude/);
+  // 訊息先講白話與做法（安裝或改用其他引擎），原本的細節接在後面
+  assert.match(st.isolation.reason, /^找不到 Claude Code。請安裝 Claude Code，或到「模型」改用其他引擎（細節：找不到 claude 可執行檔（測試））$/);
+  assert.match(h.json.error, /^找不到 Claude Code。/);
+  // 環境頁的 Claude 那一列：找不到
+  const comp = (await s.req({ path: '/api/components', headers: s.auth() })).json;
+  assert.deepEqual(comp.env.claude, { found: false, version: null });
+});
+
+test('有裝但不能用（設定的路徑是 .cmd 包裝、CLAUDE_BIN 指到不存在的檔）→ CLAUDE_UNUSABLE：訊息是「無法啟動 Claude Code」＋細節，不叫人安裝；環境頁不寫找不到', async (t) => {
+  const cases = [
+    ['.cmd 包裝', () => resolveClaudeCommand({ claude: { command: 'C:\\x\\claude.cmd', argsPrefix: [] } }), /\.cmd 包裝檔/],
+    ['CLAUDE_BIN 指到不存在的檔', () => resolveClaudeCommand({ claude: { command: 'auto', argsPrefix: [] } }, {
+      platform: 'win32', env: { CLAUDE_BIN: 'D:\\missing\\claude.exe' }, findCandidates: () => [], exists: () => false,
+    }), /CLAUDE_BIN 指向的檔案不存在：D:\\missing\\claude\.exe/],
+  ];
+  for (const [label, resolveCommand, detailRe] of cases) {
+    const s = await startServer(t, { resolveCommand, components: { root: null } });
+    const st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+    assert.equal(st.isolation.ok, false, label);
+    assert.equal(st.isolation.reasonCode, 'CLAUDE_UNUSABLE', label);
+    assert.match(st.isolation.reason, detailRe, `${label}：reason 是原本的細節`);
+    assert.doesNotMatch(st.isolation.reason, /請安裝|找不到 Claude Code/, label);
+    const h = await s.req({ path: '/health', headers: s.auth() });
+    assert.equal(h.json.ok, false);
+    assert.match(h.json.error, /^無法啟動 Claude Code：/, label);
+    assert.match(h.json.error, detailRe, label);
+    assert.doesNotMatch(h.json.error, /請安裝/, label);
+    const tr = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody() });
+    assert.equal(tr.status, 503, label);
+    assert.equal(tr.json.error.code, 'ISOLATION_CHECK_FAILED', label);
+    const comp = (await s.req({ path: '/api/components', headers: s.auth() })).json;
+    assert.equal(comp.env.claude.found, true, `${label}：不是「找不到」（頁面不標需要 Claude Code）`);
+  }
 });
 
 test('隔離自檢過程丟出例外 → /api/status 的 reasonCode 為 CHECK_ERROR', async (t) => {
