@@ -1,7 +1,15 @@
 ﻿# imt-lite 系統匣圖示（plans/imt-lite-distribution.md 階段 1）。只用 Windows 內建元件，不安裝任何東西。
 # 用 imt-tray.vbs 以隱藏視窗啟動；-ServerDir 指定要跑哪個 imt-lite 資料夾（預設本檔的上一層；worktree 驗收用）。
 # 啟動器是伺服器的父行程：開圖示就啟動伺服器；結束圖示會先優雅關閉伺服器。
-param([string]$ServerDir = (Join-Path $PSScriptRoot '..'))
+# 公開版（plans/imt-lite-dist-stage3.md 3b）由 app\launch.vbs 帶 -Node（安裝腳本下載的 app\node\node.exe，有才帶）與 -Launcher（launch.vbs 自己）啟動；
+# -ApplyStaged、-ResumeUpdate 是 3d（更新交易）預留的開關，目前收下不做事。
+param(
+  [string]$ServerDir = (Join-Path $PSScriptRoot '..'),
+  [string]$Node,
+  [string]$Launcher,
+  [switch]$ApplyStaged,
+  [switch]$ResumeUpdate
+)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -9,24 +17,36 @@ Add-Type -AssemblyName System.Drawing
 
 $ServerDir = (Resolve-Path -LiteralPath $ServerDir).Path.TrimEnd('\')
 
-# 同一個資料夾只開一個圖示（具名 mutex；不同資料夾各自一個）
-$sha = [System.Security.Cryptography.SHA1]::Create()
-$hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($ServerDir.ToLowerInvariant()))[0..5] | ForEach-Object { $_.ToString('x2') })
+Add-Type -Path (Join-Path $PSScriptRoot 'ImtTray.cs') -ReferencedAssemblies 'System.Web.Extensions'
+
+# 啟動器的身分（Logic.Identity）：git clone 照舊帶程式目錄的雜湊；公開版（有 release.json）用固定字串，開機啟動指向 launch.vbs
+$releaseExists = Test-Path -LiteralPath (Join-Path $ServerDir 'release.json') -PathType Leaf
+$launcherPath = $null
+if ($releaseExists) {
+  # 沒帶 -Launcher 時照公開版的目錄結構找：app\versions\<版本>\ 的上兩層就是 app\
+  $cand = if ($Launcher) { $Launcher } else { Join-Path $ServerDir '..\..\launch.vbs' }
+  if (Test-Path -LiteralPath $cand -PathType Leaf) { $launcherPath = (Resolve-Path -LiteralPath $cand).Path }
+}
+$vbs = Join-Path $PSScriptRoot 'imt-tray.vbs'
+$id = [ImtTray.Logic]::Identity($ServerDir, $releaseExists, $vbs, $launcherPath)
+
+# 同一個資料夾只開一個圖示（具名 mutex；git clone 不同資料夾各自一個，公開版不分版本只有一個）
 $createdNew = $false
-$mutex = New-Object System.Threading.Mutex($true, "Local\imt-lite-tray-$hash", [ref]$createdNew)
+$mutex = New-Object System.Threading.Mutex($true, $id.MutexName, [ref]$createdNew)
 if (-not $createdNew) { exit 0 }
 
-$node = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-if (-not $node) {
+# node：參數指定的（launch.vbs 傳來的 app\node\node.exe）→ PATH 上的
+# （PowerShell 的變數名稱不分大小寫：選出來的路徑放 $nodeExe，不要叫 $node——那就是參數 $Node）
+$pathNode = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+$nodeExe = [ImtTray.Logic]::PickNode($Node, [bool]($Node -and (Test-Path -LiteralPath $Node -PathType Leaf)), $pathNode)
+if (-not $nodeExe) {
   [System.Windows.Forms.MessageBox]::Show('找不到 node.exe（Node.js）。請先安裝 Node.js，再開一次 imt-lite 圖示。', 'imt-lite') | Out-Null
   exit 1
 }
 
-Add-Type -Path (Join-Path $PSScriptRoot 'ImtTray.cs') -ReferencedAssemblies 'System.Web.Extensions'
-
 $logDir = Join-Path $env:LOCALAPPDATA 'imt-lite\logs'
-$logPath = Join-Path $logDir "server-$hash.log"
-$sup = New-Object ImtTray.Supervisor($node, $ServerDir, $logPath)
+$logPath = Join-Path $logDir $id.LogFileName
+$sup = New-Object ImtTray.Supervisor($nodeExe, $ServerDir, $logPath)
 $scriptVersion = $sup.ScriptVersion()
 
 # ---- 圖示：每個狀態一個顏色的圓點 ----
@@ -62,12 +82,11 @@ $modelText = @{ loaded = '已載入'; loading = '載入中'; releasing = '倒數
 
 # ---- 開機自動啟動（目前使用者的啟動項，不需要系統管理員權限）----
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-$runName = "imt-lite-tray-$hash"
-$vbs = Join-Path $PSScriptRoot 'imt-tray.vbs'
+$runName = $id.RunName
 function Get-Autostart { $null -ne (Get-ItemProperty -Path $runKey -Name $runName -ErrorAction SilentlyContinue) }
 function Set-Autostart([bool]$on) {
   if ($on) {
-    $cmd = 'wscript.exe "' + $vbs + '" "' + $ServerDir + '"'
+    $cmd = $id.RunCommand
     New-ItemProperty -Path $runKey -Name $runName -Value $cmd -PropertyType String -Force | Out-Null
   } else {
     Remove-ItemProperty -Path $runKey -Name $runName -ErrorAction SilentlyContinue

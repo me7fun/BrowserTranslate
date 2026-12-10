@@ -1,0 +1,266 @@
+#!/usr/bin/env node
+'use strict';
+// 打包工具（開發用；plans/imt-lite-dist-stage3.md 3b）：照白名單把執行需要的檔放進 imt-lite-<版本>.zip，再寫 SHA256SUMS.txt。
+//
+//   node tools/make-release.js [--out <資料夾>] [--allow-dirty] [--repo <repo 根目錄>]
+//
+// - zip 的根目錄＝imt-lite 資料夾的內容（安裝後就是 %LOCALAPPDATA%\imt-lite\app\versions\<版本>\），
+//   另外放 repo 根目錄的 LICENSE、README.md、THIRD-PARTY.md（3c 才會寫；還沒有時打包前就明確報錯）與打包時產生的 release.json。
+// - install.ps1、uninstall.ps1、launch.vbs 本來就在 imt-lite 資料夾的最上層，所以在 zip 裡也在根目錄，不用搬。
+// - release.json：{ schema, version, files: [{ path, size }] }。version＝腳本的 @version（唯一的版本來源）；
+//   files 是 zip 裡除了 release.json 自己以外的每個檔（/ 分隔的相對路徑＋位元組數），安裝與更新解壓後用它核對完整。
+//   程式目錄裡有 release.json 就是公開版（data-dir.js 與 ImtTray.cs 的資料位置規則看它）。
+// - 打包前檢查：工作區沒有未提交的修改（--allow-dirty 跳過）、腳本版本格式、白名單上的檔都在。
+//   打包後檢查：把 zip 解到暫存資料夾，檔案清單與大小要和 release.json＋白名單完全一致、沒有任何 config.json、
+//   沒有 C:\Users\… 之類的私人路徑字串。任何一項不過就刪掉 zip、不寫 SHA256SUMS.txt。
+// - 壓縮與解壓都用 Windows 內建的 tar.exe（System32 那一個；Git 附的 GNU tar 不會做 zip）。
+// - 預設輸出到 repo 根目錄的 dist\（.gitignore 已排除）。
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+
+// 3c 才會寫的三份文件（repo 根目錄）
+const DOCS_3C = Object.freeze(['LICENSE', 'README.md', 'THIRD-PARTY.md']);
+
+// 明確列出、一定要有的檔：to＝zip 裡的路徑，from＝repo 根目錄底下的來源
+const REQUIRED_FILES = Object.freeze([
+  ...['server.js', 'instance.js', 'config.js', 'security.js', 'data-dir.js', 'component-paths.js', 'components.js',
+    'settings.html', 'components-manifest.json',
+    'components/requirements-asr.txt', 'components/requirements-image.txt',
+    'tray/ImtTray.cs', 'tray/imt-tray.ps1', 'tray/imt-tray.vbs',
+    'render/image_render.py', 'live/whisper_worker.py',
+    'install.ps1', 'uninstall.ps1', 'launch.vbs',
+  ].map((f) => ({ to: f, from: `imt-lite/${f}` })),
+  ...DOCS_3C.map((f) => ({ to: f, from: f })),
+].map(Object.freeze));
+
+// 照副檔名收一整層的（不遞迴，所以 __pycache__ 之類的子資料夾不會進來）：伺服器的 .js 全部、提示詞全部
+const GLOBS = Object.freeze([
+  Object.freeze({ dir: '', from: 'imt-lite', ext: '.js' }),
+  Object.freeze({ dir: 'prompts', from: 'imt-lite/prompts', ext: '.md' }),
+]);
+
+// 腳本：版本的唯一來源
+const USERSCRIPT = Object.freeze({ to: 'userscript/translate.user.js', from: 'imt-lite/userscript/translate.user.js' });
+
+const MANIFEST_NAME = 'release.json';
+const VERSION_RE = /^\d+\.\d+\.\d+$/;
+
+const toFs = (base, rel) => path.join(base, ...rel.split('/'));
+
+function isFile(p) {
+  try { return fs.statSync(p).isFile(); } catch { return false; }
+}
+
+// 腳本標頭的 @version 與程式裡的 VERSION 要一致、而且是 x.y.z
+function readScriptVersion(text) {
+  const head = /^\/\/\s*@version\s+(\S+)\s*$/m.exec(text);
+  const code = /^const VERSION = '([^']*)';/m.exec(text);
+  const problems = [];
+  if (!head) problems.push('腳本標頭找不到 @version');
+  if (!code) problems.push("腳本裡找不到 const VERSION = '…';");
+  const version = head ? head[1] : null;
+  if (head && !VERSION_RE.test(version)) problems.push(`腳本版本格式不對（要 x.y.z）：${version}`);
+  if (head && code && head[1] !== code[1]) problems.push(`@version（${head[1]}）和 VERSION（${code[1]}）不一致`);
+  return { version: problems.length ? null : version, problems };
+}
+
+// 白名單展開成實際的檔：回 { files: [{ to, from }], missing: [zip 路徑] }（docs 缺的也算在 missing 裡）
+function expandWhitelist(repoRoot) {
+  const files = [];
+  const missing = [];
+  const seen = new Set();
+  const add = (to, from) => { if (!seen.has(to)) { seen.add(to); files.push({ to, from }); } };
+  for (const f of REQUIRED_FILES) {
+    if (isFile(toFs(repoRoot, f.from))) add(f.to, f.from);
+    else missing.push(f.to);
+  }
+  if (isFile(toFs(repoRoot, USERSCRIPT.from))) add(USERSCRIPT.to, USERSCRIPT.from);
+  else missing.push(USERSCRIPT.to);
+  for (const g of GLOBS) {
+    let names = [];
+    try { names = fs.readdirSync(toFs(repoRoot, g.from)); } catch { /* 資料夾不在：下面的 matched 會是 0 */ }
+    let matched = 0;
+    for (const n of names.sort()) {
+      if (!n.endsWith(g.ext) || !isFile(path.join(toFs(repoRoot, g.from), n))) continue;
+      matched++;
+      add(g.dir ? `${g.dir}/${n}` : n, `${g.from}/${n}`);
+    }
+    if (!matched) missing.push(`${g.dir ? `${g.dir}/` : ''}*${g.ext}`);
+  }
+  files.sort((a, b) => (a.to < b.to ? -1 : a.to > b.to ? 1 : 0));
+  return { files, missing };
+}
+
+// 私人路徑字串：任何磁碟的 \Users\（含 JS 字串裡跳脫成 \\Users\\ 的寫法與 / 寫法）、打包這台電腦的家目錄
+function privatePatterns() {
+  const pats = [/[A-Za-z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/)/i];
+  const home = os.homedir();
+  if (home && home.length > 3) {
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const parts = home.split(/[\\/]+/).filter(Boolean).map(esc);
+    pats.push(new RegExp(parts.join('(?:\\\\{1,2}|/)'), 'i'));
+  }
+  return pats;
+}
+
+function checkPrivateStrings(text) {
+  const hits = [];
+  for (const re of privatePatterns()) {
+    const m = re.exec(text);
+    if (m) hits.push(m[0]);
+  }
+  return hits;
+}
+
+// actual／expected：[{ path, size }]；回問題清單（多的、少的、大小不符）
+function compareListing(actual, expected) {
+  const a = new Map(actual.map((f) => [f.path, f.size]));
+  const e = new Map(expected.map((f) => [f.path, f.size]));
+  const problems = [];
+  for (const [p] of a) if (!e.has(p)) problems.push(`zip 裡多了白名單以外的檔：${p}`);
+  for (const [p, size] of e) {
+    if (!a.has(p)) problems.push(`zip 裡少了：${p}`);
+    else if (a.get(p) !== size) problems.push(`大小不符：${p}（zip ${a.get(p)}，清單 ${size}）`);
+  }
+  return problems;
+}
+
+function listFiles(dir, prefix = '') {
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const relp = prefix ? `${prefix}/${ent.name}` : ent.name;
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...listFiles(full, relp));
+    else out.push({ path: relp, size: fs.statSync(full).size });
+  }
+  return out.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
+}
+
+function tarExe() {
+  return path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+}
+
+function fail(message, problems) {
+  const e = new Error(`${message}\n${problems.map((p) => `  - ${p}`).join('\n')}`);
+  e.problems = problems;
+  return e;
+}
+
+function gitDirty(repoRoot) {
+  try {
+    const out = execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: repoRoot, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    return out.trim() ? `工作區有未提交的修改（先 commit，或測試時用 --allow-dirty）：\n${out.trim()}` : null;
+  } catch (e) {
+    return `讀不到 git 狀態（不是 git 工作區？測試時用 --allow-dirty）：${e.message.split('\n')[0]}`;
+  }
+}
+
+// 主流程。失敗丟 Error（.problems 是問題清單）；成功回 { version, zipPath, sumsPath, zipSize, sha256, files }
+function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, allowDirty = false, hooks = {} } = {}) {
+  repoRoot = path.resolve(repoRoot);
+  outDir = path.resolve(outDir || path.join(repoRoot, 'dist'));
+
+  // ---- 打包前檢查 ----
+  const pre = [];
+  if (!allowDirty) {
+    const d = gitDirty(repoRoot);
+    if (d) pre.push(d);
+  }
+  let version = null;
+  if (isFile(toFs(repoRoot, USERSCRIPT.from))) {
+    const v = readScriptVersion(fs.readFileSync(toFs(repoRoot, USERSCRIPT.from), 'utf8'));
+    version = v.version;
+    pre.push(...v.problems);
+  }
+  const { files, missing } = expandWhitelist(repoRoot);
+  const missingDocs = missing.filter((m) => DOCS_3C.includes(m));
+  const missingOther = missing.filter((m) => !DOCS_3C.includes(m));
+  for (const m of missingOther) pre.push(`白名單上的檔不存在：${m}`);
+  if (missingDocs.length) pre.push(`3c 的文件還沒寫（repo 根目錄要有這幾個檔才能打包）：${missingDocs.join('、')}`);
+  if (pre.length) throw fail('打包前檢查沒過：', pre);
+
+  const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-release-'));
+  const extract = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-release-check-'));
+  const zipName = `imt-lite-${version}.zip`;
+  const zipPath = path.join(outDir, zipName);
+  const sumsPath = path.join(outDir, 'SHA256SUMS.txt');
+  try {
+    // ---- 複製到暫存區、寫 release.json ----
+    for (const f of files) {
+      const dest = toFs(staging, f.to);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(toFs(repoRoot, f.from), dest);
+    }
+    const manifestFiles = files.map((f) => ({ path: f.to, size: fs.statSync(toFs(staging, f.to)).size }));
+    const manifest = { schema: 1, version, files: manifestFiles };
+    fs.writeFileSync(path.join(staging, MANIFEST_NAME), `${JSON.stringify(manifest, null, 2)}\n`);
+    if (typeof hooks.beforeZip === 'function') hooks.beforeZip(staging);
+
+    // ---- 壓縮：暫存區裡實際有的檔全部壓進去（多出來的檔由打包後的檢查抓） ----
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.rmSync(zipPath, { force: true });
+    fs.rmSync(sumsPath, { force: true });
+    const listPath = path.join(extract, '..', `${path.basename(extract)}.list`);
+    fs.writeFileSync(listPath, `${listFiles(staging).map((f) => f.path).join('\n')}\n`);
+    try {
+      execFileSync(tarExe(), ['-a', '-c', '-f', zipPath, '-C', staging, '-T', listPath], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } finally { fs.rmSync(listPath, { force: true }); }
+
+    // ---- 打包後檢查：解開來看 ----
+    execFileSync(tarExe(), ['-x', '-f', zipPath, '-C', extract], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const post = [];
+    const actual = listFiles(extract);
+    const expected = [...manifestFiles, { path: MANIFEST_NAME, size: fs.statSync(path.join(staging, MANIFEST_NAME)).size }];
+    post.push(...compareListing(actual, expected));
+    for (const f of actual) {
+      if (path.posix.basename(f.path).toLowerCase() === 'config.json') post.push(`zip 裡不可以有 config.json：${f.path}`);
+      const hits = checkPrivateStrings(fs.readFileSync(toFs(extract, f.path), 'utf8'));
+      if (hits.length) post.push(`有私人路徑字串：${f.path}（${hits.join('、')}）`);
+    }
+    if (post.length) {
+      fs.rmSync(zipPath, { force: true });
+      throw fail('打包後檢查沒過（zip 已刪除）：', post);
+    }
+
+    const buf = fs.readFileSync(zipPath);
+    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+    fs.writeFileSync(sumsPath, `${sha256}  ${zipName}\n`);
+    return { version, zipPath, sumsPath, zipSize: buf.length, sha256, files: actual };
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+    fs.rmSync(extract, { recursive: true, force: true });
+  }
+}
+
+function main(argv) {
+  const opts = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--allow-dirty') opts.allowDirty = true;
+    else if (a === '--out') opts.outDir = argv[++i];
+    else if (a === '--repo') opts.repoRoot = argv[++i];
+    else { console.error(`不認得的參數：${a}\n用法：node tools/make-release.js [--out <資料夾>] [--allow-dirty] [--repo <repo 根目錄>]`); return 2; }
+  }
+  try {
+    const r = buildRelease(opts);
+    for (const f of r.files) console.log(`${String(f.size).padStart(9)}  ${f.path}`);
+    console.log(`\n${r.files.length} 個檔`);
+    console.log(`${r.zipPath}（${r.zipSize} bytes）`);
+    console.log(`SHA-256 ${r.sha256}（已寫入 ${r.sumsPath}）`);
+    return 0;
+  } catch (e) {
+    console.error(e.message);
+    return 1;
+  }
+}
+
+module.exports = {
+  DOCS_3C, REQUIRED_FILES, GLOBS, USERSCRIPT, MANIFEST_NAME,
+  readScriptVersion, expandWhitelist, checkPrivateStrings, compareListing, buildRelease,
+};
+
+if (require.main === module) process.exitCode = main(process.argv.slice(2));

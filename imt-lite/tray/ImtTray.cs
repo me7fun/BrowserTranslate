@@ -123,6 +123,57 @@ namespace ImtTray
             return (int)d;
         }
 
+        // ---- 啟動器的身分（plans/imt-lite-dist-stage3.md 3b）----
+        // git clone（程式目錄沒有 release.json）：mutex、紀錄檔名、開機啟動的名稱都帶程式目錄的雜湊（不同資料夾各自一個圖示），
+        //   開機啟動的指令是 wscript.exe "<tray\imt-tray.vbs>" "<程式目錄>"——和階段 1 一字不差（已經寫進登錄的項目繼續有效）。
+        // 公開版（有 release.json）：版本資料夾每次更新都換，所以 mutex 與紀錄檔名用固定字串；
+        //   開機啟動指向版本資料夾外面的固定入口 app\launch.vbs（launcher；更新後才不會指到舊資料夾）。
+        //   沒有 launch.vbs（解開 zip 直接跑 tray\imt-tray.vbs）時退回 git clone 的指令寫法，名稱照樣用固定的。
+        public const string ReleaseMutexName = "Local\\imt-lite-tray-release";
+        public const string ReleaseLogFileName = "server-release.log";
+        public const string ReleaseRunName = "imt-lite-tray";
+
+        // 程式目錄轉小寫後 UTF-8 的 SHA1 前 6 個位元組（12 個十六進位字）
+        public static string DirHash(string serverDir)
+        {
+            using (System.Security.Cryptography.SHA1 sha = System.Security.Cryptography.SHA1.Create())
+            {
+                byte[] h = sha.ComputeHash(Encoding.UTF8.GetBytes(serverDir.ToLowerInvariant()));
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < 6; i++) sb.Append(h[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        public static TrayIdentity Identity(string serverDir, bool releaseExists, string trayVbs, string launcher)
+        {
+            TrayIdentity id = new TrayIdentity();
+            id.Release = releaseExists;
+            string fallbackCmd = "wscript.exe \"" + trayVbs + "\" \"" + serverDir + "\"";
+            if (releaseExists)
+            {
+                id.MutexName = ReleaseMutexName;
+                id.LogFileName = ReleaseLogFileName;
+                id.RunName = ReleaseRunName;
+                id.RunCommand = string.IsNullOrEmpty(launcher) ? fallbackCmd : "wscript.exe \"" + launcher + "\"";
+                return id;
+            }
+            string hash = DirHash(serverDir);
+            id.MutexName = "Local\\imt-lite-tray-" + hash;
+            id.LogFileName = "server-" + hash + ".log";
+            id.RunName = "imt-lite-tray-" + hash;
+            id.RunCommand = fallbackCmd;
+            return id;
+        }
+
+        // node 的找法：參數指定（launch.vbs 傳來的 app\node\node.exe）而且檔案在 → 用它；否則 PATH 上的；都沒有 → null
+        public static string PickNode(string paramNode, bool paramExists, string pathNode)
+        {
+            if (!string.IsNullOrEmpty(paramNode) && paramExists) return paramNode;
+            if (!string.IsNullOrEmpty(pathNode)) return pathNode;
+            return null;
+        }
+
         public static bool CanAutoRestart(IList<DateTime> history, DateTime now)
         {
             int n = 0;
@@ -157,6 +208,15 @@ namespace ImtTray
             if (reasonCode == "CLEANUP_INCOMPLETE") return "本機模型與語音辨識這次沒啟動：上次的模型行程沒清乾淨，請按「重新啟動」；還是一樣請按「看紀錄」";
             return "本機模型與語音辨識這次沒啟動：寫不了執行紀錄檔，排除後請按「重新啟動」";
         }
+    }
+
+    public class TrayIdentity
+    {
+        public bool Release;          // 程式目錄有 release.json（公開版）
+        public string MutexName;      // 單一實例的具名 mutex
+        public string LogFileName;    // %LOCALAPPDATA%\imt-lite\logs\ 底下的伺服器紀錄檔名
+        public string RunName;        // HKCU\…\Run 的值名稱
+        public string RunCommand;     // HKCU\…\Run 的值（開機時執行的指令）
     }
 
     public class Snapshot

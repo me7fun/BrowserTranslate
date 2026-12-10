@@ -1,0 +1,394 @@
+﻿# imt-lite 安裝腳本（plans/imt-lite-dist-stage3.md 3b）。放在 Release zip 的根目錄：解開 zip 後執行
+#   powershell -ExecutionPolicy Bypass -File install.ps1 [-ImportFrom <舊的 imt-lite 資料夾>] [-NoStart] [-Autostart]
+#
+# 裝到 %LOCALAPPDATA%\imt-lite\app\（不需要系統管理員權限、不改 PATH、不動登錄——只有 -Autostart 時寫目前使用者的開機啟動項）：
+#   versions\<版本>\  這個 zip 的內容（先放 versions\.staging-<隨機>\、照 release.json 的清單核對完整才改名；不原地覆蓋任何已存在的資料夾）
+#   launch.vbs        固定入口（捷徑、開機啟動都指向它）；current.json 最後才寫（{ version, dir }）
+#   node\             電腦上沒有夠新的 Node 時才下載官方免安裝版（寫死版本與 SHA-256，雜湊不符就停、不安裝）
+#   update.lock       整個安裝過程都拿著（拿不到＝另一個安裝或更新在跑 → 停下、不動任何檔）
+# 已經安裝過（有 current.json）：3d（更新交易）還沒做，只顯示「已經安裝，請先移除再安裝」，不做任何更動。
+# -ImportFrom：把舊資料夾（git clone 的 imt-lite）的 config.json 與 cache\ 複製到資料位置（%LOCALAPPDATA%\imt-lite\data\；已經有的檔不覆蓋）。
+# -NodeZip：用已經下載好的 Node zip（離線安裝；一樣驗寫死的 SHA-256）。-StartMenuDir：捷徑放哪個資料夾（預設開始功能表的「程式集」）。
+# 結束代碼：0＝完成、1＝失敗（沒有裝上）、2＝拿不到更新鎖、3＝已經安裝。
+# 被點來源（. .\install.ps1）時只定義函式、不執行（test/install.test.js 用）。
+param(
+  [string]$ImportFrom,
+  [switch]$NoStart,
+  [switch]$Autostart,
+  [string]$NodeZip,
+  [string]$StartMenuDir
+)
+
+$ErrorActionPreference = 'Stop'
+
+# ---- 寫死的 Node（nodejs.org 官方 Windows x64 免安裝 zip；v24 LTS）----
+$NodeVersion = '24.24.0'
+$NodeUrl = 'https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip'
+$NodeSha256 = '97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc'
+$NodeInnerDir = 'node-v24.24.0-win-x64'
+$MinNodeMajor = 24
+
+$ShortcutName = 'imt-lite.lnk'
+$RunKeyPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$RunName = 'imt-lite-tray'   # 和 tray\ImtTray.cs 的 Logic.ReleaseRunName 相同（系統匣選單的「開機自動啟動」開關同一個值）
+
+function Get-InstallMessage([string]$Key) {
+  switch ($Key) {
+    'AlreadyInstalled' { return 'imt-lite 已經安裝，請先移除再安裝（執行 uninstall.ps1）。更新功能還沒有做好。' }
+    'LockBusy' { return '另一個 imt-lite 的安裝、移除或更新正在進行，請等它結束再試一次。' }
+  }
+  return $Key
+}
+
+function Say([string]$Text) { Write-Host $Text }
+
+# ---- Node ----
+# 'v24.11.1' → 24；認不得 → $null
+function Get-NodeMajor([string]$VersionText) {
+  if ($VersionText -cmatch '^\s*v?(\d+)\.\d+\.\d+') { return [int]$Matches[1] }
+  return $null
+}
+
+# 回 'path'（用 PATH 上的）／'app'（用 app\node 裡已經有的）／'download'
+function Select-NodePlan([string]$PathNodeVersion, [string]$AppNodeVersion, [int]$MinMajor) {
+  $p = Get-NodeMajor $PathNodeVersion
+  if ($null -ne $p -and $p -ge $MinMajor) { return 'path' }
+  $a = Get-NodeMajor $AppNodeVersion
+  if ($null -ne $a -and $a -ge $MinMajor) { return 'app' }
+  return 'download'
+}
+
+function Get-NodeVersionText([string]$Exe) {
+  if (-not $Exe -or -not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return '' }
+  try { return [string](& $Exe --version 2>$null) } catch { return '' }
+}
+
+function Test-FileSha256([string]$Path, [string]$Expected) {
+  $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash
+  return $h.ToLowerInvariant() -eq $Expected.ToLowerInvariant()
+}
+
+$DefaultDownloader = {
+  param([string]$Url, [string]$Dest)
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  $old = $ProgressPreference
+  $ProgressPreference = 'SilentlyContinue'   # 進度列會讓 Invoke-WebRequest 慢好幾倍
+  try { Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing } finally { $ProgressPreference = $old }
+}
+
+function New-RandomName { return [guid]::NewGuid().ToString('N').Substring(0, 12) }
+
+# 下載（或用 -NodeZip 給的檔）→ 驗 SHA-256 → 解到 app\.node-staging-<隨機>\ → 搬成 app\node\。任何一步失敗都丟例外、不留半套
+function Install-Node {
+  param($Paths, [string]$LocalZip, [scriptblock]$Downloader = $DefaultDownloader, [string]$Url = $NodeUrl, [string]$Sha256 = $NodeSha256, [string]$InnerDir = $NodeInnerDir)
+  $rand = New-RandomName
+  $download = $null
+  $stage = Join-Path $Paths.App ".node-staging-$rand"
+  try {
+    if ($LocalZip) {
+      $zip = (Resolve-Path -LiteralPath $LocalZip).Path
+    } else {
+      $download = Join-Path $Paths.App ".node-download-$rand.zip"
+      Say "下載 Node.js $NodeVersion（約 38 MB）：$Url"
+      & $Downloader $Url $download
+      $zip = $download
+    }
+    if (-not (Test-FileSha256 $zip $Sha256)) { throw "Node.js 的 zip 雜湊和預期的不符（預期 SHA-256 $Sha256），不安裝。" }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $stage)
+    $inner = Join-Path $stage $InnerDir
+    if (-not (Test-Path -LiteralPath (Join-Path $inner 'node.exe') -PathType Leaf)) { throw "Node.js 的 zip 裡找不到 $InnerDir\node.exe。" }
+    if (Test-Path -LiteralPath $Paths.NodeDir) {
+      $old = Join-Path $Paths.App ".node-old-$rand"
+      Move-Item -LiteralPath $Paths.NodeDir -Destination $old
+      Remove-Item -LiteralPath $old -Recurse -Force
+    }
+    Move-Item -LiteralPath $inner -Destination $Paths.NodeDir
+  } finally {
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($download -and (Test-Path -LiteralPath $download)) { Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue }
+  }
+}
+
+# ---- 路徑 ----
+function Get-InstallPaths([string]$Root) {
+  $app = Join-Path $Root 'app'
+  $nodeDir = Join-Path $app 'node'
+  return [pscustomobject]@{
+    Root     = $Root
+    App      = $app
+    Versions = Join-Path $app 'versions'
+    Current  = Join-Path $app 'current.json'
+    Lock     = Join-Path $app 'update.lock'
+    Launch   = Join-Path $app 'launch.vbs'
+    NodeDir  = $nodeDir
+    NodeExe  = Join-Path $nodeDir 'node.exe'
+  }
+}
+
+# 資料位置規則：和 data-dir.js 的 resolveDataDir、tray\ImtTray.cs 的 Logic.ResolveDataDir 相同（test/fixtures/data-dir-cases.json 三邊共用）
+function Test-AbsoluteDataDir([string]$P) {
+  if ([string]::IsNullOrEmpty($P)) { return $false }
+  if (-not ($P -cmatch '^[A-Za-z]:[\\/]' -or $P -cmatch '^[\\/]{2}[^\\/]')) { return $false }
+  if ($P -cmatch '^[\\/]{2}[?.][\\/]') { return $false }
+  foreach ($seg in ($P -split '[\\/]')) {
+    if ($seg -ne '' -and $seg -ne '.' -and $seg -ne '..' -and $seg -cmatch '[. ]$') { return $false }
+  }
+  return $true
+}
+
+function Resolve-DataDir([string]$ProgramDir, [string]$EnvDataDir, [bool]$ReleaseExists, [string]$LocalAppData) {
+  if (Test-AbsoluteDataDir $EnvDataDir) { return [pscustomobject]@{ dir = $EnvDataDir; source = 'env' } }
+  if ($ReleaseExists) {
+    if (-not [string]::IsNullOrEmpty($LocalAppData)) { return [pscustomobject]@{ dir = ($LocalAppData -replace '[\\/]+$', '') + '\imt-lite\data'; source = 'release' } }
+    return [pscustomobject]@{ dir = $ProgramDir; source = 'release-no-localappdata' }
+  }
+  return [pscustomobject]@{ dir = $ProgramDir; source = 'program' }
+}
+
+# ---- release.json ----
+# 相對路徑：/ 分隔、每一段是一般檔名（不含 ..、反斜線、冒號，不以 / 開頭）
+function Test-SafeRelPath([string]$P) {
+  if ([string]::IsNullOrEmpty($P) -or $P.Length -gt 200) { return $false }
+  if ($P -cmatch '[\\:]' -or $P.StartsWith('/')) { return $false }
+  foreach ($seg in $P.Split('/')) {
+    if ($seg -eq '.' -or $seg -eq '..' -or -not ($seg -cmatch '^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}$')) { return $false }
+  }
+  return $true
+}
+
+# 讀並驗證 release.json：回 { Version, Files = @({ Path, Size }) }；不合就丟例外
+function Read-ReleaseManifest([string]$Dir) {
+  $f = Join-Path $Dir 'release.json'
+  if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "找不到 release.json：請先把 Release 的 zip 整個解開，再執行解開後資料夾裡的 install.ps1（git clone 的資料夾不能用這支腳本安裝）。" }
+  $m = Get-Content -Raw -Encoding UTF8 -LiteralPath $f | ConvertFrom-Json
+  if (-not ([string]$m.version -cmatch '^\d+\.\d+\.\d+$')) { throw "release.json 的版本格式不對：$($m.version)" }
+  $files = @()
+  $seen = @{}
+  foreach ($e in @($m.files)) {
+    $p = [string]$e.path
+    if (-not (Test-SafeRelPath $p) -or $p -eq 'release.json') { throw "release.json 的檔案清單有不合的路徑：$p" }
+    if ($seen.ContainsKey($p.ToLowerInvariant())) { throw "release.json 的檔案清單有重複的路徑：$p" }
+    $seen[$p.ToLowerInvariant()] = $true
+    $size = $e.size
+    if (-not ($size -is [int] -or $size -is [long]) -or $size -lt 0) { throw "release.json 的檔案大小不合：$p" }
+    $files += [pscustomobject]@{ Path = $p; Size = [long]$size }
+  }
+  if ($files.Count -eq 0) { throw 'release.json 的檔案清單是空的' }
+  return [pscustomobject]@{ Version = [string]$m.version; Files = $files }
+}
+
+# 照清單核對資料夾：回問題清單（空＝完整）
+function Test-ReleaseFiles([string]$Dir, $Manifest) {
+  $problems = @()
+  foreach ($f in $Manifest.Files) {
+    $p = Join-Path $Dir ($f.Path -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { $problems += "少了 $($f.Path)"; continue }
+    $len = (Get-Item -LiteralPath $p).Length
+    if ($len -ne $f.Size) { $problems += "大小不符 $($f.Path)（$len，清單 $($f.Size)）" }
+  }
+  return $problems
+}
+
+# 版本資料夾的名稱：不在 → 版本號；已經有了（不原地覆蓋）→ 版本號-時間戳，再撞到加 -2、-3…
+function Select-VersionDir([string]$VersionsDir, [string]$Version, [datetime]$Now) {
+  if (-not (Test-Path -LiteralPath (Join-Path $VersionsDir $Version))) { return $Version }
+  $base = $Version + '-' + $Now.ToString('yyyyMMddHHmmss')
+  $name = $base
+  $n = 2
+  while (Test-Path -LiteralPath (Join-Path $VersionsDir $name)) { $name = "$base-$n"; $n++ }
+  return $name
+}
+
+# ---- 更新鎖：獨占開啟（拿不到回 $null）；用完 Dispose ----
+function Open-UpdateLock([string]$LockPath) {
+  try { return [IO.File]::Open($LockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) } catch { return $null }
+}
+
+# 上次中斷留下的暫存（versions\.staging-*、app\.node-*）
+function Remove-Leftovers($Paths) {
+  if (Test-Path -LiteralPath $Paths.Versions) {
+    Get-ChildItem -LiteralPath $Paths.Versions -Force -Directory -Filter '.staging-*' | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+  }
+  Get-ChildItem -LiteralPath $Paths.App -Force -Filter '.node-*' | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+  Get-ChildItem -LiteralPath $Paths.App -Force -File -Filter '*.tmp-*' | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+}
+
+# 先寫暫存檔再改名（UTF-8 沒有 BOM）
+function Write-FileAtomic([string]$Path, [string]$Text) {
+  $tmp = "$Path.tmp-" + (New-RandomName)
+  [IO.File]::WriteAllText($tmp, $Text, (New-Object Text.UTF8Encoding $false))
+  Move-FileReplace $tmp $Path
+}
+
+function Move-FileReplace([string]$From, [string]$To) {
+  if (Test-Path -LiteralPath $To) { [IO.File]::Replace($From, $To, [NullString]::Value) } else { [IO.File]::Move($From, $To) }
+}
+
+function Get-AutostartEntry([string]$LaunchVbs) {
+  return [pscustomobject]@{ Name = $RunName; Command = 'wscript.exe "' + $LaunchVbs + '"' }
+}
+
+function New-Shortcut([string]$LinkPath, [string]$LaunchVbs, [string]$WorkDir) {
+  $sh = New-Object -ComObject WScript.Shell
+  $lnk = $sh.CreateShortcut($LinkPath)
+  $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
+  $lnk.Arguments = '"' + $LaunchVbs + '"'
+  $lnk.WorkingDirectory = $WorkDir
+  $lnk.Description = 'imt-lite'
+  $lnk.Save()
+}
+
+# 舊資料夾的 config.json 與 cache\ → 資料位置（已經有的檔不覆蓋）
+function Copy-ImportData([string]$From, [string]$DataDir) {
+  New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+  $cfg = Join-Path $From 'config.json'
+  $dstCfg = Join-Path $DataDir 'config.json'
+  if (Test-Path -LiteralPath $cfg -PathType Leaf) {
+    if (Test-Path -LiteralPath $dstCfg) { Say "資料位置已經有 config.json，不覆蓋：$dstCfg" }
+    else { Copy-Item -LiteralPath $cfg -Destination $dstCfg; Say "已匯入設定：$dstCfg" }
+  }
+  $cache = Join-Path $From 'cache'
+  if (Test-Path -LiteralPath $cache -PathType Container) {
+    $base = (Resolve-Path -LiteralPath $cache).Path.TrimEnd('\')
+    $n = 0
+    Get-ChildItem -LiteralPath $base -Recurse -File -Force | ForEach-Object {
+      $rel = $_.FullName.Substring($base.Length + 1)
+      $dst = Join-Path (Join-Path $DataDir 'cache') $rel
+      if (-not (Test-Path -LiteralPath $dst)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path $dst -Parent) | Out-Null
+        Copy-Item -LiteralPath $_.FullName -Destination $dst
+        $n++
+      }
+    }
+    Say "已匯入翻譯快取 $n 個檔（已經有的不覆蓋）"
+  }
+}
+
+function Get-ConfiguredPort([string]$DataDir) {
+  try {
+    $c = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $DataDir 'config.json') | ConvertFrom-Json
+    $p = $c.port
+    if (($p -is [int] -or $p -is [long]) -and $p -ge 1024 -and $p -le 65535) { return [int]$p }
+  } catch { }
+  return 8787
+}
+
+# 啟動系統匣、等伺服器回應（最多 60 秒）後開設定頁
+function Start-Installed($Paths, [string]$DataDir) {
+  Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\wscript.exe') -ArgumentList ('"' + $Paths.Launch + '"')
+  $port = Get-ConfiguredPort $DataDir
+  Say "已啟動 imt-lite 的系統匣圖示，等伺服器啟動（連接埠 $port）…"
+  $ok = $false
+  for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
+    Start-Sleep -Seconds 1
+    try { $r = Invoke-WebRequest -Uri "http://127.0.0.1:$port/health" -UseBasicParsing -TimeoutSec 2; $ok = $r.StatusCode -eq 200 } catch { }
+  }
+  if ($ok) { Start-Process "http://127.0.0.1:$port/settings" }
+  else { Say '伺服器 60 秒內沒有回應：請看右下角的 imt-lite 圖示（右鍵 →「看紀錄」）。' }
+}
+
+# ---- 主流程：回結束代碼 ----
+function Invoke-Install {
+  param([string]$SourceDir, [string]$ImportFrom, [switch]$NoStart, [switch]$Autostart, [string]$NodeZip, [string]$StartMenuDir, [scriptblock]$Downloader = $DefaultDownloader)
+
+  # 1. 只讀的檢查（任何一項不過：什麼都不建）
+  if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) { Say '找不到 LOCALAPPDATA 環境變數，無法決定安裝位置。'; return 1 }
+  $paths = Get-InstallPaths (Join-Path $env:LOCALAPPDATA 'imt-lite')
+  try {
+    $manifest = Read-ReleaseManifest $SourceDir
+    $bad = @(Test-ReleaseFiles $SourceDir $manifest)
+    if ($bad.Count) { throw ("解開的檔案不完整（請重新解開 zip）：" + ($bad -join '；')) }
+  } catch { Say $_.Exception.Message; return 1 }
+  if ($ImportFrom) {
+    if (-not (Test-Path -LiteralPath $ImportFrom -PathType Container) -or
+        -not ((Test-Path -LiteralPath (Join-Path $ImportFrom 'config.json') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $ImportFrom 'cache') -PathType Container))) {
+      Say "-ImportFrom 指的資料夾裡沒有 config.json 也沒有 cache\：$ImportFrom"
+      return 1
+    }
+    $ImportFrom = (Resolve-Path -LiteralPath $ImportFrom).Path
+  }
+  if (Test-Path -LiteralPath $paths.Current) { Say (Get-InstallMessage 'AlreadyInstalled'); return 3 }
+  if (-not $StartMenuDir) { $StartMenuDir = [Environment]::GetFolderPath('Programs') }
+
+  # 2. 拿更新鎖（整個安裝過程都拿著）
+  New-Item -ItemType Directory -Force -Path $paths.App | Out-Null
+  $lock = Open-UpdateLock $paths.Lock
+  if ($null -eq $lock) { Say (Get-InstallMessage 'LockBusy'); return 2 }
+  $staging = $null
+  try {
+    if (Test-Path -LiteralPath $paths.Current) { Say (Get-InstallMessage 'AlreadyInstalled'); return 3 }
+    Remove-Leftovers $paths
+
+    # 3. Node
+    $pathNode = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    $plan = Select-NodePlan (Get-NodeVersionText $pathNode) (Get-NodeVersionText $paths.NodeExe) $MinNodeMajor
+    switch ($plan) {
+      'path' { Say "使用電腦上已經有的 Node.js：$pathNode" }
+      'app' { Say "使用之前下載的 Node.js：$($paths.NodeExe)" }
+      'download' {
+        Say "電腦上沒有 Node.js $MinNodeMajor 以上的版本：安裝官方免安裝版 $NodeVersion 到 $($paths.NodeDir)"
+        Install-Node -Paths $paths -LocalZip $NodeZip -Downloader $Downloader
+      }
+    }
+
+    # 4. 複製到 versions\.staging-<隨機>\、核對清單、改名成正式的資料夾（不覆蓋已存在的）
+    New-Item -ItemType Directory -Force -Path $paths.Versions | Out-Null
+    $staging = Join-Path $paths.Versions ('.staging-' + (New-RandomName))
+    New-Item -ItemType Directory -Path $staging | Out-Null
+    foreach ($f in @($manifest.Files) + @([pscustomobject]@{ Path = 'release.json' })) {
+      $rel = $f.Path -replace '/', '\'
+      $dst = Join-Path $staging $rel
+      New-Item -ItemType Directory -Force -Path (Split-Path $dst -Parent) | Out-Null
+      [IO.File]::Copy((Join-Path $SourceDir $rel), $dst)
+    }
+    $bad = @(Test-ReleaseFiles $staging $manifest)
+    if ($bad.Count) { throw ("複製後核對不完整：" + ($bad -join '；')) }
+    Get-ChildItem -LiteralPath $staging -Recurse -File | Unblock-File   # 解開下載的 zip 會帶「來自網際網路」的標記
+    $dirName = Select-VersionDir $paths.Versions $manifest.Version (Get-Date)
+    $final = Join-Path $paths.Versions $dirName
+    [IO.Directory]::Move($staging, $final)
+    $staging = $null
+    Say "已放好 $final"
+
+    # 5. launch.vbs → current.json（最後才寫）
+    $tmp = $paths.Launch + '.tmp-' + (New-RandomName)
+    [IO.File]::Copy((Join-Path $final 'launch.vbs'), $tmp)
+    Move-FileReplace $tmp $paths.Launch
+    Write-FileAtomic $paths.Current ('{ "version": "' + $manifest.Version + '", "dir": "' + $dirName + '" }' + "`n")
+    Say "已安裝 imt-lite $($manifest.Version)"
+  } catch {
+    Say ('安裝失敗：' + $_.Exception.Message)
+    return 1
+  } finally {
+    if ($staging -and (Test-Path -LiteralPath $staging)) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
+    $lock.Dispose()
+  }
+
+  # 6. 裝好之後的附帶工作：失敗只提示，不算安裝失敗
+  $dataDir = (Resolve-DataDir $final $env:IMT_DATA_DIR $true $env:LOCALAPPDATA).dir
+  if ($ImportFrom) {
+    try { Copy-ImportData $ImportFrom $dataDir } catch { Say ("匯入舊資料失敗（可以之後手動把 config.json 與 cache 複製到 $dataDir）：" + $_.Exception.Message) }
+  }
+  try {
+    New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
+    New-Shortcut (Join-Path $StartMenuDir $ShortcutName) $paths.Launch $paths.App
+    Say "已在開始功能表建立捷徑：$(Join-Path $StartMenuDir $ShortcutName)"
+  } catch { Say ('建立捷徑失敗：' + $_.Exception.Message) }
+  if ($Autostart) {
+    try {
+      $e = Get-AutostartEntry $paths.Launch
+      New-ItemProperty -Path $RunKeyPath -Name $e.Name -Value $e.Command -PropertyType String -Force | Out-Null
+      Say '已開啟開機自動啟動（之後可以在圖示的右鍵選單關掉）'
+    } catch { Say ('開啟開機自動啟動失敗：' + $_.Exception.Message) }
+  }
+  if (-not $NoStart) {
+    try { Start-Installed $paths $dataDir } catch { Say ('啟動失敗：' + $_.Exception.Message) }
+  }
+  return 0
+}
+
+if ($MyInvocation.InvocationName -ne '.') {
+  $code = Invoke-Install -SourceDir $PSScriptRoot -ImportFrom $ImportFrom -NoStart:$NoStart -Autostart:$Autostart -NodeZip $NodeZip -StartMenuDir $StartMenuDir
+  exit ([int]@($code)[-1])
+}

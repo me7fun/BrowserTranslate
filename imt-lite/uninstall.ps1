@@ -1,0 +1,181 @@
+﻿# imt-lite 移除腳本（plans/imt-lite-dist-stage3.md 3b）。移除的是 install.ps1 裝在 %LOCALAPPDATA%\imt-lite\ 的公開版：
+#   powershell -ExecutionPolicy Bypass -File uninstall.ps1 [-Components ask|keep|remove] [-Data ask|keep|remove]
+#
+# 順序：拿更新鎖（拿不到＝安裝或更新在跑 → 停下、不動任何檔）→ 停止這個安裝的系統匣圖示與伺服器 →
+#   移除開機啟動項（只移除指向這個安裝的 launch.vbs 的那一個）與開始功能表捷徑 → 刪 app\（程式、node\、launch.vbs、current.json）→
+#   刪公開版的伺服器紀錄檔（logs\server-release.log*；git clone 的紀錄檔不碰）。
+# 可選元件（python\、whisper-venv\、plamo\、models\、components\、downloads\）與 data\（設定與翻譯快取）各問一次才刪，預設保留；
+#   -Components／-Data 給 keep 或 remove 就不問；不能互動時（-NonInteractive、輸入被導向）「ask」一律當成保留。
+#   Python 是官方 NuGet 套件解開的（沒有安裝程式、不寫登錄檔），刪 python\ 資料夾就是移除。
+#   注意：可選元件也給 git clone 的 imt-lite 用（同一個 %LOCALAPPDATA%\imt-lite），還在用 git clone 版就保留。
+# -StartMenuDir：捷徑在哪個資料夾（預設開始功能表的「程式集」）；-RunKey：開機啟動項的登錄位置（測試用）。
+# 結束代碼：0＝完成、1＝有東西沒刪掉、2＝拿不到更新鎖。被點來源（. .\uninstall.ps1）時只定義函式、不執行。
+param(
+  [ValidateSet('ask', 'keep', 'remove')][string]$Components = 'ask',
+  [ValidateSet('ask', 'keep', 'remove')][string]$Data = 'ask',
+  [string]$StartMenuDir,
+  [string]$RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+)
+
+$ErrorActionPreference = 'Stop'
+
+$ShortcutName = 'imt-lite.lnk'
+$RunName = 'imt-lite-tray'   # 和 install.ps1、tray\ImtTray.cs 的 Logic.ReleaseRunName 相同
+$OptionalDirs = @('python', 'whisper-venv', 'plamo', 'models', 'components', 'downloads')
+
+function Say([string]$Text) { Write-Host $Text }
+
+# 和 install.ps1 的 Get-InstallPaths 相同（不點來源 install.ps1：兩支的參數名稱會互相蓋掉）
+function Get-InstallPaths([string]$Root) {
+  $app = Join-Path $Root 'app'
+  return [pscustomobject]@{
+    Root    = $Root
+    App     = $app
+    Current = Join-Path $app 'current.json'
+    Lock    = Join-Path $app 'update.lock'
+    Launch  = Join-Path $app 'launch.vbs'
+  }
+}
+
+function Open-UpdateLock([string]$LockPath) {
+  try { return [IO.File]::Open($LockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) } catch { return $null }
+}
+
+# 從行程清單（ProcessId、ParentProcessId、Name、CommandLine、ExecutablePath）挑出這個安裝的：
+#   Tray＝命令列裡有 <app>\versions\ 的 powershell（系統匣）；Server＝Tray 的 node 子行程，或執行檔在 <app>\node\ 的 node；
+#   Tree＝Server 加上它們的所有子孫（模型、語音辨識的子行程）。git clone 的圖示與伺服器（路徑不在 app\ 底下）不會被挑到
+function Select-ImtProcesses($Procs, [string]$AppDir) {
+  $base = $AppDir.TrimEnd('\').ToLowerInvariant()
+  $verPrefix = $base + '\versions\'
+  $nodePrefix = $base + '\node\'
+  $tray = @()
+  foreach ($p in $Procs) {
+    $cl = ([string]$p.CommandLine).ToLowerInvariant()
+    if (([string]$p.Name) -ieq 'powershell.exe' -and $cl.Contains($verPrefix) -and $cl.Contains('imt-tray.ps1')) { $tray += [int]$p.ProcessId }
+  }
+  $server = @()
+  foreach ($p in $Procs) {
+    if (([string]$p.Name) -ine 'node.exe') { continue }
+    $exe = ([string]$p.ExecutablePath).ToLowerInvariant()
+    if ($tray -contains [int]$p.ParentProcessId -or $exe.StartsWith($nodePrefix)) { $server += [int]$p.ProcessId }
+  }
+  $tree = @($server)
+  $grew = $true
+  while ($grew) {
+    $grew = $false
+    foreach ($p in $Procs) {
+      $id = [int]$p.ProcessId
+      if ($tree -notcontains $id -and $tree -contains [int]$p.ParentProcessId -and $tray -notcontains $id) { $tree += $id; $grew = $true }
+    }
+  }
+  return [pscustomobject]@{ Tray = $tray; Server = $server; Tree = $tree }
+}
+
+# 開機啟動項的值是不是指向這個安裝的 launch.vbs
+function Test-OwnsRunValue([string]$Value, [string]$LaunchVbs) {
+  if ([string]::IsNullOrEmpty($Value)) { return $false }
+  return $Value.ToLowerInvariant().Contains(('"' + $LaunchVbs + '"').ToLowerInvariant())
+}
+
+function Test-CanAsk {
+  if ([Console]::IsInputRedirected) { return $false }
+  foreach ($a in [Environment]::GetCommandLineArgs()) { if ($a -match '^-noni') { return $false } }
+  return $true
+}
+
+# 回 'keep' 或 'remove'
+function Resolve-Choice([string]$Mode, [string]$Question) {
+  if ($Mode -ne 'ask') { return $Mode }
+  if (-not (Test-CanAsk)) { return 'keep' }
+  $ans = Read-Host ($Question + '（y＝刪除，直接按 Enter＝保留）')
+  if ($ans -match '^\s*y') { return 'remove' }
+  return 'keep'
+}
+
+# 停止這個安裝的系統匣與伺服器：結束系統匣 → 伺服器讀到標準輸入結束會自己收尾（最多等 20 秒）→ 還在的才強制結束（連同子孫）
+function Stop-ImtProcesses([string]$AppDir) {
+  $procs = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine, ExecutablePath)
+  $sel = Select-ImtProcesses $procs $AppDir
+  if (-not $sel.Tray.Count -and -not $sel.Tree.Count) { return }
+  Say '停止 imt-lite 的系統匣圖示與伺服器…'
+  foreach ($id in $sel.Tray) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+  $deadline = (Get-Date).AddSeconds(20)
+  while ((Get-Date) -lt $deadline) {
+    $alive = @($sel.Server | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+    if (-not $alive.Count) { break }
+    Start-Sleep -Milliseconds 300
+  }
+  foreach ($id in $sel.Tree) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+}
+
+function Remove-Shortcut([string]$LinkPath, [string]$LaunchVbs) {
+  if (-not (Test-Path -LiteralPath $LinkPath)) { return }
+  try {
+    $args0 = (New-Object -ComObject WScript.Shell).CreateShortcut($LinkPath).Arguments
+    if (-not (Test-OwnsRunValue $args0 $LaunchVbs)) { Say "捷徑不是指向這個安裝，不刪：$LinkPath"; return }
+  } catch { }
+  Remove-Item -LiteralPath $LinkPath -Force
+  Say "已刪除捷徑：$LinkPath"
+}
+
+function Remove-Dir([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return $true }
+  for ($i = 0; $i -lt 3; $i++) {
+    try { Remove-Item -LiteralPath $Path -Recurse -Force; return $true } catch { Start-Sleep -Seconds 2 }
+  }
+  Say "刪不掉（可能有檔案還在使用中）：$Path"
+  return $false
+}
+
+function Invoke-Uninstall {
+  param([string]$Components = 'ask', [string]$Data = 'ask', [string]$StartMenuDir, [string]$RunKey)
+  if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) { Say '找不到 LOCALAPPDATA 環境變數。'; return 1 }
+  $paths = Get-InstallPaths (Join-Path $env:LOCALAPPDATA 'imt-lite')
+  if (-not $StartMenuDir) { $StartMenuDir = [Environment]::GetFolderPath('Programs') }
+  $ok = $true
+
+  if (Test-Path -LiteralPath $paths.App) {
+    $lock = Open-UpdateLock $paths.Lock
+    if ($null -eq $lock) { Say '另一個 imt-lite 的安裝、移除或更新正在進行，請等它結束再試一次。'; return 2 }
+    try {
+      Stop-ImtProcesses $paths.App
+      $v = (Get-ItemProperty -Path $RunKey -Name $RunName -ErrorAction SilentlyContinue).$RunName
+      if (Test-OwnsRunValue $v $paths.Launch) { Remove-ItemProperty -Path $RunKey -Name $RunName; Say '已移除開機自動啟動' }
+      Remove-Shortcut (Join-Path $StartMenuDir $ShortcutName) $paths.Launch
+    } finally { $lock.Dispose() }
+    Set-Location -LiteralPath $env:LOCALAPPDATA   # 目前目錄在 app\ 裡面時刪不掉
+    if (Remove-Dir $paths.App) { Say "已刪除程式：$($paths.App)" } else { $ok = $false }
+  } else {
+    Say "沒有找到安裝的程式（$($paths.App)）。"
+  }
+  $logs = Join-Path $paths.Root 'logs'
+  foreach ($n in @('server-release.log', 'server-release.log.1')) {
+    $f = Join-Path $logs $n
+    if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+  }
+
+  $present = @($OptionalDirs | Where-Object { Test-Path -LiteralPath (Join-Path $paths.Root $_) })
+  if ($present.Count) {
+    $c = Resolve-Choice $Components ('要一起刪除可選元件嗎？（' + ($present -join '、') + '；git clone 版的 imt-lite 也會用到）')
+    if ($c -eq 'remove') {
+      foreach ($d in $present) { if (-not (Remove-Dir (Join-Path $paths.Root $d))) { $ok = $false } }
+      Say '已刪除可選元件'
+    } else { Say ('保留可選元件：' + ($present -join '、')) }
+  }
+  $dataDir = Join-Path $paths.Root 'data'
+  if (Test-Path -LiteralPath $dataDir) {
+    $c = Resolve-Choice $Data "要一起刪除設定與翻譯快取嗎？（$dataDir）"
+    if ($c -eq 'remove') { if (Remove-Dir $dataDir) { Say '已刪除設定與翻譯快取' } else { $ok = $false } }
+    else { Say "保留設定與翻譯快取：$dataDir" }
+  }
+  foreach ($d in @($logs, $paths.Root)) {
+    if ((Test-Path -LiteralPath $d) -and -not (Get-ChildItem -LiteralPath $d -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue }
+  }
+  if ($ok) { Say 'imt-lite 已移除。'; return 0 }
+  return 1
+}
+
+if ($MyInvocation.InvocationName -ne '.') {
+  $code = Invoke-Uninstall -Components $Components -Data $Data -StartMenuDir $StartMenuDir -RunKey $RunKey
+  exit ([int]@($code)[-1])
+}

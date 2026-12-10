@@ -488,3 +488,98 @@ $r`);
   assert.equal(r.state, 'Running', r.tail);
   assert.match(r.tail, /fake: data=none/);
 });
+
+// ---------------------------------------------------------------------------
+// 公開版的啟動器身分與 node 的找法（plans/imt-lite-dist-stage3.md 3b）。
+// git clone 的用法（直接跑 tray\imt-tray.vbs）每一個字串都要和改之前一樣
+// ---------------------------------------------------------------------------
+
+// 改之前 imt-tray.ps1 自己算的雜湊（ServerDir 轉小寫、UTF-8、SHA1 的前 6 個位元組）
+const OLD_HASH_PS = (dirVar) => `-join ([System.Security.Cryptography.SHA1]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes(${dirVar}.ToLowerInvariant()))[0..5] | ForEach-Object { $_.ToString('x2') })`;
+
+test('Logic.DirHash：和改之前 imt-tray.ps1 算的雜湊一樣（含中文與大小寫不同的路徑）', { skip: !win, timeout: 120000 }, async () => {
+  const out = await ps(`
+$dirs = @('C:\\Work\\imt-lite', 'c:\\work\\IMT-LITE', ('D:\\' + [char]0x6E2C + [char]0x8A66 + '\\imt-lite'))
+(@($dirs | ForEach-Object { $d = $_; [string](([ImtTray.Logic]::DirHash($d)) -eq (${OLD_HASH_PS('$d')})) + ':' + [ImtTray.Logic]::DirHash($d).Length })) -join ','`);
+  assert.equal(out, 'True:12,True:12,True:12');
+});
+
+test('Logic.Identity：git clone（沒有 release.json）的 mutex、紀錄檔名、開機啟動的名稱與指令都和改之前一樣', { skip: !win, timeout: 120000 }, async () => {
+  const out = await ps(`
+$dir = 'C:\\Work\\Some Dir\\imt-lite'
+$vbs = 'C:\\Work\\Some Dir\\imt-lite\\tray\\imt-tray.vbs'
+$hash = ${OLD_HASH_PS('$dir')}
+$id = [ImtTray.Logic]::Identity($dir, $false, $vbs, 'C:\\x\\launch.vbs')
+@(
+  [string]($id.Release -eq $false),
+  [string]($id.MutexName -eq "Local\\imt-lite-tray-$hash"),
+  [string]($id.LogFileName -eq "server-$hash.log"),
+  [string]($id.RunName -eq "imt-lite-tray-$hash"),
+  [string]($id.RunCommand -eq ('wscript.exe "' + $vbs + '" "' + $dir + '"'))
+) -join ','`);
+  assert.equal(out, 'True,True,True,True,True');
+});
+
+test('Logic.Identity：公開版（有 release.json）用固定的 mutex 與紀錄檔名（不跟版本資料夾變），開機啟動指向 launch.vbs；沒有 launch.vbs 時退回啟動器自己的 vbs', { skip: !win, timeout: 120000 }, async () => {
+  const out = await ps(`
+$a = [ImtTray.Logic]::Identity('C:\\L\\imt-lite\\app\\versions\\0.15.46', $true, 'C:\\L\\imt-lite\\app\\versions\\0.15.46\\tray\\imt-tray.vbs', 'C:\\L\\imt-lite\\app\\launch.vbs')
+$b = [ImtTray.Logic]::Identity('C:\\L\\imt-lite\\app\\versions\\0.15.47', $true, 'C:\\L\\imt-lite\\app\\versions\\0.15.47\\tray\\imt-tray.vbs', 'C:\\L\\imt-lite\\app\\launch.vbs')
+$c = [ImtTray.Logic]::Identity('C:\\Z\\imt-lite-0.15.46', $true, 'C:\\Z\\imt-lite-0.15.46\\tray\\imt-tray.vbs', $null)
+@($a.Release, $a.MutexName, $a.LogFileName, $a.RunName, $a.RunCommand,
+  ($a.MutexName -eq $b.MutexName -and $a.LogFileName -eq $b.LogFileName -and $a.RunName -eq $b.RunName -and $a.RunCommand -eq $b.RunCommand),
+  $c.MutexName, $c.RunName, $c.RunCommand) -join '|'`);
+  assert.equal(out, [
+    'True', 'Local\\imt-lite-tray-release', 'server-release.log', 'imt-lite-tray', 'wscript.exe "C:\\L\\imt-lite\\app\\launch.vbs"',
+    'True',
+    'Local\\imt-lite-tray-release', 'imt-lite-tray', 'wscript.exe "C:\\Z\\imt-lite-0.15.46\\tray\\imt-tray.vbs" "C:\\Z\\imt-lite-0.15.46"',
+  ].join('|'));
+});
+
+test('Logic.PickNode：參數指定而且檔案存在 → 用它；沒指定或檔案不在 → PATH 上的；都沒有 → 空', { skip: !win, timeout: 120000 }, async () => {
+  const out = await ps(`
+@(
+  [ImtTray.Logic]::PickNode('C:\\app\\node\\node.exe', $true, 'C:\\p\\node.exe'),
+  [ImtTray.Logic]::PickNode('C:\\app\\node\\node.exe', $false, 'C:\\p\\node.exe'),
+  [ImtTray.Logic]::PickNode('', $false, 'C:\\p\\node.exe'),
+  [ImtTray.Logic]::PickNode($null, $false, 'C:\\p\\node.exe'),
+  [string]($null -eq [ImtTray.Logic]::PickNode($null, $false, $null)),
+  [string]($null -eq [ImtTray.Logic]::PickNode('C:\\gone\\node.exe', $false, ''))
+) -join '|'`);
+  assert.equal(out, 'C:\\app\\node\\node.exe|C:\\p\\node.exe|C:\\p\\node.exe|C:\\p\\node.exe|True|True');
+});
+
+test('imt-tray.ps1：mutex、紀錄檔名、開機啟動都改用 Logic.Identity；node 用 Logic.PickNode（參數 -Node → PATH）；收 -Node、-Launcher 與 3d 預留的 -ApplyStaged、-ResumeUpdate', () => {
+  const ps1 = fs.readFileSync(path.join(__dirname, '..', 'tray', 'imt-tray.ps1'), 'utf8');
+  const param = /param\(([\s\S]*?)\)\s*\n/.exec(ps1)[1];
+  for (const p of ['$ServerDir', '$Node', '$Launcher', '$ApplyStaged', '$ResumeUpdate']) assert.ok(param.includes(p), `param 少了 ${p}`);
+  assert.match(ps1, /\[ImtTray\.Logic\]::Identity\(/);
+  assert.match(ps1, /\[ImtTray\.Logic\]::PickNode\(/);
+  assert.match(ps1, /Mutex\(\$true, \$id\.MutexName/);
+  assert.match(ps1, /\$id\.LogFileName/);
+  assert.match(ps1, /\$id\.RunName/);
+  assert.match(ps1, /\$id\.RunCommand/);
+  assert.doesNotMatch(ps1, /\$hash/, '雜湊只在 Logic.DirHash 算一次');
+  // Add-Type 要在用到 [ImtTray.Logic] 之前
+  assert.ok(ps1.indexOf("Add-Type -Path (Join-Path $PSScriptRoot 'ImtTray.cs')") < ps1.indexOf('[ImtTray.Logic]::Identity('));
+});
+
+// imt-tray.vbs 的參數組法：IMT_LAUNCH_DRYRUN=1 時只印出要執行的指令（cscript 印到標準輸出）
+function cscript(vbs, args, extraEnv = {}) {
+  const env = { ...psEnv(), IMT_LAUNCH_DRYRUN: '1', ...extraEnv };
+  return new Promise((resolve, reject) => {
+    execFile('cscript.exe', ['//nologo', vbs, ...args], { env, windowsHide: true, timeout: 30000 }, (err, stdout, stderr) => {
+      if (err) { reject(new Error(`${err.message}\n${stdout}\n${stderr}`)); return; }
+      resolve(String(stdout).trim());
+    });
+  });
+}
+
+test('imt-tray.vbs：沒有參數、只有資料夾（git clone 與舊的開機啟動項）的指令和改之前一樣；公開版多帶的 -Node、-Launcher 與其他開關原樣往下傳（路徑加引號）', { skip: !win, timeout: 60000 }, async () => {
+  const vbs = path.join(__dirname, '..', 'tray', 'imt-tray.vbs');
+  const trayDir = path.dirname(vbs);
+  const base = `powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "${trayDir}\\imt-tray.ps1"`;
+  assert.equal(await cscript(vbs, []), base);
+  assert.equal(await cscript(vbs, ['C:\\Some Dir\\imt-lite']), `${base} -ServerDir "C:\\Some Dir\\imt-lite"`);
+  assert.equal(await cscript(vbs, ['C:\\A\\versions\\1.0.0', '-Node', 'C:\\A b\\node\\node.exe', '-Launcher', 'C:\\A\\launch.vbs', '-ApplyStaged']),
+    `${base} -ServerDir "C:\\A\\versions\\1.0.0" -Node "C:\\A b\\node\\node.exe" -Launcher "C:\\A\\launch.vbs" -ApplyStaged`);
+});

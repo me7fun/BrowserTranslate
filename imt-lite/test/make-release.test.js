@@ -1,0 +1,188 @@
+'use strict';
+// 打包工具 tools/make-release.js（plans/imt-lite-dist-stage3.md 3b）：一律在暫存資料夾裡造一個假的 repo 來打包。
+// 壓縮與解壓用 Windows 內建的 tar.exe，所以只在 Windows 跑。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+
+const rel = require('../tools/make-release');
+
+const win = process.platform === 'win32';
+const TAR = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+
+let root;
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-release-test-')); });
+test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+function write(base, file, content) {
+  const p = path.join(base, ...file.split('/'));
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, content);
+}
+
+// 假的 repo：白名單上的每個檔都有（內容是小字串），另外放一堆不該進 zip 的檔
+function fakeRepo({ version = '1.2.3', docs = true } = {}) {
+  const repo = fs.mkdtempSync(path.join(root, 'repo-'));
+  for (const f of rel.REQUIRED_FILES) write(repo, f.from, `// ${f.to}\n`);
+  write(repo, 'imt-lite/extra-module.js', 'module.exports = 1;\n');
+  write(repo, 'imt-lite/prompts/a-v1.md', '# a\n');
+  write(repo, 'imt-lite/prompts/b-v2.md', '# b\n');
+  write(repo, 'imt-lite/userscript/translate.user.js', `// ==UserScript==\n// @version      ${version}\n// ==/UserScript==\nconst VERSION = '${version}';\n`);
+  if (!docs) for (const d of rel.DOCS_3C) fs.rmSync(path.join(repo, d), { force: true });
+  // 不該進 zip 的
+  write(repo, 'imt-lite/config.json', '{"token":"secret-token"}');
+  write(repo, 'imt-lite/cache/x.json', '{}');
+  write(repo, 'imt-lite/test/a.test.js', '');
+  write(repo, 'imt-lite/test-fixtures/f.js', '');
+  write(repo, 'imt-lite/tools/make-release.js', '');
+  write(repo, 'imt-lite/package.json', '{}');
+  write(repo, 'imt-lite/prompts/notes.txt', 'x');
+  write(repo, 'imt-lite/render/__pycache__/image_render.cpython-313.pyc', 'x');
+  write(repo, 'plans/p.md', '');
+  write(repo, 'docs/d.md', '');
+  write(repo, '.claude/settings.json', '{}');
+  return repo;
+}
+
+function zipList(zip) {
+  return execFileSync(TAR, ['-tf', zip], { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean).sort();
+}
+
+function expectProblem(fn, re) {
+  let err;
+  try { fn(); } catch (e) { err = e; }
+  assert.ok(err, '應該失敗');
+  const all = [err.message, ...(err.problems || [])].join('\n');
+  assert.match(all, re);
+  return err;
+}
+
+test('打包成功：zip 名稱帶版本、內容和白名單完全一致（不含 test、tools、config.json、cache、plans、docs、.claude）、release.json 帶版本與檔案清單、SHA256SUMS.txt 的雜湊相符', { skip: !win, timeout: 120000 }, () => {
+  const repo = fakeRepo();
+  const out = path.join(root, 'out-ok');
+  const r = rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true });
+  assert.equal(r.version, '1.2.3');
+  assert.equal(path.basename(r.zipPath), 'imt-lite-1.2.3.zip');
+  const want = [...rel.REQUIRED_FILES.map((f) => f.to), 'extra-module.js', 'prompts/a-v1.md', 'prompts/b-v2.md', 'userscript/translate.user.js', 'release.json'];
+  assert.deepEqual(zipList(r.zipPath), [...new Set(want)].sort());
+  const ex = fs.mkdtempSync(path.join(root, 'ex-'));
+  execFileSync(TAR, ['-xf', r.zipPath, '-C', ex]);
+  const manifest = JSON.parse(fs.readFileSync(path.join(ex, 'release.json'), 'utf8'));
+  assert.equal(manifest.version, '1.2.3');
+  assert.deepEqual(manifest.files.map((f) => f.path), [...new Set(want)].filter((f) => f !== 'release.json').sort());
+  for (const f of manifest.files) assert.equal(fs.statSync(path.join(ex, ...f.path.split('/'))).size, f.size, f.path);
+  const sha = crypto.createHash('sha256').update(fs.readFileSync(r.zipPath)).digest('hex');
+  assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), `${sha}  imt-lite-1.2.3.zip\n`);
+});
+
+test('白名單裡有階段 2、3a 的檔與 zip 根目錄的安裝腳本：components-manifest.json、component-paths.js、components 鎖定檔、data-dir.js、install.ps1、uninstall.ps1、launch.vbs、LICENSE、README.md、THIRD-PARTY.md', () => {
+  const to = new Set(rel.REQUIRED_FILES.map((f) => f.to));
+  for (const f of ['components-manifest.json', 'component-paths.js', 'components/requirements-asr.txt', 'components/requirements-image.txt', 'data-dir.js',
+    'install.ps1', 'uninstall.ps1', 'launch.vbs', 'LICENSE', 'README.md', 'THIRD-PARTY.md', 'server.js', 'settings.html',
+    'tray/ImtTray.cs', 'tray/imt-tray.ps1', 'tray/imt-tray.vbs', 'render/image_render.py', 'live/whisper_worker.py']) {
+    assert.ok(to.has(f), `白名單缺 ${f}`);
+  }
+  for (const d of rel.DOCS_3C) assert.equal(rel.REQUIRED_FILES.find((f) => f.to === d).from, d, `${d} 在 repo 根目錄`);
+});
+
+test('真的 repo：伺服器啟動會載入的每個 .js（從 server.js、instance.js 順著 require 找）與每份提示詞都在白名單展開的結果裡；缺的只會是 3c 的三份文件', () => {
+  const repo = path.resolve(__dirname, '..', '..');
+  const { files, missing } = rel.expandWhitelist(repo);
+  const shipped = new Set(files.map((f) => f.to));
+  const seen = new Set();
+  const visit = (name) => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    const src = fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
+    for (const m of src.matchAll(/require\('\.\/([^']+)'\)/g)) visit(m[1].endsWith('.js') ? m[1] : `${m[1]}.js`);
+  };
+  visit('server.js');
+  visit('instance.js');
+  for (const f of seen) assert.ok(shipped.has(f), `${f} 沒進白名單`);
+  for (const p of fs.readdirSync(path.join(__dirname, '..', 'prompts'))) assert.ok(shipped.has(`prompts/${p}`), p);
+  for (const m of missing) assert.ok(rel.DOCS_3C.includes(m), `缺了 ${m}`);
+  for (const f of shipped) assert.ok(!/^(test|test-fixtures|tools|cache)\//.test(f) && f !== 'config.json' && f !== 'package.json', `${f} 不該進 zip`);
+});
+
+test('少了白名單上的檔 → 打包前就失敗並寫出是哪個檔（不產生 zip）', { skip: !win, timeout: 120000 }, () => {
+  const repo = fakeRepo();
+  fs.rmSync(path.join(repo, 'imt-lite', 'data-dir.js'));
+  const out = path.join(root, 'out-missing');
+  expectProblem(() => rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true }), /data-dir\.js/);
+  assert.equal(fs.existsSync(path.join(out, 'imt-lite-1.2.3.zip')), false);
+});
+
+test('3c 的 LICENSE、README.md、THIRD-PARTY.md 還不存在 → 明確說是 3c 的文件還沒寫、列出三個檔名', { skip: !win, timeout: 120000 }, () => {
+  const repo = fakeRepo({ docs: false });
+  const err = expectProblem(() => rel.buildRelease({ repoRoot: repo, outDir: path.join(root, 'out-docs'), allowDirty: true }), /3c/);
+  const all = [err.message, ...(err.problems || [])].join('\n');
+  for (const d of rel.DOCS_3C) assert.ok(all.includes(d), d);
+});
+
+test('出貨的檔裡有私人路徑字串（C:\\Users\\…、JS 字串裡的 C:\\\\Users\\\\…、C:/Users/…）→ 失敗並寫出檔名', { skip: !win, timeout: 120000 }, () => {
+  for (const s of ['// C:\\Users\\someone\\x', "const p = 'C:\\\\Users\\\\someone';", '# d:/users/someone/models']) {
+    const repo = fakeRepo();
+    fs.appendFileSync(path.join(repo, 'imt-lite', 'extra-module.js'), `\n${s}\n`);
+    expectProblem(() => rel.buildRelease({ repoRoot: repo, outDir: path.join(root, 'out-priv'), allowDirty: true }), /extra-module\.js/);
+  }
+});
+
+test('checkPrivateStrings：認得各種寫法，不誤判 %LOCALAPPDATA% 與一般網址', () => {
+  assert.ok(rel.checkPrivateStrings('x C:\\Users\\bob y').length > 0);
+  assert.ok(rel.checkPrivateStrings('"C:\\\\Users\\\\bob"').length > 0);
+  assert.ok(rel.checkPrivateStrings('C:/Users/bob').length > 0);
+  assert.ok(rel.checkPrivateStrings(`home ${os.homedir()}\\x`).length > 0);
+  assert.deepEqual(rel.checkPrivateStrings('%LOCALAPPDATA%\\imt-lite\\data https://x.com/home/users/1'), []);
+});
+
+test('打包時暫存區多了不該有的檔（config.json、白名單外的檔）→ 打包後的檢查失敗、不留下 zip', { skip: !win, timeout: 120000 }, () => {
+  const repo = fakeRepo();
+  const out = path.join(root, 'out-extra');
+  const err = expectProblem(() => rel.buildRelease({
+    repoRoot: repo, outDir: out, allowDirty: true,
+    hooks: { beforeZip(dir) { fs.writeFileSync(path.join(dir, 'config.json'), '{}'); fs.writeFileSync(path.join(dir, 'stray.txt'), 'x'); } },
+  }), /config\.json/);
+  assert.match([err.message, ...(err.problems || [])].join('\n'), /stray\.txt/);
+  assert.equal(fs.existsSync(path.join(out, 'imt-lite-1.2.3.zip')), false);
+  assert.equal(fs.existsSync(path.join(out, 'SHA256SUMS.txt')), false);
+});
+
+test('compareListing：多的、少的、大小不符都列出來', () => {
+  const p = rel.compareListing(
+    [{ path: 'a.js', size: 1 }, { path: 'b.js', size: 5 }, { path: 'x.js', size: 1 }],
+    [{ path: 'a.js', size: 1 }, { path: 'b.js', size: 2 }, { path: 'c.js', size: 1 }],
+  );
+  assert.equal(p.length, 3);
+  assert.match(p.join('\n'), /x\.js/);
+  assert.match(p.join('\n'), /c\.js/);
+  assert.match(p.join('\n'), /b\.js/);
+  assert.deepEqual(rel.compareListing([{ path: 'a', size: 1 }], [{ path: 'a', size: 1 }]), []);
+});
+
+test('腳本版本：格式不對、@version 和 VERSION 不一致、找不到 → 失敗', () => {
+  assert.deepEqual(rel.readScriptVersion("// @version      0.15.46\nconst VERSION = '0.15.46';"), { version: '0.15.46', problems: [] });
+  assert.ok(rel.readScriptVersion("// @version      0.15\nconst VERSION = '0.15';").problems.length > 0);
+  assert.ok(rel.readScriptVersion("// @version      0.15.46\nconst VERSION = '0.15.47';").problems.length > 0);
+  assert.ok(rel.readScriptVersion('nothing').problems.length > 0);
+  assert.ok(rel.readScriptVersion("// @version      0.15.46-beta\nconst VERSION = '0.15.46-beta';").problems.length > 0);
+});
+
+test('工作區有未提交的修改 → 失敗；allowDirty 才跳過（用暫存的 git repo 測）', { skip: !win, timeout: 120000 }, () => {
+  const repo = fakeRepo();
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.autocrlf=false', ...a], { cwd: repo, encoding: 'utf8' });
+  git('init', '-q');
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'imt-lite/config.json\nimt-lite/cache/\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+  const out = path.join(root, 'out-git');
+  const r = rel.buildRelease({ repoRoot: repo, outDir: out });
+  assert.equal(r.version, '1.2.3');
+  fs.appendFileSync(path.join(repo, 'imt-lite', 'server.js'), '\n// changed\n');
+  expectProblem(() => rel.buildRelease({ repoRoot: repo, outDir: out }), /未提交/);
+  fs.writeFileSync(path.join(repo, 'imt-lite', 'untracked.js'), '');
+  assert.equal(rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true }).version, '1.2.3');
+});
