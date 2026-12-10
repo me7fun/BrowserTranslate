@@ -2,6 +2,7 @@
 
 - [cjk-font-fallback-japanese](/pitfalls/cjk-font-fallback-japanese.md) — 顯示日文的區塊要標 lang="ja" 並把日文字體排在中文字體前，否則漢字會用中文字形顯示
 - [dont-rewrite-llm-free-text-by-position](/pitfalls/dont-rewrite-llm-free-text-by-position.md) — 不要用程式按位置或形狀改寫模型回傳的自由文字：會把對的改壞還存進快取；要保證的內容讓模型放獨立欄位
+- [heuristic-rules-under-adversarial-review](/pitfalls/heuristic-rules-under-adversarial-review.md) — 用規則猜的功能（切句、認縮寫、語言偵測）直接送對抗式審查不會收斂：送審前先定安全方向與已知不處理清單，請審查者只報清單外的與比修改前更差的，驗收用新舊版本差異比對
 - [icon-font-ligature-text-is-not-content](/pitfalls/icon-font-ligature-text-is-not-content.md) — 連字圖示字型的「字」是圖示名稱：翻譯或改寫它圖示就壞了；先看 class 再量字族，只略過直接帶字的那個元素
 - [injected-text-style-and-hiding-original](/pitfalls/injected-text-style-and-hiding-original.md) — 往別人的網頁插文字：字級與字色從實際帶字的那一層量，字色依所在位置底色的對比決定；藏原文用「畫面上看不到」的寫法並避開帶圖示的元素
 - [llm-per-slot-output-must-allow-empty](/pitfalls/llm-per-slot-output-must-allow-empty.md) — 請模型把譯文填回原文的每個小格子時不能規定每格必填：會逼模型拆詞；哪些格子可以空由程式照結構判斷並交給模型與寫快取的那一層，提示詞明說可以留空
