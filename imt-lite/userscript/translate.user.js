@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.41
+// @version      0.15.42
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.41';
+const VERSION = '0.15.42';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -1674,6 +1674,7 @@ const ALIGN_WINDOW = 8;               // 微調看最近幾句
 const ALIGN_MAX_CANDIDATES = 64;      // 重複台詞最多留幾個候選
 const ALIGN_MAX_ABS_MS = 4 * 3600 * 1000;
 const ALIGN_PENDING_MS = 20000;       // 廣告結束後最多等多久重新確認（期間不判原生字幕關閉）
+const AD_PROVISIONAL_MAX_MS = 10 * 60 * 1000;   // 片中廣告最長算多久（含連播）；超過就不拿廣告長度當暫定偏移
 const MANUAL_STEP_MS = 500;           // 微調鍵每按一次
 const MANUAL_MAX_MS = 10000;          // ±10 秒（和設定頁 offsetMs 範圍相同）
 const OFFSET_STORE_KEY = 'subOffsets';   // GM 儲存：{ "作品ID|字幕軌雜湊": { ms, at } }
@@ -1774,6 +1775,37 @@ function alignStep(st, cands) {
     return { samples, autoMs: prev, changed: false, confirmed: true, why: null };
   }
   return { samples, autoMs: prev, changed: false, confirmed: !!big, why: null };
+}
+
+// 廣告結束時能不能先用「舊偏移＋這段廣告實際播了多久」當暫定偏移（plans/imt-lite-subtitle-ad-offset.md）。
+// 播放時間把廣告算進去（片中、片頭都是；真機：片頭廣告後正片從廣告長度那裡開始），所以：
+// - 基準 confirmed／provisional：舊偏移＋廣告長；'none'（這支影片還沒有任何偏移，例如片頭廣告）：從 0 起算＝廣告長。
+// - 'untrusted' 或其他：no-baseline（不串接）。跳轉過、長度不合理、結果超出範圍 → 不採用。
+// 呼叫端只在基準是 confirmed／provisional 而不採用時藏譯文；base 'none' 不採用時照舊行為。
+// o：{ startMs, endMs（廣告開始／結束時的播放時間）, baseAuto, baseState, seeked }
+// 回 { ok, autoMs（ok 時）, durMs（算不出是 null）, base：'confirmed'｜'provisional'｜'none'｜null（沒有基準）,
+//      reason：applied｜no-baseline｜seeked｜bad-duration｜out-of-range }
+function adProvisionalOffset(o) {
+  const p = isObj(o) ? o : {};
+  const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const start = num(p.startMs);
+  const end = num(p.endMs);
+  const durMs = start !== null && end !== null ? Math.round(end - start) : null;
+  let base = null;
+  let baseMs = null;
+  if (p.baseState === 'none') {
+    base = 'none';
+    baseMs = 0;
+  } else if (p.baseState === 'confirmed' || p.baseState === 'provisional') {
+    baseMs = num(p.baseAuto);
+    if (baseMs !== null) base = p.baseState;
+  }
+  if (base === null) return { ok: false, durMs, base: null, reason: 'no-baseline' };
+  if (p.seeked) return { ok: false, durMs, base, reason: 'seeked' };
+  if (durMs === null || durMs <= 0 || durMs > AD_PROVISIONAL_MAX_MS) return { ok: false, durMs, base, reason: 'bad-duration' };
+  const next = Math.round(baseMs + durMs);
+  if (Math.abs(next) > ALIGN_MAX_ABS_MS) return { ok: false, durMs, base, reason: 'out-of-range' };
+  return { ok: true, autoMs: next, durMs, base, reason: 'applied' };
 }
 
 // 作品 ID：網址的 /detail/<ID> 或 /dp/<ID>（含 /gp/video/detail/）；認不出回 ''（只存在這次）
@@ -2610,6 +2642,8 @@ function overlayDecision(o) {
   if (p.ad) return { show: false, reason: 'ad' };
   if (!p.hasCues) return { show: false, reason: 'no-subtitles' };
   if (p.skipped) return { show: false, reason: 'skipped' };
+  // 片中廣告後偏移不可信（跳轉、廣告長度不合理）：樣本重新確認前不顯示譯文、露出原生字幕
+  if (p.alignHold) return { show: false, reason: 'align-unconfirmed' };
   if (p.native === 'off') return { show: false, reason: 'native-off' };
   if (p.schedState === 'stopped' && !p.hasAnyTranslation) return { show: false, reason: 'stopped' };
   if (!p.hostReady) return { show: false, reason: 'no-picture' };
@@ -5094,6 +5128,8 @@ const pure = {
   alignCandidates,
   alignConfirm,
   alignStep,
+  AD_PROVISIONAL_MAX_MS,
+  adProvisionalOffset,
   workIdOf,
   offsetKeyOf,
   readStoredOffset,
@@ -6384,6 +6420,12 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   let adOn = false;                // 播放器的廣告倒數在不在（SEL_AD_TIMER）
   let alignAuto = null;            // 自動偏移（毫秒）；跟著影片來源，換字幕軌沿用、換片歸零
   let alignAutoSeq = -1;           // alignAuto 屬於哪個影片來源序號
+  // 偏移可不可信（跟著 alignAutoSeq；換來源自動回 none，見 alignStateNow）：
+  // none＝這支影片還沒有偏移｜confirmed＝樣本確認過｜provisional＝廣告長度暫定、等樣本｜untrusted＝原本有偏移但這次廣告長度不可信（藏譯文等樣本）
+  let alignState = 'none';
+  let alignProvisionalBase = null; // 暫定之前的偏移（暫定被跳轉撤銷時還原）
+  let alignProvisionalFrom = 'none'; // 暫定之前的狀態：'confirmed'（撤銷→untrusted）｜'none'（撤銷→回 none、不藏譯文）
+  let adTrack = null;              // 廣告進行中的快照 { startMs, seq, seeked, baseAuto, baseState }
   const sessionOffsets = new Map(); // 認不出作品時的手動微調：字幕軌雜湊 → 毫秒（只在這次）
   let resizeObs = null;
   let playerClassObs = null;
@@ -6623,6 +6665,12 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const ti = decideTitle();
     S.title = ti.title;
     diag('session-new', { ...base, chunks: chunks.length, longCues: skipped.length, skipped: false, reason: null, titleSource: ti.source, speakers: speakers.length });
+    // 廣告後偏移還沒被樣本確認（換字幕軌、或廣告結束後才抓到字幕）：照樣「對齊中」等確認
+    const ast = alignStateNow();
+    if (ast === 'provisional' || ast === 'untrusted') {
+      S.aligning = true;
+      S.aligningUntil = rawTimeMs() + ALIGN_PENDING_MS;
+    }
     ensureTranslating(false);
     refresh();
   }
@@ -6732,6 +6780,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 
   function autoMs() {
     return alignAutoSeq === mediaSeq && Number.isFinite(alignAuto) ? alignAuto : 0;
+  }
+
+  function alignStateNow() {
+    return alignAutoSeq === mediaSeq ? alignState : 'none';
   }
 
   function manualMs() {
@@ -7310,6 +7362,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     }
     if (replaced) {
       mediaSeq++;
+      adTrack = null;
+      alignProvisionalBase = null;
       posKnown = false;
       newGeneration('video-replaced');
     }
@@ -7327,6 +7381,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     emptiedArmed = false;
     stash = null;
     mediaSeq++;
+    adTrack = null;
+    alignProvisionalBase = null;
     posKnown = false;
     newGeneration('emptied');
   }
@@ -7341,12 +7397,14 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   }
 
   function onSeeking() {
+    noteSeekForAlign();
     markNativeAnchor(true);
     resetAlignSamples();
     refresh();
   }
 
   function onSeeked() {
+    noteSeekForAlign();
     markNativeAnchor(true);
     resetAlignSamples();
     onPositionKnown('seeked');
@@ -7559,37 +7617,113 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const cands = alignCandidates(S.textLookup, S.index, text, rawT, autoMs());
     if (cands.length === 0) return;   // 對不到字幕檔：不取樣（譯文照舊用最後偏移，修訂 1）
     const prevAuto = alignAutoSeq === mediaSeq ? alignAuto : null;
+    const prevState = alignStateNow();
+    const wasAligning = S.aligning;
     const r = alignStep({ samples: S.alignSamples, autoMs: prevAuto }, cands);
     S.alignSamples = r.samples;
-    if (r.confirmed && S.aligning) {
-      S.aligning = false;
-      S.nativeMiss = null;
-      S.nativeAnchorMs = rawT;
+    const before = r.changed ? currentChunk() : 0;
+    if (r.confirmed) {
+      // 樣本確認了目前（或新的）偏移。這支影片第一次確認且偏移沒變（0 偏移）：清掉上一支影片留下的值
+      if (alignAutoSeq !== mediaSeq) alignAuto = null;
+      alignAutoSeq = mediaSeq;
+      alignState = 'confirmed';
+      alignProvisionalBase = null;
+      if (S.aligning) {
+        S.aligning = false;
+        S.nativeMiss = null;
+        S.nativeAnchorMs = rawT;
+      }
     }
-    if (!r.changed) return;
-    const before = currentChunk();
+    if (!r.changed) {
+      // 廣告後的暫定／不可信偏移被樣本證實（沒有一般正片第一次確認 0 偏移的雜訊）
+      if (r.confirmed && (wasAligning || prevState === 'provisional' || prevState === 'untrusted')) {
+        diag('align', { gen: S.gen, autoMs: autoMs(), from: prevAuto, why: 'verify', source: 'sample', samples: r.samples.length, tMs: Math.round(rawT) });
+      }
+      return;
+    }
     alignAuto = r.autoMs;
-    alignAutoSeq = mediaSeq;
     // 時間基準變了：缺失判定重新起算
     S.nativeMiss = null;
     S.nativeAnchorMs = rawT;
-    diag('align', { gen: S.gen, autoMs: r.autoMs, from: prevAuto, why: r.why, samples: r.samples.length, tMs: Math.round(rawT) });
+    diag('align', { gen: S.gen, autoMs: r.autoMs, from: prevAuto, why: r.why, source: 'sample', samples: r.samples.length, tMs: Math.round(rawT) });
     recheckChunk(before);
   }
 
-  // 廣告（步驟 2、修訂 1）：只看真機確認的廣告倒數；消失即退出、清樣本、重新確認前沿用最後偏移
+  // 廣告（步驟 2、修訂 1；plans/imt-lite-subtitle-ad-offset.md）：只看真機確認的廣告倒數；消失即退出、清樣本、進「對齊中」。
+  // 播放時間把廣告算進去：廣告前後都在同一個影片來源、中間沒跳轉、長度合理 → 先用「舊偏移（沒有就 0）＋廣告長」當暫定偏移，
+  // 照舊等 3 句樣本確認、微調或推翻。原本有偏移但這次廣告長度不可信 → untrusted（藏譯文、露出原生字幕到樣本確認）
   function updateAd() {
     const on = !!(player && playerOpen && player.querySelector(SEL_AD_TIMER));
     if (on === adOn) return;
     adOn = on;
     const rawT = rawTimeMs();
-    diag('ad', { gen: S.gen, on, tMs: Math.round(rawT) });
     resetAlignSamples();
     S.nativeMiss = null;
-    if (on) return;
+    if (on) {
+      const st = alignStateNow();
+      const baseAuto = st === 'untrusted' ? null : autoMs();
+      adTrack = { startMs: rawT, seq: mediaSeq, seeked: !!(video && video.seeking), baseAuto, baseState: st };
+      diag('ad', { gen: S.gen, on, tMs: Math.round(rawT), baseAuto, baseState: st });
+      return;
+    }
+    const track = adTrack;
+    adTrack = null;
     S.nativeAnchorMs = rawT;
     S.aligning = S.cues.length > 0 && !S.skipped;
     S.aligningUntil = rawT + ALIGN_PENDING_MS;
+    const off = { gen: S.gen, on, tMs: Math.round(rawT) };
+    // 播放器關了、或廣告屬於上一個影片來源：不動偏移
+    if (!playerOpen || !track || track.seq !== mediaSeq) {
+      diag('ad', { ...off, durMs: null, base: null, provisional: false, reason: playerOpen ? 'media-changed' : 'player-closed' });
+      return;
+    }
+    const res = adProvisionalOffset({
+      startMs: track.startMs, endMs: rawT, baseAuto: track.baseAuto, baseState: track.baseState,
+      seeked: track.seeked || !!(video && video.seeking),
+    });
+    diag('ad', { ...off, durMs: res.durMs, base: res.base, provisional: res.ok, reason: res.reason });
+    if (res.ok) {
+      const before = currentChunk();
+      const from = alignAutoSeq === mediaSeq ? alignAuto : null;
+      if (res.base !== 'provisional') {
+        // 連播廣告（暫定接暫定）沿用最早那次的還原點
+        alignProvisionalBase = res.base === 'none' ? null : track.baseAuto;
+        alignProvisionalFrom = res.base;
+      }
+      alignAuto = res.autoMs;
+      alignAutoSeq = mediaSeq;
+      alignState = 'provisional';
+      diag('align', { gen: S.gen, autoMs: res.autoMs, from, why: 'ad-provisional', source: 'ad', base: res.base, durMs: res.durMs, tMs: Math.round(rawT) });
+      recheckChunk(before);
+      return;
+    }
+    // 沒有基準（含 base none 卻跳轉過／長度不合理）：照舊用目前偏移，不藏譯文
+    if (res.base !== 'confirmed' && res.base !== 'provisional') return;
+    alignAutoSeq = mediaSeq;
+    alignState = 'untrusted';
+  }
+
+  // 跳轉：廣告中 → 這段廣告長度不能用；暫定偏移還沒被樣本確認 → 撤銷（點進度條越過廣告標記時，
+  // 播放器先播廣告、廣告結束後才跳，seeking 可能在廣告結束的下一拍才來）
+  function noteSeekForAlign() {
+    if (adOn) {
+      if (adTrack) adTrack.seeked = true;
+      return;
+    }
+    if (alignStateNow() !== 'provisional') return;
+    const from = alignAuto;
+    if (alignProvisionalFrom === 'none') {
+      // 從 0 起算的暫定（片頭廣告）被撤銷：回到套用前（沒有偏移、照常顯示）
+      alignAuto = null;
+      alignState = 'none';
+    } else {
+      if (Number.isFinite(alignProvisionalBase)) alignAuto = alignProvisionalBase;
+      alignState = 'untrusted';
+      S.aligning = S.cues.length > 0 && !S.skipped;
+      S.aligningUntil = rawTimeMs() + ALIGN_PENDING_MS;
+    }
+    diag('align', { gen: S.gen, autoMs: autoMs(), from, why: 'provisional-invalidated', source: 'seek', base: alignProvisionalFrom, tMs: Math.round(rawTimeMs()) });
+    alignProvisionalBase = null;
   }
 
   function updateNative() {
@@ -7599,12 +7733,16 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const node = player.querySelector(SEL_NATIVE_TEXT);
     const present = !!node;
     observeAlign(node, rawT);
-    if (S.aligning && rawT > S.aligningUntil) {
+    // 「對齊中」最多掛 ALIGN_PENDING_MS（長靜默不一直掛著）；偏移不可信（譯文藏著）時掛到樣本確認
+    const ast = alignStateNow();
+    if (S.aligning && ast !== 'untrusted' && rawT > S.aligningUntil) {
       S.aligning = false;
       S.nativeAnchorMs = rawT;
     }
-    // 廣告中、廣告結束到重新確認前：位置對不準，不累計「有台詞卻沒有原生字幕」
-    if (adOn || S.aligning) {
+    // 廣告中、廣告結束到重新確認前：位置對不準，不累計「有台詞卻沒有原生字幕」。
+    // 暫定偏移（舊偏移＋廣告長，位置大致正確）在「對齊中」到期後恢復判斷（使用者關了播放器字幕就永遠等不到樣本）；
+    // 不可信偏移不恢復（譯文本來就藏著、位置不可信）。已知限制：這時使用者關掉播放器字幕，標籤會一直是「字幕對齊中…」、不會提示打開字幕
+    if (adOn || S.aligning || ast === 'untrusted') {
       S.nativeMiss = null;
       if (present && S.native !== 'on') {
         S.native = 'on';
@@ -7679,6 +7817,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       ad: adOn,
       hasCues: S.cues.length > 0,
       skipped: S.skipped,
+      alignHold: alignStateNow() === 'untrusted',
       native: S.native,
       schedState: S.schedStatus ? S.schedStatus.state : 'idle',
       hasAnyTranslation: S.translations.size > 0,

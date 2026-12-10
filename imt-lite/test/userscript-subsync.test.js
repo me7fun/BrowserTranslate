@@ -236,6 +236,44 @@ test('修訂1 overlayDecision：廣告中不顯示（原因 ad）；沒有廣告
   assert.deepEqual(us.overlayDecision(ok), { show: true, reason: 'active' });
 });
 
+test('廣告後暫定偏移 overlayDecision：alignHold（偏移不可信）→ 不顯示、原因 align-unconfirmed；廣告優先；沒給或 false 照舊', () => {
+  const ok = { dead: false, feature: 'on', playerOpen: true, hasCues: true, skipped: false, native: 'on', schedState: 'translating', hasAnyTranslation: false, hostReady: true };
+  assert.deepEqual(us.overlayDecision({ ...ok, alignHold: true }), { show: false, reason: 'align-unconfirmed' });
+  assert.deepEqual(us.overlayDecision({ ...ok, alignHold: true, ad: true }), { show: false, reason: 'ad' });
+  assert.deepEqual(us.overlayDecision({ ...ok, alignHold: false }), { show: true, reason: 'active' });
+  assert.deepEqual(us.overlayDecision({ ...ok, alignHold: true, hasCues: false }), { show: false, reason: 'no-subtitles' }, '沒有字幕的原因不被蓋掉');
+});
+
+test('廣告後暫定偏移 adProvisionalOffset：舊偏移（沒有就 0）＋廣告長；untrusted 不串接；跳轉、長度不合理、超出範圍不採用', () => {
+  const f = (p) => us.adProvisionalOffset({ startMs: 188000, endMs: 248000, baseAuto: 165300, baseState: 'confirmed', seeked: false, ...p });
+  assert.deepEqual(f({}), { ok: true, autoMs: 225300, durMs: 60000, base: 'confirmed', reason: 'applied' });
+  assert.deepEqual(f({ baseState: 'provisional' }), { ok: true, autoMs: 225300, durMs: 60000, base: 'provisional', reason: 'applied' }, '連播廣告：暫定接暫定');
+  assert.deepEqual(f({ baseAuto: 0 }), { ok: true, autoMs: 60000, durMs: 60000, base: 'confirmed', reason: 'applied' }, '0 偏移確認過');
+  // 片頭廣告（這支影片還沒有偏移）：從 0 起算（真機：播放時間把片頭廣告算進去）
+  assert.deepEqual(f({ startMs: 374, endMs: 80244, baseState: 'none', baseAuto: 0 }), { ok: true, autoMs: 79870, durMs: 79870, base: 'none', reason: 'applied' });
+  assert.equal(f({ baseState: 'none', baseAuto: null }).autoMs, 60000, 'none 不看 baseAuto');
+  // 沒有基準：untrusted、壞的狀態、confirmed 卻沒有數字
+  for (const p of [{ baseState: 'untrusted' }, { baseState: undefined }, { baseState: 'x' }, { baseAuto: null }, { baseAuto: NaN }, { baseAuto: '165300' }]) {
+    assert.deepEqual(f(p), { ok: false, durMs: 60000, base: null, reason: 'no-baseline' }, JSON.stringify(p));
+  }
+  assert.deepEqual(f({ baseState: 'untrusted', seeked: true }), { ok: false, durMs: 60000, base: null, reason: 'no-baseline' }, '沒有基準先判（即使跳轉過）');
+  assert.deepEqual(f({ seeked: true }), { ok: false, durMs: 60000, base: 'confirmed', reason: 'seeked' });
+  assert.deepEqual(f({ baseState: 'none', seeked: true }), { ok: false, durMs: 60000, base: 'none', reason: 'seeked' }, 'base none 跳轉：不採用（呼叫端照舊行為、不藏譯文）');
+  // 長度不合理
+  assert.deepEqual(f({ endMs: 188000 }), { ok: false, durMs: 0, base: 'confirmed', reason: 'bad-duration' });
+  assert.deepEqual(f({ endMs: 100000 }), { ok: false, durMs: -88000, base: 'confirmed', reason: 'bad-duration' });
+  assert.deepEqual(f({ endMs: NaN }), { ok: false, durMs: null, base: 'confirmed', reason: 'bad-duration' });
+  assert.deepEqual(f({ startMs: null }), { ok: false, durMs: null, base: 'confirmed', reason: 'bad-duration' });
+  assert.equal(us.AD_PROVISIONAL_MAX_MS, 600000);
+  assert.equal(f({ endMs: 188000 + us.AD_PROVISIONAL_MAX_MS }).ok, true, '剛好上限可以');
+  assert.deepEqual(f({ endMs: 188001 + us.AD_PROVISIONAL_MAX_MS }), { ok: false, durMs: us.AD_PROVISIONAL_MAX_MS + 1, base: 'confirmed', reason: 'bad-duration' });
+  assert.deepEqual(f({ baseState: 'none', endMs: 188001 + us.AD_PROVISIONAL_MAX_MS }).reason, 'bad-duration');
+  // 超出偏移範圍（±4 小時）
+  assert.deepEqual(f({ baseAuto: 4 * 3600 * 1000 - 30000 }), { ok: false, durMs: 60000, base: 'confirmed', reason: 'out-of-range' });
+  assert.equal(f({ baseAuto: 4 * 3600 * 1000 - 60000 }).ok, true, '剛好上限可以');
+  assert.deepEqual(us.adProvisionalOffset(null), { ok: false, durMs: null, base: null, reason: 'no-baseline' });
+});
+
 // 設定頁「影片字幕」分頁：時間區塊的說明三語都寫到 Alt＋逗號／句點兩組鍵（每次 0.5 秒、±10 秒），偏移欄位寫明是全域預設
 function settingsTimeTexts(html) {
   const pick = (key) => (html.match(new RegExp(`"${key.replace('.', '\\.')}": "([^"]*)"`, 'g')) || []).map((s) => s.slice(s.indexOf(': "') + 3, -1));
