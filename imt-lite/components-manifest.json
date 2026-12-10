@@ -1,11 +1,162 @@
 {
   "schema": 1,
   "components": {
-    "python-env": { "available": false },
-    "image-render": { "available": false },
-    "asr": { "available": false },
-    "llama-server": { "available": false },
-    "plamo-2b": { "available": false },
-    "plamo-8b": { "available": false }
+    "python-env": {
+      "available": true,
+      "version": "3.13.17",
+      "sourcePage": "https://www.nuget.org/packages/python/3.13.17",
+      "licensePage": "https://docs.python.org/3/license.html",
+      "installedSize": 60000000,
+      "files": [
+        {
+          "url": "https://api.nuget.org/v3-flatcontainer/python/3.13.17/python.3.13.17.nupkg",
+          "sha256": "dce409744b088f94c6e37ba41f8100c384c27e029e843237364c602d30d475e5",
+          "size": 14826465,
+          "name": "python.3.13.17.nupkg"
+        }
+      ]
+    },
+    "image-render": {
+      "available": true,
+      "version": "opencv-5.1.0.95",
+      "sourcePage": "https://pypi.org/project/opencv-python-headless/5.1.0.95/",
+      "licensePage": "https://github.com/opencv/opencv-python/blob/4.x/LICENSE.txt",
+      "downloadSize": 67647594,
+      "installedSize": 210000000,
+      "requirements": "requirements-image.txt"
+    },
+    "asr": {
+      "available": true,
+      "version": "faster-whisper-1.2.1",
+      "sourcePage": "https://github.com/SYSTRAN/faster-whisper",
+      "licensePage": "https://github.com/SYSTRAN/faster-whisper/blob/master/LICENSE",
+      "extraSources": [
+        {
+          "name": "Whisper large-v3-turbo (CTranslate2)",
+          "url": "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo",
+          "license": "MIT",
+          "licenseUrl": "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo"
+        },
+        {
+          "name": "NVIDIA cuBLAS 12.9.2.10",
+          "url": "https://pypi.org/project/nvidia-cublas-cu12/12.9.2.10/",
+          "license": "NVIDIA Proprietary",
+          "licenseUrl": "https://pypi.org/project/nvidia-cublas-cu12/12.9.2.10/"
+        },
+        {
+          "name": "NVIDIA cuDNN 9.29.0.40",
+          "url": "https://pypi.org/project/nvidia-cudnn-cu12/9.29.0.40/",
+          "license": "NVIDIA Proprietary",
+          "licenseUrl": "https://pypi.org/project/nvidia-cudnn-cu12/9.29.0.40/"
+        },
+        {
+          "name": "NVIDIA NVRTC 12.9.86",
+          "url": "https://pypi.org/project/nvidia-cuda-nvrtc-cu12/12.9.86/",
+          "license": "NVIDIA Proprietary",
+          "licenseUrl": "https://pypi.org/project/nvidia-cuda-nvrtc-cu12/12.9.86/"
+        }
+      ],
+      "downloadSize": 1419394636,
+      "installedSize": 3970000000,
+      "requirements": "requirements-asr.txt",
+      "files": [
+        {
+          "url": "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/config.json",
+          "sha256": "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e",
+          "size": 2263,
+          "name": "config.json",
+          "target": "config.json"
+        },
+        {
+          "url": "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/preprocessor_config.json",
+          "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+          "size": 340,
+          "name": "preprocessor_config.json",
+          "target": "preprocessor_config.json"
+        },
+        {
+          "url": "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/tokenizer.json",
+          "sha256": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+          "size": 2710337,
+          "name": "tokenizer.json",
+          "target": "tokenizer.json"
+        },
+        {
+          "url": "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/vocabulary.json",
+          "sha256": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+          "size": 1068114,
+          "name": "vocabulary.json",
+          "target": "vocabulary.json"
+        },
+        {
+          "url": "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/model.bin",
+          "sha256": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da",
+          "size": 1617884929,
+          "name": "model.bin",
+          "target": "model.bin"
+        }
+      ]
+    },
+    "llama-server": {
+      "available": true,
+      "version": "b13145",
+      "sourcePage": "https://github.com/ggml-org/llama.cpp/releases/tag/b13145",
+      "licensePage": "https://github.com/ggml-org/llama.cpp/blob/master/LICENSE",
+      "extraSources": [
+        {
+          "name": "NVIDIA CUDA Runtime (cudart) 12.4",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/tag/b13145",
+          "license": "NVIDIA CUDA Toolkit EULA",
+          "licenseUrl": "https://docs.nvidia.com/cuda/eula/index.html"
+        }
+      ],
+      "installedSize": 1460000000,
+      "files": [
+        {
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13145/llama-b13145-bin-win-cuda-12.4-x64.zip",
+          "sha256": "6f442388f1c6c97cebe249298d46b9b3dd34314b48532a1a2ab3c569b2c8d5ed",
+          "size": 377413169,
+          "name": "llama-b13145-bin-win-cuda-12.4-x64.zip"
+        },
+        {
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13145/cudart-llama-bin-win-cuda-12.4-x64.zip",
+          "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
+          "size": 391443627,
+          "name": "cudart-llama-bin-win-cuda-12.4-x64.zip"
+        }
+      ]
+    },
+    "plamo-2b": {
+      "available": true,
+      "version": "Q4_K_M-7847235",
+      "sourcePage": "https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF",
+      "licensePage": "https://plamo.preferredai.jp/info/plamo-community-license-en",
+      "installedSize": 1807203040,
+      "minVramMb": 2500,
+      "files": [
+        {
+          "url": "https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF/resolve/784723518cc5a92bdca184a79b4b9934c9543b2d/plamo-3-translate-2b-Q4_K_M.gguf",
+          "sha256": "1ffd9073afcc70e35ccc942428aa2b73d7aa2b9ea779bf504b775369e0276c13",
+          "size": 1807203040,
+          "name": "plamo-3-translate-2b-Q4_K_M.gguf"
+        }
+      ]
+    },
+    "plamo-8b": {
+      "available": true,
+      "version": "Q4_K_M-ac627e5",
+      "sourcePage": "https://huggingface.co/pfnet/plamo-3-translate-8b-GGUF",
+      "licensePage": "https://plamo.preferredai.jp/info/plamo-community-license-en",
+      "installedSize": 5280445728,
+      "minVramMb": 6000,
+      "files": [
+        {
+          "url": "https://huggingface.co/pfnet/plamo-3-translate-8b-GGUF/resolve/ac627e5679d01c716bddea731fa310a1b57f1d43/plamo-3-translate-8b-Q4_K_M.gguf",
+          "sha256": "94e5d3f91b421f7c8900ddaac27b11a19f7441426c954bbb25a2fd60a1640187",
+          "size": 5280445728,
+          "name": "plamo-3-translate-8b-Q4_K_M.gguf"
+        }
+      ]
+    }
   }
 }

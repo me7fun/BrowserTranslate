@@ -1,6 +1,6 @@
 'use strict';
 // 可選元件測試的共用工具：暫存根目錄、假 HTTPS（把 https.get 轉到本機的 http 伺服器，原本的主機名放在標頭裡）、
-// 假執行檔的 spawn、測試清單與鎖定檔。不連外網、不執行真的安裝程式、不碰真的 %LOCALAPPDATA%\imt-lite。
+// 假執行檔的 spawn、測試清單與鎖定檔。不連外網、不執行任何下載回來的檔、不碰真的 %LOCALAPPDATA%\imt-lite。
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -62,13 +62,19 @@ function toolLog(ctl) {
 
 const REQS = {
   'requirements-image.txt': `# 測試用\nnumpy==2.1.0 \\\n    --hash=sha256:${HASH}\nopencv-python-headless==4.10.0.84 --hash=sha256:${HASH}\npillow==11.0.0 --hash=sha256:${HASH}\n`,
-  'requirements-asr.txt': `numpy==2.1.0 --hash=sha256:${HASH}\nfaster-whisper==1.1.0 --hash=sha256:${HASH}\nctranslate2==4.5.0 --hash=sha256:${HASH}\n`,
+  'requirements-asr.txt': `numpy==2.1.0 --hash=sha256:${HASH}\nfaster-whisper==1.1.0 --hash=sha256:${HASH}\nctranslate2==4.5.0 --hash=sha256:${HASH}\nonnxruntime==1.20.0 --hash=sha256:${HASH}\n`,
 };
 
 const FILES = {
-  pythonInstaller: Buffer.from('fake python installer'),
+  // 官方 Python 的 NuGet 套件（假 zip）：tools/ 底下才是 Python，根目錄還有 NuGet 自己的檔
+  pythonNupkg: Buffer.from(JSON.stringify({ fakezip: true, entries: {
+    'tools/python.exe': 'fake-python', 'tools/python313.dll': 'dll', 'tools/Lib/venv/__init__.py': '', 'python.nuspec': '<nuspec/>', '[Content_Types].xml': '<x/>',
+  } })),
   modelBin: Buffer.from('MODEL-BINARY'),
   modelConfig: Buffer.from('{"fake":true}'),
+  modelPreprocessor: Buffer.from('{"feature_size":128}'),
+  modelTokenizer: Buffer.from('{"tokenizer":"fake"}'),
+  modelVocabulary: Buffer.from('["a","b"]'),
   llamaZip: Buffer.from(JSON.stringify({ fakezip: true, entries: { 'llama-server.exe': 'x', 'ggml-cuda.dll': 'y', 'licenses/': null } })),
   cudartZip: Buffer.from(JSON.stringify({ fakezip: true, entries: { 'cudart64_12.dll': 'z' } })),
   plamo2b: Buffer.from('GGUF-2B-MODEL'),
@@ -82,13 +88,16 @@ function fullManifest() {
   return {
     schema: 1,
     components: {
-      'python-env': { ...common('3.13.1'), files: [fileEntry('www.python.org', '/ftp/python/3.13.1/python-3.13.1-amd64.exe', FILES.pythonInstaller, 'python-3.13.1-amd64.exe')] },
+      'python-env': { ...common('3.13.1'), files: [fileEntry('api.nuget.org', '/v3-flatcontainer/python/3.13.1/python.3.13.1.nupkg', FILES.pythonNupkg, 'python.3.13.1.nupkg')] },
       'image-render': { ...common('1'), downloadSize: 500, requirements: 'requirements-image.txt' },
       asr: {
         ...common('1'), downloadSize: 500, requirements: 'requirements-asr.txt',
         files: [
           fileEntry('huggingface.co', '/m/resolve/r1/model.bin', FILES.modelBin, 'model.bin', { target: 'model.bin' }),
           fileEntry('huggingface.co', '/m/resolve/r1/config.json', FILES.modelConfig, 'config.json', { target: 'config.json' }),
+          fileEntry('huggingface.co', '/m/resolve/r1/preprocessor_config.json', FILES.modelPreprocessor, 'preprocessor_config.json', { target: 'preprocessor_config.json' }),
+          fileEntry('huggingface.co', '/m/resolve/r1/tokenizer.json', FILES.modelTokenizer, 'tokenizer.json', { target: 'tokenizer.json' }),
+          fileEntry('huggingface.co', '/m/resolve/r1/vocabulary.json', FILES.modelVocabulary, 'vocabulary.json', { target: 'vocabulary.json' }),
         ],
       },
       'llama-server': {
@@ -107,7 +116,8 @@ function fullManifest() {
 // 把清單裡的每個檔放到假 HTTPS 上
 function serveManifest(fake, manifest) {
   const bufs = {
-    'python-3.13.1-amd64.exe': FILES.pythonInstaller, 'model.bin': FILES.modelBin, 'config.json': FILES.modelConfig,
+    'python.3.13.1.nupkg': FILES.pythonNupkg, 'model.bin': FILES.modelBin, 'config.json': FILES.modelConfig,
+    'preprocessor_config.json': FILES.modelPreprocessor, 'tokenizer.json': FILES.modelTokenizer, 'vocabulary.json': FILES.modelVocabulary,
     'llama-bin.zip': FILES.llamaZip, 'cudart.zip': FILES.cudartZip, 'plamo-2b.gguf': FILES.plamo2b, 'plamo-8b.gguf': FILES.plamo8b,
   };
   for (const e of Object.values(manifest.components)) {
@@ -145,6 +155,9 @@ function componentOptions(env, fake, ctl, extra = {}) {
     killTree: async (child) => { try { child.kill(); } catch { /* 已結束 */ } },
     listProcesses: async () => [],
     killProcess: async () => {},
+    // 本機翻譯的暖機：假的 llama-server 不開埠，HTTP 也用假的（/health、/completion 一律 200）；暖機的測試另外換掉
+    warmupHttp: async () => ({ status: 200, json: { content: 'x' } }),
+    freePort: async () => 45678,
     log: quietLog,
     limits: { recoveryPollMs: 10, recoveryWaitMs: 200 },
     ...extra,

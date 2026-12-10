@@ -182,6 +182,53 @@ test('開發用存檔開關：IMT_ASR_DUMP_DIR 沒設／空／相對路徑／資
   assert.equal((src.match(/make_dumper\(\)/g) || []).length, 1);
 });
 
+// ---- 受管的模型資料夾 --model-dir（plans/imt-lite-dist-stage2.md 2c）：真的 worker 程式碼＋假的 download_model ----
+test('2c --model-dir（worker）：模型是 large-v3-turbo 時直接用那個資料夾、不找 HF 快取；沒帶或別的大小照舊找 HF 快取；資料夾不是絕對路徑或沒有 model.bin → 例外（WHISPER_MODEL_MISSING）；沒帶時參數解析結果和以前一模一樣', { skip }, (t) => {
+  const os = require('node:os');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-modeldir-'));
+  t.after(() => { try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* 留給系統清暫存 */ } });
+  const r = spawnSync(VENV, ['-I', '-B', '-X', 'utf8', path.join(__dirname, 'fixtures', 'worker_modeldir_check.py'), WORKER_SCRIPT, tmp], { encoding: 'utf8', timeout: 60000, windowsHide: true });
+  assert.equal(r.status, 0, r.stderr);
+  const c = JSON.parse(r.stdout.trim().split('\n').pop());
+  const base = { model: 'large-v3-turbo', device: 'auto', engine: 'whisper', haas_url: null, haas_model: null };
+  assert.deepEqual(c.args[0], base);
+  assert.deepEqual(c.args[1], base, '沒帶 --model-dir：沒有 model_dir 這個鍵');
+  assert.deepEqual(c.args[2], { ...base, model_dir: c.good });
+  assert.deepEqual(c.args[3], base, '--model-dir 後面沒有值：當沒帶');
+  assert.deepEqual(c.managed, ['ok', c.good, []], '用受管資料夾，沒去找 HF 快取');
+  assert.deepEqual(c.none, ['ok', 'HF:large-v3-turbo', [['large-v3-turbo', true]]]);
+  assert.deepEqual(c.otherSize, ['ok', 'HF:small', [['small', true]]], '別的大小忽略 --model-dir');
+  for (const k of ['noModelBin', 'missingDir', 'relative']) assert.deepEqual(c[k], ['raise', 'FileNotFoundError', []], k);
+  assert.equal(c.managedModel, 'large-v3-turbo');
+  const src = fs.readFileSync(WORKER_SCRIPT, 'utf8');
+  assert.match(src, /model_path = resolve_model_path\(model_name, args\.get\('model_dir'\), download_model\)/);
+  assert.ok(src.slice(0, src.indexOf('import ')).includes('--model-dir'), '檔頭寫明 --model-dir');
+});
+
+test('2c --model-dir（真的行程）：資料夾裡的 model.bin 是壞的 → WHISPER_LOAD_FAILED（真的拿那個資料夾去載入，而不是找空的 HF 快取）；同一個資料夾配 --model small → 忽略、照舊 WHISPER_MODEL_MISSING；資料夾沒有 model.bin → WHISPER_MODEL_MISSING', { skip, timeout: 240000 }, async (t) => {
+  const os = require('node:os');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-modeldir-run-'));
+  t.after(() => { try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* 留給系統清暫存 */ } });
+  const emptyHome = path.join(tmp, 'hf');
+  fs.mkdirSync(emptyHome);
+  const env = { HF_HOME: emptyHome, HF_HUB_CACHE: path.join(emptyHome, 'hub'), HUGGINGFACE_HUB_CACHE: path.join(emptyHome, 'hub') };
+  const junk = path.join(tmp, 'junk');
+  fs.mkdirSync(junk);
+  fs.writeFileSync(path.join(junk, 'model.bin'), 'not a model');
+  fs.writeFileSync(path.join(junk, 'config.json'), '{}');
+  const empty = path.join(tmp, 'empty');
+  fs.mkdirSync(empty);
+  const loaded = await runWorker(['--model-dir', junk, '--model', 'large-v3-turbo', '--device', 'cpu'], { env });
+  const ignored = await runWorker(['--model-dir', junk, '--model', 'small', '--device', 'cpu'], { env });
+  const missing = await runWorker(['--model-dir', empty, '--model', 'large-v3-turbo', '--device', 'cpu'], { env });
+  assert.equal(loaded.code, 1);
+  assert.deepEqual(loaded.msgs.map((m) => [m.type, m.code || m.state]), [['status', 'loading'], ['fatal', 'WHISPER_LOAD_FAILED']]);
+  for (const r of [ignored, missing]) {
+    assert.equal(r.code, 1);
+    assert.deepEqual(r.msgs.map((m) => [m.type, m.code || m.state]), [['status', 'loading'], ['fatal', 'WHISPER_MODEL_MISSING']]);
+  }
+});
+
 // ---- 辨識引擎 Haas（plans/imt-lite-live-haas.md 階段 1）：真的 worker 程式碼＋假的本機 HTTP 服務（不連真的 speech.cpp）----
 const HAAS_CHECK = path.join(__dirname, 'fixtures', 'worker_haas_check.py');
 const URL_CASES = require('./fixtures/haas-url-cases.json');

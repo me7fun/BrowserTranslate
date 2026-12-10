@@ -62,7 +62,7 @@ data\
   - 不需要系統管理員權限；不改 `PATH`；不動登錄（開機啟動除外，而且只有使用者要求時）。
 - `launch.vbs`：讀 `current.json` → 執行 `versions\<版本>\tray\imt-tray.vbs`，並把 `app\node\node.exe`（存在時）告訴啟動器。保持純 ASCII。
 - `imt-tray.ps1`／`ImtTray.cs`：node 的找法改成「參數指定的路徑 → `PATH`」；開機啟動的登錄值在公開版指向 `launch.vbs`（不是某個版本資料夾裡的檔，更新後才不會失效）；mutex 與紀錄檔名在公開版用固定字串（不跟版本資料夾的路徑變）。git clone 的用法（直接跑 `tray\imt-tray.vbs`）行為不變。
-- `uninstall.ps1`：停止伺服器與圖示 → 移除開機啟動、捷徑 → 刪 `app\`。可選元件（`python\`、`whisper-venv\`、`plamo\`、`models\`…）與 `data\`（設定與快取）各問一次才刪；預設都保留。官方 Python 是用安裝程式裝的，移除走它的 `/uninstall`。
+- `uninstall.ps1`：停止伺服器與圖示 → 移除開機啟動、捷徑 → 刪 `app\`。可選元件（`python\`、`whisper-venv\`、`plamo\`、`models\`…）與 `data\`（設定與快取）各問一次才刪；預設都保留。Python 是官方 NuGet 套件解壓出來的（不寫登錄檔、沒有安裝程式），移除就是刪 `python\` 資料夾。
 - `release.json` 另外帶檔案清單（相對路徑＋大小），安裝與更新解壓後用它核對完整。
 - 測試：安裝腳本複製到一半中斷後重跑不留半套版本、已安裝時不原地覆蓋、拿不到更新鎖時不動任何檔；`make-release.js` 的白名單與檢查（多了不該有的檔、少了檔、有私人路徑字串都失敗）用暫存資料夾測；PowerShell 腳本把「決定要做什麼」的部分寫成可單獨呼叫的函式（找 Node 的判斷、路徑計算、要不要覆蓋），用 `test/tray.test.js` 現有的方式（呼叫 `powershell.exe` 跑函式）測；實際安裝靠真機。
 

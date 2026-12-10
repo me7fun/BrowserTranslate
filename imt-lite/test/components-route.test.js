@@ -63,7 +63,7 @@ let fake;
 test.before(async () => { fake = await H.startFakeHttps(); H.serveManifest(fake, H.fullManifest()); });
 test.after(async () => { await fake.close(); });
 
-async function startServer(t, { components = true, settings = {} } = {}) {
+async function startServer(t, { components = true, settings = {}, workerCommand } = {}) {
   const env = H.makeRoot('imt-lite-components-route-');
   const configPath = path.join(env.dir, 'config.json');
   const token = `QZTOKEN${crypto.randomBytes(24).toString('hex')}`;
@@ -76,7 +76,7 @@ async function startServer(t, { components = true, settings = {} } = {}) {
     configPath, cacheDir: path.join(env.dir, 'cache'), settingsHtmlPath: path.join(env.dir, 'settings.html'),
     userscriptPath: path.join(env.dir, 'translate.user.js'), port: 0, log: H.quietLog, claudeCwd: path.join(env.dir, 'cwd'),
     killTree: fastKill, childEnv: { FAKE_CLAUDE_VERSION: 'fake-1.0.0' },
-    liveWorkerCommand: () => ({ command: process.execPath, args: ['-e', 'setTimeout(()=>{},1)'], checkExists: true }),
+    liveWorkerCommand: workerCommand || (() => ({ command: process.execPath, args: ['-e', 'setTimeout(()=>{},1)'], checkExists: true })),
     ...(components ? { components: opts } : {}),
   });
   // 先關伺服器再刪暫存資料夾（伺服器還開著時 Windows 刪不掉）
@@ -247,4 +247,32 @@ test('沒給根目錄（測試與舊用法的預設）：元件功能停用、�
   assert.equal(r.status, 503);
   assert.equal(r.json.error.code, 'COMPONENTS_DISABLED');
   assert.equal((await s.req({ path: '/api/status', headers: s.auth() })).status, 200);
+});
+
+test('元件根目錄只解析一次：語音辨識用的是同一個根目錄——受管的 Whisper 模型裝在那裡時，worker 的命令列帶 --model-dir 指到它底下', async (t) => {
+  const { defaultWorkerCommand } = require('../live-whisper');
+  const { WHISPER_MODEL_FILES } = require('../component-paths');
+  const seen = [];
+  const s = await startServer(t, {
+    settings: { live: { enabled: true } },
+    // 記下伺服器交給 worker 的根目錄算出的真正命令列，再換成什麼都不做的假 worker
+    workerCommand: (cfg, opts) => {
+      seen.push(opts === undefined ? defaultWorkerCommand(cfg) : defaultWorkerCommand(cfg, opts));
+      return { command: process.execPath, args: ['-e', 'setTimeout(()=>{},1)'], checkExists: true };
+    },
+  });
+  // 語音辨識視為已裝好：受管模型資料夾完整（installed.json＋worker 載入要的每個檔）
+  const dir = path.join(s.env.root, 'models', 'whisper', 'large-v3-turbo');
+  fs.mkdirSync(dir, { recursive: true });
+  const files = WHISPER_MODEL_FILES.map((n) => { fs.writeFileSync(path.join(dir, n), n); return { path: n, size: Buffer.byteLength(n) }; });
+  fs.writeFileSync(path.join(dir, 'installed.json'), JSON.stringify({ model: 'large-v3-turbo', files }));
+  const live = await s.req({ method: 'POST', path: '/translate/live/start', headers: s.auth(), body: {} });
+  assert.equal(live.status, 200, live.text);
+  await until(() => seen.length > 0, 'worker 啟動');
+  const args = seen[0].args;
+  const i = args.indexOf('--model-dir');
+  assert.ok(i > 0, JSON.stringify(args));
+  assert.equal(args[i + 1], dir);
+  assert.ok(path.resolve(args[i + 1]).startsWith(path.resolve(s.env.root) + path.sep), '在這個伺服器的元件根目錄底下（不是預設的 %LOCALAPPDATA%）');
+  await s.req({ method: 'POST', path: '/translate/live/stop', headers: s.auth(), body: { sessionId: live.json.sessionId } });
 });

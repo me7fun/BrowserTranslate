@@ -1,17 +1,18 @@
 'use strict';
 // 可選元件測試用的假執行檔（components.js 的 spawn 被測試換成「node 本檔 <原本的指令> <參數…>」）。
 // 依原本的指令名稱扮演：
-//   tar.exe            -tf <zip>／-xf <zip> -C <dir>（zip 是假格式：JSON { fakezip: true, entries: { 名稱: 內容｜null(資料夾) } }）
-//   llama-server.exe   --version → 結束碼 0
+//   tar.exe            -tf <zip>／-xf <zip> -C <dir> [--strip-components N 前綴]（zip 是假格式：JSON { fakezip: true, entries: { 名稱: 內容｜null(資料夾) } }；
+//                      給了前綴就只解這個前綴底下的、去掉前 N 層；一個都沒有 → 結束碼 1，同 bsdtar）
+//   llama-server.exe   --version → 結束碼 0；-m <模型> …（暖機）→ 一直跑到被結束（不開埠：測試的 HTTP 是假的）
 //   whisper-venv 裡的 python.exe：
 //     -I [-X imt_instance=…] -m pip list --format=json｜download -r <req> -d <dir>｜install … -r <req>｜uninstall -y <名稱…>
-//     -I -c "import a, b"（照 venv 裡的 fake-site.json 判斷套件在不在）
+//     -I -c "import a, b; from c.d import e"（照 venv 裡的 fake-site.json 判斷套件在不在）
 //   其他 python.exe（受管的 Python）：-I -m venv <dir> → 建 <dir>\Scripts\python.exe、pyvenv.cfg（home＝這個 python 的資料夾）、fake-site.json
-//   其他 .exe 帶 /quiet：Python 安裝程式（TargetDir=… → 建 python.exe；/uninstall → 刪掉當初裝的資料夾）
 // 環境變數：
-//   FAKE_TOOL_FAIL＝逗號分隔的失敗點：installer、uninstall、venv、pip-list、pip-download、pip-install（先裝一個新套件再失敗）、
-//     pip-uninstall、selftest、llama-version、tar-list、tar-extract（解一個檔後失敗）
-//   FAKE_TOOL_DELAY＝「失敗點=毫秒」逗號分隔：動作前先等（測取消、關機）
+//   FAKE_TOOL_FAIL＝逗號分隔的失敗點：venv、pip-list、pip-download、pip-install（先裝一個新套件再失敗）、
+//     pip-uninstall、selftest、llama-version、tar-list、tar-extract（解一個檔後失敗）、import-<模組>（自檢時那個模組匯入失敗）
+//   FAKE_TOOL_DELAY＝「失敗點=毫秒」逗號分隔：動作前先等、不輸出（測取消、關機、沒有進度的逾時）；
+//     pip-download-trickle＝毫秒：pip download 先花這麼久、每 20 毫秒往 -d 資料夾的一個檔追加一個位元組（有進度、沒有輸出）
 //   FAKE_TOOL_LOG＝每次執行追加一行 JSON { tool, args }
 const fs = require('node:fs');
 const path = require('node:path');
@@ -23,7 +24,9 @@ const delays = Object.fromEntries(String(process.env.FAKE_TOOL_DELAY || '').spli
   return [k, Number(v) || 0];
 }));
 const base = path.basename(cmd).toLowerCase();
-const MODULES = { numpy: 'numpy', cv2: 'opencv-python-headless', PIL: 'pillow', faster_whisper: 'faster-whisper', sys: null };
+const MODULES = {
+  numpy: 'numpy', cv2: 'opencv-python-headless', PIL: 'pillow', faster_whisper: 'faster-whisper', onnxruntime: 'onnxruntime', ctranslate2: 'ctranslate2', sys: null,
+};
 
 function log(tool) {
   if (process.env.FAKE_TOOL_LOG) fs.appendFileSync(process.env.FAKE_TOOL_LOG, `${JSON.stringify({ tool, cmd: base, args })}\n`);
@@ -51,8 +54,16 @@ async function main() {
       return 0;
     }
     const dir = after('-C');
+    const strip = Number(after('--strip-components') || 0);
+    const valued = new Set(['-xf', '-C', '--strip-components']);
+    const prefix = args.find((a, i) => i > 0 && !a.startsWith('-') && !valued.has(args[i - 1]));
+    const picked = Object.entries(data.entries)
+      .filter(([name]) => !prefix || (name.startsWith(prefix) && name.length > prefix.length))
+      .map(([name, content]) => [name.split('/').slice(strip).join('/'), content])
+      .filter(([name]) => name);
+    if (!picked.length) return 1;
     let n = 0;
-    for (const [name, content] of Object.entries(data.entries)) {
+    for (const [name, content] of picked) {
       const dest = path.join(dir, name);
       if (content === null) fs.mkdirSync(dest, { recursive: true });
       else { fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, content); }
@@ -62,6 +73,10 @@ async function main() {
     return 0;
   }
   if (base === 'llama-server.exe' || base === 'llama-server') {
+    if (args.includes('-m')) {
+      log('llama-serve');
+      await new Promise(() => { setInterval(() => {}, 1000); }); // 跑到被結束
+    }
     log('llama');
     return (await step('llama-version')) ? 1 : 0;
   }
@@ -91,7 +106,15 @@ async function main() {
     if (a[0] === '-c') {
       log('selftest');
       if (await step('selftest')) return 1;
-      const mods = a[1].replace(/^import\s+/, '').split(',').map((s) => s.trim());
+      // 「import a, b」與「from a.b import c」（模組看最上層的套件名），以 ; 分隔
+      const mods = [];
+      for (const stmt of a[1].split(';').map((s) => s.trim()).filter(Boolean)) {
+        const from = /^from\s+([A-Za-z0-9_.]+)\s+import\s+/.exec(stmt);
+        if (from) mods.push(from[1].split('.')[0]);
+        else if (/^import\s+/.test(stmt)) for (const m of stmt.replace(/^import\s+/, '').split(',')) mods.push(m.trim().split('.')[0]);
+        else return 1;
+      }
+      if (mods.some((m) => fail.has(`import-${m}`))) return 1;
       return mods.every((m) => MODULES[m] === null || (MODULES[m] && site[MODULES[m]])) ? 0 : 1;
     }
     if (a[0] === '-m' && a[1] === 'pip') {
@@ -103,8 +126,13 @@ async function main() {
         return 0;
       }
       if (sub === 'download') {
-        if (await step('pip-download')) return 1;
         const dir = after('-d');
+        if (delays['pip-download-trickle']) {
+          const end = Date.now() + delays['pip-download-trickle'];
+          while (Date.now() < end) { fs.appendFileSync(path.join(dir, 'partial.bin'), 'x'); await sleep(20); }
+          fs.rmSync(path.join(dir, 'partial.bin'), { force: true });
+        }
+        if (await step('pip-download')) return 1;
         for (const p of readReq(after('-r'))) fs.writeFileSync(path.join(dir, `${p.name}-${p.version}.whl`), 'wheel');
         return 0;
       }
@@ -127,26 +155,6 @@ async function main() {
       }
     }
     return 1;
-  }
-  if (args.includes('/quiet')) {
-    const marker = `${cmd}.fake-target`;
-    if (args.includes('/uninstall')) {
-      log('uninstall');
-      if (await step('uninstall')) return 1;
-      let target = null;
-      try { target = fs.readFileSync(marker, 'utf8'); } catch { target = null; }
-      if (target) fs.rmSync(target, { recursive: true, force: true });
-      fs.rmSync(marker, { force: true });
-      return 0;
-    }
-    log('installer');
-    if (await step('installer')) return 1603;
-    const td = args.find((x) => x.startsWith('TargetDir='));
-    const target = td.slice('TargetDir='.length);
-    fs.mkdirSync(target, { recursive: true });
-    fs.writeFileSync(path.join(target, 'python.exe'), 'fake-python');
-    fs.writeFileSync(marker, target);
-    return 0;
   }
   log('unknown');
   return 9;

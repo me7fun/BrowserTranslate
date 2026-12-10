@@ -4,6 +4,8 @@
 // - 懶啟動：只有 ensureStarted()（/translate/live/start、/chunk 會呼叫；/poll 不會）才拉起行程，伺服器啟動時不動。
 // - 直譯器：config.json 的 live.pythonPath（只能手動改檔）或預設 venv；啟動前確認檔案存在，不存在 → WHISPER_PYTHON_NOT_FOUND。
 //   一律不經 shell、帶 -I（不讀 PYTHON* 環境變數與使用者 site）、環境帶 HF_HUB_OFFLINE=1（只讀本機模型）。
+// - 模型：選 large-v3-turbo、引擎是 Whisper、而且設定頁「環境」裝的受管模型資料夾完整時，命令列多帶 --model-dir <資料夾>
+//   （worker 直接從那裡載入）；其他情況命令列和以前一字不差、照舊從 HF 快取找（managedModelDirFor）。
 // - 狀態：stopped｜loading｜ready｜error（errorCode）。載入超過 loadTimeoutMs → WHISPER_LOAD_FAILED。
 // - 收到 fatal（DEPS／MODEL 缺、載入失敗）→ error，不自動重啟；使用者再按開始（userInitiated）且距上次至少 fatalRetryMs 才重試。
 // - 非預期結束：在途的那段以 WHISPER_CRASHED（或時限到的 WHISPER_TIMEOUT）回報，依退避（1s → 3s → 10s）自動重啟；
@@ -33,6 +35,7 @@ const path = require('node:path');
 
 const claude = require('./claude');
 const { validateHaasUrl, validateHaasModel } = require('./live-haas');
+const { WHISPER_MODEL, defaultRoot, whisperModelDir, whisperModelComplete } = require('./component-paths');
 
 const WORKER_SCRIPT = path.join(__dirname, 'live', 'whisper_worker.py');
 const WORK_DIR = path.join(os.tmpdir(), 'imt-lite-whisper-cwd');
@@ -69,8 +72,22 @@ function resolvePythonPath(cfg, { env = process.env, platform = process.platform
   return path.posix.join(env.HOME || '', '.local', 'share', 'imt-lite', 'whisper-venv', 'bin', 'python');
 }
 
-function defaultWorkerCommand(cfg) {
-  return { command: resolvePythonPath(cfg), args: ['-I', '-u', WORKER_SCRIPT], checkExists: true };
+// 受管的 Whisper 模型資料夾（plans/imt-lite-dist-stage2.md 2c）：三個條件都成立才回資料夾路徑，否則 null——
+//   ①辨識引擎是 Whisper（不是 haas）②live.whisperModel 是 large-v3-turbo ③<根目錄>\models\whisper\large-v3-turbo\ 完整，
+//   而且 installed.json 記的模型代號也是 large-v3-turbo（判斷在 component-paths.js，和 components.js 的狀態／自檢共用）。
+// root：可選元件的根目錄（預設 %LOCALAPPDATA%\imt-lite，同 components.js；null＝不用受管資料夾）
+function managedModelDirFor(cfg, root = defaultRoot()) {
+  const live = cfg && cfg.live ? cfg.live : {};
+  if (live.asrEngine === 'haas' || live.whisperModel !== WHISPER_MODEL) return null;
+  const dir = whisperModelDir(root);
+  return dir && whisperModelComplete(dir) ? dir : null;
+}
+
+// 真的 worker 的命令列。受管模型資料夾可用時才多帶 --model-dir <路徑>（worker 直接從那裡載入）；
+// 其他情況和以前一字不差（照舊從 HF 快取找模型）。opts.root：同 managedModelDirFor（沒給＝預設根目錄）
+function defaultWorkerCommand(cfg, opts = {}) {
+  const dir = Object.prototype.hasOwnProperty.call(opts, 'root') ? managedModelDirFor(cfg, opts.root) : managedModelDirFor(cfg);
+  return { command: resolvePythonPath(cfg), args: ['-I', '-u', WORKER_SCRIPT, ...(dir ? ['--model-dir', dir] : [])], checkExists: true };
 }
 
 // opts：getConfig、log、env（額外環境變數，只供測試）、track（server 的 children）、killTree、
@@ -78,10 +95,13 @@ function defaultWorkerCommand(cfg) {
 //   childMarker()（instance.js 的實例 marker；有給這個選項時命令列多帶 --imt-instance=<marker>，回空值＝實例檔沒寫成 → 不啟動）、
 //   maintenance()（components.js 的維護鎖：回 true＝正在安裝或移除 Python 環境／語音辨識元件 → 不啟動，state error COMPONENT_MAINTENANCE；
 //     鎖放開後下一次 ensureStarted 就照常啟動。沒給這個選項＝和以前一樣）
+//   managedRoot（可選元件的根目錄，字串或 null；有給才傳給 workerCommand 的第二個參數 { root }，
+//     沒給＝預設根目錄 %LOCALAPPDATA%\imt-lite，同 components.js。決定要不要帶 --model-dir，見 defaultWorkerCommand）
 function createWhisperManager({
   getConfig, log = defaultLog, env, track, killTree = claude.killTree,
-  workerCommand = defaultWorkerCommand, limits = {}, childMarker, maintenance,
+  workerCommand = defaultWorkerCommand, limits = {}, childMarker, maintenance, managedRoot,
 } = {}) {
+  const hasManagedRoot = managedRoot !== undefined;
   const L = { ...DEFAULT_LIMITS, ...limits };
   const events = new EventEmitter();
   events.setMaxListeners(50);
@@ -278,7 +298,7 @@ function createWhisperManager({
       return;
     }
     let cmd;
-    try { cmd = workerCommand(cfg); } catch { cmd = null; }
+    try { cmd = hasManagedRoot ? workerCommand(cfg, { root: managedRoot }) : workerCommand(cfg); } catch { cmd = null; }
     if (!cmd || typeof cmd.command !== 'string' || !cmd.command || (cmd.checkExists && !fs.existsSync(cmd.command))) {
       warn('event=whisper-python-not-found');
       errorAt = Date.now();
@@ -530,6 +550,7 @@ module.exports = {
   SAMPLE_RATE,
   DEFAULT_LIMITS,
   resolvePythonPath,
+  managedModelDirFor,
   defaultWorkerCommand,
   createWhisperManager,
 };

@@ -4389,7 +4389,7 @@ function fakeDom() {
 
 const COMP_VARS = ['COMP_ACTIONS', 'COMP_NAMES', 'COMP_STATUS', 'COMP_PHASES', 'COMP_BLOCKERS', 'COMP_WARNINGS', 'COMP_FEATURES', 'COMP_MANUAL', 'COMP_PLAMO_FILES'];
 const COMP_ROW_FNS = ['el', 'hasOwn', 'setTitle', 'formatSize', 'compSize', 'compName', 'compStatusText', 'compBadgeClass', 'compPhaseText', 'compProgressPct', 'compList',
-  'compMetaLine', 'compUsesLine', 'compNotes', 'safeHttpsUrl', 'siteName', 'compButton', 'compLinkLine', 'compRowSig', 'buildCompRow', 'updateCompProgress',
+  'compMetaLine', 'compUsesLine', 'compNotes', 'safeHttpsUrl', 'siteName', 'compButton', 'compLinkLine', 'compExtraLine', 'compRowSig', 'buildCompRow', 'updateCompProgress',
   'compRestoreFocus', 'renderCompList'];
 const tVars = (k, vars) => (vars ? `${k}|${JSON.stringify(vars)}` : k);
 // 組一個能畫元件列的環境；回傳畫列的函式與假 DOM
@@ -4435,7 +4435,7 @@ test('可選元件的字典：每個請求錯誤碼與工作失敗碼（取自 c
   for (const m of COMPONENTS_SRC.matchAll(/new ComponentError\('([A-Z_]+)'/g)) codes.add(m[1]);
   for (const m of COMPONENTS_SRC.matchAll(/httpErr\(\d{3}, '([A-Z_]+)'/g)) codes.add(m[1]);
   for (const m of COMPONENTS_SRC.matchAll(/'(COMPONENT_[A-Z_]+)'/g)) codes.add(m[1]);
-  assert.ok(codes.has('COMPONENT_PIN_CONFLICT') && codes.has('COMPONENT_BUSY') && codes.has('COMPONENT_HASH_MISMATCH') && codes.has('COMPONENT_INSTALLER_FAILED'), '抽取壞了');
+  assert.ok(codes.has('COMPONENT_PIN_CONFLICT') && codes.has('COMPONENT_BUSY') && codes.has('COMPONENT_HASH_MISMATCH') && codes.has('COMPONENT_EXTRACT_FAILED'), '抽取壞了');
   const missing = [...codes].filter((c) => !KEYS.includes(`err.${c}`));
   assert.deepEqual(missing, []);
   assert.equal(I18N['zh-TW']['err.COMPONENT_MAINTENANCE'], componentsMod.MAINTENANCE_MESSAGE, '和伺服器的訊息同一句');
@@ -4633,8 +4633,8 @@ test('元件列：自訂路徑（有效／失效）、沒有顯示卡的提醒�
   assert.deepEqual(notes, [{ kind: '', text: 'comp.customOk' }]);
   notes = h.compNotes(compBase({ id: 'asr', status: 'external', effective: { using: 'custom', customFound: false }, warnings: ['NO_NVIDIA_GPU'] }));
   assert.deepEqual(notes, [{ kind: 'bad', text: 'comp.customMissing' }, { kind: 'warn', text: 'comp.warnNoGpu' }]);
-  notes = h.compNotes(compBase({ status: 'installed', errorCode: 'COMPONENT_UNINSTALL_FAILED' }));
-  assert.deepEqual(notes, [{ kind: 'bad', text: 'comp.lastError|{"reason":"err:COMPONENT_UNINSTALL_FAILED"}' }]);
+  notes = h.compNotes(compBase({ status: 'installed', errorCode: 'COMPONENT_PIP_FAILED' }));
+  assert.deepEqual(notes, [{ kind: 'bad', text: 'comp.lastError|{"reason":"err:COMPONENT_PIP_FAILED"}' }]);
   notes = h.compNotes(compBase({ status: 'installing', errorCode: 'X', job: { action: 'install', phase: 'download' } }));
   assert.deepEqual(notes, [], '進行中不顯示舊的錯誤');
 });
@@ -4695,6 +4695,30 @@ test('確認框：安裝寫下載大小、裝好後占多少、來源（網站�
   row = h.buildCompRow({ ...c, status: 'installed', actions: { install: false, remove: true, cancel: false } }).node;
   assert.ok(row.textContent.includes('comp.cfRemove|{"name":"comp.namePython"}'));
   assert.equal(row.querySelector('[data-act="cf-ok"]').textContent, 'comp.cfOkRemove');
+});
+
+test('確認框：元件另外列的來源與授權（extraSources）在來源／授權下面多一行：名稱連到來源、括號裡是授權連結；不是 https 的不做成連結；沒有就不加這一行', () => {
+  const extraSources = [
+    { name: 'Whisper model', url: 'https://huggingface.co/x/y', license: 'MIT', licenseUrl: 'https://huggingface.co/x/y/license' },
+    { name: 'NVIDIA cuDNN', url: 'https://pypi.org/project/nvidia-cudnn-cu12/', licenseUrl: 'https://pypi.org/project/nvidia-cudnn-cu12/' },
+    { name: 'Bad', url: 'http://example.com/', license: 'X', licenseUrl: 'javascript:alert(1)' },
+  ];
+  const c = compBase({ id: 'asr', sourcePage: 'https://github.com/SYSTRAN/faster-whisper', licensePage: 'https://github.com/SYSTRAN/faster-whisper/blob/master/LICENSE', extraSources, actions: { install: true, remove: false, cancel: false } });
+  const h = compHarness({ state: { compConfirm: { id: 'asr', action: 'install' } } });
+  const row = h.buildCompRow(c).node;
+  assert.deepEqual(row.links().map((a) => [a.textContent, a.href, a.target, a.rel]), [
+    ['github.com', 'https://github.com/SYSTRAN/faster-whisper', '_blank', 'noopener noreferrer'],
+    ['comp.cfLicenseLink', 'https://github.com/SYSTRAN/faster-whisper/blob/master/LICENSE', '_blank', 'noopener noreferrer'],
+    ['Whisper model', 'https://huggingface.co/x/y', '_blank', 'noopener noreferrer'],
+    ['MIT', 'https://huggingface.co/x/y/license', '_blank', 'noopener noreferrer'],
+    ['NVIDIA cuDNN', 'https://pypi.org/project/nvidia-cudnn-cu12/', '_blank', 'noopener noreferrer'],
+    ['comp.cfExtraLicense', 'https://pypi.org/project/nvidia-cudnn-cu12/', '_blank', 'noopener noreferrer'],
+  ]);
+  const lines = row.all().filter((n) => n.className === 'imt-comp-cf-line').map((n) => n.textContent);
+  assert.equal(lines.length, 5, '下載大小、占用、來源、授權、另外會下載');
+  assert.equal(lines[4], 'comp.cfExtraWhisper model (MIT)comp.cfExtraSepNVIDIA cuDNN (comp.cfExtraLicense)comp.cfExtraSepBad (X)');
+  const row2 = h.buildCompRow({ ...c, extraSources: [] }).node;
+  assert.equal(row2.all().filter((n) => n.className === 'imt-comp-cf-line').length, 4);
 });
 
 test('元件清單：內容沒變的列不重建（進度條原地更新、焦點不掉）；變了才重建並把焦點放回同一個按鈕；沒有資料時顯示一行字', () => {

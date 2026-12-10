@@ -2,8 +2,12 @@
 // 可選元件的「有沒有／安裝／移除」（plans/imt-lite-dist-stage2.md 第 1 包「2a 引擎與 API」）。
 //
 // - 元件（代號固定，安裝位置寫死在 %LOCALAPPDATA%\imt-lite\ 底下，就是現有程式預設會找的位置）：
-//   python-env（官方 Python＋whisper-venv）、image-render（譯圖的 pip 套件）、asr（語音辨識的 pip 套件＋Whisper 模型資料夾）、
+//   python-env（官方 Python 的 NuGet 套件解到 python\＋用它建的 whisper-venv；不跑安裝程式、不寫登錄檔、不碰使用者自己的 Python）、
+//   image-render（譯圖的 pip 套件）、asr（語音辨識的 pip 套件＋Whisper 模型資料夾）、
 //   llama-server（plamo\llama\）、plamo-2b／plamo-8b（plamo\models\ 的 GGUF）。
+// - 不換掉、不刪除沒有紀錄的東西：python\、whisper-venv\、plamo\llama\、受管 Whisper 模型資料夾已經在（後三者要非空）、
+//   state.json 沒有這個元件的紀錄、也不是 external 可用的狀態 → blocked TARGET_EXISTS。引擎只換掉／刪除自己有紀錄的資料夾
+//  （Whisper 模型資料夾另認引擎自己寫的 installed.json：Python 環境重裝時語音辨識的紀錄作廢，模型資料夾仍是這裡放的）。
 // - 清單（components-manifest.json）：伺服器啟動時讀一次並驗證（https、主機在寫死的允許清單、SHA-256 格式、相對路徑不含 ..、
 //   未知欄位拒絕）；驗不過 → 整個元件功能停用（describe() 回 manifestError），其他功能照常。API 不收網址、路徑、版本。
 // - 狀態：missing｜installed（state.json 有紀錄）｜external（檔案在、不是這裡裝的）｜installing｜removing｜failed（errorCode）｜
@@ -11,19 +15,33 @@
 //   「有沒有」看實際檔案＋最小自檢（venv 的 python 能 import、llama-server --version 結束碼 0、模型檔大小）；自檢結果快取到下一次
 //   工作結束或 describe({ recheck: true })。effective：設定檔的自訂路徑（live.pythonPath 等，仍然不經 API）有沒有蓋過受管位置。
 // - 工作：同時只一個（COMPONENT_BUSY）。交易紀錄 components\job.json（先寫暫存檔再改名）：每進一個階段先改紀錄再動手；
-//   正常結束（成功或已還原）才刪。階段：stopping → download → pip-download → python-install → venv → pip-install → place → extract →
-//   swap → selftest → committing → cleanup（安裝）；stopping → removing → committing（移除）；失敗時 rollback。
-//   只有 stopping／download／pip-download 可以取消；其他階段收到取消先記下，到下一個安全點才停並還原。
+//   正常結束（成功或已還原）才刪。階段：stopping → download → pip-download → python-install（解 NuGet 套件）→ venv → pip-install →
+//   place → extract → swap → selftest → committing → cleanup →（本機翻譯）warmup（安裝）；stopping → removing → committing（移除）；
+//   失敗時 rollback。只有 stopping／download／pip-download 可以取消；其他階段收到取消先記下，到下一個安全點才停並還原
+//  （暖機在提交之後：取消只停暖機，元件維持已安裝）。
+// - 換資料夾的暫存與備份用引擎專用的名稱（<目標>.imt-new-／.imt-old-<工作代號>），只動交易紀錄記下的；使用者的 .new／.old 不碰。
+// - 下載的保留：失敗（不是取消）時大小與 SHA-256 都驗過的下載檔、pip 的 wheels 資料夾留在 downloads\，下次裝同一個元件時
+//   大小與雜湊相符就直接沿用；沒下載完的 .part 刪掉。取消、安裝成功、移除時清掉；開始新工作時不屬於這次清單項目的清掉。
+// - pip download 不設總時限：連續 pipDownloadIdleMs 沒有任何進度（子行程沒有輸出、wheels 與 pip 暫存資料夾大小沒變）才算逾時。
+// - 本機翻譯的暖機（llama-server、PLaMo 模型的安裝）：提交之後（已經是「已安裝」），受管位置同時有 llama-server.exe 和模型時，
+//   用和產品相同的命令列啟動一次、等 /health、送一次短的 /completion 再結束（第一次載入時顯示卡驅動要編譯運算核心，
+//   不先跑一次的話第一次使用會超過產品的載入與推論期限）。暖機失敗、取消、伺服器關閉都不影響已裝好的元件，只寫一行紀錄；
+//   暖機行程收不掉 → 交易紀錄留著（待收尾），下一個工作或下次啟動時用 settleChild 收掉。
 // - pip 元件共用一個 venv，還原只解除安裝新增的套件、不會換回被替換的版本，所以「不替換既有套件的版本」是動手前的檢查：
 //   清單驗證時任兩份鎖定檔把同一套件釘在不同版本 → 清單錯誤；安裝前（stopping 之後、download 之前）venv 裡已有同名
 //   （照 pip 正規化）但版本不同的套件 → COMPONENT_PIN_CONFLICT，不下載、不裝、不寫交易紀錄。
 // - 啟動時的復原（start()）：有 job.json 才做；建構時就同步鎖住它的資源（功能啟動子行程前一定先問鎖），復原完才放。
-//   安裝：committing／cleanup → 補寫狀態（不會變成 external）；其他階段 → 還原。移除：把移除做完。做不完 → failed RECOVERY_INCOMPLETE，
+//   安裝：committing／cleanup／warmup（已提交）→ 補寫狀態（不會變成 external）、收掉暖機行程；其他階段 → 還原。移除：把移除做完。做不完 → failed RECOVERY_INCOMPLETE，
 //   紀錄留著（下次啟動或使用者按安裝／移除時再試）。
 // - 維護鎖（createMaintenance）：資源 venv、whisper-model、plamo。順序：上鎖 → 檢查使用中（hooks.inUse；使用中就放鎖回 409
 //   COMPONENT_IN_USE）→ 停掉閒置的常駐行程（hooks.stopIdle）→ 才改檔 → 工作結束（含還原）放鎖。被鎖擋下的功能回 503 COMPONENT_MAINTENANCE。
 // - 全部外部相依可注入（根目錄、清單、https.get、spawn、時鐘、nvidia-smi、磁碟空間、行程列表）；測試用暫存資料夾與假執行檔。
 // - log 只寫代號、階段、大小、錯誤碼。
+// - 2c（真實清單）：鎖定檔由 tools/gen-pylock.js 產生；清單的 installedSize 是估計值（裝好後大約佔多少，只用來顯示與算磁碟空間）。
+//   一個元件可以另外列出多個來源與授權（extraSources：例如語音辨識的 Whisper 模型與 NVIDIA 執行庫），只顯示成連結。
+//   根目錄與受管 Whisper 模型資料夾的位置、「完整」的判斷在 component-paths.js，和 live-whisper.js 的 --model-dir 共用；
+//   asr 的自檢直接問 live-whisper.js 的 managedModelDirFor（預設設定下會不會帶這個資料夾）。
+//   llama.cpp 的兩個 zip（主程式＋CUDA 執行庫）內容都在 zip 根目錄、檔名不重疊，照原本的做法解到同一個 plamo\llama\。
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -35,18 +53,24 @@ const { Transform, pipeline } = require('node:stream');
 
 const claude = require('./claude');
 const { HttpError } = require('./security');
-const { PLAMO_MODEL_FILES, resolvePlamoPaths } = require('./live-plamo');
-const { resolvePythonPath } = require('./live-whisper');
+const {
+  PLAMO_MODEL_FILES, STOP: PLAMO_STOP, resolvePlamoPaths, plamoSizeOf, defaultServerCommand, buildPlamoPrompt,
+  requestJson: plamoRequestJson, freePort: defaultFreePort,
+} = require('./live-plamo');
+const { resolvePythonPath, managedModelDirFor } = require('./live-whisper');
+// 根目錄與受管 Whisper 模型資料夾的規則：和 live-whisper.js（--model-dir）共用同一份
+const {
+  WHISPER_MODEL, WHISPER_MODEL_FILES, NAME_RE, relPathOk, defaultRoot, whisperModelDir, whisperModelComplete,
+} = require('./component-paths');
 
 const COMPONENT_IDS = Object.freeze(['python-env', 'image-render', 'asr', 'llama-server', 'plamo-2b', 'plamo-8b']);
 const RESOURCES = Object.freeze(['venv', 'whisper-model', 'plamo']);
-const WHISPER_MODEL = 'large-v3-turbo';
 const HF_REPO_DIR = 'models--mobiuslabsgmbh--faster-whisper-large-v3-turbo';
 const MAINTENANCE_MESSAGE = '正在安裝或移除元件，請稍後再試';
 
 // 下載與轉址允許的主機（寫死在程式裡；清單與轉址都要在這裡面）。pypi.org／files.pythonhosted.org 由 pip 自己連，不在這裡
 const ALLOWED_HOSTS = Object.freeze([
-  'www.python.org', 'python.org',
+  'api.nuget.org',
   'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'github-releases.githubusercontent.com',
   'huggingface.co',
 ]);
@@ -55,31 +79,40 @@ const MAX_REDIRECTS = 5;
 const DISK_MARGIN_BYTES = 1024 ** 3;
 
 const SHA_RE = /^[0-9a-fA-F]{64}$/;
-const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
 const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$/;
 const REQ_FILE_RE = /^requirements-[a-z0-9-]{1,40}\.txt$/;
 
 // 元件的固定定義（不在清單裡：清單只給網址、版本、大小、雜湊、授權頁）
-//   kind：python（官方安裝程式＋venv）｜pip（鎖定檔）｜zip（解壓成資料夾）｜file（單一檔）
+//   kind：python（官方 NuGet 套件解壓＋venv）｜pip（鎖定檔）｜zip（解壓成資料夾）｜file（單一檔）
 //   resources：工作期間鎖住的資源；features：用到它的功能；gpu：沒有 NVIDIA 顯示卡就 blocked；gpuHint：只提示
+//   imports：自檢跑的 Python（涵蓋功能真的會用到的匯入：語音辨識的 worker 載入 faster_whisper，它的 VAD 要 onnxruntime、推論要 ctranslate2）
 const DEFS = Object.freeze({
   'python-env': { kind: 'python', deps: [], resources: ['venv'], features: ['image', 'live'] },
   'image-render': { kind: 'pip', deps: ['python-env'], resources: ['venv'], features: ['image'], imports: 'import numpy, cv2, PIL' },
-  asr: { kind: 'pip', deps: ['python-env'], resources: ['venv', 'whisper-model'], features: ['live'], imports: 'import faster_whisper', model: true, gpuHint: true },
+  asr: {
+    kind: 'pip', deps: ['python-env'], resources: ['venv', 'whisper-model'], features: ['live'],
+    imports: 'import faster_whisper, onnxruntime, ctranslate2; from faster_whisper.vad import get_speech_timestamps', model: true, gpuHint: true,
+  },
   'llama-server': { kind: 'zip', deps: [], resources: ['plamo'], features: ['plamo'], gpu: true },
   'plamo-2b': { kind: 'file', deps: ['llama-server'], resources: ['plamo'], features: ['plamo'], gpu: true, size: '2b' },
   'plamo-8b': { kind: 'file', deps: ['llama-server'], resources: ['plamo'], features: ['plamo'], gpu: true, size: '8b' },
 });
 const DEPENDENTS = Object.freeze({ 'python-env': ['image-render', 'asr'], 'llama-server': ['plamo-2b', 'plamo-8b'] });
 
-// 只有這幾個階段可以中途取消（下載類）；其他階段的取消延到下一個安全點
+// 只有這幾個階段可以中途取消（下載類）；其他階段的取消延到下一個安全點（暖機另外可以取消：job.warmingUp）
 const CANCELLABLE = new Set(['stopping', 'download', 'pip-download']);
+// Python 的 NuGet 套件：只取 zip 裡 tools/ 底下（python.exe、Lib（含 pip、venv、ensurepip）…），去掉這一層解到 python\
+const PYTHON_PKG_PREFIX = 'tools/';
+// 元件代號 → 暖機用哪個大小的模型（PLaMo 模型的安裝優先用剛裝的那個）
+const WARMUP_IDS = new Set(['llama-server', 'plamo-2b', 'plamo-8b']);
+const WARMUP_TEXT = 'Hello.';
+const WARMUP_LANG = 'ja';
 
 const DEFAULT_LIMITS = Object.freeze({
   downloadIdleMs: 60000,
-  installerMs: 15 * 60 * 1000,
   venvMs: 5 * 60 * 1000,
-  pipDownloadMs: 60 * 60 * 1000,
+  pipDownloadIdleMs: 10 * 60 * 1000, // pip download：連續這麼久沒有任何進度才算逾時（沒有總時限）
+  progressPollMs: 2000,              // 多久看一次 pip download 的進度（暫存資料夾大小）
   pipInstallMs: 30 * 60 * 1000,
   pipListMs: 2 * 60 * 1000,
   selftestMs: 60000,
@@ -87,6 +120,11 @@ const DEFAULT_LIMITS = Object.freeze({
   gpuMs: 10000,
   recoveryWaitMs: 60000,
   recoveryPollMs: 1000,
+  warmupHealthMs: 180000,   // 暖機：等 /health 200 的上限（第一次載入要編譯運算核心）
+  warmupInferMs: 120000,    // 暖機：那一次 /completion 的上限
+  warmupPollMs: 500,
+  warmupHealthRequestMs: 2000,
+  warmupKillWaitMs: 15000,  // 暖機結束後等行程收掉的上限
 });
 
 const ts = () => new Date().toISOString();
@@ -131,13 +169,6 @@ function pageUrlOk(s) {
   return u.protocol === 'https:' && !u.username && !u.password;
 }
 
-// 相對路徑（清單的 target）：/ 分隔，每段都是一般檔名（不含 ..、反斜線、冒號、磁碟代號，不以 / 開頭）
-function relPathOk(s) {
-  if (typeof s !== 'string' || s.length === 0 || s.length > 200) return false;
-  if (/[\\:]/.test(s) || s.startsWith('/')) return false;
-  return s.split('/').every((seg) => seg !== '.' && seg !== '..' && NAME_RE.test(seg));
-}
-
 // 鎖定檔：每個套件一行（可用 \ 續行）「名稱==版本 --hash=sha256:<64 位十六進位> …」；其他寫法（選項、網址、-e、-r）一律拒絕
 function parseRequirements(text) {
   if (typeof text !== 'string') return { ok: false, error: 'not-text' };
@@ -165,8 +196,12 @@ function parseRequirements(text) {
   return { ok: true, packages };
 }
 
-const ENTRY_KEYS = new Set(['available', 'version', 'sourcePage', 'licensePage', 'downloadSize', 'installedSize', 'minVramMb', 'files', 'requirements']);
+const ENTRY_KEYS = new Set(['available', 'version', 'sourcePage', 'licensePage', 'downloadSize', 'installedSize', 'minVramMb', 'files', 'requirements', 'extraSources']);
 const FILE_KEYS = new Set(['url', 'sha256', 'size', 'name', 'target']);
+// 額外的來源與授權（只顯示成連結）：name、url 必填；license（授權名稱）、licenseUrl 選填。網址只收 https
+const EXTRA_SOURCE_KEYS = new Set(['name', 'url', 'license', 'licenseUrl']);
+const MAX_EXTRA_SOURCES = 10;
+const shortText = (v, max) => typeof v === 'string' && v.trim() !== '' && v.length <= max && !/[\u0000-\u001f\u007f]/.test(v);
 
 // raw：清單 JSON 解析後的值。readRequirements(name) → 文字（讀鎖定檔；只有 available 的 pip 元件會讀）。
 // 回 { ok: true, manifest: { components: { id: entry } }, requirements: { id: [{ name, version }] } }｜{ ok: false, errors: [{ path, message }] }
@@ -190,6 +225,26 @@ function validateManifest(raw, { readRequirements } = {}) {
     for (const k of ['sourcePage', 'licensePage']) if (e[k] !== undefined && !pageUrlOk(e[k])) err(`${p}.${k}`, '必須是 https 網址');
     for (const k of ['downloadSize', 'installedSize', 'minVramMb']) if (e[k] !== undefined && !isInt(e[k])) err(`${p}.${k}`, '必須是 0 以上的整數');
     if (e.requirements !== undefined && (typeof e.requirements !== 'string' || !REQ_FILE_RE.test(e.requirements))) err(`${p}.requirements`, '鎖定檔名稱不對');
+    const extraSources = [];
+    if (e.extraSources !== undefined) {
+      if (!Array.isArray(e.extraSources) || e.extraSources.length > MAX_EXTRA_SOURCES) err(`${p}.extraSources`, `必須是陣列（最多 ${MAX_EXTRA_SOURCES} 個）`);
+      else {
+        e.extraSources.forEach((s, i) => {
+          const sp = `${p}.extraSources[${i}]`;
+          if (!isPlainObject(s)) { err(sp, '必須是物件'); return; }
+          for (const k of Object.keys(s)) if (!EXTRA_SOURCE_KEYS.has(k)) err(`${sp}.${k}`, '不認得的欄位');
+          if (!shortText(s.name, 80)) err(`${sp}.name`, '必須是 1 到 80 字的名稱');
+          if (!pageUrlOk(s.url)) err(`${sp}.url`, '必須是 https 網址');
+          if (s.license !== undefined && !shortText(s.license, 80)) err(`${sp}.license`, '必須是 1 到 80 字的授權名稱');
+          if (s.licenseUrl !== undefined && !pageUrlOk(s.licenseUrl)) err(`${sp}.licenseUrl`, '必須是 https 網址');
+          extraSources.push({
+            name: s.name, url: s.url,
+            ...(s.license !== undefined ? { license: s.license } : {}),
+            ...(s.licenseUrl !== undefined ? { licenseUrl: s.licenseUrl } : {}),
+          });
+        });
+      }
+    }
     const files = [];
     if (e.files !== undefined) {
       if (!Array.isArray(e.files) || e.files.length > 32) err(`${p}.files`, '必須是陣列（最多 32 個）');
@@ -218,13 +273,19 @@ function validateManifest(raw, { readRequirements } = {}) {
     if (e.available === true) {
       // 可以安裝的元件：顯示與執行需要的欄位都要有
       for (const k of ['version', 'sourcePage', 'licensePage', 'installedSize']) if (e[k] === undefined) err(`${p}.${k}`, '可安裝的元件必須有這一欄');
-      if (def.kind === 'python' && !(files.length === 1 && /\.exe$/i.test(files[0].name || ''))) err(`${p}.files`, 'Python 必須正好一個 .exe 安裝程式');
+      if (def.kind === 'python' && !(files.length === 1 && /\.nupkg$/i.test(files[0].name || ''))) err(`${p}.files`, 'Python 必須正好一個 .nupkg（官方 NuGet 套件）');
       if (def.kind === 'zip' && !(files.length >= 1 && files.every((f) => /\.zip$/i.test(f.name || '')))) err(`${p}.files`, '必須是一個以上的 .zip');
       if (def.kind === 'file' && files.length !== 1) err(`${p}.files`, '必須正好一個檔案');
       if (def.kind === 'pip') {
         if (e.requirements === undefined) err(`${p}.requirements`, 'pip 元件必須有鎖定檔');
         if (e.downloadSize === undefined) err(`${p}.downloadSize`, 'pip 元件必須寫下載大小');
         if (def.model && !(files.length >= 1 && files.every((f) => f.target !== undefined))) err(`${p}.files`, '模型檔都要有 target');
+        // worker 載入資料夾要的檔一個都不能少（少了就算裝完，自檢與 --model-dir 的「完整」判斷也永遠不過）
+        else if (def.model) {
+          const targets = new Set(files.map((f) => f.target));
+          const missing = WHISPER_MODEL_FILES.filter((n) => !targets.has(n));
+          if (missing.length) err(`${p}.files`, `模型檔缺 ${missing.join('、')}`);
+        }
         if (!def.model && files.length) err(`${p}.files`, '這個元件沒有額外檔案');
         if (typeof e.requirements === 'string' && REQ_FILE_RE.test(e.requirements)) {
           let text = null;
@@ -245,6 +306,7 @@ function validateManifest(raw, { readRequirements } = {}) {
       ...(e.installedSize !== undefined ? { installedSize: e.installedSize } : {}),
       ...(e.minVramMb !== undefined ? { minVramMb: e.minVramMb } : {}),
       ...(e.requirements !== undefined ? { requirements: e.requirements } : {}),
+      extraSources,
       files,
     };
   }
@@ -299,11 +361,6 @@ function createMaintenance() {
 // 預設的外部相依
 // ---------------------------------------------------------------------------
 
-function defaultRoot(env = process.env) {
-  const base = env && env.LOCALAPPDATA;
-  return typeof base === 'string' && base ? path.join(base, 'imt-lite') : null;
-}
-
 // nvidia-smi：找不到指令或失敗 → null（＝沒有 NVIDIA 顯示卡）
 function defaultExecGpu({ timeoutMs = DEFAULT_LIMITS.gpuMs } = {}) {
   return new Promise((resolve) => {
@@ -349,6 +406,27 @@ const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return fal
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 const fileSize = (p) => { try { const s = fs.statSync(p); return s.isFile() ? s.size : null; } catch { return null; } };
 const rm = (p) => fs.rmSync(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+// 資料夾在而且不是空的（檔案、讀不到都算 false）
+const nonEmptyDir = (p) => { try { return fs.readdirSync(p).length > 0; } catch { return false; } };
+// 資料夾裡所有檔案的大小合計（pip download 的進度判斷用；讀不到的略過）
+function dirSize(dir, depth = 0) {
+  let total = 0;
+  let ents;
+  try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return 0; }
+  for (const ent of ents) {
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) { if (depth < 8) total += dirSize(p, depth + 1); } else if (ent.isFile()) {
+      try { total += fs.statSync(p).size; } catch { /* 剛被刪掉 */ }
+    }
+  }
+  return total;
+}
+function sha256File(p) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    fs.createReadStream(p).on('error', reject).on('data', (c) => h.update(c)).on('end', () => resolve(h.digest('hex')));
+  });
+}
 function atomicWrite(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
@@ -374,12 +452,15 @@ function hasLink(dir) {
 //   killTree、hfHubDir、tarCommand、limits、log、maintenance（createMaintenance() 的結果；server 也拿它給各功能問鎖）、
 //   getConfig（目前設定：只用來看三個路徑鍵蓋過受管位置沒有，不回傳路徑）、childMarker（instance.js 的 marker：pip 命令列帶 -X imt_instance=）、
 //   hooks：{ inUse(resource) → bool、stopIdle(resource) → Promise<bool>（停掉閒置的常駐行程並確認退出）、claudeInfo() → { found, version } }、
+//   warmupHttp({ port, method, pathname, body, timeoutMs, signal }) → Promise<{ status, json }>（暖機打 llama-server 用；預設 live-plamo.js 的 requestJson）、
+//   freePort() → Promise<埠>（暖機的空閒埠；預設 live-plamo.js 的 freePort）、
 //   testHooks：{ onPhase(phase, job) }（只供測試：丟 CRASH 模擬行程死在這裡）
 function createComponents(opts = {}) {
   const {
     root = defaultRoot(), manifestPath = path.join(__dirname, 'components-manifest.json'),
     requirementsDir = path.join(__dirname, 'components'),
     spawn: spawnFn = childProcess.spawn, httpsGet = https.get, now = Date.now,
+    warmupHttp = plamoRequestJson, freePort = defaultFreePort,
     execGpu = defaultExecGpu, diskFree = defaultDiskFree,
     listProcesses = null, killProcess = null, killTree: killTreeFn = claude.killTree,
     hfHubDir = null, tarCommand = defaultTarCommand(), log = defaultLog,
@@ -417,12 +498,11 @@ function createComponents(opts = {}) {
     state: path.join(rootDir, 'components', 'state.json'),
     job: path.join(rootDir, 'components', 'job.json'),
     downloads: path.join(rootDir, 'downloads'),
-    pkg: path.join(rootDir, 'pkg'),
     pythonDir: path.join(rootDir, 'python'),
     pythonExe: win ? path.join(rootDir, 'python', 'python.exe') : path.join(rootDir, 'python', 'bin', 'python3'),
     venv: path.join(rootDir, 'whisper-venv'),
     venvPython: win ? path.join(rootDir, 'whisper-venv', 'Scripts', 'python.exe') : path.join(rootDir, 'whisper-venv', 'bin', 'python'),
-    modelDir: path.join(rootDir, 'models', 'whisper', WHISPER_MODEL),
+    modelDir: whisperModelDir(rootDir),
     llamaDir: path.join(rootDir, 'plamo', 'llama'),
     llamaExe: path.join(rootDir, 'plamo', 'llama', win ? 'llama-server.exe' : 'llama-server'),
     plamoFile: (size) => path.join(rootDir, 'plamo', 'models', PLAMO_MODEL_FILES[size]),
@@ -479,6 +559,7 @@ function createComponents(opts = {}) {
   // ---- 執行狀態 ----
   let job = null;            // 進行中的工作（含啟動時的復原）
   let pending = null;        // 復原做不完、留在磁碟上的交易紀錄（{ bad:true } ＝讀不懂）
+  let leftover = null;       // 已提交、但暖機行程沒收掉的交易紀錄（待收尾，見 settleLeftover）
   let closing = false;
   const lastError = new Map(); // 代號 → { code, action }
   const selfCache = new Map(); // 自檢結果
@@ -498,12 +579,15 @@ function createComponents(opts = {}) {
     return d;
   }
   // 回 { kind: 'exit'|'timeout'|'abort'|'spawn-error', code, stdout }
-  function runTool(command, args, { timeoutMs, signal, onChild, maxOutput = 4 * 1024 * 1024 } = {}) {
+  //   timeoutMs：總時限；idleMs：連續這麼久「沒有進度」就算逾時——進度＝子行程有輸出（stdout／stderr），或 probe() 的值變了
+  //  （每 progressPollMs 看一次）；env：額外的環境變數
+  function runTool(command, args, { timeoutMs, idleMs, probe, env: extraEnv, signal, onChild, maxOutput = 4 * 1024 * 1024 } = {}) {
     return new Promise((resolve) => {
       if (signal && signal.aborted) { resolve({ kind: 'abort', code: null, stdout: '' }); return; }
       let child;
+      const spawnedAt = Date.now();
       try {
-        child = spawnFn(command, args, { cwd: workDir(), env: claude.childEnv(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false });
+        child = spawnFn(command, args, { cwd: workDir(), env: claude.childEnv(extraEnv), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false });
       } catch {
         resolve({ kind: 'spawn-error', code: null, stdout: '' });
         return;
@@ -513,21 +597,33 @@ function createComponents(opts = {}) {
       let size = 0;
       let done = false;
       let kind = 'exit';
-      child.stdout.on('data', (c) => { if (size < maxOutput) { out.push(c); size += c.length; } });
-      child.stderr.on('data', () => { /* 丟棄（可能含路徑） */ });
+      let lastProgress = Date.now();
+      const readProbe = () => { try { return probe(); } catch { return null; } };
+      let lastProbe = probe ? readProbe() : null;
+      child.stdout.on('data', (c) => { lastProgress = Date.now(); if (size < maxOutput) { out.push(c); size += c.length; } });
+      child.stderr.on('data', () => { lastProgress = Date.now(); /* 內容丟棄（可能含路徑） */ });
       const kill = (k) => {
         if (done || kind !== 'exit') return;
         kind = k;
-        Promise.resolve().then(() => killTreeFn(child, { log })).catch(() => { /* killTree 自己記警告 */ });
+        Promise.resolve().then(() => killTreeFn(child, { log, spawnedAt })).catch(() => { /* killTree 自己記警告 */ });
       };
       const timer = timeoutMs ? setTimeout(() => kill('timeout'), timeoutMs) : null;
       if (timer && timer.unref) timer.unref();
+      const idleTimer = idleMs ? setInterval(() => {
+        if (probe) {
+          const v = readProbe();
+          if (v !== lastProbe) { lastProbe = v; lastProgress = Date.now(); }
+        }
+        if (Date.now() - lastProgress >= idleMs) kill('timeout');
+      }, Math.max(10, Math.min(L.progressPollMs, idleMs))) : null;
+      if (idleTimer && idleTimer.unref) idleTimer.unref();
       const onAbort = () => kill('abort');
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
       const finish = (k, code) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
+        clearInterval(idleTimer);
         if (signal) signal.removeEventListener('abort', onAbort);
         if (onChild) onChild(null);
         resolve({ kind: k, code, stdout: Buffer.concat(out).toString('utf8') });
@@ -617,12 +713,13 @@ function createComponents(opts = {}) {
     } catch { return false; }
   }
 
-  // 受管的 Whisper 模型資料夾完整：installed.json 記的模型是 large-v3-turbo、每個檔都在而且大小相符
-  function modelComplete(dir = P.modelDir) {
+  // 受管的 Whisper 模型資料夾完整（component-paths.js；live-whisper.js 決定帶不帶 --model-dir 用的是同一個判斷）
+  const modelComplete = () => whisperModelComplete(P.modelDir);
+  // 受管模型資料夾裡有引擎自己寫的 installed.json（＝這裡放的，不是使用者的）
+  function modelMarked() {
     try {
-      const v = JSON.parse(fs.readFileSync(path.join(dir, 'installed.json'), 'utf8'));
-      if (!isPlainObject(v) || v.model !== WHISPER_MODEL || !Array.isArray(v.files) || !v.files.length) return false;
-      return v.files.every((f) => isPlainObject(f) && relPathOk(f.path) && Number.isSafeInteger(f.size) && fileSize(path.join(dir, ...f.path.split('/'))) === f.size);
+      const v = JSON.parse(fs.readFileSync(path.join(P.modelDir, 'installed.json'), 'utf8'));
+      return isPlainObject(v) && v.model === WHISPER_MODEL;
     } catch { return false; }
   }
   // HF 快取裡的模型（手動裝的現況：external）
@@ -657,6 +754,10 @@ function createComponents(opts = {}) {
     const f = {
       venv: isFile(P.venvPython),
       pythonDir: exists(P.pythonDir),
+      // 換上時會被換掉的資料夾已經有東西（沒有紀錄時 → TARGET_EXISTS；空資料夾不算）
+      venvDirUsed: nonEmptyDir(P.venv),
+      llamaDirUsed: nonEmptyDir(P.llamaDir),
+      modelDirForeign: nonEmptyDir(P.modelDir) && !modelMarked(),
       llama: isFile(P.llamaExe),
       plamo: { '2b': fileSize(P.plamoFile('2b')), '8b': fileSize(P.plamoFile('8b')) },
       managedModel: modelComplete(),
@@ -675,16 +776,21 @@ function createComponents(opts = {}) {
     return f;
   }
 
-  // 只看檔案：installed｜external｜missing｜damaged（有紀錄但檔案不完整）｜external-env（別人的 venv 缺套件）｜occupied（python\ 不是這裡裝的）
+  // 只看檔案：installed｜external｜missing｜damaged（有紀錄但檔案不完整）｜external-env（別人的 venv 缺套件）｜
+  //   occupied（沒有紀錄、要換上的位置已經有東西：python\ 在、whisper-venv\ 非空但不能用、plamo\llama\ 非空但沒有 llama-server.exe、
+  //   Whisper 模型資料夾非空但不是這裡放的）——引擎不換掉、不刪除沒有紀錄的東西
   function presenceOf(id, f, memo) {
     if (memo[id]) return memo[id];
     const rec = state.components[id] || null;
     let p;
+    // 這個元件正在安裝（或啟動復原）而且還沒有紀錄：檔案是工作做到一半的樣子（例如 venv 剛建好），不當成 external／occupied——
+    // 照工作開始前的「沒有」算，依賴它的元件也就顯示成缺依賴，而不是「已經有了」
+    if (!rec && job && job.id === id) { memo[id] = 'missing'; return 'missing'; }
     switch (DEFS[id].kind) {
       case 'python':
         if (f.venv) p = rec ? (f.self['python-env'] === false ? 'damaged' : 'installed') : 'external';
         else if (rec) p = 'damaged';
-        else p = f.pythonDir ? 'occupied' : 'missing';
+        else p = f.pythonDir || f.venvDirUsed ? 'occupied' : 'missing';
         break;
       case 'pip': {
         const envP = presenceOf('python-env', f, memo);
@@ -696,11 +802,12 @@ function createComponents(opts = {}) {
           if (rec) p = pkgs && (!model || model.managed) ? 'installed' : 'damaged';
           else p = pkgs && (!model || model.any) ? 'external' : 'missing';
         } else p = rec ? 'damaged' : 'missing';
+        if (p === 'missing' && model && f.modelDirForeign) p = 'occupied';
         break;
       }
       case 'zip':
         if (f.llama) p = rec ? (f.self['llama-server'] === false ? 'damaged' : 'installed') : 'external';
-        else p = rec ? 'damaged' : 'missing';
+        else p = rec ? 'damaged' : (f.llamaDirUsed ? 'occupied' : 'missing');
         break;
       default: {
         const size = f.plamo[DEFS[id].size];
@@ -710,6 +817,14 @@ function createComponents(opts = {}) {
     }
     memo[id] = p;
     return p;
+  }
+
+  // 上次失敗留下、這次會沿用的下載（名稱與大小相符的檔＋wheels 資料夾，wheels 最多算到清單寫的 pip 下載大小）：磁碟需求扣掉它們
+  function retainedBytes(id, m) {
+    let n = 0;
+    for (const x of m.files) if (fileSize(downloadPath(id, x.name)) === x.size) n += x.size;
+    if (DEFS[id].kind === 'pip') n += Math.min(dirSize(downloadPath(id, 'wheels')), m.downloadSize || 0);
+    return n;
   }
 
   function totalDownload(m) {
@@ -769,7 +884,7 @@ function createComponents(opts = {}) {
       }
       if (def.gpu && !f.gpu) blockers.push('NO_NVIDIA_GPU');
       else if (def.gpu && m && m.minVramMb && f.gpu && Number.isFinite(f.gpu.vramMb) && f.gpu.vramMb < m.minVramMb) blockers.push('LOW_VRAM');
-      if (available && f.diskFree !== null && f.diskFree < totalDownload(m) + (m.installedSize || 0) + DISK_MARGIN_BYTES) blockers.push('LOW_DISK');
+      if (available && f.diskFree !== null && f.diskFree + prunableBytes(id) < totalDownload(m) - retainedBytes(id, m) + (m.installedSize || 0) + DISK_MARGIN_BYTES) blockers.push('LOW_DISK');
       if (presence === 'damaged') { status = 'failed'; errorCode = errorCode || 'COMPONENT_DAMAGED'; }
       else if (!available) status = 'unavailable';
       else if (err && err.action === 'install' && err.code !== 'CANCELLED') status = 'failed';
@@ -797,13 +912,14 @@ function createComponents(opts = {}) {
       installedSize: m && Number.isSafeInteger(m.installedSize) ? m.installedSize : null,
       sourcePage: (m && m.sourcePage) || null,
       licensePage: (m && m.licensePage) || null,
+      extraSources: m && Array.isArray(m.extraSources) ? m.extraSources.map((s) => ({ ...s })) : [],
       features: [...DEFS[d.id].features],
       deps: [...DEFS[d.id].deps],
       blockers: d.blockers,
       warnings: d.warnings,
       errorCode: d.errorCode,
       effective: effectiveOf(d.id),
-      actions: { install: d.canInstall, remove: d.canRemove, cancel: Boolean(job && job.id === d.id && job.action === 'install' && !job.cancelRequested) },
+      actions: { install: d.canInstall, remove: d.canRemove, cancel: Boolean(job && job.id === d.id && job.action === 'install' && !job.cancelRequested && !job.committed) },
       job: job && job.id === d.id ? publicJob() : null,
     };
     return out;
@@ -817,9 +933,11 @@ function createComponents(opts = {}) {
       phase: job.phase,
       progress: job.progress ? { ...job.progress } : null,
       cancelRequested: job.cancelRequested,
-      cancellable: job.action === 'install' && CANCELLABLE.has(job.phase),
+      cancellable: job.action === 'install' && cancellableNow(),
     };
   }
+  // 現在收到取消會不會立刻停（下載類階段、暖機中）
+  const cancellableNow = () => Boolean(job) && !job.committed && CANCELLABLE.has(job.phase);
 
   async function envInfo() {
     let claudeInfo = null;
@@ -913,8 +1031,10 @@ function createComponents(opts = {}) {
   function cancel(id) {
     if (!job || job.id !== id || job.action === 'recover') throw httpErr(409, 'COMPONENT_NO_JOB', '這個元件沒有進行中的安裝');
     if (job.action !== 'install') throw httpErr(409, 'COMPONENT_NOT_CANCELLABLE', '移除不能取消');
+    // 已經提交（committing 之後，含暖機）：元件已經裝好，不收取消、也不記下延後取消
+    if (job.committed) throw httpErr(409, 'COMPONENT_NOT_CANCELLABLE', '已經裝好，正在收尾，不能取消');
     job.cancelRequested = true;
-    const immediate = CANCELLABLE.has(job.phase);
+    const immediate = cancellableNow();
     if (immediate) job.ctl.abort();
     info(`id=${id} event=cancel-requested phase=${job.phase} deferred=${!immediate}`);
     return { ok: true, id, cancelRequested: true, deferred: !immediate };
@@ -941,28 +1061,52 @@ function createComponents(opts = {}) {
     }
   }
 
+  // 丟出來的錯 → 對外的錯誤碼：ComponentError 照原碼；檔案系統的錯（EPERM 等，檔案被占用或沒有權限）→ COMPONENT_FILE_LOCKED；
+  // 其他 → COMPONENT_INTERNAL（原始碼只寫進 log）
+  function failureCode(e) {
+    if (e instanceof ComponentError) return e.code;
+    const c = e && typeof e.code === 'string' ? e.code : '';
+    if (['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY', 'EEXIST'].includes(c)) return 'COMPONENT_FILE_LOCKED';
+    return 'COMPONENT_INTERNAL';
+  }
+
+  // 暖機行程在收尾期限內沒結束時留下的交易紀錄（元件已提交；紀錄裡有行程的 pid 與啟動時間）。
+  // 下一個工作開始前、或下次啟動的復原，用 settleChild 收掉它再刪紀錄
+  async function settleLeftover() {
+    const j = leftover;
+    try { await settleChild(j); } catch { throw new ComponentError('RECOVERY_INCOMPLETE', 'warmup-child'); }
+    leftover = null;
+    const onDisk = readJob();
+    if (onDisk && !onDisk.bad && onDisk.tag === j.tag) removeJobFile();
+    info(`id=${j.id} event=warmup-child-settled`);
+  }
+
   async function runJob(jb) {
     const t0 = now();
-    J = { v: 1, id: jb.id, action: jb.action, phase: 'stopping', startedAt: new Date(now()).toISOString(), written: false, child: null };
+    J = { v: 1, id: jb.id, action: jb.action, phase: 'stopping', tag: newTag(), startedAt: new Date(now()).toISOString(), written: false, child: null };
     let crashed = false;
     let failCode = null;
     try {
+      // 上一個安裝的暖機行程沒收掉（待收尾）：先收掉它（等、等不到就結束）才開始這次的工作
+      if (leftover) await settleLeftover();
       if (pending && !pending.bad && pending.id === jb.id) {
         // 上次沒收完的同一個元件：先把它收完（復原），再做這次的動作
         await recover(pending);
         pending = null;
-        J = { v: 1, id: jb.id, action: jb.action, phase: 'stopping', startedAt: new Date(now()).toISOString(), written: false, child: null };
+        J = { v: 1, id: jb.id, action: jb.action, phase: 'stopping', tag: newTag(), startedAt: new Date(now()).toISOString(), written: false, child: null };
       }
       await setPhase('stopping');
       await stopIdle(jb.resources);
       checkpoint();
+      // 上次失敗留下的下載：只留這次要用的（安裝同一個元件時沿用），其他的清掉；移除工作一個都不留
+      pruneDownloads(jb.action === 'install' ? jb.id : null);
       if (jb.action === 'install') await runInstall(jb);
       else await runRemove(jb);
       info(`id=${jb.id} action=${jb.action} result=ok ms=${now() - t0}`);
     } catch (e) {
       if (e === CRASH) { crashed = true; return; }
-      failCode = e && typeof e.code === 'string' ? e.code : 'COMPONENT_INTERNAL';
-      if (!(e instanceof ComponentError)) warn(`id=${jb.id} event=unexpected-error ${e && e.name ? e.name : typeof e}`);
+      failCode = failureCode(e);
+      if (!(e instanceof ComponentError)) warn(`id=${jb.id} event=unexpected-error ${e && e.name ? e.name : typeof e}${e && typeof e.code === 'string' ? ` errno=${e.code}` : ''}`);
       warn(`id=${jb.id} action=${jb.action} result=error code=${failCode}${e && e.detail ? ` detail=${e.detail}` : ''} phase=${J.phase}`);
       try {
         await handleFailure(jb, failCode);
@@ -983,12 +1127,14 @@ function createComponents(opts = {}) {
   async function handleFailure(jb, code) {
     if (!J.written) { // 還沒動到磁碟（停常駐行程失敗、取消在最前面）
       if (code !== 'CANCELLED') lastError.set(jb.id, { code, action: jb.action });
+      else { try { clearDownloads(jb.id); } catch { /* 下次開始工作時再清 */ } } // 取消：上次留下的下載也不留
       return;
     }
-    if (jb.action === 'install' && J.phase !== 'committing' && J.phase !== 'cleanup') {
+    if (jb.action === 'install' && J.phase !== 'committing' && J.phase !== 'cleanup' && J.phase !== 'warmup') {
       try {
         await setPhase('rollback');
-        await rollback(J);
+        // 失敗（不是取消）：驗過的下載與 wheels 留著，下次重試沿用；取消：全部清掉
+        await rollback(J, { keepDownloads: code !== 'CANCELLED' });
         removeJobFile();
         if (code !== 'CANCELLED') lastError.set(jb.id, { code, action: 'install' });
         info(`id=${jb.id} event=rolled-back`);
@@ -1026,10 +1172,18 @@ function createComponents(opts = {}) {
     });
   }
 
-  // 下載一個檔到 dest（.part 寫完、大小與雜湊都對才改名成 dest）；任何失敗都刪 .part
+  // 下載一個檔到 dest（.part 寫完、大小與雜湊都對才改名成 dest）；任何失敗都刪 .part。
+  // dest 已經在（上次失敗留下的）而且大小與 SHA-256 都相符 → 直接沿用、不連線（進度照樣算進去），回 true
   async function download(file, dest, { signal, onBytes }) {
     const part = `${dest}.part`;
     rm(part);
+    if (fileSize(dest) === file.size) {
+      let same = false;
+      try { same = (await sha256File(dest)) === file.sha256; } catch { same = false; }
+      if (signal && signal.aborted) throw new ComponentError('CANCELLED');
+      if (same) { if (onBytes) onBytes(file.size); return true; }
+    }
+    rm(dest);
     try {
       let url = file.url;
       for (let hop = 0; ; hop++) {
@@ -1077,7 +1231,7 @@ function createComponents(opts = {}) {
         });
         if (bytes !== file.size || hash.digest('hex') !== file.sha256) throw new ComponentError('COMPONENT_HASH_MISMATCH', bytes !== file.size ? 'size' : 'sha256');
         fs.renameSync(part, dest);
-        return;
+        return false;
       }
     } catch (e) {
       try { rm(part); } catch { /* 下面照樣丟原本的錯 */ }
@@ -1093,44 +1247,114 @@ function createComponents(opts = {}) {
     for (const f of files) {
       checkpoint();
       const dest = downloadPath(id, f.name);
-      await download(f, dest, { signal: job.ctl.signal, onBytes: (n) => { job.progress.done += n; } });
-      info(`id=${id} event=downloaded bytes=${f.size}`);
+      const reused = await download(f, dest, { signal: job.ctl.signal, onBytes: (n) => { job.progress.done += n; } });
+      info(`id=${id} event=downloaded bytes=${f.size}${reused ? ' reused=true' : ''}`);
       out[f.name] = dest;
     }
     job.progress = null;
     return out;
   }
+  function downloadNames() { try { return fs.readdirSync(P.downloads); } catch { return []; } }
   function clearDownloads(id) {
-    let names = [];
-    try { names = fs.readdirSync(P.downloads); } catch { return; }
-    for (const n of names) if (n.startsWith(`${id}-`)) rm(path.join(P.downloads, n));
+    for (const n of downloadNames()) if (n.startsWith(`${id}-`)) rm(path.join(P.downloads, n));
+  }
+  // 失敗後：驗過的下載檔與 wheels 留著，只刪沒下載完的 .part 與 pip 的暫存
+  function clearPartialDownloads(id) {
+    for (const n of downloadNames()) {
+      if (n.startsWith(`${id}-`) && (n.endsWith('.part') || n === `${id}-piptmp`)) rm(path.join(P.downloads, n));
+    }
+  }
+  // 開始新工作：downloads\ 裡不屬於這次清單項目（keepId 的檔案與 wheels）的都清掉；keepId 是 null → 全清
+  function keepNames(keepId) {
+    const keep = new Set();
+    const m = keepId ? entry(keepId) : null;
+    if (m) {
+      for (const f of m.files) keep.add(`${keepId}-${f.name}`);
+      if (DEFS[keepId].kind === 'pip') keep.add(`${keepId}-wheels`);
+    }
+    return keep;
+  }
+  // 安裝 id 時 pruneDownloads 會清掉的位元組（磁碟空間的判斷把它算回可用空間）
+  function prunableBytes(id) {
+    const keep = keepNames(id);
+    let n = 0;
+    for (const x of downloadNames()) if (!keep.has(x)) { const p = path.join(P.downloads, x); n += fileSize(p) ?? dirSize(p); }
+    return n;
+  }
+  function pruneDownloads(keepId) {
+    const keep = keepNames(keepId);
+    for (const n of downloadNames()) {
+      if (keep.has(n)) continue;
+      try { rm(path.join(P.downloads, n)); } catch { /* 被占用：下次再清 */ }
+    }
   }
 
-  // ---- 換資料夾／換檔（.new → 目標；舊的先改名成 .old，提交後才刪）----
+  // ---- 換資料夾／換檔 ----
+  // 暫存（新的先解／放到這裡）與備份（舊的先改名成這個，提交後才刪）用引擎專用的名稱：<目標>.imt-new-<工作代號>／.imt-old-<工作代號>，
+  // 記在交易紀錄裡（t.tmp、t.bak）；只動紀錄裡記下的這兩個。使用者自己的 <目標>.old／.new 和引擎無關，不刪、不搬
+  const ENGINE_TEMP_RE = /\.imt-(new|old)-[0-9a-f]{8}$/;
+  const newTag = () => crypto.randomBytes(4).toString('hex');
   function swapIn(t) {
     const a = abs(t.path);
+    // 換上的當下再確認：加入目標時不存在、現在卻冒出東西（檔案或非空資料夾）→ 不是這次工作的，不換、不動
+    if (!t.existed && exists(a) && (t.kind === 'file' || nonEmptyDir(a) || !fs.statSync(a).isDirectory())) throw new ComponentError('COMPONENT_BLOCKED', 'target-exists');
     t.swapped = true;
     persist();
-    if (exists(a)) fs.renameSync(a, `${a}.old`);
+    if (exists(a)) fs.renameSync(a, abs(t.bak));
     if (typeof testHooks.afterOldRenamed === 'function') testHooks.afterOldRenamed(t.path);
-    fs.renameSync(`${a}.new`, a);
+    fs.renameSync(abs(t.tmp), a);
   }
-  // 還原一個目標：刪 .new；有 .old → 目標換回舊的；沒有 .old、目標原本不存在而且已經換上 → 刪掉
+  // 還原一個目標：刪暫存；有備份 → 目標換回舊的；沒有備份、目標原本不存在而且已經換上 → 刪掉
   function revertTarget(t) {
     const a = abs(t.path);
-    rm(`${a}.new`);
-    if (exists(`${a}.old`)) {
+    rm(abs(t.tmp));
+    if (exists(abs(t.bak))) {
       if (exists(a)) rm(a);
-      fs.renameSync(`${a}.old`, a);
+      fs.renameSync(abs(t.bak), a);
     } else if (t.swapped && !t.existed && exists(a)) {
       rm(a);
     }
+    // 還原完成：目標裡已經是工作開始前的樣子，之後重跑（復原）不再把它當成這次換上的來源
+    t.swapped = false;
+    delete t.placed;
+    persist();
+  }
+  // 沒有紀錄、卻已經有東西在要換上的位置（請求時檢查過，之後才冒出來的）→ 不換、不刪（規則同 presenceOf 的 occupied）
+  function foreignTarget(id, a) {
+    if (state.components[id]) return false;
+    if (a === P.modelDir) return nonEmptyDir(a) && !modelMarked();
+    if (a === P.llamaDir || a === P.venv) return nonEmptyDir(a);
+    return exists(a); // python、PLaMo 模型檔
   }
   function addTarget(absPath, kind) {
-    const t = { path: rel(absPath), kind, existed: exists(absPath), swapped: false };
+    if (foreignTarget(J.id, absPath)) throw new ComponentError('COMPONENT_BLOCKED', 'target-exists');
+    const t = {
+      path: rel(absPath), kind, existed: exists(absPath), swapped: false,
+      tmp: rel(`${absPath}.imt-new-${J.tag}`), bak: rel(`${absPath}.imt-old-${J.tag}`),
+    };
     J.targets = [...(J.targets || []), t];
     persist();
     return t;
+  }
+  // 放進目標的下載檔（模型檔、PLaMo 模型）：失敗而要保留下載時，還原前先搬回 downloads\（下次沿用時照樣驗大小與 SHA-256）
+  function restorePlaced(j) {
+    for (const t of j.targets || []) {
+      if (!Array.isArray(t.placed)) continue;
+      const bases = [abs(t.tmp), ...(t.swapped ? [abs(t.path)] : [])];
+      for (const pl of t.placed) {
+        // 盡力而為：搬不回來只少一份可沿用的下載，不讓整個還原失敗
+        try {
+          const dest = downloadPath(j.id, pl.name);
+          if (exists(dest)) continue;
+          const src = bases.map((b) => (pl.sub ? path.join(b, ...pl.sub.split('/')) : b)).find(isFile);
+          if (!src) continue;
+          fs.mkdirSync(P.downloads, { recursive: true });
+          fs.renameSync(src, dest);
+        } catch (e) {
+          warn(`id=${j.id} event=restore-download-failed${e && typeof e.code === 'string' ? ` errno=${e.code}` : ''}`);
+        }
+      }
+    }
   }
 
   // ---- 安裝 ----
@@ -1161,20 +1385,39 @@ function createComponents(opts = {}) {
     if (!(await installSelftest(id, m))) throw new ComponentError('COMPONENT_SELFTEST_FAILED');
     checkpoint();
     J.commit = buildRecord(id, m);
+    job.committed = true; // 從這裡起不能取消（cancel() 回 COMPONENT_NOT_CANCELLABLE）
     await setPhase('committing');
     commitInstall(id, J.commit, J);
     await setPhase('cleanup');
     cleanupAfter(J);
+    // 本機翻譯：已經提交（是「已安裝」）之後才暖機；暖機的取消、伺服器關閉只收掉暖機行程，不動已裝好的元件。
+    // 暖機行程收不掉 → 交易紀錄（含行程的 pid）留著、工作以「待收尾」結束（leftover），下一個工作或下次啟動時收掉
+    if (WARMUP_IDS.has(id) && (await warmup(id)) === 'left-running') {
+      leftover = { ...J };
+      warn(`id=${id} event=warmup-child-left-running`);
+      return;
+    }
     removeJobFile();
   }
 
+  // wheels 資料夾沿用上次失敗留下的（pip 對已經在 -d 裡的檔會先驗雜湊，相符才沿用）。
+  // pip 下載大檔時先寫到暫存資料夾、整個檔下載完才搬進 -d，所以暫存資料夾指到 downloads\ 底下，兩邊的大小都算進度
   async function pipDownload(id, m) {
     const wheels = downloadPath(id, 'wheels');
-    rm(wheels);
+    const tmp = downloadPath(id, 'piptmp');
     fs.mkdirSync(wheels, { recursive: true });
+    rm(tmp);
+    fs.mkdirSync(tmp, { recursive: true });
     const req = path.join(requirementsDir, m.requirements);
-    const r = await runTool(P.venvPython, pipArgs(['download', '--require-hashes', '--only-binary=:all:', '--no-deps', '-r', req, '-d', wheels]),
-      { timeoutMs: L.pipDownloadMs, signal: job.ctl.signal, onChild: recordChild });
+    let r;
+    try {
+      r = await runTool(P.venvPython, pipArgs(['download', '--no-cache-dir', '--require-hashes', '--only-binary=:all:', '--no-deps', '-r', req, '-d', wheels]), {
+        idleMs: L.pipDownloadIdleMs, probe: () => dirSize(wheels) + dirSize(tmp), env: { TEMP: tmp, TMP: tmp, TMPDIR: tmp },
+        signal: job.ctl.signal, onChild: recordChild,
+      });
+    } finally {
+      try { rm(tmp); } catch { /* 下次開始工作時再清 */ }
+    }
     if (!ok(r)) throw toolError(r, 'COMPONENT_PIP_FAILED');
   }
 
@@ -1192,7 +1435,8 @@ function createComponents(opts = {}) {
     checkPins(id, J.pipBefore); // 下載前檢查過；venv 在工作期間被鎖住，這裡只是保險（擋下時還沒改環境，還原不會動任何套件）
     await setPhase('pip-install');
     const req = path.join(requirementsDir, m.requirements);
-    const r = await runTool(P.venvPython, pipArgs(['install', '--no-index', '--find-links', downloadPath(id, 'wheels'), '--require-hashes', '--no-deps', '-r', req]),
+    // --no-cache-dir：--isolated 不會關掉 pip 的 HTTP 快取（不關的話每次都在使用者的 %LOCALAPPDATA%\pip\Cache 多留一份）
+    const r = await runTool(P.venvPython, pipArgs(['install', '--no-index', '--no-cache-dir', '--find-links', downloadPath(id, 'wheels'), '--require-hashes', '--no-deps', '-r', req]),
       { timeoutMs: L.pipInstallMs, onChild: recordChild });
     if (!ok(r)) throw toolError(r, 'COMPONENT_PIP_FAILED');
     const after = await pipList();
@@ -1205,24 +1449,22 @@ function createComponents(opts = {}) {
     persist();
   }
 
+  // 官方 Python 的 NuGet 套件（zip 格式）：只取 tools/ 底下解到 python\（先解到 python.new、全部成功才換上），
+  // 再用它建 whisper-venv。不跑安裝程式、不寫登錄檔，同一個次版本的使用者自己的 Python 完全不受影響；移除＝刪資料夾
   async function installPython(m, files) {
     const f = m.files[0];
-    const installer = path.join(P.pkg, f.name);
-    const repair = Boolean(state.components['python-env']) && isFile(P.pythonExe);
-    J.python = { installer: rel(installer), installerCreated: !exists(installer), installerRan: false, venvCreated: false, pythonDirCreated: !exists(P.pythonDir) };
+    const t = addTarget(P.pythonDir, 'dir');
+    J.python = { venvCreated: false };
     persist();
-    fs.mkdirSync(P.pkg, { recursive: true });
-    fs.renameSync(files[f.name], installer);
-    if (!repair) {
-      J.python.installerRan = true;
-      await setPhase('python-install');
-      const args = ['/quiet', 'InstallAllUsers=0', `TargetDir=${P.pythonDir}`, 'PrependPath=0', 'AppendPath=0', 'Include_launcher=0',
-        'InstallLauncherAllUsers=0', 'Include_tcltk=0', 'Include_doc=0', 'Include_test=0', 'Include_pip=1', 'Shortcuts=0', 'AssociateFiles=0'];
-      const r = await runTool(installer, args, { timeoutMs: L.installerMs, onChild: recordChild });
-      if (!ok(r) || !isFile(P.pythonExe)) throw toolError(r.kind === 'exit' && r.code === 0 ? { kind: 'exit', code: 'no-python' } : r, 'COMPONENT_INSTALLER_FAILED');
-    }
+    await setPhase('python-install');
+    await extractArchives([files[f.name]], abs(t.tmp), { prefix: PYTHON_PKG_PREFIX });
+    if (!isFile(path.join(abs(t.tmp), win ? 'python.exe' : path.join('bin', 'python3')))) throw new ComponentError('COMPONENT_BAD_ARCHIVE', 'no-python');
+    await setPhase('swap');
+    swapIn(t);
     checkpoint();
-    J.python.venvCreated = !exists(P.venv);
+    // 非空的 whisper-venv 只有在有紀錄（修復）時才可能在；空的資料夾算「這次建的」（和佔用檢查一致），還原時整個拿掉
+    if (foreignTarget('python-env', P.venv)) throw new ComponentError('COMPONENT_BLOCKED', 'target-exists');
+    J.python.venvCreated = !nonEmptyDir(P.venv);
     await setPhase('venv');
     const r = await runTool(P.pythonExe, ['-I', '-m', 'venv', P.venv], { timeoutMs: L.venvMs, onChild: recordChild });
     if (!ok(r) || !isFile(P.venvPython)) throw toolError(r.kind === 'exit' && r.code === 0 ? { kind: 'exit', code: 'no-venv' } : r, 'COMPONENT_VENV_FAILED');
@@ -1230,8 +1472,10 @@ function createComponents(opts = {}) {
 
   async function placeModel(m, files) {
     const t = addTarget(P.modelDir, 'dir');
+    t.placed = m.files.map((f) => ({ name: f.name, sub: f.target }));
+    persist();
     await setPhase('place');
-    const nw = `${P.modelDir}.new`;
+    const nw = abs(t.tmp);
     rm(nw);
     fs.mkdirSync(nw, { recursive: true });
     const list = [];
@@ -1252,22 +1496,29 @@ function createComponents(opts = {}) {
     return r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   }
 
-  async function extractZips(m, files) {
-    const t = addTarget(P.llamaDir, 'dir');
-    await setPhase('extract');
-    const nw = `${P.llamaDir}.new`;
+  // 把幾個 zip 解到 nw（先刪掉舊的 nw）。prefix（例如 'tools/'）：只取 zip 裡這個資料夾底下的東西、去掉這一層。
+  // 先全部列一次：任何一個壓縮檔有逃逸的路徑（或沒有 prefix 底下的東西）就整個拒絕，還沒解任何東西；解完有連結也拒絕
+  async function extractArchives(zips, nw, { prefix } = {}) {
     rm(nw);
-    // 先全部列一次：任何一個壓縮檔有逃逸的路徑就整個拒絕，還沒解任何東西
-    for (const f of m.files) {
-      const entries = await tarList(files[f.name]);
+    const strip = prefix ? prefix.split('/').filter(Boolean).length : 0;
+    for (const zip of zips) {
+      const entries = await tarList(zip);
       if (!entries.length || entries.some(badArchiveEntry)) throw new ComponentError('COMPONENT_BAD_ARCHIVE', 'entry');
+      if (prefix && !entries.some((e) => e.replace(/\\/g, '/').startsWith(prefix) && e.length > prefix.length)) throw new ComponentError('COMPONENT_BAD_ARCHIVE', 'prefix');
     }
     fs.mkdirSync(nw, { recursive: true });
-    for (const f of m.files) {
-      const r = await runTool(tarCommand, ['-xf', files[f.name], '-C', nw], { timeoutMs: L.tarMs, onChild: recordChild });
+    for (const zip of zips) {
+      const args = ['-xf', zip, '-C', nw, ...(prefix ? ['--strip-components', String(strip), prefix] : [])];
+      const r = await runTool(tarCommand, args, { timeoutMs: L.tarMs, onChild: recordChild });
       if (!ok(r)) throw toolError(r, 'COMPONENT_EXTRACT_FAILED');
     }
     if (hasLink(nw)) throw new ComponentError('COMPONENT_BAD_ARCHIVE', 'link');
+  }
+
+  async function extractZips(m, files) {
+    const t = addTarget(P.llamaDir, 'dir');
+    await setPhase('extract');
+    await extractArchives(m.files.map((f) => files[f.name]), abs(t.tmp));
     await setPhase('swap');
     swapIn(t);
   }
@@ -1275,10 +1526,12 @@ function createComponents(opts = {}) {
   async function placeFile(id, downloaded) {
     const target = P.plamoFile(DEFS[id].size);
     const t = addTarget(target, 'file');
+    t.placed = [{ name: entry(id).files[0].name, sub: '' }];
+    persist();
     await setPhase('place');
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    rm(`${target}.new`);
-    fs.renameSync(downloaded, `${target}.new`);
+    rm(abs(t.tmp));
+    fs.renameSync(downloaded, abs(t.tmp));
     await setPhase('swap');
     swapIn(t);
   }
@@ -1287,16 +1540,136 @@ function createComponents(opts = {}) {
     switch (id) {
       case 'python-env': return (await runSelftest('python-env')) && pyvenvHomeOk();
       case 'image-render': return runSelftest('image-render');
-      case 'asr': return (await runSelftest('asr')) && modelComplete();
+      // 套件 import 得到＋模型資料夾「worker 會用」：用 live-whisper.js 決定 --model-dir 的同一個函式，
+      // 以預設設定（Whisper、large-v3-turbo）問它會不會帶這個資料夾（只檢查 import 與檔案大小會漏掉「裝了卻用不到」）
+      case 'asr': return (await runSelftest('asr'))
+        && managedModelDirFor({ live: { asrEngine: 'whisper', whisperModel: WHISPER_MODEL } }, rootDir) === P.modelDir;
       case 'llama-server': return runSelftest('llama-server');
       default: return fileSize(P.plamoFile(DEFS[id].size)) === m.files[0].size;
+    }
+  }
+
+  // ---- 本機翻譯的暖機 ----
+  // 受管位置同時有 llama-server.exe 和模型才做（PLaMo 模型的安裝用剛裝的那個；llama-server 的安裝用設定選的大小，沒有就用另一個）。
+  // 命令列和產品相同（live-plamo.js 的 defaultServerCommand，格數照設定），只是執行檔與模型指到受管位置。
+  // 等 /health 200 → 送一次短的 /completion → 結束行程。在提交之後才做：結果只寫一行紀錄，不影響已裝好的元件
+  function warmupModelSize(id) {
+    if (DEFS[id].size) return isFile(P.plamoFile(DEFS[id].size)) ? DEFS[id].size : null;
+    let cfg = {};
+    try { cfg = getConfig() || {}; } catch { cfg = {}; }
+    const want = plamoSizeOf(cfg);
+    return [want, ...Object.keys(PLAMO_MODEL_FILES).filter((s) => s !== want)].find((s) => isFile(P.plamoFile(s))) || null;
+  }
+
+  // 回 'done'｜'left-running'（行程在收尾期限內沒結束：行程紀錄保留在交易紀錄裡）。不丟錯：結果（含取消）只寫一行紀錄
+  async function warmup(id) {
+    // 只有一邊（只有 llama-server.exe 或只有模型）→ 不暖機
+    const size = isFile(P.llamaExe) ? warmupModelSize(id) : null;
+    if (!size) { info(`id=${id} event=component-warmup skipped=true`); return 'done'; }
+    const t0 = Date.now();
+    const result = (fields) => info(`id=${id} component-warmup ${fields} ms=${Date.now() - t0}`);
+    // 已提交：顯示的階段沿用 selftest（工作仍在進行），交易紀錄記 warmup（中斷後的復原只收掉行程、不還原）
+    job.phase = 'selftest';
+    J.phase = 'warmup';
+    persist();
+    if (typeof testHooks.onPhase === 'function') await testHooks.onPhase('warmup', { id: job.id, action: job.action });
+    // 暖機期間收到取消（或伺服器關閉）：立刻停暖機（cancel() 看 job.warmingUp 決定要不要中止）；之前就記下的取消＝不暖機
+    job.warmingUp = true;
+    const signal = job.ctl.signal;
+    const cancelled = () => signal.aborted || job.cancelRequested;
+    if (cancelled()) { job.warmingUp = false; result('ok=false reason=cancelled'); return 'done'; }
+    let marker = null;
+    if (typeof childMarker === 'function') {
+      marker = childMarker();
+      // 沒有實例 marker：啟動的 llama-server 之後認不出來、清不掉，不啟動（和產品的規則相同）
+      if (!marker) { job.warmingUp = false; result('ok=false reason=no-instance'); return 'done'; }
+    }
+    let cfg = {};
+    try { cfg = getConfig() || {}; } catch { cfg = {}; }
+    const lv = isPlainObject(cfg.live) ? cfg.live : {};
+    let child = null;
+    let spawnedAt = 0;
+    let exited = false;
+    let exitedP = null;
+    let outcome = 'ok=false reason=unknown';
+    try {
+      let port;
+      try { port = await freePort(); } catch { port = 0; }
+      if (cancelled()) { outcome = 'ok=false reason=cancelled'; return 'done'; }
+      if (!port) { outcome = 'ok=false reason=no-port'; return 'done'; }
+      const cmd = defaultServerCommand({ ...cfg, live: { ...lv, plamoServerPath: P.llamaExe, plamoModelPath: P.plamoFile(size) } }, port);
+      const args = [...cmd.args, ...(marker ? ['--alias', marker] : [])];
+      try {
+        spawnedAt = Date.now();
+        child = spawnFn(cmd.command, args, {
+          cwd: workDir(), env: claude.childEnv(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: !win, shell: false,
+        });
+      } catch { child = null; outcome = 'ok=false reason=spawn'; return 'done'; }
+      exitedP = new Promise((r) => {
+        child.once('close', () => { exited = true; r(); });
+        child.once('error', () => { if (!child.pid) { exited = true; r(); } });
+      });
+      if (child.stdout) child.stdout.on('data', () => { /* 讀掉丟棄 */ });
+      if (child.stderr) child.stderr.on('data', () => { /* 讀掉丟棄：llama-server 的 log 很多，不讀會塞住管線 */ });
+      if (child.pid) recordChild({ pid: child.pid, startedAt: now() });
+      const sleep = (ms) => new Promise((r) => {
+        const tm = setTimeout(done, ms);
+        function done() { signal.removeEventListener('abort', done); clearTimeout(tm); r(); }
+        signal.addEventListener('abort', done, { once: true });
+      });
+      // 等 /health 200
+      const healthEnd = Date.now() + L.warmupHealthMs;
+      let healthy = false;
+      for (;;) {
+        if (cancelled()) { outcome = 'ok=false reason=cancelled'; break; }
+        if (exited) { outcome = 'ok=false reason=exited'; break; }
+        if (Date.now() >= healthEnd) { outcome = 'ok=false reason=health-timeout'; break; }
+        try {
+          const r = await warmupHttp({ port, method: 'GET', pathname: '/health', timeoutMs: Math.min(L.warmupHealthRequestMs, L.warmupHealthMs), signal });
+          if (r && r.status === 200) { healthy = true; break; }
+        } catch { /* 還在載入：再等 */ }
+        await sleep(L.warmupPollMs);
+      }
+      if (healthy) {
+        const loadMs = Date.now() - t0;
+        const t1 = Date.now();
+        let r = null;
+        let why = null;
+        try {
+          r = await warmupHttp({
+            port, method: 'POST', pathname: '/completion', timeoutMs: L.warmupInferMs, signal,
+            body: { prompt: buildPlamoPrompt({ text: WARMUP_TEXT, lang: WARMUP_LANG }), temperature: 0, n_predict: 16, stop: PLAMO_STOP, cache_prompt: false },
+          });
+        } catch (e) {
+          why = e && e.code === 'TIMEOUT' ? 'infer-timeout' : 'infer-error';
+        }
+        const inferMs = Date.now() - t1;
+        if (cancelled()) why = 'cancelled';
+        else if (!why && !(r && r.status === 200)) why = `infer-status-${r ? r.status : 'none'}`;
+        outcome = why ? `ok=false reason=${why} loadMs=${loadMs} inferMs=${inferMs}` : `ok=true loadMs=${loadMs} inferMs=${inferMs}`;
+      }
+      return 'done';
+    } finally {
+      job.warmingUp = false;
+      // 暖機行程一律收掉（成功、失敗、取消都一樣），等它真的結束（有上限）才往下走。
+      // 期限內沒結束：行程紀錄留在交易紀錄裡（之後由 settleChild 收），不當成乾淨結束
+      let left = false;
+      if (child && !exited) {
+        Promise.resolve().then(() => killTreeFn(child, { log, spawnedAt })).catch(() => { /* killTree 自己記警告 */ });
+        let tm;
+        await Promise.race([exitedP, new Promise((r) => { tm = setTimeout(r, L.warmupKillWaitMs); })]);
+        clearTimeout(tm);
+        left = !exited;
+      }
+      if (child && !left) recordChild(null);
+      result(left ? `${outcome} left-running=true` : outcome);
+      if (left) return 'left-running'; // eslint-disable-line no-unsafe-finally
     }
   }
 
   function buildRecord(id, m) {
     const r = { version: m.version, installedAt: new Date(now()).toISOString() };
     if (DEFS[id].kind === 'pip') r.packages = J.added || [];
-    if (DEFS[id].kind === 'python') r.python = { installer: J.python.installer, pythonDirCreated: J.python.pythonDirCreated };
     if (DEFS[id].kind === 'file') r.size = m.files[0].size;
     return r;
   }
@@ -1311,19 +1684,21 @@ function createComponents(opts = {}) {
   }
 
   function cleanupAfter(j) {
-    for (const t of j.targets || []) { const a = abs(t.path); rm(`${a}.old`); rm(`${a}.new`); }
+    for (const t of j.targets || []) { rm(abs(t.bak)); rm(abs(t.tmp)); } // 只刪紀錄裡記下、這次自己建立的暫存與備份
     clearDownloads(j.id);
   }
 
   // ---- 還原（安裝失敗、取消、啟動時的復原共用）----
-  async function rollback(j) {
+  // keepDownloads：失敗（不是取消）時驗過的下載與 wheels 留著給下次重試
+  async function rollback(j, { keepDownloads = false } = {}) {
     const fails = [];
     const step = async (name, fn) => {
       try { await fn(); } catch (e) { if (e === CRASH) throw e; fails.push(name); }
     };
-    await step('downloads', () => clearDownloads(j.id));
+    await step('downloads', () => (keepDownloads ? clearPartialDownloads(j.id) : clearDownloads(j.id)));
     if (Array.isArray(j.pipBefore)) await step('pip', () => revertPip(j));
     if (j.python) await step('python', () => revertPython(j));
+    if (keepDownloads) restorePlaced(j);
     for (const t of j.targets || []) await step('target', () => revertTarget(t));
     if (fails.length) throw new ComponentError('RECOVERY_INCOMPLETE', fails.join(','));
   }
@@ -1340,22 +1715,9 @@ function createComponents(opts = {}) {
     if (left.length) throw new ComponentError('COMPONENT_PIP_FAILED', 'left');
   }
 
-  async function uninstallPython(installerRel) {
-    if (!installerRel) throw new ComponentError('COMPONENT_INSTALLER_MISSING');
-    const installer = abs(installerRel);
-    if (!isFile(installer)) throw new ComponentError('COMPONENT_INSTALLER_MISSING');
-    const r = await runTool(installer, ['/uninstall', '/quiet'], { timeoutMs: L.installerMs, onChild: recordChild });
-    if (!ok(r)) throw toolError(r, 'COMPONENT_UNINSTALL_FAILED');
-  }
-
+  // python\ 由 targets 還原（換上前的樣子）；這次新建的 venv 刪掉
   async function revertPython(j) {
-    const py = j.python;
-    if (py.venvCreated) rm(P.venv);
-    if (py.installerRan && (isFile(P.pythonExe) || exists(P.pythonDir))) {
-      if (isFile(P.pythonExe)) await uninstallPython(py.installer);
-      if (py.pythonDirCreated) rm(P.pythonDir);
-    }
-    if (py.installerCreated && py.installer) rm(abs(py.installer));
+    if (j.python.venvCreated) rm(P.venv);
   }
 
   // ---- 移除 ----
@@ -1364,41 +1726,58 @@ function createComponents(opts = {}) {
     const def = DEFS[id];
     const rec = state.components[id] || {};
     const plan = { kind: def.kind };
-    if (def.kind === 'python') {
-      plan.installer = rec.python && typeof rec.python.installer === 'string' ? rec.python.installer : null;
-      plan.pythonDirCreated = Boolean(rec.python && rec.python.pythonDirCreated);
-      // 安裝程式不見了：什麼都不動，回報（頁面給手動移除的說明；不硬刪資料夾）
-      if (isFile(P.pythonExe) && (!plan.installer || !isFile(abs(plan.installer)))) throw new ComponentError('COMPONENT_INSTALLER_MISSING');
-    }
     if (def.kind === 'pip') {
-      // 只移除這個元件獨有、而且其他已安裝元件的紀錄與鎖定檔裡都沒有的套件
+      // 只移除這個元件獨有、而且其他已安裝元件的紀錄與鎖定檔裡都沒有的套件。
+      // 因為別的已安裝元件的鎖定檔要它而留下、卻沒記在任何人名下的套件 → 擁有權轉給那個元件（之後移除它時才會一起拿掉）
       const others = packagesOfOthers(id);
       const locked = lockedByOthers(id);
-      plan.packages = (Array.isArray(rec.packages) ? rec.packages : []).map((p) => normName(p.name)).filter((n) => !others.has(n) && !locked.has(n));
+      const mine = (Array.isArray(rec.packages) ? rec.packages : []).filter((p) => p && typeof p.name === 'string')
+        .map((p) => ({ name: normName(p.name), version: String(p.version || '') }));
+      plan.packages = mine.map((p) => p.name).filter((n) => !others.has(n) && !locked.has(n));
+      plan.transfer = {};
+      for (const p of mine) {
+        if (others.has(p.name) || !locked.has(p.name)) continue;
+        const heir = Object.keys(state.components).find((o) => o !== id && (requirements[o] || []).some((x) => x.name === p.name));
+        if (heir) (plan.transfer[heir] = plan.transfer[heir] || []).push(p);
+      }
     }
     J.remove = plan;
     await setPhase('removing');
     await doRemove(J);
     await setPhase('committing');
-    delete state.components[id];
-    writeState();
+    commitRemove(J);
     removeJobFile();
   }
 
-  function removeTarget(a) {
-    if (exists(a)) fs.renameSync(a, `${a}.old`);
-    rm(`${a}.old`);
+  // 刪紀錄（＋把留下的共用套件記到接手的元件名下）並寫入 state.json；中斷後的復原也走這裡（冪等）
+  function commitRemove(j) {
+    const transfer = j.remove && isPlainObject(j.remove.transfer) ? j.remove.transfer : {};
+    for (const [heir, pkgs] of Object.entries(transfer)) {
+      const r = state.components[heir];
+      if (!r || !Array.isArray(pkgs)) continue;
+      const list = Array.isArray(r.packages) ? r.packages : [];
+      const have = new Set(list.map((p) => normName(p.name)));
+      r.packages = [...list, ...pkgs.filter((p) => p && typeof p.name === 'string' && !have.has(normName(p.name)))];
+    }
+    delete state.components[j.id];
+    writeState();
   }
 
-  // 冪等：中斷後重跑會把剩下的做完
+  // 先改名成這次工作專用的名稱再刪（中斷後重跑照同一個名稱收尾；不會撞到使用者自己的 <目標>.old）
+  function removeTarget(a) {
+    const b = abs(rel(`${a}.imt-old-${J.tag}`));
+    if (exists(a)) fs.renameSync(a, b);
+    rm(b);
+  }
+
+  // 冪等：中斷後重跑會把剩下的做完。上次失敗留下的下載也一起清掉
   async function doRemove(j) {
     const plan = j.remove || {};
+    clearDownloads(j.id);
     switch (DEFS[j.id].kind) {
       case 'python':
-        if (isFile(P.pythonExe)) await uninstallPython(plan.installer);
-        rm(P.venv);
-        if (plan.pythonDirCreated) rm(P.pythonDir);
-        if (plan.installer) rm(abs(plan.installer));
+        removeTarget(P.venv);
+        removeTarget(P.pythonDir);
         break;
       case 'pip':
         if (isFile(P.venvPython) && Array.isArray(plan.packages) && plan.packages.length) {
@@ -1452,20 +1831,27 @@ function createComponents(opts = {}) {
   async function recover(j) {
     info(`id=${j.id} action=${j.action} event=recover phase=${j.phase}`);
     const prevJ = J;
-    J = { ...j, written: true };
+    // 正規化：tag 只收 8 位十六進位（拿來組路徑，紀錄被改壞也不會指到別處）；舊格式的 targets 沒有 tmp／bak →
+    // 補成那份紀錄自己認領的 <目標>.new／.old（換上與還原都只用這兩個，而且一律過 abs()）
+    const tag = typeof j.tag === 'string' && /^[0-9a-f]{8}$/.test(j.tag) ? j.tag : newTag();
+    const targets = Array.isArray(j.targets) ? j.targets.filter((t) => isPlainObject(t) && typeof t.path === 'string').map((t) => ({
+      ...t,
+      tmp: typeof t.tmp === 'string' ? t.tmp : `${t.path}.new`,
+      bak: typeof t.bak === 'string' ? t.bak : `${t.path}.old`,
+    })) : undefined;
+    J = { ...j, written: true, tag, ...(targets ? { targets } : {}) };
     try {
       await settleChild(J);
       if (J.action === 'install') {
-        if ((J.phase === 'committing' || J.phase === 'cleanup') && J.commit) {
+        if ((J.phase === 'committing' || J.phase === 'cleanup' || J.phase === 'warmup') && J.commit) {
           commitInstall(J.id, J.commit, J);
           cleanupAfter(J);
         } else {
-          await rollback(J);
+          await rollback(J, { keepDownloads: true }); // 行程中途死掉＝失敗，不是取消：驗過的下載留著
         }
       } else {
         await doRemove(J);
-        delete state.components[J.id];
-        writeState();
+        commitRemove(J);
       }
       removeJobFile();
       info(`id=${j.id} event=recovered`);
@@ -1474,13 +1860,22 @@ function createComponents(opts = {}) {
     }
   }
 
-  // 沒有交易紀錄時：上次留下的 .part、暫存的 wheel、.new 都是半成品，刪掉
+  // 沒有交易紀錄時：上次留下的 .part、pip 的暫存、.new 都是半成品，刪掉。
+  // 驗過的下載檔與 wheels（失敗時刻意留下的）不刪：下次安裝同一個元件時沿用，開始別的工作時才清
   function cleanupStray() {
-    try {
-      for (const n of fs.readdirSync(P.downloads)) rm(path.join(P.downloads, n));
-    } catch { /* 沒有資料夾 */ }
-    for (const a of [P.modelDir, P.llamaDir, P.plamoFile('2b'), P.plamoFile('8b')]) {
-      try { if (exists(`${a}.new`)) rm(`${a}.new`); } catch { /* 下次再清 */ }
+    for (const n of downloadNames()) {
+      if (n.endsWith('.part') || n.endsWith('-piptmp')) { try { rm(path.join(P.downloads, n)); } catch { /* 下次再清 */ } }
+    }
+    // 引擎專用名稱的暫存／備份（<目標>.imt-new-／.imt-old-<工作代號>）；使用者自己的 .new／.old 不碰
+    for (const a of [P.pythonDir, P.venv, P.modelDir, P.llamaDir, P.plamoFile('2b'), P.plamoFile('8b')]) {
+      const base = path.basename(a);
+      let names = [];
+      try { names = fs.readdirSync(path.dirname(a)); } catch { continue; }
+      for (const n of names) {
+        if (n.startsWith(`${base}.`) && ENGINE_TEMP_RE.test(n) && n.length === base.length + ENGINE_TEMP_RE.exec(n)[0].length) {
+          try { rm(path.join(path.dirname(a), n)); } catch { /* 下次再清 */ }
+        }
+      }
     }
   }
 
@@ -1514,8 +1909,9 @@ function createComponents(opts = {}) {
   function close() {
     closing = true;
     if (job && job.action === 'install') {
+      // 關機：已提交的工作只收掉暖機（warmup 看到中止就停、元件維持已安裝）；還沒提交的照舊取消
       job.cancelRequested = true;
-      if (CANCELLABLE.has(job.phase)) job.ctl.abort();
+      if (cancellableNow() || job.warmingUp) job.ctl.abort();
     }
     return Promise.allSettled([job && job.promise, startPromise].filter(Boolean)).then(() => undefined);
   }
@@ -1541,6 +1937,7 @@ module.exports = {
   WHISPER_MODEL,
   CANCELLABLE,
   CRASH,
+  WHISPER_MODEL_FILES,
   hostAllowed,
   downloadUrlOk,
   relPathOk,

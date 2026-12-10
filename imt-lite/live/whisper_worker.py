@@ -34,6 +34,9 @@
 #   才把每個切好的段落存成 16 kHz 單聲道 WAV，並在同資料夾的 segments.jsonl 記下檔名、辨識文字、語言、耗時；
 #   最多 DUMP_MAX_FILES 個，啟動時在 stderr 提示一次。設定頁、config.json 都開不了這個開關。
 # 模型只讀本機快取（HF_HUB_OFFLINE=1＋local_files_only=True），缺模型回 WHISPER_MODEL_MISSING、不下載。
+#   --model-dir <絕對路徑>（只有 live-whisper.js 判斷設定頁「環境」裝的受管資料夾完整時才帶）：模型是 large-v3-turbo 時
+#   直接用那個資料夾載入（WhisperModel(資料夾)），不找 HF 快取；資料夾不是絕對路徑或沒有 model.bin → WHISPER_MODEL_MISSING。
+#   模型不是 large-v3-turbo 時忽略這個參數。沒帶 --model-dir 時一切照舊。
 #
 # 辨識引擎（plans/imt-lite-live-haas.md）：啟動參數 --engine whisper（預設；不帶這個參數時上面的一切照舊，一個位元組都不變）｜haas。
 #   --engine haas --haas-url http://127.0.0.1:<埠> --haas-model <名稱>：切句照舊（Silero VAD），切好的每一段不交給 Whisper，
@@ -71,6 +74,7 @@ from pathlib import Path
 
 SAMPLE_RATE = 16000
 MODELS = ('large-v3-turbo', 'large-v3', 'medium', 'small')
+MANAGED_MODEL = 'large-v3-turbo'           # --model-dir 只對這個大小有效（受管資料夾只提供這一個）
 MAX_BLOCK_BYTES = 2 * SAMPLE_RATE * 2      # 單塊最多 2 秒
 PREROLL_SAMPLES = int(0.6 * SAMPLE_RATE)   # 沒有語音時保留的尾巴（語音開頭的前置緩衝）
 # 切句的兩個門檻（0.14.1 縮短等待）。真機 38 句：段長中位數約 3 秒、處理中位數 1.26 秒，慢主要是「整句講完＋靜音」才開始處理：
@@ -202,7 +206,8 @@ def make_dumper(env=None):
 
 def parse_args(argv):
     out = {'model': 'large-v3-turbo', 'device': 'auto', 'engine': 'whisper', 'haas_url': None, 'haas_model': None}
-    keys = {'--model': 'model', '--device': 'device', '--engine': 'engine', '--haas-url': 'haas_url', '--haas-model': 'haas_model'}
+    keys = {'--model': 'model', '--device': 'device', '--engine': 'engine', '--haas-url': 'haas_url', '--haas-model': 'haas_model',
+            '--model-dir': 'model_dir'}   # model_dir 只在有帶時才出現（沒帶時結果和以前一模一樣）
     i = 0
     while i < len(argv):
         if argv[i] in keys and i + 1 < len(argv):
@@ -211,6 +216,16 @@ def parse_args(argv):
         else:
             i += 1
     return out
+
+
+def resolve_model_path(model_name, model_dir, download_model):
+    """模型要從哪裡載入。--model-dir 有帶而且模型是 large-v3-turbo → 就用那個資料夾（必須是絕對路徑、裡面有 model.bin，
+    否則丟 FileNotFoundError）；其他情況照舊從 HF 快取找（local_files_only，找不到由 download_model 丟例外）。"""
+    if model_dir is not None and model_name == MANAGED_MODEL:
+        if not isinstance(model_dir, str) or not os.path.isabs(model_dir) or not os.path.isfile(os.path.join(model_dir, 'model.bin')):
+            raise FileNotFoundError('受管的模型資料夾不完整')
+        return model_dir
+    return download_model(model_name, local_files_only=True)
 
 
 def validate_haas_url(value):
@@ -708,7 +723,7 @@ def main():
     t0 = time.time()
     if not haas:
         try:
-            model_path = download_model(model_name, local_files_only=True)
+            model_path = resolve_model_path(model_name, args.get('model_dir'), download_model)
         except Exception as e:
             fatal('WHISPER_MODEL_MISSING', e)
 

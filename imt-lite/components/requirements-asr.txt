@@ -1,0 +1,85 @@
+# 由 tools/gen-pylock.js 產生，不要手改（改那個檔裡的版本清單後重跑）。
+# 目標環境：CPython 3.13、Windows x64。安裝方式見 components.js（pip download --require-hashes --only-binary=:all: --no-deps）。
+# 下載合計：1419394636 bytes
+# anyio 4.16.0：anyio-4.16.0-py3-none-any.whl（134521 bytes）
+anyio==4.16.0 \
+    --hash=sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026
+# av 19.0.2：av-19.0.2-cp312-abi3-win_amd64.whl（28150949 bytes）
+av==19.0.2 \
+    --hash=sha256:3ce5a1d7b916d13c16ac58f1756f0fee4af2d53f02bc1403e18550b50d375a22
+# click 8.5.1：click-8.5.1-py3-none-any.whl（126163 bytes）
+click==8.5.1 \
+    --hash=sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37
+# colorama 0.4.6：colorama-0.4.6-py2.py3-none-any.whl（25335 bytes）
+colorama==0.4.6 \
+    --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6
+# ctranslate2 4.9.2：ctranslate2-4.9.2-cp313-cp313-win_amd64.whl（23106592 bytes）
+ctranslate2==4.9.2 \
+    --hash=sha256:14ebf0c7bfbfd7240ee0ea9b11704bdb6bdef9f6f5639cc1ed4241779cdfb13a
+# faster-whisper 1.2.1：faster_whisper-1.2.1-py3-none-any.whl（1118909 bytes）
+faster-whisper==1.2.1 \
+    --hash=sha256:79a66ad50688c0b794dd501dc340a736992a6342f7f95e5811be60b5224a26a7
+# filelock 4.3.3：filelock-4.3.3-py3-none-any.whl（245561 bytes）
+filelock==4.3.3 \
+    --hash=sha256:a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3
+# flatbuffers 25.12.19：flatbuffers-25.12.19-py2.py3-none-any.whl（26661 bytes）
+flatbuffers==25.12.19 \
+    --hash=sha256:7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4
+# fsspec 2026.9.0：fsspec-2026.9.0-py3-none-any.whl（221738 bytes）
+fsspec==2026.9.0 \
+    --hash=sha256:8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f
+# h11 0.16.0：h11-0.16.0-py3-none-any.whl（37515 bytes）
+h11==0.16.0 \
+    --hash=sha256:63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86
+# hf-xet 1.8.2：hf_xet-1.8.2-cp38-abi3-win_amd64.whl（4147924 bytes）
+hf-xet==1.8.2 \
+    --hash=sha256:314b8ad7f03acfa754cbe42f4e3776da9b5f5e53ee833a5de529ed098cceaaa2
+# httpcore2 2.18.1：httpcore2-2.18.1-py3-none-any.whl（87299 bytes）
+httpcore2==2.18.1 \
+    --hash=sha256:7efa2a2bb6ee1c499859276252e65083b7ac434f9781a96c9a6d7178b9eec252
+# httpx2 2.18.1：httpx2-2.18.1-py3-none-any.whl（99428 bytes）
+httpx2==2.18.1 \
+    --hash=sha256:72412b3d2491b60287ed0d261b197e3b1b884212a2054925cc486a8f3d878372
+# huggingface-hub 2.6.0：huggingface_hub-2.6.0-py3-none-any.whl（867114 bytes）
+huggingface-hub==2.6.0 \
+    --hash=sha256:d3b9bd106a477dc45cff89c2dff8877ea5bb6938c0b8427dba02a8a7f6fcbe79
+# idna 3.21：idna-3.21-py3-none-any.whl（69750 bytes）
+idna==3.21 \
+    --hash=sha256:387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7
+# numpy 2.5.5：numpy-2.5.5-cp313-cp313-win_amd64.whl（12573354 bytes）
+numpy==2.5.5 \
+    --hash=sha256:e0608d1585557b68dcb6a70a41654f7536567960afad79d91752d2863b242b68
+# nvidia-cublas-cu12 12.9.2.10：nvidia_cublas_cu12-12.9.2.10-py3-none-win_amd64.whl（553162896 bytes）
+nvidia-cublas-cu12==12.9.2.10 \
+    --hash=sha256:623f43027d40d44ceadf0043f002bd25cf353e8f13ce90b9a87057019f560661
+# nvidia-cuda-nvrtc-cu12 12.9.86：nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-win_amd64.whl（76408187 bytes）
+nvidia-cuda-nvrtc-cu12==12.9.86 \
+    --hash=sha256:72972ebdcf504d69462d3bcd67e7b81edd25d0fb85a2c46d3ea3517666636349
+# nvidia-cudnn-cu12 9.29.0.40：nvidia_cudnn_cu12-9.29.0.40-py3-none-win_amd64.whl（698319054 bytes）
+nvidia-cudnn-cu12==9.29.0.40 \
+    --hash=sha256:69e3b98a4307d9981cdb9503e252a9c7d1d760ded838b5728db98b714ba97088
+# onnxruntime 1.32.0：onnxruntime-1.32.0-cp313-cp313-win_amd64.whl（16697937 bytes）
+onnxruntime==1.32.0 \
+    --hash=sha256:c7f9aa98036ba2a47aa041a4a8c6d0a1f7bfe1bde44c131dcd15ce334f2f148d
+# packaging 26.4：packaging-26.4-py3-none-any.whl（140049 bytes）
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+# protobuf 7.36.2：protobuf-7.36.2-cp310-abi3-win_amd64.whl（456514 bytes）
+protobuf==7.36.2 \
+    --hash=sha256:a300819d441e078a5608c0d3c709796bb548136058fda017ae51d425b44fd353 \
+    --hash=sha256:bdb3a345d48db958e6ce1f18e508beb0cc981d64f24088427549c866cd039f1e
+# pyyaml 6.0.4：pyyaml-6.0.4-cp313-cp313-win_amd64.whl（154298 bytes）
+pyyaml==6.0.4 \
+    --hash=sha256:0a3a351f04dc124f9357512bdb80ac37cd1750cf1371da33e7cbb96d80ac865f
+# tokenizers 0.23.3：tokenizers-0.23.3-cp310-abi3-win_amd64.whl（2872101 bytes）
+tokenizers==0.23.3 \
+    --hash=sha256:1f0823bb00c5fdc98e487354d54dd55a03848d61a1a0bf29a68c77f24f3b26c3
+# tqdm 4.70.1：tqdm-4.70.1-py3-none-any.whl（80199 bytes）
+tqdm==4.70.1 \
+    --hash=sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73
+# truststore 0.10.5：truststore-0.10.5-py3-none-any.whl（19017 bytes）
+truststore==0.10.5 \
+    --hash=sha256:9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c
+# typing-extensions 4.16.0：typing_extensions-4.16.0-py3-none-any.whl（45571 bytes）
+typing-extensions==4.16.0 \
+    --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8

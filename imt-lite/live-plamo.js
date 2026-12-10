@@ -970,6 +970,8 @@ module.exports = {
   plamoModelTag,
   plamoAvailability,
   defaultServerCommand,
+  freePort,
+  requestJson,
   buildPlamoPrompt,
   isFillerOnly,
   matchGlossary,

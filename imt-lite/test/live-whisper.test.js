@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { createWhisperManager, resolvePythonPath, defaultWorkerCommand, WORKER_SCRIPT } = require('../live-whisper');
+const { createWhisperManager, resolvePythonPath, defaultWorkerCommand, managedModelDirFor, WORKER_SCRIPT } = require('../live-whisper');
 const { defaultConfig, deepMerge } = require('../config');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-whisper.js');
@@ -72,10 +72,106 @@ test('resolvePythonPath：自訂路徑去空白；空字串時用 %LOCALAPPDATA%
   assert.equal(resolvePythonPath(cfg), 'C:\\py\\python.exe');
   assert.equal(resolvePythonPath(defaultConfig(), { env: { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' }, platform: 'win32' }),
     'C:\\Users\\u\\AppData\\Local\\imt-lite\\whisper-venv\\Scripts\\python.exe');
-  const cmd = defaultWorkerCommand(cfg);
+  const cmd = defaultWorkerCommand(cfg, { root: null });
   assert.deepEqual(cmd.args, ['-I', '-u', WORKER_SCRIPT]);
   assert.equal(cmd.checkExists, true);
   assert.ok(fs.existsSync(WORKER_SCRIPT));
+});
+
+// ---- 受管的 Whisper 模型資料夾（plans/imt-lite-dist-stage2.md 2c：--model-dir）----
+const { WHISPER_MODEL_FILES, whisperModelDir } = require('../component-paths');
+// 在 root 底下做一個受管模型資料夾（內容是假的小檔）；opts：model（installed.json 記的代號）、skip（不放的檔）、wrongSize（大小對不上的檔）
+function makeManagedModel({ model = 'large-v3-turbo', skip = [], wrongSize = [], listed = WHISPER_MODEL_FILES } = {}) {
+  const r = fs.mkdtempSync(path.join(root, 'managed-'));
+  const dir = whisperModelDir(r);
+  fs.mkdirSync(dir, { recursive: true });
+  const files = [];
+  for (const n of listed) {
+    const body = Buffer.from(`fake ${n}`);
+    if (!skip.includes(n)) fs.writeFileSync(path.join(dir, n), body);
+    files.push({ path: n, size: body.length + (wrongSize.includes(n) ? 1 : 0) });
+  }
+  fs.writeFileSync(path.join(dir, 'installed.json'), JSON.stringify({ model, files }));
+  return { root: r, dir };
+}
+const cfgWith = (live) => deepMerge(defaultConfig(), { live });
+
+test('2c --model-dir：引擎 Whisper＋選 large-v3-turbo＋受管資料夾完整（installed.json 也記 large-v3-turbo）三者都成立才帶，緊接在 worker 腳本後面；路徑和 components.js 用同一個根目錄規則', () => {
+  const ok = makeManagedModel();
+  const cmd = defaultWorkerCommand(defaultConfig(), { root: ok.root });
+  assert.deepEqual(cmd.args, ['-I', '-u', WORKER_SCRIPT, '--model-dir', ok.dir]);
+  assert.equal(managedModelDirFor(defaultConfig(), ok.root), ok.dir);
+  assert.equal(ok.dir, path.join(ok.root, 'models', 'whisper', 'large-v3-turbo'));
+  const C = require('../components');
+  assert.equal(C.defaultRoot({ LOCALAPPDATA: 'C:\\L' }), require('../component-paths').defaultRoot({ LOCALAPPDATA: 'C:\\L' }), 'components.js 的根目錄就是同一個函式');
+  assert.equal(cmd.command, resolvePythonPath(defaultConfig()), '直譯器照舊');
+});
+
+test('2c --model-dir：選別的大小、Haas-ja、資料夾不完整（少檔／大小不符／清單沒列 worker 要的檔）、installed.json 記別的模型、沒有資料夾、沒有根目錄 → 命令列一字不變', () => {
+  const ok = makeManagedModel();
+  const plain = ['-I', '-u', WORKER_SCRIPT];
+  const args = (cfg, r) => defaultWorkerCommand(cfg, { root: r }).args;
+  assert.deepEqual(args(cfgWith({ whisperModel: 'small' }), ok.root), plain, '別的大小');
+  assert.deepEqual(args(cfgWith({ whisperModel: 'large-v3' }), ok.root), plain, 'large-v3（不是 turbo）');
+  assert.deepEqual(args(cfgWith({ asrEngine: 'haas', haasUrl: 'http://127.0.0.1:9000', haasModel: 'Haas-ja-v1.0' }), ok.root), plain, 'Haas-ja');
+  for (const [label, opts] of [
+    ['少 model.bin', { skip: ['model.bin'] }],
+    ['少 tokenizer.json', { skip: ['tokenizer.json'] }],
+    ['model.bin 大小不符', { wrongSize: ['model.bin'] }],
+    ['清單沒列 vocabulary.json', { listed: WHISPER_MODEL_FILES.filter((n) => n !== 'vocabulary.json') }],
+    ['installed.json 記 large-v3', { model: 'large-v3' }],
+    ['installed.json 記 small', { model: 'small' }],
+  ]) {
+    const m = makeManagedModel(opts);
+    assert.deepEqual(args(defaultConfig(), m.root), plain, label);
+    assert.equal(managedModelDirFor(defaultConfig(), m.root), null, label);
+  }
+  const broken = makeManagedModel();
+  fs.writeFileSync(path.join(broken.dir, 'installed.json'), '{not json');
+  assert.deepEqual(args(defaultConfig(), broken.root), plain, 'installed.json 壞了');
+  fs.rmSync(path.join(broken.dir, 'installed.json'));
+  assert.deepEqual(args(defaultConfig(), broken.root), plain, '沒有 installed.json（不是這裡裝的）');
+  assert.deepEqual(args(defaultConfig(), fs.mkdtempSync(path.join(root, 'empty-'))), plain, '根目錄裡沒有模型資料夾');
+  assert.deepEqual(args(defaultConfig(), null), plain, '沒有根目錄');
+  assert.equal(managedModelDirFor(defaultConfig(), null), null);
+});
+
+test('2c --model-dir（manager）：managedRoot 有完整的受管資料夾 → worker 啟動帶 --model-dir；改選 small 重啟後不帶；資料夾不完整時命令列和以前一模一樣', async (t) => {
+  const ok = makeManagedModel();
+  const viaDefault = (cfg, opts) => {
+    const d = defaultWorkerCommand(cfg, opts);
+    return { command: process.execPath, args: [FAKE, ...d.args.slice(3)], checkExists: true }; // 換成假 worker，其餘參數照真的命令列
+  };
+  const dir = fs.mkdtempSync(path.join(root, 'mm-'));
+  const logFile = path.join(dir, 'fake.log');
+  const cfg = { current: defaultConfig() };
+  const m = createWhisperManager({
+    getConfig: () => cfg.current, log: { info() {}, warn() {} }, env: { FAKE_WHISPER_LOG: logFile }, killTree: fastKill,
+    workerCommand: viaDefault, managedRoot: ok.root, limits: { shutdownGraceMs: 500 },
+  });
+  t.after(() => m.close(2000));
+  const launches = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []).filter((r) => r.kind === 'launch');
+  m.ensureStarted({ userInitiated: true });
+  await until(() => m.getStatus().state === 'ready', 'ready');
+  assert.deepEqual(launches()[0].argv, ['--model-dir', ok.dir, '--model', 'large-v3-turbo', '--device', 'auto']);
+  const next = cfgWith({ whisperModel: 'small' });
+  m.onConfigChange(cfg.current, next);
+  cfg.current = next;
+  m.ensureStarted({ userInitiated: true });
+  await until(() => launches().length === 2 && m.getStatus().state === 'ready', 'ready small');
+  assert.deepEqual(launches()[1].argv, ['--model', 'small', '--device', 'auto']);
+
+  const bad = makeManagedModel({ skip: ['config.json'] });
+  const logFile2 = path.join(dir, 'fake2.log');
+  const m2 = createWhisperManager({
+    getConfig: () => defaultConfig(), log: { info() {}, warn() {} }, env: { FAKE_WHISPER_LOG: logFile2 }, killTree: fastKill,
+    workerCommand: viaDefault, managedRoot: bad.root,
+  });
+  t.after(() => m2.close(2000));
+  m2.ensureStarted({ userInitiated: true });
+  await until(() => m2.getStatus().state === 'ready', 'ready m2');
+  const l2 = fs.readFileSync(logFile2, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.kind === 'launch');
+  assert.deepEqual(l2.argv, ['--model', 'large-v3-turbo', '--device', 'auto']);
 });
 
 test('懶啟動：建立時不啟動；ensureStarted → loading → ready（cuda）；引數帶模型與 --device auto、環境 HF_HUB_OFFLINE=1', async (t) => {

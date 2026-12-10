@@ -2477,6 +2477,9 @@
       "comp.cfSource": "來源：",
       "comp.cfLicense": "授權：",
       "comp.cfLicenseLink": "授權條款",
+      "comp.cfExtra": "另外會下載：",
+      "comp.cfExtraSep": "、",
+      "comp.cfExtraLicense": "授權",
       "comp.cfUnknown": "不明",
       "comp.cfOkInstall": "確定安裝",
       "comp.cfOkRemove": "確定移除",
@@ -2502,7 +2505,7 @@
       "err.COMPONENT_NOT_INSTALLED": "這個元件不是由這裡安裝的",
       "err.COMPONENT_IN_USE": "相關功能正在使用中（直播字幕、本機翻譯或譯圖），結束後再試",
       "err.COMPONENT_NO_JOB": "這個元件沒有進行中的安裝",
-      "err.COMPONENT_NOT_CANCELLABLE": "移除不能取消",
+      "err.COMPONENT_NOT_CANCELLABLE": "現在不能取消（移除、或已經裝好正在收尾）",
       "err.COMPONENT_INTERNAL": "安裝時發生內部錯誤",
       "err.COMPONENT_PIP_FAILED": "安裝 Python 套件失敗",
       "err.COMPONENT_PIN_CONFLICT": "Python 環境裡已經有同名但版本不同的套件；為了不換掉它，沒有安裝",
@@ -2512,12 +2515,10 @@
       "err.COMPONENT_REDIRECT_BLOCKED": "下載被轉到不允許的網站，已停止",
       "err.COMPONENT_HASH_MISMATCH": "下載的檔案和清單記載的不符（大小或雜湊），已刪除",
       "err.COMPONENT_SELFTEST_FAILED": "裝好後的自我檢查沒有通過，已還原",
-      "err.COMPONENT_INSTALLER_FAILED": "Python 安裝程式執行失敗",
       "err.COMPONENT_VENV_FAILED": "建立 Python 虛擬環境失敗",
       "err.COMPONENT_BAD_ARCHIVE": "壓縮檔的內容不安全或損壞，已拒絕",
       "err.COMPONENT_EXTRACT_FAILED": "解壓縮失敗",
-      "err.COMPONENT_INSTALLER_MISSING": "找不到當初的 Python 安裝程式，無法移除（請到 Windows 的「已安裝的應用程式」手動移除）",
-      "err.COMPONENT_UNINSTALL_FAILED": "解除安裝失敗",
+      "err.COMPONENT_FILE_LOCKED": "有檔案被占用或沒有權限，無法搬移或刪除（關掉正在使用那個資料夾的程式後再試）",
       "nav.live": "直播字幕",
       "live.title": "直播字幕",
       "live.desc": "在 Twitch 或 YouTube 直播頁手動開啟後，把播放器的聲音交給本機伺服器：語音只在這台電腦上由 Whisper 轉成文字，不錄音、不存檔；轉出的文字會交給 Claude（或快速模式的本機翻譯模型）翻譯，譯文疊在播放器上。只支援 Twitch 與 YouTube 直播頁，而且一定要手動開啟。需要本機的 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 faster-whisper 與語音辨識模型）。",
@@ -3351,6 +3352,9 @@
       "comp.cfSource": "Source: ",
       "comp.cfLicense": "License: ",
       "comp.cfLicenseLink": "License terms",
+      "comp.cfExtra": "Also downloads: ",
+      "comp.cfExtraSep": ", ",
+      "comp.cfExtraLicense": "license",
       "comp.cfUnknown": "Unknown",
       "comp.cfOkInstall": "Install",
       "comp.cfOkRemove": "Remove",
@@ -3376,7 +3380,7 @@
       "err.COMPONENT_NOT_INSTALLED": "This component wasn't installed from here",
       "err.COMPONENT_IN_USE": "A related feature is in use (live captions, local translation or image rendering); try again when it finishes",
       "err.COMPONENT_NO_JOB": "This component has no install in progress",
-      "err.COMPONENT_NOT_CANCELLABLE": "A removal can't be cancelled",
+      "err.COMPONENT_NOT_CANCELLABLE": "This can't be cancelled now (a removal, or the install is already done and finishing up)",
       "err.COMPONENT_INTERNAL": "An internal error occurred during installation",
       "err.COMPONENT_PIP_FAILED": "Installing the Python packages failed",
       "err.COMPONENT_PIN_CONFLICT": "The Python environment already has a package with the same name but a different version; nothing was installed so it would not be replaced",
@@ -3386,12 +3390,10 @@
       "err.COMPONENT_REDIRECT_BLOCKED": "The download was redirected to a site that is not allowed, so it was stopped",
       "err.COMPONENT_HASH_MISMATCH": "The downloaded file didn't match the list (size or hash) and was deleted",
       "err.COMPONENT_SELFTEST_FAILED": "The self-check after installing failed, so it was rolled back",
-      "err.COMPONENT_INSTALLER_FAILED": "The Python installer failed",
       "err.COMPONENT_VENV_FAILED": "Creating the Python virtual environment failed",
       "err.COMPONENT_BAD_ARCHIVE": "The archive contents are unsafe or damaged and were rejected",
       "err.COMPONENT_EXTRACT_FAILED": "Extracting failed",
-      "err.COMPONENT_INSTALLER_MISSING": "The original Python installer is missing, so it can't be removed (remove it by hand under \"Installed apps\" in Windows)",
-      "err.COMPONENT_UNINSTALL_FAILED": "Uninstalling failed",
+      "err.COMPONENT_FILE_LOCKED": "A file is in use or access was denied, so it couldn't be moved or deleted (close any program using that folder and try again)",
       "nav.live": "Live captions",
       "live.title": "Live captions",
       "live.desc": "After you turn it on yourself on a Twitch or YouTube live page, the player's sound goes to the local server: speech is turned into text by Whisper only on this computer and is not recorded or saved; the text is given to Claude (or, in fast mode, a local translation model) to translate, and the translation appears over the player. Only Twitch and YouTube live pages are supported. Needs the local Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with faster-whisper and a speech recognition model).",
@@ -4225,6 +4227,9 @@
       "comp.cfSource": "入手元：",
       "comp.cfLicense": "ライセンス：",
       "comp.cfLicenseLink": "ライセンス条項",
+      "comp.cfExtra": "あわせて入手：",
+      "comp.cfExtraSep": "、",
+      "comp.cfExtraLicense": "ライセンス",
       "comp.cfUnknown": "不明",
       "comp.cfOkInstall": "インストールする",
       "comp.cfOkRemove": "削除する",
@@ -4250,7 +4255,7 @@
       "err.COMPONENT_NOT_INSTALLED": "このコンポーネントはここからインストールしたものではありません",
       "err.COMPONENT_IN_USE": "関連する機能が使用中です（ライブ字幕、ローカル翻訳、画像の描き替え）。終わってからもう一度お試しください",
       "err.COMPONENT_NO_JOB": "このコンポーネントには進行中のインストールがありません",
-      "err.COMPONENT_NOT_CANCELLABLE": "削除はキャンセルできません",
+      "err.COMPONENT_NOT_CANCELLABLE": "今はキャンセルできません（削除中、またはインストール済みで仕上げ中）",
       "err.COMPONENT_INTERNAL": "インストール中に内部エラーが発生しました",
       "err.COMPONENT_PIP_FAILED": "Python パッケージのインストールに失敗しました",
       "err.COMPONENT_PIN_CONFLICT": "Python 環境に同じ名前で別バージョンのパッケージがあります。置き換えないようにするため、インストールしませんでした",
@@ -4260,12 +4265,10 @@
       "err.COMPONENT_REDIRECT_BLOCKED": "ダウンロードが許可されていないサイトに転送されたため、停止しました",
       "err.COMPONENT_HASH_MISMATCH": "ダウンロードしたファイルが一覧の記載（サイズまたはハッシュ）と一致しないため、削除しました",
       "err.COMPONENT_SELFTEST_FAILED": "インストール後のセルフチェックに失敗したため、元に戻しました",
-      "err.COMPONENT_INSTALLER_FAILED": "Python のインストーラーが失敗しました",
       "err.COMPONENT_VENV_FAILED": "Python の仮想環境の作成に失敗しました",
       "err.COMPONENT_BAD_ARCHIVE": "アーカイブの内容が安全でないか壊れているため、拒否しました",
       "err.COMPONENT_EXTRACT_FAILED": "展開に失敗しました",
-      "err.COMPONENT_INSTALLER_MISSING": "元の Python インストーラーが見つからないため削除できません（Windows の「インストールされているアプリ」から手動で削除してください）",
-      "err.COMPONENT_UNINSTALL_FAILED": "アンインストールに失敗しました",
+      "err.COMPONENT_FILE_LOCKED": "ファイルが使用中か権限がないため、移動または削除できませんでした（そのフォルダーを使っているプログラムを閉じてから再試行してください）",
       "nav.live": "ライブ字幕",
       "live.title": "ライブ字幕",
       "live.desc": "Twitch または YouTube の配信ページで手動でオンにすると、プレーヤーの音声をローカルサーバーに渡します。音声はこのパソコンの中だけで Whisper が文字にし、録音も保存もしません。文字にした内容は Claude（高速モードではローカル翻訳モデル）に渡して翻訳し、訳文をプレーヤーに重ねて表示します。対応しているのは Twitch と YouTube の配信ページだけで、必ず手動でオンにします。ローカルの Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、faster-whisper と音声認識モデル入り）が必要です。",
@@ -7358,6 +7361,34 @@
     }
     return line;
   }
+  // 確認框的「另外會下載」：一個元件另外列的來源與授權（extraSources：名稱連到來源、括號裡是授權連結）；只收 https，其他不做成連結
+  function compExtraLine(list) {
+    var items = (Array.isArray(list) ? list : []).filter(function (x) { return x && typeof x === 'object' && typeof x.name === 'string' && x.name; });
+    if (!items.length) return null;
+    var line = el('div', 'imt-comp-cf-line');
+    line.appendChild(document.createTextNode(t(tk('comp.cfExtra'))));
+    var link = function (url, text) {
+      var safe = safeHttpsUrl(url);
+      if (!safe) return document.createTextNode(text);
+      var a = el('a', null, text);
+      a.href = safe;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      setTitle(a, safe);
+      return a;
+    };
+    items.forEach(function (x, i) {
+      if (i) line.appendChild(document.createTextNode(t(tk('comp.cfExtraSep'))));
+      line.appendChild(link(x.url, x.name));
+      var lic = typeof x.license === 'string' && x.license ? x.license : (x.licenseUrl ? t(tk('comp.cfExtraLicense')) : '');
+      if (lic) {
+        line.appendChild(document.createTextNode(' ('));
+        line.appendChild(link(x.licenseUrl, lic));
+        line.appendChild(document.createTextNode(')'));
+      }
+    });
+    return line;
+  }
   // 一列的「內容簽名」：除了進度數字以外的全部（含介面語言、確認框、送出中、重新檢查在途、復原沒做完）；簽名沒變就不重建那一列
   function compRowSig(c) {
     var job = c.job && typeof c.job === 'object' ? [c.job.action, c.job.phase, c.job.cancelRequested, c.job.cancellable] : null;
@@ -7454,6 +7485,8 @@
         ctext.appendChild(el('div', 'imt-comp-cf-line', t(tk('comp.cfInstalled'), { size: compSize(c.installedSize) || t(tk('comp.cfUnknown')) })));
         ctext.appendChild(compLinkLine(tk('comp.cfSource'), c.sourcePage, siteName(c.sourcePage)));
         ctext.appendChild(compLinkLine(tk('comp.cfLicense'), c.licensePage, t(tk('comp.cfLicenseLink'))));
+        var extra = compExtraLine(c.extraSources);
+        if (extra) ctext.appendChild(extra);
       }
       cbox.appendChild(ctext);
       var cacts = el('div', 'imt-actions');

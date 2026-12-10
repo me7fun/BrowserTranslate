@@ -57,16 +57,94 @@ const jobPath = (env) => P(env, 'components', 'job.json');
 const readState = (env) => JSON.parse(fs.readFileSync(statePath(env), 'utf8'));
 const downloadsEmpty = (env) => { try { return fs.readdirSync(P(env, 'downloads')).length === 0; } catch { return true; } };
 const CRASH = () => { throw C.CRASH; };
+// 引擎換資料夾時的暫存／備份（<目標>.imt-new-／.imt-old-<工作代號>）
+const engineTemps = (dir, base) => { try { return fs.readdirSync(dir).filter((x) => x.startsWith(`${base}.imt-`)); } catch { return []; } };
+const noEngineTemp = (full) => engineTemps(path.dirname(full), path.basename(full)).length === 0;
 
 // ---------------------------------------------------------------------------
 // 清單驗證
 // ---------------------------------------------------------------------------
 
-test('清單：repo 裡的 components-manifest.json 格式正確、全部 available:false（真實網址是 2c）', () => {
-  const raw = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'components-manifest.json'), 'utf8'));
-  const v = C.validateManifest(raw);
+// ---- 2c 真實清單（不連外網：只讀 repo 裡的清單與鎖定檔）----
+const REAL_MANIFEST = path.join(__dirname, '..', 'components-manifest.json');
+const REAL_REQ_DIR = path.join(__dirname, '..', 'components');
+const readRealReq = (n) => fs.readFileSync(path.join(REAL_REQ_DIR, n), 'utf8');
+const realManifest = () => JSON.parse(fs.readFileSync(REAL_MANIFEST, 'utf8'));
+
+test('2c 真實清單：通過驗證（連同兩份真的鎖定檔）、六個元件都可以安裝、每個網址的主機都在允許清單、來源只用官方網址與固定版本', () => {
+  const v = C.validateManifest(realManifest(), { readRequirements: readRealReq });
   assert.equal(v.ok, true, JSON.stringify(v.errors));
-  for (const e of Object.values(v.manifest.components)) assert.equal(e.available, false);
+  assert.deepEqual(Object.keys(v.manifest.components).sort(), [...C.COMPONENT_IDS].sort());
+  for (const [id, e] of Object.entries(v.manifest.components)) {
+    assert.equal(e.available, true, id);
+    for (const f of e.files) {
+      assert.equal(C.downloadUrlOk(f.url), true, `${id} ${f.url}`);
+      assert.ok(C.hostAllowed(new URL(f.url).hostname), f.url);
+    }
+  }
+  const hosts = (id) => [...new Set(v.manifest.components[id].files.map((f) => new URL(f.url).hostname))];
+  assert.deepEqual(hosts('python-env'), ['api.nuget.org']);
+  assert.deepEqual(hosts('llama-server'), ['github.com']);
+  for (const id of ['asr', 'plamo-2b', 'plamo-8b']) assert.deepEqual(hosts(id), ['huggingface.co'], id);
+  // Hugging Face：固定 revision（40 位十六進位），用正式的 repo 名（舊名會多一次轉址）；GitHub：固定 tag
+  for (const id of ['asr', 'plamo-2b', 'plamo-8b']) {
+    for (const f of v.manifest.components[id].files) assert.match(new URL(f.url).pathname, /^\/(dropbox-dash\/faster-whisper-large-v3-turbo|pfnet\/plamo-3-translate-[28]b-GGUF)\/resolve\/[0-9a-f]{40}\//, f.url);
+  }
+  for (const f of v.manifest.components['llama-server'].files) assert.match(f.url, /\/releases\/download\/b\d+\//);
+  // Python：官方 NuGet 套件（不跑安裝程式、不寫登錄檔），和驗過的環境同一個次版本（3.13）
+  assert.match(v.manifest.components['python-env'].files[0].url, /^https:\/\/api\.nuget\.org\/v3-flatcontainer\/python\/3\.13\.\d+\/python\.3\.13\.\d+\.nupkg$/);
+  assert.equal(v.manifest.components['python-env'].licensePage, 'https://docs.python.org/3/license.html');
+  // 一個元件的多個來源與授權：語音辨識（Whisper 模型、NVIDIA 執行庫）、llama-server（CUDA 執行庫）
+  const extra = (id) => v.manifest.components[id].extraSources;
+  assert.ok(extra('asr').some((x) => x.url === 'https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo' && x.license === 'MIT'));
+  for (const n of ['cuBLAS', 'cuDNN', 'NVRTC']) assert.ok(extra('asr').some((x) => x.name.includes(n) && x.licenseUrl), n);
+  assert.ok(extra('llama-server').some((x) => /cudart/.test(x.name) && x.licenseUrl));
+  for (const id of C.COMPONENT_IDS) for (const x of extra(id)) for (const u of [x.url, x.licenseUrl].filter(Boolean)) assert.match(u, /^https:\/\//, `${id} ${u}`);
+  // 檔名就是 live-plamo.js 預設找的名稱（PLaMo）
+  const { PLAMO_MODEL_FILES } = require('../live-plamo');
+  assert.equal(v.manifest.components['plamo-2b'].files[0].name, PLAMO_MODEL_FILES['2b']);
+  assert.equal(v.manifest.components['plamo-8b'].files[0].name, PLAMO_MODEL_FILES['8b']);
+  for (const id of ['plamo-2b', 'plamo-8b']) assert.equal(v.manifest.components[id].licensePage, 'https://plamo.preferredai.jp/info/plamo-community-license-en');
+});
+
+test('2c 真實清單：Whisper 模型的檔案涵蓋 worker 載入要的每一個檔；顯存門檻略高於設定頁寫的需求（2B 約 2 GB、8B 約 5.4 GB）', () => {
+  const v = C.validateManifest(realManifest(), { readRequirements: readRealReq });
+  const targets = v.manifest.components.asr.files.map((f) => f.target).sort();
+  assert.deepEqual(targets, [...C.WHISPER_MODEL_FILES].sort());
+  const m2 = v.manifest.components['plamo-2b'].minVramMb;
+  const m8 = v.manifest.components['plamo-8b'].minVramMb;
+  assert.ok(m2 > 2048 && m2 <= 3072, String(m2));
+  assert.ok(m8 > 5530 && m8 <= 6144, String(m8));
+  // 少一個模型檔 → 清單錯誤（裝完自檢也永遠不會過）
+  const bad = realManifest();
+  bad.components.asr.files = bad.components.asr.files.filter((f) => f.target !== 'tokenizer.json');
+  const r = C.validateManifest(bad, { readRequirements: readRealReq });
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => e.path === 'components.asr.files' && e.message.includes('tokenizer.json')), JSON.stringify(r.errors));
+});
+
+test('2c 鎖定檔：兩份共用的套件版本一致（numpy 一定在兩份裡）；pip 元件的 downloadSize＝鎖定檔的下載合計；和 tools/gen-pylock.js 的版本清單一致', () => {
+  const v = C.validateManifest(realManifest(), { readRequirements: readRealReq });
+  const img = v.requirements['image-render'];
+  const asr = v.requirements.asr;
+  assert.deepEqual(img.map((p) => p.name).sort(), ['numpy', 'opencv-python-headless', 'pillow']);
+  for (const n of ['faster-whisper', 'ctranslate2', 'onnxruntime', 'av', 'tokenizers', 'huggingface-hub', 'nvidia-cublas-cu12', 'nvidia-cudnn-cu12', 'nvidia-cuda-nvrtc-cu12', 'numpy']) {
+    assert.ok(asr.some((p) => p.name === n), n);
+  }
+  assert.ok(!asr.some((p) => p.name === 'opencv-python-headless' || p.name === 'pillow'), '語音辨識不帶圖片套件');
+  const imgV = new Map(img.map((p) => [p.name, p.version]));
+  const shared = asr.filter((p) => imgV.has(p.name));
+  assert.ok(shared.some((p) => p.name === 'numpy'));
+  for (const p of shared) assert.equal(p.version, imgV.get(p.name), p.name);
+  const gen = require('../tools/gen-pylock');
+  for (const [comp, file] of [['image-render', 'requirements-image.txt'], ['asr', 'requirements-asr.txt']]) {
+    const text = readRealReq(file);
+    assert.equal(v.manifest.components[comp].downloadSize, gen.declaredTotal(text), comp);
+    const pkgs = v.requirements[comp];
+    assert.deepEqual(pkgs.map((p) => p.name).sort(), gen.SETS[file].map((n) => n.toLowerCase()).sort(), file);
+    for (const p of pkgs) assert.equal(p.version, gen.PINS[p.name], `${file} ${p.name}`);
+    assert.ok(!/\r/.test(text), `${file} 用 LF`);
+  }
 });
 
 test('清單：非 https、主機不在允許清單、雜湊格式錯、路徑含 ..／絕對路徑、未知欄位、不認得的代號一律拒絕', () => {
@@ -109,9 +187,9 @@ test('清單：非 https、主機不在允許清單、雜湊格式錯、路徑�
 
 test('清單：允許的轉址主機（GitHub 的發佈檔主機、HF 的檔案主機）與拒絕的主機', () => {
   for (const u of ['https://github.com/a', 'https://objects.githubusercontent.com/a', 'https://cdn-lfs.hf.co/a', 'https://cas-bridge.xethub.hf.co/a',
-    'https://cdn-lfs-us-1.huggingface.co/a', 'https://www.python.org/ftp/a']) assert.equal(C.downloadUrlOk(u), true, u);
+    'https://cdn-lfs-us-1.huggingface.co/a', 'https://api.nuget.org/v3-flatcontainer/a']) assert.equal(C.downloadUrlOk(u), true, u);
   for (const u of ['http://github.com/a', 'https://evil.example/a', 'https://hf.co.evil.example/a', 'https://.hf.co/a', 'https://pypi.org/a',
-    'ftp://github.com/a', 'not a url']) assert.equal(C.downloadUrlOk(u), false, u);
+    'ftp://github.com/a', 'not a url', 'https://www.python.org/ftp/a', 'https://www.nuget.org/a']) assert.equal(C.downloadUrlOk(u), false, u);
 });
 
 test('鎖定檔：名稱==版本＋sha256 雜湊（可續行）才收；選項、網址、缺雜湊、重複一律拒絕', () => {
@@ -182,19 +260,39 @@ test('狀態：空的根目錄 → missing／依賴不在 blocked；清單 avail
   assert.deepEqual(by['plamo-8b'].blockers, ['NEEDS_LLAMA_SERVER', 'LOW_VRAM']); // 清單 minVramMb 16000 > 12000
   assert.equal(by['python-env'].actions.install, true);
   assert.equal(by['image-render'].actions.install, false);
-  for (const k of ['id', 'status', 'version', 'downloadSize', 'installedSize', 'sourcePage', 'licensePage', 'features', 'deps', 'blockers', 'warnings', 'errorCode', 'effective', 'actions', 'job']) {
+  for (const k of ['id', 'status', 'version', 'downloadSize', 'installedSize', 'sourcePage', 'licensePage', 'extraSources', 'features', 'deps', 'blockers', 'warnings', 'errorCode', 'effective', 'actions', 'job']) {
     assert.ok(k in by.asr, k);
   }
-  assert.equal(by.asr.downloadSize, 500 + H.FILES.modelBin.length + H.FILES.modelConfig.length);
+  assert.equal(by.asr.downloadSize, 500 + H.fullManifest().components.asr.files.reduce((s, f) => s + f.size, 0));
   assert.deepEqual(by.asr.features, ['live']);
   assert.deepEqual(d.env.gpu, { name: 'NVIDIA Test GPU', vramMb: 12000 });
   assert.equal(d.job, null);
 
-  const { make: make2 } = setup(t, {}, { manifest: JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'components-manifest.json'), 'utf8')) });
-  const comp2 = make2();
-  const d2 = await comp2.describe();
-  assert.ok(d2.components.every((c) => c.status === 'unavailable' && !c.actions.install), JSON.stringify(d2.components.map((c) => c.status)));
-  await expectHttp(comp2.request('install', { id: 'python-env', confirm: true }), 409, 'COMPONENT_UNAVAILABLE');
+  const m3 = H.fullManifest();
+  m3.components['plamo-8b'] = { available: false };
+  const { make: make3 } = setup(t, {}, { manifest: m3 });
+  const comp3 = make3();
+  const c3 = await statusOf(comp3, 'plamo-8b');
+  assert.equal(c3.status, 'unavailable');
+  assert.equal(c3.actions.install, false);
+  await expectHttp(comp3.request('install', { id: 'plamo-8b', confirm: true }), 409, 'COMPONENT_UNAVAILABLE');
+});
+
+test('2c 真實清單：空的根目錄（新電腦）上 Python 環境可以裝、其他照依賴 blocked；顯存門檻照清單（12 GB 顯示卡兩個 PLaMo 都不擋）', async (t) => {
+  const { make } = setup(t, {}, { manifest: JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'components-manifest.json'), 'utf8')) });
+  const comp = make();
+  const by = Object.fromEntries((await comp.describe()).components.map((c) => [c.id, c]));
+  assert.equal(by['python-env'].status, 'missing');
+  assert.equal(by['python-env'].actions.install, true);
+  assert.equal(by['llama-server'].status, 'missing');
+  for (const id of ['image-render', 'asr']) assert.deepEqual(by[id].blockers, ['NEEDS_PYTHON_ENV'], id);
+  for (const id of ['plamo-2b', 'plamo-8b']) assert.deepEqual(by[id].blockers, ['NEEDS_LLAMA_SERVER'], id);
+  assert.equal(by['python-env'].downloadSize, 14826465);
+  assert.equal(by['python-env'].availableVersion, '3.13.17');
+  const { make: small } = setup(t, { execGpu: async () => 'NVIDIA Small GPU, 4096\n' }, { manifest: JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'components-manifest.json'), 'utf8')) });
+  const by2 = Object.fromEntries((await small().describe()).components.map((c) => [c.id, c]));
+  assert.deepEqual(by2['plamo-2b'].blockers, ['NEEDS_LLAMA_SERVER'], '4 GB 夠跑 2B');
+  assert.deepEqual(by2['plamo-8b'].blockers, ['NEEDS_LLAMA_SERVER', 'LOW_VRAM'], '4 GB 不夠跑 8B（約 5.4 GB）');
 });
 
 test('狀態：沒有 NVIDIA 顯示卡 → llama-server／PLaMo blocked NO_NVIDIA_GPU，語音辨識只提示；磁碟不夠 → LOW_DISK', async (t) => {
@@ -228,7 +326,7 @@ test('狀態：手動裝的 venv（不是這裡裝的）→ python-env external�
   assert.ok(!fs.existsSync(jobPath(env)));
 
   // 套件齊、HF 快取裡有模型 → 語音辨識也是 external（這台電腦的現況）
-  H.makeVenv(env.root, { numpy: '1', 'faster-whisper': '1' });
+  H.makeVenv(env.root, { numpy: '1', 'faster-whisper': '1', onnxruntime: '1', ctranslate2: '1' });
   fs.mkdirSync(path.join(env.hf, 'models--mobiuslabsgmbh--faster-whisper-large-v3-turbo', 'snapshots', 'abc'), { recursive: true });
   fs.writeFileSync(path.join(env.hf, 'models--mobiuslabsgmbh--faster-whisper-large-v3-turbo', 'snapshots', 'abc', 'model.bin'), 'm');
   const comp2 = make();
@@ -286,11 +384,16 @@ test('安裝與移除：Python 環境 → 譯圖套件 → 語音辨識；移除
   await run(comp, 'install', 'python-env');
   let s = await statusOf(comp, 'python-env');
   assert.equal(s.status, 'installed', JSON.stringify(s));
-  assert.ok(fs.existsSync(P(env, 'pkg', 'python-3.13.1-amd64.exe')), '安裝程式留在 pkg\\ 供之後 /uninstall');
+  // NuGet 套件只取 tools/ 底下、去掉這一層解到 python\；NuGet 自己的檔不跟著進來；不跑任何安裝程式
+  assert.equal(fs.readFileSync(P(env, 'python', 'python.exe'), 'utf8'), 'fake-python');
+  assert.ok(fs.existsSync(P(env, 'python', 'Lib', 'venv', '__init__.py')));
+  assert.ok(!fs.existsSync(P(env, 'python', 'python.nuspec')) && !fs.existsSync(P(env, 'python', 'tools')) && noEngineTemp(P(env, 'python')));
+  assert.ok(!fs.existsSync(P(env, 'pkg')), '不留安裝程式');
   assert.match(fs.readFileSync(P(env, 'whisper-venv', 'pyvenv.cfg'), 'utf8'), /home = .*[\\/]python/);
-  const inst = H.toolLog(ctl).find((l) => l.tool === 'installer');
-  for (const a of ['/quiet', 'InstallAllUsers=0', 'PrependPath=0', 'Include_launcher=0', 'Include_tcltk=0', 'Include_doc=0', 'Include_test=0']) assert.ok(inst.args.includes(a), a);
-  assert.ok(inst.args.includes(`TargetDir=${P(env, 'python')}`));
+  const tools = H.toolLog(ctl).map((l) => l.tool);
+  assert.deepEqual([...new Set(tools)].sort(), ['python', 'selftest', 'tar'], `只有解壓、建 venv、自檢：${JSON.stringify(tools)}`);
+  const ex = H.toolLog(ctl).find((l) => l.tool === 'tar' && l.args.includes('-xf'));
+  assert.deepEqual(ex.args.slice(-3), ['--strip-components', '1', 'tools/']);
 
   await run(comp, 'install', 'image-render');
   assert.equal((await statusOf(comp, 'image-render')).status, 'installed');
@@ -299,7 +402,7 @@ test('安裝與移除：Python 環境 → 譯圖套件 → 語音辨識；移除
   assert.equal(s.status, 'installed', JSON.stringify(s));
   const st = readState(env);
   assert.deepEqual(st.components['image-render'].packages.map((p) => p.name), ['numpy', 'opencv-python-headless', 'pillow']);
-  assert.deepEqual(st.components.asr.packages.map((p) => p.name), ['faster-whisper', 'ctranslate2'], '已經有的 numpy 不記在語音辨識名下');
+  assert.deepEqual(st.components.asr.packages.map((p) => p.name), ['faster-whisper', 'ctranslate2', 'onnxruntime'], '已經有的 numpy 不記在語音辨識名下');
   const model = JSON.parse(fs.readFileSync(P(env, 'models', 'whisper', 'large-v3-turbo', 'installed.json'), 'utf8'));
   assert.equal(model.model, 'large-v3-turbo');
   assert.equal(fs.readFileSync(P(env, 'models', 'whisper', 'large-v3-turbo', 'model.bin'), 'utf8'), 'MODEL-BINARY');
@@ -329,8 +432,8 @@ test('安裝與移除：Python 環境 → 譯圖套件 → 語音辨識；移除
   await run(comp, 'remove', 'image-render');
   await run(comp, 'remove', 'python-env');
   assert.equal((await statusOf(comp, 'python-env')).status, 'missing');
-  assert.ok(H.toolLog(ctl).some((l) => l.tool === 'uninstall'), '用留著的安裝程式 /uninstall');
-  assert.ok(!fs.existsSync(P(env, 'whisper-venv')) && !fs.existsSync(P(env, 'python')) && !fs.existsSync(P(env, 'pkg', 'python-3.13.1-amd64.exe')));
+  assert.ok(!H.toolLog(ctl).some((l) => l.tool === 'unknown'), '移除＝刪資料夾，不跑任何程式');
+  assert.ok(!fs.existsSync(P(env, 'whisper-venv')) && !fs.existsSync(P(env, 'python')));
   assert.ok(!fs.existsSync(jobPath(env)));
   assert.ok(downloadsEmpty(env));
   assert.deepEqual(maintenance.held(), []);
@@ -344,7 +447,7 @@ test('安裝與移除：llama-server（兩個 zip 解到同一個資料夾）＋
   await run(comp, 'install', 'llama-server');
   assert.equal((await statusOf(comp, 'llama-server')).status, 'installed');
   assert.ok(fs.existsSync(P(env, 'plamo', 'llama', 'llama-server.exe')) && fs.existsSync(P(env, 'plamo', 'llama', 'cudart64_12.dll')));
-  assert.ok(!fs.existsSync(P(env, 'plamo', 'llama.new')) && !fs.existsSync(P(env, 'plamo', 'llama.old')));
+  assert.ok(noEngineTemp(P(env, 'plamo', 'llama')) && noEngineTemp(P(env, 'plamo', 'llama')));
   await run(comp, 'install', 'plamo-2b');
   assert.equal((await statusOf(comp, 'plamo-2b')).status, 'installed');
   assert.equal(fs.readFileSync(P(env, 'plamo', 'models', 'plamo-3-translate-2b-Q4_K_M.gguf'), 'utf8'), 'GGUF-2B-MODEL');
@@ -452,7 +555,7 @@ test('解壓：壓縮檔裡有 .. 或絕對路徑 → COMPONENT_BAD_ARCHIVE，�
     await run(comp2, 'install', 'llama-server');
     const s = await statusOf(comp2, 'llama-server');
     assert.equal(s.errorCode, 'COMPONENT_BAD_ARCHIVE', evil);
-    assert.ok(!fs.existsSync(P(env, 'plamo', 'llama')) && !fs.existsSync(P(env, 'plamo', 'llama.new')));
+    assert.ok(!fs.existsSync(P(env, 'plamo', 'llama')) && noEngineTemp(P(env, 'plamo', 'llama')));
     assert.ok(!fs.existsSync(path.join(env.root, 'plamo', 'escape.txt')) && !fs.existsSync(path.join(env.root, 'escape.txt')));
   }
   // 修復（有紀錄、資料夾在但壞了）時解壓失敗：原本的資料夾一個檔都不少
@@ -465,7 +568,7 @@ test('解壓：壓縮檔裡有 .. 或絕對路徑 → COMPONENT_BAD_ARCHIVE，�
   await run(comp3, 'install', 'llama-server');
   assert.equal((await statusOf(comp3, 'llama-server')).errorCode, 'COMPONENT_EXTRACT_FAILED');
   assert.equal(fs.readFileSync(P(env, 'plamo', 'llama', 'keep.txt'), 'utf8'), 'old');
-  assert.ok(!fs.existsSync(P(env, 'plamo', 'llama.new')) && !fs.existsSync(P(env, 'plamo', 'llama.old')));
+  assert.ok(noEngineTemp(P(env, 'plamo', 'llama')) && noEngineTemp(P(env, 'plamo', 'llama')));
 });
 
 // ---------------------------------------------------------------------------
@@ -491,7 +594,8 @@ test('pip：下載失敗 → 環境完全不動；安裝失敗 → 只解除安�
   let s = await statusOf(comp, 'asr');
   assert.equal(s.errorCode, 'COMPONENT_PIP_FAILED');
   assert.deepEqual(H.readSite(env.root), before, '下載失敗不動環境');
-  assert.ok(downloadsEmpty(env), '模型檔與 wheel 暫存都刪了');
+  assert.ok(fs.existsSync(P(env, 'downloads', 'asr-model.bin')), '驗過的模型檔留著（下次重試沿用）');
+  assert.ok(!fs.readdirSync(P(env, 'downloads')).some((n) => n.endsWith('.part') || n.endsWith('-piptmp')), '沒有半截檔與 pip 暫存');
 
   ctl.fail.add('pip-install'); // 先裝一個新套件（faster-whisper）再失敗
   await run(comp, 'install', 'asr');
@@ -507,16 +611,42 @@ test('pip：下載失敗 → 環境完全不動；安裝失敗 → 只解除安�
   ctl.fail.delete('selftest');
   assert.equal((await statusOf(comp, 'asr')).errorCode, 'COMPONENT_SELFTEST_FAILED');
   assert.deepEqual(H.readSite(env.root), before);
-  assert.ok(!fs.existsSync(P(env, 'models', 'whisper', 'large-v3-turbo')) && !fs.existsSync(P(env, 'models', 'whisper', 'large-v3-turbo.old')));
+  assert.ok(!fs.existsSync(P(env, 'models', 'whisper', 'large-v3-turbo')) && noEngineTemp(P(env, 'models', 'whisper', 'large-v3-turbo')));
   assert.equal((await statusOf(comp, 'image-render')).status, 'installed');
   assert.ok(!fs.existsSync(jobPath(env)));
+});
+
+test('2c 語音辨識的自檢：套件 import 得到、但模型資料夾 worker 不會用（換上後少了 tokenizer.json）→ 自檢失敗、還原；裝好時 live-whisper.js 會帶 --model-dir 指到這個資料夾', async (t) => {
+  let breakModel = true;
+  const { env, comp } = await withPython(t, {
+    testHooks: {
+      onPhase: (p, j) => {
+        if (breakModel && p === 'selftest' && j.id === 'asr') fs.rmSync(P(env, 'models', 'whisper', 'large-v3-turbo', 'tokenizer.json'));
+      },
+    },
+  });
+  await run(comp, 'install', 'asr');
+  const s = await statusOf(comp, 'asr');
+  assert.equal(s.errorCode, 'COMPONENT_SELFTEST_FAILED');
+  assert.ok(!fs.existsSync(P(env, 'models', 'whisper', 'large-v3-turbo')), '還原：模型資料夾拿掉');
+  assert.ok(!readState(env).components.asr);
+
+  breakModel = false;
+  await run(comp, 'install', 'asr');
+  assert.equal((await statusOf(comp, 'asr')).status, 'installed');
+  const { defaultWorkerCommand, managedModelDirFor } = require('../live-whisper');
+  const dir = P(env, 'models', 'whisper', 'large-v3-turbo');
+  assert.equal(managedModelDirFor(defaultConfig(), env.root), dir);
+  assert.deepEqual(defaultWorkerCommand(defaultConfig(), { root: env.root }).args.slice(-2), ['--model-dir', dir]);
+  const installed = JSON.parse(fs.readFileSync(path.join(dir, 'installed.json'), 'utf8'));
+  assert.deepEqual(installed.files.map((f) => f.path).sort(), [...C.WHISPER_MODEL_FILES].sort());
 });
 
 test('pip：移除時不動記在別的元件名下、或其他已安裝元件鎖定檔裡有的套件', async (t) => {
   const { env, comp } = await withPython(t);
   await run(comp, 'install', 'asr'); // 先裝：numpy 記在語音辨識名下
   await run(comp, 'install', 'image-render');
-  assert.deepEqual(readState(env).components.asr.packages.map((p) => p.name), ['numpy', 'faster-whisper', 'ctranslate2']);
+  assert.deepEqual(readState(env).components.asr.packages.map((p) => p.name), ['numpy', 'faster-whisper', 'ctranslate2', 'onnxruntime']);
   assert.deepEqual(readState(env).components['image-render'].packages.map((p) => p.name), ['opencv-python-headless', 'pillow']);
   await run(comp, 'remove', 'asr');
   const site = H.readSite(env.root);
@@ -572,33 +702,36 @@ test('pip：另一個元件名下的套件版本和這個元件的鎖定檔不�
   assert.deepEqual(readState(env), stBefore, '安裝紀錄沒變');
   assert.ok(!fs.existsSync(jobPath(env)), '沒有殘留的交易紀錄');
   assert.ok(downloadsEmpty(env), '沒有殘留的暫存');
-  assert.ok(!fs.existsSync(P(env, 'models', 'whisper', 'large-v3-turbo')) && !fs.existsSync(P(env, 'models', 'whisper', 'large-v3-turbo.new')));
+  assert.ok(!fs.existsSync(P(env, 'models', 'whisper', 'large-v3-turbo')) && noEngineTemp(P(env, 'models', 'whisper', 'large-v3-turbo')));
   assert.equal((await comp2.describe({ recheck: true })).components.find((c) => c.id === 'image-render').status, 'installed', '譯圖的自檢仍通過');
 });
 
-test('Python：安裝程式失敗 → 還原（刪這次建的東西）；移除時安裝程式不見 → COMPONENT_INSTALLER_MISSING、什麼都不動', async (t) => {
+test('Python（NuGet 套件）：解壓失敗、建 venv 失敗 → 還原（python\\、whisper-venv\\ 都不留）；套件裡沒有 tools/ → COMPONENT_BAD_ARCHIVE', async (t) => {
   const { env, make, ctl } = setup(t);
   const comp = make();
-  ctl.fail.add('installer');
+  ctl.fail.add('tar-extract');
   await run(comp, 'install', 'python-env');
-  ctl.fail.delete('installer');
-  assert.equal((await statusOf(comp, 'python-env')).errorCode, 'COMPONENT_INSTALLER_FAILED');
-  assert.ok(!fs.existsSync(P(env, 'python')) && !fs.existsSync(P(env, 'pkg', 'python-3.13.1-amd64.exe')) && !fs.existsSync(P(env, 'whisper-venv')));
+  ctl.fail.delete('tar-extract');
+  assert.equal((await statusOf(comp, 'python-env')).errorCode, 'COMPONENT_EXTRACT_FAILED');
+  assert.ok(!fs.existsSync(P(env, 'python')) && noEngineTemp(P(env, 'python')) && !fs.existsSync(P(env, 'whisper-venv')));
 
   ctl.fail.add('venv');
   await run(comp, 'install', 'python-env');
   ctl.fail.delete('venv');
   assert.equal((await statusOf(comp, 'python-env')).errorCode, 'COMPONENT_VENV_FAILED');
-  assert.ok(H.toolLog(ctl).some((l) => l.tool === 'uninstall'), 'Python 已經裝了 → 用安裝程式 /uninstall');
-  assert.ok(!fs.existsSync(P(env, 'python')) && !fs.existsSync(P(env, 'whisper-venv')));
+  assert.ok(!fs.existsSync(P(env, 'python')) && noEngineTemp(P(env, 'python')) && !fs.existsSync(P(env, 'whisper-venv')), '換上的 python\\ 也拿掉');
+  assert.equal((await statusOf(comp, 'python-env')).status, 'failed', '不會變成 TARGET_EXISTS（還原清乾淨了）');
+  assert.equal((await statusOf(comp, 'python-env')).actions.install, true);
 
-  await run(comp, 'install', 'python-env');
-  fs.rmSync(P(env, 'pkg', 'python-3.13.1-amd64.exe'));
-  await run(comp, 'remove', 'python-env');
-  const s = await statusOf(comp, 'python-env');
-  assert.equal(s.status, 'installed');
-  assert.equal(s.errorCode, 'COMPONENT_INSTALLER_MISSING');
-  assert.ok(fs.existsSync(P(env, 'whisper-venv', 'Scripts', 'python.exe')) && fs.existsSync(P(env, 'python', 'python.exe')));
+  // 套件格式不對（沒有 tools/）：什麼都不解
+  const bad = Buffer.from(JSON.stringify({ fakezip: true, entries: { 'python.exe': 'x', 'python.nuspec': 'x' } }));
+  const m = H.fullManifest();
+  m.components['python-env'].files[0] = H.fileEntry('api.nuget.org', '/bad/python.3.13.1.nupkg', bad, 'python.3.13.1.nupkg');
+  withRoutes(t, [['api.nuget.org/bad/python.3.13.1.nupkg', { body: bad }]]);
+  const comp2 = make({ manifest: m });
+  await run(comp2, 'install', 'python-env');
+  assert.equal((await statusOf(comp2, 'python-env')).errorCode, 'COMPONENT_BAD_ARCHIVE');
+  assert.ok(!fs.existsSync(P(env, 'python')) && noEngineTemp(P(env, 'python')));
   assert.ok(!fs.existsSync(jobPath(env)));
 });
 
@@ -629,8 +762,8 @@ test('復原：下載中中斷 → 刪 .part 與暫存，回到沒裝', async (t
     onCrashed: () => { fs.writeFileSync(P(s.env, 'downloads', 'plamo-2b-plamo-2b.gguf.part'), 'half'); },
   });
   assert.equal((await statusOf(comp2, 'plamo-2b')).status, 'missing');
-  assert.ok(downloadsEmpty(s.env));
-  assert.ok(!fs.existsSync(P(s.env, 'plamo', 'models', 'plamo-3-translate-2b-Q4_K_M.gguf.new')));
+  assert.deepEqual(fs.readdirSync(P(s.env, 'downloads')), ['plamo-2b-plamo-2b.gguf'], '半截檔刪掉；驗過的下載留著（重試沿用）');
+  assert.ok(noEngineTemp(P(s.env, 'plamo', 'models', 'plamo-3-translate-2b-Q4_K_M.gguf')));
   assert.ok(!fs.existsSync(jobPath(s.env)));
   assert.deepEqual(m2.held(), []);
 });
@@ -638,11 +771,15 @@ test('復原：下載中中斷 → 刪 .part 與暫存，回到沒裝', async (t
 test('復原：.new 解到一半中斷 → 刪 .new；換上新資料夾、還沒提交就中斷 → 刪掉（不會變成 external）', async (t) => {
   const s = setup(t);
   let r = await crashThenRecover(t, s, 'llama-server', 'extract', {
-    onCrashed: () => { fs.mkdirSync(P(s.env, 'plamo', 'llama.new'), { recursive: true }); fs.writeFileSync(P(s.env, 'plamo', 'llama.new', 'half.dll'), 'x'); },
+    onCrashed: () => { // 解到一半：交易紀錄記下的暫存資料夾裡有半套
+      const tmp = path.join(s.env.root, JSON.parse(fs.readFileSync(jobPath(s.env), 'utf8')).targets[0].tmp);
+      fs.mkdirSync(tmp, { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'half.dll'), 'x');
+    },
   });
   assert.equal((await statusOf(r.comp2, 'llama-server')).status, 'missing');
-  assert.ok(!fs.existsSync(P(s.env, 'plamo', 'llama.new')) && !fs.existsSync(P(s.env, 'plamo', 'llama')));
-  assert.ok(downloadsEmpty(s.env));
+  assert.ok(noEngineTemp(P(s.env, 'plamo', 'llama')) && !fs.existsSync(P(s.env, 'plamo', 'llama')));
+  assert.deepEqual(fs.readdirSync(P(s.env, 'downloads')).sort(), ['llama-server-cudart.zip', 'llama-server-llama-bin.zip'], '驗過的 zip 留著');
 
   r = await crashThenRecover(t, s, 'llama-server', 'selftest');
   const st = await statusOf(r.comp2, 'llama-server');
@@ -658,12 +795,12 @@ test('復原：舊資料夾已改名、新的還沒就位就中斷 → 舊的改
   fs.writeFileSync(P(s.env, 'plamo', 'llama', 'keep.txt'), 'old');
   const comp = s.make({ maintenance: C.createMaintenance(), testHooks: { afterOldRenamed: () => CRASH() } });
   await comp.request('install', { id: 'llama-server', confirm: true });
-  await until(() => fs.existsSync(P(s.env, 'plamo', 'llama.old')) && !fs.existsSync(P(s.env, 'plamo', 'llama')), '舊的改名成 .old');
+  await until(() => engineTemps(P(s.env, 'plamo'), 'llama').some((n) => n.includes('.imt-old-')) && !fs.existsSync(P(s.env, 'plamo', 'llama')), '舊的改名成備份');
   await sleep(30);
   const comp2 = s.make({ maintenance: C.createMaintenance() });
   await comp2.start();
   assert.equal(fs.readFileSync(P(s.env, 'plamo', 'llama', 'keep.txt'), 'utf8'), 'old');
-  assert.ok(!fs.existsSync(P(s.env, 'plamo', 'llama.old')) && !fs.existsSync(P(s.env, 'plamo', 'llama.new')));
+  assert.ok(noEngineTemp(P(s.env, 'plamo', 'llama')) && noEngineTemp(P(s.env, 'plamo', 'llama')));
   assert.equal((await statusOf(comp2, 'llama-server')).errorCode, 'COMPONENT_DAMAGED', '回到中斷前的樣子');
 });
 
@@ -700,12 +837,14 @@ test('復原：狀態寫入前（committing）中斷 → 補寫狀態，是 inst
   assert.ok(!fs.existsSync(jobPath(s.env)));
 });
 
-test('復原：Python 安裝程式跑完、建 venv 時中斷 → /uninstall、刪這次建的 venv 與 python\\', async (t) => {
+test('復原：Python 解好、換上、建 venv 時中斷 → 刪這次建的 venv 與 python\\（不會變成 TARGET_EXISTS）', async (t) => {
   const s = setup(t);
-  const { comp2 } = await crashThenRecover(t, s, 'python-env', 'venv');
-  assert.equal((await statusOf(comp2, 'python-env')).status, 'missing');
-  assert.ok(!fs.existsSync(P(s.env, 'python')) && !fs.existsSync(P(s.env, 'whisper-venv')) && !fs.existsSync(P(s.env, 'pkg', 'python-3.13.1-amd64.exe')));
-  assert.ok(H.toolLog(s.ctl).some((l) => l.tool === 'uninstall'));
+  const { comp2 } = await crashThenRecover(t, s, 'python-env', 'venv', {
+    onCrashed: () => { fs.mkdirSync(P(s.env, 'whisper-venv', 'Lib'), { recursive: true }); fs.writeFileSync(P(s.env, 'whisper-venv', 'pyvenv.cfg'), 'half'); },
+  });
+  const st = await statusOf(comp2, 'python-env');
+  assert.equal(st.status, 'missing', JSON.stringify(st));
+  assert.ok(!fs.existsSync(P(s.env, 'python')) && noEngineTemp(P(s.env, 'python')) && !fs.existsSync(P(s.env, 'whisper-venv')));
 });
 
 test('復原：移除到一半中斷 → 把移除做完', async (t) => {
@@ -721,24 +860,23 @@ test('復原：移除到一半中斷 → 把移除做完', async (t) => {
 
 test('復原做不完 → failed RECOVERY_INCOMPLETE、紀錄留著、別的元件先不能動；修好後按安裝＝先復原再裝', async (t) => {
   const s = setup(t);
-  await crashThenRecover(t, s, 'python-env', 'venv', {
-    onCrashed: () => { fs.rmSync(P(s.env, 'pkg', 'python-3.13.1-amd64.exe')); }, // 安裝程式不見：沒辦法 /uninstall
+  await crashThenRecover(t, s, 'image-render', 'selftest', {
+    prep: async (c) => { await run(c, 'install', 'python-env'); },
+    onCrashed: () => { s.ctl.fail.add('pip-uninstall'); }, // 解除安裝失敗：復原收不完
   });
   const comp = s.make({ maintenance: C.createMaintenance() });
   await comp.start();
-  const st = await statusOf(comp, 'python-env');
+  const st = await statusOf(comp, 'image-render');
   assert.equal(st.status, 'failed');
   assert.equal(st.errorCode, 'RECOVERY_INCOMPLETE');
   assert.equal(st.actions.install, true, '給「修復」（＝重新安裝）');
   assert.ok(fs.existsSync(jobPath(s.env)), '紀錄留著，下次再試');
-  assert.deepEqual((await comp.describe()).recovery, { id: 'python-env' });
+  assert.deepEqual((await comp.describe()).recovery, { id: 'image-render' });
   await expectHttp(comp.request('install', { id: 'llama-server', confirm: true }), 409, 'COMPONENT_RECOVERY_PENDING');
-  // 把安裝程式放回去（模擬使用者修好）→ 安裝：先完成復原，再照常安裝
-  fs.mkdirSync(P(s.env, 'pkg'), { recursive: true });
-  fs.writeFileSync(P(s.env, 'pkg', 'python-3.13.1-amd64.exe'), 'fake');
-  fs.writeFileSync(`${P(s.env, 'pkg', 'python-3.13.1-amd64.exe')}.fake-target`, P(s.env, 'python'));
-  await run(comp, 'install', 'python-env');
-  assert.equal((await statusOf(comp, 'python-env')).status, 'installed');
+  // 修好（解除安裝不再失敗）→ 安裝：先完成復原，再照常安裝
+  s.ctl.fail.delete('pip-uninstall');
+  await run(comp, 'install', 'image-render');
+  assert.equal((await statusOf(comp, 'image-render')).status, 'installed');
   assert.ok(!fs.existsSync(jobPath(s.env)));
 });
 
@@ -764,18 +902,21 @@ test('復原：紀錄裡的子行程還活著 → 先等，等不到才結束它
   assert.deepEqual(killed2, []);
 });
 
-test('啟動時沒有交易紀錄：清掉殘留的 .part、wheel 暫存與 .new，不動已裝好的', async (t) => {
+test('啟動時沒有交易紀錄：清掉殘留的 .part、pip 暫存與引擎的暫存／備份，不動已裝好的；失敗時留下的驗過的下載與 wheels 留著', async (t) => {
   const s = setup(t);
   fs.mkdirSync(P(s.env, 'downloads', 'asr-wheels'), { recursive: true });
+  fs.mkdirSync(P(s.env, 'downloads', 'asr-piptmp'), { recursive: true });
   fs.writeFileSync(P(s.env, 'downloads', 'plamo-2b-x.gguf.part'), 'x');
-  fs.mkdirSync(P(s.env, 'plamo', 'llama.new'), { recursive: true });
+  fs.writeFileSync(P(s.env, 'downloads', 'asr-model.bin'), 'verified');
+  fs.mkdirSync(P(s.env, 'plamo', 'llama.imt-new-0123abcd'), { recursive: true });
   fs.mkdirSync(P(s.env, 'plamo', 'llama'), { recursive: true });
   fs.writeFileSync(P(s.env, 'plamo', 'llama', 'llama-server.exe'), 'x');
-  fs.mkdirSync(P(s.env, 'models', 'whisper', 'large-v3-turbo.new'), { recursive: true });
+  fs.mkdirSync(P(s.env, 'models', 'whisper', 'large-v3-turbo.imt-old-89abcdef'), { recursive: true });
+  fs.mkdirSync(P(s.env, 'python.imt-new-deadbeef'), { recursive: true });
   const comp = s.make();
   await comp.start();
-  assert.ok(downloadsEmpty(s.env));
-  assert.ok(!fs.existsSync(P(s.env, 'plamo', 'llama.new')) && !fs.existsSync(P(s.env, 'models', 'whisper', 'large-v3-turbo.new')));
+  assert.deepEqual(fs.readdirSync(P(s.env, 'downloads')).sort(), ['asr-model.bin', 'asr-wheels']);
+  assert.ok(noEngineTemp(P(s.env, 'plamo', 'llama')) && noEngineTemp(P(s.env, 'models', 'whisper', 'large-v3-turbo')) && noEngineTemp(P(s.env, 'python')), '引擎專用名稱的殘留清掉');
   assert.ok(fs.existsSync(P(s.env, 'plamo', 'llama', 'llama-server.exe')));
 });
 
@@ -971,4 +1112,692 @@ test('log 只寫代號、階段、大小、錯誤碼（不寫路徑、網址）'
   const text = lines.join('\n');
   assert.ok(text.includes('id=llama-server') && text.includes('code=COMPONENT_HASH_MISMATCH'));
   assert.ok(!text.includes(s.env.root) && !text.includes('https://') && !text.includes('huggingface.co'), text);
+});
+
+// ---------------------------------------------------------------------------
+// 第三包的修正（F1–F8）
+// ---------------------------------------------------------------------------
+
+test('F3 語音辨識的自檢涵蓋 worker 真的會用到的匯入：onnxruntime 匯入失敗 → 不顯示「已安裝」、照失敗還原', async (t) => {
+  const { env, ctl, comp } = await withPython(t);
+  ctl.fail.add('import-onnxruntime');
+  await run(comp, 'install', 'asr');
+  const s = await statusOf(comp, 'asr');
+  assert.notEqual(s.status, 'installed');
+  assert.equal(s.errorCode, 'COMPONENT_SELFTEST_FAILED');
+  assert.ok(!readState(env).components.asr);
+  assert.deepEqual(H.readSite(env.root), { pip: '24.0' }, '還原：這次裝的套件都拿掉');
+  assert.ok(!fs.existsSync(P(env, 'models', 'whisper', 'large-v3-turbo')));
+  const codes = H.toolLog(ctl).filter((l) => l.tool === 'selftest').map((l) => l.args[l.args.length - 1]);
+  assert.ok(codes.some((c) => /\bimport faster_whisper, onnxruntime, ctranslate2\b/.test(c) && /from faster_whisper\.vad import get_speech_timestamps/.test(c)), JSON.stringify(codes));
+  ctl.fail.delete('import-onnxruntime');
+  await run(comp, 'install', 'asr');
+  assert.equal((await statusOf(comp, 'asr')).status, 'installed');
+});
+
+test('F4 使用者自己放的 plamo\\llama\\（llama-server.exe 在子資料夾、沒有紀錄）→ TARGET_EXISTS、安裝被擋、內容原封不動；空資料夾不擋', async (t) => {
+  const { env, make } = setup(t);
+  fs.mkdirSync(P(env, 'plamo', 'llama', 'sub'), { recursive: true });
+  fs.writeFileSync(P(env, 'plamo', 'llama', 'sub', 'llama-server.exe'), 'mine');
+  const comp = make();
+  const s = await statusOf(comp, 'llama-server');
+  assert.equal(s.status, 'blocked');
+  assert.deepEqual(s.blockers, ['TARGET_EXISTS']);
+  assert.equal(s.actions.install, false);
+  const hitsFrom = fake.hits.length;
+  await expectHttp(comp.request('install', { id: 'llama-server', confirm: true }), 409, 'COMPONENT_BLOCKED');
+  assert.deepEqual(fake.hits.slice(hitsFrom), [], '沒有下載');
+  assert.deepEqual(fs.readdirSync(P(env, 'plamo', 'llama')), ['sub']);
+  assert.equal(fs.readFileSync(P(env, 'plamo', 'llama', 'sub', 'llama-server.exe'), 'utf8'), 'mine');
+  assert.ok(!fs.existsSync(jobPath(env)));
+
+  fs.rmSync(P(env, 'plamo', 'llama'), { recursive: true });
+  fs.mkdirSync(P(env, 'plamo', 'llama'));
+  const comp2 = make();
+  assert.equal((await statusOf(comp2, 'llama-server')).status, 'missing', '空資料夾不擋');
+  await run(comp2, 'install', 'llama-server');
+  assert.equal((await statusOf(comp2, 'llama-server')).status, 'installed');
+});
+
+test('F4 壞掉的 whisper-venv（沒有 Scripts\\python.exe、沒有紀錄）→ Python 環境 TARGET_EXISTS、安裝被擋、內容原封不動', async (t) => {
+  const { env, make, ctl } = setup(t);
+  fs.mkdirSync(P(env, 'whisper-venv', 'Lib', 'site-packages'), { recursive: true });
+  fs.writeFileSync(P(env, 'whisper-venv', 'pyvenv.cfg'), 'home = elsewhere\n');
+  fs.writeFileSync(P(env, 'whisper-venv', 'Lib', 'site-packages', 'mine.py'), 'x');
+  const comp = make();
+  const s = await statusOf(comp, 'python-env');
+  assert.equal(s.status, 'blocked');
+  assert.deepEqual(s.blockers, ['TARGET_EXISTS']);
+  await expectHttp(comp.request('install', { id: 'python-env', confirm: true }), 409, 'COMPONENT_BLOCKED');
+  assert.equal(fs.readFileSync(P(env, 'whisper-venv', 'pyvenv.cfg'), 'utf8'), 'home = elsewhere\n');
+  assert.ok(fs.existsSync(P(env, 'whisper-venv', 'Lib', 'site-packages', 'mine.py')));
+  assert.ok(!fs.existsSync(P(env, 'python')));
+  assert.deepEqual(H.toolLog(ctl).filter((l) => l.tool !== 'selftest'), [], '沒有跑解壓、venv');
+  // 空的 whisper-venv 不擋
+  fs.rmSync(P(env, 'whisper-venv'), { recursive: true });
+  fs.mkdirSync(P(env, 'whisper-venv'));
+  assert.equal((await statusOf(make(), 'python-env')).status, 'missing');
+});
+
+test('F4 半套的 Whisper 模型資料夾（使用者放的、沒有 installed.json）→ 語音辨識 TARGET_EXISTS、不動它；引擎自己放的（有 installed.json）不擋', async (t) => {
+  const { env, ctl, comp, make } = await withPython(t);
+  const dir = P(env, 'models', 'whisper', 'large-v3-turbo');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'model.bin'), 'user-half');
+  const s = await statusOf(comp, 'asr');
+  assert.equal(s.status, 'blocked');
+  assert.deepEqual(s.blockers, ['TARGET_EXISTS']);
+  const logFrom = H.toolLog(ctl).length;
+  await expectHttp(comp.request('install', { id: 'asr', confirm: true }), 409, 'COMPONENT_BLOCKED');
+  assert.deepEqual(fs.readdirSync(dir), ['model.bin']);
+  assert.equal(fs.readFileSync(path.join(dir, 'model.bin'), 'utf8'), 'user-half');
+  assert.ok(!H.toolLog(ctl).slice(logFrom).some((l) => l.tool.startsWith('pip-download') || l.tool === 'pip-install'));
+
+  // 引擎上次放的（Python 環境重裝後語音辨識的紀錄作廢，但資料夾裡有引擎寫的 installed.json）→ 可以重裝、換掉
+  fs.writeFileSync(path.join(dir, 'installed.json'), JSON.stringify({ model: 'large-v3-turbo', files: [{ path: 'model.bin', size: 9 }] }));
+  const comp2 = make();
+  assert.equal((await statusOf(comp2, 'asr')).status, 'missing');
+  await run(comp2, 'install', 'asr');
+  assert.equal((await statusOf(comp2, 'asr')).status, 'installed');
+  assert.equal(fs.readFileSync(path.join(dir, 'model.bin'), 'utf8'), 'MODEL-BINARY');
+});
+
+test('F5 下載中途失敗 → 驗過的檔留著、半截檔刪掉；再裝一次 → 那個檔不再請求；檔被改壞 → 重新下載；開始別的工作時清掉', async (t) => {
+  const { env, make } = setup(t);
+  const comp = make();
+  const cudart = 'github.com/ggml-org/llama.cpp/releases/download/b1/cudart.zip';
+  const llama = 'github.com/ggml-org/llama.cpp/releases/download/b1/llama-bin.zip';
+  withRoutes(t, [[cudart, { status: 500 }]]);
+  await run(comp, 'install', 'llama-server');
+  const s = await statusOf(comp, 'llama-server');
+  assert.equal(s.errorCode, 'COMPONENT_DOWNLOAD_FAILED');
+  assert.deepEqual(fs.readdirSync(P(env, 'downloads')), ['llama-server-llama-bin.zip']);
+  assert.ok(!fs.existsSync(jobPath(env)));
+
+  fake.routes.set(cudart, originalRoutes.get(cudart));
+  let hitsFrom = fake.hits.length;
+  await run(comp, 'install', 'llama-server');
+  assert.equal((await statusOf(comp, 'llama-server')).status, 'installed');
+  assert.deepEqual(fake.hits.slice(hitsFrom), [cudart], '留著的 llama-bin.zip 沒有再下載');
+  assert.ok(downloadsEmpty(env), '成功後清掉');
+  await run(comp, 'remove', 'llama-server');
+
+  // 留著的檔被改壞（大小一樣、內容不同）→ 雜湊不符就重新下載
+  withRoutes(t, [[cudart, { status: 500 }]]);
+  await run(comp, 'install', 'llama-server');
+  const kept = P(env, 'downloads', 'llama-server-llama-bin.zip');
+  const buf = fs.readFileSync(kept);
+  buf[0] ^= 1;
+  fs.writeFileSync(kept, buf);
+  fake.routes.set(cudart, originalRoutes.get(cudart));
+  hitsFrom = fake.hits.length;
+  await run(comp, 'install', 'llama-server');
+  assert.equal((await statusOf(comp, 'llama-server')).status, 'installed');
+  assert.deepEqual(fake.hits.slice(hitsFrom), [llama, cudart]);
+  await run(comp, 'remove', 'llama-server');
+
+  // 開始別的元件的工作：上次留下的下載清掉
+  withRoutes(t, [[cudart, { status: 500 }]]);
+  await run(comp, 'install', 'llama-server');
+  assert.ok(fs.existsSync(kept));
+  await run(comp, 'install', 'python-env');
+  assert.ok(downloadsEmpty(env), '不屬於這次工作的下載清掉');
+});
+
+test('F5 沿用留著的檔時進度照算；取消 → downloads\\ 清空（含上次留下的）', async (t) => {
+  const { env, make, maintenance } = setup(t);
+  const comp = make();
+  const cudart = 'github.com/ggml-org/llama.cpp/releases/download/b1/cudart.zip';
+  withRoutes(t, [[cudart, { status: 500 }]]);
+  await run(comp, 'install', 'llama-server');
+  assert.deepEqual(fs.readdirSync(P(env, 'downloads')), ['llama-server-llama-bin.zip']);
+  fake.routes.set(cudart, { hang: true, body: H.FILES.cudartZip });
+  await comp.request('install', { id: 'llama-server', confirm: true });
+  await until(() => fs.readdirSync(P(env, 'downloads')).some((n) => n.endsWith('.part')), '.part 出現');
+  const d = await comp.describe();
+  assert.equal(d.job.progress.total, H.FILES.llamaZip.length + H.FILES.cudartZip.length);
+  assert.ok(d.job.progress.done >= H.FILES.llamaZip.length, `沿用的檔算進進度：${JSON.stringify(d.job.progress)}`);
+  await comp.request('cancel', { id: 'llama-server' });
+  await comp._jobPromise();
+  assert.ok(downloadsEmpty(env), '取消後不留東西');
+  assert.equal((await statusOf(comp, 'llama-server')).status, 'missing');
+  assert.deepEqual(maintenance.held(), []);
+});
+
+test('F5 pip download 沒有總時限：一直有進度（wheels 資料夾在長大）就不逾時；連續一段時間沒有進度（沒有輸出、資料夾沒變）才逾時', async (t) => {
+  const { env, ctl, comp } = await withPython(t, { limits: { recoveryPollMs: 10, recoveryWaitMs: 200, pipDownloadIdleMs: 800, progressPollMs: 50 } });
+  ctl.delay['pip-download-trickle'] = 2500; // 總時間超過 idle 上限三倍，但一直有進度
+  await run(comp, 'install', 'image-render');
+  assert.equal((await statusOf(comp, 'image-render')).status, 'installed');
+  await run(comp, 'remove', 'image-render');
+  delete ctl.delay['pip-download-trickle'];
+  ctl.delay['pip-download'] = 2500; // 沒有輸出、沒有進度
+  const t0 = Date.now();
+  await run(comp, 'install', 'image-render');
+  const s = await statusOf(comp, 'image-render');
+  assert.equal(s.errorCode, 'COMPONENT_PIP_FAILED');
+  assert.ok(Date.now() - t0 < 2400, '沒有等到 pip 自己結束就判逾時');
+  assert.deepEqual(H.readSite(env.root), { pip: '24.0' }, '環境不動');
+});
+
+test('F6 移除 pip 元件時，為了別的已安裝元件而留下的共用套件，擁有權轉給那個元件：最後 venv 裡沒有殘留', async (t) => {
+  const { env, comp } = await withPython(t);
+  await run(comp, 'install', 'image-render'); // numpy 記在譯圖名下
+  await run(comp, 'install', 'asr');
+  assert.ok(!readState(env).components.asr.packages.some((p) => p.name === 'numpy'));
+  await run(comp, 'remove', 'image-render');
+  assert.equal(H.readSite(env.root).numpy, '2.1.0', 'numpy 因為語音辨識的鎖定檔要用而留著');
+  assert.ok(readState(env).components.asr.packages.some((p) => p.name === 'numpy' && p.version === '2.1.0'), '擁有權轉給語音辨識');
+  assert.equal((await statusOf(comp, 'asr')).status, 'installed');
+  await run(comp, 'remove', 'asr');
+  assert.deepEqual(H.readSite(env.root), { pip: '24.0' }, '沒有紀錄外的套件留下');
+});
+
+test('F6 移除到一半中斷（已解除安裝、紀錄還沒寫）→ 復原時一樣把擁有權轉過去', async (t) => {
+  const s = setup(t);
+  const c0 = s.make();
+  await run(c0, 'install', 'python-env');
+  await run(c0, 'install', 'image-render');
+  await run(c0, 'install', 'asr');
+  const { comp2 } = await crashThenRecover(t, s, 'image-render', 'committing', { action: 'remove' });
+  assert.ok(!('image-render' in readState(s.env).components));
+  assert.ok(readState(s.env).components.asr.packages.some((p) => p.name === 'numpy'));
+  await run(comp2, 'remove', 'asr');
+  assert.deepEqual(H.readSite(s.env.root), { pip: '24.0' });
+});
+
+test('F7 清單的 extraSources：名稱＋https 網址才收（授權名稱、授權網址選填）；GET 帶出來；沒有就是空陣列', async (t) => {
+  const env = H.makeRoot();
+  t.after(() => fs.rmSync(env.dir, { recursive: true, force: true }));
+  const readRequirements = (n) => fs.readFileSync(path.join(env.reqDir, n), 'utf8');
+  const good = H.fullManifest();
+  good.components.asr.extraSources = [
+    { name: 'Whisper model', url: 'https://huggingface.co/x/y', license: 'MIT', licenseUrl: 'https://huggingface.co/x/y' },
+    { name: 'NVIDIA cuDNN', url: 'https://pypi.org/project/nvidia-cudnn-cu12/' },
+  ];
+  const v = C.validateManifest(good, { readRequirements });
+  assert.equal(v.ok, true, JSON.stringify(v.errors));
+  assert.deepEqual(v.manifest.components.asr.extraSources, good.components.asr.extraSources);
+  const bad = (mutate, pathRe) => {
+    const m = H.fullManifest();
+    m.components.asr.extraSources = [{ name: 'X', url: 'https://example.org/x' }];
+    mutate(m.components.asr);
+    const r = C.validateManifest(m, { readRequirements });
+    assert.equal(r.ok, false, String(pathRe));
+    assert.ok(r.errors.some((e) => pathRe.test(e.path)), `${pathRe} ${JSON.stringify(r.errors)}`);
+  };
+  bad((e) => { e.extraSources[0].url = 'http://example.org/x'; }, /asr\.extraSources\[0\]\.url/);
+  bad((e) => { e.extraSources[0].url = 'javascript:alert(1)'; }, /extraSources\[0\]\.url/);
+  bad((e) => { e.extraSources[0].licenseUrl = 'http://example.org/l'; }, /extraSources\[0\]\.licenseUrl/);
+  bad((e) => { e.extraSources[0].mirror = 'https://x'; }, /extraSources\[0\]\.mirror/);
+  bad((e) => { delete e.extraSources[0].name; }, /extraSources\[0\]\.name/);
+  bad((e) => { e.extraSources[0].license = ''; }, /extraSources\[0\]\.license/);
+  bad((e) => { e.extraSources = 'https://x'; }, /asr\.extraSources$/);
+  bad((e) => { e.extraSources = Array.from({ length: 11 }, () => ({ name: 'X', url: 'https://example.org/x' })); }, /asr\.extraSources$/);
+
+  const { make } = setup(t, {}, { manifest: good });
+  const by = Object.fromEntries((await make().describe()).components.map((c) => [c.id, c]));
+  assert.deepEqual(by.asr.extraSources, good.components.asr.extraSources);
+  assert.deepEqual(by['plamo-2b'].extraSources, []);
+});
+
+// ---- F8 本機翻譯的暖機 ----
+// spawn：llama-server 帶 -m（暖機）時記下行程；HTTP：假的 /health 與 /completion（不開埠、不啟動真的 llama-server）
+function warmupSetup(t, { health = (n) => (n >= 2 ? 200 : 503), completion = async () => ({ status: 200, json: { content: 'こんにちは。' } }), extra = {}, cfg } = {}) {
+  const served = [];
+  const calls = [];
+  const lines = [];
+  const base = setup(t, {
+    log: { info: (s) => lines.push(s), warn: (s) => lines.push(s) },
+    freePort: async () => 45678,
+    getConfig: () => cfg || defaultConfig(),
+    warmupHttp: async (req) => {
+      calls.push(req);
+      if (req.pathname === '/health') return { status: health(calls.filter((c) => c.pathname === '/health').length, req), json: null };
+      return completion(req);
+    },
+    ...extra,
+  });
+  const realSpawn = H.fakeSpawn(base.ctl);
+  const comp = base.make({
+    spawn: (cmd, args, opts) => {
+      const c = realSpawn(cmd, args, opts);
+      if (args.includes('-m')) served.push({ child: c, cmd, args, opts });
+      return c;
+    },
+  });
+  const warmLines = () => lines.filter((l) => l.includes('component-warmup'));
+  const allExited = () => served.every((x) => x.child.exitCode !== null || x.child.signalCode !== null);
+  return { ...base, comp, served, calls, lines, warmLines, allExited };
+}
+
+test('F8 裝好 llama-server（受管位置已有模型）→ 提交之後用產品的命令列暖機一次：等 /health、送一次短的 /completion、結束行程；格數照設定', async (t) => {
+  const cfg = defaultConfig();
+  const w = warmupSetup(t, {
+    cfg: { ...cfg, plamo: { ...cfg.plamo, size: '8b', parallel: 2 } },
+    extra: { childMarker: () => 'imt-inst-0123456789ab' },
+  });
+  fs.mkdirSync(P(w.env, 'plamo', 'models'), { recursive: true });
+  fs.writeFileSync(P(w.env, 'plamo', 'models', 'plamo-3-translate-8b-Q4_K_M.gguf'), 'manual-8b');
+  let phaseAtHealth = null;
+  let stateAtHealth = null;
+  const origHealthCount = w.calls.length;
+  await w.comp.request('install', { id: 'llama-server', confirm: true });
+  await until(() => w.calls.length > origHealthCount, '開始暖機');
+  phaseAtHealth = (await w.comp.describe()).job;
+  stateAtHealth = fs.existsSync(statePath(w.env)) ? readState(w.env).components : {};
+  await w.comp._jobPromise();
+  assert.equal(phaseAtHealth.phase, 'selftest', '暖機期間的階段沿用 selftest');
+  assert.equal(phaseAtHealth.cancellable, false, '已提交：暖機不能取消');
+  assert.ok(stateAtHealth['llama-server'], '暖機在提交之後（已經是已安裝）');
+  assert.equal((await statusOf(w.comp, 'llama-server')).status, 'installed');
+  assert.equal(w.served.length, 1);
+  const sv = w.served[0];
+  assert.equal(sv.cmd, P(w.env, 'plamo', 'llama', 'llama-server.exe'));
+  assert.deepEqual(sv.args, ['-m', P(w.env, 'plamo', 'models', 'plamo-3-translate-8b-Q4_K_M.gguf'), '-ngl', '99', '-c', '8192', '-np', '2',
+    '--host', '127.0.0.1', '--port', '45678', '--no-webui', '--alias', 'imt-inst-0123456789ab']);
+  assert.deepEqual(sv.opts.stdio, ['ignore', 'pipe', 'pipe']);
+  assert.equal(sv.opts.shell, false);
+  assert.deepEqual(w.calls.map((c) => c.pathname), ['/health', '/health', '/completion']);
+  const body = w.calls[2].body;
+  assert.match(body.prompt, /^<\|plamo:tag\|>dataset<\|plamo:msg\|>translation<\|plamo:tag\|>input<\|plamo:msg\|>/);
+  assert.equal(body.temperature, 0);
+  assert.ok(body.n_predict > 0 && body.n_predict <= 32);
+  assert.ok(w.calls.every((c) => c.port === 45678));
+  assert.ok(w.allExited(), '暖機行程結束了');
+  assert.equal(w.warmLines().length, 1);
+  assert.match(w.warmLines()[0], /id=llama-server component-warmup ok=true loadMs=\d+ inferMs=\d+ ms=\d+/);
+  assert.ok(!fs.existsSync(jobPath(w.env)));
+});
+
+test('F8 只有 llama-server.exe、沒有模型 → 不暖機；接著裝 PLaMo 2B → 用剛裝的那個模型暖機（設定選 8B 也一樣）', async (t) => {
+  const cfg = defaultConfig();
+  const w = warmupSetup(t, { cfg: { ...cfg, plamo: { ...cfg.plamo, size: '8b' } } });
+  await run(w.comp, 'install', 'llama-server');
+  assert.equal((await statusOf(w.comp, 'llama-server')).status, 'installed');
+  assert.equal(w.served.length, 0, '只有一邊：不暖機');
+  assert.deepEqual(w.calls, []);
+  await run(w.comp, 'install', 'plamo-2b');
+  assert.equal((await statusOf(w.comp, 'plamo-2b')).status, 'installed');
+  assert.equal(w.served.length, 1);
+  assert.equal(w.served[0].args[1], P(w.env, 'plamo', 'models', 'plamo-3-translate-2b-Q4_K_M.gguf'));
+  const np = cfg.plamo.parallel; // 設定的格數（預設設定的值）
+  assert.deepEqual(w.served[0].args.slice(4, 8), ['-c', String(4096 * np), '-np', String(np)], '格數照設定');
+  assert.ok(w.allExited());
+  assert.match(w.warmLines().pop(), /id=plamo-2b component-warmup ok=true/);
+});
+
+test('F8 暖機失敗不算安裝失敗：/health 一直不是 200（上限到）、/completion 回錯 → 照常提交，寫一行 ok=false 紀錄，行程收掉', async (t) => {
+  const w = warmupSetup(t, { health: () => 503, extra: { limits: { recoveryPollMs: 10, recoveryWaitMs: 200, warmupHealthMs: 300, warmupPollMs: 20 } } });
+  await run(w.comp, 'install', 'llama-server');
+  await run(w.comp, 'install', 'plamo-2b');
+  assert.equal((await statusOf(w.comp, 'plamo-2b')).status, 'installed');
+  assert.match(w.warmLines().pop(), /id=plamo-2b component-warmup ok=false reason=health-timeout ms=\d+/);
+  assert.ok(w.allExited());
+  assert.ok(readState(w.env).components['plamo-2b']);
+
+  const w2 = warmupSetup(t, { completion: async () => ({ status: 500, json: null }) });
+  await run(w2.comp, 'install', 'llama-server');
+  await run(w2.comp, 'install', 'plamo-2b');
+  assert.equal((await statusOf(w2.comp, 'plamo-2b')).status, 'installed');
+  assert.match(w2.warmLines().pop(), /ok=false reason=infer-status-500 loadMs=\d+ inferMs=\d+/);
+  assert.ok(w2.allExited());
+});
+
+test('F8 沒有實例 marker（childMarker 回空值）→ 不啟動暖機行程（之後認不出來、清不掉），照常提交', async (t) => {
+  const w = warmupSetup(t, { extra: { childMarker: () => null } });
+  await run(w.comp, 'install', 'llama-server');
+  await run(w.comp, 'install', 'plamo-2b');
+  assert.equal((await statusOf(w.comp, 'plamo-2b')).status, 'installed');
+  assert.equal(w.served.length, 0);
+  assert.match(w.warmLines().pop(), /ok=false reason=no-instance/);
+});
+
+// ---------------------------------------------------------------------------
+// 第二輪修正（R1–R9）
+// ---------------------------------------------------------------------------
+
+test('R1 使用者自己的 plamo\\llama.old（沒有紀錄）：裝 llama-server 失敗、成功各一次，那個資料夾都原封不動', async (t) => {
+  const { env, make, ctl } = setup(t);
+  const old = P(env, 'plamo', 'llama.old');
+  fs.mkdirSync(old, { recursive: true });
+  fs.writeFileSync(path.join(old, 'mine.txt'), 'mine');
+  const comp = make();
+  ctl.fail.add('llama-version'); // 自檢失敗 → 還原
+  await run(comp, 'install', 'llama-server');
+  ctl.fail.delete('llama-version');
+  assert.equal((await statusOf(comp, 'llama-server')).errorCode, 'COMPONENT_SELFTEST_FAILED');
+  assert.ok(!fs.existsSync(P(env, 'plamo', 'llama')), '還原時沒有把使用者的 llama.old 搬回受管位置');
+  assert.deepEqual(fs.readdirSync(old), ['mine.txt']);
+  await run(comp, 'install', 'llama-server');
+  assert.equal((await statusOf(comp, 'llama-server')).status, 'installed');
+  assert.deepEqual(fs.readdirSync(old), ['mine.txt'], '成功後的清理沒有刪掉使用者的 llama.old');
+  assert.equal(fs.readFileSync(path.join(old, 'mine.txt'), 'utf8'), 'mine');
+});
+
+test('R1 使用者自己的 whisper-venv.old 在：移除 Python 環境照常成功，那個資料夾不動', async (t) => {
+  const { env, comp } = await withPython(t);
+  const old = P(env, 'whisper-venv.old');
+  fs.mkdirSync(old, { recursive: true });
+  fs.writeFileSync(path.join(old, 'keep.txt'), 'keep');
+  await run(comp, 'remove', 'python-env');
+  const s = await statusOf(comp, 'python-env');
+  assert.equal(s.status, 'missing', JSON.stringify(s));
+  assert.equal(s.errorCode, null);
+  assert.ok(!fs.existsSync(P(env, 'whisper-venv')) && !fs.existsSync(P(env, 'python')));
+  assert.equal(fs.readFileSync(path.join(old, 'keep.txt'), 'utf8'), 'keep');
+  assert.ok(!fs.existsSync(jobPath(env)));
+});
+
+test('R1 啟動清理不刪使用者的 python.new、llama.new（沒有交易紀錄認領的不是引擎的）', async (t) => {
+  const s = setup(t);
+  for (const d of [P(s.env, 'python.new'), P(s.env, 'plamo', 'llama.new')]) {
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'mine.txt'), 'mine');
+  }
+  const comp = s.make();
+  await comp.start();
+  assert.ok(fs.existsSync(P(s.env, 'python.new', 'mine.txt')));
+  assert.ok(fs.existsSync(P(s.env, 'plamo', 'llama.new', 'mine.txt')));
+});
+
+test('R1 要換上的位置在檢查之後才冒出沒有紀錄的東西 → 換上前再確認一次、擋下（COMPONENT_BLOCKED），使用者的檔不動', async (t) => {
+  const { env, make } = setup(t, {
+    testHooks: {
+      onPhase: (p, j) => {
+        if (p === 'download' && j.id === 'llama-server') {
+          fs.mkdirSync(P(env, 'plamo', 'llama'), { recursive: true });
+          fs.writeFileSync(P(env, 'plamo', 'llama', 'mine.txt'), 'mine');
+        }
+      },
+    },
+  });
+  const comp = make();
+  await run(comp, 'install', 'llama-server');
+  const s = await statusOf(comp, 'llama-server');
+  assert.equal(s.errorCode, 'COMPONENT_BLOCKED', JSON.stringify(s));
+  assert.deepEqual(fs.readdirSync(P(env, 'plamo', 'llama')), ['mine.txt']);
+  assert.equal(fs.readFileSync(P(env, 'plamo', 'llama', 'mine.txt'), 'utf8'), 'mine');
+});
+
+test('R1 原始的檔案系統錯誤碼（EPERM 等）對應成 COMPONENT_*，不直接露出', async (t) => {
+  const { make } = setup(t, {
+    testHooks: { onPhase: (p, j) => { if (p === 'removing' && j.id === 'plamo-2b') throw Object.assign(new Error('locked'), { code: 'EPERM' }); } },
+  });
+  const comp = make();
+  await run(comp, 'install', 'llama-server');
+  await run(comp, 'install', 'plamo-2b');
+  await run(comp, 'remove', 'plamo-2b');
+  const s = await statusOf(comp, 'plamo-2b');
+  assert.equal(s.errorCode, 'COMPONENT_FILE_LOCKED', JSON.stringify(s));
+});
+
+test('R2 暖機中關伺服器 → 只收掉暖機行程；元件維持已安裝、下載照成功的規則清掉、沒有留下交易紀錄', async (t) => {
+  const w = warmupSetup(t, { health: () => 503 });
+  await run(w.comp, 'install', 'llama-server');
+  await w.comp.request('install', { id: 'plamo-2b', confirm: true });
+  await until(() => w.calls.length > 0, '開始暖機');
+  await w.comp.close();
+  assert.ok(w.allExited(), '暖機行程收掉');
+  assert.ok(readState(w.env).components['plamo-2b'], '已提交');
+  assert.ok(fs.existsSync(P(w.env, 'plamo', 'models', 'plamo-3-translate-2b-Q4_K_M.gguf')));
+  assert.equal((await statusOf(w.comp, 'plamo-2b')).status, 'installed');
+  assert.ok(downloadsEmpty(w.env));
+  assert.ok(!fs.existsSync(jobPath(w.env)));
+  assert.match(w.warmLines().pop(), /ok=false reason=cancelled/);
+});
+
+test('R3 語音辨識自檢失敗（模型檔已搬進資料夾）→ 模型檔搬回 downloads\\；再裝一次不再請求', async (t) => {
+  const { env, ctl, comp } = await withPython(t);
+  ctl.fail.add('selftest');
+  await run(comp, 'install', 'asr');
+  ctl.fail.delete('selftest');
+  assert.equal((await statusOf(comp, 'asr')).errorCode, 'COMPONENT_SELFTEST_FAILED');
+  const names = fs.readdirSync(P(env, 'downloads'));
+  for (const n of C.WHISPER_MODEL_FILES) assert.ok(names.includes(`asr-${n}`), `${n}：${JSON.stringify(names)}`);
+  assert.ok(!fs.existsSync(P(env, 'models', 'whisper', 'large-v3-turbo')));
+  const hitsFrom = fake.hits.length;
+  await run(comp, 'install', 'asr');
+  assert.equal((await statusOf(comp, 'asr')).status, 'installed');
+  assert.deepEqual(fake.hits.slice(hitsFrom).filter((h) => h.startsWith('huggingface.co')), [], '模型檔沒有再下載');
+});
+
+test('R3 PLaMo 模型換上後、提交前中斷 → 啟動復原把檔搬回 downloads\\；再裝一次不再請求', async (t) => {
+  const s = setup(t);
+  const { comp2 } = await crashThenRecover(t, s, 'plamo-2b', 'selftest', { prep: async (c) => { await run(c, 'install', 'llama-server'); } });
+  assert.ok(!fs.existsSync(P(s.env, 'plamo', 'models', 'plamo-3-translate-2b-Q4_K_M.gguf')));
+  assert.deepEqual(fs.readdirSync(P(s.env, 'downloads')), ['plamo-2b-plamo-2b.gguf']);
+  const hitsFrom = fake.hits.length;
+  await run(comp2, 'install', 'plamo-2b');
+  assert.equal((await statusOf(comp2, 'plamo-2b')).status, 'installed');
+  assert.deepEqual(fake.hits.slice(hitsFrom), []);
+});
+
+test('R4 pip download／install 都帶 --no-cache-dir（--isolated 不會關掉使用者的 HTTP 快取）', async (t) => {
+  const { ctl, comp } = await withPython(t);
+  await run(comp, 'install', 'image-render');
+  const pips = H.toolLog(ctl).filter((l) => l.tool === 'pip-download' || l.tool === 'pip-install');
+  assert.deepEqual(pips.map((l) => l.tool).sort(), ['pip-download', 'pip-install']);
+  for (const l of pips) assert.ok(l.args.includes('--no-cache-dir'), `${l.tool} ${JSON.stringify(l.args)}`);
+});
+
+test('R5 LOW_DISK 扣掉已保留的下載：重試時大半已在磁碟上就不擋', async (t) => {
+  let free = 1e12;
+  const { env, make } = setup(t, { diskFree: () => free });
+  const comp = make();
+  const cudart = 'github.com/ggml-org/llama.cpp/releases/download/b1/cudart.zip';
+  withRoutes(t, [[cudart, { status: 500 }]]);
+  await run(comp, 'install', 'llama-server');
+  assert.ok(fs.existsSync(P(env, 'downloads', 'llama-server-llama-bin.zip')));
+  // 剩餘空間：夠「還沒下載的 cudart＋安裝後大小＋1 GB」，不夠整包重新下載
+  free = 1024 ** 3 + 1000 + H.FILES.cudartZip.length + 1;
+  const s = await statusOf(comp, 'llama-server');
+  assert.ok(!s.blockers.includes('LOW_DISK'), JSON.stringify(s.blockers));
+  assert.equal(s.actions.install, true);
+});
+
+test('R6 暖機行程在收尾期限內沒結束 → 不清掉行程紀錄（交易紀錄留著），元件已提交；之後的啟動復原把它收掉', async (t) => {
+  const w = warmupSetup(t, {
+    extra: { killTree: async () => { /* 收不掉 */ }, limits: { recoveryPollMs: 10, recoveryWaitMs: 50, warmupKillWaitMs: 100 } },
+  });
+  t.after(() => { for (const x of w.served) { try { x.child.kill(); } catch { /* 已結束 */ } } });
+  await run(w.comp, 'install', 'llama-server');
+  await run(w.comp, 'install', 'plamo-2b');
+  assert.equal((await statusOf(w.comp, 'plamo-2b')).status, 'installed');
+  assert.ok(readState(w.env).components['plamo-2b']);
+  assert.ok(fs.existsSync(jobPath(w.env)), '交易紀錄留著（待收尾）');
+  const j = JSON.parse(fs.readFileSync(jobPath(w.env), 'utf8'));
+  assert.equal(j.child && j.child.pid, w.served[0].child.pid, '行程紀錄沒有被清掉');
+  const killed = [];
+  const comp2 = w.make({
+    listProcesses: async () => (killed.length ? [] : [{ pid: j.child.pid, createdAt: j.child.startedAt }]),
+    killProcess: async (pid) => { killed.push(pid); try { w.served[0].child.kill(); } catch { /* 已結束 */ } },
+  });
+  await comp2.start();
+  assert.deepEqual(killed, [j.child.pid]);
+  assert.ok(!fs.existsSync(jobPath(w.env)));
+  assert.equal((await statusOf(comp2, 'plamo-2b')).status, 'installed', '復原不會把已提交的元件還原');
+});
+
+test('R7 暖機收尾呼叫 killTree 時帶 spawnedAt（Windows 上才不會記「缺啟動時間」的假警告）', async (t) => {
+  const got = [];
+  const w = warmupSetup(t, { extra: { killTree: async (child, opts) => { got.push(opts || {}); try { child.kill(); } catch { /* 已結束 */ } } } });
+  await run(w.comp, 'install', 'llama-server');
+  await run(w.comp, 'install', 'plamo-2b');
+  assert.equal(w.served.length, 1);
+  assert.ok(got.some((o) => Number.isFinite(o.spawnedAt) && o.log), JSON.stringify(got.map((o) => Object.keys(o))));
+});
+
+test('R8 預先存在的空 whisper-venv\\ ＋ Python 環境安裝失敗 → 還原時連填進去的 venv 一起拿掉（不會變成 external 卡住）', async (t) => {
+  const { env, make, ctl } = setup(t);
+  fs.mkdirSync(P(env, 'whisper-venv'));
+  const comp = make();
+  ctl.fail.add('selftest');
+  await run(comp, 'install', 'python-env');
+  ctl.fail.delete('selftest');
+  const s = await statusOf(comp, 'python-env');
+  assert.equal(s.errorCode, 'COMPONENT_SELFTEST_FAILED');
+  assert.notEqual(s.status, 'external');
+  assert.ok(!fs.existsSync(P(env, 'whisper-venv', 'Scripts', 'python.exe')));
+  assert.equal(s.actions.install, true);
+});
+
+test('R9 Python 環境安裝到一半（venv 已建、還沒提交）時讀狀態：圖片套件、語音辨識不會顯示成 external', async (t) => {
+  let seen = null;
+  let comp = null;
+  const { make } = setup(t, {
+    testHooks: {
+      onPhase: async (p, j) => {
+        if (p === 'selftest' && j.id === 'python-env') seen = Object.fromEntries((await comp.describe()).components.map((c) => [c.id, c]));
+      },
+    },
+  });
+  comp = make();
+  await run(comp, 'install', 'python-env');
+  assert.ok(seen, '有讀到中間狀態');
+  assert.equal(seen['python-env'].status, 'installing');
+  for (const id of ['image-render', 'asr']) {
+    assert.notEqual(seen[id].status, 'external', id);
+    assert.ok(!seen[id].blockers.includes('EXTERNAL_ENV'), `${id} ${JSON.stringify(seen[id].blockers)}`);
+  }
+  assert.equal((await statusOf(comp, 'image-render')).status, 'missing', '裝完後照常');
+});
+
+// ---------------------------------------------------------------------------
+// 第三輪（T1–T7）
+// ---------------------------------------------------------------------------
+
+test('T1 舊格式的交易紀錄（targets 沒有 tmp／bak）：提交前、cleanup 階段的復原都能做完', async (t) => {
+  const s = setup(t);
+  const llama = path.join('plamo', 'llama');
+  // 提交前（selftest）：新資料夾已換上、目標原本不存在 → 拿掉
+  fs.mkdirSync(P(s.env, 'plamo', 'llama'), { recursive: true });
+  fs.writeFileSync(P(s.env, 'plamo', 'llama', 'llama-server.exe'), 'x');
+  fs.mkdirSync(P(s.env, 'components'), { recursive: true });
+  fs.writeFileSync(jobPath(s.env), JSON.stringify({ v: 1, id: 'llama-server', action: 'install', phase: 'selftest', written: true,
+    targets: [{ path: llama, kind: 'dir', existed: false, swapped: true }] }));
+  const c1 = s.make({ maintenance: C.createMaintenance() });
+  await c1.start();
+  assert.ok(!fs.existsSync(jobPath(s.env)), '復原做完');
+  assert.ok(!fs.existsSync(P(s.env, 'plamo', 'llama')));
+  assert.equal((await statusOf(c1, 'llama-server')).status, 'missing');
+  // cleanup 階段：補寫紀錄、刪掉那份紀錄自己認領的 <目標>.old
+  fs.mkdirSync(P(s.env, 'plamo', 'llama'), { recursive: true });
+  fs.writeFileSync(P(s.env, 'plamo', 'llama', 'llama-server.exe'), 'x');
+  fs.mkdirSync(P(s.env, 'plamo', 'llama.old'), { recursive: true });
+  fs.writeFileSync(jobPath(s.env), JSON.stringify({ v: 1, id: 'llama-server', action: 'install', phase: 'cleanup', written: true,
+    commit: { version: 'b1', installedAt: '2026-12-11T00:00:00.000Z' }, targets: [{ path: llama, kind: 'dir', existed: true, swapped: true }] }));
+  const c2 = s.make({ maintenance: C.createMaintenance() });
+  await c2.start();
+  assert.ok(!fs.existsSync(jobPath(s.env)), '復原做完');
+  assert.ok(readState(s.env).components['llama-server']);
+  assert.ok(!fs.existsSync(P(s.env, 'plamo', 'llama.old')));
+  assert.equal((await statusOf(c2, 'llama-server')).status, 'installed');
+});
+
+test('T2 交易紀錄的 tag 不合格式（含 ..\\）：移除的復原不會刪到根目錄外面', async (t) => {
+  const s = setup(t);
+  const c0 = s.make();
+  await run(c0, 'install', 'llama-server');
+  await run(c0, 'install', 'plamo-2b');
+  const victim = path.join(s.env.dir, 'victim');
+  fs.mkdirSync(victim, { recursive: true });
+  fs.writeFileSync(path.join(victim, 'keep.txt'), 'keep');
+  const sep = path.sep;
+  fs.writeFileSync(jobPath(s.env), JSON.stringify({ v: 1, id: 'plamo-2b', action: 'remove', phase: 'removing', written: true,
+    tag: `${sep}..${sep}..${sep}..${sep}..${sep}victim`, remove: { kind: 'file' } }));
+  const c1 = s.make({ maintenance: C.createMaintenance() });
+  await c1.start();
+  assert.equal(fs.readFileSync(path.join(victim, 'keep.txt'), 'utf8'), 'keep', '根目錄外的東西沒被刪');
+  assert.ok(!fs.existsSync(P(s.env, 'plamo', 'models', 'plamo-3-translate-2b-Q4_K_M.gguf')), '移除照常做完');
+  assert.ok(!fs.existsSync(jobPath(s.env)));
+});
+
+test('T3 在 extract 階段才冒出使用者的資料夾（加入目標之後）→ 換上的當下再確認、擋下，那個資料夾原封不動', async (t) => {
+  const { env, make } = setup(t, {
+    testHooks: {
+      onPhase: (p, j) => {
+        if (p === 'extract' && j.id === 'llama-server') {
+          fs.mkdirSync(P(env, 'plamo', 'llama'), { recursive: true });
+          fs.writeFileSync(P(env, 'plamo', 'llama', 'mine.txt'), 'mine');
+        }
+      },
+    },
+  });
+  const comp = make();
+  await run(comp, 'install', 'llama-server');
+  const s = await statusOf(comp, 'llama-server');
+  assert.notEqual(s.status, 'installed');
+  assert.equal(s.errorCode, 'COMPONENT_BLOCKED', JSON.stringify(s));
+  assert.deepEqual(fs.readdirSync(P(env, 'plamo', 'llama')), ['mine.txt']);
+  assert.equal(fs.readFileSync(P(env, 'plamo', 'llama', 'mine.txt'), 'utf8'), 'mine');
+});
+
+test('T4 搬回下載夾失敗一次、舊檔已還原回目標之後再跑復原 → 舊的模型檔完整（不會被當成這次的下載搬走）', async (t) => {
+  const s = setup(t);
+  const target = P(s.env, 'plamo', 'models', 'plamo-3-translate-2b-Q4_K_M.gguf');
+  await crashThenRecover(t, s, 'plamo-2b', 'selftest', {
+    prep: async (c) => {
+      await run(c, 'install', 'llama-server');
+      await run(c, 'install', 'plamo-2b');
+      // 修復的情境：紀錄的大小對不上（壞了），目標裡是舊檔
+      const st = readState(s.env);
+      st.components['plamo-2b'].size = 999;
+      fs.writeFileSync(statePath(s.env), JSON.stringify(st));
+      fs.writeFileSync(target, 'OLD');
+    },
+    onCrashed: () => { // 下載夾變成一個檔：搬回一定失敗
+      fs.rmSync(P(s.env, 'downloads'), { recursive: true, force: true });
+      fs.writeFileSync(P(s.env, 'downloads'), 'not a dir');
+    },
+  });
+  assert.equal(fs.readFileSync(target, 'utf8'), 'OLD', '第一次復原：舊檔還原回目標');
+  fs.rmSync(P(s.env, 'downloads'), { force: true });
+  const c3 = s.make({ maintenance: C.createMaintenance() });
+  await c3.start();
+  assert.equal(fs.readFileSync(target, 'utf8'), 'OLD', '再跑一次復原：舊檔仍在');
+  assert.ok(!fs.existsSync(P(s.env, 'downloads', 'plamo-2b-plamo-2b.gguf')), '舊檔沒有被搬進下載夾');
+  assert.ok(!fs.existsSync(jobPath(s.env)));
+});
+
+test('T5 別的元件留下、開工時會被清掉的下載算回可用空間（不因此被 LOW_DISK 擋）', async (t) => {
+  let free = 1e12;
+  const { env, make } = setup(t, { diskFree: () => free });
+  const comp = make();
+  withRoutes(t, [['github.com/ggml-org/llama.cpp/releases/download/b1/cudart.zip', { status: 500 }]]);
+  await run(comp, 'install', 'llama-server'); // llama-bin.zip 留在下載夾
+  assert.ok(fs.existsSync(P(env, 'downloads', 'llama-server-llama-bin.zip')));
+  // 裝 Python 環境時這個 zip 會被清掉：剩餘空間差它一點不夠，算回去就夠
+  free = 1024 ** 3 + 1000 + H.FILES.pythonNupkg.length + 1 - H.FILES.llamaZip.length;
+  const s = await statusOf(comp, 'python-env');
+  assert.ok(!s.blockers.includes('LOW_DISK'), JSON.stringify(s.blockers));
+});
+
+test('T6 提交之後不能取消：暖機中按取消 → 409 COMPONENT_NOT_CANCELLABLE（不記下延後取消）、沒有取消鈕；元件照常裝好', async (t) => {
+  const w = warmupSetup(t, { health: () => 503, extra: { limits: { recoveryPollMs: 10, recoveryWaitMs: 200, warmupHealthMs: 600, warmupPollMs: 20 } } });
+  await run(w.comp, 'install', 'llama-server');
+  await w.comp.request('install', { id: 'plamo-2b', confirm: true });
+  await until(() => w.calls.length > 0, '開始暖機');
+  const c = await statusOf(w.comp, 'plamo-2b');
+  assert.equal(c.job.cancellable, false);
+  assert.equal(c.actions.cancel, false, '設定頁不出現取消鈕');
+  await expectHttp(w.comp.request('cancel', { id: 'plamo-2b' }), 409, 'COMPONENT_NOT_CANCELLABLE');
+  assert.equal((await w.comp.describe()).job.cancelRequested, false, '沒有記下延後取消');
+  await w.comp._jobPromise();
+  const s = await statusOf(w.comp, 'plamo-2b');
+  assert.equal(s.status, 'installed');
+  assert.equal(s.errorCode, null);
+  assert.match(w.warmLines().pop(), /reason=health-timeout/, '暖機照自己的期限結束，不是被取消');
+});
+
+test('T7 runTool 收尾（取消 pip download）呼叫 killTree 時帶 spawnedAt', async (t) => {
+  const got = [];
+  const { ctl, comp } = await withPython(t, { killTree: async (child, opts) => { got.push(opts || {}); try { child.kill(); } catch { /* 已結束 */ } } });
+  ctl.delay['pip-download'] = 5000;
+  await comp.request('install', { id: 'image-render', confirm: true });
+  await until(async () => (await comp.describe()).job?.phase === 'pip-download', 'pip-download');
+  await comp.request('cancel', { id: 'image-render' });
+  await comp._jobPromise();
+  assert.ok(got.length > 0);
+  assert.ok(got.every((o) => Number.isFinite(o.spawnedAt) && o.log), JSON.stringify(got.map((o) => Object.keys(o))));
 });

@@ -312,6 +312,8 @@ async function createServer(options = {}) {
   // 可選元件的維護鎖（components.js）：安裝、移除、還原期間鎖住 venv／whisper-model／plamo，
   // 會啟動那些子行程的功能（語音辨識、譯圖、本機翻譯）先問鎖；沒有工作時永遠是空的，行為和以前相同
   const maintenance = createMaintenance();
+  // 可選元件的根目錄只解析一次：安裝引擎與語音辨識（要不要帶 --model-dir）用同一個，不會一邊看測試／自訂的根目錄、一邊看預設位置
+  const componentsRoot = componentsOptions.root || null;
   const venvLocked = () => maintenance.locked('venv');
   const whisperLocked = () => maintenance.locked('venv') || maintenance.locked('whisper-model');
   const plamoLocked = () => maintenance.locked('plamo');
@@ -455,6 +457,7 @@ async function createServer(options = {}) {
     ...(liveWorkerCommand ? { workerCommand: liveWorkerCommand } : {}), limits: liveLimits.whisper,
     ...(childMarker ? { childMarker } : {}),
     maintenance: whisperLocked,
+    managedRoot: componentsRoot,
   });
   const liveTranslator = createLiveTranslator({
     getConfig: () => store.get(), resolveCommand, killTree: killFn, log, env: extraChildEnv, track: children,
@@ -468,7 +471,7 @@ async function createServer(options = {}) {
   // 可選元件（plans/imt-lite-dist-stage2.md）：建構時同步讀交易紀錄、有就先鎖住資源（任何功能啟動子行程之前），
   // 監聽之後才在背景復原。使用中的判斷與「停掉閒置的常駐行程」由這裡提供
   const components = createComponents({
-    root: null, log, maintenance, getConfig: () => store.get(),
+    log, maintenance, getConfig: () => store.get(),
     ...(childMarker ? { childMarker } : {}),
     hooks: {
       inUse: (r) => {
@@ -496,6 +499,7 @@ async function createServer(options = {}) {
       },
     },
     ...componentsOptions,
+    root: componentsRoot,
   });
   // 鎖放開（工作結束、復原完成）：本機翻譯照設定重新載入（停掉的是閒置的常駐行程，選了 PLaMo 的功能還在）
   maintenance.onRelease((freed) => {
