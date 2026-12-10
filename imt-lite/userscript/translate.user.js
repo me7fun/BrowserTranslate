@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.46
+// @version      0.15.47
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.46';
+const VERSION = '0.15.47';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -4833,18 +4833,70 @@ function createLiveChunker(rate) {
 }
 
 // /poll 的回應 → { state, errorCode, cursor, items }（伺服器說這次沒有實例 → 多帶 noInstance: true）；形狀不對回 null
+// 暫定字幕（plans/imt-lite-live-interim.md）：伺服器有帶整數的 interimRev（這個會話啟用了暫定）才多帶 interimRev 與 interim
+// （null，或 { uttId, src, dst, lang, audioMs, whisperMs, firstSentAt }；形狀不對當 null）；項目的 uttId、firstSentAt、lastSentAt 有才帶
 function livePollView(j) {
   if (!isObj(j) || typeof j.state !== 'string' || !Number.isInteger(j.cursor) || !Array.isArray(j.items)) return null;
   const str = (v) => (typeof v === 'string' ? v : '');
+  const num = (v) => (Number.isFinite(v) ? v : null);
   const items = [];
   for (const it of j.items) {
     if (!isObj(it) || !Number.isInteger(it.id)) return null;
-    items.push({ id: it.id, src: str(it.src), dst: str(it.dst), lang: str(it.lang), skipped: it.skipped === true, error: str(it.error), reason: str(it.reason) });
+    const o = { id: it.id, src: str(it.src), dst: str(it.dst), lang: str(it.lang), skipped: it.skipped === true, error: str(it.error), reason: str(it.reason) };
+    if (Number.isInteger(it.uttId)) o.uttId = it.uttId;
+    for (const k of ['firstSentAt', 'lastSentAt']) if (num(it[k]) !== null) o[k] = it[k];
+    items.push(o);
   }
   const out = { state: j.state, errorCode: str(j.errorCode), cursor: j.cursor, items };
   if (j.noInstance === true) out.noInstance = true;
+  if (Number.isInteger(j.interimRev)) {
+    const x = j.interim;
+    out.interimRev = j.interimRev;
+    out.interim = isObj(x) && Number.isInteger(x.uttId) && typeof x.src === 'string'
+      ? { uttId: x.uttId, src: x.src, dst: str(x.dst), lang: str(x.lang), audioMs: num(x.audioMs), whisperMs: num(x.whisperMs), firstSentAt: num(x.firstSentAt) }
+      : null;
+  }
   return out;
 }
+
+const LIVE_INTERIM_MAX_AGE_MS = 8000;   // 暫定這麼久沒有更新（伺服器那邊卡住、沒有定稿來取代）就自己清掉
+// 暫定的狀態 { rev, it（目前的暫定或 null）, at（內容最後一次變的時間）} ＋這次的 /poll（livePollView）→ 下一個狀態。
+// 舊伺服器（沒有 interimRev）不動；interimRev 比手上舊（亂序的舊快照）整份不採用；同一次回來的定稿編號 ≥ 暫定的編號 → 清掉；
+// 內容沒變不更新 at；maxAgeMs 沒變就清掉
+function liveInterimNext(prev, v, now, maxAgeMs = LIVE_INTERIM_MAX_AGE_MS) {
+  let s = prev;
+  if (isObj(v) && Number.isInteger(v.interimRev) && !(prev && v.interimRev < prev.rev)) {
+    const old = prev && prev.it;
+    const it = v.interim || null;
+    const same = !!old && !!it && old.uttId === it.uttId && old.src === it.src && old.dst === it.dst;
+    s = { rev: v.interimRev, it: same ? old : it, at: same ? prev.at : now };
+    if (s.it && Array.isArray(v.items) && v.items.some((x) => Number.isInteger(x.uttId) && x.uttId >= s.it.uttId)) s = { ...s, it: null, at: now };
+  }
+  if (s && s.it && now - s.at > maxAgeMs) s = { ...s, it: null, at: now };
+  return s;
+}
+
+// 設定裡開了暫定字幕（live.interim）→ /start 才宣告支援（沒開時請求和以前逐字相同）
+function liveWantsInterim(settings) {
+  return isObj(settings) && isObj(settings.live) && settings.live.interim === true;
+}
+
+// 暫定只佔一列（字幕框高度不跟著跳）：太長就只留結尾（最新講的部分）、前面補 …。字寬估計：全形（中日韓、全形符號）＝1 個字寬，其他＝0.55
+function liveTailFit(text, emBudget) {
+  const s = [...String(text)];
+  const w = (c) => (/[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/.test(c) ? 1 : 0.55);
+  let total = 0;
+  for (const c of s) total += w(c);
+  if (total <= emBudget) return s.join('');
+  let used = 1;   // 「…」
+  let i = s.length;
+  while (i > 0 && used + w(s[i - 1]) <= emBudget) { used += w(s[i - 1]); i -= 1; }
+  return `…${s.slice(i).join('')}`;
+}
+
+// 暫定那一列的樣式（只放在直播字幕層的 <style>，不動 Prime Video 共用的 LAYER_CSS）：半透明、斜體、固定一列
+const LIVE_INTERIM_CSS = '.cue.interim{opacity:.78;}.cue.interim .line{white-space:nowrap;overflow:hidden;}.cue.interim .line>span{font-style:italic;}';
+const LIVE_INTERIM_FONT_PCT = 90;   // 暫定字級（譯文大小的 90%：比定稿小一點，也和定稿區分）
 
 // 頻道標籤文字 → Whisper 語言代碼（plans/imt-lite-live-lang.md 步驟 1）：認不出的忽略、去重、最多 3 個
 const LIVE_TAG_LANGS = { zh: /^(?:中文|chinese|華語|华语|國語|国语|普通話|普通话|漢語|汉语|(?:繁體|繁体|簡體|简体)中文|中文\((?:繁體|繁体|簡體|简体)\))$/,
@@ -5492,6 +5544,9 @@ const pure = {
   matchLiveShortcut,
   createLiveChunker,
   livePollView,
+  liveInterimNext,
+  liveWantsInterim,
+  liveTailFit,
   liveLangsOf,
   liveNearSame,
   liveLinesAfter,
@@ -8624,7 +8679,7 @@ function startLive(diag) {
       setImportant(h, { all: 'initial' });
       setImportant(h, { position: 'absolute', inset: '0', display: 'block', overflow: 'hidden', 'pointer-events': 'none', 'z-index': '2147483640' });
       const root = h.attachShadow({ mode: 'closed' });
-      mk('style', '', root).textContent = `${LAYER_CSS}\n.off{display:none !important;}.toast{pointer-events:none;cursor:auto;}`;
+      mk('style', '', root).textContent = `${LAYER_CSS}\n.off{display:none !important;}.toast{pointer-events:none;cursor:auto;}\n${LIVE_INTERIM_CSS}`;
       const wrap = mk('div', 'root', root);
       toastEl = mk('div', 'toast off', mk('div', 'toasts', wrap));
       stackEl = mk('div', 'stack', wrap);
@@ -8707,7 +8762,16 @@ function startLive(diag) {
       if (view.displayMode !== 'translation' && l.src) line(cue, l.src, langTagFor(l.lang), 80, DEFAULT_SOURCE_STYLE.color);
       line(cue, l.dst, langTagFor(view.targetLang), 100, DEFAULT_TRANSLATION_STYLE.color);
     }
-    stackEl.className = x.lines.length ? 'stack on' : 'stack';
+    // 暫定字幕：定稿下方另一列（不算進顯示行數、不擠掉定稿；沒有暫定時不佔高度）。固定一列：有暫定譯文用譯文、沒有用原文
+    // （Claude 引擎、翻譯中、已是目標語言；「僅顯示譯文」也照樣顯示原文），太長只留結尾
+    const it = x.ist && x.ist.it;
+    if (it) {
+      const cue = mk('div', 'cue interim', stackEl);
+      const px = Math.max(14, subtitleFontPx(w, LIVE_INTERIM_FONT_PCT));
+      line(cue, liveTailFit(it.dst || it.src, (w * 0.92) / px - 1), langTagFor(it.dst ? view.targetLang : it.lang), LIVE_INTERIM_FONT_PCT,
+        it.dst ? DEFAULT_TRANSLATION_STYLE.color : DEFAULT_SOURCE_STYLE.color);
+    }
+    stackEl.className = x.lines.length || it ? 'stack on' : 'stack';
   }
 
   // 開始：讀設定（每次）→ 確認在直播 → 抓音訊 → /start。sc＝快捷鍵觸發時按的鍵（伺服器設定已改就不啟動）
@@ -8718,7 +8782,8 @@ function startLive(diag) {
     if (!id) return off('note', trigger === 'key' && sc !== liveCacheView(stored(SETTINGS_CACHE_KEY, '')).shortcut ? '' : 'liveNotLive');
     if (!pairedOrigin() || readCredential() === '') return off('note', 'notPaired');
     on = true;
-    const x = { id, sid: '', seq: 0, cursor: 0, queue: [], lines: [], next: 'poll', busy: null, timer: null, state: '', cfails: 0, pfails: 0, restarts: 0, drops: 0, ls: [], langs: [], waits: 0, gone: null };
+    const x = { id, sid: '', seq: 0, cursor: 0, queue: [], lines: [], next: 'poll', busy: null, timer: null, state: '', cfails: 0, pfails: 0, restarts: 0, drops: 0, ls: [], langs: [], waits: 0, gone: null,
+      wantInterim: false, ist: null, uttSeen: noProto() };   // 暫定字幕：設定要不要、暫定的狀態（liveInterimNext）、語段 → 首字上畫面的時間
     run = x;
     return req('/api/settings', null, (r) => {
       if (run !== x) return undefined;
@@ -8730,6 +8795,7 @@ function startLive(diag) {
       if (!view.known) return off('settings', 'serverOutdated');
       if (!view.enabled || siteDisabled(location.hostname, view.disabledSites)) return off('settings', 'liveOff');
       if (sc && sc !== view.shortcut) return off('settings');
+      x.wantInterim = liveWantsInterim(r.json.settings);
       return capture(x);
     });
   }
@@ -8806,6 +8872,7 @@ function startLive(diag) {
   function begin(x) {
     const body = noProto();
     body.targetLang = view.targetLang;
+    if (x.wantInterim) body.interim = true;   // 宣告支援暫定字幕（伺服器的開關也開著才會啟用）
     req(LIVE_START_PATH, body, (r) => {
       const j = isObj(r.json) ? r.json : {};
       const sid = /^[0-9a-f]{32}$/.test(j.sessionId) ? j.sessionId : '';
@@ -8813,7 +8880,7 @@ function startLive(diag) {
       const iss = liveIssueOf(r);
       if (iss) return issue(x, iss);
       if (!sid) return off('start', 'liveFailed');
-      Object.assign(x, { sid, seq: 0, cursor: 0, next: 'poll', cfails: 0, pfails: 0, queue: [] });
+      Object.assign(x, { sid, seq: 0, cursor: 0, next: 'poll', cfails: 0, pfails: 0, queue: [], ist: null, uttSeen: noProto() });
       setState(x, j.state, j.errorCode, j.noInstance === true);
       return pump();
     });
@@ -8852,6 +8919,7 @@ function startLive(diag) {
     } else {
       body.after = x.cursor;
       body.waitMs = 0;
+      if (x.ist) body.interimRev = x.ist.rev;   // 伺服器回過 interimRev 才帶（原樣帶回）
       clearTimeout(x.timer);
       x.timer = null;
     }
@@ -8876,7 +8944,11 @@ function startLive(diag) {
     const v = livePollView(j);
     if (!v) return;
     if (v.cursor > x.cursor) x.cursor = v.cursor;
-    x.lines = liveLinesAfter(x.lines, v.items, view.displayLines, performance.now(), view.targetLang);
+    const now = performance.now();
+    x.lines = liveLinesAfter(x.lines, v.items, view.displayLines, now, view.targetLang);
+    noteFinals(x, v.items);
+    x.ist = liveInterimNext(x.ist, v, now);
+    noteInterim(x);
     // 終止錯誤和最後一句（例如退回原文的那句）同一次回來：先畫出來，停止時保留字幕、旁邊顯示錯誤提示
     if (v.items.length && x.lines.length && x.video && x.video.isConnected && liveStatusOf(v.state, v.errorCode, v.noInstance === true).fatal) { x.keep = true; render(x); }
     setState(x, v.state, v.errorCode, v.noInstance === true);
@@ -8886,6 +8958,45 @@ function startLive(diag) {
     else if (p.video !== x.video || !x.video.isConnected) rebind(x);
     else if (!site.still(p, x)) off('ended', 'liveNotLive');
     else render(x);
+  }
+
+  // 暫定字幕的診斷（不含文字；只有帶語段編號的回應——伺服器啟用了暫定——才記）。時間用 Date.now()：伺服器的 firstSentAt／lastSentAt
+  // 是同一台電腦的 Date.now()（伺服器把那一塊音訊交給辨識程式的時間）。
+  // live-interim：一句的暫定第一次上畫面（first，firstCharMs＝語段第一塊音訊送出 → 第一次有字）、暫定譯文第一次出現（dstFirst）
+  function noteInterim(x) {
+    const it = x.ist && x.ist.it;
+    if (!it) return;
+    const wall = Date.now();
+    let rec = x.uttSeen[it.uttId];
+    const first = !rec;
+    if (first) {
+      rec = x.uttSeen[it.uttId] = { at: wall, dst: false };
+      const keys = Object.keys(x.uttSeen);
+      if (keys.length > 32) delete x.uttSeen[keys.sort((a, b) => a - b)[0]];
+    }
+    const dstFirst = it.dst !== '' && !rec.dst;
+    if (dstFirst) rec.dst = true;
+    if (!first && !dstFirst) return;
+    const d = { uttId: it.uttId, first, dstFirst, srcChars: it.src.length, dstChars: it.dst.length, audioMs: it.audioMs, whisperMs: it.whisperMs,
+      firstCharMs: first && it.firstSentAt !== null ? Math.round(wall - it.firstSentAt) : null };
+    diag('live-interim', d);
+  }
+
+  // live-final：帶語段編號的定稿上畫面——hadInterim、savedMs（暫定首字 → 定稿）、firstCharMs（沒有暫定的句子：音訊 → 定稿）、
+  // endToFinalMs（語段最後一塊音訊送出 → 定稿上畫面）
+  function noteFinals(x, items) {
+    const wall = Date.now();
+    for (const it of items) {
+      if (!Number.isInteger(it.uttId)) continue;
+      const rec = x.uttSeen[it.uttId];
+      const shown = !it.error && (it.skipped ? it.reason === 'target-lang' && it.src.trim() !== '' : it.dst.trim() !== '');
+      const d = { id: it.id, uttId: it.uttId, hadInterim: !!rec, savedMs: rec && shown ? Math.round(wall - rec.at) : null,
+        firstCharMs: !rec && shown && it.firstSentAt !== undefined ? Math.round(wall - it.firstSentAt) : null,
+        endToFinalMs: shown && it.lastSentAt !== undefined ? Math.round(wall - it.lastSentAt) : null,
+        srcChars: it.src.length, dstChars: it.dst.length, skipped: it.skipped, error: it.error || null };
+      delete x.uttSeen[it.uttId];
+      diag('live-final', d);
+    }
   }
 
   function setState(x, state, code, noInstance) {

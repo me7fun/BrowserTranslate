@@ -2034,7 +2034,7 @@ test('0.13.0 快速模式：PLAMO_* 錯誤碼＝停止並提示改回 Claude（�
   }
   assert.deepEqual(us.liveStatusOf('error', 'PLAMO_SOMETHING_NEW'), { key: 'liveRetry', fatal: false });
   for (const lang of ['zh-TW', 'en', 'ja']) assert.match(us.MESSAGES[lang].livePlamo, /Claude/, lang);
-  assert.equal(us.VERSION, '0.15.46');
+  assert.equal(us.VERSION, '0.15.47');
 });
 test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止並顯示專屬提示（三語都寫明 speech serve 與改回 Whisper）；/start 就回錯誤、中途才出錯都一樣停止、送 /stop、不再送音訊', async () => {
   assert.deepEqual(us.liveStatusOf('error', 'HAAS_UNAVAILABLE'), { key: 'liveHaas', fatal: true });
@@ -2220,4 +2220,148 @@ test('Codex#4 終止錯誤和退回原文的最後一句同一次回來：先畫
   await settle(env2);
   assert.deepEqual(cues(env2), []);
   assert.equal(toastText(env2), us.MESSAGES.en.livePlamo);
+});
+// ===========================================================================
+// 暫定字幕（plans/imt-lite-live-interim.md 包 5、修訂 2）
+// ===========================================================================
+
+test('暫定字幕 livePollView：舊伺服器（沒有 interimRev）→ 輸出不帶 interim 鍵、形狀不變；有 interimRev → interimRev＋interim（null 或整理過的物件，形狀不對當 null）；定稿項目的 uttId／送出時間有才帶', () => {
+  const base = { state: 'ready', errorCode: null, cursor: 1, droppedMs: 0, items: [{ id: 1, src: 'a', dst: 'b', lang: 'ja', skipped: false, error: null }] };
+  const old = us.livePollView(base);
+  assert.deepEqual(Object.keys(old).sort(), ['cursor', 'errorCode', 'items', 'state']);
+  assert.deepEqual(old.items[0], { id: 1, src: 'a', dst: 'b', lang: 'ja', skipped: false, error: '', reason: '' });
+  assert.deepEqual(us.livePollView({ ...base, interimRev: 'x', interim: { uttId: 1, src: 'a' } }).interim, undefined, 'interimRev 不是整數＝舊伺服器');
+  const v0 = us.livePollView({ ...base, interimRev: 3, interim: null });
+  assert.deepEqual([v0.interimRev, v0.interim], [3, null]);
+  const v1 = us.livePollView({ ...base, interimRev: 4, interim: { uttId: 2, src: '今日は', dst: '', lang: 'ja', audioMs: 1500, whisperMs: 30, firstSentAt: 1000, lastSentAt: 2000, extra: 1 } });
+  assert.deepEqual(v1.interim, { uttId: 2, src: '今日は', dst: '', lang: 'ja', audioMs: 1500, whisperMs: 30, firstSentAt: 1000 });
+  for (const bad of [{ src: 'a' }, { uttId: 'x', src: 'a' }, { uttId: 1, src: 3 }, 'x', []]) assert.equal(us.livePollView({ ...base, interimRev: 5, interim: bad }).interim, null, JSON.stringify(bad));
+  const v2 = us.livePollView({ ...base, items: [{ id: 1, src: 'a', dst: 'b', lang: 'ja', skipped: false, error: null, uttId: 2, firstSentAt: 1000, lastSentAt: 3000, waitedMs: 5 }] });
+  assert.deepEqual(v2.items[0], { id: 1, src: 'a', dst: 'b', lang: 'ja', skipped: false, error: '', reason: '', uttId: 2, firstSentAt: 1000, lastSentAt: 3000 });
+});
+
+test('暫定字幕 liveInterimNext：舊伺服器不動；版本比手上新才採用（舊快照整份不採用）；null＝清除；內容沒變不更新時間；8 秒沒更新自動清掉；同一次回來的定稿編號 ≥ 暫定 → 清掉', () => {
+  const it = (uttId, src, dst = '') => ({ uttId, src, dst, lang: 'ja', audioMs: 1, whisperMs: 1, firstSentAt: 0 });
+  const view = (interimRev, interim, items = []) => ({ state: 'ready', items, ...(interimRev === undefined ? {} : { interimRev, interim }) });
+  assert.equal(us.liveInterimNext(null, view(undefined), 0), null);
+  let s = us.liveInterimNext(null, view(1, it(1, 'あ')), 100);
+  assert.deepEqual(s, { rev: 1, it: it(1, 'あ'), at: 100 });
+  assert.equal(us.liveInterimNext(s, view(0, null), 200), s, '舊快照：不採用');
+  const same = us.liveInterimNext(s, view(2, it(1, 'あ')), 300);
+  assert.deepEqual([same.rev, same.at], [2, 100], '內容沒變：時間不更新');
+  s = us.liveInterimNext(same, view(3, it(1, 'あい', '啊')), 400);
+  assert.deepEqual([s.rev, s.it.src, s.it.dst, s.at], [3, 'あい', '啊', 400]);
+  assert.equal(us.liveInterimNext(s, view(3, it(1, 'あい', '啊')), 400 + 8001).it, null, '8 秒沒更新 → 清掉');
+  assert.equal(us.liveInterimNext(s, view(4, null), 500).it, null);
+  assert.equal(us.liveInterimNext(s, view(4, it(1, 'あい')), 500, 8000).it.uttId, 1);
+  assert.equal(us.liveInterimNext(s, view(4, it(1, 'あいう'), [{ id: 1, uttId: 1 }]), 500).it, null, '同一次回來的定稿 ≥ 暫定的編號');
+  assert.equal(us.liveInterimNext(s, view(4, it(2, 'か'), [{ id: 1, uttId: 1 }]), 500).it.uttId, 2, '較舊句的定稿不清新句的暫定');
+});
+
+test('暫定字幕 liveWantsInterim／liveTailFit：只有 settings.live.interim === true 才要；太長的暫定只留結尾（全形字算 1、其他算 0.55 個字寬）前面補 …', () => {
+  assert.equal(us.liveWantsInterim({ live: { interim: true } }), true);
+  for (const s of [{ live: { interim: 'true' } }, { live: {} }, {}, null]) assert.equal(us.liveWantsInterim(s), false, JSON.stringify(s));
+  assert.equal(us.liveTailFit('今日はいい天気', 20), '今日はいい天気');
+  assert.equal(us.liveTailFit('一二三四五六七八九十', 5), '…七八九十');
+  const en = us.liveTailFit('the quick brown fox jumps over the lazy dog', 10);
+  assert.ok(en.startsWith('…') && 'the quick brown fox jumps over the lazy dog'.endsWith(en.slice(1)) && en.length - 1 <= Math.floor(9 / 0.55), en);
+});
+
+const INTERIM_SETTINGS = (live = {}, general = {}) => SETTINGS({ interim: true, ...live }, general);
+const interimCue = (env) => find(shadow(env), 'cue').filter((c) => c.classList.contains('interim')).map((c) => c.children.map((l) => ({ text: l.textContent, lang: l.getAttribute('lang') })));
+const finalCues = (env) => find(shadow(env), 'cue').filter((c) => !c.classList.contains('interim')).map((c) => c.children.map((l) => l.textContent));
+const pollIR = (cursor, items, interimRev, interim) => ({ ...pollReply('ready', cursor, items), interimRev, interim });
+
+test('暫定字幕（畫面）：設定開著 → /start 帶 interim:true；伺服器回 interimRev 後取件原樣帶回；暫定畫在定稿下方一列（有譯文用譯文、沒有用原文；僅顯示譯文模式也顯示原文）；同句定稿回來時暫定那列消失、定稿出現；診斷記首字與定稿的毫秒數、不含文字', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await turnOn(env, { settings: INTERIM_SETTINGS({}, { displayMode: 'translation' }) });
+  assert.deepEqual(env.requests[1].body, { targetLang: 'zh-TW', interim: true });
+  let p = last(env, POLL);
+  assert.deepEqual(p.body, { sessionId: SID, after: 0, waitMs: 0 }, '還不知道伺服器支不支援：照舊');
+  const now = Date.now();
+  reply(p, 200, pollIR(1, [{ id: 1, src: '前の文', dst: '上一句', lang: 'ja', skipped: false, error: null, audioMs: 900, uttId: 1, firstSentAt: now - 3000, lastSentAt: now - 1000 }],
+    2, { uttId: 2, src: '今日は', dst: '', lang: 'ja', audioMs: 1500, whisperMs: 30, firstSentAt: now - 800 }));
+  await settle(env);
+  assert.deepEqual(finalCues(env), [['上一句']]);
+  assert.deepEqual(interimCue(env), [[{ text: '今日は', lang: 'ja' }]], '沒有譯文：顯示原文（僅顯示譯文模式也一樣）');
+  const stack = find(shadow(env), 'stack')[0];
+  assert.ok(stack.classList.contains('on'));
+  assert.equal(stack.children[stack.children.length - 1].classList.contains('interim'), true, '暫定在最下面');
+  feed(env);
+  reply(last(env, CHUNK), 202, { accepted: true, dropped: false, state: 'ready', errorCode: null });
+  await settle(env);
+  p = last(env, POLL);
+  assert.deepEqual(p.body, { sessionId: SID, after: 1, waitMs: 0, interimRev: 2 }, '伺服器的 interimRev 原樣帶回');
+  reply(p, 200, pollIR(1, [], 3, { uttId: 2, src: '今日はいい', dst: '今天很好', lang: 'ja', audioMs: 2000, whisperMs: 30, firstSentAt: now - 800 }));
+  await settle(env);
+  assert.deepEqual(interimCue(env), [[{ text: '今天很好', lang: 'zh-Hant-TW' }]], '有譯文：顯示譯文、一列');
+  feed(env);
+  reply(last(env, CHUNK), 202, { accepted: true, dropped: false, state: 'ready', errorCode: null });
+  await settle(env);
+  reply(last(env, POLL), 200, pollIR(2, [{ id: 2, src: '今日はいい天気', dst: '今天天氣很好', lang: 'ja', skipped: false, error: null, audioMs: 2500, uttId: 2, firstSentAt: now - 800, lastSentAt: now - 300 }], 4, null));
+  await settle(env);
+  assert.deepEqual(interimCue(env), [], '暫定那列消失');
+  assert.deepEqual(finalCues(env), [['上一句'], ['今天天氣很好']]);
+  const ints = env.by('live-interim');
+  assert.equal(ints.filter((d) => d.first).length, 1, '同一句的首字只記一次');
+  const first = ints.find((d) => d.first);
+  assert.equal(first.uttId, 2);
+  assert.ok(Number.isFinite(first.firstCharMs) && first.firstCharMs >= 800, JSON.stringify(first));
+  assert.ok(ints.some((d) => d.dstFirst === true), '暫定譯文第一次出現也記一筆');
+  const finals = env.by('live-final');
+  assert.deepEqual(finals.map((d) => [d.uttId, d.hadInterim]), [[1, false], [2, true]]);
+  assert.ok(Number.isFinite(finals[1].savedMs) && finals[1].savedMs >= 0);
+  assert.ok(finals.every((d) => Number.isFinite(d.endToFinalMs)), JSON.stringify(finals));
+  assert.ok(Number.isFinite(finals[0].firstCharMs) && finals[1].firstCharMs === null, '沒有暫定的句子：首字＝定稿');
+  for (const d of env.diags()) for (const bad of ['今日は', '今天', '前の文', '上一句']) assert.ok(!d.raw.includes(bad), `${d.event} ${d.raw}`);
+});
+
+test('暫定字幕（畫面）：設定關著（或沒有這個鍵）→ /start 與取件和以前逐字相同、不畫暫定、不記 live-final；開著但伺服器是舊版（回應沒有 interimRev）→ 照舊出字、取件不帶 interimRev', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await turnOn(env);
+  assert.deepEqual(env.requests[1].body, { targetLang: 'zh-TW' });
+  reply(last(env, POLL), 200, pollReply('ready', 1, [{ id: 1, src: 'こんにちは', dst: '你好', lang: 'ja', skipped: false, error: null, audioMs: 900 }]));
+  await settle(env);
+  feed(env);
+  reply(last(env, CHUNK), 202, { accepted: true, dropped: false, state: 'ready', errorCode: null });
+  await settle(env);
+  assert.deepEqual(last(env, POLL).body, { sessionId: SID, after: 1, waitMs: 0 });
+  assert.deepEqual(interimCue(env), []);
+  assert.deepEqual(env.by('live-final'), []);
+  const env2 = makeEnv({ gmStore: paired() });
+  await turnOn(env2, { settings: INTERIM_SETTINGS() });
+  assert.deepEqual(env2.requests[1].body, { targetLang: 'zh-TW', interim: true });
+  reply(last(env2, POLL), 200, pollReply('ready', 1, [{ id: 1, src: 'こんにちは', dst: '你好', lang: 'ja', skipped: false, error: null, audioMs: 900 }]));
+  await settle(env2);
+  assert.deepEqual(finalCues(env2), [['こんにちは', '你好']]);
+  feed(env2);
+  reply(last(env2, CHUNK), 202, { accepted: true, dropped: false, state: 'ready', errorCode: null });
+  await settle(env2);
+  assert.deepEqual(last(env2, POLL).body, { sessionId: SID, after: 1, waitMs: 0 }, '舊伺服器：不帶 interimRev');
+});
+
+test('暫定字幕（版面）：顯示行數是定稿的上限，暫定另算一列——定稿已滿時出現暫定也不擠掉最舊的定稿；只有暫定時字幕層也打開；暫定很長時只留結尾一列；亂序回來的舊版本不採用', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await turnOn(env, { settings: INTERIM_SETTINGS({ displayLines: 2 }) });
+  reply(last(env, POLL), 200, pollIR(0, [], 1, { uttId: 1, src: 'あ', dst: '', lang: 'ja', audioMs: 500, whisperMs: 30, firstSentAt: Date.now() }));
+  await settle(env);
+  assert.ok(find(shadow(env), 'stack')[0].classList.contains('on'), '只有暫定也打開');
+  assert.deepEqual(finalCues(env), []);
+  const item = (id) => ({ id, src: `s${id}`, dst: `d${id}`, lang: 'en', skipped: false, error: null, audioMs: 900, uttId: id });
+  feed(env);
+  reply(last(env, CHUNK), 202, { accepted: true, dropped: false, state: 'ready', errorCode: null });
+  await settle(env);
+  const long = '一二三四五六七八九十'.repeat(10);
+  reply(last(env, POLL), 200, pollIR(2, [item(1), item(2)], 3, { uttId: 3, src: long, dst: '', lang: 'ja', audioMs: 4000, whisperMs: 30, firstSentAt: Date.now() }));
+  await settle(env);
+  assert.deepEqual(finalCues(env), [['s1', 'd1'], ['s2', 'd2']], '兩句定稿都在');
+  const [[line]] = interimCue(env);
+  assert.ok(line.text.startsWith('…') && long.endsWith(line.text.slice(1)) && line.text.length < long.length, line.text);
+  assert.equal(interimCue(env)[0].length, 1, '一列');
+  feed(env);
+  reply(last(env, CHUNK), 202, { accepted: true, dropped: false, state: 'ready', errorCode: null });
+  await settle(env);
+  reply(last(env, POLL), 200, pollIR(2, [], 2, null));   // 比手上（3）舊的快照：不採用
+  await settle(env);
+  assert.equal(interimCue(env).length, 1, '舊快照沒有清掉暫定');
 });
