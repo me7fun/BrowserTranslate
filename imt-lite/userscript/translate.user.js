@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.47
+// @version      0.15.48
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.47';
+const VERSION = '0.15.48';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -2225,6 +2225,11 @@ const MESSAGES = Object.freeze({
     liveNoAudio: '抓不到播放器的聲音',
     livePaused: '已暫停，繼續播放後自動恢復',
     liveAd: '廣告中，結束後自動恢復',
+    vodTitle: '影片語音字幕',
+    liveMenuYt: '直播／影片語音字幕',
+    vodNoPlayer: '這裡沒有可以開語音字幕的影片',
+    vodFast: '倍速較快，辨識可能不準',
+    vodBehind: '辨識跟不上，有些段落沒有字幕',
   }),
   en: Object.freeze({
     needSubtitles: 'Turn on subtitles in the player',
@@ -2393,6 +2398,11 @@ const MESSAGES = Object.freeze({
     liveNoAudio: "Can't capture the player's audio",
     livePaused: 'Paused; resumes when playback continues',
     liveAd: 'Ad playing; resumes after it ends',
+    vodTitle: 'Video speech captions',
+    liveMenuYt: 'Live / video speech captions',
+    vodNoPlayer: 'No video here to caption',
+    vodFast: 'Playback is fast; recognition may be less accurate',
+    vodBehind: 'Recognition is falling behind; some parts have no captions',
   }),
   ja: Object.freeze({
     needSubtitles: 'プレーヤーの字幕をオンにしてください',
@@ -2561,6 +2571,11 @@ const MESSAGES = Object.freeze({
     liveNoAudio: 'プレーヤーの音声を取得できません',
     livePaused: '一時停止中。再生を続けると再開します',
     liveAd: '広告の再生中です。終わると再開します',
+    vodTitle: '動画の音声字幕',
+    liveMenuYt: 'ライブ／動画の音声字幕',
+    vodNoPlayer: '音声字幕を付けられる動画がありません',
+    vodFast: '再生速度が速いため、認識が不正確になることがあります',
+    vodBehind: '認識が追いつかず、字幕のない部分があります',
   }),
 });
 
@@ -4796,7 +4811,9 @@ function matchLiveShortcut(e, s) {
 //   兩者固定差多少就是 L（全部字幕一起早或晚）；量到穩定的值再改這裡。
 const VOD_CAPTURE_LAG_S = 0;
 const VOD_JOIN_GAP_S = 0.25;        // 「已送過」的兩段之間縫小於半塊（0.5 秒塊的一半）＝相連：那是每塊 t0 估算（currentTime 抖動）的誤差
-const VOD_EDGE_S = 0.3;             // 播放頭離「已送過」範圍的結尾不到這麼近＝已經播到盡頭：不切去照時間顯示，直接接著擷取（暫停後原地恢復播放不會清掉字幕）
+const VOD_EDGE_S = 0.05;            // 回呼的開頭離「已送過」範圍的結尾不到「一個回呼＋這麼多」＝已經播到盡頭：不切去照時間顯示，直接接著擷取
+                                    //   （暫停後原地恢復播放不會清掉字幕；重送的重疊最多約一個回呼）
+const VOD_BUFFER_READY = 3;         // video.readyState 低於這個（HAVE_FUTURE_DATA）＝卡在緩衝：影片時間不走，不送音
 const VOD_SELF_MARGIN_S = 0.01;     // 擷取中判斷「播進別段已送過的範圍」時，從這一段已擷取到的結尾再往後這麼多開始看（自己這一段的範圍不算）
 const VOD_CUE_HOLD_S = 2;           // 照影片時間顯示時，句尾後再留這麼久（短句讀得完）
 const VOD_STORE_MAX = 5000;         // 字幕庫最多幾句（約 3–4 小時的對話）；超過淘汰最早加入的，範圍同步撤回（修訂 1 的 R4）
@@ -6694,7 +6711,7 @@ function registerMenu(diag, pv, web, live) {
       try { web.toggle('menu'); } catch (e) { diag('menu-error', { where: 'web-toggle', message: errMsg(e) }); }
     });
   }
-  if (live) GM_registerMenuCommand(t('liveTitle', lang), () => live.toggle('menu'));
+  if (live) GM_registerMenuCommand(t(typeof live.menuKey === 'function' ? live.menuKey() : 'liveTitle', lang), () => live.toggle('menu'));
   GM_registerMenuCommand(t('menuSetToken', lang), () => {
     try { askPasscode(diag, lang, pv); } catch (e) { diag('menu-error', { where: 'passcode', message: errMsg(e) }); }
   });
@@ -8690,6 +8707,8 @@ const YT_BADGE_SEL = '.ytp-live-badge';
 const YT_AD_CLASS = 'ad-showing';
 const YT_PAGE_SEL = 'ytd-watch-flexy[video-id]';
 const YT_NAV_EVENT = 'yt-navigate-finish';
+// 一般影片要聽的 video 事件（真機：拖曳只發 seeking → waiting → seeked → canplay → playing，沒有 pause／emptied；跳轉以連續性檢查為主、事件為輔）
+const VOD_EVENTS = Object.freeze(['pause', 'ended', 'emptied', 'seeking', 'seeked', 'playing', 'ratechange', 'timeupdate']);
 
 function startLive(diag) {
   const yt = location.hostname === 'www.youtube.com';
@@ -8715,6 +8734,10 @@ function startLive(diag) {
   let adTimer = null;
   let held = '';           // 暫停／廣告暫停中綁定的身分（換頁離開就取消待恢復，Codex#2）
   const tagLangs = noProto();   // 頻道 → 讀到過的語言清單（劇院模式讀不到標籤時沿用；換台不沿用別台的）
+  // YouTube 一般影片（plans/imt-lite-vod-speech.md）：字幕庫在控制器層（不跟 run 一起丟；關掉再開、會話重開都沿用），換片、換目標語言才丟
+  let vodStore = null;     // { id, lang, cues, done（已定案範圍）, n }
+  let segNo = 0;           // 段號：整個頁面存活期間單調遞增（每次開始擷取一段加一）
+  let fastNoted = '';      // 已提示過「倍速較快」的影片 ID（每部影片一次）
 
   // 頻道標籤（文字與網址末段）→ 語言代碼；讀不到就沿用這個頻道讀到過的（只有 Twitch）
   function readLangs(x) {
@@ -8753,12 +8776,14 @@ function startLive(diag) {
       return site.ad() || (!!r && !!r.id && !!v && v !== id);
     },
     // 直播（修訂 4）＝直播標記看得到（不看 disabled：直播邊緣與往回看都算）；媒體就緒（readyState ≥ 2）另外等；不看 duration（DVR 是有限值）
+    // 一般影片（vod）＝有主 video、已就緒、直播標記看不到、不在廣告中、duration 是有限正數（含直播結束後的回放）
     probe() {
       const p = ytPlayer();
       const video = p ? p.querySelector(YT_VIDEO_SEL) : null;
       const f = { badge: shown(p && p.querySelector(YT_BADGE_SEL)), ready: !!video && video.readyState >= 2, ended: !!video && video.ended,
         duration: video ? video.duration : NaN, ad: site.ad(), gvd: !!p && typeof p.getVideoData === 'function' };
-      return { video, f, live: !!video && f.badge && !f.ended };
+      f.vod = !!video && f.ready && !f.badge && !f.ad && Number.isFinite(f.duration) && f.duration > 0;
+      return { video, f, live: !!video && f.badge && !f.ended, vod: f.vod };
     },
     // 直播結束：影片 ended，或直播標記消失持續 3 秒（廣告中不算）
     still(p, x) {
@@ -8773,7 +8798,7 @@ function startLive(diag) {
       }
       return !p.f.ended;
     },
-    can: () => !!youtubeRouteOf(location.href) && (on || !!run || site.probe().f.badge || site.ad()),
+    can: () => { if (!youtubeRouteOf(location.href)) return false; if (on || run) return true; const f = site.probe().f; return f.badge || f.ad || f.vod; },
   } : {
     sel: LIVE_PLAYER_SEL,
     id: () => twitchChannelOf(location.href),
@@ -8913,7 +8938,9 @@ function startLive(diag) {
       for (const [k, v] of [['font-size', `${Math.max(14, subtitleFontPx(w, pct))}px`], ['font-family', fontFamilyFor(tag)], ['color', color], ['background', bgColorOf(60)]]) s.style.setProperty(k, v);
     };
     stackEl.textContent = '';
-    for (const l of x.lines) {
+    // 一般影片照影片時間顯示（ALIGN）：字幕庫裡 start ≤ 現在 < end＋2 秒的句子；其他（直播、一般影片第一次聽的跟播）照到達顯示
+    const lines = x.view === 'align' ? vodAlignLines(x) : x.lines;
+    for (const l of lines) {
       const cue = mk('div', 'cue', stackEl);
       // 原文小字照「閱讀方式」：僅顯示譯文不畫；譯文還沒回來的句子本來就不在 lines 裡（liveLinesAfter 只收有譯文的）
       if (view.displayMode !== 'translation' && l.src) line(cue, l.src, langTagFor(l.lang), 80, DEFAULT_SOURCE_STYLE.color);
@@ -8921,14 +8948,15 @@ function startLive(diag) {
     }
     // 暫定字幕：定稿下方另一列（不算進顯示行數、不擠掉定稿；沒有暫定時不佔高度）。固定一列：有暫定譯文用譯文、沒有用原文
     // （Claude 引擎、翻譯中、已是目標語言；「僅顯示譯文」也照樣顯示原文），太長只留結尾
-    const it = x.ist && x.ist.it;
+    // 一般影片：只在跟播而且正在擷取時畫，而且要是目前這一段的語段（修訂 1 的 R3）
+    const it = vodInterimOk(x) ? x.ist && x.ist.it : null;
     if (it) {
       const cue = mk('div', 'cue interim', stackEl);
       const px = Math.max(14, subtitleFontPx(w, LIVE_INTERIM_FONT_PCT));
       line(cue, liveTailFit(it.dst || it.src, (w * 0.92) / px - 1), langTagFor(it.dst ? view.targetLang : it.lang), LIVE_INTERIM_FONT_PCT,
         it.dst ? DEFAULT_TRANSLATION_STYLE.color : DEFAULT_SOURCE_STYLE.color);
     }
-    stackEl.className = x.lines.length || it ? 'stack on' : 'stack';
+    stackEl.className = lines.length || it ? 'stack on' : 'stack';
   }
 
   // 開始：讀設定（每次）→ 確認在直播 → 抓音訊 → /start。sc＝快捷鍵觸發時按的鍵（伺服器設定已改就不啟動）
@@ -8936,11 +8964,18 @@ function startLive(diag) {
     const id = site.id(bound);
     diag('live-toggle', { to: 'on', trigger });
     // 不是可用的直播頁：快捷鍵觸發要符合快取的設定才提示（設成關閉、按了不符的組合不提示）；選單、面板一定提示
-    if (!id) return off('note', trigger === 'key' && sc !== liveCacheView(stored(SETTINGS_CACHE_KEY, '')).shortcut ? '' : 'liveNotLive');
+    if (!id) return off('note', trigger === 'key' && sc !== liveCacheView(stored(SETTINGS_CACHE_KEY, '')).shortcut ? '' : (yt ? 'vodNoPlayer' : 'liveNotLive'));
     if (!pairedOrigin() || readCredential() === '') return off('note', 'notPaired');
     on = true;
     const x = { id, sid: '', seq: 0, cursor: 0, queue: [], lines: [], next: 'poll', busy: null, timer: null, state: '', cfails: 0, pfails: 0, restarts: 0, drops: 0, ls: [], langs: [], waits: 0, gone: null,
-      wantInterim: false, ist: null, uttSeen: noProto() };   // 暫定字幕：設定要不要、暫定的狀態（liveInterimNext）、語段 → 首字上畫面的時間
+      wantInterim: false, ist: null, uttSeen: noProto(),   // 暫定字幕：設定要不要、暫定的狀態（liveInterimNext）、語段 → 首字上畫面的時間
+      tok: null, lp: false,   // 進行中的請求的代號（被取消的請求晚到的回應不理）、它是不是一般影片的長輪詢
+      // 一般影片（capture 決定 mode；vodOk＝伺服器回了 mode:'vod'，null＝還沒回）：capturing＝正在擷取一段、seg＝目前（最後）擷取的段號、
+      // rollSeg＝跟播畫面收哪一段的句子、view＝roll（跟播）｜align（照影片時間）、jumped＝拖曳過還沒決定畫面、lastT＝上一個回呼結尾的影片時間、
+      // segT1／segRate＝這一段擷取到哪裡、用的倍速、pend＝伺服器收下但還沒定案的塊、log＝seq → 塊的影片時間、cutSeg＝要叫伺服器切斷的段號、
+      // needStart＝會話不見了、等條件成立才重開、notice＝一次性提示、behindSeg＝已提示過辨識跟不上的段、inAd＝在廣告中
+      mode: 'live', vodOk: null, capturing: false, seg: 0, rollSeg: -1, view: 'roll', jumped: false, lastT: null, segT1: 0, segRate: 1,
+      pend: [], log: noProto(), cutSeg: null, needStart: false, notice: null, behindSeg: -1, inAd: false };
     run = x;
     return req('/api/settings', null, (r) => {
       if (run !== x) return undefined;
@@ -8963,7 +8998,11 @@ function startLive(diag) {
     if (!x.waits) diag('live-probe', { badge: p.f.badge, ready: p.f.ready, dur: d !== d ? 'nan' : (d === Infinity ? 'inf' : (d > 1e6 ? 'big' : 'finite')), videos: doc.querySelectorAll('video').length, ad: p.f.ad, gvd: p.f.gvd });
     if (site.hold(x.id)) return adWait(x);
     if (yt && p.video && !p.f.ready && !p.f.ended) return later(x);
-    if (!p.live) return off('not-live', 'liveNotLive');
+    if (!p.live) {
+      // 不是直播：YouTube 上符合一般影片條件 → 一般影片模式（整個 run 不變）；其他照舊提示
+      if (!(yt && p.vod)) return off('not-live', yt ? 'vodNoPlayer' : 'liveNotLive');
+      x.mode = 'vod';
+    }
     const AC = win.AudioContext || win.webkitAudioContext;
     const v = x.video = p.video;
     try {
@@ -8985,8 +9024,16 @@ function startLive(diag) {
       return off('no-audio', 'liveNoAudio');
     }
     x.proc.onaudioprocess = g((e) => onAudio(x, e), 'live-audio');
-    const onPause = g(() => { if (run === x) pause(x); }, 'live-pause');
-    for (const type of ['pause', 'emptied', 'ended']) { v.addEventListener(type, onPause); x.ls.push([v, type, onPause]); }
+    if (x.mode === 'vod') {
+      // 一般影片：播放操作只收尾／換段、不關會話（見 vodEvent）；回到前景時重畫一次
+      for (const type of VOD_EVENTS) { const fn = g(() => vodEvent(x, type), 'vod-event'); v.addEventListener(type, fn); x.ls.push([v, type, fn]); }
+      const vis = g(() => { if (run === x && !doc.hidden) render(x); }, 'vod-visible');
+      doc.addEventListener('visibilitychange', vis);
+      x.ls.push([doc, 'visibilitychange', vis]);
+    } else {
+      const onPause = g(() => { if (run === x) pause(x); }, 'live-pause');
+      for (const type of ['pause', 'emptied', 'ended']) { v.addEventListener(type, onPause); x.ls.push([v, type, onPause]); }
+    }
     if (yt) { const fn = g(() => checkId(x), 'live-meta'); v.addEventListener('loadedmetadata', fn); x.ls.push([v, 'loadedmetadata', fn]); }
     mount(v);
     toast('liveLoading');
@@ -9030,6 +9077,7 @@ function startLive(diag) {
     const body = noProto();
     body.targetLang = view.targetLang;
     if (x.wantInterim) body.interim = true;   // 宣告支援暫定字幕（伺服器的開關也開著才會啟用）
+    if (x.mode === 'vod') body.mode = 'vod';   // 一般影片（舊伺服器忽略這個鍵、回應沒有 mode → 照直播的做法，修訂 1 的 R5）
     req(LIVE_START_PATH, body, (r) => {
       const j = isObj(r.json) ? r.json : {};
       const sid = /^[0-9a-f]{32}$/.test(j.sessionId) ? j.sessionId : '';
@@ -9038,28 +9086,264 @@ function startLive(diag) {
       if (iss) return issue(x, iss);
       if (!sid) return off('start', 'liveFailed');
       Object.assign(x, { sid, seq: 0, cursor: 0, next: 'poll', cfails: 0, pfails: 0, queue: [], ist: null, uttSeen: noProto() });
+      if (x.mode === 'vod') vodBegin(x, j);
       setState(x, j.state, j.errorCode, j.noInstance === true);
       return pump();
     });
   }
 
+  // ---- YouTube 一般影片（plans/imt-lite-vod-speech.md）----
+  // 新會話：伺服器支不支援（回應的 mode）；這個會話的塊紀錄、等結果的塊、切斷指令從頭來（seq 從 0 起算）；字幕庫換片或換目標語言才換新的
+  function vodBegin(x, j) {
+    x.vodOk = j.mode === 'vod';
+    Object.assign(x, { pend: [], log: noProto(), cutSeg: null, needStart: false });
+    if (x.vodOk && !(vodStore && vodStore.id === x.id && vodStore.lang === view.targetLang)) vodStore = { id: x.id, lang: view.targetLang, cues: [], done: [], n: 0 };
+    diag('live-mode', { mode: 'vod', server: x.vodOk ? 'vod' : 'legacy' });
+  }
+
+  const vodKeeps = (x) => x.mode === 'vod' && x.vodOk === true;   // 一般影片＋新伺服器：播放操作不關會話
+  const vodIdle = (x) => vodKeeps(x) && !x.capturing && !x.queue.length;   // 沒在擷取、也沒有要送的塊 → 長輪詢
+
+  // 「已送過」：已定案（字幕庫）＋這個會話等結果的塊（擷取中不算自己這一段的）
+  function vodSentRanges(x) {
+    let r = vodStore ? vodStore.done : [];
+    for (const c of x.pend) if (!(x.capturing && c.seg === x.seg)) r = vodRangesAdd(r, c.t0, c.t1);
+    return r;
+  }
+  // t 落在已送過的範圍、而且離那段的結尾還有「一個回呼＋VOD_EDGE_S」以上 → 不必送（照時間顯示）
+  function vodAhead(x, t, dur) {
+    const r = vodRangeAt(vodSentRanges(x), t);
+    return !!r && r[1] - t > dur + VOD_EDGE_S;
+  }
+
+  // 一般影片的「能不能送音」（canSend 的反面）：回不能送的原因（列舉值），'' ＝可以送
+  function vodBlock(x, t0, t1, dur) {
+    const v = x.video;
+    if (site.hold(x.id)) return 'ad';
+    if (v.paused) return 'pause';
+    if (v.ended) return 'ended';
+    if (v.seeking) return 'seek';
+    if (finiteOr(v.readyState, 4) < VOD_BUFFER_READY) return 'buffer';
+    if (vodAhead(x, x.capturing ? Math.max(t1, x.segT1 + VOD_SELF_MARGIN_S) : t0, dur)) return 'sent';
+    if (!x.sid) return x.needStart ? 'restart' : 'session';
+    if (x.state === 'isolation-check' || x.state === 'loading') return 'session';
+    return '';
+  }
+
+  // 一般影片的音訊回呼：連續性檢查（擷取中這次的開頭和上次的結尾差超過一個回呼＝跳轉）→ 能送就送（開新段）、不能就收尾並決定畫面
+  function onAudioVod(x, e) {
+    const v = x.video;
+    const data = e.inputBuffer.getChannelData(0);
+    const rate = finiteOr(v.playbackRate, 1) > 0 ? finiteOr(v.playbackRate, 1) : 1;
+    const dur = (data.length / x.ctx.sampleRate) * rate;
+    const t1 = finiteOr(v.currentTime, 0) - VOD_CAPTURE_LAG_S;
+    const t0 = t1 - dur;
+    if (x.capturing && x.lastT !== null && Math.abs(t0 - x.lastT) > dur + VOD_SELF_MARGIN_S) { x.jumped = true; halt(x, 'jump'); }
+    x.lastT = t1;
+    if (x.vodOk !== true) return;   // /start 還沒回：不送（同直播：會話就緒前的音訊丟掉）
+    if (x.capturing && rate !== x.segRate) halt(x, 'rate');
+    const why = vodBlock(x, t0, t1, dur);
+    vodAdToast(x, why === 'ad');
+    if (why === 'restart') { x.needStart = false; begin(x); return; }
+    if (why) {
+      if (x.capturing) halt(x, why);
+      vodView(x, 'audio');
+      return;
+    }
+    if (!x.capturing) vodSegStart(x, t0, rate);
+    x.segT1 = t1;
+    const out = x.chunker.push(data, { end: t1, rate });
+    for (const c of out) vodEnqueue(x, c);
+    if (out.length) pump();
+  }
+
+  // 開新段：重置分塊器（丟掉前一段殘留）、段號加一；畫面切回跟播（照時間顯示中或拖曳過 → 清掉舊的行）；在等的長輪詢取消（音訊不用等它）
+  function vodSegStart(x, t0, rate) {
+    segNo += 1;
+    Object.assign(x, { seg: segNo, capturing: true, segT1: t0, segRate: rate });
+    x.chunker.reset();
+    if (x.view !== 'roll' || x.jumped) x.lines = [];
+    x.jumped = false;
+    x.rollSeg = x.seg;
+    vodSetView(x, 'roll', 'capture');
+    if (rate > VOD_FAST_RATE) vodFast(x);
+    if (x.lp && x.busy) {
+      const h = x.busy;
+      Object.assign(x, { busy: null, tok: null, lp: false, next: 'chunk' });
+      try { h.abort(); } catch (_) { /* 忽略 */ }
+    }
+  }
+
+  function vodEnqueue(x, c) {
+    c.seg = x.seg;
+    if (x.queue.push(c) > 2) { x.queue.shift(); x.drops++; }
+  }
+
+  // 收尾：交出累積到一半的那塊、記下要叫伺服器切斷的段號（送完這一段的塊之後的下一次取件帶 flushSeg）；會話、字幕庫、取件都保留
+  function halt(x, why, andPump = true) {
+    if (!x.capturing) return;
+    x.capturing = false;
+    const c = x.chunker.drain();
+    if (c) vodEnqueue(x, c);
+    x.cutSeg = x.seg;
+    diag('vod-cut', { why });
+    if (andPump) pump();
+  }
+
+  // 畫面狀態（狀態條件決定，不靠延遲）：擷取中＝跟播；沒在擷取時，播放頭在已送過的範圍（播放中、剛拖曳過、或跟播畫面還沒有任何一段）
+  // → 照時間顯示；拖到沒聽過的地方 → 清空跟播的行（之後播放時開新段）。暫停中沒拖曳 → 不換（跟播畫面凍住，晚到的句子照樣加上）
+  function vodView(x, why) {
+    if (!vodKeeps(x) || x.capturing) return;
+    const v = x.video;
+    if (v.seeking) return;
+    if (vodAhead(x, finiteOr(v.currentTime, 0), 0)) {
+      if (x.view !== 'align' && (x.jumped || !v.paused || x.rollSeg === -1)) vodSetView(x, 'align', why);
+      x.jumped = false;
+      return;
+    }
+    if (!x.jumped) return;
+    x.jumped = false;
+    x.lines = [];
+    x.rollSeg = -1;   // 跳轉前那一段晚到的句子不進新的畫面（修訂 1 的 R3）
+    vodSetView(x, 'roll', why);
+    render(x);
+  }
+
+  function vodSetView(x, to, why) {
+    if (x.view === to) return;
+    diag('vod-state', { from: x.view, to, why });
+    x.view = to;
+    if (x.video && x.video.isConnected) render(x);
+  }
+
+  // 照影片時間顯示的行（字幕庫）
+  function vodAlignLines(x) {
+    if (!vodStore || !x.video) return [];
+    return vodCuesAt(vodStore.cues, finiteOr(x.video.currentTime, 0), view.displayLines).map((c) => ({ src: c.src, dst: c.dst, lang: c.lang }));
+  }
+
+  // 暫定列：直播照舊；一般影片只在跟播＋擷取中、而且是目前這一段的語段（伺服器帶了 startSeq 才比）
+  function vodInterimOk(x) {
+    if (!vodKeeps(x)) return true;
+    if (x.view !== 'roll' || !x.capturing) return false;
+    const it = x.ist && x.ist.it;
+    if (!it || !Number.isInteger(it.startSeq)) return true;
+    const lg = x.log[it.startSeq];
+    return !!lg && lg.seg === x.rollSeg;
+  }
+
+  // 一次性提示（倍速、辨識跟不上）：顯示 VOD_NOTICE_MS；廣告中一直顯示廣告中
+  function vodNotice(x, key) {
+    x.notice = { key, until: performance.now() + VOD_NOTICE_MS };
+    diag('vod-notice', { key });
+    toast(key);
+  }
+  function vodToastKey(x) {
+    if (!vodKeeps(x)) return null;
+    if (x.inAd) return 'liveAd';
+    return x.notice && performance.now() < x.notice.until ? x.notice.key : null;
+  }
+  function vodAdToast(x, ad) {
+    if (ad === x.inAd) return;
+    x.inAd = ad;
+    toast(vodToastKey(x));
+  }
+  function vodFast(x) {
+    if (finiteOr(x.video.playbackRate, 1) <= VOD_FAST_RATE || fastNoted === x.id) return;
+    fastNoted = x.id;
+    vodNotice(x, 'vodFast');
+  }
+
+  // 一般影片的播放事件。新伺服器：只收尾／換段、決定畫面；舊伺服器（R5）：照直播流程結束會話、條件恢復時開新會話；/start 還沒回：不理
+  function vodEvent(x, type) {
+    if (run !== x) return undefined;
+    if (x.vodOk === false) {
+      if (type === 'pause' || type === 'emptied' || type === 'ended') return pause(x, '');
+      if (type === 'seeking' || type === 'ratechange') return vodLegacyCut(x, type);
+      return undefined;
+    }
+    if (x.vodOk !== true) return undefined;
+    if (type === 'pause' || type === 'ended') halt(x, type);
+    else if (type === 'seeking' || type === 'emptied') { x.jumped = true; halt(x, type === 'seeking' ? 'seek' : 'emptied'); }
+    else if (type === 'ratechange') { halt(x, 'rate'); vodFast(x); }
+    else if (type === 'seeked' || type === 'playing') { vodView(x, type); render(x); }
+    else if (type === 'timeupdate' && x.view === 'align') render(x);
+    return undefined;
+  }
+
+  // 舊伺服器的一般影片（R5）：拖曳、倍速改變 → 結束會話；正在播放就馬上開新會話，否則等 playing（同暫停）
+  function vodLegacyCut(x, why) {
+    const v = x.video;
+    if (v && !v.paused && !v.seeking && !v.ended) { off(why, '', true); return start('resume', '', true); }
+    return pause(x, '', why);
+  }
+
+  // /chunk 回來：伺服器收下（沒拒收）的塊進「等結果」；拒收 → 每段提示一次辨識跟不上
+  function vodChunkDone(x, c, seq, j) {
+    if (j.dropped === true && x.behindSeg !== c.seg) { x.behindSeg = c.seg; vodNotice(x, 'vodBehind'); }
+    if (j.accepted === true && j.dropped !== true && Number.isFinite(c.t0)) x.pend.push({ seq, t0: c.t0, t1: c.t1, rate: c.rate, seg: c.seg });
+  }
+
+  // 撤回一段（翻譯或辨識出錯的句子）：已定案與等結果的都拿掉，之後播到會重新辨識
+  function vodUnsend(x, a, b) {
+    if (vodStore) vodStore = { ...vodStore, done: vodRangesRemove(vodStore.done, a, b) };
+    x.pend = x.pend.filter((c) => c.t1 <= a || c.t0 >= b);
+  }
+
+  // /poll 回來（新伺服器）：settled 之前的「等結果」搬到已定案；flushed 清掉切斷指令；帶 span 的句子進字幕庫（出錯的撤回那段），
+  // 只有目前跟播那一段的句子進跟播畫面（R3）。回要交給跟播畫面的項目
+  function vodOnPoll(x, v) {
+    if (v.settled) {
+      const r = vodSettle(x.pend, v.settled);
+      x.pend = r.chunks;
+      for (const [a, b] of r.moved) vodStore = { ...vodStore, done: vodRangesAdd(vodStore.done, a, b) };
+    }
+    if (v.flushed !== undefined && v.flushed === x.cutSeg) x.cutSeg = null;
+    const roll = [];
+    for (const it of v.items) {
+      if (!it.span) { roll.push(it); continue; }
+      const m = vodSpanToMedia(it.span, x.log);
+      if (it.error) { if (m) vodUnsend(x, m.start, m.end); continue; }
+      const l = liveLineOf(it, view.targetLang);
+      if (m && l) vodStore = { id: vodStore.id, lang: vodStore.lang, ...vodStoreAdd(vodStore, { start: m.start, end: m.end, ...l }) };
+      const lg = x.log[it.span.startSeq];
+      if (lg && lg.seg === x.rollSeg) roll.push(it);
+    }
+    return roll;
+  }
+
   // 隔離自檢與模型載入中不送（伺服器也不收）；standby、可重試的錯誤照送（伺服器靠 /chunk 重新載入）；最多排 2 塊
   function onAudio(x, e) {
     if (run !== x) return;
+    if (x.mode === 'vod' && x.vodOk !== false) { onAudioVod(x, e); return; }   // 一般影片（新伺服器或還不知道）
     if (site.hold(x.id)) { adWait(x); return; }
+    if (x.mode === 'vod' && vodLegacyJump(x, e)) return;   // 舊伺服器的一般影片（R5）：不發事件的跳轉也照直播流程重開
     const out = x.chunker.push(e.inputBuffer.getChannelData(0));
     if (!x.sid || x.state === 'isolation-check' || x.state === 'loading') return;
     for (const c of out) if (x.queue.push(c) > 2) { x.queue.shift(); x.drops++; }
     if (out.length) pump();
   }
 
+  function vodLegacyJump(x, e) {
+    const v = x.video;
+    const dur = (e.inputBuffer.getChannelData(0).length / x.ctx.sampleRate) * (finiteOr(v.playbackRate, 1) || 1);
+    const t1 = finiteOr(v.currentTime, 0);
+    const jump = x.lastT !== null && !v.paused && Math.abs(t1 - dur - x.lastT) > dur + VOD_SELF_MARGIN_S;
+    x.lastT = t1;
+    if (jump) vodLegacyCut(x, 'jump');
+    return jump;
+  }
+
   function pump() {
     const x = run;
     if (!x || x.busy || !x.sid) return undefined;
-    if (site.hold(x.id)) return adWait(x);
+    if (site.hold(x.id)) {
+      if (!vodKeeps(x)) return adWait(x);
+      halt(x, 'ad', false);   // 一般影片：廣告中收尾、不關會話，照常取件
+    }
     if (site.id(true) !== x.id) return off('nav');
     if (x.next !== 'poll' && x.queue.length) return send(x, x.queue.shift());
-    if (x.next === 'poll') return send(x, null);
+    if (x.next === 'poll' || vodIdle(x)) return send(x, null);   // 一般影片沒在擷取：長輪詢一個接一個（不經計時器，背景分頁也不被節流）
     if (!x.timer) x.timer = setTimeout(g(() => { x.timer = null; x.next = 'poll'; if (run === x) pump(); }, 'live-timer'), 400);
     return undefined;
   }
@@ -9067,29 +9351,44 @@ function startLive(diag) {
   function send(x, c) {
     const body = noProto();
     body.sessionId = x.sid;
+    const vk = vodKeeps(x);
     if (c) {
       if (site.tags && !x.langs.length && x.seq % 4 === 0) readLangs(x);   // 第一塊時讀；讀不到每 4 塊（約 2 秒）再讀；YouTube 不帶
       if (x.langs.length) body.languages = x.langs;
       body.seq = x.seq++;
       body.sampleRate = LIVE_RATE;
       body.pcmBase64 = c.pcmBase64;
+      if (vk && Number.isInteger(c.seg)) {
+        body.seg = c.seg;   // 一般影片：段號（伺服器換段先切斷）；記下這塊的影片時間，結果回來時換算
+        if (Number.isFinite(c.t0)) {
+          x.log[body.seq] = { t0: c.t0, rate: c.rate, seg: c.seg };
+          delete x.log[body.seq - VOD_CHUNK_LOG_MAX];
+        }
+      }
     } else {
       body.after = x.cursor;
-      body.waitMs = 0;
+      body.waitMs = vodIdle(x) ? VOD_IDLE_WAIT_MS : 0;
       if (x.ist) body.interimRev = x.ist.rev;   // 伺服器回過 interimRev 才帶（原樣帶回）
+      // 一般影片的切斷（R1）：要切的那段的塊都送完了才帶；伺服器回 flushed 才不再帶
+      if (vk && x.cutSeg !== null && !x.queue.some((q) => q.seg === x.cutSeg)) body.flushSeg = x.cutSeg;
       clearTimeout(x.timer);
       x.timer = null;
     }
     x.next = c ? 'poll' : 'chunk';
     x.busy = true;
+    const tok = noProto();
+    x.tok = tok;
+    x.lp = !c && body.waitMs > 0;
     const h = req(c ? LIVE_CHUNK_PATH : LIVE_POLL_PATH, body, (r) => {
-      if (run !== x) return undefined;
+      if (run !== x || x.tok !== tok) return undefined;   // 換了一次、或這個請求已被取消（一般影片開始擷取時取消長輪詢）
       x.busy = null;
+      x.lp = false;
       const k = c ? 'cfails' : 'pfails';   // 上傳與取件各自計數，各自成功才歸零
       const iss = liveIssueOf(r);
       if (iss) return issue(x, iss, k);
       x[k] = 0;
       const j = isObj(r.json) ? r.json : {};
+      if (c && vk) vodChunkDone(x, c, body.seq, j);
       if (c) setState(x, j.state, j.errorCode, j.noInstance === true);
       else onPoll(x, j);
       return pump();
@@ -9102,7 +9401,7 @@ function startLive(diag) {
     if (!v) return;
     if (v.cursor > x.cursor) x.cursor = v.cursor;
     const now = performance.now();
-    x.lines = liveLinesAfter(x.lines, v.items, view.displayLines, now, view.targetLang);
+    x.lines = liveLinesAfter(x.lines, vodKeeps(x) ? vodOnPoll(x, v) : v.items, view.displayLines, now, view.targetLang);
     noteFinals(x, v.items);
     x.ist = liveInterimNext(x.ist, v, now);
     noteInterim(x);
@@ -9113,7 +9412,7 @@ function startLive(diag) {
     const p = site.probe();
     if (yt && site.id(true) !== x.id) off('nav');   // YouTube 渲染前再比一次影片 ID（修訂 2）
     else if (p.video !== x.video || !x.video.isConnected) rebind(x);
-    else if (!site.still(p, x)) off('ended', 'liveNotLive');
+    else if (x.mode !== 'vod' && !site.still(p, x)) off('ended', 'liveNotLive');   // 一般影片沒有「直播結束」：結束由事件處理
     else render(x);
   }
 
@@ -9163,21 +9462,29 @@ function startLive(diag) {
     if (state === 'ready') autos = 0;
     const st = liveStatusOf(state, code, noInstance);
     if (st.fatal) off(code, st.key);
-    else toast(st.key);
+    else toast(st.key || vodToastKey(x));   // 一般影片：正常出字時維持廣告中／一次性提示
   }
 
   // 停止類（別的分頁開了、停用、致命錯誤）不自動重開；SESSION_NOT_FOUND（過期或伺服器重啟）重開一次；連線失敗重試兩次
+  // 一般影片（新伺服器）的 SESSION_NOT_FOUND：這個會話等結果的範圍改回沒送過（R2）；沒在擷取 → 等下次能送音時才 /start（不算重開次數）
   function issue(x, iss, k) {
     diag('live-issue', { code: iss.code, act: iss.act });
     if (iss.act === 'retry' && x.sid && k && ++x[k] < 3) return pump();
+    if (iss.act === 'restart' && vodKeeps(x) && !x.capturing) {
+      Object.assign(x, { sid: '', pend: [], log: noProto(), cutSeg: null, needStart: true, queue: [], lp: false });
+      clearTimeout(x.timer);
+      x.timer = null;
+      return undefined;
+    }
     if (iss.act === 'restart' && !x.restarts++) { x.sid = ''; return begin(x); }
     return off(iss.code, iss.key);
   }
 
   // 暫停／播放器重置（pause、ended、emptied）：整個清掉；同一頻道的主播放器 <video>（換過的新元素也算）再播放、
   // 開關還開著 → 開新會話（唯一不是親手操作的開始）。playing 不冒泡，在 document 的捕獲階段聽
-  function pause(x) {
-    off('pause', 'livePaused', true);
+  // key／why：舊伺服器的一般影片（R5）也走這裡，不顯示「已暫停」（YouTube 自己有暫停畫面）
+  function pause(x, key = 'livePaused', why = 'pause') {
+    off(why, key, true);
     held = x.id;
     const fn = g((e) => {
       if (e.target !== site.probe().video) return;
@@ -9214,6 +9521,7 @@ function startLive(diag) {
     const x = run;
     run = null;
     if (!keep) { on = false; held = ''; unwatch(); }
+    if (reason === 'nav') vodStore = null;   // 換片：一般影片的字幕庫不留（關掉再開、重綁、會話重開都沿用）
     if (x) {
       clearTimeout(x.timer);
       clearTimeout(x.gone);
@@ -9267,7 +9575,14 @@ function startLive(diag) {
   // 單頁應用換頁（控制器在整個網域都在，從首頁點進直播也能開）；暫停／廣告暫停中離開那支影片 → 取消待恢復、關掉開關
   if (yt) doc.addEventListener(YT_NAV_EVENT, g(() => { if (run) checkId(run); else if (on && held && site.id(true) !== held) off('nav'); }, 'live-nav'));
   diag('live-init', { shortcut: view.shortcut, known: view.known });
-  return { available: () => { try { return site.can(); } catch (_) { return false; } }, isOn: () => on || !!run, note: () => note, toggle: g(toggle, 'live-toggle') };
+  // 名稱（D3 a）：YouTube 的選單「直播／影片語音字幕」；面板那一列照模式（開著照目前的 run，還沒開照播放器判斷）。Twitch 照舊「直播字幕」
+  const rowKey = () => {
+    if (!yt) return 'liveTitle';
+    if (run) return run.mode === 'vod' ? 'vodTitle' : 'liveTitle';
+    try { const p = site.probe(); return !p.live && p.vod ? 'vodTitle' : 'liveTitle'; } catch (_) { return 'liveTitle'; }
+  };
+  return { available: () => { try { return site.can(); } catch (_) { return false; } }, isOn: () => on || !!run, note: () => note, toggle: g(toggle, 'live-toggle'),
+    menuKey: () => (yt ? 'liveMenuYt' : 'liveTitle'), rowKey };
 }
 
 // ===========================================================================
@@ -14612,13 +14927,15 @@ function startWebpage(diag, loaderHost, live) {
     const sw = mk('button', 'sw', '', row);
     sw.setAttribute('role', 'switch');
     sw.setAttribute('aria-label', tx('webAutoSite'));
-    // 直播字幕：只在 Twitch 頻道頁、YouTube 直播頁多一列（點了關面板、交給直播字幕模組；不寫設定）
+    // 直播字幕：只在 Twitch 頻道頁、YouTube 直播頁與一般影片多一列（點了關面板、交給直播字幕模組；不寫設定）。
+    // 文字照模式：直播「直播字幕」、YouTube 一般影片「影片語音字幕」
     if (live && live.available()) {
+      const rk = typeof live.rowKey === 'function' ? live.rowKey() : 'liveTitle';
       const lr = mk('div', 'row', '', p);
-      mk('span', '', tx('liveTitle'), lr);
+      mk('span', '', tx(rk), lr);
       const ls = mk('button', 'sw', '', lr);
       ls.setAttribute('role', 'switch');
-      ls.setAttribute('aria-label', tx('liveTitle'));
+      ls.setAttribute('aria-label', tx(rk));
       ls.setAttribute('aria-checked', String(live.isOn()));
       on(ls, () => { closePanel('live'); live.toggle('panel'); });
       if (live.note()) mk('div', 'note', tx(live.note()), p);

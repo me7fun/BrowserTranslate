@@ -1548,8 +1548,9 @@ test('靜態：startLive 在圖片翻譯段之前；一個 closed shadow root；
   const diagLines = code.split('\n').filter((l) => /\bdiag\(/.test(l));
   assert.ok(diagLines.length >= 4);
   for (const l of diagLines) {
-    assert.match(l, /diag\('live-[a-z-]+'/, l);
-    const stripped = l.replace(/diag\('live-[a-z-]+'/, '');
+    // 事件名：直播字幕 live-*；一般影片的語音字幕另有 vod-*（plans/imt-lite-vod-speech.md 包 5）
+    assert.match(l, /diag\('(?:live|vod)-[a-z-]+'/, l);
+    const stripped = l.replace(/diag\('(?:live|vod)-[a-z-]+'/, '');
     assert.ok(!/\b(?:src|dst|text|textContent|items|lines|pcm|pcmBase64|href|origin|json|body|settings|sid|sessionId)\b/.test(stripped), l);
     assert.ok(!/token|credential/i.test(l), l);
   }
@@ -1621,21 +1622,22 @@ test('0.13.1 真機：網址被改寫成 /weathernews/live（沒有 @）照樣�
 });
 
 test('0.13.1 真機：YouTube 上按了開關但這頁不是可用的直播頁 → 一定有提示（沒有播放器的首頁、訂閱頁也顯示在頁面上；有播放器的非直播頁顯示在播放器上），不靜默', async () => {
+  // 0.15.48（YouTube 一般影片的語音字幕）：沒有可以開的影片時提示 vodNoPlayer；有播放器但不是直播也不是一般影片（長度不是有限值）也一樣
   for (const href of ['https://www.youtube.com/', 'https://www.youtube.com/feed/subscriptions', `https://www.youtube.com/shorts/${YT_ID}`]) {
     const env = makeEnv({ href, gmStore: paired() });
     key(env);
-    assert.equal(toastText(env), us.MESSAGES.en.liveNotLive, href);
+    assert.equal(toastText(env), us.MESSAGES.en.vodNoPlayer, href);
     assert.equal(hostEl(env).parentNode, env.dom.body, `${href}：掛在頁面上`);
     assert.equal(hostEl(env).style.props.position, 'fixed', href);
     assert.equal(env.requests.length, 0, href);
     env.clock.runTimers();
     assert.equal(hostEl(env), null, `${href}：提示一陣子後拿掉`);
   }
-  const vod = ytEnv({ live: false });
+  const vod = ytEnv({ live: false, duration: Infinity });
   key(vod);
   reply(last(vod, '/api/settings'), 200, SETTINGS());
   await settle(vod);
-  assert.equal(toastText(vod), us.MESSAGES.en.liveNotLive);
+  assert.equal(toastText(vod), us.MESSAGES.en.vodNoPlayer);
   assert.equal(hostEl(vod).parentNode, vod.yt.player);
   // 在頁面上顯示過提示，之後到直播頁開啟：字幕層改掛播放器（不是 fixed）
   const home = makeEnv({ href: 'https://www.youtube.com/', gmStore: paired() });
@@ -1652,7 +1654,7 @@ test('0.13.1 Codex：不可用頁面的提示，鍵盤觸發要符合快取的�
   const tried = (shortcut, shiftKey) => {
     const env = makeEnv({ href: HOME, gmStore: paired(shortcut ? { settingsCache: cacheWith({ shortcut }) } : {}) });
     key(env, { shiftKey });
-    return { shown: toastText(env) === us.MESSAGES.en.liveNotLive, host: hostEl(env), requests: env.requests.length };
+    return { shown: toastText(env) === us.MESSAGES.en.vodNoPlayer, host: hostEl(env), requests: env.requests.length };
   };
   for (const [shortcut, shiftKey, want] of [['off', false, false], ['off', true, false], ['', true, false], ['', false, true],
     ['Alt+L', true, false], ['Alt+L', false, true], ['Alt+Shift+L', false, false], ['Alt+Shift+L', true, true]]) {
@@ -1663,8 +1665,8 @@ test('0.13.1 Codex：不可用頁面的提示，鍵盤觸發要符合快取的�
     assert.equal(r.requests, 0, label);
   }
   const menu = makeEnv({ href: HOME, gmStore: paired({ settingsCache: cacheWith({ shortcut: 'off' }) }) });
-  menu.menu.find((m) => m.label === us.MESSAGES.en.liveTitle).fn();
-  assert.equal(toastText(menu), us.MESSAGES.en.liveNotLive, '選單：快捷鍵關閉也提示');
+  menu.menu.find((m) => m.label === us.MESSAGES.en.liveMenuYt).fn();   // 0.15.48：YouTube 的選單是「直播／影片語音字幕」
+  assert.equal(toastText(menu), us.MESSAGES.en.vodNoPlayer, '選單：快捷鍵關閉也提示');
 });
 
 test('0.12.0 修訂2 youtubeIdOf：網址有 ID 以網址為準、播放器回報別支（換片途中）回空；@handle/live 先用播放器再用頁面標記；廣告中不看播放器', () => {
@@ -1689,7 +1691,7 @@ test('0.12.0 修訂2 閒置：www.youtube.com 整個網域都初始化（首頁�
     const env = makeEnv({ href, gmStore: paired() });
     await settle(env);
     assert.equal(env.by('live-init').length, 1, href);
-    assert.ok(env.menu.some((m) => m.label === us.MESSAGES.en.liveTitle), href);
+    assert.ok(env.menu.some((m) => m.label === us.MESSAGES.en.liveMenuYt), href);   // 0.15.48：YouTube 的選單是「直播／影片語音字幕」
     env.dom.document.fire('yt-navigate-finish');
     await settle(env);
     assert.equal(env.clock.timers.size, 0, href);
@@ -1697,7 +1699,7 @@ test('0.12.0 修訂2 閒置：www.youtube.com 整個網域都初始化（首頁�
     if (!env.yt) {   // 按快捷鍵：不讀設定，只顯示提示（0.13.1 起不靜默），一陣子後拿掉
       key(env);
       await settle(env);
-      assert.equal(toastText(env), us.MESSAGES.en.liveNotLive, href);
+      assert.equal(toastText(env), us.MESSAGES.en.vodNoPlayer, href);
       env.clock.runTimers();
       assert.equal(hostEl(env), null, href);
     }
@@ -1709,7 +1711,7 @@ test('0.12.0 修訂2 閒置：www.youtube.com 整個網域都初始化（首頁�
     const env = makeEnv({ href, gmStore: paired() });
     await settle(env);
     assert.equal(env.by('live-init').length, 0, href);
-    assert.ok(!env.menu.some((m) => m.label === us.MESSAGES.en.liveTitle), href);
+    assert.ok(!env.menu.some((m) => m.label === us.MESSAGES.en.liveTitle || m.label === us.MESSAGES.en.liveMenuYt), href);
   }
 });
 
@@ -1746,13 +1748,20 @@ test('0.12.0 修訂4 直播判斷：直播標記看得到才開——標記有 d
   assert.equal(dvr.audio.contexts[0].closed, 0, '往回拖仍是直播');
   assert.equal(cues(dvr).length, 1);
   assert.ok(dvr.yt.player.classList.contains('ytp-autohide'), '控制列自動隱藏（checkVisibility 不看透明度）');
+  // 0.15.48：標記看不到、長度有限（回放、一般影片）→ 一般影片模式（/start 帶 mode:vod）；長度不是有限值（看不出是什麼）→ 提示沒有可以開的影片
   const vod = ytEnv({ live: false });
   key(vod);
   reply(last(vod, '/api/settings'), 200, SETTINGS());
   await settle(vod);
-  assert.equal(vod.yt.video.captures, 0);
-  assert.equal(pending(vod, START).length, 0);
-  assert.equal(toastText(vod), us.MESSAGES.en.liveNotLive);
+  assert.equal(vod.yt.video.captures, 1);
+  assert.deepEqual(last(vod, START).body, { targetLang: 'zh-TW', mode: 'vod' });
+  const odd = ytEnv({ live: false, duration: NaN });
+  key(odd);
+  reply(last(odd, '/api/settings'), 200, SETTINGS());
+  await settle(odd);
+  assert.equal(odd.yt.video.captures, 0);
+  assert.equal(pending(odd, START).length, 0);
+  assert.equal(toastText(odd), us.MESSAGES.en.vodNoPlayer);
 });
 
 test('0.12.0 修訂4 媒體就緒：readyState < 2 每 0.5 秒再看、就緒才擷取（診斷只記一次）；還沒有音軌也再等（先停掉這次的音軌）；10 秒（20 次）沒就緒 → 提示抓不到聲音；等待中關掉 → 計時器清掉', async () => {
@@ -2145,17 +2154,19 @@ test('0.12.0 修訂3 廣告：送件前（pump）也檢查——沒有新音訊�
   assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['switch']);
 });
 
-test('0.12.0 懸浮球小面板：YouTube 直播頁有「直播字幕」列；一般影片（直播標記看不到）、首頁沒有', async () => {
+test('0.12.0 懸浮球小面板：YouTube 直播頁有「直播字幕」列；0.15.48 起一般影片（直播標記看不到）有「影片語音字幕」列；首頁沒有', async () => {
   const click = (el) => { for (const l of [...el.ls]) if (l.type === 'click') l.fn({ type: 'click', isTrusted: true, target: el, preventDefault() {}, stopPropagation() {} }); };
-  const hasRow = async (env) => {
+  const hasRow = async (env, label = us.MESSAGES.en.liveTitle) => {
     await settle(env);
     const root = env.dom.document.getElementById('imt-lite-ball')._shadow;
     click(find(root, 'ball')[0]);
-    return [...root.descendants()].some((e) => e.getAttribute('aria-label') === us.MESSAGES.en.liveTitle);
+    return [...root.descendants()].some((e) => e.getAttribute('aria-label') === label);
   };
   assert.equal(await hasRow(ytEnv()), true);
-  assert.equal(await hasRow(ytEnv({ live: false })), false);
+  assert.equal(await hasRow(ytEnv({ live: false })), false, '一般影片不是「直播字幕」');
+  assert.equal(await hasRow(ytEnv({ live: false }), us.MESSAGES.en.vodTitle), true, '一般影片是「影片語音字幕」');
   assert.equal(await hasRow(makeEnv({ href: 'https://www.youtube.com/', gmStore: paired() })), false);
+  assert.equal(await hasRow(makeEnv({ href: 'https://www.youtube.com/', gmStore: paired() }), us.MESSAGES.en.vodTitle), false);
 });
 
 test('0.12.0 靜態：YouTube 的選擇器與 class 名稱集中成常數（各只出現一次）', () => {
@@ -2170,7 +2181,7 @@ test('0.13.0 快速模式：PLAMO_* 錯誤碼＝停止並提示改回 Claude（�
   }
   assert.deepEqual(us.liveStatusOf('error', 'PLAMO_SOMETHING_NEW'), { key: 'liveRetry', fatal: false });
   for (const lang of ['zh-TW', 'en', 'ja']) assert.match(us.MESSAGES[lang].livePlamo, /Claude/, lang);
-  assert.equal(us.VERSION, '0.15.47');
+  assert.equal(us.VERSION, '0.15.48');
 });
 test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止並顯示專屬提示（三語都寫明 speech serve 與改回 Whisper）；/start 就回錯誤、中途才出錯都一樣停止、送 /stop、不再送音訊', async () => {
   assert.deepEqual(us.liveStatusOf('error', 'HAAS_UNAVAILABLE'), { key: 'liveHaas', fatal: true });
@@ -2521,4 +2532,455 @@ test('暫定字幕 liveInterimNext（Codex 審查）：過期是「這個版本�
   const fin = us.liveInterimNext(s, view(6, null, [{ id: 9, uttId: 3 }]), 21000);
   assert.equal(fin.it, null, '過期後同一句的定稿到：暫定照舊是空的');
   assert.equal(us.liveLinesAfter([], [{ id: 9, src: 'あいう', dst: '啊', lang: 'ja', skipped: false, error: '', uttId: 3 }], 3, 21000).length, 1, '定稿照常上畫面');
+});
+
+// ===========================================================================
+// YouTube 一般影片的語音字幕（plans/imt-lite-vod-speech.md 包 5、修訂 1 的 R1–R5）
+// ===========================================================================
+const CB = 4096 / 48000;   // 一個回呼的長度（秒）
+function vodEnv(opts = {}) {
+  const env = ytEnv({ live: false, duration: 600, ...opts });
+  Object.assign(env.yt.video, { currentTime: 30, playbackRate: 1, seeking: false });
+  return env;
+}
+// 回呼：播放中每個回呼 currentTime 前進 CB×倍速（still＝不前進，例如暫停中、拖曳中）
+function vfeed(env, blocks = 6, { still = false, value = 0.05 } = {}) {
+  const v = env.yt.video;
+  const p = env.audio.procs[env.audio.procs.length - 1];
+  for (let i = 0; i < blocks; i++) {
+    if (!still) v.currentTime += CB * (v.playbackRate || 1);
+    p.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(4096).fill(value) } });
+  }
+}
+const VOD_START = (extra = {}) => ({ sessionId: SID, state: 'ready', errorCode: null, whisperState: 'ready', device: 'cuda', mode: 'vod', ...extra });
+const LEGACY_START = { sessionId: SID, state: 'ready', errorCode: null, whisperState: 'ready', device: 'cuda' };
+async function vodOn(env, { settings = SETTINGS(), start = VOD_START() } = {}) {
+  key(env);
+  reply(last(env, '/api/settings'), 200, settings);
+  await settle(env);
+  const st = last(env, START);
+  reply(st, 200, start);
+  await settle(env);
+  return st;
+}
+const OK202 = { accepted: true, dropped: false, state: 'ready', errorCode: null };
+// 擷取 0.5 秒（一塊）並讓伺服器收下；之後會接一次取件（留給呼叫端回）
+async function vodChunk(env, json = OK202) {
+  vfeed(env, 6);
+  const c = last(env, CHUNK);
+  assert.ok(c, '有送出一塊');
+  reply(c, 202, json);
+  await settle(env);
+  return c;
+}
+async function vodPoll(env, json) {
+  const p = last(env, POLL);
+  assert.ok(p, '有取件');
+  reply(p, 200, json);
+  await settle(env);
+  return p;
+}
+const pollV = (cursor = 0, items = [], extra = {}) => ({ ...pollReply('ready', cursor, items), ...extra });
+const spanOf = (a, b) => ({ startSeq: a, startMs: 0, endSeq: b, endMs: 500 });
+const timer400 = (env) => [...env.clock.timers.values()].some((t) => t.ms === 400);
+const chunkCount = (env) => env.requests.filter((r) => r.path === CHUNK).length;
+function seekTo(env, t) {
+  const v = env.yt.video;
+  v.seeking = true;
+  v.fire('seeking');
+  v.currentTime = t;
+  vfeed(env, 2, { still: true });   // 拖曳中的回呼
+  v.seeking = false;
+  v.fire('seeked');
+}
+// 0:30 起講了兩塊（30–31 秒），伺服器回一句定稿（span 對到這兩塊）並回報這兩塊都有結果了（字幕庫有一句、已定案 30–31）
+async function vodHeard(env) {
+  await vodChunk(env);
+  await vodPoll(env, pollV(0));
+  await vodChunk(env);
+  await vodPoll(env, pollV(1, [{ ...ytItem, span: spanOf(0, 1) }], { settled: { seq: 2, ms: 0 } }));
+}
+
+test('一般影片 開啟：選單／快捷鍵 → /start 帶 mode:vod；伺服器確認後沒在擷取時取件用長輪詢（waitMs 1500、不排 400 ms 計時器）；開始擷取就取消在等的長輪詢，每塊帶段號；YouTube 直播照舊不帶 mode', async () => {
+  const env = vodEnv();
+  const st = await vodOn(env);
+  assert.deepEqual(st.body, { targetLang: 'zh-TW', mode: 'vod' });
+  assert.equal(env.yt.video.captures, 1);
+  const p = last(env, POLL);
+  assert.deepEqual(p.body, { sessionId: SID, after: 0, waitMs: 1500 });
+  assert.equal(timer400(env), false);
+  vfeed(env, 1);
+  assert.equal(p.aborted, true, '開始擷取：在等的長輪詢取消，音訊不用等它回來');
+  vfeed(env, 5);
+  const c = last(env, CHUNK);
+  assert.deepEqual([c.body.seq, c.body.seg, c.body.sampleRate], [0, 1, 16000]);
+  reply(c, 202, OK202);
+  await settle(env);
+  assert.deepEqual(last(env, POLL).body, { sessionId: SID, after: 0, waitMs: 0 }, '擷取中照舊短輪詢');
+  assert.deepEqual(env.by('live-mode'), [{ mode: 'vod', server: 'vod' }]);
+  const live = ytEnv();
+  await turnOn(live);
+  assert.deepEqual(live.requests.find((r) => r.path === START).body, { targetLang: 'zh-TW' }, '直播：請求和以前逐字相同');
+  assert.deepEqual(live.by('live-mode'), []);
+});
+
+test('一般影片 名稱（D3 a）：懸浮球面板的列在一般影片是「影片語音字幕」、直播是「直播字幕」、首頁沒有；YouTube 的選單是「直播／影片語音字幕」、Twitch 照舊「直播字幕」；沒有播放器的頁面提示 vodNoPlayer（Twitch 照舊 liveNotLive）', async () => {
+  const click = (el) => { for (const l of [...el.ls]) if (l.type === 'click') l.fn({ type: 'click', isTrusted: true, target: el, preventDefault() {}, stopPropagation() {} }); };
+  const rowLabel = async (env) => {
+    await settle(env);
+    const root = env.dom.document.getElementById('imt-lite-ball')._shadow;
+    click(find(root, 'ball')[0]);
+    const sw = [...root.descendants()].find((e) => e.getAttribute('aria-label') === us.MESSAGES.en.liveTitle || e.getAttribute('aria-label') === us.MESSAGES.en.vodTitle);
+    return sw ? sw.getAttribute('aria-label') : null;
+  };
+  assert.equal(await rowLabel(vodEnv()), us.MESSAGES.en.vodTitle);
+  assert.equal(await rowLabel(ytEnv()), us.MESSAGES.en.liveTitle);
+  assert.equal(await rowLabel(makeEnv({ href: 'https://www.youtube.com/', gmStore: paired() })), null);
+  const yt = vodEnv();
+  assert.ok(yt.menu.some((m) => m.label === us.MESSAGES.en.liveMenuYt));
+  assert.ok(!yt.menu.some((m) => m.label === us.MESSAGES.en.liveTitle));
+  const tw = makeEnv({ gmStore: paired() });
+  assert.ok(tw.menu.some((m) => m.label === us.MESSAGES.en.liveTitle));
+  const home = makeEnv({ href: 'https://www.youtube.com/', gmStore: paired() });
+  home.menu.find((m) => m.label === us.MESSAGES.en.liveMenuYt).fn();
+  assert.equal(toastText(home), us.MESSAGES.en.vodNoPlayer);
+  assert.equal(us.MESSAGES['zh-TW'].vodTitle, '影片語音字幕');
+  assert.equal(us.MESSAGES['zh-TW'].liveMenuYt, '直播／影片語音字幕');
+});
+
+test('一般影片 暫停（R1）：不送 /stop、不關音訊；交出累積到一半的那塊，送完後的下一次取件帶 flushSeg（段號），伺服器回 flushed 才不再帶；暫停中長輪詢、不排計時器、不送音；恢復播放 → 新的一段（段號加一）照常送', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodChunk(env);
+  await vodPoll(env, pollV(0));
+  vfeed(env, 3);
+  const v = env.yt.video;
+  v.paused = true;
+  v.fire('pause');
+  const tail = last(env, CHUNK);
+  assert.deepEqual([tail.body.seq, tail.body.seg], [1, 1], '累積到一半的尾巴（短塊）也送出去');
+  assert.ok(Buffer.from(tail.body.pcmBase64, 'base64').length < 16000);
+  reply(tail, 202, OK202);
+  await settle(env);
+  let p = last(env, POLL);
+  assert.deepEqual(p.body, { sessionId: SID, after: 0, waitMs: 1500, flushSeg: 1 });
+  assert.equal(pending(env, STOP).length + env.requests.filter((r) => r.path === STOP).length, 0, '不送 /stop');
+  assert.equal(env.audio.contexts[0].closed, 0);
+  reply(p, 200, pollV(1, [{ ...ytItem, span: spanOf(0, 1) }], { flushed: 1 }));
+  await settle(env);
+  assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]], '暫停中：跟播畫面凍住、切出的最後一句照樣加上');
+  p = last(env, POLL);
+  assert.deepEqual(p.body, { sessionId: SID, after: 1, waitMs: 1500 }, '伺服器回 flushed 之後不再帶');
+  assert.equal(timer400(env), false, '長輪詢的回應一到就接著發下一次，不經計時器');
+  vfeed(env, 12, { still: true });
+  assert.equal(pending(env, CHUNK).length, 0, '暫停中不送音');
+  assert.deepEqual(env.by('vod-cut').map((d) => d.why), ['pause']);
+  v.paused = false;
+  v.fire('playing');
+  vfeed(env, 6);
+  const c = last(env, CHUNK);
+  assert.deepEqual([c.body.seq, c.body.seg], [2, 2], '恢復：新的一段');
+  assert.equal(p.aborted, true);
+});
+
+test('一般影片 暫停（R1）：伺服器沒回 flushed（例如辨識程式重啟中）→ 下一次取件再帶同一個 flushSeg', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodChunk(env);
+  await vodPoll(env, pollV(0));
+  env.yt.video.paused = true;
+  env.yt.video.fire('pause');
+  reply(last(env, CHUNK), 202, OK202);
+  await settle(env);
+  assert.equal(last(env, POLL).body.flushSeg, 1);
+  await vodPoll(env, pollV(0));
+  assert.equal(last(env, POLL).body.flushSeg, 1, '沒回 flushed：再帶');
+});
+
+test('一般影片 拖曳：拖曳中的回呼不送音；拖回聽過的段落 → 照影片時間顯示字幕庫的句子（時間到出現、句尾＋2 秒後消失），不重新送音；拖到沒聽過的地方 → 清空、重新送；不發事件的跳轉（連續性檢查）同樣收尾換段', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodHeard(env);
+  assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]], '第一次聽：到了就顯示');
+  const before = chunkCount(env);
+  seekTo(env, 30.2);
+  const tail = pending(env, CHUNK)[0];
+  assert.ok(tail && Buffer.from(tail.body.pcmBase64, 'base64').length < 16000, '收尾：交出累積到一半的短塊');
+  reply(tail, 202, OK202);
+  await settle(env);
+  const afterSeek = chunkCount(env);
+  assert.equal(afterSeek - before, 1, '拖曳中只送出收尾的短塊');
+  assert.deepEqual(env.by('vod-state').pop(), { from: 'roll', to: 'align', why: 'seeked' });
+  assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]], '照影片時間顯示');
+  vfeed(env, 6);
+  assert.equal(chunkCount(env), afterSeek, '聽過的段落不重新送音');
+  env.yt.video.currentTime = 32.9;
+  env.yt.video.fire('timeupdate');
+  assert.equal(cues(env).length, 1, '句尾（31 秒）後 2 秒內還在');
+  env.yt.video.currentTime = 33.5;
+  env.yt.video.fire('timeupdate');
+  assert.deepEqual(cues(env), [], '過了就消失');
+  seekTo(env, 100);
+  assert.deepEqual(cues(env), []);
+  vfeed(env, 6);
+  const c = last(env, CHUNK);
+  assert.ok(c.body.seg >= 2, '沒聽過的地方：新的一段照常送');
+  reply(c, 202, OK202);
+  await settle(env);
+  const cuts = env.by('vod-cut').length;
+  env.yt.video.currentTime += 5;   // 沒有任何事件就跳了
+  vfeed(env, 1);
+  assert.equal(env.by('vod-cut').length, cuts + 1);
+  assert.equal(env.by('vod-cut').pop().why, 'jump');
+});
+
+test('一般影片 廣告：ad-showing → 收尾、不 /stop、不關音訊、照常取件（長輪詢）、顯示廣告中；廣告結束 → 新的一段', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodChunk(env);
+  await vodPoll(env, pollV(0));
+  env.yt.player.classList.add('ad-showing');
+  vfeed(env, 1);
+  assert.deepEqual(env.by('vod-cut').map((d) => d.why), ['ad']);
+  assert.equal(toastText(env), us.MESSAGES.en.liveAd);
+  const tail = last(env, CHUNK);
+  reply(tail, 202, OK202);
+  await settle(env);
+  await vodPoll(env, pollV(0, [], { flushed: 1 }));
+  assert.equal(last(env, POLL).body.waitMs, 1500, '廣告中照常取件');
+  assert.equal(toastText(env), us.MESSAGES.en.liveAd, '取件回來也維持廣告中提示');
+  assert.equal(env.requests.filter((r) => r.path === STOP).length, 0);
+  assert.equal(env.audio.contexts[0].closed, 0);
+  vfeed(env, 6);
+  assert.equal(pending(env, CHUNK).length, 0, '廣告中不送音');
+  env.yt.player.classList.remove('ad-showing');
+  vfeed(env, 6);
+  assert.equal(last(env, CHUNK).body.seg, 2);
+  assert.equal(toastText(env), '');
+});
+
+test('一般影片 倍速（D2 a）：ratechange → 收尾再開（一段裡不混兩種倍速）；倍速超過 1.5 照常辨識、每部影片只提示一次「倍速較快」', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodChunk(env);
+  await vodPoll(env, pollV(0));
+  env.yt.video.playbackRate = 2;
+  env.yt.video.fire('ratechange');
+  assert.deepEqual(env.by('vod-cut').map((d) => d.why), ['rate']);
+  assert.equal(toastText(env), us.MESSAGES.en.vodFast);
+  reply(last(env, CHUNK), 202, OK202);
+  await settle(env);
+  await vodPoll(env, pollV(0, [], { flushed: 1 }));
+  vfeed(env, 6);
+  const c = last(env, CHUNK);
+  assert.equal(c.body.seg, 2, '照常送（新的一段）');
+  env.yt.video.playbackRate = 1.25;
+  env.yt.video.fire('ratechange');
+  env.yt.video.playbackRate = 1.75;
+  env.yt.video.fire('ratechange');
+  assert.equal(env.by('vod-notice').filter((d) => d.key === 'vodFast').length, 1, '每部影片只提示一次');
+});
+
+test('一般影片 伺服器拒收（/chunk 回 dropped）→ 那塊不算送過（拖回去會重新送），每段提示一次辨識跟不上；LIVE_DROPPED 的句子（帶 span）→ 那段改回沒送過', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodChunk(env, { accepted: false, dropped: true, state: 'ready', errorCode: null });
+  assert.equal(toastText(env), us.MESSAGES.en.vodBehind);
+  await vodPoll(env, pollV(0, [], { settled: { seq: 1, ms: 0 } }));
+  seekTo(env, 30.1);
+  const t1 = last(env, CHUNK);   // 收尾的短塊（第二塊，伺服器收下）
+  assert.equal(t1.body.seq, 1);
+  reply(t1, 202, OK202);
+  await settle(env);
+  await vodPoll(env, pollV(0, [], { flushed: 1 }));
+  vfeed(env, 6);
+  assert.equal(env.requests.filter((r) => r.path === CHUNK && r.body.seg === 2).length, 1, '拒收的那塊不算送過：拖回去重新送');
+  const d = vodEnv();
+  await vodOn(d);
+  await vodChunk(d);
+  await vodPoll(d, pollV(0));
+  await vodChunk(d);
+  await vodPoll(d, pollV(1, [{ id: 1, src: 'x', dst: '', lang: 'ja', skipped: false, error: 'LIVE_DROPPED', audioMs: 1000, span: spanOf(0, 1) }], { settled: { seq: 2, ms: 0 } }));
+  seekTo(d, 30.1);
+  reply(pending(d, CHUNK)[0], 202, OK202);
+  await settle(d);
+  await vodPoll(d, pollV(1, [], { flushed: 1 }));
+  vfeed(d, 6);
+  assert.equal(d.requests.filter((r) => r.path === CHUNK && r.body.seg === 2).length, 1, '被丟的句子那段改回沒送過：重新送');
+  assert.ok(!d.by('vod-state').some((s) => s.to === 'align'), '不是照時間顯示');
+});
+
+test('一般影片 SESSION_NOT_FOUND（伺服器重啟、過期）：暫停中 → 不立刻 /start；播放、條件都成立時才 /start（不算重開一次的次數）', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodChunk(env);
+  await vodPoll(env, pollV(0));
+  env.yt.video.paused = true;
+  env.yt.video.fire('pause');
+  reply(last(env, CHUNK), 202, OK202);
+  await settle(env);
+  reply(last(env, POLL), 404, { error: { code: 'SESSION_NOT_FOUND', message: 'x' } });
+  await settle(env);
+  const starts = () => env.requests.filter((r) => r.path === START).length;
+  assert.equal(starts(), 1, '暫停中不立刻開');
+  vfeed(env, 6, { still: true });
+  assert.equal(starts(), 1);
+  env.yt.video.paused = false;
+  vfeed(env, 1);
+  assert.equal(starts(), 2, '播放時才開');
+  assert.deepEqual(last(env, START).body, { targetLang: 'zh-TW', mode: 'vod' });
+  reply(last(env, START), 200, VOD_START({ sessionId: SID2 }));
+  await settle(env);
+  vfeed(env, 6);
+  assert.equal(last(env, CHUNK).body.sessionId, SID2);
+  assert.equal(last(env, CHUNK).body.seq, 0, '新會話從 0 起算');
+});
+
+test('一般影片 字幕庫：同一部影片關掉再開 → 沿用（回看照樣照時間顯示、不重新送）；換片 → 停止、清空字幕庫', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodHeard(env);
+  key(env);
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['user']);
+  env.yt.video.currentTime = 30.2;
+  await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
+  vfeed(env, 1);
+  assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]], '沿用字幕庫');
+  vfeed(env, 5);
+  assert.equal(pending(env, CHUNK).length, 0, '不重新送');
+  goTo(env, YT_WATCH2);
+  env.yt.data.vid = YT_ID2;
+  env.dom.document.fire('yt-navigate-finish');
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['user', 'nav']);
+  goTo(env, YT_WATCH);
+  env.yt.data.vid = YT_ID;
+  env.yt.video.currentTime = 30.2;
+  await vodOn(env);
+  vfeed(env, 6);
+  assert.ok(last(env, CHUNK), '換片之後回來：字幕庫已清空，重新送');
+  assert.deepEqual(cues(env), []);
+});
+
+test('一般影片（R2）：辨識中（還沒定案）關掉再開 → 那段不算聽過、重播會重新送音；settled 之前的才算', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodChunk(env);
+  await vodPoll(env, pollV(0, [], { settled: { seq: 0, ms: 250 } }));   // 第一塊只有前一半定案
+  await vodChunk(env);
+  key(env);
+  env.yt.video.currentTime = 30.1;
+  await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
+  vfeed(env, 2);
+  assert.equal(env.by('vod-state').filter((d) => d.to === 'align').length, 1, '30.1 在定案範圍（30–30.25）裡：照時間顯示');
+  vfeed(env, 4);
+  vfeed(env, 6);
+  // 舊的「等結果」（30.25–31）若還算送過，要到 30.87 秒才會開始擷取，這 12 個回呼湊不滿一塊
+  assert.equal(env.requests.filter((r) => r.path === CHUNK && r.body.sessionId === SID2).length, 1, '還沒定案的部分：重新送');
+});
+
+test('一般影片（R2）：播放器重綁（音軌結束）→ 舊的「等結果」撤回、已定案與字幕庫保留：聽過的照時間顯示，還沒定案的重新送', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodHeard(env);          // 30–31 已定案、字幕庫一句
+  await vodChunk(env);          // 31–31.5 伺服器收下、還沒定案
+  env.yt.track.fire('ended');
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['rebind']);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  reply(last(env, START), 200, VOD_START({ sessionId: SID2 }));
+  await settle(env);
+  env.yt.video.currentTime = 30.2;
+  vfeed(env, 1);
+  assert.equal(cues(env).length, 1, '字幕庫保留：照時間顯示');
+  env.yt.video.currentTime = 31.0;
+  vfeed(env, 6);
+  // 舊的等結果（31–31.5）若還算送過，要到約 31.37 秒才開始擷取，這 6 個回呼湊不滿一塊
+  assert.equal(env.requests.filter((r) => r.path === CHUNK && r.body.sessionId === SID2).length, 1);
+});
+
+test('一般影片（R3）：跳轉前送出、跳轉後才回來的句子不出現在新段的畫面，但進了字幕庫；拖回那裡 → 照時間顯示它', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodChunk(env);
+  await vodPoll(env, pollV(0));
+  await vodChunk(env);
+  seekTo(env, 100);
+  for (const r of pending(env, CHUNK)) reply(r, 202, OK202);
+  await settle(env);
+  vfeed(env, 6);
+  assert.ok(env.by('vod-cut').some((d) => d.why === 'seek'));
+  await vodPoll(env, pollV(1, [{ ...ytItem, span: spanOf(0, 1) }], { settled: { seq: 2, ms: 0 } }));
+  assert.deepEqual(cues(env), [], '舊段的句子不出現在新段');
+  seekTo(env, 30.3);
+  assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]]);
+});
+
+test('一般影片＋暫定：擷取中（跟播）畫暫定列；照時間顯示時不畫暫定列', async () => {
+  const env = vodEnv();
+  await vodOn(env, { settings: INTERIM_SETTINGS() });
+  await vodChunk(env);
+  await vodPoll(env, pollIR(0, [], 1, { uttId: 1, src: '今日は', dst: '', lang: 'ja', audioMs: 500, whisperMs: 30, firstSentAt: Date.now(), startSeq: 0 }));
+  assert.deepEqual(interimCue(env), [[{ text: '今日は', lang: 'ja' }]]);
+  await vodChunk(env);
+  await vodPoll(env, { ...pollIR(1, [{ ...ytItem, span: spanOf(0, 1) }], 2, { uttId: 2, src: '次', dst: '', lang: 'ja', audioMs: 500, whisperMs: 30, firstSentAt: Date.now(), startSeq: 1 }), settled: { seq: 2, ms: 0 } });
+  seekTo(env, 30.2);
+  assert.equal(finalCues(env).length, 1);
+  assert.deepEqual(interimCue(env), [], '照時間顯示：不畫暫定');
+});
+
+test('一般影片（R5）舊伺服器（/start 回應沒有 mode）：照直播的做法——暫停送 /stop、恢復開新會話；拖曳也是；請求不帶 seg／flushSeg、取件照舊短輪詢', async () => {
+  const env = vodEnv();
+  const st = await vodOn(env, { start: LEGACY_START });
+  assert.deepEqual(st.body, { targetLang: 'zh-TW', mode: 'vod' });
+  assert.deepEqual(last(env, POLL).body, { sessionId: SID, after: 0, waitMs: 0 });
+  await vodPoll(env, pollV(0));
+  vfeed(env, 6);
+  const c = last(env, CHUNK);
+  assert.ok(!('seg' in c.body));
+  reply(c, 202, OK202);
+  await settle(env);
+  await vodPoll(env, pollV(1, [{ ...ytItem }]));
+  assert.equal(cues(env).length, 1, '照到了就顯示');
+  env.yt.video.paused = true;
+  env.yt.video.fire('pause');
+  assert.deepEqual(last(env, STOP).body, { sessionId: SID });
+  assert.equal(env.audio.contexts[0].closed, 1);
+  env.yt.video.paused = false;
+  play(env, env.yt.video);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  reply(last(env, START), 200, { ...LEGACY_START, sessionId: SID2 });
+  await settle(env);
+  assert.equal(env.yt.video.captures, 2, '恢復：開新會話');
+  const v = env.yt.video;
+  v.seeking = true;
+  v.fire('seeking');
+  assert.deepEqual(last(env, STOP).body, { sessionId: SID2 }, '拖曳：照直播流程結束會話');
+  v.seeking = false;
+  v.fire('seeked');
+  play(env, v);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  assert.ok(last(env, START), '拖完開新會話');
+  assert.ok(env.requests.filter((r) => r.path === POLL).every((r) => !('flushSeg' in r.body) && r.body.waitMs === 0));
+  assert.ok(env.requests.filter((r) => r.path === CHUNK).every((r) => !('seg' in r.body)));
+});
+
+test('一般影片 診斷：live-mode／vod-state／vod-cut／vod-notice 只帶列舉值與數字；任何診斷都不含文字、影片 ID、會話編號', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodHeard(env);
+  seekTo(env, 30.2);
+  env.yt.video.playbackRate = 2;
+  env.yt.video.fire('ratechange');
+  for (const d of env.by('vod-state')) assert.deepEqual(Object.keys(d).sort(), ['from', 'to', 'why']);
+  for (const d of env.by('vod-cut')) assert.deepEqual(Object.keys(d), ['why']);
+  for (const d of env.by('vod-notice')) assert.deepEqual(Object.keys(d), ['key']);
+  for (const d of env.diags()) for (const bad of [YT_ID, 'こんにちは', '你好', SID]) assert.ok(!d.raw.includes(bad), `${d.event} ${d.raw}`);
+});
+
+test('一般影片 提示文字：新鍵三語都有（vodTitle、liveMenuYt、vodNoPlayer、vodFast、vodBehind）', () => {
+  for (const lang of LANGS) for (const k of ['vodTitle', 'liveMenuYt', 'vodNoPlayer', 'vodFast', 'vodBehind']) {
+    assert.ok(typeof us.MESSAGES[lang][k] === 'string' && us.MESSAGES[lang][k].trim(), `${lang} ${k}`);
+  }
 });
