@@ -1,0 +1,171 @@
+# imt-lite
+
+**English summary.** imt-lite is a Windows tool that translates web pages, selected text, text you type into input boxes, Prime Video subtitles, images, and Twitch / YouTube live streams inside Microsoft Edge or Google Chrome. It consists of a small Node.js server that runs on your own computer and a Tampermonkey user script. Translation runs through Claude Code on your computer (your own Claude account), Google Translate (web pages only, through unofficial endpoints), or a local PLaMo translation model on an NVIDIA graphics card. To install, download the zip from [Releases](https://github.com/me7fun/BrowserTranslate/releases), unzip it, run `powershell -ExecutionPolicy Bypass -File install.ps1`, and follow "Get started" on the settings page that opens. The rest of this document is in Traditional Chinese. Licensed under MIT.
+
+---
+
+imt-lite 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome 裡翻譯網頁、反白的文字、輸入框裡打的字、Prime Video 的字幕、圖片，以及 Twitch／YouTube 的直播。它由兩部分組成：
+
+- **本機伺服器**：一支在你自己電腦上執行的 Node.js 程式，右下角有圖示，可以看狀態、啟動、停止。翻譯都由它處理。
+- **瀏覽器腳本**：裝在 Tampermonkey 裡的使用者腳本，負責在網頁上顯示按鈕與譯文，只和你電腦上的伺服器溝通。
+
+翻譯引擎有三種，可以依功能分別選：Claude（透過你電腦上的 Claude Code）、Google 翻譯（只有網頁翻譯可選）、本機翻譯模型 PLaMo（要 NVIDIA 顯示卡）。
+
+本專案不是 Anthropic、Google 或 Preferred Networks 的產品，和它們沒有關係。
+
+## 目錄
+
+- [需要什麼](#需要什麼)
+- [安裝](#安裝)
+- [功能與引擎](#功能與引擎)
+- [文字會送到哪裡](#文字會送到哪裡)
+- [可選元件](#可選元件)
+- [已知限制](#已知限制)
+- [更新與移除](#更新與移除)
+- [設定與資料放在哪裡](#設定與資料放在哪裡)
+- [從原始碼執行（開發者）](#從原始碼執行開發者)
+- [授權](#授權)
+
+## 需要什麼
+
+| 項目 | 是否必要 | 說明 |
+| --- | --- | --- |
+| Windows 10 或 11（64 位元） | 必要 | 只支援 Windows。不需要系統管理員權限。 |
+| Microsoft Edge 或 Google Chrome，加上 Tampermonkey 擴充功能 | 必要 | Tampermonkey 從瀏覽器的擴充功能商店免費安裝；設定頁的「開始使用」有連結。 |
+| Node.js | 必要（可自動處理） | 電腦上沒有夠新的 Node.js 時，安裝腳本會從 nodejs.org 下載官方的免安裝版並核對雜湊，不改系統設定。 |
+| Claude Code | 可選 | 各功能預設用 Claude，透過 Claude Code（Anthropic 的命令列工具）執行，用的是你自己的 Claude 帳號與額度。寫作輔助與圖片翻譯一定要 Claude Code。 |
+| NVIDIA 顯示卡 | 可選 | 本機翻譯模型 PLaMo 需要；直播字幕的語音辨識有它會快很多。 |
+
+## 安裝
+
+1. 到 [Releases](https://github.com/me7fun/BrowserTranslate/releases) 下載最新版的 `imt-lite-<版本>.zip` 與 `SHA256SUMS.txt`。
+2. （建議）核對下載的檔案沒有損壞或被換掉：在 PowerShell 執行
+   ```powershell
+   Get-FileHash .\imt-lite-<版本>.zip -Algorithm SHA256
+   ```
+   顯示的值要和 `SHA256SUMS.txt` 裡同一個檔名那一行相同。
+3. 在 zip 上按右鍵 →「全部解壓縮」。
+4. 在解壓縮出來的資料夾裡開一個 PowerShell 視窗（Windows 11：在資料夾空白處按右鍵 →「在終端機中開啟」），執行：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File install.ps1
+   ```
+   程式會裝到 `%LOCALAPPDATA%\imt-lite\app\`，並在開始功能表建立捷徑。
+5. 裝好後右下角會出現 imt-lite 圖示，瀏覽器會打開設定頁。照設定頁的「開始使用」四步做完：
+   1. 安裝 Tampermonkey；
+   2. 在瀏覽器的擴充功能頁替 Tampermonkey 打開「允許使用者指令碼」；
+   3. 按「安裝／更新腳本」，在 Tampermonkey 的確認頁按「安裝」；
+   4. 選翻譯引擎（設定頁會顯示有沒有找到 Claude Code；沒有的話帶你到「模型」「環境」分頁）。
+
+安裝腳本可以加的參數：
+
+| 參數 | 作用 |
+| --- | --- |
+| `-ImportFrom <資料夾>` | 從舊的 imt-lite 資料夾複製 `config.json`（設定）與 `cache\`（翻譯快取）過來。新位置已經有設定檔時不會覆蓋。 |
+| `-NoStart` | 裝好後不啟動圖示、不開設定頁。 |
+| `-Autostart` | 順便開啟「開機自動啟動」（預設不開，之後也可以在圖示的選單勾選）。 |
+
+例如：`powershell -ExecutionPolicy Bypass -File install.ps1 -Autostart`
+
+**關於下載檔的真實性**：Release 的 zip 沒有程式碼簽章。檔案完整性靠同一個 Release 上的 `SHA256SUMS.txt`，來源的真實性靠 GitHub 的 HTTPS 與這個儲存庫的擁有權——請只從本儲存庫的 Releases 頁下載。
+
+## 功能與引擎
+
+| 功能 | 怎麼用 | Claude（預設模型） | Google 翻譯 | 本機 PLaMo | 另外需要 |
+| --- | --- | --- | --- | --- | --- |
+| 網頁翻譯 | 網頁旁的懸浮球，或 Alt+A | 可（Haiku） | 可 | 可 | — |
+| 反白翻譯 | 在網頁上選取文字 | 可（Haiku） | — | 可（不提供字典式的讀音與詞義） | — |
+| 輸入框翻譯 | 在輸入框打好字後按 Alt+I，原地換成譯文 | 可（Haiku） | — | 可 | — |
+| 寫作輔助 | Alt+W 叫出面板：潤飾、照要點寫或回覆、翻譯並潤飾 | 只能用 Claude（Sonnet） | — | — | — |
+| 影片字幕 | 在 Prime Video 播放時自動翻譯字幕 | 可（Sonnet） | — | 可（人名對照表仍由 Claude 產生） | — |
+| 圖片翻譯 | 滑鼠移到圖片上按「譯」，換成寫上譯文的圖 | 只能用 Claude（Opus） | — | — | Python 環境＋圖片套件 |
+| 直播字幕 | 在 Twitch 或 YouTube 直播頁手動開啟（Alt+L） | 可（Haiku） | — | 可（設定頁稱為「快速模式」） | Python 環境＋語音辨識 |
+
+- 每個功能用哪個引擎、哪個 Claude 模型（Opus／Sonnet／Haiku），在設定頁「模型」分頁改。輸入框翻譯、寫作輔助、直播字幕的快捷鍵可以在各自的分頁換掉或關掉。
+- 「本機 PLaMo」要先在「環境」分頁安裝 llama-server 與 PLaMo 模型，而且要有 NVIDIA 顯示卡。它每句不到 1 秒、不用 Claude 額度，但俚語與專有名詞比 Claude 差。
+- 沒有 Claude Code 也沒有 NVIDIA 顯示卡時，只有網頁翻譯（選 Google 翻譯）可以用。
+
+## 文字會送到哪裡
+
+- **瀏覽器腳本 → 你電腦上的伺服器**：腳本只連 `127.0.0.1`。伺服器只在本機位址上聽，其他電腦連不到；呼叫翻譯要帶設定檔裡自動產生的通行碼。
+- **Claude**：要翻的文字由伺服器交給這台電腦上的 Claude Code（`claude` 指令），由 Claude Code 送到 Anthropic 處理，算在你登入 Claude Code 的帳號與額度上。imt-lite 啟動 Claude Code 時關掉工具與 MCP、不保存對話，只拿它來翻譯。
+- **Google 翻譯**：只有網頁翻譯選了「Google 翻譯」時才用。網頁段落由伺服器送到 Google 的翻譯端點（先送 Google 網頁翻譯元件使用的端點，失敗再退回免費端點），不帶你的 Google 登入資訊。開了「總是自動翻譯」的網站也會送過去。
+- **只在本機**：本機翻譯模型 PLaMo（由 llama-server 在你電腦上執行）、直播字幕的語音辨識（播放器的聲音只交給本機伺服器，由 Whisper 轉成文字，不錄音、不存檔）。轉出的文字接著交給你選的引擎（Claude 或 PLaMo）翻譯。
+- **圖片翻譯**：只有按了「譯」的那一張圖會處理。伺服器照圖片網址直接向原網站下載（不帶你的登入資訊），交給 Claude 辨識與翻譯，再在本機用 Python 產生譯圖。
+- **存在你電腦上的**：設定檔（含通行碼）、翻譯快取（輸入框翻譯與寫作輔助不寫快取、不記翻譯紀錄；快取可在設定頁「伺服器」分頁清除）、伺服器的執行紀錄。
+
+## 可選元件
+
+圖片翻譯、直播字幕與本機翻譯要用到的程式和模型不在 zip 裡，要用時在設定頁「環境」分頁按「安裝」。按下去會先顯示大小、來源與授權，確認後才從官方來源下載，下載的檔案一律核對寫死在 `imt-lite/components-manifest.json` 裡的 SHA-256；裝在 `%LOCALAPPDATA%\imt-lite\` 底下，可以再按「移除」。各元件的授權見 [THIRD-PARTY.md](THIRD-PARTY.md)。
+
+| 元件 | 用途 | 下載大小 | 裝好後約占 | 來源 |
+| --- | --- | --- | --- | --- |
+| Python 環境（Python 3.13.17） | 圖片翻譯與語音辨識共用 | 約 15 MB | 約 60 MB | NuGet 上的官方 `python` 套件（解壓即用，不寫登錄檔） |
+| 圖片套件（numpy、opencv-python-headless、pillow） | 圖片翻譯產生譯圖 | 約 68 MB | 約 210 MB | PyPI |
+| 語音辨識（faster-whisper＋Whisper large-v3-turbo 模型＋NVIDIA 程式庫） | 直播字幕 | 約 3.0 GB | 約 4.0 GB | PyPI、Hugging Face |
+| llama-server（llama.cpp b13145，CUDA 12.4 版） | 執行本機翻譯模型 | 約 770 MB | 約 1.5 GB | llama.cpp 的 GitHub Releases |
+| PLaMo 3 Translate 2B | 本機翻譯模型（顯示卡記憶體約 2.5 GB 以上） | 約 1.8 GB | 約 1.8 GB | Hugging Face（pfnet） |
+| PLaMo 3 Translate 8B | 較大的本機翻譯模型（顯示卡記憶體約 6 GB 以上） | 約 5.3 GB | 約 5.3 GB | Hugging Face（pfnet） |
+
+圖片套件與語音辨識要先裝 Python 環境；PLaMo 模型要先裝 llama-server。llama-server 與 PLaMo 只能在有 NVIDIA 顯示卡的電腦上安裝。PLaMo 模型採用 PLaMo Community License，使用前請先讀過授權條款（連結見 THIRD-PARTY.md）。
+
+## 已知限制
+
+- **只支援 Windows。**
+- **X 等網站只跑安裝的腳本版本**：伺服器更新後，大多數網站上的腳本會自動換成和伺服器同一版；但 X 等不允許執行下載程式碼的網站，以及設定頁本身，只會用 Tampermonkey 裡安裝的那一版，要到設定頁按「重新安裝腳本」才會換。設定頁在版本落後時會提醒。
+- **Google 翻譯用的是非官方端點**：不是 Google 提供給一般程式使用的正式介面，可能被限流，也可能哪天就不能用。需要透過代理伺服器上網的環境連不到。只有網頁翻譯能選 Google。
+- **沒有 Claude Code 也沒有 NVIDIA 顯示卡時，只有網頁翻譯（Google 翻譯）可以用。**
+- **寫作輔助與圖片翻譯一定要 Claude Code**；圖片翻譯另外要 Python 環境與圖片套件。
+- **本機翻譯模型（PLaMo）要 NVIDIA 顯示卡**，品質比 Claude 差。
+- **直播字幕只支援 Twitch 與 YouTube 的直播頁**，而且要手動開啟；沒有 NVIDIA 顯示卡時語音辨識會改用 CPU，很慢。
+- **影片字幕目前只支援 Prime Video。**
+- **需要登入才看得到的圖片可能翻不了**：伺服器下載圖片時不帶你的登入資訊。
+- **用 Claude 會用掉你的 Claude 額度**：「總是自動翻譯」「立即翻譯到底」「翻譯前讓模型先思考」會用得更多。
+- **下載的 zip 沒有程式碼簽章**（見[安裝](#安裝)最後一段）。
+
+## 更新與移除
+
+**更新**：在右下角的 imt-lite 圖示選「檢查更新」，有新版時選「更新到 x.y.z」。設定頁「伺服器」分頁也可以檢查有沒有新版（實際換檔一律由圖示做）。更新會先下載並核對 `SHA256SUMS.txt`，換上新版後確認伺服器正常；不正常就自動回到原本的版本，前一版會保留。imt-lite 不會在背景自己更新。
+
+腳本會跟著伺服器自動換新版（X 等網站與設定頁例外，見上面的限制）。要關掉這個行為：設定頁上沒有這個開關，請先在圖示選「停止」，把設定檔 `config.json` 裡的 `"userscriptAutoUpdate"` 改成 `false` 存檔，再選「啟動」。設定檔的位置見[下一節](#設定與資料放在哪裡)。
+
+**移除**：在解壓縮出來的資料夾（或 `%LOCALAPPDATA%\imt-lite\app\versions\<版本>\`）開 PowerShell，執行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File uninstall.ps1
+```
+
+它會停止伺服器與圖示、移除開機自動啟動與捷徑、刪除程式。可選元件（Python 環境、語音辨識、llama-server、模型）與設定、翻譯快取會各問一次要不要刪，預設都保留。瀏覽器裡的腳本請在 Tampermonkey 的管理頁自行刪除。
+
+## 設定與資料放在哪裡
+
+| 內容 | 用 zip 安裝時 | 從原始碼執行時 |
+| --- | --- | --- |
+| 程式 | `%LOCALAPPDATA%\imt-lite\app\` | 你 clone 下來的 `imt-lite\` 資料夾 |
+| 設定檔 `config.json`（含通行碼，不要給別人）、翻譯快取 `cache\` | `%LOCALAPPDATA%\imt-lite\data\` | `imt-lite\` 資料夾裡 |
+| 可選元件 | `%LOCALAPPDATA%\imt-lite\` 底下 | 同左 |
+| 伺服器的執行紀錄 | `%LOCALAPPDATA%\imt-lite\logs\`（圖示選「看紀錄」可以打開） | 用圖示啟動時同左；直接執行 `node server.js` 時印在主控台 |
+
+設定檔第一次啟動時自動建立。大部分設定在設定頁改即可；少數進階設定（例如 `userscriptAutoUpdate`、Python 與本機模型的路徑）只能直接改 `config.json`，改之前先停止伺服器，改完再啟動。手動指定的路徑請寫完整的絕對路徑。
+
+## 從原始碼執行（開發者）
+
+需要 Windows 與 Node.js 22 以上（開發時用 v24 LTS）。伺服器只用 Node 內建模組，不用 `npm install`。
+
+```powershell
+git clone https://github.com/me7fun/BrowserTranslate.git
+cd BrowserTranslate\imt-lite
+node server.js
+```
+
+然後用瀏覽器開 <http://127.0.0.1:8787/settings>（連接埠可以在設定頁改）。也可以用系統匣圖示啟動：`wscript.exe tray\imt-tray.vbs`（會找 `PATH` 上的 `node.exe`）。
+
+- 從原始碼執行時，設定檔與翻譯快取放在 `imt-lite\` 資料夾裡（已列在 `.gitignore`）。要模擬公開版的資料位置，可以把環境變數 `IMT_DATA_DIR` 設成一個絕對路徑。
+- `node server.js --check-config` 只檢查設定檔讀不讀得進去就結束，不啟動伺服器、不改檔。
+- 測試：在 `imt-lite\` 執行 `npm test`。
+- 更新：`git pull`。
+
+目錄：`imt-lite/` 是伺服器、設定頁（`settings.html`）、瀏覽器腳本（`userscript/`）、系統匣圖示（`tray/`）與測試；`plans/` 是各功能的實作計畫；`docs/knowledge/` 是開發筆記。
+
+## 授權
+
+本專案以 [MIT 授權](LICENSE)釋出。可選元件與其他第三方軟體各有自己的授權，見 [THIRD-PARTY.md](THIRD-PARTY.md)。

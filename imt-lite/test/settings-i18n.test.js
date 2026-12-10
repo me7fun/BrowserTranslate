@@ -716,7 +716,7 @@ test('懸浮球：側欄項目在「基礎功能」群組、基本設定下方�
   assert.match(page, /\shidden[\s>]/);
   assert.equal(attrOf(page, 'data-page'), 'floating-ball');
   const ALL_PAGES = run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES');
-  assert.deepEqual([...ALL_PAGES].sort(), ['env', 'floating-ball', 'general', 'image', 'input', 'live', 'models', 'selection', 'server', 'subtitles', 'write']);
+  assert.deepEqual([...ALL_PAGES].sort(), ['env', 'floating-ball', 'general', 'image', 'input', 'live', 'models', 'selection', 'server', 'start', 'subtitles', 'write']);
   // route() 與 load() 藏／顯分頁時要涵蓋懸浮球分頁
   assert.match(extractFn('route'), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = p !== page; \}\);/);
   assert.match(loadSrc(), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = true; \}\);/);
@@ -4831,7 +4831,7 @@ test('讀 Claude 狀態：隔離自檢還在跑（ok 是 null）就隔一會再�
   const env = {
     state, LOAD_TIMEOUT_MS: 8000, CLAUDE_STATUS_RETRY_MS: 3000, CLAUDE_STATUS_TRIES: 2, claudeStatusTimer: null, claudeStatusTries: 0,
     api: async () => { const r = replies.shift(); if (r instanceof Error) throw r; return r; },
-    renderClaudeMarks() {}, renderEnvInfo() {},
+    renderClaudeMarks() {}, renderEnvInfo() {}, renderGuide() {},
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {},
   };
   const src = [extractFn('noteIsolation'), extractAsyncFn('refreshClaudeStatus')].join('\n');
@@ -5096,4 +5096,237 @@ test('審查#8 離開環境頁時，開著的確認框收起並重畫清單（�
   assert.equal(r.state.compConfirm, null);
   r = go('#server', { confirm: null });
   assert.deepEqual(r.calls, ['stop'], '沒有確認框就不重畫');
+});
+
+// ---------------------------------------------------------------------------
+// 開始使用（安裝引導，plans/imt-lite-dist-stage3.md 3c）與側欄版本
+// ---------------------------------------------------------------------------
+
+const GS_KEYS = [
+  'nav.start', 'gs.title', 'gs.desc', 'gs.stepDone',
+  'gs.s1Title', 'gs.s1Desc', 'gs.s1Edge', 'gs.s1Chrome',
+  'gs.s2Title', 'gs.s2Desc',
+  'gs.s3Title', 'gs.s3Desc', 'gs.autoOn', 'gs.autoOff', 'gs.autoHow',
+  'gs.s4Title', 'gs.s4Desc', 'gs.engineChecking', 'gs.engineOk', 'gs.engineMissing', 'gs.engineUnusable', 'gs.engineFailed',
+  'gs.toModels', 'gs.toEnv', 'gs.doneDesc', 'gs.doneBtn', 'gs.doneAlready',
+];
+const GS_IDS = [
+  'page-start', 'nav-start', 'gs-tm-edge', 'gs-tm-chrome', 'gs-us-install', 'gs-us-state', 'gs-auto-state', 'gs-engine', 'gs-to-env',
+  'gs-to-models', 'gs-done', 'gs-done-desc', 'gs-s1-ok', 'gs-s2-ok', 'gs-s3-ok', 'gs-s4-ok',
+];
+
+test('開始使用：側欄項目固定顯示、在所有群組最上面；分頁一開始隱藏；#start 新舊伺服器都進得去；ALL_PAGES 有 start、PAGES 不變', () => {
+  const nav = markupTag('nav-start');
+  assert.equal(attrOf(nav, 'href'), '#start');
+  assert.equal(attrOf(nav, 'data-page'), 'start');
+  assert.doesNotMatch(nav, /\shidden[\s>]/, '側欄入口永遠看得到');
+  const iStart = markup.indexOf('id="nav-start"');
+  const iBasic = markup.indexOf('data-i18n="nav.groupBasic"');
+  assert.ok(iStart > markup.indexOf('<nav class="imt-nav">') && iStart < iBasic, '在「基礎功能」群組之前');
+  const page = markupTag('page-start');
+  assert.match(page, /\shidden[\s>]/);
+  assert.equal(attrOf(page, 'data-page'), 'start');
+  assert.ok(markup.indexOf('id="page-start"') < markup.indexOf('id="page-general"'), '分頁放在基本設定之前');
+  assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'env', 'server']);
+  assert.ok(run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES').includes('start'));
+  const { resolvePage } = run({ vars: ['PAGES'], fns: ['subtitlesAvailable', 'floatingBallAvailable', 'selectionAvailable', 'inputAvailable', 'writeAvailable', 'imageAvailable', 'liveAvailable', 'resolvePage'] }, '{ resolvePage }');
+  assert.equal(resolvePage('#start', {}), 'start', '舊伺服器也進得去');
+  assert.equal(resolvePage('#start', null), 'start', '設定還沒載入也認得');
+  assert.equal(resolvePage('', {}), 'general', '沒指定分頁仍是基本設定（自動顯示由 load() 決定）');
+});
+
+test('開始使用：字典三語都有新鍵；四步的元素都在；安裝按鈕沿用 /userscript/translate.user.js 與 us.install；「模型」「環境」是頁內連結', () => {
+  for (const lang of LANGS) for (const k of GS_KEYS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+  for (const id of GS_IDS) markupTag(id);
+  const inst = markupTag('gs-us-install');
+  assert.equal(attrOf(inst, 'href'), '/userscript/translate.user.js');
+  assert.equal(attrOf(inst, 'target'), '_blank');
+  assert.equal(attrOf(inst, 'data-i18n'), 'us.install', '和伺服器分頁的安裝按鈕同一個文字');
+  assert.equal(attrOf(markupTag('gs-to-models'), 'href'), '#models');
+  assert.equal(attrOf(markupTag('gs-to-env'), 'href'), '#env');
+  for (const id of ['gs-tm-edge', 'gs-tm-chrome']) {
+    const tag = markupTag(id);
+    assert.equal(attrOf(tag, 'href'), null, '商店網址由腳本設定（標記裡不放絕對網址）');
+    assert.equal(attrOf(tag, 'target'), '_blank');
+    assert.equal(attrOf(tag, 'rel'), 'noopener noreferrer');
+  }
+  for (const id of ['gs-s1-ok', 'gs-s2-ok', 'gs-s3-ok', 'gs-s4-ok']) {
+    assert.match(markupTag(id), /\shidden[\s>]/, `${id} 一開始隱藏`);
+    assert.equal(attrOf(markupTag(id), 'data-i18n'), 'gs.stepDone');
+  }
+});
+
+test('開始使用：Tampermonkey 商店連結只指向 Edge／Chrome 官方商店的 https 網址，載入時設定到兩個按鈕上', () => {
+  const links = run({ vars: ['GS_TM_LINKS'] }, 'GS_TM_LINKS');
+  assert.deepEqual(Object.keys(links).sort(), ['gs-tm-chrome', 'gs-tm-edge']);
+  assert.match(links['gs-tm-edge'], /^https:\/\/microsoftedge\.microsoft\.com\/addons\/detail\/tampermonkey\/[a-z]{32}$/);
+  assert.match(links['gs-tm-chrome'], /^https:\/\/chromewebstore\.google\.com\/detail\/tampermonkey\/[a-z]{32}$/);
+  const nodes = { 'gs-tm-edge': {}, 'gs-tm-chrome': {} };
+  run({ vars: ['GS_TM_LINKS'], fns: ['initGuideLinks'], env: { $: (id) => nodes[id] } }, 'initGuideLinks()');
+  assert.equal(nodes['gs-tm-edge'].href, links['gs-tm-edge']);
+  assert.equal(nodes['gs-tm-chrome'].href, links['gs-tm-chrome']);
+  assert.match(mainCode, /\n  initGuideLinks\(\);\n/, '頁面腳本執行時就設定');
+});
+
+test('開始使用：guideAutoShow()——沒有完成標記而且網址沒指定分頁才自動顯示；指定了分頁照指定；有標記就不顯示', () => {
+  const guideAutoShow = run({ fns: ['guideAutoShow'] }, 'guideAutoShow');
+  assert.equal(guideAutoShow(false, ''), true);
+  assert.equal(guideAutoShow(false, '#'), true);
+  assert.equal(guideAutoShow(false, '#env'), false, '從別處帶著分頁連過來時照指定');
+  assert.equal(guideAutoShow(false, '#start'), false, '本來就要去開始使用');
+  assert.equal(guideAutoShow(true, ''), false, '按過完成就不再自動顯示');
+  assert.equal(guideAutoShow(true, '#start'), false);
+});
+
+test('開始使用：完成標記存在 localStorage 的 imt-lite.guideDone（不進設定檔）；存不了時這次開著的期間仍記得', () => {
+  function harness(storage) {
+    return run({ vars: ['GUIDE_STORE_KEY', 'guideDoneMem'], fns: ['readGuideDone', 'storeGuideDone'], env: { localStorage: storage } }, '{ readGuideDone, storeGuideDone }');
+  }
+  const mem = {};
+  const ok = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
+  let g = harness(ok);
+  assert.equal(g.readGuideDone(), false, '第一次：沒有標記');
+  g.storeGuideDone();
+  assert.deepEqual(mem, { 'imt-lite.guideDone': '1' });
+  assert.equal(g.readGuideDone(), true);
+  g = harness(ok);
+  assert.equal(g.readGuideDone(), true, '重新整理（新的頁面腳本）後仍然記得');
+  const broken = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
+  g = harness(broken);
+  assert.equal(g.readGuideDone(), false);
+  g.storeGuideDone();
+  assert.equal(g.readGuideDone(), true, '存不了也不丟例外，這次開著的期間不再顯示');
+  // 不經 API：完成按鈕的處理只寫 localStorage
+  const a = mainCode.indexOf("$('gs-done').addEventListener");
+  assert.ok(a > 0, '找不到完成按鈕的處理');
+  const handler = mainCode.slice(a, mainCode.indexOf('\n  });', a));
+  assert.match(handler, /storeGuideDone\(\)/);
+  assert.doesNotMatch(handler, /\bapi\(|saveSettings|putSettings/, '不送設定');
+});
+
+test('開始使用：load() 在 route() 之前依 guideAutoShow() 把網址換成 #start（不新增瀏覽紀錄），並畫側欄版本', () => {
+  const src = loadSrc();
+  const iAuto = src.indexOf('guideAutoShow(readGuideDone(), location.hash)');
+  const iReplace = src.indexOf("history.replaceState(null, '', '#start')");
+  const iRoute = src.indexOf('route();');
+  assert.ok(iAuto > 0 && iReplace > iAuto && iRoute > iReplace, '先判斷、換網址，再 route()');
+  assert.ok(src.indexOf('state.loaded = true;') < iAuto, '設定讀到之後才判斷（讀不到設定時停在錯誤畫面）');
+  assert.match(src, /renderBrandVersion\(\);/);
+});
+
+test('開始使用：guideEngineState()——找不到／檢查中／可以用／無法啟動／自檢沒過', () => {
+  const f = run({ fns: ['guideEngineState'] }, 'guideEngineState');
+  assert.equal(f({ ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }, true), 'missing');
+  assert.equal(f(null, true), 'missing', '元件清單說找不到');
+  assert.equal(f(null, false), 'checking', '還沒讀到狀態');
+  assert.equal(f({ ok: null, reasonCode: null }, false), 'checking', '自檢還在跑');
+  assert.equal(f({ ok: true, reasonCode: null }, false), 'ok');
+  assert.equal(f({ ok: false, reasonCode: 'CLAUDE_UNUSABLE' }, false), 'unusable');
+  assert.equal(f({ ok: false, reasonCode: 'NO_INIT' }, false), 'failed');
+  const table = run({ vars: ['GS_ENGINE'], env: { tk: tkId } }, 'GS_ENGINE');
+  assert.deepEqual(Object.keys(table).sort(), ['checking', 'failed', 'missing', 'ok', 'unusable']);
+  assert.equal(table.missing.env, true, '找不到時帶到「環境」分頁');
+  assert.equal(table.ok.env, false);
+});
+
+// renderGuide() 配假 DOM 執行
+function guideRender({ attr = null, served = '0.15.46', autoUpdate = true, iso = null, comp = null, done = false, settings } = {}) {
+  const nodes = {};
+  const $ = (id) => (nodes[id] = nodes[id] || { hidden: false, textContent: '', className: '' });
+  const root = { getAttribute: (n) => (n === 'data-imt-userscript' ? attr : null) };
+  const state = { settings: settings === undefined ? { userscriptAutoUpdate: autoUpdate } : settings, meta: { userscriptVersion: served }, iso, comp };
+  run({
+    vars: ['GS_ENGINE'],
+    fns: ['validScriptVersion', 'compareVersions', 'scriptStatus', 'claudeMissing', 'guideEngineState', 'setGuideState', 'renderGuide'],
+    env: { $, state, document: { documentElement: root }, t: (k, v) => (v ? `${k}${JSON.stringify(v)}` : k), tk: tkId, readGuideDone: () => done },
+  }, 'renderGuide()');
+  return nodes;
+}
+
+test('開始使用：renderGuide() 依腳本屬性畫第 3 步（沒偵測到／已安裝），偵測到時前三步標「已完成」', () => {
+  let n = guideRender({ attr: null });
+  assert.equal(n['gs-us-state'].textContent, 'us.notDetected');
+  assert.match(n['gs-us-state'].className, /\bimt-badge\b.*\bis-wait\b/);
+  assert.equal(n['gs-us-install'].hidden, false);
+  for (const id of ['gs-s1-ok', 'gs-s2-ok', 'gs-s3-ok']) assert.equal(n[id].hidden, true, `${id} 沒偵測到時不標`);
+  n = guideRender({ attr: '0.15.46' });
+  assert.equal(n['gs-us-state'].textContent, 'us.installed{"v":"0.15.46"}');
+  assert.match(n['gs-us-state'].className, /\bis-ok\b/);
+  for (const id of ['gs-s1-ok', 'gs-s2-ok', 'gs-s3-ok']) assert.equal(n[id].hidden, false, `${id} 偵測到時標已完成`);
+  n = guideRender({ attr: null, served: null });
+  assert.equal(n['gs-us-install'].hidden, true, '伺服器沒有腳本檔時不給安裝按鈕（同伺服器分頁）');
+  assert.equal(guideRender({ settings: null })['gs-us-state'], undefined, '設定還沒載入時不畫');
+});
+
+test('開始使用：renderGuide() 照 settings.userscriptAutoUpdate 寫自動更新開著或關著', () => {
+  assert.equal(guideRender({ autoUpdate: true })['gs-auto-state'].textContent, 'gs.autoOn');
+  assert.equal(guideRender({ autoUpdate: false })['gs-auto-state'].textContent, 'gs.autoOff');
+});
+
+test('開始使用：renderGuide() 依 Claude 狀態畫第 4 步；找不到或不能用時多一個「環境」分頁的連結，可以用時第 4 步標已完成', () => {
+  let n = guideRender({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' } });
+  assert.equal(n['gs-engine'].textContent, 'gs.engineMissing');
+  assert.match(n['gs-engine'].className, /\bis-warn\b/);
+  assert.equal(n['gs-to-env'].hidden, false);
+  assert.equal(n['gs-s4-ok'].hidden, true);
+  n = guideRender({ iso: null, comp: { env: { claude: { found: false } } } });
+  assert.equal(n['gs-engine'].textContent, 'gs.engineMissing', '環境頁讀到的「找不到」也算');
+  n = guideRender({ iso: { ok: true } });
+  assert.equal(n['gs-engine'].textContent, 'gs.engineOk');
+  assert.match(n['gs-engine'].className, /\bis-ok\b/);
+  assert.equal(n['gs-to-env'].hidden, true);
+  assert.equal(n['gs-s4-ok'].hidden, false);
+  n = guideRender({ iso: { ok: null } });
+  assert.equal(n['gs-engine'].textContent, 'gs.engineChecking');
+  assert.match(n['gs-engine'].className, /\bis-wait\b/);
+  n = guideRender({ iso: { ok: false, reasonCode: 'CLAUDE_UNUSABLE' } });
+  assert.equal(n['gs-engine'].textContent, 'gs.engineUnusable');
+  assert.equal(n['gs-to-env'].hidden, false);
+});
+
+test('開始使用：renderGuide() 按過完成後藏起完成按鈕、說明改成「已完成」', () => {
+  let n = guideRender({ done: false });
+  assert.equal(n['gs-done'].hidden, false);
+  assert.equal(n['gs-done-desc'].textContent, 'gs.doneDesc');
+  n = guideRender({ done: true });
+  assert.equal(n['gs-done'].hidden, true);
+  assert.equal(n['gs-done-desc'].textContent, 'gs.doneAlready');
+});
+
+test('開始使用：腳本屬性變動、切換語言（renderUserscript）、Claude 狀態更新（noteIsolation）、進到這一頁（route）都會重畫', () => {
+  assert.match(extractFn('renderUserscript'), /renderShellGate\(\);\s*renderGuide\(\);/);
+  assert.match(extractFn('noteIsolation'), /renderGuide\(\);/);
+  assert.match(extractFn('route'), /if \(state\.loaded && page === 'start'\) renderGuide\(\);/);
+});
+
+test('開始使用：文案——三語都寫出 userscriptAutoUpdate、config.json 與設定檔位置，說明設定頁沒有開關；第 4 步寫明寫作輔助與圖片翻譯要 Claude Code；第 2 步寫出擴充功能頁的網址', () => {
+  for (const lang of LANGS) {
+    const how = I18N[lang]['gs.autoHow'] || '';
+    for (const s of ['userscriptAutoUpdate', 'config.json', '%LOCALAPPDATA%\\imt-lite\\data\\', 'false']) assert.ok(how.includes(s), `${lang} gs.autoHow 缺 ${s}`);
+    const s2 = I18N[lang]['gs.s2Desc'] || '';
+    assert.ok(s2.includes('edge://extensions') && s2.includes('chrome://extensions'), `${lang} gs.s2Desc`);
+    const s4 = I18N[lang]['gs.s4Desc'] || '';
+    assert.ok(s4.includes('Claude Code') && s4.includes('Google'), `${lang} gs.s4Desc`);
+  }
+  assert.match(I18N['zh-TW']['gs.autoHow'] || '', /設定頁/);
+  assert.match(I18N['zh-TW']['gs.s4Desc'] || '', /寫作輔助與圖片翻譯一定要 Claude Code/);
+  assert.match(I18N['zh-TW']['gs.doneDesc'] || '', /不寫進設定檔/);
+});
+
+test('側欄版本：不再寫死 0.1.0；brandVersion() 用 meta.userscriptVersion，只收 x.y.z，拿不到回空字串；元素一開始隱藏', () => {
+  const tag = markupTag('brand-ver');
+  assert.equal(attrOf(tag, 'class'), 'imt-brand-ver');
+  assert.match(tag, /\shidden[\s>]/);
+  assert.doesNotMatch(markup, /0\.1\.0/);
+  const brandVersion = run({ fns: ['validScriptVersion', 'brandVersion'] }, 'brandVersion');
+  assert.equal(brandVersion({ userscriptVersion: '0.15.46' }), '0.15.46');
+  assert.equal(brandVersion({ userscriptVersion: null }), '');
+  assert.equal(brandVersion({}), '');
+  assert.equal(brandVersion(null), '');
+  assert.equal(brandVersion({ userscriptVersion: '<b>1</b>' }), '');
+  const node = { hidden: true, textContent: '' };
+  run({ fns: ['validScriptVersion', 'brandVersion', 'renderBrandVersion'], env: { $: () => node, state: { meta: { userscriptVersion: '1.2.3' } } } }, 'renderBrandVersion()');
+  assert.deepEqual(node, { hidden: false, textContent: '1.2.3' });
+  run({ fns: ['validScriptVersion', 'brandVersion', 'renderBrandVersion'], env: { $: () => node, state: { meta: {} } } }, 'renderBrandVersion()');
+  assert.deepEqual(node, { hidden: true, textContent: '' });
 });

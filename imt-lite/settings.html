@@ -583,6 +583,15 @@
   .imt-comp-cf-title { font-weight: 500; }
   .imt-comp-cf-line { font-size: 12px; line-height: 18px; color: var(--c-secondary); overflow-wrap: anywhere; }
   #env-notices:empty { display: none; }
+
+  /* ---------- 開始使用（安裝引導） ---------- */
+  /* 步驟標題：編號圓點（沿用 .imt-model-dot）＋標題＋「已完成」 */
+  .imt-gs-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  .imt-gs-head .imt-badge { font-size: 12px; line-height: 18px; }
+  /* 步驟的即時狀態（腳本有沒有偵測到、Claude Code 找不找得到）：沿用 .imt-badge 的顏色，可以換行 */
+  .imt-gs-state { display: flex; align-items: flex-start; margin-top: 4px; font-size: 12px; line-height: 18px; }
+  .imt-gs-state::before { flex: none; margin-top: 5px; }
+  .imt-gs-step .imt-row-ctl { flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -605,6 +614,7 @@
   <symbol id="i-input" viewBox="0 0 16 16"><rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6"/></symbol>
   <symbol id="i-write" viewBox="0 0 16 16"><path d="M10.5 2.5l3 3L6 13H3v-3z"/><path d="M9 4l3 3M2 14.5h12"/></symbol>
   <symbol id="i-box" viewBox="0 0 16 16"><path d="M8 1.5 14 4.5v7L8 14.5 2 11.5v-7z"/><path d="M2 4.5l6 3 6-3M8 7.5v7"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 16 16"><path d="M3.5 14.5V2"/><path d="M3.5 2.5h8.5l-2 3 2 3H3.5"/></symbol>
 </svg>
 
 <template id="tpl-chevron"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chevron"/></svg></template>
@@ -617,9 +627,14 @@
     <div class="imt-brand">
       <svg class="imt-brand-logo" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="10" fill="#ea4c89"/><path d="M5.5 7.5h9M5.5 10.5h6M5.5 13.5h3.5" stroke="#fff" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>
       <span class="imt-brand-name">imt-lite</span>
-      <span class="imt-brand-ver">0.1.0</span>
+      <!-- 版本＝伺服器上的腳本版本（meta.userscriptVersion，也是整包的版本）；拿不到就不顯示（renderBrandVersion()） -->
+      <span class="imt-brand-ver" id="brand-ver" hidden></span>
     </div>
     <nav class="imt-nav">
+      <!-- 開始使用（安裝引導；固定顯示）。這個瀏覽器還沒按過「完成」、網址又沒指定分頁時，load() 會先帶到這一頁 -->
+      <div class="imt-nav-group">
+        <a class="imt-nav-item" href="#start" data-page="start" id="nav-start"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-flag"/></svg><span data-i18n="nav.start"></span></a>
+      </div>
       <div class="imt-nav-group">
         <h2 class="imt-nav-title" data-i18n="nav.groupBasic"></h2>
         <a class="imt-nav-item" href="#general" data-page="general"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-grid"/></svg><span data-i18n="nav.general"></span></a>
@@ -670,6 +685,66 @@
       <div class="imt-banner" id="us-outdated" role="status" hidden>
         <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
         <span><span id="us-outdated-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
+      </div>
+
+      <!-- ========== 開始使用（plans/imt-lite-dist-stage3.md 3c） ==========
+           四步：裝 Tampermonkey → 允許使用者指令碼 → 裝腳本 → 選引擎。第 3 步跟著 <html data-imt-userscript>、第 4 步跟著 /api/status 的隔離自檢
+           （renderGuide()）。「完成」只記在這個瀏覽器的 localStorage，不進設定檔 -->
+      <div id="page-start" class="imt-page" data-page="start" hidden>
+        <section aria-labelledby="h-gs">
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-gs" data-i18n="gs.title"></h2>
+            <p class="imt-sec-desc" data-i18n="gs.desc"></p>
+          </div></div>
+          <div class="imt-card">
+            <div class="imt-row imt-gs-step">
+              <div class="imt-row-text">
+                <div class="imt-row-title imt-gs-head"><span class="imt-model-dot" aria-hidden="true">1</span><span data-i18n="gs.s1Title"></span><span class="imt-badge is-ok" id="gs-s1-ok" data-i18n="gs.stepDone" hidden></span></div>
+                <div class="imt-row-desc" data-i18n="gs.s1Desc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <!-- 商店網址由 initGuideLinks() 設定（GS_TM_LINKS） -->
+                <a class="imt-btn" id="gs-tm-edge" target="_blank" rel="noopener noreferrer" data-i18n="gs.s1Edge"></a>
+                <a class="imt-btn" id="gs-tm-chrome" target="_blank" rel="noopener noreferrer" data-i18n="gs.s1Chrome"></a>
+              </div>
+            </div>
+            <div class="imt-row imt-gs-step">
+              <div class="imt-row-text">
+                <div class="imt-row-title imt-gs-head"><span class="imt-model-dot" aria-hidden="true">2</span><span data-i18n="gs.s2Title"></span><span class="imt-badge is-ok" id="gs-s2-ok" data-i18n="gs.stepDone" hidden></span></div>
+                <div class="imt-row-desc" data-i18n="gs.s2Desc"></div>
+              </div>
+            </div>
+            <div class="imt-row imt-gs-step">
+              <div class="imt-row-text">
+                <div class="imt-row-title imt-gs-head"><span class="imt-model-dot" aria-hidden="true">3</span><span data-i18n="gs.s3Title"></span><span class="imt-badge is-ok" id="gs-s3-ok" data-i18n="gs.stepDone" hidden></span></div>
+                <div class="imt-row-desc" data-i18n="gs.s3Desc"></div>
+                <div class="imt-badge imt-gs-state is-wait" id="gs-us-state"></div>
+                <div class="imt-row-desc" id="gs-auto-state"></div>
+                <div class="imt-row-desc" data-i18n="gs.autoHow"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <a class="imt-btn imt-btn--primary" id="gs-us-install" href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.install"></a>
+              </div>
+            </div>
+            <div class="imt-row imt-gs-step">
+              <div class="imt-row-text">
+                <div class="imt-row-title imt-gs-head"><span class="imt-model-dot" aria-hidden="true">4</span><span data-i18n="gs.s4Title"></span><span class="imt-badge is-ok" id="gs-s4-ok" data-i18n="gs.stepDone" hidden></span></div>
+                <div class="imt-row-desc" data-i18n="gs.s4Desc"></div>
+                <div class="imt-badge imt-gs-state is-wait" id="gs-engine"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <a class="imt-btn" id="gs-to-models" href="#models" data-i18n="gs.toModels"></a>
+                <a class="imt-btn" id="gs-to-env" href="#env" data-i18n="gs.toEnv" hidden></a>
+              </div>
+            </div>
+            <div class="imt-confirm">
+              <span id="gs-done-desc" tabindex="-1"></span>
+              <div class="imt-actions">
+                <button type="button" class="imt-btn imt-btn--primary" id="gs-done" data-i18n="gs.doneBtn"></button>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
 
       <!-- ========== 基本設定 ========== -->
@@ -2398,6 +2473,34 @@
       "claude.needLive": "翻譯引擎選的是 Claude，但這台電腦上找不到 Claude Code。請安裝 Claude Code（裝好後重新啟動伺服器），或把翻譯引擎改成快速模式（本機模型）。",
       "claude.seeEnv": "查看「環境」",
       "claude.needTag": "需要 Claude Code",
+
+      "nav.start": "開始使用",
+      "gs.title": "開始使用",
+      "gs.desc": "第一次使用請照下面四步做。做完按最下面的「完成」，之後打開設定頁就不會再自動跳到這裡；隨時可以從側欄的「開始使用」回來看。",
+      "gs.stepDone": "已完成",
+      "gs.s1Title": "安裝 Tampermonkey",
+      "gs.s1Desc": "imt-lite 在網頁上的功能由一支 Tampermonkey 使用者腳本負責。先從瀏覽器的擴充功能商店安裝 Tampermonkey（免費）。",
+      "gs.s1Edge": "Edge 商店",
+      "gs.s1Chrome": "Chrome 商店",
+      "gs.s2Title": "打開「允許使用者指令碼」",
+      "gs.s2Desc": "Edge 與 Chrome 要另外允許 Tampermonkey 執行腳本，沒打開的話腳本裝了也不會動。在網址列輸入 edge://extensions（Chrome 是 chrome://extensions）打開擴充功能頁，在 Tampermonkey 按「詳細資料」，打開「允許使用者指令碼」。找不到這個開關時，改成打開擴充功能頁上的「開發人員模式」。",
+      "gs.s3Title": "安裝腳本",
+      "gs.s3Desc": "按右邊的按鈕，Tampermonkey 會開一頁確認畫面，按「安裝」。裝好後重新整理這一頁，下面會顯示安裝的版本。",
+      "gs.autoOn": "伺服器更新之後，大多數網站上的腳本會自動換成和伺服器同一版，不用重裝；這個設定頁與 X 等不允許動態執行程式的網站只用安裝的那一版，要重新安裝才會換。",
+      "gs.autoOff": "腳本自動更新目前關著：伺服器更新之後，請回到這裡重新安裝腳本（或等 Tampermonkey 自己定期檢查更新）。",
+      "gs.autoHow": "自動更新的開關不在設定頁上，在設定檔 config.json 的 \"userscriptAutoUpdate\"（true＝開、false＝關）：先在右下角的 imt-lite 圖示選「停止」，用記事本改好存檔，再選「啟動」。設定檔在 %LOCALAPPDATA%\\imt-lite\\data\\；從原始碼執行時在 imt-lite 資料夾裡。",
+      "gs.s4Title": "選翻譯引擎",
+      "gs.s4Desc": "各功能預設用 Claude，透過這台電腦上的 Claude Code 執行，用的是你自己的 Claude 額度。沒有 Claude Code 也能用一部分：網頁翻譯可以在「模型」分頁換成 Google 翻譯；有 NVIDIA 顯示卡的話，可以在「環境」分頁安裝本機翻譯模型，再到「模型」分頁換引擎。寫作輔助與圖片翻譯一定要 Claude Code。",
+      "gs.engineChecking": "正在檢查這台電腦上的 Claude Code…",
+      "gs.engineOk": "找到 Claude Code，不用另外設定就能用。想換模型或引擎，到「模型」分頁。",
+      "gs.engineMissing": "這台電腦上找不到 Claude Code。可以到「模型」分頁把網頁翻譯換成 Google 翻譯，或到「環境」分頁安裝本機翻譯模型（要 NVIDIA 顯示卡）。之後裝了 Claude Code，請重新啟動伺服器。",
+      "gs.engineUnusable": "找到 Claude Code，但無法啟動。原因寫在「環境」分頁。",
+      "gs.engineFailed": "找到 Claude Code，但隔離自檢沒有通過，用到 Claude 的功能暫時不能用。原因寫在「環境」分頁。",
+      "gs.toModels": "「模型」分頁",
+      "gs.toEnv": "「環境」分頁",
+      "gs.doneDesc": "做完以上步驟後按「完成」：之後打開設定頁不再自動顯示這一頁（只記在這個瀏覽器裡，不寫進設定檔）。",
+      "gs.doneBtn": "完成",
+      "gs.doneAlready": "已完成，之後不會自動顯示這一頁。隨時可以從側欄的「開始使用」回來。",
       "comp.title": "可選元件",
       "comp.desc": "圖片翻譯、直播字幕與本機翻譯要用到的程式和模型，裝在 %LOCALAPPDATA%\\imt-lite\\ 底下。已經手動裝好的會顯示「已經有了」，這裡不會動它。",
       "comp.loading": "讀取中…",
@@ -3273,6 +3376,34 @@
       "claude.needLive": "The translation engine is set to Claude, but Claude Code wasn't found on this computer. Install Claude Code (then restart the server), or switch the translation engine to fast mode (local model).",
       "claude.seeEnv": "See Environment",
       "claude.needTag": "Needs Claude Code",
+
+      "nav.start": "Get started",
+      "gs.title": "Get started",
+      "gs.desc": "If this is your first time, follow the four steps below. When you're done, click \"Done\" at the bottom and the settings page will stop opening here; you can come back any time from \"Get started\" in the sidebar.",
+      "gs.stepDone": "Done",
+      "gs.s1Title": "Install Tampermonkey",
+      "gs.s1Desc": "imt-lite works on web pages through a Tampermonkey user script. First install Tampermonkey (free) from your browser's extension store.",
+      "gs.s1Edge": "Edge store",
+      "gs.s1Chrome": "Chrome store",
+      "gs.s2Title": "Turn on \"Allow user scripts\"",
+      "gs.s2Desc": "Edge and Chrome need an extra permission before Tampermonkey can run scripts; without it the script installs but does nothing. Type edge://extensions (chrome://extensions in Chrome) in the address bar, click \"Details\" on Tampermonkey, and turn on \"Allow user scripts\". If there's no such switch, turn on \"Developer mode\" on the extensions page instead.",
+      "gs.s3Title": "Install the script",
+      "gs.s3Desc": "Click the button on the right. Tampermonkey opens a confirmation page; click Install there. Then reload this page and the installed version shows below.",
+      "gs.autoOn": "When the server is updated, the script on most sites switches to the same version automatically, with no reinstall. This settings page and sites that don't allow running downloaded code (such as X) only use the installed version and need a reinstall.",
+      "gs.autoOff": "Automatic script updates are off: after the server is updated, come back here and reinstall the script (or wait for Tampermonkey's own periodic update check).",
+      "gs.autoHow": "The switch isn't on the settings page; it's \"userscriptAutoUpdate\" in the settings file config.json (true = on, false = off). Choose \"停止\" (Stop) on the imt-lite tray icon, edit and save the file in Notepad, then choose \"啟動\" (Start). The file is in %LOCALAPPDATA%\\imt-lite\\data\\; when running from source it's in the imt-lite folder.",
+      "gs.s4Title": "Choose a translation engine",
+      "gs.s4Desc": "Every feature uses Claude by default, run through Claude Code on this computer with your own Claude usage. Without Claude Code you can still use part of imt-lite: web page translation can switch to Google Translate on the Models tab, and with an NVIDIA graphics card you can install the local translation model on the Environment tab and pick it on the Models tab. The writing assistant and image translation require Claude Code.",
+      "gs.engineChecking": "Checking for Claude Code on this computer…",
+      "gs.engineOk": "Claude Code found; it works without further setup. To change models or engines, use the Models tab.",
+      "gs.engineMissing": "Claude Code wasn't found on this computer. You can switch web page translation to Google Translate on the Models tab, or install the local translation model on the Environment tab (needs an NVIDIA graphics card). If you install Claude Code later, restart the server.",
+      "gs.engineUnusable": "Claude Code was found but can't be started. The reason is on the Environment tab.",
+      "gs.engineFailed": "Claude Code was found but didn't pass the isolation check, so features that use Claude can't run for now. The reason is on the Environment tab.",
+      "gs.toModels": "Models tab",
+      "gs.toEnv": "Environment tab",
+      "gs.doneDesc": "Click \"Done\" after the steps above: the settings page will stop opening on this page (remembered in this browser only, not written to the settings file).",
+      "gs.doneBtn": "Done",
+      "gs.doneAlready": "Done. This page won't open automatically anymore; you can return any time from \"Get started\" in the sidebar.",
       "comp.title": "Optional components",
       "comp.desc": "Programs and models used by image translation, live captions and local translation, installed under %LOCALAPPDATA%\\imt-lite\\. Anything you already installed by hand shows as \"Already present\" and is left alone.",
       "comp.loading": "Loading…",
@@ -4148,6 +4279,34 @@
       "claude.needLive": "翻訳エンジンが Claude になっていますが、このパソコンに Claude Code が見つかりません。Claude Code をインストールする（その後サーバーを再起動）か、翻訳エンジンを高速モード（ローカルモデル）に切り替えてください。",
       "claude.seeEnv": "「環境」を見る",
       "claude.needTag": "Claude Code が必要",
+
+      "nav.start": "はじめに",
+      "gs.title": "はじめに",
+      "gs.desc": "初めて使うときは、下の 4 つの手順に沿って進めてください。終わったら一番下の「完了」を押すと、次から設定ページを開いてもこのページには自動で移動しません。サイドバーの「はじめに」からいつでも戻れます。",
+      "gs.stepDone": "完了",
+      "gs.s1Title": "Tampermonkey をインストール",
+      "gs.s1Desc": "imt-lite のウェブページ上の機能は、Tampermonkey のユーザースクリプトが担当します。まずブラウザの拡張機能ストアから Tampermonkey（無料）をインストールしてください。",
+      "gs.s1Edge": "Edge ストア",
+      "gs.s1Chrome": "Chrome ストア",
+      "gs.s2Title": "「ユーザー スクリプトを許可する」をオンにする",
+      "gs.s2Desc": "Edge と Chrome では、Tampermonkey がスクリプトを実行するのに別途許可が必要です。オフのままだとスクリプトを入れても動きません。アドレスバーに edge://extensions（Chrome は chrome://extensions）と入力して拡張機能ページを開き、Tampermonkey の「詳細」を押して「ユーザー スクリプトを許可する」をオンにします。このスイッチが見当たらない場合は、拡張機能ページの「デベロッパー モード」をオンにしてください。",
+      "gs.s3Title": "スクリプトをインストール",
+      "gs.s3Desc": "右のボタンを押すと Tampermonkey の確認ページが開くので、「インストール」を押します。インストール後にこのページを再読み込みすると、下にインストールしたバージョンが表示されます。",
+      "gs.autoOn": "サーバーが更新されると、ほとんどのサイトではスクリプトが自動でサーバーと同じバージョンに切り替わり、入れ直しは不要です。この設定ページと、X などダウンロードしたコードの実行を許可しないサイトではインストールしたバージョンだけが動くため、入れ直しが必要です。",
+      "gs.autoOff": "スクリプトの自動更新は現在オフです。サーバーを更新したら、ここに戻ってスクリプトを入れ直してください（または Tampermonkey 自身の定期的な更新チェックを待ちます）。",
+      "gs.autoHow": "自動更新のスイッチは設定ページにはなく、設定ファイル config.json の \"userscriptAutoUpdate\" です（true＝オン、false＝オフ）。タスクトレイの imt-lite アイコンで「停止」を選び、メモ帳で書き換えて保存してから「啟動」（起動）を選びます。設定ファイルは %LOCALAPPDATA%\\imt-lite\\data\\ にあります。ソースコードから実行している場合は imt-lite フォルダーの中です。",
+      "gs.s4Title": "翻訳エンジンを選ぶ",
+      "gs.s4Desc": "各機能は既定で Claude を使い、このパソコンの Claude Code を通して実行します（ご自身の Claude の利用枠を使います）。Claude Code がなくても一部は使えます：ウェブページ翻訳は「モデル」タブで Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあれば「環境」タブでローカル翻訳モデルをインストールして「モデル」タブで選べます。文章作成アシストと画像翻訳には Claude Code が必要です。",
+      "gs.engineChecking": "このパソコンの Claude Code を確認しています…",
+      "gs.engineOk": "Claude Code が見つかりました。追加の設定なしで使えます。モデルやエンジンを変えるときは「モデル」タブへ。",
+      "gs.engineMissing": "このパソコンに Claude Code が見つかりません。「モデル」タブでウェブページ翻訳を Google 翻訳に切り替えるか、「環境」タブでローカル翻訳モデルをインストールできます（NVIDIA のグラフィックカードが必要）。あとで Claude Code をインストールしたら、サーバーを再起動してください。",
+      "gs.engineUnusable": "Claude Code は見つかりましたが、起動できません。理由は「環境」タブに表示されます。",
+      "gs.engineFailed": "Claude Code は見つかりましたが、分離チェックに通らなかったため、Claude を使う機能は今は使えません。理由は「環境」タブに表示されます。",
+      "gs.toModels": "「モデル」タブ",
+      "gs.toEnv": "「環境」タブ",
+      "gs.doneDesc": "上の手順が終わったら「完了」を押してください。次から設定ページを開いてもこのページは自動で表示されません（このブラウザーにだけ記録し、設定ファイルには書き込みません）。",
+      "gs.doneBtn": "完了",
+      "gs.doneAlready": "完了しました。このページはもう自動で表示されません。サイドバーの「はじめに」からいつでも戻れます。",
       "comp.title": "オプションのコンポーネント",
       "comp.desc": "画像翻訳、ライブ字幕、ローカル翻訳で使うプログラムとモデルで、%LOCALAPPDATA%\\imt-lite\\ の下にインストールします。手動でインストール済みのものは「すでにあります」と表示され、ここでは変更しません。",
       "comp.loading": "読み込み中…",
@@ -4568,8 +4727,9 @@
   /* ================= 常數與小工具 ================= */
   // 全部分頁（載入時一律先藏起來）；subtitles 要伺服器有 settings.subtitles 才能進入，見 resolvePage()；env（環境與可選元件）固定顯示
   var PAGES = ['general', 'subtitles', 'models', 'env', 'server'];
-  // floating-ball／selection／input／write／image／live 要伺服器有對應的 settings.* 區塊才能進入（同樣見 resolvePage()）
-  var ALL_PAGES = PAGES.concat(['floating-ball', 'selection', 'input', 'write', 'image', 'live']);
+  // floating-ball／selection／input／write／image／live 要伺服器有對應的 settings.* 區塊才能進入（同樣見 resolvePage()）；
+  // start（開始使用）固定可以進入
+  var ALL_PAGES = PAGES.concat(['floating-ball', 'selection', 'input', 'write', 'image', 'live', 'start']);
   var UI_LANGS = ['zh-TW', 'en', 'ja'];
   var HTML_LANG = { 'zh-TW': 'zh-Hant-TW', en: 'en', ja: 'ja' };
   var LANG_STORE_KEY = 'imt-lite.uiLang';
@@ -4763,6 +4923,23 @@
     'llama-server': tk('comp.manualLlama'), 'plamo-2b': tk('comp.manualPlamo'), 'plamo-8b': tk('comp.manualPlamo')
   };
   var COMP_PLAMO_FILES = { 'plamo-2b': 'plamo-3-translate-2b-Q4_K_M.gguf', 'plamo-8b': 'plamo-3-translate-8b-Q4_K_M.gguf' };
+  // 開始使用：「完成」的標記只存在這個瀏覽器（localStorage），不進設定檔
+  var GUIDE_STORE_KEY = 'imt-lite.guideDone';
+  // localStorage 存不了（無痕模式等）時，這次開著的期間仍記得按過「完成」
+  var guideDoneMem = false;
+  // Tampermonkey 的官方商店頁：使用者按了才在新分頁打開（本頁不載入任何外部內容）
+  var GS_TM_LINKS = {
+    'gs-tm-edge': 'https://microsoftedge.microsoft.com/addons/detail/tampermonkey/iikmkjmpaadaobahmlepeloendndfphd',
+    'gs-tm-chrome': 'https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo'
+  };
+  // 第 4 步（選引擎）的狀態 → 文字、顏色、要不要另外給「環境」分頁的連結（guideEngineState() 的回傳值）
+  var GS_ENGINE = {
+    checking: { key: tk('gs.engineChecking'), badge: 'is-wait', env: false },
+    ok: { key: tk('gs.engineOk'), badge: 'is-ok', env: false },
+    missing: { key: tk('gs.engineMissing'), badge: 'is-warn', env: true },
+    unusable: { key: tk('gs.engineUnusable'), badge: 'is-warn', env: true },
+    failed: { key: tk('gs.engineFailed'), badge: 'is-warn', env: true }
+  };
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
@@ -4867,6 +5044,7 @@
   // 網址的 hash → 要顯示的分頁；不認得的、或伺服器沒有對應設定時的 #subtitles／#floating-ball／#selection／#input／#write／#image 都回基本設定
   function resolvePage(hash, s) {
     var h = String(hash || '').replace(/^#/, '');
+    if (h === 'start') return h;
     if (h === 'floating-ball') return floatingBallAvailable(s) ? h : 'general';
     if (h === 'selection') return selectionAvailable(s) ? h : 'general';
     if (h === 'input') return inputAvailable(s) ? h : 'general';
@@ -6508,6 +6686,7 @@
     renderImageGate();
     renderLiveGate();
     renderShellGate();
+    renderGuide();
   }
   // 每個分頁上方的「安裝的腳本比伺服器上的舊」提醒：跟著同一組屬性與設定走
   function renderOutdated() {
@@ -6556,6 +6735,76 @@
   // data-imt-loader 不用盯：載入器在設定頁先寫它、才啟動內建版寫 data-imt-userscript
   if (typeof MutationObserver === 'function') {
     new MutationObserver(renderUserscript).observe(document.documentElement, { attributes: true, attributeFilter: ['data-imt-userscript', 'data-imt-shell'] });
+  }
+
+  /* ================= 開始使用（安裝引導，plans/imt-lite-dist-stage3.md 3c） ================= */
+  // 第一次打開才自動帶過來：這個瀏覽器沒按過「完成」，而且網址沒有指定分頁（帶著 #env 之類連過來的照指定）
+  function guideAutoShow(done, hash) {
+    return !done && String(hash || '').replace(/^#/, '') === '';
+  }
+  function readGuideDone() {
+    if (guideDoneMem) return true;
+    try { return localStorage.getItem(GUIDE_STORE_KEY) === '1'; } catch (e) { return false; }
+  }
+  function storeGuideDone() {
+    guideDoneMem = true;
+    try { localStorage.setItem(GUIDE_STORE_KEY, '1'); } catch (e) { /* 無痕模式等情況存不了：這次開著的期間仍記得 */ }
+  }
+  // 第 4 步：Claude Code 的狀態。missing＝claudeMissing()（/api/status 的 CLAUDE_NOT_FOUND，或元件清單說找不到）；
+  // 隔離自檢還沒讀到或還在跑 → checking；通過 → ok；有裝但不能用 → unusable；其他沒過 → failed
+  function guideEngineState(iso, missing) {
+    if (missing) return 'missing';
+    if (!iso || iso.ok === null || iso.ok === undefined) return 'checking';
+    if (iso.ok === true) return 'ok';
+    if (iso.reasonCode === 'CLAUDE_UNUSABLE') return 'unusable';
+    return 'failed';
+  }
+  function setGuideState(node, cls, text) {
+    node.className = 'imt-badge imt-gs-state ' + cls;
+    node.textContent = text;
+  }
+  // 依腳本屬性（和伺服器分頁「瀏覽器腳本」一列同一個判斷）、自動更新設定、Claude 狀態與完成標記畫這一頁
+  function renderGuide() {
+    var s = state.settings;
+    if (!s) return;
+    var root = document.documentElement;
+    var raw = root.getAttribute('data-imt-userscript');
+    var st = scriptStatus(raw, (state.meta || {}).userscriptVersion, root.getAttribute('data-imt-loader'), s.userscriptAutoUpdate === true);
+    var detected = !!validScriptVersion(raw);
+    setGuideState($('gs-us-state'), detected ? 'is-ok' : 'is-wait', t(st.key, st.vars));
+    $('gs-us-install').hidden = !st.canInstall;
+    // 偵測到腳本＝Tampermonkey 裝好、允許了使用者指令碼、腳本也裝好了
+    ['gs-s1-ok', 'gs-s2-ok', 'gs-s3-ok'].forEach(function (id) { $(id).hidden = !detected; });
+    $('gs-auto-state').textContent = t(s.userscriptAutoUpdate === true ? tk('gs.autoOn') : tk('gs.autoOff'));
+    var name = guideEngineState(state.iso, claudeMissing());
+    var eng = GS_ENGINE[name];
+    setGuideState($('gs-engine'), eng.badge, t(eng.key));
+    $('gs-s4-ok').hidden = name !== 'ok';
+    $('gs-to-env').hidden = !eng.env;
+    var done = readGuideDone();
+    $('gs-done').hidden = done;
+    $('gs-done-desc').textContent = t(done ? tk('gs.doneAlready') : tk('gs.doneDesc'));
+  }
+  function initGuideLinks() {
+    Object.keys(GS_TM_LINKS).forEach(function (id) { $(id).href = GS_TM_LINKS[id]; });
+  }
+  initGuideLinks();
+  $('gs-done').addEventListener('click', function () {
+    storeGuideDone();
+    renderGuide();
+    $('gs-done-desc').focus(); // 按鈕藏起來了，焦點移到說明（讀得到「已完成」）
+  });
+
+  /* ================= 側欄的版本 ================= */
+  // 伺服器上的腳本版本＝整包的版本（plans/imt-lite-dist-stage3.md「版本只有一個來源」）；只收 x.y.z，拿不到回空字串（不顯示）
+  function brandVersion(meta) {
+    return validScriptVersion(meta && meta.userscriptVersion) || '';
+  }
+  function renderBrandVersion() {
+    var v = brandVersion(state.meta);
+    var node = $('brand-ver');
+    node.textContent = v;
+    node.hidden = !v;
   }
 
   /* ================= 需重啟提示 ================= */
@@ -7141,6 +7390,7 @@
     state.iso = st && st.isolation && typeof st.isolation === 'object' ? st.isolation : null;
     renderClaudeMarks();
     renderEnvInfo();
+    renderGuide();
   }
   // 載入時、進環境頁時、按「重新檢查」時讀一次 /api/status；隔離自檢還在跑（ok 是 null）就隔 CLAUDE_STATUS_RETRY_MS 再讀，
   // 每一輪最多 CLAUDE_STATUS_TRIES 次（呼叫端開始的一輪從 0 算，fromTimer＝計時器觸發的重讀才累加）。
@@ -7705,6 +7955,7 @@
       if (changed) window.scrollTo(0, 0);
     }
     if (state.loaded && changed && plamoPage(page)) refreshLiveStatus();
+    if (state.loaded && page === 'start') renderGuide();
     // 環境頁：進頁時讀一次元件與 Claude 的狀態（之後有工作才每秒重讀）；離開就停、收起確認框（重畫，回來時才不會還留著）
     if (state.loaded && changed && page === 'env') { refreshComponents(false); refreshClaudeStatus(); }
     if (page !== 'env') {
@@ -7739,7 +7990,12 @@
       renderWrite(); // 同上（#write 依它決定能不能進）
       renderImage(); // 同上（#image）
       renderLive(); // 同上（#live）
+      renderBrandVersion();
       $('loader').hidden = true;
+      // 第一次打開（這個瀏覽器沒按過「完成」）而且網址沒指定分頁 → 先到「開始使用」（換網址、不多一筆瀏覽紀錄）
+      if (guideAutoShow(readGuideDone(), location.hash)) {
+        try { history.replaceState(null, '', '#start'); } catch (e) { /* 換不了網址就照原本的分頁 */ }
+      }
       state.page = null;
       route();
       loadShellNeeded(); // 不等它：只影響「外殼較舊」那一則提示
