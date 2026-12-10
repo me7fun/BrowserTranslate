@@ -7,11 +7,16 @@
 // - 空白：Google 常吃掉標籤旁的空白。目標語言不是中文／日文時，標籤邊界兩側都是拉丁字母或數字而中間沒空白 → 補一個空白
 //   （韓文助詞本來就黏著前一個字，只看拉丁字母不會誤補）。多出來的空白交給腳本既有的 trim。
 //   有給原文（src）時，原文那個邊界兩側是拉丁字母且黏在一起（Wiki⟦1⟧pedia⟦/1⟧）就不補。
+// - 原樣單位（plans/imt-lite-web-inline-keep.md）：toHtml 的 asIs 列的單位寫成 <a i=k translate="no">（Google 不翻、原樣送回；
+//   實測主翻譯、簡轉繁、切片單句都把屬性與內容原樣送回）。fromHtml 的開標籤只認 i（恰好一次）與選填 translate=no（最多一次），
+//   屬性順序、引號、大小寫、空白可變；其他屬性、translate 不是 no、重複、引號不配對 → 看不懂的標籤（null）。
 
 const TOKEN_RE = /⟦(\/?)(\d{1,3})⟧/g;
 const MARK_CHAR_RE = /[⟦⟧]/;
 const TAG_RE = /<[^<>]*>/g;
 const OPEN_RE = /^<\s*a\s+i\s*=\s*(["']?)(\d{1,3})\1\s*>$/i;
+const OPEN_A_RE = /^<\s*a(\s[^<>]*)>$/i;
+const ATTR_RE = /^\s+([A-Za-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))/;
 const CLOSE_RE = /^<\s*\/\s*a\s*>$/i;
 const BR_RE = /^<\s*br\s*\/?\s*>$/i;
 const LATIN_RE = /[A-Za-z0-9À-ɏ]/;
@@ -19,18 +24,43 @@ const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
 const escapeText = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r?\n/g, '<br>');
 
-function toHtml(text) {
+// asIs（可省）：不要翻的單位編號（陣列或 Set，1 起算）→ 那幾個的開標籤加 translate="no"；不給或空的輸出和以前逐字相同
+function toHtml(text, asIs) {
   const s = String(text);
+  const no = asIs && typeof asIs[Symbol.iterator] === 'function' ? new Set(Array.from(asIs, String)) : null;
   let out = '';
   let pos = 0;
   TOKEN_RE.lastIndex = 0;
   let m;
   while ((m = TOKEN_RE.exec(s)) !== null) {
     out += escapeText(s.slice(pos, m.index));
-    out += m[1] === '/' ? '</a>' : `<a i=${m[2]}>`;
+    out += m[1] === '/' ? '</a>' : no && no.has(m[2]) ? `<a i=${m[2]} translate="no">` : `<a i=${m[2]}>`;
     pos = m.index + m[0].length;
   }
   return out + escapeText(s.slice(pos));
+}
+
+// 開標籤 → 編號字串（'1'）；不是認得的 <a> 開標籤回 null。只有 i 的照舊用 OPEN_RE（和以前逐字相同），其餘逐個屬性掃：
+// 只收 i（恰好一次、1～3 位數字）與 translate（最多一次、值不分大小寫是 no），整串屬性要剛好掃完
+function openTagNum(tag) {
+  const t = OPEN_RE.exec(tag);
+  if (t) return t[2];
+  const a = OPEN_A_RE.exec(tag);
+  if (!a) return null;
+  let rest = a[1];
+  let num = null;
+  let no = false;
+  for (;;) {
+    const m = ATTR_RE.exec(rest);
+    if (!m) break;
+    const name = m[1].toLowerCase();
+    const value = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4];
+    if (name === 'i' && num === null && /^\d{1,3}$/.test(value)) num = value;
+    else if (name === 'translate' && !no && value.toLowerCase() === 'no') no = true;
+    else return null;
+    rest = rest.slice(m[0].length);
+  }
+  return /^\s*$/.test(rest) ? num : null;
 }
 
 // 解碼實體；回 null ＝ 有不該出現的 < 或 >（Google 應該跳脫，沒跳脫就不猜）
@@ -78,11 +108,11 @@ function fromHtml(html, targetLang, src) {
     if (text === null) return null;
     parts.push({ text });
     const tag = m[0];
-    let t;
-    if ((t = OPEN_RE.exec(tag))) {
+    let k;
+    if ((k = openTagNum(tag)) !== null) {
       if (open) return null;                     // 巢狀
-      open = Number(t[2]);
-      parts.push({ tok: `⟦${t[2]}⟧`, kind: 'open', k: t[2] });
+      open = Number(k);
+      parts.push({ tok: `⟦${k}⟧`, kind: 'open', k });
     } else if (CLOSE_RE.test(tag)) {
       if (!open) return null;                    // 沒配對
       parts.push({ tok: `⟦/${open}⟧`, kind: 'close', k: String(open) });

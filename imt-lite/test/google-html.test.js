@@ -61,3 +61,29 @@ test('looksSimplified：簡體句判得出；繁體句、英文、兩岸共用�
   assert.equal(looksSimplified('Hello <a i=1>world</a>'), false);
   assert.equal(looksSimplified(undefined), false);
 });
+
+// 原樣單位（plans/imt-lite-web-inline-keep.md）：toHtml 第二個參數＝不要翻的單位編號 → <a i=k translate="no">；fromHtml 認得這個屬性
+test('toHtml(text, asIs)：只在 asIs 列的單位加 translate="no"；不傳、傳空陣列和原本逐字相同', () => {
+  const src = `${M(1, 'for')} and ${M(2, 'link')} ${M(3, '[17]')}`;
+  assert.equal(toHtml(src, [1, 3]), '<a i=1 translate="no">for</a> and <a i=2>link</a> <a i=3 translate="no">[17]</a>');
+  assert.equal(toHtml(src, new Set([2])), '<a i=1>for</a> and <a i=2 translate="no">link</a> <a i=3>[17]</a>');
+  assert.equal(toHtml(src), '<a i=1>for</a> and <a i=2>link</a> <a i=3>[17]</a>');
+  assert.equal(toHtml(src, []), toHtml(src));
+  assert.equal(toHtml(src, undefined), toHtml(src));
+  assert.equal(fromHtml(toHtml(src, [1, 3]), 'zh-TW'), src, '來回不變');
+});
+
+test('fromHtml：<a> 帶 translate="no"（屬性順序、引號、大小寫、空白可變）照收', () => {
+  for (const tag of ['<a i=1 translate="no">', '<a i="1" translate="no">', '<a translate="no" i="1">', "<a translate='NO' i='1'>", '<a translate=no i=1>', '<A  I = 1   TRANSLATE = "No" >', '< a i=1 translate="no" >']) {
+    assert.equal(fromHtml(`請用${tag}for</a>迴圈`, 'zh-TW'), `請用${M(1, 'for')}迴圈`, tag);
+  }
+  assert.equal(fromHtml('the<a i=1 translate="no">for</a>loop', 'en'), `the ${M(1, 'for')} loop`, '非中日文照樣補空白');
+});
+
+test('fromHtml：translate 以外的屬性、translate 不是 no、缺 i、重複屬性、引號不配對、自閉合 → null', () => {
+  for (const tag of ['<a i=1 class="notranslate">', '<a i=1 href=x>', '<a i=1 translate="yes">', '<a i=1 translate="">', '<a i=1 translate>',
+    '<a translate="no">', '<a i=1 i=2>', '<a i=1 translate="no" translate="no">', '<a i="1\' translate="no">', '<a i=1 translate="no\'>',
+    '<a i=1 translate="no"/>', '<a i=1translate="no">', '<a i=1 translate="no" x>', '<a i=1234 translate="no">']) {
+    assert.equal(fromHtml(`x${tag}y</a>z`, 'zh-TW'), null, tag);
+  }
+});

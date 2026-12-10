@@ -151,3 +151,34 @@ test('/api/settings：讀得到 webpage.inlineReorder（預設 true）；PUT 改
   const after = await s.post('/translate/webpage', { items: [unit('u')], targetLang: 'zh-TW' });
   assert.deepEqual(after.json, { items: [{ id: 'u', text: SRC, fallback: true }], noInline: true }, '關掉後即使快取裡有也不給新格式');
 });
+
+test('原樣單位 asIs（plans/imt-lite-web-inline-keep.md）：同步端點與交件都收 units＋asIs（Claude 路徑收下不用：模型的輸入不帶 asIs）；不合格的 asIs、沒有 units 卻帶 asIs → 400、訊息不帶原文', async (t) => {
+  const s = await startServer(t, { ticketMode: true });
+  const withAsIs = (id) => ({ id, text: SRC, units: 2, asIs: [2] });
+  const ok = await s.post('/translate/webpage', { items: [withAsIs('u')], targetLang: 'zh-TW' });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.deepEqual(ok.json.items, [{ id: 'u', text: `譯:${SRC}`, inline: true }]);
+  assert.ok(!s.launches()[0].prompt.includes('asIs'), 'asIs 不進模型的輸入');
+  const sub = await s.post('/translate/webpage/submit', { items: [{ id: 'v', text: `${SRC} Again.`, units: 2, asIs: [1, 2] }], targetLang: 'zh-TW' });
+  let res = sub.json;
+  if (sub.status === 202) {
+    res = null;
+    for (let i = 0; i < 50 && !res; i++) {
+      const r = await s.post('/translate/webpage/poll', { tickets: [sub.json.ticket], waitMs: 1000 });
+      if (r.json.results[0].status === 'done') res = r.json.results[0];
+    }
+  } else assert.equal(sub.status, 200, JSON.stringify(sub.json));
+  assert.deepEqual(res.items, [{ id: 'v', text: `譯:${SRC} Again.`, inline: true }]);
+  for (const [p, item] of [
+    ['/translate/webpage', { id: 'x', text: `SECRET-TEXT ${SRC}`, units: 2, asIs: [3] }],
+    ['/translate/webpage', { id: 'x', text: `SECRET-TEXT ${SRC}`, units: 2, asIs: [2, 1] }],
+    ['/translate/webpage', { id: 'x', text: 'SECRET-TEXT plain', asIs: [1] }],
+    ['/translate/webpage/submit', { id: 'x', text: `SECRET-TEXT ${SRC}`, units: 2, asIs: 'all' }],
+  ]) {
+    const bad = await s.post(p, { items: [item], targetLang: 'zh-TW' });
+    assert.equal(bad.status, 400, `${p} ${JSON.stringify(item.asIs)}`);
+    assert.equal(bad.json.error.code, 'INVALID_REQUEST');
+    assert.match(bad.json.error.message, /asIs/);
+    assert.ok(!JSON.stringify(bad.json).includes('SECRET'), JSON.stringify(bad.json));
+  }
+});

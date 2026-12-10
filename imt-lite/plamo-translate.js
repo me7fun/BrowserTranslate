@@ -260,9 +260,10 @@ function closeOpenLinks(html) {
 
 // 一片譯文的標籤編號是不是和那一片原文完全相同（每個各一次，先後可以不同）。
 // 原文是 toHtml 的輸出（寫法固定），直接取編號；譯文用 fromHtml 判——和網頁那邊整段驗的是同一套
-// （巢狀、沒閉合、看不懂的標籤、沒跳脫的 < > 都不合格；屬性加引號、多空白照收）
+// （巢狀、沒閉合、看不懂的標籤、沒跳脫的 < > 都不合格；屬性加引號、多空白照收）。
+// 原文的原樣單位是 toHtml 的 <a i=k translate="no">（Google 切片重送才有；PLaMo 送的沒有，取法和以前相同）
 function sameTags(src, out) {
-  const want = new Set(Array.from(String(src).matchAll(/<a i=(\d{1,3})>/g), (m) => m[1]));
+  const want = new Set(Array.from(String(src).matchAll(/<a i=(\d{1,3})(?: translate="no")?>/g), (m) => m[1]));
   const back = fromHtml(out);
   if (back === null) return false;
   const got = Array.from(back.matchAll(/⟦(\d{1,3})⟧/g), (m) => m[1]);

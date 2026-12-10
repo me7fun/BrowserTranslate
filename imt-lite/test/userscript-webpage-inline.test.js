@@ -121,6 +121,46 @@ test('webInlineDecode 與伺服器 inlineOk 的判定逐筆相同（含 Codex �
   }
 });
 
+// 原樣單位 asIs（plans/imt-lite-web-inline-keep.md）：腳本的 keep（布林陣列，每個單位一格）和送出的 asIs（1 起算的編號）互轉
+const asIsOf = (keep) => keep.flatMap((k, i) => (k ? [i + 1] : []));
+const keepOf = (asIs, n) => Array.from({ length: n }, (_, i) => asIs.includes(i + 1));
+test('asIs 一致性：Google 路徑伺服器收下的（inlineOk 帶 asIs），腳本也收下（webInlineDecode 帶同一份 keep 不回 null）；伺服器擋下的改寫腳本也擋', () => {
+  assert.deepEqual(asIsOf([true, false, true]), [1, 3]);
+  assert.deepEqual(keepOf([1, 3], 3), [true, false, true]);
+  const py = `Python’s ${MK(1, 'for')} statement iterates over ${MK(2, 'sequences')}.`;
+  const brk = `The ${MK(1, 'break')} statement breaks out of the innermost ${MK(2, 'for')} or ${MK(3, 'while')} loop.`;
+  const fet = `The ${MK(1, 'fetch()')} function rejects on errors like ${MK(2, '404')} so check it.`;
+  const bw = `Set the ${MK(1, '"bandwidth"')} option, then ${MK(2, 'ask_ok(\'Do you really want to quit?\')')} asks.${MK(3, '[note 1]')}`;
+  const kbd = `Press ${MK(1, 'Ctrl')} and ${MK(2, 'S')} to save ${MK(3, 'the file')}.`;
+  const samples = [
+    [py, [1], `Python 的${MK(1, 'for')}語句會迭代${MK(2, '序列')}。`, true],
+    [py, [1], `Python 的${MK(1, '對於')}語句會迭代${MK(2, '序列')}。`, false],
+    [py, [1], `Python 的${MK(1, 'For')}語句會迭代${MK(2, '序列')}。`, false],
+    [py, [1], `${MK(2, '序列')}由${MK(1, 'for 語句')}迭代。`, true],
+    [brk, [1, 2, 3], `${MK(1, 'break')}語句會跳出最內層的${MK(2, 'for')}或${MK(3, 'while')}迴圈。`, true],
+    [brk, [1, 2, 3], `${MK(1, 'Break')}語句會跳出最內層的${MK(2, 'for')}或${MK(3, 'while')}迴圈。`, false],
+    [brk, [1, 2, 3], `${MK(1, 'break 語句會跳出最內層的')}${MK(2, 'for')}${MK(3, 'while')}`, true],
+    [brk, [1, 2, 3], `${MK(1, '')}語句會跳出${MK(2, 'for')}或${MK(3, 'while')}迴圈。`, false],
+    [fet, [1, 2], `遇到像 ${MK(2, '４０４')} 這樣的錯誤時，${MK(1, 'fetch ()')} 函式會拒絕。`, true],
+    [fet, [1, 2], `${MK(1, 'fetch() 函式在遇到')}${MK(2, '404')}`, true],
+    [fet, [1, 2], `遇到${MK(2, '四零四')}時${MK(1, 'fetch()')}會拒絕。`, false],
+    [bw, [1, 2, 3], `設定${MK(1, '"bandwidth"')}選項，然後${MK(2, "ask_ok('Do you really want to quit?')")}會詢問。${MK(3, '[註 1]')}`, true],
+    [bw, [1, 2, 3], `設定${MK(1, '「頻寬」')}選項，然後${MK(2, "ask_ok('Do you really want to quit?')")}會詢問。${MK(3, '[註 1]')}`, false],
+    [bw, [1, 2, 3], `設定${MK(1, '"bandwidth"')}選項，然後${MK(2, "ask_ok('你真的要退出嗎？')")}會詢問。${MK(3, '[註 1]')}`, false],
+    [kbd, [1, 2], `要儲存${MK(3, '檔案')}，請按 ${MK(1, 'Ctrl 鍵')} 和 ${MK(2, 'S')}。`, true],
+    [kbd, [1, 2], `要儲存${MK(3, '檔案')}，請按 ${MK(1, '控制鍵')} 和 ${MK(2, 'S')}。`, false],
+    [kbd, [], `要儲存${MK(3, '檔案')}，請按 ${MK(1, '控制鍵')} 和 ${MK(2, 'S')}。`, true],   // 沒有原樣單位：兩邊都照收改寫
+  ];
+  for (const [src, asIs, out, expect] of samples) {
+    const n = (src.match(/⟦\d+⟧/g) || []).length;
+    const srv = server.inlineOk(src, out, n, asIs);
+    const scr = us.webInlineDecode(out, src, false, keepOf(asIs, n)) !== null;
+    assert.equal(srv, expect, `伺服器：${out.slice(0, 50)}`);
+    if (srv) assert.equal(scr, true, `伺服器收下、腳本也要收下：${out.slice(0, 50)}`);
+    assert.equal(scr, expect, `腳本：${out.slice(0, 50)}`);
+  }
+});
+
 test('planWebBatches：帶 units 的段落單位數算進每批標記總數；同一批不同時放帶 marks 與帶 units 的段落（純文字可以和任一種同批）', () => {
   const ids = (r) => r.batches.map((b) => b.ids.join(','));
   const M = (id, marks) => ({ id, chars: 10, marks });

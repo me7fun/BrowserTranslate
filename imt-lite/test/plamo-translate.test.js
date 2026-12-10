@@ -415,3 +415,16 @@ test('切片送時的 retried：前面的片重試過、後面的片才失敗（
     assert.deepEqual([err.code, err.retried, n], ['PLAMO_HTTP_ERROR', true, 2]);
   }
 });
+
+test('sameTags（Google 切片重送共用）：原文帶 <a i=k translate="no">（toHtml 的 asIs）也取得到編號；譯文屬性換順序、加引號照收；缺、多、重複照舊不合格；不帶 translate 的照舊', () => {
+  const { sameTags } = require('../plamo-translate');
+  const src = toHtml('The ⟦1⟧break⟦/1⟧ statement leaves ⟦2⟧for⟦/2⟧ and ⟦3⟧the loop⟦/3⟧.', [1, 2]);
+  assert.equal(sameTags(src, '<a i=1 translate="no">break</a>語句跳出<a i=2 translate="no">for</a>和<a i=3>迴圈</a>。'), true);
+  assert.equal(sameTags(src, '<a translate="no" i="2">for</a>和<a i=3>迴圈</a>的<a i="1" translate=\'no\'>break</a>'), true, '屬性順序、引號、片內先後');
+  assert.equal(sameTags(src, '<a i=1 translate="no">break</a>語句跳出<a i=3>迴圈</a>。'), false, '少一個');
+  assert.equal(sameTags(src, '<a i=1>break</a><a i=2>for</a><a i=3>x</a><a i=4>y</a>'), false, '多一個');
+  assert.equal(sameTags(src, '<a i=1>break</a><a i=1>for</a><a i=3>x</a>'), false, '重複');
+  const plain = toHtml('⟦1⟧A⟦/1⟧ and ⟦2⟧B⟦/2⟧');
+  assert.equal(sameTags(plain, '<a i=2>乙</a>和<a i=1>甲</a>'), true);
+  assert.equal(sameTags(plain, '<a i=2>乙</a>'), false);
+});

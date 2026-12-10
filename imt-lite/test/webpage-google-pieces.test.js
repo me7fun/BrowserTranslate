@@ -251,3 +251,56 @@ test('切片重送：目標中文、前一片以英文詞結尾而後一片以�
   assert.equal(calls[0].timeoutMs, budget);
   assert.ok(calls[1].timeoutMs > budget && calls[1].timeoutMs <= 2 * budget, `重送拿剩下的時間：${calls[1].timeoutMs}`);
 });
+// 原樣單位 asIs（plans/imt-lite-web-inline-keep.md）：切片也帶 <a i=k translate="no">；Google 把屬性換順序、加引號送回照收
+const ATAG_RE = /(<a i=\d+(?: translate="no")?>[^<]*<\/a>)/;
+// 一片 html：原樣單位整對原樣寫回但屬性換順序加引號（keepOut 可改寫內容），可翻連結換成「詞k」，其餘英文換成「字」
+const goodNo = (piece, keepOut = (s) => s) => `譯文${String(piece).split(ATAG_RE).map((seg) => {
+  const m = /^<a i=(\d+)( translate="no")?>([^<]*)<\/a>$/.exec(seg);
+  if (!m) return seg.replace(/[A-Za-z][A-Za-z ]*/g, '字');
+  return m[2] ? `<a translate="no" i="${m[1]}">${keepOut(m[3])}</a>` : `<a i=${m[1]}>詞${m[1]}</a>`;
+}).join('')}`;
+
+test('切片重送＋asIs：每片的原樣單位帶 translate="no" 送；Google 換屬性順序／加引號送回 → sameTags 認得、接回後用 asIs 驗合格 → inline:true、寫快取；原樣單位在片裡被改寫 → 維持 fallback', async () => {
+  // 整段第一次送的是帶 translate="no" 的 html：替身認得那一份才回繞圈
+  const html = SRC.replace(/⟦(\d+)⟧/g, (m, k) => (k === '3' || k === '5' ? `<a i=${k} translate="no">` : `<a i=${k}>`)).replace(/⟦\/\d+⟧/g, '</a>');
+  const calls = [];
+  const fake = (pieceOut) => ({ translateBatch: async (texts, opts) => { calls.push({ texts: texts.slice(), format: opts.format }); return texts.map((t) => (t === html ? toTag(LOOP) : pieceOut(t))); } });
+  const { deps, sets, logs } = makeDeps(fake((t) => goodNo(t)));
+  const out = await translateWebpage({ items: [{ id: 'a', text: SRC, units: 6, asIs: [3, 5] }] }, deps).promise;
+  assert.deepEqual(calls[0].texts, [html]);
+  const retry = calls[calls.length - 1].texts;
+  assert.ok(retry.length >= 2);
+  assert.equal(retry.join(' '), html, '切片的原樣單位照樣帶 translate="no"');
+  assert.ok(retry.some((t) => t.includes('<a i=5 translate="no">[1]</a>')));
+  assert.equal(out.items[0].inline, true, JSON.stringify(out.items[0]));
+  assert.ok(out.items[0].text.includes(M(3, 'copper')) && out.items[0].text.includes(M(5, '[1]')));
+  assert.equal(inlineOk(SRC, out.items[0].text, 6, [3, 5]), true);
+  assert.ok(sets.some((s) => s.k === keyOf(SRC, 6) && s.v.data.text === out.items[0].text));
+  assert.match(infoOf(logs), /pieceRetry=1 pieceFixed=1 asIs=1/);
+  // 原樣單位 copper 在片裡被翻成「銅」：片的標籤齊全，但接回後用 asIs 驗不合格 → fallback、不寫快取
+  calls.length = 0;
+  const d2 = makeDeps(fake((t) => goodNo(t, (s) => (s === 'copper' ? '銅' : s))));
+  const out2 = await translateWebpage({ items: [{ id: 'a', text: SRC, units: 6, asIs: [3, 5] }] }, d2.deps).promise;
+  assert.deepEqual(out2.items, [{ id: 'a', text: SRC, fallback: true }]);
+  assert.equal(d2.sets.length, 0);
+  assert.match(infoOf(d2.logs), /pieceRetry=1 pieceFixed=0/);
+});
+
+test('切片重送：某一片沒翻、只改了標籤寫法（屬性加引號、translate="no" 換到前面）也算原樣退回 → 那一段維持 fallback', async () => {
+  // 不帶 asIs：<a i=1> → <a i="1">
+  const g = fakeGoogle(SRC, toTag(LOOP), (t, i) => (i === 1 ? t.replace(/<a i=(\d+)>/g, '<a i="$1">') : good(t)));
+  const { deps, sets, logs } = makeDeps(g);
+  const out = await translateWebpage({ items: [{ id: 'a', text: SRC, units: 6 }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: SRC, fallback: true }]);
+  assert.equal(sets.length, 0);
+  assert.match(infoOf(logs), /pieceRetry=1 pieceFixed=0/);
+  // 帶 asIs：<a i=5 translate="no"> → <a translate="no" i="5">，其餘一字不差
+  const html = SRC.replace(/⟦(\d+)⟧/g, (m, k) => (k === '5' ? `<a i=${k} translate="no">` : `<a i=${k}>`)).replace(/⟦\/\d+⟧/g, '</a>');
+  let n = 0;
+  const g2 = { translateBatch: async (texts) => { n += 1; return texts.map((t, i) => (t === html ? toTag(LOOP) : i === 1 || t.includes('translate') ? t.replace(/<a i=(\d+) translate="no">/g, '<a translate="no" i="$1">') : goodNo(t))); } };
+  const d2 = makeDeps(g2);
+  const out2 = await translateWebpage({ items: [{ id: 'a', text: SRC, units: 6, asIs: [5] }] }, d2.deps).promise;
+  assert.equal(n, 2);
+  assert.deepEqual(out2.items, [{ id: 'a', text: SRC, fallback: true }]);
+  assert.match(infoOf(d2.logs), /pieceRetry=1 pieceFixed=0/);
+});

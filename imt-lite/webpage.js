@@ -268,34 +268,59 @@ function inlineMayDrop(text) {
 // - 每對標記恰好一次（先後可以調換）；總長不超過單段上限。
 // - 原文有字母的單位，輸出不可空；原文沒有字母的單位（[17] 這種，腳本不會寫它）內容不驗。
 // - 原文標記外的字有實質內容（任一段有字母、而且不是短虛詞）→ 輸出標記外的字不可全空（防止只回標記、把句子丟掉）
-function inlineOk(src, out, n) {
+// asIs（可省；只有 Google 路徑傳，plans/imt-lite-web-inline-keep.md）：腳本照原文顯示的單位編號（程式碼、按鍵、引用編號）。
+// 列在裡面的單位和腳本 webInlineDecode 同一套：標記裡找得到原文（不管空白）→ 前後多的字算標記外；找不到又寫了帶字母的字
+//（inlineSwallowed）→ 不合格。沒給或空陣列 → 判定和以前逐字相同（沒有字母的單位只驗吞字、不移字）
+function inlineOk(src, out, n, asIs) {
   if (typeof out !== 'string' || out.length > MAX_ITEM_CHARS) return false;
   const a = splitInline(src, n, true);
   const b = splitInline(out, n, false);
   if (!a || !b) return false;
   if (a.units.some((u, i) => LETTER_RE.test(u) && b.units[i].trim() === '')) return false;
-  if (a.units.some((u, i) => !LETTER_RE.test(u) && inlineSwallowed(u, b.units[i]))) return false;
+  let free = b.free;
+  if (Array.isArray(asIs) && asIs.length) {
+    const keep = new Set(asIs);
+    free = b.free.slice();
+    for (let j = 0; j < b.order.length; j++) {
+      const num = b.order[j];
+      const own = a.units[num - 1];
+      const raw = b.units[num - 1];
+      if (keep.has(num)) {
+        const hit = inlineFindOwn(own, raw);
+        if (hit) {
+          free[j] += raw.slice(0, hit[0]);
+          free[j + 1] = raw.slice(hit[0] + hit[1]) + free[j + 1];
+        } else if (inlineSwallowed(own, raw)) return false;
+      } else if (!LETTER_RE.test(own) && inlineSwallowed(own, raw)) return false;
+    }
+  } else if (a.units.some((u, i) => !LETTER_RE.test(u) && inlineSwallowed(u, b.units[i]))) return false;
   // 標記外只剩標點也算「全空」（整句被寫進連結裡、外面只留一個句號）
-  if (a.free.some((f) => LETTER_RE.test(f) && !inlineMayDrop(f)) && !/[\p{L}\p{N}\p{Sm}]/u.test(b.free.join(''))) return false;
+  if (a.free.some((f) => LETTER_RE.test(f) && !inlineMayDrop(f)) && !/[\p{L}\p{N}\p{Sm}]/u.test(free.join(''))) return false;
   if (loopsBadly(src, out)) return false;   // 同一句一直重複
   return true;
 }
 
-// 原文沒有字母的單位（[17]、404；腳本顯示原文、不採用模型寫的）：模型在標記裡寫了帶字母的字、又找不到原文（不管空白）→
-// 分不出是改寫還是把旁邊的句子寫進來了（腳本用原文蓋掉就可能丟字）→ 不合格。含原文而前後多了字的照收（腳本會把多的字
-// 移到標記外）；只有標點／數字的改寫（[27] → 〔27〕）、原文和輸出都是一對括號包著的短標記（[17] → 〔十七〕）照收。
-// 和腳本的 webInlineSwallowed 同一套
+// 原樣單位（原文沒有字母的 [17]、404，以及 Google 路徑 asIs 列的程式碼等；腳本顯示原文、不採用模型寫的）：
+// 模型在標記裡寫了帶字母的字、又找不到原文（不管空白）→ 分不出是改寫還是把旁邊的句子寫進來了（腳本用原文蓋掉就可能丟字）
+// → 不合格。含原文而前後多了字的照收（腳本會把多的字移到標記外）；只有標點／數字的改寫（[27] → 〔27〕）、
+// 原文和輸出都是一對括號包著的短標記（[17] → 〔十七〕）照收。和腳本的 webInlineFindOwn／webInlineSwallowed 同一套。
+// inlineFindOwn：標記裡找原文（不管空白）→ [起點, 長度]；找不到回 null
+function inlineFindOwn(own, raw) {
+  const chars = Array.from(String(own).replace(/\s+/g, ''));
+  if (!chars.length) return null;
+  const m = new RegExp(chars.map((c) => c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('\\s*'), 'u').exec(String(raw));
+  return m ? [m.index, m[0].length] : null;
+}
 const INLINE_BRACKETED_RE = /^[[(（［〔【][^[\]()（）［］〔〕【】。．！？!?]{1,24}[\])）］〕】]$/u;
 function inlineSwallowed(own, raw) {
-  const chars = Array.from(String(own).replace(/\s+/g, ''));
-  if (!chars.length) return false;
-  if (new RegExp(chars.map((c) => c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('\\s*'), 'u').test(String(raw))) return false;
+  if (!String(own).replace(/\s+/g, '')) return false;
+  if (inlineFindOwn(own, raw)) return false;
   const r = String(raw).trim();
   if (!LETTER_RE.test(r)) return false;
   return !(INLINE_BRACKETED_RE.test(String(own).trim()) && INLINE_BRACKETED_RE.test(r));
 }
 
-// 行內重排的段落切片送（PLaMo 的長段落）時，其中一片合不合格——兩邊都是 <a i=k>…</a> 寫法（google-html.js）。
+// 行內重排的段落切片送（PLaMo 的長段落）時，其中一片合不合格——兩邊都是 <a i=k>…</a> 寫法（google-html.js；Google 切片的原樣單位是 <a i=k translate="no">）。
 // 那一片原文標記外有實質內容、譯文標記外卻沒有任何字母、數字或數學符號（全空、只剩空白或標點）→ 不合格（那一片的句子被丟掉了）。
 // 整段的 inlineOk 只看得出「整段的標記外全空」，別的片有字時看不出來；標籤編號由呼叫端另外比對
 const INLINE_PAIR_RE = /⟦(\d{1,3})⟧[\s\S]*?⟦\/\1⟧/g;
@@ -308,25 +333,29 @@ function inlinePieceOk(srcHtml, outHtml) {
   return !(freeHasProse(a) && !/[\p{L}\p{N}\p{Sm}]/u.test(b.join('')));
 }
 
-// 那一片根本沒翻：原文標記外有實質內容，譯文卻和原文一字不差（Google 偶爾原樣退回）。整段的檢查看不出來（別的片有翻）
+// 那一片根本沒翻：原文標記外有實質內容，譯文卻和原文一字不差（Google 偶爾原樣退回）。整段的檢查看不出來（別的片有翻）。
+// 比的是換回 ⟦k⟧、解碼之後的字（只改了標籤寫法——<a translate="no" i="1"> 換順序、加引號——也算一字不差）
 function pieceUntranslated(srcHtml, outHtml) {
-  if (String(srcHtml).trim() !== String(outHtml).trim()) return false;
-  const a = pieceFreeOf(srcHtml);
-  return !!a && freeHasProse(a);
+  const a = fromHtml(String(srcHtml));
+  const b = fromHtml(String(outHtml));
+  if (a === null || b === null || a.trim() !== b.trim()) return false;
+  const f = pieceFreeOf(srcHtml);
+  return !!f && freeHasProse(f);
 }
 
 // 一段在這一批裡的身分：不帶標記 'P'＋原文、帶標記 'M'＋標記數＋原文（兩種永遠不相撞，去重與共用工作都用它）；
 // 帶 kind 的前面再加 'K'＋類別＋':'（同原文不同類別各算一段；不帶 kind 的身分和以前逐字相同）
 // 帶 keep 的再加 'K'＋格號（同原文、不同的不可留空格各算一段；不帶的身分逐字不變）
 // 帶 frag 的純文字 'F'＋原文（同樣的字當片段（可空）與當一般文字（不可空）各算一段；不帶的身分逐字不變）
-// 帶 units 的 'U'＋單位數＋':'＋原文（和 M、P、F 都不相撞；不帶的身分逐字不變）
-const baseUidOf = (it) => (it.units ? `U${it.units}:${it.text}` : it.marks ? `M${it.marks}${Array.isArray(it.keep) ? `K${it.keep.join(',')}` : ''}:${it.text}` : `${it.frag === true ? 'F' : 'P'}${it.text}`);
+// 帶 units 的 'U'＋單位數＋':'＋原文（和 M、P、F 都不相撞；不帶的身分逐字不變）；帶 asIs 的單位數後面再加 'A'＋編號
+//（同原文、不同的原樣單位各算一段——Google 送法與驗法不同；不帶的身分逐字不變）。只有 Google 路徑的 items 帶 asIs（routeWebpage 的 withoutAsIs）
+const baseUidOf = (it) => (it.units ? `U${it.units}${Array.isArray(it.asIs) ? `A${it.asIs.join(',')}` : ''}:${it.text}` : it.marks ? `M${it.marks}${Array.isArray(it.keep) ? `K${it.keep.join(',')}` : ''}:${it.text}` : `${it.frag === true ? 'F' : 'P'}${it.text}`);
 const uidOf = (it) => (it.kind ? `K${it.kind}:${baseUidOf(it)}` : baseUidOf(it));
 
 const badRequest = (message) => new HttpError(400, 'INVALID_REQUEST', message);
 const tooLarge = (message) => new HttpError(413, 'PAYLOAD_TOO_LARGE', message);
 
-// 驗證請求並正規化。回傳 { items: [{ id, text, marks?, keep?, kind?, frag?, units? }], targetLang }；不合法時丟 HttpError。
+// 驗證請求並正規化。回傳 { items: [{ id, text, marks?, keep?, kind?, frag?, units?, asIs? }], targetLang }；不合法時丟 HttpError。
 // 多出來的欄位（例如 pageTitle、items[i] 的其他欄位）一律忽略、不往下傳。
 // 錯誤訊息只講欄位名、第幾筆與上限，不帶段落原文，也不帶 id、kind 的值。
 function validateWebpageRequest(body) {
@@ -361,8 +390,15 @@ function validateWebpageRequest(body) {
       // 下限 1：只有一個行內元素的段落也收（腳本只在 Google／PLaMo 這樣送——它們會搬標籤，舊格式要求照順序所以常對不上）
       if (!Number.isInteger(units) || units < MIN_UNITS || units > MAX_MARKS) throw badRequest(`items[${i}].units 必須是 ${MIN_UNITS} 到 ${MAX_MARKS} 的整數`);
       if (!splitInline(text, units, true)) throw badRequest(`items[${i}].text 的行內標記與 units 不符`);
-      return withKind({ id, text, units });
+      // asIs（原樣單位，plans/imt-lite-web-inline-keep.md）：選填、1..units 由小到大不重複的整數陣列；空陣列等同沒帶（不留鍵）
+      const { asIs } = it;
+      if (asIs === undefined) return withKind({ id, text, units });
+      const asIsOk = Array.isArray(asIs)
+        && asIs.every((k, j) => Number.isInteger(k) && k >= 1 && k <= units && (j === 0 || k > asIs[j - 1]));
+      if (!asIsOk) throw badRequest(`items[${i}].asIs 必須是 1 到 units 之間、由小到大不重複的整數陣列`);
+      return withKind(asIs.length ? { id, text, units, asIs: asIs.slice() } : { id, text, units });
     }
+    if (it.asIs !== undefined) throw badRequest(`items[${i}].asIs 只能和 units 一起帶`);
     if (it.marks === undefined) {
       if (it.keep !== undefined) throw badRequest(`items[${i}].keep 只能和 marks 一起帶`);
       return withKind(frag === true ? { id, text, frag: true } : { id, text });
@@ -578,7 +614,8 @@ function formatJsonDiag(err) {
 // 譯文是空白（空字串或只有空白）也當作沒有快取，重新翻譯（呼叫端只對非空白原文查快取）；
 // 帶 frag 的段落（entry.frag）例外：字串（含空字串）都算命中——空字串是合格的結果，回傳值用「是不是 null」分辨有沒有命中。
 // entry（帶標記或帶 units 的段落）：快取裡的譯文標記對不上也當作沒有快取
-async function readCachedText(cache, key, log, entry) {
+// asIs（可省；只有 Google 路徑傳這次請求的）：帶 units 的照它驗（inlineOk 的 asIs）——快取鍵不含 asIs，舊的壞譯文在這裡擋掉、重翻蓋掉
+async function readCachedText(cache, key, log, entry, asIs) {
   let hit = null;
   try {
     hit = await cache.get(key);
@@ -588,12 +625,13 @@ async function readCachedText(cache, key, log, entry) {
   }
   const raw = hit && hit.data && typeof hit.data.text === 'string' ? hit.data.text : null;
   const text = raw !== null && (!isBlank(raw) || Boolean(entry && entry.frag === true)) ? raw : null;
-  if (text !== null && entry && entry.units && !inlineOk(entry.text, text, entry.units)) return null;
+  if (text !== null && entry && entry.units && !inlineOk(entry.text, text, entry.units, asIs)) return null;
   if (text !== null && entry && entry.marks && !marksOk(entry.text, text, entry.marks, entry.keep)) return null;
   return text;
 }
 
-// 批內去重：不是空白的段落依第一次出現的順序，同一段（uidOf）只留一份 → { uids, entries: Map<uid, { text, marks, kind, keep, frag, units }> }
+// 批內去重：不是空白的段落依第一次出現的順序，同一段（uidOf）只留一份 → { uids, entries: Map<uid, { text, marks, kind, keep, frag, units, asIs }> }
+// （asIs 只有 Google 路徑用；Claude、PLaMo 收下不用）
 function dedupeItems(items) {
   const uids = [];
   const entries = new Map();
@@ -601,7 +639,7 @@ function dedupeItems(items) {
     if (isBlank(it.text)) continue;
     const uid = uidOf(it);
     if (entries.has(uid)) continue;
-    entries.set(uid, { text: it.text, marks: it.marks, kind: it.kind, keep: it.keep, frag: it.frag, units: it.units });
+    entries.set(uid, { text: it.text, marks: it.marks, kind: it.kind, keep: it.keep, frag: it.frag, units: it.units, asIs: it.asIs });
     uids.push(uid);
   }
   return { uids, entries };
@@ -883,12 +921,20 @@ function refuseInline(req, run, { log, model }) {
   return { ...job, promise: job.promise.then(merge) };
 }
 
+// asIs（原樣單位）只有 Google 路徑用：其他路徑拿到的請求把每段的 asIs 拿掉（沒有 asIs 的請求原樣回傳）——
+// 段落身分（uidOf）、批內去重、共用工作、送模型的內容、快取讀寫都和不帶 asIs 的請求逐字相同
+function withoutAsIs(req) {
+  if (!req.items.some((it) => it.asIs !== undefined)) return req;
+  return { ...req, items: req.items.map((it) => { if (it.asIs === undefined) return it; const o = { ...it }; delete o.asIs; return o; }) };
+}
+
 // 已驗證的請求 → 依設定的引擎分路（settings、log 由 translateWebpage 取好傳進來）
-function routeWebpage(req, deps, opts, { settings, log }) {
+function routeWebpage(reqIn, deps, opts, { settings, log }) {
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
   // 讀到結果行就結算、不等行程結束（plans/imt-lite-speed.md 項目 B）；參數、重試、錯誤代碼與 runClaudeJson 相同
   const runClaude = deps.runClaude || runClaudeJsonFast;
   const model = settings.models.webpage;
+  const req = model === GOOGLE_MODEL ? reqIn : withoutAsIs(reqIn);
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md）
   if (model === PLAMO_MODEL) return translateWebpagePlamo(req, deps, { settings, log, urgent: opts.urgent === true });
   // Google 翻譯：不經 Claude 隔離自檢與佇列、不給部分進度（plans/imt-lite-google.md）
@@ -1190,7 +1236,8 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
 // 網頁翻譯走 Google 翻譯（models.webpage＝'google'）：
 // - 批內去重、逐段查快取（鍵：model 'google'，不含思考開關與詞彙表）→ 未命中的整批交給 deps.google.translateBatch（自己分塊、限併發）。
 // - 純文字段落與片段：照舊用文字模式送（html 會把換行與連續空白壓掉）；譯文空白 → 退回原文、fallback:true、不寫快取。
-// - 帶行內標記（marks）或行內重排（units）的段落：用 html 模式另送一個請求（⟦k⟧ → <a i=k>，google-html.js），
+// - 帶行內標記（marks）或行內重排（units）的段落：用 html 模式另送一個請求（⟦k⟧ → <a i=k>，google-html.js；請求帶 asIs 的單位寫成
+//   <a i=k translate="no">，讀快取、檢查、簡轉繁、切片重送都用同一份 asIs 驗——plans/imt-lite-web-inline-keep.md），
 //   Google 會把標籤照語序搬到對的詞上；回來 fromHtml 換回並解碼，units 用 inlineOk、marks 用 marksOk 驗，
 //   不合格 → fallback、不寫快取（腳本收到後改成逐節點各自翻）。合格的 units 段回 inline:true（assembleItems）。
 // - 帶 units 而 inlineOk 不合格的段落（多半是同一句繞圈重複）：只在句子之間切成小片再送一次（plans/imt-lite-google-piece-retry.md），
@@ -1236,6 +1283,8 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
     return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
   const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang: req.targetLang, text: entries.get(u).text, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag, units: entries.get(u).units })]));
+  // 這一筆請求裡帶了原樣單位（asIs）的段數：只進摘要 log（看得出腳本有沒有送、伺服器有沒有收到）
+  const asIsItems = req.items.filter((it) => Array.isArray(it.asIs) && it.asIs.length).length;
   const ctl = new AbortController();
   let finished = false;
   const promise = (async () => {
@@ -1254,7 +1303,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
     try {
       const translations = new Map();
       const fallbackTexts = new Set();
-      const reads = await Promise.all(texts.map((u) => readCachedText(cache, keys.get(u), log, entries.get(u))));
+      const reads = await Promise.all(texts.map((u) => readCachedText(cache, keys.get(u), log, entries.get(u), entries.get(u).asIs)));
       reads.forEach((v, i) => { if (v !== null) translations.set(texts[i], v); });
       const missTexts = texts.filter((u) => !translations.has(u));
       misses = missTexts.length;
@@ -1271,11 +1320,11 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
         // 譯文 → 檢查、寫快取（out[i] 是 undefined ＝ 這段所在的塊沒翻到：整批失敗時只處理已翻好的塊）
         // Google 回來的一段（raw）→ 換回標記並檢查。回 { dst, why }：合格 dst 是譯文；不合格 dst 是 null、why 是原因
         const checkOut = (u, raw, html) => {
-          const { text, marks, keep, units } = entries.get(u);
+          const { text, marks, keep, units, asIs } = entries.get(u);
           let dst = typeof raw === 'string' ? raw : null;
           if (dst !== null && html) dst = fromHtml(dst, req.targetLang, text);
           if (dst === null || isBlank(dst)) return { dst: null, why: 'blank' };
-          if (units && !inlineOk(text, dst, units)) return { dst: null, why: 'inline' };
+          if (units && !inlineOk(text, dst, units, asIs)) return { dst: null, why: 'inline' };
           if (marks && !marksOk(text, dst, marks, keep)) return { dst: null, why: 'marks' };
           return { dst, why: null };
         };
@@ -1297,7 +1346,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
           await Promise.all(writes);
         };
         const results = await Promise.allSettled(groups.map((g) => deps.google.translateBatch(
-          g.list.map((u) => (g.html ? toHtml(entries.get(u).text) : entries.get(u).text)),
+          g.list.map((u) => (g.html ? toHtml(entries.get(u).text, entries.get(u).asIs) : entries.get(u).text)),
           { targetLang: req.targetLang, signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000, format: g.html ? 'html' : 'text', apiKey: g.html ? apiKey : '' },
         )));
         // 目標 zh-TW：Google 偶爾整句回簡體 → 含簡體字的段再送一次（sl=zh-CN、tl=zh-TW，格式和原請求相同，
@@ -1388,7 +1437,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
         const until = t0 + 2 * settings.timeouts.webpage * 1000;
         for (const u of inlineBad) {
           if (jobs.length >= GOOGLE_PIECE_JOBS) break;
-          const html = toHtml(entries.get(u).text);
+          const html = toHtml(entries.get(u).text, entries.get(u).asIs);
           const pieces = splitHtmlSentences(html, Math.min(GOOGLE_PIECE_MAX, Math.max(GOOGLE_PIECE_MIN, Math.ceil(html.length / 2))));
           if (pieces.length >= 2 && pieces.every((p) => p.text !== '')) jobs.push({ u, pieces });
         }
@@ -1430,7 +1479,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
       finished = true;
       const durationMs = Date.now() - t0;
       const cached = misses === 0;
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${hant ? ` hant=${hant}` : ''}${hantFail ? ` hantFail=${hantFail}` : ''}${hantAgain ? ` hantAgain=${hantAgain}` : ''}${hantLeft ? ` hantLeft=${hantLeft}` : ''}${pieceRetry ? ` pieceRetry=${pieceRetry} pieceFixed=${pieceFixed}` : ''} durationMs=${durationMs} result=ok cached=${cached}`);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${hant ? ` hant=${hant}` : ''}${hantFail ? ` hantFail=${hantFail}` : ''}${hantAgain ? ` hantAgain=${hantAgain}` : ''}${hantLeft ? ` hantLeft=${hantLeft}` : ''}${pieceRetry ? ` pieceRetry=${pieceRetry} pieceFixed=${pieceFixed}` : ''}${asIsItems ? ` asIs=${asIsItems}` : ''} durationMs=${durationMs} result=ok cached=${cached}`);
       history.add({ task: TASK, model, count, durationMs, cached, retried: false, ok: true });
       return { items: assembleItems(req.items, translations, fallbackTexts), cached, retried: false, durationMs };
     } catch (err) {

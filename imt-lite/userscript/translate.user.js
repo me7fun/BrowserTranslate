@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.39
+// @version      0.15.40
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.39';
+const VERSION = '0.15.40';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -3023,6 +3023,9 @@ function webMarkJoin(tmpl, segs) {
 // ---- 行內元素重排（plans/imt-lite-web-inline-reorder.md；伺服器 webpage.js 的 splitInline／inlineOk）----
 // 只標「行內元素單位」（連結、粗體、引用編號），單位之間的字不標、讓模型自由寫；譯文回來照標記出現的先後搬元素。
 // 送出時 item 帶 units＝單位數（和 marks／keep／frag 互斥；同一批不可同時有帶 marks 與帶 units 的段落）。
+// 有原樣單位（程式碼、按鍵、引用編號：畫面上照原文、不採用譯文）時另帶 asIs＝那些單位的編號（1 起算、由小到大；
+// plans/imt-lite-web-inline-keep.md）：Google 路徑的伺服器照它送 translate="no"、用和 webInlineDecode 同一套規則驗；
+// Claude、PLaMo 路徑收下不用；舊伺服器收下忽略（不回 400）。
 
 // 引用標記：<sup> 裡的字合起來是「[＋最多 20 個字＋數字＋]」（[注釈 1]、[note 2]、[nb 3]）。只在這個元素有好幾個文字節點時問
 // （inlineEligible）：是 → 整個當原樣單位（不翻、跟著搬）。[citation needed] 這種沒有編號的說明不算（它要翻）
@@ -3116,7 +3119,7 @@ function webInlineFindOwn(own, raw) {
 // 原樣單位的標記裡找不到原文、模型卻寫了帶字母的字 → 分不出是單純改寫（body → 正文）還是把旁邊的句子寫進來了
 // （長度看不出來：識別字越長、能吞的字越多），用原文蓋掉就可能丟字 → 不合格、改用舊格式。照收的改寫只有兩種：
 // 只有標點／數字的（[27] → 〔27〕）；原文和輸出都是一對括號包著的短標記（[note 1] → [註 1]、[17] → 〔十七〕：改寫的是標記自己）。
-// 伺服器 inlineSwallowed 同一套（它只看得到「原文沒有字母」的單位）
+// 伺服器 inlineSwallowed 同一套（請求帶 asIs 時 Google 路徑也驗那些單位；其他情況只驗「原文沒有字母」的單位）
 const WEB_INLINE_BRACKETED_RE = /^[[(（［〔【][^[\]()（）［］〔〕【】。．！？!?]{1,24}[\])）］〕】]$/u;
 function webInlineSwallowed(own, raw) {
   if (webInlineFindOwn(own, raw)) return false;
@@ -3125,8 +3128,8 @@ function webInlineSwallowed(own, raw) {
   return !(WEB_INLINE_BRACKETED_RE.test(String(own).trim()) && WEB_INLINE_BRACKETED_RE.test(r));
 }
 
-// 帶 units 的譯文 → { flow, units, text }；不合格回 null（合不合格和伺服器 inlineOk 同一套，兩邊一致由測試把關；
-// 例外：原樣單位吞字的檢查，伺服器只看得到「原文沒有字母」的單位，keep 指定的那些只有這裡驗）。
+// 帶 units 的譯文 → { flow, units, text }；不合格回 null（合不合格和伺服器 inlineOk 同一套，兩邊一致由測試把關：
+// Google 路徑伺服器收下的這裡也收下。keep 指定的原樣單位，伺服器只有 Google 路徑照請求的 asIs 驗；Claude、PLaMo 路徑只有這裡驗）。
 // out＝模型的輸出；src＝送出的那份編碼後原文整段（「原文標記外有實質內容時，輸出標記外不可全空」要看原文才判得出來）。
 // - flow：輸出裡由左到右的順序，{ u: k }＝第 k 個單位（0 起算）、{ s: '字' }＝標記外的一段字（不會是空字串，可以只有一個空白）。
 // - units[k]：第 k 個單位要顯示的字——原文有字母 → 譯文（去頭尾空白）；原文沒有字母（[17]、數字）→ 原文，不採用模型寫的。
@@ -3170,7 +3173,7 @@ function webInlineDecode(out, src, esc, keep) {
   });
   if (swallowed) return null;
   // 原文標記外有實質內容 → 輸出標記外不可全空；只剩標點也算全空（整句被寫進連結裡、外面只留一個句號）。
-  // 在上面把原樣單位裡多出來的字移出來之後才看（伺服器看的是移之前的，比這裡嚴：那種它直接退回、不會送到這裡）
+  // 在上面把原樣單位裡多出來的字移出來之後才看（伺服器 Google 路徑對 asIs 的單位同樣先移再看；其他情況看的是移之前的，比這裡嚴）
   if (a.free.some((f) => WEB_LETTER_RE.test(f) && !webMayDrop(f)) && !WEB_INLINE_PROSE_RE.test(free.join(''))) return null;
   const flow = [];
   let text = '';
@@ -11975,6 +11978,7 @@ function startWebpage(diag, loaderHost, live) {
   // nodes 的 item 另帶 frag:true：這個節點的譯文可以留空（mustOf 的反面：段落直屬的短虛詞片段，而且有字母）——
   // 模型對「The」「of the」回空字串時伺服器不再整批判定格式錯誤；空的譯文照舊保留原文（resultOf），不從畫面拿掉字
   // - 'inline'：行內重排（inlineEligible 的條件都符合）→ 只標行內元素單位、帶 units；item 不帶 marks／keep／frag。
+  //   有原樣單位（q.kinds 不是 'text' 的）時 item 另帶 asIs（1 起算的編號，和回傳的 keep 為真的位置相同）；沒有就不帶這個鍵
   //   回傳多 inl＝{ els, unitOf, tn }（送出時的單位對應，寫入前比對）。不符合或失敗過的照下面三種；noInl＝沒用行內重排的原因（診斷用）
   // marksOnly：這次不用行內重排（同一筆請求裡已有帶 marks 的段落）
   function formOf(P, marksOnly) {
@@ -11989,7 +11993,12 @@ function startWebpage(diag, loaderHost, live) {
         if (q.ok) {
           const ie = webInlineEncode(P.tmpl, P.tn.map((t) => t.text), q.unitOf);
           if (ie && ie.units === q.els.length && ie.text.length <= WEB_ITEM_MAX_CHARS) {
-            return { kind: 'inline', esc: ie.esc, keep: q.kinds.map((x) => x !== 'text'), inl: { els: q.els, unitOf: q.unitOf, tn: q.tn }, items: [item({ id: P.id, text: ie.text, units: ie.units })] };
+            const keep = q.kinds.map((x) => x !== 'text');
+            const it = { id: P.id, text: ie.text, units: ie.units };
+            const asIs = [];
+            keep.forEach((k, i) => { if (k) asIs.push(i + 1); });
+            if (asIs.length) it.asIs = asIs;
+            return { kind: 'inline', esc: ie.esc, keep, inl: { els: q.els, unitOf: q.unitOf, tn: q.tn }, items: [item(it)] };
           }
           noInl = ie ? 'long' : 'esc';
         }
@@ -12547,8 +12556,9 @@ function startWebpage(diag, loaderHost, live) {
       else if (f.noInl && f.noInl !== 'mode') inl.skip[f.noInl] = (inl.skip[f.noInl] || 0) + 1;
       sent.push({ P, f, at: items.length, ver: P.ver, mode: view().displayMode, text: P.text, nodes: P.tn.map((t) => t.node), segs: P.tn.map((t) => t.text) });
       for (const it of f.items) {
-        // keep：只有格號；units：只有單位數（行內重排）
+        // keep：只有格號；units：只有單位數（行內重排）；asIs：只有原樣單位的編號（有才帶）
         const o = it.units ? { id: it.id, text: it.text, units: it.units } : it.marks ? { id: it.id, text: it.text, marks: it.marks, keep: it.keep } : { id: it.id, text: it.text };
+        if (it.units && Array.isArray(it.asIs) && it.asIs.length) o.asIs = it.asIs.slice();
         if (it.kind) o.kind = it.kind;   // 位置類別：只有這個字樣（nav｜button｜label｜heading）
         if (it.frag === true && !it.marks) o.frag = true;   // 可以留空的片段：只有這個記號（逐節點才有；帶標記的不帶）
         items.push(o);
@@ -12569,7 +12579,7 @@ function startWebpage(diag, loaderHost, live) {
     inflight.add(rec);
     budget.add(chars);
     frameNote();   // 框架：累計字數記進狀態（同一個序號換了文件也接著算）
-    // 只送段落（文字、標記數或單位數、不可留空的格號、位置類別、可留空的記號）與目標語言：不送網頁標題、網址、class 或屬性的內容
+    // 只送段落（文字、標記數或單位數、不可留空的格號、原樣單位的編號、位置類別、可留空的記號）與目標語言：不送網頁標題、網址、class 或屬性的內容
     rec.handle = sender.send({ items, targetLang: view().targetLang }, { urgent, onProgress: g((p) => onBatchProgress(rec, p), 'web-batch-progress') });
     rec.handle.promise.then(g((res) => onBatchDone(rec, res), 'web-batch-done'), g((err) => onBatchFail(rec, err), 'web-batch-fail'));
   }
