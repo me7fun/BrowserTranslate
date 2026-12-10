@@ -5,7 +5,7 @@
 //
 // 用法：node tools/live-bench.js --wav <16-bit PCM 的 WAV> [--runs off,on] [--port <埠>] [--config <config.json>]
 //         [--target zh-TW] [--speed 1] [--tail-sec 3] [--settle-sec 8] [--out <結果.json>]
-//   --runs      要跑哪幾輪、照順序（預設 off,on）。off＝/start 不帶 interim（＝現在的行為）；on＝帶 interim:true。
+//   --runs      要跑哪幾輪、照順序（預設 off,on）。off＝/start 不帶 interim（＝舊腳本或設定頁關掉暫定字幕時的行為）；on＝帶 interim:true。
 //               兩輪都帶 metrics:true（定稿項目才有語段編號與送出時間；這個欄位只有本工具會送）
 //   --config    讀通行碼與連接埠的設定檔（預設照伺服器的資料位置規則找 config.json）。通行碼只放進請求標頭，不印、不寫進結果檔
 //   --speed     重播速度倍數（1＝真實速度；測統計邏輯時才用別的值，延遲數字只有 1 倍速有意義）

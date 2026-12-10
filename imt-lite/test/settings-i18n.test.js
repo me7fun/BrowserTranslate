@@ -5385,17 +5385,19 @@ test('檢查更新：伺服器回的每個錯誤碼都有三種語言的說明',
 // ---- 暫定字幕（live.interim，plans/imt-lite-live-interim.md 包 1）----
 const INTERIM_UI_KEYS = ['live.interimTitle', 'live.interimDesc', 'field.live.interim', 'detail.live.interim'];
 
-test('暫定字幕：字典三語都有新鍵、沒有佔位符；說明寫到顯示卡負擔、Claude 只先出原文（不多用額度）、快速模式先出暫定譯文、下次開啟生效、預設關', () => {
+test('暫定字幕：字典三語都有新鍵、沒有佔位符；說明寫到顯示卡負擔、Claude 只先出原文（不多用額度）、快速模式先出暫定譯文、下次開啟生效、預設開（不需要可以關掉）', () => {
   for (const k of INTERIM_UI_KEYS) for (const lang of LANGS) {
     assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
     assert.deepEqual(placeholders(I18N[lang][k]), [], `${lang} ${k} 沒有佔位符`);
   }
   const want = {
-    'zh-TW': [/顯示卡/, /Claude/, /原文/, /額度/, /快速模式/, /譯文/, /下次開啟/, /預設關/],
-    en: [/graphics card/i, /Claude/, /original/i, /usage/i, /fast mode/i, /translation/i, /next time/i, /off by default/i],
-    ja: [/グラフィックボード/, /Claude/, /原文/, /利用枠/, /高速モード/, /訳/, /次に/, /既定ではオフ/],
+    'zh-TW': [/顯示卡/, /Claude/, /原文/, /額度/, /快速模式/, /譯文/, /下次開啟/, /預設開/, /關掉/],
+    en: [/graphics card/i, /Claude/, /original/i, /usage/i, /fast mode/i, /translation/i, /next time/i, /on by default/i, /turn it off/i],
+    ja: [/グラフィックボード/, /Claude/, /原文/, /利用枠/, /高速モード/, /訳/, /次に/, /既定ではオン/, /オフに/],
   };
+  const stale = { 'zh-TW': /預設關/, en: /off by default/i, ja: /既定ではオフ/ };
   for (const lang of LANGS) for (const re of want[lang]) assert.match(I18N[lang]['live.interimDesc'], re, `${lang} live.interimDesc ${re}`);
+  for (const lang of LANGS) assert.doesNotMatch(I18N[lang]['live.interimDesc'], stale[lang], `${lang} 不再寫預設關`);
   for (const lang of LANGS) assert.equal(I18N[lang]['detail.live.interim'], I18N[lang]['detail.live.enabled'], `${lang} 布林值的說明和其他開關相同`);
   assert.ok(serverAccepts({ live: { interim: true } }) && serverAccepts({ live: { interim: false } }));
   assert.ok(!serverAccepts({ live: { interim: 'yes' } }));
@@ -5438,7 +5440,9 @@ test('暫定字幕：renderLiveInterim()——伺服器回應沒有布林的 liv
   }
   const on = scenario(config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { interim: true } })));
   assert.deepEqual([on.hidden, on.switches], [false, { 'sw-live-interim': true }]);
-  const off = scenario(config.toPublicSettings(config.defaultConfig()));
-  assert.deepEqual([off.hidden, off.switches], [false, { 'sw-live-interim': false }], '預設關');
+  const off = scenario(config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { interim: false } })));
+  assert.deepEqual([off.hidden, off.switches], [false, { 'sw-live-interim': false }]);
+  const def = scenario(config.toPublicSettings(config.defaultConfig()));
+  assert.deepEqual([def.hidden, def.switches], [false, { 'sw-live-interim': true }], '預設開');
   assert.doesNotMatch(extractFn('renderLiveInterim'), /innerHTML/);
 });

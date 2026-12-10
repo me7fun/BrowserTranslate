@@ -1539,7 +1539,7 @@
               </div>
               <div class="imt-row-ctl" id="slot-live-whisper"></div>
             </div>
-            <!-- 暫定字幕（live.interim，預設關）：伺服器回應沒有布林的 live.interim（舊伺服器）時整列藏起來；renderLiveInterim() 決定 -->
+            <!-- 暫定字幕（live.interim，預設開）：伺服器回應沒有布林的 live.interim（舊伺服器）時整列藏起來；renderLiveInterim() 決定 -->
             <div class="imt-row" id="row-live-interim" hidden>
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-live-interim" data-i18n="live.interimTitle"></div>
@@ -2713,7 +2713,7 @@
       "live.asrHaasLocked": "位址與模型名只能看、不能在這裡改；要改請關掉伺服器後手動編輯 config.json 的 live.haasUrl／live.haasModel。不開放在這裡改，是避免拿到通行碼的程式把直播的聲音改送到這台電腦上別的連接埠。",
       "live.whisperDescHaas": "選 Haas-ja 時用不到；切回 Whisper 時用這個模型。",
       "live.interimTitle": "邊講邊出字（暫定字幕）",
-      "live.interimDesc": "講話中先在字幕下方顯示還沒講完的那句，講完再換成正式的字幕。翻譯引擎選 Claude 時先只顯示原文（不會多用 Claude 額度），講完才出譯文；選快速模式時會先顯示暫定譯文。講話中會反覆辨識，顯示卡負擔會變重。預設關，下次開啟直播字幕時生效。",
+      "live.interimDesc": "講話中先在字幕下方顯示還沒講完的那句，講完再換成正式的字幕。翻譯引擎選 Claude 時先只顯示原文（不會多用 Claude 額度），講完才出譯文；選快速模式時會先顯示暫定譯文。講話中會反覆辨識，顯示卡負擔會變重。預設開，不需要可以關掉；改了之後下次開啟直播字幕時生效。",
       "plamo.glTitle": "本機模型的詞彙表",
       "plamo.glDesc": "選「PLaMo 3（本機）」的功能都會用（網頁、反白、輸入框、影片字幕、直播字幕的快速模式）：句子裡出現左邊的詞時，要求本機模型照右邊翻。一行一條，寫成「原文 = 譯文」（最多 200 條、每邊 40 字）。常見的直播用語已內建（例如 スパチャ、草、boss），但只用在直播字幕；這裡補你常看的頻道或網站用語。改了之後，舊的本機譯文不會再沿用。",
       "plamo.glPlaceholder": "エイム = 瞄準\ncracked = 超強",
@@ -3636,7 +3636,7 @@
       "live.asrHaasLocked": "The address and model name are shown here but can't be changed; to change them, stop the server and edit live.haasUrl / live.haasModel in config.json by hand. They aren't editable here so that a program that gets hold of the access token can't redirect the stream's audio to another port on this computer.",
       "live.whisperDescHaas": "Not used while Haas-ja is selected; this model is used when you switch back to Whisper.",
       "live.interimTitle": "Show words as they're spoken (provisional captions)",
-      "live.interimDesc": "While someone is speaking, the unfinished sentence is shown below the captions first and replaced by the final caption when they finish. With Claude as the translation engine, only the original text is shown at first (no extra Claude usage) and the translation appears when the sentence ends; with fast mode, a provisional translation is shown too. Speech is recognized again and again while someone talks, so your graphics card works harder. Off by default; takes effect the next time you turn on live captions.",
+      "live.interimDesc": "While someone is speaking, the unfinished sentence is shown below the captions first and replaced by the final caption when they finish. With Claude as the translation engine, only the original text is shown at first (no extra Claude usage) and the translation appears when the sentence ends; with fast mode, a provisional translation is shown too. Speech is recognized again and again while someone talks, so your graphics card works harder. On by default; turn it off if you don't need it. Changes take effect the next time you turn on live captions.",
       "plamo.glTitle": "Local model glossary",
       "plamo.glDesc": "Used by every feature set to \"PLaMo 3 (local)\" (web pages, selected text, input boxes, video subtitles, and live captions in fast mode): when a sentence contains the word on the left, the local model is asked to translate it as written on the right. One per line, written as \"original = translation\" (up to 200 lines, 40 characters per side). Common stream terms are built in (such as スパチャ, 草 and boss), but only for live captions; add terms from the channels or sites you visit here. After a change, earlier local translations are no longer reused.",
       "plamo.glPlaceholder": "エイム = aim\ncracked = insanely good",
@@ -4559,7 +4559,7 @@
       "live.asrHaasLocked": "アドレスとモデル名は表示のみで、ここでは変更できません。変更するにはサーバーを止めてから config.json の live.haasUrl／live.haasModel を手で編集してください。ここで変更できないのは、アクセストークンを手に入れたプログラムが配信の音声をこのパソコンの別のポートへ送らせるのを防ぐためです。",
       "live.whisperDescHaas": "Haas-ja を選んでいる間は使いません。Whisper に戻したときにこのモデルを使います。",
       "live.interimTitle": "話しながら字幕を出す（暫定字幕）",
-      "live.interimDesc": "話している途中の文を字幕の下に先に表示し、話し終わったら正式な字幕に置き換えます。翻訳エンジンが Claude のときは最初は原文だけを表示し（Claude の利用枠を余分に使いません）、話し終わってから訳文を出します。高速モードのときは暫定の訳文も表示します。話している間は何度も認識し直すため、グラフィックボードの負担が重くなります。既定ではオフで、次にライブ字幕をオンにしたときから有効です。",
+      "live.interimDesc": "話している途中の文を字幕の下に先に表示し、話し終わったら正式な字幕に置き換えます。翻訳エンジンが Claude のときは最初は原文だけを表示し（Claude の利用枠を余分に使いません）、話し終わってから訳文を出します。高速モードのときは暫定の訳文も表示します。話している間は何度も認識し直すため、グラフィックボードの負担が重くなります。既定ではオンです。不要ならオフにしてください。変更は次にライブ字幕をオンにしたときから有効です。",
       "plamo.glTitle": "ローカルモデルの用語集",
       "plamo.glDesc": "「PLaMo 3（ローカル）」を選んだ機能すべて（Web ページ、選択テキスト、入力欄、動画字幕、ライブ字幕の高速モード）で使います。文に左の語が出てきたら、右のとおりに訳すようローカルモデルに指示します。1 行に 1 つ、「原文 = 訳語」の形で書きます（最大 200 行、各 40 文字まで）。よく使う配信用語（スパチャ、草、boss など）は組み込み済みですが、ライブ字幕でだけ使います。よく見るチャンネルやサイトの用語をここに足してください。変更すると、以前のローカル訳は使い回されなくなります。",
       "plamo.glPlaceholder": "エイム = 瞄準\ncracked = 超強",

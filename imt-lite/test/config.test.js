@@ -1681,7 +1681,7 @@ test('live：預設值、白名單常數；缺欄位時 loadOrCreateConfig 補�
   assert.deepEqual(defaultConfig().live, {
     enabled: true, pythonPath: '', whisperModel: 'large-v3-turbo', displayLines: 3, bilingual: true, shortcut: 'Alt+L',
     engine: 'claude', releaseAfterSec: 300, plamoGlossary: [], plamoServerPath: '', plamoModelPath: '',
-    asrEngine: 'whisper', haasUrl: 'http://127.0.0.1:8080', haasModel: 'Haas-ja-v1.0', interim: false,
+    asrEngine: 'whisper', haasUrl: 'http://127.0.0.1:8080', haasModel: 'Haas-ja-v1.0', interim: true,
   });
   assert.deepEqual([...LIVE_SHORTCUTS], ['Alt+L', 'Alt+Shift+L', 'off']);
   assert.deepEqual([...WHISPER_MODELS], ['large-v3-turbo', 'large-v3', 'medium', 'small']);
@@ -1724,13 +1724,14 @@ test('live：設定頁看不到 pythonPath（toPublicSettings）；sanitizePatch
   assert.deepEqual(sanitizePatch({ live: 3 }).errors.map((e) => e.path), ['live']);
 });
 
-test('暫定字幕 live.interim：預設關（false）；只收布林；設定頁看得到、可以送出開關；檔案裡的值不合 → 這次用預設值（關）並記一筆、原值保留', async () => {
-  assert.equal(defaultConfig().live.interim, false);
+test('暫定字幕 live.interim：預設開（true，使用者決定）；只收布林；設定頁看得到、可以送出開關；檔案裡的值不合 → 這次退到保守值（關）並記一筆、原值保留；檔案裡沒有這個鍵 → 補預設（開）', async () => {
+  assert.equal(defaultConfig().live.interim, true);
   const ok = (live) => validateSettings({ ...validBase(), live: { ...defaultConfig().live, ...live } }).errors.map((e) => e.path);
   for (const v of [true, false]) assert.deepEqual(ok({ interim: v }), []);
   for (const v of ['true', 1, 0, null, {}]) assert.deepEqual(ok({ interim: v }), ['live.interim'], JSON.stringify(v));
-  assert.equal(toPublicSettings(defaultConfig()).live.interim, false);
+  assert.equal(toPublicSettings(defaultConfig()).live.interim, true);
   for (const v of [true, false]) assert.deepEqual(sanitizePatch({ live: { interim: v } }), { errors: [], patch: { live: { interim: v } } });
+  // 壞值：改了預設也不會讓壞值變成開（CONSERVATIVE_KEYS）
   const p = freshPath('live-interim-bad');
   const c = defaultConfig();
   c.token = 'x'.repeat(64);
@@ -1738,8 +1739,30 @@ test('暫定字幕 live.interim：預設關（false）；只收布林；設定�
   fs.writeFileSync(p, JSON.stringify(c));
   const { config, warnings, preserved } = await loadOrCreateConfig(p);
   assert.equal(config.live.interim, false);
-  assert.deepEqual(warnings.map((w) => [w.path, w.fallback]), [['live.interim', 'default']]);
+  assert.deepEqual(warnings.map((w) => [w.path, w.fallback]), [['live.interim', 'conservative']]);
   assert.deepEqual(preserved, [{ keys: ['live', 'interim'], value: 'yes' }]);
+  // 升級前的設定檔（live 裡沒有 interim）→ 補預設值（開），不記警告
+  const p2 = freshPath('live-interim-missing');
+  const c2 = defaultConfig();
+  c2.token = 'x'.repeat(64);
+  delete c2.live.interim;
+  fs.writeFileSync(p2, JSON.stringify(c2));
+  const r2 = await loadOrCreateConfig(p2);
+  assert.equal(r2.config.live.interim, true);
+  assert.deepEqual(r2.warnings, []);
+  // 明確寫了 false（使用者關掉）→ 照舊關
+  const p3 = freshPath('live-interim-off');
+  const c3 = defaultConfig();
+  c3.token = 'x'.repeat(64);
+  c3.live.interim = false;
+  fs.writeFileSync(p3, JSON.stringify(c3));
+  assert.equal((await loadOrCreateConfig(p3)).config.live.interim, false);
+  // 整塊 live 壞掉 → 整塊用預設值，但暫定字幕跟其他開關一樣退到保守值（關）
+  const p4 = freshPath('live-interim-block');
+  fs.writeFileSync(p4, JSON.stringify({ token: 'x'.repeat(64), live: 3 }));
+  const r4 = await loadOrCreateConfig(p4);
+  assert.equal(r4.config.live.interim, false);
+  assert.equal(r4.warnings.find((w) => w.path === 'live').fallback, 'default+conservative');
 });
 
 test('live：pythonPath 只從 config.json 讀——store.update／mutate 帶了也保留原值；其他欄位照常更新、非法值不落盤', async () => {
@@ -1946,7 +1969,7 @@ test('S1：沒有給 preserved 的 store（舊的呼叫法）照舊寫記憶體�
 test('S2：「關掉／排除」性質的鍵值不合 → 退到保守的那一邊（開關＝false、快捷鍵＝off、清單＝只留合格的項目），紀錄標明 conservative', async () => {
   const { CONSERVATIVE_KEYS } = require('../config');
   assert.deepEqual(Object.keys(CONSERVATIVE_KEYS).sort(), [
-    'floatingBall.enabled', 'image.enabled', 'input.enabled', 'input.shortcut', 'live.enabled', 'live.shortcut',
+    'floatingBall.enabled', 'image.enabled', 'input.enabled', 'input.shortcut', 'live.enabled', 'live.interim', 'live.shortcut',
     'selection.enabled', 'subtitles.primeVideo', 'userscriptAutoUpdate', 'webpage.autoTranslate', 'webpage.continuous', 'webpage.inlineReorder',
     'write.enabled', 'write.shortcut',
   ]);

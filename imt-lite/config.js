@@ -176,8 +176,10 @@ function defaultConfig() {
       haasUrl: DEFAULT_HAAS_URL,
       haasModel: DEFAULT_HAAS_MODEL, // 名稱分大小寫（speech.cpp 的 /v1/models 回什麼就要寫什麼）
       // 暫定字幕（plans/imt-lite-live-interim.md）：講話中先顯示還沒講完的那句（辨識原文；快速模式另有暫定譯文），講完由定稿取代。
-      // 預設關：講話中會反覆辨識，顯示卡負擔變重。會話開始時讀一次（腳本也要宣告支援才會啟用），下次開啟直播字幕生效
-      interim: false,
+      // 預設開（使用者決定：實機量過首字中位數約 3.5 秒→0.8 秒、定稿幾乎不變慢）；講話中會反覆辨識，顯示卡負擔變重，不需要可以關。
+      // 設定檔沒有這個鍵（升級前的設定檔）→ 補成開；值不合 → 退到保守值（關，CONSERVATIVE_KEYS）。
+      // 會話開始時讀一次（腳本也要宣告支援才會啟用；舊腳本不送 interim 就不會收到暫定），下次開啟直播字幕生效
+      interim: true,
     },
     // 本機 PLaMo（所有選它的功能共用同一個 llama-server）：size＝PLAMO_SIZES 其中之一，決定載入哪個模型檔
     //（live.plamoModelPath 手動覆寫時以覆寫為準）。常駐中改大小 → 先停舊行程再以新模型載入（plamo-host.js）
@@ -668,6 +670,7 @@ const CONSERVATIVE_KEYS = Object.freeze({
   'write.enabled': false,
   'image.enabled': false,
   'live.enabled': false,
+  'live.interim': false,           // 暫定字幕（預設開，但壞值不該把顯示卡負擔較重的功能打開）
   'subtitles.primeVideo': false,
   'webpage.autoTranslate': false,
   'webpage.continuous': false,     // 同網站換頁自動接著翻

@@ -135,7 +135,7 @@ test('相容：舊腳本（/start 不帶 interim）配開關開著的新伺服�
   assert.ok(!s.logs.some((l) => l.includes('event=interim')));
 });
 
-test('相容：新腳本（interim:true）配開關關著（預設）→ 同樣不啟用、回應逐字相同；/start 回應也沒有新鍵', async (t) => {
+test('相容：新腳本（interim:true）配開關關著（明確設成關；預設是開）→ 同樣不啟用、回應逐字相同；/start 回應也沒有新鍵', async (t) => {
   const s = setup(t, { interim: false });
   const r = await s.started({ interim: true });
   assert.deepEqual(Object.keys(r).sort(), ['device', 'errorCode', 'sessionId', 'state', 'whisperState']);
