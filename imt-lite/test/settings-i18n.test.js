@@ -3113,6 +3113,11 @@ test('直播字幕：分頁開頭寫明隱私（語音只在本機轉文字、�
     for (const re of want[lang]) assert.match(d['live.desc'], re, `${lang} live.desc`);
     for (const k of ['live.shortcutDesc', 'live.howDesc']) assert.ok(d[k].includes('Twitch') && d[k].includes('YouTube'), `${lang} ${k}`);
     assert.ok(d['live.pythonDesc'].includes('config.json') && d['live.pythonDesc'].includes('live.pythonPath'), `${lang} live.pythonDesc`);
+    // 0.15.48（plans/imt-lite-vod-speech.md 包 6）：快捷鍵與用法說明也寫 YouTube 一般影片——暫停、拖曳保留已翻的字幕，往回拖直接顯示、不重新辨識
+    const vod = { 'zh-TW': [/一般影片/, /保留已翻的字幕/, /往回拖/, /不重新辨識/], en: [/regular YouTube videos?/, /keep(?:s)? the translated captions/, /drag back/, /without recognizing (?:it|them) again/],
+      ja: [/通常の動画/, /訳した字幕は残/, /巻き戻す/, /認識し直さず/] }[lang];
+    assert.match(d['live.shortcutDesc'], vod[0], `${lang} live.shortcutDesc：一般影片`);
+    for (const re of vod) assert.match(d['live.howDesc'], re, `${lang} live.howDesc`);
     assert.doesNotMatch(d['models.sceneDesc'], /即時語音|Live voice|リアルタイム音声|直播|Live captions|ライブ字幕/, `${lang} 模型說明不再寫即時語音還沒上線`);
     for (const k of ['us.liveGateOld', 'us.liveGateNone', 'us.liveGateAuto']) assert.match(d[k], /0\.11\.0/, `${lang} ${k}`);
     for (const k of ['us.liveGateOld', 'us.liveGateNone', 'us.liveGateAuto']) assert.ok(/0\.12\.0/.test(d[k]) && d[k].includes('YouTube'), `${lang} ${k}：YouTube 要 0.12.0`);
