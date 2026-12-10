@@ -556,3 +556,81 @@ test('onProgress：有它的號碼牌取件帶 seen；pending＋較新的 partia
   await flush();
   assert.equal(c.state, 'resolved');
 });
+
+// 影片字幕首幾句搶先翻譯（plans/imt-lite-subtitle-first-lines.md 步驟 2）
+test('onPending：交件第一次收到 202 時同步呼叫一次；200／404／錯誤／已 abort 不叫；unknown 重交件再拿到 202 不重複；回呼內送的 urgent 插在待發一般交件前；丟例外不影響號碼牌', async () => {
+  // 202 → 叫一次；回呼當下已拿到號碼牌、下一次 pump 之前就同步跑完
+  const h = rig();
+  let calls = 0;
+  let urgentSent = null;
+  const a = h.send(B(1), {
+    onPending: () => {
+      calls++;
+      assert.equal(h.reqs.length, 1, '回呼在下一筆請求發出之前');
+      urgentSent = h.send(B(9), { urgent: true });
+    },
+  });
+  h.send(B(2));
+  h.send(B(3));
+  h.s202(h.reqs[0], tk(1));
+  assert.equal(calls, 1);
+  assert.deepEqual(h.reqs[1].body, { ...B(9), urgent: true }, '回呼內送出的 urgent 緊接在後、排在待發的一般交件前面');
+  h.s202(h.reqs[1], tk(2));
+  assert.equal(h.reqs[2].path, POLL, '連續 2 筆交件後先插一筆取件');
+  h.poll(h.reqs[2], [{ ticket: tk(1), status: 'unknown' }, { ticket: tk(2), status: 'pending' }]);
+  const re = h.reqs[3];
+  assert.equal(re.path, SUBMIT, 'unknown → 重新交件');
+  assert.deepEqual(re.body, B(1));
+  h.s202(re, tk(3));
+  assert.equal(calls, 1, '重新交件再拿到 202 不重複叫');
+  assert.deepEqual(h.reqs[4].body, B(2), '待發的一般交件照順序');
+  h.s202(h.reqs[4], tk(4));
+  h.poll(h.last(), [
+    { ticket: tk(3), status: 'done', cues: CUES(1), cached: false },
+    { ticket: tk(2), status: 'done', cues: CUES(9), cached: false },
+    { ticket: tk(4), status: 'done', cues: CUES(2), cached: false },
+  ]);
+  await flush();
+  assert.equal(a.state, 'resolved');
+  assert.equal(urgentSent.state, 'resolved');
+
+  // 200（命中快取）、404、交件錯誤、交件在飛時 abort（晚到的 202 進 drop）都不叫
+  const h2 = rig();
+  let n2 = 0;
+  const on = () => { n2++; };
+  h2.send(B(1), { onPending: on });
+  h2.s200(h2.reqs[0], CUES(1), true);
+  h2.send(B(2), { onPending: on });
+  h2.fail(h2.last(), 'network');
+  h2.send(B(3), { onPending: on });
+  h2.http(h2.last(), 500, 'INTERNAL');
+  const d = h2.send(B(4), { onPending: on });
+  d.abort();
+  h2.s202(h2.last(), tk(5));
+  await flush();
+  assert.equal(n2, 0, '200／錯誤／已放棄都不叫');
+  assert.equal(d.value.kind, 'abort');
+  const h3 = rig();
+  let n3 = 0;
+  const e = h3.send(B(1), { onPending: () => { n3++; } });
+  h3.http(h3.reqs[0], 404, 'NOT_FOUND');
+  await flush();
+  assert.equal(n3, 0, '404 不叫');
+  assert.deepEqual(e.value, { kind: 'unsupported' });
+
+  // onPending 丟例外：號碼牌照常取件、結果照常回來
+  const h4 = rig();
+  const f = h4.send(B(1), { onPending: () => { throw new Error('boom'); } });
+  h4.s202(h4.reqs[0], tk(8));
+  assert.deepEqual(h4.reqs[1].body, { tickets: [tk(8)], waitMs: 1000 });
+  h4.poll(h4.reqs[1], [{ ticket: tk(8), status: 'done', cues: CUES(1), cached: false }]);
+  await flush();
+  assert.deepEqual(f.value, { cues: CUES(1), cached: false });
+
+  // 沒帶 onPending：交件內容與診斷和以前一樣（不帶任何新欄位）
+  const h5 = rig();
+  h5.send(B(1));
+  h5.s202(h5.reqs[0], tk(6));
+  assert.deepEqual(h5.reqs[0].body, B(1));
+  assert.deepEqual(h5.diags, [['ticket', { op: 'submit', status: 202, held: 1, ms: 0 }]]);
+});

@@ -120,6 +120,58 @@ test('chunkIndexAt：段內、兩段之間 → 下一段、超過最後 → 最�
   assert.equal(us.chunkIndexAt(undefined, 0), -1);
 });
 
+// ---------------------------------------------------------------------------
+// buildFirstLinesChunk（首幾句搶先翻譯，plans/imt-lite-subtitle-first-lines.md 步驟 1）
+// ---------------------------------------------------------------------------
+
+test('buildFirstLinesChunk：常數；從播放位置那句起最多 6 句、不超出段尾；段 ≤ 6 句或段內都播完 → null；前文照 chunkCues 規則；不改動輸入', () => {
+  assert.equal(us.FIRST_LINES_MAX_CUES, 6);
+  assert.equal(us.FIRST_LINES_TIMEOUT_MS, 60 * 1000);
+  const cues = mkCues(61);
+  const { chunks } = us.chunkCues(cues);
+  const before = JSON.stringify({ cues, chunks });
+  const ids = (x) => x.cues.map((c) => c.id);
+  const ctx = (x) => x.context.map((c) => c.text);
+  // 段首
+  const a = us.buildFirstLinesChunk(cues, chunks[0], 0);
+  assert.deepEqual(Object.keys(a).sort(), ['context', 'cues', 'index', 'startOffset']);
+  assert.deepEqual([a.index, a.startOffset, ids(a), ctx(a)], [0, 0, ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'], []]);
+  assert.deepEqual(a.cues[0], { id: 'c1', text: '句0' }, '句子形狀和段裡的一樣');
+  // 段中：第一句還沒播完的（end > t）起算，前文帶本段前面最近 5 句
+  const b = us.buildFirstLinesChunk(cues, chunks[0], 10500);
+  assert.deepEqual([b.startOffset, ids(b), ctx(b)], [10, ['c11', 'c12', 'c13', 'c14', 'c15', 'c16'], ['句5', '句6', '句7', '句8', '句9']]);
+  assert.equal(us.buildFirstLinesChunk(cues, chunks[0], 10900).startOffset, 11, '兩句之間 → 下一句');
+  // 段尾不足 6 句：只取到段尾，不跨段
+  const c = us.buildFirstLinesChunk(cues, chunks[0], 27500);
+  assert.deepEqual([c.startOffset, ids(c)], [27, ['c28', 'c29', 'c30']]);
+  // 段內都播完、段太短 → null
+  assert.equal(us.buildFirstLinesChunk(cues, chunks[0], 29900), null);
+  assert.equal(us.buildFirstLinesChunk(cues, chunks[2], 0), null, '1 句的段');
+  assert.equal(us.buildFirstLinesChunk(mkCues(6), us.chunkCues(mkCues(6)).chunks[0], 0), null, '剛好 6 句的段');
+  assert.notEqual(us.buildFirstLinesChunk(mkCues(7), us.chunkCues(mkCues(7)).chunks[0], 0), null, '7 句的段照送');
+  assert.equal(us.buildFirstLinesChunk(cues, null, 0), null);
+  assert.equal(us.buildFirstLinesChunk(cues, { index: 0 }, 0), null);
+  // 播放位置不是數字 → 段首
+  assert.equal(us.buildFirstLinesChunk(cues, chunks[0], NaN).startOffset, 0);
+  // 第 2 段：前文＝段的前文（前段最後 5 句）接本段前面的句子，取最近 5 句
+  const d = us.buildFirstLinesChunk(cues, chunks[1], 31500);
+  assert.deepEqual([d.index, d.startOffset, ids(d)[0], ctx(d)], [1, 1, 'c32', ['句26', '句27', '句28', '句29', '句30']]);
+  // 上限可調
+  assert.deepEqual(ids(us.buildFirstLinesChunk(cues, chunks[0], 10500, 3)), ['c11', 'c12', 'c13']);
+  assert.equal(JSON.stringify({ cues, chunks }), before, '不改動字幕與段');
+  // 前文合計超過 1,000 字元從最舊的丟（和 chunkCues 同規則）
+  const longCues = mkCues(61, (i) => (i >= 27 && i <= 30 ? String(i % 10).repeat(300) : `s${i}`));
+  const lc = us.chunkCues(longCues).chunks;
+  assert.deepEqual(lc[1].context.map((x) => x.text), ['s25', 's26', '7'.repeat(300), '8'.repeat(300), '9'.repeat(300)]);
+  const e = us.buildFirstLinesChunk(longCues, lc[1], 31500);
+  assert.deepEqual(ctx(e), ['8'.repeat(300), '9'.repeat(300), '0'.repeat(300)]);
+  // 被略過的長句（> 2,000 字元）不在段裡，也不進前文
+  const skipCues = mkCues(40, (i) => (i === 12 ? 'x'.repeat(2001) : `t${i}`));
+  const sc = us.chunkCues(skipCues).chunks[0];
+  const g = us.buildFirstLinesChunk(skipCues, sc, 14500);
+  assert.deepEqual([ids(g)[0], ctx(g)], ['c15', ['t8', 't9', 't10', 't11', 't13']]);
+});
+
 test('planOrder：目前 → 最後 → 回頭；超出範圍夾住；0 段 → []', () => {
   assert.deepEqual(us.planOrder(5, 2), [2, 3, 4, 0, 1]);
   assert.deepEqual(us.planOrder(5, 0), [0, 1, 2, 3, 4]);

@@ -205,7 +205,7 @@ const TICKET_RE = /^[0-9a-f]{24}$/;
 function makeTicketServer(mode) {
   const ts = {
     mode, reqs: [], jobs: new Map(), cache: new Map(), held: [], dropped: [], promoted: [], invalid: [],
-    maxTickets: 0, seq: 0, rejectToken: null, paused: false, parked: [],
+    maxTickets: 0, seq: 0, rejectToken: null, paused: false, parked: [], intercept: null,
   };
   const keyOf = (body) => JSON.stringify(body.cues);
   const translated = (body) => body.cues.map((c) => ({ id: c.id, text: `譯${c.id}` }));
@@ -227,6 +227,8 @@ function makeTicketServer(mode) {
   ts.handle = (rec) => {
     if (rec.aborted) return;
     if (ts.paused) { ts.parked.push(rec); return; }
+    if (ts.intercept && ts.intercept(rec)) return;   // 測試自己處理這一筆（回 true）：例如只讓某一筆失敗或先不回
+
     if (ts.mode !== 'on') { reply(rec, 404, { error: { code: 'NOT_FOUND', message: '找不到這個網址' } }); return; }
     if (ts.rejectToken && rec.opts.headers['X-Token'] === ts.rejectToken) { reply(rec, 401, { error: { code: 'UNAUTHORIZED', message: 'x' } }); return; }
     const b = rec.body || {};
@@ -459,7 +461,7 @@ test('瀏覽器段（假環境）：設定頁自動配對，寫入 GM 儲存（�
   };
   const env = makeEnv({ href: 'http://127.0.0.1:9123/settings', pageFetch });
   for (let i = 0; i < 20 && !env.by('pair-result').length; i++) await flush();
-  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.15.43');
+  assert.equal(env.dom.html.attrs['data-imt-userscript'], '0.15.44');
   assert.equal(typeof env.by('loader-boot')[0].data.evalOk, 'boolean');
   assert.equal(env.gmStore.serverOrigin, 'http://127.0.0.1:9123');
   assert.equal(env.gmStore.token, secret);
@@ -3051,7 +3053,7 @@ function overrideCode(version, edit) {
   return edit ? edit(code) : code;
 }
 // GM 儲存裡的 loader.override 紀錄（簽章用 node:crypto）
-function overrideRecord(secret, version = '0.15.44', { edit, origin = ORIGIN } = {}) {
+function overrideRecord(secret, version = '0.15.45', { edit, origin = ORIGIN } = {}) {
   const code = overrideCode(version, edit);
   const signature = sign(secret, code);
   return { raw: JSON.stringify({ schema: 1, version, code, signature, origin, savedAt: 1 }), code, signature, version };
@@ -3086,11 +3088,11 @@ async function openPlayer(env) {
 
 test('載入器：儲存裡有較新的合法覆蓋版 → Prime Video 執行覆蓋版（只有一份、沒有遞迴）；GM_* 只靠參數傳入也能運作', async () => {
   const secret = 'a7'.repeat(32);
-  const ov = overrideRecord(secret, '0.15.44');
+  const ov = overrideRecord(secret, '0.15.45');
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.override': ov.raw }) });
   assert.equal(env.ctx.GM_getValue, undefined, 'GM_* 不是全域（和 Tampermonkey 一樣是閉包變數）');
-  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.active, b.builtin, b.evalOk]), [['override', '0.15.44', BUILTIN, true]]);
-  assert.deepEqual(startsOf(env), ['0.15.44'], '只啟動覆蓋版一次；內建版沒有被啟動');
+  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.active, b.builtin, b.evalOk]), [['override', '0.15.45', BUILTIN, true]]);
+  assert.deepEqual(startsOf(env), ['0.15.45'], '只啟動覆蓋版一次；內建版沒有被啟動');
   assert.deepEqual(fallbacksOf(env), []);
   assert.notEqual(env.win.fetch, okPage, 'fetch 由覆蓋版接手');
   assert.equal(env.by('script-start')[0].data.fetchHooked, true);
@@ -3116,7 +3118,7 @@ test('載入器：儲存裡有較新的合法覆蓋版 → Prime Video 執行覆
 
 test('載入器：覆蓋版語法錯誤 → 隔離該簽章、清掉，同一次載入改跑內建版（只有一份）', () => {
   const secret = 'a8'.repeat(32);
-  const ov = overrideRecord(secret, '0.15.44', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
+  const ov = overrideRecord(secret, '0.15.45', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.override': ov.raw }) });
   assert.deepEqual(fallbacksOf(env), [{ reason: 'compile-error', thisPage: 'builtin' }]);
   assert.deepEqual(bootOf(env).map((b) => [b.mode, b.active, b.reason]), [['builtin', BUILTIN, 'compile-error']]);
@@ -3124,7 +3126,7 @@ test('載入器：覆蓋版語法錯誤 → 隔離該簽章、清掉，同一次
   assert.equal(env.gmStore['loader.override'], '');
   assert.equal(jsonOf(env.gmStore['loader.bad']).length, 1);
   const bad = badOf(env.gmStore);
-  assert.deepEqual([bad.signature, bad.version, bad.reason, typeof bad.at], [ov.signature, '0.15.44', 'compile-error', 'number']);
+  assert.deepEqual([bad.signature, bad.version, bad.reason, typeof bad.at], [ov.signature, '0.15.45', 'compile-error', 'number']);
   assert.equal(env.menu.length, 4);
   assert.equal(env.menu[3].label, MENU_OFF);
   noLeak(env, secret, ov.signature, 'const = ;');
@@ -3133,8 +3135,8 @@ test('載入器：覆蓋版語法錯誤 → 隔離該簽章、清掉，同一次
 test('載入器（隔離清單）：A 被隔離 → B 被隔離 → 伺服器再提供 A：不下載、不執行；直接放進儲存也認得', () => {
   const secret = 'c6'.repeat(32);
   const crashBoot = (c) => mustReplace(c, 'function startBrowser(loaderHost) {', "function startBrowser(loaderHost) {\n  if (loaderHost && loaderHost.isOverride) throw new Error('boom');");
-  const A = latestBody(secret, '0.15.44', crashBoot);
-  const B = latestBody(secret, '0.15.45', crashBoot);
+  const A = latestBody(secret, '0.15.45', crashBoot);
+  const B = latestBody(secret, '0.15.46', crashBoot);
   const gmStore = pvStore(secret);
   // 下載 X → 下一次載入啟動失敗、被隔離
   const downloadThenQuarantine = (body) => {
@@ -3150,7 +3152,7 @@ test('載入器（隔離清單）：A 被隔離 → B 被隔離 → 伺服器再
   downloadThenQuarantine(A);
   downloadThenQuarantine(B);
   assert.deepEqual(jsonOf(gmStore['loader.bad']).map((e) => [e.signature, e.version, e.reason]),
-    [[B.signature, '0.15.45', 'boot-threw'], [A.signature, '0.15.44', 'boot-threw']], 'B 在前、A 沒被忘掉');
+    [[B.signature, '0.15.46', 'boot-threw'], [A.signature, '0.15.45', 'boot-threw']], 'B 在前、A 沒被忘掉');
   // 伺服器再提供 A：不下載
   delete gmStore['loader.lastCheckAt'];   // 模擬過了 10 分鐘
   const again = makeEnv({ href: PV, pageFetch: okPage, gmStore });
@@ -3169,7 +3171,7 @@ test('載入器（隔離清單）：A 被隔離 → B 被隔離 → 伺服器再
 
 test('載入器（隔離清單）：最多 8 筆，第 9 筆進來擠掉最舊的；舊格式單一物件當一筆保留', () => {
   const secret = 'c7'.repeat(32);
-  const broken = overrideRecord(secret, '0.15.44', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
+  const broken = overrideRecord(secret, '0.15.45', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
   const old = (i) => ({ signature: i.toString(16).padStart(64, 'e'), version: '0.6.0', reason: 'boot-threw', at: i });
   const eight = [8, 7, 6, 5, 4, 3, 2, 1].map(old);
   const gmStore = pvStore(secret, { 'loader.override': broken.raw, 'loader.bad': JSON.stringify(eight) });
@@ -3183,8 +3185,8 @@ test('載入器（隔離清單）：最多 8 筆，第 9 筆進來擠掉最舊�
   const legacy = pvStore(secret, { 'loader.override': broken.raw, 'loader.bad': JSON.stringify(old(1)) });
   makeEnv({ href: PV, pageFetch: okPage, gmStore: legacy });
   assert.deepEqual(jsonOf(legacy['loader.bad']).map((e) => e.signature), [broken.signature, old(1).signature]);
-  const good = overrideRecord(secret, '0.15.44');
-  const legacy2 = pvStore(secret, { 'loader.override': good.raw, 'loader.bad': JSON.stringify({ signature: good.signature, version: '0.15.44', reason: 'boot-threw', at: 1 }) });
+  const good = overrideRecord(secret, '0.15.45');
+  const legacy2 = pvStore(secret, { 'loader.override': good.raw, 'loader.bad': JSON.stringify({ signature: good.signature, version: '0.15.45', reason: 'boot-threw', at: 1 }) });
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: legacy2 });
   assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason]), [['builtin', 'quarantined']]);
   // 壞資料當空清單：照常執行合法覆蓋版
@@ -3196,11 +3198,11 @@ test('載入器：覆蓋版啟動丟例外／沒呼叫 bootOk（init 把生命�
   const secret = 'a9'.repeat(32);
   const variants = [
     ['boot-threw', (c) => mustReplace(c, 'function startBrowser(loaderHost) {', "function startBrowser(loaderHost) {\n  if (loaderHost && loaderHost.isOverride) throw new Error('boom');"), {}, [], 1],
-    ['no-boot-ok', (c) => mustReplace(c, "loadSettings('start');", "throw new Error('init-boom');"), {}, ['0.15.44'], 4],
-    ['no-boot-ok', undefined, { fetchLocked: true }, ['0.15.44'], 4],
+    ['no-boot-ok', (c) => mustReplace(c, "loadSettings('start');", "throw new Error('init-boom');"), {}, ['0.15.45'], 4],
+    ['no-boot-ok', undefined, { fetchLocked: true }, ['0.15.45'], 4],
   ];
   for (const [reason, edit, envOpts, starts, menuLen] of variants) {
-    const ov = overrideRecord(secret, '0.15.44', { edit });
+    const ov = overrideRecord(secret, '0.15.45', { edit });
     const gmStore = pvStore(secret, { 'loader.override': ov.raw });
     const env = makeEnv({ href: PV, pageFetch: okPage, gmStore, ...envOpts });
     assert.deepEqual(fallbacksOf(env), [{ reason, thisPage: 'no-script' }], reason);
@@ -3224,7 +3226,7 @@ test('載入器：覆蓋版啟動丟例外／沒呼叫 bootOk（init 把生命�
 
 test('載入器：頁面不准動態執行 → 用內建版、不清除也不隔離覆蓋版；沒有覆蓋版時 evalOk 照記', () => {
   const secret = 'b0'.repeat(32);
-  const ov = overrideRecord(secret, '0.15.44');
+  const ov = overrideRecord(secret, '0.15.45');
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.override': ov.raw }), evalBlocked: true });
   assert.deepEqual(fallbacksOf(env), [{ reason: 'eval-blocked', thisPage: 'builtin' }]);
   assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason, b.evalOk]), [['builtin', 'eval-blocked', false]]);
@@ -3238,13 +3240,13 @@ test('載入器：頁面不准動態執行 → 用內建版、不清除也不隔
 
 test('載入器（設定頁）：有合法覆蓋版也跑內建版、不動覆蓋版；<html> 標 data-imt-loader；選單原有 2 項＋外層 1 項；照樣背景更新', async () => {
   const secret = 'b1'.repeat(32);
-  const ov = overrideRecord(secret, '0.15.44');
+  const ov = overrideRecord(secret, '0.15.45');
   const env = makeEnv({ href: SETTINGS_URL, pageFetch: failPage, readyState: 'complete', gmStore: pvStore(secret, { 'loader.override': ov.raw }) });
   await flush();
   assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason]), [['builtin', 'settings-page']]);
   assert.deepEqual(startsOf(env), [BUILTIN]);
   assert.equal(env.dom.html.attrs['data-imt-userscript'], BUILTIN);
-  assert.equal(env.dom.html.attrs['data-imt-loader'], '0.15.44');
+  assert.equal(env.dom.html.attrs['data-imt-loader'], '0.15.45');
   assert.deepEqual(env.menu.map((m) => m.label), ['Open settings', 'Set access token', MENU_OFF]);
   assert.equal(env.gmStore['loader.override'], ov.raw);
   assert.deepEqual(fallbacksOf(env), []);
@@ -3270,7 +3272,7 @@ test('載入器（設定頁）：有合法覆蓋版也跑內建版、不動覆�
 
 test('載入器：沒有通行碼 → 內建版、覆蓋版保留、不發更新請求（載入完成、開播放器都不發）；選單文字照介面語言', async () => {
   const old = 'b2'.repeat(32);
-  const ov = overrideRecord(old, '0.15.44');
+  const ov = overrideRecord(old, '0.15.45');
   const env = makeEnv({ href: PV, pageFetch: okPage, readyState: 'complete', gmStore: { serverOrigin: ORIGIN, 'loader.override': ov.raw } });
   assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason]), [['builtin', 'not-paired']]);
   assert.equal(env.gmStore['loader.override'], ov.raw);
@@ -3284,8 +3286,8 @@ test('載入器：沒有通行碼 → 內建版、覆蓋版保留、不發更新
 
 test('載入器：每一種 GM 儲存讀／寫丟例外 → 內建版或覆蓋版恰好啟動一次', () => {
   const secret = 'b3'.repeat(32);
-  const good = overrideRecord(secret, '0.15.44');
-  const broken = overrideRecord(secret, '0.15.44', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
+  const good = overrideRecord(secret, '0.15.45');
+  const broken = overrideRecord(secret, '0.15.45', { edit: (c) => mustReplace(c, "'use strict';", "'use strict';\nconst = ;") });
   const keys = ['loader.override', 'loader.disabled', 'loader.bad', 'loader.fail', 'token', 'serverOrigin', 'uiLang'];
   const specs = [...keys.map((k) => ({ get: [k] })), { get: true }, { set: true }, ...keys.map((k) => ({ set: [k] })), { get: true, set: true }];
   for (const gmThrow of specs) {
@@ -3303,7 +3305,7 @@ test('載入器：每一種 GM 儲存讀／寫丟例外 → 內建版或覆蓋�
 test('載入器：通行碼換過 → 舊覆蓋版被清掉；背景更新用新通行碼下載到新版（這一次不切換），下一次啟動生效', () => {
   const old = 'b4'.repeat(32);
   const fresh = 'b5'.repeat(32);
-  const ov = overrideRecord(old, '0.15.44');
+  const ov = overrideRecord(old, '0.15.45');
   const gmStore = pvStore(fresh, { 'loader.override': ov.raw });
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore });
   assert.deepEqual(bootOf(env).map((b) => [b.mode, b.reason]), [['builtin', 'bad-signature']]);
@@ -3311,16 +3313,16 @@ test('載入器：通行碼換過 → 舊覆蓋版被清掉；背景更新用新
   env.fireLoad();
   assert.equal(env.updates.length, 1);
   assert.equal(env.updates[0].opts.headers['X-Token'], fresh);
-  const body = latestBody(fresh, '0.15.45');
+  const body = latestBody(fresh, '0.15.46');
   reply(env.updates[0], 200, body);
-  assert.deepEqual(updatesOf(env), [{ ok: true, version: '0.15.45' }]);
+  assert.deepEqual(updatesOf(env), [{ ok: true, version: '0.15.46' }]);
   const saved = jsonOf(gmStore['loader.override']);
-  assert.deepEqual([saved.schema, saved.version, saved.signature, saved.origin, typeof saved.savedAt], [1, '0.15.45', body.signature, ORIGIN, 'number']);
+  assert.deepEqual([saved.schema, saved.version, saved.signature, saved.origin, typeof saved.savedAt], [1, '0.15.46', body.signature, ORIGIN, 'number']);
   assert.equal(saved.code, body.code);
   assert.deepEqual(startsOf(env), [BUILTIN], '這一次載入不切換');
   const next = makeEnv({ href: PV, pageFetch: okPage, gmStore });
-  assert.deepEqual(bootOf(next).map((b) => [b.mode, b.active]), [['override', '0.15.45']]);
-  assert.deepEqual(startsOf(next), ['0.15.45']);
+  assert.deepEqual(bootOf(next).map((b) => [b.mode, b.active]), [['override', '0.15.46']]);
+  assert.deepEqual(startsOf(next), ['0.15.46']);
   noLeak(env, old, fresh, ov.signature, body.signature);
 });
 
@@ -3333,8 +3335,8 @@ test('載入器（背景更新）：readyState 已 complete 不等 load；loadin
   assert.equal(env.updates.length, 1);
   const u = env.updates[0].opts;
   assert.deepEqual([u.method, u.url, u.headers['X-Token'], u.anonymous, u.timeout], ['GET', `${ORIGIN}/userscript/latest`, secret, true, 10000]);
-  reply(env.updates[0], 200, latestBody(secret, '0.15.44'));
-  assert.equal(jsonOf(env.gmStore['loader.override']).version, '0.15.44');
+  reply(env.updates[0], 200, latestBody(secret, '0.15.45'));
+  assert.equal(jsonOf(env.gmStore['loader.override']).version, '0.15.45');
   assert.equal(env.gmStore['loader.fail'], '', '新的一版重新計數');
   assert.deepEqual(startsOf(env), [BUILTIN]);
 
@@ -3348,13 +3350,13 @@ test('載入器（背景更新）：readyState 已 complete 不等 load；loadin
 test('載入器（背景更新）：拒絕錯簽章、版本沒比較新、太大、形狀不對、被隔離的簽章；其他 403／401／404／500／連不上不動已存的覆蓋版', () => {
   const secret = 'b7'.repeat(32);
   const cases = [
-    ['bad-signature', () => ({ ...latestBody(secret, '0.15.45'), signature: sign('ff'.repeat(32), 'x') })],
+    ['bad-signature', () => ({ ...latestBody(secret, '0.15.46'), signature: sign('ff'.repeat(32), 'x') })],
     ['not-newer', () => latestBody(secret, BUILTIN)],
-    ['not-newer-than-stored', () => latestBody(secret, '0.15.44')],
-    ['too-large', () => latestBody(secret, '0.15.45', (c) => `${c}\n//${'x'.repeat(2 * 1024 * 1024)}`)],
-    ['bad-shape', () => ({ version: '0.15.45' })],
+    ['not-newer-than-stored', () => latestBody(secret, '0.15.45')],
+    ['too-large', () => latestBody(secret, '0.15.46', (c) => `${c}\n//${'x'.repeat(2 * 1024 * 1024)}`)],
+    ['bad-shape', () => ({ version: '0.15.46' })],
   ];
-  const existing = overrideRecord(secret, '0.15.44');
+  const existing = overrideRecord(secret, '0.15.45');
   for (const [reason, mk] of cases) {
     const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.override': existing.raw }) });
     env.fireLoad();
@@ -3363,8 +3365,8 @@ test('載入器（背景更新）：拒絕錯簽章、版本沒比較新、太�
     assert.equal(env.gmStore['loader.override'], existing.raw, reason);
   }
   // 被隔離的簽章不再下載
-  const q = latestBody(secret, '0.15.45');
-  const envQ = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.bad': JSON.stringify({ signature: q.signature, version: '0.15.45', reason: 'boot-threw', at: 1 }) }) });
+  const q = latestBody(secret, '0.15.46');
+  const envQ = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret, { 'loader.bad': JSON.stringify({ signature: q.signature, version: '0.15.46', reason: 'boot-threw', at: 1 }) }) });
   envQ.fireLoad();
   reply(envQ.updates[0], 200, q);
   assert.deepEqual(updatesOf(envQ), [{ ok: false, reason: 'quarantined' }]);
@@ -3388,9 +3390,9 @@ test('載入器（背景更新）：拒絕錯簽章、版本沒比較新、太�
     assert.deepEqual(updatesOf(env), [{ ok: false, status, reason }], `${status} ${reason}`);
     assert.equal(gmStore['loader.override'], existing.raw, `${status}`);
     assert.deepEqual(jsonOf(gmStore['loader.fail']), { signature: existing.signature, count: 1 }, `${status}`);
-    assert.deepEqual(startsOf(env), ['0.15.44'], '已存的覆蓋版照用');
+    assert.deepEqual(startsOf(env), ['0.15.45'], '已存的覆蓋版照用');
     const next = makeEnv({ href: PV, pageFetch: okPage, gmStore });
-    assert.deepEqual(bootOf(next).map((b) => [b.mode, b.active]), [['override', '0.15.44']], `${status}：下一次仍跑覆蓋版`);
+    assert.deepEqual(bootOf(next).map((b) => [b.mode, b.active]), [['override', '0.15.45']], `${status}：下一次仍跑覆蓋版`);
   }
   // 連不上／逾時
   for (const [fire, reason] of [['onerror', 'network'], ['ontimeout', 'timeout']]) {
@@ -3410,13 +3412,21 @@ test('m8-youtube 修訂1 舊載入器（上限 512 KB，使用者還沒重裝）
   old = mustReplace(old, `const VERSION = '${BUILTIN}';`, `const VERSION = '${OLD}';`);
   old = mustReplace(old, LIMIT, 'const LOADER_MAX_CODE_BYTES = 512 * 1024;');
   const secret = 'c9'.repeat(32);
-  // 已存的覆蓋版＝舊上限內的一版（拿掉整行註解、行首縮排、行尾註解、空行，縮到 512 KB 以下；腳本長大後只拿掉整行註解已經不夠）
-  const small = mustReplace(mustReplace(old, `// @version      ${OLD}`, '// @version      0.11.4'), `const VERSION = '${OLD}';`, "const VERSION = '0.11.4';").replace(/^[ \t]*\/\/(?! ?[@=]).*\n/gm, '').replace(/^[ \t]+/gm, '')
-    .replace(/([;{},])[ \t]+\/\/ [^\n'"`]*$/gm, '$1').replace(/^\n/gm, '');
+  // 已存的覆蓋版＝舊上限內的一版：只要是合法覆蓋版（標頭版本相符、記 script-start、同步回報 bootOk）就夠，
+  // 不必是整份腳本（整份硬縮進 512 KB 會隨腳本長大而失敗）
+  const small = [
+    '// ==UserScript==',
+    '// @name         imt-lite',
+    '// @version      0.11.4',
+    '// ==/UserScript==',
+    "'use strict';",
+    "console.info('[imt-lite:diag]', 0, 'script-start', JSON.stringify({ page: 'primevideo', version: '0.11.4' }));",
+    "if (typeof __IMT_LOADER__ !== 'undefined' && __IMT_LOADER__) __IMT_LOADER__.bootOk('0.11.4');",
+  ].join('\n');
   assert.ok(Buffer.byteLength(small, 'utf8') <= 512 * 1024, String(Buffer.byteLength(small, 'utf8')));
   const stored = JSON.stringify({ schema: 1, version: '0.11.4', code: small, signature: sign(secret, small), origin: ORIGIN, savedAt: 1 });
   // 伺服器上的新版：補到確定超過 512 KB（仍在新上限 2 MB 內）
-  const big = latestBody(secret, '0.15.44', (c) => `${c}\n//${'x'.repeat(Math.max(0, 512 * 1024 + 4096 - Buffer.byteLength(c, 'utf8')))}`);
+  const big = latestBody(secret, '0.15.45', (c) => `${c}\n//${'x'.repeat(Math.max(0, 512 * 1024 + 4096 - Buffer.byteLength(c, 'utf8')))}`);
   assert.ok(Buffer.byteLength(big.code, 'utf8') > 512 * 1024 && Buffer.byteLength(big.code, 'utf8') < 2 * 1024 * 1024);
   for (const [label, extra, runs] of [['有已存的覆蓋版', { 'loader.override': stored }, '0.11.4'], ['沒有覆蓋版', {}, OLD]]) {
     const gmStore = pvStore(secret, extra);
@@ -3437,17 +3447,17 @@ test('m8-youtube 修訂1 舊載入器（上限 512 KB，使用者還沒重裝）
 test('載入器（背景更新）：伺服器把更新關掉（403＋USERSCRIPT_UPDATE_DISABLED）→ 清掉覆蓋版與 loader.fail、不隔離；這一次照跑、下一次內建版；重新打開後同一版可再下載並生效', () => {
   const secret = 'c4'.repeat(32);
   const disabledReply = (rec) => reply(rec, 403, { error: { code: 'USERSCRIPT_UPDATE_DISABLED', message: 'x' } });
-  const ov = overrideRecord(secret, '0.15.44');
+  const ov = overrideRecord(secret, '0.15.45');
   const gmStore = pvStore(secret, { 'loader.override': ov.raw, 'loader.fail': JSON.stringify({ signature: ov.signature, count: 1 }) });
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore });
-  assert.deepEqual(startsOf(env), ['0.15.44']);
+  assert.deepEqual(startsOf(env), ['0.15.45']);
   env.fireLoad();
   disabledReply(env.updates[0]);
   assert.deepEqual(updatesOf(env), [{ ok: false, reason: 'server-disabled', cleared: true }]);
   assert.equal(gmStore['loader.override'], '');
   assert.equal(gmStore['loader.fail'], '');
   assert.equal(gmStore['loader.bad'], undefined, '不是隔離：不寫 loader.bad');
-  assert.deepEqual(startsOf(env), ['0.15.44'], '這一次載入不切換');
+  assert.deepEqual(startsOf(env), ['0.15.45'], '這一次載入不切換');
   assert.deepEqual(fallbacksOf(env), []);
   noLeak(env, secret, ov.signature);
 
@@ -3459,10 +3469,10 @@ test('載入器（背景更新）：伺服器把更新關掉（403＋USERSCRIPT_
   delete gmStore['loader.lastCheckAt'];   // 模擬過了 10 分鐘（各分頁共用的檢查間隔）
   next.fireLoad();
   reply(next.updates[0], 200, { version: ov.version, code: ov.code, signature: ov.signature });
-  assert.deepEqual(updatesOf(next), [{ ok: true, version: '0.15.44' }]);
+  assert.deepEqual(updatesOf(next), [{ ok: true, version: '0.15.45' }]);
   const third = makeEnv({ href: PV, pageFetch: okPage, gmStore });
-  assert.deepEqual(bootOf(third).map((b) => [b.mode, b.active]), [['override', '0.15.44']]);
-  assert.deepEqual(startsOf(third), ['0.15.44']);
+  assert.deepEqual(bootOf(third).map((b) => [b.mode, b.active]), [['override', '0.15.45']]);
+  assert.deepEqual(startsOf(third), ['0.15.45']);
 
   // 本來就沒有覆蓋版：不寫入、cleared=false（伺服器關著時，沒用覆蓋版的人每次檢查都會收到這個 403）
   const empty = pvStore(secret);
@@ -3487,8 +3497,8 @@ test('載入器（背景更新）：伺服器把更新關掉（403＋USERSCRIPT_
 test('載入器（背景更新）：403＋USERSCRIPT_UPDATE_DISABLED 晚到、這段時間別的分頁已存了另一份覆蓋版 → 不清它、不清 loader.fail（cleared=false）', () => {
   const secret = 'c5'.repeat(32);
   const disabledReply = (rec) => reply(rec, 403, { error: { code: 'USERSCRIPT_UPDATE_DISABLED', message: 'x' } });
-  const x = overrideRecord(secret, '0.15.44');
-  const y = overrideRecord(secret, '0.15.45');
+  const x = overrideRecord(secret, '0.15.45');
+  const y = overrideRecord(secret, '0.15.46');
   const yFail = JSON.stringify({ signature: y.signature, count: 1 });
   // 送出時是 X／送出時沒有覆蓋版 → 回應回來前別的分頁換成 Y（伺服器中途被打開）
   for (const [label, extra] of [['送出時是 X', { 'loader.override': x.raw }], ['送出時沒有覆蓋版', {}]]) {
@@ -3518,30 +3528,30 @@ test('載入器（背景更新）：回應回來時別的分頁已存了更新�
   const secret = 'b8'.repeat(32);
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret) });
   env.fireLoad();
-  const newer = overrideRecord(secret, '0.15.46');
+  const newer = overrideRecord(secret, '0.15.47');
   env.gmStore['loader.override'] = newer.raw;          // 別的分頁先存了 0.6.5
-  reply(env.updates[0], 200, latestBody(secret, '0.15.45'));
+  reply(env.updates[0], 200, latestBody(secret, '0.15.46'));
   assert.deepEqual(updatesOf(env), [{ ok: false, reason: 'not-newer-than-stored' }]);
   assert.equal(env.gmStore['loader.override'], newer.raw);
 
   const env2 = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret) });
   env2.fireLoad();
   env2.gmStore.serverOrigin = 'http://127.0.0.1:9999';  // 中途重新配對到別的伺服器
-  reply(env2.updates[0], 200, latestBody(secret, '0.15.45'));
+  reply(env2.updates[0], 200, latestBody(secret, '0.15.46'));
   assert.deepEqual(updatesOf(env2), [{ ok: false, reason: 'origin-changed' }]);
   assert.equal(env2.gmStore['loader.override'], undefined);
 
   const env3 = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret) });
   env3.fireLoad();
   env3.gmStore.token = 'b9'.repeat(32);                 // 中途換了通行碼：舊通行碼簽的不收
-  reply(env3.updates[0], 200, latestBody(secret, '0.15.45'));
+  reply(env3.updates[0], 200, latestBody(secret, '0.15.46'));
   assert.deepEqual(updatesOf(env3), [{ ok: false, reason: 'bad-signature' }]);
   assert.equal(env3.gmStore['loader.override'], undefined);
 
   const env4 = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore(secret) });
   env4.fireLoad();
   env4.gmStore['loader.disabled'] = true;               // 中途從選單停用
-  reply(env4.updates[0], 200, latestBody(secret, '0.15.45'));
+  reply(env4.updates[0], 200, latestBody(secret, '0.15.46'));
   assert.deepEqual(updatesOf(env4), [{ ok: false, reason: 'disabled' }]);
   assert.equal(env4.gmStore['loader.override'], undefined);
 });
@@ -3576,7 +3586,7 @@ test('載入器：覆蓋版執行中 teardown(error)——第一次只加計數�
   const secret = 'c1'.repeat(32);
   const crash = (c) => mustReplace(c, "const notify = guard((key) => { showToast(key); }, 'menu-notify');",
     "const notify = guard(() => { throw new Error('crash'); }, 'menu-notify');");
-  const ov = overrideRecord(secret, '0.15.44', { edit: crash });
+  const ov = overrideRecord(secret, '0.15.45', { edit: crash });
   const gmStore = pvStore(secret, { 'loader.override': ov.raw });
   const crashOnce = () => {
     const env = makeEnv({ href: PV, pageFetch: okPage, gmStore });
@@ -3601,7 +3611,7 @@ test('載入器：覆蓋版執行中 teardown(error)——第一次只加計數�
   // 別的分頁已把儲存換成新的一版：這個實例崩潰不動它
   const store2 = pvStore(secret, { 'loader.override': ov.raw });
   const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: store2 });
-  const other = overrideRecord(secret, '0.15.45');
+  const other = overrideRecord(secret, '0.15.46');
   store2['loader.override'] = other.raw;
   env.win.promptAnswer = 'short';
   env.menu[2].fn();
@@ -3613,7 +3623,7 @@ test('載入器：覆蓋版執行中 teardown(error)——第一次只加計數�
 
 test('載入器（外層選單）：停用並清除 → 下一次跑內建版、不發更新請求；再點「重新啟用」恢復', () => {
   const secret = 'c2'.repeat(32);
-  const ov = overrideRecord(secret, '0.15.44');
+  const ov = overrideRecord(secret, '0.15.45');
   const gmStore = pvStore(secret, {
     'loader.override': ov.raw,
     'loader.fail': JSON.stringify({ signature: ov.signature, count: 1 }),
@@ -3645,10 +3655,10 @@ test('載入器（外層選單）：停用並清除 → 下一次跑內建版、
 
 test('載入器：頁面本來就沒有 fetch（環境問題，內建版也一樣）→ 覆蓋版仍算啟動成功，不隔離', () => {
   const secret = 'c3'.repeat(32);
-  const ov = overrideRecord(secret, '0.15.44');
+  const ov = overrideRecord(secret, '0.15.45');
   const env = makeEnv({ href: PV, pageFetch: undefined, gmStore: pvStore(secret, { 'loader.override': ov.raw }) });
   assert.equal(env.by('script-start')[0].data.hookError, 'fetch-missing');
-  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.active]), [['override', '0.15.44']]);
+  assert.deepEqual(bootOf(env).map((b) => [b.mode, b.active]), [['override', '0.15.45']]);
   assert.deepEqual(fallbacksOf(env), []);
   assert.equal(env.gmStore['loader.override'], ov.raw);
   assert.equal(env.gmStore['loader.bad'], undefined);
@@ -3659,13 +3669,17 @@ test('載入器：頁面本來就沒有 fetch（環境問題，內建版也一�
 // ===========================================================================
 
 const schedState = (env) => { const s = env.by('sched-status').pop(); return s ? s.data.state : null; };
+// 首幾句搶先翻譯的小段交件（urgent、6 句）；其餘是完整段（切段不變）
+const isFirstLines = (r) => r.body.urgent === true && r.body.cues.length === 6;
+const fullSubmits = (ts) => ts.submits().filter((r) => !isFirstLines(r));
+const smallSubmits = (ts) => ts.submits().filter(isFirstLines);
 
 // 號碼牌模式：設定 → 播放器開、在播 → 攔到 MANY（3 段）
 async function openTicketEnv(secret, extra = {}) {
   const env = makeEnv({ href: PV, gmStore: store(secret), pageFetch: async () => new Response(MANY, { status: 200 }), tickets: 'on', ...extra });
   const parts = await openPlaying(env, secret);
   await (await env.win.fetch('https://h.example/x.ttml2')).text();
-  await settle(env);
+  await settle(env, 8);   // 開播多一筆小段交件與一筆不等待的取件：等到取件掛著（之後不再有動靜）
   return { env, ...parts };
 }
 
@@ -3677,22 +3691,26 @@ async function finishTickets(env, rounds = 12) {
   }
 }
 
-test('號碼牌：整集用交件／取件翻完——同時持有 2 張號碼牌、不走同步端點、診斷不含號碼牌；第二次看全部 200 done、不發取件', async () => {
+test('號碼牌：整集用交件／取件翻完——同時持有 2 段完整段的號碼牌（另加開播的首幾句小段）、不走同步端點、診斷不含號碼牌；第二次看全部 200 done、不發取件', async () => {
   const secret = '6f'.repeat(32);
   const { env, video } = await openTicketEnv(secret);
   const ts = env.tickets;
-  assert.deepEqual(ts.submits().map((r) => r.body.cues[0].id), ['c1', 'c31']);
+  // 開播第一段拿到號碼牌（沒命中快取）→ 緊接一筆 6 句的 urgent 小段，之後才是第二段
+  assert.deepEqual(ts.submits().map((r) => [r.body.cues[0].id, r.body.cues.length, r.body.urgent === true]), [['c1', 30, false], ['c1', 6, true], ['c31', 30, false]]);
+  assert.deepEqual(fullSubmits(ts).map((r) => r.body.cues[0].id), ['c1', 'c31'], '完整段照舊：在飛上限 2 段');
   const s0 = ts.submits()[0];
   assert.equal(s0.opts.method, 'POST');
   assert.equal(s0.opts.timeout, 10 * 1000);
   assert.equal(s0.opts.headers['X-Token'], secret);
   assert.equal(s0.opts.anonymous, true);
   assert.equal('urgent' in s0.body, false, '開播的第一段不是 urgent');
-  assert.equal(ts.polls().length, 1, '兩段都交件後才取件');
-  assert.equal(ts.polls()[0].body.waitMs, 1000);
-  assert.equal(ts.polls()[0].opts.timeout, 1000 + 8000);
-  assert.equal(ts.maxTickets, 2, '同時持有 2 張號碼牌（伺服器兩個名額都在跑）');
+  // 手上有號碼牌時連續 2 筆交件（第一段＋小段）先插一筆不等待的取件，第二段交件後才是等待的取件
+  assert.deepEqual(ts.polls().map((r) => [r.body.waitMs, r.body.tickets.length]), [[0, 2], [1000, 3]]);
+  const lastPoll = ts.polls().slice(-1)[0];
+  assert.equal(lastPoll.opts.timeout, 1000 + 8000);
+  assert.equal(ts.maxTickets, 3, '同時持有 3 張號碼牌：2 段完整段（伺服器兩個名額）＋小段（urgent 的臨時名額）');
   await finishTickets(env);
+  assert.deepEqual(env.by('first-lines-send').map((d) => [d.data.chunk, d.data.cues]), [[0, 6]]);
   assert.equal(schedState(env), 'done');
   assert.equal(trOf(env).length, 0, '不走同步端點');
   assert.deepEqual(env.by('chunk-done').map((d) => [d.data.chunk, d.data.ok, d.data.xCache]), [[0, true, 'MISS'], [1, true, 'MISS'], [2, true, 'MISS']]);
@@ -3716,6 +3734,7 @@ test('號碼牌：整集用交件／取件翻完——同時持有 2 張號碼�
   assert.equal(ts.submits().length, nSubmits + 3);
   assert.equal(ts.polls().length, nPolls, '不發取件');
   assert.deepEqual(env.by('chunk-done').slice(-3).map((d) => d.data.xCache), ['HIT', 'HIT', 'HIT']);
+  assert.equal(env.by('first-lines-send').length, 1, '命中快取 → 不送小段');
   assert.deepEqual(ts.invalid, []);
   assert.deepEqual(env.by('error'), []);
 });
@@ -3724,19 +3743,21 @@ test('號碼牌：跳到已交件的段 → 取件帶 urgent、比它早交件�
   const secret = '7a'.repeat(32);
   const { env, video } = await openTicketEnv(secret);
   const ts = env.tickets;
-  const [t1, t2] = ts.pendingTickets();         // c1 → t1、c31 → t2
+  const [t1, tS, t2] = ts.pendingTickets();     // c1 → t1、開播的小段 → tS、c31 → t2
+  assert.equal(isFirstLines(ts.submits()[1]), true);
   // 跳到段 1（已交件）
   video.currentTime = 30.5;
   video.dispatch('seeking');
   video.dispatch('seeked');
   await settle(env);
-  assert.equal(ts.submits().length, 2, '在飛的取件不 abort，等它回來');
+  assert.equal(ts.submits().length, 3, '在飛的取件不 abort，等它回來');
+  assert.deepEqual(env.by('first-lines-abort').map((d) => [d.data.chunk, d.data.why]), [[0, 'seek']], '跳轉 → 在途小段作廢');
   ts.releasePolls();                            // 掛著的取件等滿 waitMs
   await settle(env);
-  const s2 = ts.submits()[2];
+  const s2 = ts.submits()[3];
   assert.equal(s2.body.cues[0].id, 'c61', '空出的名額補段 2');
   assert.equal('urgent' in s2.body, false);
-  assert.deepEqual(s2.body.drop, [t1], '比目標段早交件的段 0 被放棄，號碼牌隨下一筆交件帶出');
+  assert.deepEqual(s2.body.drop, [tS, t1], '作廢的小段與比目標段早交件的段 0 被放棄，號碼牌隨下一筆交件帶出');
   const p = ts.polls().pop();
   assert.deepEqual(p.body.urgent, [t2], '目標段已交件 → 取件帶 urgent');
   assert.deepEqual(ts.promoted, [t2]);
@@ -3748,14 +3769,16 @@ test('號碼牌：跳到已交件的段 → 取件帶 urgent、比它早交件�
   await settle(env);
   ts.releasePolls();
   await settle(env);
-  const s3 = ts.submits()[3];
+  const s3 = ts.submits()[4];
   assert.equal(s3.body.cues[0].id, 'c1');
+  assert.equal(s3.body.cues.length, 30);
   assert.equal(s3.body.urgent, true, '跳轉的目標段交件帶 urgent');
   assert.deepEqual(s3.body.drop, [t2, t3], '其他在飛的段被放棄');
-  const s4 = ts.submits()[4];
+  const s4 = ts.submits()[5];
   assert.equal(s4.body.cues[0].id, 'c31');
   assert.equal('urgent' in s4.body, false, '被放棄後重送的段不是 urgent');
-  assert.deepEqual([...new Set(ts.dropped)].sort(), [t1, t2, t3].sort());
+  assert.deepEqual([...new Set(ts.dropped)].sort(), [t1, tS, t2, t3].sort());
+  assert.equal(smallSubmits(ts).length, 1, '一個工作階段只送一次小段（跳轉後不再送）');
   await finishTickets(env);
   assert.equal(schedState(env), 'done');
   assert.equal(trOf(env).length, 0);
@@ -3813,10 +3836,11 @@ test('號碼牌：換集／關播放器後不再發取件；被放棄的號碼�
     const { env, video, player } = await openTicketEnv(secret);
     const ts = env.tickets;
     const tix = ts.pendingTickets();
-    assert.equal(tix.length, 2);
+    assert.equal(tix.length, 3, '2 段完整段＋開播的小段');
     if (how === 'emptied') video.dispatch('emptied');
     else player.classList.remove('dv-player-fullscreen');
     await settle(env);
+    assert.deepEqual(env.by('first-lines-abort').map((d) => d.data.why), [how === 'emptied' ? 'emptied' : 'player-closed'], how);
     ts.releasePolls();                          // 在飛的取件回來
     await settle(env);
     const n = ts.reqs.length;
@@ -3826,12 +3850,12 @@ test('號碼牌：換集／關播放器後不再發取件；被放棄的號碼�
       await settle(env);
     }
     assert.equal(ts.reqs.length, n, `${how}：之後不再發取件或交件`);
-    assert.equal(ts.polls().length, 1, how);
+    assert.equal(ts.polls().length, 2, `${how}：開播時那 2 筆取件之後沒有再發`);
     if (how === 'close') {
       player.classList.add('dv-player-fullscreen');
       await settle(env);
-      const s = ts.submits()[2];
-      assert.deepEqual(s.body.drop, tix, '再開播放器 → 第一筆交件帶上被放棄的號碼牌');
+      const s = ts.submits()[3];
+      assert.deepEqual([...s.body.drop].sort(), [...tix].sort(), '再開播放器 → 第一筆交件帶上被放棄的號碼牌（含作廢的小段）');
     }
     assert.deepEqual(ts.invalid, []);
     assert.deepEqual(env.by('error'), [], how);
@@ -3895,12 +3919,14 @@ test('號碼牌：出錯收尾（teardown）→ 在飛的取件被 abort、之�
   const secret = 'f5'.repeat(32);
   const { env, video } = await openTicketEnv(secret);
   const ts = env.tickets;
-  const poll = ts.polls()[0];
+  const poll = ts.polls().slice(-1)[0];   // 在飛（掛著等）的那一筆取件
+  assert.equal(poll.body.waitMs, 1000);
   Object.defineProperty(video, 'currentTime', { get() { throw new Error('boom'); }, configurable: true });
   video.dispatch('timeupdate');
   await settle(env);
   assert.equal(env.by('teardown')[0].data.reason, 'error');
   assert.equal(poll.aborted, true);
+  assert.deepEqual(env.by('first-lines-abort').map((d) => d.data.why), ['teardown'], '在途小段也作廢');
   const n = ts.reqs.length;
   ts.finishAll();
   await settle(env);
@@ -3929,14 +3955,15 @@ test('號碼牌：在飛上限用伺服器的 concurrency（號碼牌模式或�
   const env = makeEnv({ href: PV, gmStore: store(secret), pageFetch: async () => new Response(MANY, { status: 200 }), tickets: 'on' });
   await open(env, secret, 3);
   await settle(env);
-  assert.deepEqual(env.tickets.submits().map((r) => r.body.cues[0].id), ['c1', 'c31', 'c61']);
-  // 手上有號碼牌時連續 2 筆交件就先插一筆不等待的取件，再交第 3 段
-  assert.deepEqual(env.tickets.polls().map((r) => [r.body.waitMs, r.body.tickets.length]), [[0, 2], [1000, 3]]);
-  assert.equal(env.tickets.maxTickets, 3);
+  assert.deepEqual(fullSubmits(env.tickets).map((r) => r.body.cues[0].id), ['c1', 'c31', 'c61'], '3 段完整段都在飛（沒等任何一段翻完）');
+  assert.deepEqual(env.tickets.submits().map((r) => r.body.cues[0].id), ['c1', 'c1', 'c31', 'c61'], '第 2 筆是開播的小段（不佔完整段的名額）');
+  // 手上有號碼牌時連續 2 筆交件就先插一筆不等待的取件，再交其餘兩段
+  assert.deepEqual(env.tickets.polls().map((r) => [r.body.waitMs, r.body.tickets.length]), [[0, 2], [1000, 4]]);
+  assert.equal(env.tickets.maxTickets, 4, '3 段完整段＋小段');
   // concurrency 超過 4 → 用 4（這裡只有 3 段，看不出差別，所以只驗不合法值退回 2）
   const env2 = makeEnv({ href: PV, gmStore: store(secret), pageFetch: async () => new Response(MANY, { status: 200 }), tickets: 'on' });
   await open(env2, secret, 'x');
-  assert.deepEqual(env2.tickets.submits().map((r) => r.body.cues[0].id), ['c1', 'c31'], '不合法 → 2');
+  assert.deepEqual(fullSubmits(env2.tickets).map((r) => r.body.cues[0].id), ['c1', 'c31'], '不合法 → 2');
   // 不支援（404）：建立排程器時還不知道 → 用 3；這一集沿用。換集後已知不支援 → 2
   const env3 = makeEnv({ href: PV, gmStore: store(secret), pageFetch: async () => new Response(MANY, { status: 200 }) });
   const { video } = await open(env3, secret, 3);
@@ -3949,6 +3976,397 @@ test('號碼牌：在飛上限用伺服器的 concurrency（號碼牌模式或�
   assert.deepEqual(trOf(env3).slice(3).map((r) => r.body.cues[0].id), ['c1', 'c31'], '已知不支援 → 新的排程器維持 2');
   assert.equal(env3.tickets.reqs.length, 1);
   for (const e of [env, env2, env3]) assert.deepEqual(e.by('error'), []);
+});
+
+// ===========================================================================
+// 首幾句搶先翻譯（plans/imt-lite-subtitle-first-lines.md「測試方式」）：目前段交件收到 202 → 另送從播放位置起最多 6 句的 urgent 小段
+// ===========================================================================
+
+// 121 句（第 i 句 i～i+0.8 秒、文字「句i」）→ 5 段：c1–c30、c31–c60、c61–c90、c91–c120、c121
+const BIG = (() => {
+  const a = ['<tt xml:lang="ja"><body><div>'];
+  for (let i = 0; i < 121; i++) a.push(`<p begin="${i}s" end="${i + 0.8}s">句${i}</p>`);
+  a.push('</div></body></tt>');
+  return a.join('');
+})();
+// 假伺服器的快取先放第 k 段（0 起、30 句）的譯文：那一段交件直接 200 HIT
+function seedCache(ts, k) {
+  const cues = Array.from({ length: 30 }, (_, j) => ({ id: `c${k * 30 + j + 1}`, text: `句${k * 30 + j}` }));
+  ts.cache.set(JSON.stringify(cues), cues.map((c) => ({ id: c.id, text: `譯${c.id}` })));
+}
+// 號碼牌模式開播：字幕、作品名、開播位置（秒）、concurrency 可指定；before(env) 在讀設定前跑（預先放快取、攔截交件）
+async function openFirstLines(secret, { ttml = MANY, title, at = 0, concurrency, quietAbort = false, tickets = 'on', before } = {}) {
+  const env = makeEnv({ href: PV, gmStore: store(secret), pageFetch: async () => new Response(ttml, { status: 200 }), tickets, quietAbort });
+  if (before) before(env);
+  const s = SETTINGS(secret);
+  if (concurrency !== undefined) s.settings.concurrency = concurrency;
+  reply(env.requests[0], 200, s);
+  const parts = buildPlayer(env, { title });
+  parts.video.currentTime = at;
+  env.clock.runTimers(300);
+  parts.player.classList.add('dv-player-fullscreen');
+  await settle(env);
+  parts.video.paused = false;
+  parts.video.dispatch('play');
+  await settle(env);
+  await (await env.win.fetch('https://h.example/x.ttml2')).text();
+  await settle(env, 10);
+  return { env, ...parts };
+}
+const ticketsWhere = (ts, pred) => [...ts.jobs].filter(([, j]) => pred(j)).map(([t]) => t);
+const smallTicket = (ts) => ticketsWhere(ts, (j) => j.urgent && j.body.cues.length === 6)[0];
+const fullTicket = (ts, firstId) => ticketsWhere(ts, (j) => j.body.cues.length !== 6 && j.body.cues[0].id === firstId).pop();
+// 工作完成、譯文＝prefix＋句子 id（和小段／完整段區分），叫醒掛著的取件
+function finishWith(ts, ticket, prefix) {
+  const j = ts.jobs.get(ticket);
+  j.state = 'done';
+  j.cues = j.body.cues.map((c) => ({ id: c.id, text: `${prefix}${c.id}` }));
+  ts.finish();
+}
+const stackText = (env) => layerOf(env).stack.textContent;
+const lastRender = (env) => { const r = env.by('render').pop(); return r ? r.data : null; };
+// 只觸發延遲剛好 ms 的計時器（小段的 60 秒總期限）
+function fireTimersOf(env, ms) {
+  const list = [...env.clock.timers.entries()].filter(([, t]) => t.ms === ms);
+  for (const [h] of list) env.clock.timers.delete(h);
+  for (const [, t] of list) t.fn();
+  return list.length;
+}
+const notStopped = (env) => env.by('sched-status').every((d) => d.data.state !== 'stopped');
+
+test('首幾句：目前段交件收到 202（沒命中快取）→ 緊接送從播放位置起 6 句的 urgent 小段，前文是本段前面 5 句、同一份對照表與作品名；完整段的句子與邊界不變；診斷不含字幕與號碼牌', async () => {
+  const secret = '2a'.repeat(32);
+  const { env } = await openFirstLines(secret, { ttml: SPK, title: '作品A', at: 10.5 });
+  const ts = env.tickets;
+  assert.equal(glOf(env).length, 1, '有說話者：先要對照表，回來才送段落');
+  const subs = ts.submits();
+  assert.deepEqual(subs.slice(0, 3).map((r) => [r.body.cues[0].id, r.body.cues.length, r.body.urgent === true]),
+    [['c1', 30, false], ['c11', 6, true], ['c31', 30, false]], '小段緊接在目前段之後、排在下一段之前');
+  const [full, small] = subs;
+  const parsed = PURE.parseTtml(SPK).cues;
+  assert.deepEqual(full.body.cues, PURE.chunkCues(parsed).chunks[0].cues, '完整段＝原本的切段');
+  assert.deepEqual(small.body.cues, full.body.cues.slice(10, 16), '從播放位置那句（第 11 句）起 6 句');
+  assert.deepEqual(small.body.context, parsed.slice(5, 10).map((c) => ({ text: c.text })), '前文＝本段前面最近 5 句');
+  assert.equal(small.body.title, '作品A');
+  assert.equal(full.body.title, '作品A');
+  assert.deepEqual(small.body.glossary, SPK_TABLE);
+  assert.deepEqual(full.body.glossary, SPK_TABLE);
+  assert.equal(small.body.targetLang, full.body.targetLang);
+  assert.equal(small.opts.headers['X-Token'], secret);
+  const gen = env.by('session-new')[0].data.gen;
+  assert.deepEqual(env.by('first-lines-send').map((d) => d.data), [{ gen, chunk: 0, offset: 10, cues: 6, context: 5 }]);
+  await finishTickets(env);
+  assert.equal(schedState(env), 'done');
+  assert.deepEqual(fullSubmits(ts).map((r) => r.body.cues[0].id), ['c1', 'c31', 'c61'], '完整段照常全部送出');
+  assert.equal(smallSubmits(ts).length, 1);
+  const done = env.by('first-lines-done').map((d) => d.data);
+  assert.equal(done.length, 1);
+  assert.ok(Number.isInteger(done[0].ms));
+  assert.deepEqual({ ...done[0], ms: 0 }, { gen, chunk: 0, cues: 6, applied: 6, ms: 0, ok: true, status: 200, failure: null, code: null, xCache: 'MISS' });
+  assert.deepEqual(env.by('chunk-done').map((d) => [d.data.chunk, d.data.cues, d.data.ok]), [[0, 30, true], [1, 30, true], [2, 2, true]]);
+  const all = JSON.stringify(env.logs);
+  for (const t of ts.jobs.keys()) assert.ok(!all.includes(t), '診斷不含號碼牌');
+  assert.ok(!all.includes(secret));
+  assert.ok(!all.includes('作品A'));
+  noGlossaryLeak(env);
+  assert.deepEqual(ts.invalid, []);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('首幾句：小段先回 → 立刻顯示譯文、狀態標籤仍是「翻譯中」；完整段後回（譯文不同）→ 小段那 6 句不換字、其餘補上、目前段算翻好', async () => {
+  const secret = '2b'.repeat(32);
+  const { env, video } = await openFirstLines(secret, { at: 0.5 });
+  const ts = env.tickets;
+  const tS = smallTicket(ts);
+  const t0 = fullTicket(ts, 'c1');
+  assert.ok(tS && t0);
+  assert.equal(statusOf(env), 'Translating 0/3');
+  finishWith(ts, tS, '先');
+  await settle(env);
+  assert.deepEqual([lastRender(env).ids, lastRender(env).translated], [['c1'], [1]], '小段回來就顯示');
+  assert.ok(stackText(env).includes('先c1'));
+  assert.equal(statusOf(env), 'Translating 0/3', '目前段還沒翻好：標籤不收起');
+  assert.equal(env.by('first-lines-done').pop().data.applied, 6);
+  assert.deepEqual(env.by('chunk-done'), []);
+  finishWith(ts, t0, '全');
+  await settle(env);
+  assert.deepEqual(env.by('chunk-done').map((d) => [d.data.chunk, d.data.ok]), [[0, true]]);
+  assert.equal(statusOf(env), '', '目前段翻好 → 收起');
+  assert.ok(stackText(env).includes('先c1') && !stackText(env).includes('全c1'), '畫面上的譯文不被完整段換掉');
+  await playTo(env, video, 5.5);
+  assert.deepEqual(lastRender(env).ids, ['c6']);
+  assert.ok(stackText(env).includes('先c6'), '小段的最後一句也保留');
+  await playTo(env, video, 6.5);
+  assert.deepEqual(lastRender(env).ids, ['c7']);
+  assert.ok(stackText(env).includes('全c7'), '小段以外的句子用完整段的譯文');
+  assert.deepEqual(env.by('first-lines-abort'), []);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('首幾句：完整段比小段先回 → 在途小段作廢（chunk-done）、號碼牌請伺服器丟掉；小段遲到不寫入、不蓋完整段', async () => {
+  const secret = '2c'.repeat(32);
+  const { env } = await openFirstLines(secret, { at: 0.5 });
+  const ts = env.tickets;
+  const tS = smallTicket(ts);
+  finishWith(ts, fullTicket(ts, 'c1'), '全');
+  await settle(env);
+  const ab = env.by('first-lines-abort').map((d) => d.data);
+  assert.deepEqual(ab.map((d) => [d.chunk, d.why]), [[0, 'chunk-done']]);
+  assert.ok(Number.isInteger(ab[0].ms));
+  assert.ok(stackText(env).includes('全c1'));
+  finishWith(ts, tS, '先');   // 小段遲到
+  ts.releasePolls();
+  await settle(env);
+  assert.deepEqual(env.by('first-lines-done'), [], '作廢後的結果不處理');
+  assert.ok(stackText(env).includes('全c1') && !stackText(env).includes('先c1'));
+  assert.ok(ts.dropped.includes(tS), '作廢的小段號碼牌隨下一筆請求帶 drop');
+  await finishTickets(env);
+  assert.equal(schedState(env), 'done');
+  assert.deepEqual(ts.invalid, []);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('首幾句：小段失敗（500／401／連不上／逾時／60 秒總期限／格式不對）→ 靜默放棄：只記 first-lines-done，不停止、不提示、不比對通行碼、不問 /health；完整段照常翻完', async () => {
+  const cases = [
+    ['500', (rec) => reply(rec, 500, { error: { code: 'INTERNAL', message: 'x' } }), { status: 500, failure: null, code: 'INTERNAL', xCache: null }],
+    ['401', (rec) => reply(rec, 401, { error: { code: 'UNAUTHORIZED', message: 'x' } }), { status: 401, failure: null, code: 'UNAUTHORIZED', xCache: null }],
+    ['network', (rec) => rec.opts.onerror({}), { status: 0, failure: 'network', code: null, xCache: null }],
+    ['timeout', (rec) => rec.opts.ontimeout({}), { status: 0, failure: 'timeout', code: null, xCache: null }],
+    ['deadline', null, { status: 0, failure: 'timeout', code: null, xCache: null }],
+    ['schema', (rec) => reply(rec, 200, { status: 'done', cues: [{ id: 'zz', text: 'x' }] }), { status: 200, failure: 'schema', code: 'SCHEMA_MISMATCH', xCache: 'MISS' }],
+  ];
+  let n = 0;
+  for (const [label, act, want] of cases) {
+    const secret = (0x30 + n++).toString(16).repeat(32);
+    const before = (e) => {
+      if (!act) return;
+      e.tickets.intercept = (rec) => {
+        if (rec.path !== SUBMIT_PATH || !isFirstLines(rec)) return false;
+        act(rec);
+        return true;
+      };
+    };
+    const { env } = await openFirstLines(secret, { at: 0.5, before });
+    const ts = env.tickets;
+    if (label === 'deadline') {
+      assert.ok(smallTicket(ts), '小段拿到號碼牌、伺服器一直沒翻完');
+      assert.equal(fireTimersOf(env, 60 * 1000), 1, '小段自己的總期限 60 秒');
+      await settle(env);
+    }
+    const done = env.by('first-lines-done').map((d) => d.data);
+    assert.equal(done.length, 1, label);
+    assert.deepEqual({ ...done[0], ms: 0, gen: 0 }, { gen: 0, chunk: 0, cues: 6, applied: 0, ms: 0, ok: false, ...want }, label);
+    assert.equal(schedState(env), 'translating', `${label}：排程狀態不變`);
+    assert.ok(notStopped(env), label);
+    assert.deepEqual(errorToasts(env), [], `${label}：不提示`);
+    assert.ok(!env.clock.delays().includes(15000), `${label}：不比對通行碼、不問 /health`);
+    assert.deepEqual(env.by('auth-recheck'), [], label);
+    await finishTickets(env);
+    assert.equal(schedState(env), 'done', `${label}：完整段照常翻完`);
+    assert.deepEqual(env.by('chunk-done').map((d) => d.data.ok), [true, true, true], label);
+    assert.ok(stackText(env).includes('譯c1'), label);
+    assert.equal(env.requests.filter((r) => r.path === '/health').length, 0, label);
+    assert.ok(!JSON.stringify(env.logs).includes(secret), label);
+    assert.deepEqual(ts.invalid, [], label);
+    assert.deepEqual(env.by('error'), [], label);
+  }
+});
+
+test('首幾句：在途小段遇跳轉／換片（emptied）／偏移換段（recheck）→ 立刻作廢；遲到的回應（底層 abort 不回呼）不寫入譯文、也不進新世代', async () => {
+  // 跳轉：段內跳到第 6 句
+  {
+    const secret = '3a'.repeat(32);
+    const { env, video } = await openFirstLines(secret, { at: 0.5, quietAbort: true });
+    const ts = env.tickets;
+    const tS = smallTicket(ts);
+    await seekTo(env, video, 5.5);
+    assert.deepEqual(env.by('first-lines-abort').map((d) => [d.data.chunk, d.data.why]), [[0, 'seek']]);
+    finishWith(ts, tS, '先');
+    ts.releasePolls();
+    await settle(env);
+    assert.deepEqual(env.by('first-lines-done'), []);
+    const r = lastRender(env);
+    assert.ok(!r || r.translated.every((x) => x === 0), '遲到的小段不寫入');
+    assert.ok(!stackText(env).includes('先'));
+    await finishTickets(env);
+    await playTo(env, video, 5.6);
+    assert.ok(stackText(env).includes('譯c6') && !stackText(env).includes('先c6'));
+    assert.equal(smallSubmits(ts).length, 1, '跳轉後不再送');
+    assert.deepEqual(env.by('error'), []);
+  }
+  // 換片：emptied 開新世代
+  {
+    const secret = '3b'.repeat(32);
+    const { env, video } = await openFirstLines(secret, { at: 0.5, quietAbort: true });
+    const ts = env.tickets;
+    const tS = smallTicket(ts);
+    video.dispatch('emptied');
+    await settle(env);
+    assert.deepEqual(env.by('first-lines-abort').map((d) => [d.data.chunk, d.data.why]), [[0, 'emptied']]);
+    finishWith(ts, tS, '先');
+    ts.releasePolls();
+    ts.finishAll();
+    await settle(env);
+    assert.deepEqual(env.by('first-lines-done'), []);
+    assert.ok(!stackText(env).includes('先'));
+    // 新一集：同一份字幕命中不了的段照樣有一次機會（新工作階段）
+    await (await env.win.fetch('https://h.example/x.ttml2')).text();
+    await settle(env, 10);
+    assert.equal(env.by('session-new').length, 2);
+    assert.deepEqual(env.by('error'), []);
+  }
+  // 偏移換段：段尾（29.5 秒，小段只剩第 30 句）按 Alt＋逗號提早 0.5 秒 → 校正後位置進第 2 段
+  {
+    const secret = '3c'.repeat(32);
+    const { env } = await openFirstLines(secret, { at: 29.5, quietAbort: true });
+    const ts = env.tickets;
+    assert.deepEqual(env.by('first-lines-send').map((d) => [d.data.chunk, d.data.offset, d.data.cues, d.data.context]), [[0, 29, 1, 5]], '段尾不足 6 句：只送到段尾');
+    const small = ts.submits()[1];
+    assert.deepEqual([small.body.urgent, small.body.cues.map((c) => c.id)], [true, ['c30']]);
+    const tS = ticketsWhere(ts, (j) => j.urgent && j.body.cues.length === 1)[0];
+    pressKey(env, '<');
+    await settle(env);
+    assert.deepEqual(env.by('first-lines-abort').map((d) => [d.data.chunk, d.data.why]), [[0, 'recheck']]);
+    finishWith(ts, tS, '先');
+    ts.releasePolls();
+    await settle(env);
+    assert.deepEqual(env.by('first-lines-done'), []);
+    assert.equal(env.by('first-lines-send').length, 1);
+    assert.deepEqual(env.by('error'), []);
+  }
+});
+
+test('首幾句：第一段命中快取 → 不送、機會保留；跳到沒命中的段（202）→ 送一次；再跳到另一個沒命中的段 → 不再送', async () => {
+  const secret = '3d'.repeat(32);
+  const { env, video } = await openFirstLines(secret, { ttml: BIG, concurrency: 1, before: (e) => seedCache(e.tickets, 0) });
+  const ts = env.tickets;
+  assert.deepEqual(env.by('chunk-done').map((d) => [d.data.chunk, d.data.xCache]), [[0, 'HIT']]);
+  assert.deepEqual(ts.submits().map((r) => [r.body.cues[0].id, r.body.cues.length]), [['c1', 30], ['c31', 30]], '不是目前段的第 2 段拿到號碼牌也不送小段');
+  assert.deepEqual(env.by('first-lines-send'), []);
+  await seekTo(env, video, 90.5);   // 第 4 段（還沒送）
+  ts.releasePolls();
+  await settle(env, 8);
+  assert.deepEqual(env.by('first-lines-send').map((d) => [d.data.chunk, d.data.offset, d.data.cues, d.data.context]), [[3, 0, 6, 5]]);
+  assert.deepEqual(smallSubmits(ts).map((r) => r.body.cues.map((c) => c.id)), [['c91', 'c92', 'c93', 'c94', 'c95', 'c96']]);
+  assert.deepEqual(smallSubmits(ts)[0].body.context.map((c) => c.text), ['句85', '句86', '句87', '句88', '句89'], '段首：前文＝段的前文');
+  await seekTo(env, video, 60.5);   // 第 3 段（也還沒送）
+  ts.releasePolls();
+  await settle(env, 8);
+  assert.deepEqual(env.by('first-lines-abort').map((d) => [d.data.chunk, d.data.why]), [[3, 'seek']]);
+  assert.ok(fullSubmits(ts).some((r) => r.body.cues[0].id === 'c61' && r.body.urgent === true), '跳轉目標段照常帶 urgent 送出');
+  assert.equal(env.by('first-lines-send').length, 1, '用掉之後不再送');
+  await finishTickets(env, 30);
+  assert.equal(schedState(env), 'done');
+  assert.equal(smallSubmits(ts).length, 1);
+  assert.deepEqual(ts.invalid, []);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('首幾句：送出目前段後跳到已翻好的段（排程器留著原本在途的那段）→ 原段晚到的 202 不送小段、機會保留；之後跳到沒命中的段回 202 → 送小段', async () => {
+  const secret = '3e'.repeat(32);
+  let parked = null;
+  const before = (e) => {
+    seedCache(e.tickets, 1);
+    e.tickets.intercept = (rec) => {
+      if (parked || rec.path !== SUBMIT_PATH || rec.body.cues[0].id !== 'c91') return false;
+      parked = rec;   // 第 4 段的交件先不回
+      return true;
+    };
+  };
+  const { env, video } = await openFirstLines(secret, { ttml: BIG, concurrency: 1, at: 30.5, before });
+  const ts = env.tickets;
+  assert.deepEqual(env.by('chunk-done').map((d) => [d.data.chunk, d.data.xCache]), [[1, 'HIT']], '第 2 段命中快取');
+  await seekTo(env, video, 90.5);   // 第 4 段：送出（交件還沒回）
+  ts.releasePolls();
+  await settle(env, 8);
+  assert.ok(parked, '第 4 段的交件在飛');
+  assert.equal(parked.body.urgent, true);
+  await seekTo(env, video, 30.5);   // 跳回已翻好的第 2 段：第 4 段留在飛
+  assert.equal(parked.aborted, false);
+  ts.intercept = null;
+  ts.handle(parked);                // 晚到的 202
+  await settle(env, 8);
+  assert.ok(ts.pendingTickets().length >= 1);
+  assert.deepEqual(env.by('first-lines-send'), [], '已經不是目前段 → 不送');
+  await seekTo(env, video, 0.5);    // 第 1 段（還沒送）
+  ts.releasePolls();
+  await settle(env, 8);
+  assert.deepEqual(env.by('first-lines-send').map((d) => [d.data.chunk, d.data.offset, d.data.cues]), [[0, 0, 6]], '機會還在');
+  assert.deepEqual(smallSubmits(ts).map((r) => r.body.cues[0].id), ['c1']);
+  await finishTickets(env, 30);
+  assert.equal(schedState(env), 'done');
+  assert.deepEqual(ts.invalid, []);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('首幾句：片頭廣告中就抓到字幕 → 廣告中的目前段拿到號碼牌也不送（不算用掉）；廣告結束套暫定偏移、目前段換成第 1 段重送 → 回 202 送小段', async () => {
+  const secret = '3f'.repeat(32);
+  const env = makeEnv({ href: DETAIL, gmStore: store(secret), pageFetch: async () => new Response(SYNC_TTML, { status: 200 }), tickets: 'on' });
+  const { player, video } = await openPlaying(env, secret);
+  await playTo(env, video, 0.4);
+  const ad = addAd(env, player);
+  await playTo(env, video, 0.4);
+  for (let t = 10; t <= 130; t += 10) await playTo(env, video, t);
+  await (await env.win.fetch('https://h.example/sync.ttml2')).text();
+  await settle(env, 8);
+  const ts = env.tickets;
+  assert.equal(ts.submits()[0].body.cues[0].id, 'c31', '廣告中：照播放時間從第 2 段送');
+  assert.ok(env.by('ticket').some((d) => d.data.op === 'submit' && d.data.status === 202), '目前段拿到號碼牌');
+  assert.deepEqual(env.by('first-lines-send'), [], '廣告中不送');
+  assert.equal(smallSubmits(ts).length, 0);
+  for (let t = 140; t <= 160; t += 10) await playTo(env, video, t);
+  ad.remove();
+  await playTo(env, video, 160.4);
+  assert.equal(env.by('align').pop().data.why, 'ad-provisional');
+  ts.releasePolls();
+  await settle(env, 8);
+  assert.deepEqual(env.by('first-lines-send').map((d) => [d.data.chunk, d.data.offset, d.data.cues, d.data.context]), [[0, 0, 6, 0]], '廣告結束後第一次送出目前段 → 送小段');
+  assert.deepEqual(smallSubmits(ts).map((r) => r.body.cues.map((c) => c.id)), [['c1', 'c2', 'c3', 'c4', 'c5', 'c6']]);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('首幾句：同步模式（伺服器不支援號碼牌，404）→ 不送小段；concurrency 1 → 完整段回 202 後照樣送小段（urgent 用伺服器的臨時名額）', async () => {
+  {
+    const secret = '4a'.repeat(32);
+    const { env } = await openFirstLines(secret, { at: 0.5, tickets: 'off' });
+    assert.deepEqual(env.tickets.reqs.map((r) => [r.path, r.body.cues.length]), [[SUBMIT_PATH, 30]]);
+    for (let k = 0; k < 4 && schedState(env) !== 'done'; k++) {
+      for (const r of trOf(env)) if (!r.answered) { r.answered = true; okReply(r); }
+      await settle(env);
+    }
+    assert.equal(schedState(env), 'done');
+    assert.deepEqual(trOf(env).map((r) => r.body.cues.length), [30, 30, 1], '同步端點只送完整段');
+    assert.deepEqual(env.by('first-lines-send'), []);
+    assert.deepEqual(env.by('error'), []);
+  }
+  {
+    const secret = '4b'.repeat(32);
+    const { env } = await openFirstLines(secret, { at: 0.5, concurrency: 1 });
+    const ts = env.tickets;
+    assert.deepEqual(ts.submits().map((r) => [r.body.cues[0].id, r.body.cues.length, r.body.urgent === true]), [['c1', 30, false], ['c1', 6, true]]);
+    assert.deepEqual(fullSubmits(ts).map((r) => r.body.cues[0].id), ['c1'], '完整段在飛上限仍是 1');
+    assert.equal(env.by('first-lines-send').length, 1);
+    await finishTickets(env);
+    assert.equal(schedState(env), 'done');
+    assert.equal(env.by('first-lines-done').pop().data.ok, true);
+    assert.deepEqual(ts.invalid, []);
+    assert.deepEqual(env.by('error'), []);
+  }
+});
+
+test('首幾句：concurrency 4、5 段 → 第 1 筆交件是完整段 0（不是 urgent）、202 後第 2 筆是 6 句小段（urgent，插在完整段 1–3 之前）；完整段 1–3 照常送出、全部翻完', async () => {
+  const secret = '4c'.repeat(32);
+  const { env } = await openFirstLines(secret, { ttml: BIG, concurrency: 4 });
+  const ts = env.tickets;
+  assert.deepEqual(ts.submits().map((r) => [r.body.cues[0].id, r.body.cues.length, r.body.urgent === true]),
+    [['c1', 30, false], ['c1', 6, true], ['c31', 30, false], ['c61', 30, false], ['c91', 30, false]]);
+  await finishTickets(env, 20);
+  assert.equal(schedState(env), 'done');
+  assert.deepEqual(env.by('chunk-done').map((d) => [d.data.chunk, d.data.ok]), [[0, true], [1, true], [2, true], [3, true], [4, true]]);
+  assert.equal(env.by('first-lines-done').pop().data.applied, 6);
+  assert.equal(smallSubmits(ts).length, 1);
+  assert.deepEqual(ts.invalid, []);
+  assert.deepEqual(env.by('error'), []);
 });
 
 test('懸浮球：Prime Video 播放器開著（dv-player-fullscreen，不是瀏覽器全螢幕）時隱藏、關掉或播放器被移除後恢復；瀏覽器全螢幕照舊；一般網頁沒有這條路徑', async () => {

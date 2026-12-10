@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.43
+// @version      0.15.44
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.43';
+const VERSION = '0.15.44';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -759,6 +759,9 @@ const CHUNK_MAX_CHARS = 6000;
 const CUE_MAX_CHARS = 2000;
 const CONTEXT_MAX_CUES = 5;
 const CONTEXT_MAX_CHARS = 1000;
+// 首幾句搶先翻譯：目前段交件拿到號碼牌（沒命中快取）時，另送從播放位置起最多幾句的優先小段；小段自己的總期限
+const FIRST_LINES_MAX_CUES = 6;
+const FIRST_LINES_TIMEOUT_MS = 60 * 1000;
 const RETRY_DELAY_MS = 3000;
 const BACKOFF_BASE_MS = Object.freeze([5000, 10000, 20000, 30000, 30000, 30000]);
 const BACKOFF_JITTER = 0.2;
@@ -823,6 +826,29 @@ function chunkIndexAt(chunks, tMs) {
     if (chunks[i] && t < chunks[i].end) return i;
   }
   return chunks.length - 1;
+}
+
+// 首幾句小段：從段內第一句還沒播完（end > t）的句子起取最多 maxCues 句，前文照 chunkCues 的規則（前段留下的＋本段前面的句子）。
+// 不改段本身也不改切段；整段本來就不超過上限、或段內句子都播完了 → null（不另送）
+function buildFirstLinesChunk(cues, chunk, tMs, maxCues) {
+  const limit = Number.isInteger(maxCues) && maxCues > 0 ? maxCues : FIRST_LINES_MAX_CUES;
+  if (!chunk || !Array.isArray(chunk.cues) || chunk.cues.length <= limit) return null;
+  const t = Number(tMs);
+  let startIdx = 0;
+  if (Number.isFinite(t)) {
+    const endOf = new Map();
+    for (const c of Array.isArray(cues) ? cues : []) {
+      if (c && typeof c === 'object' && !endOf.has(c.id)) endOf.set(c.id, c.end);
+    }
+    // 沒有結束時間的句子當作還沒播完
+    startIdx = chunk.cues.findIndex((c) => !(Number(endOf.get(c.id)) <= t));
+    if (startIdx === -1) return null;
+  }
+  const slice = chunk.cues.slice(startIdx, startIdx + limit);
+  if (slice.length === 0) return null;
+  const prev = (Array.isArray(chunk.context) ? chunk.context : []).map((c) => c.text)
+    .concat(chunk.cues.slice(0, startIdx).map((c) => c.text));
+  return { index: chunk.index, startOffset: startIdx, cues: slice, context: buildContext(prev) };
 }
 
 function clampIndex(i, n) {
@@ -1234,9 +1260,10 @@ function isValidPartial(p) {
     Array.isArray(p.items) && p.items.every((it) => isObj(it) && typeof it.id === 'string' && typeof it.text === 'string');
 }
 
-// request(path, body, timeoutMs, cb) 回可 abort() 的控制柄。對外：send(body, { urgent, deadlineMs, onProgress }) → { promise, abort, promote }。
+// request(path, body, timeoutMs, cb) 回可 abort() 的控制柄。對外：send(body, { urgent, deadlineMs, onProgress, onPending }) → { promise, abort, promote }。
 // onProgress（選填，網頁翻譯「翻好一段先顯示」）：取件時帶 seen，還在等的號碼牌有更新的進度就呼叫 onProgress({ attempt, version, items })；
 // 沒有任何一筆帶 onProgress 時取件內容和以前逐字相同
+// onPending（選填，影片字幕「首幾句搶先翻譯」）：交件第一次收到 202 拿到號碼牌時同步呼叫一次（命中快取、錯誤、已放棄都不呼叫）
 // 選填：submitPath／pollPath／resultField（不傳＝字幕）、validResult（預設 Array.isArray）、
 // flushDrops（圖片：沒號碼牌可取件時也送出待丟的、reset 不清掉）
 function createTicketTransport(deps) {
@@ -1387,6 +1414,11 @@ function createTicketTransport(deps) {
         job.ticket = json.ticket;
         held.set(json.ticket, job);
         if (job.promoteLate) addUnique(urgentList, json.ticket);
+        // 選填 onPending：這筆第一次拿到號碼牌（沒命中快取）的當下通知一次；重新交件再拿到不重複通知
+        if (job.onPending && !job.pendingNotified) {
+          job.pendingNotified = true;
+          try { job.onPending(); } catch (_) { /* 不影響傳輸 */ }
+        }
         return;
       }
       if (json && r.status === 200 && json.status === 'done' && validResult(json[resultField])) {
@@ -1487,6 +1519,7 @@ function createTicketTransport(deps) {
       body, urgent: !!(opts && opts.urgent), state: 'queued', ticket: null, reissued: false,
       promoteLate: false, settled: false, timer: null, resolve: null, reject: null,
       onProgress: opts && typeof opts.onProgress === 'function' ? opts.onProgress : null, seenV: 0, attemptBase: 0,
+      onPending: opts && typeof opts.onPending === 'function' ? opts.onPending : null, pendingNotified: false,
     };
     const promise = new Promise((resolve, reject) => { job.resolve = resolve; job.reject = reject; });
     const myGen = gen;
@@ -5086,6 +5119,9 @@ const pure = {
   TITLE_MAX_CHARS,
   chunkCues,
   chunkIndexAt,
+  FIRST_LINES_MAX_CUES,
+  FIRST_LINES_TIMEOUT_MS,
+  buildFirstLinesChunk,
   // 人名對照表
   SPEAKER_MAX_CHARS,
   SPEAKERS_MAX_ITEMS,
@@ -6455,6 +6491,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       glossaryState: 'none',       // none｜pending｜ready｜failed
       glossaryAsked: false,        // 一個工作階段只要一次（失敗、逾時、被取消都不再要）
       glossaryReq: null,           // 還沒回來的對照表請求 { dead, ctrl }
+      // 首幾句搶先翻譯（號碼牌模式）：一個工作階段最多送一次，小段真的送出才算用掉
+      firstLinesArmed: true,
+      firstLinesReq: null,         // 還沒回來的小段 { dead, ctrl, chunk, t1 }
+      firstLinesIds: new Set(),    // 由小段填入的句子 id（完整段回來時不覆蓋，畫面不換字）
       toasts: new Set(),
       native: 'on',
       nativeAnchorMs: null,        // 最近一次跳轉／開始播放／工作階段開始時的原始影片時間（毫秒）
@@ -6612,6 +6652,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   function newGeneration(reason) {
     const old = S;
     if (abortGlossary(old)) diag('glossary-abort', { gen: old.gen, why: reason });
+    abortFirstLines(old, reason);
     if (old.scheduler) old.scheduler.stop();
     clearHealthPoll();
     clearAuthWatch();
@@ -6804,7 +6845,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   function recheckChunk(before) {
     if (!S.scheduler || S.chunks.length === 0) return;
     const now = currentChunk();
-    if (now !== before) S.scheduler.seek(now);
+    if (now !== before) {
+      abortFirstLines(S, 'recheck');
+      S.scheduler.seek(now);
+    }
   }
 
   // force：使用者重新開啟或重設通行碼時，連因錯誤停止的也重新開始
@@ -6878,6 +6922,17 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return true;
   }
 
+  // 取消還沒回來的首幾句小段：先作廢再 abort（abort 可能同步回呼）。回 true＝有取消
+  function abortFirstLines(sess, why) {
+    if (!sess || !sess.firstLinesReq) return false;
+    const req = sess.firstLinesReq;
+    sess.firstLinesReq = null;
+    req.dead = true;
+    try { if (req.ctrl && typeof req.ctrl.abort === 'function') req.ctrl.abort(); } catch (_) { /* 忽略 */ }
+    diag('first-lines-abort', { gen: sess.gen, chunk: req.chunk, why: String(why || ''), ms: Math.round(performance.now() - req.t1) });
+    return true;
+  }
+
   // ---- 從哪一段開始（計畫 4.5）：已在播就立刻，否則等 playing／seeked／timeupdate，另加 2 秒保險 ----
   function positionReady() {
     if (posKnown) return true;
@@ -6914,6 +6969,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     clearHealthPoll();
     clearAuthWatch();
     clearPosWait();
+    abortFirstLines(S, reason);
     if (!S.scheduler) return;
     S.scheduler.stop();
     const st = S.scheduler.getState();
@@ -6987,8 +7043,16 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     // 已作廢（排程器 abort 過）：不改狀態、不發診斷、不退回同步
     let dead = false;
     let inner = null;   // 目前在用的底層控制柄（傳輸層，或退回後的同步送法）
+    // 首幾句搶先翻譯：這一段是目前播放位置所在的段、還沒用掉機會、不在廣告中、比小段長 → 拿到號碼牌（沒命中快取）時另送小段。
+    // 不看在飛上限：伺服器給 urgent 一個臨時名額，不佔一般段的
+    const wantFirstLines = S.gen === gen && S.firstLinesArmed && !S.firstLinesReq && !adOn
+      && chunk.cues.length > FIRST_LINES_MAX_CUES && chunk.index === currentChunk();
+    // 收到 202 的當下再確認一次：跳轉後被排程器留下的在途段晚到 202 時，它已經不是目前段
+    const onPending = wantFirstLines ? guard(() => {
+      if (!dead && S.gen === gen && S.firstLinesArmed && !adOn && chunk.index === currentChunk()) sendFirstLines(chunk, gen);
+    }, 'first-lines') : undefined;
     const promise = new Promise((resolve, reject) => {
-      const tk = transport.send(body, { urgent: !!(opts && opts.urgent) });
+      const tk = transport.send(body, { urgent: !!(opts && opts.urgent), onPending });
       inner = tk;
       tk.promise.then((res) => {
         if (dead) { reject({ kind: 'abort' }); return; }
@@ -7029,6 +7093,55 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         try { if (inner && typeof inner.promote === 'function') inner.promote(); } catch (_) { /* 忽略 */ }
       },
     };
+  }
+
+  // 首幾句小段：不經排程器（不佔在飛上限、不改排程狀態），帶 urgent 與自己的總期限。
+  // 成功只填還沒有譯文的句子；失敗一律靜默放棄（不動排程狀態、通行碼比對基準、提示、輪詢），完整段照常補上
+  function sendFirstLines(chunk, gen) {
+    if (S.gen !== gen || life.isDead() || !S.firstLinesArmed || S.firstLinesReq || S.doneChunks.has(chunk.index) || transport.supported() === false) return;
+    const small = buildFirstLinesChunk(S.cues, chunk, mediaTimeMs());
+    if (!small) return;   // 不算用掉
+    S.firstLinesArmed = false;
+    const sess = S;
+    const body = chunkBody(small);
+    const t1 = performance.now();
+    const req = { dead: false, ctrl: null, chunk: small.index, t1 };
+    sess.firstLinesReq = req;
+    diag('first-lines-send', { gen, chunk: small.index, offset: small.startOffset, cues: small.cues.length, context: small.context.length });
+    const live = () => !req.dead && S === sess && S.gen === gen && sess.firstLinesReq === req;
+    const tk = transport.send(body, { urgent: true, deadlineMs: FIRST_LINES_TIMEOUT_MS });
+    req.ctrl = tk;
+    tk.promise.then(guard((res) => {
+      if (!live()) return;
+      sess.firstLinesReq = null;
+      const ms = Math.round(performance.now() - t1);
+      const cues = matchTranslated(small, res);
+      let applied = 0;
+      if (cues) {
+        for (const c of cues) {
+          if (sess.translations.has(c.id)) continue;   // 完整段已先填好：不覆蓋
+          sess.translations.set(c.id, c.text);
+          sess.firstLinesIds.add(c.id);
+          applied++;
+        }
+      }
+      diag('first-lines-done', {
+        gen, chunk: small.index, cues: small.cues.length, applied, ms, ok: !!cues, status: 200,
+        failure: cues ? null : 'schema', code: cues ? null : 'SCHEMA_MISMATCH', xCache: res && res.cached ? 'HIT' : 'MISS',
+      });
+      if (applied > 0) refresh();
+    }, 'first-lines-done'), guard((err) => {
+      if (!live()) return;
+      sess.firstLinesReq = null;
+      const e = isObj(err) ? err : { kind: 'network' };
+      if (e.kind === 'abort') return;
+      const ms = Math.round(performance.now() - t1);
+      diag('first-lines-done', {
+        gen, chunk: small.index, cues: small.cues.length, applied: 0, ms, ok: false,
+        status: Number(e.status) || 0, failure: e.kind === 'http' ? null : String(e.kind || 'network'),
+        code: typeof e.code === 'string' && e.code ? e.code : null, xCache: null,
+      });
+    }, 'first-lines-fail'));
   }
 
   // 同步送法（0.3.x 起的 POST /translate/subtitles：一筆請求等到翻完）
@@ -7074,8 +7187,11 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const m = S.chunkMeta.get(i) || {};
     const chunk = S.chunks[i];
     if (r.ok) {
-      for (const c of r.cues) S.translations.set(c.id, c.text);
+      // 小段先填好的句子不覆蓋（畫面上正在顯示的譯文不換字）
+      for (const c of r.cues) if (!S.firstLinesIds.has(c.id)) S.translations.set(c.id, c.text);
       S.doneChunks.add(i);
+      // 完整段先回：同一段的小段作廢（遲到也不寫）
+      if (S.firstLinesReq && S.firstLinesReq.chunk === i) abortFirstLines(S, 'chunk-done');
     }
     diag('chunk-done', {
       gen: S.gen,
@@ -7409,6 +7525,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     markNativeAnchor(true);
     resetAlignSamples();
     onPositionKnown('seeked');
+    abortFirstLines(S, 'seek');
     if (S.scheduler) {
       S.seeked = true;
       S.scheduler.seek(currentChunk());
@@ -8086,6 +8203,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         if (el) diag('hide-style', { action: 'remove', reason: 'teardown' });
       },
       () => { if (S.scheduler) S.scheduler.stop(); },
+      () => abortFirstLines(S, 'teardown'),
       () => transport.reset(),
       () => abortGlossary(S),
       () => clearHealthPoll(),
