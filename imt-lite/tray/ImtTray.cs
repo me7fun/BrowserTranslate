@@ -1519,7 +1519,9 @@ namespace ImtTray
         public static string MenuNeedsRestore(string from) { return "更新沒有完成：" + from + " 讀不進現在的設定，伺服器沒有啟動"; }
         public const string LockBusy = "另一個安裝、移除或更新正在進行，這次先不更新；等它結束再試一次。";
         public const string LockBusyLater = "另一個安裝、移除或更新正在進行，這次先不處理；等它結束後重新開啟圖示。";
-        public const string Pending ="上一次的更新還沒收尾，這次先不更新；請結束圖示再重新開啟，它會先把上一次的更新處理完。";
+        // 還原設定時拿不到更新鎖：圖示不退出、選單的還原項目還在
+        public const string LockBusyRestore = "另一個安裝、移除或更新正在進行，這次先不還原設定；等它結束後再按一次「還原更新前的設定並啟動…」。";
+        public const string Pending = "上一次的更新還沒收尾，這次先不更新；請結束圖示再重新開啟，它會先把上一次的更新處理完。";
         public const string ExternalServer = "連接埠被另一個伺服器（不是這個圖示啟動的）占用，沒辦法確認新版能不能正常啟動；請先關掉它";
         public static string UpToDate(string cur) { return "已經是最新版（" + (cur ?? "版本不明") + "）。"; }
         public static string Available(string v) { return "有新版 " + v + "：在右下角的 imt-lite 圖示選單選「" + MenuUpdateTo(v) + "」。"; }
@@ -2099,7 +2101,8 @@ namespace ImtTray
         {
             try
             {
-                if (!TakeLockWait()) return LockBusyResult(false);   // 設定與紀錄都不動；選單的「還原…」還在，稍後可以再按
+                // 設定與紀錄都不動；圖示不退出、選單的「還原…」還在，稍後可以再按
+                if (!TakeLockWait()) return UpdateResult.Of(UpdateOutcome.Skipped, UpdateText.LockBusyRestore, null, false, false);
                 UpdateTxn t = Load();
                 if (t == null || t.Phase != UpdateTxn.NeedsRestore || !IsMine(t.From)) return Nothing(false);
                 string backup = t.Backup == null ? null : Path.Combine(p.DataDir, t.Backup);

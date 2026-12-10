@@ -607,6 +607,7 @@ $R = @{ u = ${R('$res')} }`);
 // ---------------------------------------------------------------------------
 // W2：拿不到更新鎖（安裝或移除在進行）時，Resume／RestoreConfig／交接逾時的回復都不做任何改動
 // （current.json、update.json、設定檔、設定備份、版本資料夾前後都一樣），提示等它結束後重新開啟圖示
+// （RestoreConfig 例外：圖示不退出、還原項目還在，提示等它結束後再按一次還原）
 // ---------------------------------------------------------------------------
 
 // app 與資料位置的內容（路徑＋SHA-256；不含更新鎖檔）
@@ -648,7 +649,7 @@ $R = @{ same = ($before -eq $after); res = ${R('$res')}; ok = $res.Message.Conta
   assert.deepEqual(r.results.slice(-2), ['L103(1.0.0):RolledBack', 'L102(1.1.0):HandedOff'], '鎖放掉後重開照常回復');
 });
 
-test('W2：還原設定（RestoreConfig）時拿不到更新鎖：不換設定檔、不動紀錄與版本資料夾、不啟動伺服器，提示稍後再試', { skip: !win, timeout: 150000 }, async () => {
+test('W2：還原設定（RestoreConfig）時拿不到更新鎖：不換設定檔、不動紀錄與版本資料夾、不啟動伺服器，圖示不退出，提示等它結束後再按一次「還原更新前的設定…」', { skip: !win, timeout: 150000 }, async () => {
   const L = layout({ versions: ['1.0.0', '1.1.0'] });
   stagedTxn(L);
   const t = readJson(path.join(L.app, 'update.json'));
@@ -668,7 +669,11 @@ $R = @{ same = ($before -eq $after); res = ${R('$res')}; ok = $res.Message.Conta
   assert.equal(r.same, true);
   assert.equal(r.res.outcome, 'Skipped');
   assert.equal(r.res.start, false);
+  assert.equal(r.res.exit, false, '圖示不退出：選單的還原項目還在');
   assert.equal(r.ok, true, r.res.message);
+  // 這個情況圖示不退出、還原項目還在：要叫人再按一次還原，不是「重新開啟圖示」
+  assert.match(r.res.message, /再按一次「還原更新前的設定/, r.res.message);
+  assert.doesNotMatch(r.res.message, /重新開啟圖示/, r.res.message);
   assert.ok(!r.log.some((x) => /^(start|check):/.test(x)), r.log.join(' '));
 });
 
