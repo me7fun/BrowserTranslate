@@ -3245,6 +3245,7 @@ test('直播字幕：renderLive() 依伺服器有沒有 settings.live 藏／顯�
       ddLiveModel: dd('model'), ddLiveWhisper: dd('whisper'), ddLiveShortcut: dd('shortcut'),
       renderLiveFast: () => {}, // 快速模式的列另有測試
       renderLiveAsr: () => {}, // 辨識引擎的列另有測試
+      renderLiveInterim: () => {}, // 暫定字幕的列另有測試
       renderClaudeMarks: () => {}, // 「需要 Claude Code」的標示另有測試
     };
     run({ fns: [...LIVE_FNS, 'renderLive'], vars: ['LIVE_SWITCHES', 'LIVE_NUMBER_FIELDS'], env }, 'renderLive()');
@@ -5379,4 +5380,65 @@ test('檢查更新：伺服器回的每個錯誤碼都有三種語言的說明',
   const codes = [...new Set([...src.matchAll(/'(UPDATE_[A-Z_]+)'/g)].map((m) => m[1]))];
   assert.ok(codes.length >= 6, codes.join(','));
   for (const c of codes) for (const lang of LANGS) assert.ok(I18N[lang][`err.${c}`], `${lang} 少了 err.${c}`);
+});
+
+// ---- 暫定字幕（live.interim，plans/imt-lite-live-interim.md 包 1）----
+const INTERIM_UI_KEYS = ['live.interimTitle', 'live.interimDesc', 'field.live.interim', 'detail.live.interim'];
+
+test('暫定字幕：字典三語都有新鍵、沒有佔位符；說明寫到顯示卡負擔、Claude 只先出原文（不多用額度）、快速模式先出暫定譯文、下次開啟生效、預設關', () => {
+  for (const k of INTERIM_UI_KEYS) for (const lang of LANGS) {
+    assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+    assert.deepEqual(placeholders(I18N[lang][k]), [], `${lang} ${k} 沒有佔位符`);
+  }
+  const want = {
+    'zh-TW': [/顯示卡/, /Claude/, /原文/, /額度/, /快速模式/, /譯文/, /下次開啟/, /預設關/],
+    en: [/graphics card/i, /Claude/, /original/i, /usage/i, /fast mode/i, /translation/i, /next time/i, /off by default/i],
+    ja: [/グラフィックボード/, /Claude/, /原文/, /利用枠/, /高速モード/, /訳/, /次に/, /既定ではオフ/],
+  };
+  for (const lang of LANGS) for (const re of want[lang]) assert.match(I18N[lang]['live.interimDesc'], re, `${lang} live.interimDesc ${re}`);
+  for (const lang of LANGS) assert.equal(I18N[lang]['detail.live.interim'], I18N[lang]['detail.live.enabled'], `${lang} 布林值的說明和其他開關相同`);
+  assert.ok(serverAccepts({ live: { interim: true } }) && serverAccepts({ live: { interim: false } }));
+  assert.ok(!serverAccepts({ live: { interim: 'yes' } }));
+});
+
+test('暫定字幕：開關列在語音辨識模型之後、顯示行數之前，預設隱藏；開關送 { live: { interim } }、和其他開關一樣綁 bindSwitch；renderLive() 會呼叫 renderLiveInterim()', () => {
+  const card = HTML.slice(HTML.indexOf('id="h-live"'), HTML.indexOf('id="st-live"'));
+  const order = ['slot-live-whisper', 'row-live-interim', 'lbl-live-interim', 'sw-live-interim', 'in-live-lines'].map((id) => card.indexOf(`id="${id}"`));
+  assert.ok(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1])), JSON.stringify(order));
+  assert.match(markupTag('row-live-interim'), /\shidden[\s>]/, '預設隱藏（舊伺服器看不到）');
+  const sw = markupTag('sw-live-interim');
+  assert.equal(attrOf(sw, 'role'), 'switch');
+  assert.equal(attrOf(sw, 'aria-labelledby'), 'lbl-live-interim');
+  assert.equal(attrOf(markupTag('lbl-live-interim'), 'data-i18n'), 'live.interimTitle');
+  const row = card.slice(card.indexOf('id="row-live-interim"'), card.indexOf('id="lbl-live-lines"'));
+  assert.ok(row.includes('data-i18n="live.interimDesc"'));
+  const T = run({ fns: LIVE_FNS, vars: ['LIVE_INTERIM_SWITCH'], env: { tk: tkId } }, 'LIVE_INTERIM_SWITCH');
+  assert.equal(T.id, 'sw-live-interim');
+  assert.equal(T.section, 'live');
+  assert.deepEqual(T.patch(true), { live: { interim: true } });
+  assert.deepEqual(T.patch(false), { live: { interim: false } });
+  assert.match(mainCode, /bindSwitch\(LIVE_INTERIM_SWITCH\);/);
+  assert.match(extractFn('renderLive'), /renderLiveInterim\(\);/);
+  const L = run({ fns: LIVE_FNS, vars: LIVE_TABLES, env: { tk: tkId } }, 'LIVE_SWITCHES');
+  assert.ok(L.every((f) => f.id !== 'sw-live-interim'), '不在 LIVE_SWITCHES 裡（舊伺服器不該碰它）');
+});
+
+test('暫定字幕：renderLiveInterim()——伺服器回應沒有布林的 live.interim（舊伺服器、沒有 live）→ 整列藏、不碰開關；有 → 顯示並畫上目前的值', () => {
+  function scenario(settings) {
+    const nodes = { 'row-live-interim': { id: 'row-live-interim', hidden: true }, 'sw-live-interim': { id: 'sw-live-interim' } };
+    const switches = {};
+    const env = { tk: tkId, state: { settings }, $: (id) => nodes[id], setSwitch: (b, on) => { switches[b.id] = on; } };
+    run({ fns: [...LIVE_FNS, 'renderLiveInterim'], env }, 'renderLiveInterim()');
+    return { hidden: nodes['row-live-interim'].hidden, switches };
+  }
+  for (const old of [livePublic(), { general: {} }, null, config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { interim: 'x' } }))]) {
+    const r = scenario(old);
+    assert.equal(r.hidden, true, JSON.stringify(old && old.live));
+    assert.deepEqual(r.switches, {}, '不碰開關');
+  }
+  const on = scenario(config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { interim: true } })));
+  assert.deepEqual([on.hidden, on.switches], [false, { 'sw-live-interim': true }]);
+  const off = scenario(config.toPublicSettings(config.defaultConfig()));
+  assert.deepEqual([off.hidden, off.switches], [false, { 'sw-live-interim': false }], '預設關');
+  assert.doesNotMatch(extractFn('renderLiveInterim'), /innerHTML/);
 });

@@ -1539,6 +1539,16 @@
               </div>
               <div class="imt-row-ctl" id="slot-live-whisper"></div>
             </div>
+            <!-- 暫定字幕（live.interim，預設關）：伺服器回應沒有布林的 live.interim（舊伺服器）時整列藏起來；renderLiveInterim() 決定 -->
+            <div class="imt-row" id="row-live-interim" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-live-interim" data-i18n="live.interimTitle"></div>
+                <div class="imt-row-desc" data-i18n="live.interimDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-live-interim" role="switch" aria-checked="false" aria-labelledby="lbl-live-interim"></button>
+              </div>
+            </div>
             <div class="imt-row">
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-live-lines" data-i18n="live.linesTitle"></div>
@@ -2702,6 +2712,8 @@
       "live.asrHaasUnknown": "Haas 服務：還沒讀到狀態",
       "live.asrHaasLocked": "位址與模型名只能看、不能在這裡改；要改請關掉伺服器後手動編輯 config.json 的 live.haasUrl／live.haasModel。不開放在這裡改，是避免拿到通行碼的程式把直播的聲音改送到這台電腦上別的連接埠。",
       "live.whisperDescHaas": "選 Haas-ja 時用不到；切回 Whisper 時用這個模型。",
+      "live.interimTitle": "邊講邊出字（暫定字幕）",
+      "live.interimDesc": "講話中先在字幕下方顯示還沒講完的那句，講完再換成正式的字幕。翻譯引擎選 Claude 時先只顯示原文（不會多用 Claude 額度），講完才出譯文；選快速模式時會先顯示暫定譯文。講話中會反覆辨識，顯示卡負擔會變重。預設關，下次開啟直播字幕時生效。",
       "plamo.glTitle": "本機模型的詞彙表",
       "plamo.glDesc": "選「PLaMo 3（本機）」的功能都會用（網頁、反白、輸入框、影片字幕、直播字幕的快速模式）：句子裡出現左邊的詞時，要求本機模型照右邊翻。一行一條，寫成「原文 = 譯文」（最多 200 條、每邊 40 字）。常見的直播用語已內建（例如 スパチャ、草、boss），但只用在直播字幕；這裡補你常看的頻道或網站用語。改了之後，舊的本機譯文不會再沿用。",
       "plamo.glPlaceholder": "エイム = 瞄準\ncracked = 超強",
@@ -2773,6 +2785,8 @@
       "detail.live.plamoGlossary[*].target": "譯文要 1 到 40 字，不能有「<|」",
       "field.live.asrEngine": "直播字幕辨識引擎",
       "detail.live.asrEngine": "必須是可用的選項",
+      "field.live.interim": "直播字幕的暫定字幕",
+      "detail.live.interim": "必須是布林值（true 或 false）",
 
       "misc.settings": "設定",
       "field.port": "Port",
@@ -3621,6 +3635,8 @@
       "live.asrHaasUnknown": "Haas service: status not read yet",
       "live.asrHaasLocked": "The address and model name are shown here but can't be changed; to change them, stop the server and edit live.haasUrl / live.haasModel in config.json by hand. They aren't editable here so that a program that gets hold of the access token can't redirect the stream's audio to another port on this computer.",
       "live.whisperDescHaas": "Not used while Haas-ja is selected; this model is used when you switch back to Whisper.",
+      "live.interimTitle": "Show words as they're spoken (provisional captions)",
+      "live.interimDesc": "While someone is speaking, the unfinished sentence is shown below the captions first and replaced by the final caption when they finish. With Claude as the translation engine, only the original text is shown at first (no extra Claude usage) and the translation appears when the sentence ends; with fast mode, a provisional translation is shown too. Speech is recognized again and again while someone talks, so your graphics card works harder. Off by default; takes effect the next time you turn on live captions.",
       "plamo.glTitle": "Local model glossary",
       "plamo.glDesc": "Used by every feature set to \"PLaMo 3 (local)\" (web pages, selected text, input boxes, video subtitles, and live captions in fast mode): when a sentence contains the word on the left, the local model is asked to translate it as written on the right. One per line, written as \"original = translation\" (up to 200 lines, 40 characters per side). Common stream terms are built in (such as スパチャ, 草 and boss), but only for live captions; add terms from the channels or sites you visit here. After a change, earlier local translations are no longer reused.",
       "plamo.glPlaceholder": "エイム = aim\ncracked = insanely good",
@@ -3692,6 +3708,8 @@
       "detail.live.plamoGlossary[*].target": "The translation must be 1 to 40 characters, without \"<|\"",
       "field.live.asrEngine": "Live captions recognition engine",
       "detail.live.asrEngine": "Must be one of the available options",
+      "field.live.interim": "Live captions provisional captions",
+      "detail.live.interim": "Must be true or false",
 
       "misc.settings": "Settings",
       "field.port": "Port",
@@ -4540,6 +4558,8 @@
       "live.asrHaasUnknown": "Haas サービス：状態をまだ読み取れていません",
       "live.asrHaasLocked": "アドレスとモデル名は表示のみで、ここでは変更できません。変更するにはサーバーを止めてから config.json の live.haasUrl／live.haasModel を手で編集してください。ここで変更できないのは、アクセストークンを手に入れたプログラムが配信の音声をこのパソコンの別のポートへ送らせるのを防ぐためです。",
       "live.whisperDescHaas": "Haas-ja を選んでいる間は使いません。Whisper に戻したときにこのモデルを使います。",
+      "live.interimTitle": "話しながら字幕を出す（暫定字幕）",
+      "live.interimDesc": "話している途中の文を字幕の下に先に表示し、話し終わったら正式な字幕に置き換えます。翻訳エンジンが Claude のときは最初は原文だけを表示し（Claude の利用枠を余分に使いません）、話し終わってから訳文を出します。高速モードのときは暫定の訳文も表示します。話している間は何度も認識し直すため、グラフィックボードの負担が重くなります。既定ではオフで、次にライブ字幕をオンにしたときから有効です。",
       "plamo.glTitle": "ローカルモデルの用語集",
       "plamo.glDesc": "「PLaMo 3（ローカル）」を選んだ機能すべて（Web ページ、選択テキスト、入力欄、動画字幕、ライブ字幕の高速モード）で使います。文に左の語が出てきたら、右のとおりに訳すようローカルモデルに指示します。1 行に 1 つ、「原文 = 訳語」の形で書きます（最大 200 行、各 40 文字まで）。よく使う配信用語（スパチャ、草、boss など）は組み込み済みですが、ライブ字幕でだけ使います。よく見るチャンネルやサイトの用語をここに足してください。変更すると、以前のローカル訳は使い回されなくなります。",
       "plamo.glPlaceholder": "エイム = 瞄準\ncracked = 超強",
@@ -4611,6 +4631,8 @@
       "detail.live.plamoGlossary[*].target": "訳語は 1～40 文字で、「<|」は使えません",
       "field.live.asrEngine": "ライブ字幕の認識エンジン",
       "detail.live.asrEngine": "使用できる選択肢を指定してください",
+      "field.live.interim": "ライブ字幕の暫定字幕",
+      "detail.live.interim": "true または false を指定してください",
 
       "misc.settings": "設定",
       "field.port": "ポート",
@@ -4910,6 +4932,8 @@
   var LIVE_SWITCHES = [
     { id: 'sw-live-enabled', section: 'live', get: function (s) { return lv(s).enabled; }, patch: function (on) { return { live: { enabled: on } }; } }
   ];
+  // 暫定字幕（live.interim）：不放進 LIVE_SWITCHES——舊伺服器沒有這個鍵，整列藏起來、不碰開關（renderLiveInterim）
+  var LIVE_INTERIM_SWITCH = { id: 'sw-live-interim', section: 'live', get: function (s) { return lv(s).interim; }, patch: function (on) { return { live: { interim: on } }; } };
   var LIVE_NUMBER_FIELDS = [
     { id: 'in-live-lines', section: 'live', min: 1, max: 4, get: function (s) { return lv(s).displayLines; }, patch: function (n) { return { live: { displayLines: n } }; } }
   ];
@@ -6345,6 +6369,7 @@
 
   /* ================= 直播字幕 ================= */
   LIVE_SWITCHES.forEach(bindSwitch);
+  bindSwitch(LIVE_INTERIM_SWITCH);
   LIVE_NUMBER_FIELDS.forEach(bindNumber);
   // 翻譯模型直接讀寫 models.live（和「模型」分頁同一份；存檔後兩邊都由伺服器值重畫）
   var ddLiveModel = createDropdown({
@@ -6407,6 +6432,13 @@
     $('live-asr-haas-url').textContent = h && typeof h.url === 'string' ? h.url : '—';
     $('live-asr-haas-model').textContent = h && typeof h.model === 'string' ? h.model : '—';
   }
+  // 暫定字幕那一列：伺服器回應沒有布林的 live.interim（舊伺服器、沒有 live）→ 整列藏起來、不碰開關；有 → 顯示並畫上目前的值
+  function renderLiveInterim() {
+    var s = state.settings;
+    var has = liveAvailable(s) && typeof lv(s).interim === 'boolean';
+    $('row-live-interim').hidden = !has;
+    if (has) setSwitch($('sw-live-interim'), lv(s).interim === true);
+  }
   // 依伺服器有沒有 settings.live 決定側欄項目與分頁能不能出現（舊伺服器：藏起來、不碰欄位）；
   // 正在看這頁卻沒了 → 回基本設定。存檔後與初次載入時跟在 renderImage() 後面呼叫
   function renderLive() {
@@ -6418,6 +6450,7 @@
     if (!on && state.page === 'live') route();
     renderLiveFast(); // 快速模式的列（引擎、釋放秒數、詞彙表）
     renderLiveAsr(); // 辨識引擎的列（Whisper／Haas）
+    renderLiveInterim(); // 暫定字幕的列（舊伺服器藏起來）
     renderClaudeMarks(); // 「需要 Claude Code」的標示（直播看翻譯引擎；存檔後與初次載入都經過這裡）
     if (!on) return;
     LIVE_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });

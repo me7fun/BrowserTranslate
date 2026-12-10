@@ -175,6 +175,9 @@ function defaultConfig() {
       // 位址規則見 live-haas.js 的 validateHaasUrl（只收 http://127.0.0.1｜[::1]｜localhost:<埠>；localhost 會改寫成 127.0.0.1）
       haasUrl: DEFAULT_HAAS_URL,
       haasModel: DEFAULT_HAAS_MODEL, // 名稱分大小寫（speech.cpp 的 /v1/models 回什麼就要寫什麼）
+      // 暫定字幕（plans/imt-lite-live-interim.md）：講話中先顯示還沒講完的那句（辨識原文；快速模式另有暫定譯文），講完由定稿取代。
+      // 預設關：講話中會反覆辨識，顯示卡負擔變重。會話開始時讀一次（腳本也要宣告支援才會啟用），下次開啟直播字幕生效
+      interim: false,
     },
     // 本機 PLaMo（所有選它的功能共用同一個 llama-server）：size＝PLAMO_SIZES 其中之一，決定載入哪個模型檔
     //（live.plamoModelPath 手動覆寫時以覆寫為準）。常駐中改大小 → 先停舊行程再以新模型載入（plamo-host.js）
@@ -520,6 +523,7 @@ function validateSettings(input) {
     // 真的要用 Haas 時（切換引擎、啟動 worker）會再擋一次
     try { lv.haasUrl = validateHaasUrl(lv.haasUrl, lv.asrEngine === 'haas' ? value.port : undefined); } catch (err) { errors.push({ path: 'live.haasUrl', message: err.message }); }
     try { validateHaasModel(lv.haasModel); } catch (err) { errors.push({ path: 'live.haasModel', message: err.message }); }
+    checkBool(errors, 'live.interim', lv.interim);
   }
 
   const pl = value.plamo;
