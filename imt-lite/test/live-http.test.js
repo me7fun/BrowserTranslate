@@ -176,6 +176,29 @@ test('完整流程（ticketMode 關著也能用）：/start 立即回 → 變 re
   assert.equal(s.srv.history.list().length, 0, '直播字幕不寫翻譯紀錄');
 });
 
+test('YouTube 一般影片（plans/imt-lite-vod-speech.md 包 3）：/start mode:vod → 回應多 mode；不認得的 mode → 400；/chunk 帶 seg → worker 收到 vod／seg；/poll flushSeg → 回 flushed、切出最後一句（項目帶 span）、settled 推到最後一塊結尾', async (t) => {
+  const s = await startServer(t);
+  assert.equal((await s.start({ mode: 'bogus' })).status, 400);
+  const st = await s.start({ targetLang: 'zh-TW', mode: 'vod' });
+  assert.equal(st.status, 200, st.text);
+  assert.equal(st.json.mode, 'vod');
+  const id = st.json.sessionId;
+  await s.waitReady(id);
+  const chunk = (seq, pcmBase64, seg) => s.post('/translate/live/chunk', { sessionId: id, seq, sampleRate: 16000, pcmBase64, seg });
+  assert.equal((await chunk(0, SPEECH('こんにちは'), 1)).status, 202);
+  assert.equal((await chunk(1, SPEECH('世界'), 1)).status, 202);
+  const f = await s.post('/translate/live/poll', { sessionId: id, after: 0, flushSeg: 1 });
+  assert.equal(f.status, 200, f.text);
+  assert.equal(f.json.flushed, 1);
+  let got;
+  await until(async () => { got = (await s.poll(id, 0)).json; return got.items.length === 1 && got.settled && got.settled.seq === 1; }, 'flush 切出的那句');
+  assert.deepEqual(got.items[0], { id: 1, src: 'こんにちは世界', dst: '譯:こんにちは世界', lang: 'ja', skipped: false, error: null, audioMs: 1000, span: { startSeq: 0, startMs: 0, endSeq: 1, endMs: 500 } });
+  assert.deepEqual(got.settled, { seq: 1, ms: 500 });
+  const audio = s.whisperRows().filter((r) => r.kind === 'audio');
+  assert.deepEqual(audio.map((r) => [r.vod, r.seg]), [[true, 1], [true, 1]]);
+  assert.deepEqual(s.whisperRows().filter((r) => r.kind === 'flush').map((r) => [r.seg]), [[1]]);
+});
+
 for (const [label, languageLock, wantLangs] of [
   ['預設不固定語言：每段都不帶 language', undefined, [null, null, null, null, null, null]],
   ['語言固定開關打開時：前 2 段日文一致後，之後的音訊帶 language=ja', true, [null, null, null, null, 'ja', 'ja']],
