@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.42
+// @version      0.15.43
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.42';
+const VERSION = '0.15.43';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -5214,6 +5214,7 @@ const pure = {
   webMarkDecode,
   webMarkJoin,
   webCiteMark,
+  webSigCode,
   webInlineEncode,
   webInlineSplit,
   webInlineDecode,
@@ -10336,6 +10337,31 @@ const WEB_NO_RENDER = new Set(['STYLE', 'SCRIPT', 'LINK', 'META', 'TEMPLATE', 'N
 const WEB_SKIP_CODE =new Set(['PRE', 'KBD', 'SAMP', 'VAR']);
 // 其中出現在句子裡（行內）時當程式碼收進段落的：按鍵、範例輸出、變數（plans/imt-lite-web-inline-literal.md）
 const WEB_INLINE_LITERAL = new Set(['KBD', 'SAMP', 'VAR']);
+// 程式文件的方法簽名容器（plans/imt-lite-code-signature.md）：文件產生器標在簽名上的 class（完整 token 比對）
+// Sphinx 4 以後的簽名是 <dt class="sig sig-object py"> 裡的 <span class="pre">、<em class="sig-param">，沒有 <code>
+const WEB_SIG_CLASSES = new Set([
+  // Sphinx（單獨的 sig 不認：論壇的個人簽名檔常用 class="sig"；Sphinx 的簽名一律同時帶 sig-object）
+  'sig-object', 'sig-name', 'sig-prename', 'sig-param', 'sig-paren', 'sig-return', 'descname', 'descclassname',
+  'member-signature', 'type-signature',   // javadoc（JDK 16 以後）
+  'code-header',                          // rustdoc（docs.rs）
+]);
+
+// 這個元素是簽名容器：它和它裡面的字都當程式碼（不翻、不寫；整段只有簽名就不送，夾在句子裡是原樣單位）。
+// tag＝大寫標籤名（目前不參與判斷，保留給之後的規則；不認 <tt>——只憑標籤會把用 <tt> 排版的一般文字擋掉）；
+// cls＝class 屬性字串（不是字串的——例如 SVG 的 className 物件——當成空字串）。
+// 不單獨認 <span class="pre">：Sphinx 的 span.pre 都在 dt.sig 或 <code> 裡，由容器帶進去，單獨認只是多一個誤傷面。
+// 安全方向：寧可漏翻（留原文），不要把簽名翻掉（識別字被翻是錯誤資訊：pop →「流行音樂」）。但只限簽名容器，
+// 不可擴大成所有 <dt>、所有等寬字。
+// 已知不處理（往危險方向錯＝簽名照樣被翻，和改動前一樣）：沒有上列 class 的文件站（Sphinx 2 以前、cppreference、手寫的 API 頁）、
+// 只靠等寬字型呈現的簽名、清單以外的文件產生器（Doxygen、TypeDoc…，真機看到再加）。
+// 已知不處理（往安全方向錯＝該翻沒翻）：簽名容器裡夾的自然語言（Sphinx 簽名尾端的 [source] 連結字、javadoc 簽名裡的註解標記）；
+// 非程式文件的網站剛好用了同名 class 包一般文字（那一塊連同裡面的子段落都不翻）。
+function webSigCode(tag, cls) {
+  if (typeof cls !== 'string' || cls === '') return false;
+  const list = cls.split(/\s+/);
+  for (let i = 0; i < list.length; i++) if (WEB_SIG_CLASSES.has(list[i])) return true;
+  return false;
+}
 const WEB_SKIP_FORM = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
 // 僅譯文模式不略過的表單元素：下拉選單走進去、每個選項一段（原地換字）；雙語模式照舊整個略過
 const WEB_FORM_TEXT = new Set(['SELECT', 'OPTION']);
@@ -11430,6 +11456,23 @@ function startWebpage(diag, loaderHost, live) {
     return v;
   }
 
+  // 元素是不是簽名容器（webSigCode）
+  function sigEl(n) {
+    return webSigCode(tagOf(n), attrOfEl(n, 'class'));
+  }
+
+  // 段落根元素自己或它的祖先（往上到 <body> 為止、不含；跨 shadow root 走宿主）是簽名容器：collectParas 會在巢狀區塊、
+  // flex／grid 子項、單獨的連結處把一個簽名容器切成好幾段，子段落的根元素自己沒有簽名 class。
+  // 不記結果：class 與位置都可能被網站改掉，每次重走（每層只讀一次 class 屬性）
+  function inSigContainer(el) {
+    for (let n = el; n && n.nodeType === 1; n = upOf(n)) {
+      const tag = tagOf(n);
+      if (tag === 'BODY' || tag === 'HTML') return false;
+      if (sigEl(n)) return true;
+    }
+    return false;
+  }
+
   // 擷取段落文字：強制略過的子樹與範圍外的區塊跳過；<rt>／<rp> 不算、<br> 當空白；圖示字型的連字（iconTextEl）不收、原樣留著。
   // 回 { text, codeOnly, iconOnly, src, tnodes, tmpl }：tnodes＝有字的文字節點（依 DOM 順序：{ node, text（壓過空白）, code }），
   // tmpl＝tnodes 的序號與空白（' '），原地換字的標記與接回一整段都照它排。文字節點一律經 srcOf 讀（換過字的讀原文）。
@@ -11465,7 +11508,8 @@ function startWebpage(diag, loaderHost, live) {
       const icon = iconTextEl(node, all0, cs);   // node 直接帶的文字節點是圖示名稱
       for (let i = list.length - 1; i >= 0; i--) stack.push([list[i], inCode, inSec, items, icon && list[i].nodeType === 3]);
     };
-    pushKids(el, false, !!(ctx && ctx.inSec), true, null);
+    // 段落在簽名容器裡（自己或祖先帶簽名 class）：一開始就當程式碼
+    pushKids(el, inSigContainer(el), !!(ctx && ctx.inSec), true, null);
     while (stack.length) {
       const [n, inCode, inSec, inItems, isIcon] = stack.pop();
       if (n === SEP) { parts.push(' '); tmpl.push(' '); continue; }
@@ -11505,8 +11549,10 @@ function startWebpage(diag, loaderHost, live) {
       // 區塊樣式的、其餘略過條件成立的（藏著、可編輯）照舊整個略過。
       // 標了不翻譯（translate="no"／.notranslate）的行內程式碼（Sphinx 的 <code class="… notranslate">）也一樣收進來；
       // 一般元素上的不翻譯標記（品牌名那種 <span>）不動、照舊整個略過
+      // 簽名容器（webSigCode：Sphinx 的 sig-name／sig-param、javadoc 的 member-signature、rustdoc 的 code-header…）和 <code> 同一個待遇
       let lit = false;
-      const codey = inCode || tag === 'CODE' || WEB_INLINE_LITERAL.has(tag);
+      const sig = !inCode && sigEl(n);
+      const codey = inCode || tag === 'CODE' || WEB_INLINE_LITERAL.has(tag) || sig;
       if ((why === 'code' && WEB_INLINE_LITERAL.has(tag)) || (why === 'no-translate' && codey)) {
         const lcs = computed(n);
         if (!(lcs && isBlockDisplay(lcs.display))) {
@@ -11521,7 +11567,7 @@ function startWebpage(diag, loaderHost, live) {
       const ncs = inItems ? null : computed(n);
       const sep = inItems || (!!ncs && isBlockDisplay(ncs.display));
       if (sep) { parts.push(' '); tmpl.push(' '); stack.push([SEP]); }
-      pushKids(n, inCode || lit || tag === 'CODE', inSec || WEB_SECTIONING.has(tag), false, ncs);
+      pushKids(n, inCode || lit || tag === 'CODE' || sig, inSec || WEB_SECTIONING.has(tag), false, ncs);
     }
     // 只有程式碼：全部的字都在程式碼裡，或程式碼以外的字沒有任何字母（<kbd>Ctrl</kbd>+<kbd>C</kbd>、<code>a</code> + <code>b</code>）
     return { text: normalizeWebText(parts.join('')), codeOnly: all > 0 && (code === all || (code > 0 && !wordy)), iconOnly: all === 0 && icons > 0, src, tnodes, tmpl };

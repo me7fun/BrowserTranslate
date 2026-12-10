@@ -1235,6 +1235,26 @@ test('圖示字型：webIconClass 認 material-icons／material-symbols（含變
   assert.equal(us.WEB_ICON_TEXT_MAX, 40);
 });
 
+// ---------------------------------------------------------------------------
+// 程式文件的方法簽名容器（plans/imt-lite-code-signature.md）
+// ---------------------------------------------------------------------------
+
+test('簽名容器：webSigCode 只認文件產生器的簽名 class（完整 token）；單獨的 sig、<tt>、span.pre、論壇簽名檔、詞彙表與欄位清單都不算', () => {
+  const yes = [
+    ['DT', 'sig-object'], ['SPAN', 'sig-name'], ['SPAN', 'sig-prename'], ['EM', 'sig-param'], ['SPAN', 'sig-paren'], ['SPAN', 'sig-return'],
+    ['CODE', 'descname'], ['CODE', 'descclassname'], ['DIV', 'member-signature'], ['SPAN', 'type-signature'], ['H4', 'code-header'],
+    ['DT', 'sig sig-object py'], ['SPAN', 'sig-name descname'], ['SPAN', '  sig-prename   descclassname '], ['DIV', 'x\tmember-signature\ny'],
+    ['DIV', 'code-header'], ['SECTION', 'code-header'], ['', 'sig-param'], [undefined, 'sig-name'],
+  ];
+  for (const [tag, cls] of yes) assert.equal(us.webSigCode(tag, cls), true, `${tag} ${JSON.stringify(cls)}`);
+  const no = [
+    ['DIV', 'sig'], ['DT', 'sig py'], ['TT', ''], ['TT', 'docutils literal'], ['TT', undefined], ['DIV', 'signature'], ['DIV', 'design'], ['SPAN', 'presig'],
+    ['DT', ''], ['DT', undefined], ['DT', null], ['SPAN', 'pre'], ['DT', 'field-odd'], ['DL', 'glossary'], ['DT', 'sig-objects'], ['DIV', 'my-member-signature'],
+    ['H4', 'code-header-x'], ['SPAN', 'Sig-Name'], ['SVG', { baseVal: 'sig-name' }], ['DIV', ['sig-name']], ['DIV', 42],
+  ];
+  for (const [tag, cls] of no) assert.equal(us.webSigCode(tag, cls), false, `${tag} ${JSON.stringify(cls)}`);
+});
+
 test('A12 webSettingsView.webpageModel 與快照：只認五個已知值（其他、非字串 → null）；快照存讀一致、舊快照沒有 → null；webModelsOf 三種狀態', () => {
   for (const m of ['opus', 'sonnet', 'haiku', 'plamo', 'google']) {
     assert.equal(us.webSettingsView({ models: { webpage: m } }).webpageModel, m);
