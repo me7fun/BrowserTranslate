@@ -2,5 +2,9 @@
   {
     "shell": 2,
     "sha256": "ce430b0b0db9f094cf1780e616685778aea49f7e4cbdac6a775f2702f23dce90"
+  },
+  {
+    "shell": 3,
+    "sha256": "546628d4b5e84d3f98abc4201ac2e03378c890d7b4ec2c2ddb9a312e60a37ae9"
   }
 ]

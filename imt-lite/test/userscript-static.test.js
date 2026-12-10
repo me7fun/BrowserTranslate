@@ -84,7 +84,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.15.44']);
+  assert.deepEqual(h.version, ['0.15.45']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['imt-lite']);
   assert.deepEqual(h.namespace, ['imt-lite']);
@@ -200,15 +200,24 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   assert.equal(dispatches.length, 1, dispatches.join('\n'));
   assert.ok(dispatches[0].includes("el.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }))"), dispatches[0]);
   assert.ok(inputSection().includes(dispatches[0]), 'dispatchEvent 不在 startInput 裡');
-  // 動態執行只在載入器的三行：探測（空字串）、執行框架啟動片段、執行覆蓋版（後兩者都先驗過簽章）；沒有 eval
+  // 動態執行只在載入器：探測（空字串）一行，加上共用編譯函式 compileLoaderFn 裡的 new Function 一行與 Trusted Types 備援的間接 eval 一行；
+  // compileLoaderFn 只有兩個呼叫處：執行框架啟動片段、執行覆蓋版（都先驗過簽章）。沒有直接 eval
   assert.ok(!/\beval\s*\(/.test(SOURCE));
-  const dyn = SOURCE.split(/\r?\n/).filter((l) => /new\s+Function\b/.test(l) && !/^\s*\/\//.test(l));
-  assert.equal(dyn.length, 3, dyn.join('\n'));
+  const loaderCodeLines = SOURCE.split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l));
+  const dyn = loaderCodeLines.filter((l) => /new\s+Function\b/.test(l));
+  assert.equal(dyn.length, 2, dyn.join('\n'));
   assert.ok(dyn[0].includes("new Function('')"), '第一處只能是探測的固定空字串');
-  assert.ok(dyn[1].includes("new Function('host', rec.code)"), '第二處只能是執行框架啟動片段');
-  assert.ok(dyn[2].includes('new Function(...LOADER_PARAMS, rec.code)'), '第三處只能是執行覆蓋版');
+  assert.ok(dyn[1].includes('new Function(...params, code)'), '第二處只能是共用編譯函式');
+  const evals = loaderCodeLines.filter((l) => /(?<![\w$-])eval(?![\w$-])/.test(l));
+  assert.equal(evals.length, 1, evals.join('\n'));
+  assert.ok(evals[0].includes('fn = (0, eval)(script);'), '間接 eval 只能用在共用編譯函式的 Trusted Types 備援');
   const loader = loaderSection();
-  for (const l of dyn) assert.ok(loader.includes(l), `new Function 不在載入器段：${l}`);
+  for (const l of [...dyn, ...evals]) assert.ok(loader.includes(l), `動態執行不在載入器段：${l}`);
+  const compiler = loader.slice(loader.indexOf('function compileLoaderFn('), loader.indexOf('function loaderWrite('));
+  assert.ok(compiler.includes(dyn[1]) && compiler.includes(evals[0]), 'new Function 與 eval 都在 compileLoaderFn 裡');
+  const compileCalls = loaderCodeLines.filter((l) => /compileLoaderFn\(/.test(l) && !/function compileLoaderFn\(/.test(l));
+  assert.deepEqual(compileCalls.map((l) => l.trim()), ["const c = compileLoaderFn(['host'], rec.code);", 'const c = compileLoaderFn(LOADER_PARAMS, rec.code);'],
+    'compileLoaderFn 只用在執行框架啟動片段與執行覆蓋版');
   assert.ok(!/setTimeout\(\s*['"`]/.test(SOURCE));
   // 字幕層的 shadow root 是 open（主對話要用 JS 讀它驗證）；例外是懸浮球、反白翻譯、輸入框翻譯提示、寫作面板的宿主（closed，只當樣式封裝）
   const shadows = code.match(/attachShadow\(\s*\{[^}]*\}\s*\)/g) || [];
@@ -232,8 +241,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.15\.44\b/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.15\.43\b/g) || []).length, 0, '上一版（0.15.43）的版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.15\.45\b/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.15\.44\b/g) || []).length, 0, '上一版（0.15.44）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.14\.\d/g) || []).length, 0, '上一版（0.14.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.13\.\d/g) || []).length, 0, '上一版（0.13.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.1[12]\.\d/g) || []).length, 0, '上一版（0.11.x、0.12.x）的版本字串不殘留');

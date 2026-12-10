@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.44
+// @version      0.15.45
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,13 +24,13 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.44';
+const VERSION = '0.15.45';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
-// 目前是 1：第 2 版外殼只多了「框架啟動片段」，舊外殼跑這一版一切照常（只是用不到片段），不值得為它請使用者重裝；
-// 等下一個非新外殼不可的改動（預計 Haas 接入的腳本階段）再調成 2，重裝併成一次
-const SHELL_NEEDED = 1;
+// 目前是 3：第 3 版外殼在 YouTube（Trusted Types 擋 new Function）上也能執行下載版；舊外殼跑這一版在一般網站照常，
+// 只是 YouTube 仍只跑安裝版，所以請使用者重裝一次（第 2 版外殼的框架啟動片段當時沒調高，併在這次一起）
+const SHELL_NEEDED = 3;
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
 const DIAG_PREFIX = '[imt-lite:diag]';
@@ -4839,8 +4839,9 @@ function liveIssueOf(r) {
 // ---- 載入器（純邏輯）：覆蓋版＝伺服器 GET /userscript/latest 提供的同一個檔的新版。啟動時要同步驗簽
 // （不能用非同步的 crypto.subtle），所以 SHA-256 是純 JS 的同步實作 ----
 
-// 外殼自己是第幾版（交給覆蓋版與片段的 host.shell；沒有這一欄的舊外殼＝1）。2＝有 bootFrame（框架啟動片段）、host.configure
-const SHELL_VERSION = 2;
+// 外殼自己是第幾版（交給覆蓋版與片段的 host.shell；沒有這一欄的舊外殼＝1）。2＝有 bootFrame（框架啟動片段）、host.configure；
+// 3＝共用編譯函式 compileLoaderFn（YouTube 的 Trusted Types 擋 new Function 時改用具名政策＋eval）、loader-status 診斷行
+const SHELL_VERSION = 3;
 
 const LOADER_MAX_CODE_BYTES = 2 * 1024 * 1024;   // 與伺服器端點的上限相同
 const LOADER_SCHEMA = 1;
@@ -5562,7 +5563,7 @@ function frameBootMain(host, proto) {
   });
 }
 
-// 框架啟動片段的原始碼：兩個自足函式原樣接起來（正規表示式等常數是字面值，照樣保留）。外殼用 new Function('host', 這段) 執行
+// 框架啟動片段的原始碼：兩個自足函式原樣接起來（正規表示式等常數是字面值，照樣保留）。外殼用 compileLoaderFn(['host'], 這段) 編譯後執行
 function frameBootSource() {
   return `(${frameBootMain.toString()})(host, (${frameProto.toString()})())`;
 }
@@ -5590,6 +5591,12 @@ const LOADER_TIMEOUT_MIN_MS = 3 * 1000;
 const LOADER_TIMEOUT_MAX_MS = 30 * 1000;
 // 這些在 Tampermonkey 裡是閉包變數，覆蓋版拿不到，一律當參數傳入；順序＝loaderArgs
 const LOADER_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
+// compileLoaderFn 核對原文用：外殼一開始（document-start，頁面的程式還沒跑）先存下原生的，頁面之後換掉也不受影響
+const LOADER_FN_TO_STRING = Function.prototype.toString;
+const LOADER_REFLECT_APPLY = Reflect.apply;
+const LOADER_TT_POLICY_NAME = 'imt-lite-loader';
+let loaderTtPolicy = null;     // getTtPolicy 建好的政策（只建一次）
+let loaderTtTried = false;     // 建過了（不論成敗都不再建）
 
 function loaderArgs(host) {
   return [
@@ -5620,7 +5627,7 @@ function errName(e) {
   return String((e && e.name) || 'Error').slice(0, 40);
 }
 
-// 這頁准不准動態執行（設定頁、X 等網站的 CSP 不准）
+// 這頁准不准動態執行（設定頁、X 等網站的 CSP 不准；YouTube 首頁是 Trusted Types 不准）。只是探測、沒有副作用
 function canEval() {
   try {
     new Function('');
@@ -5628,6 +5635,76 @@ function canEval() {
   } catch (_) {
     return false;
   }
+}
+
+function isSyntaxError(e) {
+  return e instanceof SyntaxError || !!(e && e.name === 'SyntaxError');
+}
+
+// Trusted Types 這條路只開給 YouTube（youtube.com 與子網域；plans/imt-lite-loader-csp.md），其他網站一律不走
+function isTtHost(hostname) {
+  return /(?:^|\.)youtube\.com$/i.test(String(hostname || ''));
+}
+
+// 這頁能不能改走 Trusted Types＋eval：只判斷、不建政策（沒有副作用）
+function ttEligible() {
+  try {
+    return isTtHost(location.hostname) && typeof trustedTypes !== 'undefined' && !!trustedTypes
+      && typeof trustedTypes.createPolicy === 'function';
+  } catch (_) {
+    return false;
+  }
+}
+
+// 真的要編譯時才建具名政策（原樣放行字串），建一次後快取；建不起來回 null（當成被擋，之後也不再試）
+function getTtPolicy() {
+  if (loaderTtTried) return loaderTtPolicy;
+  loaderTtTried = true;
+  try {
+    const p = trustedTypes.createPolicy(LOADER_TT_POLICY_NAME, { createScript: (s) => s });
+    if (p && typeof p.createScript === 'function') loaderTtPolicy = p;
+  } catch (_) { /* 頁面的政策不准建：當成被擋 */ }
+  return loaderTtPolicy;
+}
+
+// 編譯「已驗過簽章、不在隔離清單」的那一份（覆蓋版與框架啟動片段共用；探測不用它）。
+// 回 { ok: true, fn, via: 'function'|'tt-eval' } 或 { ok: false, kind: 'syntax'|'blocked', via, why, name }（name＝例外型別）。
+// 先用 new Function；被擋（不是語法錯誤）而且是 YouTube 才改用 Trusted Types 政策＋間接 eval。
+// 拼字串再 eval 沒有 new Function「本體跳不出函式」的保證：回傳的必須是函式、原生 toString 取到的原文和包裝一字不差，
+// 不符當內容有問題（隔離、不呼叫）。eval 丟 EvalError、建不了政策＝環境不准（不隔離）；丟其他例外＝本體跳出包裝執行了別的東西（隔離）
+function compileLoaderFn(params, code) {
+  try {
+    return { ok: true, fn: new Function(...params, code), via: 'function' };
+  } catch (e) {
+    if (isSyntaxError(e)) return { ok: false, kind: 'syntax', via: 'function', why: 'syntax-error', name: errName(e) };
+  }
+  if (!ttEligible()) return { ok: false, kind: 'blocked', via: 'none', why: 'eval-blocked', name: null };
+  const blocked = { ok: false, kind: 'blocked', via: 'none', why: 'tt-blocked', name: null };
+  const policy = getTtPolicy();
+  if (!policy) return blocked;
+  const src = `function(${params.join(',')}){\n${code}\n}`;
+  let script;
+  try {
+    script = policy.createScript(`(${src})`);
+  } catch (_) {
+    return blocked;
+  }
+  let fn;
+  try {
+    fn = (0, eval)(script);
+  } catch (e) {
+    if (isSyntaxError(e)) return { ok: false, kind: 'syntax', via: 'tt-eval', why: 'syntax-error', name: errName(e) };
+    if (e && e.name === 'EvalError') return blocked;
+    return { ok: false, kind: 'syntax', via: 'tt-eval', why: 'eval-threw', name: errName(e) };
+  }
+  let text = null;
+  try {
+    text = typeof fn === 'function' ? LOADER_REFLECT_APPLY(LOADER_FN_TO_STRING, fn, []) : null;
+  } catch (_) {
+    text = null;
+  }
+  if (text !== src) return { ok: false, kind: 'syntax', via: 'tt-eval', why: 'shape-mismatch', name: null };
+  return { ok: true, fn, via: 'tt-eval' };
 }
 
 // 寫 GM 儲存：失敗只記一行
@@ -5732,10 +5809,10 @@ function bootFrame() {
   }
 
   // 內建退路：外殼自己帶的同一段流程。出錯和以前一樣不影響頁面、其餘回呼照常；只記第一次
-  function runBuiltin(reason) {
+  function runBuiltin(reason, why = null) {
     if (builtinStarted) return;
     builtinStarted = true;
-    diag('loader-frame', { mode: 'builtin', version: VERSION, reason });
+    diag('loader-frame', { mode: 'builtin', version: VERSION, reason, via: 'builtin', why });
     const note = (phase, e) => {
       if (builtinFailNoted) return;
       builtinFailNoted = true;
@@ -5759,16 +5836,20 @@ function bootFrame() {
   }
 
   function runSnippet(rec) {
-    let fn;
-    try {
-      fn = new Function('host', rec.code);
-    } catch (e) {
-      // 編不過（語法錯誤）：還沒有任何副作用，隔離後改跑內建退路
-      quarantine(rec, 'frame-compile');
-      diag('loader-frame-fail', { mode: 'snippet', phase: 'compile', name: errName(e) });
-      runBuiltin('compile-error');
+    const c = compileLoaderFn(['host'], rec.code);
+    if (!c.ok && c.kind === 'blocked') {
+      // 這個頁面不准動態執行：不清除、不隔離（換到准的頁面照用）
+      runBuiltin('eval-blocked', c.why);
       return;
     }
+    if (!c.ok) {
+      // 編不過（語法錯誤、包裝核對不符）：還沒交出 host，隔離後改跑內建退路
+      quarantine(rec, 'frame-compile');
+      diag('loader-frame-fail', { mode: 'snippet', phase: 'compile', name: c.name, why: c.why });
+      runBuiltin('compile-error', c.why);
+      return;
+    }
+    const fn = c.fn;
     let failed = false;
     let scope = null;
     // 初始化到一半、或之後某個事件／計時器回呼丟例外：這份片段失效（回呼不再執行）、解除它掛的全部、隔離；
@@ -5783,7 +5864,7 @@ function bootFrame() {
     };
     scope = makeScope(fail);
     snippetEntered = true;
-    diag('loader-frame', { mode: 'snippet', version: rec.version, reason: 'valid' });
+    diag('loader-frame', { mode: 'snippet', version: rec.version, reason: 'valid', via: c.via, why: null });
     try {
       fn(scope.host);
     } catch (e) {
@@ -5813,8 +5894,8 @@ function bootFrame() {
       clear();
       return { reason: 'quarantined' };
     }
-    // 這個頁面不准動態執行：不清除、不隔離（換到准的頁面照用）
-    if (!canEval()) return { reason: 'eval-blocked' };
+    // 這個頁面不准動態執行、也不能改走 Trusted Types（只有 YouTube 能）：不清除、不隔離（換到准的頁面照用）
+    if (!canEval() && !ttEligible()) return { reason: 'eval-blocked' };
     return { rec: { version: v.version, code: v.code, signature: v.signature } };
   }
 
@@ -5851,6 +5932,8 @@ function bootLoaderMain(frame) {
   let checkGapMs = LOADER_CHECK_GAP_MS;   // 查新版的間隔與逾時：新版啟動時可經 host.configure 調整一次
   let timeoutMs = LOADER_TIMEOUT_MS;
   let configured = false;
+  // 這一次載入的結果（最上層 load 之後印成 loader-status）
+  let status = { mode: 'none', active: null, via: 'builtin', reason: 'loader-error', why: null };
 
   const notifyPlayerOpen = () => { if (!frame) scheduleCheck(); };
 
@@ -5864,10 +5947,11 @@ function bootLoaderMain(frame) {
     diag('loader-configure', { checkGapMs, timeoutMs });
   };
 
-  function runBuiltin(reason) {
+  function runBuiltin(reason, why = null) {
     if (builtinStarted || overrideEntered) return;
     builtinStarted = true;
-    diag('loader-boot', { mode: 'builtin', active: VERSION, builtin: VERSION, reason, ...info });
+    status = { mode: 'builtin', active: VERSION, via: 'builtin', reason, why };
+    diag('loader-boot', { mode: 'builtin', active: VERSION, builtin: VERSION, reason, via: 'builtin', why, ...info });
     try {
       startBrowser({ isOverride: false, bootOk() {}, onRuntimeTeardown() {}, notifyPlayerOpen, frame, shell: SHELL_VERSION, configure });
     } catch (_) { /* startBrowser 自己會記錄 */ }
@@ -5881,16 +5965,21 @@ function bootLoaderMain(frame) {
   }
 
   function runOverride(rec) {
-    let fn;
-    try {
-      fn = new Function(...LOADER_PARAMS, rec.code);
-    } catch (_) {
-      // 編不過（語法錯誤）：還沒有任何副作用，同一次載入改跑內建版
-      quarantine(rec.signature, rec.version, 'compile-error');
-      diag('loader-fallback', { reason: 'compile-error', thisPage: 'builtin' });
-      runBuiltin('compile-error');
+    const c = compileLoaderFn(LOADER_PARAMS, rec.code);
+    if (!c.ok && c.kind === 'blocked') {
+      // 這個頁面不准動態執行：不清除、不隔離（換到准的頁面照用）
+      diag('loader-fallback', { reason: 'eval-blocked', thisPage: 'builtin' });
+      runBuiltin('eval-blocked', c.why);
       return;
     }
+    if (!c.ok) {
+      // 編不過（語法錯誤、包裝核對不符）：還沒交出 GM 函式，隔離後同一次載入改跑內建版
+      quarantine(rec.signature, rec.version, 'compile-error');
+      diag('loader-fallback', { reason: 'compile-error', thisPage: 'builtin' });
+      runBuiltin('compile-error', c.why);
+      return;
+    }
+    const fn = c.fn;
     const ohost = {
       isOverride: true,
       bootOk() { if (booting) confirmed = true; },
@@ -5911,11 +6000,13 @@ function bootLoaderMain(frame) {
     }
     booting = false;
     if (confirmed && !threw) {
-      diag('loader-boot', { mode: 'override', active: rec.version, builtin: VERSION, reason: 'valid', ...info });
+      status = { mode: 'override', active: rec.version, via: c.via, reason: 'valid', why: null };
+      diag('loader-boot', { mode: 'override', active: rec.version, builtin: VERSION, reason: 'valid', via: c.via, why: null, ...info });
       return;
     }
     // 啟動丟例外或沒回報成功：隔離；這一次載入不再啟動內建版
     const reason = threw ? 'boot-threw' : 'no-boot-ok';
+    status = { mode: 'none', active: null, via: c.via, reason, why: null };
     running = null;
     quarantine(rec.signature, rec.version, reason);
     diag('loader-fallback', { reason, thisPage: 'no-script' });
@@ -5935,6 +6026,7 @@ function bootLoaderMain(frame) {
       return;
     }
     quarantine(running.signature, running.version, 'runtime-crash');
+    status = { ...status, mode: 'stopped', active: null, reason: 'runtime-crash' };
     diag('loader-fallback', { reason: 'runtime-crash', thisPage: 'stopped', count });
   }
 
@@ -6093,8 +6185,8 @@ function bootLoaderMain(frame) {
     if (d.clearOverride) write(LOADER_KEY_OVERRIDE, '');
     if (d.run !== 'override') {
       runBuiltin(d.reason);
-    } else if (!evalOk) {
-      // 這個頁面不准動態執行：不清除、不隔離（換到准的頁面照用）
+    } else if (!evalOk && !ttEligible()) {
+      // 這個頁面不准動態執行、也不能改走 Trusted Types（只有 YouTube 能）：不清除、不隔離（換到准的頁面照用）
       diag('loader-fallback', { reason: 'eval-blocked', thisPage: 'builtin' });
       runBuiltin('eval-blocked');
     } else {
@@ -6110,6 +6202,16 @@ function bootLoaderMain(frame) {
     registerLoaderMenu();
   } catch (e) {
     diag('loader-error', { where: 'menu', name: errName(e) });
+  }
+  // 這一次載入跑的是哪一版、怎麼編的：載入完印一行（document-start 那一刻的訊息瀏覽器工具抓不到）；不排計時器
+  try {
+    const printStatus = () => {
+      diag('loader-status', { mode: status.mode, active: status.active, builtin: VERSION, shell: SHELL_VERSION, via: status.via, reason: status.reason, why: status.why });
+    };
+    if (document.readyState === 'complete') printStatus();
+    else window.addEventListener('load', printStatus, { once: true });
+  } catch (e) {
+    diag('loader-error', { where: 'status', name: errName(e) });
   }
   // 載入完就查新版：只在設定頁與 Prime Video 頁（一般網站不然每開一頁就帶通行碼連一次本機）；
   // 其他頁由內層在使用者觸發時經 notifyPlayerOpen 通知（內外層的約定名稱，不能改）

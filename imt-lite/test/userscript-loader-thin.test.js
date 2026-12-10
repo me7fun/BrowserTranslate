@@ -552,7 +552,8 @@ test('外殼範圍：三段標記框住載入器的純邏輯、外層啟動器�
     assert.ok(pureLogic.includes(name), `純邏輯那一段要有 ${name}`);
   }
   for (const name of ['function bootLoader(', 'function bootFrame(', 'function bootLoaderMain(', 'function runOverride(', 'function scheduleCheck(', 'function onLatest(', 'function clearForServerOff(',
-    'function registerLoaderMenu(', 'function markSettingsPage(', 'const LOADER_PARAMS = ', "new Function('host', rec.code)", 'const configure = ']) {
+    'function registerLoaderMenu(', 'function markSettingsPage(', 'const LOADER_PARAMS = ', 'function compileLoaderFn(', 'const LOADER_FN_TO_STRING = Function.prototype.toString;',
+    "compileLoaderFn(['host'], rec.code)", 'compileLoaderFn(LOADER_PARAMS, rec.code)', 'const configure = ']) {
     assert.ok(loader.includes(name), `外層啟動器那一段要有 ${name}`);
   }
   assert.match(tail, /module\.exports = pure;[\s\S]*startBrowser\(__IMT_LOADER__\);[\s\S]*bootLoader\(\);/);
@@ -573,7 +574,7 @@ test('外殼雜湊與 SHELL_VERSION：標記範圍的程式有改就要加一、
   assert.equal(new Set(SHELL_HISTORY.map((e) => e.sha256)).size, SHELL_HISTORY.length);
   const last = SHELL_HISTORY[SHELL_HISTORY.length - 1];
   const hash = shellHash(SOURCE);
-  assert.equal(us.SHELL_VERSION, 2);
+  assert.equal(us.SHELL_VERSION, 3);
   assert.deepEqual({ shell: us.SHELL_VERSION, sha256: hash }, last,
     '外殼範圍（// [shell-begin] … // [shell-end]）的程式和 test/fixtures/shell-hash.json 最後一筆不同：改了外殼就把 SHELL_VERSION 加一，並在清單最後加一筆 { shell, sha256 }');
 
@@ -602,12 +603,12 @@ test('外殼雜湊與 SHELL_VERSION：標記範圍的程式有改就要加一、
   }
 });
 
-test('SHELL_NEEDED：寫法固定（伺服器用同一個樣式從檔案讀）、不超過這一版自己的外殼版本；這一版在第 1 版外殼上照常運作（不提示重裝）', () => {
+test('SHELL_NEEDED：寫法固定（伺服器用同一個樣式從檔案讀）、不超過這一版自己的外殼版本；這一版要第 3 版外殼（YouTube 的 Trusted Types 備援），設定頁提示重裝一次', () => {
   const lines = SOURCE.split('\n').filter((l) => /SHELL_NEEDED\s*=/.test(l) && !/^\s*\/\//.test(l));
   assert.deepEqual(lines, [`const SHELL_NEEDED = ${us.SHELL_NEEDED};`], '全檔只有一行、照「const SHELL_NEEDED = 數字;」寫');
   const { parseUserscriptShellNeeded } = require('../server.js');
   assert.equal(parseUserscriptShellNeeded(SOURCE), us.SHELL_NEEDED);
-  assert.equal(us.SHELL_NEEDED, 1);
+  assert.equal(us.SHELL_NEEDED, 3);
   assert.ok(us.SHELL_NEEDED <= us.SHELL_VERSION, '這一版自己帶的外殼一定夠新');
   // 改版前的腳本沒有這一行：當第 1 版
   assert.equal(parseUserscriptShellNeeded(OLD_SOURCE), 1);
