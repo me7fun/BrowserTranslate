@@ -192,10 +192,12 @@ test('設定（使用者決定）：haasUrl／haasModel 只能手動改 config.j
   await store.mutate(() => ({ live: { haasUrl: 'http://127.0.0.1:7777', haasModel: 'evil2' } }));
   const onDisk = JSON.parse(fs.readFileSync(p, 'utf8')).live;
   assert.deepEqual([onDisk.asrEngine, onDisk.haasUrl, onDisk.haasModel], ['haas', 'http://127.0.0.1:9000', 'My-Model.2']);
-  // 檔案裡寫了不合規則的位址：載入就報錯（訊息指出是哪個鍵）
+  // 檔案裡寫了不合規則的位址：載入時改用預設位址（只收本機）並記一筆（指出是哪個鍵），不採用檔案裡的位址
   const bad = freshPath('bad');
   fs.writeFileSync(bad, JSON.stringify(baseConfig({ haasUrl: 'http://192.168.1.20:8080' })));
-  await assert.rejects(loadOrCreateConfig(bad), (err) => err.code === 'INVALID_SETTINGS' && /live\.haasUrl/.test(err.message));
+  const r = await loadOrCreateConfig(bad);
+  assert.equal(r.config.live.haasUrl, liveHaas.DEFAULT_HAAS_URL);
+  assert.deepEqual(r.warnings.map((w) => w.path), ['live.haasUrl']);
 });
 
 test('設定：config.js 在這兩個欄位旁寫了「為什麼不開放設定頁改」的理由（使用者要求留下來）', () => {

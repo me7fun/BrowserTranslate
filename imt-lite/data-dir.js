@@ -1,0 +1,56 @@
+'use strict';
+// 資料位置規則（config.json 與翻譯快取 cache\ 放哪裡；plans/imt-lite-dist-stage3.md「發佈後的目錄」）：
+//   1. 環境變數 IMT_DATA_DIR 是絕對路徑 → 用它（照原樣，不改斜線、不去結尾斜線；開發時用來模擬公開版）
+//   2. 程式目錄裡有 release.json（只有 Release zip 裡才有的檔案）→ %LOCALAPPDATA%\imt-lite\data
+//      （沒有 LOCALAPPDATA 時退回程式目錄，source 標成 release-no-localappdata）
+//   3. 都沒有（git clone 的開發環境）→ 程式目錄，和以前一樣
+// 伺服器的測試模式（IMT_TEST_MODE=1 的 IMT_TEST_CONFIG／IMT_TEST_CACHE）比這裡優先，由 server.js 的 startupPaths 疊上去。
+// 這條規則另有一份 C# 實作在 tray/ImtTray.cs 的 Logic.ResolveDataDir（系統匣找通行碼與連接埠用），
+// 兩份用同一張案例表 test/fixtures/data-dir-cases.json 測：改規則時兩邊與案例表一起改。
+// 不做自動搬家：開發環境繼續用程式目錄；公開版第一次啟動自己建新的 config.json。
+// 本模組被 require 時不做任何 I/O。
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const RELEASE_MARKER = 'release.json';
+
+// 「絕對路徑」只認兩種寫法：磁碟代號＋斜線（C:\…、C:/…）與網路路徑（\\主機\…、//主機/…）。
+// C:data（磁碟代號後沒有斜線）與 \data（沒有磁碟代號）都不算——它們的意思取決於目前目錄，C# 與 Node 的判斷也不一致
+function isAbsoluteDataDir(p) {
+  return typeof p === 'string' && (/^[A-Za-z]:[\\/]/.test(p) || /^[\\/]{2}[^\\/]/.test(p));
+}
+
+// 純函式：輸入都由呼叫端給（不讀環境、不碰檔案）。回 { dir, source }，source＝env｜release｜release-no-localappdata｜program
+function resolveDataDir({ programDir, envDataDir, releaseExists, localAppData }) {
+  if (isAbsoluteDataDir(envDataDir)) return { dir: envDataDir, source: 'env' };
+  if (releaseExists === true) {
+    if (typeof localAppData === 'string' && localAppData !== '') {
+      return { dir: `${localAppData.replace(/[\\/]+$/, '')}\\imt-lite\\data`, source: 'release' };
+    }
+    return { dir: programDir, source: 'release-no-localappdata' };
+  }
+  return { dir: programDir, source: 'program' };
+}
+
+function isFile(p) {
+  try { return fs.statSync(p).isFile(); } catch { return false; }
+}
+
+// 照目前的環境變數與程式目錄算出資料位置
+function dataDirFromEnv({ programDir = __dirname, env = process.env } = {}) {
+  return resolveDataDir({
+    programDir,
+    envDataDir: env ? env.IMT_DATA_DIR : undefined,
+    releaseExists: isFile(path.join(programDir, RELEASE_MARKER)),
+    localAppData: env ? env.LOCALAPPDATA : undefined,
+  });
+}
+
+// 再算出設定檔與快取資料夾的完整路徑
+function dataPathsFromEnv(opts = {}) {
+  const d = dataDirFromEnv(opts);
+  return { ...d, configPath: path.join(d.dir, 'config.json'), cacheDir: path.join(d.dir, 'cache') };
+}
+
+module.exports = { RELEASE_MARKER, isAbsoluteDataDir, resolveDataDir, dataDirFromEnv, dataPathsFromEnv };

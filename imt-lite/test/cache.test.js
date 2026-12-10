@@ -147,3 +147,80 @@ test('remove：check 通過才刪；不存在回 false', async () => {
   assert.equal(await cache.remove(k, () => {}), true);
   assert.equal(await cache.get(k), null);
 });
+
+// ---------------------------------------------------------------------------
+// 快取格式規則（cache.js 檔頭；plans/imt-lite-dist-stage3.md 3a）：新舊版共用同一個快取資料夾（公開版更新後、回復舊版後）。
+// 不相容的格式變更只能用新的資料夾或在鍵裡加格式版號；舊版讀到新版寫的檔不誤用、不刪。
+// ---------------------------------------------------------------------------
+
+const { CACHE_FORMAT } = require('../cache');
+
+const dirOf = (name) => fs.mkdtempSync(path.join(root, `${name}-`));
+const filesIn = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
+
+test('格式規則：現行格式版號是 1；寫出去的檔和以前逐字相同（不帶 format 欄位）', async () => {
+  assert.equal(CACHE_FORMAT, 1);
+  const dir = dirOf('fmt-same');
+  const cache = createCache(dir);
+  const k = makeKey(base);
+  await cache.set(k, { task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v1', data: { cues: [] } });
+  const entry = JSON.parse(fs.readFileSync(path.join(dir, `${k}.json`), 'utf8'));
+  assert.deepEqual(Object.keys(entry).sort(), ['createdAt', 'data', 'model', 'promptVersion', 'task']);
+});
+
+test('格式規則：新版在鍵裡加格式版號 → 舊版同一筆輸入算出的鍵不同、讀不到（不誤用），新版的檔留著（不刪）', async () => {
+  const dir = dirOf('fmt-key');
+  const oldCache = createCache(dir);
+  const newCache = createCache(dir);
+  // 新版的寫法：輸入多一個格式版號（任何進鍵的欄位都行）
+  const newKey = makeKey({ ...base, input: { ...base.input, cacheFormat: 2 } });
+  const oldKey = makeKey(base);
+  assert.notEqual(newKey, oldKey);
+  await newCache.set(newKey, { task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v1', data: { shape: 'v2', segments: [[1, 'x']] } });
+  assert.equal(await oldCache.get(oldKey), null, '舊版沒命中，照常重新翻譯');
+  assert.deepEqual(filesIn(dir), [`${newKey}.json`], '新版的檔還在');
+  // 舊版寫自己的格式也不會蓋掉新版的
+  await oldCache.set(oldKey, { task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v1', data: { cues: [] } });
+  assert.deepEqual(filesIn(dir), [`${newKey}.json`, `${oldKey}.json`].sort());
+  assert.deepEqual((await newCache.get(newKey)).data, { shape: 'v2', segments: [[1, 'x']] });
+  // 舊版的統計與設定頁列出（網頁翻譯）只讀不刪
+  assert.equal((await oldCache.getStats()).files, 2);
+  await oldCache.list({ task: 'webpage' });
+  assert.deepEqual(filesIn(dir), [`${newKey}.json`, `${oldKey}.json`].sort());
+});
+
+test('格式規則：新版改用新的資料夾 → 舊版的資料夾裡看不到、也動不到', async () => {
+  const parent = dirOf('fmt-dir');
+  const oldCache = createCache(path.join(parent, 'cache'));
+  const newCache = createCache(path.join(parent, 'cache-v2'));
+  const k = makeKey(base);
+  await newCache.set(k, { task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v1', data: { shape: 'v2' } });
+  assert.equal(await oldCache.get(k), null);
+  await oldCache.clear();
+  assert.deepEqual(filesIn(path.join(parent, 'cache-v2')), [`${k}.json`], '舊版的「清除快取」只清自己的資料夾');
+});
+
+test('格式規則：同一個鍵碰到標了較新格式版號（format > 1）的檔 → 當成沒命中、不刪、不改、不列出；remove／update 也不動它', async () => {
+  const dir = dirOf('fmt-guard');
+  const cache = createCache(dir);
+  const k = makeKey({ ...base, task: 'webpage' });
+  const file = path.join(dir, `${k}.json`);
+  fs.mkdirSync(dir, { recursive: true });
+  const future = JSON.stringify({ format: 2, task: 'webpage', model: 'haiku', promptVersion: 'x', data: { text: '譯文' }, source: { text: '原文', targetLang: 'zh-TW' } });
+  fs.writeFileSync(file, future);
+  assert.equal(await cache.get(k), null);
+  assert.equal(fs.readFileSync(file, 'utf8'), future, '不刪不改');
+  assert.equal(await cache.update(k, (e) => ({ ...e, data: { text: 'x' } })), null);
+  assert.equal(await cache.remove(k, () => {}), false);
+  assert.equal(fs.readFileSync(file, 'utf8'), future);
+  assert.deepEqual((await cache.list({ task: 'webpage' })).entries, []);
+  // format 是 1 或沒有：照常使用
+  fs.writeFileSync(file, JSON.stringify({ format: 1, task: 'webpage', model: 'haiku', promptVersion: 'x', data: { text: '譯文' } }));
+  assert.deepEqual((await cache.get(k)).data, { text: '譯文' });
+});
+
+test('cache.js 檔頭寫明格式規則（新目錄或鍵裡加格式版號；舊版不誤用、不刪）', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'cache.js'), 'utf8');
+  const head = src.slice(0, src.indexOf("const fs = require"));
+  for (const s of ['格式', '新的資料夾', '格式版號', '不誤用', '不刪']) assert.ok(head.includes(s), s);
+});

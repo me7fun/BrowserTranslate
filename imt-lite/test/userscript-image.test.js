@@ -982,6 +982,29 @@ test('錯誤訊息（圖中央的狀態框，1.5 秒起、長訊息照字數延�
   }
 });
 
+test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一頁之後再按「譯」只讀設定、不再交件，照樣顯示同一句；請求都帶 X-Imt-Script', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  const img = addImg(env);
+  hover(env, img);
+  const rec = await trigger(env);
+  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.46');
+  reply(rec, 426, { error: { code: 'SCRIPT_TOO_OLD', message: 'x', minVersion: '0.15.50' } });
+  await settle(env);
+  const TEXT = "This userscript is too old. Reload this page; if that doesn't help, update the userscript from the settings page";
+  assert.equal(status(env).textContent, TEXT);
+  env.clock.runTimers(4000);
+  const submits = env.requests.filter((r) => r.path === SUBMIT).length;
+  hover(env, img);
+  clickBtn(env);
+  const settingsReq = last(env, '/api/settings');
+  assert.ok(settingsReq, '/api/settings 照常送');
+  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.46');
+  reply(settingsReq, 200, SETTINGS());
+  await settle(env);
+  assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, submits, '不再交件');
+  assert.equal(status(env).textContent, TEXT);
+});
+
 test('沒配對：不送任何請求，提示請開設定頁；設定讀不到（401）→ 通行碼不對；伺服器太舊（設定沒有 image）→ 需要更新、不交件；設定說關了 → 提示、不交件', async () => {
   let env = makeEnv({ gmStore: { uiLang: 'en' } });
   let img = addImg(env);

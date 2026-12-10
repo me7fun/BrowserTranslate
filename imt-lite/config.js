@@ -630,8 +630,91 @@ class ConfigError extends Error {
   }
 }
 
-// 讀取 config.json；不存在就建立（含新 token）。
-// 回傳 { config, created }。內容有誤時丟 ConfigError（訊息不含 token）。
+// 錯誤明細的 path（例 general.disabledSites[3]、subtitles.translation.color）→ 要換回預設值的鍵路徑（陣列項目算整個清單）
+function settingKeyPath(errPath) {
+  return String(errPath).split('[')[0].split('.').filter(Boolean);
+}
+
+// 把 obj 在 keys 的值換成 defaults 在同一路徑的值（中間層不是物件就從那一層整塊換掉）
+function resetToDefault(obj, defaults, keys) {
+  let o = obj;
+  let d = defaults;
+  for (let i = 0; i < keys.length - 1; i++) {
+    const k = keys[i];
+    if (!isPlainObject(d) || !(k in d)) return false;
+    if (!isPlainObject(o[k])) { o[k] = clone(d[k]); return true; }
+    o = o[k];
+    d = d[k];
+  }
+  const last = keys[keys.length - 1];
+  if (!isPlainObject(d) || !(last in d)) return false;
+  o[last] = clone(d[last]);
+  return true;
+}
+
+// 讀進來的內容 → { config, warnings }（不碰檔案）。規則（plans/imt-lite-dist-stage3.md 3a；新版寫過的設定檔，舊版也要讀得進去）：
+// - 缺的欄位以預設值補上（記憶體）
+// - 不認得的鍵：不檢查、原樣留著（存設定時一起寫回，不刪）；已退役的 google、input.triggerSpaces 照舊安靜丟掉
+// - 值不合：改用預設值，每個鍵記一筆 { path, message }（不含值；呼叫端寫進 log）
+// - 通行碼缺或格式不對：仍然算錯（丟 ConfigError），不自動產生新的——換了通行碼，配對過的腳本全都會失效
+function settleConfig(parsed, configPath) {
+  const defaults = defaultConfig();
+  const merged = deepMerge(defaults, parsed);
+  if (typeof merged.token !== 'string' || merged.token.length < 16) {
+    const detail = { path: 'token', message: '通行碼遺失或格式不正確' };
+    throw new ConfigError(`config.json 的通行碼遺失或格式不正確（${configPath}）：請改回原本的通行碼，或刪掉 config.json 讓伺服器重新建立（會產生新的通行碼，腳本要重新配對）`, [detail]);
+  }
+  const warnings = [];
+  for (let round = 0; round < 3; round++) {
+    const { errors, value } = validateSettings(merged);
+    if (!errors.length) return { config: value, warnings };
+    let changed = false;
+    for (const e of errors) {
+      const keys = settingKeyPath(e.path);
+      if (!keys.length || keys[0] === 'token') continue;
+      if (resetToDefault(merged, defaults, keys)) {
+        changed = true;
+        if (!warnings.some((w) => w.path === keys.join('.'))) warnings.push({ path: keys.join('.'), message: e.message });
+      }
+    }
+    if (!changed) break;
+  }
+  // 換回預設值還是不合（例：選了 Haas 而預設位址的埠剛好等於伺服器的埠）→ 照舊算錯
+  const { errors } = validateSettings(merged);
+  const lines = errors.map((e) => `${e.path}：${e.message}`).join('；');
+  throw new ConfigError(`config.json 有不正確的設定值（${configPath}）：${lines}`, errors);
+}
+
+function parseConfigText(text, configPath) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text.replace(/^﻿/, ''));
+  } catch {
+    // 不附 JSON.parse 的原始訊息：V8 會夾帶出錯位置附近的原文，可能含通行碼片段
+    throw new ConfigError(`config.json 不是合法的 JSON，請檢查語法（逗號、引號、括號）或刪掉它讓伺服器重新建立：${configPath}`);
+  }
+  if (!isPlainObject(parsed)) throw new ConfigError(`config.json 內容必須是物件（${configPath}）`);
+  return parsed;
+}
+
+// 只讀不寫（node server.js --check-config 用）：回 { config, warnings }。
+// 檔案不存在 → ConfigError（code CONFIG_NOT_FOUND、missing=true），不建立；其他讀檔錯誤原樣丟出
+async function loadConfig(configPath, { fsp = fs.promises } = {}) {
+  let text;
+  try {
+    text = await fsp.readFile(configPath, 'utf8');
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    const e = new ConfigError(`找不到設定檔：${configPath}`);
+    e.code = 'CONFIG_NOT_FOUND';
+    e.missing = true;
+    throw e;
+  }
+  return settleConfig(parseConfigText(text, configPath), configPath);
+}
+
+// 讀取 config.json；不存在就建立（含新 token）。讀既有的檔不會寫檔。
+// 回傳 { config, created, warnings }（warnings：改用預設值的鍵，見 settleConfig）。內容有誤時丟 ConfigError（訊息不含 token）。
 async function loadOrCreateConfig(configPath, { fsp = fs.promises } = {}) {
   let text = null;
   try {
@@ -644,32 +727,11 @@ async function loadOrCreateConfig(configPath, { fsp = fs.promises } = {}) {
     const config = defaultConfig();
     config.token = generateToken();
     await writeJsonAtomic(configPath, config, fsp);
-    return { config, created: true };
+    return { config, created: true, warnings: [] };
   }
 
-  let parsed;
-  try {
-    parsed = JSON.parse(text.replace(/^﻿/, ''));
-  } catch {
-    // 不附 JSON.parse 的原始訊息：V8 會夾帶出錯位置附近的原文，可能含通行碼片段
-    throw new ConfigError(`config.json 不是合法的 JSON，請檢查語法（逗號、引號、括號）或刪掉它讓伺服器重新建立：${configPath}`);
-  }
-  if (!isPlainObject(parsed)) throw new ConfigError(`config.json 內容必須是物件（${configPath}）`);
-
-  // 缺的欄位以預設值補上；token 遺失就重新產生並寫回
-  let needsWrite = false;
-  const merged = deepMerge(defaultConfig(), parsed);
-  if (typeof merged.token !== 'string' || merged.token.length === 0) {
-    merged.token = generateToken();
-    needsWrite = true;
-  }
-  const { errors, value } = validateSettings(merged);
-  if (errors.length) {
-    const lines = errors.map((e) => `${e.path}：${e.message}`).join('；');
-    throw new ConfigError(`config.json 有不正確的設定值（${configPath}）：${lines}`, errors);
-  }
-  if (needsWrite) await writeJsonAtomic(configPath, value, fsp);
-  return { config: value, created: false };
+  const { config, warnings } = settleConfig(parseConfigText(text, configPath), configPath);
+  return { config, created: false, warnings };
 }
 
 // 設定儲存器：記憶體中的設定與「讀→合併→驗證→寫→換」整段序列化的更新。
@@ -778,6 +840,7 @@ module.exports = {
   validateSettings,
   sanitizePatch,
   writeJsonAtomic,
+  loadConfig,
   loadOrCreateConfig,
   createConfigStore,
 };

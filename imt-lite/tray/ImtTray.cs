@@ -42,6 +42,58 @@ namespace ImtTray
             return consecutiveFails >= MaxFails ? TrayState.Unresponsive : TrayState.Running;
         }
 
+        // ---- 資料位置（config.json 與快取放哪裡）：和 imt-lite/data-dir.js 同一條規則，兩份用同一張案例表測
+        // （test/fixtures/data-dir-cases.json；改規則時兩邊與案例表一起改）----
+        // 1. IMT_DATA_DIR 是絕對路徑 → 照原樣用；2. 程式目錄有 release.json → %LOCALAPPDATA%\imt-lite\data（沒有 LOCALAPPDATA → 程式目錄）；
+        // 3. 都沒有（git clone 的開發環境）→ 程式目錄
+        // 「絕對路徑」只認磁碟代號＋斜線（C:\、C:/）與網路路徑（\\主機、//主機）；C:data、\data 不算（Path.IsPathRooted 會算，所以不用它）
+        public static bool IsAbsoluteDataDir(string p)
+        {
+            if (string.IsNullOrEmpty(p)) return false;
+            if (p.Length >= 3 && IsAsciiLetter(p[0]) && p[1] == ':' && IsSlash(p[2])) return true;
+            return p.Length >= 3 && IsSlash(p[0]) && IsSlash(p[1]) && !IsSlash(p[2]);
+        }
+
+        static bool IsAsciiLetter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+        static bool IsSlash(char c) { return c == '\\' || c == '/'; }
+
+        // source：env｜release｜release-no-localappdata｜program（和 data-dir.js 的 resolveDataDir 相同）
+        public static string ResolveDataDir(string programDir, string envDataDir, bool releaseExists, string localAppData, out string source)
+        {
+            if (IsAbsoluteDataDir(envDataDir)) { source = "env"; return envDataDir; }
+            if (releaseExists)
+            {
+                if (!string.IsNullOrEmpty(localAppData))
+                {
+                    source = "release";
+                    return localAppData.TrimEnd('\\', '/') + "\\imt-lite\\data";
+                }
+                source = "release-no-localappdata";
+                return programDir;
+            }
+            source = "program";
+            return programDir;
+        }
+
+        // 照目前的環境變數與程式目錄算出設定檔的位置
+        public static string ConfigPathFor(string programDir)
+        {
+            string source;
+            string dir = ResolveDataDir(programDir,
+                Environment.GetEnvironmentVariable("IMT_DATA_DIR"),
+                File.Exists(Path.Combine(programDir, "release.json")),
+                Environment.GetEnvironmentVariable("LOCALAPPDATA"),
+                out source);
+            return Path.Combine(dir, "config.json");
+        }
+
+        // 設定檔裡的連接埠：和伺服器一樣只收 1024–65535 的整數，不合就用 8787（伺服器載入時也改用預設值 8787）
+        public static int PortFromConfig(object v)
+        {
+            if (v is int && (int)v >= 1024 && (int)v <= 65535) return (int)v;
+            return 8787;
+        }
+
         public static bool CanAutoRestart(IList<DateTime> history, DateTime now)
         {
             int n = 0;
@@ -145,11 +197,12 @@ namespace ImtTray
         }
 
         // ---- 設定（每次用時重讀：第一次啟動時 config.json 由伺服器建立；使用者可能改 port）----
+        // 位置照資料位置規則（Logic.ConfigPathFor）：公開版在 %LOCALAPPDATA%\imt-lite\data，開發環境在程式目錄
         Dictionary<string, object> ReadConfig()
         {
             try
             {
-                string json = File.ReadAllText(Path.Combine(serverDir, "config.json"), Encoding.UTF8);
+                string json = File.ReadAllText(Logic.ConfigPathFor(serverDir), Encoding.UTF8);
                 return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
             }
             catch { return null; }
@@ -159,7 +212,7 @@ namespace ImtTray
         {
             Dictionary<string, object> c = ReadConfig();
             object v;
-            if (c != null && c.TryGetValue("port", out v) && v is int && (int)v > 0 && (int)v < 65536) return (int)v;
+            if (c != null && c.TryGetValue("port", out v)) return Logic.PortFromConfig(v);
             return 8787;
         }
 
@@ -239,7 +292,8 @@ namespace ImtTray
         }
 
         // 啟動器啟動的一律是正式伺服器：測試用的環境變數（server.js 的 IMT_TEST_*、instance.js 的 IMT_RUN_DIR）不往下傳，
-        // 啟動器自己的環境裡就算殘留這些變數，也不會把設定檔、快取、連接埠、實例檔帶到別處
+        // 啟動器自己的環境裡就算殘留這些變數，也不會把設定檔、快取、連接埠、實例檔帶到別處。
+        // IMT_DATA_DIR 不在這張表裡、照樣往下傳：它是正式的資料位置規則（啟動器自己讀設定檔也照它找，兩邊才會讀同一份）
         static readonly string[] TestEnvNames = { "IMT_TEST_MODE", "IMT_TEST_CONFIG", "IMT_TEST_CACHE", "IMT_TEST_PORT", "IMT_RUN_DIR" };
 
         static void DropTestEnv(ProcessStartInfo psi)

@@ -83,7 +83,7 @@ const srv = http.createServer((req, res) => {
   if (req.headers['x-token'] !== ${JSON.stringify(token)}) { res.writeHead(401); res.end('{}'); return; }
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ ok: true, plamo: { state: 'loaded' }, whisper: { state: 'stopped' }${instance === undefined ? '' : `, instance: ${JSON.stringify(instance)}`} }));
-}).listen(${port}, '127.0.0.1', () => console.log('fake: 伺服器已啟動 control=' + process.env.IMT_TRAY_CONTROL + ' env=' + testEnv));
+}).listen(${port}, '127.0.0.1', () => { console.log('fake: 伺服器已啟動 control=' + process.env.IMT_TRAY_CONTROL + ' env=' + testEnv); console.log('fake: data=' + (process.env.IMT_DATA_DIR ? 'set' : 'none')); });
 process.stdin.on('data', (d) => { if (String(d).includes('stop')) { console.log('fake: got stop'); srv.close(); process.exit(0); } });
 process.stdin.on('end', () => process.exit(0));
 `);
@@ -311,4 +311,110 @@ $after = [string]$sup.Snap().State
   assert.equal(r, 'Running');
   assert.equal(after, 'Stopped', '第二次 Stop 回來時已經停好');
   assert.equal(starts, '2');
+});
+
+// ---------------------------------------------------------------------------
+// 資料位置（plans/imt-lite-dist-stage3.md 3a）：和 data-dir.js 同一條規則、同一張案例表
+// ---------------------------------------------------------------------------
+
+const DATA_DIR_CASES = path.join(__dirname, 'fixtures', 'data-dir-cases.json');
+
+test('Logic.ResolveDataDir：共用案例表（test/fixtures/data-dir-cases.json）每一筆都和 data-dir.js 得到同樣的 dir 與 source', { skip: !win, timeout: 120000 }, async () => {
+  const { cases } = JSON.parse(fs.readFileSync(DATA_DIR_CASES, 'utf8'));
+  const out = await ps(`
+$cases = (Get-Content -Raw -Encoding UTF8 '${DATA_DIR_CASES}' | ConvertFrom-Json).cases
+$r = @()
+foreach ($c in $cases) {
+  $src = $null
+  $dir = [ImtTray.Logic]::ResolveDataDir($c.programDir, $c.envDataDir, [bool]$c.releaseExists, $c.localAppData, [ref]$src)
+  $r += [pscustomobject]@{ dir = $dir; source = $src }
+}
+ConvertTo-Json -InputObject @($r) -Compress`);
+  const got = JSON.parse(out);
+  assert.equal(got.length, cases.length);
+  const { resolveDataDir } = require('../data-dir');
+  cases.forEach((c, i) => {
+    assert.deepEqual(got[i], c.expect, `C#：${c.name}`);
+    assert.deepEqual(resolveDataDir(c), got[i], `兩份實作一致：${c.name}`);
+  });
+});
+
+test('Logic.PortFromConfig：和伺服器一樣只收 1024–65535 的整數，不合用 8787', { skip: !win, timeout: 120000 }, async () => {
+  const out = await ps(`
+$r = @(
+  [ImtTray.Logic]::PortFromConfig(9000), [ImtTray.Logic]::PortFromConfig(1024), [ImtTray.Logic]::PortFromConfig(65535),
+  [ImtTray.Logic]::PortFromConfig(80), [ImtTray.Logic]::PortFromConfig(70000), [ImtTray.Logic]::PortFromConfig('9000'), [ImtTray.Logic]::PortFromConfig($null)
+)
+$r -join ','`);
+  assert.equal(out, '9000,1024,65535,8787,8787,8787,8787');
+});
+
+// 公開版的配置：程式目錄有 release.json，設定檔在 %LOCALAPPDATA%\imt-lite\data\config.json（自訂連接埠＋通行碼）。
+// 程式目錄另放一份「誘餌」config.json（別的連接埠與通行碼）：系統匣讀錯檔的話健康檢查就過不了
+test('Supervisor：公開版配置（release.json）→ 從 %LOCALAPPDATA%\\imt-lite\\data 讀到通行碼與自訂連接埠，健康檢查成功', { skip: !win, timeout: 120000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(root, 'rel-'));
+  const local = fs.mkdtempSync(path.join(root, 'local-'));
+  const port = await freePort();
+  makeFakeServer(dir, port, 'tok-release');
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ port: await freePort(), token: 'decoy-token' }));
+  fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({ version: '0.15.46' }));
+  fs.mkdirSync(path.join(local, 'imt-lite', 'data'), { recursive: true });
+  fs.writeFileSync(path.join(local, 'imt-lite', 'data', 'config.json'), JSON.stringify({ port, token: 'tok-release' }));
+  const out = await ps(`
+$env:LOCALAPPDATA = '${local}'
+Remove-Item Env:IMT_DATA_DIR -ErrorAction SilentlyContinue
+$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${dir}', '${path.join(dir, 'l.log')}')
+[void]$sup.Start()
+${waitState('Running')}
+$port = $s.Port
+$r = ${dump}
+$sup.Stop()
+"$port;$r"`);
+  const [p, json] = [out.slice(0, out.indexOf(';')), out.slice(out.indexOf(';') + 1)];
+  const r = JSON.parse(json);
+  assert.equal(r.state, 'Running', r.tail);
+  assert.equal(Number(p), port, '用的是資料位置裡的自訂連接埠');
+});
+
+test('Supervisor：IMT_DATA_DIR → 從那裡讀設定，並把 IMT_DATA_DIR 傳給伺服器（不像測試用變數那樣清掉）', { skip: !win, timeout: 120000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(root, 'env-'));
+  const data = fs.mkdtempSync(path.join(root, 'data-'));
+  const port = await freePort();
+  makeFakeServer(dir, port, 'tok-env');
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ port: await freePort(), token: 'decoy-token' }));
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ port, token: 'tok-env' }));
+  const out = await ps(`
+$env:IMT_DATA_DIR = '${data}'
+$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${dir}', '${path.join(dir, 'l.log')}')
+[void]$sup.Start()
+$t0 = Get-Date
+while (((Get-Date) - $t0).TotalMilliseconds -lt 20000) { $s = $sup.Snap(); if ([string]$s.State -eq 'Running' -and @($s.Tail | Where-Object { $_ -like 'fake: data=*' }).Count -ge 1) { break }; Start-Sleep -Milliseconds 100 }
+$s = $sup.Snap()
+$r = ${dump}
+$sup.Stop()
+$r`);
+  const r = JSON.parse(out);
+  assert.equal(r.state, 'Running', r.tail);
+  assert.match(r.tail, /fake: data=set/);
+});
+
+test('Supervisor：開發環境（沒有 release.json、沒設 IMT_DATA_DIR）照舊讀程式目錄的 config.json，LOCALAPPDATA 裡有設定檔也不看', { skip: !win, timeout: 120000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(root, 'dev-'));
+  const local = fs.mkdtempSync(path.join(root, 'local-'));
+  const port = await freePort();
+  makeFakeServer(dir, port, 'tok-dev');
+  fs.mkdirSync(path.join(local, 'imt-lite', 'data'), { recursive: true });
+  fs.writeFileSync(path.join(local, 'imt-lite', 'data', 'config.json'), JSON.stringify({ port: await freePort(), token: 'decoy-token' }));
+  const out = await ps(`
+$env:LOCALAPPDATA = '${local}'
+Remove-Item Env:IMT_DATA_DIR -ErrorAction SilentlyContinue
+$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${dir}', '${path.join(dir, 'l.log')}')
+[void]$sup.Start()
+${waitState('Running')}
+$r = ${dump}
+$sup.Stop()
+$r`);
+  const r = JSON.parse(out);
+  assert.equal(r.state, 'Running', r.tail);
+  assert.match(r.tail, /fake: data=none/);
 });

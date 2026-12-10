@@ -41,6 +41,7 @@ const liveHaas = require('./live-haas');
 const { createPlamoHost } = require('./plamo-host');
 const { createPlamoTranslator } = require('./plamo-translate');
 const { createComponents, createMaintenance, defaultRoot: defaultComponentsRoot } = require('./components');
+const { dataDirFromEnv } = require('./data-dir');
 
 const SHUTDOWN_WAIT_MS = 5000;
 const STATUS_BY_CODE = { QUEUE_FULL: 503, SHUTTING_DOWN: 503, ISOLATION_CHECK_FAILED: 503 };
@@ -96,19 +97,56 @@ function parseUserscriptShellNeeded(text) {
   return m && Number(m[1]) >= 1 ? Number(m[1]) : 1;
 }
 
-function errorBody(code, message, details) {
+// ---- 腳本相容下限（plans/imt-lite-dist-stage3.md 3a）----
+// 腳本每個請求帶 X-Imt-Script: <版本>（0.15.46 起）。功能端點（FEATURE_PATHS）看到比 MIN_SCRIPT_VERSION 低的版本 → 426 SCRIPT_TOO_OLD
+//（error.minVersion＝下限），腳本停止這一頁後續的功能請求並請使用者重新整理或更新腳本。
+// 沒帶標頭（0.15.46 以前的腳本）或格式不對：下限還等於引進版本時放行（行為照舊）；下限調高後當成太舊。
+// 只管功能端點：/api/*（設定頁、系統匣的健康檢查 /api/status）、/health、/settings、/userscript/*（太舊的腳本靠它換新版）不受限；
+// 設定頁本身（同源，security.isSameOriginPage）發的功能請求也不受限。
+// 調高下限＝伺服器不再接受比它舊的腳本做翻譯：只有腳本與伺服器之間的請求格式有不相容的改變時才調。
+const SCRIPT_VERSION_INTRODUCED = '0.15.46';
+const MIN_SCRIPT_VERSION = '0.15.46';
+// 功能端點：路由表裡所有 /translate/* 與 /write（test/script-version-http.test.js 比對路由表，新增功能端點要加進來）
+const FEATURE_PATHS = Object.freeze([
+  '/translate/subtitles', '/translate/subtitles/submit', '/translate/subtitles/poll',
+  '/translate/webpage', '/translate/webpage/submit', '/translate/webpage/poll',
+  '/translate/selection', '/translate/selection/start', '/translate/selection/poll', '/translate/selection/cancel',
+  '/translate/image/submit', '/translate/image/poll',
+  '/translate/live/start', '/translate/live/chunk', '/translate/live/poll', '/translate/live/stop',
+  '/translate/input', '/translate/glossary', '/write',
+]);
+const FEATURE_PATH_SET = new Set(FEATURE_PATHS);
+const SCRIPT_VERSION_RE = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/;
+
+function parseScriptVersion(v) {
+  const m = typeof v === 'string' ? SCRIPT_VERSION_RE.exec(v) : null;
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+// header：X-Imt-Script 的值（可能沒有）；回 true＝太舊（要擋）
+function scriptTooOld(header, minVersion = MIN_SCRIPT_VERSION) {
+  const min = parseScriptVersion(minVersion);
+  const v = parseScriptVersion(header);
+  if (!v) return minVersion !== SCRIPT_VERSION_INTRODUCED;
+  for (let i = 0; i < 3; i++) if (v[i] !== min[i]) return v[i] < min[i];
+  return false;
+}
+
+function errorBody(code, message, details, extra) {
   const error = { code, message };
   if (details && details.length) error.details = details;
+  if (extra) Object.assign(error, extra);
   return { error };
 }
 
 // 錯誤 → HTTP 狀態與內容。同步端點的錯誤回應與號碼牌的 error 結果共用這一份，狀態碼與 error.code 才會一致。
 // 回傳 null：CANCELLED（對方已斷線，沒有對象可回）。expected=false：未預期的錯誤，一律 500 INTERNAL_ERROR。
+// err.extra（選填）：放進 error 物件的其他欄位（例：SCRIPT_TOO_OLD 的 minVersion）
 function describeError(err) {
   if (err && err.code === 'CANCELLED') return null;
   const status = err && (err.status || STATUS_BY_CODE[err.code]);
   if (!status) return { status: 500, body: errorBody('INTERNAL_ERROR', '伺服器內部錯誤'), expected: false };
-  return { status, body: errorBody(err.code, err.message, err.code === 'INVALID_SETTINGS' ? err.details : undefined), expected: true };
+  return { status, body: errorBody(err.code, err.message, err.code === 'INVALID_SETTINGS' ? err.details : undefined, err.extra), expected: true };
 }
 
 // ---- 交件／取件的欄位驗證（先驗完整份請求，再動號碼牌表；錯誤訊息只講欄位與第幾個，不含號碼牌）----
@@ -273,9 +311,13 @@ async function createServer(options = {}) {
     // 可選元件的選項（見 components.js 的 createComponents）：root＝安裝根目錄。沒給 root → 元件功能停用（GET 回 manifestError NO_ROOT），
     // 不碰任何資料夾；直接執行本檔時 main() 給 %LOCALAPPDATA%\imt-lite。測試另外注入清單、spawn、https.get 等替身
     components: componentsOptions = {},
+    minScriptVersion = MIN_SCRIPT_VERSION, // 只供測試：模擬「下限調高之後」（正式固定 MIN_SCRIPT_VERSION）
   } = options;
+  if (!parseScriptVersion(minScriptVersion)) throw new Error(`minScriptVersion 必須是 x.y.z：${minScriptVersion}`);
 
-  const { config, created } = await loadOrCreateConfig(configPath);
+  const { config, created, warnings: configWarnings } = await loadOrCreateConfig(configPath);
+  // 值不合、改用預設值的鍵（只記鍵名與原因，不記值）；檔案不改，之後存設定時才寫進去
+  for (const w of configWarnings || []) log.warn(`[imt-lite] ${ts()} config.json 的 ${w.path} 不正確（${w.message}），這次先用預設值`);
   const store = createConfigStore(configPath, config);
   const cache = createCache(cacheDir);
   const queue = new TaskQueue({ maxConcurrency: config.concurrency, maxPending });
@@ -1397,6 +1439,13 @@ async function createServer(options = {}) {
         res.setHeader('Allow', Object.keys(route).join(', '));
         throw new HttpError(405, 'METHOD_NOT_ALLOWED', `不支援 ${req.method}，請改用 ${Object.keys(route).join('／')}`);
       }
+      // 腳本相容下限：只管功能端點、不管設定頁本身；先驗通行碼（沒通行碼的請求照舊 401，不透露下限）
+      if (FEATURE_PATH_SET.has(pathname) && !security.isSameOriginPage(req, listeningPort) && scriptTooOld(req.headers['x-imt-script'], minScriptVersion)) {
+        security.requireToken(req, store.get().token);
+        const err = new HttpError(426, 'SCRIPT_TOO_OLD', `瀏覽器腳本太舊（這個伺服器最低支援 ${minScriptVersion}），請重新整理這一頁；還是一樣就到設定頁更新腳本`);
+        err.extra = { minVersion: minScriptVersion };
+        throw err;
+      }
       await fn(req, res, param);
     } catch (err) {
       sendError(req, res, err, pathname);
@@ -1516,10 +1565,52 @@ function testOptionsFromEnv(env) {
   return opts;
 }
 
-module.exports = { createServer, parseUserscriptVersion, parseUserscriptShellNeeded, testOptionsFromEnv, componentsRootFromEnv };
+// 資料位置（data-dir.js）：IMT_DATA_DIR → 程式目錄有 release.json 用 %LOCALAPPDATA%\imt-lite\data → 程式目錄。
+// 落在程式目錄（git clone 的開發環境）時回空物件：createServer 照舊用它的預設路徑，行為完全不變
+function dataOptionsFromEnv(env) {
+  const d = dataDirFromEnv({ programDir: __dirname, env: env || {} });
+  if (d.dir === __dirname) return {};
+  return { configPath: path.join(d.dir, 'config.json'), cacheDir: path.join(d.dir, 'cache') };
+}
+
+// 直接執行本檔（正式啟動與 --check-config）用的路徑選項：先套資料位置，再疊測試模式的覆寫（測試覆寫最優先）
+function startupPaths(env) {
+  return { ...dataOptionsFromEnv(env), ...testOptionsFromEnv(env) };
+}
+
+module.exports = {
+  createServer, parseUserscriptVersion, parseUserscriptShellNeeded, testOptionsFromEnv, componentsRootFromEnv,
+  dataOptionsFromEnv, startupPaths, checkConfigMain,
+  FEATURE_PATHS, MIN_SCRIPT_VERSION, SCRIPT_VERSION_INTRODUCED, scriptTooOld,
+};
 
 if (require.main === module) {
-  main();
+  if (process.argv.slice(2).includes('--check-config')) checkConfigMain(process.env);
+  else main();
+}
+
+// node server.js --check-config：只載入並驗證設定檔就結束（plans/imt-lite-dist-stage3.md 3a；更新失敗回復時，系統匣用舊版的這個參數
+// 檢查現在的設定舊版讀不讀得進去）。設定檔位置和正式啟動相同（startupPaths）。
+// 結束碼：0＝讀得進去（值不合的鍵改用預設，各印一行）；1＝讀不進去（印原因）；2＝找不到設定檔。
+// 不啟動伺服器、不建立設定檔、不寫實例檔、不改任何檔；不印通行碼與設定值（ConfigError 的訊息本來就不含）。
+async function checkConfigMain(env = process.env) {
+  const { configPath = path.join(__dirname, 'config.json') } = startupPaths(env);
+  const where = dataDirFromEnv({ programDir: __dirname, env });
+  console.log(`[imt-lite] 資料位置（${where.source}）：${where.dir}`);
+  try {
+    const { warnings } = await require('./config').loadConfig(configPath);
+    for (const w of warnings) console.log(`[imt-lite] ${w.path} 不正確（${w.message}），啟動時會先用預設值`);
+    console.log(`[imt-lite] 設定檔讀得進去：${configPath}`);
+    process.exitCode = 0;
+  } catch (e) {
+    if (e && e.missing === true) {
+      console.error(`[imt-lite] 找不到設定檔：${configPath}（正式啟動時會建立新的）`);
+      process.exitCode = 2;
+      return;
+    }
+    console.error(`[imt-lite] 設定檔讀不進去：${e && e.message ? e.message : e}`);
+    process.exitCode = 1;
+  }
 }
 
 // 直接執行：先清殘留、寫實例檔（instance.js），再啟動。
@@ -1541,10 +1632,14 @@ async function main() {
   } else if (!instance) {
     console.warn(`[imt-lite] ${ts()} 無法寫實例檔（${prepared.error}），本機模型與語音辨識不會啟動`);
   }
+  // 資料位置不在程式目錄（公開版或 IMT_DATA_DIR）時記一行；沒有 LOCALAPPDATA 的公開版退回程式目錄，另外警告
+  const where = dataDirFromEnv({ programDir: __dirname, env: process.env });
+  if (where.source === 'release-no-localappdata') console.warn(`[imt-lite] ${ts()} 找不到 LOCALAPPDATA，設定與快取暫時放在程式目錄：${where.dir}`);
+  else if (where.source !== 'program') console.log(`[imt-lite] ${ts()} 設定與快取的位置（${where.source}）：${where.dir}`);
   let srv;
   try {
     srv = await createServer({
-      ...testOptionsFromEnv(process.env),
+      ...startupPaths(process.env),
       childMarker: () => (instance ? instance.marker : null),
       components: { root: componentsRootFromEnv(process.env) },
       instanceStatus: () => ({ ok: !!instance, reasonCode, reason: instance ? null : (prepared.error || null) }),

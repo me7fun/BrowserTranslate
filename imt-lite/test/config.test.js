@@ -36,21 +36,31 @@ test('首次啟動自動建檔，含 64 字元隨機 token', async () => {
   assert.deepEqual(fs.readdirSync(path.dirname(p)), ['config.json']);
 });
 
-test('既有檔案缺欄位時以預設值補上；內容不合法時丟錯且訊息不含 token', async () => {
+// 值不合的鍵：載入時改用預設值並記一筆（plans/imt-lite-dist-stage3.md 3a 放寬），檔案不改
+async function loadsWithDefault(file, dotted, want) {
+  const before = fs.readFileSync(file);
+  const r = await loadOrCreateConfig(file);
+  const got = dotted.split('.').reduce((o, k) => (o == null ? o : o[k]), r.config);
+  assert.deepEqual(got, want, `${dotted} 改用預設值`);
+  assert.ok(r.warnings.some((w) => w.path === dotted), `記一筆 ${dotted}：${JSON.stringify(r.warnings)}`);
+  assert.deepEqual(fs.readFileSync(file), before, '載入不改檔');
+  return r;
+}
+
+test('既有檔案缺欄位時以預設值補上；值不合用預設並記一筆、紀錄不含 token', async () => {
   const p = freshPath('partial');
   fs.writeFileSync(p, JSON.stringify({ token: 'a'.repeat(64), port: 9000 }));
-  const { config } = await loadOrCreateConfig(p);
+  const { config, warnings } = await loadOrCreateConfig(p);
   assert.equal(config.port, 9000);
   assert.equal(config.models.subtitles, 'sonnet');
+  assert.deepEqual(warnings, [], '都合法時沒有紀錄');
 
   const bad = freshPath('bad');
   const secret = 'b'.repeat(64);
   fs.writeFileSync(bad, JSON.stringify({ token: secret, port: 80 }));
-  await assert.rejects(loadOrCreateConfig(bad), (err) => {
-    assert.match(err.message, /port/);
-    assert.ok(!err.message.includes(secret));
-    return true;
-  });
+  const r = await loadsWithDefault(bad, 'port', 8787);
+  assert.equal(r.config.token, secret, '通行碼照舊');
+  assert.ok(!JSON.stringify(r.warnings).includes(secret));
 });
 
 test('config.json 語法壞在 token 旁邊：錯誤訊息不含 token 的任何片段', async () => {
@@ -321,7 +331,7 @@ test('ticketMode：非布林被拒（validateSettings、store.update、啟動讀
 
   const bad = freshPath('ticket-bad');
   fs.writeFileSync(bad, JSON.stringify({ token: 'a'.repeat(64), ticketMode: 'on' }));
-  await assert.rejects(loadOrCreateConfig(bad), (e) => e.details.some((d) => d.path === 'ticketMode'));
+  await loadsWithDefault(bad, 'ticketMode', false);
 });
 
 test('ticketMode：sanitizePatch 放行（PUT /api/settings 可即時切換）', () => {
@@ -357,7 +367,7 @@ test('userscriptAutoUpdate：舊設定檔沒有這欄 → 載入後補 true、�
   assert.equal((await loadOrCreateConfig(on)).config.userscriptAutoUpdate, true);
 });
 
-test('userscriptAutoUpdate：只收布林；設定檔裡寫錯 → 啟動時丟錯並指出路徑', async () => {
+test('userscriptAutoUpdate：只收布林；設定檔裡寫錯 → 啟動時改用預設值並記一筆', async () => {
   for (const v of [true, false]) assert.deepEqual(validateSettings({ ...validBase(), userscriptAutoUpdate: v }).errors, []);
   for (const v of ['true', 1, 0, null, {}]) {
     const r = validateSettings({ ...validBase(), userscriptAutoUpdate: v });
@@ -366,10 +376,8 @@ test('userscriptAutoUpdate：只收布林；設定檔裡寫錯 → 啟動時丟�
   }
   const p = freshPath('auto-update-bad');
   fs.writeFileSync(p, JSON.stringify({ token: 'c'.repeat(64), userscriptAutoUpdate: 'yes' }));
-  await assert.rejects(loadOrCreateConfig(p), (err) => {
-    assert.deepEqual(err.details.map((d) => d.path), ['userscriptAutoUpdate']);
-    return true;
-  });
+  const r = await loadsWithDefault(p, 'userscriptAutoUpdate', true);
+  assert.deepEqual(r.warnings.map((w) => w.path), ['userscriptAutoUpdate']);
 });
 
 test('userscriptAutoUpdate：sanitizePatch 放行；store.update 可切換並寫檔，非布林被拒且磁碟不變', async () => {
@@ -443,14 +451,12 @@ test('subtitles：舊設定檔缺整區或缺部分欄位 → 記憶體補預設
   });
 });
 
-test('subtitles：舊設定檔的 subtitles 值不合法 → 啟動時丟錯並指出路徑', async () => {
+test('subtitles：舊設定檔的 subtitles 值不合法 → 啟動時改用預設值並記一筆（指出路徑）', async () => {
   const p = freshPath('subs-old-bad');
-  fs.writeFileSync(p, JSON.stringify({ token: 'c'.repeat(64), subtitles: { bottomPercent: 99 } }));
-  await assert.rejects(loadOrCreateConfig(p), (err) => {
-    assert.equal(err.code, 'INVALID_SETTINGS');
-    assert.deepEqual(err.details.map((d) => d.path), ['subtitles.bottomPercent']);
-    return true;
-  });
+  fs.writeFileSync(p, JSON.stringify({ token: 'c'.repeat(64), subtitles: { bottomPercent: 99, offsetMs: 200 } }));
+  const r = await loadsWithDefault(p, 'subtitles.bottomPercent', 10);
+  assert.deepEqual(r.warnings.map((w) => w.path), ['subtitles.bottomPercent']);
+  assert.equal(r.config.subtitles.offsetMs, 200, '同一區塊合法的值保留');
 });
 
 test('subtitles：布林欄位只收 true／false', () => {
@@ -658,11 +664,7 @@ test('webpage：舊設定檔缺新區塊／缺 models.webpage、timeouts.webpage
 
   const bad = freshPath('webpage-bad');
   fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), floatingBall: { opacity: 5 } }));
-  await assert.rejects(loadOrCreateConfig(bad), (err) => {
-    assert.equal(err.code, 'INVALID_SETTINGS');
-    assert.deepEqual(err.details.map((d) => d.path), ['floatingBall.opacity']);
-    return true;
-  });
+  await loadsWithDefault(bad, 'floatingBall.opacity', 85);
 });
 
 test('webpage：models.webpage 只收可用模型、timeouts.webpage 1–3600', () => {
@@ -852,11 +854,7 @@ test('selection：舊設定檔缺 selection／models.selection／timeouts.select
 
   const bad = freshPath('selection-bad');
   fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), selection: { trigger: 'auto' } }));
-  await assert.rejects(loadOrCreateConfig(bad), (err) => {
-    assert.equal(err.code, 'INVALID_SETTINGS');
-    assert.deepEqual(err.details.map((x) => x.path), ['selection.trigger']);
-    return true;
-  });
+  await loadsWithDefault(bad, 'selection.trigger', 'click');
 });
 
 test('selection：models.selection 只收可用模型、timeouts.selection 1–3600（由 TASKS 迴圈驗證）', () => {
@@ -1047,11 +1045,7 @@ test('input：舊設定檔缺 input／models.input／timeouts.input → 記憶�
 
   const bad = freshPath('input-bad');
   fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), input: { shortcut: 'Alt+A' } }));
-  await assert.rejects(loadOrCreateConfig(bad), (err) => {
-    assert.equal(err.code, 'INVALID_SETTINGS');
-    assert.deepEqual(err.details.map((x) => x.path), ['input.shortcut']);
-    return true;
-  });
+  await loadsWithDefault(bad, 'input.shortcut', 'Alt+I');
 });
 
 test('input：models.input 只收可用模型、timeouts.input 1–3600（由 TASKS 迴圈驗證）', () => {
@@ -1160,7 +1154,7 @@ test('input：store.update 部分更新只改送來的欄位；非法值拒絕�
 // 0.9.6 拿掉三下空白：input 裡的舊鍵（triggerSpaces）只剩相容處理
 const OLD_KEY = 'triggerSpaces';
 
-test('input 舊鍵（0.9.6）：舊 config.json 帶著 → 正常載入、記憶體與公開設定都沒有、檔案不為此改寫；shortcut:off 原樣保留；通行碼缺了照舊補發寫檔（舊鍵順便清掉）', async () => {
+test('input 舊鍵（0.9.6）：舊 config.json 帶著 → 正常載入、記憶體與公開設定都沒有、檔案不為此改寫；shortcut:off 原樣保留；通行碼缺了算錯、檔案不動', async () => {
   assert.ok(!(OLD_KEY in defaultConfig().input), '預設值沒有舊鍵');
   for (const old of [true, false]) {
     const p = freshPath(`input-legacy-${old}`);
@@ -1176,13 +1170,12 @@ test('input 舊鍵（0.9.6）：舊 config.json 帶著 → 正常載入、記憶
     await store.update({ concurrency: 3 });
     assert.ok(!(OLD_KEY in JSON.parse(fs.readFileSync(p, 'utf8')).input), `${old}：存檔後磁碟沒有舊鍵`);
   }
-  // 通行碼缺了：原本就會補發並寫檔；寫出去的檔案不再有舊鍵
+  // 通行碼缺了：3a 起算錯、不自動補發（舊版會補發並寫檔）；檔案原樣
   const p2 = freshPath('input-legacy-notoken');
-  fs.writeFileSync(p2, JSON.stringify({ input: { [OLD_KEY]: true } }));
-  const r2 = await loadOrCreateConfig(p2);
-  assert.equal(typeof r2.config.token, 'string');
-  const disk2 = JSON.parse(fs.readFileSync(p2, 'utf8'));
-  assert.deepEqual(disk2.input, INPUT_DEFAULT);
+  const text2 = JSON.stringify({ input: { [OLD_KEY]: true } });
+  fs.writeFileSync(p2, text2);
+  await assert.rejects(loadOrCreateConfig(p2), (err) => err.details.some((d) => d.path === 'token'));
+  assert.equal(fs.readFileSync(p2, 'utf8'), text2);
   // validateSettings 直接收到也丟掉、不報錯（store.update 不經 sanitizePatch 時也一樣）
   for (const v of [true, false, 1, 'x']) {
     const r = checkPatch({ input: { [OLD_KEY]: v } });
@@ -1328,11 +1321,7 @@ test('write：舊設定檔缺 write／models.write／timeouts.write → 記憶�
 
   const bad = freshPath('write-bad');
   fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), write: { shortcut: 'Alt+E' } }));
-  await assert.rejects(loadOrCreateConfig(bad), (err) => {
-    assert.equal(err.code, 'INVALID_SETTINGS');
-    assert.deepEqual(err.details.map((x) => x.path), ['write.shortcut']);
-    return true;
-  });
+  await loadsWithDefault(bad, 'write.shortcut', 'Alt+W');
 });
 
 test('write：models.write 只收可用模型、timeouts.write 1–3600（由 TASKS 迴圈驗證）', () => {
@@ -1497,11 +1486,11 @@ test('webpage.autoTranslateSites：預設 []、新建檔寫入、公開設定帶
 
   const bad = freshPath('auto-sites-bad');
   fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), webpage: { autoTranslateSites: 'a.com' } }));
-  await assert.rejects(loadOrCreateConfig(bad), (err) => {
-    assert.equal(err.code, 'INVALID_SETTINGS');
-    assert.deepEqual(err.details.map((d) => d.path), ['webpage.autoTranslateSites']);
-    return true;
-  });
+  await loadsWithDefault(bad, 'webpage.autoTranslateSites', []);
+  // 清單裡有一筆不合：整個清單改用預設（不猜哪幾筆可以留）
+  const badItem = freshPath('auto-sites-bad-item');
+  fs.writeFileSync(badItem, JSON.stringify({ token: 'c'.repeat(64), webpage: { autoTranslateSites: ['ok.com', ''] } }));
+  await loadsWithDefault(badItem, 'webpage.autoTranslateSites', []);
 });
 
 test('webpage.autoTranslateSites：規則同其他網站清單（去空白、去重、每筆 ≤256、最多 500 筆）；sanitizePatch 放行', () => {
@@ -1639,11 +1628,7 @@ test('image：舊設定檔缺整區 → 記憶體補預設、檔案不改寫；�
 
   const bad = freshPath('image-bad');
   fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), image: { minSize: 31 } }));
-  await assert.rejects(loadOrCreateConfig(bad), (err) => {
-    assert.equal(err.code, 'INVALID_SETTINGS');
-    assert.deepEqual(err.details.map((x) => x.path), ['image.minSize']);
-    return true;
-  });
+  await loadsWithDefault(bad, 'image.minSize', 100);
 });
 
 test('image 區塊：minSize 整數 32–1000（31／32／1000／1001）、enabled／thinking 只收布林、不是物件 → 錯', () => {
@@ -1816,4 +1801,106 @@ test('live 快速模式：plamoServerPath／plamoModelPath 不在公開設定、
   assert.deepEqual([store.get().live.plamoServerPath, store.get().live.plamoModelPath, store.get().live.engine], ['D:\\llama\\llama-server.exe', 'D:\\m.gguf', 'plamo']);
   await store.mutate(() => ({ live: { plamoServerPath: 'C:\\evil2.exe' } }));
   assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).live.plamoServerPath, 'D:\\llama\\llama-server.exe');
+});
+
+// ---------------------------------------------------------------------------
+// 載入放寬（plans/imt-lite-dist-stage3.md 3a）：新版寫過的設定檔，舊版也要讀得進去
+// 不認得的鍵忽略、但保留在檔裡（存檔不刪）；值不合用預設並記一筆；通行碼缺或格式不對仍然算錯（不自動換通行碼）
+// ---------------------------------------------------------------------------
+
+const { loadConfig } = require('../config');
+
+test('放寬：不認得的鍵（頂層與巢狀）載入時忽略、沒有紀錄；之後存設定照樣留在檔裡', async () => {
+  const p = freshPath('relax-unknown');
+  fs.writeFileSync(p, JSON.stringify({
+    token: 'a'.repeat(64), futureTop: { x: 1 }, general: { targetLang: 'ja', futureNested: [1, 2] }, live: { futureLive: 'v' },
+  }));
+  const { config, warnings } = await loadOrCreateConfig(p);
+  assert.deepEqual(warnings, [], '不認得的鍵不算錯、也不記');
+  assert.equal(config.general.targetLang, 'ja');
+  const store = createConfigStore(p, config);
+  await store.update({ concurrency: 3, general: { theme: 'dark' } });
+  await store.mutate(() => ({ live: { displayLines: 2 } }));
+  const onDisk = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.deepEqual(onDisk.futureTop, { x: 1 });
+  assert.deepEqual(onDisk.general.futureNested, [1, 2]);
+  assert.equal(onDisk.live.futureLive, 'v');
+  assert.equal(onDisk.concurrency, 3);
+  assert.equal(onDisk.general.theme, 'dark');
+  assert.equal(onDisk.live.displayLines, 2);
+});
+
+test('放寬：值不合（含型別錯、整個區塊不是物件、多個鍵同時錯）→ 各自用預設、每個一筆紀錄；其他值保留、檔案不改', async () => {
+  const p = freshPath('relax-values');
+  fs.writeFileSync(p, JSON.stringify({
+    token: 'a'.repeat(64), port: 9100, concurrency: 99, models: { webpage: 'gpt-9', write: 'opus' },
+    floatingBall: 'big', general: { theme: 'neon', targetLang: 'ja' }, claude: { command: '', argsPrefix: ['--x'] },
+  }));
+  const before = fs.readFileSync(p);
+  const { config, warnings } = await loadOrCreateConfig(p);
+  const d = defaultConfig();
+  assert.equal(config.port, 9100);
+  assert.equal(config.concurrency, d.concurrency);
+  assert.equal(config.models.webpage, d.models.webpage);
+  assert.equal(config.models.write, 'opus');
+  assert.deepEqual(config.floatingBall, d.floatingBall);
+  assert.equal(config.general.theme, d.general.theme);
+  assert.equal(config.general.targetLang, 'ja');
+  assert.equal(config.claude.command, 'auto');
+  assert.deepEqual(config.claude.argsPrefix, ['--x']);
+  assert.deepEqual(warnings.map((w) => w.path).sort(), ['claude.command', 'concurrency', 'floatingBall', 'general.theme', 'models.webpage']);
+  for (const w of warnings) assert.ok(typeof w.message === 'string' && w.message.length > 0);
+  assert.deepEqual(fs.readFileSync(p), before, '載入不改檔');
+  // 改用預設的值只在記憶體：之後的存檔才寫進去
+  const store = createConfigStore(p, config);
+  await store.update({ general: { theme: 'dark' } });
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).concurrency, d.concurrency);
+});
+
+test('放寬：通行碼缺、是空字串、格式不對 → 仍然算錯（不自動產生新的、不寫檔），訊息不含檔案裡的值', async () => {
+  for (const [name, token] of [['missing', undefined], ['empty', ''], ['short', 'short-secret'], ['number', 1234567890123456]]) {
+    const p = freshPath(`relax-token-${name}`);
+    const obj = { port: 9000 };
+    if (token !== undefined) obj.token = token;
+    fs.writeFileSync(p, JSON.stringify(obj));
+    const before = fs.readFileSync(p);
+    await assert.rejects(loadOrCreateConfig(p), (err) => {
+      assert.equal(err.code, 'INVALID_SETTINGS');
+      assert.deepEqual(err.details.map((x) => x.path), ['token'], name);
+      if (typeof token === 'string' && token) assert.ok(!err.message.includes(token));
+      return true;
+    }, name);
+    assert.deepEqual(fs.readFileSync(p), before, `${name}：檔案不改`);
+    assert.deepEqual(fs.readdirSync(path.dirname(p)), ['config.json'], `${name}：沒有暫存檔`);
+  }
+});
+
+test('放寬：通行碼不合的同時其他值也不合 → 只報通行碼', async () => {
+  const p = freshPath('relax-token-and-value');
+  fs.writeFileSync(p, JSON.stringify({ token: 'x', port: 1 }));
+  await assert.rejects(loadOrCreateConfig(p), (err) => err.details.length === 1 && err.details[0].path === 'token');
+});
+
+test('loadConfig：只讀不寫——檔案不存在丟錯（missing=true）且不建立；合法回 { config, warnings }；不合法丟 ConfigError', async () => {
+  const dir = fs.mkdtempSync(path.join(root, 'loadonly-'));
+  const p = path.join(dir, 'config.json');
+  await assert.rejects(loadConfig(p), (err) => err.missing === true && err.code === 'CONFIG_NOT_FOUND');
+  assert.deepEqual(fs.readdirSync(dir), [], '不建立設定檔');
+  fs.writeFileSync(p, JSON.stringify({ token: 'a'.repeat(64), concurrency: 0 }));
+  const r = await loadConfig(p);
+  assert.equal(r.config.concurrency, defaultConfig().concurrency);
+  assert.deepEqual(r.warnings.map((w) => w.path), ['concurrency']);
+  fs.writeFileSync(p, '{ nope');
+  await assert.rejects(loadConfig(p), (err) => err.code === 'INVALID_SETTINGS' && /不是合法的 JSON/.test(err.message));
+  fs.writeFileSync(p, '[]');
+  await assert.rejects(loadConfig(p), (err) => err.code === 'INVALID_SETTINGS');
+});
+
+test('放寬：已退役的鍵（google、input.triggerSpaces）照舊安靜丟掉、不記', async () => {
+  const p = freshPath('relax-retired');
+  fs.writeFileSync(p, JSON.stringify({ token: 'a'.repeat(64), google: { apiKey: 'k' }, input: { triggerSpaces: true } }));
+  const { config, warnings } = await loadOrCreateConfig(p);
+  assert.deepEqual(warnings, []);
+  assert.equal(config.google, undefined);
+  assert.equal(config.input.triggerSpaces, undefined);
 });

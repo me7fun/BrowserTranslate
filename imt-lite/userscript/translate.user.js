@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.45
+// @version      0.15.46
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.45';
+const VERSION = '0.15.46';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -148,15 +148,83 @@ function getHeader(rawHeaders, name) {
 // 所以每筆再加一個不重複的 _r 查詢參數（含亂數：別的分頁同時送也不會撞到同一個網址）。伺服器只看路徑、不讀查詢字串。
 // 本機伺服器不會轉址：萬一收到 3xx，照一般非 2xx 回應處理（不跟隨）。
 // 直接改呼叫端交來的那個選項物件（不複製）：呼叫端刻意用沒有原型的物件，複製成一般物件會失去這層保護。
+// 這裡也是腳本送往伺服器的所有請求的共用出口（各功能的 sendXhr 都是 makeParallelXhr(GM_xmlhttpRequest)；外殼查新版不經這裡），
+// 所以腳本相容下限（plans/imt-lite-dist-stage3.md 3a）也做在這裡：
+// - 每個請求帶 X-Imt-Script: <這一版的 VERSION>
+// - 功能請求（/translate/*、/write）收到 426 SCRIPT_TOO_OLD → gate.trip()；之後這一頁的功能請求不再送出，
+//   直接以同一個 426 回給呼叫端（各功能照錯誤碼顯示「腳本太舊」）。/api/*、/health、查新版照常送
 let parallelXhrSeq = 0;
-function makeParallelXhr(raw) {
+function makeParallelXhr(raw, gate = SCRIPT_GATE) {
   return function parallelXhr(details) {
     const url = String(details.url);
+    const feature = isFeatureRequestUrl(url);
+    if (!details.headers) details.headers = Object.create(null);
+    details.headers[SCRIPT_VERSION_HEADER] = VERSION;
+    if (feature && gate.tripped()) return blockedXhr(details, gate);
+    if (feature && typeof details.onload === 'function') {
+      const onload = details.onload;
+      details.onload = function onloadChecked(r) {
+        try {
+          if (r && r.status === 426) {
+            const json = parseJsonSafe(r.responseText);
+            if (errorCodeOf(json) === SCRIPT_TOO_OLD_CODE) gate.trip(json.error.minVersion);
+          }
+        } catch (_) { /* 判斷失敗照常交給呼叫端 */ }
+        return onload.apply(this, arguments);
+      };
+    }
     parallelXhrSeq += 1;
     const tag = parallelXhrSeq.toString(36) + Math.floor(Math.random() * 0x100000).toString(36);
     details.url = `${url}${url.indexOf('?') === -1 ? '?' : '&'}_r=${tag}`;
     details.redirect = 'manual';
     return raw(details);
+  };
+}
+
+// ---- 腳本相容下限（伺服器 server.js 的 MIN_SCRIPT_VERSION／FEATURE_PATHS）----
+const SCRIPT_VERSION_HEADER = 'X-Imt-Script';
+const SCRIPT_TOO_OLD_CODE = 'SCRIPT_TOO_OLD';
+
+// 功能請求：路徑是 /translate/…或 /write（伺服器的 FEATURE_PATHS 全在這兩種底下）。網址解析失敗 → 不算
+function isFeatureRequestUrl(url) {
+  let p;
+  try { p = new URL(String(url)).pathname; } catch (_) { return false; }
+  return p.indexOf('/translate/') === 0 || p === WRITE_PATH;
+}
+
+// 這一頁的「腳本太舊」狀態：一旦伺服器回過 SCRIPT_TOO_OLD 就一直是 tripped（重新整理這一頁才會重來）
+function createScriptGate() {
+  let tripped = false;
+  let minVersion = null;
+  return {
+    tripped: () => tripped,
+    minVersion: () => minVersion,
+    trip(min) {
+      if (tripped) return;
+      tripped = true;
+      minVersion = typeof min === 'string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(min) ? min : null;
+    },
+  };
+}
+const SCRIPT_GATE = createScriptGate();
+
+// 已經知道腳本太舊：不送，等呼叫端這一段同步程式跑完（微任務）再回一個 426 SCRIPT_TOO_OLD（和伺服器回的同一個格式）；
+// 在那之前 abort() 照常可以取消（改回 onabort）
+function blockedXhr(details, gate) {
+  const min = gate.minVersion();
+  const body = { error: { code: SCRIPT_TOO_OLD_CODE, message: 'script too old', ...(min ? { minVersion: min } : {}) } };
+  let pending = true;
+  Promise.resolve().then(() => {
+    if (!pending) return;
+    pending = false;
+    if (typeof details.onload === 'function') details.onload({ status: 426, responseText: JSON.stringify(body), responseHeaders: '' });
+  });
+  return {
+    abort() {
+      if (!pending) return;
+      pending = false;
+      if (typeof details.onabort === 'function') details.onabort();
+    },
   };
 }
 
@@ -880,6 +948,8 @@ function errorParts(err) {
 }
 
 const STOP_REASON_BY_CODE = Object.freeze({
+  // 伺服器的腳本相容下限（426）：這一頁不再送功能請求（makeParallelXhr），停下並提示重新整理／更新腳本
+  SCRIPT_TOO_OLD: 'scriptOld',
   ISOLATION_CHECK_FAILED: 'isolation',
   SPAWN_ERROR: 'isolation',
   SHUTTING_DOWN: 'shutdown',
@@ -894,7 +964,7 @@ const STOP_REASON_BY_CODE = Object.freeze({
 // 反白、輸入框：這些錯誤碼顯示「本機模型無法使用」
 const PLAMO_UNAVAILABLE_CODES = Object.freeze(['PLAMO_MISSING', 'PLAMO_LOAD_FAILED', 'PLAMO_CRASHED', 'PLAMO_NOT_READY']);
 
-// stop 類錯誤的原因：'auth'|'unreachable'|'isolation'|'shutdown'；不是 stop 類回 null
+// stop 類錯誤的原因：'auth'|'unreachable'|'isolation'|'shutdown'|'plamo'|'google'|'scriptOld'；不是 stop 類回 null
 function stopReasonOf(err) {
   const { kind, status, code } = errorParts(err);
   if (kind === 'timeout' || kind === 'abort') return null;
@@ -2022,6 +2092,8 @@ const MESSAGES = Object.freeze({
     webTranslated: '已翻譯',
     webShowOriginal: '顯示原文',
     serverOutdated: '本機伺服器需要更新（請重新啟動伺服器）',
+    // 伺服器回 426 SCRIPT_TOO_OLD（這一版腳本低於伺服器的相容下限）：這一頁不再送功能請求
+    scriptTooOld: '腳本太舊，請重新整理這一頁；還是一樣就到設定頁更新腳本',
     webBudgetPaused: '這一頁已翻很多內容，再點一下繼續',
     webFramePartial: '部分內嵌區塊沒翻完',
     menuTranslatePage: '翻譯這一頁',
@@ -2194,6 +2266,7 @@ const MESSAGES = Object.freeze({
     webTranslated: 'Translated',
     webShowOriginal: 'Show original',
     serverOutdated: 'The local server needs an update (restart the server)',
+    scriptTooOld: "This userscript is too old. Reload this page; if that doesn't help, update the userscript from the settings page",
     webBudgetPaused: 'A lot of this page has been translated. Click again to continue.',
     webFramePartial: 'Some embedded sections were not fully translated.',
     menuTranslatePage: 'Translate this page',
@@ -2361,6 +2434,7 @@ const MESSAGES = Object.freeze({
     webTranslated: '翻訳済み',
     webShowOriginal: '原文を表示',
     serverOutdated: 'ローカルサーバーの更新が必要です（サーバーを再起動してください）',
+    scriptTooOld: 'スクリプトが古すぎます。このページを再読み込みしてください。直らない場合は設定ページでスクリプトを更新してください',
     webBudgetPaused: 'このページはたくさん翻訳しました。続けるにはもう一度クリックしてください',
     webFramePartial: '一部の埋め込みブロックは翻訳しきれませんでした',
     menuTranslatePage: 'このページを翻訳',
@@ -2722,6 +2796,7 @@ function toastKeyForStatus(st) {
     if (s.stopReason === 'auth') return 'badToken';
     if (s.stopReason === 'isolation') return 'isolationFailed';
     if (s.stopReason === 'plamo') return 'plamoUnavailable';
+    if (s.stopReason === 'scriptOld') return 'scriptTooOld';
     if (s.stopReason === 'unreachable' || s.stopReason === 'shutdown') return 'serverDown';
     return null;
   }
@@ -3423,6 +3498,7 @@ function webStopMessageKey(reason) {
   if (reason === 'isolation') return 'isolationFailed';
   if (reason === 'plamo') return 'plamoUnavailable';
   if (reason === 'google') return 'googleUnavailable';
+  if (reason === 'scriptOld') return 'scriptTooOld';
   if (reason === 'unreachable' || reason === 'shutdown') return 'serverDown';
   return null;
 }
@@ -4101,6 +4177,7 @@ function selectionOutcome(raw) {
     const result = validateSelectionResult(r.json);
     return result ? { ok: true, result, cached: r.xCache === 'HIT' } : fail('selFailed', status, 'BAD_SHAPE');
   }
+  if (code === 'SCRIPT_TOO_OLD') return fail('scriptTooOld', status, code);
   if (status === 401 || status === 403) return fail('badToken', status, code);
   if (status === 404) return fail('serverOutdated', status, code);
   if (code === 'QUEUE_FULL') return fail('selBusy', status, code);
@@ -4396,6 +4473,7 @@ function inputOutcome(raw) {
     const result = validateInputResult(r.json);
     return result ? { ok: true, result } : fail('inpFailed', status, 'BAD_SHAPE');
   }
+  if (code === 'SCRIPT_TOO_OLD') return fail('scriptTooOld', status, code);
   if (status === 401 || status === 403) return fail('badToken', status, code);
   if (status === 404) return fail('serverOutdated', status, code);
   if (status === 413 || code === 'PAYLOAD_TOO_LARGE') return fail('inpTooLong', status, code);
@@ -4515,6 +4593,7 @@ function writeOutcome(raw) {
     return result ? { ok: true, result } : fail('wrtFailed', status, 'BAD_SHAPE');
   }
   if (code === 'FEATURE_DISABLED') return fail('wrtDisabled', status, code);
+  if (code === 'SCRIPT_TOO_OLD') return fail('scriptTooOld', status, code);
   if (status === 401 || status === 403) return fail('badToken', status, code);
   if (status === 404) return fail('serverOutdated', status, code);
   if (status === 413 || code === 'PAYLOAD_TOO_LARGE') return fail('wrtTooLong', status, code);
@@ -4609,6 +4688,7 @@ const IMAGE_ERROR_KEYS = Object.freeze({
   FEATURE_DISABLED: 'imgOff', IMAGE_FETCH_FAILED: 'imgFetch', IMAGE_FETCH_TIMEOUT: 'imgFetch', IMAGE_URL_BLOCKED: 'imgFetch',
   IMAGE_TOO_LARGE: 'imgTooLarge', IMAGE_UNSUPPORTED: 'imgFormat', QUEUE_FULL: 'selBusy', ISOLATION_CHECK_FAILED: 'isolationFailed',
   SHUTTING_DOWN: 'serverDown', TIMEOUT: 'selTimeout', IMAGE_RENDER_UNAVAILABLE: 'imgRenderOff', IMAGE_RENDER_FAILED: 'imgRenderFail',
+  SCRIPT_TOO_OLD: 'scriptTooOld',
 });
 
 // 傳輸層的錯誤 → 提示鍵（null＝被中止）。FEATURE_DISABLED 也是 403，要先於通行碼判斷
@@ -4640,6 +4720,8 @@ const LIVE_ERROR_KEYS = Object.freeze({
   // 辨識引擎選了 Haas（使用者自己開著的 speech serve）：服務沒開、連續失敗、找不到模型＝停止並提示（伺服器不自動改用 Whisper，
   // 也不會在同一個會話裡自己重試——不列為終止的話會一直顯示「稍後自動重試」）。再開一次字幕（距上次至少 5 秒）伺服器才重試
   HAAS_UNAVAILABLE: 'liveHaas', HAAS_MODEL_MISSING: 'liveHaasModel',
+  // 伺服器的腳本相容下限（426）：停止並提示重新整理／更新腳本
+  SCRIPT_TOO_OLD: 'scriptTooOld',
 });
 
 // Twitch 直播頁的頻道（小寫）；不是回 ''
@@ -5095,6 +5177,10 @@ const pure = {
   hasCjk,
   getHeader,
   makeParallelXhr,
+  SCRIPT_VERSION_HEADER,
+  SCRIPT_TOO_OLD_CODE,
+  isFeatureRequestUrl,
+  createScriptGate,
   parseJsonSafe,
   sortedKeys,
   errorCodeOf,

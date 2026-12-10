@@ -20,7 +20,8 @@ function start(t, { control = true, prepare } = {}) {
   const runDir = path.join(dir, 'run');
   fs.mkdirSync(dir, { recursive: true });
   const configPath = path.join(dir, 'config.json');
-  fs.writeFileSync(configPath, JSON.stringify({ claude: { command: FAKE, argsPrefix: [] } }));
+  // 3a 起通行碼缺了算錯（不自動補發），所以測試的設定檔自己帶一組
+  fs.writeFileSync(configPath, JSON.stringify({ token: require('node:crypto').randomBytes(32).toString('hex'), claude: { command: FAKE, argsPrefix: [] } }));
   if (prepare) prepare(runDir);
   const child = spawn(process.execPath, [SERVER], {
     env: {
@@ -98,10 +99,11 @@ test('測試用覆寫（IMT_TEST_CONFIG／CACHE／PORT）：沒有測試總開�
   assert.deepEqual(testOptionsFromEnv({ ...env, IMT_TEST_MODE: 'true' }), {});
   assert.deepEqual(testOptionsFromEnv({ ...env, IMT_TEST_MODE: '1' }), { configPath: 'C:\\t\\config.json', cacheDir: 'C:\\t\\cache', port: 0 });
   assert.deepEqual(testOptionsFromEnv({ IMT_TEST_MODE: '1' }), {});
-  // main() 真的走這個函式（不是另外自己讀環境變數）
+  // main() 真的走這個函式（不是另外自己讀環境變數）：main 用 startupPaths，startupPaths 最後疊 testOptionsFromEnv（測試覆寫最優先）
   const src = fs.readFileSync(SERVER, 'utf8');
   assert.equal(src.match(/process\.env\.IMT_TEST_/g), null);
-  assert.match(src, /\.\.\.testOptionsFromEnv\(process\.env\)/);
+  assert.match(src, /\.\.\.startupPaths\(process\.env\)/);
+  assert.match(src, /return \{ \.\.\.dataOptionsFromEnv\(env\), \.\.\.testOptionsFromEnv\(env\) \};/);
 });
 
 test('一般啟動：/api/status 的 instance.ok 是 true', { timeout: 60000 }, async (t) => {

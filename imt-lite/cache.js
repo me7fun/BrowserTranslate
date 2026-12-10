@@ -1,5 +1,15 @@
 'use strict';
 // 磁碟快取：<cacheDir>/<sha256>.json。資料夾延後到第一次寫入才建立。
+//
+// 格式規則（plans/imt-lite-dist-stage3.md 3a）：公開版更新後與回復舊版後，新舊版本共用同一個快取資料夾，
+// 而鍵只含用途、模型、提示版本、輸入（makeKey），沒有「儲存格式」。所以：
+// - 不相容的格式變更（data 的形狀、欄位意思改了）必須放到新的資料夾（例：cache-v2），或在鍵裡加格式版號
+//  （例：input 多一個 cacheFormat: 2、或換 promptVersion），讓舊版算出來的鍵不同。
+//   不可以在同一個鍵上用不相容的方式改寫既有的檔——舊版會讀到看不懂的內容（誤用），或把它當成壞檔刪掉。
+// - 相容的變更（多一個舊版不看的欄位，例：網頁翻譯的 source、設定頁修改的 editedAt）可以直接加。
+// - 保險：檔案可以帶 format（數字）。比 CACHE_FORMAT 新的檔，get／list／update／remove 一律當成沒有，
+//   不誤用、不刪（讀到 JSON 壞掉或缺 data 的檔才當成壞檔刪掉）。現行版本寫出去的檔不帶 format（＝1，和以前逐字相同）。
+// 測試：test/cache.test.js 的「格式規則」幾項（新版寫入後，舊版讀取不會誤用、也不會刪掉新版的資料）。
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -19,6 +29,10 @@ function makeKey({ task, model, promptVersion, input }) {
 }
 
 const KEY_RE = /^[0-9a-f]{64}$/;
+const CACHE_FORMAT = 1;   // 這一版看得懂的快取檔格式（見檔頭）
+
+// 檔案標了比這一版新的 format：不是壞檔，是新版寫的——當成沒有，但不能刪
+const isNewerFormat = (entry) => typeof entry.format === 'number' && entry.format > CACHE_FORMAT;
 
 function createCache(cacheDir) {
   function fileFor(key) {
@@ -26,7 +40,7 @@ function createCache(cacheDir) {
     return path.join(cacheDir, `${key}.json`);
   }
 
-  // 讀取；不存在或毀損都回 null（毀損檔順手刪掉）
+  // 讀取；不存在、毀損、新版格式都回 null（毀損檔順手刪掉；新版格式的檔不刪，見檔頭）
   async function get(key) {
     const file = fileFor(key);
     let text;
@@ -36,14 +50,15 @@ function createCache(cacheDir) {
       if (err.code === 'ENOENT') return null;
       throw err;
     }
+    let entry;
     try {
-      const entry = JSON.parse(text);
+      entry = JSON.parse(text);
       if (!entry || typeof entry !== 'object' || !('data' in entry)) throw new Error('缺少 data');
-      return entry;
     } catch {
       try { await fs.promises.unlink(file); } catch { /* 刪不掉就算了，下次再略過 */ }
       return null;
     }
+    return isNewerFormat(entry) ? null : entry;
   }
 
   // 寫入；entry 內記 task（用途），之後可依用途清除。
@@ -174,7 +189,7 @@ function createCache(cacheDir) {
       try {
         entry = JSON.parse(await fs.promises.readFile(path.join(cacheDir, `${key}.json`), 'utf8'));
       } catch { continue; }
-      if (!entry || entry.task !== task || !entry.source || typeof entry.source.text !== 'string' || !entry.data || typeof entry.data.text !== 'string') continue;
+      if (!entry || isNewerFormat(entry) || entry.task !== task || !entry.source || typeof entry.source.text !== 'string' || !entry.data || typeof entry.data.text !== 'string') continue;
       if (q && !entry.source.text.toLowerCase().includes(q) && !entry.data.text.toLowerCase().includes(q)) continue;
       matches.push({ key, model: entry.model, targetLang: entry.source.targetLang, source: entry.source, text: entry.data.text, createdAt: entry.createdAt, editedAt: entry.editedAt || null });
     }
@@ -184,4 +199,4 @@ function createCache(cacheDir) {
   return { get, set, getStats, clear, fileFor, dir: cacheDir, list, update, remove };
 }
 
-module.exports = { createCache, makeKey, stableStringify };
+module.exports = { createCache, makeKey, stableStringify, CACHE_FORMAT };

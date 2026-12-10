@@ -47,23 +47,35 @@ function requireToken(req, token) {
   }
 }
 
-// /api/*：帶正確 token 直接放行；否則走同源規則
-function authorizeApi(req, { port, token }) {
-  if (verifyToken(req, token)) return;
+// 同源規則：是設定頁本身（http://127.0.0.1:<port>）發出的請求 → 回 null；不是 → 回對應的 HttpError（不丟）
+function sameOriginRejection(req, port) {
   const site = req.headers['sec-fetch-site'];
   const origin = req.headers.origin;
   const hasBrowserMarks = site !== undefined || origin !== undefined;
   if (!hasBrowserMarks) {
-    throw new HttpError(401, 'UNAUTHORIZED', '缺少或錯誤的通行碼（X-Token）；設定頁以外的程式請帶 X-Token');
+    return new HttpError(401, 'UNAUTHORIZED', '缺少或錯誤的通行碼（X-Token）；設定頁以外的程式請帶 X-Token');
   }
   if (site !== 'same-origin') {
-    throw new HttpError(403, 'FORBIDDEN', '拒絕跨站請求：只接受設定頁本身發出的請求');
+    return new HttpError(403, 'FORBIDDEN', '拒絕跨站請求：只接受設定頁本身發出的請求');
   }
   const method = req.method.toUpperCase();
   const mustHaveOrigin = method !== 'GET' && method !== 'HEAD';
   if ((mustHaveOrigin && origin === undefined) || (origin !== undefined && origin !== expectedOrigin(port))) {
-    throw new HttpError(403, 'FORBIDDEN', '拒絕跨站請求：來源（Origin）不符');
+    return new HttpError(403, 'FORBIDDEN', '拒絕跨站請求：來源（Origin）不符');
   }
+  return null;
+}
+
+// /api/*：帶正確 token 直接放行；否則走同源規則
+function authorizeApi(req, { port, token }) {
+  if (verifyToken(req, token)) return;
+  const rejection = sameOriginRejection(req, port);
+  if (rejection) throw rejection;
+}
+
+// 設定頁本身發出的請求（和 authorizeApi 同一套同源規則；不看通行碼）。功能端點的腳本相容下限用它認出設定頁、不擋
+function isSameOriginPage(req, port) {
+  return sameOriginRejection(req, port) === null;
 }
 
 // 媒體型別必須是 application/json（忽略 ; charset=... 參數）
@@ -125,6 +137,7 @@ module.exports = {
   verifyToken,
   requireToken,
   authorizeApi,
+  isSameOriginPage,
   requireJsonContentType,
   readJsonBody,
   applySettingsSecurityHeaders,

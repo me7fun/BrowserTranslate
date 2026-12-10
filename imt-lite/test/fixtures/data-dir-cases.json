@@ -1,0 +1,19 @@
+{
+  "_說明": "資料位置規則的共用案例表：data-dir.js（test/data-dir.test.js）與 tray/ImtTray.cs 的 Logic.ResolveDataDir（test/tray.test.js）都讀這一份，同樣的輸入要得到同樣的 dir 與 source。路徑都是假的範例。envDataDir＝IMT_DATA_DIR 的值（null＝沒設）；releaseExists＝程式目錄裡有沒有 release.json；localAppData＝LOCALAPPDATA 的值（null＝沒設）",
+  "cases": [
+    { "name": "開發環境：沒有 release.json、沒設 IMT_DATA_DIR → 程式目錄", "programDir": "C:\\src\\imt-lite", "envDataDir": null, "releaseExists": false, "localAppData": "C:\\Users\\demo\\AppData\\Local", "expect": { "dir": "C:\\src\\imt-lite", "source": "program" } },
+    { "name": "公開版：程式目錄有 release.json → %LOCALAPPDATA%\\imt-lite\\data", "programDir": "C:\\Users\\demo\\AppData\\Local\\imt-lite\\app\\versions\\0.15.46", "envDataDir": null, "releaseExists": true, "localAppData": "C:\\Users\\demo\\AppData\\Local", "expect": { "dir": "C:\\Users\\demo\\AppData\\Local\\imt-lite\\data", "source": "release" } },
+    { "name": "公開版：LOCALAPPDATA 結尾多一個斜線也得到同一個位置", "programDir": "C:\\app\\0.15.46", "envDataDir": null, "releaseExists": true, "localAppData": "C:\\Users\\demo\\AppData\\Local\\", "expect": { "dir": "C:\\Users\\demo\\AppData\\Local\\imt-lite\\data", "source": "release" } },
+    { "name": "IMT_DATA_DIR（絕對路徑）優先於 release.json", "programDir": "C:\\app\\0.15.46", "envDataDir": "D:\\imt-data", "releaseExists": true, "localAppData": "C:\\Users\\demo\\AppData\\Local", "expect": { "dir": "D:\\imt-data", "source": "env" } },
+    { "name": "IMT_DATA_DIR 在開發環境也生效（用來模擬公開版）", "programDir": "C:\\src\\imt-lite", "envDataDir": "D:\\imt-data", "releaseExists": false, "localAppData": null, "expect": { "dir": "D:\\imt-data", "source": "env" } },
+    { "name": "IMT_DATA_DIR 照原樣使用（斜線方向與結尾斜線不改）", "programDir": "C:\\src\\imt-lite", "envDataDir": "E:/imt data/", "releaseExists": false, "localAppData": null, "expect": { "dir": "E:/imt data/", "source": "env" } },
+    { "name": "IMT_DATA_DIR 可以是網路路徑", "programDir": "C:\\src\\imt-lite", "envDataDir": "\\\\nas\\share\\imt", "releaseExists": false, "localAppData": null, "expect": { "dir": "\\\\nas\\share\\imt", "source": "env" } },
+    { "name": "IMT_DATA_DIR 是相對路徑 → 不認，照下一條規則（沒有 release.json → 程式目錄）", "programDir": "C:\\src\\imt-lite", "envDataDir": "data", "releaseExists": false, "localAppData": "C:\\Users\\demo\\AppData\\Local", "expect": { "dir": "C:\\src\\imt-lite", "source": "program" } },
+    { "name": "IMT_DATA_DIR 只有磁碟代號沒有斜線（C:data）→ 不認", "programDir": "C:\\app\\0.15.46", "envDataDir": "C:data", "releaseExists": true, "localAppData": "C:\\Users\\demo\\AppData\\Local", "expect": { "dir": "C:\\Users\\demo\\AppData\\Local\\imt-lite\\data", "source": "release" } },
+    { "name": "IMT_DATA_DIR 從根目錄開始但沒有磁碟代號（\\data）→ 不認", "programDir": "C:\\src\\imt-lite", "envDataDir": "\\data", "releaseExists": false, "localAppData": null, "expect": { "dir": "C:\\src\\imt-lite", "source": "program" } },
+    { "name": "IMT_DATA_DIR 是空字串 → 當成沒設", "programDir": "C:\\src\\imt-lite", "envDataDir": "", "releaseExists": false, "localAppData": null, "expect": { "dir": "C:\\src\\imt-lite", "source": "program" } },
+    { "name": "IMT_DATA_DIR 只有空白 → 不認", "programDir": "C:\\app\\0.15.46", "envDataDir": "   ", "releaseExists": true, "localAppData": "C:\\L", "expect": { "dir": "C:\\L\\imt-lite\\data", "source": "release" } },
+    { "name": "公開版但沒有 LOCALAPPDATA → 退回程式目錄（並標明原因）", "programDir": "C:\\app\\0.15.46", "envDataDir": null, "releaseExists": true, "localAppData": null, "expect": { "dir": "C:\\app\\0.15.46", "source": "release-no-localappdata" } },
+    { "name": "公開版但 LOCALAPPDATA 是空字串 → 同上", "programDir": "C:\\app\\0.15.46", "envDataDir": null, "releaseExists": true, "localAppData": "", "expect": { "dir": "C:\\app\\0.15.46", "source": "release-no-localappdata" } }
+  ]
+}
