@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "components": {
+    "python-env": { "available": false },
+    "image-render": { "available": false },
+    "asr": { "available": false },
+    "llama-server": { "available": false },
+    "plamo-2b": { "available": false },
+    "plamo-8b": { "available": false }
+  }
+}

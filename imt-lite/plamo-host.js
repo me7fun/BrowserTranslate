@@ -59,8 +59,10 @@ class HostError extends Error {
 }
 
 // opts：plamo（live-plamo.js 的管理器）、getConfig、log、wanted（只供測試）、
-//   limits { releaseMs, restartDelaysMs, maxRestarts, stableMs, readyWaitMs }（只供測試）
-function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWanted, limits = {} } = {}) {
+//   limits { releaseMs, restartDelaysMs, maxRestarts, stableMs, readyWaitMs }（只供測試）、
+//   maintenance()（components.js 的維護鎖：回 true＝正在安裝或移除 llama-server／PLaMo 模型 → sync 不動作、waitReady 立刻以
+//     COMPONENT_MAINTENANCE 失敗；鎖放開時 server.js 會再 sync 一次。沒給這個選項＝和以前一樣）
+function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWanted, limits = {}, maintenance } = {}) {
   const releaseMs = Number.isInteger(limits.releaseMs) && limits.releaseMs >= 0 ? limits.releaseMs : PLAMO_SWITCH_RELEASE_MS;
   const restartDelays = Array.isArray(limits.restartDelaysMs) && limits.restartDelaysMs.length ? limits.restartDelaysMs : DEFAULT_RESTART_DELAYS_MS;
   const maxRestarts = Number.isInteger(limits.maxRestarts) ? limits.maxRestarts : PLAMO_MAX_RESTARTS;
@@ -77,6 +79,7 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
   const info = (msg) => log.info(`[imt-lite] ${ts()} PLaMo task=plamo ${msg}`);
 
   const inUse = () => [...holds.values()].some((n) => n > 0);
+  const locked = () => typeof maintenance === 'function' && maintenance() === true;
   const wantedNow = () => wanted(getConfig());
 
   function stopUnused() {
@@ -111,6 +114,7 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
 
   function sync(reason = 'settings') {
     if (closed) return;
+    if (locked()) { info(`event=plamo-maintenance reason=${reason}`); return; }
     const w = wantedNow();
     if (w.size) {
       deferred = false;
@@ -191,7 +195,9 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
   // 等就緒（PLaMo 請求開始前）。signal 中止 → 以 TIMEOUT（reason 'TIMEOUT'）或 CANCELLED 失敗
   function waitReady({ signal = null, timeoutMs = readyWaitMs } = {}) {
     if (closed) return Promise.reject(new HostError('SHUTTING_DOWN'));
-    if (plamo.getStatus().state === 'stopped') plamo.ensureStarted();
+    if (locked()) return Promise.reject(new HostError('COMPONENT_MAINTENANCE'));
+    const s0 = plamo.getStatus();
+    if (s0.state === 'stopped' || (s0.state === 'error' && s0.errorCode === 'COMPONENT_MAINTENANCE')) plamo.ensureStarted();
     return new Promise((resolve, reject) => {
       let done = false;
       let tm = null;

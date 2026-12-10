@@ -38,7 +38,7 @@ const MIN_NPREDICT = 128;
 
 // 會讓整個請求失敗的錯誤（其他：單段翻不出來，網頁／字幕那一段退回原文）
 const FATAL_CODES = new Set(['CANCELLED', 'TIMEOUT', 'QUEUE_FULL', 'SHUTTING_DOWN', 'PLAMO_MISSING', 'PLAMO_LOAD_FAILED',
-  'PLAMO_CRASHED', 'PLAMO_NOT_READY', 'PLAMO_LANG_UNSUPPORTED']);
+  'PLAMO_CRASHED', 'PLAMO_NOT_READY', 'PLAMO_LANG_UNSUPPORTED', 'COMPONENT_MAINTENANCE']);
 
 // 對外錯誤（各功能併進 PUBLIC_ERRORS；影片字幕直接用這裡的 status）
 const PLAMO_PUBLIC = Object.freeze({
@@ -50,6 +50,7 @@ const PLAMO_PUBLIC = Object.freeze({
   PLAMO_TRUNCATED: [502, '本機翻譯模型無法完整翻譯這段文字（太長）'],
   PLAMO_EMPTY: [502, '本機翻譯模型沒有輸出'],
   PLAMO_HTTP_ERROR: [502, '本機翻譯請求失敗'],
+  COMPONENT_MAINTENANCE: [503, '正在安裝或移除元件，請稍後再試'], // components.js 的維護鎖（安裝或移除 llama-server／PLaMo 模型中）
 });
 
 class PlamoRouteError extends Error {

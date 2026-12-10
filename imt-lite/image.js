@@ -286,6 +286,7 @@ const PUBLIC_ERRORS = Object.freeze({
   SCHEMA_MISMATCH: [502, '模型回覆的格式不符合要求'],
   IMAGE_RENDER_UNAVAILABLE: [503, '無法產生譯圖：需要本機 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 opencv 與 pillow）'],
   IMAGE_RENDER_FAILED: [502, '產生譯圖失敗'],
+  COMPONENT_MAINTENANCE: [503, '正在安裝或移除元件，請稍後再試'], // components.js 的維護鎖（安裝或移除 Python 環境／譯圖套件中）
   INTERNAL_ERROR: [500, '圖片翻譯發生內部錯誤'],
 });
 const PUBLIC_MARK = Symbol('imt-lite.image.publicError');
@@ -502,6 +503,8 @@ async function runImageJob(entry, ctx) {
     // ③ 同內容同設定正在做 → 接上；否則讀文字框快取，新開一份（claude 或文字框快取 → render）
     let rec = state.claude.get(renderKey);
     if (!rec) {
+      // 維護中（安裝或移除 Python 環境／譯圖套件）：還沒呼叫 claude 就擋下，不白花一次
+      if (ctx.maintenance && ctx.maintenance()) throw Object.assign(new Error('maintenance'), { code: 'COMPONENT_MAINTENANCE' });
       if (!renderer.available()) throw Object.assign(new Error('no renderer'), { code: 'IMAGE_RENDER_UNAVAILABLE', reason: 'no-interpreter' });
       const cachedBlocks = await readCachedResult(cache, imageCacheKey(keyArgs), log);
       if (entry.settled) return;
@@ -629,6 +632,7 @@ function startShared(ctx) {
       rec.phase = 'rendering';
       const out = await renderer.render({
         buffer, mediaType, width, height, blocks, keep, targetLang: req.targetLang, signal: rec.ctl.signal, track: claudeOptions.track,
+        ...(ctx.maintenance ? { blocked: ctx.maintenance } : {}),
       });
       timing.renderMs = Date.now() - start;
       const stats = Object.entries(out.stats || {}).filter(([k]) => k !== 'blocks').map(([k, v]) => ` ${k}=${v}`).join('');
@@ -720,7 +724,8 @@ function abortEntry(state, entry) {
   }
 }
 
-// deps: { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage?, runClaude?, renderer?（測試注入） }
+// deps: { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage?, runClaude?, renderer?（測試注入）,
+//   maintenance?（components.js 的維護鎖：回 true＝不呼叫 claude、不啟動譯圖行程，以 503 COMPONENT_MAINTENANCE 失敗） }
 // opts：與字幕／網頁的號碼牌介面相同（{ urgent }），圖片一律 urgent，所以不用。
 // 回傳 { promise, cancel, promote }：
 //   promise 成功值 { result: { width, height, blocks, rendered, partial? }, cached, retried, durationMs }（cached＝沒有呼叫 claude）；
@@ -770,6 +775,7 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
     state.jobs.set(jobKey, entry);
     runImageJob(entry, {
       req, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, fetchImageFn, state, renderer,
+      maintenance: typeof deps.maintenance === 'function' ? deps.maintenance : null,
     }).catch(() => log.warn(`[imt-lite] ${ts()} 警告：圖片翻譯共用工作意外錯誤`));
   }
   const myEntry = entry;

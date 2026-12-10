@@ -124,3 +124,4 @@
 ## 計畫審查紀錄
 
 - Codex plan-review 第 1 次（needs-attention，3 high＋3 medium，全部採納）：①往別人建的 venv 裝套件會蓋掉原有版本、還原時還會誤刪 → 不往 external 的 venv 裝，受管 venv 記錄套件歸屬；②只在動手前檢查使用中擋不住安裝期間的新請求 → 涵蓋整個工作期間的維護鎖，所有啟動子行程的路徑都先問鎖；③只存在記憶體的工作撐不過強制結束 → 磁碟上的交易紀錄＋啟動時復原，狀態寫入是其中一個階段，不能取消的階段延到安全點；④受管 Whisper 模型只在選的就是 `large-v3-turbo` 時才用；⑤手動指定的路徑仍然優先 → 分開回報受管位置與實際生效的位置；⑥`SPAWN_ERROR` 不等於沒裝 → 只有確定找不到可執行檔才寫安裝提示，腳本不改。
+- 2a（引擎與 API）Codex 審 diff：approve，2 條 medium。①受管 Whisper 模型 worker 還不會用 → 屬於 2c 的 `--model-dir`（清單目前全部 `available: false`），留到 2c；②pip 安裝可能換掉既有套件的版本、還原不會改回 → 已修：清單驗證拒絕跨元件把同一套件釘在不同版本，安裝前比對 venv 既有版本、有衝突就不動環境（`COMPONENT_PIN_CONFLICT`）；`review --verify` 通過。`npm test` 2458 項（1 條 claude-pool 收尾偶發，單獨重跑過）。留下的限制：之後清單要升共用套件的版本時，已裝的元件要先移除再重裝（做元件更新時另外處理）。

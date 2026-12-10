@@ -32,7 +32,7 @@ const {
 const { translateInput } = require('./input');
 const { writeText } = require('./write');
 const { createTicketTable, TICKET_ID_RE } = require('./tickets');
-const { translateImage, validateImageRequest } = require('./image');
+const { translateImage, validateImageRequest, imageStats } = require('./image');
 const { createWhisperManager } = require('./live-whisper');
 const { createLiveTranslator } = require('./live-claude');
 const { createLiveService } = require('./live');
@@ -40,6 +40,7 @@ const { createPlamoManager } = require('./live-plamo');
 const liveHaas = require('./live-haas');
 const { createPlamoHost } = require('./plamo-host');
 const { createPlamoTranslator } = require('./plamo-translate');
+const { createComponents, createMaintenance, defaultRoot: defaultComponentsRoot } = require('./components');
 
 const SHUTDOWN_WAIT_MS = 5000;
 const STATUS_BY_CODE = { QUEUE_FULL: 503, SHUTTING_DOWN: 503, ISOLATION_CHECK_FAILED: 503 };
@@ -269,6 +270,9 @@ async function createServer(options = {}) {
     googleFetch,                      // 只供測試：Google 翻譯的 fetch 替身（見 google-translate.js）
     childMarker,                      // 直接執行本檔時給：instance.js 的實例 marker（llama-server、Whisper 命令列帶它；回空值＝不啟動它們）
     instanceStatus,                   // 直接執行本檔時給：() → { ok, reasonCode, reason }，原樣放進 /api/status 的 instance（ok=false＝本機模型與語音辨識不會啟動）
+    // 可選元件的選項（見 components.js 的 createComponents）：root＝安裝根目錄。沒給 root → 元件功能停用（GET 回 manifestError NO_ROOT），
+    // 不碰任何資料夾；直接執行本檔時 main() 給 %LOCALAPPDATA%\imt-lite。測試另外注入清單、spawn、https.get 等替身
+    components: componentsOptions = {},
   } = options;
 
   const { config, created } = await loadOrCreateConfig(configPath);
@@ -298,6 +302,13 @@ async function createServer(options = {}) {
     resolveCommand, killTree: killFn, log, env: extraChildEnv, track: children, signal: shutdownCtl.signal,
     cwd: claudeCwd,
   };
+
+  // 可選元件的維護鎖（components.js）：安裝、移除、還原期間鎖住 venv／whisper-model／plamo，
+  // 會啟動那些子行程的功能（語音辨識、譯圖、本機翻譯）先問鎖；沒有工作時永遠是空的，行為和以前相同
+  const maintenance = createMaintenance();
+  const venvLocked = () => maintenance.locked('venv');
+  const whisperLocked = () => maintenance.locked('venv') || maintenance.locked('whisper-model');
+  const plamoLocked = () => maintenance.locked('plamo');
 
   // 網頁翻譯的預熱池（plans/imt-lite-speed.md 項目 D）：預開數＝並行數（最多 4）；
   // 同一種輸入模式的啟動自檢（poolCheck）通過才打開，沒通過就照舊每批冷啟動
@@ -411,8 +422,9 @@ async function createServer(options = {}) {
     ...(livePlamoCommand ? { serverCommand: livePlamoCommand } : {}),
     ...(livePlamoAvailability ? { availability: livePlamoAvailability } : {}),
     ...(childMarker ? { childMarker } : {}),
+    maintenance: plamoLocked,
   });
-  const plamoHost = createPlamoHost({ plamo: livePlamo, getConfig: () => store.get(), log, limits: liveLimits.plamoHost });
+  const plamoHost = createPlamoHost({ plamo: livePlamo, getConfig: () => store.get(), log, limits: liveLimits.plamoHost, maintenance: plamoLocked });
   const plamoTranslator = createPlamoTranslator({
     manager: livePlamo, host: plamoHost, getConfig: () => store.get(), log, isShuttingDown: () => shuttingDown, limits: liveLimits.plamoTranslate,
   });
@@ -427,13 +439,14 @@ async function createServer(options = {}) {
   // 寫作輔助同理：草稿與參考內容不落地、不進翻譯紀錄
   const writeDeps = { store, queue, log, ensureIsolation, claudeOptions };
   // 圖片翻譯：同字幕（有快取、有紀錄），多一個下載器（沒注入時 image.js 用 image-fetch.js 的 fetchImage）
-  const imageDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage: injectedFetchImage };
+  const imageDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage: injectedFetchImage, maintenance: venvLocked };
   // 直播字幕：常駐 Whisper worker＋常駐隔離 claude（都不經 TaskQueue，不佔其他功能的名額；子行程都記在 children）。
   // 不給 cache、history：語音、辨識文字與譯文不落地、不進翻譯紀錄。
   const liveWhisper = createWhisperManager({
     getConfig: () => store.get(), log, env: extraChildEnv, track: children, killTree: killFn,
     ...(liveWorkerCommand ? { workerCommand: liveWorkerCommand } : {}), limits: liveLimits.whisper,
     ...(childMarker ? { childMarker } : {}),
+    maintenance: whisperLocked,
   });
   const liveTranslator = createLiveTranslator({
     getConfig: () => store.get(), resolveCommand, killTree: killFn, log, env: extraChildEnv, track: children,
@@ -441,6 +454,43 @@ async function createServer(options = {}) {
   });
   const liveService = createLiveService({
     store, log, ensureIsolation, whisper: liveWhisper, translator: liveTranslator, plamo: livePlamo, plamoHost, limits: liveLimits.session,
+    maintenance: (engine) => whisperLocked() || (engine === 'plamo' && plamoLocked()),
+  });
+
+  // 可選元件（plans/imt-lite-dist-stage2.md）：建構時同步讀交易紀錄、有就先鎖住資源（任何功能啟動子行程之前），
+  // 監聽之後才在背景復原。使用中的判斷與「停掉閒置的常駐行程」由這裡提供
+  const components = createComponents({
+    root: null, log, maintenance, getConfig: () => store.get(),
+    ...(childMarker ? { childMarker } : {}),
+    hooks: {
+      inUse: (r) => {
+        if (r === 'venv') return liveService.whisperStatus().inUse || imageStats(queue).renders.active > 0;
+        if (r === 'whisper-model') return liveService.whisperStatus().inUse;
+        if (r === 'plamo') return plamoHost.status().inUse;
+        return false;
+      },
+      stopIdle: async (r) => {
+        if (r === 'venv' || r === 'whisper-model') {
+          if (liveWhisper.aliveCount() === 0 && liveWhisper.getStatus().state === 'stopped') return true;
+          liveWhisper.stop('maintenance');
+          return liveService.waitWhisperExited();
+        }
+        if (r === 'plamo') {
+          livePlamo.stop('maintenance');
+          return plamoHost.waitStopped();
+        }
+        return true;
+      },
+      claudeInfo: async () => {
+        const v = await getVersion();
+        return { found: !resolveError, version: v.ok ? v.version : null };
+      },
+    },
+    ...componentsOptions,
+  });
+  // 鎖放開（工作結束、復原完成）：本機翻譯照設定重新載入（停掉的是閒置的常駐行程，選了 PLaMo 的功能還在）
+  maintenance.onRelease((freed) => {
+    if (!shuttingDown && freed.includes('plamo')) plamoHost.sync('maintenance');
   });
 
   // ---- 路由 ----
@@ -1153,6 +1203,24 @@ async function createServer(options = {}) {
     log.info(`[imt-lite] ${ts()} 已刪除網頁翻譯快取 key=${key.slice(0, 8)}`);
     sendJson(res, 200, { ok: true });
   }
+  // ---- 可選元件（plans/imt-lite-dist-stage2.md 的 API 節）----
+  // GET /api/components[?recheck=1] → { manifestError, env, job, recovery, stateUnreadable, components: [...] }（recheck＝重跑自檢、重查顯示卡）
+  // POST /api/components/install、/remove { id, confirm: true } → 202 { ok, id, action, phase }；POST /api/components/cancel { id } → 202
+  // 內文只收這幾個鍵（不收網址、路徑、版本）；授權同其他設定 API（通行碼或設定頁同源）
+  async function handleComponentsGet(req, res) {
+    apiAuth(req);
+    const recheck = new URL(req.url, 'http://127.0.0.1').searchParams.get('recheck') === '1';
+    sendJson(res, 200, await components.describe({ recheck }));
+  }
+  const componentsAction = (action) => async (req, res) => {
+    apiAuth(req);
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (shuttingDown) throw shuttingDownError();
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    sendJson(res, 202, await components.request(action, body));
+  };
+
   const CACHE_ENTRY_RE = /^\/api\/cache\/webpage\/([0-9a-f]{64})$/;
   const cacheEntryRoute = { PUT: handleCacheEdit, DELETE: handleCacheDelete };
 
@@ -1270,6 +1338,10 @@ async function createServer(options = {}) {
     '/api/whisper/release': { POST: handleWhisperRelease },
     '/api/cache/clear': { POST: handleCacheClear },
     '/api/cache/webpage': { GET: handleCacheList },
+    '/api/components': { GET: handleComponentsGet },
+    '/api/components/install': { POST: componentsAction('install') },
+    '/api/components/remove': { POST: componentsAction('remove') },
+    '/api/components/cancel': { POST: componentsAction('cancel') },
   };
 
   const activeHandlers = new Set();
@@ -1345,6 +1417,8 @@ async function createServer(options = {}) {
 
   // 開始監聽後在背景跑隔離自檢
   const isolationReady = startIsolation();
+  // 可選元件：上次中斷的工作在背景復原（資源在建構時就鎖住了），沒有就清掉殘留的半成品
+  const componentsReady = components.start();
   // 設定已經選了 PLaMo → 監聽成功後才載入（埠被占用時 createServer 失敗、沒有關閉控制，先載入會殘留 llama-server 吃顯存）
   plamoHost.sync('startup');
 
@@ -1368,7 +1442,9 @@ async function createServer(options = {}) {
       const liveClosed = liveService.close();
       const plamoClosed = plamoHost.close();
       const poolClosed = warmPool.close(); // 閒置的預熱行程不在 children 裡，由它自己殺乾淨
-      const pending = [drained, isolationPromise, poolCheckPromise, liveClosed, plamoClosed, poolClosed, ...activeHandlers].filter(Boolean);
+      // 可選元件：取消進行中的安裝（不能取消的階段等到安全點再還原）；期限內沒收完 → 交易紀錄留著，下次啟動時復原
+      const componentsClosed = components.close();
+      const pending = [drained, isolationPromise, poolCheckPromise, liveClosed, plamoClosed, poolClosed, componentsClosed, ...activeHandlers].filter(Boolean);
       await Promise.race([Promise.allSettled(pending), delay(Math.max(0, deadline - Date.now()))]);
       // 等子程序清單清空（④ 最多等到時限）
       while (children.size > 0 && Date.now() < deadline) await delay(25);
@@ -1402,6 +1478,9 @@ async function createServer(options = {}) {
     isolationReady,
     getIsolation: () => isolation,
     warmPool,
+    components,
+    componentsReady,
+    maintenance,
     close,
   };
 }
@@ -1409,6 +1488,12 @@ async function createServer(options = {}) {
 // 直接執行本檔時的測試用覆寫：IMT_TEST_CONFIG／IMT_TEST_CACHE／IMT_TEST_PORT（test/server-main.test.js 用暫存設定檔與 port 0 跑本檔）。
 // 要同時設測試總開關 IMT_TEST_MODE=1 才認：正式環境裡殘留的同名環境變數不能改掉設定檔、快取位置與連接埠
 //（系統匣啟動器啟動伺服器時另外把這幾個變數清掉，見 tray/ImtTray.cs 的 DropTestEnv）
+// 可選元件的根目錄：正式＝%LOCALAPPDATA%\imt-lite；測試總開關開著時只認 IMT_TEST_COMPONENTS_ROOT（沒設就停用，不碰正式的資料夾）
+function componentsRootFromEnv(env) {
+  if (env && env.IMT_TEST_MODE === '1') return env.IMT_TEST_COMPONENTS_ROOT || null;
+  return defaultComponentsRoot(env);
+}
+
 function testOptionsFromEnv(env) {
   const opts = {};
   if (!env || env.IMT_TEST_MODE !== '1') return opts;
@@ -1418,7 +1503,7 @@ function testOptionsFromEnv(env) {
   return opts;
 }
 
-module.exports = { createServer, parseUserscriptVersion, parseUserscriptShellNeeded, testOptionsFromEnv };
+module.exports = { createServer, parseUserscriptVersion, parseUserscriptShellNeeded, testOptionsFromEnv, componentsRootFromEnv };
 
 if (require.main === module) {
   main();
@@ -1448,6 +1533,7 @@ async function main() {
     srv = await createServer({
       ...testOptionsFromEnv(process.env),
       childMarker: () => (instance ? instance.marker : null),
+      components: { root: componentsRootFromEnv(process.env) },
       instanceStatus: () => ({ ok: !!instance, reasonCode, reason: instance ? null : (prepared.error || null) }),
     });
   } catch (err) {

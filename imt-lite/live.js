@@ -113,6 +113,7 @@ const ERRORS = Object.freeze({
   SESSION_REPLACED: [409, '直播字幕已在別的分頁開始，這個分頁的會話已結束'],
   SHUTTING_DOWN: [503, '伺服器正在關閉，不再接受翻譯'],
   PAYLOAD_TOO_LARGE: [413, `音訊塊超過 ${MAX_CHUNK_BYTES / (SAMPLE_RATE * 2)} 秒上限`],
+  COMPONENT_MAINTENANCE: [503, '正在安裝或移除元件，請稍後再試'],
 });
 const httpError = (code) => new HttpError(ERRORS[code][0], code, ERRORS[code][1]);
 const invalid = (message) => new HttpError(400, 'INVALID_REQUEST', message);
@@ -178,7 +179,9 @@ function validatePollBody(body, maxWait) {
 //   plamo（live-plamo.js 的 manager，server.js 持有、這裡只借用；選填，沒給時快速模式一律 PLAMO_MISSING）、
 //   plamoHost（plamo-host.js：會話在用時 hold／release；選填）、limits（只供測試）
 const NO_HOST = Object.freeze({ hold() {}, release() {} });
-function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, translator, plamo = missingPlamo(), plamoHost = NO_HOST, limits = {} }) {
+// maintenance(engine)（選填）：components.js 的維護鎖。回 true＝這個引擎用到的元件正在安裝或移除 → /start 回 503 COMPONENT_MAINTENANCE
+//   （不作廢原本的會話、不啟動任何行程）。沒給＝和以前一樣
+function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, translator, plamo = missingPlamo(), plamoHost = NO_HOST, limits = {}, maintenance }) {
   const L = { ...DEFAULT_LIMITS, ...limits };
   let active = null;
   const tombstones = new Map();   // 被取代的 sessionId → 時間（讓舊分頁收到 SESSION_REPLACED）
@@ -571,6 +574,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     requireEnabled();
     const { targetLang } = validateStartBody(body, cfg);
     const engine = cfg.live.engine === 'plamo' ? 'plamo' : 'claude'; // 固定在會話上（修訂 1）
+    if (typeof maintenance === 'function' && maintenance(engine)) throw httpError('COMPONENT_MAINTENANCE');
     if (active) invalidate(active, 'SESSION_REPLACED', true);
     sessionCounter += 1;
     const s = {

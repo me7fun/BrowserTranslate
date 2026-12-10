@@ -35,6 +35,7 @@ function renderError(code, reason) {
     IMAGE_TOO_LARGE: '圖片太大，無法翻譯',
     IMAGE_UNSUPPORTED: '不支援這張圖的格式',
     CANCELLED: '譯圖已取消',
+    COMPONENT_MAINTENANCE: '正在安裝或移除元件，請稍後再試',
   };
   const e = new Error(messages[code] || messages.IMAGE_RENDER_FAILED);
   e.name = 'ImageRenderError';
@@ -173,7 +174,8 @@ function lastJsonLine(stdout) {
 }
 
 // createRenderer({ command, args, env, timeoutMs, maxStdoutBytes, maxOutputBase64, killTree, log, spawnOnceFn })
-//   → { available(), render({ buffer, mediaType, width, height, blocks, keep, targetLang, signal, track }) }
+//   → { available(), render({ buffer, mediaType, width, height, blocks, keep, targetLang, signal, track, blocked }) }
+// blocked（選填）：components.js 的維護鎖（回 true＝正在安裝或移除 Python 環境／譯圖套件）→ 不啟動行程，丟 COMPONENT_MAINTENANCE。
 // keep（選填）：純保護框 [{ box, dir }]（同文塊、截斷塊；不擦不寫、別塊也不擦進來）；空的不送。
 // render 成功回 { mediaType, base64, stats }；失敗丟 renderError。
 function createRenderer({
@@ -182,8 +184,10 @@ function createRenderer({
 } = {}) {
   const available = () => typeof command === 'string' && command !== '' && fs.existsSync(command);
 
-  async function render({ buffer, mediaType, width, height, blocks, keep, targetLang, signal, track }) {
+  async function render({ buffer, mediaType, width, height, blocks, keep, targetLang, signal, track, blocked }) {
     if (signal && signal.aborted) throw renderError('CANCELLED', 'aborted');
+    // 維護鎖：和下面的 spawn 之間沒有 await（上鎖後才進來的一定被擋）
+    if (typeof blocked === 'function' && blocked()) throw renderError('COMPONENT_MAINTENANCE', 'maintenance');
     if (!available()) throw renderError('IMAGE_RENDER_UNAVAILABLE', 'no-interpreter');
     const req = {
       imageBase64: buffer.toString('base64'), mediaType, width, height, targetLang,

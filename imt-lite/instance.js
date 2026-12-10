@@ -144,14 +144,16 @@ function splitArgs(commandLine, rule = 'crt') {
   return out;
 }
 
-// 命令列是否帶這個 marker。只認本專案實際的兩種帶法，而且要整個參數相等（左右都有邊界）：
-//   --imt-instance=<marker>（live-whisper.js）、--alias <marker>（live-plamo.js：--alias 的下一個參數）
+// 命令列是否帶這個 marker。只認本專案實際的三種帶法，而且要整個參數相等（左右都有邊界）：
+//   --imt-instance=<marker>（live-whisper.js）、--alias <marker>（live-plamo.js：--alias 的下一個參數）、
+//   -X imt_instance=<marker>（components.js 的 pip：-X 的下一個參數；Python 會忽略不認得的 -X 選項）
 // 別的程式命令列裡碰巧含這串字（例如 --output=backup-imt-inst-….txt、路徑的一部分）不算。
 // 不知道別的程式用哪一套拆法，所以兩套都拆得出 marker 參數才算；我們自己的子行程由 Node 加引號（不會在引號裡寫連續雙引號），兩套拆出來一樣
 function hasMarker(commandLine, marker) {
   if (typeof commandLine !== 'string' || !MARKER_RE.test(marker)) return false;
   const whole = `--imt-instance=${marker}`;
-  const hit = (args) => args.some((a, i) => a === whole || (a === marker && i > 0 && args[i - 1] === '--alias'));
+  const xopt = `imt_instance=${marker}`;
+  const hit = (args) => args.some((a, i) => a === whole || (i > 0 && ((a === marker && args[i - 1] === '--alias') || (a === xopt && args[i - 1] === '-X'))));
   return hit(splitArgs(commandLine, 'crt')) && hit(splitArgs(commandLine, 'argvw'));
 }
 
@@ -327,7 +329,10 @@ async function prepareInstance(opts = {}) {
   }
 }
 
-module.exports = { cleanupStale, createInstance, prepareInstance, hasMarker, splitArgs, ownerAlive, defaultRunDir, describeCleanup, MARKER_PREFIX };
+module.exports = {
+  cleanupStale, createInstance, prepareInstance, hasMarker, splitArgs, ownerAlive, defaultRunDir, describeCleanup, MARKER_PREFIX,
+  defaultListProcesses, defaultKillProcess,
+};
 
 if (require.main === module && process.argv.includes('--cleanup')) {
   cleanupStale().then((r) => {

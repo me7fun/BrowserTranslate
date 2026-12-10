@@ -371,10 +371,12 @@ function requestJson({ port, method, pathname, body, timeoutMs, signal, maxBytes
 //   serverCommand(cfg, port, { np? }) → { command, args, checkExists: [檔案…], np? }（只供測試換成假 llama-server；
 //     np＝命令列帶的格數，沒回就是 1 格、不查 /props）、
 //   availability(cfg)（只供測試）、limits（只供測試覆寫）、
-//   childMarker()（instance.js 的實例 marker；有給這個選項時命令列多帶 --alias <marker>，回空值＝實例檔沒寫成 → 不啟動）
+//   childMarker()（instance.js 的實例 marker；有給這個選項時命令列多帶 --alias <marker>，回空值＝實例檔沒寫成 → 不啟動）、
+//   maintenance()（components.js 的維護鎖：回 true＝正在安裝或移除 llama-server／PLaMo 模型 → 不啟動，error COMPONENT_MAINTENANCE；
+//     含崩潰後的自動重啟。沒給這個選項＝和以前一樣）
 function createPlamoManager({
   getConfig, log = defaultLog, env, track, killTree = claude.killTree,
-  serverCommand = defaultServerCommand, availability = plamoAvailability, limits = {}, childMarker,
+  serverCommand = defaultServerCommand, availability = plamoAvailability, limits = {}, childMarker, maintenance,
 } = {}) {
   const L = { ...DEFAULT_LIMITS, ...limits };
   const events = new EventEmitter();
@@ -503,8 +505,10 @@ function createPlamoManager({
     );
   }
 
+  const locked = () => typeof maintenance === 'function' && maintenance() === true;
   async function spawnProc(attempt = 0) {
     if (closed) return;
+    if (locked()) { warn('event=plamo-maintenance'); fail('COMPONENT_MAINTENANCE'); return; }
     const myGen = gen;
     const cfg = getConfig();
     const avail = availability(cfg);
@@ -542,6 +546,8 @@ function createPlamoManager({
       if (!marker) { warn('event=plamo-no-instance'); setState({ state: 'error', errorCode: 'PLAMO_LOAD_FAILED', loadMs: null, noInstance: true }); return; }
       cmd = { ...cmd, args: [...(cmd.args || []), '--alias', marker] };
     }
+    // 等空埠期間可能剛好上了維護鎖：spawn 前再問一次（和 spawn 之間沒有 await）
+    if (locked()) { warn('event=plamo-maintenance'); fail('COMPONENT_MAINTENANCE'); return; }
     let child;
     const spawnedAt = Date.now();
     try {
@@ -631,7 +637,8 @@ function createPlamoManager({
     if (closed) return getStatus();
     if (cur) return getStatus();
     if (starting !== null && starting === gen) return getStatus(); // 正在等埠的那次仍有效
-    if (st.state === 'error' && !userInitiated) return getStatus();
+    // 維護鎖擋下的 error 不算失敗：鎖放開後任何一次 ensureStarted 都可以重來（還鎖著的話 spawnProc 會再擋）
+    if (st.state === 'error' && !userInitiated && st.errorCode !== 'COMPONENT_MAINTENANCE') return getStatus();
     if (alive.size > 0 || starting !== null) {
       pendingStart = true;
       setState({ state: 'loading', errorCode: null, loadMs: null });

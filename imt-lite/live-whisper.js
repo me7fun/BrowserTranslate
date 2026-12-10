@@ -75,10 +75,12 @@ function defaultWorkerCommand(cfg) {
 
 // opts：getConfig、log、env（額外環境變數，只供測試）、track（server 的 children）、killTree、
 //   workerCommand(cfg) → { command, args, checkExists }（只供測試替換成假 worker）、limits（只供測試覆寫）、
-//   childMarker()（instance.js 的實例 marker；有給這個選項時命令列多帶 --imt-instance=<marker>，回空值＝實例檔沒寫成 → 不啟動）
+//   childMarker()（instance.js 的實例 marker；有給這個選項時命令列多帶 --imt-instance=<marker>，回空值＝實例檔沒寫成 → 不啟動）、
+//   maintenance()（components.js 的維護鎖：回 true＝正在安裝或移除 Python 環境／語音辨識元件 → 不啟動，state error COMPONENT_MAINTENANCE；
+//     鎖放開後下一次 ensureStarted 就照常啟動。沒給這個選項＝和以前一樣）
 function createWhisperManager({
   getConfig, log = defaultLog, env, track, killTree = claude.killTree,
-  workerCommand = defaultWorkerCommand, limits = {}, childMarker,
+  workerCommand = defaultWorkerCommand, limits = {}, childMarker, maintenance,
 } = {}) {
   const L = { ...DEFAULT_LIMITS, ...limits };
   const events = new EventEmitter();
@@ -268,6 +270,13 @@ function createWhisperManager({
     if (closed) return;
     const cfg = getConfig();
     const model = cfg.live.whisperModel;
+    // 維護鎖（安裝或移除元件中）：所有啟動路徑（使用者開始、自動重啟、等舊行程結束後的啟動）都經過這裡
+    if (typeof maintenance === 'function' && maintenance()) {
+      warn('event=whisper-maintenance');
+      errorAt = Date.now();
+      setState({ state: 'error', errorCode: 'COMPONENT_MAINTENANCE', device: null, computeType: null, model });
+      return;
+    }
     let cmd;
     try { cmd = workerCommand(cfg); } catch { cmd = null; }
     if (!cmd || typeof cmd.command !== 'string' || !cmd.command || (cmd.checkExists && !fs.existsSync(cmd.command))) {
@@ -415,6 +424,8 @@ function createWhisperManager({
         crashStreak = 0;
       } else if (st.errorCode === 'WHISPER_PYTHON_NOT_FOUND') {
         if (!userInitiated) return getStatus();
+      } else if (st.errorCode === 'COMPONENT_MAINTENANCE') {
+        // 維護鎖擋下的：不等重試間隔（還鎖著的話 start() 會再擋一次）
       } else if (!userInitiated || since < L.fatalRetryMs) {
         return getStatus();
       }
