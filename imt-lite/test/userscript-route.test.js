@@ -11,7 +11,7 @@ const crypto = require('node:crypto');
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const SCRIPT = path.join(__dirname, '..', 'userscript', 'translate.user.js');
 const ROUTE = '/userscript/translate.user.js';
 

@@ -1,6 +1,6 @@
 'use strict';
 // 直播字幕端點（POST /translate/live/start｜chunk｜poll｜stop）的 HTTP 測試：
-// Whisper 用假 worker（test/fixtures/fake-whisper.js），claude 用假替身的常駐模式（test/fixtures/fake-claude.js）；
+// Whisper 用假 worker（test-fixtures/fake-whisper.js），claude 用假替身的常駐模式（test-fixtures/fake-claude.js）；
 // 不呼叫真的 python、Whisper 或 claude。
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -14,9 +14,9 @@ const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
 const { WARMUP_TEXT } = require('../live-claude');
 
-const FAKE_CLAUDE = path.join(__dirname, 'fixtures', 'fake-claude.js');
-const FAKE_WHISPER = path.join(__dirname, 'fixtures', 'fake-whisper.js');
-const FAKE_LLAMA = path.join(__dirname, 'fixtures', 'fake-llama-server.js');
+const FAKE_CLAUDE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
+const FAKE_WHISPER = path.join(__dirname, '..', 'test-fixtures', 'fake-whisper.js');
+const FAKE_LLAMA = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-server.js');
 const PATHS = ['/translate/live/start', '/translate/live/chunk', '/translate/live/poll', '/translate/live/stop'];
 
 let root;
@@ -324,6 +324,27 @@ test('找不到直譯器：/start 回 state error WHISPER_PYTHON_NOT_FOUND，不
   const c = await s.chunk(id, 0, SILENCE());
   assert.deepEqual([c.status, c.json.accepted], [202, false]);
   assert.equal(s.srv.liveService.status().whisperState, 'error');
+});
+
+test('伺服器這次沒有實例（childMarker 回空值）：不啟動 worker；/poll、/chunk 回 error＋WHISPER_LOAD_FAILED（舊腳本照它停）並帶 noInstance: true；/api/status 的直播摘要形狀不變；一般錯誤沒有這個鍵', async (t) => {
+  const s = await startServer(t, { extra: { childMarker: () => null } });
+  const r = await s.start();
+  assert.equal(r.status, 200);
+  const id = r.json.sessionId;
+  let p;
+  await until(async () => { p = (await s.poll(id)).json; return p.state === 'error'; }, 'error');
+  assert.deepEqual([p.errorCode, p.noInstance], ['WHISPER_LOAD_FAILED', true]);
+  const c = await s.chunk(id, 0, SILENCE());
+  assert.deepEqual([c.status, c.json.accepted, c.json.errorCode, c.json.noInstance], [202, false, 'WHISPER_LOAD_FAILED', true]);
+  assert.equal(s.whisperRows().length, 0, '沒有啟動 worker');
+  const live = s.srv.liveService.status();
+  assert.deepEqual([live.whisperState, live.errorCode, 'noInstance' in live], ['error', 'WHISPER_LOAD_FAILED', false]);
+  // 一般的錯誤（缺模型）：回應沒有 noInstance
+  const m = await startServer(t, { env: { FAKE_WHISPER_MODE: 'fatal-model' } });
+  const mid = (await m.start()).json.sessionId;
+  let q;
+  await until(async () => { q = (await m.poll(mid)).json; return q.state === 'error'; }, 'error');
+  assert.deepEqual([q.errorCode, 'noInstance' in q], ['WHISPER_MODEL_MISSING', false]);
 });
 
 test('缺模型：worker 回 fatal → state error WHISPER_MODEL_MISSING（三種錯誤碼分開回報）', async (t) => {

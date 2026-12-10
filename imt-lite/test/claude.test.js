@@ -12,7 +12,7 @@ const {
   ClaudeError, RETRY_MARKER, ISOLATION_FLAGS,
 } = claude;
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const CONFIG = Object.freeze({ claude: { command: process.execPath, argsPrefix: [FAKE] } });
 const SYSTEM_PROMPT = '測試用系統提示';
 const SCHEMA = { type: 'object', properties: { cues: { type: 'array' } }, required: ['cues'] };

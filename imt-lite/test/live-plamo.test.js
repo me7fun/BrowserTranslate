@@ -1,6 +1,6 @@
 'use strict';
 // live-plamo.js：快速模式（本機 PLaMo 3 2B）的 llama-server 管理與提示組裝。
-// 一律用假 llama-server（test/fixtures/fake-llama-server.js）與注入的可用性檢查，不碰本機真的執行檔與模型。
+// 一律用假 llama-server（test-fixtures/fake-llama-server.js）與注入的可用性檢查，不碰本機真的執行檔與模型。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -14,7 +14,7 @@ const {
 } = plamoMod;
 const { defaultConfig, deepMerge, TARGET_LANGS } = require('../config');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-llama-server.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-server.js');
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-live-plamo-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
@@ -433,4 +433,21 @@ test('實例 marker：有給 childMarker 時命令列最後多帶 --alias <marke
   const s3 = setup(t);
   await s3.ready();
   assert.ok(!s3.launches()[0].argv.includes('--alias'));
+});
+test('實例 marker 回空值：錯誤碼照舊是 PLAMO_LOAD_FAILED（非直播功能與舊腳本都靠它），另帶 noInstance: true；之後有實例重新啟動 → 清掉；缺檔等其他錯誤不帶', async (t) => {
+  let marker = null;
+  const s = setup(t, { childMarker: () => marker });
+  assert.ok(!('noInstance' in s.m.getStatus()), '平時沒有 noInstance');
+  s.m.ensureStarted({ userInitiated: true });
+  await until(() => s.m.getStatus().state === 'error', 'error');
+  assert.deepEqual([s.m.getStatus().errorCode, s.m.getStatus().noInstance], ['PLAMO_LOAD_FAILED', true]);
+  marker = 'imt-inst-0123456789ab';
+  s.m.ensureStarted({ userInitiated: true });
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  assert.ok(!('noInstance' in s.m.getStatus()), '重新啟動後清掉');
+  const miss = setup(t, { childMarker: () => null, avail: { serverFound: true, modelFound: false } });
+  miss.m.ensureStarted({ userInitiated: true });
+  await until(() => miss.m.getStatus().state === 'error', 'missing');
+  assert.equal(miss.m.getStatus().errorCode, 'PLAMO_MISSING');
+  assert.ok(!('noInstance' in miss.m.getStatus()), '缺檔不帶 noInstance');
 });

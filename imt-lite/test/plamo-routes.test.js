@@ -2,7 +2,7 @@
 // 所有翻譯功能可選本機 PLaMo 3（plans/imt-lite-plamo-all.md）的 HTTP 測試：網頁、反白、輸入框、影片字幕選 'plamo' 時
 // 回應格式與 Claude 路徑相同、快取鍵（model 'plamo'＋詞彙表指紋）、不經 Claude 隔離自檢、人名對照表固定用 Sonnet、
 // 字典模式退回一般翻譯（dictionary:false）、串流協定一次回終結結果、錯誤碼帶狀態、設定白名單、常駐規則。
-// llama-server 用假替身（test/fixtures/fake-llama-server.js），claude 用 test/fixtures/fake-claude.js。
+// llama-server 用假替身（test-fixtures/fake-llama-server.js），claude 用 test-fixtures/fake-claude.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -20,8 +20,8 @@ const subtitles = require('../subtitles');
 const { glossaryFingerprint } = require('../plamo-translate');
 const { GLOSSARY_FALLBACK_MODEL } = require('../glossary');
 
-const FAKE_CLAUDE = path.join(__dirname, 'fixtures', 'fake-claude.js');
-const FAKE_LLAMA = path.join(__dirname, 'fixtures', 'fake-llama-server.js');
+const FAKE_CLAUDE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
+const FAKE_LLAMA = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-server.js');
 // srv.children 也記 claude 的版本查詢／自檢子行程（整套平行跑、機器忙時可能還沒結束）：常駐規則只數 llama-server
 const llamaKids = (s) => [...s.srv.children].filter((c) => (c.spawnargs || []).includes(FAKE_LLAMA)).length;
 

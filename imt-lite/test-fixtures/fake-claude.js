@@ -296,7 +296,7 @@ async function main() {
     wrongIds = { text: `寫:${text}`, note: 'x' }; // 多一個欄位
     emptyFirst = { text: '' };
     blankFirst = { text: ' \n\t\u3000 ' };
-    const { MAX_OUTPUT_CHARS } = require('../../write'); // 只有寫作請求才載入
+    const { MAX_OUTPUT_CHARS } = require('../write'); // 只有寫作請求才載入
     tooLong = { text: 'L'.repeat(MAX_OUTPUT_CHARS + 1) };
     longEdge = { text: 'E'.repeat(MAX_OUTPUT_CHARS) };
     longCompose = { text: 'C'.repeat(Number(env.FAKE_CLAUDE_WRITE_CHARS || 2000)) };
@@ -305,7 +305,7 @@ async function main() {
     good = { translation: `譯:${text}`, sameLang: false };
     wrongIds = { translation: `譯:${text}` }; // 缺 sameLang
     sameLangAltered = { translation: `${text}。`, sameLang: true };
-    const { LENGTH_RATIO, LENGTH_SLACK } = require('../../input'); // 只有輸入框請求才載入
+    const { LENGTH_RATIO, LENGTH_SLACK } = require('../input'); // 只有輸入框請求才載入
     const limit = text.length * LENGTH_RATIO + LENGTH_SLACK;
     tooLong = { translation: 'L'.repeat(limit + 1), sameLang: false };
     longEdge = { translation: 'E'.repeat(limit), sameLang: false };

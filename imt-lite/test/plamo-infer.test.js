@@ -1,7 +1,7 @@
 'use strict';
 // live-plamo.js 的共用推論層（plans/imt-lite-plamo-all.md 修訂 3、4）：lane／attempt 排程——優先權、防餓死、
 // 重試排在新的高優先之後、按呼叫者取消、整個請求的期限、lane 上限、直播的上下文只屬於直播。
-// 一律用假 llama-server（test/fixtures/fake-llama-server.js）；它把每次 /completion 依「收到的順序」記進 log，順序＝排程順序。
+// 一律用假 llama-server（test-fixtures/fake-llama-server.js）；它把每次 /completion 依「收到的順序」記進 log，順序＝排程順序。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,7 +11,7 @@ const path = require('node:path');
 const { createPlamoManager, PRIORITY, DEFAULT_LIMITS } = require('../live-plamo');
 const { defaultConfig } = require('../config');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-llama-server.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-server.js');
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-plamo-infer-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });

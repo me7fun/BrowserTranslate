@@ -14,7 +14,7 @@ const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
 const { PUBLIC_ERRORS } = require('../selection');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const START = '/translate/selection/start';
 const POLL = '/translate/selection/poll';
 const CANCEL = '/translate/selection/cancel';

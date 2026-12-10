@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.40
+// @version      0.15.41
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.40';
+const VERSION = '0.15.41';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -2076,6 +2076,7 @@ const MESSAGES = Object.freeze({
     liveLoading: '正在載入語音模型…',
     livePython: '找不到語音辨識環境或模型，請看設定頁',
     liveLoadFail: '語音模型載入失敗',
+    liveNoInstance: '語音辨識這次沒有啟動，請重新啟動伺服器',
     livePlamo: '本機翻譯模型無法使用，請在設定頁改回 Claude',
     liveHaas: '連不上 Haas：請先啟動 speech serve，或到設定頁把辨識引擎改回 Whisper',
     liveHaasModel: '找不到 Haas 模型：請確認 speech serve 載入的模型名，或到設定頁把辨識引擎改回 Whisper',
@@ -2242,6 +2243,7 @@ const MESSAGES = Object.freeze({
     liveLoading: 'Loading the speech model…',
     livePython: 'Speech recognition setup or model not found. See settings.',
     liveLoadFail: 'The speech model failed to load',
+    liveNoInstance: 'Speech recognition was not started this time. Restart the server.',
     livePlamo: 'The local translation model is unavailable. Switch back to Claude in settings.',
     liveHaas: 'Can\'t reach Haas. Start speech serve first, or switch the recognition engine back to Whisper in settings.',
     liveHaasModel: 'Haas model not found. Check which model speech serve loaded, or switch the recognition engine back to Whisper in settings.',
@@ -2408,6 +2410,7 @@ const MESSAGES = Object.freeze({
     liveLoading: '音声モデルを読み込み中…',
     livePython: '音声認識の環境かモデルがありません。設定ページを確認してください',
     liveLoadFail: '音声モデルの読み込みに失敗しました',
+    liveNoInstance: '今回は音声認識を起動していません。サーバーを再起動してください',
     livePlamo: 'ローカル翻訳モデルを使えません。設定ページで Claude に戻してください',
     liveHaas: 'Haas に接続できません。先に speech serve を起動するか、設定ページで認識エンジンを Whisper に戻してください',
     liveHaasModel: 'Haas のモデルが見つかりません。speech serve が読み込んだモデル名を確認するか、設定ページで認識エンジンを Whisper に戻してください',
@@ -4680,7 +4683,7 @@ function createLiveChunker(rate) {
   };
 }
 
-// /poll 的回應 → { state, errorCode, cursor, items }；形狀不對回 null
+// /poll 的回應 → { state, errorCode, cursor, items }（伺服器說這次沒有實例 → 多帶 noInstance: true）；形狀不對回 null
 function livePollView(j) {
   if (!isObj(j) || typeof j.state !== 'string' || !Number.isInteger(j.cursor) || !Array.isArray(j.items)) return null;
   const str = (v) => (typeof v === 'string' ? v : '');
@@ -4689,7 +4692,9 @@ function livePollView(j) {
     if (!isObj(it) || !Number.isInteger(it.id)) return null;
     items.push({ id: it.id, src: str(it.src), dst: str(it.dst), lang: str(it.lang), skipped: it.skipped === true, error: str(it.error), reason: str(it.reason) });
   }
-  return { state: j.state, errorCode: str(j.errorCode), cursor: j.cursor, items };
+  const out = { state: j.state, errorCode: str(j.errorCode), cursor: j.cursor, items };
+  if (j.noInstance === true) out.noInstance = true;
+  return out;
 }
 
 // 頻道標籤文字 → Whisper 語言代碼（plans/imt-lite-live-lang.md 步驟 1）：認不出的忽略、去重、最多 3 個
@@ -4739,9 +4744,11 @@ function liveLinesAfter(lines, items, max, now, target) {
 }
 
 // 伺服器狀態 → { key（null＝正常出字）, fatal（停止、不自動重開）}
-function liveStatusOf(state, code) {
+// noInstance：伺服器這次沒有實例、不啟動語音辨識（errorCode 仍是 WHISPER_LOAD_FAILED 等，舊伺服器不帶這個欄位）→ 專屬提示並停止
+function liveStatusOf(state, code, noInstance) {
   if (state === 'ready') return { key: null, fatal: false };
   if (state !== 'error') return { key: 'liveLoading', fatal: false };
+  if (noInstance === true) return { key: 'liveNoInstance', fatal: true };
   return hasOwnKey(LIVE_ERROR_KEYS, code) ? { key: LIVE_ERROR_KEYS[code], fatal: true } : { key: 'liveRetry', fatal: false };
 }
 
@@ -8361,7 +8368,7 @@ function startLive(diag) {
       if (iss) return issue(x, iss);
       if (!sid) return off('start', 'liveFailed');
       Object.assign(x, { sid, seq: 0, cursor: 0, next: 'poll', cfails: 0, pfails: 0, queue: [] });
-      setState(x, j.state, j.errorCode);
+      setState(x, j.state, j.errorCode, j.noInstance === true);
       return pump();
     });
   }
@@ -8412,7 +8419,7 @@ function startLive(diag) {
       if (iss) return issue(x, iss, k);
       x[k] = 0;
       const j = isObj(r.json) ? r.json : {};
-      if (c) setState(x, j.state, j.errorCode);
+      if (c) setState(x, j.state, j.errorCode, j.noInstance === true);
       else onPoll(x, j);
       return pump();
     });
@@ -8425,8 +8432,8 @@ function startLive(diag) {
     if (v.cursor > x.cursor) x.cursor = v.cursor;
     x.lines = liveLinesAfter(x.lines, v.items, view.displayLines, performance.now(), view.targetLang);
     // 終止錯誤和最後一句（例如退回原文的那句）同一次回來：先畫出來，停止時保留字幕、旁邊顯示錯誤提示
-    if (v.items.length && x.lines.length && x.video && x.video.isConnected && liveStatusOf(v.state, v.errorCode).fatal) { x.keep = true; render(x); }
-    setState(x, v.state, v.errorCode);
+    if (v.items.length && x.lines.length && x.video && x.video.isConnected && liveStatusOf(v.state, v.errorCode, v.noInstance === true).fatal) { x.keep = true; render(x); }
+    setState(x, v.state, v.errorCode, v.noInstance === true);
     if (run !== x) return;
     const p = site.probe();
     if (yt && site.id(true) !== x.id) off('nav');   // YouTube 渲染前再比一次影片 ID（修訂 2）
@@ -8435,12 +8442,12 @@ function startLive(diag) {
     else render(x);
   }
 
-  function setState(x, state, code) {
+  function setState(x, state, code, noInstance) {
     if (typeof state !== 'string') return;
-    if (state !== x.state) diag('live-state', { state, code: code || null });
+    if (state !== x.state) diag('live-state', noInstance === true ? { state, code: code || null, noInstance: true } : { state, code: code || null });
     x.state = state;
     if (state === 'ready') autos = 0;
-    const st = liveStatusOf(state, code);
+    const st = liveStatusOf(state, code, noInstance);
     if (st.fatal) off(code, st.key);
     else toast(st.key);
   }

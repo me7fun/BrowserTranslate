@@ -2340,6 +2340,24 @@ test('模型分頁的 Google 選項（plans/imt-lite-google.md）：meta.googleT
   assert.ok(config.validateSettings({ ...base, token: 't'.repeat(64), models: { ...base.models, webpage: 'google' } }).errors.length === 0, '送出的值過得了伺服器驗證');
 });
 
+test('模型分頁的 Google 說明（models.googleNote）如實寫「先走公開金鑰端點、失敗退回免費端點」，保留非官方、限流或失效、自動翻譯也送、代理連不上、詞彙表與思考開關不適用；三語都不寫出金鑰', () => {
+  const { PA_API_KEY } = require('../google-translate');
+  const expect = {
+    'zh-TW': ['公開金鑰端點', '退回免費端點', '非官方', '限流或失效', '自動翻譯的網站也會送', '代理伺服器', '詞彙表與思考開關不適用'],
+    en: ['public-key endpoint', 'falls back to the free endpoint', 'unofficial', 'rate-limited or stop working', 'translate automatically are sent too', 'proxy', "glossary and the thinking switch don't apply"],
+    ja: ['公開キーのエンドポイント', '無料エンドポイントに切り替え', '非公式', '制限されたり使えなくなったり', '自動翻訳のサイトも送られます', 'プロキシ', '用語集と思考のスイッチは使われません'],
+  };
+  for (const lang of LANGS) {
+    const s = I18N[lang]['models.googleNote'];
+    assert.equal(typeof s, 'string', lang);
+    for (const part of expect[lang]) assert.ok(s.includes(part), `${lang} 缺「${part}」`);
+    assert.ok(!/非官方的免費端點|an unofficial free endpoint|非公式の無料エンドポイントのため/.test(s), `${lang} 還是舊說法`);
+    assert.ok(!/\{\w+\}/.test(s), `${lang} 不該有佔位符`);
+    assert.ok(!/AIza/.test(s), `${lang} 不可寫出金鑰`);
+    assert.ok(typeof PA_API_KEY === 'string' && PA_API_KEY.length > 0 && !s.includes(PA_API_KEY), `${lang} 不可寫出金鑰`);
+  }
+});
+
 test('G3 模型選單由強到弱：伺服器的 ALLOWED_MODELS 與設定頁的 MODEL_LABELS 備援都是 Opus → Sonnet → Haiku；每個功能的模型下拉都照這個順序', () => {
   assert.deepEqual([...config.ALLOWED_MODELS], ['opus', 'sonnet', 'haiku']);
   assert.deepEqual(Object.keys(run({ vars: ['MODEL_LABELS'] }, 'MODEL_LABELS')), ['opus', 'sonnet', 'haiku'], '伺服器沒給 meta.allowedModels 時的備援順序');

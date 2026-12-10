@@ -1,7 +1,7 @@
 'use strict';
 // 行內重排（units）經 HTTP 端點（plans/imt-lite-web-inline-reorder.md 階段 1）：同步端點與交件／取件都原樣收下 units、
 // 系統提示用 inline 那一份、合格的結果帶 inline:true；設定 webpage.inlineReorder 關著時回 fallback＋最上層 noInline:true；
-// 設定經 /api/settings 讀得到、改得了。claude 指向假替身（fixtures/fake-claude.js：每段回「譯:原文」，標記原樣留著）。
+// 設定經 /api/settings 讀得到、改得了。claude 指向假替身（test-fixtures/fake-claude.js：每段回「譯:原文」，標記原樣留著）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -13,7 +13,7 @@ const crypto = require('node:crypto');
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const M = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
 const SRC = `${M(1, 'Marie Curie')} received the ${M(2, 'Nobel Prize')} in 1903.`;
 const unit = (id) => ({ id, text: SRC, units: 2 });

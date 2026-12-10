@@ -1,7 +1,7 @@
 'use strict';
 // 網頁段落翻譯流程（webpage.js）的單元測試。
 // 大多數測試的 store／cache／runClaude／ensureIsolation 用替身、不啟動行程；
-// 「錯誤不帶出內容」與「輸出驗證重試」用真的 runClaudeJson＋假 claude（fixtures/fake-claude.js）。
+// 「錯誤不帶出內容」與「輸出驗證重試」用真的 runClaudeJson＋假 claude（test-fixtures/fake-claude.js）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -19,7 +19,7 @@ const { defaultConfig } = require('../config');
 const { ClaudeError, runClaudeJson } = require('../claude');
 const { makeKey } = require('../cache');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const T = { timeout: 20000 };
 
 let root;

@@ -416,3 +416,26 @@ test('Codex#3 立即釋放要等行程確認結束：state 已 stopped 但行程
   assert.equal(await s.host.waitStopped(1000), true);
   assert.equal(s.host.status().state, 'stopped');
 });
+
+test('快速模式、伺服器這次沒有實例：llama-server 或 Whisper 的狀態帶 noInstance → /start、/chunk、/poll 照舊是 error＋原錯誤碼，另帶 noInstance: true；一般載入失敗不帶', async (t) => {
+  const pl = fakePlamo();
+  pl.ensureStarted = (o = {}) => { pl.ensure.push(o); pl.set({ state: 'error', errorCode: 'PLAMO_LOAD_FAILED', noInstance: true }); return pl.getStatus(); };
+  const s = setup(t, { plamo: pl });
+  const r = await s.started({});
+  assert.deepEqual([r.state, r.errorCode, r.noInstance], ['error', 'PLAMO_LOAD_FAILED', true]);
+  const c = s.chunk(r.sessionId, 0);
+  assert.deepEqual([c.accepted, c.state, c.errorCode, c.noInstance], [false, 'error', 'PLAMO_LOAD_FAILED', true]);
+  const p = await s.svc.poll({ sessionId: r.sessionId, waitMs: 0 });
+  assert.deepEqual([p.state, p.errorCode, p.noInstance], ['error', 'PLAMO_LOAD_FAILED', true]);
+  // Whisper 先出錯（沒有實例）→ 用 Whisper 的錯誤碼與旗標
+  const w = setup(t, { whisperState: 'error' });
+  w.whisper.set({ errorCode: 'WHISPER_LOAD_FAILED', noInstance: true });
+  const rw = await w.started({});
+  assert.deepEqual([rw.state, rw.errorCode, rw.noInstance], ['error', 'WHISPER_LOAD_FAILED', true]);
+  // 一般的載入失敗：沒有 noInstance
+  const g = fakePlamo();
+  g.ensureStarted = (o = {}) => { g.ensure.push(o); g.set({ state: 'error', errorCode: 'PLAMO_LOAD_FAILED' }); return g.getStatus(); };
+  const s2 = setup(t, { plamo: g });
+  const r2 = await s2.started({});
+  assert.deepEqual([r2.state, r2.errorCode, 'noInstance' in r2], ['error', 'PLAMO_LOAD_FAILED', false]);
+});

@@ -15,7 +15,7 @@ const SCRIPT = path.join(__dirname, '..', 'userscript', 'translate.user.js');
 const SOURCE = fs.readFileSync(SCRIPT, 'utf8');
 const us = require(SCRIPT);
 // 改版前的實際腳本（git 取出的 0.15.18 原檔；握手程式還寫在安裝版那一層、訊息不帶 caps）
-const OLD_SOURCE = fs.readFileSync(path.join(__dirname, 'fixtures', 'translate-0.15.18.user.js'), 'utf8');
+const OLD_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'test-fixtures', 'translate-0.15.18.user.js'), 'utf8');
 
 const SECRET = 'cd'.repeat(32);
 const ORIGIN = 'http://127.0.0.1:9123';

@@ -13,7 +13,7 @@ const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
 const { ISOLATION_FLAGS } = require('../claude');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const PATH = '/translate/input';
 
 let root;

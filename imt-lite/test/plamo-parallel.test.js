@@ -2,7 +2,7 @@
 // PLaMo 同時翻幾段（plamo.parallel＝llama-server 的格數；plans/imt-lite-speed.md G）：
 // 啟動參數、排程容量跟著行程的格數、直播會話開著時留一格、取消與崩潰、啟動後的 /props 檢查、載入失敗退回 1 格、
 // 常駐中改設定就重新載入、設定驗證與 HTTP、設定頁下拉與三語。
-// llama-server 一律用假替身（test/fixtures/fake-llama-server.js）：它照 -np 限制同時在算的筆數，
+// llama-server 一律用假替身（test-fixtures/fake-llama-server.js）：它照 -np 限制同時在算的筆數，
 // 每筆回應時記 { kind:'done', text, startedAt, endedAt, active }（active＝開始算時連自己同時在算幾筆）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -19,8 +19,8 @@ const { createPlamoManager, defaultServerCommand, plamoParallelOf } = plamoMod;
 const { createPlamoHost } = require('../plamo-host');
 const { createServer } = require('../server');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-llama-server.js');
-const FAKE_CLAUDE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-server.js');
+const FAKE_CLAUDE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-plamo-parallel-')); });

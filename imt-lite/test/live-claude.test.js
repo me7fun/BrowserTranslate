@@ -1,5 +1,5 @@
 'use strict';
-// live-claude.js：直播字幕的常駐隔離 claude（假替身 test/fixtures/fake-claude.js 的常駐模式，不呼叫真的 claude）。
+// live-claude.js：直播字幕的常駐隔離 claude（假替身 test-fixtures/fake-claude.js 的常駐模式，不呼叫真的 claude）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,7 +10,7 @@ const { createLiveTranslator, validateLiveOutput, buildLivePrompt } = require('.
 const { defaultConfig, deepMerge } = require('../config');
 const claude = require('../claude');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-live-claude-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });

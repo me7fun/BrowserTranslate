@@ -1,6 +1,6 @@
 'use strict';
 // PLaMo 模型大小（plamo.size：2b｜8b）：設定白名單、模型路徑、缺檔可用性、切換時序列化重載、請求釘住開始時的模型、
-// 快取指紋區分模型、設定頁「模型大小」下拉與三語。llama-server 一律用假替身（test/fixtures/fake-llama-server.js）。
+// 快取指紋區分模型、設定頁「模型大小」下拉與三語。llama-server 一律用假替身（test-fixtures/fake-llama-server.js）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -18,8 +18,8 @@ const { createPlamoTranslator, glossaryFingerprint } = require('../plamo-transla
 const { createServer } = require('../server');
 const webpage = require('../webpage');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-llama-server.js');
-const FAKE_CLAUDE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-server.js');
+const FAKE_CLAUDE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const FILE_2B = 'plamo-3-translate-2b-Q4_K_M.gguf';
 const FILE_8B = 'plamo-3-translate-8b-Q4_K_M.gguf';
 

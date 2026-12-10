@@ -14,7 +14,7 @@ const { makeKey } = require('../cache');
 const { ClaudeError, ISOLATION_FLAGS } = require('../claude');
 const { SETTINGS_CSP } = require('../security');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const FAKE_VERSION = 'fake-9.9.9';
 const FAKE_VERSION_LINE = `${FAKE_VERSION} (Claude Code)`;
 

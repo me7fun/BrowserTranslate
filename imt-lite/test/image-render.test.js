@@ -1,6 +1,6 @@
 'use strict';
 // image-render.js：譯圖產生器的 Node 端呼叫器與送 render 前的格式檢查。
-// 自動測試用假 python（test/fixtures/fake-render.js，協定相同）；另有一組「本機有 venv 才跑」的真 renderer 測試。
+// 自動測試用假 python（test-fixtures/fake-render.js，協定相同）；另有一組「本機有 venv 才跑」的真 renderer 測試。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,7 +10,7 @@ const path = require('node:path');
 const ir = require('../image-render');
 const { parseImageHeader } = require('../image-fetch');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-render.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-render.js');
 const FIX = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n));
 const SAMPLE = FIX('image-sample.png');
 const SAMPLE_HDR = parseImageHeader(SAMPLE);

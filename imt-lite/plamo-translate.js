@@ -421,13 +421,24 @@ function plainOf(html) {
   return t === null ? String(html) : t;
 }
 
-// 譯文接回：照原文的空白；原文兩段之間沒有空白而目標是拼音文字（en、ko）→ 補一個空格
+// 前一片譯文結尾是中日文字或全形標點（不含西文彎引號，免得未翻的英文引句黏到後面的英文）
+const CJK_TAIL_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}、-〿・ー！-／：-＠［-｀｛-｠…—]$/u;
+// 只算「空白」的 sep：半形空格、Tab、不換行空白、全形空白；任何換行類字元（含 U+2028／U+2029）都不算
+const BLANK_SEP_RE = /^[ \t 　]+$/;
+
+// 譯文接回：照原文的空白；原文兩段之間沒有空白而目標是拼音文字（en、ko）→ 補一個空格。
+// 目標是中文／日文、原文兩段之間只有空白（沒有換行）、前一片譯文結尾是中日文字或全形標點 → 不放那個空白
+// （原文英文句號後的空格接到中文「。」後面會多出半形空白）；換行照放
 function joinPieces(pieces, outs, targetLang) {
   const spaced = targetLang === 'en' || targetLang === 'ko';
+  const cjk = /^(?:zh|ja)(?:-|$)/i.test(String(targetLang || ''));
   let out = '';
   for (let i = 0; i < outs.length; i++) {
     out += outs[i];
-    if (i < outs.length - 1) out += pieces[i].sep || (spaced ? ' ' : '');
+    if (i >= outs.length - 1) continue;
+    const sep = pieces[i].sep;
+    if (cjk && BLANK_SEP_RE.test(sep || '') && CJK_TAIL_RE.test(String(outs[i]).replace(/(?:<\s*\/\s*a\s*>)+$/i, ''))) continue;
+    out += sep || (spaced ? ' ' : '');
   }
   return out;
 }

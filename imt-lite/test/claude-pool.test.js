@@ -1,7 +1,7 @@
 'use strict';
 // 預熱行程池（claude-pool.js）與 runClaudeJsonFast 帶 pool 的路徑（plans/imt-lite-speed.md 項目 D）。
 // claude 指向假替身：--input-format stream-json＋--include-partial-messages 的行程一啟動就記 pool-spawn，
-// 收到訊息後記 kind:'json'（pooled:true），見 fixtures/fake-claude.js。
+// 收到訊息後記 kind:'json'（pooled:true），見 test-fixtures/fake-claude.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,7 +11,7 @@ const path = require('node:path');
 const claude = require('../claude');
 const { createWarmPool, MAX_SIZE } = require('../claude-pool');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const CONFIG = Object.freeze({ claude: { command: process.execPath, argsPrefix: [FAKE] } });
 const RESOLVED = claude.resolveClaudeCommand(CONFIG);
 const CUES = [{ id: 'c1', text: 'こんにちは' }, { id: 'c2', text: 'さようなら' }];

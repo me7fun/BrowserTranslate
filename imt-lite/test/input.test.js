@@ -1,7 +1,7 @@
 'use strict';
 // 輸入框翻譯流程（input.js）的單元測試。
 // 大多數測試的 store／runClaude／ensureIsolation 用替身、不啟動行程；
-// 「CLI 參數」「錯誤不帶出內容」「輸出驗證重試」「逾時」用真的 runClaudeJson＋假 claude（fixtures/fake-claude.js）。
+// 「CLI 參數」「錯誤不帶出內容」「輸出驗證重試」「逾時」用真的 runClaudeJson＋假 claude（test-fixtures/fake-claude.js）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -18,7 +18,7 @@ const { TaskQueue } = require('../queue');
 const { defaultConfig } = require('../config');
 const { ClaudeError, runClaudeJson, ISOLATION_FLAGS } = require('../claude');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const PROMPT_PATH = path.join(__dirname, '..', 'prompts', 'input-v1.md');
 const T = { timeout: 20000 };
 

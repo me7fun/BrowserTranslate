@@ -407,9 +407,11 @@ function createPlamoManager({
   const info = (msg) => log.info(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
   const warn = (msg) => log.warn(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
 
+  // noInstance：這次沒有實例而不啟動（直播字幕快速模式據此顯示專屬提示）；之後任何狀態／錯誤碼的變更都清掉，平時沒有這個鍵
   function setState(patch) {
     const before = JSON.stringify(st);
     st = { ...st, ...patch };
+    if (patch.noInstance !== true && ('state' in patch || 'errorCode' in patch)) delete st.noInstance;
     if (JSON.stringify(st) !== before) events.emit('state', getStatus());
   }
   function getStatus() { return { ...st }; }
@@ -536,7 +538,8 @@ function createPlamoManager({
     if (childMarker) {
       // 實例 marker：清理殘留時靠它認出這個 llama-server（--alias 只改回應 JSON 的 model 欄位，本模組不讀）
       const marker = childMarker();
-      if (!marker) { warn('event=plamo-no-instance'); fail('PLAMO_LOAD_FAILED'); return; }
+      // 錯誤碼照舊（非直播功能與舊腳本都靠它）；另帶 noInstance 給直播字幕
+      if (!marker) { warn('event=plamo-no-instance'); setState({ state: 'error', errorCode: 'PLAMO_LOAD_FAILED', loadMs: null, noInstance: true }); return; }
       cmd = { ...cmd, args: [...(cmd.args || []), '--alias', marker] };
     }
     let child;

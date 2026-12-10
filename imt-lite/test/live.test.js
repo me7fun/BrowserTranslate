@@ -506,6 +506,31 @@ test('2b#4 預熱：隔離自檢通過後才請 claude 暖機（帶會話的目�
   assert.equal((await g.svc.poll({ sessionId: r2.sessionId })).state, 'ready', '其他暖機錯誤只記 log，不擋會話');
 });
 
+test('伺服器這次沒有實例（Whisper 狀態帶 noInstance）：/start、/chunk、/poll 的狀態照舊是 error＋WHISPER_LOAD_FAILED，另帶 noInstance: true；一般錯誤與正常狀態沒有這個鍵', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({});
+  assert.ok(!('noInstance' in (await s.svc.poll({ sessionId, waitMs: 0 }))), '正常狀態沒有 noInstance');
+  s.whisper.set({ state: 'error', errorCode: 'WHISPER_LOAD_FAILED', device: null, noInstance: true });
+  const r = await s.started({});   // /start 回應時隔離自檢還沒好（isolation-check）；自檢過了之後看 /chunk、/poll
+  const c = s.chunk(r.sessionId, 0);
+  assert.deepEqual([c.accepted, c.state, c.errorCode, c.noInstance], [false, 'error', 'WHISPER_LOAD_FAILED', true]);
+  const p = await s.svc.poll({ sessionId: r.sessionId, waitMs: 0 });
+  assert.deepEqual([p.state, p.errorCode, p.noInstance], ['error', 'WHISPER_LOAD_FAILED', true]);
+  // 一般的載入失敗：形狀和以前一樣
+  delete s.whisper.st.noInstance;
+  s.whisper.set({ state: 'error', errorCode: 'WHISPER_LOAD_FAILED' });
+  const r2 = await s.started({});
+  assert.deepEqual(Object.keys(r2).sort(), ['device', 'errorCode', 'sessionId', 'state', 'whisperState']);
+  const p2 = await s.svc.poll({ sessionId: r2.sessionId, waitMs: 0 });
+  assert.ok(!('noInstance' in p2));
+  // 會話自己的錯誤（例如隔離自檢失敗）優先，不帶 noInstance
+  const f = setup(t, { iso: 'fail' });
+  f.whisper.set({ state: 'error', errorCode: 'WHISPER_LOAD_FAILED', noInstance: true });
+  const rf = await f.started({});
+  const pf = await f.svc.poll({ sessionId: rf.sessionId, waitMs: 0 });
+  assert.deepEqual([pf.state, pf.errorCode, 'noInstance' in pf], ['error', 'ISOLATION_CHECK_FAILED', false]);
+});
+
 test('status：enabled、Whisper 狀態、活躍會話數、claude 摘要、唯讀的 pythonPath', async (t) => {
   const s = setup(t, { cfgPatch: { live: { pythonPath: 'C:\\nope\\python.exe' } } });
   await s.started({});

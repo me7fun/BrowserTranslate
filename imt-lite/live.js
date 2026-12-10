@@ -271,14 +271,15 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     const w = whisper.getStatus();
     let state;
     let errorCode = null;
+    let noInstance = false;   // 錯誤來自「這次沒有實例而不啟動」的行程（Whisper 或快速模式的 llama-server）
     if (s.errorCode) { state = 'error'; errorCode = s.errorCode; }
     else if (s.iso === 'pending') state = 'isolation-check';
     else if (s.iso === 'failed') { state = 'error'; errorCode = s.isoCode; }
     else if (s.engine === 'plamo') {
       // 快速模式：Whisper 與 llama-server 都 ready 才 ready；任一 stopped（釋放了）→ standby（下一塊音訊重新載入）
       const p = plamo.getStatus();
-      if (!['ready', 'loading', 'stopped'].includes(w.state)) { state = 'error'; errorCode = w.errorCode || 'WHISPER_UNAVAILABLE'; }
-      else if (p.state === 'error') { state = 'error'; errorCode = p.errorCode || 'PLAMO_LOAD_FAILED'; }
+      if (!['ready', 'loading', 'stopped'].includes(w.state)) { state = 'error'; errorCode = w.errorCode || 'WHISPER_UNAVAILABLE'; noInstance = w.noInstance === true; }
+      else if (p.state === 'error') { state = 'error'; errorCode = p.errorCode || 'PLAMO_LOAD_FAILED'; noInstance = p.noInstance === true; }
       else if (w.state === 'ready' && p.state === 'ready') state = 'ready';
       else if (w.state === 'stopped' || p.state === 'stopped') state = 'standby';
       else state = 'loading';
@@ -286,8 +287,10 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     else if (w.state === 'ready') state = 'ready';
     else if (w.state === 'loading') state = 'loading';
     else if (w.state === 'stopped') state = 'standby';
-    else { state = 'error'; errorCode = w.errorCode || 'WHISPER_UNAVAILABLE'; }
-    return { state, errorCode, whisperState: w.state, device: w.device };
+    else { state = 'error'; errorCode = w.errorCode || 'WHISPER_UNAVAILABLE'; noInstance = w.noInstance === true; }
+    // noInstance 只在真的是無實例時才帶（平時回應形狀和以前一樣）；errorCode 照舊，舊腳本照它停
+    return noInstance ? { state, errorCode, whisperState: w.state, device: w.device, noInstance: true }
+      : { state, errorCode, whisperState: w.state, device: w.device };
   }
 
   function pushItem(s, item) {

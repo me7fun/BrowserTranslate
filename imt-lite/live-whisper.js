@@ -99,9 +99,11 @@ function createWhisperManager({
   const info = (msg) => log.info(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
   const warn = (msg) => log.warn(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
 
+  // noInstance：這次沒有實例而不啟動（直播字幕據此顯示專屬提示）；之後任何狀態／錯誤碼的變更都清掉，平時沒有這個鍵
   function setState(patch) {
     const before = JSON.stringify(st);
     st = { ...st, ...patch };
+    if (patch.noInstance !== true && ('state' in patch || 'errorCode' in patch)) delete st.noInstance;
     if (JSON.stringify(st) !== before) events.emit('state', getStatus());
   }
 
@@ -298,8 +300,9 @@ function createWhisperManager({
       if (!marker) {
         warn('event=whisper-no-instance');
         errorAt = Date.now();
-        // 不是缺 Python：實例檔寫不進去（%LOCALAPPDATA% 不能寫），回一般的「無法啟動」
-        setState({ state: 'error', errorCode: 'WHISPER_LOAD_FAILED', device: null, computeType: null, model });
+        // 不是缺 Python：實例檔寫不進去（%LOCALAPPDATA% 不能寫），回一般的「無法啟動」；
+        // 另帶 noInstance（舊腳本不認得、照 errorCode 停；新腳本改顯示「請重新啟動伺服器」）
+        setState({ state: 'error', errorCode: 'WHISPER_LOAD_FAILED', noInstance: true, device: null, computeType: null, model });
         return;
       }
       args.push(`--imt-instance=${marker}`);

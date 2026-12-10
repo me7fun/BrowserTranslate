@@ -1,5 +1,5 @@
 'use strict';
-// live-whisper.js：常駐 Whisper worker 的生命週期（假 worker：test/fixtures/fake-whisper.js，不呼叫真的 python）。
+// live-whisper.js：常駐 Whisper worker 的生命週期（假 worker：test-fixtures/fake-whisper.js，不呼叫真的 python）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,7 +9,7 @@ const path = require('node:path');
 const { createWhisperManager, resolvePythonPath, defaultWorkerCommand, WORKER_SCRIPT } = require('../live-whisper');
 const { defaultConfig, deepMerge } = require('../config');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-whisper.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-whisper.js');
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-live-whisper-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
@@ -617,4 +617,23 @@ test('實例 marker：有給 childMarker 時命令列最後多帶 --imt-instance
   await until(() => s2.m.getStatus().state === 'error', 'error');
   assert.equal(s2.launches().length, 0);
   assert.ok(s2.logs.some((l) => l.includes('event=whisper-no-instance')));
+});
+test('實例 marker 回空值：錯誤碼照舊是 WHISPER_LOAD_FAILED（舊腳本照它停），另帶 noInstance: true；之後有實例重新啟動 → 清掉；平時沒有這個鍵', async (t) => {
+  let marker = null;
+  const s = setup(t, { childMarker: () => marker, limits: { fatalRetryMs: 0 } });
+  assert.ok(!('noInstance' in s.m.getStatus()), '平時沒有 noInstance');
+  s.m.ensureStarted({ userInitiated: true });
+  await until(() => s.m.getStatus().state === 'error', 'error');
+  assert.deepEqual([s.m.getStatus().errorCode, s.m.getStatus().noInstance], ['WHISPER_LOAD_FAILED', true]);
+  marker = 'imt-inst-0123456789ab';
+  s.m.ensureStarted({ userInitiated: true });
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  assert.ok(!('noInstance' in s.m.getStatus()), '重新啟動後清掉');
+  assert.equal(s.launches().length, 1);
+  // 一般的載入失敗（行程回報 fatal WHISPER_LOAD_FAILED）不帶 noInstance
+  const f = setup(t, { env: { FAKE_WHISPER_MODE: 'fatal-load' }, childMarker: () => 'imt-inst-0123456789ab' });
+  f.m.ensureStarted();
+  await until(() => f.m.getStatus().state === 'error', 'fatal load');
+  assert.equal(f.m.getStatus().errorCode, 'WHISPER_LOAD_FAILED');
+  assert.ok(!('noInstance' in f.m.getStatus()), '一般載入失敗沒有 noInstance');
 });

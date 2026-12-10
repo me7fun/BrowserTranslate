@@ -16,7 +16,7 @@ const { createPlamoManager } = require('../live-plamo');
 const { createPlamoHost } = require('../plamo-host');
 const { defaultConfig, deepMerge } = require('../config');
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-llama-server.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-server.js');
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-plamo-tr-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
@@ -71,6 +71,48 @@ test('修訂 4 接回與輸出上限：照原文的空白接；原文沒空白�
   assert.equal(nPredictFor(400, 1536), 864);
   assert.equal(nPredictFor(5000, 1024), 1024);
   assert.deepEqual(Object.keys(CALLER_LIMITS).sort(), ['input', 'selection', 'subtitles', 'webpage'], '各呼叫端各自的上限');
+});
+
+test('接回時中日文目標不留多餘半形空白：sep 只有空白（半形、Tab、不換行、全形）且前一片結尾是中日文字或全形標點（含結尾 </a>）→ 不放；換行（含 U+2028／U+2029）照放；英數結尾照放；en／ko 照舊', () => {
+  const two = (sep) => [{ text: 'x', sep }, { text: 'y', sep: '' }];
+  for (const lang of ['zh-TW', 'zh-CN', 'ja']) {
+    for (const tail of ['句子。', '真的！', '是嗎？', '「引用」', '待續…', '漢字', 'ひらがな', 'カタカナ', 'ラーメンー', '全形，', '全形）']) {
+      assert.equal(joinPieces(two(' '), [tail, '下一句'], lang), `${tail}下一句`, `${lang} ${tail}`);
+    }
+    for (const sep of [' ', '  ', '\t', ' ', '　', ' 　']) assert.equal(joinPieces(two(sep), ['第一句。', '第二句。'], lang), '第一句。第二句。', `${lang} sep=${JSON.stringify(sep)}`);
+    assert.equal(joinPieces(two(' '), ['<a i=1>連結。</a>', '下一句'], lang), '<a i=1>連結。</a>下一句', `${lang} 結尾 </a>`);
+    assert.equal(joinPieces(two(' '), ['<a i=1>連結</a></a>', '下一句'], lang), '<a i=1>連結</a></a>下一句', `${lang} 連續結尾 </a>`);
+    for (const sep of ['\n', '\r\n', ' \n', '\n ', ' ', ' ', '  ', '\v', '\f', '\r']) {
+      assert.equal(joinPieces(two(sep), ['第一句。', '第二句。'], lang), `第一句。${sep}第二句。`, `${lang} 換行照放 ${JSON.stringify(sep)}`);
+    }
+    for (const tail of ['Python 3', 'API', 'docs.', 'ok!', 'say "hi"', '說了 “hi”', '<a i=1>docs</a>']) {
+      assert.equal(joinPieces(two(' '), [tail, '下一句'], lang), `${tail} 下一句`, `${lang} 英數結尾照放：${tail}`);
+    }
+    assert.equal(joinPieces(two(''), ['第一句。', '第二句。'], lang), '第一句。第二句。', `${lang} 原文沒空白不補`);
+  }
+  for (const lang of ['en', 'ko']) {
+    assert.equal(joinPieces(two(' '), ['第一句。', '第二句。'], lang), '第一句。 第二句。', `${lang} 照舊放空白`);
+    assert.equal(joinPieces(two(''), ['A.', 'B.'], lang), 'A. B.', `${lang} 原文沒空白照舊補空格`);
+    assert.equal(joinPieces(two('　'), ['。', 'x'], lang), '。　x', `${lang} 全形空白照放`);
+  }
+});
+
+test('接回端到端（假推論層）：長英文段落翻成中文、切成好幾片，句號後不多半形空白；原文的換行照留', async () => {
+  const zh = { 'First sentence goes here.': '第一句在這裡。', 'Second sentence goes here.': '第二句在這裡！', 'Third one is right here.': '第三句就在這裡', 'Fourth one ends it.': '第四句結束。' };
+  const lane = { infer: async ({ text }) => ({ dst: zh[text] || `?${text}`, ms: 1, retried: false }), close() {} };
+  const manager = { openLane: () => lane, availability: () => null };
+  const host = { hold() {}, release() {}, touch() {}, waitReady: async () => {} };
+  const tr = createPlamoTranslator({ manager, host, getConfig: () => defaultConfig(), log: { info() {}, warn() {} }, limits: { callers: { webpage: { maxChunkChars: 30 } } } });
+  const src = 'First sentence goes here. Second sentence goes here.\nThird one is right here. Fourth one ends it.';
+  assert.equal(splitForPlamo(src, 30).length, 4, '前提：切成四片');
+  const sess = tr.begin({ caller: 'webpage', timeoutMs: 10000 });
+  const r = await sess.translate(src, { targetLang: 'zh-TW' });
+  const ja = await sess.translate(src, { targetLang: 'ja' });
+  const en = await sess.translate(src, { targetLang: 'en' });
+  sess.end();
+  assert.equal(r.dst, '第一句在這裡。第二句在這裡！\n第三句就在這裡第四句結束。');
+  assert.equal(ja.dst, r.dst, 'ja 目標同樣不留空白');
+  assert.equal(en.dst, '第一句在這裡。 第二句在這裡！\n第三句就在這裡 第四句結束。', 'en 目標照舊');
 });
 
 // 一段 html 裡的 <a i=k>…</a> 是不是都成對、不巢狀

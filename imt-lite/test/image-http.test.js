@@ -27,7 +27,7 @@ imageRender.setRendererForTests({
   },
 });
 
-const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const SAMPLE = fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.png'));
 const TRUTH = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.truth.json'), 'utf8'));
 const BLOCKS = TRUTH.blocks.map((b, i) => ({ box: b.box, dir: i === 3 || i === 4 ? 'v' : 'h', src: `QZSRC${i}`, dst: `QZDST${i}` }));

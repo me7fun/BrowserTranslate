@@ -2034,7 +2034,7 @@ test('0.13.0 快速模式：PLAMO_* 錯誤碼＝停止並提示改回 Claude（�
   }
   assert.deepEqual(us.liveStatusOf('error', 'PLAMO_SOMETHING_NEW'), { key: 'liveRetry', fatal: false });
   for (const lang of ['zh-TW', 'en', 'ja']) assert.match(us.MESSAGES[lang].livePlamo, /Claude/, lang);
-  assert.equal(us.VERSION, '0.15.40');
+  assert.equal(us.VERSION, '0.15.41');
 });
 test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止並顯示專屬提示（三語都寫明 speech serve 與改回 Whisper）；/start 就回錯誤、中途才出錯都一樣停止、送 /stop、不再送音訊', async () => {
   assert.deepEqual(us.liveStatusOf('error', 'HAAS_UNAVAILABLE'), { key: 'liveHaas', fatal: true });
@@ -2080,6 +2080,72 @@ test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止
   await settle(env3);
   assert.equal(toastText(env3), us.MESSAGES.en.liveHaasModel);
   assert.deepEqual(last(env3, STOP).body, { sessionId: SID });
+});
+
+test('0.15.41 伺服器這次沒有實例（noInstance: true，錯誤碼仍是 WHISPER_LOAD_FAILED）：顯示「請重新啟動伺服器」並停止；舊伺服器（不帶旗標）照舊「語音模型載入失敗」；舊腳本配新伺服器照錯誤碼停', async () => {
+  // 純邏輯
+  assert.deepEqual(us.liveStatusOf('error', 'WHISPER_LOAD_FAILED', true), { key: 'liveNoInstance', fatal: true });
+  assert.deepEqual(us.liveStatusOf('error', 'PLAMO_LOAD_FAILED', true), { key: 'liveNoInstance', fatal: true });
+  assert.deepEqual(us.liveStatusOf('error', 'WHISPER_LOAD_FAILED'), { key: 'liveLoadFail', fatal: true }, '舊伺服器＋新腳本');
+  assert.deepEqual(us.liveStatusOf('error', 'WHISPER_LOAD_FAILED', false), { key: 'liveLoadFail', fatal: true });
+  assert.deepEqual(us.liveStatusOf('ready', null, true), { key: null, fatal: false }, '只有 error 才看旗標');
+  assert.deepEqual(us.liveStatusOf('loading', null, true), { key: 'liveLoading', fatal: false });
+  const base = { state: 'error', errorCode: 'WHISPER_LOAD_FAILED', cursor: 0, items: [] };
+  assert.deepEqual(us.livePollView({ ...base, noInstance: true }), { state: 'error', errorCode: 'WHISPER_LOAD_FAILED', cursor: 0, items: [], noInstance: true });
+  assert.deepEqual(us.livePollView(base), { state: 'error', errorCode: 'WHISPER_LOAD_FAILED', cursor: 0, items: [] }, '沒帶旗標：形狀和以前一樣');
+  assert.ok(!('noInstance' in us.livePollView({ ...base, noInstance: 'yes' })), '只認 true');
+  // 舊腳本（0.15.18 快照）配新伺服器：不認得 noInstance，照錯誤碼停在「語音模型載入失敗」
+  const old = require(path.join(__dirname, '..', 'test-fixtures', 'translate-0.15.18.user.js'));
+  const ov = old.livePollView({ ...base, noInstance: true });
+  assert.deepEqual(old.liveStatusOf(ov.state, ov.errorCode, true), { key: 'liveLoadFail', fatal: true }, '舊腳本＋新伺服器');
+  // 三語
+  for (const lang of LANGS) {
+    const m = us.MESSAGES[lang].liveNoInstance;
+    assert.ok(typeof m === 'string' && m.trim(), lang);
+    assert.notEqual(m, us.MESSAGES[lang].liveLoadFail, lang);
+  }
+  assert.equal(us.MESSAGES['zh-TW'].liveNoInstance, '語音辨識這次沒有啟動，請重新啟動伺服器');
+  assert.match(us.MESSAGES.en.liveNoInstance, /Restart the server/);
+  assert.match(us.MESSAGES.ja.liveNoInstance, /サーバーを再起動/);
+  // 瀏覽器段：/start 就回、取件回來、上傳音訊回來，三條路都停止並顯示專屬提示（介面語言照設定）
+  for (const lang of LANGS) {
+    const env = makeEnv({ gmStore: paired({ uiLang: lang }) });
+    key(env);
+    reply(last(env, '/api/settings'), 200, SETTINGS({}, { uiLang: lang }));
+    await settle(env);
+    reply(last(env, START), 200, { sessionId: SID, state: 'error', errorCode: 'WHISPER_LOAD_FAILED', whisperState: 'error', device: null, noInstance: true });
+    await settle(env);
+    assert.equal(toastText(env), us.MESSAGES[lang].liveNoInstance, lang);
+    assert.deepEqual(last(env, STOP).body, { sessionId: SID });
+    assert.equal(env.audio.contexts[0].closed, 1, '停止擷取');
+    assert.equal(pending(env, POLL).length + pending(env, CHUNK).length, 0, '不再取件、不再送音訊');
+  }
+  const env2 = makeEnv({ gmStore: paired() });
+  await turnOn(env2, { state: 'loading' });
+  reply(last(env2, POLL), 200, { ...pollReply('error', 0, [], 'WHISPER_LOAD_FAILED'), whisperState: 'error', noInstance: true });
+  await settle(env2);
+  assert.equal(toastText(env2), us.MESSAGES.en.liveNoInstance);
+  assert.deepEqual(last(env2, STOP).body, { sessionId: SID });
+  assert.equal(pending(env2, POLL).length + pending(env2, CHUNK).length, 0);
+  assert.ok(env2.by('live-state').some((d) => d.noInstance === true), '診斷記 noInstance');
+  const env3 = makeEnv({ gmStore: paired() });
+  await turnOn(env3);
+  reply(last(env3, POLL), 200, pollReply('ready'));
+  await settle(env3);
+  feed(env3);
+  await settle(env3);
+  reply(last(env3, CHUNK), 202, { accepted: false, dropped: false, state: 'error', errorCode: 'WHISPER_LOAD_FAILED', whisperState: 'error', device: null, noInstance: true });
+  await settle(env3);
+  assert.equal(toastText(env3), us.MESSAGES.en.liveNoInstance);
+  assert.deepEqual(last(env3, STOP).body, { sessionId: SID });
+  // 舊伺服器（同樣的錯誤、不帶旗標）：照舊「語音模型載入失敗」並停止
+  const env4 = makeEnv({ gmStore: paired() });
+  await turnOn(env4, { state: 'loading' });
+  reply(last(env4, POLL), 200, pollReply('error', 0, [], 'WHISPER_LOAD_FAILED'));
+  await settle(env4);
+  assert.equal(toastText(env4), us.MESSAGES.en.liveLoadFail);
+  assert.deepEqual(last(env4, STOP).body, { sessionId: SID });
+  assert.ok(!env4.by('live-state').some((d) => 'noInstance' in d), '沒旗標時診斷形狀照舊');
 });
 
 test('0.15.29 字幕層的提示框帶介面語言的 lang 與字型（宿主是 all:initial，不設就是瀏覽器預設的襯線字）：三種介面語言各自一套、和字幕行同一份字型表', async () => {
