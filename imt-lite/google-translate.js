@@ -7,12 +7,14 @@
 // - format 'html'（plans/imt-lite-google-html.md）：先送主端點；失敗就用同一個期限剩下的時間把同一塊退回免費端點（多帶 format=html）一次。
 //   兩邊都回 Google 原樣的 HTML（不解碼，由呼叫端 google-html.js 的 fromHtml 拆標籤後解碼一次）。
 //   format 'text'：主端點不收純文字 → 直接走免費端點（呼叫端只在段落裡本來就有 ⟦ ⟧ 字元時用）。
-// - 主端點失敗的分類（classifyPaError）：連不上、讀回應出錯、429／5xx／401／403、回應形狀或筆數不對、金鑰／權限被拒（看錯誤內文的 reason，
-//   實測金鑰錯是 HTTP 400）、單次嘗試超過上限（上限不低於 PA_ATTEMPT_FLOOR_MS 時）→ 端點層級：進冷卻 RATE_LIMIT_COOLDOWN_MS；冷卻中所有塊直接走免費端點、不試主端點。
-//   冷卻過後只放一塊去試（paProbing）：成功 → 恢復；失敗 → 重新冷卻。沒有金鑰／權限原因的 400／413／414、上限被剩餘時間壓到低於
-//   PA_ATTEMPT_FLOOR_MS 時的逾時 → 只和這一塊有關：退回、不進冷卻。晚回來的結果不改狀態（用世代 paGen 與送出序號判斷）：送出後進過冷卻的成功只用譯文、不算恢復；
-//   送出後進過冷卻、或比它晚送的請求已成功回來的失敗只退回這一塊、不進冷卻（試探不受這兩條限制）。
-//   使用者取消、關機、整次期限到了 → 照樣往外丟，不退回、不動冷卻。
+// - 主端點失敗的分類（classifyPaError）：不管哪一種，這一塊都退回免費端點一次。端點層級的失敗會讓主端點進冷卻 RATE_LIMIT_COOLDOWN_MS
+//   （冷卻中所有塊直接走免費端點、不試主端點），分兩種：
+//   一次就進冷卻＝HTTP 429、金鑰／權限被拒或限流（看錯誤內文的 reason，不管狀態碼；實測金鑰錯是 HTTP 400）、單次嘗試超過上限（上限不低於 PA_ATTEMPT_FLOOR_MS 時）；
+//   連續 PA_FAIL_STREAK 次才進冷卻＝HTTP 5xx 與其他非預期的非 200（401、403、404…）、連不上、讀回應出錯、回應形狀或筆數不對（計數 paFailStreak：
+//   主端點任何一次成功回來、或進冷卻時歸零）。冷卻過後只放一塊去試（paProbing）：成功 → 恢復；任何端點層級的失敗 → 立刻重新冷卻。
+//   沒有金鑰／權限原因的 400／413／414、上限被剩餘時間壓到低於 PA_ATTEMPT_FLOOR_MS 時的逾時 → 只和這一塊有關：不進冷卻、不加計數。
+//   晚回來的結果不改狀態（用世代 paGen 與送出序號判斷）：送出後進過冷卻的成功只用譯文、不算恢復；送出後進過冷卻、或比它晚送的請求已成功回來的失敗
+//   只退回這一塊、不進冷卻也不加計數（試探不受這兩條限制）。使用者取消、關機、整次期限到了 → 照樣往外丟，不退回、不動冷卻。
 // - 錯誤代碼（最後丟出的都是免費端點或期限的）：GOOGLE_RATE_LIMITED（免費端點 429；之後 RATE_LIMIT_COOLDOWN_MS 內要送免費端點的塊直接回這個）、
 //   GOOGLE_UNAVAILABLE（其他非 200、連線失敗；免費端點同一塊先重試 1 次）、GOOGLE_BAD_RESPONSE（回應形狀不對）、TIMEOUT、CANCELLED、SHUTTING_DOWN。
 // - log 只記代碼、狀態、原因、段數、字數、毫秒，不記原文、譯文與金鑰。opts.stats（選填）累計 { pa, free, fallbacks }。
@@ -28,6 +30,8 @@ const PA_ATTEMPT_MS = 8000;
 // 單次上限不低於這個時逾時才算端點層級（進冷卻）；低於這個（被這次呼叫剩下的時間壓短）只和這一塊有關。
 // 來源：實測最慢 470 ms 的 5 倍 2350 ms 取整
 const PA_ATTEMPT_FLOOR_MS = 2500;
+// 5xx、網路／讀取錯誤、回應形狀或筆數不對要連續幾次才進冷卻（真機觀察：主端點會偶發單發的 502，下一次請求就正常）
+const PA_FAIL_STREAK = 2;
 const MAX_CHUNK_ITEMS = 50;
 const MAX_CHUNK_CHARS = 1800;
 const RATE_LIMIT_COOLDOWN_MS = 30000;
@@ -142,6 +146,7 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
   let paGen = 0;           // 主端點世代：每次真的進冷卻加一（判斷請求送出後有沒有進過冷卻）
   let paSeq = 0;           // 主端點請求的送出序號（遞增）
   let paOkSeq = 0;         // 已成功回來的主端點請求中最大的送出序號
+  let paFailStreak = 0;    // 「連續兩次才進冷卻」那類失敗的連續次數（主端點任何一次成功、或進冷卻時歸零）
 
   function acquire(signal) {
     if (active < maxConcurrent) { active += 1; return Promise.resolve(); }
@@ -176,6 +181,7 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
 
   // 主端點：狀態改變才記一行
   function paEnterCooldown(err) {
+    paFailStreak = 0;
     paCoolUntil = now() + RATE_LIMIT_COOLDOWN_MS;
     if (paDown) return;
     paDown = true;
@@ -216,7 +222,9 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
     try { data = JSON.parse(text); } catch { data = null; }
     if (res.status !== 200) {
       const { scope, reason } = classifyPaError(res.status, data);
-      throw Object.assign(new GoogleError(res.status === 429 ? 'GOOGLE_RATE_LIMITED' : 'GOOGLE_UNAVAILABLE', `Google 翻譯主端點回 HTTP ${res.status}`), { httpStatus: res.status, reason, scope });
+      // 429 與金鑰／權限／限流原因 → 一次就進冷卻；其他端點層級的非 200（5xx、404…）要連續兩次
+      const coolNow = res.status === 429 || PA_DENY_REASONS.test(reason);
+      throw Object.assign(new GoogleError(res.status === 429 ? 'GOOGLE_RATE_LIMITED' : 'GOOGLE_UNAVAILABLE', `Google 翻譯主端點回 HTTP ${res.status}`), { httpStatus: res.status, reason, scope, coolNow });
     }
     if (data === null) throw Object.assign(new GoogleError('GOOGLE_BAD_RESPONSE', 'Google 翻譯主端點的回應不是 JSON'), { scope: 'endpoint' });
     const out = parsePaResponse(data, texts.length);
@@ -363,6 +371,7 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
       try {
         const got = await sendPa(part, targetLang, sig, sourceLang);
         if (seq > paOkSeq) paOkSeq = seq;
+        paFailStreak = 0;   // 成功回來就歸零（不必能標成恢復）
         // 送出後進過冷卻（冷卻前送出的晚回來）→ 只用譯文、不動狀態
         if (probe || gen === paGen) paRecovered();
         return got;
@@ -370,12 +379,19 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
         if (combined.aborted) throw abortCause(e, { timer, signal });
         // 單次上限低於 PA_ATTEMPT_FLOOR_MS（被剩餘時間壓短）時逾時 → 只和這一塊有關
         const err = attemptTimer.aborted
-          ? Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', 'Google 翻譯主端點超過單次嘗試上限'), { scope: attemptMs >= PA_ATTEMPT_FLOOR_MS ? 'endpoint' : 'chunk', reason: 'ATTEMPT_LIMIT' })
+          ? Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', 'Google 翻譯主端點超過單次嘗試上限'), { scope: attemptMs >= PA_ATTEMPT_FLOOR_MS ? 'endpoint' : 'chunk', reason: 'ATTEMPT_LIMIT', coolNow: true })
           : e;
         if (!(err instanceof GoogleError) || err.code === 'CANCELLED' || err.code === 'SHUTTING_DOWN' || err.code === 'TIMEOUT') throw err;
         if (log) log.warn(`[imt-lite] Google 翻譯一塊失敗 endpoint=pa ${errFields(err)} items=${part.length} chars=${chars} ms=${now() - c0} next=free`);
-        // 送出後進過冷卻，或比它晚送的已成功回來 → 只退回這一塊；試探失敗照舊重新冷卻
-        if (err.scope !== 'chunk' && (probe || (gen === paGen && seq > paOkSeq))) paEnterCooldown(err);
+        // 試探失敗 → 立刻重新冷卻。其餘只有「算數」的失敗（送出後沒進過冷卻、也沒有比它晚送的已成功回來）才動狀態：
+        // coolNow（429、金鑰／權限被拒、卡到上限）一次就進冷卻；其他端點層級的失敗連續 PA_FAIL_STREAK 次才進
+        if (err.scope !== 'chunk') {
+          if (probe) paEnterCooldown(err);
+          else if (gen === paGen && seq > paOkSeq) {
+            paFailStreak += 1;
+            if (err.coolNow || paFailStreak >= PA_FAIL_STREAK) paEnterCooldown(err);
+          }
+        }
         if (stats) stats.fallbacks += 1;
         return null;
       }

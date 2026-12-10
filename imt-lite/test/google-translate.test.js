@@ -325,10 +325,10 @@ test('取消、伺服器關機（主端點送出中）→ 往外丟、不退回�
   assert.equal(freeHang.length, 1, '退回只有一次、期限到了不重試');
 });
 
-test('主端點冷卻：端點層級的失敗 → 30 秒內所有塊直接走免費端點、不試主端點；只和這一塊有關的 400 不進冷卻；進冷卻只記一行', async () => {
+test('主端點冷卻：429 一次就進冷卻 → 30 秒內所有塊直接走免費端點、不試主端點；只和這一塊有關的 400 不進冷卻；進冷卻只記一行', async () => {
   let t = 1000;
   let paCalls = 0;
-  let paStatus = 500;
+  let paStatus = 429;
   const { warns, log } = quietLog();
   const g = createGoogleTranslator({ log, now: () => t, fetch: route({ pa: async (u, i) => { paCalls += 1; return paStatus === 200 ? paOk(i) : resp(paStatus, ''); }, free: freeEcho() }) });
   assert.deepEqual(await g.translateBatch(['a'], HTML), ['免:a']);
@@ -351,7 +351,7 @@ test('主端點冷卻：端點層級的失敗 → 30 秒內所有塊直接走免
   assert.deepEqual(await h.translateBatch(['b'], HTML), ['譯:b']);
   assert.equal(n, 2);
 
-  // 金鑰被拒（400＋reason）→ 進冷卻
+  // 金鑰被拒（400＋reason）→ 一次就進冷卻
   let k = 0;
   const kk = createGoogleTranslator({ log: quietLog().log, now: () => t, fetch: route({ pa: async () => { k += 1; return resp(400, KEY_INVALID_BODY); }, free: freeEcho() }) });
   await kk.translateBatch(['a'], HTML);
@@ -359,7 +359,7 @@ test('主端點冷卻：端點層級的失敗 → 30 秒內所有塊直接走免
   assert.equal(k, 1, '金鑰被拒進冷卻');
 });
 
-test('冷卻過後只放一塊去試：兩個呼叫同時開始也只有一個主端點請求，另一塊走免費端點；試成功 → 恢復（記一行）；試失敗 → 重新進冷卻', async () => {
+test('冷卻過後只放一塊去試：兩個呼叫同時開始也只有一個主端點請求，另一塊走免費端點；試成功 → 恢復（記一行）；試失敗（即使是 5xx）→ 立刻重新進冷卻', async () => {
   let t = 1000;
   const paPending = [];
   let paMode = 'fail';
@@ -368,7 +368,7 @@ test('冷卻過後只放一塊去試：兩個呼叫同時開始也只有一個�
   const infos = [];
   log.info = (m) => infos.push(m);
   const g = createGoogleTranslator({ log, now: () => t, fetch: route({
-    pa: (u, i) => (paMode === 'fail' ? Promise.resolve(resp(503, '')) : new Promise((resolve) => paPending.push(() => resolve(paOk(i))))),
+    pa: (u, i) => (paMode === 'fail' ? Promise.resolve(resp(429, '')) : new Promise((resolve) => paPending.push(() => resolve(paOk(i))))),
     free: freeEcho(freeCalls),
   }) });
   await g.translateBatch(['a'], HTML);            // 進冷卻
@@ -390,15 +390,15 @@ test('冷卻過後只放一塊去試：兩個呼叫同時開始也只有一個�
   paPending.splice(0).forEach((f) => f());
   assert.deepEqual(await Promise.all(q), [['譯:q1'], ['譯:q2']]);
 
-  // 試失敗 → 重新進冷卻（冷卻中不試）
+  // 試失敗 → 重新進冷卻（冷卻中不試）：試探的 503 不用等連續兩次
   paMode = 'fail';
   await g.translateBatch(['x'], HTML);             // 進冷卻
   t += RATE_LIMIT_COOLDOWN_MS;
   let paCount = 0;
-  const h = createGoogleTranslator({ log: quietLog().log, now: () => t, fetch: route({ pa: async () => { paCount += 1; return resp(503, ''); }, free: freeEcho() }) });
-  await h.translateBatch(['a'], HTML);             // 第一次失敗 → 冷卻
+  const h = createGoogleTranslator({ log: quietLog().log, now: () => t, fetch: route({ pa: async () => { paCount += 1; return resp(paCount === 1 ? 429 : 503, ''); }, free: freeEcho() }) });
+  await h.translateBatch(['a'], HTML);             // 429 → 冷卻
   t += RATE_LIMIT_COOLDOWN_MS;
-  await h.translateBatch(['b'], HTML);             // 試一塊 → 失敗 → 重新冷卻
+  await h.translateBatch(['b'], HTML);             // 試一塊 → 503 → 立刻重新冷卻
   await h.translateBatch(['c'], HTML);             // 冷卻中
   assert.equal(paCount, 2);
   assert.ok(warns.every((m) => !m.includes(PA_API_KEY)));
@@ -448,7 +448,7 @@ test('較早送出的成功晚回來：冷卻不被清掉（同一個 30 秒內�
   const pB = g.translateBatch(['B'], HTML);
   await settle(() => pending.length >= 2);
   assert.deepEqual(pending.map((p) => p.text), ['A', 'B'], '兩塊同時送主端點');
-  pending[0].fail(503);
+  pending[0].fail(429);                            // 一次就進冷卻的那類
   assert.deepEqual(await pA, ['免:A'], '失敗那塊退回免費端點');
   assert.equal(warns.filter((m) => /主端點進冷卻/.test(m)).length, 1);
   pending[1].ok();
@@ -551,10 +551,10 @@ test('冷卻前送出的請求在冷卻開始之後才失敗 → 不重新起算
   const pA = g.translateBatch(['A'], LONG);
   const pB = g.translateBatch(['B'], LONG);
   await settle(() => pending.length >= 2);
-  pending[0].fail(503);
+  pending[0].fail(429);
   assert.deepEqual(await pA, ['免:A']);                     // 進冷卻（從 t=1000 起算）
   t += 10000;
-  pending[1].fail(503);
+  pending[1].fail(429);
   assert.deepEqual(await pB, ['免:B'], '冷卻前送出的失敗只退回這一塊');
   assert.equal(warns.filter((m) => /主端點進冷卻/.test(m)).length, 1);
   t = 1000 + RATE_LIMIT_COOLDOWN_MS;                        // 原本的冷卻到期
@@ -563,6 +563,120 @@ test('冷卻前送出的請求在冷卻開始之後才失敗 → 不重新起算
   assert.equal(pending.length, 3, '原本的冷卻一到就試主端點（沒有被重新起算）');
   pending[2].ok();
   assert.deepEqual(await pC, ['譯:c']);
+});
+
+// ---- 連續兩次才進冷卻：5xx、網路錯誤、回應形狀或筆數不對 ----
+// 主端點依序照腳本回（腳本用完就回正常譯文）：數字＝HTTP 狀態（200 回正常譯文）、'net'＝fetch 丟錯、'count'＝筆數不對；calls 記每次送的第一段
+const scriptedPa = (script, calls) => async (u, i) => {
+  const s = calls.length < script.length ? script[calls.length] : 200;
+  calls.push(paTexts(i)[0]);
+  if (s === 'net') throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
+  if (s === 'count') return resp(200, [[], []]);
+  return s === 200 ? paOk(i) : resp(s, '');
+};
+const coolLines = (warns) => warns.filter((m) => /主端點進冷卻/.test(m));
+
+test('連續失敗：主端點單次 502、下一塊成功 → 不進冷卻；502 那塊退回免費端點拿到譯文，下一塊照樣送主端點', async () => {
+  const paCalls = [];
+  const { warns, log } = quietLog();
+  const g = createGoogleTranslator({ log, now: () => 1000, fetch: route({ pa: scriptedPa([502], paCalls), free: freeEcho() }) });
+  const stats = newStats();
+  assert.deepEqual(await g.translateBatch(['a'], { ...HTML, stats }), ['免:a'], '502 那塊退回免費端點');
+  assert.deepEqual(stats, { pa: 1, free: 1, fallbacks: 1 });
+  assert.ok(warns.some((m) => /endpoint=pa .*status=502 .*next=free/.test(m)), warns.join(' | '));
+  assert.deepEqual(await g.translateBatch(['b'], HTML), ['譯:b'], '下一塊照樣送主端點');
+  assert.deepEqual(paCalls, ['a', 'b']);
+  assert.equal(coolLines(warns).length, 0, `不進冷卻：${warns.join(' | ')}`);
+});
+
+test('連續失敗：依序兩塊都 502 → 第二次之後進冷卻（記一行），之後的塊直接走免費端點', async () => {
+  const paCalls = [];
+  const { warns, log } = quietLog();
+  const g = createGoogleTranslator({ log, now: () => 1000, fetch: route({ pa: scriptedPa([502, 502], paCalls), free: freeEcho() }) });
+  assert.deepEqual(await g.translateBatch(['a'], HTML), ['免:a']);
+  assert.equal(coolLines(warns).length, 0, `第一次不進冷卻：${warns.join(' | ')}`);
+  assert.deepEqual(await g.translateBatch(['b'], HTML), ['免:b']);
+  assert.equal(coolLines(warns).length, 1, warns.join(' | '));
+  assert.match(coolLines(warns)[0], /status=502/);
+  const stats = newStats();
+  assert.deepEqual(await g.translateBatch(['c'], { ...HTML, stats }), ['免:c']);
+  assert.deepEqual(paCalls, ['a', 'b'], '冷卻中不送主端點');
+  assert.deepEqual(stats, { pa: 0, free: 1, fallbacks: 0 });
+  assert.equal(warns.filter((m) => /endpoint=pa .*next=free/.test(m)).length, 2, '單塊警告每次都記');
+});
+
+test('連續失敗：502 → 成功 → 502 → 不進冷卻（成功把計數歸零）', async () => {
+  const paCalls = [];
+  const { warns, log } = quietLog();
+  const g = createGoogleTranslator({ log, now: () => 1000, fetch: route({ pa: scriptedPa([502, 200, 502], paCalls), free: freeEcho() }) });
+  assert.deepEqual(await g.translateBatch(['a'], HTML), ['免:a']);
+  assert.deepEqual(await g.translateBatch(['b'], HTML), ['譯:b']);
+  assert.deepEqual(await g.translateBatch(['c'], HTML), ['免:c']);
+  assert.deepEqual(await g.translateBatch(['d'], HTML), ['譯:d'], '沒進冷卻：照樣送主端點');
+  assert.deepEqual(paCalls, ['a', 'b', 'c', 'd']);
+  assert.equal(coolLines(warns).length, 0, `不進冷卻：${warns.join(' | ')}`);
+});
+
+test('連續失敗：兩塊同時送主端點、兩塊都 502 → 第二個回來時進冷卻（記一行），之後的塊直接走免費端點', async () => {
+  const pending = [];
+  const { warns, log } = quietLog();
+  const g = createGoogleTranslator({ log, now: () => 1000, fetch: route({ pa: heldPa(pending), free: freeEcho() }) });
+  const pA = g.translateBatch(['A'], HTML);
+  const pB = g.translateBatch(['B'], HTML);
+  await settle(() => pending.length >= 2);
+  assert.deepEqual(pending.map((p) => p.text), ['A', 'B']);
+  pending[0].fail(502);
+  assert.deepEqual(await pA, ['免:A']);
+  assert.equal(coolLines(warns).length, 0, `第一個失敗不進冷卻：${warns.join(' | ')}`);
+  pending[1].fail(502);
+  assert.deepEqual(await pB, ['免:B']);
+  assert.equal(coolLines(warns).length, 1, warns.join(' | '));
+  assert.deepEqual(await g.translateBatch(['c'], HTML), ['免:c']);
+  assert.equal(pending.length, 2, '冷卻中不送主端點');
+});
+
+test('連續失敗：比它晚送的已成功回來的失敗不加計數（之後再一次 502 也不進冷卻）', async () => {
+  const pending = [];
+  const { warns, log } = quietLog();
+  const g = createGoogleTranslator({ log, now: () => 1000, fetch: route({ pa: heldPa(pending), free: freeEcho() }) });
+  const pA = g.translateBatch(['A'], HTML);
+  const pB = g.translateBatch(['B'], HTML);
+  await settle(() => pending.length >= 2);
+  pending[1].ok();
+  assert.deepEqual(await pB, ['譯:B']);
+  pending[0].fail(502);                            // 過期的失敗：不算數
+  assert.deepEqual(await pA, ['免:A']);
+  const pC = g.translateBatch(['C'], HTML);
+  await settle(() => pending.length >= 3);
+  pending[2].fail(502);                            // 計數 1
+  assert.deepEqual(await pC, ['免:C']);
+  assert.equal(coolLines(warns).length, 0, `不進冷卻：${warns.join(' | ')}`);
+  const pD = g.translateBatch(['D'], HTML);
+  await settle(() => pending.length >= 4);
+  assert.equal(pending.length, 4, '照樣送主端點');
+  pending[3].ok();
+  assert.deepEqual(await pD, ['譯:D']);
+});
+
+test('連續失敗：網路錯誤（fetch 丟錯）、回應筆數不對 → 單次不進冷卻；連續兩次才進冷卻', async () => {
+  for (const kind of ['net', 'count']) {
+    const once = [];
+    const w1 = quietLog();
+    const g = createGoogleTranslator({ log: w1.log, now: () => 1000, fetch: route({ pa: scriptedPa([kind], once), free: freeEcho() }) });
+    assert.deepEqual(await g.translateBatch(['a'], HTML), ['免:a'], kind);
+    assert.deepEqual(await g.translateBatch(['b'], HTML), ['譯:b'], `${kind}：單次不進冷卻，下一塊照樣送主端點`);
+    assert.equal(coolLines(w1.warns).length, 0, `${kind}：${w1.warns.join(' | ')}`);
+
+    const twice = [];
+    const w2 = quietLog();
+    const h = createGoogleTranslator({ log: w2.log, now: () => 1000, fetch: route({ pa: scriptedPa([kind, kind], twice), free: freeEcho() }) });
+    assert.deepEqual(await h.translateBatch(['a'], HTML), ['免:a'], kind);
+    assert.equal(coolLines(w2.warns).length, 0, `${kind}：第一次不進冷卻：${w2.warns.join(' | ')}`);
+    assert.deepEqual(await h.translateBatch(['b'], HTML), ['免:b'], kind);
+    assert.equal(coolLines(w2.warns).length, 1, `${kind}：${w2.warns.join(' | ')}`);
+    assert.deepEqual(await h.translateBatch(['c'], HTML), ['免:c'], kind);
+    assert.deepEqual(twice, ['a', 'b'], `${kind}：冷卻中不送主端點`);
+  }
 });
 
 test('單次上限被剩餘時間壓到低於 PA_ATTEMPT_FLOOR_MS 時逾時 → 只和這一塊有關：退回免費端點、不進冷卻；下一次（時間充足）照樣送主端點', async () => {
@@ -592,7 +706,7 @@ test('去試的那一塊在排隊時被取消 → 沒占住試探；送出後被
   const g = createGoogleTranslator({ log: quietLog().log, now: () => t, maxConcurrent: 1, fetch: route({
     pa: (u, i) => {
       paCalls.push(i);
-      if (paMode === 'fail') return Promise.resolve(resp(500, ''));
+      if (paMode === 'fail') return Promise.resolve(resp(429, ''));
       return new Promise((resolve, reject) => {
         i.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
         if (paMode === 'ok') resolve(paOk(i));

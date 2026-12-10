@@ -55,7 +55,7 @@ async function startServer(t, googleFetch) {
 
 const resp = (status, body) => ({ status, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
 
-test('HTTP：主端點回 500 → 同一塊退回免費端點、頁面照樣翻得出來；摘要行最後面 ep=pa+free epFallback=1；冷卻中下一筆 ep=free；紀錄沒有金鑰', async (t) => {
+test('HTTP：主端點回 500 → 同一塊退回免費端點、頁面照樣翻得出來；摘要行最後面 ep=pa+free epFallback=1；單次 500 不進冷卻、連續兩筆 500 才進冷卻，下一筆 ep=free；紀錄沒有金鑰', async (t) => {
   const calls = [];
   const googleFetch = async (url, init) => {
     calls.push({ url, init });
@@ -73,12 +73,20 @@ test('HTTP：主端點回 500 → 同一塊退回免費端點、頁面照樣翻�
   assert.ok(calls[1].url.startsWith(ENDPOINT) && calls[1].url.endsWith('&format=html'));
   const summary = () => s.logs.filter((l) => /網頁翻譯 task=webpage model=google/.test(l)).at(-1) || '';
   assert.match(summary(), / misses=1 .*result=ok cached=false ep=pa\+free epFallback=1$/);
-  assert.ok(s.logs.some((l) => /主端點進冷卻/.test(l)));
+  assert.ok(!s.logs.some((l) => /主端點進冷卻/.test(l)), '單次 500 不進冷卻');
   assert.ok(s.logs.some((l) => /endpoint=pa .*status=500 .*next=free/.test(l)));
 
+  // 第二筆：照樣先試主端點、又 500 → 退回，連續第二次才進冷卻
   const r2 = await s.post('/translate/webpage', { items: [{ id: 'b', text: 'Another one' }], targetLang: 'zh-TW' });
   assert.equal(r2.status, 200);
-  assert.equal(calls.length, 3, '冷卻中不試主端點');
+  assert.equal(calls.length, 4);
+  assert.equal(calls[2].url, PA_ENDPOINT, '沒進冷卻：照樣先試主端點');
+  assert.match(summary(), / cached=false ep=pa\+free epFallback=1$/);
+  assert.equal(s.logs.filter((l) => /主端點進冷卻/.test(l)).length, 1);
+
+  const r3 = await s.post('/translate/webpage', { items: [{ id: 'c', text: 'Third one' }], targetLang: 'zh-TW' });
+  assert.equal(r3.status, 200);
+  assert.equal(calls.length, 5, '冷卻中不試主端點');
   assert.match(summary(), / cached=false ep=free$/);
   assert.ok(!s.logs.join('\n').includes(PA_API_KEY), '紀錄沒有金鑰');
 });
