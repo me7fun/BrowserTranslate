@@ -51,6 +51,20 @@
 //   並在會話開始時叫一次 ensureStarted（崩潰後的重試點之一）。會話開始結束不會載入或停掉它。
 //   Whisper 原本「ready 且 idleMs 沒有音訊」的閒置釋放照留，先到先釋放；停掉後的重新啟動由各管理器序列化（舊行程結束才 spawn）。
 //
+// - 暫定字幕（plans/imt-lite-live-interim.md 包 4、修訂 2）：會話開始時 /start 帶 interim:true（腳本宣告支援）而且 live.interim 開著
+//   才啟用（s.interimEnabled，固定在會話上）；沒啟用時送給 worker 的參數、/poll 的回應和以前逐字相同。啟用時：
+//   - /chunk 叫 worker 做暫定（sendAudio 的 { interim: true }）。worker 的暫定 → s.interim（同時只有一句：進行中的那句）。
+//   - 語段編號：worker 的 uttId 只在同一個 worker 行程內不重複，所以以 (spawn, uttId) 對應成會話內單調的編號（第一次看到的組合
+//     給下一個號碼）；比最後一句定稿的編號舊的暫定不收。worker 重啟（狀態離開 ready）時舊暫定當場清掉。
+//   - /poll 每次都帶 interimRev（暫定每變一次加一；清空也加一）與 interim（沒有＝null）；請求帶 interimRev，伺服器只在
+//     s.interimRev 比它新時提早喚醒長輪詢（清空之後不會一直立刻返回）。定稿項目多帶 uttId 與送出時間（firstSentAt／lastSentAt，
+//     worker 轉來的 sendAudio 時間，Date.now() 的時鐘）、waitedMs。同一句（或更舊）的定稿放進結果清單的同一拍清掉暫定。
+//   - Claude 引擎：暫定只出原文（dst 空），絕不呼叫 claude。快速模式：沒有定稿在排隊或翻譯時才送 PLaMo 暫定翻譯（同時最多一筆，
+//     新的暫定或定稿一到就取消在途那筆）；同一句等新譯文時保留上一版 dst，換句清空。
+//   - 定稿送去翻譯前，同一句的暫定原文先換成定稿原文。丟掉的定稿（空白、短外語段、backlog）也照「同一句或更舊才清」的規則。
+//   - /start 另收 metrics:true（開發用，tools/live-bench.js）：沒啟用暫定也讓定稿項目帶 uttId、送出時間、waitedMs（不帶 interim）。
+//   log：event=interim（毫秒數、字數以外不含文字）；event=sentence 多 waitedMs（worker 有給時）；session-end 多 interims（啟用時）。
+//
 // 隱私：音訊只在記憶體；log 只印事件、毫秒數、位元組數、裝置、錯誤代碼與 token 數，不印原文、譯文、PCM、sessionId、通行碼。
 // 對外錯誤一律是固定代碼＋固定訊息的 HttpError。
 
@@ -94,6 +108,7 @@ const OFFLANG_MIN_SAME = 4;      // 其中同一語言至少這麼多段才算�
 const OFFLANG_RUN = 3;           // 連續這麼多段短段都是同一種外語 → 當成真的換語言（這段起不丟、算進統計）
 const LIVE_LANGUAGES = Object.freeze(['zh', 'yue', 'ja', 'en', 'ko']); // /chunk 的 languages 白名單（＝腳本標籤對照表的輸出）
 const MAX_LANGUAGES = 3;
+const MAX_UTT_MAP = 64;          // (spawn, uttId) → 會話內編號的對照表最多留這麼多筆（只需要最近幾句：舊的定稿早就回來了）
 
 const DEFAULT_LIMITS = Object.freeze({
   ttlMs: 30000,
@@ -132,7 +147,11 @@ function validateStartBody(body, cfg) {
   if (!isPlainObject(body)) throw invalid('請求內容必須是 JSON 物件');
   const lang = body.targetLang === undefined || body.targetLang === null ? cfg.general.targetLang : body.targetLang;
   if (!TARGET_LANGS.includes(lang)) throw invalid(`targetLang 必須是下列其中之一：${TARGET_LANGS.join('、')}`);
-  return { targetLang: lang };
+  // interim（選填）：腳本支援暫定字幕；metrics（選填，開發用）：定稿項目帶語段編號與送出時間
+  for (const k of ['interim', 'metrics']) {
+    if (body[k] !== undefined && typeof body[k] !== 'boolean') throw invalid(`${k} 必須是布林值`);
+  }
+  return { targetLang: lang, interim: body.interim === true, metrics: body.metrics === true };
 }
 
 // languages（選填）：腳本由頻道標籤推得的語言代碼，只收對照表會產生的（LIVE_LANGUAGES）、去重、最多 3 個；空陣列＝沒帶。
@@ -172,7 +191,13 @@ function validatePollBody(body, maxWait) {
     if (!Number.isInteger(body.waitMs) || body.waitMs < 0 || body.waitMs > maxWait) throw invalid(`waitMs 必須是 0 到 ${maxWait} 之間的整數`);
     waitMs = body.waitMs;
   }
-  return { sessionId, after, waitMs };
+  // interimRev（選填）：腳本手上那份暫定的版本（上一次回應的 interimRev 原樣帶回）；沒帶＝0
+  let interimRev = 0;
+  if (body.interimRev !== undefined) {
+    if (!Number.isInteger(body.interimRev) || body.interimRev < 0 || body.interimRev > Number.MAX_SAFE_INTEGER) throw invalid('interimRev 必須是非負整數');
+    interimRev = body.interimRev;
+  }
+  return { sessionId, after, waitMs, interimRev };
 }
 
 // deps：store、log、ensureIsolation、whisper（live-whisper.js 的 manager）、translator（live-claude.js）、
@@ -296,11 +321,75 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       : { state, errorCode, whisperState: w.state, device: w.device };
   }
 
-  function pushItem(s, item) {
+  // meta（選填）：這句的語段資訊 { utt（會話內編號，0＝不知道）, firstSentAt, lastSentAt, waitedMs }。
+  // 只有 s.metrics（啟用暫定或開發用 metrics）的會話才寫進項目；同一句或更舊的暫定在同一拍清掉（同一次 /poll 一起看到）
+  function pushItem(s, item, meta = null) {
     s.cursor += 1;
-    s.items.push({ id: s.cursor, src: '', dst: '', lang: null, skipped: false, error: null, ...item });
+    const it = { id: s.cursor, src: '', dst: '', lang: null, skipped: false, error: null, ...item };
+    if (meta && s.metrics) {
+      if (meta.utt) it.uttId = meta.utt;
+      for (const k of ['firstSentAt', 'lastSentAt', 'waitedMs']) if (Number.isFinite(meta[k])) it[k] = meta[k];
+    }
+    s.items.push(it);
     if (s.items.length > L.maxItems) s.items.splice(0, s.items.length - L.maxItems);
+    if (meta && meta.utt && s.interim && s.interim.utt <= meta.utt) setInterim(s, null);
     wake(s);
+  }
+
+  // ---- 暫定字幕（見檔頭）----
+  // 換掉／清掉目前的暫定：版本加一（/poll 據此提早喚醒）。值沒變不動
+  function setInterim(s, next) {
+    if (s.interim === next) return;
+    s.interim = next;
+    s.interimRev += 1;
+    wake(s);
+  }
+  function cancelInterimTranslation(s) {
+    if (!s.interimCtl) return;
+    const c = s.interimCtl;
+    s.interimCtl = null;
+    c.abort('CANCELLED');
+  }
+  // worker 的 (spawn, uttId) → 會話內單調的編號（第一次看到的組合給下一個號碼）；沒有 uttId（舊 worker）→ 0
+  function uttOf(s, r) {
+    if (!Number.isInteger(r.uttId)) return 0;
+    const key = `${r.spawn}:${r.uttId}`;
+    let n = s.uttMap.get(key);
+    if (n === undefined) {
+      n = ++s.uttNext;
+      s.uttMap.set(key, n);
+      if (s.uttMap.size > MAX_UTT_MAP) s.uttMap.delete(s.uttMap.keys().next().value);
+    }
+    return n;
+  }
+  // 丟掉的定稿（不會進結果清單）：同一句或更舊的暫定清掉
+  function dropInterimUpTo(s, utt) {
+    if (utt && s.interim && s.interim.utt <= utt) setInterim(s, null);
+  }
+  const interimView = (it) => ({
+    uttId: it.utt, src: it.src, dst: it.dst, lang: it.lang, audioMs: it.audioMs, whisperMs: it.whisperMs,
+    ...(Number.isFinite(it.firstSentAt) ? { firstSentAt: it.firstSentAt } : {}),
+    ...(Number.isFinite(it.lastSentAt) ? { lastSentAt: it.lastSentAt } : {}),
+  });
+
+  // 快速模式的暫定譯文：同時最多一筆（s.interimCtl）；回來時這份暫定還是同一份（沒被新的暫定或定稿換掉）才寫進去
+  function translateInterim(s, it) {
+    const ctl = new AbortController();
+    s.interimCtl = ctl;
+    plamo.translateInterim({ text: it.src, targetLang: s.targetLang, srcLang: it.lang, signal: ctl.signal }).then(
+      (r) => {
+        if (s.interimCtl === ctl) s.interimCtl = null;
+        if (!s.valid || s.errorCode || s.interim !== it) return;
+        const dst = r && !r.skip && typeof r.dst === 'string' ? r.dst : '';   // 略過（語氣詞、已是目標語言）→ 顯示原文
+        info(`event=interim engine=plamo result=ok skipped=${Boolean(r && r.skip)} plamoMs=${(r && r.ms) || 0} dstChars=${dst.length}`);
+        if (dst !== it.dst) setInterim(s, { ...it, dst });
+      },
+      (err) => {
+        if (s.interimCtl === ctl) s.interimCtl = null;
+        const code = (err && err.code) || 'PLAMO_HTTP_ERROR';
+        if (code !== 'CANCELLED' && s.valid) info(`event=interim engine=plamo result=${code}`);
+      },
+    );
   }
 
   // replacing＝start() 取代舊會話：釋放倒數留給 start() 在新會話就位後再算（releaseAfterSec=0 時才不會先把程序停掉又重載）
@@ -308,13 +397,15 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     if (!s.valid) return;
     s.valid = false;
     s.claudeQueue.length = 0;
+    cancelInterimTranslation(s);
+    s.interim = null;
     if (active === s) active = null;
     if (reason === 'SESSION_REPLACED') tombstones.set(s.id, Date.now());
     whisper.reset(s.num);
     translator.reset(reason === 'SESSION_REPLACED' ? 'session-replaced' : reason);
     if (s.engine === 'plamo') plamo.reset();
     if (s.plamoHeld) { s.plamoHeld = false; plamoHost.release('live'); }
-    info(`event=session-end reason=${reason} engine=${s.engine} sentences=${s.sentences} droppedMs=${s.droppedMs} ageMs=${Date.now() - s.createdAt}`);
+    info(`event=session-end reason=${reason} engine=${s.engine} sentences=${s.sentences} droppedMs=${s.droppedMs} ageMs=${Date.now() - s.createdAt}${s.interimEnabled ? ` interims=${s.interims}` : ''}`);
     wake(s);
     if (!active) stopSweep();
     if (!replacing && !closing) reconcile();
@@ -353,42 +444,82 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     const s = active;
     if (!s || !s.valid || s.num !== r.session || s.errorCode) { info('event=whisper-result-stale'); return; }
     const text = String(r.text || '').trim();
+    // 暫定字幕：這句的會話內編號與送出時間（只有啟用暫定或 metrics 的會話才算）；定稿一到就取消在途的暫定翻譯（定稿優先）
+    const meta = s.metrics ? {
+      utt: uttOf(s, r), waitedMs: Number.isFinite(r.waitedMs) ? r.waitedMs : undefined,
+      firstSentAt: Number.isFinite(r.firstSentAt) ? r.firstSentAt : undefined, lastSentAt: Number.isFinite(r.lastSentAt) ? r.lastSentAt : undefined,
+    } : null;
+    if (s.interimEnabled) {
+      cancelInterimTranslation(s);
+      if (meta.utt) s.lastFinalUtt = Math.max(s.lastFinalUtt, meta.utt);
+    }
     // 辨識引擎（見檔頭）：這筆是哪個引擎產生的；和這個會話上一筆不同＝引擎換了 → 語言狀態從頭來
     const asr = r.engine === 'haas' ? 'haas' : 'whisper';
     if (s.asr !== asr) { if (s.asr) resetLanguageState(s, 'result'); s.asr = asr; }
     if (asr === 'haas') {
       // Haas 不做語言辨識：略過語言固定、短外語段過濾，也不寫進主要語言的統計
-      if (!text) { info(`event=whisper-empty audioMs=${r.audioMs} whisperMs=${r.whisperMs} asr=haas`); return; }
+      if (!text) { info(`event=whisper-empty audioMs=${r.audioMs} whisperMs=${r.whisperMs} asr=haas`); if (meta) dropInterimUpTo(s, meta.utt); return; }
     } else {
       updateLanguage(s, r, text); // 空結果也算（抽查段）
-      if (!text) { s.offRun = null; info(`event=whisper-empty audioMs=${r.audioMs} whisperMs=${r.whisperMs}`); return; } // 空結果也打斷「連續同一外語」的計數
-      if (offLang(s, r)) return;
+      if (!text) { s.offRun = null; info(`event=whisper-empty audioMs=${r.audioMs} whisperMs=${r.whisperMs}`); if (meta) dropInterimUpTo(s, meta.utt); return; } // 空結果也打斷「連續同一外語」的計數
+      if (offLang(s, r)) { if (meta) dropInterimUpTo(s, meta.utt); return; }
     }
     s.claudeQueue.push({
       src: text, lang: r.language, audioMs: r.audioMs, whisperMs: r.whisperMs, at: Date.now(),
       detectLang: r.detectedLanguage || null, detectProb: Number.isFinite(r.detectedProbability) ? r.detectedProbability : null, redetected: r.redetected === true,
       ...(asr === 'haas' ? { asr } : {}),
+      ...(Number.isFinite(r.waitedMs) ? { waitedMs: r.waitedMs } : {}),
+      ...(meta ? { meta } : {}),
     });
+    // 等翻譯的這段時間：同一句的暫定原文先換成定稿原文（譯文照留，翻好時這句的暫定整個清掉）
+    if (meta && s.interim && s.interim.utt === meta.utt && s.interim.src !== text) setInterim(s, { ...s.interim, src: text });
     while (s.claudeQueue.length > L.claudeBacklog) {
       const old = s.claudeQueue.shift();
       stats.dropped += 1;
       info('event=sentence-dropped reason=backlog');
-      pushItem(s, { src: old.src, lang: old.lang, error: 'LIVE_DROPPED', audioMs: old.audioMs });
+      pushItem(s, { src: old.src, lang: old.lang, error: 'LIVE_DROPPED', audioMs: old.audioMs }, old.meta || null);
     }
     pump(s);
+  });
+  // 暫定（只有啟用暫定的會話收）：見檔頭
+  whisper.events.on('interim', (r) => {
+    const s = active;
+    if (!s || !s.valid || !s.interimEnabled || s.num !== r.session || s.errorCode) return;
+    const utt = uttOf(s, r);
+    if (!utt || utt <= s.lastFinalUtt) return;          // 那句已經定稿（晚到的暫定）
+    const text = String(r.text || '').trim();
+    const cur = s.interim;
+    if (!text || (cur && (cur.utt > utt || (cur.utt === utt && cur.src === text)))) return;   // 空白、比畫面上那句舊、文字沒變
+    cancelInterimTranslation(s);
+    const it = {
+      utt, src: text, dst: cur && cur.utt === utt ? cur.dst : '', lang: r.language || null,
+      audioMs: Number.isFinite(r.audioMs) ? r.audioMs : 0, whisperMs: Number.isFinite(r.whisperMs) ? r.whisperMs : 0,
+      ...(Number.isFinite(r.firstSentAt) ? { firstSentAt: r.firstSentAt } : {}),
+      ...(Number.isFinite(r.lastSentAt) ? { lastSentAt: r.lastSentAt } : {}),
+    };
+    s.interims += 1;
+    info(`event=interim engine=${s.engine} audioMs=${it.audioMs} whisperMs=${it.whisperMs} srcChars=${text.length}${r.engine === 'haas' ? ' asr=haas' : ''}`);
+    setInterim(s, it);
+    // 快速模式：沒有定稿在排隊或翻譯時才送暫定翻譯（定稿優先）；Claude 引擎只出原文
+    if (s.engine === 'plamo' && !s.pumping && s.claudeQueue.length === 0 && typeof plamo.translateInterim === 'function') translateInterim(s, it);
   });
   whisper.events.on('item-error', (e) => {
     const s = active;
     if (!s || !s.valid || s.num !== e.session) return;
     info(`event=whisper-error code=${e.code}`);
-    pushItem(s, { error: e.code });
+    pushItem(s, { error: e.code }, s.metrics ? { utt: uttOf(s, e) } : null);
   });
   whisper.events.on('dropped', (d) => {
     const s = active;
     if (!s || !s.valid || s.num !== d.session) return;
     s.droppedMs += d.ms;
   });
-  whisper.events.on('state', () => wake(active));
+  whisper.events.on('state', (st) => {
+    const s = active;
+    // worker 不在 ready（崩潰重啟、閒置釋放、錯誤）：進行中的那句不會有定稿了 → 暫定當場清掉
+    if (s && s.interim && st && st.state !== 'ready') { cancelInterimTranslation(s); setInterim(s, null); }
+    wake(s);
+  });
   if (plamo.events) plamo.events.on('state', () => wake(active));
 
   // 快速模式的會話終止性錯誤（llama-server 崩潰、目標語言不支援）：不再送句子；Whisper 丟掉它的緩衝
@@ -396,6 +527,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     if (!s.valid || s.errorCode) return;
     s.errorCode = code;
     s.claudeQueue.length = 0;
+    cancelInterimTranslation(s);
+    if (s.interim) setInterim(s, null);
     whisper.reset(s.num);
     wake(s);
   }
@@ -405,6 +538,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     if (!s.valid || s.errorCode) return;
     s.errorCode = 'ISOLATION_CHECK_FAILED';
     s.claudeQueue.length = 0;
+    cancelInterimTranslation(s);
+    if (s.interim) setInterim(s, null);
     whisper.reset(s.num);
     wake(s);
   }
@@ -500,7 +635,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
 
   // event=sentence 的語言欄位（調 worker 的 OVERRIDE_BELOW 用；不含文字）：最終語言、第一次自動偵測的語言與分數、是否重轉
   // Haas 產生的句子多一個 asr=haas（Whisper 的那一行不變）
-  const langFields = (job) => `lang=${job.lang || '-'} detectLang=${job.detectLang || '-'} detectProb=${job.detectProb === null ? '-' : job.detectProb} redetected=${job.redetected}${job.asr === 'haas' ? ' asr=haas' : ''}`;
+  // waitedMs（新版 worker 才有）：這段在 worker 佇列裡等暫定推論結束的毫秒數（暫定字幕修訂 2 第 3 條）
+  const langFields = (job) => `lang=${job.lang || '-'} detectLang=${job.detectLang || '-'} detectProb=${job.detectProb === null ? '-' : job.detectProb} redetected=${job.redetected}${job.asr === 'haas' ? ' asr=haas' : ''}${Number.isFinite(job.waitedMs) ? ` waitedMs=${job.waitedMs}` : ''}`;
 
   async function pump(s) {
     if (s.pumping) return;
@@ -517,7 +653,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
           const code = (err && err.code) || 'CLAUDE_EXIT_ERROR';
           info(`event=sentence result=${code} audioMs=${job.audioMs} whisperMs=${job.whisperMs} claudeMs=${(err && err.ms) || 0} ${langFields(job)}`);
           if (code === 'ISOLATION_CHECK_FAILED') isolationFailed(s);
-          pushItem(s, { src: job.src, lang: job.lang, error: code, audioMs: job.audioMs });
+          pushItem(s, { src: job.src, lang: job.lang, error: code, audioMs: job.audioMs }, job.meta || null);
           continue;
         }
         if (!s.valid) break;
@@ -528,7 +664,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
         info(`event=sentence result=ok skipped=${r.skip} audioMs=${job.audioMs} whisperMs=${job.whisperMs} claudeMs=${r.ms} totalMs=${Date.now() - job.at + job.whisperMs}`
           + ` inputTokens=${num(u.input_tokens)} cacheReadTokens=${num(u.cache_read_input_tokens)} cacheWriteTokens=${num(u.cache_creation_input_tokens)} outputTokens=${num(u.output_tokens)}`
           + ` ${langFields(job)}`);
-        pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, ...(r.skip && r.reason === 'target-lang' ? { reason: 'target-lang' } : {}), audioMs: job.audioMs });
+        pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, ...(r.skip && r.reason === 'target-lang' ? { reason: 'target-lang' } : {}), audioMs: job.audioMs }, job.meta || null);
       }
     } finally {
       s.pumping = false;
@@ -550,7 +686,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
           if (code === 'CANCELLED') continue;
           info(`event=sentence engine=plamo result=${code} audioMs=${job.audioMs} whisperMs=${job.whisperMs} plamoMs=${(err && err.ms) || 0} retried=${Boolean(err && err.retried)} ${langFields(job)}`);
           if (code === 'PLAMO_CRASHED' || code === 'PLAMO_LANG_UNSUPPORTED' || code === 'PLAMO_MISSING') plamoFailed(s, code);
-          pushItem(s, { src: job.src, dst: job.src, lang: job.lang, audioMs: job.audioMs });
+          pushItem(s, { src: job.src, dst: job.src, lang: job.lang, audioMs: job.audioMs }, job.meta || null);
           continue;
         }
         if (!s.valid) break;
@@ -558,7 +694,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
         stats.sentences += 1;
         info(`event=sentence engine=plamo result=ok skipped=${r.skip} audioMs=${job.audioMs} whisperMs=${job.whisperMs} plamoMs=${r.ms} totalMs=${Date.now() - job.at + job.whisperMs}`
           + ` retried=${r.retried === true} glossaryHits=${r.glossaryHits || 0} ${langFields(job)}`);
-        pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, ...(r.skip && r.reason === 'target-lang' ? { reason: 'target-lang' } : {}), audioMs: job.audioMs });
+        pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, ...(r.skip && r.reason === 'target-lang' ? { reason: 'target-lang' } : {}), audioMs: job.audioMs }, job.meta || null);
       }
     } finally {
       s.pumping = false;
@@ -572,7 +708,9 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     if (closing) throw httpError('SHUTTING_DOWN');
     const cfg = store.get();
     requireEnabled();
-    const { targetLang } = validateStartBody(body, cfg);
+    const { targetLang, interim, metrics } = validateStartBody(body, cfg);
+    // 暫定字幕：腳本宣告支援（interim:true）而且設定開著才啟用，固定在會話上（見檔頭）
+    const interimEnabled = interim && cfg.live.interim === true;
     const engine = cfg.live.engine === 'plamo' ? 'plamo' : 'claude'; // 固定在會話上（修訂 1）
     if (typeof maintenance === 'function' && maintenance(engine)) throw httpError('COMPONENT_MAINTENANCE');
     if (active) invalidate(active, 'SESSION_REPLACED', true);
@@ -588,6 +726,10 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       lang: { locked: null, recent: [], sinceProbe: 0, probing: false, probeFails: 0 },
       longLangs: [], offRun: null, languages: [],   // 最近幾段夠長的段落的語言（算主要語言用）；最近一塊音訊帶的頻道語言清單
       asr: null,                                    // 這個會話最近一筆辨識結果是哪個引擎產生的（'whisper'｜'haas'；還沒有結果是 null）
+      // 暫定字幕（見檔頭）：metrics＝定稿項目帶語段編號與送出時間；interim＝進行中那句的暫定（沒有＝null）；
+      // interimRev＝暫定的版本；interimCtl＝在途的 PLaMo 暫定翻譯；lastFinalUtt＝最後一句定稿的會話內編號
+      interimEnabled, metrics: interimEnabled || metrics, interim: null, interimRev: 0, interimCtl: null, interims: 0,
+      lastFinalUtt: 0, uttMap: new Map(), uttNext: 0,
     };
     active = s;
     stats.sessions += 1;
@@ -607,7 +749,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     plamo.reset();
     reconcile(); // 新會話就位後才算釋放：用到的程序取消倒數，沒用到的（例如切回 Claude 時的 llama-server）開始倒數
     const ps = publicState(s);
-    info(`event=session-start engine=${engine} state=${ps.state} whisperState=${ps.whisperState}`);
+    info(`event=session-start engine=${engine} state=${ps.state} whisperState=${ps.whisperState}${interimEnabled ? ' interim=on' : ''}`);
     return { sessionId: s.id, ...ps };
   }
 
@@ -631,7 +773,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     if (ps.state !== 'ready') return { accepted: false, dropped: false, ...ps };
     s.languages = languages;
     const hint = L.languageLock && s.lang.locked && !s.lang.probing ? s.lang.locked : undefined;
-    const r = whisper.sendAudio(s.num, seq, pcm, hint, languages.length ? languages : undefined);
+    // 暫定字幕啟用的會話才多一個 { interim: true }（沒啟用時呼叫和以前一模一樣）
+    const r = whisper.sendAudio(s.num, seq, pcm, hint, languages.length ? languages : undefined, ...(s.interimEnabled ? [{ interim: true }] : []));
     if (r.dropped) {
       s.droppedMs += Math.round((pcm.length / 2) * 1000 / SAMPLE_RATE);
       info(`event=chunk-dropped reason=backlog bytes=${pcm.length}`);
@@ -639,16 +782,19 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     return { accepted: r.accepted, dropped: r.dropped, ...publicState(s) };
   }
 
-  // POST /translate/live/poll { sessionId, after?, waitMs? }
+  // POST /translate/live/poll { sessionId, after?, waitMs?, interimRev? }
   //   → 200 { state, errorCode, whisperState, device, cursor, droppedMs, items: [{ id, src, dst, lang, skipped, error, audioMs }] }
+  //   暫定字幕啟用的會話另帶 interimRev（每次都帶）與 interim（{ uttId, src, dst, lang, audioMs, whisperMs, firstSentAt?, lastSentAt? }｜null），
+  //   items 另帶 uttId、firstSentAt、lastSentAt、waitedMs（有才帶）。長輪詢在 interimRev 比請求的新時也提早返回
   async function poll(body, signal) {
     if (closing) throw httpError('SHUTTING_DOWN');
-    const { sessionId, after, waitMs } = validatePollBody(body, L.maxPollWaitMs);
+    const { sessionId, after, waitMs, interimRev } = validatePollBody(body, L.maxPollWaitMs);
     requireEnabled(sessionId);
     const s = lookup(sessionId);
     s.lastSeen = Date.now();
     const snapshot = JSON.stringify(publicState(s));
-    if (waitMs > 0 && s.cursor <= after) {
+    const newer = () => s.cursor > after || (s.interimEnabled && s.interimRev > interimRev);
+    if (waitMs > 0 && !newer()) {
       await new Promise((resolve) => {
         let timer = null;
         const done = () => {
@@ -658,7 +804,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
           resolve();
         };
         const check = () => {
-          if (!s.valid || closing || s.cursor > after || JSON.stringify(publicState(s)) !== snapshot) done();
+          if (!s.valid || closing || newer() || JSON.stringify(publicState(s)) !== snapshot) done();
         };
         timer = setTimeout(done, waitMs);
         if (timer.unref) timer.unref();
@@ -670,7 +816,9 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     if (!s.valid) return lookup(sessionId); // 等待期間被作廢：照作廢原因回 404／409
     s.lastSeen = Date.now();
     const items = s.items.filter((it) => it.id > after).map((it) => ({ ...it }));
-    return { ...publicState(s), cursor: s.cursor, droppedMs: s.droppedMs, items };
+    const out = { ...publicState(s), cursor: s.cursor, droppedMs: s.droppedMs, items };
+    if (s.interimEnabled) { out.interimRev = s.interimRev; out.interim = s.interim ? interimView(s.interim) : null; }
+    return out;
   }
 
   // POST /translate/live/stop { sessionId } → 200 { ok: true }（不認得、已停止、停用後都一樣，冪等）

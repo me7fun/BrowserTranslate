@@ -702,3 +702,38 @@ for (const [mode, code] of [['fatal-haas', 'HAAS_UNAVAILABLE'], ['fatal-haas-mod
     assert.ok(s.logs.some((l) => l.includes('event=asr-switch reason=config')));
   });
 }
+
+// ---- 暫定字幕（plans/imt-lite-live-interim.md 包 4）：HTTP＋假 worker（新版 worker：result 一律帶 uttId）----
+test('暫定字幕（HTTP）：開關開著、腳本帶 interim:true → 講話中 /poll 就有 interim（原文、dst 空）與 interimRev；句尾定稿和 interim:null 一起回來、定稿帶 uttId；舊腳本（不帶 interim）同一台伺服器的回應和以前逐字相同', async (t) => {
+  const s = await startServer(t, { settings: { live: { interim: true } }, env: { FAKE_WHISPER_UTT: '1' } });
+  // 舊腳本：/start 不帶 interim
+  const old = (await s.start({ targetLang: 'zh-TW' })).json.sessionId;
+  await s.waitReady(old);
+  await s.chunk(old, 0, SPEECH('こんにちは'));
+  await s.chunk(old, 1, SPEECH('世界'));
+  await s.chunk(old, 2, SILENCE());
+  let got;
+  await until(async () => { got = (await s.poll(old, 0)).json; return got.items.length === 1; }, 'item');
+  assert.deepEqual(Object.keys(got).sort(), ['cursor', 'device', 'droppedMs', 'errorCode', 'items', 'state', 'whisperState']);
+  assert.deepEqual(got.items[0], { id: 1, src: 'こんにちは世界', dst: '譯:こんにちは世界', lang: 'ja', skipped: false, error: null, audioMs: 1000 });
+  assert.ok(!s.whisperRows().some((r) => r.kind === 'audio' && r.interim), '舊腳本的會話：worker 沒收到 interim 旗標');
+  // 新腳本：/start 帶 interim:true
+  const st = await s.start({ targetLang: 'zh-TW', interim: true });
+  assert.deepEqual(Object.keys(st.json).sort(), ['device', 'errorCode', 'sessionId', 'state', 'whisperState']);
+  const id = st.json.sessionId;
+  await s.waitReady(id);
+  await s.chunk(id, 0, SPEECH('おはよう'));
+  await until(async () => { got = (await s.post('/translate/live/poll', { sessionId: id, after: 0, interimRev: 0 })).json; return got.interim !== null && got.interim !== undefined; }, 'interim');
+  assert.equal(got.interimRev, 1);
+  assert.deepEqual([got.interim.uttId, got.interim.src, got.interim.dst, got.items.length], [1, 'おはよう', '', 0]);
+  assert.ok(Number.isFinite(got.interim.firstSentAt));
+  await s.chunk(id, 1, SPEECH('ございます'));
+  await s.chunk(id, 2, SILENCE());
+  await until(async () => { got = (await s.post('/translate/live/poll', { sessionId: id, after: 0, interimRev: 1 })).json; return got.items.length === 1; }, 'final');
+  assert.equal(got.interim, null);
+  assert.equal(got.items[0].src, 'おはようございます');
+  assert.equal(got.items[0].uttId, 1);
+  assert.ok(Number.isFinite(got.items[0].firstSentAt) && Number.isFinite(got.items[0].lastSentAt) && got.items[0].waitedMs === 0);
+  assert.ok(s.whisperRows().some((r) => r.kind === 'audio' && r.interim === true));
+  assert.ok(s.logs.some((l) => /event=session-start .*interim=on/.test(l)));
+});
