@@ -451,3 +451,90 @@ test('實例 marker 回空值：錯誤碼照舊是 PLAMO_LOAD_FAILED（非直播
   assert.equal(miss.m.getStatus().errorCode, 'PLAMO_MISSING');
   assert.ok(!('noInstance' in miss.m.getStatus()), '缺檔不帶 noInstance');
 });
+
+// ---------------------------------------------------------------------------
+// 暫定字幕的暫定翻譯（plans/imt-lite-live-interim.md 包 3）
+// ---------------------------------------------------------------------------
+const ti = (m, text, extra = {}) => m.translateInterim({ text, targetLang: 'zh-TW', srcLang: 'ja', ...extra });
+
+test('暫定翻譯：1 格時暫定與定稿都在排隊 → 定稿先送（同是直播的優先權，定稿 urgent、暫定不 urgent）；暫定 n_predict ≤ 128；PRIORITY 數值不變', async (t) => {
+  const s = setup(t, { env: { FAKE_LLAMA_SLOW_MS: '300' }, limits: { requestTimeoutMs: 3000 } });
+  await s.ready();
+  assert.deepEqual({ ...plamoMod.PRIORITY }, { live: 0, selection: 1, input: 1, subtitles: 2, webpage: 3 });
+  const lane = s.m.openLane({ caller: 'webpage' });
+  const blocker = lane.infer({ text: 'QZSLOW佔位', lang: 'zh-hant' }).finally(() => lane.close());
+  await until(() => s.completions().length === 1, '佔位的在算');
+  const interim = ti(s.m, '暫定A');
+  await sleep(20);
+  const final = tr(s.m, '定稿B');
+  await blocker;
+  const [a, b] = await Promise.all([interim, final]);
+  assert.deepEqual([a.dst, a.skip, b.dst], ['譯:暫定A', false, '譯:定稿B']);
+  const order = s.completions().slice(1).map((c) => (c.prompt.includes('定稿B') ? 'final' : c.prompt.includes('暫定A') ? 'interim' : '?'));
+  assert.deepEqual(order, ['final', 'interim']);
+  const ic = s.completions().find((c) => c.prompt.includes('暫定A'));
+  assert.equal(ic.n_predict, 128);
+  assert.equal(s.completions().find((c) => c.prompt.includes('定稿B')).n_predict, 256, '定稿照舊');
+});
+
+test('暫定翻譯：不重試（空白／截斷只送一次）、期限短（min(每句期限, 2000)）；不寫進直播的上下文（下一句定稿的提示沒有暫定原文與譯文），但會讀上下文與詞彙表', async (t) => {
+  const s = setup(t, { limits: { requestTimeoutMs: 250 } });
+  await s.ready();
+  await tr(s.m, '前の文');
+  const before = s.completions().length;
+  assert.equal(await codeOf(ti(s.m, 'QZEMPTY')), 'PLAMO_EMPTY');
+  assert.equal(await codeOf(ti(s.m, 'QZLIMIT')), 'PLAMO_TRUNCATED');
+  const t0 = Date.now();
+  assert.equal(await codeOf(ti(s.m, 'QZSLOW')), 'PLAMO_TIMEOUT');
+  assert.ok(Date.now() - t0 < 1000, '期限有界、不重試');
+  assert.equal(s.completions().length - before, 3, '每個暫定只送一次');
+  const ok = await ti(s.m, 'スパチャ暫定X');
+  assert.equal(ok.dst, '譯:スパチャ暫定X');
+  const ic = s.completions()[s.completions().length - 1];
+  assert.ok(ic.prompt.includes('<|plamo:msg|>前の文'), '讀上下文');
+  assert.ok(ic.prompt.includes('<|plamo:index|>スパチャ<|plamo:item|>SC'), '套詞彙表');
+  await tr(s.m, '次の文');
+  const next = s.completions()[s.completions().length - 1].prompt;
+  assert.ok(next.includes('前の文') && !next.includes('暫定X'), '暫定不進上下文');
+  assert.ok(!s.logs.some((l) => l.includes('暫定X')), 'log 不含原文');
+  assert.ok(!s.logs.some((l) => /event=plamo-retry/.test(l)), '暫定沒有重試');
+});
+
+test('暫定翻譯：呼叫端的 signal 中止 → 排隊中的立刻 CANCELLED、在途的請求中止；reset()（換會話）也取消在途的暫定；之後定稿照常', async (t) => {
+  const s = setup(t, { env: { FAKE_LLAMA_SLOW_MS: '3000' }, limits: { requestTimeoutMs: 5000 } });
+  await s.ready();
+  const c1 = new AbortController();
+  const p1 = ti(s.m, 'QZSLOW一', { signal: c1.signal });
+  await until(() => s.completions().length === 1, '在途');
+  const c2 = new AbortController();
+  const p2 = ti(s.m, '二', { signal: c2.signal });   // 1 格：排隊中
+  await sleep(20);
+  let t0 = Date.now();
+  c2.abort('CANCELLED');
+  assert.equal(await codeOf(p2), 'CANCELLED');
+  c1.abort('CANCELLED');
+  assert.equal(await codeOf(p1), 'CANCELLED');
+  assert.ok(Date.now() - t0 < 1000);
+  assert.equal(s.completions().length, 1, '排隊中被取消的沒送');
+  const p3 = ti(s.m, 'QZSLOW三');
+  await until(() => s.completions().length === 2, '在途 2');
+  t0 = Date.now();
+  s.m.reset();
+  assert.equal(await codeOf(p3), 'CANCELLED');
+  assert.ok(Date.now() - t0 < 1000);
+  const aborted = new AbortController();
+  aborted.abort('CANCELLED');
+  assert.equal(await codeOf(ti(s.m, '四', { signal: aborted.signal })), 'CANCELLED', '已中止的 signal：不送');
+  assert.equal((await tr(s.m, '定稿')).dst, '譯:定稿');
+});
+
+test('暫定翻譯：前置過濾同定稿——語氣詞 skip noise、原文語言＝目標語言 skip target-lang（zh→zh-TW 照送）、目標語言不支援 PLAMO_LANG_UNSUPPORTED、還沒就緒 PLAMO_NOT_READY；這些都不送模型', async (t) => {
+  const s = setup(t);
+  assert.equal(await codeOf(ti(s.m, '暫定')), 'PLAMO_NOT_READY');
+  await s.ready();
+  assert.deepEqual(await ti(s.m, 'えっ'), { dst: '', skip: true, reason: 'noise', ms: 0 });
+  assert.deepEqual(await ti(s.m, 'hello', { srcLang: 'en', targetLang: 'en' }), { dst: '', skip: true, reason: 'target-lang', ms: 0 });
+  assert.equal(await codeOf(ti(s.m, 'x', { targetLang: 'fr' })), 'PLAMO_LANG_UNSUPPORTED');
+  assert.equal(s.completions().length, 0);
+  assert.equal((await ti(s.m, '大家好', { srcLang: 'zh' })).dst, '譯:大家好');
+});

@@ -33,6 +33,9 @@
 //   不用字數規則，不靠字形判斷語言。
 // - 原文、上下文、詞條裡的「<|」一律拆開，不讓內容變成 PLaMo 的控制標記。
 // - reset()（換會話／停止）清掉直播的上下文、只取消直播字幕的請求（其他功能的不受影響）；行程照留（常駐與釋放由 plamo-host.js 決定）。
+// - 暫定字幕（plans/imt-lite-live-interim.md 包 3）：translateInterim() 翻還沒講完的那句。同是直播的優先權，但定稿的 lane 是
+//   urgent、暫定的不是——兩個都在排隊時定稿先送（PRIORITY 數值不變）。不進 chain（不等也不擋定稿）、不重試、不寫進上下文
+//  （讀上下文與詞彙表）、期限與輸出上限較小；呼叫端的 signal 或 reset() 一中止就取消（排隊中的丟掉、在途的中止）。
 // - error 不在這裡自動重啟：崩潰後的有界自動重啟（最多 3 次）在 plamo-host.js。
 //
 // log 只印事件、毫秒數、埠以外的數字與錯誤代碼；不印原文、譯文、路徑。
@@ -96,6 +99,9 @@ const DEFAULT_LIMITS = Object.freeze({
 
 // 呼叫端的優先權（數字小＝先處理）：直播 > 反白／輸入框 > 影片字幕 > 網頁翻譯
 const PRIORITY = Object.freeze({ live: 0, selection: 1, input: 1, subtitles: 2, webpage: 3 });
+// 暫定翻譯（translateInterim）：很快就會被下一版暫定或定稿取代，等太久、寫太長都沒有意義
+const INTERIM_TIMEOUT_MS = 2000;   // 每次的期限上限（再取 requestTimeoutMs 的較小者）
+const INTERIM_N_PREDICT = 128;     // 輸出 token 上限（再取 nPredict 的較小者）：暫定是還沒講完的一句
 
 const ERROR_MESSAGES = Object.freeze({
   PLAMO_MISSING: '找不到本機翻譯模型或 llama-server',
@@ -807,8 +813,8 @@ function createPlamoManager({
   const RETRYABLE = new Set(['PLAMO_EMPTY', 'PLAMO_TRUNCATED', 'PLAMO_TIMEOUT', 'PLAMO_HTTP_ERROR']);
 
   // 翻一段（已經是 PLaMo 的一次輸入大小；切句由呼叫端做）。帶上下文的結果空白、截斷、逾時、HTTP 錯 → 不帶上下文重試一次（新的 attempt）。
-  // 成功 → { dst, ms, retried }；失敗 → 丟 PlamoError（code、ms、retried）
-  async function inferOn(lane, { text, lang, history = [], glossary = [], nPredict = L.nPredict, attemptTimeoutMs = L.requestTimeoutMs, beforeRetry = null }) {
+  // 成功 → { dst, ms, retried }；失敗 → 丟 PlamoError（code、ms、retried）。retry:false＝失敗不重試（暫定翻譯）
+  async function inferOn(lane, { text, lang, history = [], glossary = [], nPredict = L.nPredict, attemptTimeoutMs = L.requestTimeoutMs, beforeRetry = null, retry = true }) {
     const fail = (code, ms, retried) => { const e = new PlamoError(closed ? 'SHUTTING_DOWN' : code); e.ms = ms; e.retried = retried; return e; };
     let r = await attempt(lane, buildPlamoPrompt({ text, lang, history, glossary }), nPredict, attemptTimeoutMs);
     let retried = false;
@@ -824,7 +830,7 @@ function createPlamoManager({
       throw fail(switched() ? 'PLAMO_SWITCHING' : p.killed && st.errorCode !== 'PLAMO_CRASHED' ? 'CANCELLED' : 'PLAMO_CRASHED', ms, false);
     }
     if (!r.ok && r.code === 'CANCELLED' && switched()) throw fail('PLAMO_SWITCHING', ms, false);
-    if (!r.ok && RETRYABLE.has(r.code) && !crashed()) {
+    if (!r.ok && retry && RETRYABLE.has(r.code) && !crashed()) {
       if (typeof beforeRetry === 'function' && !beforeRetry()) throw fail('CANCELLED', ms, false);
       retried = true;
       info(`event=plamo-retry first=${r.code} withContext=${history.length > 0} caller=${lane.caller}`);
@@ -898,8 +904,9 @@ function createPlamoManager({
     const cfg = getConfig();
     const glossary = matchGlossary(src, { targetLang, user: cfg.live && cfg.live.plamoGlossary, max: L.maxGlossaryHits });
     const history = contextNow();
-    // 直播字幕也走共用推論層（最高優先），但上下文、語氣詞與同語過濾只在這裡（修訂 4）
-    const lane = openLane({ caller: 'live', priority: PRIORITY.live, signal: liveCtl.signal });
+    // 直播字幕也走共用推論層（最高優先），但上下文、語氣詞與同語過濾只在這裡（修訂 4）。
+    // urgent：同是直播的暫定翻譯（translateInterim）也在排隊時，定稿先送
+    const lane = openLane({ caller: 'live', priority: PRIORITY.live, urgent: true, signal: liveCtl.signal });
     let r;
     try {
       r = await lane.infer({
@@ -922,6 +929,45 @@ function createPlamoManager({
     return p;
   }
 
+  // 暫定字幕：翻還沒講完的那句（見檔頭）。成功 → { dst, skip:false, ms }；略過 → { dst:'', skip:true, reason, ms:0 }；
+  // 失敗 → 丟 PlamoError（不重試；呼叫端靜默忽略）。signal：呼叫端的取消（新的暫定或定稿來了）；reset() 也會取消
+  async function translateInterim({ text, targetLang, srcLang, signal = null } = {}) {
+    if (closed) throw new PlamoError('SHUTTING_DOWN');
+    if (signal && signal.aborted) throw new PlamoError('CANCELLED');
+    const src = String(text || '').trim().slice(0, L.maxSrcChars);
+    if (isFillerOnly(src)) return { dst: '', skip: true, reason: 'noise', ms: 0 };
+    if (sameLanguage(srcLang, targetLang) && !(targetLang === 'zh-TW' && String(srcLang).toLowerCase() === 'zh')) {
+      return { dst: '', skip: true, reason: 'target-lang', ms: 0 };
+    }
+    const lang = PLAMO_TARGETS[targetLang];
+    if (!lang) throw new PlamoError('PLAMO_LANG_UNSUPPORTED');
+    const p = cur;
+    if (!p || !p.ready || st.state !== 'ready') throw new PlamoError(st.state === 'error' && st.errorCode === 'PLAMO_CRASHED' ? 'PLAMO_CRASHED' : 'PLAMO_NOT_READY');
+    const cfg = getConfig();
+    const glossary = matchGlossary(src, { targetLang, user: cfg.live && cfg.live.plamoGlossary, max: L.maxGlossaryHits });
+    const history = contextNow();   // 只讀：暫定的結果不寫回 recent
+    // 會話的取消（reset 換掉 liveCtl）或呼叫端的 signal，任一中止 → 這個 lane 取消
+    const ctl = new AbortController();
+    const live = liveCtl.signal;
+    const onAbort = () => ctl.abort('CANCELLED');
+    live.addEventListener('abort', onAbort, { once: true });
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    let lane = null;
+    try {
+      if (live.aborted) onAbort();
+      lane = openLane({ caller: 'live', priority: PRIORITY.live, urgent: false, signal: ctl.signal });
+      const r = await lane.infer({
+        text: src, lang, history, glossary, retry: false,
+        nPredict: Math.min(L.nPredict, INTERIM_N_PREDICT), attemptTimeoutMs: Math.min(L.requestTimeoutMs, INTERIM_TIMEOUT_MS),
+      });
+      return { dst: r.dst, skip: false, ms: r.ms };
+    } finally {
+      if (lane) lane.close();
+      live.removeEventListener('abort', onAbort);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   async function close(waitMs = L.closeWaitMs) {
     if (closed) return;
     closed = true;
@@ -934,7 +980,7 @@ function createPlamoManager({
   }
 
   return {
-    events, getStatus, ensureStarted, stop, reset, translate, openLane, close, setLiveActive,
+    events, getStatus, ensureStarted, stop, reset, translate, translateInterim, openLane, close, setLiveActive,
     availability: (cfg) => availability(cfg),
     // 目前行程（含正在等空埠的那次）啟動時設定要的格數；沒有行程 → null。plamo-host.js 拿它和現在的設定比，不同就重新載入
     parallel: () => (cur ? cur.want : (starting !== null && starting === gen ? startingWant : null)),
@@ -960,6 +1006,8 @@ module.exports = {
   FILLERS,
   DEFAULT_LIMITS,
   PRIORITY,
+  INTERIM_TIMEOUT_MS,
+  INTERIM_N_PREDICT,
   PlamoError,
   plamoRoot,
   resolvePlamoPaths,
