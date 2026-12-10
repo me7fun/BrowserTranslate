@@ -132,6 +132,142 @@ test('createLiveChunker：受限增益——小聲放大到約 0.9（最多 20 �
   assert.equal(c.push(new Float32Array(8000).fill(0.01))[0].gain, 20, '超過 3 秒後大聲的那塊不算了');
 });
 
+// ---- YouTube 一般影片（plans/imt-lite-vod-speech.md 包 4、修訂 1 的 R2／R4）：純邏輯 ----
+const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
+
+test('一般影片 分塊器：給了時間（回呼結尾的影片時間與倍速）→ 每塊帶 t0（第一個樣本的影片時間）、rate、t1；跨回呼的塊用前一個回呼的時間；沒給時間 → 塊和以前一樣只有 pcmBase64、gain', () => {
+  const c = us.createLiveChunker(48000);
+  const cb = 4096 / 48000;
+  let t = 10;
+  const out = [];
+  for (let i = 0; i < 12; i++) { t += cb; out.push(...c.push(new Float32Array(4096).fill(0.1), { end: t, rate: 1 })); }
+  assert.equal(out.length, 2);
+  assert.ok(near(out[0].t0, 10), String(out[0].t0));
+  assert.ok(near(out[0].t1, 10.5));
+  assert.ok(near(out[1].t0, 10.5), '第二塊從第一塊結尾接著（第 6 個回呼的中間）');
+  assert.equal(out[0].rate, 1);
+  // 倍速 1.5：每個回呼前進 cb×1.5，0.5 秒的塊涵蓋 0.75 秒影片
+  const f = us.createLiveChunker(48000);
+  t = 100;
+  const fast = [];
+  for (let i = 0; i < 6; i++) { t += cb * 1.5; fast.push(...f.push(new Float32Array(4096).fill(0.1), { end: t, rate: 1.5 })); }
+  assert.equal(fast.length, 1);
+  assert.ok(near(fast[0].t0, 100) && near(fast[0].t1, 100.75) && fast[0].rate === 1.5, JSON.stringify(fast[0]));
+  const plain = us.createLiveChunker(48000).push(new Float32Array(24000).fill(0.1));
+  assert.deepEqual(Object.keys(plain[0]).sort(), ['gain', 'pcmBase64']);
+});
+
+test('一般影片 分塊器：drain() 把累積到一半的樣本當成一塊短塊交出（至少 10 ms＝160 個 16 kHz 樣本，不到就丟掉）；reset() 丟掉殘留、下一塊重新起算時間', () => {
+  const c = us.createLiveChunker(48000);
+  c.push(new Float32Array(4096).fill(0.1), { end: 5 + 4096 / 48000, rate: 1 });
+  const d = c.drain();
+  assert.equal(decodePcm(d.pcmBase64).length, 1365, '4096÷3 取整');
+  assert.ok(near(d.t0, 5) && near(d.t1, 5 + 1365 / 16000));
+  assert.equal(c.drain(), null, '已經交出去了');
+  c.push(new Float32Array(300).fill(0.1), { end: 7, rate: 1 });
+  assert.equal(c.drain(), null, '100 個樣本（6 ms）不到 10 ms：丟掉');
+  c.push(new Float32Array(4000).fill(0.1), { end: 9, rate: 1 });
+  c.reset();
+  const after = c.push(new Float32Array(24000).fill(0.1), { end: 20.5, rate: 1 });
+  assert.equal(after.length, 1);
+  assert.ok(near(after[0].t0, 20), 'reset 之後不沿用舊的殘留與時間');
+});
+
+test('一般影片 vodSpanToMedia：塊內毫秒 × 那一塊的倍速 ＋ 那一塊的 t0；跨塊；倍速 1.5；塊不在紀錄裡 → null', () => {
+  const log = { 3: { t0: 60, rate: 1, seg: 1 }, 4: { t0: 60.5, rate: 1, seg: 1 }, 9: { t0: 200, rate: 1.5, seg: 2 } };
+  assert.deepEqual(us.vodSpanToMedia({ startSeq: 3, startMs: 120, endSeq: 4, endMs: 300 }, log), { start: 60.12, end: 60.8 });
+  const f = us.vodSpanToMedia({ startSeq: 9, startMs: 100, endSeq: 9, endMs: 500 }, log);
+  assert.ok(near(f.start, 200.15) && near(f.end, 200.75), JSON.stringify(f));
+  assert.equal(us.vodSpanToMedia({ startSeq: 2, startMs: 0, endSeq: 3, endMs: 0 }, log), null);
+  assert.equal(us.vodSpanToMedia({ startSeq: 3, startMs: 0, endSeq: 5, endMs: 0 }, log), null);
+  assert.equal(us.vodSpanToMedia(null, log), null);
+});
+
+test('一般影片 區間集合：加入相鄰的併成一段；縫小於半塊（0.25 秒）視為相連、大於就分開；移除中間一段變兩段；has 的邊界 a ≤ t < b', () => {
+  const { vodRangesAdd: add, vodRangesRemove: rm, vodRangesHas: has } = us;
+  let r = add([], 10, 20);
+  r = add(r, 20, 25);
+  assert.deepEqual(r, [[10, 25]]);
+  r = add(r, 25.2, 30);
+  assert.deepEqual(r, [[10, 30]], '0.2 秒的縫：相連');
+  r = add(r, 30.5, 40);
+  assert.deepEqual(r, [[10, 30], [30.5, 40]], '0.5 秒的縫：分開');
+  r = add(r, 5, 6);
+  assert.deepEqual(r, [[5, 6], [10, 30], [30.5, 40]], '依起點排序');
+  assert.deepEqual(add(r, 29, 31), [[5, 6], [10, 40]], '跨兩段：全部併起來');
+  r = rm(r, 12, 18);
+  assert.deepEqual(r, [[5, 6], [10, 12], [18, 30], [30.5, 40]]);
+  assert.deepEqual(rm(r, 0, 100), []);
+  assert.equal(has(r, 10), true);
+  assert.equal(has(r, 12), false, '結尾不含');
+  assert.equal(has(r, 11.999), true);
+  assert.equal(has(r, 4.99), false);
+  assert.deepEqual(add([[1, 2]], 3, 3), [[1, 2]], '空區間不加');
+});
+
+test('一般影片 vodCuesAt：start ≤ t < end＋2 秒；最多 max 句（留最晚開始的）；依開始時間排序', () => {
+  const cues = [{ start: 10, end: 12, dst: 'b' }, { start: 5, end: 9, dst: 'a' }, { start: 11, end: 13, dst: 'c' }, { start: 20, end: 22, dst: 'd' }];
+  assert.deepEqual(us.vodCuesAt(cues, 11.5, 3).map((c) => c.dst), ['b', 'c'], 'a 在 9＋2＝11 之後不顯示');
+  assert.deepEqual(us.vodCuesAt(cues, 10.9, 3).map((c) => c.dst), ['a', 'b'], '句尾後 2 秒內照樣顯示（a 到 9＋2＝11）');
+  assert.deepEqual(us.vodCuesAt(cues, 11, 3).map((c) => c.dst), ['b', 'c'], '11＝a 的 end＋2：不含');
+  assert.deepEqual(us.vodCuesAt(cues, 11.5, 1).map((c) => c.dst), ['c'], '最多 1 句：留最晚開始的');
+  assert.deepEqual(us.vodCuesAt(cues, 9.99, 3).map((c) => c.dst), ['a']);
+  assert.deepEqual(us.vodCuesAt(cues, 4.99, 3), []);
+});
+
+test('一般影片 vodSettle（R2）：settled 位置之前的「等結果」塊整塊搬到已定案；位置落在一塊中間 → 搬前半、留後半；之後的不動', () => {
+  const chunks = [{ seq: 0, t0: 10, t1: 10.5, rate: 1 }, { seq: 1, t0: 10.5, t1: 11, rate: 1 }, { seq: 2, t0: 11, t1: 11.75, rate: 1.5 }];
+  const r = us.vodSettle(chunks, { seq: 2, ms: 200 });
+  assert.deepEqual(r.moved.map((m) => m.map((x) => Math.round(x * 1000) / 1000)), [[10, 10.5], [10.5, 11], [11, 11.3]]);
+  assert.equal(r.chunks.length, 1);
+  assert.ok(near(r.chunks[0].t0, 11.3) && r.chunks[0].t1 === 11.75);
+  assert.deepEqual(us.vodSettle(chunks, { seq: 0, ms: 0 }).moved, []);
+  assert.equal(us.vodSettle(chunks, { seq: 5, ms: 0 }).chunks.length, 0);
+});
+
+test('一般影片 字幕庫（R4）：加入的句子依開始時間可查；和舊句大半重疊（重新辨識同一段）→ 取代舊句；超過上限淘汰最早加入的，已定案範圍同步扣掉「它的起點到同一段裡下一句還留著的句子的起點」（沒有下一句到範圍結尾）', () => {
+  let st = { cues: [], done: [[0, 100]], n: 0 };
+  const cue = (start, end, dst) => ({ start, end, src: '', dst, lang: 'ja' });
+  st = us.vodStoreAdd(st, cue(10, 12, 'a'), 3);
+  st = us.vodStoreAdd(st, cue(20, 22, 'b'), 3);
+  st = us.vodStoreAdd(st, cue(5, 7, 'c'), 3);
+  assert.deepEqual(st.cues.map((c) => c.dst).sort(), ['a', 'b', 'c']);
+  st = us.vodStoreAdd(st, cue(10.2, 12.1, 'a2'), 3);
+  assert.deepEqual(st.cues.map((c) => c.dst).sort(), ['a2', 'b', 'c'], '同一段重新辨識：取代');
+  assert.deepEqual(st.done, [[0, 100]]);
+  st = us.vodStoreAdd(st, cue(30, 32, 'd'), 3);   // 超過 3 句：最早加入的 b（a 已被 a2 取代）被淘汰
+  assert.deepEqual(st.cues.map((c) => c.dst).sort(), ['a2', 'c', 'd']);
+  assert.deepEqual(st.done, [[0, 20], [30, 100]], 'b 的起點 20 到下一句 d 的起點 30 撤回');
+  st = us.vodStoreAdd(st, cue(40, 42, 'e'), 3);   // 淘汰 c：5 到下一句 a2 的起點 10.2
+  assert.deepEqual(st.done, [[0, 5], [10.2, 20], [30, 100]]);
+  let tail = { cues: [], done: [[0, 50]], n: 0 };
+  tail = us.vodStoreAdd(tail, cue(40, 42, 'x'), 1);
+  tail = us.vodStoreAdd(tail, cue(60, 62, 'y'), 1);   // 淘汰 x：同一段（0–50）裡沒有下一句 → 撤回到範圍結尾
+  assert.deepEqual(tail.done, [[0, 40]]);
+  assert.equal(us.VOD_STORE_MAX, 5000);
+});
+
+test('一般影片 livePollView：項目的 span 四個非負整數才帶、不合法只丟這個欄位；settled／flushed 合法才帶；暫定的 startSeq；舊回應（沒有這些欄位）形狀照舊', () => {
+  const span = { startSeq: 1, startMs: 20, endSeq: 3, endMs: 500 };
+  const v = us.livePollView({ state: 'ready', cursor: 2, settled: { seq: 4, ms: 0 }, flushed: 3, interimRev: 1,
+    interim: { uttId: 2, src: 'あ', dst: '', lang: 'ja', audioMs: 1, whisperMs: 1, startSeq: 5 },
+    items: [{ id: 1, src: 'a', dst: 'b', lang: 'ja', skipped: false, error: null, span }, { id: 2, src: 'a', dst: 'b', lang: 'ja', skipped: false, error: null, span: { ...span, startMs: -1 } }] });
+  assert.deepEqual(v.items[0].span, span);
+  assert.ok(!('span' in v.items[1]), '不合法：只丟這個欄位');
+  assert.equal(v.items.length, 2);
+  assert.deepEqual([v.settled, v.flushed, v.interim.startSeq], [{ seq: 4, ms: 0 }, 3, 5]);
+  const bad = us.livePollView({ state: 'ready', cursor: 0, items: [], settled: { seq: -1, ms: 0 }, flushed: 'x' });
+  assert.deepEqual(Object.keys(bad).sort(), ['cursor', 'errorCode', 'items', 'state']);
+  const old = us.livePollView({ state: 'ready', cursor: 1, items: [{ id: 1, src: 'a', dst: 'b', lang: 'ja', skipped: false, error: null }] });
+  assert.deepEqual(Object.keys(old).sort(), ['cursor', 'errorCode', 'items', 'state']);
+  assert.deepEqual(Object.keys(old.items[0]).sort(), ['dst', 'error', 'id', 'lang', 'reason', 'skipped', 'src']);
+});
+
+test('一般影片：具名常數（擷取延遲先用 0、相連縫 0.25 秒、句尾後保留 2 秒、上限 5000 句、最短塊 10 ms、閒時長輪詢 1500 ms、倍速提示門檻 1.5）', () => {
+  assert.deepEqual([us.VOD_CAPTURE_LAG_S, us.VOD_JOIN_GAP_S, us.VOD_CUE_HOLD_S, us.VOD_STORE_MAX, us.VOD_MIN_CHUNK_SAMPLES, us.VOD_IDLE_WAIT_MS, us.VOD_FAST_RATE],
+    [0, 0.25, 2, 5000, 160, 1500, 1.5]);
+});
+
 test('livePollView／liveLinesAfter：形狀不對回 null；只顯示有譯文、沒略過、沒錯誤的句子；最多 N 句、最新在後；超過 15 秒的舊句拿掉', () => {
   const j = { state: 'ready', errorCode: null, cursor: 3, droppedMs: 0, items: [
     { id: 1, src: 'こんにちは', dst: '你好', lang: 'ja', skipped: false, error: null, audioMs: 900, extra: 1 },

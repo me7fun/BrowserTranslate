@@ -4790,14 +4790,38 @@ function matchLiveShortcut(e, s) {
     && (e.shiftKey === true) === (s === 'Alt+Shift+L');
 }
 
+// ---- YouTube 一般影片的語音字幕（plans/imt-lite-vod-speech.md）：具名常數，各自代表的狀態條件 ----
+// 擷取延遲 L：onaudioprocess 拿到的最後一個樣本，大約是影片 currentTime − L 秒的聲音（captureStream → ScriptProcessor 的管線延遲）。
+//   還沒量：先用 0。量法：開一部有 YouTube 字幕的一般影片，回看已辨識的段落，比對同一句的 YouTube 字幕與我們的字幕出現時間，
+//   兩者固定差多少就是 L（全部字幕一起早或晚）；量到穩定的值再改這裡。
+const VOD_CAPTURE_LAG_S = 0;
+const VOD_JOIN_GAP_S = 0.25;        // 「已送過」的兩段之間縫小於半塊（0.5 秒塊的一半）＝相連：那是每塊 t0 估算（currentTime 抖動）的誤差
+const VOD_EDGE_S = 0.3;             // 播放頭離「已送過」範圍的結尾不到這麼近＝已經播到盡頭：不切去照時間顯示，直接接著擷取（暫停後原地恢復播放不會清掉字幕）
+const VOD_SELF_MARGIN_S = 0.01;     // 擷取中判斷「播進別段已送過的範圍」時，從這一段已擷取到的結尾再往後這麼多開始看（自己這一段的範圍不算）
+const VOD_CUE_HOLD_S = 2;           // 照影片時間顯示時，句尾後再留這麼久（短句讀得完）
+const VOD_STORE_MAX = 5000;         // 字幕庫最多幾句（約 3–4 小時的對話）；超過淘汰最早加入的，範圍同步撤回（修訂 1 的 R4）
+const VOD_MIN_CHUNK_SAMPLES = 160;  // drain() 交出短塊的下限（10 ms，同伺服器的 MIN_CHUNK_BYTES）；更短的尾巴丟掉
+const VOD_IDLE_WAIT_MS = 1500;      // 沒在擷取（暫停、照時間顯示、廣告、結束）時取件用長輪詢等這麼久（＝伺服器 maxPollWaitMs）
+const VOD_FAST_RATE = 1.5;          // 倍速超過這個值：照常辨識，每部影片提示一次「倍速較快，辨識可能不準」（D2 a）
+const VOD_NOTICE_MS = 4000;         // 一次性提示（倍速、辨識跟不上）顯示多久
+const VOD_CHUNK_LOG_MAX = 2400;     // 每塊的影片時間紀錄最多留幾塊（約 20 分鐘；結果幾秒內就回來，更舊的對不回影片時間就只能丟）
+
 // 音訊 → 每 8000 樣本一塊 { pcmBase64, gain }：區間平均降到 16 kHz（餘數留到下一次）；
 // 增益＝0.9 ÷ 最近 3 秒（6 塊）峰值、最多 20 倍（播放器調小聲或靜音也抓得到）
+// 一般影片：push(x, { end, rate }) 帶「這個回呼最後一個樣本的影片時間」與倍速 → 每塊多 t0（第一個樣本的影片時間）、rate、t1
+// （往前依樣本數×倍速推；跨回呼的塊用前一個回呼推得的時間）。沒帶時間＝塊和以前一模一樣。
+// drain()：把累積到一半的樣本（至少 VOD_MIN_CHUNK_SAMPLES）當成一塊短塊交出（收尾用），不到就丟掉、回 null；reset()：丟掉殘留與時間
 function createLiveChunker(rate) {
-  const r = Math.max(1, finiteOr(rate, LIVE_RATE) / LIVE_RATE);
+  const R = finiteOr(rate, LIVE_RATE);
+  const r = Math.max(1, R / LIVE_RATE);
   const acc = new Float32Array(8000);
   const peaks = [];
   let carry = new Float32Array(0);
+  let carryT = null;    // carry[0] 的影片時間（沒有時間＝null）
+  let carryRate = 1;
   let n = 0;
+  let t0 = null;        // 累積中的這一塊第一個樣本的影片時間
+  let tRate = 1;
   function encode() {
     let pk = 0;
     for (let i = 0; i < n; i++) pk = Math.max(pk, Math.abs(acc[i]));
@@ -4808,43 +4832,147 @@ function createLiveChunker(rate) {
       const v = Math.max(-32768, Math.min(32767, Math.round(acc[i] * gain * 32767)));
       s += String.fromCharCode(v & 255, (v >> 8) & 255);
     }
+    const c = { pcmBase64: btoa(s), gain };
+    if (t0 !== null) { c.t0 = t0; c.rate = tRate; c.t1 = t0 + (n / LIVE_RATE) * tRate; }
     n = 0;
-    return { pcmBase64: btoa(s), gain };
+    t0 = null;
+    return c;
   }
   return {
-    push(x) {
+    push(x, timing) {
       const buf = new Float32Array(carry.length + x.length);
       buf.set(carry);
       buf.set(x, carry.length);
+      const timed = isObj(timing) && Number.isFinite(timing.end) && Number.isFinite(timing.rate) && timing.rate > 0;
+      const x0 = timed ? timing.end - (x.length / R) * timing.rate : null;
+      const k0 = carry.length;
+      const at = (i) => (i < k0 ? (carryT === null ? null : carryT + (i / R) * carryRate) : (timed ? x0 + ((i - k0) / R) * timing.rate : null));
+      const rateAt = (i) => (i < k0 ? carryRate : (timed ? timing.rate : 1));
       const m = Math.floor(buf.length / r);
       const out = [];
       for (let i = 0; i < m; i++) {
         const a = Math.floor(i * r);
         const b = Math.floor((i + 1) * r);
+        if (n === 0) { t0 = at(a); tRate = rateAt(a); }
         let s = 0;
         for (let j = a; j < b; j++) s += buf[j];
         acc[n++] = s / (b - a);
         if (n === 8000) out.push(encode());
       }
-      carry = buf.slice(Math.floor(m * r));
+      const k = Math.floor(m * r);
+      carryT = at(k);
+      carryRate = rateAt(k);
+      carry = buf.slice(k);
       return out;
     },
+    drain() {
+      if (n < VOD_MIN_CHUNK_SAMPLES) { n = 0; t0 = null; return null; }
+      return encode();
+    },
+    reset() {
+      n = 0;
+      t0 = null;
+      carry = new Float32Array(0);
+      carryT = null;
+    },
   };
+}
+
+// span（伺服器回的這句在音訊裡的位置）＋每塊的紀錄 { [seq]: { t0, rate } } → { start, end }（影片秒數）；塊不在紀錄裡回 null
+function vodSpanToMedia(span, log) {
+  const a = isObj(span) && isObj(log) ? log[span.startSeq] : null;
+  const b = a ? log[span.endSeq] : null;
+  if (!isObj(a) || !isObj(b)) return null;
+  return { start: a.t0 + (span.startMs / 1000) * a.rate, end: b.t0 + (span.endMs / 1000) * b.rate };
+}
+
+// 區間集合（排序、不重疊的 [a, b]；影片秒數）：加入時縫不大於 gap 的併成一段
+function vodRangesAdd(ranges, a, b, gap = VOD_JOIN_GAP_S) {
+  if (!(b > a)) return ranges.slice();
+  const out = [];
+  let lo = a;
+  let hi = b;
+  for (const [x, y] of ranges) {
+    if (y + gap < lo || x - gap > hi) out.push([x, y]);
+    else { lo = Math.min(lo, x); hi = Math.max(hi, y); }
+  }
+  out.push([lo, hi]);
+  return out.sort((p, q) => p[0] - q[0]);
+}
+function vodRangesRemove(ranges, a, b) {
+  const out = [];
+  for (const [x, y] of ranges) {
+    if (y <= a || x >= b) { out.push([x, y]); continue; }
+    if (x < a) out.push([x, a]);
+    if (y > b) out.push([b, y]);
+  }
+  return out;
+}
+const vodRangeAt = (ranges, t) => ranges.find(([x, y]) => x <= t && t < y) || null;
+const vodRangesHas = (ranges, t) => !!vodRangeAt(ranges, t);
+
+// 照影片時間顯示：start ≤ t < end＋VOD_CUE_HOLD_S 的句子，依開始時間排序，最多 max 句（留最晚開始的）
+function vodCuesAt(cues, t, max) {
+  return cues.filter((c) => c.start <= t && t < c.end + VOD_CUE_HOLD_S).sort((a, b) => a.start - b.start).slice(-Math.max(1, max));
+}
+
+// 「等結果」的塊（依 seq 排序的 { seq, t0, t1, rate }）＋伺服器的 settled 位置 { seq, ms } → { chunks（還在等的）, moved（要搬到已定案的範圍）}
+// （修訂 1 的 R2）：位置之前的整塊搬走；位置落在一塊中間 → 搬前半、留後半
+function vodSettle(chunks, pos) {
+  const moved = [];
+  const rest = [];
+  for (const c of chunks) {
+    if (c.seq < pos.seq) { moved.push([c.t0, c.t1]); continue; }
+    if (c.seq === pos.seq && pos.ms > 0) {
+      const mid = Math.min(c.t1, c.t0 + (pos.ms / 1000) * c.rate);
+      if (mid > c.t0) moved.push([c.t0, mid]);
+      if (mid < c.t1) rest.push({ ...c, t0: mid });
+      continue;
+    }
+    rest.push(c);
+  }
+  return { chunks: rest, moved };
+}
+
+// 字幕庫（同一部影片、同一個目標語言；頁面存活期間在記憶體）{ cues: [{ start, end, src, dst, lang, k }], done（已定案範圍）, n（加入次數）}
+// 加一句：和舊句大半重疊（同一段重新辨識）→ 取代；超過 max 淘汰最早加入的，done 同步扣掉「它的起點到同一段裡下一句還留著的句子的
+// 起點（沒有下一句就到那段的結尾）」（修訂 1 的 R4；被淘汰的地方之後播到會重新辨識）
+function vodStoreAdd(store, cue, max = VOD_STORE_MAX) {
+  const overlap = (a, b) => Math.min(a.end, b.end) - Math.max(a.start, b.start);
+  const half = (a, b) => Math.min(a.end - a.start, b.end - b.start) / 2;
+  const cues = store.cues.filter((c) => !(overlap(c, cue) > 0 && overlap(c, cue) >= half(c, cue)));
+  cues.push({ ...cue, k: store.n + 1 });
+  let done = store.done;
+  while (cues.length > max) {
+    let i = 0;
+    for (let j = 1; j < cues.length; j++) if (cues[j].k < cues[i].k) i = j;
+    const [old] = cues.splice(i, 1);
+    const range = vodRangeAt(done, old.start);
+    if (!range) continue;
+    const next = cues.filter((c) => c.start > old.start && c.start < range[1]).sort((a, b) => a.start - b.start)[0];
+    done = vodRangesRemove(done, old.start, next ? next.start : range[1]);
+  }
+  return { cues, done, n: store.n + 1 };
 }
 
 // /poll 的回應 → { state, errorCode, cursor, items }（伺服器說這次沒有實例 → 多帶 noInstance: true）；形狀不對回 null
 // 暫定字幕（plans/imt-lite-live-interim.md）：伺服器有帶整數的 interimRev（這個會話啟用了暫定）才多帶 interimRev 與 interim
 // （null，或 { uttId, src, dst, lang, audioMs, whisperMs, firstSentAt }；形狀不對當 null）；項目的 uttId、firstSentAt、lastSentAt 有才帶
+// 一般影片（plans/imt-lite-vod-speech.md）：項目的 span（四個非負整數；不合法只丟這個欄位，不讓整份回應作廢）、settled（{ seq, ms }）、
+// flushed（非負整數）、暫定的 startSeq，合法才帶（舊伺服器、直播會話沒有這些鍵）
 function livePollView(j) {
   if (!isObj(j) || typeof j.state !== 'string' || !Number.isInteger(j.cursor) || !Array.isArray(j.items)) return null;
   const str = (v) => (typeof v === 'string' ? v : '');
   const num = (v) => (Number.isFinite(v) ? v : null);
+  const idx = (v) => Number.isInteger(v) && v >= 0;
   const items = [];
   for (const it of j.items) {
     if (!isObj(it) || !Number.isInteger(it.id)) return null;
     const o = { id: it.id, src: str(it.src), dst: str(it.dst), lang: str(it.lang), skipped: it.skipped === true, error: str(it.error), reason: str(it.reason) };
     if (Number.isInteger(it.uttId)) o.uttId = it.uttId;
     for (const k of ['firstSentAt', 'lastSentAt']) if (num(it[k]) !== null) o[k] = it[k];
+    const sp = it.span;
+    if (isObj(sp) && ['startSeq', 'startMs', 'endSeq', 'endMs'].every((k) => idx(sp[k]))) o.span = { startSeq: sp.startSeq, startMs: sp.startMs, endSeq: sp.endSeq, endMs: sp.endMs };
     items.push(o);
   }
   const out = { state: j.state, errorCode: str(j.errorCode), cursor: j.cursor, items };
@@ -4853,9 +4981,12 @@ function livePollView(j) {
     const x = j.interim;
     out.interimRev = j.interimRev;
     out.interim = isObj(x) && Number.isInteger(x.uttId) && typeof x.src === 'string'
-      ? { uttId: x.uttId, src: x.src, dst: str(x.dst), lang: str(x.lang), audioMs: num(x.audioMs), whisperMs: num(x.whisperMs), firstSentAt: num(x.firstSentAt) }
+      ? { uttId: x.uttId, src: x.src, dst: str(x.dst), lang: str(x.lang), audioMs: num(x.audioMs), whisperMs: num(x.whisperMs), firstSentAt: num(x.firstSentAt),
+        ...(idx(x.startSeq) ? { startSeq: x.startSeq } : {}) }
       : null;
   }
+  if (isObj(j.settled) && idx(j.settled.seq) && idx(j.settled.ms)) out.settled = { seq: j.settled.seq, ms: j.settled.ms };
+  if (idx(j.flushed)) out.flushed = j.flushed;
   return out;
 }
 
@@ -4936,13 +5067,22 @@ function liveNearSame(a, b, ra = a, rb = b) {
 // 原文已是目標語言的略過（reason target-lang）顯示一行原文；譯文和原文去掉空白與標點後相同也只顯示一行譯文；
 // 原文是 zh、目標也是中文（target）時，近似重複（liveNearSame）也只顯示一行譯文；其他略過（雜訊）不顯示
 function liveLinesAfter(lines, items, max, now, target) {
+  const add = [];
+  for (const it of items) { const l = liveLineOf(it, target); if (l) add.push({ ...l, at: now }); }
+  return lines.concat(add).filter((l) => now - l.at <= 15000).slice(-max);
+}
+
+// 一句（livePollView 的項目）→ 畫面上的一行 { src（小字原文，'' ＝不畫）, dst, lang }；不顯示（錯誤、雜訊略過、沒有譯文）回 null。
+// 規則見 liveLinesAfter（一般影片的字幕庫也用同一套）
+function liveLineOf(it, target) {
+  if (it.error || !(it.skipped ? it.reason === 'target-lang' && it.src.trim() : it.dst.trim())) return null;
+  if (it.skipped) return { src: '', dst: it.src, lang: it.lang };
   // 比對用：去掉空白與句首句尾、詞之間的標點；夾在英數之間的（2.5、1,000、let's）保留
   const bare = (s) => s.replace(/(?<![A-Za-z0-9])\p{P}+|\p{P}+(?![A-Za-z0-9])/gu, '').replace(/\s+/g, '');
-  const one = (it) => { const a = bare(it.src); const b = bare(it.dst); return a === b || (/^zh/.test(target) && it.lang === 'zh' && liveNearSame(a, b, it.src, it.dst)); };
-  const add = items.filter((it) => !it.error && (it.skipped ? it.reason === 'target-lang' && it.src.trim() : it.dst.trim()))
-    .map((it) => (it.skipped ? { src: '', dst: it.src, lang: it.lang, at: now }
-      : { src: one(it) ? '' : it.src, dst: it.dst, lang: it.lang, at: now }));
-  return lines.concat(add).filter((l) => now - l.at <= 15000).slice(-max);
+  const a = bare(it.src);
+  const b = bare(it.dst);
+  const one = a === b || (/^zh/.test(target) && it.lang === 'zh' && liveNearSame(a, b, it.src, it.dst));
+  return { src: one ? '' : it.src, dst: it.dst, lang: it.lang };
 }
 
 // 伺服器狀態 → { key（null＝正常出字）, fatal（停止、不自動重開）}
@@ -5551,8 +5691,24 @@ const pure = {
   liveLangsOf,
   liveNearSame,
   liveLinesAfter,
+  liveLineOf,
   liveStatusOf,
   liveIssueOf,
+  // YouTube 一般影片的語音字幕（純邏輯）
+  VOD_CAPTURE_LAG_S,
+  VOD_JOIN_GAP_S,
+  VOD_CUE_HOLD_S,
+  VOD_STORE_MAX,
+  VOD_MIN_CHUNK_SAMPLES,
+  VOD_IDLE_WAIT_MS,
+  VOD_FAST_RATE,
+  vodSpanToMedia,
+  vodRangesAdd,
+  vodRangesRemove,
+  vodRangesHas,
+  vodCuesAt,
+  vodSettle,
+  vodStoreAdd,
 };
 
 // ===========================================================================
