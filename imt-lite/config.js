@@ -666,17 +666,21 @@ const CONSERVATIVE_KEYS = Object.freeze({
   'live.enabled': false,
   'subtitles.primeVideo': false,
   'webpage.autoTranslate': false,
+  'webpage.continuous': false,     // 同網站換頁自動接著翻
+  'webpage.inlineReorder': false,  // 行內重排（出狀況時整個關掉用的開關）
   'input.shortcut': 'off',
   'write.shortcut': 'off',
   'live.shortcut': 'off',
 });
 
-// 清單型的鍵：值不合時只丟掉不合的項目，其餘照用（整個不是陣列＝沒有合格的項目 → 空清單）；超過上限留前面的
+// 清單型的鍵：值不合時只丟掉不合的項目，其餘照用；超過上限留前面的。
+// 網站清單寫成單一字串（"bank.example"）→ 那個字串當成一筆檢查（通過就是一筆的清單）；其他不是陣列的值 → 空清單
 const SITE_LIST_KEYS = Object.freeze([
   'general.disabledSites', 'floatingBall.hiddenSites', 'selection.blockedSites', 'input.blockedSites', 'write.blockedSites',
   'webpage.autoTranslateSites',
 ]);
-function keepValidItems(pathStr, list) {
+function keepValidItems(pathStr, value) {
+  const list = typeof value === 'string' && SITE_LIST_KEYS.includes(pathStr) ? [value] : value;
   if (!Array.isArray(list)) return [];
   if (pathStr === 'live.plamoGlossary') {
     const out = [];
@@ -703,6 +707,7 @@ const isListKey = (p) => SITE_LIST_KEYS.includes(p) || p === 'live.plamoGlossary
 // - 值不合：記憶體裡用替代值，每個鍵記一筆 { path, message, fallback }（不含值；呼叫端寫進 log）。替代值：
 //     清單型（網站清單、詞彙表）→ 只丟掉不合的項目（fallback 'items'）；CONSERVATIVE_KEYS → 保守值（'conservative'）；
 //     其餘（外觀、調校類）→ 預設值（'default'）。整塊換掉時，裡面的 CONSERVATIVE_KEYS 也用保守值
+//     （有開關因此被關掉 → 'default+conservative'）
 // - 用了替代值的鍵，檔案上的原值記在 preserved（[{ keys, value }]）：createConfigStore 存檔時寫回原值，
 //   除非那次存檔改到那個鍵（審查 S1：退回舊版的伺服器不會因為一次不相關的存檔，把新版寫的值換成舊版的預設）
 // - 通行碼缺或格式不對：仍然算錯（丟 ConfigError），不自動產生新的——換了通行碼，配對過的腳本全都會失效
@@ -750,9 +755,12 @@ function settleConfig(parsed, configPath) {
       } else {
         next = clone(def.value);
         fallback = 'default';
-        // 整塊換掉：裡面「關掉」性質的開關用保守值
+        // 整塊換掉：裡面「關掉」性質的開關用保守值（有開關因此被關掉 → default+conservative，說明裡寫清楚）
         for (const [ck, cv] of Object.entries(CONSERVATIVE_KEYS)) {
-          if (ck.startsWith(`${p}.`) && isPlainObject(next)) setAt(next, ck.split('.').slice(keys.length), cv);
+          if (!ck.startsWith(`${p}.`) || !isPlainObject(next)) continue;
+          const sub = ck.split('.').slice(keys.length);
+          if (getAt(next, sub).value !== cv) fallback = 'default+conservative';
+          setAt(next, sub, cv);
         }
       }
       setAt(merged, keys, next);
@@ -770,7 +778,8 @@ function settleConfig(parsed, configPath) {
 // 一筆替代值紀錄 → 給人看的說明（log 與 --check-config 共用；只有鍵名、原因與用了哪一種替代值，不含值）
 function describeFallback(w) {
   const how = w.fallback === 'conservative' ? '退到保守值（關掉／不用快捷鍵）'
-    : w.fallback === 'items' ? '只丟掉清單裡不合的項目、其餘照用' : '改用預設值';
+    : w.fallback === 'default+conservative' ? '整塊改用預設值，其中的開關已關閉（退到保守值）'
+      : w.fallback === 'items' ? '只丟掉清單裡不合的項目、其餘照用' : '改用預設值';
   return `${w.path} 不正確（${w.message}），這次${how}；檔案裡的原值不會被改掉`;
 }
 

@@ -20,8 +20,10 @@
     { "name": "IMT_DATA_DIR 用 //?/ 前綴 → 不認", "programDir": "C:\\src\\imt-lite", "envDataDir": "//?/C:/data", "releaseExists": false, "localAppData": null, "envRejected": true, "expect": { "dir": "C:\\src\\imt-lite", "source": "program" } },
     { "name": "IMT_DATA_DIR 最後一段以 . 結尾（.NET 會去掉、Node 不會）→ 不認", "programDir": "C:\\src\\imt-lite", "envDataDir": "D:\\imt-data.", "releaseExists": false, "localAppData": null, "envRejected": true, "expect": { "dir": "C:\\src\\imt-lite", "source": "program" } },
     { "name": "IMT_DATA_DIR 中間一段以空白結尾 → 不認", "programDir": "C:\\src\\imt-lite", "envDataDir": "D:\\imt data \\x", "releaseExists": false, "localAppData": null, "envRejected": true, "expect": { "dir": "C:\\src\\imt-lite", "source": "program" } },
-    { "name": "IMT_DATA_DIR 含 .. 段 → 不認", "programDir": "C:\\src\\imt-lite", "envDataDir": "D:\\data\\..\\x", "releaseExists": false, "localAppData": null, "envRejected": true, "expect": { "dir": "C:\\src\\imt-lite", "source": "program" } },
-    { "name": "IMT_DATA_DIR 含 . 段 → 不認", "programDir": "C:\\src\\imt-lite", "envDataDir": "D:/data/./x", "releaseExists": false, "localAppData": null, "envRejected": true, "expect": { "dir": "C:\\src\\imt-lite", "source": "program" } },
+    { "name": "IMT_DATA_DIR 含 .. 段 → 接受（Node 與 .NET 解析一致），照原樣用", "programDir": "C:\\src\\imt-lite", "envDataDir": "D:\\data\\..\\x", "releaseExists": false, "localAppData": null, "expect": { "dir": "D:\\data\\..\\x", "source": "env" } },
+    { "name": "IMT_DATA_DIR 含 . 段 → 接受，照原樣用", "programDir": "C:\\src\\imt-lite", "envDataDir": "D:/data/./x", "releaseExists": false, "localAppData": null, "expect": { "dir": "D:/data/./x", "source": "env" } },
+    { "name": "IMT_DATA_DIR 某段是 ... （以 . 結尾、但不是 . 或 ..）→ 不認", "programDir": "C:\\src\\imt-lite", "envDataDir": "D:\\data\\...\\x", "releaseExists": false, "localAppData": null, "envRejected": true, "expect": { "dir": "C:\\src\\imt-lite", "source": "program" } },
+    { "name": "IMT_DATA_DIR 某段是 .. 加空白 → 不認", "programDir": "C:\\src\\imt-lite", "envDataDir": "D:\\data\\.. \\x", "releaseExists": false, "localAppData": null, "envRejected": true, "expect": { "dir": "C:\\src\\imt-lite", "source": "program" } },
     { "name": "IMT_DATA_DIR 段落中間有 . 沒關係", "programDir": "C:\\src\\imt-lite", "envDataDir": "D:\\imt.data\\v1.2", "releaseExists": false, "localAppData": null, "expect": { "dir": "D:\\imt.data\\v1.2", "source": "env" } }
   ]
 }

@@ -47,7 +47,8 @@ namespace ImtTray
         // 1. IMT_DATA_DIR 是絕對路徑 → 照原樣用；2. 程式目錄有 release.json → %LOCALAPPDATA%\imt-lite\data（沒有 LOCALAPPDATA → 程式目錄）；
         // 3. 都沒有（git clone 的開發環境）→ 程式目錄
         // 「絕對路徑」只認磁碟代號＋斜線（C:\、C:/）與網路路徑（\\主機、//主機）；C:data、\data 不算（Path.IsPathRooted 會算，所以不用它）。
-        // 另外不認 \\?\、\\.\ 前綴（PowerShell 5.1 的 .NET 會丟例外）與某一段以 . 或空白結尾的路徑（.NET 會正規化掉、Node 不會）
+        // 另外不認 \\?\、\\.\ 前綴（PowerShell 5.1 的 .NET 會丟例外）與某一段名稱以 . 或空白結尾的路徑（.NET 會正規化掉、Node 不會）；
+        // 剛好是 . 或 .. 的段不算（兩邊解析成同一個路徑）
         public static bool IsAbsoluteDataDir(string p)
         {
             if (string.IsNullOrEmpty(p)) return false;
@@ -57,7 +58,8 @@ namespace ImtTray
             if (unc && p.Length >= 4 && (p[2] == '?' || p[2] == '.') && IsSlash(p[3])) return false;
             foreach (string seg in p.Split('\\', '/'))
             {
-                if (seg.Length > 0 && (seg[seg.Length - 1] == '.' || seg[seg.Length - 1] == ' ')) return false;
+                if (seg.Length == 0 || seg == "." || seg == "..") continue;
+                if (seg[seg.Length - 1] == '.' || seg[seg.Length - 1] == ' ') return false;
             }
             return true;
         }

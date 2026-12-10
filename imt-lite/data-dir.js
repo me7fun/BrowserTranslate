@@ -19,12 +19,13 @@ const RELEASE_MARKER = 'release.json';
 // 不認（兩份實作對同一個字串可能指到不同地方，或一邊能用一邊不能）：
 // - C:data（磁碟代號後沒有斜線）與 \data（沒有磁碟代號）：意思取決於目前目錄
 // - \\?\、\\.\ 前綴（含 //?/、//./）：Node 能用，Windows PowerShell 5.1 的 .NET 會丟例外
-// - 某一段以 . 或空白結尾（含 . 與 ..）：.NET 會把它正規化掉，Node 不會
+// - 某一段的名稱以 . 或空白結尾（例 data.、data 、...）：.NET 會把它正規化掉，Node 不會。
+//   剛好是 . 或 .. 的段不算（兩邊都解析成同一個路徑）
 function isAbsoluteDataDir(p) {
   if (typeof p !== 'string') return false;
   if (!(/^[A-Za-z]:[\\/]/.test(p) || /^[\\/]{2}[^\\/]/.test(p))) return false;
   if (/^[\\/]{2}[?.][\\/]/.test(p)) return false;
-  return !p.split(/[\\/]/).some((seg) => seg !== '' && /[. ]$/.test(seg));
+  return !p.split(/[\\/]/).some((seg) => seg !== '' && seg !== '.' && seg !== '..' && /[. ]$/.test(seg));
 }
 
 // IMT_DATA_DIR 有設（不是空字串）但不認 → true（伺服器與系統匣各記一行警告）

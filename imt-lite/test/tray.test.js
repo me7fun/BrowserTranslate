@@ -362,6 +362,18 @@ ConvertTo-Json -InputObject @($r) -Compress`);
   });
 });
 
+test('U3：案例表裡被接受、含 . 或 .. 段的 IMT_DATA_DIR，Node（path.win32.resolve）與 .NET（Path.GetFullPath）解析成同一個路徑', { skip: !win, timeout: 120000 }, async () => {
+  const { cases } = JSON.parse(fs.readFileSync(DATA_DIR_CASES, 'utf8'));
+  const dotted = cases.filter((c) => c.expect.source === 'env' && c.envDataDir.split(/[\\/]/).some((s) => s === '.' || s === '..'));
+  assert.ok(dotted.length >= 2, '案例表要有含 . 與 .. 段且被接受的列');
+  const list = path.join(root, 'dotted.json');
+  fs.writeFileSync(list, JSON.stringify(dotted.map((c) => c.envDataDir)));
+  const out = await ps(`
+$items = Get-Content -Raw -Encoding UTF8 '${list}' | ConvertFrom-Json
+ConvertTo-Json -InputObject @($items | ForEach-Object { [System.IO.Path]::GetFullPath($_) }) -Compress`);
+  assert.deepEqual(JSON.parse(out), dotted.map((c) => path.win32.resolve(c.envDataDir)));
+});
+
 test('S5：Logic.EnvDataDirRejected 和 data-dir.js 的 envDataDirRejected 對案例表每一筆結果相同', { skip: !win, timeout: 120000 }, async () => {
   const { cases } = JSON.parse(fs.readFileSync(DATA_DIR_CASES, 'utf8'));
   const out = await ps(`

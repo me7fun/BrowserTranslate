@@ -31,9 +31,10 @@ test('案例表涵蓋三種情況（IMT_DATA_DIR、有 release.json、都沒有�
 });
 
 test('isAbsoluteDataDir：只認「磁碟代號＋斜線」或網路路徑；\\\\?\\、\\\\.\\ 前綴與以 . 或空白結尾的段不認', () => {
-  for (const p of ['C:\\a', 'c:/a', 'D:\\', '\\\\nas\\share', '//nas/share', 'D:\\a.b\\c']) assert.equal(isAbsoluteDataDir(p), true, p);
+  // U3：剛好是 . 或 .. 的段照收（Node 與 .NET 解析一致）
+  for (const p of ['C:\\a', 'c:/a', 'D:\\', '\\\\nas\\share', '//nas/share', 'D:\\a.b\\c', 'D:\\a\\..\\b', 'D:\\a\\.\\b', 'D:/a/./b/..']) assert.equal(isAbsoluteDataDir(p), true, p);
   for (const p of ['', ' ', 'a', '.\\a', 'C:a', '\\a', '/a', null, undefined, 5,
-    '\\\\?\\C:\\data', '\\\\.\\C:\\data', '//?/C:/data', '//./C:/data', 'D:\\data.', 'D:\\data \\x', 'D:\\a\\..\\b', 'D:\\a\\.\\b', 'D:\\a\\ ']) {
+    '\\\\?\\C:\\data', '\\\\.\\C:\\data', '//?/C:/data', '//./C:/data', 'D:\\data.', 'D:\\data \\x', 'D:\\a\\...\\b', 'D:\\a\\.. \\b', 'D:\\a\\ ']) {
     assert.equal(isAbsoluteDataDir(p), false, String(p));
   }
 });

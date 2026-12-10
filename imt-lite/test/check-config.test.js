@@ -85,6 +85,16 @@ test('S2：輸出分得出哪些鍵退到保守值（關掉／off）、哪些清
   assert.doesNotMatch(line('general.theme'), /保守值/);
 });
 
+test('U2：整塊被替換、裡面的開關被關掉 → 輸出寫「整塊改用預設值，其中的開關已關閉」', async () => {
+  const dir = fs.mkdtempSync(path.join(root, 'block-'));
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ token: TOKEN, input: [] }));
+  const r = await run({ IMT_DATA_DIR: dir });
+  assert.equal(r.code, 0, r.out);
+  const line = r.out.split(/\r?\n/).find((l) => l.includes(' input ')) || '';
+  assert.match(line, /整塊改用預設值/, r.out);
+  assert.match(line, /開關已關閉/, r.out);
+});
+
 test('讀不進去（語法錯、通行碼缺或格式不對、內容不是物件）→ 結束碼 1 並印原因；不印通行碼、不改檔', async () => {
   const cases = [
     ['syntax', `{ "port": 8787, "token": "${TOKEN}" x }`, /不是合法的 JSON/],

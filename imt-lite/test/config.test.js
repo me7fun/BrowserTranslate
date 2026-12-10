@@ -1486,7 +1486,7 @@ test('webpage.autoTranslateSites：預設 []、新建檔寫入、公開設定帶
 
   const bad = freshPath('auto-sites-bad');
   fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), webpage: { autoTranslateSites: 'a.com' } }));
-  await loadsWithDefault(bad, 'webpage.autoTranslateSites', []);
+  await loadsWithDefault(bad, 'webpage.autoTranslateSites', ['a.com']);
   // 清單裡有一筆不合：只丟掉不合的那幾筆，其餘照用
   const badItem = freshPath('auto-sites-bad-item');
   fs.writeFileSync(badItem, JSON.stringify({ token: 'c'.repeat(64), webpage: { autoTranslateSites: ['ok.com', ''] } }));
@@ -1929,7 +1929,8 @@ test('S2：「關掉／排除」性質的鍵值不合 → 退到保守的那一�
   const { CONSERVATIVE_KEYS } = require('../config');
   assert.deepEqual(Object.keys(CONSERVATIVE_KEYS).sort(), [
     'floatingBall.enabled', 'image.enabled', 'input.enabled', 'input.shortcut', 'live.enabled', 'live.shortcut',
-    'selection.enabled', 'subtitles.primeVideo', 'userscriptAutoUpdate', 'webpage.autoTranslate', 'write.enabled', 'write.shortcut',
+    'selection.enabled', 'subtitles.primeVideo', 'userscriptAutoUpdate', 'webpage.autoTranslate', 'webpage.continuous', 'webpage.inlineReorder',
+    'write.enabled', 'write.shortcut',
   ]);
   const p = freshPath('s2');
   fs.writeFileSync(p, JSON.stringify({
@@ -1959,10 +1960,58 @@ test('S2：「關掉／排除」性質的鍵值不合 → 退到保守的那一�
   assert.equal(byPath['general.theme'], 'default');
 });
 
+test('U1：webpage.continuous、webpage.inlineReorder 寫錯 → 退成 false（保守值）', async () => {
+  const p = freshPath('u1-webpage');
+  fs.writeFileSync(p, JSON.stringify({ token: 'a'.repeat(64), webpage: { continuous: 'yes', inlineReorder: 1 } }));
+  const { config, warnings } = await loadOrCreateConfig(p);
+  assert.equal(config.webpage.continuous, false);
+  assert.equal(config.webpage.inlineReorder, false);
+  const byPath = Object.fromEntries(warnings.map((w) => [w.path, w.fallback]));
+  assert.equal(byPath['webpage.continuous'], 'conservative');
+  assert.equal(byPath['webpage.inlineReorder'], 'conservative');
+});
+
+test('U1：網站清單寫成單一字串 → 字串通過項目驗證就當成一筆的清單，不通過才變空；照樣記警告、檔案原值照樣保留', async () => {
+  const p = freshPath('u1-string-list');
+  const raw = { token: 'a'.repeat(64), general: { disabledSites: 'bank.example' }, selection: { blockedSites: ' work.example ' }, input: { blockedSites: '' }, write: { blockedSites: 5 } };
+  fs.writeFileSync(p, JSON.stringify(raw));
+  const { config, warnings, preserved } = await loadOrCreateConfig(p);
+  assert.deepEqual(config.general.disabledSites, ['bank.example']);
+  assert.deepEqual(config.selection.blockedSites, ['work.example'], '去頭尾空白（同一般清單的項目）');
+  assert.deepEqual(config.input.blockedSites, [], '空字串不通過項目驗證');
+  assert.deepEqual(config.write.blockedSites, [], '其他非陣列型別照舊變空清單');
+  const byPath = Object.fromEntries(warnings.map((w) => [w.path, w.fallback]));
+  for (const k of ['general.disabledSites', 'selection.blockedSites', 'input.blockedSites', 'write.blockedSites']) assert.equal(byPath[k], 'items', k);
+  const store = createConfigStore(p, config, { preserved });
+  await store.update({ general: { theme: 'dark' } });
+  const disk = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.equal(disk.general.disabledSites, 'bank.example');
+  assert.equal(disk.selection.blockedSites, ' work.example ');
+  assert.equal(disk.write.blockedSites, 5);
+});
+
+test('U2：整塊被替換而裡面的開關被強制關掉 → fallback 是 default+conservative，說明寫出「整塊改用預設值、其中的開關已關閉」；裡面沒有開關的整塊照舊是 default', async () => {
+  const { describeFallback } = require('../config');
+  const p = freshPath('u2-block');
+  fs.writeFileSync(p, JSON.stringify({ token: 'a'.repeat(64), input: [], selection: null, plamo: 'x' }));
+  const { config, warnings } = await loadOrCreateConfig(p);
+  assert.equal(config.input.enabled, false);
+  assert.equal(config.input.shortcut, 'off');
+  assert.equal(config.selection.enabled, false);
+  const byPath = Object.fromEntries(warnings.map((w) => [w.path, w]));
+  assert.equal(byPath.input.fallback, 'default+conservative');
+  assert.equal(byPath.selection.fallback, 'default+conservative');
+  assert.equal(byPath.plamo.fallback, 'default');
+  const text = describeFallback(byPath.input);
+  assert.match(text, /整塊改用預設值/);
+  assert.match(text, /開關已關閉/);
+  assert.doesNotMatch(describeFallback(byPath.plamo), /開關已關閉/);
+});
+
 test('S2：清單本身不是陣列 → 空清單（沒有合格的項目）；超過上限 → 留前面合格的', async () => {
   const p = freshPath('s2-list');
   const many = Array.from({ length: 510 }, (_, i) => `s${i}.com`);
-  fs.writeFileSync(p, JSON.stringify({ token: 'a'.repeat(64), general: { disabledSites: 'a.com' }, selection: { blockedSites: many } }));
+  fs.writeFileSync(p, JSON.stringify({ token: 'a'.repeat(64), general: { disabledSites: { site: 'a.com' } }, selection: { blockedSites: many } }));
   const { config } = await loadOrCreateConfig(p);
   assert.deepEqual(config.general.disabledSites, []);
   assert.deepEqual(config.selection.blockedSites, many.slice(0, 500));
