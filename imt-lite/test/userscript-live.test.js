@@ -2982,6 +2982,29 @@ test('一般影片（Codex 審 diff #2）：暫停時跟播畫面凍住——過
   assert.equal(cues(env).length, 0, '恢復後過了 15 秒照常淡出');
 });
 
+test('一般影片（R2 延伸）：辨識程式重啟（伺服器回 resetSeq）→ 重啟前送出、還沒定案的塊撤回，新的 worker 回報的 settled 不會把它們定案；重啟之後才送的塊照常定案；之後重播到撤回的那段會重新送音', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodChunk(env);                       // 第 0 塊：30–30.5（還沒定案）
+  await vodPoll(env, pollV(0));
+  await vodChunk(env);                       // 第 1 塊：30.5–31（還沒定案）
+  await vodPoll(env, pollV(0, [], { resetSeq: 2 }));   // 兩次取件之間 worker 重啟完成：狀態已回到 ready
+  await vodChunk(env);                       // 第 2 塊：31–31.5（重啟之後送的）
+  await vodPoll(env, pollV(0, [], { resetSeq: 2, settled: { seq: 3, ms: 0 } }));
+  key(env);
+  env.yt.video.currentTime = 31.05;
+  await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
+  vfeed(env, 1);
+  assert.equal(env.by('vod-state').filter((d) => d.to === 'align').length, 1, '重啟之後送的 31–31.5 照常定案：照時間顯示');
+  key(env);
+  env.yt.video.currentTime = 30.1;
+  await vodOn(env, { start: VOD_START({ sessionId: SID }) });
+  vfeed(env, 6);
+  assert.equal(env.by('vod-state').filter((d) => d.to === 'align').length, 1, '30.1 不算已定案');
+  assert.ok(env.requests.slice(-3).some((r) => r.path === CHUNK && r.body.sessionId === SID && r.body.seq === 0), '重啟前的那段：重新送音');
+  assert.equal(us.livePollView({ state: 'ready', cursor: 0, items: [], resetSeq: -1 }).resetSeq, undefined, '不合法的 resetSeq 不收');
+});
+
 test('一般影片（R3）：跳轉前送出、跳轉後才回來的句子不出現在新段的畫面，但進了字幕庫；拖回那裡 → 照時間顯示它', async () => {
   const env = vodEnv();
   await vodOn(env);

@@ -5008,6 +5008,7 @@ function livePollView(j) {
   }
   if (isObj(j.settled) && idx(j.settled.seq) && idx(j.settled.ms)) out.settled = { seq: j.settled.seq, ms: j.settled.ms };
   if (idx(j.flushed)) out.flushed = j.flushed;
+  if (idx(j.resetSeq)) out.resetSeq = j.resetSeq;   // 辨識程式重啟過：這之前送出的塊都不可靠
   return out;
 }
 
@@ -8979,7 +8980,7 @@ function startLive(diag) {
       // segT1／segRate＝這一段擷取到哪裡、用的倍速、pend＝伺服器收下但還沒定案的塊、log＝seq → 塊的影片時間、cutSeg＝要叫伺服器切斷的段號、
       // needStart＝會話不見了、等條件成立才重開、notice＝一次性提示、behindSeg＝已提示過辨識跟不上的段、inAd＝在廣告中
       mode: 'live', vodOk: null, capturing: false, seg: 0, rollSeg: -1, view: 'roll', jumped: false, lastT: null, segT1: 0, segRate: 1,
-      pend: [], log: noProto(), cutSeg: null, needStart: false, notice: null, behindSeg: -1, inAd: false };
+      pend: [], log: noProto(), cutSeg: null, needStart: false, notice: null, behindSeg: -1, inAd: false, resetSeq: 0 };   // resetSeq：伺服器說辨識程式重啟過，之後才有效的最小 seq
     run = x;
     return req('/api/settings', null, (r) => {
       if (run !== x) return undefined;
@@ -9100,7 +9101,7 @@ function startLive(diag) {
   // 新會話：伺服器支不支援（回應的 mode）；這個會話的塊紀錄、等結果的塊、切斷指令從頭來（seq 從 0 起算）；字幕庫換片或換目標語言才換新的
   function vodBegin(x, j) {
     x.vodOk = j.mode === 'vod';
-    Object.assign(x, { pend: [], log: noProto(), cutSeg: null, needStart: false });
+    Object.assign(x, { pend: [], log: noProto(), cutSeg: null, needStart: false, resetSeq: 0 });
     if (x.vodOk && !(vodStore && vodStore.id === x.id && vodStore.lang === view.targetLang)) vodStore = { id: x.id, lang: view.targetLang, cues: [], done: [], n: 0 };
     diag('live-mode', { mode: 'vod', server: x.vodOk ? 'vod' : 'legacy' });
   }
@@ -9286,7 +9287,7 @@ function startLive(diag) {
   // /chunk 回來：伺服器收下（沒拒收）的塊進「等結果」；拒收 → 每段提示一次辨識跟不上
   function vodChunkDone(x, c, seq, j) {
     if (j.dropped === true && x.behindSeg !== c.seg) { x.behindSeg = c.seg; vodNotice(x, 'vodBehind'); }
-    if (j.accepted === true && j.dropped !== true && Number.isFinite(c.t0)) x.pend.push({ seq, t0: c.t0, t1: c.t1, rate: c.rate, seg: c.seg });
+    if (j.accepted === true && j.dropped !== true && Number.isFinite(c.t0) && seq >= x.resetSeq) x.pend.push({ seq, t0: c.t0, t1: c.t1, rate: c.rate, seg: c.seg });
   }
 
   // 撤回一段（翻譯或辨識出錯的句子）：已定案與等結果的都拿掉，之後播到會重新辨識
@@ -9298,6 +9299,12 @@ function startLive(diag) {
   // /poll 回來（新伺服器）：settled 之前的「等結果」搬到已定案；flushed 清掉切斷指令；帶 span 的句子進字幕庫（出錯的撤回那段），
   // 只有目前跟播那一段的句子進跟播畫面（R3）。回要交給跟播畫面的項目
   function vodOnPoll(x, v) {
+    // 辨識程式重啟（伺服器的 resetSeq 變大）：這之前送出、還沒定案的塊撤回（已定案與字幕庫保留），之後的 settled 不能定案它們
+    if (v.resetSeq !== undefined && v.resetSeq > x.resetSeq) {
+      x.resetSeq = v.resetSeq;
+      x.pend = x.pend.filter((c) => c.seq >= v.resetSeq);
+      diag('vod-cut', { why: 'asr-restart' });
+    }
     if (v.settled) {
       const r = vodSettle(x.pend, v.settled);
       x.pend = r.chunks;

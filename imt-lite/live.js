@@ -72,7 +72,9 @@
 //   - 項目帶 span（這句在音訊裡的位置，worker 給的）：譯好、翻譯失敗、待翻溢出（LIVE_DROPPED）、辨識錯誤都帶。
 //   - /poll 帶 settled:{seq, ms}＝「這個位置之前的音訊都已經有結果」：worker 回報的位置（它之前的段都已送出結果或當靜音丟掉）
 //     與「還在翻譯或排隊的最早一句的 span 起點」較早的那個；worker 還沒回報就不帶。暫定（啟用時）多帶 startSeq（語段第一塊）。
-//   直播會話不帶 mode、seg、flushSeg、span、settled、flushed、startSeq 任何一個：請求照舊、回應與 worker 的輸入逐字相同。
+//   - worker 重啟過（狀態離開 ready）→ /poll 帶 resetSeq＝那時下一個 seq：之前送出還沒定案的塊都不可靠（緩衝已丟），
+//     新 worker 回報的 settled 只能定案 resetSeq 以後的塊（腳本據此撤回）。由狀態事件記下，兩次取件之間重啟完成也不會漏。
+//   直播會話不帶 mode、seg、flushSeg、span、settled、flushed、startSeq、resetSeq 任何一個：請求照舊、回應與 worker 的輸入逐字相同。
 //
 // 隱私：音訊只在記憶體；log 只印事件、毫秒數、位元組數、裝置、錯誤代碼與 token 數，不印原文、譯文、PCM、sessionId、通行碼。
 // 對外錯誤一律是固定代碼＋固定訊息的 HttpError。
@@ -563,6 +565,9 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     const s = active;
     // worker 不在 ready（崩潰重啟、閒置釋放、錯誤）：進行中的那句不會有定稿了 → 暫定當場清掉
     if (s && s.interim && st && st.state !== 'ready') { cancelInterimTranslation(s); setInterim(s, null); }
+    // 一般影片：worker 不在 ready（崩潰重啟、停掉）＝緩衝與還沒處理的音訊都沒了 → 這之前送出、還沒定案的塊都不可靠；
+    // 記下「之後才有效的最小 seq」，/poll 回 resetSeq（腳本撤回那些塊，新 worker 的 settled 不能定案它們）
+    if (s && s.valid && s.mode === 'vod' && st && st.state !== 'ready' && s.lastSeq + 1 > s.resetSeq) s.resetSeq = s.lastSeq + 1;
     wake(s);
   });
   if (plamo.events) plamo.events.on('state', () => wake(active));
@@ -784,7 +789,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       interimEnabled, metrics: interimEnabled || metrics, interim: null, interimRev: 0, interimCtl: null, interims: 0,
       lastFinalUtt: 0, uttMap: new Map(), uttNext: 0,
       // 一般影片（見檔頭）：mode＝live｜vod；workerPos＝worker 回報的 settled 位置；curJob＝翻譯中的那句
-      mode, workerPos: null, curJob: null,
+      mode, workerPos: null, curJob: null, resetSeq: 0,   // resetSeq：worker 重啟過時，之後才有效的最小 seq（0＝沒重啟過）
     };
     active = s;
     stats.sessions += 1;
@@ -884,6 +889,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       const settled = settledOf(s);
       if (settled) out.settled = settled;
       if (flushed !== undefined) out.flushed = flushed;
+      if (s.resetSeq > 0) out.resetSeq = s.resetSeq;
     }
     return out;
   }

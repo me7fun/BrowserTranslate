@@ -34,6 +34,7 @@ function fakeWhisper() {
     stop: () => {},
     onConfigChange: () => false,
     close: async () => {},
+    set(patch) { Object.assign(w.st, patch); w.events.emit('state', w.getStatus()); },
     // 新版 worker：result 一律帶 uttId／spawn／waitedMs／送出時間／span（manager 轉過來的樣子）
     result(session, text, uttId, span, extra = {}) {
       w.events.emit('result', { session, seq: 0, text, language: 'ja', languageProbability: 0.95, hint: null, detectedLanguage: 'ja', detectedProbability: 0.95,
@@ -226,6 +227,32 @@ test('一般影片會話（R2）：/poll 的 settled＝worker 回報的位置與
   assert.deepEqual((await s.poll(sessionId)).settled, { seq: 9, ms: 0 }, '不倒退');
   s.whisper.settled(2, 20, 0);
   assert.deepEqual((await s.poll(sessionId)).settled, { seq: 9, ms: 0 }, '別的會話的回報不收');
+});
+
+test('一般影片會話：辨識程式重啟（狀態離開 ready：崩潰重啟、停掉）→ /poll 帶 resetSeq＝重啟時下一個 seq（之前送出的塊都不可靠了）；之後再重啟只會變大；還沒送過塊時不帶；直播會話不帶', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({ mode: 'vod' });
+  s.whisper.set({ state: 'loading' });
+  s.whisper.set({ state: 'ready' });
+  assert.ok(!('resetSeq' in (await s.poll(sessionId))), '還沒送過塊：不帶');
+  for (let i = 0; i < 3; i++) s.chunk(sessionId, i, { seg: 1 });
+  s.whisper.set({ state: 'loading' });
+  s.whisper.set({ state: 'ready' });
+  assert.equal((await s.poll(sessionId)).resetSeq, 3, '重啟在兩次取件之間完成也看得到');
+  s.chunk(sessionId, 3, { seg: 1 });
+  s.whisper.settled(1, 4, 0);
+  let p = await s.poll(sessionId);
+  assert.deepEqual([p.resetSeq, p.settled], [3, { seq: 4, ms: 0 }]);
+  s.chunk(sessionId, 4, { seg: 1 });
+  s.whisper.set({ state: 'stopped' });
+  p = await s.poll(sessionId);
+  assert.equal(p.resetSeq, 5);
+  const live = setup(t);
+  const r = await live.started({});
+  live.chunk(r.sessionId, 0);
+  live.whisper.set({ state: 'loading' });
+  live.whisper.set({ state: 'ready' });
+  assert.deepEqual(Object.keys(await live.poll(r.sessionId)).sort(), PLAIN_KEYS, '直播：回應逐字不變');
 });
 
 test('一般影片會話＋暫定：暫定帶 startSeq（vod 才有）；flush 切出的定稿（同一個語段）清掉暫定、interimRev 加一；直播會話的暫定沒有 startSeq', async (t) => {
