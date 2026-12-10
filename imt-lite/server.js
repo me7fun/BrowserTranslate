@@ -42,6 +42,7 @@ const { createPlamoHost } = require('./plamo-host');
 const { createPlamoTranslator } = require('./plamo-translate');
 const { createComponents, createMaintenance, defaultRoot: defaultComponentsRoot } = require('./components');
 const { dataDirFromEnv, dataDirWarning } = require('./data-dir');
+const updateCheck = require('./update-check');
 
 const SHUTDOWN_WAIT_MS = 5000;
 const STATUS_BY_CODE = { QUEUE_FULL: 503, SHUTTING_DOWN: 503, ISOLATION_CHECK_FAILED: 503 };
@@ -312,6 +313,9 @@ async function createServer(options = {}) {
     // 不碰任何資料夾；直接執行本檔時 main() 給 %LOCALAPPDATA%\imt-lite。測試另外注入清單、spawn、https.get 等替身
     components: componentsOptions = {},
     minScriptVersion = MIN_SCRIPT_VERSION, // 只供測試：模擬「下限調高之後」（正式固定 MIN_SCRIPT_VERSION）
+    // 檢查更新（POST /api/update/check）：release.json 在 → 公開版（目前版本＝它的 version）；不在 → git clone（目前版本＝腳本版本）
+    releaseJsonPath = path.join(__dirname, 'release.json'),
+    updateCheck: updateCheckOptions = {}, // 只供測試：{ get（https.get 的替身）, timeoutMs }；網址固定是 update-check.js 的 LATEST_URL
   } = options;
   if (!parseScriptVersion(minScriptVersion)) throw new Error(`minScriptVersion 必須是 x.y.z：${minScriptVersion}`);
 
@@ -1014,6 +1018,40 @@ async function createServer(options = {}) {
     });
   }
 
+  // POST /api/update/check {}：設定頁「伺服器」分頁的「檢查更新」（plans/imt-lite-dist-stage3.md 3d）。
+  // 伺服器去查 GitHub 的 releases/latest（update-check.js），回 { current, latest, hasUpdate, isRelease }；換檔只由系統匣做，這裡不碰任何檔。
+  // 授權同其他設定 API（/api/* 不受腳本相容下限限制）；同時多個請求共用同一次查詢
+  let updateCheckInFlight = null;
+  async function readCurrentVersion() {
+    try {
+      const v = JSON.parse(await fs.promises.readFile(releaseJsonPath, 'utf8')).version;
+      if (updateCheck.isVersion(v)) return { current: v, isRelease: true };
+    } catch { /* 沒有 release.json：git clone */ }
+    return { current: await readUserscriptVersion(), isRelease: false };
+  }
+  async function handleUpdateCheck(req, res) {
+    apiAuth(req);
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (body !== undefined && (body === null || typeof body !== 'object' || Array.isArray(body))) {
+      throw new HttpError(400, 'INVALID_REQUEST', '請求內容必須是 JSON 物件（例如 {}）');
+    }
+    const cur = await readCurrentVersion();
+    if (!updateCheckInFlight) {
+      updateCheckInFlight = updateCheck.checkLatest({ get: updateCheckOptions.get, timeoutMs: updateCheckOptions.timeoutMs })
+        .finally(() => { updateCheckInFlight = null; });
+    }
+    let latest;
+    try {
+      latest = await updateCheckInFlight;
+    } catch (e) {
+      if (e instanceof updateCheck.UpdateCheckError) throw new HttpError(e.status, e.code, e.message);
+      throw e;
+    }
+    const hasUpdate = updateCheck.isVersion(cur.current) ? updateCheck.compareVersions(latest.version, cur.current) > 0 : true;
+    sendJson(res, 200, { current: cur.current, latest: latest.version, hasUpdate, isRelease: cur.isRelease });
+  }
+
   async function handlePutSettings(req, res) {
     apiAuth(req);
     security.requireJsonContentType(req);
@@ -1397,6 +1435,7 @@ async function createServer(options = {}) {
     '/api/components/install': { POST: componentsAction('install') },
     '/api/components/remove': { POST: componentsAction('remove') },
     '/api/components/cancel': { POST: componentsAction('cancel') },
+    '/api/update/check': { POST: handleUpdateCheck },
   };
 
   const activeHandlers = new Set();

@@ -5330,3 +5330,48 @@ test('側欄版本：不再寫死 0.1.0；brandVersion() 用 meta.userscriptVers
   run({ fns: ['validScriptVersion', 'brandVersion', 'renderBrandVersion'], env: { $: () => node, state: { meta: {} } } }, 'renderBrandVersion()');
   assert.deepEqual(node, { hidden: true, textContent: '' });
 });
+
+// ---------------------------------------------------------------------------
+// 伺服器分頁的「版本」一列與檢查更新（plans/imt-lite-dist-stage3.md 3d）：POST /api/update/check → { current, latest, hasUpdate, isRelease }
+// ---------------------------------------------------------------------------
+
+test('檢查更新：結果 → 說明文字（有新版：公開版叫人到右下角的圖示選「更新到 x.y.z」、git clone 給 git pull 的說明；沒有新版；回應看不懂）', () => {
+  const updateCheckText = run({ fns: ['validScriptVersion', 'updateCheckText'], env: { tk: tkId } }, 'updateCheckText');
+  assert.deepEqual(updateCheckText({ current: '1.0.0', latest: '1.2.0', hasUpdate: true, isRelease: true }), { key: 'upd.available', vars: { latest: '1.2.0' } });
+  assert.deepEqual(updateCheckText({ current: '1.0.0', latest: '1.2.0', hasUpdate: true, isRelease: false }), { key: 'upd.availableGit', vars: { latest: '1.2.0' } });
+  assert.deepEqual(updateCheckText({ current: '1.2.0', latest: '1.2.0', hasUpdate: false, isRelease: true }), { key: 'upd.upToDate', vars: { v: '1.2.0' } });
+  assert.deepEqual(updateCheckText({ current: null, latest: '1.2.0', hasUpdate: false, isRelease: false }), { key: 'upd.upToDate', vars: { v: '1.2.0' } });
+  for (const bad of [null, {}, { latest: '<b>1</b>', hasUpdate: true }, { latest: 3 }]) assert.deepEqual(updateCheckText(bad), { key: 'upd.badResponse', vars: null }, JSON.stringify(bad));
+  for (const k of ['upd.available', 'upd.availableGit', 'upd.upToDate', 'upd.badResponse', 'upd.checking', 'upd.failed', 'upd.current', 'upd.currentUnknown']) assert.ok(KEYS.includes(k), k);
+  const zh = I18N['zh-TW'];
+  assert.match(zh['upd.available'], /右下角/);
+  assert.match(zh['upd.available'], /「更新到 \{latest\}」/);
+  assert.match(zh['upd.availableGit'], /git pull/);
+  assert.match(I18N.en['upd.availableGit'], /git pull/);
+  assert.match(I18N.ja['upd.availableGit'], /git pull/);
+});
+
+test('檢查更新：「伺服器」分頁的狀態卡有版本一列（目前版本＋「檢查更新」按鈕）；按鈕送 POST /api/update/check；文字只用 textContent；切換語言時重畫', () => {
+  const btn = markupTag('upd-check');
+  assert.ok(btn.startsWith('<button '), '檢查更新要是按鈕');
+  assert.equal(attrOf(btn, 'type'), 'button');
+  markupTag('upd-current');
+  markupTag('upd-state');
+  const page = markup.slice(markup.indexOf('id="page-server"'));
+  assert.ok(page.indexOf('id="upd-check"') > 0 && page.indexOf('id="upd-check"') < page.indexOf('id="h-history"'), '在伺服器分頁的狀態卡裡');
+  const cu = /\n {2}async function checkUpdate\(\) \{[\s\S]*?\n {2}\}\n/.exec(mainCode);
+  assert.ok(cu, '找不到 checkUpdate()');
+  assert.match(cu[0], /api\('POST', '\/api\/update\/check', \{\}/);
+  assert.match(mainCode, /\$\('upd-check'\)\.addEventListener\('click', checkUpdate\)/);
+  const r = extractFn('renderUpdateRow');
+  assert.match(r, /\$\('upd-state'\)\.textContent = /);
+  assert.match(r, /\$\('upd-check'\)\.disabled = /, '進行中不能重複按');
+  assert.match(extractFn('applyUiLang'), /renderUpdateRow\(\);/);
+});
+
+test('檢查更新：伺服器回的每個錯誤碼都有三種語言的說明', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'update-check.js'), 'utf8');
+  const codes = [...new Set([...src.matchAll(/'(UPDATE_[A-Z_]+)'/g)].map((m) => m[1]))];
+  assert.ok(codes.length >= 6, codes.join(','));
+  for (const c of codes) for (const lang of LANGS) assert.ok(I18N[lang][`err.${c}`], `${lang} 少了 err.${c}`);
+});

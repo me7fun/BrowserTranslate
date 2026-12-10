@@ -1791,6 +1791,17 @@
               <div class="imt-row-text"><div class="imt-row-title" data-i18n="status.run"></div></div>
               <div class="imt-row-ctl"><span class="imt-badge is-wait" id="s-run"></span></div>
             </div>
+            <!-- 版本與檢查更新（3d）：伺服器只查 GitHub 上的最新版本，換檔由右下角的圖示做（renderUpdateRow()） -->
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="upd.title"></div>
+                <div class="imt-row-desc" id="upd-current"></div>
+                <div class="imt-row-desc" id="upd-state" role="status" aria-live="polite" hidden></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-btn" id="upd-check"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-refresh"/></svg><span data-i18n="upd.check"></span></button>
+              </div>
+            </div>
             <div class="imt-row">
               <div class="imt-row-text">
                 <div class="imt-row-title" data-i18n="status.port"></div>
@@ -2235,6 +2246,16 @@
       "status.refresh": "重新整理",
       "status.refreshing": "更新中…",
       "status.refreshed": "已更新",
+      "upd.title": "版本",
+      "upd.current": "目前版本 {v}",
+      "upd.currentUnknown": "目前版本不明",
+      "upd.check": "檢查更新",
+      "upd.checking": "正在檢查 GitHub 上的最新版本…",
+      "upd.upToDate": "已經是最新版（{v}）。",
+      "upd.available": "有新版 {latest}：到右下角的 imt-lite 圖示，按右鍵選「更新到 {latest}」。",
+      "upd.availableGit": "有新版 {latest}：這份是用 git clone 安裝的，請在專案資料夾執行 git pull，再重新啟動伺服器。",
+      "upd.badResponse": "GitHub 的回應看不懂，請稍後再試。",
+      "upd.failed": "檢查更新失敗：{msg}",
       "status.failed": "狀態更新失敗：{msg}",
       "badge.loading": "讀取中",
       "badge.ok": "正常",
@@ -2387,6 +2408,12 @@
       "error.generic": "發生錯誤（代碼 {code}）。",
       "error.http": "伺服器回應錯誤（HTTP {status}）。",
       "err.NETWORK": "連不上伺服器，請確認 imt-lite 伺服器有在執行。",
+      "err.UPDATE_NO_RELEASE": "GitHub 上還沒有發佈任何版本。",
+      "err.UPDATE_CHECK_FAILED": "GitHub 回應錯誤，請稍後再試。",
+      "err.UPDATE_CHECK_TIMEOUT": "連 GitHub 逾時，請確認網路後再試。",
+      "err.UPDATE_BAD_RESPONSE": "GitHub 的回應看不懂，請稍後再試。",
+      "err.UPDATE_UNEXPECTED_HOST": "GitHub 回應的網址不是預期的主機，已拒絕。",
+      "err.UPDATE_NETWORK": "連不上 GitHub，請確認網路後再試。",
       "err.REQUEST_TIMEOUT": "伺服器太久沒有回應，請確認 imt-lite 伺服器有在執行。",
       "err.BAD_RESPONSE": "伺服器回應的格式不正確。",
       "err.BAD_SETTINGS_RESPONSE": "伺服器回應的設定格式不正確。",
@@ -3138,6 +3165,16 @@
       "status.refresh": "Refresh",
       "status.refreshing": "Refreshing…",
       "status.refreshed": "Updated",
+      "upd.title": "Version",
+      "upd.current": "Current version {v}",
+      "upd.currentUnknown": "Current version unknown",
+      "upd.check": "Check for updates",
+      "upd.checking": "Checking the latest version on GitHub…",
+      "upd.upToDate": "You're on the latest version ({v}).",
+      "upd.available": "Version {latest} is available: right-click the imt-lite icon at the bottom right and choose \"更新到 {latest}\" (Update to).",
+      "upd.availableGit": "Version {latest} is available: this copy was installed with git clone. Run git pull in the project folder, then restart the server.",
+      "upd.badResponse": "Couldn't understand GitHub's response. Please try again later.",
+      "upd.failed": "Couldn't check for updates: {msg}",
       "status.failed": "Couldn't update status: {msg}",
       "badge.loading": "Loading",
       "badge.ok": "OK",
@@ -3290,6 +3327,12 @@
       "error.generic": "Something went wrong (code {code}).",
       "error.http": "The server returned an error (HTTP {status}).",
       "err.NETWORK": "Can't reach the server. Make sure imt-lite is running.",
+      "err.UPDATE_NO_RELEASE": "No version has been published on GitHub yet.",
+      "err.UPDATE_CHECK_FAILED": "GitHub returned an error. Please try again later.",
+      "err.UPDATE_CHECK_TIMEOUT": "GitHub took too long to respond. Check your network and try again.",
+      "err.UPDATE_BAD_RESPONSE": "Couldn't understand GitHub's response. Please try again later.",
+      "err.UPDATE_UNEXPECTED_HOST": "GitHub returned an address on an unexpected host, so it was rejected.",
+      "err.UPDATE_NETWORK": "Can't reach GitHub. Check your network and try again.",
       "err.REQUEST_TIMEOUT": "The server took too long to respond. Make sure imt-lite is running.",
       "err.BAD_RESPONSE": "The server's response was malformed.",
       "err.BAD_SETTINGS_RESPONSE": "The server returned settings in an invalid format.",
@@ -4041,6 +4084,16 @@
       "status.refresh": "更新",
       "status.refreshing": "更新中…",
       "status.refreshed": "更新しました",
+      "upd.title": "バージョン",
+      "upd.current": "現在のバージョン {v}",
+      "upd.currentUnknown": "現在のバージョンは不明です",
+      "upd.check": "更新を確認",
+      "upd.checking": "GitHub の最新バージョンを確認しています…",
+      "upd.upToDate": "最新バージョンです（{v}）。",
+      "upd.available": "新しいバージョン {latest} があります：右下の imt-lite アイコンを右クリックし、「更新到 {latest}」（更新）を選んでください。",
+      "upd.availableGit": "新しいバージョン {latest} があります：git clone でインストールしたコピーです。プロジェクトのフォルダーで git pull を実行し、サーバーを再起動してください。",
+      "upd.badResponse": "GitHub の応答を解釈できませんでした。しばらくしてからもう一度お試しください。",
+      "upd.failed": "更新を確認できませんでした：{msg}",
       "status.failed": "状態を更新できませんでした：{msg}",
       "badge.loading": "読み込み中",
       "badge.ok": "正常",
@@ -4193,6 +4246,12 @@
       "error.generic": "エラーが発生しました（コード {code}）。",
       "error.http": "サーバーがエラーを返しました（HTTP {status}）。",
       "err.NETWORK": "サーバーに接続できません。imt-lite サーバーが起動しているか確認してください。",
+      "err.UPDATE_NO_RELEASE": "GitHub にはまだバージョンが公開されていません。",
+      "err.UPDATE_CHECK_FAILED": "GitHub がエラーを返しました。しばらくしてからもう一度お試しください。",
+      "err.UPDATE_CHECK_TIMEOUT": "GitHub の応答がありません。ネットワークを確認してもう一度お試しください。",
+      "err.UPDATE_BAD_RESPONSE": "GitHub の応答を解釈できませんでした。しばらくしてからもう一度お試しください。",
+      "err.UPDATE_UNEXPECTED_HOST": "GitHub が想定外のホストのアドレスを返したため、拒否しました。",
+      "err.UPDATE_NETWORK": "GitHub に接続できません。ネットワークを確認してもう一度お試しください。",
       "err.REQUEST_TIMEOUT": "サーバーの応答がありません。imt-lite サーバーが起動しているか確認してください。",
       "err.BAD_RESPONSE": "サーバーの応答の形式が正しくありません。",
       "err.BAD_SETTINGS_RESPONSE": "サーバーが返した設定の形式が正しくありません。",
@@ -5283,6 +5342,7 @@
     compErr: null,        // 最近一次 GET /api/components 的錯誤（成功就清掉）
     compBusy: null,       // 送出中的 POST /api/components/*：{ id, action }
     compConfirm: null,    // 打開中的確認框：{ id, action }（install｜remove）
+    upd: null,            // 伺服器分頁的檢查更新：null｜{ busy }｜{ result }｜{ err }（renderUpdateRow）
     fatalErr: null        // 整頁錯誤畫面目前顯示的錯誤
   };
 
@@ -6807,6 +6867,43 @@
     node.hidden = !v;
   }
 
+  /* ================= 版本與檢查更新（伺服器分頁；plans/imt-lite-dist-stage3.md 3d） ================= */
+  // POST /api/update/check 的結果 { current, latest, hasUpdate, isRelease } → 說明（{ key, vars }）。
+  // 伺服器只查 GitHub 上的版本；換檔只由右下角的圖示做（公開版），git clone 的環境只給 git pull 的說明
+  function updateCheckText(r) {
+    var latest = validScriptVersion(r && r.latest);
+    if (!latest) return { key: tk('upd.badResponse'), vars: null };
+    if (r.hasUpdate !== true) return { key: tk('upd.upToDate'), vars: { v: validScriptVersion(r.current) || latest } };
+    return { key: r.isRelease === true ? tk('upd.available') : tk('upd.availableGit'), vars: { latest: latest } };
+  }
+  // state.upd：null（還沒按）｜{ busy: true }｜{ result }｜{ err }
+  function renderUpdateRow() {
+    var v = brandVersion(state.meta);
+    $('upd-current').textContent = v ? t('upd.current', { v: v }) : t('upd.currentUnknown');
+    var u = state.upd || {};
+    var node = $('upd-state');
+    var text = '';
+    if (u.busy) text = t('upd.checking');
+    else if (u.err) text = t('upd.failed', { msg: formatApiError(u.err) });
+    else if (u.result) { var x = updateCheckText(u.result); text = t(x.key, x.vars); }
+    $('upd-state').textContent = text;
+    setTitle(node, u.err ? serverText(u.err) : '');
+    node.hidden = !text;
+    $('upd-check').disabled = u.busy === true;
+  }
+  async function checkUpdate() {
+    if (state.upd && state.upd.busy) return;
+    state.upd = { busy: true };
+    renderUpdateRow();
+    try {
+      state.upd = { result: await api('POST', '/api/update/check', {}, 20000) };
+    } catch (err) {
+      state.upd = { err: err };
+    }
+    renderUpdateRow();
+  }
+  $('upd-check').addEventListener('click', checkUpdate);
+
   /* ================= 需重啟提示 ================= */
   // setRestart 改狀態（來源：最新一次的儲存回應或狀態回應）；renderRestart 只依狀態畫文字
   function setRestart(flag, configured, listening) {
@@ -6891,6 +6988,7 @@
     renderToken();
     renderRestart();
     renderUserscript();
+    renderUpdateRow();
     renderEnv(); // 環境頁（列的簽名含介面語言：語言沒變的列不重建）
     if (!changed) return;
     applyDocLang(true);
@@ -7991,6 +8089,7 @@
       renderImage(); // 同上（#image）
       renderLive(); // 同上（#live）
       renderBrandVersion();
+      renderUpdateRow();
       $('loader').hidden = true;
       // 第一次打開（這個瀏覽器沒按過「完成」）而且網址沒指定分頁 → 先到「開始使用」（換網址、不多一筆瀏覽紀錄）
       if (guideAutoShow(readGuideDone(), location.hash)) {
