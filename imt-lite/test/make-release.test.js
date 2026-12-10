@@ -73,6 +73,8 @@ test('打包成功：zip 名稱帶版本、內容和白名單完全一致（不�
   execFileSync(TAR, ['-xf', r.zipPath, '-C', ex]);
   const manifest = JSON.parse(fs.readFileSync(path.join(ex, 'release.json'), 'utf8'));
   assert.equal(manifest.version, '1.2.3');
+  // 3d：這一版的圖示會處理 staged 交易（install.ps1 已安裝時看目前那一版的這個欄位決定能不能直接更新）
+  assert.equal(manifest.updater, 1);
   assert.deepEqual(manifest.files.map((f) => f.path), [...new Set(want)].filter((f) => f !== 'release.json').sort());
   for (const f of manifest.files) assert.equal(fs.statSync(path.join(ex, ...f.path.split('/'))).size, f.size, f.path);
   const sha = crypto.createHash('sha256').update(fs.readFileSync(r.zipPath)).digest('hex');

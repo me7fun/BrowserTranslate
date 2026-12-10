@@ -7,7 +7,8 @@
 // - zip 的根目錄＝imt-lite 資料夾的內容（安裝後就是 %LOCALAPPDATA%\imt-lite\app\versions\<版本>\），
 //   另外放 repo 根目錄的 LICENSE、README.md、THIRD-PARTY.md（3c 才會寫；還沒有時打包前就明確報錯）與打包時產生的 release.json。
 // - install.ps1、uninstall.ps1、launch.vbs 本來就在 imt-lite 資料夾的最上層，所以在 zip 裡也在根目錄，不用搬。
-// - release.json：{ schema, version, files: [{ path, size }] }。version＝腳本的 @version（唯一的版本來源）；
+// - release.json：{ schema, version, updater, files: [{ path, size }] }。version＝腳本的 @version（唯一的版本來源）；
+//   updater＝UPDATER_PROTOCOL（這一版的系統匣會處理 staged 更新交易）；
 //   files 是 zip 裡除了 release.json 自己以外的每個檔（/ 分隔的相對路徑＋位元組數），安裝與更新解壓後用它核對完整。
 //   程式目錄裡有 release.json 就是公開版（data-dir.js 與 ImtTray.cs 的資料位置規則看它）。
 // - 打包前檢查：工作區沒有未提交的修改（--allow-dirty 跳過）、腳本版本格式、白名單上的檔都在。
@@ -48,6 +49,9 @@ const GLOBS = Object.freeze([
 const USERSCRIPT = Object.freeze({ to: 'userscript/translate.user.js', from: 'imt-lite/userscript/translate.user.js' });
 
 const MANIFEST_NAME = 'release.json';
+// release.json 的 updater：這一版的系統匣會處理更新交易（update.json 的 staged，plans/imt-lite-dist-stage3.md 3d）。
+// install.ps1 已安裝時看「目前裝著的那一版」有沒有這個欄位，沒有就不放新版（那一版的圖示不會套用，更新會永遠停在 staged）
+const UPDATER_PROTOCOL = 1;
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
 
 const toFs = (base, rel) => path.join(base, ...rel.split('/'));
@@ -202,7 +206,7 @@ function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, 
       fs.copyFileSync(toFs(repoRoot, f.from), dest);
     }
     const manifestFiles = files.map((f) => ({ path: f.to, size: fs.statSync(toFs(staging, f.to)).size }));
-    const manifest = { schema: 1, version, files: manifestFiles };
+    const manifest = { schema: 1, version, updater: UPDATER_PROTOCOL, files: manifestFiles };
     fs.writeFileSync(path.join(staging, MANIFEST_NAME), `${JSON.stringify(manifest, null, 2)}\n`);
     if (typeof hooks.beforeZip === 'function') hooks.beforeZip(staging);
 
@@ -267,7 +271,7 @@ function main(argv) {
 }
 
 module.exports = {
-  DOCS_3C, REQUIRED_FILES, GLOBS, USERSCRIPT, MANIFEST_NAME,
+  DOCS_3C, REQUIRED_FILES, GLOBS, USERSCRIPT, MANIFEST_NAME, UPDATER_PROTOCOL,
   readScriptVersion, expandWhitelist, checkPrivateStrings, compareListing, buildRelease,
 };
 

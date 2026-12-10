@@ -12,9 +12,11 @@
 #   之後的備份設定、停伺服器、切換、健康檢查、失敗回復全部由系統匣的更新交易做（tray\ImtTray.cs 的 Updater）。
 #   -NoStart：不啟動任何東西，只通知已經在跑的圖示；圖示沒在跑時，下次開啟圖示會先套用。
 #   上一次的更新還沒收尾（update.json 停在 switching／verifying／rollback-needs-restore）：不放新版，請先開圖示讓它處理完。
+#   目前裝著的那一版的 release.json 沒有 updater 欄位（那一版的圖示不會套用 staged）：不放新版、不動任何檔，請先移除再安裝（結束代碼 3）。
 # -ImportFrom：把舊資料夾（git clone 的 imt-lite）的 config.json 與 cache\ 複製到資料位置（%LOCALAPPDATA%\imt-lite\data\；已經有的檔不覆蓋）。
 # -NodeZip：用已經下載好的 Node zip（離線安裝；一樣驗寫死的 SHA-256）。-StartMenuDir：捷徑放哪個資料夾（預設開始功能表的「程式集」）。
-# 結束代碼：0＝完成（第一次安裝裝好、或已安裝時新版放好並交給系統匣）、1＝失敗（沒有裝上）、2＝拿不到更新鎖或上一次的更新還沒收尾。
+# 結束代碼：0＝完成（第一次安裝裝好、或已安裝時新版放好並交給系統匣）、1＝失敗（沒有裝上）、2＝拿不到更新鎖或上一次的更新還沒收尾、
+#   3＝目前安裝的版本不支援直接更新（要先移除）。
 # 被點來源（. .\install.ps1）時只定義函式、不執行（test/install.test.js 用）。
 param(
   [string]$ImportFrom,
@@ -44,6 +46,7 @@ function Get-InstallMessage([string]$Key) {
     'Staged' { return '已經放好新版，交給右下角的 imt-lite 圖示套用：它會停止伺服器、換成新版、確認正常；不正常會自動回到原本的版本。結果會顯示在圖示的通知。' }
     'StagedNoStart' { return '已經放好新版（-NoStart：沒有啟動任何東西）。圖示已經在跑就會馬上套用；沒在跑的話，下次開啟 imt-lite 圖示時套用。' }
     'BrokenCurrent' { return '安裝資料不完整（current.json 讀不懂）：請先執行 uninstall.ps1 移除，再重新安裝。' }
+    'NoUpdater' { return '目前安裝的版本不支援直接更新：請先執行 uninstall.ps1 移除（設定與可選元件可以保留），再執行這一份的 install.ps1 安裝。' }
   }
   return $Key
 }
@@ -252,6 +255,16 @@ function Get-TxnPhase([string]$Path) {
   try { return [string](Get-Content -Raw -Encoding UTF8 -LiteralPath $Path | ConvertFrom-Json).phase } catch { return 'unreadable' }
 }
 
+# 目前裝著的那一版（current.json 指到的資料夾）的圖示會不會處理 staged 交易：它的 release.json 有 updater（1 以上的整數）才算會。
+# 讀不到、沒有這個欄位（例如 3b 的版本：-ApplyStaged 只收下不做事）→ $false：放了新版也永遠停在 staged，所以不走更新
+function Test-InstalledUpdater($Paths, $Current) {
+  try {
+    $m = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path (Join-Path $Paths.Versions $Current.dir) 'release.json') | ConvertFrom-Json
+    $u = $m.updater
+    return (($u -is [int] -or $u -is [long]) -and $u -ge 1)
+  } catch { return $false }
+}
+
 # 這些階段的紀錄還在進行或等使用者回答，不可以覆蓋
 function Test-TxnPending([string]$Phase) { return $Phase -in @('switching', 'verifying', 'rollback-needs-restore') }
 
@@ -364,6 +377,11 @@ function Invoke-Install {
     $ImportFrom = (Resolve-Path -LiteralPath $ImportFrom).Path
   }
   if (-not $StartMenuDir) { $StartMenuDir = [Environment]::GetFolderPath('Programs') }
+  # 已經安裝、但目前那一版的圖示不會套用 staged 交易 → 什麼都不建（連更新鎖都不開），請使用者先移除再安裝
+  if (Test-Path -LiteralPath $paths.Current) {
+    $cur0 = Read-CurrentJson $paths.Current
+    if ($null -ne $cur0 -and -not (Test-InstalledUpdater $paths $cur0)) { Say (Get-InstallMessage 'NoUpdater'); return 3 }
+  }
 
   # 2. 拿更新鎖（整個安裝過程都拿著；已安裝時放好新版、寫完交易紀錄就放掉，交給系統匣）
   New-Item -ItemType Directory -Force -Path $paths.App | Out-Null
@@ -377,6 +395,7 @@ function Invoke-Install {
     if (Test-Path -LiteralPath $paths.Current) {
       $from = Read-CurrentJson $paths.Current
       if ($null -eq $from) { Say (Get-InstallMessage 'BrokenCurrent'); return 1 }
+      if (-not (Test-InstalledUpdater $paths $from)) { Say (Get-InstallMessage 'NoUpdater'); return 3 }
       if (Test-TxnPending (Get-TxnPhase $paths.Txn)) { Say (Get-InstallMessage 'UpdatePending'); return 2 }
     }
     Remove-Leftovers $paths

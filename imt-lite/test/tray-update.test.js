@@ -58,7 +58,7 @@ function writeRelease(dir, version, { files = releaseFiles(version), manifestVer
     list.push({ path: rel, size: Buffer.byteLength(content) });
   }
   if (tamper) tamper(list);
-  fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({ schema: 1, version: manifestVersion, files: list }, null, 2));
+  fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({ schema: 1, version: manifestVersion, updater: 1, files: list }, null, 2));
 }
 
 // 安裝後的目錄：app\versions\<dir>、current.json、launch.vbs；資料位置有 config.json（含假的通行碼）
@@ -602,6 +602,96 @@ $R = @{ u = ${R('$res')} }`);
   assert.equal(r.u.start, true);
   assert.deepEqual(listDir(path.join(L.app, 'versions')), ['1.0.0', '1.1.0']);
   assert.equal(exists(path.join(L.app, 'update.json')), false);
+});
+
+// ---------------------------------------------------------------------------
+// W2：拿不到更新鎖（安裝或移除在進行）時，Resume／RestoreConfig／交接逾時的回復都不做任何改動
+// （current.json、update.json、設定檔、設定備份、版本資料夾前後都一樣），提示等它結束後重新開啟圖示
+// ---------------------------------------------------------------------------
+
+// app 與資料位置的內容（路徑＋SHA-256；不含更新鎖檔）
+const TREE = `
+function Get-Tree {
+  $out = @()
+  foreach ($base in @($paths.App, $paths.DataDir)) {
+    Get-ChildItem -LiteralPath $base -Recurse -Force | Where-Object { $_.Name -ne 'update.lock' } | Sort-Object FullName | ForEach-Object {
+      if ($_.PSIsContainer) { $out += $_.FullName + '|d' } else { $out += $_.FullName + '|' + (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash }
+    }
+  }
+  return ($out -join "\`n")
+}
+function Lock-ByOther { New-Object IO.FileStream((Join-Path $paths.App 'update.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose) }
+`;
+
+test('W2：啟動時（Resume）拿不到更新鎖：照紀錄該回復的也不動任何檔、不啟動伺服器，提示等安裝或移除結束後重新開啟圖示（圖示退出）；鎖放掉後重開照常回復', { skip: !win, timeout: 150000 }, async () => {
+  const L = layout({ current: '1.1.0', versions: ['1.0.0', '1.1.0'] });
+  stagedTxn(L);
+  const t = readJson(path.join(L.app, 'update.json'));
+  t.phase = 'verifying';
+  t.handoff = { token: 'tok1', pid: 0, at: null };
+  fs.writeFileSync(path.join(L.app, 'update.json'), JSON.stringify(t));
+  const r = await sim(L, `${TREE}
+$before = Get-Tree
+$u = Lock-ByOther
+$res = Start-Launcher -Resume
+$after = Get-Tree
+$logBusy = @($global:S.log)
+$u.Dispose()
+$again = Start-Launcher
+$R = @{ same = ($before -eq $after); res = ${R('$res')}; ok = $res.Message.Contains('另一個安裝、移除或更新正在進行') -and $res.Message.Contains('重新開啟圖示'); logBusy = $logBusy; results = @($global:S.results) }`);
+  assert.equal(r.same, true, '拿不到鎖時 current.json、update.json、設定、版本資料夾都不變（連「已接手」都不寫）');
+  assert.equal(r.res.outcome, 'Skipped');
+  assert.equal(r.res.start, false, '不啟動伺服器');
+  assert.equal(r.res.exit, true, '圖示退出，等使用者重新開啟');
+  assert.equal(r.ok, true, r.res.message);
+  assert.deepEqual(r.logBusy.filter((x) => /^(stop|start|check|launch-resume)/.test(x)), [], '拿不到鎖時不停、不啟動、不檢查、不交接');
+  assert.deepEqual(r.results.slice(-2), ['L103(1.0.0):RolledBack', 'L102(1.1.0):HandedOff'], '鎖放掉後重開照常回復');
+});
+
+test('W2：還原設定（RestoreConfig）時拿不到更新鎖：不換設定檔、不動紀錄與版本資料夾、不啟動伺服器，提示稍後再試', { skip: !win, timeout: 150000 }, async () => {
+  const L = layout({ versions: ['1.0.0', '1.1.0'] });
+  stagedTxn(L);
+  const t = readJson(path.join(L.app, 'update.json'));
+  t.phase = 'rollback-needs-restore';
+  t.rollingBack = true;
+  t.backup = 'config.backup-1.0.0-20261211000000.json';
+  fs.writeFileSync(path.join(L.app, 'update.json'), JSON.stringify(t));
+  write(L.data, t.backup, JSON.stringify({ port: 8790, token: 'SECRET-TOKEN-should-not-leak-123', old: 1 }));
+  const r = await sim(L, `${TREE}
+$before = Get-Tree
+$u = Lock-ByOther
+$h = New-Host '1.0.0' 500; [void]$h.AcquireInstance.Invoke(0)
+$res = (New-Object ImtTray.Updater($paths, '1.0.0', $h)).RestoreConfig()
+$after = Get-Tree
+$u.Dispose()
+$R = @{ same = ($before -eq $after); res = ${R('$res')}; ok = $res.Message.Contains('另一個安裝、移除或更新正在進行'); log = @($global:S.log) }`);
+  assert.equal(r.same, true);
+  assert.equal(r.res.outcome, 'Skipped');
+  assert.equal(r.res.start, false);
+  assert.equal(r.ok, true, r.res.message);
+  assert.ok(!r.log.some((x) => /^(start|check):/.test(x)), r.log.join(' '));
+});
+
+test('W2：交接逾時、舊啟動器要自己回復時拿不到更新鎖：不改回 current.json、不動紀錄與版本資料夾、不啟動伺服器，提示等它結束後重新開啟圖示（圖示退出）', { skip: !win, timeout: 150000 }, async () => {
+  const L = layout({ versions: ['1.0.0', '1.1.0'] });
+  stagedTxn(L);
+  const r = await sim(L, `${TREE}
+$A = New-Running '1.0.0'
+# 新版的圖示起不來；交出去之後（舊啟動器已放掉更新鎖）移除腳本拿走了更新鎖
+$A.host.LaunchResume = [Action]{ $global:u = Lock-ByOther; $global:before = Get-Tree }
+$res = $A.upd.ApplyStagedNow()
+$after = Get-Tree
+$global:u.Dispose()
+$R = @{ same = ($global:before -eq $after); res = ${R('$res')}; ok = $res.Message.Contains('另一個安裝、移除或更新正在進行') -and $res.Message.Contains('重新開啟圖示')
+  cur = (Get-Content -Raw (Join-Path $paths.App 'current.json') | ConvertFrom-Json).dir; phase = (Get-Content -Raw (Join-Path $paths.App 'update.json') | ConvertFrom-Json).phase; running = $global:S.running }`);
+  assert.equal(r.same, true);
+  assert.equal(r.res.outcome, 'Skipped');
+  assert.equal(r.res.exit, true);
+  assert.equal(r.res.start, false);
+  assert.equal(r.ok, true, r.res.message);
+  assert.equal(r.cur, '1.1.0', 'current.json 留在交接時的樣子，下次開啟照紀錄回復');
+  assert.equal(r.phase, 'switching');
+  assert.equal(r.running, null, '不啟動伺服器');
 });
 
 // ---------------------------------------------------------------------------

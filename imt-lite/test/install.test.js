@@ -70,7 +70,7 @@ function fakeRelease(version = '1.2.3', { omit } = {}) {
     }
   };
   walk(dir, '');
-  fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({ schema: 1, version, files }, null, 2));
+  fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({ schema: 1, version, updater: 1, files }, null, 2));
   if (omit) fs.rmSync(path.join(dir, ...omit.split('/')));
   return { dir, files };
 }
@@ -309,11 +309,31 @@ test('改名成正式資料夾之後、寫 current.json 之前中斷：重跑不
 // 已經安裝（有 current.json）：不自己切換，放好新版、寫 update.json（staged，來源＝安裝腳本）、放掉鎖，交給系統匣套用（3d）
 // ---------------------------------------------------------------------------
 
-function installed(L, version = '1.2.3') {
+// updater：目前裝著的那一版 release.json 的 updater 欄位（1＝那一版的圖示會處理 staged 交易；null＝不寫這個欄位，例如 3b 版；'none'＝連 release.json 都沒有）
+function installed(L, version = '1.2.3', { updater = 1 } = {}) {
   write(L.app, 'current.json', `{"version":"${version}","dir":"${version}"}`);
   write(L.app, `versions/${version}/server.js`, '// installed');
+  if (updater !== 'none') {
+    const m = { schema: 1, version, files: [{ path: 'server.js', size: 13 }] };
+    if (updater !== null) m.updater = updater;
+    write(L.app, `versions/${version}/release.json`, JSON.stringify(m));
+  }
   write(L.app, 'launch.vbs', "' installed\n");
 }
+
+test('W1：目前裝著的版本的圖示不會處理 staged 交易（release.json 沒有 updater 欄位、或讀不到）→ 不放檔、不寫交易、結束代碼 3，說明要先移除（設定與可選元件可以保留）再安裝；整棵資料夾樹前後不變', { skip: !win, timeout: 240000 }, async () => {
+  const { dir } = fakeRelease('1.2.4');
+  for (const updater of [null, 'none']) {
+    const L = newLocal();
+    installed(L, '1.2.3', { updater });
+    const before = snapshot(L.local, L.sm);
+    const r = await install(dir, L);
+    assert.equal(r.code, 3, `${updater}: ${r.stdout}${r.stderr}`);
+    assert.deepEqual(snapshot(L.local, L.sm), before, `${updater}：不動任何檔（連更新鎖都不建）`);
+  }
+  const msg = await lib(INSTALL, `$m = Get-InstallMessage 'NoUpdater'; [string]($m.Contains('不支援直接更新') -and $m.Contains('uninstall.ps1') -and $m.Contains('保留'))`);
+  assert.equal(msg, 'True');
+});
 
 test('已經安裝、裝新版：放到 versions\\<新版>、寫 update.json（staged、來源 install、from＝目前版）；不改 current.json 與 launch.vbs、不切換；結束代碼 0、鎖已放掉', { skip: !win, timeout: 180000 }, async () => {
   const { dir, files } = fakeRelease('1.2.4');

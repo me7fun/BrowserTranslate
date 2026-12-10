@@ -5335,7 +5335,7 @@ test('側欄版本：不再寫死 0.1.0；brandVersion() 用 meta.userscriptVers
 // 伺服器分頁的「版本」一列與檢查更新（plans/imt-lite-dist-stage3.md 3d）：POST /api/update/check → { current, latest, hasUpdate, isRelease }
 // ---------------------------------------------------------------------------
 
-test('檢查更新：結果 → 說明文字（有新版：公開版叫人到右下角的圖示選「更新到 x.y.z」、git clone 給 git pull 的說明；沒有新版；回應看不懂）', () => {
+test('檢查更新：結果 → 說明文字（有新版：公開版叫人在右下角的圖示先選「檢查更新」再選「更新到 x.y.z」、git clone 給 git pull 的說明；沒有新版；回應看不懂）', () => {
   const updateCheckText = run({ fns: ['validScriptVersion', 'updateCheckText'], env: { tk: tkId } }, 'updateCheckText');
   assert.deepEqual(updateCheckText({ current: '1.0.0', latest: '1.2.0', hasUpdate: true, isRelease: true }), { key: 'upd.available', vars: { latest: '1.2.0' } });
   assert.deepEqual(updateCheckText({ current: '1.0.0', latest: '1.2.0', hasUpdate: true, isRelease: false }), { key: 'upd.availableGit', vars: { latest: '1.2.0' } });
@@ -5345,7 +5345,12 @@ test('檢查更新：結果 → 說明文字（有新版：公開版叫人到右
   for (const k of ['upd.available', 'upd.availableGit', 'upd.upToDate', 'upd.badResponse', 'upd.checking', 'upd.failed', 'upd.current', 'upd.currentUnknown']) assert.ok(KEYS.includes(k), k);
   const zh = I18N['zh-TW'];
   assert.match(zh['upd.available'], /右下角/);
-  assert.match(zh['upd.available'], /「更新到 \{latest\}」/);
+  // 圖示的「更新到 x.y.z」要等圖示自己按過「檢查更新」才會出現（伺服器查到的結果不會通知圖示）：先「檢查更新」再「更新到」
+  for (const lang of LANGS) {
+    const s = I18N[lang]['upd.available'];
+    assert.ok(s.includes('「檢查更新」') || s.includes('"檢查更新"'), `${lang}：要先叫人在圖示選「檢查更新」：${s}`);
+    assert.ok(s.indexOf('檢查更新') < s.indexOf('更新到 {latest}'), `${lang}：先「檢查更新」再「更新到」：${s}`);
+  }
   assert.match(zh['upd.availableGit'], /git pull/);
   assert.match(I18N.en['upd.availableGit'], /git pull/);
   assert.match(I18N.ja['upd.availableGit'], /git pull/);

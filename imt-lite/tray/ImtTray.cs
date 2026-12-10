@@ -1518,7 +1518,8 @@ namespace ImtTray
         public static string MenuBusy(string step) { return "更新：" + step; }
         public static string MenuNeedsRestore(string from) { return "更新沒有完成：" + from + " 讀不進現在的設定，伺服器沒有啟動"; }
         public const string LockBusy = "另一個安裝、移除或更新正在進行，這次先不更新；等它結束再試一次。";
-        public const string Pending = "上一次的更新還沒收尾，這次先不更新；請結束圖示再重新開啟，它會先把上一次的更新處理完。";
+        public const string LockBusyLater = "另一個安裝、移除或更新正在進行，這次先不處理；等它結束後重新開啟圖示。";
+        public const string Pending ="上一次的更新還沒收尾，這次先不更新；請結束圖示再重新開啟，它會先把上一次的更新處理完。";
         public const string ExternalServer = "連接埠被另一個伺服器（不是這個圖示啟動的）占用，沒辦法確認新版能不能正常啟動；請先關掉它";
         public static string UpToDate(string cur) { return "已經是最新版（" + (cur ?? "版本不明") + "）。"; }
         public static string Available(string v) { return "有新版 " + v + "：在右下角的 imt-lite 圖示選單選「" + MenuUpdateTo(v) + "」。"; }
@@ -1697,10 +1698,19 @@ namespace ImtTray
             return held != null;
         }
 
-        void TakeLockWait()
+        // 等更新鎖（上限 LockWaitMs）。回 false＝安裝或移除拿著：呼叫端這一輪不可以改任何檔（交易紀錄、current.json、設定、版本資料夾），
+        // 回 LockBusyResult，下次開啟圖示再照紀錄接著做
+        bool TakeLockWait()
         {
             if (held == null) held = UpdateLock.Wait(p.Lock, h.LockWaitMs, h.PollMs);
-            if (held == null) Log("等不到更新鎖（安裝或移除在進行？），照紀錄繼續");
+            if (held == null) Log("等不到更新鎖（安裝或移除在進行），這次先不處理，紀錄留著");
+            return held != null;
+        }
+
+        // exit：圖示要退出（放掉單一實例，等安裝或移除結束後重新開啟時接著做）；伺服器不啟動
+        static UpdateResult LockBusyResult(bool exit)
+        {
+            return UpdateResult.Of(UpdateOutcome.Skipped, UpdateText.LockBusyLater, null, false, exit);
         }
 
         void DropLock()
@@ -1950,7 +1960,7 @@ namespace ImtTray
 
             Log("新版的圖示 " + Seconds(h.HandoffTimeoutMs) + " 秒內沒有接手，自己回復");
             if (!Try(delegate { return h.AcquireInstance(5000); }, "拿回單一實例")) return Handed();
-            TakeLockWait();
+            if (!TakeLockWait()) return LockBusyResult(true);   // current.json 留在交接時的樣子，下次開啟照紀錄回復
             UpdateTxn now = Load();
             if (now == null) return Handed();
             return RollbackOwned(now, "新版的圖示 " + Seconds(h.HandoffTimeoutMs) + " 秒內沒有接手");
@@ -1966,7 +1976,6 @@ namespace ImtTray
             {
                 UpdateTxn t = Load();
                 if (t == null) return Nothing(true);
-                AckHandoff(t);
                 if (t.Terminal)
                 {
                     if (TakeLockNow()) Finalize(t);
@@ -1983,9 +1992,11 @@ namespace ImtTray
                     Discard(t);
                     return Nothing(true);
                 }
-                TakeLockWait();
+                // 拿到更新鎖才寫「已接手」、才動任何檔；拿不到 → 紀錄原樣留著、伺服器不啟動、圖示退出（交出來的一方等不到接手會自己退出）
+                if (!TakeLockWait()) return LockBusyResult(true);
                 t = Load();
                 if (t == null) return Nothing(true);
+                AckHandoff(t);
                 if (t.Terminal) { Finalize(t); return Nothing(true); }
                 if (t.Phase == UpdateTxn.Switching && resumeFlag && !t.RollingBack && IsMine(t.To)) return Forward(t);
                 if (t.Phase == UpdateTxn.NeedsRestore && IsMine(t.From))
@@ -2052,10 +2063,12 @@ namespace ImtTray
                 Step("rollback-launched");
                 if (WaitHandoff(t.HandoffToken)) return Handed();
                 if (!Try(delegate { return h.AcquireInstance(5000); }, "拿回單一實例")) return Handed();
+                string why = t.From.Version + " 的圖示 " + Seconds(h.HandoffTimeoutMs) + " 秒內沒有起來";
+                // 放掉單一實例讓下次開啟的（current.json 已經指回 From）接著回復；拿不到更新鎖就不寫紀錄，只回報
+                if (!TakeLockWait()) return UpdateResult.Of(UpdateOutcome.NotRecovered, UpdateText.NotRecovered(why), t.From.Version, false, true);
                 UpdateTxn now = Load();
                 if (now == null) return Handed();
-                now.RecoverError = t.From.Version + " 的圖示 " + Seconds(h.HandoffTimeoutMs) + " 秒內沒有起來";
-                // 放掉單一實例讓下次開啟的（current.json 已經指回 From）接著回復
+                now.RecoverError = why;
                 return NotRecovered(now, true);
             }
             Status("回復：檢查 " + t.From.Version + " 讀不讀得進現在的設定");
@@ -2086,7 +2099,7 @@ namespace ImtTray
         {
             try
             {
-                TakeLockWait();
+                if (!TakeLockWait()) return LockBusyResult(false);   // 設定與紀錄都不動；選單的「還原…」還在，稍後可以再按
                 UpdateTxn t = Load();
                 if (t == null || t.Phase != UpdateTxn.NeedsRestore || !IsMine(t.From)) return Nothing(false);
                 string backup = t.Backup == null ? null : Path.Combine(p.DataDir, t.Backup);
@@ -2226,7 +2239,7 @@ namespace ImtTray
                 case UpdateOutcome.UpToDate: Balloon(UpdateText.Title, r.Message, "Info"); break;
                 case UpdateOutcome.Skipped: Balloon(UpdateText.Title, r.Message, "Warning"); break;
                 case UpdateOutcome.Aborted: Balloon(UpdateText.TitleFailed, r.Message, "Warning"); break;
-                case UpdateOutcome.HandedOff: lock (lk) exitRequested = true; break;
+                case UpdateOutcome.HandedOff: break;
                 case UpdateOutcome.Committed:
                     lock (lk) { latest = null; needsRestoreFrom = null; }
                     Balloon(UpdateText.TitleUpdated, r.Message, "Info");
@@ -2237,13 +2250,14 @@ namespace ImtTray
                     break;
                 case UpdateOutcome.NotRecovered:
                     Balloon(UpdateText.TitleNotRecovered, r.Message, "Error");
-                    if (r.Exit) lock (lk) { exitRequested = true; exitMessage = r.Message; }
                     break;
                 case UpdateOutcome.NeedsRestore:
                     lock (lk) needsRestoreFrom = r.Version;
                     Balloon(UpdateText.TitleFailed, r.Message, "Error");
                     break;
             }
+            // 要退出：交給了另一個圖示（不用說明），或要讓下次開啟的接著做（拿不到更新鎖、交接失敗：退出前跳說明）
+            if (r.Exit) lock (lk) { exitRequested = true; if (r.Outcome != UpdateOutcome.HandedOff) exitMessage = r.Message; }
             if (r.StartServer)
             {
                 sup.SuspendAutoRestart(false);
