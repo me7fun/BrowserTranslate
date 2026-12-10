@@ -24,6 +24,7 @@ const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang 
 const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal, splitHtmlSentences, sameTags } = require('./plamo-translate');
 const { GOOGLE_MODEL } = require('./config');
 const { toHtml, fromHtml, looksSimplified } = require('./google-html');
+const { lookupUiWord } = require('./ui-words');
 
 const TASK = 'webpage';
 const PROMPT_VERSION = 'webpage-v3';
@@ -475,6 +476,7 @@ const sourceEditable = (src) => !!src && typeof src === 'object' && typeof src.t
 // 改過的譯文要通過的檢查（和命中快取時 readCachedText 的規則相同）。合格回 null；不合格回固定訊息
 // （只用固定字串與標記編號，不回填送出的文字）
 // 例外：Google 引擎讀快取時，帶 units、字沒翻而單位順序被換的譯文（movedOnly）會回原文——在這裡改成那樣的譯文存得進去，但顯示的是原文
+// 另一個例外：Google 引擎命中介面字對照表（ui-words.js）的那一筆，讀的時候用表、不用快取——在這裡改了存得進去，但顯示的是表的譯文
 function validateEditedText(src, text) {
   if (!sourceEditable(src)) return '這一筆的格式不能在這裡修改';
   if (typeof text !== 'string') return '譯文必須是文字';
@@ -1265,6 +1267,9 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
 //   沒送過任何塊就不記）與 epFallback=（從主端點退回免費端點的塊數；0 不記）。
 // - 片段（frag）：空白一律當沒翻成（Google 不懂「可以留空」）→ fallback。
 // - 位置類別（kind）：Google 不看，鍵照樣帶（和其他路徑同一套身分）。
+// - 常見介面短字對照表（ui-words.js，plans/imt-lite-ui-words.md）：目標 zh-TW、純文字（沒有 units／marks／frag）、kind 是 nav／button／label、
+//   整段剛好是表裡的字 → 在讀快取之前就用表的譯文（專有名稱回原文）：不讀快取、不送 Google、不寫快取，所以快取裡的舊錯譯也被蓋過。
+//   摘要行記 ui=（0 不記）；hits／misses 只算查了快取的段（ui＋hits＋misses＝去重後段數）。heading 與沒有 kind 的不套。
 // - 整批錯誤（GOOGLE_*、TIMEOUT、CANCELLED、SHUTTING_DOWN）→ 整個請求失敗（固定代碼）。不提供 progress／onProgress。
 // 回傳形狀與其他路徑相同：{ items, cached, retried, durationMs }；紀錄記一筆（model 'google'）。
 // 切片重送時每片的字數上限（html 的字數）：段落的一半，夾在 80 到 300 之間——片越大越通順，但至少要切得出兩片
@@ -1312,7 +1317,16 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
     const items = req.items.map((it) => ({ id: it.id, text: it.text }));
     return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
-  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang: req.targetLang, text: entries.get(u).text, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag, units: entries.get(u).units })]));
+  // 介面短字對照表：命中的段直接用表的譯文；其餘（cacheTexts）才建鍵、查快取
+  const uiFixed = new Map();
+  for (const u of texts) {
+    const e = entries.get(u);
+    const fixed = !e.units && !e.marks && e.frag !== true ? lookupUiWord(e.text, e.kind, req.targetLang) : null;
+    if (fixed !== null) uiFixed.set(u, fixed);
+  }
+  const ui = uiFixed.size;
+  const cacheTexts = texts.filter((u) => !uiFixed.has(u));
+  const keys = new Map(cacheTexts.map((u) => [u, paragraphKey({ model, targetLang: req.targetLang, text: entries.get(u).text, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag, units: entries.get(u).units })]));
   // 這一筆請求裡帶了原樣單位（asIs）的段數：只進摘要 log（看得出腳本有沒有送、伺服器有沒有收到）
   const asIsItems = req.items.filter((it) => Array.isArray(it.asIs) && it.asIs.length).length;
   const ctl = new AbortController();
@@ -1333,19 +1347,19 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
     let moved = 0;   // 字沒翻、只換了單位順序而改回原文的段數（第一次翻譯、切片重送與讀快取合計）
     const epStats = { pa: 0, free: 0, fallbacks: 0 };   // 三處 translateBatch 共用（google-translate.js 累計）
     try {
-      const translations = new Map();
+      const translations = new Map(uiFixed);
       const fallbackTexts = new Set();
-      const reads = await Promise.all(texts.map((u) => readCachedText(cache, keys.get(u), log, entries.get(u), entries.get(u).asIs)));
+      const reads = await Promise.all(cacheTexts.map((u) => readCachedText(cache, keys.get(u), log, entries.get(u), entries.get(u).asIs)));
       // 快取裡是「字沒翻、只換了單位順序」（movedOnly；readCachedText 已用 inlineOk 驗過結構）→ 回原文原樣、計入 moved（快取檔不改寫）
       reads.forEach((v, i) => {
         if (v === null) return;
-        const e = entries.get(texts[i]);
-        if (e.units && movedOnly(e.text, v, e.units)) { moved += 1; translations.set(texts[i], e.text); return; }
-        translations.set(texts[i], v);
+        const e = entries.get(cacheTexts[i]);
+        if (e.units && movedOnly(e.text, v, e.units)) { moved += 1; translations.set(cacheTexts[i], e.text); return; }
+        translations.set(cacheTexts[i], v);
       });
-      const missTexts = texts.filter((u) => !translations.has(u));
+      const missTexts = cacheTexts.filter((u) => !translations.has(u));
       misses = missTexts.length;
-      hits = texts.length - misses;
+      hits = cacheTexts.length - misses;
       if (ctl.signal.aborted) throw publicError({ code: 'CANCELLED' });
       if (missTexts.length) {
         if (!deps.google) throw Object.assign(new Error('no google'), { code: 'GOOGLE_UNAVAILABLE' });
@@ -1523,13 +1537,13 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
       finished = true;
       const durationMs = Date.now() - t0;
       const cached = misses === 0;
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${hant ? ` hant=${hant}` : ''}${hantFail ? ` hantFail=${hantFail}` : ''}${hantAgain ? ` hantAgain=${hantAgain}` : ''}${hantLeft ? ` hantLeft=${hantLeft}` : ''}${pieceRetry ? ` pieceRetry=${pieceRetry} pieceFixed=${pieceFixed}` : ''}${asIsItems ? ` asIs=${asIsItems}` : ''}${moved ? ` moved=${moved}` : ''} durationMs=${durationMs} result=ok cached=${cached}${googleEpFields(epStats)}`);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${hant ? ` hant=${hant}` : ''}${hantFail ? ` hantFail=${hantFail}` : ''}${hantAgain ? ` hantAgain=${hantAgain}` : ''}${hantLeft ? ` hantLeft=${hantLeft}` : ''}${pieceRetry ? ` pieceRetry=${pieceRetry} pieceFixed=${pieceFixed}` : ''}${asIsItems ? ` asIs=${asIsItems}` : ''}${moved ? ` moved=${moved}` : ''}${ui ? ` ui=${ui}` : ''} durationMs=${durationMs} result=ok cached=${cached}${googleEpFields(epStats)}`);
       history.add({ task: TASK, model, count, durationMs, cached, retried: false, ok: true });
       return { items: assembleItems(req.items, translations, fallbackTexts), cached, retried: false, durationMs };
     } catch (err) {
       finished = true;
       const pub = publicError(err, log);
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} durationMs=${Date.now() - t0} result=${pub.code}${googleEpFields(epStats)}`);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits}${ui ? ` ui=${ui}` : ''} durationMs=${Date.now() - t0} result=${pub.code}${googleEpFields(epStats)}`);
       if (pub.code !== 'CANCELLED') history.add({ task: TASK, model, count, durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(pub) });
       throw pub;
     }

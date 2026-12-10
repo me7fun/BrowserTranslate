@@ -676,3 +676,115 @@ test('Google 沒翻只換單位順序：只套 Google——Claude、PLaMo 讀到
   const outP = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: SIG, units: 6, kind: 'label' }] }, p.deps).promise;
   assert.deepEqual(outP.items, [{ id: 'a', text: SIG_SCRAMBLED, inline: true }]);
 });
+
+// 常見介面短字對照表（plans/imt-lite-ui-words.md）：Google、目標 zh-TW、純文字、kind 是 nav／button／label、整段剛好是表裡的字
+// → 讀快取之前就用表的譯文：不讀快取、不送 Google、不寫快取；摘要行記 ui=N（0 不記），在既有計數之後、durationMs= 之前
+const countGets = (deps) => {
+  const gets = [];
+  const get = deps.cache.get;
+  deps.cache.get = async (k) => { gets.push(k); return get(k); };
+  return gets;
+};
+
+test('Google 介面字表：整批都命中 → 不讀快取、不送 Google、不寫快取；cached:true；摘要行 ui=N、不記 ep=；專有名稱回原文', async () => {
+  const { deps, sets, calls, logs } = makeDeps();
+  const gets = countGets(deps);
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [
+    { id: 'a', text: 'Auto', kind: 'label' },
+    { id: 'b', text: 'Home', kind: 'nav' },
+    { id: 'c', text: ' Save ', kind: 'button' },
+    { id: 'd', text: 'ホーム', kind: 'nav' },
+    { id: 'e', text: 'YOUTUBE', kind: 'nav' },
+    { id: 'f', text: 'ＬＩＮＥ', kind: 'nav' },
+  ] }, deps).promise;
+  assert.deepEqual(out.items, [
+    { id: 'a', text: '自動' }, { id: 'b', text: '首頁' }, { id: 'c', text: '儲存' },
+    { id: 'd', text: '首頁' }, { id: 'e', text: 'YOUTUBE' }, { id: 'f', text: 'ＬＩＮＥ' },
+  ]);
+  assert.equal(out.cached, true);
+  assert.equal(calls.length, 0);
+  assert.equal(gets.length, 0, '不讀快取');
+  assert.equal(sets.length, 0, '不寫快取');
+  assert.match(infoLine(logs), / items=6 hits=0 misses=0 fallback=0 ui=6 durationMs=\d+ result=ok cached=true$/);
+  assert.equal(deps.history.list()[0].cached, true);
+});
+
+test('Google 介面字表：快取裡存著舊的錯譯（Auto→汽車）→ 照樣回表的譯文，沒有去讀快取，快取檔不改寫', async () => {
+  const { deps, store, sets, calls } = makeDeps();
+  const key = paragraphKey({ model: 'google', targetLang: 'zh-TW', text: 'Auto', kind: 'label' });
+  store.set(key, '汽車');
+  const gets = countGets(deps);
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Auto', kind: 'label' }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: '自動' }]);
+  assert.deepEqual(gets, [], '沒有去讀快取');
+  assert.equal(calls.length, 0);
+  assert.equal(sets.length, 0);
+  assert.equal(store.get(key), '汽車');
+});
+
+test('Google 介面字表：混合批次——表（批內重複只算一次）＋快取命中＋送 Google；Google 只收到沒命中的；ui=1 hits=1 misses=1、ep= 仍在行尾；moved= 之後才是 ui=；失敗行也記 ui=', async () => {
+  const stats = (fn) => ({ translateBatch: async (texts, opts) => { opts.stats.pa += 1; return fn(texts, opts); } });
+  const seen = [];
+  const d = makeDeps({ google: stats((texts) => { seen.push(texts); return texts.map((t) => `譯:${t}`); }) });
+  d.store.set(paragraphKey({ model: 'google', targetLang: 'zh-TW', text: 'Hello' }), '快取:Hello');
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [
+    { id: 'a', text: 'Auto', kind: 'label' },
+    { id: 'b', text: 'Auto', kind: 'label' },
+    { id: 'c', text: 'Hello' },
+    { id: 'd', text: 'World' },
+  ] }, d.deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: '自動' }, { id: 'b', text: '自動' }, { id: 'c', text: '快取:Hello' }, { id: 'd', text: '譯:World' }]);
+  assert.equal(out.cached, false);
+  assert.deepEqual(seen, [['World']]);
+  assert.deepEqual(d.sets.map((s) => s.v.data.text), ['譯:World'], '表的譯文不寫快取');
+  assert.match(infoLine(d.logs), / items=4 hits=1 misses=1 fallback=0 ui=1 durationMs=\d+ result=ok cached=false ep=pa$/);
+  // 同一批有 moved：ui= 接在 moved= 後面
+  const m = makeDeps({ google: stats((texts) => texts.map((t) => (t === toHtml(SIG) ? SIG_SCRAMBLED_HTML : `譯:${t}`))) });
+  const outM = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: SIG, units: 6, kind: 'label' }, { id: 'b', text: 'Dark', kind: 'button' }] }, m.deps).promise;
+  assert.deepEqual(outM.items, [{ id: 'a', text: SIG, inline: true }, { id: 'b', text: '深色' }]);
+  assert.match(infoLine(m.logs), / hits=0 misses=1 fallback=0 moved=1 ui=1 durationMs=\d+ result=ok cached=false ep=pa$/);
+  // 失敗行
+  const f = makeDeps({ google: { translateBatch: async (texts, opts) => { opts.stats.pa += 1; throw Object.assign(new Error('x'), { code: 'GOOGLE_UNAVAILABLE' }); } } });
+  await assert.rejects(translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Auto', kind: 'label' }, { id: 'b', text: 'World' }] }, f.deps).promise, (e) => e.code === 'GOOGLE_UNAVAILABLE');
+  assert.match(infoLine(f.logs), / items=2 hits=0 ui=1 durationMs=\d+ result=GOOGLE_UNAVAILABLE ep=pa$/);
+});
+
+test('Google 介面字表：不套用的情況照舊讀快取、送 Google、寫快取，摘要行沒有 ui=——heading、沒有 kind、帶 units、帶 marks、frag、目標不是 zh-TW', async () => {
+  const cases = [
+    { name: 'heading', targetLang: 'zh-TW', item: { text: 'Light', kind: 'heading' } },
+    { name: '沒有 kind', targetLang: 'zh-TW', item: { text: 'Auto' } },
+    { name: 'units', targetLang: 'zh-TW', item: { text: M(1, 'Home'), units: 1, kind: 'nav' } },
+    { name: 'marks', targetLang: 'zh-TW', item: { text: `${M(1, 'Home')} ${M(2, 'Menu')}`, marks: 2, kind: 'nav' } },
+    { name: 'frag', targetLang: 'zh-TW', item: { text: 'Save', frag: true, kind: 'button' } },
+    { name: 'en', targetLang: 'en', item: { text: 'Auto', kind: 'label' } },
+    { name: 'zh-CN', targetLang: 'zh-CN', item: { text: 'Auto', kind: 'label' } },
+  ];
+  for (const c of cases) {
+    const google = { translateBatch: async (texts) => texts.map((t) => t.replace(/Home|Menu|Light|Auto|Save/g, (w) => `譯${w}`)) };
+    const { deps, sets, logs } = makeDeps({ google });
+    const seen = [];
+    const orig = google.translateBatch;
+    google.translateBatch = async (texts, opts) => { seen.push(texts); return orig(texts, opts); };
+    const gets = countGets(deps);
+    const out = await translateWebpage({ targetLang: c.targetLang, items: [{ id: 'a', ...c.item }] }, deps).promise;
+    assert.equal(gets.length, 1, `${c.name}：讀了快取`);
+    assert.equal(seen.length, 1, `${c.name}：送了 Google`);
+    assert.equal(sets.length, 1, `${c.name}：寫了快取`);
+    assert.ok(!/表|自動|首頁|淺色|儲存/.test(out.items[0].text), `${c.name}：${out.items[0].text}`);
+    assert.ok(!/ ui=/.test(infoLine(logs)), `${c.name}：${infoLine(logs)}`);
+  }
+});
+
+test('Google 介面字表：只套 Google——Claude、PLaMo 讀到快取裡的譯文照舊（不換成表的譯文）', async () => {
+  const { deps, store, logs } = makeDeps({ models: { webpage: 'haiku' } });
+  deps.ensureIsolation = async () => {};   // 全部命中快取：不會呼叫 Claude
+  store.set(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'Auto', kind: 'label' }), '汽車');
+  const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Auto', kind: 'label' }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: '汽車' }]);
+  const p = makeDeps({ models: { webpage: 'plamo' } });
+  const fp = glossaryFingerprint(p.settings);
+  p.store.set(paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: 'Auto', plamoGlossary: fp, kind: 'label' }), '汽車');
+  const outP = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Auto', kind: 'label' }] }, p.deps).promise;
+  assert.deepEqual(outP.items, [{ id: 'a', text: '汽車' }]);
+  assert.ok(!logs.info.concat(p.logs.info).some((l) => / ui=/.test(l)));
+});
