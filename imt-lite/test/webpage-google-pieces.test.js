@@ -306,3 +306,229 @@ test('切片重送：某一片沒翻、只改了標籤寫法（屬性加引號�
   assert.deepEqual(out2.items, [{ id: 'a', text: SRC, fallback: true }]);
   assert.match(infoOf(d2.logs), /pieceRetry=1 pieceFixed=0/);
 });
+
+// ---- Google 切片自己的句界：縮寫、收尾引號、Yahoo!、引用編號（獨立審查重現的切錯）----
+const joinedOf = (ps) => ps.map((p) => p.text + p.sep).join('');
+const pairsOk = (h) => (h.match(/<a\b/g) || []).length === (h.match(/<\/a>/g) || []).length;
+// 片與片的交界（原字串裡的位置）
+const junctions = (ps) => { let at = 0; return ps.slice(0, -1).map((p) => (at += p.text.length + p.sep.length)); };
+function propsOk(html, ps) {
+  assert.equal(joinedOf(ps), html, '所有字都在');
+  assert.ok(ps.every((p) => pairsOk(p.text)), '每片標籤成對');
+}
+// frag 裡面（不含兩端）沒有交界
+function noCutIn(html, ps, frag) {
+  const p = html.indexOf(frag);
+  assert.ok(p >= 0, frag);
+  const bad = junctions(ps).filter((j) => j > p && j < p + frag.length);
+  assert.deepEqual(bad, [], `不在「${frag}」中間切：${JSON.stringify(ps.map((x) => x.text))}`);
+}
+
+test('Google 切句：縮寫（Dr.／U.S.／e.g.）與句號後接小寫字不算句界；真的句界照切', () => {
+  const html = 'The drug was first tested at the laboratory run by Dr. Edward Domino, who later described its <a i=2>dissociative</a> effects. '
+    + 'It was used by U.S. Army surgeons in the field. '
+    + 'Some sources, e.g. the manual, list other uses. '
+    + 'It ended. then something lowercase continued here. '
+    + 'Final sentence is here.';
+  const ps = splitHtmlSentences(html, 30);
+  propsOk(html, ps);
+  for (const frag of ['Dr. Edward', 'U.S. Army', 'e.g. the', 'ended. then']) noCutIn(html, ps, frag);
+  const js = junctions(ps);
+  for (const frag of ['effects. ', 'field. ', 'uses. ', 'here. ']) assert.ok(js.includes(html.indexOf(frag) + frag.length), `在「${frag}」後面切`);
+});
+
+test('Google 切句：日文收尾引號前不切（？」と）、Yahoo! 不單獨成片；句號後照切', () => {
+  const ja = '「本当にそれでいいのですか？」と何度も問いかけた。次の文です。';
+  const ps = splitHtmlSentences(ja, 10);
+  propsOk(ja, ps);
+  const js = junctions(ps);
+  assert.ok(!js.includes(ja.indexOf('？') + 1), `不在 ？ 和 」 之間切：${JSON.stringify(ps.map((x) => x.text))}`);
+  assert.ok(!js.includes(ja.indexOf('」') + 1), '不在 」 和 と 之間切');
+  assert.ok(js.includes(ja.indexOf('た。') + 2), '在 た。 後面切');
+
+  const yahoo = 'Yahoo!ニュースによると、明日は雨が降るそうです。次の文。';
+  const py = splitHtmlSentences(yahoo, 8);
+  propsOk(yahoo, py);
+  assert.ok(!py.some((p) => p.text === 'Yahoo!'), `沒有一片是 Yahoo!：${JSON.stringify(py.map((x) => x.text))}`);
+});
+
+test('Google 切句：句號後緊接引用編號（[n]）→ 算句尾、引用編號留在它那一句的片尾（英文、中日文）', () => {
+  const wiki = [1, 2, 3, 4].map((k) => `Sentence number ${k} talks about the word kettle, its long history in Old English and the languages around it.<a i=${k + 1} translate="no">[${k}]</a>`).join(' ');
+  const ps = splitHtmlSentences(wiki, Math.ceil(wiki.length / 2));
+  propsOk(wiki, ps);
+  assert.ok(ps.length >= 2, `切得出 2 片以上：${ps.length}`);
+  assert.ok(ps.every((p) => /\[\d\]<\/a>$/.test(p.text) && !p.text.startsWith('<a')), `引用編號在片尾：${JSON.stringify(ps.map((x) => x.text))}`);
+
+  const zh = '水壺是燒水的容器，通常由金屬製成。<a i=2 translate="no">[1]</a>現代的電熱水壺會自動斷電，相當安全。';
+  const pz = splitHtmlSentences(zh, 20);
+  propsOk(zh, pz);
+  assert.ok(pz.length >= 2);
+  assert.ok(pz[0].text.endsWith('[1]</a>') && !pz.some((p) => p.text.startsWith('<a')), `引用編號留在前一片：${JSON.stringify(pz.map((x) => x.text))}`);
+});
+
+test('Google 切句：句號後面緊接一般連結 → 照樣是句界（占位字元不當小寫字母）', () => {
+  const html = 'This is the end. <a i=2>The next</a> sentence starts here.';
+  const ps = splitHtmlSentences(html, 20);
+  propsOk(html, ps);
+  assert.equal(ps[0].text, 'This is the end.');
+  assert.equal(ps[0].sep, ' ');
+  const lower = 'This is the end. <a i=2>the next</a> sentence starts here.';
+  assert.equal(splitHtmlSentences(lower, 20)[0].text, 'This is the end.');
+});
+
+test('Google 切片重送：只有一句、句中有 Dr.（夠長）→ 不重送、維持 fallback', async () => {
+  const one = `The drug was first synthesized in 1962 and then tested at the laboratory run by Dr. Edward Domino, who later described its ${M(1, 'dissociative')} effects in a long paper that many ${M(2, 'researchers')} still cite in their work today`;
+  const loop1 = `${'這是用來測試的句子，'.repeat(6)}${M(1, '解離')}${M(2, '研究者')}`;
+  const g = fakeGoogle(one, toTag(loop1), (t) => good(t));
+  const { deps, sets, logs } = makeDeps(g);
+  const out = await translateWebpage({ items: [{ id: 'a', text: one, units: 2 }] }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: one, fallback: true }]);
+  assert.equal(g.calls.length, 1, '沒有重送');
+  assert.equal(sets.length, 0);
+  assert.ok(!/pieceRetry/.test(infoOf(logs)), infoOf(logs));
+});
+
+// ---- 切句規則的第二輪獨立審查：還會切在句中的地方（寧可少切）----
+// 只有一句（或句子都在引號／括號裡）→ 用小上限也只有一片
+const ONE_SENTENCE = [
+  // 1. 英文引述：!? 後面接小寫字
+  '"Are you sure?" she asked, looking at him.',
+  '"Stop!" he shouted across the room.',
+  '“Are you sure?” she asked, looking at him.',
+  '“Stop!” he shouted across the room.',
+  'Jeopardy! is an American game show created by Merv Griffin.',
+  // 3. 收尾引號後面接開頭括號／開頭引號
+  '新海誠は映画『君の名は。』（2016年）や<a i=1>『天気の子』</a>（2019年）などの作品で知られる。',
+  '彼女は映画『けいおん！』（2011年）に出演した声優である。',
+  '彼は「行くの？」「行かないの？」と繰り返し尋ねた。',
+  // 4. 引號／括號裡的句末標點；えっ！？と、モーニング娘。の
+  '彼は低い声で「え？なんで？」と<a i=1>何度も</a>聞き返し、困った顔をした。',
+  '東京（旧称は江戸。現在の首都）は日本最大の都市である。',
+  '他說：「我不去。你自己去吧。」然後就離開了房間。',
+  'アニメ「ラブライブ！サンシャイン!!」の主題歌を担当した。',
+  'えっ！？と驚いて、彼は立ち上がった。',
+  'モーニング娘。のメンバーとして活動を始めた。',
+  // 5. 英文句號：月份、首字大寫的短縮寫、Op./No.、figs./ch./sec.、fl./lit.、德文序數、俄文縮寫
+  'The attack on Oct. 7 killed many people.',
+  'He met Gov. Gavin Newsom and Sen. Bernie Sanders in Sacramento.',
+  'Piano Sonata Op. 27 No. 2 is popular.',
+  'See figs. 3 and 4, ch. 2, sec. 5 for details.',
+  "The poet (fl. 1200) wrote it; lit. 'big kettle' in Latin.",
+  'Im 19. Jahrhundert wurde der Kessel erfunden.',
+  'Am 3. Oktober 1990 wurde Deutschland wiedervereinigt, siehe Nr. 5 dort.',
+  'А. С. Пушкин родился в 1799 г. в Москве, т. е. в России.',
+  // 6. 刪節號、編號
+  'I... I do not know what to say.',
+  'Well... I never thought of that before.',
+  'Step 1. Open the box and remove it.',
+  // 7. 縮寫的字在單位裡、句號在外面
+  'Troops from the <a i=1>U.S</a>. Army and <a i=2>Dr</a>. Smith arrived.',
+  // 8. 引用編號在收尾引號前面
+  '彼は「それは事実だ。<a i=1>[1]</a>」と述べたという。',
+];
+
+test('Google 切句（第二輪）：英文引述、收尾引號接括號、引號括號內、縮寫／序數／刪節號、單位裡的縮寫、引號前的引用編號 → 不在句中切', () => {
+  for (const s of ONE_SENTENCE) {
+    const ps = splitHtmlSentences(s, 10);
+    propsOk(s, ps);
+    assert.equal(ps.length, 1, `只有一片：${JSON.stringify(ps.map((x) => x.text))}`);
+  }
+});
+
+test('Google 切句（第二輪）：沒有字母的單位（年份、數字）不是引用編號 → 不併進前一句，留在下一句開頭', () => {
+  for (const s of [
+    '初代は1998年に発表されている。<a i=1>2020</a>年には改良された続編が登場し、人気を集めた。',
+    '参加者は増え続けた。<a i=1>100</a>人以上が集まったという。',
+  ]) {
+    const ps = splitHtmlSentences(s, 10);
+    propsOk(s, ps);
+    assert.ok(ps.length >= 2, `切得出兩片：${JSON.stringify(ps.map((x) => x.text))}`);
+    assert.ok(ps.every((p) => !p.text.endsWith('</a>')) && ps[1].text.startsWith('<a i=1>'), `數字留在下一句開頭：${JSON.stringify(ps.map((x) => x.text))}`);
+  }
+});
+
+test('Google 切句（第二輪）：正面對照——一般的句界照切（中文、英文、句號前是一般連結）', () => {
+  const cases = [
+    ['這是第一句。這是第二句。這是第三句。', 8, 3],
+    ['第一句結束了。　第二句開始了。', 8, 2],
+    ['First sentence ends here. Second sentence starts now. Third one follows.', 30, 3],
+    ['Kettles are often made of <a i=3>copper</a>. They are common.', 20, 2],
+  ];
+  for (const [s, max, n] of cases) {
+    const ps = splitHtmlSentences(s, max);
+    propsOk(s, ps);
+    assert.equal(ps.length, n, JSON.stringify(ps.map((x) => x.text)));
+  }
+  assert.equal(splitHtmlSentences('Kettles are often made of <a i=3>copper</a>. They are common.', 20)[0].text, 'Kettles are often made of <a i=3>copper</a>.');
+});
+
+// ---- 驗收修正：中日文緊貼的縮寫、!? 後接括號／引述、直引號與 «»、„“、撇號、全形半形括號、短數字、德俄縮寫 ----
+const ONE_SENTENCE_3 = [
+  // 1. 縮寫緊貼在漢字、假名後面
+  '他是Dr. Smith的學生，後來成為教授。',
+  '彼はプロデューサーのDr. Dreと共作したアルバムを発表した。',
+  '這首歌由Mr. Children演唱並收錄於專輯中。',
+  '球隊對陣St. Louis Cardinals時落敗。',
+  '美國總統喬治W. 布希於2001年就任。',
+  '人気バンドMr. Childrenの曲である。',
+  // 2. 半形 !? 後面接開頭括號；併入收尾引號後不是整段結尾
+  'Airplane! (1980) is an American parody film.',
+  'Their film "Help!" (1965) was a big hit.',
+  'Who Wants to Be a Millionaire? (often shortened) is a game show.',
+  'Who Wants to Be a Millionaire?（often shortened）is a game show.',
+  '"Are you sure?" Mary asked, looking at him.',
+  '“Stop!” John shouted across the room.',
+  // 3. 引號深度：直雙引號、撇號、全形半形括號互通、表情的 (
+  '"I was wrong. It was a mistake," he said.',
+  '‘I don’t know. Maybe later,’ she said quietly.',
+  'In the ‘90s he wrote (see the note. It is long） many books.',
+  'Tokyo（formerly Edo. Now the capital) is the largest city.',
+  'He smiled :( and then said (quietly. Very quietly) goodbye.',
+  'Er sagte «Ich gehe. Du bleibst» und ging hinaus.',
+  'Er sagte „Ich gehe. Du bleibst“ und ging hinaus.',
+  // 5. 德文、俄文、英文縮寫
+  'Der sog. Kessel wurde 1900 erfunden.',
+  'Московский университет им. Ломоносова основан в 1755 году.',
+  'Los Angeles, Calif. Mayor Karen Bass spoke.',
+];
+
+test('Google 切句（驗收修正）：中日文緊貼的縮寫、!? 後接括號或收尾引號、直引號／«»／„“ 內、撇號、全形半形括號互通、德俄縮寫 → 不在句中切', () => {
+  const bad = [];
+  for (const s of ONE_SENTENCE_3) {
+    const ps = splitHtmlSentences(s, 10);
+    propsOk(s, ps);
+    if (ps.length !== 1) bad.push(ps.map((x) => x.text));
+  }
+  assert.deepEqual(bad, [], `只有一片：${JSON.stringify(bad)}`);
+  // 直引號內不切；引號關上後照切
+  const q = 'He said: "I will not go. You go yourself." Then he left the room.';
+  const pq = splitHtmlSentences(q, 10);
+  propsOk(q, pq);
+  noCutIn(q, pq, '"I will not go. You go yourself."');
+  assert.ok(junctions(pq).includes(q.indexOf('Then')), `引號關上後切：${JSON.stringify(pq.map((x) => x.text))}`);
+});
+
+test('Google 切句（驗收修正）：正面對照——年份結尾、中文、日文、維基引用編號、„“ 與直引號關上之後照切', () => {
+  const cases = [
+    ['The company was founded in 1998. It became public in 2004. The headquarters moved to Boston later.', 30, 3],
+    ['這是第一句。這是第二句。這是第三句。', 8, 3],
+    ['これは一つ目の文です。これは二つ目の文です。これは三つ目の文です。', 10, 3],
+    ['Er nannte es „schön“. Das war alles. Mehr sagte er nicht.', 15, 3],
+    ['He said "yes". Then he left. She stayed home.', 15, 3],
+    // 不計深度的：‘ 後接數字、表情 :(；全形半形括號互通（括號關上後照切）
+    ['In the ‘90s he wrote books. Then he stopped.', 15, 2],
+    ['He was sad :( today. Then he left.', 15, 2],
+    ['Tokyo（formerly Edo) is big. It is old.', 15, 2],
+    ['Tokyo (formerly Edo）is big. It is old.', 15, 2],
+  ];
+  for (const [s, max, n] of cases) {
+    const ps = splitHtmlSentences(s, max);
+    propsOk(s, ps);
+    assert.equal(ps.length, n, JSON.stringify(ps.map((x) => x.text)));
+  }
+  const wiki = [1, 2, 3, 4].map((k) => `Sentence ${k} is about kettles and their history.<a i=${k + 1} translate="no">[${k}]</a>`).join(' ');
+  const pw = splitHtmlSentences(wiki, 60);
+  propsOk(wiki, pw);
+  assert.equal(pw.length, 4, JSON.stringify(pw.map((x) => x.text)));
+  assert.ok(pw.every((p) => p.text.endsWith('</a>')));
+});

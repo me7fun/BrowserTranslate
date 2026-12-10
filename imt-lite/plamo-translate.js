@@ -208,12 +208,157 @@ function splitHtmlForPlamo(html, max) {
   return out;
 }
 
+// ---- Google 切片重送的句界（只給 splitHtmlSentences 用；PLaMo 的 sentenceAtoms 不動）----
+const G_CITE = '\u0001';   // 引用編號（[1]、[1][2]、*、†）
+const G_ATOM = '\u0002';   // 其他不能切開的成分（其餘連結、單一標籤、實體）
+const G_END_RE = /[。！？!?]/;
+const G_CLOSE_RE = /[」』）〕】》〉”’»"')\]]/;
+const G_NOT_AFTER_FULL_RE = /[とのっ、，]/;   // 全形句末標點後面接這些不算句界（えっ！？と、モーニング娘。の）
+const G_CITE_RE = /^(?:\[[^\[\]\p{L}]+\])+$|^[*†‡§¶]+$/u;
+// 計深度的引號／括號 → 種類（( 和（ 同一種；“ 在 „ 開著時當 „ 的收尾，其餘當開頭）；半形直雙引號另外切換內外
+const G_LOW9 = 10;   // „
+const G_OPEN_KIND = new Map([['「', 0], ['『', 1], ['（', 2], ['(', 2], ['〔', 3], ['【', 4], ['《', 5], ['〈', 6], ['“', 7], ['‘', 8], ['«', 9], ['„', G_LOW9]]);
+const G_CLOSE_KIND = new Map([['」', 0], ['』', 1], ['）', 2], [')', 2], ['〕', 3], ['】', 4], ['》', 5], ['〉', 6], ['”', 7], ['’', 8], ['»', 9]]);
+// 句號前的「詞」：有大小寫之分的文字（拉丁、西里爾、希臘）的連續字母與數字；漢字、假名、諺文不算（他是Dr. 的詞是 Dr）
+const G_TOKEN_RE = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Nd}]*$/u;
+const G_WORD_RE = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}]*$/u;
+const G_ABBR = new Set(['dr', 'mr', 'mrs', 'ms', 'prof', 'st', 'no', 'vs', 'etc', 'inc', 'ltd', 'co', 'jr', 'sr', 'fig', 'al', 'cf',
+  'approx', 'mt', 'gen', 'col', 'lt', 'sgt', 'capt', 'rev', 'vol', 'pp', 'ed', 'eds', 'est', 'ca',
+  'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec', 'gov', 'sen', 'rep', 'pres', 'maj', 'cmdr',
+  'adm', 'ft', 'corp', 'bros', 'ch', 'sec', 'figs', 'op', 'fl', 'lit', 'nos', 'eq', 'nr', 'str', 'ibid', 'viz', 'resp', 'incl',
+  'trans', 'esp', 'calif', 'messrs', 'assn',
+  'sog', 'vgl', 'inkl', 'zzgl', 'evtl', 'ggf', 'bzgl', 'engl', 'lat', 'geb', 'gest',
+  'им', 'ул', 'пл', 'проф', 'акад', 'св', 'см', 'др', 'тыс']);
+
+// 一個成分的文字（去標籤、還原實體；還原不了就當空的）
+const atomText = (m) => (/^</.test(m) && !/^<a\b/.test(m) ? '' : decodeText(m.replace(/<[^<>]*>/g, '')) || '');
+
+// 遮罩：每個不能切開的成分換成同長度的占位字元（不是字母、數字，不會被「縮寫」「下一字小寫」誤判）。
+// 回 { masked, byEnd }：byEnd＝成分結尾位置 → { from, text }（句號前緊貼成分時用）
+function googleMask(s) {
+  const byEnd = new Map();
+  const masked = s.replace(HTML_ATOM_RE, (m, off) => {
+    const text = atomText(m);
+    byEnd.set(off + m.length, { from: off, text });
+    const cite = /^<a\b/.test(m) && m.endsWith('</a>') && G_CITE_RE.test(text.trim());
+    return (cite ? G_CITE : G_ATOM).repeat(m.length);
+  });
+  return { masked, byEnd };
+}
+
+// 縮寫：只有一個字母；在 G_ABBR 表裡（不分大小寫）；或首字大寫而且不超過 4 個字母（Gov.、Capt.；代價是 IBM. 這種少切）
+function googleAbbr(word) {
+  const len = Array.from(word).length;
+  if (len === 0) return false;
+  return len === 1 || G_ABBR.has(word.toLowerCase()) || (/^\p{Lu}/u.test(word) && len <= 4);
+}
+
+// 句號（位置 i）前面的詞可不可以當句尾：前面是引用編號就跳過（可連續）；是一般成分就取它文字結尾的詞。
+// 1～2 位的純數字（19.、Step 1.）、縮寫 → 不可以；3 位以上的數字（年份）照一般的詞
+function googleWordEndsSentence(m, i, byEnd) {
+  let p = i;
+  while (p > 0 && m[p - 1] === G_CITE && byEnd.has(p)) p = byEnd.get(p).from;
+  const tail = p > 0 && m[p - 1] === G_ATOM && byEnd.has(p) ? byEnd.get(p).text : m.slice(Math.max(0, p - 64), p);
+  const tok = G_TOKEN_RE.exec(tail)[0];
+  if (/^\p{Nd}{1,2}$/u.test(tok)) return false;
+  return !googleAbbr(G_WORD_RE.exec(tok)[0]);
+}
+
+// 遮罩後的字串切成句子（含句末標點、併入的收尾引號／引用編號、緊接的空白）；接起來等於原字串。規則見 splitHtmlSentences
+function googleSentenceAtoms(m, byEnd) {
+  const atoms = [];
+  const n = m.length;
+  const open = new Array(G_LOW9 + 1).fill(0);   // 各種引號／括號的深度
+  let depth = 0;
+  let inQuote = false;   // 半形直雙引號：每遇到一個切換內外
+  const track = (idx) => {
+    const c = m[idx];
+    const prev = m[idx - 1] || '';
+    const after = m[idx + 1] || '';
+    if (c === '"') { inQuote = !inQuote; return; }
+    if (c === '’' && /\p{L}/u.test(prev) && /\p{L}/u.test(after)) return;   // 撇號（don’t）
+    if (c === '‘' && /\p{Nd}/u.test(after)) return;   // ‘90s
+    if ((c === '(' || c === ')') && /[:;]/.test(prev)) return;   // 表情 :( ;)
+    let kind = c === '“' && open[G_LOW9] > 0 ? G_LOW9 : G_CLOSE_KIND.get(c);
+    if (kind !== undefined) { if (open[kind] > 0) { open[kind] -= 1; depth -= 1; } return; }
+    kind = G_OPEN_KIND.get(c);
+    if (kind !== undefined) { open[kind] += 1; depth += 1; }
+  };
+  const isCloser = (c) => G_CLOSE_RE.test(c) || (c === '“' && open[G_LOW9] > 0);
+  const wsOrEnd = (c) => c === undefined || /\s/.test(c);
+  const nextWord = (k) => { let a = k; while (a < n && /\s/.test(m[a])) a += 1; return m[a] || ''; };
+  let start = 0;
+  let i = 0;
+  while (i < n) {
+    const c = m[i];
+    let end = -1;
+    if (c === '\n') end = i + 1;
+    else if (c === '.' || G_END_RE.test(c)) {
+      let j = i + 1;
+      if (c !== '.') while (j < n && G_END_RE.test(m[j])) j += 1;
+      // 收尾引號／括號與引用編號交替併入（「…だ。[1]」と）；併入的收尾照樣減深度
+      let k = j;
+      let closed = false;
+      while (k < n && (m[k] === G_CITE || isCloser(m[k]))) {
+        if (m[k] !== G_CITE) { closed = true; track(k); }
+        k += 1;
+      }
+      const next = m[k];
+      const half = /[!?]/.test(m.slice(i, j));
+      let ok = depth === 0 && !inQuote;
+      if (ok && c === '.') {
+        const w = nextWord(k);
+        ok = wsOrEnd(next) && m[i - 1] !== '.' && !/[\p{Ll}\p{N}]/u.test(w) && googleWordEndsSentence(m, i, byEnd);
+      } else if (ok && half) ok = closed ? nextWord(k) === '' : wsOrEnd(next) && !/[\p{Ll}(（]/u.test(nextWord(k));
+      else if (ok && closed) ok = wsOrEnd(next) && !/\p{Ll}/u.test(nextWord(k));
+      else if (ok) ok = !G_NOT_AFTER_FULL_RE.test(next || '');
+      if (!ok) { i = k; continue; }
+      end = k;
+    } else track(i);
+    if (end === -1) { i += 1; continue; }
+    while (end < n && /[ \t　]/.test(m[end])) end += 1;
+    atoms.push(m.slice(start, end));
+    start = end;
+    i = end;
+  }
+  if (start < n) atoms.push(m.slice(start));
+  return atoms;
+}
+
 // toHtml 的輸出只在句子之間切（Google 的切片重送用；plans/imt-lite-google-piece-retry.md）：相鄰的句子合併到不超過 max，
-// 比 max 長的句子自己一片——不在句子中間切（半句各自翻再接起來語序會錯，而且結構上驗不出來）。
-// 標籤對、實體裡面的標點不算切點（同 splitHtmlForPlamo 的遮法）。回 [{ text, sep }]，所有字都在
+// 比 max 長的句子自己一片——不在句子中間切（半句各自翻再接起來語序會錯，而且結構上驗不出來）。寧可少切：切不出兩片就不重送。
+// 遮罩：一整對 <a …>…</a> 的文字（去標籤、還原實體）是方括號包住而且裡面沒有字母（[1]、[12]、[1][2]），或整個是註腳符號
+// （* † ‡ § ¶）＝引用編號；其餘連結整對（年份、數字也算這種）、單一標籤（<br>）、實體＝一般成分。兩種各遮成同長度的非字母
+// 占位字元，裡面的標點不算切點、切點對得回原字串。
+// 深度：引號／括號 「」『』（）〔〕【】《》〈〉“”‘’«» 與 „“ 成對記深度（遇到對應的收尾減一，不小於 0）；半形 ( ) 與全形（）
+// 當同一種；半形直雙引號 " 每遇到一個切換「在引號內／外」。不計的：夾在兩個字母之間的 ’（撇號）、後面緊接數字的 ‘（‘90s）、
+// 表情 :( ;) 裡的括號、半形直單引號 '。在引號內或深度不是 0 都不是句界（併入收尾引號／括號後回到 0 算 0）。
+// 句界（每句含緊接的空格／tab／全形空白）：
+// - 換行之後。
+// - 句末標點 。！？!?（連續的算一個）：收尾引號／括號 」』）〕】》〉”’»"')]（„ 開著時含 “）與引用編號交替併入，併完要在引號外、深度 0；然後
+//   - 標點裡有半形 ! ? → 有併入收尾引號／括號時只有後面是整段結尾才算（"Are you sure?" Mary asked 不切）；沒有併入時後面是結尾或空白，
+//     而且空白後的下一個字不是小寫字母、不是開頭括號 (（ 才算（Jeopardy! is、Airplane! (1980) 不切）；
+//   - 全是全形、有併入收尾 → 後面是結尾或空白，而且空白後的下一個字不是小寫字母才算；
+//   - 全是全形、沒併入收尾 → 算，但下一個字是 と の っ 、 ， 時不算（えっ！？と、モーニング娘。の）。
+// - 英文句號 .：同樣併入，而且全部成立才算——在引號外、深度 0；後面是結尾或空白；前一個字不是 .（... 不切）；空白後的下一個字
+//   不是小寫字母（任何文字系統）、不是數字（Oct. 7、Op. 27）；句號前的詞不是縮寫、也不是 1～2 位的純數字（19.、Step 1.；3 位以上
+//   的年份照一般的詞）。詞＝緊貼句號的有大小寫之分的文字（拉丁、西里爾、希臘）的連續字母，漢字、假名、諺文不算（他是Dr. 的詞是 Dr）；
+//   縮寫＝只有一個字母、在 G_ABBR 表裡（不分大小寫）、或首字大寫且不超過 4 個字母。句號前緊貼引用編號 → 跳過它看前面的字
+//   （cauldron[1]. The 照切）；緊貼一般成分 → 用它文字結尾的詞判斷（<a>U.S</a>. 、<a>Dr</a>. 不切；<a>copper</a>. They 照切）。
+// - ．和 … 不算句末標點。
+// 已知不處理：
+// - 會多切：! ? 後面接大寫字的專名（Yahoo! News）、全形句末標點後面接 と の っ 以外的專名；縮寫表以英文為主，另有少數德文、
+//   俄文，表外的其他語言縮寫（後面接大寫字時）會被當成句尾；拉丁、西里爾、希臘以外的文字的單一字母縮寫與姓名縮寫（阿拉伯文
+//   د. محمد、希伯來文 א. ב. יהושע、亞美尼亞文）會被當成句尾；三位數以上的序數後面接大寫字（德文 100. Geburtstag、克羅埃西亞文
+//   1991. Hrvatska）會被當成句尾；‘ 後面接數字開頭的引述（‘9/11 changed everything. Nothing was the same,’）、冒號或分號後面
+//   緊接的括號（He wrote:(see appendix. It is long)）不計深度，裡面的句子照切。
+// - 會少切：引號或括號裡的句子不切；開了沒關的引號／括號、落單的直雙引號之後整段不切；用 ” 關 „ 的寫法（波蘭、匈牙利、羅馬尼亞、
+//   克羅埃西亞文）與 »…« 的寫法（德文、丹麥文書籍體）認不出收尾，之後整段不切；句尾是首字大寫的短詞（不超過 4 個字母，
+//   例 …by IBM. The）、1～2 位數字，或下一句以數字開頭的不切；。」後面直接接下一句不切。
+// 回 [{ text, sep }]，所有字都在、每片的標籤成對
 function splitHtmlSentences(html, max) {
   const s = String(html || '');
-  const masked = s.replace(HTML_ATOM_RE, (m) => 'x'.repeat(m.length));
+  const { masked, byEnd } = googleMask(s);
   const out = [];
   let from = 0;
   let pos = 0;
@@ -225,7 +370,7 @@ function splitHtmlSentences(html, max) {
     else out.push({ text: body, sep: ws });
     from = to;
   };
-  for (const a of sentenceAtoms(masked)) {
+  for (const a of googleSentenceAtoms(masked, byEnd)) {
     if (pos > from && pos - from + a.length > max) push(pos);
     pos += a.length;
   }
