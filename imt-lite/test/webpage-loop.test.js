@@ -93,7 +93,7 @@ test('inlineOk／marksOk：真實的 Kettle 繞圈輸出（12 對標記都在）
 });
 
 test('Google 路徑：回來的是繞圈譯文 → 那段 fallback、不寫快取、log 記 inlineFail；同批其他段照常', async () => {
-  const google = { translateBatch: async (texts, opts) => texts.map((t) => (opts.format === 'html' ? toTag(KETTLE_LOOP) : `譯:${t}`)) };
+  const google = { translateBatch: async (texts) => texts.map((t) => (t === 'Plain' ? `譯:${t}` : toTag(KETTLE_LOOP))) };
   const { deps, sets, logs } = makeDeps({ google });
   const out = await translateWebpage({ items: [{ id: 'a', text: KETTLE_SRC, units: 12 }, { id: 'b', text: 'Plain' }] }, deps).promise;
   assert.deepEqual(out.items, [{ id: 'a', text: KETTLE_SRC, fallback: true }, { id: 'b', text: '譯:Plain' }]);

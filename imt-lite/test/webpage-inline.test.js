@@ -633,16 +633,15 @@ test('PLaMo＋設定關著：整批都帶 units → 完全不啟動翻譯（沒�
   assert.deepEqual(plain.items, [{ id: 'b', text: '譯:Plain' }]);
 });
 
-test('Google（改送 html 後收 units）：帶 units 的段落用 html 送 Google、合格 → inline:true、寫快取、不帶 noInline；純文字段另送文字模式', async () => {
+test('Google（改送 html 後收 units）：帶 units 的段落用 html 送 Google、合格 → inline:true、寫快取、不帶 noInline；純文字段也併在同一筆 html', async () => {
   const calls = [];
   const toTag = (t) => t.replace(/⟦(\d+)⟧/g, '<a i=$1>').replace(/⟦\/\d+⟧/g, '</a>');
-  const google = { translateBatch: async (texts, opts) => { calls.push({ texts, format: opts.format }); return texts.map((t) => (opts.format === 'html' ? toTag(OK) : `譯:${t}`)); } };
+  const google = { translateBatch: async (texts, opts) => { calls.push({ texts, format: opts.format }); return texts.map((t) => (t === toTag(SRC) ? toTag(OK) : `譯:${t}`)); } };
   const { deps, sets, logs } = makeDeps({ google, runClaude: async () => { throw new Error('不該呼叫 Claude'); } }, GOOGLE_SETTINGS);
   const out = await translateWebpage({ items: [{ id: 'b', text: 'Plain' }, { id: 'a', text: SRC, units: 3 }] }, deps).promise;
   assert.deepEqual(out.items, [{ id: 'b', text: '譯:Plain' }, { id: 'a', text: OK, inline: true }]);
   assert.ok(!('noInline' in out));
-  assert.deepEqual(calls.map((c) => c.format).sort(), ['html', 'text']);
-  assert.deepEqual(calls.find((c) => c.format === 'html').texts, [toTag(SRC)]);
+  assert.deepEqual(calls, [{ texts: ['Plain', toTag(SRC)], format: 'html' }]);
   assert.ok(sets.some((s) => s.k === unitsKey(deps, SRC, 3)), '合格的 units 段寫快取（鍵含 units）');
   assert.ok(!logs.info.some((l) => /不收行內重排/.test(l)));
 });
@@ -806,11 +805,11 @@ test('inlineOk(src, out, n, asIs)：asIs 的單位找不到原文又寫了帶字
 
 test('Google＋asIs：原樣單位送 <a i=k translate="no">；屬性換順序／加引號送回照收 → inline:true、寫快取（鍵和不帶 asIs 相同、source 不存 asIs）；摘要 log 記 asIs=段數', async () => {
   const calls = [];
-  const google = { translateBatch: async (texts, opts) => { calls.push({ texts, format: opts.format }); return texts.map((t) => (opts.format === 'html' ? `Python 的<a translate='no' i="1">for</a>語句會迭代<a i=2>序列</a>。` : `譯:${t}`)); } };
+  const google = { translateBatch: async (texts, opts) => { calls.push({ texts, format: opts.format }); return texts.map((t) => (t === 'Plain' ? `譯:${t}` : `Python 的<a translate='no' i="1">for</a>語句會迭代<a i=2>序列</a>。`)); } };
   const { deps, sets, logs } = makeDeps({ google, runClaude: noClaude }, GOOGLE_SETTINGS);
   const out = await translateWebpage({ items: [{ id: 'a', text: PY, units: 2, asIs: [1] }, { id: 'b', text: 'Plain' }] }, deps).promise;
   assert.deepEqual(out.items, [{ id: 'a', text: PY_OK, inline: true }, { id: 'b', text: '譯:Plain' }]);
-  assert.deepEqual(calls.find((c) => c.format === 'html').texts, [tagNo(PY, [1])]);
+  assert.deepEqual(calls, [{ texts: [tagNo(PY, [1]), 'Plain'], format: 'html' }], '純文字段併在同一筆 html');
   assert.equal(tagNo(PY, [1]), 'Python’s <a i=1 translate="no">for</a> statement iterates over <a i=2>sequences</a>.');
   const s = sets.find((x) => x.k === unitsKey(deps, PY, 2));
   assert.ok(s, '寫在和不帶 asIs 相同的鍵');

@@ -96,7 +96,7 @@ test('Google：units 段 html 回來重排 → inline:true；不合格（少一�
   assert.ok(logs.info.some((l) => / fallback=2 inlineFail=1 /.test(l)));
 });
 
-test('Google：純文字段落照舊用文字模式（不跳脫、format text）；和 html 段分兩個請求；一個失敗時另一個的結果照樣寫快取、整批失敗', async () => {
+test('Google：純文字段落也用 html 送（跳脫 & < >、換行 → <br>），和帶標記的段同一個請求；段落裡本來就有 ⟦ ⟧ 字元的純文字照舊用文字模式另送；一個失敗時另一個的結果照樣寫快取、整批失敗', async () => {
   const src = `${M(1, 'x & y')} <b> ${M(2, 'z')}`;
   const seen = [];
   const google = { translateBatch: async (texts, opts) => {
@@ -105,12 +105,13 @@ test('Google：純文字段落照舊用文字模式（不跳脫、format text）
     return texts.map((t) => `譯:${t}`);
   } };
   const { deps, sets } = makeDeps({ google });
-  await assert.rejects(translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'A & B\nC' }, { id: 'b', text: src, units: 2 }] }, deps).promise, (e) => e.code === 'GOOGLE_UNAVAILABLE');
+  await assert.rejects(translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'A & B\nC' }, { id: 'b', text: src, units: 2 }, { id: 'c', text: 'Use ⟦x⟧ here' }] }, deps).promise, (e) => e.code === 'GOOGLE_UNAVAILABLE');
+  assert.equal(seen.length, 2);
   const text = seen.find((c) => c.format === 'text');
   const html = seen.find((c) => c.format === 'html');
-  assert.deepEqual(text.texts, ['A & B\nC']);
-  assert.equal(text.apiKey, '');
-  assert.deepEqual(html.texts, ['<a i=1>x &amp; y</a> &lt;b&gt; <a i=2>z</a>']);
+  assert.deepEqual(html.texts, ['A &amp; B<br>C', '<a i=1>x &amp; y</a> &lt;b&gt; <a i=2>z</a>']);
+  assert.deepEqual(text.texts, ['Use ⟦x⟧ here'], '本來就有 ⟦ ⟧ 的純文字：fromHtml 解不回來 → 文字模式');
+  assert.ok(seen.every((c) => c.apiKey === undefined), '不再傳 apiKey');
   assert.equal(sets.length, 1, '文字模式那段已翻好、照樣寫快取');
 });
 
@@ -124,17 +125,50 @@ test('Google：partial（html 塊翻到一半）也要拆標籤、驗證才寫�
   assert.equal(sets[0].v.data.text, `${M(1, '一')}二${M(2, '五')}`);
 });
 
-test('Google：設定了官方金鑰 → 所有段落都用 html 送並帶金鑰（換行用 <br> 保住）；金鑰不進 log', async () => {
+test('Google：純文字段落走 html，換行用 <br> 保住、實體解回；設定裡殘留舊的 google.apiKey 也不讀、不傳、不進 log', async () => {
   const seen = [];
   const google = { translateBatch: async (texts, opts) => { seen.push({ texts, opts }); return texts.map((t) => t.replaceAll('Line', '行')); } };
   const { deps, logs } = makeDeps({ google, settingsPatch: { google: { apiKey: 'AIzaTESTKEY123' } } });
   const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Line1\nLine2 & x' }] }, deps).promise;
   assert.equal(seen.length, 1);
   assert.equal(seen[0].opts.format, 'html');
-  assert.equal(seen[0].opts.apiKey, 'AIzaTESTKEY123');
+  assert.ok(!('apiKey' in seen[0].opts), '不再傳 apiKey');
   assert.deepEqual(seen[0].texts, ['Line1<br>Line2 &amp; x']);
   assert.deepEqual(out.items, [{ id: 'a', text: '行1\n行2 & x' }]);
   assert.ok(!logs.info.concat(logs.warn).join('\n').includes('AIzaTESTKEY123'));
+});
+
+test('Google：摘要行最後面記 ep=（pa／free／pa+free）與 epFallback=（有退回才記）；三處呼叫（主翻譯、簡轉繁、切片重送）共用一份統計；全部命中快取不記 ep=；失敗行也記', async () => {
+  const infoLine = (logs) => logs.info.find((l) => /網頁翻譯 task=/.test(l)) || '';
+  // 替身照真的 translator 的寫法累計 opts.stats
+  const statsGoogle = (fn) => ({ translateBatch: async (texts, opts) => {
+    assert.ok(opts.stats && typeof opts.stats === 'object', '每次呼叫都帶 stats');
+    return fn(texts, opts, opts.stats);
+  } });
+  // 只走主端點
+  let d = makeDeps({ google: statsGoogle((texts, opts, s) => { s.pa += 1; return texts.map((t) => `譯:${t}`); }) });
+  await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Hello' }] }, d.deps).promise;
+  assert.match(infoLine(d.logs), / result=ok cached=false ep=pa$/);
+  // 主翻譯退回一次＋簡轉繁走主端點：同一份統計
+  d = makeDeps({ google: statsGoogle((texts, opts, s) => {
+    if (opts.sourceLang === 'zh-CN') { s.pa += 1; return texts.map((t) => t.replace('这', '這')); }
+    s.pa += 1; s.free += 1; s.fallbacks += 1;
+    return texts.map(() => '这样');
+  }) });
+  await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Hello' }] }, d.deps).promise;
+  assert.match(infoLine(d.logs), / hant=1 .*result=ok cached=false ep=pa\+free epFallback=1$/);
+  // 只走免費端點（主端點冷卻中）
+  d = makeDeps({ google: statsGoogle((texts, opts, s) => { s.free += 1; return texts.map((t) => `譯:${t}`); }) });
+  await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Hello' }] }, d.deps).promise;
+  assert.match(infoLine(d.logs), / cached=false ep=free$/);
+  // 全部命中快取：不記 ep=
+  await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Hello' }] }, d.deps).promise;
+  const cachedLine = d.logs.info.filter((l) => /網頁翻譯 task=/.test(l)).at(-1);
+  assert.match(cachedLine, / cached=true$/);
+  // 失敗行
+  d = makeDeps({ google: statsGoogle((texts, opts, s) => { s.pa += 1; s.free += 1; s.fallbacks += 1; throw Object.assign(new Error('x'), { code: 'GOOGLE_UNAVAILABLE' }); }) });
+  await assert.rejects(translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Hello' }] }, d.deps).promise);
+  assert.match(infoLine(d.logs), / result=GOOGLE_UNAVAILABLE ep=pa\+free epFallback=1$/);
 });
 
 test('Google：譯文空白 → fallback、不寫快取；frag 段落空白也一樣（Google 不懂可以留空）', async () => {
@@ -195,7 +229,7 @@ test('Google：整批失敗但前面的塊已翻好 → 已翻好的段落照樣
   assert.deepEqual(out.items, [{ id: 'a', text: '譯:Hello' }, { id: 'b', text: '再:World' }]);
 });
 
-test('Google 目標 zh-TW：含簡體字的段再送一次（sourceLang zh-CN、格式與原請求相同）並以轉好的繁體寫快取；繁體段不送', async () => {
+test('Google 目標 zh-TW：含簡體字的段再送一次（sourceLang zh-CN、格式與原請求相同——純文字也是 html）並以轉好的繁體寫快取；繁體段不送', async () => {
   const src = `${M(1, 'brake')} is ${M(2, 'here')}`;
   const seen = [];
   const google = { translateBatch: async (texts, opts) => {
@@ -207,9 +241,9 @@ test('Google 目標 zh-TW：含簡體字的段再送一次（sourceLang zh-CN、
   const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }, { id: 'b', text: 'Ok' }, { id: 'c', text: src, units: 2 }] }, deps).promise;
   assert.deepEqual(out.items, [{ id: 'a', text: '這是煞車' }, { id: 'b', text: '好的' }, { id: 'c', text: `${M(1, '煞車')}在${M(2, '這里')}`, inline: true }]);
   const conv = seen.filter((c) => c.opts.sourceLang === 'zh-CN');
-  assert.equal(conv.length, 2);
-  assert.deepEqual(conv.find((c) => c.opts.format === 'text').texts, ['这是刹车']);
-  assert.deepEqual(conv.find((c) => c.opts.format === 'html').texts, [`${H(1, '刹车')}在${H(2, '这里')}`]);
+  assert.equal(conv.length, 1, '純文字段和帶標記的段同一組、同一次轉換');
+  assert.equal(conv[0].opts.format, 'html');
+  assert.deepEqual(conv[0].texts, ['这是刹车', `${H(1, '刹车')}在${H(2, '这里')}`]);
   assert.ok(sets.some((s) => s.v.data.text === '這是煞車'));
   assert.ok(logs.info.some((l) => / hant=2 /.test(l)));
 });
@@ -264,7 +298,7 @@ test('Google 簡體轉繁體：轉一輪後還有簡體字 → 再轉一輪，�
   assert.deepEqual(out.items, [{ id: 'a', text: '這是煞車' }, { id: 'b', text: '這樣好' }]);
   const conv = convOnly(seen);
   assert.deepEqual(conv.map((c) => c.texts), [['这是刹车', '这样好'], ['這是刹车']], '第二輪只送還有簡體的那一段');
-  assert.equal(conv[1].opts.format, 'text');
+  assert.equal(conv[1].opts.format, 'html');
   assert.deepEqual(sets.map((s) => s.v.data.text).sort(), ['這是煞車', '這樣好'].sort());
   assert.match(infoLine(logs), / hant=2 hantAgain=1 durationMs=/, '轉了 2 段、其中 1 段多轉一輪、沒有轉完仍有簡體的');
 });

@@ -13,7 +13,7 @@ const ALLOWED_MODELS = Object.freeze(['opus', 'sonnet', 'haiku']);   // 順序�
 // 寫作輔助（要改寫潤飾）、圖片翻譯（要讀圖）不提供；直播字幕另用 live.engine 選引擎（models.live 仍是 Claude 模型）
 const PLAMO_MODEL = 'plamo';
 const PLAMO_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles']);
-// Google 翻譯引擎（非官方免費端點，plans/imt-lite-google.md）：只有網頁翻譯可以選
+// Google 翻譯引擎（網頁翻譯元件的端點＋非官方免費端點當退路，plans/imt-lite-google.md、plans/imt-lite-google-pa.md）：只有網頁翻譯可以選
 const GOOGLE_MODEL = 'google';
 const GOOGLE_TASKS = Object.freeze(['webpage']);
 const TARGET_LANGS = Object.freeze(['zh-TW', 'zh-CN', 'en', 'ja', 'ko']);
@@ -180,9 +180,6 @@ function defaultConfig() {
     //（live.plamoModelPath 手動覆寫時以覆寫為準）。常駐中改大小 → 先停舊行程再以新模型載入（plamo-host.js）
     // parallel＝同時翻幾段（PLAMO_PARALLEL_MIN–MAX；模型常駐中改了會重新載入）
     plamo: { size: '2b', parallel: DEFAULT_PLAMO_PARALLEL },
-    // Google Cloud Translation 官方金鑰（選填，plans/imt-lite-google-html.md）：空字串＝用免費端點。
-    // 寫入限定：任何回應都只給 apiKeySet（toPublicSettings），PUT 帶 google.apiKey 字串＝設定（空字串＝清除）、沒帶＝不動
-    google: { apiKey: '' },
     claude: { command: 'auto', argsPrefix: [] },
     // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設關；
     // 打開＝信任能拿到通行碼的本機程式在影片頁執行程式）。設定頁不放開關，只能改 config.json 或 PUT /api/settings。
@@ -226,16 +223,15 @@ function deepFreeze(obj) {
 const LIVE_LOCAL_PATH_KEYS = Object.freeze(['pythonPath', 'plamoServerPath', 'plamoModelPath']);
 // 只能手動改 config.json 的 live 鍵（全部）：上面的路徑鍵＋Haas 服務的位址與模型名（理由見 defaultConfig 的 live.haasUrl）
 const LIVE_LOCAL_KEYS = Object.freeze([...LIVE_LOCAL_PATH_KEYS, 'haasUrl', 'haasModel']);
-const MAX_GOOGLE_API_KEY = 200;
-const GOOGLE_API_KEY_RE = /^[\x21-\x7e]*$/;   // 只允許可見 ASCII（空字串＝沒設定）
 
-// 設定頁看得到的部分：去掉 claude 整塊與 live 的路徑鍵（含 token）；Google 金鑰換成 apiKeySet（不回傳金鑰本身）。
-// sanitizePatch 用它當白名單模板，所以這裡拿掉的欄位 PUT 送來一律是「不認得的欄位」（google.apiKey 例外，見 sanitizePatch）。
+// 設定頁看得到的部分：去掉 claude 整塊與 live 的路徑鍵（含 token）。
+// sanitizePatch 用它當白名單模板，所以這裡拿掉的欄位 PUT 送來一律是「不認得的欄位」（已退役的 google 例外，見 sanitizePatch）。
+// google（已退役的使用者自填 Google 官方金鑰，plans/imt-lite-google-pa.md）：validateSettings 已經丟掉，這裡再防一次（不回傳舊金鑰）
 function toPublicSettings(config) {
   const { claude, ...rest } = config; // eslint-disable-line no-unused-vars
   const out = clone(rest);
   if (isPlainObject(out.live)) for (const k of LIVE_LOCAL_KEYS) delete out.live[k];
-  if (isPlainObject(out.google)) out.google = { apiKeySet: typeof out.google.apiKey === 'string' && out.google.apiKey !== '' };
+  delete out.google;
   return out;
 }
 
@@ -534,12 +530,9 @@ function validateSettings(input) {
     checkInt(errors, 'plamo.parallel', pl.parallel, PLAMO_PARALLEL_MIN, PLAMO_PARALLEL_MAX);
   }
 
-  const gk = value.google;
-  if (!isPlainObject(gk)) {
-    errors.push({ path: 'google', message: '必須是物件' });
-  } else if (typeof gk.apiKey !== 'string' || gk.apiKey.length > MAX_GOOGLE_API_KEY || !GOOGLE_API_KEY_RE.test(gk.apiKey)) {
-    errors.push({ path: 'google.apiKey', message: `必須是最長 ${MAX_GOOGLE_API_KEY} 字元、只含可見英數符號的字串（空字串＝不用金鑰）` });
-  }
+  // 已退役（plans/imt-lite-google-pa.md 拿掉使用者自填的 Google 官方金鑰）：舊 config.json 帶著（不管值是什麼）也安靜丟掉，
+  // 不報錯、不為此寫檔；下一次存設定時就從磁碟清掉
+  delete value.google;
 
   const c = value.claude;
   if (!isPlainObject(c)) {
@@ -572,8 +565,7 @@ function sanitizePatch(input) {
       const p = prefix ? `${prefix}.${key}` : key;
       if (!prefix && (key === 'token' || key === 'claude')) continue; // 唯讀欄位：忽略
       if (prefix === 'input' && key === 'triggerSpaces') continue; // 已退役欄位（0.9.6）：還開著的舊設定頁送來時安靜忽略
-      if (prefix === 'google' && key === 'apiKeySet') continue;    // 唯讀（回應才有）：設定頁整塊送回時忽略
-      if (prefix === 'google' && key === 'apiKey') { out[key] = obj[key]; continue; }   // 寫入限定：值的檢查交給 validateSettings
+      if (!prefix && key === 'google') continue;   // 已退役（Google 官方金鑰）：還開著的舊設定頁送來 apiKey／apiKeySet 時安靜忽略
       if (!Object.prototype.hasOwnProperty.call(tmpl, key)) {
         errors.push({ path: p, message: '不認得的欄位' });
         continue;

@@ -2284,7 +2284,7 @@ test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒
 
 // 用設定頁真的 renderOptions() 與 MODEL_LABELS 畫模型下拉，回傳每個下拉拿到的選項
 // 模型下拉的選項與值（renderModelOptions）用到的函式
-const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl', 'renderPlamoSize', 'plamoSizeOptions', 'renderPlamoParallel', 'renderGoogleKey'];
+const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl', 'renderPlamoSize', 'plamoSizeOptions', 'renderPlamoParallel'];
 function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null } = {}) {
   const head = '  function renderOptions() {';
   const a = mainCode.indexOf(head);
@@ -2295,8 +2295,7 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   const tasks = Object.keys(config.defaultConfig().models);
   const modelDropdowns = Object.fromEntries(tasks.map((k) => [k, fake()]));
   const nodes = { 'm-plamo-note': { hidden: true }, 'm-google-note': { hidden: true }, 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true },
-    'row-m-plamo-parallel': { hidden: true }, 'm-plamo-parallel-actual': { hidden: true, textContent: '' },
-    'm-google-key': { hidden: true }, 'm-google-key-state': { textContent: '' }, 'm-google-key-clear': { disabled: false } };
+    'row-m-plamo-parallel': { hidden: true }, 'm-plamo-parallel-actual': { hidden: true, textContent: '' } };
   const env = {
     state: { meta, settings, plamoStatus, liveStatus }, uiLang: 'zh-TW', UI_LANGS: LANGS,
     TARGET_LANG_FALLBACK: ['zh-TW'], MODEL_LABELS: run({ vars: ['MODEL_LABELS'] }, 'MODEL_LABELS'), THEME_OPTIONS: [], ORDER_OPTIONS: [],
@@ -2312,20 +2311,17 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   Object.defineProperty(out, '_values', { value: Object.fromEntries(tasks.map((k) => [k, modelDropdowns[k].value])) });
   Object.defineProperty(out, '_note', { value: nodes['m-plamo-note'].hidden });
   Object.defineProperty(out, '_googleNote', { value: nodes['m-google-note'].hidden });
-  Object.defineProperty(out, '_googleKey', { value: { hidden: nodes['m-google-key'].hidden, state: nodes['m-google-key-state'].textContent, clearDisabled: nodes['m-google-key-clear'].disabled } });
   return out;
 }
 
-test('模型分頁的 Google 官方金鑰欄位（plans/imt-lite-google-html.md）：設定有 google.apiKeySet 才顯示；狀態文字與「清除」跟著 apiKeySet；舊伺服器沒有 → 藏起來', () => {
+test('模型分頁沒有 Google 金鑰欄位（plans/imt-lite-google-pa.md 拿掉使用者自填金鑰）：頁面、程式、三語文字都沒有；設定裡殘留 google 區塊也照常畫模型下拉', () => {
+  assert.ok(!/m-google-key/.test(markup), '頁面沒有金鑰區塊');
+  assert.ok(!/m-google-key|renderGoogleKey|saveGoogleKey|apiKey/.test(mainCode), '程式沒有金鑰的讀寫');
+  for (const lang of LANGS) assert.deepEqual(Object.keys(I18N[lang]).filter((k) => /^google\.key/.test(k)), [], lang);
   const base = config.defaultConfig();
   const meta = { allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: [], googleTasks: ['webpage'] };
-  const pub = config.toPublicSettings(base);
-  const unset = modelOptionsFor(meta, { settings: pub })._googleKey;
-  assert.deepEqual(unset, { hidden: false, state: '<google.keyUnset>', clearDisabled: true });
-  const set = modelOptionsFor(meta, { settings: { ...pub, google: { apiKeySet: true } } })._googleKey;
-  assert.deepEqual(set, { hidden: false, state: '<google.keySet>', clearDisabled: false });
-  const { google, ...old } = pub; // eslint-disable-line no-unused-vars
-  assert.equal(modelOptionsFor(meta, { settings: old })._googleKey.hidden, true);
+  const out = modelOptionsFor(meta, { settings: { ...config.toPublicSettings(base), google: { apiKeySet: true } } });
+  assert.ok(out.webpage.some((o) => o[0] === 'google'));
 });
 
 test('模型分頁的 Google 選項（plans/imt-lite-google.md）：meta.googleTasks 列出的用途（只有網頁）多一個「Google 翻譯」，其他用途沒有；舊伺服器沒有這個鍵 → 不列；網頁選了 google 才顯示送到 Google 的說明', () => {

@@ -1,19 +1,33 @@
 'use strict';
-// Google 翻譯（非官方免費端點 translate_a/t?client=gtx）：網頁翻譯的引擎選項（plans/imt-lite-google.md）。
-// - 只送段落文字（每段一個 q=）與來源／目標語言；不帶 cookie、不帶金鑰。
-// - 一批切成塊：每塊最多 MAX_CHUNK_ITEMS 段、q 合計最多 MAX_CHUNK_CHARS 字（一段超過就自己一塊），塊與塊依序送。
-// - 整個伺服器同時最多 maxConcurrent 個請求在途（其餘排隊；取消時從佇列拿掉）。
-// - 錯誤代碼：GOOGLE_RATE_LIMITED（429；之後 RATE_LIMIT_COOLDOWN_MS 內新的請求直接回這個、不送出）、
-//   GOOGLE_UNAVAILABLE（其他非 200、連線失敗；同一塊先重試 1 次）、GOOGLE_BAD_RESPONSE（回應形狀不對）、
-//   TIMEOUT、CANCELLED、SHUTTING_DOWN。log 只記代碼、狀態、段數、字數、毫秒，不記原文與譯文。
-// - format 'html'（plans/imt-lite-google-html.md）：免費端點多帶 format=html；回傳 Google 原樣的 HTML（不解碼，
-//   由呼叫端 google-html.js 的 fromHtml 拆標籤後解碼一次）。
-// - apiKey（選填，使用者自己的 Google Cloud 金鑰）：有給就改走官方 v2 端點（只支援 html）；金鑰只放 header，
-//   不進 URL、不進 log。官方錯誤依回應的原因欄分類：金鑰／權限／帳單 → GOOGLE_UNAVAILABLE 不重試；
-//   限流／額度 → GOOGLE_RATE_LIMITED；其他 → GOOGLE_UNAVAILABLE（重試 1 次）。冷卻兩個端點各算各的。
+// Google 翻譯：網頁翻譯的引擎選項（plans/imt-lite-google.md、plans/imt-lite-google-pa.md）。
+// - 兩個端點：主端點＝Google 網頁翻譯元件用的 translate-pa…/v1/translateHtml（只收 html，帶 Google 公開的元件金鑰）；
+//   退路＝非官方免費端點 translate_a/t?client=gtx（每段一個 q=，不帶 cookie、不帶金鑰）。
+// - 一批切成塊：每塊最多 MAX_CHUNK_ITEMS 段、合計最多 MAX_CHUNK_CHARS 字（一段超過就自己一塊），塊與塊依序送。
+// - 整個伺服器同時最多 maxConcurrent 個請求在途（其餘排隊；取消時從佇列拿掉）。拿到名額之後才決定這一塊走哪條路。
+// - format 'html'（plans/imt-lite-google-html.md）：先送主端點；失敗就用同一個期限剩下的時間把同一塊退回免費端點（多帶 format=html）一次。
+//   兩邊都回 Google 原樣的 HTML（不解碼，由呼叫端 google-html.js 的 fromHtml 拆標籤後解碼一次）。
+//   format 'text'：主端點不收純文字 → 直接走免費端點（呼叫端只在段落裡本來就有 ⟦ ⟧ 字元時用）。
+// - 主端點失敗的分類（classifyPaError）：連不上、讀回應出錯、429／5xx／401／403、回應形狀或筆數不對、金鑰／權限被拒（看錯誤內文的 reason，
+//   實測金鑰錯是 HTTP 400）、單次嘗試超過上限（上限不低於 PA_ATTEMPT_FLOOR_MS 時）→ 端點層級：進冷卻 RATE_LIMIT_COOLDOWN_MS；冷卻中所有塊直接走免費端點、不試主端點。
+//   冷卻過後只放一塊去試（paProbing）：成功 → 恢復；失敗 → 重新冷卻。沒有金鑰／權限原因的 400／413／414、上限被剩餘時間壓到低於
+//   PA_ATTEMPT_FLOOR_MS 時的逾時 → 只和這一塊有關：退回、不進冷卻。晚回來的結果不改狀態（用世代 paGen 與送出序號判斷）：送出後進過冷卻的成功只用譯文、不算恢復；
+//   送出後進過冷卻、或比它晚送的請求已成功回來的失敗只退回這一塊、不進冷卻（試探不受這兩條限制）。
+//   使用者取消、關機、整次期限到了 → 照樣往外丟，不退回、不動冷卻。
+// - 錯誤代碼（最後丟出的都是免費端點或期限的）：GOOGLE_RATE_LIMITED（免費端點 429；之後 RATE_LIMIT_COOLDOWN_MS 內要送免費端點的塊直接回這個）、
+//   GOOGLE_UNAVAILABLE（其他非 200、連線失敗；免費端點同一塊先重試 1 次）、GOOGLE_BAD_RESPONSE（回應形狀不對）、TIMEOUT、CANCELLED、SHUTTING_DOWN。
+// - log 只記代碼、狀態、原因、段數、字數、毫秒，不記原文、譯文與金鑰。opts.stats（選填）累計 { pa, free, fallbacks }。
 
 const ENDPOINT = 'https://translate.googleapis.com/translate_a/t';
-const OFFICIAL_ENDPOINT = 'https://translation.googleapis.com/language/translate/v2';
+const PA_ENDPOINT = 'https://translate-pa.googleapis.com/v1/translateHtml';
+// Google 網頁翻譯元件的公開金鑰（使用者決定直接寫在程式裡）：只放 header，不進網址、log、錯誤訊息
+const PA_API_KEY = 'AIzaSyATBXajvzQLTDHEQbcpq0Ihe0vWDHmO520';
+// 主端點單次嘗試的時間上限（實際用 min(這個, 這次呼叫剩下時間的一半)）。動手前量測（plans/imt-lite-google-pa.md）：
+// 成功回應最快 62 ms、最慢 470 ms（50 段 1800 字一塊）；規則是不低於最慢的 5 倍（2.35 秒）也不低於 5 秒，
+// 取 8 秒：多留給較慢的網路與較長的 html 塊；卡住時最多多等這麼久就退回免費端點
+const PA_ATTEMPT_MS = 8000;
+// 單次上限不低於這個時逾時才算端點層級（進冷卻）；低於這個（被這次呼叫剩下的時間壓短）只和這一塊有關。
+// 來源：實測最慢 470 ms 的 5 倍 2350 ms 取整
+const PA_ATTEMPT_FLOOR_MS = 2500;
 const MAX_CHUNK_ITEMS = 50;
 const MAX_CHUNK_CHARS = 1800;
 const RATE_LIMIT_COOLDOWN_MS = 30000;
@@ -54,7 +68,7 @@ function decodeEntities(dst, src = '') {
 const isPair = (v) => Array.isArray(v) && v.length >= 1 && typeof v[0] === 'string' && (v.length < 2 || typeof v[1] === 'string');
 const itemText = (v) => (typeof v === 'string' ? v : isPair(v) ? v[0] : null);
 
-// 回應 → 譯文陣列（長度 n）；形狀不對回 null。srcs（選填）：各段原文，給實體解碼比對用；srcs 為 null＝不解碼（html 模式）。
+// 免費端點回應 → 譯文陣列（長度 n）；形狀不對回 null。srcs（選填）：各段原文，給實體解碼比對用；srcs 為 null＝不解碼（html 模式）。
 // n === 1：接受 [[s, lang]]、[s, lang]、"s"；n > 1：長度 n 的陣列，每項是 [s, lang] 或字串
 function parseResponse(data, n, srcs = []) {
   const dec = srcs === null ? (t) => t : (t, i) => decodeEntities(t, srcs[i]);
@@ -77,41 +91,57 @@ function parseResponse(data, n, srcs = []) {
   return out;
 }
 
-// 官方 v2 回應 → 譯文陣列；形狀不對回 null（不解碼，html 交給呼叫端）
-function parseOfficialResponse(data, n) {
-  const list = data && data.data && data.data.translations;
-  if (!Array.isArray(list) || list.length !== n) return null;
-  const out = [];
-  for (const t of list) {
-    if (!t || typeof t.translatedText !== 'string') return null;
-    out.push(t.translatedText);
-  }
-  return out;
+// 主端點回應 → 譯文陣列（長度 n）；形狀不對回 null（不解碼，html 交給呼叫端）。
+// 實測：[[譯文字串×n], [偵測語言×n]]；指定來源語言時沒有第二個陣列
+function parsePaResponse(data, n) {
+  if (!Array.isArray(data) || !Array.isArray(data[0]) || data[0].length !== n) return null;
+  if (!data[0].every((t) => typeof t === 'string')) return null;
+  return data[0].slice();
 }
 
-const KEY_REASONS = /^(keyInvalid|keyExpired|API_KEY_INVALID|API_KEY_EXPIRED|API_KEY_SERVICE_BLOCKED|accessNotConfigured|SERVICE_DISABLED|BILLING_DISABLED|billingNotEnabled|PERMISSION_DENIED|forbidden|ipRefererBlocked|API_KEY_HTTP_REFERRER_BLOCKED|API_KEY_IP_ADDRESS_BLOCKED)$/;
-const LIMIT_REASONS = /^(rateLimitExceeded|userRateLimitExceeded|dailyLimitExceeded|quotaExceeded|RATE_LIMIT_EXCEEDED|RESOURCE_EXHAUSTED)$/;
+// 金鑰／權限被拒（不管狀態碼）與限流的原因：這些都是端點層級的失敗
+const PA_DENY_REASONS = /^(API_KEY_INVALID|API_KEY_EXPIRED|API_KEY_SERVICE_BLOCKED|API_KEY_HTTP_REFERRER_BLOCKED|API_KEY_IP_ADDRESS_BLOCKED|ACCESS_DENIED|PERMISSION_DENIED|UNAUTHENTICATED|SERVICE_DISABLED|BILLING_DISABLED|keyInvalid|keyExpired|accessNotConfigured|forbidden|ipRefererBlocked|RATE_LIMIT_EXCEEDED|RESOURCE_EXHAUSTED|rateLimitExceeded|userRateLimitExceeded|dailyLimitExceeded|quotaExceeded)$/;
+const GRPC_CODE_REASONS = { 7: 'PERMISSION_DENIED', 8: 'RESOURCE_EXHAUSTED', 16: 'UNAUTHENTICATED' };
 
-// 官方錯誤回應 → 'key'｜'limit'｜'other'（看原因欄，不只看狀態碼）＋原因字串（給 log，不含金鑰）
-function classifyOfficialError(status, data) {
-  const err = data && data.error;
-  const reasons = [];
-  if (err) {
-    if (Array.isArray(err.errors)) for (const e of err.errors) if (e && typeof e.reason === 'string') reasons.push(e.reason);
-    if (Array.isArray(err.details)) for (const d of err.details) if (d && typeof d.reason === 'string') reasons.push(d.reason);
-    if (typeof err.status === 'string') reasons.push(err.status);
+// 錯誤內文 → 原因字串。實測主端點回 JSPB 陣列 [代碼, 訊息, [[typeUrl, 內容]…]]，ErrorInfo 的內容第一格是 reason；
+// 防禦性也認 JSON 寫法 { error: { status, details[].reason, errors[].reason } }
+function paErrorReasons(data) {
+  const out = [];
+  if (Array.isArray(data)) {
+    if (Array.isArray(data[2])) {
+      for (const d of data[2]) {
+        if (Array.isArray(d) && typeof d[0] === 'string' && /ErrorInfo$/.test(d[0]) && Array.isArray(d[1]) && typeof d[1][0] === 'string') out.push(d[1][0]);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(GRPC_CODE_REASONS, data[0])) out.push(GRPC_CODE_REASONS[data[0]]);
+  } else if (data && typeof data === 'object' && data.error && typeof data.error === 'object') {
+    const e = data.error;
+    for (const list of [e.details, e.errors]) if (Array.isArray(list)) for (const d of list) if (d && typeof d.reason === 'string') out.push(d.reason);
+    if (typeof e.status === 'string') out.push(e.status);
   }
-  const reason = reasons.find((r) => /^[A-Za-z_]{1,64}$/.test(r)) || '';
-  if (status === 429 || reasons.some((r) => LIMIT_REASONS.test(r))) return { kind: 'limit', reason };
-  if (reasons.some((r) => KEY_REASONS.test(r))) return { kind: 'key', reason };
-  if (status === 401) return { kind: 'key', reason };
-  return { kind: 'other', reason };
+  return out.filter((r) => /^[A-Za-z_]{1,64}$/.test(r));
+}
+
+// 主端點的非 200 → { scope: 'endpoint'｜'chunk', reason }。reason 只給 log（只含英文字母與底線，不含金鑰）
+function classifyPaError(status, data) {
+  const reasons = paErrorReasons(data);
+  const deny = reasons.find((r) => PA_DENY_REASONS.test(r));
+  if (deny) return { scope: 'endpoint', reason: deny };
+  const reason = reasons[0] || '';
+  if (status === 400 || status === 413 || status === 414) return { scope: 'chunk', reason };
+  return { scope: 'endpoint', reason };
 }
 
 function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurrent = 4, shutdownSignal, now = Date.now, log } = {}) {
   let active = 0;
   const waiters = [];
-  const coolUntil = { free: 0, official: 0 };   // 429 冷卻：兩個端點各算各的
+  let freeCoolUntil = 0;   // 免費端點 429 冷卻
+  let paCoolUntil = 0;     // 主端點冷卻（端點層級的失敗）
+  let paDown = false;      // 主端點上一次的結果是端點層級的失敗（冷卻過後要先放一塊去試）
+  let paProbing = false;   // 已經有一塊在試主端點
+  let paGen = 0;           // 主端點世代：每次真的進冷卻加一（判斷請求送出後有沒有進過冷卻）
+  let paSeq = 0;           // 主端點請求的送出序號（遞增）
+  let paOkSeq = 0;         // 已成功回來的主端點請求中最大的送出序號
 
   function acquire(signal) {
     if (active < maxConcurrent) { active += 1; return Promise.resolve(); }
@@ -142,53 +172,60 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
     return new GoogleError('CANCELLED', '翻譯已取消');
   }
 
-  // 官方端點送一塊（只支援 html）：回譯文陣列或丟 GoogleError
-  async function sendOfficial(texts, targetLang, signal, apiKey, sourceLang) {
+  const errFields = (err) => `code=${err.code}${err.httpStatus ? ` status=${err.httpStatus}` : ''}${err.reason ? ` reason=${err.reason}` : ''}`;
+
+  // 主端點：狀態改變才記一行
+  function paEnterCooldown(err) {
+    paCoolUntil = now() + RATE_LIMIT_COOLDOWN_MS;
+    if (paDown) return;
+    paDown = true;
+    paGen += 1;
+    if (log) log.warn(`[imt-lite] Google 翻譯主端點進冷卻 ${Math.round(RATE_LIMIT_COOLDOWN_MS / 1000)} 秒（${errFields(err)}），期間改走免費端點`);
+  }
+  function paRecovered() {
+    paCoolUntil = 0;
+    if (!paDown) return;
+    paDown = false;
+    if (log) (log.info || log.warn).call(log, '[imt-lite] Google 翻譯主端點恢復');
+  }
+
+  // 主端點送一塊：回譯文陣列或丟 GoogleError（帶 scope：'endpoint'｜'chunk'）
+  async function sendPa(texts, targetLang, signal, sourceLang) {
     let res;
     try {
-      res = await fetchFn(OFFICIAL_ENDPOINT, {
+      res = await fetchFn(PA_ENDPOINT, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json; charset=utf-8', 'X-goog-api-key': apiKey },
-        body: JSON.stringify(sourceLang === 'auto' ? { q: texts, target: targetLang, format: 'html' } : { q: texts, source: sourceLang, target: targetLang, format: 'html' }),
+        headers: { 'content-type': 'application/json+protobuf', 'x-goog-api-key': PA_API_KEY },
+        body: JSON.stringify([[texts, sourceLang, targetLang], 'te_lib']),
         credentials: 'omit',
         redirect: 'error',
         signal,
       });
     } catch (e) {
       if (signal && signal.aborted) throw abortError(signal);
-      throw new GoogleError('GOOGLE_UNAVAILABLE', `連不上 Google 官方翻譯（${(e && e.cause && e.cause.code) || (e && e.name) || 'ERROR'}）`);
+      throw Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', `連不上 Google 翻譯主端點（${(e && e.cause && e.cause.code) || (e && e.name) || 'ERROR'}）`), { scope: 'endpoint' });
     }
     let text;
     try {
       text = await res.text();
     } catch {
       if (signal && signal.aborted) throw abortError(signal);
-      throw new GoogleError('GOOGLE_UNAVAILABLE', 'Google 官方翻譯的回應讀取失敗');
+      throw Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', 'Google 翻譯主端點的回應讀取失敗'), { scope: 'endpoint' });
     }
     let data = null;
     try { data = JSON.parse(text); } catch { data = null; }
     if (res.status !== 200) {
-      const { kind, reason } = classifyOfficialError(res.status, data);
-      if (kind === 'limit') {
-        coolUntil.official = now() + RATE_LIMIT_COOLDOWN_MS;
-        throw Object.assign(new GoogleError('GOOGLE_RATE_LIMITED', 'Google 官方翻譯限制了請求次數'), { httpStatus: res.status, reason });
-      }
-      if (kind === 'key') {
-        throw Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', 'Google 官方翻譯拒絕了金鑰（請檢查設定頁的 Google 金鑰）'), { httpStatus: res.status, reason: reason || 'key', noRetry: true });
-      }
-      // 其他 4xx（408 除外）是請求本身的問題，重送也一樣 → 不重試；5xx、408 重試 1 次
-      const permanent = res.status >= 400 && res.status < 500 && res.status !== 408;
-      throw Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', `Google 官方翻譯回 HTTP ${res.status}`), { httpStatus: res.status, reason, noRetry: permanent });
+      const { scope, reason } = classifyPaError(res.status, data);
+      throw Object.assign(new GoogleError(res.status === 429 ? 'GOOGLE_RATE_LIMITED' : 'GOOGLE_UNAVAILABLE', `Google 翻譯主端點回 HTTP ${res.status}`), { httpStatus: res.status, reason, scope });
     }
-    if (data === null) throw new GoogleError('GOOGLE_BAD_RESPONSE', 'Google 官方翻譯的回應不是 JSON');
-    const out = parseOfficialResponse(data, texts.length);
-    if (!out) throw new GoogleError('GOOGLE_BAD_RESPONSE', 'Google 官方翻譯的回應形狀不對');
+    if (data === null) throw Object.assign(new GoogleError('GOOGLE_BAD_RESPONSE', 'Google 翻譯主端點的回應不是 JSON'), { scope: 'endpoint' });
+    const out = parsePaResponse(data, texts.length);
+    if (!out) throw Object.assign(new GoogleError('GOOGLE_BAD_RESPONSE', 'Google 翻譯主端點的回應形狀不對'), { scope: 'endpoint' });
     return out;
   }
 
-  // 送一塊：回譯文陣列或丟 GoogleError
-  async function sendChunk(texts, targetLang, signal, format, apiKey, sourceLang) {
-    if (apiKey) return sendOfficial(texts, targetLang, signal, apiKey, sourceLang);
+  // 免費端點送一塊：回譯文陣列或丟 GoogleError
+  async function sendFree(texts, targetLang, signal, format, sourceLang) {
     const body = texts.map((t) => `q=${encodeURIComponent(t)}`).join('&');
     const url = `${ENDPOINT}?client=gtx&sl=${encodeURIComponent(sourceLang)}&tl=${encodeURIComponent(targetLang)}${format === 'html' ? '&format=html' : ''}`;
     let res;
@@ -206,7 +243,7 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
       throw new GoogleError('GOOGLE_UNAVAILABLE', `連不上 Google 翻譯（${(e && e.cause && e.cause.code) || (e && e.name) || 'ERROR'}）`);
     }
     if (res.status === 429) {
-      coolUntil.free = now() + RATE_LIMIT_COOLDOWN_MS;
+      freeCoolUntil = now() + RATE_LIMIT_COOLDOWN_MS;
       throw new GoogleError('GOOGLE_RATE_LIMITED', 'Google 翻譯限制了請求次數');
     }
     if (res.status !== 200) throw Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', `Google 翻譯回 HTTP ${res.status}`), { httpStatus: res.status });
@@ -222,8 +259,9 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
     return out;
   }
 
-  // texts：字串陣列 → 同順序的譯文陣列。opts：{ targetLang, signal, timeoutMs, format?: 'text'|'html', apiKey?, sourceLang?（預設 'auto'） }
-  // 有 apiKey 時只接受 format 'html'（官方端點只做 html）
+  // texts：字串陣列 → 同順序的譯文陣列。opts：{ targetLang, signal, timeoutMs, format?: 'text'|'html', sourceLang?（預設 'auto'）, stats? }
+  // stats（選填，呼叫端可以跨多次呼叫共用一個）：pa＝送過主端點的塊數、free＝送過免費端點的塊數（退回與直接走都算，重試不重複算）、
+  // fallbacks＝從主端點退回免費端點的塊數
   // 失敗時丟出的錯誤帶 partial：已翻好的塊的譯文（同順序，沒翻到的位置是 undefined），讓呼叫端照樣寫快取
   async function translateBatch(texts, opts) {
     const out = new Array(texts.length);
@@ -243,57 +281,110 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
     return e;
   }
 
-  async function runBatch(texts, { targetLang, signal, timeoutMs, format = 'text', apiKey = '', sourceLang = 'auto' }, out) {
+  async function runBatch(texts, { targetLang, signal, timeoutMs, format = 'text', sourceLang = 'auto', stats }, out) {
     if (!Array.isArray(texts) || !texts.every((t) => typeof t === 'string')) throw new TypeError('texts 必須是字串陣列');
     if (typeof targetLang !== 'string' || !/^[A-Za-z-]{2,10}$/.test(targetLang)) throw new TypeError('targetLang 格式不正確');
     if (format !== 'text' && format !== 'html') throw new TypeError('format 必須是 text 或 html');
     if (typeof sourceLang !== 'string' || !/^(auto|[A-Za-z-]{2,10})$/.test(sourceLang)) throw new TypeError('sourceLang 格式不正確');
-    if (apiKey && format !== 'html') throw new TypeError('官方端點只支援 html');
-    const ep = apiKey ? 'official' : 'free';
-    const t0 = now();
-    const deadline = t0 + timeoutMs;
-    const chunks = chunkTexts(texts);
-    for (const idx of chunks) {
+    if (stats) for (const k of ['pa', 'free', 'fallbacks']) if (typeof stats[k] !== 'number') stats[k] = 0;
+    const deadline = now() + timeoutMs;
+    for (const idx of chunkTexts(texts)) {
       if (shutdownSignal && shutdownSignal.aborted) throw new GoogleError('SHUTTING_DOWN', '伺服器正在關閉');
       if (signal && signal.aborted) throw abortError(signal);
-      if (now() < coolUntil[ep]) throw new GoogleError('GOOGLE_RATE_LIMITED', 'Google 翻譯限制了請求次數（冷卻中）');
-      const part = idx.map((i) => texts[i]);
-      let lastErr = null;
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        const remaining = deadline - now();
-        if (remaining <= 0) throw new GoogleError('TIMEOUT', 'Google 翻譯超過時限');
-        if (attempt === 2 && remaining < MIN_RETRY_MS) throw lastErr;
-        const timer = AbortSignal.timeout(remaining);
-        const sigs = [timer];
-        if (signal) sigs.push(signal);
-        if (shutdownSignal) sigs.push(shutdownSignal);
-        const combined = AbortSignal.any(sigs);
-        try {
-          await acquire(combined);
-        } catch (e) {
-          throw abortCause(e, { timer, signal });   // 排隊等名額時逾時、關機、取消：分類和送出中一樣
-        }
-        const c0 = now();
-        try {
-          const got = await sendChunk(part, targetLang, combined, format, apiKey, sourceLang);
-          got.forEach((v, k) => { out[idx[k]] = v; });
-          lastErr = null;
-          break;
-        } catch (e) {
-          const err = combined.aborted ? abortCause(e, { timer, signal }) : e;
-          if (log) log.warn(`[imt-lite] Google 翻譯一塊失敗 endpoint=${ep} code=${err.code}${err.httpStatus ? ` status=${err.httpStatus}` : ''}${err.reason ? ` reason=${err.reason}` : ''} items=${part.length} chars=${part.reduce((n, t) => n + t.length, 0)} ms=${now() - c0} attempt=${attempt}`);
-          if (err.code !== 'GOOGLE_UNAVAILABLE' || err.noRetry) throw err;
-          lastErr = err;
-        } finally {
-          release();
-        }
-      }
-      if (lastErr) throw lastErr;
+      const got = await runChunk(idx.map((i) => texts[i]), { targetLang, signal, format, sourceLang, deadline, stats });
+      got.forEach((v, k) => { out[idx[k]] = v; });
     }
     return out;
+  }
+
+  // 一塊：html 先試主端點（最多一次），不行就在同一個名額裡退回免費端點；免費端點遇到 GOOGLE_UNAVAILABLE 重試 1 次
+  async function runChunk(part, { targetLang, signal, format, sourceLang, deadline, stats }) {
+    const chars = part.reduce((n, t) => n + t.length, 0);
+    let paTried = format !== 'html';
+    let freeAttempt = 0;
+    let lastErr = null;
+    for (;;) {
+      const remaining = deadline - now();
+      if (remaining <= 0) throw new GoogleError('TIMEOUT', 'Google 翻譯超過時限');
+      if (freeAttempt === 1 && remaining < MIN_RETRY_MS) throw lastErr;
+      const timer = AbortSignal.timeout(remaining);
+      const sigs = [timer];
+      if (signal) sigs.push(signal);
+      if (shutdownSignal) sigs.push(shutdownSignal);
+      const combined = AbortSignal.any(sigs);
+      try {
+        await acquire(combined);
+      } catch (e) {
+        throw abortCause(e, { timer, signal });   // 排隊等名額時逾時、關機、取消：分類和送出中一樣
+      }
+      try {
+        if (!paTried) {
+          paTried = true;
+          const got = await tryPa(part, chars, { targetLang, signal, sourceLang, deadline, timer, combined, stats });
+          if (got) return got;
+          if (deadline - now() <= 0) throw new GoogleError('TIMEOUT', 'Google 翻譯超過時限');
+        }
+        // 免費端點的 429 冷卻只在這一塊正要送免費端點時檢查（不擋主端點）
+        if (now() < freeCoolUntil) throw new GoogleError('GOOGLE_RATE_LIMITED', 'Google 翻譯限制了請求次數（冷卻中）');
+        freeAttempt += 1;
+        if (stats && freeAttempt === 1) stats.free += 1;
+        const c0 = now();
+        try {
+          return await sendFree(part, targetLang, combined, format, sourceLang);
+        } catch (e) {
+          const err = combined.aborted ? abortCause(e, { timer, signal }) : e;
+          if (log) log.warn(`[imt-lite] Google 翻譯一塊失敗 endpoint=free ${errFields(err)} items=${part.length} chars=${chars} ms=${now() - c0} attempt=${freeAttempt}`);
+          if (err.code !== 'GOOGLE_UNAVAILABLE' || freeAttempt >= 2) throw err;
+          lastErr = err;
+        }
+      } finally {
+        release();
+      }
+    }
+  }
+
+  // 主端點試一次（已拿到名額）：成功回譯文；該退回時回 null；取消／關機／整次期限到了照樣丟出（不退回、不動冷卻）
+  async function tryPa(part, chars, { targetLang, signal, sourceLang, deadline, timer, combined, stats }) {
+    // 「檢查＋立旗標」在同一段同步程式裡做完
+    if (now() < paCoolUntil) return null;
+    const probe = paDown;
+    if (probe) {
+      if (paProbing) return null;
+      paProbing = true;
+    }
+    try {
+      if (stats) stats.pa += 1;
+      const attemptMs = Math.max(1, Math.min(PA_ATTEMPT_MS, Math.floor((deadline - now()) / 2)));
+      const attemptTimer = AbortSignal.timeout(attemptMs);
+      const sig = AbortSignal.any([combined, attemptTimer]);
+      const c0 = now();
+      const gen = paGen;
+      const seq = ++paSeq;
+      try {
+        const got = await sendPa(part, targetLang, sig, sourceLang);
+        if (seq > paOkSeq) paOkSeq = seq;
+        // 送出後進過冷卻（冷卻前送出的晚回來）→ 只用譯文、不動狀態
+        if (probe || gen === paGen) paRecovered();
+        return got;
+      } catch (e) {
+        if (combined.aborted) throw abortCause(e, { timer, signal });
+        // 單次上限低於 PA_ATTEMPT_FLOOR_MS（被剩餘時間壓短）時逾時 → 只和這一塊有關
+        const err = attemptTimer.aborted
+          ? Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', 'Google 翻譯主端點超過單次嘗試上限'), { scope: attemptMs >= PA_ATTEMPT_FLOOR_MS ? 'endpoint' : 'chunk', reason: 'ATTEMPT_LIMIT' })
+          : e;
+        if (!(err instanceof GoogleError) || err.code === 'CANCELLED' || err.code === 'SHUTTING_DOWN' || err.code === 'TIMEOUT') throw err;
+        if (log) log.warn(`[imt-lite] Google 翻譯一塊失敗 endpoint=pa ${errFields(err)} items=${part.length} chars=${chars} ms=${now() - c0} next=free`);
+        // 送出後進過冷卻，或比它晚送的已成功回來 → 只退回這一塊；試探失敗照舊重新冷卻
+        if (err.scope !== 'chunk' && (probe || (gen === paGen && seq > paOkSeq))) paEnterCooldown(err);
+        if (stats) stats.fallbacks += 1;
+        return null;
+      }
+    } finally {
+      if (probe) paProbing = false;
+    }
   }
 
   return { translateBatch };
 }
 
-module.exports = { createGoogleTranslator, chunkTexts, parseResponse, parseOfficialResponse, classifyOfficialError, GoogleError, OFFICIAL_ENDPOINT, MAX_CHUNK_ITEMS, MAX_CHUNK_CHARS, RATE_LIMIT_COOLDOWN_MS, ENDPOINT };
+module.exports = { createGoogleTranslator, chunkTexts, parseResponse, parsePaResponse, classifyPaError, GoogleError, MAX_CHUNK_ITEMS, MAX_CHUNK_CHARS, RATE_LIMIT_COOLDOWN_MS, ENDPOINT, PA_ENDPOINT, PA_API_KEY, PA_ATTEMPT_MS, PA_ATTEMPT_FLOOR_MS };

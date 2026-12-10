@@ -1234,15 +1234,18 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
 }
 
 // 網頁翻譯走 Google 翻譯（models.webpage＝'google'）：
-// - 批內去重、逐段查快取（鍵：model 'google'，不含思考開關與詞彙表）→ 未命中的整批交給 deps.google.translateBatch（自己分塊、限併發）。
-// - 純文字段落與片段：照舊用文字模式送（html 會把換行與連續空白壓掉）；譯文空白 → 退回原文、fallback:true、不寫快取。
-// - 帶行內標記（marks）或行內重排（units）的段落：用 html 模式另送一個請求（⟦k⟧ → <a i=k>，google-html.js；請求帶 asIs 的單位寫成
-//   <a i=k translate="no">，讀快取、檢查、簡轉繁、切片重送都用同一份 asIs 驗——plans/imt-lite-web-inline-keep.md），
+// - 批內去重、逐段查快取（鍵：model 'google'，不含思考開關與詞彙表）→ 未命中的整批交給 deps.google.translateBatch（自己分塊、限併發、
+//   先送主端點、失敗退回免費端點——google-translate.js）。
+// - 所有段落都用 html 模式送（主端點只收 html；plans/imt-lite-google-pa.md）：⟦k⟧ → <a i=k>、& < > 跳脫、換行 → <br>（google-html.js）。
+//   請求帶 asIs 的單位寫成 <a i=k translate="no">，讀快取、檢查、簡轉繁、切片重送都用同一份 asIs 驗——plans/imt-lite-web-inline-keep.md。
 //   Google 會把標籤照語序搬到對的詞上；回來 fromHtml 換回並解碼，units 用 inlineOk、marks 用 marksOk 驗，
-//   不合格 → fallback、不寫快取（腳本收到後改成逐節點各自翻）。合格的 units 段回 inline:true（assembleItems）。
+//   不合格 → fallback、不寫快取（腳本收到後改成逐節點各自翻）。合格的 units 段回 inline:true（assembleItems）。譯文空白 → 退回原文、fallback:true、不寫快取。
+//   html 會壓掉連續空白（前後空白也會被吃掉，腳本本來就 trim）；換行靠 <br> 保住。
+// - 例外：沒有標記的段落裡本來就有 ⟦ 或 ⟧ 字元（fromHtml 會當成壞掉的標記回 null）→ 照舊用文字模式另送一個請求（只會走免費端點）。
 // - 帶 units 而 inlineOk 不合格的段落（多半是同一句繞圈重複）：只在句子之間切成小片再送一次（plans/imt-lite-google-piece-retry.md），
 //   每片標籤齊全、句子沒被丟掉、有翻，接回後合格才算數（寫快取、回 inline:true）；還是不行、或那次呼叫失敗 → 維持 fallback，不讓整個請求失敗。
-// - 設定了官方金鑰（settings.google.apiKey）：改走官方端點，只支援 html → 所有段落都走 html（換行用 <br> 保住）。
+// - 端點統計：主翻譯、簡轉繁、切片重送三處共用一份 stats（google-translate.js 累計），摘要行最後面記 ep=（pa｜free｜pa+free；
+//   沒送過任何塊就不記）與 epFallback=（從主端點退回免費端點的塊數；0 不記）。
 // - 片段（frag）：空白一律當沒翻成（Google 不懂「可以留空」）→ fallback。
 // - 位置類別（kind）：Google 不看，鍵照樣帶（和其他路徑同一套身分）。
 // - 整批錯誤（GOOGLE_*、TIMEOUT、CANCELLED、SHUTTING_DOWN）→ 整個請求失敗（固定代碼）。不提供 progress／onProgress。
@@ -1273,6 +1276,16 @@ function joinGooglePieces(pieces, outs, targetLang) {
   return out;
 }
 
+// 摘要行最後面的端點欄位（stats＝google-translate.js 累計的 { pa, free, fallbacks }）：沒送過任何塊（全部命中快取）→ 空字串；
+// ep＝送過主端點／免費端點的哪幾個；epFallback＝從主端點退回的塊數（0 不記；不用 fallback=，那是「退回原文的段數」）
+function googleEpFields(stats) {
+  const pa = stats.pa > 0;
+  const free = stats.free > 0;
+  if (!pa && !free) return '';   // 有退回就一定送過主端點
+  const ep = pa && free ? 'pa+free' : pa ? 'pa' : 'free';
+  return ` ep=${ep}${stats.fallbacks > 0 ? ` epFallback=${stats.fallbacks}` : ''}`;
+}
+
 function translateWebpageGoogle(req, deps, { settings, log }) {
   const { cache, history } = deps;
   const model = GOOGLE_MODEL;
@@ -1300,6 +1313,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
     let pieceRetry = 0;   // 切片重送的段數
     let pieceFixed = 0;   // 其中救回的段數
     let misses = 0;
+    const epStats = { pa: 0, free: 0, fallbacks: 0 };   // 三處 translateBatch 共用（google-translate.js 累計）
     try {
       const translations = new Map();
       const fallbackTexts = new Set();
@@ -1311,8 +1325,8 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
       if (ctl.signal.aborted) throw publicError({ code: 'CANCELLED' });
       if (missTexts.length) {
         if (!deps.google) throw Object.assign(new Error('no google'), { code: 'GOOGLE_UNAVAILABLE' });
-        const apiKey = (settings.google && typeof settings.google.apiKey === 'string') ? settings.google.apiKey : '';
-        const useHtml = (u) => Boolean(apiKey) || Boolean(entries.get(u).units || entries.get(u).marks);
+        // 帶標記的段一定走 html；沒有標記的段除非本來就有 ⟦ ⟧ 字元，也走 html
+        const useHtml = (u) => Boolean(entries.get(u).units || entries.get(u).marks) || !/[⟦⟧]/.test(entries.get(u).text);
         const groups = [
           { list: missTexts.filter((u) => !useHtml(u)), html: false },
           { list: missTexts.filter(useHtml), html: true },
@@ -1347,10 +1361,10 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
         };
         const results = await Promise.allSettled(groups.map((g) => deps.google.translateBatch(
           g.list.map((u) => (g.html ? toHtml(entries.get(u).text, entries.get(u).asIs) : entries.get(u).text)),
-          { targetLang: req.targetLang, signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000, format: g.html ? 'html' : 'text', apiKey: g.html ? apiKey : '' },
+          { targetLang: req.targetLang, signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000, format: g.html ? 'html' : 'text', stats: epStats },
         )));
-        // 目標 zh-TW：Google 偶爾整句回簡體 → 含簡體字的段再送一次（sl=zh-CN、tl=zh-TW，格式和原請求相同，
-        // html 的標籤原樣保留）。轉換失敗就保留原譯文，不讓整個請求失敗（plans/imt-lite-google-html.md「後續：簡體轉繁體」）。
+        // 目標 zh-TW：Google 偶爾整句回簡體 → 含簡體字的段再送一次（sl=zh-CN、tl=zh-TW，格式和原請求相同——
+        // 純文字段也是 html，只有本來就有 ⟦ ⟧ 的那組是文字模式；html 的標籤原樣保留）。轉換失敗就保留原譯文，不讓整個請求失敗（plans/imt-lite-google-html.md「後續：簡體轉繁體」）。
         // - 第二次的結果要過和第一次同一套檢查（checkOut：標記齊全、不空白）才換上去；不合格（例如掉了標記）就留第一次的，
         //   不可以讓一份壞掉的轉換結果蓋掉本來合格的譯文
         // - 取消／關機不算「轉換失敗」：往上丟，讓整個請求以 CANCELLED／SHUTTING_DOWN 結束——還沒轉繁體的譯文不寫快取
@@ -1382,7 +1396,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
             try {
               got = await deps.google.translateBatch(idx.map((i) => out[i]), {
                 targetLang: 'zh-TW', sourceLang: 'zh-CN', signal: ctl.signal, timeoutMs,
-                format: html ? 'html' : 'text', apiKey: html ? apiKey : '',
+                format: html ? 'html' : 'text', stats: epStats,
               });
             } catch (e) {
               if (ctl.signal.aborted) throw cancelled();
@@ -1447,7 +1461,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
           const flat = jobs.flatMap((j) => j.pieces.map((p) => p.text));
           let got = null;
           try {
-            got = await deps.google.translateBatch(flat, { targetLang: req.targetLang, signal: ctl.signal, timeoutMs: until - Date.now(), format: 'html', apiKey });
+            got = await deps.google.translateBatch(flat, { targetLang: req.targetLang, signal: ctl.signal, timeoutMs: until - Date.now(), format: 'html', stats: epStats });
           } catch (e) {
             if (ctl.signal.aborted) throw cancelled();
             if (e && (e.code === 'CANCELLED' || e.code === 'SHUTTING_DOWN')) throw e;
@@ -1479,13 +1493,13 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
       finished = true;
       const durationMs = Date.now() - t0;
       const cached = misses === 0;
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${hant ? ` hant=${hant}` : ''}${hantFail ? ` hantFail=${hantFail}` : ''}${hantAgain ? ` hantAgain=${hantAgain}` : ''}${hantLeft ? ` hantLeft=${hantLeft}` : ''}${pieceRetry ? ` pieceRetry=${pieceRetry} pieceFixed=${pieceFixed}` : ''}${asIsItems ? ` asIs=${asIsItems}` : ''} durationMs=${durationMs} result=ok cached=${cached}`);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${hant ? ` hant=${hant}` : ''}${hantFail ? ` hantFail=${hantFail}` : ''}${hantAgain ? ` hantAgain=${hantAgain}` : ''}${hantLeft ? ` hantLeft=${hantLeft}` : ''}${pieceRetry ? ` pieceRetry=${pieceRetry} pieceFixed=${pieceFixed}` : ''}${asIsItems ? ` asIs=${asIsItems}` : ''} durationMs=${durationMs} result=ok cached=${cached}${googleEpFields(epStats)}`);
       history.add({ task: TASK, model, count, durationMs, cached, retried: false, ok: true });
       return { items: assembleItems(req.items, translations, fallbackTexts), cached, retried: false, durationMs };
     } catch (err) {
       finished = true;
       const pub = publicError(err, log);
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} durationMs=${Date.now() - t0} result=${pub.code}`);
+      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} durationMs=${Date.now() - t0} result=${pub.code}${googleEpFields(epStats)}`);
       if (pub.code !== 'CANCELLED') history.add({ task: TASK, model, count, durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(pub) });
       throw pub;
     }

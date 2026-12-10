@@ -1510,18 +1510,6 @@
               <p class="imt-row-desc" id="m-plamo-note" data-i18n="models.plamoNote" hidden></p>
               <!-- 網頁翻譯選了「Google 翻譯」才顯示：內容會送到 Google（plans/imt-lite-google.md） -->
               <p class="imt-row-desc imt-row-warn" id="m-google-note" data-i18n="models.googleNote" hidden></p>
-              <!-- Google 官方金鑰（選填，plans/imt-lite-google-html.md）：設定有 google 區塊（新伺服器）才顯示。
-                   寫入限定：伺服器只回 apiKeySet，輸入框永遠是空的；「儲存」「清除」各自只送 google.apiKey -->
-              <div id="m-google-key" hidden>
-                <div class="imt-row-title" id="lbl-m-google-key" data-i18n="google.keyTitle"></div>
-                <p class="imt-row-desc" data-i18n="google.keyDesc"></p>
-                <p class="imt-row-desc" id="m-google-key-state"></p>
-                <div class="imt-urls-add">
-                  <input type="password" class="imt-input" id="m-google-key-input" maxlength="200" autocomplete="new-password" spellcheck="false" data-i18n-placeholder="google.keyPlaceholder" aria-labelledby="lbl-m-google-key">
-                  <button type="button" class="imt-btn" id="m-google-key-save" data-i18n="google.keySave"></button>
-                  <button type="button" class="imt-btn" id="m-google-key-clear" data-i18n="google.keyClear"></button>
-                </div>
-              </div>
             </div>
           </details>
           <div class="imt-status" id="st-models" role="status" aria-live="polite"></div>
@@ -2357,13 +2345,6 @@
       "model.google": "Google 翻譯（免費，內容送到 Google）",
       "models.googleNote": "網頁翻譯選了「Google 翻譯」：網頁內容會送到 Google 翻譯（非官方的免費端點，可能被限流或失效；自動翻譯的網站也會送過去；需要代理伺服器的網路連不上）。詞彙表與思考開關不適用。",
       "google.thinkingNA": "網頁翻譯選了「Google 翻譯」，思考開關不適用。",
-      "google.keyTitle": "Google 官方金鑰（選填）",
-      "google.keyDesc": "填了就改用 Google 官方 Cloud Translation API（需要 Google Cloud 帳號並開啟帳單，每月前 50 萬字免費），比免費端點穩定。金鑰只存在這台電腦的 config.json，不會傳給網頁裡的腳本。網頁翻譯選「Google 翻譯」時才會用到。",
-      "google.keyPlaceholder": "貼上 API 金鑰",
-      "google.keySave": "儲存",
-      "google.keyClear": "清除",
-      "google.keySet": "目前：已設定金鑰（使用官方 API）",
-      "google.keyUnset": "目前：未設定（使用免費端點）",
       "us.liveGateOld": "直播字幕要瀏覽器腳本 0.11.0 以上才能用（YouTube 直播要 0.12.0 以上）。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。",
       "us.liveGateNone": "沒有偵測到瀏覽器腳本。直播字幕要安裝腳本（0.11.0 以上，YouTube 直播要 0.12.0 以上）才能用。",
       "us.liveGateAuto": "直播字幕要瀏覽器腳本 0.11.0 以上（YouTube 直播要 0.12.0 以上）。腳本會自動更新到 {latest}。新版會在背景下載：開這個設定頁時會檢查（距上次檢查不到 10 分鐘時會略過，請 10 分鐘後再重新整理一次這個設定頁）；下載完後回到 Twitch 或 YouTube 的直播頁重新整理即可。這個設定頁只會用安裝的版本（目前 {version}）；想立即生效，請按「重新安裝腳本」在 Tampermonkey 重新安裝一次。",
@@ -3093,13 +3074,6 @@
       "model.google": "Google Translate (free, content goes to Google)",
       "models.googleNote": "Web page translation is set to \"Google Translate\": page content is sent to Google Translate (an unofficial free endpoint that may be rate-limited or stop working; sites set to translate automatically are sent too; networks that need a proxy can't reach it). The glossary and the thinking switch don't apply.",
       "google.thinkingNA": "Web page translation is set to \"Google Translate\", so the thinking switch doesn't apply.",
-      "google.keyTitle": "Google official API key (optional)",
-      "google.keyDesc": "If set, the official Google Cloud Translation API is used instead (needs a Google Cloud account with billing on; the first 500,000 characters each month are free) and is more reliable than the free endpoint. The key is stored only in config.json on this computer and is never sent to the script on web pages. Used only when web page translation is set to \"Google Translate\".",
-      "google.keyPlaceholder": "Paste API key",
-      "google.keySave": "Save",
-      "google.keyClear": "Clear",
-      "google.keySet": "Current: key set (official API)",
-      "google.keyUnset": "Current: not set (free endpoint)",
       "us.liveGateOld": "Live captions need browser script 0.11.0 or later (0.12.0 or later for YouTube live). Currently installed: {version}. Please reinstall it in Tampermonkey.",
       "us.liveGateNone": "No browser script detected. Live captions need the script (0.11.0 or later; 0.12.0 or later for YouTube live) to be installed.",
       "us.liveGateAuto": "Live captions need browser script 0.11.0 or later (0.12.0 or later for YouTube live). The script updates itself to {latest}. The new version downloads in the background: opening this settings page checks for it (the check is skipped if the last one was less than 10 minutes ago; in that case, reload this settings page again after 10 minutes). Once it has downloaded, go back to the Twitch or YouTube live page and reload it. This settings page uses only the installed version (currently {version}); to use it right away, click \"Reinstall script\" and reinstall it in Tampermonkey.",
@@ -3829,13 +3803,6 @@
       "model.google": "Google 翻訳（無料、内容は Google に送信）",
       "models.googleNote": "ウェブページ翻訳に「Google 翻訳」を選んでいます。ページの内容は Google 翻訳に送られます（非公式の無料エンドポイントのため、制限されたり使えなくなったりすることがあります。自動翻訳のサイトも送られます。プロキシが必要なネットワークでは接続できません）。用語集と思考のスイッチは使われません。",
       "google.thinkingNA": "ウェブページ翻訳に「Google 翻訳」を選んでいるため、思考のスイッチは使われません。",
-      "google.keyTitle": "Google 公式 API キー（任意）",
-      "google.keyDesc": "入力すると Google 公式の Cloud Translation API を使います（Google Cloud アカウントと課金の有効化が必要。毎月 50 万文字まで無料）。無料エンドポイントより安定しています。キーはこのパソコンの config.json にだけ保存され、ウェブページ上のスクリプトには渡されません。ウェブページ翻訳で「Google 翻訳」を選んだときだけ使われます。",
-      "google.keyPlaceholder": "API キーを貼り付け",
-      "google.keySave": "保存",
-      "google.keyClear": "削除",
-      "google.keySet": "現在：キー設定済み（公式 API を使用）",
-      "google.keyUnset": "現在：未設定（無料エンドポイントを使用）",
       "us.liveGateOld": "ライブ字幕を使うには、ブラウザスクリプト 0.11.0 以上（YouTube の配信は 0.12.0 以上）が必要です。現在インストールされているのは {version} です。Tampermonkey でもう一度インストールしてください。",
       "us.liveGateNone": "ブラウザスクリプトが検出されません。ライブ字幕を使うには、スクリプト（0.11.0 以上、YouTube の配信は 0.12.0 以上）をインストールしてください。",
       "us.liveGateAuto": "ライブ字幕を使うには、ブラウザスクリプト 0.11.0 以上（YouTube の配信は 0.12.0 以上）が必要です。スクリプトは {latest} に自動更新されます。新しいバージョンはバックグラウンドでダウンロードされます。この設定ページを開いたときに確認します（前回の確認から 10 分たっていないときは省略されるので、10 分後にこの設定ページをもう一度再読み込みしてください）。ダウンロード後に Twitch または YouTube の配信ページを再読み込みすれば使えます。この設定ページではインストールしたバージョン（現在 {version}）だけが使われます。すぐに使いたい場合は、「スクリプトを再インストール」を押して Tampermonkey でもう一度インストールしてください。",
@@ -5058,31 +5025,9 @@
     });
     $('m-plamo-note').hidden = !plamoTaskList(meta).length;
     $('m-google-note').hidden = modelValue('webpage', s) !== 'google';
-    renderGoogleKey();
     renderPlamoSize();
     renderPlamoParallel();
   }
-  // Google 官方金鑰：設定有 google 區塊才顯示；狀態只看 apiKeySet（伺服器不回金鑰）
-  function renderGoogleKey() {
-    var g = state.settings && state.settings.google;
-    var box = $('m-google-key');
-    box.hidden = !(g && typeof g.apiKeySet === 'boolean');
-    if (box.hidden) return;
-    $('m-google-key-state').textContent = t(g.apiKeySet ? tk('google.keySet') : tk('google.keyUnset'));
-    $('m-google-key-clear').disabled = !g.apiKeySet;
-  }
-  function saveGoogleKey(value) {
-    var input = $('m-google-key-input');
-    save('models', { google: { apiKey: value } }, function (ok) { if (ok) input.value = ''; });
-  }
-  $('m-google-key-save').addEventListener('click', function () {
-    var v = $('m-google-key-input').value.trim();
-    if (v) saveGoogleKey(v);
-  });
-  $('m-google-key-input').addEventListener('keydown', function (e) {
-    if (e.key === 'Enter') { e.preventDefault(); $('m-google-key-save').click(); }
-  });
-  $('m-google-key-clear').addEventListener('click', function () { saveGoogleKey(''); });
   // 模型大小的選項：缺檔（/api/status 的 plamo.sizes 是 false）的不列；目前選著的留著並標示找不到（看得到、也能改回）。讀不到 sizes → 都列（不擋）
   function plamoSizeOptions(current, sizes) {
     return PLAMO_SIZES.filter(function (v) { return !sizes || sizes[v] !== false || v === current; }).map(function (v) {

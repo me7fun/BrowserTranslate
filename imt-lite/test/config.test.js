@@ -1230,6 +1230,40 @@ test('input 舊鍵（0.9.6）：toResponseSettings 在 input 固定補 false（�
   assert.ok(!('input' in toResponseSettings(noInput)), '沒有 input 區塊就不補');
 });
 
+// 拿掉使用者自填的 Google 官方金鑰（plans/imt-lite-google-pa.md）：google 區塊只剩相容處理
+test('google 舊區塊：預設沒有；舊 config.json 帶 google.apiKey（有值、空字串、型別不對、整塊不是物件）→ 正常載入、記憶體與公開設定都沒有、檔案不為此改寫；之後存設定時清掉', async () => {
+  assert.ok(!('google' in defaultConfig()), '預設值沒有 google');
+  for (const g of [{ apiKey: 'AIzaOLDKEY_for_tests_only' }, { apiKey: '' }, { apiKey: 123 }, 'x', null]) {
+    const p = freshPath(`google-legacy-${JSON.stringify(g).replace(/[^a-z0-9]/gi, '')}`);
+    const text = JSON.stringify({ token: 'd'.repeat(64), google: g });
+    fs.writeFileSync(p, text);
+    const { config } = await loadOrCreateConfig(p);
+    assert.ok(!('google' in config), JSON.stringify(g));
+    assert.ok(!('google' in toPublicSettings(config)), JSON.stringify(g));
+    assert.equal(fs.readFileSync(p, 'utf8'), text, `${JSON.stringify(g)}：載入時不改寫檔案`);
+    const store = createConfigStore(p, config);
+    await store.update({ concurrency: 3 });
+    assert.ok(!('google' in JSON.parse(fs.readFileSync(p, 'utf8'))), `${JSON.stringify(g)}：存檔後磁碟沒有 google`);
+  }
+  // validateSettings 直接收到也丟掉、不報錯；toPublicSettings 就算收到也不回（不外洩舊金鑰）
+  const r = checkPatch({ google: { apiKey: 'x'.repeat(500) } });
+  assert.deepEqual(r.paths, []);
+  assert.ok(!('google' in r.value));
+  assert.ok(!('google' in toPublicSettings({ ...validBase(), google: { apiKey: 'AIzaOLDKEY_for_tests_only' } })));
+});
+
+test('google 舊區塊：sanitizePatch 對頂層 google（還開著的舊設定頁送來的 apiKey／apiKeySet、或任何值）安靜忽略；其他位置的 google 照舊拒收', () => {
+  for (const body of [{ google: { apiKey: 'AIzaOLDKEY_for_tests_only' } }, { google: { apiKeySet: false } }, { google: { apiKey: '' } }, { google: 'x' }]) {
+    const r = sanitizePatch(body);
+    assert.deepEqual(r.errors, [], JSON.stringify(body));
+    assert.deepEqual(r.patch, {}, JSON.stringify(body));
+  }
+  const mixed = sanitizePatch({ concurrency: 4, google: { apiKeySet: true } });
+  assert.deepEqual(mixed.patch, { concurrency: 4 });
+  const nested = sanitizePatch({ input: { google: 1 } });
+  assert.deepEqual(nested.errors.map((e) => e.path), ['input.google']);
+});
+
 // ---------------------------------------------------------------------------
 // 寫作輔助：models／timeouts 的 write、write 區塊
 // ---------------------------------------------------------------------------

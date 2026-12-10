@@ -70,9 +70,11 @@ test('整段回繞圈譯文 → 切成小片再送一次（html 模式、每片�
   for (let k = 1; k <= 4; k++) assert.ok(out.items[0].text.includes(M(k, `詞${k}`)), `單位 ${k}`);
   assert.ok(!/\s{2,}/.test(out.items[0].text) && !/譯文 |\s譯文/.test(out.items[0].text), '目標是中文：片與片之間不放原文的空格');
   assert.deepEqual(out.items[1], { id: 'b', text: good('Plain') }, '同批的純文字段落照常');
-  // 第一次：純文字一筆、html 一筆；重送：只有那一段的片
+  // 第一次：純文字和帶 units 的段同一筆 html；重送：只有那一段的片
   const retry = g.calls[g.calls.length - 1];
-  assert.equal(g.calls.length, 3);
+  assert.equal(g.calls.length, 2);
+  assert.deepEqual(g.calls[0].texts, [toTag(SRC), 'Plain']);
+  assert.equal(g.calls[0].opts.format, 'html');
   assert.equal(retry.opts.format, 'html');
   assert.ok(retry.texts.length >= 2, '至少兩片');
   assert.ok(retry.texts.every((t) => t.length <= Math.ceil(toTag(SRC).length / 2) && balanced(t)), '每片不超過上限（段落的一半）、標籤成對');
