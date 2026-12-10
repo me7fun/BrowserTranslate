@@ -25,6 +25,11 @@
 //   worker 回報 HAAS_UNAVAILABLE（服務沒開、暖機失敗、連續幾段失敗）／HAAS_MODEL_MISSING → 和其他 fatal 一樣停在 error，
 //   **不會改用 Whisper**（使用者決定）；使用者再按開始才重試。getStatus().engine＝這次（或上一次）啟動用的引擎。
 //   asrEngine／haasUrl／haasModel 改了 → 同改模型：停掉 worker，下次有音訊用新設定啟動。
+// - 暫定字幕（plans/imt-lite-live-interim.md）：sendAudio 的第 6 個參數 { interim: true } 才在送給 worker 的那一行加 interim:true
+//   （不帶＝和以前逐字相同）。worker 的 interim → 'interim' 事件；interim／result／error 帶 uttId 時多帶 spawn（這個管理器第幾次
+//   啟動 worker；worker 重啟後語段編號從頭算，live.js 以 (spawn, uttId) 對應成會話內的編號）。result 另轉 waitedMs、firstSentAt、lastSentAt。
+//   暫定的 transcribing（interim:true, attempt）照樣計單段時限（真的卡住照舊殺樹重啟），由同一個 attempt 的 interim-done 解除；
+//   暫定進行中逾時或崩潰不發定稿的 item-error（那不是哪一句定稿失敗）。interim-backoff 只記 log。
 
 const { spawn } = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
@@ -60,6 +65,11 @@ const DEFAULT_LIMITS = Object.freeze({
 });
 
 const ts = () => new Date().toISOString();
+// worker 帶的語段送出時間（＝sendAudio 寫進 audio 的 sentAt，這個行程的 Date.now()）：正數才轉
+const sentFields = (msg) => ({
+  ...(Number.isFinite(msg.firstSentAt) && msg.firstSentAt > 0 ? { firstSentAt: msg.firstSentAt } : {}),
+  ...(Number.isFinite(msg.lastSentAt) && msg.lastSentAt > 0 ? { lastSentAt: msg.lastSentAt } : {}),
+});
 const defaultLog = { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
 
 // 直譯器路徑：live.pythonPath（去頭尾空白後非空）或 %LOCALAPPDATA%\imt-lite\whisper-venv\Scripts\python.exe
@@ -117,6 +127,7 @@ function createWhisperManager({
   let lastActivity = Date.now();
   let closed = false;
   let pendingStart = false;  // 舊行程還在結束中時收到的啟動要求（見 ensureStarted）
+  let spawnCount = 0;        // 啟動過幾次 worker（暫定字幕：語段編號以 (spawn, uttId) 區分不同行程）
 
   const info = (msg) => log.info(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
   const warn = (msg) => log.warn(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
@@ -192,7 +203,7 @@ function createWhisperManager({
   function onCrash(p, code) {
     const busy = p.busy;
     p.busy = null;
-    if (busy) events.emit('item-error', { session: busy.session, seq: busy.seq, code });
+    if (busy && !busy.interim) events.emit('item-error', { session: busy.session, seq: busy.seq, code }); // 暫定進行中出事不是哪一句定稿失敗
     crashStreak += 1;
     if (!p.everReady && !p.fatal && p.device === 'auto' && p.engine !== 'haas') forceCpu = true; // Haas 不用顯示卡，沒有「改用 CPU」這回事
     if (crashStreak >= L.maxCrashes) {
@@ -244,7 +255,9 @@ function createWhisperManager({
         break;
       }
       case 'transcribing':
-        p.busy = { session: msg.session, seq: msg.seq };
+        // 暫定（interim:true）也計單段時限：沒有對應的 interim-done＝真的卡住，照舊殺樹重啟（但不發定稿的 item-error）
+        p.busy = msg.interim === true ? { session: msg.session, seq: msg.seq, interim: true, attempt: Number.isInteger(msg.attempt) ? msg.attempt : null }
+          : { session: msg.session, seq: msg.seq };
         clearTimeout(p.busyTimer);
         p.busyTimer = setTimeout(() => {
           if (p !== cur) return;
@@ -271,12 +284,38 @@ function createWhisperManager({
           whisperMs: Number.isFinite(msg.whisperMs) ? msg.whisperMs : 0,
           // 只有 Haas 產生的結果帶 engine（沒有這個欄位＝Whisper）；以「這個 worker 是用哪個引擎啟動的」為準，不只看訊息自己說的
           ...(p.engine === 'haas' && msg.engine === 'haas' ? { engine: 'haas' } : {}),
+          // 暫定字幕：新版 worker 的 result 才有 uttId（沒有就不帶這些鍵：和以前的事件逐字相同）
+          ...(Number.isInteger(msg.uttId) ? {
+            uttId: msg.uttId, spawn: p.spawn, waitedMs: Number.isFinite(msg.waitedMs) && msg.waitedMs >= 0 ? Math.round(msg.waitedMs) : 0,
+            ...sentFields(msg),
+          } : {}),
         });
+        break;
+      case 'interim':
+        if (!Number.isInteger(msg.uttId) || typeof msg.text !== 'string') break;
+        events.emit('interim', {
+          session: msg.session, seq: msg.seq, uttId: msg.uttId, spawn: p.spawn, text: msg.text,
+          language: typeof msg.language === 'string' && LANG_RE.test(msg.language) ? msg.language : null,
+          audioMs: Number.isFinite(msg.audioMs) ? msg.audioMs : 0,
+          whisperMs: Number.isFinite(msg.whisperMs) ? msg.whisperMs : 0,
+          ...sentFields(msg),
+          ...(p.engine === 'haas' && msg.engine === 'haas' ? { engine: 'haas' } : {}),
+        });
+        break;
+      case 'interim-done':
+        // 同一個 attempt 的暫定結束（成功、失敗、丟棄都有）：解除單段時限
+        if (p.busy && p.busy.interim && p.busy.attempt === msg.attempt) {
+          clearTimeout(p.busyTimer);
+          p.busy = null;
+        }
+        break;
+      case 'interim-backoff':
+        info(`event=interim-backoff reason=${msg.reason === 'waited' ? 'waited' : 'budget'}${Number.isFinite(msg.pauseMs) ? ` pauseMs=${msg.pauseMs}` : ''}${Number.isFinite(msg.minIntervalMs) ? ` minIntervalMs=${msg.minIntervalMs}` : ''}`);
         break;
       case 'error':
         clearTimeout(p.busyTimer);
         p.busy = null;
-        events.emit('item-error', { session: msg.session, seq: msg.seq, code: 'WHISPER_TRANSCRIBE_ERROR' });
+        events.emit('item-error', { session: msg.session, seq: msg.seq, code: 'WHISPER_TRANSCRIBE_ERROR', ...(Number.isInteger(msg.uttId) ? { uttId: msg.uttId, spawn: p.spawn } : {}) });
         break;
       case 'dropped':
         events.emit('dropped', { session: msg.session, seq: msg.seq, ms: Number.isFinite(msg.ms) ? msg.ms : 0 });
@@ -353,8 +392,9 @@ function createWhisperManager({
       setState({ state: 'error', errorCode: 'WHISPER_PYTHON_NOT_FOUND', device: null, computeType: null, model });
       return;
     }
+    spawnCount += 1;
     const p = {
-      child, spawnedAt, device, engine, everReady: false, fatal: null, busy: null, busyTimer: null, loadTimer: null,
+      spawn: spawnCount, child, spawnedAt, device, engine, everReady: false, fatal: null, busy: null, busyTimer: null, loadTimer: null,
       graceTimer: null, unacked: new Map(), unackedMs: 0, killed: false, retiring: false, closed: false,
       lastProgress: Date.now(), stallTimer: null,
     };
@@ -424,7 +464,7 @@ function createWhisperManager({
       if (p.fatal) {
         errorAt = Date.now();
         const busy = p.busy;
-        if (busy) events.emit('item-error', { session: busy.session, seq: busy.seq, code: 'WHISPER_CRASHED' });
+        if (busy && !busy.interim) events.emit('item-error', { session: busy.session, seq: busy.seq, code: 'WHISPER_CRASHED' });
         setState({ state: 'error', errorCode: p.fatal, device: null, computeType: null });
         return;
       }
@@ -471,7 +511,8 @@ function createWhisperManager({
   // 送一塊音訊（呼叫前應確認 state 是 ready）。回 { accepted, dropped }：沒寫入時 accepted:false。
   // language（選填）：Whisper 語言代碼（^[a-z]{2,3}$），帶了就照它轉，不合法的不送（＝自動偵測）。
   // languages（選填）：頻道可能說的語言（live.js 已驗證）；合法項目最多 3 個，空的不送（worker 照它決定要不要重轉）。
-  function sendAudio(session, seq, pcm, language, languages) {
+  // opts.interim（選填）：只有 true 才帶 interim:true（這個會話要暫定字幕）；不帶＝送出的那一行和以前逐字相同。
+  function sendAudio(session, seq, pcm, language, languages, opts) {
     const p = cur;
     if (!p || st.state !== 'ready' || p.retiring || p.killed) return { accepted: false, dropped: false };
     lastActivity = Date.now();
@@ -486,6 +527,7 @@ function createWhisperManager({
       if (typeof language === 'string' && LANG_RE.test(language)) msg.language = language;
       const langs = Array.isArray(languages) ? languages.filter((l) => typeof l === 'string' && LANG_RE.test(l)).slice(0, 3) : [];
       if (langs.length) msg.languages = langs;
+      if (opts && opts.interim === true) msg.interim = true;
       p.child.stdin.write(`${JSON.stringify(msg)}\n`);
     } catch {
       return { accepted: false, dropped: false };

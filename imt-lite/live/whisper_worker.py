@@ -8,6 +8,7 @@
 #         沒帶 language 時照舊自動偵測；偵測語言不在清單內且 language_probability < OVERRIDE_BELOW，而且清單語言在
 #         all_language_probs 的機率 ≥ MIN_TAG_PROB，就改用其中（模型支援的）機率最高的語言重轉一次（只在 cuda 且第一次
 #         < REDETECT_MAX_FIRST_MS）；重轉空、失敗、或 avg_logprob 比第一次差超過 LOGPROB_DELTA 就回第一次的結果。
+#       interim（選填，只有 true 算數）：這個會話要暫定字幕（見下方「暫定字幕」）；不帶＝不做暫定辨識。
 #       {"type":"reset","session":<整數>}：丟掉這個（含更早）會話的緩衝與還沒處理的音訊。
 #       {"type":"shutdown"}，或 stdin 結束：結束（結束碼 0）。
 #   吐：{"type":"status","state":"loading","model":...}
@@ -16,13 +17,30 @@
 #       {"type":"ack","session","seq"}：這一塊已處理（放進緩衝或丟掉）
 #       {"type":"transcribing","session","seq"}：開始轉一段（Node 端以此計單段時限）
 #       {"type":"result","session","seq","text","language","languageProbability","hint","audioMs","whisperMs","device",
-#        "detectedLanguage","detectedProbability","redetected"}
+#        "detectedLanguage","detectedProbability","redetected","uttId","waitedMs","firstSentAt"?,"lastSentAt"?}
 #       （hint＝這段轉的時候用的語言提示，沒有是 null；指定了 language 時 languageProbability 是 1，不是獨立偵測；
 #        language＝最終用來解碼的語言；detectedLanguage／detectedProbability＝第一次自動偵測的結果；
-#        redetected＝因 languages 改用清單內語言重轉（此時 hint＝該語言）；whisperMs 含重轉時間）
-#       {"type":"error","session","seq","code":"WHISPER_TRANSCRIBE_ERROR"}
+#        redetected＝因 languages 改用清單內語言重轉（此時 hint＝該語言）；whisperMs 含重轉時間；
+#        uttId＝語段編號（行程內單調遞增、不重複；換會話、清緩衝都不重設，被清掉的進行中語段那個號碼作廢）；
+#        waitedMs＝這段在佇列裡等暫定推論結束的毫秒數（沒等＝0）；
+#        firstSentAt／lastSentAt＝這段第一個／最後一個語音樣本所在那一塊音訊的 sentAt（Node 的時鐘；音訊沒帶 sentAt 時不帶）。
+#        這四個欄位一律都有（不看 interim），Node 端沒開暫定時不用它們）
+#       {"type":"error","session","seq","code":"WHISPER_TRANSCRIBE_ERROR","uttId"}
 #       {"type":"dropped","session","seq","ms"}：落後太多，丟掉太舊的音訊
 #       {"type":"device","device":"cpu","computeType":"int8"}：推論時 CUDA 出錯，已降級到 CPU（只會降一次）
+#       暫定字幕（只有最近一塊音訊帶 interim:true 的會話才有；plans/imt-lite-live-interim.md）：
+#       {"type":"transcribing","session","seq","interim":true,"attempt":N}：開始一次暫定辨識（attempt＝行程內遞增的嘗試編號）
+#       {"type":"interim","session","seq","attempt","uttId","text","language","audioMs","whisperMs","device","firstSentAt"?,"lastSentAt"?}
+#         （Haas 多 "engine":"haas"）：進行中語段到目前為止的辨識原文（同一個 uttId 之後由 result 取代）
+#       {"type":"interim-done","session","attempt","ok"}：每一次暫定嘗試一定有這一則（成功、失敗、推論後發現會話過期而丟棄都有；
+#         ok＝這次有送出 interim）。暫定失敗不送 error、不算進 Haas 的連續失敗
+#       {"type":"interim-backoff","reason":"budget","pauseMs"}｜{"type":"interim-backoff","reason":"waited","minIntervalMs"}：
+#         暫定辨識自動退避（連續超過耗時預算 → 暫停；定稿常被暫定拖慢 → 拉長間隔下限）。只供 Node 端記 log
+#
+# 暫定字幕（講話中先出字）：一塊音訊處理完、沒有切出定稿、收件匣是空的、不是 CPU、會話要暫定，而且節奏閘門允許（InterimPacer），
+#   才把「進行中的語段」（Segmenter.peek_interim：不消耗緩衝；尾端已靜音、語音太短都不做）辨識一次、吐 interim。定稿優先：
+#   有定稿要轉就先轉、收件匣有東西就不做；推論是同步的、無法中途搶占，所以擋到定稿的時間以耗時預算與退避控制，並以 waitedMs 量。
+#   暫定不重轉（不走 languages 的重轉）、不存檔、不影響 Haas 的連續失敗計數（Haas 另用較短的逾時 HAAS_INTERIM_TIMEOUT_S）。
 #
 # 切句：faster-whisper 內建的 Silero VAD（faster_whisper.vad.get_speech_timestamps；模型檔隨套件安裝，不下載）。
 #   一段語音後面接到 ≥ MIN_SILENCE_MS 靜音、或一段長過 MAX_UTTERANCE_S 秒（VadOptions.max_speech_duration_s），就把那一段切出來轉文字
@@ -110,6 +128,22 @@ HAAS_TIMEOUT_S = 5.0                        # 之後每一段（Node 端的單�
 HAAS_MAX_BODY = 64 * 1024                   # 回應最多讀這麼多位元組，超過算失敗
 HAAS_MAX_TEXT = 2000                        # 辨識文字超過這麼多字就截斷
 HAAS_MAX_FAILS = 3                          # ready 之後連續這麼多段失敗 → fatal HAAS_UNAVAILABLE
+HAAS_INTERIM_TIMEOUT_S = 0.4                # 暫定辨識的 Haas 請求逾時（暫定擋住定稿的上限之一；Haas 實測一段 15–66 ms）
+# 暫定字幕（見檔頭「暫定字幕」）。毫秒數是起點，真機量過再調：
+MIN_INTERIM_SPEECH_MS = 400                 # 進行中語段的語音（未加留白）不到這麼長不做暫定：太短的片段容易幻聽
+MIN_INTERIM_NEW_MS = 350                    # 同一個語段的緩衝比上一次暫定多出這麼多才再做：沒有新音訊就不重辨識
+INTERIM_TAIL_SILENCE_MS = 100               # 狀態判斷：緩衝尾端已經靜音這麼久（以這個靜音門檻跑 VAD，最後一段語音已結束）
+                                            #   ＝這句很可能馬上要定稿 → 不做暫定，免得同步推論擋住接下來的定稿
+MIN_INTERIM_MS = 500                        # 兩次暫定開始的間隔下限（快的引擎也最多每秒 2 次）
+MAX_INTERIM_MS = 1800                       # 間隔上限（慢的引擎、超過預算時最多拉到這麼長）
+INTERIM_DUTY_FACTOR = 2.5                   # 間隔＝上一次暫定的實際耗時×這個倍數（暫定最多佔推論時間約 40%）
+INTERIM_BUDGET_MS = {'whisper': 450, 'haas': 150}   # 單次暫定的耗時預算：超過＝那一次可能擋住定稿太久 → 下一次間隔加倍
+INTERIM_OVER_PAUSE = 2                      # 連續這麼多次超過預算 → 暫停暫定
+INTERIM_PAUSE_MS = 5000                     # 暫停多久
+WAITED_SLOW_MS = 200                        # 一段定稿在佇列裡等暫定推論超過這麼久＝被暫定拖慢
+WAITED_WINDOW = 10                          # 看最近幾段定稿
+WAITED_MAX_SLOW = 2                         # 其中被拖慢的超過這麼多段 → 間隔下限提高到 RAISED_MIN_INTERIM_MS
+RAISED_MIN_INTERIM_MS = 1000
 
 # os.add_dll_directory 的回傳物件要一直留著：物件被回收時目錄就從搜尋路徑移除
 _DLL_HANDLES = []
@@ -376,6 +410,10 @@ class HaasEngine:
         self.fails = 0
         return (text, 'ja', 1.0, None, None)
 
+    def transcribe_interim(self, audio):
+        """暫定辨識：較短的逾時（HAAS_INTERIM_TIMEOUT_S）；失敗直接往外丟，不動 self.fails（不會因為暫定失敗而 fatal）。"""
+        return (self._recognize(audio, HAAS_INTERIM_TIMEOUT_S), 'ja', 1.0, None, None)
+
     run = transcribe
 
 
@@ -526,8 +564,103 @@ def transcribe_segment(engine, audio, language, languages, clock=time.time):
     return out
 
 
+def transcribe_interim(engine, audio, language, clock=time.time):
+    """暫定辨識一次：不重轉（不走 languages 的重轉，免得耗時加倍）。Whisper 走 engine.transcribe（CUDA 出錯照樣降級，
+    降級後主迴圈就不再做暫定）；Haas 走 transcribe_interim（較短逾時、失敗不算連續失敗）。例外往外丟。"""
+    t1 = clock()
+    haas = getattr(engine, 'name', None) == 'haas'
+    text, lang, _, _, _ = engine.transcribe_interim(audio) if haas else engine.transcribe(audio, language)
+    out = {'text': text, 'language': lang, 'whisperMs': int((clock() - t1) * 1000)}
+    if haas:
+        out['engine'] = 'haas'
+    return out
+
+
+class InterimPacer:
+    """暫定辨識的節奏閘門（一個行程一份；時間單位：秒，間隔與預算：毫秒）。
+    - 間隔：兩次暫定「開始」之間至少 interval_ms()＝上一次實際耗時×INTERIM_DUTY_FACTOR，夾在 floor（MIN_INTERIM_MS，
+      定稿常被拖慢時提高到 RAISED_MIN_INTERIM_MS）與 MAX_INTERIM_MS 之間；上一次超過耗時預算時再加倍（上限照舊）。
+    - 預算：連續 INTERIM_OVER_PAUSE 次超過 → 暫停 INTERIM_PAUSE_MS（done() 回 'pause'）。
+    - 新音訊：同一個語段的緩衝比上一次多出 MIN_INTERIM_NEW_MS 才再做（fresh()）。
+    - waited_ms(rx)：在 rx 讀進來的一塊音訊（切出定稿的那一塊）等最近一次暫定推論結束等了多久。
+    - note_final(waitedMs)：最近 WAITED_WINDOW 段定稿裡等超過 WAITED_SLOW_MS 的多於 WAITED_MAX_SLOW 段 → 提高間隔下限（回 True 一次）。"""
+
+    def __init__(self, engine_name):
+        self.budget = INTERIM_BUDGET_MS['haas' if engine_name == 'haas' else 'whisper']
+        self.floor = MIN_INTERIM_MS
+        self.last_start = None
+        self.last_ms = 0
+        self.over = 0
+        self.paused_until = 0.0
+        self.busy = None          # (開始, 結束)：最近一次暫定推論的期間
+        self.last_utt = None
+        self.last_samples = 0
+        self.waited = []
+
+    def interval_ms(self):
+        ms = min(MAX_INTERIM_MS, max(self.floor, self.last_ms * INTERIM_DUTY_FACTOR))
+        if self.last_ms > self.budget:
+            ms = min(MAX_INTERIM_MS, ms * 2)
+        return int(round(ms))
+
+    def ready(self, now):
+        if now < self.paused_until:
+            return False
+        # 先四捨五入到 0.1 ms：避免 0.5 秒的間隔被浮點誤差算成 499.9999
+        return self.last_start is None or round((now - self.last_start) * 1000, 1) >= self.interval_ms()
+
+    def fresh(self, utt, samples):
+        return utt != self.last_utt or samples - self.last_samples >= int(MIN_INTERIM_NEW_MS * SAMPLE_RATE / 1000)
+
+    def done(self, start, end, utt=None, samples=0):
+        self.last_start = start
+        self.last_ms = (end - start) * 1000
+        self.busy = (start, end)
+        self.last_utt = utt
+        self.last_samples = samples
+        if self.last_ms <= self.budget:
+            self.over = 0
+            return None
+        self.over += 1
+        if self.over < INTERIM_OVER_PAUSE:
+            return None
+        self.over = 0
+        self.paused_until = end + INTERIM_PAUSE_MS / 1000
+        return 'pause'
+
+    def waited_ms(self, rx):
+        if self.busy is None or not isinstance(rx, (int, float)):
+            return 0
+        start, end = self.busy
+        if rx >= end:
+            return 0
+        return int(round((end - max(rx, start)) * 1000))
+
+    def note_final(self, waited):
+        self.waited = (self.waited + [waited])[-WAITED_WINDOW:]
+        if self.floor < RAISED_MIN_INTERIM_MS and sum(1 for w in self.waited if w > WAITED_SLOW_MS) > WAITED_MAX_SLOW:
+            self.floor = RAISED_MIN_INTERIM_MS
+            return True
+        return False
+
+
+class Piece(tuple):
+    """切好的一段：照舊可以 `for audio, seq in pieces` 解包；另帶 utt（語段編號）、first_at／last_at
+    （這段第一個／最後一個語音樣本所在那一塊音訊的 sentAt；音訊沒帶 sentAt 時是 None）。"""
+
+    def __new__(cls, audio, seq, utt=None, first_at=None, last_at=None):
+        t = tuple.__new__(cls, (audio, seq))
+        t.utt = utt
+        t.first_at = first_at
+        t.last_at = last_at
+        return t
+
+
 class Segmenter:
-    """一個會話的滾動緩衝＋Silero VAD 切句。push() 回傳切好的 [(audio, seq)]。
+    """一個會話的滾動緩衝＋Silero VAD 切句。push() 回傳切好的 [Piece(audio, seq)]（可解包成 (audio, seq)）。
+    語段編號（utt，暫定字幕用）：一個 Segmenter 物件（＝一個 worker 行程）內單調遞增；正在累積的語段持有 self.utt，
+    送出一段（_emit）或清掉緩衝（clear：換會話、落後丟舊、VAD 例外）都換下一個號碼——被清掉的進行中語段那個號碼作廢、不重用。
+    短段合併等待中（hold）不換號：合併後的定稿和先前的暫定同號。peek_interim() 不消耗緩衝，看進行中的語段能不能做暫定。
     短段合併：不到 SHORT_S 秒的段，若和下一段（真實）間隔不到 MERGE_GAP_S 秒就併進下一段一起轉；
     確定沒有下一段（後面靜音已滿 MERGE_GAP_S）就單獨送；音訊停了（暫停）時 flush_stale() 最晚 HOLD_MAX_S 秒後單獨送。
     最短語音（min_speech_duration）與前後留白（speech_pad）不交給 Silero，自己在未加留白的語音邊界上做：
@@ -553,6 +686,16 @@ class Segmenter:
             self.opts_raw = dataclasses.replace(vad_options, **raw) if dataclasses.is_dataclass(vad_options) else vad_options._replace(**raw)
         except Exception:
             self.opts_raw = vad_options
+        # 暫定字幕看「尾端還在不在講」用的參數：同上，但靜音門檻改成 INTERIM_TAIL_SILENCE_MS（尾端靜音這麼久，最後一段就算結束）
+        try:
+            tail = dict(raw, min_silence_duration_ms=INTERIM_TAIL_SILENCE_MS)
+            self.opts_tail = dataclasses.replace(vad_options, **tail) if dataclasses.is_dataclass(vad_options) else vad_options._replace(**tail)
+        except Exception:
+            self.opts_tail = self.opts_raw
+        self.tail_sil = int(SAMPLE_RATE * INTERIM_TAIL_SILENCE_MS / 1000)
+        self.utt_seq = 0
+        self.utt = self._next_utt()
+        self.marks = []          # [(buf 座標, sentAt)]：每一塊音訊在緩衝裡的起點與送出時間（第一個可為負＝涵蓋緩衝開頭）
         # Silero 的段長上限（未加留白；同 get_speech_timestamps 的 max_speech_samples）
         self.cap_raw = int(SAMPLE_RATE * raw['max_speech_duration_s']) - 512
         self.session = None
@@ -563,21 +706,65 @@ class Segmenter:
         self.hold_seq = None
         self.last_end = None     # 上一個送出的段未加留白的語音結尾（buf 座標；可為負）
 
+    def _next_utt(self):
+        self.utt_seq += 1
+        return self.utt_seq
+
     def clear(self, session=None):
         self.session = session
         self.buf = self.np.zeros(0, dtype=self.np.float32)
         self.hold_since = None
         self.last_end = None
+        self.marks = []
+        self.utt = self._next_utt()   # 進行中的語段（若有）作廢：之後的音訊算新的一段
 
     def _drop(self, k):
         self.buf = self.buf[k:]
         if self.last_end is not None:
             self.last_end -= k
+        if self.marks:
+            m = [(o - k, t) for o, t in self.marks]
+            i = 0
+            while i + 1 < len(m) and m[i + 1][0] <= 0:   # 只留最後一個起點 ≤ 0 的（它涵蓋新的緩衝開頭）
+                i += 1
+            self.marks = m[i:]
+
+    def _sent_at(self, i):
+        """緩衝第 i 個樣本所在那一塊音訊的 sentAt（不知道 → None）。"""
+        t = None
+        for o, s in self.marks:
+            if o > i:
+                break
+            t = s
+        return t
 
     def _emit(self, out, a, b, raw_end, seq):
-        out.append((self.buf[a:b], seq))
+        # 語段的第一個語音樣本≈開頭留白之後（a＋pad）；最後一個＝未加留白的結尾前一個樣本
+        first = self._sent_at(max(a, min(a + self.pad, b - 1)))
+        last = self._sent_at(max(a, min(int(raw_end), b) - 1))
+        out.append(Piece(self.buf[a:b], seq, self.utt, first, last))
+        self.utt = self._next_utt()
         self.last_end = raw_end
         self._drop(b)
+
+    def peek_interim(self):
+        """進行中的語段能做暫定 → {'audio'（緩衝的複本）, 'utt', 'firstSentAt', 'lastSentAt', 'samples'}；否則 None。不改任何狀態。
+        做的條件（都是看緩衝的狀態）：有語音；最後一段語音到緩衝結尾都還在講（以 INTERIM_TAIL_SILENCE_MS 的靜音門檻跑 VAD，
+        尾端已經靜音＝這句很可能馬上要定稿 → 不做）；語音（未加留白）合計至少 MIN_INTERIM_SPEECH_MS。
+        push() 之後緩衝的開頭就是進行中語段的開頭（含前置留白；短段合併等待中則從短段開頭），所以送整個緩衝。"""
+        n = len(self.buf)
+        if n < 512:
+            return None
+        spans = self.vad(self.buf, self.opts_tail)
+        if not spans:
+            return None
+        if n - int(spans[-1]['end']) >= self.tail_sil:
+            return None
+        speech = sum(int(s['end']) - int(s['start']) for s in spans)
+        if speech < SAMPLE_RATE * MIN_INTERIM_SPEECH_MS / 1000:
+            return None
+        return {'audio': self.buf.copy(), 'utt': self.utt, 'samples': n,
+                'firstSentAt': self._sent_at(min(int(spans[0]['start']), n - 1)), 'lastSentAt': self._sent_at(n - 1)}
 
     def _spans(self):
         """VAD → [{start, end（加了留白）, rs, re（未加留白）, last（判斷接續用的語音結尾）, joined（與前一段是接續）}]。"""
@@ -619,10 +806,11 @@ class Segmenter:
         self._emit(out, 0, self.hold_end, self.hold_raw, self.hold_seq)
         return out
 
-    def push(self, audio, seq, now=None):
+    def push(self, audio, seq, now=None, sent_at=None):
         np = self.np
         if now is None:
             now = time.time()
+        self.marks.append((len(self.buf), sent_at if isinstance(sent_at, (int, float)) and not isinstance(sent_at, bool) else None))
         self.buf = np.concatenate([self.buf, audio])
         out = []
         max_utt = int(MAX_UTTERANCE_S * SAMPLE_RATE)
@@ -771,6 +959,8 @@ def main():
                 if msg.get('type') == 'reset' and isinstance(msg.get('session'), int):
                     with floor_lock:
                         floor['session'] = max(floor['session'], msg['session'])
+                if msg.get('type') == 'audio':
+                    msg['_rx'] = time.time()   # 讀進來的時間：切出的定稿等了暫定推論多久（waitedMs）由此算
                 inbox.put(msg)
         finally:
             inbox.put({'type': 'eof'})
@@ -782,33 +972,95 @@ def main():
             return session <= floor['session']
 
     seg = Segmenter(np, get_speech_timestamps, vad_options)
+    run_loop(inbox, engine, seg, stale, dumper)
+    sys.exit(0)
+
+
+def run_loop(inbox, engine, seg, stale, dumper=None, clock=time.time):
+    """main() 載入完、發 ready 之後的主迴圈（拆出來讓測試能用假時鐘、假收件匣、假引擎跑同一段程式）。
+    inbox：get(timeout)／empty()；reader 在每則音訊訊息蓋上 '_rx'（讀進來的時間，算 waitedMs 用）。
+    stale(session)：這個會話已被 reset。clock：秒（time.time）。收到 eof／shutdown 就回來。"""
+    np = seg.np
     lagging = False
     cur_lang = None   # 這個會話最近一塊音訊帶的 language（None＝自動偵測）
     cur_langs = []    # 這個會話最近一塊音訊帶的 languages（[]＝不限定）
+    cur_interim = False   # 這個會話最近一塊音訊有沒有帶 interim:true（要不要做暫定）
+    cur_rx = None     # 正在處理的那塊音訊讀進來的時間（它切出的定稿算 waitedMs；等待中短段逾時送出的段是 None）
+    pacer = InterimPacer(getattr(engine, 'name', 'whisper'))
+    attempts = 0
 
     def transcribe_pieces(session, pieces, language, languages):
-        for piece, piece_seq in pieces:
+        waited = pacer.waited_ms(cur_rx)
+        for p in pieces:
+            piece, piece_seq = p
             if stale(session):
                 break
+            utt = getattr(p, 'utt', None)
             emit({'type': 'transcribing', 'session': session, 'seq': piece_seq})
             try:
                 r = transcribe_segment(engine, piece, language, languages)
             except Exception as e:
                 warn('轉文字失敗：' + type(e).__name__)
-                emit({'type': 'error', 'session': session, 'seq': piece_seq, 'code': 'WHISPER_TRANSCRIBE_ERROR'})
+                emit({'type': 'error', 'session': session, 'seq': piece_seq, 'code': 'WHISPER_TRANSCRIBE_ERROR', 'uttId': utt})
                 continue
+            extra = {'uttId': utt, 'waitedMs': waited}
+            for k, v in (('firstSentAt', getattr(p, 'first_at', None)), ('lastSentAt', getattr(p, 'last_at', None))):
+                if v is not None:
+                    extra[k] = v
             emit({'type': 'result', 'session': session, 'seq': piece_seq, **r,
-                  'audioMs': int(len(piece) * 1000 / SAMPLE_RATE), 'device': engine.device})
+                  'audioMs': int(len(piece) * 1000 / SAMPLE_RATE), 'device': engine.device, **extra})
             if dumper:
                 dumper.save(piece, session, piece_seq, r)
+            if pacer.note_final(waited):
+                warn('定稿常被暫定辨識拖慢：暫定間隔下限提高到 %d ms' % RAISED_MIN_INTERIM_MS)
+                emit({'type': 'interim-backoff', 'reason': 'waited', 'minIntervalMs': RAISED_MIN_INTERIM_MS})
+
+    def try_interim(session, seq):
+        """暫定辨識一次（呼叫前已確認：沒有切出定稿、收件匣是空的、會話要暫定、不是 CPU）。"""
+        nonlocal attempts
+        start = clock()
+        if not pacer.ready(start) or not pacer.fresh(seg.utt, len(seg.buf)):
+            return
+        try:
+            peek = seg.peek_interim()
+        except Exception as e:
+            warn('暫定 VAD 失敗：' + type(e).__name__)
+            return
+        if peek is None:
+            return
+        attempts += 1
+        n = attempts
+        ok = False
+        emit({'type': 'transcribing', 'session': session, 'seq': seq, 'interim': True, 'attempt': n})
+        try:
+            r = transcribe_interim(engine, peek['audio'], cur_lang, clock)
+            if r['text'] and not stale(session):
+                msg = {'type': 'interim', 'session': session, 'seq': seq, 'attempt': n, 'uttId': peek['utt'],
+                       'text': r['text'], 'language': r['language'], 'audioMs': int(peek['samples'] * 1000 / SAMPLE_RATE),
+                       'whisperMs': r['whisperMs'], 'device': engine.device}
+                for k in ('firstSentAt', 'lastSentAt'):
+                    if peek[k] is not None:
+                        msg[k] = peek[k]
+                if r.get('engine'):
+                    msg['engine'] = r['engine']
+                emit(msg)
+                ok = True
+        except Exception as e:
+            warn('暫定辨識失敗：' + type(e).__name__)
+        finally:
+            if pacer.done(start, clock(), peek['utt'], peek['samples']) == 'pause':
+                warn('暫定辨識連續超過耗時預算：暫停 %d ms' % INTERIM_PAUSE_MS)
+                emit({'type': 'interim-backoff', 'reason': 'budget', 'pauseMs': INTERIM_PAUSE_MS})
+            emit({'type': 'interim-done', 'session': session, 'attempt': n, 'ok': ok})
 
     while True:
         try:
             msg = inbox.get(timeout=0.25)
         except queue.Empty:
             # 音訊停了：等待中的短段最晚 HOLD_MAX_S 秒後單獨送
+            cur_rx = None
             if seg.session is not None and not stale(seg.session):
-                transcribe_pieces(seg.session, seg.flush_stale(time.time()), cur_lang, cur_langs)
+                transcribe_pieces(seg.session, seg.flush_stale(clock()), cur_lang, cur_langs)
             continue
         kind = msg.get('type')
         if kind in ('eof', 'shutdown'):
@@ -838,8 +1090,10 @@ def main():
         lang = msg.get('language')
         cur_lang = lang if isinstance(lang, str) and LANG_RE.match(lang) else None
         cur_langs = parse_languages(msg.get('languages'))
+        cur_interim = msg.get('interim') is True
+        cur_rx = msg.get('_rx')
         sent_at = msg.get('sentAt')
-        if isinstance(sent_at, (int, float)) and time.time() * 1000 - sent_at > LAG_DROP_MS:
+        if isinstance(sent_at, (int, float)) and clock() * 1000 - sent_at > LAG_DROP_MS:
             # 落後丟舊：太舊的音訊直接丟，緩衝也清掉（接不起來了）
             emit({'type': 'dropped', 'session': session, 'seq': seq, 'ms': len(raw) // 2 * 1000 // SAMPLE_RATE})
             if not lagging:
@@ -850,15 +1104,16 @@ def main():
         lagging = False
         audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
         try:
-            pieces = seg.push(audio, seq)
+            pieces = seg.push(audio, seq, now=clock(), sent_at=sent_at)
         except Exception as e:
             warn('VAD 失敗：' + short_reason(e))
             seg.clear(session)
             pieces = []
         emit({'type': 'ack', 'session': session, 'seq': seq})
         transcribe_pieces(session, pieces, cur_lang, cur_langs)
-    sys.exit(0)
-
+        # 暫定（定稿優先）：這一塊沒切出定稿、後面沒有排隊的訊息、會話要暫定、不是 CPU（CPU 推論太慢，會直接拖垮定稿）
+        if not pieces and cur_interim and getattr(engine, 'device', None) != 'cpu' and inbox.empty() and not stale(session):
+            try_interim(session, seq)
 
 if __name__ == '__main__':
     main()

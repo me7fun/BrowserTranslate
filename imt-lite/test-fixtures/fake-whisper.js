@@ -23,6 +23,11 @@
 //   FAKE_WHISPER_HOLD_FILE  每段轉文字前等這個檔出現（transcribing 已送出）
 //   FAKE_WHISPER_DELAY_MS   每段轉文字前等多久
 //   FAKE_WHISPER_IGNORE_SHUTDOWN  1＝收到 shutdown／stdin 結束也不結束（只能被殺掉；測關機期限）
+// 暫定字幕（plans/imt-lite-live-interim.md）：音訊帶 interim:true、語音累積到 ≥ 500 ms 還沒切句 → 模擬一次暫定：
+//   transcribing{interim:true,attempt} → interim{uttId,text,...} → interim-done{attempt,ok:true}（文字同定稿的規則，只到目前為止）。
+//   FAKE_WHISPER_INTERIM    ok（預設）｜fail（transcribing 後直接 interim-done ok:false）｜hang（transcribing 後卡住）｜crash（transcribing 後以 1 結束）
+//   FAKE_WHISPER_UTT        1＝每段 result 都帶 uttId／waitedMs／firstSentAt／lastSentAt（同真的新版 worker）；沒設時只有送過 interim:true 的會話才帶
+//   語段編號 uttId 行程內遞增：送出一段、換會話、reset 都換下一個號碼（同真的 worker）。log 的 audio 紀錄多 interim:true（有帶時）
 // 所有「掛著」的情況最多活 60 秒。
 
 const fs = require('node:fs');
@@ -70,6 +75,14 @@ async function main() {
   let curDevice = dev;
   let forcedLang = null;  // 最近一塊音訊帶的 language（切出來的那段照它轉）
   let langs = [];         // 最近一塊音訊帶的 languages
+  let utt = 1;            // 進行中語段的編號（行程內遞增）
+  let firstSent = null;   // 進行中語段第一塊／最後一塊語音的 sentAt
+  let lastSent = null;
+  let attempt = 0;
+  let sawInterim = false; // 這個會話送過 interim:true
+  const interimMode = env.FAKE_WHISPER_INTERIM || 'ok';
+  const uttFields = () => (env.FAKE_WHISPER_UTT === '1' || sawInterim
+    ? { uttId: utt, waitedMs: 0, ...(firstSent === null ? {} : { firstSentAt: firstSent }), ...(lastSent === null ? {} : { lastSentAt: lastSent }) } : {});
   const queue = [];
   let waiting = null;
   let buf = '';
@@ -94,8 +107,32 @@ async function main() {
   async function transcribe(session, seq) {
     const text = parts.join('') || `QZSRC-${speechMs}`;
     const audioMs = speechMs;
+    const extra = uttFields();
     parts = [];
     speechMs = 0;
+    utt += 1;
+    firstSent = null;
+    lastSent = null;
+    const outRaw = out;
+    const out2 = (o) => outRaw(o.type === 'result' ? { ...o, ...extra } : o.type === 'error' && extra.uttId ? { ...o, uttId: extra.uttId } : o);
+    return transcribeOut(out2, session, seq, text, audioMs);
+  }
+
+  async function interimOnce(session, seq) {
+    attempt += 1;
+    const n = attempt;
+    out({ type: 'transcribing', session, seq, interim: true, attempt: n });
+    log({ kind: 'interim', session, seq, attempt: n });
+    if (interimMode === 'crash') process.exit(1);
+    if (interimMode === 'hang') { setInterval(() => {}, 1000); await new Promise(() => {}); }
+    if (interimMode === 'fail') { out({ type: 'interim-done', session, attempt: n, ok: false }); return; }
+    out({ type: 'interim', session, seq, attempt: n, uttId: utt, text: parts.join('') || `QZSRC-${speechMs}`, language: haas ? 'ja' : 'ja',
+      audioMs: speechMs, whisperMs: 3, device: curDevice, ...(firstSent === null ? {} : { firstSentAt: firstSent }), ...(lastSent === null ? {} : { lastSentAt: lastSent }),
+      ...(haas ? { engine: 'haas' } : {}) });
+    out({ type: 'interim-done', session, attempt: n, ok: true });
+  }
+
+  async function transcribeOut(out, session, seq, text, audioMs) {
     out({ type: 'transcribing', session, seq });
     log({ kind: 'transcribe', session, seq, ms: audioMs });
     transcribed += 1;
@@ -134,7 +171,7 @@ async function main() {
     }
     if (msg.type === 'reset') {
       log({ kind: 'reset', session: msg.session });
-      if (segSession !== null && segSession <= floor) { parts = []; speechMs = 0; }
+      if (segSession !== null && segSession <= floor) { parts = []; speechMs = 0; utt += 1; firstSent = null; lastSent = null; }
       continue;
     }
     if (msg.type !== 'audio') continue;
@@ -144,8 +181,9 @@ async function main() {
     const raw = Buffer.from(msg.pcmBase64 || '', 'base64');
     forcedLang = typeof msg.language === 'string' ? msg.language : null;
     langs = Array.isArray(msg.languages) ? msg.languages : [];
-    log({ kind: 'audio', session, seq, bytes: raw.length, ...(forcedLang ? { language: forcedLang } : {}), ...(langs.length ? { languages: langs } : {}) });
-    if (segSession !== session) { segSession = session; parts = []; speechMs = 0; }
+    log({ kind: 'audio', session, seq, bytes: raw.length, ...(forcedLang ? { language: forcedLang } : {}), ...(langs.length ? { languages: langs } : {}), ...(msg.interim === true ? { interim: true } : {}) });
+    if (segSession !== session) { segSession = session; parts = []; speechMs = 0; utt += 1; firstSent = null; lastSent = null; sawInterim = false; }
+    if (msg.interim === true) sawInterim = true;
     const silent = raw.every((b) => b === 0);
     out({ type: 'ack', session, seq });
     if (silent) {
@@ -157,7 +195,9 @@ async function main() {
       if (end !== -1 && end < 400) parts.push(raw.subarray(7, end).toString('utf8'));
     }
     speechMs += Math.round((raw.length / 2) * 1000 / SR);
+    if (Number.isFinite(msg.sentAt)) { if (firstSent === null) firstSent = msg.sentAt; lastSent = msg.sentAt; }
     if (speechMs >= 5000) await transcribe(session, seq);
+    else if (msg.interim === true && speechMs >= 500) await interimOnce(session, seq);
   }
   process.exit(0);
 }

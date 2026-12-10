@@ -733,3 +733,103 @@ test('實例 marker 回空值：錯誤碼照舊是 WHISPER_LOAD_FAILED（舊腳�
   assert.equal(f.m.getStatus().errorCode, 'WHISPER_LOAD_FAILED');
   assert.ok(!('noInstance' in f.m.getStatus()), '一般載入失敗沒有 noInstance');
 });
+
+// ---- 暫定字幕（plans/imt-lite-live-interim.md 包 2、修訂 2 第 2、4 條）----
+test('暫定字幕：sendAudio 帶 { interim: true } → 送給 worker 的那一行多 interim:true；不帶或 interim 不是 true → 沒有這個鍵（和以前逐字相同）', async (t) => {
+  const s = setup(t);
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  s.m.sendAudio(1, 0, SPEECH('A'));
+  s.m.sendAudio(1, 1, SPEECH('B'), undefined, undefined, { interim: false });
+  s.m.sendAudio(1, 2, SPEECH('C'), undefined, undefined, { interim: 'yes' });
+  s.m.sendAudio(1, 3, SPEECH('D'), undefined, undefined, { interim: true });
+  await until(() => s.rows().filter((r) => r.kind === 'audio').length === 4, '四塊');
+  assert.deepEqual(s.rows().filter((r) => r.kind === 'audio').map((r) => r.interim === true), [false, false, false, true]);
+  assert.ok(s.rows().filter((r) => r.kind === 'audio').slice(0, 3).every((r) => !('interim' in r)));
+});
+
+test('暫定字幕：worker 的 interim 轉成 interim 事件（uttId、text、spawn、送出時間）；之後的 result 同一個 uttId、帶 spawn／waitedMs／送出時間；沒帶 interim 的會話照舊沒有暫定、result 的欄位不變', async (t) => {
+  const s = setup(t);
+  const interims = [];
+  s.m.events.on('interim', (r) => interims.push(r));
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  s.m.sendAudio(1, 0, SPEECH('KYOU'), undefined, undefined, { interim: true });
+  s.m.sendAudio(1, 1, SPEECH('II'), undefined, undefined, { interim: true });
+  s.m.sendAudio(1, 2, SILENCE(), undefined, undefined, { interim: true });
+  await until(() => s.results.length === 1, 'result');
+  assert.ok(interims.length >= 1);
+  const [a] = interims;
+  assert.equal(a.session, 1);
+  assert.ok(Number.isInteger(a.uttId) && a.uttId > 0);
+  assert.equal(a.spawn, 1);
+  assert.equal(a.text, 'KYOU');
+  assert.ok(Number.isFinite(a.firstSentAt) && Number.isFinite(a.lastSentAt));
+  const r = s.results[0];
+  assert.deepEqual([r.uttId, r.spawn, r.waitedMs], [a.uttId, 1, 0]);
+  assert.equal(r.firstSentAt, a.firstSentAt);
+  assert.ok(r.lastSentAt >= r.firstSentAt);
+  assert.equal(s.itemErrors.length, 0);
+  // 沒帶 interim 的會話：沒有暫定事件，result 的欄位和以前一樣
+  s.m.sendAudio(2, 0, SPEECH('X'));
+  s.m.sendAudio(2, 1, SPEECH('Y'));
+  s.m.sendAudio(2, 2, SILENCE());
+  await until(() => s.results.length === 2, 'result 2');
+  assert.equal(interims.filter((x) => x.session === 2).length, 0);
+  assert.deepEqual(Object.keys(s.results[1]).sort(), ['audioMs', 'detectedLanguage', 'detectedProbability', 'hint', 'language', 'languageProbability', 'redetected', 'seq', 'session', 'text', 'whisperMs']);
+});
+
+test('暫定字幕（修訂 2 第 4 條）：暫定失敗（interim-done ok:false）→ 不發 item-error；之後超過單段時限都沒有任何辨識，worker 也不會被當成卡住殺掉', async (t) => {
+  const s = setup(t, { env: { FAKE_WHISPER_INTERIM: 'fail' }, limits: { transcribeTimeoutMs: 200 } });
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  s.m.sendAudio(1, 0, SPEECH('A'), undefined, undefined, { interim: true });
+  await until(() => s.rows().some((r) => r.kind === 'interim'), '暫定嘗試');
+  await sleep(600);
+  assert.equal(s.launches().length, 1, '沒有被殺掉重啟');
+  assert.equal(s.m.getStatus().state, 'ready');
+  assert.deepEqual(s.itemErrors, []);
+  assert.ok(!s.logs.some((l) => l.includes('whisper-timeout')));
+});
+
+test('暫定字幕（修訂 2 第 4 條）：暫定卡住（沒有 interim-done）→ 照現有規則判定卡住、殺掉重啟，但不發定稿的 item-error；重啟後的事件 spawn 加一', async (t) => {
+  const modeFile = path.join(fs.mkdtempSync(path.join(root, 'im-')), 'mode');
+  fs.writeFileSync(modeFile, 'ok');
+  const s = setup(t, { env: { FAKE_WHISPER_INTERIM: 'hang', FAKE_WHISPER_MODE_FILE: modeFile }, limits: { transcribeTimeoutMs: 200 } });
+  const interims = [];
+  s.m.events.on('interim', (r) => interims.push(r));
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  s.m.sendAudio(1, 0, SPEECH('A'), undefined, undefined, { interim: true });
+  await until(() => s.logs.some((l) => l.includes('whisper-timeout')), '逾時');
+  await until(() => s.launches().length === 2 && s.m.getStatus().state === 'ready', '重啟');
+  assert.deepEqual(s.itemErrors, [], '暫定逾時不是定稿失敗');
+  s.m.sendAudio(1, 1, SPEECH('B'));
+  s.m.sendAudio(1, 2, SILENCE());
+  await until(() => s.results.length === 1, 'result');
+  assert.equal(s.results[0].text, 'B');
+});
+
+test('暫定字幕：暫定進行中 worker 崩潰 → 不發定稿的 item-error（照常自動重啟）；定稿進行中崩潰照舊發 WHISPER_CRASHED', async (t) => {
+  const s = setup(t, { env: { FAKE_WHISPER_INTERIM: 'crash' } });
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  s.m.sendAudio(1, 0, SPEECH('A'), undefined, undefined, { interim: true });
+  await until(() => s.launches().length === 2, '崩潰後重啟');
+  await sleep(50);
+  assert.deepEqual(s.itemErrors, []);
+});
+
+test('暫定字幕：result／error 帶 uttId 時才多帶 spawn（每次啟動 worker 加一）；interim-backoff 記一行 log（不含文字）', async (t) => {
+  const s = setup(t, { env: { FAKE_WHISPER_UTT: '1', FAKE_WHISPER_MODE: 'error-transcribe' } });
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  s.m.sendAudio(1, 0, SPEECH('A'));
+  s.m.sendAudio(1, 1, SILENCE());
+  await until(() => s.itemErrors.length === 1, 'error');
+  assert.equal(s.itemErrors[0].code, 'WHISPER_TRANSCRIBE_ERROR');
+  assert.ok(Number.isInteger(s.itemErrors[0].uttId));
+  assert.equal(s.itemErrors[0].spawn, 1);
+  const src = fs.readFileSync(path.join(__dirname, '..', 'live-whisper.js'), 'utf8');
+  assert.match(src, /event=interim-backoff/);
+});

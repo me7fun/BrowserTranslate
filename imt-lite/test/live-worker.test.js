@@ -156,6 +156,159 @@ test('0.14.1 Codex#2 接續判斷用未加留白的語音邊界：靠靜音結�
   assert.equal(c.speechSamples[0], 4.45 * 16000, '只有那句，雜訊不送');
 });
 
+// ---- 暫定字幕（plans/imt-lite-live-interim.md 包 2、修訂 2）：真的 Segmenter／InterimPacer／run_loop，假 Silero＋假時鐘＋假引擎 ----
+const INTERIM_CHECK = path.join(__dirname, 'fixtures', 'worker_interim_check.py');
+let interim = null;
+function loadInterim() {
+  if (interim) return interim;
+  const r = spawnSync(VENV, ['-I', '-B', '-X', 'utf8', INTERIM_CHECK, WORKER_SCRIPT], { encoding: 'utf8', timeout: 120000, windowsHide: true });
+  assert.equal(r.status, 0, r.stderr);
+  interim = JSON.parse(r.stdout.trim().split('\n').pop());
+  return interim;
+}
+const gaps = (xs) => xs.slice(1).map((x, i) => Math.round((x - xs[i]) * 1000));
+
+test('暫定字幕 常數：最短語音 400 ms、尾端靜音 100 ms、最少新增 350 ms、間隔 500–1800 ms（耗時×2.5）、預算 Whisper 450／Haas 150、暫停 5 秒、提高後下限 1000、Haas 暫定逾時 0.4 秒', { skip }, () => {
+  assert.deepEqual(loadInterim().segment.consts, {
+    MIN_INTERIM_SPEECH_MS: 400, INTERIM_TAIL_SILENCE_MS: 100, MIN_INTERIM_NEW_MS: 350, MIN_INTERIM_MS: 500, MAX_INTERIM_MS: 1800,
+    INTERIM_DUTY_FACTOR: 2.5, INTERIM_BUDGET_MS: { whisper: 450, haas: 150 }, INTERIM_PAUSE_MS: 5000, RAISED_MIN_INTERIM_MS: 1000,
+    HAAS_INTERIM_TIMEOUT_S: 0.4,
+  });
+});
+
+test('暫定字幕 Segmenter：peek_interim 不消耗緩衝——每塊都 peek 與不 peek 切出的段一模一樣、不掉字；切出的段照舊能解包成 (audio, seq)，另帶語段編號與送出時間；peek 的編號＝同一句之後的定稿編號', { skip }, () => {
+  const { plain, peeked, two } = loadInterim().segment;
+  assert.ok(plain.lossless && peeked.lossless);
+  assert.deepEqual(peeked.pieces, plain.pieces, '有沒有 peek 結果相同');
+  assert.ok(peeked.peeks.filter(Boolean).every((p) => p.kept), 'peek 不動緩衝');
+  const [piece] = plain.pieces;
+  assert.equal(plain.pieces.length, 1);
+  assert.ok(Number.isInteger(piece.utt));
+  assert.ok(peeked.peeks.filter(Boolean).length >= 2, JSON.stringify(peeked.peeks));
+  for (const p of peeked.peeks.filter(Boolean)) assert.equal(p.utt, piece.utt, '講話中 peek 到的是同一句');
+  assert.equal(piece.first, 1000000, '第一個語音樣本在第一塊（sentAt 1000000）');
+  assert.equal(piece.last, 1002000, '最後一個語音樣本（2.1 秒）在 2.0–2.5 秒那一塊');
+  assert.equal(two.pieces.length, 2);
+  assert.ok(two.pieces[1].utt > two.pieces[0].utt, '編號遞增');
+  const second = two.peeks.filter((p) => p && p.at > two.pieces[0].at);
+  assert.ok(second.length >= 1 && second.every((p) => p.utt === two.pieces[1].utt), JSON.stringify(two));
+});
+
+test('暫定字幕 Segmenter：尾端已經靜音（語音後 0.2 秒、還沒到切句門檻）→ 不做暫定（狀態判斷）；語音不到 400 ms 不做、剛好 400 ms 做；clear() 不重設編號（被清掉的號碼作廢、下一段用新號）', { skip }, () => {
+  const s = loadInterim().segment;
+  assert.equal(s.tailSilent, true);
+  assert.equal(s.tooShort, true);
+  assert.equal(s.justLongEnough, true);
+  const [a, b, c] = s.clearUtt;
+  assert.ok(a < b && b < c, JSON.stringify(s.clearUtt));
+});
+
+test('暫定字幕 InterimPacer（修訂 2 的預算優先於草案的「500 ms → 1250」）：間隔＝上次耗時×2.5、夾在 500–1800；超過預算 → 下一次間隔加倍；連續兩次超過 → 暫停 5 秒（中間有一次沒超過就歸零）；waitedMs＝暫定結束 − 定稿音訊抵達；最近 10 段定稿裡 3 段等超過 200 ms → 間隔下限提高到 1000', { skip }, () => {
+  const p = loadInterim().pacer;
+  assert.deepEqual(p.fast, [500, false, true]);
+  assert.deepEqual(p.slow, [1050, false, true]);
+  assert.equal(p.budget.interval, 1800, '600 ms×2.5＝1500，超過預算加倍＝3000，上限 1800');
+  assert.equal(p.budget.ev1, null);
+  assert.equal(p.budget.ev2, 'pause');
+  assert.deepEqual(p.budget.pausedAt, [false, true]);
+  assert.deepEqual(p.budgetReset, [null, true]);
+  assert.equal(p.haasBudget, 1000, 'Haas 0.2 秒超過 150 → 500×2');
+  assert.deepEqual(p.waited, [200, 300, 0, 0]);
+  assert.deepEqual(p.raise.events, [false, false, false, false, false, false, true]);
+  assert.equal(p.raise.floor, 1000);
+  assert.equal(p.raisedInterval, 1000);
+});
+
+test('暫定字幕 主迴圈：快的引擎（30 ms）講話中每 0.5 秒一次；慢的（420 ms）間隔 ≥ 1050 ms；每次嘗試都有 transcribing(interim, attempt) 與 interim-done；暫定與之後的定稿同一個 uttId；收件匣有積壓時不做（只在最後一塊之後）；CPU、沒帶 interim 都不做', { skip }, () => {
+  const L = loadInterim().loop;
+  assert.ok(L.fast.starts.length >= 6, JSON.stringify(L.fast.starts));
+  assert.ok(gaps(L.fast.starts).every((g) => g === 500), JSON.stringify(L.fast.starts));
+  assert.deepEqual(L.fast.done.map((d) => d[0]), L.fast.attempts);
+  assert.ok(L.fast.done.every((d) => d[1] === true));
+  assert.deepEqual(L.fast.interims.map((i) => i.attempt), L.fast.attempts, '每次成功的嘗試都有一則 interim');
+  assert.equal(L.fast.results.length, 1);
+  assert.ok(L.fast.interims.every((i) => i.uttId === L.fast.results[0].uttId), '暫定與定稿同號');
+  assert.ok(L.fast.interims.every((i, k) => k === 0 || i.audioMs > L.fast.interims[k - 1].audioMs), '暫定的音訊越來越長');
+  assert.ok(L.fast.interims.every((i) => i.firstSentAt === 1000000), '語段第一塊的送出時間');
+  assert.equal(L.fast.results[0].waitedMs, 0);
+  assert.equal(L.fast.results[0].firstSentAt, 1000000);
+  assert.equal(L.fast.results[0].lastSentAt, 1003500, '最後一個語音樣本（4.0 秒）在 3.5–4.0 秒那一塊');
+  assert.ok(L.slow.starts.length >= 2, JSON.stringify(L.slow.starts));
+  assert.ok(gaps(L.slow.starts).every((g) => g >= 1050), JSON.stringify(L.slow.starts));
+  assert.deepEqual(L.slow.backoff, [], '預算內不退避');
+  assert.ok(L.backlog.starts.length <= 1, JSON.stringify(L.backlog));
+  const lastAck = L.backlog.types.lastIndexOf('ack');
+  assert.ok(L.backlog.types.indexOf('transcribing') === -1 || L.backlog.types.indexOf('transcribing') > lastAck, '最後一塊確認之前沒有任何暫定');
+  for (const k of ['cpu', 'off']) {
+    assert.deepEqual([L[k].starts, L[k].interims, L[k].done], [[], [], []], k);
+    assert.equal(L[k].results.length, 1, k);
+    assert.ok(!L[k].types.includes('interim-done'), k);
+  }
+});
+
+test('暫定字幕 主迴圈（修訂 2 第 3 條）：尾端已靜音那一塊不啟動暫定；暫定推論進行中收到句尾音訊 → 定稿的 waitedMs＝剩下的暫定時間（200 ms）；連續兩次超過預算 → 送 interim-backoff 並暫停 5 秒（第二句講話中不做暫定）', { skip }, () => {
+  const L = loadInterim().loop;
+  // 尾端：1.3 秒語音＋0.2 秒靜音的那一塊（第 3 塊，1.5 秒時到）不做暫定；前兩塊有做
+  assert.ok(!L.tail.starts.includes(1.5), JSON.stringify(L.tail.starts));
+  assert.ok(L.tail.starts.includes(0.5) && L.tail.starts.includes(1.0), JSON.stringify(L.tail.starts));
+  assert.equal(L.tail.results.length, 1);
+  const W = L.waited;
+  assert.equal(W.results.length, 2, JSON.stringify(W.results));
+  assert.equal(W.results[0].waitedMs, 200, JSON.stringify(W.results));
+  assert.equal(W.starts.length, 2, `只有兩次暫定（之後暫停）：${JSON.stringify(W.starts)}`);
+  assert.deepEqual(W.backoff, [{ type: 'interim-backoff', reason: 'budget', pauseMs: 5000 }]);
+  assert.equal(W.results[1].waitedMs, 0, '暫停期間沒有暫定可等');
+  assert.ok(W.results[1].uttId > W.results[0].uttId);
+});
+
+test('暫定字幕 主迴圈（修訂 2 第 4 條）：暫定失敗 → transcribing(interim) 後一定有 interim-done ok:false，不送 error／fatal、不算 Haas 連續失敗，定稿照常；推論後發現會話過期 → 不送 interim、照樣送 interim-done', { skip }, () => {
+  const L = loadInterim().loop;
+  assert.ok(L.fail.starts.length >= 2);
+  assert.deepEqual(L.fail.done, L.fail.attempts.map((a) => [a, false]));
+  assert.deepEqual([L.fail.interims, L.fail.errors], [[], []]);
+  assert.equal(L.fail.results.length, 1, '定稿照常');
+  assert.equal(L.failHaasFails, 0);
+  assert.ok(L.stale.starts.length >= 1);
+  assert.deepEqual(L.stale.interims, []);
+  assert.deepEqual(L.stale.done, L.stale.attempts.map((a) => [a, false]));
+});
+
+test('暫定字幕 主迴圈（修訂 2 第 2 條）：同一會話 LAG_DROP 清空、VAD 例外清空、換會話之後，語段編號繼續遞增不重用；同一句的暫定與定稿同號；被清掉的那句沒有定稿', { skip }, () => {
+  const u = loadInterim().loop.utt;
+  assert.deepEqual(u.dropped, [100]);
+  const rs = u.resultBySession;
+  assert.equal(rs.length, 4, JSON.stringify(rs));
+  const ids = rs.map((r) => r[1]);
+  assert.ok(ids.every((x, i) => i === 0 || x > ids[i - 1]), `定稿編號遞增：${JSON.stringify(rs)}`);
+  assert.deepEqual(rs.map((r) => r[0]), [1, 1, 1, 2]);
+  const is = u.interimBySession;
+  const iIds = is.map((r) => r[1]);
+  assert.ok(iIds.every((x, i) => i === 0 || x >= iIds[i - 1]), `暫定編號不倒退：${JSON.stringify(is)}`);
+  // 被 LAG_DROP 清掉的第 2 句（seq 50–51）有暫定、沒有定稿，它的號碼不再出現
+  const cut = is.filter((r) => r[2] >= 50 && r[2] < 100).map((r) => r[1]);
+  assert.ok(cut.length >= 1);
+  assert.ok(cut.every((x) => !ids.includes(x)), '被清掉那句的號碼作廢');
+  for (const id of ids) assert.ok(is.some((r) => r[1] === id), `定稿 ${id} 之前有同號的暫定`);
+});
+
+test('暫定字幕 HaasEngine.transcribe_interim：逾時 0.4 秒；連續失敗不累加 fails、不 fatal；成功回 (文字, ja, 1.0, None, None)；定稿的 transcribe 連續 3 次失敗照舊 fatal HAAS_UNAVAILABLE', { skip }, () => {
+  const h = loadInterim().haas;
+  assert.deepEqual(h.interimFails, Array(5).fill(['raise', 'HaasError']));
+  assert.equal(h.fails, 0);
+  assert.deepEqual(h.timeouts, [0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 5, 5, 5], '暫定 5 次失敗＋1 次成功都是 0.4 秒；定稿照舊 5 秒');
+  assert.deepEqual(h.interimOk, ['こんに', 'ja', 1, null, null]);
+  assert.deepEqual(h.finalFails, [['raise', 'HaasError'], ['raise', 'HaasError'], ['exit', 1]]);
+  assert.deepEqual(h.finalFatal, ['HAAS_UNAVAILABLE']);
+});
+
+test('暫定字幕：協定寫在檔頭（interim、interim-done、attempt、uttId、waitedMs、firstSentAt）；暫定不存檔（Dumper 只在定稿呼叫）；main() 交給 run_loop', () => {
+  const src = fs.readFileSync(WORKER_SCRIPT, 'utf8');
+  const head = src.slice(0, src.indexOf('import '));
+  for (const k of ['"interim"', 'interim-done', 'attempt', 'uttId', 'waitedMs', 'firstSentAt', 'lastSentAt', 'interim-backoff']) assert.ok(head.includes(k), k);
+  assert.equal((src.match(/dumper\.save\(/g) || []).length, 1);
+  assert.match(src, /run_loop\(inbox, engine, seg, stale, dumper\)/);
+});
+
 test('0.11.2 修訂5：worker 以最近一塊音訊帶的 languages 為準（兩個轉文字呼叫點都帶），協定說明寫在檔頭', () => {
   const src = fs.readFileSync(WORKER_SCRIPT, 'utf8');
   assert.match(src, /cur_langs = parse_languages\(msg\.get\('languages'\)\)/);
