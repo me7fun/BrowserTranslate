@@ -220,9 +220,38 @@ test('一般影片 vodSettle（R2）：settled 位置之前的「等結果」塊
   const r = us.vodSettle(chunks, { seq: 2, ms: 200 });
   assert.deepEqual(r.moved.map((m) => m.map((x) => Math.round(x * 1000) / 1000)), [[10, 10.5], [10.5, 11], [11, 11.3]]);
   assert.equal(r.chunks.length, 1);
-  assert.ok(near(r.chunks[0].t0, 11.3) && r.chunks[0].t1 === 11.75);
+  assert.ok(r.chunks[0].t0 === 11 && near(r.chunks[0].done, 11.3) && r.chunks[0].t1 === 11.75, '留下後半：定案到哪另外記，t0 不改');
   assert.deepEqual(us.vodSettle(chunks, { seq: 0, ms: 0 }).moved, []);
   assert.equal(us.vodSettle(chunks, { seq: 5, ms: 0 }).chunks.length, 0);
+});
+
+test('一般影片 vodSettle（Codex 審 diff #1）：同一個 settled 連送幾次結果都和送一次相同（冪等、不改寫換算用的 t0）；同一塊內前進只多定案新的那一截；跨塊前進；倍速 1.5；較舊的 settled 晚到不倒退；輸入不被改動', () => {
+  const r3 = (xs) => xs.map((m) => m.map((x) => Math.round(x * 1000) / 1000));
+  const one = [{ seq: 0, t0: 10, t1: 10.5, rate: 1 }];
+  const frozen = JSON.stringify(one);
+  let s = us.vodSettle(one, { seq: 0, ms: 200 });
+  assert.deepEqual(r3(s.moved), [[10, 10.2]]);
+  const all = [...s.moved];
+  for (let i = 0; i < 3; i++) { s = us.vodSettle(s.chunks, { seq: 0, ms: 200 }); all.push(...s.moved); }
+  assert.deepEqual(r3(all), [[10, 10.2]], '重複收到同一個位置：不再多定案');
+  assert.equal(s.chunks[0].t0, 10, '換算用的 t0 不改寫');
+  assert.equal(JSON.stringify(one), frozen, '輸入不被改動');
+  s = us.vodSettle(s.chunks, { seq: 0, ms: 350 });
+  assert.deepEqual(r3(s.moved), [[10.2, 10.35]], '同一塊內前進：只多 10.2–10.35');
+  const back = us.vodSettle(s.chunks, { seq: 0, ms: 200 });
+  assert.deepEqual([back.moved, back.chunks.length], [[], 1], '較舊的 settled 晚到：不倒退');
+  const two = [{ seq: 0, t0: 10, t1: 10.5, rate: 1 }, { seq: 1, t0: 10.5, t1: 11, rate: 1 }];
+  let t = us.vodSettle(two, { seq: 0, ms: 200 });
+  t = us.vodSettle(t.chunks, { seq: 1, ms: 100 });
+  assert.deepEqual(r3(t.moved), [[10.2, 10.5], [10.5, 10.6]], '跨塊前進');
+  assert.deepEqual(us.vodSettle(t.chunks, { seq: 0, ms: 400 }).moved, [], '較舊一塊的 settled 晚到：不出錯、不倒退');
+  const fast = [{ seq: 4, t0: 20, t1: 20.75, rate: 1.5 }];
+  let f = us.vodSettle(fast, { seq: 4, ms: 200 });
+  assert.deepEqual(r3(f.moved), [[20, 20.3]]);
+  f = us.vodSettle(f.chunks, { seq: 4, ms: 200 });
+  assert.deepEqual(f.moved, []);
+  f = us.vodSettle(f.chunks, { seq: 4, ms: 400 });
+  assert.deepEqual(r3(f.moved), [[20.3, 20.6]], '倍速 1.5：塊內毫秒×1.5');
 });
 
 test('一般影片 字幕庫（R4）：加入的句子依開始時間可查；和舊句大半重疊（重新辨識同一段）→ 取代舊句；超過上限淘汰最早加入的，已定案範圍同步扣掉「它的起點到同一段裡下一句還留著的句子的起點」（沒有下一句到範圍結尾）', () => {
@@ -2896,6 +2925,61 @@ test('一般影片（R2）：播放器重綁（音軌結束）→ 舊的「等�
   vfeed(env, 6);
   // 舊的等結果（31–31.5）若還算送過，要到約 31.37 秒才開始擷取，這 6 個回呼湊不滿一塊
   assert.equal(env.requests.filter((r) => r.path === CHUNK && r.body.sessionId === SID2).length, 1);
+});
+
+test('一般影片（Codex 審 diff #1）：翻譯還沒回來時伺服器一直回同一個 settled（30.2 秒）→ 只有 30–30.2 算已定案；這時關掉再開、播到 30.3 → 重新送音（不是照時間顯示）；之後到的句子換算的影片時間不受影響', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodChunk(env);                       // 第 0 塊：30–30.5
+  for (let i = 0; i < 3; i++) {
+    await vodPoll(env, pollV(0, [], { settled: { seq: 0, ms: 200 } }));
+    env.clock.runTimers(400);                // 下一次取件
+  }
+  await vodPoll(env, pollV(1, [{ ...ytItem, span: { startSeq: 0, startMs: 0, endSeq: 0, endMs: 500 } }], { settled: { seq: 0, ms: 200 } }));
+  key(env);
+  env.yt.video.currentTime = 30.3;
+  await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
+  vfeed(env, 6);
+  assert.ok(!env.by('vod-state').some((d) => d.to === 'align'), '30.3 不在已定案範圍');
+  assert.equal(env.requests.filter((r) => r.path === CHUNK && r.body.sessionId === SID2).length, 1, '重新送音');
+  key(env);
+  env.yt.video.currentTime = 30.05;
+  await vodOn(env, { start: VOD_START({ sessionId: SID }) });
+  vfeed(env, 1);
+  assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]], '句子照 30–30.5 存進字幕庫：30.1 秒照時間顯示');
+});
+
+test('一般影片（Codex 審 diff #2）：暫停時跟播畫面凍住——過了 15 秒以上（多次取件回應）原有的行與暫停後才補上的那句都還在；恢復播放後從恢復那一刻起算 15 秒才淡出；照時間顯示不受影響', async () => {
+  const env = vodEnv();
+  let now = 1e6;
+  env.ctx.performance = { now: () => now };
+  await vodOn(env);
+  await vodChunk(env);
+  await vodPoll(env, pollV(1, [{ ...ytItem, span: spanOf(0, 0) }]));
+  assert.equal(cues(env).length, 1);
+  vfeed(env, 3);
+  env.yt.video.paused = true;
+  env.yt.video.fire('pause');
+  reply(last(env, CHUNK), 202, OK202);
+  await settle(env);
+  await vodPoll(env, pollV(2, [{ ...ytItem, id: 2, src: 'さようなら', dst: '再見', span: spanOf(1, 1) }], { flushed: 1 }));
+  assert.equal(cues(env).length, 2, '暫停後補上的最後一句加上去');
+  for (let i = 0; i < 3; i++) {
+    now += 20000;
+    await vodPoll(env, pollV(2));
+    assert.equal(cues(env).length, 2, `暫停中過了 ${(i + 1) * 20} 秒：畫面凍住`);
+  }
+  env.yt.video.paused = false;
+  env.yt.video.fire('playing');
+  vfeed(env, 6);
+  reply(last(env, CHUNK), 202, OK202);
+  await settle(env);
+  await vodPoll(env, pollV(2));
+  assert.equal(cues(env).length, 2, '一恢復不會整批消失');
+  now += 16000;
+  env.clock.runTimers(400);
+  await vodPoll(env, pollV(2));
+  assert.equal(cues(env).length, 0, '恢復後過了 15 秒照常淡出');
 });
 
 test('一般影片（R3）：跳轉前送出、跳轉後才回來的句子不出現在新段的畫面，但進了字幕庫；拖回那裡 → 照時間顯示它', async () => {

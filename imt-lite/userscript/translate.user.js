@@ -4934,16 +4934,20 @@ function vodCuesAt(cues, t, max) {
 }
 
 // 「等結果」的塊（依 seq 排序的 { seq, t0, t1, rate }）＋伺服器的 settled 位置 { seq, ms } → { chunks（還在等的）, moved（要搬到已定案的範圍）}
-// （修訂 1 的 R2）：位置之前的整塊搬走；位置落在一塊中間 → 搬前半、留後半
+// （修訂 1 的 R2）：位置之前的整塊搬走；位置落在一塊中間 → 搬前半、留後半。
+// 塊內毫秒一律以整塊的起點 t0 換算（t0 不改寫）；已定案到哪另記在 done（影片秒數，沒有＝t0）——伺服器在翻譯回來前會一直回
+// 同一個位置，重複收到、或較舊的位置晚到都不會多定案（冪等、不倒退）。不改動輸入
 function vodSettle(chunks, pos) {
   const moved = [];
   const rest = [];
   for (const c of chunks) {
-    if (c.seq < pos.seq) { moved.push([c.t0, c.t1]); continue; }
-    if (c.seq === pos.seq && pos.ms > 0) {
+    const from = Number.isFinite(c.done) ? c.done : c.t0;
+    if (c.seq < pos.seq) { if (c.t1 > from) moved.push([from, c.t1]); continue; }
+    if (c.seq === pos.seq) {
       const mid = Math.min(c.t1, c.t0 + (pos.ms / 1000) * c.rate);
-      if (mid > c.t0) moved.push([c.t0, mid]);
-      if (mid < c.t1) rest.push({ ...c, t0: mid });
+      if (mid > from) moved.push([from, mid]);
+      if (mid >= c.t1) continue;
+      rest.push(mid > from ? { ...c, done: mid } : c);
       continue;
     }
     rest.push(c);
@@ -9163,6 +9167,7 @@ function startLive(diag) {
     Object.assign(x, { seg: segNo, capturing: true, segT1: t0, segRate: rate });
     x.chunker.reset();
     if (x.view !== 'roll' || x.jumped) x.lines = [];
+    else { const now = performance.now(); x.lines = x.lines.map((l) => ({ ...l, at: now })); }   // 原地恢復：凍住的行從現在起算 15 秒
     x.jumped = false;
     x.rollSeg = x.seg;
     vodSetView(x, 'roll', 'capture');
@@ -9401,7 +9406,10 @@ function startLive(diag) {
     if (!v) return;
     if (v.cursor > x.cursor) x.cursor = v.cursor;
     const now = performance.now();
-    x.lines = liveLinesAfter(x.lines, vodKeeps(x) ? vodOnPoll(x, v) : v.items, view.displayLines, now, view.targetLang);
+    // 一般影片沒在擷取（暫停、廣告、結束、照時間顯示）＝跟播畫面凍住：現有的行不做 15 秒淘汰（年齡改成現在），新到的照樣加上
+    const frozen = vodKeeps(x) && !x.capturing;
+    const kept = frozen ? x.lines.map((l) => ({ ...l, at: now })) : x.lines;
+    x.lines = liveLinesAfter(kept, vodKeeps(x) ? vodOnPoll(x, v) : v.items, view.displayLines, now, view.targetLang);
     noteFinals(x, v.items);
     x.ist = liveInterimNext(x.ist, v, now);
     noteInterim(x);
