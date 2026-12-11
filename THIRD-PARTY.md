@@ -75,11 +75,18 @@ PLaMo 3 Translate 模型由 Preferred Networks（PFN）發佈，採用 PLaMo Com
 
 ## 隨原始碼一起散佈的第三方內容
 
-- 除了下面那張 MIT 授權的測試圖片，沒有找到內嵌的第三方程式碼、字型或圖示（以授權與著作權標示、字型與圖片檔類型搜尋過整個儲存庫）。設定頁的圖示是頁面裡手寫的 SVG；圖片翻譯產生譯圖時用的是 Windows 內建的字型（從 `C:\Windows\Fonts` 讀取），不隨本專案散佈。
+- 除了下面那張 MIT 授權的測試圖片與產品圖示裡的「訳」字（見下一條），沒有找到內嵌的第三方程式碼、字型或圖示（以授權與著作權標示、字型與圖片檔類型搜尋過整個儲存庫）。設定頁的其他小圖示是頁面裡手寫的 SVG；圖片翻譯產生譯圖時用的是 Windows 內建的字型（從 `C:\Windows\Fonts` 讀取），不隨本專案散佈。
+- 產品圖示 `imt-lite/assets/`（`yakuru.ico` 與 `icon-*.png`，本專案自製；設定頁的標誌與分頁小圖示也是其中的 `icon-64.png`，直接寫在 `imt-lite/settings.html` 裡）由 `imt-lite/tools/make-icon.ps1` 用程式畫出。圖示裡的「訳」字是用 HG創英角ポップ体（株式会社リコー）畫成的點陣，**只放圖、不放字型檔**；字型由 Microsoft Office 附帶，本專案不散佈。授權說明見下方。`yakuru.ico` 與系統匣用的 `icon-16.png`～`icon-32.png` 在 Release 的 zip 裡。
 - 測試用圖片 `imt-lite/test/fixtures/render-dense-cards.png`（第三方，MIT）取自東京都新型コロナウイルス感染症対策サイト的儲存庫（以 MIT 授權釋出）：原檔是 <https://github.com/Tokyo-Metro-Gov/covid19/blob/17bd438569c57d35565c3cebe47ba566a7bf6e4f/static/ogp/number-of-confirmed-cases.png>（959×500），著作權人 Tokyo Metropolitan Government and other contributors，授權 MIT（<https://github.com/Tokyo-Metro-Gov/covid19/blob/development/LICENSE.txt>，全文見下方）。本專案的修改：裁切左上角 312×286 的範圍（原圖座標 x 0–312、y 6–292），去掉全不透明的 alpha 色版與內嵌的色彩設定檔，存成 RGB PNG。只供自動測試使用、不在 Release 的 zip 裡。
 - 測試用圖片 `imt-lite/test/fixtures/render-dense-cards-borders.png`（本專案自製）是合成圖：由 `imt-lite/tools/gen-fixture-dense-cards.py` 用程式畫出四張統計小卡，地名虛構、文字與數字自編，不取自任何網頁或照片；圖裡的字是用 Windows 11 內建的 Noto Sans JP（SIL Open Font License）畫成的點陣，不含字型檔本身。只供自動測試使用、不在 Release 的 zip 裡。
 - 測試用圖片 `imt-lite/test/fixtures/` 下的 `render-bold-line.png`、`render-outlined.png`、`render-alpha-badge.png`、`render-thin-lines.png`、`render-cut-skip.png`、`render-along-gap.png`、`render-along-short.png`、`render-along-neighbor.png`（本專案自製）是合成圖：由 `imt-lite/tools/gen-fixture-render-cases.py` 用程式畫出（粗黑小字、描邊標誌字、徽章、時間軸刻度、按鈕框線、小圖示等版面），文字、數字、版面全是自編，不取自任何網頁或照片；圖裡的字是用 Windows 11 內建的 Noto Sans JP（SIL Open Font License）畫成的點陣，不含字型檔本身。只供自動測試使用、不在 Release 的 zip 裡。
 - 其他測試圖片由本專案製作，或來源尚未逐一確認，同樣只供測試、不在 zip 裡。
+
+### 圖示的「訳」字（HG創英角ポップ体）
+
+HG創英角ポップ体是株式会社リコー的字型，授權說明：<https://rpc.ricoh.com/products/font/license>。
+
+授權頁的摘要：用字型做出來的成品本身不收費時，不需要另外購買商用授權；成品要收費時需要商用授權（每台電腦、每個書體 18,700 日圓）。本軟體目前免費，所以不需要商用授權；**本軟體若日後收費，需要另外購買商用授權**。以上只是摘要，可能不完整，也可能隨授權更新而改變；確切條件以授權頁為準。
 
 ### 東京都新型コロナウイルス感染症対策サイト的 MIT 授權全文（`render-dense-cards.png`）
 
