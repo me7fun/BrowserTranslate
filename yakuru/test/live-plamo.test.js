@@ -378,7 +378,7 @@ process.stdout.write(JSON.stringify(out));`;
   }
 });
 
-test('Codex#3 相對路徑覆寫：以 imt-lite 目錄（live-plamo.js 所在處）為基準解析成絕對路徑；可用性檢查與啟動指令用同一個絕對路徑（Node 的工作目錄換到別處也一樣）', () => {
+test('Codex#3 相對路徑覆寫：以 yakuru 目錄（live-plamo.js 所在處）為基準解析成絕對路徑；可用性檢查與啟動指令用同一個絕對路徑（Node 的工作目錄換到別處也一樣）', () => {
   const base = path.join(__dirname, '..');
   const cfg = deepMerge(defaultConfig(), { live: { plamoServerPath: 'plamo-rel\\llama-server.exe', plamoModelPath: 'plamo-rel/m.gguf' } });
   const p = resolvePlamoPaths(cfg);
@@ -391,7 +391,7 @@ test('Codex#3 相對路徑覆寫：以 imt-lite 目錄（live-plamo.js 所在處
   assert.equal(cmd.command, p.serverPath);
   assert.equal(cmd.args[cmd.args.indexOf('-m') + 1], p.modelPath);
   assert.deepEqual(cmd.checkExists, [p.serverPath, p.modelPath]);
-  // 真的檔案：相對於 imt-lite 目錄寫，工作目錄換到暫存資料夾照樣找得到
+  // 真的檔案：相對於 yakuru 目錄寫，工作目錄換到暫存資料夾照樣找得到
   const dir = fs.mkdtempSync(path.join(root, 'rel-'));
   const exe = path.join(dir, 's.exe');
   const model = path.join(dir, 'm.gguf');
@@ -408,7 +408,7 @@ test('Codex#3 相對路徑覆寫：以 imt-lite 目錄（live-plamo.js 所在處
     process.chdir(cwd);
   }
 });
-test('Codex#3b Windows 磁碟根相對路徑（\\models\\m.gguf：isAbsolute 為 true 但沒有磁碟代號）→ 補上 imt-lite 目錄的磁碟代號；完整路徑、UNC 不變；可用性檢查與啟動指令用同一個值', { skip: process.platform !== 'win32' }, () => {
+test('Codex#3b Windows 磁碟根相對路徑（\\models\\m.gguf：isAbsolute 為 true 但沒有磁碟代號）→ 補上 yakuru 目錄的磁碟代號；完整路徑、UNC 不變；可用性檢查與啟動指令用同一個值', { skip: process.platform !== 'win32' }, () => {
   const base = path.join(__dirname, '..');
   const drive = path.win32.parse(base).root; // 例如 D:\
   const cfg = deepMerge(defaultConfig(), { live: { plamoServerPath: '\\llama\\llama-server.exe', plamoModelPath: '\\models\\m.gguf' } });

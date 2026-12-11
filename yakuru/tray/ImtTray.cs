@@ -44,7 +44,7 @@ namespace ImtTray
             return consecutiveFails >= MaxFails ? TrayState.Unresponsive : TrayState.Running;
         }
 
-        // ---- 資料位置（config.json 與快取放哪裡）：和 imt-lite/data-dir.js 同一條規則，兩份用同一張案例表測
+        // ---- 資料位置（config.json 與快取放哪裡）：和 yakuru/data-dir.js 同一條規則，兩份用同一張案例表測
         // （test/fixtures/data-dir-cases.json；改規則時兩邊與案例表一起改）----
         // 1. IMT_DATA_DIR 是絕對路徑 → 照原樣用；2. 程式目錄有 release.json → %LOCALAPPDATA%\Yakuru\data（沒有 LOCALAPPDATA → 程式目錄）；
         // 3. 都沒有（git clone 的開發環境）→ 程式目錄

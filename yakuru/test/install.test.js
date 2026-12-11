@@ -723,7 +723,7 @@ $procs = @(
   [pscustomobject]@{ ProcessId = 11; ParentProcessId = 10; Name = 'node.exe'; CommandLine = '"C:\\p\\node.exe" server.js'; ExecutablePath = 'C:\\p\\node.exe' },
   [pscustomobject]@{ ProcessId = 12; ParentProcessId = 11; Name = 'llama-server.exe'; CommandLine = 'llama-server'; ExecutablePath = 'C:\\L\\Yakuru\\plamo\\llama-server.exe' },
   [pscustomobject]@{ ProcessId = 13; ParentProcessId = 12; Name = 'conhost.exe'; CommandLine = ''; ExecutablePath = 'C:\\Windows\\System32\\conhost.exe' },
-  [pscustomobject]@{ ProcessId = 20; ParentProcessId = 1; Name = 'powershell.exe'; CommandLine = 'powershell.exe -File "C:\\Work\\imt-lite\\tray\\imt-tray.ps1"'; ExecutablePath = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' },
+  [pscustomobject]@{ ProcessId = 20; ParentProcessId = 1; Name = 'powershell.exe'; CommandLine = 'powershell.exe -File "C:\\Work\\yakuru\\tray\\imt-tray.ps1"'; ExecutablePath = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' },
   [pscustomobject]@{ ProcessId = 21; ParentProcessId = 20; Name = 'node.exe'; CommandLine = '"C:\\p\\node.exe" server.js'; ExecutablePath = 'C:\\p\\node.exe' },
   [pscustomobject]@{ ProcessId = 30; ParentProcessId = 1; Name = 'node.exe'; CommandLine = '"C:\\L\\Yakuru\\app\\node\\node.exe" server.js'; ExecutablePath = 'C:\\L\\YAKURU\\app\\node\\node.exe' },
   [pscustomobject]@{ ProcessId = 40; ParentProcessId = 1; Name = 'powershell.exe'; CommandLine = 'powershell.exe -File "C:\\L\\Yakuru\\app-other\\versions\\x\\tray\\imt-tray.ps1"'; ExecutablePath = '' }
@@ -740,7 +740,7 @@ $l = 'C:\\L\\Yakuru\\app\\launch.vbs'
   (Test-OwnsRunValue 'wscript.exe "C:\\L\\Yakuru\\app\\launch.vbs"' $l),
   (Test-OwnsRunValue 'wscript.exe "c:\\l\\YAKURU\\app\\launch.vbs"' $l),
   (Test-OwnsRunValue 'wscript.exe "C:\\Other\\Yakuru\\app\\launch.vbs"' $l),
-  (Test-OwnsRunValue 'wscript.exe "C:\\Work\\imt-lite\\tray\\imt-tray.vbs" "C:\\Work\\imt-lite"' $l),
+  (Test-OwnsRunValue 'wscript.exe "C:\\Work\\yakuru\\tray\\imt-tray.vbs" "C:\\Work\\yakuru"' $l),
   (Test-OwnsRunValue $null $l)
 ) -join ','`);
   assert.equal(out, 'True,True,False,False,False');

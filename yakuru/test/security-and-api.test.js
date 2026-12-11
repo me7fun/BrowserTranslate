@@ -19,7 +19,7 @@ const FAKE_VERSION = 'fake-9.9.9';
 const FAKE_VERSION_LINE = `${FAKE_VERSION} (Claude Code)`;
 
 const TEST_SCRIPT_VERSION = '9.8.7';
-// 程式版本（git clone 的 package.json）：故意和腳本版本不同；測試資料夾自己寫，不讀 imt-lite/package.json 的真檔
+// 程式版本（git clone 的 package.json）：故意和腳本版本不同；測試資料夾自己寫，不讀 yakuru/package.json 的真檔
 const TEST_APP_VERSION = '3.4.5';
 const userscriptText = (version) => [
   '// ==UserScript==',
@@ -82,12 +82,12 @@ async function startServer(t, {
   }
   const htmlPath = path.join(dir, 'settings.html');
   if (html && !reuse) fs.writeFileSync(htmlPath, '<!doctype html><meta charset="utf-8"><title>測試設定頁</title>');
-  // 預設用測試資料夾裡自己寫的腳本檔，不讀 imt-lite/userscript/ 的真檔（版本號會隨開發變動）
+  // 預設用測試資料夾裡自己寫的腳本檔，不讀 yakuru/userscript/ 的真檔（版本號會隨開發變動）
   const scriptPath = userscriptPath ?? path.join(dir, 'translate.user.js');
   if (userscriptPath === undefined && !reuse) fs.writeFileSync(scriptPath, userscriptText(TEST_SCRIPT_VERSION));
   // 程式版本：沒有 release.json（git clone）→ 讀測試資料夾裡的 package.json
   const packageJsonPath = path.join(dir, 'package.json');
-  if (!reuse) fs.writeFileSync(packageJsonPath, JSON.stringify({ name: 'imt-lite', version: TEST_APP_VERSION }));
+  if (!reuse) fs.writeFileSync(packageJsonPath, JSON.stringify({ name: 'yakuru', version: TEST_APP_VERSION }));
   const logFile = path.join(dir, 'fake.log');
   allLogFiles.push(logFile);
   const logs = [];

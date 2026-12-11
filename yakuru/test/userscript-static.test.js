@@ -154,12 +154,12 @@ test('0.9.4 靜態：腳本大小不超過載入器與伺服器的上限（524,2
   assert.equal((SOURCE.match(/QUICK_SETTINGS_PATH/g) || []).length, 3, '定義、匯出、送出各一處');
 });
 
-test('靜態：腳本檔不含 CR（換行固定 LF；.gitattributes 釘住 imt-lite/userscript/*.user.js text eol=lf）', () => {
+test('靜態：腳本檔不含 CR（換行固定 LF；.gitattributes 釘住 yakuru/userscript/*.user.js text eol=lf）', () => {
   // 伺服器送出去的是磁碟上這份：CRLF 會比測試量到的大小多出一萬多位元組，超過上限時載入器會默默不更新
   const raw = fs.readFileSync(SCRIPT);
   assert.equal(raw.indexOf(0x0d), -1, '腳本檔含 CR：請在乾淨的工作區刪掉這個檔再 git checkout -- 取出（.gitattributes 會用 LF）');
   const attrs = fs.readFileSync(path.join(__dirname, '..', '..', '.gitattributes'), 'utf8');
-  assert.ok(attrs.split(/\r?\n/).includes('imt-lite/userscript/*.user.js text eol=lf'), '.gitattributes 有腳本檔的 LF 規則');
+  assert.ok(attrs.split(/\r?\n/).includes('yakuru/userscript/*.user.js text eol=lf'), '.gitattributes 有腳本檔的 LF 規則');
 });
 
 test('標頭：放寬 @match 時沒有多要權限——@grant／@connect 清單和 0.5.0 完全相同', () => {

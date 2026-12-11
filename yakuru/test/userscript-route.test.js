@@ -16,7 +16,7 @@ const SCRIPT = path.join(__dirname, '..', 'userscript', 'translate.user.js');
 const ROUTE = '/userscript/translate.user.js';
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-userscript-route-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-userscript-route-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 // settings：額外寫進 config.json 的設定；reuse：沿用前一台的資料夾與 config.json（模擬重啟，不重寫設定檔）

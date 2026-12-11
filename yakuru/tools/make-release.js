@@ -9,12 +9,12 @@
 //   %ProgramFiles%／%ProgramFiles(x86)%\Inno Setup 7\ISCC.exe；找不到就在打包前報錯（什麼都不產生）。setup.exe 也先寫成暫時檔名
 //   （.yakuru-setup-<版本>-tmp.exe），zip 的檢查與 ISCC 都成功才和 zip、SHA256SUMS.txt 一起改名。不帶 --setup 時輸出和以前完全相同。
 //
-// - zip 的根目錄＝imt-lite 資料夾的內容（安裝後就是 %LOCALAPPDATA%\Yakuru\app\versions\<版本>\），
+// - zip 的根目錄＝yakuru 資料夾的內容（安裝後就是 %LOCALAPPDATA%\Yakuru\app\versions\<版本>\），
 //   另外放 repo 根目錄的 LICENSE、README.md、THIRD-PARTY.md（3c 才會寫；還沒有時打包前就明確報錯）與打包時產生的 release.json。
 // - install.ps1、uninstall.ps1、按兩下用的 install.cmd、uninstall.cmd、launch.vbs、登記用的 register.ps1、固定移除入口的本體 uninstall-entry.ps1、
-//   移除視窗的入口 uninstall.vbs 本來就在 imt-lite 資料夾的最上層，所以在 zip 裡也在根目錄，不用搬。
+//   移除視窗的入口 uninstall.vbs 本來就在 yakuru 資料夾的最上層，所以在 zip 裡也在根目錄，不用搬。
 // - release.json：{ schema, version, scriptVersion, updater, files: [{ path, size }] }。
-//   version＝程式（發佈）版本＝imt-lite/package.json 的 version（package.json 本身不進 zip），也是 zip 檔名、SHA256SUMS.txt、
+//   version＝程式（發佈）版本＝yakuru/package.json 的 version（package.json 本身不進 zip），也是 zip 檔名、SHA256SUMS.txt、
 //   安裝後的 versions\<版本>、current.json、Windows 登記的 DisplayVersion 用的號碼；每次發佈遞增。
 //   scriptVersion＝zip 裡附的瀏覽器腳本的 @version（只在腳本內容有改時遞增）；兩者各自獨立，不必相同。
 //   讀 release.json 的舊程式只看 version，會忽略 scriptVersion；
@@ -48,24 +48,24 @@ const REQUIRED_FILES = Object.freeze([
     'assets/yakuru.ico', 'assets/icon-16.png', 'assets/icon-20.png', 'assets/icon-24.png', 'assets/icon-32.png',
     'render/image_render.py', 'live/whisper_worker.py',
     'install.ps1', 'uninstall.ps1', 'install.cmd', 'uninstall.cmd', 'launch.vbs', 'register.ps1', 'uninstall-entry.ps1', 'uninstall.vbs',
-  ].map((f) => ({ to: f, from: `imt-lite/${f}` })),
+  ].map((f) => ({ to: f, from: `yakuru/${f}` })),
   ...DOCS_3C.map((f) => ({ to: f, from: f })),
 ].map(Object.freeze));
 
 // 照副檔名收一整層的（不遞迴，所以 __pycache__ 之類的子資料夾不會進來）：伺服器的 .js 全部、提示詞全部
 const GLOBS = Object.freeze([
-  Object.freeze({ dir: '', from: 'imt-lite', ext: '.js' }),
-  Object.freeze({ dir: 'prompts', from: 'imt-lite/prompts', ext: '.md' }),
+  Object.freeze({ dir: '', from: 'yakuru', ext: '.js' }),
+  Object.freeze({ dir: 'prompts', from: 'yakuru/prompts', ext: '.md' }),
 ]);
 
 // 腳本：release.json 的 scriptVersion 從它的 @version 來
-const USERSCRIPT = Object.freeze({ to: 'userscript/translate.user.js', from: 'imt-lite/userscript/translate.user.js' });
+const USERSCRIPT = Object.freeze({ to: 'userscript/translate.user.js', from: 'yakuru/userscript/translate.user.js' });
 // 程式（發佈）版本的來源：release.json 的 version、zip 檔名。只讀不打包（不在 REQUIRED_FILES／GLOBS 裡）
-const PRODUCT_VERSION_SOURCE = 'imt-lite/package.json';
+const PRODUCT_VERSION_SOURCE = 'yakuru/package.json';
 
 const MANIFEST_NAME = 'release.json';
 // setup.exe 的 Inno Setup 腳本（repo 根目錄底下；不進 zip）
-const SETUP_SCRIPT = 'imt-lite/installer/yakuru.iss';
+const SETUP_SCRIPT = 'yakuru/installer/yakuru.iss';
 // release.json 的 updater：這一版的系統匣會處理更新交易（update.json 的 staged，plans/imt-lite-dist-stage3.md 3d）。
 // install.ps1 已安裝時看「目前裝著的那一版」有沒有這個欄位，沒有就不放新版（那一版的圖示不會套用，更新會永遠停在 staged）
 const UPDATER_PROTOCOL = 1;
@@ -90,7 +90,7 @@ function readScriptVersion(text) {
   return { version: problems.length ? null : version, problems };
 }
 
-// 程式（發佈）版本：imt-lite/package.json 的 version，要是 x.y.z 字串
+// 程式（發佈）版本：yakuru/package.json 的 version，要是 x.y.z 字串
 function readProductVersion(text) {
   let pkg;
   try {

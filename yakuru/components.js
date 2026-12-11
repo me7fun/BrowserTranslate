@@ -448,7 +448,7 @@ function hasLink(dir) {
 
 // opts：
 //   root（預設 %LOCALAPPDATA%\Yakuru；沒有 → 元件功能停用）、manifest（物件，只供測試；預設讀 manifestPath）、manifestPath、
-//   requirementsDir（鎖定檔所在，預設 imt-lite/components）、spawn、httpsGet、now、execGpu、diskFree、listProcesses、killProcess、
+//   requirementsDir（鎖定檔所在，預設 yakuru/components）、spawn、httpsGet、now、execGpu、diskFree、listProcesses、killProcess、
 //   killTree、hfHubDir、tarCommand、limits、log、maintenance（createMaintenance() 的結果；server 也拿它給各功能問鎖）、
 //   getConfig（目前設定：只用來看三個路徑鍵蓋過受管位置沒有，不回傳路徑）、childMarker（instance.js 的 marker：pip 命令列帶 -X imt_instance=）、
 //   hooks：{ inUse(resource) → bool、stopIdle(resource) → Promise<bool>（停掉閒置的常駐行程並確認退出）、claudeInfo() → { found, version } }、

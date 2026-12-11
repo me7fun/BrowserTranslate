@@ -25,26 +25,26 @@ function write(base, file, content) {
 }
 
 // 假的 repo：白名單上的每個檔都有（內容是小字串），另外放一堆不該進 zip 的檔
-// version＝腳本的 @version；productVersion＝imt-lite/package.json 的 version（程式版本）；
+// version＝腳本的 @version；productVersion＝yakuru/package.json 的 version（程式版本）；
 // pkg＝直接指定 package.json 的內容（null＝不放 package.json）
 function fakeRepo({ version = '1.2.3', productVersion = version, pkg, docs = true } = {}) {
   const repo = fs.mkdtempSync(path.join(root, 'repo-'));
   for (const f of rel.REQUIRED_FILES) write(repo, f.from, `// ${f.to}\n`);
-  write(repo, 'imt-lite/extra-module.js', 'module.exports = 1;\n');
-  write(repo, 'imt-lite/prompts/a-v1.md', '# a\n');
-  write(repo, 'imt-lite/prompts/b-v2.md', '# b\n');
-  write(repo, 'imt-lite/userscript/translate.user.js', `// ==UserScript==\n// @version      ${version}\n// ==/UserScript==\nconst VERSION = '${version}';\n`);
+  write(repo, 'yakuru/extra-module.js', 'module.exports = 1;\n');
+  write(repo, 'yakuru/prompts/a-v1.md', '# a\n');
+  write(repo, 'yakuru/prompts/b-v2.md', '# b\n');
+  write(repo, 'yakuru/userscript/translate.user.js', `// ==UserScript==\n// @version      ${version}\n// ==/UserScript==\nconst VERSION = '${version}';\n`);
   if (!docs) for (const d of rel.DOCS_3C) fs.rmSync(path.join(repo, d), { force: true });
   // 不該進 zip 的
-  write(repo, 'imt-lite/config.json', '{"token":"secret-token"}');
-  write(repo, 'imt-lite/cache/x.json', '{}');
-  write(repo, 'imt-lite/test/a.test.js', '');
-  write(repo, 'imt-lite/test-fixtures/f.js', '');
-  write(repo, 'imt-lite/tools/make-release.js', '');
-  const pkgText = pkg === undefined ? `${JSON.stringify({ name: 'imt-lite', version: productVersion, private: true }, null, 2)}\n` : pkg;
-  if (pkgText !== null) write(repo, 'imt-lite/package.json', pkgText);
-  write(repo, 'imt-lite/prompts/notes.txt', 'x');
-  write(repo, 'imt-lite/render/__pycache__/image_render.cpython-313.pyc', 'x');
+  write(repo, 'yakuru/config.json', '{"token":"secret-token"}');
+  write(repo, 'yakuru/cache/x.json', '{}');
+  write(repo, 'yakuru/test/a.test.js', '');
+  write(repo, 'yakuru/test-fixtures/f.js', '');
+  write(repo, 'yakuru/tools/make-release.js', '');
+  const pkgText = pkg === undefined ? `${JSON.stringify({ name: 'yakuru', version: productVersion, private: true }, null, 2)}\n` : pkg;
+  if (pkgText !== null) write(repo, 'yakuru/package.json', pkgText);
+  write(repo, 'yakuru/prompts/notes.txt', 'x');
+  write(repo, 'yakuru/render/__pycache__/image_render.cpython-313.pyc', 'x');
   write(repo, 'plans/p.md', '');
   write(repo, 'docs/d.md', '');
   write(repo, '.claude/settings.json', '{}');
@@ -154,7 +154,7 @@ test('白名單裡有階段 2、3a 的檔與 zip 根目錄的安裝腳本：comp
     assert.ok(to.has(f), `白名單缺 ${f}`);
   }
   for (const d of rel.DOCS_3C) assert.equal(rel.REQUIRED_FILES.find((f) => f.to === d).from, d, `${d} 在 repo 根目錄`);
-  for (const f of ['register.ps1', 'uninstall-entry.ps1']) assert.equal(rel.REQUIRED_FILES.find((x) => x.to === f).from, `imt-lite/${f}`, `${f} 從 imt-lite 資料夾來、放在 zip 根目錄`);
+  for (const f of ['register.ps1', 'uninstall-entry.ps1']) assert.equal(rel.REQUIRED_FILES.find((x) => x.to === f).from, `yakuru/${f}`, `${f} 從 yakuru 資料夾來、放在 zip 根目錄`);
 });
 
 test('真的 repo：伺服器啟動會載入的每個 .js（從 server.js、instance.js 順著 require 找）與每份提示詞都在白名單展開的結果裡；缺的只會是 3c 的三份文件', () => {
@@ -176,7 +176,7 @@ test('真的 repo：伺服器啟動會載入的每個 .js（從 server.js、inst
   for (const f of shipped) assert.ok(!/^(test|test-fixtures|tools|cache)\//.test(f) && f !== 'config.json' && f !== 'package.json', `${f} 不該進 zip`);
 });
 
-test('真的 repo：imt-lite/package.json 的 version（程式版本）是 x.y.z、腳本的 @version 也讀得到；package.json 不在白名單裡', () => {
+test('真的 repo：yakuru/package.json 的 version（程式版本）是 x.y.z、腳本的 @version 也讀得到；package.json 不在白名單裡', () => {
   const repo = path.resolve(__dirname, '..', '..');
   const p = rel.readProductVersion(fs.readFileSync(path.join(repo, ...rel.PRODUCT_VERSION_SOURCE.split('/')), 'utf8'));
   assert.deepEqual(p.problems, []);
@@ -189,18 +189,18 @@ test('真的 repo：imt-lite/package.json 的 version（程式版本）是 x.y.z
 // plans/yakuru-rename.md 包 1：圖示檔（捷徑與「設定 → 應用程式」用的 yakuru.ico、系統匣的四張底圖）與系統匣畫狀態圖示的 tray-icon.ps1
 const ICON_FILES = ['assets/yakuru.ico', 'assets/icon-16.png', 'assets/icon-20.png', 'assets/icon-24.png', 'assets/icon-32.png'];
 
-test('圖示：白名單有 yakuru.ico、系統匣的四張 PNG 與 tray/tray-icon.ps1（從 imt-lite 資料夾來、放在同樣的相對路徑）；真的 repo 裡這些檔都在', () => {
+test('圖示：白名單有 yakuru.ico、系統匣的四張 PNG 與 tray/tray-icon.ps1（從 yakuru 資料夾來、放在同樣的相對路徑）；真的 repo 裡這些檔都在', () => {
   for (const f of [...ICON_FILES, 'tray/tray-icon.ps1']) {
     const w = rel.REQUIRED_FILES.find((x) => x.to === f);
     assert.ok(w, `白名單缺 ${f}`);
-    assert.equal(w.from, `imt-lite/${f}`);
+    assert.equal(w.from, `yakuru/${f}`);
     assert.ok(fs.existsSync(path.join(__dirname, '..', ...f.split('/'))), `真的 repo 缺 ${f}`);
   }
 });
 
 test('圖示：用真的圖示檔打包 → zip 的內容清單與 release.json 都有 assets/yakuru.ico 與四張 PNG，解出來和原檔位元組相同（二進位檔不會被私人路徑檢查誤判）', { skip: !win, timeout: 120000 }, () => {
   const repo = fakeRepo();
-  for (const f of ICON_FILES) fs.copyFileSync(path.join(__dirname, '..', ...f.split('/')), path.join(repo, 'imt-lite', ...f.split('/')));
+  for (const f of ICON_FILES) fs.copyFileSync(path.join(__dirname, '..', ...f.split('/')), path.join(repo, 'yakuru', ...f.split('/')));
   const r = rel.buildRelease({ repoRoot: repo, outDir: path.join(root, 'out-icons'), allowDirty: true });
   const names = zipList(r.zipPath);
   const ex = fs.mkdtempSync(path.join(root, 'ex-icons-'));
@@ -216,7 +216,7 @@ test('圖示：用真的圖示檔打包 → zip 的內容清單與 release.json 
 
 test('少了白名單上的檔 → 打包前就失敗並寫出是哪個檔（不產生 zip）', { skip: !win, timeout: 120000 }, () => {
   const repo = fakeRepo();
-  fs.rmSync(path.join(repo, 'imt-lite', 'data-dir.js'));
+  fs.rmSync(path.join(repo, 'yakuru', 'data-dir.js'));
   const out = path.join(root, 'out-missing');
   expectProblem(() => rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true }), /data-dir\.js/);
   assert.equal(fs.existsSync(path.join(out, 'yakuru-1.2.3.zip')), false);
@@ -232,7 +232,7 @@ test('3c 的 LICENSE、README.md、THIRD-PARTY.md 還不存在 → 明確說是 
 test('出貨的檔裡有私人路徑字串（C:\\Users\\…、JS 字串裡的 C:\\\\Users\\\\…、C:/Users/…）→ 失敗並寫出檔名', { skip: !win, timeout: 120000 }, () => {
   for (const s of ['// C:\\Users\\someone\\x', "const p = 'C:\\\\Users\\\\someone';", '# d:/users/someone/models']) {
     const repo = fakeRepo();
-    fs.appendFileSync(path.join(repo, 'imt-lite', 'extra-module.js'), `\n${s}\n`);
+    fs.appendFileSync(path.join(repo, 'yakuru', 'extra-module.js'), `\n${s}\n`);
     expectProblem(() => rel.buildRelease({ repoRoot: repo, outDir: path.join(root, 'out-priv'), allowDirty: true }), /extra-module\.js/);
   }
 });
@@ -352,15 +352,15 @@ test('工作區有未提交的修改 → 失敗；allowDirty 才跳過（用暫�
   const repo = fakeRepo();
   const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.autocrlf=false', ...a], { cwd: repo, encoding: 'utf8' });
   git('init', '-q');
-  fs.writeFileSync(path.join(repo, '.gitignore'), 'imt-lite/config.json\nimt-lite/cache/\n');
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'yakuru/config.json\nyakuru/cache/\n');
   git('add', '-A');
   git('commit', '-q', '-m', 'init');
   const out = path.join(root, 'out-git');
   const r = rel.buildRelease({ repoRoot: repo, outDir: out });
   assert.equal(r.version, '1.2.3');
-  fs.appendFileSync(path.join(repo, 'imt-lite', 'server.js'), '\n// changed\n');
+  fs.appendFileSync(path.join(repo, 'yakuru', 'server.js'), '\n// changed\n');
   expectProblem(() => rel.buildRelease({ repoRoot: repo, outDir: out }), /未提交/);
-  fs.writeFileSync(path.join(repo, 'imt-lite', 'untracked.js'), '');
+  fs.writeFileSync(path.join(repo, 'yakuru', 'untracked.js'), '');
   assert.equal(rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true }).version, '1.2.3');
 });
 
@@ -368,13 +368,13 @@ test('工作區有未提交的修改 → 失敗；allowDirty 才跳過（用暫�
 // plans/yakuru-rename.md 包 3：移除視窗的入口 uninstall.vbs、--setup（Inno Setup 7 的 setup.exe）
 // ---------------------------------------------------------------------------
 
-test('uninstall.vbs（移除視窗的入口）在白名單、從 imt-lite 資料夾來、放在 zip 根目錄；打包出來的 zip 與 release.json 都有它；installer/ 的檔不進 zip', { skip: !win, timeout: 120000 }, () => {
+test('uninstall.vbs（移除視窗的入口）在白名單、從 yakuru 資料夾來、放在 zip 根目錄；打包出來的 zip 與 release.json 都有它；installer/ 的檔不進 zip', { skip: !win, timeout: 120000 }, () => {
   const w = rel.REQUIRED_FILES.find((x) => x.to === 'uninstall.vbs');
   assert.ok(w, '白名單缺 uninstall.vbs');
-  assert.equal(w.from, 'imt-lite/uninstall.vbs');
+  assert.equal(w.from, 'yakuru/uninstall.vbs');
   const repo = fakeRepo();
-  write(repo, 'imt-lite/installer/yakuru.iss', '; fake\n');
-  write(repo, 'imt-lite/installer/wizard-image.png', 'x');
+  write(repo, 'yakuru/installer/yakuru.iss', '; fake\n');
+  write(repo, 'yakuru/installer/wizard-image.png', 'x');
   const r = rel.buildRelease({ repoRoot: repo, outDir: path.join(root, 'out-vbs'), allowDirty: true });
   const list = zipList(r.zipPath);
   assert.ok(list.includes('uninstall.vbs'), 'zip 裡有 uninstall.vbs');
@@ -409,7 +409,7 @@ test('findIscc：環境變數 ISCC 有設就只看它（檔不在就報錯）；
 
 test('--setup 找不到 ISCC.exe → 打包前就失敗（說明要先安裝 Inno Setup 7），輸出資料夾裡什麼都沒有（沒有 zip、setup.exe、雜湊檔、暫時檔）；原本的同名舊檔不動', { skip: !win, timeout: 120000 }, () => {
   const repo = fakeRepo();
-  write(repo, 'imt-lite/installer/yakuru.iss', '; fake\n');
+  write(repo, 'yakuru/installer/yakuru.iss', '; fake\n');
   const empty = fs.mkdtempSync(path.join(root, 'noiscc-'));
   const out = path.join(root, 'out-noiscc');
   fs.mkdirSync(out);
@@ -424,7 +424,7 @@ test('--setup 找不到 ISCC.exe → 打包前就失敗（說明要先安裝 Inn
 
 test('--setup 時 ISCC 失敗（替身：寫出半個 setup.exe 後丟例外）→ 丟例外並帶 ISCC 的輸出，輸出資料夾裡沒有 zip、setup.exe、雜湊檔與暫時檔', { skip: !win, timeout: 120000 }, () => {
   const repo = fakeRepo();
-  write(repo, 'imt-lite/installer/yakuru.iss', '; fake\n');
+  write(repo, 'yakuru/installer/yakuru.iss', '; fake\n');
   const fakeIscc = path.join(root, 'fake-iscc.exe');
   fs.writeFileSync(fakeIscc, 'x');
   const out = path.join(root, 'out-isccfail');
@@ -447,7 +447,7 @@ test('--setup 時 ISCC 失敗（替身：寫出半個 setup.exe 後丟例外）�
   assert.equal(seen.exe, fakeIscc);
   assert.ok(seen.args.includes('/DAppVersion=1.2.3'), seen.args.join(' '));
   assert.ok(seen.args.some((a) => a.startsWith('/DSrcDir=')), '帶暫存區的位置');
-  assert.equal(seen.args[seen.args.length - 1], path.join(repo, 'imt-lite', 'installer', 'yakuru.iss'));
+  assert.equal(seen.args[seen.args.length - 1], path.join(repo, 'yakuru', 'installer', 'yakuru.iss'));
   assert.deepEqual(fs.readdirSync(out), [], '不留半成品');
 });
 
@@ -457,7 +457,7 @@ test(`--setup 真的呼叫 ISCC：產出 yakuru-setup-<版本>.exe（不留暫�
   const repo = fakeRepo({ productVersion: '2.0.1' });
   const real = path.join(__dirname, '..');
   for (const f of ['installer/yakuru.iss', 'installer/wizard-image.png', 'assets/yakuru.ico', 'assets/icon-64.png']) {
-    write(repo, `imt-lite/${f}`, fs.readFileSync(path.join(real, ...f.split('/'))));
+    write(repo, `yakuru/${f}`, fs.readFileSync(path.join(real, ...f.split('/'))));
   }
   const out = path.join(root, 'out-setup');
   const r = rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true, setup: true });

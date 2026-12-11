@@ -35,7 +35,7 @@ async function startServer(t, { minScriptVersion, release, pkg } = {}) {
   const releaseJsonPath = path.join(dir, 'release.json');
   if (release) fs.writeFileSync(releaseJsonPath, JSON.stringify({ schema: 1, version: release, files: [] }));
   const packageJsonPath = path.join(dir, 'package.json');
-  if (pkg) fs.writeFileSync(packageJsonPath, JSON.stringify({ name: 'imt-lite', version: pkg }));
+  if (pkg) fs.writeFileSync(packageJsonPath, JSON.stringify({ name: 'yakuru', version: pkg }));
   const log = { info() {}, warn() {} };
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: htmlPath, userscriptPath: scriptPath, port: 0, log,

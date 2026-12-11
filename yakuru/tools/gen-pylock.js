@@ -11,7 +11,7 @@
 // - 輸出格式＝components.js 的 parseRequirements 收得下的寫法：「名稱==版本 --hash=sha256:…」（可用 \ 續行），不寫環境標記。
 //   註解行記 wheel 檔名與大小（取優先度最高的那個）、整份的下載合計；依名稱排序，沒有時間戳，重跑結果相同。
 //
-// 用法（在 imt-lite 資料夾）：
+// 用法（在 yakuru 資料夾）：
 //   node tools/gen-pylock.js          重新產生兩份檔
 //   node tools/gen-pylock.js --check  只比對：產生的內容和現有檔不同就以結束碼 1 結束（不寫檔）
 

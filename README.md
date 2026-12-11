@@ -66,7 +66,7 @@ Yakuru 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome
 
 | 參數 | 作用 |
 | --- | --- |
-| `-ImportFrom <資料夾>` | 從舊的 imt-lite 資料夾（例如 git clone 下來的 `imt-lite\`）把 `config.json`（設定）與 `cache\`（翻譯快取）複製到 `%LOCALAPPDATA%\Yakuru\data\`。那裡已經有 `config.json` 時不覆蓋；快取裡已經有的檔也不覆蓋。指定的資料夾不存在、或裡面兩樣都沒有時，安裝腳本什麼都不做就結束。 |
+| `-ImportFrom <資料夾>` | 從舊的 yakuru 資料夾（例如 git clone 下來的 `yakuru\`）把 `config.json`（設定）與 `cache\`（翻譯快取）複製到 `%LOCALAPPDATA%\Yakuru\data\`。那裡已經有 `config.json` 時不覆蓋；快取裡已經有的檔也不覆蓋。指定的資料夾不存在、或裡面兩樣都沒有時，安裝腳本什麼都不做就結束。 |
 | `-NoStart` | 裝好後不啟動圖示、不開設定頁。已經安裝過（更新）時只通知已經開著的圖示套用；圖示沒開，就等下次開啟圖示時套用。 |
 | `-Autostart` | 順便開啟「開機自動啟動」（預設不開，之後也可以在圖示選單的「開機自動啟動」切換）。 |
 | `-NodeZip <檔案>` | 電腦不能上網、又沒有 Node.js 24 以上時：用事先下載好的 `node-v24.24.0-win-x64.zip`（nodejs.org 的官方檔），一樣核對寫死的雜湊，不符就不安裝。 |
@@ -107,7 +107,7 @@ Yakuru 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome
 
 ## 可選元件
 
-圖片翻譯、直播字幕與本機翻譯要用到的程式和模型不在 zip 裡，要用時在設定頁「環境」分頁按「安裝」。按下去會先顯示大小、來源與授權，確認後才從官方來源下載，下載的檔案一律核對寫死在 `imt-lite/components-manifest.json` 裡的 SHA-256；裝在 `%LOCALAPPDATA%\Yakuru\` 底下，可以再按「移除」。各元件的授權見 [THIRD-PARTY.md](THIRD-PARTY.md)。
+圖片翻譯、直播字幕與本機翻譯要用到的程式和模型不在 zip 裡，要用時在設定頁「環境」分頁按「安裝」。按下去會先顯示大小、來源與授權，確認後才從官方來源下載，下載的檔案一律核對寫死在 `yakuru/components-manifest.json` 裡的 SHA-256；裝在 `%LOCALAPPDATA%\Yakuru\` 底下，可以再按「移除」。各元件的授權見 [THIRD-PARTY.md](THIRD-PARTY.md)。
 
 | 元件 | 用途 | 下載大小 | 裝好後約占 | 來源 |
 | --- | --- | --- | --- | --- |
@@ -194,8 +194,8 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1
 
 | 內容 | 用 zip 安裝時 | 從原始碼執行時 |
 | --- | --- | --- |
-| 程式 | `%LOCALAPPDATA%\Yakuru\app\`（每個版本一個資料夾 `versions\<版本>\`；安裝腳本下載的 Node.js 在 `node\`） | 你 clone 下來的 `imt-lite\` 資料夾 |
-| 設定檔 `config.json`（含通行碼，不要給別人）、翻譯快取 `cache\` | `%LOCALAPPDATA%\Yakuru\data\` | `imt-lite\` 資料夾裡 |
+| 程式 | `%LOCALAPPDATA%\Yakuru\app\`（每個版本一個資料夾 `versions\<版本>\`；安裝腳本下載的 Node.js 在 `node\`） | 你 clone 下來的 `yakuru\` 資料夾 |
+| 設定檔 `config.json`（含通行碼，不要給別人）、翻譯快取 `cache\` | `%LOCALAPPDATA%\Yakuru\data\` | `yakuru\` 資料夾裡 |
 | 更新前的設定備份 `config.backup-<原本的版本>-<時間>.json`（同樣含通行碼） | `%LOCALAPPDATA%\Yakuru\data\` | 沒有（`git pull` 不備份） |
 | 可選元件 | `%LOCALAPPDATA%\Yakuru\` 底下 | 同左 |
 | 伺服器的執行紀錄 | `%LOCALAPPDATA%\Yakuru\logs\server-release.log`（圖示選「看紀錄」可以打開） | 用圖示啟動時在同一個資料夾，檔名是 `server-<一串英數字>.log`；直接執行 `node server.js` 時印在主控台 |
@@ -210,19 +210,19 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1
 
 ```powershell
 git clone https://github.com/me7fun/BrowserTranslate.git
-cd BrowserTranslate\imt-lite
+cd BrowserTranslate\yakuru
 node server.js
 ```
 
 然後用瀏覽器開 <http://127.0.0.1:8787/settings>（連接埠可以在設定頁改）。也可以用系統匣圖示啟動：`wscript.exe tray\imt-tray.vbs`（會找 `PATH` 上的 `node.exe`）。
 
-- 從原始碼執行時，設定檔與翻譯快取放在 `imt-lite\` 資料夾裡（已列在 `.gitignore`）。要模擬公開版的資料位置，可以把環境變數 `IMT_DATA_DIR` 設成一個絕對路徑。
+- 從原始碼執行時，設定檔與翻譯快取放在 `yakuru\` 資料夾裡（已列在 `.gitignore`）。要模擬公開版的資料位置，可以把環境變數 `IMT_DATA_DIR` 設成一個絕對路徑。
 - `node server.js --check-config` 只檢查設定檔讀不讀得進去就結束，不啟動伺服器、不改檔。
-- 測試：在 `imt-lite\` 執行 `npm test`。
+- 測試：在 `yakuru\` 執行 `npm test`。
 - 更新：`git pull`。
-- 版本號碼有兩個：程式版本在 `imt-lite/package.json` 的 `version`，腳本版本在 `imt-lite/userscript/translate.user.js` 的 `@version`（同一個檔裡的 `const VERSION` 要改成一樣）。腳本內容有改才遞增腳本版本；要發佈新的 zip 才遞增程式版本，腳本沒改就不動腳本版本。程式版本請直接改檔案，不要用 `npm version`（它會自動 commit 並打 tag）。
+- 版本號碼有兩個：程式版本在 `yakuru/package.json` 的 `version`，腳本版本在 `yakuru/userscript/translate.user.js` 的 `@version`（同一個檔裡的 `const VERSION` 要改成一樣）。腳本內容有改才遞增腳本版本；要發佈新的 zip 才遞增程式版本，腳本沒改就不動腳本版本。程式版本請直接改檔案，不要用 `npm version`（它會自動 commit 並打 tag）。
 
-目錄：`imt-lite/` 是伺服器、設定頁（`settings.html`）、瀏覽器腳本（`userscript/`）、系統匣圖示（`tray/`）與測試；`plans/` 是各功能的實作計畫；`docs/knowledge/` 是開發筆記。
+目錄：`yakuru/` 是伺服器、設定頁（`settings.html`）、瀏覽器腳本（`userscript/`）、系統匣圖示（`tray/`）與測試；`plans/` 是各功能的實作計畫；`docs/knowledge/` 是開發筆記。
 
 ## 授權
 

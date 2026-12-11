@@ -8,13 +8,13 @@ docs/wip/
 CLAUDE.local.md
 
 # Yakuru：通行碼與翻譯快取只留本機
-imt-lite/config.json
-imt-lite/config.json.*.tmp
-imt-lite/cache/
+yakuru/config.json
+yakuru/config.json.*.tmp
+yakuru/cache/
 
 # 真的字幕檔不進 git；只允許自己寫的測試樣本
 *.ttml2
-!imt-lite/test/fixtures/sample.ttml2
+!yakuru/test/fixtures/sample.ttml2
 
 # Yakuru 打包工具的輸出（tools/make-release.js 預設輸出到這裡）
 /dist/

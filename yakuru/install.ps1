@@ -1,5 +1,5 @@
 ﻿# Yakuru 安裝腳本（plans/imt-lite-dist-stage3.md 3b）。放在 Release zip 的根目錄：解開 zip 後執行
-#   powershell -ExecutionPolicy Bypass -File install.ps1 [-ImportFrom <舊的 imt-lite 資料夾>] [-NoStart] [-Autostart]
+#   powershell -ExecutionPolicy Bypass -File install.ps1 [-ImportFrom <舊的 yakuru 資料夾>] [-NoStart] [-Autostart]
 #
 # 裝到 %LOCALAPPDATA%\Yakuru\app\（不需要系統管理員權限、不改 PATH）。登錄只寫目前使用者（HKCU）的兩個位置：
 #   第一次安裝時的解除安裝登記 HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Yakuru（出現在 Windows「設定 → 應用程式」），
@@ -19,7 +19,7 @@
 #   -NoStart：不啟動任何東西，只通知已經在跑的圖示；圖示沒在跑時，下次開啟圖示會先套用。
 #   上一次的更新還沒收尾（update.json 停在 switching／verifying／rollback-needs-restore）：不放新版，請先開圖示讓它處理完。
 #   目前裝著的那一版的 release.json 沒有 updater 欄位（那一版的圖示不會套用 staged）：不放新版、不動任何檔，請先移除再安裝（結束代碼 3）。
-# -ImportFrom：把舊資料夾（git clone 的 imt-lite）的 config.json 與 cache\ 複製到資料位置（%LOCALAPPDATA%\Yakuru\data\；已經有的檔不覆蓋）。
+# -ImportFrom：把舊資料夾（git clone 的 yakuru）的 config.json 與 cache\ 複製到資料位置（%LOCALAPPDATA%\Yakuru\data\；已經有的檔不覆蓋）。
 # -NodeZip：用已經下載好的 Node zip（離線安裝；一樣驗寫死的 SHA-256）。-StartMenuDir：開始功能表的 Yakuru 資料夾建在哪個資料夾底下
 #   （預設開始功能表的「程式集」）。-UninstallKey：解除安裝登記的登錄位置（測試用，預設上面那個 HKCU 位置）。
 # 結束代碼：0＝完成（第一次安裝裝好、或已安裝時新版放好並交給系統匣）、1＝失敗（沒有裝上）、2＝拿不到更新鎖或上一次的更新還沒收尾、

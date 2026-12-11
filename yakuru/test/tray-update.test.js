@@ -1100,11 +1100,11 @@ const gitClone = ({ pkg, script }) => (dir) => {
 };
 
 test('包 3：檢查更新：git clone 程式 1.0.0／腳本 9.9.9 對照 GitHub 1.1.0 → 有新版（不拿腳本版本比）；package.json 沒有 version → 目前版本不明、當成有新版（不誤用腳本的 9.9.9）', { skip: !win, timeout: 150000 }, async () => {
-  const r = await checkRuns('git', [okLatest('1.1.0')], { prepare: gitClone({ pkg: '{"name":"imt-lite","version":"1.0.0"}', script: '9.9.9' }), appVersion: '$sup.AppVersion()' });
+  const r = await checkRuns('git', [okLatest('1.1.0')], { prepare: gitClone({ pkg: '{"name":"yakuru","version":"1.0.0"}', script: '9.9.9' }), appVersion: '$sup.AppVersion()' });
   assert.equal(r.current, '1.0.0');
   assert.equal(r.runs[0].git, '有新版 1.1.0，請用 git pull 更新', JSON.stringify(r.runs[0]));
 
-  const none = await checkRuns('git', [okLatest('1.0.0')], { prepare: gitClone({ pkg: '{"name":"imt-lite"}', script: '9.9.9' }), appVersion: '$sup.AppVersion()' });
+  const none = await checkRuns('git', [okLatest('1.0.0')], { prepare: gitClone({ pkg: '{"name":"yakuru"}', script: '9.9.9' }), appVersion: '$sup.AppVersion()' });
   assert.equal(none.current, null);
   assert.equal(none.runs[0].git, '有新版 1.0.0，請用 git pull 更新', JSON.stringify(none.runs[0]));
 });

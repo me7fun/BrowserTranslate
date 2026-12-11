@@ -499,15 +499,15 @@ const OLD_HASH_PS = (dirVar) => `-join ([System.Security.Cryptography.SHA1]::Cre
 
 test('Logic.DirHash：和改之前 imt-tray.ps1 算的雜湊一樣（含中文與大小寫不同的路徑）', { skip: !win, timeout: 120000 }, async () => {
   const out = await ps(`
-$dirs = @('C:\\Work\\imt-lite', 'c:\\work\\IMT-LITE', ('D:\\' + [char]0x6E2C + [char]0x8A66 + '\\imt-lite'))
+$dirs = @('C:\\Work\\yakuru', 'c:\\work\\YAKURU', ('D:\\' + [char]0x6E2C + [char]0x8A66 + '\\yakuru'))
 (@($dirs | ForEach-Object { $d = $_; [string](([ImtTray.Logic]::DirHash($d)) -eq (${OLD_HASH_PS('$d')})) + ':' + [ImtTray.Logic]::DirHash($d).Length })) -join ','`);
   assert.equal(out, 'True:12,True:12,True:12');
 });
 
 test('Logic.Identity：git clone（沒有 release.json）的 mutex、紀錄檔名、開機啟動的名稱與指令都和改之前一樣', { skip: !win, timeout: 120000 }, async () => {
   const out = await ps(`
-$dir = 'C:\\Work\\Some Dir\\imt-lite'
-$vbs = 'C:\\Work\\Some Dir\\imt-lite\\tray\\imt-tray.vbs'
+$dir = 'C:\\Work\\Some Dir\\yakuru'
+$vbs = 'C:\\Work\\Some Dir\\yakuru\\tray\\imt-tray.vbs'
 $hash = ${OLD_HASH_PS('$dir')}
 $id = [ImtTray.Logic]::Identity($dir, $false, $vbs, 'C:\\x\\launch.vbs')
 @(
@@ -579,7 +579,7 @@ test('imt-tray.vbs：沒有參數、只有資料夾（git clone 與舊的開機�
   const trayDir = path.dirname(vbs);
   const base = `powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "${trayDir}\\imt-tray.ps1"`;
   assert.equal(await cscript(vbs, []), base);
-  assert.equal(await cscript(vbs, ['C:\\Some Dir\\imt-lite']), `${base} -ServerDir "C:\\Some Dir\\imt-lite"`);
+  assert.equal(await cscript(vbs, ['C:\\Some Dir\\yakuru']), `${base} -ServerDir "C:\\Some Dir\\yakuru"`);
   assert.equal(await cscript(vbs, ['C:\\A\\versions\\1.0.0', '-Node', 'C:\\A b\\node\\node.exe', '-Launcher', 'C:\\A\\launch.vbs', '-ApplyStaged']),
     `${base} -ServerDir "C:\\A\\versions\\1.0.0" -Node "C:\\A b\\node\\node.exe" -Launcher "C:\\A\\launch.vbs" -ApplyStaged`);
 });
@@ -593,10 +593,10 @@ const userscript = (v) => `// ==UserScript==\n// @name         Yakuru\n// @versi
 
 test('包 3：Supervisor.AppVersion()：公開版讀 release.json、git clone 讀 package.json，都不受腳本 @version 影響；release.json 在但壞掉／缺 version／格式不對 → null（不改讀合法的 package.json）；ScriptVersion() 照舊讀 @version', { skip: !win, timeout: 120000 }, async () => {
   const cases = {
-    gitOk: { pkg: '{"name":"imt-lite","version":"1.0.0"}', script: '9.9.9', want: '1.0.0' },
+    gitOk: { pkg: '{"name":"yakuru","version":"1.0.0"}', script: '9.9.9', want: '1.0.0' },
     gitBom: { pkg: '\ufeff{"version":"1.2.0"}', script: '9.9.9', want: '1.2.0' },
     gitNoPkg: { script: '9.9.9', want: null },
-    gitNoVer: { pkg: '{"name":"imt-lite"}', script: '9.9.9', want: null },
+    gitNoVer: { pkg: '{"name":"yakuru"}', script: '9.9.9', want: null },
     gitShort: { pkg: '{"version":"1.2"}', script: '9.9.9', want: null },
     gitBeta: { pkg: '{"version":"1.2.3-beta"}', script: '9.9.9', want: null },
     gitNumber: { pkg: '{"version":1}', script: '9.9.9', want: null },

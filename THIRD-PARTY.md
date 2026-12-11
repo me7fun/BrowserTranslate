@@ -2,7 +2,7 @@
 
 Yakuru 本身以 [MIT 授權](LICENSE)釋出。本頁列出 Yakuru 會用到、但**不屬於本專案**的軟體與模型。
 
-**本專案不散佈下列元件**：它們不在原始碼裡，也不在 Release 的 zip 裡。Yakuru 只提供下載按鈕（設定頁「環境」分頁）或由安裝腳本下載，一律從官方來源取得，並核對寫死在本專案裡的 SHA-256（可選元件見 `imt-lite/components-manifest.json`）。各元件的授權由各自的權利人訂定，下表只是方便查閱的摘要；確切條件以各元件的授權全文為準，使用前請自行閱讀。
+**本專案不散佈下列元件**：它們不在原始碼裡，也不在 Release 的 zip 裡。Yakuru 只提供下載按鈕（設定頁「環境」分頁）或由安裝腳本下載，一律從官方來源取得，並核對寫死在本專案裡的 SHA-256（可選元件見 `yakuru/components-manifest.json`）。各元件的授權由各自的權利人訂定，下表只是方便查閱的摘要；確切條件以各元件的授權全文為準，使用前請自行閱讀。
 
 ## 安裝腳本可能下載的
 
@@ -36,7 +36,7 @@ PLaMo 3 Translate 模型由 Preferred Networks（PFN）發佈，採用 PLaMo Com
 
 ### 語音辨識套件的其他相依套件
 
-裝「語音辨識」時，pip 會照 `imt-lite/components/requirements-asr.txt`（鎖定版本與雜湊）一併從 PyPI 安裝下列套件。授權取自各套件發佈的中繼資料：
+裝「語音辨識」時，pip 會照 `yakuru/components/requirements-asr.txt`（鎖定版本與雜湊）一併從 PyPI 安裝下列套件。授權取自各套件發佈的中繼資料：
 
 | 套件 | 版本 | 授權 |
 | --- | --- | --- |
@@ -76,10 +76,10 @@ PLaMo 3 Translate 模型由 Preferred Networks（PFN）發佈，採用 PLaMo Com
 ## 隨原始碼一起散佈的第三方內容
 
 - 除了下面那張 MIT 授權的測試圖片與產品圖示裡的「訳」字（見下一條），沒有找到內嵌的第三方程式碼、字型或圖示（以授權與著作權標示、字型與圖片檔類型搜尋過整個儲存庫）。設定頁的其他小圖示是頁面裡手寫的 SVG；圖片翻譯產生譯圖時用的是 Windows 內建的字型（從 `C:\Windows\Fonts` 讀取），不隨本專案散佈。
-- 產品圖示 `imt-lite/assets/`（`yakuru.ico` 與 `icon-*.png`，本專案自製；設定頁的標誌與分頁小圖示也是其中的 `icon-64.png`，直接寫在 `imt-lite/settings.html` 裡）由 `imt-lite/tools/make-icon.ps1` 用程式畫出。圖示裡的「訳」字是用 HG創英角ポップ体（株式会社リコー）畫成的點陣，**只放圖、不放字型檔**；字型由 Microsoft Office 附帶，本專案不散佈。授權說明見下方。`yakuru.ico` 與系統匣用的 `icon-16.png`～`icon-32.png` 在 Release 的 zip 裡。
-- 測試用圖片 `imt-lite/test/fixtures/render-dense-cards.png`（第三方，MIT）取自東京都新型コロナウイルス感染症対策サイト的儲存庫（以 MIT 授權釋出）：原檔是 <https://github.com/Tokyo-Metro-Gov/covid19/blob/17bd438569c57d35565c3cebe47ba566a7bf6e4f/static/ogp/number-of-confirmed-cases.png>（959×500），著作權人 Tokyo Metropolitan Government and other contributors，授權 MIT（<https://github.com/Tokyo-Metro-Gov/covid19/blob/development/LICENSE.txt>，全文見下方）。本專案的修改：裁切左上角 312×286 的範圍（原圖座標 x 0–312、y 6–292），去掉全不透明的 alpha 色版與內嵌的色彩設定檔，存成 RGB PNG。只供自動測試使用、不在 Release 的 zip 裡。
-- 測試用圖片 `imt-lite/test/fixtures/render-dense-cards-borders.png`（本專案自製）是合成圖：由 `imt-lite/tools/gen-fixture-dense-cards.py` 用程式畫出四張統計小卡，地名虛構、文字與數字自編，不取自任何網頁或照片；圖裡的字是用 Windows 11 內建的 Noto Sans JP（SIL Open Font License）畫成的點陣，不含字型檔本身。只供自動測試使用、不在 Release 的 zip 裡。
-- 測試用圖片 `imt-lite/test/fixtures/` 下的 `render-bold-line.png`、`render-outlined.png`、`render-alpha-badge.png`、`render-thin-lines.png`、`render-cut-skip.png`、`render-along-gap.png`、`render-along-short.png`、`render-along-neighbor.png`、`render-box-drift.png`、`render-drift-guards.png`（本專案自製）是合成圖：由 `imt-lite/tools/gen-fixture-render-cases.py` 用程式畫出（粗黑小字、描邊標誌字、徽章、時間軸刻度、按鈕框線、小圖示、活動說明的條列、格線表格、注音等版面），文字、數字、版面全是自編，不取自任何網頁或照片；圖裡的字是用 Windows 11 內建的 Noto Sans JP（SIL Open Font License）畫成的點陣，不含字型檔本身。只供自動測試使用、不在 Release 的 zip 裡。
+- 產品圖示 `yakuru/assets/`（`yakuru.ico` 與 `icon-*.png`，本專案自製；設定頁的標誌與分頁小圖示也是其中的 `icon-64.png`，直接寫在 `yakuru/settings.html` 裡）由 `yakuru/tools/make-icon.ps1` 用程式畫出。圖示裡的「訳」字是用 HG創英角ポップ体（株式会社リコー）畫成的點陣，**只放圖、不放字型檔**；字型由 Microsoft Office 附帶，本專案不散佈。授權說明見下方。`yakuru.ico` 與系統匣用的 `icon-16.png`～`icon-32.png` 在 Release 的 zip 裡。
+- 測試用圖片 `yakuru/test/fixtures/render-dense-cards.png`（第三方，MIT）取自東京都新型コロナウイルス感染症対策サイト的儲存庫（以 MIT 授權釋出）：原檔是 <https://github.com/Tokyo-Metro-Gov/covid19/blob/17bd438569c57d35565c3cebe47ba566a7bf6e4f/static/ogp/number-of-confirmed-cases.png>（959×500），著作權人 Tokyo Metropolitan Government and other contributors，授權 MIT（<https://github.com/Tokyo-Metro-Gov/covid19/blob/development/LICENSE.txt>，全文見下方）。本專案的修改：裁切左上角 312×286 的範圍（原圖座標 x 0–312、y 6–292），去掉全不透明的 alpha 色版與內嵌的色彩設定檔，存成 RGB PNG。只供自動測試使用、不在 Release 的 zip 裡。
+- 測試用圖片 `yakuru/test/fixtures/render-dense-cards-borders.png`（本專案自製）是合成圖：由 `yakuru/tools/gen-fixture-dense-cards.py` 用程式畫出四張統計小卡，地名虛構、文字與數字自編，不取自任何網頁或照片；圖裡的字是用 Windows 11 內建的 Noto Sans JP（SIL Open Font License）畫成的點陣，不含字型檔本身。只供自動測試使用、不在 Release 的 zip 裡。
+- 測試用圖片 `yakuru/test/fixtures/` 下的 `render-bold-line.png`、`render-outlined.png`、`render-alpha-badge.png`、`render-thin-lines.png`、`render-cut-skip.png`、`render-along-gap.png`、`render-along-short.png`、`render-along-neighbor.png`、`render-box-drift.png`、`render-drift-guards.png`（本專案自製）是合成圖：由 `yakuru/tools/gen-fixture-render-cases.py` 用程式畫出（粗黑小字、描邊標誌字、徽章、時間軸刻度、按鈕框線、小圖示、活動說明的條列、格線表格、注音等版面），文字、數字、版面全是自編，不取自任何網頁或照片；圖裡的字是用 Windows 11 內建的 Noto Sans JP（SIL Open Font License）畫成的點陣，不含字型檔本身。只供自動測試使用、不在 Release 的 zip 裡。
 - 其他測試圖片由本專案製作，或來源尚未逐一確認，同樣只供測試、不在 zip 裡。
 
 ### 圖示的「訳」字（HG創英角ポップ体）

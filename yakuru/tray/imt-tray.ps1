@@ -1,5 +1,5 @@
 ﻿# Yakuru 系統匣圖示（plans/imt-lite-distribution.md 階段 1）。只用 Windows 內建元件，不安裝任何東西。
-# 用 imt-tray.vbs 以隱藏視窗啟動；-ServerDir 指定要跑哪個 imt-lite 資料夾（預設本檔的上一層；worktree 驗收用）。
+# 用 imt-tray.vbs 以隱藏視窗啟動；-ServerDir 指定要跑哪個 yakuru 資料夾（預設本檔的上一層；worktree 驗收用）。
 # 啟動器是伺服器的父行程：開圖示就啟動伺服器；結束圖示會先優雅關閉伺服器。
 # 公開版（plans/imt-lite-dist-stage3.md 3b）由 app\launch.vbs 帶 -Node（安裝腳本下載的 app\node\node.exe，有才帶）與 -Launcher（launch.vbs 自己）啟動。
 # 檢查更新與更新（3d；交易本身在 ImtTray.cs 的 Updater／UpdateController）：

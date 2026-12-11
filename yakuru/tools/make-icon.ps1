@@ -1,6 +1,6 @@
 ﻿# 產生 Yakuru 的圖示檔（plans/yakuru-rename.md「圖示」）。開發用工具，不進 Release 的 zip；產生的檔要 commit 進 git：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\make-icon.ps1 [-OutDir <資料夾>] [-SmallStyle A|B]
-# 輸出（預設 imt-lite\assets\）：
+# 輸出（預設 yakuru\assets\）：
 #   yakuru.ico：16、20、24、32、40、48、64、256 八個尺寸（256 用 PNG 壓縮格，其他是 32 位元含透明度的點陣格）
 #   icon-16.png、icon-20.png、icon-24.png、icon-32.png（系統匣的底圖）、icon-64.png（設定頁的標誌與分頁小圖示）、icon-256.png
 # 圖案：紫色漸層圓角方塊，後方淡紫方塊放「訳」字、前方白色方塊（左下角是尖角），白色方塊外有一圈間隙描邊。

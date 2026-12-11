@@ -61,7 +61,7 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } 
 // release：release.json 的 version（null＝不放 release.json）；releaseText：改寫 release.json 的原始內容（壞掉的檔）。
 // pkg：package.json 的原始內容（null＝不放；預設是合法的 0.0.1，和 release.json 的版本不同，用來確認公開版不讀它）。
 // 兩個路徑都指到暫存資料夾，不讀專案真的 package.json
-async function startServer(t, { release = '1.0.0', releaseText, pkg = JSON.stringify({ name: 'imt-lite', version: '0.0.1' }), script = '1.0.0', timeoutMs, minScriptVersion } = {}) {
+async function startServer(t, { release = '1.0.0', releaseText, pkg = JSON.stringify({ name: 'yakuru', version: '0.0.1' }), script = '1.0.0', timeoutMs, minScriptVersion } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'srv-'));
   const token = `UPDTOKEN${crypto.randomBytes(24).toString('hex')}`;
   const configPath = path.join(dir, 'config.json');
@@ -197,7 +197,7 @@ test('release.json 在但讀不懂、缺 version、version 格式不對（packag
 
 test('git clone 的 package.json 沒有、讀不懂、缺 version、格式不對：current: null、hasUpdate true（不誤讀腳本版本）', async (t) => {
   fake.routes.set(API_KEY, { body: latest('1.2.0') });
-  for (const pkg of [null, '{', JSON.stringify({ name: 'imt-lite' }), JSON.stringify({ version: '1.2' }), JSON.stringify({ version: '1.2.0-beta' })]) {
+  for (const pkg of [null, '{', JSON.stringify({ name: 'yakuru' }), JSON.stringify({ version: '1.2' }), JSON.stringify({ version: '1.2.0-beta' })]) {
     const s = await startServer(t, { release: null, pkg, script: '1.2.0' });
     assert.deepEqual((await s.check()).json, { current: null, latest: '1.2.0', hasUpdate: true, isRelease: false }, String(pkg));
     assert.equal((await s.get('/api/settings')).json.meta.appVersion, null, String(pkg));

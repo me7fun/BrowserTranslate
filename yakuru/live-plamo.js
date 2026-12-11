@@ -153,7 +153,7 @@ function plamoRoot({ env = process.env, platform = process.platform } = {}) {
 }
 
 // { serverPath, modelPath }：live.plamoServerPath／plamoModelPath（去頭尾空白後非空）或固定預設。
-// 手動寫的路徑一律用 resolve(PATH_BASE, 路徑) 取完整路徑：相對路徑以 imt-lite 目錄（這個檔所在處，PATH_BASE）為基準，
+// 手動寫的路徑一律用 resolve(PATH_BASE, 路徑) 取完整路徑：相對路徑以 yakuru 目錄（這個檔所在處，PATH_BASE）為基準，
 // Windows 的磁碟根相對路徑（\models\m.gguf：isAbsolute 為 true 但沒有磁碟代號）補上 PATH_BASE 的磁碟代號，
 // 完整路徑與 UNC 不變；不看 Node 的工作目錄。可用性檢查與 spawn 都用這裡回的同一個值
 //（spawn 的 cwd 是暫存資料夾、可能在別的磁碟，不完整的路徑會指到別處）

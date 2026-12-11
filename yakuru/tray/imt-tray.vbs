@@ -1,6 +1,6 @@
 ' Yakuru tray launcher: runs imt-tray.ps1 with a hidden window (no console flash).
-' Usage: wscript.exe imt-tray.vbs [imt-lite folder] [-Switch ["value"] ...]
-'   - first argument (if it does not start with "-"): the imt-lite folder (default: the parent folder of this file)
+' Usage: wscript.exe imt-tray.vbs [yakuru folder] [-Switch ["value"] ...]
+'   - first argument (if it does not start with "-"): the yakuru folder (default: the parent folder of this file)
 '   - everything after it is passed to imt-tray.ps1 as is (values are quoted), e.g. -Node "<node.exe>" -Launcher "<launch.vbs>"
 '     (the release build's launch.vbs uses these; a git clone runs this file with no arguments or just the folder)
 ' IMT_LAUNCH_DRYRUN=1: print the command instead of running it (tests; use cscript.exe).
