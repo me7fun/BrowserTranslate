@@ -2788,6 +2788,56 @@ test('一般影片 廣告：ad-showing → 收尾、不 /stop、不關音訊、�
   assert.equal(toastText(env), '');
 });
 
+test('一般影片 廣告（驗收 #1）：中插廣告用同一個 <video>、自己的 currentTime 從 0 起算——落在已定案範圍也不切去照時間顯示、不把正片的字幕畫在廣告上（timeupdate／seeked 也一樣）；廣告期間不送音、不 /stop', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodHeard(env);                       // 30–31 已定案、字幕庫一句
+  const v = env.yt.video;
+  env.yt.player.classList.add('ad-showing');
+  v.currentTime = 30.2;                      // 廣告自己的時間剛好落在已定案範圍
+  vfeed(env, 3);
+  v.fire('timeupdate');
+  v.fire('seeked');
+  v.fire('playing');
+  vfeed(env, 3);
+  assert.ok(!env.by('vod-state').some((d) => d.to === 'align'), '廣告中不切去照時間顯示');
+  assert.deepEqual(cues(env), [], '廣告上不畫正片的字幕');
+  assert.equal(toastText(env), us.MESSAGES.en.liveAd);
+  assert.equal(env.requests.filter((r) => r.path === STOP).length, 0);
+  assert.ok(env.requests.filter((r) => r.path === CHUNK).every((r) => r.body.seg === 1), '廣告中沒有開新段送音');
+});
+
+test('一般影片 廣告（驗收 #2）：廣告開始時跟播的舊行不蓋在廣告上（只顯示廣告中）；廣告結束回到聽過的位置 → 照時間顯示，回到沒聽過的位置 → 清掉舊行、開新段跟播', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodChunk(env);
+  await vodPoll(env, pollV(1, [{ ...ytItem, span: spanOf(0, 0) }], { settled: { seq: 1, ms: 0 } }));   // 30–30.5 已定案
+  assert.equal(cues(env).length, 1);
+  env.yt.player.classList.add('ad-showing');
+  vfeed(env, 1);
+  assert.deepEqual(cues(env), [], '廣告中不畫舊的跟播行');
+  assert.equal(toastText(env), us.MESSAGES.en.liveAd);
+  reply(last(env, CHUNK), 202, OK202);
+  await settle(env);
+  await vodPoll(env, pollV(1, [], { flushed: 1 }));
+  assert.deepEqual(cues(env), [], '取件回來也不畫');
+  // 廣告結束、回到正片聽過的地方（30.1）→ 照時間顯示
+  env.yt.player.classList.remove('ad-showing');
+  env.yt.video.currentTime = 30.05;
+  vfeed(env, 1);
+  assert.equal(env.by('vod-state').pop().to, 'align');
+  assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]]);
+  // 再一次廣告，結束後回到沒聽過的位置（100）→ 跟播、舊行不留、開新段
+  env.yt.player.classList.add('ad-showing');
+  vfeed(env, 1);
+  env.yt.player.classList.remove('ad-showing');
+  env.yt.video.currentTime = 100;
+  vfeed(env, 6);
+  assert.equal(env.by('vod-state').pop().to, 'roll');
+  assert.deepEqual(cues(env), []);
+  assert.ok(env.requests.some((r) => r.path === CHUNK && r.body.seg === 2), '開新段送音');
+});
+
 test('一般影片 倍速（D2 a）：ratechange → 收尾再開（一段裡不混兩種倍速）；倍速超過 1.5 照常辨識、每部影片只提示一次「倍速較快」', async () => {
   const env = vodEnv();
   await vodOn(env);

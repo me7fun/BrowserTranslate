@@ -8944,7 +8944,9 @@ function startLive(diag) {
     };
     stackEl.textContent = '';
     // 一般影片照影片時間顯示（ALIGN）：字幕庫裡 start ≤ 現在 < end＋2 秒的句子；其他（直播、一般影片第一次聽的跟播）照到達顯示
-    const lines = x.view === 'align' ? vodAlignLines(x) : x.lines;
+    // 一般影片在廣告中（同一個 <video> 播廣告、時間從 0 起算）：只顯示「廣告中」提示，跟播與照時間都不畫
+    const adOn = vodKeeps(x) && site.hold(x.id);
+    const lines = adOn ? [] : x.view === 'align' ? vodAlignLines(x) : x.lines;
     for (const l of lines) {
       const cue = mk('div', 'cue', stackEl);
       // 原文小字照「閱讀方式」：僅顯示譯文不畫；譯文還沒回來的句子本來就不在 lines 裡（liveLinesAfter 只收有譯文的）
@@ -8954,7 +8956,7 @@ function startLive(diag) {
     // 暫定字幕：定稿下方另一列（不算進顯示行數、不擠掉定稿；沒有暫定時不佔高度）。固定一列：有暫定譯文用譯文、沒有用原文
     // （Claude 引擎、翻譯中、已是目標語言；「僅顯示譯文」也照樣顯示原文），太長只留結尾
     // 一般影片：只在跟播而且正在擷取時畫，而且要是目前這一段的語段（修訂 1 的 R3）
-    const it = vodInterimOk(x) ? x.ist && x.ist.it : null;
+    const it = !adOn && vodInterimOk(x) ? x.ist && x.ist.it : null;
     if (it) {
       const cue = mk('div', 'cue interim', stackEl);
       const px = Math.max(14, subtitleFontPx(w, LIVE_INTERIM_FONT_PCT));
@@ -9201,7 +9203,7 @@ function startLive(diag) {
   function vodView(x, why) {
     if (!vodKeeps(x) || x.capturing) return;
     const v = x.video;
-    if (v.seeking) return;
+    if (v.seeking || site.hold(x.id)) return;   // 廣告中的時間是廣告自己的：不據此換畫面（結束後依正片位置重新決定）
     if (vodAhead(x, finiteOr(v.currentTime, 0), 0)) {
       if (x.view !== 'align' && (x.jumped || !v.paused || x.rollSeg === -1)) vodSetView(x, 'align', why);
       x.jumped = false;
@@ -9249,10 +9251,14 @@ function startLive(diag) {
     if (x.inAd) return 'liveAd';
     return x.notice && performance.now() < x.notice.until ? x.notice.key : null;
   }
+  // 進出廣告：提示切換；進廣告時當成一次跳轉（結束後依正片當下的位置重新決定：已定案 → 照時間顯示，否則清掉舊行、開新段跟播），
+  // 並馬上重畫（廣告中不畫字幕行）
   function vodAdToast(x, ad) {
     if (ad === x.inAd) return;
     x.inAd = ad;
+    if (ad) x.jumped = true;
     toast(vodToastKey(x));
+    if (x.video && x.video.isConnected) render(x);
   }
   function vodFast(x) {
     if (finiteOr(x.video.playbackRate, 1) <= VOD_FAST_RATE || fastNoted === x.id) return;
