@@ -28,8 +28,8 @@ function opts(pathname, extra = {}) {
   return o;
 }
 
-test('版本：VERSION 與標頭 0.15.54；標頭名稱 X-Imt-Script', () => {
-  assert.equal(us.VERSION, '0.15.54');
+test('版本：VERSION 與標頭 0.15.55；標頭名稱 X-Imt-Script', () => {
+  assert.equal(us.VERSION, '0.15.55');
   assert.equal(us.SCRIPT_VERSION_HEADER, 'X-Imt-Script');
   assert.equal(us.SCRIPT_TOO_OLD_CODE, 'SCRIPT_TOO_OLD');
 });
@@ -55,7 +55,7 @@ test('每個請求（功能與 /api）都帶 X-Imt-Script: VERSION；沒有標�
   c.method = 'GET'; c.url = `${ORIGIN}/api/status`;
   send(c);
   assert.equal(sent.length, 3);
-  for (const d of sent) assert.equal(d.headers['X-Imt-Script'], '0.15.54');
+  for (const d of sent) assert.equal(d.headers['X-Imt-Script'], '0.15.55');
   assert.equal(a.headers['X-Token'], 't', '原本的標頭照留');
   assert.equal(Object.getPrototypeOf(a.headers), null, '呼叫端的無原型物件照用');
   assert.equal(Object.getPrototypeOf(c.headers), null, '新建的標頭物件沒有原型');
