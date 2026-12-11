@@ -2692,7 +2692,7 @@ function stackBottomPx(o) {
 const SUB_POS_STORE_KEY = 'subPos';     // GM 儲存：{"v":1,"sites":{"live|主機":{"x":0.5,"b":0.31,"at":毫秒}}}
 const SUB_POS_SCHEMA = 1;
 const SUB_POS_MAX = 20;                 // 最多記 20 個網站，超過丟 at 最舊的（支援的主機不到 10 個，只是「不會無限長大」的保險）
-const SUB_POS_EDGE_PX = 4;              // 字幕框整個留在可停留範圍內、離邊至少 4px（不允許露一部分：直播字幕層會切掉超出的部分）
+const SUB_POS_EDGE_PX = 4;              // 字幕框整個留在可停留範圍內、離邊至少 4px（不允許露一部分：範圍外是視窗外或會裁切的播放器外，看不到）
 const SUB_POS_SCALE = 10000;            // 比例取到小數 4 位：萬分之一的播放器大小在 4K 全螢幕也不到 1px
 const LIVE_SAFE_BOTTOM_PX = 56;         // 播放器底往上這麼高、播放器寬的一條帶子是 YouTube／Twitch 的控制列與進度條（暫定，真機量）
 // 直播（live|）存的比例相對影片可見矩形，可以在影片外（影片上方 b>1、下方 b<0、左右 x<0 或 x>1）。這個上限只用來擋壞值、不是位置限制：
@@ -7092,8 +7092,13 @@ const SUB_POS_MAX_WIDTH = '92%';   // 和預設的 left:4%;right:4% 一樣寬：
 //    frame()（{ W, H, area } 字幕層座標；量不到回 null）、home(frame)（預設位置畫面上的 { cx, bottom }）、minBottom、
 //    lift()（控制列出現時底邊至少要到的像素；沒出現回 null）、css(元素, 屬性, 值；'' ＝拿掉)、restore(stack)（回預設位置）、
 //    load()／save(raw)（GM subPos）、firstCue()、report(action, data)
+//    （語音字幕另給，plans/imt-lite-live-caption-ux.md 設計 A；Prime Video 不給就和以前一樣）rel: 'frame'＝存的比例相對字幕層（錨點）而不是
+//    可停留範圍；band()＝控制列帶（播放器盒子的 { left, right, bottom }，字幕層座標；量不到回 null），不在拖曳中時避開；
+//    homeFit＝預設位置也要整個在可停留範圍內，放不下才臨時改用像素夾回來（不寫入）
 function createSubDrag(o) {
   const key = subPosKeyOf(o.kind, o.hostname);
+  const toRatio = o.rel === 'frame' ? subPosAnchorRatio : subPosRatio;
+  const toPixels = o.rel === 'frame' ? subPosAnchorPixels : subPosPixels;
   let disabled = false;     // 拖曳的事件處理出錯：整頁停用，之後事件一律放行
   let broken = false;       // 這次掛載套用位置出錯：不再套用儲存的位置、不能拖（下次掛載重來）
   let custom = null;        // 這次掛載讀到的儲存位置 { x, b }；null＝預設位置
@@ -7159,10 +7164,20 @@ function createSubDrag(o) {
     const s = o.stack();
     if (!s || !o.host()) return;
     const pos = drag || broken ? null : custom;
-    if (!drag && !pos) { if (applied) restore(); return; }
+    const home = !drag && !pos;
+    if (home && (!o.homeFit || broken)) { if (applied) restore(); return; }
     if (!o.shown()) return;
     const f = o.frame();
     if (!f || !(f.W > 0 && f.H > 0)) return;
+    let want = null;
+    if (home) {
+      // 預設位置整個放得進可停留範圍：維持預設的樣式（像素和以前相同）。有一部分在外面（影片只露出上半）才改用像素夾回範圍內
+      const r0 = s.getBoundingClientRect();
+      const h0 = finiteOr(r0.height, NaN);
+      if (!(h0 > 0)) return;   // 量不到：這次不動
+      want = o.home(f);
+      if (subPosFitsY({ ...f, boxH: h0, bottom: want.bottom })) { if (applied) restore(); return; }
+    }
     if (!applied) {
       // 先換成「寬度＝內容寬」再量框的大小；中心先放在正中（和預設位置一樣），量到之後才移過去
       o.css(s, 'left', px(f.W / 2));
@@ -7177,8 +7192,10 @@ function createSubDrag(o) {
     const boxH = finiteOr(r.height, NaN);
     if (!(boxW > 0 && boxH > 0)) return;   // 量不到（還沒排版）：這次不套用，不算錯
     lastBox = { w: boxW, h: boxH };
-    const want = drag || subPosPixels(pos, f);
-    const c = want && subPosClamp({ ...f, boxW, boxH, cx: want.cx, bottom: want.bottom, minBottom: o.minBottom });
+    want = want || drag || toPixels(pos, f);
+    const box = want && { ...f, boxW, boxH, cx: want.cx, bottom: want.bottom, minBottom: o.minBottom };
+    // 拖曳中不避開控制列帶（跟著滑鼠走）；放開、重算時才避開，最後一律夾在可停留範圍內
+    const c = box && (drag || typeof o.band !== 'function' ? subPosClamp(box) : subPosPlace({ ...box, band: o.band() }));
     if (!c) return;
     const lift = drag ? null : o.lift();   // 拖曳中不套抬升（滑鼠一動控制列就出現，套了字幕會跳）
     const bottom = Number.isFinite(lift) && lift > c.bottom ? lift : c.bottom;
@@ -7251,7 +7268,7 @@ function createSubDrag(o) {
       const c = want && lastBox && f
         ? subPosClamp({ ...f, boxW: lastBox.w, boxH: lastBox.h, cx: want.cx, bottom: want.bottom, minBottom: o.minBottom }) || placed
         : placed;
-      const r = c && f ? subPosRatio(c.cx, c.bottom, f) : null;
+      const r = c && f ? toRatio(c.cx, c.bottom, f) : null;   // 夾限後的位置照實存（比例超過上限＝壞值才不存）
       if (r) {
         custom = r;
         save(r);
@@ -7330,8 +7347,8 @@ function createSubDrag(o) {
       disabled = true;
       try { endPress(); } catch (_) { /* 盡力 */ }
       gripOff();
+      report('error', { where, message: errMsg(err) });   // 先記事件處理的錯（重新定位若也出錯另記一筆 where:'error'）
       try { apply('error'); } catch (_) { /* 盡力 */ }
-      report('error', { where, message: errMsg(err) });
     }
   };
   for (const t of SUB_DRAG_EVENTS) wrapped.push([t, wrap(t, handlers[t]), true]);
@@ -9279,7 +9296,9 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 
 const LIVE_HOST_ID = 'imt-lite-live';
 // 預設位置：字幕區塊底邊在字幕層高度的 12%，但至少離底 LIVE_SAFE_BOTTOM_PX（字幕框會收滑鼠，壓在進度條上就會擋住它；
-// plans/imt-lite-subtitle-drag.md D1 a）。字幕層高約 467px 以上時 12% 已高於下限，位置和以前一樣
+// plans/imt-lite-subtitle-drag.md D1 a）。字幕層高約 467px 以上時 12% 已高於下限，位置和以前一樣。
+// 字幕層掛在哪（plans/imt-lite-live-caption-ux.md 設計 A）：note＝沒有影片、只顯示提示（body、fixed 蓋滿）；page＝有影片、不是全螢幕
+// （documentElement、fixed、跟著影片可見矩形，字幕框可以拖到整個視窗）；player＝全螢幕（播放器盒子裡，字幕框可以拖到整個播放器含黑邊）
 const LIVE_STACK_BOTTOM_PCT = 12;
 const LIVE_STACK_BOTTOM = `max(${LIVE_STACK_BOTTOM_PCT}%, ${LIVE_SAFE_BOTTOM_PX}px)`;
 const LIVE_PLAYER_SEL = '[data-a-target="video-player"]';   // 主播放器（以真機為準）
@@ -9316,6 +9335,12 @@ function startLive(diag, loaderHost) {
   let noteTimer = null;
   let resume = null;
   let fitObs = null;
+  let hostMode = '';       // 字幕層掛在哪：''（沒有字幕層）｜note｜page｜player
+  let loggedMode = '';     // 診斷記過的掛法（變了才記）
+  let frameLogged = false; // 這次掛上（或換掛法）之後記過 frame 診斷了
+  let hostVideo = null;    // 字幕層跟著的 <video>（捲動、縮放視窗、進出全螢幕時重新定位用）
+  let trackOn = false;     // page 模式的捲動／縮放視窗監聽掛著
+  let placeQueued = false; // 已排了下一個畫面重新定位（多次捲動合併成一次）
   let adTimer = null;
   let held = '';           // 暫停／廣告暫停中綁定的身分（換頁離開就取消待恢復，Codex#2）
   const tagLangs = noProto();   // 頻道 → 讀到過的語言清單（劇院模式讀不到標籤時沿用；換台不沿用別台的）
@@ -9434,17 +9459,23 @@ function startLive(diag, loaderHost) {
     try { return sendXhr(o); } catch (_) { return done({ status: 0, failure: 'network' }); }
   }
 
-  // 字幕層：播放器裡一個 closed shadow root（全螢幕、劇院模式都跟著播放器）。video 是 null＝沒有播放器（YouTube 首頁等）
-  // 只顯示提示：掛在頁面上、fixed；和掛在播放器上的互換時重建
+  // 字幕層：一個 closed shadow root，掛法見 LIVE_HOST_ID 旁的說明。video 是 null＝沒有播放器（YouTube 首頁等），只顯示提示。
+  // note 和其他兩種互換時重建；page 和 player 互換（進出全螢幕）只搬位置（shadow 內容、存的位置都不變）
+  const modeOf = (video) => (!video ? 'note' : (doc.fullscreenElement ? 'player' : 'page'));
+  const playerOf = (video) => video.closest(site.sel) || video.parentNode;
+  const viewW = () => finiteOr(doc.documentElement.clientWidth, 0) || finiteOr(win.innerWidth, 0);   // 不含捲軸
+  const viewH = () => finiteOr(doc.documentElement.clientHeight, 0) || finiteOr(win.innerHeight, 0);
   function mount(video) {
     clearTimeout(noteTimer);
-    if (hostEl && (hostEl.parentNode === doc.body) !== !video) unmount();
-    const box = video ? video.closest(site.sel) || video.parentNode : doc.body;
+    const want = modeOf(video);
+    if (hostEl && (hostMode === 'note') !== (want === 'note')) unmount();
+    const box = want === 'note' ? doc.body : want === 'page' ? doc.documentElement : playerOf(video);
     if (!hostEl) {
       const h = doc.createElement('div');
       h.id = LIVE_HOST_ID;
       setImportant(h, { all: 'initial' });
-      setImportant(h, { position: 'absolute', inset: '0', display: 'block', overflow: 'hidden', 'pointer-events': 'none', 'z-index': '2147483640' });
+      // overflow 不裁切：字幕框可以放到影片外（可停留範圍由拖曳的夾限管，不靠裁切）
+      setImportant(h, { position: 'absolute', inset: '0', display: 'block', overflow: 'visible', 'pointer-events': 'none', 'z-index': '2147483640' });
       const root = h.attachShadow({ mode: 'closed' });
       mk('style', '', root).textContent = `${LAYER_CSS}\n.off{display:none !important;}.toast{pointer-events:none;cursor:auto;}\n${LIVE_INTERIM_CSS}`;
       const wrap = mk('div', 'root', root);
@@ -9452,12 +9483,19 @@ function startLive(diag, loaderHost) {
       stackEl = mk('div', 'stack', wrap);
       stackEl.style.setProperty('bottom', LIVE_STACK_BOTTOM);
       hostEl = h;
+      frameLogged = false;
       subDrag.attach(root);   // 字幕框（只有它）收滑鼠；讀這個網站存的位置
     }
+    if (hostMode && hostMode !== want) { subDrag.abort('mode'); frameLogged = false; }   // 拖曳中搬宿主會失去指標抓取：當成取消
+    hostMode = want;
+    if (want !== loggedMode) { loggedMode = want; diag('live-subpos', { action: 'mode', to: want }); }
     if (box && hostEl.parentNode !== box) box.appendChild(hostEl);
     if (fitObs) fitObs.disconnect();
     fitObs = null;
-    if (!video) { setImportant(hostEl, { position: 'fixed', inset: '0' }); return; }
+    hostVideo = video;
+    track(want === 'page');
+    if (!video) { setImportant(hostEl, { position: 'fixed', inset: '0', visibility: 'visible' }); return; }
+    setImportant(hostEl, { position: want === 'page' ? 'fixed' : 'absolute' });
     if (typeof ResizeObserver === 'function') {
       fitObs = new ResizeObserver(g(() => place(video), 'live-fit'));
       for (const n of [video, ...clipsOf(video).map((c) => c.el)]) fitObs.observe(n);
@@ -9465,11 +9503,26 @@ function startLive(diag, loaderHost) {
     place(video);
   }
 
-  // 會裁切影片的祖先（overflow 非 visible，分軸；全螢幕元素以上不算）
-  function clipsOf(video) {
+  // page 模式才需要：影片在頁面上捲動、視窗縮放時字幕層（fixed）要跟著重新定位。捲動用 doc 的捕獲階段（Twitch 在內層容器捲動，
+  // scroll 不冒泡但捕獲收得到）；多次合併成下一個畫面一次。每次 render 照舊先 place，站方移動播放器但沒發這些事件時最晚下一次取件修正
+  const onTrack = g(() => {
+    if (placeQueued) return;
+    placeQueued = true;
+    requestAnimationFrame(g(() => { placeQueued = false; if (hostEl && hostMode === 'page' && hostVideo) place(hostVideo); }, 'live-track'));
+  }, 'live-track');
+  function track(want) {
+    if (want === trackOn) return;
+    trackOn = want;
+    const fn = want ? 'addEventListener' : 'removeEventListener';
+    win[fn]('resize', onTrack);
+    doc[fn]('scroll', onTrack, { capture: true, passive: true });
+  }
+
+  // 會裁切 el 的祖先（overflow 非 visible，分軸；全螢幕元素以上不算）
+  function clipsOf(el) {
     const out = [];
     const I = Infinity;
-    for (let n = video.parentNode; n && n.nodeType === 1 && n !== doc.body && n !== doc.documentElement; n = n.parentNode) {
+    for (let n = el.parentNode; n && n.nodeType === 1 && n !== doc.body && n !== doc.documentElement; n = n.parentNode) {
       const cs = getComputedStyle(n);
       const x = /^(hid|cl|au|sc)/.test(cs.overflowX);
       const y = /^(hid|cl|au|sc)/.test(cs.overflowY);
@@ -9479,29 +9532,59 @@ function startLive(diag, loaderHost) {
     return out;
   }
 
-  // 字幕層＝交集（宿主 overflow:hidden，字幕與提示不超出；bottom 12% 照交集高度）；算不出就整個播放器
+  // 播放器盒子畫面上看得到的範圍（視窗座標；和會裁切它的祖先取交集）：控制列帶的位置、全螢幕時的可停留範圍；量不到回 null
+  function playerRect() {
+    const v = hostVideo;
+    if (!v || !v.isConnected) return null;
+    const p = playerOf(v);
+    return p && p.nodeType === 1 ? liveClipRect(p.getBoundingClientRect(), clipsOf(p)) : null;
+  }
+
+  // 字幕層＝影片與裁切祖先的交集（字幕的錨點；預設的 bottom 12% 照它的高度）。page：fixed、視窗座標，影片整個捲出視窗就藏起來；
+  // player：absolute、相對播放器盒子，算不出就整個播放器。影片元素被站方拿掉（page 模式的宿主不會跟著被拔掉）→ 藏起來，等新影片接上
   function place(video) {
     const h = hostEl;
-    const op = h && (h.offsetParent || h.parentNode);
-    if (!op || !video.isConnected) return;
+    if (!h || hostMode === 'note') return;
+    const hide = () => setImportant(h, { visibility: 'hidden' });
+    if (!video.isConnected) { hide(); return; }
     const c = liveClipRect(video.getBoundingClientRect(), clipsOf(video));
-    const b = op.getBoundingClientRect();
-    const t = b.top + (op.clientTop || 0);
-    const l = b.left + (op.clientLeft || 0);
     const px = (v) => `${Math.round(v)}px`;
-    setImportant(h, c ? { inset: 'auto', top: px(c.top - t), left: px(c.left - l), width: px(c.right - c.left), height: px(c.bottom - c.top) }
-      : { inset: '0', width: 'auto', height: 'auto' });
-    subDrag.apply('place');   // 字幕層大小變了：存的位置照比例換算、重新夾限
+    if (hostMode === 'page') {
+      if (!c || !liveRectVisible(c, viewW(), viewH())) { hide(); return; }
+      setImportant(h, { visibility: 'visible', inset: 'auto', top: px(c.top), left: px(c.left), width: px(c.right - c.left), height: px(c.bottom - c.top) });
+    } else {
+      const op = h.offsetParent || h.parentNode;
+      if (!op) return;
+      const b = op.getBoundingClientRect();
+      const t = b.top + (op.clientTop || 0);
+      const l = b.left + (op.clientLeft || 0);
+      setImportant(h, c ? { visibility: 'visible', inset: 'auto', top: px(c.top - t), left: px(c.left - l), width: px(c.right - c.left), height: px(c.bottom - c.top) }
+        : { visibility: 'visible', inset: '0', width: 'auto', height: 'auto' });
+    }
+    if (!frameLogged && c) {
+      // 真機確認用（YouTube 的黑邊在不在影片元素裡、播放器盒子多大）：只有寬高的整數
+      frameLogged = true;
+      const p = playerRect();
+      diag('live-subpos', { action: 'frame', fw: Math.round(c.right - c.left), fh: Math.round(c.bottom - c.top),
+        pw: p ? Math.round(p.right - p.left) : null, ph: p ? Math.round(p.bottom - p.top) : null });
+    }
+    subDrag.apply('place');   // 字幕層大小、位置變了：存的位置照比例換算、重新夾限
   }
 
   function unmount() {
     clearTimeout(noteTimer);
     if (fitObs) fitObs.disconnect();
     fitObs = null;
+    track(false);
+    hostVideo = null;
+    hostMode = '';
     if (hostEl) subDrag.detach('unmount');
     if (hostEl) hostEl.remove();
     hostEl = stackEl = toastEl = null;
   }
+
+  // 進出全螢幕：重新判斷掛法、搬宿主、重綁觀察對象、重新定位（沒有字幕層或只是提示時不理）
+  doc.addEventListener('fullscreenchange', g(() => { if (hostEl && hostMode !== 'note' && hostVideo) mount(hostVideo); }, 'live-fullscreen'));
 
   function toast(key) {
     if (!toastEl) return;
@@ -9515,7 +9598,8 @@ function startLive(diag, loaderHost) {
   }
 
   function render(x) {
-    if (!hostEl || !hostEl.isConnected) mount(x.video);
+    // 掛法或影片變了（進出全螢幕沒收到事件、影片被換掉）就重新掛；否則只重新定位
+    if (!hostEl || !hostEl.isConnected || hostVideo !== x.video || hostMode !== modeOf(x.video)) mount(x.video);
     else place(x.video);
     const w = finiteOr(hostEl.getBoundingClientRect().width, 0);
     const fs = finiteOr(view.fontPercent, DEFAULT_LIVE.fontPercent) / 100;   // 設定頁的字級：三種行一起照比例縮放
@@ -10186,16 +10270,28 @@ function startLive(diag, loaderHost) {
   win.addEventListener('keydown', g(onKey, 'live-key'), true);
   win.addEventListener('pagehide', g(() => { if (run || on) off('pagehide'); }, 'live-pagehide'));
   // 字幕可拖曳（plans/imt-lite-subtitle-drag.md）：直播層 shadow 裡只有 .cue 收滑鼠，所以路徑裡有宿主＝按在字幕框上（closed shadow 從外面只看得到宿主）。
-  // 不包在 g() 裡：拖曳出錯只停用拖曳，不關字幕
+  // 不包在 g() 裡：拖曳出錯只停用拖曳，不關字幕。
+  // 拖出影片範圍（plans/imt-lite-live-caption-ux.md 設計 A）：比例相對字幕層（影片可見矩形；和 v1 的錨點相同），可停留範圍＝page 模式整個視窗、
+  // player 模式整個播放器盒子（含黑邊）；控制列帶（播放器底往上 LIVE_SAFE_BOTTOM_PX）取代以前的底邊下限；預設位置也夾在範圍內
+  const inHost = (r, h) => ({ left: r.left - h.left, top: r.top - h.top, right: r.right - h.left, bottom: r.bottom - h.top });
   const subDrag = createSubDrag({
     win, doc, kind: 'live', hostname: location.hostname,
     host: () => hostEl,
     stack: () => stackEl,
     shown: () => !!stackEl && stackEl.classList.contains('on'),
     isGrip: (path, h) => path.includes(h),
-    frame: () => { const r = hostEl.getBoundingClientRect(); return { W: finiteOr(r.width, NaN), H: finiteOr(r.height, NaN) }; },
+    frame: () => {
+      const r = hostEl.getBoundingClientRect();
+      const f = { W: finiteOr(r.width, NaN), H: finiteOr(r.height, NaN) };
+      const p = hostMode === 'player' ? playerRect() : null;
+      if (hostMode === 'page') f.area = inHost({ left: 0, top: 0, right: viewW(), bottom: viewH() }, r);
+      else if (p) f.area = inHost(p, r);
+      return f;
+    },
+    band: () => { const p = playerRect(); return p ? inHost(p, hostEl.getBoundingClientRect()) : null; },
+    rel: 'frame',
+    homeFit: true,
     home: (f) => ({ cx: f.W / 2, bottom: Math.max((f.H * LIVE_STACK_BOTTOM_PCT) / 100, LIVE_SAFE_BOTTOM_PX) }),
-    minBottom: LIVE_SAFE_BOTTOM_PX,
     lift: () => null,
     css: (el, k, v) => { if (v === '') el.style.removeProperty(k); else el.style.setProperty(k, v); },
     restore: (s) => s.style.setProperty('bottom', LIVE_STACK_BOTTOM),

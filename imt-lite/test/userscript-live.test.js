@@ -906,7 +906,7 @@ test('開啟：讀設定 → 建音訊（captureStream → ScriptProcessor → �
   assert.equal(last(env, POLL).body.after, 2);
   // 字幕層：closed shadow root、雙語（原文小字＋譯文）、lang 屬性
   assert.equal(hostEl(env)._shadowMode, 'closed');
-  assert.equal(hostEl(env).parentNode, env.tw.player, '掛在播放器裡（全螢幕也看得到）');
+  assert.equal(hostEl(env).parentNode, env.dom.html, '不是全螢幕：掛在頁面最外層（page 模式，字幕可以拖到影片外；全螢幕時改掛播放器）');
   assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]]);
   assert.equal(toastText(env), '');
   // 診斷不印辨識文字、譯文、音訊、通行碼
@@ -1059,23 +1059,26 @@ const hostBox = (env) => { const p = hostEl(env).style.props; return ['top', 'le
 test('0.11.3 字幕層＝影片與裁切祖先的交集：外層裁到 543 時宿主高 493（不是播放器的 702），字幕底緣（交集下緣－12%）落在交集內；觀察 video 與裁切祖先；關掉時斷開', async () => {
   const { env, video, persistent, aspect, inner, player, ro } = clipEnv();
   await turnOn(env);
-  assert.equal(hostEl(env).parentNode, player, '宿主照舊掛在播放器');
-  assert.deepEqual(hostBox(env), ['0px', '0px', '1247px', '493px']);
+  // 0.15.51（plans/imt-lite-live-caption-ux.md 包 5）：不是全螢幕時宿主掛在頁面最外層、fixed，位置是交集的視窗座標
+  assert.equal(hostEl(env).parentNode, env.dom.html, '宿主掛在 documentElement（page 模式）');
+  assert.ok(player.children.every((c) => c.id !== HOST_ID), '不在播放器裡');
+  assert.equal(hostEl(env).style.props.position, 'fixed');
+  assert.deepEqual(hostBox(env), ['50px', '240px', '1247px', '493px']);
   assert.equal(hostEl(env).style.props.inset, 'auto');
-  assert.equal(hostEl(env).style.props.overflow, 'hidden', '字幕層不超出交集');
+  assert.equal(hostEl(env).style.props.overflow, 'visible', '字幕框可以超出影片（範圍由拖曳的夾限管）');
   const hp = hostEl(env).style.props;
   const margin = find(shadow(env), 'stack')[0].style.props.bottom;
   // 邊距照舊 12%（比例依交集高度）；字幕可拖曳起至少 56px（plans/imt-lite-subtitle-drag.md D1 a）：交集高 493 時 12% 已高於下限，位置和以前一樣
   assert.equal(margin, 'max(12%, 56px)');
   const marginPx = Math.max(parseFloat(hp.height) * 0.12, 56);
   assert.ok(Math.abs(marginPx - 493 * 0.12) < 1e-9);
-  const subBottom = player.rect.top + parseFloat(hp.top) + parseFloat(hp.height) - marginPx;
+  const subBottom = parseFloat(hp.top) + parseFloat(hp.height) - marginPx;
   assert.ok(subBottom > 50 && subBottom < 543, `字幕底緣 ${subBottom} 在交集內`);
   // 取件後重畫（render）也重新定位：外層再裁短到 500
   persistent.rect = { left: 240, top: 50, right: 1487, bottom: 500 };
   reply(last(env, POLL), 200, pollReply('ready', 1, [{ id: 1, src: 'hi', dst: '嗨', lang: 'en', t: 0 }]));
   await settle(env);
-  assert.deepEqual(hostBox(env), ['0px', '0px', '1247px', '450px']);
+  assert.deepEqual(hostBox(env), ['50px', '240px', '1247px', '450px']);
   persistent.rect = { left: 240, top: 50, right: 1487, bottom: 543 };
   const obs = ro.list[ro.list.length - 1];
   assert.deepEqual(obs.els, [video, inner, aspect, persistent], '只觀察 video 與 overflow 非 visible 的祖先');
@@ -1087,7 +1090,7 @@ test('0.11.3 字幕層＝影片與裁切祖先的交集：外層裁到 543 時�
   player.rect = { left: 0, top: 50, right: 1827, bottom: 1000 };
   video.rect = { left: 0, top: 50, right: 1827, bottom: 1000 };
   obs.cb([]);
-  assert.deepEqual(hostBox(env), ['0px', '0px', '1827px', '950px']);
+  assert.deepEqual(hostBox(env), ['50px', '0px', '1827px', '950px']);
   key(env);
   assert.equal(hostEl(env), null);
   assert.ok(ro.list.every((o) => o.off), '字幕層拿掉時 ResizeObserver 都斷開');
@@ -1098,23 +1101,30 @@ test('0.11.3 字幕層：祖先比影片大 → 宿主＝影片矩形；沒有�
   for (const e of [c.persistent, c.aspect, c.inner]) e.rect = { left: 0, top: 0, right: 2000, bottom: 2000 };
   c.video.rect = { left: 240, top: 60, right: 1487, bottom: 543 };
   await turnOn(c.env);
-  assert.deepEqual(hostBox(c.env), ['10px', '0px', '1247px', '483px']);
+  assert.deepEqual(hostBox(c.env), ['60px', '240px', '1247px', '483px'], 'page 模式：視窗座標');
   c = clipEnv();
   for (const e of [c.persistent, c.aspect, c.inner]) e.ov = '';
   await turnOn(c.env);
-  assert.deepEqual(hostBox(c.env), ['0px', '0px', '1247px', '493px']);
-  // 全螢幕：player 是全螢幕元素，外層 persistent／aspect 還回報舊的小矩形 → 不算
+  assert.deepEqual(hostBox(c.env), ['50px', '240px', '1247px', '493px']);
+  // 全螢幕：player 是全螢幕元素，外層 persistent／aspect 還回報舊的小矩形 → 不算；宿主掛在播放器裡（player 模式，相對播放器）
   c = clipEnv();
   c.env.dom.document.fullscreenElement = c.player;
   for (const e of [c.player, c.inner, c.video]) e.rect = { left: 0, top: 0, right: 1827, bottom: 1000 };
   await turnOn(c.env);
+  assert.equal(hostEl(c.env).parentNode, c.player);
   assert.deepEqual(hostBox(c.env), ['0px', '0px', '1827px', '1000px']);
   assert.deepEqual(c.ro.list[c.ro.list.length - 1].els, [c.video, c.inner]);
+  // 影片沒大小：全螢幕（player 模式）→ 整個播放器；不是全螢幕（page 模式）→ 看不到影片，字幕層藏起來
   c = clipEnv();
+  c.env.dom.document.fullscreenElement = c.player;
   c.video.rect = { left: 0, top: 0, right: 0, bottom: 0 };
   await turnOn(c.env);
   assert.equal(hostEl(c.env).style.props.inset, '0');
   assert.equal(hostEl(c.env).style.props.height, 'auto');
+  c = clipEnv();
+  c.video.rect = { left: 0, top: 0, right: 0, bottom: 0 };
+  await turnOn(c.env);
+  assert.equal(hostEl(c.env).style.props.visibility, 'hidden');
 });
 
 test('0.14.1 閱讀方式「僅顯示譯文」（general.displayMode translation）→ 只顯示譯文行，live.bilingual 開著也一樣；顯示行數（displayLines）照設定', async () => {
@@ -1737,15 +1747,19 @@ test('0.13.1 真機：YouTube 上按了開關但這頁不是可用的直播頁 �
   reply(last(vod, '/api/settings'), 200, SETTINGS());
   await settle(vod);
   assert.equal(toastText(vod), us.MESSAGES.en.vodNoPlayer);
-  assert.equal(hostEl(vod).parentNode, vod.yt.player);
-  // 在頁面上顯示過提示，之後到直播頁開啟：字幕層改掛播放器（不是 fixed）
+  assert.equal(hostEl(vod).parentNode, vod.dom.html, '有播放器：疊在影片上（page 模式，跟著影片矩形）');
+  assert.equal(hostEl(vod).style.props.inset, 'auto');
+  // 在頁面上顯示過提示，之後到直播頁開啟：字幕層重建、改成跟著影片矩形（不是蓋滿整頁的提示層）
   const home = makeEnv({ href: 'https://www.youtube.com/', gmStore: paired() });
   key(home);
+  const noteHost = hostEl(home);
   goTo(home, YT_WATCH);
-  const pg = youtubePage(home.dom);
+  youtubePage(home.dom);
   await turnOn(home);
-  assert.equal(hostEl(home).parentNode, pg.player);
-  assert.notEqual(hostEl(home).style.props.position, 'fixed');
+  assert.notEqual(hostEl(home), noteHost, '重建');
+  assert.equal(hostEl(home).parentNode, home.dom.html);
+  assert.equal(hostEl(home).style.props.inset, 'auto');
+  assert.deepEqual(hostBox(home), ['0px', '0px', '640px', '360px']);
 });
 
 test('0.13.1 Codex：不可用頁面的提示，鍵盤觸發要符合快取的快捷鍵（設成關閉、按了不符的組合 → 不提示）；選單照舊一定提示', async () => {
@@ -1821,8 +1835,13 @@ test('0.12.0 開啟（YouTube 直播）：擷取 #movie_player 的 video.html5-m
   assert.deepEqual(env.requests.find((r) => r.path === START).body, { targetLang: 'zh-TW' });
   assert.equal(env.yt.video.captures, 1);
   assert.equal(env.yt.vtrack.stopped, true, '只要聲音');
-  assert.equal(hostEl(env).parentNode, env.yt.player, '宿主掛在 #movie_player（全螢幕元素）');
+  assert.equal(hostEl(env).parentNode, env.dom.html, '不是全螢幕：宿主掛在頁面最外層（page 模式）');
   assert.deepEqual(hostBox(env), ['0px', '0px', '640px', '360px']);
+  env.dom.document.fullscreenElement = env.yt.player;
+  for (const l of [...env.dom.document.ls]) if (l.type === 'fullscreenchange') l.fn({ type: 'fullscreenchange' });
+  assert.equal(hostEl(env).parentNode, env.yt.player, '全螢幕：宿主掛在 #movie_player（全螢幕元素）');
+  env.dom.document.fullscreenElement = null;
+  for (const l of [...env.dom.document.ls]) if (l.type === 'fullscreenchange') l.fn({ type: 'fullscreenchange' });
   for (let i = 0; i < 5; i++) assert.ok(!('languages' in (await oneChunk(env))), `第 ${i + 1} 塊`);
   assert.deepEqual(env.by('live-langs'), []);
   env.clock.runTimers();
@@ -2189,7 +2208,8 @@ test('0.12.0 修訂3 廣告中啟動、廣告中關閉、廣告中換片、播�
   reply(last(r, '/api/settings'), 200, SETTINGS());
   await settle(r);
   assert.equal(np.video.captures, 1, '播放器被替換：擷取新的');
-  assert.equal(hostEl(r).parentNode, np.player);
+  assert.equal(hostEl(r).parentNode, r.dom.html, '字幕層留在頁面上（page 模式），改跟著新的影片');
+  assert.equal(hostEl(r).style.props.visibility, 'visible');
 
   const p = ytEnv();
   await turnOn(p);
@@ -3542,36 +3562,40 @@ test('字幕可拖曳 12：拖曳中關掉直播字幕 → 當成取消、不寫
   assert.ok(!ptr(env, 'click', {}).stopped);
 });
 
-test('字幕可拖曳 13：播放器縮小（ResizeObserver → place）→ 字幕被夾在範圍內、subPos 不變；放大回來回到原處', async () => {
+test('字幕可拖曳 13（0.15.51 改寫）：播放器縮小（ResizeObserver → place）→ 照比例換算；視窗縮小（resize）→ 字幕被夾在視窗內、subPos 不變；放大回來回到原處', async () => {
   const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.9, b: 0.8 }, 1) }) });
   const ro = [];
   env.ctx.ResizeObserver = class { constructor(cb) { this.cb = cb; ro.push(this); } observe() {} disconnect() {} };
+  env.ctx.requestAnimationFrame = (fn) => { fn(); return 1; };
   await subOn(env);
-  assert.deepEqual([sprops(env).left, sprops(env).bottom], ['896px', '400px'], '900 → 夾到 1000－100－4');
+  assert.deepEqual([sprops(env).left, sprops(env).bottom], ['900px', '400px'], '可停留範圍是整個視窗（1200×800）：900 不用夾');
   const raw = env.gmStore.subPos;
   hostEl(env).rect = RECT(0, 0, 600, 300);
   ro[ro.length - 1].cb([]);
-  assert.deepEqual([sprops(env).left, sprops(env).bottom], ['496px', '236px'], '縮小：右邊 600－100－4、上面 300－60－4');
-  assert.equal(env.gmStore.subPos, raw, '夾限不改儲存值');
+  assert.deepEqual([sprops(env).left, sprops(env).bottom], ['540px', '236px'], '播放器縮小：照比例（540、240），但框頂會碰到視窗頂 → 夾到離邊 4px');
   hostEl(env).rect = RECT(0, 0, 1000, 500);
-  ro[ro.length - 1].cb([]);
-  assert.deepEqual([sprops(env).left, sprops(env).bottom], ['896px', '400px'], '放大回來：回到使用者放的位置');
+  Object.assign(env.win, { innerWidth: 900, innerHeight: 450 });
+  for (const l of [...env.win.ls]) if (l.type === 'resize') l.fn({ type: 'resize' });
+  assert.deepEqual([sprops(env).left, sprops(env).bottom], ['796px', '400px'], '視窗縮小：右邊 900－100－4');
+  assert.equal(env.gmStore.subPos, raw, '夾限不改儲存值');
+  Object.assign(env.win, { innerWidth: 1200, innerHeight: 800 });
+  for (const l of [...env.win.ls]) if (l.type === 'resize') l.fn({ type: 'resize' });
+  assert.deepEqual([sprops(env).left, sprops(env).bottom], ['900px', '400px'], '放大回來：回到使用者放的位置');
 });
 
-test('字幕可拖曳 14／D1：預設位置 max(12%, 56px)（大播放器和以前一樣、小播放器至少 56px）；拖到最底也不低於 56px；沒有儲存值時 .stack 只有預設的 bottom、宿主照舊不收滑鼠', async () => {
+test('字幕可拖曳 14（0.15.51 改寫）：預設位置 max(12%, 56px)；控制列帶取代底邊下限——拖曳中跟著滑鼠（可以拖到播放器下方），放開時壓在帶子上就移到較近的一邊；沒有儲存值時 .stack 只有預設的 bottom、宿主照舊不收滑鼠', async () => {
   const env = makeEnv({ gmStore: paired() });
-  await subOn(env, { host: RECT(0, 0, 640, 360) });
+  await subOn(env, { host: RECT(0, 0, 640, 360) });   // 播放器（假 DOM 預設 640×360、在 0,0）＝影片
   assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' });
   assert.equal(hostEl(env).style.props['pointer-events'], 'none', '宿主照舊不收滑鼠');
   assert.equal(us.LIVE_SAFE_BOTTOM_PX, 56);
-  // 小播放器（高 360）：預設底邊 max(43.2, 56) ＝ 56；從那裡往下拖到底也停在 56
   ptr(env, 'pointerdown', { clientX: 320, clientY: 300, path: onSub(env) });
   ptr(env, 'pointermove', { clientX: 320, clientY: 310 });
-  assert.equal(sprops(env).bottom, '56px', '按下時的起點是 56（不是 43.2）；往下 10px 被下限擋住');
-  ptr(env, 'pointermove', { clientX: 320, clientY: 900 });
-  assert.equal(sprops(env).bottom, '56px');
-  ptr(env, 'pointerup', { clientX: 320, clientY: 900 });
-  assert.deepEqual(storedPos(env), { x: 0.5, b: 0.1556 });
+  assert.equal(sprops(env).bottom, '46px', '起點 56（不是 43.2）；拖曳中不擋');
+  ptr(env, 'pointermove', { clientX: 320, clientY: 330 });
+  ptr(env, 'pointerup', { clientX: 320, clientY: 330 });
+  assert.deepEqual(storedPos(env), { x: 0.5, b: 0.0722 }, '存的是放開的位置（26px）');
+  assert.equal(sprops(env).bottom, '56px', '畫面上：壓在控制列帶（0–56）上 → 較近的上方');
 });
 
 test('字幕可拖曳 R1：place／render 時量測丟例外 → 字幕照樣顯示在預設位置、之後照常更新、模組沒有被關、diag error（只有階段名）；同一次掛載不再套用儲存的位置也不能拖，重新開啟恢復', async () => {
@@ -3759,4 +3783,232 @@ test('字幕可拖曳（Codex 審查 d）：一般影片拖曳中跳轉造成 RO
   ptr(env, 'pointerup', { clientX: 320, clientY: 260 });
   assert.deepEqual(us.readSubPos(env.gmStore.subPos, ytKey), { x: 0.32, b: 0.4 });
   assert.equal(env.by('live-subpos').filter((d) => d.action === 'cancel').length, 0);
+});
+
+// ===========================================================================
+// 語音字幕拖出影片範圍（plans/imt-lite-live-caption-ux.md 包 5）：page 模式（documentElement、fixed、可停留範圍＝視窗）、
+// player 模式（全螢幕：播放器盒子裡、可停留範圍＝播放器）、控制列帶、捲動與全螢幕追蹤。視窗＝假環境的 1200×800
+// ===========================================================================
+
+// 宿主的矩形照 place 寫進去的樣式（page 模式＝視窗座標；player 模式的測試把播放器放在 0,0，所以也等於視窗座標）
+function followHost(env) {
+  hostEl(env).getBoundingClientRect = function rect() {
+    const n = (k) => parseFloat(this.style.props[k]) || 0;
+    return RECT(n('left'), n('top'), n('width'), n('height'));
+  };
+}
+const fireDoc = (env, type) => { for (const l of [...env.dom.document.ls]) if (l.type === type) l.fn({ type, isTrusted: true, target: env.dom.document }); };
+// 開字幕：影片與播放器的矩形（視窗座標）先放好、宿主跟著樣式、字幕框 200×60、出一句字幕；捲動與縮放視窗的「下一個畫面」同步執行
+async function pageOn(env, { video = RECT(100, 50, 640, 360), player = video, box = RECT(0, 0, 200, 60), fs = false } = {}) {
+  env.tw.video.rect = video;
+  env.tw.player.rect = player;
+  if (fs) env.dom.document.fullscreenElement = env.tw.player;
+  env.ctx.requestAnimationFrame = (fn) => { fn(); return 1; };
+  await turnOn(env);
+  followHost(env);
+  stackOf(env).rect = box;
+  reply(last(env, POLL), 200, pollReply('ready', 1, [{ id: 1, src: 'hi', dst: '嗨', lang: 'en', skipped: false, error: null, audioMs: 500 }]));
+  await settle(env);
+}
+const at = (env) => [sprops(env).left, sprops(env).bottom];
+// 按住字幕框拖 dx、dy 放開，接著的 click（目標是共同祖先）
+function dragBy(env, dx, dy) {
+  ptr(env, 'pointerdown', { clientX: 420, clientY: 380, path: onSub(env) });
+  ptr(env, 'pointermove', { clientX: 420 + dx, clientY: 380 + dy });
+  const up = ptr(env, 'pointerup', { clientX: 420 + dx, clientY: 380 + dy });
+  const click = ptr(env, 'click', { path: [env.dom.body, env.dom.html] });
+  return { up, click };
+}
+
+test('包 5-1：不是全螢幕 → 宿主掛 documentElement、fixed、top/left/width/height＝影片可見矩形（視窗座標）、overflow:visible；預設位置的樣式和以前相同；診斷 mode page、frame 只有數字', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await pageOn(env);
+  const h = hostEl(env);
+  assert.equal(h.parentNode, env.dom.html);
+  assert.equal(h.style.props.position, 'fixed');
+  assert.equal(h.style.props.overflow, 'visible');
+  assert.equal(h.style.props.visibility, 'visible');
+  assert.deepEqual(hostBox(env), ['50px', '100px', '640px', '360px']);
+  assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' }, '沒有 left／transform：和 0.15.50 相同');
+  const sub = env.by('live-subpos');
+  assert.deepEqual(sub.filter((d) => d.action === 'mode'), [{ action: 'mode', to: 'page' }]);
+  assert.deepEqual(sub.filter((d) => d.action === 'frame'), [{ action: 'frame', fw: 640, fh: 360, pw: 640, ph: 360 }]);
+  for (const d of env.diags().filter((x) => x.event === 'live-subpos')) {
+    for (const v of Object.values(d.data)) assert.ok(typeof v === 'number' || v === null || /^[a-z]+$/.test(v), d.raw);
+  }
+});
+
+test('包 5-2：全螢幕時開字幕 → 宿主在播放器盒子裡（overflow:visible）；fullscreenchange 進出 → 宿主在兩處之間搬、shadow 內容與存的位置不變、ResizeObserver 重綁；閒置時 fullscreenchange 什麼都不做', async () => {
+  const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.5, b: -0.4 }, 1) }) });
+  const ro = [];
+  env.ctx.ResizeObserver = class { constructor(cb) { this.cb = cb; this.els = []; this.off = false; ro.push(this); } observe(e) { this.els.push(e); } disconnect() { this.off = true; } };
+  fireDoc(env, 'fullscreenchange');
+  assert.equal(hostEl(env), null, '閒置：不建字幕層');
+  await pageOn(env, { video: RECT(0, 0, 1200, 800), fs: true });
+  const h = hostEl(env);
+  assert.equal(h.parentNode, env.tw.player, '全螢幕：在播放器裡');
+  assert.equal(h.style.props.position, 'absolute');
+  assert.equal(h.style.props.overflow, 'visible');
+  const sh = h._shadow;
+  const raw = env.gmStore.subPos;
+  // 退出全螢幕：播放器回到頁面上的大小 → page 模式
+  env.dom.document.fullscreenElement = null;
+  env.tw.video.rect = RECT(100, 50, 640, 360);
+  env.tw.player.rect = RECT(100, 50, 640, 360);
+  const before = ro.length;
+  fireDoc(env, 'fullscreenchange');
+  assert.equal(hostEl(env), h, '同一個宿主（沒有重建）');
+  assert.equal(h.parentNode, env.dom.html);
+  assert.equal(h.style.props.position, 'fixed');
+  assert.equal(h._shadow, sh);
+  assert.equal(cues(env).length, 1, 'shadow 內容還在');
+  assert.equal(env.gmStore.subPos, raw, '存的位置不變');
+  assert.ok(ro.length === before + 1 && ro[before - 1].off && ro[before].els[0] === env.tw.video, 'ResizeObserver 重綁');
+  assert.deepEqual(at(env), ['320px', '-144px'], '回到頁面上：影片下方');
+  assert.deepEqual(env.by('live-subpos').filter((d) => d.action === 'mode').map((d) => d.to), ['player', 'page']);
+  // 再進全螢幕
+  env.dom.document.fullscreenElement = env.tw.player;
+  fireDoc(env, 'fullscreenchange');
+  assert.equal(h.parentNode, env.tw.player);
+});
+
+test('包 5-3：拖到影片下方（播放器外、視窗內）放開 → 存 b < 0；重新整理後出現在同一個位置；播放器收不到這次的 click', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await pageOn(env);
+  const got = playerSpy(env);
+  const { click } = dragBy(env, 0, 200);
+  assert.ok(click.stopped, '放開後緊接的 click 不給網頁');
+  assert.deepEqual(got, []);
+  assert.deepEqual(storedPos(env), { x: 0.5, b: -0.4 }, '底邊從 56 往下 200 → -144（影片底下方 144px）');
+  assert.deepEqual(at(env), ['320px', '-144px']);
+  const again = makeEnv({ gmStore: env.gmStore });
+  await pageOn(again);
+  assert.deepEqual(at(again), ['320px', '-144px'], '重新整理：同一個位置');
+});
+
+test('包 5-4：拖到視窗外放開 → 框夾在視窗內、離邊 4px，存的是夾限後的位置；拖到影片上方（b>1）→ 重新整理後還在影片上方', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await pageOn(env);
+  dragBy(env, 2000, -2000);
+  // 視窗 1200×800、影片在 (100,50)：字幕層座標的範圍 left -100、top -50、right 1100；中心最右 1100－100－4、框頂最高 -50＋4
+  assert.deepEqual(at(env), ['996px', '346px']);
+  const p = storedPos(env);
+  assert.ok(Math.abs(p.x - 996 / 640) < 1e-4 && p.b === 0.9611, JSON.stringify(p));
+  const low = makeEnv({ gmStore: paired() });
+  await pageOn(low, { video: RECT(100, 400, 640, 360) });
+  dragBy(low, 0, -340);
+  assert.deepEqual(storedPos(low), { x: 0.5, b: 1.1 }, '底邊 396 > 影片高 360：在影片上方');
+  const again = makeEnv({ gmStore: low.gmStore });
+  await pageOn(again, { video: RECT(100, 400, 640, 360) });
+  assert.deepEqual(at(again), ['320px', '396px']);
+});
+
+test('包 5-4b：沒拖過、影片下半捲出視窗 → 預設位置的字幕被夾回視窗內；捲回來 → 回到預設樣式；儲存裡沒有多出紀錄', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await pageOn(env, { video: RECT(100, 500, 640, 360) });   // 影片底 860 > 視窗 800
+  assert.deepEqual(at(env), ['320px', '64px'], '框底 ≤ 視窗底－4：底邊至少 360－300＋4');
+  assert.equal(sprops(env).transform, 'translateX(-50%)');
+  env.tw.video.rect = RECT(100, 300, 640, 360);
+  env.tw.player.rect = env.tw.video.rect;
+  fireDoc(env, 'scroll');
+  assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' }, '整個放得下：回到預設樣式');
+  assert.equal(env.gmStore.subPos, undefined, '臨時夾限不寫入');
+});
+
+test('包 5-4c：播放器底貼近視窗頂（只露出底部 20px）且存的位置壓在控制列帶上 → 字幕留在視窗內，不會被推到視窗外', async () => {
+  const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.5, b: 0.0833 }, 1) }) });
+  await pageOn(env, { video: RECT(100, -340, 640, 360) });
+  const bottom = parseFloat(sprops(env).bottom);
+  const top = -340 + 360 - bottom - 60;   // 框頂的視窗座標
+  assert.ok(top >= 4 && top + 60 <= 796, `框在視窗內：top ${top}`);
+  assert.equal(hostEl(env).style.props.visibility, 'visible');
+});
+
+test('包 5-5：存的位置在影片下方 → 進全螢幕變成控制列帶上方（離播放器底 56px）；退出全螢幕回到影片下方', async () => {
+  const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.5, b: -0.4 }, 1) }) });
+  await pageOn(env);
+  assert.deepEqual(at(env), ['320px', '-144px']);
+  // 全螢幕：播放器 1200×800、影片上下有黑邊（62.5px）
+  env.dom.document.fullscreenElement = env.tw.player;
+  env.tw.player.rect = RECT(0, 0, 1200, 800);
+  env.tw.video.rect = RECT(0, 62.5, 1200, 675);
+  fireDoc(env, 'fullscreenchange');
+  const hb = hostEl(env).getBoundingClientRect();
+  const fromPlayerBottom = parseFloat(sprops(env).bottom) + (800 - hb.bottom);
+  assert.ok(Math.abs(fromPlayerBottom - 56) < 1e-6, `底邊離播放器底 56px：${fromPlayerBottom}`);
+  env.dom.document.fullscreenElement = null;
+  env.tw.player.rect = RECT(100, 50, 640, 360);
+  env.tw.video.rect = RECT(100, 50, 640, 360);
+  fireDoc(env, 'fullscreenchange');
+  assert.deepEqual(at(env), ['320px', '-144px'], '退出全螢幕：回到影片下方');
+});
+
+test('包 5-6：放開時壓在控制列帶上 → 放到較近的一邊；在播放器左右兩側 → 不受帶子影響', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await pageOn(env);
+  dragBy(env, 0, 40);   // 底邊 56 → 16：在帶子（0–56）裡，離上方 40、離下方（-64）80
+  assert.deepEqual(at(env), ['320px', '56px']);
+  assert.deepEqual(storedPos(env), { x: 0.5, b: 0.0444 }, '存的是放開的位置');
+  dragBy(env, 0, 82);   // 起點是畫面上的 56 → -26：離上方 82、離下方 38 → 下方（框頂＝播放器底下 4px）
+  assert.deepEqual(at(env), ['320px', '-64px']);
+  const side = makeEnv({ gmStore: paired() });
+  await pageOn(side, { video: RECT(400, 50, 640, 360) });
+  dragBy(side, -470, 40);   // 中心 -150：框在播放器左邊（-250 到 -50），底邊 16
+  assert.deepEqual(at(side), ['-150px', '16px']);
+});
+
+test('包 5-7：捲動（doc 捕獲階段的 scroll）→ 字幕層跟著影片矩形；影片整個捲出視窗 → visibility:hidden；捲回來恢復', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await pageOn(env);
+  assert.ok(env.dom.document.ls.some((l) => l.type === 'scroll' && l.capture), '捕獲階段聽 scroll');
+  env.tw.video.rect = RECT(100, -100, 640, 360);
+  fireDoc(env, 'scroll');
+  assert.deepEqual(hostBox(env), ['-100px', '100px', '640px', '360px']);
+  assert.equal(hostEl(env).style.props.visibility, 'visible');
+  env.tw.video.rect = RECT(100, -400, 640, 360);
+  fireDoc(env, 'scroll');
+  assert.equal(hostEl(env).style.props.visibility, 'hidden', '整個捲出視窗：藏起來');
+  env.tw.video.rect = RECT(100, 50, 640, 360);
+  fireDoc(env, 'scroll');
+  assert.equal(hostEl(env).style.props.visibility, 'visible');
+  assert.deepEqual(hostBox(env), ['50px', '100px', '640px', '360px']);
+});
+
+test('包 5-8：影片元素被站方拿掉 → 字幕層藏起來（page 模式的宿主不會跟著被拔掉）；影片接回來後回到相對位置', async () => {
+  const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.5, b: -0.4 }, 1) }) });
+  const ro = [];
+  env.ctx.ResizeObserver = class { constructor(cb) { this.cb = cb; ro.push(this); } observe() {} disconnect() {} };
+  await pageOn(env);
+  // 重新定位的時機（ResizeObserver、捲動、每次 render）碰到影片已經不在頁面上（之後的重綁流程另有測試）
+  env.tw.player.removeChild(env.tw.video);
+  ro[ro.length - 1].cb([]);
+  assert.equal(hostEl(env).parentNode, env.dom.html, '宿主還在頁面上');
+  assert.equal(hostEl(env).style.props.visibility, 'hidden', '藏起來：不會留在原地變成浮在頁面上的字幕');
+  fireDoc(env, 'scroll');
+  assert.equal(hostEl(env).style.props.visibility, 'hidden');
+  env.tw.player.appendChild(env.tw.video);
+  ro[ro.length - 1].cb([]);
+  assert.equal(hostEl(env).style.props.visibility, 'visible');
+  assert.deepEqual(at(env), ['320px', '-144px']);
+});
+
+test('包 5-9：關掉之後 scroll／resize 的監聽都拿掉、沒有殘留的字幕層；fullscreenchange 是常駐的一個（閒置第一行就返回）', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await settle(env);
+  const count = () => [env.dom.document.ls.filter((l) => l.type === 'scroll').length, env.win.count('resize'), env.dom.document.ls.filter((l) => l.type === 'fullscreenchange').length];
+  const idle = count();
+  await pageOn(env);
+  const opened = count();
+  assert.deepEqual([opened[0] - idle[0], opened[1] - idle[1], opened[2] - idle[2]], [1, 1, 0]);
+  key(env);
+  assert.equal(hostEl(env), null);
+  assert.deepEqual(count(), idle);
+  assert.equal(env.dom.html.querySelectorAll(`#${HOST_ID}`).length, 0);
+});
+
+test('包 5-10：舊的 v1 直播位置（x 0.5、b 0.31）→ 畫在和 0.15.50 相同的像素位置（錨點都是影片可見矩形）', async () => {
+  const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.5, b: 0.31 }, 1) }) });
+  env.tw.player.rect = RECT(0, 0, 1000, 500);   // 播放器＝影片（控制列帶在 0–56，不影響這個位置）
+  await subOn(env);
+  assert.deepEqual(at(env), ['500px', '155px'], '1000×500 的字幕層：中心 500、底邊 155（同 0.15.50）');
 });
