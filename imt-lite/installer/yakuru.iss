@@ -8,6 +8,9 @@
 ;      warning=、error=），因為 Pascal Script 沒有 JSON 解析；兩個檔都在才算拿到結果。拿不到＝「沒有拿到安裝結果」＋結束代碼，不當成成功。
 ; 不建立 Inno 自己的移除項目、捷徑或登記（CreateAppDir=no、Uninstallable=no）：開始功能表、「設定 → 應用程式」、移除入口都由 install.ps1 呼叫的
 ;   register.ps1 負責；之後的更新是右下角圖示自己換版本資料夾，Inno 的紀錄不會知道，兩套登記會互相打架。
+;   結束代碼（GetCustomSetupExitCode；靜默安裝 /VERYSILENT 或別的程式呼叫時看這個）：installed／staged／stagedNoTray（有沒有 warnings 都一樣）＝0、
+;   failed＝20、沒有拿到結果＝21。Inno 自己的結束代碼（1～8，例如按取消＝2）照舊；20、21 避開它們，也和 install.ps1 的 10 分開。
+;   /VERYSILENT 時不顯示任何一頁（最後一頁的文字也不顯示），只靠結束代碼。
 ; 測試掛鉤：環境變數 IMT_SETUP_TEST_ARGS 有值時，原樣接在 install.ps1 的參數後面（例如 -NoStart -StartMenuDir <暫存> -UninstallKey HKCU:\Software\yakuru-test-…）；
 ;   沒設時行為不受影響。
 ; 編譯（make-release.js --setup 會做）：ISCC.exe /Q /DAppVersion=<x.y.z> /DSrcDir=<zip 內容的資料夾> /O<輸出資料夾> /F<檔名> installer\yakuru.iss
@@ -72,6 +75,10 @@ InstallingLabel=請稍候，正在安裝 Yakuru。
 Source: "{#SrcDir}\*"; DestDir: "{tmp}\yakuru"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Code]
+const
+  ExitInstallFailed = 20;   // 結果是 failed（install.ps1 說沒裝上）
+  ExitNoResult = 21;        // 沒有拿到結果（PowerShell 沒執行起來、結果檔不在或讀不懂）
+
 var
   ResultMemo: TNewMemo;
   ExecStarted: Boolean;
@@ -128,6 +135,14 @@ begin
   WizardForm.ProgressGauge.Style := npbstNormal;
   WizardForm.ProgressGauge.Position := WizardForm.ProgressGauge.Max;
   GotResult := ExecStarted and ReadInstallResult;
+end;
+
+// 安裝跑完（Inno 本來要回 0）時才會呼叫：沒裝上就回非 0（說明檔：Pascal Scripting 的 Event Functions、Setup Exit Codes）
+function GetCustomSetupExitCode: Integer;
+begin
+  Result := 0;
+  if not GotResult then Result := ExitNoResult
+  else if Outcome = 'failed' then Result := ExitInstallFailed;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

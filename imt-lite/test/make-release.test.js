@@ -478,3 +478,56 @@ test('不帶 --setup：輸出和以前相同（只有 zip 與一行的 SHA256SUM
   assert.equal(fs.readFileSync(r.sumsPath, 'utf8').trim().split('\n').length, 1);
   assert.equal(r.setupPath, undefined);
 });
+
+// setup.exe 的結束代碼（installer/yakuru.iss 的 GetCustomSetupExitCode）：用真的 repo 打包、真的 ISCC 編譯，再在隔離環境靜默執行三次——
+// LOCALAPPDATA／TEMP 指到暫存資料夾、IMT_SETUP_TEST_ARGS 帶 -NoStart、暫存的 -StartMenuDir 與 HKCU:\Software\yakuru-test-… 的 -UninstallKey；
+// PATH 最前面放跑測試的這個 node（≥ 24），install.ps1 不會下載 Node。成功＝0、install.ps1 說失敗＝20、沒有拿到結果＝21
+test(`setup.exe 的結束代碼（/VERYSILENT、隔離環境）：裝好＝0、失敗＝20、沒有拿到結果＝21，靜默時不會停下來等人${ISCC_FOUND.error ? `（跳過：${ISCC_FOUND.error}）` : ''}`, {
+  skip: ISCC_FOUND.error ? `需要 Inno Setup 7 的 ISCC.exe：${ISCC_FOUND.error}` : (Number(process.versions.node.split('.')[0]) < 24 ? '跑測試的 node 不到 24（install.ps1 會想下載 Node）' : false),
+  timeout: 480000,
+}, async () => {
+  const repo = path.resolve(__dirname, '..', '..');
+  const out = path.join(root, 'out-setup-exit');
+  const r = rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true, setup: true });
+  const keyName = `yakuru-test-${crypto.randomBytes(6).toString('hex')}`;
+  const { execFile } = require('node:child_process');
+  const runSilent = (name, extraArgs) => {
+    const iso = fs.mkdtempSync(path.join(root, `setup-${name}-`));
+    for (const d of ['local', 'tmp', 'sm']) fs.mkdirSync(path.join(iso, d));
+    const key = `HKCU:\\Software\\${keyName}\\${name}\\Yakuru`;
+    const env = { ...process.env, LOCALAPPDATA: path.join(iso, 'local'), TEMP: path.join(iso, 'tmp'), TMP: path.join(iso, 'tmp'),
+      PATH: `${path.dirname(process.execPath)};${process.env.PATH}`,
+      IMT_SETUP_TEST_ARGS: `-NoStart -StartMenuDir "${path.join(iso, 'sm')}" -UninstallKey ${key} ${extraArgs(iso)}`.trim() };
+    for (const k of Object.keys(env)) if (/^IMT_/i.test(k) && k !== 'IMT_SETUP_TEST_ARGS') delete env[k];
+    return new Promise((resolve) => {
+      execFile(r.setupPath, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'], { env, windowsHide: true, timeout: 150000 }, (err) => {
+        resolve({ code: err ? (typeof err.code === 'number' ? err.code : `${err.code}${err.killed ? '（逾時被結束：靜默時停下來了）' : ''}`) : 0, iso });
+      });
+    });
+  };
+  try {
+    const ok = await runSilent('ok', () => '');
+    assert.equal(ok.code, 0, '裝好＝0');
+    assert.ok(fs.existsSync(path.join(ok.iso, 'local', 'Yakuru', 'app', 'current.json')), '真的裝進暫存的 LOCALAPPDATA');
+    assert.ok(fs.existsSync(path.join(ok.iso, 'sm', 'Yakuru', 'Yakuru.lnk')), '捷徑在暫存的開始功能表');
+    const failed = await runSilent('failed', (iso) => `-ImportFrom "${path.join(iso, 'no-such-folder')}"`);
+    assert.equal(failed.code, 20, 'install.ps1 說沒裝上＝20');
+    assert.equal(fs.existsSync(path.join(failed.iso, 'local', 'Yakuru')), false);
+    const none = await runSilent('none', (iso) => `-ResultFile "${path.join(iso, 'dup.json')}"`);   // 重複的 -ResultFile：PowerShell 綁參數就失敗，install.ps1 沒有執行
+    assert.equal(none.code, 21, '沒有拿到結果＝21');
+    assert.equal(fs.existsSync(path.join(none.iso, 'local', 'Yakuru')), false);
+  } finally {
+    try { execFileSync('reg.exe', ['delete', `HKCU\\Software\\${keyName}`, '/f'], { stdio: 'ignore', windowsHide: true }); } catch { /* 沒有建過 */ }
+  }
+});
+
+test('installer/yakuru.iss：有 GetCustomSetupExitCode，failed 回 20、沒有拿到結果回 21，其他（installed／staged／stagedNoTray）回 0', () => {
+  const iss = fs.readFileSync(path.join(__dirname, '..', 'installer', 'yakuru.iss'), 'utf8');
+  assert.match(iss, /ExitInstallFailed = 20;/);
+  assert.match(iss, /ExitNoResult = 21;/);
+  const fn = /function GetCustomSetupExitCode: Integer;\s*begin([\s\S]*?)\bend;/.exec(iss);
+  assert.ok(fn, '有 GetCustomSetupExitCode');
+  assert.match(fn[1], /Result := 0;/);
+  assert.match(fn[1], /if not GotResult then Result := ExitNoResult/);
+  assert.match(fn[1], /else if Outcome = 'failed' then Result := ExitInstallFailed;/);
+});

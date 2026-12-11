@@ -67,10 +67,15 @@ function Get-InstallMessage([string]$Key) {
 function Say([string]$Text) { Write-Host $Text }
 
 # 需要使用者看的訊息（做完了但有東西沒做好）：印法和 Say 一樣，另外記下來，結束時從 install.cmd 執行就回 10（見檔頭）；
-# 每一條也照順序留著，給 -ResultFile 的 warnings（不管是不是從 install.cmd 執行都記）
+# 每一條也照順序留著，給 -ResultFile 的 warnings（不管是不是從 install.cmd 執行都記）。
+# $Recorded：結果檔裡改記這一句（主控台印的「見上面的訊息」在 setup.exe 的畫面上看不到，結果檔要自己看得懂）；沒給就記 $Text
 $script:NeedsAttention = $false
 $script:Warnings = New-Object System.Collections.Generic.List[string]
-function Say-Warn([string]$Text) { $script:NeedsAttention = $true; $script:Warnings.Add($Text); Write-Host $Text }
+function Say-Warn([string]$Text, [string]$Recorded) {
+  $script:NeedsAttention = $true
+  $script:Warnings.Add($(if ($Recorded) { $Recorded } else { $Text }))
+  Write-Host $Text
+}
 
 # 沒有裝上的原因（結束代碼不是 0 之前印的那一句）：印法和 Say 一樣，另外記下來給 -ResultFile 的 error
 $script:InstallError = $null
@@ -325,13 +330,23 @@ function Get-AutostartEntry([string]$LaunchVbs) {
 }
 
 # 第一次安裝：執行裝好的那一版的 register.ps1（固定移除入口、開始功能表的 Yakuru 資料夾、解除安裝登記）。
-# 用呼叫運算子執行那個檔、帶具名參數（不點來源：它有自己的參數區塊）；它只用 Write-Host 印訊息，結束代碼在 $LASTEXITCODE
+# 用呼叫運算子執行那個檔、帶具名參數（不點來源：它有自己的參數區塊）；它只用 Write-Host 印訊息，結束代碼在 $LASTEXITCODE。
+# 它印的每一行照樣印出來（主控台看到的不變），同時照順序留在 $script:RegisterLines（登記沒做好時，結果檔的警告要寫出原因）
+$script:RegisterLines = @()
 function Invoke-RegisterScript([string]$VersionPath, $Paths, [string]$VersionDir, [string]$Version, [string]$StartMenuDir, [string]$UninstallKey) {
   $reg = Join-Path $VersionPath 'register.ps1'
   if (-not (Test-Path -LiteralPath $reg -PathType Leaf)) { throw "這一版沒有 register.ps1（$reg）" }
+  $script:RegisterLines = @()
   $global:LASTEXITCODE = 0
-  & $reg -AppDir $Paths.App -VersionDir $VersionDir -Version $Version -StartMenuDir $StartMenuDir -UninstallKey $UninstallKey | Out-Null
+  & $reg -AppDir $Paths.App -VersionDir $VersionDir -Version $Version -StartMenuDir $StartMenuDir -UninstallKey $UninstallKey 6>&1 | ForEach-Object {
+    if ($_ -is [System.Management.Automation.InformationRecord]) { $t = [string]$_.MessageData; Write-Host $t; $script:RegisterLines += $t }
+  }
   return [int]$LASTEXITCODE
+}
+
+# register.ps1 印的行裡，說明「哪裡沒做好」的那幾行（去掉做好了的「已放好／已建立／已登記／已刪除…」與最後一句總結）
+function Get-RegisterProblems([string[]]$Lines) {
+  return @($Lines | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -notmatch '^(已放好|已建立|已登記|已刪除|登記沒有全部完成)' })
 }
 
 # 舊資料夾的 config.json 與 cache\ → 資料位置（已經有的檔不覆蓋）
@@ -508,7 +523,11 @@ function Invoke-Install {
     if ($null -eq $from) {
       try {
         $rc = Invoke-RegisterScript $final $paths $dirName $manifest.Version $StartMenuDir $UninstallKey
-        if ($rc -ne 0) { Say-Warn '開始功能表的捷徑或「設定 → 應用程式」的登記沒有全部做好（見上面的訊息）；Yakuru 本身已經裝好。' }
+        if ($rc -ne 0) {
+          $why = @(Get-RegisterProblems $script:RegisterLines)
+          $rec = '開始功能表的捷徑或「設定 → 應用程式」的登記沒有全部做好；Yakuru 本身已經裝好。' + $(if ($why.Count) { '原因：' + ($why -join '；') } else { '' })
+          Say-Warn '開始功能表的捷徑或「設定 → 應用程式」的登記沒有全部做好（見上面的訊息）；Yakuru 本身已經裝好。' $rec
+        }
       } catch { Say-Warn ('建立開始功能表的捷徑與登記失敗（Yakuru 本身已經裝好）：' + $_.Exception.Message) }
     }
     if ($Autostart) {
