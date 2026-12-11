@@ -634,6 +634,325 @@ test('瀏覽器腳本列：安裝連結是相對路徑、新分頁開啟；用 M
   assert.match(extractFn('renderUserscript'), /\$\('us-state'\)\.textContent = t\(st\.key, st\.vars\);/);
 });
 
+// ---------------------------------------------------------------------------
+// 裝完腳本回來自動重新載入（bindInstallReturn() 配假的 document／window／sessionStorage 執行）
+// ---------------------------------------------------------------------------
+
+function fakeSessionStorage({ broken = false } = {}) {
+  const mem = {};
+  if (broken) {
+    const deny = () => { throw new Error('denied'); };
+    return { mem, getItem: deny, setItem: deny, removeItem: deny };
+  }
+  return { mem, getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); }, removeItem: (k) => { delete mem[k]; } };
+}
+
+// 一次頁面載入：像頁面腳本一樣執行 bindInstallReturn()。storage／clock／attr 傳同一份物件就是「同一個分頁重新載入」
+function installReturnPage({
+  storage = fakeSessionStorage(), clock = { now: 1000 }, attr = { v: '0.15.49' },
+  savesPending = 0, editing = null, glossary = null, inputs = [], ceq = '', ceOffset = 0,
+} = {}) {
+  const docL = {};
+  const winL = {};
+  const add = (store) => (type, fn) => { (store[type] = store[type] || []).push(fn); };
+  const nodes = {};
+  const $ = (id) => (nodes[id] = nodes[id] || { hidden: true, value: '', dataset: {} });
+  if (glossary) nodes['m-plamo-gl-text'] = { value: glossary.value, dataset: glossary.synced === undefined ? {} : { synced: glossary.synced } };
+  $('ce-q').value = ceq;
+  const root = { getAttribute: (n) => (n === 'data-imt-userscript' ? attr.v : null) };
+  const document = { hidden: false, documentElement: root, addEventListener: add(docL), querySelectorAll: () => inputs };
+  const window = { addEventListener: add(winL) };
+  const calls = { reload: 0, render: 0 };
+  const ce = { editing, offset: ceOffset };
+  const env = {
+    document, window, $, savesPending, ce, CE_PAGE: 50, sessionStorage: storage, Date: { now: () => clock.now },
+    location: { reload() { calls.reload++; } },
+    renderUserscript() { calls.render++; },
+  };
+  run({
+    vars: ['USERSCRIPT_PATH', 'INSTALL_WAIT_KEY', 'INSTALL_WAIT_MS', 'INSTALL_WAIT_MAX_RELOADS', 'INSTALL_HINT_IDS'],
+    fns: ['validScriptVersion', 'isInstallClick', 'parseInstallWait', 'hasUnsavedEdits', 'bindInstallReturn'],
+    env,
+  }, 'bindInstallReturn()');
+  const fire = (store, type, ev) => (store[type] || []).forEach((fn) => fn(ev));
+  const target = (href) => ({ closest: (sel) => (sel === 'a' ? { getAttribute: (n) => (n === 'href' ? href : null) } : null) });
+  return {
+    calls, nodes, docL, winL, ce, storage,
+    click(href = '/userscript/translate.user.js', { type = 'click', button = 0, altKey = false, ctrlKey = false } = {}) {
+      fire(docL, type, { type, button, altKey, ctrlKey, target: target(href) });
+    },
+    hide() { document.hidden = true; fire(docL, 'visibilitychange', {}); },
+    show() { document.hidden = false; fire(docL, 'visibilitychange', {}); },
+    away() { this.hide(); this.show(); },
+    blur() { fire(winL, 'blur', { target: window }); },
+    focus() { fire(winL, 'focus', { target: window }); },
+  };
+}
+const WAIT_MIN = 60 * 1000;
+
+test('裝完腳本回來：按了安裝連結 → 變看不見 → 回來看得見，重新載入一次；一按當下與離開時都不載入', () => {
+  const p = installReturnPage();
+  p.click();
+  assert.equal(p.calls.reload, 0, '一按當下不載入');
+  p.hide();
+  assert.equal(p.calls.reload, 0, '離開時不載入');
+  p.show();
+  assert.equal(p.calls.reload, 1, '回來看得見就重新載入');
+  assert.equal(p.calls.render, 0);
+  // 只聽 document 的 click／auxclick 與 visibilitychange，不聽視窗的 blur／focus
+  assert.deepEqual(Object.keys(p.docL).sort(), ['auxclick', 'click', 'visibilitychange']);
+  assert.deepEqual(Object.keys(p.winL), []);
+});
+
+test('裝完腳本回來：版本沒變（先回來看一眼、還沒裝）→ 新的一頁仍在等，再離開回來照樣重載；裝好（版本變了）就清掉、不再重載', () => {
+  const tab = { storage: fakeSessionStorage(), clock: { now: 1000 }, attr: { v: '0.15.49' } };
+  let p = installReturnPage(tab);
+  p.click();
+  p.away();
+  assert.equal(p.calls.reload, 1, '第一次回來');
+  p = installReturnPage(tab); // 重新載入後的新頁面，版本還是 0.15.49
+  assert.equal(p.calls.reload, 0, '載入當下不重載');
+  p.show();
+  assert.equal(p.calls.reload, 0, '沒離開過不算');
+  p.away();
+  assert.equal(p.calls.reload, 1, '還在等：離開再回來照樣重載');
+  tab.attr.v = '0.15.50'; // 這次在 Tampermonkey 裝好了
+  p = installReturnPage(tab);
+  p.away();
+  assert.equal(p.calls.reload, 0, '版本變了：目的達成，不再重載');
+  assert.deepEqual(tab.storage.mem, {}, '紀錄清掉');
+  p.away();
+  assert.equal(p.calls.reload, 0);
+});
+
+test('裝完腳本回來：從沒裝過（屬性不存在，記成空字串）到裝好也算版本變了', () => {
+  const tab = { storage: fakeSessionStorage(), clock: { now: 1000 }, attr: { v: null } };
+  let p = installReturnPage(tab);
+  p.click();
+  p.away();
+  assert.equal(p.calls.reload, 1);
+  p = installReturnPage(tab);
+  p.away();
+  assert.equal(p.calls.reload, 1, '還沒裝：再等');
+  tab.attr.v = '0.15.50';
+  p = installReturnPage(tab);
+  p.away();
+  assert.equal(p.calls.reload, 0);
+  assert.deepEqual(tab.storage.mem, {});
+});
+
+test('裝完腳本回來：同一次按下最多自動重載 3 次（版本一直沒變也不會無限重載）', () => {
+  const tab = { storage: fakeSessionStorage(), clock: { now: 1000 }, attr: { v: '0.15.49' } };
+  let p = installReturnPage(tab);
+  p.click();
+  let total = 0;
+  for (let i = 0; i < 5; i++) {
+    p.away();
+    total += p.calls.reload;
+    p = installReturnPage(tab);
+  }
+  assert.equal(total, 3);
+  assert.deepEqual(tab.storage.mem, {}, '到上限就清掉');
+  assert.equal(run({ vars: ['INSTALL_WAIT_MAX_RELOADS'] }, 'INSTALL_WAIT_MAX_RELOADS'), 3);
+});
+
+test('裝完腳本回來：按下後超過 10 分鐘就不再重載（同一頁或重新載入後都一樣）', () => {
+  assert.equal(run({ vars: ['INSTALL_WAIT_MS'] }, 'INSTALL_WAIT_MS'), 10 * WAIT_MIN);
+  // 同一頁：按了之後隔很久才離開再回來
+  let tab = { storage: fakeSessionStorage(), clock: { now: 1000 }, attr: { v: '0.15.49' } };
+  let p = installReturnPage(tab);
+  p.click();
+  tab.clock.now += 10 * WAIT_MIN + 1;
+  p.away();
+  assert.equal(p.calls.reload, 0, '過期');
+  assert.deepEqual(tab.storage.mem, {});
+  // 重新載入後的新頁面：載入時就清掉過期的紀錄
+  tab = { storage: fakeSessionStorage(), clock: { now: 1000 }, attr: { v: '0.15.49' } };
+  p = installReturnPage(tab);
+  p.click();
+  p.away();
+  assert.equal(p.calls.reload, 1);
+  tab.clock.now += 10 * WAIT_MIN; // 剛好 10 分鐘還算
+  p = installReturnPage(tab);
+  p.away();
+  assert.equal(p.calls.reload, 1, '10 分鐘內仍在等');
+  tab.clock.now += 1;
+  p = installReturnPage(tab);
+  assert.deepEqual(tab.storage.mem, {}, '載入時就清掉過期的紀錄');
+  p.away();
+  assert.equal(p.calls.reload, 0);
+});
+
+test('裝完腳本回來：sessionStorage 不能用（丟例外）→ 退回一次性：這一頁回來重載一次，重新載入後不再等，也不報錯', () => {
+  const tab = { storage: fakeSessionStorage({ broken: true }), clock: { now: 1000 }, attr: { v: '0.15.49' } };
+  let p = installReturnPage(tab);
+  p.click();
+  p.away();
+  assert.equal(p.calls.reload, 1);
+  p = installReturnPage(tab);
+  p.away();
+  assert.equal(p.calls.reload, 0);
+});
+
+test('裝完腳本回來：沒按安裝連結就不重新載入；別的連結、右鍵、Alt＋點（下載、不開分頁）都不算', () => {
+  let p = installReturnPage();
+  p.away(); p.blur(); p.focus();
+  assert.equal(p.calls.reload, 0, '沒按過');
+  p = installReturnPage();
+  p.click('#models');
+  p.click('/userscript/translate.user.js', { type: 'auxclick', button: 2 });
+  p.click('/userscript/translate.user.js', { altKey: true });
+  p.away();
+  assert.equal(p.calls.reload, 0);
+  assert.deepEqual(p.storage.mem, {}, '沒有開始等');
+});
+
+test('裝完腳本回來：只認變成看不見再看得見；視窗失焦再聚焦不算離開（Ctrl＋點、中鍵開背景分頁時不會太早重載）', () => {
+  let p = installReturnPage();
+  p.click('/userscript/translate.user.js', { ctrlKey: true });
+  p.blur();
+  p.focus();
+  p.show();
+  assert.equal(p.calls.reload, 0, 'Ctrl＋點：點網址列、Alt+Tab 之類的失焦再聚焦不算');
+  p.away();
+  assert.equal(p.calls.reload, 1, '真的切到安裝分頁再回來才重載');
+  p = installReturnPage();
+  p.click('/userscript/translate.user.js', { type: 'auxclick', button: 1 });
+  p.blur();
+  p.focus();
+  assert.equal(p.calls.reload, 0, '中鍵開背景分頁：失焦／聚焦不算');
+  p.away();
+  assert.equal(p.calls.reload, 1);
+});
+
+test('裝完腳本回來：有還沒存的內容時不重載，在每個分頁都看得到的全域提示與兩個安裝按鈕旁顯示提示', () => {
+  const num = (value, synced) => ({ type: 'number', value, dataset: synced === undefined ? {} : { synced } });
+  const text = (value) => ({ type: 'text', value, dataset: {} });
+  const cases = [
+    ['存檔還在送', { savesPending: 1 }],
+    ['快取編輯器開著', { editing: { key: 'k', draft: 'x', busy: false } }],
+    ['快取搜尋框有字', { ceq: 'ハチワレ' }],
+    ['快取載入過第二頁', { ceOffset: 100 }],
+    ['詞彙表改了還沒存', { glossary: { value: 'a=b', synced: '' } }],
+    ['網站輸入框打了字', { inputs: [text(' example.com ')] }],
+    ['數字欄位還沒送出', { inputs: [num('12', '10')] }],
+    ['顏色欄位還沒送出', { inputs: [{ type: 'color', value: '#ffffff', dataset: { synced: '#ffcc00' } }] }],
+  ];
+  for (const [label, opt] of cases) {
+    const p = installReturnPage(opt);
+    p.click();
+    p.away();
+    assert.equal(p.calls.reload, 0, `${label}：不重新載入`);
+    assert.equal(p.calls.render, 1, `${label}：照屬性重畫一次`);
+    for (const id of ['us-reload-banner', 'gs-us-reload', 'us-reload']) assert.equal(p.nodes[id].hidden, false, `${label}：${id} 顯示提示`);
+  }
+  // 對照組：這些不算沒存
+  const clean = installReturnPage({
+    glossary: { value: '', synced: undefined }, ceq: '  ', ceOffset: 50,
+    inputs: [text('   '), num('10', '10'), num('', undefined), { type: 'color', value: '#000000', dataset: {} }],
+  });
+  clean.click();
+  clean.away();
+  assert.equal(clean.calls.reload, 1, '空白的輸入框、只載入第一頁、和同步值相同或從沒同步過的欄位不擋重載');
+});
+
+test('裝完腳本回來：被未存內容擋下的那次不清掉「還在等」、不算重載次數；存好後再離開回來就重載', () => {
+  const tab = { storage: fakeSessionStorage(), clock: { now: 1000 }, attr: { v: '0.15.49' } };
+  const site = { type: 'text', value: 'example.com', dataset: {} };
+  const p = installReturnPage({ ...tab, inputs: [site] });
+  p.click();
+  p.away();
+  p.away();
+  assert.equal(p.calls.reload, 0);
+  assert.equal(p.nodes['us-reload-banner'].hidden, false);
+  site.value = ''; // 按了加入（或清掉）
+  p.away();
+  assert.equal(p.calls.reload, 1, '存好後離開再回來 → 重載');
+  const rec = JSON.parse(tab.storage.mem[run({ vars: ['INSTALL_WAIT_KEY'] }, 'INSTALL_WAIT_KEY')]);
+  assert.equal(rec.reloads, 1, '擋下的兩次不算進重載次數');
+  assert.equal(rec.from, '0.15.49');
+});
+
+test('裝完腳本回來：hasUnsavedEdits() 的選擇器對得上頁面上真的欄位', () => {
+  const src = extractFn('hasUnsavedEdits');
+  const m = src.match(/querySelectorAll\('([^']+)'\)/);
+  assert.ok(m, '找不到 hasUnsavedEdits() 的選擇器');
+  const parts = m[1].split(',').map((s) => s.trim());
+  const matches = (tag, sel) => {
+    const p = sel.match(/^([a-z]+)((?:\.[\w-]+)*)((?:\[[\w-]+="[^"]*"\])*)$/);
+    assert.ok(p, `看不懂的選擇器：${sel}`);
+    if (!new RegExp(`^<${p[1]}\\b`).test(tag)) return false;
+    const cls = (attrOf(tag, 'class') || '').split(/\s+/);
+    if (!p[2].split('.').filter(Boolean).every((c) => cls.includes(c))) return false;
+    return [...p[3].matchAll(/\[([\w-]+)="([^"]*)"\]/g)].every((a) => attrOf(tag, a[1]) === a[2]);
+  };
+  const inputs = [...markup.matchAll(/<input\b[^>]*>/g)].map((x) => x[0]);
+  const covered = (tag) => parts.some((s) => matches(tag, s));
+  const hasClass = (tag, c) => (attrOf(tag, 'class') || '').split(/\s+/).includes(c);
+  // 6 個網站清單輸入框：type="text" 且有 imt-input，選擇器選得到；type="text" 的也只有它們（hasUnsavedEdits 對 text 只看有沒有打字）
+  const site = inputs.filter((tag) => /(^|-)site-input$/.test(attrOf(tag, 'id') || ''));
+  assert.equal(site.length, 6);
+  for (const tag of site) {
+    assert.equal(attrOf(tag, 'type'), 'text', tag);
+    assert.ok(hasClass(tag, 'imt-input'), tag);
+    assert.ok(covered(tag), `選擇器選不到 ${tag}`);
+  }
+  assert.deepEqual(inputs.filter((tag) => attrOf(tag, 'type') === 'text'), site);
+  // 數字欄位：每個 imt-num 都是 type="number"，都選得到
+  const nums = inputs.filter((tag) => hasClass(tag, 'imt-num'));
+  assert.ok(nums.length >= 20, '數字欄位數量異常少');
+  for (const tag of nums) { assert.equal(attrOf(tag, 'type'), 'number', tag); assert.ok(covered(tag), tag); }
+  assert.deepEqual(inputs.filter((tag) => attrOf(tag, 'type') === 'number'), nums, 'type="number" 的都要有 imt-num');
+  // 顏色欄位：兩個，type="color"，都選得到
+  const colors = inputs.filter((tag) => hasClass(tag, 'imt-color'));
+  assert.equal(colors.length, 2);
+  for (const tag of colors) { assert.equal(attrOf(tag, 'type'), 'color', tag); assert.ok(covered(tag), tag); }
+  // 選擇器沒選到的只有快取搜尋框，它另外用 $('ce-q') 檢查
+  assert.deepEqual(inputs.filter((tag) => !covered(tag)).map((tag) => attrOf(tag, 'id')), ['ce-q']);
+  assert.equal(attrOf(markupTag('ce-q'), 'type'), 'search');
+  assert.match(src, /\$\('ce-q'\)/);
+  // 頁面上固定的文字框只有詞彙表（快取編輯器的文字框是動態產生的，由 ce.editing 判斷）
+  assert.deepEqual([...markup.matchAll(/<textarea\b[^>]*>/g)].map((x) => attrOf(x[0], 'id')), ['m-plamo-gl-text']);
+  assert.match(src, /\$\('m-plamo-gl-text'\)/);
+  assert.match(src, /ce\.editing/);
+});
+
+test('裝完腳本回來：安裝按鈕與提示的標記；提示是 role="status" aria-live="polite"；全域提示在每個分頁之外；頁面腳本執行時就綁好', () => {
+  const scriptPath = run({ vars: ['USERSCRIPT_PATH'] }, 'USERSCRIPT_PATH');
+  for (const id of ['gs-us-install', 'us-install']) assert.equal(attrOf(markupTag(id), 'href'), scriptPath, `${id} 指向 USERSCRIPT_PATH`);
+  const hintIds = run({ vars: ['INSTALL_HINT_IDS'] }, 'INSTALL_HINT_IDS');
+  assert.deepEqual([...hintIds].sort(), ['gs-us-reload', 'us-reload', 'us-reload-banner']);
+  for (const id of hintIds) {
+    const tag = markupTag(id);
+    assert.match(tag, /\shidden[\s>]/, `${id} 一開始隱藏`);
+    assert.equal(attrOf(tag, 'role'), 'status', id);
+    assert.equal(attrOf(tag, 'aria-live'), 'polite', id);
+  }
+  for (const id of ['gs-us-reload', 'us-reload']) assert.equal(attrOf(markupTag(id), 'data-i18n'), 'us.reloadHint');
+  // 全域提示緊接在上方橘色提示之後、第一個分頁之前（不在任何分頁裡），文字同一個鍵
+  const iOut = markup.indexOf('id="us-outdated"');
+  const iBanner = markup.indexOf('id="us-reload-banner"');
+  const iFirstPage = markup.indexOf('class="imt-page"');
+  assert.ok(iOut > 0 && iBanner > iOut && iBanner < iFirstPage, '全域提示在 #us-outdated 之後、分頁之前');
+  assert.match(markup.slice(iBanner, markup.indexOf('</div>', iBanner)), /data-i18n="us\.reloadHint"/);
+  for (const lang of LANGS) assert.ok(typeof I18N[lang]['us.reloadHint'] === 'string' && I18N[lang]['us.reloadHint'].trim(), `${lang} 缺 us.reloadHint`);
+  assert.match(extractFn('bindInstallReturn'), /location\.reload\(\);/, '照原網址（含 #分頁）重載');
+  assert.doesNotMatch(extractFn('bindInstallReturn'), /localStorage|GM_|addEventListener\('(blur|focus)'/);
+  assert.match(mainCode, /\n  bindInstallReturn\(\);\n/);
+});
+
+test('裝完腳本回來：說明改成回到這一頁會自己更新，並留著「沒有更新就重新整理」的退路', () => {
+  const auto = { 'zh-TW': /回到這一頁，畫面會自己更新/, en: /come back to this page and it updates by itself|come back to this page: it updates by itself/, ja: /このページに戻ると、?表示が自動で更新され/ };
+  const fallback = { 'zh-TW': /沒有更新的話，請重新整理這一頁/, en: /[Ii]f it doesn't, reload this page/, ja: /更新されない場合は、このページを再読み込みしてください/ };
+  for (const lang of LANGS) {
+    for (const k of ['us.notDetected', 'gs.s3Desc']) {
+      assert.match(I18N[lang][k], auto[lang], `${lang} ${k}`);
+      assert.match(I18N[lang][k], fallback[lang], `${lang} ${k}`);
+      assert.ok(I18N[lang][k].search(auto[lang]) < I18N[lang][k].search(fallback[lang]), `${lang} ${k}：退路接在後面`);
+    }
+  }
+});
+
 test('字幕預覽：示範句涵蓋每個目標語言、三種介面語言的值相同；原文行標 lang="ja" 並用日文字體在前的字體', () => {
   const fallback = run({ vars: ['TARGET_LANG_FALLBACK'] }, 'TARGET_LANG_FALLBACK');
   const tags = run({ vars: ['PREVIEW_LANG_TAG'] }, 'PREVIEW_LANG_TAG');

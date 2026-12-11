@@ -686,6 +686,11 @@
         <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
         <span><span id="us-outdated-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
       </div>
+      <!-- 按過安裝腳本的連結、回來時這一頁有還沒存的內容而沒有自動重新載入：每個分頁上方都看得到（bindInstallReturn()） -->
+      <div class="imt-banner" id="us-reload-banner" role="status" aria-live="polite" hidden>
+        <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+        <span data-i18n="us.reloadHint"></span>
+      </div>
 
       <!-- ========== 開始使用（plans/imt-lite-dist-stage3.md 3c） ==========
            四步：裝 Tampermonkey → 允許使用者指令碼 → 裝腳本 → 選引擎。第 3 步跟著 <html data-imt-userscript>、第 4 步跟著 /api/status 的隔離自檢
@@ -719,6 +724,7 @@
                 <div class="imt-row-title imt-gs-head"><span class="imt-model-dot" aria-hidden="true">3</span><span data-i18n="gs.s3Title"></span><span class="imt-badge is-ok" id="gs-s3-ok" data-i18n="gs.stepDone" hidden></span></div>
                 <div class="imt-row-desc" data-i18n="gs.s3Desc"></div>
                 <div class="imt-badge imt-gs-state is-wait" id="gs-us-state"></div>
+                <div class="imt-row-desc" id="gs-us-reload" role="status" aria-live="polite" data-i18n="us.reloadHint" hidden></div>
                 <div class="imt-row-desc" id="gs-auto-state"></div>
                 <div class="imt-row-desc" data-i18n="gs.autoHow"></div>
               </div>
@@ -1895,6 +1901,7 @@
                 <div class="imt-row-title" id="lbl-us" data-i18n="us.title"></div>
                 <div class="imt-row-desc" id="us-state"></div>
                 <div class="imt-row-desc" id="us-help" data-i18n="us.help"></div>
+                <div class="imt-row-desc" id="us-reload" role="status" aria-live="polite" data-i18n="us.reloadHint" hidden></div>
               </div>
               <div class="imt-row-ctl">
                 <a class="imt-btn" id="us-install" href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.install"></a>
@@ -2346,7 +2353,8 @@
       "us.help": "需要先在瀏覽器安裝 Tampermonkey。按下按鈕後 Tampermonkey 會開啟確認頁，按「安裝」即可。",
       "us.install": "安裝／更新腳本",
       "us.installed": "已安裝 {v}",
-      "us.notDetected": "未偵測到（裝好後重新整理這一頁）",
+      "us.notDetected": "未偵測到（裝好後回到這一頁，畫面會自己更新；沒有更新的話，請重新整理這一頁）",
+      "us.reloadHint": "這一頁有還沒存的內容或正在看的搜尋結果，所以沒有自動更新。處理好之後請自己重新整理這一頁，才會顯示新裝的腳本版本。",
       "us.update": "有新版 {latest}（目前 {current}）",
       "us.autoUpdate": "已安裝 {current}；大多數網站會自動更新到 {latest}（這個設定頁與 X 等禁止動態執行的網站只會用安裝的版本）",
       "us.newer": "已安裝 {current}（伺服器上的是 {latest}）",
@@ -2525,7 +2533,7 @@
       "gs.s2Title": "打開「允許使用者指令碼」",
       "gs.s2Desc": "Edge 與 Chrome 要另外允許 Tampermonkey 執行腳本，沒打開的話腳本裝了也不會動。在網址列輸入 edge://extensions（Chrome 是 chrome://extensions）打開擴充功能頁，在 Tampermonkey 按「詳細資料」，打開「允許使用者指令碼」。找不到這個開關時，改成打開擴充功能頁上的「開發人員模式」。",
       "gs.s3Title": "安裝腳本",
-      "gs.s3Desc": "按右邊的按鈕，Tampermonkey 會開一頁確認畫面，按「安裝」。裝好後重新整理這一頁，下面會顯示安裝的版本。",
+      "gs.s3Desc": "按右邊的按鈕，Tampermonkey 會開一頁確認畫面，按「安裝」。裝好後回到這一頁，畫面會自己更新，下面會顯示安裝的版本；沒有更新的話，請重新整理這一頁。",
       "gs.autoOn": "伺服器更新之後，大多數網站上的腳本會自動換成和伺服器同一版，不用重裝；這個設定頁與 X 等不允許動態執行程式的網站只用安裝的那一版，要重新安裝才會換。",
       "gs.autoOff": "腳本自動更新目前關著：伺服器更新之後，請回到這裡重新安裝腳本（或等 Tampermonkey 自己定期檢查更新）。",
       "gs.autoHow": "自動更新的開關不在設定頁上，在設定檔 config.json 的 \"userscriptAutoUpdate\"（true＝開、false＝關）：先在右下角的 imt-lite 圖示選「停止」，用記事本改好存檔，再選「啟動」。設定檔在 %LOCALAPPDATA%\\imt-lite\\data\\；從原始碼執行時在 imt-lite 資料夾裡。",
@@ -3272,7 +3280,8 @@
       "us.help": "Install Tampermonkey in your browser first. The button opens a Tampermonkey confirmation page; click Install there.",
       "us.install": "Install / update script",
       "us.installed": "Installed: {v}",
-      "us.notDetected": "Not detected (reload this page after installing)",
+      "us.notDetected": "Not detected (after installing, come back to this page and it updates by itself; if it doesn't, reload this page)",
+      "us.reloadHint": "This page has unsaved changes or search results you're viewing, so it didn't update by itself. When you're done, reload this page to see the newly installed script version.",
       "us.update": "Update available: {latest} (current {current})",
       "us.autoUpdate": "Installed: {current}; most sites update automatically to {latest} (this settings page and sites that block dynamic code, such as X, use only the installed version)",
       "us.newer": "Installed: {current} (server has {latest})",
@@ -3451,7 +3460,7 @@
       "gs.s2Title": "Turn on \"Allow user scripts\"",
       "gs.s2Desc": "Edge and Chrome need an extra permission before Tampermonkey can run scripts; without it the script installs but does nothing. Type edge://extensions (chrome://extensions in Chrome) in the address bar, click \"Details\" on Tampermonkey, and turn on \"Allow user scripts\". If there's no such switch, turn on \"Developer mode\" on the extensions page instead.",
       "gs.s3Title": "Install the script",
-      "gs.s3Desc": "Click the button on the right. Tampermonkey opens a confirmation page; click Install there. Then reload this page and the installed version shows below.",
+      "gs.s3Desc": "Click the button on the right. Tampermonkey opens a confirmation page; click Install there. Then come back to this page: it updates by itself and the installed version shows below. If it doesn't, reload this page.",
       "gs.autoOn": "When the server is updated, the script on most sites switches to the same version automatically, with no reinstall. This settings page and sites that don't allow running downloaded code (such as X) only use the installed version and need a reinstall.",
       "gs.autoOff": "Automatic script updates are off: after the server is updated, come back here and reinstall the script (or wait for Tampermonkey's own periodic update check).",
       "gs.autoHow": "The switch isn't on the settings page; it's \"userscriptAutoUpdate\" in the settings file config.json (true = on, false = off). Choose \"停止\" (Stop) on the imt-lite tray icon, edit and save the file in Notepad, then choose \"啟動\" (Start). The file is in %LOCALAPPDATA%\\imt-lite\\data\\; when running from source it's in the imt-lite folder.",
@@ -4198,7 +4207,8 @@
       "us.help": "先にブラウザに Tampermonkey をインストールしてください。ボタンを押すと Tampermonkey の確認ページが開くので、「インストール」を押します。",
       "us.install": "インストール／更新",
       "us.installed": "インストール済み {v}",
-      "us.notDetected": "検出されません（インストール後にこのページを再読み込みしてください）",
+      "us.notDetected": "検出されません（インストール後にこのページに戻ると、表示が自動で更新されます。更新されない場合は、このページを再読み込みしてください）",
+      "us.reloadHint": "このページに未保存の内容または表示中の検索結果があるため、自動では更新しませんでした。作業が終わったらこのページを再読み込みすると、新しくインストールしたスクリプトのバージョンが表示されます。",
       "us.update": "新しいバージョン {latest} があります（現在 {current}）",
       "us.autoUpdate": "インストール済み {current}。ほとんどのサイトでは {latest} に自動更新されます（この設定ページと、X など動的実行を禁止しているサイトではインストールしたバージョンだけが使われます）",
       "us.newer": "インストール済み {current}（サーバー上は {latest}）",
@@ -4377,7 +4387,7 @@
       "gs.s2Title": "「ユーザー スクリプトを許可する」をオンにする",
       "gs.s2Desc": "Edge と Chrome では、Tampermonkey がスクリプトを実行するのに別途許可が必要です。オフのままだとスクリプトを入れても動きません。アドレスバーに edge://extensions（Chrome は chrome://extensions）と入力して拡張機能ページを開き、Tampermonkey の「詳細」を押して「ユーザー スクリプトを許可する」をオンにします。このスイッチが見当たらない場合は、拡張機能ページの「デベロッパー モード」をオンにしてください。",
       "gs.s3Title": "スクリプトをインストール",
-      "gs.s3Desc": "右のボタンを押すと Tampermonkey の確認ページが開くので、「インストール」を押します。インストール後にこのページを再読み込みすると、下にインストールしたバージョンが表示されます。",
+      "gs.s3Desc": "右のボタンを押すと Tampermonkey の確認ページが開くので、「インストール」を押します。インストール後にこのページに戻ると表示が自動で更新され、下にインストールしたバージョンが表示されます。更新されない場合は、このページを再読み込みしてください。",
       "gs.autoOn": "サーバーが更新されると、ほとんどのサイトではスクリプトが自動でサーバーと同じバージョンに切り替わり、入れ直しは不要です。この設定ページと、X などダウンロードしたコードの実行を許可しないサイトではインストールしたバージョンだけが動くため、入れ直しが必要です。",
       "gs.autoOff": "スクリプトの自動更新は現在オフです。サーバーを更新したら、ここに戻ってスクリプトを入れ直してください（または Tampermonkey 自身の定期的な更新チェックを待ちます）。",
       "gs.autoHow": "自動更新のスイッチは設定ページにはなく、設定ファイル config.json の \"userscriptAutoUpdate\" です（true＝オン、false＝オフ）。タスクトレイの imt-lite アイコンで「停止」を選び、メモ帳で書き換えて保存してから「啟動」（起動）を選びます。設定ファイルは %LOCALAPPDATA%\\imt-lite\\data\\ にあります。ソースコードから実行している場合は imt-lite フォルダーの中です。",
@@ -6838,6 +6848,104 @@
   if (typeof MutationObserver === 'function') {
     new MutationObserver(renderUserscript).observe(document.documentElement, { attributes: true, attributeFilter: ['data-imt-userscript', 'data-imt-shell'] });
   }
+
+  // 裝完腳本回來就重新載入：已載入的這一頁跑的還是舊的那一份腳本，屬性不會變；新版要重新載入才會注入。
+  // 按過安裝腳本的連結（開始使用第 3 步、伺服器分頁，以及各處的「重新安裝腳本」）→ 在 sessionStorage 記一筆「還在等」：
+  // 按下當時安裝的版本、按下的時間、已經自動重載幾次。之後設定頁變成看不見、再變回看得見（從 Tampermonkey 的分頁回來）就重新載入，
+  // 次數加一；新的一頁回來時若安裝的版本和按下當時不同＝裝好了，清掉紀錄、不再重載；一樣就繼續等下一次回來（使用者可能只是先回來看一眼）。
+  // 只認 visibilitychange：視窗失焦再聚焦（點網址列、開 DevTools、Alt+Tab）不算離開，中鍵或 Ctrl＋點在背景開分頁時才不會太早重載。
+  // 所以確認頁若以獨立視窗開啟、設定頁一直看得見，就不會自動重載，靠說明文字的「沒有更新的話，請重新整理這一頁」。
+  // 有改了還沒存的內容時不重載：照屬性重畫一次，顯示提示（上方全域一則＋兩個安裝按鈕旁），紀錄照留、不算次數，存好後再離開回來照樣重載。
+  // sessionStorage 不能用時只記在這一頁的記憶體：這一頁回來重載一次，重載後就不再等。
+  // location.reload() 照原網址（含 #分頁）重載、連的是同一個埠；語言與主題在伺服器設定、「開始使用」的完成標記在 localStorage，都不受影響
+  var USERSCRIPT_PATH = '/userscript/translate.user.js';
+  var INSTALL_WAIT_KEY = 'imt-lite.installWait';
+  // 按下後多久之內還算「使用者大概還在裝」：防的是隔很久之後（早就不裝了、或另有別的事切走又切回）突然重新載入
+  var INSTALL_WAIT_MS = 10 * 60 * 1000;
+  // 同一次按下最多自動重載幾次：防的是版本一直不變（取消安裝、裝的是同一版、腳本被停用）時每回來一次就重載、沒完沒了
+  var INSTALL_WAIT_MAX_RELOADS = 3;
+  var INSTALL_HINT_IDS = ['us-reload-banner', 'gs-us-reload', 'us-reload'];
+  // 左鍵、Enter、Ctrl／Shift＋點都是 click；中鍵開新分頁是 auxclick（button 1）。Alt＋點是下載、不開分頁，不算。
+  // 右鍵選單「在新分頁開啟」與拖曳連結收不到
+  function isInstallClick(e) {
+    if (e.type === 'auxclick' && e.button !== 1) return false;
+    if (e.altKey) return false;
+    var a = e.target && typeof e.target.closest === 'function' ? e.target.closest('a') : null;
+    return !!a && a.getAttribute('href') === USERSCRIPT_PATH;
+  }
+  // sessionStorage 裡的紀錄 → { from, at, reloads }；格式不對、過期（或時鐘倒退）、次數到上限 → null
+  function parseInstallWait(raw, now) {
+    var r = null;
+    try { r = JSON.parse(raw); } catch (e) { return null; }
+    if (!r || typeof r !== 'object' || typeof r.from !== 'string' || typeof r.at !== 'number' || typeof r.reloads !== 'number') return null;
+    if (!(now - r.at >= 0 && now - r.at <= INSTALL_WAIT_MS)) return null;
+    if (!(r.reloads >= 0 && r.reloads < INSTALL_WAIT_MAX_RELOADS)) return null;
+    return { from: r.from, at: r.at, reloads: r.reloads };
+  }
+  // 改了還沒存（重新載入會弄丟的）：還有存檔在排隊或送出中；快取編輯器開著（含儲存／刪除中）；快取的搜尋框有字、或按過「載入更多」；
+  // 詞彙表文字框和上次畫進去的不同；網站清單的輸入框打了字還沒按加入；數字或顏色欄位和上次同步的值不同（還沒觸發 change，例如中鍵點連結時焦點沒離開欄位）。
+  // 快取分頁只讀它的狀態（ce.editing、ce.offset、#ce-q）
+  function hasUnsavedEdits() {
+    if (savesPending > 0) return true;
+    if (ce.editing) return true;
+    if (ce.offset > CE_PAGE) return true;
+    var q = $('ce-q');
+    if (q && q.value.trim() !== '') return true;
+    var gl = $('m-plamo-gl-text');
+    if (gl && gl.value !== (gl.dataset.synced || '')) return true;
+    return Array.prototype.some.call(document.querySelectorAll('input.imt-input[type="text"], input.imt-num, input.imt-color'), function (n) {
+      if (n.type === 'text') return n.value.trim() !== '';
+      return typeof n.dataset.synced === 'string' && n.value !== n.dataset.synced; // 沒同步過（該功能這台伺服器沒有）的欄位不算
+    });
+  }
+  function bindInstallReturn() {
+    var wait = null;
+    var left = false;
+    function installed() {
+      return validScriptVersion(document.documentElement.getAttribute('data-imt-userscript')) || '';
+    }
+    // 記憶體一律跟著改；sessionStorage 能寫就寫（不能寫＝只有這一頁記得）
+    function keep(r) {
+      wait = r;
+      try {
+        if (r) sessionStorage.setItem(INSTALL_WAIT_KEY, JSON.stringify(r));
+        else sessionStorage.removeItem(INSTALL_WAIT_KEY);
+      } catch (e) { /* 只記在記憶體 */ }
+    }
+    function showHints(on) {
+      INSTALL_HINT_IDS.forEach(function (id) { $(id).hidden = !on; });
+    }
+    function onBack() {
+      if (!wait) return;
+      // 版本在這裡才比：頁面腳本執行時腳本可能還沒寫屬性，離開再回來時早就寫好了
+      if (installed() !== wait.from || !parseInstallWait(JSON.stringify(wait), Date.now())) {
+        keep(null);
+        showHints(false);
+        return;
+      }
+      if (hasUnsavedEdits()) {
+        showHints(true);
+        renderUserscript();
+        return;
+      }
+      keep({ from: wait.from, at: wait.at, reloads: wait.reloads + 1 });
+      location.reload();
+    }
+    try { wait = parseInstallWait(sessionStorage.getItem(INSTALL_WAIT_KEY), Date.now()); } catch (e) { wait = null; }
+    if (!wait) keep(null); // 過期、到上限或看不懂的紀錄清掉
+    function onLinkClick(e) {
+      if (isInstallClick(e)) keep({ from: installed(), at: Date.now(), reloads: 0 });
+    }
+    document.addEventListener('click', onLinkClick, true);
+    document.addEventListener('auxclick', onLinkClick, true);
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) { left = true; return; }
+      var back = left;
+      left = false;
+      if (back) onBack();
+    });
+  }
+  bindInstallReturn();
 
   /* ================= 開始使用（安裝引導，plans/imt-lite-dist-stage3.md 3c） ================= */
   // 第一次打開才自動帶過來：這個瀏覽器沒按過「完成」，而且網址沒有指定分頁（帶著 #env 之類連過來的照指定）
