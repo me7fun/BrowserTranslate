@@ -10,6 +10,12 @@
 //   QZCTXBAD prompt 裡帶了上下文（不只一段 input）就回空白，沒帶才正常（測「上下文帶壞時不帶上下文重試」）
 //   QZCRASH  直接以 1 結束（測崩潰）
 //   QZ500    回 HTTP 500
+//   譯文檢查（plans/imt-lite-plamo-quality.md 包 2；原文要另外帶平假名，檢查的原文條件才會成立，例：QZCOPYこれはテストです）：
+//   QZCOPY    content＝原文原樣（照抄）
+//   QZKANA    content＝`譯:` 加一段固定的平假名句（殘留平假名）
+//   QZKANACTX prompt 裡帶了上下文才回上面那段平假名句，沒帶就回固定的 `譯:已翻好`（測「判壞後不帶上下文重試成功」）
+//   QZFFFD    content＝`譯:\uFFFD<原文>`（亂碼）
+//   QZREP     content＝`譯:` 加「我」× 12（短迴圈重複）
 //   其他     content = `譯:<原文>`（後面故意接一個 <|plamo:tag|> 測截掉停止字串），stop_type 'eos'
 //   FAKE_LLAMA_LIMIT_CHARS 有設且原文超過這麼多字 → stop_type 'limit'（測長段落要先切句、切不夠就明確失敗）
 // 環境變數：
@@ -99,6 +105,12 @@ const server = http.createServer((req, res) => {
         log({ kind: 'done', text, startedAt, endedAt: Date.now(), active: activeAtStart });
         release();
         if (text.includes('QZEMPTY') || (text.includes('QZCTXBAD') && inputs > 1)) return send(res, 200, { content: '  ', stop_type: 'eos' });
+        const KANA_LINE = '譯:これはまだ日本語のままです';
+        if (text.includes('QZCOPY')) return send(res, 200, { content: text, stop_type: 'eos' });
+        if (text.includes('QZKANACTX')) return send(res, 200, { content: inputs > 1 ? KANA_LINE : '譯:已翻好', stop_type: 'eos' });
+        if (text.includes('QZKANA')) return send(res, 200, { content: KANA_LINE, stop_type: 'eos' });
+        if (text.includes('QZFFFD')) return send(res, 200, { content: `譯:\uFFFD${text}`, stop_type: 'eos' });
+        if (text.includes('QZREP')) return send(res, 200, { content: `譯:${'我'.repeat(12)}`, stop_type: 'eos' });
         if (text.includes('QZLIMIT')) return send(res, 200, { content: `譯:${text}…`, stop_type: 'limit' });
         if (env.FAKE_LLAMA_LIMIT_CHARS && text.length > Number(env.FAKE_LLAMA_LIMIT_CHARS)) return send(res, 200, { content: `譯:${text.slice(0, 5)}`, stop_type: 'limit' });
         const head = env.FAKE_LLAMA_ECHO_MODEL ? `譯[${argValue('-m')}]:` : '譯:';

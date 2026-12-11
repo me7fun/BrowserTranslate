@@ -432,11 +432,12 @@ test('快速模式（HTTP）：設定已是 plamo → 伺服器啟動就載入�
   assert.ok(['loading', 'ready'].includes(st.json.state), st.json.state);
   const id = st.json.sessionId;
   await s.waitReady(id);
-  await s.chunk(id, 0, SPEECH('スパチャありがとう'));
+  // 原文的平假名不多（片假名寫）：假替身的回聲譯文才不會被譯文檢查判成殘留平假名（plans/imt-lite-plamo-quality.md）
+  await s.chunk(id, 0, SPEECH('スパチャアリガトウ'));
   await s.chunk(id, 1, SILENCE());
   let got;
   await until(async () => { got = (await s.poll(id, 0)).json; return got.items.length === 1; }, 'item');
-  assert.deepEqual(got.items[0], { id: 1, src: 'スパチャありがとう', dst: '譯:スパチャありがとう', lang: 'ja', skipped: false, error: null, audioMs: 500 });
+  assert.deepEqual(got.items[0], { id: 1, src: 'スパチャアリガトウ', dst: '譯:スパチャアリガトウ', lang: 'ja', skipped: false, error: null, audioMs: 500 });
   assert.deepEqual(Object.keys(got).sort(), ['cursor', 'device', 'droppedMs', 'errorCode', 'items', 'state', 'whisperState'], '/poll 形狀不變');
   assert.equal(s.claudeRows().filter((r) => r.kind === 'live').length, 0, '沒有開常駐 claude');
   const status = await s.req({ path: '/api/status', headers: s.auth() });

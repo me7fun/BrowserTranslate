@@ -65,6 +65,18 @@ test('Google：快取命中不送；全部命中 cached:true；和 Claude 的快
   assert.equal(calls.length, 1);
 });
 
+test('Google：PLaMo 的譯文檢查不經過這條路徑（plans/imt-lite-plamo-quality.md）——照抄日文、殘留平假名的譯文照常回、照常寫快取；快取裡同樣的譯文照常命中', async () => {
+  const google = { translateBatch: async (texts) => texts.map((t) => (t === 'これはテストです' ? t : `今天は${t}ですね`)) };
+  const { deps, sets, store } = makeDeps({ google });
+  const items = [{ id: 'a', text: 'これはテストです' }, { id: 'b', text: 'いい天気' }];
+  const out = await translateWebpage({ targetLang: 'zh-TW', items }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'a', text: 'これはテストです' }, { id: 'b', text: '今天はいい天気ですね' }]);
+  assert.equal(sets.length, 2, '兩段都寫快取');
+  store.set(paragraphKey({ model: 'google', targetLang: 'zh-TW', text: 'ありがとう' }), 'ありがとう');
+  const hit = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'c', text: 'ありがとう' }] }, deps).promise;
+  assert.deepEqual([hit.cached, hit.items], [true, [{ id: 'c', text: 'ありがとう' }]]);
+});
+
 const H = (n, s) => `<a i=${n}>${s}</a>`;
 
 test('Google：帶標記的段落用 html 送（⟦k⟧ → <a i=k>）；標記合格寫快取；不合格（例如依語序重排）→ fallback、不寫快取、log 記 markFail', async () => {

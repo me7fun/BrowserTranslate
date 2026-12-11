@@ -195,10 +195,11 @@ test('Claude 隔離自檢不通過：PLaMo 路徑（網頁、反白、輸入框�
 });
 
 test('修訂 7 反白（PLaMo）：一般翻譯與單字（字典查詢）都回 { kind:"text", translation, dictionary:false }；串流 start／poll 一次回終結結果；快取鍵不含 context、思考開關', async (t) => {
+  // 原文不用平假名多的句子：假替身的回聲譯文（譯:＋原文）會被譯文檢查判成殘留平假名（那條另有測試）
   const s = await startServer(t, { settings: ALL_PLAMO });
-  const a = await s.post('/translate/selection', { text: '今日は良い天気です', context: '今日は良い天気です。散歩しよう。' });
+  const a = await s.post('/translate/selection', { text: '今日の天気', context: '今日の天気。散歩シヨウ。' });
   assert.equal(a.status, 200, a.text);
-  assert.deepEqual(a.json, { kind: 'text', translation: '譯:今日は良い天気です', dictionary: false });
+  assert.deepEqual(a.json, { kind: 'text', translation: '譯:今日の天気', dictionary: false });
   const w = await s.post('/translate/selection', { text: '猫' });
   assert.deepEqual(w.json, { kind: 'text', translation: '譯:猫', dictionary: false }, '單字也不給 reading／senses');
   assert.equal(s.claudeTranslations().length, 0);
@@ -212,19 +213,19 @@ test('修訂 7 反白（PLaMo）：一般翻譯與單字（字典查詢）都回
   }
   assert.deepEqual(result, { kind: 'text', translation: '譯:犬が走る', dictionary: false });
   // 快取：鍵是 model plamo＋指紋、沒有 context；存的是 { kind, translation }
-  const key = selection.selectionCacheKey({ model: 'plamo', targetLang: 'zh-TW', text: '今日は良い天気です', plamoGlossary: glossaryFingerprint(s.srv.store.get()) });
-  assert.deepEqual((await s.srv.cache.get(key)).data, { kind: 'text', translation: '譯:今日は良い天気です' });
+  const key = selection.selectionCacheKey({ model: 'plamo', targetLang: 'zh-TW', text: '今日の天気', plamoGlossary: glossaryFingerprint(s.srv.store.get()) });
+  assert.deepEqual((await s.srv.cache.get(key)).data, { kind: 'text', translation: '譯:今日の天気' });
   assert.equal((await s.put({ selection: { thinking: true } })).status, 200);
-  const again = await s.post('/translate/selection', { text: '今日は良い天気です', context: '別の段落' });
+  const again = await s.post('/translate/selection', { text: '今日の天気', context: '別の段落' });
   assert.equal(again.headers['x-cache'], 'HIT');
   assert.equal(again.json.dictionary, false);
 });
 
 test('輸入框（PLaMo）：回 { translation, sameLang }；不寫快取、不記紀錄；目標語言照請求', async (t) => {
   const s = await startServer(t, { settings: ALL_PLAMO });
-  const r = await s.post('/translate/input', { text: 'こんにちは', targetLang: 'en' });
+  const r = await s.post('/translate/input', { text: 'コンニチハ', targetLang: 'en' });   // 片假名：回聲譯文不會被判殘留平假名
   assert.equal(r.status, 200, r.text);
-  assert.deepEqual(r.json, { translation: '譯:こんにちは', sameLang: false });
+  assert.deepEqual(r.json, { translation: '譯:コンニチハ', sameLang: false });
   assert.ok(s.completions()[0].prompt.endsWith('<|plamo:val|>en<|plamo:msg|>'));
   assert.equal((await s.srv.cache.getStats()).files, 0, '不落地');
   assert.equal(s.srv.history.list().length, 0);
@@ -320,7 +321,8 @@ test('修訂 3 斷線取消：網頁一批第一段還在跑時用戶端斷線 �
 
 test('修訂 9／修訂 4 伺服器上限：網頁 60 段共 20000 字、單段 4000 字（切句後全部送完）、反白與輸入框各 2000 字、字幕 600 句都完整翻完，不截斷', async (t) => {
   const s = await startServer(t, { settings: { ...ALL_PLAMO, timeouts: { webpage: 120, subtitles: 180 } } });
-  const para = (i) => `第${i}段。${'あいうえおかきくけこ。'.repeat(30)}`.slice(0, 333);
+  // 原文用片假名、漢字寫：假替身的回聲譯文（譯:＋原文）平假名多的話會被譯文檢查判壞（這則測的是長度上限）
+  const para = (i) => `第${i}段。${'アイウエオカキクケコ。'.repeat(30)}`.slice(0, 333);
   const items = Array.from({ length: 60 }, (_, i) => ({ id: i, text: `${para(i)}${i < 20 ? 'x' : ''}` }));
   assert.ok(items.reduce((n, it) => n + it.text.length, 0) <= 20000);
   let r = await s.post('/translate/webpage', { items });
@@ -328,7 +330,7 @@ test('修訂 9／修訂 4 伺服器上限：網頁 60 段共 20000 字、單段 
   assert.equal(r.json.items.length, 60);
   assert.ok(r.json.items.every((it, i) => it.text === `譯:${items[i].text}`), '60 段都翻完（每段不超過 400 字，一段一次）');
   // 單段 4000 字：切成每段不超過 400 字逐段送，接回後原文每個字都在
-  const big = Array.from({ length: 500 }, (_, i) => `文${String(i).padStart(3, '0')}を書いた。`).join('').slice(0, 4000);
+  const big = Array.from({ length: 500 }, (_, i) => `文${String(i).padStart(3, '0')}ヲ書イタ。`).join('').slice(0, 4000);
   assert.equal(big.length, 4000);
   const before = s.completions().length;
   r = await s.post('/translate/webpage', { items: [{ id: 'big', text: big }] });
@@ -337,7 +339,7 @@ test('修訂 9／修訂 4 伺服器上限：網頁 60 段共 20000 字、單段 
   assert.ok(sent.length >= 10, `切成 ${sent.length} 段`);
   assert.equal(r.json.items[0].text.replace(/譯:/g, ''), big, '接回後與原文相同（假替身只加「譯:」）');
   // 反白、輸入框 2000 字
-  const t2000 = '本日は晴天なり。'.repeat(250).slice(0, 2000);
+  const t2000 = '本日ハ晴天ナリ。'.repeat(250).slice(0, 2000);
   r = await s.post('/translate/selection', { text: t2000 });
   assert.equal(r.status, 200, r.text);
   assert.equal(r.json.translation.replace(/譯:/g, ''), t2000);
@@ -549,4 +551,67 @@ test('A12 懸浮球面板換網頁模型：meta.webpageModels 依 PLaMo 檔案�
   assert.equal(r.status, 200, r.text);
   assert.deepEqual([disk(s).models.webpage, disk(s).general.targetLang], ['haiku', 'ja']);
   await until(() => llamaKids(s) === 0, '改走 → 倒數後釋放');
+});
+
+// ---------------------------------------------------------------------------
+// 譯文檢查（plans/imt-lite-plamo-quality.md 包 2）：假替身一般回「譯:<原文>」，原文平假名夠多時譯文就「殘留平假名」
+// ---------------------------------------------------------------------------
+
+test('品質重現：網頁段落「これはテストです」→ 譯文殘留平假名被判壞 → 那段 fallback:true、文字＝原文、不寫快取；同批的好段照常寫快取', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const r = await s.post('/translate/webpage', { targetLang: 'zh-TW', items: [{ id: 1, text: 'これはテストです' }, { id: 2, text: '好段' }] });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json.items, [{ id: 1, text: 'これはテストです', fallback: true }, { id: 2, text: '譯:好段' }]);
+  const fp = glossaryFingerprint(s.srv.store.get());
+  assert.equal(await s.srv.cache.get(webpage.paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: 'これはテストです', plamoGlossary: fp })), null, '壞譯文不寫快取');
+  assert.ok(await s.srv.cache.get(webpage.paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: '好段', plamoGlossary: fp })));
+  assert.equal(s.completions().length, 2, '沒帶上下文的段判壞不重試');
+  assert.ok(s.logs.some((l) => l.includes('event=plamo-invalid reason=kana caller=webpage')));
+  assert.ok(s.logs.some((l) => l.includes('退回原文') && l.includes('PLAMO_INVALID')));
+});
+
+test('品質重現：反白「これはテストです」→ 502 PLAMO_INVALID（固定訊息）、沒有快取', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const r = await s.post('/translate/selection', { text: 'これはテストです' });
+  assert.deepEqual([r.status, r.json.error.code], [502, 'PLAMO_INVALID']);
+  assert.ok(r.json.error.message.includes('沒有翻成目標語言'), r.json.error.message);
+  const key = selection.selectionCacheKey({ model: 'plamo', targetLang: 'zh-TW', text: 'これはテストです', plamoGlossary: glossaryFingerprint(s.srv.store.get()) });
+  assert.equal(await s.srv.cache.get(key), null);
+});
+
+test('品質重現：影片字幕「これはテストです」→ 那句顯示原文、整段不寫快取；前文判壞（contextFailed）也不寫', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const body = { targetLang: 'zh-TW', cues: [{ id: 'a', text: 'これはテストです' }, { id: 'b', text: '二句' }] };
+  const r = await s.post('/translate/subtitles', body);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json.cues, [{ id: 'a', text: 'これはテストです' }, { id: 'b', text: '譯:二句' }]);
+  const keyOf = (b) => makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(subtitles.validateRequest(b), true), plamoGlossary: glossaryFingerprint(s.srv.store.get()) } });
+  assert.equal(await s.srv.cache.get(keyOf(body)), null, '有一句退回 → 整段不寫');
+  const ctx = { targetLang: 'zh-TW', context: [{ text: 'これはテストです' }], cues: [{ id: 1, text: '本文' }] };
+  const r2 = await s.post('/translate/subtitles', ctx);
+  assert.deepEqual(r2.json.cues, [{ id: 1, text: '譯:本文' }]);
+  assert.equal(await s.srv.cache.get(keyOf(ctx)), null, '前文判壞 → 不寫');
+});
+
+test('品質：輸入框 QZCOPYこれはテストです（目標 zh-TW、模型照抄）→ 502 PLAMO_INVALID（以前回 sameLang:true）', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const r = await s.post('/translate/input', { text: 'QZCOPYこれはテストです', targetLang: 'zh-TW' });
+  assert.deepEqual([r.status, r.json.error.code], [502, 'PLAMO_INVALID']);
+});
+
+test('品質：Claude 引擎的路徑不受譯文檢查影響——網頁與反白選 Claude 時，殘留平假名的譯文照常回、照常寫快取；快取裡同樣的譯文照常命中', async (t) => {
+  const s = await startServer(t);
+  const r = await s.post('/translate/webpage', { targetLang: 'zh-TW', items: [{ id: 1, text: 'これはテストです' }] });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json.items, [{ id: 1, text: '譯:これはテストです' }]);
+  const model = s.srv.store.get().models.webpage;
+  assert.notEqual(model, 'plamo');
+  const key = webpage.paragraphKey({ model, targetLang: 'zh-TW', text: 'これはテストです' });
+  assert.equal((await s.srv.cache.get(key)).data.text, '譯:これはテストです');
+  const again = await s.post('/translate/webpage', { targetLang: 'zh-TW', items: [{ id: 1, text: 'これはテストです' }] });
+  assert.equal(again.headers['x-cache'], 'HIT');
+  const sel = await s.post('/translate/selection', { text: 'これは テストです' });
+  assert.equal(sel.status, 200, sel.text);
+  assert.equal(sel.json.translation, '譯:これは テストです');
+  assert.equal(s.completions().length, 0, '不送 PLaMo');
 });

@@ -251,11 +251,12 @@ test('修訂 3 上下文合計字數上限：前一句太長就不帶進下一�
   const s = setup(t, { limits: { maxContextChars: 30 } });
   await s.ready();
   await tr(s.m, '短い');
-  await tr(s.m, 'これはとても長い前の文で、上下文の上限を超えるはずのものです');
+  // 原文用片假名、漢字寫（平假名多的話假替身的回聲譯文會被譯文檢查判成殘留平假名；這則測的是字數上限）
+  await tr(s.m, '長文テスト用ノ前文、上下文ノ上限ヲ超エル予定ノ文章デス');
   await tr(s.m, '次');
   const c = s.completions();
   assert.ok(c[1].prompt.includes('短い'), '短的照帶');
-  assert.ok(!c[2].prompt.includes('とても長い') && !c[2].prompt.includes('短い'), '加起來超過上限：長的那句（和更舊的）都不帶');
+  assert.ok(!c[2].prompt.includes('長文テスト') && !c[2].prompt.includes('短い'), '加起來超過上限：長的那句（和更舊的）都不帶');
   await tr(s.m, '四');
   assert.ok(s.completions()[3].prompt.includes('<|plamo:msg|>次'), '之後的短句照常帶');
 });
@@ -537,4 +538,76 @@ test('暫定翻譯：前置過濾同定稿——語氣詞 skip noise、原文語
   assert.equal(await codeOf(ti(s.m, 'x', { targetLang: 'fr' })), 'PLAMO_LANG_UNSUPPORTED');
   assert.equal(s.completions().length, 0);
   assert.equal((await ti(s.m, '大家好', { srcLang: 'zh' })).dst, '譯:大家好');
+});
+
+// ---------------------------------------------------------------------------
+// 譯文檢查接進推論層（plans/imt-lite-plamo-quality.md 包 2）
+// ---------------------------------------------------------------------------
+
+test('譯文檢查：有上下文時判壞（殘留平假名）→ 不帶上下文重試一次、重試成功 → retried:true、共 2 次推論；log 記 event=plamo-invalid（只記理由，不含原文譯文）', async (t) => {
+  const s = setup(t);
+  await s.ready();
+  await tr(s.m, '前の文');
+  const r = await tr(s.m, 'QZKANACTXこれはテストです');
+  assert.deepEqual([r.dst, r.retried], ['譯:已翻好', true]);
+  const c = s.completions();
+  assert.equal(c.length, 3, '前一句 1 次＋這句 2 次');
+  assert.ok(c[1].prompt.includes('前の文') && !c[2].prompt.includes('前の文'), '重試那次不帶上下文');
+  const inv = s.logs.find((l) => l.includes('event=plamo-invalid'));
+  assert.ok(inv && inv.includes('reason=kana') && inv.includes('caller=live') && inv.includes('withContext=true') && inv.includes('stage=first'), inv);
+  assert.ok(!s.logs.some((l) => l.includes('これはテスト') || l.includes('日本語のまま')), 'log 不含原文、譯文');
+});
+
+test('譯文檢查：沒帶上下文時判壞 → 只推論 1 次（temperature 0 再送一次多半同一個結果）、丟 PLAMO_INVALID、retried:false', async (t) => {
+  const s = setup(t);
+  await s.ready();
+  const err = await tr(s.m, 'QZKANAこれはテストです').then(() => null, (e) => e);
+  assert.equal(err && err.code, 'PLAMO_INVALID');
+  assert.equal(err.retried, false);
+  assert.equal(err.reason, 'kana');
+  assert.equal(s.completions().length, 1);
+  assert.ok(s.logs.some((l) => l.includes('event=plamo-invalid reason=kana') && l.includes('withContext=false') && l.includes('stage=first')));
+});
+
+test('譯文檢查：有上下文、重試後仍壞 → 共 2 次推論後丟 PLAMO_INVALID（retried:true、log 有 stage=retry）；判壞的那句不進上下文（下一句的提示沒有它）', async (t) => {
+  const s = setup(t);
+  await s.ready();
+  await tr(s.m, '前の文');
+  const err = await tr(s.m, 'QZKANAこれはテストです').then(() => null, (e) => e);
+  assert.equal(err && err.code, 'PLAMO_INVALID');
+  assert.equal(err.retried, true);
+  assert.equal(s.completions().length, 3);
+  assert.ok(s.logs.some((l) => l.includes('event=plamo-invalid reason=kana') && l.includes('stage=retry')));
+  await tr(s.m, '次の文');
+  const last = s.completions().at(-1).prompt;
+  assert.ok(last.includes('<|plamo:msg|>前の文') && !last.includes('QZKANA'), '判壞的那對不進 recent');
+});
+
+test('譯文檢查：照抄（QZCOPY）、亂碼（QZFFFD）、重複（QZREP）在沒有上下文時各丟 PLAMO_INVALID、各 1 次推論', async (t) => {
+  const s = setup(t);
+  await s.ready();
+  for (const [text, reason] of [['QZCOPYこれはテストです', 'copy'], ['QZFFFDいいよ', 'garbage'], ['QZREPいいね', 'repeat']]) {
+    s.m.reset();
+    const before = s.completions().length;
+    const err = await tr(s.m, text).then(() => null, (e) => e);
+    assert.deepEqual([err && err.code, err && err.reason], ['PLAMO_INVALID', reason], text);
+    assert.equal(s.completions().length - before, 1, text);
+  }
+});
+
+test('譯文檢查：暫定翻譯判壞（QZFFFD）→ 只 1 次、丟 PLAMO_INVALID（不重試）', async (t) => {
+  const s = setup(t);
+  await s.ready();
+  await tr(s.m, '前の文');
+  const before = s.completions().length;
+  const err = await ti(s.m, 'QZFFFDいいよ').then(() => null, (e) => e);
+  assert.equal(err && err.code, 'PLAMO_INVALID');
+  assert.equal(s.completions().length - before, 1);
+});
+
+test('譯文檢查：直播 srcLang 傳進檢查——Whisper 判 zh 的句子（zh→zh-TW 照送）殘留平假名不算 K', async (t) => {
+  const s = setup(t);
+  await s.ready();
+  const r = await tr(s.m, 'QZKANAこれはテストです', { srcLang: 'zh' });
+  assert.equal(r.dst, '譯:これはまだ日本語のままです');
 });

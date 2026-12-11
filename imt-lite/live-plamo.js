@@ -28,6 +28,9 @@
 // - 提示照 PLaMo 模型卡的官方格式（與 llama-server 內建聊天範本 /apply-template 的組法逐字相同，已在實驗中比對）：
 //   dataset translation → 最近幾句 input／output（上下文）→ glossary（只放原文裡出現的詞條）→ 這句 input → output lang=目標。
 // - 帶上下文的結果空白、停在長度上限（截斷）、逾時或 HTTP 錯 → 不帶上下文重試一次；再失敗丟 PlamoError（live.js 讓這句顯示原文）。
+// - 譯文檢查（plans/imt-lite-plamo-quality.md；plamo-check.js 的 checkTranslation，所有呼叫端共用，在 inferOn 裡做）：殘留原文語言、
+//   照抄、亂碼、短迴圈重複 → PLAMO_INVALID；第一次有帶上下文才不帶上下文重試一次，仍壞就丟錯。判壞的句子不進上下文（只有成功才推進）。
+//   log：event=plamo-invalid reason=<代碼> caller withContext stage（first｜retry）；拉丁字母照抄只記 event=plamo-check watch=copy-latin。
 // - 前置過濾（取代 Claude 的 skip）：整句只由語氣詞組成 → skip noise；Whisper 偵測的原文語言與目標語言相同 → skip target-lang
 //   （例外：目標 zh-TW、原文 zh 照送，讓簡體轉繁體）。
 //   不用字數規則，不靠字形判斷語言。
@@ -49,7 +52,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const claude = require('./claude');
-const { FILLERS, isFillerOnly } = require('./plamo-check');
+const { FILLERS, isFillerOnly, checkTranslation } = require('./plamo-check');
 
 const MODEL_FILE = 'plamo-3-translate-2b-Q4_K_M.gguf';
 // 模型大小（config.js 的 PLAMO_SIZES、plamo.size）→ %LOCALAPPDATA%\imt-lite\plamo\models\ 裡的固定檔名。2b 是預設
@@ -116,6 +119,7 @@ const ERROR_MESSAGES = Object.freeze({
   SHUTTING_DOWN: '伺服器正在關閉',
   QUEUE_FULL: '本機翻譯排隊中的請求太多了',
   TIMEOUT: '本機翻譯整個請求超過時限',
+  PLAMO_INVALID: '本機翻譯沒有翻成目標語言',
 });
 
 class PlamoError extends Error {
@@ -793,13 +797,37 @@ function createPlamoManager({
     if (!next) setImmediate(() => { if (!closed && !liveHeld) pump(); });
   }
 
-  const RETRYABLE = new Set(['PLAMO_EMPTY', 'PLAMO_TRUNCATED', 'PLAMO_TIMEOUT', 'PLAMO_HTTP_ERROR']);
+  const RETRYABLE = new Set(['PLAMO_EMPTY', 'PLAMO_TRUNCATED', 'PLAMO_TIMEOUT', 'PLAMO_HTTP_ERROR', 'PLAMO_INVALID']);
+
+  // 譯文檢查（plamo-check.js）：成功的 attempt 判壞 → 改成 PLAMO_INVALID（帶 reason）；log 只記理由代碼與呼叫端，不含原文、譯文。
+  // 拉丁字母原文照抄只記 watch（不判壞）
+  function judge(r, { lane, text, lang, srcLang, glossary, withContext, stage }) {
+    if (!r.ok) return r;
+    const c = checkTranslation({ src: text, dst: r.dst, lang, srcLang, glossary });
+    if (c.ok) {
+      if (c.watch) info(`event=plamo-check watch=${c.watch} caller=${lane.caller}`);
+      return r;
+    }
+    info(`event=plamo-invalid reason=${c.reason}${c.detail ? ` detail=${c.detail}` : ''} caller=${lane.caller} withContext=${withContext} stage=${stage}`);
+    return { ok: false, code: 'PLAMO_INVALID', reason: c.reason, ms: r.ms, proc: r.proc };
+  }
 
   // 翻一段（已經是 PLaMo 的一次輸入大小；切句由呼叫端做）。帶上下文的結果空白、截斷、逾時、HTTP 錯 → 不帶上下文重試一次（新的 attempt）。
-  // 成功 → { dst, ms, retried }；失敗 → 丟 PlamoError（code、ms、retried）。retry:false＝失敗不重試（暫定翻譯）
-  async function inferOn(lane, { text, lang, history = [], glossary = [], nPredict = L.nPredict, attemptTimeoutMs = L.requestTimeoutMs, beforeRetry = null, retry = true }) {
-    const fail = (code, ms, retried) => { const e = new PlamoError(closed ? 'SHUTTING_DOWN' : code); e.ms = ms; e.retried = retried; return e; };
+  // 譯文檢查判壞（PLAMO_INVALID）也重試，但只在第一次有帶上下文時（temperature 0，同一個提示再送一次多半同一個結果）；重試後再檢查一次。
+  // srcLang：直播時 Whisper 判的原文語言（給檢查的殘留規則用；其他功能不傳）。
+  // 成功 → { dst, ms, retried }；失敗 → 丟 PlamoError（code、ms、retried；PLAMO_INVALID 另帶 reason）。retry:false＝失敗不重試（暫定翻譯）
+  async function inferOn(lane, { text, lang, history = [], glossary = [], nPredict = L.nPredict, attemptTimeoutMs = L.requestTimeoutMs, beforeRetry = null, retry = true, srcLang = null }) {
+    const fail = (code, ms, retried, reason) => {
+      const e = new PlamoError(closed ? 'SHUTTING_DOWN' : code);
+      e.ms = ms;
+      e.retried = retried;
+      if (reason && e.code === 'PLAMO_INVALID') e.reason = reason;
+      return e;
+    };
+    const withContext = history.length > 0;
+    const jo = { lane, text, lang, srcLang, glossary, withContext };
     let r = await attempt(lane, buildPlamoPrompt({ text, lang, history, glossary }), nPredict, attemptTimeoutMs);
+    r = judge(r, { ...jo, stage: 'first' });
     let retried = false;
     let ms = r.ms;
     const p = r.proc;
@@ -813,16 +841,17 @@ function createPlamoManager({
       throw fail(switched() ? 'PLAMO_SWITCHING' : p.killed && st.errorCode !== 'PLAMO_CRASHED' ? 'CANCELLED' : 'PLAMO_CRASHED', ms, false);
     }
     if (!r.ok && r.code === 'CANCELLED' && switched()) throw fail('PLAMO_SWITCHING', ms, false);
-    if (!r.ok && retry && RETRYABLE.has(r.code) && !crashed()) {
+    if (!r.ok && retry && RETRYABLE.has(r.code) && (r.code !== 'PLAMO_INVALID' || withContext) && !crashed()) {
       if (typeof beforeRetry === 'function' && !beforeRetry()) throw fail('CANCELLED', ms, false);
       retried = true;
-      info(`event=plamo-retry first=${r.code} withContext=${history.length > 0} caller=${lane.caller}`);
+      info(`event=plamo-retry first=${r.code} withContext=${withContext} caller=${lane.caller}`);
       r = await attempt(lane, buildPlamoPrompt({ text, lang, history: [], glossary }), nPredict, attemptTimeoutMs);
+      r = judge(r, { ...jo, withContext: false, stage: 'retry' });
       ms += r.ms;
     }
     if (!r.ok) {
       const code = r.code === 'CANCELLED' && crashed() && st.errorCode === 'PLAMO_CRASHED' ? 'PLAMO_CRASHED' : r.code;
-      throw fail(code, ms, retried);
+      throw fail(code, ms, retried, r.reason);
     }
     return { dst: r.dst, ms, retried };
   }
@@ -893,7 +922,7 @@ function createPlamoManager({
     let r;
     try {
       r = await lane.infer({
-        text: src, lang, history, glossary, nPredict: L.nPredict, attemptTimeoutMs: L.requestTimeoutMs,
+        text: src, lang, history, glossary, nPredict: L.nPredict, attemptTimeoutMs: L.requestTimeoutMs, srcLang,
         beforeRetry: typeof isValid === 'function' ? isValid : null,
       });
     } finally {
@@ -940,7 +969,7 @@ function createPlamoManager({
       if (live.aborted) onAbort();
       lane = openLane({ caller: 'live', priority: PRIORITY.live, urgent: false, signal: ctl.signal });
       const r = await lane.infer({
-        text: src, lang, history, glossary, retry: false,
+        text: src, lang, history, glossary, retry: false, srcLang,
         nPredict: Math.min(L.nPredict, INTERIM_N_PREDICT), attemptTimeoutMs: Math.min(L.requestTimeoutMs, INTERIM_TIMEOUT_MS),
       });
       return { dst: r.dst, skip: false, ms: r.ms };

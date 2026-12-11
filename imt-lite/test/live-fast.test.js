@@ -67,6 +67,7 @@ function fakePlamo({ autoReady = true } = {}) {
       p.calls.push({ text, targetLang, srcLang });
       if (isValid && !isValid()) return Promise.reject(Object.assign(new Error('x'), { code: 'CANCELLED' }));
       if (text.includes('QZFAIL')) return Promise.reject(Object.assign(new Error('x'), { code: 'PLAMO_TIMEOUT', ms: 16, retried: true }));
+      if (text.includes('QZINVALID')) return Promise.reject(Object.assign(new Error('x'), { code: 'PLAMO_INVALID', reason: 'kana', ms: 21, retried: true }));
       if (text.includes('QZCRASH')) { p.set({ state: 'error', errorCode: 'PLAMO_CRASHED' }); return Promise.reject(Object.assign(new Error('x'), { code: 'PLAMO_CRASHED' })); }
       if (text.includes('QZNOISE')) return Promise.resolve({ dst: '', skip: true, reason: 'noise', ms: 0, retried: false });
       if (text.includes('QZSAME')) return Promise.resolve({ dst: '', skip: true, reason: 'target-lang', ms: 0, retried: false });
@@ -200,6 +201,20 @@ test('修訂 3／步驟 5：單句失敗 → 這句顯示原文（dst＝原文�
   const r2 = await s.started({});
   assert.equal(r2.state, 'ready');
   assert.deepEqual(s.plamo.ensure.at(-1), { userInitiated: true });
+});
+
+test('譯文檢查（plans/imt-lite-plamo-quality.md 包 2）：PLaMo 判壞（PLAMO_INVALID）→ 這句顯示原文（dst＝原文、沒有 error）、log result=PLAMO_INVALID、不擋下一句、會話不終止', async (t) => {
+  const s = setup(t);
+  const r = await s.started({});
+  s.whisper.result(1, 'QZINVALID一句');
+  s.whisper.result(1, '二句');
+  await until(() => s.plamo.calls.length === 2, '兩句');
+  await sleep(5);
+  const p = await s.svc.poll({ sessionId: r.sessionId });
+  assert.deepEqual(p.items.map((it) => [it.src, it.dst, it.error]), [['QZINVALID一句', 'QZINVALID一句', null], ['二句', '快:二句', null]]);
+  assert.ok(!('error' in p.items[0]) || p.items[0].error === null);
+  assert.equal(p.state, 'ready');
+  assert.ok(s.logs.some((l) => /event=sentence engine=plamo result=PLAMO_INVALID .*plamoMs=21 retried=true/.test(l)));
 });
 
 // ---- 新規則（使用者改需求）：llama-server 的載入／釋放跟著「引擎選擇」走，不跟直播字幕開關、會話走 ----

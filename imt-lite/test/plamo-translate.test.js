@@ -226,9 +226,9 @@ test('修訂 5 載入中的請求等就緒：行程還沒載入時開始的請�
   s.host.sync('startup');
   assert.equal(s.manager.getStatus().state, 'loading');
   const sess = s.tr.begin({ caller: 'webpage', timeoutMs: 10000 });
-  const r = await sess.translate('こんにちは', { targetLang: 'zh-TW' });
+  const r = await sess.translate('コンニチハ', { targetLang: 'zh-TW' });   // 片假名：假替身的回聲譯文不會被譯文檢查判壞
   sess.end();
-  assert.equal(r.dst, '譯:こんにちは');
+  assert.equal(r.dst, '譯:コンニチハ');
   const m = setup(t, { avail: { serverFound: true, modelFound: false } });
   m.host.sync('startup');
   const s2 = m.tr.begin({ caller: 'selection', timeoutMs: 10000 });
@@ -239,16 +239,17 @@ test('修訂 5 載入中的請求等就緒：行程還沒載入時開始的請�
 test('修訂 4 長文字先切句再分段送：每段不超過呼叫端上限、n_predict 依長度；後一段帶前一段當上下文；譯文照原文的換行接回', async (t) => {
   const s = setup(t);
   s.host.sync('startup');
-  const text = `${'あ'.repeat(300)}。\n${'い'.repeat(300)}。`;
+  // 片假名：平假名的話假替身的回聲譯文會被譯文檢查判成殘留平假名（這則測切片）
+  const text = `${'ア'.repeat(300)}。\n${'イ'.repeat(300)}。`;
   const sess = s.tr.begin({ caller: 'webpage', timeoutMs: 10000 });
   const r = await sess.translate(text, { targetLang: 'zh-TW' });
   sess.end();
   const c = s.completions();
   assert.equal(c.length, 2);
-  assert.equal(r.dst, `譯:${'あ'.repeat(300)}。\n譯:${'い'.repeat(300)}。`);
+  assert.equal(r.dst, `譯:${'ア'.repeat(300)}。\n譯:${'イ'.repeat(300)}。`);
   assert.equal(r.pieces, 2);
   assert.deepEqual(c.map((x) => x.n_predict), [666, 666]);
-  assert.ok(c[1].prompt.includes(`<|plamo:msg|>譯:${'あ'.repeat(300)}。`), '第二段帶第一段的原文＋譯文');
+  assert.ok(c[1].prompt.includes(`<|plamo:msg|>譯:${'ア'.repeat(300)}。`), '第二段帶第一段的原文＋譯文');
 });
 
 test('修訂 4 不靜默截斷：切完的一段仍被截斷（stop_type limit，重試也一樣）→ 明確失敗 PLAMO_TRUNCATED，不回半截', async (t) => {

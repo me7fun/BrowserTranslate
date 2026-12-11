@@ -14,6 +14,8 @@
 // - 模型釘住：begin({ settings }) 用算指紋的同一份設定快照決定這個請求的模型（沒給就用 begin 當下的設定），lane 只在載入那個模型的
 //   行程上推論；請求途中改了模型大小 → PLAMO_NOT_READY（整個請求失敗、不寫快取），不會把 8B 的譯文寫進 2B 的鍵。
 // - 語氣詞過濾、同語略過只在直播路徑（live-plamo.js 的 translate），這裡不做。
+// - 譯文檢查在推論層（live-plamo.js 的 inferOn）：一片判壞 → PLAMO_INVALID（非致命，網頁／影片字幕那段退回原文、不寫快取；
+//   反白、輸入框回 502）。
 // - 對外錯誤：PLAMO_PUBLIC（代碼 → [HTTP 狀態, 固定訊息]）；各功能把它併進自己的 PUBLIC_ERRORS。PLAMO_TIMEOUT（單次逾時、已重試）
 //   對外換成 TIMEOUT；QUEUE_FULL、TIMEOUT（整個請求的期限）沿用既有代碼，腳本原本就會處理。
 // log 只印字數、片段數、毫秒與結果代碼；不印原文、譯文。
@@ -50,6 +52,9 @@ const PLAMO_PUBLIC = Object.freeze({
   PLAMO_TRUNCATED: [502, '本機翻譯模型無法完整翻譯這段文字（太長）'],
   PLAMO_EMPTY: [502, '本機翻譯模型沒有輸出'],
   PLAMO_HTTP_ERROR: [502, '本機翻譯請求失敗'],
+  // 譯文檢查判壞（plans/imt-lite-plamo-quality.md）：反白、輸入框回這個；網頁、影片字幕不是致命錯誤（那段退回原文、不寫快取）。
+  // 新舊腳本都不認得這個代碼，顯示一般的翻譯失敗訊息（不在 PLAMO_UNAVAILABLE_CODES，不會被當成「本機模型無法使用」）
+  PLAMO_INVALID: [502, '本機翻譯模型沒有翻成目標語言，請改用 Claude 或稍後再試'],
   COMPONENT_MAINTENANCE: [503, '正在安裝或移除元件，請稍後再試'], // components.js 的維護鎖（安裝或移除 llama-server／PLaMo 模型中）
 });
 

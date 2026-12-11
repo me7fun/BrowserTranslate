@@ -237,6 +237,9 @@ function translateInput(body, deps) {
 
 // 輸入框翻譯走本機 PLaMo（models.input＝'plamo'）：一段送 deps.plamo（plamo-translate.js），優先權同反白（高於字幕、網頁）。
 // 一樣不落地（沒有快取、紀錄）。sameLang：PLaMo 不會回報，譯文與原文相同才算 true。
+// 譯文檢查（plans/imt-lite-plamo-quality.md）在推論層：日文或韓文原文被模型整句照抄（目標不是原文語言）、殘留原文語言、亂碼 →
+// PLAMO_INVALID（502，腳本顯示一般的翻譯失敗訊息）。以前這種照抄會回 sameLang:true；現在 sameLang:true 只剩檢查認可的照抄
+// （拉丁字母、只有片假名、原文本來就是目標語言等）。
 // 回傳形狀與 Claude 路徑相同；錯誤一律 publicError（PLaMo 的錯誤碼見 plamo-translate.js 的 PLAMO_PUBLIC）
 function translateInputPlamo(req, deps, { timeoutMs, head, log, glossary }) {
   let session = null;
