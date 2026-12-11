@@ -157,6 +157,58 @@
           "name": "plamo-3-translate-8b-Q4_K_M.gguf"
         }
       ]
+    },
+    "plamo-31b": {
+      "available": true,
+      "version": "Q4_K_M-6e56ce3",
+      "sourcePage": "https://huggingface.co/pfnet/plamo-3-translate-31b-GGUF",
+      "licensePage": "https://plamo.preferredai.jp/info/plamo-community-license-en",
+      "installedSize": 19526593952,
+      "minVramMb": 21000,
+      "files": [
+        {
+          "url": "https://huggingface.co/pfnet/plamo-3-translate-31b-GGUF/resolve/6e56ce3dca54c85d05abdadee5fb5471809ebd72/plamo-3-translate-31b-Q4_K_M.gguf",
+          "sha256": "47788c3eb71b830919a8454022381de943a43edfab65dad9e742997028d1f9df",
+          "size": 19526593952,
+          "name": "plamo-3-translate-31b-Q4_K_M.gguf"
+        }
+      ]
+    },
+    "haas-ja": {
+      "available": true,
+      "version": "0.17.0",
+      "sourcePage": "https://github.com/nyosegawa/speech.cpp/releases/tag/v0.17.0",
+      "licensePage": "https://github.com/nyosegawa/speech.cpp/blob/main/LICENSE",
+      "license": "MIT",
+      "extraSources": [
+        {
+          "name": "Haas-ja v1.0 GGUF (third-party conversion, sakasegawa)",
+          "url": "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF",
+          "license": "Apache-2.0",
+          "licenseUrl": "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF"
+        },
+        {
+          "name": "Haas-ja v1.0 (original model, third-intelligence)",
+          "url": "https://huggingface.co/third-intelligence/Haas-ja-v1.0",
+          "license": "Apache-2.0",
+          "licenseUrl": "https://huggingface.co/third-intelligence/Haas-ja-v1.0"
+        }
+      ],
+      "installedSize": 760000000,
+      "files": [
+        {
+          "url": "https://github.com/nyosegawa/speech.cpp/releases/download/v0.17.0/speech-0.17.0-windows-x64-vulkan.zip",
+          "sha256": "eafa1bbf43f8d5476fc0c3c11a2d5d1eae0ffb845ca691fc76d449e6df050dda",
+          "size": 30189743,
+          "name": "speech-0.17.0-windows-x64-vulkan.zip"
+        },
+        {
+          "url": "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF/resolve/8cd7a68b89e6e602a8dbad980d0e048cdd998169/Haas-616M-ja-v1.0-Q8_0.gguf",
+          "sha256": "cd5f60b2f1c411404b83fca4a65e3ce30a26d9e951b6a346529e65f22758afeb",
+          "size": 656381472,
+          "name": "Haas-616M-ja-v1.0-Q8_0.gguf"
+        }
+      ]
     }
   }
 }

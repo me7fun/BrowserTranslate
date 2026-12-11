@@ -144,16 +144,20 @@ function splitArgs(commandLine, rule = 'crt') {
   return out;
 }
 
-// 命令列是否帶這個 marker。只認本專案實際的三種帶法，而且要整個參數相等（左右都有邊界）：
+// 命令列是否帶這個 marker。只認本專案實際的四種帶法，而且要整個參數相等（左右都有邊界）：
 //   --imt-instance=<marker>（live-whisper.js）、--alias <marker>（live-plamo.js：--alias 的下一個參數）、
-//   -X imt_instance=<marker>（components.js 的 pip：-X 的下一個參數；Python 會忽略不認得的 -X 選項）
+//   -X imt_instance=<marker>（components.js 的 pip：-X 的下一個參數；Python 會忽略不認得的 -X 選項）、
+//   --cors-origin http://<marker>.invalid（haas-host.js 的 speech serve：它不收不認得的旗標，改借允許來源帶；
+//   .invalid 頂級網域保證不會被解析，沒有任何網頁的來源等於它，所以只是一個無害的標記）
 // 別的程式命令列裡碰巧含這串字（例如 --output=backup-imt-inst-….txt、路徑的一部分）不算。
 // 不知道別的程式用哪一套拆法，所以兩套都拆得出 marker 參數才算；我們自己的子行程由 Node 加引號（不會在引號裡寫連續雙引號），兩套拆出來一樣
 function hasMarker(commandLine, marker) {
   if (typeof commandLine !== 'string' || !MARKER_RE.test(marker)) return false;
   const whole = `--imt-instance=${marker}`;
   const xopt = `imt_instance=${marker}`;
-  const hit = (args) => args.some((a, i) => a === whole || (i > 0 && ((a === marker && args[i - 1] === '--alias') || (a === xopt && args[i - 1] === '-X'))));
+  const origin = `http://${marker}.invalid`;
+  const hit = (args) => args.some((a, i) => a === whole || (i > 0 && ((a === marker && args[i - 1] === '--alias')
+    || (a === xopt && args[i - 1] === '-X') || (a === origin && args[i - 1] === '--cors-origin'))));
   return hit(splitArgs(commandLine, 'crt')) && hit(splitArgs(commandLine, 'argvw'));
 }
 

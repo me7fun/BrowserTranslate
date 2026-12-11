@@ -1,5 +1,5 @@
 'use strict';
-// PLaMo 模型大小（plamo.size：2b｜8b）：設定白名單、模型路徑、缺檔可用性、切換時序列化重載、請求釘住開始時的模型、
+// PLaMo 模型大小（plamo.size：2b｜8b｜31b）：設定白名單、模型路徑、缺檔可用性、切換時序列化重載、請求釘住開始時的模型、
 // 快取指紋區分模型、設定頁「模型大小」下拉與三語。llama-server 一律用假替身（test-fixtures/fake-llama-server.js）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -22,6 +22,7 @@ const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-server.js')
 const FAKE_CLAUDE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const FILE_2B = 'plamo-3-translate-2b-Q4_K_M.gguf';
 const FILE_8B = 'plamo-3-translate-8b-Q4_K_M.gguf';
+const FILE_31B = 'plamo-3-translate-31b-Q4_K_M.gguf';
 
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-plamo-size-')); });
@@ -43,18 +44,19 @@ const codeOf = (p) => p.then(() => 'OK', (e) => e.code);
 // 設定
 // ---------------------------------------------------------------------------
 
-test('設定：plamo.size 預設 2b、白名單 2b｜8b；缺 plamo 區塊報錯；設定頁看得到、PUT 可改；舊 config.json 沒有這區塊時補預設', async () => {
-  assert.deepEqual([...config.PLAMO_SIZES], ['2b', '8b']);
+test('設定：plamo.size 預設 2b、白名單 2b｜8b｜31b；缺 plamo 區塊報錯；設定頁看得到、PUT 可改；舊 config.json 沒有這區塊時補預設', async () => {
+  assert.deepEqual([...config.PLAMO_SIZES], ['2b', '8b', '31b']);
   assert.deepEqual(defaultConfig().plamo, { size: '2b', parallel: 3 });
   const base = deepMerge(defaultConfig(), { token: 'x'.repeat(64) });
   const errs = (plamo) => validateSettings({ ...base, plamo: { parallel: 3, ...plamo } }).errors.map((e) => e.path);
-  for (const s of ['2b', '8b']) assert.deepEqual(errs({ size: s }), [], s);
-  for (const s of ['8B', '4b', '', null, 8, '../m.gguf', 'D:\\m.gguf']) assert.deepEqual(errs({ size: s }), ['plamo.size'], JSON.stringify(s));
+  for (const s of ['2b', '8b', '31b']) assert.deepEqual(errs({ size: s }), [], s);
+  for (const s of ['8B', '31B', '4b', '', null, 8, '../m.gguf', 'D:\\m.gguf']) assert.deepEqual(errs({ size: s }), ['plamo.size'], JSON.stringify(s));
   const missing = { ...base };
   delete missing.plamo;
   assert.deepEqual(validateSettings(missing).errors.map((e) => e.path), ['plamo']);
   assert.deepEqual(toPublicSettings(defaultConfig()).plamo, { size: '2b', parallel: 3 });
   assert.deepEqual(sanitizePatch({ plamo: { size: '8b' } }), { errors: [], patch: { plamo: { size: '8b' } } });
+  assert.deepEqual(sanitizePatch({ plamo: { size: '31b' } }), { errors: [], patch: { plamo: { size: '31b' } } });
   assert.deepEqual(sanitizePatch({ plamo: { modelPath: 'C:\\evil.gguf' } }).errors.map((e) => e.path), ['plamo.modelPath'], '只選大小、不收任意路徑');
   const dir = fs.mkdtempSync(path.join(root, 'cfg-'));
   const p = path.join(dir, 'config.json');
@@ -69,15 +71,16 @@ test('設定：plamo.size 預設 2b、白名單 2b｜8b；缺 plamo 區塊報錯
 // 路徑與可用性
 // ---------------------------------------------------------------------------
 
-test('路徑：大小決定模型檔名（2b／8b）；config.json 手動覆寫 live.plamoModelPath 仍優先；未知值退回 2b', () => {
+test('路徑：大小決定模型檔名（2b／8b／31b）；config.json 手動覆寫 live.plamoModelPath 仍優先；未知值退回 2b', () => {
   const env = { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' };
   const dirOf = 'C:\\Users\\u\\AppData\\Local\\Yakuru\\plamo\\models\\';
   assert.equal(resolvePlamoPaths(defaultConfig(), { env, platform: 'win32' }).modelPath, dirOf + FILE_2B);
   assert.equal(resolvePlamoPaths(withSize('8b'), { env, platform: 'win32' }).modelPath, dirOf + FILE_8B);
+  assert.equal(resolvePlamoPaths(withSize('31b'), { env, platform: 'win32' }).modelPath, dirOf + FILE_31B);
   assert.equal(resolvePlamoPaths(withSize('8b', { live: { plamoModelPath: 'D:\\m.gguf' } }), { env, platform: 'win32' }).modelPath, 'D:\\m.gguf');
   assert.equal(resolvePlamoPaths(deepMerge(defaultConfig(), { plamo: { size: 'bogus' } }), { env, platform: 'win32' }).modelPath, dirOf + FILE_2B);
   assert.equal(resolvePlamoPaths({ live: {} }, { env, platform: 'win32' }).modelPath, dirOf + FILE_2B, '沒有 plamo 區塊（舊呼叫端）');
-  assert.deepEqual({ ...plamoMod.PLAMO_MODEL_FILES }, { '2b': FILE_2B, '8b': FILE_8B });
+  assert.deepEqual({ ...plamoMod.PLAMO_MODEL_FILES }, { '2b': FILE_2B, '8b': FILE_8B, '31b': FILE_31B });
   assert.deepEqual(Object.keys(plamoMod.PLAMO_MODEL_FILES), [...config.PLAMO_SIZES]);
   assert.equal(plamoMod.MODEL_FILE, FILE_2B);
 });
@@ -92,12 +95,17 @@ test('可用性：modelFound 依所選大小檢查；另回 sizes（各大小的
   const opts = { env: { LOCALAPPDATA: local, HOME: local }, platform: process.platform };
   if (process.platform !== 'win32') return; // 非 Windows 的根目錄是 ~/.local/share（這個測試只驗 Windows 版面）
   let a = plamoAvailability(defaultConfig(), opts);
-  assert.deepEqual([a.serverFound, a.modelFound, a.sizes], [true, true, { '2b': true, '8b': false }]);
+  assert.deepEqual([a.serverFound, a.modelFound, a.sizes], [true, true, { '2b': true, '8b': false, '31b': false }]);
   a = plamoAvailability(withSize('8b'), opts);
-  assert.deepEqual([a.serverFound, a.modelFound, a.sizes], [true, false, { '2b': true, '8b': false }], '選 8b 但缺檔');
+  assert.deepEqual([a.serverFound, a.modelFound, a.sizes], [true, false, { '2b': true, '8b': false, '31b': false }], '選 8b 但缺檔');
   fs.writeFileSync(path.join(pr, 'models', FILE_8B), '');
   a = plamoAvailability(withSize('8b'), opts);
-  assert.deepEqual([a.modelFound, a.sizes], [true, { '2b': true, '8b': true }]);
+  assert.deepEqual([a.modelFound, a.sizes], [true, { '2b': true, '8b': true, '31b': false }]);
+  a = plamoAvailability(withSize('31b'), opts);
+  assert.deepEqual([a.modelFound, a.sizes['31b']], [false, false], '選 31b 但缺檔');
+  fs.writeFileSync(path.join(pr, 'models', FILE_31B), '');
+  a = plamoAvailability(withSize('31b'), opts);
+  assert.deepEqual([a.modelFound, a.sizes], [true, { '2b': true, '8b': true, '31b': true }]);
 });
 
 // ---------------------------------------------------------------------------
@@ -113,6 +121,9 @@ test('快取指紋區分模型：2b 與既有指紋相同（舊快取照用）�
   assert.match(fp8, /^[0-9a-f]{16}$/);
   assert.notEqual(fp8, glossaryFingerprint(withSize('2b')), '同一句 2B 與 8B 的譯文不能互相命中');
   assert.notEqual(glossaryFingerprint(withSize('8b', gl)), glossaryFingerprint(withSize('2b', gl)));
+  const fp31 = glossaryFingerprint(withSize('31b'));
+  assert.match(fp31, /^[0-9a-f]{16}$/);
+  assert.ok(fp31 !== fp8 && fp31 !== glossaryFingerprint(withSize('2b')), '31B 的譯文不和 2B／8B 共用快取');
 });
 
 test('Codex#3 手動覆寫的模型檔用完整路徑當身分：和官方同名的自訂檔不共用快取；不同自訂檔也不共用；寫法不同但指同一個檔（大小寫、..）算同一個；覆寫剛好指到官方預設 2B 路徑才沿用舊指紋', () => {
@@ -453,15 +464,15 @@ function varSrc(name) {
   return MAIN.slice(a + 1, MAIN.indexOf('\n', a + 1));
 }
 
-function renderSize({ settings, plamoStatus }) {
-  const nodes = { 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true } };
+function renderSize({ settings, plamoStatus, meta = {} }) {
+  const nodes = { 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true }, 'm-plamo-size-gate': { hidden: true } };
   const dd = { opts: null, value: null, disabled: false, setOptions(o) { this.opts = o; }, setValue(v) { this.value = v; }, setDisabled(d) { this.disabled = !!d; } };
-  const env = { state: { settings, plamoStatus }, $: (id) => nodes[id], ddPlamoSize: dd, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), tk: (k) => k };
+  const env = { state: { settings, plamoStatus, meta }, $: (id) => nodes[id], ddPlamoSize: dd, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), tk: (k) => k };
   const src = [varSrc('PLAMO_SIZES'), fnSrc('plamoSizeOptions'), fnSrc('renderPlamoSize')].join('\n');
   new Function(...Object.keys(env), `${src}\nrenderPlamoSize();`)(...Object.values(env)); // eslint-disable-line no-new-func
   return {
-    hidden: nodes['row-m-plamo-size'].hidden, opts: dd.opts && dd.opts.map((o) => [o.value, o.label]), value: dd.value,
-    disabled: dd.disabled, overrideNote: !nodes['m-plamo-size-override'].hidden,
+    hidden: nodes['row-m-plamo-size'].hidden, opts: dd.opts && dd.opts.map((o) => [o.value, o.label, o.disabled === true]), value: dd.value,
+    disabled: dd.disabled, overrideNote: !nodes['m-plamo-size-override'].hidden, gateNote: !nodes['m-plamo-size-gate'].hidden,
   };
 }
 
@@ -516,19 +527,26 @@ test('Codex#4 設定頁：模型分頁可見、PLaMo stopped（沒功能選、�
   assert.deepEqual(timersFor({ ...base, state: 'loading', features: ['webpage'] }), [5000], '既有：載入中 5 秒');
 });
 
-test('設定頁：模型大小下拉——2B（建議）／8B（進階）；缺檔的大小不列（目前選著的留著並標示找不到）；舊伺服器（設定沒有 plamo）整列藏；讀不到狀態時兩個都列', () => {
+test('設定頁：模型大小下拉——2B（建議）／8B（進階）／31B；缺檔的大小變灰不能選（31B 寫需要約 21 GB；目前選著的照常顯示並標示找不到）＋一行說明；舊伺服器（設定沒有 plamo）整列藏；讀不到狀態時都能選；有估計表就加顯示卡記憶體估計', () => {
   const pub = (size) => toPublicSettings(withSize(size));
   const st = (sizes) => ({ state: 'loaded', serverFound: true, modelFound: true, sizes });
-  let r = renderSize({ settings: pub('2b'), plamoStatus: st({ '2b': true, '8b': true }) });
-  assert.deepEqual(r, { hidden: false, opts: [['2b', 'plamo.size2b'], ['8b', 'plamo.size8b']], value: '2b', disabled: false, overrideNote: false });
-  r = renderSize({ settings: pub('2b'), plamoStatus: st({ '2b': true, '8b': false }) });
-  assert.deepEqual(r.opts, [['2b', 'plamo.size2b']], '8B 缺檔：不能選');
-  r = renderSize({ settings: pub('8b'), plamoStatus: st({ '2b': true, '8b': false }) });
-  assert.deepEqual([r.opts, r.value], [[['2b', 'plamo.size2b'], ['8b', 'plamo.sizeMissing|{"size":"8B"}']], '8b'], '目前選著但缺檔：留著、標示找不到，可以改回 2B');
+  const ALL = { '2b': true, '8b': true, '31b': true };
+  let r = renderSize({ settings: pub('2b'), plamoStatus: st(ALL) });
+  assert.deepEqual(r, { hidden: false, opts: [['2b', 'plamo.size2b', false], ['8b', 'plamo.size8b', false], ['31b', 'plamo.size31b', false]], value: '2b', disabled: false, overrideNote: false, gateNote: false });
+  r = renderSize({ settings: pub('2b'), plamoStatus: st({ '2b': true, '8b': false, '31b': false }) });
+  assert.deepEqual(r.opts, [['2b', 'plamo.size2b', false], ['8b', 'plamo.sizeMissing|{"size":"8B"}', true], ['31b', 'plamo.size31bMissing', true]], '缺檔：照樣列出但變灰（A128），31B 寫需要約 21 GB');
+  assert.equal(r.gateNote, true, '有大小沒裝：一行說明＋去安裝');
+  r = renderSize({ settings: pub('8b'), plamoStatus: st({ '2b': true, '8b': false, '31b': true }) });
+  assert.deepEqual([r.opts[1], r.value], [['8b', 'plamo.sizeMissing|{"size":"8B"}', true], '8b'], '目前選著但缺檔：照常顯示、標示找不到（不改設定值），可以改回 2B');
   r = renderSize({ settings: pub('2b'), plamoStatus: null });
-  assert.deepEqual(r.opts, [['2b', 'plamo.size2b'], ['8b', 'plamo.size8b']], '狀態讀不到：不擋');
+  assert.deepEqual(r.opts.map((o) => o[2]), [false, false, false], '狀態讀不到：不擋');
+  assert.equal(r.gateNote, false);
   r = renderSize({ settings: pub('2b'), plamoStatus: { state: 'loaded', serverFound: true, modelFound: true } });
-  assert.deepEqual(r.opts, [['2b', 'plamo.size2b'], ['8b', 'plamo.size8b']], '舊伺服器的狀態沒有 sizes：不擋');
+  assert.deepEqual(r.opts.map((o) => o[2]), [false, false, false], '舊伺服器的狀態沒有 sizes：不擋');
+  const meta = { vram: require('../vram').publicTable() };
+  r = renderSize({ settings: pub('2b'), plamoStatus: st({ '2b': true, '8b': true, '31b': false }), meta });
+  assert.deepEqual(r.opts.map((o) => o[1]), ['plamo.size2b' + 'vram.optSuffix|{"gb":"2.0"}', 'plamo.size8b' + 'vram.optSuffix|{"gb":"5.4"}', 'plamo.size31bMissing'],
+    '有估計表：裝好的大小後面加估計（31B 沒裝時已寫需要約 21 GB，不再加）');
   const old = toPublicSettings(defaultConfig());
   delete old.plamo;
   r = renderSize({ settings: old, plamoStatus: st({ '2b': true, '8b': true }) });
@@ -548,8 +566,8 @@ test('設定頁：模型大小列在模型分頁的 PLaMo 區塊、預設隱藏�
   assert.match(fnSrc('renderModelOptions'), /renderPlamoSize\(\);/);
 });
 
-test('設定頁三語：大小選項、說明（8B 較慢、約 5.4 GB、和直播語音辨識同開約 10.5 GB）、缺檔標示、欄位名與錯誤說明', () => {
-  const keys = ['plamo.sizeTitle', 'plamo.sizeDesc', 'plamo.size2b', 'plamo.size8b', 'plamo.sizeMissing', 'field.plamo.size', 'detail.plamo.size'];
+test('設定頁三語：大小選項、說明（8B 較慢、約 5.4 GB、和直播語音辨識同開約 10.5 GB；31B 約 20 GB、不到 21 GB 不能裝）、缺檔標示、欄位名與錯誤說明', () => {
+  const keys = ['plamo.sizeTitle', 'plamo.sizeDesc', 'plamo.size2b', 'plamo.size8b', 'plamo.size31b', 'plamo.size31bMissing', 'plamo.sizeMissing', 'field.plamo.size', 'detail.plamo.size'];
   for (const lang of LANGS) {
     for (const k of keys) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
     assert.match(I18N[lang]['plamo.size2b'], /2B/, lang);
@@ -557,6 +575,9 @@ test('設定頁三語：大小選項、說明（8B 較慢、約 5.4 GB、和直�
     assert.match(I18N[lang]['plamo.sizeDesc'], /5\.4 GB/, `${lang} 寫 8B 約 5.4 GB`);
     assert.match(I18N[lang]['plamo.sizeDesc'], /10\.5 GB/, `${lang} 寫和語音辨識同開約 10.5 GB`);
     assert.match(I18N[lang]['plamo.sizeDesc'], /2 GB/, `${lang} 寫 2B 約 2 GB`);
+    assert.match(I18N[lang]['plamo.sizeDesc'], /31B.*20 GB.*21 GB/, `${lang} 寫 31B 約 20 GB、不到 21 GB 不能裝`);
+    assert.match(I18N[lang]['plamo.size31b'], /31B/, lang);
+    assert.match(I18N[lang]['plamo.size31bMissing'], /31B.*21 GB/, `${lang} 31B 沒裝時寫需要約 21 GB`);
     assert.deepEqual((I18N[lang]['plamo.sizeMissing'].match(/\{\w+\}/g) || []), ['{size}'], lang);
   }
   assert.match(I18N['zh-TW']['plamo.size2b'], /建議/);

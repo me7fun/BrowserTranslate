@@ -136,6 +136,29 @@ test('probe：不走代理——設了 HTTP_PROXY／ALL_PROXY 環境變數，請
   assert.equal(srv.seen[0].headers.host, `127.0.0.1:${srv.port}`);
 });
 
+test('probe force：不用快取、不共用進行中的請求——先探失敗（快取住 reachable:false）→ 服務開了 → force 立刻看到；之後一般探測也拿到新結果', async (t) => {
+  liveHaas._clearProbeCache();
+  const port = await closedPort();
+  const url = `http://127.0.0.1:${port}`;
+  let clock = 1000;
+  const now = () => clock;
+  assert.deepEqual(await probe(url, 'Haas-ja-v1.0', { now }), { reachable: false, modelFound: false });
+  const server = http.createServer(okModels(['Haas-ja-v1.0']));
+  await new Promise((r) => server.listen(port, '127.0.0.1', r));
+  t.after(() => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }));
+  assert.deepEqual(await probe(url, 'Haas-ja-v1.0', { now }), { reachable: false, modelFound: false }, '一般探測 5 秒內用快取（還是舊的）');
+  assert.deepEqual(await probe(url, 'Haas-ja-v1.0', { now, force: true }), { reachable: true, modelFound: true }, 'force 不看快取');
+  assert.deepEqual(await probe(url, 'Haas-ja-v1.0', { now }), { reachable: true, modelFound: true }, 'force 的結果寫回快取');
+  clock += 1;
+  // 一般探測進行中時來一個 force：force 自己送請求，一般探測的共用請求不被搶走
+  const slowSrv = await fakeHaas(t, (req, res) => setTimeout(() => okModels(['Haas-ja-v1.0'])(req, res), 80));
+  const a = probe(slowSrv.url, 'Haas-ja-v1.0', { now });
+  const b = probe(slowSrv.url, 'Haas-ja-v1.0', { now, force: true });
+  const c = probe(slowSrv.url, 'Haas-ja-v1.0', { now });
+  assert.deepEqual(await Promise.all([a, b, c]), Array(3).fill({ reachable: true, modelFound: true }));
+  assert.equal(slowSrv.seen.length, 2, '一般探測共用一個請求、force 另送一個');
+});
+
 // ---- 設定 ----
 
 test('設定：三個新鍵的預設值與列舉；舊的 config.json 沒有這些鍵 → 載入時補預設', async () => {

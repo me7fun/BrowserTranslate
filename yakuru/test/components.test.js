@@ -1801,3 +1801,151 @@ test('T7 runTool 收尾（取消 pip download）呼叫 killTree 時帶 spawnedAt
   assert.ok(got.length > 0);
   assert.ok(got.every((o) => Number.isFinite(o.spawnedAt) && o.log), JSON.stringify(got.map((o) => Object.keys(o))));
 });
+
+// ---------------------------------------------------------------------------
+// Haas-ja（speech.cpp＋Haas-ja 模型，plans/yakuru-components-memory.md 的 A133）與 PLaMo 31B（A130）
+// ---------------------------------------------------------------------------
+
+const HAAS_GGUF = Buffer.from('GGUF-HAAS-JA-MODEL');
+const haasZip = (entries) => Buffer.from(JSON.stringify({ fakezip: true, entries }));
+let haasSeq = 0;
+// 測試清單加上 haas-ja（一個 zip＋一個 gguf），路由放到假 HTTPS 上（每次不同路徑，不互相蓋掉）
+function withHaas(t, zip, { gguf = HAAS_GGUF } = {}) {
+  const n = ++haasSeq;
+  const m = H.fullManifest();
+  const zipPath = `/nyosegawa/speech.cpp/releases/download/v0.17.0-t${n}/speech-0.17.0-windows-x64-vulkan.zip`;
+  const ggufPath = `/x/haas/resolve/r${n}/Haas-616M-ja-v1.0-Q8_0.gguf`;
+  m.components['haas-ja'] = {
+    available: true, version: '0.17.0', sourcePage: 'https://example.org/src', licensePage: 'https://example.org/license', installedSize: 1000,
+    license: 'MIT',
+    extraSources: [{ name: 'Haas-ja v1.0 GGUF', url: 'https://huggingface.co/x/haas', license: 'Apache-2.0' }],
+    files: [
+      H.fileEntry('github.com', zipPath, zip, 'speech-0.17.0-windows-x64-vulkan.zip'),
+      H.fileEntry('huggingface.co', ggufPath, gguf, 'Haas-616M-ja-v1.0-Q8_0.gguf'),
+    ],
+  };
+  withRoutes(t, [[`github.com${zipPath}`, { body: zip }], [`huggingface.co${ggufPath}`, { body: gguf }]]);
+  return m;
+}
+const haasDir = (env) => P(env, 'haas', 'speech');
+const haasModel = (env) => P(env, 'haas', 'models', 'Haas-616M-ja-v1.0-Q8_0.gguf');
+
+test('Haas-ja：不需要 Python／llama-server（沒有依賴）；安裝只從壓縮檔搬 speech.exe＋speech.dll、模型放 haas\\models；自檢跑 speech.exe --version；授權與其他來源帶到狀態；移除兩處都拿掉', async (t) => {
+  const zip = haasZip({ 'speech.exe': 'exe', 'speech.dll': 'dll', 'speech-cli.exe': 'other', 'README.md': 'r', 'models/': null });
+  const m = withHaas(t, zip);
+  const { env, ctl, make } = setup(t, {}, { manifest: m });
+  const comp = make();
+  let s = await statusOf(comp, 'haas-ja');
+  assert.equal(s.status, 'missing', JSON.stringify(s));
+  assert.deepEqual(s.deps, []);
+  assert.deepEqual(s.features, ['live']);
+  assert.equal(s.actions.install, true);
+  assert.equal(s.license, 'MIT');
+  assert.ok(s.extraSources.some((x) => x.license === 'Apache-2.0'));
+  await run(comp, 'install', 'haas-ja');
+  s = await statusOf(comp, 'haas-ja');
+  assert.equal(s.status, 'installed', JSON.stringify(s));
+  assert.deepEqual(fs.readdirSync(haasDir(env)).sort(), ['speech.dll', 'speech.exe'], '只搬這兩個檔');
+  assert.equal(fs.readFileSync(haasModel(env), 'utf8'), 'GGUF-HAAS-JA-MODEL');
+  assert.ok(noEngineTemp(haasDir(env)) && noEngineTemp(haasModel(env)));
+  assert.ok(JSON.stringify(H.toolLog(ctl)).includes('speech'), '自檢跑過 speech.exe');
+  assert.equal(readState(env).components['haas-ja'].version, '0.17.0');
+  assert.ok(downloadsEmpty(env));
+  await expectHttp(comp.request('install', { id: 'haas-ja', confirm: true }), 409, 'COMPONENT_ALREADY_PRESENT');
+  await run(comp, 'remove', 'haas-ja');
+  assert.equal((await statusOf(comp, 'haas-ja')).status, 'missing');
+  assert.ok(!fs.existsSync(haasDir(env)) && !fs.existsSync(haasModel(env)));
+});
+
+test('Haas-ja：壓縮檔裡兩個檔在唯一一層子資料夾 → 照收；結構不對（少 speech.dll、兩層、多個資料夾）→ COMPONENT_BAD_ARCHIVE，什麼都不留', async (t) => {
+  const nested = withHaas(t, haasZip({ 'speech-0.17.0/': null, 'speech-0.17.0/speech.exe': 'e', 'speech-0.17.0/speech.dll': 'd' }));
+  const ok = setup(t, {}, { manifest: nested });
+  const c1 = ok.make();
+  await run(c1, 'install', 'haas-ja');
+  assert.equal((await statusOf(c1, 'haas-ja')).status, 'installed');
+  assert.deepEqual(fs.readdirSync(haasDir(ok.env)).sort(), ['speech.dll', 'speech.exe']);
+  for (const entries of [
+    { 'speech.exe': 'e' },
+    { 'a/': null, 'a/b/': null, 'a/b/speech.exe': 'e', 'a/b/speech.dll': 'd' },
+    { 'a/': null, 'a/speech.exe': 'e', 'a/speech.dll': 'd', 'b/': null, 'b/x.txt': 'x' },
+  ]) {
+    const m = withHaas(t, haasZip(entries));
+    const { env, make } = setup(t, {}, { manifest: m });
+    const comp = make();
+    await run(comp, 'install', 'haas-ja');
+    const s = await statusOf(comp, 'haas-ja');
+    assert.equal(s.errorCode, 'COMPONENT_BAD_ARCHIVE', JSON.stringify(entries));
+    assert.ok(!fs.existsSync(haasDir(env)) && !fs.existsSync(haasModel(env)), JSON.stringify(entries));
+    assert.ok(noEngineTemp(haasDir(env)) && noEngineTemp(haasModel(env)));
+  }
+});
+
+test('Haas-ja：自檢失敗（speech.exe --version 失敗）→ 還原、兩處都不留；手動放的檔（沒有紀錄）→ external、不給移除；只有一部分 → TARGET_EXISTS、不動', async (t) => {
+  const m = withHaas(t, haasZip({ 'speech.exe': 'e', 'speech.dll': 'd' }));
+  const { env, make } = setup(t, {}, { manifest: m });
+  const comp = make({ spawn: H.fakeSpawn({ fail: new Set(['speech-version']), delay: {}, log: env.log }) });
+  await run(comp, 'install', 'haas-ja');
+  const s = await statusOf(comp, 'haas-ja');
+  assert.notEqual(s.status, 'installed');
+  assert.ok(!fs.existsSync(haasDir(env)) && !fs.existsSync(haasModel(env)));
+  // 使用者自己放的整套 → external
+  fs.mkdirSync(haasDir(env), { recursive: true });
+  fs.mkdirSync(path.dirname(haasModel(env)), { recursive: true });
+  for (const n of ['speech.exe', 'speech.dll']) fs.writeFileSync(path.join(haasDir(env), n), 'mine');
+  fs.writeFileSync(haasModel(env), 'mine');
+  const e = await statusOf(make(), 'haas-ja');
+  assert.equal(e.status, 'external', JSON.stringify(e));
+  assert.equal(e.actions.remove, false);
+  // 只有一部分（沒有模型）→ 擋下、不動
+  fs.rmSync(haasModel(env));
+  const p = await statusOf(make(), 'haas-ja');
+  assert.ok(p.blockers.includes('TARGET_EXISTS'), JSON.stringify(p));
+  assert.equal(fs.readFileSync(path.join(haasDir(env), 'speech.exe'), 'utf8'), 'mine');
+});
+
+test('PLaMo 31B：和 2B／8B 一樣要 llama-server；顯示卡記憶體不到清單門檻（21000 MB）→ LOW_VRAM；裝好放在 plamo\\models 的 31B 檔名、被依賴時 llama-server 不能移除', async (t) => {
+  const m = H.fullManifest();
+  const buf = Buffer.from('GGUF-31B-MODEL');
+  m.components['plamo-31b'] = { ...m.components['plamo-8b'], minVramMb: 21000, files: [H.fileEntry('huggingface.co', '/p/31b.gguf', buf, 'plamo-31b.gguf')] };
+  withRoutes(t, [['huggingface.co/p/31b.gguf', { body: buf }]]);
+  const { make } = setup(t, {}, { manifest: m });
+  let s = await statusOf(make(), 'plamo-31b');
+  assert.deepEqual(s.blockers, ['NEEDS_LLAMA_SERVER', 'LOW_VRAM'], '12 GB 顯示卡不夠 31B');
+  assert.deepEqual(s.deps, ['llama-server']);
+  const big = setup(t, { execGpu: async () => 'NVIDIA Big GPU, 24576\n' }, { manifest: m });
+  const cb = big.make();
+  await run(cb, 'install', 'llama-server');
+  s = await statusOf(cb, 'plamo-31b');
+  assert.deepEqual(s.blockers, []);
+  await run(cb, 'install', 'plamo-31b');
+  assert.equal((await statusOf(cb, 'plamo-31b')).status, 'installed');
+  assert.equal(fs.readFileSync(P(big.env, 'plamo', 'models', 'plamo-3-translate-31b-Q4_K_M.gguf'), 'utf8'), 'GGUF-31B-MODEL');
+  await expectHttp(cb.request('remove', { id: 'llama-server', confirm: true }), 409, 'COMPONENT_HAS_DEPENDENTS');
+});
+
+test('真實清單：PLaMo 31B 與 Haas-ja——官方網址釘在固定版本、大小與雜湊、授權與第三方轉換的來源都寫明；31B 的檔名是 live-plamo.js 找的名稱', () => {
+  const v = C.validateManifest(realManifest(), { readRequirements: readRealReq });
+  assert.equal(v.ok, true, JSON.stringify(v.errors));
+  const p31 = v.manifest.components['plamo-31b'];
+  const { PLAMO_MODEL_FILES } = require('../live-plamo');
+  assert.equal(p31.files[0].name, PLAMO_MODEL_FILES['31b']);
+  assert.match(new URL(p31.files[0].url).pathname, /^\/pfnet\/plamo-3-translate-31b-GGUF\/resolve\/[0-9a-f]{40}\//);
+  assert.equal(p31.files[0].size, 19526593952);
+  assert.match(p31.files[0].sha256, /^[0-9a-f]{64}$/);
+  assert.equal(p31.minVramMb, 21000);
+  assert.equal(p31.licensePage, 'https://plamo.preferredai.jp/info/plamo-community-license-en');
+  const h = v.manifest.components['haas-ja'];
+  assert.equal(h.version, '0.17.0');
+  assert.equal(h.license, 'MIT');
+  const zip = h.files.find((f) => /\.zip$/.test(f.name));
+  const gguf = h.files.find((f) => /\.gguf$/.test(f.name));
+  assert.equal(zip.url, 'https://github.com/nyosegawa/speech.cpp/releases/download/v0.17.0/speech-0.17.0-windows-x64-vulkan.zip');
+  assert.equal(zip.size, 30189743);
+  assert.equal(gguf.name, 'Haas-616M-ja-v1.0-Q8_0.gguf');
+  assert.equal(gguf.size, 656381472);
+  assert.match(new URL(gguf.url).pathname, /\/resolve\/[0-9a-f]{40}\/Haas-616M-ja-v1\.0-Q8_0\.gguf$/);
+  for (const f of h.files) assert.match(f.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(h.extraSources.length, 2);
+  for (const x of h.extraSources) assert.equal(x.license, 'Apache-2.0', x.name);
+  assert.ok(h.extraSources.some((x) => /sakasegawa/.test(x.name)) && h.extraSources.some((x) => /third-intelligence/.test(x.name)));
+});

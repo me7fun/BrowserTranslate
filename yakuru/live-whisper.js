@@ -118,9 +118,11 @@ function defaultWorkerCommand(cfg, opts = {}) {
 //     鎖放開後下一次 ensureStarted 就照常啟動。沒給這個選項＝和以前一樣）
 //   managedRoot（可選元件的根目錄，字串或 null；有給才傳給 workerCommand 的第二個參數 { root }，
 //     沒給＝預設根目錄 %LOCALAPPDATA%\Yakuru，同 components.js。決定要不要帶 --model-dir，見 defaultWorkerCommand）
+//   haasGate()（haas-host.js 的 gate：以 Haas 引擎啟動 worker 前呼叫；回 Promise＝伺服器自己開的 speech 還在啟動，等它就緒才 spawn，
+//     等待期間狀態維持 loading；Promise 失敗 → error HAAS_UNAVAILABLE（不 spawn）。回 null／沒給＝和以前一樣直接啟動）
 function createWhisperManager({
   getConfig, log = defaultLog, env, track, killTree = claude.killTree,
-  workerCommand = defaultWorkerCommand, limits = {}, childMarker, maintenance, managedRoot,
+  workerCommand = defaultWorkerCommand, limits = {}, childMarker, maintenance, managedRoot, haasGate,
 } = {}) {
   const hasManagedRoot = managedRoot !== undefined;
   const L = { ...DEFAULT_LIMITS, ...limits };
@@ -139,6 +141,8 @@ function createWhisperManager({
   let closed = false;
   let pendingStart = false;  // 舊行程還在結束中時收到的啟動要求（見 ensureStarted）
   let spawnCount = 0;        // 啟動過幾次 worker（暫定字幕：語段編號以 (spawn, uttId) 區分不同行程）
+  let haasWait = 0;          // 正在等受管的 Haas 服務就緒（haasGate）：這次等待的代號；0＝沒在等。stop()／close() 歸零＝作廢
+  let haasWaitSeq = 0;
 
   const info = (msg) => log.info(`[yakuru] ${ts()} 直播字幕 task=live ${msg}`);
   const warn = (msg) => log.warn(`[yakuru] ${ts()} 直播字幕 task=live ${msg}`);
@@ -343,7 +347,7 @@ function createWhisperManager({
     }
   }
 
-  function start() {
+  function start({ gated = false } = {}) {
     if (closed) return;
     const cfg = getConfig();
     const model = cfg.live.whisperModel;
@@ -379,6 +383,29 @@ function createWhisperManager({
         return;
       }
       args.push('--engine', 'haas', '--haas-url', haasUrl, '--haas-model', haasModel);
+      // 伺服器自己開的 speech 還在啟動：等它就緒再 spawn（worker 不會因為一開始連不上就 fatal）
+      if (!gated && typeof haasGate === 'function') {
+        let g = null;
+        try { g = haasGate(); } catch { g = null; }
+        if (g && typeof g.then === 'function') {
+          const token = ++haasWaitSeq;
+          haasWait = token;
+          info('event=haas-wait');
+          setState({ state: 'loading', errorCode: null, device: null, computeType: null, model, engine });
+          g.then(() => {
+            if (haasWait !== token || closed) return;
+            haasWait = 0;
+            start({ gated: true });
+          }, (e) => {
+            if (haasWait !== token || closed) return;
+            haasWait = 0;
+            warn(`event=haas-not-ready code=${e && typeof e.code === 'string' ? e.code : 'ERROR'}`);
+            errorAt = Date.now();
+            setState({ state: 'error', errorCode: 'HAAS_UNAVAILABLE', device: null, computeType: null, model, engine });
+          });
+          return;
+        }
+      }
     }
     if (childMarker) {
       // 實例 marker：whisper_worker.py 的參數迴圈略過不認得的參數；venv 的 python 轉交給系統 python 時命令列原樣帶過去
@@ -494,7 +521,7 @@ function createWhisperManager({
   function ensureStarted({ userInitiated = false } = {}) {
     if (closed) return getStatus();
     lastActivity = Date.now();
-    if (cur || restartTimer) return getStatus();
+    if (cur || restartTimer || haasWait) return getStatus();
     if (st.state === 'error') {
       const since = Date.now() - errorAt;
       if (st.errorCode === 'WHISPER_UNAVAILABLE') {
@@ -521,7 +548,7 @@ function createWhisperManager({
   }
 
   function drainPending() {
-    if (!pendingStart || closed || cur || alive.size > 0) return;
+    if (!pendingStart || closed || cur || haasWait || alive.size > 0) return;
     pendingStart = false;
     start();
   }
@@ -582,6 +609,7 @@ function createWhisperManager({
     clearTimeout(restartTimer);
     restartTimer = null;
     pendingStart = false;
+    haasWait = 0;
     crashStreak = 0;
     forceCpu = false;
     if (cur) shutdownProc(cur, why);
@@ -603,6 +631,7 @@ function createWhisperManager({
   async function close(waitMs = 5000) {
     if (closed) return;
     closed = true;
+    haasWait = 0;
     clearTimeout(restartTimer);
     clearTimeout(idleTimer);
     for (const p of alive) {

@@ -2617,8 +2617,14 @@ test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒
 
 // 用設定頁真的 renderOptions() 與 MODEL_LABELS 畫模型下拉，回傳每個下拉拿到的選項
 // 模型下拉的選項與值（renderModelOptions）用到的函式
-const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl', 'renderPlamoSize', 'plamoSizeOptions', 'renderPlamoParallel'];
-function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null } = {}) {
+const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl', 'renderPlamoSize', 'plamoSizeOptions', 'renderPlamoParallel',
+  'plamoUsable', 'gateMissing', 'compAvailable'];
+// 元件沒裝時變灰（A128）用到的表
+const GATE_VARS = ['GATE_NEEDS', 'GATE_PLAMO_MODELS'];
+const gateEnv = () => ({ ...run({ vars: GATE_VARS }, `{ ${GATE_VARS.join(', ')} }`), hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) });
+// 選項 → [值, 文字]（變灰的多一個 'disabled'）
+const optRow = (o) => (o.disabled ? [o.value, o.label.replace(/^<|>$/g, ''), 'disabled'] : [o.value, o.label.replace(/^<|>$/g, '')]);
+function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null, comp = null } = {}) {
   const head = '  function renderOptions() {';
   const a = mainCode.indexOf(head);
   assert.ok(a >= 0, '找不到 renderOptions()，解析可能壞了');
@@ -2628,9 +2634,10 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   const tasks = Object.keys(config.defaultConfig().models);
   const modelDropdowns = Object.fromEntries(tasks.map((k) => [k, fake()]));
   const nodes = { 'm-plamo-note': { hidden: true }, 'm-google-note': { hidden: true }, 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true },
-    'row-m-plamo-parallel': { hidden: true }, 'm-plamo-parallel-actual': { hidden: true, textContent: '' } };
+    'm-plamo-size-gate': { hidden: true }, 'row-m-plamo-parallel': { hidden: true }, 'm-plamo-parallel-actual': { hidden: true, textContent: '' } };
   const env = {
-    state: { meta, settings, plamoStatus, liveStatus }, uiLang: 'zh-TW', UI_LANGS: LANGS,
+    ...gateEnv(), renderVram() {}, // 顯示卡記憶體卡片另有測試
+    state: { meta, settings, plamoStatus, liveStatus, comp }, uiLang: 'zh-TW', UI_LANGS: LANGS,
     TARGET_LANG_FALLBACK: ['zh-TW'], MODEL_LABELS: run({ vars: ['MODEL_LABELS'] }, 'MODEL_LABELS'), THEME_OPTIONS: [], ORDER_OPTIONS: [],
     ddTarget: fake(), ddUiLang: fake(), ddTheme: fake(), ddOrder: fake(), modelDropdowns,
     PLAMO_SIZES: run({ vars: ['PLAMO_SIZES'] }, 'PLAMO_SIZES'), ddPlamoSize: { ...fake(), setDisabled() {} }, // 模型大小下拉（renderModelOptions 一起重畫；行為見 plamo-size.test.js）
@@ -2640,7 +2647,7 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   const names = Object.keys(env);
   // eslint-disable-next-line no-new-func
   new Function(...names, `${src}\nrenderOptions();`)(...names.map((k) => env[k]));
-  const out = Object.fromEntries(tasks.map((k) => [k, modelDropdowns[k].got.map((o) => [o.value, o.label.replace(/^<|>$/g, '')])]));
+  const out = Object.fromEntries(tasks.map((k) => [k, modelDropdowns[k].got.map(optRow)]));
   Object.defineProperty(out, '_values', { value: Object.fromEntries(tasks.map((k) => [k, modelDropdowns[k].value])) });
   Object.defineProperty(out, '_note', { value: nodes['m-plamo-note'].hidden });
   Object.defineProperty(out, '_googleNote', { value: nodes['m-google-note'].hidden });
@@ -3788,21 +3795,30 @@ test('快速模式：renderLiveFast() 依伺服器有沒有 live.releaseAfterSec
   assert.match(extractFn('applyUiLang'), /renderLivePython\(\);\s*renderLiveFast\(\);\s*renderModelsPlamo\(\);/);
 });
 
+// PLaMo 選項變灰（找不到檔或元件沒裝）時的那一列
+const PLAMO_OFF = ['plamo', 'model.plamoMissing', 'disabled'];
+// 假的 GET /api/components：{ 代號: 狀態 }（effective 可另外給）
+function compList(statuses, effective = {}) {
+  return { env: {}, components: Object.entries(statuses).map(([id, status]) => ({ id, status, effective: effective[id] || { using: 'managed' } })) };
+}
+
 // ---- 直播分頁的翻譯引擎＋翻譯模型併成一個「翻譯模型」下拉（plans/imt-lite-live-caption-ux.md 包 1）----
 // 選項、值、送出的更新和「模型」分頁的直播那一列是同一套（modelOptions／modelValue／modelPatch）；底層鍵 live.engine／models.live 不變
-const LIVE_MODEL_FNS = ['liveAvailable', 'lv', 'mdl', 'plamoTaskList', 'plamoSelectable', 'modelValue', 'plamoFound', 'plamoFilesFound', 'modelOptions', 'renderLiveModel'];
+const LIVE_MODEL_FNS = ['liveAvailable', 'lv', 'mdl', 'plamoTaskList', 'plamoSelectable', 'modelValue', 'plamoFound', 'plamoFilesFound', 'modelOptions', 'renderLiveModel',
+  'plamoUsable', 'gateMissing', 'compAvailable'];
 const LIVE_ENGINE_DELETED_KEYS = ['live.engineTitle', 'live.engineDesc', 'live.engineClaude', 'live.enginePlamo', 'live.enginePlamoMissingLabel'];
 
-function liveModelFor(meta, { settings, plamoStatus = null, liveStatus = null } = {}) {
+function liveModelFor(meta, { settings, plamoStatus = null, liveStatus = null, comp = null } = {}) {
   const nodes = { 'live-engine-note': { hidden: true, textContent: '' } };
   const dd = { options: null, value: null, setOptions(o) { this.options = o; }, setValue(v) { this.value = v; } };
   const env = {
-    state: { meta, settings, plamoStatus, liveStatus }, MODEL_LABELS: run({ vars: ['MODEL_LABELS'] }, 'MODEL_LABELS'),
+    ...gateEnv(),
+    state: { meta, settings, plamoStatus, liveStatus, comp }, MODEL_LABELS: run({ vars: ['MODEL_LABELS'] }, 'MODEL_LABELS'),
     t: (k) => `<${k}>`, tk: tkId, $: (id) => nodes[id], ddLiveModel: dd,
   };
   run({ fns: LIVE_MODEL_FNS, env }, 'renderLiveModel()');
   return {
-    options: dd.options.map((o) => [o.value, o.label.replace(/^<|>$/g, '')]),
+    options: dd.options.map(optRow),
     value: dd.value,
     note: nodes['live-engine-note'].hidden ? null : nodes['live-engine-note'].textContent,
   };
@@ -3819,7 +3835,7 @@ test('翻譯模型合併下拉：版面——直播分頁沒有翻譯引擎列�
   for (const k of ['live.modelTitle', 'live.modelDesc']) assert.ok(row.includes(`data-i18n="${k}"`), k);
 });
 
-test('翻譯模型合併下拉：選項與值——Claude 三個＋PLaMo 3（本機）；檔案不在時不列 PLaMo（已選就留著、標示找不到並顯示原因）；讀不到狀態不擋；舊伺服器（沒有 live.engine）只有 Claude；和「模型」分頁的直播下拉畫出相同結果', () => {
+test('翻譯模型合併下拉：選項與值——Claude 三個＋PLaMo 3（本機）；檔案不在或元件沒裝時 PLaMo 變灰（A128；已選就照常顯示、標示找不到並顯示原因）；讀不到狀態不擋；舊伺服器（沒有 live.engine）只有 Claude；和「模型」分頁的直播下拉畫出相同結果', () => {
   const meta = { allowedModels: [...config.ALLOWED_MODELS], plamoTasks: [...config.PLAMO_TASKS] };
   const claudeOnly = [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
   const fresh = config.toPublicSettings(config.defaultConfig());
@@ -3832,9 +3848,14 @@ test('翻譯模型合併下拉：選項與值——Claude 三個＋PLaMo 3（本
     ['選 Sonnet', meta, { settings: sonnet, plamoStatus: ok }, [...claudeOnly, ['plamo', 'model.plamo']], 'sonnet', null],
     ['選 PLaMo', meta, { settings: withPlamo, plamoStatus: ok }, [...claudeOnly, ['plamo', 'model.plamo']], 'plamo', null],
     ['讀不到狀態：不擋', meta, { settings: fresh }, [...claudeOnly, ['plamo', 'model.plamo']], 'haiku', null],
-    ['檔案不在、沒選：不列並顯示原因', meta, { settings: fresh, plamoStatus: missing }, claudeOnly, 'haiku', '<live.enginePlamoMissing>'],
-    ['檔案不在、已選：留著並標示', meta, { settings: withPlamo, plamoStatus: missing }, [...claudeOnly, ['plamo', 'model.plamoMissing']], 'plamo', '<live.enginePlamoMissing>'],
-    ['只有舊的 live.plamoServerFound 也看得懂', meta, { settings: fresh, liveStatus: { plamoServerFound: false, plamoModelFound: true } }, claudeOnly, 'haiku', '<live.enginePlamoMissing>'],
+    ['檔案不在、沒選：變灰並顯示原因', meta, { settings: fresh, plamoStatus: missing }, [...claudeOnly, PLAMO_OFF], 'haiku', '<live.enginePlamoMissing>'],
+    ['檔案不在、已選：照常顯示並標示', meta, { settings: withPlamo, plamoStatus: missing }, [...claudeOnly, PLAMO_OFF], 'plamo', '<live.enginePlamoMissing>'],
+    ['只有舊的 live.plamoServerFound 也看得懂', meta, { settings: fresh, liveStatus: { plamoServerFound: false, plamoModelFound: true } }, [...claudeOnly, PLAMO_OFF], 'haiku', '<live.enginePlamoMissing>'],
+    ['A128 元件清單說 llama-server 沒裝：檔案檢查說在也變灰', meta, { settings: fresh, plamoStatus: ok, comp: compList({ 'llama-server': 'missing', 'plamo-2b': 'installed' }) }, [...claudeOnly, PLAMO_OFF], 'haiku', '<live.enginePlamoMissing>'],
+    ['A128 三個大小的模型都沒裝：變灰', meta, { settings: fresh, plamoStatus: ok, comp: compList({ 'llama-server': 'installed', 'plamo-2b': 'missing', 'plamo-8b': 'missing', 'plamo-31b': 'blocked' }) }, [...claudeOnly, PLAMO_OFF], 'haiku', '<live.enginePlamoMissing>'],
+    ['A128 有一個大小裝好（手動放的也算）：照常可選', meta, { settings: fresh, plamoStatus: ok, comp: compList({ 'llama-server': 'installed', 'plamo-2b': 'missing', 'plamo-8b': 'external', 'plamo-31b': 'missing' }) }, [...claudeOnly, ['plamo', 'model.plamo']], 'haiku', null],
+    ['A128 元件功能停用（沒有安裝位置）：不擋', meta, { settings: fresh, plamoStatus: ok, comp: { manifestError: { code: 'NO_ROOT' }, components: [] } }, [...claudeOnly, ['plamo', 'model.plamo']], 'haiku', null],
+    ['A128 llama-server 用設定檔的自訂路徑、找得到：不擋', meta, { settings: fresh, plamoStatus: ok, comp: compList({ 'llama-server': 'missing', 'plamo-2b': 'installed' }, { 'llama-server': { using: 'custom', customFound: true } }) }, [...claudeOnly, ['plamo', 'model.plamo']], 'haiku', null],
     ['舊伺服器（沒有 live.engine）', meta, { settings: livePublic(), plamoStatus: missing }, claudeOnly, 'haiku', null],
     ['舊伺服器（沒有 plamoTasks）', { allowedModels: [...config.ALLOWED_MODELS] }, { settings: fresh, plamoStatus: missing }, claudeOnly, 'haiku', null],
   ];
@@ -3871,8 +3892,8 @@ test('翻譯模型合併下拉：送出——選 PLaMo 送 live.engine＝plamo�
   assert.doesNotMatch(mainCode, /ddLiveEngine|liveEngineOptions|LIVE_ENGINES|slot-live-engine|row-live-engine/);
   // 讀完狀態：檔案從在變成不在 → 直播分頁的下拉跟著拿掉 PLaMo
   const meta = { allowedModels: [...config.ALLOWED_MODELS], plamoTasks: [...config.PLAMO_TASKS] };
-  assert.deepEqual(liveModelFor(meta, { settings: fresh, plamoStatus: { serverFound: true, modelFound: true } }).options.map((o) => o[0]), ['opus', 'sonnet', 'haiku', 'plamo']);
-  assert.deepEqual(liveModelFor(meta, { settings: fresh, plamoStatus: { serverFound: false, modelFound: true } }).options.map((o) => o[0]), ['opus', 'sonnet', 'haiku']);
+  assert.deepEqual(liveModelFor(meta, { settings: fresh, plamoStatus: { serverFound: true, modelFound: true } }).options.map((o) => o[2] || o[0]), ['opus', 'sonnet', 'haiku', 'plamo']);
+  assert.deepEqual(liveModelFor(meta, { settings: fresh, plamoStatus: { serverFound: false, modelFound: true } }).options.map((o) => o[2] || o[0]), ['opus', 'sonnet', 'haiku', 'disabled'], '檔案不在 → PLaMo 變灰');
 });
 
 test('翻譯模型合併下拉：字典——拿掉的引擎鍵三語都不存在；翻譯模型說明寫到 Claude 三個模型、PLaMo 3（本機）、額度、俚語、顯示卡、「模型」分頁、下次開始時生效，不寫死釋放時間；其他說明不再提快速模式與翻譯引擎', () => {
@@ -4178,7 +4199,7 @@ test('Codex#1 模型（或直播）分頁開著時存設定成功後重讀一次
   assert.deepEqual(r.calls, ['PUT /api/settings'], '不在這兩頁不重讀');
 });
 
-test('模型分頁的 PLaMo 選項：meta.plamoTasks 的用途（網頁、反白、輸入框、影片字幕）與直播（有 live.engine）多一個「PLaMo 3（本機）」，寫作、圖片沒有；檔案不在時不列（已選就留著、標示找不到）；直播下拉值看 live.engine；送出的更新過得了伺服器驗證', () => {
+test('模型分頁的 PLaMo 選項：meta.plamoTasks 的用途（網頁、反白、輸入框、影片字幕）與直播（有 live.engine）多一個「PLaMo 3（本機）」，寫作、圖片沒有；檔案不在時變灰（已選就照常顯示、標示找不到）；直播下拉值看 live.engine；送出的更新過得了伺服器驗證', () => {
   const meta = { allowedModels: [...config.ALLOWED_MODELS], plamoTasks: [...config.PLAMO_TASKS] };
   const fresh = config.toPublicSettings(config.defaultConfig());
   const claudeOnly = [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
@@ -4190,16 +4211,21 @@ test('模型分頁的 PLaMo 選項：meta.plamoTasks 的用途（網頁、反白
   got = modelOptionsFor({ allowedModels: [...config.ALLOWED_MODELS] }, { settings: fresh });
   for (const task of Object.keys(got)) assert.deepEqual(got[task], claudeOnly, task);
   assert.equal(got._note, true);
-  // 檔案不在：沒選的用途不列；已選的留著並標示
+  // 檔案不在：一律變灰（A128：看得到但不能選）；已選的照常顯示（值不改）
   const chosen = config.toPublicSettings(config.deepMerge(config.defaultConfig(), { models: { webpage: 'plamo' }, live: { engine: 'plamo' } }));
   got = modelOptionsFor(meta, { settings: chosen, plamoStatus: { state: 'error', errorCode: 'PLAMO_MISSING', serverFound: true, modelFound: false } });
-  assert.deepEqual(got.webpage, [...claudeOnly, ['plamo', 'model.plamoMissing']]);
-  assert.deepEqual(got.live, [...claudeOnly, ['plamo', 'model.plamoMissing']]);
-  assert.deepEqual(got.selection, claudeOnly, '沒選的不可選');
+  assert.deepEqual(got.webpage, [...claudeOnly, PLAMO_OFF]);
+  assert.deepEqual(got.live, [...claudeOnly, PLAMO_OFF]);
+  assert.deepEqual(got.selection, [...claudeOnly, PLAMO_OFF], '沒選的也列出但不能選');
   assert.deepEqual([got._values.webpage, got._values.live, got._values.selection], ['plamo', 'plamo', 'haiku'], '直播下拉顯示 live.engine');
-  // 讀不到狀態（null）：不擋；只有舊的 live.plamoServerFound 也看得懂
+  // 只有舊的 live.plamoServerFound 也看得懂
   got = modelOptionsFor(meta, { settings: fresh, liveStatus: { plamoServerFound: false, plamoModelFound: true } });
-  assert.deepEqual(got.webpage, claudeOnly);
+  assert.deepEqual(got.webpage, [...claudeOnly, PLAMO_OFF]);
+  // A128：元件清單說沒裝 → 變灰；元件功能停用 → 不擋
+  got = modelOptionsFor(meta, { settings: fresh, plamoStatus: { state: 'stopped', serverFound: true, modelFound: true }, comp: compList({ 'llama-server': 'missing' }) });
+  assert.deepEqual(got.subtitles, [...claudeOnly, PLAMO_OFF]);
+  got = modelOptionsFor(meta, { settings: fresh, plamoStatus: { state: 'stopped', serverFound: true, modelFound: true }, comp: { manifestError: { code: 'NO_ROOT' } } });
+  assert.deepEqual(got.subtitles, [...claudeOnly, ['plamo', 'model.plamo']]);
   // 送出的部分更新
   const T = run({ fns: ['modelPatch', 'liveAvailable', 'lv', 'mdl'] }, 'modelPatch');
   assert.deepEqual(T('webpage', 'plamo', fresh), { models: { webpage: 'plamo' } });
@@ -4484,35 +4510,46 @@ test('Codex#2 立即釋放的競態：釋放前送出、釋放後才回來的狀
 // ---------------------------------------------------------------------------
 
 const ASR_UI_KEYS = ['live.asrTitle', 'live.asrDesc', 'live.asrHaas', 'live.asrHaasDesc', 'live.asrHaasOk', 'live.asrHaasDown',
-  'live.asrHaasNoModel', 'live.asrHaasUnknown', 'live.asrHaasLocked'];
+  'live.asrHaasNoModel', 'live.asrHaasUnknown', 'live.asrHaasLocked',
+  // 伺服器自己開關 Haas-ja（plans/yakuru-components-memory.md A133）
+  'live.asrHaasNotInstalled', 'live.asrHaasReady', 'live.asrHaasStarting', 'live.asrHaasReleasing', 'live.asrHaasIdle', 'live.asrHaasError',
+  'live.asrHaasMissing', 'live.asrHaasRestart', 'gate.haas', 'gate.goInstall'];
 // 語音辨識合併下拉（plans/imt-lite-live-caption-ux.md 包 1b）拿掉的鍵：原本「辨識引擎」與「語音辨識模型」兩列各自的標題、說明、選項
 const ASR_DELETED_KEYS = ['live.whisperTitle', 'live.whisperDesc', 'live.whisperDescHaas', 'live.asrWhisper'];
-const ASR_FNS = ['liveAvailable', 'lv', 'liveAsrOptions', 'liveAsrValue', 'haasStateText', 'renderLiveAsr'];
+const ASR_FNS = ['liveAvailable', 'lv', 'liveAsrOptions', 'liveAsrValue', 'haasStateText', 'renderLiveAsr', 'haasMode', 'haasShowsAddress', 'haasGateOff',
+  'compAvailable', 'vramModels'];
 const ASR_VARS = ['LIVE_ASR_NAMES'];
 
-test('辨識引擎（Haas）：字典三語都有新鍵、佔位符一致；live.asrEngine 有 field.* 與 detail.*；err.HAAS_* 有說明；文案寫明只懂日文、要自己開 speech serve、沒開會停下來不會自動改用 Whisper、位址只能改 config.json 與原因', () => {
+test('辨識引擎（Haas）：字典三語都有新鍵、佔位符一致；live.asrEngine 有 field.* 與 detail.*；err.HAAS_* 有說明；文案白話寫明只懂日文、裝好元件就自己開關（不用自己開程式、切回 Whisper 也會自動關）、主說明不提 config.json 與指令；位址只能改 config.json 與原因', () => {
   for (const k of ASR_UI_KEYS) for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
   for (const lang of LANGS) {
     const d = I18N[lang];
     assert.deepEqual(placeholders(d['live.asrHaasDown']), ['{url}'], `${lang} live.asrHaasDown`);
     assert.deepEqual(placeholders(d['live.asrHaasNoModel']), ['{model}'], `${lang} live.asrHaasNoModel`);
-    for (const k of ['live.asrTitle', 'live.asrDesc', 'live.asrHaas', 'live.asrHaasOk', 'live.asrHaasUnknown', 'live.asrHaasDesc', 'live.asrHaasLocked']) assert.deepEqual(placeholders(d[k]), [], `${lang} ${k}`);
-    for (const code of ['HAAS_UNAVAILABLE', 'HAAS_MODEL_MISSING']) assert.ok(typeof d[`err.${code}`] === 'string' && d[`err.${code}`].trim(), `${lang} 缺 err.${code}`);
-    assert.ok(d['live.asrHaasDesc'].includes('speech.exe serve Haas-ja-v1.0'), `${lang} 寫出要開的指令（模型名分大小寫）`);
+    assert.deepEqual(placeholders(d['live.asrHaasReleasing']), ['{sec}'], `${lang} live.asrHaasReleasing`);
+    for (const k of ['live.asrTitle', 'live.asrDesc', 'live.asrHaas', 'live.asrHaasOk', 'live.asrHaasUnknown', 'live.asrHaasDesc', 'live.asrHaasLocked', 'live.asrHaasNotInstalled',
+      'live.asrHaasReady', 'live.asrHaasStarting', 'live.asrHaasIdle', 'live.asrHaasError', 'live.asrHaasMissing', 'live.asrHaasRestart', 'gate.haas']) assert.deepEqual(placeholders(d[k]), [], `${lang} ${k}`);
+    for (const code of ['HAAS_UNAVAILABLE', 'HAAS_MODEL_MISSING', 'HAAS_PORT_IN_USE', 'HAAS_MODEL_MISMATCH', 'HAAS_START_FAILED', 'HAAS_CRASHED', 'HAAS_NOT_WANTED']) {
+      assert.ok(typeof d[`err.${code}`] === 'string' && d[`err.${code}`].trim(), `${lang} 缺 err.${code}`);
+    }
+    // 主說明白話：不寫指令、不寫設定檔（config.json 只在「你自己開的 speech」那幾行小字提）
+    assert.doesNotMatch(d['live.asrHaasDesc'], /speech|config\.json|serve|haasUrl/, `${lang} live.asrHaasDesc 不寫指令與設定檔`);
     assert.ok(d['live.asrHaasDesc'].includes('Whisper'), `${lang} 寫明切回 Whisper`);
+    assert.ok(d['gate.haas'].includes('Haas-ja'), `${lang} gate.haas`);
+    for (const code of ['HAAS_PORT_IN_USE', 'HAAS_START_FAILED', 'HAAS_CRASHED']) assert.ok(d[`err.${code}`].includes(d['live.asrHaasRestart']), `${lang} err.${code} 指向「${d['live.asrHaasRestart']}」按鈕`);
     assert.ok(d['live.asrHaasLocked'].includes('config.json') && d['live.asrHaasLocked'].includes('live.haasUrl') && d['live.asrHaasLocked'].includes('live.haasModel'), `${lang} live.asrHaasLocked`);
     assert.ok(d['live.asrHaasLocked'].includes(d['conn.tokenTitle']) || d['live.asrHaasLocked'].toLowerCase().includes(d['conn.tokenTitle'].toLowerCase()), `${lang} live.asrHaasLocked 寫明原因（${d['conn.tokenTitle']}）`);
     assert.ok(d['err.HAAS_UNAVAILABLE'].includes('speech serve') && d['err.HAAS_UNAVAILABLE'].includes('Whisper'), `${lang} err.HAAS_UNAVAILABLE 寫出兩條出路`);
     assert.ok(d['err.HAAS_MODEL_MISSING'].includes('speech serve'), `${lang} err.HAAS_MODEL_MISSING`);
   }
   const want = {
-    'zh-TW': { only: /只聽得懂日文/, garbled: /亂七八糟的日文/, stop: /停下來顯示錯誤/, noAuto: /不會自動改用 Whisper/, why: /別的連接埠/ },
-    en: { only: /only Japanese/, garbled: /garbled Japanese/, stop: /stop and show an error/, noAuto: /don't switch to Whisper automatically/, why: /another port/ },
-    ja: { only: /日本語しか聞き取れません/, garbled: /でたらめな日本語/, stop: /止まってエラーを表示/, noAuto: /自動で Whisper には切り替わりません/, why: /別のポート/ },
+    'zh-TW': { only: /只聽得懂日文/, garbled: /亂七八糟的日文/, auto: /自己開關它/, noStart: /不用另外開任何程式/, autoOff: /自動關掉/, why: /別的連接埠/ },
+    en: { only: /only Japanese/, garbled: /garbled Japanese/, auto: /turns it on and off by itself/, noStart: /don't need to start anything else/, autoOff: /turns off on its own/, why: /another port/ },
+    ja: { only: /日本語しか聞き取れません/, garbled: /でたらめな日本語/, auto: /自動で起動・終了/, noStart: /ほかに何かを起動する必要はありません/, autoOff: /自動的に終了/, why: /別のポート/ },
   };
   for (const lang of LANGS) {
     const d = I18N[lang];
-    for (const k of ['only', 'garbled', 'stop', 'noAuto']) assert.match(d['live.asrHaasDesc'], want[lang][k], `${lang} live.asrHaasDesc：${k}`);
+    for (const k of ['only', 'garbled', 'auto', 'noStart', 'autoOff']) assert.match(d['live.asrHaasDesc'], want[lang][k], `${lang} live.asrHaasDesc：${k}`);
     assert.match(d['live.asrHaasLocked'], want[lang].why, `${lang} live.asrHaasLocked 寫明為什麼不開放`);
   }
   for (const p of ['live.asrEngine']) {
@@ -4603,15 +4640,20 @@ test('語音辨識合併下拉：版面——直播分頁只有一列語音辨�
 });
 
 test('語音辨識合併下拉：renderLiveAsr()——畫選項與值；選 Haas 顯示注意事項、服務狀態（已連上／連不上＋位址／找不到模型＋模型名／還沒讀到）、唯讀的位址與模型名；選 Whisper 或舊伺服器藏起來；設定還沒讀到不設值', () => {
-  function scenario(settings, haasStatus) {
+  function scenario(settings, haasStatus, { comp = null, meta = null } = {}) {
     const nodes = {
       'live-asr-haas': { hidden: true }, 'live-asr-haas-state': { textContent: '' },
       'live-asr-haas-url': { textContent: '' }, 'live-asr-haas-model': { textContent: '' },
+      'live-asr-haas-gate': { hidden: true }, 'live-asr-haas-ext': { hidden: true }, 'live-asr-haas-restart': { hidden: true, disabled: false },
     };
     const dd = { options: null, value: undefined, setOptions(o) { this.options = o; }, setValue(v) { this.value = v; } };
-    const env = { tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), state: { settings, haasStatus }, $: (id) => nodes[id], ddLiveAsr: dd };
+    const polls = [];
+    const env = {
+      tk: tkId, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), state: { settings, haasStatus, comp, meta }, $: (id) => nodes[id], ddLiveAsr: dd,
+      formatApiError: (e) => `err:${e.code}`, scheduleHaasPoll: (on) => polls.push(on),
+    };
     run({ fns: ASR_FNS, vars: ['LIVE_WHISPER_MODELS', ...ASR_VARS], env }, 'renderLiveAsr()');
-    return { nodes, dd, values: dd.options.map((o) => o.value) };
+    return { nodes, dd, polls, values: dd.options.map((o) => o.value), disabled: dd.options.filter((o) => o.disabled).map((o) => o.value) };
   }
   const ok = { url: 'http://127.0.0.1:8080', model: 'Haas-ja-v1.0', reachable: true, modelFound: true };
   const whisperVals = [...config.WHISPER_MODELS];
@@ -4642,8 +4684,82 @@ test('語音辨識合併下拉：renderLiveAsr()——畫選項與值；選 Haas
     assert.equal(r.nodes['live-asr-haas-state'].textContent, 'live.asrHaasUnknown', JSON.stringify(none));
     assert.equal(r.nodes['live-asr-haas-model'].textContent, '—');
   }
+  // 舊伺服器的 haas（沒有 host）＝使用者自己開的：位址那幾行顯示、沒有「重新啟動」
+  r = scenario(asrWithEngine('haas'), ok);
+  assert.deepEqual([r.nodes['live-asr-haas-ext'].hidden, r.nodes['live-asr-haas-restart'].hidden, r.nodes['live-asr-haas-gate'].hidden], [false, true, true]);
+  assert.deepEqual(r.polls, [true]);
+  // 伺服器自己開關（A133）：狀態一行照 host；位址那幾行藏著（不用看位址）
+  const managed = (host, extra = {}) => ({ ...ok, reachable: false, modelFound: false, installed: true, host: { errorCode: null, releaseInMs: null, ...host }, ...extra });
+  const cases = [
+    [{ state: 'ready' }, 'live.asrHaasReady', true, true],
+    [{ state: 'starting' }, 'live.asrHaasStarting', true, true],
+    [{ state: 'releasing', releaseInMs: 4200 }, 'live.asrHaasReleasing|{"sec":5}', true, true],
+    [{ state: 'stopped' }, 'live.asrHaasIdle', true, true],
+    [{ state: 'error', errorCode: 'HAAS_CRASHED' }, 'live.asrHaasError' + 'iso.sep' + 'err:HAAS_CRASHED', true, false],
+    [{ state: 'error', errorCode: 'HAAS_START_FAILED' }, 'live.asrHaasError' + 'iso.sep' + 'err:HAAS_START_FAILED', true, false],
+    // 埠被占用、模型名對不上：要改 config.json 或關掉占用的程式，位址那幾行跟著顯示
+    [{ state: 'error', errorCode: 'HAAS_PORT_IN_USE' }, 'live.asrHaasError' + 'iso.sep' + 'err:HAAS_PORT_IN_USE', false, false],
+    [{ state: 'error', errorCode: 'HAAS_MODEL_MISMATCH' }, 'live.asrHaasError' + 'iso.sep' + 'err:HAAS_MODEL_MISMATCH', false, false],
+  ];
+  for (const [host, text, extHidden, restartHidden] of cases) {
+    r = scenario(asrWithEngine('haas'), managed(host), { comp: compList({ 'haas-ja': 'installed' }) });
+    assert.deepEqual([r.nodes['live-asr-haas-state'].textContent, r.nodes['live-asr-haas-ext'].hidden, r.nodes['live-asr-haas-restart'].hidden, r.nodes['live-asr-haas-gate'].hidden, r.disabled],
+      [text, extHidden, restartHidden, true, []], JSON.stringify(host));
+  }
+  // 裝了元件但埠上是使用者自己開的 speech（host external）＝自己開的：照舊顯示位址
+  r = scenario(asrWithEngine('haas'), managed({ state: 'external' }, { reachable: true, modelFound: true }));
+  assert.deepEqual([r.nodes['live-asr-haas-state'].textContent, r.nodes['live-asr-haas-ext'].hidden, r.nodes['live-asr-haas-restart'].hidden], ['live.asrHaasOk', false, true]);
+  // 沒裝元件、也沒有自己開的服務：選項變灰＋「去安裝」那一行；已經選了 Haas 的狀態寫「還沒安裝」、不顯示位址
+  const missing = { ...ok, reachable: false, modelFound: false, installed: false, host: { state: 'missing', errorCode: null, releaseInMs: null } };
+  r = scenario(asrWithEngine('haas'), missing, { comp: compList({ 'haas-ja': 'missing' }) });
+  assert.deepEqual([r.nodes['live-asr-haas-state'].textContent, r.nodes['live-asr-haas-ext'].hidden, r.nodes['live-asr-haas-gate'].hidden, r.disabled, r.dd.value],
+    ['live.asrHaasMissing', true, false, ['haas'], 'haas']);
+  assert.equal(r.dd.options.find((o) => o.value === 'haas').label, 'live.asrHaasNotInstalled');
+  r = scenario(asrWithEngine('whisper', { whisperModel: 'small' }), missing, { comp: compList({ 'haas-ja': 'missing' }) });
+  assert.deepEqual([r.nodes['live-asr-haas-gate'].hidden, r.nodes['live-asr-haas'].hidden, r.disabled, r.polls], [false, true, ['haas'], [false]]);
+  // 沒裝元件但探到使用者自己開的服務：不擋（舊用法照舊）
+  r = scenario(asrWithEngine('whisper'), { ...missing, reachable: true, modelFound: true }, { comp: compList({ 'haas-ja': 'missing' }) });
+  assert.deepEqual([r.nodes['live-asr-haas-gate'].hidden, r.disabled], [true, []]);
+  // 還沒讀到元件清單、元件功能停用：不擋
+  for (const comp of [null, { manifestError: { code: 'NO_ROOT' } }]) {
+    r = scenario(asrWithEngine('whisper'), missing, { comp });
+    assert.deepEqual([r.nodes['live-asr-haas-gate'].hidden, r.disabled], [true, []], JSON.stringify(comp));
+  }
+  r = scenario(asrWithEngine('haas'), missing, { comp: { manifestError: { code: 'NO_ROOT' } } });
+  assert.deepEqual([r.nodes['live-asr-haas-state'].textContent, r.nodes['live-asr-haas-ext'].hidden], ['live.asrHaasDown|{"url":"http://127.0.0.1:8080"}', false], '元件功能停用＝只能用自己開的');
+  // 舊伺服器沒有 live.asrEngine：不畫 Haas 也不擋
+  r = scenario(livePublic(), missing, { comp: compList({ 'haas-ja': 'missing' }) });
+  assert.deepEqual([r.nodes['live-asr-haas-gate'].hidden, r.values.includes('haas')], [true, false]);
+  // 顯示卡記憶體估計加在選項後面（meta.vram）
+  r = scenario(asrWithEngine('whisper'), ok, { meta: { vram: { models: { 'whisper:small': { mb: 1024 }, 'haas:ja': { mb: 2048 } } } } });
+  assert.equal(r.dd.options.find((o) => o.value === 'small').label, 'Whisper small' + 'vram.optSuffix|{"gb":"1.0"}');
+  assert.equal(r.dd.options.find((o) => o.value === 'haas').label, 'live.asrHaas' + 'vram.optSuffix|{"gb":"2.0"}');
+  assert.equal(r.dd.options.find((o) => o.value === 'medium').label, 'Whisper medium', '表裡沒有的不加');
   // 位址與模型名只用 textContent 寫進畫面
   assert.doesNotMatch(extractFn('renderLiveAsr'), /innerHTML|setAttribute/);
+});
+
+test('Haas-ja 狀態輪詢：只在伺服器自己開的正在啟動、倒數或停止中，而且在直播分頁、分頁看得到時才排下一次（WHISPER_POLL_MS）；其他情況清掉', () => {
+  function sched(haas, h, { page = 'live', hidden = false } = {}) {
+    const timers = [];
+    const cleared = [];
+    const env = {
+      state: { haasStatus: h, page, comp: null }, document: { hidden }, WHISPER_POLL_MS: 1500, refreshLiveStatus() {},
+      setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: (x) => cleared.push(x),
+    };
+    run({ fns: ['haasMode', 'scheduleHaasPoll'], vars: ['haasPollTimer'], env }, 'scheduleHaasPoll(' + JSON.stringify(haas) + ')');
+    return { timers, cleared };
+  }
+  const managed = (state) => ({ url: 'u', model: 'm', reachable: false, modelFound: false, installed: true, host: { state, errorCode: null, releaseInMs: null } });
+  for (const st of ['starting', 'releasing', 'stopping']) assert.deepEqual(sched(true, managed(st)).timers, [1500], st);
+  for (const st of ['ready', 'stopped', 'error', 'external']) assert.deepEqual(sched(true, managed(st)).timers, [], st);
+  assert.deepEqual(sched(false, managed('starting')).timers, [], '沒選 Haas');
+  assert.deepEqual(sched(true, managed('starting'), { page: 'models' }).timers, [], '不在直播分頁');
+  assert.deepEqual(sched(true, managed('starting'), { hidden: true }).timers, [], '分頁看不到');
+  assert.deepEqual(sched(true, { url: 'u', model: 'm', reachable: true, modelFound: true }).timers, [], '自己開的不輪詢');
+  assert.match(extractFn('renderLiveAsr'), /scheduleHaasPoll\(haas\);/);
+  assert.match(mainCode, /async function restartHaasNow\(\) \{[\s\S]{0,200}api\('POST', '\/api\/haas\/restart', \{\}\)/);
+  assert.match(mainCode, /\$\('live-asr-haas-restart'\)\.addEventListener\('click', restartHaasNow\);/);
 });
 
 test('語音辨識合併下拉：字典——拿掉的鍵三語都不存在；驗證錯誤用的 field.*／detail.* 保留；標題三語是「語音辨識」；說明合併重寫（Whisper 多國語言、大小與顯示卡記憶體、要先下載、Haas-ja 只有日文較快、改了馬上生效：開著的字幕會停下來重新載入），不寫「辨識引擎」與產品名', () => {
@@ -4932,17 +5048,17 @@ function fakeDom() {
   return { document: doc, FakeNode };
 }
 
-const COMP_VARS = ['COMP_ACTIONS', 'COMP_NAMES', 'COMP_STATUS', 'COMP_PHASES', 'COMP_BLOCKERS', 'COMP_WARNINGS', 'COMP_FEATURES', 'COMP_MANUAL', 'COMP_PLAMO_FILES'];
+const COMP_VARS = ['COMP_ACTIONS', 'COMP_NAMES', 'COMP_STATUS', 'COMP_PHASES', 'COMP_BLOCKERS', 'COMP_WARNINGS', 'COMP_FEATURES', 'COMP_MANUAL', 'COMP_PLAMO_FILES', 'COMP_VRAM_KEYS'];
 const COMP_ROW_FNS = ['el', 'hasOwn', 'setTitle', 'formatSize', 'compSize', 'compName', 'compStatusText', 'compBadgeClass', 'compPhaseText', 'compProgressPct', 'compList',
   'compMetaLine', 'compUsesLine', 'compNotes', 'safeHttpsUrl', 'siteName', 'compButton', 'compLinkLine', 'compExtraLine', 'compRowSig', 'buildCompRow', 'updateCompProgress',
-  'compRestoreFocus', 'renderCompList'];
+  'compRestoreFocus', 'renderCompList', 'vramModels'];
 const tVars = (k, vars) => (vars ? `${k}|${JSON.stringify(vars)}` : k);
 // 組一個能畫元件列的環境；回傳畫列的函式與假 DOM
 function compHarness({ state = {}, calls = [], recheckBusy = false } = {}) {
   const dom = fakeDom();
   const list = dom.document.createElement('div');
   const env = {
-    document: dom.document, state: { compBusy: null, compConfirm: null, comp: null, compErr: null, ...state }, uiLang: 'zh-TW',
+    document: dom.document, state: { compBusy: null, compConfirm: null, comp: null, compErr: null, meta: null, ...state }, uiLang: 'zh-TW',
     t: tVars, tk: tkId, formatApiError: (e) => `err:${e.code}`, serverText: () => '', $: (id) => (id === 'comp-list' ? list : null),
     compRows: {}, compPlaceholder: false, compRecheckBusy: recheckBusy,
     compSend: (id, action) => calls.push(['send', id, action]),
@@ -5007,7 +5123,14 @@ test('可選元件的對照表：代號、狀態、階段、原因碼、功能�
   assert.deepEqual([...feats].sort(), Object.keys(v.COMP_FEATURES).sort());
   assert.deepEqual(Object.keys(v.COMP_MANUAL).sort(), [...componentsMod.COMPONENT_IDS].sort());
   const { PLAMO_MODEL_FILES } = require('../live-plamo');
-  assert.deepEqual(v.COMP_PLAMO_FILES, { 'plamo-2b': PLAMO_MODEL_FILES['2b'], 'plamo-8b': PLAMO_MODEL_FILES['8b'] }, '手動放檔的檔名＝live-plamo.js 找的檔名');
+  assert.deepEqual(v.COMP_PLAMO_FILES, { 'plamo-2b': PLAMO_MODEL_FILES['2b'], 'plamo-8b': PLAMO_MODEL_FILES['8b'], 'plamo-31b': PLAMO_MODEL_FILES['31b'] }, '手動放檔的檔名＝live-plamo.js 找的檔名');
+  // 元件列的顯示卡記憶體：每個鍵都在 vram.js 的估計表裡、代號都是真的元件
+  const { publicTable } = require('../vram');
+  const vt = publicTable().models;
+  for (const [id, key] of Object.entries(v.COMP_VRAM_KEYS)) {
+    assert.ok(componentsMod.COMPONENT_IDS.includes(id), id);
+    assert.ok(vt[key] && typeof vt[key].mb === 'number', key);
+  }
   for (const table of [v.COMP_NAMES, v.COMP_STATUS, v.COMP_PHASES, v.COMP_BLOCKERS, v.COMP_WARNINGS, v.COMP_FEATURES, v.COMP_MANUAL]) {
     for (const k of Object.values(table)) assert.ok(KEYS.includes(k), k);
   }
@@ -6190,4 +6313,242 @@ test('小修：快取列表的「頁面：標題」單行、放不下用…收�
   assert.match(row, /el\('span', 'imt-ce-page', t\('ce\.page'/);
   assert.match(row, /setTitle\(page, e\.source\.pageTitle\)/, '完整標題放 title 屬性');
   assert.equal(run({ vars: ['CE_PAGE_MAX'] }, 'CE_PAGE_MAX'), 40, 'CE_PAGE_MAX 不變');
+});
+
+// ---------------------------------------------------------------------------
+// 元件沒裝時變灰（plans/yakuru-components-memory.md A128）與顯示卡記憶體卡片（A130／A131）
+// ---------------------------------------------------------------------------
+
+// 假 DOM：createDropdown 用到的最小集合
+function ddHarness() {
+  class N {
+    constructor(tag) { this.tagName = tag; this.children = []; this.attrs = {}; this.listeners = {}; this.hidden = false; this.id = ''; this.className = ''; this.textContent = ''; this.parentNode = null; this.disabled = false; this._cls = new Set(); }
+    get classList() { const s = this._cls; return { add: (c) => s.add(c), remove: (c) => s.delete(c), toggle: (c, on) => (on ? s.add(c) : s.delete(c)), contains: (c) => s.has(c) }; }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+    replaceChildren() { this.children = []; }
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+    fire(type, e = {}) { for (const fn of this.listeners[type] || []) fn({ preventDefault() {}, stopPropagation() {}, ...e }); }
+    focus() {}
+    scrollIntoView() {}
+    getBoundingClientRect() { return { top: 0, bottom: 10 }; }
+    contains(n) { for (let x = n; x; x = x.parentNode) if (x === this) return true; return false; }
+  }
+  const env = {
+    document: { createElement: (tag) => new N(tag) }, window: { innerHeight: 1000 }, Date,
+    $: () => ({ content: { firstElementChild: { cloneNode: () => new N('svg') } } }),
+  };
+  return run({ fns: ['el', 'cloneTpl', 'createDropdown'], vars: ['openDropdown', 'ddSeq'], env }, '{ createDropdown }');
+}
+
+test('下拉選單：選項可帶 disabled——標 aria-disabled、點了／滑過去沒反應、方向鍵與 Home／End 跳過、打開時目前值不能選就停在第一個能選的；全部不能選也不壞', () => {
+  const { createDropdown } = ddHarness();
+  const changes = [];
+  const dd = createDropdown({ labelId: 'lbl', onChange: (v) => changes.push(v) });
+  dd.setOptions([{ value: 'a', label: 'A' }, { value: 'b', label: 'B', disabled: true }, { value: 'c', label: 'C' }, { value: 'd', label: 'D', disabled: true }]);
+  dd.setValue('a');
+  const [btn, list] = dd.el.children;
+  const lis = () => list.children;
+  assert.deepEqual(lis().map((li) => li.getAttribute('aria-disabled')), [null, 'true', null, 'true']);
+  const active = () => lis().findIndex((li) => li.classList.contains('is-active'));
+  btn.fire('click');
+  assert.equal(list.hidden, false);
+  assert.equal(active(), 0);
+  list.fire('keydown', { key: 'ArrowDown' });
+  assert.equal(active(), 2, '跳過 B');
+  list.fire('keydown', { key: 'ArrowDown' });
+  assert.equal(active(), 2, '後面只剩不能選的 → 留在 C');
+  list.fire('keydown', { key: 'ArrowUp' });
+  assert.equal(active(), 0);
+  list.fire('keydown', { key: 'End' });
+  assert.equal(active(), 2, 'End 停在最後一個能選的');
+  list.fire('keydown', { key: 'Home' });
+  assert.equal(active(), 0);
+  lis()[1].fire('mousemove');
+  assert.equal(active(), 0, '滑過不能選的不改反白');
+  lis()[1].fire('click');
+  assert.deepEqual([changes, dd.getValue(), list.hidden], [[], 'a', false], '點不能選的沒反應、選單不關');
+  lis()[2].fire('click');
+  assert.deepEqual([changes, dd.getValue(), list.hidden], [['c'], 'c', true]);
+  // 目前值本身不能選（例：已選的 PLaMo 檔案不見了）：顯示照舊，打開時反白第一個能選的
+  dd.setValue('b');
+  assert.equal(btn.children[0].textContent, 'B', '照常顯示目前值');
+  btn.fire('keydown', { key: 'ArrowDown' }); // 剛選完 400ms 內點按鈕不重開（防連點），改用鍵盤打開
+  assert.equal(active(), 0);
+  list.fire('keydown', { key: 'Enter' });
+  assert.deepEqual(changes, ['c', 'a']);
+  // 全部不能選：打開不反白、Enter 不送
+  dd.setOptions([{ value: 'x', label: 'X', disabled: true }]);
+  dd.setValue('x');
+  btn.fire('keydown', { key: 'Enter' });
+  assert.equal(list.hidden, false, '打得開');
+  assert.equal(active(), -1);
+  list.fire('keydown', { key: 'Enter' });
+  assert.deepEqual(changes, ['c', 'a']);
+  assert.match(HTML, /\.imt-dd-opt\[aria-disabled="true"\]\s*\{[^}]*opacity/, '不能選的選項看起來是灰的');
+});
+
+test('A128 元件判斷：compAvailable（裝好、手動放的、自訂路徑找得到＝可用；確定沒裝＝false；不知道＝null）與 gateMissing（各功能缺哪個元件；不知道就不擋）', () => {
+  function T(comp, haasStatus = null) {
+    return run({ fns: ['compAvailable', 'gateMissing', 'haasGateOff'], vars: GATE_VARS, env: { state: { comp, haasStatus }, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) } }, '{ compAvailable, gateMissing }');
+  }
+  let g = T(compList({ a: 'installed', b: 'external', c: 'missing', d: 'blocked', e: 'unavailable', f: 'failed', h: 'installing', i: 'missing' }, { i: { using: 'custom', customFound: true } }));
+  assert.deepEqual(['a', 'b', 'c', 'd', 'e', 'f', 'h', 'i', 'zz'].map(g.compAvailable), [true, true, false, false, false, false, false, true, null]);
+  for (const comp of [null, undefined, {}, { manifestError: { code: 'NO_ROOT' }, components: [] }, { components: 'x' }]) {
+    g = T(comp);
+    assert.equal(g.compAvailable('python-env'), null, JSON.stringify(comp));
+    for (const k of ['live', 'img', 'plamo', 'plamoSize', 'haas']) assert.equal(g.gateMissing(k), '', `${JSON.stringify(comp)} ${k}`);
+  }
+  const all = (status) => Object.fromEntries(componentsMod.COMPONENT_IDS.map((id) => [id, status]));
+  g = T(compList(all('installed')));
+  for (const k of ['live', 'img', 'plamo', 'plamoSize', 'haas']) assert.equal(g.gateMissing(k), '', k);
+  g = T(compList({ ...all('installed'), asr: 'missing' }));
+  assert.deepEqual([g.gateMissing('live'), g.gateMissing('img')], ['asr', '']);
+  g = T(compList({ ...all('installed'), 'python-env': 'missing' }));
+  assert.deepEqual([g.gateMissing('live'), g.gateMissing('img')], ['python-env', 'python-env'], '缺的是共用的 Python 環境 → 先捲到它');
+  g = T(compList({ ...all('installed'), 'image-render': 'blocked' }));
+  assert.deepEqual([g.gateMissing('live'), g.gateMissing('img')], ['', 'image-render']);
+  g = T(compList({ ...all('installed'), 'llama-server': 'missing' }));
+  assert.equal(g.gateMissing('plamo'), 'llama-server');
+  g = T(compList({ ...all('installed'), 'plamo-2b': 'missing', 'plamo-8b': 'missing', 'plamo-31b': 'missing' }));
+  assert.deepEqual([g.gateMissing('plamo'), g.gateMissing('plamoSize')], ['plamo-2b', 'plamo-2b'], '三個大小都沒裝');
+  g = T(compList({ ...all('installed'), 'plamo-2b': 'missing', 'plamo-31b': 'blocked' }));
+  assert.deepEqual([g.gateMissing('plamo'), g.gateMissing('plamoSize')], ['', 'plamo-2b'], '有一個大小裝好：PLaMo 可用、只有沒裝的大小變灰');
+  g = T(compList({ ...all('installed'), 'haas-ja': 'missing' }));
+  assert.equal(g.gateMissing('haas'), 'haas-ja');
+  g = T(compList({ ...all('installed'), 'haas-ja': 'missing' }), { reachable: true, modelFound: true });
+  assert.equal(g.gateMissing('haas'), '', '探到使用者自己開的服務 → 不擋');
+  const tables = run({ vars: GATE_VARS }, `{ ${GATE_VARS.join(', ')} }`);
+  assert.deepEqual(tables, {
+    GATE_NEEDS: { live: ['python-env', 'asr'], img: ['python-env', 'image-render'], plamo: ['llama-server'], haas: ['haas-ja'] },
+    GATE_PLAMO_MODELS: ['plamo-2b', 'plamo-8b', 'plamo-31b'],
+  });
+  for (const id of [...Object.values(tables.GATE_NEEDS).flat(), ...tables.GATE_PLAMO_MODELS]) assert.ok(componentsMod.COMPONENT_IDS.includes(id), id);
+});
+
+test('A128 renderCompGates：缺元件的功能整段變灰（class＋inert，不改也不送設定值）＋一行「去安裝」；不缺就恢復；PLaMo 只在伺服器有 PLaMo 時才提示；畫完重畫各下拉；「去安裝」記下要捲到的元件', () => {
+  function R(comp, { plamoTasks = ['webpage'], settings = {} } = {}) {
+    const nodes = {};
+    const node = (id) => (nodes[id] = nodes[id] || { id, hidden: true, inert: false, _cls: new Set(), get classList() { const s = this._cls; return { toggle: (c, on) => (on ? s.add(c) : s.delete(c)) }; } });
+    const redraw = [];
+    const env = {
+      state: { comp, settings, meta: { plamoTasks }, haasStatus: null }, $: node, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      renderModelOptions: () => redraw.push('models'), renderLiveModel: () => redraw.push('liveModel'), renderLiveAsr: () => redraw.push('liveAsr'),
+    };
+    run({ fns: ['compAvailable', 'gateMissing', 'haasGateOff', 'setGated', 'renderCompGates', 'plamoTaskList'], vars: GATE_VARS, env }, 'renderCompGates()');
+    const gated = (id) => [nodes[id]._cls.has('imt-gated'), nodes[id].inert];
+    return { nodes, gated, redraw };
+  }
+  const all = (status) => Object.fromEntries(componentsMod.COMPONENT_IDS.map((id) => [id, status]));
+  let r = R(compList(all('missing')));
+  assert.deepEqual([r.nodes['live-comp-gate'].hidden, r.gated('live-card'), r.nodes['img-comp-gate'].hidden, r.gated('img-card')], [false, [true, true], false, [true, true]]);
+  assert.deepEqual([r.nodes['m-plamo-gate'].hidden, r.nodes['m-plamo-comp-gate'].hidden, r.gated('m-plamo-card'), r.gated('m-plamo-gl-card')], [false, false, [true, true], [true, true]]);
+  assert.deepEqual(r.redraw, ['models', 'liveModel', 'liveAsr']);
+  r = R(compList(all('missing')), { plamoTasks: [] });
+  assert.deepEqual([r.nodes['m-plamo-gate'].hidden, r.gated('m-plamo-card')], [true, [false, false]], '舊伺服器沒有 PLaMo：不提示');
+  r = R(compList(all('installed')));
+  for (const id of ['live-comp-gate', 'img-comp-gate', 'm-plamo-gate', 'm-plamo-comp-gate']) assert.equal(r.nodes[id].hidden, true, id);
+  for (const id of ['live-card', 'img-card', 'm-plamo-card', 'm-plamo-gl-card']) assert.deepEqual(r.gated(id), [false, false], id);
+  r = R({ manifestError: { code: 'NO_ROOT' }, components: [] });
+  for (const id of ['live-card', 'img-card', 'm-plamo-card']) assert.deepEqual(r.gated(id), [false, false], `元件功能停用不擋 ${id}`);
+  assert.doesNotMatch(extractFn('renderCompGates'), /save\(|api\(|state\.settings\s*=/, '只改畫面、不送設定');
+  // 「去安裝」連結：都是 #env、帶 data-gate；點了記下要捲到的元件（環境頁讀完元件清單時捲過去）
+  const links = [...markup.matchAll(/<a href="([^"]*)" data-gate="([^"]+)" data-i18n="gate\.goInstall"><\/a>/g)];
+  assert.deepEqual(links.map((m) => m[2]).sort(), ['haas', 'img', 'live', 'plamo', 'plamo', 'plamoSize']);
+  assert.ok(links.every((m) => m[1] === '#env'));
+  assert.match(mainCode, /closest\('a\[data-gate\]'\)[\s\S]{0,120}state\.compScrollTo = gateMissing\(a\.getAttribute\('data-gate'\)\) \|\| null;/);
+  assert.match(extractFn('renderCompList'), /state\.compScrollTo/, '環境頁畫完元件清單時捲過去');
+  for (const id of ['live-comp-gate', 'img-comp-gate', 'm-plamo-gate', 'm-plamo-comp-gate', 'm-plamo-size-gate', 'live-asr-haas-gate']) assert.match(markupTag(id), /\shidden[\s>]/, `${id} 預設隱藏`);
+  for (const id of ['live-card', 'img-card', 'm-plamo-card', 'm-plamo-gl-card']) markupTag(id);
+  assert.match(HTML, /\.imt-gated\s*\{[^}]*opacity/);
+  assert.match(extractFn('renderEnv'), /renderCompGates\(\);/, '讀完元件清單就重畫變灰');
+});
+
+test('A131 顯示卡記憶體：設定頁的估計（vramEstimate）和伺服器 vram.js 的 estimateSelectionVramMb 同一套規則（PLaMo 大小＋同時翻幾段、Whisper 大小、Haas-ja、自己開的 Haas 不算）', () => {
+  const vramMod = require('../vram');
+  const vt = vramMod.publicTable().models;
+  const vramEstimate = run({ fns: ['vramEstimate', 'mdl', 'lv', 'liveAvailable', 'plamoTaskList'], vars: ['LIVE_ASR_NAMES'], env: { state: { meta: { plamoTasks: [...config.PLAMO_TASKS] } } } }, 'vramEstimate');
+  const cases = [
+    {},
+    { models: { webpage: 'plamo' } },
+    { models: { subtitles: 'plamo' }, plamo: { size: '8b', parallel: 3 } },
+    { live: { engine: 'plamo' }, plamo: { size: '31b', parallel: 4 } },
+    { live: { enabled: true, whisperModel: 'medium' } },
+    { live: { enabled: true, asrEngine: 'haas' } },
+    { live: { enabled: true, asrEngine: 'haas', engine: 'plamo' }, plamo: { size: '2b', parallel: 2 } },
+    { live: { enabled: false, asrEngine: 'haas' }, models: { input: 'plamo' } },
+  ];
+  for (const c of cases) {
+    const s = config.toPublicSettings(config.deepMerge(config.defaultConfig(), c));
+    for (const own of [false, true]) {
+      const page = vramEstimate(s, vt, own);
+      const server = vramMod.estimateSelectionVramMb(s, { haasExternal: own });
+      assert.deepEqual([page.totalMb, page.items.length], [server.totalMb, server.items.length], `${JSON.stringify(c)} own=${own}`);
+    }
+  }
+  assert.deepEqual(vramEstimate(config.toPublicSettings(config.defaultConfig()), null, false), { totalMb: 0, items: [] }, '舊伺服器沒有表');
+});
+
+test('A131 顯示卡記憶體卡片：總量／估計／實際已用；估計超過總量、已用到 95% 各自標紅；查不到寫「查不到」不標紅；不定時查（只在進模型分頁與按「重新整理」時查 /api/gpu）', () => {
+  const vt = require('../vram').publicTable().models;
+  function V(settings, gpu, { busy = false, meta = { plamoTasks: [...config.PLAMO_TASKS], vram: { models: vt } } } = {}) {
+    const nodes = {};
+    const node = (id) => (nodes[id] = nodes[id] || { id, hidden: false, disabled: false, textContent: '', _cls: new Set(), get classList() { const s = this._cls; return { toggle: (c, on) => (on ? s.add(c) : s.delete(c)) }; } });
+    const env = {
+      state: { settings, meta, gpu, gpuBusy: busy, haasStatus: null, comp: null }, $: node, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), tk: tkId,
+    };
+    run({ fns: ['vramModels', 'vramGb', 'vramEstimate', 'renderVram', 'haasMode', 'mdl', 'lv', 'liveAvailable', 'plamoTaskList'], vars: ['LIVE_ASR_NAMES', 'VRAM_FULL_RATIO'], env }, 'renderVram()');
+    const red = (id) => nodes[id]._cls.has('imt-vram-over');
+    return { nodes, red };
+  }
+  const s = config.toPublicSettings(config.deepMerge(config.defaultConfig(), { models: { webpage: 'plamo' }, plamo: { size: '8b', parallel: 1 }, live: { enabled: true } }));
+  const estMb = vt['plamo:8b'].mb + vt['whisper:large-v3-turbo'].mb;
+  const gb = (mb) => (mb / 1024).toFixed(1) + ' GB';
+  let r = V(s, { available: true, name: 'NVIDIA GeForce RTX 4070', totalMb: 12282, usedMb: 3000 });
+  assert.deepEqual([r.nodes['sec-vram'].hidden, r.nodes['vram-total'].textContent, r.nodes['vram-gpu-name'].textContent, r.nodes['vram-used'].textContent],
+    [false, '12.0 GB', 'NVIDIA GeForce RTX 4070', '2.9 GB']);
+  assert.equal(r.nodes['vram-est'].textContent, `vram.estValue|${JSON.stringify({ gb: gb(estMb) })}`);
+  assert.equal(r.nodes['vram-est-items'].textContent, 'PLaMo 8B + Whisper large-v3-turbo');
+  assert.deepEqual([r.nodes['vram-over-est'].hidden, r.red('vram-est'), r.nodes['vram-over-used'].hidden, r.red('vram-used')], [true, false, true, false]);
+  r = V(s, { available: true, name: 'small', totalMb: 6144, usedMb: 5900 });
+  assert.deepEqual([r.nodes['vram-over-est'].hidden, r.red('vram-est'), r.nodes['vram-over-used'].hidden, r.red('vram-used')], [false, true, false, true], '估計 > 總量、已用 ≥ 95%');
+  r = V(s, { available: true, name: 'x', totalMb: 10000, usedMb: 9499 });
+  assert.equal(r.red('vram-used'), false, '95% 以下不標紅');
+  for (const g of [null, { available: false, code: 'GPU_UNAVAILABLE' }, { available: true, totalMb: 0 }]) {
+    r = V(s, g);
+    assert.deepEqual([r.nodes['vram-total'].textContent, r.nodes['vram-used'].textContent, r.red('vram-est'), r.red('vram-used'), r.nodes['vram-over-est'].hidden],
+      ['vram.unknown', 'vram.unknown', false, false, true], JSON.stringify(g));
+  }
+  r = V(s, null, { busy: true });
+  assert.deepEqual([r.nodes['vram-total'].textContent, r.nodes['vram-refresh'].disabled], ['vram.checking', true]);
+  r = V(config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { enabled: false } })), null);
+  assert.equal(r.nodes['vram-est-items'].textContent, 'vram.estNone', '沒有要放上顯示卡的模型');
+  r = V(s, null, { meta: { plamoTasks: [] } });
+  assert.equal(r.nodes['sec-vram'].hidden, true, '舊伺服器（沒有 meta.vram）整段藏起來');
+  // 不定時查：refreshGpu 只在進模型分頁（route）與按「重新整理」時呼叫
+  assert.equal([...mainCode.matchAll(/refreshGpu\b/g)].length, 3, '定義＋route＋按鈕，沒有別處');
+  assert.match(extractFn('route'), /if \(state\.loaded && changed && page === 'models'\) refreshGpu\(\);/);
+  assert.match(mainCode, /\$\('vram-refresh'\)\.addEventListener\('click', refreshGpu\);/);
+  assert.match(mainCode, /async function refreshGpu\(\) \{\n    if \(state\.gpuBusy\) return;[\s\S]{0,200}api\('GET', '\/api\/gpu'/);
+  assert.doesNotMatch(extractFn('renderVram'), /innerHTML|setInterval|setTimeout/);
+  assert.ok(HTML.includes('id="h-vram"'));
+  for (const id of ['sec-vram', 'vram-refresh', 'vram-card', 'vram-gpu-name', 'vram-total', 'vram-est-items', 'vram-over-est', 'vram-est', 'vram-over-used', 'vram-used']) markupTag(id);
+  assert.match(markupTag('sec-vram'), /\shidden[\s>]/);
+});
+
+test('A128／A130／A131 字典：變灰提示、顯示卡記憶體、PLaMo 31B、新元件的鍵三語都有、佔位符一致；白話（不寫 VRAM、nvidia-smi、元件代號）', () => {
+  const keys = ['gate.live', 'gate.image', 'gate.plamo', 'gate.plamoSize', 'gate.haas', 'gate.goInstall', 'vram.title', 'vram.desc', 'vram.refresh', 'vram.totalTitle', 'vram.estTitle',
+    'vram.usedTitle', 'vram.usedDesc', 'vram.overEst', 'vram.overUsed', 'vram.unknown', 'vram.checking', 'vram.estValue', 'vram.estNone', 'vram.optSuffix', 'comp.namePlamo31b',
+    'comp.nameHaas', 'comp.vram', 'comp.license', 'comp.manualHaas', 'plamo.size31b', 'plamo.size31bMissing'];
+  const ph = { 'vram.estValue': ['{gb}'], 'vram.optSuffix': ['{gb}'], 'comp.vram': ['{gb}'], 'comp.license': ['{name}'] };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    for (const k of keys) {
+      assert.ok(typeof d[k] === 'string' && d[k].trim(), `${lang} 缺 ${k}`);
+      assert.deepEqual(placeholders(d[k]), ph[k] || [], `${lang} ${k}`);
+      if (!/^comp\.manual/.test(k)) assert.doesNotMatch(d[k], /VRAM|nvidia-smi|python-env|image-render|llama-server|haas-ja|plamo-31b/, `${lang} ${k} 白話`);
+    }
+  }
 });

@@ -45,6 +45,20 @@ test('hasMarker：只認 --imt-instance=<marker> 與 --alias <marker> 兩種帶�
   assert.equal(hasMarker(`x --alias ${m}`, 'imt-inst-bad'), false);   // marker 格式不對一律不比
 });
 
+test('hasMarker：speech serve 的 --cors-origin http://<marker>.invalid（haas-host.js）——下一個參數整個相等才算；別的來源、別的旗標不算；兩套拆法都要命中', () => {
+  const m = 'imt-inst-0123456789ab';
+  assert.equal(hasMarker(`speech.exe serve C:\\m.gguf --host 127.0.0.1 --port 8080 --cors-origin http://${m}.invalid`, m), true);
+  assert.equal(hasMarker(`"C:\\a b\\speech.exe" serve "C:\\a b\\m.gguf" --cors-origin "http://${m}.invalid"`, m), true);
+  assert.equal(hasMarker(`speech.exe serve --cors-origin http://example.com`, m), false);
+  assert.equal(hasMarker(`speech.exe serve --cors-origin https://${m}.invalid`, m), false);
+  assert.equal(hasMarker(`speech.exe serve --cors-origin http://${m}.invalid.evil`, m), false);
+  assert.equal(hasMarker(`speech.exe serve --cors-origin http://x${m}.invalid`, m), false);
+  assert.equal(hasMarker(`speech.exe serve --origin http://${m}.invalid`, m), false);
+  assert.equal(hasMarker(`speech.exe serve http://${m}.invalid`, m), false);
+  assert.equal(hasMarker(`tool.exe "--note --cors-origin http://${m}.invalid"`, m), false);
+  assert.equal(hasMarker(`tool.exe "x""" --cors-origin http://${m}.invalid`, m), false, '兩套拆法有一套不認就不算');
+});
+
 // A93：Windows 有兩套拆命令列的規則，只差在「引號裡緊接著的第二個雙引號」——
 //   程式自己的 C 執行階段（argv）：字面引號、仍在引號內；CommandLineToArgvW：字面引號、離開引號。
 // 不知道別的程式用哪一套 → 兩套都拆得出 marker 參數才算是我們的子行程。

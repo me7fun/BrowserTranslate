@@ -17,7 +17,9 @@
 //                           Haas（啟動引數帶 --engine haas 時；ready 的 device 是 haas、每筆結果是 ja＋engine:'haas'、不看 language／languages）：
 //                           fatal-haas（載入時 fatal HAAS_UNAVAILABLE）｜fatal-haas-model（HAAS_MODEL_MISSING）｜
 //                           fatal-haas-warmup（HAAS_UNAVAILABLE，reason 以 warmup 開頭）｜
-//                           haas-down（前兩段回 error，第三段送 fatal HAAS_UNAVAILABLE 後以 1 結束：模擬連續 3 段失敗）
+//                           haas-down（前兩段回 error，第三段送 fatal HAAS_UNAVAILABLE 後以 1 結束：模擬連續 3 段失敗）｜
+//                           haas-probe（同真的 worker：載入時 GET --haas-url 的 /v1/models 一次；連不上 → fatal HAAS_UNAVAILABLE、
+//                           沒有 --haas-model → fatal HAAS_MODEL_MISSING；有才 ready）
 //   FAKE_WHISPER_MODE_FILE  這個檔存在時改用檔案內容當模式（啟動時讀；測重啟後換行為）
 //   FAKE_WHISPER_LOAD_MS    loading → ready 之間等多久（預設 30）
 //   FAKE_WHISPER_HOLD_FILE  每段轉文字前等這個檔出現（transcribing 已送出）
@@ -70,6 +72,19 @@ async function main() {
   if (mode === 'fatal-haas') { out({ type: 'fatal', code: 'HAAS_UNAVAILABLE', reason: 'models: URLError' }); process.exit(1); }
   if (mode === 'fatal-haas-model') { out({ type: 'fatal', code: 'HAAS_MODEL_MISSING', reason: 'models' }); process.exit(1); }
   if (mode === 'fatal-haas-warmup') { out({ type: 'fatal', code: 'HAAS_UNAVAILABLE', reason: 'warmup: http-500' }); process.exit(1); }
+  if (mode === 'haas-probe' && haas) {
+    const ids = await new Promise((resolve) => {
+      const req = require('node:http').get(`${argValue('--haas-url')}/v1/models`, { agent: false, timeout: 1000 }, (res) => {
+        let body = '';
+        res.on('data', (c) => { body += c; });
+        res.on('end', () => { try { resolve((JSON.parse(body).data || []).map((d) => d.id)); } catch { resolve(null); } });
+      });
+      req.on('error', () => resolve(null));
+      req.on('timeout', () => { req.destroy(); resolve(null); });
+    });
+    if (ids === null) { out({ type: 'fatal', code: 'HAAS_UNAVAILABLE', reason: 'models: URLError' }); process.exit(1); }
+    if (!ids.includes(argValue('--haas-model'))) { out({ type: 'fatal', code: 'HAAS_MODEL_MISSING', reason: 'models' }); process.exit(1); }
+  }
   const dev = haas ? 'haas' : mode === 'cpu' || device === 'cpu' ? 'cpu' : 'cuda';
   out({ type: 'ready', device: dev, computeType: haas ? null : dev === 'cuda' ? 'float16' : 'int8', loadMs: 30 });
 

@@ -61,7 +61,7 @@ const { FILLERS, isFillerOnly, checkTranslation } = require('./plamo-check');
 
 const MODEL_FILE = 'plamo-3-translate-2b-Q4_K_M.gguf';
 // 模型大小（config.js 的 PLAMO_SIZES、plamo.size）→ %LOCALAPPDATA%\Yakuru\plamo\models\ 裡的固定檔名。2b 是預設
-const PLAMO_MODEL_FILES = Object.freeze({ '2b': MODEL_FILE, '8b': 'plamo-3-translate-8b-Q4_K_M.gguf' });
+const PLAMO_MODEL_FILES = Object.freeze({ '2b': MODEL_FILE, '8b': 'plamo-3-translate-8b-Q4_K_M.gguf', '31b': 'plamo-3-translate-31b-Q4_K_M.gguf' });
 const WORK_DIR = path.join(os.tmpdir(), 'yakuru-plamo-cwd');
 // 會話目標語言 → PLaMo 的 output lang 值。不在表裡的目標語言＝快速模式不可用（PLAMO_LANG_UNSUPPORTED）
 const PLAMO_TARGETS = Object.freeze({ 'zh-TW': 'zh-hant', 'zh-CN': 'zh-hans', en: 'en', ja: 'ja', ko: 'ko' });

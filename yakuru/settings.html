@@ -183,6 +183,10 @@
   .imt-row-title { font-size: 14px; line-height: 21px; font-weight: 500; color: var(--c-text); }
   .imt-row-desc { font-size: 12px; line-height: 18px; color: var(--c-muted); }
   .imt-row-warn { color: var(--c-text); }
+  /* 需要的元件沒裝（A128）：那一段變灰、不能操作（同時設 inert），設定值不改 */
+  .imt-gated { opacity: .45; }
+  /* 顯示卡記憶體卡片：超過總量、快滿了 */
+  .imt-vram-over { color: var(--c-error); }
   .imt-row-ctl {
     flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
     max-width: 60%;
@@ -233,6 +237,9 @@
   .imt-dd-opt.is-active,
   .imt-dd-opt[aria-selected="true"] { background: var(--c-hover); }
   .imt-dd-opt[aria-selected="true"] { color: var(--c-text); }
+  /* 不能選的選項（元件沒裝等）：灰色、點了沒反應、鍵盤上下會跳過；已存的值剛好是它時照樣顯示在按鈕上 */
+  .imt-dd-opt[aria-disabled="true"] { color: var(--c-muted); opacity: .6; cursor: default; }
+  .imt-dd-opt[aria-disabled="true"]:hover { background: none; }
   .imt-dd-menu:focus-visible { outline-offset: 0; }
 
   /* ---------- 按鈕 ---------- */
@@ -1441,7 +1448,12 @@
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span data-i18n="claude.needPage"></span> <a href="#env" data-i18n="claude.seeEnv"></a></span>
           </div>
-          <div class="imt-card">
+          <!-- 需要的元件（Python 環境＋圖片翻譯的 Python 套件）確定沒裝：下面整張卡變灰（不改設定值）＋這一行與「去安裝」；renderCompGates() 決定 -->
+          <div class="imt-banner" id="img-comp-gate" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span data-i18n="gate.image"></span> <a href="#env" data-gate="img" data-i18n="gate.goInstall"></a></span>
+          </div>
+          <div class="imt-card" id="img-card">
             <div class="imt-row">
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-img-enabled" data-i18n="img.enabledTitle"></div>
@@ -1496,7 +1508,12 @@
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span data-i18n="claude.needLive"></span> <a href="#env" data-i18n="claude.seeEnv"></a></span>
           </div>
-          <div class="imt-card">
+          <!-- 需要的元件（Python 環境＋語音辨識；Whisper 與 Haas-ja 都要用它切句）確定沒裝：下面整張卡變灰（不改設定值）＋這一行與「去安裝」；renderCompGates() 決定 -->
+          <div class="imt-banner" id="live-comp-gate" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span data-i18n="gate.live"></span> <a href="#env" data-gate="live" data-i18n="gate.goInstall"></a></span>
+          </div>
+          <div class="imt-card" id="live-card">
             <div class="imt-row">
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-live-enabled" data-i18n="live.enabledTitle"></div>
@@ -1518,20 +1535,26 @@
               </div>
               <div class="imt-row-ctl" id="slot-live-model"></div>
             </div>
-            <!-- 語音辨識：一個合併下拉＝Whisper 的各個大小（config.js 的 WHISPER_MODELS，修訂 5：不給任意字串）＋Haas-ja（使用者自己開著的 speech serve）。
+            <!-- 語音辨識：一個合併下拉＝Whisper 的各個大小（config.js 的 WHISPER_MODELS，修訂 5：不給任意字串）＋Haas-ja。
                  底層鍵不變：選 Whisper 大小＝live.asrEngine 'whisper'＋live.whisperModel；選 Haas＝live.asrEngine 'haas'（whisperModel 留著，切回時用）；
                  舊伺服器沒有 live.asrEngine → 只列 Whisper、只送 whisperModel（liveAsrOptions／liveAsrPatch）。
-                 選 Haas 時下面多三行：注意事項、服務狀態（/api/status 的 haas）、唯讀的位址與模型名。
+                 Haas-ja 元件確定沒裝、也沒有使用者自己開的 speech → Haas-ja 選項變灰＋live-asr-haas-gate 一行與「去安裝」。
+                 選 Haas 時下面多：注意事項、狀態一行（/api/status 的 haas：伺服器自己開的、使用者自己開的、還沒安裝）、出錯時的「重新啟動」；
+                 只有用的是使用者自己開的 speech（或埠被占用、模型名對不上）時才顯示唯讀的位址與模型名＋一行 config.json 的小字（live-asr-haas-ext）。
                  位址與模型名只顯示、不能改（只能手動改 config.json）：設定頁能改的話，拿到通行碼的程式就能把直播的聲音改送到本機別的連接埠 -->
             <div class="imt-row" id="row-live-asr">
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-live-asr" data-i18n="live.asrTitle"></div>
                 <div class="imt-row-desc" data-i18n="live.asrDesc"></div>
+                <div class="imt-row-desc" id="live-asr-haas-gate" hidden><span data-i18n="gate.haas"></span> <a href="#env" data-gate="haas" data-i18n="gate.goInstall"></a></div>
                 <div id="live-asr-haas" hidden>
                   <div class="imt-row-desc imt-row-warn" data-i18n="live.asrHaasDesc"></div>
                   <div class="imt-row-desc imt-row-warn" id="live-asr-haas-state"></div>
-                  <div class="imt-row-desc"><code id="live-asr-haas-url"></code> <code id="live-asr-haas-model"></code></div>
-                  <div class="imt-row-desc" data-i18n="live.asrHaasLocked"></div>
+                  <div id="live-asr-haas-ext" hidden>
+                    <div class="imt-row-desc"><code id="live-asr-haas-url"></code> <code id="live-asr-haas-model"></code></div>
+                    <div class="imt-row-desc" data-i18n="live.asrHaasLocked"></div>
+                  </div>
+                  <button type="button" class="imt-btn" id="live-asr-haas-restart" data-i18n="live.asrHaasRestart" hidden></button>
                 </div>
               </div>
               <div class="imt-row-ctl" id="slot-live-asr"></div>
@@ -1617,6 +1640,42 @@
 
       <!-- ========== 模型 ========== -->
       <div id="page-models" class="imt-page" data-page="models" hidden>
+        <!-- 顯示卡記憶體（A131）：總量與實際已用（GET /api/gpu：進這一頁查一次＋「重新整理」，不定時查；已用是整張卡、含其他程式）、
+             目前選的組合估計要多少（meta.vram 的估計表，存檔後在這裡重算）。伺服器沒有 meta.vram（舊伺服器）就整區藏起來；renderVram() 決定 -->
+        <section aria-labelledby="h-vram" id="sec-vram" hidden>
+          <div class="imt-sec-head">
+            <div>
+              <h2 class="imt-sec-title" id="h-vram" data-i18n="vram.title"></h2>
+              <p class="imt-sec-desc" data-i18n="vram.desc"></p>
+            </div>
+            <button type="button" class="imt-btn" id="vram-refresh"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-refresh"/></svg><span data-i18n="vram.refresh"></span></button>
+          </div>
+          <div class="imt-card" id="vram-card">
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="vram.totalTitle"></div>
+                <div class="imt-row-desc" id="vram-gpu-name"></div>
+              </div>
+              <div class="imt-row-ctl"><span class="imt-val" id="vram-total"></span></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="vram.estTitle"></div>
+                <div class="imt-row-desc" id="vram-est-items"></div>
+                <div class="imt-row-desc imt-vram-over" id="vram-over-est" data-i18n="vram.overEst" hidden></div>
+              </div>
+              <div class="imt-row-ctl"><span class="imt-val" id="vram-est"></span></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" data-i18n="vram.usedTitle"></div>
+                <div class="imt-row-desc" data-i18n="vram.usedDesc"></div>
+                <div class="imt-row-desc imt-vram-over" id="vram-over-used" data-i18n="vram.overUsed" hidden></div>
+              </div>
+              <div class="imt-row-ctl"><span class="imt-val" id="vram-used"></span></div>
+            </div>
+          </div>
+        </section>
         <section aria-labelledby="h-models">
           <div class="imt-sec-head"><div>
             <h2 class="imt-sec-title" id="h-models" data-i18n="models.title"></h2>
@@ -1663,6 +1722,8 @@
               </div>
               <!-- 伺服器有 meta.plamoTasks（會列出「PLaMo 3（本機）」選項）才顯示 -->
               <p class="imt-row-desc" id="m-plamo-note" data-i18n="models.plamoNote" hidden></p>
+              <!-- PLaMo 3（本機）要的元件（llama-server＋至少一個模型）確定沒裝：各下拉的 PLaMo 選項變灰＋這一行與「去安裝」；renderCompGates() 決定 -->
+              <p class="imt-row-desc" id="m-plamo-gate" hidden><span data-i18n="gate.plamo"></span> <a href="#env" data-gate="plamo" data-i18n="gate.goInstall"></a></p>
               <!-- 網頁翻譯選了「Google 翻譯」才顯示：內容會送到 Google（plans/imt-lite-google.md） -->
               <p class="imt-row-desc imt-row-warn" id="m-google-note" data-i18n="models.googleNote" hidden></p>
             </div>
@@ -1676,13 +1737,19 @@
             <h2 class="imt-sec-title" id="h-m-plamo" data-i18n="plamo.title"></h2>
             <p class="imt-sec-desc" data-i18n="plamo.desc"></p>
           </div></div>
-          <div class="imt-card">
-            <!-- 模型大小（plamo.size）：設定沒有 plamo（舊伺服器）就藏起來；缺檔的大小不列（目前選著的留著並標示找不到） -->
+          <!-- PLaMo 3（本機）要的元件確定沒裝：下面整張卡（和詞彙表那張）變灰（不改設定值）＋這一行與「去安裝」；renderCompGates() 決定 -->
+          <div class="imt-banner" id="m-plamo-comp-gate" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span data-i18n="gate.plamo"></span> <a href="#env" data-gate="plamo" data-i18n="gate.goInstall"></a></span>
+          </div>
+          <div class="imt-card" id="m-plamo-card">
+            <!-- 模型大小（plamo.size）：設定沒有 plamo（舊伺服器）就藏起來；沒裝（缺檔）的大小變灰（目前選著的照常顯示並標示找不到）＋一行與「去安裝」 -->
             <div class="imt-row" id="row-m-plamo-size" hidden>
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-m-plamo-size" data-i18n="plamo.sizeTitle"></div>
                 <div class="imt-row-desc" data-i18n="plamo.sizeDesc"></div>
                 <div class="imt-row-desc imt-row-warn" id="m-plamo-size-override" data-i18n="plamo.sizeOverride" hidden></div>
+                <div class="imt-row-desc imt-row-warn" id="m-plamo-size-gate" hidden><span data-i18n="gate.plamoSize"></span> <a href="#env" data-gate="plamoSize" data-i18n="gate.goInstall"></a></div>
               </div>
               <div class="imt-row-ctl" id="slot-m-plamo-size"></div>
             </div>
@@ -1722,7 +1789,7 @@
             <h2 class="imt-sec-title" id="h-m-plamo-gl" data-i18n="plamo.glTitle"></h2>
             <p class="imt-sec-desc" data-i18n="plamo.glDesc"></p>
           </div></div>
-          <div class="imt-card">
+          <div class="imt-card" id="m-plamo-gl-card">
             <textarea class="imt-input imt-gl" id="m-plamo-gl-text" rows="6" spellcheck="false" autocomplete="off" data-i18n-placeholder="plamo.glPlaceholder" aria-labelledby="h-m-plamo-gl"></textarea>
             <div class="imt-gl-actions">
               <button type="button" class="imt-btn" id="m-plamo-gl-save" data-i18n="plamo.glSave"></button>
@@ -2493,8 +2560,13 @@
       "err.WHISPER_CRASHED": "語音辨識程式意外結束",
       "err.WHISPER_TIMEOUT": "語音辨識逾時",
       "err.WHISPER_TRANSCRIBE_ERROR": "這段語音辨識失敗",
-      "err.HAAS_UNAVAILABLE": "連不上 Haas 服務（請先啟動 speech serve，或到「直播字幕」分頁把「語音辨識」改成 Whisper 的任一個）",
+      "err.HAAS_UNAVAILABLE": "連不上 Haas-ja（裝了 Haas-ja 元件的話，請到「直播字幕」分頁看它的狀態；自己開 speech serve 的話，請確認它還開著），或把「語音辨識」改成 Whisper 的任一個",
       "err.HAAS_MODEL_MISSING": "Haas 服務裡找不到設定的模型（請確認 speech serve 載入的模型名）",
+      "err.HAAS_PORT_IN_USE": "Haas-ja 要用的連接埠被別的程式占用了，請關掉那個程式後按「重新啟動」",
+      "err.HAAS_MODEL_MISMATCH": "設定檔裡的模型名和內建的 Haas-ja 不同，Yakuru 沒辦法自己開它",
+      "err.HAAS_START_FAILED": "Haas-ja 沒辦法啟動，可以按「重新啟動」再試一次",
+      "err.HAAS_CRASHED": "Haas-ja 一再意外關閉，已經不再自動重開；按「重新啟動」再試一次",
+      "err.HAAS_NOT_WANTED": "直播字幕沒有選 Haas-ja，或 Haas-ja 元件還沒安裝",
       "err.SESSION_REPLACED": "直播字幕已在別的分頁開始",
       "err.SESSION_NOT_FOUND": "直播字幕的工作階段已結束",
       "nav.env": "環境",
@@ -2558,6 +2630,8 @@
       "comp.nameLlama": "本機翻譯程式（llama-server）",
       "comp.namePlamo2b": "本機翻譯模型 PLaMo 3（2B）",
       "comp.namePlamo8b": "本機翻譯模型 PLaMo 3（8B）",
+      "comp.namePlamo31b": "本機翻譯模型 PLaMo 3（31B）",
+      "comp.nameHaas": "日文語音辨識 Haas-ja（speech.cpp 與模型）",
       "comp.stMissing": "沒有",
       "comp.stInstalled": "已安裝",
       "comp.stExternal": "已經有了（不是由這裡安裝）",
@@ -2574,6 +2648,8 @@
       "comp.version": "版本 {v}",
       "comp.download": "下載 {size}",
       "comp.installedSize": "裝好後 {size}",
+      "comp.vram": "顯示卡記憶體約 {gb} GB（估計）",
+      "comp.license": "授權 {name}",
       "comp.bkNeedsPython": "要先安裝「Python 環境」",
       "comp.bkNeedsLlama": "要先安裝「本機翻譯程式（llama-server）」",
       "comp.bkNoGpu": "沒有 NVIDIA 顯示卡（這個元件只能用 NVIDIA 顯示卡）",
@@ -2593,6 +2669,7 @@
       "comp.manualAsr": "要手動安裝的話：在 whisper-venv 裡用 pip 安裝 faster-whisper；語音辨識模型從 Hugging Face 的快取讀取。",
       "comp.manualLlama": "要手動安裝的話：把 llama.cpp 的 llama-server.exe（含 CUDA 執行庫）放到 %LOCALAPPDATA%\\Yakuru\\plamo\\llama\\。",
       "comp.manualPlamo": "要手動安裝的話：把模型檔 {file} 放到 %LOCALAPPDATA%\\Yakuru\\plamo\\models\\。",
+      "comp.manualHaas": "要手動安裝的話：把 speech.cpp 的 speech.exe 和 speech.dll 放到 %LOCALAPPDATA%\\Yakuru\\haas\\speech\\，模型檔 Haas-616M-ja-v1.0-Q8_0.gguf 放到 %LOCALAPPDATA%\\Yakuru\\haas\\models\\。",
       "comp.install": "安裝",
       "comp.retry": "再試一次",
       "comp.repair": "修復",
@@ -2709,12 +2786,40 @@
       "live.asrTitle": "語音辨識",
       "live.asrDesc": "用哪一個把直播的聲音轉成文字。Whisper 聽得懂多國語言，有幾種大小可選：越大越準，但越慢、越吃顯示卡記憶體，而且要先下載到這台電腦才能用。Haas-ja 只聽得懂日文，但快很多，日文也比較準。改了馬上生效：直播字幕正開著的話，會先停下來重新載入，載入完才繼續出字幕。",
       "live.asrHaas": "Haas-ja（只有日文，較快）",
-      "live.asrHaasDesc": "Haas-ja 只聽得懂日文：不是日文的直播會出現亂七八糟的日文，要自己切回 Whisper。要先自己開著 speech.exe serve Haas-ja-v1.0；沒開的話直播字幕會停下來顯示錯誤，不會自動改用 Whisper。",
-      "live.asrHaasOk": "Haas 服務：已連上",
-      "live.asrHaasDown": "Haas 服務：連不上（位址 {url}）",
-      "live.asrHaasNoModel": "Haas 服務：連上了，但找不到模型 {model}",
-      "live.asrHaasUnknown": "Haas 服務：還沒讀到狀態",
-      "live.asrHaasLocked": "位址與模型名只能看、不能在這裡改；要改請關掉伺服器後手動編輯 config.json 的 live.haasUrl／live.haasModel。不開放在這裡改，是避免拿到通行碼的程式把直播的聲音改送到這台電腦上別的連接埠。",
+      "live.asrHaasDesc": "Haas-ja 只聽得懂日文：不是日文的直播會出現亂七八糟的日文，要自己切回 Whisper。裝好「Haas-ja」元件後，Yakuru 會自己開關它，不用另外開任何程式；切回 Whisper 後，過一分鐘也會自動關掉。",
+      "live.asrHaasOk": "你自己開的 Haas-ja 服務：已連上",
+      "live.asrHaasDown": "你自己開的 Haas-ja 服務：連不上（位址 {url}）",
+      "live.asrHaasNoModel": "你自己開的 Haas-ja 服務：連上了，但找不到模型 {model}",
+      "live.asrHaasUnknown": "Haas-ja：還沒讀到狀態",
+      "live.asrHaasLocked": "位址與模型名只能在關掉伺服器後手動改 config.json 的 live.haasUrl／live.haasModel；不開放在這裡改，是避免拿到通行碼的程式把直播的聲音改送到別的連接埠。",
+      "live.asrHaasNotInstalled": "Haas-ja（未安裝）",
+      "live.asrHaasReady": "Haas-ja：執行中",
+      "live.asrHaasStarting": "Haas-ja：啟動中…（第一次啟動可能要等一兩分鐘）",
+      "live.asrHaasReleasing": "Haas-ja：沒在用，{sec} 秒後關閉",
+      "live.asrHaasIdle": "Haas-ja：沒在執行",
+      "live.asrHaasError": "Haas-ja：沒辦法啟動",
+      "live.asrHaasMissing": "Haas-ja：還沒安裝",
+      "live.asrHaasRestart": "重新啟動",
+      "gate.live": "直播字幕要先裝好「Python 環境」和「語音辨識」兩個元件，下面的設定才能用。",
+      "gate.image": "圖片翻譯要先裝好「Python 環境」和「圖片翻譯的 Python 套件」兩個元件，下面的設定才能用。",
+      "gate.plamo": "PLaMo 3（本機）要先裝好「本機翻譯程式」和至少一個 PLaMo 模型，灰色的選項才能選。",
+      "gate.plamoSize": "灰色的大小還沒安裝，要用的話先裝那個模型。",
+      "gate.haas": "要用 Haas-ja，先安裝「Haas-ja」元件；裝好後 Yakuru 會自己開關它。",
+      "gate.goInstall": "去安裝",
+      "vram.title": "顯示卡記憶體",
+      "vram.desc": "比一比顯示卡的記憶體夠不夠：估計是照目前選的功能算的（只是大概），實際已用是整張顯示卡現在用了多少（含遊戲、瀏覽器等其他程式）。進這一頁時查一次，要再查請按「重新整理」。",
+      "vram.refresh": "重新整理",
+      "vram.totalTitle": "顯示卡總記憶體",
+      "vram.estTitle": "目前選的組合估計要用",
+      "vram.usedTitle": "現在實際已用（含其他程式）",
+      "vram.usedDesc": "整張顯示卡現在用掉的量，按「重新整理」才會更新。",
+      "vram.overEst": "選的組合可能超過顯示卡記憶體：可以換小一點的模型，或關掉用不到的功能。",
+      "vram.overUsed": "顯示卡記憶體快滿了：關掉其他用顯示卡的程式，或換小一點的模型。",
+      "vram.unknown": "查不到",
+      "vram.checking": "查詢中…",
+      "vram.estValue": "約 {gb}（估計）",
+      "vram.estNone": "目前選的功能都不用顯示卡記憶體",
+      "vram.optSuffix": "・約 {gb} GB",
       "live.interimTitle": "邊講邊出字（暫定字幕）",
       "live.interimDesc": "講話中先在字幕下方顯示還沒講完的那句，講完再換成正式的字幕。翻譯模型選 Claude（Opus／Sonnet／Haiku）時先只顯示原文（不會多用 Claude 額度），講完才出譯文；選 PLaMo 3（本機）時會先顯示暫定譯文。講話中會反覆辨識，顯示卡負擔會變重。預設開，不需要可以關掉；改了之後下次開啟直播字幕時生效。",
       "plamo.glTitle": "本機模型的詞彙表",
@@ -2726,10 +2831,12 @@
       "plamo.title": "本機翻譯模型（PLaMo 3）",
       "plamo.desc": "用這台電腦顯示卡跑的本機翻譯模型（PLaMo 3 Translate，預設 2B）：每句不到 1 秒、不用 Claude 額度，但俚語、專有名詞比 Claude 差。上面任何一個功能選了「PLaMo 3（本機）」就會載入並一直留在顯示卡（2B 約 2 GB、8B 約 5.4 GB）；全部改回 Claude 約 1 分鐘後自動釋放。",
       "plamo.sizeTitle": "模型大小",
-      "plamo.sizeDesc": "2B（建議）：每句約 0.1 秒、顯示卡記憶體約 2 GB。8B（進階）：較慢（每句約 0.2 秒）、約 5.4 GB，和直播字幕的語音辨識同時開約需 10.5 GB；加了詞彙表時品質和 2B 差不多。已載入時切換會先釋放舊模型再載入新的。模型檔放在 %LOCALAPPDATA%\\Yakuru\\plamo\\models\\，找不到檔案的大小不能選。",
+      "plamo.sizeDesc": "2B（建議）：每句約 0.1 秒、顯示卡記憶體約 2 GB。8B（進階）：較慢（每句約 0.2 秒）、約 5.4 GB，和直播字幕的語音辨識同時開約需 10.5 GB；加了詞彙表時品質和 2B 差不多。31B：最準，但要約 20 GB 顯示卡記憶體，顯示卡記憶體不到 21 GB 的電腦不能安裝。已載入時切換會先釋放舊模型再載入新的。模型檔放在 %LOCALAPPDATA%\\Yakuru\\plamo\\models\\，找不到檔案的大小不能選。",
       "plamo.size2b": "2B（建議）",
-      "plamo.size8b": "8B（進階：較慢、約 5.4 GB）",
+      "plamo.size8b": "8B（進階：較慢）",
       "plamo.sizeMissing": "{size}（找不到模型檔）",
+      "plamo.size31b": "31B（最準，需要大顯示卡）",
+      "plamo.size31bMissing": "31B（未安裝，需要約 21 GB 顯示卡記憶體）",
       "plamo.sizeOverride": "已用設定檔（config.json）手動指定的模型檔，這裡的大小選項不生效；要改用這個選項，請把設定檔裡的路徑清空。",
       "plamo.parallelTitle": "同時翻幾段",
       "plamo.parallelDesc": "本機模型一次處理幾段文字（1–4）。數字越大，網頁翻譯越快；每多一段多用一點顯示卡記憶體，調太高可能和直播字幕的語音辨識搶顯示卡記憶體。直播字幕開著時會留一段給直播。已載入時改這個會重新載入模型（幾秒）。",
@@ -3415,8 +3522,13 @@
       "err.WHISPER_CRASHED": "The speech recognition program stopped unexpectedly",
       "err.WHISPER_TIMEOUT": "Speech recognition timed out",
       "err.WHISPER_TRANSCRIBE_ERROR": "Couldn't recognize this piece of speech",
-      "err.HAAS_UNAVAILABLE": "Can't reach the Haas service (start speech serve first, or on the Live captions page set \"Speech recognition\" to any Whisper option)",
+      "err.HAAS_UNAVAILABLE": "Can't reach Haas-ja (if you installed the Haas-ja component, check its status on the Live captions page; if you run speech serve yourself, make sure it's still running), or set \"Speech recognition\" to any Whisper option",
       "err.HAAS_MODEL_MISSING": "The configured model wasn't found in the Haas service (check which model speech serve loaded)",
+      "err.HAAS_PORT_IN_USE": "Another program is using the port Haas-ja needs; close that program, then press \"Restart\"",
+      "err.HAAS_MODEL_MISMATCH": "The model name in the config file differs from the built-in Haas-ja, so Yakuru can't start it by itself",
+      "err.HAAS_START_FAILED": "Haas-ja couldn't start; press \"Restart\" to try again",
+      "err.HAAS_CRASHED": "Haas-ja kept closing unexpectedly, so it's no longer restarted automatically; press \"Restart\" to try again",
+      "err.HAAS_NOT_WANTED": "Live captions aren't set to Haas-ja, or the Haas-ja component isn't installed",
       "err.SESSION_REPLACED": "Live captions started in another tab",
       "err.SESSION_NOT_FOUND": "The live captions session has ended",
       "nav.env": "Environment",
@@ -3480,6 +3592,8 @@
       "comp.nameLlama": "Local translation server (llama-server)",
       "comp.namePlamo2b": "Local translation model PLaMo 3 (2B)",
       "comp.namePlamo8b": "Local translation model PLaMo 3 (8B)",
+      "comp.namePlamo31b": "Local translation model PLaMo 3 (31B)",
+      "comp.nameHaas": "Japanese speech recognition Haas-ja (speech.cpp and model)",
       "comp.stMissing": "Not installed",
       "comp.stInstalled": "Installed",
       "comp.stExternal": "Already present (not installed from here)",
@@ -3496,6 +3610,8 @@
       "comp.version": "Version {v}",
       "comp.download": "Download {size}",
       "comp.installedSize": "Installed {size}",
+      "comp.vram": "About {gb} GB of graphics memory (estimate)",
+      "comp.license": "License {name}",
       "comp.bkNeedsPython": "Install \"Python environment\" first",
       "comp.bkNeedsLlama": "Install \"Local translation server (llama-server)\" first",
       "comp.bkNoGpu": "No NVIDIA graphics card (this component needs one)",
@@ -3515,6 +3631,7 @@
       "comp.manualAsr": "To install by hand: use pip in whisper-venv to install faster-whisper; the speech recognition model is read from the Hugging Face cache.",
       "comp.manualLlama": "To install by hand: put llama.cpp's llama-server.exe (with the CUDA runtime) in %LOCALAPPDATA%\\Yakuru\\plamo\\llama\\.",
       "comp.manualPlamo": "To install by hand: put the model file {file} in %LOCALAPPDATA%\\Yakuru\\plamo\\models\\.",
+      "comp.manualHaas": "To install by hand: put speech.exe and speech.dll from speech.cpp in %LOCALAPPDATA%\\Yakuru\\haas\\speech\\, and the model file Haas-616M-ja-v1.0-Q8_0.gguf in %LOCALAPPDATA%\\Yakuru\\haas\\models\\.",
       "comp.install": "Install",
       "comp.retry": "Try again",
       "comp.repair": "Repair",
@@ -3631,12 +3748,40 @@
       "live.asrTitle": "Speech recognition",
       "live.asrDesc": "What turns the stream's audio into text. Whisper understands many languages and comes in several sizes: bigger is more accurate but slower and uses more graphics memory, and it must already be downloaded to this computer. Haas-ja understands only Japanese, but is much faster and more accurate for Japanese. Changes take effect right away: if live captions are on, they pause while it reloads and continue once it has loaded.",
       "live.asrHaas": "Haas-ja (Japanese only, faster)",
-      "live.asrHaasDesc": "Haas-ja understands only Japanese: on a stream in another language you'll get garbled Japanese, so switch back to Whisper yourself. You need to keep speech.exe serve Haas-ja-v1.0 running yourself; if it isn't running, live captions stop and show an error. They don't switch to Whisper automatically.",
-      "live.asrHaasOk": "Haas service: connected",
-      "live.asrHaasDown": "Haas service: can't connect (address {url})",
-      "live.asrHaasNoModel": "Haas service: connected, but the model {model} wasn't found",
-      "live.asrHaasUnknown": "Haas service: status not read yet",
-      "live.asrHaasLocked": "The address and model name are shown here but can't be changed; to change them, stop the server and edit live.haasUrl / live.haasModel in config.json by hand. They aren't editable here so that a program that gets hold of the access token can't redirect the stream's audio to another port on this computer.",
+      "live.asrHaasDesc": "Haas-ja understands only Japanese: on a stream in another language you'll get garbled Japanese, so switch back to Whisper yourself. Once the Haas-ja component is installed, Yakuru turns it on and off by itself, so you don't need to start anything else; after you switch back to Whisper, it turns off on its own after a minute.",
+      "live.asrHaasOk": "Your own Haas-ja service: connected",
+      "live.asrHaasDown": "Your own Haas-ja service: can't connect (address {url})",
+      "live.asrHaasNoModel": "Your own Haas-ja service: connected, but the model {model} wasn't found",
+      "live.asrHaasUnknown": "Haas-ja: status not read yet",
+      "live.asrHaasLocked": "The address and model name can only be changed by stopping the server and editing live.haasUrl / live.haasModel in config.json; they aren't editable here so that a program that gets hold of the access token can't redirect the stream's audio to another port.",
+      "live.asrHaasNotInstalled": "Haas-ja (not installed)",
+      "live.asrHaasReady": "Haas-ja: running",
+      "live.asrHaasStarting": "Haas-ja: starting… (the first start can take a minute or two)",
+      "live.asrHaasReleasing": "Haas-ja: not in use, closing in {sec} seconds",
+      "live.asrHaasIdle": "Haas-ja: not running",
+      "live.asrHaasError": "Haas-ja: couldn't start",
+      "live.asrHaasMissing": "Haas-ja: not installed yet",
+      "live.asrHaasRestart": "Restart",
+      "gate.live": "Live captions need the \"Python environment\" and \"Speech recognition\" components installed first; until then the settings below can't be used.",
+      "gate.image": "Image translation needs the \"Python environment\" and \"Python packages for image translation\" components installed first; until then the settings below can't be used.",
+      "gate.plamo": "PLaMo 3 (local) needs the \"Local translation server\" and at least one PLaMo model installed first; until then its grayed-out options can't be selected.",
+      "gate.plamoSize": "Grayed-out sizes aren't installed yet; install that model first to use it.",
+      "gate.haas": "To use Haas-ja, install the \"Haas-ja\" component first; once it's installed, Yakuru turns it on and off by itself.",
+      "gate.goInstall": "Install",
+      "vram.title": "Graphics memory",
+      "vram.desc": "See whether your graphics card has enough memory: the estimate is based on the features you've chosen (only approximate), and \"In use now\" is how much the whole card is using right now (including games, browsers and other programs). It's checked once when you open this page; press \"Refresh\" to check again.",
+      "vram.refresh": "Refresh",
+      "vram.totalTitle": "Total graphics memory",
+      "vram.estTitle": "Estimated for what you've chosen",
+      "vram.usedTitle": "In use now (including other programs)",
+      "vram.usedDesc": "How much of the whole card is used right now; it updates when you press \"Refresh\".",
+      "vram.overEst": "What you've chosen may need more than your graphics memory; try a smaller model or turn off features you don't use.",
+      "vram.overUsed": "Graphics memory is almost full; close other programs that use the graphics card, or choose a smaller model.",
+      "vram.unknown": "Unavailable",
+      "vram.checking": "Checking…",
+      "vram.estValue": "About {gb} (estimate)",
+      "vram.estNone": "None of the features you've chosen use graphics memory",
+      "vram.optSuffix": " · about {gb} GB",
       "live.interimTitle": "Show words as they're spoken (provisional captions)",
       "live.interimDesc": "While someone is speaking, the unfinished sentence is shown below the captions first and replaced by the final caption when they finish. With a Claude translation model (Opus, Sonnet or Haiku), only the original text is shown at first (no extra Claude usage) and the translation appears when the sentence ends; with PLaMo 3 (local), a provisional translation is shown too. Speech is recognized again and again while someone talks, so your graphics card works harder. On by default; turn it off if you don't need it. Changes take effect the next time you turn on live captions.",
       "plamo.glTitle": "Local model glossary",
@@ -3648,10 +3793,12 @@
       "plamo.title": "Local translation model (PLaMo 3)",
       "plamo.desc": "A translation model that runs on this computer's graphics card (PLaMo 3 Translate, 2B by default): under a second per sentence and no Claude quota, but slang and proper names come out worse than with Claude. When any feature above is set to \"PLaMo 3 (local)\", it is loaded and stays in graphics memory (about 2 GB for 2B, about 5.4 GB for 8B); about 1 minute after every feature is back on Claude, it is freed automatically.",
       "plamo.sizeTitle": "Model size",
-      "plamo.sizeDesc": "2B (recommended): about 0.1 seconds per sentence and about 2 GB of graphics memory. 8B (advanced): slower (about 0.2 seconds per sentence) and about 5.4 GB; together with live caption speech recognition it needs about 10.5 GB. With a glossary, its quality is close to 2B. Switching while it is loaded frees the old model before loading the new one. Model files go in %LOCALAPPDATA%\\Yakuru\\plamo\\models\\; a size whose file isn't found can't be selected.",
+      "plamo.sizeDesc": "2B (recommended): about 0.1 seconds per sentence and about 2 GB of graphics memory. 8B (advanced): slower (about 0.2 seconds per sentence) and about 5.4 GB; together with live caption speech recognition it needs about 10.5 GB. With a glossary, its quality is close to 2B. 31B: most accurate, but needs about 20 GB of graphics memory; it can't be installed on a computer with less than 21 GB. Switching while it is loaded frees the old model before loading the new one. Model files go in %LOCALAPPDATA%\\Yakuru\\plamo\\models\\; a size whose file isn't found can't be selected.",
       "plamo.size2b": "2B (recommended)",
-      "plamo.size8b": "8B (advanced: slower, about 5.4 GB)",
+      "plamo.size8b": "8B (advanced: slower)",
       "plamo.sizeMissing": "{size} (model file not found)",
+      "plamo.size31b": "31B (most accurate, needs a large graphics card)",
+      "plamo.size31bMissing": "31B (not installed; needs about 21 GB of graphics memory)",
       "plamo.sizeOverride": "The model file set by hand in the config file (config.json) is used, so this size option has no effect. To use this option, clear that path in the config file.",
       "plamo.parallelTitle": "Segments at once",
       "plamo.parallelDesc": "How many pieces of text the local model handles at the same time (1–4). A higher number makes page translation faster; each extra one uses a little more graphics memory, and too many may compete with live caption speech recognition for graphics memory. While live captions are on, one is kept free for them. Changing this while the model is loaded reloads it (a few seconds).",
@@ -4337,8 +4484,13 @@
       "err.WHISPER_CRASHED": "音声認識のプログラムが予期せず終了しました",
       "err.WHISPER_TIMEOUT": "音声認識がタイムアウトしました",
       "err.WHISPER_TRANSCRIBE_ERROR": "この部分の音声を認識できませんでした",
-      "err.HAAS_UNAVAILABLE": "Haas サービスに接続できません（先に speech serve を起動するか、「ライブ字幕」ページで「音声認識」を Whisper のどれかに変えてください）",
+      "err.HAAS_UNAVAILABLE": "Haas-ja に接続できません（Haas-ja コンポーネントをインストールした場合は「ライブ字幕」ページで状態を確認し、speech serve を自分で起動している場合はまだ動いているか確認してください）。または「音声認識」を Whisper のどれかに変えてください",
       "err.HAAS_MODEL_MISSING": "設定したモデルが Haas サービスに見つかりません（speech serve が読み込んだモデル名を確認してください）",
+      "err.HAAS_PORT_IN_USE": "Haas-ja が使うポートを別のプログラムが使っています。そのプログラムを閉じてから「再起動」を押してください",
+      "err.HAAS_MODEL_MISMATCH": "設定ファイルのモデル名が内蔵の Haas-ja と違うため、Yakuru が自動で起動できません",
+      "err.HAAS_START_FAILED": "Haas-ja を起動できませんでした。「再起動」を押してもう一度試せます",
+      "err.HAAS_CRASHED": "Haas-ja が何度も予期せず終了したため、自動での再起動を止めました。「再起動」を押してもう一度試してください",
+      "err.HAAS_NOT_WANTED": "ライブ字幕で Haas-ja が選ばれていないか、Haas-ja コンポーネントがインストールされていません",
       "err.SESSION_REPLACED": "ほかのタブでライブ字幕が始まりました",
       "err.SESSION_NOT_FOUND": "ライブ字幕のセッションは終了しています",
       "nav.env": "環境",
@@ -4402,6 +4554,8 @@
       "comp.nameLlama": "ローカル翻訳プログラム（llama-server）",
       "comp.namePlamo2b": "ローカル翻訳モデル PLaMo 3（2B）",
       "comp.namePlamo8b": "ローカル翻訳モデル PLaMo 3（8B）",
+      "comp.namePlamo31b": "ローカル翻訳モデル PLaMo 3（31B）",
+      "comp.nameHaas": "日本語音声認識 Haas-ja（speech.cpp とモデル）",
       "comp.stMissing": "未インストール",
       "comp.stInstalled": "インストール済み",
       "comp.stExternal": "すでにあります（ここからのインストールではありません）",
@@ -4418,6 +4572,8 @@
       "comp.version": "バージョン {v}",
       "comp.download": "ダウンロード {size}",
       "comp.installedSize": "インストール後 {size}",
+      "comp.vram": "グラフィックメモリ約 {gb} GB（目安）",
+      "comp.license": "ライセンス {name}",
       "comp.bkNeedsPython": "先に「Python 環境」をインストールしてください",
       "comp.bkNeedsLlama": "先に「ローカル翻訳プログラム（llama-server）」をインストールしてください",
       "comp.bkNoGpu": "NVIDIA のグラフィックカードがありません（このコンポーネントには必要です）",
@@ -4437,6 +4593,7 @@
       "comp.manualAsr": "手動でインストールする場合：whisper-venv で pip を使って faster-whisper を入れてください。音声認識モデルは Hugging Face のキャッシュから読み込みます。",
       "comp.manualLlama": "手動でインストールする場合：llama.cpp の llama-server.exe（CUDA ランタイムを含む）を %LOCALAPPDATA%\\Yakuru\\plamo\\llama\\ に置いてください。",
       "comp.manualPlamo": "手動でインストールする場合：モデルファイル {file} を %LOCALAPPDATA%\\Yakuru\\plamo\\models\\ に置いてください。",
+      "comp.manualHaas": "手動でインストールする場合：speech.cpp の speech.exe と speech.dll を %LOCALAPPDATA%\\Yakuru\\haas\\speech\\ に、モデルファイル Haas-616M-ja-v1.0-Q8_0.gguf を %LOCALAPPDATA%\\Yakuru\\haas\\models\\ に置いてください。",
       "comp.install": "インストール",
       "comp.retry": "もう一度試す",
       "comp.repair": "修復",
@@ -4553,12 +4710,40 @@
       "live.asrTitle": "音声認識",
       "live.asrDesc": "配信の音声を文字にする方法を選びます。Whisper は多くの言語に対応し、いくつかの大きさから選べます。大きいほど正確ですが、遅くなり、グラフィックメモリも多く使います。先にこのパソコンにダウンロードしておく必要があります。Haas-ja は日本語だけですが、ずっと速く、日本語の精度も高めです。変更はすぐに反映されます。ライブ字幕がオンのときはいったん止まって読み込み直し、読み込みが終わると字幕が再開します。",
       "live.asrHaas": "Haas-ja（日本語のみ・高速）",
-      "live.asrHaasDesc": "Haas-ja は日本語しか聞き取れません。日本語以外の配信ではでたらめな日本語が出るので、自分で Whisper に戻してください。speech.exe serve Haas-ja-v1.0 を自分で起動したままにしておく必要があります。起動していないとライブ字幕は止まってエラーを表示し、自動で Whisper には切り替わりません。",
-      "live.asrHaasOk": "Haas サービス：接続済み",
-      "live.asrHaasDown": "Haas サービス：接続できません（アドレス {url}）",
-      "live.asrHaasNoModel": "Haas サービス：接続できましたが、モデル {model} が見つかりません",
-      "live.asrHaasUnknown": "Haas サービス：状態をまだ読み取れていません",
-      "live.asrHaasLocked": "アドレスとモデル名は表示のみで、ここでは変更できません。変更するにはサーバーを止めてから config.json の live.haasUrl／live.haasModel を手で編集してください。ここで変更できないのは、アクセストークンを手に入れたプログラムが配信の音声をこのパソコンの別のポートへ送らせるのを防ぐためです。",
+      "live.asrHaasDesc": "Haas-ja は日本語しか聞き取れません。日本語以外の配信ではでたらめな日本語が出るので、自分で Whisper に戻してください。「Haas-ja」コンポーネントをインストールすると、Yakuru が自動で起動・終了するので、ほかに何かを起動する必要はありません。Whisper に戻すと、1 分ほどで自動的に終了します。",
+      "live.asrHaasOk": "自分で起動した Haas-ja サービス：接続済み",
+      "live.asrHaasDown": "自分で起動した Haas-ja サービス：接続できません（アドレス {url}）",
+      "live.asrHaasNoModel": "自分で起動した Haas-ja サービス：接続できましたが、モデル {model} が見つかりません",
+      "live.asrHaasUnknown": "Haas-ja：状態をまだ読み取れていません",
+      "live.asrHaasLocked": "アドレスとモデル名は、サーバーを止めて config.json の live.haasUrl／live.haasModel を手で編集しないと変更できません。ここで変更できないのは、アクセストークンを手に入れたプログラムが配信の音声を別のポートへ送らせるのを防ぐためです。",
+      "live.asrHaasNotInstalled": "Haas-ja（未インストール）",
+      "live.asrHaasReady": "Haas-ja：実行中",
+      "live.asrHaasStarting": "Haas-ja：起動中…（初回は 1〜2 分かかることがあります）",
+      "live.asrHaasReleasing": "Haas-ja：使われていないため、{sec} 秒後に終了します",
+      "live.asrHaasIdle": "Haas-ja：実行していません",
+      "live.asrHaasError": "Haas-ja：起動できません",
+      "live.asrHaasMissing": "Haas-ja：まだインストールされていません",
+      "live.asrHaasRestart": "再起動",
+      "gate.live": "ライブ字幕を使うには、先に「Python 環境」と「音声認識」の 2 つのコンポーネントをインストールしてください。それまで下の設定は使えません。",
+      "gate.image": "画像翻訳を使うには、先に「Python 環境」と「画像翻訳用の Python パッケージ」の 2 つのコンポーネントをインストールしてください。それまで下の設定は使えません。",
+      "gate.plamo": "PLaMo 3（ローカル）を使うには、先に「ローカル翻訳プログラム」と PLaMo モデルを 1 つ以上インストールしてください。それまでグレーの選択肢は選べません。",
+      "gate.plamoSize": "グレーのサイズはまだインストールされていません。使うには先にそのモデルをインストールしてください。",
+      "gate.haas": "Haas-ja を使うには、先に「Haas-ja」コンポーネントをインストールしてください。インストール後は Yakuru が自動で起動・終了します。",
+      "gate.goInstall": "インストールへ",
+      "vram.title": "グラフィックメモリ",
+      "vram.desc": "グラフィックカードのメモリが足りるか比べられます。見積もりは今選んでいる機能から計算した目安で、「いま使用中」はカード全体がいま使っている量です（ゲームやブラウザなどほかのプログラムも含みます）。このページを開いたときに 1 回確認します。もう一度確認するには「再読み込み」を押してください。",
+      "vram.refresh": "再読み込み",
+      "vram.totalTitle": "グラフィックメモリの合計",
+      "vram.estTitle": "今の選択で使う見積もり",
+      "vram.usedTitle": "いま使用中（ほかのプログラムを含む）",
+      "vram.usedDesc": "カード全体でいま使っている量です。「再読み込み」を押すと更新されます。",
+      "vram.overEst": "今の選択はグラフィックメモリを超えるかもしれません。小さいモデルに変えるか、使わない機能をオフにしてください。",
+      "vram.overUsed": "グラフィックメモリがほぼいっぱいです。グラフィックカードを使うほかのプログラムを閉じるか、小さいモデルに変えてください。",
+      "vram.unknown": "取得できません",
+      "vram.checking": "確認中…",
+      "vram.estValue": "約 {gb}（目安）",
+      "vram.estNone": "今選んでいる機能はグラフィックメモリを使いません",
+      "vram.optSuffix": "・約 {gb} GB",
       "live.interimTitle": "話しながら字幕を出す（暫定字幕）",
       "live.interimDesc": "話している途中の文を字幕の下に先に表示し、話し終わったら正式な字幕に置き換えます。翻訳モデルが Claude（Opus・Sonnet・Haiku）のときは最初は原文だけを表示し（Claude の利用枠を余分に使いません）、話し終わってから訳文を出します。PLaMo 3（ローカル）のときは暫定の訳文も表示します。話している間は何度も認識し直すため、グラフィックボードの負担が重くなります。既定ではオンです。不要ならオフにしてください。変更は次にライブ字幕をオンにしたときから有効です。",
       "plamo.glTitle": "ローカルモデルの用語集",
@@ -4570,10 +4755,12 @@
       "plamo.title": "ローカル翻訳モデル（PLaMo 3）",
       "plamo.desc": "このパソコンのグラフィックカードで動くローカル翻訳モデル（PLaMo 3 Translate、標準は 2B）です。1 文 1 秒未満で Claude の利用枠を使いませんが、スラングや固有名詞は Claude より劣ります。上のどれか 1 つでも「PLaMo 3（ローカル）」を選ぶと読み込まれ、グラフィックメモリに残ります（2B は約 2 GB、8B は約 5.4 GB）。すべて Claude に戻すと約 1 分後に自動で解放します。",
       "plamo.sizeTitle": "モデルサイズ",
-      "plamo.sizeDesc": "2B（おすすめ）：1 文約 0.1 秒、グラフィックメモリ約 2 GB。8B（上級）：遅め（1 文約 0.2 秒）で約 5.4 GB、ライブ字幕の音声認識と同時に使うと約 10.5 GB 必要です。用語集を使うと品質は 2B とあまり変わりません。読み込み済みのときに切り替えると、古いモデルを解放してから新しいモデルを読み込みます。モデルファイルは %LOCALAPPDATA%\\Yakuru\\plamo\\models\\ に置きます。ファイルが見つからないサイズは選べません。",
+      "plamo.sizeDesc": "2B（おすすめ）：1 文約 0.1 秒、グラフィックメモリ約 2 GB。8B（上級）：遅め（1 文約 0.2 秒）で約 5.4 GB、ライブ字幕の音声認識と同時に使うと約 10.5 GB 必要です。用語集を使うと品質は 2B とあまり変わりません。31B：最も正確ですが、グラフィックメモリが約 20 GB 必要で、21 GB 未満のパソコンにはインストールできません。読み込み済みのときに切り替えると、古いモデルを解放してから新しいモデルを読み込みます。モデルファイルは %LOCALAPPDATA%\\Yakuru\\plamo\\models\\ に置きます。ファイルが見つからないサイズは選べません。",
       "plamo.size2b": "2B（おすすめ）",
-      "plamo.size8b": "8B（上級：遅め、約 5.4 GB）",
+      "plamo.size8b": "8B（上級：遅め）",
       "plamo.sizeMissing": "{size}（モデルファイルが見つかりません）",
+      "plamo.size31b": "31B（最も正確・大きなグラフィックカードが必要）",
+      "plamo.size31bMissing": "31B（未インストール・グラフィックメモリ約 21 GB が必要）",
       "plamo.sizeOverride": "設定ファイル（config.json）で手動指定したモデルファイルを使っているため、ここのサイズ選択は反映されません。この選択を使うには、設定ファイルのパスを空にしてください。",
       "plamo.parallelTitle": "同時に翻訳する数",
       "plamo.parallelDesc": "ローカルモデルが同時に処理するテキストの数（1–4）。大きいほどページ翻訳が速くなりますが、1 つ増えるごとにグラフィックメモリを少し多く使い、多すぎるとライブ字幕の音声認識とグラフィックメモリを取り合うことがあります。ライブ字幕の使用中は 1 つをライブ字幕用に空けておきます。読み込み済みのときに変更すると、モデルを読み込み直します（数秒）。",
@@ -4983,7 +5170,8 @@
   var COMP_ACTIONS = ['install', 'remove', 'cancel'];
   var COMP_NAMES = {
     'python-env': tk('comp.namePython'), 'image-render': tk('comp.nameImage'), asr: tk('comp.nameAsr'),
-    'llama-server': tk('comp.nameLlama'), 'plamo-2b': tk('comp.namePlamo2b'), 'plamo-8b': tk('comp.namePlamo8b')
+    'llama-server': tk('comp.nameLlama'), 'plamo-2b': tk('comp.namePlamo2b'), 'plamo-8b': tk('comp.namePlamo8b'),
+    'plamo-31b': tk('comp.namePlamo31b'), 'haas-ja': tk('comp.nameHaas')
   };
   var COMP_STATUS = {
     missing: tk('comp.stMissing'), installed: tk('comp.stInstalled'), external: tk('comp.stExternal'),
@@ -5006,9 +5194,18 @@
   // 「還不能自動安裝」時的手動放檔說明；PLaMo 的檔名＝live-plamo.js 的 PLAMO_MODEL_FILES
   var COMP_MANUAL = {
     'python-env': tk('comp.manualPython'), 'image-render': tk('comp.manualImage'), asr: tk('comp.manualAsr'),
-    'llama-server': tk('comp.manualLlama'), 'plamo-2b': tk('comp.manualPlamo'), 'plamo-8b': tk('comp.manualPlamo')
+    'llama-server': tk('comp.manualLlama'), 'plamo-2b': tk('comp.manualPlamo'), 'plamo-8b': tk('comp.manualPlamo'),
+    'plamo-31b': tk('comp.manualPlamo'), 'haas-ja': tk('comp.manualHaas')
   };
-  var COMP_PLAMO_FILES = { 'plamo-2b': 'plamo-3-translate-2b-Q4_K_M.gguf', 'plamo-8b': 'plamo-3-translate-8b-Q4_K_M.gguf' };
+  var COMP_PLAMO_FILES = { 'plamo-2b': 'plamo-3-translate-2b-Q4_K_M.gguf', 'plamo-8b': 'plamo-3-translate-8b-Q4_K_M.gguf', 'plamo-31b': 'plamo-3-translate-31b-Q4_K_M.gguf' };
+  // 元件列的顯示卡記憶體估計：元件 → meta.vram 估計表的鍵（語音辨識裝的是 large-v3-turbo）
+  var COMP_VRAM_KEYS = { asr: 'whisper:large-v3-turbo', 'plamo-2b': 'plamo:2b', 'plamo-8b': 'plamo:8b', 'plamo-31b': 'plamo:31b', 'haas-ja': 'haas:ja' };
+  // 元件依賴（A128，plans/yakuru-components-memory.md 修訂 R5）：功能要先裝好哪些元件（全部都要）。PLaMo 另外要「至少一個模型」，
+  // Haas-ja 有使用者自己開的 speech 時照舊可選（gateMissing）
+  var GATE_NEEDS = { live: ['python-env', 'asr'], img: ['python-env', 'image-render'], plamo: ['llama-server'], haas: ['haas-ja'] };
+  var GATE_PLAMO_MODELS = ['plamo-2b', 'plamo-8b', 'plamo-31b'];
+  // 顯示卡記憶體卡片：實際已用到總量的這個比例就標紅「快滿了」
+  var VRAM_FULL_RATIO = 0.95;
   // 開始使用：「完成」的標記只存在這個瀏覽器（localStorage），不進設定檔
   var GUIDE_STORE_KEY = 'yakuru.guideDone';
   // localStorage 存不了（無痕模式等）時，這次開著的期間仍記得按過「完成」
@@ -5490,9 +5687,11 @@
         li.id = id + '-o' + i;
         li.setAttribute('role', 'option');
         li.setAttribute('aria-selected', 'false');
+        // 選項可帶 disabled: true（例：元件沒裝）：灰色、點了沒反應、鍵盤跳過
+        if (o.disabled) li.setAttribute('aria-disabled', 'true');
         li.addEventListener('mousedown', function (e) { e.preventDefault(); });
-        li.addEventListener('click', function () { choose(i); });
-        li.addEventListener('mousemove', function () { if (activeIndex !== i) setActive(i); });
+        li.addEventListener('click', function () { if (selectable(i)) choose(i); });
+        li.addEventListener('mousemove', function () { if (activeIndex !== i && selectable(i)) setActive(i); });
         list.appendChild(li);
       });
       setValue(value);
@@ -5506,6 +5705,12 @@
       Array.prototype.forEach.call(list.children, function (li, i) {
         li.setAttribute('aria-selected', options[i] && options[i].value === v ? 'true' : 'false');
       });
+    }
+    function selectable(i) { return !!options[i] && !options[i].disabled; }
+    // 從 from 往 dir（+1／-1）找下一個能選的；找不到 → 留在 from
+    function stepFrom(from, dir) {
+      for (var i = from + dir; i >= 0 && i < options.length; i += dir) if (selectable(i)) return i;
+      return from;
     }
     function setActive(i) {
       activeIndex = i;
@@ -5527,8 +5732,8 @@
         if (br.top > window.innerHeight - br.bottom) wrap.classList.add('is-up');
       }
       var sel = -1;
-      for (var i = 0; i < options.length; i++) if (options[i].value === value) sel = i;
-      setActive(sel >= 0 ? sel : 0);
+      for (var i = 0; i < options.length; i++) if (options[i].value === value && selectable(i)) sel = i;
+      setActive(sel >= 0 ? sel : stepFrom(-1, 1));
       list.focus();
       openDropdown = self;
     }
@@ -5542,6 +5747,7 @@
       if (returnFocus) btn.focus();
     }
     function choose(i) {
+      if (!selectable(i)) return;
       var o = options[i];
       suppressClickUntil = Date.now() + 400;
       close(true);
@@ -5562,10 +5768,10 @@
     list.addEventListener('keydown', function (e) {
       var n = options.length;
       switch (e.key) {
-        case 'ArrowDown': e.preventDefault(); setActive(Math.min(activeIndex + 1, n - 1)); break;
-        case 'ArrowUp': e.preventDefault(); setActive(Math.max(activeIndex - 1, 0)); break;
-        case 'Home': e.preventDefault(); setActive(0); break;
-        case 'End': e.preventDefault(); setActive(n - 1); break;
+        case 'ArrowDown': e.preventDefault(); setActive(stepFrom(activeIndex, 1)); break;
+        case 'ArrowUp': e.preventDefault(); setActive(stepFrom(activeIndex, -1)); break;
+        case 'Home': e.preventDefault(); setActive(stepFrom(-1, 1)); break;
+        case 'End': e.preventDefault(); setActive(stepFrom(n, -1)); break;
         case 'Enter':
         case ' ': e.preventDefault(); if (activeIndex >= 0) choose(activeIndex); break;
         case 'Escape': e.preventDefault(); e.stopPropagation(); close(true); break;
@@ -5835,7 +6041,7 @@
     modelDropdowns[task] = dd;
   });
   // 本機 PLaMo 的模型大小（plamo.size；清單＝config.js 的 PLAMO_SIZES）：在「模型」分頁的 PLaMo 區塊，跟著模型選單一起重畫（renderModelOptions）
-  var PLAMO_SIZES = ['2b', '8b'];
+  var PLAMO_SIZES = ['2b', '8b', '31b'];
   var ddPlamoSize = createDropdown({
     labelId: 'lbl-m-plamo-size',
     onChange: function (v) { save('m-plamo', { plamo: { size: v } }); }
@@ -5878,21 +6084,26 @@
     if (p && typeof p.serverFound === 'boolean' && typeof p.modelFound === 'boolean') return p.serverFound && p.modelFound;
     return plamoFilesFound(state.liveStatus);
   }
-  // 一個用途的選項：Claude 模型＋（可以選時）PLaMo 3（本機）。檔案確定不在時不列（目前已選就留著、標示找不到，讓使用者看得到也能改回）
+  // 一個用途的選項：Claude 模型＋（可以選時）PLaMo 3（本機）。檔案確定不在、或元件確定沒裝時變灰（目前已選就照常顯示、標示找不到，也能改回別的）
   function modelOptions(task, current, found, meta) {
     var models = Array.isArray(meta && meta.allowedModels) && meta.allowedModels.length ? meta.allowedModels : Object.keys(MODEL_LABELS);
     var opts = models.map(function (v) { return { value: v, label: MODEL_LABELS[v] || String(v) }; });
-    if (plamoSelectable(task, state.settings, meta) && (found !== false || current === 'plamo')) {
-      opts.push({ value: 'plamo', label: t(found === false ? tk('model.plamoMissing') : tk('model.plamo')) });
+    // 確定用不了（元件沒裝或找不到檔）：照樣列出但變灰、不能選（A128：讓人知道有這個選項）；目前選著的照常顯示在按鈕上
+    if (plamoSelectable(task, state.settings, meta)) {
+      opts.push(found === false ? { value: 'plamo', label: t(tk('model.plamoMissing')), disabled: true } : { value: 'plamo', label: t(tk('model.plamo')) });
     }
     // Google 翻譯：伺服器的 meta.googleTasks 列出的用途才有（舊伺服器沒有這個鍵 → 不列）
     if (Array.isArray(meta && meta.googleTasks) && meta.googleTasks.indexOf(task) !== -1) opts.push({ value: 'google', label: t(tk('model.google')) });
     return opts;
   }
+  // PLaMo 3（本機）能不能選：要的元件確定沒裝（llama-server 或全部模型）→ false；否則照 /api/status 的檔案檢查（plamoFound；不知道 → null，不擋）
+  function plamoUsable() {
+    return gateMissing('plamo') ? false : plamoFound();
+  }
   function renderModelOptions() {
     var s = state.settings || {};
     var meta = state.meta || {};
-    var found = plamoFound();
+    var found = plamoUsable();
     Object.keys(modelDropdowns).forEach(function (task) {
       var cur = modelValue(task, s);
       modelDropdowns[task].setOptions(modelOptions(task, cur, found, meta));
@@ -5902,12 +6113,18 @@
     $('m-google-note').hidden = modelValue('webpage', s) !== 'google';
     renderPlamoSize();
     renderPlamoParallel();
+    renderVram(); // 顯示卡記憶體卡片的估計（存檔後、讀完狀態都經過這裡）
   }
-  // 模型大小的選項：缺檔（/api/status 的 plamo.sizes 是 false）的不列；目前選著的留著並標示找不到（看得到、也能改回）。讀不到 sizes → 都列（不擋）
-  function plamoSizeOptions(current, sizes) {
-    return PLAMO_SIZES.filter(function (v) { return !sizes || sizes[v] !== false || v === current; }).map(function (v) {
-      if (sizes && sizes[v] === false) return { value: v, label: t(tk('plamo.sizeMissing'), { size: v.toUpperCase() }) };
-      return { value: v, label: t(v === '8b' ? tk('plamo.size8b') : tk('plamo.size2b')) };
+  // 模型大小的選項：缺檔（/api/status 的 plamo.sizes 是 false）的變灰、不能選（31B 另外寫需要約 21 GB）；目前選著的照常顯示並標示找不到。
+  // 讀不到 sizes → 都可選（不擋）。vt＝meta.vram 的估計表（有就在選項後面加顯示卡記憶體估計）
+  function plamoSizeOptions(current, sizes, vt) {
+    return PLAMO_SIZES.map(function (v) {
+      var missing = !!sizes && sizes[v] === false;
+      var label = missing ? (v === '31b' ? t(tk('plamo.size31bMissing')) : t(tk('plamo.sizeMissing'), { size: v.toUpperCase() }))
+        : t(v === '31b' ? tk('plamo.size31b') : v === '8b' ? tk('plamo.size8b') : tk('plamo.size2b'));
+      var m = vt && vt['plamo:' + v] && typeof vt['plamo:' + v].mb === 'number' ? vt['plamo:' + v].mb : 0;
+      if (m && !(missing && v === '31b')) label += t(tk('vram.optSuffix'), { gb: (m / 1024).toFixed(1) });
+      return missing ? { value: v, label: label, disabled: true } : { value: v, label: label };
     });
   }
   // 設定沒有 plamo.size（舊伺服器）→ 整列藏起來
@@ -5919,8 +6136,11 @@
     if (!has) return;
     var st = state.plamoStatus;
     var sizes = st && st.sizes && typeof st.sizes === 'object' ? st.sizes : null;
-    ddPlamoSize.setOptions(plamoSizeOptions(P.size, sizes));
+    var vt = state.meta && state.meta.vram && state.meta.vram.models && typeof state.meta.vram.models === 'object' ? state.meta.vram.models : null;
+    ddPlamoSize.setOptions(plamoSizeOptions(P.size, sizes, vt));
     ddPlamoSize.setValue(P.size);
+    // 有大小沒裝：一行說明＋「去安裝」（捲到第一個沒裝的那一列）
+    $('m-plamo-size-gate').hidden = !(sizes && PLAMO_SIZES.some(function (v) { return sizes[v] === false; }));
     // config.json 手動指定了模型檔（/api/status 的 plamo.overrideActive）：大小選項不生效 → 變灰並說明
     var override = !!st && st.overrideActive === true;
     ddPlamoSize.setDisabled(override);
@@ -6394,11 +6614,11 @@
   $('slot-live-model').appendChild(ddLiveModel.el);
   $('slot-live-shortcut').appendChild(ddLiveShortcut.el);
   // 翻譯模型下拉：選項＝「模型」分頁同一個 modelOptions（Claude 模型＋可以選時 PLaMo 3（本機））、值＝modelValue（直播看 live.engine）。
-  // 本機檔案確定不在、伺服器有 live.engine 時顯示原因一行。renderLive()、讀完狀態、切換語言都會呼叫
+  // 本機檔案確定不在（或元件確定沒裝）、伺服器有 live.engine 時顯示原因一行。renderLive()、讀完狀態、切換語言、讀完元件清單都會呼叫
   function renderLiveModel() {
     var s = state.settings;
     var meta = state.meta || {};
-    var found = plamoFound();
+    var found = plamoUsable();
     var cur = modelValue('live', s || {});
     ddLiveModel.setOptions(modelOptions('live', cur, found, meta));
     if (s) ddLiveModel.setValue(cur);
@@ -6413,10 +6633,18 @@
     ddLiveShortcut.setOptions(LIVE_SHORTCUT_OPTIONS.map(function (o) { return { value: o.value, label: o.key ? t(o.key) : o.label }; }));
   }
   // 語音辨識下拉的選項：Whisper 的各個大小（照 WHISPER_MODELS 順序，文字＝「Whisper ＋大小」，三種語言相同）＋
-  // 伺服器認得 live.asrEngine（新伺服器）時再加 Haas-ja
-  function liveAsrOptions(s) {
-    var opts = LIVE_WHISPER_MODELS.map(function (v) { return { value: v, label: LIVE_ASR_NAMES.whisper + ' ' + v }; });
-    if (typeof lv(s).asrEngine === 'string') opts.push({ value: 'haas', label: t(tk('live.asrHaas')) });
+  // 伺服器認得 live.asrEngine（新伺服器）時再加 Haas-ja。x（可省略）：{ vt: meta.vram 的估計表（選項後面加顯示卡記憶體估計）,
+  // haasOff: Haas-ja 元件沒裝也沒有自己開的服務（變灰、標「未安裝」）}
+  function liveAsrOptions(s, x) {
+    var vt = x && x.vt ? x.vt : null;
+    var suffix = function (key) {
+      var m = vt && vt[key] && typeof vt[key].mb === 'number' ? vt[key].mb : 0;
+      return m ? t(tk('vram.optSuffix'), { gb: (m / 1024).toFixed(1) }) : '';
+    };
+    var opts = LIVE_WHISPER_MODELS.map(function (v) { return { value: v, label: LIVE_ASR_NAMES.whisper + ' ' + v + suffix('whisper:' + v) }; });
+    if (typeof lv(s).asrEngine === 'string') {
+      opts.push(x && x.haasOff ? { value: 'haas', label: t(tk('live.asrHaasNotInstalled')), disabled: true } : { value: 'haas', label: t(tk('live.asrHaas')) + suffix('haas:ja') });
+    }
     return opts;
   }
   // 下拉的值：選了 Haas 顯示 Haas；否則顯示 Whisper 的大小
@@ -6431,13 +6659,47 @@
     if (typeof lv(s).asrEngine === 'string') return { live: { asrEngine: 'whisper', whisperModel: v } };
     return { live: { whisperModel: v } };
   }
-  // Haas 服務狀態一行：/api/status 的 haas（{ url, model, reachable, modelFound }；只在設定選了 Haas 時才有）。
-  // 還沒讀到、讀不到、或剛切到 Haas 還沒重讀 → 「還沒讀到狀態」
+  // Haas-ja 現在是哪一種（/api/status 的 haas：{ url, model, reachable, modelFound, installed, host }）：
+  // managed＝裝了元件、伺服器自己開關（host 是它的狀態）；own＝用的是使用者自己開的 speech（舊伺服器沒有 host 也算這種；
+  // 沒有元件根目錄時伺服器不會自己開）；missing＝元件沒裝、也沒有自己開的服務；unknown＝還沒讀到
+  function haasMode(h) {
+    if (!h || typeof h.reachable !== 'boolean') return 'unknown';
+    var host = h.host && typeof h.host === 'object' ? h.host : null;
+    if (!host) return 'own';
+    if (h.installed === true) return host.state === 'external' ? 'own' : 'managed';
+    if (h.reachable) return 'own';
+    return state.comp && state.comp.manifestError ? 'own' : 'missing';
+  }
+  // Haas-ja 狀態一行。伺服器自己開的：執行中／啟動中／沒在用、幾秒後關／沒在執行／出錯＋原因；使用者自己開的：連上了／連不上＋位址／
+  // 找不到模型＋模型名；還沒安裝；還沒讀到、讀不到、或剛切到 Haas 還沒重讀 → 「還沒讀到狀態」
   function haasStateText(h) {
-    if (!h || typeof h.reachable !== 'boolean') return t(tk('live.asrHaasUnknown'));
+    var mode = haasMode(h);
+    if (mode === 'unknown') return t(tk('live.asrHaasUnknown'));
+    if (mode === 'missing') return t(tk('live.asrHaasMissing'));
+    if (mode === 'managed') {
+      var host = h.host;
+      if (host.state === 'ready') return t(tk('live.asrHaasReady'));
+      if (host.state === 'starting') return t(tk('live.asrHaasStarting'));
+      if (host.state === 'releasing') return t(tk('live.asrHaasReleasing'), { sec: Math.ceil((host.releaseInMs || 0) / 1000) });
+      if (host.state === 'error') return t(tk('live.asrHaasError')) + (host.errorCode ? t('iso.sep') + formatApiError({ code: host.errorCode }) : '');
+      return t(tk('live.asrHaasIdle'));
+    }
     if (!h.reachable) return t(tk('live.asrHaasDown'), { url: typeof h.url === 'string' ? h.url : '—' });
     if (h.modelFound !== true) return t(tk('live.asrHaasNoModel'), { model: typeof h.model === 'string' ? h.model : '—' });
     return t(tk('live.asrHaasOk'));
+  }
+  // 位址、模型名與 config.json 的那行小字：只有用的是使用者自己開的 speech 時才顯示；伺服器自己開的不用看位址，
+  // 例外是埠被占用、模型名對不上（要改 config.json 或關掉占用的程式才解得開）
+  function haasShowsAddress(h) {
+    var mode = haasMode(h);
+    if (mode === 'own') return true;
+    return mode === 'managed' && h.host.state === 'error' && (h.host.errorCode === 'HAAS_PORT_IN_USE' || h.host.errorCode === 'HAAS_MODEL_MISMATCH');
+  }
+  // Haas-ja 選項要不要變灰：元件確定沒裝，而且沒探到使用者自己開的服務（探到就照舊可選，舊用法不被擋）
+  function haasGateOff() {
+    var h = state.haasStatus;
+    if (h && h.reachable === true && h.modelFound === true) return false;
+    return compAvailable('haas-ja') === false;
   }
   // 語音辨識那一列：畫合併下拉的選項與值（設定還沒讀到、或伺服器沒有 live → 只畫選項、不設值）。選 Haas 時顯示注意事項、服務狀態、
   // 唯讀的位址與模型名（只來自 /api/status；設定頁讀不到、也送不出這兩個鍵）。renderLive()、讀完狀態、切換語言都會呼叫
@@ -6445,15 +6707,47 @@
     var s = state.settings;
     var on = liveAvailable(s);
     var haas = on && lv(s).asrEngine === 'haas';
-    ddLiveAsr.setOptions(liveAsrOptions(s));
+    var haasOff = on && typeof lv(s).asrEngine === 'string' && haasGateOff();
+    ddLiveAsr.setOptions(liveAsrOptions(s, { vt: vramModels(), haasOff: haasOff }));
     if (on) ddLiveAsr.setValue(liveAsrValue(s));
+    $('live-asr-haas-gate').hidden = !haasOff;
     $('live-asr-haas').hidden = !haas;
+    scheduleHaasPoll(haas);
     if (!haas) return;
     var h = state.haasStatus;
     $('live-asr-haas-state').textContent = haasStateText(h);
+    $('live-asr-haas-ext').hidden = !haasShowsAddress(h);
     $('live-asr-haas-url').textContent = h && typeof h.url === 'string' ? h.url : '—';
     $('live-asr-haas-model').textContent = h && typeof h.model === 'string' ? h.model : '—';
+    // 伺服器自己開的停在錯誤：給「重新啟動」（請求在途時不重開）
+    var restart = $('live-asr-haas-restart');
+    restart.hidden = !(haasMode(h) === 'managed' && h.host.state === 'error');
+    restart.disabled = state.haasRestartBusy === true;
   }
+  // 伺服器自己開的 Haas-ja 正在啟動或倒數、直播分頁看得到時，每 WHISPER_POLL_MS 重讀一次狀態（狀態一行跟著變；不定時高頻查）
+  var haasPollTimer = null;
+  function scheduleHaasPoll(haas) {
+    clearTimeout(haasPollTimer);
+    haasPollTimer = null;
+    var h = state.haasStatus;
+    var busy = !!haas && haasMode(h) === 'managed' && (h.host.state === 'starting' || h.host.state === 'releasing' || h.host.state === 'stopping');
+    if (!busy || state.page !== 'live' || document.hidden) return;
+    haasPollTimer = setTimeout(function () { haasPollTimer = null; if (state.page === 'live') refreshLiveStatus(); }, WHISPER_POLL_MS);
+  }
+  // 「重新啟動」：POST /api/haas/restart（想用才動作；否則 409 HAAS_NOT_WANTED），之後重讀狀態
+  async function restartHaasNow() {
+    state.haasRestartBusy = true;
+    $('live-asr-haas-restart').disabled = true;
+    try {
+      await api('POST', '/api/haas/restart', {});
+      setStatus('live', 'success', msg('save.ok'));
+    } catch (err) {
+      setErrorStatus('live', err);
+    }
+    state.haasRestartBusy = false;
+    await refreshLiveStatus();
+  }
+  $('live-asr-haas-restart').addEventListener('click', restartHaasNow);
   // 暫定字幕那一列：伺服器回應沒有布林的 live.interim（舊伺服器、沒有 live）→ 整列藏起來、不碰開關；有 → 顯示並畫上目前的值
   function renderLiveInterim() {
     var s = state.settings;
@@ -6520,7 +6814,7 @@
       state.whisperStatus = st && st.whisper && typeof st.whisper === 'object' ? st.whisper : null;
       state.whisperStale = false;
       state.whisperFailed = false;
-      // Haas 服務的唯讀狀態：只在設定選了 Haas 時伺服器才回（沒有就是 null）
+      // Haas-ja 的唯讀狀態：選了 Haas、伺服器自己開的還沒停、或元件沒裝時伺服器才回（沒有就是 null）
       state.haasStatus = st && st.haas && typeof st.haas === 'object' ? st.haas : null;
     } else {
       state.liveStatus = null;
@@ -7735,6 +8029,11 @@
       var inst = compSize(c.installedSize);
       if (inst) parts.push(t(tk('comp.installedSize'), { size: inst }));
     }
+    // 跑起來大約要多少顯示卡記憶體（meta.vram 的估計表）、授權名稱（清單有寫才列）
+    var vt = vramModels();
+    var vk = hasOwn(COMP_VRAM_KEYS, c.id) ? COMP_VRAM_KEYS[c.id] : '';
+    if (vk && vt && vt[vk] && typeof vt[vk].mb === 'number') parts.push(t(tk('comp.vram'), { gb: (vt[vk].mb / 1024).toFixed(1) }));
+    if (typeof c.license === 'string' && c.license) parts.push(t(tk('comp.license'), { name: c.license }));
     return parts.join(t('iso.sep'));
   }
   // 用到它的功能、要先有哪些元件
@@ -7993,7 +8292,7 @@
         ctext.appendChild(el('div', 'imt-comp-cf-line', t(tk('comp.cfDownload'), { size: compSize(c.downloadSize) || t(tk('comp.cfUnknown')) })));
         ctext.appendChild(el('div', 'imt-comp-cf-line', t(tk('comp.cfInstalled'), { size: compSize(c.installedSize) || t(tk('comp.cfUnknown')) })));
         ctext.appendChild(compLinkLine(tk('comp.cfSource'), c.sourcePage, siteName(c.sourcePage)));
-        ctext.appendChild(compLinkLine(tk('comp.cfLicense'), c.licensePage, t(tk('comp.cfLicenseLink'))));
+        ctext.appendChild(compLinkLine(tk('comp.cfLicense'), c.licensePage, typeof c.license === 'string' && c.license ? c.license : t(tk('comp.cfLicenseLink'))));
         var extra = compExtraLine(c.extraSources);
         if (extra) ctext.appendChild(extra);
       }
@@ -8079,13 +8378,152 @@
     Object.keys(compRows).forEach(function (id) {
       if (!seen[id]) { compRows[id].node.remove(); delete compRows[id]; }
     });
+    // 從別的分頁按「去安裝」過來：捲到那個元件那一列、把焦點放上去（只做一次）
+    var want = state.compScrollTo;
+    if (want && compRows[want]) {
+      state.compScrollTo = null;
+      compRows[want].node.scrollIntoView({ block: 'center' });
+      compRows[want].node.focus({ preventScroll: true });
+    }
   }
   function renderEnv() {
     renderEnvInfo();
     renderEnvNotices();
     renderCompList();
     renderClaudeMarks();
+    renderCompGates(); // 元件裝好或移除後，其他分頁的變灰跟著變（不用重新整理頁面）
   }
+
+  /* ================= 元件沒裝時變灰（A128） ================= */
+  // 一個元件能不能用：裝好（installed）、手動裝的（external）、設定檔指定的自訂路徑找得到 → true；確定沒有 → false；
+  // 不知道（還沒讀到元件清單、元件功能停用、清單沒有這個元件）→ null（不擋）
+  function compAvailable(id) {
+    var d = state.comp;
+    if (!d || typeof d !== 'object' || d.manifestError || !Array.isArray(d.components)) return null;
+    var c = null;
+    d.components.forEach(function (x) { if (x && x.id === id) c = x; });
+    if (!c) return null;
+    if (c.status === 'installed' || c.status === 'external') return true;
+    var eff = c.effective && typeof c.effective === 'object' ? c.effective : null;
+    if (eff && eff.using === 'custom' && eff.customFound !== false) return true;
+    return false;
+  }
+  // 功能（live｜img｜plamo｜plamoSize｜haas）缺哪個元件：回第一個確定沒裝的代號（「去安裝」捲到它）；不缺或不知道 → ''
+  function gateMissing(kind) {
+    if (kind === 'plamoSize') {
+      for (var j = 0; j < GATE_PLAMO_MODELS.length; j++) if (compAvailable(GATE_PLAMO_MODELS[j]) === false) return GATE_PLAMO_MODELS[j];
+      return '';
+    }
+    if (kind === 'haas') return haasGateOff() ? 'haas-ja' : '';
+    var need = hasOwn(GATE_NEEDS, kind) ? GATE_NEEDS[kind] : [];
+    for (var i = 0; i < need.length; i++) if (compAvailable(need[i]) === false) return need[i];
+    if (kind === 'plamo' && GATE_PLAMO_MODELS.every(function (id) { return compAvailable(id) === false; })) return GATE_PLAMO_MODELS[0];
+    return '';
+  }
+  function setGated(id, on) {
+    var n = $(id);
+    n.classList.toggle('imt-gated', !!on);
+    n.inert = !!on;
+  }
+  // 直播字幕、圖片翻譯整段，PLaMo 區塊與各下拉的 PLaMo／Haas-ja／大小選項。只改畫面、不改也不送任何設定值。
+  // 讀完元件清單（環境頁、載入時的背景讀取）都會呼叫
+  function renderCompGates() {
+    if (!state.settings) return;
+    var live = gateMissing('live') !== '';
+    $('live-comp-gate').hidden = !live;
+    setGated('live-card', live);
+    var image = gateMissing('img') !== '';
+    $('img-comp-gate').hidden = !image;
+    setGated('img-card', image);
+    var plamo = gateMissing('plamo') !== '' && plamoTaskList(state.meta).length > 0;
+    $('m-plamo-gate').hidden = !plamo;
+    $('m-plamo-comp-gate').hidden = !plamo;
+    setGated('m-plamo-card', plamo);
+    setGated('m-plamo-gl-card', plamo);
+    renderModelOptions();
+    renderLiveModel();
+    renderLiveAsr();
+  }
+  // 「去安裝」：記下要捲到哪個元件（環境頁讀完元件清單時捲過去），連結本身照常換到 #env
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[data-gate]') : null;
+    if (!a) return;
+    state.compScrollTo = gateMissing(a.getAttribute('data-gate')) || null;
+  });
+
+  /* ================= 顯示卡記憶體（A131） ================= */
+  // meta.vram 的估計表（vram.js 的 publicTable：{ models: { 'plamo:8b': { mb, perSlotMb }, ... } }）；舊伺服器沒有 → null
+  function vramModels() {
+    var v = state.meta && state.meta.vram;
+    return v && v.models && typeof v.models === 'object' ? v.models : null;
+  }
+  function vramGb(mb) {
+    return (mb / 1024).toFixed(1) + ' GB';
+  }
+  // 目前設定會放上顯示卡的模型（和伺服器 vram.js 的 estimateSelectionVramMb 同一套規則）：任一功能選 PLaMo → PLaMo（大小＋同時翻幾段）；
+  // 直播字幕開著 → Whisper 的大小或 Haas-ja（用的是使用者自己開的 speech 時不算：不歸我們管，只算進實際已用）
+  function vramEstimate(s, vt, haasOwn) {
+    var items = [];
+    var add = function (key, name, parallel) {
+      var m = vt && vt[key];
+      if (!m || typeof m.mb !== 'number') return;
+      var n = typeof parallel === 'number' && parallel >= 1 && parallel <= 4 ? Math.floor(parallel) : 1;
+      items.push({ name: name, mb: m.mb + (typeof m.perSlotMb === 'number' ? (n - 1) * m.perSlotMb : 0) });
+    };
+    var M = mdl(s);
+    var L = lv(s);
+    var plamo = L.engine === 'plamo' || plamoTaskList(state.meta).some(function (task) { return M[task] === 'plamo'; });
+    if (plamo) {
+      var P = s.plamo && typeof s.plamo === 'object' ? s.plamo : {};
+      var size = typeof P.size === 'string' ? P.size : '2b';
+      add('plamo:' + size, 'PLaMo ' + size.toUpperCase(), P.parallel);
+    }
+    if (L.enabled === true) {
+      if (L.asrEngine === 'haas') { if (!haasOwn) add('haas:ja', LIVE_ASR_NAMES.haas); }
+      else add('whisper:' + L.whisperModel, LIVE_ASR_NAMES.whisper + ' ' + L.whisperModel);
+    }
+    return { totalMb: items.reduce(function (a, x) { return a + x.mb; }, 0), items: items };
+  }
+  // 卡片：總量、估計（列出算了哪些模型）、實際已用；估計超過總量、已用到總量的 95% → 各自標紅。查不到顯示卡（沒有 NVIDIA、逾時）→
+  // 總量與已用寫「查不到」，估計照常、不標紅
+  function renderVram() {
+    var vt = vramModels();
+    $('sec-vram').hidden = !vt;
+    if (!vt || !state.settings) return;
+    var est = vramEstimate(state.settings, vt, haasMode(state.haasStatus) === 'own');
+    var g = state.gpu;
+    var known = !!g && g.available === true && typeof g.totalMb === 'number' && g.totalMb > 0;
+    var unknownText = t(state.gpuBusy ? tk('vram.checking') : tk('vram.unknown'));
+    $('vram-total').textContent = known ? vramGb(g.totalMb) : unknownText;
+    $('vram-gpu-name').textContent = known && typeof g.name === 'string' ? g.name : '';
+    $('vram-est').textContent = t(tk('vram.estValue'), { gb: vramGb(est.totalMb) });
+    $('vram-est-items').textContent = est.items.length ? est.items.map(function (x) { return x.name; }).join(' + ') : t(tk('vram.estNone'));
+    var used = known && typeof g.usedMb === 'number' ? g.usedMb : null;
+    $('vram-used').textContent = used !== null ? vramGb(used) : unknownText;
+    var overEst = known && est.totalMb > g.totalMb;
+    var overUsed = used !== null && used >= g.totalMb * VRAM_FULL_RATIO;
+    $('vram-over-est').hidden = !overEst;
+    $('vram-est').classList.toggle('imt-vram-over', overEst);
+    $('vram-over-used').hidden = !overUsed;
+    $('vram-used').classList.toggle('imt-vram-over', overUsed);
+    $('vram-refresh').disabled = state.gpuBusy === true;
+  }
+  // 查一次 GET /api/gpu（伺服器跑一次 nvidia-smi）：進模型分頁時、按「重新整理」時；不定時查。查詢中按鈕停用、不重入
+  async function refreshGpu() {
+    if (state.gpuBusy) return;
+    state.gpuBusy = true;
+    renderVram();
+    var g = null;
+    try {
+      g = await api('GET', '/api/gpu', undefined, LOAD_TIMEOUT_MS);
+    } catch (e) {
+      g = null;
+    }
+    state.gpu = g && typeof g === 'object' ? g : { available: false };
+    state.gpuBusy = false;
+    renderVram();
+  }
+  $('vram-refresh').addEventListener('click', refreshGpu);
   function stopCompPolling() {
     clearTimeout(compPollTimer);
     compPollTimer = null;
@@ -8214,6 +8652,8 @@
       if (changed) window.scrollTo(0, 0);
     }
     if (state.loaded && changed && plamoPage(page)) refreshLiveStatus();
+    // 模型分頁的顯示卡記憶體卡片：進頁時查一次（之後只有按「重新整理」才查）
+    if (state.loaded && changed && page === 'models') refreshGpu();
     if (state.loaded && page === 'start') renderGuide();
     // 環境頁：進頁時讀一次元件與 Claude 的狀態（之後有工作才每秒重讀）；離開就停、收起確認框（重畫，回來時才不會還留著）
     if (state.loaded && changed && page === 'env') { refreshComponents(false); refreshClaudeStatus(); }
@@ -8260,6 +8700,7 @@
       route();
       loadShellNeeded(); // 不等它：只影響「外殼較舊」那一則提示
       refreshClaudeStatus(); // 不等它：只影響「需要 Claude Code」的標示
+      if (state.page !== 'env') refreshComponents(false); // 不等它：元件沒裝時其他分頁的變灰（環境頁 route() 已經讀了）
     } catch (err) {
       state.loaded = false;
       state.fatalErr = err;

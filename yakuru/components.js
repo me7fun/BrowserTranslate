@@ -4,7 +4,8 @@
 // - 元件（代號固定，安裝位置寫死在 %LOCALAPPDATA%\Yakuru\ 底下，就是現有程式預設會找的位置）：
 //   python-env（官方 Python 的 NuGet 套件解到 python\＋用它建的 whisper-venv；不跑安裝程式、不寫登錄檔、不碰使用者自己的 Python）、
 //   image-render（譯圖的 pip 套件）、asr（語音辨識的 pip 套件＋Whisper 模型資料夾）、
-//   llama-server（plamo\llama\）、plamo-2b／plamo-8b（plamo\models\ 的 GGUF）。
+//   llama-server（plamo\llama\）、plamo-2b／plamo-8b／plamo-31b（plamo\models\ 的 GGUF）、
+//   haas-ja（speech.cpp 的 speech.exe＋speech.dll 放 haas\speech\、Haas-ja 的 GGUF 放 haas\models\；plans/yakuru-components-memory.md）。
 // - 不換掉、不刪除沒有紀錄的東西：python\、whisper-venv\、plamo\llama\、受管 Whisper 模型資料夾已經在（後三者要非空）、
 //   state.json 沒有這個元件的紀錄、也不是 external 可用的狀態 → blocked TARGET_EXISTS。引擎只換掉／刪除自己有紀錄的資料夾
 //  （Whisper 模型資料夾另認引擎自己寫的 installed.json：Python 環境重裝時語音辨識的紀錄作廢，模型資料夾仍是這裡放的）。
@@ -42,6 +43,10 @@
 //   根目錄與受管 Whisper 模型資料夾的位置、「完整」的判斷在 component-paths.js，和 live-whisper.js 的 --model-dir 共用；
 //   asr 的自檢直接問 live-whisper.js 的 managedModelDirFor（預設設定下會不會帶這個資料夾）。
 //   llama.cpp 的兩個 zip（主程式＋CUDA 執行庫）內容都在 zip 根目錄、檔名不重疊，照原本的做法解到同一個 plamo\llama\。
+// - haas-ja（kind haas）：一個 speech.cpp 的 zip＋一個 GGUF。zip 解到暫存資料夾後，只接受「根目錄」或「唯一一層子資料夾」裡同時有
+//   speech.exe 與 speech.dll（其他結構 → COMPONENT_BAD_ARCHIVE），只把這兩個檔搬進 haas\speech\（.h、.lib 等不要）；
+//   GGUF 換上 haas\models\Haas-616M-ja-v1.0-Q8_0.gguf。自檢＝speech.exe --version 的輸出以「speech.cpp <清單版本>」開頭＋模型檔大小相符。
+//   兩個目標各自走既有的暫存→換上→提交／還原；資源 haas（伺服器自己開的 speech serve 由 haas-host.js 管，工作前停掉）。
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -61,10 +66,11 @@ const { resolvePythonPath, managedModelDirFor } = require('./live-whisper');
 // 根目錄與受管 Whisper 模型資料夾的規則：和 live-whisper.js（--model-dir）共用同一份
 const {
   WHISPER_MODEL, WHISPER_MODEL_FILES, NAME_RE, relPathOk, defaultRoot, whisperModelDir, whisperModelComplete,
+  HAAS_SPEECH_FILES, haasSpeechDir, haasModelFile,
 } = require('./component-paths');
 
-const COMPONENT_IDS = Object.freeze(['python-env', 'image-render', 'asr', 'llama-server', 'plamo-2b', 'plamo-8b']);
-const RESOURCES = Object.freeze(['venv', 'whisper-model', 'plamo']);
+const COMPONENT_IDS = Object.freeze(['python-env', 'image-render', 'asr', 'llama-server', 'plamo-2b', 'plamo-8b', 'plamo-31b', 'haas-ja']);
+const RESOURCES = Object.freeze(['venv', 'whisper-model', 'plamo', 'haas']);
 const HF_REPO_DIR = 'models--mobiuslabsgmbh--faster-whisper-large-v3-turbo';
 const MAINTENANCE_MESSAGE = '正在安裝或移除元件，請稍後再試';
 
@@ -83,7 +89,7 @@ const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$/;
 const REQ_FILE_RE = /^requirements-[a-z0-9-]{1,40}\.txt$/;
 
 // 元件的固定定義（不在清單裡：清單只給網址、版本、大小、雜湊、授權頁）
-//   kind：python（官方 NuGet 套件解壓＋venv）｜pip（鎖定檔）｜zip（解壓成資料夾）｜file（單一檔）
+//   kind：python（官方 NuGet 套件解壓＋venv）｜pip（鎖定檔）｜zip（解壓成資料夾）｜file（單一檔）｜haas（speech.cpp 的 zip 取兩個檔＋一個 GGUF）
 //   resources：工作期間鎖住的資源；features：用到它的功能；gpu：沒有 NVIDIA 顯示卡就 blocked；gpuHint：只提示
 //   imports：自檢跑的 Python（涵蓋功能真的會用到的匯入：語音辨識的 worker 載入 faster_whisper，它的 VAD 要 onnxruntime、推論要 ctranslate2）
 const DEFS = Object.freeze({
@@ -96,15 +102,20 @@ const DEFS = Object.freeze({
   'llama-server': { kind: 'zip', deps: [], resources: ['plamo'], features: ['plamo'], gpu: true },
   'plamo-2b': { kind: 'file', deps: ['llama-server'], resources: ['plamo'], features: ['plamo'], gpu: true, size: '2b' },
   'plamo-8b': { kind: 'file', deps: ['llama-server'], resources: ['plamo'], features: ['plamo'], gpu: true, size: '8b' },
+  // 31B：llama-server 一律 -ngl 99 全部放顯示卡；清單的 minVramMb（約 21 GB）擋掉小顯卡（LOW_VRAM），這次不做部分卸載到 CPU
+  'plamo-31b': { kind: 'file', deps: ['llama-server'], resources: ['plamo'], features: ['plamo'], gpu: true, size: '31b' },
+  // Haas-ja：speech.cpp 用 Vulkan（不限 NVIDIA），沒有 NVIDIA 只提示、不擋。直播字幕本身另外要 python-env＋asr（切句的套件），
+  // 這裡不設依賴（設定頁另外提醒）
+  'haas-ja': { kind: 'haas', deps: [], resources: ['haas'], features: ['live'], gpuHint: true },
 });
-const DEPENDENTS = Object.freeze({ 'python-env': ['image-render', 'asr'], 'llama-server': ['plamo-2b', 'plamo-8b'] });
+const DEPENDENTS = Object.freeze({ 'python-env': ['image-render', 'asr'], 'llama-server': ['plamo-2b', 'plamo-8b', 'plamo-31b'] });
 
 // 只有這幾個階段可以中途取消（下載類）；其他階段的取消延到下一個安全點（暖機另外可以取消：job.warmingUp）
 const CANCELLABLE = new Set(['stopping', 'download', 'pip-download']);
 // Python 的 NuGet 套件：只取 zip 裡 tools/ 底下（python.exe、Lib（含 pip、venv、ensurepip）…），去掉這一層解到 python\
 const PYTHON_PKG_PREFIX = 'tools/';
 // 元件代號 → 暖機用哪個大小的模型（PLaMo 模型的安裝優先用剛裝的那個）
-const WARMUP_IDS = new Set(['llama-server', 'plamo-2b', 'plamo-8b']);
+const WARMUP_IDS = new Set(['llama-server', 'plamo-2b', 'plamo-8b', 'plamo-31b']);
 const WARMUP_TEXT = 'Hello.';
 const WARMUP_LANG = 'ja';
 
@@ -196,7 +207,8 @@ function parseRequirements(text) {
   return { ok: true, packages };
 }
 
-const ENTRY_KEYS = new Set(['available', 'version', 'sourcePage', 'licensePage', 'downloadSize', 'installedSize', 'minVramMb', 'files', 'requirements', 'extraSources']);
+// license：授權名稱（選填，只顯示；例如 speech.cpp 的 MIT）
+const ENTRY_KEYS = new Set(['available', 'version', 'sourcePage', 'licensePage', 'license', 'downloadSize', 'installedSize', 'minVramMb', 'files', 'requirements', 'extraSources']);
 const FILE_KEYS = new Set(['url', 'sha256', 'size', 'name', 'target']);
 // 額外的來源與授權（只顯示成連結）：name、url 必填；license（授權名稱）、licenseUrl 選填。網址只收 https
 const EXTRA_SOURCE_KEYS = new Set(['name', 'url', 'license', 'licenseUrl']);
@@ -224,6 +236,7 @@ function validateManifest(raw, { readRequirements } = {}) {
     if (e.version !== undefined && (typeof e.version !== 'string' || !VERSION_RE.test(e.version))) err(`${p}.version`, '版本格式不對');
     for (const k of ['sourcePage', 'licensePage']) if (e[k] !== undefined && !pageUrlOk(e[k])) err(`${p}.${k}`, '必須是 https 網址');
     for (const k of ['downloadSize', 'installedSize', 'minVramMb']) if (e[k] !== undefined && !isInt(e[k])) err(`${p}.${k}`, '必須是 0 以上的整數');
+    if (e.license !== undefined && !shortText(e.license, 80)) err(`${p}.license`, '必須是 1 到 80 字的授權名稱');
     if (e.requirements !== undefined && (typeof e.requirements !== 'string' || !REQ_FILE_RE.test(e.requirements))) err(`${p}.requirements`, '鎖定檔名稱不對');
     const extraSources = [];
     if (e.extraSources !== undefined) {
@@ -276,6 +289,8 @@ function validateManifest(raw, { readRequirements } = {}) {
       if (def.kind === 'python' && !(files.length === 1 && /\.nupkg$/i.test(files[0].name || ''))) err(`${p}.files`, 'Python 必須正好一個 .nupkg（官方 NuGet 套件）');
       if (def.kind === 'zip' && !(files.length >= 1 && files.every((f) => /\.zip$/i.test(f.name || '')))) err(`${p}.files`, '必須是一個以上的 .zip');
       if (def.kind === 'file' && files.length !== 1) err(`${p}.files`, '必須正好一個檔案');
+      if (def.kind === 'haas' && !(files.length === 2 && files.filter((f) => /\.zip$/i.test(f.name || '')).length === 1
+        && files.filter((f) => /\.gguf$/i.test(f.name || '')).length === 1)) err(`${p}.files`, '必須正好一個 .zip（speech.cpp）和一個 .gguf（模型）');
       if (def.kind === 'pip') {
         if (e.requirements === undefined) err(`${p}.requirements`, 'pip 元件必須有鎖定檔');
         if (e.downloadSize === undefined) err(`${p}.downloadSize`, 'pip 元件必須寫下載大小');
@@ -302,6 +317,7 @@ function validateManifest(raw, { readRequirements } = {}) {
       ...(e.version !== undefined ? { version: e.version } : {}),
       ...(e.sourcePage !== undefined ? { sourcePage: e.sourcePage } : {}),
       ...(e.licensePage !== undefined ? { licensePage: e.licensePage } : {}),
+      ...(e.license !== undefined ? { license: e.license } : {}),
       ...(e.downloadSize !== undefined ? { downloadSize: e.downloadSize } : {}),
       ...(e.installedSize !== undefined ? { installedSize: e.installedSize } : {}),
       ...(e.minVramMb !== undefined ? { minVramMb: e.minVramMb } : {}),
@@ -506,6 +522,9 @@ function createComponents(opts = {}) {
     llamaDir: path.join(rootDir, 'plamo', 'llama'),
     llamaExe: path.join(rootDir, 'plamo', 'llama', win ? 'llama-server.exe' : 'llama-server'),
     plamoFile: (size) => path.join(rootDir, 'plamo', 'models', PLAMO_MODEL_FILES[size]),
+    haasDir: haasSpeechDir(rootDir),
+    haasExe: path.join(haasSpeechDir(rootDir), HAAS_SPEECH_FILES[0]),
+    haasModel: haasModelFile(rootDir),
   } : null;
   const rel = (a) => path.relative(rootDir, a);
   const abs = (r) => {
@@ -681,9 +700,23 @@ function createComponents(opts = {}) {
   function recordChild(c) { if (J) { J.child = c; persist(); } }
 
   // ---- 自檢 ----
-  function resourceOf(key) { return key === 'llama-server' ? 'plamo' : 'venv'; }
+  function resourceOf(key) { return key === 'llama-server' ? 'plamo' : key === 'haas-ja' ? 'haas' : 'venv'; }
+  // speech.cpp 自檢的版本：有紀錄用紀錄的版本，沒有用清單的
+  function haasVersion() {
+    const rec = state.components['haas-ja'];
+    const m = entry('haas-ja');
+    return (rec && typeof rec.version === 'string' && rec.version) || (m && m.version) || '';
+  }
   async function runSelftest(key) {
     if (key === 'llama-server') return ok(await runTool(P.llamaExe, ['--version'], { timeoutMs: L.selftestMs }));
+    if (key === 'haas-ja') {
+      // speech.exe --version 印「speech.cpp 0.17.0, C API …」：開頭要是這個版本（版本號後面接逗號、空白或結尾，0.17.0 不會配到 0.17.01）
+      const v = haasVersion();
+      const r = await runTool(P.haasExe, ['--version'], { timeoutMs: L.selftestMs });
+      const out = r.stdout.trim();
+      const want = `speech.cpp ${v}`;
+      return ok(r) && !!v && out.startsWith(want) && !/[0-9A-Za-z.+_-]/.test(out.charAt(want.length));
+    }
     if (!isFile(P.venvPython)) return false;
     const code = key === 'python-env' ? 'import sys' : DEFS[key].imports;
     return ok(await runTool(P.venvPython, ['-I', '-c', code], { timeoutMs: L.selftestMs }));
@@ -759,7 +792,11 @@ function createComponents(opts = {}) {
       llamaDirUsed: nonEmptyDir(P.llamaDir),
       modelDirForeign: nonEmptyDir(P.modelDir) && !modelMarked(),
       llama: isFile(P.llamaExe),
-      plamo: { '2b': fileSize(P.plamoFile('2b')), '8b': fileSize(P.plamoFile('8b')) },
+      plamo: Object.fromEntries(Object.keys(PLAMO_MODEL_FILES).map((s) => [s, fileSize(P.plamoFile(s))])),
+      // Haas-ja：兩個執行檔都在、模型檔的大小（沒有＝null）、受管的 speech 資料夾已經有東西（沒有紀錄時 → TARGET_EXISTS）
+      haasSpeech: HAAS_SPEECH_FILES.every((n) => isFile(path.join(P.haasDir, n))),
+      haasModel: fileSize(P.haasModel),
+      haasDirUsed: nonEmptyDir(P.haasDir),
       managedModel: modelComplete(),
       hfModel: hfModelPresent(),
       self: {},
@@ -767,6 +804,7 @@ function createComponents(opts = {}) {
     const tasks = [];
     if (f.venv) for (const k of ['python-env', 'image-render', 'asr']) tasks.push(selftest(k).then((v) => { f.self[k] = v; }));
     if (f.llama && state.components['llama-server']) tasks.push(selftest('llama-server').then((v) => { f.self['llama-server'] = v; }));
+    if (f.haasSpeech && state.components['haas-ja']) tasks.push(selftest('haas-ja').then((v) => { f.self['haas-ja'] = v; }));
     const gpuP = gpuInfo();
     await Promise.all(tasks);
     f.gpu = await gpuP;
@@ -809,6 +847,13 @@ function createComponents(opts = {}) {
         if (f.llama) p = rec ? (f.self['llama-server'] === false ? 'damaged' : 'installed') : 'external';
         else p = rec ? 'damaged' : (f.llamaDirUsed ? 'occupied' : 'missing');
         break;
+      case 'haas':
+        // 有紀錄：兩個執行檔都在、模型大小和紀錄相同、自檢沒失敗才算裝好；沒紀錄：都在＝external，只有一部分（或資料夾被占）＝occupied
+        if (f.haasSpeech && f.haasModel !== null) {
+          p = rec ? ((Number.isSafeInteger(rec.size) && rec.size !== f.haasModel) || f.self['haas-ja'] === false ? 'damaged' : 'installed') : 'external';
+        } else if (rec) p = 'damaged';
+        else p = f.haasDirUsed || f.haasModel !== null ? 'occupied' : 'missing';
+        break;
       default: {
         const size = f.plamo[DEFS[id].size];
         if (size !== null) p = rec ? (Number.isSafeInteger(rec.size) && rec.size !== size ? 'damaged' : 'installed') : 'external';
@@ -846,11 +891,11 @@ function createComponents(opts = {}) {
       if (!set('plamoServerPath')) return { using: 'managed' };
       return { using: 'custom', customFound: isFile(resolvePlamoPaths(cfg).serverPath) };
     }
-    if (id === 'plamo-2b' || id === 'plamo-8b') {
+    if (DEFS[id].kind === 'file') { // plamo-2b／8b／31b
       if (!set('plamoModelPath')) return { using: 'managed' };
       return { using: 'custom', customFound: isFile(resolvePlamoPaths(cfg).modelPath) };
     }
-    return { using: 'managed' }; // image-render：譯圖一律用受管的 venv
+    return { using: 'managed' }; // image-render：譯圖一律用受管的 venv；haas-ja：伺服器只開受管位置的 speech.exe
   }
 
   // 一個元件的完整狀態（給 describe 與請求檢查共用）
@@ -912,6 +957,7 @@ function createComponents(opts = {}) {
       installedSize: m && Number.isSafeInteger(m.installedSize) ? m.installedSize : null,
       sourcePage: (m && m.sourcePage) || null,
       licensePage: (m && m.licensePage) || null,
+      ...(m && m.license ? { license: m.license } : {}),
       extraSources: m && Array.isArray(m.extraSources) ? m.extraSources.map((s) => ({ ...s })) : [],
       features: [...DEFS[d.id].features],
       deps: [...DEFS[d.id].deps],
@@ -1323,7 +1369,7 @@ function createComponents(opts = {}) {
   function foreignTarget(id, a) {
     if (state.components[id]) return false;
     if (a === P.modelDir) return nonEmptyDir(a) && !modelMarked();
-    if (a === P.llamaDir || a === P.venv) return nonEmptyDir(a);
+    if (a === P.llamaDir || a === P.venv || a === P.haasDir) return nonEmptyDir(a);
     return exists(a); // python、PLaMo 模型檔
   }
   function addTarget(absPath, kind) {
@@ -1379,6 +1425,7 @@ function createComponents(opts = {}) {
       await pipInstall(id, m);
       if (def.model) { checkpoint(); await placeModel(m, files); }
     } else if (def.kind === 'zip') await extractZips(m, files);
+    else if (def.kind === 'haas') await installHaas(m, files);
     else await placeFile(id, files[m.files[0].name]);
     checkpoint();
     await setPhase('selftest');
@@ -1523,6 +1570,39 @@ function createComponents(opts = {}) {
     swapIn(t);
   }
 
+  // Haas-ja：zip 解到 speech 暫存資料夾底下的 _x，找出 speech.exe＋speech.dll（根目錄或唯一一層子資料夾），只搬這兩個到暫存資料夾、
+  // 刪掉 _x；GGUF 放到模型檔的暫存名。兩個目標都準備好才依序換上（失敗時 rollback 依 targets 換回原樣）
+  async function installHaas(m, files) {
+    const zip = m.files.find((f) => /\.zip$/i.test(f.name));
+    const gguf = m.files.find((f) => /\.gguf$/i.test(f.name));
+    const tDir = addTarget(P.haasDir, 'dir');
+    const tModel = addTarget(P.haasModel, 'file');
+    tModel.placed = [{ name: gguf.name, sub: '' }];
+    persist();
+    await setPhase('extract');
+    const nw = abs(tDir.tmp);
+    rm(nw);
+    const x = path.join(nw, '_x');
+    await extractArchives([files[zip.name]], x);
+    const has = (d) => HAAS_SPEECH_FILES.every((n) => isFile(path.join(d, n)));
+    let src = has(x) ? x : null;
+    if (!src) {
+      const subs = fs.readdirSync(x, { withFileTypes: true });
+      if (subs.length === 1 && subs[0].isDirectory() && has(path.join(x, subs[0].name))) src = path.join(x, subs[0].name);
+    }
+    if (!src) throw new ComponentError('COMPONENT_BAD_ARCHIVE', 'no-speech');
+    for (const n of HAAS_SPEECH_FILES) fs.renameSync(path.join(src, n), path.join(nw, n));
+    rm(x);
+    checkpoint();
+    await setPhase('place');
+    fs.mkdirSync(path.dirname(P.haasModel), { recursive: true });
+    rm(abs(tModel.tmp));
+    fs.renameSync(files[gguf.name], abs(tModel.tmp));
+    await setPhase('swap');
+    swapIn(tDir);
+    swapIn(tModel);
+  }
+
   async function placeFile(id, downloaded) {
     const target = P.plamoFile(DEFS[id].size);
     const t = addTarget(target, 'file');
@@ -1545,6 +1625,7 @@ function createComponents(opts = {}) {
       case 'asr': return (await runSelftest('asr'))
         && managedModelDirFor({ live: { asrEngine: 'whisper', whisperModel: WHISPER_MODEL } }, rootDir) === P.modelDir;
       case 'llama-server': return runSelftest('llama-server');
+      case 'haas-ja': return (await runSelftest('haas-ja')) && fileSize(P.haasModel) === m.files.find((f) => /\.gguf$/i.test(f.name)).size;
       default: return fileSize(P.plamoFile(DEFS[id].size)) === m.files[0].size;
     }
   }
@@ -1671,6 +1752,7 @@ function createComponents(opts = {}) {
     const r = { version: m.version, installedAt: new Date(now()).toISOString() };
     if (DEFS[id].kind === 'pip') r.packages = J.added || [];
     if (DEFS[id].kind === 'file') r.size = m.files[0].size;
+    if (DEFS[id].kind === 'haas') r.size = m.files.find((f) => /\.gguf$/i.test(f.name)).size; // 模型檔的大小（狀態判斷比對用）
     return r;
   }
 
@@ -1789,6 +1871,10 @@ function createComponents(opts = {}) {
       case 'zip':
         removeTarget(P.llamaDir);
         break;
+      case 'haas':
+        removeTarget(P.haasDir);
+        removeTarget(P.haasModel);
+        break;
       default:
         removeTarget(P.plamoFile(DEFS[j.id].size));
     }
@@ -1867,7 +1953,7 @@ function createComponents(opts = {}) {
       if (n.endsWith('.part') || n.endsWith('-piptmp')) { try { rm(path.join(P.downloads, n)); } catch { /* 下次再清 */ } }
     }
     // 引擎專用名稱的暫存／備份（<目標>.imt-new-／.imt-old-<工作代號>）；使用者自己的 .new／.old 不碰
-    for (const a of [P.pythonDir, P.venv, P.modelDir, P.llamaDir, P.plamoFile('2b'), P.plamoFile('8b')]) {
+    for (const a of [P.pythonDir, P.venv, P.modelDir, P.llamaDir, ...Object.keys(PLAMO_MODEL_FILES).map((s) => P.plamoFile(s)), P.haasDir, P.haasModel]) {
       const base = path.basename(a);
       let names = [];
       try { names = fs.readdirSync(path.dirname(a)); } catch { continue; }

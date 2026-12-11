@@ -2,7 +2,8 @@
 // 直播字幕：Haas-ja（只支援日文的語音辨識，使用者自己下載、自己執行的 speech.cpp：`speech serve Haas-ja-v1.0`）的位址驗證與狀態探測。
 // 計畫：plans/imt-lite-live-haas.md。
 //
-// 我們的伺服器不下載、不啟動、不管理 speech.cpp；真正送音訊的是 worker（live/whisper_worker.py 的 HaasEngine），
+// 從設定頁「環境」裝了 Haas-ja 元件時，伺服器自己開 speech serve（haas-host.js，plans/yakuru-components-memory.md）；
+// 沒裝時照舊是使用者自己開的服務。不管哪一種，真正送音訊的是 worker（live/whisper_worker.py 的 HaasEngine），
 // 這個檔只做兩件事：
 // - validateHaasUrl／validateHaasModel：config.json 的 live.haasUrl、live.haasModel 的規則（config.js 載入時、live-whisper.js
 //   啟動 worker 前各驗一次；worker 自己還會再驗一次）。
@@ -89,16 +90,20 @@ const cache = new Map(); // `${url}\n${model}` → { at, value, pending }
 
 // 設定頁狀態列用：{ reachable, modelFound }。同一組（位址、模型）5 秒內只問一次；同時來的呼叫共用同一個請求。
 // url 不合規則 → { reachable: false, modelFound: false }，不送任何請求。
-async function probe(url, model, { timeoutMs = 1000, now = Date.now } = {}) {
+// force：略過 5 秒快取與共用中的請求、立刻問一次（結果照樣寫回快取）。伺服器自己開 speech 前的「這個埠有沒有人」檢查與
+// 等它就緒的輪詢用（haas-host.js；plans/yakuru-components-memory.md 修訂 R10）
+async function probe(url, model, { timeoutMs = 1000, now = Date.now, force = false } = {}) {
   let base;
   try { base = validateHaasUrl(url); validateHaasModel(model); } catch { return { reachable: false, modelFound: false }; }
   const key = `${base}\n${model}`;
   const hit = cache.get(key);
-  if (hit && hit.pending) return hit.pending;
-  if (hit && now() - hit.at < PROBE_TTL_MS) return { ...hit.value };
+  if (!force && hit && hit.pending) return hit.pending;
+  if (!force && hit && hit.value && now() - hit.at < PROBE_TTL_MS) return { ...hit.value };
   const pending = fetchModels(base, timeoutMs).then((ids) => {
     const value = { reachable: ids !== null, modelFound: ids !== null && ids.includes(model) }; // 模型名比對大小寫完全相同
-    cache.set(key, { at: now(), value, pending: null });
+    const cur = cache.get(key);
+    // force 與一般請求交錯時：共用中的請求是別人的（還沒回來）就留著讓後來的呼叫繼續共用它
+    cache.set(key, { at: now(), value, pending: cur && cur.pending && cur.pending !== pending ? cur.pending : null });
     if (cache.size > 16) cache.delete(cache.keys().next().value);
     return { ...value };
   });

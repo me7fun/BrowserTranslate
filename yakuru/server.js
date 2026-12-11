@@ -39,6 +39,9 @@ const { createLiveService } = require('./live');
 const { createPlamoManager } = require('./live-plamo');
 const liveHaas = require('./live-haas');
 const { createPlamoHost } = require('./plamo-host');
+const { createHaasHost } = require('./haas-host');
+const vram = require('./vram');
+const { haasFiles } = require('./component-paths');
 const { createPlamoTranslator } = require('./plamo-translate');
 const { createComponents, createMaintenance, defaultRoot: defaultComponentsRoot } = require('./components');
 const { dataDirFromEnv, dataDirWarning } = require('./data-dir');
@@ -307,6 +310,8 @@ async function createServer(options = {}) {
     liveLimits = {},                  // 只供測試：{ whisper, claude, plamo, plamoHost, session } 各自的時限覆寫（見 live-whisper.js／live-claude.js／live-plamo.js／plamo-host.js／live.js）
     livePlamoCommand,                 // 只供測試：快速模式的 llama-server 改成假的（見 live-plamo.js 的 serverCommand）
     livePlamoAvailability,            // 只供測試：快速模式的執行檔／模型可用性檢查（見 live-plamo.js 的 availability）
+    haas: haasOptions = {},           // 只供測試：伺服器自己開的 Haas-ja（haas-host.js）的 { command, limits, probe, portBusy, health }
+    gpuQuery,                         // 只供測試：GET /api/gpu 的 nvidia-smi 查詢替身（預設 vram.js 的 queryGpuUsage）
     warmPool: warmPoolOptions = {},   // 只供測試：預熱池 { disabled, idleMs }（見 claude-pool.js）
     googleFetch,                      // 只供測試：Google 翻譯的 fetch 替身（見 google-translate.js）
     childMarker,                      // 直接執行本檔時給：instance.js 的實例 marker（llama-server、Whisper 命令列帶它；回空值＝不啟動它們）
@@ -365,6 +370,7 @@ async function createServer(options = {}) {
   // 可選元件的根目錄只解析一次：安裝引擎與語音辨識（要不要帶 --model-dir）用同一個，不會一邊看測試／自訂的根目錄、一邊看預設位置
   const componentsRoot = componentsOptions.root || null;
   const venvLocked = () => maintenance.locked('venv');
+  const haasLocked = () => maintenance.locked('haas');
   const whisperLocked = () => maintenance.locked('venv') || maintenance.locked('whisper-model');
   const plamoLocked = () => maintenance.locked('plamo');
 
@@ -508,6 +514,8 @@ async function createServer(options = {}) {
     ...(childMarker ? { childMarker } : {}),
     maintenance: whisperLocked,
     managedRoot: componentsRoot,
+    // 伺服器自己開的 Haas-ja 還在啟動時，以 Haas 引擎啟動 worker 前先等它就緒（haasHost 在下面建立；呼叫時已經有了）
+    haasGate: () => (haasHost ? haasHost.gate() : null),
   });
   const liveTranslator = createLiveTranslator({
     getConfig: () => store.get(), resolveCommand, killTree: killFn, log, env: extraChildEnv, track: children,
@@ -516,6 +524,15 @@ async function createServer(options = {}) {
   const liveService = createLiveService({
     store, log, ensureIsolation, whisper: liveWhisper, translator: liveTranslator, plamo: livePlamo, plamoHost, limits: liveLimits.session,
     maintenance: (engine) => whisperLocked() || (engine === 'plamo' && plamoLocked()),
+  });
+  // 伺服器自己開的 Haas-ja 語音辨識服務（haas-host.js；plans/yakuru-components-memory.md）：裝了 haas-ja 元件、直播字幕開著而且選 Haas
+  // 才啟動；改選 Whisper 或關掉直播字幕 60 秒後停。沒裝時什麼都不做（使用者自己開的 speech 照舊）
+  const haasHost = createHaasHost({
+    getConfig: () => store.get(), root: componentsRoot, serverPort: () => listeningPort || undefined, log, track: children, killTree: killFn,
+    env: extraChildEnv, maintenance: haasLocked,
+    inUse: () => liveService.whisperStatus().inUse === true && liveService.asrEngine() === 'haas',
+    ...(childMarker ? { childMarker } : {}),
+    ...haasOptions,
   });
 
   // 可選元件（plans/imt-lite-dist-stage2.md）：建構時同步讀交易紀錄、有就先鎖住資源（任何功能啟動子行程之前），
@@ -528,6 +545,7 @@ async function createServer(options = {}) {
         if (r === 'venv') return liveService.whisperStatus().inUse || imageStats(queue).renders.active > 0;
         if (r === 'whisper-model') return liveService.whisperStatus().inUse;
         if (r === 'plamo') return plamoHost.status().inUse;
+        if (r === 'haas') return haasHost.inUse();
         return false;
       },
       stopIdle: async (r) => {
@@ -539,6 +557,10 @@ async function createServer(options = {}) {
         if (r === 'plamo') {
           livePlamo.stop('maintenance');
           return plamoHost.waitStopped();
+        }
+        if (r === 'haas') {
+          haasHost.stop('maintenance');
+          return haasHost.waitStopped();
         }
         return true;
       },
@@ -554,6 +576,7 @@ async function createServer(options = {}) {
   // 鎖放開（工作結束、復原完成）：本機翻譯照設定重新載入（停掉的是閒置的常駐行程，選了 PLaMo 的功能還在）
   maintenance.onRelease((freed) => {
     if (!shuttingDown && freed.includes('plamo')) plamoHost.sync('maintenance');
+    if (!shuttingDown && freed.includes('haas')) haasHost.sync('maintenance');
   });
 
   // ---- 路由 ----
@@ -1021,6 +1044,8 @@ async function createServer(options = {}) {
         // 程式版本（readCurrentVersion()；不明是 null）與伺服器附的腳本版本（@version；橘色落後提示與各功能的腳本門檻用它）各自獨立
         appVersion,
         userscriptVersion,
+        // 顯示卡記憶體的估計表（vram.js 是唯一的一份；設定頁用它算「目前選的組合估計要多少」，不自己抄常數）
+        vram: vram.publicTable(),
       },
     });
   }
@@ -1087,6 +1112,7 @@ async function createServer(options = {}) {
     if (settings.concurrency !== previous.concurrency) queue.setConcurrency(settings.concurrency);
     liveService.onSettingsChange(previous, settings);
     plamoHost.sync('settings'); // 選了 PLaMo → 載入／取消倒數（崩潰後也在這裡重試）；都不選了 → 60 秒後釋放
+    haasHost.sync('settings'); // 同上：裝了 Haas-ja 而且直播字幕選它 → 開 speech serve；不選了 → 60 秒後停
     sendJson(res, 200, { ok: true, settings: toResponseSettings(settings), restartRequired: restartRequired() });
   }
 
@@ -1159,12 +1185,22 @@ async function createServer(options = {}) {
       // 只在直接執行 server.js 時才有：實例檔的狀態。ok=false＝本機模型與語音辨識不會啟動；
       // reasonCode：CLEANUP_INCOMPLETE（上次留下的子行程沒清乾淨）｜INSTANCE_FILE（實例檔寫不進去），reason 是細節
       ...(typeof instanceStatus === 'function' ? { instance: instanceStatus() } : {}),
-      // 只在設定選了 Haas（live.asrEngine === 'haas'）時才有：使用者自己執行的 speech.cpp 的唯讀狀態。url／model 只能手動改 config.json
-      //（設定頁只顯示，不在 /api/settings 裡）；reachable＝/v1/models 有回應、modelFound＝清單裡有 model（5 秒快取，最多等 1 秒；不送音訊）
-      ...(s.live.asrEngine === 'haas'
-        ? { haas: { url: s.live.haasUrl, model: s.live.haasModel, ...(await liveHaas.probe(s.live.haasUrl, s.live.haasModel)) } }
+      // 設定選了 Haas（live.asrEngine === 'haas'）、伺服器自己開的 speech 還沒停（改選 Whisper 後的倒數中），或 Haas-ja 元件沒裝
+      //（有元件根目錄時；設定頁要知道有沒有使用者自己開的服務，決定 Haas-ja 選項能不能選）才有：url／model 只能手動改 config.json（設定頁只顯示，不在 /api/settings 裡）；
+      // reachable＝/v1/models 有回應、modelFound＝清單裡有 model（5 秒快取，最多等 1 秒；不送音訊）；
+      // installed＝受管的 Haas-ja 檔案都在；host＝伺服器自己開的 speech 的狀態（haas-host.js 的 status）
+      ...(s.live.asrEngine === 'haas' || !['stopped', 'missing'].includes(haasHost.status().state) || (componentsRoot && !haasInstalled())
+        ? { haas: { url: s.live.haasUrl, model: s.live.haasModel, ...(await liveHaas.probe(s.live.haasUrl, s.live.haasModel)), installed: haasInstalled(), host: haasHostStatus() } }
         : {}),
     });
+  }
+  function haasInstalled() {
+    const f = haasFiles(componentsRoot);
+    return f.speechFound && f.modelFound;
+  }
+  function haasHostStatus() {
+    const h = haasHost.status();
+    return { state: h.state, errorCode: h.errorCode, releaseInMs: h.releaseInMs };
   }
   // 語音辨識的狀態摘要（/api/status 與「立即釋放」的回應共用）：live.js 的 whisperStatus() 再加辨識引擎
   function whisperSummary() {
@@ -1191,6 +1227,39 @@ async function createServer(options = {}) {
     const mp = cfg && cfg.live && typeof cfg.live.plamoModelPath === 'string' ? cfg.live.plamoModelPath.trim() : '';
     if (mp) out.overrideActive = true;
     return out;
+  }
+
+  // GET /api/gpu：設定頁「模型」分頁的顯示卡記憶體卡片（A131）。按需查一次 nvidia-smi（固定參數、不經 shell、逾時 5 秒；不快取、不輪詢）：
+  // { available, name, totalMb, usedMb, errorCode }。usedMb 是整張顯示卡目前已用（含其他程式）。查不到 → 200＋available:false
+  //（errorCode GPU_UNAVAILABLE／GPU_TIMEOUT），不回 500。授權同其他設定 API
+  async function handleGpuGet(req, res) {
+    apiAuth(req);
+    let g;
+    try { g = await (gpuQuery || vram.queryGpuUsage)(); } catch { g = null; }
+    if (!g || typeof g !== 'object') g = { available: false, name: null, totalMb: null, usedMb: null, errorCode: 'GPU_UNAVAILABLE' };
+    sendJson(res, 200, {
+      available: g.available === true,
+      name: typeof g.name === 'string' ? g.name : null,
+      totalMb: Number.isFinite(g.totalMb) ? g.totalMb : null,
+      usedMb: Number.isFinite(g.usedMb) ? g.usedMb : null,
+      errorCode: g.available === true ? null : (typeof g.errorCode === 'string' ? g.errorCode : 'GPU_UNAVAILABLE'),
+    });
+  }
+
+  // POST /api/haas/restart {}：設定頁的「重新啟動」（伺服器自己開的 Haas-ja 停在錯誤時）。想用才動作；否則 409 HAAS_NOT_WANTED
+  async function handleHaasRestart(req, res) {
+    apiAuth(req);
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (body !== undefined && (body === null || typeof body !== 'object' || Array.isArray(body))) {
+      throw new HttpError(400, 'INVALID_REQUEST', '請求內容必須是 JSON 物件（例如 {}）');
+    }
+    const r = haasHost.restart();
+    if (!r.ok) {
+      if (r.code === 'SHUTTING_DOWN') throw shuttingDownError();
+      throw new HttpError(409, r.code, '直播字幕沒有選用 Haas-ja，或 Haas-ja 元件還沒安裝');
+    }
+    sendJson(res, 200, { ok: true, host: haasHostStatus() });
   }
 
   // POST /api/plamo/reload {}：設定頁的「重新載入」（本機模型 error 時）。有功能選 PLaMo 才動作（重設崩潰重啟次數、重新載入）；
@@ -1451,6 +1520,8 @@ async function createServer(options = {}) {
     '/api/plamo/release': { POST: handlePlamoRelease },
     '/api/plamo/reload': { POST: handlePlamoReload },
     '/api/whisper/release': { POST: handleWhisperRelease },
+    '/api/haas/restart': { POST: handleHaasRestart },
+    '/api/gpu': { GET: handleGpuGet },
     '/api/cache/clear': { POST: handleCacheClear },
     '/api/cache/webpage': { GET: handleCacheList },
     '/api/components': { GET: handleComponentsGet },
@@ -1544,6 +1615,8 @@ async function createServer(options = {}) {
   const componentsReady = components.start();
   // 設定已經選了 PLaMo → 監聽成功後才載入（埠被占用時 createServer 失敗、沒有關閉控制，先載入會殘留 llama-server 吃顯存）
   plamoHost.sync('startup');
+  // 同理：裝了 Haas-ja 而且直播字幕選它 → 監聽成功後才開 speech serve
+  haasHost.sync('startup');
 
   // ---- 關機 ----
   let closing = null;
@@ -1564,10 +1637,11 @@ async function createServer(options = {}) {
       //（其中一個卡住也不會讓 llama-server 沒被要求停止就退出）
       const liveClosed = liveService.close();
       const plamoClosed = plamoHost.close();
+      const haasClosed = haasHost.close();
       const poolClosed = warmPool.close(); // 閒置的預熱行程不在 children 裡，由它自己殺乾淨
       // 可選元件：取消進行中的安裝（不能取消的階段等到安全點再還原）；期限內沒收完 → 交易紀錄留著，下次啟動時復原
       const componentsClosed = components.close();
-      const pending = [drained, isolationPromise, poolCheckPromise, liveClosed, plamoClosed, poolClosed, componentsClosed, ...activeHandlers].filter(Boolean);
+      const pending = [drained, isolationPromise, poolCheckPromise, liveClosed, plamoClosed, haasClosed, poolClosed, componentsClosed, ...activeHandlers].filter(Boolean);
       await Promise.race([Promise.allSettled(pending), delay(Math.max(0, deadline - Date.now()))]);
       // 等子程序清單清空（④ 最多等到時限）
       while (children.size > 0 && Date.now() < deadline) await delay(25);
@@ -1601,6 +1675,7 @@ async function createServer(options = {}) {
     isolationReady,
     getIsolation: () => isolation,
     warmPool,
+    haasHost,
     components,
     componentsReady,
     maintenance,

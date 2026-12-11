@@ -67,7 +67,7 @@ async function until(cond, label, timeoutMs = 8000) {
 // reuse：沿用前一個 startServer 的資料夾與 config.json（模擬重啟），不重寫設定檔
 async function startServer(t, {
   env = {}, settings = {}, maxPending, html = true, versionTtlOkMs, resolveCommand, reuse,
-  isolationTimeoutMs, waitIsolation = true, userscriptPath, components,
+  isolationTimeoutMs, waitIsolation = true, userscriptPath, components, gpuQuery,
 } = {}) {
   const dir = reuse ? reuse.dir : fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
@@ -101,6 +101,7 @@ async function startServer(t, {
     livePlamoAvailability: () => ({ serverPath: '', modelPath: '', serverFound: false, modelFound: false }),
     releaseJsonPath: path.join(dir, 'release.json'), packageJsonPath,
     ...(components ? { components } : {}),
+    ...(gpuQuery ? { gpuQuery } : {}),
   });
   t.after(() => srv.close());
   if (waitIsolation) await srv.isolationReady;
@@ -317,7 +318,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.deepEqual(r.json.meta, {
       listeningPort: s.port, restartRequired: true, // 測試監聽隨機 port，與設定的 8787 不同
       allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage'], targetLangs: ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'],
-      uiLangs: ['zh-TW', 'en', 'ja'], appVersion: TEST_APP_VERSION, userscriptVersion: TEST_SCRIPT_VERSION,
+      uiLangs: ['zh-TW', 'en', 'ja'], appVersion: TEST_APP_VERSION, userscriptVersion: TEST_SCRIPT_VERSION, vram: require('../vram').publicTable(),
       webpageModels: ['opus', 'sonnet', 'haiku', 'google'], // 測試機沒有 PLaMo 檔 → 不列 plamo
       inlineMinUnits: 1, // 行內重排最少收幾個單位（腳本看到 1 才把單一連結段落送成 units）
     });
@@ -1364,4 +1365,37 @@ test('收尾：log 與回應都不含 token；所有假替身行程都已結束'
   assert.ok(allPids.size > 5);
   // 整套測試負載重時 Windows 殺樹可能要好幾秒：放寬到 30 秒（真的漏掉的行程仍會在這裡被抓到）
   await until(() => [...allPids].every((pid) => !isPidAlive(pid)), '所有假替身行程結束', 30000);
+});
+
+test('GET /api/gpu（設定頁的顯示卡記憶體卡片）：偽造 Host 403、沒通行碼 401、通行碼或同源 200；只收 GET；查不到 → 200＋available:false（不回 500、不外漏例外）', async (t) => {
+  let calls = 0;
+  let next = { available: true, name: 'Test GPU', totalMb: 8192, usedMb: 2048, errorCode: null };
+  const s = await startServer(t, { gpuQuery: async () => { calls += 1; if (next instanceof Error) throw next; return next; } });
+  assert.equal((await s.req({ path: '/api/gpu', headers: s.auth({ Host: `evil.com:${s.port}` }) })).status, 403);
+  for (const headers of [{}, { 'X-Token': wrongToken(s.token) }]) assert.equal((await s.req({ path: '/api/gpu', headers })).status, 401);
+  assert.equal(calls, 0, '沒通過授權不執行 nvidia-smi');
+  const ok = await s.req({ path: '/api/gpu', headers: s.auth() });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.json, { available: true, name: 'Test GPU', totalMb: 8192, usedMb: 2048, errorCode: null });
+  assert.equal(ok.headers['cache-control'], 'no-store');
+  assert.equal((await s.req({ path: '/api/gpu', headers: s.sameOrigin() })).status, 200);
+  assert.equal(calls, 2, '每次請求查一次（不快取）');
+  assert.equal((await s.req({ method: 'POST', path: '/api/gpu', headers: s.auth(), body: {} })).status, 405);
+  next = { available: false, name: null, totalMb: null, usedMb: null, errorCode: 'GPU_TIMEOUT' };
+  assert.deepEqual((await s.req({ path: '/api/gpu', headers: s.auth() })).json, next);
+  next = new Error('secret-boom C:\\Users\\x');
+  const boom = await s.req({ path: '/api/gpu', headers: s.auth() });
+  assert.equal(boom.status, 200);
+  assert.deepEqual(boom.json, { available: false, name: null, totalMb: null, usedMb: null, errorCode: 'GPU_UNAVAILABLE' });
+  assert.ok(!boom.text.includes('secret-boom'));
+});
+
+test('POST /api/haas/restart：沒通行碼 401；沒選 Haas（或沒裝）→ 409 HAAS_NOT_WANTED；body 不是物件 → 400', async (t) => {
+  const s = await startServer(t);
+  assert.equal((await s.req({ method: 'POST', path: '/api/haas/restart', headers: {}, body: {} })).status, 401);
+  assert.equal((await s.req({ method: 'GET', path: '/api/haas/restart', headers: s.auth() })).status, 405);
+  const r = await s.req({ method: 'POST', path: '/api/haas/restart', headers: s.auth(), body: {} });
+  assert.equal(r.status, 409);
+  assert.equal(r.json.error.code, 'HAAS_NOT_WANTED');
+  assert.equal((await s.req({ method: 'POST', path: '/api/haas/restart', headers: s.auth(), body: [] })).status, 400);
 });

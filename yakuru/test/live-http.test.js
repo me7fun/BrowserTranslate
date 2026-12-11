@@ -9,14 +9,18 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
+const net = require('node:net');
 
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
 const { WARMUP_TEXT } = require('../live-claude');
+const { defaultCommand: haasDefaultCommand } = require('../haas-host');
+const { haasSpeechDir, haasModelDir, haasModelFile } = require('../component-paths');
 
 const FAKE_CLAUDE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const FAKE_WHISPER = path.join(__dirname, '..', 'test-fixtures', 'fake-whisper.js');
 const FAKE_LLAMA = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-server.js');
+const FAKE_SPEECH = path.join(__dirname, '..', 'test-fixtures', 'fake-speech.js');
 const PATHS = ['/translate/live/start', '/translate/live/chunk', '/translate/live/poll', '/translate/live/stop'];
 
 let root;
@@ -658,6 +662,7 @@ test('收尾：所有回應都不含通行碼', () => {
 });
 
 // ---- 辨識引擎 Haas（plans/imt-lite-live-haas.md 階段 1）：端到端（假 worker 以 --engine haas 的行為回應；Haas 服務是測試裡開的本機 HTTP 伺服器）----
+const NO_HOST = { state: 'missing', errorCode: null, releaseInMs: null };
 function fakeHaasService(t, ids = ['Haas-ja-v1.0']) {
   const seen = [];
   const server = http.createServer((req, res) => {
@@ -675,7 +680,8 @@ test('Haas（HTTP）：選了 Haas → worker 多帶 --engine haas 與位址、�
   const s = await startServer(t, { settings: { live: { asrEngine: 'haas', haasUrl: svc.url } } });
   let st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
   assert.deepEqual(st.whisper, { state: 'stopped', releaseInMs: null, inUse: false, errorCode: null, engine: 'haas' });
-  assert.deepEqual(st.haas, { url: svc.url, model: 'Haas-ja-v1.0', reachable: true, modelFound: true });
+  // 沒有元件根目錄（測試）＝Haas-ja 元件沒裝：伺服器不開自己的 speech（host.state missing），使用者自己開的服務照舊可用
+  assert.deepEqual(st.haas, { url: svc.url, model: 'Haas-ja-v1.0', reachable: true, modelFound: true, installed: false, host: NO_HOST });
   assert.deepEqual(svc.seen, ['GET /v1/models'], '狀態探測只問模型清單');
   const id = (await s.start()).json.sessionId;
   await s.waitReady(id);
@@ -703,7 +709,7 @@ test('Haas（HTTP）：選了 Haas → worker 多帶 --engine haas 與位址、�
   assert.equal(JSON.parse(fs.readFileSync(s.configPath, 'utf8')).live.haasUrl, svc.url);
 });
 
-test('Haas（HTTP）：沒選 Haas 時 /api/status 沒有 haas 欄位、不探測；選了但服務沒開 → reachable:false；模型名對不上 → modelFound:false', async (t) => {
+test('Haas（HTTP）：沒選 Haas（而且沒有元件根目錄）時 /api/status 沒有 haas 欄位、不探測；選了但服務沒開 → reachable:false；模型名對不上 → modelFound:false', async (t) => {
   require('../live-haas')._clearProbeCache();
   const svc = await fakeHaasService(t, ['other-model']);
   const a = await startServer(t, { settings: { live: { haasUrl: svc.url } } });
@@ -712,10 +718,65 @@ test('Haas（HTTP）：沒選 Haas 時 /api/status 沒有 haas 欄位、不探�
   assert.equal(sa.whisper.engine, 'whisper');
   assert.deepEqual(svc.seen, []);
   const b = await startServer(t, { settings: { live: { asrEngine: 'haas', haasUrl: svc.url } } });
-  assert.deepEqual((await b.req({ path: '/api/status', headers: b.auth() })).json.haas, { url: svc.url, model: 'Haas-ja-v1.0', reachable: true, modelFound: false });
+  assert.deepEqual((await b.req({ path: '/api/status', headers: b.auth() })).json.haas, { url: svc.url, model: 'Haas-ja-v1.0', reachable: true, modelFound: false, installed: false, host: NO_HOST });
   const dead = await new Promise((resolve) => { const x = http.createServer(); x.listen(0, '127.0.0.1', () => { const p = x.address().port; x.close(() => resolve(p)); }); });
   const c = await startServer(t, { settings: { live: { asrEngine: 'haas', haasUrl: `http://127.0.0.1:${dead}` } } });
-  assert.deepEqual((await c.req({ path: '/api/status', headers: c.auth() })).json.haas, { url: `http://127.0.0.1:${dead}`, model: 'Haas-ja-v1.0', reachable: false, modelFound: false });
+  assert.deepEqual((await c.req({ path: '/api/status', headers: c.auth() })).json.haas, { url: `http://127.0.0.1:${dead}`, model: 'Haas-ja-v1.0', reachable: false, modelFound: false, installed: false, host: NO_HOST });
+});
+
+test('Haas（HTTP，伺服器自己開）：裝了 haas-ja 元件 → 伺服器啟動就開 speech serve；服務 2 秒後才就緒，直播字幕開始時 worker 先等它就緒才啟動（不會 fatal）、照常出字；/api/status 的 host 是 ready；改回 Whisper → 倒數後停掉 speech', async (t) => {
+  require('../live-haas')._clearProbeCache();
+  const compRoot = fs.mkdtempSync(path.join(root, 'comp-'));
+  fs.mkdirSync(haasSpeechDir(compRoot), { recursive: true });
+  fs.mkdirSync(haasModelDir(compRoot), { recursive: true });
+  for (const f of ['speech.exe', 'speech.dll']) fs.writeFileSync(path.join(haasSpeechDir(compRoot), f), 'x');
+  fs.writeFileSync(haasModelFile(compRoot), 'gguf');
+  const haasPort = await new Promise((resolve) => { const sv = net.createServer(); sv.listen(0, '127.0.0.1', () => { const p = sv.address().port; sv.close(() => resolve(p)); }); });
+  const haasUrl = `http://127.0.0.1:${haasPort}`;
+  const speechLog = path.join(root, `speech-${haasPort}.jsonl`);
+  const s = await startServer(t, {
+    env: { FAKE_WHISPER_MODE: 'haas-probe', FAKE_SPEECH_DELAY_MS: '2000', FAKE_SPEECH_LOG: speechLog },
+    settings: { live: { asrEngine: 'haas', haasUrl } },
+    extra: {
+      components: { root: compRoot },
+      childMarker: () => 'yakuruhttpmarker',
+      haas: {
+        command: (ctx) => ({ command: process.execPath, args: [FAKE_SPEECH, ...haasDefaultCommand(ctx).args] }),
+        limits: { pollMs: 50, releaseMs: 300 },
+      },
+    },
+  });
+  let st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  assert.equal(st.haas.installed, true);
+  assert.equal(st.haas.host.state, 'starting', '伺服器啟動時就開始開 speech');
+  const id = (await s.start()).json.sessionId;
+  await s.waitReady(id);
+  const launch = s.whisperRows().find((r) => r.kind === 'launch');
+  assert.ok(launch.argv.includes(haasUrl));
+  st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  assert.deepEqual(st.haas.host, { state: 'ready', errorCode: null, releaseInMs: null });
+  assert.deepEqual([st.haas.reachable, st.haas.modelFound], [true, true]);
+  await s.chunk(id, 0, SPEECH('テスト'));
+  await s.chunk(id, 1, SILENCE());
+  let got;
+  await until(async () => { got = (await s.poll(id, 0)).json; return got.items.length === 1; }, 'item');
+  assert.equal(got.items[0].src, 'テスト');
+  const spawned = fs.readFileSync(speechLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].argv[1], haasModelFile(compRoot));
+  assert.deepEqual(spawned[0].argv.slice(-2), ['--cors-origin', 'http://yakuruhttpmarker.invalid']);
+  await s.stop(id);
+  const put = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { asrEngine: 'whisper' } } });
+  assert.equal(put.status, 200, put.text);
+  st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  assert.equal(st.haas.host.state, 'releasing', '改選 Whisper 後倒數中：haas 欄位還在、顯示倒數');
+  assert.ok(st.haas.host.releaseInMs > 0);
+  await until(async () => !('haas' in (await s.req({ path: '/api/status', headers: s.auth() })).json), 'speech stopped after release → 沒選、裝好了 → 沒有 haas 欄位');
+  await until(async () => !(await new Promise((resolve) => {
+    const r = http.get({ host: '127.0.0.1', port: haasPort, path: '/health', agent: false, timeout: 300 }, (res) => { res.resume(); resolve(true); });
+    r.on('error', () => resolve(false));
+    r.on('timeout', () => { r.destroy(); resolve(false); });
+  })), 'port closed');
 });
 
 for (const [mode, code] of [['fatal-haas', 'HAAS_UNAVAILABLE'], ['fatal-haas-model', 'HAAS_MODEL_MISSING']]) {

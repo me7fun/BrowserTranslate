@@ -4,6 +4,7 @@
 //   tar.exe            -tf <zip>／-xf <zip> -C <dir> [--strip-components N 前綴]（zip 是假格式：JSON { fakezip: true, entries: { 名稱: 內容｜null(資料夾) } }；
 //                      給了前綴就只解這個前綴底下的、去掉前 N 層；一個都沒有 → 結束碼 1，同 bsdtar）
 //   llama-server.exe   --version → 結束碼 0；-m <模型> …（暖機）→ 一直跑到被結束（不開埠：測試的 HTTP 是假的）
+//   speech.exe         --version → 印 speech.cpp <版本>（FAKE_SPEECH_VERSION，預設 0.17.0）、結束碼 0
 //   whisper-venv 裡的 python.exe：
 //     -I [-X imt_instance=…] -m pip list --format=json｜download -r <req> -d <dir>｜install … -r <req>｜uninstall -y <名稱…>
 //     -I -c "import a, b; from c.d import e"（照 venv 裡的 fake-site.json 判斷套件在不在）
@@ -70,6 +71,13 @@ async function main() {
       n += 1;
       if (n === 1 && await step('tar-extract')) return 2;
     }
+    return 0;
+  }
+  if (base === 'speech.exe' || base === 'speech') {
+    // speech.cpp：--version → 「speech.cpp <FAKE_SPEECH_VERSION（預設 0.17.0）>, C API 4.1」、結束碼 0（失敗點 speech-version → 1）
+    log('speech');
+    if (await step('speech-version')) return 1;
+    process.stdout.write(`speech.cpp ${process.env.FAKE_SPEECH_VERSION || '0.17.0'}, C API 4.1\n`);
     return 0;
   }
   if (base === 'llama-server.exe' || base === 'llama-server') {

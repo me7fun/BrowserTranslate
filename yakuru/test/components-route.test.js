@@ -162,7 +162,7 @@ test('GET 的形狀；安裝 202 → 輪詢看進度 → 完成；移除；錯�
   assert.equal(g.env.node, process.version);
   assert.equal(g.env.claude.found, true);
   assert.match(g.env.claude.version, /^fake-1\.0\.0/);
-  assert.deepEqual(g.components.map((c) => c.id), ['python-env', 'image-render', 'asr', 'llama-server', 'plamo-2b', 'plamo-8b']);
+  assert.deepEqual(g.components.map((c) => c.id), ['python-env', 'image-render', 'asr', 'llama-server', 'plamo-2b', 'plamo-8b', 'plamo-31b', 'haas-ja']);
 
   let r = await s.post('install', { id: 'llama-server', confirm: true });
   assert.equal(r.status, 202);

@@ -7,6 +7,9 @@
 // - 受管模型資料夾：<根目錄>\models\whisper\large-v3-turbo\（只提供這一個大小；其他大小、Haas-ja 照舊走 HF 快取／手動）。
 // - 完整：installed.json 記的模型代號是 large-v3-turbo、檔案清單裡有 worker（faster-whisper）載入要的每一個檔，
 //   而且清單上每個檔都在、大小相符。只讀幾個小檔與檔案大小，不讀模型內容。
+// - 受管的 Haas-ja（plans/yakuru-components-memory.md）：<根目錄>\haas\speech\（speech.cpp 的 speech.exe＋speech.dll，
+//   只從壓縮檔搬這兩個）與 <根目錄>\haas\models\Haas-616M-ja-v1.0-Q8_0.gguf。components.js（安裝、狀態）與
+//   haas-host.js（伺服器自己開 speech serve）共用這一份；「能用」＝兩個執行檔都在、模型檔在。
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -35,6 +38,17 @@ function whisperModelDir(root) {
   return typeof root === 'string' && root ? path.join(path.resolve(root), 'models', 'whisper', WHISPER_MODEL) : null;
 }
 
+// Haas-ja：speech.cpp 的執行檔（Windows 版壓縮檔只取這兩個檔）、受管模型檔名、模型在 /v1/models 的名稱（＝live-haas.js 的 DEFAULT_HAAS_MODEL）
+const HAAS_SPEECH_FILES = Object.freeze(['speech.exe', 'speech.dll']);
+const HAAS_MODEL_FILE = 'Haas-616M-ja-v1.0-Q8_0.gguf';
+const HAAS_MODEL_NAME = 'Haas-ja-v1.0';
+
+const under = (root, ...parts) => (typeof root === 'string' && root ? path.join(path.resolve(root), ...parts) : null);
+function haasSpeechDir(root) { return under(root, 'haas', 'speech'); }
+function haasSpeechExe(root) { return under(root, 'haas', 'speech', HAAS_SPEECH_FILES[0]); }
+function haasModelDir(root) { return under(root, 'haas', 'models'); }
+function haasModelFile(root) { return under(root, 'haas', 'models', HAAS_MODEL_FILE); }
+
 function fileSize(p) {
   try { const s = fs.statSync(p); return s.isFile() ? s.size : null; } catch { return null; }
 }
@@ -51,7 +65,25 @@ function whisperModelComplete(dir) {
   } catch { return false; }
 }
 
+// 受管的 Haas-ja 齊不齊（只看檔案在不在，不跑自檢）：{ speechFound, modelFound }
+function haasFiles(root) {
+  const dir = haasSpeechDir(root);
+  const model = haasModelFile(root);
+  return {
+    speechFound: !!dir && HAAS_SPEECH_FILES.every((n) => fileSize(path.join(dir, n)) !== null),
+    modelFound: !!model && fileSize(model) !== null,
+  };
+}
+
 module.exports = {
+  HAAS_SPEECH_FILES,
+  HAAS_MODEL_FILE,
+  HAAS_MODEL_NAME,
+  haasSpeechDir,
+  haasSpeechExe,
+  haasModelDir,
+  haasModelFile,
+  haasFiles,
   WHISPER_MODEL,
   WHISPER_MODEL_FILES,
   NAME_RE,

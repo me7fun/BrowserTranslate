@@ -40,10 +40,11 @@ const MAX_PYTHON_PATH = 512;
 // 直播字幕的翻譯引擎：claude（常駐隔離 claude）｜plamo（快速模式：本機 PLaMo 3 Translate 2B，llama-server）
 const LIVE_ENGINES = Object.freeze(['claude', 'plamo']);
 // 直播字幕的「語音辨識」引擎（和上面的翻譯引擎 live.engine 無關）：whisper＝內建的 faster-whisper；
-// haas＝使用者自己執行的 speech.cpp（Haas-ja，只有日文）
+// haas＝speech.cpp 的 Haas-ja（只有日文）：裝了 haas-ja 元件就由伺服器自己開關（haas-host.js），否則用使用者自己開的
 const LIVE_ASR_ENGINES = Object.freeze(['whisper', 'haas']);
-// 本機 PLaMo 的模型大小（plamo.size）：只選 live-plamo.js 的固定檔名（PLAMO_MODEL_FILES），不收任意路徑；2b 是預設（8b 較慢、約 5.4 GB 顯存）
-const PLAMO_SIZES = Object.freeze(['2b', '8b']);
+// 本機 PLaMo 的模型大小（plamo.size）：只選 live-plamo.js 的固定檔名（PLAMO_MODEL_FILES），不收任意路徑；2b 是預設（8b 較慢、約 5.4 GB 顯存；
+// 31b 約 20 GB，全部放顯示卡，元件安裝要求約 21 GB 顯示卡記憶體，小顯卡裝不了）
+const PLAMO_SIZES = Object.freeze(['2b', '8b', '31b']);
 // 本機 PLaMo 同時翻幾段（plamo.parallel）＝llama-server 的格數（-np）。只在 llama-server 啟動時讀一次（live-plamo.js），
 // 模型常駐中改了會重新載入（格數只能在 llama-server 啟動時給）；每多一格多佔一點顯示卡記憶體（plans/imt-lite-speed.md G）
 const PLAMO_PARALLEL_MIN = 1;
@@ -164,8 +165,9 @@ function defaultConfig() {
       // 空字串＝%LOCALAPPDATA%\Yakuru\plamo\llama\llama-server.exe 與 ...\plamo\models\plamo-3-translate-2b-Q4_K_M.gguf
       plamoServerPath: '',
       plamoModelPath: '',
-      // 語音辨識引擎（LIVE_ASR_ENGINES 其中之一）。haas＝把切好的段落送給使用者自己開著的 speech.cpp（speech serve Haas-ja-v1.0）；
-      // 只有日文。沒開、找不到模型、連續失敗 → 直播字幕停在錯誤狀態（HAAS_UNAVAILABLE／HAAS_MODEL_MISSING），不會自動改用 Whisper。
+      // 語音辨識引擎（LIVE_ASR_ENGINES 其中之一）。haas＝把切好的段落送給 speech.cpp（Haas-ja）：裝了 haas-ja 元件時由伺服器自己開關
+      // （haas-host.js：選了就開、沒在用 60 秒後關），沒裝就送給使用者自己開著的 speech serve Haas-ja-v1.0（同一個 live.haasUrl）。
+      // 只有日文。連不上、找不到模型、連續失敗 → 直播字幕停在錯誤狀態（HAAS_UNAVAILABLE／HAAS_MODEL_MISSING），不會自動改用 Whisper。
       asrEngine: 'whisper',
       // Haas 服務的位址與模型名：只能手動改 config.json（/api/settings 不回傳也不接受，任何更新都保留原值；設定頁只顯示）。
       // 為什麼不開放設定頁改（使用者決定，2026-12-09）：設定頁的寫入端點（PUT /api/settings）只要有通行碼就能呼叫。位址若能從那裡改，
