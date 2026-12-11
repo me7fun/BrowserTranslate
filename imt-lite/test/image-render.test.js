@@ -766,6 +766,52 @@ test('真 renderer（0.14.4 密集圖 #2）：同文塊（「人」「累計」�
   for (const r of DENSE_RULES) assert.equal(sameRegion(before, after, r), null, `框線 ${r} 被改了`);
 });
 
+// ---- 0.14.4 密集圖・框線：四張統計小卡（render-dense-cards-borders.png，248×195；本專案自製，tools/gen-fixture-dense-cards.py 產生） ----
+// 上面那張第三方圖的字離框線都很遠，這張專門補「字貼著細框線、框包到框線」：框線校正、橫線穿過框的處理拿掉時要在這裡失敗。
+// 每張卡是地名（色條上，原文＝譯文 → 純保護框）、「登録 N件」、沒有框的大數字、緊貼卡片下框線的「千人あたり N位」。
+// 框照 Claude 對實機大圖的輸出方式給：偏下 1–3px、「千人あたり」的框還包到卡片下框線。改了產生器的版面就要重量這裡的座標。
+const BORDER = () => FIX('render-dense-cards-borders.png');
+const BORDER_BLOCKS = [
+  { box: [39, 39, 101, 52], dir: 'h', src: '登録 186件', dst: '登記 186件' },
+  { box: [159, 39, 221, 52], dir: 'h', src: '登録 243件', dst: '登記 243件' },
+  { box: [26, 86, 114, 99], dir: 'h', src: '千人あたり12位', dst: '每千人中第12名' },
+  { box: [146, 86, 234, 99], dir: 'h', src: '千人あたり35位', dst: '每千人中第35名' },
+  { box: [39, 132, 101, 145], dir: 'h', src: '登録 317件', dst: '登記 317件' },
+  { box: [159, 132, 221, 145], dir: 'h', src: '登録 452件', dst: '登記 452件' },
+  { box: [26, 179, 114, 192], dir: 'h', src: '千人あたり17位', dst: '每千人中第17名' },
+  { box: [146, 179, 234, 192], dir: 'h', src: '千人あたり21位', dst: '每千人中第21名' },
+];
+const BORDER_KEEP = [[52, 16, 88, 30], [172, 16, 208, 30], [52, 109, 88, 123], [172, 109, 208, 123]].map((box) => ({ box, dir: 'h' }));
+const BORDER_DIGITS = [[36, 57, 100, 79], [156, 57, 220, 79], [36, 150, 100, 172], [156, 150, 220, 172]];   // 大數字（沒有框；涵蓋整個筆畫範圍、上下至少多 1px）
+const BORDER_RULES = [
+  [16, 93, 118, 96], [136, 93, 236, 96], [16, 186, 118, 189], [136, 186, 236, 189],   // 卡片下框線
+  [13, 20, 15, 92], [120, 20, 122, 92], [130, 20, 132, 92], [238, 20, 240, 92],       // 第一排卡片左右框線
+];
+const borderReq = (extra = {}) => {
+  const buf = BORDER();
+  const hdr = parseImageHeader(buf);
+  return { buffer: buf, mediaType: hdr.mediaType, width: hdr.width, height: hdr.height, targetLang: 'zh-TW', blocks: BORDER_BLOCKS, ...extra };
+};
+
+test('真 renderer（0.14.4 密集圖・框線 #1）：框偏下、上下緊鄰沒有框的大數字 → 擦字不削到大數字；小字照常換成譯文', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const out = await real().render(borderReq({ keep: BORDER_KEEP }));
+  const before = decodeRgbaPng(BORDER(), { rgbOk: true });
+  const after = decodeRgbaPng(decode(out), { rgbOk: true });
+  for (const r of BORDER_DIGITS) assert.equal(sameRegion(before, after, r), null, `大數字 ${r} 被改了`);
+  for (const b of BORDER_BLOCKS) assert.ok(changedIn(before, after, b.box) > 20, `${b.src} 沒有換成譯文`);
+  assert.equal(out.stats.skipped, 0, JSON.stringify(out.stats));
+});
+
+test('真 renderer（0.14.4 密集圖・框線 #2）：同文塊（地名）以純保護框交給 renderer → 像素完全不動、不算在 blocks；框包到卡片框線（初始框偏移、和框線重疊）→ 框線不被擦、譯文不寫上去', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const out = await real().render(borderReq({ keep: BORDER_KEEP }));
+  const before = decodeRgbaPng(BORDER(), { rgbOk: true });
+  const after = decodeRgbaPng(decode(out), { rgbOk: true });
+  for (const k of BORDER_KEEP) assert.equal(sameRegion(before, after, k.box), null, `保護框 ${k.box} 被改了`);
+  assert.equal(out.stats.blocks, BORDER_BLOCKS.length);
+  assert.equal(out.stats.kept, BORDER_KEEP.length);
+  for (const r of BORDER_RULES) assert.equal(sameRegion(before, after, r), null, `卡片框線 ${r} 被改了`);
+});
+
 test('真 renderer（0.14.4）：一次可畫到 200 塊（舊上限 80）；超過 200 塊 → RENDER_FAILED（伺服器先截斷，不會送超過的）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
   const grid = (n) => Array.from({ length: n }, (_, i) => ({ box: [(i % 20) * 60, 300 + Math.floor(i / 20) * 20, (i % 20) * 60 + 50, 300 + Math.floor(i / 20) * 20 + 16], dir: 'h', src: 'x', dst: '譯' }));
   const ok = await real().render(req({ blocks: grid(200) }));
