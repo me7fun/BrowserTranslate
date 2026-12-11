@@ -410,6 +410,15 @@ function makeEnv({
     const handle = parent.handle || { top: topWin, closed: false, length: 0 };
     const topHandle = { postMessage: (data, to) => post(topWin, topOrigin, to, { data, source: handle, origin: loc.origin, isTrusted: true }, 'up') };
     handle.postMessage = (data, to) => post(win, loc.origin, to, { data, source: topHandle, origin: topOrigin, isTrusted: true }, 'down');
+    // A126：和最上層同源的框架，兩邊另外看得到彼此的 location（最上層也看得到它的視窗大小與文件），和真瀏覽器一樣；跨來源的照舊讀不到
+    if (loc.origin === topOrigin) {
+      Object.defineProperty(topHandle, 'location', { get: () => parent.env.loc, configurable: true });
+      Object.defineProperty(topHandle, 'innerWidth', { get: () => topWin.innerWidth, configurable: true });
+      Object.defineProperty(topHandle, 'innerHeight', { get: () => topWin.innerHeight, configurable: true });
+      topHandle.document = parent.env.dom.document;
+      let handleLoc = null;   // 測試可以直接換掉（例如模擬框架換成 about:blank）
+      Object.defineProperty(handle, 'location', { get: () => handleLoc || loc, set: (v) => { handleLoc = v; }, configurable: true });
+    }
     win.top = topHandle;
     win.handle = handle;
     if (!parent.handle) {
@@ -6589,9 +6598,9 @@ const pollTimers = (f) => [...f.clock.timers.values()].filter((t) => t.ms === 10
 function msgsClean(top) {
   for (const m of top.msgs) {
     const keys = Object.keys(m.data).sort().join(',');
-    assert.ok(['caps,imtLite,v', 'caps,imtLite,n,sid,v'].includes(keys), `訊息欄位：${keys}`);
+    assert.ok(['caps,imtLite,v', 'caps,imtLite,n,sid,v', 'caps,imtLite,nonce,v'].includes(keys), `訊息欄位：${keys}`);
     assert.equal(m.data.v, 1, 'v 永遠是 1');
-    assert.deepEqual(m.data.caps, ['caps']);
+    assert.deepEqual(m.data.caps, ['caps', 'toggle']);
   }
   assert.ok(!JSON.stringify(top.msgs).includes(SECRET), '訊息不帶通行碼');
   for (const k of frameKeys(top.gmStore)) assert.ok(!String(top.gmStore[k]).includes(SECRET), '框架紀錄不帶通行碼');
@@ -6624,7 +6633,7 @@ frameTest('0.15.6 框架握手：最上層沒在翻時框架只打一聲招呼�
   assert.deepEqual(top.msgs.slice(1).map((m) => [m.dir, m.data.imtLite, m.to]), [
     ['down', 'frame-ping', '*'], ['up', 'frame-hello', '*'], ['down', 'frame-sid', 'https://widgets.example.net'],
   ]);
-  assert.deepEqual(top.msgs[3].data, { imtLite: 'frame-sid', v: 1, sid: sess.sid, n: 1, caps: ['caps'] });
+  assert.deepEqual(top.msgs[3].data, { imtLite: 'frame-sid', v: 1, sid: sess.sid, n: 1, caps: ['caps', 'toggle'] });
   assert.deepEqual(frame.by('loader-boot').map((b) => b.mode), ['builtin']);
   assert.deepEqual(frame.by('web-init').map((d) => d.frame), [true]);
   assert.deepEqual(frame.by('web-trigger').map((d) => d.source), ['frame']);
@@ -7620,6 +7629,393 @@ frameTest('0.15.15 框架讀工作階段紀錄慢一拍：收到 sid 時紀錄�
   assert.ok(frameSids(top).length <= 4, '最多送 1＋3 次');
   assert.deepEqual(top.by('web-error'), []);
   assert.deepEqual(frame.by('web-error'), []);
+});
+
+// ---------------------------------------------------------------------------
+// A126（plans/yakuru-frame-features.md）：同源大框架（和最上層同源、佔最上層視窗一半以上；例：鋼彈卡片站點卡片開的 fancybox 詳細頁）
+// 不等最上層翻譯就啟動：反白、輸入框、寫作、圖片都有（沒有懸浮球、選單）；框架裡按 Alt+A 轉給最上層切換整頁翻譯，框架照 sid 跟著翻。
+// 跨網域、小於一半的框架行為不變
+// ---------------------------------------------------------------------------
+
+const SAME_HREF = 'https://example.com/cards/detail.php?id=1';
+const CARD_LINES = ['Card name Strike Gundam', 'Card effect text here'];
+const makeBig = (top, clk, i, opts = {}) => makeFrame(top, clk, i, { href: SAME_HREF, size: { w: 1200, h: 800 }, lines: CARD_LINES, ...opts });
+const topIdOf = (top) => top.dom.html.getAttribute('data-yakuru-top');
+const toggleMsgs = (top) => top.msgs.filter((m) => m.data.imtLite === 'frame-toggle');
+const EXTRAS = ['sel-init', 'inp-init', 'wrt-init', 'img-init'];
+const extrasOf = (f) => EXTRAS.filter((e) => f.by(e).length > 0);
+const keyListeners = (f) => (f.win.listeners.keydown || []).length;
+// 框架裡的網頁自己發 frame-toggle（偽造）：從框架視窗送到最上層
+const forgeToggle = (top, f, nonce, origin = f.loc.origin) => {
+  const data = { imtLite: 'frame-toggle', v: 1, nonce, caps: [] };
+  top.msgs.push({ dir: 'up', to: '*', data, forged: true });
+  queueMicrotask(() => top.win.fire('message', { data, source: f.win.handle, origin, isTrusted: true }));
+};
+// 框架裡按 Alt+A，最上層讀設定、送翻、框架跟著翻完
+async function frameAltA(top, frames, f, opts) {
+  altA(f, opts);
+  await settleAll([top, ...frames]);
+  const s = settingsReqs(top).filter((r) => !r.replied && !r.aborted);
+  if (s.length) reply(s[s.length - 1], 200, SETTINGS());
+  await settleAll([top, ...frames]);
+  await answerAll(top);
+  await serveFrames(top, frames);
+}
+
+frameTest('A126 同源大框架：最上層沒在翻也啟動——反白、輸入框、寫作、圖片都在（沒有懸浮球、選單、不查新版），閒置不連線、不讀通行碼；最上層 <html> 標上 topId。同源小框架、跨網域的大框架照舊睡著', async (mode) => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[1200, 800], [300, 150], [1200, 800]]);
+  const big = makeBig(top, clk, 0);
+  const small = makeFrame(top, clk, 1, { href: 'https://example.com/widget', size: { w: 300, h: 150 } });
+  const cross = makeFrame(top, clk, 2, { href: 'https://ads.example.net/slot', size: { w: 1200, h: 800 } });
+  await settleAll([top, big, small, cross]);
+  assert.equal(booted(big), true, '同源大框架：不等 sid 就啟動');
+  assert.deepEqual(big.by('loader-boot').map((b) => b.mode), ['builtin']);
+  assert.deepEqual(big.by('web-init').map((d) => d.frame), [true]);
+  assert.deepEqual(extrasOf(big), EXTRAS, '反白、輸入框、寫作、圖片都啟動');
+  assert.deepEqual(big.by('web-frame').filter((d) => d.large), [{ large: true }]);
+  assert.equal(ballHost(big), null, '沒有懸浮球');
+  assert.equal(big.menu.length, 0, '不註冊選單');
+  assert.equal(big.updates.length, 0, '不查新版');
+  assert.equal(big.requests.length, 0, '閒置不連線');
+  assert.equal(big.reads.token || 0, mode === 'snippet' ? 1 : 0, '閒置不讀通行碼（片段驗簽那 1 次除外）');
+  assert.equal(pollTimers(big), 0, '沒有工作階段：不輪詢');
+  assert.deepEqual(big.by('web-frame').filter((d) => d.follow !== undefined), [], '沒有跟著任何工作階段');
+  assert.ok(keyListeners(big) >= 1, '聽按鍵（Alt+A 轉給最上層；反白、輸入框、寫作也各有自己的）');
+  assert.deepEqual(frameKeys(top.gmStore), [], '不寫任何框架紀錄');
+  assert.match(topIdOf(top), /^[0-9a-f]{32}$/, '同源框架打過招呼：最上層 <html> 標上 topId');
+  // 同源小框架、跨網域大框架：和以前一樣
+  for (const f of [small, cross]) {
+    assert.equal(booted(f), false);
+    assert.deepEqual(extrasOf(f), []);
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.reads.settingsCache || 0, 0, '不讀設定快照');
+    assert.equal(keyListeners(f), 0);
+  }
+  for (const ev of ['live-init', 'script-start']) assert.deepEqual(big.by(ev), [], `${ev}：框架裡不啟動`);
+  assert.deepEqual(top.by('web-error'), []);
+  assert.deepEqual(big.by('web-error'), []);
+  // 只有跨網域框架的頁面：最上層不標
+  const clk2 = frameClock();
+  const top2 = makeTop(clk2, [[1200, 800]]);
+  const cross2 = makeFrame(top2, clk2, 0, { href: 'https://ads.example.net/slot', size: { w: 1200, h: 800 } });
+  await settleAll([top2, cross2]);
+  assert.equal(topIdOf(top2), null, '沒有同源框架：<html> 不加標記');
+  assert.equal(booted(cross2), false);
+});
+
+frameTest('A126 同源大框架裡按 Alt+A：轉給最上層開始整頁翻譯，框架拿到 sid 跟著翻（同一個工作階段、不重複送）；再按一次一起還原；憑證用過就清掉', async (mode) => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[1200, 800]]);
+  const big = makeBig(top, clk, 0);
+  await settleAll([top, big]);
+  const before = pageSnap(big);
+  const topBefore = pageSnap(top);
+  await frameAltA(top, [big], big);
+  assert.equal(toggleMsgs(top).length, 1);
+  assert.deepEqual(Object.keys(toggleMsgs(top)[0].data).sort(), ['caps', 'imtLite', 'nonce', 'v'], 'frame-toggle 只帶一次性號碼');
+  assert.equal(toggleMsgs(top)[0].to, 'https://example.com', '只送給同源的最上層');
+  assert.deepEqual(top.by('web-trigger').map((d) => d.source), ['key'], '最上層照自己的 Alt+A 開始');
+  assert.equal(nextTr(byId(top, 'tp')).textContent, '譯:Top level paragraph text', '最上層翻了');
+  assert.equal(nextTr(byId(big, 'fp1')).textContent, `譯:${CARD_LINES[0]}`, '框架跟著翻');
+  assert.deepEqual(sentTextsOf(big), CARD_LINES, '框架的字只送一次');
+  assert.deepEqual(sentTextsOf(top).filter((t) => /Card/.test(t)), [], '最上層不代送框架的字');
+  assert.equal(new Set(frameSids(top)).size, 1);
+  const k = `webFrameToggle:${topIdOf(top)}`;
+  assert.equal(top.gmStore[k], '', '憑證用過就清掉');
+  // 再按一次：一起還原
+  altA(big);
+  await settleAll([top, big]);
+  await frameTicks(top, [big]);
+  assert.equal(pageSnap(top), topBefore, '最上層還原');
+  assert.equal(pageSnap(big), before, '框架還原');
+  assert.equal(toggleMsgs(top).length, 2);
+  assert.equal(top.gmStore[k], '');
+  noLeak(top, CARD_LINES[0]);
+  noLeak(big, CARD_LINES[0]);
+  assert.ok(!JSON.stringify(top.msgs).includes(SECRET));
+  assert.deepEqual(top.by('web-error'), []);
+  assert.deepEqual(big.by('web-error'), []);
+});
+
+frameTest('A126 Alt+A 轉送防偽造：網頁自己發的 frame-toggle（沒有憑證）、別的分頁的憑證（topId 不同）、<html> 標記被網頁改掉（以記憶體為準）、網址對不上、重放用過的號碼、跨網域與小框架送的，一律不切換；框架裡不是親手按的、在輸入框裡按的、按住連發的不攔', async (mode) => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[1200, 800], [300, 150], [1200, 800]]);
+  const big = makeBig(top, clk, 0);
+  const small = makeFrame(top, clk, 1, { href: 'https://example.com/widget', size: { w: 300, h: 150 } });
+  const cross = makeFrame(top, clk, 2, { href: 'https://ads.example.net/slot', size: { w: 1200, h: 800 } });
+  const all = [top, big, small, cross];
+  await settleAll(all);
+  const id = topIdOf(top);
+  const key = `webFrameToggle:${id}`;
+  const nonce = (c) => c.repeat(32);
+  const untouched = async (why) => {
+    await settleAll(all);
+    top.clock.runTimers(4000);
+    await settleAll(all);
+    assert.deepEqual(top.by('web-trigger'), [], `${why}：最上層沒有切換`);
+    assert.equal(settingsReqs(top).length, 0, `${why}：沒讀設定`);
+  };
+  // 1) 沒有憑證
+  forgeToggle(top, big, nonce('1'));
+  await untouched('沒有憑證');
+  // 2) 別的分頁的框架寫的憑證：鍵和 topId 都是別人的
+  const other = 'ee'.repeat(16);
+  top.gmStore[`webFrameToggle:${other}`] = JSON.stringify({ nonce: nonce('2'), topId: other, frameHref: SAME_HREF });
+  forgeToggle(top, big, nonce('2'));
+  await untouched('別的分頁的憑證');
+  // 2b) 寫在自己的鍵、topId 卻是別人的
+  top.gmStore[key] = JSON.stringify({ nonce: nonce('3'), topId: other, frameHref: SAME_HREF });
+  forgeToggle(top, big, nonce('3'));
+  await untouched('topId 不符');
+  // 3) 網址對不上（憑證是別的框架頁面寫的）
+  top.gmStore[key] = JSON.stringify({ nonce: nonce('4'), topId: id, frameHref: 'https://example.com/cards/detail.php?id=999' });
+  forgeToggle(top, big, nonce('4'));
+  await untouched('網址不符');
+  // 4) 跨網域框架送的（就算有對得上的憑證）、同源小框架送的
+  top.gmStore[key] = JSON.stringify({ nonce: nonce('5'), topId: id, frameHref: 'https://ads.example.net/slot' });
+  forgeToggle(top, cross, nonce('5'));
+  await untouched('跨網域框架');
+  top.gmStore[key] = JSON.stringify({ nonce: nonce('6'), topId: id, frameHref: 'https://example.com/widget' });
+  forgeToggle(top, small, nonce('6'));
+  await untouched('小框架');
+  // 訊息帶的 origin 不是同源
+  top.gmStore[key] = JSON.stringify({ nonce: nonce('7'), topId: id, frameHref: SAME_HREF });
+  forgeToggle(top, big, nonce('7'), 'https://evil.example');
+  await untouched('origin 不符');
+  top.gmStore[key] = '';
+  // 5) 框架裡不是親手按的、在輸入框裡按的、按住連發、多按了 Ctrl：不攔、不送
+  const sent0 = toggleMsgs(top).length;
+  altA(big, { trusted: false });
+  const input = big.h('input', {});
+  big.dom.body.appendChild(input);
+  altA(big, { target: input });
+  big.win.fire('keydown', { isTrusted: true, altKey: true, code: 'KeyA', key: 'a', repeat: true, target: big.dom.body, preventDefault() {} });
+  big.win.fire('keydown', { isTrusted: true, altKey: true, ctrlKey: true, code: 'KeyA', key: 'a', target: big.dom.body, preventDefault() {} });
+  await untouched('框架裡不該攔的按鍵');
+  assert.equal(toggleMsgs(top).length, sent0, '一則都沒送');
+  // 6) <html> 標記被網頁改成別的 id：框架照著寫到別的鍵，最上層照記憶體讀自己的鍵 → 不認
+  top.dom.html.setAttribute('data-yakuru-top', other);
+  altA(big);
+  await untouched('標記被竄改');
+  assert.equal(toggleMsgs(top).length, sent0 + 1, '框架照樣送了');
+  assert.ok(String(top.gmStore[`webFrameToggle:${other}`]).includes(SAME_HREF), '憑證寫到被竄改的那個鍵');
+  assert.ok(top.by('web-frame').some((d) => d.why === 'no-proof'));
+  // 標記改回來，真的按 → 切換；再重放剛才那則訊息 → 不認
+  top.dom.html.setAttribute('data-yakuru-top', id);
+  altA(big);
+  await settleAll(all);
+  assert.deepEqual(top.by('web-trigger').map((d) => d.source), ['key'], '真的按：切換');
+  const used = toggleMsgs(top).at(-1).data.nonce;
+  const t0 = top.by('web-trigger').length;
+  top.gmStore[key] = JSON.stringify({ nonce: used, topId: id, frameHref: SAME_HREF });   // 就算憑證又出現
+  forgeToggle(top, big, used);
+  await settleAll(all);
+  top.clock.runTimers(4000);
+  await settleAll(all);
+  assert.equal(top.by('web-trigger').length, t0, '重放用過的號碼：不認');
+  assert.ok(top.by('web-frame').some((d) => d.why === 'replay'));
+  assert.deepEqual(top.by('web-error'), []);
+  assert.deepEqual(big.by('web-error'), []);
+});
+
+frameTest('A126 Alt+A 憑證慢一拍：最上層收到 frame-toggle 時框架剛寫的憑證還沒傳到 → 照交 sid 的重送間隔再讀，傳到就切換；一直沒傳到就放棄（不留計時器、晚到的憑證配重放也不認）', async (mode) => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[1200, 800]]);
+  const lag = { ...top.gmStore };   // 框架那邊的儲存：寫了最上層不會馬上看到
+  const big = makeBig(top, clk, 0, { gmStore: lag });
+  await settleAll([top, big]);
+  const key = `webFrameToggle:${topIdOf(top)}`;
+  altA(big);
+  await settleAll([top, big]);
+  assert.ok(lag[key], '框架寫好憑證');
+  assert.equal(top.gmStore[key], undefined, '最上層還看不到');
+  assert.deepEqual(top.by('web-trigger'), []);
+  assert.equal([...top.clock.timers.values()].filter((t) => t.ms === 400).length, 1, '排一個重讀（交 sid 的第一個重送間隔）');
+  // 傳到了
+  top.gmStore[key] = lag[key];
+  top.clock.runTimers(400);
+  await settleAll([top, big]);
+  assert.deepEqual(top.by('web-trigger').map((d) => d.source), ['key'], '重讀到憑證：切換');
+  assert.equal(top.gmStore[key], '');
+  for (const r of settingsReqs(top).filter((x) => !x.replied)) reply(r, 200, SETTINGS());
+  await answerAll(top);
+  await settleAll([top, big]);
+  // 一直沒傳到：重讀到最後一次就放棄
+  const n0 = top.by('web-trigger').length;
+  altA(big);
+  await settleAll([top, big]);
+  for (const ms of [400, 1100, 2500]) { top.clock.runTimers(ms); await settleAll([top, big]); }
+  assert.equal(top.by('web-trigger').length, n0, '沒傳到：不切換');
+  assert.ok(top.by('web-frame').some((d) => d.why === 'no-proof'));
+  // 憑證之後才到、重放那則訊息：已經收過的號碼不認
+  top.gmStore[key] = lag[key];
+  forgeToggle(top, big, toggleMsgs(top).at(-1).data.nonce);
+  await settleAll([top, big]);
+  top.clock.runTimers(4000);
+  await settleAll([top, big]);
+  assert.equal(top.by('web-trigger').length, n0, '晚到的憑證配重放的訊息：不認');
+  assert.deepEqual(top.by('web-error'), []);
+});
+
+frameTest('A126 最上層正在翻時才放大的同源框架：靠 sid 以小框架啟動（只跟著翻）→ 放大到一半以上補啟動反白、輸入框、寫作、圖片與 Alt+A；之後再變小不收回', async (mode) => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[300, 150]]);
+  await trigger(top);
+  await answerAll(top);
+  const f = makeFrame(top, clk, 0, { href: SAME_HREF, size: { w: 300, h: 150 }, lines: CARD_LINES });
+  await serveFrames(top, [f]);
+  assert.equal(booted(f), true, '靠 sid 啟動');
+  assert.equal(nextTr(byId(f, 'fp1')).textContent, `譯:${CARD_LINES[0]}`, '跟著翻');
+  assert.deepEqual(extrasOf(f), [], '還小：只有網頁翻譯');
+  assert.equal(keyListeners(f), 0);
+  frameResize(top, f, 800, 500, 0);
+  await settleAll([top, f]);
+  assert.deepEqual(extrasOf(f), [], '800×500 還不到 1200×800 的一半');
+  frameResize(top, f, 1000, 700, 0);
+  await settleAll([top, f]);
+  assert.deepEqual(extrasOf(f), EXTRAS, '放大到一半以上：補啟動');
+  const keys = keyListeners(f);
+  assert.ok(keys >= 1, 'Alt+A 轉送與各功能的按鍵也開了');
+  const resizeN = (f.win.listeners.resize || []).length;
+  frameResize(top, f, 1100, 750, 0);
+  frameResize(top, f, 300, 150, 0);
+  await settleAll([top, f]);
+  assert.equal((f.win.listeners.resize || []).length, resizeN, '補啟動後不再聽（只聽一次）');
+  assert.deepEqual(EXTRAS.map((e) => f.by(e).length), [1, 1, 1, 1], '不重複啟動');
+  assert.equal(keyListeners(f), keys, '變小不收回');
+  // 變大後按 Alt+A：最上層還原，框架跟著還原
+  frameResize(top, f, 1000, 700, 0);
+  altA(f);
+  await settleAll([top, f]);
+  await frameTicks(top, [f]);
+  assert.equal(nextTr(byId(f, 'fp1')), null, '一起還原');
+  assert.deepEqual(top.by('web-error'), []);
+  assert.deepEqual(f.by('web-error'), []);
+});
+
+frameTest('A126 最上層已經在翻時開啟同源大框架：立刻啟動四個功能並自動跟著翻；fancybox 關掉（移除框架）再開新的，連開 8 張都能跟著翻（序號回收）；最上層還原時框架還原', async (mode) => {
+  const clk = frameClock();
+  const top = makeTop(clk, []);
+  await trigger(top);
+  await answerAll(top);
+  let last = null;
+  for (let i = 1; i <= 8; i++) {
+    const el = top.h('iframe', { rect: { width: 1200, height: 800 } });
+    top.dom.refs.frames.push(el);
+    top.dom.body.appendChild(el);
+    const f = makeBig(top, clk, top.dom.refs.frames.length - 1, { href: `https://example.com/cards/detail.php?id=${i}`, lines: [`Card number ${i} name`, `Card number ${i} effect`] });
+    await serveFrames(top, [f]);
+    assert.deepEqual(extrasOf(f), EXTRAS, `第 ${i} 張：四個功能`);
+    assert.equal(nextTr(byId(f, 'fp1')).textContent, `譯:Card number ${i} name`, `第 ${i} 張：跟著翻`);
+    if (i < 8) {
+      // 關掉：框架元素移除、視窗關了
+      el.remove();
+      f.win.handle.closed = true;
+      await frameTicks(top, [f]);
+    }
+    last = f;
+  }
+  assert.ok(Math.max(...frameSids(top)) <= 6, '序號沒有超過上限（關掉的讓出來）');
+  click(top);
+  await settleAll([top, last]);
+  await frameTicks(top, [last]);
+  assert.equal(nextTr(byId(last, 'fp1')), null, '最上層還原 → 框架還原');
+  assert.deepEqual(top.by('web-error'), []);
+  assert.deepEqual(last.by('web-error'), []);
+});
+
+frameTest('A126 多個同源大框架：任一個按 Alt+A，最上層和所有大框架一起翻、一起還原', async (mode) => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[1200, 800], [1200, 800]]);
+  const a = makeBig(top, clk, 0, { lines: ['Alpha card name', 'Alpha card effect'] });
+  const b = makeBig(top, clk, 1, { href: 'https://example.com/cards/detail.php?id=2', lines: ['Beta card name', 'Beta card effect'] });
+  await settleAll([top, a, b]);
+  assert.deepEqual([extrasOf(a), extrasOf(b)], [EXTRAS, EXTRAS]);
+  await frameAltA(top, [a, b], b);
+  assert.equal(nextTr(byId(a, 'fp1')).textContent, '譯:Alpha card name');
+  assert.equal(nextTr(byId(b, 'fp1')).textContent, '譯:Beta card name');
+  assert.deepEqual([...new Set(frameSids(top))].sort(), [1, 2], '各拿一個序號');
+  altA(a);
+  await settleAll([top, a, b]);
+  await frameTicks(top, [a, b]);
+  assert.equal(nextTr(byId(a, 'fp1')), null);
+  assert.equal(nextTr(byId(b, 'fp1')), null);
+  assert.deepEqual(top.by('web-error'), []);
+});
+
+// 新片段（0.15.55，會以「同源大框架」不帶工作階段啟動）配舊內層（0.15.53 內建版：框架分支只認 sid、沒有附加功能）——
+// 覆蓋版被隔離退回內建版時會遇到。舊內層收下 FRAME_NULL_SID 只會待命；最上層開始翻譯時照舊收 sid 跟著翻
+const oldInner = () => {
+  const swap = (src, from, to) => { assert.ok(src.includes(from), from.slice(0, 60)); return src.replace(from, to); };
+  let src = swap(SOURCE, `const VERSION = '${BUILTIN}';`, "const VERSION = '0.15.53';");
+  src = swap(src, `// @version      ${BUILTIN}`, '// @version      0.15.53');
+  src = swap(src, `    let fweb = null;
+    try {
+      fweb = startWebpage(fdiag, host, null);
+    } catch (e) {
+      fdiag('web-error', { where: 'start', message: errMsg(e) });
+    }
+    try {
+      startFrameExtras(fdiag, host, fweb);
+    } catch (e) {
+      fdiag('web-error', { where: 'frame-extras', message: errMsg(e) });
+    }`, `    try {
+      startWebpage(fdiag, host, null);
+    } catch (e) {
+      fdiag('web-error', { where: 'start', message: errMsg(e) });
+    }`);
+  src = swap(src, "    if (frame.sid !== FRAME_NULL_SID) g(() => frameFollow(frame.sid, frame.n, frame.origin), 'web-frame-start')();",
+    "    g(() => frameFollow(frame.sid, frame.n, frame.origin), 'web-frame-start')();");
+  return src;
+};
+
+test('A126 新片段＋舊內層（0.15.53 內建版）：同源大框架以「沒有工作階段」啟動，舊內層只會待命（不連線、不輪詢、沒有附加功能）；最上層開始翻譯時框架照舊拿 sid 跟著翻', async () => {
+  frameMode = 'snippet';
+  try {
+    const clk = frameClock();
+    const top = makeTop(clk, [[1200, 800]]);
+    const f = makeEnv({
+      href: SAME_HREF, gmStore: top.gmStore, page: frameDoc(CARD_LINES), now: clk.now, size: { w: 1200, h: 800 },
+      parent: { env: top, el: top.dom.refs.frames[0] }, source: oldInner(),
+    });
+    assert.deepEqual(frameModeOf(f), [['snippet', SNIPPET_VERSION, 'valid']], '框架跑的是新片段');
+    await settleAll([top, f]);
+    assert.deepEqual(f.by('loader-boot').map((b) => b.active), ['0.15.53'], '新片段直接啟動了舊內層');
+    assert.deepEqual(extrasOf(f), [], '舊內層沒有附加功能');
+    assert.equal(f.requests.length, 0, '不連線');
+    assert.equal(pollTimers(f), 0, '不輪詢');
+    assert.deepEqual(frameKeys(top.gmStore), [], '不寫框架紀錄');
+    // 最上層開始翻譯 → ping → 招呼 → sid → 舊內層跟著翻
+    await trigger(top);
+    await answerAll(top);
+    await serveFrames(top, [f]);
+    assert.equal(nextTr(byId(f, 'fp1')).textContent, `譯:${CARD_LINES[0]}`, '照舊跟著翻');
+    click(top);
+    await settleAll([top, f]);
+    await frameTicks(top, [f]);
+    assert.equal(nextTr(byId(f, 'fp1')), null, '照舊跟著還原');
+    assert.deepEqual(f.by('web-error'), []);
+    assert.deepEqual(f.by('loader-frame-fail'), []);
+  } finally { frameMode = 'builtin'; }
+});
+
+test('A126 新版同源大框架配 0.15.18 舊最上層：最上層沒有 topId 標記 → 框架裡按 Alt+A 不攔、不送、不報錯；最上層手動翻譯時照舊握手跟著翻', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[1200, 800]], { source: OLD_SOURCE });
+  const f = makeBig(top, clk, 0);
+  await settleAll([top, f]);
+  assert.deepEqual(extrasOf(f), EXTRAS, '框架自己的功能照樣有');
+  assert.equal(topIdOf(top), null);
+  altA(f);
+  await settleAll([top, f]);
+  assert.deepEqual(toggleMsgs(top), [], '舊最上層聽不懂：不送');
+  assert.deepEqual(f.by('web-frame').filter((d) => d.toggle !== undefined), []);
+  await trigger(top);
+  await answerAll(top);
+  await serveFrames(top, [f]);
+  assert.equal(nextTr(byId(f, 'fp1')).textContent, `譯:${CARD_LINES[0]}`, '舊最上層手動翻譯：框架照舊跟著翻');
+  assert.deepEqual(f.by('web-error'), []);
 });
 
 // ---------------------------------------------------------------------------
@@ -8985,7 +9381,7 @@ test('載入器瘦身 片段的事件回呼／計時器回呼丟例外：解除�
   }
   // (b) 計時器回呼：太小欠著、變大後排的計時器裡丟例外 → 內建退路接手（這時已經夠大，直接打招呼）
   const onTimer = frameBootRecord(SECRET, SNIPPET_VERSION, {
-    code: mustEdit(SNIPPET, '      if (owed) hello();\n    }, FRAME_RESIZE_MS);', "      throw new EvalError('timer boom');\n    }, FRAME_RESIZE_MS);"),
+    code: mustEdit(SNIPPET, '      if (owed) hello();\n      tryLarge();\n    }, FRAME_RESIZE_MS);', "      throw new EvalError('timer boom');\n    }, FRAME_RESIZE_MS);"),
   });
   {
     const clk = frameClock();
@@ -9151,9 +9547,9 @@ test('載入器瘦身 協定相容（整份腳本實際握手）：新版最上�
     assert.equal(nextTr(byId(newFrame, 'fp1')).textContent, '譯:Pledged towards charity today');
     // 訊息：舊框架的招呼不帶 caps、新的帶；最上層回的 sid 都帶 caps、v 都是 1
     const up = top.msgs.filter((m) => m.dir === 'up');
-    assert.ok(up.some((m) => m.data.caps === undefined) && up.some((m) => JSON.stringify(m.data.caps) === '["caps"]'));
+    assert.ok(up.some((m) => m.data.caps === undefined) && up.some((m) => JSON.stringify(m.data.caps) === '["caps","toggle"]'));
     for (const m of top.msgs) assert.equal(m.data.v, 1);
-    for (const m of top.msgs.filter((x) => x.dir === 'down')) assert.deepEqual(m.data.caps, ['caps'], '新版最上層送的每一則都帶 caps');
+    for (const m of top.msgs.filter((x) => x.dir === 'down')) assert.deepEqual(m.data.caps, ['caps', 'toggle'], '新版最上層送的每一則都帶 caps');
     // (c) 最上層只把「招呼裡宣告過」的框架當成會選配能力
     assert.deepEqual(top.by('web-frame').filter((d) => d.grant === true).map((d) => [d.n, d.caps]), [[1, false], [2, true]]);
     for (const f of [top, oldFrame, newFrame]) assert.deepEqual(f.by('web-error'), []);
@@ -9173,7 +9569,7 @@ test('載入器瘦身 協定相容（整份腳本實際握手）：新版最上�
     assert.equal(nextTr(byId(top, 'tp')).textContent, '譯:Top level paragraph text', mode);
     const down = top.msgs.filter((m) => m.dir === 'down');
     assert.ok(down.length >= 2 && down.every((m) => m.data.caps === undefined), `${mode}：舊最上層的訊息不帶 caps`);
-    assert.ok(top.msgs.filter((m) => m.dir === 'up').every((m) => m.data.v === 1 && JSON.stringify(m.data.caps) === '["caps"]'), mode);
+    assert.ok(top.msgs.filter((m) => m.dir === 'up').every((m) => m.data.v === 1 && JSON.stringify(m.data.caps) === '["caps","toggle"]'), mode);
     assert.equal(top.by('web-frame').filter((d) => d.grant === true).length, 1, `${mode}：舊最上層收下帶 caps 的招呼、照常給序號`);
     for (const f of [top, frame]) assert.deepEqual(f.by('web-error'), [], mode);
   }

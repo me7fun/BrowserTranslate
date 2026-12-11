@@ -199,10 +199,10 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   assert.ok(!/(?:defineProperty|defineProperties|assign)\(\s*(?:pageWin|unsafeWindow)/.test(code));
   assert.ok(!/\bexportFunction\b|\bcloneInto\b/.test(code));
   // 頁面訊息只用在框架握手（plans/imt-lite-web-embedded.md 第 4 項；之前是「完全不用」）：送出的一律是 frameMsg(...)
-  // （只有類型、sid、序號），聽 message 的只有三處（框架裡的載入器、框架模式、最上層收招呼）；仍然不聽自訂事件
+  // （只有類型、sid、序號；A126 的 toggle 只有一次性號碼），聽 message 的只有三處（框架裡的載入器、框架模式、最上層收招呼）；仍然不聽自訂事件
   const posts = code.match(/\.postMessage\([^\n]*/g) || [];
-  assert.equal(posts.length, 3);
-  for (const p of posts) assert.match(p, /^\.postMessage\(frameMsg\('(?:hello|sid|ping)'/);
+  assert.equal(posts.length, 4);
+  for (const p of posts) assert.match(p, /^\.postMessage\(frameMsg\('(?:hello|sid|ping|toggle)'/);
   assert.equal((SOURCE.match(/addEventListener\(\s*['"]message['"]/g) || []).length, 0, '框架啟動流程的事件一律經外殼的 host.on');
   assert.equal((SOURCE.match(/host\.on\(window, 'message',/g) || []).length, 1);
   assert.equal((SOURCE.match(/listen\(idleListeners, win, 'message', (?:onFrameSid|onFrameHello)\)/g) || []).length, 2);

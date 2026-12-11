@@ -1126,10 +1126,10 @@ test('webPlaceholderWanted：名稱像敏感欄位（name／id／placeholder／a
 // 0.15.6：框架（iframe）工作階段的純邏輯
 // ---------------------------------------------------------------------------
 
-test('框架訊息：frameMsg／frameMsgOf 只認三種形狀；sid 是 32 個十六進位字元、序號 1–6', () => {
+test('框架訊息：frameMsg／frameMsgOf 只認四種形狀（A126 多了 frame-toggle）；sid、nonce 是 32 個十六進位字元、序號 1–6', () => {
   const sid = 'ab'.repeat(16);
   // 每則訊息都帶 v: 1（永遠是 1）與這一版的選配能力 caps；解析結果多一欄 caps（對方宣告的）
-  const caps = ['caps'];
+  const caps = ['caps', 'toggle'];
   assert.deepEqual(us.FRAME_CAPS, caps);
   assert.deepEqual(us.frameMsg('hello'), { imtLite: 'frame-hello', v: 1, caps });
   assert.deepEqual(us.frameMsg('ping'), { imtLite: 'frame-ping', v: 1, caps });
@@ -1137,6 +1137,14 @@ test('框架訊息：frameMsg／frameMsgOf 只認三種形狀；sid 是 32 個�
   assert.deepEqual(us.frameMsgOf(us.frameMsg('hello')), { type: 'hello', caps });
   assert.deepEqual(us.frameMsgOf(us.frameMsg('ping')), { type: 'ping', caps });
   assert.deepEqual(us.frameMsgOf(us.frameMsg('sid', sid, 6)), { type: 'sid', sid, n: 6, caps });
+  // A126：同源大框架裡按 Alt+A → frame-toggle 只帶一次性號碼（nonce），不帶 sid／序號
+  assert.deepEqual(us.frameMsg('toggle', sid), { imtLite: 'frame-toggle', v: 1, nonce: sid, caps });
+  assert.deepEqual(us.frameMsgOf(us.frameMsg('toggle', sid)), { type: 'toggle', nonce: sid, caps });
+  assert.deepEqual(us.frameMsgOf({ imtLite: 'frame-toggle', v: 1, nonce: sid }), { type: 'toggle', nonce: sid, caps: [] });
+  for (const nonce of [undefined, '', sid.toUpperCase(), sid.slice(1), `${sid}0`, 'token', 5, null]) {
+    assert.equal(us.frameMsgOf({ imtLite: 'frame-toggle', v: 1, nonce }), null, JSON.stringify(nonce));
+  }
+  assert.equal(us.frameMsgOf({ imtLite: 'frame-toggle', v: 2, nonce: sid }), null);
   // 基線（舊版送的，不帶 caps）照樣合格；caps 格式不對的當沒帶，不影響握手
   assert.deepEqual(us.frameMsgOf({ imtLite: 'frame-hello', v: 1 }), { type: 'hello', caps: [] });
   assert.deepEqual(us.frameMsgOf({ imtLite: 'frame-sid', v: 1, sid, n: 2 }), { type: 'sid', sid, n: 2, caps: [] });
@@ -1160,6 +1168,40 @@ test('框架訊息：frameMsg／frameMsgOf 只認三種形狀；sid 是 32 個�
   assert.deepEqual([us.frameSizeOk(40, 40), us.frameSizeOk(39, 400), us.frameSizeOk(400, 39), us.frameSizeOk(0, 0), us.frameSizeOk(1, 1), us.frameSizeOk(undefined, 100)],
     [true, false, false, false, false, false]);
   assert.deepEqual([us.FRAME_MAX, us.FRAME_MIN_PX, us.FRAME_BUDGET_CHARS, us.FRAME_POLL_MS, us.FRAME_BEAT_MS, us.FRAME_STALE_MS], [6, 40, 20000, 1000, 30000, 120000]);
+});
+
+test('A126 同源大框架：frameAreaOk 佔最上層視窗一半以上才算（寬高先各自夾到最上層的大小）；FRAME_NULL_SID 格式合格但不是任何工作階段；parseFrameToggle 只收完整的憑證', () => {
+  assert.equal(us.FRAME_LARGE_RATIO, 0.5, '一半＝使用者定的產品規則');
+  const ok = us.frameAreaOk;
+  assert.equal(ok(1200, 800, 1200, 800), true, '佔滿');
+  assert.equal(ok(1200, 400, 1200, 800), true, '剛好一半');
+  assert.equal(ok(1200, 399, 1200, 800), false, '差一點');
+  assert.equal(ok(600, 800, 1200, 800), true);
+  assert.equal(ok(599, 800, 1200, 800), false);
+  assert.equal(ok(300, 5000, 1200, 800), false, '又窄又長的側欄：高度夾到視窗高，不因為很長就算大');
+  assert.equal(ok(5000, 300, 1200, 800), false);
+  assert.equal(ok(2400, 1600, 1200, 800), true, '比最上層大（捲動中的大框架）');
+  for (const bad of [[0, 0, 1200, 800], [-1200, -800, 1200, 800], [NaN, 800, 1200, 800], [1200, 800, 0, 800], [1200, 800, 1200, NaN],
+    [undefined, 800, 1200, 800], [1200, 800, Infinity, 800], ['x', 800, 1200, 800]]) {
+    assert.equal(ok(...bad), false, JSON.stringify(bad));
+  }
+  assert.equal(ok(39, 39, 50, 50), false, '再大也要先過 40px 的最小尺寸');
+  assert.equal(ok(45, 45, 60, 60), true);
+  assert.equal(ok('1200', '800', '1200', '800'), true, '數字字串照數字算');
+  // 沒有工作階段的 sid：格式合格（舊版內層照樣收）、不會是最上層產生的
+  assert.equal(us.FRAME_NULL_SID, '0'.repeat(32));
+  assert.equal(us.isFrameSid(us.FRAME_NULL_SID), true);
+  // 憑證
+  const nonce = 'ab'.repeat(16);
+  const topId = 'cd'.repeat(16);
+  const rec = (patch = {}) => JSON.stringify({ nonce, topId, frameHref: 'https://shop.example/card/1', ...patch });
+  assert.deepEqual(us.parseFrameToggle(rec()), { nonce, topId, frameHref: 'https://shop.example/card/1' });
+  assert.deepEqual(us.parseFrameToggle(JSON.parse(rec())), { nonce, topId, frameHref: 'https://shop.example/card/1' });
+  for (const bad of ['', undefined, null, '{', '[]', rec({ nonce: 'x' }), rec({ topId: undefined }), rec({ topId: nonce.toUpperCase() }), rec({ frameHref: '' }), rec({ frameHref: 5 })]) {
+    assert.equal(us.parseFrameToggle(bad), null, String(bad));
+  }
+  assert.equal(us.FRAME_TOGGLE_PREFIX, 'webFrameToggle:');
+  assert.equal(us.FRAME_TOP_ATTR, 'data-yakuru-top');
 });
 
 test('框架工作階段紀錄：parseFrameSession 格式不對回 null；frameSessionLive 要 on、來源相同、ts 在 2 分鐘內；frameTopOrigin 要和 ancestorOrigins 的最上層相同', () => {

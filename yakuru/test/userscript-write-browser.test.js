@@ -328,7 +328,7 @@ function fieldsPage(h, dom) {
 
 // execMode：'ok'（插入、派 input、回 true）｜'false'（不動、回 false）｜'truncate'（網站截短）｜'false-changed'（回 false、值被悄悄改掉）
 // beforeScript(win, dom)：腳本執行之前就跑的網頁程式（例如比腳本更早在 window 掛的監聽）
-function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = fieldsPage, execMode = 'ok', pageFetch, clipboard = 'ok', winThrowOn, beforeScript } = {}) {
+function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = fieldsPage, execMode = 'ok', pageFetch, clipboard = 'ok', winThrowOn, beforeScript, iframe = false } = {}) {
   const rec = { dispatched: [], pageSets: [], nativeSets: [], ranges: [], focusCalls: [], execCalls: [], selects: [], clip: [] };
   const dom = makeDom(rec);
   const h = builder(dom);
@@ -342,7 +342,10 @@ function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = field
   const env = { execMode, selText: '' };
   const win = makeTarget({ fetch: pageFetch, innerHeight: 800, innerWidth: 1200 });
   if (winThrowOn) win.throwOn = winThrowOn;
-  win.top = win;
+  // iframe：true＝跨網域框架（讀不到最上層）；'same-large'／'same-small'＝和最上層同源、佔最上層 1200×800 視窗一半以上／不到一半（A126）
+  win.top = !iframe ? win : (iframe === 'same-large' || iframe === 'same-small')
+    ? { location: { origin: u.origin }, innerWidth: 1200, innerHeight: 800, postMessage() {}, document: { documentElement: { getAttribute: () => null } } } : {};
+  if (iframe === 'same-small') { win.innerWidth = 300; win.innerHeight = 150; }
   win.self = win;
   win.open = () => null;
   // 頁面上的選取：env.selText 有字就是選了（範圍落在 #p1）
@@ -572,6 +575,24 @@ test('閒置：從 bootLoader 進入，寫作模組有啟動、在 window 捕獲
   assert.equal(env.clock.timers.size, 0);
   assert.equal(env.reads.token || 0, 0);
   cleanRun(env);
+});
+
+test('A126 同源而且佔最上層一半以上的 iframe：寫作模組照常啟動（帶「插入」）、Alt+W 叫出面板；跨網域、同源但不到一半的 iframe 不啟動', async () => {
+  const env = makeEnv({ gmStore: known(), iframe: 'same-large' });
+  assert.deepEqual(env.by('wrt-init'), [{ known: true, reason: null, insert: true }], '和輸入框翻譯接上「插入」');
+  await settle(env);
+  assert.equal(env.requests.length, 0);
+  const el = byId(env, 'in');
+  focusType(env, el, '我想約明天開會');
+  assert.equal(altW(env, el).defaultPrevented, true);
+  assert.ok(shown(env), '面板出現');
+  assert.equal(settingsReqs(env).length, 1);
+  for (const iframe of [true, 'same-small']) {
+    const f = makeEnv({ gmStore: known(), iframe });
+    assert.deepEqual(f.by('wrt-init'), [], String(iframe));
+    assert.equal(f.reads.settingsCache || 0, 0);
+    assert.equal(f.requests.length, 0);
+  }
 });
 
 test('叫出（快照知道）：Alt+W 攔下、面板馬上出現（closed shadow root、all:initial、焦點進草稿），焦點輸入框的值放進草稿；同時讀一次最新設定', async () => {

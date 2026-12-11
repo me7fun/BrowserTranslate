@@ -333,7 +333,10 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
   const loc = { href, origin: u.origin, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
   const env = { rafq: [], at: () => [] };
   const win = makeTarget({ innerHeight: 800, innerWidth: 1200 });
-  win.top = iframe ? {} : win;
+  // iframe：true＝跨網域框架（讀不到最上層）；'same-large'／'same-small'＝和最上層同源、佔最上層 1200×800 視窗一半以上／不到一半（A126）
+  win.top = !iframe ? win : (iframe === 'same-large' || iframe === 'same-small')
+    ? { location: { origin: u.origin }, innerWidth: 1200, innerHeight: 800, postMessage() {}, document: { documentElement: { getAttribute: () => null } } } : {};
+  if (iframe === 'same-small') { win.innerWidth = 300; win.innerHeight = 150; }
   win.self = win;
   win.open = () => null;
   win.getSelection = () => ({ isCollapsed: true, rangeCount: 0, toString: () => '' });
@@ -515,12 +518,25 @@ test('閒置：模組啟動、只聽 pointermove／popstate／fullscreenchange�
   assert.deepEqual(env.by('img-error'), []);
 });
 
-test('設定頁與 iframe：不啟動圖片翻譯', () => {
+test('設定頁、跨網域 iframe、同源但不到最上層一半的 iframe：不啟動圖片翻譯', () => {
   const s = makeEnv({ href: `${ORIGIN}/settings`, gmStore: paired() });
   assert.deepEqual(s.by('img-init'), []);
-  const f = makeEnv({ gmStore: paired(), iframe: true });
-  assert.deepEqual(f.by('img-init'), [], '只在最上層視窗（修訂 11）');
-  assert.ok(!f.win.ls.some((l) => l.type === 'pointermove'));
+  for (const iframe of [true, 'same-small']) {
+    const f = makeEnv({ gmStore: paired(), iframe });
+    assert.deepEqual(f.by('img-init'), [], `${iframe}：最上層視窗與同源大框架以外不啟動（修訂 11、A126）`);
+    assert.ok(!f.win.ls.some((l) => l.type === 'pointermove'));
+    assert.equal(f.requests.length, 0);
+  }
+});
+
+test('A126 同源而且佔最上層一半以上的 iframe：圖片翻譯照常啟動——移到圖上出「譯」按鈕；閒置 0 請求', async () => {
+  const env = makeEnv({ gmStore: paired(), iframe: 'same-large' });
+  assert.equal(env.by('img-init').length, 1);
+  hover(env, addImg(env));
+  assert.ok(shown(btn(env)), '出按鈕');
+  await settle(env);
+  assert.equal(env.requests.length, 0);
+  assert.equal(env.reads.token || 0, 0);
 });
 
 test('找圖：一般 <img> 出紫色按鈕（右上角）；太小、SVG、還沒載完、data: 網址、看不到的都不出；拖曳選取中不出', () => {

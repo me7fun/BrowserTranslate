@@ -264,7 +264,10 @@ function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = ar
   const loc = { href, origin: u.origin, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
   const env = { sel: COLLAPSED };
   const win = makeTarget({ fetch: pageFetch, innerHeight: 800, innerWidth: 1200 });
-  win.top = iframe ? {} : win;
+  // iframe：true＝跨網域框架（讀不到最上層）；'same-large'／'same-small'＝和最上層同源、佔最上層 1200×800 視窗一半以上／不到一半（A126）
+  win.top = !iframe ? win : (iframe === 'same-large' || iframe === 'same-small')
+    ? { location: { origin: u.origin }, innerWidth: 1200, innerHeight: 800, postMessage() {}, document: { documentElement: { getAttribute: () => null } } } : {};
+  if (iframe === 'same-small') { win.innerWidth = 300; win.innerHeight = 150; }
   win.self = win;
   win.open = () => null;
   win.getSelection = () => env.sel;
@@ -504,13 +507,36 @@ test('閒置：從 bootLoader 進入，反白模組有啟動、聽事件；0 請
   assert.equal(env.clock.timers.size, 0);
 });
 
-test('設定頁與 iframe：不啟動反白模組', () => {
+test('設定頁、跨網域 iframe、同源但不到最上層一半的 iframe：不啟動反白模組（0 監聽、0 讀設定快照、0 請求）', () => {
   const s = makeEnv({ href: 'http://127.0.0.1:9123/settings', gmStore: paired(), page: null });
   assert.deepEqual(s.by('sel-init'), []);
   assert.equal(s.win.count('mouseup'), 0);
-  const f = makeEnv({ gmStore: paired(), iframe: true });
-  assert.deepEqual(f.by('sel-init'), []);
-  assert.equal(f.win.count('mouseup'), 0);
+  for (const iframe of [true, 'same-small']) {
+    const f = makeEnv({ gmStore: paired(), iframe });
+    assert.deepEqual(f.by('sel-init'), [], String(iframe));
+    assert.equal(f.win.count('mouseup'), 0);
+    assert.equal(f.reads.settingsCache || 0, 0);
+    assert.equal(f.requests.length, 0);
+  }
+});
+
+test('A126 同源而且佔最上層一半以上的 iframe（fancybox 詳細頁）：反白模組照常啟動——選取出圖示、點之前 0 請求、點了才讀設定再送選取文字；沒有懸浮球', async () => {
+  const env = makeEnv({ gmStore: paired(), iframe: 'same-large' });
+  assert.equal(env.by('sel-init').length, 1);
+  assert.deepEqual(env.by('loader-boot').map((b) => b.mode), ['builtin']);
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  assert.ok(iconShown(env), '出圖示');
+  await settle(env);
+  assert.equal(env.requests.length, 0, '點之前 0 請求');
+  assert.equal(env.reads.token || 0, 0, '點之前通行碼讀 0 次');
+  clickIcon(env);
+  const sr = settingsReqs(env);
+  assert.equal(sr.length, 1, '點了才讀設定');
+  reply(sr[0], 200, SETTINGS());
+  await settle(env);
+  assert.equal(selReqs(env).length, 1);
+  assert.equal(selReqs(env)[0].body.text, 'bank');
+  assert.equal(env.dom.document.getElementById('yakuru-ball'), null, '框架裡沒有懸浮球');
 });
 
 test('click（預設）：選取只出圖示（點之前 0 請求、通行碼讀 0 次）；點圖示才讀設定、再送選取文字與段落；單字的呈現', async () => {

@@ -29,13 +29,22 @@ const hmac = (key, text) => crypto.createHmac('sha256', key).update(text, 'utf8'
 // 函式裡要是引用了腳本其他地方的名字，這裡直接 ReferenceError
 // ---------------------------------------------------------------------------
 
-function cleanRig({ size = { w: 300, h: 150 }, readyState = 'complete', ancestors = [TOP_ORIGIN], store = {}, realTop = null } = {}) {
+// A126：origin＝框架自己的 location.origin；topOrigin＝最上層的 location.origin 讀得到時的值（'throw'＝跨網域：一讀就丟 SecurityError；
+// 省略＝和以前一樣最上層沒有 location，讀了也是丟例外）；topSize＝最上層的視窗大小
+function cleanRig({ size = { w: 300, h: 150 }, readyState = 'complete', ancestors = [TOP_ORIGIN], store = {}, realTop = null, origin, topOrigin, topSize = { w: 1200, h: 800 } } = {}) {
   const posted = [];
   const top = { postMessage: (data, to) => posted.push({ data: JSON.parse(JSON.stringify(data)), to }) };
+  if (topOrigin === 'throw') {
+    Object.defineProperty(top, 'location', { get() { throw new Error('SecurityError: cross-origin'); } });
+  } else if (topOrigin !== undefined) {
+    top.location = { origin: topOrigin };
+    top.innerWidth = topSize.w;
+    top.innerHeight = topSize.h;
+  }
   const win = { top, innerWidth: size.w, innerHeight: size.h };
   const ctx = vm.createContext({
     window: win,
-    location: { ancestorOrigins: ancestors },
+    location: { ancestorOrigins: ancestors, ...(origin === undefined ? {} : { origin }) },
     document: { readyState },
     Date: class extends Date { static now() { return NOW; } },
   });
@@ -65,7 +74,7 @@ const RUNNERS = {
   builtin: (rig) => vm.runInContext(`(${us.frameBootMain.toString()})`, rig.ctx)(rig.host, vm.runInContext(`(${us.frameProto.toString()})`, rig.ctx)()),
 };
 const liveSession = (patch = {}) => JSON.stringify({ origin: TOP_ORIGIN, on: true, mode: 'dual', seq: 1, ts: NOW, ...patch });
-const HELLO = { imtLite: 'frame-hello', v: 1, caps: ['caps'] };
+const HELLO = { imtLite: 'frame-hello', v: 1, caps: ['caps', 'toggle'] };
 
 for (const [mode, run] of Object.entries(RUNNERS)) {
   test(`框架啟動流程（${mode}）在乾淨環境可執行：啟動就打招呼、ping 再打一次、sid 對得上開著的紀錄才 boot（只一次）；事件與計時器全部經 host`, () => {
@@ -203,6 +212,98 @@ for (const [mode, run] of Object.entries(RUNNERS)) {
     spoof.message({ imtLite: 'frame-ping', v: 1, caps: ['caps'] }, { postMessage() {} });
     spoof.message({ imtLite: 'frame-sid', v: 1, sid: SID, n: 1 });
     assert.deepEqual(spoof.boots.map((b) => b.caps), [[]]);
+  });
+}
+
+// A126：同源大框架（和最上層同源、佔最上層視窗一半以上）不等 sid 就啟動，sid 交 FRAME_NULL_SID（舊版內層也收得下、只會待命）
+const NULL_SID = '0'.repeat(32);
+const LARGE_BOOT = { sid: NULL_SID, n: 1, origin: TOP_ORIGIN, large: true, caps: [] };
+for (const [mode, run] of Object.entries(RUNNERS)) {
+  test(`A126 框架啟動流程（${mode}）同源大框架：一開始就夠大 → 打完招呼直接啟動（沒有工作階段）；之後最上層的 sid、resize 都不再啟動第二次，ping 照樣回`, () => {
+    const rig = cleanRig({ origin: TOP_ORIGIN, topOrigin: TOP_ORIGIN, size: { w: 1200, h: 800 }, store: { [`webFrameSess:${SID}`]: liveSession() } });
+    run(rig);
+    assert.deepEqual(rig.posted, [{ data: HELLO, to: '*' }], '照樣先打招呼（最上層正在翻就會回 sid，由內層接手跟著翻）');
+    assert.deepEqual(rig.boots, [LARGE_BOOT]);
+    assert.equal(rig.timers.size, 0);
+    rig.message({ imtLite: 'frame-sid', v: 1, sid: SID, n: 2 });
+    assert.equal(rig.boots.length, 1, '已啟動：最上層的 sid 由內層自己接（這裡不再啟動）');
+    rig.fire('resize', {});
+    assert.equal(rig.timers.size, 0, '已啟動、沒欠招呼：resize 不排計時器');
+    rig.message({ imtLite: 'frame-ping', v: 1 });
+    assert.equal(rig.posted.length, 2);
+    assert.deepEqual(rig.diags, []);
+    // 剛好一半也算；窄長的側欄（高度超過最上層）不算
+    const half = cleanRig({ origin: TOP_ORIGIN, topOrigin: TOP_ORIGIN, size: { w: 600, h: 800 } });
+    run(half);
+    assert.deepEqual(half.boots, [LARGE_BOOT]);
+    const rail = cleanRig({ origin: TOP_ORIGIN, topOrigin: TOP_ORIGIN, size: { w: 300, h: 5000 } });
+    run(rail);
+    assert.deepEqual(rail.boots, []);
+  });
+
+  test(`A126 框架啟動流程（${mode}）同源但還小：不啟動、不讀儲存；放大（resize，沿用 250ms 防抖）到一半以上才啟動；還不夠大只是計時器跑空`, () => {
+    const store = {};
+    const reads = [];
+    const rig = cleanRig({ origin: TOP_ORIGIN, topOrigin: TOP_ORIGIN, size: { w: 300, h: 150 }, store });
+    const get = rig.host.safeGet;
+    rig.host.safeGet = (k, d) => { reads.push(k); return get(k, d); };
+    run(rig);
+    assert.deepEqual(rig.boots, []);
+    assert.equal(rig.timers.size, 0);
+    // fancybox 動畫：先放大到一點點，再放到滿
+    rig.win.innerWidth = 500; rig.win.innerHeight = 400;
+    rig.fire('resize', {});
+    assert.equal(rig.timers.size, 1);
+    assert.deepEqual([...rig.timers.values()].map((t) => t.ms), [250], '沿用既有的防抖（不另外新增時間常數）');
+    rig.runTimers();
+    assert.deepEqual(rig.boots, [], '500×400 還不到 1200×800 的一半');
+    rig.win.innerWidth = 1100; rig.win.innerHeight = 700;
+    rig.fire('resize', {});
+    rig.fire('resize', {});
+    assert.equal(rig.timers.size, 1, '連續 resize 只留一個計時器');
+    rig.runTimers();
+    assert.deepEqual(rig.boots, [LARGE_BOOT]);
+    rig.fire('resize', {});
+    assert.equal(rig.timers.size, 0, '已啟動：不再處理');
+    assert.deepEqual(reads, [], '大框架啟動不讀 GM 儲存（設定、通行碼都留給內層照自己的規則讀）');
+  });
+
+  test(`A126 框架啟動流程（${mode}）還沒排版（0×0、載入中）：載入完量一次，夠大就啟動`, () => {
+    const rig = cleanRig({ origin: TOP_ORIGIN, topOrigin: TOP_ORIGIN, size: { w: 0, h: 0 }, readyState: 'loading' });
+    run(rig);
+    assert.deepEqual(rig.boots, []);
+    assert.deepEqual(rig.regs.map((r) => r.type), ['message', 'load', 'resize']);
+    rig.win.innerWidth = 1200; rig.win.innerHeight = 800;
+    rig.fire('load', {});
+    assert.deepEqual(rig.boots, [LARGE_BOOT]);
+    assert.equal(rig.posted.length, 1, '載入完補打招呼');
+  });
+
+  test(`A126 框架啟動流程（${mode}）跨網域、沙箱框架（origin 是 null）、讀不到最上層的：再大也不啟動、行為和以前一樣（沒欠招呼的 resize 不排計時器）`, () => {
+    for (const opts of [
+      { origin: 'https://ads.example', topOrigin: 'throw' },
+      { origin: 'https://ads.example', topOrigin: TOP_ORIGIN },
+      { origin: 'null', topOrigin: TOP_ORIGIN },
+      { origin: TOP_ORIGIN, topOrigin: 'throw' },
+      { origin: TOP_ORIGIN },
+      {},
+    ]) {
+      const rig = cleanRig({ ...opts, size: { w: 1200, h: 800 } });
+      run(rig);
+      assert.deepEqual(rig.boots, [], JSON.stringify(opts));
+      assert.equal(rig.posted.length, 1, '招呼照打');
+      rig.win.innerWidth = 1300;
+      rig.fire('resize', {});
+      assert.equal(rig.timers.size, 0, `${JSON.stringify(opts)}：沒欠招呼的 resize 不排計時器`);
+      assert.deepEqual(rig.diags, []);
+    }
+  });
+
+  test(`A126 框架啟動流程（${mode}）沙箱裡的 window.top 讀不到、外殼給的 host.realTop 讀得到：照樣認得同源大框架`, () => {
+    const realTop = { postMessage() {}, location: { origin: TOP_ORIGIN }, innerWidth: 1200, innerHeight: 800 };
+    const rig = cleanRig({ origin: TOP_ORIGIN, topOrigin: 'throw', realTop, size: { w: 1200, h: 800 } });
+    run(rig);
+    assert.deepEqual(rig.boots, [LARGE_BOOT]);
   });
 }
 
@@ -487,14 +588,16 @@ test('協定相容：0.15.18 的解析器收下新版帶 caps 的每一種訊息
   const old = oldFrameTools();
   // (d) 新版送出的每則訊息 v 都是 1（永遠不升號）
   const fresh = [us.frameMsg('hello'), us.frameMsg('ping'), us.frameMsg('sid', SID, 4)];
-  for (const m of fresh) {
+  for (const m of [...fresh, us.frameMsg('toggle', SID)]) {
     assert.equal(m.v, 1);
-    assert.deepEqual(m.caps, ['caps']);
+    assert.deepEqual(m.caps, ['caps', 'toggle']);
   }
   // 舊解析器（只看 v／imtLite／sid／n）：多的 caps 被忽略
   assert.deepEqual(plain(fresh.map((m) => old.frameMsgOf(m))), [{ type: 'hello' }, { type: 'ping' }, { type: 'sid', sid: SID, n: 4 }]);
   // 舊解析器對 v 不是 1 的一律丟棄——所以新能力放 caps、不放 v
   assert.equal(old.frameMsgOf({ ...us.frameMsg('hello'), v: 2 }), null);
+  // A126 新訊息 frame-toggle（同源大框架裡按 Alt+A）：舊解析器不認得 → null（安全忽略，不報錯）
+  assert.equal(old.frameMsgOf(plain(us.frameMsg('toggle', SID))), null);
   // 新解析器收舊訊息：照樣合格，對方的能力是空的（只會基線）
   const legacy = [old.frameMsg('hello'), old.frameMsg('ping'), old.frameMsg('sid', SID, 4)];
   assert.deepEqual(plain(legacy), [{ imtLite: 'frame-hello', v: 1 }, { imtLite: 'frame-ping', v: 1 }, { imtLite: 'frame-sid', v: 1, sid: SID, n: 4 }]);
@@ -589,7 +692,9 @@ test('外殼雜湊與 SHELL_VERSION：標記範圍的程式有改就要加一、
   const neededOf = (src) => Number(/^const SHELL_NEEDED = (\d+);/m.exec(src)[1]);
   const edits = [
     (s) => mustReplace(s, "    if (m.type === 'ping') { hello(); return; }", "    if (m.type === 'ping') { host.diag('frame-ping', { owed }); hello(); return; }"),
-    (s) => mustReplace(s, "  const FRAME_CAPS = ['caps'];", "  const FRAME_CAPS = ['caps', 'ack'];"),
+    (s) => mustReplace(s, "  const FRAME_CAPS = ['caps', 'toggle'];", "  const FRAME_CAPS = ['caps', 'toggle', 'ack'];"),
+    (s) => mustReplace(s, '  const FRAME_LARGE_RATIO = 0.5;', '  const FRAME_LARGE_RATIO = 0.6;'),
+    (s) => mustReplace(s, 'function startFrameExtras(diag, host, web) {', 'function startFrameExtras(diag, host, web) {\n  void 0;'),
     (s) => mustReplace(s, 'const FRAME_RESIZE_MS = 250;', 'const FRAME_RESIZE_MS = 300;'),
     (s) => mustReplace(mustReplace(s, `// @version      ${us.VERSION}`, '// @version      0.15.99'), `const VERSION = '${us.VERSION}';`, "const VERSION = '0.15.110';"),
     (s) => mustReplace(s, 'const LOADER_TUNING = null;', 'const LOADER_TUNING = { checkGapMs: 120000 };'),

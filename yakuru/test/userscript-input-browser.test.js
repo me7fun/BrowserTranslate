@@ -321,7 +321,10 @@ function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = field
   const loc = { href, origin: u.origin, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
   const env = { execMode };
   const win = makeTarget({ fetch: pageFetch, innerHeight: 800, innerWidth: 1200 });
-  win.top = iframe ? {} : win;
+  // iframe：true＝跨網域框架（讀不到最上層）；'same-large'／'same-small'＝和最上層同源、佔最上層 1200×800 視窗一半以上／不到一半（A126）
+  win.top = !iframe ? win : (iframe === 'same-large' || iframe === 'same-small')
+    ? { location: { origin: u.origin }, innerWidth: 1200, innerHeight: 800, postMessage() {}, document: { documentElement: { getAttribute: () => null } } } : {};
+  if (iframe === 'same-small') { win.innerWidth = 300; win.innerHeight = 150; }
   win.self = win;
   win.open = () => null;
   win.getSelection = () => ({ isCollapsed: true, rangeCount: 0, toString: () => '' });
@@ -527,11 +530,27 @@ test('閒置：從 bootLoader 進入，輸入框模組有啟動、聽事件；0 
   cleanRun(env);
 });
 
-test('設定頁與 iframe：不啟動輸入框模組', () => {
+test('設定頁、跨網域 iframe、同源但不到最上層一半的 iframe：不啟動輸入框模組', () => {
   const s = makeEnv({ href: 'http://127.0.0.1:9123/settings', gmStore: paired(), page: null });
   assert.deepEqual(s.by('inp-init'), []);
-  const f = makeEnv({ gmStore: known(), iframe: true });
-  assert.deepEqual(f.by('inp-init'), []);
+  for (const iframe of [true, 'same-small']) {
+    const f = makeEnv({ gmStore: known(), iframe });
+    assert.deepEqual(f.by('inp-init'), [], String(iframe));
+    assert.equal(f.reads.settingsCache || 0, 0);
+    assert.equal(f.requests.length, 0);
+  }
+});
+
+test('A126 同源而且佔最上層一半以上的 iframe：輸入框模組照常啟動——Alt+I 攔下、讀設定再送輸入框的文字', async () => {
+  const env = makeEnv({ gmStore: known(), iframe: 'same-large' });
+  assert.equal(env.by('inp-init').length, 1);
+  await settle(env);
+  assert.equal(env.requests.length, 0, '閒置 0 請求');
+  const el = byId(env, 'in');
+  focusType(env, el, '你好嗎');
+  assert.equal(altI(env, el).defaultPrevented, true);
+  const post = await toPost(env, SETTINGS());
+  assert.ok(post, '送出輸入框的文字');
 });
 
 test('Alt+I 主流程：preventDefault、讀設定再送輸入框的文字（目標語言用 input.targetLang）；主路徑寫回：選取整段＋insertText、提示「按 Ctrl+Z 復原」約 2 秒', async () => {

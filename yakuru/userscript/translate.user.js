@@ -3948,7 +3948,8 @@ function createPageBudget(opts) {
 //   FRAME_RESIZE_MS＝框架視窗變大後等多久補打招呼（連續 resize 只打一次）
 const {
   FRAME_SESS_PREFIX, FRAME_MAX, FRAME_MIN_PX, FRAME_STALE_MS, FRAME_RESIZE_MS, FRAME_SID_RE, FRAME_CAPS,
-  isFrameSid, isFrameSlot, frameSessKey, frameSizeOk, frameCapsOf, frameCapsHas, frameMsg, frameMsgOf,
+  FRAME_LARGE_RATIO, FRAME_NULL_SID,
+  isFrameSid, isFrameSlot, frameSessKey, frameSizeOk, frameAreaOk, frameCapsOf, frameCapsHas, frameMsg, frameMsgOf,
   parseFrameSession, frameSessionLive, frameTopOrigin,
 } = frameProto();
 const FRAME_STAT_PREFIX = 'webFrameStat:';     // ＋sid＋':'＋序號 → JSON { id, st, code, used, ts }（框架寫；最上層只清）
@@ -3964,6 +3965,25 @@ const FRAME_INDEX_MAX = 40;
 const FRAME_STATES = ['on', 'paused', 'halted', 'error', 'off'];
 
 function frameStatKey(sid, n) { return `${FRAME_STAT_PREFIX}${sid}:${n}`; }
+
+// ---- 同源大框架裡按 Alt+A（A126；plans/yakuru-frame-features.md「Codex 計畫審查後的修訂」2）----
+// 焦點在框架裡時按鍵到不了最上層：框架用 frame-toggle 訊息轉給最上層，最上層照自己的 Alt+A 開始／還原整頁翻譯
+// （框架再照既有的 sid 流程跟著翻）。訊息網頁也發得出來，所以另外要一張網頁偽造不了的憑證：
+//   最上層啟動時產生 topId（只在最上層腳本的記憶體裡），有同源框架來打招呼時才寫到 <html> 的 FRAME_TOP_ATTR 給框架讀（只是識別、不是祕密；
+//   沒有這個標記＝最上層是舊版或沒在聽，框架就不攔 Alt+A）。框架按下時把 { nonce, topId, frameHref } 寫到 GM 儲存的
+//   FRAME_TOGGLE_PREFIX＋topId（只有腳本寫得到），再把 nonce 送給最上層。最上層核對：topId 是自己記憶體裡的、nonce 相同、
+//   frameHref 是送訊息那個框架現在的網址、nonce 沒用過；通過就清掉這筆並切換。別的分頁的框架寫的 topId 不同，一律不認；
+//   網頁把 <html> 的標記改成別的 id，框架就寫到別的鍵，最上層照自己記憶體裡的讀不到，也不認
+const FRAME_TOGGLE_PREFIX = 'webFrameToggle:';  // ＋topId → JSON { nonce, topId, frameHref }（框架寫；最上層讀、用過就清）
+const FRAME_TOP_ATTR = 'data-yakuru-top';        // 最上層 <html> 上的 topId
+const FRAME_TOGGLE_SEEN_MAX = 32;                // 最上層記住最近幾個收過的 nonce（重放的一律不認）
+
+// 框架憑證（GM 儲存的原值）→ { nonce, topId, frameHref }；格式不對（含被清成空字串）回 null
+function parseFrameToggle(raw) {
+  const o = storedObjectOf(raw);
+  if (!o || !isFrameSid(o.nonce) || !isFrameSid(o.topId) || typeof o.frameHref !== 'string' || o.frameHref === '') return null;
+  return { nonce: o.nonce, topId: o.topId, frameHref: o.frameHref };
+}
 
 // ---- 框架握手協定（frameProto）----
 // 這個函式完全自足：函式裡不引用外面的任何名字（常數、工具都寫在裡面）。它的原始碼會連同 frameBootMain 原樣發佈成
@@ -3984,8 +4004,15 @@ function frameProto() {
   const FRAME_STALE_MS = 2 * 60 * 1000;
   const FRAME_RESIZE_MS = 250;
   const FRAME_SID_RE = /^[0-9a-f]{32}$/;
-  // 這一版會的選配能力。'caps'＝看得懂 caps 欄位本身（目前唯一的一項；之後的新能力加在這裡）
-  const FRAME_CAPS = ['caps'];
+  // 這一版會的選配能力。'caps'＝看得懂 caps 欄位本身；'toggle'＝看得懂 frame-toggle（同源大框架裡按 Alt+A 轉給最上層）。
+  // 之後的新能力加在這裡
+  const FRAME_CAPS = ['caps', 'toggle'];
+  // 同源而且佔最上層視窗面積這麼大以上的框架（fancybox 這類詳細頁）：不必等最上層翻譯就啟動，反白、圖片、輸入框、寫作、Alt+A 都能用。
+  // 一半＝使用者定的產品規則（A126，2026-12-11），不是調出來的數字
+  const FRAME_LARGE_RATIO = 0.5;
+  // 大框架不帶工作階段啟動時交給內層的 sid：格式合格（舊版內層照樣收），但最上層不會產生、儲存裡也不會有這筆紀錄，
+  // 內層跟著它只會讀到「沒開」而待命，之後照常收最上層送來的真 sid
+  const FRAME_NULL_SID = '0'.repeat(32);
   const FRAME_CAP_RE = /^[a-z0-9-]{1,24}$/;
   const FRAME_CAPS_MAX = 16;
   const ORIGIN_RE = /^https?:\/\/[^\s/?#@\\]+$/;
@@ -4006,6 +4033,12 @@ function frameProto() {
   function isFrameSlot(n) { return Number.isInteger(n) && n >= 1 && n <= FRAME_MAX; }
   function frameSessKey(sid) { return FRAME_SESS_PREFIX + sid; }
   function frameSizeOk(w, h) { return Number(w) >= FRAME_MIN_PX && Number(h) >= FRAME_MIN_PX; }
+  // 框架視窗（fw×fh）佔最上層視窗（tw×th）的面積達 FRAME_LARGE_RATIO：寬高各自先夾到最上層的大小（又窄又長的側欄不會因為很長就算大）
+  function frameAreaOk(fw, fh, tw, th) {
+    const v = [fw, fh, tw, th].map(Number);
+    if (!v.every((x) => Number.isFinite(x) && x > 0) || !frameSizeOk(v[0], v[1])) return false;
+    return Math.min(v[0], v[2]) * Math.min(v[1], v[3]) >= v[2] * v[3] * FRAME_LARGE_RATIO;
+  }
 
   // 對方宣告的選配能力 → 乾淨的字串陣列（最多 16 項、每項 1–24 個小寫英數或連字號、不重複）；格式不對的略過
   function frameCapsOf(v) {
@@ -4020,15 +4053,17 @@ function frameProto() {
   // 對方有沒有宣告過這項能力（list＝目前為止從對方訊息收到的 caps）
   function frameCapsHas(list, name) { return Array.isArray(list) && list.indexOf(name) !== -1; }
 
-  // 要送的訊息：type＝'hello'（框架 → 最上層）｜'ping'（最上層 → 框架：請再打一次招呼）｜'sid'（最上層 → 框架）
+  // 要送的訊息：type＝'hello'（框架 → 最上層）｜'ping'（最上層 → 框架：請再打一次招呼）｜'sid'（最上層 → 框架）｜
+  // 'toggle'（同源大框架 → 最上層：使用者在框架裡按了 Alt+A；第二個參數是這次的一次性號碼，憑證另外寫在 GM 儲存）
   function frameMsg(type, sid, n) {
     const m = { imtLite: `frame-${type}`, v: 1 };
     if (type === 'sid') { m.sid = sid; m.n = n; }
+    if (type === 'toggle') m.nonce = sid;
     m.caps = FRAME_CAPS.slice();
     return m;
   }
 
-  // 收到的訊息內容 → { type: 'hello' | 'ping', caps } 或 { type: 'sid', sid, n, caps }；不是我們的格式回 null。
+  // 收到的訊息內容 → { type: 'hello' | 'ping', caps }、{ type: 'sid', sid, n, caps } 或 { type: 'toggle', nonce, caps }；不是我們的格式回 null。
   // caps 沒帶（舊版）或格式不對＝空陣列，照樣算合格的訊息
   function frameMsgOf(data) {
     if (!isObj(data) || data.v !== 1) return null;
@@ -4037,6 +4072,7 @@ function frameProto() {
     if (tag === 'frame-hello') return { type: 'hello', caps };
     if (tag === 'frame-ping') return { type: 'ping', caps };
     if (tag === 'frame-sid' && isFrameSid(data.sid) && isFrameSlot(data.n)) return { type: 'sid', sid: data.sid, n: data.n, caps };
+    if (tag === 'frame-toggle' && isFrameSid(data.nonce)) return { type: 'toggle', nonce: data.nonce, caps };
     return null;
   }
 
@@ -4064,8 +4100,9 @@ function frameProto() {
 
   return {
     FRAME_SESS_PREFIX, FRAME_MAX, FRAME_MIN_PX, FRAME_STALE_MS, FRAME_RESIZE_MS, FRAME_SID_RE, FRAME_CAPS,
-    isFrameSid, isFrameSlot, frameSessKey, frameSizeOk, frameCapsOf, frameCapsHas, frameMsg, frameMsgOf,
-    parseFrameSession, frameSessionLive, frameTopOrigin,
+    FRAME_LARGE_RATIO, FRAME_NULL_SID,
+    isFrameSid, isFrameSlot, frameSessKey, frameSizeOk, frameAreaOk, frameCapsOf, frameCapsHas, frameMsg, frameMsgOf,
+    parseFrameSession, frameSessionLive, frameTopOrigin, isWebOrigin,
   };
 }
 
@@ -5885,6 +5922,11 @@ const pure = {
   FRAME_LATE_MS,
   FRAME_RESIZE_MS,
   FRAME_CAPS,
+  FRAME_LARGE_RATIO,
+  FRAME_NULL_SID,
+  FRAME_TOGGLE_PREFIX,
+  FRAME_TOP_ATTR,
+  frameAreaOk,
   frameCapsOf,
   frameCapsHas,
   FRAME_SID_RESEND_MS,
@@ -5901,6 +5943,7 @@ const pure = {
   frameSessionLive,
   frameTopOrigin,
   parseFrameStat,
+  parseFrameToggle,
   frameIndexSplit,
   clampBallPercent,
   ballTopPx,
@@ -6123,6 +6166,9 @@ const IMAGE_HOST_ID = 'yakuru-image';
 // 啟動之後的事（跟著紀錄開始／還原）都在內層；這裡只繼續回應「再打一次招呼」。
 // 該打招呼的時候（啟動、載入完、最上層來 ping）視窗太小就先欠著（owed），之後變成合格尺寸（resize）補打一次；
 // 沒欠的（已經打過、已啟動）resize 不重送，還是太小的不排計時器。
+// 同源大框架（A126：和最上層同源、佔最上層視窗一半以上，例如 fancybox 詳細頁）不等 sid：啟動、載入完、視窗變大（同一個 resize 防抖）
+// 時量一次，夠大就直接啟動內層（sid 交 FRAME_NULL_SID＝沒有工作階段，舊版內層也收得下，只會待命等真的 sid），讓反白、圖片、輸入框、
+// 寫作、Alt+A 在框架裡也能用。跨網域的框架讀最上層的 location 會丟例外＝不是同源，行為和以前一樣（resize 沒欠就直接返回）。
 //
 // 這個函式和 frameProto 一樣完全自足：只透過 host（外殼給的）與 proto（frameProto() 的回傳值）做事，不引用外面的任何名字。
 // 兩個函式的原始碼合起來就是「框架啟動片段」（frameBootSource），所以改這裡不用重裝腳本；外殼內建的退路也是直接呼叫這一個。
@@ -6133,8 +6179,21 @@ const IMAGE_HOST_ID = 'yakuru-image';
 // 這裡丟出去的例外會讓外殼把這一版片段隔離、改跑內建退路，所以只有「環境不給做」的地方才包 try（送訊息、讀頁面狀態）。
 function frameBootMain(host, proto) {
   const { frameMsg, frameMsgOf, frameSizeOk, frameTopOrigin, parseFrameSession, frameSessionLive, frameSessKey, FRAME_RESIZE_MS } = proto;
+  const { frameAreaOk, isWebOrigin, FRAME_NULL_SID } = proto;
   const top = window.top;
   const realTop = host.realTop || null;   // 訊息的來源和兩種最上層都比
+  // 同源的最上層視窗（兩種最上層都試）；跨網域、沙箱框架回 null
+  const sameTop = () => {
+    let mine = '';
+    try { mine = String(location.origin); } catch (_) { return null; }
+    if (!isWebOrigin(mine)) return null;
+    for (const t of [top, realTop]) {
+      if (!t) continue;
+      try { if (String(t.location.origin) === mine) return { win: t, origin: mine }; } catch (_) { /* 跨網域 */ }
+    }
+    return null;
+  };
+  const canLarge = !!sameTop();   // 跨網域的框架一開始就知道不會是大框架：resize 照舊只處理欠著的招呼
   let booted = false;
   let owed = false;          // 該打招呼卻因為太小沒打
   let resizeTimer = null;
@@ -6158,19 +6217,33 @@ function frameBootMain(host, proto) {
     booted = true;
     host.boot({ sid: m.sid, n: m.n, origin, caps: peerCaps.slice() });
   });
+  // 同源大框架：還沒啟動、現在夠大就直接啟動（沒有工作階段）
+  const tryLarge = () => {
+    if (booted || !canLarge) return;
+    const t = sameTop();
+    if (!t) return;
+    let big = false;
+    try { big = frameAreaOk(window.innerWidth, window.innerHeight, t.win.innerWidth, t.win.innerHeight); } catch (_) { big = false; }
+    if (!big) return;
+    booted = true;
+    host.boot({ sid: FRAME_NULL_SID, n: 1, origin: t.origin, large: true, caps: peerCaps.slice() });
+  };
   hello();
+  tryLarge();
   // 剛建立的框架可能還沒排版（寬高是 0）：載入完再打一次
   let ready = 'complete';
   try { ready = document.readyState; } catch (_) { ready = 'complete'; }
-  if (ready !== 'complete') host.on(window, 'load', () => hello(), { once: true });
-  // 一開始（或最上層來 ping 時）太小、之後才變大的框架（收合的區塊、晚排版的小工具）：補打一次
+  if (ready !== 'complete') host.on(window, 'load', () => { hello(); tryLarge(); }, { once: true });
+  // 一開始（或最上層來 ping 時）太小、之後才變大的框架（收合的區塊、晚排版的小工具）：補打一次。
+  // 還沒啟動的同源框架（fancybox 先建一個很小的框再放大）：同一個防抖之後再量一次夠不夠大
   host.on(window, 'resize', () => {
-    if (!owed) return;
+    if (!owed && (booted || !canLarge)) return;
     if (resizeTimer !== null) { host.clearTimer(resizeTimer); resizeTimer = null; }
     if (!frameSizeOk(window.innerWidth, window.innerHeight)) return;
     resizeTimer = host.timer(() => {
       resizeTimer = null;
       if (owed) hello();
+      tryLarge();
     }, FRAME_RESIZE_MS);
   });
 }
@@ -6872,14 +6945,21 @@ function publishFrameBoot(diag) {
 function startBrowser(loaderHost) {
   const host = loaderHost && typeof loaderHost === 'object' ? loaderHost : null;
   if (window.top !== window.self) {
-    // 框架裡：載入器交來工作階段（host.frame）才啟動，而且只啟動網頁翻譯（沒有懸浮球、快捷鍵、選單、反白、輸入框、寫作、圖片、字幕、設定頁）
+    // 框架裡：載入器交來工作階段（host.frame）才啟動，平常只有網頁翻譯（沒有懸浮球、快捷鍵、選單、反白、輸入框、寫作、圖片、字幕、設定頁）。
+    // 同源大框架（A126）另外啟動反白、輸入框、寫作、圖片與 Alt+A 轉送（startFrameExtras）；仍然沒有懸浮球、選單、字幕、設定頁
     const f = host && isObj(host.frame) ? host.frame : null;
     if (!f || !isFrameSid(f.sid) || !isFrameSlot(f.n) || !isWebOrigin(f.origin)) return;
     const fdiag = makeDiag();
+    let fweb = null;
     try {
-      startWebpage(fdiag, host, null);
+      fweb = startWebpage(fdiag, host, null);
     } catch (e) {
       fdiag('web-error', { where: 'start', message: errMsg(e) });
+    }
+    try {
+      startFrameExtras(fdiag, host, fweb);
+    } catch (e) {
+      fdiag('web-error', { where: 'frame-extras', message: errMsg(e) });
     }
     callHost(host, 'bootOk', VERSION);
     return;
@@ -6977,6 +7057,62 @@ function startBrowser(loaderHost) {
   }
   if (started) callHost(host, 'bootOk', VERSION);
   if (started && host && host.isOverride === true) publishFrameBoot(diag);
+}
+
+// 框架裡：同源的最上層視窗 { win, origin }；跨網域（讀最上層的 location 會丟 SecurityError）、沙箱框架（origin 是 'null'）回 null。
+// 腳本沙箱裡的 window.top 和 unsafeWindow.top 可能不是同一個物件：兩種都試
+function frameSameTop() {
+  let mine = '';
+  try { mine = String(location.origin); } catch (_) { return null; }
+  if (!isWebOrigin(mine)) return null;
+  const cands = [];
+  try { cands.push(window.top); } catch (_) { /* 忽略 */ }
+  try { if (typeof unsafeWindow !== 'undefined' && unsafeWindow) cands.push(unsafeWindow.top); } catch (_) { /* 忽略 */ }
+  for (const w of cands) {
+    if (!w || w === window) continue;
+    try { if (String(w.location.origin) === mine) return { win: w, origin: mine }; } catch (_) { /* 跨網域 */ }
+  }
+  return null;
+}
+
+// 框架裡：現在算不算大框架（同源、佔最上層視窗一半以上）
+function frameLargeNow() {
+  const t = frameSameTop();
+  if (!t) return false;
+  try { return frameAreaOk(window.innerWidth, window.innerHeight, t.win.innerWidth, t.win.innerHeight); } catch (_) { return false; }
+}
+
+// 框架裡：最上層 <html> 上的 topId（沒有、格式不對回 ''）
+function frameTopIdOf(t) {
+  try {
+    const v = t && t.win ? t.win.document.documentElement.getAttribute(FRAME_TOP_ATTR) : '';
+    return isFrameSid(v) ? v : '';
+  } catch (_) { return ''; }
+}
+
+// 同源大框架（A126：和最上層同源、佔最上層視窗一半以上）裡的附加功能：反白、輸入框、寫作、圖片，加上 Alt+A 轉給最上層。
+// 啟動當下就夠大 → 馬上啟動；同源但還小（最上層正在翻、靠 sid 啟動的小框）→ 在框架自己的視窗聽 resize，第一次夠大時啟動、之後不再聽。
+// 由大變小不收回（已啟動的功能只在使用者於框架裡操作時才連線）。跨網域的框架什麼都不做
+function startFrameExtras(diag, host, web) {
+  if (!frameSameTop()) return;
+  let done = false;
+  const go = () => {
+    done = true;
+    diag('web-frame', { large: true });
+    let inp = null;
+    try { startSelection(diag, host, web); } catch (e) { diag('sel-error', { where: 'start', message: errMsg(e) }); }
+    try { inp = startInput(diag, host); } catch (e) { inp = null; diag('inp-error', { where: 'start', message: errMsg(e) }); }
+    try { startWrite(diag, host, inp && inp.field ? inp.field : null); } catch (e) { diag('wrt-error', { where: 'start', message: errMsg(e) }); }
+    try { startImage(diag, host); } catch (e) { diag('img-error', { where: 'start', message: errMsg(e) }); }
+    if (web && typeof web.setFrameLarge === 'function') web.setFrameLarge();
+  };
+  if (frameLargeNow()) { go(); return; }
+  const onResize = () => {
+    if (done || !frameLargeNow()) return;
+    try { window.removeEventListener('resize', onResize); } catch (_) { /* 忽略 */ }
+    go();
+  };
+  window.addEventListener('resize', onResize);
 }
 
 // ---- 選單（GM_registerMenuCommand）：web 只有一般網頁才傳。選單文字註冊後改不了，
@@ -12355,6 +12491,14 @@ function startWebpage(diag, loaderHost, live) {
   const tf = { sid: '', seq: 0, on: false, timer: null, beatAt: 0, grants: [], warned: false };
   // 框架：跟著的工作階段。id＝佔住序號用的隨機值（空＝還沒佔）；st／code＝回報給最上層的狀態
   const fs = frame ? { sid: frame.sid, n: frame.n, origin: frame.origin, id: '', mode: 'dual', st: 'off', code: '', timer: null, following: false } : null;
+  // 同源大框架裡的 Alt+A（A126）。最上層：topId＝這一頁的識別（有同源框架打招呼才產生、寫到 <html>）；toggleWait＝等憑證傳到的
+  // frame-toggle [{ nonce, href }]；toggleSeen＝收過的 nonce（重放不認）。框架：frameKeyOn＝已經在聽 Alt+A（大框架才聽）
+  let topId = '';
+  let toggleWait = [];
+  const toggleSeen = [];
+  let toggleTimer = null;
+  let toggleStep = 0;
+  let frameKeyOn = false;
   let transport = null;
   let sender = null;
   const idleListeners = [];
@@ -16447,13 +16591,99 @@ function startWebpage(diag, loaderHost, live) {
     });
   }
 
-  // 框架打招呼：這一頁正在翻才回（沒在翻就不回，框架繼續睡）。來源一定要是這一頁底下的框架視窗
+  // 框架打招呼：這一頁正在翻才回（沒在翻就不回，框架繼續睡）。來源一定要是這一頁底下的框架視窗。
+  // 同源框架打招呼時順便在 <html> 標上 topId（框架裡按 Alt+A 要用；沒有同源框架的網頁不標）
   function onFrameHello(e) {
     if (frame || !e) return;
     const m = frameMsgOf(e.data);
-    if (!m || m.type !== 'hello') return;
+    if (!m) return;
+    if (m.type === 'toggle') { onFrameToggle(e, m); return; }
+    if (m.type !== 'hello') return;
+    if (isWebOrigin(e.origin) && e.origin === location.origin && frameAlive(e.source)) markTop();
     if (state !== 'on' || halted || !frameAlive(e.source)) return;
     frameGrant(e.source, e.origin, m.caps);
+  }
+
+  // 在 <html> 標上這一頁的 topId（第一次才產生）；網頁拿掉或改掉了就照記憶體裡的再標一次
+  function markTop() {
+    if (!topId) topId = randomHex();
+    try {
+      const el = doc.documentElement;
+      if (el && el.getAttribute(FRAME_TOP_ATTR) !== topId) el.setAttribute(FRAME_TOP_ATTR, topId);
+    } catch (_) { /* 忽略 */ }
+  }
+
+  // 直接放在這份文件裡的框架：量它的 <iframe> 佔不佔視窗一半以上；找不到元素的（框架裡的框架、shadow root 裡的）由框架自己量
+  function frameLargeEnough(src) {
+    let list = [];
+    try { list = doc.querySelectorAll('iframe'); } catch (_) { list = []; }
+    for (let i = 0; i < list.length; i++) {
+      let cw = null;
+      try { cw = list[i].contentWindow; } catch (_) { cw = null; }
+      if (cw !== src) continue;
+      const r = list[i].getBoundingClientRect();
+      return frameAreaOk(r.width, r.height, win.innerWidth, win.innerHeight);
+    }
+    return true;
+  }
+
+  // 同源大框架裡按了 Alt+A（frame-toggle）：來源是這一頁底下活著的同源框架、夠大、這個 nonce 沒收過，才去核對 GM 儲存裡的憑證。
+  // 憑證是框架剛寫的，傳到這裡可能慢一拍（見 GM 儲存跨框架慢一拍的坑）：讀不到就照交 sid 的重送間隔（FRAME_SID_RESEND_MS）再讀幾次，
+  // 整頁只有一個計時器；等的清單最多 FRAME_MAX 筆（網頁灌假訊息不會累積計時器）
+  function onFrameToggle(e, m) {
+    if (dead || !decision.active || !topId) return;
+    if (!isWebOrigin(e.origin) || e.origin !== location.origin || !frameAlive(e.source) || !frameLargeEnough(e.source)) {
+      diag('web-frame', { toggle: false, why: 'source' });
+      return;
+    }
+    if (toggleSeen.indexOf(m.nonce) !== -1) {
+      diag('web-frame', { toggle: false, why: 'replay' });
+      return;
+    }
+    toggleSeen.push(m.nonce);
+    if (toggleSeen.length > FRAME_TOGGLE_SEEN_MAX) toggleSeen.shift();
+    let href = '';
+    try { href = String(e.source.location.href); } catch (_) { return; }
+    toggleWait.push({ nonce: m.nonce, href });
+    if (toggleWait.length > FRAME_MAX) toggleWait.shift();
+    if (toggleCheck()) return;
+    // 新的一筆從頭排重讀
+    if (toggleTimer !== null) clearTimeout(toggleTimer);
+    toggleStep = 0;
+    toggleSchedule();
+  }
+
+  function toggleSchedule() {
+    const prev = toggleStep === 0 ? 0 : FRAME_SID_RESEND_MS[toggleStep - 1];
+    toggleTimer = setTimeout(g(() => {
+      toggleTimer = null;
+      toggleStep += 1;
+      if (toggleCheck()) return;
+      if (toggleStep < FRAME_SID_RESEND_MS.length) { toggleSchedule(); return; }
+      // 等不到：放棄這幾筆（憑證若之後才到、還在儲存裡，先清掉，不留給之後的重放）
+      const proof = parseFrameToggle(readStored(FRAME_TOGGLE_PREFIX + topId, ''));
+      if (proof && toggleWait.some((x) => x.nonce === proof.nonce)) clearStored(FRAME_TOGGLE_PREFIX + topId);
+      diag('web-frame', { toggle: false, why: 'no-proof', n: toggleWait.length });
+      toggleWait = [];
+      toggleStep = 0;
+    }, 'web-frame-toggle'), FRAME_SID_RESEND_MS[toggleStep] - prev);
+  }
+
+  // 讀一次憑證：對得上等著的某一筆 → 清掉憑證、清空等的清單、照最上層自己的 Alt+A 切換（回 true）
+  function toggleCheck() {
+    if (dead || !toggleWait.length) return false;
+    const key = FRAME_TOGGLE_PREFIX + topId;
+    const proof = parseFrameToggle(readStored(key, ''));
+    if (!proof || proof.topId !== topId) return false;
+    const it = toggleWait.find((x) => x.nonce === proof.nonce && x.href === proof.frameHref);
+    if (!it) return false;
+    clearStored(key);
+    toggleWait = [];
+    toggleStep = 0;
+    if (toggleTimer !== null) { clearTimeout(toggleTimer); toggleTimer = null; }
+    diag('web-frame', { toggle: true });
+    toggle('key');
+    return true;
   }
 
   // 請現有的框架（含框架裡的框架，最多 60 個、3 層）再打一次招呼
@@ -16613,12 +16843,41 @@ function startWebpage(diag, loaderHost, live) {
     frameFollow(m.sid, m.n, origin);
   }
 
+  // 同源大框架（startFrameExtras 判定夠大後呼叫）：開始聽 Alt+A，轉給最上層
+  function setFrameLarge() {
+    if (!fs || frameKeyOn) return;
+    frameKeyOn = true;
+    listen(idleListeners, win, 'keydown', onFrameKey, true);
+  }
+
+  // 框架裡按 Alt+A：條件同最上層的 Alt+A（使用者親手按、不連發、不在輸入框／寫作面板），另外要現在仍是同源大框架、
+  // 自己的網站沒被停用、最上層 <html> 有標 topId（沒有＝最上層是舊版或沒在聽：不攔，按鍵照瀏覽器原本的）。
+  // 憑證寫進 GM 儲存，再把同一個 nonce 只送給同源的最上層
+  function onFrameKey(e) {
+    if (dead || !e || e.isTrusted !== true || e.repeat === true) return;
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.code !== 'KeyA' && String(e.key || '').toLowerCase() !== 'a') return;
+    if (isWriteHost(e.target) || isWriteHost(doc.activeElement)) return;
+    if (isEditable(e.target) || isEditable(doc.activeElement)) return;
+    if (!frameLargeNow()) return;
+    if (!webSiteDecision(location.hostname, settingsCacheView(readStored(SETTINGS_CACHE_KEY, ''))).active) return;
+    const t = frameSameTop();
+    const id = frameTopIdOf(t);
+    if (!t || !id) return;
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+    const nonce = randomHex();
+    writeStored(FRAME_TOGGLE_PREFIX + id, toJson({ nonce, topId: id, frameHref: String(location.href) }));
+    try { t.win.postMessage(frameMsg('toggle', nonce), t.origin); } catch (_) { /* 忽略 */ }
+    diag('web-frame', { toggle: 'sent' });
+  }
+
   // ---- 啟動（閒置）：只讀快照、掛球、聽按鍵／全螢幕／視窗大小 ----
   diag('web-init', { ball: decision.showBall, reason: decision.reason, cache: readStored(SETTINGS_CACHE_KEY, '') !== '', frame: !!frame });
   if (frame) {
-    // 框架模式：只聽最上層的訊息、跟著工作階段；其餘（球、按鍵、自動翻譯）都不掛
+    // 框架模式：只聽最上層的訊息、跟著工作階段；其餘（球、自動翻譯）都不掛（同源大框架的 Alt+A 由 setFrameLarge 另外掛）。
+    // 同源大框架不帶工作階段啟動（FRAME_NULL_SID）：先待命，等最上層開始翻譯送 sid 來
     listen(idleListeners, win, 'message', onFrameSid);
-    g(() => frameFollow(frame.sid, frame.n, frame.origin), 'web-frame-start')();
+    if (frame.sid !== FRAME_NULL_SID) g(() => frameFollow(frame.sid, frame.n, frame.origin), 'web-frame-start')();
   } else if (decision.active || decision.showBall) {
     if (decision.active) {
       listen(idleListeners, win, 'message', onFrameHello);
@@ -16643,6 +16902,7 @@ function startWebpage(diag, loaderHost, live) {
     isDead: () => dead,
     state: () => state,
     setSitePlayerOpen: g(setSitePlayerOpen, 'web-site-player'),
+    setFrameLarge: g(setFrameLarge, 'web-frame-large'),
     sourceText: (node) => (dead ? null : sourceText(node)),
     hasOwned: () => !dead && owned.size > 0,
   };
