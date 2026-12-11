@@ -6428,42 +6428,93 @@ test('A128 元件判斷：compAvailable（裝好、手動放的、自訂路徑�
   for (const id of [...Object.values(tables.GATE_NEEDS).flat(), ...tables.GATE_PLAMO_MODELS]) assert.ok(componentsMod.COMPONENT_IDS.includes(id), id);
 });
 
-test('A128 renderCompGates：缺元件的功能整段變灰（class＋inert，不改也不送設定值）＋一行「去安裝」；不缺就恢復；PLaMo 只在伺服器有 PLaMo 時才提示；畫完重畫各下拉；「去安裝」記下要捲到的元件', () => {
+test('A128 renderCompGates：缺元件的功能變灰（class＋inert，不改也不送設定值；直播與圖片翻譯的總開關那一列除外）＋一行「去安裝」；不缺就恢復；PLaMo 只在伺服器有 PLaMo 時才提示；畫完重畫各下拉；「去安裝」記下要捲到的元件', () => {
   function R(comp, { plamoTasks = ['webpage'], settings = {} } = {}) {
     const nodes = {};
-    const node = (id) => (nodes[id] = nodes[id] || { id, hidden: true, inert: false, _cls: new Set(), get classList() { const s = this._cls; return { toggle: (c, on) => (on ? s.add(c) : s.delete(c)) }; } });
+    const node = (id) => (nodes[id] = nodes[id] || { id, hidden: true, inert: false, children: [], _cls: new Set(), get classList() { const s = this._cls; return { toggle: (c, on) => (on ? s.add(c) : s.delete(c)) }; } });
+    node('live-card').children = [node('row-live-enabled'), node('live-card-rest')];
+    node('img-card').children = [node('row-img-enabled'), node('img-card-rest')];
     const redraw = [];
     const env = {
       state: { comp, settings, meta: { plamoTasks }, haasStatus: null }, $: node, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
       renderModelOptions: () => redraw.push('models'), renderLiveModel: () => redraw.push('liveModel'), renderLiveAsr: () => redraw.push('liveAsr'),
     };
-    run({ fns: ['compAvailable', 'gateMissing', 'haasGateOff', 'setGated', 'renderCompGates', 'plamoTaskList'], vars: GATE_VARS, env }, 'renderCompGates()');
+    run({ fns: ['compAvailable', 'gateMissing', 'haasGateOff', 'setGated', 'setGatedRows', 'renderCompGates', 'plamoTaskList'], vars: GATE_VARS, env }, 'renderCompGates()');
     const gated = (id) => [nodes[id]._cls.has('imt-gated'), nodes[id].inert];
     return { nodes, gated, redraw };
   }
   const all = (status) => Object.fromEntries(componentsMod.COMPONENT_IDS.map((id) => [id, status]));
   let r = R(compList(all('missing')));
-  assert.deepEqual([r.nodes['live-comp-gate'].hidden, r.gated('live-card'), r.nodes['img-comp-gate'].hidden, r.gated('img-card')], [false, [true, true], false, [true, true]]);
+  assert.deepEqual([r.nodes['live-comp-gate'].hidden, r.gated('live-card-rest'), r.nodes['img-comp-gate'].hidden, r.gated('img-card-rest')], [false, [true, true], false, [true, true]]);
+  for (const id of ['live-card', 'row-live-enabled', 'img-card', 'row-img-enabled']) assert.deepEqual(r.gated(id), [false, false], `總開關按得到 ${id}`);
   assert.deepEqual([r.nodes['m-plamo-gate'].hidden, r.nodes['m-plamo-comp-gate'].hidden, r.gated('m-plamo-card'), r.gated('m-plamo-gl-card')], [false, false, [true, true], [true, true]]);
   assert.deepEqual(r.redraw, ['models', 'liveModel', 'liveAsr']);
   r = R(compList(all('missing')), { plamoTasks: [] });
   assert.deepEqual([r.nodes['m-plamo-gate'].hidden, r.gated('m-plamo-card')], [true, [false, false]], '舊伺服器沒有 PLaMo：不提示');
   r = R(compList(all('installed')));
   for (const id of ['live-comp-gate', 'img-comp-gate', 'm-plamo-gate', 'm-plamo-comp-gate']) assert.equal(r.nodes[id].hidden, true, id);
-  for (const id of ['live-card', 'img-card', 'm-plamo-card', 'm-plamo-gl-card']) assert.deepEqual(r.gated(id), [false, false], id);
+  for (const id of ['live-card-rest', 'img-card-rest', 'm-plamo-card', 'm-plamo-gl-card']) assert.deepEqual(r.gated(id), [false, false], id);
   r = R({ manifestError: { code: 'NO_ROOT' }, components: [] });
-  for (const id of ['live-card', 'img-card', 'm-plamo-card']) assert.deepEqual(r.gated(id), [false, false], `元件功能停用不擋 ${id}`);
+  for (const id of ['live-card-rest', 'img-card-rest', 'm-plamo-card']) assert.deepEqual(r.gated(id), [false, false], `元件功能停用不擋 ${id}`);
   assert.doesNotMatch(extractFn('renderCompGates'), /save\(|api\(|state\.settings\s*=/, '只改畫面、不送設定');
   // 「去安裝」連結：都是 #env、帶 data-gate；點了記下要捲到的元件（環境頁讀完元件清單時捲過去）
   const links = [...markup.matchAll(/<a href="([^"]*)" data-gate="([^"]+)" data-i18n="gate\.goInstall"><\/a>/g)];
-  assert.deepEqual(links.map((m) => m[2]).sort(), ['haas', 'img', 'live', 'plamo', 'plamo', 'plamoSize']);
+  assert.deepEqual(links.map((m) => m[2]).sort(), ['haas', 'img', 'live', 'live', 'plamo', 'plamo', 'plamoSize']);
   assert.ok(links.every((m) => m[1] === '#env'));
   assert.match(mainCode, /closest\('a\[data-gate\]'\)[\s\S]{0,120}state\.compScrollTo = gateMissing\(a\.getAttribute\('data-gate'\)\) \|\| null;/);
   assert.match(extractFn('renderCompList'), /state\.compScrollTo/, '環境頁畫完元件清單時捲過去');
-  for (const id of ['live-comp-gate', 'img-comp-gate', 'm-plamo-gate', 'm-plamo-comp-gate', 'm-plamo-size-gate', 'live-asr-haas-gate']) assert.match(markupTag(id), /\shidden[\s>]/, `${id} 預設隱藏`);
+  for (const id of ['live-comp-gate', 'live-asr-note', 'img-comp-gate', 'm-plamo-gate', 'm-plamo-comp-gate', 'm-plamo-size-gate', 'live-asr-haas-gate']) assert.match(markupTag(id), /\shidden[\s>]/, `${id} 預設隱藏`);
   for (const id of ['live-card', 'img-card', 'm-plamo-card', 'm-plamo-gl-card']) markupTag(id);
   assert.match(HTML, /\.imt-gated\s*\{[^}]*opacity/);
   assert.match(extractFn('renderEnv'), /renderCompGates\(\);/, '讀完元件清單就重畫變灰');
+});
+
+test('元件壓灰保守版：總開關永遠能按；直播卡只有 Python 環境確定沒有才壓灰其餘列，語音辨識認不出只顯示一行提醒＋去安裝、控制項照常可用；圖片翻譯缺元件時總開關照樣能按', () => {
+  function R(comp) {
+    const nodes = {};
+    const node = (id) => (nodes[id] = nodes[id] || { id, hidden: true, inert: false, children: [], _cls: new Set(), get classList() { const s = this._cls; return { toggle: (c, on) => (on ? s.add(c) : s.delete(c)) }; } });
+    for (const [card, master] of [['live-card', 'row-live-enabled'], ['img-card', 'row-img-enabled']]) {
+      node(card).children = [node(master), node(`${card}-r1`), node(`${card}-r2`)];
+    }
+    const env = {
+      state: { comp, settings: {}, meta: { plamoTasks: ['webpage'] }, haasStatus: null }, $: node, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      renderModelOptions: () => {}, renderLiveModel: () => {}, renderLiveAsr: () => {},
+    };
+    const helpers = ['setGated', 'setGatedRows'].filter((n) => mainCode.includes(`\n  function ${n}(`));
+    run({ fns: ['compAvailable', 'gateMissing', 'haasGateOff', ...helpers, 'renderCompGates', 'plamoTaskList'], vars: GATE_VARS, env }, 'renderCompGates()');
+    const gated = (id) => [nodes[id]._cls.has('imt-gated'), nodes[id].inert];
+    return { nodes, gated };
+  }
+  const all = (status) => Object.fromEntries(componentsMod.COMPONENT_IDS.map((id) => [id, status]));
+  const OFF = [false, false];
+  const ON = [true, true];
+  // Python 環境有、語音辨識認不出（手動裝的套件、別的大小的 Whisper、只用 Haas）→ 不壓灰，只提醒
+  let r = R(compList({ ...all('installed'), asr: 'missing' }));
+  assert.equal(r.nodes['live-comp-gate'].hidden, true, '不顯示「設定不能用」那行');
+  assert.equal(r.nodes['live-asr-note'].hidden, false, '顯示語音辨識的提醒');
+  for (const id of ['live-card', 'row-live-enabled', 'live-card-r1', 'live-card-r2']) assert.deepEqual(r.gated(id), OFF, id);
+  // Python 環境確定沒有 → 其餘列壓灰，總開關那一列照常
+  r = R(compList({ ...all('installed'), 'python-env': 'missing' }));
+  assert.deepEqual([r.nodes['live-comp-gate'].hidden, r.nodes['live-asr-note'].hidden], [false, true]);
+  assert.deepEqual(r.gated('live-card'), OFF, '卡片本身不 inert（不然總開關也按不到）');
+  assert.deepEqual(r.gated('row-live-enabled'), OFF, '總開關能按、至少能關掉');
+  assert.deepEqual([r.gated('live-card-r1'), r.gated('live-card-r2')], [ON, ON]);
+  // 自訂 Python 路徑找得到 → 不算沒有
+  r = R(compList({ ...all('installed'), 'python-env': 'missing', asr: 'missing' }, { 'python-env': { using: 'custom', customFound: true }, asr: { using: 'custom', customFound: true } }));
+  assert.deepEqual([r.nodes['live-comp-gate'].hidden, r.gated('live-card-r1')], [true, OFF]);
+  // 圖片翻譯缺套件 → 其餘列壓灰，總開關照樣能按
+  r = R(compList({ ...all('installed'), 'image-render': 'missing' }));
+  assert.equal(r.nodes['img-comp-gate'].hidden, false);
+  assert.deepEqual([r.gated('img-card'), r.gated('row-img-enabled'), r.gated('img-card-r1'), r.gated('img-card-r2')], [OFF, OFF, ON, ON]);
+  // 裝回來 → 全部恢復
+  r = R(compList(all('installed')));
+  for (const id of ['live-card-r1', 'img-card-r1', 'row-live-enabled', 'row-img-enabled']) assert.deepEqual(r.gated(id), OFF, id);
+  assert.equal(r.nodes['live-asr-note'].hidden, true);
+  // 標記：總開關確實在那一列裡；提醒預設隱藏、帶「去安裝」
+  assert.match(markup, /<div class="imt-row" id="row-live-enabled">[\s\S]{0,400}id="sw-live-enabled"/);
+  assert.match(markup, /<div class="imt-row" id="row-img-enabled">[\s\S]{0,400}id="sw-img-enabled"/);
+  assert.match(markupTag('live-asr-note'), /\shidden[\s>]/);
+  assert.match(markup, /id="live-asr-note"[^>]*>[\s\S]{0,300}data-i18n="gate\.liveAsr"[\s\S]{0,120}data-gate="live" data-i18n="gate\.goInstall"/);
 });
 
 test('A131 顯示卡記憶體：設定頁的估計（vramEstimate）和伺服器 vram.js 的 estimateSelectionVramMb 同一套規則（PLaMo 大小＋同時翻幾段、Whisper 大小、Haas-ja、自己開的 Haas 不算）', () => {

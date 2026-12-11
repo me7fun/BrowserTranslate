@@ -34,11 +34,13 @@
 ### R4　孤兒行程（取代風險 2）
 - `speech serve` 不收未知旗標（退出碼 2），不能照 llama-server 用 `--alias` 帶標記。改用 `--cors-origin http://<marker>.invalid`：`.invalid` 頂級網域保證不會被解析，沒有任何網頁的來源會等於它，所以只是一個無害的命令列標記；`instance.js` 的 `hasMarker` 加這一種寫法（兩種命令列拆法都要命中，規則同既有三種），測試補「`--cors-origin` 後面是 `http://imt-…invalid`」命中、別的 origin 不命中。
 - 若實作時發現 0.17.0 對 `--cors-origin` 有格式檢查擋掉 `.invalid`，退回「只靠正常 close() 清子行程」並記成已知限制，不另想辦法。
+- （實作後補）退路已做成自動：帶標記的那次還沒就緒就以退出碼 2 結束 → 不帶標記馬上再試一次；成功就在這個伺服器行程內都不帶（log `event=haas-marker-rejected`）；不帶也以 2 結束 → 不是標記的問題，恢復帶標記、照常 `HAAS_START_FAILED`。
 
 ### R5　元件依賴與 A128 壓灰（補正批次 4 第 1 點）
 - Haas 模式的 worker 仍要 `numpy`、`faster_whisper.vad`、`onnxruntime`，這些由 `asr` 元件的 pip 鎖定檔裝（`DEFS.asr.imports`），不是 `python-env` 本身 → 直播字幕整段（兩種辨識引擎都一樣）需要 `python-env`＋`asr`。`haas-ja` 本身 `deps: []`（不強迫裝 1.6 GB 的 Whisper 模型以外的東西；但 `asr` 目前把套件和模型綁在一起，這次不拆，文案照實說「直播字幕需要先裝『語音辨識』元件」）。
 - 直播「辨識引擎」下拉的 Haas-ja 選項：缺 `haas-ja` **而且** `liveHaas.probe` 沒探到外部服務 → 壓灰；探到外部服務就可選（舊用法不被擋）。
 - 壓灰只改畫面，**不改、不送任何設定值**；已存的值是壓灰選項時照常顯示、加「（未安裝）」。
+- （實作後修正：壓灰改保守）直播字幕與圖片翻譯卡片的總開關那一列永遠不壓灰（至少能關掉）。直播卡只在 `python-env` 確定沒有（也沒有找得到的自訂 Python 路徑）時壓灰其餘列；`asr` 判斷為沒裝時只顯示一行提醒＋「去安裝」，控制項照常可用——`asr` 的存在判斷只認受管的 large-v3-turbo 模型，認不出手動裝的套件、別的大小的 Whisper 或只用 Haas 的人。
 - 「去安裝」連結：`#env`，並捲到對應元件那一列（`buildCompRow` 已有每列的 id 就用它；沒有就只跳分頁）。
 
 ### R6　顯存估計（補正批次 1 第 1 點）
@@ -60,7 +62,7 @@
 ### R10　Codex plan-review 補正（第 1 次）
 - **外部服務探測不再只限選了 Haas**：`/api/status` 目前只在 `live.asrEngine === 'haas'` 才回 `haas` 欄位 → 改成「選了 Haas，或 `haas-ja` 沒裝」時都回（沒裝時設定頁才需要知道有沒有外部服務來決定下拉可不可選）；仍是 5 秒快取、最多等 1 秒、不送音訊。
 - **probe 加 `force` 選項**：`live-haas.probe(url, model, { force: true })` 略過 5 秒快取與共用中的請求，結果照樣寫回快取；R3 啟動前檢查與 haas-host 的就緒輪詢都用 force。`live-haas.test.js` 補「先探失敗 → 外部服務開了 → force 立刻看到」。
-- **worker 等受管服務就緒**：`live-whisper.js` 以 Haas 引擎啟動 worker 前，若 haas-host 狀態是 `starting`（或剛被 sync 觸發），先 `await haasHost.waitReady({ timeoutMs: 30000 })`（語意照 plamo-host 的 waitReady：error → 立刻以該錯誤碼失敗；external → 直接放行；逾時 → `HAAS_NOT_READY`）；等待期間會話狀態維持「載入中」，不讓 worker 先 fatal。會話中途切到 Haas 也走同一條。`live-http.test.js` 補「假 speech 延遲 2 秒才 ready，worker 不 fatal、之後出字」。
+- **worker 等受管服務就緒**：`live-whisper.js` 以 Haas 引擎啟動 worker 前，若 haas-host 狀態是 `starting`（或剛被 sync 觸發），先 `await haasHost.waitReady()`（error → 立刻以該錯誤碼失敗；external → 直接放行；starting（含暖機、當掉後等重啟）→ 一直等到 host 自己的啟動上限 120 秒定成敗，不另設較短的上限——原本照抄 plamo-host 的 30 秒，第一次 GPU 編譯超過 30 秒時 worker 會先 `HAAS_UNAVAILABLE`、之後也不會自動重來；只有狀態太久沒變才以 `HAAS_NOT_READY` 保底）；等待期間會話狀態維持「載入中」，不讓 worker 先 fatal。會話中途切到 Haas 也走同一條。`live-http.test.js` 補「假 speech 延遲 2 秒才 ready，worker 不 fatal、之後出字」。
 - **IPv6 位址**：受管行程的 `--host` 跟 `validateHaasUrl` 正規化後的主機走：`127.0.0.1` → `--host 127.0.0.1`；`[::1]` → `--host ::1`；埠檢查也對同一個位址做。`haas-host.test.js` 兩種都測。
 
 ### R9　結案清單（封定）

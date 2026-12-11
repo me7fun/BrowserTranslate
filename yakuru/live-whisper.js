@@ -119,7 +119,8 @@ function defaultWorkerCommand(cfg, opts = {}) {
 //   managedRoot（可選元件的根目錄，字串或 null；有給才傳給 workerCommand 的第二個參數 { root }，
 //     沒給＝預設根目錄 %LOCALAPPDATA%\Yakuru，同 components.js。決定要不要帶 --model-dir，見 defaultWorkerCommand）
 //   haasGate()（haas-host.js 的 gate：以 Haas 引擎啟動 worker 前呼叫；回 Promise＝伺服器自己開的 speech 還在啟動，等它就緒才 spawn，
-//     等待期間狀態維持 loading；Promise 失敗 → error HAAS_UNAVAILABLE（不 spawn）。回 null／沒給＝和以前一樣直接啟動）
+//     等待期間狀態維持 loading；這裡不另設等待上限，等多久由 haas-host 自己的啟動上限決定（第一次暖機可能超過 30 秒）；
+//     Promise 失敗 → error HAAS_UNAVAILABLE（不 spawn）。回 null／沒給＝和以前一樣直接啟動）
 function createWhisperManager({
   getConfig, log = defaultLog, env, track, killTree = claude.killTree,
   workerCommand = defaultWorkerCommand, limits = {}, childMarker, maintenance, managedRoot, haasGate,

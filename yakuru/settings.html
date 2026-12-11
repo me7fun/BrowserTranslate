@@ -1448,13 +1448,14 @@
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span data-i18n="claude.needPage"></span> <a href="#env" data-i18n="claude.seeEnv"></a></span>
           </div>
-          <!-- 需要的元件（Python 環境＋圖片翻譯的 Python 套件）確定沒裝：下面整張卡變灰（不改設定值）＋這一行與「去安裝」；renderCompGates() 決定 -->
+          <!-- 需要的元件（Python 環境＋圖片翻譯的 Python 套件）確定沒裝：下面卡片除了總開關都變灰（不改設定值）＋這一行與「去安裝」；renderCompGates() 決定 -->
           <div class="imt-banner" id="img-comp-gate" role="status" hidden>
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span data-i18n="gate.image"></span> <a href="#env" data-gate="img" data-i18n="gate.goInstall"></a></span>
           </div>
           <div class="imt-card" id="img-card">
-            <div class="imt-row">
+            <!-- 總開關那一列：元件沒裝時也不變灰（至少能關掉）；setGatedRows() 跳過它 -->
+            <div class="imt-row" id="row-img-enabled">
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-img-enabled" data-i18n="img.enabledTitle"></div>
                 <div class="imt-row-desc" data-i18n="img.enabledDesc"></div>
@@ -1508,13 +1509,19 @@
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span data-i18n="claude.needLive"></span> <a href="#env" data-i18n="claude.seeEnv"></a></span>
           </div>
-          <!-- 需要的元件（Python 環境＋語音辨識；Whisper 與 Haas-ja 都要用它切句）確定沒裝：下面整張卡變灰（不改設定值）＋這一行與「去安裝」；renderCompGates() 決定 -->
+          <!-- Python 環境確定沒有（也沒有找得到的自訂 Python 路徑）：下面卡片除了總開關都變灰（不改設定值）＋這一行與「去安裝」；renderCompGates() 決定 -->
           <div class="imt-banner" id="live-comp-gate" role="status" hidden>
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span data-i18n="gate.live"></span> <a href="#env" data-gate="live" data-i18n="gate.goInstall"></a></span>
           </div>
+          <!-- 「語音辨識」元件判斷為沒裝，但 Python 環境有：只提醒＋「去安裝」，控制項照常可用（手動裝的套件、別的大小的 Whisper 模型我們認不出來）；renderCompGates() 決定 -->
+          <div class="imt-banner" id="live-asr-note" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span><span data-i18n="gate.liveAsr"></span> <a href="#env" data-gate="live" data-i18n="gate.goInstall"></a></span>
+          </div>
           <div class="imt-card" id="live-card">
-            <div class="imt-row">
+            <!-- 總開關那一列：元件沒裝時也不變灰（至少能關掉）；setGatedRows() 跳過它 -->
+            <div class="imt-row" id="row-live-enabled">
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-live-enabled" data-i18n="live.enabledTitle"></div>
                 <div class="imt-row-desc" data-i18n="live.enabledDesc"></div>
@@ -2801,6 +2808,7 @@
       "live.asrHaasMissing": "Haas-ja：還沒安裝",
       "live.asrHaasRestart": "重新啟動",
       "gate.live": "直播字幕要先裝好「Python 環境」和「語音辨識」兩個元件，下面的設定才能用。",
+      "gate.liveAsr": "沒偵測到「語音辨識」元件（設定照樣能改）。如果你已經自己裝好需要的 Python 套件，或用的是別的大小的 Whisper 模型，可以不理這行；不然直播字幕可能開不起來，請先安裝。",
       "gate.image": "圖片翻譯要先裝好「Python 環境」和「圖片翻譯的 Python 套件」兩個元件，下面的設定才能用。",
       "gate.plamo": "PLaMo 3（本機）要先裝好「本機翻譯程式」和至少一個 PLaMo 模型，灰色的選項才能選。",
       "gate.plamoSize": "灰色的大小還沒安裝，要用的話先裝那個模型。",
@@ -3763,6 +3771,7 @@
       "live.asrHaasMissing": "Haas-ja: not installed yet",
       "live.asrHaasRestart": "Restart",
       "gate.live": "Live captions need the \"Python environment\" and \"Speech recognition\" components installed first; until then the settings below can't be used.",
+      "gate.liveAsr": "The \"Speech recognition\" component wasn't detected (you can still change these settings). If you installed the needed Python packages yourself or use a different Whisper model size, you can ignore this; otherwise live captions may not start, so install it first.",
       "gate.image": "Image translation needs the \"Python environment\" and \"Python packages for image translation\" components installed first; until then the settings below can't be used.",
       "gate.plamo": "PLaMo 3 (local) needs the \"Local translation server\" and at least one PLaMo model installed first; until then its grayed-out options can't be selected.",
       "gate.plamoSize": "Grayed-out sizes aren't installed yet; install that model first to use it.",
@@ -4725,6 +4734,7 @@
       "live.asrHaasMissing": "Haas-ja：まだインストールされていません",
       "live.asrHaasRestart": "再起動",
       "gate.live": "ライブ字幕を使うには、先に「Python 環境」と「音声認識」の 2 つのコンポーネントをインストールしてください。それまで下の設定は使えません。",
+      "gate.liveAsr": "「音声認識」コンポーネントが見つかりません（設定は変更できます）。必要な Python パッケージを自分で入れた場合や、別のサイズの Whisper モデルを使っている場合は無視してかまいません。そうでなければライブ字幕が起動しないことがあるので、先にインストールしてください。",
       "gate.image": "画像翻訳を使うには、先に「Python 環境」と「画像翻訳用の Python パッケージ」の 2 つのコンポーネントをインストールしてください。それまで下の設定は使えません。",
       "gate.plamo": "PLaMo 3（ローカル）を使うには、先に「ローカル翻訳プログラム」と PLaMo モデルを 1 つ以上インストールしてください。それまでグレーの選択肢は選べません。",
       "gate.plamoSize": "グレーのサイズはまだインストールされていません。使うには先にそのモデルをインストールしてください。",
@@ -8425,16 +8435,30 @@
     n.classList.toggle('imt-gated', !!on);
     n.inert = !!on;
   }
-  // 直播字幕、圖片翻譯整段，PLaMo 區塊與各下拉的 PLaMo／Haas-ja／大小選項。只改畫面、不改也不送任何設定值。
+  // 卡片裡除了總開關那一列（keepId）以外的每一列都變灰／恢復；卡片本身不設 inert（不然總開關也按不到）
+  function setGatedRows(cardId, keepId, on) {
+    var card = $(cardId);
+    card.classList.toggle('imt-gated', false);
+    card.inert = false;
+    Array.prototype.forEach.call(card.children, function (n) {
+      var g = !!on && n.id !== keepId;
+      n.classList.toggle('imt-gated', g);
+      n.inert = g;
+    });
+  }
+  // 直播字幕、圖片翻譯（總開關以外）、PLaMo 區塊與各下拉的 PLaMo／Haas-ja／大小選項。只改畫面、不改也不送任何設定值。
+  // 直播字幕只有 Python 環境確定沒有才變灰；語音辨識判斷為沒裝只提醒（手動裝的套件、別的大小的 Whisper 模型認不出來）。
   // 讀完元件清單（環境頁、載入時的背景讀取）都會呼叫
   function renderCompGates() {
     if (!state.settings) return;
-    var live = gateMissing('live') !== '';
+    var liveMiss = gateMissing('live');
+    var live = liveMiss === 'python-env';
     $('live-comp-gate').hidden = !live;
-    setGated('live-card', live);
+    $('live-asr-note').hidden = liveMiss !== 'asr';
+    setGatedRows('live-card', 'row-live-enabled', live);
     var image = gateMissing('img') !== '';
     $('img-comp-gate').hidden = !image;
-    setGated('img-card', image);
+    setGatedRows('img-card', 'row-img-enabled', image);
     var plamo = gateMissing('plamo') !== '' && plamoTaskList(state.meta).length > 0;
     $('m-plamo-gate').hidden = !plamo;
     $('m-plamo-comp-gate').hidden = !plamo;

@@ -6,6 +6,7 @@
 //   不認得的旗標                       → stderr「speech: …」、結束碼 2（同真的 speech.exe）
 // 環境變數：
 //   FAKE_SPEECH_MODE：ok（預設）｜exit2（立刻以 2 結束）｜never-ready（不開埠、一直跑）｜crash-after-ready（就緒 FAKE_SPEECH_CRASH_MS 毫秒後以 1 結束）
+//                     ｜reject-cors（不認得 --cors-origin：帶了就以 2 結束，模擬不收這個旗標的 speech.cpp；不帶就照 ok）
 //   FAKE_SPEECH_DELAY_MS：開埠前先等這麼久（模擬載入／暖機）
 //   FAKE_SPEECH_MODEL：/v1/models 回的模型名（預設 Haas-ja-v1.0）
 //   FAKE_SPEECH_LOG：每次啟動追加一行 JSON { argv, env: { SPEECH_NO_UPDATE_CHECK, SPEECH_MODEL_DIR }, pid }
@@ -25,7 +26,7 @@ if (args[0] === '--version') {
   process.exit(0);
 }
 if (args[0] !== 'serve') { process.stderr.write('speech: usage\n'); process.exit(2); }
-const KNOWN = new Set(['--host', '--port', '--cors-origin']);
+const KNOWN = new Set(mode === 'reject-cors' ? ['--host', '--port'] : ['--host', '--port', '--cors-origin']);
 let host = '127.0.0.1';
 let port = 8080;
 for (let i = 2; i < args.length; i += 2) {

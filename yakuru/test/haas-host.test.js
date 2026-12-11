@@ -88,7 +88,7 @@ async function setup(t, {
     killTree: (child) => { try { child.kill(); } catch { /* 已結束 */ } },
     env: { FAKE_SPEECH_LOG: logFile, ...Object.fromEntries(Object.entries(fake).map(([k, v]) => [`FAKE_SPEECH_${k}`, String(v)])) },
     log: { info: (s) => logs.push(String(s)), warn: (s) => logs.push(String(s)) },
-    limits: { releaseMs: 150, readyTimeoutMs: 4000, pollMs: 30, restartDelaysMs: [40, 40, 40], inUseRecheckMs: 40, readyWaitMs: 4000, ...limits },
+    limits: { releaseMs: 150, readyTimeoutMs: 4000, pollMs: 30, restartDelaysMs: [40, 40, 40], inUseRecheckMs: 40, ...limits },
     command: (ctx) => { const c = defaultCommand(ctx); return { command: process.execPath, args: [FAKE, ...c.args] }; },
   });
   t.after(() => host_.close());
@@ -261,18 +261,21 @@ test('沒有實例 marker（childMarker 回空）→ HAAS_START_FAILED，不開�
 
 // ---- 啟動失敗、當掉 ----
 
-test('還沒就緒就結束（參數錯、結束碼 2）→ HAAS_START_FAILED，不自動重試；log 記結束碼與 stderr 開頭', async (t) => {
+test('還沒就緒就結束（參數錯、結束碼 2）→ 先照 R4 不帶標記再試一次，仍以 2 結束 → HAAS_START_FAILED、恢復帶標記，不再自動重試；log 記結束碼與 stderr 開頭', async (t) => {
   const s = await setup(t, { fake: { MODE: 'exit2' } });
   s.host.sync('startup');
   await until(() => s.state() === 'error', 'error');
   assert.equal(s.host.status().errorCode, 'HAAS_START_FAILED');
   await sleep(200);
-  assert.equal(s.spawns().length, 1, '不自動重試');
+  assert.equal(s.spawns().length, 2, '只多試一次不帶標記的，之後不自動重試');
+  assert.ok(!s.spawns()[1].argv.includes('--cors-origin'));
+  assert.ok(s.logs.some((l) => l.includes('event=haas-marker-restored')), '不帶也失敗 → 不是標記的問題');
   const line = s.logs.find((l) => l.includes('event=haas-start-failed'));
   assert.match(line, /exit=2 stderr="speech: invalid argument/);
-  // 下次設定存檔再試一次
+  // 下次設定存檔再試（又從帶標記開始）
   s.host.sync('settings');
-  await until(() => s.spawns().length === 2, 'retry on sync');
+  await until(() => s.spawns().length >= 3, 'retry on sync');
+  assert.ok(s.spawns()[2].argv.includes('--cors-origin'));
 });
 
 test('一直不就緒 → 逾時 HAAS_START_FAILED、殺掉行程；waitReady 逾時回 HAAS_NOT_READY', async (t) => {
@@ -296,6 +299,54 @@ test('就緒後意外結束 → 自動重啟（有上限）；超過次數停在
   await until(() => s.spawns().length === 4, 'manual restart');
   s.set({ asrEngine: 'whisper' });
   assert.deepEqual(s.host.restart(), { ok: false, code: 'HAAS_NOT_WANTED' });
+});
+
+// ---- waitReady／gate 不早於 host 自己放棄 ----
+
+// readyWaitMs 是舊版的等待上限（現在已不看）；故意給很短，證明等待不會早於 host 自己的上限
+test('waitReady 不早於 host 放棄：受管 speech 啟動比舊的 30 秒等待上限久（第一次暖機；測試縮成 100ms）→ gate() 一直等到就緒才放行，不回 HAAS_NOT_READY', async (t) => {
+  const s = await setup(t, { fake: { DELAY_MS: 900 }, limits: { readyTimeoutMs: 6000, readyWaitMs: 100 } });
+  const g = s.host.gate();
+  assert.ok(g && typeof g.then === 'function');
+  await g;
+  assert.equal(s.state(), 'ready');
+});
+
+test('waitReady 不早於 host 放棄：host 自己的啟動上限到期 → gate() 以 host 的錯誤碼（HAAS_START_FAILED）失敗，不是另一個較短的 HAAS_NOT_READY', async (t) => {
+  const s = await setup(t, { fake: { MODE: 'never-ready' }, limits: { readyTimeoutMs: 600, readyWaitMs: 100 } });
+  const t0 = Date.now();
+  await assert.rejects(s.host.gate(), (e) => e.code === 'HAAS_START_FAILED');
+  assert.ok(Date.now() - t0 >= 500, '等到 host 的上限才失敗');
+});
+
+test('waitReady 不早於 host 放棄：就緒後當掉、正在等自動重啟（starting）時 gate() 會等重啟後就緒', async (t) => {
+  const s = await setup(t, { fake: { MODE: 'crash-after-ready', CRASH_MS: 100 }, limits: { restartDelaysMs: [400], maxRestarts: 1, readyWaitMs: 100 } });
+  s.host.sync('startup');
+  await until(() => s.state() === 'ready', 'ready');
+  await until(() => s.state() === 'starting', 'crash → restart armed');
+  const g = s.host.gate();
+  assert.ok(g && typeof g.then === 'function');
+  await g;
+  assert.equal(s.spawns().length, 2);
+});
+
+// ---- R4：speech serve 不收 --cors-origin ----
+
+test('R4：受管 speech 不收 --cors-origin 標記（以 2 結束）→ 不帶標記再試一次、就緒；log 一行說明；之後這個伺服器行程裡都不帶', async (t) => {
+  const s = await setup(t, { fake: { MODE: 'reject-cors' } });
+  await s.host.gate(); // gate 自己觸發啟動，等待期間的重試不算失敗
+  assert.equal(s.state(), 'ready');
+  const runs = s.spawns();
+  assert.equal(runs.length, 2);
+  assert.ok(runs[0].argv.includes('--cors-origin'), '第一次帶標記');
+  assert.ok(!runs[1].argv.includes('--cors-origin'), '第二次不帶');
+  assert.equal(s.logs.filter((l) => l.includes('event=haas-marker-rejected')).length, 1);
+  assert.ok(!s.logs.some((l) => l.includes('event=haas-start-failed')), '不算啟動失敗');
+  s.host.stop('maintenance');
+  assert.equal(await s.host.waitStopped(3000), true);
+  s.host.sync('settings');
+  await until(() => s.state() === 'ready' && s.spawns().length === 3, 'ready again');
+  assert.ok(!s.spawns()[2].argv.includes('--cors-origin'), '記住不帶標記');
 });
 
 // ---- 換位址 ----

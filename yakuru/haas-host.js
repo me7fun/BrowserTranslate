@@ -13,13 +13,19 @@
 //   沒人聽 → 啟動受管的。live.haasModel 不是內建的 Haas-ja-v1.0（受管的只提供這個名稱）→ HAAS_MODEL_MISMATCH，不啟動。
 // - 命令列：speech serve <受管模型檔的絕對路徑> --host <127.0.0.1 或 ::1，跟 live.haasUrl> --port <埠>（給路徑就不會去 Hugging Face 抓檔；
 //   不帶 --no-warmup、--device）＋實例 marker：--cors-origin http://<marker>.invalid（instance.js 的 hasMarker 認得；speech serve
-//   不收不認得的旗標）。環境帶 SPEECH_NO_UPDATE_CHECK=1（不連網查更新）、SPEECH_MODEL_DIR＝<根目錄>\haas\models（不會寫進使用者自己的快取）。
+//   不收不認得的旗標）。R4 退路：帶 marker 的那次還沒就緒就以結束碼 2（命令列不接受）結束 → 不帶 marker 馬上再試一次；
+//   這次就緒（或至少不是又以 2 結束）→ 這個伺服器行程之後都不帶（log 一行；之後留下的孤兒行程只能靠正常關閉清理）；
+//   不帶也以 2 結束 → 不是 marker 的問題，恢復帶 marker，照常 HAAS_START_FAILED。
+//   環境帶 SPEECH_NO_UPDATE_CHECK=1（不連網查更新）、SPEECH_MODEL_DIR＝<根目錄>\haas\models（不會寫進使用者自己的快取）。
 //   不經 shell；stdout 讀掉丟棄、stderr 只留前 300 字（根目錄換成 <root>），啟動失敗時寫一行 log。
 // - 就緒：輪詢 GET /health 是 200、GET /v1/models 有模型名（readyTimeoutMs）。還沒就緒就結束或逾時 → HAAS_START_FAILED（殺樹、不自動重試）。
 // - 就緒後意外結束 → 想用的話自動重啟，間隔 1、3、9 秒，最多 3 次；超過停在 error HAAS_CRASHED，下次設定存檔（sync）或 restart() 才再試。
 // - 改了 live.haasUrl（埠或主機）→ 先停舊行程，確認結束後才以新位址啟動（不重疊）。
 // - waitReady({ timeoutMs })：worker 以 Haas 引擎啟動前等受管服務就緒（live-whisper.js 的 haasGate）。ready／external → 放行；
-//   error → 立刻以該錯誤碼失敗；starting → 等；逾時 → HAAS_NOT_READY。gate()：現在需不需要等（回 null＝不用等，照舊直接啟動 worker）。
+//   error → 立刻以該錯誤碼失敗；starting（含暖機、當掉後等著重啟）→ 一直等，由 host 自己的啟動上限（readyTimeoutMs）決定成敗，
+//   不另設比它短的上限（第一次啟動顯示卡要編譯，可能超過 30 秒）。沒給 timeoutMs 時只有一個保底：狀態超過
+//   readyTimeoutMs＋最長重啟間隔＋15 秒都沒變（例如舊行程收不掉）→ HAAS_NOT_READY；給了 timeoutMs（測試用）→ 照那個毫秒數逾時。
+//   gate()：現在需不需要等（回 null＝不用等，照舊直接啟動 worker）。
 // - status()：{ state, errorCode, releaseInMs, installed }。state：stopped｜missing｜starting｜ready｜external｜releasing｜stopping｜error。
 // - 維護鎖（安裝或移除 haas-ja 期間）：sync 不動作、waitReady 立刻 COMPONENT_MAINTENANCE；stop()＋waitStopped() 由元件工作呼叫。
 // - close()：伺服器關閉時停掉並等行程結束。log 只印事件、埠、毫秒數與錯誤碼。
@@ -37,7 +43,7 @@ const liveHaas = require('./live-haas');
 const { HAAS_MODEL_NAME, haasFiles, haasSpeechExe, haasModelFile, haasModelDir } = require('./component-paths');
 
 const HAAS_RELEASE_MS = 60000;
-const HAAS_READY_WAIT_MS = 30000;
+const WAIT_SLACK_MS = 15000;  // waitReady 的保底：host 的上限之外再多給的（先問埠、殺舊行程等）
 const DEFAULT_LIMITS = Object.freeze({
   releaseMs: HAAS_RELEASE_MS,
   readyTimeoutMs: 120000,     // 第一次啟動時顯示卡驅動要編譯運算核心（暖機），給長一點
@@ -47,7 +53,6 @@ const DEFAULT_LIMITS = Object.freeze({
   maxRestarts: 3,
   stableMs: 5 * 60 * 1000,
   inUseRecheckMs: 5000,
-  readyWaitMs: HAAS_READY_WAIT_MS,
 });
 const STDERR_KEEP = 300;
 const WORK_DIR = path.join(os.tmpdir(), 'yakuru-haas-cwd');
@@ -133,6 +138,8 @@ function createHaasHost({
   let crashRestarts = 0;
   let readyAt = 0;
   let closed = false;
+  let markerOff = false;      // R4：speech serve 不收 --cors-origin → 這個伺服器行程之後都不帶 marker
+  let markerTrial = false;    // R4：正在試「不帶 marker」
   const info = (msg) => log.info(`[yakuru] ${ts()} Haas task=haas ${msg}`);
   const warn = (msg) => log.warn(`[yakuru] ${ts()} Haas task=haas ${msg}`);
 
@@ -201,7 +208,7 @@ function createHaasHost({
     if (stale()) return;
     if (busy) { fail('HAAS_PORT_IN_USE'); return; }
     let marker = null;
-    if (typeof childMarker === 'function') {
+    if (!markerOff && typeof childMarker === 'function') {
       marker = childMarker();
       if (!marker) { fail('HAAS_START_FAILED', ' reason=no-instance'); return; }
     }
@@ -227,7 +234,7 @@ function createHaasHost({
       fail('HAAS_START_FAILED', ' reason=spawn');
       return;
     }
-    const p = { child, spawnedAt, url: target.url, host: target.host, port: target.port, ready: false, stopping: false, exited: false, stderr: '' };
+    const p = { child, spawnedAt, url: target.url, host: target.host, port: target.port, ready: false, stopping: false, exited: false, stderr: '', marker: !!marker };
     cur = p;
     alive.add(p);
     if (track && child.pid) track.add(child);
@@ -242,7 +249,18 @@ function createHaasHost({
       if (cur === p) {
         cur = null;
         if (!closed) {
-          if (!p.ready) {
+          if (!p.ready && code === 2 && p.marker && !markerOff && wantedNow() && !locked()) {
+            // R4：命令列不接受（多半是不認得 --cors-origin）→ 不帶 marker 馬上再試一次（狀態維持 starting，等著的 waitReady 照樣等）
+            markerOff = true;
+            markerTrial = true;
+            warn(`event=haas-marker-rejected exit=2 retry=no-marker port=${p.port} note=orphan-cleanup-only-on-normal-shutdown stderr="${scrub(p.stderr)}"`);
+            startFlow({ url: p.url, host: p.host, port: p.port }, 'no-marker');
+          } else if (!p.ready) {
+            if (markerTrial && !p.marker) {
+              markerTrial = false;
+              // 不帶 marker 也以 2 結束：不是 marker 的問題 → 恢復帶 marker
+              if (code === 2) { markerOff = false; info('event=haas-marker-restored'); }
+            }
             starting = null;
             warn(`event=haas-start-failed code=HAAS_START_FAILED port=${p.port} exit=${code} stderr="${scrub(p.stderr)}"`);
             setState('error', 'HAAS_START_FAILED');
@@ -286,6 +304,7 @@ function createHaasHost({
       if (ok) {
         p.ready = true;
         starting = null;
+        markerTrial = false;
         readyAt = Date.now();
         info(`event=haas-ready port=${p.port} ms=${Date.now() - spawnedAt}`);
         setState('ready');
@@ -392,23 +411,34 @@ function createHaasHost({
     if (closed) return null;
     if (!haasSelected(cfgNow()) || !installed()) return null; // 沒裝：照舊直接連使用者自己的服務
     if (st.state === 'ready' || st.state === 'external') return null;
-    return waitReady({ timeoutMs: L.readyWaitMs });
+    return waitReady();
   }
 
-  function waitReady({ timeoutMs = L.readyWaitMs } = {}) {
+  // 沒給 timeoutMs：等到 host 自己定成敗（ready／error），只有狀態太久沒變才以 HAAS_NOT_READY 保底
+  function waitReady({ timeoutMs } = {}) {
+    const fixed = Number.isFinite(timeoutMs) && timeoutMs >= 0;
+    const idleMs = L.readyTimeoutMs + Math.max(0, ...(Array.isArray(L.restartDelaysMs) ? L.restartDelaysMs : [])) + WAIT_SLACK_MS;
     if (closed) return Promise.reject(new HaasHostError('SHUTTING_DOWN'));
     if (locked()) return Promise.reject(new HaasHostError('COMPONENT_MAINTENANCE'));
     if (!cur && !starting && !restartTimer && (st.state === 'stopped' || st.state === 'stopping')) sync('worker');
     return new Promise((resolve, reject) => {
       let done = false;
+      let tm = null;
       const finish = (fn, v) => {
         if (done) return;
         done = true;
         clearTimeout(tm);
-        events.removeListener('state', check);
+        events.removeListener('state', onState);
         events.removeListener('exit', check);
         fn(v);
       };
+      const arm = (ms) => {
+        clearTimeout(tm);
+        tm = setTimeout(() => finish(reject, new HaasHostError('HAAS_NOT_READY')), ms);
+        if (tm.unref) tm.unref();
+      };
+      // 保底計時：狀態每變一次（還在往前走）就重算
+      function onState() { if (!fixed && !done) arm(idleMs); check(); }
       function check() {
         if (closed) { finish(reject, new HaasHostError('SHUTTING_DOWN')); return; }
         if (st.state === 'ready' || st.state === 'external') { finish(resolve); return; }
@@ -416,9 +446,8 @@ function createHaasHost({
         if (st.state === 'missing') finish(reject, new HaasHostError('HAAS_MISSING'));
         // starting、stopping（舊行程收尾中、等著以新位址啟動）、stopped（等 sync）→ 繼續等
       }
-      const tm = setTimeout(() => finish(reject, new HaasHostError('HAAS_NOT_READY')), timeoutMs);
-      if (tm.unref) tm.unref();
-      events.on('state', check);
+      arm(fixed ? timeoutMs : idleMs);
+      events.on('state', onState);
       events.on('exit', check);
       check();
     });
@@ -462,4 +491,4 @@ function createHaasHost({
   };
 }
 
-module.exports = { HAAS_RELEASE_MS, HAAS_READY_WAIT_MS, DEFAULT_LIMITS, haasSelected, parseUrl, defaultCommand, createHaasHost };
+module.exports = { HAAS_RELEASE_MS, DEFAULT_LIMITS, haasSelected, parseUrl, defaultCommand, createHaasHost };
