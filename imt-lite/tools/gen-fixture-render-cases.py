@@ -6,6 +6,10 @@
 寫死座標——改了這裡的版面就要跟著重量測試裡的座標（執行時會印出各塊字形的範圍，方便對照）。
 
   bold-line    render-bold-line.png     類 1：粗黑小字的整行（不是徽章）＋深色膠囊上的白字（真的徽章，框貼著字）
+  outlined     render-outlined.png      類 4：帶黑描邊、陰影的大標誌字＋黑色膠囊上的白字（真的徽章）
+  alpha-badge  render-alpha-badge.png   透明底上的不透明徽章（透明像素底下的 RGB 黑白相間；鎖住透明底的原行為）
+  thin-lines   render-thin-lines.png    類 3：時間軸的點線與刻度貼著標籤的框＋框外一筆的對照組＋一欄直書（直書固定值）
+  cut-skip     render-cut-skip.png      一行字的最後一筆連到粗大的實心字形（鎖住「沿文字方向碰到實心字就整塊跳過」）
 
 用法（只需要 Pillow）：
   python -I tools/gen-fixture-render-cases.py <名稱> [輸出路徑]
@@ -173,10 +177,84 @@ def alpha_badge():
     return im, {'pill': list(cap), 'pill_text': ink_bbox(im, (int(tb[0]), int(tb[1]), int(tb[2]) + 1, int(tb[3]) + 1), WHITE, 300)}
 
 
+# ---------------------------------------------------------------------------
+# 類 3：擦字順著貼在框邊的細線往外長（時間軸的刻度、點線）；另有一欄直書（修訂 1-2 的直書固定值）
+# ---------------------------------------------------------------------------
+
+GRAY = (87, 88, 89)        # 時間軸、刻度、標籤同一個灰
+DOT_Y = 54                 # 水平點線（1px 點、間隔 2px）的 y
+TICK_TOP = DOT_Y - 15      # 直刻度（2px 寬）從點線上方 15px 開始
+LABEL_TOP = 66             # 標籤字形的上緣
+TICK_BOTTOM = LABEL_TOP - 2   # 刻度底端（框的上緣在它上面 2px：框邊沾到刻度的線頭，和字不相連）
+LABELS = (('第2期', 50), ('第15期', 130), ('第30期', 210))   # (字, 中心 x)
+CTRL_TEXT, CTRL_X, CTRL_SIZE = '三か月', 300, 26   # 對照組：框偏下時「三」的上橫整個落在框外（26px：上橫和第二橫之間夠寬）
+VERT_TEXT, VERT_X, VERT_TOP = '縦書き', 372, 62   # 直書一欄（中心 x、第一個字的上緣）
+
+
+def thin_lines():
+    W, H = 400, 180
+    im = Image.new('RGB', (W * S, H * S), WHITE)
+    d = ImageDraw.Draw(im)
+    for x in range(20, 340, 3):
+        d.rectangle([x * S, DOT_Y * S, (x + 1) * S - 1, (DOT_Y + 1) * S - 1], fill=GRAY)
+    f = font(700, 20)
+    info = {}
+    for s, cx in LABELS:
+        tw, th = text_size(s, f)
+        text_at(d, cx - tw / 2, LABEL_TOP, s, f, GRAY)
+        d.rectangle([(cx - 1) * S, TICK_TOP * S, (cx + 1) * S - 1, TICK_BOTTOM * S - 1], fill=GRAY)
+    fc = font(700, CTRL_SIZE)
+    tw, th = text_size(CTRL_TEXT, fc)
+    text_at(d, CTRL_X - tw / 2, LABEL_TOP, CTRL_TEXT, fc, GRAY)
+    fv = font(700, 18)
+    y = VERT_TOP
+    for ch in VERT_TEXT:
+        cw, chh = text_size(ch, fv)
+        text_at(d, VERT_X - cw / 2, y, ch, fv, GRAY)
+        y += 22
+    im = im.reduce(S)
+    for s, cx in LABELS:
+        info[s] = ink_bbox(im, (cx - 34, LABEL_TOP - 1, cx + 34, LABEL_TOP + 30), GRAY, 200)
+    info[CTRL_TEXT] = ink_bbox(im, (CTRL_X - 34, LABEL_TOP - 1, CTRL_X + 34, LABEL_TOP + 34), GRAY, 200)
+    info[VERT_TEXT] = ink_bbox(im, (VERT_X - 15, VERT_TOP - 1, VERT_X + 15, H), GRAY, 200)
+    vb = info[VERT_TEXT]
+    # 直書那一欄右邊貼著框（框＝字形範圍外加 1px）的同色細線（1px）
+    d2 = ImageDraw.Draw(im)
+    d2.line([(vb[2] + 1, vb[1] - 6), (vb[2] + 1, vb[3] + 6)], fill=GRAY, width=1)
+    info['vert_line_x'] = vb[2] + 1
+    return im, info
+
+
+# ---------------------------------------------------------------------------
+# cut 跳過的回歸（修訂 1-1）：一行普通粗細的字，最後一個字的筆畫直接連到粗大的實心黑字形
+# ---------------------------------------------------------------------------
+
+CUT_TEXT = 'なのに'        # src 就是這 3 個字（框裡已看到全部原文，新規則不准跨空白）
+CUT_INK = (20, 20, 20)
+CUT_SHAPE = (0, 0, 0)
+
+
+def cut_skip():
+    W, H = 260, 90
+    im = Image.new('RGB', (W * S, H * S), WHITE)
+    d = ImageDraw.Draw(im)
+    f = font(400, 24)
+    tb = text_at(d, 20, 33, CUT_TEXT, f, CUT_INK)
+    # 粗大的實心字形：比字帶上下各高出半個字以上，從框的右緣往右伸出框外；最後一個字的右邊用一筆（2px）連過去
+    mid = (tb[1] + tb[3]) / 2
+    sx1 = round(tb[2]) + 4
+    d.rectangle([sx1 * S, 15 * S, (sx1 + 60) * S - 1, 75 * S - 1], fill=CUT_SHAPE)
+    d.rectangle([(round(tb[2]) - 3) * S, round(mid - 1) * S, sx1 * S + S - 1, round(mid + 1) * S - 1], fill=CUT_INK)
+    im = im.reduce(S)
+    return im, {'text': ink_bbox(im, (0, 0, sx1 - 4, H), CUT_INK, 200), 'shape': [sx1, 15, sx1 + 60, 75]}
+
+
 CASES = {
     'bold-line': ('render-bold-line.png', bold_line),
     'outlined': ('render-outlined.png', outlined),
     'alpha-badge': ('render-alpha-badge.png', alpha_badge),
+    'thin-lines': ('render-thin-lines.png', thin_lines),
+    'cut-skip': ('render-cut-skip.png', cut_skip),
 }
 
 

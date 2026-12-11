@@ -787,7 +787,60 @@ def classify(px, bg, fg, with_core=False):
     return glyph, not_bg & ~glyph
 
 
-def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None, strict=(), gap_strict=1):
+# A120 類 2、3：「框裡這一行字」的量測（只用在橫書、要擦的塊）
+TEXT_BAND_MIN_SHARE = 0.5   # 框裡有字的列連成的段，比最高那一段的一半還矮的不算一行字（框邊沾到的刻度線頭、底線）
+
+
+def text_components(rgb, box, P, bg, fg, max_grow, gap_strict, across):
+    """擦除區可能長到的範圍裡，哪些字形像素屬於「框裡這一行字」（A120 類 2、3）。對字形像素（classify 的 glyph，
+    含反鋸齒）取 8 連通：
+    - 框裡的字＝在框裡、而且落在字帶上的連通塊。字帶＝框裡有字的列連成的段；比最高那一段的一半還矮的段不算一行字
+      （框邊沾到的刻度線頭、底線）。從框邊伸出去、沒和字相連的刻度、點線不是框裡的字。
+    - 被框切掉、整個落在框外的一筆（「三」的上橫、濁點）：離字帶 ≤ gap_strict 列、本身高度 ≤ across、水平位置在框的
+      寬度範圍內的連通塊也算。刻度（高一整行）、點線的點（離字帶很遠）都不符合。
+    回 dict（座標是整張圖的）：win＝量測範圍、text＝範圍內屬於這一行字的像素（布林陣列）、labels／stats＝連通塊、
+    band＝字帶的 [上, 下)、em＝最高那一段字帶的高度；框裡沒有字時回 None（照現行規則）。"""
+    H, W = rgb.shape[:2]
+    m = max(max_grow) + 2
+    wx1, wy1, wx2, wy2 = max(0, P[0] - m), max(0, P[1] - m), min(W, P[2] + m), min(H, P[3] + m)
+    win = rgb[wy1:wy2, wx1:wx2].astype(np.float32)
+    glyph, _ = classify(win.reshape(-1, 3), bg, fg)
+    glyph = glyph.reshape(win.shape[:2])
+    bx1, by1, bx2, by2 = box[0] - wx1, box[1] - wy1, box[2] - wx1, box[3] - wy1
+    inbox = glyph[by1:by2, bx1:bx2]
+    runs = _runs(inbox.any(axis=1))
+    if not runs:
+        return None
+    tallest = max(b - a for a, b in runs)
+    bands = [(a, b) for a, b in runs if b - a >= TEXT_BAND_MIN_SHARE * tallest]
+    on_band = np.zeros(inbox.shape, bool)
+    for a, b in bands:
+        on_band[a:b] = inbox[a:b]
+    n, labels, st, _ = cv2.connectedComponentsWithStats(glyph.astype(np.uint8), connectivity=8)
+    ids = set(np.unique(labels[by1:by2, bx1:bx2][on_band]).tolist()) - {0}
+    top, bot = by1 + bands[0][0], by1 + bands[-1][1]
+    for c in range(1, n):
+        if c in ids:
+            continue
+        cx, cy, cw, ch = (int(v) for v in st[c][:4])
+        if ch > across or cx < bx1 or cx + cw > bx2:
+            continue
+        if (cy + ch <= by1 and top - (cy + ch) <= gap_strict) or (cy >= by2 and cy - bot <= gap_strict):
+            ids.add(c)
+    return {'win': (wx1, wy1, wx2, wy2), 'text': np.isin(labels, sorted(ids)), 'labels': labels, 'stats': st,
+            'band': (top + wy1, bot + wy1), 'em': tallest}
+
+
+def text_in(text, rect):
+    """rect（整張圖座標）裡有沒有「框裡這一行字」的像素。"""
+    wx1, wy1, wx2, wy2 = text['win']
+    x1, y1, x2, y2 = max(rect[0], wx1), max(rect[1], wy1), min(rect[2], wx2), min(rect[3], wy2)
+    if x2 <= x1 or y2 <= y1:
+        return False
+    return bool(text['text'][y1 - wy1:y2 - wy1, x1 - wx1:x2 - wx1].any())
+
+
+def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None, strict=(), gap_strict=1, text=None):
     """單色底：E 的某一邊外面一列／一行還有筆畫就往外長。停的條件：有別的東西（照片等）、這一列大半不是底色、
     碰到別塊的文字區、圖邊、長到上限、或連續 gap_limit 列沒有筆畫（退回到最後有筆畫的位置外 2px）。
     碰不碰別塊只看這一列落在「原框（加上已經長出去的部分）」橫跨範圍的那一段：外擴的邊角碰到斜對角的鄰塊不算，
@@ -796,6 +849,8 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None, stric
     strict＝垂直於文字方向的邊（0.14.4 密集圖）：只補被框切到、和框裡筆畫連著的那一截——連續 gap_strict 列沒有筆畫
     就停（不跨過空白長進上下另一行沒有框的字，例如卡片上的大數字）；長到上限時還在筆畫上＝碰到的是比一行字更大的
     東西（大數字、圖形），那一邊整個退回不長。
+    text＝text_components 的結果（A120：只有橫書、要擦的塊才給）：strict 邊的一列只有含「框裡這一行字」的像素才算有筆畫
+    （不只看這一列有沒有字色：從框邊伸出去、沒和字相連的刻度與點線不算），安全方向是寧可少擦。
     回 (E, 長了幾邊, cut)：cut[s]＝那一邊緊接著筆畫碰到深色的實心字（標誌字），字沒擦完。"""
     E = list(E)
     start = list(E)
@@ -831,7 +886,8 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None, stric
         span = (lo_s, hi_s, gap_limit)
 
     def scan_sides(active):
-        _grow_scan(rgb, E, start, last_ink, gap, cut, overrun, limits, strict, active, bg, fg, W, H, max_grow, core_strip, blocked, span)
+        _grow_scan(rgb, E, start, last_ink, gap, cut, overrun, limits, strict, active, bg, fg, W, H, max_grow, core_strip, blocked, span,
+                   text)
 
     # 有 strict 邊時分兩段：先長完 strict 邊（上限仍在筆畫上的退回），再沿著文字方向長——
     # 沿著文字方向看的範圍才不會含到 strict 邊試探性長進去、後來退回的那一截（大數字）
@@ -860,9 +916,11 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None, stric
     return clamp_rect(E, W, H), grown_sides, cut
 
 
-def _grow_scan(rgb, E, start, last_ink, gap, cut, overrun, limits, strict, active, bg, fg, W, H, max_grow, core_strip, blocked, span=None):
+def _grow_scan(rgb, E, start, last_ink, gap, cut, overrun, limits, strict, active, bg, fg, W, H, max_grow, core_strip, blocked, span=None,
+               text=None):
     """grow_erase 的掃描迴圈（active 的邊一列一列往外長）；就地更新 E、last_ink、gap、cut、overrun。
-    span＝(垂直方向的兩邊, 補多少)：沿著文字方向判斷「整列幾乎都不是底色」時，那一條往垂直方向兩端各補這麼多。"""
+    span＝(垂直方向的兩邊, 補多少)：沿著文字方向判斷「整列幾乎都不是底色」時，那一條往垂直方向兩端各補這麼多。
+    text＝見 grow_erase。"""
     while any(active):
         for s in range(4):
             if not active[s]:
@@ -912,8 +970,12 @@ def _grow_scan(rgb, E, start, last_ink, gap, cut, overrun, limits, strict, activ
                             cut[s] = False
                 continue
             E[s] += -1 if s < 2 else 1
-            # strict 邊：筆畫邊緣的淡反鋸齒（字頂端那一列常只有淡色）也算這一行字，但零星一兩點雜訊不算
-            inked = int(core.sum()) > 0 or (s in strict and int(glyph.sum()) >= max(3, 0.05 * len(px)))
+            if text is not None and s in strict:
+                # A120 類 3：只有「框裡這一行字」（和框裡的字相連、或緊貼字帶的被切掉的一筆）的像素才算筆畫
+                inked = text_in(text, c)
+            else:
+                # strict 邊：筆畫邊緣的淡反鋸齒（字頂端那一列常只有淡色）也算這一行字，但零星一兩點雜訊不算
+                inked = int(core.sum()) > 0 or (s in strict and int(glyph.sum()) >= max(3, 0.05 * len(px)))
             if inked:
                 gap[s] = 0
                 last_ink[s] = E[s]
@@ -1266,9 +1328,12 @@ def plan_blocks(rgb, alpha, blocks, W, H):
                     max_grow[hi_s] = max(max_grow[hi_s], int(round(unit)))
             # 垂直方向只補和框裡筆畫連著的那一截（見 grow_erase 的 strict）；框漏了幾行時照舊放寬（行與行之間有空白）
             missing_lines = bool(bands and n_lines > bands)
+            strict = () if missing_lines else across_sides(b['dir'])
+            gap_strict = max(1, int(round(0.12 * unit)))
+            # 直書：只跑這一次（現行規則）。橫書：這一次是 cut 的保護探測（A120 修訂 1-1）——只用來決定要不要整塊跳過，
+            # 參數和結果都和改版前逐位元相同；沒有 cut 時，下面再用新規則重算真正的擦除區
             E, grown, cut = grow_erase(rgb, P, p['bg'], p['fg'], guard, W, H, max_grow, gap_limit, box,
-                                       strict=() if missing_lines else across_sides(b['dir']),
-                                       gap_strict=max(1, int(round(0.12 * unit))))
+                                       strict=strict, gap_strict=gap_strict)
             along_sides = (0, 2) if b['dir'] == 'h' else (1, 3)
             if any(cut[s] for s in along_sides):
                 # 沿著文字方向緊接著是擦不掉的深色實心字（標誌字）：寫上去只會和殘塊疊在一起，
@@ -1276,6 +1341,12 @@ def plan_blocks(rgb, alpha, blocks, W, H):
                 p['skip'] = True
                 p['T'] = clamp_rect([min(box[0], E[0]), min(box[1], E[1]), max(box[2], E[2]), max(box[3], E[3])], W, H)
                 continue
+            if b['dir'] == 'h':
+                # A120 類 2、3：新規則（只認「框裡這一行字」）重算擦除區；這次掃描自己設出的 cut 不採用
+                text = text_components(rgb, box, P, p['bg'], p['fg'], max_grow, gap_strict, max(3, int(round(0.3 * unit))))
+                if text is not None:
+                    E, grown, _ = grow_erase(rgb, P, p['bg'], p['fg'], guard, W, H, max_grow, gap_limit, box,
+                                             strict=strict, gap_strict=gap_strict, text=text)
             p['E'], p['grown'] = E, grown
             T = [E[0] + 2 if E[0] < P[0] else T[0], E[1] + 2 if E[1] < P[1] else T[1],
                  E[2] - 2 if E[2] > P[2] else T[2], E[3] - 2 if E[3] > P[3] else T[3]]

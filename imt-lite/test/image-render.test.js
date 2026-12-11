@@ -913,3 +913,58 @@ test('真 renderer（A120 修訂 1-3）：透明底上的不透明徽章 → 不
   assert.ok(transparent > 10000);
   assert.ok(changedIn(before, after, ALPHA_PILL) > 20, '膠囊裡換成譯文');
 });
+
+// 修訂 1-2：直書塊的規劃結果（框、擦除區、文字區、跳過、徽章）固定不變——類 2、類 3 的新量測只用在橫書。
+// 固定值是改 grow_erase 之前用當時的 renderer 記下的（plan_blocks 只給這一塊）。
+const planOf = (name, blocks) => rendererPy([
+  "raw = open(a['file'], 'rb').read()",
+  "W, H = Image.open(a['file']).size",
+  'fmt, rgb, alpha = R.open_image(raw, W, H)',
+  "plans = R.plan_blocks(rgb, alpha, a['blocks'], W, H)",
+  "print(json.dumps([{'box': [int(v) for v in p['box']], 'E': [int(v) for v in p['E']], 'T': [int(v) for v in p['T']], 'skip': bool(p['skip']), 'inner': bool(p['inner'])} for p in plans]))",
+], { file: path.join(__dirname, 'fixtures', name), blocks });
+
+test('真 renderer（A120 修訂 1-2）：直書塊的擦除區、文字區照舊（固定值）——image-sample 的直書欄、render-thin-lines 旁邊貼著同色細線的直書欄', { skip: !HAS_VENV && '本機沒有 venv' }, () => {
+  assert.deepEqual(planOf('image-sample.png', [{ box: [1082, 168, 1130, 610], dir: 'v', src: 'd', dst: '明天應該會下雨' }]),
+    [{ box: [1082, 168, 1130, 610], E: [1075, 161, 1137, 617], T: [1082, 168, 1130, 610], skip: false, inner: false }]);
+  assert.deepEqual(planOf('render-thin-lines.png', [{ box: [362, 61, 381, 123], dir: 'v', src: '縦書き', dst: '直書' }]),
+    [{ box: [362, 61, 381, 123], E: [359, 58, 384, 126], T: [362, 61, 381, 123], skip: false, inner: false }]);
+});
+
+// 類 3（render-thin-lines.png，400×180，白底）：y=54 一條灰色水平點線（x 20–339，1px 點、間隔 2px）；三根 2px 寬的灰色直刻度
+// 從 y=39 畫到 y=64，各自下方一個標籤（字形上緣 y=66），框的上緣在 y=62（框邊沾到刻度的線頭，和字不相連）。
+// 對照組「三か月」（26px）：框偏下（上緣 y=73），「三」的上橫 [264,67,285,71] 整個落在框外 2px、「か」「月」被框切到。
+// 右邊另有一欄直書（只給上面的直書固定值用）。
+const TICK_LABELS = [
+  { box: [24, 62, 76, 86], dir: 'h', src: '第2期', dst: '二' },
+  { box: [98, 62, 161, 86], dir: 'h', src: '第15期', dst: '五' },
+  { box: [178, 62, 241, 86], dir: 'h', src: '第30期', dst: '三' },
+];
+const CUT_STROKE_LABEL = { box: [265, 73, 335, 90], dir: 'h', src: '三か月', dst: '三' };
+const padOf = (box) => Math.max(3, Math.round(0.15 * Math.min(box[2] - box[0], box[3] - box[1])));
+
+test('真 renderer（A120 類 3）：時間軸的刻度、點線貼著標籤的框 → 擦字不順著細線往上長，外擴框以上的刻度與點線一個像素都不變；標籤照常換成譯文', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { before, after } = await renderFixture('render-thin-lines.png', [...TICK_LABELS, CUT_STROKE_LABEL]);
+  for (const b of TICK_LABELS) {
+    const top = b.box[1] - padOf(b.box);   // 外擴框的上緣（框外 3～6px 那一圈的線頭不在這次範圍，見計畫 D2）
+    assert.equal(sameRegion(before, after, [b.box[0] - 20, 0, b.box[2] + 20, top]), null, `${b.src} 上方的刻度或點線被改了`);
+    assert.ok(changedIn(before, after, b.box) > 20, `${b.src} 沒有換成譯文`);
+  }
+});
+
+test('真 renderer（A120 類 3 對照）：框偏下、「三」的上橫整個落在框外 2px（和框裡被切到的字同一行）→ 照樣擦乾淨', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { before, after } = await renderFixture('render-thin-lines.png', [...TICK_LABELS, CUT_STROKE_LABEL]);
+  assert.equal(darkIn(after, [264, 66, 286, 72]), 0, '框外那一筆沒擦乾淨');
+  assert.ok(changedIn(before, after, CUT_STROKE_LABEL.box) > 20, '標籤換成譯文');
+});
+
+// 修訂 1-1（render-cut-skip.png，260×90，白底）：一行普通粗細的「なのに」（字形 [23,33,92,53]），最後一個字用一筆連到
+// 粗大的實心黑塊 [96,15,156,75]（比字帶上下各高出半個字以上、往右伸出框外）。框貼著字，src 就是這 3 個字。
+const CUT_BOX = [22, 32, 93, 54];
+
+test('真 renderer（A120 修訂 1-1）：沿文字方向緊接著擦不掉的實心字形（cut）→ 照舊整塊跳過、外擴框一個像素都不變（新的擦字規則提早停也不影響這個決定）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, before, after } = await renderFixture('render-cut-skip.png', [{ box: CUT_BOX, dir: 'h', src: 'なのに', dst: '可是' }]);
+  assert.equal(out.stats.skipped, 1, JSON.stringify(out.stats));
+  const pad = padOf(CUT_BOX);
+  assert.equal(sameRegion(before, after, [CUT_BOX[0] - pad, CUT_BOX[1] - pad, CUT_BOX[2] + pad, CUT_BOX[3] + pad]), null);
+});
