@@ -23,5 +23,5 @@
 |---|---|---|---|
 | 架构 | 0 | [index-architecture.md](index-architecture.md) | 架构, architecture, 分层, 模块, 依赖, 初始化, 启动 |
 | 对接与整合 | 1 | [index-integrations.md](index-integrations.md) | api, server, 对接, 第三方, sdk, 协议, 栏位, claude-cli, 思考, 耗时, 输出格式, json-schema, 程式检查, 圖片輸入, 讀圖, 提示快取, 啟動時間, 預熱 |
-| 坑与排错 | 16 | [index-pitfalls.md](index-pitfalls.md) | 坑, pitfall, bug, 根因, 排错, debug, 陷阱, 油猴, 并行, 排队, 模型输出, 后处理, 沙箱, 隔离, 载入器, 自动更新, 译文样式, 字色, 对比, 深色网站, 输入框, 元素被换, 每格必填, 拆词, 对位, 虚词, 验收, 真实网站, 自制测试页, 先查原文, 短字串, 惯用说法, 改变原意, 符号遗漏, 片段, 问题类型, 回归清单, 图示字型, 连字, 略过, 快取验证, 填错格, 储存值, 跨框架, 时好时坏, 规则式判断, 启发式, 对抗式审查, 收敛, 已知不处理, 安全方向, 显示卡, GPU, CUDA, 第一次执行, 运算核心编译, 驱动快取, ComputeCache, 载入逾时, 暖机, llama.cpp |
+| 坑与排错 | 17 | [index-pitfalls.md](index-pitfalls.md) | 坑, pitfall, bug, 根因, 排错, debug, 陷阱, 测试盲区, 跳过参数, 没测到, 替身, 安装脚本, 油猴, 并行, 排队, 模型输出, 后处理, 沙箱, 隔离, 载入器, 自动更新, 译文样式, 字色, 对比, 深色网站, 输入框, 元素被换, 每格必填, 拆词, 对位, 虚词, 验收, 真实网站, 自制测试页, 先查原文, 短字串, 惯用说法, 改变原意, 符号遗漏, 片段, 问题类型, 回归清单, 图示字型, 连字, 略过, 快取验证, 填错格, 储存值, 跨框架, 时好时坏, 规则式判断, 启发式, 对抗式审查, 收敛, 已知不处理, 安全方向, 显示卡, GPU, CUDA, 第一次执行, 运算核心编译, 驱动快取, ComputeCache, 载入逾时, 暖机, llama.cpp |
 | 决策 | 0 | [index-decisions.md](index-decisions.md) | 决策, decision, 为什么, 取舍, 方案, 弃用 |

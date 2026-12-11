@@ -10,6 +10,7 @@
 - [llm-short-strings-latitude-needs-meaning-guard](/pitfalls/llm-short-strings-latitude-needs-meaning-guard.md) — 讓模型對短字串「不要照字面」時要同時寫明意思不變、數字符號每個都留、半句話只翻那幾個字，並用真實失敗的字串實測
 - [page-element-replaced-while-awaiting](/pitfalls/page-element-replaced-while-awaiting.md) — 等非同步結果時記住的網頁元素可能被網站換成一樣的新元素：元素離開頁面才找接手的，條件要嚴，找不到就放棄
 - [tampermonkey-sandbox-not-isolated](/pitfalls/tampermonkey-sandbox-not-isolated.md) — Tampermonkey 的 @sandbox 設定不保證把腳本和網頁隔開：在 Edge 上實測沒隔開，設計時當成同一個環境，並用三個指標實測
+- [tests-that-always-skip-a-step-never-run-it](/pitfalls/tests-that-always-skip-a-step-never-run-it.md) — 所有測試都帶同一個跳過參數（不啟動、不連網、不寫系統設定）時，被跳過的那段程式從沒執行過：拆成判斷與動作，動作換成替身實際跑一次，替身要和真的對象一樣會拒絕
 - [userscript-gm-storage-lags-across-frames](/pitfalls/userscript-gm-storage-lags-across-frames.md) — 油猴腳本剛寫的儲存值，別的框架馬上去讀可能還讀不到：寫完就發訊息叫對方讀是賽跑；讀的一方要能重試，或寫的一方隔一下重送
 - [userscript-loader-cannot-change-metadata](/pitfalls/userscript-loader-cannot-change-metadata.md) — 油猴腳本的載入器換得了程式、換不了標頭：@match／@grant／@connect 的改動仍要重裝，不准動態執行的網頁只跑安裝的那一版
 - [userscript-pairs-with-last-opened-settings-page](/pitfalls/userscript-pairs-with-last-opened-settings-page.md) — 開了別的埠的設定頁，所有網頁的腳本都會改連那個埠：用臨時埠驗收完要再開一次正式埠的設定頁；連不上時先看 pair-result 的 origin
