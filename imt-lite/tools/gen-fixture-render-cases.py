@@ -312,8 +312,35 @@ def along_gap():
     return im, info
 
 
+# ---------------------------------------------------------------------------
+# 類 2 的回歸（框真的太短時要照樣擦到底）：(e) 兩行、第一行縮排，框只包到第一行的前 7 個字；
+# (f) 半形英數＋全形字混排的一行，框的右緣切過倒數第二個字、最後一個字整個在框外
+# ---------------------------------------------------------------------------
+
+MIXED_TEXT = 'ab CARD 残高'   # (f) 半形英數比 NARROW_EM 寬得多的粗體字
+MIXED_INK = (36, 26, 23)
+
+
+def along_short():
+    W, H = 400, 150
+    im = Image.new('RGB', (W * S, H * S), LIGHT)
+    d = ImageDraw.Draw(im)
+    info = {}
+    fl = font(400, 22)
+    text_at(d, 130, 14, LONG_TEXT, fl, DARK)   # (e) 第一行縮排
+    text_at(d, 20, 44, LONG_TEXT, fl, DARK)    # (e) 第二行靠左
+    fm = font(700, 20)
+    text_at(d, 20, 100, MIXED_TEXT, fm, MIXED_INK)
+    im = im.reduce(S)
+    info['e:line1'] = ink_bbox(im, (100, 8, W, 40), DARK, 200)
+    info['e:line2'] = ink_bbox(im, (0, 40, W, 70), DARK, 200)
+    info['f:line'] = ink_bbox(im, (0, 92, W, 130), MIXED_INK, 200)
+    return im, info
+
+
 CASES = {
     'along-gap': ('render-along-gap.png', along_gap),
+    'along-short': ('render-along-short.png', along_short),
     'bold-line': ('render-bold-line.png', bold_line),
     'outlined': ('render-outlined.png', outlined),
     'alpha-badge': ('render-alpha-badge.png', alpha_badge),

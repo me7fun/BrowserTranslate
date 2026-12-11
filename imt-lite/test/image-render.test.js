@@ -1020,3 +1020,20 @@ test('真 renderer（A120 類 2，密集圖）：區塊標題左邊緊鄰的小�
   const after = decodeRgbaPng(decode(out), { rgbOk: true });
   assert.equal(sameRegion(before, after, [10, 9, 38, 33]), null, '區塊標題左邊的圖示被改了');
 });
+
+// 類 2 的回歸（render-along-short.png，400×150，淺灰底）：框真的太短時照樣擦到底。
+// (e) 兩行「春の新作を順次入荷中」：第一行縮排（x 131–347，y 14–34）、第二行靠左（x 21–237，y 44–64）；
+//     框 [20,13,285,66] 只包到第一行的前 7 個字（後 3 個字在 x 285–347），第二行整行在框裡。
+// (f) 粗體「ab CARD 残高」（x 21–145，y 100–118）：框的右緣 x=117 切過「残」（x 107–126），「高」（x 128–145）整個在框外。
+const SHORT_INDENT = { box: [20, 13, 285, 66], dir: 'h', src: '春の新作を順次入荷中\n春の新作を順次入荷中', dst: '春\n春' };
+const SHORT_MIXED = { box: [20, 99, 117, 120], dir: 'h', src: 'ab CARD 残高', dst: '餘額' };
+
+test('真 renderer（A120 類 2 回歸，多行縮排）：第一行縮排、框只包到第一行的前 7 個字 → 各行分別量缺多少原文，第一行框外的後 3 個字照樣擦乾淨', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { after } = await renderFixture('render-along-short.png', [SHORT_INDENT, SHORT_MIXED]);
+  assert.equal(darkIn(after, [286, 14, 349, 35]), 0, '第一行框外的後 3 個字沒擦乾淨');
+});
+
+test('真 renderer（A120 類 2 回歸，半形英數混排）：框的右緣切過倒數第二個字、最後一個字整個在框外 → 照樣擦到底（框外不留「高」）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { after } = await renderFixture('render-along-short.png', [SHORT_INDENT, SHORT_MIXED]);
+  assert.equal(darkIn(after, [118, 99, 150, 121]), 0, '框外的原文沒擦乾淨');
+});
