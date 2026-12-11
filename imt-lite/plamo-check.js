@@ -45,6 +45,8 @@ const LATIN_WATCH_MIN = 2;
 const REPEAT_UNIT_MAX = 10;
 const REPEAT_SINGLE_MIN = 8;
 const REPEAT_MULTI_MIN = 4;
+// R：多字單位的最後一次可以少幾個字。代表「迴圈用分隔字元串起來，最後一個分隔字元換成句號」（謝謝大家，…，謝謝大家。）
+const REPEAT_TAIL_SLACK = 1;
 // R：原文本身就有重複（同一個字連續 ≥ 3 次，或 2–10 字的單位連續 ≥ 2 次：www、はいはい、ねえねえ）→ 整條重複規則不做
 const SRC_REPEAT_SINGLE_MIN = 3;
 const SRC_REPEAT_MULTI_MIN = 2;
@@ -252,7 +254,7 @@ function checkTranslation({ src, dst, lang, srcLang = null, glossary = [] } = {}
     && count(s, HIRA_RE) >= KANA_MIN && residual(d, HIRA_RE, KANA_MIN)) return { ok: false, reason: 'kana' };
   if (HANGUL_TARGETS.has(lang) && (sl === null || sl === 'ko')
     && count(s, HANGUL_RE) >= HANGUL_MIN && residual(d, HANGUL_RE, HANGUL_MIN)) return { ok: false, reason: 'hangul' };
-  if (hasLoop(Array.from(pd), REPEAT_SINGLE_MIN, REPEAT_MULTI_MIN, 1) && !hasLoop(Array.from(ps), SRC_REPEAT_SINGLE_MIN, SRC_REPEAT_MULTI_MIN)) {
+  if (hasLoop(Array.from(pd), REPEAT_SINGLE_MIN, REPEAT_MULTI_MIN, REPEAT_TAIL_SLACK) && !hasLoop(Array.from(ps), SRC_REPEAT_SINGLE_MIN, SRC_REPEAT_MULTI_MIN)) {
     return { ok: false, reason: 'repeat' };
   }
   return { ok: true };
@@ -296,7 +298,7 @@ function pickContext(history, text, { maxItems, maxChars } = {}) {
 
 module.exports = {
   KANA_MIN, HANGUL_MIN, SCRIPT_RATIO, COPY_HAN_MIN_EN, LATIN_WATCH_MIN,
-  JA_KANA_CLUSTERS, REPEAT_UNIT_MAX, REPEAT_SINGLE_MIN, REPEAT_MULTI_MIN, SRC_REPEAT_SINGLE_MIN, SRC_REPEAT_MULTI_MIN,
+  JA_KANA_CLUSTERS, REPEAT_UNIT_MAX, REPEAT_SINGLE_MIN, REPEAT_MULTI_MIN, REPEAT_TAIL_SLACK, SRC_REPEAT_SINGLE_MIN, SRC_REPEAT_MULTI_MIN,
   NEAR_DUP_MIN_CHARS, NEAR_DUP_OVERLAP,
   FILLERS, isFillerOnly,
   checkTranslation, pickContext, nearDuplicate, isCopyPair, normalizeForCompare,
