@@ -21,7 +21,7 @@ const { runClaudeJsonFast, SPOT_CLASSES } = require('./claude');
 const { extractItems } = require('./partial-json');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
-const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal, splitHtmlSentences, sameTags } = require('./plamo-translate');
+const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal, splitHtmlSentences, sameTags, checkCachedPlamo } = require('./plamo-translate');
 const { GOOGLE_MODEL } = require('./config');
 const { toHtml, fromHtml, looksSimplified } = require('./google-html');
 const { lookupUiWord, keepCapsWord } = require('./ui-words');
@@ -634,7 +634,8 @@ function formatJsonDiag(err) {
 // 帶 frag 的段落（entry.frag）例外：字串（含空字串）都算命中——空字串是合格的結果，回傳值用「是不是 null」分辨有沒有命中。
 // entry（帶標記或帶 units 的段落）：快取裡的譯文標記對不上也當作沒有快取
 // asIs（可省；只有 Google 路徑傳這次請求的）：帶 units 的照它驗（inlineOk 的 asIs）——快取鍵不含 asIs，舊的壞譯文在這裡擋掉、重翻蓋掉
-async function readCachedText(cache, key, log, entry, asIs) {
+// accept（可省；只有 PLaMo 路徑傳）：(譯文, 快取項目) → false 就當作沒有快取（譯文檢查，plans/imt-lite-plamo-quality.md 包 3）
+async function readCachedText(cache, key, log, entry, asIs, accept) {
   let hit = null;
   try {
     hit = await cache.get(key);
@@ -646,6 +647,7 @@ async function readCachedText(cache, key, log, entry, asIs) {
   const text = raw !== null && (!isBlank(raw) || Boolean(entry && entry.frag === true)) ? raw : null;
   if (text !== null && entry && entry.units && !inlineOk(entry.text, text, entry.units, asIs)) return null;
   if (text !== null && entry && entry.marks && !marksOk(entry.text, text, entry.marks, entry.keep)) return null;
+  if (text !== null && typeof accept === 'function' && !accept(text, hit)) return null;
   return text;
 }
 
@@ -1141,6 +1143,9 @@ function routeWebpage(reqIn, deps, opts, { settings, log }) {
 //   摘要 log：這一批有送出帶 units 的段落才多 inline=段數，有不合格的再多 inlineFail=段數（都沒有時和以前逐字相同）。
 // - 片段（frag）：這條路徑不支援——帶 frag 的段落照常送翻，回空白照舊退回原文、標 fallback:true、不寫快取；
 //   批內身分與快取鍵照樣帶著（不和 Claude 路徑的空結果、也不和不帶 frag 的同一個字互相命中）。
+// - 譯文檢查（plans/imt-lite-plamo-quality.md）：推論時判壞（PLAMO_INVALID，非致命）→ 那段退回原文、fallback、不寫快取；
+//   讀快取時也跑同一個檢查（checkCachedPlamo，詞條＝使用者詞彙表），判壞就當沒命中、重翻（log event=plamo-cache-invalid reason=…）；
+//   使用者在設定頁改過的項目（editedAt）不檢查、照用。
 // 回傳形狀與 Claude 路徑相同：{ items, cached, retried, durationMs }；紀錄記一筆（model 'plamo'）。
 function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
   const { cache, history } = deps;
@@ -1166,7 +1171,14 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
     const fallbackTexts = new Set();
     try {
       const translations = new Map();
-      const reads = await Promise.all(texts.map((u) => readCachedText(cache, keys.get(u), log, entries.get(u))));
+      const userGlossary = plamoGlossaryOf(settings);
+      const accept = (u) => (text, hit) => {
+        if (hit && hit.editedAt) return true;   // 使用者在設定頁改過：照用
+        const v = checkCachedPlamo({ src: entries.get(u).text, dst: text, targetLang: req.targetLang, glossary: userGlossary });
+        if (!v.ok) log.warn(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} event=plamo-cache-invalid reason=${v.reason}（快取裡的譯文沒通過檢查，當沒命中、重翻）`);
+        return v.ok;
+      };
+      const reads = await Promise.all(texts.map((u) => readCachedText(cache, keys.get(u), log, entries.get(u), undefined, accept(u))));
       reads.forEach((v, i) => { if (v !== null) translations.set(texts[i], v); });
       const missTexts = texts.filter((u) => !translations.has(u));
       hits = texts.length - missTexts.length;

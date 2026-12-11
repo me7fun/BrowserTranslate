@@ -26,7 +26,7 @@ const { makeKey } = require('./cache');
 const { runClaudeJsonStream } = require('./claude');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
-const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf } = require('./plamo-translate');
+const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, checkCachedPlamo } = require('./plamo-translate');
 
 const TASK = 'selection';
 const PROMPT_VERSION = 'selection-v1';
@@ -513,6 +513,8 @@ function translateSelection(body, deps) {
 // - 快取鍵：model 'plamo'、加詞彙表指紋；不含 context（PLaMo 不用所在段落）、不含思考開關（修訂 8）。
 // - 串流：沒有半截譯文（progress 一直是 { rev:0, text:null }），交件／取件照現有協定一次回終結結果。
 // - 沒有同鍵進行中共用（PLaMo 一句很快）；有紀錄（history，model 'plamo'）。
+// - 譯文檢查（plans/imt-lite-plamo-quality.md）：推論時判壞 → 502 PLAMO_INVALID、不寫快取；讀快取時也跑同一個檢查
+//   （checkCachedPlamo，詞條＝使用者詞彙表），判壞就當沒命中、重翻（log event=plamo-cache-invalid reason=…）。
 function translateSelectionPlamo(req, deps, { settings, timeoutMs, log }) {
   const { cache, history } = deps;
   const model = PLAMO_MODEL;
@@ -526,7 +528,14 @@ function translateSelectionPlamo(req, deps, { settings, timeoutMs, log }) {
     const t0 = Date.now();
     const done = (result, cached, retried, durationMs) => ({ result: { ...copyResult(result), dictionary: false }, cached, retried, durationMs });
     try {
-      const hit = await readCachedResult(cache, key, log);
+      let hit = await readCachedResult(cache, key, log);
+      if (hit && hit.kind === 'text') {
+        const v = checkCachedPlamo({ src: req.text, dst: hit.translation, targetLang: req.targetLang, glossary: plamoGlossaryOf(settings) });
+        if (!v.ok) {
+          log.warn(`[imt-lite] ${ts()} 反白翻譯 task=${TASK} model=${model} event=plamo-cache-invalid reason=${v.reason}（快取裡的譯文沒通過檢查，當沒命中、重翻）`);
+          hit = null;
+        }
+      }
       if (cancelled) throw publicError({ code: 'CANCELLED' });
       if (hit && hit.kind === 'text') {
         finished = true;

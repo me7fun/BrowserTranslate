@@ -24,6 +24,7 @@ const crypto = require('node:crypto');
 
 const { PLAMO_TARGETS, PRIORITY, matchGlossary, plamoModelTag } = require('./live-plamo');
 const { fromHtml, decodeText } = require('./google-html');
+const { checkTranslation } = require('./plamo-check');
 
 const PLAMO_MODEL = 'plamo';
 
@@ -449,6 +450,17 @@ function joinPieces(pieces, outs, targetLang) {
   return out;
 }
 
+// 讀 PLaMo 快取時的譯文檢查（plans/imt-lite-plamo-quality.md 包 3；寫入時的檢查在 live-plamo.js 的 inferOn）：
+// 和推論時同一個 checkTranslation。詞條＝這段原文（去標籤）命中的使用者詞彙表（影片字幕另加請求的人名對照表；
+// glossary 傳進來的就是合併好的那份），不套內建的直播用語。目標語言 PLaMo 不支援 → 不判（回 ok）。
+// 回 checkTranslation 的結果（{ ok } 或 { ok:false, reason }）；呼叫端判壞就當沒命中（不刪檔，新譯文合格時會蓋掉它）
+function checkCachedPlamo({ src, dst, targetLang, glossary = [] }) {
+  const lang = PLAMO_TARGETS[targetLang];
+  if (!lang) return { ok: true };
+  const hits = matchGlossary(plainOf(String(src)), { targetLang, user: Array.isArray(glossary) ? glossary : [], builtin: false });
+  return checkTranslation({ src, dst, lang, glossary: hits });
+}
+
 // manager：live-plamo.js 的管理器（openLane）；host：plamo-host.js（hold／release／touch／waitReady）；
 // limits（只供測試）：{ attemptTimeoutMs, readyWaitMs, callers: { webpage: { maxChunkChars, maxNPredict } … } }
 function createPlamoTranslator({ manager, host, getConfig, log, isShuttingDown = () => false, limits = {} } = {}) {
@@ -561,5 +573,6 @@ module.exports = {
   splitHtmlSentences,
   sameTags,
   joinPieces,
+  checkCachedPlamo,
   createPlamoTranslator,
 };

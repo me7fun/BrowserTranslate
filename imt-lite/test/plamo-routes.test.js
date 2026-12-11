@@ -599,6 +599,71 @@ test('品質：輸入框 QZCOPYこれはテストです（目標 zh-TW、模型�
   assert.deepEqual([r.status, r.json.error.code], [502, 'PLAMO_INVALID']);
 });
 
+test('品質包 3 讀快取時檢查：網頁快取裡已有的壞譯文（照抄日文）→ 當沒命中、重新推論；使用者在設定頁改過（editedAt）的照用、不推論', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const fp = glossaryFingerprint(s.srv.store.get());
+  const keyOf = (text) => webpage.paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text, plamoGlossary: fp });
+  const put = (text, dst) => s.srv.cache.set(keyOf(text), { task: 'webpage', model: 'plamo', promptVersion: webpage.PROMPT_VERSION, data: { text: dst }, source: { text, targetLang: 'zh-TW' } });
+  await put('これはテストです', 'これはテストです');
+  await put('ホロライブです', '是ホロライブ');
+  const r = await s.post('/translate/webpage', { targetLang: 'zh-TW', items: [{ id: 1, text: 'これはテストです' }, { id: 2, text: 'ホロライブです' }] });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.headers['x-cache'], 'MISS');
+  assert.equal(s.completions().length, 1, '壞的那段重新推論；好的那段照用快取');
+  assert.deepEqual(r.json.items, [{ id: 1, text: 'これはテストです', fallback: true }, { id: 2, text: '是ホロライブ' }]);
+  assert.ok(s.logs.some((l) => l.includes('event=plamo-cache-invalid') && l.includes('task=webpage') && l.includes('reason=copy')));
+  assert.ok(!s.logs.some((l) => l.includes('event=plamo-cache-invalid') && l.includes('これは')), 'log 不含原文');
+  // 使用者改過的照用
+  await s.srv.cache.update(keyOf('これはテストです'), (e) => ({ ...e, editedAt: new Date().toISOString(), edited: true }));
+  const before = s.completions().length;
+  const r2 = await s.post('/translate/webpage', { targetLang: 'zh-TW', items: [{ id: 1, text: 'これはテストです' }] });
+  assert.equal(r2.headers['x-cache'], 'HIT');
+  assert.deepEqual(r2.json.items, [{ id: 1, text: 'これはテストです' }]);
+  assert.equal(s.completions().length, before, '不推論');
+});
+
+test('品質包 3 讀快取時檢查：反白快取裡的壞譯文 → 當沒命中、重新推論；影片字幕整段快取裡有一句壞 → 整段當沒命中、重翻', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const fp = glossaryFingerprint(s.srv.store.get());
+  const skey = selection.selectionCacheKey({ model: 'plamo', targetLang: 'zh-TW', text: 'ありがとうございます', plamoGlossary: fp });
+  await s.srv.cache.set(skey, { task: 'selection', model: 'plamo', promptVersion: selection.PROMPT_VERSION, data: { kind: 'text', translation: '謝謝ございます' } });
+  const r = await s.post('/translate/selection', { text: 'ありがとうございます' });
+  assert.equal(s.completions().length, 1, '重新推論');
+  assert.deepEqual([r.status, r.json.error.code], [502, 'PLAMO_INVALID'], '假替身的回聲譯文也是壞的 → 回錯誤');
+  assert.ok(s.logs.some((l) => l.includes('event=plamo-cache-invalid') && l.includes('task=selection') && l.includes('reason=kana')));
+  // 好的反白快取照用
+  const okKey = selection.selectionCacheKey({ model: 'plamo', targetLang: 'zh-TW', text: 'ありがとう', plamoGlossary: fp });
+  await s.srv.cache.set(okKey, { task: 'selection', model: 'plamo', promptVersion: selection.PROMPT_VERSION, data: { kind: 'text', translation: '謝謝' } });
+  const ok = await s.post('/translate/selection', { text: 'ありがとう' });
+  assert.deepEqual([ok.headers['x-cache'], ok.json.translation], ['HIT', '謝謝']);
+  // 影片字幕
+  const body = { targetLang: 'zh-TW', cues: [{ id: 'a', text: '一句目' }, { id: 'b', text: 'おはようございます' }] };
+  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(subtitles.validateRequest(body), true), plamoGlossary: fp } });
+  await s.srv.cache.set(key, { task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, data: { cues: [{ id: 'a', text: '第一句' }, { id: 'b', text: 'おはようございます' }] } });
+  const before = s.completions().length;
+  const sub = await s.post('/translate/subtitles', body);
+  assert.equal(sub.headers['x-cache'], 'MISS');
+  assert.equal(s.completions().length - before, 3, '整段重翻（第二句帶著上一句當上下文、回聲譯文判壞 → 不帶上下文再一次）');
+  assert.deepEqual(sub.json.cues, [{ id: 'a', text: '譯:一句目' }, { id: 'b', text: 'おはようございます' }]);
+  // 整段都好的字幕快取照用
+  const good = { targetLang: 'zh-TW', cues: [{ id: 'a', text: 'おはようございます' }] };
+  const gkey = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(subtitles.validateRequest(good), true), plamoGlossary: fp } });
+  await s.srv.cache.set(gkey, { task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, data: { cues: [{ id: 'a', text: '早安' }] } });
+  const g = await s.post('/translate/subtitles', good);
+  assert.deepEqual([g.headers['x-cache'], g.json.cues], ['HIT', [{ id: 'a', text: '早安' }]]);
+});
+
+test('品質包 3：影片字幕讀快取時的檢查用請求的人名對照表當詞條（人名對成原樣不算殘留）', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const fp = glossaryFingerprint(s.srv.store.get());
+  const body = { targetLang: 'zh-TW', cues: [{ id: 'a', text: 'みこちゃんがかわいい' }], glossary: [{ source: 'みこちゃん', target: 'みこちゃん' }] };
+  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(subtitles.validateRequest(body), true), plamoGlossary: fp } });
+  await s.srv.cache.set(key, { task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, data: { cues: [{ id: 'a', text: 'みこちゃん好可愛' }] } });
+  const r = await s.post('/translate/subtitles', body);
+  assert.deepEqual([r.headers['x-cache'], r.json.cues], ['HIT', [{ id: 'a', text: 'みこちゃん好可愛' }]]);
+  assert.equal(s.completions().length, 0);
+});
+
 test('品質：Claude 引擎的路徑不受譯文檢查影響——網頁與反白選 Claude 時，殘留平假名的譯文照常回、照常寫快取；快取裡同樣的譯文照常命中', async (t) => {
   const s = await startServer(t);
   const r = await s.post('/translate/webpage', { targetLang: 'zh-TW', items: [{ id: 1, text: 'これはテストです' }] });

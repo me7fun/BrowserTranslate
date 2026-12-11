@@ -482,6 +482,9 @@ function translateSubtitles(body, deps, opts = {}) {
 //   人名對照表（請求的 glossary，Claude 產生）當詞彙表放最前面。
 //   空白句原樣；一句翻不出來（已重試過）→ 那句顯示原文、整段不寫快取（下次可重試）；行程無法使用、整個請求逾時（timeouts.subtitles）、
 //   取消、排隊滿 → 整段失敗（錯誤帶 status，server 照常回應）。
+// 譯文檢查（plans/imt-lite-plamo-quality.md）：推論時一句判壞（PLAMO_INVALID，非致命）→ 那句顯示原文、整段不寫快取；
+// 讀快取時逐句跑同一個檢查（checkCachedPlamo，詞條＝請求的人名對照表＋使用者詞彙表），有一句壞就整段當沒命中、重翻
+// （log event=plamo-cache-invalid reason=…）。
 // 回傳形狀與 Claude 路徑相同：{ cues, cached, retried, durationMs }；紀錄記一筆（model 'plamo'）。
 // PLaMo 用的前文：送來的前文（原文）取最後 PLAMO_CONTEXT_ITEMS 句、合計不超過 PLAMO_CONTEXT_MAX_CHARS 字（從最後一句往前取，
 // 放不下就停；最後一句本身就太長 → 不帶前文）。這幾句先翻（譯文不回傳），當這一段第一句的上下文
@@ -501,7 +504,7 @@ function plamoContextOf(context) {
 }
 
 function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }) {
-  const { glossaryFingerprint, plamoGlossaryOf, httpError, isFatal } = require('./plamo-translate');
+  const { glossaryFingerprint, plamoGlossaryOf, httpError, isFatal, checkCachedPlamo } = require('./plamo-translate');
   const { cache, history } = deps;
   const model = 'plamo';
   const count = req.cues.length;
@@ -519,6 +522,18 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
       let hit = null;
       try { hit = await cache.get(key); } catch (e) { log.warn(`[imt-lite] ${ts()} 警告：讀取快取失敗，當作沒有快取：${e && e.code}`); }
       if (hit) { try { validate(hit.data); } catch { hit = null; } }
+      if (hit) {
+        const glossary = [...(Array.isArray(req.glossary) ? req.glossary : []), ...plamoGlossaryOf(settings)];
+        for (let i = 0; i < req.cues.length && hit; i++) {
+          const src = req.cues[i].text;
+          if (src.trim() === '') continue;
+          const v = checkCachedPlamo({ src, dst: hit.data.cues[i].text, targetLang: req.targetLang, glossary });
+          if (!v.ok) {
+            log.warn(`[imt-lite] ${ts()} 影片字幕 task=${TASK} model=${model} event=plamo-cache-invalid reason=${v.reason}（快取裡有一句譯文沒通過檢查，整段當沒命中、重翻）`);
+            hit = null;
+          }
+        }
+      }
       if (cancelled) throw Object.assign(new Error('cancelled'), { code: 'CANCELLED' });
       if (hit) {
         finished = true;
