@@ -2300,7 +2300,7 @@ test('0.13.0 快速模式：PLAMO_* 錯誤碼＝停止並提示改回 Claude（�
   }
   assert.deepEqual(us.liveStatusOf('error', 'PLAMO_SOMETHING_NEW'), { key: 'liveRetry', fatal: false });
   for (const lang of ['zh-TW', 'en', 'ja']) assert.match(us.MESSAGES[lang].livePlamo, /Claude/, lang);
-  assert.equal(us.VERSION, '0.15.53');
+  assert.equal(us.VERSION, '0.15.54');
 });
 test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止並顯示專屬提示（三語都寫明 speech serve 與改回 Whisper）；/start 就回錯誤、中途才出錯都一樣停止、送 /stop、不再送音訊', async () => {
   assert.deepEqual(us.liveStatusOf('error', 'HAAS_UNAVAILABLE'), { key: 'liveHaas', fatal: true });
@@ -4042,6 +4042,76 @@ test('包 5-9：關掉之後 scroll／resize 的監聽都拿掉、沒有殘留�
   assert.equal(hostEl(env), null);
   assert.deepEqual(count(), idle);
   assert.equal(env.dom.html.querySelectorAll(`#${HOST_ID}`).length, 0);
+});
+
+// 0.15.54：Twitch 的主內容在 overflow:auto 的捲動容器裡（視窗頂 50 起到視窗底）。往下捲時影片上緣被容器裁掉——那是「影片被捲走」，
+// 不是影片變小：錨點（比例換算與夾限的基準）只取到最近的捲動容器為止；藏不藏仍用全部裁切＋視窗
+function scrollerEnv(subPos, { box = null } = {}) {
+  const env = makeEnv({ gmStore: paired(subPos ? { subPos: us.writeSubPos(undefined, SUB_KEY, subPos, 1) } : {}) });
+  const scroller = env.dom.document.createElement('div');
+  scroller.ov = 'auto';
+  scroller.rect = RECT(0, 50, 1200, 750);
+  env.dom.body.appendChild(scroller);
+  let inner = scroller;
+  if (box) { inner = env.dom.document.createElement('div'); inner.ov = 'hidden'; inner.rect = box; scroller.appendChild(inner); }
+  inner.appendChild(env.tw.player);
+  const base = env.ctx.getComputedStyle;
+  env.ctx.getComputedStyle = (el) => ({ ...base(el), overflowX: el.ov || 'visible', overflowY: el.ov || 'visible' });
+  return { env, scroller, box: box ? inner : null };
+}
+const scrollTo = (env, video, extra = []) => {
+  env.tw.video.rect = video;
+  env.tw.player.rect = video;
+  for (const [el, r] of extra) el.rect = r;
+  fireDoc(env, 'scroll');
+};
+// 字幕框（200×60）的視窗座標：宿主（字幕層）的矩形＋ .stack 的 bottom
+const subBox = (env) => {
+  const hb = hostEl(env).getBoundingClientRect();
+  const bottom = hb.top + hb.height - parseFloat(sprops(env).bottom);
+  return { top: bottom - 60, bottom };
+};
+
+test('0.15.54 捲動容器 1：page 模式、存在影片下方（b<0），往下捲到影片上緣被捲動容器裁掉 → 字幕上緣和影片下緣的距離和沒捲時相同（不會縮上去壓在影片上）', async () => {
+  const { env } = scrollerEnv({ x: 0.5, b: -0.4 });
+  await pageOn(env, { video: RECT(100, 100, 640, 360) });
+  const gap0 = subBox(env).top - env.tw.video.rect.bottom;
+  assert.equal(gap0, 84, '沒捲：影片底下方 144 − 框高 60');
+  scrollTo(env, RECT(100, -200, 640, 360));   // 影片只剩 50–160 這一截在捲動容器裡
+  assert.equal(hostEl(env).style.props.visibility, 'visible');
+  assert.deepEqual(hostBox(env), ['-200px', '100px', '640px', '360px'], '錨點＝整個影片（捲動容器的裁切不算）');
+  const gap = subBox(env).top - env.tw.video.rect.bottom;
+  assert.ok(Math.abs(gap - gap0) <= 1, `字幕上緣離影片下緣 ${gap}（沒捲時 ${gap0}）`);
+  assert.equal(sprops(env).left, '320px', '水平位置也照整個影片換算');
+});
+
+test('0.15.54 捲動容器 2：存在影片內（b>0），影片上緣被捲動容器裁掉 → 字幕仍在影片內同一個相對位置', async () => {
+  const { env } = scrollerEnv({ x: 0.5, b: 0.3 });
+  await pageOn(env, { video: RECT(100, 100, 640, 360) });
+  scrollTo(env, RECT(100, -100, 640, 360));   // 影片 -100–260，容器裡看得到 50–260
+  const v = env.tw.video.rect;
+  const s = subBox(env);
+  assert.ok(s.top >= v.top && s.bottom <= v.bottom, `字幕框 ${s.top}–${s.bottom} 在影片 ${v.top}–${v.bottom} 內`);
+  assert.ok(Math.abs((v.bottom - s.bottom) - 0.3 * 360) <= 1, `底邊離影片底 ${v.bottom - s.bottom}（應為 108）`);
+});
+
+test('0.15.54 捲動容器 3：影片整個捲出捲動容器（還在視窗裡、被容器上緣以外的地方蓋住）→ 字幕藏起來；捲回來恢復', async () => {
+  const { env } = scrollerEnv({ x: 0.5, b: -0.4 });
+  await pageOn(env, { video: RECT(100, 100, 640, 360) });
+  scrollTo(env, RECT(100, -330, 640, 360));   // 影片底 30：在視窗內，但在捲動容器（50 起）外
+  assert.equal(hostEl(env).style.props.visibility, 'hidden', '藏不藏照全部裁切＋視窗');
+  scrollTo(env, RECT(100, 100, 640, 360));
+  assert.equal(hostEl(env).style.props.visibility, 'visible');
+  assert.deepEqual(hostBox(env), ['100px', '100px', '640px', '360px']);
+});
+
+test('0.15.54 捲動容器 4：捲動容器裡真正裁切影片的祖先（overflow:hidden 的播放器盒子）照舊算進錨點；捲動後只有它裁的部分算', async () => {
+  const { env, box } = scrollerEnv(null, { box: RECT(100, 100, 640, 300) });
+  await pageOn(env, { video: RECT(100, 100, 640, 360) });
+  assert.deepEqual(hostBox(env), ['100px', '100px', '640px', '300px'], '盒子裁到 300 高');
+  scrollTo(env, RECT(100, -200, 640, 360), [[box, RECT(100, -200, 640, 300)]]);
+  assert.deepEqual(hostBox(env), ['-200px', '100px', '640px', '300px'], '盒子的裁切算、捲動容器的不算');
+  assert.equal(hostEl(env).style.props.visibility, 'visible');
 });
 
 test('包 5-10：舊的 v1 直播位置（x 0.5、b 0.31）→ 畫在和 0.15.50 相同的像素位置（錨點都是影片可見矩形）', async () => {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.53
+// @version      0.15.54
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.53';
+const VERSION = '0.15.54';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -9555,7 +9555,7 @@ function startLive(diag, loaderHost) {
     doc[fn]('scroll', onTrack, { capture: true, passive: true });
   }
 
-  // 會裁切 el 的祖先（overflow 非 visible，分軸；全螢幕元素以上不算）
+  // 會裁切 el 的祖先（overflow 非 visible，分軸；全螢幕元素以上不算），由內往外；scroll＝捲動容器（任一軸 overflow auto／scroll）
   function clipsOf(el) {
     const out = [];
     const I = Infinity;
@@ -9563,18 +9563,24 @@ function startLive(diag, loaderHost) {
       const cs = getComputedStyle(n);
       const x = /^(hid|cl|au|sc)/.test(cs.overflowX);
       const y = /^(hid|cl|au|sc)/.test(cs.overflowY);
-      if (x || y) { const r = n.getBoundingClientRect(); out.push({ el: n, left: x ? r.left : -I, right: x ? r.right : I, top: y ? r.top : -I, bottom: y ? r.bottom : I }); }
+      if (x || y) {
+        const r = n.getBoundingClientRect();
+        out.push({ el: n, scroll: /^(au|sc)/.test(cs.overflowX) || /^(au|sc)/.test(cs.overflowY), left: x ? r.left : -I, right: x ? r.right : I, top: y ? r.top : -I, bottom: y ? r.bottom : I });
+      }
       if (n === doc.fullscreenElement) break;
     }
     return out;
   }
+  // 錨點用的裁切：只到最近的捲動容器為止（不含它與更外層）。捲動容器裁掉影片是「影片被捲走」（Twitch 的主內容在內層捲動容器裡），
+  // 不是影片變小——算進去的話往下捲錨點會變矮，存的比例換算出的字幕位置跟著縮到影片上。可見性（藏不藏）另外用全部裁切
+  const anchorClips = (clips) => { const i = clips.findIndex((c) => c.scroll); return i < 0 ? clips : clips.slice(0, i); };
 
-  // 播放器盒子畫面上看得到的範圍（視窗座標；和會裁切它的祖先取交集）：控制列帶的位置、全螢幕時的可停留範圍；量不到回 null
+  // 播放器盒子畫面上的範圍（視窗座標；和裁切它的祖先取交集，到最近的捲動容器為止，同錨點）：控制列帶的位置、全螢幕時的可停留範圍；量不到回 null
   function playerRect() {
     const v = hostVideo;
     if (!v || !v.isConnected) return null;
     const p = playerOf(v);
-    return p && p.nodeType === 1 ? liveClipRect(p.getBoundingClientRect(), clipsOf(p)) : null;
+    return p && p.nodeType === 1 ? liveClipRect(p.getBoundingClientRect(), anchorClips(clipsOf(p))) : null;
   }
 
   // 字幕層＝影片與裁切祖先的交集（字幕的錨點；預設的 bottom 12% 照它的高度）。page：fixed、視窗座標，影片整個捲出視窗就藏起來；
@@ -9584,10 +9590,14 @@ function startLive(diag, loaderHost) {
     if (!h || hostMode === 'note') return;
     const hide = () => setImportant(h, { visibility: 'hidden' });
     if (!video.isConnected) { hide(); return; }
-    const c = liveClipRect(video.getBoundingClientRect(), clipsOf(video));
+    // 錨點只取到最近的捲動容器為止的裁切（影片被捲走一半時錨點不變矮）；藏不藏用全部裁切＋視窗（在捲動容器裡整個捲出去就藏）
+    const vr = video.getBoundingClientRect();
+    const all = clipsOf(video);
+    const c = liveClipRect(vr, anchorClips(all));
     const px = (v) => `${Math.round(v)}px`;
     if (hostMode === 'page') {
-      if (!c || !liveRectVisible(c, viewW(), viewH())) { hide(); return; }
+      const seen = c && liveClipRect(vr, all);
+      if (!c || !seen || !liveRectVisible(seen, viewW(), viewH())) { hide(); return; }
       setImportant(h, { visibility: 'visible', inset: 'auto', top: px(c.top), left: px(c.left), width: px(c.right - c.left), height: px(c.bottom - c.top) });
     } else {
       const op = h.offsetParent || h.parentNode;
