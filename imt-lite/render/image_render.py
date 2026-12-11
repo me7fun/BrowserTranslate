@@ -995,9 +995,9 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None, stric
         for s in text['along']:
             v = text['cross'][s]
             if v is None:
-                limits[s] = gap_strict   # 不准跨空白：只補相連的那一截
+                limits[s] = gap_strict   # A120 類 2：不准跨空白時，沿文字方向和垂直方向一樣只補相連的那一截
             elif v != 'limit':
-                limits[s] = min(v, gap_limit)   # 只因框切過字而准：最多跨過字距那麼寬的空白   # A120 類 2：不准跨空白時，沿文字方向和垂直方向一樣只補相連的那一截
+                limits[s] = min(v, gap_limit)   # 只因框切過字而准：最多跨過字距那麼寬的空白
     grown_sides = 0
 
     def core_strip(strip, s):
