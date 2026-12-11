@@ -130,7 +130,7 @@ $miDetail.Enabled = $false
 $miNotice = $menu.Items.Add('')
 $miNotice.Enabled = $false
 $miNotice.Visible = $false
-# 更新的進度、git clone 的新版提示、需要還原設定的說明；有字才顯示
+# 更新的進度、git clone 的新版提示、需要還原設定的說明、上一次檢查更新的結果；有字才顯示
 $miUpdStatus = $menu.Items.Add('')
 $miUpdStatus.Enabled = $false
 $miUpdStatus.Visible = $false
@@ -242,7 +242,7 @@ function Update-Ui {
   $busy = $upd.Busy
   $ust = $upd.StatusText
   $restoreFrom = $upd.NeedsRestoreFrom
-  $updText = if ($busy -and $ust) { $ust } elseif ($restoreFrom) { [ImtTray.UpdateText]::MenuNeedsRestore($restoreFrom) } elseif ($upd.GitNotice) { $upd.GitNotice } else { '' }
+  $updText = [string]$upd.MenuLine
   $miUpdStatus.Text = $updText
   $miUpdStatus.Visible = [bool]$updText
   # 進行中顯示狀態、不能重複按

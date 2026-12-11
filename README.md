@@ -45,18 +45,15 @@ imt-lite 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chro
    ```
    顯示的值要和 `SHA256SUMS.txt` 裡同一個檔名那一行相同。
 3. 在 zip 上按右鍵 →「全部解壓縮」。
-4. 在解壓縮出來的資料夾裡開一個 PowerShell 視窗（Windows 11：在資料夾空白處按右鍵 →「在終端機中開啟」），執行：
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File install.ps1
-   ```
-   程式會裝到 `%LOCALAPPDATA%\imt-lite\app\`，並在開始功能表建立「imt-lite」捷徑（之後用它開啟圖示）。`install.ps1` 只能在 Release 的 zip 解開後執行；用 git clone 的請看[從原始碼執行](#從原始碼執行開發者)。
+4. 打開解壓縮出來的資料夾，按兩下 `install.cmd`。Windows 預設不顯示副檔名，所以資料夾裡會看到兩個叫「install」的檔：要按的是「類型」為 Windows 命令指令碼（批次檔）的那一個，另一個是它會去執行的 PowerShell 指令碼 `install.ps1`。安裝過程會顯示在跳出來的視窗裡，跑完視窗會停住讓你看結果，按任意鍵就會關掉。
+   程式會裝到 `%LOCALAPPDATA%\imt-lite\app\`，並在開始功能表建立「imt-lite」捷徑（之後用它開啟圖示）。安裝只能在 Release 的 zip 解開後的資料夾裡做：直接在 zip 裡面按兩下 `install.cmd` 不會安裝，只會提醒你先把 zip 全部解壓縮。用 git clone 的請看[從原始碼執行](#從原始碼執行開發者)。
 5. 裝好後右下角會出現 imt-lite 圖示，等伺服器啟動好（最多等 60 秒），瀏覽器會打開設定頁；之後要再開設定頁，在圖示上按右鍵選「開設定頁」，或連按兩下圖示。照設定頁的「開始使用」四步做完：
    1. 安裝 Tampermonkey；
    2. 在瀏覽器的擴充功能頁替 Tampermonkey 打開「允許使用者指令碼」；
    3. 按「安裝／更新腳本」，在 Tampermonkey 的確認頁按「安裝」；
    4. 選翻譯引擎（設定頁會顯示有沒有找到 Claude Code；沒有的話帶你到「模型」「環境」分頁）。
 
-安裝腳本可以加的參數：
+安裝腳本可以加的參數。要加參數時不能用按兩下，請在解壓縮出來的資料夾裡開一個終端機（Windows 11：在資料夾空白處按右鍵 →「在終端機中開啟」），執行 `powershell -ExecutionPolicy Bypass -File install.ps1`，後面接參數：
 
 | 參數 | 作用 |
 | --- | --- |
@@ -65,9 +62,9 @@ imt-lite 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chro
 | `-Autostart` | 順便開啟「開機自動啟動」（預設不開，之後也可以在圖示選單的「開機自動啟動」切換）。 |
 | `-NodeZip <檔案>` | 電腦不能上網、又沒有 Node.js 24 以上時：用事先下載好的 `node-v24.24.0-win-x64.zip`（nodejs.org 的官方檔），一樣核對寫死的雜湊，不符就不安裝。 |
 
-例如：`powershell -ExecutionPolicy Bypass -File install.ps1 -Autostart`
+例如：`powershell -ExecutionPolicy Bypass -File install.ps1 -Autostart`。在同一個終端機裡也可以寫成 `.\install.cmd -Autostart`，效果一樣（跑完一樣會停住，按任意鍵結束）。
 
-**已經安裝過時**：執行新版 zip 裡的 `install.ps1` 就是更新。它把新版放好後交給右下角的圖示套用（圖示沒開會先開起來），之後和[從圖示更新](#更新與移除)一樣：停止伺服器、換成新版、確認正常，不正常就回到原本的版本，結果顯示在圖示的通知。如果目前裝的版本太舊、不支援這樣更新，安裝腳本什麼都不改，會請你先執行 `uninstall.ps1` 移除（設定與可選元件可以保留），再執行一次新版的 `install.ps1`。上一次的更新還沒處理完時，它會請你先開啟 imt-lite 圖示讓它收尾，再執行一次。
+**已經安裝過時**：在新版 zip 解壓縮出來的資料夾按兩下 `install.cmd`（或照上面的做法執行 `install.ps1`）就是更新。它把新版放好後交給右下角的圖示套用（圖示沒開會先開起來），之後和[從圖示更新](#更新與移除)一樣：停止伺服器、換成新版、確認正常，不正常就回到原本的版本，結果顯示在圖示的通知。如果目前裝的版本太舊、不支援這樣更新，安裝腳本什麼都不改，會請你先執行 `uninstall.ps1` 移除（按兩下同一個資料夾裡的 `uninstall.cmd` 就是執行它，見[更新與移除](#更新與移除)；設定與可選元件可以保留），再按兩下一次新版的 `install.cmd`。上一次的更新還沒處理完時，它會請你先開啟 imt-lite 圖示讓它收尾，再執行一次。
 
 **關於下載檔的真實性**：Release 的 zip 沒有程式碼簽章。檔案完整性靠同一個 Release 上的 `SHA256SUMS.txt`，來源的真實性靠 GitHub 的 HTTPS 與這個儲存庫的擁有權——請只從本儲存庫的 Releases 頁下載。
 
@@ -127,10 +124,10 @@ imt-lite 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chro
 
 ## 更新與移除
 
-**更新**：在右下角的 imt-lite 圖示上按右鍵選「檢查更新」；有新版時選單會多出「更新到 x.y.z」，按下去會先問一次。確定後，圖示會下載新版的 zip、用 `SHA256SUMS.txt` 核對（不符就不更新），備份設定檔，再停止伺服器（進行中的翻譯會中斷）、換成新版並確認伺服器正常。新版的伺服器起不來，就自動停掉新版、回到原本的版本（原本的版本也要正常啟動才算回復）。結果顯示在圖示的通知。更新成功後保留前一版，更舊的版本會清掉。imt-lite 只在你按「檢查更新」時才去查，不會在背景自己檢查或更新。
+**更新**：在右下角的 imt-lite 圖示上按右鍵選「檢查更新」；檢查的結果會跳出通知，也會顯示在圖示的右鍵選單上（Windows 開著勿擾時通知不會跳出來）。有新版時選單會多出「更新到 x.y.z」，按下去會先問一次。確定後，圖示會下載新版的 zip、用 `SHA256SUMS.txt` 核對（不符就不更新），備份設定檔，再停止伺服器（進行中的翻譯會中斷）、換成新版並確認伺服器正常。新版的伺服器起不來，就自動停掉新版、回到原本的版本（原本的版本也要正常啟動才算回復）。結果顯示在圖示的通知。更新成功後保留前一版，更舊的版本會清掉。imt-lite 只在你按「檢查更新」時才去查，不會在背景自己檢查或更新。
 
 - 設定頁「伺服器」分頁的「檢查更新」只負責查有沒有新版。要更新，還是要在圖示先選「檢查更新」，再選出現的「更新到 x.y.z」。
-- 也可以下載新版的 zip，執行裡面的 `install.ps1`（見[安裝](#安裝)的「已經安裝過時」）。
+- 也可以下載新版的 zip，解壓縮後按兩下裡面的 `install.cmd`（見[安裝](#安裝)的「已經安裝過時」）。
 - 用 git clone 執行的，圖示與設定頁只會提示有新版，請用 `git pull` 更新。
 
 更新失敗、而且沒能自動回到原本的版本時，有兩種情況：
@@ -140,20 +137,24 @@ imt-lite 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chro
 
 腳本會跟著伺服器自動換新版（X 等網站與設定頁例外，見上面的限制）。要關掉這個行為：設定頁上沒有這個開關，請先在圖示選「停止」，把設定檔 `config.json` 裡的 `"userscriptAutoUpdate"` 改成 `false` 存檔，再選「啟動」。設定檔的位置見[下一節](#設定與資料放在哪裡)。
 
-**移除**：在解壓縮出來的資料夾開 PowerShell，執行：
+**移除**：打開解壓縮出來的資料夾，按兩下 `uninstall.cmd`（和安裝時一樣，要按「類型」為 Windows 命令指令碼的那一個）。跑完視窗會停住讓你看結果，按任意鍵就會關掉。
+
+解壓縮的資料夾已經刪掉的話，改用程式資料夾裡的那一份：在檔案總管的網址列貼上 `%LOCALAPPDATA%\imt-lite\app\versions` 按 Enter，打開裡面以版本號命名的資料夾，按兩下裡面的 `uninstall.cmd`。移除時這個資料夾會連同 `uninstall.cmd` 一起刪掉，這是正常的。
+
+也可以用 PowerShell 指令移除（要加下面的參數時用這個做法）：在解壓縮出來的資料夾開 PowerShell，執行
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File uninstall.ps1
 ```
 
-解壓縮的資料夾已經刪掉的話，在別的資料夾（例如桌面）開 PowerShell，改執行程式資料夾裡的那一份：`powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\imt-lite\app\versions\<版本>\uninstall.ps1"`（`<版本>` 換成那裡實際的資料夾名稱）。不要在那個資料夾裡面開 PowerShell，否則那個資料夾刪不掉。
+解壓縮的資料夾已經刪掉的話，在別的資料夾（例如桌面）開 PowerShell，改執行程式資料夾裡的那一份：`powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\imt-lite\app\versions\<版本>\uninstall.ps1"`（`<版本>` 換成那裡實際的資料夾名稱）。用這個做法時不要在那個資料夾裡面開 PowerShell，否則那個資料夾刪不掉。
 
 它會停止這個安裝的圖示與伺服器（連同本機模型、語音辨識的程式）、移除開機自動啟動與開始功能表捷徑、刪除程式（`%LOCALAPPDATA%\imt-lite\app\`，含安裝腳本下載的 Node.js）與伺服器的執行紀錄。接著各問一次（電腦上有那些檔才問），輸入 `y` 才刪、直接按 Enter 保留：
 
 1. 可選元件（Python 環境、圖片套件、語音辨識、llama-server、模型）要不要刪；
 2. 設定與翻譯快取（`%LOCALAPPDATA%\imt-lite\data\`）要不要刪。
 
-不想被問可以加參數：`-Components keep` 或 `-Components remove`、`-Data keep` 或 `-Data remove`。不能互動的環境（例如輸入被導向）沒給參數時一律保留。
+不想被問可以加參數（加在上面 PowerShell 指令的最後面）：`-Components keep` 或 `-Components remove`、`-Data keep` 或 `-Data remove`。不能互動的環境（例如輸入被導向）沒給參數時一律保留。
 
 用 git clone 執行的 imt-lite 不受影響：它的圖示、伺服器、設定與紀錄都不會動。但可選元件是兩者共用的，還在用 git clone 版就選保留。瀏覽器裡的腳本請在 Tampermonkey 的管理頁自行刪除。
 

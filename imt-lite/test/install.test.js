@@ -9,6 +9,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const http = require('node:http');
+const net = require('node:net');
 const { execFile } = require('node:child_process');
 
 const win = process.platform === 'win32';
@@ -255,6 +257,69 @@ $e = Get-AutostartEntry $launch
 $id = [ImtTray.Logic]::Identity('C:\\L\\imt-lite\\app\\versions\\1.2.3', $true, 'C:\\L\\imt-lite\\app\\versions\\1.2.3\\tray\\imt-tray.vbs', $launch)
 @($e.Name, $e.Command, [string]($e.Name -eq $id.RunName -and $e.Command -eq $id.RunCommand)) -join '|'`);
   assert.equal(out, 'imt-lite-tray|wscript.exe "C:\\L\\imt-lite\\app\\launch.vbs"|True');
+});
+
+// 假的 imt-lite 伺服器（隨機埠）：/api/status 帶對 X-Token 回 200，其他一律 401（和 security.js 一樣，沒帶通行碼不放行）
+function fakeStatusServer(token) {
+  const hits = [];
+  const srv = http.createServer((req, res) => {
+    hits.push(`${req.url}|${req.headers['x-token'] || ''}`);
+    const ok = req.url === '/api/status' && req.headers['x-token'] === token;
+    res.writeHead(ok ? 200 : 401, { 'content-type': 'application/json' });
+    res.end(ok ? '{"ok":true}' : '{"error":"UNAUTHORIZED"}');
+  });
+  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ srv, port: srv.address().port, hits })));
+}
+
+// 一個現在沒人聽的埠（先聽再關）
+function unusedPort() {
+  return new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+}
+
+function dataDirWith(config) {
+  const d = fs.mkdtempSync(path.join(root, 'data-'));
+  if (config !== undefined) write(d, 'config.json', typeof config === 'string' ? config : JSON.stringify(config));
+  return d;
+}
+
+test('Test-ServerUp：帶 config.json 的通行碼查 /api/status，200 才算起來；通行碼錯、config.json 不在或沒有 token、埠沒人聽都回 False 且不丟例外', { skip: !win, timeout: 60000 }, async () => {
+  const token = 'tok-' + crypto.randomBytes(12).toString('hex');
+  const { srv, port, hits } = await fakeStatusServer(token);
+  const closed = await unusedPort();
+  try {
+    const good = dataDirWith({ token, port });
+    const wrong = dataDirWith({ token: 'wrong-token-0123456789abcdef', port });
+    const missing = dataDirWith();
+    const noToken = dataDirWith({ port });
+    const garbage = dataDirWith('');
+    const out = await lib(INSTALL, `
+@(
+  (Test-ServerUp ${port} '${good}'), (Test-ServerUp ${port} '${wrong}'), (Test-ServerUp ${port} '${missing}'),
+  (Test-ServerUp ${port} '${noToken}'), (Test-ServerUp ${port} '${garbage}'), (Test-ServerUp ${closed} '${good}')
+) -join ','`);
+    assert.equal(out, 'True,False,False,False,False,False');
+    // 讀不到通行碼時根本不送請求；送出的都是 /api/status 並帶 config.json 裡的通行碼
+    assert.deepEqual(hits, [`/api/status|${token}`, '/api/status|wrong-token-0123456789abcdef']);
+  } finally { srv.close(); }
+});
+
+test('Start-Installed：啟動圖示後用 Test-ServerUp 等伺服器，起來就開 http://127.0.0.1:<config 的 port>/settings；等不到就印「沒有回應」、不開設定頁', { skip: !win, timeout: 60000 }, async () => {
+  const token = 'tok-' + crypto.randomBytes(12).toString('hex');
+  const { srv, port } = await fakeStatusServer(token);
+  try {
+    const good = dataDirWith({ token, port });
+    const wrong = dataDirWith({ token: 'wrong-token-0123456789abcdef', port });
+    const out = await lib(INSTALL, `
+$global:calls = @()
+$p = [pscustomobject]@{ Launch = 'C:\\L\\imt-lite\\app\\launch.vbs' }
+$tray = { param($l) $global:calls += ('tray:' + $l) }
+$open = { param($u) $global:calls += ('open:' + $u) }
+$m1 = (Start-Installed $p '${good}' -StartTray $tray -OpenUrl $open -MaxWaitSec 5 6>&1) -join ''
+$global:calls += '--'
+$m2 = (Start-Installed $p '${wrong}' -StartTray $tray -OpenUrl $open -MaxWaitSec 2 6>&1) -join ''
+@(($global:calls -join ';'), [string]$m1.Contains('沒有回應'), [string]$m2.Contains('60 秒內沒有回應')) -join '|'`);
+    assert.equal(out, `tray:C:\\L\\imt-lite\\app\\launch.vbs;open:http://127.0.0.1:${port}/settings;--;tray:C:\\L\\imt-lite\\app\\launch.vbs|False|True`);
+  } finally { srv.close(); }
 });
 
 // ---------------------------------------------------------------------------

@@ -81,10 +81,10 @@ test('打包成功：zip 名稱帶版本、內容和白名單完全一致（不�
   assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), `${sha}  imt-lite-1.2.3.zip\n`);
 });
 
-test('白名單裡有階段 2、3a 的檔與 zip 根目錄的安裝腳本：components-manifest.json、component-paths.js、components 鎖定檔、data-dir.js、install.ps1、uninstall.ps1、launch.vbs、LICENSE、README.md、THIRD-PARTY.md', () => {
+test('白名單裡有階段 2、3a 的檔與 zip 根目錄的安裝腳本：components-manifest.json、component-paths.js、components 鎖定檔、data-dir.js、install.ps1、uninstall.ps1、install.cmd、uninstall.cmd、launch.vbs、LICENSE、README.md、THIRD-PARTY.md', () => {
   const to = new Set(rel.REQUIRED_FILES.map((f) => f.to));
   for (const f of ['components-manifest.json', 'component-paths.js', 'components/requirements-asr.txt', 'components/requirements-image.txt', 'data-dir.js',
-    'install.ps1', 'uninstall.ps1', 'launch.vbs', 'LICENSE', 'README.md', 'THIRD-PARTY.md', 'server.js', 'settings.html',
+    'install.ps1', 'uninstall.ps1', 'install.cmd', 'uninstall.cmd', 'launch.vbs', 'LICENSE', 'README.md', 'THIRD-PARTY.md', 'server.js', 'settings.html',
     'tray/ImtTray.cs', 'tray/imt-tray.ps1', 'tray/imt-tray.vbs', 'render/image_render.py', 'live/whisper_worker.py']) {
     assert.ok(to.has(f), `白名單缺 ${f}`);
   }

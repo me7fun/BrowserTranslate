@@ -2265,6 +2265,7 @@
       "upd.available": "有新版 {latest}：在右下角的 imt-lite 圖示按右鍵，先選「檢查更新」，再選出現的「更新到 {latest}」。",
       "upd.availableGit": "有新版 {latest}：這份是用 git clone 安裝的，請在專案資料夾執行 git pull，再重新啟動伺服器。",
       "upd.badResponse": "GitHub 的回應看不懂，請稍後再試。",
+      "upd.noRelease": "目前沒有新版：GitHub 上還沒有發佈任何版本。",
       "upd.failed": "檢查更新失敗：{msg}",
       "status.failed": "狀態更新失敗：{msg}",
       "badge.loading": "讀取中",
@@ -3188,6 +3189,7 @@
       "upd.available": "Version {latest} is available: right-click the imt-lite icon at the bottom right, choose \"檢查更新\" (Check for updates) first, then the \"更新到 {latest}\" (Update to) item that appears.",
       "upd.availableGit": "Version {latest} is available: this copy was installed with git clone. Run git pull in the project folder, then restart the server.",
       "upd.badResponse": "Couldn't understand GitHub's response. Please try again later.",
+      "upd.noRelease": "No new version available: no version has been published on GitHub yet.",
       "upd.failed": "Couldn't check for updates: {msg}",
       "status.failed": "Couldn't update status: {msg}",
       "badge.loading": "Loading",
@@ -4111,6 +4113,7 @@
       "upd.available": "新しいバージョン {latest} があります：右下の imt-lite アイコンを右クリックし、まず「檢查更新」（更新を確認）を選び、次に表示される「更新到 {latest}」（更新）を選んでください。",
       "upd.availableGit": "新しいバージョン {latest} があります：git clone でインストールしたコピーです。プロジェクトのフォルダーで git pull を実行し、サーバーを再起動してください。",
       "upd.badResponse": "GitHub の応答を解釈できませんでした。しばらくしてからもう一度お試しください。",
+      "upd.noRelease": "新しいバージョンはありません：GitHub にはまだバージョンが公開されていません。",
       "upd.failed": "更新を確認できませんでした：{msg}",
       "status.failed": "状態を更新できませんでした：{msg}",
       "badge.loading": "読み込み中",
@@ -6910,17 +6913,20 @@
     return { key: r.isRelease === true ? tk('upd.available') : tk('upd.availableGit'), vars: { latest: latest } };
   }
   // state.upd：null（還沒按）｜{ busy: true }｜{ result }｜{ err }
+  // UPDATE_NO_RELEASE（GitHub 上還沒有發佈任何版本）是「沒有新版」不是失敗：和「已經是最新版」一樣顯示，不接「檢查更新失敗」、不放除錯原文
   function renderUpdateRow() {
     var v = brandVersion(state.meta);
     $('upd-current').textContent = v ? t('upd.current', { v: v }) : t('upd.currentUnknown');
     var u = state.upd || {};
     var node = $('upd-state');
+    var noRelease = !!(u.err && u.err.code === 'UPDATE_NO_RELEASE');
     var text = '';
     if (u.busy) text = t('upd.checking');
+    else if (noRelease) text = t('upd.noRelease');
     else if (u.err) text = t('upd.failed', { msg: formatApiError(u.err) });
     else if (u.result) { var x = updateCheckText(u.result); text = t(x.key, x.vars); }
     $('upd-state').textContent = text;
-    setTitle(node, u.err ? serverText(u.err) : '');
+    setTitle(node, u.err && !noRelease ? serverText(u.err) : '');
     node.hidden = !text;
     $('upd-check').disabled = u.busy === true;
   }

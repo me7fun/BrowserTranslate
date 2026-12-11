@@ -1528,6 +1528,17 @@ namespace ImtTray
         public static string GitAvailable(string v) { return "有新版 " + v + "：這份是用 git clone 安裝的，請在專案資料夾執行 git pull 更新，再重新啟動伺服器。"; }
         public static string ZipAvailable(string v) { return "有新版 " + v + "：這份不是用安裝腳本裝的，請下載新版的 zip，執行裡面的 install.ps1。"; }
         public static string CheckFailed(string reason) { return "檢查更新失敗：" + reason; }
+        // GitHub 回 404（UPDATE_NO_RELEASE）：當成「沒有新版」，不是失敗
+        public static string NoRelease(string cur) { return "目前沒有新版：GitHub 上還沒有發佈任何版本（目前是 " + (cur ?? "版本不明") + "）。"; }
+        // 選單上「上一次檢查更新的結果」：安裝版有新版時的短句（下面另有「更新到 x.y.z」）
+        public static string MenuAvailable(string v) { return "有新版 " + v; }
+        // 選單那一行接上檢查的時間（本機時間），連按兩次看得出是新的結果；句尾的「。」拿掉
+        public static string MenuChecked(string text, DateTime at)
+        {
+            string t = text ?? "";
+            if (t.EndsWith("。")) t = t.Substring(0, t.Length - 1);
+            return t + "（" + at.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture) + " 檢查）";
+        }
         public static string Committed(string v) { return "已更新到 " + v + "。"; }
         public static string RolledBack(string from, string reason) { return "更新失敗，已回到 " + from + (string.IsNullOrEmpty(reason) ? "" : "（" + reason + "）") + "。"; }
         public static string NotRecovered(string reason) { return "更新失敗，而且沒能回復：" + reason + "。請按右鍵選「看紀錄」查看原因；或結束圖示後從開始功能表重新開啟 imt-lite，它會照紀錄再回復一次。"; }
@@ -2154,6 +2165,7 @@ namespace ImtTray
         string statusText;
         ReleaseInfo latest;
         string gitNotice;
+        string checkNote;   // 上一次「檢查更新」的結果（選單顯示；含檢查時間）；沒有＝null
         string needsRestoreFrom;
         bool exitRequested;
         string exitMessage;
@@ -2196,6 +2208,22 @@ namespace ImtTray
         public string StatusText { get { lock (lk) return statusText; } }
         public string UpdateVersion { get { lock (lk) return latest == null ? null : latest.Version; } }   // 有新版而且可以由圖示更新時才有值
         public string GitNotice { get { lock (lk) return gitNotice; } }
+        public string CheckNote { get { lock (lk) return checkNote; } }   // 選單顯示上一次檢查更新的結果（Windows 開著勿擾時氣泡不會跳出來）
+        // 選單那一行（imt-tray.ps1 的 $miUpdStatus）：進行中 → 需要還原設定 → 最近一次檢查的結果 → 之前留下的 git 新版提示；沒有字回 ""
+        public string MenuLine
+        {
+            get
+            {
+                lock (lk)
+                {
+                    if (busy && !string.IsNullOrEmpty(statusText)) return statusText;
+                    if (!string.IsNullOrEmpty(needsRestoreFrom)) return UpdateText.MenuNeedsRestore(needsRestoreFrom);
+                    if (!string.IsNullOrEmpty(checkNote)) return checkNote;
+                    if (!string.IsNullOrEmpty(gitNotice)) return gitNotice;
+                    return "";
+                }
+            }
+        }
         public string NeedsRestoreFrom { get { lock (lk) return needsRestoreFrom; } }
         public bool ExitRequested { get { lock (lk) return exitRequested; } }
         public string ExitMessage { get { lock (lk) return exitMessage; } }
@@ -2282,30 +2310,64 @@ namespace ImtTray
         {
             return Run(UpdateText.MenuChecking, delegate
             {
+                lock (lk) checkNote = null;
                 HttpFetcher f = new HttpFetcher();
                 f.Test = test;
                 ReleaseInfo info;
                 try { info = UpdateLogic.ParseLatest(f.GetText(latestUrl, "api", 1024 * 1024), test); }
-                catch (UpdateError e) { Balloon(UpdateText.Title, UpdateText.CheckFailed(e.Message), "Warning"); return; }
+                catch (UpdateError e)
+                {
+                    // GitHub 上還沒有發佈任何版本（404）＝沒有新版，不算失敗
+                    if (e.Code == "UPDATE_NO_RELEASE")
+                    {
+                        string none = UpdateText.NoRelease(currentVersion);
+                        lock (lk) { latest = null; gitNotice = null; }
+                        CheckResult(none, none);
+                        Balloon(UpdateText.Title, none, "Info");
+                        return;
+                    }
+                    string failed = UpdateText.CheckFailed(e.Message);
+                    CheckResult(failed, failed);
+                    Balloon(UpdateText.Title, failed, "Warning");
+                    return;
+                }
                 bool newer = !UpdateLogic.IsVersion(currentVersion) || UpdateLogic.CompareVersions(info.Version, currentVersion) > 0;
                 if (!newer)
                 {
+                    string same = UpdateText.UpToDate(currentVersion);
                     lock (lk) { latest = null; gitNotice = null; }
-                    Balloon(UpdateText.Title, UpdateText.UpToDate(currentVersion), "Info");
+                    CheckResult(same, same);
+                    Balloon(UpdateText.Title, same, "Info");
                     return;
                 }
                 if (installed)
                 {
                     lock (lk) latest = info;
+                    CheckResult(UpdateText.Available(info.Version), UpdateText.MenuAvailable(info.Version));
                     Balloon(UpdateText.Title, UpdateText.Available(info.Version), "Info");
                 }
-                else if (isRelease) Balloon(UpdateText.Title, UpdateText.ZipAvailable(info.Version), "Info");
+                else if (isRelease)
+                {
+                    string zip = UpdateText.ZipAvailable(info.Version);
+                    CheckResult(zip, zip);
+                    Balloon(UpdateText.Title, zip, "Info");
+                }
                 else
                 {
+                    // git clone：選單那一行已經有 gitNotice，CheckNote 不設
                     lock (lk) gitNotice = UpdateText.MenuGitNotice(info.Version);
+                    CheckResult(UpdateText.GitAvailable(info.Version), null);
                     Balloon(UpdateText.Title, UpdateText.GitAvailable(info.Version), "Info");
                 }
             });
+        }
+
+        // 檢查更新的結果：記一行紀錄（logText），選單那一行（menuText＋檢查時間；null＝不設）
+        void CheckResult(string logText, string menuText)
+        {
+            sup.Note("[更新] 檢查更新：" + logText);
+            string note = menuText == null ? null : UpdateText.MenuChecked(menuText, DateTime.Now);
+            lock (lk) checkNote = note;
         }
 
         // 「更新到 x.y.z」
@@ -2321,6 +2383,7 @@ namespace ImtTray
             }
             return Run(UpdateText.MenuBusy("準備中"), delegate
             {
+                lock (lk) checkNote = null;   // 更新中與更新後不留舊的「有新版」
                 sup.SuspendAutoRestart(true);
                 HttpFetcher f = new HttpFetcher();
                 f.Test = test;

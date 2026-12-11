@@ -5348,7 +5348,7 @@ test('檢查更新：結果 → 說明文字（有新版：公開版叫人在右
   assert.deepEqual(updateCheckText({ current: '1.2.0', latest: '1.2.0', hasUpdate: false, isRelease: true }), { key: 'upd.upToDate', vars: { v: '1.2.0' } });
   assert.deepEqual(updateCheckText({ current: null, latest: '1.2.0', hasUpdate: false, isRelease: false }), { key: 'upd.upToDate', vars: { v: '1.2.0' } });
   for (const bad of [null, {}, { latest: '<b>1</b>', hasUpdate: true }, { latest: 3 }]) assert.deepEqual(updateCheckText(bad), { key: 'upd.badResponse', vars: null }, JSON.stringify(bad));
-  for (const k of ['upd.available', 'upd.availableGit', 'upd.upToDate', 'upd.badResponse', 'upd.checking', 'upd.failed', 'upd.current', 'upd.currentUnknown']) assert.ok(KEYS.includes(k), k);
+  for (const k of ['upd.available', 'upd.availableGit', 'upd.upToDate', 'upd.badResponse', 'upd.checking', 'upd.noRelease', 'upd.failed', 'upd.current', 'upd.currentUnknown']) assert.ok(KEYS.includes(k), k);
   const zh = I18N['zh-TW'];
   assert.match(zh['upd.available'], /右下角/);
   // 圖示的「更新到 x.y.z」要等圖示自己按過「檢查更新」才會出現（伺服器查到的結果不會通知圖示）：先「檢查更新」再「更新到」
@@ -5360,6 +5360,41 @@ test('檢查更新：結果 → 說明文字（有新版：公開版叫人在右
   assert.match(zh['upd.availableGit'], /git pull/);
   assert.match(I18N.en['upd.availableGit'], /git pull/);
   assert.match(I18N.ja['upd.availableGit'], /git pull/);
+});
+
+test('檢查更新：GitHub 上還沒有發佈任何版本（UPDATE_NO_RELEASE）顯示「目前沒有新版」，不是「檢查更新失敗」、不放除錯原文；其他錯誤碼照舊是「檢查更新失敗：…」', () => {
+  const FNS = ['validScriptVersion', 'brandVersion', 'formatApiError', 'serverText', 'renderUpdateRow'];
+  const show = (lang, err) => {
+    const dict = I18N[lang];
+    const nodes = { 'upd-current': {}, 'upd-state': {}, 'upd-check': {} };
+    const titles = [];
+    run({ fns: FNS, env: {
+      $: (id) => nodes[id],
+      state: { meta: { userscriptVersion: '1.2.3' }, upd: { err } },
+      t: (k, v) => dict[k].replace(/\{(\w+)\}/g, (m, n) => v[n]),
+      hasKey: (k) => Object.prototype.hasOwnProperty.call(dict, k),
+      setTitle: (node, s) => titles.push(s),
+    } }, 'renderUpdateRow()');
+    return { text: nodes['upd-state'].textContent, hidden: nodes['upd-state'].hidden, title: titles[titles.length - 1] };
+  };
+  const failWord = { 'zh-TW': /失敗/, en: /fail|couldn't/i, ja: /できませんでした|失敗/ };
+  for (const lang of LANGS) {
+    assert.deepEqual(placeholders(I18N[lang]['upd.noRelease']), [], `${lang} upd.noRelease 沒有佔位符`);
+    const r = show(lang, { code: 'UPDATE_NO_RELEASE', serverMessage: 'GitHub 上還沒有發佈任何版本' });
+    assert.equal(r.text, I18N[lang]['upd.noRelease'], lang);
+    assert.equal(r.hidden, false);
+    assert.equal(r.title, '', `${lang}：和「已經是最新版」一樣不放除錯原文`);
+    assert.doesNotMatch(r.text, failWord[lang], `${lang}：不寫失敗：${r.text}`);
+    assert.doesNotMatch(r.text, /\d+\.\d+\.\d+/, `${lang}：目前版本已在上一行，不重複：${r.text}`);
+    const f = show(lang, { code: 'UPDATE_CHECK_FAILED', serverMessage: 'x' });
+    assert.ok(f.text.startsWith(I18N[lang]['upd.failed'].replace('{msg}', '')), `${lang}：其他錯誤碼照舊是失敗：${f.text}`);
+    assert.ok(f.text.endsWith(I18N[lang]['err.UPDATE_CHECK_FAILED']), f.text);
+    assert.equal(f.title, 'x');
+  }
+  assert.equal(show('zh-TW', { code: 'UPDATE_NO_RELEASE' }).text, '目前沒有新版：GitHub 上還沒有發佈任何版本。');
+  assert.equal(show('zh-TW', { code: 'NETWORK' }).text.indexOf('檢查更新失敗：'), 0);
+  // 用錯誤碼判斷，不比對訊息文字：別的錯誤碼帶著同樣的原文也還是失敗
+  assert.equal(show('zh-TW', { code: 'UPDATE_CHECK_TIMEOUT', serverMessage: 'GitHub 上還沒有發佈任何版本' }).text.indexOf('檢查更新失敗：'), 0);
 });
 
 test('檢查更新：「伺服器」分頁的狀態卡有版本一列（目前版本＋「檢查更新」按鈕）；按鈕送 POST /api/update/check；文字只用 textContent；切換語言時重畫', () => {

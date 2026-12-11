@@ -1,3 +1,5 @@
 # 文字檔一律用 LF 檢出（Windows 的 core.autocrlf=true 會把 .md／.html 檢出成 CRLF，提示詞與設定頁的測試、雜湊都以 LF 為準）
 * text=auto eol=lf
 imt-lite/userscript/*.user.js text eol=lf
+# 批次檔例外：cmd 用 LF 換行的批次檔找標籤（goto）會出錯，install.cmd／uninstall.cmd 一律 CRLF 檢出
+*.cmd text eol=crlf

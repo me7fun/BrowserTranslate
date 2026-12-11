@@ -341,17 +341,40 @@ function Get-ConfiguredPort([string]$DataDir) {
   return 8787
 }
 
-# 啟動系統匣、等伺服器回應（最多 60 秒）後開設定頁
-function Start-Installed($Paths, [string]$DataDir) {
-  Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\wscript.exe') -ArgumentList ('"' + $Paths.Launch + '"')
+# 伺服器起來了沒：和系統匣的健康檢查（tray\ImtTray.cs 的 HealthTick）一樣，帶通行碼（X-Token）查 /api/status，200 才算
+# （/health、/api/status 沒帶通行碼一律 401，見 security.js）。通行碼每次都從 <DataDir>\config.json 重新讀：全新安裝時這個檔是
+# 伺服器第一次啟動才寫出來的，讀不到或沒有 token → 這一次回 $false（不丟例外），呼叫端下一秒再試。不走系統代理、每次逾時 2 秒
+function Test-ServerUp([int]$Port, [string]$DataDir, [int]$TimeoutMs = 2000) {
+  $token = $null
+  try { $token = (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $DataDir 'config.json') -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).token } catch { return $false }
+  if (-not ($token -is [string]) -or $token.Length -eq 0) { return $false }
+  $res = $null
+  try {
+    $req = [Net.HttpWebRequest][Net.WebRequest]::Create("http://127.0.0.1:$Port/api/status")
+    $req.Proxy = $null
+    $req.Timeout = $TimeoutMs
+    $req.ReadWriteTimeout = $TimeoutMs
+    $req.Headers['X-Token'] = $token
+    $res = [Net.HttpWebResponse]$req.GetResponse()
+    return $res.StatusCode -eq [Net.HttpStatusCode]::OK
+  } catch { return $false } finally { if ($null -ne $res) { $res.Close() } }
+}
+
+$DefaultStartTray = { param([string]$LaunchVbs) Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\wscript.exe') -ArgumentList ('"' + $LaunchVbs + '"') }
+$DefaultOpenUrl = { param([string]$Url) Start-Process $Url }
+
+# 啟動系統匣、等伺服器回應（最多 60 秒）後開設定頁。StartTray／OpenUrl／MaxWaitSec 給測試注入（不真的啟動 wscript、不開瀏覽器）
+function Start-Installed {
+  param($Paths, [string]$DataDir, [scriptblock]$StartTray = $DefaultStartTray, [scriptblock]$OpenUrl = $DefaultOpenUrl, [int]$MaxWaitSec = 60)
+  & $StartTray $Paths.Launch
   $port = Get-ConfiguredPort $DataDir
   Say "已啟動 imt-lite 的系統匣圖示，等伺服器啟動（連接埠 $port）…"
   $ok = $false
-  for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
+  for ($i = 0; $i -lt $MaxWaitSec -and -not $ok; $i++) {
     Start-Sleep -Seconds 1
-    try { $r = Invoke-WebRequest -Uri "http://127.0.0.1:$port/health" -UseBasicParsing -TimeoutSec 2; $ok = $r.StatusCode -eq 200 } catch { }
+    $ok = Test-ServerUp $port $DataDir
   }
-  if ($ok) { Start-Process "http://127.0.0.1:$port/settings" }
+  if ($ok) { & $OpenUrl "http://127.0.0.1:$port/settings" }
   else { Say '伺服器 60 秒內沒有回應：請看右下角的 imt-lite 圖示（右鍵 →「看紀錄」）。' }
 }
 

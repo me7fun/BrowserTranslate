@@ -938,6 +938,124 @@ $r -join ','`);
 });
 
 // ---------------------------------------------------------------------------
+// UpdateController.BeginCheck（使用者按「檢查更新」）：結果除了氣泡，也留在選單（CheckNote，含檢查時間）並記一行紀錄。
+// 來源是本機的 HTTP 伺服器（測試來源）；每按一次依序回 responses 的下一個（{ status, body }）
+// ---------------------------------------------------------------------------
+
+// mode：installed（安裝版）／zip（公開版但不是安裝腳本裝的）／git（git clone）
+async function checkRuns(mode, responses) {
+  const queue = responses.slice();
+  const srv = http.createServer((req, res) => {
+    const r = queue.length > 1 ? queue.shift() : queue[0];
+    setTimeout(() => {
+      res.writeHead(r.status, { 'Content-Type': 'application/json' });
+      res.end(r.body || '');
+    }, r.delayMs || 0);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  try {
+    const L = layout();
+    const serverDir = path.join(L.app, 'versions', '1.0.0');
+    const log = path.join(L.base, 'logs', 'tray.log');
+    const launcher = mode === 'installed' ? `'${path.join(L.app, 'launch.vbs')}'` : '$null';
+    const isRelease = mode === 'git' ? '$false' : '$true';
+    const out = path.join(L.base, 'check.json');
+    await ps(`
+$env:LOCALAPPDATA = '${L.base}'
+$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${serverDir}', '${log}')
+$upd = New-Object ImtTray.UpdateController($sup, $null, ${launcher}, '${process.execPath}', ${isRelease}, '1.0.0', 'http://127.0.0.1:${port}/latest.json')
+$runs = New-Object System.Collections.ArrayList
+for ($i = 0; $i -lt ${responses.length}; $i++) {
+  if (-not $upd.BeginCheck()) { throw 'BeginCheck 沒有開始' }
+  $busyMenu = $upd.MenuLine
+  $t0 = Get-Date; while ($upd.Busy -and ((Get-Date) - $t0).TotalSeconds -lt 30) { Start-Sleep -Milliseconds 50 }
+  $balloons = New-Object System.Collections.ArrayList
+  while ($b = $upd.TakeBalloon()) { [void]$balloons.Add(@{ title = $b[0]; text = $b[1]; level = $b[2] }) }
+  [void]$runs.Add(@{ note = $upd.CheckNote; menu = $upd.MenuLine; busyMenu = $busyMenu; git = $upd.GitNotice; ver = $upd.UpdateVersion; installed = $upd.Installed; balloons = @($balloons) })
+}
+$R = @{ runs = @($runs); log = $(if (Test-Path -LiteralPath '${log}') { [IO.File]::ReadAllText('${log}') } else { '' }) }
+[IO.File]::WriteAllText('${out}', ($R | ConvertTo-Json -Depth 6 -Compress), (New-Object Text.UTF8Encoding $false))`);
+    return readJson(out);
+  } finally { await new Promise((r) => srv.close(r)); }
+}
+const okLatest = (version) => ({ status: 200, body: latestJson(version, { zipUrl: `http://127.0.0.1:1/imt-lite-${version}.zip`, sumsUrl: 'http://127.0.0.1:1/SHA256SUMS.txt' }) });
+const AT = '（\\d{2}:\\d{2} 檢查）';
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+test('檢查更新：GitHub 回 404（還沒有發佈任何版本）→ 當成沒有新版（不是失敗）：氣泡 Info、選單 CheckNote 同一句＋檢查時間、紀錄一行', { skip: !win, timeout: 150000 }, async () => {
+  const r = await checkRuns('installed', [{ status: 404 }]);
+  const [run] = r.runs;
+  const text = '目前沒有新版：GitHub 上還沒有發佈任何版本（目前是 1.0.0）。';
+  assert.equal(run.installed, true, '安裝版的目錄配置');
+  assert.match(run.note, new RegExp(`^${esc('目前沒有新版：GitHub 上還沒有發佈任何版本（目前是 1.0.0）')}${AT}$`), JSON.stringify(run));
+  assert.doesNotMatch(run.note, /失敗/);
+  assert.deepEqual(run.balloons, [{ title: 'imt-lite', text, level: 'Info' }]);
+  assert.equal(run.ver, null);
+  assert.ok(r.log.includes(`[更新] 檢查更新：${text}`), r.log);
+  assert.doesNotMatch(r.log, /失敗/);
+});
+
+test('檢查更新：真正的錯誤（GitHub 回 500）→「檢查更新失敗：…」：氣泡 Warning、選單 CheckNote 同一句＋檢查時間、紀錄一行', { skip: !win, timeout: 150000 }, async () => {
+  const r = await checkRuns('installed', [{ status: 500 }]);
+  const [run] = r.runs;
+  const text = '檢查更新失敗：伺服器回應 HTTP 500';
+  assert.match(run.note, new RegExp(`^${esc(text)}${AT}$`), JSON.stringify(run));
+  assert.deepEqual(run.balloons, [{ title: 'imt-lite', text, level: 'Warning' }]);
+  assert.ok(r.log.includes(`[更新] 檢查更新：${text}`), r.log);
+});
+
+test('檢查更新：已是最新 → CheckNote 是「已經是最新版（x.y.z）」＋檢查時間；安裝版有新版 → 「有新版 x.y.z」＋檢查時間、UpdateVersion 照舊有值', { skip: !win, timeout: 150000 }, async () => {
+  const same = await checkRuns('installed', [okLatest('1.0.0')]);
+  assert.match(same.runs[0].note, new RegExp(`^${esc('已經是最新版（1.0.0）')}${AT}$`), JSON.stringify(same.runs[0]));
+  assert.deepEqual(same.runs[0].balloons, [{ title: 'imt-lite', text: '已經是最新版（1.0.0）。', level: 'Info' }]);
+  assert.ok(same.log.includes('[更新] 檢查更新：已經是最新版（1.0.0）。'), same.log);
+
+  const newer = await checkRuns('installed', [okLatest('1.1.0')]);
+  const run = newer.runs[0];
+  assert.match(run.note, new RegExp(`^有新版 1\\.1\\.0${AT}$`), JSON.stringify(run));
+  assert.equal(run.ver, '1.1.0');
+  assert.equal(run.balloons.length, 1);
+  assert.match(run.balloons[0].text, /有新版 1\.1\.0.*「更新到 1\.1\.0」/, '氣泡照舊是長的那句');
+  assert.ok(newer.log.includes(`[更新] 檢查更新：${run.balloons[0].text}`), newer.log);
+});
+
+test('檢查更新：不是安裝腳本裝的公開版有新版 → CheckNote 是下載 zip 那句＋時間；git clone 有新版 → CheckNote 是 null、GitNotice 照舊、紀錄照樣一行', { skip: !win, timeout: 150000 }, async () => {
+  const zip = await checkRuns('zip', [okLatest('1.1.0')]);
+  assert.equal(zip.runs[0].installed, false);
+  assert.match(zip.runs[0].note, new RegExp(`^有新版 1\\.1\\.0：這份不是用安裝腳本裝的.*install\\.ps1${AT}$`), JSON.stringify(zip.runs[0]));
+  assert.equal(zip.runs[0].ver, null);
+
+  const git = await checkRuns('git', [okLatest('1.1.0')]);
+  const run = git.runs[0];
+  assert.equal(run.note, null, JSON.stringify(run));
+  assert.equal(run.git, '有新版 1.1.0，請用 git pull 更新');
+  assert.equal(run.balloons.length, 1);
+  assert.match(run.balloons[0].text, /git pull/);
+  assert.ok(git.log.includes(`[更新] 檢查更新：${run.balloons[0].text}`), git.log);
+});
+
+test('檢查更新：先失敗再成功 → CheckNote 換成新的結果（不殘留失敗的那句）；每次各記一行', { skip: !win, timeout: 150000 }, async () => {
+  const r = await checkRuns('installed', [{ status: 500 }, okLatest('1.0.0')]);
+  assert.match(r.runs[0].note, /^檢查更新失敗：/);
+  assert.match(r.runs[1].note, new RegExp(`^${esc('已經是最新版（1.0.0）')}${AT}$`), JSON.stringify(r.runs[1]));
+  assert.deepEqual(r.runs[1].balloons.map((b) => b.level), ['Info']);
+  assert.equal((r.log.match(/\[更新\] 檢查更新：/g) || []).length, 2, r.log);
+});
+
+test('選單那一行（MenuLine）：git clone 先查到新版 → git 提示；再查失敗 → 顯示這次的失敗（GitNotice 仍留著）；再查到新版 → 回到 git 提示；檢查進行中顯示「檢查更新中…」', { skip: !win, timeout: 150000 }, async () => {
+  const gitLine = '有新版 1.1.0，請用 git pull 更新';
+  const r = await checkRuns('git', [{ ...okLatest('1.1.0'), delayMs: 1500 }, { status: 500 }, okLatest('1.1.0')]);
+  const [first, failed, again] = r.runs;
+  assert.equal(first.busyMenu, '檢查更新中…', '進行中排第一');
+  assert.equal(first.menu, gitLine, JSON.stringify(first));
+  assert.match(failed.menu, new RegExp(`^${esc('檢查更新失敗：伺服器回應 HTTP 500')}${AT}$`), JSON.stringify(failed));
+  assert.equal(failed.git, gitLine, '失敗時不清掉之前的 git 新版提示');
+  assert.equal(again.menu, gitLine, JSON.stringify(again));
+  assert.equal(again.note, null);
+});
+
+// ---------------------------------------------------------------------------
 // 真的 Supervisor＋假伺服器：UpdateHost.ForSupervisor 的接線（停並確認、啟動並等健康檢查、--check-config、暫停自動重啟）
 // ---------------------------------------------------------------------------
 
