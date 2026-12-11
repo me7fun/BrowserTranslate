@@ -113,7 +113,7 @@ const keyOf = (deps, seg, pageTitle) => paragraphKey({ model: modelOf(deps), tar
 // 1. 標題正規化
 // ---------------------------------------------------------------------------
 
-test('normalizePageTitle：控制字元與 U+2028 換空白、全形與連續空白壓成一個、去頭尾、去開頭的未讀數一次；只有空白 → null；非字串 → null', () => {
+test('normalizePageTitle：控制字元與 U+2028 換空白、全形與連續空白壓成一個、去頭尾、去開頭的未讀數（連著的一起去、冪等）；只有空白 → null；非字串 → null', () => {
   assert.equal(PAGE_TITLE_MAX_CHARS, 500);
   assert.equal(normalizePageTitle('A\u0000B\u001fC\u007fD\u009fE\u2028F\u2029G'), 'A B C D E F G');
   assert.equal(normalizePageTitle('  A　　B \t\n C  '), 'A B C');
@@ -125,6 +125,14 @@ test('normalizePageTitle：控制字元與 U+2028 換空白、全形與連續空
   assert.equal(normalizePageTitle('(株) X'), '(株) X');
   assert.equal(normalizePageTitle('X (3)'), 'X (3)', '結尾的不動');
   assert.equal(normalizePageTitle('(3)'), null, '只有未讀數 → 空');
+  // 開頭連著好幾個未讀數一起去掉：正規化是冪等的（腳本先正規化一次、伺服器再正規化一次，結果相同）
+  assert.equal(normalizePageTitle('(3) (4) X'), 'X');
+  assert.equal(normalizePageTitle('(3)(99+)　（12） X'), 'X');
+  assert.equal(normalizePageTitle('(1) (2024) X'), '(2024) X', '年份照舊不動');
+  for (const s of ['(3) (4) X', ' (3)\u0000(4)  X ', '(2024) X', 'A　B', '(株) (3) X', '（1）（2）（3）']) {
+    const once = normalizePageTitle(s);
+    assert.equal(once === null ? null : normalizePageTitle(once), once, `冪等：${JSON.stringify(s)}`);
+  }
   for (const s of ['', '   ', '\u0000\u0001', '　', '\n\t']) assert.equal(normalizePageTitle(s), null, JSON.stringify(s));
   for (const v of [undefined, null, 1, {}, [], true]) assert.equal(normalizePageTitle(v), null);
 });

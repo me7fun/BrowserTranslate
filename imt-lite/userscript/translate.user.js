@@ -3058,9 +3058,9 @@ const WEB_PAGE_TITLE_MAX_CHARS = 200;
 // 「短段落」的門檻：壓空白、去頭尾後以 code point 計 ≤ 20 才帶標題（和伺服器 TITLE_CONTEXT_MAX_CHARS 同值，測試把關兩邊一致）
 const WEB_TITLE_CONTEXT_MAX_CHARS = 20;
 const WEB_TITLE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
-const WEB_TITLE_UNREAD_RE = /^[(（]\s*\d{1,3}\+?\s*[)）]\s*/;
+const WEB_TITLE_UNREAD_RE = /^(?:[(（]\s*\d{1,3}\+?\s*[)）]\s*)+/;   // 開頭連著好幾個未讀數一起去（冪等，同伺服器）
 // 分頁標題 → 要送的字串（可能是空字串）：和伺服器 normalizePageTitle 同一套（控制字元換空白、壓連續空白、去頭尾、
-// 去開頭的未讀數「(3) 」一次），最後超過 WEB_PAGE_TITLE_MAX_CHARS 就截斷（不切斷代理對）。
+// 去開頭的未讀數「(3) 」，連著的一起去、冪等），最後超過 WEB_PAGE_TITLE_MAX_CHARS 就截斷（不切斷代理對）。
 // 也拿來判斷「標題變了沒」：聊天、社群網站的「(3) → (4)」不算變
 function webPageTitleOf(raw) {
   if (typeof raw !== 'string') return '';
@@ -14152,7 +14152,8 @@ function startWebpage(diag, loaderHost, live) {
     while (batchQueue.length && inflight.size < inflightLimit()) {
       if (budget.paused()) {
         // 暫停可能很久：失敗請求轉交下來的未驗證譯文（排隊中、等重試中）先收回（不能看起來像翻完的）
-        for (const Q of paras.values()) if (Q.provisional && Q.provisional.rec === null) removeTr(Q);
+        // 標題重送的（keep）回到完成、保留原本的譯文
+        for (const Q of paras.values()) if (Q.provisional && Q.provisional.rec === null) dropProvisional(Q);
         if (!pausedNotified) {
           pausedNotified = true;
           diag('web-budget', { paused: true, used: budget.used(), waiting: batchQueue.length });
@@ -14228,7 +14229,8 @@ function startWebpage(diag, loaderHost, live) {
       ioUnwatch(P);
     }
     inflight.add(rec);
-    budget.add(chars);
+    // 每頁用量只算第一次翻的字：標題變了的重送（keep）是同一段字換背景重翻，不算進去（不會因此暫停、跳「這頁翻了很多」的提示）
+    budget.add(sent.reduce((n, s) => (s.P.provisional && s.P.provisional.keep ? n : n + s.f.items.reduce((m, it) => m + it.text.length, 0)), 0));
     frameNote();   // 框架：累計字數記進狀態（同一個序號換了文件也接著算）
     // 只送段落（文字、標記數或單位數、不可留空的格號、原樣單位的編號、位置類別、可留空的記號）與目標語言，最上層頁另送分頁標題
     //（pageTitle，Claude 引擎的短段落用來判斷主題；空的不帶這個鍵）；不送網址、class 或屬性的內容
@@ -14251,6 +14253,8 @@ function startWebpage(diag, loaderHost, live) {
     for (const s of rec.sent) {
       const P = s.P;
       if (s.f.kind === 'nodes' || s.f.kind === 'inline' || P.ph) continue;   // 行內重排：整段合格才回，只走最終結果
+      // 標題變了的重送（keep）：畫面上本來就有一份完整的譯文，不拿部分結果換掉它（失敗時才能原樣保留），只等最終結果
+      if (P.provisional && P.provisional.keep) continue;
       const prov = P.provisional && P.provisional.rec === rec ? P.provisional : null;
       if ((prov && prov.attempt === p.attempt) || byId.get(P.id) !== P || P.batch !== rec || P.state !== 'sending') continue;   // 同一嘗試只增不改
       const text = texts.get(s.f.items[0].id);
@@ -14276,9 +14280,24 @@ function startWebpage(diag, loaderHost, live) {
     if (P.provisional) removeTr(P);
   }
 
+  // 標題變了的重送（P.provisional.keep）沒有成功：畫面上那份譯文原本就是翻好的，不收掉——放下暫時狀態、回到「完成」，
+  // 顯示的仍是原本那份（P.res、P.tctx 都沒動：之後標題再變仍會再試，照舊受每頁輪數上限）
+  function keepBack(P) {
+    P.provisional = null;
+    P.batch = null;
+    P.state = 'done';
+  }
+
+  // 失敗、停止、中止、每頁用量暫停時收回轉交的暫時譯文：標題重送的（keep）保留原本的譯文，其餘照舊收掉
+  function dropProvisional(P) {
+    if (!P.provisional) return;
+    if (P.provisional.keep) keepBack(P);
+    else retractProvisional(P);
+  }
+
   // 收回這一筆請求暫時顯示的所有段落
   function retractBatch(rec) {
-    for (const P of rec.ps) if (P.provisional && P.provisional.rec === rec) retractProvisional(P);
+    for (const P of rec.ps) if (P.provisional && P.provisional.rec === rec) dropProvisional(P);
   }
 
   // 這一筆失敗、段落之後一定會再送（重試、退避、拆批）：暫時顯示的譯文留在畫面上「轉交」給下一筆（rec 設成 null），
@@ -14329,8 +14348,9 @@ function startWebpage(diag, loaderHost, live) {
     else if (rec.sent.some((s) => s.f.kind === 'inline' && !out[s.at].fallback && out[s.at].inline !== true)) setInlineOff('old-server');
     for (const s of rec.sent) {
       const P = s.P;
-      // 暫時顯示的先收回：成功的那段下面立刻寫最終譯文（同一個同步流程，畫面不會閃）
-      if (P.provisional && P.provisional.rec === rec) retractProvisional(P);
+      // 暫時顯示的先收回：成功的那段下面立刻寫最終譯文（同一個同步流程，畫面不會閃）。
+      // 標題重送的（keep）不先收：寫入時 applyTranslation 會收掉；沒寫成的在迴圈後回到完成、保留原本的譯文
+      if (P.provisional && P.provisional.rec === rec && !P.provisional.keep) retractProvisional(P);
       if (byId.get(P.id) !== P || P.batch !== rec || P.state !== 'sending') { stale++; continue; }
       P.batch = null;
       const outs = out.slice(s.at, s.at + s.f.items.length);
@@ -14359,6 +14379,8 @@ function startWebpage(diag, loaderHost, live) {
       const tr = resultOf(P, s.f, s.f.kind === 'nodes' ? outs.map((o) => o.text) : outs[0].text);
       if (applyTranslation(P, tr)) written++;   // 譯文和原文相同：標成完成、不算寫入
     }
+    // 標題重送沒寫成（伺服器退回 fallback 等）：保留原本的譯文、回到完成（文字變了、不在頁面上的已經由 retranslate／dropPara 收掉）
+    for (const s of rec.sent) if (s.P.provisional && s.P.provisional.keep && s.P.provisional.rec === rec) keepBack(s.P);
     // 這一批在途期間標題變了、已經觸發過一輪重送：用舊標題翻的那幾段寫完後照同樣規則再排一次（算在觸發它的那一輪）
     if (rec.titleOn && titleRounds > rec.titleRound && !titleCapped && titleSeen !== rec.pageTitle) {
       for (const s of rec.sent) if (s.titled) titleResendIfStale(s.P, titleSeen);
@@ -14467,7 +14489,7 @@ function startWebpage(diag, loaderHost, live) {
   function halt(reason, parts) {
     halted = reason;
     abortInflight();
-    for (const P of paras.values()) if (P.provisional) retractProvisional(P);   // 等重試、排隊中的轉交譯文（不在任何在途請求裡）
+    for (const P of paras.values()) if (P.provisional) dropProvisional(P);   // 等重試、排隊中的轉交譯文（不在任何在途請求裡；標題重送的保留原本的譯文）
     clearQueues();
     disconnectObservers();
     unlistenAll(activeListeners);   // 停到使用者再點為止：換頁也不自己重新開始
@@ -15096,13 +15118,14 @@ function startWebpage(diag, loaderHost, live) {
     return P.state === 'done' && P.tctx !== null && P.tctx !== undefined && P.tctx !== t && !P.skip && byId.get(P.id) === P && paraAlive(P);
   }
 
-  // 標題穩定下來了：和上一次比，變了就把仍留著、用舊標題翻的段落重送（每頁最多 WEB_TITLE_RESEND_MAX_ROUNDS 輪）。
-  // 正在送的批次不動，等它回來（onBatchDone 補排，算在同一輪）。每頁用量暫停中不重送（重排會被收回成原文）
+  // 標題穩定下來了：仍留著、記的標題和現在不同的適用段落重送（每頁最多 WEB_TITLE_RESEND_MAX_ROUNDS 輪，真的有東西要重送才算一輪）。
+  // 不拿「和上一次穩定的標題一樣」當捷徑：標題短暫變一下又變回來（聊天網站閃「New message!」）時，那段時間送出的短字是用暫時的標題翻的，
+  // 穩定值沒變也要修正；重送失敗保留舊譯文的段落也靠這裡下次再試。
+  // 正在送的批次不動，等它回來（onBatchDone 補排，算在同一輪）。每頁用量暫停中不重送（使用者按「繼續」時 resumeBudget 補排一次檢查）
   function titleCheck() {
     titleTimer = null;
     if (state !== 'on' || halted || !webTitleActive() || budget.paused()) return;
     const t = webTitleNow();
-    if (t === titleSeen) return;
     titleSeen = t;
     const list = [...paras.values()].filter((P) => titleStale(P, t));
     const flying = [...inflight].some((rec) => rec.titleOn && rec.pageTitle !== t && rec.sent.some((s) => s.titled));
@@ -15121,10 +15144,12 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   // 重排一段：不走 retranslate（它先 removeTr，畫面會先變回原文）。舊譯文留在畫面上當成「轉交」給下一筆的暫時譯文
-  //（同失敗重送的轉交：sendBatch 接手、新譯文回來時同一個同步流程換字；停止、還原、換頁、換顯示方式、每頁用量暫停照轉交的既有規則收回）。
+  //（sendBatch 接手、新譯文回來時同一個同步流程換字）。和一般轉交不同的是失敗方向：重送失敗、停止、中止在途、每頁用量暫停時
+  // 保留這份譯文、回到完成（keepBack）；還原、段落丟掉、換顯示方式、文字變了照舊真的收掉。
   // 對照表已有新標題的譯文 → enqueue 開頭的 applyMemo 直接換上（applyTranslation 先收掉轉交的譯文）
   function titleResend(P) {
-    P.provisional = { rec: null, attempt: -1, res: P.res };
+    // keep：這份暫時譯文本來就是翻好的——重送失敗、停止、中止、用量暫停時保留它、回到完成（keepBack），不像一般轉交那樣收回成原文
+    P.provisional = { rec: null, attempt: -1, res: P.res, keep: true };
     P.ver++;   // 舊的在途結果作廢
     P.state = 'idle';
     enqueue(P, false);
@@ -15213,6 +15238,8 @@ function startWebpage(diag, loaderHost, live) {
     hideBubble();
     diag('web-budget', { paused: false });
     pump();
+    // 暫停期間標題變了不重送（titleCheck 直接返回）：繼續之後補排一次檢查，不必等 <head> 下一次變動
+    scheduleTitleCheck();
   }
 
   // trigger：'ball'｜'key'｜'menu'（使用者親手）、'continuous'（連續翻譯清單）、'auto'（總是自動翻譯）、'frame'（框架跟著最上層）

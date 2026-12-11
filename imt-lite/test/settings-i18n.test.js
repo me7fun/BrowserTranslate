@@ -4265,6 +4265,10 @@ test('修改快取：source.pageTitle 是字串時 meta 多一段「頁面：…
   for (const [lang, want] of [['zh-TW', '頁面：{title}'], ['en', 'Page: {title}'], ['ja', 'ページ：{title}']]) {
     assert.equal(I18N[lang]['ce.page'], want, lang);
   }
+  // 搜尋框的提示字也說得出能搜頁面標題
+  assert.equal(I18N['zh-TW']['ce.search'], '搜尋原文、譯文或頁面標題');
+  assert.equal(I18N.en['ce.search'], 'Search original, translation, or page title');
+  assert.equal(I18N.ja['ce.search'], '原文・訳文・ページタイトルで検索');
   const { cePageText } = run({ vars: ['CE_PAGE_MAX'], fns: ['cePageText'] }, '{ cePageText }');
   assert.equal(cePageText('ちいかわクリニック'), 'ちいかわクリニック');
   assert.equal(cePageText('あ'.repeat(40)), 'あ'.repeat(40), '剛好 40 個字不截');

@@ -790,7 +790,9 @@ const LEAK_CASES = [
 
 for (const [mode, code] of LEAK_CASES) {
   test(`錯誤不帶出內容（${mode}）：claude.js 的原始錯誤含頁面內容 → 對外錯誤、紀錄、log 都找不到，只有固定代碼與訊息`, T, async () => {
-    const pageText = `${SENTINEL} secret paragraph`;
+    // 段落用短純文字（≤ 20 字），讓下面的實際流程裡標題真的進到提示（plans/imt-lite-web-page-title-context.md）；
+    // 對照組與實際流程用同一段字，「秘密段落Q」這半段也要找不到
+    const pageText = `${SENTINEL} 秘密段落Q`;
     const { deps, logs, launches } = realDeps(mode);
 
     // 對照組：直接呼叫 runClaudeJson，原始錯誤訊息確實夾帶了頁面內容（否則這個測試沒有意義）
@@ -803,15 +805,16 @@ for (const [mode, code] of LEAK_CASES) {
     }), (e) => {
       assert.equal(e.code, code);
       assert.ok(e.message.includes(SENTINEL), `對照組應含頁面內容：${e.message}`);
+      // leak-json 的訊息只引用開頭幾個字（JSON 解析錯誤的片段），其餘三種整段都在
+      if (mode !== 'leak-json') assert.ok(e.message.includes('秘密段落Q'), `對照組應含段落的後半段：${e.message}`);
       return true;
     });
     logs.info.length = 0;
     logs.warn.length = 0;
 
     let caught = null;
-    // 段落用短純文字（≤ 20 字），讓標題真的進到提示（plans/imt-lite-web-page-title-context.md）；標題用另一個哨兵字串
-    const shortText = `${SENTINEL} secret`;
-    await assert.rejects(translateWebpage({ items: [{ id: 'x1', text: shortText }], pageTitle: `${TITLE_SENTINEL} title` }, deps).promise, (e) => {
+    // 標題用另一個哨兵字串
+    await assert.rejects(translateWebpage({ items: [{ id: 'x1', text: pageText }], pageTitle: `${TITLE_SENTINEL} title` }, deps).promise, (e) => {
       caught = e;
       return true;
     });
@@ -830,7 +833,7 @@ for (const [mode, code] of LEAK_CASES) {
     };
     for (const [where, s] of Object.entries(surfaces)) {
       assert.ok(!s.includes(SENTINEL), `${where} 含頁面內容：${s.slice(0, 300)}`);
-      assert.ok(!s.includes('secret paragraph'), where);
+      assert.ok(!s.includes('秘密段落Q'), where);
       assert.ok(!s.includes(TITLE_SENTINEL), `${where} 含頁面標題：${s.slice(0, 300)}`);
     }
     assert.ok(launches().some((l) => l.task === 'webpage' && typeof l.prompt === 'string' && l.prompt.includes(TITLE_SENTINEL)), '標題確實進了提示（否則這個斷言沒有意義）');

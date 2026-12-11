@@ -10179,20 +10179,170 @@ for (const mode of ['dual', 'translation']) {
     assert.equal(shown(env, 'lp', mode), `譯[Page A]:${T_LONG}`, '長段落不重送');
     assert.equal(env.live().length, 0);
     if (mode === 'dual') assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 4, '沒有多出或留下譯文元素');
-    // 重送失敗（伺服器錯）：照轉交的既有規則，不留下空白
+    // 重送失敗（模型回覆對不上，502 SCHEMA_MISMATCH → 這一批跳過）：保留目前的譯文（計畫：失敗方向一律是保留目前的譯文）
     await setTitle(env, 'Page C');
     await settleTitle(env);
     const bad = env.live();
     assert.equal(bad.length, 1);
     assert.equal(shown(env, 's1', mode), '譯[Page B]:ハチワレ／い', '重送期間仍是舊譯文');
-    reply(bad[0], 400, { error: { code: 'INVALID_REQUEST', message: 'x' } });
+    reply(bad[0], 502, { error: { code: 'SCHEMA_MISMATCH', message: 'x' } });
     await settle(env);
-    const s1 = shown(env, 's1', mode);
-    assert.ok(mode === 'dual' ? (s1 === null || s1 === '譯[Page B]:ハチワレ／い') : ['ハチワレ／い', '譯[Page B]:ハチワレ／い'].includes(s1), `不是空白：${s1}`);
-    assert.ok(byId(env, 's1').textContent.trim() !== '');
+    assert.equal(shown(env, 's1', mode), '譯[Page B]:ハチワレ／い', '失敗後仍顯示原本那份譯文');
+    assert.equal(shown(env, 's2', mode), '譯[Page B]:うさぎ／は');
+    if (mode === 'dual') assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 4, '譯文元素一個都沒少');
     assert.deepEqual(env.by('web-error'), []);
   });
 }
+
+// 重送失敗的各種情形：都要保留原本那份譯文（不打回原文），之後標題再變仍會再試
+const titleFailEnv = async (mode = 'dual') => {
+  const env = makeEnv({ gmStore: paired(), page: titledPage('Page A') });
+  await trigger(env, SETTINGS({ general: { displayMode: mode } }));
+  await answerAll(env, titleEcho);
+  await setTitle(env, 'Page B');
+  await settleTitle(env);
+  const re = env.live();
+  assert.equal(re.length, 1, '前提：觸發了重送');
+  assert.equal(re[0].body.pageTitle, 'Page B');
+  return { env, re: re[0] };
+};
+const keptA = (env, mode = 'dual') => {
+  assert.equal(shown(env, 's1', mode), '譯[Page A]:ハチワレ／い', `${mode}：s1 保留原本的譯文`);
+  assert.equal(shown(env, 's2', mode), '譯[Page A]:うさぎ／は', `${mode}：s2 保留原本的譯文`);
+  assert.equal(shown(env, 'lp', mode), `譯[Page A]:${T_LONG}`);
+};
+
+for (const mode of ['dual', 'translation']) {
+  test(`0.15.50 頁面標題重送失敗（${mode}）：502 SCHEMA_MISMATCH → 保留 Page A 的譯文；之後標題再變（Page C）會再試、成功就換上`, async () => {
+    const { env, re } = await titleFailEnv(mode);
+    reply(re, 502, { error: { code: 'SCHEMA_MISMATCH', message: 'x' } });
+    await settle(env);
+    keptA(env, mode);
+    await setTitle(env, 'Page C');
+    await settleTitle(env);
+    const again = env.live();
+    assert.equal(again.length, 1, '失敗後標題再變：再試');
+    assert.equal(again[0].body.pageTitle, 'Page C');
+    assert.deepEqual(again[0].body.items.map((it) => it.text).sort(), ['うさぎ／は', 'ハチワレ／い'].sort());
+    reply(again[0], 200, titleEcho(again[0]));
+    await settle(env);
+    assert.equal(shown(env, 's1', mode), '譯[Page C]:ハチワレ／い');
+  });
+}
+
+test('0.15.50 頁面標題重送失敗：504 逾時兩次（重試用完）→ 保留原本的譯文', async () => {
+  const { env, re } = await titleFailEnv();
+  reply(re, 504, { error: { code: 'TIMEOUT', message: 'x' } });
+  await settle(env);
+  keptA(env);
+  env.clock.runTimers(3000);
+  await settle(env);
+  const r2 = env.live();
+  assert.equal(r2.length, 1, '重試一次');
+  keptA(env);
+  reply(r2[0], 504, { error: { code: 'TIMEOUT', message: 'x' } });
+  await settle(env);
+  env.clock.runTimers(60000);
+  await settle(env);
+  assert.equal(env.live().length, 0);
+  keptA(env);
+});
+
+test('0.15.50 頁面標題重送失敗：停止（401 通行碼不對、連不上伺服器）→ 保留原本的譯文', async () => {
+  {
+    const { env, re } = await titleFailEnv();
+    reply(re, 401, { error: { code: 'UNAUTHORIZED', message: 'x' } });
+    await settle(env);
+    assert.deepEqual(env.by('web-stop').map((d) => d.reason), ['auth']);
+    keptA(env);
+  }
+  {
+    const { env, re } = await titleFailEnv();
+    re.opts.onerror({});
+    await settle(env);
+    assert.deepEqual(env.by('web-stop').map((d) => d.reason), ['unreachable']);
+    keptA(env);
+  }
+});
+
+test('0.15.50 頁面標題重送：不佔每頁用量、不觸發「這頁翻了很多」的暫停與提示（快到上限的頁面改標題 → 短字全部照常重送換上）', async () => {
+  const near = (h, dom) => {
+    dom.html.setAttribute('lang', 'ja');
+    const main = h('main', {});
+    for (let i = 0; i < 80; i++) main.appendChild(h('p', { id: `k${i}` }, `ハチワレ／い${i}`));
+    for (let i = 0; i < 25; i++) main.appendChild(h('p', {}, `Paragraph ${String(i).padStart(2, '0')} ${'word '.repeat(789)}`));
+    dom.body.appendChild(main);
+    dom.document.title = 'Page A';
+  };
+  const env = makeEnv({ gmStore: paired(), page: near });
+  await trigger(env, SETTINGS({ webpage: { translateToBottom: true } }));
+  await answerAll(env, titleEcho);
+  const sentChars = env.syncs().reduce((n, r) => n + r.body.items.reduce((m, it) => m + it.text.length, 0), 0);
+  const shortChars = env.syncs().flatMap((r) => r.body.items).filter((it) => it.text.startsWith('ハチワレ')).reduce((n, it) => n + it.text.length, 0);
+  assert.ok(sentChars <= 100000 && sentChars + shortChars > 100000, `前提：第一次沒到上限、再送一次短字就會超過（${sentChars}＋${shortChars}）`);
+  assert.deepEqual(env.by('web-budget'), [], '前提：沒有暫停');
+  await setTitle(env, 'Page B');
+  await settleTitle(env);
+  await answerAll(env, titleEcho);
+  assert.deepEqual(env.by('web-budget'), [], '重送不觸發暫停');
+  assert.equal(bubbleText(env), '', '不跳用量提示');
+  for (let i = 0; i < 80; i++) assert.equal(shown(env, `k${i}`), `譯[Page B]:ハチワレ／い${i}`, `k${i}`);
+});
+
+test('0.15.50 頁面標題：用量暫停中標題變了不重送（保留譯文）；使用者按「繼續」之後補排一次標題檢查、照新標題重送', async () => {
+  const big = (h, dom) => {
+    dom.html.setAttribute('lang', 'ja');
+    const main = h('main', {}, h('p', { id: 's1' }, 'ハチワレ／い'), h('p', { id: 's2' }, 'うさぎ／は'));
+    for (let i = 0; i < 30; i++) main.appendChild(h('p', {}, `Paragraph ${String(i).padStart(2, '0')} ${'word '.repeat(779)}`));
+    dom.body.appendChild(main);
+    dom.document.title = 'Page A';
+  };
+  const env = makeEnv({ gmStore: paired(), page: big });
+  await trigger(env, SETTINGS({ webpage: { translateToBottom: true } }));
+  await answerAll(env, titleEcho);
+  assert.equal(env.by('web-budget')[0].paused, true, '前提：已暫停');
+  assert.equal(shown(env, 's1'), '譯[Page A]:ハチワレ／い');
+  const n = env.syncs().length;
+  await setTitle(env, 'Page B');
+  await settleTitle(env);
+  assert.equal(env.syncs().length, n, '暫停中不重送');
+  assert.equal(shown(env, 's1'), '譯[Page A]:ハチワレ／い', '暫停中保留譯文');
+  click(env);   // 繼續
+  await answerAll(env, titleEcho);
+  await settleTitle(env);
+  await answerAll(env, titleEcho);
+  assert.equal(shown(env, 's1'), '譯[Page B]:ハチワレ／い', '繼續之後照新標題重送');
+  assert.equal(shown(env, 's2'), '譯[Page B]:うさぎ／は');
+});
+
+test('0.15.50 頁面標題：標題短暫變一下又變回來（聊天網站閃「New message!」）→ 那段時間用暫時標題翻的短字，標題回復穩定後改用原標題重送', async () => {
+  const env = makeEnv({ gmStore: paired(), page: titledPage('Page A') });
+  await trigger(env);
+  await answerAll(env, titleEcho);
+  await setTitle(env, 'New message! Page A');
+  env.dom.document.querySelector('main').appendChild(env.h('p', { id: 'nou' }, 'のう'));
+  await settle(env);
+  env.ioFire((el) => el.id === 'nou');
+  await settle(env);
+  const r = env.live();
+  assert.equal(r.length, 1);
+  assert.equal(r[0].body.pageTitle, 'New message! Page A', '前提：用暫時的標題送出');
+  reply(r[0], 200, titleEcho(r[0]));
+  await settle(env);
+  assert.equal(shown(env, 'nou'), '譯[New message! Page A]:のう');
+  await setTitle(env, 'Page A');   // 1.5 秒內變回來
+  await settleTitle(env);
+  env.clock.runTimers(5000);
+  await settle(env);
+  const fix = env.live();
+  assert.equal(fix.length, 1, '標題回復後重送用暫時標題翻的那段');
+  assert.deepEqual(fix[0].body.items.map((it) => it.text), ['のう']);
+  assert.equal(fix[0].body.pageTitle, 'Page A');
+  reply(fix[0], 200, titleEcho(fix[0]));
+  await settle(env);
+  assert.equal(shown(env, 'nou'), '譯[Page A]:のう');
+  assert.equal(shown(env, 's1'), '譯[Page A]:ハチワレ／い', '一直是 Page A 翻的不重送');
+});
 
 test('0.15.50 頁面標題：標題晚設（不換頁）→ 1.5 秒後重送；標題在 1.5 秒內一直變 → 不觸發，停下 1.5 秒後才觸發一次；只差開頭未讀數 → 不重送', async () => {
   const env = makeEnv({ gmStore: paired(), page: titledPage('ちいかわマーケット　ちいかわくじ') });
@@ -10300,7 +10450,9 @@ test('0.15.50 頁面標題：重送途中還原 → 畫面完全回到原文、�
   assert.equal(inflight[0].aborted, true, '在途的重送被取消');
   reply(inflight[0], 200, titleEcho(inflight[0]));
   await settle(nav);
-  assert.notEqual(shown(nav, 's1'), '譯[Page B]:ハチワレ／い', '作廢的結果不寫');
+  assert.equal(shown(nav, 's1'), '譯[Page A]:ハチワレ／い', '作廢的結果不寫；在途的重送被取消時保留原本的譯文');
+  await answerAll(nav, titleEcho);
+  await settleTitle(nav);   // 換頁後排的標題檢查：留著的段落用的還是 Page A
   await answerAll(nav, titleEcho);
   assert.equal(shown(nav, 's1'), '譯[Page B]:ハチワレ／い', '換頁後照新頁重送');
   assert.deepEqual(nav.by('web-error'), []);

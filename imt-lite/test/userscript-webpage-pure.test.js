@@ -1274,7 +1274,7 @@ test('A12 webSettingsView.webpageModel 與快照：只認五個已知值（其�
 });
 
 // 頁面標題（plans/imt-lite-web-page-title-context.md）
-test('webPageTitleOf：控制字元換空白、壓空白、去開頭未讀數一次；超過 200 字截斷不切代理對；非字串 → 空字串', () => {
+test('webPageTitleOf：控制字元換空白、壓空白、去開頭未讀數（連著的一起去）；超過 200 字截斷不切代理對；非字串 → 空字串', () => {
   assert.equal(us.WEB_PAGE_TITLE_MAX_CHARS, 200);
   assert.equal(us.webPageTitleOf('A\u0000B\u2028C\u009fD'), 'A B C D');
   assert.equal(us.webPageTitleOf('  ちいかわ　　くじ \n '), 'ちいかわ くじ');
@@ -1284,6 +1284,8 @@ test('webPageTitleOf：控制字元換空白、壓空白、去開頭未讀數一
   assert.equal(us.webPageTitleOf('(2024) X'), '(2024) X');
   assert.equal(us.webPageTitleOf('(株) X'), '(株) X');
   assert.equal(us.webPageTitleOf('X (3)'), 'X (3)');
+  assert.equal(us.webPageTitleOf('(3) (4) X'), 'X', '開頭連著好幾個未讀數一起去掉（冪等）');
+  for (const s of ['(3) (4) X', '（1）（2） X', '(2024) X', '(株) (3) X']) assert.equal(us.webPageTitleOf(us.webPageTitleOf(s)), us.webPageTitleOf(s), s);
   assert.equal(us.webPageTitleOf('   '), '');
   for (const v of [undefined, null, 5, {}, []]) assert.equal(us.webPageTitleOf(v), '');
   const long = 'あ'.repeat(250);
