@@ -24,7 +24,7 @@ const crypto = require('node:crypto');
 
 const { PLAMO_TARGETS, PRIORITY, matchGlossary, plamoModelTag } = require('./live-plamo');
 const { fromHtml, decodeText } = require('./google-html');
-const { checkTranslation } = require('./plamo-check');
+const { checkTranslation, pickContext } = require('./plamo-check');
 
 const PLAMO_MODEL = 'plamo';
 
@@ -516,7 +516,8 @@ function createPlamoTranslator({ manager, host, getConfig, log, isShuttingDown =
         const glossary = matchGlossary(html ? plainOf(piece.text) : piece.text, { targetLang, user, builtin: false });
         let r;
         try {
-          r = await lane.infer({ text: piece.text, lang, history: hist, glossary, nPredict: nPredictFor(piece.text.length, L.maxNPredict), attemptTimeoutMs });
+          // 上下文同樣過濾（plans/imt-lite-plamo-quality.md 第 3 樣）：上一片照抄（英文、程式碼）時不讓它教模型照抄這一片
+          r = await lane.infer({ text: piece.text, lang, history: pickContext(hist, piece.text), glossary, nPredict: nPredictFor(piece.text.length, L.maxNPredict), attemptTimeoutMs });
         } catch (e) {
           // 推論中被切換模型大小停掉（PLAMO_SWITCHING）、或其他不是這個請求自己取消的中止 → 回可重試的 PLAMO_NOT_READY；
           // CANCELLED 在各功能代表「用戶端斷線、不回應」，照原樣丟出去用戶端會一直等不到回應
