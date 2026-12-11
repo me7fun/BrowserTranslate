@@ -987,7 +987,7 @@ test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一�
   const img = addImg(env);
   hover(env, img);
   const rec = await trigger(env);
-  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.51');
+  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.52');
   reply(rec, 426, { error: { code: 'SCRIPT_TOO_OLD', message: 'x', minVersion: '0.15.50' } });
   await settle(env);
   const TEXT = "This userscript is too old. Reload this page; if that doesn't help, update the userscript from the settings page";
@@ -998,7 +998,7 @@ test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一�
   clickBtn(env);
   const settingsReq = last(env, '/api/settings');
   assert.ok(settingsReq, '/api/settings 照常送');
-  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.51');
+  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.52');
   reply(settingsReq, 200, SETTINGS());
   await settle(env);
   assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, submits, '不再交件');
@@ -1269,7 +1269,10 @@ test('0.14.4 等待文案依已等時間更新：15 秒後改成「圖片字多�
   assert.equal([...env2.clock.timers.values()].filter((t) => t.ms === 5000).length, 0, '換頁後不再更新文案');
 });
 
-test('0.14.4 部分結果（partial）：照常換上譯圖，圖中央提示「字太多，部分文字未翻譯」幾秒後收起（譯圖留著、按鈕是「原」）', async () => {
+test('0.14.4 部分結果（partial）：照常換上譯圖，圖中央提示「部分文字未翻譯」幾秒後收起（譯圖留著、按鈕是「原」）', async () => {
+  // render-v6 起 partial 也代表「有塊沒畫上去」（框對不上、譯文畫不出），不一定是字太多：提示改成通用說法（三語）
+  assert.deepEqual(['zh-TW', 'en', 'ja'].map((l) => us.MESSAGES[l].imgPartial),
+    ['部分文字未翻譯', "Some text wasn't translated", '一部の文字は翻訳していません']);
   const env = makeEnv({ gmStore: paired({ uiLang: 'zh-TW' }) });
   const img = addImg(env);
   hover(env, img);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.51
+// @version      0.15.52
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.51';
+const VERSION = '0.15.52';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -2205,7 +2205,7 @@ const MESSAGES = Object.freeze({
     imgOff: '圖片翻譯已在設定裡關閉',
     imgWorking: '翻譯中…',
     imgSlow: '圖片字多，翻譯中…（已等 {sec} 秒）',
-    imgPartial: '字太多，部分文字未翻譯',
+    imgPartial: '部分文字未翻譯',
     imgBlocked: '這個網站不允許顯示譯圖',
     imgRenderOff: '無法產生譯圖：伺服器那台電腦需要 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 opencv 與 pillow）',
     imgRenderFail: '產生譯圖失敗',
@@ -2378,7 +2378,7 @@ const MESSAGES = Object.freeze({
     imgOff: 'Image translation is turned off in settings',
     imgWorking: 'Translating…',
     imgSlow: 'Lots of text in this image, still translating… ({sec}s)',
-    imgPartial: "Too much text: some of it wasn't translated",
+    imgPartial: "Some text wasn't translated",
     imgBlocked: "This site doesn't allow showing the translated image",
     imgRenderOff: "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with opencv and pillow)",
     imgRenderFail: "Couldn't make the translated image",
@@ -2551,7 +2551,7 @@ const MESSAGES = Object.freeze({
     imgOff: '画像翻訳は設定でオフになっています',
     imgWorking: '翻訳中…',
     imgSlow: '文字が多い画像です。翻訳中…（{sec} 秒経過）',
-    imgPartial: '文字が多すぎるため、一部は翻訳していません',
+    imgPartial: '一部の文字は翻訳していません',
     imgBlocked: 'このサイトでは翻訳した画像を表示できません',
     imgRenderOff: '翻訳画像を作れません：サーバーのパソコンに Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、opencv と pillow 入り）が必要です',
     imgRenderFail: '翻訳画像を作れませんでした',
