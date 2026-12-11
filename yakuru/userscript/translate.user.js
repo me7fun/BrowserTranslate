@@ -6033,7 +6033,7 @@ const LAYER_CSS = [
   '.toast{pointer-events:auto;cursor:pointer;font-size:15px;line-height:1.4;color:#fff;background:rgba(20,20,20,.85);padding:6px 14px;border-radius:6px;opacity:1;transition:opacity .4s;text-align:center;white-space:pre-line;}',
   '.toast.out{opacity:0;}',
   // 常駐狀態標籤（畫面左上角）
-  '.status{position:absolute;top:3%;left:2%;display:none;max-width:60%;pointer-events:none;font-size:13px;line-height:1.4;color:#fff;background:rgba(20,20,20,.7);padding:3px 10px;border-radius:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+  '.status{position:absolute;top:3%;left:2%;display:none;max-width:60%;pointer-events:none;font-size:13px;line-height:1.4;color:#fff;background:rgba(20,20,20,.7);padding:3px 10px;border-radius:4px;white-space:normal;overflow-wrap:anywhere;}',
   '.status.on{display:block;}',
 ].join('\n');
 
