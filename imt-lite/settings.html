@@ -1486,7 +1486,7 @@
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span id="live-us-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
           </div>
-          <!-- 找不到 Claude Code、而且翻譯引擎選的是 Claude 時提示（快速模式不用 Claude）；renderClaudeMarks() 決定顯示 -->
+          <!-- 找不到 Claude Code、而且翻譯模型選的是 Claude 時提示（PLaMo 3（本機）不用 Claude）；renderClaudeMarks() 決定顯示 -->
           <div class="imt-banner" id="live-claude-gate" role="status" hidden>
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span data-i18n="claude.needLive"></span> <a href="#env" data-i18n="claude.seeEnv"></a></span>
@@ -1501,22 +1501,15 @@
                 <button type="button" class="imt-switch" id="sw-live-enabled" role="switch" aria-checked="false" aria-labelledby="lbl-live-enabled"></button>
               </div>
             </div>
-            <!-- 翻譯引擎（live.engine）：Claude｜快速模式（本機 PLaMo）。伺服器沒有 live.engine（舊伺服器）時整列藏起來；
-                 /api/status 說本機檔案不在時快速模式不列入選項（目前已選快速模式時仍顯示、標示找不到），下面一行顯示原因 -->
-            <div class="imt-row" id="row-live-engine" hidden>
-              <div class="imt-row-text">
-                <div class="imt-row-title" id="lbl-live-engine" data-i18n="live.engineTitle"></div>
-                <div class="imt-row-desc" data-i18n="live.engineDesc"></div>
-                <div class="imt-row-desc" id="live-engine-note" hidden></div>
-              </div>
-              <div class="imt-row-ctl" id="slot-live-engine"></div>
-            </div>
             <!-- 本機翻譯模型的狀態、「立即釋放」與詞彙表在「模型」分頁的 PLaMo 區塊（sec-m-plamo、sec-m-plamo-gl） -->
-            <!-- 翻譯模型：和「模型」分頁的 slot-m-live 是同一份 models.live -->
-            <div class="imt-row">
+            <!-- 翻譯模型：和「模型」分頁的 slot-m-live 是同一個合併下拉（modelOptions／modelValue／modelPatch）：Opus／Sonnet／Haiku／PLaMo 3（本機）。
+                 底層鍵不變：選 PLaMo＝live.engine 'plamo'，選 Claude 模型＝models.live＋live.engine 'claude'（舊伺服器沒有 live.engine → 只有 Claude、只送 models.live）。
+                 /api/status 說本機檔案不在時 PLaMo 不列入選項（目前已選就留著、標示找不到），live-engine-note 顯示原因（renderLiveModel） -->
+            <div class="imt-row" id="row-live-model">
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-live-model" data-i18n="live.modelTitle"></div>
                 <div class="imt-row-desc" data-i18n="live.modelDesc"></div>
+                <div class="imt-row-desc" id="live-engine-note" hidden></div>
               </div>
               <div class="imt-row-ctl" id="slot-live-model"></div>
             </div>
@@ -2518,7 +2511,7 @@
       "claude.envNotice": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁翻譯可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。寫作輔助與圖片翻譯一定要 Claude Code；裝好後請重新啟動伺服器。",
       "claude.envNoticeLink": "到「模型」分頁換引擎",
       "claude.needPage": "這個功能需要 Claude Code，這台電腦上找不到。請安裝 Claude Code，裝好後重新啟動伺服器。",
-      "claude.needLive": "翻譯引擎選的是 Claude，但這台電腦上找不到 Claude Code。請安裝 Claude Code（裝好後重新啟動伺服器），或把翻譯引擎改成快速模式（本機模型）。",
+      "claude.needLive": "翻譯模型選的是 Claude，但這台電腦上找不到 Claude Code。請安裝 Claude Code（裝好後重新啟動伺服器），或把翻譯模型改成 PLaMo 3（本機）。",
       "claude.seeEnv": "查看「環境」",
       "claude.needTag": "需要 Claude Code",
 
@@ -2672,11 +2665,11 @@
       "err.COMPONENT_FILE_LOCKED": "有檔案被占用或沒有權限，無法搬移或刪除（關掉正在使用那個資料夾的程式後再試）",
       "nav.live": "直播字幕",
       "live.title": "直播字幕",
-      "live.desc": "在 Twitch 或 YouTube 直播頁手動開啟後，把播放器的聲音交給本機伺服器：語音只在這台電腦上由 Whisper 轉成文字，不錄音、不存檔；轉出的文字會交給 Claude（或快速模式的本機翻譯模型）翻譯，譯文疊在播放器上。只支援 Twitch 與 YouTube 直播頁，而且一定要手動開啟。需要本機的 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 faster-whisper 與語音辨識模型）。",
+      "live.desc": "在 Twitch 或 YouTube 直播頁手動開啟後，把播放器的聲音交給本機伺服器：語音只在這台電腦上由 Whisper 轉成文字，不錄音、不存檔；轉出的文字會交給 Claude（或本機翻譯模型 PLaMo 3）翻譯，譯文疊在播放器上。只支援 Twitch 與 YouTube 直播頁，而且一定要手動開啟。需要本機的 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 faster-whisper 與語音辨識模型）。",
       "live.enabledTitle": "啟用直播字幕",
       "live.enabledDesc": "關掉後網頁上的開關與快捷鍵都不會啟動，正在進行的也會停止。",
       "live.modelTitle": "翻譯模型",
-      "live.modelDesc": "和「模型」分頁的「直播字幕」是同一個設定。Haiku 最快，建議用它（只用在 Claude 引擎）。",
+      "live.modelDesc": "翻譯辨識出來的文字用哪個模型。Opus、Sonnet、Haiku 是 Claude：譯得最好，俚語、梗也懂，但每句約要 1 秒、會用到 Claude 額度；直播建議用最快的 Haiku。PLaMo 3（本機）用這台電腦顯示卡跑的本機翻譯模型：每句不到 0.1 秒、不用 Claude 額度，但直播用語和俚語可能翻錯，第一次開啟要多等幾秒載入。選了 PLaMo 3（本機）之後，本機模型會一直載入在顯示卡；要等所有功能都不再選它、進行中的字幕也結束，才會自動釋放。模型大小、目前狀態與「立即釋放」在「模型」分頁。和「模型」分頁的「直播字幕」是同一個設定，下次開始直播字幕時生效。",
       "live.whisperTitle": "語音辨識模型",
       "live.whisperDesc": "越大越準，但越慢、越吃顯示卡記憶體。模型要先下載到本機才能用；改了之後下次開始直播字幕時重新載入。",
       "live.linesTitle": "顯示行數",
@@ -2693,12 +2686,7 @@
       "live.pythonUnknown": "讀不到伺服器狀態",
       "live.howTitle": "怎麼用",
       "live.howDesc": "打開正在直播的 Twitch 頻道或 YouTube 直播 → 按懸浮球打開小面板，打開「直播字幕」（或按快捷鍵）→ 第一次要等語音模型載入，之後一句話說完幾秒內出現譯文。暫停播放就停止、繼續播放自動恢復；YouTube 插播廣告時暫停、廣告結束自動恢復；換台、換影片或關掉分頁就停止。同時只能在一個分頁使用。YouTube 一般影片（沒有字幕的影片也可以）一樣在小面板打開「影片語音字幕」：暫停、拖曳都保留已翻的字幕，往回拖到聽過的地方直接顯示、不重新辨識。",
-      "live.engineTitle": "翻譯引擎",
-      "live.engineDesc": "Claude 譯得最好（俚語、梗也懂），但每句約要 1 秒、會用到 Claude 額度。快速模式用這台電腦上的本機翻譯模型（PLaMo 3 Translate 2B），每句不到 0.1 秒、不用 Claude，但直播用語和俚語可能翻錯；第一次開啟要多等幾秒載入。下次開始直播字幕時生效。選快速模式後，本機模型會一直載入在顯示卡（約 2 GB），改回 Claude 1 分鐘後釋放。",
-      "live.engineClaude": "Claude（品質優先）",
-      "live.enginePlamo": "快速模式（本機模型）",
-      "live.enginePlamoMissingLabel": "快速模式（找不到本機模型）",
-      "live.enginePlamoMissing": "找不到本機翻譯模型（要放在 %LOCALAPPDATA%\\imt-lite\\plamo\\），快速模式不能選。",
+      "live.enginePlamoMissing": "找不到本機翻譯模型（要放在 %LOCALAPPDATA%\\imt-lite\\plamo\\），PLaMo 3（本機）不能選。",
       "live.releaseTitle": "關閉後釋放語音辨識的顯示卡記憶體",
       "live.releaseDesc": "關掉直播字幕幾秒後，把語音辨識模型從顯示卡記憶體卸下（0 到 600 秒；0＝立刻；預設 300 秒＝5 分鐘）。這段時間內再打開（例如廣告結束、換台）不用重新載入。",
       "live.whisperStateTitle": "語音辨識目前狀態",
@@ -2724,9 +2712,9 @@
       "live.asrHaasLocked": "位址與模型名只能看、不能在這裡改；要改請關掉伺服器後手動編輯 config.json 的 live.haasUrl／live.haasModel。不開放在這裡改，是避免拿到通行碼的程式把直播的聲音改送到這台電腦上別的連接埠。",
       "live.whisperDescHaas": "選 Haas-ja 時用不到；切回 Whisper 時用這個模型。",
       "live.interimTitle": "邊講邊出字（暫定字幕）",
-      "live.interimDesc": "講話中先在字幕下方顯示還沒講完的那句，講完再換成正式的字幕。翻譯引擎選 Claude 時先只顯示原文（不會多用 Claude 額度），講完才出譯文；選快速模式時會先顯示暫定譯文。講話中會反覆辨識，顯示卡負擔會變重。預設開，不需要可以關掉；改了之後下次開啟直播字幕時生效。",
+      "live.interimDesc": "講話中先在字幕下方顯示還沒講完的那句，講完再換成正式的字幕。翻譯模型選 Claude（Opus／Sonnet／Haiku）時先只顯示原文（不會多用 Claude 額度），講完才出譯文；選 PLaMo 3（本機）時會先顯示暫定譯文。講話中會反覆辨識，顯示卡負擔會變重。預設開，不需要可以關掉；改了之後下次開啟直播字幕時生效。",
       "plamo.glTitle": "本機模型的詞彙表",
-      "plamo.glDesc": "選「PLaMo 3（本機）」的功能都會用（網頁、反白、輸入框、影片字幕、直播字幕的快速模式）：句子裡出現左邊的詞時，要求本機模型照右邊翻。一行一條，寫成「原文 = 譯文」（最多 200 條、每邊 40 字）。常見的直播用語已內建（例如 スパチャ、草、boss），但只用在直播字幕；這裡補你常看的頻道或網站用語。改了之後，舊的本機譯文不會再沿用。",
+      "plamo.glDesc": "選「PLaMo 3（本機）」的功能都會用（網頁、反白、輸入框、影片字幕、直播字幕）：句子裡出現左邊的詞時，要求本機模型照右邊翻。一行一條，寫成「原文 = 譯文」（最多 200 條、每邊 40 字）。常見的直播用語已內建（例如 スパチャ、草、boss），但只用在直播字幕；這裡補你常看的頻道或網站用語。改了之後，舊的本機譯文不會再沿用。",
       "plamo.glPlaceholder": "エイム = 瞄準\ncracked = 超強",
       "plamo.glSave": "儲存詞彙表",
       "plamo.glErrLine": "第 {line} 行格式不對：要寫成「原文 = 譯文」，兩邊都要有字、各最多 {max} 字，也不能有「<|」。",
@@ -3445,7 +3433,7 @@
       "claude.envNotice": "Claude Code wasn't found on this computer. You can still use imt-lite without it: web page translation can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). The writing assistant and image translation require Claude Code; after installing it, restart the server.",
       "claude.envNoticeLink": "Change engines on the Models tab",
       "claude.needPage": "This feature needs Claude Code, which wasn't found on this computer. Install Claude Code, then restart the server.",
-      "claude.needLive": "The translation engine is set to Claude, but Claude Code wasn't found on this computer. Install Claude Code (then restart the server), or switch the translation engine to fast mode (local model).",
+      "claude.needLive": "The translation model is set to Claude, but Claude Code wasn't found on this computer. Install Claude Code (then restart the server), or switch the translation model to PLaMo 3 (local).",
       "claude.seeEnv": "See Environment",
       "claude.needTag": "Needs Claude Code",
 
@@ -3599,11 +3587,11 @@
       "err.COMPONENT_FILE_LOCKED": "A file is in use or access was denied, so it couldn't be moved or deleted (close any program using that folder and try again)",
       "nav.live": "Live captions",
       "live.title": "Live captions",
-      "live.desc": "After you turn it on yourself on a Twitch or YouTube live page, the player's sound goes to the local server: speech is turned into text by Whisper only on this computer and is not recorded or saved; the text is given to Claude (or, in fast mode, a local translation model) to translate, and the translation appears over the player. Only Twitch and YouTube live pages are supported. Needs the local Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with faster-whisper and a speech recognition model).",
+      "live.desc": "After you turn it on yourself on a Twitch or YouTube live page, the player's sound goes to the local server: speech is turned into text by Whisper only on this computer and is not recorded or saved; the text is given to Claude (or the local translation model PLaMo 3) to translate, and the translation appears over the player. Only Twitch and YouTube live pages are supported. Needs the local Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with faster-whisper and a speech recognition model).",
       "live.enabledTitle": "Turn on live captions",
       "live.enabledDesc": "When off, the switch on the page and the shortcut do nothing, and captions already running stop.",
       "live.modelTitle": "Translation model",
-      "live.modelDesc": "Same setting as \"Live captions\" on the Models page. Haiku is the fastest and recommended (Claude engine only).",
+      "live.modelDesc": "Which model translates the recognized speech. Opus, Sonnet and Haiku are Claude: the best translations (it gets slang and memes), but about a second per sentence and it uses your Claude quota; for live streams the fastest, Haiku, is recommended. PLaMo 3 (local) is a translation model that runs on this computer's graphics card: under 0.1 seconds per sentence and no Claude quota, but stream slang may come out wrong, and the first start takes a few extra seconds to load. Once PLaMo 3 (local) is selected, the local model stays loaded in graphics memory; it is freed automatically only after no feature uses it anymore and any running captions have ended. The model size, current status and \"Free now\" are on the Models page. Same setting as \"Live captions\" on the Models page; takes effect the next time live captions start.",
       "live.whisperTitle": "Speech recognition model",
       "live.whisperDesc": "Bigger is more accurate but slower and uses more graphics memory. The model must already be downloaded to this computer; after changing it, it reloads the next time live captions start.",
       "live.linesTitle": "Lines shown",
@@ -3620,12 +3608,7 @@
       "live.pythonUnknown": "Couldn't read the server status",
       "live.howTitle": "How to use",
       "live.howDesc": "Open a Twitch channel or YouTube stream that is live → click the floating ball to open the panel and turn on \"Live captions\" (or press the shortcut) → the first time, wait for the speech model to load; after that the translation appears a few seconds after each sentence ends. Pausing stops it and resuming playback starts it again; a YouTube ad pauses it until the ad ends; switching channels or videos, or closing the tab, stops it. Works in one tab at a time. On regular YouTube videos (including ones without subtitles), turn on \"Video speech captions\" in the same panel: pausing and seeking keep the translated captions, and if you drag back to a part you already heard, its captions show right away without recognizing it again.",
-      "live.engineTitle": "Translation engine",
-      "live.engineDesc": "Claude translates best (it gets slang and memes) but takes about a second per sentence and uses your Claude quota. Fast mode uses a local translation model on this computer (PLaMo 3 Translate 2B): under 0.1 seconds per sentence and no Claude, but stream slang may come out wrong; the first start takes a few extra seconds to load. Takes effect the next time live captions start. With fast mode selected, the local model stays loaded in graphics memory (about 2 GB); it is freed 1 minute after switching back to Claude.",
-      "live.engineClaude": "Claude (best quality)",
-      "live.enginePlamo": "Fast mode (local model)",
-      "live.enginePlamoMissingLabel": "Fast mode (local model not found)",
-      "live.enginePlamoMissing": "The local translation model wasn't found (it must be in %LOCALAPPDATA%\\imt-lite\\plamo\\), so fast mode can't be selected.",
+      "live.enginePlamoMissing": "The local translation model wasn't found (it must be in %LOCALAPPDATA%\\imt-lite\\plamo\\), so PLaMo 3 (local) can't be selected.",
       "live.releaseTitle": "Free speech recognition memory after turning off",
       "live.releaseDesc": "This many seconds after live captions are turned off, the speech recognition model is unloaded from graphics memory (0 to 600 seconds; 0 = right away; default 300 seconds = 5 minutes). Turning captions back on within that time (for example after an ad or a channel switch) needs no reload.",
       "live.whisperStateTitle": "Speech recognition status",
@@ -3651,9 +3634,9 @@
       "live.asrHaasLocked": "The address and model name are shown here but can't be changed; to change them, stop the server and edit live.haasUrl / live.haasModel in config.json by hand. They aren't editable here so that a program that gets hold of the access token can't redirect the stream's audio to another port on this computer.",
       "live.whisperDescHaas": "Not used while Haas-ja is selected; this model is used when you switch back to Whisper.",
       "live.interimTitle": "Show words as they're spoken (provisional captions)",
-      "live.interimDesc": "While someone is speaking, the unfinished sentence is shown below the captions first and replaced by the final caption when they finish. With Claude as the translation engine, only the original text is shown at first (no extra Claude usage) and the translation appears when the sentence ends; with fast mode, a provisional translation is shown too. Speech is recognized again and again while someone talks, so your graphics card works harder. On by default; turn it off if you don't need it. Changes take effect the next time you turn on live captions.",
+      "live.interimDesc": "While someone is speaking, the unfinished sentence is shown below the captions first and replaced by the final caption when they finish. With a Claude translation model (Opus, Sonnet or Haiku), only the original text is shown at first (no extra Claude usage) and the translation appears when the sentence ends; with PLaMo 3 (local), a provisional translation is shown too. Speech is recognized again and again while someone talks, so your graphics card works harder. On by default; turn it off if you don't need it. Changes take effect the next time you turn on live captions.",
       "plamo.glTitle": "Local model glossary",
-      "plamo.glDesc": "Used by every feature set to \"PLaMo 3 (local)\" (web pages, selected text, input boxes, video subtitles, and live captions in fast mode): when a sentence contains the word on the left, the local model is asked to translate it as written on the right. One per line, written as \"original = translation\" (up to 200 lines, 40 characters per side). Common stream terms are built in (such as スパチャ, 草 and boss), but only for live captions; add terms from the channels or sites you visit here. After a change, earlier local translations are no longer reused.",
+      "plamo.glDesc": "Used by every feature set to \"PLaMo 3 (local)\" (web pages, selected text, input boxes, video subtitles, and live captions): when a sentence contains the word on the left, the local model is asked to translate it as written on the right. One per line, written as \"original = translation\" (up to 200 lines, 40 characters per side). Common stream terms are built in (such as スパチャ, 草 and boss), but only for live captions; add terms from the channels or sites you visit here. After a change, earlier local translations are no longer reused.",
       "plamo.glPlaceholder": "エイム = aim\ncracked = insanely good",
       "plamo.glSave": "Save glossary",
       "plamo.glErrLine": "Line {line} isn't valid: write it as \"original = translation\", with text on both sides, up to {max} characters each, and no \"<|\".",
@@ -4372,7 +4355,7 @@
       "claude.envNotice": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ翻訳は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。文章作成アシストと画像翻訳には Claude Code が必要です。インストールしたらサーバーを再起動してください。",
       "claude.envNoticeLink": "「モデル」タブでエンジンを変更",
       "claude.needPage": "この機能には Claude Code が必要ですが、このパソコンに見つかりません。Claude Code をインストールして、サーバーを再起動してください。",
-      "claude.needLive": "翻訳エンジンが Claude になっていますが、このパソコンに Claude Code が見つかりません。Claude Code をインストールする（その後サーバーを再起動）か、翻訳エンジンを高速モード（ローカルモデル）に切り替えてください。",
+      "claude.needLive": "翻訳モデルが Claude になっていますが、このパソコンに Claude Code が見つかりません。Claude Code をインストールする（その後サーバーを再起動）か、翻訳モデルを PLaMo 3（ローカル）に切り替えてください。",
       "claude.seeEnv": "「環境」を見る",
       "claude.needTag": "Claude Code が必要",
 
@@ -4526,11 +4509,11 @@
       "err.COMPONENT_FILE_LOCKED": "ファイルが使用中か権限がないため、移動または削除できませんでした（そのフォルダーを使っているプログラムを閉じてから再試行してください）",
       "nav.live": "ライブ字幕",
       "live.title": "ライブ字幕",
-      "live.desc": "Twitch または YouTube の配信ページで手動でオンにすると、プレーヤーの音声をローカルサーバーに渡します。音声はこのパソコンの中だけで Whisper が文字にし、録音も保存もしません。文字にした内容は Claude（高速モードではローカル翻訳モデル）に渡して翻訳し、訳文をプレーヤーに重ねて表示します。対応しているのは Twitch と YouTube の配信ページだけで、必ず手動でオンにします。ローカルの Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、faster-whisper と音声認識モデル入り）が必要です。",
+      "live.desc": "Twitch または YouTube の配信ページで手動でオンにすると、プレーヤーの音声をローカルサーバーに渡します。音声はこのパソコンの中だけで Whisper が文字にし、録音も保存もしません。文字にした内容は Claude（またはローカル翻訳モデル PLaMo 3）に渡して翻訳し、訳文をプレーヤーに重ねて表示します。対応しているのは Twitch と YouTube の配信ページだけで、必ず手動でオンにします。ローカルの Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、faster-whisper と音声認識モデル入り）が必要です。",
       "live.enabledTitle": "ライブ字幕を有効にする",
       "live.enabledDesc": "オフにすると、ページ上のスイッチやショートカットでは起動せず、実行中のものも止まります。",
       "live.modelTitle": "翻訳モデル",
-      "live.modelDesc": "「モデル」ページの「ライブ字幕」と同じ設定です。いちばん速い Haiku がおすすめです（Claude エンジンのときだけ使います）。",
+      "live.modelDesc": "認識した文字をどのモデルで翻訳するかです。Opus・Sonnet・Haiku は Claude です。いちばん上手に訳します（スラングやネタも通じます）が、1 文に約 1 秒かかり、Claude の利用枠を使います。ライブ配信ではいちばん速い Haiku がおすすめです。PLaMo 3（ローカル）はこのパソコンのグラフィックカードで動くローカル翻訳モデルです。1 文 0.1 秒未満で Claude の利用枠を使いませんが、配信用語やスラングを誤訳することがあります。初回は読み込みに数秒余分にかかります。PLaMo 3（ローカル）を選ぶと、ローカルモデルはグラフィックメモリに読み込まれたままになり、どの機能でも選ばれなくなって進行中の字幕も終わってから自動で解放されます。モデルのサイズ、現在の状態、「今すぐ解放」は「モデル」ページにあります。「モデル」ページの「ライブ字幕」と同じ設定です。次にライブ字幕を始めたときから有効です。",
       "live.whisperTitle": "音声認識モデル",
       "live.whisperDesc": "大きいほど正確ですが、遅くなり、グラフィックメモリも多く使います。モデルは先にこのパソコンにダウンロードしておく必要があります。変更すると、次にライブ字幕を始めたときに読み込み直します。",
       "live.linesTitle": "表示する行数",
@@ -4547,12 +4530,7 @@
       "live.pythonUnknown": "サーバーの状態を読み込めません",
       "live.howTitle": "使い方",
       "live.howDesc": "配信中の Twitch チャンネルまたは YouTube のライブ配信を開く → フローティングボールを押してパネルを開き、「ライブ字幕」をオンにする（またはショートカットを押す）→ 初回は音声モデルの読み込みを待ちます。その後は、ひと言話し終えてから数秒で訳文が出ます。一時停止すると止まり、再生を続けると自動で再開します。YouTube の広告中は止まり、広告が終わると自動で再開します。チャンネルや動画を変えたりタブを閉じたりすると止まります。同時に使えるのは 1 つのタブだけです。YouTube の通常の動画（字幕のない動画も可）では、同じパネルで「動画の音声字幕」をオンにします。一時停止やシークをしても訳した字幕は残り、聞いた部分まで巻き戻すと認識し直さずにすぐ表示します。",
-      "live.engineTitle": "翻訳エンジン",
-      "live.engineDesc": "Claude はいちばん上手に訳します（スラングやネタも通じます）が、1 文に約 1 秒かかり、Claude の利用枠を使います。高速モードはこのパソコンのローカル翻訳モデル（PLaMo 3 Translate 2B）を使い、1 文 0.1 秒未満で Claude を使いませんが、配信用語やスラングを誤訳することがあります。初回は読み込みに数秒余分にかかります。次にライブ字幕を始めたときから有効です。高速モードを選ぶと、ローカルモデルはグラフィックメモリに読み込まれたままになります（約 2 GB）。Claude に戻すと 1 分後に解放します。",
-      "live.engineClaude": "Claude（品質優先）",
-      "live.enginePlamo": "高速モード（ローカルモデル）",
-      "live.enginePlamoMissingLabel": "高速モード（ローカルモデルが見つかりません）",
-      "live.enginePlamoMissing": "ローカル翻訳モデルが見つからないため（%LOCALAPPDATA%\\imt-lite\\plamo\\ に置く必要があります）、高速モードは選べません。",
+      "live.enginePlamoMissing": "ローカル翻訳モデルが見つからないため（%LOCALAPPDATA%\\imt-lite\\plamo\\ に置く必要があります）、PLaMo 3（ローカル）は選べません。",
       "live.releaseTitle": "オフにした後で音声認識のグラフィックメモリを解放",
       "live.releaseDesc": "ライブ字幕をオフにしてからこの秒数が過ぎると、音声認識モデルをグラフィックメモリから外します（0～600 秒、0＝すぐ、既定は 300 秒＝5 分）。その間にもう一度オンにすれば（広告明けやチャンネル切り替えなど）読み込み直しは不要です。",
       "live.whisperStateTitle": "音声認識の現在の状態",
@@ -4578,9 +4556,9 @@
       "live.asrHaasLocked": "アドレスとモデル名は表示のみで、ここでは変更できません。変更するにはサーバーを止めてから config.json の live.haasUrl／live.haasModel を手で編集してください。ここで変更できないのは、アクセストークンを手に入れたプログラムが配信の音声をこのパソコンの別のポートへ送らせるのを防ぐためです。",
       "live.whisperDescHaas": "Haas-ja を選んでいる間は使いません。Whisper に戻したときにこのモデルを使います。",
       "live.interimTitle": "話しながら字幕を出す（暫定字幕）",
-      "live.interimDesc": "話している途中の文を字幕の下に先に表示し、話し終わったら正式な字幕に置き換えます。翻訳エンジンが Claude のときは最初は原文だけを表示し（Claude の利用枠を余分に使いません）、話し終わってから訳文を出します。高速モードのときは暫定の訳文も表示します。話している間は何度も認識し直すため、グラフィックボードの負担が重くなります。既定ではオンです。不要ならオフにしてください。変更は次にライブ字幕をオンにしたときから有効です。",
+      "live.interimDesc": "話している途中の文を字幕の下に先に表示し、話し終わったら正式な字幕に置き換えます。翻訳モデルが Claude（Opus・Sonnet・Haiku）のときは最初は原文だけを表示し（Claude の利用枠を余分に使いません）、話し終わってから訳文を出します。PLaMo 3（ローカル）のときは暫定の訳文も表示します。話している間は何度も認識し直すため、グラフィックボードの負担が重くなります。既定ではオンです。不要ならオフにしてください。変更は次にライブ字幕をオンにしたときから有効です。",
       "plamo.glTitle": "ローカルモデルの用語集",
-      "plamo.glDesc": "「PLaMo 3（ローカル）」を選んだ機能すべて（Web ページ、選択テキスト、入力欄、動画字幕、ライブ字幕の高速モード）で使います。文に左の語が出てきたら、右のとおりに訳すようローカルモデルに指示します。1 行に 1 つ、「原文 = 訳語」の形で書きます（最大 200 行、各 40 文字まで）。よく使う配信用語（スパチャ、草、boss など）は組み込み済みですが、ライブ字幕でだけ使います。よく見るチャンネルやサイトの用語をここに足してください。変更すると、以前のローカル訳は使い回されなくなります。",
+      "plamo.glDesc": "「PLaMo 3（ローカル）」を選んだ機能すべて（Web ページ、選択テキスト、入力欄、動画字幕、ライブ字幕）で使います。文に左の語が出てきたら、右のとおりに訳すようローカルモデルに指示します。1 行に 1 つ、「原文 = 訳語」の形で書きます（最大 200 行、各 40 文字まで）。よく使う配信用語（スパチャ、草、boss など）は組み込み済みですが、ライブ字幕でだけ使います。よく見るチャンネルやサイトの用語をここに足してください。変更すると、以前のローカル訳は使い回されなくなります。",
       "plamo.glPlaceholder": "エイム = 瞄準\ncracked = 超強",
       "plamo.glSave": "用語集を保存",
       "plamo.glErrLine": "{line} 行目の形式が正しくありません。「原文 = 訳語」の形で両側に文字を入れ、それぞれ {max} 文字以内にしてください。「<|」は使えません。",
@@ -4967,9 +4945,8 @@
   // 名稱是產品名，三種語言相同（狀態列顯示「實際在跑的引擎」用）
   var LIVE_ASR_ENGINES = ['whisper', 'haas'];
   var LIVE_ASR_NAMES = { whisper: 'Whisper', haas: 'Haas-ja' };
-  // 快速模式（本機 PLaMo）：live.engine＝config.js 的 LIVE_ENGINES；releaseAfterSec 0–600；詞彙表上限＝MAX_PLAMO_GLOSSARY／MAX_PLAMO_TERM_CHARS。
-  // 舊伺服器沒有這些鍵 → 對應的列與詞彙表區塊藏起來（renderLiveFast）
-  var LIVE_ENGINES = ['claude', 'plamo'];
+  // 語音辨識釋放秒數 releaseAfterSec 0–600；詞彙表上限＝MAX_PLAMO_GLOSSARY／MAX_PLAMO_TERM_CHARS。
+  // 舊伺服器沒有這些鍵 → 對應的列與詞彙表區塊藏起來（renderLiveFast）。翻譯引擎 live.engine 併進翻譯模型下拉（renderLiveModel）
   var LIVE_FAST_NUMBER_FIELDS = [
     { id: 'in-live-release', section: 'live', min: 0, max: 600, get: function (s) { return lv(s).releaseAfterSec; }, patch: function (n) { return { live: { releaseAfterSec: n } }; } }
   ];
@@ -6390,10 +6367,11 @@
   LIVE_SWITCHES.forEach(bindSwitch);
   bindSwitch(LIVE_INTERIM_SWITCH);
   LIVE_NUMBER_FIELDS.forEach(bindNumber);
-  // 翻譯模型直接讀寫 models.live（和「模型」分頁同一份；存檔後兩邊都由伺服器值重畫）
+  // 翻譯模型：和「模型」分頁的直播下拉同一套對映（選 PLaMo＝live.engine 'plamo'；選 Claude 模型＝models.live＋live.engine 'claude'）；
+  // 存檔後兩邊都由伺服器值重畫
   var ddLiveModel = createDropdown({
     labelId: 'lbl-live-model',
-    onChange: function (v) { save('live', { models: { live: v } }); }
+    onChange: function (v) { save('live', modelPatch('live', v, state.settings)); }
   });
   var ddLiveWhisper = createDropdown({
     labelId: 'lbl-live-whisper',
@@ -6411,11 +6389,23 @@
   $('slot-live-model').appendChild(ddLiveModel.el);
   $('slot-live-whisper').appendChild(ddLiveWhisper.el);
   $('slot-live-shortcut').appendChild(ddLiveShortcut.el);
-  // 下拉選項文字（切換語言時重畫）：翻譯模型清單與「模型」分頁共用 meta.allowedModels
-  function renderLiveOptions() {
+  // 翻譯模型下拉：選項＝「模型」分頁同一個 modelOptions（Claude 模型＋可以選時 PLaMo 3（本機））、值＝modelValue（直播看 live.engine）。
+  // 本機檔案確定不在、伺服器有 live.engine 時顯示原因一行。renderLive()、讀完狀態、切換語言都會呼叫
+  function renderLiveModel() {
+    var s = state.settings;
     var meta = state.meta || {};
-    var models = Array.isArray(meta.allowedModels) && meta.allowedModels.length ? meta.allowedModels : Object.keys(MODEL_LABELS);
-    ddLiveModel.setOptions(models.map(function (v) { return { value: v, label: MODEL_LABELS[v] || String(v) }; }));
+    var found = plamoFound();
+    var cur = modelValue('live', s || {});
+    ddLiveModel.setOptions(modelOptions('live', cur, found, meta));
+    if (s) ddLiveModel.setValue(cur);
+    var missing = !!s && plamoSelectable('live', s, meta) && found === false;
+    var note = $('live-engine-note');
+    note.hidden = !missing;
+    note.textContent = missing ? t(tk('live.enginePlamoMissing')) : '';
+  }
+  // 下拉選項文字（切換語言時重畫）：翻譯模型清單與「模型」分頁共用 modelOptions
+  function renderLiveOptions() {
+    renderLiveModel();
     ddLiveWhisper.setOptions(LIVE_WHISPER_MODELS.map(function (v) { return { value: v, label: v }; }));
     ddLiveShortcut.setOptions(LIVE_SHORTCUT_OPTIONS.map(function (o) { return { value: o.value, label: o.key ? t(o.key) : o.label }; }));
     ddLiveAsr.setOptions(liveAsrOptions());
@@ -6467,14 +6457,14 @@
     $('nav-live').hidden = !on;
     if (!on) $('page-live').hidden = true;
     if (!on && state.page === 'live') route();
-    renderLiveFast(); // 快速模式的列（引擎、釋放秒數、詞彙表）
+    renderLiveFast(); // 釋放秒數的列（舊伺服器藏起來）
     renderLiveAsr(); // 辨識引擎的列（Whisper／Haas）
     renderLiveInterim(); // 暫定字幕的列（舊伺服器藏起來）
-    renderClaudeMarks(); // 「需要 Claude Code」的標示（直播看翻譯引擎；存檔後與初次載入都經過這裡）
+    renderClaudeMarks(); // 「需要 Claude Code」的標示（直播看 live.engine；存檔後與初次載入都經過這裡）
     if (!on) return;
     LIVE_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
     LIVE_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
-    ddLiveModel.setValue(mdl(s).live);
+    renderLiveModel(); // 翻譯模型合併下拉（和「模型」分頁同一套）
     ddLiveWhisper.setValue(lv(s).whisperModel);
     ddLiveShortcut.setValue(lv(s).shortcut);
   }
@@ -6522,6 +6512,7 @@
     }
     renderLivePython();
     renderLiveFast();
+    renderLiveModel();
     renderModelOptions();
     renderModelsPlamo();
     renderLiveWhisper();
@@ -6532,24 +6523,12 @@
     return page === 'live' || page === 'models';
   }
 
-  /* ---- 快速模式：翻譯引擎、釋放秒數、詞彙表 ---- */
+  /* ---- 本機 PLaMo：語音辨識釋放秒數、詞彙表（翻譯引擎已併進翻譯模型下拉） ---- */
   LIVE_FAST_NUMBER_FIELDS.forEach(bindNumber);
-  var ddLiveEngine = createDropdown({
-    labelId: 'lbl-live-engine',
-    onChange: function (v) { save('live', { live: { engine: v } }); }
-  });
-  $('slot-live-engine').appendChild(ddLiveEngine.el);
   // 本機 PLaMo 的執行檔與模型在不在（/api/status 的 live.plamoServerFound／plamoModelFound）；讀不到或舊伺服器 → null（不知道，不擋）
   function plamoFilesFound(st) {
     if (!st || typeof st.plamoServerFound !== 'boolean' || typeof st.plamoModelFound !== 'boolean') return null;
     return st.plamoServerFound && st.plamoModelFound;
-  }
-  // 引擎選項：檔案確定不在時不列快速模式（不可選）；目前已經是快速模式就留著並標示找不到，讓使用者看得到、也能切回 Claude
-  function liveEngineOptions(current, found) {
-    return LIVE_ENGINES.filter(function (v) { return v !== 'plamo' || found !== false || current === 'plamo'; }).map(function (v) {
-      var key = v === 'claude' ? tk('live.engineClaude') : found === false ? tk('live.enginePlamoMissingLabel') : tk('live.enginePlamo');
-      return { value: v, label: t(key) };
-    });
   }
   // 詞彙表 → 文字：一行一條「原文 = 譯文」
   function glossaryToText(list) {
@@ -6602,23 +6581,13 @@
     });
   }
   $('m-plamo-gl-save').addEventListener('click', saveGlossary);
-  // 依伺服器有沒有這些鍵決定各列顯示；引擎選項跟著 /api/status 的檔案檢查。存檔後、初次載入、讀完狀態都會呼叫
+  // 依伺服器有沒有 live.releaseAfterSec 決定釋放秒數那一列顯示。存檔後、初次載入、讀完狀態都會呼叫
   function renderLiveFast() {
     var s = state.settings;
     var on = liveAvailable(s);
     var L = lv(s);
-    var hasEngine = on && typeof L.engine === 'string';
-    $('row-live-engine').hidden = !hasEngine;
     $('row-live-release').hidden = !(on && typeof L.releaseAfterSec === 'number');
     if (!on) return;
-    if (hasEngine) {
-      var found = plamoFilesFound(state.liveStatus);
-      ddLiveEngine.setOptions(liveEngineOptions(L.engine, found));
-      ddLiveEngine.setValue(L.engine);
-      var note = $('live-engine-note');
-      note.hidden = found !== false;
-      note.textContent = found === false ? t(tk('live.enginePlamoMissing')) : '';
-    }
     if (typeof L.releaseAfterSec === 'number') LIVE_FAST_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
   }
   // 「模型」分頁的本機翻譯模型區塊：狀態一行、「立即釋放」（只在 releasing 且沒人在用時可按）、「重新載入」（只在 error 時出現）、
