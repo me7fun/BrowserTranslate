@@ -384,20 +384,28 @@ $b = Complete-Uninstall -Code 0 -FinalPage skip -CanAsk { $true } -OpenUrl { $gl
 // 固定入口（uninstall-entry.ps1）：結果檔、-Yes 不開最後一步頁
 // ---------------------------------------------------------------------------
 
-// 假的目標 uninstall.ps1：記下收到的所有具名參數（排序後）；有 ResultFile 時寫 removed、沒有時不寫；結束代碼 0
-const RECORD_TARGET = `$o = [ordered]@{}
-for ($i = 0; $i -lt $args.Count; $i += 2) { $o[([string]$args[$i]).TrimStart('-').TrimEnd(':')] = [string]$args[$i + 1] }
-($o.Keys | Sort-Object | ForEach-Object { $_ + '=' + $o[$_] }) -join ';' | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot 'called.txt')
-if ($o.Contains('ResultFile') -and -not $env:NO_RESULT) { '{"outcome":"removed","warnings":[],"error":null}' | Set-Content -Encoding ASCII -LiteralPath $o['ResultFile'] }
+// 假的目標 uninstall.ps1（參數和真的一樣、不認得的參數會報錯）：記下收到的具名參數（排序後）；有 ResultFile 時寫 removed、沒有時不寫；結束代碼 0
+const RECORD_TARGET = `[CmdletBinding()]
+param([string]$Components, [string]$Data, [string]$StartMenuDir, [string]$RunKey, [string]$UninstallKey, [string]$ResultFile, [string]$FinalPage)
+$o = $PSBoundParameters
+(@($o.Keys) | Sort-Object | ForEach-Object { $_ + '=' + $o[$_] }) -join ';' | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot 'called.txt')
+if ($ResultFile -and -not $env:NO_RESULT) { '{"outcome":"removed","warnings":[],"error":null}' | Set-Content -Encoding ASCII -LiteralPath $ResultFile }
 exit 0
 `;
+// 舊版的目標（包 3 以前的參數，但不認得的參數會報錯——最嚴格的情形）：不認得 -ResultFile、-FinalPage；結束代碼取環境變數 OLD_CODE（預設 0）
+const OLD_TARGET = `[CmdletBinding()]
+param([string]$Components, [string]$Data, [string]$StartMenuDir, [string]$RunKey, [string]$UninstallKey)
+$o = $PSBoundParameters
+(@($o.Keys) | Sort-Object | ForEach-Object { $_ + '=' + $o[$_] }) -join ';' | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot 'called.txt')
+exit ([int]$(if ($env:OLD_CODE) { $env:OLD_CODE } else { 0 }))
+`;
 
-function entryApp(current = '{ "version": "1.2.3", "dir": "1.2.3" }') {
+function entryApp(current = '{ "version": "1.2.3", "dir": "1.2.3" }', target = RECORD_TARGET) {
   const L = newLocal();
   fs.mkdirSync(L.app, { recursive: true });
   fs.copyFileSync(SRC('uninstall-entry.ps1'), path.join(L.app, 'uninstall.ps1'));
   if (current !== null) fs.writeFileSync(path.join(L.app, 'current.json'), current);
-  write(L.app, 'versions/1.2.3/uninstall.ps1', RECORD_TARGET);
+  write(L.app, 'versions/1.2.3/uninstall.ps1', target);
   return L;
 }
 const called = (L) => fs.readFileSync(path.join(L.app, 'versions', '1.2.3', 'called.txt'), 'utf8').replace(/^\uFEFF/, '').trim();
@@ -618,6 +626,88 @@ test('用新捷徑（uninstall.vbs）登記後移除：「移除 Yakuru」捷徑
   assert.equal(u2.code, 0, u2.stdout);
   assert.deepEqual(readResult(L2.rf).warnings, []);
   assert.deepEqual(fs.readdirSync(L2.sm), []);
+});
+
+// ---------------------------------------------------------------------------
+// 不認得的參數：四支腳本都在綁參數時就報錯（[CmdletBinding()]），什麼都不建；新舊版本的入口與目標互相呼叫不會因此報錯
+// ---------------------------------------------------------------------------
+
+const BOGUS = /Bogus/;
+
+test('install.ps1 帶不認得的參數 → 結束代碼非 0、畫面寫出是哪個參數；暫存的 LOCALAPPDATA、開始功能表、測試機碼、結果檔都沒有東西', { skip: !win, timeout: 120000 }, async () => {
+  const L = newLocal();
+  const r = await install(fakeRelease(), L, ['-ResultFile', L.rf, '-Bogus', 'x']);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stdout + r.stderr, BOGUS);
+  assert.deepEqual(fs.readdirSync(L.local), [], 'LOCALAPPDATA 沒有東西');
+  assert.deepEqual(fs.readdirSync(L.sm), [], '開始功能表沒有東西');
+  assert.equal(await regGet(L.key), null, '沒有登記');
+  assert.deepEqual(fs.readdirSync(L.tmp), [], '沒有結果檔');
+});
+
+test('uninstall.ps1 帶不認得的參數 → 結束代碼非 0、畫面寫出是哪個參數；程式、捷徑、登記都還在', { skip: !win, timeout: 180000 }, async () => {
+  const L = newLocal();
+  assert.equal((await install(fakeRelease(), L)).code, 0);
+  const regBefore = await regGet(L.key);
+  const u = await uninstall(L, ['-Components', 'remove', '-Data', 'remove', '-ResultFile', L.rf, '-Bogus']);
+  assert.notEqual(u.code, 0);
+  assert.match(u.stdout + u.stderr, BOGUS);
+  assert.ok(fs.existsSync(path.join(L.app, 'current.json')));
+  assert.deepEqual(fs.readdirSync(path.join(L.sm, 'Yakuru')).sort(), ['Yakuru.lnk', MENU_REMOVE].sort());
+  assert.deepEqual(await regGet(L.key), regBefore);
+  assert.equal(fs.existsSync(L.rf), false);
+});
+
+test('uninstall-entry.ps1（app\\uninstall.ps1）帶不認得的參數 → 結束代碼非 0、沒有執行目標、沒有結果檔', { skip: !win, timeout: 120000 }, async () => {
+  const L = entryApp();
+  const r = await runEntry(L, ['-Yes', '-ResultFile', L.rf, '-Bogus']);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stdout + r.stderr, BOGUS);
+  assert.equal(fs.existsSync(path.join(L.app, 'versions', '1.2.3', 'called.txt')), false);
+  assert.equal(fs.existsSync(L.rf), false);
+});
+
+test('register.ps1 帶不認得的參數 → 結束代碼非 0、畫面寫出是哪個參數；沒有固定移除入口、捷徑、登記', { skip: !win, timeout: 120000 }, async () => {
+  const L = newLocal();
+  const vdir = path.join(L.app, 'versions', '1.2.3');
+  fs.mkdirSync(vdir, { recursive: true });
+  for (const f of ['register.ps1', 'uninstall-entry.ps1', 'uninstall.cmd', 'uninstall.vbs']) fs.copyFileSync(SRC(f), path.join(vdir, f));
+  const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(vdir, 'register.ps1'),
+    '-AppDir', L.app, '-VersionDir', '1.2.3', '-Version', '1.2.3', '-StartMenuDir', L.sm, '-UninstallKey', L.key, '-Bogus', '1'], { env: envFor(L) });
+  assert.notEqual(r.code, 0);
+  assert.match(r.stdout + r.stderr, BOGUS);
+  assert.deepEqual(fs.readdirSync(L.app).sort(), ['versions'], 'app\\ 裡沒有放固定移除入口');
+  assert.deepEqual(fs.readdirSync(L.sm), []);
+  assert.equal(await regGet(L.key), null);
+  // 系統匣（ImtTray.cs 的 RegisterArguments）帶的參數照樣認得
+  const r2 = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(vdir, 'register.ps1'),
+    '-AppDir', L.app, '-VersionDir', '1.2.3', '-Version', '1.2.3', '-ParentPid', String(process.pid), '-StartMenuDir', L.sm, '-UninstallKey', L.key], { env: envFor(L) });
+  assert.equal(r2.code, 0, r2.stdout + r2.stderr);
+});
+
+test('新入口＋舊目標：目標認不得 -ResultFile、-FinalPage（而且會拒絕不認得的參數）→ 入口只轉交它認得的、不報錯；結果照結束代碼推（0＝removed、2＝locked、其他＝failed）', { skip: !win, timeout: 180000 }, async () => {
+  for (const [oldCode, want] of [['0', 'removed'], ['2', 'locked'], ['1', 'failed']]) {
+    const L = entryApp(undefined, OLD_TARGET);
+    const r = await runEntry(L, ['-Yes', '-Components', 'keep', '-ResultFile', L.rf], { OLD_CODE: oldCode });
+    assert.equal(String(r.code), oldCode, r.stdout + r.stderr);
+    assert.equal(called(L), 'Components=keep', '沒有轉交 ResultFile、FinalPage');
+    assert.equal(readResult(L.rf).outcome, want, oldCode);
+  }
+  // 移除視窗：一樣只轉交認得的，結果照結束代碼推（畫面不會說「沒有拿到移除結果」）
+  const L = entryApp(undefined, OLD_TARGET);
+  const out = await lib(path.join(L.app, 'uninstall.ps1'), `$global:log = @()
+$ui = @{ Confirm = { @{ confirmed = $true; components = $true; data = $false } }; Busy = { param($p) $p.WaitForExit() }; Result = { param($v) $global:log += $v.text } }
+$c = Invoke-UninstallGui -AppDir '${L.app}' -Forward @{ UninstallKey = '${L.key}' } -Ui $ui -FinalPage skip
+[string]$c + '|' + ($global:log -join ';')`, envFor(L));
+  assert.equal(out, '0|Yakuru 已經移除。');
+  assert.equal(called(L), `Components=remove;Data=keep;UninstallKey=${L.key}`);
+});
+
+test('舊入口＋新目標：包 3 以前的入口轉交的參數（Components、Data、StartMenuDir、RunKey、UninstallKey）新版的 uninstall.ps1 都認得', { skip: !win, timeout: 60000 }, async () => {
+  const out = await lib(SRC('uninstall-entry.ps1'), `(Get-ScriptParameterNames '${SRC('uninstall.ps1')}') -join ','`);
+  for (const n of ['Components', 'Data', 'StartMenuDir', 'RunKey', 'UninstallKey', 'ResultFile', 'FinalPage']) assert.ok(out.split(',').includes(n), `${n}：${out}`);
+  const reg = await lib(SRC('uninstall-entry.ps1'), `(Get-ScriptParameterNames '${SRC('register.ps1')}') -join ','`);
+  for (const n of ['AppDir', 'VersionDir', 'Version', 'ParentPid', 'StartMenuDir', 'UninstallKey']) assert.ok(reg.split(',').includes(n), `register.ps1 認得 ${n}（系統匣帶的）`);
 });
 
 test('防呆（只讀）：真的解除安裝登記、真的開始功能表沒有被這個檔的測試寫到', { skip: !win, timeout: 60000 }, async () => {

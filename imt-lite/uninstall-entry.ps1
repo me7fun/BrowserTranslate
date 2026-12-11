@@ -14,6 +14,8 @@
 #   視窗做成可以替換的（Invoke-UninstallGui 的 -Ui），測試不會真的跳出視窗。
 # 被點來源（. .\uninstall-entry.ps1）時只定義函式、不執行。
 # 參數和 uninstall.ps1 同名、但都不給預設值：沒給的不會出現在 $PSBoundParameters，轉交後由 uninstall.ps1 用它自己的預設值。
+# 不認得的參數（打錯字、這一版沒有的參數）：PowerShell 綁參數時就報錯（畫面寫出是哪一個），腳本完全不執行、什麼都不建，結束代碼 1（[CmdletBinding()]）。
+[CmdletBinding()]
 param(
   [switch]$Yes,
   [switch]$Gui,
@@ -92,9 +94,41 @@ function Read-UninstallResult([string]$Path) {
   } catch { return $null }
 }
 
-# 執行目標 uninstall.ps1（同一個行程）：回結束代碼。給了結果檔時，先刪掉舊的，目標沒寫出結果就由這裡寫 failed
+# 目標腳本認得的參數名稱（讀它的 param 區塊，不執行）；讀不懂回 $null。
+# 固定入口和目標可能不是同一版（系統匣換版後還沒同步、或回到舊版）：新版的腳本遇到不認得的參數會報錯，舊版（包 3 以前）認不得 -ResultFile、-FinalPage
+function Get-ScriptParameterNames([string]$Path) {
+  try {
+    $e = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$e)
+    if ($e -and @($e).Count) { return $null }
+    if ($null -eq $ast.ParamBlock) { return @() }
+    return @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+  } catch { return $null }
+}
+
+# 只留目標認得的參數（讀不懂目標的參數區塊就原樣轉交）
+function Select-KnownParameters([hashtable]$Forward, $Names) {
+  if ($null -eq $Names) { return $Forward }
+  $f = @{}
+  foreach ($k in @($Forward.Keys)) { if ($Names -contains $k) { $f[$k] = $Forward[$k] } }
+  return $f
+}
+
+# 目標不會寫結果檔（舊版）時，照結束代碼推：0＝removed、2＝locked、其他＝failed（和 uninstall.ps1 的 Get-UninstallResult 同一個對應）
+function Write-ResultFromExitCode([string]$Path, [int]$Code) {
+  switch ($Code) {
+    0 { Write-EntryResult $Path 'removed' }
+    2 { Write-EntryResult $Path 'locked' '另一個 Yakuru 的安裝、移除或更新正在進行，請等它結束再試一次。' }
+    default { Write-EntryResult $Path 'failed' "移除沒有完成（結束代碼 $Code）。" }
+  }
+}
+
+# 執行目標 uninstall.ps1（同一個行程）：回結束代碼。只轉交目標認得的參數；給了結果檔時先刪掉舊的，
+# 目標認不得 -ResultFile → 照結束代碼寫；認得卻沒寫出來 → 寫 failed
 function Invoke-UninstallTarget([string]$Target, [hashtable]$Forward) {
   $rf = [string]$Forward['ResultFile']
+  $names = Get-ScriptParameterNames $Target
+  $Forward = Select-KnownParameters $Forward $names
   if ($rf -and (Test-Path -LiteralPath $rf)) { Remove-Item -LiteralPath $rf -Force }
   $global:LASTEXITCODE = 0
   try {
@@ -104,7 +138,10 @@ function Invoke-UninstallTarget([string]$Target, [hashtable]$Forward) {
     Say ('移除時出錯：' + $_.Exception.Message)
     $code = 1
   }
-  if ($rf -and -not (Test-Path -LiteralPath $rf)) { Write-EntryResult $rf 'failed' "移除程式沒有寫出結果（結束代碼 $code）。" }
+  if ($rf -and -not (Test-Path -LiteralPath $rf)) {
+    if ($null -ne $names -and $names -notcontains 'ResultFile') { Write-ResultFromExitCode $rf $code }
+    else { Write-EntryResult $rf 'failed' "移除程式沒有寫出結果（結束代碼 $code）。" }
+  }
   return $code
 }
 
@@ -333,9 +370,12 @@ function Invoke-UninstallGui {
     $code = 1
     $result = $null
     try {
-      $proc = & $StartTarget $target (Get-GuiForward $Forward $choice $rf $FinalPage)
+      $names = Get-ScriptParameterNames $target
+      $proc = & $StartTarget $target (Select-KnownParameters (Get-GuiForward $Forward $choice $rf $FinalPage) $names)
       & $Ui.Busy $proc
       $code = [int]$proc.ExitCode
+      # 舊版的目標認不得 -ResultFile：照結束代碼推結果
+      if ($null -ne $names -and $names -notcontains 'ResultFile') { Write-ResultFromExitCode $rf $code }
       $result = Read-UninstallResult $rf
     } catch { $result = [pscustomobject]@{ outcome = 'failed'; warnings = @(); error = ('沒辦法執行移除程式：' + $_.Exception.Message) } }
     if ($callerRf -and -not (Read-UninstallResult $callerRf)) { Write-EntryResult $callerRf 'failed' $(if ($result) { [string]$result.error } else { "移除程式沒有寫出結果（結束代碼 $code）。" }) }

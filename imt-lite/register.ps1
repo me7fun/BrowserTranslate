@@ -21,6 +21,8 @@
 # -StartMenuDir：預設開始功能表的「程式集」；-UninstallKey：預設上面那個登錄位置（兩個都是測試用）。
 # -ParentPid：每做一件事之前先確認那個行程還在，不在就停下、不再改任何東西（系統匣呼叫時帶自己的行程編號）。
 # 結束代碼：0＝三件都做完；1＝有任何一件失敗、衝突或停下（印出是哪一件）。被點來源（. .\register.ps1）時只定義函式、不執行。
+# 不認得的參數（打錯字、這一版沒有的參數）：PowerShell 綁參數時就報錯（畫面寫出是哪一個），腳本完全不執行、什麼都不建，結束代碼 1（[CmdletBinding()]）。
+[CmdletBinding()]
 param(
   [string]$AppDir,
   [string]$VersionDir,

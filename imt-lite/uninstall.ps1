@@ -21,6 +21,8 @@
 #   locked（2，拿不到更新鎖）、warnings＝Say-Warn 印過的每一條、error＝failed 時沒刪掉的東西與錯誤（一行一項）。沒帶就不寫；不影響結束代碼。
 # 「最後一步」頁（plans/yakuru-rename.md）：移除成功（結束代碼 0）時把說明怎麼刪瀏覽器腳本的 HTML 寫到 %TEMP%\yakuru-removed.html、用預設瀏覽器開啟。
 #   -FinalPage auto（預設：有人在看才開＝能互動，和 Test-CanAsk 同一個判斷；測試與輸入被導向時不開）／show（移除視窗用）／skip（固定入口帶 -Yes 時）。
+# 不認得的參數（打錯字、這一版沒有的參數）：PowerShell 綁參數時就報錯（畫面寫出是哪一個），腳本完全不執行、什麼都不建，結束代碼 1（[CmdletBinding()]）。
+[CmdletBinding()]
 param(
   [ValidateSet('ask', 'keep', 'remove')][string]$Components = 'ask',
   [ValidateSet('ask', 'keep', 'remove')][string]$Data = 'ask',

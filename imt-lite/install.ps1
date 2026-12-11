@@ -29,6 +29,8 @@
 # -ResultFile <路徑>：結束前另外寫一份結果（JSON，見檔尾的 Get-InstallResult；setup.exe 隱藏執行這支，靠它決定最後一頁寫什麼），
 #   旁邊再放一份同名加 .txt 的純文字版給 setup.exe 直接顯示。沒帶就不寫；帶不帶都不影響結束代碼與 IMT_FROM_CMD 的行為。
 # 被點來源（. .\install.ps1）時只定義函式、不執行（test/install.test.js 用）。
+# 不認得的參數（打錯字、這一版沒有的參數）：PowerShell 綁參數時就報錯（畫面寫出是哪一個），腳本完全不執行、什麼都不建，結束代碼 1（[CmdletBinding()]）。
+[CmdletBinding()]
 param(
   [string]$ImportFrom,
   [switch]$NoStart,
