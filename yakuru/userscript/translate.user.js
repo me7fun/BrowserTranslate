@@ -9599,7 +9599,17 @@ function startLive(diag, loaderHost) {
       const seen = c && liveClipRect(vr, all);
       if (!c || !seen || !liveRectVisible(seen, viewW(), viewH())) { hide(); return; }
       setImportant(h, { visibility: 'visible', inset: 'auto', top: px(c.top), left: px(c.left), width: px(c.right - c.left), height: px(c.bottom - c.top) });
+      // 宿主是 fixed、掛在最外層，不會被影片所在的捲動容器裁：字幕超出「捲動容器（與更外層裁切）的可見區∩視窗」的部分自己裁掉
+      // （Twitch 往下捲時經過頂部導覽列那段不畫）。字幕可能在錨點框外，所以用 polygon（座標相對宿主左上角，可以是負的、超出框）
+      const outer = all.slice(anchorClips(all).length);
+      const r = outer.length ? liveClipRect({ left: 0, top: 0, right: viewW(), bottom: viewH() }, outer) : null;
+      if (r) {
+        const x = (v) => px(v - Math.round(c.left));
+        const y = (v) => px(v - Math.round(c.top));
+        setImportant(h, { 'clip-path': `polygon(${x(r.left)} ${y(r.top)}, ${x(r.right)} ${y(r.top)}, ${x(r.right)} ${y(r.bottom)}, ${x(r.left)} ${y(r.bottom)})` });
+      } else h.style.removeProperty('clip-path');
     } else {
+      h.style.removeProperty('clip-path');   // player 模式（全螢幕）不裁
       const op = h.offsetParent || h.parentNode;
       if (!op) return;
       const b = op.getBoundingClientRect();

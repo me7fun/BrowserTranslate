@@ -4114,6 +4114,53 @@ test('0.15.54 捲動容器 4：捲動容器裡真正裁切影片的祖先（over
   assert.equal(hostEl(env).style.props.visibility, 'visible');
 });
 
+// 宿主 clip-path（polygon，px，相對宿主左上角）換回視窗座標的矩形；沒有 clip-path 回 null
+const clipOf = (env) => {
+  const p = hostEl(env).style.props;
+  if (!p['clip-path']) return null;
+  const n = (p['clip-path'].match(/-?[\d.]+(?=px)/g) || []).map(Number);
+  const xs = [n[0], n[2], n[4], n[6]];
+  const ys = [n[1], n[3], n[5], n[7]];
+  const t = parseFloat(p.top);
+  const l = parseFloat(p.left);
+  return { left: l + Math.min(...xs), top: t + Math.min(...ys), right: l + Math.max(...xs), bottom: t + Math.max(...ys) };
+};
+
+test('0.15.54 捲動容器 5：page 模式，字幕經過捲動容器上緣以上（Twitch 頂部導覽列那段）→ 宿主裁到「捲動容器可見區∩視窗」，那段不畫；裁切範圍可以在錨點框外（影片下方的字幕不被裁）', async () => {
+  const { env } = scrollerEnv({ x: 0.5, b: 0.45 });
+  await pageOn(env, { video: RECT(100, 100, 640, 360) });
+  assert.deepEqual(clipOf(env), { left: 0, top: 50, right: 1200, bottom: 800 }, '捲動容器（0,50）–（1200,800）∩視窗');
+  scrollTo(env, RECT(100, -150, 640, 360));
+  const s = subBox(env);
+  assert.ok(s.top < 50 && s.bottom > 50, `字幕框 ${s.top}–${s.bottom} 跨過捲動容器上緣 50`);
+  assert.deepEqual(clipOf(env), { left: 0, top: 50, right: 1200, bottom: 800 }, '50 以上那段被裁掉（錨點框頂在 -150，裁切照樣對準容器）');
+  const below = scrollerEnv({ x: 0.5, b: -0.4 }).env;
+  await pageOn(below, { video: RECT(100, 100, 640, 360) });
+  const sb = subBox(below);
+  const cb = clipOf(below);
+  assert.ok(sb.top >= cb.top && sb.bottom <= cb.bottom, `影片下方的字幕 ${sb.top}–${sb.bottom} 在裁切範圍 ${cb.top}–${cb.bottom} 內（不被錨點框裁）`);
+});
+
+test('0.15.54 捲動容器 6：沒有捲動容器（YouTube）→ 宿主不設 clip-path；進全螢幕（player 模式）→ 拿掉 clip-path，退出再裁', async () => {
+  const yt = makeEnv({ gmStore: paired() });
+  await pageOn(yt);
+  assert.equal(hostEl(yt).style.props['clip-path'], undefined);
+  const { env } = scrollerEnv({ x: 0.5, b: -0.4 });
+  await pageOn(env, { video: RECT(100, 100, 640, 360) });
+  assert.ok(clipOf(env));
+  env.dom.document.fullscreenElement = env.tw.player;
+  env.tw.player.rect = RECT(0, 0, 1200, 800);
+  env.tw.video.rect = RECT(0, 0, 1200, 800);
+  fireDoc(env, 'fullscreenchange');
+  assert.equal(hostEl(env).parentNode, env.tw.player);
+  assert.equal(hostEl(env).style.props['clip-path'], undefined, 'player 模式不裁');
+  env.dom.document.fullscreenElement = null;
+  env.tw.player.rect = RECT(100, 100, 640, 360);
+  env.tw.video.rect = RECT(100, 100, 640, 360);
+  fireDoc(env, 'fullscreenchange');
+  assert.deepEqual(clipOf(env), { left: 0, top: 50, right: 1200, bottom: 800 });
+});
+
 test('包 5-10：舊的 v1 直播位置（x 0.5、b 0.31）→ 畫在和 0.15.50 相同的像素位置（錨點都是影片可見矩形）', async () => {
   const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.5, b: 0.31 }, 1) }) });
   env.tw.player.rect = RECT(0, 0, 1000, 500);   // 播放器＝影片（控制列帶在 0–56，不影響這個位置）
