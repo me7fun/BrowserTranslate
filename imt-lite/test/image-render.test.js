@@ -818,3 +818,63 @@ test('真 renderer（0.14.4）：一次可畫到 200 塊（舊上限 80）；超
   assert.equal(ok.stats.blocks, 200);
   await rejectsCode(real().render(req({ blocks: grid(201) })), 'IMAGE_RENDER_FAILED');
 });
+
+// ---- 四類擦錯（A120；plans/imt-lite-image-render-destructive.md）----
+// 合成圖都由 tools/gen-fixture-render-cases.py 產生（本專案自製）；座標照產生器的版面寫死，改了版面就要重量。
+// 斷言一律看最後輸出的像素（含擴框後的文字區），不是只看擦除區。
+
+const { execFileSync } = require('node:child_process');
+// 在真 renderer 的模組裡跑一小段 Python（輸入用 stdin 的 JSON 傳給變數 a，最後一行印 JSON）
+function rendererPy(lines, input) {
+  const code = [
+    'import sys, json',
+    `sys.path.insert(0, ${JSON.stringify(path.dirname(RENDER_SCRIPT))})`,
+    `import importlib; R = importlib.import_module(${JSON.stringify(path.basename(RENDER_SCRIPT, '.py'))})`,
+    'import numpy as np',
+    'from PIL import Image',
+    'a = json.loads(sys.stdin.buffer.read().decode("utf-8"))',
+    ...lines,
+  ].join('\n');
+  const out = execFileSync(VENV, ['-I', '-B', '-c', code], { input: JSON.stringify(input), windowsHide: true }).toString('utf8');
+  return JSON.parse(out.trim().split('\n').pop());
+}
+const snapBadge = (name, box) => rendererPy([
+  "rgb = np.ascontiguousarray(np.array(Image.open(a['file']).convert('RGB')))",
+  'H, W = rgb.shape[:2]',
+  "print(json.dumps(R.snap_to_badge(rgb, a['box'], W, H)))",
+], { file: path.join(__dirname, 'fixtures', name), box });
+const darkIn = (img, rect) => {
+  let n = 0;
+  for (let y = rect[1]; y < rect[3]; y++) for (let x = rect[0]; x < rect[2]; x++) { const k = (y * img.width + x) * 4; if (img.px[k] + img.px[k + 1] + img.px[k + 2] < 450) n += 1; }
+  return n;
+};
+
+// 類 1（render-bold-line.png，320×120）：上半一行粗黑小字「Ab-Cレンタル不要」（字形 [20,16,170,33]）；
+// 下半深藍膠囊 [96,74,168,94] 上的白字「会員限定」（字形 [101,76,163,91]），框左右貼著字。
+const BOLD_BOX = [19, 15, 171, 34];
+const CAPSULE = [96, 74, 168, 94];
+const CAPSULE_BOX = [101, 75, 163, 92];
+
+test('真 renderer（A120 類 1）：粗黑小字的整行不是徽章 → 框不被縮成行內的一小段，整行原文都擦掉（框的左右兩端不留原文）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  assert.equal(snapBadge('render-bold-line.png', BOLD_BOX), null, '粗字行不吸附成徽章');
+  const { after } = await renderFixture('render-bold-line.png', [{ box: BOLD_BOX, dir: 'h', src: 'Ab-Cレンタル不要', dst: '免費' }]);
+  const edge = Math.round(0.2 * (BOLD_BOX[2] - BOLD_BOX[0]));
+  const left = darkIn(after, [BOLD_BOX[0], BOLD_BOX[1], BOLD_BOX[0] + edge, BOLD_BOX[3]]);
+  const right = darkIn(after, [BOLD_BOX[2] - edge, BOLD_BOX[1], BOLD_BOX[2], BOLD_BOX[3]]);
+  assert.deepEqual([left, right], [0, 0], `框的左右兩端還有深色像素（左 ${left}、右 ${right}）`);
+});
+
+test('真 renderer（A120 類 1 對照）：深色膠囊上的白字、框左右貼著字 → 照樣吸附到整個膠囊、走徽章分支；膠囊外面不被改', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  assert.deepEqual(snapBadge('render-bold-line.png', CAPSULE_BOX), CAPSULE);
+  const { out, before, after } = await renderFixture('render-bold-line.png', [{ box: CAPSULE_BOX, dir: 'h', src: '会員限定', dst: '會員' }]);
+  assert.equal(out.stats.inner, 1, JSON.stringify(out.stats));
+  assert.ok(changedIn(before, after, CAPSULE) > 20, '膠囊裡換成譯文');
+  for (let y = CAPSULE[1] - 8; y < CAPSULE[3] + 8; y++) {
+    for (let x = CAPSULE[0] - 8; x < CAPSULE[2] + 8; x++) {
+      if (x >= CAPSULE[0] && x < CAPSULE[2] && y >= CAPSULE[1] && y < CAPSULE[3]) continue;
+      const k = (y * before.width + x) * 4;
+      const diff = Math.abs(after.px[k] - before.px[k]) + Math.abs(after.px[k + 1] - before.px[k + 1]) + Math.abs(after.px[k + 2] - before.px[k + 2]);
+      assert.ok(diff <= 6, `膠囊外面 (${x},${y}) 被改了（差 ${diff}）`);
+    }
+  }
+});

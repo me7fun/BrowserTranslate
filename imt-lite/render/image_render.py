@@ -477,7 +477,10 @@ def ring_pixels(rgb, alpha, r, W, H, width=4, exclude=()):
 
 def snap_to_badge(rgb, box, W, H):
     """小框（高 ≤ 30px）蓋到一塊實心色塊（徽章、按鈕）的一部分時，回那塊色塊的外框；否則 None。
-    色塊＝和框內主要的「非底色」顏色相近的連通區（閉運算補上裡面的字）；要夠實心、大小和框相近。"""
+    色塊＝和框內主要的「非底色」顏色相近的連通區（閉運算補上裡面的字）；要夠實心、大小和框相近。
+    A120：上面的字要被色塊整個圍住、框裡的字不能被丟在新框外（見函式最後）。已知不處理：徽章上的字貼到色塊邊緣
+    （字通到外面）時不吸附（安全方向）；框裡只有單獨一個粗大、洞是封閉的字（例如「回」）時仍可能被當成徽章
+    （原本就有的風險，只有六成條件擋著）。"""
     x1, y1, x2, y2 = box
     bw, bh = x2 - x1, y2 - y1
     if bh > 30 or bw < 8 or bh < 6:
@@ -530,7 +533,38 @@ def snap_to_badge(rgb, box, W, H):
     lp, lo, lh = luminance(pill), luminance(outside), luminance(np.median(win[holes], axis=0))
     if abs(lp - lo) < 80 or (lh - lp) * (lo - lp) <= 0:
         return None
-    return [int(cx + wx1), int(cy + wy1), int(cx + cw + wx1), int(cy + ch + wy1)]
+    # A120 類 1：粗黑小字的整行（字很粗：閉運算把幾個字黏成一塊、筆畫就超過六成；字與字的空隙就是外面的白底，
+    # 亮度條件也成立）不是徽章。改成直接判「框底下是一塊實心色塊、字寫在色塊上」的兩個狀態（安全方向：寧可不吸附）：
+    # ① 洞（閉運算補上的像素＝徽章上的字）要被色塊整個圍住：不是色塊色的像素取 4 連通，連到色塊外輪廓外面的
+    #    就是「通到外面的洞」——字與字的空隙從一行字的上下緣通出去，徽章上的字四周都是色塊
+    blob = labels == best
+    _, gaps = cv2.connectedComponents((raw == 0).astype(np.uint8), connectivity=4)
+    open_ids = np.unique(gaps[outside_of(blob) & (raw == 0)])
+    open_holes = int((np.isin(gaps, open_ids[open_ids > 0]) & holes).sum())
+    if open_holes > BADGE_OPEN_HOLE_MAX * int(holes.sum()):
+        return None
+    snapped = [int(cx + wx1), int(cy + wy1), int(cx + cw + wx1), int(cy + ch + wy1)]
+    # ② 吸附只能把框補大，不能丟掉框裡的字：框裡的非底色像素落在新框外面的不能超過一成
+    ink = np.abs(rgb[y1:y2, x1:x2].astype(np.float32) - bg).sum(axis=2) > TEXT_DIFF
+    kept = np.zeros(ink.shape, bool)
+    kept[max(0, snapped[1] - y1):max(0, snapped[3] - y1), max(0, snapped[0] - x1):max(0, snapped[2] - x1)] = True
+    if int((ink & ~kept).sum()) > BADGE_INK_OUTSIDE_MAX * int(ink.sum()):
+        return None
+    return snapped
+
+
+# A120 類 1 的兩個門檻（snap_to_badge）
+BADGE_INK_OUTSIDE_MAX = 0.1   # 框裡的字最多一成落在吸附後的框外（反鋸齒、框偏移的容差）；超過＝框裡有不在色塊上的字
+BADGE_OPEN_HOLE_MAX = 0.25    # 通到色塊外面的洞最多佔全部洞的四分之一；本機實測真徽章 0、粗黑字行 0.73～0.87
+
+
+def outside_of(mask):
+    """mask 的外輪廓外面（從範圍邊上 4 連通走得到、不經過 mask 的像素）；mask 圍住的洞不算外面。"""
+    h, w = mask.shape
+    pad = np.ones((h + 2, w + 2), np.uint8)
+    pad[1:-1, 1:-1] = ~mask
+    _, lab = cv2.connectedComponents(pad, connectivity=4)
+    return (lab == lab[0, 0])[1:-1, 1:-1]
 
 
 _rule_mask = [None]   # 這張圖所有框線的像素（plan_blocks 找完框線後設定；object_mask 不把框線當成物體）
