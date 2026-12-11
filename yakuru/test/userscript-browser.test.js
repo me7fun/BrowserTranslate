@@ -1182,7 +1182,7 @@ test('0.14.3 修訂2：初次觀察時已在顯示的字幕不取樣；跳轉時
   assert.deepEqual(env.by('error'), []);
 });
 
-test('0.14.3 修訂1、步驟2：真機確認的廣告標記（.atvwebplayersdk-ad-timer-remaining-time）出現 → 不顯示譯文、標籤「廣告中」、不判字幕關閉；消失 → 立刻用「舊偏移＋廣告長」的暫定偏移顯示、標籤「字幕對齊中…」到樣本證實為止', async () => {
+test('0.14.3 修訂1、步驟2：真機確認的廣告標記（.atvwebplayersdk-ad-timer-remaining-time）出現 → 不顯示譯文、標籤「廣告中」、不判字幕關閉；消失 → 立刻用「舊偏移＋廣告長」的暫定偏移顯示；暫定期間譯文照常顯示、不掛「字幕對齊中…」', async () => {
   const secret = '4d'.repeat(32);
   const env = makeEnv({ href: DETAIL, gmStore: store(secret), pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
   const { player, video } = await openPlaying(env, secret);
@@ -1222,11 +1222,11 @@ test('0.14.3 修訂1、步驟2：真機確認的廣告標記（.atvwebplayersdk-
   assert.deepEqual([pa.why, pa.source, pa.base, pa.autoMs, pa.from, pa.durMs], ['ad-provisional', 'ad', 'confirmed', 225300, 165300, 60000]);
   assert.ok(hideStyleOf(env), '廣告結束：顯示譯文');
   assert.deepEqual(env.by('render').pop().data.ids, ['c4'], '248 − 225.3 = 22.7 秒＝第 4 句（舊偏移會是 82.7 秒的第 19 句）');
-  assert.equal(statusOf(env), 'Syncing subtitles…');
+  assert.equal(statusOf(env), '', '暫定：譯文照常顯示，不掛「對齊中」');
   await nativeAt(env, player, video, 251.3, '台詞4');   // 廣告後第一句：不取
   await nativeAt(env, player, video, 255.3, '台詞5');
   await nativeAt(env, player, video, 259.3, '台詞6');
-  assert.equal(statusOf(env), 'Syncing subtitles…');
+  assert.equal(statusOf(env), '');
   await nativeAt(env, player, video, 263.3, '台詞7');
   const v = env.by('align').pop().data;
   assert.deepEqual([v.why, v.source, v.autoMs, v.from], ['verify', 'sample', 225300, 225300], '樣本證實暫定偏移');
@@ -1411,7 +1411,7 @@ test('廣告後暫定偏移：片頭廣告（同一個影片來源、沒有 empt
   await playTo(env, video, 170.5);
   assert.deepEqual(env.by('render').pop().data.ids, ['c1'], '170.5 − 160 = 10.5 秒＝第 1 句（0 偏移會是第 41 句）');
   assert.ok(hideStyleOf(env));
-  assert.equal(statusOf(env), 'Syncing subtitles…');
+  assert.equal(statusOf(env), '', '暫定（從 0 起算）：譯文照常顯示，不掛「對齊中」');
   await nativeAt(env, player, video, 170.7, '台詞0');   // 廣告後第一句：不取
   await nativeAt(env, player, video, 174.7, '台詞1');
   await nativeAt(env, player, video, 178.7, '台詞2');
@@ -1423,7 +1423,7 @@ test('廣告後暫定偏移：片頭廣告（同一個影片來源、沒有 empt
   assert.deepEqual(env.by('error'), []);
 });
 
-test('廣告後暫定偏移：片頭廣告中跳轉過（沒有基準＋seeking）→ 不套、不藏譯文：照舊用 0 偏移顯示、「字幕對齊中…」，和修改前一樣', async () => {
+test('廣告後暫定偏移：片頭廣告中跳轉過（沒有基準＋seeking）→ 不套、不藏譯文：照舊用 0 偏移顯示；譯文沒藏，不掛「字幕對齊中…」', async () => {
   const secret = '54'.repeat(32);
   const env = makeEnv({ href: DETAIL, gmStore: store(secret), pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
   const { player, video } = await openPlaying(env, secret);
@@ -1443,7 +1443,7 @@ test('廣告後暫定偏移：片頭廣告中跳轉過（沒有基準＋seeking�
   assert.ok(hideStyleOf(env), '不藏譯文');
   await playTo(env, video, 62.5);
   assert.deepEqual(env.by('render').pop().data.ids, ['c14'], '照舊用 0 偏移');
-  assert.equal(statusOf(env), 'Syncing subtitles…');
+  assert.equal(statusOf(env), '', '沒有偏移、譯文照常顯示：不掛「對齊中」');
   assert.deepEqual(env.by('error'), []);
 });
 
@@ -1642,7 +1642,7 @@ async function adWithJump(secret, o = {}) {
 }
 const anchorsOf = (env) => env.by('align').filter((d) => d.data.why === 'ad-anchor');
 
-test('片中廣告後的錨：廣告中 Prime 自己往前跳 7.9 秒（真機）→ 廣告長度不採用，但廣告後第 2 句只有一處、落在錨定窗口內 → 先暫定顯示譯文；第 4 句證實；暫定期間「對齊中」到期前不判字幕關閉', async () => {
+test('片中廣告後的錨：廣告中 Prime 自己往前跳 7.9 秒（真機）→ 廣告長度不採用，但廣告後第 2 句只有一處、落在錨定窗口內 → 先暫定顯示譯文；第 4 句證實；暫定期間不掛「對齊中」，但到期前照舊不判字幕關閉', async () => {
   const { env, player, video } = await adWithJump('61'.repeat(32));
   // 實際偏移 165.3＋113.1＝278.4 秒（原生字幕晚 0.3 秒出現：第 i 句在播放 288.7＋4i 秒）
   await nativeAt(env, player, video, 312.7, '台詞6');   // 廣告後第一句：照舊不取
@@ -1653,7 +1653,7 @@ test('片中廣告後的錨：廣告中 Prime 自己往前跳 7.9 秒（真機�
   assert.deepEqual([a.why, a.source, a.autoMs, a.from], ['ad-anchor', 'sample', 278700, 165300]);
   assert.ok(hideStyleOf(env), '第 2 句：顯示譯文');
   assert.deepEqual(env.by('render').pop().data.ids, ['c8'], '316.7 − 278.7 = 38 秒＝第 8 句');
-  assert.equal(statusOf(env), 'Syncing subtitles…', '還在「對齊中」（廣告結束後 20 秒內）');
+  assert.equal(statusOf(env), '', '暫定：譯文顯示中，不掛「對齊中」（缺失判定仍照廣告結束後 20 秒暫停）');
   // 原生字幕拿掉 1.7 秒（暫定偏移下第 8 句還在講）：「對齊中」期間不判關閉
   await nativeAt(env, player, video, 317.0, null);
   for (const t of [317.5, 318.0, 318.5, 318.7]) await playTo(env, video, t);
@@ -1884,6 +1884,82 @@ test('片中廣告後的錨：跳轉診斷 seek（seeking／seeked 各一行）�
   }
   assert.ok(!JSON.stringify(env.logs).includes('台詞'), '診斷不含字幕文字');
   assert.deepEqual(env.by('error'), []);
+});
+
+// 「字幕對齊中…」只在偏移不可信（譯文藏著）時掛；暫定偏移譯文照常顯示，不掛（真機：廣告後譯文已對、標籤卻掛 12 秒）
+const statusKeysSince = (env, n) => env.by('status').slice(n).map((d) => d.data.key);
+
+test('「字幕對齊中…」只在不可信時掛：片中廣告結束套用暫定偏移 → 譯文顯示、標籤收著（status 診斷沒有 aligning）；暫定被跳轉撤銷 → 不可信、藏譯文、標籤「字幕對齊中…」到樣本確認', async () => {
+  const { env, player, video } = await syncedAt165('6d'.repeat(32));
+  await nativeAt(env, player, video, 188, null);
+  const ad = addAd(env, player);
+  await playTo(env, video, 188);
+  assert.equal(statusOf(env), 'Ad playing');
+  const nStatus = env.by('status').length;
+  ad.remove();
+  await playTo(env, video, 248);
+  assert.deepEqual([env.by('align').pop().data.why, env.by('align').pop().data.autoMs], ['ad-provisional', 225300]);
+  assert.ok(hideStyleOf(env), '暫定：顯示譯文');
+  assert.equal(statusOf(env), '', '暫定：不掛「對齊中」');
+  for (let t = 249; t <= 258; t += 1.5) await playTo(env, video, t);
+  await nativeAt(env, player, video, 259.3, '台詞6');   // 廣告後第一句：不取
+  assert.equal(statusOf(env), '');
+  assert.ok(!statusKeysSince(env, nStatus).includes('aligning'), '暫定期間 status 診斷不出現 aligning');
+  // 使用者往前跳：暫定撤銷 → 還原廣告前的偏移、不可信 → 藏譯文、掛「對齊中」
+  await seekTo(env, video, 262);
+  const inv = env.by('align').pop().data;
+  assert.deepEqual([inv.why, inv.base, inv.autoMs, inv.from], ['provisional-invalidated', 'confirmed', 165300, 225300]);
+  assert.equal(hideStyleOf(env), null, '不可信：藏譯文');
+  assert.equal(statusOf(env), 'Syncing subtitles…');
+  assert.equal(env.by('status').pop().data.key, 'aligning');
+  // 實際偏移仍是 225.3 秒：台詞i 在播放 235.3＋4i 秒
+  await nativeAt(env, player, video, 263.3, '台詞7');   // 跳轉後第一句：不取
+  await nativeAt(env, player, video, 267.3, '台詞8');
+  await nativeAt(env, player, video, 271.3, '台詞9');
+  assert.equal(statusOf(env), 'Syncing subtitles…', '還沒確認：照樣掛著');
+  await nativeAt(env, player, video, 275.3, '台詞10');
+  assert.deepEqual([env.by('align').pop().data.why, env.by('align').pop().data.autoMs], ['confirm', 225300]);
+  assert.ok(hideStyleOf(env));
+  assert.equal(statusOf(env), '');
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('「字幕對齊中…」只在不可信時掛：片中廣告中跳轉、廣告後沒有句子落在錨定窗口內 → 不可信：標籤一直掛著（超過 20 秒也不收）到樣本確認；錨定暫定被推翻 → 回到不可信、標籤重新出現', async () => {
+  // 沒窗口命中：實際偏移 150.3 秒（< 窗口下緣 164.1 秒），台詞i 在播放 160.3＋4i 秒
+  {
+    const { env, player, video } = await adWithJump('6e'.repeat(32));
+    assert.equal(statusOf(env), 'Syncing subtitles…');
+    assert.equal(env.by('status').pop().data.key, 'aligning');
+    for (let t = 310; t <= 331; t += 3) await playTo(env, video, t);
+    assert.equal(statusOf(env), 'Syncing subtitles…', '不可信：超過 20 秒照樣掛著');
+    await nativeAt(env, player, video, 332.3, '台詞43');   // 不取
+    await nativeAt(env, player, video, 336.3, '台詞44');
+    await nativeAt(env, player, video, 340.3, '台詞45');
+    assert.equal(anchorsOf(env).length, 0, '沒有窗口命中');
+    assert.equal(hideStyleOf(env), null);
+    assert.equal(statusOf(env), 'Syncing subtitles…');
+    await nativeAt(env, player, video, 344.3, '台詞46');
+    assert.deepEqual([env.by('align').pop().data.why, env.by('align').pop().data.autoMs], ['confirm', 150300]);
+    assert.equal(statusOf(env), '');
+    assert.deepEqual(env.by('error'), []);
+  }
+  // 錨定暫定 → 推翻：實際偏移先像 278.7 秒、下一句變 281.7 秒
+  {
+    const { env, player, video } = await adWithJump('7b'.repeat(32));
+    assert.equal(statusOf(env), 'Syncing subtitles…');
+    await nativeAt(env, player, video, 312.7, '台詞6');   // 不取
+    await nativeAt(env, player, video, 316.7, '台詞7');
+    assert.deepEqual([env.by('align').pop().data.why, env.by('align').pop().data.autoMs], ['ad-anchor', 278700]);
+    assert.ok(hideStyleOf(env), '錨定暫定：顯示譯文');
+    assert.equal(statusOf(env), '', '錨定暫定：不掛「對齊中」（廣告結束後 20 秒內也一樣）');
+    assert.notEqual(env.by('status').pop().data.key, 'aligning');
+    await nativeAt(env, player, video, 323.7, '台詞8');   // 281.7 秒：差 3 秒 → 推翻
+    assert.equal(env.by('align').pop().data.why, 'anchor-rejected');
+    assert.equal(hideStyleOf(env), null, '推翻：藏回');
+    assert.equal(statusOf(env), 'Syncing subtitles…', '推翻：標籤重新出現');
+    assert.equal(env.by('status').pop().data.key, 'aligning');
+    assert.deepEqual(env.by('error'), []);
+  }
 });
 
 test('0.14.3 修訂1：沒有廣告標記就不是廣告——沒有台詞的長靜默照常；對不到字幕檔的原生字幕只是不取樣（譯文照舊顯示）；關了字幕顯示「請打開播放器的字幕」', async () => {

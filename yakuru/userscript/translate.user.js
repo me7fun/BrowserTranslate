@@ -9381,7 +9381,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       done: st ? st.done : 0,
       total: st ? st.total : chunks,
       seeked: S.seeked,
-      aligning: S.aligning,
+      // 「字幕對齊中…」是在解釋譯文為什麼藏著：只有偏移不可信（藏譯文、露出原生字幕）時才掛。
+      // 暫定偏移（舊偏移＋廣告長、錨定窗口、片頭廣告從 0 起算）譯文照常顯示，再掛標籤只是擋畫面；
+      // S.aligning 本身照舊設、照舊清（缺失判定暫停、ALIGN_PENDING_MS 到期都還靠它）
+      aligning: S.aligning && alignStateNow() === 'untrusted',
     };
   }
 
