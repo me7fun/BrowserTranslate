@@ -5008,6 +5008,27 @@ test('Prime Video 字幕可拖曳 9：命中檢查——字幕第一次顯示時
   assert.deepEqual(pvOps(other).filter((d) => d.action === 'pos-hit'), [{ action: 'pos-hit', top: 'other' }]);
 });
 
+test('Prime Video 診斷 pos-area（plans/imt-lite-live-caption-ux.md 包 6）：字幕第一次顯示時記一筆容器、畫面、視窗的寬高與畫面在容器裡的左上（整數），每次掛上字幕層只記一次；只有數字', async () => {
+  const secret = 'a6'.repeat(32);
+  const env = pvEnv(secret);
+  Object.assign(env.win, { innerWidth: 1600, innerHeight: 900 });
+  const { video } = await pvShown(env, secret);
+  video.currentTime = 6.5;
+  video.dispatch('timeupdate');
+  await settle(env);
+  const areas = env.by('pos-area').map((d) => d.data);
+  // 播放器 1600×900、影片 1440×1080 → 畫面 1200×900、左右黑邊 200
+  assert.deepEqual(areas, [{ cw: 1600, ch: 900, pw: 1200, ph: 900, vw: 1600, vh: 900, lx: 200, ly: 0 }]);
+  for (const [k, v] of Object.entries(areas[0])) assert.equal(typeof v, 'number', k);
+  assert.deepEqual(pvOps(env), [], 'layer 事件的 pos-*（拖曳控制器的動作）不受影響');
+  // 沒有視窗大小（量不到）→ 記 null，不出錯
+  const bare = pvEnv(secret);
+  await pvShown(bare, secret);
+  const a2 = bare.by('pos-area').map((d) => d.data);
+  assert.equal(a2.length, 1);
+  assert.equal(a2[0].vw, null);
+});
+
 test('Prime Video 字幕可拖曳 R1：renderNow／refresh 時量測丟例外 → 字幕照樣顯示在預設位置、之後照常更新、沒有收尾、pos-error（只有階段名）；同一次掛載不再套用儲存的位置', async () => {
   const secret = 'b1'.repeat(32);
   // render：字幕第一次顯示、量字幕框就丟例外

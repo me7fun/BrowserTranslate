@@ -7420,6 +7420,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   let stackEl = null;
   let toastsEl = null;
   let stackShown = false;
+  let areaLogged = false;          // 這次掛上字幕層之後記過 pos-area 診斷了
   let hideStyleEl = null;
   let layout = null;
   let liftNow = null;              // 控制列出現時字幕底邊至少要到的像素（controlsLiftPx）；沒出現是 null。拖過的位置用
@@ -8580,6 +8581,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     statusEl = status;
     statusText = null;
     stackShown = false;
+    areaLogged = false;
     layout = null;
     S.lastRenderKey = null;
     diag('layer', { action: 'mount', inSurface: container !== player });
@@ -8874,8 +8876,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (!stackEl) { stackShown = false; return; }
     if (show === stackShown) return;
     stackShown = show;
-    if (show) stackEl.classList.add('on');
-    else {
+    if (show) {
+      stackEl.classList.add('on');
+      logArea();
+    } else {
       subDrag.abort('hidden');   // 字幕區塊被藏起來（廣告、原生字幕關了、關翻譯…）：拖曳中就取消、不寫入
       stackEl.classList.remove('on');
       stackEl.replaceChildren();
@@ -8889,6 +8893,21 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       bottomPx: layout ? layout.bottom : null,
       controls: layout ? layout.controls : null,
     });
+  }
+
+  // 拖曳可停留範圍的診斷（plans/imt-lite-live-caption-ux.md 包 6，D2 a）：每次掛上字幕層、字幕第一次顯示時記一筆容器、畫面、視窗的寬高與
+  // 畫面在容器裡的左上（整數），用來確認容器比畫面大多少（有沒有黑邊可以放）。只有數字；範圍、夾限、抬升都不改。
+  // 事件名用 pos-area（不放進 layer 事件：layer 的 pos-* 是拖曳控制器的動作紀錄）
+  function logArea() {
+    if (areaLogged || !layout || !host || !host.parentNode) return;
+    areaLogged = true;
+    const c = host.parentNode;
+    const cb = c.getBoundingClientRect();
+    const n = (v) => (Number.isFinite(v) && v > 0 ? Math.round(v) : null);
+    const de = document.documentElement;
+    diag('pos-area', { cw: n(c.clientWidth > 0 ? c.clientWidth : cb.width), ch: n(c.clientHeight > 0 ? c.clientHeight : cb.height),
+      pw: n(layout.width), ph: n(layout.height), vw: n((de && de.clientWidth) || window.innerWidth), vh: n((de && de.clientHeight) || window.innerHeight),
+      lx: Math.round(finiteOr(layout.left, 0)), ly: Math.round(finiteOr(layout.top, 0)) });
   }
 
   // 隱藏原生字幕的樣式：只在我們的字幕區塊實際顯示時存在
