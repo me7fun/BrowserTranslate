@@ -442,6 +442,9 @@ DRIFT_PANEL = (('■受付期間：', 700, 276),
                ('②対象の投稿をシェアしてください', 400, 445))
 DRIFT_ALONG_TEXT, DRIFT_ALONG_TOP = '受付は本日の夜九時まで', 175
 DRIFT_ICON_GAP = 16        # 字尾到小三角形的空白：比 'limit' 原有的空白上限（0.6 行高≈13px）寬、比一個全形字格（≈19px）窄
+DRIFT_MARK_TEXT, DRIFT_MARK_TOP = '受付は本日まで', 212
+DRIFT_MARK_GAP = 6         # 字尾到小圓點的空白：在外擴框（框外 3px）之外，比行尾標點和前一個字的空白還近
+
 
 def segs_at(d, left, top, segs, f):
     """同一行依序畫幾段不同顏色的字（字形上緣對齊 top）；回整行字形範圍（1x 浮點）。"""
@@ -468,6 +471,11 @@ def box_drift():
     ix = tb[2] + DRIFT_ICON_GAP
     mid = (tb[1] + tb[3]) / 2
     d.polygon([(ix * S, (mid - 6) * S), ((ix + 10) * S, mid * S), (ix * S, (mid + 6) * S)], fill=INK)
+    # 包 4 對照：原文不以標點結尾的一行，字尾後面隔 DRIFT_MARK_GAP 緊接一個沒有框、和行尾標點差不多大的同色小圓點
+    tm = text_at(d, 320, DRIFT_MARK_TOP, DRIFT_MARK_TEXT, font(400, 20), INK)
+    mx = tm[2] + DRIFT_MARK_GAP
+    mmid = (tm[1] + tm[3]) / 2
+    d.ellipse([mx * S, (mmid - 4) * S, (mx + 8) * S - 1, (mmid + 4) * S - 1], fill=INK)
     d.rounded_rectangle([10 * S, 247 * S, 590 * S - 1, 495 * S - 1], radius=6 * S, fill=PANEL)
     for s, wt, top in DRIFT_PANEL:
         text_at(d, 29, top, s, font(wt, 20), INK)
@@ -479,6 +487,8 @@ def box_drift():
         info['panel%d' % (k + 1)] = ink_bbox(im, (12, top - 6, 588, top + 28), PANEL, 0, invert=True)
     info['along_text'] = ink_bbox(im, (20, DRIFT_ALONG_TOP - 6, int(ix) - 2, DRIFT_ALONG_TOP + 28), WHITE, 0, invert=True)
     info['along_icon'] = ink_bbox(im, (int(ix) - 1, DRIFT_ALONG_TOP - 6, int(ix) + 14, DRIFT_ALONG_TOP + 28), WHITE, 0, invert=True)
+    info['mark_text'] = ink_bbox(im, (300, DRIFT_MARK_TOP - 6, int(mx) - 2, DRIFT_MARK_TOP + 28), WHITE, 0, invert=True)
+    info['mark'] = ink_bbox(im, (int(mx) - 1, DRIFT_MARK_TOP - 6, int(mx) + 12, DRIFT_MARK_TOP + 28), WHITE, 0, invert=True)
     return im, info
 
 

@@ -853,8 +853,11 @@ def src_line_em(line):
     """一行原文的估計寬度（em）。"""
     line = line.strip()
     w = 0.0
+    # render-v6：中日韓的行裡，東亞寬度「模糊」（A）的字（■●※①、…）照全形排（日文字型的這些字是一個全形字格）
+    cjk = any(is_cjk(c) for c in line)
     for i, ch in enumerate(line):
-        wide = unicodedata.east_asian_width(ch) in ('W', 'F')
+        eaw = unicodedata.east_asian_width(ch)
+        wide = eaw in ('W', 'F') or (cjk and eaw == 'A')
         if ch.isspace() and ch != '\u3000':   # 全形空白算一個全形字
             w += SPACE_EM
         elif wide and i in (0, len(line) - 1) and unicodedata.category(ch).startswith('P'):
@@ -939,7 +942,58 @@ def along_cross(text, box, src, along_sides):
     # render-v6：框外還缺多少原文（px）；'limit' 的邊在找回這麼寬之前可以跨過一個全形字格的空白（見 _gap_cap）
     text['need_px'] = missing * em if short else 0.0
     text['box'] = list(box)
-    return {s: ('limit' if short else (cut_limit if cut[s] else None)) for s in along_sides}
+    out = {s: ('limit' if short else (cut_limit if cut[s] else None)) for s in along_sides}
+    if out.get(hi) is None and inside and clusters[-1] is inside[-1]:
+        reach = edge_punct_reach(text, box, src, clusters[-1], spacing, em)
+        if reach is not None:
+            out[hi] = reach
+    return out
+
+
+# render-v6（包 4）：原文的最後一個字是全形標點（「：」「、」「。」），框右緣剛好停在它前面時，它的字形只佔半格、和前一個字之間
+# 隔著半個字格的空白，既不和框裡的字相連、缺口也不到 ALONG_MISSING_MIN，於是留在譯文旁邊。條件全部成立才准跨過去、只到它為止：
+# 原文只有一行、最後一個字是全形標點；框外緊接著的那一塊（水平範圍重疊的連通塊併成一塊）寬 ≤ EDGE_PUNCT_MAX_W、不超出字帶，
+# 和框裡最後一個字之間的空白 ≤ 這一行字距 × CUT_GAP_FACTOR ＋ EDGE_PUNCT_EM 個字格（標點字形空著的那半格）；
+# 它後面若還有東西，要隔得比准跨的空白寬（掃描到它就停，不會再往外跨）。安全方向：任何一條不成立就不跨（留標點殘字）
+EDGE_PUNCT_MAX_W = 0.6    # 行尾全形標點的字形最寬 0.6 em（「：」「、」「。」都不到半個字格）
+
+
+def edge_punct_reach(text, box, src, last, spacing, em):
+    """橫書右緣：原文以全形標點結尾、標點緊接在框外時，回准跨的空白列數（_grow_scan 的 gap 上限）；否則 None。"""
+    lines = [ln.strip() for ln in src.replace('\r', '').split('\n') if ln.strip()]
+    if len(lines) != 1 or len(text['bands']) != 1:
+        return None
+    ch = lines[0][-1]
+    if unicodedata.east_asian_width(ch) not in ('W', 'F') or not unicodedata.category(ch).startswith('P'):
+        return None
+    wx1, wy1 = text['win'][0], text['win'][1]
+    b0, b1 = text['band']
+    lim = BAND_OVERSHOOT * em
+    iv = []
+    for c in range(1, len(text['stats'])):
+        cx, cy, cw, chh = (int(v) for v in text['stats'][c][:4])
+        cx += wx1
+        cy += wy1
+        if cx < last[1] or cy + chh <= b0 or cy >= b1 or b0 - cy > lim or cy + chh - b1 > lim:
+            continue
+        iv.append((cx, cx + cw))
+    iv.sort()
+    groups = []
+    for x1, x2 in iv:
+        if groups and x1 <= groups[-1][1]:
+            groups[-1][1] = max(groups[-1][1], x2)
+        else:
+            groups.append([x1, x2])
+    if not groups:
+        return None
+    g = groups[0]
+    gap = g[0] - last[1]
+    if g[0] < box[2] or g[1] - g[0] > EDGE_PUNCT_MAX_W * em or gap > CUT_GAP_FACTOR * spacing + EDGE_PUNCT_EM * em:
+        return None
+    reach = int(gap) + 1
+    if len(groups) > 1 and groups[1][0] - g[1] <= reach:
+        return None   # 標點後面緊接著別的東西：跨過去會一路長下去
+    return reach
 
 
 # render-v6（plans/imt-lite-image-box-align.md A4）：全形括號、全形標點的字形只佔半格，加上字距，一行裡的空白可到 0.85 em

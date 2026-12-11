@@ -1303,6 +1303,30 @@ test('真 renderer（render-v6 全形空白對照）：框只包到前半、原�
   assert.equal(sameRegion(before, after, [272, 170, 292, 200]), null, '字尾後面的小圖示被改了');
 });
 
+// 行尾全形標點（包 4）：render-box-drift.png 上半第 3 行「…お届け、」的「、」字形 x 436–443（「け」到 434）；
+// 「■受付期間：」的「：」字形 x 137–141（「間」到 128，中間空白 9px＝標點空著的那半格）。框的右緣都停在標點前面
+const PUNCT_BLOCKS = [
+  { box: [25, 97, 435, 118], dir: 'h', src: '「CLEAN Pro 300＜CP-3X＞」を抽選でお届け、', dst: '抽獎' },
+  { box: [28, 275, 130, 296], dir: 'h', src: '■受付期間：', dst: '期間' },
+];
+// 對照：原文不以標點結尾的一行「受付は本日まで」（字形 [321,212,459,231]），字尾後面隔 7px 一個沒有框、和行尾標點差不多大的
+// 同色小圓點 [466,217,474,226]
+const MARK_LINE = { box: [320, 211, 460, 232], dir: 'h', src: '受付は本日まで', dst: '受理' };
+
+test('真 renderer（render-v6 行尾標點）：原文以全形標點結尾、框的右緣停在標點前面 → 標點一起擦掉（「：」「、」不留在譯文旁邊）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { before, after } = await renderFixture('render-box-drift.png', PUNCT_BLOCKS);
+  const comma = residueIn(before, after, [435, 97, 445, 118]);
+  const colon = residueIn(before, after, [135, 275, 143, 296]);
+  assert.deepEqual([comma, colon], [0, 0], `「、」還留 ${comma}、「：」還留 ${colon} 個原文像素`);
+});
+
+test('真 renderer（render-v6 行尾標點對照）：原文不以標點結尾、框外緊接一個差不多大的同色小記號 → 記號一個像素都不變；模糊寬度字（■①）只在中日韓的行裡算全形', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { before, after } = await renderFixture('render-box-drift.png', [MARK_LINE]);
+  assert.equal(sameRegion(before, after, [462, 210, 480, 234]), null, '框外的小記號被改了');
+  const em = rendererPy(["print(json.dumps([R.src_line_em(s) for s in a['lines']]))"], { lines: ['■受付期間：', '①公式', '■ABC'] });
+  assert.deepEqual(em, [5.5, 3, 1.6]);
+});
+
 // 空框不保護：render-box-drift.png 上半第 3 行（字形 [26,98,443,117]，下方到 y 247 都是白底）。正常的框剛好包住它；
 // 正下方另一個框大半在空白、上緣蓋到這一行字的下緣 2 列（框裡墨水不到 3%）→ 空框跳過。繞過對齊（直接跑規劃、排字、繪製），
 // 製造「對齊不了的空框」
