@@ -14,7 +14,7 @@
 //   2. 原文與譯文正規化後相同（照抄）：只由 C 決定，不再套 K／H。C 判壞（reason 'copy'）要原文有「目標語言不該有的文字」：
 //      目標不是 ja 而原文平假名（不算の）≥ KANA_MIN 個、而且是日文原文（不是中文原文、有日文語法的跡象）；目標不是 ko 而原文諺文
 //      音節 ≥ HANGUL_MIN 個；目標是 en 而原文漢字 ≥ COPY_HAN_MIN_EN 個。豁免：整句只有語氣詞（FILLERS）、整句只是引號或書名號裡的
-//      一個名字、沒有那些文字（純數字、符號、網址、拉丁字母、只有片假名）。
+//      一個名字、整句只是詞彙表裡明確對成原樣的名字、沒有那些文字（純數字、符號、網址、拉丁字母、只有片假名）。
 //      拉丁字母原文照抄只回 watch 'copy-latin'（不判壞，呼叫端記次數；計畫 D2）。
 //   3. 不同時才套 K（reason 'kana'：殘留平假名；只對日文原文）、H（reason 'hangul'：殘留諺文音節），再套 R（reason 'repeat'：短迴圈重複）。
 //      K／H 計算前先去掉命中詞條的原文與譯文、引號與書名號裡的內容（只用在 K／H，不影響 G、C、R——R3）。
@@ -238,6 +238,23 @@ function hasLoop(chars, singleMin, multiMin, tailSlack = 0) {
   return false;
 }
 
+// 照抄的豁免（Codex 審查 finding 1）：整句（去掉空白與標點後）完全被「詞彙表／人名對照表裡明確對成原樣」的條目蓋住
+// （さくらみこ→さくらみこ、김민수→김민수）——使用者要求原樣保留的名字，照留是正確的。條目以外還有任何字就照常判
+function identityGlossaryOnly(ps, glossary) {
+  const terms = [];
+  for (const g of Array.isArray(glossary) ? glossary : []) {
+    if (!g || typeof g.source !== 'string' || typeof g.target !== 'string') continue;
+    const n = normalizeForCompare(g.source);
+    if (n && n === normalizeForCompare(g.target)) terms.push(n);
+  }
+  if (!terms.length) return false;
+  terms.sort((a, b) => b.length - a.length);
+  let rest = normalizeForCompare(ps);
+  if (!rest) return false;
+  for (const t of terms) rest = rest.split(t).join('');
+  return rest === '';
+}
+
 const lang0 = (l) => (typeof l === 'string' && l ? l.split('-')[0].toLowerCase() : null);
 
 function checkTranslation({ src, dst, lang, srcLang = null, glossary = [] } = {}) {
@@ -247,7 +264,7 @@ function checkTranslation({ src, dst, lang, srcLang = null, glossary = [] } = {}
   if (g) return { ok: false, reason: 'garbage', detail: g };
   const ps = plainText(rawSrc);
   const pd = plainText(rawDst);
-  if (normalizeForCompare(ps) === normalizeForCompare(pd)) return copyVerdict(ps, lang);
+  if (normalizeForCompare(ps) === normalizeForCompare(pd)) return identityGlossaryOnly(ps, glossary) ? { ok: true } : copyVerdict(ps, lang);
   const sl = lang0(srcLang);
   const { s, d } = residueText(ps, pd, glossary);
   if (KANA_TARGETS.has(lang) && japaneseSource(ps) && (sl === null || sl === 'ja')

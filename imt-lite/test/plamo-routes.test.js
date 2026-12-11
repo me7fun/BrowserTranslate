@@ -664,6 +664,20 @@ test('品質包 3：影片字幕讀快取時的檢查用請求的人名對照表
   assert.equal(s.completions().length, 0);
 });
 
+test('Codex 審查 finding 1：使用者詞彙表把名字對成原樣——反白推論時模型照抄那個名字 → 200 照常回（不是 PLAMO_INVALID）；讀快取時照留名字的舊譯文照常命中', async (t) => {
+  const s = await startServer(t, { settings: { ...ALL_PLAMO, live: { plamoGlossary: [{ source: 'QZCOPYさくらみこ', target: 'QZCOPYさくらみこ' }, { source: 'ぺこらちゃん', target: 'ぺこらちゃん' }] } } });
+  const r = await s.post('/translate/selection', { text: 'QZCOPYさくらみこ' });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.translation, 'QZCOPYさくらみこ');
+  const fp = glossaryFingerprint(s.srv.store.get());
+  const key = selection.selectionCacheKey({ model: 'plamo', targetLang: 'zh-TW', text: 'ぺこらちゃん', plamoGlossary: fp });
+  await s.srv.cache.set(key, { task: 'selection', model: 'plamo', promptVersion: selection.PROMPT_VERSION, data: { kind: 'text', translation: 'ぺこらちゃん' } });
+  const before = s.completions().length;
+  const hit = await s.post('/translate/selection', { text: 'ぺこらちゃん' });
+  assert.deepEqual([hit.headers['x-cache'], hit.json.translation], ['HIT', 'ぺこらちゃん']);
+  assert.equal(s.completions().length, before, '不重翻');
+});
+
 test('品質：Claude 引擎的路徑不受譯文檢查影響——網頁與反白選 Claude 時，殘留平假名的譯文照常回、照常寫快取；快取裡同樣的譯文照常命中', async (t) => {
   const s = await startServer(t);
   const r = await s.post('/translate/webpage', { targetLang: 'zh-TW', items: [{ id: 1, text: 'これはテストです' }] });
