@@ -41,6 +41,9 @@
 // - 暫定字幕（plans/imt-lite-live-interim.md 包 3）：translateInterim() 翻還沒講完的那句。同是直播的優先權，但定稿的 lane 是
 //   urgent、暫定的不是——兩個都在排隊時定稿先送（PRIORITY 數值不變）。不進 chain（不等也不擋定稿）、不重試、不寫進上下文
 //  （讀上下文與詞彙表）、期限與輸出上限較小；呼叫端的 signal 或 reset() 一中止就取消（排隊中的丟掉、在途的中止）。
+// - 暫定沿用（plans/imt-lite-plamo-quality.md 第 2 樣）：定稿的原文和最後一次翻成功的暫定逐字相同，而且目標語言、上下文版本
+//  （暫定取上下文那一刻的快照，修訂 1 R1）、詞彙表命中、模型都相同 → 直接用暫定的譯文（回 reused:true、ms 0），照常推進上下文。
+//   temperature 0，同一個提示的合格譯文品質等價；用定稿的 srcLang 再檢查一次，不過就照常推論。在途的暫定被定稿取消時沒有結果可沿用。
 // - error 不在這裡自動重啟：崩潰後的有界自動重啟（最多 3 次）在 plamo-host.js。
 //
 // log 只印事件、毫秒數、埠以外的數字與錯誤代碼；不印原文、譯文、路徑。
@@ -386,6 +389,8 @@ function createPlamoManager({
   let startingModel = null;  // 正在等空埠的那次要載入的模型路徑
   let startingWant = null;   // 正在等空埠的那次，設定要的格數（plamo.parallel）
   let recent = [];           // 直播字幕自己的上下文（只有 translate() 用；其他呼叫端自帶 history）
+  let ctxGen = 0;            // recent 的版本：每次變動（推進、reset 清空、close）加一（暫定沿用用它判斷上下文有沒有變）
+  let lastInterim = null;    // 最後一次翻成功的暫定：{ src, lang, ctxGen, glossaryKey, modelPath, dst }（ctxGen 等是取上下文那一刻的快照）
   let chain = Promise.resolve();
   // 正在跑的 /completion：每筆 { abort: AbortController, lane }。同時最多 capacity() 筆（＝目前行程的格數；1 格時和以前一次一筆相同）
   const inflight = new Set();
@@ -658,6 +663,8 @@ function createPlamoManager({
   // 換會話／停止：清掉直播的上下文、只取消直播字幕的請求（排隊中與在途；其他功能的請求不受影響；不停行程）
   function reset() {
     recent = [];
+    ctxGen += 1;
+    lastInterim = null;
     const old = liveCtl;
     liveCtl = new AbortController();
     old.abort('CANCELLED');
@@ -916,6 +923,15 @@ function createPlamoManager({
     }
     const cfg = getConfig();
     const glossary = matchGlossary(src, { targetLang, user: cfg.live && cfg.live.plamoGlossary, max: L.maxGlossaryHits });
+    // 暫定沿用（plans/imt-lite-plamo-quality.md 第 2 樣、修訂 1 R1）：最後一次翻成功的暫定和這句的原文逐字相同，而且目標語言、
+    // 上下文版本（暫定取上下文那一刻的快照）、詞彙表命中、模型都相同 → 用暫定的譯文當定稿、不再推論。
+    // 檢查的殘留規則會看 srcLang（暫定與定稿的 Whisper 判定可能不同）→ 用定稿的 srcLang 再檢查一次，不過就照常推論
+    const li = lastInterim;
+    if (li && li.src === src && li.lang === lang && li.ctxGen === ctxGen && li.glossaryKey === JSON.stringify(glossary)
+      && li.modelPath === (p.modelPath || null) && checkTranslation({ src, dst: li.dst, lang, srcLang, glossary }).ok) {
+      pushRecent(src, li.dst);
+      return { dst: li.dst, skip: false, ms: 0, retried: false, reused: true, glossaryHits: glossary.length };
+    }
     const history = contextNow(src);
     // 直播字幕也走共用推論層（最高優先），但上下文、語氣詞與同語過濾只在這裡（修訂 4）。
     // urgent：同是直播的暫定翻譯（translateInterim）也在排隊時，定稿先送
@@ -929,9 +945,15 @@ function createPlamoManager({
     } finally {
       lane.close();
     }
-    recent.push({ src, dst: r.dst });
-    if (recent.length > L.contextSize) recent = recent.slice(-L.contextSize);
+    pushRecent(src, r.dst);
     return { dst: r.dst, skip: false, ms: r.ms, retried: r.retried, glossaryHits: glossary.length };
+  }
+
+  // 定稿成功（推論或沿用暫定）才推進上下文；版本加一（之前記下的暫定也就自動不再沿用）
+  function pushRecent(src, dst) {
+    recent.push({ src, dst });
+    if (recent.length > L.contextSize) recent = recent.slice(-L.contextSize);
+    ctxGen += 1;
   }
 
   // 直播字幕翻一句（一次一句、帶直播自己的上下文）。成功 → { dst, skip, reason?, ms, retried }；失敗 → 丟 PlamoError（code 見 ERROR_MESSAGES；err.ms 是耗時）
@@ -959,6 +981,8 @@ function createPlamoManager({
     const cfg = getConfig();
     const glossary = matchGlossary(src, { targetLang, user: cfg.live && cfg.live.plamoGlossary, max: L.maxGlossaryHits });
     const history = contextNow(src);   // 只讀：暫定的結果不寫回 recent
+    // 暫定沿用的快照（修訂 1 R1）：和讀上下文在同一個同步區段取——推論期間別的定稿推進了上下文，版本號就對不上，不會被沿用
+    const snap = { src, lang, ctxGen, glossaryKey: JSON.stringify(glossary), modelPath: p.modelPath || null };
     // 會話的取消（reset 換掉 liveCtl）或呼叫端的 signal，任一中止 → 這個 lane 取消
     const ctl = new AbortController();
     const live = liveCtl.signal;
@@ -973,6 +997,8 @@ function createPlamoManager({
         text: src, lang, history, glossary, retry: false, srcLang,
         nPredict: Math.min(L.nPredict, INTERIM_N_PREDICT), attemptTimeoutMs: Math.min(L.requestTimeoutMs, INTERIM_TIMEOUT_MS),
       });
+      // 只記通過檢查的成功結果（失敗、取消、判壞都丟錯，不會走到這裡）；只留最後一次
+      if (!closed) lastInterim = { ...snap, dst: r.dst };
       return { dst: r.dst, skip: false, ms: r.ms };
     } finally {
       if (lane) lane.close();
@@ -985,6 +1011,8 @@ function createPlamoManager({
     if (closed) return;
     closed = true;
     recent = [];
+    ctxGen += 1;
+    lastInterim = null;
     for (const it of waiting.splice(0)) it.resolve({ ok: false, code: 'SHUTTING_DOWN', ms: 0 });
     stop('shutdown');
     for (const p of alive) if (p.child && !p.killed) killProc(p, 'shutdown');

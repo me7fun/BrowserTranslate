@@ -23,6 +23,8 @@
 //   endToFinalMs  ＝ 看到定稿 − lastSentAt（這句最後一個語音所在那一塊送出 → 定稿可以顯示）
 //   waitedMs      ＝ worker 回報這句定稿在佇列裡等暫定推論結束的時間
 //   只算有字顯示的定稿（不算錯誤、雜訊略過）；暫定出現了但沒有定稿的語段（被清掉的）另計數。
+// 快速模式另記沿用暫定（plans/imt-lite-plamo-quality.md 包 5）：伺服器在 metrics:true 的會話給定稿項目 reused／plamoMs，
+//   摘要多一行「沿用暫定 N 句（佔有字定稿的 x%）、沿用句的 plamoMs、未沿用句的 plamoMs P50／P90」（沒有這兩欄就不印）。
 // 驗收門檻（修訂 2）：開暫定後 endToFinal 的 P50 增加 ≤ 150 ms、P90 增加 ≤ 400 ms；開暫定的 firstChar P50 比關暫定的 audioToFinal P50 少 ≥ 1000 ms。
 
 const fs = require('node:fs');
@@ -138,6 +140,9 @@ function createCollector() {
         r.shown = !r.error && (r.skipped ? x.reason === 'target-lang' && String(x.src || '').trim() !== '' : String(x.dst || '').trim() !== '');
         r.srcChars = String(x.src || '').length;
         r.dstChars = String(x.dst || '').length;
+        // 快速模式的沿用暫定（plans/imt-lite-plamo-quality.md 包 5；伺服器只對 metrics:true 的會話給）
+        if (typeof x.reused === 'boolean') r.reused = x.reused;
+        if (Number.isFinite(x.plamoMs)) r.plamoMs = x.plamoMs;
       }
     },
     rows: () => [...utts.values()].sort((a, b) => a.uttId - b.uttId).map(rowOf),
@@ -172,6 +177,21 @@ function summarize(rows) {
     endToFinalMs: stat(shown.map((r) => r.endToFinalMs)),
     earlyMs: stat(shown.map((r) => r.earlyMs)),
     waitedMs: stat(rows.filter((r) => r.finalAt !== undefined).map((r) => r.waitedMs)),
+    reuse: reuseOf(shown),
+  };
+}
+
+// 沿用暫定的統計（只算有字的定稿裡、伺服器有給 reused 的；都沒有 → null：Claude 引擎或舊伺服器）
+function reuseOf(shown) {
+  const known = shown.filter((r) => typeof r.reused === 'boolean');
+  if (!known.length) return null;
+  const reused = known.filter((r) => r.reused);
+  return {
+    reused: reused.length,
+    shown: known.length,
+    ratio: reused.length / known.length,
+    reusedPlamoMs: stat(reused.map((r) => r.plamoMs)),
+    otherPlamoMs: stat(known.filter((r) => !r.reused).map((r) => r.plamoMs)),
   };
 }
 
@@ -202,6 +222,7 @@ function formatSummary(name, s) {
     `  句尾到定稿   ${f(s.endToFinalMs)}`,
     `  暫定提早     ${f(s.earlyMs)}`,
     `  waitedMs     ${f(s.waitedMs)}`,
+    ...(s.reuse ? [`  沿用暫定 ${s.reuse.reused} 句（佔有字定稿的 ${Math.round(s.reuse.ratio * 100)}%）、沿用句的 plamoMs ${f(s.reuse.reusedPlamoMs)}、未沿用句的 plamoMs ${f(s.reuse.otherPlamoMs)}`] : []),
   ].join('\n');
 }
 

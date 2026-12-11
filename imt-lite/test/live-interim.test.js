@@ -73,6 +73,7 @@ function fakePlamo() {
     reset: () => {},
     translate: ({ text }) => {
       p.calls.push(text);
+      if (text.includes('QZREUSE')) return Promise.resolve({ dst: `暫:${text}`, skip: false, ms: 0, retried: false, reused: true, glossaryHits: 0 });
       if (!p.holding) return Promise.resolve({ dst: `快:${text}`, skip: false, ms: 3, retried: false });
       return new Promise((resolve) => p.pending.push(() => resolve({ dst: `快:${text}`, skip: false, ms: 3, retried: false })));
     },
@@ -324,6 +325,36 @@ test('metrics:true（開發用，tools/live-bench.js）：沒開暫定也在定�
   const p = await s.poll(sessionId);
   assert.deepEqual(Object.keys(p).sort(), PLAIN_KEYS);
   assert.deepEqual([p.items[0].uttId, p.items[0].firstSentAt, p.items[0].lastSentAt, p.items[0].waitedMs], [1, 1000, 3000, 0]);
+});
+
+test('暫定沿用（plans/imt-lite-plamo-quality.md 包 5）：PLaMo 回 reused:true → event=sentence 多 reused=1（沒沿用的那行和以前一樣）；/start 明確帶 metrics:true 的會話，定稿項目多 reused、plamoMs；只開暫定（沒帶 metrics）與一般會話的項目沒有這兩欄', async (t) => {
+  // 一般會話（腳本不送 metrics、不開暫定）：項目鍵和以前逐字相同
+  const plain = setup(t, { engine: 'plamo', interim: false });
+  const a = await plain.started({});
+  plain.whisper.result(1, 'QZREUSE一句', 2);
+  plain.whisper.result(1, '二句', 3);
+  await until(async () => (await plain.poll(a.sessionId)).items.length === 2, '定稿');
+  let p = await plain.poll(a.sessionId);
+  assert.deepEqual(p.items.map((it) => Object.keys(it).sort()), [PLAIN_ITEM_KEYS, PLAIN_ITEM_KEYS]);
+  const lines = plain.logs.filter((l) => l.includes('event=sentence engine=plamo result=ok'));
+  assert.equal(lines.length, 2);
+  assert.ok(/ reused=1( |$)/.test(lines[0]), lines[0]);
+  assert.ok(!lines[1].includes('reused='), '沒沿用：log 形狀和以前一樣');
+  // 只開暫定（腳本的 interim:true，沒帶 metrics）：有 uttId 等欄位，但沒有 reused／plamoMs
+  const s = setup(t, { engine: 'plamo' });
+  const b = await s.started({ interim: true });
+  s.whisper.result(1, 'QZREUSE一句', 2);
+  await until(async () => (await s.poll(b.sessionId)).items.length === 1, '定稿');
+  p = await s.poll(b.sessionId);
+  assert.ok(!('reused' in p.items[0]) && !('plamoMs' in p.items[0]), JSON.stringify(p.items[0]));
+  // metrics:true（只有 tools/live-bench.js 會送）
+  const m = setup(t, { engine: 'plamo', interim: false });
+  const c = await m.started({ metrics: true });
+  m.whisper.result(1, 'QZREUSE一句', 2);
+  m.whisper.result(1, '二句', 3);
+  await until(async () => (await m.poll(c.sessionId)).items.length === 2, '定稿');
+  p = await m.poll(c.sessionId);
+  assert.deepEqual(p.items.map((it) => [it.reused, it.plamoMs]), [[true, 0], [false, 3]]);
 });
 
 test('log：session-start 標 interim=on；session-end 記暫定次數；event=interim 不含文字', async (t) => {

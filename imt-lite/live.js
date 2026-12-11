@@ -62,7 +62,9 @@
 //   - Claude 引擎：暫定只出原文（dst 空），絕不呼叫 claude。快速模式：沒有定稿在排隊或翻譯時才送 PLaMo 暫定翻譯（同時最多一筆，
 //     新的暫定或定稿一到就取消在途那筆）；同一句等新譯文時保留上一版 dst，換句清空。
 //   - 定稿送去翻譯前，同一句的暫定原文先換成定稿原文。丟掉的定稿（空白、短外語段、backlog）也照「同一句或更舊才清」的規則。
-//   - /start 另收 metrics:true（開發用，tools/live-bench.js）：沒啟用暫定也讓定稿項目帶 uttId、送出時間、waitedMs（不帶 interim）。
+//   - /start 另收 metrics:true（開發用，tools/live-bench.js）：沒啟用暫定也讓定稿項目帶 uttId、送出時間、waitedMs（不帶 interim）；
+//     快速模式的定稿項目另帶 reused（沿用了暫定的譯文，plans/imt-lite-plamo-quality.md 第 2 樣）與 plamoMs——只有明確帶 metrics:true
+//     的會話才有（s.bench），腳本開暫定時不會收到。沿用時 event=sentence 多 reused=1。
 //   log：event=interim（毫秒數、字數以外不含文字）；event=sentence 多 waitedMs（worker 有給時）；session-end 多 interims（啟用時）。
 //
 // - YouTube 一般影片（plans/imt-lite-vod-speech.md 包 3、修訂 1）：/start 帶 mode:'vod' 的會話（s.mode；不帶或 'live'＝直播，
@@ -725,7 +727,12 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     }
   }
 
-  // 快速模式：同一條待翻佇列，交給 llama-server。單句失敗 → 這句顯示原文（dst＝原文、不帶 error，腳本照一般譯文畫），記 log
+  // 量測欄位（plans/imt-lite-plamo-quality.md 包 5）：只有 /start 明確帶 metrics:true 的會話（只有 tools/live-bench.js 會送；
+  // 腳本不送）才在快速模式的定稿項目多帶 reused（沿用了暫定的譯文）與 plamoMs；其他會話的項目一個鍵都不多
+  const benchItem = (s, reused, ms) => (s.bench ? { reused, plamoMs: Number.isFinite(ms) ? ms : 0 } : {});
+
+  // 快速模式：同一條待翻佇列，交給 llama-server。單句失敗 → 這句顯示原文（dst＝原文、不帶 error，腳本照一般譯文畫），記 log。
+  // 定稿沿用了暫定的譯文（live-plamo.js 回 reused:true）→ event=sentence 多 reused=1（沒沿用時 log 形狀和以前一樣）
   async function pumpPlamo(s) {
     s.pumping = true;
     try {
@@ -742,7 +749,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
           if (code === 'CANCELLED') continue;
           info(`event=sentence engine=plamo result=${code} audioMs=${job.audioMs} whisperMs=${job.whisperMs} plamoMs=${(err && err.ms) || 0} retried=${Boolean(err && err.retried)} ${langFields(job)}`);
           if (code === 'PLAMO_CRASHED' || code === 'PLAMO_LANG_UNSUPPORTED' || code === 'PLAMO_MISSING') plamoFailed(s, code);
-          pushItem(s, { src: job.src, dst: job.src, lang: job.lang, audioMs: job.audioMs, ...spanItem(s, job.span) }, job.meta || null);
+          pushItem(s, { src: job.src, dst: job.src, lang: job.lang, audioMs: job.audioMs, ...spanItem(s, job.span), ...benchItem(s, false, (err && err.ms) || 0) }, job.meta || null);
           continue;
         }
         s.curJob = null;
@@ -750,8 +757,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
         s.sentences += 1;
         stats.sentences += 1;
         info(`event=sentence engine=plamo result=ok skipped=${r.skip} audioMs=${job.audioMs} whisperMs=${job.whisperMs} plamoMs=${r.ms} totalMs=${Date.now() - job.at + job.whisperMs}`
-          + ` retried=${r.retried === true} glossaryHits=${r.glossaryHits || 0} ${langFields(job)}`);
-        pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, ...(r.skip && r.reason === 'target-lang' ? { reason: 'target-lang' } : {}), audioMs: job.audioMs, ...spanItem(s, job.span) }, job.meta || null);
+          + ` retried=${r.retried === true}${r.reused === true ? ' reused=1' : ''} glossaryHits=${r.glossaryHits || 0} ${langFields(job)}`);
+        pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, ...(r.skip && r.reason === 'target-lang' ? { reason: 'target-lang' } : {}), audioMs: job.audioMs, ...spanItem(s, job.span), ...benchItem(s, r.reused === true, r.ms) }, job.meta || null);
       }
     } finally {
       s.pumping = false;
@@ -787,6 +794,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       // 暫定字幕（見檔頭）：metrics＝定稿項目帶語段編號與送出時間；interim＝進行中那句的暫定（沒有＝null）；
       // interimRev＝暫定的版本；interimCtl＝在途的 PLaMo 暫定翻譯；lastFinalUtt＝最後一句定稿的會話內編號
       interimEnabled, metrics: interimEnabled || metrics, interim: null, interimRev: 0, interimCtl: null, interims: 0,
+      bench: metrics,   // 請求明確帶 metrics:true（開發用量測；s.metrics 在開暫定時也是 true，不能拿來判斷）
+
       lastFinalUtt: 0, uttMap: new Map(), uttNext: 0,
       // 一般影片（見檔頭）：mode＝live｜vod；workerPos＝worker 回報的 settled 位置；curJob＝翻譯中的那句
       mode, workerPos: null, curJob: null, resetSeq: 0,   // resetSeq：worker 重啟過時，之後才有效的最小 seq（0＝沒重啟過）

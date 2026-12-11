@@ -91,6 +91,27 @@ test('live-bench 每句指標：音訊到首字＝min(暫定, 定稿)−firstSen
   for (const bad of ['あいう', '譯', 'えお', 'old']) assert.ok(!json.includes(bad), bad);
 });
 
+test('live-bench 沿用暫定（plans/imt-lite-plamo-quality.md 包 5）：定稿項目帶 reused／plamoMs 時，摘要算沿用句數、佔有字定稿的比例、未沿用句的 plamoMs P50／P90；伺服器沒給這兩欄 → 沒有這幾項', () => {
+  const col = bench.createCollector();
+  col.add({ items: [
+    { uttId: 1, src: 'a', dst: 'A', firstSentAt: 0, lastSentAt: 100, reused: true, plamoMs: 0 },
+    { uttId: 2, src: 'b', dst: 'B', firstSentAt: 0, lastSentAt: 100, reused: false, plamoMs: 300 },
+    { uttId: 3, src: 'c', dst: 'C', firstSentAt: 0, lastSentAt: 100, reused: false, plamoMs: 500 },
+    { uttId: 4, src: 'd', dst: 'D', firstSentAt: 0, lastSentAt: 100, reused: false, plamoMs: 400 },
+    { uttId: 5, src: 'e', dst: '', error: 'LIVE_DROPPED', firstSentAt: 0, lastSentAt: 100 },
+  ] }, 1000);
+  const rows = col.rows();
+  assert.deepEqual(rows.map((r) => [r.reused, r.plamoMs]), [[true, 0], [false, 300], [false, 500], [false, 400], [undefined, undefined]]);
+  const s = bench.summarize(rows);
+  assert.deepEqual(s.reuse, { reused: 1, shown: 4, ratio: 0.25, reusedPlamoMs: { n: 1, p50: 0, p90: 0 }, otherPlamoMs: { n: 3, p50: 400, p90: 500 } });
+  assert.match(bench.formatSummary('開暫定', s), /沿用暫定 1 句（佔有字定稿的 25%）.*未沿用句的 plamoMs P50 400 \/ P90 500/s);
+  const plain = bench.createCollector();
+  plain.add({ items: [{ uttId: 1, src: 'a', dst: 'A', firstSentAt: 0, lastSentAt: 100 }] }, 1000);
+  const ps = bench.summarize(plain.rows());
+  assert.equal(ps.reuse, null);
+  assert.doesNotMatch(bench.formatSummary('關暫定', ps), /沿用暫定/);
+});
+
 test('live-bench 比較與門檻：句尾到定稿 P50 增加 ≤ 150、P90 增加 ≤ 400；開暫定的音訊到首字 P50 比關暫定的音訊到定稿 P50 少 ≥ 1000；缺資料 → null', () => {
   const s = (first, a2f, end) => ({ firstCharMs: { p50: first }, audioToFinalMs: { p50: a2f }, endToFinalMs: { p50: end[0], p90: end[1] } });
   const off = s(2500, 2500, [600, 900]);

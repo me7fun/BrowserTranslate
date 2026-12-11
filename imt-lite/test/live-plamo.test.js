@@ -37,7 +37,7 @@ async function fastKill(child) {
   return { clean: true };
 }
 
-function setup(t, { env = {}, limits = {}, cfgPatch = {}, avail = { serverFound: true, modelFound: true }, childMarker } = {}) {
+function setup(t, { env = {}, limits = {}, cfgPatch = {}, avail = { serverFound: true, modelFound: true }, childMarker, np = 1 } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'm-'));
   const logFile = path.join(dir, 'fake.log');
   const cfg = { current: deepMerge(defaultConfig(), cfgPatch) };
@@ -51,7 +51,12 @@ function setup(t, { env = {}, limits = {}, cfgPatch = {}, avail = { serverFound:
     track: children,
     killTree: fastKill,
     availability: () => ({ serverPath: 'x', modelPath: 'y', ...avail }),
-    serverCommand: (c, port) => { ports.push(port); return { command: process.execPath, args: [FAKE, '--host', '127.0.0.1', '--port', String(port)], checkExists: [] }; },
+    serverCommand: (c, port) => {
+      ports.push(port);
+      const args = [FAKE, '--host', '127.0.0.1', '--port', String(port)];
+      // np > 1：多格（假 llama-server 的 /props 照 -np／-c 回報，管理器檢查過才用多格）
+      return np > 1 ? { command: process.execPath, args: [...args, '-np', String(np), '-c', String(4096 * np)], checkExists: [], np } : { command: process.execPath, args, checkExists: [] };
+    },
     limits: { healthIntervalMs: 10, requestTimeoutMs: 400, loadTimeoutMs: 3000, ...limits },
     ...(childMarker ? { childMarker } : {}),
   });
@@ -644,6 +649,118 @@ test('上下文過濾：過濾掉一對之後不往更舊的補（先取最後 2
   await tr(s.m, 'QZCOPYホロライブ');
   await ti(s.m, '暫定ノ文');
   assert.ok(!s.completions().at(-1).prompt.includes('QZCOPYホロライブ'), '暫定也不帶照抄的那一對');
+});
+
+// ---------------------------------------------------------------------------
+// 暫定沿用（plans/imt-lite-plamo-quality.md 包 5、修訂 1 R1）
+// ---------------------------------------------------------------------------
+
+test('暫定沿用：暫定 X 翻成功 → 定稿 X 不送 /completion、回 reused:true、ms 0；recent 照常推進（下一句的提示帶 X 這一對）', async (t) => {
+  const s = setup(t);
+  await s.ready();
+  await tr(s.m, '前ノ文');
+  const it = await ti(s.m, '沿用スル文');
+  assert.equal(it.dst, '譯:沿用スル文');
+  const before = s.completions().length;
+  const r = await tr(s.m, '沿用スル文');
+  assert.deepEqual([r.dst, r.skip, r.ms, r.retried, r.reused], ['譯:沿用スル文', false, 0, false, true]);
+  assert.equal(s.completions().length, before, '沒有送 /completion');
+  await tr(s.m, '次ノ文');
+  const last = s.completions().at(-1).prompt;
+  assert.ok(last.includes('<|plamo:msg|>沿用スル文') && last.includes('<|plamo:msg|>譯:沿用スル文'), 'recent 照常推進');
+  // 沿用過一次就失效（recent 推進了）：同一句再來一次照常推論
+  const n = s.completions().length;
+  const again = await tr(s.m, '沿用スル文');
+  assert.ok(!again.reused);
+  assert.equal(s.completions().length, n + 1);
+});
+
+test('暫定沿用：原文差一個字、暫定之後另一句定稿推進了上下文、詞彙表命中改變、reset() 之後 → 都照常推論', async (t) => {
+  const s = setup(t);
+  await s.ready();
+  const run = async (label, between, finalText = '沿用スル文') => {
+    await ti(s.m, '沿用スル文');
+    await between();
+    const before = s.completions().length;
+    const r = await tr(s.m, finalText);
+    assert.ok(!r.reused, label);
+    assert.ok(s.completions().length > before, `${label}：有推論`);
+  };
+  await run('原文差一個字', async () => {}, '沿用スル文。。x');
+  await run('另一句定稿推進了上下文', async () => { await tr(s.m, '別ノ文'); });
+  await run('詞彙表命中改變', async () => { s.cfg.current = deepMerge(s.cfg.current, { live: { plamoGlossary: [{ source: '沿用', target: '沿用X' }] } }); });
+  await run('reset 之後', async () => { s.m.reset(); });
+});
+
+test('暫定沿用：換了模型（modelPath 不同）→ 照常推論', async (t) => {
+  const avail = { serverFound: true, modelFound: true, modelPath: 'm1' };
+  const s = setup(t, { avail });
+  await s.ready();
+  await ti(s.m, '沿用スル文');
+  avail.modelPath = 'm2';
+  s.m.stop('model-switch');
+  await s.ready();
+  const before = s.completions().length;
+  const r = await tr(s.m, '沿用スル文');
+  assert.ok(!r.reused);
+  assert.equal(s.completions().length, before + 1);
+});
+
+test('暫定沿用：暫定被 signal 取消、逾時、截斷 → 不留結果，定稿照常推論', async (t) => {
+  const s = setup(t, { env: { FAKE_LLAMA_SLOW_MS: '400' }, limits: { requestTimeoutMs: 3000 } });
+  await s.ready();
+  const c = new AbortController();
+  const p = ti(s.m, 'QZSLOW取消', { signal: c.signal });
+  await until(() => s.completions().length === 1, '在途');
+  c.abort('CANCELLED');
+  assert.equal(await codeOf(p), 'CANCELLED');
+  let r = await tr(s.m, 'QZSLOW取消');
+  assert.ok(!r.reused);
+  assert.equal(s.completions().length, 2);
+  // 逾時：暫定的期限是 min(每句期限, 2000)；把慢的設成 2500 才會逾時（定稿期限 3000 來得及）
+  const s2 = setup(t, { env: { FAKE_LLAMA_SLOW_MS: '2500' }, limits: { requestTimeoutMs: 3000 } });
+  await s2.ready();
+  assert.equal(await codeOf(ti(s2.m, 'QZSLOW逾時')), 'PLAMO_TIMEOUT');
+  r = await tr(s2.m, 'QZSLOW逾時');
+  assert.ok(!r.reused);
+  assert.equal(s2.completions().length, 2);
+  assert.equal(await codeOf(ti(s.m, 'QZLIMIT截斷')), 'PLAMO_TRUNCATED');
+  const before = s.completions().length;
+  assert.equal(await codeOf(tr(s.m, 'QZLIMIT截斷')), 'PLAMO_TRUNCATED');
+  assert.ok(s.completions().length > before, '定稿照常推論');
+});
+
+test('暫定沿用：暫定通過檢查（Whisper 判 zh，殘留平假名不算）、定稿的 srcLang 是 ja 讓檢查不過 → 不沿用、照常推論', async (t) => {
+  const s = setup(t);
+  await s.ready();
+  const it = await ti(s.m, 'QZKANAこれはテストです', { srcLang: 'zh' });
+  assert.equal(it.dst, '譯:これはまだ日本語のままです');
+  const before = s.completions().length;
+  const err = await tr(s.m, 'QZKANAこれはテストです', { srcLang: 'ja' }).then(() => null, (e) => e);
+  assert.equal(err && err.code, 'PLAMO_INVALID');
+  assert.equal(s.completions().length, before + 1, '照常推論（再被檢查擋下）');
+});
+
+test('修訂 1 R1：暫定 A 推論中、另一句定稿 B 先完成並推進上下文 → A 完成後，原文相同的定稿 A 不沿用（上下文版本在取上下文時就記下）；對照組：中間沒有別的定稿 → 沿用', async (t) => {
+  const s = setup(t, { np: 2, env: { FAKE_LLAMA_SLOW_MS: '400' }, limits: { requestTimeoutMs: 3000 } });
+  await s.ready();
+  await until(() => s.m.slots() === 2, '兩格');
+  const a = ti(s.m, 'QZSLOW甲ノ文');
+  await until(() => s.completions().length === 1, 'A 在途');
+  const b = await tr(s.m, '乙ノ文');
+  assert.equal(b.dst, '譯:乙ノ文', 'B 先完成（另一格）');
+  assert.equal((await a).dst, '譯:QZSLOW甲ノ文');
+  const before = s.completions().length;
+  const r = await tr(s.m, 'QZSLOW甲ノ文');
+  assert.ok(!r.reused, '用舊上下文翻的暫定不沿用');
+  assert.equal(s.completions().length, before + 1);
+  // 對照組
+  const a2 = await ti(s.m, 'QZSLOW丙ノ文');
+  assert.equal(a2.dst, '譯:QZSLOW丙ノ文');
+  const n = s.completions().length;
+  const r2 = await tr(s.m, 'QZSLOW丙ノ文');
+  assert.equal(r2.reused, true);
+  assert.equal(s.completions().length, n);
 });
 
 test('譯文檢查：直播 srcLang 傳進檢查——Whisper 判 zh 的句子（zh→zh-TW 照送）殘留平假名不算 K', async (t) => {
