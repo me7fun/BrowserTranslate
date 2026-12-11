@@ -258,7 +258,9 @@ test('src／href／action 屬性、CSS 的 url() 與 @import 都不是絕對網�
   const attrs = [...markup.matchAll(/\s(src|href|xlink:href|action|formaction|poster|srcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)]
     .map((m) => ({ name: m[1], value: m[2] ?? m[3] ?? m[4] }));
   assert.ok(attrs.some((a) => a.name === 'href'), '找不到任何 href，解析可能壞了');
-  for (const a of attrs) assert.ok(!isAbsoluteUrl(a.value), `${a.name}="${a.value}"`);
+  // 例外：標誌與分頁小圖示是寫在頁面裡的 PNG（data:image/png;base64,…，不連網；CSP 的 img-src 本來就允許 data:）
+  const inlinePng = (v) => /^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(v);
+  for (const a of attrs) assert.ok(!isAbsoluteUrl(a.value) || ((a.name === 'src' || a.name === 'href') && inlinePng(a.value)), `${a.name}="${a.value}"`);
   const css = [...styles, ...[...markup.matchAll(/\sstyle\s*=\s*"([^"]*)"/gi)].map((m) => m[1])].join('\n');
   for (const m of css.matchAll(/url\(\s*(['"]?)([^'")]*)\1\s*\)/gi)) assert.ok(!isAbsoluteUrl(m[2]), `url(${m[2]})`);
   for (const m of css.matchAll(/@import\s+(?:url\(\s*)?(['"]?)([^'");\s]*)/gi)) assert.ok(!isAbsoluteUrl(m[2]), `@import ${m[2]}`);
