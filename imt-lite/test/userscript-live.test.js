@@ -587,6 +587,9 @@ function makeDom() {
       return r;
     }
     getBoundingClientRect() { return { ...this.rect }; }
+    // 字幕可拖曳：記下抓取／放開指標的呼叫
+    setPointerCapture(id) { (this.captures = this.captures || []).push(['set', id]); }
+    releasePointerCapture(id) { (this.captures = this.captures || []).push(['release', id]); }
     checkVisibility() { return true; }
     focus() {}
     matches(sel) { return simpleMatch(this, sel); }
@@ -1044,8 +1047,11 @@ test('0.11.3 字幕層＝影片與裁切祖先的交集：外層裁到 543 時�
   assert.equal(hostEl(env).style.props.overflow, 'hidden', '字幕層不超出交集');
   const hp = hostEl(env).style.props;
   const margin = find(shadow(env), 'stack')[0].style.props.bottom;
-  assert.equal(margin, '12%', '邊距照舊（比例改依交集高度）');
-  const subBottom = player.rect.top + parseFloat(hp.top) + parseFloat(hp.height) * (1 - parseFloat(margin) / 100);
+  // 邊距照舊 12%（比例依交集高度）；字幕可拖曳起至少 56px（plans/imt-lite-subtitle-drag.md D1 a）：交集高 493 時 12% 已高於下限，位置和以前一樣
+  assert.equal(margin, 'max(12%, 56px)');
+  const marginPx = Math.max(parseFloat(hp.height) * 0.12, 56);
+  assert.ok(Math.abs(marginPx - 493 * 0.12) < 1e-9);
+  const subBottom = player.rect.top + parseFloat(hp.top) + parseFloat(hp.height) - marginPx;
   assert.ok(subBottom > 50 && subBottom < 543, `字幕底緣 ${subBottom} 在交集內`);
   // 取件後重畫（render）也重新定位：外層再裁短到 500
   persistent.rect = { left: 240, top: 50, right: 1487, bottom: 500 };
@@ -3140,4 +3146,407 @@ test('一般影片 提示文字：新鍵三語都有（vodTitle、liveMenuYt、v
   for (const lang of LANGS) for (const k of ['vodTitle', 'liveMenuYt', 'vodNoPlayer', 'vodFast', 'vodBehind']) {
     assert.ok(typeof us.MESSAGES[lang][k] === 'string' && us.MESSAGES[lang][k].trim(), `${lang} ${k}`);
   }
+});
+
+// ===========================================================================
+// 字幕可拖曳（plans/imt-lite-subtitle-drag.md 包 2、修訂 1 的 R1／R2／R4）
+// ===========================================================================
+
+const SUB_KEY = 'live|www.twitch.tv';
+const stackOf = (env) => find(shadow(env), 'stack')[0];
+const sprops = (env) => ({ ...stackOf(env).style.props });
+const RECT = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+const onSub = (env) => [hostEl(env), env.tw.player, env.dom.body, env.dom.html, env.dom.document, env.win];
+const onVideo = (env) => [env.tw.video, env.tw.player, env.dom.body, env.dom.html, env.dom.document, env.win];
+const DRAG_TYPES = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture', 'mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'wheel'];
+// 指標／滑鼠事件：照註冊順序送給 window 的監聽，stopImmediatePropagation 之後的收不到（和真的一樣）；回傳事件物件
+function ptr(env, type, init = {}) {
+  const { path = [], ...rest } = init;
+  const ev = { type, isTrusted: true, button: 0, isPrimary: true, pointerType: 'mouse', pointerId: 1, clientX: 0, clientY: 0, detail: 1,
+    target: path[0] || env.dom.body, prevented: false, stopped: false,
+    composedPath() { return path.slice(); }, preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }, stopPropagation() {},
+    ...rest };
+  for (const l of [...env.win.ls]) {
+    if (l.type !== type) continue;
+    l.fn(ev);
+    if (ev.stopped) break;
+  }
+  return ev;
+}
+// 播放器（網頁）的監聽：在腳本之後註冊（document-start 的腳本排在前面）
+function playerSpy(env) {
+  const got = [];
+  for (const t of DRAG_TYPES) env.win.addEventListener(t, (e) => got.push(t), true);
+  return got;
+}
+// 開字幕、宿主 1000×500、字幕框 200×60，出一句字幕
+async function subOn(env, { host = RECT(0, 0, 1000, 500), box = RECT(400, 380, 200, 60), items = [{ id: 1, src: 'hi', dst: '嗨', lang: 'en', skipped: false, error: null, audioMs: 500 }] } = {}) {
+  await turnOn(env);
+  hostEl(env).rect = host;
+  stackOf(env).rect = box;
+  reply(last(env, POLL), 200, pollReply('ready', items.length, items));
+  await settle(env);
+}
+// 一次完整的按壓：按下 → （移動）→ 放開 → click（放開在影片上時 click 的目標是共同祖先，路徑裡不一定有宿主）
+function pressSub(env, { from = [500, 400], to = null, id = 1, clickPath } = {}) {
+  const down = ptr(env, 'pointerdown', { clientX: from[0], clientY: from[1], pointerId: id, path: onSub(env) });
+  const move = to ? ptr(env, 'pointermove', { clientX: to[0], clientY: to[1], pointerId: id }) : null;
+  const end = to || from;
+  const up = ptr(env, 'pointerup', { clientX: end[0], clientY: end[1], pointerId: id });
+  const click = ptr(env, 'click', { clientX: end[0], clientY: end[1], path: clickPath || [env.tw.player, env.dom.body, env.dom.html] });
+  return { down, move, up, click };
+}
+const storedPos = (env) => us.readSubPos(env.gmStore.subPos, SUB_KEY);
+// 下一次取件（閒時 400 ms 一次）帶來新的一句
+async function moreSub(env, id) {
+  env.clock.runTimers(400);
+  reply(last(env, POLL), 200, pollReply('ready', id, [{ id, src: 'yo', dst: '唷', lang: 'en', skipped: false, error: null, audioMs: 500 }]));
+  await settle(env);
+}
+
+test('字幕可拖曳 1／2：按住字幕框起拖——5px 內不動、6px 起跟著動；放開存 live|www.twitch.tv；播放器收不到這次的按下／移動／放開／click；診斷 moved 只有數字', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await subOn(env);
+  const got = playerSpy(env);
+  assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' }, '沒拖過：只有預設的底邊');
+  const down = ptr(env, 'pointerdown', { clientX: 500, clientY: 400, path: onSub(env) });
+  assert.ok(down.prevented && down.stopped, '按在字幕框上：取消預設（不送相容滑鼠事件）並停止傳遞');
+  assert.deepEqual(hostEl(env).captures, [['set', 1]], '指標抓在宿主上（.cue 會被重畫）');
+  const m5 = ptr(env, 'pointermove', { clientX: 503, clientY: 404 });
+  assert.ok(m5.stopped);
+  assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' }, '剛好 5px：還算點擊，不動');
+  ptr(env, 'pointermove', { clientX: 506, clientY: 400 });
+  assert.equal(sprops(env).left, '506px', '6px 起：中心跟著滑鼠（預設中心 500）');
+  assert.equal(sprops(env).bottom, '60px', '底邊從預設位置（500×12%＝60）起算');
+  assert.equal(hostEl(env).style.props.cursor, 'grabbing');
+  ptr(env, 'pointermove', { clientX: 350, clientY: 200 });
+  assert.deepEqual([sprops(env).left, sprops(env).bottom], ['350px', '260px']);
+  assert.deepEqual([sprops(env).transform, sprops(env).width, sprops(env)['max-width'], sprops(env).right], ['translateX(-50%)', 'max-content', '92%', 'auto']);
+  const up = ptr(env, 'pointerup', { clientX: 350, clientY: 200 });
+  assert.ok(up.stopped);
+  assert.equal(hostEl(env).style.props.cursor, undefined, '放開：游標樣式拿掉');
+  assert.deepEqual(hostEl(env).captures, [['set', 1], ['release', 1]]);
+  assert.deepEqual(storedPos(env), { x: 0.35, b: 0.52 });
+  const click = ptr(env, 'click', { path: [env.tw.player, env.dom.body, env.dom.html] });
+  assert.ok(click.prevented && click.stopped, '放開後緊接的 click 不給播放器（目標是共同祖先也一樣）');
+  assert.deepEqual(got, [], '播放器一個事件都沒收到');
+  assert.deepEqual(env.by('live-subpos').filter((d) => d.action === 'moved'), [{ action: 'moved', x: 0.35, b: 0.52 }]);
+  // 接著點影片：照常交給播放器
+  const vdown = ptr(env, 'pointerdown', { path: onVideo(env) });
+  const vclick = ptr(env, 'click', { path: onVideo(env) });
+  assert.ok(!vdown.prevented && !vdown.stopped && !vclick.prevented && !vclick.stopped);
+  assert.deepEqual(got, ['pointerdown', 'click']);
+});
+
+test('字幕可拖曳：連續拖兩次後的 dblclick 播放器也收不到（兩次 click 都吞了，不能只收到 dblclick 而進出全螢幕）；拖過不算回預設', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await subOn(env);
+  const got = playerSpy(env);
+  pressSub(env, { to: [420, 300] });
+  pressSub(env, { from: [420, 300], to: [600, 250] });
+  const dbl = ptr(env, 'dblclick', { path: onSub(env) });
+  assert.ok(dbl.prevented && dbl.stopped);
+  assert.deepEqual(got, []);
+  assert.ok(storedPos(env), '拖過的連按兩下不回預設');
+  assert.equal(env.by('live-subpos').filter((d) => d.action === 'reset').length, 0);
+  assert.equal(env.by('live-subpos').filter((d) => d.action === 'moved').length, 2);
+});
+
+test('字幕可拖曳 3／8／R2：路徑沒有宿主、不受信任、右鍵、中鍵、非主要指標、觸控、筆一律不攔；上一次按在字幕、這一次按在影片 → 這次的 click 照常給播放器', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await subOn(env);
+  const got = playerSpy(env);
+  const passes = (ev) => !ev.prevented && !ev.stopped;
+  for (const t of ['pointerdown', 'click', 'dblclick', 'mousedown', 'mouseup']) assert.ok(passes(ptr(env, t, { path: onVideo(env) })), t);
+  for (const init of [{ isTrusted: false }, { button: 2 }, { button: 1 }, { isPrimary: false }, { pointerType: 'touch' }, { pointerType: 'pen' }]) {
+    const d = ptr(env, 'pointerdown', { ...init, path: onSub(env) });
+    const m = ptr(env, 'pointermove', { ...init, clientX: 300, clientY: 100 });
+    const u = ptr(env, 'pointerup', { ...init, clientX: 300, clientY: 100 });
+    assert.ok(passes(d) && passes(m) && passes(u), JSON.stringify(init));
+  }
+  assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' }, '位置不變');
+  assert.equal(env.gmStore.subPos, undefined, '沒有寫入');
+  assert.equal(hostEl(env).captures, undefined, '沒有抓指標');
+  // 按在字幕上（沒拖）→ 那次的 click 吞掉；下一次按在影片上 → click 給播放器
+  pressSub(env);
+  got.length = 0;
+  const d2 = ptr(env, 'pointerdown', { path: onVideo(env) });
+  const c2 = ptr(env, 'click', { path: onVideo(env) });
+  assert.ok(passes(d2) && passes(c2));
+  assert.deepEqual(got, ['pointerdown', 'click']);
+  // 鍵盤觸發的 click（detail 0）不算按壓的 click
+  pressSub(env, { clickPath: [] });
+  got.length = 0;
+  ptr(env, 'pointerdown', { path: onSub(env) });
+  ptr(env, 'pointerup', {});
+  assert.ok(passes(ptr(env, 'click', { detail: 0, path: [env.tw.player] })), '鍵盤觸發的 click 照常');
+});
+
+test('字幕可拖曳 R4：在字幕上按右鍵／中鍵、捲滾輪 → mousedown／mouseup／contextmenu／wheel 播放器都收得到（只吞控制器接手的左鍵按壓）', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await subOn(env);
+  const got = playerSpy(env);
+  for (const button of [2, 1]) {
+    for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu']) {
+      const ev = ptr(env, t, { button, path: onSub(env) });
+      assert.ok(!ev.prevented && !ev.stopped, `${button} ${t}`);
+    }
+  }
+  assert.ok(!ptr(env, 'wheel', { path: onSub(env) }).stopped);
+  assert.deepEqual(got, ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu', 'wheel']);
+  // 左鍵接手的那一次：保險用的 mousedown／mouseup 也吞（正常瀏覽器不會送，pointerdown 已取消預設）
+  ptr(env, 'pointerdown', { path: onSub(env) });
+  assert.ok(ptr(env, 'mousedown', { path: onSub(env) }).stopped);
+  ptr(env, 'pointerup', {});
+  assert.ok(ptr(env, 'mouseup', { path: onSub(env) }).stopped);
+  assert.ok(ptr(env, 'click', { path: onSub(env) }).stopped);
+  assert.ok(!ptr(env, 'mouseup', { path: onSub(env) }).stopped, '那次按壓的 click 之後不再吞');
+});
+
+test('字幕可拖曳 4：重新整理（同一份 GM 儲存重建環境）→ 出字幕時用存的位置；Twitch 的鍵不影響別的網站', async () => {
+  const gmStore = paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.3, b: 0.5 }, 1) });
+  const env = makeEnv({ gmStore });
+  await subOn(env);
+  assert.deepEqual(sprops(env), { bottom: '250px', left: '300px', right: 'auto', width: 'max-content', 'max-width': '92%', transform: 'translateX(-50%)' });
+  const yt = makeEnv({ href: `https://www.youtube.com/watch?v=${YT_ID}`, gmStore: paired({ subPos: gmStore.subPos }) });
+  await settle(yt);
+  assert.equal(us.readSubPos(yt.gmStore.subPos, 'live|www.youtube.com'), null, '鍵含主機名稱：YouTube 沒有存過');
+});
+
+test('字幕可拖曳 5：兩次沒拖的點擊＋dblclick → 刪掉這個網站的紀錄、回預設位置（bottom 回 max(12%, 56px)、拿掉 left／transform／width）、diag reset、播放器收不到', async () => {
+  const other = us.writeSubPos(undefined, 'pv|www.primevideo.com', { x: 0.1, b: 0.1 }, 1);
+  const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(other, SUB_KEY, { x: 0.3, b: 0.5 }, 2) }) });
+  await subOn(env);
+  assert.equal(sprops(env).left, '300px');
+  const got = playerSpy(env);
+  const a = pressSub(env, { clickPath: onSub(env) });
+  const b = pressSub(env, { clickPath: onSub(env) });
+  const dbl = ptr(env, 'dblclick', { path: onSub(env) });
+  assert.ok(a.click.stopped && b.click.stopped && dbl.prevented && dbl.stopped);
+  assert.deepEqual(got, []);
+  assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' });
+  assert.equal(storedPos(env), null);
+  assert.deepEqual(us.readSubPos(env.gmStore.subPos, 'pv|www.primevideo.com'), { x: 0.1, b: 0.1 }, '別的紀錄還在');
+  assert.deepEqual(env.by('live-subpos').filter((d) => d.action === 'reset'), [{ action: 'reset' }]);
+  // 只有一次點在字幕上（另一次點在影片）→ dblclick 照常給播放器
+  ptr(env, 'pointerdown', { path: onVideo(env) });
+  ptr(env, 'click', { path: onVideo(env) });
+  pressSub(env, { clickPath: onSub(env) });
+  got.length = 0;
+  assert.ok(!ptr(env, 'dblclick', { path: onSub(env) }).stopped);
+  assert.deepEqual(got, ['dblclick']);
+});
+
+test('字幕可拖曳 6：拖曳中新字幕到（render 重建 .cue）→ 留在拖曳中的位置；放開存的是拖曳位置', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await subOn(env);
+  ptr(env, 'pointerdown', { clientX: 500, clientY: 400, path: onSub(env) });
+  ptr(env, 'pointermove', { clientX: 300, clientY: 250 });
+  const at = [sprops(env).left, sprops(env).bottom];
+  assert.deepEqual(at, ['300px', '210px']);
+  await moreSub(env, 2);
+  assert.equal(cues(env).length, 2, '字幕照常更新');
+  assert.deepEqual([sprops(env).left, sprops(env).bottom], at);
+  ptr(env, 'pointerup', { clientX: 300, clientY: 250 });
+  assert.deepEqual(storedPos(env), { x: 0.3, b: 0.42 });
+});
+
+test('字幕可拖曳 7／R4：pointercancel、失去抓取、視窗失焦 → 回到按下前的位置、不寫入、diag cancel；之後在影片上的點擊照常給播放器', async () => {
+  for (const [how, fire] of [['cancel', (env) => ptr(env, 'pointercancel', {})], ['lost', (env) => ptr(env, 'lostpointercapture', {})],
+    ['blur', (env) => { for (const l of [...env.win.ls]) if (l.type === 'blur') l.fn({ type: 'blur' }); }]]) {
+    const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.3, b: 0.5 }, 1) }) });
+    await subOn(env);
+    const before = sprops(env);
+    const raw = env.gmStore.subPos;
+    ptr(env, 'pointerdown', { clientX: 500, clientY: 400, path: onSub(env) });
+    ptr(env, 'pointermove', { clientX: 100, clientY: 100 });
+    assert.notDeepEqual(sprops(env), before, how);
+    fire(env);
+    assert.deepEqual(sprops(env), before, `${how}：回到按下前`);
+    assert.equal(env.gmStore.subPos, raw, `${how}：沒有寫入`);
+    assert.equal(hostEl(env).style.props.cursor, undefined);
+    assert.deepEqual(env.by('live-subpos').filter((d) => d.action === 'cancel'), [{ action: 'cancel', why: how }]);
+    const got = playerSpy(env);
+    assert.ok(!ptr(env, 'pointermove', { clientX: 120, clientY: 100 }).stopped, `${how}：所有權已清掉`);
+    assert.ok(!ptr(env, 'pointerup', {}).stopped);
+    assert.ok(!ptr(env, 'pointerdown', { path: onVideo(env) }).stopped);
+    assert.ok(!ptr(env, 'click', { path: onVideo(env) }).stopped);
+    assert.deepEqual(got, ['pointermove', 'pointerup', 'pointerdown', 'click']);
+    assert.deepEqual(sprops(env), before);
+  }
+});
+
+test('字幕可拖曳 9：閒置（字幕層還沒掛上）時事件全部放行；非直播網站沒有這些監聽', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await settle(env);
+  for (const t of DRAG_TYPES) {
+    const ev = ptr(env, t, { path: onVideo(env) });
+    assert.ok(!ev.prevented && !ev.stopped, t);
+  }
+  assert.equal(env.clock.timers.size, 0, '閒置不排計時器');
+  assert.equal(env.requests.length, 0);
+  const other = makeEnv({ href: 'https://example.com/a', gmStore: paired() });
+  await settle(other);
+  const base = makeEnv({ gmStore: paired() });
+  await settle(base);
+  assert.equal(base.win.count('dblclick') - other.win.count('dblclick'), 1, '直播網站多一個 dblclick 監聽（拖曳控制器）');
+});
+
+test('字幕可拖曳 10：subPos 是壞值 → 預設位置；拖完寫入後別的網站的紀錄還在、壞掉的被丟掉', async () => {
+  for (const bad of ['garbage', '{"v":1,"sites":{"live|www.twitch.tv":{"x":7,"b":0}}}', '{"v":2,"sites":{}}']) {
+    const env = makeEnv({ gmStore: paired({ subPos: bad }) });
+    await subOn(env);
+    assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' }, bad);
+  }
+  const keep = JSON.stringify({ v: 1, sites: { 'live|m.twitch.tv': { x: 0.2, b: 0.2, at: 5 }, [SUB_KEY]: { x: 9, b: 9 } } });
+  const env = makeEnv({ gmStore: paired({ subPos: keep }) });
+  await subOn(env);
+  pressSub(env, { to: [300, 300] });
+  const sites = JSON.parse(env.gmStore.subPos).sites;
+  assert.deepEqual(Object.keys(sites).sort(), ['live|m.twitch.tv', SUB_KEY]);
+  assert.deepEqual(storedPos(env), { x: 0.3, b: 0.32 });
+});
+
+test('字幕可拖曳 11：拖曳的事件處理丟例外 → 控制器停用（之後一律放行、字幕框回到不收滑鼠）、diag error，字幕照常、直播字幕沒有被關', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await subOn(env);
+  const host = hostEl(env);
+  const real = host.getBoundingClientRect;
+  host.getBoundingClientRect = () => { throw new Error('boom'); };
+  const down = ptr(env, 'pointerdown', { path: onSub(env) });
+  host.getBoundingClientRect = real;
+  assert.ok(!down.stopped, '出錯的這一下也沒攔');
+  const err = env.by('live-subpos').find((d) => d.action === 'error');
+  assert.deepEqual(err, { action: 'error', where: 'pointerdown', message: 'boom' });
+  assert.equal(env.by('live-stop').length, 0, '直播字幕沒有被關');
+  assert.equal(env.by('live-error').length, 0);
+  const grip = shadow(env).children.filter((c) => c.tagName === 'STYLE').map((s) => s.textContent);
+  assert.ok(!grip.some((t) => t.includes('pointer-events:auto;cursor:grab')), '字幕框不再收滑鼠');
+  await moreSub(env, 2);
+  assert.equal(cues(env).length, 2, '字幕照常更新');
+  const got = playerSpy(env);
+  for (const t of ['pointerdown', 'pointermove', 'pointerup', 'click', 'dblclick']) assert.ok(!ptr(env, t, { path: onSub(env), clientX: 300 }).stopped, t);
+  assert.deepEqual(got, ['pointerdown', 'pointermove', 'pointerup', 'click', 'dblclick']);
+});
+
+test('字幕可拖曳 12：拖曳中關掉直播字幕 → 當成取消、不寫入、宿主的游標樣式拿掉、放掉指標', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await subOn(env);
+  const host = hostEl(env);
+  ptr(env, 'pointerdown', { clientX: 500, clientY: 400, path: onSub(env) });
+  ptr(env, 'pointermove', { clientX: 300, clientY: 300 });
+  assert.equal(host.style.props.cursor, 'grabbing');
+  key(env);   // 關
+  assert.equal(hostEl(env), null);
+  assert.equal(host.style.props.cursor, undefined);
+  assert.deepEqual(host.captures, [['set', 1], ['release', 1]]);
+  assert.equal(env.gmStore.subPos, undefined);
+  assert.deepEqual(env.by('live-subpos').filter((d) => d.action === 'cancel'), [{ action: 'cancel', why: 'off' }]);
+  assert.ok(!ptr(env, 'pointerup', {}).stopped, '之後的放開不攔');
+  assert.ok(!ptr(env, 'click', {}).stopped);
+});
+
+test('字幕可拖曳 13：播放器縮小（ResizeObserver → place）→ 字幕被夾在範圍內、subPos 不變；放大回來回到原處', async () => {
+  const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.9, b: 0.8 }, 1) }) });
+  const ro = [];
+  env.ctx.ResizeObserver = class { constructor(cb) { this.cb = cb; ro.push(this); } observe() {} disconnect() {} };
+  await subOn(env);
+  assert.deepEqual([sprops(env).left, sprops(env).bottom], ['896px', '400px'], '900 → 夾到 1000－100－4');
+  const raw = env.gmStore.subPos;
+  hostEl(env).rect = RECT(0, 0, 600, 300);
+  ro[ro.length - 1].cb([]);
+  assert.deepEqual([sprops(env).left, sprops(env).bottom], ['496px', '236px'], '縮小：右邊 600－100－4、上面 300－60－4');
+  assert.equal(env.gmStore.subPos, raw, '夾限不改儲存值');
+  hostEl(env).rect = RECT(0, 0, 1000, 500);
+  ro[ro.length - 1].cb([]);
+  assert.deepEqual([sprops(env).left, sprops(env).bottom], ['896px', '400px'], '放大回來：回到使用者放的位置');
+});
+
+test('字幕可拖曳 14／D1：預設位置 max(12%, 56px)（大播放器和以前一樣、小播放器至少 56px）；拖到最底也不低於 56px；沒有儲存值時 .stack 只有預設的 bottom、宿主照舊不收滑鼠', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await subOn(env, { host: RECT(0, 0, 640, 360) });
+  assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' });
+  assert.equal(hostEl(env).style.props['pointer-events'], 'none', '宿主照舊不收滑鼠');
+  assert.equal(us.LIVE_SAFE_BOTTOM_PX, 56);
+  // 小播放器（高 360）：預設底邊 max(43.2, 56) ＝ 56；從那裡往下拖到底也停在 56
+  ptr(env, 'pointerdown', { clientX: 320, clientY: 300, path: onSub(env) });
+  ptr(env, 'pointermove', { clientX: 320, clientY: 310 });
+  assert.equal(sprops(env).bottom, '56px', '按下時的起點是 56（不是 43.2）；往下 10px 被下限擋住');
+  ptr(env, 'pointermove', { clientX: 320, clientY: 900 });
+  assert.equal(sprops(env).bottom, '56px');
+  ptr(env, 'pointerup', { clientX: 320, clientY: 900 });
+  assert.deepEqual(storedPos(env), { x: 0.5, b: 0.1556 });
+});
+
+test('字幕可拖曳 R1：place／render 時量測丟例外 → 字幕照樣顯示在預設位置、之後照常更新、模組沒有被關、diag error（只有階段名）；同一次掛載不再套用儲存的位置也不能拖，重新開啟恢復', async () => {
+  const saved = us.writeSubPos(undefined, SUB_KEY, { x: 0.3, b: 0.5 }, 1);
+  // render：第一次出字幕時量字幕框就丟例外
+  const env = makeEnv({ gmStore: paired({ subPos: saved }) });
+  await turnOn(env);
+  hostEl(env).rect = RECT(0, 0, 1000, 500);
+  stackOf(env).getBoundingClientRect = () => { throw new Error('measure'); };
+  reply(last(env, POLL), 200, pollReply('ready', 1, [{ id: 1, src: 'hi', dst: '嗨', lang: 'en', skipped: false, error: null, audioMs: 500 }]));
+  await settle(env);
+  assert.deepEqual(cues(env).length, 1, '字幕照樣顯示');
+  assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' }, '退回預設位置');
+  assert.deepEqual(env.by('live-subpos').filter((d) => d.action === 'error'), [{ action: 'error', where: 'render' }]);
+  assert.equal(env.by('live-stop').length, 0);
+  delete stackOf(env).getBoundingClientRect;
+  stackOf(env).rect = RECT(400, 380, 200, 60);
+  await moreSub(env, 2);
+  assert.equal(cues(env).length, 2, '之後照常更新');
+  assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' }, '同一次掛載不再套用儲存的位置');
+  assert.ok(!ptr(env, 'pointerdown', { path: onSub(env) }).stopped, '這次掛載不能拖');
+  ptr(env, 'pointerup', {});
+  assert.equal(env.gmStore.subPos, saved);
+  // 關掉再開：新的掛載恢復
+  key(env);
+  await subOn(env);
+  assert.equal(sprops(env).left, '300px', '重新掛載恢復儲存的位置');
+  // place：ResizeObserver 觸發時量測丟例外
+  const env2 = makeEnv({ gmStore: paired({ subPos: saved }) });
+  const ro = [];
+  env2.ctx.ResizeObserver = class { constructor(cb) { this.cb = cb; ro.push(this); } observe() {} disconnect() {} };
+  await subOn(env2);
+  assert.equal(sprops(env2).left, '300px');
+  stackOf(env2).getBoundingClientRect = () => { throw new Error('measure'); };
+  ro[ro.length - 1].cb([]);
+  assert.deepEqual(env2.by('live-subpos').filter((d) => d.action === 'error'), [{ action: 'error', where: 'place' }]);
+  assert.deepEqual(sprops(env2), { bottom: 'max(12%, 56px)' });
+  assert.equal(env2.by('live-stop').length, 0);
+  assert.equal(env2.by('live-error').length, 0);
+});
+
+test('字幕可拖曳：命中檢查——第一次出字幕時看字幕框中心點最上面是不是宿主（ours／other），每次掛載只記一次', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  const hits = [];
+  env.dom.document.elementFromPoint = (x, y) => { hits.push([x, y]); return hostEl(env); };
+  await subOn(env);
+  await moreSub(env, 2);
+  assert.deepEqual(env.by('live-subpos').filter((d) => d.action === 'hit'), [{ action: 'hit', top: 'ours' }]);
+  assert.equal(hits.length, 1);
+  const other = makeEnv({ gmStore: paired() });
+  other.dom.document.elementFromPoint = () => other.tw.video;
+  await subOn(other);
+  assert.deepEqual(other.by('live-subpos').filter((d) => d.action === 'hit'), [{ action: 'hit', top: 'other' }]);
+});
+
+test('字幕可拖曳 15 靜態：直播層 shadow 樣式裡只有 .cue 是 pointer-events:auto；直播段的 live-subpos 診斷在靜態檢查掃得到的範圍內；拖曳控制器不包在 g() 裡', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await subOn(env);
+  const css = shadow(env).children.filter((c) => c.tagName === 'STYLE').map((s) => s.textContent).join('\n');
+  const finalPe = new Map();
+  for (const m of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    const pe = /pointer-events:\s*(\w+)/.exec(m[2]);
+    if (!pe) continue;
+    for (const sel of m[1].split(',')) finalPe.set(sel.trim(), pe[1]);
+  }
+  assert.deepEqual([...finalPe].filter(([, v]) => v === 'auto').map(([s]) => s), ['.cue']);
+  const start = SOURCE.indexOf('// 直播字幕（Twitch');
+  const end = SOURCE.indexOf('// 圖片翻譯（游標移到圖上');
+  const section = SOURCE.slice(start, end);
+  assert.match(section, /diag\('live-subpos', \{ action, \.\.\.d \}\)/);
+  assert.ok(!/g\(\s*createSubDrag|createSubDrag\([^)]*\bg\(/.test(section));
+  const ctl = SOURCE.slice(SOURCE.indexOf('function createSubDrag('), SOURCE.indexOf('function startPrimeVideo('));
+  assert.ok(!/\bdiag\(|\bguard\(|textContent\s*=(?!\s*(?:disabled|''))/.test(ctl.replace(/gripEl\.textContent = ''/g, '')), '控制器自己不記診斷、不用 guard、不寫文字');
 });

@@ -6957,6 +6957,286 @@ function storeSettingsCache(settings) {
   }
 }
 
+// ---- 字幕可拖曳（plans/imt-lite-subtitle-drag.md 設計 1–4；修訂 1 的 R1–R4）：直播字幕與 Prime Video 字幕共用 ----
+// 只有字幕框（.cue）收滑鼠，字幕層其他部分照舊穿透給播放器。事件在 window 的捕獲階段處理：模組啟動時（document-start）就註冊，
+// 排在網頁自己的監聽前面；沒有接手的事件第一行就放行。只接受受信任的滑鼠左鍵（R2）；只吞控制器接手的那一次按壓（R4）。
+// 套用位置一律經 apply（R1）：出錯退回預設位置、這次掛載不再套用儲存的位置也不能拖，不往外丟（不會連字幕一起關掉）。
+const SUB_DRAG_CSS = '.cue{pointer-events:auto;cursor:grab;user-select:none;-webkit-user-select:none;}';
+const SUB_DRAG_EVENTS = Object.freeze(['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture', 'mousedown', 'mouseup', 'click', 'dblclick']);
+const SUB_POS_PROPS = Object.freeze(['left', 'right', 'width', 'max-width', 'transform']);   // 只有自訂位置才設的樣式（bottom 另外管）
+const SUB_POS_MAX_WIDTH = '92%';   // 和預設的 left:4%;right:4% 一樣寬：換行點不受字幕拖到哪裡影響
+
+// o：win、doc、kind（live｜pv）、hostname、host()、stack()、shown()（字幕區塊有內容在顯示）、isGrip(路徑, 宿主)、
+//    frame()（{ W, H, area } 字幕層座標；量不到回 null）、home(frame)（預設位置畫面上的 { cx, bottom }）、minBottom、
+//    lift()（控制列出現時底邊至少要到的像素；沒出現回 null）、css(元素, 屬性, 值；'' ＝拿掉)、restore(stack)（回預設位置）、
+//    load()／save(raw)（GM subPos）、firstCue()、report(action, data)
+function createSubDrag(o) {
+  const key = subPosKeyOf(o.kind, o.hostname);
+  let disabled = false;     // 拖曳的事件處理出錯：整頁停用，之後事件一律放行
+  let broken = false;       // 這次掛載套用位置出錯：不再套用儲存的位置、不能拖（下次掛載重來）
+  let custom = null;        // 這次掛載讀到的儲存位置 { x, b }；null＝預設位置
+  let applied = false;      // .stack 上現在有自訂位置的樣式
+  let visual = null;        // 最後一次畫上去的位置（字幕層座標，含控制列抬升）
+  let placed = null;        // 同上，但不含抬升（放開時存的就是這個）
+  let press = null;         // 控制器接手的按壓 { id, x0, y0, from, moved }；放開、取消、失去抓取、視窗失焦時清掉
+  let drag = null;          // 拖曳中的位置（還沒夾限）；有值時套用它而不是儲存值
+  let swallowClick = false; // 接手的按壓放開了：緊接著的那一次 click 不給網頁
+  let lastMoved = false;    // 剛放開的那一次有沒有拖過
+  let ownClicks = 0;        // 連續幾次 click 是接手的按壓（兩次都是才吞 dblclick：播放器沒收到 click，也不能只收到 dblclick）
+  let cleanClicks = 0;      // 其中連續幾次沒拖過（兩次都沒拖才回預設位置）
+  let hitDone = false;      // 這次掛載做過命中檢查了
+  let gripEl = null;        // 掛載時加的 <style>（停用時清空，字幕框回到不收滑鼠）
+  const px = (v) => `${Math.round(v * 10) / 10}px`;
+
+  function report(action, data) {
+    try { o.report(action, data || {}); } catch (_) { /* 診斷本身出錯不影響 */ }
+  }
+  function cursor(on) {
+    const h = o.host();
+    if (!h) return;
+    if (on) setImportant(h, { cursor: 'grabbing' });
+    else h.style.removeProperty('cursor');
+  }
+  function release(id) {
+    const h = o.host();
+    try { if (h && typeof h.releasePointerCapture === 'function') h.releasePointerCapture(id); } catch (_) { /* 已經放掉了 */ }
+  }
+  function endPress() {
+    const p = press;
+    press = null;
+    drag = null;
+    if (p) { release(p.id); cursor(false); }
+    return p;
+  }
+  function gripOff() { if (gripEl) gripEl.textContent = ''; }
+
+  function restore() {
+    applied = false;
+    visual = placed = null;
+    const s = o.stack();
+    if (!s) return;
+    for (const k of SUB_POS_PROPS) o.css(s, k, '');
+    o.restore(s);
+  }
+
+  // 第一次顯示字幕時看字幕框中心點最上面的是不是我們的宿主（Prime Video 的播放器可能另有透明層蓋著）；只記列舉值
+  function checkHit() {
+    if (hitDone || !o.shown()) return;
+    hitDone = true;
+    const h = o.host();
+    const cue = o.firstCue();
+    if (!h || !cue || typeof o.doc.elementFromPoint !== 'function') return;
+    const r = cue.getBoundingClientRect();
+    const top = o.doc.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    report('hit', { top: top === h ? 'ours' : 'other' });
+  }
+
+  function applyNow() {
+    const s = o.stack();
+    if (!s || !o.host()) return;
+    const pos = drag || broken ? null : custom;
+    if (!drag && !pos) { if (applied) restore(); return; }
+    if (!o.shown()) return;
+    const f = o.frame();
+    if (!f || !(f.W > 0 && f.H > 0)) return;
+    if (!applied) {
+      // 先換成「寬度＝內容寬」再量框的大小；中心先放在正中（和預設位置一樣），量到之後才移過去
+      o.css(s, 'left', px(f.W / 2));
+      o.css(s, 'right', 'auto');
+      o.css(s, 'width', 'max-content');
+      o.css(s, 'max-width', SUB_POS_MAX_WIDTH);
+      o.css(s, 'transform', 'translateX(-50%)');
+      applied = true;
+    }
+    const r = s.getBoundingClientRect();
+    const boxW = finiteOr(r.width, NaN);
+    const boxH = finiteOr(r.height, NaN);
+    if (!(boxW > 0 && boxH > 0)) return;   // 量不到（還沒排版）：這次不套用，不算錯
+    const want = drag || subPosPixels(pos, f);
+    const c = want && subPosClamp({ ...f, boxW, boxH, cx: want.cx, bottom: want.bottom, minBottom: o.minBottom });
+    if (!c) return;
+    const lift = drag ? null : o.lift();   // 拖曳中不套抬升（滑鼠一動控制列就出現，套了字幕會跳）
+    const bottom = Number.isFinite(lift) && lift > c.bottom ? lift : c.bottom;
+    o.css(s, 'left', px(c.cx));
+    o.css(s, 'bottom', px(bottom));
+    placed = c;
+    visual = { cx: c.cx, bottom };
+  }
+
+  // 所有呼叫點都經過這裡（R1）：出錯 → 這次退回預設位置、這次掛載停用拖曳與儲存的位置、記一筆，不往外丟
+  function apply(where) {
+    try {
+      checkHit();
+    } catch (_) { /* 命中檢查只是診斷 */ }
+    try {
+      applyNow();
+    } catch (_) {
+      broken = true;
+      endPress();
+      gripOff();
+      try { restore(); } catch (_e) { /* 盡力 */ }
+      report('error', { where });
+    }
+  }
+
+  function save(pos) {
+    try { o.save(writeSubPos(o.load(), key, pos, Date.now())); } catch (_) { /* 存不了：只影響下次 */ }
+  }
+
+  function cancel(why) {
+    if (!press) return;
+    endPress();
+    swallowClick = false;
+    ownClicks = cleanClicks = 0;
+    report('cancel', { why });
+    apply('cancel');
+  }
+
+  function canGrip(e) {
+    const h = o.host();
+    return !broken && !!h && h.isConnected && o.shown() && typeof e.composedPath === 'function' && o.isGrip(e.composedPath(), h);
+  }
+
+  function onDown(e) {
+    if (press && e.pointerType === 'mouse') cancel('stale');   // 沒收到放開（例如在視窗外放開）又按下：上一次作廢
+    const take = !press && e.isTrusted === true && e.button === 0 && e.pointerType === 'mouse' && e.isPrimary !== false && canGrip(e);
+    if (!take) {
+      if (!press) { swallowClick = false; ownClicks = cleanClicks = 0; }
+      return;
+    }
+    custom = broken ? null : readSubPos(o.load(), key);   // 別的分頁可能改過
+    const f = o.frame();
+    const from = applied && visual ? visual : (f && f.W > 0 && f.H > 0 ? o.home(f) : null);
+    if (!from || !Number.isFinite(from.cx) || !Number.isFinite(from.bottom)) return;
+    e.preventDefault();   // 不送這次按壓的相容 mousedown／mouseup（click 照送，另外吞）
+    e.stopImmediatePropagation();
+    press = { id: e.pointerId, x0: finiteOr(e.clientX, 0), y0: finiteOr(e.clientY, 0), from, moved: false };
+    try { o.host().setPointerCapture(e.pointerId); } catch (_) { /* 抓不到照樣能拖（window 的監聽不靠它） */ }
+  }
+
+  function finish(clickFollows) {
+    const p = endPress();
+    lastMoved = p.moved;
+    swallowClick = clickFollows;
+    if (p.moved) {
+      const f = o.frame();
+      const r = placed && f ? subPosRatio(placed.cx, placed.bottom, f) : null;
+      if (r) {
+        custom = r;
+        save(r);
+        report('moved', { x: r.x, b: r.b });
+      } else report('cancel', { why: 'unmeasured' });
+    }
+    apply('drop');
+  }
+
+  function onMove(e) {
+    if (!press || e.pointerId !== press.id) return;
+    e.stopImmediatePropagation();   // 拖曳中網頁不必看到移動；沒按在字幕上的移動照舊放行（滑鼠一動就顯示控制列）
+    if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) { finish(false); return; }   // 左鍵已經放開卻沒收到放開
+    const dx = finiteOr(e.clientX, 0) - press.x0;
+    const dy = finiteOr(e.clientY, 0) - press.y0;
+    if (!press.moved && !isBallDrag(dx, dy)) return;
+    if (!press.moved) { press.moved = true; cursor(true); }
+    drag = { cx: press.from.cx + dx, bottom: press.from.bottom - dy };
+    apply('drag');
+  }
+
+  function onUp(e) {
+    if (!press || e.pointerId !== press.id) return;
+    e.stopImmediatePropagation();
+    finish(true);
+  }
+
+  function onLost(e) {
+    if (press && e.pointerId === press.id) cancel(e.type === 'pointercancel' ? 'cancel' : 'lost');
+  }
+
+  function onMouse(e) {
+    if (e.button !== 0) return;
+    if (e.type === 'mousedown' ? !!press : (!!press || swallowClick)) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }
+
+  function onClick(e) {
+    if (swallowClick && e.button === 0 && e.detail !== 0) {   // detail 0＝鍵盤觸發的 click，不是這次按壓的
+      swallowClick = false;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      ownClicks += 1;
+      cleanClicks = lastMoved ? 0 : cleanClicks + 1;
+      return;
+    }
+    ownClicks = cleanClicks = 0;
+  }
+
+  function onDbl(e) {
+    const own = ownClicks >= 2;
+    const reset = own && cleanClicks >= 2;
+    ownClicks = cleanClicks = 0;
+    if (!own) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!reset) return;
+    custom = null;
+    save(null);
+    report('reset');
+    apply('reset');
+  }
+
+  function onBlur() {
+    cancel('blur');
+    ownClicks = cleanClicks = 0;
+  }
+
+  const handlers = { pointerdown: onDown, pointermove: onMove, pointerup: onUp, pointercancel: onLost, lostpointercapture: onLost,
+    mousedown: onMouse, mouseup: onMouse, click: onClick, dblclick: onDbl };
+  const wrapped = [];
+  const wrap = (where, fn) => function subDragHandler(e) {
+    if (disabled) return;
+    try {
+      fn(e);
+    } catch (err) {
+      disabled = true;
+      try { endPress(); } catch (_) { /* 盡力 */ }
+      gripOff();
+      try { apply('error'); } catch (_) { /* 盡力 */ }
+      report('error', { where, message: errMsg(err) });
+    }
+  };
+  for (const t of SUB_DRAG_EVENTS) wrapped.push([t, wrap(t, handlers[t]), true]);
+  wrapped.push(['blur', wrap('blur', onBlur), false]);
+  for (const [t, fn, cap] of wrapped) o.win.addEventListener(t, fn, cap);
+
+  return {
+    // 新的字幕層掛上：讀一次儲存的位置、加上讓字幕框收滑鼠的樣式
+    attach(root) {
+      broken = false;
+      applied = false;
+      visual = placed = null;
+      hitDone = false;
+      custom = readSubPos(o.load(), key);
+      gripEl = o.doc.createElement('style');
+      gripEl.textContent = disabled ? '' : SUB_DRAG_CSS;
+      root.appendChild(gripEl);
+    },
+    // 字幕層拿掉：拖曳中就當成取消（不寫入）
+    detach(why) {
+      try { cancel(why); } catch (_) { /* 盡力 */ }
+      press = drag = null;
+      applied = false;
+      visual = placed = null;
+      gripEl = null;
+    },
+    abort: (why) => { try { cancel(why); } catch (_) { /* 盡力 */ } },
+    apply,
+    dragging: () => !!press,
+    dispose() {
+      for (const [t, fn, cap] of wrapped) o.win.removeEventListener(t, fn, cap);
+      wrapped.length = 0;
+    },
+  };
+}
+
 // ---- Prime Video：攔字幕 → 分段送翻譯 → 疊字幕。onPlayerOpenChange：播放器開關變化時通知 ----
 function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
@@ -8829,6 +9109,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 // 診斷不印文字、音訊、通行碼。跟網站有關的部分在 site（Twitch／YouTube 兩組介面）。
 
 const LIVE_HOST_ID = 'imt-lite-live';
+// 預設位置：字幕區塊底邊在字幕層高度的 12%，但至少離底 LIVE_SAFE_BOTTOM_PX（字幕框會收滑鼠，壓在進度條上就會擋住它；
+// plans/imt-lite-subtitle-drag.md D1 a）。字幕層高約 467px 以上時 12% 已高於下限，位置和以前一樣
+const LIVE_STACK_BOTTOM_PCT = 12;
+const LIVE_STACK_BOTTOM = `max(${LIVE_STACK_BOTTOM_PCT}%, ${LIVE_SAFE_BOTTOM_PX}px)`;
 const LIVE_PLAYER_SEL = '[data-a-target="video-player"]';   // 主播放器（以真機為準）
 const LIVE_BADGE_SEL = '.tw-channel-status-text-indicator,[data-a-target="player-overlay-live-indicator"]';   // 直播標記（以真機為準）
 const LIVE_TAG_SEL = '#live-channel-stream-information a[href^="/directory/all/tags/"]';   // 目前頻道的標籤（修訂 3；以真機為準）
@@ -8997,8 +9281,9 @@ function startLive(diag) {
       const wrap = mk('div', 'root', root);
       toastEl = mk('div', 'toast off', mk('div', 'toasts', wrap));
       stackEl = mk('div', 'stack', wrap);
-      stackEl.style.setProperty('bottom', '12%');
+      stackEl.style.setProperty('bottom', LIVE_STACK_BOTTOM);
       hostEl = h;
+      subDrag.attach(root);   // 字幕框（只有它）收滑鼠；讀這個網站存的位置
     }
     if (box && hostEl.parentNode !== box) box.appendChild(hostEl);
     if (fitObs) fitObs.disconnect();
@@ -9037,12 +9322,14 @@ function startLive(diag) {
     const px = (v) => `${Math.round(v)}px`;
     setImportant(h, c ? { inset: 'auto', top: px(c.top - t), left: px(c.left - l), width: px(c.right - c.left), height: px(c.bottom - c.top) }
       : { inset: '0', width: 'auto', height: 'auto' });
+    subDrag.apply('place');   // 字幕層大小變了：存的位置照比例換算、重新夾限
   }
 
   function unmount() {
     clearTimeout(noteTimer);
     if (fitObs) fitObs.disconnect();
     fitObs = null;
+    if (hostEl) subDrag.detach('unmount');
     if (hostEl) hostEl.remove();
     hostEl = stackEl = toastEl = null;
   }
@@ -9091,6 +9378,7 @@ function startLive(diag) {
         it.dst ? DEFAULT_TRANSLATION_STYLE.color : DEFAULT_SOURCE_STYLE.color);
     }
     stackEl.className = lines.length || it ? 'stack on' : 'stack';
+    subDrag.apply('render');   // 內容換了框的大小就變：重新量、重新夾限（拖曳中用拖曳的位置）
   }
 
   // 開始：讀設定（每次）→ 確認在直播 → 抓音訊 → /start。sc＝快捷鍵觸發時按的鍵（伺服器設定已改就不啟動）
@@ -9668,6 +9956,7 @@ function startLive(diag) {
   function off(reason, key, keep) {
     const x = run;
     run = null;
+    subDrag.abort('off');   // 拖曳中被關掉：當成取消、不寫入
     if (!keep) { on = false; held = ''; unwatch(); }
     if (reason === 'nav') vodStore = null;   // 換片：一般影片的字幕庫不留（關掉再開、重綁、會話重開都沿用）
     if (x) {
@@ -9720,6 +10009,25 @@ function startLive(diag) {
 
   win.addEventListener('keydown', g(onKey, 'live-key'), true);
   win.addEventListener('pagehide', g(() => { if (run || on) off('pagehide'); }, 'live-pagehide'));
+  // 字幕可拖曳（plans/imt-lite-subtitle-drag.md）：直播層 shadow 裡只有 .cue 收滑鼠，所以路徑裡有宿主＝按在字幕框上（closed shadow 從外面只看得到宿主）。
+  // 不包在 g() 裡：拖曳出錯只停用拖曳，不關字幕
+  const subDrag = createSubDrag({
+    win, doc, kind: 'live', hostname: location.hostname,
+    host: () => hostEl,
+    stack: () => stackEl,
+    shown: () => !!stackEl && stackEl.classList.contains('on'),
+    isGrip: (path, h) => path.includes(h),
+    frame: () => { const r = hostEl.getBoundingClientRect(); return { W: finiteOr(r.width, NaN), H: finiteOr(r.height, NaN) }; },
+    home: (f) => ({ cx: f.W / 2, bottom: Math.max((f.H * LIVE_STACK_BOTTOM_PCT) / 100, LIVE_SAFE_BOTTOM_PX) }),
+    minBottom: LIVE_SAFE_BOTTOM_PX,
+    lift: () => null,
+    css: (el, k, v) => { if (v === '') el.style.removeProperty(k); else el.style.setProperty(k, v); },
+    restore: (s) => s.style.setProperty('bottom', LIVE_STACK_BOTTOM),
+    load: () => stored(SUB_POS_STORE_KEY, ''),
+    save: (raw) => GM_setValue(SUB_POS_STORE_KEY, raw),
+    firstCue: () => (stackEl ? stackEl.querySelector('.cue') : null),
+    report: (action, d) => diag('live-subpos', { action, ...d }),
+  });
   // 單頁應用換頁（控制器在整個網域都在，從首頁點進直播也能開）；暫停／廣告暫停中離開那支影片 → 取消待恢復、關掉開關
   if (yt) doc.addEventListener(YT_NAV_EVENT, g(() => { if (run) checkId(run); else if (on && held && site.id(true) !== held) off('nav'); }, 'live-nav'));
   diag('live-init', { shortcut: view.shortcut, known: view.known });
