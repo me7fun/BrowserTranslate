@@ -363,3 +363,118 @@ test('工作區有未提交的修改 → 失敗；allowDirty 才跳過（用暫�
   fs.writeFileSync(path.join(repo, 'imt-lite', 'untracked.js'), '');
   assert.equal(rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true }).version, '1.2.3');
 });
+
+// ---------------------------------------------------------------------------
+// plans/yakuru-rename.md 包 3：移除視窗的入口 uninstall.vbs、--setup（Inno Setup 7 的 setup.exe）
+// ---------------------------------------------------------------------------
+
+test('uninstall.vbs（移除視窗的入口）在白名單、從 imt-lite 資料夾來、放在 zip 根目錄；打包出來的 zip 與 release.json 都有它；installer/ 的檔不進 zip', { skip: !win, timeout: 120000 }, () => {
+  const w = rel.REQUIRED_FILES.find((x) => x.to === 'uninstall.vbs');
+  assert.ok(w, '白名單缺 uninstall.vbs');
+  assert.equal(w.from, 'imt-lite/uninstall.vbs');
+  const repo = fakeRepo();
+  write(repo, 'imt-lite/installer/yakuru.iss', '; fake\n');
+  write(repo, 'imt-lite/installer/wizard-image.png', 'x');
+  const r = rel.buildRelease({ repoRoot: repo, outDir: path.join(root, 'out-vbs'), allowDirty: true });
+  const list = zipList(r.zipPath);
+  assert.ok(list.includes('uninstall.vbs'), 'zip 裡有 uninstall.vbs');
+  assert.ok(!list.some((f) => f.startsWith('installer/')), 'installer/ 不進 zip');
+  const ex = fs.mkdtempSync(path.join(root, 'ex-vbs-'));
+  execFileSync(TAR, ['-xf', r.zipPath, '-C', ex]);
+  assert.ok(JSON.parse(fs.readFileSync(path.join(ex, 'release.json'), 'utf8')).files.some((f) => f.path === 'uninstall.vbs'));
+});
+
+test('findIscc：環境變數 ISCC 有設就只看它（檔不在就報錯）；沒設依序找 LOCALAPPDATA\\Programs、ProgramFiles、ProgramFiles(x86) 底下的 Inno Setup 7；都沒有 → 報錯並說明要先安裝 Inno Setup 7', () => {
+  const base = fs.mkdtempSync(path.join(root, 'iscc-'));
+  const mk = (dir) => { write(dir, 'Inno Setup 7/ISCC.exe', 'x'); return path.join(dir, 'Inno Setup 7', 'ISCC.exe'); };
+  const la = path.join(base, 'la');
+  const pf = path.join(base, 'pf');
+  const pf86 = path.join(base, 'pf86');
+  const empty = path.join(base, 'empty');
+  fs.mkdirSync(empty);
+  const laIscc = mk(path.join(la, 'Programs'));
+  const pfIscc = mk(pf);
+  const pf86Iscc = mk(pf86);
+  assert.deepEqual(rel.findIscc({ LOCALAPPDATA: la, ProgramFiles: pf, 'ProgramFiles(x86)': pf86 }), { path: laIscc });
+  assert.deepEqual(rel.findIscc({ LOCALAPPDATA: empty, ProgramFiles: pf, 'ProgramFiles(x86)': pf86 }), { path: pfIscc });
+  assert.deepEqual(rel.findIscc({ LOCALAPPDATA: empty, ProgramFiles: empty, 'ProgramFiles(x86)': pf86 }), { path: pf86Iscc });
+  assert.deepEqual(rel.findIscc({ ISCC: pf86Iscc, LOCALAPPDATA: la }), { path: pf86Iscc });
+  const bad = rel.findIscc({ ISCC: path.join(empty, 'nope.exe'), LOCALAPPDATA: la });
+  assert.match(bad.error, /ISCC/);
+  assert.match(bad.error, /Inno Setup 7/);
+  const none = rel.findIscc({ LOCALAPPDATA: empty, ProgramFiles: empty });
+  assert.match(none.error, /Inno Setup 7/);
+  assert.equal(none.path, undefined);
+});
+
+test('--setup 找不到 ISCC.exe → 打包前就失敗（說明要先安裝 Inno Setup 7），輸出資料夾裡什麼都沒有（沒有 zip、setup.exe、雜湊檔、暫時檔）；原本的同名舊檔不動', { skip: !win, timeout: 120000 }, () => {
+  const repo = fakeRepo();
+  write(repo, 'imt-lite/installer/yakuru.iss', '; fake\n');
+  const empty = fs.mkdtempSync(path.join(root, 'noiscc-'));
+  const out = path.join(root, 'out-noiscc');
+  fs.mkdirSync(out);
+  expectProblem(() => rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true, setup: true, env: { LOCALAPPDATA: empty, ProgramFiles: empty } }), /Inno Setup 7/);
+  assert.deepEqual(fs.readdirSync(out), [], '什麼都沒產生');
+  fs.writeFileSync(path.join(out, 'SHA256SUMS.txt'), 'old\n');
+  fs.writeFileSync(path.join(out, 'yakuru-setup-1.2.3.exe'), 'old');
+  expectProblem(() => rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true, setup: true, env: { ISCC: path.join(empty, 'ISCC.exe') } }), /ISCC/);
+  assert.deepEqual(fs.readdirSync(out).sort(), ['SHA256SUMS.txt', 'yakuru-setup-1.2.3.exe']);
+  assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), 'old\n');
+});
+
+test('--setup 時 ISCC 失敗（替身：寫出半個 setup.exe 後丟例外）→ 丟例外並帶 ISCC 的輸出，輸出資料夾裡沒有 zip、setup.exe、雜湊檔與暫時檔', { skip: !win, timeout: 120000 }, () => {
+  const repo = fakeRepo();
+  write(repo, 'imt-lite/installer/yakuru.iss', '; fake\n');
+  const fakeIscc = path.join(root, 'fake-iscc.exe');
+  fs.writeFileSync(fakeIscc, 'x');
+  const out = path.join(root, 'out-isccfail');
+  let seen = null;
+  const err = expectProblem(() => rel.buildRelease({
+    repoRoot: repo, outDir: out, allowDirty: true, setup: true, env: { ISCC: fakeIscc },
+    hooks: {
+      runIscc: (exe, args) => {
+        seen = { exe, args };
+        const o = args.find((a) => a.startsWith('/O')).slice(2);
+        const f = args.find((a) => a.startsWith('/F')).slice(2);
+        fs.writeFileSync(path.join(o, `${f}.exe`), 'half');
+        const e = new Error('compile failed');
+        e.stdout = Buffer.from('Error on line 3: boom');
+        throw e;
+      },
+    },
+  }), /ISCC/);
+  assert.match(err.problems.join('\n'), /boom/);
+  assert.equal(seen.exe, fakeIscc);
+  assert.ok(seen.args.includes('/DAppVersion=1.2.3'), seen.args.join(' '));
+  assert.ok(seen.args.some((a) => a.startsWith('/DSrcDir=')), '帶暫存區的位置');
+  assert.equal(seen.args[seen.args.length - 1], path.join(repo, 'imt-lite', 'installer', 'yakuru.iss'));
+  assert.deepEqual(fs.readdirSync(out), [], '不留半成品');
+});
+
+// 真的編譯 setup.exe：需要 Inno Setup 7 的 ISCC.exe（找不到就跳過；開發機裝在 %LOCALAPPDATA%\Programs\Inno Setup 7）
+const ISCC_FOUND = win ? rel.findIscc(process.env) : { error: '不是 Windows' };
+test(`--setup 真的呼叫 ISCC：產出 yakuru-setup-<版本>.exe（不留暫時檔）、SHA256SUMS.txt 兩行（zip 與 setup.exe 的雜湊都對）${ISCC_FOUND.error ? `（跳過：${ISCC_FOUND.error}）` : ''}`, { skip: ISCC_FOUND.error ? `需要 Inno Setup 7 的 ISCC.exe：${ISCC_FOUND.error}` : false, timeout: 240000 }, () => {
+  const repo = fakeRepo({ productVersion: '2.0.1' });
+  const real = path.join(__dirname, '..');
+  for (const f of ['installer/yakuru.iss', 'installer/wizard-image.png', 'assets/yakuru.ico', 'assets/icon-64.png']) {
+    write(repo, `imt-lite/${f}`, fs.readFileSync(path.join(real, ...f.split('/'))));
+  }
+  const out = path.join(root, 'out-setup');
+  const r = rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true, setup: true });
+  assert.equal(path.basename(r.setupPath), 'yakuru-setup-2.0.1.exe');
+  assert.deepEqual(fs.readdirSync(out).sort(), ['SHA256SUMS.txt', 'yakuru-2.0.1.zip', 'yakuru-setup-2.0.1.exe']);
+  const sha = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+  assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'),
+    `${sha(path.join(out, 'yakuru-2.0.1.zip'))}  yakuru-2.0.1.zip\n${sha(path.join(out, 'yakuru-setup-2.0.1.exe'))}  yakuru-setup-2.0.1.exe\n`);
+  assert.equal(fs.readFileSync(r.setupPath).subarray(0, 2).toString('latin1'), 'MZ', '是 Windows 執行檔');
+  assert.equal(r.setupSha256, sha(r.setupPath));
+});
+
+test('不帶 --setup：輸出和以前相同（只有 zip 與一行的 SHA256SUMS.txt），不找 ISCC', { skip: !win, timeout: 120000 }, () => {
+  const repo = fakeRepo();
+  const out = path.join(root, 'out-nosetup');
+  const r = rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true, env: {}, hooks: { runIscc: () => { throw new Error('不該呼叫 ISCC'); } } });
+  assert.deepEqual(fs.readdirSync(out).sort(), ['SHA256SUMS.txt', 'yakuru-1.2.3.zip']);
+  assert.equal(fs.readFileSync(r.sumsPath, 'utf8').trim().split('\n').length, 1);
+  assert.equal(r.setupPath, undefined);
+});

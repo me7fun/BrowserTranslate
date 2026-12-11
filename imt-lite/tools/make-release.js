@@ -2,12 +2,17 @@
 'use strict';
 // 打包工具（開發用；plans/imt-lite-dist-stage3.md 3b）：照白名單把執行需要的檔放進 yakuru-<版本>.zip，再寫 SHA256SUMS.txt。
 //
-//   node tools/make-release.js [--out <資料夾>] [--allow-dirty] [--repo <repo 根目錄>]
+//   node tools/make-release.js [--out <資料夾>] [--allow-dirty] [--repo <repo 根目錄>] [--setup]
+//
+// --setup：照舊做 zip 之後，用同一份暫存的檔案樹呼叫 Inno Setup 7 的 ISCC.exe（installer/yakuru.iss）產生 yakuru-setup-<版本>.exe，
+//   SHA256SUMS.txt 兩個檔都列。ISCC.exe 的位置：環境變數 ISCC（有設就只用它）→ %LOCALAPPDATA%\Programs\Inno Setup 7\ISCC.exe →
+//   %ProgramFiles%／%ProgramFiles(x86)%\Inno Setup 7\ISCC.exe；找不到就在打包前報錯（什麼都不產生）。setup.exe 也先寫成暫時檔名
+//   （.yakuru-setup-<版本>-tmp.exe），zip 的檢查與 ISCC 都成功才和 zip、SHA256SUMS.txt 一起改名。不帶 --setup 時輸出和以前完全相同。
 //
 // - zip 的根目錄＝imt-lite 資料夾的內容（安裝後就是 %LOCALAPPDATA%\Yakuru\app\versions\<版本>\），
 //   另外放 repo 根目錄的 LICENSE、README.md、THIRD-PARTY.md（3c 才會寫；還沒有時打包前就明確報錯）與打包時產生的 release.json。
-// - install.ps1、uninstall.ps1、按兩下用的 install.cmd、uninstall.cmd、launch.vbs、登記用的 register.ps1、固定移除入口的本體 uninstall-entry.ps1
-//   本來就在 imt-lite 資料夾的最上層，所以在 zip 裡也在根目錄，不用搬。
+// - install.ps1、uninstall.ps1、按兩下用的 install.cmd、uninstall.cmd、launch.vbs、登記用的 register.ps1、固定移除入口的本體 uninstall-entry.ps1、
+//   移除視窗的入口 uninstall.vbs 本來就在 imt-lite 資料夾的最上層，所以在 zip 裡也在根目錄，不用搬。
 // - release.json：{ schema, version, scriptVersion, updater, files: [{ path, size }] }。
 //   version＝程式（發佈）版本＝imt-lite/package.json 的 version（package.json 本身不進 zip），也是 zip 檔名、SHA256SUMS.txt、
 //   安裝後的 versions\<版本>、current.json、Windows 登記的 DisplayVersion 用的號碼；每次發佈遞增。
@@ -42,7 +47,7 @@ const REQUIRED_FILES = Object.freeze([
     // 四張 PNG 是系統匣的底圖（tray-icon.ps1 依系統小圖示尺寸挑一張）；設定頁的標誌直接寫在 settings.html 裡，不用另外帶
     'assets/yakuru.ico', 'assets/icon-16.png', 'assets/icon-20.png', 'assets/icon-24.png', 'assets/icon-32.png',
     'render/image_render.py', 'live/whisper_worker.py',
-    'install.ps1', 'uninstall.ps1', 'install.cmd', 'uninstall.cmd', 'launch.vbs', 'register.ps1', 'uninstall-entry.ps1',
+    'install.ps1', 'uninstall.ps1', 'install.cmd', 'uninstall.cmd', 'launch.vbs', 'register.ps1', 'uninstall-entry.ps1', 'uninstall.vbs',
   ].map((f) => ({ to: f, from: `imt-lite/${f}` })),
   ...DOCS_3C.map((f) => ({ to: f, from: f })),
 ].map(Object.freeze));
@@ -59,6 +64,8 @@ const USERSCRIPT = Object.freeze({ to: 'userscript/translate.user.js', from: 'im
 const PRODUCT_VERSION_SOURCE = 'imt-lite/package.json';
 
 const MANIFEST_NAME = 'release.json';
+// setup.exe 的 Inno Setup 腳本（repo 根目錄底下；不進 zip）
+const SETUP_SCRIPT = 'imt-lite/installer/yakuru.iss';
 // release.json 的 updater：這一版的系統匣會處理更新交易（update.json 的 staged，plans/imt-lite-dist-stage3.md 3d）。
 // install.ps1 已安裝時看「目前裝著的那一版」有沒有這個欄位，沒有就不放新版（那一版的圖示不會套用，更新會永遠停在 staged）
 const UPDATER_PROTOCOL = 1;
@@ -173,6 +180,21 @@ function tarExe() {
   return path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
 }
 
+// ISCC.exe 的位置：環境變數 ISCC 有設就只看它；沒設依序找 %LOCALAPPDATA%\Programs、%ProgramFiles%、%ProgramFiles(x86)% 底下的 Inno Setup 7。
+// 回 { path } 或 { error }（說明要先裝 Inno Setup 7）
+function findIscc(env = process.env) {
+  if (env.ISCC) {
+    return isFile(env.ISCC) ? { path: env.ISCC } : { error: `環境變數 ISCC 指的檔不存在：${env.ISCC}（要先安裝 Inno Setup 7，或把 ISCC 指到它的 ISCC.exe）` };
+  }
+  const cands = [];
+  if (env.LOCALAPPDATA) cands.push(path.join(env.LOCALAPPDATA, 'Programs', 'Inno Setup 7', 'ISCC.exe'));
+  if (env.ProgramFiles) cands.push(path.join(env.ProgramFiles, 'Inno Setup 7', 'ISCC.exe'));
+  if (env['ProgramFiles(x86)']) cands.push(path.join(env['ProgramFiles(x86)'], 'Inno Setup 7', 'ISCC.exe'));
+  const hit = cands.find(isFile);
+  if (hit) return { path: hit };
+  return { error: `找不到 Inno Setup 7 的 ISCC.exe（--setup 要先安裝 Inno Setup 7；找過：${cands.join('、') || '（沒有可找的位置）'}；也可以用環境變數 ISCC 指定）` };
+}
+
 function fail(message, problems) {
   const e = new Error(`${message}\n${problems.map((p) => `  - ${p}`).join('\n')}`);
   e.problems = problems;
@@ -189,7 +211,7 @@ function gitDirty(repoRoot) {
 }
 
 // 主流程。失敗丟 Error（.problems 是問題清單）；成功回 { version（程式版本）, scriptVersion, zipPath, sumsPath, zipSize, sha256, files }
-function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, allowDirty = false, hooks = {} } = {}) {
+function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, allowDirty = false, setup = false, env = process.env, hooks = {} } = {}) {
   repoRoot = path.resolve(repoRoot);
   outDir = path.resolve(outDir || path.join(repoRoot, 'dist'));
 
@@ -218,6 +240,12 @@ function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, 
   const missingOther = missing.filter((m) => !DOCS_3C.includes(m));
   for (const m of missingOther) pre.push(`白名單上的檔不存在：${m}`);
   if (missingDocs.length) pre.push(`3c 的文件還沒寫（repo 根目錄要有這幾個檔才能打包）：${missingDocs.join('、')}`);
+  let iscc = null;
+  if (setup) {
+    const f = findIscc(env);
+    if (f.error) pre.push(f.error); else iscc = f.path;
+    if (!isFile(toFs(repoRoot, SETUP_SCRIPT))) pre.push(`找不到 setup.exe 的腳本：${SETUP_SCRIPT}`);
+  }
   if (pre.length) throw fail('打包前檢查沒過：', pre);
 
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-release-'));
@@ -228,6 +256,12 @@ function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, 
   // 先寫到同資料夾的暫時檔名，打包後的檢查全部通過才改名成正式檔名；失敗時刪暫時檔，原本的同名舊檔不動
   const tmpZip = path.join(outDir, `.${zipName}.tmp`);
   const tmpSums = path.join(outDir, '.SHA256SUMS.txt.tmp');
+  const setupName = `yakuru-setup-${version}.exe`;
+  const setupPath = path.join(outDir, setupName);
+  const tmpSetupBase = `.yakuru-setup-${version}-tmp`;   // ISCC 會自己加 .exe
+  const tmpSetup = path.join(outDir, `${tmpSetupBase}.exe`);
+  const runIscc = typeof hooks.runIscc === 'function' ? hooks.runIscc
+    : (exe, args) => execFileSync(exe, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const runTar = typeof hooks.runTar === 'function' ? hooks.runTar
     : (args) => execFileSync(tarExe(), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   try {
@@ -268,13 +302,36 @@ function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, 
 
     const buf = fs.readFileSync(tmpZip);
     const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-    fs.writeFileSync(tmpSums, `${sha256}  ${zipName}\n`);
+    let sums = `${sha256}  ${zipName}\n`;
+
+    // ---- setup.exe：用同一份暫存的檔案樹（就是 zip 的內容）編譯 ----
+    let setupInfo = null;
+    if (setup) {
+      fs.rmSync(tmpSetup, { force: true });
+      const args = ['/Q', `/DAppVersion=${version}`, `/DSrcDir=${staging}`, `/O${outDir}`, `/F${tmpSetupBase}`, toFs(repoRoot, SETUP_SCRIPT)];
+      try {
+        runIscc(iscc, args);
+      } catch (e) {
+        const out = `${e.stdout || ''}${e.stderr || ''}`.trim();
+        throw fail('ISCC 編譯 setup.exe 失敗（沒有產生 zip 與 setup.exe）：', [out || e.message]);
+      }
+      if (!isFile(tmpSetup)) throw fail('ISCC 沒有產生 setup.exe（沒有產生 zip 與 setup.exe）：', [tmpSetup]);
+      const sbuf = fs.readFileSync(tmpSetup);
+      setupInfo = { size: sbuf.length, sha256: crypto.createHash('sha256').update(sbuf).digest('hex') };
+      sums += `${setupInfo.sha256}  ${setupName}\n`;
+    }
+
+    fs.writeFileSync(tmpSums, sums);
     fs.renameSync(tmpZip, zipPath);
+    if (setupInfo) fs.renameSync(tmpSetup, setupPath);
     fs.renameSync(tmpSums, sumsPath);
-    return { version, scriptVersion, zipPath, sumsPath, zipSize: buf.length, sha256, files: actual };
+    const r = { version, scriptVersion, zipPath, sumsPath, zipSize: buf.length, sha256, files: actual };
+    if (setupInfo) Object.assign(r, { setupPath, setupSize: setupInfo.size, setupSha256: setupInfo.sha256 });
+    return r;
   } finally {
     fs.rmSync(tmpZip, { force: true });
     fs.rmSync(tmpSums, { force: true });
+    fs.rmSync(tmpSetup, { force: true });
     fs.rmSync(staging, { recursive: true, force: true });
     fs.rmSync(extract, { recursive: true, force: true });
   }
@@ -287,7 +344,8 @@ function main(argv) {
     if (a === '--allow-dirty') opts.allowDirty = true;
     else if (a === '--out') opts.outDir = argv[++i];
     else if (a === '--repo') opts.repoRoot = argv[++i];
-    else { console.error(`不認得的參數：${a}\n用法：node tools/make-release.js [--out <資料夾>] [--allow-dirty] [--repo <repo 根目錄>]`); return 2; }
+    else if (a === '--setup') opts.setup = true;
+    else { console.error(`不認得的參數：${a}\n用法：node tools/make-release.js [--out <資料夾>] [--allow-dirty] [--repo <repo 根目錄>] [--setup]`); return 2; }
   }
   try {
     const r = buildRelease(opts);
@@ -296,6 +354,7 @@ function main(argv) {
     console.log(`程式版本 ${r.version}（附的瀏覽器腳本 ${r.scriptVersion}）`);
     console.log(`${r.zipPath}（${r.zipSize} bytes）`);
     console.log(`SHA-256 ${r.sha256}（已寫入 ${r.sumsPath}）`);
+    if (r.setupPath) console.log(`${r.setupPath}（${r.setupSize} bytes）\nSHA-256 ${r.setupSha256}（已寫入 ${r.sumsPath}）`);
     return 0;
   } catch (e) {
     console.error(e.message);
@@ -304,8 +363,8 @@ function main(argv) {
 }
 
 module.exports = {
-  DOCS_3C, REQUIRED_FILES, GLOBS, USERSCRIPT, PRODUCT_VERSION_SOURCE, MANIFEST_NAME, UPDATER_PROTOCOL,
-  readScriptVersion, readProductVersion, expandWhitelist, checkPrivateStrings, compareListing, buildRelease,
+  DOCS_3C, REQUIRED_FILES, GLOBS, USERSCRIPT, PRODUCT_VERSION_SOURCE, MANIFEST_NAME, UPDATER_PROTOCOL, SETUP_SCRIPT,
+  readScriptVersion, readProductVersion, expandWhitelist, checkPrivateStrings, compareListing, findIscc, buildRelease,
 };
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

@@ -26,6 +26,8 @@
 #   3＝目前安裝的版本不支援直接更新（要先移除）。
 #   從 install.cmd 執行（環境變數 IMT_FROM_CMD=1）時另有 10＝做完了、但印了需要使用者看的訊息（Say-Warn 印的：伺服器沒有回應、
 #   匯入、開始功能表與登記、開機啟動、啟動、通知圖示沒做好），install.cmd 看到 10 會停住讓人看完、對外仍交出 0；直接執行這支時沒有 10。
+# -ResultFile <路徑>：結束前另外寫一份結果（JSON，見檔尾的 Get-InstallResult；setup.exe 隱藏執行這支，靠它決定最後一頁寫什麼），
+#   旁邊再放一份同名加 .txt 的純文字版給 setup.exe 直接顯示。沒帶就不寫；帶不帶都不影響結束代碼與 IMT_FROM_CMD 的行為。
 # 被點來源（. .\install.ps1）時只定義函式、不執行（test/install.test.js 用）。
 param(
   [string]$ImportFrom,
@@ -33,7 +35,8 @@ param(
   [switch]$Autostart,
   [string]$NodeZip,
   [string]$StartMenuDir,
-  [string]$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Yakuru'
+  [string]$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Yakuru',
+  [string]$ResultFile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,9 +66,20 @@ function Get-InstallMessage([string]$Key) {
 
 function Say([string]$Text) { Write-Host $Text }
 
-# 需要使用者看的訊息（做完了但有東西沒做好）：印法和 Say 一樣，另外記下來，結束時從 install.cmd 執行就回 10（見檔頭）
+# 需要使用者看的訊息（做完了但有東西沒做好）：印法和 Say 一樣，另外記下來，結束時從 install.cmd 執行就回 10（見檔頭）；
+# 每一條也照順序留著，給 -ResultFile 的 warnings（不管是不是從 install.cmd 執行都記）
 $script:NeedsAttention = $false
-function Say-Warn([string]$Text) { $script:NeedsAttention = $true; Write-Host $Text }
+$script:Warnings = New-Object System.Collections.Generic.List[string]
+function Say-Warn([string]$Text) { $script:NeedsAttention = $true; $script:Warnings.Add($Text); Write-Host $Text }
+
+# 沒有裝上的原因（結束代碼不是 0 之前印的那一句）：印法和 Say 一樣，另外記下來給 -ResultFile 的 error
+$script:InstallError = $null
+function Say-Error([string]$Text) { $script:InstallError = $Text; Write-Host $Text }
+
+# 這一次的結果（給 -ResultFile）：installed＝第一次安裝裝好；staged＝已安裝、新版交給系統匣；stagedNoTray＝已安裝、新版放好但叫系統匣套用時出錯。
+# 結束代碼不是 0 時一律當成 failed（見 Get-InstallResult）。SettingsOpened＝第一次安裝等到伺服器、打開了設定頁
+$script:InstallOutcome = $null
+$script:SettingsOpened = $false
 
 # ---- Node ----
 # 'v24.11.1' → 24；認不得 → $null
@@ -388,7 +402,7 @@ function Start-Installed {
     Start-Sleep -Seconds 1
     $ok = Test-ServerUp $port $DataDir
   }
-  if ($ok) { & $OpenUrl "http://127.0.0.1:$port/settings" }
+  if ($ok) { & $OpenUrl "http://127.0.0.1:$port/settings"; $script:SettingsOpened = $true }
   else { Say-Warn '伺服器 60 秒內沒有回應：請看右下角的 Yakuru 圖示（右鍵 →「看紀錄」）。' }
 }
 
@@ -397,18 +411,19 @@ function Invoke-Install {
   param([string]$SourceDir, [string]$ImportFrom, [switch]$NoStart, [switch]$Autostart, [string]$NodeZip, [string]$StartMenuDir, [scriptblock]$Downloader = $DefaultDownloader, [scriptblock]$OnPhase,
     [scriptblock]$StartStaged = $DefaultStartStaged, [string]$UninstallKey = $DefaultUninstallKey)
 
+  $script:InstallOutcome = $null; $script:InstallError = $null; $script:SettingsOpened = $false; $script:Warnings.Clear()
   # 1. 只讀的檢查（任何一項不過：什麼都不建）
-  if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) { Say '找不到 LOCALAPPDATA 環境變數，無法決定安裝位置。'; return 1 }
+  if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) { Say-Error '找不到 LOCALAPPDATA 環境變數，無法決定安裝位置。'; return 1 }
   $paths = Get-InstallPaths (Join-Path $env:LOCALAPPDATA 'Yakuru')
   try {
     $manifest = Read-ReleaseManifest $SourceDir
     $bad = @(Test-ReleaseFiles $SourceDir $manifest)
     if ($bad.Count) { throw ("解開的檔案不完整（請重新解開 zip）：" + ($bad -join '；')) }
-  } catch { Say $_.Exception.Message; return 1 }
+  } catch { Say-Error $_.Exception.Message; return 1 }
   if ($ImportFrom) {
     if (-not (Test-Path -LiteralPath $ImportFrom -PathType Container) -or
         -not ((Test-Path -LiteralPath (Join-Path $ImportFrom 'config.json') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $ImportFrom 'cache') -PathType Container))) {
-      Say "-ImportFrom 指的資料夾裡沒有 config.json 也沒有 cache\：$ImportFrom"
+      Say-Error "-ImportFrom 指的資料夾裡沒有 config.json 也沒有 cache\：$ImportFrom"
       return 1
     }
     $ImportFrom = (Resolve-Path -LiteralPath $ImportFrom).Path
@@ -417,13 +432,13 @@ function Invoke-Install {
   # 已經安裝、但目前那一版的圖示不會套用 staged 交易 → 什麼都不建（連更新鎖都不開），請使用者先移除再安裝
   if (Test-Path -LiteralPath $paths.Current) {
     $cur0 = Read-CurrentJson $paths.Current
-    if ($null -ne $cur0 -and -not (Test-InstalledUpdater $paths $cur0)) { Say (Get-InstallMessage 'NoUpdater'); return 3 }
+    if ($null -ne $cur0 -and -not (Test-InstalledUpdater $paths $cur0)) { Say-Error (Get-InstallMessage 'NoUpdater'); return 3 }
   }
 
   # 2. 拿更新鎖（整個安裝過程都拿著；已安裝時放好新版、寫完交易紀錄就放掉，交給系統匣）
   New-Item -ItemType Directory -Force -Path $paths.App | Out-Null
   $lock = Open-UpdateLock $paths.Lock
-  if ($null -eq $lock) { Say (Get-InstallMessage 'LockBusy'); return 2 }
+  if ($null -eq $lock) { Say-Error (Get-InstallMessage 'LockBusy'); return 2 }
   $staging = $null
   $staged = $null
   try {
@@ -431,9 +446,9 @@ function Invoke-Install {
     $from = $null
     if (Test-Path -LiteralPath $paths.Current) {
       $from = Read-CurrentJson $paths.Current
-      if ($null -eq $from) { Say (Get-InstallMessage 'BrokenCurrent'); return 1 }
-      if (-not (Test-InstalledUpdater $paths $from)) { Say (Get-InstallMessage 'NoUpdater'); return 3 }
-      if (Test-TxnPending (Get-TxnPhase $paths.Txn)) { Say (Get-InstallMessage 'UpdatePending'); return 2 }
+      if ($null -eq $from) { Say-Error (Get-InstallMessage 'BrokenCurrent'); return 1 }
+      if (-not (Test-InstalledUpdater $paths $from)) { Say-Error (Get-InstallMessage 'NoUpdater'); return 3 }
+      if (Test-TxnPending (Get-TxnPhase $paths.Txn)) { Say-Error (Get-InstallMessage 'UpdatePending'); return 2 }
     }
     Remove-Leftovers $paths
 
@@ -504,7 +519,7 @@ function Invoke-Install {
       } catch { Say-Warn ('開啟開機自動啟動失敗：' + $_.Exception.Message) }
     }
   } catch {
-    Say ('安裝失敗：' + $_.Exception.Message)
+    Say-Error ('安裝失敗：' + $_.Exception.Message)
     return 1
   } finally {
     if ($staging -and (Test-Path -LiteralPath $staging)) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
@@ -513,21 +528,60 @@ function Invoke-Install {
 
   # 7'. 已經安裝：放掉鎖之後叫系統匣套用（之後全部走系統匣的更新交易）
   if ($staged) {
-    try { & $StartStaged $paths.Launch ([bool]$NoStart) } catch { Say-Warn ('叫 Yakuru 圖示套用時出錯（下次開啟圖示時會套用）：' + $_.Exception.Message) }
+    $script:InstallOutcome = 'staged'
+    try { & $StartStaged $paths.Launch ([bool]$NoStart) } catch {
+      $script:InstallOutcome = 'stagedNoTray'
+      Say-Warn ('叫 Yakuru 圖示套用時出錯（下次開啟圖示時會套用）：' + $_.Exception.Message)
+    }
     Say (Get-InstallMessage $(if ($NoStart) { 'StagedNoStart' } else { 'Staged' }))
     return 0
   }
 
-  # 7. 啟動（放掉鎖之後：只啟動、不改檔）
+  # 7. 啟動（放掉鎖之後：只啟動、不改檔）。-NoStart（測試用）也一樣是 installed，只是沒有打開設定頁（SettingsOpened 是 false）
+  $script:InstallOutcome = 'installed'
   if (-not $NoStart) {
     try { Start-Installed $paths $dataDir } catch { Say-Warn ('啟動失敗：' + $_.Exception.Message) }
   }
   return 0
 }
 
+# ---- -ResultFile（setup.exe 用；plans/yakuru-rename.md「結果檔」）----
+# 隱藏執行時看不到畫面、結束代碼也分不出「完成」與「完成但有警告」，所以另外寫一份結果：
+#   { outcome: installed|staged|stagedNoTray|failed, warnings: [Say-Warn 印過的每一條], error: failed 時的訊息（其他是 null）, settingsOpened: true|false }
+# 結束代碼不是 0 一律是 failed（沒有記到原因時 error 寫結束代碼）
+function Get-InstallResult([int]$Code) {
+  $outcome = if ($Code -eq 0 -and $script:InstallOutcome) { $script:InstallOutcome } else { 'failed' }
+  $err = $null
+  if ($outcome -eq 'failed') { $err = if ($script:InstallError) { $script:InstallError } else { "安裝沒有完成（結束代碼 $Code）。" } }
+  return [ordered]@{ outcome = $outcome; warnings = @($script:Warnings); error = $err; settingsOpened = [bool]$script:SettingsOpened }
+}
+
+# 外殼（installer\yakuru.iss）直接讀的純文字版（Pascal Script 沒有 JSON 解析）：<結果檔>.txt，UTF-8 無 BOM，一行一項
+#   outcome=<…>、settingsOpened=0|1、warning=<…>（每條一行）、error=<…>；值裡的換行換成空白。正式契約是 JSON，這份只給畫面用
+function ConvertTo-ResultLines($Result) {
+  $one = { param($t) ([string]$t) -replace '[\r\n]+', ' ' }
+  $lines = @(('outcome=' + $Result.outcome), ('settingsOpened=' + $(if ($Result.settingsOpened) { '1' } else { '0' })))
+  foreach ($w in @($Result.warnings)) { $lines += 'warning=' + (& $one $w) }
+  if ($null -ne $Result.error) { $lines += 'error=' + (& $one $Result.error) }
+  return ($lines -join "`n") + "`n"
+}
+
+# 寫結果檔（JSON，先寫暫存檔再改名）與給外殼的 .txt。寫不成只印出來，不改結束代碼（外殼拿不到結果檔會說「沒有拿到安裝結果」）
+function Write-InstallResult([string]$Path, [int]$Code) {
+  if ([string]::IsNullOrEmpty($Path)) { return }
+  try {
+    $r = Get-InstallResult $Code
+    Write-FileAtomic $Path (([pscustomobject]$r | ConvertTo-Json -Depth 3 -Compress) + "`n")
+    Write-FileAtomic ($Path + '.txt') (ConvertTo-ResultLines $r)
+  } catch { Write-Host ('寫不出結果檔：' + $_.Exception.Message) }
+}
+
 if ($MyInvocation.InvocationName -ne '.') {
-  $code = Invoke-Install -SourceDir $PSScriptRoot -ImportFrom $ImportFrom -NoStart:$NoStart -Autostart:$Autostart -NodeZip $NodeZip -StartMenuDir $StartMenuDir -UninstallKey $UninstallKey
-  $code = [int]@($code)[-1]
+  try {
+    $code = Invoke-Install -SourceDir $PSScriptRoot -ImportFrom $ImportFrom -NoStart:$NoStart -Autostart:$Autostart -NodeZip $NodeZip -StartMenuDir $StartMenuDir -UninstallKey $UninstallKey
+    $code = [int]@($code)[-1]
+  } catch { Say-Error ('安裝失敗：' + $_.Exception.Message); $code = 1 }
+  Write-InstallResult $ResultFile $code
   if ($code -eq 0 -and $script:NeedsAttention -and $env:IMT_FROM_CMD -eq '1') { $code = 10 }   # 從 install.cmd 執行：讓它停住（見檔頭）
   exit $code
 }

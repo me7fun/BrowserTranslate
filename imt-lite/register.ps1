@@ -4,15 +4,18 @@
 #     [-StartMenuDir <資料夾>] [-UninstallKey <登錄位置>] [-ParentPid <行程編號>]
 # 做三件事，每件都可以重複執行：
 #   1. 固定移除入口（放在 versions\ 之外，換版後仍然有效）：versions\<VersionDir>\uninstall.cmd → app\uninstall.cmd、
-#      versions\<VersionDir>\uninstall-entry.ps1 → app\uninstall.ps1（先寫暫存檔再改名）。
+#      versions\<VersionDir>\uninstall-entry.ps1 → app\uninstall.ps1、versions\<VersionDir>\uninstall.vbs → app\uninstall.vbs（先寫暫存檔再改名）。
+#      uninstall.vbs 是移除視窗的入口（隱藏執行 app\uninstall.ps1 -Gui，不開命令視窗）：「移除 Yakuru」捷徑與登記的 UninstallString 都是
+#      wscript.exe "<app>\uninstall.vbs"。這一版沒有 uninstall.vbs（改成視窗之前的版本）→ 兩者照舊用 cmd.exe 執行 app\uninstall.cmd。
 #      圖示也照同一個做法放在固定位置：versions\<VersionDir>\assets\yakuru.ico → app\yakuru.ico；兩個捷徑的圖示與登記的 DisplayIcon 都指它。
 #      圖示不算登記的一部分，放不成也不算失敗：這一版沒有圖示檔 → 捷徑與 DisplayIcon 退回 wscript.exe 的圖示（app\ 裡以前放的那份也不用）；
 #      有圖示檔但這一次複製失敗 → 沿用 app\ 裡上一次放的那份，連那份也沒有才退回 wscript.exe。
 #   2. 開始功能表資料夾 <StartMenuDir>\Yakuru\：Yakuru.lnk（啟動，和以前 install.ps1 建的單一捷徑相同）、移除 Yakuru.lnk
-#      （cmd.exe 執行 app\uninstall.cmd）；舊的單一捷徑 <StartMenuDir>\Yakuru.lnk 指向這個安裝的 launch.vbs 才刪（指向別處的不動）。
+#      （wscript.exe 執行 app\uninstall.vbs；見上面）；舊的單一捷徑 <StartMenuDir>\Yakuru.lnk 指向這個安裝的 launch.vbs 才刪（指向別處的不動）。
 #   3. 向 Windows 登記（「設定 → 應用程式」）：目前使用者的 HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Yakuru
 #      （不寫 HKLM、不需要系統管理員）。InstallDate 已經有值就保留。
 # 不覆寫別人的：同名捷徑已經存在而指向別處、或登記已經存在而 InstallLocation 不是這個 app\ → 那一項不寫、印出來並算失敗（其他項照做）。
+#   移除捷徑指向這個安裝的 app\uninstall.vbs 或 app\uninstall.cmd 都算自己的（改成視窗之前做的捷徑會被換成新的）。
 #   登記沒有 InstallLocation（寫到一半被中斷的殘留）：沒有 DisplayName 或 DisplayName 是 Yakuru 才接手（見 Test-OwnedRegistration）。
 # 固定移除入口不在（這一次沒放成、以前也沒有）→ 不建移除捷徑、不寫登記（不讓它們指向不存在的檔）；啟動捷徑沒建成 → 不刪舊的單一捷徑。
 # -StartMenuDir：預設開始功能表的「程式集」；-UninstallKey：預設上面那個登錄位置（兩個都是測試用）。
@@ -49,23 +52,33 @@ function Test-SamePath([string]$A, [string]$B) {
   try { return (Get-NormPath $A) -ieq (Get-NormPath $B) } catch { return $false }
 }
 
-# 移除用的命令列：開始功能表的「移除 Yakuru」與登記的 UninstallString 都用這一個（/s：cmd 只拿掉最外層那一對引號）
-function Get-UninstallCommand([string]$AppDir) {
-  $exe = Join-Path $env:SystemRoot 'System32\cmd.exe'
-  $a = '/d /s /c ""' + (Join-Path $AppDir 'uninstall.cmd') + '""'
+# 移除用的命令列：開始功能表的「移除 Yakuru」與登記的 UninstallString 都用這一個。
+#   $UseVbs（app\uninstall.vbs 可用）→ wscript.exe "<app>\uninstall.vbs"（移除視窗）；否則 cmd.exe /d /s /c ""<app>\uninstall.cmd""（/s：cmd 只拿掉最外層那一對引號）
+function Get-UninstallCommand([string]$AppDir, [bool]$UseVbs = $false) {
+  if ($UseVbs) {
+    $exe = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    $a = '"' + (Join-Path $AppDir 'uninstall.vbs') + '"'
+  } else {
+    $exe = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    $a = '/d /s /c ""' + (Join-Path $AppDir 'uninstall.cmd') + '""'
+  }
   return [pscustomobject]@{ Exe = $exe; Arguments = $a; CommandLine = '"' + $exe + '" ' + $a }
 }
 
-# 捷徑是不是指向這個安裝：引數裡有加了引號的那個檔的完整路徑（和 uninstall.ps1 的 Remove-Shortcut／Test-OwnsRunValue 同一個判斷）。讀不到＝不是
-function Test-LinkPointsTo([string]$LinkPath, [string]$File) {
+# 移除捷徑屬於這個安裝的判斷用的檔：app\uninstall.vbs 或 app\uninstall.cmd（和 uninstall.ps1 的 Remove-ImtShortcuts 相同）
+function Get-RemoveOwners([string]$AppDir) { return @((Join-Path $AppDir 'uninstall.vbs'), (Join-Path $AppDir 'uninstall.cmd')) }
+
+# 捷徑是不是指向這個安裝：引數裡有加了引號的那個檔（給好幾個時任一個）的完整路徑（和 uninstall.ps1 的 Remove-Shortcut／Test-OwnsRunValue 同一個判斷）。讀不到＝不是
+function Test-LinkPointsTo([string]$LinkPath, [string[]]$File) {
   try { $a = [string](New-Object -ComObject WScript.Shell).CreateShortcut($LinkPath).Arguments } catch { return $false }
   if ([string]::IsNullOrEmpty($a)) { return $false }
-  return $a.ToLowerInvariant().Contains(('"' + $File + '"').ToLowerInvariant())
+  foreach ($f in $File) { if ($a.ToLowerInvariant().Contains(('"' + $f + '"').ToLowerInvariant())) { return $true } }
+  return $false
 }
 
-# 建立或更新捷徑（WScript.Shell，和以前 install.ps1 的 New-Shortcut 同一種寫法）。同名的捷徑已經存在而不是指向 $Owner → 不覆寫、回 $false
+# 建立或更新捷徑（WScript.Shell，和以前 install.ps1 的 New-Shortcut 同一種寫法）。同名的捷徑已經存在而不是指向 $Owner（其中一個）→ 不覆寫、回 $false
 function Set-OwnShortcut {
-  param([string]$LinkPath, [string]$Owner, [string]$Target, [string]$Arguments, [string]$WorkDir, [string]$Description, [string]$IconLocation)
+  param([string]$LinkPath, [string[]]$Owner, [string]$Target, [string]$Arguments, [string]$WorkDir, [string]$Description, [string]$IconLocation)
   if ((Test-Path -LiteralPath $LinkPath) -and -not (Test-LinkPointsTo $LinkPath $Owner)) {
     Say "已經有另一個同名的項目（不是指向這個安裝），不覆寫：$LinkPath"
     return $false
@@ -123,7 +136,7 @@ function Test-OwnedRegistration([string]$Key, [string]$AppDir) {
 
 # 寫登記。已經存在而不是這個安裝的（Test-OwnedRegistration）→ 不覆寫、回 $false。
 # 機碼一建立（或接手殘留）就先寫 InstallLocation，縮短「機碼在、卻認不出是誰的」的時間
-function Set-Registration([string]$Key, [string]$AppDir, [string]$Version, [string]$IconLocation) {
+function Set-Registration([string]$Key, [string]$AppDir, [string]$Version, [string]$IconLocation, [bool]$UseVbs = $false) {
   if ([string]::IsNullOrEmpty($IconLocation)) { $IconLocation = (Join-Path $env:SystemRoot 'System32\wscript.exe') + ',0' }
   if (Test-Path -LiteralPath $Key) {
     if (-not (Test-OwnedRegistration $Key $AppDir)) {
@@ -137,7 +150,7 @@ function Set-Registration([string]$Key, [string]$AppDir, [string]$Version, [stri
   New-ItemProperty -LiteralPath $Key -Name InstallLocation -Value $AppDir -PropertyType String -Force | Out-Null
   $date = [string](Get-ItemProperty -LiteralPath $Key -Name InstallDate -ErrorAction SilentlyContinue).InstallDate
   if ([string]::IsNullOrEmpty($date)) { $date = (Get-Date).ToString('yyyyMMdd') }
-  $cmd = Get-UninstallCommand $AppDir
+  $cmd = Get-UninstallCommand $AppDir $UseVbs
   $strings = [ordered]@{
     DisplayName     = $DisplayName
     DisplayVersion  = $Version
@@ -175,6 +188,7 @@ function Invoke-Register {
   $failed = @()
   $entryCmd = Join-Path $AppDir 'uninstall.cmd'
   $entryPs = Join-Path $AppDir 'uninstall.ps1'
+  $entryVbs = Join-Path $AppDir 'uninstall.vbs'
 
   # 1. 固定移除入口
   if (-not (Test-ParentAlive $ParentPid)) { Say "$stopMsg（固定移除入口、開始功能表、登記都沒有動）。"; return 1 }
@@ -192,6 +206,14 @@ function Invoke-Register {
     }
   } catch { Say ('放固定移除入口失敗：' + $_.Exception.Message); $failed += '固定移除入口' }
   $entryOk = (Test-Path -LiteralPath $entryCmd -PathType Leaf) -and (Test-Path -LiteralPath $entryPs -PathType Leaf)
+  # 移除視窗的入口（第三個檔）：這一版有 uninstall.vbs 才放；放不成算固定移除入口失敗，捷徑與登記退回 uninstall.cmd（app\ 裡以前放的那份照舊可以用時才用它）
+  $srcVbs = Join-Path $vdir 'uninstall.vbs'
+  $hasVbs = Test-Path -LiteralPath $srcVbs -PathType Leaf
+  if ($hasVbs -and $entryOk) {
+    try { Copy-FileAtomic $srcVbs $entryVbs }
+    catch { Say ('放移除視窗的入口 uninstall.vbs 失敗：' + $_.Exception.Message); $failed += '固定移除入口' }
+  }
+  $useVbs = $hasVbs -and $entryOk -and (Test-Path -LiteralPath $entryVbs -PathType Leaf)
   # 圖示（同一個做法放在固定位置；放不成不算失敗，見檔頭）
   $srcIco = Join-Path $vdir 'assets\yakuru.ico'
   $hasIco = Test-Path -LiteralPath $srcIco -PathType Leaf
@@ -214,10 +236,10 @@ function Invoke-Register {
     if ($launchOk) { Say "已建立開始功能表的捷徑：$launchLink" }
     $removeOk = $false
     if ($entryOk) {
-      $cmd = Get-UninstallCommand $AppDir
+      $cmd = Get-UninstallCommand $AppDir $useVbs
       $removeLink = Join-Path $folder $RemoveShortcutName
       # 工作目錄放在 Yakuru 資料夾之外（移除會刪掉 app\ 與空的 Yakuru\）
-      $removeOk = Set-OwnShortcut -LinkPath $removeLink -Owner $entryCmd -Target $cmd.Exe -Arguments $cmd.Arguments `
+      $removeOk = Set-OwnShortcut -LinkPath $removeLink -Owner (Get-RemoveOwners $AppDir) -Target $cmd.Exe -Arguments $cmd.Arguments `
         -WorkDir (Split-Path (Split-Path $AppDir -Parent) -Parent) -Description '移除 Yakuru' -IconLocation $iconLocation
       if ($removeOk) { Say "已建立開始功能表的捷徑：$removeLink" }
     } else { Say '固定移除入口不在：沒有建立「移除 Yakuru」捷徑。' }
@@ -233,7 +255,7 @@ function Invoke-Register {
   if (-not (Test-ParentAlive $ParentPid)) { Say "$stopMsg（登記沒有動）。"; return 1 }
   try {
     if (-not $entryOk) { Say '固定移除入口不在：沒有向 Windows 登記。'; $failed += '登記' }
-    elseif (Set-Registration $UninstallKey $AppDir $Version $iconLocation) { Say "已登記到 Windows 的「設定 → 應用程式」：$UninstallKey" }
+    elseif (Set-Registration $UninstallKey $AppDir $Version $iconLocation $useVbs) { Say "已登記到 Windows 的「設定 → 應用程式」：$UninstallKey" }
     else { $failed += '登記' }
   } catch { Say ('向 Windows 登記失敗：' + $_.Exception.Message); $failed += '登記' }
 
