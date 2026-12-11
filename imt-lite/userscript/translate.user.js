@@ -2694,7 +2694,10 @@ const SUB_POS_SCHEMA = 1;
 const SUB_POS_MAX = 20;                 // 最多記 20 個網站，超過丟 at 最舊的（支援的主機不到 10 個，只是「不會無限長大」的保險）
 const SUB_POS_EDGE_PX = 4;              // 字幕框整個留在可停留範圍內、離邊至少 4px（不允許露一部分：直播字幕層會切掉超出的部分）
 const SUB_POS_SCALE = 10000;            // 比例取到小數 4 位：萬分之一的播放器大小在 4K 全螢幕也不到 1px
-const LIVE_SAFE_BOTTOM_PX = 56;         // 直播字幕框底邊低於離字幕層底這麼多，就可能蓋到 YouTube／Twitch 的控制列或進度條（暫定，真機量）
+const LIVE_SAFE_BOTTOM_PX = 56;         // 播放器底往上這麼高、播放器寬的一條帶子是 YouTube／Twitch 的控制列與進度條（暫定，真機量）
+// 直播（live|）存的比例相對影片可見矩形，可以在影片外（影片上方 b>1、下方 b<0、左右 x<0 或 x>1）。這個上限只用來擋壞值、不是位置限制：
+// 位置限制只有放開當下「框在可停留範圍（視窗）內」的像素夾限。比例超過它＝影片可見矩形小到只剩幾個像素，這次不存
+const LIVE_POS_RATIO_MAX = 100;
 const SUB_POS_KEY_RE = /^(?:live|pv)\|[a-z0-9.-]{1,253}$/;
 
 // 儲存鍵：live｜pv＋主機名稱（小寫）；不合格式回 ''
@@ -2704,11 +2707,13 @@ function subPosKeyOf(kind, hostname) {
   return SUB_POS_KEY_RE.test(key) ? key : '';
 }
 
-// 一筆位置：x ∈ [0, 1]、b ∈ [-1, 1]，都要是有限數字；不合格回 null
-function subPosOf(e) {
+// 一筆位置，都要是有限數字：Prime Video（pv|）x ∈ [0, 1]、b ∈ [-1, 1]；直播（live|）絕對值 ≤ LIVE_POS_RATIO_MAX。不合格回 null
+function subPosOf(e, key) {
   if (!isObj(e)) return null;
-  const ok = (v, lo) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= 1;
-  return ok(e.x, 0) && ok(e.b, -1) ? { x: e.x, b: e.b } : null;
+  const live = typeof key === 'string' && key.startsWith('live|');
+  const ok = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
+  const M = LIVE_POS_RATIO_MAX;
+  return (live ? ok(e.x, -M, M) && ok(e.b, -M, M) : ok(e.x, 0, 1) && ok(e.b, -1, 1)) ? { x: e.x, b: e.b } : null;
 }
 
 // 整份的 sites（版本不對、壞掉回 null＝全部預設）
@@ -2720,7 +2725,7 @@ function subPosSites(raw) {
 function readSubPos(raw, key) {
   const sites = subPosSites(raw);
   if (!sites || typeof key !== 'string' || !SUB_POS_KEY_RE.test(key) || !hasOwnKey(sites, key)) return null;
-  return subPosOf(sites[key]);
+  return subPosOf(sites[key], key);
 }
 
 // 寫一筆（pos 是 null＝刪掉）並回新的 JSON；壞掉的舊筆數順手丟掉，超過上限丟 at 最舊的
@@ -2728,11 +2733,11 @@ function writeSubPos(raw, key, pos, now) {
   const sites = subPosSites(raw) || {};
   const out = Object.create(null);
   for (const k of Object.keys(sites)) {
-    const p = SUB_POS_KEY_RE.test(k) ? subPosOf(sites[k]) : null;
+    const p = SUB_POS_KEY_RE.test(k) ? subPosOf(sites[k], k) : null;
     if (p) out[k] = { x: p.x, b: p.b, at: finiteOr(sites[k].at, 0) };
   }
   if (typeof key === 'string' && SUB_POS_KEY_RE.test(key)) {
-    const p = pos === null ? null : subPosOf(pos);
+    const p = pos === null ? null : subPosOf(pos, key);
     if (pos === null) delete out[key];
     else if (p) out[key] = { x: p.x, b: p.b, at: finiteOr(now, 0) };
   }
@@ -2790,6 +2795,68 @@ function subPosPixels(pos, o) {
   const p = subPosOf(pos);
   if (!f || !p) return null;
   return { cx: f.area.left + p.x * f.aw, bottom: f.H - f.area.bottom + p.b * f.ah };
+}
+
+// ---- 語音字幕拖出影片範圍（plans/imt-lite-live-caption-ux.md 設計 A）：比例相對錨點（字幕層＝影片可見矩形），可停留範圍可以大很多 ----
+// 錨點和 v1 直播的「可停留範圍＝字幕層」相同，所以舊的直播位置換出來的像素不變。
+
+// 像素 → 要存的比例（相對字幕層；小數 4 位、不夾在 0–1）；量不到、比例超過 LIVE_POS_RATIO_MAX（壞值）回 null
+function subPosAnchorRatio(cx, bottom, o) {
+  const f = subPosFrame(o);
+  if (!f || !Number.isFinite(cx) || !Number.isFinite(bottom)) return null;
+  const r = (v) => Math.round(v * SUB_POS_SCALE) / SUB_POS_SCALE;
+  const x = r(cx / f.W);
+  const b = r(bottom / f.H);
+  return Math.abs(x) <= LIVE_POS_RATIO_MAX && Math.abs(b) <= LIVE_POS_RATIO_MAX ? { x, b } : null;
+}
+
+// 存的比例（相對字幕層）→ 像素（還沒夾限）；量不到或比例不合格回 null
+function subPosAnchorPixels(pos, o) {
+  const f = subPosFrame(o);
+  const p = subPosOf(pos, 'live|');
+  if (!f || !p) return null;
+  return { cx: p.x * f.W, bottom: p.b * f.H };
+}
+
+// 框在可停留範圍裡放得下（只看上下，離邊 4px）。直播的預設位置用它判斷要不要臨時夾回視窗內
+function subPosFitsY(o) {
+  const f = subPosFrame(o);
+  if (!f) return false;
+  const bh = Math.max(0, finiteOr(o.boxH, 0));
+  const b = finiteOr(o.bottom, NaN);
+  return Number.isFinite(b) && b >= f.H - f.area.bottom + SUB_POS_EDGE_PX && b + bh <= f.H - f.area.top - SUB_POS_EDGE_PX;
+}
+
+// 控制列帶避開：band＝播放器盒子在字幕層座標的 { left, right, bottom }（bottom 往下為正；有黑邊時比字幕層底低）。
+// 帶子＝播放器底往上 LIVE_SAFE_BOTTOM_PX、播放器寬。字幕框和帶子左右、上下都重疊 → 放到較近的一邊：帶子上方（底邊＝帶子上緣），
+// 或整個在播放器下方（框頂＝播放器底下 4px）；只用整個放得進可停留範圍的那邊，兩邊都放不進就不移（看得到字幕優先於不擋控制列）
+function subPosAvoidBand(o) {
+  const cx = finiteOr(o && o.cx, NaN);
+  const bottom = finiteOr(o && o.bottom, NaN);
+  const same = { cx, bottom };
+  const f = subPosFrame(o);
+  const band = o && isObj(o.band) ? o.band : null;
+  if (!f || !band || !Number.isFinite(cx) || !Number.isFinite(bottom)) return same;
+  const bw = Math.max(0, finiteOr(o.boxW, 0));
+  const bh = Math.max(0, finiteOr(o.boxH, 0));
+  const lo = f.H - finiteOr(band.bottom, NaN);   // 帶子底（＝播放器底）距字幕層底
+  const hi = lo + LIVE_SAFE_BOTTOM_PX;
+  const l = finiteOr(band.left, NaN);
+  const r = finiteOr(band.right, NaN);
+  if (!Number.isFinite(lo) || !Number.isFinite(l) || !Number.isFinite(r)) return same;
+  if (!(cx + bw / 2 > l && cx - bw / 2 < r && bottom + bh > lo && bottom < hi)) return same;
+  const picks = [hi, lo - SUB_POS_EDGE_PX - bh].filter((b) => subPosFitsY({ ...o, bottom: b }));
+  if (!picks.length) return same;
+  picks.sort((a, b) => Math.abs(a - bottom) - Math.abs(b - bottom));
+  return { cx, bottom: picks[0] };
+}
+
+// 畫面上的位置：先夾在可停留範圍內 → 避開控制列帶（有給 band）→ 最後再夾一次（避開之後一定還在範圍內）。量不到回 null
+function subPosPlace(o) {
+  const c = subPosClamp(o);
+  if (!c) return null;
+  const a = subPosAvoidBand({ ...o, cx: c.cx, bottom: c.bottom });
+  return subPosClamp({ ...o, cx: a.cx, bottom: a.bottom });
 }
 
 // 字級像素（取到 0.1px）：畫面寬 × 2.6% × fontPercent/100
@@ -4928,6 +4995,15 @@ function liveClipRect(r, clips) {
   return o.right > o.left && o.bottom > o.top ? o : null;
 }
 
+// 影片矩形（視窗座標）至少有一部分在視窗（vw×vh）裡；寬高是 0、量不到都算不在（語音字幕跟著藏起來）
+function liveRectVisible(r, vw, vh) {
+  if (!isObj(r)) return false;
+  const v = [r.left, r.top, r.right, r.bottom].map((n) => finiteOr(n, NaN));
+  if (!v.every(Number.isFinite) || !(vw > 0 && vh > 0)) return false;
+  const [left, top, right, bottom] = v;
+  return right > left && bottom > top && right > 0 && left < vw && bottom > 0 && top < vh;
+}
+
 function liveBlockOf(settings) {
   const x = isObj(settings) && isObj(settings.live) ? settings.live : null;
   const D = DEFAULT_LIVE;
@@ -5650,6 +5726,14 @@ const pure = {
   subPosClamp,
   subPosRatio,
   subPosPixels,
+  // 語音字幕拖出影片範圍
+  LIVE_POS_RATIO_MAX,
+  subPosAnchorRatio,
+  subPosAnchorPixels,
+  subPosFitsY,
+  subPosAvoidBand,
+  subPosPlace,
+  liveRectVisible,
   subtitleFontPx,
   bgColorOf,
   siteHostOf,

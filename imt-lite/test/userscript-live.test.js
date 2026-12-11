@@ -3489,12 +3489,12 @@ test('字幕可拖曳 9：閒置（字幕層還沒掛上）時事件全部放行
 });
 
 test('字幕可拖曳 10：subPos 是壞值 → 預設位置；拖完寫入後別的網站的紀錄還在、壞掉的被丟掉', async () => {
-  for (const bad of ['garbage', '{"v":1,"sites":{"live|www.twitch.tv":{"x":7,"b":0}}}', '{"v":2,"sites":{}}']) {
+  for (const bad of ['garbage', '{"v":1,"sites":{"live|www.twitch.tv":{"x":700,"b":0}}}', '{"v":2,"sites":{}}']) {
     const env = makeEnv({ gmStore: paired({ subPos: bad }) });
     await subOn(env);
     assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' }, bad);
   }
-  const keep = JSON.stringify({ v: 1, sites: { 'live|m.twitch.tv': { x: 0.2, b: 0.2, at: 5 }, [SUB_KEY]: { x: 9, b: 9 } } });
+  const keep = JSON.stringify({ v: 1, sites: { 'live|m.twitch.tv': { x: 0.2, b: 0.2, at: 5 }, [SUB_KEY]: { x: 900, b: 9 } } });
   const env = makeEnv({ gmStore: paired({ subPos: keep }) });
   await subOn(env);
   pressSub(env, { to: [300, 300] });
