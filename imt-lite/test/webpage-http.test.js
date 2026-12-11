@@ -64,7 +64,7 @@ async function startServer(t, { env = {}, settings = {}, maxPending, ticketLimit
   await srv.isolationReady;
   const port = srv.port;
   const s = {
-    srv, port, token, logs,
+    srv, port, token, logs, cacheDir: path.join(dir, 'cache'),
     launches: () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
       .filter((r) => r.kind === 'json'),
     raw: (opts) => rawRequest(port, opts),
@@ -190,7 +190,8 @@ test('安全：三條路由的通行碼、Host、Origin、Content-Type、方法�
 
 test('同步：MISS → HIT、回應只有 items、id 型別原樣、空陣列；紀錄 task=webpage', async (t) => {
   const s = await startServer(t);
-  const body = { items: [{ id: 'a', text: 'Hello world.' }, { id: 7, text: 'Second paragraph here.' }, { id: 'blank', text: '  ' }], targetLang: 'zh-TW', pageTitle: 'ignored' };
+  // 「Hello world.」是 12 字的純文字 → 適用頁面標題（plans/imt-lite-web-page-title-context.md）；同一筆 body 再送標題相同，照樣 HIT
+  const body = { items: [{ id: 'a', text: 'Hello world.' }, { id: 7, text: 'Second paragraph here.' }, { id: 'blank', text: '  ' }], targetLang: 'zh-TW', pageTitle: 'Page title' };
   allParaTexts.add('Hello world.');
   allParaTexts.add('Second paragraph here.');
   const a = await s.sync(body);
@@ -677,7 +678,92 @@ test('部分進度：帶 seen 的取件在先寫完的段落出來時提早回 p
   for (const l of s.logs) for (const it of texts) assert.ok(!l.includes(it.text), 'log 不含段落');
 });
 
+// ---------------------------------------------------------------------------
+// 頁面標題（plans/imt-lite-web-page-title-context.md）
+// ---------------------------------------------------------------------------
+
+const allTitles = new Set();
+const promptInput = (prompt) => JSON.parse(prompt.match(/<input>\r?\n([\s\S]*?)\r?\n<\/input>/)[1]);
+
+test('頁面標題：同步端點帶 pageTitle、短段落 → 假 claude 收到的提示有 context.pageTitle；回應只有 items；再送一次 HIT', async (t) => {
+  const s = await startServer(t);
+  paraSeq += 1;
+  const text = `短い ${paraSeq}`;
+  allParaTexts.add(text);
+  const title = `TITLEHX${paraSeq} 商品ページ`;
+  allTitles.add(title);
+  const body = { items: [{ id: 'a', text }], targetLang: 'zh-TW', pageTitle: title };
+  const a = await s.sync(body);
+  assert.equal(a.status, 200, a.text);
+  assert.equal(a.headers['x-cache'], 'MISS');
+  assert.deepEqual(a.json, { items: [{ id: 'a', text: `譯:${text}` }] });
+  assert.equal(s.launches().length, 1);
+  assert.deepEqual(promptInput(s.launches()[0].prompt).context, { pageTitle: title });
+  const b = await s.sync(body);
+  assert.equal(b.headers['x-cache'], 'HIT');
+  assert.equal(s.launches().length, 1);
+  assert.ok(s.logs.some((l) => new RegExp(`網頁翻譯 task=webpage .* title=${title.length}$`).test(l)), s.logs.join('\n'));
+});
+
+test('頁面標題：交件端點帶 pageTitle → 原樣轉交給翻譯（提示有 context.pageTitle）；取件拿到譯文；再交件命中', async (t) => {
+  const s = await startServer(t, { submitGraceMs: 3000 });
+  paraSeq += 1;
+  const text = `交件 ${paraSeq}`;
+  allParaTexts.add(text);
+  const title = `TITLEHX${paraSeq} 抽選`;
+  allTitles.add(title);
+  const body = { items: [{ id: 'a', text }], targetLang: 'zh-TW', pageTitle: title };
+  const r = await s.submit(body);
+  let items;
+  if (r.status === 202) {
+    let done = null;
+    for (let i = 0; i < 20 && !(done && done.status === 'done'); i++) done = (await s.poll({ tickets: [r.json.ticket], waitMs: 1000 })).json.results[0];
+    assert.equal(done.status, 'done');
+    items = done.items;
+  } else {
+    assert.equal(r.status, 200, r.text);
+    items = r.json.items;
+  }
+  assert.deepEqual(items, [{ id: 'a', text: `譯:${text}` }]);
+  assert.equal(s.launches().length, 1);
+  assert.deepEqual(promptInput(s.launches()[0].prompt).context, { pageTitle: title });
+  const again = await s.submit(body);
+  assert.equal(again.status, 200, again.text);
+  assert.equal(again.headers['x-cache'], 'HIT');
+});
+
+test('頁面標題：型別錯、超過 500 字 → 同步與交件都 400，回應不含送來的值', async (t) => {
+  const s = await startServer(t);
+  const MARK = 'TITLEHX-bad-marker';
+  for (const pageTitle of [5, { t: MARK }, [MARK], true, `${MARK}${'x'.repeat(500)}`]) {
+    const body = { ...para(), pageTitle };
+    const a = await s.sync(body);
+    assert.equal(a.status, 400, JSON.stringify(pageTitle).slice(0, 60));
+    assert.equal(a.json.error.code, 'INVALID_REQUEST');
+    assert.match(a.json.error.message, /pageTitle/);
+    assert.ok(!a.text.includes(MARK), a.text);
+    const b = await s.submit(body);
+    assert.equal(b.status, 400);
+    assert.deepEqual(b.json, a.json);
+  }
+  assert.equal(s.launches().length, 0);
+});
+
+test('頁面標題：不帶 pageTitle（舊腳本）→ 假 claude 收到的提示等於固定字串、快取檔的鍵等於改動前的固定雜湊', async (t) => {
+  const s = await startServer(t);
+  const text = 'Old script short.';
+  allParaTexts.add(text);
+  const a = await s.sync({ items: [{ id: 'a', text }], targetLang: 'zh-TW' });
+  assert.equal(a.status, 200, a.text);
+  assert.equal(s.launches()[0].prompt, '請把 <input> 中的網頁段落翻譯成「繁體中文（台灣用語）」（targetLang = zh-TW），依照系統指示只輸出 JSON。\n<input>\n{"targetLang":"zh-TW","items":[{"id":"p0","text":"Old script short."}]}\n</input>');
+  await until(() => fs.existsSync(path.join(s.cacheDir, 'ee82af71e99637353e4937c03dc7a017a2d8789873c344b34bc085761796d8f3.json')), '快取檔寫在固定雜湊的鍵下');
+  const entry = JSON.parse(fs.readFileSync(path.join(s.cacheDir, 'ee82af71e99637353e4937c03dc7a017a2d8789873c344b34bc085761796d8f3.json'), 'utf8'));
+  assert.deepEqual(entry.source, { text, targetLang: 'zh-TW' });
+  assert.ok(!s.logs.some((l) => / title=| titled=/.test(l)), '沒帶標題的 log 不多欄位');
+});
+
 test('收尾：log 不含號碼牌 id、通行碼、段落文字', () => {
+  for (const logs of allServerLogs) for (const line of logs) for (const title of allTitles) assert.ok(!line.includes(title), `log 含頁面標題：${line}`);
   assert.ok(allTicketIds.size >= 10, `收集到 ${allTicketIds.size} 張號碼牌`);
   assert.ok(allServerLogs.some((logs) => logs.some((l) => /交件 .*task=webpage/.test(l))));
   for (const logs of allServerLogs) {

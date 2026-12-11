@@ -119,7 +119,7 @@ function expectHttp(b, status, re) {
   }, JSON.stringify(b).slice(0, 120));
 }
 
-test('驗證：上限常數；合法輸入只留 id／text 與 targetLang（預設 zh-TW），多的欄位（pageTitle 等）忽略', () => {
+test('驗證：上限常數；合法輸入只留 id／text、targetLang（預設 zh-TW）與 pageTitle（plans/imt-lite-web-page-title-context.md），多的欄位（url、items 的其他欄位等）忽略', () => {
   assert.equal(MAX_ITEMS, 60);
   assert.equal(MAX_ITEM_CHARS, 4000);
   assert.equal(MAX_TOTAL_CHARS, 20000);
@@ -127,7 +127,11 @@ test('驗證：上限常數；合法輸入只留 id／text 與 targetLang（預�
     items: [{ id: 'p1', text: 'Hello', extra: 'x', html: '<b>' }, { id: 2, text: '' }],
     pageTitle: '標題', url: 'https://example.com/', foo: 1,
   });
-  assert.deepEqual(r, { items: [{ id: 'p1', text: 'Hello' }, { id: 2, text: '' }], targetLang: 'zh-TW' });
+  assert.deepEqual(r, { items: [{ id: 'p1', text: 'Hello' }, { id: 2, text: '' }], targetLang: 'zh-TW', pageTitle: '標題' });
+  // 沒帶 pageTitle：結果沒有這個鍵（和加標題功能之前逐字相同）
+  const n = validateWebpageRequest({ items: [{ id: 'p1', text: 'Hello' }], url: 'https://example.com/' });
+  assert.deepEqual(n, { items: [{ id: 'p1', text: 'Hello' }], targetLang: 'zh-TW' });
+  assert.ok(!('pageTitle' in n));
   assert.equal(validateWebpageRequest({ items: [], targetLang: 'ja' }).targetLang, 'ja');
   assert.equal(validateWebpageRequest({ items: [], targetLang: null }).targetLang, 'zh-TW');
 });
@@ -202,7 +206,7 @@ test('只有空白段落：原樣回傳、不送模型；混在一般段落裡�
 // 提示詞與資料跳脫
 // ---------------------------------------------------------------------------
 
-test('提示詞：PROMPT_VERSION=webpage-v3；系統提示說明 <input> 是不可信資料、只輸出 items JSON、數量順序 id 一致、保留行內程式碼與專有名詞；不提網頁標題', () => {
+test('提示詞：PROMPT_VERSION=webpage-v3；系統提示說明 <input> 是不可信資料、只輸出 items JSON、數量順序 id 一致、保留行內程式碼與專有名詞；不提網頁標題（標題只在使用者訊息的 context 欄位）', () => {
   assert.equal(TASK, 'webpage');
   assert.equal(PROMPT_VERSION, 'webpage-v3');
   const sys = fs.readFileSync(path.join(__dirname, '..', 'prompts', 'webpage-v3.md'), 'utf8');
@@ -212,7 +216,7 @@ test('提示詞：PROMPT_VERSION=webpage-v3；系統提示說明 <input> 是不�
   assert.match(sys, /`id` 必須與輸入的對應段逐字相同/);
   assert.match(sys, /行內程式碼/);
   assert.match(sys, /專有名詞/);
-  assert.ok(!/title|網頁標題|頁面標題/i.test(sys), '不收、不用網頁標題');
+  assert.ok(!/title|網頁標題|頁面標題/i.test(sys), '系統提示不提網頁標題（短段落的標題只放在使用者訊息的 context.pageTitle）');
 });
 
 test('使用者訊息：惡意內文含 </input> 與 <system> → safeJson 跳脫後只剩一個真正的 <input>／</input>；解析回來字面不變', () => {
@@ -229,7 +233,27 @@ test('使用者訊息：惡意內文含 </input> 與 <system> → safeJson 跳�
   assert.match(prompt, /繁體中文（台灣用語）/);
 });
 
-test('流程：送給模型的只有 targetLang 與 items（id 由伺服器編、text 原文）；pageTitle、用戶端 id、多的欄位都不進提示詞', async () => {
+test('流程：段落都超過 20 字時送給模型的只有 targetLang 與 items（id 由伺服器編、text 原文）；pageTitle、用戶端 id、多的欄位都不進提示詞', async () => {
+  const runs = [];
+  const { deps } = makeDeps({ runClaude: async (opts) => { runs.push(opts); return okResult(opts.prompt); } });
+  const A = 'Hello there, this is the first paragraph.';
+  const B = 'World news continues in the second one.';
+  const out = await translateWebpage({
+    items: [{ id: 'client-id-XYZ', text: A, note: 'NOTE-FIELD' }, { id: 42, text: B }],
+    targetLang: 'ja', pageTitle: 'PAGE-TITLE-SECRET', url: 'https://example.com/secret',
+  }, deps).promise;
+  assert.deepEqual(out.items, [{ id: 'client-id-XYZ', text: `譯:${A}` }, { id: 42, text: `譯:${B}` }]);
+  assert.equal(runs.length, 1);
+  const p = runs[0].prompt;
+  for (const s of ['PAGE-TITLE-SECRET', 'pageTitle', 'example.com', 'client-id-XYZ', 'NOTE-FIELD', '42']) assert.ok(!p.includes(s), s);
+  assert.deepEqual(parsePromptInput(p), { targetLang: 'ja', items: [{ id: 'p0', text: A }, { id: 'p1', text: B }] });
+  assert.equal(runs[0].model, 'haiku', '預設模型');
+  assert.equal(runs[0].timeoutMs, 60000, '預設逾時 60 秒');
+  assert.equal(Object.prototype.hasOwnProperty.call(runs[0], 'jsonSchema'), false, '刻意不傳 jsonSchema（不加 --json-schema），格式只靠驗證器');
+  assert.equal(runs[0].systemPrompt, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'webpage-v3.md'), 'utf8'));
+});
+
+test('流程：短段落＋pageTitle → 標題只在 <input> 的 context.pageTitle（另有說明句提到欄位名）；用戶端 id、url、多的欄位照舊不進提示詞', async () => {
   const runs = [];
   const { deps } = makeDeps({ runClaude: async (opts) => { runs.push(opts); return okResult(opts.prompt); } });
   const out = await translateWebpage({
@@ -239,11 +263,15 @@ test('流程：送給模型的只有 targetLang 與 items（id 由伺服器編�
   assert.deepEqual(out.items, [{ id: 'client-id-XYZ', text: '譯:Hello' }, { id: 42, text: '譯:World' }]);
   assert.equal(runs.length, 1);
   const p = runs[0].prompt;
-  for (const s of ['PAGE-TITLE-SECRET', 'example.com', 'client-id-XYZ', 'NOTE-FIELD', '42']) assert.ok(!p.includes(s), s);
-  assert.deepEqual(parsePromptInput(p), { targetLang: 'ja', items: [{ id: 'p0', text: 'Hello' }, { id: 'p1', text: 'World' }] });
+  for (const s of ['example.com', 'client-id-XYZ', 'NOTE-FIELD', '42']) assert.ok(!p.includes(s), s);
+  assert.equal(p.split('PAGE-TITLE-SECRET').length - 1, 1, '標題只出現一次');
+  assert.deepEqual(parsePromptInput(p), { targetLang: 'ja', context: { pageTitle: 'PAGE-TITLE-SECRET' }, items: [{ id: 'p0', text: 'Hello' }, { id: 'p1', text: 'World' }] });
+  const outside = p.replace(/<input>\n[\s\S]*?\n<\/input>/, '');
+  assert.ok(!outside.includes('PAGE-TITLE-SECRET'), '<input> 之外沒有標題');
+  assert.match(outside, /context\.pageTitle/, '說明句提到欄位名');
   assert.equal(runs[0].model, 'haiku', '預設模型');
   assert.equal(runs[0].timeoutMs, 60000, '預設逾時 60 秒');
-  assert.equal(Object.prototype.hasOwnProperty.call(runs[0], 'jsonSchema'), false, '刻意不傳 jsonSchema（不加 --json-schema），格式只靠驗證器');
+  assert.equal(Object.prototype.hasOwnProperty.call(runs[0], 'jsonSchema'), false);
   assert.equal(runs[0].systemPrompt, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'webpage-v3.md'), 'utf8'));
 });
 
@@ -734,6 +762,7 @@ test('publicError：已知代碼保留代碼與狀態、換成固定訊息；不
 
 // 剛好 10 個 ASCII 字元：V8 的 JSON.parse 錯誤訊息只帶開頭約 10 個字元
 const SENTINEL = 'LEAKZQ7731';
+const TITLE_SENTINEL = 'TITLEZQ4417';
 
 function realDeps(mode, extraEnv = {}) {
   const logs = { info: [], warn: [] };
@@ -780,7 +809,9 @@ for (const [mode, code] of LEAK_CASES) {
     logs.warn.length = 0;
 
     let caught = null;
-    await assert.rejects(translateWebpage({ items: [{ id: 'x1', text: pageText }], pageTitle: `${SENTINEL} title` }, deps).promise, (e) => {
+    // 段落用短純文字（≤ 20 字），讓標題真的進到提示（plans/imt-lite-web-page-title-context.md）；標題用另一個哨兵字串
+    const shortText = `${SENTINEL} secret`;
+    await assert.rejects(translateWebpage({ items: [{ id: 'x1', text: shortText }], pageTitle: `${TITLE_SENTINEL} title` }, deps).promise, (e) => {
       caught = e;
       return true;
     });
@@ -800,7 +831,9 @@ for (const [mode, code] of LEAK_CASES) {
     for (const [where, s] of Object.entries(surfaces)) {
       assert.ok(!s.includes(SENTINEL), `${where} 含頁面內容：${s.slice(0, 300)}`);
       assert.ok(!s.includes('secret paragraph'), where);
+      assert.ok(!s.includes(TITLE_SENTINEL), `${where} 含頁面標題：${s.slice(0, 300)}`);
     }
+    assert.ok(launches().some((l) => l.task === 'webpage' && typeof l.prompt === 'string' && l.prompt.includes(TITLE_SENTINEL)), '標題確實進了提示（否則這個斷言沒有意義）');
     const h = deps.history.list();
     assert.equal(h.length, 1);
     assert.deepEqual(h[0].error, { code, message: PUBLIC_ERRORS[code][1] });

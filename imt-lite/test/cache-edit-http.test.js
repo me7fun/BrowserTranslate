@@ -145,3 +145,24 @@ test('列出、搜尋、修改、刪除；安全與錯誤處理', async (t) => {
     assert.equal((await s.req('DELETE', `/api/cache/webpage/${kPlain}`, { headers: s.same, body: {} })).status, 404);
   });
 });
+
+// 頁面標題（plans/imt-lite-web-page-title-context.md）：Claude 引擎的短段落 source 多存 pageTitle。
+// 設定頁的快取編輯器認得這個欄位 → 列出時 editable:true、source.pageTitle 原樣，修改照純文字規則
+test('帶 source.pageTitle 的項目：列出時 editable:true、pageTitle 原樣；PUT 修改成功、source 不變', async (t) => {
+  const s = await start(t);
+  const k = key(10);
+  const source = { text: 'ハチワレ／い', targetLang: 'zh-TW', pageTitle: 'ちいかわクリニック ないぞういろいろマスコット' };
+  await put(s.cache, k, source, '小八貓／i');
+  const r = await s.req('GET', '/api/cache/webpage', { headers: s.same });
+  assert.equal(r.status, 200, r.text);
+  const e = r.json.entries.find((x) => x.key === k);
+  assert.equal(e.editable, true);
+  assert.deepEqual(e.source, source);
+  const p = await s.req('PUT', `/api/cache/webpage/${k}`, { headers: s.same, body: { text: '小八貓／胃' } });
+  assert.equal(p.status, 200, p.text);
+  const saved = await s.cache.get(k);
+  assert.equal(saved.data.text, '小八貓／胃');
+  assert.deepEqual(saved.source, source, '原文與標題不變');
+  assert.equal((await s.req('PUT', `/api/cache/webpage/${k}`, { headers: s.same, body: { text: '   ' } })).status, 400, '照純文字規則：不能是空白');
+  assert.ok(!s.logs.some((l) => l.includes('ちいかわクリニック')), 'log 不寫標題');
+});
