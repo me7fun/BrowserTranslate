@@ -51,14 +51,28 @@ function write(base, rel, content) {
 function releaseFiles(version) {
   return { 'server.js': `// fake server ${version}\n`, 'tray/imt-tray.vbs': "' fake\n", 'prompts/a-v1.md': `# ${version}\n`.repeat(20) };
 }
-function writeRelease(dir, version, { files = releaseFiles(version), manifestVersion = version, tamper } = {}) {
+// extra：release.json 多放的欄位（例如新打包才有的 scriptVersion）
+function writeRelease(dir, version, { files = releaseFiles(version), manifestVersion = version, tamper, extra = {} } = {}) {
   const list = [];
   for (const [rel, content] of Object.entries(files)) {
     write(dir, rel, content);
     list.push({ path: rel, size: Buffer.byteLength(content) });
   }
   if (tamper) tamper(list);
-  fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({ schema: 1, version: manifestVersion, updater: 1, files: list }, null, 2));
+  fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({ schema: 1, version: manifestVersion, ...extra, updater: 1, files: list }, null, 2));
+}
+
+// 瀏覽器腳本（只有標頭與 VERSION）
+const userscriptText = (v) => `// ==UserScript==\n// @name         imt-lite\n// @version      ${v}\n// ==/UserScript==\nconst VERSION = '${v}';\n`;
+// 附腳本的版本內容（plans/imt-lite-version-split.md 包 4）：userscript＝zip 裡 userscript/translate.user.js 的 @version（沒給＝沒有這個檔）；
+// scriptVersion＝release.json 的 scriptVersion（沒給＝舊版的 release.json，沒有這個欄位）
+function scriptReleaseOpts(version, { userscript, scriptVersion } = {}) {
+  const files = { ...releaseFiles(version) };
+  if (userscript) files['userscript/translate.user.js'] = userscriptText(userscript);
+  return { files, extra: scriptVersion ? { scriptVersion } : {} };
+}
+function scriptRelease(L, dir, opts) {
+  writeRelease(path.join(L.app, 'versions', dir), dir.replace(/-.*/, ''), scriptReleaseOpts(dir.replace(/-.*/, ''), opts));
 }
 
 // 安裝後的目錄：app\versions\<dir>、current.json、launch.vbs；資料位置有 config.json（含假的通行碼）
@@ -94,8 +108,9 @@ function stagedTxn(L, { from = '1.0.0', to = '1.1.0', toDir = to, source = 'inst
 // ---------------------------------------------------------------------------
 const SIM = (L) => `
 $paths = [ImtTray.UpdatePaths]::For('${L.app}', '${L.data}')
-$global:S = @{ mutex = $null; running = $null; stopFails = @{}; unhealthy = @{}; cfgBad = @{}; crash = @{}; noLaunch = $false; sync = $null
-  log = New-Object System.Collections.ArrayList; results = New-Object System.Collections.ArrayList; msgs = New-Object System.Collections.ArrayList }
+$global:S = @{ mutex = $null; running = $null; stopFails = @{}; unhealthy = @{}; cfgBad = @{}; crash = @{}; noLaunch = $false; sync = $null; open = $null
+  log = New-Object System.Collections.ArrayList; results = New-Object System.Collections.ArrayList; msgs = New-Object System.Collections.ArrayList
+  opens = New-Object System.Collections.ArrayList }
 function New-Host([string]$dir, [int]$procId) {
   $h = New-Object ImtTray.UpdateHost
   $h.Pid = $procId; $h.HandoffTimeoutMs = 700; $h.LockWaitMs = 700; $h.PollMs = 20
@@ -103,6 +118,9 @@ function New-Host([string]$dir, [int]$procId) {
   # msgs＝Updater 的紀錄；sync＝committed 收尾時的同步登記（包 2；沒設＝不同步）
   $h.Log = [Action[string]]{ param($m) [void]$st.msgs.Add($m) }.GetNewClosure()
   if ($st.sync) { $h.SyncRegistration = $st.sync }
+  # open＝更新後開設定頁（版本脫鉤包 4；沒設＝不開，和改之前一樣）；伺服器有沒有回應＝這一版的伺服器在跑而且健康
+  if ($st.open) { $h.OpenSettings = $st.open }
+  $h.ServerHealthy = [Func[bool]]{ [void]$st.log.Add("health:$d"); return ($st.running -eq $d) -and -not $st.unhealthy[$d] }.GetNewClosure()
   $h.StopServer = [Func[bool]]{ [void]$st.log.Add("stop:$d"); if ($st.stopFails[$d]) { return $false }; $st.running = $null; return $true }.GetNewClosure()
   $h.StartAndWaitHealthy = [Func[bool]]{ [void]$st.log.Add("start:$d"); $st.running = $d; return -not $st.unhealthy[$d] }.GetNewClosure()
   $h.CheckConfig = [Func[string,int]]{ param($full) $leaf = Split-Path $full -Leaf; [void]$st.log.Add("check:$leaf"); if ($st.cfgBad[$leaf]) { return 1 }; return 0 }.GetNewClosure()
@@ -138,6 +156,11 @@ function New-Running([string]$dir) {
 }
 # 兩個啟動器都死掉（伺服器讀到標準輸入結束也跟著收尾）
 function Kill-All { $global:S.mutex = $null; $global:S.running = $null }
+# 開設定頁換成只記錄的替身：opens 每次記「腳本版本|呼叫當時 update.json 在不在|當時哪一版的伺服器在跑」
+function Use-Open {
+  $st = $global:S; $txn = Join-Path $paths.App 'update.json'
+  $global:S.open = [Action[string]]{ param($v) [void]$st.opens.Add($v + '|txn=' + [string](Test-Path -LiteralPath $txn) + '|running=' + $st.running) }.GetNewClosure()
+}
 function Out-Result($obj, [string]$file) { [IO.File]::WriteAllText($file, ($obj | ConvertTo-Json -Depth 5 -Compress), (New-Object Text.UTF8Encoding $false)) }
 `;
 
@@ -721,9 +744,10 @@ async function fileServer(dir) {
 }
 
 // 在 srvDir 放好 imt-lite-<version>.zip、SHA256SUMS.txt（hashOverride：故意寫錯）、latest.json
-async function publish(srvDir, version, port, { hashOverride, zipEntries } = {}) {
+// release：writeRelease 的選項（例如 scriptReleaseOpts 給的附腳本內容）
+async function publish(srvDir, version, port, { hashOverride, zipEntries, release } = {}) {
   const src = fs.mkdtempSync(path.join(root, 'pub-'));
-  writeRelease(src, version);
+  writeRelease(src, version, release);
   const zip = path.join(srvDir, `imt-lite-${version}.zip`);
   await ps(`${MAKE_ZIP}
 ${zipEntries ? `New-Zip '${zip}' (ConvertFrom-Json '${JSON.stringify(zipEntries)}' | ForEach-Object { $h = @{}; $_.PSObject.Properties | ForEach-Object { $h[$_.Name] = $_.Value }; $h })` : `New-ReleaseZip '${zip}' '${version}' '${src}'`}`);
@@ -953,8 +977,9 @@ $r -join ','`);
 // 來源是本機的 HTTP 伺服器（測試來源）；每按一次依序回 responses 的下一個（{ status, body }）
 // ---------------------------------------------------------------------------
 
-// mode：installed（安裝版）／zip（公開版但不是安裝腳本裝的）／git（git clone）
-async function checkRuns(mode, responses) {
+// mode：installed（安裝版）／zip（公開版但不是安裝腳本裝的）／git（git clone）。
+// prepare(serverDir)：建好目錄後再改程式目錄的內容；appVersion：傳給 UpdateController 的程式版本（PowerShell 運算式；預設 '1.0.0'）
+async function checkRuns(mode, responses, { prepare, appVersion = "'1.0.0'" } = {}) {
   const queue = responses.slice();
   const srv = http.createServer((req, res) => {
     const r = queue.length > 1 ? queue.shift() : queue[0];
@@ -972,10 +997,11 @@ async function checkRuns(mode, responses) {
     const launcher = mode === 'installed' ? `'${path.join(L.app, 'launch.vbs')}'` : '$null';
     const isRelease = mode === 'git' ? '$false' : '$true';
     const out = path.join(L.base, 'check.json');
+    if (prepare) prepare(serverDir);
     await ps(`
 $env:LOCALAPPDATA = '${L.base}'
 $sup = New-Object ImtTray.Supervisor('${process.execPath}', '${serverDir}', '${log}')
-$upd = New-Object ImtTray.UpdateController($sup, $null, ${launcher}, '${process.execPath}', ${isRelease}, '1.0.0', 'http://127.0.0.1:${port}/latest.json')
+$upd = New-Object ImtTray.UpdateController($sup, $null, ${launcher}, '${process.execPath}', ${isRelease}, ${appVersion}, 'http://127.0.0.1:${port}/latest.json')
 $runs = New-Object System.Collections.ArrayList
 for ($i = 0; $i -lt ${responses.length}; $i++) {
   if (-not $upd.BeginCheck()) { throw 'BeginCheck 沒有開始' }
@@ -985,7 +1011,7 @@ for ($i = 0; $i -lt ${responses.length}; $i++) {
   while ($b = $upd.TakeBalloon()) { [void]$balloons.Add(@{ title = $b[0]; text = $b[1]; level = $b[2] }) }
   [void]$runs.Add(@{ note = $upd.CheckNote; menu = $upd.MenuLine; busyMenu = $busyMenu; git = $upd.GitNotice; ver = $upd.UpdateVersion; installed = $upd.Installed; balloons = @($balloons) })
 }
-$R = @{ runs = @($runs); log = $(if (Test-Path -LiteralPath '${log}') { [IO.File]::ReadAllText('${log}') } else { '' }) }
+$R = @{ runs = @($runs); current = $upd.CurrentVersion; log = $(if (Test-Path -LiteralPath '${log}') { [IO.File]::ReadAllText('${log}') } else { '' }) }
 [IO.File]::WriteAllText('${out}', ($R | ConvertTo-Json -Depth 6 -Compress), (New-Object Text.UTF8Encoding $false))`);
     return readJson(out);
   } finally { await new Promise((r) => srv.close(r)); }
@@ -1066,6 +1092,47 @@ test('選單那一行（MenuLine）：git clone 先查到新版 → git 提示�
   assert.equal(again.note, null);
 });
 
+// 包 3（plans/imt-lite-version-split.md）：檢查更新的比較基準是程式版本（和 imt-tray.ps1 一樣傳 $sup.AppVersion()），不是腳本的 @version
+const gitClone = ({ pkg, script }) => (dir) => {
+  fs.rmSync(path.join(dir, 'release.json'));
+  if (pkg != null) fs.writeFileSync(path.join(dir, 'package.json'), pkg);
+  write(dir, 'userscript/translate.user.js', userscriptText(script));
+};
+
+test('包 3：檢查更新：git clone 程式 1.0.0／腳本 9.9.9 對照 GitHub 1.1.0 → 有新版（不拿腳本版本比）；package.json 沒有 version → 目前版本不明、當成有新版（不誤用腳本的 9.9.9）', { skip: !win, timeout: 150000 }, async () => {
+  const r = await checkRuns('git', [okLatest('1.1.0')], { prepare: gitClone({ pkg: '{"name":"imt-lite","version":"1.0.0"}', script: '9.9.9' }), appVersion: '$sup.AppVersion()' });
+  assert.equal(r.current, '1.0.0');
+  assert.equal(r.runs[0].git, '有新版 1.1.0，請用 git pull 更新', JSON.stringify(r.runs[0]));
+
+  const none = await checkRuns('git', [okLatest('1.0.0')], { prepare: gitClone({ pkg: '{"name":"imt-lite"}', script: '9.9.9' }), appVersion: '$sup.AppVersion()' });
+  assert.equal(none.current, null);
+  assert.equal(none.runs[0].git, '有新版 1.0.0，請用 git pull 更新', JSON.stringify(none.runs[0]));
+});
+
+test('包 3：檢查更新：公開版程式 1.1.0／腳本 0.9.0 對照 GitHub 1.1.0 → 已經是最新版（1.1.0）；release.json 壞掉而 package.json 合法 → 目前版本不明（不讀 package.json），當成有新版', { skip: !win, timeout: 150000 }, async () => {
+  const same = await checkRuns('installed', [okLatest('1.1.0')], {
+    prepare: (dir) => {
+      fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({ schema: 1, version: '1.1.0', scriptVersion: '0.9.0', updater: 1, files: [] }));
+      write(dir, 'userscript/translate.user.js', userscriptText('0.9.0'));
+    },
+    appVersion: '$sup.AppVersion()',
+  });
+  assert.equal(same.current, '1.1.0');
+  assert.match(same.runs[0].note, new RegExp(`^${esc('已經是最新版（1.1.0）')}${AT}$`), JSON.stringify(same.runs[0]));
+  assert.equal(same.runs[0].ver, null);
+
+  const broken = await checkRuns('zip', [okLatest('1.0.0')], {
+    prepare: (dir) => {
+      fs.writeFileSync(path.join(dir, 'release.json'), '{not json');
+      fs.writeFileSync(path.join(dir, 'package.json'), '{"version":"2.0.0"}');
+      write(dir, 'userscript/translate.user.js', userscriptText('9.9.9'));
+    },
+    appVersion: '$sup.AppVersion()',
+  });
+  assert.equal(broken.current, null, '不改讀 package.json、不用腳本版本');
+  assert.match(broken.runs[0].note, /^有新版 1\.0\.0：這份不是用安裝腳本裝的/, JSON.stringify(broken.runs[0]));
+});
+
 // ---------------------------------------------------------------------------
 // 真的 Supervisor＋假伺服器：UpdateHost.ForSupervisor 的接線（停並確認、啟動並等健康檢查、--check-config、暫停自動重啟）
 // ---------------------------------------------------------------------------
@@ -1077,11 +1144,14 @@ function freePort() {
 }
 
 // 假的版本資料夾：server.js（FAKE=bad 時馬上結束；--check-config 時照 check-code 檔的數字結束）、instance.js --cleanup
-function fakeVersion(dir, version, { bad = false, checkCode = 0, port, token } = {}) {
-  writeRelease(dir, version, { files: {
+// userscript：附的腳本版本（userscript/translate.user.js 的 @version；沒給＝沒有這個檔）
+function fakeVersion(dir, version, { bad = false, checkCode = 0, port, token, userscript } = {}) {
+  const files = {
     'instance.js': "process.stdout.write('{\"ok\":true}\\n'); process.exit(0);\n",
     'server.js': fakeServerJs(version, { bad, checkCode, port, token }),
-  } });
+  };
+  if (userscript) files['userscript/translate.user.js'] = userscriptText(userscript);
+  writeRelease(dir, version, { files });
 }
 function fakeServerJs(version, { bad, checkCode, port, token }) {
   return `
@@ -1181,13 +1251,14 @@ $h = [ImtTray.UpdateHost]::ForSupervisor($sup, $null, $null, '${process.execPath
 // ---------------------------------------------------------------------------
 
 // 版本資料夾放進 register.ps1、uninstall-entry.ps1、uninstall.cmd（照 release.json 的清單）
-function withRegister(L, dir, { entryExtra = '', registerSource } = {}) {
+// userscript\uff0fscriptVersion\uff1a\u9644\u7684\u8173\u672c\u7248\u672c\uff08\u540c scriptReleaseOpts\uff09
+function withRegister(L, dir, { entryExtra = '', registerSource, userscript, scriptVersion } = {}) {
   const v = dir.replace(/-.*/, '');
-  const files = { ...releaseFiles(v) };
+  const { files, extra } = scriptReleaseOpts(v, { userscript, scriptVersion });
   for (const f of ['register.ps1', 'uninstall-entry.ps1', 'uninstall.cmd']) files[f] = fs.readFileSync(path.join(IMT, f));
   if (entryExtra) files['uninstall-entry.ps1'] = Buffer.concat([files['uninstall-entry.ps1'], Buffer.from(entryExtra)]);
   if (registerSource != null) files['register.ps1'] = Buffer.from(`\ufeff${registerSource}`);
-  writeRelease(path.join(L.app, 'versions', dir), v, { files });
+  writeRelease(path.join(L.app, 'versions', dir), v, { files, extra });
 }
 
 // 一組暫存的開始功能表位置與登錄路徑
@@ -1488,6 +1559,397 @@ $args2 = [ImtTray.UpdateHost]::RegisterArguments('C:\\a b\\register.ps1', 'C:\\a
   assert.equal(r.installed, false, 'git clone 的圖示沒有 Updater，走不到 Finalize');
   assert.equal(r.args1, '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\\Users\\u\\AppData\\Local\\imt-lite\\app\\versions\\0.15.49-20261211090807\\register.ps1" -AppDir "C:\\Users\\u\\AppData\\Local\\imt-lite\\app" -VersionDir "0.15.49-20261211090807" -Version "0.15.49" -ParentPid 4321');
   assert.equal(r.args2, '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\\a b\\register.ps1" -AppDir "C:\\a b\\app\\\\" -VersionDir "0.15.49-20261211090807" -Version "0.15.49" -ParentPid 1 -StartMenuDir "C:\\t\\sm" -UninstallKey "HKCU:\\Software\\imt-lite-test-x\\imt-lite"');
+});
+
+// ---------------------------------------------------------------------------
+// 版本脫鉤 包 4（plans/imt-lite-version-split.md）：更新成功（這次交易走到 committed、Finalize 返回）而且新版附的腳本版本和更新前不同、
+// 開之前再查一次伺服器有回應 → 開設定頁一次（UpdateHost.OpenSettings）。模擬的啟動器一律換成只記錄的替身（Use-Open），不開真的瀏覽器；
+// ForSupervisor 的預設實作在測試模式下也不開（另外兩個測試注入 OpenBrowser 驗網址與連接埠）。
+// 這一段裡「真的用預設瀏覽器開網址」那一行（Process.Start）沒有自動測試：要真機驗（腳本下一次升版的更新）
+// ---------------------------------------------------------------------------
+
+test('包 4：UpdateLogic.ReadScriptVersionFromDir 先看 release.json 的 scriptVersion，沒有（舊版）或格式不對才讀 userscript\\translate.user.js 標頭的 @version；ScriptVersionChanged 兩邊都讀得到而且不同才是 true；ReadAppVersion 只看 release.json／package.json', { skip: !win, timeout: 150000 }, async () => {
+  const base = fs.mkdtempSync(path.join(root, 'sv-'));
+  const mk = (name, { rel, script, raw }) => {
+    const d = path.join(base, name);
+    fs.mkdirSync(d, { recursive: true });
+    if (rel !== undefined) fs.writeFileSync(path.join(d, 'release.json'), typeof rel === 'string' ? rel : JSON.stringify(rel));
+    if (script) write(d, 'userscript/translate.user.js', userscriptText(script));
+    if (raw) write(d, 'userscript/translate.user.js', raw);
+    return d;
+  };
+  const d = {
+    newBoth: mk('newBoth', { rel: { schema: 1, version: '2.0.0', scriptVersion: '0.15.50', updater: 1 }, script: '0.15.49' }),
+    oldFile: mk('oldFile', { rel: { schema: 1, version: '0.15.49', updater: 1 }, script: '0.15.49' }),
+    oldFile2: mk('oldFile2', { rel: { schema: 1, version: '0.15.50', updater: 1 }, script: '0.15.49' }),
+    badField: mk('badField', { rel: { version: '1.0.0', scriptVersion: '0.15' }, script: '0.15.48' }),
+    brokenRel: mk('brokenRel', { rel: '{not json', script: '1.2.3' }),
+    nothing: mk('nothing', { rel: { version: '1.0.0' } }),
+    badFile: mk('badFile', { rel: { version: '1.0.0' }, script: '0.15.49-beta' }),
+    noHeader: mk('noHeader', { rel: { version: '1.0.0' }, raw: '// @version      1.0.0\nconst x = 1;\n' }),
+    crlf: mk('crlf', { raw: '// ==UserScript==\r\n// @name imt-lite\r\n// @version   3.2.1  \r\n// ==/UserScript==\r\n' }),
+    afterHeader: mk('afterHeader', { raw: '// ==UserScript==\n// @name imt-lite\n// ==/UserScript==\n// @version 1.0.0\n' }),
+  };
+  const out = await ps(`
+$U = [ImtTray.UpdateLogic]
+$r = [ordered]@{}
+${Object.entries(d).map(([k, p]) => `$r['${k}'] = $U::ReadScriptVersionFromDir('${p}')`).join('\n')}
+$r['chg'] = @(
+  $U::ScriptVersionChanged('${d.oldFile}', '${d.newBoth}'),
+  $U::ScriptVersionChanged('${d.oldFile}', '${d.oldFile2}'),
+  $U::ScriptVersionChanged('${d.nothing}', '${d.newBoth}'),
+  $U::ScriptVersionChanged('${d.newBoth}', '${d.badFile}'),
+  $U::ScriptVersionChanged('${d.newBoth}', '${d.oldFile}')
+)
+$r['app'] = @($U::ReadAppVersion('${d.newBoth}', $true), $U::ReadAppVersion('${d.newBoth}', $false), $U::ReadAppVersion('${d.brokenRel}', $true))
+$r | ConvertTo-Json -Compress`);
+  const r = JSON.parse(out);
+  assert.equal(r.newBoth, '0.15.50', 'release.json 的 scriptVersion 優先');
+  assert.equal(r.oldFile, '0.15.49', '舊版沒有 scriptVersion：讀 @version');
+  assert.equal(r.badField, '0.15.48', 'scriptVersion 格式不對：退回讀 @version');
+  assert.equal(r.brokenRel, '1.2.3', 'release.json 讀不懂：退回讀 @version');
+  assert.equal(r.nothing, null);
+  assert.equal(r.badFile, null, '@version 不是 x.y.z → null');
+  assert.equal(r.noHeader, null, '沒有 ==UserScript== 標頭 → null');
+  assert.equal(r.crlf, '3.2.1', 'CRLF、尾端空白照樣讀');
+  assert.equal(r.afterHeader, null, '標頭外面的 @version 不算');
+  assert.deepEqual(r.chg, [true, false, false, false, true]);
+  assert.deepEqual(r.app, ['2.0.0', null, null], 'ReadAppVersion 不拿腳本版本代替');
+});
+
+// 舊版 1.0.0（腳本 0.15.49）→ 新版；toScript＝新版附的腳本版本
+const SCRIPT_FROM = { userscript: '0.15.49', scriptVersion: '0.15.49' };
+const scriptTo = (v) => ({ userscript: v, scriptVersion: v });
+const OPENED = (v, running = '1.1.0') => `${v}|txn=False|running=${running}`;
+
+test('包 4：圖示「更新到 x.y.z」（下載）：腳本 0.15.49 → 0.15.50 → committed、收尾（update.json 已刪）之後開一次設定頁（開之前查過伺服器）；腳本沒變（程式 1.0.0 → 1.1.0、腳本都是 0.15.49）→ 不開、也不查', { skip: !win, timeout: 240000 }, async () => {
+  for (const [toScript, opened] of [['0.15.50', true], ['0.15.49', false]]) {
+    const srvDir = fs.mkdtempSync(path.join(root, 'srv-'));
+    const fsrv = await fileServer(srvDir);
+    try {
+      await publish(srvDir, '1.1.0', fsrv.port, { release: scriptReleaseOpts('1.1.0', scriptTo(toScript)) });
+      const L = layout();
+      scriptRelease(L, '1.0.0', SCRIPT_FROM);
+      const r = await sim(L, `Use-Open
+${UPDATE_FROM(fsrv.port)}
+$res = $A.upd.UpdateFrom($info, $f)
+$R = @{ a = ${R('$res')}; results = @($global:S.results); opens = @($global:S.opens); msgs = @($global:S.msgs); log = @($global:S.log) }`);
+      assert.equal(r.a.outcome, 'HandedOff', JSON.stringify(r));
+      assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+      assert.equal(readJson(path.join(L.app, 'versions', '1.1.0', 'release.json')).scriptVersion, toScript, '下載的新版帶 scriptVersion');
+      if (opened) {
+        assert.deepEqual(r.opens, [OPENED('0.15.50')], r.msgs.join('\n'));
+        assert.ok(r.log.includes('health:1.1.0'), '開之前查過伺服器');
+        assert.ok(r.msgs.includes('腳本有新版（0.15.49 → 0.15.50），開設定頁'), r.msgs.join('\n'));
+      } else {
+        assert.deepEqual(r.opens, [], r.msgs.join('\n'));
+        assert.ok(!r.log.some((x) => x.startsWith('health:')), r.log.join(' '));
+      }
+    } finally { await fsrv.close(); }
+  }
+});
+
+test('包 4：新版 zip 的 install.ps1 放好 staged（圖示在跑 → ApplyStagedNow；圖示沒在跑 → 帶 -ApplyStaged 開啟走 Resume）：腳本有變 → 開一次；沒變 → 不開', { skip: !win, timeout: 240000 }, async () => {
+  for (const how of ['apply', 'resume']) {
+    for (const [toScript, opened] of [['0.15.50', true], ['0.15.49', false]]) {
+      const L = layout({ versions: ['1.0.0', '1.1.0'] });
+      scriptRelease(L, '1.0.0', SCRIPT_FROM);
+      scriptRelease(L, '1.1.0', scriptTo(toScript));
+      stagedTxn(L, { source: 'install' });
+      const body = how === 'apply' ? `$A = New-Running '1.0.0'\n[void]$A.upd.ApplyStagedNow()` : '[void](Start-Launcher -ApplyStaged)';
+      const r = await sim(L, `Use-Open
+${body}
+$R = @{ results = @($global:S.results); opens = @($global:S.opens); msgs = @($global:S.msgs) }`);
+      const label = `${how} ${toScript}`;
+      assert.ok(r.results.includes('L' + (how === 'apply' ? '101' : '102') + '(1.1.0):Committed'), `${label}：${JSON.stringify(r.results)}`);
+      assert.deepEqual(r.opens, opened ? [OPENED('0.15.50')] : [], `${label}：${r.msgs.join('\n')}`);
+      assert.equal(exists(path.join(L.app, 'update.json')), false);
+    }
+  }
+});
+
+test('包 4：已安裝的舊版（release.json 沒有 scriptVersion、只有 userscript @version 0.15.49）更新到新版：新版 scriptVersion 0.15.49 → 不開；0.15.50 → 開一次', { skip: !win, timeout: 180000 }, async () => {
+  for (const [toScript, opened] of [['0.15.49', false], ['0.15.50', true]]) {
+    const L = layout({ versions: ['1.0.0', '1.1.0'] });
+    scriptRelease(L, '1.0.0', { userscript: '0.15.49' });
+    scriptRelease(L, '1.1.0', scriptTo(toScript));
+    assert.equal(readJson(path.join(L.app, 'versions', '1.0.0', 'release.json')).scriptVersion, undefined, '舊版的 release.json 沒有 scriptVersion');
+    stagedTxn(L);
+    const r = await sim(L, `Use-Open
+$A = New-Running '1.0.0'
+[void]$A.upd.ApplyStagedNow()
+$R = @{ results = @($global:S.results); opens = @($global:S.opens); msgs = @($global:S.msgs) }`);
+    assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+    assert.deepEqual(r.opens, opened ? [OPENED('0.15.50')] : [], r.msgs.join('\n'));
+  }
+});
+
+test('包 4：同一版修復（1.0.0 → 1.0.0-<時間戳>）：腳本相同 → 不開；腳本不同 → 開一次', { skip: !win, timeout: 180000 }, async () => {
+  const fix = '1.0.0-20261211090807';
+  for (const [toScript, opened] of [['0.15.49', false], ['0.15.50', true]]) {
+    const L = layout({ versions: ['1.0.0', fix] });
+    scriptRelease(L, '1.0.0', SCRIPT_FROM);
+    scriptRelease(L, fix, scriptTo(toScript));
+    stagedTxn(L, { from: '1.0.0', to: '1.0.0', toDir: fix });
+    const r = await sim(L, `Use-Open
+$A = New-Running '1.0.0'
+[void]$A.upd.ApplyStagedNow()
+$R = @{ results = @($global:S.results); opens = @($global:S.opens); msgs = @($global:S.msgs) }`);
+    assert.deepEqual(r.results, [`L101(${fix}):Committed`], JSON.stringify(r));
+    assert.deepEqual(r.opens, opened ? [OPENED('0.15.50', fix)] : [], r.msgs.join('\n'));
+  }
+});
+
+// 舊版 1.0.0（0.15.49）→ 1.1.0（0.15.50）放好 staged
+function scriptChangedLayout(extra = {}) {
+  const L = layout({ versions: ['1.0.0', '1.1.0'], ...extra });
+  scriptRelease(L, '1.0.0', SCRIPT_FROM);
+  scriptRelease(L, '1.1.0', scriptTo('0.15.50'));
+  stagedTxn(L);
+  return L;
+}
+
+test('包 4：收尾不順利（同步登記丟例外、update.json 刪不掉）→ 腳本有變照樣開一次；update.json 留著的那一次，下次開啟補做收尾時不再開', { skip: !win, timeout: 180000 }, async () => {
+  const L1 = scriptChangedLayout();
+  const r1 = await sim(L1, `Use-Open
+$global:S.sync = [Action[ImtTray.VersionRef]]{ param($v) throw 'boom-sync' }
+$A = New-Running '1.0.0'
+[void]$A.upd.ApplyStagedNow()
+$R = @{ results = @($global:S.results); opens = @($global:S.opens); msgs = @($global:S.msgs) }`);
+  assert.deepEqual(r1.results, ['L101(1.1.0):Committed'], JSON.stringify(r1));
+  assert.ok(r1.msgs.some((m) => m.startsWith('同步開始功能表與 Windows 的登記出錯（更新照樣算成功）：') && m.includes('boom-sync')), r1.msgs.join('\n'));
+  assert.deepEqual(r1.opens, [OPENED('0.15.50')], r1.msgs.join('\n'));
+
+  const L2 = scriptChangedLayout();
+  const r2 = await sim(L2, `Use-Open
+# 收尾的同步登記那一步拿著 update.json（不允許刪除），之後的刪紀錄會失敗
+$global:S.sync = [Action[ImtTray.VersionRef]]{ param($v) $global:hold = [IO.File]::Open((Join-Path $paths.App 'update.json'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read) }
+$A = New-Running '1.0.0'
+[void]$A.upd.ApplyStagedNow()
+$global:hold.Dispose()
+$left = (Get-Content -Raw (Join-Path $paths.App 'update.json') | ConvertFrom-Json).phase
+$opensAfterUpdate = @($global:S.opens)
+# 圖示重開：Resume 看到 committed → 補做收尾，不再開設定頁
+Kill-All
+$global:S.sync = $null
+$res = Start-Launcher
+$R = @{ results = @($global:S.results); left = $left; opensAfterUpdate = $opensAfterUpdate; opens = @($global:S.opens); msgs = @($global:S.msgs); u = ${R('$res')} }`);
+  assert.equal(r2.results[0], 'L101(1.1.0):Committed', JSON.stringify(r2));
+  assert.equal(r2.left, 'committed', 'update.json 刪不掉、留在 committed');
+  assert.ok(r2.msgs.some((m) => m.startsWith('刪不掉 ') && m.includes('update.json')), r2.msgs.join('\n'));
+  assert.deepEqual(r2.opensAfterUpdate, ['0.15.50|txn=True|running=1.1.0'], '刪不掉紀錄照樣開一次');
+  assert.equal(r2.u.outcome, 'NoTransaction');
+  assert.deepEqual(r2.opens, r2.opensAfterUpdate, '補做收尾時不再開');
+  assert.equal(exists(path.join(L2.app, 'update.json')), false, '補做收尾刪掉了紀錄');
+});
+
+test('包 4：收尾不順利（register.ps1 回非 0：登記被別的安裝占用）→ 交易成功、腳本有變照樣開一次', { skip: !win, timeout: 180000 }, async () => {
+  const L = layout({ versions: ['1.0.0', '1.1.0'] });
+  scriptRelease(L, '1.0.0', SCRIPT_FROM);
+  withRegister(L, '1.1.0', scriptTo('0.15.50'));
+  const { sm, key } = regTargets();
+  stagedTxn(L);
+  const r = await sim(L, `${REAL_SYNC(L, { sm, key })}
+Use-Open
+New-Item -Path '${key}' -Force | Out-Null
+New-ItemProperty -LiteralPath '${key}' -Name InstallLocation -Value 'C:\\somewhere-else\\app' -PropertyType String | Out-Null
+$A = New-Running '1.0.0'
+[void]$A.upd.ApplyStagedNow()
+$R = @{ results = @($global:S.results); opens = @($global:S.opens); msgs = @($global:S.msgs); reg = Get-Reg '${key}' }`);
+  assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+  assert.ok(r.msgs.some((m) => m.startsWith('sync: 同步開始功能表與 Windows 的登記沒有全部完成（register.ps1 結束代碼 1）')), r.msgs.join('\n'));
+  assert.equal(r.reg.loc, 'C:\\somewhere-else\\app', '別人的登記沒變');
+  assert.deepEqual(r.opens, [OPENED('0.15.50')], r.msgs.join('\n'));
+});
+
+test('包 4：Finalize 期間伺服器退出（開之前再查一次沒有回應）→ 不開、紀錄一行說明；交易結果仍是成功', { skip: !win, timeout: 150000 }, async () => {
+  const L = scriptChangedLayout();
+  const r = await sim(L, `Use-Open
+$global:S.sync = [Action[ImtTray.VersionRef]]{ param($v) $global:S.running = $null }
+$A = New-Running '1.0.0'
+[void]$A.upd.ApplyStagedNow()
+$R = @{ results = @($global:S.results); opens = @($global:S.opens); msgs = @($global:S.msgs); log = @($global:S.log) }`);
+  assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+  assert.deepEqual(r.opens, []);
+  assert.ok(r.log.includes('health:1.1.0'), r.log.join(' '));
+  const lines = r.msgs.filter((m) => m.includes('伺服器現在沒有回應，不開設定頁'));
+  assert.deepEqual(lines, ['腳本有新版（0.15.49 → 0.15.50），但伺服器現在沒有回應，不開設定頁'], r.msgs.join('\n'));
+  assert.equal(exists(path.join(L.app, 'update.json')), false);
+});
+
+test('包 4：committed 寫完就被關掉（收尾之前）→ 重開由 Resume 補做收尾，不開設定頁', { skip: !win, timeout: 150000 }, async () => {
+  const L = scriptChangedLayout();
+  const r = await sim(L, `Use-Open
+$global:S.crash['committed'] = $true
+$A = New-Running '1.0.0'
+try { [void]$A.upd.ApplyStagedNow() } catch { }
+Kill-All
+$mid = (Get-Content -Raw (Join-Path $paths.App 'update.json') | ConvertFrom-Json).phase
+$res = Start-Launcher
+$R = @{ mid = $mid; u = ${R('$res')}; opens = @($global:S.opens); log = @($global:S.log); msgs = @($global:S.msgs) }`);
+  assert.equal(r.mid, 'committed', JSON.stringify(r));
+  assert.equal(r.u.outcome, 'NoTransaction');
+  assert.equal(r.u.start, true);
+  assert.deepEqual(r.opens, [], r.msgs.join('\n'));
+  assert.ok(!r.log.some((x) => x.startsWith('health:')), r.log.join(' '));
+  assert.equal(exists(path.join(L.app, 'update.json')), false, '收尾完成');
+  assert.deepEqual(listDir(path.join(L.app, 'versions')), ['1.0.0', '1.1.0']);
+});
+
+test('包 4：開設定頁丟例外（例如沒有預設瀏覽器）→ 紀錄一行、交易結果仍是 Committed、update.json 已刪', { skip: !win, timeout: 150000 }, async () => {
+  const L = scriptChangedLayout();
+  const r = await sim(L, `
+$global:S.open = [Action[string]]{ param($v) throw ('boom-open-' + $v) }
+$A = New-Running '1.0.0'
+[void]$A.upd.ApplyStagedNow()
+$R = @{ results = @($global:S.results); msgs = @($global:S.msgs); running = $global:S.running }`);
+  assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+  assert.equal(r.running, '1.1.0');
+  const line = r.msgs.filter((m) => m.startsWith('開設定頁出錯（更新照樣算成功）：'));
+  assert.equal(line.length, 1, r.msgs.join('\n'));
+  assert.match(line[0], /boom-open-0\.15\.50/);
+  assert.equal(exists(path.join(L.app, 'update.json')), false);
+});
+
+test('包 4：更新失敗回復（新版健康檢查沒過、停不掉新版、舊版讀不進設定、新版的圖示沒接手、套用前停不掉舊版）→ 都不開設定頁、也不查', { skip: !win, timeout: 240000 }, async () => {
+  const cases = {
+    unhealthy: { setup: "$global:S.unhealthy['1.1.0'] = $true", want: 'RolledBack' },
+    notRecovered: { setup: "$global:S.unhealthy['1.1.0'] = $true; $global:S.stopFails['1.1.0'] = $true", want: 'NotRecovered' },
+    needsRestore: { setup: "$global:S.unhealthy['1.1.0'] = $true; $global:S.cfgBad['1.0.0'] = $true", want: 'NeedsRestore' },
+    handoffTimeout: { setup: '$global:S.noLaunch = $true', want: 'RolledBack' },
+    aborted: { setup: "$global:S.stopFails['1.0.0'] = $true", want: 'Aborted' },
+  };
+  for (const [k, c] of Object.entries(cases)) {
+    const L = scriptChangedLayout();
+    const r = await sim(L, `Use-Open
+${c.setup}
+$A = New-Running '1.0.0'
+$a = $A.upd.ApplyStagedNow()
+$R = @{ a = [string]$a.Outcome; results = @($global:S.results); opens = @($global:S.opens); log = @($global:S.log) }`);
+    const outcomes = [r.a, ...r.results.map((x) => x.replace(/^.*:/, ''))];
+    assert.ok(outcomes.includes(c.want), `${k}：${JSON.stringify(r)}`);
+    assert.ok(!outcomes.includes('Committed'), `${k}：沒有走到 committed`);
+    assert.deepEqual(r.opens, [], `${k}：不開`);
+    assert.ok(!r.log.some((x) => x.startsWith('health:')), `${k}：${r.log.join(' ')}`);
+  }
+});
+
+test('包 4：讀不到更新前或新版附的腳本版本 → 保守不開，紀錄一行（不拿程式版本代替）', { skip: !win, timeout: 150000 }, async () => {
+  for (const [side, want] of [['from', '讀不到更新前附的腳本版本，不開設定頁'], ['to', '讀不到新版附的腳本版本，不開設定頁']]) {
+    const L = layout({ versions: ['1.0.0', '1.1.0'] });   // 程式版本不同（1.0.0 → 1.1.0）
+    if (side === 'from') scriptRelease(L, '1.1.0', scriptTo('0.15.50'));
+    else scriptRelease(L, '1.0.0', SCRIPT_FROM);
+    stagedTxn(L);
+    const r = await sim(L, `Use-Open
+$A = New-Running '1.0.0'
+[void]$A.upd.ApplyStagedNow()
+$R = @{ results = @($global:S.results); opens = @($global:S.opens); msgs = @($global:S.msgs) }`);
+    assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+    assert.deepEqual(r.opens, [], side);
+    assert.deepEqual(r.msgs.filter((m) => m.startsWith('讀不到')), [want], r.msgs.join('\n'));
+  }
+});
+
+test('包 4：ForSupervisor 的預設實作：測試模式沒注入 OpenBrowser → 只記紀錄、不開瀏覽器；注入 OpenBrowser → 收到 SettingsUrl；git clone（沒有 launch.vbs）→ OpenSettings 不設；ServerHealthy 看 Supervisor 的狀態', { skip: !win, timeout: 150000 }, async () => {
+  const d = fs.mkdtempSync(path.join(root, 'os-'));
+  const out = path.join(d, 'out.json');
+  await ps(`
+$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${d}', '${path.join(d, 'l.log')}')
+$msgs = New-Object System.Collections.ArrayList
+$urls = New-Object System.Collections.ArrayList
+# 測試模式（帶了測試來源）、沒注入 OpenBrowser
+$t = [ImtTray.UpdateHost]::ForSupervisor($sup, $null, '${path.join(d, 'launch.vbs')}', '${process.execPath}', ' -UpdateTest')
+$t.Log = [Action[string]]{ param($m) [void]$msgs.Add($m) }
+$t.OpenSettings.Invoke('0.15.50')
+# 注入 OpenBrowser（不是測試模式也一樣交給它，不開真的瀏覽器）
+$p = [ImtTray.UpdateHost]::ForSupervisor($sup, $null, '${path.join(d, 'launch.vbs')}', '${process.execPath}')
+$p.Log = [Action[string]]{ param($m) [void]$msgs.Add($m) }
+$p.OpenBrowser = [Action[string]]{ param($u) [void]$urls.Add($u) }
+$p.OpenSettings.Invoke('0.15.50')
+$g1 = [ImtTray.UpdateHost]::ForSupervisor($sup, $null, $null, '${process.execPath}')
+$g2 = [ImtTray.UpdateHost]::ForSupervisor($sup, $null, '', '${process.execPath}', ' -UpdateTest')
+$R = @{ tTest = $t.TestMode; pTest = $p.TestMode; msgs = @($msgs); urls = @($urls); g1 = ($null -eq $g1.OpenSettings); g2 = ($null -eq $g2.OpenSettings)
+  healthSet = ($null -ne $g1.ServerHealthy); healthNotRunning = $t.ServerHealthy.Invoke(); url = [ImtTray.UpdateHost]::SettingsUrl(9123) }
+[IO.File]::WriteAllText('${out}', ($R | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))`);
+  const r = readJson(out);
+  assert.equal(r.tTest, true);
+  assert.equal(r.pTest, false);
+  assert.deepEqual(r.msgs, [
+    '測試模式：不開真的瀏覽器（本來要開 http://127.0.0.1:8787/settings#start）',
+    '已交給注入的開頁動作：http://127.0.0.1:8787/settings#start',
+  ], '伺服器沒啟動過：連接埠是預設的 8787（Snap().Port）');
+  assert.deepEqual(r.urls, ['http://127.0.0.1:8787/settings#start']);
+  assert.equal(r.g1, true, 'git clone（launcher 是 null）：不設');
+  assert.equal(r.g2, true, 'launcher 是空字串：不設');
+  assert.equal(r.healthSet, true);
+  assert.equal(r.healthNotRunning, false, '伺服器沒在跑 → 沒有回應');
+  assert.equal(r.url, 'http://127.0.0.1:9123/settings#start');
+});
+
+test('包 4：真的 Supervisor＋ForSupervisor 的預設接線（測試模式、注入 OpenBrowser）：自訂連接埠的更新成功、腳本有變 → 開一次 http://127.0.0.1:<設定的連接埠>/settings#start；腳本沒變 → 不開', { skip: !win, timeout: 300000 }, async () => {
+  for (const [toScript, opened] of [['0.15.50', true], ['0.15.49', false]]) {
+    const port = await freePort();
+    const token = 'tok-open-settings';
+    const local = fs.mkdtempSync(path.join(root, 'ro-'));
+    const app = path.join(local, 'imt-lite', 'app');
+    const data = path.join(local, 'imt-lite', 'data');
+    fakeVersion(path.join(app, 'versions', '1.0.0'), '1.0.0', { port, token, userscript: '0.15.49' });
+    fakeVersion(path.join(app, 'versions', '1.1.0'), '1.1.0', { port, token, userscript: toScript });
+    fs.writeFileSync(path.join(app, 'current.json'), JSON.stringify({ version: '1.0.0', dir: '1.0.0' }));
+    fs.writeFileSync(path.join(app, 'launch.vbs'), "' launch\n");
+    write(data, 'config.json', JSON.stringify({ port, token }));
+    stagedTxn({ base: local, app, data });
+    const out = path.join(local, 'out.json');
+    await ps(`
+$env:LOCALAPPDATA = '${local}'
+$paths = [ImtTray.UpdatePaths]::For('${app}', '${data}')
+$global:urls = New-Object System.Collections.ArrayList
+function New-Real([string]$dir, [int]$procId) {
+  $sup = New-Object ImtTray.Supervisor('${process.execPath}', (Join-Path '${app}\\versions' $dir), (Join-Path '${local}' "l-$dir-$procId.log"))
+  # 帶 launch.vbs（安裝版的接線）＋測試來源（測試模式）；開瀏覽器換成只記錄
+  $h = [ImtTray.UpdateHost]::ForSupervisor($sup, $null, '${path.join(app, 'launch.vbs')}', '${process.execPath}', ' -UpdateTest')
+  $h.TestMode = $true
+  $h.OpenBrowser = [Action[string]]{ param($u) [void]$global:urls.Add($u) }
+  $h.Pid = $procId; $h.HandoffTimeoutMs = 5000; $h.LockWaitMs = 5000; $h.PollMs = 50
+  $h.AcquireInstance = [Func[int,bool]]{ param($ms) $true }
+  $h.ReleaseInstance = [Action]{ }
+  return @{ sup = $sup; host = $h }
+}
+$global:sups = New-Object System.Collections.ArrayList
+$A = New-Real '1.0.0' 1
+[void]$global:sups.Add($A.sup)
+[void]$A.sup.Start()
+$t0 = Get-Date; while ([string]$A.sup.Snap().State -ne 'Running' -and ((Get-Date) - $t0).TotalSeconds -lt 20) { Start-Sleep -Milliseconds 100 }
+$global:pidN = 10
+$launch = [Action]{
+  $cur = Get-Content -Raw (Join-Path '${app}' 'current.json') | ConvertFrom-Json
+  $global:pidN++
+  $X = New-Real $cur.dir $global:pidN
+  [void]$global:sups.Add($X.sup)
+  $X.host.LaunchResume = $launch
+  $u = New-Object ImtTray.Updater($paths, $cur.dir, $X.host)
+  $r = $u.Resume($true, $false)
+  [void]$global:res.Add($cur.dir + ':' + [string]$r.Outcome)
+}
+$global:res = New-Object System.Collections.ArrayList
+$A.host.LaunchResume = $launch
+$a = (New-Object ImtTray.Updater($paths, '1.0.0', $A.host)).ApplyStagedNow()
+$tails = @($global:sups | ForEach-Object { ($_.Snap().Tail -join '|') }) -join '#'
+foreach ($s in $global:sups) { $s.Stop() }
+[IO.File]::WriteAllText('${out}', (@{ a = [string]$a.Outcome; res = @($global:res); urls = @($global:urls); tails = $tails } | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))`, { timeoutMs: 240000 });
+    const r = readJson(out);
+    assert.equal(r.a, 'HandedOff', JSON.stringify(r));
+    assert.deepEqual(r.res, ['1.1.0:Committed'], r.tails);
+    if (opened) {
+      assert.deepEqual(r.urls, [`http://127.0.0.1:${port}/settings#start`], r.tails);
+      assert.match(r.tails, /\[更新\] 腳本有新版（0\.15\.49 → 0\.15\.50），開設定頁/);
+      assert.match(r.tails, /\[更新\] 已交給注入的開頁動作：/);
+    } else {
+      assert.deepEqual(r.urls, [], r.tails);
+    }
+    assert.match(r.tails, /測試模式：沒有指定暫存的開始功能表位置與登錄路徑|找不到 .*register\.ps1/, '同步登記也沒碰真的系統位置');
+    assert.equal(exists(path.join(app, 'update.json')), false);
+  }
 });
 
 // ---------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 'use strict';
-// 按兩下用的 install.cmd、uninstall.cmd：轉交給同資料夾的 install.ps1／uninstall.ps1，跑完停住（pause）、結束代碼照 PowerShell 的。
-// 一律用 cmd.exe 實際執行、標準輸入接 NUL（pause 不會卡住）、LOCALAPPDATA 指到暫存資料夾、捷徑放暫存資料夾（-StartMenuDir）、
+// 按兩下用的 install.cmd、uninstall.cmd：轉交給同資料夾的 install.ps1／uninstall.ps1，結束代碼照 PowerShell 的；
+// 成功（0）時倒數 5 秒自己關（timeout；輸入被導向時它立刻失敗，要安靜、不改結束代碼），失敗時停住（pause）。
+// 一律用 cmd.exe 實際執行、標準輸入接 NUL（pause、timeout 不會卡住）、LOCALAPPDATA 指到暫存資料夾、捷徑放暫存資料夾（-StartMenuDir）、
 // 安裝一律 -NoStart、移除一律帶假的開機啟動項登錄路徑（-RunKey）、解除安裝登記一律寫到 HKCU:\Software\imt-lite-test-<隨機>\…
 // （-UninstallKey；每個暫存的 LOCALAPPDATA 一個，測試結束整個刪掉）；不下載任何東西（PATH 上有夠新的 node）。
 const test = require('node:test');
@@ -23,6 +24,18 @@ const MENU_REMOVE = '移除 imt-lite.lnk';
 const UNZIP_HINT = '請先把 zip 全部解壓縮，再到解出來的資料夾按兩下';
 // cmd 讀不到已經刪掉的批次檔時的訊息（英文、繁中、日文介面）
 const BATCH_GONE = /batch file cannot be found|找不到批次檔|バッチ ファイルが見つかりません/i;
+// pause 的提示（英文、繁中、日文介面）。結尾一定帶「 . . .」（中間有空白的三個點）：日文的 timeout 倒數也有「続行するには何かキーを押してください」，
+// 但結尾是「...」，所以比對到結尾才不會把倒數誤認成 pause
+const PAUSE_PROMPT = /(Press any key to continue|請按任意鍵繼續|続行するには何かキーを押してください) \. \. \./;
+// timeout 在輸入被導向（測試一律接 NUL）時的錯誤（英文、繁中、日文介面），以及 PATH 上 Git 的 Unix timeout 或假的 timeout 被叫到時的輸出。
+// 倒數本身的文字（例如繁中的「等候 5 秒後，請按任何一個鍵繼續 ...」）只有接真的主控台輸入才會出現，NUL 輸入下永遠看不到，所以這裡不比對；
+// 「倒數有沒有真的執行」改由靜態檢查（兩個 .cmd 都用完整路徑叫系統的 timeout.exe）與手動開視窗實測把關
+const TIMEOUT_TRACE = /Input redirection is not supported|不支援輸入重新導向|入力のリダイレクトはサポートされていません|timeout: |FAKE-TIMEOUT/i;
+// 成功時倒數用的那一段（兩個 .cmd 一字不差）
+const TIMEOUT_CALL = '"%SystemRoot%\\System32\\timeout.exe" /t 5';
+// install.ps1／register.ps1 遇到「設定 → 應用程式」裡已經有別的安裝的同名登記時印的說明；uninstall.ps1 遇到不是這個安裝的捷徑時印的說明
+const REG_CONFLICT = '已經有另一個同名的項目';
+const LINK_NOT_OURS = /捷徑不是指向這個安裝，不刪|讀不到捷徑的內容，不刪/;
 
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-install-cmd-test-')); });
@@ -45,7 +58,8 @@ function write(base, rel, content) {
 
 // 用 cmd.exe /d /s /c "<"批次檔" 參數…>" 執行（/s：只拿掉最外層那一對引號，路徑與參數各自的引號原樣保留）。
 // local：這次的 LOCALAPPDATA，一定要在暫存資料夾裡（絕不碰真的 %LOCALAPPDATA%）。pre：在批次檔之前先跑的指令（例如 chcp 950）
-function runCmd(file, args, { local, cwd, pre, timeout = 180000 } = {}) {
+// envExtra：額外的環境變數（例如在 PATH 最前面放一個假的 timeout）
+function runCmd(file, args, { local, cwd, pre, envExtra = {}, timeout = 180000 } = {}) {
   assert.ok(local && path.resolve(local).startsWith(root + path.sep), `LOCALAPPDATA 必須在暫存資料夾裡：${local}`);
   const q = (s) => (/[\s&()^!%,;=]/.test(s) || s === '' ? `"${s}"` : s);
   const inner = [`"${file}"`, ...args.map(q)].join(' ');
@@ -53,7 +67,7 @@ function runCmd(file, args, { local, cwd, pre, timeout = 180000 } = {}) {
   return new Promise((resolve) => {
     const child = spawn('cmd.exe', [line], {
       windowsVerbatimArguments: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: baseEnv({ LOCALAPPDATA: local }), cwd: cwd || root,
+      env: baseEnv({ ...envExtra, LOCALAPPDATA: local }), cwd: cwd || root,
     });
     const out = [];
     const err = [];
@@ -124,6 +138,18 @@ function assertInstalled(L, version, files) {
   assert.ok(fs.existsSync(path.join(L.sm, 'imt-lite', 'imt-lite.lnk')), '啟動捷徑在暫存的開始功能表資料夾');
   assert.ok(fs.existsSync(path.join(L.sm, 'imt-lite', MENU_REMOVE)), '移除捷徑在暫存的開始功能表資料夾');
   assert.ok(fs.existsSync(path.join(L.app, 'uninstall.cmd')) && fs.existsSync(path.join(L.app, 'uninstall.ps1')), '固定移除入口');
+}
+
+// 成功（結束代碼 0）：走 timeout 倒數，不停住；輸入是 NUL 時 timeout 立刻失敗，但不能留下任何訊息
+function assertAutoClose(r, label = '') {
+  assert.doesNotMatch(r.stdout + r.stderr, PAUSE_PROMPT, `${label}成功時不停在「按任意鍵」：${r.stdout}`);
+  assert.doesNotMatch(r.stdout + r.stderr, TIMEOUT_TRACE, `${label}沒有 timeout 的錯誤訊息：${r.stdout}${r.stderr}`);
+}
+
+// 失敗（結束代碼非 0）：停住（pause 的提示），不倒數
+function assertWaits(r, label = '') {
+  assert.match(r.stdout, PAUSE_PROMPT, `${label}失敗時停住讓人看說明：${r.stdout}`);
+  assert.doesNotMatch(r.stdout + r.stderr, TIMEOUT_TRACE, `${label}失敗時不倒數：${r.stdout}${r.stderr}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -199,7 +225,7 @@ test('install.cmd：在解壓縮的資料夾按兩下（目前目錄＝那個資
   const r = await installCmd(dir, L, { cwd: dir });
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assertInstalled(L, '1.2.3', files);
-  assert.match(r.stdout, /Press any key|請按任意鍵|続行するには何かキーを押してください/, '跑完有 pause');
+  assertAutoClose(r);
 });
 
 test('路徑有空白、中文、& 與 ! 時也對：install.cmd 從別的資料夾用完整路徑執行；再到已安裝的資料夾（LOCALAPPDATA 的路徑也有這些字元）執行 uninstall.cmd', { skip: !win, timeout: 240000 }, async () => {
@@ -213,10 +239,12 @@ test('路徑有空白、中文、& 與 ! 時也對：install.cmd 從別的資料
   const r = await installCmd(dir, L, { cwd: root });
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assertInstalled(L, '1.2.3', files);
+  assertAutoClose(r, 'install.cmd：');
   const vdir = path.join(L.app, 'versions', '1.2.3');
   const u = await runCmd(path.join(vdir, 'uninstall.cmd'), uninstallArgs(L), { local: L.local, cwd: vdir });
   assert.equal(u.code, 0, u.stdout + u.stderr);
   assert.doesNotMatch(u.stdout + u.stderr, BATCH_GONE);
+  assertAutoClose(u, 'uninstall.cmd：');
   assert.equal(fs.existsSync(path.join(L.local, 'imt-lite')), false);
   assert.deepEqual(fs.readdirSync(L.sm), [], '捷徑與 imt-lite 資料夾刪掉');
   assert.equal(await regGet(L.key), null, '登記刪掉');
@@ -236,7 +264,7 @@ test('uninstall.cmd：解壓縮的資料夾已經刪掉、到已安裝的 versio
   assert.deepEqual(fs.readdirSync(L.sm), [], '捷徑與 imt-lite 資料夾刪掉');
   assert.equal(await regGet(L.key), null, '登記刪掉');
   assert.ok(fs.existsSync(path.join(L.local, 'imt-lite', 'data', 'config.json')), '-Data keep：設定保留');
-  assert.match(r.stdout, /Press any key|請按任意鍵|続行するには何かキーを押してください/, '跑完有 pause');
+  assertAutoClose(r);
 });
 
 test('uninstall.cmd：在解壓縮的資料夾執行也能移除（結束代碼 0、app\\ 刪乾淨，解壓縮的資料夾不動）', { skip: !win, timeout: 180000 }, async () => {
@@ -248,13 +276,29 @@ test('uninstall.cmd：在解壓縮的資料夾執行也能移除（結束代碼 
   assert.doesNotMatch(r.stdout + r.stderr, BATCH_GONE);
   assert.equal(fs.existsSync(path.join(L.local, 'imt-lite')), false);
   assert.ok(fs.existsSync(path.join(dir, 'uninstall.ps1')));
+  assertAutoClose(r);
+});
+
+test('成功時的倒數用系統內建的 timeout（完整路徑）：PATH 最前面與目前資料夾都放一個假的 timeout，install.cmd、uninstall.cmd 都不會叫到它，結束代碼 0、沒有任何 timeout 訊息', { skip: !win, timeout: 240000 }, async () => {
+  const fake = fs.mkdtempSync(path.join(root, 'fake-timeout-'));
+  for (const n of ['timeout.cmd', 'timeout.bat']) fs.writeFileSync(path.join(fake, n), '@echo FAKE-TIMEOUT\r\n@exit /b 7\r\n');
+  const envExtra = { PATH: `${fake};${process.env.PATH}` };
+  const { dir } = fakeRelease('1.2.3');
+  const L = newLocal();
+  const i = await installCmd(dir, L, { cwd: fake, envExtra });
+  assert.equal(i.code, 0, i.stdout + i.stderr);
+  assertAutoClose(i, 'install.cmd：');
+  const u = await runCmd(path.join(dir, 'uninstall.cmd'), uninstallArgs(L), { local: L.local, cwd: fake, envExtra });
+  assert.equal(u.code, 0, u.stdout + u.stderr);
+  assertAutoClose(u, 'uninstall.cmd：');
+  assert.equal(fs.existsSync(path.join(L.local, 'imt-lite')), false);
 });
 
 // ---------------------------------------------------------------------------
 // 結束代碼照 PowerShell 的
 // ---------------------------------------------------------------------------
 
-test('結束代碼傳回來：更新鎖被佔住時 install.cmd 與（已安裝位置的）uninstall.cmd 都回 2、不動檔；來源不完整時 install.cmd 回 1', { skip: !win, timeout: 240000 }, async () => {
+test('結束代碼傳回來、失敗時停住不倒數：更新鎖被佔住時 install.cmd 與（已安裝位置的）uninstall.cmd 都回 2、不動檔；來源不完整時 install.cmd 回 1', { skip: !win, timeout: 240000 }, async () => {
   const { dir } = fakeRelease('1.2.3');
   const L = newLocal();
   assert.equal((await installCmd(dir, L, { cwd: dir })).code, 0);
@@ -263,9 +307,11 @@ test('結束代碼傳回來：更新鎖被佔住時 install.cmd 與（已安裝�
   try {
     const i = await installCmd(dir, L, { cwd: dir });
     assert.equal(i.code, 2, i.stdout + i.stderr);
+    assertWaits(i, 'install.cmd：');
     const u = await runCmd(path.join(vdir, 'uninstall.cmd'), uninstallArgs(L), { local: L.local, cwd: vdir });
     assert.equal(u.code, 2, u.stdout + u.stderr);
     assert.doesNotMatch(u.stdout + u.stderr, BATCH_GONE);
+    assertWaits(u, 'uninstall.cmd：');
     assert.ok(fs.existsSync(path.join(vdir, 'uninstall.cmd')), '拿不到鎖：什麼都不刪');
     assert.ok(fs.existsSync(path.join(L.app, 'current.json')));
   } finally { fs.closeSync(fd); }
@@ -275,6 +321,7 @@ test('結束代碼傳回來：更新鎖被佔住時 install.cmd 與（已安裝�
   const L2 = newLocal();
   const b = await installCmd(broken.dir, L2, { cwd: broken.dir });
   assert.equal(b.code, 1, b.stdout + b.stderr);
+  assertWaits(b, '來源不完整：');
   assert.equal(fs.existsSync(path.join(L2.app, 'current.json')), false);
 });
 
@@ -298,6 +345,7 @@ test('從固定移除入口移除（app\\uninstall.cmd -Yes …）：路徑含�
     const u = await runCmd(path.join(L.app, 'uninstall.cmd'), ['-Yes', ...uninstallArgs(L)], { local: L.local, cwd: L.local });
     assert.equal(u.code, 0, `${name}: ${u.stdout}${u.stderr}`);
     assert.doesNotMatch(u.stdout + u.stderr, BATCH_GONE, name);
+    assertAutoClose(u, `${name}：`);
     assert.equal(fs.existsSync(path.join(L.local, 'imt-lite')), false, `${name}：app\\ 整個不見`);
     assert.deepEqual(fs.readdirSync(L.sm), [], `${name}：捷徑與 imt-lite 資料夾刪掉`);
     assert.equal(await regGet(L.key), null, `${name}：登記刪掉`);
@@ -328,6 +376,7 @@ test('登記的 UninstallString（和「移除 imt-lite」捷徑同一個命令�
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.ok(r.stdout.includes('沒有移除'), r.stdout);
   assert.doesNotMatch(r.stdout + r.stderr, BATCH_GONE);
+  assertAutoClose(r, '不移除（結束代碼 0）：');
   assert.ok(fs.existsSync(path.join(L.app, 'current.json')), 'app\\ 還在');
   assert.ok(fs.existsSync(path.join(L.sm, 'imt-lite', MENU_REMOVE)), '捷徑還在');
   assert.ok(await regGet(L.key), '登記還在');
@@ -343,10 +392,119 @@ test('從固定移除入口移除、拿不到更新鎖 → 結束代碼 2、什�
     const u = await runCmd(path.join(L.app, 'uninstall.cmd'), ['-Yes', ...uninstallArgs(L)], { local: L.local, cwd: L.local });
     assert.equal(u.code, 2, u.stdout + u.stderr);
     assert.doesNotMatch(u.stdout + u.stderr, BATCH_GONE);
+    assertWaits(u);
     for (const f of ['uninstall.cmd', 'uninstall.ps1', 'current.json', 'launch.vbs']) assert.ok(fs.existsSync(path.join(L.app, f)), f);
     assert.deepEqual(fs.readdirSync(path.join(L.sm, 'imt-lite')).sort(), ['imt-lite.lnk', MENU_REMOVE].sort());
     assert.deepEqual(await regGet(L.key), regBefore);
   } finally { fs.closeSync(fd); }
+});
+
+// ---------------------------------------------------------------------------
+// 做完了但有需要使用者看的訊息（結束代碼 0 但印了警告）：從 .cmd 執行時 ps1 回 10，.cmd 停住、對外交出 0；直接執行 ps1 結束代碼不變
+// ---------------------------------------------------------------------------
+
+function runPs1(file, args, L, envExtra = {}) {
+  assert.ok(L.local && path.resolve(L.local).startsWith(root + path.sep), `LOCALAPPDATA 必須在暫存資料夾裡：${L.local}`);
+  return new Promise((resolve) => {
+    const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file, ...args], {
+      windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: baseEnv({ ...envExtra, LOCALAPPDATA: L.local }), cwd: root,
+    });
+    const out = [];
+    child.stdout.on('data', (b) => out.push(b));
+    child.stderr.on('data', (b) => out.push(b));
+    child.on('close', (code) => resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: '' }));
+  });
+}
+
+// 在測試用的登錄位置先放一筆別的安裝的登記（InstallLocation 指向別處）：安裝時登記會衝突、不覆寫，安裝照樣算完成
+function seedForeignRegistration(key) {
+  assertTestKey(key);
+  const k = key.replace(/^HKCU:\\/, 'HKCU\\');
+  execFileSync('reg.exe', ['add', k, '/v', 'DisplayName', '/d', 'someone else', '/f'], { stdio: 'ignore', windowsHide: true });
+  execFileSync('reg.exe', ['add', k, '/v', 'InstallLocation', '/d', 'C:\\Somewhere\\Else\\app', '/f'], { stdio: 'ignore', windowsHide: true });
+}
+
+// 在暫存的開始功能表資料夾放一個舊位置的同名捷徑（指向別處）：移除時不刪它、說明一句，移除照樣算完成
+function seedForeignShortcut(sm) {
+  assert.ok(path.resolve(sm).startsWith(root + path.sep), sm);
+  const lnk = path.join(sm, 'imt-lite.lnk');
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    `$l = (New-Object -ComObject WScript.Shell).CreateShortcut('${lnk}'); $l.TargetPath = "$env:SystemRoot\\System32\\notepad.exe"; $l.Arguments = '"C:\\Somewhere\\Else\\launch.vbs"'; $l.Save()`], { windowsHide: true });
+  assert.ok(fs.existsSync(lnk));
+  return lnk;
+}
+
+test('安裝成功但有警告（「設定 → 應用程式」已經有別的安裝的同名登記）：經 install.cmd → 印出衝突說明、停住（pause）、cmd 結束代碼 0；直接跑 install.ps1 → 結束代碼 0；直接跑但帶 IMT_FROM_CMD=1 → 10', { skip: !win, timeout: 300000 }, async () => {
+  const { dir } = fakeRelease('1.2.3');
+  const L = newLocal();
+  seedForeignRegistration(L.key);
+  const r = await installCmd(dir, L, { cwd: dir });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.ok(r.stdout.includes(REG_CONFLICT), r.stdout);
+  assertWaits(r, '有警告：');
+  assert.ok(fs.existsSync(path.join(L.app, 'current.json')), '安裝本身完成');
+
+  for (const [envExtra, want] of [[{}, 0], [{ IMT_FROM_CMD: '1' }, 10]]) {
+    const L2 = newLocal();
+    seedForeignRegistration(L2.key);
+    const d = await runPs1(path.join(dir, 'install.ps1'), ['-NoStart', '-StartMenuDir', L2.sm, '-UninstallKey', L2.key], L2, envExtra);
+    assert.equal(d.code, want, `${JSON.stringify(envExtra)}: ${d.stdout}`);
+    assert.ok(d.stdout.includes(REG_CONFLICT), d.stdout);
+  }
+});
+
+test('移除成功但有警告（開始功能表舊位置有一個不是這個安裝的同名捷徑）：版本資料夾的 uninstall.cmd、固定移除入口 app\\uninstall.cmd -Yes 都停住（pause）、結束代碼 0；直接跑 uninstall.ps1 → 結束代碼 0', { skip: !win, timeout: 300000 }, async () => {
+  const { dir } = fakeRelease('1.2.3');
+  for (const via of ['versions', 'entry', 'direct']) {
+    const L = newLocal();
+    assert.equal((await installCmd(dir, L, { cwd: dir })).code, 0, via);
+    const lnk = seedForeignShortcut(L.sm);
+    const vdir = path.join(L.app, 'versions', '1.2.3');
+    let r;
+    if (via === 'versions') r = await runCmd(path.join(vdir, 'uninstall.cmd'), uninstallArgs(L), { local: L.local, cwd: vdir });
+    else if (via === 'entry') r = await runCmd(path.join(L.app, 'uninstall.cmd'), ['-Yes', ...uninstallArgs(L)], { local: L.local, cwd: L.local });
+    else r = await runPs1(path.join(vdir, 'uninstall.ps1'), uninstallArgs(L), L);
+    assert.equal(r.code, 0, `${via}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, LINK_NOT_OURS, via);
+    assert.doesNotMatch(r.stdout + r.stderr, BATCH_GONE, via);
+    if (via !== 'direct') assertWaits(r, `${via}：`);
+    assert.equal(fs.existsSync(path.join(L.local, 'imt-lite')), false, `${via}：移除本身完成`);
+    assert.ok(fs.existsSync(lnk), `${via}：別人的捷徑不動`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 倒數真的會執行（靜態）、各種結束代碼的對應（假的 ps1）
+// ---------------------------------------------------------------------------
+
+test('兩個 .cmd 成功時都用完整路徑叫系統的 timeout.exe 倒數 5 秒（一字不差），而且這台的 %SystemRoot%\\System32\\timeout.exe 存在', () => {
+  for (const f of [INSTALL_CMD, UNINSTALL_CMD]) {
+    const text = fs.readFileSync(f, 'utf8');
+    assert.ok(text.includes(TIMEOUT_CALL), `${f} 要有 ${TIMEOUT_CALL}`);
+    assert.ok(text.includes('set "IMT_FROM_CMD=1"'), `${f} 要在呼叫 PowerShell 前設 IMT_FROM_CMD=1`);
+  }
+  if (win) assert.ok(fs.existsSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'timeout.exe')), 'timeout.exe');
+});
+
+test('結束代碼對應（旁邊放只有 exit 的假 ps1）：-5 → 停住、原樣傳回；10（只有 .cmd 設了 IMT_FROM_CMD=1 才回）→ 停住、交出 0；11 → 停住、交出 11；0 → 不停住、交出 0', { skip: !win, timeout: 120000 }, async () => {
+  const L = newLocal();
+  for (const name of ['install', 'uninstall']) {
+    for (const [script, want] of [
+      ['exit -5', 4294967291],
+      ["if ($env:IMT_FROM_CMD -eq '1') { exit 10 } else { exit 99 }", 0],
+      ['exit 11', 11],
+      ["if ($env:IMT_FROM_CMD -eq '1') { exit 0 } else { exit 99 }", 0],
+    ]) {
+      const d = fs.mkdtempSync(path.join(root, 'fake-ps1-'));
+      fs.copyFileSync(path.join(IMT, `${name}.cmd`), path.join(d, `${name}.cmd`));
+      fs.writeFileSync(path.join(d, `${name}.ps1`), `${script}\r\n`);
+      const r = await runCmd(path.join(d, `${name}.cmd`), [], { local: L.local, cwd: d });
+      const label = `${name}.cmd / ${script}：`;
+      assert.equal(r.code, want, label + r.stdout + r.stderr);
+      assert.doesNotMatch(r.stdout + r.stderr, BATCH_GONE, label);
+      if (script.includes('exit 0')) assertAutoClose(r, label); else assertWaits(r, label);
+    }
+  }
 });
 
 // 最後檢查（只讀）：真的 HKCU\…\Uninstall\imt-lite（若存在）與真的開始功能表的 imt-lite 捷徑都不是指向測試的暫存資料夾

@@ -335,6 +335,14 @@ namespace ImtTray
             return null;
         }
 
+        // 程式（發佈）版本（plans/imt-lite-version-split.md 包 3）：程式目錄的 release.json 是檔案 → 公開版，讀它的 version；
+        // 不是（git clone）→ 讀 package.json 的 version。不合 x.y.z、讀不到都回 null，不退回腳本的 @version。
+        // 規則和伺服器的 readCurrentVersion() 相同（release.json 在但無效 → null，不改讀 package.json）
+        public string AppVersion()
+        {
+            return UpdateLogic.ReadAppVersion(serverDir, File.Exists(Path.Combine(serverDir, "release.json")));
+        }
+
         static bool PortInUse(int p)
         {
             try
@@ -813,6 +821,8 @@ namespace ImtTray
     // 測試：UpdateHost 的每個委派（停／啟動伺服器、--check-config、單一實例、launch.vbs、每一步的中斷點）都可以換掉（test/tray-update.test.js）。
     // committed 收尾（Finalize）時把開始功能表、固定移除入口、Windows 的登記同步成新版（UpdateHost.SyncRegistration → 新版的 register.ps1；
     // plans/imt-lite-startmenu-register.md 包 2）：失敗只記紀錄、不影響交易結果；回復不同步（登記只在確定成功時才改）。
+    // 這次交易走到 committed、Finalize 返回之後，新版附的腳本版本和更新前不同、而且伺服器還有回應 → 開設定頁（UpdateHost.OpenSettings；
+    // plans/imt-lite-version-split.md 包 4）。Finalize 本身不開：committed 後中斷、重開補做收尾時不開。
 
     public class UpdateError : Exception
     {
@@ -1013,6 +1023,71 @@ namespace ImtTray
             if (v is long) return (long)v;
             if (v is decimal) { decimal m = (decimal)v; if (m == decimal.Truncate(m)) return (long)m; }
             return null;
+        }
+
+        // ---- 程式版本與腳本版本（plans/imt-lite-version-split.md 包 3、包 4）：兩個各自獨立，不互相代替 ----
+
+        // 程式（發佈）版本：isRelease → dir\release.json 的 version；否則 dir\package.json 的 version。不是 x.y.z、讀不到 → null
+        public static string ReadAppVersion(string dir, bool isRelease)
+        {
+            try
+            {
+                string v = Str(ReadJsonFile(Path.Combine(dir, isRelease ? "release.json" : "package.json")), "version");
+                return IsVersion(v) ? v : null;
+            }
+            catch { return null; }
+        }
+
+        // 瀏覽器腳本標頭（// ==UserScript== … // ==/UserScript==）裡第一個 @version（和 server.js 的 parseUserscriptVersion 同樣的找法），
+        // 不是 x.y.z、沒有標頭、讀不到 → null
+        static readonly System.Text.RegularExpressions.Regex HeaderStartRe = new System.Text.RegularExpressions.Regex(@"^//[ \t]*==UserScript==[ \t]*$");
+        static readonly System.Text.RegularExpressions.Regex HeaderEndRe = new System.Text.RegularExpressions.Regex(@"^//[ \t]*==/UserScript==");
+        static readonly System.Text.RegularExpressions.Regex HeaderVersionRe = new System.Text.RegularExpressions.Regex(@"^//[ \t]*@version[ \t]+([0-9A-Za-z][0-9A-Za-z.+-]{0,63})[ \t]*$");
+
+        public static string ReadScriptVersionFromFile(string userscriptPath)
+        {
+            try
+            {
+                using (StreamReader r = new StreamReader(userscriptPath, Encoding.UTF8))
+                {
+                    bool inHeader = false;
+                    for (int i = 0; i < 500; i++)
+                    {
+                        string line = r.ReadLine();
+                        if (line == null) break;
+                        if (!inHeader) { inHeader = HeaderStartRe.IsMatch(line); continue; }
+                        if (HeaderEndRe.IsMatch(line)) break;
+                        System.Text.RegularExpressions.Match m = HeaderVersionRe.Match(line);
+                        if (m.Success) return IsVersion(m.Groups[1].Value) ? m.Groups[1].Value : null;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        // 某個版本資料夾附的腳本版本：先看 dir\release.json 的 scriptVersion（新的打包才有）；沒有或不是 x.y.z
+        // → dir\userscript\translate.user.js 標頭的 @version（舊版的 release.json 沒有這個欄位，每一版的 zip 都有這個檔）；都不行 → null
+        public static string ReadScriptVersionFromDir(string dir)
+        {
+            try
+            {
+                string v = Str(ReadJsonFile(Path.Combine(dir, "release.json")), "scriptVersion");
+                if (IsVersion(v)) return v;
+            }
+            catch { }
+            return ReadScriptVersionFromFile(Path.Combine(Path.Combine(dir, "userscript"), "translate.user.js"));
+        }
+
+        // 兩邊都讀得到合法的 x.y.z 而且不同才算有變；任一邊讀不到 → false（保守：不開設定頁）
+        public static bool ScriptVersionChanged(string fromDir, string toDir)
+        {
+            return ScriptVersionsDiffer(ReadScriptVersionFromDir(fromDir), ReadScriptVersionFromDir(toDir));
+        }
+
+        internal static bool ScriptVersionsDiffer(string a, string b)
+        {
+            return IsVersion(a) && IsVersion(b) && CompareVersions(a, b) != 0;
         }
     }
 
@@ -1604,6 +1679,16 @@ namespace ImtTray
         public string RegisterStartMenuDir;      // 只給測試用：register.ps1 的 -StartMenuDir（沒給＝不帶，register.ps1 用真的「程式集」）
         public string RegisterUninstallKey;      // 只給測試用：register.ps1 的 -UninstallKey（沒給＝不帶，register.ps1 用真的解除安裝登記）
         public const string TestKeyPrefix = "HKCU:\\Software\\imt-lite-test-";
+        // 更新成功而且新版附的腳本版本和更新前不同時開設定頁（plans/imt-lite-version-split.md 包 4；只有 Updater.Forward 在 Finalize 返回後呼叫）：
+        // ServerHealthy＝伺服器現在有沒有回應（只看狀態，不啟動任何東西；null＝沒辦法確認 → 不開）；
+        // OpenSettings＝開設定頁（參數＝新版的腳本版本；null＝不開：git clone 的圖示、模擬的啟動器）；
+        // OpenBrowser＝只給測試用：換掉真的開瀏覽器（參數＝網址）。測試模式（TestMode）沒注入 OpenBrowser 時只記紀錄，絕不開真的瀏覽器
+        public Func<bool> ServerHealthy;
+        public Action<string> OpenSettings;
+        public Action<string> OpenBrowser;
+
+        // 更新後開的網址：和第一次安裝一樣落在「開始使用」（「安裝／更新腳本」按鈕不用捲動就看得到）
+        public static string SettingsUrl(int port) { return "http://127.0.0.1:" + port + "/settings#start"; }
 
         public static UpdateHost ForSupervisor(Supervisor sup, InstanceLock inst, string launcher, string nodeExe)
         {
@@ -1643,13 +1728,37 @@ namespace ImtTray
             h.Log = delegate(string m) { sup.Note("[更新] " + m); };
             h.Pid = Process.GetCurrentProcess().Id;
             h.TestMode = !string.IsNullOrEmpty(resumeExtraArgs);
-            // 只有安裝版（有 launch.vbs＝app\ 的固定入口）才同步登記；沒有 launcher（git clone 的圖示）→ 不設，完全不呼叫
+            // 伺服器現在有沒有回應：看 Supervisor 的狀態（它定時帶通行碼查 /api/status；行程結束時立刻變成不是執行中）。
+            // 不用 StartAndWaitHealthy：伺服器不在時它會再啟動一次（連異常結束後子行程沒清乾淨、本來不自動重啟的情況也會）
+            h.ServerHealthy = delegate { return sup.Snap().State == TrayState.Running; };
+            // 只有安裝版（有 launch.vbs＝app\ 的固定入口）才同步登記、更新後才開設定頁；沒有 launcher（git clone 的圖示）→ 不設，完全不呼叫
             if (!string.IsNullOrEmpty(launcher))
             {
                 string app = Path.GetDirectoryName(Path.GetFullPath(launcher));
                 h.SyncRegistration = delegate(VersionRef v) { RunRegister(h, app, v); };
+                // 連接埠和選單的「開設定頁」一樣用 Snap().Port（這次啟動伺服器時從設定讀到的）
+                h.OpenSettings = delegate(string scriptVer) { RunOpenSettings(h, sup.Snap().Port, scriptVer); };
             }
             return h;
+        }
+
+        // 開設定頁的預設實作：注入了 OpenBrowser（測試）→ 交給它、不開真的瀏覽器；測試模式（TestMode）→ 只記紀錄；
+        // 正式 → 用預設瀏覽器開（和選單的「開設定頁」、install.ps1 第一次安裝時一樣交給系統開網址）。例外往外丟，由 Updater 記紀錄
+        static void RunOpenSettings(UpdateHost h, int port, string scriptVer)
+        {
+            Action<string> log = delegate(string m) { if (h.Log != null) { try { h.Log(m); } catch { } } };
+            string url = SettingsUrl(port);
+            if (h.OpenBrowser != null)
+            {
+                h.OpenBrowser(url);
+                log("已交給注入的開頁動作：" + url);
+                return;
+            }
+            if (h.TestMode) { log("測試模式：不開真的瀏覽器（本來要開 " + url + "）"); return; }
+            ProcessStartInfo psi = new ProcessStartInfo(url);
+            psi.UseShellExecute = true;
+            using (Process.Start(psi)) { }
+            log("已用預設瀏覽器開啟設定頁：" + url + "（腳本 " + (scriptVer ?? "版本不明") + "）");
         }
 
         // register.ps1 的命令列引數（powershell.exe 之後的部分）。-StartMenuDir／-UninstallKey 只有測試給了才帶
@@ -2202,13 +2311,43 @@ namespace ImtTray
             Step("health-checked");
             if (ok)
             {
+                // 新舊兩版附的腳本版本（寫 committed 之前讀：這時兩個版本資料夾都還在）
+                string fromScript = UpdateLogic.ReadScriptVersionFromDir(DirPath(t.From.Dir));
+                string toScript = UpdateLogic.ReadScriptVersionFromDir(DirPath(t.To.Dir));
                 t.Phase = UpdateTxn.Committed;
                 Save(t);
                 Step("committed");
                 Finalize(t);
+                OpenSettingsAfterCommit(fromScript, toScript);
                 return UpdateResult.Of(UpdateOutcome.Committed, UpdateText.Committed(t.To.Version), t.To.Version, false, false);
             }
             return RollbackOwned(t, "新版的伺服器沒有通過健康檢查");
+        }
+
+        // 這次交易走到 committed、Finalize 返回之後（plans/imt-lite-version-split.md 包 4）：腳本版本有變，而且開之前再查一次伺服器有回應，
+        // 才開設定頁（UpdateHost.OpenSettings）。Finalize 本身不開：committed 後中斷、重開由 Resume 補做收尾的那一次不開（不重複開）。
+        // 不看收尾的清舊版、同步登記、刪 update.json 有沒有成功。任何失敗只記紀錄，交易結果照樣是成功
+        void OpenSettingsAfterCommit(string fromScript, string toScript)
+        {
+            if (h.OpenSettings == null) return;
+            if (fromScript == null || toScript == null)
+            {
+                Log("讀不到" + (fromScript == null ? "更新前" : "新版") + "附的腳本版本，不開設定頁");
+                return;
+            }
+            if (!UpdateLogic.ScriptVersionsDiffer(fromScript, toScript)) return;
+            if (!Try(h.ServerHealthy, "確認伺服器有回應"))
+            {
+                Log("腳本有新版（" + fromScript + " → " + toScript + "），但伺服器現在沒有回應，不開設定頁");
+                return;
+            }
+            try
+            {
+                Log("腳本有新版（" + fromScript + " → " + toScript + "），開設定頁");
+                h.OpenSettings(toScript);
+            }
+            catch (SimulatedCrash) { throw; }
+            catch (Exception e) { Log("開設定頁出錯（更新照樣算成功）：" + e.Message); }
         }
 
         // 回復到 From：停（這個啟動器的）伺服器並確認 → current.json 改回 From → 不是 From 的啟動器就交接給它；
@@ -2338,20 +2477,21 @@ namespace ImtTray
         string exitMessage;
         EventWaitHandle applyEvent;
 
-        // launcher：launch.vbs（公開版的固定入口；沒有＝沒用安裝腳本裝）；scriptVersion：git clone 時當成目前版本；
-        // testSource：只有 imt-tray.ps1 帶 -UpdateTest 時才給（本機的 latest.json 網址），其他時候 null
-        public UpdateController(Supervisor sup, InstanceLock inst, string launcher, string nodeExe, bool isRelease, string scriptVersion, string testSource)
+        // launcher：launch.vbs（公開版的固定入口；沒有＝沒用安裝腳本裝）；appVersion：程式（發佈）版本（imt-tray.ps1 傳 Supervisor.AppVersion()）；
+        // testSource：只有 imt-tray.ps1 帶 -UpdateTest 時才給（本機的 latest.json 網址），其他時候 null。
+        // 目前版本（檢查更新的比較基準）只用程式版本、不用腳本的 @version（plans/imt-lite-version-split.md 包 3）：
+        // 公開版 → release.json 的 version（讀不到才用合法的 appVersion）；git clone → 合法的 appVersion，沒有再讀 package.json 的 version；都沒有 → null（版本不明）
+        public UpdateController(Supervisor sup, InstanceLock inst, string launcher, string nodeExe, bool isRelease, string appVersion, string testSource)
         {
             this.sup = sup;
             this.isRelease = isRelease;
             test = !string.IsNullOrEmpty(testSource);
             latestUrl = test ? testSource : UpdateLogic.LatestUrl;
             string dir = sup.ServerDir;
-            currentVersion = scriptVersion;
-            if (isRelease)
-            {
-                try { currentVersion = UpdateLogic.Str(UpdateLogic.ReadJsonFile(Path.Combine(dir, "release.json")), "version") ?? scriptVersion; } catch { }
-            }
+            string given = UpdateLogic.IsVersion(appVersion) ? appVersion : null;
+            currentVersion = isRelease
+                ? (UpdateLogic.ReadAppVersion(dir, true) ?? given)
+                : (given ?? UpdateLogic.ReadAppVersion(dir, false));
             string versions = Path.GetDirectoryName(dir);
             string app = versions == null ? null : Path.GetDirectoryName(versions);
             installed = isRelease && !string.IsNullOrEmpty(launcher) && app != null

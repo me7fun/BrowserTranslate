@@ -8,11 +8,15 @@
 //   另外放 repo 根目錄的 LICENSE、README.md、THIRD-PARTY.md（3c 才會寫；還沒有時打包前就明確報錯）與打包時產生的 release.json。
 // - install.ps1、uninstall.ps1、按兩下用的 install.cmd、uninstall.cmd、launch.vbs、登記用的 register.ps1、固定移除入口的本體 uninstall-entry.ps1
 //   本來就在 imt-lite 資料夾的最上層，所以在 zip 裡也在根目錄，不用搬。
-// - release.json：{ schema, version, updater, files: [{ path, size }] }。version＝腳本的 @version（唯一的版本來源）；
+// - release.json：{ schema, version, scriptVersion, updater, files: [{ path, size }] }。
+//   version＝程式（發佈）版本＝imt-lite/package.json 的 version（package.json 本身不進 zip），也是 zip 檔名、SHA256SUMS.txt、
+//   安裝後的 versions\<版本>、current.json、Windows 登記的 DisplayVersion 用的號碼；每次發佈遞增。
+//   scriptVersion＝zip 裡附的瀏覽器腳本的 @version（只在腳本內容有改時遞增）；兩者各自獨立，不必相同。
+//   讀 release.json 的舊程式只看 version，會忽略 scriptVersion；
 //   updater＝UPDATER_PROTOCOL（這一版的系統匣會處理 staged 更新交易）；
 //   files 是 zip 裡除了 release.json 自己以外的每個檔（/ 分隔的相對路徑＋位元組數），安裝與更新解壓後用它核對完整。
 //   程式目錄裡有 release.json 就是公開版（data-dir.js 與 ImtTray.cs 的資料位置規則看它）。
-// - 打包前檢查：工作區沒有未提交的修改（--allow-dirty 跳過）、腳本版本格式、白名單上的檔都在。
+// - 打包前檢查：工作區沒有未提交的修改（--allow-dirty 跳過）、程式版本（package.json）與腳本版本的格式、白名單上的檔都在。
 //   打包後檢查：把 zip 解到暫存資料夾，檔案清單與大小要和 release.json＋白名單完全一致、沒有任何 config.json、
 //   沒有 C:\Users\… 之類的私人路徑字串。zip 與 SHA256SUMS.txt 先寫成同資料夾的暫時檔（.imt-lite-<版本>.zip.tmp），
 //   全部檢查通過才改名成正式檔名；任何失敗（tar、驗證用的解壓、檢查不過）都刪掉暫時檔，原本的同名舊檔維持原狀。
@@ -46,8 +50,10 @@ const GLOBS = Object.freeze([
   Object.freeze({ dir: 'prompts', from: 'imt-lite/prompts', ext: '.md' }),
 ]);
 
-// 腳本：版本的唯一來源
+// 腳本：release.json 的 scriptVersion 從它的 @version 來
 const USERSCRIPT = Object.freeze({ to: 'userscript/translate.user.js', from: 'imt-lite/userscript/translate.user.js' });
+// 程式（發佈）版本的來源：release.json 的 version、zip 檔名。只讀不打包（不在 REQUIRED_FILES／GLOBS 裡）
+const PRODUCT_VERSION_SOURCE = 'imt-lite/package.json';
 
 const MANIFEST_NAME = 'release.json';
 // release.json 的 updater：這一版的系統匣會處理更新交易（update.json 的 staged，plans/imt-lite-dist-stage3.md 3d）。
@@ -72,6 +78,20 @@ function readScriptVersion(text) {
   if (head && !VERSION_RE.test(version)) problems.push(`腳本版本格式不對（要 x.y.z）：${version}`);
   if (head && code && head[1] !== code[1]) problems.push(`@version（${head[1]}）和 VERSION（${code[1]}）不一致`);
   return { version: problems.length ? null : version, problems };
+}
+
+// 程式（發佈）版本：imt-lite/package.json 的 version，要是 x.y.z 字串
+function readProductVersion(text) {
+  let pkg;
+  try {
+    pkg = JSON.parse(String(text).replace(/^﻿/, ''));
+  } catch (e) {
+    return { version: null, problems: [`${PRODUCT_VERSION_SOURCE} 不是合法的 JSON：${e.message}`] };
+  }
+  const v = pkg && typeof pkg === 'object' ? pkg.version : undefined;
+  if (v === undefined || v === null || v === '') return { version: null, problems: [`${PRODUCT_VERSION_SOURCE} 沒有 version（程式版本）`] };
+  if (typeof v !== 'string' || !VERSION_RE.test(v)) return { version: null, problems: [`程式版本格式不對（${PRODUCT_VERSION_SOURCE} 的 version 要 x.y.z）：${JSON.stringify(v)}`] };
+  return { version: v, problems: [] };
 }
 
 // 白名單展開成實際的檔：回 { files: [{ to, from }], missing: [zip 路徑] }（docs 缺的也算在 missing 裡）
@@ -165,7 +185,7 @@ function gitDirty(repoRoot) {
   }
 }
 
-// 主流程。失敗丟 Error（.problems 是問題清單）；成功回 { version, zipPath, sumsPath, zipSize, sha256, files }
+// 主流程。失敗丟 Error（.problems 是問題清單）；成功回 { version（程式版本）, scriptVersion, zipPath, sumsPath, zipSize, sha256, files }
 function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, allowDirty = false, hooks = {} } = {}) {
   repoRoot = path.resolve(repoRoot);
   outDir = path.resolve(outDir || path.join(repoRoot, 'dist'));
@@ -177,9 +197,17 @@ function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, 
     if (d) pre.push(d);
   }
   let version = null;
+  if (isFile(toFs(repoRoot, PRODUCT_VERSION_SOURCE))) {
+    const v = readProductVersion(fs.readFileSync(toFs(repoRoot, PRODUCT_VERSION_SOURCE), 'utf8'));
+    version = v.version;
+    pre.push(...v.problems);
+  } else {
+    pre.push(`找不到 ${PRODUCT_VERSION_SOURCE}（程式版本的來源）`);
+  }
+  let scriptVersion = null;
   if (isFile(toFs(repoRoot, USERSCRIPT.from))) {
     const v = readScriptVersion(fs.readFileSync(toFs(repoRoot, USERSCRIPT.from), 'utf8'));
-    version = v.version;
+    scriptVersion = v.version;
     pre.push(...v.problems);
   }
   const { files, missing } = expandWhitelist(repoRoot);
@@ -207,7 +235,7 @@ function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, 
       fs.copyFileSync(toFs(repoRoot, f.from), dest);
     }
     const manifestFiles = files.map((f) => ({ path: f.to, size: fs.statSync(toFs(staging, f.to)).size }));
-    const manifest = { schema: 1, version, updater: UPDATER_PROTOCOL, files: manifestFiles };
+    const manifest = { schema: 1, version, scriptVersion, updater: UPDATER_PROTOCOL, files: manifestFiles };
     fs.writeFileSync(path.join(staging, MANIFEST_NAME), `${JSON.stringify(manifest, null, 2)}\n`);
     if (typeof hooks.beforeZip === 'function') hooks.beforeZip(staging);
 
@@ -240,7 +268,7 @@ function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, 
     fs.writeFileSync(tmpSums, `${sha256}  ${zipName}\n`);
     fs.renameSync(tmpZip, zipPath);
     fs.renameSync(tmpSums, sumsPath);
-    return { version, zipPath, sumsPath, zipSize: buf.length, sha256, files: actual };
+    return { version, scriptVersion, zipPath, sumsPath, zipSize: buf.length, sha256, files: actual };
   } finally {
     fs.rmSync(tmpZip, { force: true });
     fs.rmSync(tmpSums, { force: true });
@@ -262,6 +290,7 @@ function main(argv) {
     const r = buildRelease(opts);
     for (const f of r.files) console.log(`${String(f.size).padStart(9)}  ${f.path}`);
     console.log(`\n${r.files.length} 個檔`);
+    console.log(`程式版本 ${r.version}（附的瀏覽器腳本 ${r.scriptVersion}）`);
     console.log(`${r.zipPath}（${r.zipSize} bytes）`);
     console.log(`SHA-256 ${r.sha256}（已寫入 ${r.sumsPath}）`);
     return 0;
@@ -272,8 +301,8 @@ function main(argv) {
 }
 
 module.exports = {
-  DOCS_3C, REQUIRED_FILES, GLOBS, USERSCRIPT, MANIFEST_NAME, UPDATER_PROTOCOL,
-  readScriptVersion, expandWhitelist, checkPrivateStrings, compareListing, buildRelease,
+  DOCS_3C, REQUIRED_FILES, GLOBS, USERSCRIPT, PRODUCT_VERSION_SOURCE, MANIFEST_NAME, UPDATER_PROTOCOL,
+  readScriptVersion, readProductVersion, expandWhitelist, checkPrivateStrings, compareListing, buildRelease,
 };
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

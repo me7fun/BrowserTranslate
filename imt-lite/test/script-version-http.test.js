@@ -21,7 +21,8 @@ let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-script-version-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-async function startServer(t, { minScriptVersion } = {}) {
+// release／pkg：程式版本（release.json／package.json 的 version；沒給就不放那個檔）。兩個路徑都在暫存資料夾，不讀專案真的檔
+async function startServer(t, { minScriptVersion, release, pkg } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
   const token = crypto.randomBytes(32).toString('hex');
@@ -31,12 +32,16 @@ async function startServer(t, { minScriptVersion } = {}) {
   fs.writeFileSync(htmlPath, '<!doctype html><title>t</title>');
   const scriptPath = path.join(dir, 'translate.user.js');
   fs.writeFileSync(scriptPath, '// ==UserScript==\n// @name imt-lite\n// @version      0.15.46\n// @downloadURL  http://127.0.0.1:8787/userscript/translate.user.js\n// ==/UserScript==\n');
+  const releaseJsonPath = path.join(dir, 'release.json');
+  if (release) fs.writeFileSync(releaseJsonPath, JSON.stringify({ schema: 1, version: release, files: [] }));
+  const packageJsonPath = path.join(dir, 'package.json');
+  if (pkg) fs.writeFileSync(packageJsonPath, JSON.stringify({ name: 'imt-lite', version: pkg }));
   const log = { info() {}, warn() {} };
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: htmlPath, userscriptPath: scriptPath, port: 0, log,
     claudeCwd: path.join(dir, 'cwd'), childEnv: { FAKE_CLAUDE_LOG: path.join(dir, 'fake.log') },
     livePlamoAvailability: () => ({ serverPath: '', modelPath: '', serverFound: false, modelFound: false }),
-    warmPool: { disabled: true },
+    warmPool: { disabled: true }, releaseJsonPath, packageJsonPath,
     ...(minScriptVersion ? { minScriptVersion } : {}),
   });
   t.after(() => srv.close());
@@ -170,6 +175,33 @@ test('HTTP（下限調高）：設定頁本身（同源）發的功能請求不�
   // 同源但 Origin 不對（不是設定頁）：不算設定頁
   const wrongOrigin = await featurePost(s, '/translate/subtitles', s.auth({ 'Sec-Fetch-Site': 'same-origin', Origin: 'http://127.0.0.1:1' }));
   assert.equal(wrongOrigin.status, 426);
+});
+
+test('程式版本和腳本版本分開：程式版本（release.json／package.json）調高或調低都不影響 426 門檻；/userscript/latest 的 version 仍是腳本 @version', async (t) => {
+  const cases = [
+    { release: '9.9.9' }, { release: '0.0.1' },   // 公開版：程式版本比下限高很多、低很多
+    { pkg: '9.9.9' }, { pkg: '0.0.1' },           // git clone
+  ];
+  for (const c of cases) {
+    const s = await startServer(t, c);
+    const label = JSON.stringify(c);
+    const st = await s.req({ path: '/api/status', headers: s.auth() });
+    assert.equal(st.json.appVersion, c.release || c.pkg, label);
+    assert.equal(st.json.userscriptVersion, '0.15.46', label);
+    for (const p of ['/translate/subtitles', '/write']) {
+      const low = await featurePost(s, p, s.auth({ 'X-Imt-Script': '0.15.45' }));
+      assert.equal(low.status, 426, `${label} ${p}`);
+      assert.equal(low.json.error.minVersion, MIN_SCRIPT_VERSION, label);
+      for (const v of ['0.15.46', '0.15.47']) assert.notEqual((await featurePost(s, p, s.auth({ 'X-Imt-Script': v }))).status, 426, `${label} ${p} ${v}`);
+    }
+    const latest = await s.req({ path: '/userscript/latest', headers: s.auth() });
+    assert.equal(latest.status, 200, latest.text);
+    assert.equal(latest.json.version, '0.15.46', `${label}：/userscript/latest 回腳本版本`);
+  }
+  // 下限調高時同理：程式版本比新下限高也不放行舊腳本
+  const s = await startServer(t, { minScriptVersion: '0.15.50', release: '9.9.9' });
+  assert.equal((await featurePost(s, '/translate/subtitles', s.auth({ 'X-Imt-Script': '0.15.49' }))).status, 426);
+  assert.notEqual((await featurePost(s, '/translate/subtitles', s.auth({ 'X-Imt-Script': '0.15.50' }))).status, 426);
 });
 
 test('createServer：minScriptVersion 不是 x.y.z → 啟動失敗（不讓測試選項變成「什麼都不擋」）', async () => {

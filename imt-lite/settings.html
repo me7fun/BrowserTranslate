@@ -627,7 +627,7 @@
     <div class="imt-brand">
       <svg class="imt-brand-logo" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="10" fill="#ea4c89"/><path d="M5.5 7.5h9M5.5 10.5h6M5.5 13.5h3.5" stroke="#fff" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>
       <span class="imt-brand-name">imt-lite</span>
-      <!-- 版本＝伺服器上的腳本版本（meta.userscriptVersion，也是整包的版本）；拿不到就不顯示（renderBrandVersion()） -->
+      <!-- 版本＝程式版本（meta.appVersion；連到沒有這個欄位的舊伺服器時改用 meta.userscriptVersion）；拿不到就不顯示（renderBrandVersion()） -->
       <span class="imt-brand-ver" id="brand-ver" hidden></span>
     </div>
     <nav class="imt-nav">
@@ -2257,7 +2257,8 @@
       "status.refreshing": "更新中…",
       "status.refreshed": "已更新",
       "upd.title": "版本",
-      "upd.current": "目前版本 {v}",
+      "upd.current": "程式版本 {v}",
+      "upd.currentWithScript": "程式版本 {v}・瀏覽器腳本 {script}",
       "upd.currentUnknown": "目前版本不明",
       "upd.check": "檢查更新",
       "upd.checking": "正在檢查 GitHub 上的最新版本…",
@@ -3181,7 +3182,8 @@
       "status.refreshing": "Refreshing…",
       "status.refreshed": "Updated",
       "upd.title": "Version",
-      "upd.current": "Current version {v}",
+      "upd.current": "App version {v}",
+      "upd.currentWithScript": "App version {v} · Browser script {script}",
       "upd.currentUnknown": "Current version unknown",
       "upd.check": "Check for updates",
       "upd.checking": "Checking the latest version on GitHub…",
@@ -4105,7 +4107,8 @@
       "status.refreshing": "更新中…",
       "status.refreshed": "更新しました",
       "upd.title": "バージョン",
-      "upd.current": "現在のバージョン {v}",
+      "upd.current": "アプリのバージョン {v}",
+      "upd.currentWithScript": "アプリのバージョン {v}・ブラウザスクリプト {script}",
       "upd.currentUnknown": "現在のバージョンは不明です",
       "upd.check": "更新を確認",
       "upd.checking": "GitHub の最新バージョンを確認しています…",
@@ -6892,9 +6895,11 @@
   });
 
   /* ================= 側欄的版本 ================= */
-  // 伺服器上的腳本版本＝整包的版本（plans/imt-lite-dist-stage3.md「版本只有一個來源」）；只收 x.y.z，拿不到回空字串（不顯示）
+  // 程式版本（meta.appVersion；和腳本版本分開，plans/imt-lite-version-split.md）。連到沒有 appVersion 這個鍵的舊伺服器時
+  // 改用 meta.userscriptVersion（舊伺服器的整包版本就是它）；appVersion 是 null（版本不明）不退回腳本版本。只收 x.y.z，拿不到回空字串（不顯示）
   function brandVersion(meta) {
-    return validScriptVersion(meta && meta.userscriptVersion) || '';
+    if (!meta) return '';
+    return validScriptVersion(hasOwn(meta, 'appVersion') ? meta.appVersion : meta.userscriptVersion) || '';
   }
   function renderBrandVersion() {
     var v = brandVersion(state.meta);
@@ -6914,9 +6919,12 @@
   }
   // state.upd：null（還沒按）｜{ busy: true }｜{ result }｜{ err }
   // UPDATE_NO_RELEASE（GitHub 上還沒有發佈任何版本）是「沒有新版」不是失敗：和「已經是最新版」一樣顯示，不接「檢查更新失敗」、不放除錯原文
+  // 版本那一行：程式版本＋伺服器附的腳本版本；舊伺服器（沒有 appVersion 鍵）只有一個版本，照舊只顯示一個
   function renderUpdateRow() {
-    var v = brandVersion(state.meta);
-    $('upd-current').textContent = v ? t('upd.current', { v: v }) : t('upd.currentUnknown');
+    var meta = state.meta || {};
+    var v = brandVersion(meta);
+    var script = hasOwn(meta, 'appVersion') ? validScriptVersion(meta.userscriptVersion) : null;
+    $('upd-current').textContent = !v ? t('upd.currentUnknown') : script ? t('upd.currentWithScript', { v: v, script: script }) : t('upd.current', { v: v });
     var u = state.upd || {};
     var node = $('upd-state');
     var noRelease = !!(u.err && u.err.code === 'UPDATE_NO_RELEASE');

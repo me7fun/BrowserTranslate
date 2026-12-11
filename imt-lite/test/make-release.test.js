@@ -25,7 +25,9 @@ function write(base, file, content) {
 }
 
 // 假的 repo：白名單上的每個檔都有（內容是小字串），另外放一堆不該進 zip 的檔
-function fakeRepo({ version = '1.2.3', docs = true } = {}) {
+// version＝腳本的 @version；productVersion＝imt-lite/package.json 的 version（程式版本）；
+// pkg＝直接指定 package.json 的內容（null＝不放 package.json）
+function fakeRepo({ version = '1.2.3', productVersion = version, pkg, docs = true } = {}) {
   const repo = fs.mkdtempSync(path.join(root, 'repo-'));
   for (const f of rel.REQUIRED_FILES) write(repo, f.from, `// ${f.to}\n`);
   write(repo, 'imt-lite/extra-module.js', 'module.exports = 1;\n');
@@ -39,7 +41,8 @@ function fakeRepo({ version = '1.2.3', docs = true } = {}) {
   write(repo, 'imt-lite/test/a.test.js', '');
   write(repo, 'imt-lite/test-fixtures/f.js', '');
   write(repo, 'imt-lite/tools/make-release.js', '');
-  write(repo, 'imt-lite/package.json', '{}');
+  const pkgText = pkg === undefined ? `${JSON.stringify({ name: 'imt-lite', version: productVersion, private: true }, null, 2)}\n` : pkg;
+  if (pkgText !== null) write(repo, 'imt-lite/package.json', pkgText);
   write(repo, 'imt-lite/prompts/notes.txt', 'x');
   write(repo, 'imt-lite/render/__pycache__/image_render.cpython-313.pyc', 'x');
   write(repo, 'plans/p.md', '');
@@ -73,6 +76,7 @@ test('打包成功：zip 名稱帶版本、內容和白名單完全一致（不�
   execFileSync(TAR, ['-xf', r.zipPath, '-C', ex]);
   const manifest = JSON.parse(fs.readFileSync(path.join(ex, 'release.json'), 'utf8'));
   assert.equal(manifest.version, '1.2.3');
+  assert.equal(manifest.scriptVersion, '1.2.3');
   // 3d：這一版的圖示會處理 staged 交易（install.ps1 已安裝時看目前那一版的這個欄位決定能不能直接更新）
   assert.equal(manifest.updater, 1);
   assert.deepEqual(manifest.files.map((f) => f.path), [...new Set(want)].filter((f) => f !== 'release.json').sort());
@@ -84,6 +88,62 @@ test('打包成功：zip 名稱帶版本、內容和白名單完全一致（不�
   }
   const sha = crypto.createHash('sha256').update(fs.readFileSync(r.zipPath)).digest('hex');
   assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), `${sha}  imt-lite-1.2.3.zip\n`);
+});
+
+// plans/imt-lite-version-split.md 包 1：程式版本（package.json 的 version）和腳本版本（@version）分開
+test('程式版本和腳本版本不同：zip 檔名、SHA256SUMS.txt、release.json 的 version 用程式版本，release.json 另有 scriptVersion＝腳本的 @version；zip 裡沒有 package.json、腳本原樣', { skip: !win, timeout: 120000 }, () => {
+  const repo = fakeRepo({ version: '1.2.3', productVersion: '2.0.0' });
+  const out = path.join(root, 'out-split');
+  const r = rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true });
+  assert.equal(r.version, '2.0.0');
+  assert.equal(r.scriptVersion, '1.2.3');
+  assert.equal(path.basename(r.zipPath), 'imt-lite-2.0.0.zip');
+  assert.deepEqual(outEntries(out), ['SHA256SUMS.txt', 'imt-lite-2.0.0.zip'], '沒有用腳本版本命名的 zip');
+  const sha = crypto.createHash('sha256').update(fs.readFileSync(r.zipPath)).digest('hex');
+  assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), `${sha}  imt-lite-2.0.0.zip\n`);
+  const names = zipList(r.zipPath);
+  assert.ok(!names.some((n) => path.posix.basename(n) === 'package.json'), `zip 裡不可以有 package.json：${names.join(', ')}`);
+  const ex = fs.mkdtempSync(path.join(root, 'ex-split-'));
+  execFileSync(TAR, ['-xf', r.zipPath, '-C', ex]);
+  const manifest = JSON.parse(fs.readFileSync(path.join(ex, 'release.json'), 'utf8'));
+  assert.deepEqual(Object.keys(manifest), ['schema', 'version', 'scriptVersion', 'updater', 'files']);
+  assert.equal(manifest.schema, 1);
+  assert.equal(manifest.version, '2.0.0');
+  assert.equal(manifest.scriptVersion, '1.2.3');
+  assert.equal(manifest.updater, 1);
+  assert.ok(!manifest.files.some((f) => f.path === 'package.json'), 'release.json 的清單沒有 package.json');
+  assert.equal(rel.readScriptVersion(fs.readFileSync(path.join(ex, 'userscript', 'translate.user.js'), 'utf8')).version, '1.2.3', 'zip 裡的腳本版本沒被改');
+});
+
+test('package.json 不在、不是 JSON、沒有 version、version 格式不對（1.2、1.2.3-beta、v1.2.3、數字）→ 打包前就失敗並指出 package.json，不產生任何 zip 與雜湊檔', { skip: !win, timeout: 240000 }, () => {
+  const cases = [
+    ['missing', null],
+    ['not-json', 'not json'],
+    ['empty-object', '{}'],
+    ['empty-string', '{"version":""}'],
+    ['two-part', '{"version":"1.2"}'],
+    ['prerelease', '{"version":"1.2.3-beta"}'],
+    ['v-prefix', '{"version":"v1.2.3"}'],
+    ['number', '{"version":123}'],
+  ];
+  for (const [name, pkg] of cases) {
+    const repo = fakeRepo({ pkg });
+    const out = path.join(root, `out-pkg-${name}`);
+    let ranTar = false;
+    expectProblem(() => rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true, hooks: { runTar() { ranTar = true; throw new Error('不該跑到 tar'); } } }), /package\.json/);
+    assert.equal(ranTar, false, `${name}：打包前就停`);
+    assert.deepEqual(outEntries(out), [], `${name}：沒有任何輸出`);
+  }
+});
+
+test('readProductVersion：只收 x.y.z 字串；缺、空、格式不對、不是 JSON 都回問題清單；開頭有 BOM 也讀得懂', () => {
+  assert.deepEqual(rel.readProductVersion('{"version":"0.15.50"}'), { version: '0.15.50', problems: [] });
+  assert.deepEqual(rel.readProductVersion('﻿{"version":"2.0.0"}'), { version: '2.0.0', problems: [] });
+  for (const t of ['{}', '{"version":""}', '{"version":null}', '{"version":"1.2"}', '{"version":"1.2.3-beta"}', '{"version":" 1.2.3"}', '{"version":123}', '[]', 'null', 'garbage', '']) {
+    const r = rel.readProductVersion(t);
+    assert.equal(r.version, null, t);
+    assert.ok(r.problems.length > 0, t);
+  }
 });
 
 test('白名單裡有階段 2、3a 的檔與 zip 根目錄的安裝腳本：components-manifest.json、component-paths.js、components 鎖定檔、data-dir.js、install.ps1、uninstall.ps1、install.cmd、uninstall.cmd、launch.vbs、register.ps1、uninstall-entry.ps1、LICENSE、README.md、THIRD-PARTY.md', () => {
@@ -114,6 +174,16 @@ test('真的 repo：伺服器啟動會載入的每個 .js（從 server.js、inst
   for (const p of fs.readdirSync(path.join(__dirname, '..', 'prompts'))) assert.ok(shipped.has(`prompts/${p}`), p);
   for (const m of missing) assert.ok(rel.DOCS_3C.includes(m), `缺了 ${m}`);
   for (const f of shipped) assert.ok(!/^(test|test-fixtures|tools|cache)\//.test(f) && f !== 'config.json' && f !== 'package.json', `${f} 不該進 zip`);
+});
+
+test('真的 repo：imt-lite/package.json 的 version（程式版本）是 x.y.z、腳本的 @version 也讀得到；package.json 不在白名單裡', () => {
+  const repo = path.resolve(__dirname, '..', '..');
+  const p = rel.readProductVersion(fs.readFileSync(path.join(repo, ...rel.PRODUCT_VERSION_SOURCE.split('/')), 'utf8'));
+  assert.deepEqual(p.problems, []);
+  assert.match(p.version, /^\d+\.\d+\.\d+$/);
+  assert.deepEqual(rel.readScriptVersion(fs.readFileSync(path.join(repo, ...rel.USERSCRIPT.from.split('/')), 'utf8')).problems, []);
+  assert.ok(!rel.REQUIRED_FILES.some((f) => f.from === rel.PRODUCT_VERSION_SOURCE || f.to === 'package.json'));
+  assert.ok(!rel.GLOBS.some((g) => g.ext === '.json'), '照副檔名收的不包含 .json');
 });
 
 test('少了白名單上的檔 → 打包前就失敗並寫出是哪個檔（不產生 zip）', { skip: !win, timeout: 120000 }, () => {

@@ -67,7 +67,8 @@ function write(base, rel, content) {
 }
 
 // 假的 Release（解開 zip 後的資料夾）：真的 install.ps1／uninstall.ps1／launch.vbs＋幾個假檔＋release.json
-function fakeRelease(version = '1.2.3', { omit } = {}) {
+// version＝release.json 的 version（程式版本）；scriptVersion 有給才放腳本 userscript/translate.user.js（@version＝它）並寫進 release.json 的 scriptVersion
+function fakeRelease(version = '1.2.3', { omit, scriptVersion } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'rel-'));
   fs.copyFileSync(INSTALL, path.join(dir, 'install.ps1'));
   fs.copyFileSync(UNINSTALL, path.join(dir, 'uninstall.ps1'));
@@ -78,6 +79,7 @@ function fakeRelease(version = '1.2.3', { omit } = {}) {
   write(dir, 'server.js', '// fake server\n');
   write(dir, 'tray/imt-tray.vbs', "' fake\n");
   write(dir, 'prompts/a-v1.md', '# a\n'.repeat(50));
+  if (scriptVersion) write(dir, 'userscript/translate.user.js', `// ==UserScript==\n// @version      ${scriptVersion}\n// ==/UserScript==\nconst VERSION = '${scriptVersion}';\n`);
   const files = [];
   const walk = (d, pre) => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
@@ -87,7 +89,8 @@ function fakeRelease(version = '1.2.3', { omit } = {}) {
     }
   };
   walk(dir, '');
-  fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({ schema: 1, version, updater: 1, files }, null, 2));
+  const manifest = scriptVersion ? { schema: 1, version, scriptVersion, updater: 1, files } : { schema: 1, version, updater: 1, files };
+  fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify(manifest, null, 2));
   if (omit) fs.rmSync(path.join(dir, ...omit.split('/')));
   return { dir, files };
 }
@@ -439,6 +442,22 @@ test('第一次安裝：版本資料夾＝版本號、檔案清單完整、寫 l
   assert.deepEqual(fs.readdirSync(L.sm), ['imt-lite'], '只有 imt-lite 資料夾（沒有單一捷徑 imt-lite.lnk）');
   assert.equal(fs.existsSync(path.join(L.app, 'node')), false, 'PATH 上有夠新的 node：不下載');
   assert.equal(fs.existsSync(path.join(L.local, 'imt-lite', 'data')), false, '沒帶 -ImportFrom 不建 data');
+});
+
+// plans/imt-lite-version-split.md 包 1：release.json 的 version 是程式版本，和附的腳本版本（scriptVersion、@version）不同時，安裝只看 version
+test('程式版本 2.0.0、腳本 1.2.3 的 Release：第一次安裝放到 versions\\2.0.0、current.json 與 Windows 登記的 DisplayVersion 都是 2.0.0，裝好的 release.json 保留 scriptVersion', { skip: !win, timeout: 180000 }, async () => {
+  const { dir, files } = fakeRelease('2.0.0', { scriptVersion: '1.2.3' });
+  assert.ok(files.some((f) => f.path === 'userscript/translate.user.js'), '假 Release 帶了腳本');
+  const L = newLocal();
+  const r = await install(dir, L);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assertInstalled(L.app, '2.0.0', '2.0.0', files);
+  assert.deepEqual(fs.readdirSync(path.join(L.app, 'versions')), ['2.0.0'], '沒有用腳本版本命名的資料夾');
+  const reg = await assertRegistered(L, '2.0.0');
+  assert.equal(reg.DisplayVersion, '2.0.0');
+  const m = JSON.parse(fs.readFileSync(path.join(L.app, 'versions', '2.0.0', 'release.json'), 'utf8'));
+  assert.equal(m.version, '2.0.0');
+  assert.equal(m.scriptVersion, '1.2.3', '裝好的 release.json 保留 scriptVersion');
 });
 
 test('複製到一半中斷後重跑：殘留的 .staging-*、.node-* 清掉，裝出完整的一份', { skip: !win, timeout: 180000 }, async () => {

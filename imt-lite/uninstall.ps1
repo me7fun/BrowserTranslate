@@ -14,7 +14,9 @@
 #   （沒有 InstallLocation 的殘留：沒有 DisplayName 或 DisplayName 是 imt-lite 才刪，見 Test-OwnedRegistration）。
 # -StartMenuDir：捷徑在哪個資料夾（預設開始功能表的「程式集」）；-RunKey：開機啟動項的登錄位置；-UninstallKey：解除安裝登記的登錄位置（後兩個測試用）。
 # 從開始功能表或「設定 → 應用程式」移除時是經過固定移除入口 app\uninstall.ps1（uninstall-entry.ps1）先問一次確認再執行這支；直接執行這支不多問。
-# 結束代碼：0＝完成、1＝有東西沒刪掉、2＝拿不到更新鎖。被點來源（. .\uninstall.ps1）時只定義函式、不執行。
+# 結束代碼：0＝完成、1＝有東西沒刪掉、2＝拿不到更新鎖。從 uninstall.cmd 執行（環境變數 IMT_FROM_CMD=1，經固定移除入口也會傳下來）時
+#   另有 10＝移除完成、但印了需要使用者看的訊息（Say-Warn 印的：有不是這個安裝的捷徑或登記沒刪、讀不到捷徑、沒有找到安裝的程式），
+#   uninstall.cmd 看到 10 會停住讓人看完、對外仍交出 0；直接執行這支時沒有 10。被點來源（. .\uninstall.ps1）時只定義函式、不執行。
 param(
   [ValidateSet('ask', 'keep', 'remove')][string]$Components = 'ask',
   [ValidateSet('ask', 'keep', 'remove')][string]$Data = 'ask',
@@ -32,6 +34,10 @@ $RunName = 'imt-lite-tray'   # 和 install.ps1、tray\ImtTray.cs 的 Logic.Relea
 $OptionalDirs = @('python', 'whisper-venv', 'plamo', 'models', 'components', 'downloads')
 
 function Say([string]$Text) { Write-Host $Text }
+
+# 需要使用者看的訊息（做完了但有東西要注意）：印法和 Say 一樣，另外記下來，結束時從 uninstall.cmd 執行就回 10（見檔頭）
+$script:NeedsAttention = $false
+function Say-Warn([string]$Text) { $script:NeedsAttention = $true; Write-Host $Text }
 
 # 和 install.ps1 的 Get-InstallPaths 相同（不點來源 install.ps1：兩支的參數名稱會互相蓋掉）
 function Get-InstallPaths([string]$Root) {
@@ -122,8 +128,8 @@ function Remove-Shortcut([string]$LinkPath, [string]$OwnerFile) {
   if (-not (Test-Path -LiteralPath $LinkPath)) { return }
   try {
     $args0 = (New-Object -ComObject WScript.Shell).CreateShortcut($LinkPath).Arguments
-  } catch { Say "讀不到捷徑的內容，不刪：$LinkPath"; return }
-  if (-not (Test-OwnsRunValue $args0 $OwnerFile)) { Say "捷徑不是指向這個安裝，不刪：$LinkPath"; return }
+  } catch { Say-Warn "讀不到捷徑的內容，不刪：$LinkPath"; return }
+  if (-not (Test-OwnsRunValue $args0 $OwnerFile)) { Say-Warn "捷徑不是指向這個安裝，不刪：$LinkPath"; return }
   Remove-Item -LiteralPath $LinkPath -Force
   Say "已刪除捷徑：$LinkPath"
 }
@@ -160,7 +166,7 @@ function Remove-Registration([string]$Key, [string]$AppDir) {
   if ([string]::IsNullOrEmpty($Key) -or -not (Test-Path -LiteralPath $Key)) { return }
   if (-not (Test-OwnedRegistration $Key $AppDir)) {
     $p = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
-    Say "「設定 → 應用程式」裡的 imt-lite 登記不是這個安裝的（名稱「$([string]$p.DisplayName)」、安裝位置「$([string]$p.InstallLocation)」），不刪：$Key"
+    Say-Warn "「設定 → 應用程式」裡的 imt-lite 登記不是這個安裝的（名稱「$([string]$p.DisplayName)」、安裝位置「$([string]$p.InstallLocation)」），不刪：$Key"
     return
   }
   Remove-Item -LiteralPath $Key -Recurse -Force
@@ -208,7 +214,7 @@ function Invoke-Uninstall {
       }
       if ($left -eq 0) { Say "已刪除程式：$($paths.App)" } else { $ok = $false }
     } else {
-      Say "沒有找到安裝的程式（$($paths.App)）。"
+      Say-Warn "沒有找到安裝的程式（$($paths.App)）。"
     }
     if ($OnPhase) { & $OnPhase 'app-cleared' }   # 測試用：停在這裡時鎖還拿著
     foreach ($n in @('server-release.log', 'server-release.log.1')) {
@@ -240,5 +246,7 @@ function Invoke-Uninstall {
 
 if ($MyInvocation.InvocationName -ne '.') {
   $code = Invoke-Uninstall -Components $Components -Data $Data -StartMenuDir $StartMenuDir -RunKey $RunKey -UninstallKey $UninstallKey
-  exit ([int]@($code)[-1])
+  $code = [int]@($code)[-1]
+  if ($code -eq 0 -and $script:NeedsAttention -and $env:IMT_FROM_CMD -eq '1') { $code = 10 }   # 從 uninstall.cmd 執行：讓它停住（見檔頭）
+  exit $code
 }

@@ -58,27 +58,34 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } 
   });
 }
 
-async function startServer(t, { release = '1.0.0', script = '1.0.0', timeoutMs, minScriptVersion } = {}) {
+// release：release.json 的 version（null＝不放 release.json）；releaseText：改寫 release.json 的原始內容（壞掉的檔）。
+// pkg：package.json 的原始內容（null＝不放；預設是合法的 0.0.1，和 release.json 的版本不同，用來確認公開版不讀它）。
+// 兩個路徑都指到暫存資料夾，不讀專案真的 package.json
+async function startServer(t, { release = '1.0.0', releaseText, pkg = JSON.stringify({ name: 'imt-lite', version: '0.0.1' }), script = '1.0.0', timeoutMs, minScriptVersion } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'srv-'));
   const token = `UPDTOKEN${crypto.randomBytes(24).toString('hex')}`;
   const configPath = path.join(dir, 'config.json');
   fs.writeFileSync(configPath, JSON.stringify(deepMerge(defaultConfig(), { token, claude: { command: process.execPath, argsPrefix: [FAKE_CLAUDE] } }), null, 2));
   fs.writeFileSync(path.join(dir, 'translate.user.js'), `// ==UserScript==\n// @version      ${script}\n// ==/UserScript==\n`);
   const releaseJsonPath = path.join(dir, 'release.json');
-  if (release) fs.writeFileSync(releaseJsonPath, JSON.stringify({ schema: 1, version: release, files: [] }));
+  if (releaseText !== undefined) fs.writeFileSync(releaseJsonPath, releaseText);
+  else if (release) fs.writeFileSync(releaseJsonPath, JSON.stringify({ schema: 1, version: release, files: [] }));
+  const packageJsonPath = path.join(dir, 'package.json');
+  if (pkg !== null) fs.writeFileSync(packageJsonPath, pkg);
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 'settings.html'),
     userscriptPath: path.join(dir, 'translate.user.js'), port: 0, log: quietLog, claudeCwd: path.join(dir, 'cwd'),
-    childEnv: { FAKE_CLAUDE_VERSION: 'fake-1.0.0' }, releaseJsonPath,
+    childEnv: { FAKE_CLAUDE_VERSION: 'fake-1.0.0' }, releaseJsonPath, packageJsonPath,
     updateCheck: { get: fake.get, timeoutMs }, ...(minScriptVersion ? { minScriptVersion } : {}),
   });
   t.after(async () => { await srv.close(); });
   const s = {
-    srv, token, port: srv.port,
+    srv, dir, token, port: srv.port,
     auth: (extra = {}) => ({ 'X-Token': token, ...extra }),
     sameOrigin: (extra = {}) => ({ 'Sec-Fetch-Site': 'same-origin', Origin: `http://127.0.0.1:${srv.port}`, ...extra }),
   };
   s.check = (headers = s.auth(), body = {}) => rawRequest(s.port, { method: 'POST', path: '/api/update/check', headers, body });
+  s.get = (p) => rawRequest(s.port, { path: p, headers: s.auth() });
   return s;
 }
 
@@ -149,11 +156,87 @@ test('沒有新版（一樣或更舊）：hasUpdate false；版本用數字比�
   assert.equal((await s.check()).json.hasUpdate, false);
 });
 
-test('git clone 的環境（沒有 release.json）：current＝腳本版本、isRelease false（設定頁顯示 git pull 的說明）', async (t) => {
+test('git clone 的環境（沒有 release.json）：current＝package.json 的程式版本（不是腳本版本）、isRelease false（設定頁顯示 git pull 的說明）', async (t) => {
   fake.routes.set(API_KEY, { body: latest('1.2.0') });
-  const s = await startServer(t, { release: null, script: '1.1.0' });
+  const s = await startServer(t, { release: null, pkg: JSON.stringify({ version: '1.1.0' }), script: '9.9.9' });
   const r = await s.check();
   assert.deepEqual(r.json, { current: '1.1.0', latest: '1.2.0', hasUpdate: true, isRelease: false });
+  // 程式版本和 GitHub 上的一樣、腳本版本比較舊：已經是最新版（不看腳本版本）
+  const s2 = await startServer(t, { release: null, pkg: JSON.stringify({ version: '1.2.0' }), script: '0.9.0' });
+  assert.deepEqual((await s2.check()).json, { current: '1.2.0', latest: '1.2.0', hasUpdate: false, isRelease: false });
+});
+
+test('公開版：current＝release.json 的 version，和腳本 @version、package.json 都無關', async (t) => {
+  fake.routes.set(API_KEY, { body: latest('1.1.0') });
+  const s = await startServer(t, { release: '1.1.0', script: '0.9.0', pkg: JSON.stringify({ version: '5.0.0' }) });
+  assert.deepEqual((await s.check()).json, { current: '1.1.0', latest: '1.1.0', hasUpdate: false, isRelease: true });
+  const s2 = await startServer(t, { release: '1.0.0', script: '9.9.9' });
+  assert.deepEqual((await s2.check()).json, { current: '1.0.0', latest: '1.1.0', hasUpdate: true, isRelease: true });
+});
+
+test('release.json 在但讀不懂、缺 version、version 格式不對（package.json 合法）：仍是公開版、current: null、hasUpdate true——不改讀 package.json、不退回腳本版本', async (t) => {
+  fake.routes.set(API_KEY, { body: latest('1.2.0') });
+  const cases = {
+    壞掉的檔: '{ "schema": 1, "version": "1.0.0"',
+    不是物件: 'null',
+    缺version: JSON.stringify({ schema: 1, files: [] }),
+    格式不對: JSON.stringify({ schema: 1, version: '1.0', files: [] }),
+    帶後綴: JSON.stringify({ schema: 1, version: '1.0.0-beta', files: [] }),
+    不是字串: JSON.stringify({ schema: 1, version: 100, files: [] }),
+    空檔: '',
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    const s = await startServer(t, { releaseText: text, pkg: JSON.stringify({ version: '1.2.0' }), script: '1.2.0' });
+    assert.deepEqual((await s.check()).json, { current: null, latest: '1.2.0', hasUpdate: true, isRelease: true }, name);
+    assert.equal((await s.get('/api/settings')).json.meta.appVersion, null, name);
+    const st = (await s.get('/api/status')).json;
+    assert.equal(st.appVersion, null, name);
+    assert.equal(st.userscriptVersion, '1.2.0', `${name}：腳本版本照樣回`);
+  }
+});
+
+test('git clone 的 package.json 沒有、讀不懂、缺 version、格式不對：current: null、hasUpdate true（不誤讀腳本版本）', async (t) => {
+  fake.routes.set(API_KEY, { body: latest('1.2.0') });
+  for (const pkg of [null, '{', JSON.stringify({ name: 'imt-lite' }), JSON.stringify({ version: '1.2' }), JSON.stringify({ version: '1.2.0-beta' })]) {
+    const s = await startServer(t, { release: null, pkg, script: '1.2.0' });
+    assert.deepEqual((await s.check()).json, { current: null, latest: '1.2.0', hasUpdate: true, isRelease: false }, String(pkg));
+    assert.equal((await s.get('/api/settings')).json.meta.appVersion, null, String(pkg));
+    assert.equal((await s.get('/api/status')).json.appVersion, null, String(pkg));
+  }
+});
+
+test('release.json 是資料夾（不是檔案）：和系統匣的 File.Exists 一樣當成沒有 release.json——git clone、讀 package.json', async (t) => {
+  fake.routes.set(API_KEY, { body: latest('1.2.0') });
+  const s = await startServer(t, { release: null, pkg: JSON.stringify({ version: '1.1.0' }), script: '9.9.9' });
+  fs.mkdirSync(path.join(s.dir, 'release.json'));
+  assert.deepEqual((await s.check()).json, { current: '1.1.0', latest: '1.2.0', hasUpdate: true, isRelease: false });
+});
+
+test('版本檔開頭有 BOM 照樣讀得到（系統匣讀檔也略過 BOM）', async (t) => {
+  fake.routes.set(API_KEY, { body: latest('1.2.0') });
+  const s = await startServer(t, { releaseText: '\uFEFF' + JSON.stringify({ schema: 1, version: '1.2.0', files: [] }) });
+  assert.deepEqual((await s.check()).json, { current: '1.2.0', latest: '1.2.0', hasUpdate: false, isRelease: true });
+  const s2 = await startServer(t, { release: null, pkg: '\uFEFF' + JSON.stringify({ version: '1.1.0' }) });
+  assert.equal((await s2.check()).json.current, '1.1.0');
+});
+
+test('GET /api/settings 的 meta.appVersion 與 meta.userscriptVersion、GET /api/status 的 appVersion 與 userscriptVersion 各自獨立；每次從磁碟讀', async (t) => {
+  const s = await startServer(t, { release: '0.15.50', script: '0.15.49' });
+  let meta = (await s.get('/api/settings')).json.meta;
+  assert.equal(meta.appVersion, '0.15.50');
+  assert.equal(meta.userscriptVersion, '0.15.49');
+  let st = (await s.get('/api/status')).json;
+  assert.equal(st.appVersion, '0.15.50');
+  assert.equal(st.userscriptVersion, '0.15.49');
+  const g = await startServer(t, { release: null, pkg: JSON.stringify({ version: '2.0.0' }), script: '1.2.3' });
+  meta = (await g.get('/api/settings')).json.meta;
+  assert.deepEqual([meta.appVersion, meta.userscriptVersion], ['2.0.0', '1.2.3']);
+  st = (await g.get('/api/status')).json;
+  assert.deepEqual([st.appVersion, st.userscriptVersion], ['2.0.0', '1.2.3']);
+  // 每次從磁碟讀：package.json 改了版本，下一次就讀到新的（不用重啟）
+  fs.writeFileSync(path.join(g.dir, 'package.json'), JSON.stringify({ version: '2.0.1' }));
+  assert.equal((await g.get('/api/settings')).json.meta.appVersion, '2.0.1');
+  assert.equal((await g.get('/api/status')).json.appVersion, '2.0.1');
 });
 
 test('GitHub 回錯：404（還沒有發佈任何版本）→ UPDATE_NO_RELEASE；500 → UPDATE_CHECK_FAILED；看不懂 → UPDATE_BAD_RESPONSE（都是 502、明確的錯誤碼）', async (t) => {

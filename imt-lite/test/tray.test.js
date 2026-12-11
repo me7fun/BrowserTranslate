@@ -583,3 +583,76 @@ test('imt-tray.vbs：沒有參數、只有資料夾（git clone 與舊的開機�
   assert.equal(await cscript(vbs, ['C:\\A\\versions\\1.0.0', '-Node', 'C:\\A b\\node\\node.exe', '-Launcher', 'C:\\A\\launch.vbs', '-ApplyStaged']),
     `${base} -ServerDir "C:\\A\\versions\\1.0.0" -Node "C:\\A b\\node\\node.exe" -Launcher "C:\\A\\launch.vbs" -ApplyStaged`);
 });
+
+// ---------------------------------------------------------------------------
+// 程式版本與腳本版本脫鉤（plans/imt-lite-version-split.md 包 3）：Supervisor.AppVersion() 只看 release.json／package.json 的 version，
+// 不退回腳本的 @version；規則和伺服器的 readCurrentVersion() 相同（release.json 是檔案就是公開版，無效回 null、不改讀 package.json）
+// ---------------------------------------------------------------------------
+
+const userscript = (v) => `// ==UserScript==\n// @name         imt-lite\n// @version      ${v}\n// ==/UserScript==\nconst VERSION = '${v}';\n`;
+
+test('包 3：Supervisor.AppVersion()：公開版讀 release.json、git clone 讀 package.json，都不受腳本 @version 影響；release.json 在但壞掉／缺 version／格式不對 → null（不改讀合法的 package.json）；ScriptVersion() 照舊讀 @version', { skip: !win, timeout: 120000 }, async () => {
+  const cases = {
+    gitOk: { pkg: '{"name":"imt-lite","version":"1.0.0"}', script: '9.9.9', want: '1.0.0' },
+    gitBom: { pkg: '\ufeff{"version":"1.2.0"}', script: '9.9.9', want: '1.2.0' },
+    gitNoPkg: { script: '9.9.9', want: null },
+    gitNoVer: { pkg: '{"name":"imt-lite"}', script: '9.9.9', want: null },
+    gitShort: { pkg: '{"version":"1.2"}', script: '9.9.9', want: null },
+    gitBeta: { pkg: '{"version":"1.2.3-beta"}', script: '9.9.9', want: null },
+    gitNumber: { pkg: '{"version":1}', script: '9.9.9', want: null },
+    relOk: { rel: '{"schema":1,"version":"1.1.0","scriptVersion":"0.9.0"}', pkg: '{"version":"2.0.0"}', script: '0.9.0', want: '1.1.0' },
+    relBroken: { rel: '{not json', pkg: '{"version":"2.0.0"}', script: '0.9.0', want: null },
+    relNoVer: { rel: '{"schema":1,"updater":1}', pkg: '{"version":"2.0.0"}', script: '0.9.0', want: null },
+    relBadVer: { rel: '{"version":"1.2"}', pkg: '{"version":"2.0.0"}', script: '0.9.0', want: null },
+    relIsDir: { relDir: true, pkg: '{"version":"2.0.0"}', script: '0.9.0', want: '2.0.0' },
+  };
+  const dirs = {};
+  for (const [k, c] of Object.entries(cases)) {
+    const d = fs.mkdtempSync(path.join(root, `av-${k}-`));
+    fs.mkdirSync(path.join(d, 'userscript'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'userscript', 'translate.user.js'), userscript(c.script));
+    if (c.pkg != null) fs.writeFileSync(path.join(d, 'package.json'), c.pkg);
+    if (c.rel != null) fs.writeFileSync(path.join(d, 'release.json'), c.rel);
+    if (c.relDir) fs.mkdirSync(path.join(d, 'release.json'));
+    dirs[k] = d;
+  }
+  const out = await ps(`
+$r = [ordered]@{}
+${Object.entries(dirs).map(([k, d]) => `$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${d}', '${path.join(d, 'logs', 'l.log')}'); $r['${k}'] = @{ app = $sup.AppVersion(); script = $sup.ScriptVersion() }`).join('\n')}
+$r | ConvertTo-Json -Compress`);
+  const got = JSON.parse(out);
+  for (const [k, c] of Object.entries(cases)) {
+    assert.equal(got[k].app, c.want, `${k}：AppVersion`);
+    assert.equal(got[k].script, c.script, `${k}：ScriptVersion 照舊讀 @version`);
+  }
+});
+
+test('包 3：imt-tray.ps1 取 $sup.AppVersion() 當程式版本傳給 UpdateController（不再傳腳本版本）；選單執行中那一行實際算出「程式 x.y.z・腳本 a.b.c」（各自有值才列）', { skip: !win, timeout: 120000 }, async () => {
+  const ps1 = fs.readFileSync(path.join(__dirname, '..', 'tray', 'imt-tray.ps1'), 'utf8');
+  assert.match(ps1, /\$appVersion = \$sup\.AppVersion\(\)/);
+  assert.match(ps1, /\$scriptVersion = \$sup\.ScriptVersion\(\)/);
+  assert.match(ps1, /New-Object ImtTray\.UpdateController\(\$sup, \$inst, \$launcherPath, \$nodeExe, \$releaseExists, \$appVersion, \$testSource\)/);
+  // 把 ps1 裡執行中那一段（switch 的 'Running' 區塊）原樣拿出來跑
+  const block = /\n {4}'Running' \{\n([\s\S]*?)\n {4}\}\n/.exec(ps1);
+  assert.ok(block, '找不到 Update-Ui 的 Running 區塊');
+  const modelText = /^\$modelText = .*$/m.exec(ps1);
+  assert.ok(modelText, '找不到 $modelText');
+  const file = path.join(root, 'menu-line.json');
+  await ps(`
+${modelText[0]}
+function Get-Detail($appVersion, $scriptVersion, $s) {
+${block[1]}
+  return $detail
+}
+$r = @(
+  (Get-Detail '0.15.50' '0.15.49' ([pscustomobject]@{ Plamo = 'loaded'; Whisper = 'stopped' })),
+  (Get-Detail $null '0.15.49' ([pscustomobject]@{ Plamo = $null; Whisper = $null })),
+  (Get-Detail '0.15.50' $null ([pscustomobject]@{ Plamo = 'loading'; Whisper = $null }))
+)
+[IO.File]::WriteAllText('${file}', (ConvertTo-Json -InputObject $r -Compress), (New-Object Text.UTF8Encoding $false))`);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), [
+    '程式 0.15.50・腳本 0.15.49・PLaMo 已載入・語音辨識 未載入',
+    '腳本 0.15.49',
+    '程式 0.15.50・PLaMo 載入中',
+  ]);
+});

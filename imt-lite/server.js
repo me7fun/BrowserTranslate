@@ -105,6 +105,8 @@ function parseUserscriptShellNeeded(text) {
 // 只管功能端點：/api/*（設定頁、系統匣的健康檢查 /api/status）、/health、/settings、/userscript/*（太舊的腳本靠它換新版）不受限；
 // 設定頁本身（同源，security.isSameOriginPage）發的功能請求也不受限。
 // 調高下限＝伺服器不再接受比它舊的腳本做翻譯：只有腳本與伺服器之間的請求格式有不相容的改變時才調。
+// 這裡比的只有腳本的 @version（X-Imt-Script、/userscript/latest 的 version）；程式（發佈）版本另外管
+//（release.json／package.json 的 version，見 readCurrentVersion()），兩者不混用，程式版本調高調低都不影響這個下限。
 const SCRIPT_VERSION_INTRODUCED = '0.15.46';
 const MIN_SCRIPT_VERSION = '0.15.46';
 // 功能端點：路由表裡所有 /translate/* 與 /write（test/script-version-http.test.js 比對路由表，新增功能端點要加進來）
@@ -313,8 +315,10 @@ async function createServer(options = {}) {
     // 不碰任何資料夾；直接執行本檔時 main() 給 %LOCALAPPDATA%\imt-lite。測試另外注入清單、spawn、https.get 等替身
     components: componentsOptions = {},
     minScriptVersion = MIN_SCRIPT_VERSION, // 只供測試：模擬「下限調高之後」（正式固定 MIN_SCRIPT_VERSION）
-    // 檢查更新（POST /api/update/check）：release.json 在 → 公開版（目前版本＝它的 version）；不在 → git clone（目前版本＝腳本版本）
+    // 程式（發佈）版本的來源（readCurrentVersion()）：release.json 在 → 公開版（它的 version）；不在 → git clone（package.json 的 version）。
+    // 都不退回腳本版本。測試可以把兩個路徑指到暫存檔
     releaseJsonPath = path.join(__dirname, 'release.json'),
+    packageJsonPath = path.join(__dirname, 'package.json'),
     updateCheck: updateCheckOptions = {}, // 只供測試：{ get（https.get 的替身）, timeoutMs }；網址固定是 update-check.js 的 LATEST_URL
   } = options;
   if (!parseScriptVersion(minScriptVersion)) throw new Error(`minScriptVersion 必須是 x.y.z：${minScriptVersion}`);
@@ -1000,6 +1004,7 @@ async function createServer(options = {}) {
   async function handleGetSettings(req, res) {
     apiAuth(req); // 授權檢查一定在任何 await 之前
     const userscriptVersion = await readUserscriptVersion();
+    const appVersion = (await readCurrentVersion()).current;
     sendJson(res, 200, {
       settings: toResponseSettings(store.get()),
       meta: {
@@ -1013,6 +1018,8 @@ async function createServer(options = {}) {
         inlineMinUnits: MIN_UNITS,   // 帶 units 的段落最少幾個單位（腳本讀到 1 才會送只有一個單位的段落；舊伺服器沒有這個鍵）
         targetLangs: [...TARGET_LANGS],
         uiLangs: [...UI_LANGS],
+        // 程式版本（readCurrentVersion()；不明是 null）與伺服器附的腳本版本（@version；橘色落後提示與各功能的腳本門檻用它）各自獨立
+        appVersion,
         userscriptVersion,
       },
     });
@@ -1022,12 +1029,22 @@ async function createServer(options = {}) {
   // 伺服器去查 GitHub 的 releases/latest（update-check.js），回 { current, latest, hasUpdate, isRelease }；換檔只由系統匣做，這裡不碰任何檔。
   // 授權同其他設定 API（/api/* 不受腳本相容下限限制）；同時多個請求共用同一次查詢
   let updateCheckInFlight = null;
-  async function readCurrentVersion() {
+  // 程式（發佈）版本 { current, isRelease }，規則和系統匣（ImtTray.cs 的 File.Exists(release.json)）相同：
+  // release.json 是檔案 → 公開版：version 是 x.y.z 回它；讀不到、看不懂、缺 version、格式不對 → current: null（仍是公開版，不改讀 package.json）。
+  // release.json 不是檔案（不存在）→ git clone：讀 package.json 的 version（不合一樣回 null）。任何情況都不退回腳本版本。
+  // 每次從磁碟讀；檔頭的 BOM 略過（系統匣讀檔也略過）
+  async function readVersionField(file) {
     try {
-      const v = JSON.parse(await fs.promises.readFile(releaseJsonPath, 'utf8')).version;
-      if (updateCheck.isVersion(v)) return { current: v, isRelease: true };
-    } catch { /* 沒有 release.json：git clone */ }
-    return { current: await readUserscriptVersion(), isRelease: false };
+      const v = JSON.parse((await fs.promises.readFile(file, 'utf8')).replace(/^﻿/, '')).version;
+      return updateCheck.isVersion(v) ? v : null;
+    } catch {
+      return null;
+    }
+  }
+  async function readCurrentVersion() {
+    let isRelease = false;
+    try { isRelease = (await fs.promises.stat(releaseJsonPath)).isFile(); } catch { /* 不存在：git clone */ }
+    return { current: await readVersionField(isRelease ? releaseJsonPath : packageJsonPath), isRelease };
   }
   async function handleUpdateCheck(req, res) {
     apiAuth(req);
@@ -1107,11 +1124,16 @@ async function createServer(options = {}) {
     noteVersion(v);
     const s = store.get();
     const iso = isolation;
+    // 唯讀：程式版本（readCurrentVersion()）與伺服器附的腳本版本（@version）；不明是 null
+    const appVersion = (await readCurrentVersion()).current;
+    const userscriptVersion = await readUserscriptVersion();
     sendJson(res, 200, {
       ok: true,
       listeningPort,
       configuredPort: s.port,
       restartRequired: restartRequired(),
+      appVersion,
+      userscriptVersion,
       claudeVersion: v.ok ? v.version : null,
       queue: queue.getStats(),
       cache: await cache.getStats(),

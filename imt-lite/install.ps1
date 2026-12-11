@@ -24,6 +24,8 @@
 #   （預設開始功能表的「程式集」）。-UninstallKey：解除安裝登記的登錄位置（測試用，預設上面那個 HKCU 位置）。
 # 結束代碼：0＝完成（第一次安裝裝好、或已安裝時新版放好並交給系統匣）、1＝失敗（沒有裝上）、2＝拿不到更新鎖或上一次的更新還沒收尾、
 #   3＝目前安裝的版本不支援直接更新（要先移除）。
+#   從 install.cmd 執行（環境變數 IMT_FROM_CMD=1）時另有 10＝做完了、但印了需要使用者看的訊息（Say-Warn 印的：伺服器沒有回應、
+#   匯入、開始功能表與登記、開機啟動、啟動、通知圖示沒做好），install.cmd 看到 10 會停住讓人看完、對外仍交出 0；直接執行這支時沒有 10。
 # 被點來源（. .\install.ps1）時只定義函式、不執行（test/install.test.js 用）。
 param(
   [string]$ImportFrom,
@@ -60,6 +62,10 @@ function Get-InstallMessage([string]$Key) {
 }
 
 function Say([string]$Text) { Write-Host $Text }
+
+# 需要使用者看的訊息（做完了但有東西沒做好）：印法和 Say 一樣，另外記下來，結束時從 install.cmd 執行就回 10（見檔頭）
+$script:NeedsAttention = $false
+function Say-Warn([string]$Text) { $script:NeedsAttention = $true; Write-Host $Text }
 
 # ---- Node ----
 # 'v24.11.1' → 24；認不得 → $null
@@ -383,7 +389,7 @@ function Start-Installed {
     $ok = Test-ServerUp $port $DataDir
   }
   if ($ok) { & $OpenUrl "http://127.0.0.1:$port/settings" }
-  else { Say '伺服器 60 秒內沒有回應：請看右下角的 imt-lite 圖示（右鍵 →「看紀錄」）。' }
+  else { Say-Warn '伺服器 60 秒內沒有回應：請看右下角的 imt-lite 圖示（右鍵 →「看紀錄」）。' }
 }
 
 # ---- 主流程：回結束代碼 ----
@@ -482,20 +488,20 @@ function Invoke-Install {
     #    開始功能表與登記只在第一次安裝時做；已安裝（staged）時不動，由系統匣在新版確定成功時同步
     $dataDir = (Resolve-DataDir $final $env:IMT_DATA_DIR $true $env:LOCALAPPDATA).dir
     if ($ImportFrom) {
-      try { Copy-ImportData $ImportFrom $dataDir } catch { Say ("匯入舊資料失敗（可以之後手動把 config.json 與 cache 複製到 $dataDir）：" + $_.Exception.Message) }
+      try { Copy-ImportData $ImportFrom $dataDir } catch { Say-Warn ("匯入舊資料失敗（可以之後手動把 config.json 與 cache 複製到 $dataDir）：" + $_.Exception.Message) }
     }
     if ($null -eq $from) {
       try {
         $rc = Invoke-RegisterScript $final $paths $dirName $manifest.Version $StartMenuDir $UninstallKey
-        if ($rc -ne 0) { Say '開始功能表的捷徑或「設定 → 應用程式」的登記沒有全部做好（見上面的訊息）；imt-lite 本身已經裝好。' }
-      } catch { Say ('建立開始功能表的捷徑與登記失敗（imt-lite 本身已經裝好）：' + $_.Exception.Message) }
+        if ($rc -ne 0) { Say-Warn '開始功能表的捷徑或「設定 → 應用程式」的登記沒有全部做好（見上面的訊息）；imt-lite 本身已經裝好。' }
+      } catch { Say-Warn ('建立開始功能表的捷徑與登記失敗（imt-lite 本身已經裝好）：' + $_.Exception.Message) }
     }
     if ($Autostart) {
       try {
         $e = Get-AutostartEntry $paths.Launch
         New-ItemProperty -Path $RunKeyPath -Name $e.Name -Value $e.Command -PropertyType String -Force | Out-Null
         Say '已開啟開機自動啟動（之後可以在圖示的右鍵選單關掉）'
-      } catch { Say ('開啟開機自動啟動失敗：' + $_.Exception.Message) }
+      } catch { Say-Warn ('開啟開機自動啟動失敗：' + $_.Exception.Message) }
     }
   } catch {
     Say ('安裝失敗：' + $_.Exception.Message)
@@ -507,19 +513,21 @@ function Invoke-Install {
 
   # 7'. 已經安裝：放掉鎖之後叫系統匣套用（之後全部走系統匣的更新交易）
   if ($staged) {
-    try { & $StartStaged $paths.Launch ([bool]$NoStart) } catch { Say ('叫 imt-lite 圖示套用時出錯（下次開啟圖示時會套用）：' + $_.Exception.Message) }
+    try { & $StartStaged $paths.Launch ([bool]$NoStart) } catch { Say-Warn ('叫 imt-lite 圖示套用時出錯（下次開啟圖示時會套用）：' + $_.Exception.Message) }
     Say (Get-InstallMessage $(if ($NoStart) { 'StagedNoStart' } else { 'Staged' }))
     return 0
   }
 
   # 7. 啟動（放掉鎖之後：只啟動、不改檔）
   if (-not $NoStart) {
-    try { Start-Installed $paths $dataDir } catch { Say ('啟動失敗：' + $_.Exception.Message) }
+    try { Start-Installed $paths $dataDir } catch { Say-Warn ('啟動失敗：' + $_.Exception.Message) }
   }
   return 0
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
   $code = Invoke-Install -SourceDir $PSScriptRoot -ImportFrom $ImportFrom -NoStart:$NoStart -Autostart:$Autostart -NodeZip $NodeZip -StartMenuDir $StartMenuDir -UninstallKey $UninstallKey
-  exit ([int]@($code)[-1])
+  $code = [int]@($code)[-1]
+  if ($code -eq 0 -and $script:NeedsAttention -and $env:IMT_FROM_CMD -eq '1') { $code = 10 }   # 從 install.cmd 執行：讓它停住（見檔頭）
+  exit $code
 }

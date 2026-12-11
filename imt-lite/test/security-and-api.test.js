@@ -19,6 +19,8 @@ const FAKE_VERSION = 'fake-9.9.9';
 const FAKE_VERSION_LINE = `${FAKE_VERSION} (Claude Code)`;
 
 const TEST_SCRIPT_VERSION = '9.8.7';
+// 程式版本（git clone 的 package.json）：故意和腳本版本不同；測試資料夾自己寫，不讀 imt-lite/package.json 的真檔
+const TEST_APP_VERSION = '3.4.5';
 const userscriptText = (version) => [
   '// ==UserScript==',
   '// @name         imt-lite',
@@ -83,6 +85,9 @@ async function startServer(t, {
   // 預設用測試資料夾裡自己寫的腳本檔，不讀 imt-lite/userscript/ 的真檔（版本號會隨開發變動）
   const scriptPath = userscriptPath ?? path.join(dir, 'translate.user.js');
   if (userscriptPath === undefined && !reuse) fs.writeFileSync(scriptPath, userscriptText(TEST_SCRIPT_VERSION));
+  // 程式版本：沒有 release.json（git clone）→ 讀測試資料夾裡的 package.json
+  const packageJsonPath = path.join(dir, 'package.json');
+  if (!reuse) fs.writeFileSync(packageJsonPath, JSON.stringify({ name: 'imt-lite', version: TEST_APP_VERSION }));
   const logFile = path.join(dir, 'fake.log');
   allLogFiles.push(logFile);
   const logs = [];
@@ -94,6 +99,7 @@ async function startServer(t, {
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: FAKE_VERSION, ...env },
     // 固定成「沒裝 PLaMo 檔」：不看這台機器 %LOCALAPPDATA% 裡有沒有裝（有裝的機器 meta.webpageModels 會多一個 plamo）
     livePlamoAvailability: () => ({ serverPath: '', modelPath: '', serverFound: false, modelFound: false }),
+    releaseJsonPath: path.join(dir, 'release.json'), packageJsonPath,
     ...(components ? { components } : {}),
   });
   t.after(() => srv.close());
@@ -311,7 +317,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.deepEqual(r.json.meta, {
       listeningPort: s.port, restartRequired: true, // 測試監聽隨機 port，與設定的 8787 不同
       allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage'], targetLangs: ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'],
-      uiLangs: ['zh-TW', 'en', 'ja'], userscriptVersion: TEST_SCRIPT_VERSION,
+      uiLangs: ['zh-TW', 'en', 'ja'], appVersion: TEST_APP_VERSION, userscriptVersion: TEST_SCRIPT_VERSION,
       webpageModels: ['opus', 'sonnet', 'haiku', 'google'], // 測試機沒有 PLaMo 檔 → 不列 plamo
       inlineMinUnits: 1, // 行內重排最少收幾個單位（腳本看到 1 才把單一連結段落送成 units）
     });
@@ -421,6 +427,8 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.equal(r.headers['cache-control'], 'no-store');
     assert.equal(j.ok, true);
     assert.equal(j.claudeVersion, FAKE_VERSION_LINE);
+    assert.equal(j.appVersion, TEST_APP_VERSION, '程式版本（package.json）');
+    assert.equal(j.userscriptVersion, TEST_SCRIPT_VERSION, '伺服器附的腳本版本（@version），和程式版本分開');
     assert.deepEqual(Object.keys(j.queue).sort(), ['active', 'maxConcurrency', 'pending']);
     assert.ok(j.cache.files >= 2 && j.cache.bytes > 0);
     assert.deepEqual(j.isolation, { ok: true, reason: null, reasonCode: null, checkedVersion: FAKE_VERSION_LINE, tools: 0, mcpServers: 0, permissionMode: 'dontAsk' });

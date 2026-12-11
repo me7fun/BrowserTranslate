@@ -5319,21 +5319,35 @@ test('開始使用：文案——三語都寫出 userscriptAutoUpdate、config.j
   assert.match(I18N['zh-TW']['gs.doneDesc'] || '', /不寫進設定檔/);
 });
 
-test('側欄版本：不再寫死 0.1.0；brandVersion() 用 meta.userscriptVersion，只收 x.y.z，拿不到回空字串；元素一開始隱藏', () => {
+test('側欄版本：不再寫死 0.1.0；brandVersion() 用程式版本 meta.appVersion（舊伺服器沒有這個鍵才用 meta.userscriptVersion），只收 x.y.z，拿不到回空字串；元素一開始隱藏', () => {
   const tag = markupTag('brand-ver');
   assert.equal(attrOf(tag, 'class'), 'imt-brand-ver');
   assert.match(tag, /\shidden[\s>]/);
   assert.doesNotMatch(markup, /0\.1\.0/);
-  const brandVersion = run({ fns: ['validScriptVersion', 'brandVersion'] }, 'brandVersion');
+  const BV = ['validScriptVersion', 'brandVersion'];
+  const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const brandVersion = run({ fns: BV, env: { hasOwn } }, 'brandVersion');
+  // 新伺服器：程式版本優先，和腳本版本不同也照程式版本
+  assert.equal(brandVersion({ appVersion: '0.15.50', userscriptVersion: '0.15.49' }), '0.15.50');
+  assert.equal(brandVersion({ appVersion: '2.0.0', userscriptVersion: null }), '2.0.0');
+  // 新伺服器但程式版本不明（null、格式不對）：不顯示，不退回腳本版本
+  assert.equal(brandVersion({ appVersion: null, userscriptVersion: '0.15.49' }), '');
+  assert.equal(brandVersion({ appVersion: '<b>1</b>', userscriptVersion: '0.15.49' }), '');
+  // 舊伺服器（沒有 appVersion 鍵）：照舊用腳本版本
   assert.equal(brandVersion({ userscriptVersion: '0.15.46' }), '0.15.46');
   assert.equal(brandVersion({ userscriptVersion: null }), '');
   assert.equal(brandVersion({}), '');
   assert.equal(brandVersion(null), '');
   assert.equal(brandVersion({ userscriptVersion: '<b>1</b>' }), '');
   const node = { hidden: true, textContent: '' };
-  run({ fns: ['validScriptVersion', 'brandVersion', 'renderBrandVersion'], env: { $: () => node, state: { meta: { userscriptVersion: '1.2.3' } } } }, 'renderBrandVersion()');
+  const render = (meta) => run({ fns: [...BV, 'renderBrandVersion'], env: { $: () => node, hasOwn, state: { meta } } }, 'renderBrandVersion()');
+  render({ userscriptVersion: '1.2.3' });
   assert.deepEqual(node, { hidden: false, textContent: '1.2.3' });
-  run({ fns: ['validScriptVersion', 'brandVersion', 'renderBrandVersion'], env: { $: () => node, state: { meta: {} } } }, 'renderBrandVersion()');
+  render({});
+  assert.deepEqual(node, { hidden: true, textContent: '' });
+  render({ appVersion: '0.15.50', userscriptVersion: '0.15.49' });
+  assert.deepEqual(node, { hidden: false, textContent: '0.15.50' });
+  render({ appVersion: null, userscriptVersion: '0.15.49' });
   assert.deepEqual(node, { hidden: true, textContent: '' });
 });
 
@@ -5348,7 +5362,7 @@ test('檢查更新：結果 → 說明文字（有新版：公開版叫人在右
   assert.deepEqual(updateCheckText({ current: '1.2.0', latest: '1.2.0', hasUpdate: false, isRelease: true }), { key: 'upd.upToDate', vars: { v: '1.2.0' } });
   assert.deepEqual(updateCheckText({ current: null, latest: '1.2.0', hasUpdate: false, isRelease: false }), { key: 'upd.upToDate', vars: { v: '1.2.0' } });
   for (const bad of [null, {}, { latest: '<b>1</b>', hasUpdate: true }, { latest: 3 }]) assert.deepEqual(updateCheckText(bad), { key: 'upd.badResponse', vars: null }, JSON.stringify(bad));
-  for (const k of ['upd.available', 'upd.availableGit', 'upd.upToDate', 'upd.badResponse', 'upd.checking', 'upd.noRelease', 'upd.failed', 'upd.current', 'upd.currentUnknown']) assert.ok(KEYS.includes(k), k);
+  for (const k of ['upd.available', 'upd.availableGit', 'upd.upToDate', 'upd.badResponse', 'upd.checking', 'upd.noRelease', 'upd.failed', 'upd.current', 'upd.currentWithScript', 'upd.currentUnknown']) assert.ok(KEYS.includes(k), k);
   const zh = I18N['zh-TW'];
   assert.match(zh['upd.available'], /右下角/);
   // 圖示的「更新到 x.y.z」要等圖示自己按過「檢查更新」才會出現（伺服器查到的結果不會通知圖示）：先「檢查更新」再「更新到」
@@ -5370,6 +5384,7 @@ test('檢查更新：GitHub 上還沒有發佈任何版本（UPDATE_NO_RELEASE�
     const titles = [];
     run({ fns: FNS, env: {
       $: (id) => nodes[id],
+      hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
       state: { meta: { userscriptVersion: '1.2.3' }, upd: { err } },
       t: (k, v) => dict[k].replace(/\{(\w+)\}/g, (m, n) => v[n]),
       hasKey: (k) => Object.prototype.hasOwnProperty.call(dict, k),
@@ -5395,6 +5410,48 @@ test('檢查更新：GitHub 上還沒有發佈任何版本（UPDATE_NO_RELEASE�
   assert.equal(show('zh-TW', { code: 'NETWORK' }).text.indexOf('檢查更新失敗：'), 0);
   // 用錯誤碼判斷，不比對訊息文字：別的錯誤碼帶著同樣的原文也還是失敗
   assert.equal(show('zh-TW', { code: 'UPDATE_CHECK_TIMEOUT', serverMessage: 'GitHub 上還沒有發佈任何版本' }).text.indexOf('檢查更新失敗：'), 0);
+});
+
+test('版本一行（renderUpdateRow）：新伺服器同時顯示程式版本與伺服器附的腳本版本；程式版本不明 →「目前版本不明」（不拿腳本版本頂替）；舊伺服器（沒有 appVersion 鍵）照舊只顯示一個版本', () => {
+  const FNS = ['validScriptVersion', 'brandVersion', 'formatApiError', 'serverText', 'renderUpdateRow'];
+  const line = (lang, meta) => {
+    const dict = I18N[lang];
+    const nodes = { 'upd-current': {}, 'upd-state': {}, 'upd-check': {} };
+    run({ fns: FNS, env: {
+      $: (id) => nodes[id],
+      hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
+      state: { meta, upd: null },
+      t: (k, v) => dict[k].replace(/\{(\w+)\}/g, (m, n) => v[n]),
+      hasKey: (k) => Object.prototype.hasOwnProperty.call(dict, k),
+      setTitle() {},
+    } }, 'renderUpdateRow()');
+    return nodes['upd-current'].textContent;
+  };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    assert.deepEqual(placeholders(d['upd.currentWithScript']), ['{script}', '{v}'], `${lang} upd.currentWithScript 的佔位符`);
+    assert.deepEqual(placeholders(d['upd.current']), ['{v}'], `${lang} upd.current 的佔位符`);
+    assert.ok(d['upd.currentWithScript'].startsWith(d['upd.current'].replace('{v}', '')), `${lang}：兩種寫法的「程式版本」說法一致`);
+    // 新伺服器：兩個版本都在
+    assert.equal(line(lang, { appVersion: '0.15.50', userscriptVersion: '0.15.49' }), d['upd.currentWithScript'].replace('{v}', '0.15.50').replace('{script}', '0.15.49'), lang);
+    // 腳本版本讀不到：只顯示程式版本
+    assert.equal(line(lang, { appVersion: '0.15.50', userscriptVersion: null }), d['upd.current'].replace('{v}', '0.15.50'), lang);
+    assert.equal(line(lang, { appVersion: '0.15.50', userscriptVersion: '<b>1</b>' }), d['upd.current'].replace('{v}', '0.15.50'), lang);
+    // 程式版本不明：不拿腳本版本頂替
+    assert.equal(line(lang, { appVersion: null, userscriptVersion: '0.15.49' }), d['upd.currentUnknown'], lang);
+    // 舊伺服器：照舊只顯示一個版本（腳本版本＝舊伺服器的整包版本）
+    assert.equal(line(lang, { userscriptVersion: '0.15.49' }), d['upd.current'].replace('{v}', '0.15.49'), lang);
+    assert.equal(line(lang, {}), d['upd.currentUnknown'], lang);
+    assert.equal(line(lang, null), d['upd.currentUnknown'], `${lang}：還沒讀到設定`);
+  }
+  assert.equal(line('zh-TW', { appVersion: '0.15.50', userscriptVersion: '0.15.49' }), '程式版本 0.15.50・瀏覽器腳本 0.15.49');
+  assert.equal(line('en', { appVersion: '0.15.50', userscriptVersion: '0.15.49' }), 'App version 0.15.50 · Browser script 0.15.49');
+  assert.equal(line('ja', { appVersion: '0.15.50', userscriptVersion: '0.15.49' }), 'アプリのバージョン 0.15.50・ブラウザスクリプト 0.15.49');
+  // 腳本相關的判斷（瀏覽器腳本一列、橘色落後提示、開始使用）仍只看 meta.userscriptVersion，不看程式版本
+  for (const fn of ['renderUserscript', 'renderOutdated', 'renderGuide']) {
+    assert.match(extractFn(fn), /\(state\.meta \|\| \{\}\)\.userscriptVersion/, fn);
+    assert.doesNotMatch(extractFn(fn), /appVersion|brandVersion/, fn);
+  }
 });
 
 test('檢查更新：「伺服器」分頁的狀態卡有版本一列（目前版本＋「檢查更新」按鈕）；按鈕送 POST /api/update/check；文字只用 textContent；切換語言時重畫', () => {

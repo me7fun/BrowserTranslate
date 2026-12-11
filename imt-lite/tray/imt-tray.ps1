@@ -58,13 +58,15 @@ if (-not $nodeExe) {
 $logDir = Join-Path $env:LOCALAPPDATA 'imt-lite\logs'
 $logPath = Join-Path $logDir $id.LogFileName
 $sup = New-Object ImtTray.Supervisor($nodeExe, $ServerDir, $logPath)
+# 程式（發佈）版本與瀏覽器腳本版本各自獨立（plans/imt-lite-version-split.md 包 3）：檢查更新只比程式版本；選單兩個都列
+$appVersion = $sup.AppVersion()
 $scriptVersion = $sup.ScriptVersion()
 
 # 檢查更新與更新。查新版的網址寫死在 ImtTray.cs（UpdateLogic.LatestUrl）；測試來源只有帶 -UpdateTest 才用（正式路徑不讀環境變數）
 $testSource = $null
 if ($UpdateTest -and $UpdateTestSource) { $testSource = $UpdateTestSource }
 elseif ($UpdateTestSource) { $sup.Note('沒有帶 -UpdateTest，不理會 -UpdateTestSource') }
-$upd = New-Object ImtTray.UpdateController($sup, $inst, $launcherPath, $nodeExe, $releaseExists, $scriptVersion, $testSource)
+$upd = New-Object ImtTray.UpdateController($sup, $inst, $launcherPath, $nodeExe, $releaseExists, $appVersion, $testSource)
 
 # ---- 圖示：每個狀態一個顏色的圓點 ----
 function New-DotIcon([System.Drawing.Color]$color) {
@@ -209,6 +211,8 @@ function Update-Ui {
   switch ($st) {
     'Running' {
       $parts = @()
+      # 「程式 x.y.z・腳本 a.b.c」：各自有值才列
+      if ($appVersion) { $parts += '程式 ' + $appVersion }
       if ($scriptVersion) { $parts += '腳本 ' + $scriptVersion }
       if ($s.Plamo) { $parts += 'PLaMo ' + $(if ($modelText[$s.Plamo]) { $modelText[$s.Plamo] } else { $s.Plamo }) }
       if ($s.Whisper) { $parts += '語音辨識 ' + $(if ($modelText[$s.Whisper]) { $modelText[$s.Whisper] } else { $s.Whisper }) }
