@@ -31,7 +31,7 @@ async function startServer(t, { minScriptVersion, release, pkg } = {}) {
   const htmlPath = path.join(dir, 'settings.html');
   fs.writeFileSync(htmlPath, '<!doctype html><title>t</title>');
   const scriptPath = path.join(dir, 'translate.user.js');
-  fs.writeFileSync(scriptPath, '// ==UserScript==\n// @name imt-lite\n// @version      0.15.46\n// @downloadURL  http://127.0.0.1:8787/userscript/translate.user.js\n// ==/UserScript==\n');
+  fs.writeFileSync(scriptPath, '// ==UserScript==\n// @name Yakuru\n// @version      0.15.46\n// @downloadURL  http://127.0.0.1:8787/userscript/translate.user.js\n// ==/UserScript==\n');
   const releaseJsonPath = path.join(dir, 'release.json');
   if (release) fs.writeFileSync(releaseJsonPath, JSON.stringify({ schema: 1, version: release, files: [] }));
   const packageJsonPath = path.join(dir, 'package.json');

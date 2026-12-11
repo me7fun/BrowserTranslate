@@ -17,7 +17,7 @@ const us = require(SCRIPT);
 const ORIGIN = 'http://127.0.0.1:9123';
 const SECRET = 'ab'.repeat(32);
 const INPUT_PATH = '/translate/input';
-const HOST_ID = 'imt-lite-input';
+const HOST_ID = 'yakuru-input';
 const KNOWN_TYPES = ['password', 'email', 'number', 'tel', 'url', 'search', 'text', 'hidden', 'date', 'checkbox'];
 
 // ---------------------------------------------------------------------------
@@ -414,7 +414,7 @@ function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = field
   vm.createContext(ctx);
   const run = vm.runInContext(`(function (${GM_PARAMS.join(', ')}) {\n${SOURCE}\n})`, ctx, { filename: 'translate.user.js' });
   run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, undefined);
-  const diags = () => logs.filter((a) => a[0] === '[imt-lite:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
+  const diags = () => logs.filter((a) => a[0] === '[yakuru:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
   const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
   return Object.assign(env, { ctx, win, dom, h, clock, logs, by, diags, requests, reads, gmStore, loc, rec });
 }

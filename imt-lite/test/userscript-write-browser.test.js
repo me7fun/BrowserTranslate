@@ -18,7 +18,7 @@ const us = require(SCRIPT);
 const ORIGIN = 'http://127.0.0.1:9123';
 const SECRET = 'ab'.repeat(32);
 const WRITE_PATH = '/write';
-const HOST_ID = 'imt-lite-write';
+const HOST_ID = 'yakuru-write';
 const KNOWN_TYPES = ['password', 'email', 'number', 'tel', 'url', 'search', 'text', 'hidden', 'date', 'checkbox'];
 
 // ---------------------------------------------------------------------------
@@ -452,7 +452,7 @@ function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = field
   vm.createContext(ctx);
   const run = vm.runInContext(`(function (${GM_PARAMS.join(', ')}) {\n${SOURCE}\n})`, ctx, { filename: 'translate.user.js' });
   run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, undefined);
-  const diags = () => logs.filter((a) => a[0] === '[imt-lite:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
+  const diags = () => logs.filter((a) => a[0] === '[yakuru:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
   const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
   return Object.assign(env, { ctx, win, dom, h, clock, logs, by, diags, requests, reads, gmStore, loc, rec });
 }
@@ -912,7 +912,7 @@ test('自家模組防誤動（修訂 9）：焦點在面板裡時 Alt+A 不翻�
   assert.deepEqual(env.by('web-start'), []);
   assert.deepEqual(env.by('inp-trigger'), [], 'Alt+I（與連按空白）不觸發');
   assert.ok(env.by('sel-skip').some((s) => s.reason === 'own'), '反白翻譯當成自己的節點');
-  assert.equal(env.dom.document.getElementById('imt-lite-selection'), null, '沒有出反白圖示');
+  assert.equal(env.dom.document.getElementById('yakuru-selection'), null, '沒有出反白圖示');
   assert.equal(env.requests.filter((r) => r.path !== '/api/settings').length, 0);
   // 面板關掉之後，同一個輸入框的 Alt+I 照常
   click(env, btn(env, 'wrtClose'));
@@ -942,7 +942,7 @@ test('插入（修訂 6、7、16）：元素還在、網址沒變、仍合格、
   assert.equal(env.rec.dispatched.length, keysBefore, '主路徑不自己派事件');
   assert.ok(!shown(env), '插入後面板關閉');
   assert.equal(env.dom.document.activeElement, el, '焦點留在輸入框');
-  const tip = env.dom.document.getElementById('imt-lite-input');
+  const tip = env.dom.document.getElementById('yakuru-input');
   assert.ok(tip, '借用輸入框翻譯的提示');
   assert.equal(us.t('wrtInserted', 'en'), [...tip._shadow.descendants()].find((n) => n.classList.contains('msg')).textContent);
   assert.deepEqual(env.by('wrt-insert'), [{ ok: true, via: 'insertText' }]);
@@ -999,7 +999,7 @@ test('插入的備援與復原（審查後修訂 17）：insertText 沒動到欄
   assert.deepEqual(env.rec.nativeSets.filter((s) => s.id), [{ id: 'in', v: 'Inserted text' }]);
   assert.equal(env.rec.dispatched.length, 1);
   assert.deepEqual(env.by('inp-write'), [{ via: 'setter', from: 'write' }]);
-  const tip = () => env.dom.document.getElementById('imt-lite-input')._shadow;
+  const tip = () => env.dom.document.getElementById('yakuru-input')._shadow;
   const undo = () => [...tip().descendants()].find((n) => n.tagName === 'BUTTON');
   assert.ok(undo().classList.contains('show'), '帶復原鈕');
   const z = press(env, el, { key: 'z', code: 'KeyZ', ctrlKey: true });

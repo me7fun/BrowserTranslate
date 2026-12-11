@@ -23,7 +23,7 @@ const TEST_SCRIPT_VERSION = '9.8.7';
 const TEST_APP_VERSION = '3.4.5';
 const userscriptText = (version) => [
   '// ==UserScript==',
-  '// @name         imt-lite',
+  '// @name         Yakuru',
   `// @version      ${version}`,
   '// @downloadURL  http://127.0.0.1:8787/userscript/translate.user.js',
   '// ==/UserScript==',

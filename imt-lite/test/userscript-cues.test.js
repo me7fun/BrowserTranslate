@@ -256,6 +256,25 @@ test('MESSAGES：三語鍵一致、必備鍵都在、佔位符一致、沒有空
   }
 });
 
+test('連不到伺服器（serverDown）三語最後多一句「已經移除 Yakuru 就到 Tampermonkey 刪除這個腳本」；其他提示（逾時、通行碼、忙碌…）都不提 Tampermonkey', () => {
+  const tail = {
+    'zh-TW': '如果已經移除 Yakuru，請到 Tampermonkey 刪除這個腳本。',
+    en: 'If you have uninstalled Yakuru, remove this script in Tampermonkey.',
+    ja: 'Yakuru をアンインストール済みの場合は、Tampermonkey でこのスクリプトを削除してください。',
+  };
+  const head = { 'zh-TW': '連不上翻譯伺服器', en: "Can't reach the translation server.", ja: '翻訳サーバーに接続できません。' };
+  for (const lang of ['zh-TW', 'en', 'ja']) {
+    const s = us.MESSAGES[lang].serverDown;
+    assert.ok(s.startsWith(head[lang]), `${lang} 原本的那句還在最前面：${s}`);
+    assert.ok(s.endsWith(tail[lang]), `${lang} 最後是刪腳本的那一句：${s}`);
+    assert.equal(s.split(tail[lang]).length, 2, `${lang} 只出現一次`);
+    const others = Object.keys(us.MESSAGES[lang]).filter((k) => k !== 'serverDown' && /Tampermonkey/.test(us.MESSAGES[lang][k]));
+    assert.deepEqual(others, [], `${lang} 只有連不到伺服器那一句提 Tampermonkey`);
+  }
+  // 逾時、通行碼錯、忙碌這幾類各自是別的鍵，不會借用 serverDown
+  for (const k of ['badToken', 'selTimeout', 'selBusy', 'serverOutdated', 'scriptTooOld']) assert.ok(us.MESSAGES['zh-TW'][k], k);
+});
+
 test('t：取字、帶入參數、缺鍵退回繁中再退回鍵名、未知語言退回繁中', () => {
   assert.equal(us.t('translating', 'zh-TW', { done: 3, total: 12 }), '翻譯中 3/12');
   assert.equal(us.t('translating', 'en', { done: 0, total: 1 }), 'Translating 0/1');

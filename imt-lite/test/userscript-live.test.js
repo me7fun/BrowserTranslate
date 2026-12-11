@@ -15,7 +15,7 @@ const us = require(SCRIPT);
 
 const ORIGIN = 'http://127.0.0.1:9123';
 const SECRET = 'cd'.repeat(32);
-const HOST_ID = 'imt-lite-live';
+const HOST_ID = 'yakuru-live';
 const START = '/translate/live/start';
 const CHUNK = '/translate/live/chunk';
 const POLL = '/translate/live/poll';
@@ -780,7 +780,7 @@ function makeEnv({ href = 'https://www.twitch.tv/somechan', gmStore = {}, page =
   vm.createContext(ctx);
   const run = vm.runInContext(`(function (${GM_PARAMS.join(', ')}) {\n${SOURCE}\n})`, ctx, { filename: 'translate.user.js' });
   run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, host);
-  const diags = () => logs.filter((a) => a[0] === '[imt-lite:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]), raw: a[3] }));
+  const diags = () => logs.filter((a) => a[0] === '[yakuru:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]), raw: a[3] }));
   const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
   return { ctx, win, dom, clock, audio, logs, diags, by, requests, updates, menu, gmStore, loc, tw, yt };
 }
@@ -1622,7 +1622,7 @@ test('不是直播（沒有直播標記或長度有限）、設定關閉、沒�
 test('懸浮球小面板：只在 Twitch 直播頁多一列「直播字幕」開關；點了（isTrusted）才開啟', async () => {
   const env = makeEnv({ gmStore: paired() });
   await settle(env);
-  const ball = env.dom.document.getElementById('imt-lite-ball');
+  const ball = env.dom.document.getElementById('yakuru-ball');
   assert.ok(ball, '懸浮球有掛');
   const root = ball._shadow;
   const ballEl = find(root, 'ball')[0];
@@ -1642,7 +1642,7 @@ test('懸浮球小面板：只在 Twitch 直播頁多一列「直播字幕」開
   assert.ok(last(env, START));
   // 一般網站的面板沒有這一列
   const other = makeEnv({ href: 'https://example.com/a', gmStore: paired() });
-  const ob = other.dom.document.getElementById('imt-lite-ball');
+  const ob = other.dom.document.getElementById('yakuru-ball');
   click(find(ob._shadow, 'ball')[0]);
   assert.ok(![...ob._shadow.descendants()].some((e) => e.getAttribute('aria-label') === us.MESSAGES.en.liveTitle));
 });
@@ -2277,7 +2277,7 @@ test('0.12.0 懸浮球小面板：YouTube 直播頁有「直播字幕」列；0.
   const click = (el) => { for (const l of [...el.ls]) if (l.type === 'click') l.fn({ type: 'click', isTrusted: true, target: el, preventDefault() {}, stopPropagation() {} }); };
   const hasRow = async (env, label = us.MESSAGES.en.liveTitle) => {
     await settle(env);
-    const root = env.dom.document.getElementById('imt-lite-ball')._shadow;
+    const root = env.dom.document.getElementById('yakuru-ball')._shadow;
     click(find(root, 'ball')[0]);
     return [...root.descendants()].some((e) => e.getAttribute('aria-label') === label);
   };
@@ -2300,7 +2300,7 @@ test('0.13.0 快速模式：PLAMO_* 錯誤碼＝停止並提示改回 Claude（�
   }
   assert.deepEqual(us.liveStatusOf('error', 'PLAMO_SOMETHING_NEW'), { key: 'liveRetry', fatal: false });
   for (const lang of ['zh-TW', 'en', 'ja']) assert.match(us.MESSAGES[lang].livePlamo, /Claude/, lang);
-  assert.equal(us.VERSION, '0.15.52');
+  assert.equal(us.VERSION, '0.15.53');
 });
 test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止並顯示專屬提示（三語都寫明 speech serve 與改回 Whisper）；/start 就回錯誤、中途才出錯都一樣停止、送 /stop、不再送音訊', async () => {
   assert.deepEqual(us.liveStatusOf('error', 'HAAS_UNAVAILABLE'), { key: 'liveHaas', fatal: true });
@@ -2779,7 +2779,7 @@ test('一般影片 名稱（D3 a）：懸浮球面板的列在一般影片是「
   const click = (el) => { for (const l of [...el.ls]) if (l.type === 'click') l.fn({ type: 'click', isTrusted: true, target: el, preventDefault() {}, stopPropagation() {} }); };
   const rowLabel = async (env) => {
     await settle(env);
-    const root = env.dom.document.getElementById('imt-lite-ball')._shadow;
+    const root = env.dom.document.getElementById('yakuru-ball')._shadow;
     click(find(root, 'ball')[0]);
     const sw = [...root.descendants()].find((e) => e.getAttribute('aria-label') === us.MESSAGES.en.liveTitle || e.getAttribute('aria-label') === us.MESSAGES.en.vodTitle);
     return sw ? sw.getAttribute('aria-label') : null;

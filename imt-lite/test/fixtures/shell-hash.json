@@ -6,5 +6,9 @@
   {
     "shell": 3,
     "sha256": "546628d4b5e84d3f98abc4201ac2e03378c890d7b4ec2c2ddb9a312e60a37ae9"
+  },
+  {
+    "shell": 4,
+    "sha256": "608589df8411ce7272da727d259ed4d657a2b20f9753c0b4f54b3fe3daa94a30"
   }
 ]

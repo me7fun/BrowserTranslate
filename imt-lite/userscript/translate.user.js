@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         imt-lite
-// @namespace    imt-lite
-// @version      0.15.52
+// @name         Yakuru
+// @namespace    yakuru
+// @version      0.15.53
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -16,7 +16,7 @@
 // @updateURL    http://127.0.0.1:8787/userscript/translate.user.js
 // ==/UserScript==
 
-// imt-lite 瀏覽器腳本。檔內分純邏輯段（可在 Node require）與瀏覽器段（含載入器）；檔尾分流。診斷不印內文、通行碼、網址。
+// Yakuru 瀏覽器腳本。檔內分純邏輯段（可在 Node require）與瀏覽器段（含載入器）；檔尾分流。診斷不印內文、通行碼、網址。
 
 'use strict';
 
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.52';
+const VERSION = '0.15.53';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -33,7 +33,7 @@ const VERSION = '0.15.52';
 const SHELL_NEEDED = 3;
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
-const DIAG_PREFIX = '[imt-lite:diag]';
+const DIAG_PREFIX = '[yakuru:diag]';
 const DEFAULT_SERVER_ORIGIN = 'http://127.0.0.1:8787';
 const TRANSLATE_TIMEOUT_MS = 10 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 30 * 1000;
@@ -2052,7 +2052,7 @@ function createLifecycle(opts) {
 const MESSAGES = Object.freeze({
   'zh-TW': Object.freeze({
     needSubtitles: '請打開播放器的字幕',
-    serverDown: '連不上翻譯伺服器，請確認它已經開啟',
+    serverDown: '連不上翻譯伺服器，請確認它已經開啟。如果已經移除 Yakuru，請到 Tampermonkey 刪除這個腳本。',
     badToken: '通行碼不對，請開一次設定頁重新配對',
     notPaired: '還沒配對，請開一次設定頁',
     isolationFailed: '伺服器的 Claude 檢查沒過，請看設定頁',
@@ -2207,7 +2207,7 @@ const MESSAGES = Object.freeze({
     imgSlow: '圖片字多，翻譯中…（已等 {sec} 秒）',
     imgPartial: '部分文字未翻譯',
     imgBlocked: '這個網站不允許顯示譯圖',
-    imgRenderOff: '無法產生譯圖：伺服器那台電腦需要 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 opencv 與 pillow）',
+    imgRenderOff: '無法產生譯圖：伺服器那台電腦需要 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow）',
     imgRenderFail: '產生譯圖失敗',
     liveTitle: '直播字幕',
     liveLoading: '正在載入語音模型…',
@@ -2233,7 +2233,7 @@ const MESSAGES = Object.freeze({
   }),
   en: Object.freeze({
     needSubtitles: 'Turn on subtitles in the player',
-    serverDown: "Can't reach the translation server. Make sure it's running.",
+    serverDown: "Can't reach the translation server. Make sure it's running. If you have uninstalled Yakuru, remove this script in Tampermonkey.",
     badToken: 'Access token rejected. Open the settings page once to pair again.',
     notPaired: 'Not paired yet. Open the settings page once.',
     isolationFailed: "The server's Claude check failed. See the settings page.",
@@ -2380,7 +2380,7 @@ const MESSAGES = Object.freeze({
     imgSlow: 'Lots of text in this image, still translating… ({sec}s)',
     imgPartial: "Some text wasn't translated",
     imgBlocked: "This site doesn't allow showing the translated image",
-    imgRenderOff: "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with opencv and pillow)",
+    imgRenderOff: "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\Yakuru\\whisper-venv, with opencv and pillow)",
     imgRenderFail: "Couldn't make the translated image",
     liveTitle: 'Live captions',
     liveLoading: 'Loading the speech model…',
@@ -2406,7 +2406,7 @@ const MESSAGES = Object.freeze({
   }),
   ja: Object.freeze({
     needSubtitles: 'プレーヤーの字幕をオンにしてください',
-    serverDown: '翻訳サーバーに接続できません。起動しているか確認してください',
+    serverDown: '翻訳サーバーに接続できません。起動しているか確認してください。Yakuru をアンインストール済みの場合は、Tampermonkey でこのスクリプトを削除してください。',
     badToken: 'アクセストークンが正しくありません。設定ページを一度開いて、ペアリングし直してください',
     notPaired: 'まだペアリングされていません。設定ページを一度開いてください',
     isolationFailed: 'サーバーの Claude チェックに合格しませんでした。設定ページを確認してください',
@@ -2553,7 +2553,7 @@ const MESSAGES = Object.freeze({
     imgSlow: '文字が多い画像です。翻訳中…（{sec} 秒経過）',
     imgPartial: '一部の文字は翻訳していません',
     imgBlocked: 'このサイトでは翻訳した画像を表示できません',
-    imgRenderOff: '翻訳画像を作れません：サーバーのパソコンに Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、opencv と pillow 入り）が必要です',
+    imgRenderOff: '翻訳画像を作れません：サーバーのパソコンに Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv、opencv と pillow 入り）が必要です',
     imgRenderFail: '翻訳画像を作れませんでした',
     liveTitle: 'ライブ字幕',
     liveLoading: '音声モデルを読み込み中…',
@@ -5373,8 +5373,9 @@ function liveIssueOf(r) {
 // （不能用非同步的 crypto.subtle），所以 SHA-256 是純 JS 的同步實作 ----
 
 // 外殼自己是第幾版（交給覆蓋版與片段的 host.shell；沒有這一欄的舊外殼＝1）。2＝有 bootFrame（框架啟動片段）、host.configure；
-// 3＝共用編譯函式 compileLoaderFn（YouTube 的 Trusted Types 擋 new Function 時改用具名政策＋eval）、loader-status 診斷行
-const SHELL_VERSION = 3;
+// 3＝共用編譯函式 compileLoaderFn（YouTube 的 Trusted Types 擋 new Function 時改用具名政策＋eval）、loader-status 診斷行；
+// 4＝改名 Yakuru：具名政策改叫 yakuru-loader（行為不變；改了 @namespace 本來就要重裝，所以 SHELL_NEEDED 不必跟著調高）
+const SHELL_VERSION = 4;
 
 const LOADER_MAX_CODE_BYTES = 2 * 1024 * 1024;   // 與伺服器端點的上限相同
 const LOADER_SCHEMA = 1;
@@ -5999,13 +6000,13 @@ const pure = {
 // ===========================================================================
 // 瀏覽器段
 // ===========================================================================
-// 只在這裡碰 DOM／GM／window。狀態用 diag() 印成 [imt-lite:diag] 一行；絕不印內文、譯文、通行碼、設定、完整網址。
+// 只在這裡碰 DOM／GM／window。狀態用 diag() 印成 [yakuru:diag] 一行；絕不印內文、譯文、通行碼、設定、完整網址。
 
-const HIDE_STYLE_ID = 'imt-lite-hide-native';
+const HIDE_STYLE_ID = 'yakuru-hide-native';
 const HIDE_CSS = '#dv-web-player p:has(.atvwebplayersdk-captions-text){display:none !important}\n'
   + '#immersive-translate-caption-window{display:none !important}';
-const LAYER_ID = 'imt-lite-layer';
-const ERROR_NOTICE_ID = 'imt-lite-error-notice';
+const LAYER_ID = 'yakuru-layer';
+const ERROR_NOTICE_ID = 'yakuru-error-notice';
 const ERROR_NOTICE_MS = 8000;
 const SEL_PLAYER = '#dv-web-player';
 const SEL_SURFACE = '#dv-web-player .atvwebplayersdk-video-surface';
@@ -6080,12 +6081,12 @@ function callHost(host, name, arg) {
 }
 
 // 寫作面板的宿主（closed shadow root）：其他模組看到事件目標或焦點是它就不處理（第六階段修訂 9）
-const WRITE_HOST_ID = 'imt-lite-write';
+const WRITE_HOST_ID = 'yakuru-write';
 function isWriteHost(n) {
   return !!n && n.nodeType === 1 && n.id === WRITE_HOST_ID;
 }
 // 圖片翻譯的按鈕與譯文框宿主（closed shadow root）：網頁翻譯、反白翻譯不碰它
-const IMAGE_HOST_ID = 'imt-lite-image';
+const IMAGE_HOST_ID = 'yakuru-image';
 
 // ---- 框架啟動流程（frameBootMain）----
 // 框架裡（plans/imt-lite-web-embedded.md 第 4 項）：平常只向最上層打一聲招呼、聽它的回覆，其他什麼都不做
@@ -6177,7 +6178,7 @@ const LOADER_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_re
 // compileLoaderFn 核對原文用：外殼一開始（document-start，頁面的程式還沒跑）先存下原生的，頁面之後換掉也不受影響
 const LOADER_FN_TO_STRING = Function.prototype.toString;
 const LOADER_REFLECT_APPLY = Reflect.apply;
-const LOADER_TT_POLICY_NAME = 'imt-lite-loader';
+const LOADER_TT_POLICY_NAME = 'yakuru-loader';
 let loaderTtPolicy = null;     // getTtPolicy 建好的政策（只建一次）
 let loaderTtTried = false;     // 建過了（不論成敗都不再建）
 
@@ -7051,7 +7052,7 @@ function startSettingsPage(diag) {
     }
   })();
 
-  // 設定頁存檔成功會發 imt-lite:settings-saved（約定的事件名，不帶資料）：重讀設定、改寫快照，
+  // 設定頁存檔成功會發 yakuru:settings-saved（約定的事件名，不帶資料）：重讀設定、改寫快照，
   // 一般網頁下次載入就照新值。讀的期間又收到 → 讀完再讀一次
   let refreshing = false;
   let again = false;
@@ -7078,7 +7079,7 @@ function startSettingsPage(diag) {
       refreshCache();
     }
   };
-  document.addEventListener('imt-lite:settings-saved', () => { refreshCache(); });
+  document.addEventListener('yakuru:settings-saved', () => { refreshCache(); });
 }
 
 // 設定快照：一般網頁閒置時只靠它決定掛不掛球；設定頁配對與存檔、觸發翻譯讀到設定時寫入
@@ -9330,7 +9331,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 // 閒時每 400 ms 取件。停止／換台／離開／暫停／廣告一律清乾淨（作廢、斷開節點、關 AudioContext、停音軌、拿掉字幕層、送 /stop）。
 // 診斷不印文字、音訊、通行碼。跟網站有關的部分在 site（Twitch／YouTube 兩組介面）。
 
-const LIVE_HOST_ID = 'imt-lite-live';
+const LIVE_HOST_ID = 'yakuru-live';
 // 預設位置：字幕區塊底邊在字幕層高度的 12%，但至少離底 LIVE_SAFE_BOTTOM_PX（字幕框會收滑鼠，壓在進度條上就會擋住它；
 // plans/imt-lite-subtitle-drag.md D1 a）。字幕層高約 467px 以上時 12% 已高於下限，位置和以前一樣。
 // 字幕層掛在哪（plans/imt-lite-live-caption-ux.md 設計 A）：note＝沒有影片、只顯示提示（body、fixed 蓋滿）；page＝有影片、不是全螢幕
@@ -10365,10 +10366,10 @@ const IMG_SLOW_STEP_MS = 5000;    // 之後每隔這麼久更新一次秒數
 const IMG_PARTIAL_MS = 3500;      // 部分結果（字太多、有些沒翻）的提示顯示多久（譯圖照常換上）
 
 const IMG_CSS = [
-  '.btn{position:fixed;z-index:2;box-sizing:border-box;width:26px;height:26px;border-radius:50%;background:#ea4c89;color:#fff;display:flex;'
+  '.btn{position:fixed;z-index:2;box-sizing:border-box;width:26px;height:26px;border-radius:50%;background:#7c3aed;color:#fff;display:flex;'
     + 'align-items:center;justify-content:center;cursor:pointer;user-select:none;pointer-events:auto;box-shadow:0 1px 4px rgba(0,0,0,.35);'
     + 'font:600 13px/1 "Segoe UI",system-ui,sans-serif;}',
-  '.btn:hover{background:#d63d78;}',
+  '.btn:hover{background:#6d28d9;}',
   '.btn.ld{color:transparent;}',
   '.btn.ld::after,.st.ld::before{content:"";box-sizing:border-box;width:14px;height:14px;border-radius:50%;border:2px solid #fff6;'
     + 'border-top-color:#fff;animation:imt-img-spin 1s linear infinite;}',
@@ -10537,7 +10538,7 @@ function startImage(diag, loaderHost) {
       if (el.id === IMAGE_HOST_ID || tag === 'IMG') return el;
       const cs = computed(el);
       const bg = cs ? String(cs.backgroundColor || '') : '';
-      if (/^imt-lite-/.test(el.id) || /^(VIDEO|CANVAS|IFRAME|EMBED|OBJECT|DIALOG)$/.test(tag)
+      if (/^yakuru-/.test(el.id) || /^(VIDEO|CANVAS|IFRAME|EMBED|OBJECT|DIALOG)$/.test(tag)
         || (bg && bg !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(bg)) || (cs && cs.backgroundImage && cs.backgroundImage !== 'none')) return el;
     }
     return null;
@@ -11951,8 +11952,8 @@ function startWrite(diag, loaderHost, field) {
 // 閒置只讀快照決定掛不掛球（不請求、不讀網頁文字）；觸發後才找段落、送出、插回，還原無殘留。
 // 網頁和腳本在同一個環境（docs/knowledge/pitfalls/tampermonkey-sandbox-not-isolated.md）：只認 isTrusted、選項用無原型物件。
 
-const WEB_STYLE_ID = 'imt-lite-web-style';
-const BALL_ID = 'imt-lite-ball';
+const WEB_STYLE_ID = 'yakuru-web-style';
+const BALL_ID = 'yakuru-ball';
 const BALL_SIZE_PX = 40;
 const BALL_READD_MAX = 3;                  // 球被網頁移除時最多補回幾次（避免和網頁互搶）
 const BALL_KEY_TOP = 'ball.topPercent';
@@ -12039,16 +12040,16 @@ const WEB_SECTIONING = new Set(['ARTICLE', 'ASIDE', 'MAIN', 'NAV', 'SECTION']);
 
 // 雙語模式的譯文元素（僅譯文模式原地換字，不插元素、不用樣式）
 const WEB_PAGE_CSS = [
-  '.imt-lite-tr{display:block !important;margin-top:0.35em !important;opacity:0.92;line-height:inherit;}',
+  '.yakuru-tr{display:block !important;margin-top:0.35em !important;opacity:0.92;line-height:inherit;}',
 ].join('\n');
 
 const BALL_CSS = [
-  '.ball{box-sizing:border-box;position:relative;width:40px;height:40px;border-radius:50%;background:#ea4c89;color:#fff;'
+  '.ball{box-sizing:border-box;position:relative;width:40px;height:40px;border-radius:50%;background:#7c3aed;color:#fff;'
     + 'display:flex;align-items:center;justify-content:center;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:none;'
     + 'box-shadow:0 2px 8px rgba(0,0,0,.3);font:600 16px/1 "Segoe UI",system-ui,sans-serif;transition:opacity .2s;}',
   '.ball:hover{opacity:1 !important;}',
-  '.ball.on,.ball.paused{background:#b8326b;}',
-  '.ring{position:absolute;inset:-4px;border-radius:50%;border:3px solid transparent;border-top-color:#ea4c89;display:none;animation:imt-spin 1s linear infinite;pointer-events:none;}',
+  '.ball.on,.ball.paused{background:#5b21b6;}',
+  '.ring{position:absolute;inset:-4px;border-radius:50%;border:3px solid transparent;border-top-color:#7c3aed;display:none;animation:imt-spin 1s linear infinite;pointer-events:none;}',
   '.ball.busy .ring{display:block;}',
   '@keyframes imt-spin{to{transform:rotate(360deg);}}',
   '.bubble{position:absolute;top:50%;right:48px;transform:translateY(-50%);width:max-content;max-width:260px;background:rgba(20,20,20,.9);'
@@ -12067,7 +12068,7 @@ const BALL_CSS = [
   '.panel button:disabled{opacity:.5;cursor:default;}',
   '.seg,.act,.row{display:flex;gap:6px;}',
   '.seg button,.act button{flex:1;}',
-  '.panel [aria-pressed="true"],.panel .main,.panel .sw[aria-checked="true"]{background:#ea4c89;border-color:#ea4c89;color:#fff;}',
+  '.panel [aria-pressed="true"],.panel .main,.panel .sw[aria-checked="true"]{background:#7c3aed;border-color:#7c3aed;color:#fff;}',
   '.act,.row{margin-top:12px;}',
   '.panel .main{font-weight:600;}',
   '.row{align-items:center;justify-content:space-between;}',
@@ -14026,7 +14027,7 @@ function startWebpage(diag, loaderHost, live) {
     const scs = computed(src);
     const inside = P.frag ? true : insideMode(P);
     const el = docOf(P.el).createElement(inside ? 'span' : 'div');   // 用段落所在的文件建（框架文件裡的段落）
-    el.className = 'imt-lite-tr';
+    el.className = 'yakuru-tr';
     el.setAttribute('data-imt-tr', '1');
     el.setAttribute('lang', langTagFor(v.targetLang));
     if (v.targetLang === 'ja') el.style.setProperty('font-family', fontFamilyFor('ja'));
@@ -16520,7 +16521,7 @@ function startWebpage(diag, loaderHost, live) {
 // ===========================================================================
 // 點圖示才讀設定（每次）重判，通過才送選取文字與所在段落；快照說停用時這頁只重讀一次（修訂 3）。請求有序號，舊的作廢。
 
-const SELECTION_HOST_ID = 'imt-lite-selection';
+const SELECTION_HOST_ID = 'yakuru-selection';
 const SEL_ICON_PX = 24;
 const SEL_PANEL_MAX_W = 360;
 const SEL_HOVER_MS = 300;                  // hover 觸發：游標停在圖示上多久才送
@@ -16528,11 +16529,11 @@ const SEL_HOST_READD_MAX = 3;              // 宿主被網頁移除時最多補�
 const SEL_PARA_SCAN_MAX = 20000;           // 擷取段落文字最多讀幾個字元（太大的容器不整塊讀）
 
 const SEL_CSS = [
-  '.icon{position:fixed;box-sizing:border-box;width:24px;height:24px;border-radius:50%;background:#ea4c89;color:#fff;display:none;'
+  '.icon{position:fixed;box-sizing:border-box;width:24px;height:24px;border-radius:50%;background:#7c3aed;color:#fff;display:none;'
     + 'align-items:center;justify-content:center;cursor:pointer;user-select:none;-webkit-user-select:none;pointer-events:auto;'
     + 'box-shadow:0 1px 4px rgba(0,0,0,.35);font:600 12px/1 "Segoe UI",system-ui,sans-serif;}',
   '.icon.show{display:flex;}',
-  '.icon:hover{background:#d63d78;}',
+  '.icon:hover{background:#6d28d9;}',
   '.icon:focus-visible{outline:2px solid #1a73e8;outline-offset:2px;}',
   `.panel{position:fixed;box-sizing:border-box;display:none;width:max-content;min-width:160px;max-width:${SEL_PANEL_MAX_W}px;max-height:60vh;overflow:auto;`
     + 'padding:10px 12px;border-radius:8px;background:#fff;color:#1f1f1f;border:1px solid rgba(0,0,0,.12);box-shadow:0 4px 16px rgba(0,0,0,.18);'
@@ -16545,7 +16546,7 @@ const SEL_CSS = [
   '.sense{margin:2px 0;font-size:13px;overflow-wrap:anywhere;}',
   '.pos{color:#777;margin-right:.5em;}',
   '.loading{display:flex;align-items:center;gap:8px;color:#666;}',
-  '.spin{box-sizing:border-box;width:14px;height:14px;border-radius:50%;border:2px solid rgba(0,0,0,.15);border-top-color:#ea4c89;animation:imt-sel-spin 1s linear infinite;}',
+  '.spin{box-sizing:border-box;width:14px;height:14px;border-radius:50%;border:2px solid rgba(0,0,0,.15);border-top-color:#7c3aed;animation:imt-sel-spin 1s linear infinite;}',
   '@keyframes imt-sel-spin{to{transform:rotate(360deg);}}',
   '.part .spin{display:inline-block;width:11px;height:11px;margin-left:6px;vertical-align:-1px;}',   // 半截譯文尾端的等待標記
   '.err{color:#b3261e;}',
@@ -16561,7 +16562,7 @@ const SEL_CSS = [
     + '.panel{background:#2b2b2b;color:#eee;border-color:rgba(255,255,255,.15);box-shadow:0 4px 16px rgba(0,0,0,.5);}'
     + '.reading,.pos,.note,.loading{color:#aaa;}.err{color:#f2b8b5;}'
     + '.copy{border-color:rgba(255,255,255,.3);}.copy:hover{background:rgba(255,255,255,.1);}'
-    + '.spin{border-color:rgba(255,255,255,.2);border-top-color:#ea4c89;}}',
+    + '.spin{border-color:rgba(255,255,255,.2);border-top-color:#7c3aed;}}',
 ].join('\n');
 
 // web：網頁翻譯模組（僅譯文模式原地換過字的節點可讀回原文；沒有＝照舊讀畫面上的字）
@@ -17749,7 +17750,7 @@ function startSelection(diag, loaderHost, web) {
 // 按鍵當下先看快照（修訂 9），觸發後每次讀設定重判；只收真按鍵、組字中不算（修訂 2）。回來時一切沒變才寫回（不搶焦點）。
 // 寫回（修訂 11）：insertText 優先（保留原生 Ctrl+Z），備援用原生 setter 並給 10 秒「復原」（修訂 4）。
 
-const INPUT_HOST_ID = 'imt-lite-input';
+const INPUT_HOST_ID = 'yakuru-input';
 const INP_TIP_MS = 2000;                   // 一般提示（已翻譯、已取消、同語言、已復原）
 const INP_ERROR_MS = 4000;                 // 錯誤提示
 const INP_UNDO_MS = 10000;                 // 備援寫回後可復原的時限

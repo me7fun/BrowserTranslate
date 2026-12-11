@@ -1303,13 +1303,25 @@ test('不顯示懸浮球的網站：網站清單元件存到 floatingBall.hidden
   assert.match(extractFn('renderSites'), /disabledSiteList\.render\(\);\s*hiddenSiteList\.render\(\);/);
 });
 
-test('存檔事件：PUT /api/settings 成功後對 document 發 imt-lite:settings-saved（不帶資料）；失敗時不發；頁面只有一個 PUT 路徑', () => {
+test('改名 Yakuru：存檔事件名在設定頁（發）與腳本（聽）是同一個字串、都以 yakuru: 開頭；設定頁存在瀏覽器裡的鍵（localStorage／sessionStorage）都以 yakuru. 開頭', () => {
+  const US = fs.readFileSync(path.join(__dirname, '..', 'userscript', 'translate.user.js'), 'utf8');
+  const sent = [...HTML.matchAll(/new CustomEvent\('([^']+)'\)/g)].map((m) => m[1]);
+  const heard = [...US.matchAll(/document\.addEventListener\('([^']*settings-saved)'/g)].map((m) => m[1]);
+  assert.deepEqual(sent, ['yakuru:settings-saved'], '設定頁只發這一個自訂事件');
+  assert.deepEqual(heard, sent, '腳本聽的事件名和設定頁發的一樣');
+  const keys = [...HTML.matchAll(/var (\w+_KEY) = '([^']+)';/g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(keys, [['LANG_STORE_KEY', 'yakuru.uiLang'], ['GUIDE_STORE_KEY', 'yakuru.guideDone'], ['INSTALL_WAIT_KEY', 'yakuru.installWait']]);
+  const oldName = ['imt', 'lite'].join('-'); // 不寫出舊名字（收尾檢查 rename-residue.test.js 查整個 repo）
+  for (const src of [HTML, US]) assert.doesNotMatch(src, new RegExp(`${oldName}[.:]`), '沒有舊名字的事件或儲存鍵');
+});
+
+test('存檔事件：PUT /api/settings 成功後對 document 發 yakuru:settings-saved（不帶資料）；失敗時不發；頁面只有一個 PUT 路徑', () => {
   const puts = [...mainCode.matchAll(/api\(\s*'PUT',\s*'\/api\/settings'/g)];
-  assert.equal(puts.length, 1, '送 PUT /api/settings 的地方不只一處：每個存檔成功的路徑都要發 imt-lite:settings-saved');
+  assert.equal(puts.length, 1, '送 PUT /api/settings 的地方不只一處：每個存檔成功的路徑都要發 yakuru:settings-saved');
   const otherPuts = [...mainCode.matchAll(/api\(\s*'PUT',\s*([^,]+)/g)].map((m) => m[1].trim()).filter((x) => !x.startsWith("'/api/settings'"));
   assert.deepEqual(otherPuts, ["'/api/cache/webpage/' + encodeURIComponent(key)"], '其他 PUT 只有修改網頁翻譯快取（不是設定，不發存檔事件）');
   assert.match(extractFn('save'), /api\('PUT', '\/api\/settings', patch\)/);
-  assert.match(extractFn('save'), /document\.dispatchEvent\(new CustomEvent\('imt-lite:settings-saved'\)\);/);
+  assert.match(extractFn('save'), /document\.dispatchEvent\(new CustomEvent\('yakuru:settings-saved'\)\);/);
 
   async function runSave(putOk, patch) {
     const events = [];
@@ -1342,7 +1354,7 @@ test('存檔事件：PUT /api/settings 成功後對 document 發 imt-lite:settin
   return (async () => {
     let r = await runSave(true, { general: { theme: 'dark' } });
     assert.equal(r.events.length, 1);
-    assert.equal(r.events[0].type, 'imt-lite:settings-saved');
+    assert.equal(r.events[0].type, 'yakuru:settings-saved');
     assert.equal(r.events[0].init, undefined, '事件不帶任何資料');
     assert.deepEqual(r.afterCalls, [true]);
     r = await runSave(true, () => ({ webpage: { scope: 'all' } })); // 執行當下才組的部分更新（網站清單用）也一樣
@@ -4654,7 +4666,7 @@ test('語音辨識合併下拉：字典——拿掉的鍵三語都不存在；�
     assert.doesNotMatch(d['live.asrDesc'], nextTime[lang], `${lang} live.asrDesc 不寫「下次開始時」（實際是馬上生效）`);
     for (const k of ['live.asrTitle', 'live.asrDesc']) {
       assert.doesNotMatch(d[k], engine[lang], `${lang} ${k} 不寫「引擎」`);
-      assert.doesNotMatch(d[k], /imt-lite|asrEngine|whisperModel/, `${lang} ${k} 不寫產品名與內部代號`);
+      assert.doesNotMatch(d[k], /Yakuru|yakuru|asrEngine|whisperModel/, `${lang} ${k} 不寫產品名與內部代號`);
     }
     assert.ok(d['live.asrHaas'].includes('Haas-ja'), `${lang} live.asrHaas`);
   }
@@ -5711,7 +5723,7 @@ test('開始使用：guideAutoShow()——沒有完成標記而且網址沒指�
   assert.equal(guideAutoShow(true, '#start'), false);
 });
 
-test('開始使用：完成標記存在 localStorage 的 imt-lite.guideDone（不進設定檔）；存不了時這次開著的期間仍記得', () => {
+test('開始使用：完成標記存在 localStorage 的 yakuru.guideDone（不進設定檔）；存不了時這次開著的期間仍記得', () => {
   function harness(storage) {
     return run({ vars: ['GUIDE_STORE_KEY', 'guideDoneMem'], fns: ['readGuideDone', 'storeGuideDone'], env: { localStorage: storage } }, '{ readGuideDone, storeGuideDone }');
   }
@@ -5720,7 +5732,7 @@ test('開始使用：完成標記存在 localStorage 的 imt-lite.guideDone（�
   let g = harness(ok);
   assert.equal(g.readGuideDone(), false, '第一次：沒有標記');
   g.storeGuideDone();
-  assert.deepEqual(mem, { 'imt-lite.guideDone': '1' });
+  assert.deepEqual(mem, { 'yakuru.guideDone': '1' });
   assert.equal(g.readGuideDone(), true);
   g = harness(ok);
   assert.equal(g.readGuideDone(), true, '重新整理（新的頁面腳本）後仍然記得');

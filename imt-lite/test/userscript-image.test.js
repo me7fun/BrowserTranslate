@@ -16,7 +16,7 @@ const us = require(SCRIPT);
 
 const ORIGIN = 'http://127.0.0.1:9123';
 const SECRET = 'ef'.repeat(32);
-const HOST_ID = 'imt-lite-image';
+const HOST_ID = 'yakuru-image';
 const SUBMIT = '/translate/image/submit';
 const POLL = '/translate/image/poll';
 const TICKET = 'a'.repeat(24);
@@ -382,7 +382,7 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
   vm.createContext(ctx);
   const run = vm.runInContext(`(function (${GM_PARAMS.join(', ')}) {\n${SOURCE}\n})`, ctx, { filename: 'translate.user.js' });
   run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, undefined);
-  const diags = () => logs.filter((a) => a[0] === '[imt-lite:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
+  const diags = () => logs.filter((a) => a[0] === '[yakuru:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
   const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
   return Object.assign(env, { ctx, win, dom, clock, logs, diags, by, requests, reads, gmStore, loc, blobs, probes: dom.ctl.probes });
 }
@@ -523,7 +523,7 @@ test('設定頁與 iframe：不啟動圖片翻譯', () => {
   assert.ok(!f.win.ls.some((l) => l.type === 'pointermove'));
 });
 
-test('找圖：一般 <img> 出粉紅按鈕（右上角）；太小、SVG、還沒載完、data: 網址、看不到的都不出；拖曳選取中不出', () => {
+test('找圖：一般 <img> 出紫色按鈕（右上角）；太小、SVG、還沒載完、data: 網址、看不到的都不出；拖曳選取中不出', () => {
   const env = makeEnv({ gmStore: paired() });
   const img = addImg(env);
   hover(env, img);
@@ -575,7 +575,7 @@ test('找圖（X）：透明的 <a> 蓋在上面 → 穿過去找到圖；透明
     hover(e2, cover);
     assert.equal(btn(e2), null, label);
   }
-  for (const id of ['imt-lite-ball', 'imt-lite-selection', 'imt-lite-write']) {
+  for (const id of ['yakuru-ball', 'yakuru-selection', 'yakuru-write']) {
     const e2 = makeEnv({ gmStore: paired() });
     const x = addX(e2);
     const other = e2.dom.document.createElement('div');
@@ -973,7 +973,7 @@ test('錯誤訊息（圖中央的狀態框，1.5 秒起、長訊息照字數延�
     env.clock.runTimers(4000);
   }
   for (const [code, httpStatus, text] of [['FEATURE_DISABLED', 403, 'Image translation is turned off in settings'],
-    ['IMAGE_RENDER_FAILED', 502, "Couldn't make the translated image"], ['IMAGE_RENDER_UNAVAILABLE', 503, "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with opencv and pillow)"]]) {
+    ['IMAGE_RENDER_FAILED', 502, "Couldn't make the translated image"], ['IMAGE_RENDER_UNAVAILABLE', 503, "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\Yakuru\\whisper-venv, with opencv and pillow)"]]) {
     hover(env, img);
     reply(await trigger(env), httpStatus, { error: { code, message: 'x' } });
     await settle(env);
@@ -987,7 +987,7 @@ test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一�
   const img = addImg(env);
   hover(env, img);
   const rec = await trigger(env);
-  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.52');
+  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.53');
   reply(rec, 426, { error: { code: 'SCRIPT_TOO_OLD', message: 'x', minVersion: '0.15.50' } });
   await settle(env);
   const TEXT = "This userscript is too old. Reload this page; if that doesn't help, update the userscript from the settings page";
@@ -998,7 +998,7 @@ test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一�
   clickBtn(env);
   const settingsReq = last(env, '/api/settings');
   assert.ok(settingsReq, '/api/settings 照常送');
-  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.52');
+  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.53');
   reply(settingsReq, 200, SETTINGS());
   await settle(env);
   assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, submits, '不再交件');

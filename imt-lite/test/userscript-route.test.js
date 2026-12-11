@@ -174,7 +174,7 @@ const LATEST = '/userscript/latest';
 const hmac = (key, text) => crypto.createHmac('sha256', key).update(text, 'utf8').digest('hex');
 const scriptWith = (version, body = "'use strict';\n") => [
   '// ==UserScript==',
-  '// @name         imt-lite',
+  '// @name         Yakuru',
   `// @version      ${version}`,
   '// @downloadURL  http://127.0.0.1:8787/userscript/translate.user.js',
   '// ==/UserScript==',

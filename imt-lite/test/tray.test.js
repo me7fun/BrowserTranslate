@@ -589,7 +589,7 @@ test('imt-tray.vbs：沒有參數、只有資料夾（git clone 與舊的開機�
 // 不退回腳本的 @version；規則和伺服器的 readCurrentVersion() 相同（release.json 是檔案就是公開版，無效回 null、不改讀 package.json）
 // ---------------------------------------------------------------------------
 
-const userscript = (v) => `// ==UserScript==\n// @name         imt-lite\n// @version      ${v}\n// ==/UserScript==\nconst VERSION = '${v}';\n`;
+const userscript = (v) => `// ==UserScript==\n// @name         Yakuru\n// @version      ${v}\n// ==/UserScript==\nconst VERSION = '${v}';\n`;
 
 test('包 3：Supervisor.AppVersion()：公開版讀 release.json、git clone 讀 package.json，都不受腳本 @version 影響；release.json 在但壞掉／缺 version／格式不對 → null（不改讀合法的 package.json）；ScriptVersion() 照舊讀 @version', { skip: !win, timeout: 120000 }, async () => {
   const cases = {

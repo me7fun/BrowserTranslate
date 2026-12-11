@@ -2199,7 +2199,7 @@
       "img.title": "圖片翻譯",
       "img.desc": "按了「譯」的那張圖片，會由本機伺服器照網址下載，交給 Claude 辨識與翻譯；沒按的圖片不會送出。伺服器把原文擦掉、在原來的位置寫上譯文，做成一張一樣大的譯圖換上去；再按一次就換回原圖。產生譯圖需要本機 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow），沒有的話會顯示錯誤。",
       "img.enabledTitle": "啟用圖片翻譯",
-      "img.enabledDesc": "打開時，游標移到夠大的圖片上，右上角會出現粉紅色的「譯」；按了才會送出那一張。關掉就不出現按鈕。",
+      "img.enabledDesc": "打開時，游標移到夠大的圖片上，右上角會出現紫色的「譯」；按了才會送出那一張。關掉就不出現按鈕。",
       "img.minSizeTitle": "最小圖片尺寸（像素）",
       "img.minSizeDesc": "圖片在畫面上的寬或高小於這個值就不出現按鈕（32 到 1000）。改完重新整理網頁後生效。",
       "img.thinkingTitle": "翻譯前讓模型先思考",
@@ -3121,7 +3121,7 @@
       "img.title": "Image translation",
       "img.desc": "When you press \"T\" on an image, the local server downloads that image from its address and gives it to Claude to read and translate; images you don't press are never sent. The server erases the original text, writes the translation in the same place, and swaps in a translated copy of the same size; press again to switch back to the original. Making the translated image needs the local Python environment (%LOCALAPPDATA%\\Yakuru\\whisper-venv, with opencv and pillow); without it you'll see an error.",
       "img.enabledTitle": "Turn on image translation",
-      "img.enabledDesc": "When on, a pink \"T\" appears in the top-right corner when the pointer is over a large enough image; only the image you press is sent. Turn it off to hide the button.",
+      "img.enabledDesc": "When on, a purple \"T\" appears in the top-right corner when the pointer is over a large enough image; only the image you press is sent. Turn it off to hide the button.",
       "img.minSizeTitle": "Minimum image size (pixels)",
       "img.minSizeDesc": "No button appears when the image's width or height on screen is smaller than this (32 to 1000). Reload the page after changing.",
       "img.thinkingTitle": "Let the model think before translating",
@@ -4043,7 +4043,7 @@
       "img.title": "画像翻訳",
       "img.desc": "「訳」を押した画像は、ローカルサーバーがそのアドレスからダウンロードし、Claude に渡して文字を読み取り翻訳します。押していない画像は送信されません。サーバーが元の文字を消して同じ位置に訳文を書き込み、同じ大きさの翻訳画像に差し替えます。もう一度押すと元の画像に戻ります。翻訳画像の作成にはこのパソコンの Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv、opencv と pillow 入り）が必要です。ない場合はエラーになります。",
       "img.enabledTitle": "画像翻訳を有効にする",
-      "img.enabledDesc": "オンのとき、十分な大きさの画像にポインターを合わせると右上にピンクの「訳」が出ます。押した画像だけが送信されます。オフにするとボタンは出ません。",
+      "img.enabledDesc": "オンのとき、十分な大きさの画像にポインターを合わせると右上に紫の「訳」が出ます。押した画像だけが送信されます。オフにするとボタンは出ません。",
       "img.minSizeTitle": "最小の画像サイズ（ピクセル）",
       "img.minSizeDesc": "画面上の画像の幅または高さがこの値より小さいとボタンを出しません（32～1000）。変更後はページを再読み込みしてください。",
       "img.thinkingTitle": "翻訳の前にモデルに考えさせる",
@@ -4816,7 +4816,7 @@
   var ALL_PAGES = PAGES.concat(['floating-ball', 'selection', 'input', 'write', 'image', 'live', 'start']);
   var UI_LANGS = ['zh-TW', 'en', 'ja'];
   var HTML_LANG = { 'zh-TW': 'zh-Hant-TW', en: 'en', ja: 'ja' };
-  var LANG_STORE_KEY = 'imt-lite.uiLang';
+  var LANG_STORE_KEY = 'yakuru.uiLang';
   // meta 沒給清單時退回約定的預設清單，避免下拉整個打不開
   var TARGET_LANG_FALLBACK = ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'];
   var MODEL_LABELS = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' }; // 專有名詞，三種語言相同
@@ -5010,7 +5010,7 @@
   };
   var COMP_PLAMO_FILES = { 'plamo-2b': 'plamo-3-translate-2b-Q4_K_M.gguf', 'plamo-8b': 'plamo-3-translate-8b-Q4_K_M.gguf' };
   // 開始使用：「完成」的標記只存在這個瀏覽器（localStorage），不進設定檔
-  var GUIDE_STORE_KEY = 'imt-lite.guideDone';
+  var GUIDE_STORE_KEY = 'yakuru.guideDone';
   // localStorage 存不了（無痕模式等）時，這次開著的期間仍記得按過「完成」
   var guideDoneMem = false;
   // Tampermonkey 的官方商店頁：使用者按了才在新分頁打開（本頁不載入任何外部內容）
@@ -5609,7 +5609,7 @@
         setStatus(section, 'success', done);
         // 通知同一頁上的瀏覽器腳本「設定已存檔」：腳本收到後自己重新讀設定、更新設定快照。
         // 事件名固定、不帶任何資料。本頁只有這一個地方送 PUT /api/settings，存檔成功一律經過這裡。
-        document.dispatchEvent(new CustomEvent('imt-lite:settings-saved'));
+        document.dispatchEvent(new CustomEvent('yakuru:settings-saved'));
         // 直播或模型分頁開著：存檔可能改了本機翻譯模型的狀態（選／不選 PLaMo → 倒數／載入），重讀一次，再依狀態決定要不要每 5 秒輪詢
         if (plamoPage(state.page)) refreshLiveStatus();
         if (after) after(true);
@@ -6848,7 +6848,7 @@
   // sessionStorage 不能用時只記在這一頁的記憶體：這一頁回來重載一次，重載後就不再等。
   // location.reload() 照原網址（含 #分頁）重載、連的是同一個埠；語言與主題在伺服器設定、「開始使用」的完成標記在 localStorage，都不受影響
   var USERSCRIPT_PATH = '/userscript/translate.user.js';
-  var INSTALL_WAIT_KEY = 'imt-lite.installWait';
+  var INSTALL_WAIT_KEY = 'yakuru.installWait';
   // 按下後多久之內還算「使用者大概還在裝」：防的是隔很久之後（早就不裝了、或另有別的事切走又切回）突然重新載入
   var INSTALL_WAIT_MS = 10 * 60 * 1000;
   // 同一次按下最多自動重載幾次：防的是版本一直不變（取消安裝、裝的是同一版、腳本被停用）時每回來一次就重載、沒完沒了

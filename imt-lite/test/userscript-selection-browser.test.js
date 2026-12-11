@@ -19,7 +19,7 @@ const SEL_PATH = '/translate/selection/start';   // 0.9.5：先交件（伺服�
 const LEGACY_PATH = '/translate/selection';
 const POLL_PATH = '/translate/selection/poll';
 const CANCEL_PATH = '/translate/selection/cancel';
-const HOST_ID = 'imt-lite-selection';
+const HOST_ID = 'yakuru-selection';
 
 // ---------------------------------------------------------------------------
 // 假 DOM：節點樹、屬性、classList（變動會通知）、style、事件（捕獲／冒泡、穿過 shadow root 到宿主、composedPath）
@@ -338,7 +338,7 @@ function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = ar
   vm.createContext(ctx);
   const run = vm.runInContext(`(function (${GM_PARAMS.join(', ')}) {\n${SOURCE}\n})`, ctx, { filename: 'translate.user.js' });
   run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, undefined);
-  const diags = () => logs.filter((a) => a[0] === '[imt-lite:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
+  const diags = () => logs.filter((a) => a[0] === '[yakuru:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
   const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
   return Object.assign(env, { ctx, win, dom, h, clock, logs, by, diags, requests, updates, reads, gmStore, loc, mos, execCalls });
 }
@@ -608,7 +608,7 @@ function hiddenCtxPage(h, dom) {
       h('span', { css: { visibility: 'hidden' } }, 'Visibility secret. '),
       h('script', {}, 'Script secret.'), h('style', {}, 'Style secret.'), h('template', {}, 'Template secret.'), h('noscript', {}, 'Noscript secret.'),
       h('span', { 'data-imt-tr': '1' }, 'Own translation secret. '),
-      h('span', { id: 'imt-lite-ball' }, 'Own ball secret. '),
+      h('span', { id: 'yakuru-ball' }, 'Own ball secret. '),
       h('input', {}), h('textarea', {}, 'Textarea secret.'), h('select', {}, h('option', {}, 'Option secret.')),
       h('span', { contenteditable: 'true' }, 'Editable secret. '),
       ' Visible tail.'),
@@ -1426,7 +1426,7 @@ test('不觸發區：輸入框、textarea、可編輯區、[data-imt-tr]、腳�
     ['終點在譯文節點', () => mouseSelect(env, byId(env, 'p1'), { text: 'muddy. Translated', end: byId(env, 'tr').childNodes[0], common: d.querySelector('main') }), 'own'],
     ['起點在可編輯區', () => mouseSelect(env, byId(env, 'p1'), { text: 'Editable words', start: byId(env, 'edp').childNodes[0], common: d.querySelector('main') }), 'editable'],
     ['Prime 播放器', () => mouseSelect(env, byId(env, 'pv')), 'own'],
-    ['懸浮球', () => mouseSelect(env, byId(env, 'p1'), { text: 'x y', common: byId(env, 'imt-lite-ball') }), 'own'],
+    ['懸浮球', () => mouseSelect(env, byId(env, 'p1'), { text: 'x y', common: byId(env, 'yakuru-ball') }), 'own'],
     ['太長', () => mouseSelect(env, byId(env, 'p1'), { text: 'a'.repeat(2001) }), 'too-long'],
     ['沒字母', () => mouseSelect(env, byId(env, 'num')), 'no-letters'],
     ['同語言（中文）', () => mouseSelect(env, byId(env, 'zh')), 'target-lang'],
@@ -1678,7 +1678,7 @@ test('換頁：網址變了之後晚到的回應被丟棄並收掉；下一次�
 
 test('整頁翻譯進行中：反白請求照樣送得出、結果正常顯示；整頁翻譯之後照常完成；浮層裡的字不會被整頁翻譯', async () => {
   const env = makeEnv({ gmStore: paired() });
-  const ball = env.dom.document.getElementById('imt-lite-ball');
+  const ball = env.dom.document.getElementById('yakuru-ball');
   const ballEl = ball._shadow.children.find((c) => c.classList.contains('ball'));
   ballEl.fire = (type) => dispatch(env, ballEl, type);
   dispatch(env, ballEl, 'click');   // 0.9.4：點球開小面板 → 按面板的主要按鈕才翻譯
@@ -2168,7 +2168,7 @@ function inplaceSelPage(h, dom) {
 
 // 整頁翻譯（僅顯示譯文）跑完：帶標記的段落每對標記內加「譯:」
 async function translateInPlace(env) {
-  const ball = env.dom.document.getElementById('imt-lite-ball');
+  const ball = env.dom.document.getElementById('yakuru-ball');
   const ballEl = ball._shadow.children.find((c) => c.classList.contains('ball'));
   dispatch(env, ballEl, 'click');
   const pnl = ball._shadow.children.find((c) => c.classList.contains('panel'));

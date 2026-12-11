@@ -574,7 +574,7 @@ test('外殼雜湊與 SHELL_VERSION：標記範圍的程式有改就要加一、
   assert.equal(new Set(SHELL_HISTORY.map((e) => e.sha256)).size, SHELL_HISTORY.length);
   const last = SHELL_HISTORY[SHELL_HISTORY.length - 1];
   const hash = shellHash(SOURCE);
-  assert.equal(us.SHELL_VERSION, 3);
+  assert.equal(us.SHELL_VERSION, 4);
   assert.deepEqual({ shell: us.SHELL_VERSION, sha256: hash }, last,
     '外殼範圍（// [shell-begin] … // [shell-end]）的程式和 test/fixtures/shell-hash.json 最後一筆不同：改了外殼就把 SHELL_VERSION 加一，並在清單最後加一筆 { shell, sha256 }');
 

@@ -84,10 +84,10 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.15.52']);
+  assert.deepEqual(h.version, ['0.15.53']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
-  assert.deepEqual(h.name, ['imt-lite']);
-  assert.deepEqual(h.namespace, ['imt-lite']);
+  assert.deepEqual(h.name, ['Yakuru']);
+  assert.deepEqual(h.namespace, ['yakuru']);
   assert.deepEqual(h.connect, ['127.0.0.1']);
   assert.deepEqual(h.grant, ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'unsafeWindow']);
   // 第三階段：網頁翻譯要在所有網站執行（Prime Video 頁改由 isPrimeVideoPage 在腳本裡判斷）
@@ -98,6 +98,19 @@ test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計�
   assert.deepEqual(h.updateURL, ['http://127.0.0.1:8787/userscript/translate.user.js']);
   // 沒有計畫以外的標頭
   assert.deepEqual(Object.keys(h).sort(), ['connect', 'downloadURL', 'grant', 'include', 'match', 'name', 'namespace', 'run-at', 'updateURL', 'version'].sort());
+});
+
+test('改名 Yakuru：強調色是紫色（#7c3aed、滑過 #6d28d9），舊的粉紅一個都不剩；網頁上的元素 id／class 都以 yakuru- 開頭', () => {
+  for (const old of [/ea4c89/i, /d63d78/i, /b8326b/i, /234,\s*76,\s*137/, /236,\s*94,\s*149/, /\bpink\b/i]) assert.doesNotMatch(SOURCE, old);
+  assert.ok((SOURCE.match(/#7c3aed/g) || []).length >= 8, '懸浮球、轉圈、面板選中、「譯」按鈕、反白圖示都用紫色');
+  assert.ok((SOURCE.match(/#6d28d9/g) || []).length >= 2, '「譯」按鈕與反白圖示滑過');
+  assert.ok(SOURCE.includes("'.ball.on,.ball.paused{background:#5b21b6;}',"), '懸浮球翻好／暫停時是深一點的紫（原本是深一點的粉紅 #b8326b）');
+  const ids = [...SOURCE.matchAll(/^const \w+_ID = '([^']+)';/gm)].map((m) => m[1]);
+  assert.ok(ids.length >= 10, ids.join(','));
+  for (const id of ids) assert.match(id, /^yakuru-/, id);
+  assert.ok(SOURCE.includes("el.className = 'yakuru-tr';") && SOURCE.includes("'.yakuru-tr{"));
+  assert.match(SOURCE, /^const DIAG_PREFIX = '\[yakuru:diag\]';$/m);
+  assert.match(SOURCE, /^const LOADER_TT_POLICY_NAME = 'yakuru-loader';$/m);
 });
 
 test('標頭守衛：除了 @version 那一行，標頭逐行和寫死的清單一字不差（標頭一變，新版就送不到已裝的瀏覽器）', () => {
@@ -112,8 +125,8 @@ test('標頭守衛：除了 @version 那一行，標頭逐行和寫死的清單�
   assert.match(versionLines[0], /^\/\/ @version      \d+\.\d+\.\d+$/);
   assert.deepEqual(header.filter((l) => !/^\/\/ @version\b/.test(l)), [
     '// ==UserScript==',
-    '// @name         imt-lite',
-    '// @namespace    imt-lite',
+    '// @name         Yakuru',
+    '// @namespace    yakuru',
     '// @match        http://*/*',
     '// @match        https://*/*',
     '// @include      /^http:\\/\\/127\\.0\\.0\\.1:\\d+\\/settings/',
@@ -241,8 +254,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.15\.52\b/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.15\.51\b/g) || []).length, 0, '上一版（0.15.51）的版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.15\.53\b/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.15\.52\b/g) || []).length, 0, '上一版（0.15.52）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.14\.\d/g) || []).length, 0, '上一版（0.14.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.13\.\d/g) || []).length, 0, '上一版（0.13.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.1[12]\.\d/g) || []).length, 0, '上一版（0.11.x、0.12.x）的版本字串不殘留');
@@ -301,7 +314,7 @@ test('靜態（反白翻譯）：診斷不印選取文字／上下文／譯文�
   assert.equal((selCode.match(/SELECTION_PATH/g) || []).length, 1);
   assert.equal((SOURCE.match(/'\/translate\/selection'/g) || []).length, 1);
   // 宿主：id、closed shadow root、all:initial
-  assert.ok(SOURCE.includes("const SELECTION_HOST_ID = 'imt-lite-selection';"));
+  assert.ok(SOURCE.includes("const SELECTION_HOST_ID = 'yakuru-selection';"));
   assert.match(selCode, /setImportant\(h, \{ all: 'initial' \}\);/);
   // 浮層文字：只用 textContent（全檔另有 innerHTML／outerHTML 守衛）；不解析標記
   assert.ok(!/insertAdjacentHTML|DOMParser|createContextualFragment|\.srcdoc|document\.write/.test(SOURCE));
@@ -348,7 +361,7 @@ test('靜態（輸入框翻譯）：診斷不印原文／譯文／欄位內容�
   assert.match(code, /const headers = noProto\(\);/);
   assert.match(code, /const opts = noProto\(\);/);
   // 宿主：id、closed shadow root、all:initial；文字只用 textContent
-  assert.ok(SOURCE.includes("const INPUT_HOST_ID = 'imt-lite-input';"));
+  assert.ok(SOURCE.includes("const INPUT_HOST_ID = 'yakuru-input';"));
   assert.match(code, /setImportant\(h, \{ all: 'initial' \}\);/);
   assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(inp));
   // 不搶焦點、不用 Esc、不用 keyCode 229 排除輸入法
@@ -423,7 +436,7 @@ test('靜態（寫作輔助）：診斷不印草稿／參考內容／結果；�
   const puts = code.split('\n').filter((l) => /writeStored\(/.test(l) && !/const writeStored/.test(l));
   assert.ok(puts.length >= 1 && puts.every((l) => l.includes('writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)))')), puts.join('\n'));
   // 宿主：id、一個 closed shadow root、all:initial；文字只用 textContent
-  assert.ok(SOURCE.includes("const WRITE_HOST_ID = 'imt-lite-write';"));
+  assert.ok(SOURCE.includes("const WRITE_HOST_ID = 'yakuru-write';"));
   assert.equal((code.match(/attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/g) || []).length, 1);
   assert.match(code, /setImportant\(h, \{ all: 'initial' \}\);/);
   assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(wrt));
@@ -494,7 +507,7 @@ test('靜態（圖片翻譯）：診斷不印網址／原文／譯文；交件�
   assert.match(code, /const headers = noProto\(\);/);
   assert.match(code, /const opts = noProto\(\);/);
   // 宿主：id、一個 closed shadow root、all:initial、掛在 documentElement、層級低於其他浮層
-  assert.ok(SOURCE.includes("const IMAGE_HOST_ID = 'imt-lite-image';"));
+  assert.ok(SOURCE.includes("const IMAGE_HOST_ID = 'yakuru-image';"));
   assert.equal((code.match(/attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/g) || []).length, 1);
   assert.match(code, /setImportant\(h, \{ all: 'initial' \}\);/);
   assert.match(code, /'z-index': '2147483645'/);
@@ -830,7 +843,7 @@ test('parseSemver／compareVersions：嚴格 x.y.z、總長 ≤ 20、超大數�
 // 測試用的覆蓋版紀錄：code 標頭的 @version 與紀錄一致、簽章用 node:crypto
 const TOK = 'c3'.repeat(32);
 const ORIGIN = 'http://127.0.0.1:8787';
-const codeOf = (version, extra = '') => `// ==UserScript==\n// @name imt-lite\n// @version      ${version}\n// ==/UserScript==\n'use strict';\n${extra}`;
+const codeOf = (version, extra = '') => `// ==UserScript==\n// @name Yakuru\n// @version      ${version}\n// ==/UserScript==\n'use strict';\n${extra}`;
 function makeRecord({ version = '0.4.1', code, token = TOK, origin = ORIGIN, schema = 1, signature } = {}) {
   const c = code === undefined ? codeOf(version) : code;
   return JSON.stringify({ schema, version, code: c, signature: signature || nodeHmac(Buffer.from(token), Buffer.from(c, 'utf8')), origin, savedAt: 1 });

@@ -63,7 +63,7 @@ function writeRelease(dir, version, { files = releaseFiles(version), manifestVer
 }
 
 // 瀏覽器腳本（只有標頭與 VERSION）
-const userscriptText = (v) => `// ==UserScript==\n// @name         imt-lite\n// @version      ${v}\n// ==/UserScript==\nconst VERSION = '${v}';\n`;
+const userscriptText = (v) => `// ==UserScript==\n// @name         Yakuru\n// @version      ${v}\n// ==/UserScript==\nconst VERSION = '${v}';\n`;
 // 附腳本的版本內容（plans/imt-lite-version-split.md 包 4）：userscript＝zip 裡 userscript/translate.user.js 的 @version（沒給＝沒有這個檔）；
 // scriptVersion＝release.json 的 scriptVersion（沒給＝舊版的 release.json，沒有這個欄位）
 function scriptReleaseOpts(version, { userscript, scriptVersion } = {}) {
@@ -1587,8 +1587,8 @@ test('包 4：UpdateLogic.ReadScriptVersionFromDir 先看 release.json 的 scrip
     nothing: mk('nothing', { rel: { version: '1.0.0' } }),
     badFile: mk('badFile', { rel: { version: '1.0.0' }, script: '0.15.49-beta' }),
     noHeader: mk('noHeader', { rel: { version: '1.0.0' }, raw: '// @version      1.0.0\nconst x = 1;\n' }),
-    crlf: mk('crlf', { raw: '// ==UserScript==\r\n// @name imt-lite\r\n// @version   3.2.1  \r\n// ==/UserScript==\r\n' }),
-    afterHeader: mk('afterHeader', { raw: '// ==UserScript==\n// @name imt-lite\n// ==/UserScript==\n// @version 1.0.0\n' }),
+    crlf: mk('crlf', { raw: '// ==UserScript==\r\n// @name Yakuru\r\n// @version   3.2.1  \r\n// ==/UserScript==\r\n' }),
+    afterHeader: mk('afterHeader', { raw: '// ==UserScript==\n// @name Yakuru\n// ==/UserScript==\n// @version 1.0.0\n' }),
   };
   const out = await ps(`
 $U = [ImtTray.UpdateLogic]
