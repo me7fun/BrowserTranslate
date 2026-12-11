@@ -4998,15 +4998,23 @@ function cssUrlOf(u) {
 
 // ---- 換圖被擋時的 canvas 疊層（plans/yakuru-image-canvas-fallback.md）----
 
-// 圖的 content-box：外框扣掉 border 與 padding（計算後的樣式都是 px；讀不到當 0）→ { left, top, right, bottom }
-function imageContentBox(rect, cs) {
+// 縮放倍率：正的有限數才算，其餘當 1
+function scaleOr(k) {
+  const v = finiteOr(k, 1);
+  return v > 0 ? v : 1;
+}
+
+// 圖的 content-box：外框扣掉 border 與 padding（計算後的樣式都是 px；讀不到當 0）→ { left, top, right, bottom }。
+// kx／ky：transform 的縮放倍率（畫面上的大小 ÷ 版面上的大小）——計算後的 padding／border 是縮放前的值，要乘倍率再扣
+function imageContentBox(rect, cs, kx, ky) {
   const s = cs || {};
+  const [x, y] = [scaleOr(kx), scaleOr(ky)];
   const n = (k) => Math.max(0, finiteOr(parseFloat(s[k]), 0));
   return {
-    left: rect.left + n('borderLeftWidth') + n('paddingLeft'),
-    top: rect.top + n('borderTopWidth') + n('paddingTop'),
-    right: rect.right - n('borderRightWidth') - n('paddingRight'),
-    bottom: rect.bottom - n('borderBottomWidth') - n('paddingBottom'),
+    left: rect.left + (n('borderLeftWidth') + n('paddingLeft')) * x,
+    top: rect.top + (n('borderTopWidth') + n('paddingTop')) * y,
+    right: rect.right - (n('borderRightWidth') + n('paddingRight')) * x,
+    bottom: rect.bottom - (n('borderBottomWidth') + n('paddingBottom')) * y,
   };
 }
 
@@ -5038,13 +5046,15 @@ function parseObjectPos(pos) {
 }
 
 // 譯圖在 canvas 上怎麼畫：content 是圖的 content-box、clip 是裁切後的可見框（都是 { left, top, right, bottom }）、natW／natH 是圖的
-// 原始大小（CSS 像素）、fit／pos 是 object-fit／object-position。canvas 只蓋「content ∩ 裁切 ∩ 視窗 ∩ 畫出來的圖」；
+// 原始大小（CSS 像素）、fit／pos 是 object-fit／object-position、kx／ky 是 transform 的縮放倍率（原始大小與 object-position 的 px
+// 都是縮放前的值，乘倍率換成畫面上的；沒給當 1）。canvas 只蓋「content ∩ 裁切 ∩ 視窗 ∩ 畫出來的圖」；
 // 回 { left, top, width, height（canvas 的位置）, dx, dy, dw, dh（譯圖相對 canvas 左上角畫在哪）}，看不到回 null
-function imageCanvasLayout(content, clip, viewW, viewH, natW, natH, fit, pos) {
+function imageCanvasLayout(content, clip, viewW, viewH, natW, natH, fit, pos, kx, ky) {
+  const [x, y] = [scaleOr(kx), scaleOr(ky)];
   const cw = content.right - content.left;
   const ch = content.bottom - content.top;
-  const nw = finiteOr(natW, 0);
-  const nh = finiteOr(natH, 0);
+  const nw = finiteOr(natW, 0) * x;
+  const nh = finiteOr(natH, 0) * y;
   if (!(cw > 0 && ch > 0 && nw > 0 && nh > 0)) return null;
   let dw = cw;
   let dh = ch;
@@ -5055,8 +5065,8 @@ function imageCanvasLayout(content, clip, viewW, viewH, natW, natH, fit, pos) {
     [dw, dh] = [nw * k, nh * k];
   }
   const [px, py] = parseObjectPos(pos);
-  const dl = content.left + ((cw - dw) * px.pct) / 100 + px.px;
-  const dt = content.top + ((ch - dh) * py.pct) / 100 + py.px;
+  const dl = content.left + ((cw - dw) * px.pct) / 100 + px.px * x;
+  const dt = content.top + ((ch - dh) * py.pct) / 100 + py.px * y;
   const left = Math.max(content.left, clip.left, 0, dl);
   const top = Math.max(content.top, clip.top, 0, dt);
   const right = Math.min(content.right, clip.right, finiteOr(viewW, 0), dl + dw);
@@ -10742,6 +10752,10 @@ const IMG_FAIL_MIN_MS = 1500;     // 失敗訊息至少顯示多久（長訊息�
 const IMG_SLOW_MS = 15000;        // 等了這麼久還沒好 → 等待文案改成「圖片字多，翻譯中…（已等 N 秒）」
 const IMG_SLOW_STEP_MS = 5000;    // 之後每隔這麼久更新一次秒數
 const IMG_PARTIAL_MS = 3500;      // 部分結果（字太多、有些沒翻）的提示顯示多久（譯圖照常換上）
+const IMG_OCC_STEP_PX = 32;       // canvas 疊層的遮擋取樣：網格間距從這裡起（圖太大時逐 px 放大間距，讓點數不超過下一行）
+// 遮擋取樣最多幾個點。依據：1200×800 的畫布在間距 50px 時要 25×17＝425 點（兩端內縮 2px），430 讓它停在 50px、
+// 50px 高的選單放在哪個高度都碰得到一列（400 會放大到約 53px，夾在兩列之間就漏）；更大的視窗間距跟著變大
+const IMG_OCC_MAX_POINTS = 430;
 
 const IMG_CSS = [
   '.btn{position:fixed;z-index:2;box-sizing:border-box;width:26px;height:26px;border-radius:50%;background:#7c3aed;color:#fff;display:flex;'
@@ -10774,6 +10788,7 @@ function startImage(diag, loaderHost) {
   const doc = document;
   const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null;
   const makeBitmap = typeof createImageBitmap === 'function' ? createImageBitmap : null;   // 換圖被擋時的備援（canvas 疊層）
+  const Observer = typeof MutationObserver === 'function' ? MutationObserver : null;          // canvas 疊層的遮擋：看 DOM 變動
   const computed = (el) => {
     try { return el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null; } catch (_) { return null; }
   };
@@ -10793,9 +10808,13 @@ function startImage(diag, loaderHost) {
   let mv = null;               // 最後一次 pointermove { x, y, target, drag }
   let page = pageKey();
   let playerOpen = false;
+  let occGen = 0;              // canvas 疊層的遮擋世代：DOM 變動、捲動、縮放視窗、滑到的元素換了、動畫結束時 +1，下一格重新取樣
+  let occOn = false;           // 有畫布、正在看上面那些事件
+  let occMo = null;
+  const anim = new Map();      // 正在跑 CSS 動畫／transition 的元素 → 幾個在跑（同一個元素可能好幾個屬性同時 transition）
   // <img> → { img, src（按鈕出現時的 currentSrc）, sib（X 的背景兄弟）, phase: idle｜loading｜done, btn, st（狀態框）, stTimer,
   //           req, handle, my（世代號）, swap（換圖紀錄）, blob（要收回的 blob 網址）,
-  //           ov（換圖被擋時的疊層 { canvas, ctx, bitmap, key（上次畫的參數）, snap（原圖來源的快照）}）}
+  //           ov（換圖被擋時的疊層 { canvas, ctx, bitmap, key（上次畫的參數）, snap（原圖來源的快照）, occ（遮擋取樣的快取）}）}
   const ents = new Map();
   const listeners = [];
 
@@ -11096,31 +11115,38 @@ function startImage(diag, loaderHost) {
     if (ent.ov) placeOverlay(ent, cs, sib ? null : box, { left: l, top: t, right: rr, bottom: bb }, vis, vw, vh);
   }
 
-  // canvas 疊層每格跟著原圖：content-box、裁切、視窗、object-fit／object-position、原圖與祖先的透明度；
-  // 被網站元素擋住的地方挖空、整個擋住就藏。畫的參數（實體像素、譯圖位置、挖空的方框）沒變就不重畫
+  // canvas 疊層每格跟著原圖：content-box、裁切、視窗、object-fit／object-position、transform 的縮放（旋轉、skew 不處理）；
+  // 原圖或祖先透明度連乘到 0 就藏，其餘畫布一律不透明（見 opacityChain）。
+  // 被網站元素擋住的地方挖空、整個擋住就藏；遮擋只在版面變了、有觸發（occGen）或有動畫元素壓在畫布上時重取。畫的參數沒變就不重畫
   function placeOverlay(ent, cs, box, clip, vis, vw, vh) {
     const ov = ent.ov;
     const img = ent.img;
     const hide = () => show(ov.canvas, false);
     if (!box || !vis || !cs || cs.display === 'none' || cs.visibility === 'hidden' || !ensureHost()) return hide();
-    const alpha = opacityChain(img);
-    if (!(alpha > 0)) return hide();
-    const lay = imageCanvasLayout(imageContentBox(box, cs), clip, vw, vh, img.naturalWidth || ov.bitmap.width, img.naturalHeight || ov.bitmap.height,
-      cs.objectFit, cs.objectPosition);
-    const holes = lay ? occluders(img, lay) : null;
+    if (!(opacityChain(img) > 0)) return hide();
+    // 縮放倍率：畫面上的大小 ÷ 版面上的大小（offsetWidth 量不到當 1）
+    const ow = finiteOr(img.offsetWidth, 0);
+    const oh = finiteOr(img.offsetHeight, 0);
+    const kx = ow > 0 && box.width > 0 ? box.width / ow : 1;
+    const ky = oh > 0 && box.height > 0 ? box.height / oh : 1;
+    const lay = imageCanvasLayout(imageContentBox(box, cs, kx, ky), clip, vw, vh, img.naturalWidth || ov.bitmap.width, img.naturalHeight || ov.bitmap.height,
+      cs.objectFit, cs.objectPosition, kx, ky);
+    if (!lay) return hide();
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const at = [r1(lay.left), r1(lay.top), r1(lay.width), r1(lay.height)].join(',');
+    if (animMoved(ov, lay) || !ov.occ || ov.occ.gen !== occGen || ov.occ.at !== at) ov.occ = { gen: occGen, at, holes: occluders(img, lay) };
+    const holes = ov.occ.holes;
     if (!holes) return hide();
     const c = ov.canvas;
     px(c, 'left', lay.left);
     px(c, 'top', lay.top);
     px(c, 'width', lay.width);
     px(c, 'height', lay.height);
-    c.style.setProperty('opacity', String(Math.round(alpha * 1000) / 1000));
     const dpr = Math.min(4, Math.max(1, finiteOr(win.devicePixelRatio, 1)));
     const pw = Math.max(1, Math.round(lay.width * dpr));
     const ph = Math.max(1, Math.round(lay.height * dpr));
     const sx = pw / lay.width;
     const sy = ph / lay.height;
-    const r1 = (v) => Math.round(v * 10) / 10;
     const cut = holes.map((h) => [Math.floor((h.left - lay.left) * sx), Math.floor((h.top - lay.top) * sy),
       Math.ceil((h.right - lay.left) * sx), Math.ceil((h.bottom - lay.top) * sy)]);
     const key = [pw, ph, r1(lay.dx), r1(lay.dy), r1(lay.dw), r1(lay.dh), ...cut.map((h) => h.join(','))].join('|');
@@ -11142,7 +11168,9 @@ function startImage(diag, loaderHost) {
     return undefined;
   }
 
-  // 原圖與祖先（到 body）的 opacity 連乘：canvas 不在原圖的祖先底下，祖先淡出時要跟著淡
+  // 原圖與祖先（到 body）的 opacity 連乘：canvas 不在原圖的祖先底下，連乘到 0（網站把圖淡出藏起來）時畫布也要藏。
+  // 連乘大於 0 時畫布刻意維持不透明、不跟著原圖淡：原圖還在畫布底下，畫布若照 0.5 畫，看到的是 0.5 譯圖疊 0.25 原圖，
+  // 原文會透出來——「不透出原文」和「跟原圖一樣透明」數學上無法同時做到，取前者
   function opacityChain(img) {
     let a = 1;
     for (let n = img, d = 0; n && n.nodeType === 1 && d < 64; d++, n = n.parentNode) {
@@ -11154,18 +11182,28 @@ function startImage(diag, loaderHost) {
     return a;
   }
 
-  // 疊層上要挖空的方框（與 canvas 範圍相交的部分）；某一個蓋滿整個 canvas → null（整張藏）。在 canvas 範圍取 3×3 個點，
-  // 每點由上往下最多看 12 層，順序固定：跳過自己的宿主 → 跳過原圖的祖先（在原圖後面）→ 碰到原圖＝這點沒擋 →
-  // 碰到擋住的元素（完全透明的不算）＝記下它的方框。都沒碰到（原圖 pointer-events:none 時清單裡沒有原圖）＝這點不算擋
+  // 疊層上要挖空的方框（與 canvas 範圍相交的部分）；某一個蓋滿整個 canvas → null（整張藏）。在 canvas 範圍取網格點
+  //（間距從 32px 起，點數超過 400 就逐 px 放大間距），每點由上往下最多看 12 層，順序固定：跳過自己的宿主 → 跳過原圖的祖先
+  //（在原圖後面）→ 碰到原圖＝這點沒擋 → 碰到擋住的元素（完全透明的不算）＝記下它的方框。
+  // 都沒碰到（原圖 pointer-events:none 時清單裡沒有原圖）＝這點不算擋
   function occluders(img, lay) {
     const [L, T] = [lay.left, lay.top];
     const [R, B] = [L + lay.width, T + lay.height];
-    const ix = Math.min(2, lay.width / 2);
-    const iy = Math.min(2, lay.height / 2);
+    // 一軸的點：兩端內縮 2px、等距；太窄就只取中間
+    const count = (len, step) => { const span = len - 2 * Math.min(2, len / 2); return span > 0 ? Math.max(2, Math.ceil(span / step) + 1) : 1; };
+    const axis = (a, len, n) => {
+      const inset = Math.min(2, len / 2);
+      const span = len - 2 * inset;
+      return n > 1 && span > 0 ? Array.from({ length: n }, (_, i) => a + inset + (span * i) / (n - 1)) : [a + len / 2];
+    };
+    let step = IMG_OCC_STEP_PX;
+    while (count(lay.width, step) * count(lay.height, step) > IMG_OCC_MAX_POINTS) step += 1;
+    const xs = axis(L, lay.width, count(lay.width, step));
+    const ys = axis(T, lay.height, count(lay.height, step));
     const seen = new Set();
     const holes = [];
-    for (const y of [T + iy, (T + B) / 2, B - iy]) {
-      for (const x of [L + ix, (L + R) / 2, R - ix]) {
+    for (const y of ys) {
+      for (const x of xs) {
         let list = [];
         try { list = doc.elementsFromPoint(x, y) || []; } catch (_) { list = []; }
         for (let i = 0; i < list.length && i < 12; i++) {
@@ -11463,6 +11501,72 @@ function startImage(diag, loaderHost) {
     finishDone(ent, partial);
   }
 
+  // 有畫布才看：DOM 變動（document 的 childList／attributes／subtree）、捲動（捕獲，含捲動容器）、縮放視窗、
+  // 滑到的元素換了（mouseover／mouseout；:hover 選單不改 DOM、只在這時變）→ occGen +1、下一格重取遮擋；
+  // CSS 動畫／transition 開始 → 元素在 anim 的計數 +1，結束或取消 −1、到 0 才拿掉並再重取一次（transitionstart 不聽：
+  // 同一個屬性 transitionrun 已經來過一次）。畫布全收掉就 disconnect、拿掉監聽、清空 anim（不用計時器）
+  const OCC_DOC = Object.freeze(['mouseover', 'mouseout']);
+  const ANIM_START = Object.freeze(['transitionrun', 'animationstart']);
+  const ANIM_END = Object.freeze(['transitionend', 'transitioncancel', 'animationend', 'animationcancel']);
+  const OCC_OPTS = { capture: true, passive: true };
+  const onOcc = g(() => { occGen++; }, 'img-occ');
+  const onAnimStart = g((e) => {
+    const el = e && e.target;
+    if (el && el.nodeType === 1 && !/^yakuru-/.test(el.id)) anim.set(el, (anim.get(el) || 0) + 1);   // 自己的宿主（按鈕轉圈）不算
+  }, 'img-anim');
+  const onAnimEnd = g((e) => {
+    const el = e && e.target;
+    const n = anim.get(el);
+    if (!n) return;   // 沒看到開始（畫布出現前就在跑）的不管
+    if (n > 1) anim.set(el, n - 1);
+    else { anim.delete(el); occGen++; }
+  }, 'img-anim');
+
+  // 這張畫布這格要不要因為動畫重取：有動畫元素的框壓在畫布上 → 要；上一格壓著、這格離開（或被網站移除）→ 再取一次補回挖空。
+  // 只有畫布外的動畫（載入圈、輪播）時只量它們的框、不呼叫 elementsFromPoint。每張畫布記下上一格壓著的元素
+  function animMoved(ov, lay) {
+    const prev = ov.animOver || null;
+    if (!anim.size && !prev) return false;
+    const now = new Set();
+    let need = false;
+    for (const el of [...anim.keys()]) {
+      if (el.isConnected === false) {   // 被網站移除、收不到結束事件的
+        anim.delete(el);
+        if (prev && prev.has(el)) need = true;
+        continue;
+      }
+      const r = el.getBoundingClientRect();
+      if (r.right > lay.left && r.left < lay.left + lay.width && r.bottom > lay.top && r.top < lay.top + lay.height) {
+        now.add(el);
+        need = true;
+      } else if (prev && prev.has(el)) need = true;
+    }
+    if (prev) for (const el of prev) if (!now.has(el) && !anim.has(el)) need = true;   // 壓著的時候結束了（結束時本來也會重取一次）
+    ov.animOver = now.size ? now : null;
+    return need;
+  }
+  function watchOcc() {
+    const want = [...ents.values()].some((e) => !!e.ov);
+    if (want === occOn) return;
+    occOn = want;
+    occGen++;
+    const op = want ? 'addEventListener' : 'removeEventListener';
+    if (want) {
+      try {
+        if (!occMo && Observer) occMo = new Observer(onOcc);
+        if (occMo) occMo.observe(doc, { childList: true, attributes: true, subtree: true });
+      } catch (_) { /* 看不了 DOM：仍有捲動、游標、動畫與版面變化觸發 */ }
+    } else {
+      try { if (occMo) occMo.disconnect(); } catch (_) { /* 已停 */ }
+      anim.clear();
+    }
+    win[op]('scroll', onOcc, OCC_OPTS);
+    win[op]('resize', onOcc, { passive: true });
+    for (const type of OCC_DOC) doc[op](type, onOcc, OCC_OPTS);
+    for (const type of ANIM_START) doc[op](type, onAnimStart, OCC_OPTS);
+    for (const type of ANIM_END) doc[op](type, onAnimEnd, OCC_OPTS);
+  }
+
   // canvas 備援換上：記下原圖來源的快照（網站換圖就收掉）、canvas 掛進宿主（.ov 的層級低於按鈕與狀態框），第一次定位前先藏
   function applyCanvas(ent, canvas, ctx, bitmap, partial) {
     const img = ent.img;
@@ -11472,7 +11576,8 @@ function startImage(diag, loaderHost) {
     for (const name of ['src', 'srcset']) snap.push({ el: img, name, val: img.getAttribute(name) });
     show(canvas, false);
     rootEl.appendChild(canvas);
-    ent.ov = { canvas, ctx, bitmap, key: '', snap };
+    ent.ov = { canvas, ctx, bitmap, key: '', snap, occ: null };
+    watchOcc();
     finishDone(ent, partial);
   }
 
@@ -11506,6 +11611,7 @@ function startImage(diag, loaderHost) {
       ent.ov = null;
       try { ov.canvas.remove(); } catch (_) { /* 已不在 */ }
       closeBitmap(ov.bitmap);
+      watchOcc();
     }
     const items = ent.swap || [];
     ent.swap = null;

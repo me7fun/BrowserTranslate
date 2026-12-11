@@ -347,7 +347,7 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
   const reads = {};
   const u = new URL(href);
   const loc = { href, origin: u.origin, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
-  const env = { rafq: [], at: () => [], bitmaps: [], bitmapArgs: [] };
+  const env = { rafq: [], at: () => [], bitmaps: [], bitmapArgs: [], mos: [] };
   env.makeBitmap = () => Promise.resolve(fakeBitmap(env));
   const win = makeTarget({ innerHeight: 800, innerWidth: 1200 });
   if (dpr !== undefined) win.devicePixelRatio = dpr;
@@ -359,7 +359,13 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
   win.open = () => null;
   win.getSelection = () => ({ isCollapsed: true, rangeCount: 0, toString: () => '' });
   dom.document.elementsFromPoint = (x, y) => env.at(x, y);
-  class MO { observe() {} disconnect() {} takeRecords() { return []; } }
+  // MutationObserver：記下每個實例（回呼、看哪個節點、選項、還在不在看），測試可以手動觸發
+  class MO {
+    constructor(cb) { this.cb = cb; this.on = false; env.mos.push(this); }
+    observe(target, opts) { this.target = target; this.opts = opts; this.on = true; }
+    disconnect() { this.on = false; }
+    takeRecords() { return []; }
+  }
   // blob：記下建了哪些、收回了哪些
   const blobs = { created: [], revoked: [], types: [] };
   class FakeBlob { constructor(parts, opts) { this.size = parts.reduce((n, p) => n + p.length, 0); this.type = (opts && opts.type) || ''; } }
@@ -1413,6 +1419,10 @@ const draws = (c) => c.ops.filter((o) => o[0] === 'draw');
 // 最後一次畫之後挖掉的方框
 const holesOf = (c) => { const i = c.ops.map((o) => o[0]).lastIndexOf('draw'); return c.ops.slice(i + 1).filter((o) => o[0] === 'clear').map((o) => o.slice(1)); };
 const cssBox = (c) => ['left', 'top', 'width', 'height'].map((k) => c.style.props[k]);
+// 畫布在的時候才掛的 DOM 變動監看（document 的 childList／attributes／subtree）
+const occMos = (env) => env.mos.filter((m) => m.on && m.target === env.dom.document && m.opts && m.opts.childList && m.opts.attributes && m.opts.subtree);
+// 網站 DOM 變了（開了 modal、選單）：觸發監看，下一格重新取樣遮擋
+const poke = (env) => { for (const m of occMos(env)) m.cb([{ type: 'attributes' }], m); };
 async function canvasDone(env, imgOpts = {}, result = RESULT) {
   const img = addImg(env, imgOpts);
   hover(env, img);
@@ -1438,7 +1448,7 @@ test('canvas 疊層：blob:／data: 都被擋 → 用 createImageBitmap 畫在�
   const css = kids(env).find((k) => k.tagName === 'STYLE').textContent;
   assert.match(css, /\.ov\{position:fixed;z-index:1;pointer-events:none;/, '點得穿、在按鈕（z-index 2）與狀態框（3）下面');
   assert.deepEqual(cssBox(c), ['100px', '100px', '400px', '300px'], '疊在原圖上');
-  assert.equal(c.style.props.opacity, '1');
+  assert.equal(c.style.props.opacity, undefined, '不設行內透明度（＝1）');
   assert.deepEqual([c.width, c.height], [400, 300]);
   assert.deepEqual(draws(c), [['draw', 400, 300, 0, 0, 400, 300]]);
   assert.equal(c.drawn, env.bitmaps[0]);
@@ -1555,6 +1565,7 @@ test('canvas 疊層：遮擋——透明 <a> 蓋在上面照常顯示；原圖 p
   env.dom.body.appendChild(wrap);
   const img = await canvasDone(env, { parent: wrap });
   leave(env);
+  frame(env);
   const c = ovOf(env);
   const { body, html } = env.dom;
   const el = (css, rect) => { const e = env.dom.document.createElement('div'); e.css = css; e.rect = rect; env.dom.body.appendChild(e); return e; };
@@ -1563,12 +1574,14 @@ test('canvas 疊層：遮擋——透明 <a> 蓋在上面照常顯示；原圖 p
   a.rect = img.rect;
   env.dom.body.appendChild(a);
   env.at = () => [a, img, wrap, body, html];
+  poke(env);
   frame(env);
   assert.ok(shown(c));
   assert.deepEqual(holesOf(c), [], '透明覆蓋層不挖');
   // 原圖 pointer-events:none：清單裡沒有原圖，一路看到有底色的容器（祖先）
   img.css = { pointerEvents: 'none' };
   env.at = () => [wrap, body, html];
+  poke(env);
   frame(env);
   assert.ok(shown(c), '祖先在原圖後面，不算擋');
   assert.deepEqual(holesOf(c), []);
@@ -1577,26 +1590,31 @@ test('canvas 疊層：遮擋——透明 <a> 蓋在上面照常顯示；原圖 p
   for (const bg of ['rgba(0, 0, 0, 0.5)', 'rgb(0, 0, 0)']) {
     const modal = el({ backgroundColor: bg }, rectAt(0, 0, 1200, 800));
     env.at = () => [modal, img, wrap, body, html];
+    poke(env);
     frame(env);
     assert.ok(!shown(c), bg);
     modal.remove();
     env.at = () => [img, wrap, body, html];
+    poke(env);
     frame(env);
     assert.ok(shown(c), `${bg}：關掉恢復`);
   }
   // 固定頁首蓋住上面 50px → 挖掉 canvas 上面那一條
   const header = el({ backgroundColor: 'rgb(255, 255, 255)' }, rectAt(0, 0, 1200, 150));
   env.at = (x, y) => (y < 150 ? [header, img, wrap, body, html] : [img, wrap, body, html]);
+  poke(env);
   frame(env);
   assert.ok(shown(c));
   assert.deepEqual(holesOf(c), [[0, 0, 400, 50]]);
   // 右上的下拉選單（背景圖）
   const menu = el({ backgroundImage: 'linear-gradient(red, blue)' }, rectAt(400, 100, 200, 100));
   env.at = (x, y) => (x >= 400 && y < 200 ? [menu, img, wrap, body, html] : [img, wrap, body, html]);
+  poke(env);
   frame(env);
   assert.deepEqual(holesOf(c), [[300, 0, 100, 100]]);
   // 選單關掉 → 重畫、不再挖
   env.at = () => [img, wrap, body, html];
+  poke(env);
   frame(env);
   assert.deepEqual(holesOf(c), []);
   // 自己的懸浮球、完全透明的有底色元素：不算擋
@@ -1604,6 +1622,7 @@ test('canvas 疊層：遮擋——透明 <a> 蓋在上面照常顯示；原圖 p
   ball.id = 'yakuru-ball';
   const ghost = el({ backgroundColor: 'rgb(0, 0, 0)', opacity: '0' }, rectAt(0, 0, 1200, 800));
   env.at = () => [ball, ghost, img, wrap, body, html];
+  poke(env);
   frame(env);
   assert.ok(shown(c));
   assert.deepEqual(holesOf(c), []);
@@ -1613,13 +1632,14 @@ test('canvas 疊層：遮擋——透明 <a> 蓋在上面照常顯示；原圖 p
     top.rect = rectAt(0, 0, 1200, 800);
     env.dom.body.appendChild(top);
     env.at = () => [top, img, wrap, body, html];
+    poke(env);
     frame(env);
     assert.ok(!shown(c), tag);
   }
   assert.deepEqual(env.by('img-error'), []);
 });
 
-test('canvas 疊層：原圖或祖先的透明度——canvas 跟著淡；祖先淡出到 0 → 藏，淡回來再出現', async () => {
+test('canvas 疊層：原圖或祖先的透明度——畫布不跟著淡（opacity 一律 1，原圖在底下不透出來）；連乘到 0 → 藏，淡回來再出現', async () => {
   const env = cspEnv();
   const outer = env.dom.document.createElement('div');
   const inner = env.dom.document.createElement('div');
@@ -1631,7 +1651,7 @@ test('canvas 疊層：原圖或祖先的透明度——canvas 跟著淡；祖先
   outer.css = { opacity: '0.5' };
   inner.css = { opacity: '0.5' };
   frame(env);
-  assert.equal(c.style.props.opacity, '0.25', '連乘');
+  assert.equal(c.style.props.opacity, undefined, '祖先 0.5×0.5：畫布照樣不透明（不讓原圖的字透出來）');
   assert.ok(shown(c));
   outer.css = { opacity: '0' };
   frame(env);
@@ -1640,10 +1660,11 @@ test('canvas 疊層：原圖或祖先的透明度——canvas 跟著淡；祖先
   inner.css = {};
   frame(env);
   assert.ok(shown(c));
-  assert.equal(c.style.props.opacity, '1');
+  assert.equal(c.style.props.opacity, undefined);
   img.css = { opacity: '0.3' };
   frame(env);
-  assert.equal(c.style.props.opacity, '0.3');
+  assert.equal(c.style.props.opacity, undefined, '原圖 0.3：畫布仍是 1');
+  assert.ok(shown(c));
   img.css = { visibility: 'hidden' };
   frame(env);
   assert.ok(!shown(c), 'visibility:hidden');
@@ -1772,4 +1793,357 @@ test('canvas 疊層：A126 同源大內嵌框裡一樣能用（canvas 掛在框�
   assert.ok(shown(c));
   assert.equal(c.parentNode, host(env)._shadow);
   assert.deepEqual(cssBox(c), ['100px', '100px', '400px', '300px']);
+});
+// ===========================================================================
+// Codex 審查 8b5ef10：小遮擋漏挖、transform 縮放、透明度
+// ===========================================================================
+
+test('canvas 疊層（純邏輯）縮放倍率：imageContentBox 的 padding／border 乘倍率再扣；imageCanvasLayout 的原始大小與 object-position 的 px 乘倍率', () => {
+  const css = { paddingLeft: '10px', paddingTop: '10px', paddingRight: '10px', paddingBottom: '10px' };
+  assert.deepEqual(us.imageContentBox(rectAt(0, 0, 840, 640), css, 2, 2), { left: 20, top: 20, right: 820, bottom: 620 }, 'scale(2)');
+  assert.deepEqual(us.imageContentBox(rectAt(0, 0, 840, 640), css), { left: 10, top: 10, right: 830, bottom: 630 }, '沒給倍率＝1');
+  const C = { left: 0, top: 0, right: 800, bottom: 600 };
+  const ALL = { left: -1e4, top: -1e4, right: 1e4, bottom: 1e4 };
+  assert.deepEqual(us.imageCanvasLayout(C, ALL, 1200, 800, 200, 100, 'none', '50% 50%', 2, 2),
+    { left: 200, top: 200, width: 400, height: 200, dx: 0, dy: 0, dw: 400, dh: 200 }, 'none：畫面上是原始大小×2');
+  assert.deepEqual(us.imageCanvasLayout(C, ALL, 1200, 800, 200, 100, 'none', '10px 0%', 2, 2),
+    { left: 20, top: 0, width: 400, height: 200, dx: 0, dy: 0, dw: 400, dh: 200 }, 'px 位移也×2');
+  assert.deepEqual(us.imageCanvasLayout(C, ALL, 1200, 800, 400, 300, 'contain', '50% 50%', 2, 2),
+    { left: 0, top: 0, width: 800, height: 600, dx: 0, dy: 0, dw: 800, dh: 600 }, 'contain 不受影響');
+});
+
+test('canvas 疊層：transform 縮放——用 getBoundingClientRect ÷ offsetWidth 算倍率；scale(2)＋padding 對準內容；object-fit:none 的大小跟著放大；量不到 offsetWidth 當 1', async () => {
+  const env = cspEnv();
+  const img = await canvasDone(env);
+  leave(env);
+  const c = ovOf(env);
+  // scale(2)：版面上 420×320（內容 400×300＋padding 10），畫面上 840×640
+  Object.assign(img, { offsetWidth: 420, offsetHeight: 320 });
+  img.rect = rectAt(0, 0, 840, 640);
+  img.css = { paddingLeft: '10px', paddingTop: '10px', paddingRight: '10px', paddingBottom: '10px' };
+  frame(env);
+  assert.deepEqual(cssBox(c), ['20px', '20px', '800px', '600px'], '內容在畫面上是 (20,20)–(820,620)');
+  // object-fit:none、原始 200×100：畫面上是 400×200 置中
+  Object.assign(img, { offsetWidth: 400, offsetHeight: 300, naturalWidth: 200, naturalHeight: 100 });
+  img.rect = rectAt(0, 0, 800, 600);
+  img.css = { objectFit: 'none' };
+  frame(env);
+  assert.deepEqual(cssBox(c), ['200px', '200px', '400px', '200px']);
+  // offsetWidth 是 0（量不到）→ 倍率 1
+  Object.assign(img, { offsetWidth: 0, offsetHeight: 0 });
+  frame(env);
+  assert.deepEqual(cssBox(c), ['300px', '250px', '200px', '100px']);
+});
+
+test('canvas 疊層：小遮擋（不透明選單落在舊的九個取樣點之間）也要挖空——取樣是間距從 32px 起的網格（總點數最多 430）', async () => {
+  const env = cspEnv();
+  const img = await canvasDone(env);
+  leave(env);
+  frame(env);
+  const c = ovOf(env);
+  const { body, html } = env.dom;
+  const menu = env.dom.document.createElement('div');
+  menu.css = { backgroundColor: 'rgb(255, 255, 255)' };
+  menu.rect = rectAt(180, 160, 80, 50);
+  env.dom.body.appendChild(menu);
+  const inMenu = (x, y) => x >= 180 && x <= 260 && y >= 160 && y <= 210;
+  let calls = 0;
+  env.at = (x, y) => { calls++; return inMenu(x, y) ? [menu, img, body, html] : [img, body, html]; };
+  poke(env);
+  frame(env);
+  assert.ok(shown(c));
+  assert.deepEqual(holesOf(c), [[80, 60, 80, 50]], '選單那一塊挖空');
+  assert.ok(calls > 9 && calls <= 430, `取樣點數 ${calls}`);
+  // 大圖：點數不超過 430
+  const big = cspEnv();
+  const bimg = await canvasDone(big, { rect: rectAt(0, 0, 1200, 800), nw: 1200, nh: 800 });
+  leave(big);
+  let n = 0;
+  big.at = () => { n++; return [bimg, big.dom.body, big.dom.html]; };
+  poke(big);
+  frame(big);
+  assert.ok(n > 100 && n <= 430, `大圖取樣點數 ${n}`);
+});
+
+test('canvas 疊層：遮擋不每格取樣——只在版面變了、捲動、縮放視窗、DOM 變動、滑到的元素換了（mouseover／mouseout）之後的下一格重取一次；pointermove 不觸發；監看只在有畫布時掛', async () => {
+  const env = cspEnv();
+  const img = addImg(env);
+  hover(env, img);
+  assert.equal(occMos(env).length, 0, '還沒有畫布：不看 DOM');
+  const sr = () => env.win.ls.filter((l) => l.type === 'scroll' || l.type === 'resize').length;
+  const MOUSE = ['mouseover', 'mouseout'];
+  const ms = () => env.dom.document.ls.filter((l) => MOUSE.includes(l.type) && l.capture).length;
+  const srIdle = sr();
+  const msIdle = ms();
+  await done(env, await trigger(env));
+  assert.equal(sr(), srIdle + 2, '有畫布：多聽捲動與縮放視窗');
+  assert.equal(ms(), msIdle + 2, '有畫布：document 捕獲 mouseover／mouseout');
+  const watch = occMos(env);
+  assert.equal(watch.length, 1, '有畫布：看 document 的 childList／attributes／subtree');
+  leave(env);
+  frame(env);
+  let calls = 0;
+  const { body, html } = env.dom;
+  // 只算畫布範圍裡的點（游標移動時找圖的 scan 在畫布外）
+  env.at = (x, y) => { if (x >= 100 && x <= 500 && y >= 100 && y <= 400) calls++; return [img, body, html]; };
+  frame(env);
+  frame(env);
+  frame(env);
+  assert.equal(calls, 0, '沒有觸發：不重取');
+  const step = (label, fire) => {
+    const before = calls;
+    fire();
+    frame(env);
+    assert.ok(calls > before, `${label}：下一格重取`);
+    const after = calls;
+    frame(env);
+    frame(env);
+    assert.equal(calls, after, `${label}：只取一次、之後用快取`);
+  };
+  step('DOM 變動', () => poke(env));
+  step('捲動', () => dispatch(env, env.win, 'scroll'));
+  step('縮放視窗', () => dispatch(env, env.win, 'resize'));
+  step('滑進別的元素（mouseover）', () => dispatch(env, env.dom.body, 'mouseover', { clientX: 1000, clientY: 700 }));
+  step('滑出元素（mouseout）', () => dispatch(env, env.dom.body, 'mouseout', { clientX: 1000, clientY: 700 }));
+  // pointermove（同一個元素上移動，:hover 不會變）：不重取
+  const pm = calls;
+  dispatch(env, env.dom.body, 'pointermove', { clientX: 1000, clientY: 700 });
+  frame(env);
+  frame(env);
+  assert.equal(calls, pm, 'pointermove 不觸發重取');
+  step('版面變了', () => { img.rect = rectAt(110, 100, 400, 300); });
+  // 收掉畫布 → 監看與捲動／縮放監聽都拿掉
+  hover(env, img);
+  clickBtn(env);
+  assert.equal(ovOf(env), null);
+  assert.equal(watch[0].on, false, '畫布全收掉就 disconnect');
+  assert.equal(sr(), srIdle, '捲動／縮放監聽拿掉');
+  assert.equal(ms(), msIdle, 'mouseover／mouseout 監聽拿掉');
+  assert.deepEqual(env.by('img-error'), []);
+});
+
+// ===========================================================================
+// Codex 驗收 8b5ef10 之後：大圖的一般選單、CSS 動畫期間的遮擋
+// ===========================================================================
+
+test('canvas 疊層：大圖（1200×800）上 (180,160)、80×50 的不透明選單也要挖空（點數上限 430、間距從 32px 起放大）', async () => {
+  const env = cspEnv();
+  const img = await canvasDone(env, { rect: rectAt(0, 0, 1200, 800), nw: 1200, nh: 800 });
+  leave(env);
+  frame(env);
+  const c = ovOf(env);
+  const { body, html } = env.dom;
+  const menu = env.dom.document.createElement('div');
+  menu.css = { backgroundColor: 'rgb(255, 255, 255)' };
+  menu.rect = rectAt(180, 160, 80, 50);
+  env.dom.body.appendChild(menu);
+  let n = 0;
+  env.at = (x, y) => { n++; return x >= 180 && x <= 260 && y >= 160 && y <= 210 ? [menu, img, body, html] : [img, body, html]; };
+  poke(env);
+  frame(env);
+  assert.ok(shown(c));
+  assert.deepEqual(holesOf(c), [[180, 160, 80, 50]], '選單那一塊挖空');
+  assert.ok(n > 100 && n <= 430, `取樣點數 ${n}`);
+});
+
+test('canvas 疊層：CSS 動畫／transition 期間每格重取遮擋（挖空跟著滑進來的選單走）；結束、取消或元素被移除後回到只在觸發時重取；自己的宿主不算；畫布收掉就拆監聽、清空', async () => {
+  const env = cspEnv();
+  const img = addImg(env);
+  hover(env, img);
+  const ANIM = ['transitionrun', 'animationstart', 'transitionend', 'transitioncancel', 'animationend', 'animationcancel'];
+  const an = () => env.dom.document.ls.filter((l) => ANIM.includes(l.type) && l.capture).length;
+  const anIdle = an();
+  await done(env, await trigger(env));
+  assert.equal(an(), anIdle + ANIM.length, '有畫布：document 捕獲動畫開始／結束');
+  assert.equal(env.dom.document.ls.filter((l) => l.type === 'transitionstart').length, 0, 'transitionstart 不聽（和 transitionrun 同一個屬性會各來一次）');
+  leave(env);
+  frame(env);
+  const c = ovOf(env);
+  const { body, html } = env.dom;
+  const menu = env.dom.document.createElement('div');
+  menu.css = { backgroundColor: 'rgb(255, 255, 255)' };
+  menu.rect = rectAt(100, 40, 120, 60);
+  env.dom.body.appendChild(menu);
+  let calls = 0;
+  const inside = (r, x, y) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  env.at = (x, y) => {
+    if (x >= 100 && x <= 500 && y >= 100 && y <= 400) calls++;
+    return inside(menu.rect, x, y) ? [menu, img, body, html] : [img, body, html];
+  };
+  // 選單往下滑進來：只有開始那一下有事件（class 變了的 DOM 變動也只有一次），之後每格挖空跟著走
+  dispatch(env, menu, 'transitionrun');
+  dispatch(env, menu, 'transitionstart');
+  for (const top of [60, 80, 100]) {
+    menu.rect = rectAt(100, top, 120, 60);
+    frame(env);
+    assert.deepEqual(holesOf(c), [[0, 0, 120, top + 60 - 100]], `選單 top=${top}`);
+  }
+  // 結束 → 不再每格取樣
+  dispatch(env, menu, 'transitionend');
+  frame(env);
+  const after = calls;
+  frame(env);
+  frame(env);
+  assert.equal(calls, after, '動畫結束後不每格取樣');
+  // 取消也一樣
+  dispatch(env, menu, 'animationstart');
+  frame(env);
+  const a1 = calls;
+  frame(env);
+  assert.ok(calls > a1, '動畫中每格取樣');
+  dispatch(env, menu, 'animationcancel');
+  frame(env);
+  const a2 = calls;
+  frame(env);
+  assert.equal(calls, a2, '取消後不每格取樣');
+  // 動畫中的元素被網站移除（收不到結束事件）→ 下一格從集合拿掉
+  const spinner = env.dom.document.createElement('div');
+  spinner.rect = rectAt(200, 200, 40, 40);   // 在畫布上
+  env.dom.body.appendChild(spinner);
+  dispatch(env, spinner, 'animationstart');
+  frame(env);
+  spinner.remove();
+  frame(env);
+  const r1 = calls;
+  frame(env);
+  frame(env);
+  assert.equal(calls, r1, '被移除的元素不再讓每格取樣');
+  // 自己宿主上的動畫（按鈕的轉圈）不算
+  dispatch(env, host(env), 'animationstart');
+  frame(env);
+  const h1 = calls;
+  frame(env);
+  frame(env);
+  assert.equal(calls, h1, '自己的宿主不算');
+  // 動畫中收掉畫布 → 拆監聽；之後再翻一次，舊的動畫元素不殘留
+  dispatch(env, menu, 'animationstart');
+  hover(env, img);
+  clickBtn(env);
+  assert.equal(ovOf(env), null);
+  assert.equal(an(), anIdle, '畫布收掉：拆掉動畫監聽');
+  hover(env, img);
+  await done(env, await trigger(env));
+  leave(env);
+  frame(env);
+  const z = calls;
+  frame(env);
+  frame(env);
+  assert.equal(calls, z, '集合已清空：重新換上後不每格取樣');
+  assert.deepEqual(env.by('img-error'), []);
+});
+
+// ===========================================================================
+// 最後一輪：只有和畫布重疊的動畫才每格重取、同一個元素多個屬性的 transition、50px 選單保證碰得到
+// ===========================================================================
+
+test('canvas 疊層：1200×800 的畫布上，50px 高的選單不論放在哪個高度都碰得到（點數上限 430 → 間距不超過 50px）', async () => {
+  const env = cspEnv();
+  const img = await canvasDone(env, { rect: rectAt(0, 0, 1200, 800), nw: 1200, nh: 800 });
+  leave(env);
+  frame(env);
+  const c = ovOf(env);
+  const { body, html } = env.dom;
+  const menu = env.dom.document.createElement('div');
+  menu.css = { backgroundColor: 'rgb(255, 255, 255)' };
+  env.dom.body.appendChild(menu);
+  const missed = [];
+  for (let top = 2; top <= 748; top++) {
+    menu.rect = rectAt(180, top, 80, 50);
+    env.at = (x, y) => (x >= 180 && x <= 260 && y >= top && y <= top + 50 ? [menu, img, body, html] : [img, body, html]);
+    poke(env);
+    frame(env);
+    if (holesOf(c).length !== 1) missed.push(top);
+  }
+  assert.deepEqual(missed, [], '沒有漏掉的高度');
+});
+
+test('canvas 疊層：只有和畫布重疊的動畫才每格重取——畫布外的無限動畫（頁首載入圈）每格 0 次 elementsFromPoint、只量它的框；選單從外面滑進來才開始重取，滑出去那一格再取一次就停', async () => {
+  const env = cspEnv();
+  const img = await canvasDone(env);
+  leave(env);
+  frame(env);
+  const c = ovOf(env);
+  const { body, html } = env.dom;
+  let calls = 0;
+  const inside = (r, x, y) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  const menu = env.dom.document.createElement('div');
+  menu.css = { backgroundColor: 'rgb(255, 255, 255)' };
+  menu.rect = rectAt(100, 0, 120, 60);   // 畫布（100,100 起 400×300）上面、不重疊
+  env.dom.body.appendChild(menu);
+  env.at = (x, y) => { calls++; return inside(menu.rect, x, y) ? [menu, img, body, html] : [img, body, html]; };
+  // 頁首的載入圈：無限動畫、在畫布外
+  const spinner = env.dom.document.createElement('div');
+  spinner.rect = rectAt(10, 10, 30, 30);
+  let measured = 0;
+  spinner.getBoundingClientRect = () => { measured++; return { ...spinner.rect }; };
+  env.dom.body.appendChild(spinner);
+  dispatch(env, spinner, 'animationstart', { animationName: 'spin' });
+  frame(env);
+  const base = calls;
+  const m0 = measured;
+  frame(env);
+  frame(env);
+  frame(env);
+  assert.equal(calls, base, '畫布外的無限動畫：每格 0 次 elementsFromPoint');
+  assert.ok(measured > m0, '只量動畫元素的框');
+  // 選單開始滑（還在畫布外）：不重取
+  dispatch(env, menu, 'transitionrun', { propertyName: 'transform' });
+  frame(env);
+  frame(env);
+  assert.equal(calls, base, '還沒碰到畫布');
+  // 滑進來：開始每格重取，挖空跟著走
+  for (const top of [60, 80]) {
+    menu.rect = rectAt(100, top, 120, 60);
+    const before = calls;
+    frame(env);
+    assert.ok(calls > before, `top=${top}：重疊就重取`);
+    assert.deepEqual(holesOf(c), [[0, 0, 120, top - 40]], `top=${top}`);
+  }
+  // 滑出去（動畫還沒結束）：那一格再取一次、挖空補回，之後就停
+  menu.rect = rectAt(100, 20, 120, 60);
+  const out = calls;
+  frame(env);
+  assert.ok(calls > out, '滑出去那一格再取一次');
+  assert.deepEqual(holesOf(c), [], '挖空補回');
+  const stop = calls;
+  frame(env);
+  frame(env);
+  assert.equal(calls, stop, '之後不再每格取樣');
+  assert.deepEqual(env.by('img-error'), []);
+});
+
+test('canvas 疊層：同一個元素兩個屬性在 transition——transitionrun 與 transitionstart 不重複算；只結束一個仍在動畫中，兩個都結束才停', async () => {
+  const env = cspEnv();
+  const img = await canvasDone(env);
+  leave(env);
+  frame(env);
+  const { body, html } = env.dom;
+  let calls = 0;
+  const menu = env.dom.document.createElement('div');
+  menu.css = { backgroundColor: 'rgb(255, 255, 255)' };
+  menu.rect = rectAt(100, 100, 120, 60);   // 在畫布上
+  env.dom.body.appendChild(menu);
+  env.at = () => { calls++; return [menu, img, body, html]; };
+  for (const prop of ['opacity', 'transform']) {
+    dispatch(env, menu, 'transitionrun', { propertyName: prop });
+    dispatch(env, menu, 'transitionstart', { propertyName: prop });
+  }
+  const still = (label) => { const b = calls; frame(env); assert.ok(calls > b, label); };
+  still('兩個屬性都在跑');
+  dispatch(env, menu, 'transitionend', { propertyName: 'opacity' });
+  still('只結束一個：仍在動畫中');
+  still('只結束一個：下一格也照樣取');
+  dispatch(env, menu, 'transitioncancel', { propertyName: 'transform' });
+  frame(env);   // 結束後補取一次
+  const done2 = calls;
+  frame(env);
+  frame(env);
+  assert.equal(calls, done2, '兩個都結束才停');
+  // 沒看到開始的結束事件（畫布出現前就開始的動畫）不影響
+  dispatch(env, menu, 'transitionend', { propertyName: 'color' });
+  frame(env);
+  const z = calls;
+  frame(env);
+  assert.equal(calls, z);
+  assert.deepEqual(env.by('img-error'), []);
 });
