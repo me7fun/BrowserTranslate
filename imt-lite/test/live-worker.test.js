@@ -10,7 +10,8 @@ const { spawnSync } = require('node:child_process');
 const { WORKER_SCRIPT, resolvePythonPath } = require('../live-whisper');
 const { defaultConfig } = require('../config');
 
-const VENV = resolvePythonPath(defaultConfig());
+// IMT_TEST_PYTHON：測試專用，指定要用哪個 python.exe（例如 Python 環境不在預設位置的開發機）；沒設就用預設位置
+const VENV = process.env.IMT_TEST_PYTHON || resolvePythonPath(defaultConfig());
 const HAS_VENV = process.platform === 'win32' && !!process.env.LOCALAPPDATA && fs.existsSync(VENV);
 const CHECK = path.join(__dirname, 'fixtures', 'worker_redetect_check.py');
 

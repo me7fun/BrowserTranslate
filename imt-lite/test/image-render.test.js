@@ -230,7 +230,8 @@ test('預設 renderer：每次呼叫才解析直譯器路徑；setRendererForTes
 // 真 renderer（本機有 venv 才跑）
 // ---------------------------------------------------------------------------
 
-const VENV = ir.defaultInterpreterPath(process.env);
+// IMT_TEST_PYTHON：測試專用，指定要用哪個 python.exe（例如 Python 環境不在預設位置的開發機）；沒設就用預設位置
+const VENV = process.env.IMT_TEST_PYTHON || ir.defaultInterpreterPath(process.env);
 const HAS_VENV = !!VENV && fs.existsSync(VENV);
 const RENDER_SCRIPT = ir.SCRIPT_PATH;
 const real = () => ir.createRenderer({ command: VENV, args: ['-I', '-B', RENDER_SCRIPT] });
