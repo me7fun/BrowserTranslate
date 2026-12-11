@@ -686,7 +686,7 @@ test('register.ps1 帶不認得的參數 → 結束代碼非 0、畫面寫出是
 });
 
 test('新入口＋舊目標：目標認不得 -ResultFile、-FinalPage（而且會拒絕不認得的參數）→ 入口只轉交它認得的、不報錯；結果照結束代碼推（0＝removed、2＝locked、其他＝failed）', { skip: !win, timeout: 180000 }, async () => {
-  for (const [oldCode, want] of [['0', 'removed'], ['2', 'locked'], ['1', 'failed']]) {
+  for (const [oldCode, want] of [['0', 'removed'], ['10', 'removed'], ['2', 'locked'], ['1', 'failed']]) {
     const L = entryApp(undefined, OLD_TARGET);
     const r = await runEntry(L, ['-Yes', '-Components', 'keep', '-ResultFile', L.rf], { OLD_CODE: oldCode });
     assert.equal(String(r.code), oldCode, r.stdout + r.stderr);

@@ -114,10 +114,12 @@ function Select-KnownParameters([hashtable]$Forward, $Names) {
   return $f
 }
 
-# 目標不會寫結果檔（舊版）時，照結束代碼推：0＝removed、2＝locked、其他＝failed（和 uninstall.ps1 的 Get-UninstallResult 同一個對應）
+# 目標不會寫結果檔（舊版）時，照結束代碼推：0＝removed、10＝removed（做完了但印過要使用者看的訊息；IMT_FROM_CMD=1 時舊版會回 10，訊息內容這裡拿不到）、
+# 2＝locked、其他＝failed
 function Write-ResultFromExitCode([string]$Path, [int]$Code) {
   switch ($Code) {
     0 { Write-EntryResult $Path 'removed' }
+    10 { Write-EntryResult $Path 'removed' }
     2 { Write-EntryResult $Path 'locked' '另一個 Yakuru 的安裝、移除或更新正在進行，請等它結束再試一次。' }
     default { Write-EntryResult $Path 'failed' "移除沒有完成（結束代碼 $Code）。" }
   }
