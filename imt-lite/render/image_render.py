@@ -841,9 +841,12 @@ EDGE_PUNCT_EM = 0.5       # 行首、行尾的全形標點：字形只佔半格�
 ALONG_MISSING_MIN = 0.75  # 缺口 ≥ 0.75 em 才算「框外至少還有大半個字的原文」，准許沿文字方向跨過空白
 BAND_OVERSHOOT = 0.25     # 沿文字方向新找到的筆畫，所屬連通塊超出字帶 > 0.25 em 就不是同一行的字（框線、刻度、比字高的圖示）；
                           # 同一行的字（含括號、下伸部）超出字帶不到四分之一個字高
-ALONG_CUT_MIN = 0.25      # 框的左／右緣切過一個字：框裡這一行字（不超出字帶的連通塊）伸出那一邊 ≥ 0.25 em。框只是貼得緊時，
-                          # 反鋸齒、字形邊緣伸出去不到 0.1 em（樣本與夾具實測 ≤ 0.07）；框切過字時，那一邊的原文一定還沒完，
-                          # 和「框外還缺原文」一樣准許那一邊跨過空白（半形英數多的行估寬偏小，缺口量不出來時靠這一條）
+ALONG_CUT_MIN = 0.25      # 框的左／右緣切過一個字：這一行最外面那個字伸出那一邊 ≥ 0.25 em、而且框裡也有它 ≥ 0.25 em（或它和
+                          # 這一行其他字之間的空白不比字距寬）。框只是貼得緊時，反鋸齒、字形邊緣伸出去不到 0.1 em（樣本與夾具實測 ≤ 0.07）；
+                          # 框緣只沾到旁邊另一個字的反鋸齒時，框裡只有那個字的一兩 px，而且隔著比字距寬的空白（那是鄰物，不是被切的字）
+CUT_GAP_FACTOR = 1.5      # 因為框切過字而准許跨空白時，最多只跨過「這一行字距的 1.5 倍」的空白（字距＝框裡相鄰字之間空白的中位數）：
+                          # 被切的字後面緊接的同一行字（樣本 05「残」「高」隔 2px）跨得過去；隔著較寬空白的鄰物（日期、框線、圖示，
+                          # 6～12px）跨不過去。安全方向：寧可留殘字，不擦掉鄰物
 
 
 def src_line_em(line):
@@ -861,44 +864,78 @@ def src_line_em(line):
     return w
 
 
-def along_missing_em(text, box, src):
-    """框外還缺多少原文（em）：每一行（字帶）分別量「框裡實際看到這一行字的寬度」，和對應那一行原文的估計寬度比，
-    取缺最多的一行（第一行縮排、第二行靠左時，各行露在框裡的寬度不同，不能用所有行的水平聯集量）。
-    原文的行數和框裡的字帶數對不上（行對應不確定）時回 None。"""
-    lines = [ln for ln in src.replace('\r', '').split('\n') if ln.strip()]
-    if not lines or len(lines) != len(text['bands']):
-        return None
+def _seen_em(text, box, rows):
+    """rows（整張圖座標的 [上, 下)）裡「框裡這一行字」在框的寬度範圍內看得到多寬（em）。"""
     wx1, wy1, _, _ = text['win']
-    missing = None
-    for line, (a, b) in zip(lines, text['bands']):
-        seg = text['text'][a - wy1:b - wy1, box[0] - wx1:box[2] - wx1]
-        cols = np.where(seg.any(axis=0))[0]
-        seen = float(cols[-1] + 1 - cols[0]) if len(cols) else 0.0
-        m = src_line_em(line) - seen / max(1, text['em'])
-        missing = m if missing is None else max(missing, m)
-    return missing
+    seg = text['text'][rows[0] - wy1:rows[1] - wy1, box[0] - wx1:box[2] - wx1]
+    cols = np.where(seg.any(axis=0))[0]
+    return (float(cols[-1] + 1 - cols[0]) if len(cols) else 0.0) / max(1, text['em'])
+
+
+def along_missing_em(text, box, src):
+    """框外還缺多少原文（em）＝原文的估計寬度 − 框裡實際看到的字寬。原文行數和框裡的字帶數：
+    - 對得上（而且不只一行）：每一行分別量、對應各自那一行原文，取缺最多的一行（第一行縮排時，所有行的水平聯集會把
+      縮排那一行露在框裡的寬度高估）；
+    - 原文只有一行：所有字帶的聯集對那一行量（框裡被量成好幾個字帶的一行字，例如「二三ミニ」這種有橫向空隙的字）；
+    - 框裡只有一個字帶、原文有好幾行：聯集對「各行原文串起來」量；
+    - 兩邊都不只一個、數目又不同：聯集對最長那一行量（保守：缺口估小）。"""
+    lines = [ln for ln in src.replace('\r', '').split('\n') if ln.strip()] or ['']
+    bands = text['bands']
+    if len(lines) == len(bands) and len(lines) > 1:
+        return max(src_line_em(line) - _seen_em(text, box, rows) for line, rows in zip(lines, bands))
+    seen = _seen_em(text, box, (bands[0][0], bands[-1][1]))
+    if len(lines) == 1:
+        return src_line_em(lines[0]) - seen
+    if len(bands) == 1:
+        return src_line_em(''.join(ln.strip() for ln in lines)) - seen
+    return max(src_line_em(line) for line in lines) - seen
 
 
 def along_cross(text, box, src, along_sides):
-    """沿文字方向的兩邊各自准不准跨過空白（A120 類 2）：{邊: bool}；行對應不確定時回 None（沿文字方向照舊規則）。
-    准許＝框外還缺大半個字以上的原文（along_missing_em），或框的那一邊切過一個字（ALONG_CUT_MIN）。"""
-    missing = along_missing_em(text, box, src)
-    if missing is None:
-        return None
+    """沿文字方向的兩邊各自准不准跨過空白（A120 類 2）：回 {邊: 最多跨過幾列空白（gap 上限）}，None＝不准跨。
+    - 框外還缺大半個字以上的原文（along_missing_em ≥ ALONG_MISSING_MIN）：兩邊都照原有上限跨（None 以外的 'limit'）。
+    - 只是框的那一邊切過一個字（ALONG_CUT_MIN）：那一邊只准跨過不比這一行字距寬太多的空白（CUT_GAP_FACTOR）。
+    框緣只沾到旁邊另一個字（框裡只有它一兩 px、又隔著比字距寬的空白）：那個字不算這一行的字，從「框裡這一行字」拿掉
+    （不沿著它擦過去）。"""
     em = max(1, text['em'])
     wx1, wy1 = text['win'][0], text['win'][1]
-    lo, hi = along_sides
-    reach = {lo: 0, hi: 0}   # 框裡這一行字伸出框左、右緣多少 px
+    # 這一行的字（不超出字帶的連通塊）依水平位置併成一個個「字」：水平範圍重疊的連通塊算同一個
+    iv = []
     for c in text['framed']:
         cx, cy, cw, ch = (int(v) for v in text['stats'][c][:4])
-        cx += wx1
         cy += wy1
         if text['band'][0] - cy > BAND_OVERSHOOT * em or cy + ch - text['band'][1] > BAND_OVERSHOOT * em:
             continue   # 超出字帶的（黏到框線、圖形的筆畫）不算字
-        reach[lo] = max(reach[lo], box[0] - cx)
-        reach[hi] = max(reach[hi], cx + cw - box[2])
-    short = missing >= ALONG_MISSING_MIN
-    return {s: short or reach[s] >= ALONG_CUT_MIN * em for s in along_sides}
+        iv.append((cx + wx1, cx + cw + wx1, c))
+    iv.sort()
+    clusters = []
+    for x1, x2, c in iv:
+        if clusters and x1 <= clusters[-1][1]:
+            clusters[-1][1] = max(clusters[-1][1], x2)
+            clusters[-1][2].append(c)
+        else:
+            clusters.append([x1, x2, [c]])
+    inside = [k for k in clusters if k[0] >= box[0] and k[1] <= box[2]]
+    gaps = [b[0] - a[1] for a, b in zip(inside, inside[1:])]
+    spacing = float(np.median(gaps)) if gaps else 0.0
+    cut_limit = int(CUT_GAP_FACTOR * spacing) + 1   # 連續這麼多列空白就停（_grow_scan 的 gap 上限）
+    lo, hi = along_sides
+    cut = {lo: False, hi: False}
+    if clusters:
+        for s, edge, nxt in ((lo, clusters[0], clusters[1] if len(clusters) > 1 else None),
+                             (hi, clusters[-1], clusters[-2] if len(clusters) > 1 else None)):
+            out = box[0] - edge[0] if s == lo else edge[1] - box[2]
+            if out < ALONG_CUT_MIN * em:
+                continue
+            seen_in = min(edge[1], box[2]) - max(edge[0], box[0])
+            gap = 0 if nxt is None else (nxt[0] - edge[1] if s == lo else edge[0] - nxt[1])
+            if seen_in < ALONG_CUT_MIN * em and gap > CUT_GAP_FACTOR * spacing:
+                # 框緣只沾到鄰物：不是這一行的字
+                text['text'] &= ~np.isin(text['labels'], edge[2])
+                continue
+            cut[s] = True
+    short = along_missing_em(text, box, src) >= ALONG_MISSING_MIN
+    return {s: ('limit' if short else (cut_limit if cut[s] else None)) for s in along_sides}
 
 
 def overshoots(text, rect, only_text, band):
@@ -941,8 +978,8 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None, stric
     東西（大數字、圖形），那一邊整個退回不長。
     text＝text_components 的結果（A120：只有橫書、要擦的塊才給）：strict 邊的一列只有含「框裡這一行字」的像素才算有筆畫
     （不只看這一列有沒有字色：從框邊伸出去、沒和字相連的刻度與點線不算），安全方向是寧可少擦。
-    沿文字方向（text['along']）：text['cross'][邊] 為假（框外不缺原文、框的那一邊也沒切過字，見 along_cross）時只補和
-    框裡的字相連的那一截；行對應不確定時 text['along'] 是空的，沿文字方向照舊規則。不論真假，新找到的筆畫
+    沿文字方向（text['along']）：text['cross'][邊] 是 None（框外不缺原文、框的那一邊也沒切過字，見 along_cross）時只補和
+    框裡的字相連的那一截；是數字時最多跨過那麼多列空白（框切過字）；'limit' 照原有上限跨。不論哪一種，新找到的筆畫
     所屬的連通塊超出字帶太多就停（見 overshoots）。這次掃描設出的 cut 由呼叫端丟掉（cut 的決定用舊規則的保護探測）。
     回 (E, 長了幾邊, cut)：cut[s]＝那一邊緊接著筆畫碰到深色的實心字（標誌字），字沒擦完。"""
     E = list(E)
@@ -956,8 +993,11 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None, stric
     limits = [gap_strict if s in strict else gap_limit for s in range(4)]
     if text is not None:
         for s in text['along']:
-            if not text['cross'][s]:
-                limits[s] = gap_strict   # A120 類 2：不准跨空白時，沿文字方向和垂直方向一樣只補相連的那一截
+            v = text['cross'][s]
+            if v is None:
+                limits[s] = gap_strict   # 不准跨空白：只補相連的那一截
+            elif v != 'limit':
+                limits[s] = min(v, gap_limit)   # 只因框切過字而准：最多跨過字距那麼寬的空白   # A120 類 2：不准跨空白時，沿文字方向和垂直方向一樣只補相連的那一截
     grown_sides = 0
 
     def core_strip(strip, s):
@@ -1073,11 +1113,12 @@ def _grow_scan(rgb, E, start, last_ink, gap, cut, overrun, limits, strict, activ
             elif text is not None and s in text['along']:
                 # A120 類 2：框外還缺原文（cross）才照舊跨過空白找筆畫；不然只補和框裡的字相連的那一截。
                 # 不論哪一種，新找到的筆畫所屬的連通塊超出字帶太多（框線、刻度、比字高的圖示）就停在上一個有筆畫的位置
-                inked = int(core.sum()) > 0 if text['cross'][s] else text_in(text, c)
+                crossing = text['cross'][s] is not None
+                inked = int(core.sum()) > 0 if crossing else text_in(text, c)
                 if inked:
                     band = (min(text['band'][0], last_ink[1]) if last_ink[1] < start[1] else text['band'][0],
                             max(text['band'][1], last_ink[3]) if last_ink[3] > start[3] else text['band'][1])
-                    if overshoots(text, c, not text['cross'][s], band):
+                    if overshoots(text, c, not crossing, band):
                         active[s] = False
                         continue
             else:
@@ -1454,10 +1495,8 @@ def plan_blocks(rgb, alpha, blocks, W, H):
                 # A120 類 2、3：新規則（只認「框裡這一行字」）重算擦除區；這次掃描自己設出的 cut 不採用
                 text = text_components(rgb, box, P, p['bg'], p['fg'], max_grow, gap_strict, max(3, int(round(0.3 * unit))))
                 if text is not None:
-                    cross = along_cross(text, box, b.get('src', ''), along_sides)
-                    # 原文行數和框裡的字帶數對不上（行對應不確定）：沿文字方向照舊規則長（只換垂直方向）
-                    text['along'] = along_sides if cross is not None else ()
-                    text['cross'] = cross or {}
+                    text['along'] = along_sides
+                    text['cross'] = along_cross(text, box, b.get('src', ''), along_sides)
                     E, grown, _ = grow_erase(rgb, P, p['bg'], p['fg'], guard, W, H, max_grow, gap_limit, box,
                                              strict=strict, gap_strict=gap_strict, text=text)
             p['E'], p['grown'] = E, grown

@@ -338,8 +338,90 @@ def along_short():
     return im, info
 
 
+# ---------------------------------------------------------------------------
+# 類 2 的鄰物保護（框裡的行數和原文行數對不上、框切過字）：每一列是一塊字＋旁邊一個沒有框的鄰物
+# ---------------------------------------------------------------------------
+
+NB_TEXT = '受付終了'
+NB_NEIGHBOR = '12/25'
+
+
+def parts_row(d, x, base, parts):
+    """同一條基線上依序畫 (字, 字型, 後面的空白 px)；回每一段的字形範圍（1x 浮點）。"""
+    out = []
+    for s, f, gap in parts:
+        l, t, r, b = d.textbbox((x * S, base * S), s, font=f, anchor='ls')
+        d.text((x * S - (l - x * S), base * S), s, font=f, fill=DARK, anchor='ls')
+        out.append((x, t / S, x + (r - l) / S, b / S))
+        x = x + (r - l) / S + gap
+    return out
+
+
+def icon(d, x, y, size):
+    """和字同色的折線小圖示（2px 粗），左上角 (x, y)。"""
+    pts = [(x, y + size), (x + size * 0.3, y + size * 0.45), (x + size * 0.6, y + size * 0.75), (x + size, y)]
+    d.line([(px * S, py * S) for px, py in pts], fill=DARK, width=2 * S, joint='curve')
+
+
+def along_neighbor():
+    W, H = 300, 420
+    im = Image.new('RGB', (W * S, H * S), LIGHT)
+    d = ImageDraw.Draw(im)
+    f22, f12 = font(700, 22), font(700, 12)
+    rows = {}
+    # B1：兩行字（原文只有一行）；第一行右邊 10px 一根比字高的直線
+    r1 = parts_row(d, 20, 30, [(NB_TEXT, f22, 0)])
+    parts_row(d, 20, 60, [(NB_TEXT, f22, 0)])
+    lx = r1[0][2] + 7
+    d.rectangle([lx * S, 1 * S, (lx + 2) * S - 1, 40 * S - 1], fill=DARK)   # 上端比字帶高出 10px
+    # B2：一行字（原文有換行）；右邊 10px 是沒有框的「12/25」
+    parts_row(d, 20, 100, [(NB_TEXT, f22, 5), (NB_NEIGHBOR, f22, 0)])
+    # B3：一行字、每個字都有橫向空隙（「二三ミニ」框裡會被量成好幾個字帶）；右邊 10px 是「12/25」
+    parts_row(d, 20, 140, [('二三ミニ', f22, 6), (NB_NEIGHBOR, f22, 0)])
+    # A1a：右邊 12px 是同色的「12/25」（框的右緣切進最後一個字 7px）
+    parts_row(d, 20, 180, [(NB_TEXT, f22, 7), (NB_NEIGHBOR, f22, 0)])
+    # A1b：右邊 10px 一根和字一樣高的直線（2px）
+    a1b = parts_row(d, 20, 220, [(NB_TEXT, f22, 0)])
+    lx2 = a1b[0][2] + 7
+    d.rectangle([lx2 * S, (220 - 19) * S, (lx2 + 2) * S - 1, 220 * S - 1], fill=DARK)
+    # A1c：右邊 10px 一個和字差不多高的小圖示
+    a1c = parts_row(d, 20, 260, [(NB_TEXT, f22, 0)])
+    icon(d, a1c[0][2] + 8, 241, 17)
+    # A1d：12px 小字，右邊 6px 是 12px 的「12/25」
+    parts_row(d, 20, 290, [(NB_TEXT, f12, 3), (NB_NEIGHBOR, f12, 0)])
+    # A2：「2031.7.4」右邊 10px 是「受付終了」（框的左緣拉到日期的右緣）
+    parts_row(d, 20, 330, [('2031.7.4', f22, 8), (NB_TEXT, f22, 0)])
+    im = im.reduce(S)
+    cut = lambda y1, y2: [ink_bbox(im, (x1, y1, x2, y2), DARK, 200) for x1, x2 in _col_runs(im, y1, y2)]
+    for name, (y1, y2) in {'B1': (4, 66), 'B2': (78, 106), 'B3': (118, 146), 'A1a': (158, 186), 'A1b': (198, 226),
+                           'A1c': (238, 266), 'A1d': (278, 296), 'A2': (308, 336)}.items():
+        rows[name] = cut(y1, y2)
+    return im, rows
+
+
+def _col_runs(im, y1, y2, min_gap=5):
+    """縮小後的圖裡，[y1, y2) 這幾列有字形的欄，隔 min_gap px 以上空白才分段；回 [(x1, x2)]（印給測試寫座標用）。"""
+    px = im.load()
+    W = im.size[0]
+    cols = [any(sum(abs(px[x, y][i] - LIGHT[i]) for i in range(3)) > 90 for y in range(y1, y2)) for x in range(W)]
+    out, start, blank = [], None, 0
+    for x, v in enumerate(cols + [False] * min_gap):
+        if v:
+            if start is None:
+                start = x
+            blank = 0
+            end = x + 1
+        elif start is not None:
+            blank += 1
+            if blank >= min_gap:
+                out.append((start, end))
+                start = None
+    return out
+
+
 CASES = {
     'along-gap': ('render-along-gap.png', along_gap),
+    'along-neighbor': ('render-along-neighbor.png', along_neighbor),
     'along-short': ('render-along-short.png', along_short),
     'bold-line': ('render-bold-line.png', bold_line),
     'outlined': ('render-outlined.png', outlined),

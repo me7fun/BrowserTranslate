@@ -1033,6 +1033,29 @@ test('真 renderer（A120 類 2 回歸，多行縮排）：第一行縮排、框
   assert.equal(darkIn(after, [286, 14, 349, 35]), 0, '第一行框外的後 3 個字沒擦乾淨');
 });
 
+// 類 2 的鄰物保護（render-along-neighbor.png，300×420，淺灰底）：每一列是一塊同色粗字＋右邊（A2 是左邊）一個沒有框的鄰物，
+// 鄰物和字隔 10px 左右（A1a 12px、A1d 6px）。B＝框裡的行數和原文行數對不上；A＝框的左／右緣切過字或沾到鄰字。
+const NEIGHBOR_CASES = [
+  ['B1 圖上兩行、原文一行：右邊比字帶高的直線', { box: [20, 10, 106, 63], src: '受付終了受付終了' }, [114, 0, 119, 42]],
+  ['B2 圖上一行、原文兩行：右邊的「12/25」', { box: [20, 80, 106, 103], src: '受付\n終了' }, [114, 80, 173, 105]],
+  ['B3 有橫向空隙的字（量成好幾個字帶）：右邊的「12/25」', { box: [20, 122, 107, 142], src: '二三ミニ' }, [115, 120, 174, 145]],
+  ['A1a 框右緣切進最後一個字 7px：右邊 12px 的「12/25」', { box: [20, 160, 98, 183], src: '受付終了' }, [116, 160, 175, 185]],
+  ['A1b 同上：右邊 10px 一樣高的直線', { box: [20, 200, 98, 223], src: '受付終了' }, [114, 199, 118, 224]],
+  ['A1c 同上：右邊 10px 的小圖示', { box: [20, 240, 98, 263], src: '受付終了' }, [114, 239, 134, 260]],
+  ['A1d 12px 小字、框短 3px：右邊 6px 的「12/25」', { box: [20, 279, 63, 292], src: '受付終了' }, [71, 278, 104, 293]],
+  ['A2 框左緣拉到左邊日期「2031.7.4」的右緣', { box: [109, 310, 206, 333], src: '受付終了' }, [18, 309, 106, 334]],
+];
+
+test('真 renderer（A120 類 2 鄰物保護）：行數對不上、或框的邊切過字／沾到鄰字時，旁邊沒有框的字、直線、小圖示一個像素都不變（外擴框以外）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const bad = [];
+  for (const [label, b, nb] of NEIGHBOR_CASES) {
+    const { before, after } = await renderFixture('render-along-neighbor.png', [{ box: b.box, dir: 'h', src: b.src, dst: '截止' }]);
+    const n = changedIn(before, after, nb);
+    if (n) bad.push(`${label}：鄰物被改了 ${n} 像素`);
+  }
+  assert.deepEqual(bad, []);
+});
+
 test('真 renderer（A120 類 2 回歸，半形英數混排）：框的右緣切過倒數第二個字、最後一個字整個在框外 → 照樣擦到底（框外不留「高」）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
   const { after } = await renderFixture('render-along-short.png', [SHORT_INDENT, SHORT_MIXED]);
   assert.equal(darkIn(after, [118, 99, 150, 121]), 0, '框外的原文沒擦乾淨');
