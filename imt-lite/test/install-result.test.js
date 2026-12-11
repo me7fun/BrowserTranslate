@@ -253,7 +253,7 @@ test('安裝結果檔：Say-Warn 的訊息沒有 IMT_FROM_CMD 也照順序進 wa
     assert.match(j.warnings[0], /登記沒有全部做好/);
     // 結果檔的警告自己看得懂：不寫「見上面的訊息」（setup.exe 的畫面上沒有上面），改接 register.ps1 印的原因；做好了的那幾行不收
     assert.doesNotMatch(j.warnings[0], /見上面/);
-    assert.match(j.warnings[0], /原因：已經有另一個同名的項目（登記的名稱「someone else」、安裝位置「C:\\Somewhere\\Else\\app」，不是這個安裝），不覆寫：/);
+    assert.match(j.warnings[0], /登記時的訊息：已經有另一個同名的項目（登記的名稱「someone else」、安裝位置「C:\\Somewhere\\Else\\app」，不是這個安裝），不覆寫：/);
     assert.doesNotMatch(j.warnings[0], /已建立|已放好|登記沒有全部完成/);
     // 主控台印的照舊
     assert.ok(r.stdout.includes('開始功能表的捷徑或「設定 → 應用程式」的登記沒有全部做好（見上面的訊息）；Yakuru 本身已經裝好。'), r.stdout);

@@ -525,7 +525,7 @@ function Invoke-Install {
         $rc = Invoke-RegisterScript $final $paths $dirName $manifest.Version $StartMenuDir $UninstallKey
         if ($rc -ne 0) {
           $why = @(Get-RegisterProblems $script:RegisterLines)
-          $rec = '開始功能表的捷徑或「設定 → 應用程式」的登記沒有全部做好；Yakuru 本身已經裝好。' + $(if ($why.Count) { '原因：' + ($why -join '；') } else { '' })
+          $rec = '開始功能表的捷徑或「設定 → 應用程式」的登記沒有全部做好；Yakuru 本身已經裝好。' + $(if ($why.Count) { '登記時的訊息：' + ($why -join '；') } else { '' })
           Say-Warn '開始功能表的捷徑或「設定 → 應用程式」的登記沒有全部做好（見上面的訊息）；Yakuru 本身已經裝好。' $rec
         }
       } catch { Say-Warn ('建立開始功能表的捷徑與登記失敗（Yakuru 本身已經裝好）：' + $_.Exception.Message) }
