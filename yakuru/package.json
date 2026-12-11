@@ -1,6 +1,6 @@
 {
   "name": "yakuru",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "private": true,
   "description": "本機翻譯伺服器與設定頁。不安裝任何套件；這個檔用來固定測試指令，並記錄程式（發佈）版本 version（tools/make-release.js 打包時讀它，這個檔本身不進 zip）。腳本版本另外在 userscript/translate.user.js 的 @version。請直接手改 version，不要用 npm version（會自動 commit 並打 tag）。",
   "scripts": {
