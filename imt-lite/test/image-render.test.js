@@ -1060,3 +1060,214 @@ test('真 renderer（A120 類 2 回歸，半形英數混排）：框的右緣切
   const { after } = await renderFixture('render-along-short.png', [SHORT_INDENT, SHORT_MIXED]);
   assert.equal(darkIn(after, [118, 99, 150, 121]), 0, '框外的原文沒擦乾淨');
 });
+
+// ---- 框整段偏移（render-v6；plans/imt-lite-image-box-align.md）----
+// 模型給的橫書框整段往上偏半行到一行時，renderer 先把框對齊到真正那一行字（align_boxes）。合成圖由
+// tools/gen-fixture-render-cases.py 產生（本專案自製）；座標照產生器的版面寫死，改了版面就要重量。
+// render-box-drift.png（600×520，白底）：上半三行（字形 y 20–39、58–77、98–117）；下半淡橘色區塊（y 247–495）裡五行，
+// 字形：期間 [31,276,141,295]、日期 [30,312,457,331]、方法 [31,373,129,392]、① [29,409,524,430]、② [29,445,348,464]
+// （行高約 20、行距 36，日期與「方法」之間空一行）。框照模型那次的輸出方式給：上半剛好（偏 0、+1、−2），下半一致往上偏、越下越多。
+const DRIFT = {
+  period: [31, 276, 141, 295], date: [30, 312, 457, 331], method: [31, 373, 129, 392], one: [29, 409, 524, 430], two: [29, 445, 348, 464],
+};
+const DRIFT_TOP = [
+  { box: [14, 19, 474, 40], dir: 'h', src: '年末は、お部屋をすっきり片づけたくなる季節です', dst: '年末是想把房間整理乾淨的季節' },
+  { box: [13, 58, 470, 79], dir: 'h', src: '毎日のお手入れを、もっと手軽に楽しみませんか？', dst: '要不要讓每天的保養更輕鬆愉快？' },
+  { box: [25, 95, 444, 116], dir: 'h', src: '「CLEAN Pro 300＜CP-3X＞」を抽選でお届け、', dst: '「CLEAN Pro 300＜CP-3X＞」抽獎送出、' },
+];
+const DRIFT_PANEL = [
+  { box: [28, 271, 142, 292], dir: 'h', src: '■受付期間：', dst: '■期間：' },                                                   // −4
+  { box: [28, 307, 329, 328], dir: 'h', src: '2031年3月4日（水）〜3月18日（水）21:00まで', dst: '2031年3月4日（三）〜3月18日（三）21:00止' },   // −4、右緣只到 70%
+  { box: [28, 362, 130, 383], dir: 'h', src: '■参加方法', dst: '方法' },                                                       // −10
+  { box: [28, 394, 525, 417], dir: 'h', src: '①公式アプリ（@hanamaru）をダウンロードして登録', dst: '下載' },                     // −14
+];
+const DRIFT_TWO = (top) => ({ box: [28, top, 349, top + 20], dir: 'h', src: '②対象の投稿をシェアしてください', dst: '分享' });
+const DRIFT_SET_A = [...DRIFT_TOP, ...DRIFT_PANEL, DRIFT_TWO(427)];   // ② −18：框上緣切到①的下緣、下緣切到②的上緣（框裡墨水不到 3%）
+const DRIFT_SET_B = [...DRIFT_TOP, ...DRIFT_PANEL, DRIFT_TWO(423)];   // ② −22：框幾乎整塊壓在①的下半
+const DRIFT_GUARDS = 'render-drift-guards.png';
+const DRIFT_FONT_SHARE = 0.7;   // 譯文字高至少是原文字高的 0.7 倍（字級接近原字高；v5 框偏掉時只有 0～0.6 倍）
+
+// 直接呼叫 align_boxes：回 { dys, capped, boxes }
+const alignOf = (name, blocks) => rendererPy([
+  "raw = open(a['file'], 'rb').read()",
+  "W, H = Image.open(a['file']).size",
+  'fmt, rgb, alpha = R.open_image(raw, W, H)',
+  "out, dys, capped = R.align_boxes(rgb, alpha, a['blocks'], W, H)",
+  "print(json.dumps({'dys': dys, 'capped': capped, 'boxes': [[float(v) for v in b['box']] for b in out]}))",
+], { file: path.join(__dirname, 'fixtures', name), blocks });
+// rect 的列範圍上下各多 4 列裡，有「輸出是深色、而且和原圖不同」（新寫上的字）的像素的列數＝譯文的字高（原文殘字不算）
+const newInkRows = (before, after, rect) => {
+  let rows = 0;
+  for (let y = rect[1] - 4; y < rect[3] + 4; y++) {
+    for (let x = rect[0]; x < rect[2]; x++) {
+      const k = (y * after.width + x) * 4;
+      if (after.px[k] + after.px[k + 1] + after.px[k + 2] < 450
+        && (after.px[k] !== before.px[k] || after.px[k + 1] !== before.px[k + 1] || after.px[k + 2] !== before.px[k + 2])) { rows += 1; break; }
+    }
+  }
+  return rows;
+};
+const hb = (box, src = 'テスト', dst = '測試') => ({ box, dir: 'h', src, dst });
+const kb = (box) => ({ box, dir: 'h', src: '', dst: '', keep: true });
+
+test('真 renderer（render-v6 框偏移）：框在下半部一致往上偏（照模型那次的框）→ 先對齊到那一行：最後一句不再被當空框跳過、譯文字級接近原字高、①②與「方法」的原文擦乾淨；上半剛好的框不動', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, before, after } = await renderFixture('render-box-drift.png', DRIFT_SET_A);
+  assert.equal(out.stats.skipped, 0, `② 不再被當成空框跳過：${JSON.stringify(out.stats)}`);
+  // 譯文字高 ≥ 原文那一行字高（產生器印出的字形範圍高度）的 DRIFT_FONT_SHARE 倍（v5 只有 0～0.6 倍）
+  const short = Object.entries(DRIFT).map(([name, rect]) => [name, newInkRows(before, after, rect), rect[3] - rect[1]])
+    .filter(([, rows, h]) => rows < DRIFT_FONT_SHARE * h);
+  assert.deepEqual(short, [], '譯文字高不到原文字高 0.7 倍的行（[行, 譯文字高, 原文字高]）');
+  for (const name of ['method', 'one', 'two']) {
+    const r = DRIFT[name];
+    const n = darkIn(after, [r[0] + 50, r[1], r[2] + 1, r[3]]);
+    assert.equal(n, 0, `${name} 譯文之後還留原文（${n} 個深色像素）`);
+  }
+  assert.equal(out.stats.aligned, 5, JSON.stringify(out.stats));
+  const { dys, capped } = alignOf('render-box-drift.png', DRIFT_SET_A);
+  assert.deepEqual(dys.slice(0, 3), [0, 0, 0], '上半剛好的框不動');
+  assert.equal(capped, 0);
+});
+
+test('真 renderer（render-v6 框偏移）：② 的框幾乎整塊壓在①的下半（照 run3）→ 位移依序和預期相同（② 往下搬回自己那一行 +22、不是往上搬到①）；②有譯文、①的原文擦乾淨', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { before, after } = await renderFixture('render-box-drift.png', DRIFT_SET_B);
+  assert.ok(newInkRows(before, after, DRIFT.two) >= DRIFT_FONT_SHARE * (DRIFT.two[3] - DRIFT.two[1]), '② 那一行有譯文');
+  const r = DRIFT.one;
+  assert.equal(darkIn(after, [r[0] + 50, r[1], r[2] + 1, r[3]]), 0, '①的原文擦乾淨');
+  const { dys } = alignOf('render-box-drift.png', DRIFT_SET_B);
+  const want = [0, 0, 0, 4, 4, 10, 14, 22];
+  dys.forEach((d, i) => assert.ok(Math.abs(d - want[i]) <= 1, `第 ${i + 1} 塊 dy=${d}（預期 ${want[i]}）：${JSON.stringify(dys)}`));
+});
+
+// render-drift-guards.png（600×490，白底）(8)：兩行「整体検査の一行目です／二行目です」（字形 [21,410,219,429]、[21,438,219,457]）
+const CHECK_A = hb([20, 395, 230, 425]);   // 第一行的框偏上 10（框高 30）
+const CHECK_B = hb([20, 423, 250, 453]);   // 第二行的框偏上 10、右邊比字寬 30px（原本和 CHECK_A 相交 2 列）
+const CHECK_C = kb([230, 455, 310, 470]);  // 右下方的保護框（左右只和 CHECK_B 重疊 20px：另一條鏈）
+
+test('真 renderer（render-v6 整體檢查）：兩塊原本相交的框一起往下搬、另一條鏈的保護框擋住下面那塊的目標位置 → 這條鏈全部退回 dy＝0（不會上面那塊搬進下面那塊）；每一對的相交面積不比原本大、上下順序不變', { skip: !HAS_VENV && '本機沒有 venv' }, () => {
+  assert.deepEqual(alignOf(DRIFT_GUARDS, [CHECK_A, CHECK_B]).dys, [10, 10], '沒有保護框時兩塊一起搬回自己那一行');
+  const blocks = [CHECK_A, CHECK_B, CHECK_C];
+  const { dys, boxes } = alignOf(DRIFT_GUARDS, blocks);
+  assert.deepEqual(dys, [0, 0, 0]);
+  const area = (a, b) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+  for (let i = 0; i < blocks.length; i++) {
+    for (let j = i + 1; j < blocks.length; j++) {
+      assert.ok(area(boxes[i], boxes[j]) <= area(blocks[i].box, blocks[j].box), `第 ${i + 1}、${j + 1} 塊的相交面積變大`);
+      assert.equal(Math.sign(boxes[j][1] - boxes[i][1]), Math.sign(blocks[j].box[1] - blocks[i].box[1]), `第 ${i + 1}、${j + 1} 塊上下順序變了`);
+    }
+  }
+});
+
+test('真 renderer（render-v6 保護框）：看得出單行的保護框跟著同一欄的偏移搬回自己的行；兩行高的保護框不動；圖上沒有任何有原文的橫書塊時保護框不動', { skip: !HAS_VENV && '本機沒有 venv' }, () => {
+  const keepTwo = [...DRIFT_TOP, ...DRIFT_PANEL, kb([28, 427, 349, 447])];
+  assert.equal(alignOf('render-box-drift.png', keepTwo).dys[7], 18, '② 換成保護框也照樣搬回自己那一行');
+  assert.deepEqual(alignOf('render-box-drift.png', [kb([28, 427, 349, 447])]).dys, [0], '沒有有原文的橫書塊：保護框不動');
+  // (4) 兩行一塊（字形 [311,180,509,199]、[311,208,489,227]）：保護框包兩行、偏上 8px → 不動（看不出是單行）
+  assert.deepEqual(alignOf(DRIFT_GUARDS, [hb([20, 179, 220, 228], 'テスト\nテスト'), kb([310, 171, 510, 220])]).dys, [0, 0]);
+});
+
+// render-drift-guards.png 各區（字形）：(1) 格線表格 2×3（1px 灰線，x 10–281、y 10–83；格內字 [19,20,64,35] 等）；
+// (2) 密排三行（字形只隔 2–3px，[301,12,559,31]、[301,34,559,53]、[301,56,559,75]）；(3) 注音 [20,120,56,129] 貼在本文 [20,131,219,150] 上方；
+// (4) 兩行一塊兩組（左 [21,180,219,227]、右 [311,180,509,227]）；(5) 三行 [21,260,259,279]、[21,296,239,315]、[21,332,239,351]，中間那行沒有框；
+// (6) 深藍膠囊 [326,266,398,286] 上的白字 [331,268,393,283]；(7) 漸層底（x 300–590、y 320–370）上的一行 [313,336,510,353]。
+const GRID_CELLS = [hb([18, 23, 65, 40]), hb([107, 23, 156, 40]), hb([197, 23, 247, 40]), hb([18, 59, 81, 75]), hb([107, 59, 141, 76]), hb([198, 59, 230, 76])];   // 都偏下 4px
+const GRID_LINES = [[10, 10, 281, 11], [10, 46, 281, 47], [10, 82, 281, 83], [10, 10, 11, 83], [100, 10, 101, 83], [190, 10, 191, 83], [280, 10, 281, 83]];
+const THREE = [hb([20, 259, 260, 280]), hb([20, 321, 240, 342])];   // 下方那行的框往上偏 10
+
+test('真 renderer（render-v6 防誤搬）：格線表格、密排段落、注音、深色膠囊、漸層底上的字 → 框都不動；兩行一塊：剛好的不動、偏上 8px 的搬回 +8；中間沒框的一行：下方的框搬回自己那行', { skip: !HAS_VENV && '本機沒有 venv' }, () => {
+  assert.deepEqual(alignOf(DRIFT_GUARDS, GRID_CELLS).dys, [0, 0, 0, 0, 0, 0], '格線表格');
+  assert.deepEqual(alignOf(DRIFT_GUARDS, [hb([300, 11, 560, 32]), hb([300, 39, 560, 60]), hb([300, 55, 560, 76])]).dys, [0, 0, 0], '密排（中間那行偏下 6px）');
+  assert.deepEqual(alignOf(DRIFT_GUARDS, [hb([19, 130, 220, 151])]).dys, [0], '注音：框剛好包住本文');
+  assert.deepEqual(alignOf(DRIFT_GUARDS, [hb([19, 125, 220, 146])]).dys, [0], '注音：框偏上 5px（包到注音）');
+  assert.deepEqual(alignOf(DRIFT_GUARDS, [hb([330, 263, 394, 280])]).dys, [0], '深色膠囊（框偏上 4px）');
+  assert.deepEqual(alignOf(DRIFT_GUARDS, [hb([312, 341, 511, 360])]).dys, [0], '漸層底（框偏下 6px）');
+  assert.deepEqual(alignOf(DRIFT_GUARDS, [hb([20, 179, 220, 228], 'テスト\nテスト'), hb([310, 171, 510, 220], 'テスト\nテスト')]).dys, [0, 8], '兩行一塊');
+  assert.deepEqual(alignOf(DRIFT_GUARDS, THREE).dys, [0, 10], '沒框的一行');
+});
+
+test('真 renderer（render-v6 防誤搬）：中間沒框的那一行、表格格線一個像素都不變；深色膠囊照舊吸附成徽章', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const three = await renderFixture(DRIFT_GUARDS, THREE);
+  assert.equal(sameRegion(three.before, three.after, [10, 290, 300, 320]), null, '沒框的那一行被改了');
+  assert.ok(changedIn(three.before, three.after, [21, 332, 239, 351]) > 20, '下方那行換成譯文');
+  const grid = await renderFixture(DRIFT_GUARDS, GRID_CELLS);
+  for (const r of GRID_LINES) assert.equal(sameRegion(grid.before, grid.after, r), null, `表格格線 ${r} 被改了`);
+  const pill = await renderFixture(DRIFT_GUARDS, [hb([330, 263, 394, 280], '会員限定', '會員')]);
+  assert.equal(pill.out.stats.inner, 1, JSON.stringify(pill.out.stats));
+});
+
+test('真 renderer（render-v6 既有夾具鎖）：既有測試用到的框（密集圖、密集圖・框線、徽章、刻度、沿文字方向、粗字行、描邊字、cut、透明底徽章、image-sample 的幾組）→ align_boxes 全部不動', { skip: !HAS_VENV && '本機沒有 venv' }, () => {
+  const sets = [
+    ['render-dense-cards.png', [...DENSE_BLOCKS, ...DENSE_KEEP.map((k) => kb(k.box))]],
+    ['render-dense-cards-borders.png', [...BORDER_BLOCKS, ...BORDER_KEEP.map((k) => kb(k.box))]],
+    ['render-badge.png', [hb([62, 32, 140, 50], '通販限定', '網購限定')]],
+    ['render-thin-lines.png', [...TICK_LABELS, CUT_STROKE_LABEL, { box: [362, 61, 381, 123], dir: 'v', src: '縦書き', dst: '直書' }]],
+    ['render-along-gap.png', ALONG_BLOCKS],
+    ['render-along-short.png', [SHORT_INDENT, SHORT_MIXED]],
+    ...NEIGHBOR_CASES.map(([, b]) => ['render-along-neighbor.png', [hb(b.box, b.src, '截止')]]),
+    ['render-bold-line.png', [hb(BOLD_BOX, 'Ab-Cレンタル不要', '免費'), hb(CAPSULE_BOX, '会員限定', '會員')]],
+    ['render-outlined.png', [hb(LOGO_BOX, 'まるとく\nセール', '超值\n特賣'), hb(PILL_BOX, '詳しくはこちら', '詳情點此'), hb(NOTE_BOX, '※画像はイメージです', '示意圖')]],
+    ['render-cut-skip.png', [hb(CUT_BOX, 'なのに', '可是')]],
+    ['render-alpha-badge.png', [hb(ALPHA_PILL_BOX, '限定セール', '限定特賣')]],
+    ['image-sample.png', [hb([1100, 180, 1112, 202], 'open!', '開啟!'), hb([702, 746, 719, 758], '※写', '屁股')]],                                  // 實機 #1
+    ['image-sample.png', [hb([420, 388, 752, 440], '税込 1,980円', '税込１，９８０円'), hb([100, 250, 300, 280], '通販限定', '網購限定')]],           // 實機 #3
+    ['image-sample.png', [hb([60, 142, 440, 176], '期間限定キャンペーン実施中', '限時活動進行中'), hb([450, 178, 520, 192], 'x', 'y')]],               // 標題左邊的殘字
+    ['image-sample.png', [hb([60, 142, 255, 176], '期間限定キャ', '限時活動'), hb([258, 142, 532, 176], 'ンペーン実施中', '進行中')]],                 // Codex #2 split
+    // Codex #2 的上下三框（直書欄橫切成三段）會搬動，另一則測試驗它的狀態
+    ['render-photo-edge.png', [hb([20, 42, 200, 70], 'テスト文字の説明', '測試文字說明')]],                                                           // 實機 #2
+    ['render-text-on-blob.png', [hb([8, 22, 180, 44], 'テスト文字の説明です', '測')]],
+    ['render-photo-top.png', [hb([20, 26, 180, 48], 'テスト文字の説明です'), hb([76, 52, 124, 68], '¥4,500', '￥4,500')]],
+    ['render-gray-photo.png', [hb([20, 26, 180, 52], 'テスト文字の説明です'), hb([76, 52, 124, 68], '¥4,500', '￥4,500')]],
+    ['render-gray-photo-dots.png', [hb([20, 22, 180, 52], 'テスト文字の説明です'), hb([76, 52, 124, 68], '¥4,500', '￥4,500')]],
+  ];
+  const moved = [];
+  for (const [name, blocks] of sets) {
+    const { dys } = alignOf(name, blocks);
+    dys.forEach((d, i) => { if (d) moved.push(`${name} ${JSON.stringify(blocks[i].box)} dy=${d}`); });
+  }
+  assert.deepEqual(moved, []);
+});
+
+// Codex #2 的上下三框：這組框故意把一欄直書（「明日は雨が…」）橫切成三段，每個字被量成一「行」，框偏離字的位置越往下越多；
+// 框搬去包住完整的字是預期行為（主對話裁決）。不寫死位移，驗搬動後的狀態。
+const CODEX2_STACK = [hb([1082, 217, 1130, 247], 'c', '上一行'), hb([1082, 250, 1130, 280], 'a', '中'), hb([1082, 283, 1130, 313], 'b', '下一行')];
+
+test('真 renderer（render-v6 既有夾具：直書欄橫切成三段）：搬動後三個框兩兩不相交、上下順序不變、每個框的上下緣都不切過任何一行；第一個框（本來就包住完整的字）不動', { skip: !HAS_VENV && '本機沒有 venv' }, () => {
+  const r = rendererPy([
+    "raw = open(a['file'], 'rb').read()",
+    "W, H = Image.open(a['file']).size",
+    'fmt, rgb, alpha = R.open_image(raw, W, H)',
+    "out, dys, capped = R.align_boxes(rgb, alpha, a['blocks'], W, H)",
+    'cuts = []',
+    'for b in out:',
+    "    box = [int(v) for v in b['box']]",
+    '    info = R.measure_lines(rgb, alpha, box, float(box[3] - box[1]), W, H)',
+    "    cuts.append(None if info is None else R.line_state(info['lines'] + info['blocks'], box[1], box[3])[1])",
+    "print(json.dumps({'dys': dys, 'boxes': [[int(v) for v in b['box']] for b in out], 'cuts': cuts}))",
+  ], { file: path.join(__dirname, 'fixtures', 'image-sample.png'), blocks: CODEX2_STACK });
+  assert.equal(r.dys[0], 0, JSON.stringify(r));
+  for (let i = 0; i < 3; i++) {
+    for (let j = i + 1; j < 3; j++) {
+      const a = r.boxes[i];
+      const b = r.boxes[j];
+      assert.ok(a[3] <= b[1], `第 ${i + 1}、${j + 1} 個框相交或順序變了：${JSON.stringify(r.boxes)}`);
+    }
+  }
+  assert.deepEqual(r.cuts, [0, 0, 0], `搬動後框緣還切過行：${JSON.stringify(r)}`);
+});
+
+test('真 renderer（render-v6 掃描量上限）：合法但最壞的輸入（3000×4000 白底幾行字＋200 個幾乎滿版、互相重疊的翻譯塊＋400 個滿版保護框）→ align_boxes 在時限內結束、超過預算的塊不量；一般圖不受上限影響', { skip: !HAS_VENV && '本機沒有 venv' }, () => {
+  const r = rendererPy([
+    'import time',
+    'W, H = 3000, 4000',
+    'rgb = np.full((H, W, 3), 255, np.uint8)',
+    'for y in range(100, H, 400): rgb[y:y + 20, 100:2900:3] = 30',
+    "blocks = [{'box': [i, i, W - i, H - i], 'dir': 'h', 'src': 'あ', 'dst': 'い'} for i in range(1, 201)]",
+    "blocks += [{'box': [0, 0, W, H], 'dir': 'h', 'src': '', 'dst': '', 'keep': True} for _ in range(400)]",
+    't0 = time.perf_counter()',
+    'out, dys, capped = R.align_boxes(rgb, None, blocks, W, H)',
+    "print(json.dumps({'ms': (time.perf_counter() - t0) * 1000, 'capped': capped}))",
+  ], {});
+  assert.ok(r.capped > 0, JSON.stringify(r));
+  assert.ok(r.ms < 3000, `align_boxes 花了 ${Math.round(r.ms)}ms`);
+  assert.equal(alignOf('render-box-drift.png', DRIFT_SET_A).capped, 0);
+  assert.equal(alignOf('render-dense-cards.png', [...DENSE_BLOCKS, ...DENSE_KEEP.map((k) => kb(k.box))]).capped, 0);
+});

@@ -10,6 +10,8 @@
   alpha-badge  render-alpha-badge.png   透明底上的不透明徽章（透明像素底下的 RGB 黑白相間；鎖住透明底的原行為）
   thin-lines   render-thin-lines.png    類 3：時間軸的點線與刻度貼著標籤的框＋框外一筆的對照組＋一欄直書（直書固定值）
   cut-skip     render-cut-skip.png      一行字的最後一筆連到粗大的實心字形（鎖住「沿文字方向碰到實心字就整塊跳過」）
+  box-drift    render-box-drift.png     render-v6：電子報活動圖的版面（模型的框整段往上偏時，先把框對齊到那一行字）
+  drift-guards render-drift-guards.png  render-v6：框不該被搬的情形（格線表格、密排、注音、膠囊、漸層）與兩行一塊、沒框的一行
 
 用法（只需要 Pillow）：
   python -I tools/gen-fixture-render-cases.py <名稱> [輸出路徑]
@@ -64,15 +66,17 @@ def text_size(s, f, **kw):
     return (r - l) / S, (b - t) / S
 
 
-def ink_bbox(im, rect, near, tol=90):
-    """縮小後的圖裡，rect（1x）範圍內和 near 顏色相近（三色絕對差和 ≤ tol）的像素範圍（右下不含）；印給測試寫座標用。"""
+def ink_bbox(im, rect, near, tol=90, invert=False):
+    """縮小後的圖裡，rect（1x）範圍內和 near 顏色相近（三色絕對差和 ≤ tol）的像素範圍（右下不含）；印給測試寫座標用。
+    invert＝True：改找和 near（底色）差 > 60 的像素（同 renderer 的字形像素定義，tol 不用）。"""
     x1, y1, x2, y2 = rect
     px = im.load()
     xs, ys = [], []
     for y in range(y1, y2):
         for x in range(x1, x2):
             c = px[x, y]
-            if sum(abs(c[i] - near[i]) for i in range(3)) <= tol:
+            dist = sum(abs(c[i] - near[i]) for i in range(3))
+            if (dist > 60) if invert else (dist <= tol):
                 xs.append(x)
                 ys.append(y)
     return [min(xs), min(ys), max(xs) + 1, max(ys) + 1] if xs else None
@@ -419,7 +423,127 @@ def _col_runs(im, y1, y2, min_gap=5):
     return out
 
 
+# ---------------------------------------------------------------------------
+# 框整段偏移（render-v6，plans/imt-lite-image-box-align.md）：電子報活動圖的版面——上半三行說明、下半淡橘色區塊裡
+# 粗體小標、日期、空一行、粗體小標、兩行條列；模型給的框在下半部一致往上偏（測試裡寫死框）
+# ---------------------------------------------------------------------------
+
+INK = (51, 51, 51)
+MAGENTA = (196, 0, 110)
+PANEL = (253, 245, 234)    # 淡橘色區塊
+DRIFT_TOP = (('年末は、お部屋をすっきり片づけたくなる季節です', 400, 20),
+             ('毎日のお手入れを、もっと手軽に楽しみませんか？', 700, 58))
+DRIFT_LINE3 = ((('「', INK), ('CLEAN Pro 300＜CP-3X＞', MAGENTA), ('」を抽選でお届け、', INK)), 700, 98)
+# (字, 粗細, 字形上緣)：照原圖 276／312／373／409／445 的節奏（行高 20、行距 36，日期與第二個小標之間空一行）
+DRIFT_PANEL = (('■受付期間：', 700, 276),
+               ('2031年3月4日（水）〜3月18日（水）21:00まで', 400, 312),
+               ('■参加方法', 700, 373),
+               ('①公式アプリ（@hanamaru）をダウンロードして登録', 400, 409),
+               ('②対象の投稿をシェアしてください', 400, 445))
+
+
+def segs_at(d, left, top, segs, f):
+    """同一行依序畫幾段不同顏色的字（字形上緣對齊 top）；回整行字形範圍（1x 浮點）。"""
+    whole = ''.join(s for s, _ in segs)
+    l0, t0, _, _ = d.textbbox((0, 0), whole, font=f)
+    x = left * S - l0
+    for s, c in segs:
+        d.text((x, top * S - t0), s, font=f, fill=c)
+        x += d.textlength(s, font=f)
+    w, h = text_size(whole, f)
+    return (left, top, left + w, top + h)
+
+
+def box_drift():
+    W, H = 600, 520
+    im = Image.new('RGB', (W * S, H * S), WHITE)
+    d = ImageDraw.Draw(im)
+    for s, wt, top in DRIFT_TOP:
+        text_at(d, 14, top, s, font(wt, 20), INK)
+    segs, wt, top = DRIFT_LINE3
+    segs_at(d, 14, top, segs, font(wt, 20))
+    d.rounded_rectangle([10 * S, 247 * S, 590 * S - 1, 495 * S - 1], radius=6 * S, fill=PANEL)
+    for s, wt, top in DRIFT_PANEL:
+        text_at(d, 29, top, s, font(wt, 20), INK)
+    im = im.reduce(S)
+    info = {}
+    for k, (s, wt, top) in enumerate(DRIFT_TOP + ((None, None, DRIFT_LINE3[2]),)):
+        info['top%d' % (k + 1)] = ink_bbox(im, (0, top - 6, W, top + 28), WHITE, 0, invert=True)
+    for k, (s, wt, top) in enumerate(DRIFT_PANEL):
+        info['panel%d' % (k + 1)] = ink_bbox(im, (12, top - 6, 588, top + 28), PANEL, 0, invert=True)
+    return im, info
+
+
+# 框偏移的防誤搬（每一區都是「框不該被搬」或「只該搬回自己那一行」的情形）
+GRID = (170, 170, 170)
+
+
+def drift_guards():
+    W, H = 600, 490
+    im = Image.new('RGB', (W * S, H * S), WHITE)
+    d = ImageDraw.Draw(im)
+    f16, f20, f9 = font(400, 16), font(400, 20), font(400, 9)
+    # (1) 格線表格 2×3（1px 灰線）：x 10–280、y 10–82，每格 90×36，格內 16px 字
+    for k in range(4):
+        x = 10 + 90 * k
+        d.rectangle([x * S, 10 * S, (x + 1) * S - 1, 83 * S - 1], fill=GRID)
+    for k in range(3):
+        y = 10 + 36 * k
+        d.rectangle([10 * S, y * S, 281 * S - 1, (y + 1) * S - 1], fill=GRID)
+    cells = ('受付日', '店舗名', '担当者', '三月四日', '本店', '山田')
+    for k, s in enumerate(cells):
+        cx, cy = 10 + 90 * (k % 3) + 8, 10 + 36 * (k // 3) + 10
+        text_at(d, cx, cy, s, f16, INK)
+    # (2) 密排段落（3 行、行與行的字形只隔 2px）：x 300–
+    for k, s in enumerate(('密に組んだ段落の一行目です', '密に組んだ段落の二行目です', '密に組んだ段落の三行目です')):
+        text_at(d, 300, 12 + 22 * k, s, f20, INK)
+    # (3) 注音：20px 本文＋9px 注音貼在上方 2px
+    text_at(d, 20, 120, 'ふりがな', f9, INK)
+    text_at(d, 20, 131, '振仮名付きの本文です', f20, INK)
+    # (4) 兩行一塊：兩組（左：框剛好；右：框偏上 8px），行高 20、行距 28
+    for x in (20, 310):
+        text_at(d, x, 180, '二行で書いた説明文の', f20, INK)
+        text_at(d, x, 208, '一行目と二行目です', f20, INK)
+    # (5) 沒框的一行：三行（行距 36），中間那行沒有框
+    for k, s in enumerate(('上の行にだけ枠があります', '真ん中の行には枠がない', '下の行にも枠があります')):
+        text_at(d, 20, 260 + 36 * k, s, f20, INK)
+    # (6) 深色膠囊白字
+    fb = font(700, 16)
+    tw, th = text_size('会員限定', fb)
+    tx, ty = 330, 268
+    cap = (tx - 4, ty - 2, round(tx + tw + 4), round(ty + th + 2))
+    d.rounded_rectangle([cap[0] * S, cap[1] * S, cap[2] * S - 1, cap[3] * S - 1], radius=(cap[3] - cap[1]) * S // 2, fill=CAPSULE_COLOR)
+    text_at(d, tx, ty, '会員限定', fb, WHITE)
+    # (7) 漸層底（左右由淡黃到深橘）上的一行字：x 300–590、y 320–370
+    for x in range(300 * S, 590 * S):
+        t = (x - 300 * S) / (290 * S)
+        c = (255, int(round(235 - 130 * t)), int(round(190 - 150 * t)))
+        d.line([(x, 320 * S), (x, 370 * S - 1)], fill=c)
+    text_at(d, 312, 335, '漸層の上に書いた文字', f20, INK)
+    # (8) 整體檢查的三塊回歸：兩行（行高 20、行距 28），框（測試裡）都偏上、上下兩框原本就相交，
+    #     右下方另一個保護框擋住下面那塊的目標位置
+    text_at(d, 20, 410, '整体検査の一行目です', f20, INK)
+    text_at(d, 20, 438, '整体検査の二行目です', f20, INK)
+    im = im.reduce(S)
+    info = {'cells': [ink_bbox(im, (12 + 90 * (k % 3), 12 + 36 * (k // 3), 98 + 90 * (k % 3), 45 + 36 * (k // 3)), WHITE, 0, invert=True)
+                      for k in range(6)]}
+    info['dense'] = [ink_bbox(im, (298, 12 + 22 * k, 590, 12 + 22 * k + 22), WHITE, 0, invert=True) for k in range(3)]
+    info['ruby'] = ink_bbox(im, (10, 112, 290, 130), WHITE, 0, invert=True)
+    info['ruby_body'] = ink_bbox(im, (10, 130, 290, 160), WHITE, 0, invert=True)
+    for x, name in ((20, 'two_left'), (310, 'two_right')):
+        info[name] = [ink_bbox(im, (x - 4, 176, x + 280, 204), WHITE, 0, invert=True),
+                      ink_bbox(im, (x - 4, 204, x + 280, 236), WHITE, 0, invert=True)]
+    info['three'] = [ink_bbox(im, (10, 254 + 36 * k, 300, 288 + 36 * k), WHITE, 0, invert=True) for k in range(3)]
+    info['capsule'] = list(cap)
+    info['capsule_text'] = ink_bbox(im, (tx - 1, ty, cap[2] - 3, cap[3] - 2), WHITE, 300)
+    info['gradient_text'] = ink_bbox(im, (305, 325, 588, 365), INK, 120)
+    info['check'] = [ink_bbox(im, (10, 404 + 28 * k, 300, 432 + 28 * k), WHITE, 0, invert=True) for k in range(2)]
+    return im, info
+
+
 CASES = {
+    'box-drift': ('render-box-drift.png', box_drift),
+    'drift-guards': ('render-drift-guards.png', drift_guards),
     'along-gap': ('render-along-gap.png', along_gap),
     'along-neighbor': ('render-along-neighbor.png', along_neighbor),
     'along-short': ('render-along-short.png', along_short),

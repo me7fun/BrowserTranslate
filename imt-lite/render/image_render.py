@@ -1294,6 +1294,289 @@ def keep_block(k):
     return {'box': list(k['box']), 'dir': k['dir'], 'src': '', 'dst': '', 'keep': True}
 
 
+# ---------------------------------------------------------------------------
+# 框對齊（render-v6；plans/imt-lite-image-box-align.md）
+# ---------------------------------------------------------------------------
+# 模型給的橫書框有時整段往上（或往下）偏半行到一行：框只包到字的上半、或落在兩行之間。後面的規劃把框當真
+# （空框跳過、字級看框裡的墨水高、擦字只補一點），結果少翻、字小、殘字。align_boxes 在 plan_blocks 之前把這種框
+# 上下平移到它那一行字。每個門檻代表的狀態寫在常數旁。
+#
+# 安全方向：寧可不搬。該搬不搬＝退回 render-v5 的行為（少翻一句、字小、殘字——看得出來，而且空框會提示「有些沒翻」）；
+# 不該搬卻搬了＝一行原文被擦掉換成別行的譯文、真正那一行留原文（內容看錯）。所以只有「框緣明確切過字、框裡完整的行
+# 比該有的少、搬過去剛好包住、不切任何字」才搬；看不出明確的行（花背景、照片、漸層、色塊、框線、密排、注音）一律不動。
+# 已知不處理（危險方向）：框偏超過半個行距、偏向的那一行沒有框而且字寬相近時，可能搬到那一行；整組框都偏到彼此的行上
+# （整組錯一行）時，順序限制仍成立，可能整組一起搬錯。
+# 已知不處理（安全方向）：偏移 < max(2px, 0.15 行高) 或 > 1.25 行的不搬；框整個落在行距空白裡不搬（照空框跳過）；
+# 密排的行、帶注音的行、窗裡有橫線、底色不單純、徽章與色塊上的字、比那一行字矮的框、直書、透明底都不搬。
+ALIGN_CUT_EM = 0.15         # 框緣切過一行字＝那一行在框外的部分 ≥ max(2px, 0.15 行高)；比這小的是框貼得緊、反鋸齒
+ALIGN_CUT_MIN_PX = 2
+ALIGN_MAX_SHIFT = 1.25      # 最多搬 1.25 行高：框還碰著它那一行、或只隔不到四分之一行；再遠就是框落在別處，不是「偏了」
+ALIGN_MERGE_GAP = 0.2       # 一行字裡的空隙（「三」的橫畫之間、濁點、上標）≤ 0.2 行高，不把一行拆開；一般行距 ≥ 0.3 行高
+ALIGN_LINE_MAX = 1.5        # 比 1.5 行高還高的段不是一行（大數字、圖、密排黏住的兩行）；一行字（含括號、下伸部）不到 1.3 行高
+ALIGN_SOLID_FILL = 0.65     # 段內墨水過六成五＝實心色塊（徽章、色條、按鈕），不是字（同 _grow_scan 的 0.65；粗體小標 0.5～0.6）
+ALIGN_PLAIN_MIN = 0.5       # 窗裡至少一半是底色＝單純底色（字的墨水佔一行面積三到五成，加上行距一定過半）
+ALIGN_MIN_FILL = 0.5        # 換到的那一組行，在框寬範圍裡的字至少橫跨框寬一半（框寬是照它那一行字量的）
+ALIGN_STAY_COST = 1.5       # 「切字卻不動」的成本：比任何合法搬動（≤ ALIGN_MAX_SHIFT 行）貴，能搬就搬
+ALIGN_SMOOTH = 0.5          # 上下相鄰兩塊的位移每差一行高加 0.5：同一區域的框偏得差不多（只在接近同分時起作用）
+ALIGN_KEEP_SINGLE_MAX = 1.6  # 沒有原文的保護框，高度不到 1.6 個參考行高才看得出是單行（單行約 1.0～1.3 行高、兩行至少 2）
+ALIGN_AREA_BUDGET = 4.0     # 對齊最多掃「4 倍圖面積」的像素，之後的塊不量（框可以互相重疊，塊數再多掃描量也有上限）
+ALIGN_NEAR = 36             # 接近底色（同 plan_blocks 的 near）
+ALIGN_BG_SAMPLES = 60000    # 估窗的底色最多取這麼多點（一般的窗每隔一列一欄就不到這個數；只有接近滿版的大窗會取得更疏）
+
+
+def _int_box(b, W, H):
+    x1, y1, x2, y2 = b['box']
+    return clamp_rect([math.floor(x1), math.floor(y1), math.ceil(x2), math.ceil(y2)], W, H)
+
+
+def measure_lines(rgb, alpha, box, unit0, W, H):
+    """框上下外加 ceil(ALIGN_MAX_SHIFT × unit0)＋3 列的窗裡，找出一行一行的字（只用在橫書）。
+    回 None（看不出明確的行：透明、底色不單純、窗裡有橫線、有實心色塊）或 dict：
+    lines＝完整看得到的行 [(上, 下)]（整張圖座標，下不含）、blocks＝其他不是行、但夠高的段（太高、碰到窗邊；
+    框搬過去不能切到它們）、ink＝窗裡的墨水（拿掉整欄幾乎都是墨水的直線）、wy1＝窗的上緣、area＝窗的像素數。"""
+    x1, y1, x2, y2 = box
+    m = int(math.ceil(ALIGN_MAX_SHIFT * unit0)) + 3
+    wy1, wy2 = max(0, y1 - m), min(H, y2 + m)
+    if alpha is not None and bool((alpha[wy1:wy2, x1:x2] < 128).any()):
+        return None   # 透明像素底下的 RGB 不是背景
+    # 底色在取樣過的窗上估（至少每隔一列一欄、取樣最多約 ALIGN_BG_SAMPLES 點）；和底色的差用整數算（底色四捨五入到整數，
+    # 省記憶體與時間）
+    step = max(2, int(math.ceil(math.sqrt((wy2 - wy1) * (x2 - x1) / ALIGN_BG_SAMPLES))))
+    bg = np.round(dominant_color(rgb[wy1:wy2:step, x1:x2:step].reshape(-1, 3).astype(np.float32))).astype(np.int16)
+    e = RULE_EXT
+    rx1, rx2 = max(0, x1 - e), min(W, x2 + e)
+    # 窗左右各多 RULE_EXT（橫線要跨出框外）。逐色的 |值−底色| 查表（和 np.abs 逐像素算的結果相同，快得多）
+    lut = np.abs(np.arange(256, dtype=np.int16)[:, None] - bg[None, :]).astype(np.uint8).reshape(1, 256, 3)
+    dif = cv2.LUT(np.ascontiguousarray(rgb[wy1:wy2, rx1:rx2]), lut)
+    dw = dif[:, :, 0].astype(np.int16) + dif[:, :, 1] + dif[:, :, 2]
+    d = dw[:, x1 - rx1:x2 - rx1]
+    if float((d <= ALIGN_NEAR).mean()) < ALIGN_PLAIN_MIN:
+        return None   # 照片、漸層、花紋：不是單純底色
+    # 橫線（表格格線、卡片框線；同 rule_trim 的定義）在窗裡：交給 rule_trim，框不動
+    nb = dw > TEXT_DIFF * 0.75
+    cov = nb.mean(axis=1)
+    full = (cov >= 0.9) & (nb[:, :e].mean(axis=1) >= 0.75) & (nb[:, -e:].mean(axis=1) >= 0.75)
+    if _line_bands(cov, full, (0, len(cov))):
+        return None
+    ink = d > TEXT_DIFF
+    ink[:, ink.mean(axis=0) >= 0.9] = False   # 表格直線、卡片左右框線（同 rule_trim 的 0.9）不算字
+    bw = x2 - x1
+    rows = ink.sum(axis=1) >= max(2, 0.01 * bw)
+    segs = []
+    gap_max = max(1, int(ALIGN_MERGE_GAP * unit0))
+    for a, c in _runs(rows):
+        if segs and a - segs[-1][1] <= gap_max:
+            segs[-1] = (segs[-1][0], c)
+        else:
+            segs.append((a, c))
+    lines, blocks = [], []
+    if segs:
+        tallest = max(c - a for a, c in segs)
+        for a, c in segs:
+            if c - a < TEXT_BAND_MIN_SHARE * tallest:
+                continue   # 框邊沾到的線頭、分開的小注音
+            if float(ink[a:c].mean()) > ALIGN_SOLID_FILL:
+                return None   # 實心色塊（徽章、色條）：交給 snap_to_badge／徽章分支
+            if a == 0 or c == len(rows) or c - a > ALIGN_LINE_MAX * unit0:
+                blocks.append((a + wy1, c + wy1))   # 看不到整行、或比一行高：不是候選，但搬過去不能切到它
+            else:
+                lines.append((a + wy1, c + wy1))
+    return {'lines': lines, 'blocks': blocks, 'ink': ink, 'wy1': wy1, 'area': (wy2 - wy1) * bw}
+
+
+def line_state(lines, top, bot):
+    """框的上下緣 [top, bot) 對這些行：回 (完整在框裡的行數, 框緣切過的行數)。容差 tol＝max(ALIGN_CUT_MIN_PX, ALIGN_CUT_EM × 行高)：
+    行在框外的部分不到 tol 算完整（框貼得緊、反鋸齒）。"""
+    full = cut = 0
+    for a, c in lines:
+        if min(c, bot) - max(a, top) <= 0:
+            continue
+        tol = max(ALIGN_CUT_MIN_PX, ALIGN_CUT_EM * (c - a))
+        if a >= top - tol and c <= bot + tol:
+            full += 1
+        else:
+            cut += 1
+    return full, cut
+
+
+def _align_candidates(info, box, unit0, n_src, H):
+    """一塊的候選位移 [(dy, 成本)]。錨點（不動）回 [(0, 0.0)]；要動的塊另有「不動」(0, ALIGN_STAY_COST)。"""
+    lines = info['lines']
+    if not lines:
+        return [(0, 0.0)]
+    x1, y1, x2, y2 = box
+    hs = sorted(c - a for a, c in lines)
+    line_h = float(np.median(hs))
+    pitch = float(np.median([b[0] - a[0] for a, b in zip(lines, lines[1:])])) if len(lines) >= 2 else line_h * LINE_GAP
+    n_exp = max(n_src, int(round((y2 - y1) / max(1.0, pitch))))
+    full, cut = line_state(lines, y1, y2)
+    if not cut or full >= n_exp:
+        return [(0, 0.0)]   # 錨點：沒切字，或已經包住該包的行（框太高、沾到鄰行由既有的 strict 規則處理）
+    out = [(0, ALIGN_STAY_COST)]
+    ink, wy1 = info['ink'], info['wy1']
+    for k in range(len(lines) - n_exp + 1):
+        grp = lines[k:k + n_exp]
+        dy = int(round((grp[0][0] + grp[-1][1]) / 2.0 - (y1 + y2) / 2.0))
+        if dy == 0 or abs(dy) > ALIGN_MAX_SHIFT * unit0 or y1 + dy < 0 or y2 + dy > H:
+            continue
+        f, c = line_state(lines, y1 + dy, y2 + dy)
+        if c or f != n_exp:
+            continue   # 搬過去還切字、或放不進（只平移、不放大框）
+        if line_state(info['blocks'], y1 + dy, y2 + dy)[1]:
+            continue   # 搬過去切到比一行高的東西（大數字、圖）
+        cols = np.where(ink[grp[0][0] - wy1:grp[-1][1] - wy1].any(axis=0))[0]
+        if len(cols) == 0 or cols[-1] + 1 - cols[0] < ALIGN_MIN_FILL * (x2 - x1):
+            continue   # 那組行在框寬範圍裡的字太短：不是這塊的那一行
+        out.append((dy, abs(dy) / unit0))
+    return out if len(out) > 1 else [(0, 0.0)]
+
+
+def _area(a, b):
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    return w * h if w > 0 and h > 0 else 0
+
+
+def _sign(v):
+    return (v > 0) - (v < 0)
+
+
+def align_boxes(rgb, alpha, blocks, W, H):
+    """在 plan_blocks 之前把橫書框上下對齊到真正那一行字（安全方向與已知不處理見上面的區段說明）。
+    回 (新的塊清單, 每塊的 dy, 因掃描量預算沒量的塊數)。沒移動的塊原樣傳回同一個 dict；移動的塊換成新 dict、
+    box 換成整數框（plan_blocks 的 floor／ceil 後只改 y）。
+    做法：每塊找窗裡的行（measure_lines）→ 只有「框緣切過字、框裡完整的行比該有的少」的塊有候選位移 →
+    上下鏈（每塊連到正上方最近、左右重疊過窄者一半的塊）上動態規劃求總成本最小的一組位移
+    （硬限制：上下順序不變、上一塊的下緣不比原本更深入下一塊）→ 最後每一對塊都檢查相交面積沒變大、
+    上下順序不變，違反就把那一對所屬的整棵樹退回 dy＝0。"""
+    n = len(blocks)
+    boxes = [_int_box(b, W, H) for b in blocks]
+    horiz = [b.get('dir') != 'v' for b in blocks]
+    units = []
+    for b, box in zip(blocks, boxes):
+        n_src = max(1, b.get('src', '').count('\n') + 1)
+        units.append((box[3] - box[1]) / n_src)
+    ref = [units[i] for i in range(n) if horiz[i] and not blocks[i].get('keep') and blocks[i].get('src', '').strip()]
+    ref_unit = float(np.median(ref)) if ref else None
+    budget = ALIGN_AREA_BUDGET * W * H
+    spent = 0
+    capped = 0
+    cands = []
+    for i, b in enumerate(blocks):
+        cands.append([(0, 0.0)])
+        if not horiz[i]:
+            continue
+        box = boxes[i]
+        n_src = max(1, b.get('src', '').count('\n') + 1)
+        unit0 = units[i]
+        if b.get('keep'):
+            # 保護框沒有原文、行數無從得知：只在看得出是單行時對齊；其餘不動（維持現行行為）
+            if ref_unit is None or box[3] - box[1] > ALIGN_KEEP_SINGLE_MAX * ref_unit:
+                continue
+            n_src, unit0 = 1, float(box[3] - box[1])
+        m = int(math.ceil(ALIGN_MAX_SHIFT * unit0)) + 3
+        area = (min(H, box[3] + m) - max(0, box[1] - m)) * (box[2] - box[0])
+        if capped or spent + area > budget:
+            capped += 1
+            continue
+        spent += area
+        info = measure_lines(rgb, alpha, box, unit0, W, H)
+        if info is not None:
+            cands[i] = _align_candidates(info, box, unit0, n_src, H)
+    if all(len(c) == 1 for c in cands):
+        return list(blocks), [0] * n, capped
+
+    # 上下鏈（只連橫書）：父＝上緣在它之上（或相同、排在前面）最近、左右重疊過窄者一半的塊
+    order = sorted((i for i in range(n) if horiz[i]), key=lambda i: (boxes[i][1], i))
+    parent = {}
+    for k, i in enumerate(order):
+        bi = boxes[i]
+        for j in reversed(order[:k]):
+            bj = boxes[j]
+            ov = min(bi[2], bj[2]) - max(bi[0], bj[0])
+            if ov >= 0.5 * min(bi[2] - bi[0], bj[2] - bj[0]):
+                parent[i] = j
+                break
+    children = {i: [] for i in order}
+    for c, p in parent.items():
+        children[p].append(c)
+
+    def ok(p, pdy, c, cdy):
+        a, b = boxes[p], boxes[c]
+        allow = max(0, a[3] - b[1])   # 原本就重疊的那幾 px
+        return a[3] + pdy <= b[1] + cdy + allow and _sign((b[1] + cdy) - (a[1] + pdy)) == _sign(b[1] - a[1])
+
+    def key(cost, dy):
+        return (round(cost, 9), abs(dy), dy)
+
+    table = {}   # i → [(dy, 子樹總成本, {子: 選的 dy})]
+    for i in reversed(order):
+        rows = []
+        for dy, cost in cands[i]:
+            tot, pick = cost, {}
+            for c in children[i]:
+                best = None
+                for cdy, ccost, _ in table[c]:
+                    if not ok(i, dy, c, cdy):
+                        continue
+                    v = ccost + ALIGN_SMOOTH * abs(cdy - dy) / max(1.0, units[c])
+                    if best is None or key(v, cdy) < key(*best):
+                        best = (v, cdy)
+                if best is None:
+                    tot = float('inf')
+                    break
+                tot += best[0]
+                pick[c] = best[1]
+            rows.append((dy, tot, pick))
+        table[i] = rows
+    dys = [0] * n
+    tree = {}
+
+    def assign(i, dy, root):
+        tree[i] = root
+        dys[i] = dy
+        row = next(r for r in table[i] if r[0] == dy)
+        for c, cdy in row[2].items():
+            assign(c, cdy, root)
+    for r in order:
+        if r in parent:
+            continue
+        best = min(table[r], key=lambda row: key(row[1], row[0]))
+        assign(r, best[0], r)
+
+    # 最後檢查：每一對（含直書、保護框、原本就相交的）移動後相交面積不比原本大、上下順序（左右有重疊的）不變；
+    # 違反 → 這一對所屬的整棵樹退回 0（只退一塊會讓「一起搬才成立」的限制失效）。每輪至少一棵樹歸零，一定會停
+    while True:
+        moved = [i for i in range(n) if dys[i]]
+        bad = set()
+        for i in moved:
+            ni = [boxes[i][0], boxes[i][1] + dys[i], boxes[i][2], boxes[i][3] + dys[i]]
+            for j in range(n):
+                if j == i or (dys[j] and j < i):
+                    continue
+                nj = [boxes[j][0], boxes[j][1] + dys[j], boxes[j][2], boxes[j][3] + dys[j]]
+                worse = _area(ni, nj) > _area(boxes[i], boxes[j])
+                if not worse and min(boxes[i][2], boxes[j][2]) > max(boxes[i][0], boxes[j][0]):
+                    worse = _sign(nj[1] - ni[1]) != _sign(boxes[j][1] - boxes[i][1])
+                if worse:
+                    bad.update(t for t in (tree.get(i), tree.get(j)) if t is not None)
+        if not bad:
+            break
+        for k in range(n):
+            if tree.get(k) in bad:
+                dys[k] = 0
+    out = []
+    for i, b in enumerate(blocks):
+        if dys[i]:
+            nb = dict(b)
+            x1, y1, x2, y2 = boxes[i]
+            nb['box'] = [x1, y1 + dys[i], x2, y2 + dys[i]]
+            out.append(nb)
+        else:
+            out.append(b)
+    return out, dys, capped
+
+
 def plan_blocks(rgb, alpha, blocks, W, H):
     plans = []
     for b in blocks:
@@ -2086,9 +2369,13 @@ def render(req):
     fmt, rgb, alpha = open_image(raw, W, H)
     stats = {'blocks': len(blocks), 'solid': 0, 'busy': 0, 'clear': 0, 'inner': 0, 'grown': 0, 'expanded': 0,
              'truncated': 0, 'vertical': 0, 'skipped': 0, 'overlap': 0, 'partial': 0, 'fontFallback': 0,
-             'kept': len(keep), 'rules': 0}
+             'kept': len(keep), 'rules': 0, 'aligned': 0, 'alignCapped': 0}
     if blocks:
-        plans = plan_blocks(rgb, alpha, blocks + keep, W, H)
+        # render-v6：框整段偏掉時先把橫書框上下對齊到那一行字（只在 render 當下，不寫回文字框快取）
+        aligned, dys, capped = align_boxes(rgb, alpha, blocks + keep, W, H)
+        stats['aligned'] = sum(1 for d in dys if d)          # 搬動過的塊數（含保護框）
+        stats['alignCapped'] = capped                        # 超過掃描量預算、沒量的塊數（只進 log）
+        plans = plan_blocks(rgb, alpha, aligned, W, H)
         layout_blocks(rgb, plans, lang, W, H, stats)
         drawn = [p['Tf'] for p in plans if not p['skip']]
         stats['overlap'] = sum(1 for i in range(len(drawn)) for j in range(i + 1, len(drawn)) if intersects(drawn[i], drawn[j]))  # 文字區互相重疊的對數
