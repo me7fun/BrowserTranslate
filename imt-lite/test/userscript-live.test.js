@@ -3915,6 +3915,44 @@ test('包 5-4b：沒拖過、影片下半捲出視窗 → 預設位置的字幕�
   assert.equal(env.gmStore.subPos, undefined, '臨時夾限不寫入');
 });
 
+test('包 5-4d（Codex 審 diff）：沒拖過、影片右半或左半在視窗外（橫向捲動）→ 預設位置的字幕框整個留在視窗內（離邊 4px）；捲回完全在視窗內 → 回到預設樣式；儲存沒有多出紀錄', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await pageOn(env, { video: RECT(800, 50, 640, 360) });   // 影片右緣 1440 > 視窗 1200
+  assert.deepEqual(at(env), ['296px', '56px'], '中心最右＝視窗右緣（字幕層座標 400）－框寬一半－4');
+  assert.ok(800 + 296 + 100 <= 1196, '框右緣在視窗內');
+  env.tw.video.rect = RECT(-300, 50, 640, 360);   // 左半在視窗外
+  env.tw.player.rect = env.tw.video.rect;
+  fireDoc(env, 'scroll');
+  assert.deepEqual(at(env), ['404px', '56px'], '中心最左＝視窗左緣（字幕層座標 300）＋框寬一半＋4');
+  env.tw.video.rect = RECT(100, 50, 640, 360);
+  env.tw.player.rect = env.tw.video.rect;
+  fireDoc(env, 'scroll');
+  assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' }, '完全在視窗內：預設樣式（像素和 0.15.50 相同）');
+  assert.equal(env.gmStore.subPos, undefined, '臨時夾限不寫入');
+});
+
+test('包 5-4e（Codex 審 diff）：要不要臨時夾限只看預設版面的框（寬＝字幕層 92%、置中），和現在是預設樣式還是像素定位無關——同一個輸入連續重算多次，結果不變（不在兩種定位之間來回切換）', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  // 影片右緣超出視窗 140px：預設版面的框（92%）放不下，但內容寬 200 的框置中放得下（舊寫法會在兩種定位之間來回切換）
+  await pageOn(env, { video: RECT(700, 50, 640, 360) });
+  // 和真的一樣：預設樣式下 .stack 寬＝字幕層 92%，像素定位（有 left）時寬＝內容寬
+  stackOf(env).getBoundingClientRect = function rect() { return RECT(0, 0, this.style.props.left ? 200 : 640 * 0.92, 60); };
+  fireDoc(env, 'scroll');
+  const first = sprops(env);
+  assert.equal(first.left, '320px', '中心照預設（放得下就不用移），但改成像素定位');
+  assert.equal(first.transform, 'translateX(-50%)');
+  for (let i = 0; i < 4; i++) {
+    fireDoc(env, 'scroll');
+    assert.deepEqual(sprops(env), first, `第 ${i + 2} 次重算結果相同`);
+  }
+  env.tw.video.rect = RECT(100, 50, 640, 360);
+  env.tw.player.rect = env.tw.video.rect;
+  for (let i = 0; i < 3; i++) {
+    fireDoc(env, 'scroll');
+    assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' }, `完全在視窗內：第 ${i + 1} 次都是預設樣式`);
+  }
+});
+
 test('包 5-4c：播放器底貼近視窗頂（只露出底部 20px）且存的位置壓在控制列帶上 → 字幕留在視窗內，不會被推到視窗外', async () => {
   const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.5, b: 0.0833 }, 1) }) });
   await pageOn(env, { video: RECT(100, -340, 640, 360) });

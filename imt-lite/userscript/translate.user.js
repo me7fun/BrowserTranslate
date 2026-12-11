@@ -2827,6 +2827,18 @@ function subPosFitsY(o) {
   return Number.isFinite(b) && b >= f.H - f.area.bottom + SUB_POS_EDGE_PX && b + bh <= f.H - f.area.top - SUB_POS_EDGE_PX;
 }
 
+// 預設版面的 .stack 寬（LAYER_CSS 的 left:4%;right:4%）；拖過的位置也用它當最寬（換行點不受字幕拖到哪裡影響）
+const SUB_STACK_WIDTH_PCT = 92;
+
+// 框整個在可停留範圍裡放得下（上下左右，離邊 4px）。直播的預設位置用它判斷要不要臨時夾回視窗內
+function subPosFits(o) {
+  const f = subPosFrame(o);
+  if (!f || !subPosFitsY(o)) return false;
+  const bw = Math.max(0, finiteOr(o.boxW, 0));
+  const cx = finiteOr(o.cx, NaN);
+  return Number.isFinite(cx) && cx - bw / 2 >= f.area.left + SUB_POS_EDGE_PX && cx + bw / 2 <= f.area.right - SUB_POS_EDGE_PX;
+}
+
 // 控制列帶避開：band＝播放器盒子在字幕層座標的 { left, right, bottom }（bottom 往下為正；有黑邊時比字幕層底低）。
 // 帶子＝播放器底往上 LIVE_SAFE_BOTTOM_PX、播放器寬。字幕框和帶子左右、上下都重疊 → 放到較近的一邊：帶子上方（底邊＝帶子上緣），
 // 或整個在播放器下方（框頂＝播放器底下 4px）；只用整個放得進可停留範圍的那邊，兩邊都放不進就不移（看得到字幕優先於不擋控制列）
@@ -5731,6 +5743,8 @@ const pure = {
   subPosAnchorRatio,
   subPosAnchorPixels,
   subPosFitsY,
+  SUB_STACK_WIDTH_PCT,
+  subPosFits,
   subPosAvoidBand,
   subPosPlace,
   liveRectVisible,
@@ -7086,7 +7100,7 @@ function storeSettingsCache(settings) {
 const SUB_DRAG_CSS = '.cue{pointer-events:auto;cursor:grab;user-select:none;-webkit-user-select:none;}';
 const SUB_DRAG_EVENTS = Object.freeze(['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture', 'mousedown', 'mouseup', 'click', 'dblclick']);
 const SUB_POS_PROPS = Object.freeze(['left', 'right', 'width', 'max-width', 'transform']);   // 只有自訂位置才設的樣式（bottom 另外管）
-const SUB_POS_MAX_WIDTH = '92%';   // 和預設的 left:4%;right:4% 一樣寬：換行點不受字幕拖到哪裡影響
+const SUB_POS_MAX_WIDTH = `${SUB_STACK_WIDTH_PCT}%`;   // 和預設的 left:4%;right:4% 一樣寬：換行點不受字幕拖到哪裡影響
 
 // o：win、doc、kind（live｜pv）、hostname、host()、stack()、shown()（字幕區塊有內容在顯示）、isGrip(路徑, 宿主)、
 //    frame()（{ W, H, area } 字幕層座標；量不到回 null）、home(frame)（預設位置畫面上的 { cx, bottom }）、minBottom、
@@ -7171,12 +7185,15 @@ function createSubDrag(o) {
     if (!f || !(f.W > 0 && f.H > 0)) return;
     let want = null;
     if (home) {
-      // 預設位置整個放得進可停留範圍：維持預設的樣式（像素和以前相同）。有一部分在外面（影片只露出上半）才改用像素夾回範圍內
+      // 預設位置整個放得進可停留範圍（上下左右）：維持預設的樣式（像素和以前相同）。有一部分在外面（影片只露出上半、橫向捲動露出半邊）
+      // 才改用像素夾回範圍內。判斷一律用「預設版面的框」：寬＝字幕層的 SUB_STACK_WIDTH_PCT、置中（預設樣式下 .stack 就是這麼寬；
+      // 像素定位時 .stack 寬＝內容寬，不能拿來判斷），高照量到的（兩種定位的換行寬度相同，高度一樣）。這樣判斷結果只看影片與視窗的
+      // 位置，不受目前是哪一種定位影響，不會在兩種之間來回切換
       const r0 = s.getBoundingClientRect();
       const h0 = finiteOr(r0.height, NaN);
       if (!(h0 > 0)) return;   // 量不到：這次不動
       want = o.home(f);
-      if (subPosFitsY({ ...f, boxH: h0, bottom: want.bottom })) { if (applied) restore(); return; }
+      if (subPosFits({ ...f, boxW: (f.W * SUB_STACK_WIDTH_PCT) / 100, boxH: h0, cx: f.W / 2, bottom: want.bottom })) { if (applied) restore(); return; }
     }
     if (!applied) {
       // 先換成「寬度＝內容寬」再量框的大小；中心先放在正中（和預設位置一樣），量到之後才移過去

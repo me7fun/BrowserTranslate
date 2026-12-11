@@ -594,6 +594,19 @@ test('subPosFitsY：框在可停留範圍內（上下、離邊 4px）才算放�
   assert.equal(us.subPosFitsY({ ...o, W: 0, bottom: 56 }), false, '量不到');
 });
 
+test('subPosFits：上下左右都在可停留範圍內（離邊 4px）才算放得下；預設版面的框寬常數＝92%（同 .stack 的 left:4%;right:4%）', () => {
+  assert.equal(us.SUB_STACK_WIDTH_PCT, 92);
+  const o = { W: 640, H: 360, area: { left: -100, top: -100, right: 500, bottom: 400 }, boxW: 300, boxH: 60, bottom: 56 };
+  assert.equal(us.subPosFits({ ...o, cx: 320 }), true);
+  assert.equal(us.subPosFits({ ...o, cx: 346 }), true, '右緣剛好離範圍右 4px');
+  assert.equal(us.subPosFits({ ...o, cx: 347 }), false, '超出範圍右');
+  assert.equal(us.subPosFits({ ...o, cx: 54 }), true, '左緣剛好離範圍左 4px');
+  assert.equal(us.subPosFits({ ...o, cx: 53 }), false);
+  assert.equal(us.subPosFits({ ...o, cx: 320, bottom: -37 }), false, '上下也看');
+  assert.equal(us.subPosFits({ ...o, cx: NaN }), false);
+  assert.equal(us.subPosFits({ ...o, W: 0, cx: 320 }), false, '量不到');
+});
+
 test('liveRectVisible：影片完全在視窗外（上、下、左、右）→ false；部分在內 → true；寬高 0 → false', () => {
   const V = [1200, 800];
   assert.equal(us.liveRectVisible({ left: 100, top: 100, right: 740, bottom: 460 }, ...V), true);
