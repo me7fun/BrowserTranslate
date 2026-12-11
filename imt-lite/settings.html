@@ -2395,6 +2395,7 @@
       "ce.edit": "修改",
       "ce.readonly": "這一筆的格式不能在這裡修改",
       "ce.thinking": "思考",
+      "ce.page": "頁面：{title}",
       "ce.edited": "已修改",
       "ce.srcLabel": "原文",
       "ce.dstLabel": "譯文",
@@ -3320,6 +3321,7 @@
       "ce.edit": "Edit",
       "ce.readonly": "This entry can't be edited here",
       "ce.thinking": "Thinking",
+      "ce.page": "Page: {title}",
       "ce.edited": "Edited",
       "ce.srcLabel": "Original",
       "ce.dstLabel": "Translation",
@@ -4245,6 +4247,7 @@
       "ce.edit": "修正",
       "ce.readonly": "この項目はここでは修正できません",
       "ce.thinking": "思考",
+      "ce.page": "ページ：{title}",
       "ce.edited": "修正済み",
       "ce.srcLabel": "原文",
       "ce.dstLabel": "訳文",
@@ -7264,7 +7267,14 @@
   // 原文與譯文都來自網頁：一律經 el()／textContent／value 寫入，不經任何會解析 HTML 的 API
   var CE_PAGE = 50;
   var CE_MAX_TEXT = 16000;   // 和伺服器 validateEditedText 的上限相同（MAX_ITEM_CHARS × 4）
+  // 網頁翻譯的短段落記著所在頁面的標題（source.pageTitle，plans/imt-lite-web-page-title-context.md）：列表上最多顯示幾個字（多的用…，完整標題放 title 屬性）
+  var CE_PAGE_MAX = 40;
   var ce = { loaded: false, loading: false, err: null, q: '', entries: [], keys: {}, offset: 0, total: 0, truncated: false, seq: 0, timer: null, editing: null };
+  // 頁面標題的顯示字：以字（code point）計，超過 CE_PAGE_MAX 截斷加…（不切斷表情符號）
+  function cePageText(title) {
+    var chars = Array.from(String(title));
+    return chars.length > CE_PAGE_MAX ? chars.slice(0, CE_PAGE_MAX).join('') + '…' : chars.join('');
+  }
   function ceModelLabel(m) {
     if (m === 'google') return 'Google';
     if (m === 'plamo') return 'PLaMo';
@@ -7347,6 +7357,13 @@
     if (e.targetLang) bits.push(String(e.targetLang));
     bits.push(formatTime(e.editedAt || e.createdAt));
     meta.appendChild(document.createTextNode(bits.join(' · ')));
+    // 所在頁面的標題（用 Claude 翻的短段落才有）：同樣的短字是哪一頁的分得出來
+    if (e.source && typeof e.source.pageTitle === 'string') {
+      meta.appendChild(document.createTextNode(' · '));
+      var page = el('span', 'imt-ce-page', t('ce.page', { title: cePageText(e.source.pageTitle) }));
+      setTitle(page, e.source.pageTitle);
+      meta.appendChild(page);
+    }
     if (e.editedAt) {
       meta.appendChild(document.createTextNode(' · '));
       meta.appendChild(el('span', 'is-edited', t('ce.edited')));

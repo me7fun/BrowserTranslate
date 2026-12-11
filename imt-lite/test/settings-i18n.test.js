@@ -4260,6 +4260,23 @@ test('修改快取：原文與譯文都只經 el()／textContent／value 寫進�
   assert.deepEqual(calls, ['DELETE', 'GET', 'PUT']);
 });
 
+// 頁面標題（plans/imt-lite-web-page-title-context.md 步驟 3）：帶 source.pageTitle 的項目在 meta 那行多一段「頁面：<標題>」
+test('修改快取：source.pageTitle 是字串時 meta 多一段「頁面：…」（最多 40 個字、多的用…，完整標題放 title 屬性）；三語都有 ce.page；只經 el()／textContent', () => {
+  for (const [lang, want] of [['zh-TW', '頁面：{title}'], ['en', 'Page: {title}'], ['ja', 'ページ：{title}']]) {
+    assert.equal(I18N[lang]['ce.page'], want, lang);
+  }
+  const { cePageText } = run({ vars: ['CE_PAGE_MAX'], fns: ['cePageText'] }, '{ cePageText }');
+  assert.equal(cePageText('ちいかわクリニック'), 'ちいかわクリニック');
+  assert.equal(cePageText('あ'.repeat(40)), 'あ'.repeat(40), '剛好 40 個字不截');
+  assert.equal(cePageText('あ'.repeat(41)), `${'あ'.repeat(40)}…`);
+  assert.equal(cePageText(`${'a'.repeat(39)}😀😀`), `${'a'.repeat(39)}😀…`, '以字（code point）計，不切斷表情符號');
+  const row = extractFn('ceRow');
+  assert.match(row, /typeof e\.source\.pageTitle === 'string'/);
+  assert.match(row, /t\('ce\.page', \{ title: cePageText\(e\.source\.pageTitle\) \}\)/);
+  assert.match(row, /setTitle\(page, e\.source\.pageTitle\)/, '完整標題放 title 屬性');
+  assert.ok(!/innerHTML/.test(row), '不用 innerHTML');
+});
+
 // 抽出主腳本裡的 async function（extractFn 只認一般 function）
 function extractAsyncFn(name) {
   const head = `\n  async function ${name}(`;

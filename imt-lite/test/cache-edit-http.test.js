@@ -165,4 +165,8 @@ test('帶 source.pageTitle 的項目：列出時 editable:true、pageTitle 原�
   assert.deepEqual(saved.source, source, '原文與標題不變');
   assert.equal((await s.req('PUT', `/api/cache/webpage/${k}`, { headers: s.same, body: { text: '   ' } })).status, 400, '照純文字規則：不能是空白');
   assert.ok(!s.logs.some((l) => l.includes('ちいかわクリニック')), 'log 不寫標題');
+  // 搜尋標題的片段找得到這筆（cache.js list 也比對 source.pageTitle）
+  const found = await s.req('GET', `/api/cache/webpage?q=${encodeURIComponent('クリニック')}`, { headers: s.same });
+  assert.equal(found.status, 200, found.text);
+  assert.deepEqual(found.json.entries.map((x) => x.key), [k]);
 });

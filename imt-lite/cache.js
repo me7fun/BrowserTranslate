@@ -207,7 +207,9 @@ function createCache(cacheDir) {
         entry = JSON.parse(await fs.promises.readFile(path.join(cacheDir, `${key}.json`), 'utf8'));
       } catch { continue; }
       if (!entry || isNewerFormat(entry) || entry.task !== task || !entry.source || typeof entry.source.text !== 'string' || !entry.data || typeof entry.data.text !== 'string') continue;
-      if (q && !entry.source.text.toLowerCase().includes(q) && !entry.data.text.toLowerCase().includes(q)) continue;
+      // 搜尋：原文、譯文；網頁翻譯的短段落另比對所在頁面的標題（source.pageTitle，有才比；plans/imt-lite-web-page-title-context.md）
+      const title = typeof entry.source.pageTitle === 'string' ? entry.source.pageTitle.toLowerCase() : '';
+      if (q && !entry.source.text.toLowerCase().includes(q) && !entry.data.text.toLowerCase().includes(q) && !(title && title.includes(q))) continue;
       matches.push({ key, model: entry.model, targetLang: entry.source.targetLang, source: entry.source, text: entry.data.text, createdAt: entry.createdAt, editedAt: entry.editedAt || null });
     }
     return { entries: matches.slice(offset, offset + limit), total: matches.length, truncated: scanned < stats.length };

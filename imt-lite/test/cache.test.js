@@ -123,6 +123,25 @@ test('set：有 source 才寫 source；list 只列出指定 task 且帶 source �
   assert.equal((await cache.list({ task: 'webpage', maxBytes: 10 })).total, 0, '超過大小上限的檔不讀');
 });
 
+// 頁面標題（plans/imt-lite-web-page-title-context.md 步驟 3）：Claude 引擎的短段落 source 多存 pageTitle，搜尋也比對它
+test('list 的搜尋也比對 source.pageTitle（有才比）；沒有 pageTitle 的項目照舊只比原文與譯文', async () => {
+  const cache = createCache(path.join(root, 'list-title'));
+  const k1 = wkey(11); const k2 = wkey(12); const k3 = wkey(13);
+  await cache.set(k1, { task: 'webpage', model: 'opus', promptVersion: 'w1', data: { text: '小八貓／胃' }, source: { text: 'ハチワレ／い', targetLang: 'zh-TW', pageTitle: 'ちいかわクリニック ないぞういろいろマスコット' } });
+  await cache.set(k2, { task: 'webpage', model: 'opus', promptVersion: 'w1', data: { text: '小八貓／胃' }, source: { text: 'ハチワレ／い', targetLang: 'zh-TW', pageTitle: 'Other Shop Page' } });
+  await cache.set(k3, { task: 'webpage', model: 'opus', promptVersion: 'w1', data: { text: '首頁' }, source: { text: 'ホーム', targetLang: 'zh-TW', kind: 'nav' } });
+  const q = async (query) => (await cache.list({ task: 'webpage', query })).entries.map((e) => e.key).sort();
+  assert.deepEqual(await q('クリニック'), [k1], '搜得到標題的片段');
+  assert.deepEqual(await q('other shop'), [k2], '標題也不分大小寫');
+  assert.deepEqual(await q('ハチワレ'), [k1, k2].sort(), '原文照舊');
+  assert.deepEqual(await q('首頁'), [k3], '譯文照舊');
+  assert.deepEqual(await q('nav'), [], '其他 source 欄位不比');
+  // pageTitle 不是字串（壞檔）：不比、也不出錯
+  const k4 = wkey(14);
+  await cache.set(k4, { task: 'webpage', model: 'opus', promptVersion: 'w1', data: { text: 'x' }, source: { text: 'y', targetLang: 'zh-TW', pageTitle: 5 } });
+  assert.deepEqual(await q('5'), []);
+});
+
 test('update：讀出→改→原子寫回；不存在回 null；mutate 丟錯就不寫；同一鍵依序執行', async () => {
   const cache = createCache(path.join(root, 'update'));
   const k = wkey(10);
