@@ -78,6 +78,7 @@ PLaMo 3 Translate 模型由 Preferred Networks（PFN）發佈，採用 PLaMo Com
 - 除了下面那張 MIT 授權的測試圖片，沒有找到內嵌的第三方程式碼、字型或圖示（以授權與著作權標示、字型與圖片檔類型搜尋過整個儲存庫）。設定頁的圖示是頁面裡手寫的 SVG；圖片翻譯產生譯圖時用的是 Windows 內建的字型（從 `C:\Windows\Fonts` 讀取），不隨本專案散佈。
 - 測試用圖片 `imt-lite/test/fixtures/render-dense-cards.png`（第三方，MIT）取自東京都新型コロナウイルス感染症対策サイト的儲存庫（以 MIT 授權釋出）：原檔是 <https://github.com/Tokyo-Metro-Gov/covid19/blob/17bd438569c57d35565c3cebe47ba566a7bf6e4f/static/ogp/number-of-confirmed-cases.png>（959×500），著作權人 Tokyo Metropolitan Government and other contributors，授權 MIT（<https://github.com/Tokyo-Metro-Gov/covid19/blob/development/LICENSE.txt>，全文見下方）。本專案的修改：裁切左上角 312×286 的範圍（原圖座標 x 0–312、y 6–292），去掉全不透明的 alpha 色版與內嵌的色彩設定檔，存成 RGB PNG。只供自動測試使用、不在 Release 的 zip 裡。
 - 測試用圖片 `imt-lite/test/fixtures/render-dense-cards-borders.png`（本專案自製）是合成圖：由 `imt-lite/tools/gen-fixture-dense-cards.py` 用程式畫出四張統計小卡，地名虛構、文字與數字自編，不取自任何網頁或照片；圖裡的字是用 Windows 11 內建的 Noto Sans JP（SIL Open Font License）畫成的點陣，不含字型檔本身。只供自動測試使用、不在 Release 的 zip 裡。
+- 測試用圖片 `imt-lite/test/fixtures/` 下的 `render-bold-line.png`、`render-outlined.png`、`render-alpha-badge.png`、`render-thin-lines.png`、`render-cut-skip.png`、`render-along-gap.png`（本專案自製）是合成圖：由 `imt-lite/tools/gen-fixture-render-cases.py` 用程式畫出（粗黑小字、描邊標誌字、徽章、時間軸刻度、按鈕框線、小圖示等版面），文字、數字、版面全是自編，不取自任何網頁或照片；圖裡的字是用 Windows 11 內建的 Noto Sans JP（SIL Open Font License）畫成的點陣，不含字型檔本身。只供自動測試使用、不在 Release 的 zip 裡。
 - 其他測試圖片由本專案製作，或來源尚未逐一確認，同樣只供測試、不在 zip 裡。
 
 ### 東京都新型コロナウイルス感染症対策サイト的 MIT 授權全文（`render-dense-cards.png`）

@@ -17,7 +17,7 @@ const path = require('node:path');
 const claude = require('./claude');
 const { parseImageHeader } = require('./image-fetch');
 
-const RENDER_VERSION = 'render-v4';            // 改了繪製方式就加一（快取鍵含這個）；v4＝0.14.4 純保護框、擦字不跨空白長、框線
+const RENDER_VERSION = 'render-v5';            // 改了繪製方式就加一（快取鍵含這個）；v4＝0.14.4 純保護框、擦字不跨空白長、框線；v5＝A120 四類擦錯（粗黑字行不當徽章、描邊標誌字保留、不順著細線長、不跨空白擦鄰物）
 const RENDER_TIMEOUT_MS = 20000;
 const MAX_STDOUT_BYTES = 16 * 1024 * 1024;     // stdout＋stderr 串流計數上限
 const MAX_OUTPUT_BASE64 = 12 * 1024 * 1024;    // 譯圖 base64 上限

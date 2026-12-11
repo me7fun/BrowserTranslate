@@ -849,7 +849,7 @@ def src_width_em(src):
         w = 0.0
         for i, ch in enumerate(line):
             wide = unicodedata.east_asian_width(ch) in ('W', 'F')
-            if ch.isspace() and ch != '　':
+            if ch.isspace() and ch != '　':   # 全形空白算一個全形字
                 w += SPACE_EM
             elif wide and i in (0, len(line) - 1) and unicodedata.category(ch).startswith('P'):
                 w += EDGE_PUNCT_EM
@@ -908,6 +908,8 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None, stric
     東西（大數字、圖形），那一邊整個退回不長。
     text＝text_components 的結果（A120：只有橫書、要擦的塊才給）：strict 邊的一列只有含「框裡這一行字」的像素才算有筆畫
     （不只看這一列有沒有字色：從框邊伸出去、沒和字相連的刻度與點線不算），安全方向是寧可少擦。
+    沿文字方向（text['along']）：text['cross'] 為假（框外不缺原文）時只補和框裡的字相連的那一截；不論真假，新找到的筆畫
+    所屬的連通塊超出字帶太多就停（見 overshoots）。這次掃描設出的 cut 由呼叫端丟掉（cut 的決定用舊規則的保護探測）。
     回 (E, 長了幾邊, cut)：cut[s]＝那一邊緊接著筆畫碰到深色的實心字（標誌字），字沒擦完。"""
     E = list(E)
     start = list(E)
