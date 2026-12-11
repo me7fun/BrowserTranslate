@@ -242,14 +242,75 @@ def cut_skip():
     tb = text_at(d, 20, 33, CUT_TEXT, f, CUT_INK)
     # 粗大的實心字形：比字帶上下各高出半個字以上，從框的右緣往右伸出框外；最後一個字的右邊用一筆（2px）連過去
     mid = (tb[1] + tb[3]) / 2
-    sx1 = round(tb[2]) + 4
+    sx1 = round(tb[2]) + 12   # 實心字形在外擴框外面：現行規則沿著那一筆走過去才碰到它
     d.rectangle([sx1 * S, 15 * S, (sx1 + 60) * S - 1, 75 * S - 1], fill=CUT_SHAPE)
     d.rectangle([(round(tb[2]) - 3) * S, round(mid - 1) * S, sx1 * S + S - 1, round(mid + 1) * S - 1], fill=CUT_INK)
     im = im.reduce(S)
     return im, {'text': ink_bbox(im, (0, 0, sx1 - 4, H), CUT_INK, 200), 'shape': [sx1, 15, sx1 + 60, 75]}
 
 
+# ---------------------------------------------------------------------------
+# 類 2：擦字沿文字方向跨過空白（旁邊沒有框的日期、按鈕框線、標題左邊的小圖示）＋框真的太短的對照組
+# ---------------------------------------------------------------------------
+
+LIGHT = (240, 240, 238)
+RED = (200, 40, 40)
+BLUE = (20, 90, 180)
+DARK = (40, 40, 40)
+DATE_TEXT, ARROW_TEXT, END_TEXT = '2031.7.4', '>', '受付終了'   # (a) 只有「受付終了」有框
+GAP_A = 15                 # (a) 日期、「>」、「受付終了」之間的空白
+BTN_TEXT = '店頭で受取'     # (b) 按鈕裡的字
+BTN_MARGIN_X, BTN_MARGIN_Y = 15, 9   # (b) 按鈕框線離字左右 15px、上下 9px（框貼著字，框線比框上下各高出 4～5px）
+TITLE_TEXT = '注目の新商品'   # (c) 標題（左邊 7px 是同色的折線小圖示）
+LONG_TEXT, LONG_BOXED = '春の新作を順次入荷中', 7   # (d) 框只包到前 7 個字
+
+
+def along_gap():
+    W, H = 480, 200
+    im = Image.new('RGB', (W * S, H * S), LIGHT)
+    d = ImageDraw.Draw(im)
+    info = {}
+    # (a) 一行「2031.7.4 > 受付終了」，同色同字級、同一條基線
+    f = font(700, 26)
+    x = 20
+    for s in (DATE_TEXT, ARROW_TEXT, END_TEXT):
+        l, t, r, b = d.textbbox((x * S, 44 * S), s, font=f, anchor='ls')
+        d.text((x * S - (l - x * S), 44 * S), s, font=f, fill=RED, anchor='ls')
+        x = x + (r - l) / S + GAP_A
+    # (b) 2px 藍色圓角按鈕框線＋藍字
+    fb = font(700, 20)
+    tw, th = text_size(BTN_TEXT, fb)
+    bx, by = 318 + BTN_MARGIN_X, 18 + BTN_MARGIN_Y
+    text_at(d, bx, by, BTN_TEXT, fb, BLUE)
+    btn = (318, 18, round(bx + tw + BTN_MARGIN_X), round(by + th + BTN_MARGIN_Y))
+    d.rounded_rectangle([btn[0] * S, btn[1] * S, btn[2] * S - 1, btn[3] * S - 1], radius=6 * S, outline=BLUE, width=2 * S)
+    info['b:button'] = list(btn)
+    # (c) 標題＋左邊 7px 的折線小圖示（和字同色、2px 粗）
+    ft = font(700, 20)
+    tb = text_at(d, 52, 92, TITLE_TEXT, ft, DARK)
+    ix2 = 52 - 7
+    pts = [(ix2 - 16, 92 + 16), (ix2 - 11, 92 + 7), (ix2 - 6, 92 + 12), (ix2, 92 + 2)]
+    d.line([(px * S, py * S) for px, py in pts], fill=DARK, width=2 * S, joint='curve')
+    info['c:icon'] = [ix2 - 17, 92 + 1, ix2 + 1, 92 + 17]
+    # (d) 一行 10 個字，框只包到前 7 個字（字距正常）
+    fl = font(400, 22)
+    text_at(d, 20, 150, LONG_TEXT, fl, DARK)
+    im = im.reduce(S)
+    info['a:line'] = ink_bbox(im, (0, 0, 310, 70), RED, 200)
+    for k, (x1, x2) in enumerate(((0, 150), (150, 182), (182, 310))):
+        info['a:part%d' % k] = ink_bbox(im, (x1, 0, x2, 70), RED, 200)
+    info['b:text'] = ink_bbox(im, (bx - 2, by - 2, btn[2] - 4, btn[3] - 4), BLUE, 200)
+    info['c:title'] = ink_bbox(im, (50, 80, 300, 130), DARK, 200)
+    info['c:icon_ink'] = ink_bbox(im, (0, 80, 49, 130), DARK, 200)
+    info['d:line'] = ink_bbox(im, (0, 140, W, 190), DARK, 200)
+    # 前 7 個字與後 3 個字的分界：逐字量字寬（同一字型、同一字級）
+    lw = text_size(LONG_TEXT[:LONG_BOXED], fl)[0]
+    info['d:boxed_right'] = round(20 + lw, 1)
+    return im, info
+
+
 CASES = {
+    'along-gap': ('render-along-gap.png', along_gap),
     'bold-line': ('render-bold-line.png', bold_line),
     'outlined': ('render-outlined.png', outlined),
     'alpha-badge': ('render-alpha-badge.png', alpha_badge),

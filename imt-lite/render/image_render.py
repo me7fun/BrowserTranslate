@@ -831,6 +831,63 @@ def text_components(rgb, box, P, bg, fg, max_grow, gap_strict, across):
             'band': (top + wy1, bot + wy1), 'em': tallest}
 
 
+# A120 類 2：框外還缺原文嗎（用 src 估這一行應有的寬度，和框裡實際看到的字寬比）。估計故意偏小（安全方向：寧可少擦）
+WIDE_EM = 1.0             # 中日韓字、假名、全形字一個字寬（字高 em 用框裡字帶的高度；中日韓字形約 0.9 em，估計偏小）
+NARROW_EM = 0.4           # 半形英數：偏小的下限（比例字型裡最窄的 i、l 不算在內）
+SPACE_EM = 0.2            # 半形空白
+EDGE_PUNCT_EM = 0.5       # 行首、行尾的全形標點：字形只佔半格，墨跡量不到另一半
+ALONG_MISSING_MIN = 0.75  # 缺口 ≥ 0.75 em 才算「框外至少還有大半個字的原文」，准許沿文字方向跨過空白
+BAND_OVERSHOOT = 0.25     # 沿文字方向新找到的筆畫，所屬連通塊超出字帶 > 0.25 em 就不是同一行的字（框線、刻度、比字高的圖示）；
+                          # 同一行的字（含括號、下伸部）超出字帶不到四分之一個字高
+
+
+def src_width_em(src):
+    """src 最長那一行的估計寬度（em）。"""
+    best = 0.0
+    for line in src.replace('\r', '').split('\n'):
+        line = line.strip()
+        w = 0.0
+        for i, ch in enumerate(line):
+            wide = unicodedata.east_asian_width(ch) in ('W', 'F')
+            if ch.isspace() and ch != '　':
+                w += SPACE_EM
+            elif wide and i in (0, len(line) - 1) and unicodedata.category(ch).startswith('P'):
+                w += EDGE_PUNCT_EM
+            else:
+                w += WIDE_EM if wide else NARROW_EM
+        best = max(best, w)
+    return best
+
+
+def along_missing_em(text, box, src):
+    """框外還缺多少原文（em）：src 估計寬度 − 框裡實際看到「框裡這一行字」的寬度。"""
+    wx1, wy1, _, _ = text['win']
+    seg = text['text'][box[1] - wy1:box[3] - wy1, box[0] - wx1:box[2] - wx1]
+    cols = np.where(seg.any(axis=0))[0]
+    seen = float(cols[-1] + 1 - cols[0]) if len(cols) else 0.0
+    return src_width_em(src) - seen / max(1, text['em'])
+
+
+def overshoots(text, rect, only_text, band):
+    """rect（整張圖座標）裡的筆畫，有沒有哪個所屬的連通塊在垂直於文字的方向上超出字帶 band 太多（A120 類 2）。
+    only_text＝只看「框裡這一行字」的連通塊（不准跨空白時）；否則看 rect 裡所有字形像素的連通塊。"""
+    wx1, wy1, wx2, wy2 = text['win']
+    x1, y1, x2, y2 = max(rect[0], wx1), max(rect[1], wy1), min(rect[2], wx2), min(rect[3], wy2)
+    if x2 <= x1 or y2 <= y1:
+        return False
+    lab = text['labels'][y1 - wy1:y2 - wy1, x1 - wx1:x2 - wx1]
+    if only_text:
+        lab = lab[text['text'][y1 - wy1:y2 - wy1, x1 - wx1:x2 - wx1]]
+    limit = BAND_OVERSHOOT * text['em']
+    for c in np.unique(lab):
+        if c == 0:
+            continue
+        cy, ch = int(text['stats'][c][1]) + wy1, int(text['stats'][c][3])
+        if band[0] - cy > limit or cy + ch - band[1] > limit:
+            return True
+    return False
+
+
 def text_in(text, rect):
     """rect（整張圖座標）裡有沒有「框裡這一行字」的像素。"""
     wx1, wy1, wx2, wy2 = text['win']
@@ -861,6 +918,9 @@ def grow_erase(rgb, E, bg, fg, guard, W, H, max_grow, gap_limit, box=None, stric
     cut = [False, False, False, False]
     overrun = [False, False, False, False]
     limits = [gap_strict if s in strict else gap_limit for s in range(4)]
+    if text is not None and not text['cross']:
+        for s in text['along']:
+            limits[s] = gap_strict   # A120 類 2：不准跨空白時，沿文字方向和垂直方向一樣只補相連的那一截
     grown_sides = 0
 
     def core_strip(strip, s):
@@ -973,6 +1033,16 @@ def _grow_scan(rgb, E, start, last_ink, gap, cut, overrun, limits, strict, activ
             if text is not None and s in strict:
                 # A120 類 3：只有「框裡這一行字」（和框裡的字相連、或緊貼字帶的被切掉的一筆）的像素才算筆畫
                 inked = text_in(text, c)
+            elif text is not None and s in text['along']:
+                # A120 類 2：框外還缺原文（cross）才照舊跨過空白找筆畫；不然只補和框裡的字相連的那一截。
+                # 不論哪一種，新找到的筆畫所屬的連通塊超出字帶太多（框線、刻度、比字高的圖示）就停在上一個有筆畫的位置
+                inked = int(core.sum()) > 0 if text['cross'] else text_in(text, c)
+                if inked:
+                    band = (min(text['band'][0], last_ink[1]) if last_ink[1] < start[1] else text['band'][0],
+                            max(text['band'][1], last_ink[3]) if last_ink[3] > start[3] else text['band'][1])
+                    if overshoots(text, c, not text['cross'], band):
+                        active[s] = False
+                        continue
             else:
                 # strict 邊：筆畫邊緣的淡反鋸齒（字頂端那一列常只有淡色）也算這一行字，但零星一兩點雜訊不算
                 inked = int(core.sum()) > 0 or (s in strict and int(glyph.sum()) >= max(3, 0.05 * len(px)))
@@ -1345,6 +1415,8 @@ def plan_blocks(rgb, alpha, blocks, W, H):
                 # A120 類 2、3：新規則（只認「框裡這一行字」）重算擦除區；這次掃描自己設出的 cut 不採用
                 text = text_components(rgb, box, P, p['bg'], p['fg'], max_grow, gap_strict, max(3, int(round(0.3 * unit))))
                 if text is not None:
+                    text['along'] = along_sides
+                    text['cross'] = along_missing_em(text, box, b.get('src', '')) >= ALONG_MISSING_MIN
                     E, grown, _ = grow_erase(rgb, P, p['bg'], p['fg'], guard, W, H, max_grow, gap_limit, box,
                                              strict=strict, gap_strict=gap_strict, text=text)
             p['E'], p['grown'] = E, grown

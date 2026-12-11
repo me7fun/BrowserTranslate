@@ -958,8 +958,9 @@ test('真 renderer（A120 類 3 對照）：框偏下、「三」的上橫整個
   assert.ok(changedIn(before, after, CUT_STROKE_LABEL.box) > 20, '標籤換成譯文');
 });
 
-// 修訂 1-1（render-cut-skip.png，260×90，白底）：一行普通粗細的「なのに」（字形 [23,33,92,53]），最後一個字用一筆連到
-// 粗大的實心黑塊 [96,15,156,75]（比字帶上下各高出半個字以上、往右伸出框外）。框貼著字，src 就是這 3 個字。
+// 修訂 1-1（render-cut-skip.png，260×90，白底）：一行普通粗細的「なのに」（字形 [23,33,92,53]），最後一個字用一筆（2px）
+// 連到外擴框外面的粗大實心黑塊 [104,15,164,75]（比字帶上下各高出半個字以上）。框貼著字，src 就是這 3 個字。
+// 現行規則沿著那一筆走到黑塊、設 cut 而整塊跳過；新規則在那一筆就停（連通塊超出字帶）——拿掉保護探測時這則會失敗。
 const CUT_BOX = [22, 32, 93, 54];
 
 test('真 renderer（A120 修訂 1-1）：沿文字方向緊接著擦不掉的實心字形（cut）→ 照舊整塊跳過、外擴框一個像素都不變（新的擦字規則提早停也不影響這個決定）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
@@ -967,4 +968,37 @@ test('真 renderer（A120 修訂 1-1）：沿文字方向緊接著擦不掉的�
   assert.equal(out.stats.skipped, 1, JSON.stringify(out.stats));
   const pad = padOf(CUT_BOX);
   assert.equal(sameRegion(before, after, [CUT_BOX[0] - pad, CUT_BOX[1] - pad, CUT_BOX[2] + pad, CUT_BOX[3] + pad]), null);
+});
+
+// 類 2（render-along-gap.png，480×200，淺灰底）：
+// (a) 紅字一行「2031.7.4 > 受付終了」（日期 x 21–127、「>」x 144–157、「受付終了」x 174–274，y 21–46），只有「受付終了」有框；
+// (b) 2px 藍色圓角按鈕框線 [318,18,448,55]（左右框線 x 318–319、446–447），裡面的藍字離框線左右 15px，框貼著字；
+// (c) 標題「注目の新商品」（x 52–170）左邊 7px 有一個同色的折線小圖示（x 28–45、y 93–108）；
+// (d) 對照組：一行 10 個字「春の新作を順次入荷中」，框只包到前 7 個字（x 20–173），後 3 個字在 x 175–237。
+const ALONG_BLOCKS = [
+  { box: [173, 20, 276, 48], dir: 'h', src: '受付終了', dst: '截止' },
+  { box: [333, 26, 433, 47], dir: 'h', src: '店頭で受取', dst: '門市' },
+  { box: [51, 91, 172, 112], dir: 'h', src: '注目の新商品', dst: '新品' },
+  { box: [20, 149, 174, 171], dir: 'h', src: '春の新作を順次入荷中', dst: '春' },
+];
+
+test('真 renderer（A120 類 2）：框已經包住全部原文 → 擦字不沿著文字方向跨過空白：旁邊沒有框的日期與「>」、按鈕的左右框線、標題左邊的小圖示一個像素都不變；各塊照常換成譯文', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { before, after } = await renderFixture('render-along-gap.png', ALONG_BLOCKS);
+  assert.equal(sameRegion(before, after, [16, 14, 162, 52]), null, '(a) 日期與「>」被改了');
+  assert.equal(sameRegion(before, after, [316, 16, 322, 57]), null, '(b) 按鈕左框線被改了');
+  assert.equal(sameRegion(before, after, [444, 16, 450, 57]), null, '(b) 按鈕右框線被改了');
+  assert.equal(sameRegion(before, after, [24, 88, 48, 114]), null, '(c) 標題左邊的小圖示被改了');
+  for (const b of ALONG_BLOCKS) assert.ok(changedIn(before, after, b.box) > 20, `${b.src} 沒有換成譯文`);
+});
+
+test('真 renderer（A120 類 2 對照）：框真的太短（原文 10 個字、框只包到 7 個字）→ 照樣沿著字擦到底，框外後 3 個字不留深色像素', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { after } = await renderFixture('render-along-gap.png', ALONG_BLOCKS);
+  assert.equal(darkIn(after, [175, 149, 239, 171]), 0, '框外的後 3 個字沒擦乾淨');
+});
+
+test('真 renderer（A120 類 2，密集圖）：區塊標題左邊緊鄰的小圖示（沒有框）→ 擦字不跨過空白擦到圖示，圖示像素不變', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const out = await real().render(denseReq({ keep: DENSE_KEEP }));
+  const before = decodeRgbaPng(DENSE(), { rgbOk: true });
+  const after = decodeRgbaPng(decode(out), { rgbOk: true });
+  assert.equal(sameRegion(before, after, [10, 9, 38, 33]), null, '區塊標題左邊的圖示被改了');
 });
