@@ -67,7 +67,7 @@ function parseLatest(text) {
   if (!d || typeof d !== 'object' || Array.isArray(d)) throw new UpdateCheckError('UPDATE_BAD_RESPONSE', 502, 'GitHub 的回應看不懂');
   const version = versionFromTag(d.tag_name);
   if (!version) throw new UpdateCheckError('UPDATE_BAD_RESPONSE', 502, `GitHub 上最新一版的版本號看不懂：${clip(d.tag_name)}`);
-  const zipName = `imt-lite-${version}.zip`;
+  const zipName = `yakuru-${version}.zip`;
   let zipUrl = null;
   let sumsUrl = null;
   for (const a of Array.isArray(d.assets) ? d.assets : []) {
@@ -102,7 +102,7 @@ function fetchText(url, { get = https.get, timeoutMs = DEFAULT_TIMEOUT_MS, maxRe
     const go = (current, hop) => {
       if (!urlAllowed(current, 'api')) { finish(new UpdateCheckError('UPDATE_UNEXPECTED_HOST', 502, `網址的主機不在允許的清單裡：${clip(current)}`)); return; }
       try {
-        req = get(current, { headers: { 'User-Agent': 'imt-lite', Accept: 'application/vnd.github+json' } }, (res) => {
+        req = get(current, { headers: { 'User-Agent': 'yakuru', Accept: 'application/vnd.github+json' } }, (res) => {
           const code = res.statusCode;
           if (code >= 300 && code < 400) {
             res.resume();

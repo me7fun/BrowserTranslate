@@ -1,6 +1,6 @@
 'use strict';
 // 資料位置規則（data-dir.js；plans/imt-lite-dist-stage3.md「發佈後的目錄」）：
-// IMT_DATA_DIR（絕對路徑）→ 程式目錄有 release.json 用 %LOCALAPPDATA%\imt-lite\data → 都沒有照舊用程式目錄。
+// IMT_DATA_DIR（絕對路徑）→ 程式目錄有 release.json 用 %LOCALAPPDATA%\Yakuru\data → 都沒有照舊用程式目錄。
 // 案例表和系統匣（tray/ImtTray.cs，test/tray.test.js）共用 test/fixtures/data-dir-cases.json。
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -14,7 +14,7 @@ const { dataOptionsFromEnv, testOptionsFromEnv } = require('../server');
 const CASES = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'data-dir-cases.json'), 'utf8')).cases;
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-data-dir-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-data-dir-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 test('共用案例表：每一筆輸入得到表上的 dir 與 source', () => {
@@ -66,7 +66,7 @@ test('dataDirFromEnv：release.json 要是檔案才算（同名資料夾不算�
   assert.deepEqual(dataDirFromEnv({ programDir: prog, env }), { dir: prog, source: 'program' }, '資料夾不算');
   fs.rmdirSync(path.join(prog, RELEASE_MARKER));
   fs.writeFileSync(path.join(prog, RELEASE_MARKER), '{"version":"0.15.46"}');
-  assert.deepEqual(dataDirFromEnv({ programDir: prog, env }), { dir: 'C:\\Users\\demo\\AppData\\Local\\imt-lite\\data', source: 'release' });
+  assert.deepEqual(dataDirFromEnv({ programDir: prog, env }), { dir: 'C:\\Users\\demo\\AppData\\Local\\Yakuru\\data', source: 'release' });
   assert.deepEqual(dataDirFromEnv({ programDir: prog, env: { ...env, IMT_DATA_DIR: 'D:\\x' } }), { dir: 'D:\\x', source: 'env' });
 });
 

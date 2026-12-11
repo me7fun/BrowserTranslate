@@ -1,5 +1,5 @@
 @echo off
-rem imt-lite: double-click to uninstall. Runs uninstall.ps1 from this folder with PowerShell
+rem Yakuru: double-click to uninstall. Runs uninstall.ps1 from this folder with PowerShell
 rem (execution policy bypassed for this run only), passes every argument through unchanged,
 rem returns the exit code of uninstall.ps1. At the end: done with nothing to look at (0) closes
 rem the window after a 5 second countdown (any key closes it at once); a problem, or messages
@@ -9,7 +9,7 @@ rem returns 10 for "done, but read the messages"; 10 waits and is handed on as 0
 rem timeout is called by its full path (a Unix timeout from Git may come first on PATH);
 rem when input is redirected it fails at once, and 2>nul keeps that quiet.
 rem Works both in the folder unpacked from the zip and in the installed copy
-rem under LOCALAPPDATA\imt-lite\app\versions\(version), which uninstall.ps1 deletes
+rem under LOCALAPPDATA\Yakuru\app\versions\(version), which uninstall.ps1 deletes
 rem together with this file. So:
 rem (1) Leave this folder first, or it cannot be deleted. The cd comes before setlocal,
 rem     because leaving the script goes back to the folder that was current at setlocal.

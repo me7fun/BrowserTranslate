@@ -1,7 +1,7 @@
 'use strict';
 // 資料位置規則（config.json 與翻譯快取 cache\ 放哪裡；plans/imt-lite-dist-stage3.md「發佈後的目錄」）：
 //   1. 環境變數 IMT_DATA_DIR 是絕對路徑 → 用它（照原樣，不改斜線、不去結尾斜線；開發時用來模擬公開版）
-//   2. 程式目錄裡有 release.json（只有 Release zip 裡才有的檔案）→ %LOCALAPPDATA%\imt-lite\data
+//   2. 程式目錄裡有 release.json（只有 Release zip 裡才有的檔案）→ %LOCALAPPDATA%\Yakuru\data
 //      （沒有 LOCALAPPDATA 時退回程式目錄，source 標成 release-no-localappdata）
 //   3. 都沒有（git clone 的開發環境）→ 程式目錄，和以前一樣
 // 伺服器的測試模式（IMT_TEST_MODE=1 的 IMT_TEST_CONFIG／IMT_TEST_CACHE）比這裡優先，由 server.js 的 startupPaths 疊上去。
@@ -44,7 +44,7 @@ function resolveDataDir({ programDir, envDataDir, releaseExists, localAppData })
   if (isAbsoluteDataDir(envDataDir)) return { dir: envDataDir, source: 'env' };
   if (releaseExists === true) {
     if (typeof localAppData === 'string' && localAppData !== '') {
-      return { dir: `${localAppData.replace(/[\\/]+$/, '')}\\imt-lite\\data`, source: 'release' };
+      return { dir: `${localAppData.replace(/[\\/]+$/, '')}\\Yakuru\\data`, source: 'release' };
     }
     return { dir: programDir, source: 'release-no-localappdata' };
   }

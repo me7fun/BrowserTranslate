@@ -1,4 +1,4 @@
-﻿// imt-lite 系統匣啟動器的核心（plans/imt-lite-distribution.md 階段 1）。由 imt-tray.ps1 以 Add-Type 編譯載入。
+﻿// Yakuru 系統匣啟動器的核心（plans/imt-lite-distribution.md 階段 1）。由 imt-tray.ps1 以 Add-Type 編譯載入。
 // Windows PowerShell 5.1 的 Add-Type 用 C# 5：不能用字串內插、?.、=> 成員。
 //
 // - Logic：純函式（狀態判斷、自動重啟上限），test/tray.test.js 直接呼叫。
@@ -46,7 +46,7 @@ namespace ImtTray
 
         // ---- 資料位置（config.json 與快取放哪裡）：和 imt-lite/data-dir.js 同一條規則，兩份用同一張案例表測
         // （test/fixtures/data-dir-cases.json；改規則時兩邊與案例表一起改）----
-        // 1. IMT_DATA_DIR 是絕對路徑 → 照原樣用；2. 程式目錄有 release.json → %LOCALAPPDATA%\imt-lite\data（沒有 LOCALAPPDATA → 程式目錄）；
+        // 1. IMT_DATA_DIR 是絕對路徑 → 照原樣用；2. 程式目錄有 release.json → %LOCALAPPDATA%\Yakuru\data（沒有 LOCALAPPDATA → 程式目錄）；
         // 3. 都沒有（git clone 的開發環境）→ 程式目錄
         // 「絕對路徑」只認磁碟代號＋斜線（C:\、C:/）與網路路徑（\\主機、//主機）；C:data、\data 不算（Path.IsPathRooted 會算，所以不用它）。
         // 另外不認 \\?\、\\.\ 前綴（PowerShell 5.1 的 .NET 會丟例外）與某一段名稱以 . 或空白結尾的路徑（.NET 會正規化掉、Node 不會）；
@@ -84,7 +84,7 @@ namespace ImtTray
                 if (!string.IsNullOrEmpty(localAppData))
                 {
                     source = "release";
-                    return localAppData.TrimEnd('\\', '/') + "\\imt-lite\\data";
+                    return localAppData.TrimEnd('\\', '/') + "\\Yakuru\\data";
                 }
                 source = "release-no-localappdata";
                 return programDir;
@@ -131,9 +131,9 @@ namespace ImtTray
         // 公開版（有 release.json）：版本資料夾每次更新都換，所以 mutex 與紀錄檔名用固定字串；
         //   開機啟動指向版本資料夾外面的固定入口 app\launch.vbs（launcher；更新後才不會指到舊資料夾）。
         //   沒有 launch.vbs（解開 zip 直接跑 tray\imt-tray.vbs）時退回 git clone 的指令寫法，名稱照樣用固定的。
-        public const string ReleaseMutexName = "Local\\imt-lite-tray-release";
+        public const string ReleaseMutexName = "Local\\yakuru-tray-release";
         public const string ReleaseLogFileName = "server-release.log";
-        public const string ReleaseRunName = "imt-lite-tray";
+        public const string ReleaseRunName = "yakuru-tray";
 
         // 程式目錄轉小寫後 UTF-8 的 SHA1 前 6 個位元組（12 個十六進位字）
         public static string DirHash(string serverDir)
@@ -161,9 +161,9 @@ namespace ImtTray
                 return id;
             }
             string hash = DirHash(serverDir);
-            id.MutexName = "Local\\imt-lite-tray-" + hash;
+            id.MutexName = "Local\\yakuru-tray-" + hash;
             id.LogFileName = "server-" + hash + ".log";
-            id.RunName = "imt-lite-tray-" + hash;
+            id.RunName = "yakuru-tray-" + hash;
             id.RunCommand = fallbackCmd;
             return id;
         }
@@ -216,7 +216,7 @@ namespace ImtTray
     {
         public bool Release;          // 程式目錄有 release.json（公開版）
         public string MutexName;      // 單一實例的具名 mutex
-        public string LogFileName;    // %LOCALAPPDATA%\imt-lite\logs\ 底下的伺服器紀錄檔名
+        public string LogFileName;    // %LOCALAPPDATA%\Yakuru\logs\ 底下的伺服器紀錄檔名
         public string RunName;        // HKCU\…\Run 的值名稱
         public string RunCommand;     // HKCU\…\Run 的值（開機時執行的指令）
     }
@@ -288,7 +288,7 @@ namespace ImtTray
         }
 
         // ---- 設定（每次用時重讀：第一次啟動時 config.json 由伺服器建立；使用者可能改 port）----
-        // 位置照資料位置規則（Logic.ConfigPathFor）：公開版在 %LOCALAPPDATA%\imt-lite\data，開發環境在程式目錄
+        // 位置照資料位置規則（Logic.ConfigPathFor）：公開版在 %LOCALAPPDATA%\Yakuru\data，開發環境在程式目錄
         Dictionary<string, object> ReadConfig()
         {
             try
@@ -806,7 +806,7 @@ namespace ImtTray
     // =====================================================================
     // 檢查更新與更新（plans/imt-lite-dist-stage3.md 3d；更新流程的十點見 plans/imt-lite-distribution.md 階段 3，第 9 點以 3d 的「啟動器交接」為準）
     // =====================================================================
-    // 公開版的目錄：%LOCALAPPDATA%\imt-lite\app\{ launch.vbs, current.json, update.lock, update.json, versions\<dir>\ }
+    // 公開版的目錄：%LOCALAPPDATA%\Yakuru\app\{ launch.vbs, current.json, update.lock, update.json, versions\<dir>\ }
     // 交易紀錄 update.json 的階段（每進一步先改紀錄再動手；先寫暫存檔再改名）：
     //   staged（新版已放好、照 release.json 核對完整）→ switching（舊版伺服器已停並確認子行程都不在、正在改 current.json 與交接啟動器）
     //   → verifying（新版的啟動器已接手、新版伺服器啟動中）→ committed｜rolledback；
@@ -919,7 +919,7 @@ namespace ImtTray
             if (v == null) throw new UpdateError("UPDATE_BAD_RESPONSE", "GitHub 上最新一版的版本號看不懂：" + Clip(tag as string));
             ReleaseInfo info = new ReleaseInfo();
             info.Version = v;
-            info.ZipName = "imt-lite-" + v + ".zip";
+            info.ZipName = "yakuru-" + v + ".zip";
             object assets;
             d.TryGetValue("assets", out assets);
             System.Collections.IEnumerable list = assets as System.Collections.IEnumerable;
@@ -1368,7 +1368,7 @@ namespace ImtTray
 
     public class UpdatePaths
     {
-        public string App;       // %LOCALAPPDATA%\imt-lite\app
+        public string App;       // %LOCALAPPDATA%\Yakuru\app
         public string Versions;
         public string Current;   // current.json
         public string Lock;      // update.lock
@@ -1526,7 +1526,7 @@ namespace ImtTray
                 if (Test) req.Proxy = null;
                 req.Timeout = TimeoutMs;
                 req.ReadWriteTimeout = TimeoutMs;
-                req.UserAgent = "imt-lite-tray";
+                req.UserAgent = "yakuru-tray";
                 if (kind == "api") req.Accept = "application/vnd.github+json";
                 HttpWebResponse res;
                 try { res = (HttpWebResponse)req.GetResponse(); }
@@ -1583,10 +1583,10 @@ namespace ImtTray
     // 選單與氣泡提示的文字（中文；測試與回報照這裡列）。不放通行碼與設定值
     public static class UpdateText
     {
-        public const string Title = "imt-lite";
-        public const string TitleUpdated = "imt-lite 已更新";
-        public const string TitleFailed = "imt-lite 更新失敗";
-        public const string TitleNotRecovered = "imt-lite 更新失敗，而且沒能回復";
+        public const string Title = "Yakuru";
+        public const string TitleUpdated = "Yakuru 已更新";
+        public const string TitleFailed = "Yakuru 更新失敗";
+        public const string TitleNotRecovered = "Yakuru 更新失敗，而且沒能回復";
         public const string MenuCheck = "檢查更新";
         public const string MenuChecking = "檢查更新中…";
         public static string MenuUpdateTo(string v) { return "更新到 " + v; }
@@ -1601,7 +1601,7 @@ namespace ImtTray
         public const string Pending = "上一次的更新還沒收尾，這次先不更新；請結束圖示再重新開啟，它會先把上一次的更新處理完。";
         public const string ExternalServer = "連接埠被另一個伺服器（不是這個圖示啟動的）占用，沒辦法確認新版能不能正常啟動；請先關掉它";
         public static string UpToDate(string cur) { return "已經是最新版（" + (cur ?? "版本不明") + "）。"; }
-        public static string Available(string v) { return "有新版 " + v + "：在右下角的 imt-lite 圖示選單選「" + MenuUpdateTo(v) + "」。"; }
+        public static string Available(string v) { return "有新版 " + v + "：在右下角的 Yakuru 圖示選單選「" + MenuUpdateTo(v) + "」。"; }
         public static string GitAvailable(string v) { return "有新版 " + v + "：這份是用 git clone 安裝的，請在專案資料夾執行 git pull 更新，再重新啟動伺服器。"; }
         public static string ZipAvailable(string v) { return "有新版 " + v + "：這份不是用安裝腳本裝的，請下載新版的 zip，執行裡面的 install.ps1。"; }
         public static string CheckFailed(string reason) { return "檢查更新失敗：" + reason; }
@@ -1618,7 +1618,7 @@ namespace ImtTray
         }
         public static string Committed(string v) { return "已更新到 " + v + "。"; }
         public static string RolledBack(string from, string reason) { return "更新失敗，已回到 " + from + (string.IsNullOrEmpty(reason) ? "" : "（" + reason + "）") + "。"; }
-        public static string NotRecovered(string reason) { return "更新失敗，而且沒能回復：" + reason + "。請按右鍵選「看紀錄」查看原因；或結束圖示後從開始功能表重新開啟 imt-lite，它會照紀錄再回復一次。"; }
+        public static string NotRecovered(string reason) { return "更新失敗，而且沒能回復：" + reason + "。請按右鍵選「看紀錄」查看原因；或結束圖示後從開始功能表重新開啟 Yakuru，它會照紀錄再回復一次。"; }
         public static string Aborted(string reason) { return "更新沒有進行：" + reason + "。目前的版本照常使用。"; }
         public static string NeedsRestore(string from, string backup)
         {
@@ -1674,11 +1674,11 @@ namespace ImtTray
         public Action<VersionRef> SyncRegistration;
         public int RegisterTimeoutMs = 60000;    // register.ps1 的上限：逾時結束它（只結束本體）並等它確實結束才返回
         // 測試開關：ForSupervisor 帶了測試來源（-UpdateTest）時是 true。測試模式下 register.ps1 只在明確給了暫存的開始功能表位置
-        // （RegisterStartMenuDir，不可以是真的開始功能表）與登錄路徑（RegisterUninstallKey，要在 HKCU:\Software\imt-lite-test-… 底下）時才執行
+        // （RegisterStartMenuDir，不可以是真的開始功能表）與登錄路徑（RegisterUninstallKey，要在 HKCU:\Software\yakuru-test-… 底下）時才執行
         public bool TestMode;
         public string RegisterStartMenuDir;      // 只給測試用：register.ps1 的 -StartMenuDir（沒給＝不帶，register.ps1 用真的「程式集」）
         public string RegisterUninstallKey;      // 只給測試用：register.ps1 的 -UninstallKey（沒給＝不帶，register.ps1 用真的解除安裝登記）
-        public const string TestKeyPrefix = "HKCU:\\Software\\imt-lite-test-";
+        public const string TestKeyPrefix = "HKCU:\\Software\\yakuru-test-";
         // 更新成功而且新版附的腳本版本和更新前不同時開設定頁（plans/imt-lite-version-split.md 包 4；只有 Updater.Forward 在 Finalize 返回後呼叫）：
         // ServerHealthy＝伺服器現在有沒有回應（只看狀態，不啟動任何東西；null＝沒辦法確認 → 不開）；
         // OpenSettings＝開設定頁（參數＝新版的腳本版本；null＝不開：git clone 的圖示、模擬的啟動器）；
@@ -2456,7 +2456,7 @@ namespace ImtTray
     // imt-tray.ps1 用的介面層：背景執行、狀態快照（介面每秒讀）、氣泡提示佇列、-ApplyStaged 的通知
     public class UpdateController
     {
-        public const string ApplyEventName = "Local\\imt-lite-tray-release-apply";
+        public const string ApplyEventName = "Local\\yakuru-tray-release-apply";
 
         readonly Supervisor sup;
         readonly bool isRelease;

@@ -1,16 +1,16 @@
-﻿# imt-lite 安裝腳本（plans/imt-lite-dist-stage3.md 3b）。放在 Release zip 的根目錄：解開 zip 後執行
+﻿# Yakuru 安裝腳本（plans/imt-lite-dist-stage3.md 3b）。放在 Release zip 的根目錄：解開 zip 後執行
 #   powershell -ExecutionPolicy Bypass -File install.ps1 [-ImportFrom <舊的 imt-lite 資料夾>] [-NoStart] [-Autostart]
 #
-# 裝到 %LOCALAPPDATA%\imt-lite\app\（不需要系統管理員權限、不改 PATH）。登錄只寫目前使用者（HKCU）的兩個位置：
-#   第一次安裝時的解除安裝登記 HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\imt-lite（出現在 Windows「設定 → 應用程式」），
-#   與 -Autostart 時的開機啟動項 HKCU\Software\Microsoft\Windows\CurrentVersion\Run 的 imt-lite-tray。
+# 裝到 %LOCALAPPDATA%\Yakuru\app\（不需要系統管理員權限、不改 PATH）。登錄只寫目前使用者（HKCU）的兩個位置：
+#   第一次安裝時的解除安裝登記 HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Yakuru（出現在 Windows「設定 → 應用程式」），
+#   與 -Autostart 時的開機啟動項 HKCU\Software\Microsoft\Windows\CurrentVersion\Run 的 yakuru-tray。
 #   versions\<版本>\  這個 zip 的內容（先放 versions\.staging-<隨機>\、照 release.json 的清單核對完整才改名；不原地覆蓋任何已存在的資料夾）
 #   launch.vbs        固定入口（捷徑、開機啟動都指向它）；current.json 最後才寫（{ version, dir }）
-#   uninstall.cmd、uninstall.ps1  固定移除入口（versions\<版本>\ 的 uninstall.cmd、uninstall-entry.ps1；開始功能表的「移除 imt-lite」與登記都指向它）
+#   uninstall.cmd、uninstall.ps1  固定移除入口（versions\<版本>\ 的 uninstall.cmd、uninstall-entry.ps1；開始功能表的「移除 Yakuru」與登記都指向它）
 #   node\             電腦上沒有夠新的 Node 時才下載官方免安裝版（寫死版本與 SHA-256，雜湊不符就停、不安裝）
 #   update.lock       整個安裝過程都拿著（拿不到＝另一個安裝、移除或更新在跑 → 停下、不動任何檔）
-# 第一次安裝裝好後執行裝好的那一版的 register.ps1（plans/imt-lite-startmenu-register.md）：放固定移除入口、建開始功能表的 imt-lite 資料夾
-#   （imt-lite.lnk 啟動、移除 imt-lite.lnk）、刪舊版的單一捷徑、寫上面的解除安裝登記；失敗只提示，不算安裝失敗。
+# 第一次安裝裝好後執行裝好的那一版的 register.ps1（plans/imt-lite-startmenu-register.md）：放固定移除入口、建開始功能表的 Yakuru 資料夾
+#   （Yakuru.lnk 啟動、移除 Yakuru.lnk）、刪舊版的單一捷徑、寫上面的解除安裝登記；失敗只提示，不算安裝失敗。
 # 已經安裝過（有 current.json；plans/imt-lite-dist-stage3.md 3b 第 4 點、3d）：不自己切換。新的那份一樣先放暫存、核對完整，
 #   改名成 versions\<版本>\（同一版的修復放 versions\<版本>-<時間戳>\），寫交易紀錄 update.json（staged，來源標成 install），
 #   放掉鎖，然後叫系統匣套用（launch.vbs -ApplyStaged：圖示沒在跑就啟動它；已經在跑就由新開的那一個通知它）——
@@ -19,8 +19,8 @@
 #   -NoStart：不啟動任何東西，只通知已經在跑的圖示；圖示沒在跑時，下次開啟圖示會先套用。
 #   上一次的更新還沒收尾（update.json 停在 switching／verifying／rollback-needs-restore）：不放新版，請先開圖示讓它處理完。
 #   目前裝著的那一版的 release.json 沒有 updater 欄位（那一版的圖示不會套用 staged）：不放新版、不動任何檔，請先移除再安裝（結束代碼 3）。
-# -ImportFrom：把舊資料夾（git clone 的 imt-lite）的 config.json 與 cache\ 複製到資料位置（%LOCALAPPDATA%\imt-lite\data\；已經有的檔不覆蓋）。
-# -NodeZip：用已經下載好的 Node zip（離線安裝；一樣驗寫死的 SHA-256）。-StartMenuDir：開始功能表的 imt-lite 資料夾建在哪個資料夾底下
+# -ImportFrom：把舊資料夾（git clone 的 imt-lite）的 config.json 與 cache\ 複製到資料位置（%LOCALAPPDATA%\Yakuru\data\；已經有的檔不覆蓋）。
+# -NodeZip：用已經下載好的 Node zip（離線安裝；一樣驗寫死的 SHA-256）。-StartMenuDir：開始功能表的 Yakuru 資料夾建在哪個資料夾底下
 #   （預設開始功能表的「程式集」）。-UninstallKey：解除安裝登記的登錄位置（測試用，預設上面那個 HKCU 位置）。
 # 結束代碼：0＝完成（第一次安裝裝好、或已安裝時新版放好並交給系統匣）、1＝失敗（沒有裝上）、2＝拿不到更新鎖或上一次的更新還沒收尾、
 #   3＝目前安裝的版本不支援直接更新（要先移除）。
@@ -33,7 +33,7 @@ param(
   [switch]$Autostart,
   [string]$NodeZip,
   [string]$StartMenuDir,
-  [string]$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\imt-lite'
+  [string]$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Yakuru'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,16 +45,16 @@ $NodeSha256 = '97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc'
 $NodeInnerDir = 'node-v24.24.0-win-x64'
 $MinNodeMajor = 24
 
-$DefaultUninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\imt-lite'   # 和 register.ps1、uninstall.ps1 相同
+$DefaultUninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Yakuru'   # 和 register.ps1、uninstall.ps1 相同
 $RunKeyPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-$RunName = 'imt-lite-tray'   # 和 tray\ImtTray.cs 的 Logic.ReleaseRunName 相同（系統匣選單的「開機自動啟動」開關同一個值）
+$RunName = 'yakuru-tray'   # 和 tray\ImtTray.cs 的 Logic.ReleaseRunName 相同（系統匣選單的「開機自動啟動」開關同一個值）
 
 function Get-InstallMessage([string]$Key) {
   switch ($Key) {
-    'LockBusy' { return '另一個 imt-lite 的安裝、移除或更新正在進行，請等它結束再試一次。' }
-    'UpdatePending' { return '上一次的更新還沒收尾：請先開啟 imt-lite 圖示（開始功能表的 imt-lite），讓它把上一次的更新處理完，再執行一次安裝。' }
-    'Staged' { return '已經放好新版，交給右下角的 imt-lite 圖示套用：它會停止伺服器、換成新版、確認正常；不正常會自動回到原本的版本。結果會顯示在圖示的通知。' }
-    'StagedNoStart' { return '已經放好新版（-NoStart：沒有啟動任何東西）。圖示已經在跑就會馬上套用；沒在跑的話，下次開啟 imt-lite 圖示時套用。' }
+    'LockBusy' { return '另一個 Yakuru 的安裝、移除或更新正在進行，請等它結束再試一次。' }
+    'UpdatePending' { return '上一次的更新還沒收尾：請先開啟 Yakuru 圖示（開始功能表的 Yakuru），讓它把上一次的更新處理完，再執行一次安裝。' }
+    'Staged' { return '已經放好新版，交給右下角的 Yakuru 圖示套用：它會停止伺服器、換成新版、確認正常；不正常會自動回到原本的版本。結果會顯示在圖示的通知。' }
+    'StagedNoStart' { return '已經放好新版（-NoStart：沒有啟動任何東西）。圖示已經在跑就會馬上套用；沒在跑的話，下次開啟 Yakuru 圖示時套用。' }
     'BrokenCurrent' { return '安裝資料不完整（current.json 讀不懂）：請先執行 uninstall.ps1 移除，再重新安裝。' }
     'NoUpdater' { return '目前安裝的版本不支援直接更新：請先執行 uninstall.ps1 移除（設定與可選元件可以保留），再執行這一份的 install.ps1 安裝。' }
   }
@@ -166,7 +166,7 @@ function Test-AbsoluteDataDir([string]$P) {
 function Resolve-DataDir([string]$ProgramDir, [string]$EnvDataDir, [bool]$ReleaseExists, [string]$LocalAppData) {
   if (Test-AbsoluteDataDir $EnvDataDir) { return [pscustomobject]@{ dir = $EnvDataDir; source = 'env' } }
   if ($ReleaseExists) {
-    if (-not [string]::IsNullOrEmpty($LocalAppData)) { return [pscustomobject]@{ dir = ($LocalAppData -replace '[\\/]+$', '') + '\imt-lite\data'; source = 'release' } }
+    if (-not [string]::IsNullOrEmpty($LocalAppData)) { return [pscustomobject]@{ dir = ($LocalAppData -replace '[\\/]+$', '') + '\Yakuru\data'; source = 'release' } }
     return [pscustomobject]@{ dir = $ProgramDir; source = 'release-no-localappdata' }
   }
   return [pscustomobject]@{ dir = $ProgramDir; source = 'program' }
@@ -303,14 +303,14 @@ $DefaultStartStaged = {
     return
   }
   $ev = $null
-  if ([System.Threading.EventWaitHandle]::TryOpenExisting('Local\imt-lite-tray-release-apply', [ref]$ev)) { [void]$ev.Set(); $ev.Dispose() }
+  if ([System.Threading.EventWaitHandle]::TryOpenExisting('Local\yakuru-tray-release-apply', [ref]$ev)) { [void]$ev.Set(); $ev.Dispose() }
 }
 
 function Get-AutostartEntry([string]$LaunchVbs) {
   return [pscustomobject]@{ Name = $RunName; Command = 'wscript.exe "' + $LaunchVbs + '"' }
 }
 
-# 第一次安裝：執行裝好的那一版的 register.ps1（固定移除入口、開始功能表的 imt-lite 資料夾、解除安裝登記）。
+# 第一次安裝：執行裝好的那一版的 register.ps1（固定移除入口、開始功能表的 Yakuru 資料夾、解除安裝登記）。
 # 用呼叫運算子執行那個檔、帶具名參數（不點來源：它有自己的參數區塊）；它只用 Write-Host 印訊息，結束代碼在 $LASTEXITCODE
 function Invoke-RegisterScript([string]$VersionPath, $Paths, [string]$VersionDir, [string]$Version, [string]$StartMenuDir, [string]$UninstallKey) {
   $reg = Join-Path $VersionPath 'register.ps1'
@@ -382,14 +382,14 @@ function Start-Installed {
   param($Paths, [string]$DataDir, [scriptblock]$StartTray = $DefaultStartTray, [scriptblock]$OpenUrl = $DefaultOpenUrl, [int]$MaxWaitSec = 60)
   & $StartTray $Paths.Launch
   $port = Get-ConfiguredPort $DataDir
-  Say "已啟動 imt-lite 的系統匣圖示，等伺服器啟動（連接埠 $port）…"
+  Say "已啟動 Yakuru 的系統匣圖示，等伺服器啟動（連接埠 $port）…"
   $ok = $false
   for ($i = 0; $i -lt $MaxWaitSec -and -not $ok; $i++) {
     Start-Sleep -Seconds 1
     $ok = Test-ServerUp $port $DataDir
   }
   if ($ok) { & $OpenUrl "http://127.0.0.1:$port/settings" }
-  else { Say-Warn '伺服器 60 秒內沒有回應：請看右下角的 imt-lite 圖示（右鍵 →「看紀錄」）。' }
+  else { Say-Warn '伺服器 60 秒內沒有回應：請看右下角的 Yakuru 圖示（右鍵 →「看紀錄」）。' }
 }
 
 # ---- 主流程：回結束代碼 ----
@@ -399,7 +399,7 @@ function Invoke-Install {
 
   # 1. 只讀的檢查（任何一項不過：什麼都不建）
   if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) { Say '找不到 LOCALAPPDATA 環境變數，無法決定安裝位置。'; return 1 }
-  $paths = Get-InstallPaths (Join-Path $env:LOCALAPPDATA 'imt-lite')
+  $paths = Get-InstallPaths (Join-Path $env:LOCALAPPDATA 'Yakuru')
   try {
     $manifest = Read-ReleaseManifest $SourceDir
     $bad = @(Test-ReleaseFiles $SourceDir $manifest)
@@ -480,7 +480,7 @@ function Invoke-Install {
       [IO.File]::Copy((Join-Path $final 'launch.vbs'), $tmp)
       Move-FileReplace $tmp $paths.Launch
       Write-FileAtomic $paths.Current ('{ "version": "' + $manifest.Version + '", "dir": "' + $dirName + '" }' + "`n")
-      Say "已安裝 imt-lite $($manifest.Version)"
+      Say "已安裝 Yakuru $($manifest.Version)"
       if ($OnPhase) { & $OnPhase 'installed' }   # 測試用：停在這裡時鎖還拿著
     }
 
@@ -493,8 +493,8 @@ function Invoke-Install {
     if ($null -eq $from) {
       try {
         $rc = Invoke-RegisterScript $final $paths $dirName $manifest.Version $StartMenuDir $UninstallKey
-        if ($rc -ne 0) { Say-Warn '開始功能表的捷徑或「設定 → 應用程式」的登記沒有全部做好（見上面的訊息）；imt-lite 本身已經裝好。' }
-      } catch { Say-Warn ('建立開始功能表的捷徑與登記失敗（imt-lite 本身已經裝好）：' + $_.Exception.Message) }
+        if ($rc -ne 0) { Say-Warn '開始功能表的捷徑或「設定 → 應用程式」的登記沒有全部做好（見上面的訊息）；Yakuru 本身已經裝好。' }
+      } catch { Say-Warn ('建立開始功能表的捷徑與登記失敗（Yakuru 本身已經裝好）：' + $_.Exception.Message) }
     }
     if ($Autostart) {
       try {
@@ -513,7 +513,7 @@ function Invoke-Install {
 
   # 7'. 已經安裝：放掉鎖之後叫系統匣套用（之後全部走系統匣的更新交易）
   if ($staged) {
-    try { & $StartStaged $paths.Launch ([bool]$NoStart) } catch { Say-Warn ('叫 imt-lite 圖示套用時出錯（下次開啟圖示時會套用）：' + $_.Exception.Message) }
+    try { & $StartStaged $paths.Launch ([bool]$NoStart) } catch { Say-Warn ('叫 Yakuru 圖示套用時出錯（下次開啟圖示時會套用）：' + $_.Exception.Message) }
     Say (Get-InstallMessage $(if ($NoStart) { 'StagedNoStart' } else { 'Staged' }))
     return 0
   }

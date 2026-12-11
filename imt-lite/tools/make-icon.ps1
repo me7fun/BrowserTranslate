@@ -1,4 +1,4 @@
-﻿# 產生 imt-lite 的圖示檔（plans/yakuru-rename.md「圖示」）。開發用工具，不進 Release 的 zip；產生的檔要 commit 進 git：
+﻿# 產生 Yakuru 的圖示檔（plans/yakuru-rename.md「圖示」）。開發用工具，不進 Release 的 zip；產生的檔要 commit 進 git：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\make-icon.ps1 [-OutDir <資料夾>] [-SmallStyle A|B]
 # 輸出（預設 imt-lite\assets\）：
 #   yakuru.ico：16、20、24、32、40、48、64、256 八個尺寸（256 用 PNG 壓縮格，其他是 32 位元含透明度的點陣格）

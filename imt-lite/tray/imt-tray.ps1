@@ -1,4 +1,4 @@
-﻿# imt-lite 系統匣圖示（plans/imt-lite-distribution.md 階段 1）。只用 Windows 內建元件，不安裝任何東西。
+﻿# Yakuru 系統匣圖示（plans/imt-lite-distribution.md 階段 1）。只用 Windows 內建元件，不安裝任何東西。
 # 用 imt-tray.vbs 以隱藏視窗啟動；-ServerDir 指定要跑哪個 imt-lite 資料夾（預設本檔的上一層；worktree 驗收用）。
 # 啟動器是伺服器的父行程：開圖示就啟動伺服器；結束圖示會先優雅關閉伺服器。
 # 公開版（plans/imt-lite-dist-stage3.md 3b）由 app\launch.vbs 帶 -Node（安裝腳本下載的 app\node\node.exe，有才帶）與 -Launcher（launch.vbs 自己）啟動。
@@ -50,12 +50,12 @@ if (-not $inst.TryAcquire($(if ($ResumeUpdate) { 5000 } else { 0 }))) {
 $pathNode = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
 $nodeExe = [ImtTray.Logic]::PickNode($Node, [bool]($Node -and (Test-Path -LiteralPath $Node -PathType Leaf)), $pathNode)
 if (-not $nodeExe) {
-  [System.Windows.Forms.MessageBox]::Show('找不到 node.exe（Node.js）。請先安裝 Node.js，再開一次 imt-lite 圖示。', 'imt-lite') | Out-Null
+  [System.Windows.Forms.MessageBox]::Show('找不到 node.exe（Node.js）。請先安裝 Node.js，再開一次 Yakuru 圖示。', 'Yakuru') | Out-Null
   $inst.Dispose()
   exit 1
 }
 
-$logDir = Join-Path $env:LOCALAPPDATA 'imt-lite\logs'
+$logDir = Join-Path $env:LOCALAPPDATA 'Yakuru\logs'
 $logPath = Join-Path $logDir $id.LogFileName
 $sup = New-Object ImtTray.Supervisor($nodeExe, $ServerDir, $logPath)
 # 程式（發佈）版本與瀏覽器腳本版本各自獨立（plans/imt-lite-version-split.md 包 3）：檢查更新只比程式版本；選單兩個都列
@@ -109,9 +109,9 @@ function Invoke-Background([scriptblock]$action) {
 # ---- 選單 ----
 $notify = New-Object System.Windows.Forms.NotifyIcon
 $notify.Icon = $icons.Stopped
-$notify.Text = 'imt-lite'
+$notify.Text = 'Yakuru'
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-$miStatus = $menu.Items.Add('imt-lite')
+$miStatus = $menu.Items.Add('Yakuru')
 $miStatus.Enabled = $false
 $miDetail = $menu.Items.Add('')
 $miDetail.Enabled = $false
@@ -154,10 +154,10 @@ $miLog.add_Click({ if (Test-Path -LiteralPath $logPath) { Start-Process notepad.
 $miTail.add_Click({
   $t = $sup.Snap().Tail
   $last = if ($t.Length -gt 20) { $t[($t.Length - 20)..($t.Length - 1)] } else { $t }
-  [System.Windows.Forms.MessageBox]::Show(($last -join "`r`n"), 'imt-lite：最後 20 行紀錄') | Out-Null
+  [System.Windows.Forms.MessageBox]::Show(($last -join "`r`n"), 'Yakuru：最後 20 行紀錄') | Out-Null
 })
 $miAuto.add_Click({
-  try { Set-Autostart (-not (Get-Autostart)) } catch { [System.Windows.Forms.MessageBox]::Show('無法變更開機自動啟動：' + $_.Exception.Message, 'imt-lite') | Out-Null }
+  try { Set-Autostart (-not (Get-Autostart)) } catch { [System.Windows.Forms.MessageBox]::Show('無法變更開機自動啟動：' + $_.Exception.Message, 'Yakuru') | Out-Null }
   $miAuto.Checked = Get-Autostart
 })
 $notify.add_MouseDoubleClick({ $miSettings.PerformClick() })
@@ -167,13 +167,13 @@ $miUpdate.add_Click({
   $v = $upd.UpdateVersion
   if (-not $v) { return }
   $q = "要更新到 $v 嗎？`r`n`r`n會先停止伺服器（進行中的翻譯會中斷）、換成新版並確認正常；不正常會自動回到 " + $upd.CurrentVersion + '。'
-  if ([System.Windows.Forms.MessageBox]::Show($q, 'imt-lite：更新', 'OKCancel', 'Question') -eq 'OK') { [void]$upd.BeginUpdate() }
+  if ([System.Windows.Forms.MessageBox]::Show($q, 'Yakuru：更新', 'OKCancel', 'Question') -eq 'OK') { [void]$upd.BeginUpdate() }
 })
 $miRestore.add_Click({
   $from = $upd.NeedsRestoreFrom
   if (-not $from) { return }
   $q = "要還原更新前的設定並啟動 $from 嗎？`r`n`r`n更新之後改的設定會不見（現在的設定會另存一份 config.after-update-….json）。"
-  if ([System.Windows.Forms.MessageBox]::Show($q, 'imt-lite：還原設定', 'YesNo', 'Warning') -eq 'Yes') { [void]$upd.BeginRestore() }
+  if ([System.Windows.Forms.MessageBox]::Show($q, 'Yakuru：還原設定', 'YesNo', 'Warning') -eq 'Yes') { [void]$upd.BeginRestore() }
 })
 
 $script:lastSerial = 0
@@ -184,7 +184,7 @@ function Update-Ui {
     $script:exiting = $true
     $timer.Stop()
     $m = $upd.ExitMessage
-    if ($m) { [System.Windows.Forms.MessageBox]::Show($m, 'imt-lite') | Out-Null }
+    if ($m) { [System.Windows.Forms.MessageBox]::Show($m, 'Yakuru') | Out-Null }
     $notify.Visible = $false
     [System.Windows.Forms.Application]::Exit()
     return
@@ -193,7 +193,7 @@ function Update-Ui {
   $st = [string]$s.State
   $label = $stateText[$st]
   if ($s.Stopping) { $label += '（停止中…）' }
-  $miStatus.Text = 'imt-lite：' + $label
+  $miStatus.Text = 'Yakuru：' + $label
   $detail = ''
   switch ($st) {
     'Running' {
@@ -224,7 +224,7 @@ function Update-Ui {
   $miNotice.Text = $notice
   $miNotice.Visible = [bool]$notice
   $notify.Icon = $icons[$st]
-  $tip = 'imt-lite：' + $label
+  $tip = 'Yakuru：' + $label
   if ($tip.Length -gt 63) { $tip = $tip.Substring(0, 63) }
   $notify.Text = $tip
   $alive = $st -in @('Starting', 'Running', 'Unresponsive')
@@ -262,7 +262,7 @@ function Update-Ui {
     $script:lastSerial = $s.ExitSerial
     # 更新進行中的異常結束（新版起不來）由更新流程處理並另外提示
     if ($st -eq 'Crashed' -and -not $busy) {
-      $notify.ShowBalloonTip(8000, 'imt-lite 伺服器異常結束', $detail, [System.Windows.Forms.ToolTipIcon]::Warning)
+      $notify.ShowBalloonTip(8000, 'Yakuru 伺服器異常結束', $detail, [System.Windows.Forms.ToolTipIcon]::Warning)
     }
   }
 }
@@ -289,7 +289,7 @@ $miExit.add_Click({
   if ($script:exiting) { return }
   $script:exiting = $true
   foreach ($mi in @($miStart, $miStop, $miRestart, $miExit)) { $mi.Enabled = $false }
-  $notify.Text = 'imt-lite：正在停止伺服器…'
+  $notify.Text = 'Yakuru：正在停止伺服器…'
   Invoke-Background { param($s) $s.Stop() }
   $exitTimer.Start()
 })

@@ -1,5 +1,5 @@
 @echo off
-rem imt-lite: double-click to install. Runs install.ps1 from this folder with PowerShell
+rem Yakuru: double-click to install. Runs install.ps1 from this folder with PowerShell
 rem (execution policy bypassed for this run only), passes every argument through unchanged,
 rem returns the exit code of install.ps1. At the end: done with nothing to look at (0) closes
 rem the window after a 5 second countdown (any key closes it at once); a problem, or messages

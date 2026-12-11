@@ -31,7 +31,7 @@ function ps(script, timeoutMs = 120000) {
 }
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-tray-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-tray-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 test('S4：ps() 不把開發者環境裡的 IMT_DATA_DIR、IMT_TEST_* 帶進 PowerShell（舊的 Supervisor 測試不會去讀真的設定檔、打真的連接埠）', { skip: !win, timeout: 120000 }, async () => {
@@ -419,17 +419,17 @@ $r`);
   assert.match(r.tail, /IMT_DATA_DIR[^|]*relative-data/);
 });
 
-// 公開版的配置：程式目錄有 release.json，設定檔在 %LOCALAPPDATA%\imt-lite\data\config.json（自訂連接埠＋通行碼）。
+// 公開版的配置：程式目錄有 release.json，設定檔在 %LOCALAPPDATA%\Yakuru\data\config.json（自訂連接埠＋通行碼）。
 // 程式目錄另放一份「誘餌」config.json（別的連接埠與通行碼）：系統匣讀錯檔的話健康檢查就過不了
-test('Supervisor：公開版配置（release.json）→ 從 %LOCALAPPDATA%\\imt-lite\\data 讀到通行碼與自訂連接埠，健康檢查成功', { skip: !win, timeout: 120000 }, async () => {
+test('Supervisor：公開版配置（release.json）→ 從 %LOCALAPPDATA%\\Yakuru\\data 讀到通行碼與自訂連接埠，健康檢查成功', { skip: !win, timeout: 120000 }, async () => {
   const dir = fs.mkdtempSync(path.join(root, 'rel-'));
   const local = fs.mkdtempSync(path.join(root, 'local-'));
   const port = await freePort();
   makeFakeServer(dir, port, 'tok-release');
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ port: await freePort(), token: 'decoy-token' }));
   fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({ version: '0.15.46' }));
-  fs.mkdirSync(path.join(local, 'imt-lite', 'data'), { recursive: true });
-  fs.writeFileSync(path.join(local, 'imt-lite', 'data', 'config.json'), JSON.stringify({ port, token: 'tok-release' }));
+  fs.mkdirSync(path.join(local, 'Yakuru', 'data'), { recursive: true });
+  fs.writeFileSync(path.join(local, 'Yakuru', 'data', 'config.json'), JSON.stringify({ port, token: 'tok-release' }));
   const out = await ps(`
 $env:LOCALAPPDATA = '${local}'
 Remove-Item Env:IMT_DATA_DIR -ErrorAction SilentlyContinue
@@ -473,8 +473,8 @@ test('Supervisor：開發環境（沒有 release.json、沒設 IMT_DATA_DIR）�
   const local = fs.mkdtempSync(path.join(root, 'local-'));
   const port = await freePort();
   makeFakeServer(dir, port, 'tok-dev');
-  fs.mkdirSync(path.join(local, 'imt-lite', 'data'), { recursive: true });
-  fs.writeFileSync(path.join(local, 'imt-lite', 'data', 'config.json'), JSON.stringify({ port: await freePort(), token: 'decoy-token' }));
+  fs.mkdirSync(path.join(local, 'Yakuru', 'data'), { recursive: true });
+  fs.writeFileSync(path.join(local, 'Yakuru', 'data', 'config.json'), JSON.stringify({ port: await freePort(), token: 'decoy-token' }));
   const out = await ps(`
 $env:LOCALAPPDATA = '${local}'
 Remove-Item Env:IMT_DATA_DIR -ErrorAction SilentlyContinue
@@ -512,9 +512,9 @@ $hash = ${OLD_HASH_PS('$dir')}
 $id = [ImtTray.Logic]::Identity($dir, $false, $vbs, 'C:\\x\\launch.vbs')
 @(
   [string]($id.Release -eq $false),
-  [string]($id.MutexName -eq "Local\\imt-lite-tray-$hash"),
+  [string]($id.MutexName -eq "Local\\yakuru-tray-$hash"),
   [string]($id.LogFileName -eq "server-$hash.log"),
-  [string]($id.RunName -eq "imt-lite-tray-$hash"),
+  [string]($id.RunName -eq "yakuru-tray-$hash"),
   [string]($id.RunCommand -eq ('wscript.exe "' + $vbs + '" "' + $dir + '"'))
 ) -join ','`);
   assert.equal(out, 'True,True,True,True,True');
@@ -522,16 +522,16 @@ $id = [ImtTray.Logic]::Identity($dir, $false, $vbs, 'C:\\x\\launch.vbs')
 
 test('Logic.Identity：公開版（有 release.json）用固定的 mutex 與紀錄檔名（不跟版本資料夾變），開機啟動指向 launch.vbs；沒有 launch.vbs 時退回啟動器自己的 vbs', { skip: !win, timeout: 120000 }, async () => {
   const out = await ps(`
-$a = [ImtTray.Logic]::Identity('C:\\L\\imt-lite\\app\\versions\\0.15.46', $true, 'C:\\L\\imt-lite\\app\\versions\\0.15.46\\tray\\imt-tray.vbs', 'C:\\L\\imt-lite\\app\\launch.vbs')
-$b = [ImtTray.Logic]::Identity('C:\\L\\imt-lite\\app\\versions\\0.15.47', $true, 'C:\\L\\imt-lite\\app\\versions\\0.15.47\\tray\\imt-tray.vbs', 'C:\\L\\imt-lite\\app\\launch.vbs')
-$c = [ImtTray.Logic]::Identity('C:\\Z\\imt-lite-0.15.46', $true, 'C:\\Z\\imt-lite-0.15.46\\tray\\imt-tray.vbs', $null)
+$a = [ImtTray.Logic]::Identity('C:\\L\\Yakuru\\app\\versions\\0.15.46', $true, 'C:\\L\\Yakuru\\app\\versions\\0.15.46\\tray\\imt-tray.vbs', 'C:\\L\\Yakuru\\app\\launch.vbs')
+$b = [ImtTray.Logic]::Identity('C:\\L\\Yakuru\\app\\versions\\0.15.47', $true, 'C:\\L\\Yakuru\\app\\versions\\0.15.47\\tray\\imt-tray.vbs', 'C:\\L\\Yakuru\\app\\launch.vbs')
+$c = [ImtTray.Logic]::Identity('C:\\Z\\yakuru-0.15.46', $true, 'C:\\Z\\yakuru-0.15.46\\tray\\imt-tray.vbs', $null)
 @($a.Release, $a.MutexName, $a.LogFileName, $a.RunName, $a.RunCommand,
   ($a.MutexName -eq $b.MutexName -and $a.LogFileName -eq $b.LogFileName -and $a.RunName -eq $b.RunName -and $a.RunCommand -eq $b.RunCommand),
   $c.MutexName, $c.RunName, $c.RunCommand) -join '|'`);
   assert.equal(out, [
-    'True', 'Local\\imt-lite-tray-release', 'server-release.log', 'imt-lite-tray', 'wscript.exe "C:\\L\\imt-lite\\app\\launch.vbs"',
+    'True', 'Local\\yakuru-tray-release', 'server-release.log', 'yakuru-tray', 'wscript.exe "C:\\L\\Yakuru\\app\\launch.vbs"',
     'True',
-    'Local\\imt-lite-tray-release', 'imt-lite-tray', 'wscript.exe "C:\\Z\\imt-lite-0.15.46\\tray\\imt-tray.vbs" "C:\\Z\\imt-lite-0.15.46"',
+    'Local\\yakuru-tray-release', 'yakuru-tray', 'wscript.exe "C:\\Z\\yakuru-0.15.46\\tray\\imt-tray.vbs" "C:\\Z\\yakuru-0.15.46"',
   ].join('|'));
 });
 

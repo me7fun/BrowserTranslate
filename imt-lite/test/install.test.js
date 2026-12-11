@@ -1,7 +1,7 @@
 'use strict';
 // 安裝、移除腳本與固定入口（plans/imt-lite-dist-stage3.md 3b）：install.ps1、uninstall.ps1、launch.vbs。
-// 一律在暫存資料夾裡做：LOCALAPPDATA 指到暫存資料夾（安裝根目錄＝%LOCALAPPDATA%\imt-lite）、捷徑放暫存資料夾（-StartMenuDir）、
-// 移除時的開機啟動項讀一個不存在的登錄路徑（-RunKey）、解除安裝登記寫到 HKCU:\Software\imt-lite-test-<隨機>\…（-UninstallKey；
+// 一律在暫存資料夾裡做：LOCALAPPDATA 指到暫存資料夾（安裝根目錄＝%LOCALAPPDATA%\Yakuru）、捷徑放暫存資料夾（-StartMenuDir）、
+// 移除時的開機啟動項讀一個不存在的登錄路徑（-RunKey）、解除安裝登記寫到 HKCU:\Software\yakuru-test-<隨機>\…（-UninstallKey；
 // 每個暫存的 LOCALAPPDATA 一個，測試結束整個刪掉）、不帶 -Autostart、一律 -NoStart；不下載任何東西
 // （PATH 上有夠新的 node 就不下載；拿掉 PATH 的測試一定帶 -NodeZip 本機假檔）。
 const test = require('node:test');
@@ -24,12 +24,12 @@ const ENTRY = path.join(IMT, 'uninstall-entry.ps1');
 const UNINSTALL_CMD = path.join(IMT, 'uninstall.cmd');
 const ICO = path.join(IMT, 'assets', 'yakuru.ico');
 const DATA_DIR_CASES = path.join(__dirname, 'fixtures', 'data-dir-cases.json');
-const FAKE_RUNKEY = 'HKCU:\\Software\\imt-lite-test-does-not-exist-3b';
-// 解除安裝登記的測試位置（絕不寫真的 HKCU\…\Uninstall\imt-lite）：newLocal() 給每個暫存安裝一個子機碼，test.after 整個刪掉
-const KEY_ROOT_NAME = `imt-lite-test-${crypto.randomBytes(6).toString('hex')}`;
+const FAKE_RUNKEY = 'HKCU:\\Software\\yakuru-test-does-not-exist-3b';
+// 解除安裝登記的測試位置（絕不寫真的 HKCU\…\Uninstall\Yakuru）：newLocal() 給每個暫存安裝一個子機碼，test.after 整個刪掉
+const KEY_ROOT_NAME = `yakuru-test-${crypto.randomBytes(6).toString('hex')}`;
 const KEY_ROOT = `HKCU:\\Software\\${KEY_ROOT_NAME}`;
 const SYS = process.env.SystemRoot || 'C:\\Windows';
-const MENU_REMOVE = '移除 imt-lite.lnk';
+const MENU_REMOVE = '移除 Yakuru.lnk';
 
 function baseEnv(extra = {}) {
   const env = { ...process.env };
@@ -55,7 +55,7 @@ async function lib(file, script, env) {
 }
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-install-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-install-test-')); });
 test.after(() => {
   fs.rmSync(root, { recursive: true, force: true });
   try { execFileSync('reg.exe', ['delete', `HKCU\\Software\\${KEY_ROOT_NAME}`, '/f'], { stdio: 'ignore', windowsHide: true }); } catch { /* 沒有建過 */ }
@@ -101,7 +101,7 @@ function fakeRelease(version = '1.2.3', { omit, scriptVersion, withIcon } = {}) 
 function newLocal() {
   const local = fs.mkdtempSync(path.join(root, 'local-'));
   const sm = fs.mkdtempSync(path.join(root, 'sm-'));
-  return { local, sm, app: path.join(local, 'imt-lite', 'app'), key: `${KEY_ROOT}\\${path.basename(local)}\\imt-lite` };
+  return { local, sm, app: path.join(local, 'Yakuru', 'app'), key: `${KEY_ROOT}\\${path.basename(local)}\\Yakuru` };
 }
 
 function install(relDir, { local, sm, key }, args = [], envExtra = {}) {
@@ -186,17 +186,17 @@ async function assertRegistered(L, version, vdirName = version, icon = WSCRIPT_I
   const vdir = path.join(L.app, 'versions', vdirName);
   assert.ok(fs.readFileSync(path.join(L.app, 'uninstall.cmd')).equals(fs.readFileSync(path.join(vdir, 'uninstall.cmd'))), 'app\\uninstall.cmd＝版本資料夾的 uninstall.cmd');
   assert.ok(fs.readFileSync(path.join(L.app, 'uninstall.ps1')).equals(fs.readFileSync(path.join(vdir, 'uninstall-entry.ps1'))), 'app\\uninstall.ps1＝版本資料夾的 uninstall-entry.ps1');
-  const launch = await lnkInfo(path.join(L.sm, 'imt-lite', 'imt-lite.lnk'));
+  const launch = await lnkInfo(path.join(L.sm, 'Yakuru', 'Yakuru.lnk'));
   assert.ok(launch, '啟動捷徑');
   assert.match(launch.target, /\\wscript\.exe$/i);
   assert.equal(launch.args, `"${path.join(L.app, 'launch.vbs')}"`);
   assert.equal(launch.workdir, L.app);
   assert.equal(launch.icon.toLowerCase(), icon.toLowerCase(), '啟動捷徑的圖示');
-  const rm = await lnkInfo(path.join(L.sm, 'imt-lite', MENU_REMOVE));
+  const rm = await lnkInfo(path.join(L.sm, 'Yakuru', MENU_REMOVE));
   assert.ok(rm, '移除捷徑');
   assert.equal(rm.target.toLowerCase(), path.join(SYS, 'System32', 'cmd.exe').toLowerCase());
   assert.equal(rm.args, removeArgs(L.app));
-  assert.equal(rm.workdir, L.local, '工作目錄在 imt-lite 資料夾之外');
+  assert.equal(rm.workdir, L.local, '工作目錄在 Yakuru 資料夾之外');
   assert.equal(rm.style, 1, '一般大小的視窗');
   assert.equal(rm.icon.toLowerCase(), icon.toLowerCase(), '移除捷徑的圖示');
   const reg = await regGet(L.key);
@@ -205,7 +205,7 @@ async function assertRegistered(L, version, vdirName = version, icon = WSCRIPT_I
   assert.ok(Number.isInteger(reg.EstimatedSize) && reg.EstimatedSize > 0, `EstimatedSize ${reg.EstimatedSize}`);
   const { InstallDate, EstimatedSize, ...rest } = reg;
   assert.deepEqual(rest, {
-    DisplayName: 'imt-lite', DisplayVersion: version, Publisher: 'imt-lite contributors', InstallLocation: L.app,
+    DisplayName: 'Yakuru', DisplayVersion: version, Publisher: 'Yakuru contributors', InstallLocation: L.app,
     DisplayIcon: icon, UninstallString: `"${SYS}\\System32\\cmd.exe" ${removeArgs(L.app)}`,
     URLInfoAbout: 'https://github.com/me7fun/BrowserTranslate', NoModify: 1, NoRepair: 1,
   });
@@ -270,12 +270,12 @@ test('Get-NodeMajor／Select-NodePlan：PATH 上的 node 夠新就用；不夠�
   assert.equal(out, '24,8,True,True,path,path,download,download,app,app,download,download');
 });
 
-test('Get-InstallPaths：全部在 %LOCALAPPDATA%\\imt-lite 底下（app、versions、current.json、update.lock、launch.vbs、node）', { skip: !win, timeout: 60000 }, async () => {
+test('Get-InstallPaths：全部在 %LOCALAPPDATA%\\Yakuru 底下（app、versions、current.json、update.lock、launch.vbs、node）', { skip: !win, timeout: 60000 }, async () => {
   const out = await lib(INSTALL, `
-$p = Get-InstallPaths 'C:\\L\\imt-lite'
+$p = Get-InstallPaths 'C:\\L\\Yakuru'
 @($p.Root, $p.App, $p.Versions, $p.Current, $p.Lock, $p.Launch, $p.NodeDir, $p.NodeExe) -join '|'`);
-  assert.equal(out, ['C:\\L\\imt-lite', 'C:\\L\\imt-lite\\app', 'C:\\L\\imt-lite\\app\\versions', 'C:\\L\\imt-lite\\app\\current.json',
-    'C:\\L\\imt-lite\\app\\update.lock', 'C:\\L\\imt-lite\\app\\launch.vbs', 'C:\\L\\imt-lite\\app\\node', 'C:\\L\\imt-lite\\app\\node\\node.exe'].join('|'));
+  assert.equal(out, ['C:\\L\\Yakuru', 'C:\\L\\Yakuru\\app', 'C:\\L\\Yakuru\\app\\versions', 'C:\\L\\Yakuru\\app\\current.json',
+    'C:\\L\\Yakuru\\app\\update.lock', 'C:\\L\\Yakuru\\app\\launch.vbs', 'C:\\L\\Yakuru\\app\\node', 'C:\\L\\Yakuru\\app\\node\\node.exe'].join('|'));
 });
 
 test('Resolve-DataDir：和 data-dir.js、ImtTray.cs 用同一張案例表，每一筆的 dir 與 source 都一樣', { skip: !win, timeout: 60000 }, async () => {
@@ -365,14 +365,14 @@ test('Get-AutostartEntry：名稱與指令和系統匣（ImtTray.cs 的 Logic.Id
   const cs = path.join(IMT, 'tray', 'ImtTray.cs');
   const out = await lib(INSTALL, `
 Add-Type -Path '${cs}' -ReferencedAssemblies 'System.Web.Extensions', 'System.IO.Compression'
-$launch = 'C:\\L\\imt-lite\\app\\launch.vbs'
+$launch = 'C:\\L\\Yakuru\\app\\launch.vbs'
 $e = Get-AutostartEntry $launch
-$id = [ImtTray.Logic]::Identity('C:\\L\\imt-lite\\app\\versions\\1.2.3', $true, 'C:\\L\\imt-lite\\app\\versions\\1.2.3\\tray\\imt-tray.vbs', $launch)
+$id = [ImtTray.Logic]::Identity('C:\\L\\Yakuru\\app\\versions\\1.2.3', $true, 'C:\\L\\Yakuru\\app\\versions\\1.2.3\\tray\\imt-tray.vbs', $launch)
 @($e.Name, $e.Command, [string]($e.Name -eq $id.RunName -and $e.Command -eq $id.RunCommand)) -join '|'`);
-  assert.equal(out, 'imt-lite-tray|wscript.exe "C:\\L\\imt-lite\\app\\launch.vbs"|True');
+  assert.equal(out, 'yakuru-tray|wscript.exe "C:\\L\\Yakuru\\app\\launch.vbs"|True');
 });
 
-// 假的 imt-lite 伺服器（隨機埠）：/api/status 帶對 X-Token 回 200，其他一律 401（和 security.js 一樣，沒帶通行碼不放行）
+// 假的 Yakuru 伺服器（隨機埠）：/api/status 帶對 X-Token 回 200，其他一律 401（和 security.js 一樣，沒帶通行碼不放行）
 function fakeStatusServer(token) {
   const hits = [];
   const srv = http.createServer((req, res) => {
@@ -424,14 +424,14 @@ test('Start-Installed：啟動圖示後用 Test-ServerUp 等伺服器，起來�
     const wrong = dataDirWith({ token: 'wrong-token-0123456789abcdef', port });
     const out = await lib(INSTALL, `
 $global:calls = @()
-$p = [pscustomobject]@{ Launch = 'C:\\L\\imt-lite\\app\\launch.vbs' }
+$p = [pscustomobject]@{ Launch = 'C:\\L\\Yakuru\\app\\launch.vbs' }
 $tray = { param($l) $global:calls += ('tray:' + $l) }
 $open = { param($u) $global:calls += ('open:' + $u) }
 $m1 = (Start-Installed $p '${good}' -StartTray $tray -OpenUrl $open -MaxWaitSec 5 6>&1) -join ''
 $global:calls += '--'
 $m2 = (Start-Installed $p '${wrong}' -StartTray $tray -OpenUrl $open -MaxWaitSec 2 6>&1) -join ''
 @(($global:calls -join ';'), [string]$m1.Contains('沒有回應'), [string]$m2.Contains('60 秒內沒有回應')) -join '|'`);
-    assert.equal(out, `tray:C:\\L\\imt-lite\\app\\launch.vbs;open:http://127.0.0.1:${port}/settings;--;tray:C:\\L\\imt-lite\\app\\launch.vbs|False|True`);
+    assert.equal(out, `tray:C:\\L\\Yakuru\\app\\launch.vbs;open:http://127.0.0.1:${port}/settings;--;tray:C:\\L\\Yakuru\\app\\launch.vbs|False|True`);
   } finally { srv.close(); }
 });
 
@@ -439,16 +439,16 @@ $m2 = (Start-Installed $p '${wrong}' -StartTray $tray -OpenUrl $open -MaxWaitSec
 // install.ps1 整支跑（暫存的 LOCALAPPDATA）
 // ---------------------------------------------------------------------------
 
-test('第一次安裝：版本資料夾＝版本號、檔案清單完整、寫 launch.vbs 與 current.json；開始功能表的 imt-lite 資料夾有啟動與移除兩個捷徑、固定移除入口與登記都在、沒有單一捷徑；不留暫存', { skip: !win, timeout: 180000 }, async () => {
+test('第一次安裝：版本資料夾＝版本號、檔案清單完整、寫 launch.vbs 與 current.json；開始功能表的 Yakuru 資料夾有啟動與移除兩個捷徑、固定移除入口與登記都在、沒有單一捷徑；不留暫存', { skip: !win, timeout: 180000 }, async () => {
   const { dir, files } = fakeRelease('1.2.3');
   const L = newLocal();
   const r = await install(dir, L);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assertInstalled(L.app, '1.2.3', '1.2.3', files);
   await assertRegistered(L, '1.2.3');
-  assert.deepEqual(fs.readdirSync(L.sm), ['imt-lite'], '只有 imt-lite 資料夾（沒有單一捷徑 imt-lite.lnk）');
+  assert.deepEqual(fs.readdirSync(L.sm), ['Yakuru'], '只有 Yakuru 資料夾（沒有單一捷徑 Yakuru.lnk）');
   assert.equal(fs.existsSync(path.join(L.app, 'node')), false, 'PATH 上有夠新的 node：不下載');
-  assert.equal(fs.existsSync(path.join(L.local, 'imt-lite', 'data')), false, '沒帶 -ImportFrom 不建 data');
+  assert.equal(fs.existsSync(path.join(L.local, 'Yakuru', 'data')), false, '沒帶 -ImportFrom 不建 data');
 });
 
 // plans/imt-lite-version-split.md 包 1：release.json 的 version 是程式版本，和附的腳本版本（scriptVersion、@version）不同時，安裝只看 version
@@ -600,9 +600,9 @@ $code = Invoke-Install -SourceDir '${dir}' ${noStart ? '-NoStart' : ''} -StartMe
   // 預設的做法：沒帶 -NoStart → wscript launch.vbs -ApplyStaged；帶 -NoStart → 只開已存在的通知（不建立）
   const s = fs.readFileSync(INSTALL, 'utf8');
   assert.match(s, /-ApplyStaged/);
-  assert.match(s, /EventWaitHandle\]::TryOpenExisting\('Local\\imt-lite-tray-release-apply'/);
+  assert.match(s, /EventWaitHandle\]::TryOpenExisting\('Local\\yakuru-tray-release-apply'/);
   const cs = fs.readFileSync(path.join(IMT, 'tray', 'ImtTray.cs'), 'utf8');
-  assert.match(cs, /ApplyEventName = "Local\\\\imt-lite-tray-release-apply"/, '和系統匣同一個通知名稱');
+  assert.match(cs, /ApplyEventName = "Local\\\\yakuru-tray-release-apply"/, '和系統匣同一個通知名稱');
 });
 
 test('拿不到更新鎖（另一個安裝或更新在跑）：結束代碼 2、不動任何檔', { skip: !win, timeout: 180000 }, async () => {
@@ -649,16 +649,16 @@ test('-ImportFrom：把舊資料夾的 config.json 與 cache\\ 複製到 data\\�
   const L1 = newLocal();
   const r1 = await install(dir, L1, ['-ImportFrom', old]);
   assert.equal(r1.code, 0, r1.stdout + r1.stderr);
-  const data1 = path.join(L1.local, 'imt-lite', 'data');
+  const data1 = path.join(L1.local, 'Yakuru', 'data');
   assert.equal(fs.readFileSync(path.join(data1, 'config.json'), 'utf8'), '{"token":"old-token-abc","port":9001}');
   assert.equal(fs.readFileSync(path.join(data1, 'cache', 'webpage', 'aa.json'), 'utf8'), '{"a":1}');
 
   const L2 = newLocal();
-  write(path.join(L2.local, 'imt-lite', 'data'), 'config.json', '{"token":"keep-me"}');
-  write(path.join(L2.local, 'imt-lite', 'data'), 'cache/webpage/aa.json', '{"mine":1}');
+  write(path.join(L2.local, 'Yakuru', 'data'), 'config.json', '{"token":"keep-me"}');
+  write(path.join(L2.local, 'Yakuru', 'data'), 'cache/webpage/aa.json', '{"mine":1}');
   const r2 = await install(dir, L2, ['-ImportFrom', old]);
   assert.equal(r2.code, 0, r2.stdout + r2.stderr);
-  const data2 = path.join(L2.local, 'imt-lite', 'data');
+  const data2 = path.join(L2.local, 'Yakuru', 'data');
   assert.equal(fs.readFileSync(path.join(data2, 'config.json'), 'utf8'), '{"token":"keep-me"}');
   assert.equal(fs.readFileSync(path.join(data2, 'cache', 'webpage', 'aa.json'), 'utf8'), '{"mine":1}', '快取也不覆蓋');
 });
@@ -717,16 +717,16 @@ test('launch.vbs：沒有 current.json、dir 有 .. 或斜線、那一版沒有 
 
 test('Select-ImtProcesses：只挑這個安裝的系統匣（命令列在 app\\versions\\ 底下的 powershell）、它的 node 子行程與子孫、app\\node 的 node；git clone 的圖示與伺服器不碰', { skip: !win, timeout: 60000 }, async () => {
   const out = await lib(UNINSTALL, `
-$app = 'C:\\L\\imt-lite\\app'
+$app = 'C:\\L\\Yakuru\\app'
 $procs = @(
-  [pscustomobject]@{ ProcessId = 10; ParentProcessId = 1; Name = 'powershell.exe'; CommandLine = 'powershell.exe -File "C:\\L\\imt-lite\\app\\versions\\1.2.3\\tray\\imt-tray.ps1" -ServerDir "C:\\L\\imt-lite\\app\\versions\\1.2.3"'; ExecutablePath = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' },
+  [pscustomobject]@{ ProcessId = 10; ParentProcessId = 1; Name = 'powershell.exe'; CommandLine = 'powershell.exe -File "C:\\L\\Yakuru\\app\\versions\\1.2.3\\tray\\imt-tray.ps1" -ServerDir "C:\\L\\Yakuru\\app\\versions\\1.2.3"'; ExecutablePath = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' },
   [pscustomobject]@{ ProcessId = 11; ParentProcessId = 10; Name = 'node.exe'; CommandLine = '"C:\\p\\node.exe" server.js'; ExecutablePath = 'C:\\p\\node.exe' },
-  [pscustomobject]@{ ProcessId = 12; ParentProcessId = 11; Name = 'llama-server.exe'; CommandLine = 'llama-server'; ExecutablePath = 'C:\\L\\imt-lite\\plamo\\llama-server.exe' },
+  [pscustomobject]@{ ProcessId = 12; ParentProcessId = 11; Name = 'llama-server.exe'; CommandLine = 'llama-server'; ExecutablePath = 'C:\\L\\Yakuru\\plamo\\llama-server.exe' },
   [pscustomobject]@{ ProcessId = 13; ParentProcessId = 12; Name = 'conhost.exe'; CommandLine = ''; ExecutablePath = 'C:\\Windows\\System32\\conhost.exe' },
   [pscustomobject]@{ ProcessId = 20; ParentProcessId = 1; Name = 'powershell.exe'; CommandLine = 'powershell.exe -File "C:\\Work\\imt-lite\\tray\\imt-tray.ps1"'; ExecutablePath = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' },
   [pscustomobject]@{ ProcessId = 21; ParentProcessId = 20; Name = 'node.exe'; CommandLine = '"C:\\p\\node.exe" server.js'; ExecutablePath = 'C:\\p\\node.exe' },
-  [pscustomobject]@{ ProcessId = 30; ParentProcessId = 1; Name = 'node.exe'; CommandLine = '"C:\\L\\imt-lite\\app\\node\\node.exe" server.js'; ExecutablePath = 'C:\\L\\IMT-LITE\\app\\node\\node.exe' },
-  [pscustomobject]@{ ProcessId = 40; ParentProcessId = 1; Name = 'powershell.exe'; CommandLine = 'powershell.exe -File "C:\\L\\imt-lite\\app-other\\versions\\x\\tray\\imt-tray.ps1"'; ExecutablePath = '' }
+  [pscustomobject]@{ ProcessId = 30; ParentProcessId = 1; Name = 'node.exe'; CommandLine = '"C:\\L\\Yakuru\\app\\node\\node.exe" server.js'; ExecutablePath = 'C:\\L\\YAKURU\\app\\node\\node.exe' },
+  [pscustomobject]@{ ProcessId = 40; ParentProcessId = 1; Name = 'powershell.exe'; CommandLine = 'powershell.exe -File "C:\\L\\Yakuru\\app-other\\versions\\x\\tray\\imt-tray.ps1"'; ExecutablePath = '' }
 )
 $s = Select-ImtProcesses $procs $app
 @((($s.Tray | Sort-Object) -join ' '), (($s.Server | Sort-Object) -join ' '), (($s.Tree | Sort-Object) -join ' ')) -join '|'`);
@@ -735,11 +735,11 @@ $s = Select-ImtProcesses $procs $app
 
 test('Test-OwnsRunValue：只認指向這個安裝的 launch.vbs 的開機啟動項', { skip: !win, timeout: 60000 }, async () => {
   const out = await lib(UNINSTALL, `
-$l = 'C:\\L\\imt-lite\\app\\launch.vbs'
+$l = 'C:\\L\\Yakuru\\app\\launch.vbs'
 @(
-  (Test-OwnsRunValue 'wscript.exe "C:\\L\\imt-lite\\app\\launch.vbs"' $l),
-  (Test-OwnsRunValue 'wscript.exe "c:\\l\\IMT-LITE\\app\\launch.vbs"' $l),
-  (Test-OwnsRunValue 'wscript.exe "C:\\Other\\imt-lite\\app\\launch.vbs"' $l),
+  (Test-OwnsRunValue 'wscript.exe "C:\\L\\Yakuru\\app\\launch.vbs"' $l),
+  (Test-OwnsRunValue 'wscript.exe "c:\\l\\YAKURU\\app\\launch.vbs"' $l),
+  (Test-OwnsRunValue 'wscript.exe "C:\\Other\\Yakuru\\app\\launch.vbs"' $l),
   (Test-OwnsRunValue 'wscript.exe "C:\\Work\\imt-lite\\tray\\imt-tray.vbs" "C:\\Work\\imt-lite"' $l),
   (Test-OwnsRunValue $null $l)
 ) -join ','`);
@@ -753,7 +753,7 @@ function uninstall(L, args = []) {
 }
 
 function seedOptional(L) {
-  const r = path.join(L.local, 'imt-lite');
+  const r = path.join(L.local, 'Yakuru');
   for (const d of ['python', 'whisper-venv', 'plamo', 'models', 'components', 'downloads']) write(r, `${d}/x.txt`, d);
   write(r, 'data/config.json', '{"token":"t"}');
   write(r, 'data/cache/a.json', '{}');
@@ -770,7 +770,7 @@ test('移除：刪 app\\ 與捷徑、公開版的紀錄檔；可選元件與 dat
   const u = await uninstall(L);
   assert.equal(u.code, 0, u.stdout + u.stderr);
   assert.equal(fs.existsSync(path.join(r, 'app')), false, 'app 刪掉');
-  assert.deepEqual(fs.readdirSync(L.sm), [], '捷徑與 imt-lite 資料夾刪掉');
+  assert.deepEqual(fs.readdirSync(L.sm), [], '捷徑與 Yakuru 資料夾刪掉');
   assert.equal(await regGet(L.key), null, '登記刪掉');
   for (const d of ['python', 'whisper-venv', 'plamo', 'models', 'components', 'downloads', 'data']) assert.ok(fs.existsSync(path.join(r, d)), `${d} 預設保留`);
   assert.equal(fs.existsSync(path.join(r, 'logs', 'server-release.log')), false);
@@ -883,7 +883,7 @@ test('V1：安裝在寫好 current.json、還沒匯入資料與建捷徑時仍�
   try {
     await p.waitReady();
     assert.ok(fs.existsSync(path.join(L.app, 'current.json')), '已寫 current.json');
-    assert.equal(fs.existsSync(path.join(L.local, 'imt-lite', 'data')), false, '還沒匯入');
+    assert.equal(fs.existsSync(path.join(L.local, 'Yakuru', 'data')), false, '還沒匯入');
     assert.deepEqual(fs.readdirSync(L.sm), [], '還沒建捷徑');
     const before = snapshot(L.local, L.sm);
     const u2 = await uninstall(L, ['-Components', 'remove', '-Data', 'remove']);
@@ -894,9 +894,9 @@ test('V1：安裝在寫好 current.json、還沒匯入資料與建捷徑時仍�
   } finally { p.release(); }
   const first = await p.done;
   assert.equal(first.code, 0, first.stdout + first.stderr);
-  assert.equal(fs.readFileSync(path.join(L.local, 'imt-lite', 'data', 'config.json'), 'utf8'), '{"token":"old-token-v1"}');
-  assert.ok(fs.existsSync(path.join(L.sm, 'imt-lite', 'imt-lite.lnk')));
-  assert.ok(fs.existsSync(path.join(L.sm, 'imt-lite', MENU_REMOVE)));
+  assert.equal(fs.readFileSync(path.join(L.local, 'Yakuru', 'data', 'config.json'), 'utf8'), '{"token":"old-token-v1"}');
+  assert.ok(fs.existsSync(path.join(L.sm, 'Yakuru', 'Yakuru.lnk')));
+  assert.ok(fs.existsSync(path.join(L.sm, 'Yakuru', MENU_REMOVE)));
 });
 
 // ---------------------------------------------------------------------------
@@ -919,23 +919,23 @@ test('register.ps1：三件事都做對（兩個捷徑、固定移除入口兩�
   assert.equal(r2.code, 0, r2.stdout + r2.stderr);
   const reg2 = await assertRegistered(L, '1.2.3');
   assert.equal(reg2.InstallDate, '20200102', 'InstallDate 不變');
-  assert.deepEqual(fs.readdirSync(path.join(L.sm, 'imt-lite')).sort(), ['imt-lite.lnk', MENU_REMOVE].sort());
+  assert.deepEqual(fs.readdirSync(path.join(L.sm, 'Yakuru')).sort(), ['Yakuru.lnk', MENU_REMOVE].sort());
   assert.deepEqual(fs.readdirSync(L.app).filter((n) => n.includes('.tmp-')), [], '不留暫存檔');
 });
 
 test('register.ps1：舊的單一捷徑指向這個安裝 → 刪掉；指向別處 → 留著（內容不變）', { skip: !win, timeout: 120000 }, async () => {
   const L1 = newLocal();
   fakeApp(L1);
-  await makeLnk(path.join(L1.sm, 'imt-lite.lnk'), `"${path.join(L1.app, 'launch.vbs')}"`);
+  await makeLnk(path.join(L1.sm, 'Yakuru.lnk'), `"${path.join(L1.app, 'launch.vbs')}"`);
   const r1 = await runRegister(L1);
   assert.equal(r1.code, 0, r1.stdout + r1.stderr);
-  assert.equal(fs.existsSync(path.join(L1.sm, 'imt-lite.lnk')), false, '指向這個安裝的單一捷徑刪掉');
+  assert.equal(fs.existsSync(path.join(L1.sm, 'Yakuru.lnk')), false, '指向這個安裝的單一捷徑刪掉');
   await assertRegistered(L1, '1.2.3');
 
   const L2 = newLocal();
   fakeApp(L2);
-  const other = path.join(L2.sm, 'imt-lite.lnk');
-  await makeLnk(other, '"C:\\Other\\imt-lite\\app\\launch.vbs"');
+  const other = path.join(L2.sm, 'Yakuru.lnk');
+  await makeLnk(other, '"C:\\Other\\Yakuru\\app\\launch.vbs"');
   const before = fs.readFileSync(other);
   const r2 = await runRegister(L2);
   assert.equal(r2.code, 0, r2.stdout + r2.stderr);
@@ -953,8 +953,8 @@ test('register.ps1：版本資料夾裡缺 uninstall-entry.ps1 或 uninstall.cmd
     assert.ok(r.stdout.includes(missing), `說明缺 ${missing}：${r.stdout}`);
     assert.equal(fs.existsSync(path.join(L.app, 'uninstall.cmd')), false);
     assert.equal(fs.existsSync(path.join(L.app, 'uninstall.ps1')), false);
-    assert.ok(fs.existsSync(path.join(L.sm, 'imt-lite', 'imt-lite.lnk')), '啟動捷徑照建');
-    assert.equal(fs.existsSync(path.join(L.sm, 'imt-lite', MENU_REMOVE)), false, '不建指向不存在的檔的移除捷徑');
+    assert.ok(fs.existsSync(path.join(L.sm, 'Yakuru', 'Yakuru.lnk')), '啟動捷徑照建');
+    assert.equal(fs.existsSync(path.join(L.sm, 'Yakuru', MENU_REMOVE)), false, '不建指向不存在的檔的移除捷徑');
     assert.equal(await regGet(L.key), null, '不寫登記');
   }
 });
@@ -962,31 +962,31 @@ test('register.ps1：版本資料夾裡缺 uninstall-entry.ps1 或 uninstall.cmd
 test('register.ps1：資料夾裡已經有指向別處的同名捷徑、或登記的 InstallLocation 是別處 → 那一項不覆寫（內容一個字都沒變）、結束代碼 1；其他項照做', { skip: !win, timeout: 120000 }, async () => {
   const L1 = newLocal();
   fakeApp(L1);
-  const foreign = path.join(L1.sm, 'imt-lite', 'imt-lite.lnk');
-  await makeLnk(foreign, '"C:\\Other\\imt-lite\\app\\launch.vbs"');
+  const foreign = path.join(L1.sm, 'Yakuru', 'Yakuru.lnk');
+  await makeLnk(foreign, '"C:\\Other\\Yakuru\\app\\launch.vbs"');
   const before = fs.readFileSync(foreign);
   const r1 = await runRegister(L1);
   assert.equal(r1.code, 1, r1.stdout + r1.stderr);
   assert.ok(r1.stdout.includes('已經有另一個同名的項目'), r1.stdout);
   assert.ok(fs.readFileSync(foreign).equals(before), '別人的捷徑一個位元組都沒變');
-  assert.ok(fs.existsSync(path.join(L1.sm, 'imt-lite', MENU_REMOVE)), '移除捷徑照建');
+  assert.ok(fs.existsSync(path.join(L1.sm, 'Yakuru', MENU_REMOVE)), '移除捷徑照建');
   assert.equal((await regGet(L1.key)).DisplayVersion, '1.2.3', '登記照寫');
   assert.ok(fs.existsSync(path.join(L1.app, 'uninstall.cmd')), '固定入口照放');
 
   const L2 = newLocal();
   fakeApp(L2);
-  await regSet(L2.key, { DisplayName: 'imt-lite', DisplayVersion: '9.9.9', InstallLocation: 'C:\\Other\\imt-lite\\app', UninstallString: 'other.exe' });
+  await regSet(L2.key, { DisplayName: 'Yakuru', DisplayVersion: '9.9.9', InstallLocation: 'C:\\Other\\Yakuru\\app', UninstallString: 'other.exe' });
   const regBefore = await regGet(L2.key);
   const r2 = await runRegister(L2);
   assert.equal(r2.code, 1, r2.stdout + r2.stderr);
   assert.ok(r2.stdout.includes('已經有另一個同名的項目'), r2.stdout);
   assert.deepEqual(await regGet(L2.key), regBefore, '別人的登記一個值都沒變');
-  assert.ok(fs.existsSync(path.join(L2.sm, 'imt-lite', 'imt-lite.lnk')) && fs.existsSync(path.join(L2.sm, 'imt-lite', MENU_REMOVE)), '捷徑照建');
+  assert.ok(fs.existsSync(path.join(L2.sm, 'Yakuru', 'Yakuru.lnk')) && fs.existsSync(path.join(L2.sm, 'Yakuru', MENU_REMOVE)), '捷徑照建');
   assert.ok(fs.existsSync(path.join(L2.app, 'uninstall.ps1')), '固定入口照放');
 });
 
-test('register.ps1：登記寫到一半中斷留下的殘留（空的機碼、只有 DisplayName=imt-lite 沒有 InstallLocation）→ 接手寫齊、結束代碼 0；DisplayName 是別的名字、沒有 InstallLocation → 不覆寫（一個值都沒變）、結束代碼 1', { skip: !win, timeout: 120000 }, async () => {
-  for (const leftover of [{}, { DisplayName: 'imt-lite' }]) {
+test('register.ps1：登記寫到一半中斷留下的殘留（空的機碼、只有 DisplayName=Yakuru 沒有 InstallLocation）→ 接手寫齊、結束代碼 0；DisplayName 是別的名字、沒有 InstallLocation → 不覆寫（一個值都沒變）、結束代碼 1', { skip: !win, timeout: 120000 }, async () => {
+  for (const leftover of [{}, { DisplayName: 'Yakuru' }]) {
     const L = newLocal();
     fakeApp(L);
     await regSet(L.key, leftover);
@@ -1003,10 +1003,10 @@ test('register.ps1：登記寫到一半中斷留下的殘留（空的機碼、�
   assert.deepEqual(await regGet(L.key), before, '別人的登記一個值都沒變');
 });
 
-test('移除：登記的殘留（空的機碼、只有 DisplayName=imt-lite 沒有 InstallLocation）→ 刪掉；InstallLocation 是別處、或 DisplayName 是別的名字而沒有 InstallLocation → 不刪', { skip: !win, timeout: 180000 }, async () => {
+test('移除：登記的殘留（空的機碼、只有 DisplayName=Yakuru 沒有 InstallLocation）→ 刪掉；InstallLocation 是別處、或 DisplayName 是別的名字而沒有 InstallLocation → 不刪', { skip: !win, timeout: 180000 }, async () => {
   const cases = [
-    [{}, true], [{ DisplayName: 'imt-lite' }, true],
-    [{ DisplayName: 'imt-lite', InstallLocation: 'C:\\Other\\imt-lite\\app' }, false], [{ DisplayName: 'Some Other App' }, false],
+    [{}, true], [{ DisplayName: 'Yakuru' }, true],
+    [{ DisplayName: 'Yakuru', InstallLocation: 'C:\\Other\\Yakuru\\app' }, false], [{ DisplayName: 'Some Other App' }, false],
   ];
   for (const [values, removed] of cases) {
     const L = newLocal();
@@ -1064,7 +1064,7 @@ test('register.ps1：版本資料夾沒有圖示檔 → 結束代碼仍是 0、�
   await assertRegistered(L2, '1.1.0', '1.1.0', WSCRIPT_ICON);
 });
 
-test('安裝帶圖示的版本 → 捷徑與 DisplayIcon 指向 app\\yakuru.ico；移除後 app\\yakuru.ico、捷徑、登記、imt-lite 資料夾都不留', { skip: !win, timeout: 240000 }, async () => {
+test('安裝帶圖示的版本 → 捷徑與 DisplayIcon 指向 app\\yakuru.ico；移除後 app\\yakuru.ico、捷徑、登記、Yakuru 資料夾都不留', { skip: !win, timeout: 240000 }, async () => {
   const { dir } = fakeRelease('1.2.3', { withIcon: true });
   const L = newLocal();
   const r = await install(dir, L);
@@ -1074,9 +1074,9 @@ test('安裝帶圖示的版本 → 捷徑與 DisplayIcon 指向 app\\yakuru.ico�
   const u = await uninstall(L, ['-Components', 'keep', '-Data', 'keep']);
   assert.equal(u.code, 0, u.stdout + u.stderr);
   assert.equal(fs.existsSync(path.join(L.app, 'yakuru.ico')), false, 'app\\yakuru.ico 刪掉');
-  assert.deepEqual(fs.readdirSync(L.sm), [], '捷徑與 imt-lite 資料夾都刪掉');
+  assert.deepEqual(fs.readdirSync(L.sm), [], '捷徑與 Yakuru 資料夾都刪掉');
   assert.equal(await regGet(L.key), null, '登記刪掉');
-  assert.equal(fs.existsSync(path.join(L.local, 'imt-lite')), false, 'imt-lite 資料夾不留');
+  assert.equal(fs.existsSync(path.join(L.local, 'Yakuru')), false, 'Yakuru 資料夾不留');
 });
 
 test('第一次安裝時 register.ps1 失敗（這一版沒有 register.ps1）：只提示、安裝照樣成功（結束代碼 0、current.json 寫好）', { skip: !win, timeout: 180000 }, async () => {
@@ -1118,31 +1118,31 @@ test('移除：新舊三個捷徑（舊的單一捷徑、資料夾裡的啟動�
   const { dir } = fakeRelease('1.2.3');
   const L = newLocal();
   assert.equal((await install(dir, L)).code, 0);
-  await makeLnk(path.join(L.sm, 'imt-lite.lnk'), `"${path.join(L.app, 'launch.vbs')}"`);   // 舊版留下的單一捷徑
+  await makeLnk(path.join(L.sm, 'Yakuru.lnk'), `"${path.join(L.app, 'launch.vbs')}"`);   // 舊版留下的單一捷徑
   assert.ok(await regGet(L.key));
   const u = await uninstall(L, ['-Components', 'keep', '-Data', 'keep']);
   assert.equal(u.code, 0, u.stdout + u.stderr);
-  assert.deepEqual(fs.readdirSync(L.sm), [], '三個捷徑與 imt-lite 資料夾都刪掉');
+  assert.deepEqual(fs.readdirSync(L.sm), [], '三個捷徑與 Yakuru 資料夾都刪掉');
   assert.equal(await regGet(L.key), null, '登記刪掉');
-  assert.equal(fs.existsSync(path.join(L.local, 'imt-lite')), false);
+  assert.equal(fs.existsSync(path.join(L.local, 'Yakuru')), false);
 });
 
 test('移除：指向別處的同名捷徑、InstallLocation 是別處的登記 → 不刪（資料夾裡還有別人的捷徑就留著資料夾）', { skip: !win, timeout: 180000 }, async () => {
   const { dir } = fakeRelease('1.2.3');
   const L = newLocal();
   assert.equal((await install(dir, L)).code, 0);
-  const otherOld = path.join(L.sm, 'imt-lite.lnk');
-  const otherNew = path.join(L.sm, 'imt-lite', 'imt-lite.lnk');
+  const otherOld = path.join(L.sm, 'Yakuru.lnk');
+  const otherNew = path.join(L.sm, 'Yakuru', 'Yakuru.lnk');
   fs.rmSync(otherNew);
-  await makeLnk(otherOld, '"C:\\Other\\imt-lite\\app\\launch.vbs"');
-  await makeLnk(otherNew, '"C:\\Other\\imt-lite\\app\\launch.vbs"');
-  await ps(`Set-ItemProperty -LiteralPath '${L.key}' -Name InstallLocation -Value 'C:\\Other\\imt-lite\\app'; 'ok'`);
+  await makeLnk(otherOld, '"C:\\Other\\Yakuru\\app\\launch.vbs"');
+  await makeLnk(otherNew, '"C:\\Other\\Yakuru\\app\\launch.vbs"');
+  await ps(`Set-ItemProperty -LiteralPath '${L.key}' -Name InstallLocation -Value 'C:\\Other\\Yakuru\\app'; 'ok'`);
   const regBefore = await regGet(L.key);
   const u = await uninstall(L, ['-Components', 'keep', '-Data', 'keep']);
   assert.equal(u.code, 0, u.stdout + u.stderr);
   assert.ok(fs.existsSync(otherOld), '別人的單一捷徑留著');
   assert.ok(fs.existsSync(otherNew), '別人的同名捷徑留著');
-  assert.equal(fs.existsSync(path.join(L.sm, 'imt-lite', MENU_REMOVE)), false, '這個安裝的移除捷徑刪掉');
+  assert.equal(fs.existsSync(path.join(L.sm, 'Yakuru', MENU_REMOVE)), false, '這個安裝的移除捷徑刪掉');
   assert.deepEqual(await regGet(L.key), regBefore, '別人的登記不刪');
   assert.equal(fs.existsSync(L.app), false, '程式照樣刪掉');
 });
@@ -1230,7 +1230,7 @@ exit ([int]@($c)[-1])`], { env: baseEnv({ LOCALAPPDATA: L2.local }) });
   assert.ok(r2.stdout.includes('uninstall.cmd') && r2.stdout.includes('zip'), r2.stdout);
 });
 
-test('uninstall-entry.ps1：問「確定要移除 imt-lite 嗎？」——直接按 Enter、輸入 n → 不移除（0）；輸入 y → 真的移除（app\\、捷徑、登記都不見）', { skip: !win, timeout: 180000 }, async () => {
+test('uninstall-entry.ps1：問「確定要移除 Yakuru 嗎？」——直接按 Enter、輸入 n → 不移除（0）；輸入 y → 真的移除（app\\、捷徑、登記都不見）', { skip: !win, timeout: 180000 }, async () => {
   const { dir } = fakeRelease('1.2.3');
   const L = newLocal();
   assert.equal((await install(dir, L)).code, 0);
@@ -1239,12 +1239,12 @@ test('uninstall-entry.ps1：問「確定要移除 imt-lite 嗎？」——直接
   const env = baseEnv({ LOCALAPPDATA: L.local });
   for (const ans of ['', 'n']) {
     const out = await lib(entry, `[Console]::OutputEncoding = [Text.Encoding]::UTF8; $global:q = ''; $c = Invoke-UninstallEntry -AppDir '${L.app}' -Forward ${fwd} -CanAsk { $true } -Ask { param($q) $global:q = $q; '${ans}' }; [string]$c + '|' + $global:q`, env);
-    assert.equal(out, '0|確定要移除 imt-lite 嗎？（y＝移除，直接按 Enter＝不移除）', `回答「${ans}」`);
+    assert.equal(out, '0|確定要移除 Yakuru 嗎？（y＝移除，直接按 Enter＝不移除）', `回答「${ans}」`);
     assert.ok(fs.existsSync(path.join(L.app, 'current.json')), `回答「${ans}」：app\\ 還在`);
   }
   const out = await lib(entry, `$c = Invoke-UninstallEntry -AppDir '${L.app}' -Forward ${fwd} -CanAsk { $true } -Ask { 'y' }; [string]$c`, env);
   assert.equal(out, '0');
-  assert.equal(fs.existsSync(path.join(L.local, 'imt-lite')), false, 'app\\ 整個不見');
+  assert.equal(fs.existsSync(path.join(L.local, 'Yakuru')), false, 'app\\ 整個不見');
   assert.deepEqual(fs.readdirSync(L.sm), []);
   assert.equal(await regGet(L.key), null);
 });
@@ -1257,15 +1257,15 @@ test('測試輔助：Get-FileHash 與 Node 的 sha256 一致', { skip: !win, tim
   assert.equal(out, 'True,False');
 });
 
-// 最後檢查（只讀）：這次測試沒有寫到真的位置——真的 HKCU\…\Uninstall\imt-lite（若存在）與真的開始功能表的 imt-lite 捷徑都不是指向測試的暫存資料夾
+// 最後檢查（只讀）：這次測試沒有寫到真的位置——真的 HKCU\…\Uninstall\Yakuru（若存在）與真的開始功能表的 Yakuru 捷徑都不是指向測試的暫存資料夾
 test('防呆（只讀）：真的解除安裝登記與真的開始功能表沒有被測試寫到', { skip: !win, timeout: 60000 }, async () => {
   const out = await ps(`$r = @()
-$k = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\imt-lite'
+$k = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Yakuru'
 if (Test-Path -LiteralPath $k) { $r += 'reg:' + [string](Get-ItemProperty -LiteralPath $k).InstallLocation }
 $pg = [Environment]::GetFolderPath('Programs')
-foreach ($l in @((Join-Path $pg 'imt-lite.lnk')) + @(Get-ChildItem -LiteralPath (Join-Path $pg 'imt-lite') -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })) {
+foreach ($l in @((Join-Path $pg 'Yakuru.lnk')) + @(Get-ChildItem -LiteralPath (Join-Path $pg 'Yakuru') -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })) {
   if (Test-Path -LiteralPath $l) { $r += 'lnk:' + (New-Object -ComObject WScript.Shell).CreateShortcut($l).Arguments }
 }
 ConvertTo-Json -InputObject @($r) -Compress`);
-  for (const e of JSON.parse(out)) assert.ok(!/imt-lite-install(-cmd)?-test-/i.test(e) && !e.includes(os.tmpdir()), `真的位置被測試寫到：${e}`);
+  for (const e of JSON.parse(out)) assert.ok(!/yakuru-install(-cmd)?-test-/i.test(e) && !e.includes(os.tmpdir()), `真的位置被測試寫到：${e}`);
 });

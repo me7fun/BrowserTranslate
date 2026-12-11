@@ -21,12 +21,12 @@ const quietLog = { info() {}, warn() {} };
 
 let root;
 let fake;
-test.before(async () => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-update-check-')); fake = await H.startFakeHttps(); });
+test.before(async () => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-update-check-')); fake = await H.startFakeHttps(); });
 test.after(async () => { await fake.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
 function latest(version, { zipUrl, sumsUrl, tag = `v${version}`, omit } = {}) {
   const assets = [
-    { name: `imt-lite-${version}.zip`, browser_download_url: zipUrl || `https://github.com/me7fun/BrowserTranslate/releases/download/v${version}/imt-lite-${version}.zip` },
+    { name: `yakuru-${version}.zip`, browser_download_url: zipUrl || `https://github.com/me7fun/BrowserTranslate/releases/download/v${version}/yakuru-${version}.zip` },
     { name: 'SHA256SUMS.txt', browser_download_url: sumsUrl || `https://github.com/me7fun/BrowserTranslate/releases/download/v${version}/SHA256SUMS.txt` },
   ].filter((a) => a.name !== omit);
   return Buffer.from(JSON.stringify({ tag_name: tag, name: version, body: 'notes', draft: false, assets }));
@@ -121,11 +121,11 @@ test('查新版的網址寫死成這個公開儲存庫；網址主機規則和�
 test('parseLatest：只讀版本號與兩個附件的網址；主機不對或不是這個專案的發佈檔 → UPDATE_UNEXPECTED_HOST；少了附件、版本號看不懂 → UPDATE_BAD_RESPONSE', () => {
   assert.deepEqual(U.parseLatest(latest('1.2.3').toString()), {
     version: '1.2.3',
-    zipUrl: 'https://github.com/me7fun/BrowserTranslate/releases/download/v1.2.3/imt-lite-1.2.3.zip',
+    zipUrl: 'https://github.com/me7fun/BrowserTranslate/releases/download/v1.2.3/yakuru-1.2.3.zip',
     sumsUrl: 'https://github.com/me7fun/BrowserTranslate/releases/download/v1.2.3/SHA256SUMS.txt',
   });
   const code = (fn) => { try { fn(); return 'ok'; } catch (e) { return e.code; } };
-  assert.equal(code(() => U.parseLatest(latest('1.2.3', { zipUrl: 'https://evil.example/imt-lite-1.2.3.zip' }).toString())), 'UPDATE_UNEXPECTED_HOST');
+  assert.equal(code(() => U.parseLatest(latest('1.2.3', { zipUrl: 'https://evil.example/yakuru-1.2.3.zip' }).toString())), 'UPDATE_UNEXPECTED_HOST');
   assert.equal(code(() => U.parseLatest(latest('1.2.3', { sumsUrl: 'https://github.com/other/repo/releases/download/v1/SHA256SUMS.txt' }).toString())), 'UPDATE_UNEXPECTED_HOST');
   assert.equal(code(() => U.parseLatest(latest('1.2.3', { omit: 'SHA256SUMS.txt' }).toString())), 'UPDATE_BAD_RESPONSE');
   assert.equal(code(() => U.parseLatest(latest('1.2.3', { tag: 'nightly' }).toString())), 'UPDATE_BAD_RESPONSE');
@@ -273,7 +273,7 @@ test('非預期的網址主機：轉址到別的主機 → UPDATE_UNEXPECTED_HOS
   assert.equal(r.status, 502);
   assert.equal(r.json.error.code, 'UPDATE_UNEXPECTED_HOST');
   assert.ok(!fake.hits.some((h) => h.startsWith('evil.example')), fake.hits.join(','));
-  fake.routes.set(API_KEY, { body: latest('1.2.0', { zipUrl: 'https://evil.example/imt-lite-1.2.0.zip' }) });
+  fake.routes.set(API_KEY, { body: latest('1.2.0', { zipUrl: 'https://evil.example/yakuru-1.2.0.zip' }) });
   r = await s.check();
   assert.equal(r.json.error.code, 'UPDATE_UNEXPECTED_HOST');
   // 同一個主機裡的轉址（儲存庫改名時 GitHub 會這樣回）照樣跟

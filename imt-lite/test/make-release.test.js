@@ -15,7 +15,7 @@ const win = process.platform === 'win32';
 const TAR = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-release-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-release-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 function write(base, file, content) {
@@ -69,7 +69,7 @@ test('打包成功：zip 名稱帶版本、內容和白名單完全一致（不�
   const out = path.join(root, 'out-ok');
   const r = rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true });
   assert.equal(r.version, '1.2.3');
-  assert.equal(path.basename(r.zipPath), 'imt-lite-1.2.3.zip');
+  assert.equal(path.basename(r.zipPath), 'yakuru-1.2.3.zip');
   const want = [...rel.REQUIRED_FILES.map((f) => f.to), 'extra-module.js', 'prompts/a-v1.md', 'prompts/b-v2.md', 'userscript/translate.user.js', 'release.json'];
   assert.deepEqual(zipList(r.zipPath), [...new Set(want)].sort());
   const ex = fs.mkdtempSync(path.join(root, 'ex-'));
@@ -87,7 +87,7 @@ test('打包成功：zip 名稱帶版本、內容和白名單完全一致（不�
     assert.ok(manifest.files.some((m) => m.path === f), `release.json 有 ${f}`);
   }
   const sha = crypto.createHash('sha256').update(fs.readFileSync(r.zipPath)).digest('hex');
-  assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), `${sha}  imt-lite-1.2.3.zip\n`);
+  assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), `${sha}  yakuru-1.2.3.zip\n`);
 });
 
 // plans/imt-lite-version-split.md 包 1：程式版本（package.json 的 version）和腳本版本（@version）分開
@@ -97,10 +97,10 @@ test('程式版本和腳本版本不同：zip 檔名、SHA256SUMS.txt、release.
   const r = rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true });
   assert.equal(r.version, '2.0.0');
   assert.equal(r.scriptVersion, '1.2.3');
-  assert.equal(path.basename(r.zipPath), 'imt-lite-2.0.0.zip');
-  assert.deepEqual(outEntries(out), ['SHA256SUMS.txt', 'imt-lite-2.0.0.zip'], '沒有用腳本版本命名的 zip');
+  assert.equal(path.basename(r.zipPath), 'yakuru-2.0.0.zip');
+  assert.deepEqual(outEntries(out), ['SHA256SUMS.txt', 'yakuru-2.0.0.zip'], '沒有用腳本版本命名的 zip');
   const sha = crypto.createHash('sha256').update(fs.readFileSync(r.zipPath)).digest('hex');
-  assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), `${sha}  imt-lite-2.0.0.zip\n`);
+  assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), `${sha}  yakuru-2.0.0.zip\n`);
   const names = zipList(r.zipPath);
   assert.ok(!names.some((n) => path.posix.basename(n) === 'package.json'), `zip 裡不可以有 package.json：${names.join(', ')}`);
   const ex = fs.mkdtempSync(path.join(root, 'ex-split-'));
@@ -219,7 +219,7 @@ test('少了白名單上的檔 → 打包前就失敗並寫出是哪個檔（不
   fs.rmSync(path.join(repo, 'imt-lite', 'data-dir.js'));
   const out = path.join(root, 'out-missing');
   expectProblem(() => rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true }), /data-dir\.js/);
-  assert.equal(fs.existsSync(path.join(out, 'imt-lite-1.2.3.zip')), false);
+  assert.equal(fs.existsSync(path.join(out, 'yakuru-1.2.3.zip')), false);
 });
 
 test('3c 的 LICENSE、README.md、THIRD-PARTY.md 還不存在 → 明確說是 3c 的文件還沒寫、列出三個檔名', { skip: !win, timeout: 120000 }, () => {
@@ -242,7 +242,7 @@ test('checkPrivateStrings：認得各種寫法，不誤判 %LOCALAPPDATA% 與一
   assert.ok(rel.checkPrivateStrings('"C:\\\\Users\\\\bob"').length > 0);
   assert.ok(rel.checkPrivateStrings('C:/Users/bob').length > 0);
   assert.ok(rel.checkPrivateStrings(`home ${os.homedir()}\\x`).length > 0);
-  assert.deepEqual(rel.checkPrivateStrings('%LOCALAPPDATA%\\imt-lite\\data https://x.com/home/users/1'), []);
+  assert.deepEqual(rel.checkPrivateStrings('%LOCALAPPDATA%\\Yakuru\\data https://x.com/home/users/1'), []);
 });
 
 test('打包時暫存區多了不該有的檔（config.json、白名單外的檔）→ 打包後的檢查失敗、不留下 zip', { skip: !win, timeout: 120000 }, () => {
@@ -253,7 +253,7 @@ test('打包時暫存區多了不該有的檔（config.json、白名單外的檔
     hooks: { beforeZip(dir) { fs.writeFileSync(path.join(dir, 'config.json'), '{}'); fs.writeFileSync(path.join(dir, 'stray.txt'), 'x'); } },
   }), /config\.json/);
   assert.match([err.message, ...(err.problems || [])].join('\n'), /stray\.txt/);
-  assert.equal(fs.existsSync(path.join(out, 'imt-lite-1.2.3.zip')), false);
+  assert.equal(fs.existsSync(path.join(out, 'yakuru-1.2.3.zip')), false);
   assert.equal(fs.existsSync(path.join(out, 'SHA256SUMS.txt')), false);
 });
 
@@ -264,13 +264,13 @@ function outEntries(out) {
 
 function seedOld(out) {
   fs.mkdirSync(out, { recursive: true });
-  fs.writeFileSync(path.join(out, 'imt-lite-1.2.3.zip'), 'old zip');
+  fs.writeFileSync(path.join(out, 'yakuru-1.2.3.zip'), 'old zip');
   fs.writeFileSync(path.join(out, 'SHA256SUMS.txt'), 'old sums');
 }
 
 function assertOldKept(out) {
-  assert.deepEqual(outEntries(out), ['SHA256SUMS.txt', 'imt-lite-1.2.3.zip'], '只剩原本的兩個檔（沒有暫時檔）');
-  assert.equal(fs.readFileSync(path.join(out, 'imt-lite-1.2.3.zip'), 'utf8'), 'old zip', '舊的 zip 要保留');
+  assert.deepEqual(outEntries(out), ['SHA256SUMS.txt', 'yakuru-1.2.3.zip'], '只剩原本的兩個檔（沒有暫時檔）');
+  assert.equal(fs.readFileSync(path.join(out, 'yakuru-1.2.3.zip'), 'utf8'), 'old zip', '舊的 zip 要保留');
   assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), 'old sums', '舊的雜湊檔要保留');
 }
 
@@ -289,7 +289,7 @@ test('V2：tar 壓縮到一半失敗（已經寫出部分檔案）→ 丟例外�
         return realTar(args);
       } },
     }), /simulated failure/);
-    assert.ok(target && path.dirname(target) === out && path.basename(target) !== 'imt-lite-1.2.3.zip' && /tmp/i.test(path.basename(target)), `寫到同資料夾的暫時檔名：${target}`);
+    assert.ok(target && path.dirname(target) === out && path.basename(target) !== 'yakuru-1.2.3.zip' && /tmp/i.test(path.basename(target)), `寫到同資料夾的暫時檔名：${target}`);
     if (pre) assertOldKept(out); else assert.deepEqual(outEntries(out), []);
   }
 });
@@ -323,9 +323,9 @@ test('V2：成功時蓋掉同名舊檔、不留暫時檔', { skip: !win, timeout
   const out = path.join(root, 'out-replace');
   seedOld(out);
   const r = rel.buildRelease({ repoRoot: repo, outDir: out, allowDirty: true });
-  assert.deepEqual(outEntries(out), ['SHA256SUMS.txt', 'imt-lite-1.2.3.zip']);
+  assert.deepEqual(outEntries(out), ['SHA256SUMS.txt', 'yakuru-1.2.3.zip']);
   assert.notEqual(fs.readFileSync(r.zipPath, 'utf8').slice(0, 7), 'old zip');
-  assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), `${r.sha256}  imt-lite-1.2.3.zip\n`);
+  assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), `${r.sha256}  yakuru-1.2.3.zip\n`);
 });
 
 test('compareListing：多的、少的、大小不符都列出來', () => {

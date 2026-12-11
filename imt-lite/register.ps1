@@ -1,6 +1,6 @@
-﻿# imt-lite 把公開版的安裝登記到系統（plans/imt-lite-startmenu-register.md）。這是唯一一份實作：install.ps1 第一次安裝時、
+﻿# Yakuru 把公開版的安裝登記到系統（plans/imt-lite-startmenu-register.md）。這是唯一一份實作：install.ps1 第一次安裝時、
 # 系統匣更新確定成功時都執行這支（以腳本方式呼叫、帶具名參數，不點來源）：
-#   powershell -NoProfile -ExecutionPolicy Bypass -File register.ps1 -AppDir <%LOCALAPPDATA%\imt-lite\app> -VersionDir <versions 底下的資料夾名> -Version <x.y.z>
+#   powershell -NoProfile -ExecutionPolicy Bypass -File register.ps1 -AppDir <%LOCALAPPDATA%\Yakuru\app> -VersionDir <versions 底下的資料夾名> -Version <x.y.z>
 #     [-StartMenuDir <資料夾>] [-UninstallKey <登錄位置>] [-ParentPid <行程編號>]
 # 做三件事，每件都可以重複執行：
 #   1. 固定移除入口（放在 versions\ 之外，換版後仍然有效）：versions\<VersionDir>\uninstall.cmd → app\uninstall.cmd、
@@ -8,12 +8,12 @@
 #      圖示也照同一個做法放在固定位置：versions\<VersionDir>\assets\yakuru.ico → app\yakuru.ico；兩個捷徑的圖示與登記的 DisplayIcon 都指它。
 #      圖示不算登記的一部分，放不成也不算失敗：這一版沒有圖示檔 → 捷徑與 DisplayIcon 退回 wscript.exe 的圖示（app\ 裡以前放的那份也不用）；
 #      有圖示檔但這一次複製失敗 → 沿用 app\ 裡上一次放的那份，連那份也沒有才退回 wscript.exe。
-#   2. 開始功能表資料夾 <StartMenuDir>\imt-lite\：imt-lite.lnk（啟動，和以前 install.ps1 建的單一捷徑相同）、移除 imt-lite.lnk
-#      （cmd.exe 執行 app\uninstall.cmd）；舊的單一捷徑 <StartMenuDir>\imt-lite.lnk 指向這個安裝的 launch.vbs 才刪（指向別處的不動）。
-#   3. 向 Windows 登記（「設定 → 應用程式」）：目前使用者的 HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\imt-lite
+#   2. 開始功能表資料夾 <StartMenuDir>\Yakuru\：Yakuru.lnk（啟動，和以前 install.ps1 建的單一捷徑相同）、移除 Yakuru.lnk
+#      （cmd.exe 執行 app\uninstall.cmd）；舊的單一捷徑 <StartMenuDir>\Yakuru.lnk 指向這個安裝的 launch.vbs 才刪（指向別處的不動）。
+#   3. 向 Windows 登記（「設定 → 應用程式」）：目前使用者的 HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Yakuru
 #      （不寫 HKLM、不需要系統管理員）。InstallDate 已經有值就保留。
 # 不覆寫別人的：同名捷徑已經存在而指向別處、或登記已經存在而 InstallLocation 不是這個 app\ → 那一項不寫、印出來並算失敗（其他項照做）。
-#   登記沒有 InstallLocation（寫到一半被中斷的殘留）：沒有 DisplayName 或 DisplayName 是 imt-lite 才接手（見 Test-OwnedRegistration）。
+#   登記沒有 InstallLocation（寫到一半被中斷的殘留）：沒有 DisplayName 或 DisplayName 是 Yakuru 才接手（見 Test-OwnedRegistration）。
 # 固定移除入口不在（這一次沒放成、以前也沒有）→ 不建移除捷徑、不寫登記（不讓它們指向不存在的檔）；啟動捷徑沒建成 → 不刪舊的單一捷徑。
 # -StartMenuDir：預設開始功能表的「程式集」；-UninstallKey：預設上面那個登錄位置（兩個都是測試用）。
 # -ParentPid：每做一件事之前先確認那個行程還在，不在就停下、不再改任何東西（系統匣呼叫時帶自己的行程編號）。
@@ -23,18 +23,18 @@ param(
   [string]$VersionDir,
   [string]$Version,
   [string]$StartMenuDir,
-  [string]$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\imt-lite',
+  [string]$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Yakuru',
   [int]$ParentPid = 0
 )
 
 $ErrorActionPreference = 'Stop'
 
-$DefaultUninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\imt-lite'
-$MenuFolderName = 'imt-lite'
-$LaunchShortcutName = 'imt-lite.lnk'          # 也是舊版的單一捷徑的檔名（<StartMenuDir>\imt-lite.lnk）
-$RemoveShortcutName = '移除 imt-lite.lnk'      # 和 uninstall.ps1 相同
-$DisplayName = 'imt-lite'
-$Publisher = 'imt-lite contributors'           # LICENSE 的著作權人
+$DefaultUninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Yakuru'
+$MenuFolderName = 'Yakuru'
+$LaunchShortcutName = 'Yakuru.lnk'          # 也是舊版的單一捷徑的檔名（<StartMenuDir>\Yakuru.lnk）
+$RemoveShortcutName = '移除 Yakuru.lnk'      # 和 uninstall.ps1 相同
+$DisplayName = 'Yakuru'
+$Publisher = 'Yakuru contributors'           # LICENSE 的著作權人
 $AboutUrl = 'https://github.com/me7fun/BrowserTranslate'   # README 的 Releases 所在的儲存庫
 
 function Say([string]$Text) { Write-Host $Text }
@@ -49,7 +49,7 @@ function Test-SamePath([string]$A, [string]$B) {
   try { return (Get-NormPath $A) -ieq (Get-NormPath $B) } catch { return $false }
 }
 
-# 移除用的命令列：開始功能表的「移除 imt-lite」與登記的 UninstallString 都用這一個（/s：cmd 只拿掉最外層那一對引號）
+# 移除用的命令列：開始功能表的「移除 Yakuru」與登記的 UninstallString 都用這一個（/s：cmd 只拿掉最外層那一對引號）
 function Get-UninstallCommand([string]$AppDir) {
   $exe = Join-Path $env:SystemRoot 'System32\cmd.exe'
   $a = '/d /s /c ""' + (Join-Path $AppDir 'uninstall.cmd') + '""'
@@ -112,7 +112,7 @@ function Get-DirSizeKB([string]$Dir) {
 }
 
 # 已經存在的登記是不是這個安裝的（可以覆寫或刪除）。規則和 uninstall.ps1 的 Test-OwnedRegistration 相同（兩邊要一起改）：
-#   InstallLocation 有值 → 是這個 app\ 才算；沒有 InstallLocation（登記寫到一半被中斷的殘留）→ 沒有 DisplayName、或 DisplayName 是 imt-lite 才算
+#   InstallLocation 有值 → 是這個 app\ 才算；沒有 InstallLocation（登記寫到一半被中斷的殘留）→ 沒有 DisplayName、或 DisplayName 是 Yakuru 才算
 function Test-OwnedRegistration([string]$Key, [string]$AppDir) {
   $p = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
   $loc = [string]$p.InstallLocation
@@ -210,17 +210,17 @@ function Invoke-Register {
     $launch = Join-Path $AppDir 'launch.vbs'
     $launchLink = Join-Path $folder $LaunchShortcutName
     $launchOk = Set-OwnShortcut -LinkPath $launchLink -Owner $launch -Target (Join-Path $env:SystemRoot 'System32\wscript.exe') `
-      -Arguments ('"' + $launch + '"') -WorkDir $AppDir -Description 'imt-lite' -IconLocation $iconLocation
+      -Arguments ('"' + $launch + '"') -WorkDir $AppDir -Description 'Yakuru' -IconLocation $iconLocation
     if ($launchOk) { Say "已建立開始功能表的捷徑：$launchLink" }
     $removeOk = $false
     if ($entryOk) {
       $cmd = Get-UninstallCommand $AppDir
       $removeLink = Join-Path $folder $RemoveShortcutName
-      # 工作目錄放在 imt-lite 資料夾之外（移除會刪掉 app\ 與空的 imt-lite\）
+      # 工作目錄放在 Yakuru 資料夾之外（移除會刪掉 app\ 與空的 Yakuru\）
       $removeOk = Set-OwnShortcut -LinkPath $removeLink -Owner $entryCmd -Target $cmd.Exe -Arguments $cmd.Arguments `
-        -WorkDir (Split-Path (Split-Path $AppDir -Parent) -Parent) -Description '移除 imt-lite' -IconLocation $iconLocation
+        -WorkDir (Split-Path (Split-Path $AppDir -Parent) -Parent) -Description '移除 Yakuru' -IconLocation $iconLocation
       if ($removeOk) { Say "已建立開始功能表的捷徑：$removeLink" }
-    } else { Say '固定移除入口不在：沒有建立「移除 imt-lite」捷徑。' }
+    } else { Say '固定移除入口不在：沒有建立「移除 Yakuru」捷徑。' }
     $old = Join-Path $StartMenuDir $LaunchShortcutName
     if ($launchOk -and (Test-Path -LiteralPath $old -PathType Leaf)) {
       if (Test-LinkPointsTo $old $launch) { Remove-Item -LiteralPath $old -Force; Say "已刪除舊的捷徑：$old" }

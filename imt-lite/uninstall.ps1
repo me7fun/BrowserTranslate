@@ -1,4 +1,4 @@
-﻿# imt-lite 移除腳本（plans/imt-lite-dist-stage3.md 3b）。移除的是 install.ps1 裝在 %LOCALAPPDATA%\imt-lite\ 的公開版：
+﻿# Yakuru 移除腳本（plans/imt-lite-dist-stage3.md 3b）。移除的是 install.ps1 裝在 %LOCALAPPDATA%\Yakuru\ 的公開版：
 #   powershell -ExecutionPolicy Bypass -File uninstall.ps1 [-Components ask|keep|remove] [-Data ask|keep|remove]
 #
 # 順序：拿更新鎖（拿不到＝安裝或更新在跑 → 停下、不動任何檔）→ 停止這個安裝的系統匣圖示與伺服器 →
@@ -8,10 +8,10 @@
 # 可選元件（python\、whisper-venv\、plamo\、models\、components\、downloads\）與 data\（設定與翻譯快取）各問一次才刪，預設保留；
 #   -Components／-Data 給 keep 或 remove 就不問；不能互動時（-NonInteractive、輸入被導向）「ask」一律當成保留。
 #   Python 是官方 NuGet 套件解開的（沒有安裝程式、不寫登錄檔），刪 python\ 資料夾就是移除。
-#   注意：可選元件也給 git clone 的 imt-lite 用（同一個 %LOCALAPPDATA%\imt-lite），還在用 git clone 版就保留。
-# 捷徑清三個位置：舊版的單一捷徑 <StartMenuDir>\imt-lite.lnk、新的資料夾 <StartMenuDir>\imt-lite\ 裡的 imt-lite.lnk 與 移除 imt-lite.lnk
-#   （各自確認指向這個安裝的 launch.vbs／app\uninstall.cmd 才刪；資料夾空了就刪）。登記 HKCU\…\Uninstall\imt-lite 的 InstallLocation 是這個 app\ 才刪
-#   （沒有 InstallLocation 的殘留：沒有 DisplayName 或 DisplayName 是 imt-lite 才刪，見 Test-OwnedRegistration）。
+#   注意：可選元件也給 git clone 版的 Yakuru 用（同一個 %LOCALAPPDATA%\Yakuru），還在用 git clone 版就保留。
+# 捷徑清三個位置：舊版的單一捷徑 <StartMenuDir>\Yakuru.lnk、新的資料夾 <StartMenuDir>\Yakuru\ 裡的 Yakuru.lnk 與 移除 Yakuru.lnk
+#   （各自確認指向這個安裝的 launch.vbs／app\uninstall.cmd 才刪；資料夾空了就刪）。登記 HKCU\…\Uninstall\Yakuru 的 InstallLocation 是這個 app\ 才刪
+#   （沒有 InstallLocation 的殘留：沒有 DisplayName 或 DisplayName 是 Yakuru 才刪，見 Test-OwnedRegistration）。
 # -StartMenuDir：捷徑在哪個資料夾（預設開始功能表的「程式集」）；-RunKey：開機啟動項的登錄位置；-UninstallKey：解除安裝登記的登錄位置（後兩個測試用）。
 # 從開始功能表或「設定 → 應用程式」移除時是經過固定移除入口 app\uninstall.ps1（uninstall-entry.ps1）先問一次確認再執行這支；直接執行這支不多問。
 # 結束代碼：0＝完成、1＝有東西沒刪掉、2＝拿不到更新鎖。從 uninstall.cmd 執行（環境變數 IMT_FROM_CMD=1，經固定移除入口也會傳下來）時
@@ -22,15 +22,15 @@ param(
   [ValidateSet('ask', 'keep', 'remove')][string]$Data = 'ask',
   [string]$StartMenuDir,
   [string]$RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
-  [string]$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\imt-lite'
+  [string]$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Yakuru'
 )
 
 $ErrorActionPreference = 'Stop'
 
-$ShortcutName = 'imt-lite.lnk'             # 舊版的單一捷徑，也是新資料夾裡啟動捷徑的檔名（和 register.ps1 相同）
-$MenuFolderName = 'imt-lite'
-$RemoveShortcutName = '移除 imt-lite.lnk'
-$RunName = 'imt-lite-tray'   # 和 install.ps1、tray\ImtTray.cs 的 Logic.ReleaseRunName 相同
+$ShortcutName = 'Yakuru.lnk'             # 舊版的單一捷徑，也是新資料夾裡啟動捷徑的檔名（和 register.ps1 相同）
+$MenuFolderName = 'Yakuru'
+$RemoveShortcutName = '移除 Yakuru.lnk'
+$RunName = 'yakuru-tray'   # 和 install.ps1、tray\ImtTray.cs 的 Logic.ReleaseRunName 相同
 $OptionalDirs = @('python', 'whisper-venv', 'plamo', 'models', 'components', 'downloads')
 
 function Say([string]$Text) { Write-Host $Text }
@@ -112,7 +112,7 @@ function Stop-ImtProcesses([string]$AppDir) {
   $procs = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine, ExecutablePath)
   $sel = Select-ImtProcesses $procs $AppDir
   if (-not $sel.Tray.Count -and -not $sel.Tree.Count) { return }
-  Say '停止 imt-lite 的系統匣圖示與伺服器…'
+  Say '停止 Yakuru 的系統匣圖示與伺服器…'
   foreach ($id in $sel.Tray) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
   $deadline = (Get-Date).AddSeconds(20)
   while ((Get-Date) -lt $deadline) {
@@ -152,13 +152,13 @@ function Test-SamePath([string]$A, [string]$B) {
 }
 
 # 已經存在的登記是不是這個安裝的。規則和 register.ps1 的 Test-OwnedRegistration 相同（兩邊要一起改）：
-#   InstallLocation 有值 → 是這個 app\ 才算；沒有 InstallLocation（登記寫到一半被中斷的殘留）→ 沒有 DisplayName、或 DisplayName 是 imt-lite 才算
+#   InstallLocation 有值 → 是這個 app\ 才算；沒有 InstallLocation（登記寫到一半被中斷的殘留）→ 沒有 DisplayName、或 DisplayName 是 Yakuru 才算
 function Test-OwnedRegistration([string]$Key, [string]$AppDir) {
   $p = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
   $loc = [string]$p.InstallLocation
   if (-not [string]::IsNullOrEmpty($loc)) { return (Test-SamePath $loc $AppDir) }
   $names = @((Get-Item -LiteralPath $Key).Property)
-  return ($names -notcontains 'DisplayName') -or ([string]$p.DisplayName -ceq 'imt-lite')
+  return ($names -notcontains 'DisplayName') -or ([string]$p.DisplayName -ceq 'Yakuru')
 }
 
 # 「設定 → 應用程式」的登記：是這個安裝的（Test-OwnedRegistration）才刪
@@ -166,11 +166,11 @@ function Remove-Registration([string]$Key, [string]$AppDir) {
   if ([string]::IsNullOrEmpty($Key) -or -not (Test-Path -LiteralPath $Key)) { return }
   if (-not (Test-OwnedRegistration $Key $AppDir)) {
     $p = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
-    Say-Warn "「設定 → 應用程式」裡的 imt-lite 登記不是這個安裝的（名稱「$([string]$p.DisplayName)」、安裝位置「$([string]$p.InstallLocation)」），不刪：$Key"
+    Say-Warn "「設定 → 應用程式」裡的 Yakuru 登記不是這個安裝的（名稱「$([string]$p.DisplayName)」、安裝位置「$([string]$p.InstallLocation)」），不刪：$Key"
     return
   }
   Remove-Item -LiteralPath $Key -Recurse -Force
-  Say '已從「設定 → 應用程式」移除 imt-lite 的登記'
+  Say '已從「設定 → 應用程式」移除 Yakuru 的登記'
 }
 
 function Remove-Dir([string]$Path) {
@@ -185,7 +185,7 @@ function Remove-Dir([string]$Path) {
 function Invoke-Uninstall {
   param([string]$Components = 'ask', [string]$Data = 'ask', [string]$StartMenuDir, [string]$RunKey, [string]$UninstallKey, [scriptblock]$OnPhase)
   if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) { Say '找不到 LOCALAPPDATA 環境變數。'; return 1 }
-  $paths = Get-InstallPaths (Join-Path $env:LOCALAPPDATA 'imt-lite')
+  $paths = Get-InstallPaths (Join-Path $env:LOCALAPPDATA 'Yakuru')
   if (-not $StartMenuDir) { $StartMenuDir = [Environment]::GetFolderPath('Programs') }
   $ok = $true
 
@@ -194,7 +194,7 @@ function Invoke-Uninstall {
   $hadApp = Test-Path -LiteralPath $paths.App
   New-Item -ItemType Directory -Force -Path $paths.App | Out-Null
   $lock = Open-UninstallLock $paths.Lock
-  if ($null -eq $lock) { Say '另一個 imt-lite 的安裝、移除或更新正在進行，請等它結束再試一次。'; return 2 }
+  if ($null -eq $lock) { Say '另一個 Yakuru 的安裝、移除或更新正在進行，請等它結束再試一次。'; return 2 }
   $logs = Join-Path $paths.Root 'logs'
   try {
     $installed = $hadApp -and @(Get-ChildItem -LiteralPath $paths.App -Force | Where-Object { $_.Name -ne 'update.lock' }).Count -gt 0
@@ -224,7 +224,7 @@ function Invoke-Uninstall {
 
     $present = @($OptionalDirs | Where-Object { Test-Path -LiteralPath (Join-Path $paths.Root $_) })
     if ($present.Count) {
-      $c = Resolve-Choice $Components ('要一起刪除可選元件嗎？（' + ($present -join '、') + '；git clone 版的 imt-lite 也會用到）')
+      $c = Resolve-Choice $Components ('要一起刪除可選元件嗎？（' + ($present -join '、') + '；git clone 版的 Yakuru 也會用到）')
       if ($c -eq 'remove') {
         foreach ($d in $present) { if (-not (Remove-Dir (Join-Path $paths.Root $d))) { $ok = $false } }
         Say '已刪除可選元件'
@@ -240,7 +240,7 @@ function Invoke-Uninstall {
   foreach ($d in @($paths.App, $logs, $paths.Root)) {
     if ((Test-Path -LiteralPath $d) -and -not (Get-ChildItem -LiteralPath $d -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue }
   }
-  if ($ok) { Say 'imt-lite 已移除。'; return 0 }
+  if ($ok) { Say 'Yakuru 已移除。'; return 0 }
   return 1
 }
 

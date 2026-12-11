@@ -1,5 +1,5 @@
-' imt-lite fixed entry point for the release build (plans/imt-lite-dist-stage3.md 3b).
-' install.ps1 copies this file to %LOCALAPPDATA%\imt-lite\app\launch.vbs (outside the version folders);
+' Yakuru fixed entry point for the release build (plans/imt-lite-dist-stage3.md 3b).
+' install.ps1 copies this file to %LOCALAPPDATA%\Yakuru\app\launch.vbs (outside the version folders);
 ' the Start menu shortcut and the autostart entry point here, so they keep working after an update switches versions.
 ' What it does: read current.json in the same folder ({ "version": "...", "dir": "..." }) and run
 '   wscript.exe versions\<dir>\tray\imt-tray.vbs "<versions\<dir>>" [-Node "<app\node\node.exe>"] -Launcher "<this file>" [other arguments]
@@ -30,16 +30,16 @@ Sub Fail(msg)
   If dry Then
     WScript.Echo "ERROR: " & msg
   Else
-    MsgBox msg, 16, "imt-lite"
+    MsgBox msg, 16, "Yakuru"
   End If
   WScript.Quit 1
 End Sub
 
-' "imt-lite is not fully installed (current.json not found); please run install.ps1 again."
+' "Yakuru is not fully installed (current.json not found); please run install.ps1 again."
 Dim msgNotInstalled, msgBroken
-msgNotInstalled = "imt-lite " & U("9084 6C92 6709 5B89 88DD 5B8C 6210 FF08 627E 4E0D 5230") & " current.json" & U("FF09 FF0C 8ACB 91CD 65B0 57F7 884C") & " install.ps1" & U("3002")
-' "imt-lite installation data is incomplete (current.json is invalid, or that version's files are missing); please run install.ps1 again."
-msgBroken = "imt-lite " & U("5B89 88DD 8CC7 6599 4E0D 5B8C 6574 FF08") & "current.json " & U("7684 5167 5BB9 4E0D 5C0D FF0C 6216 90A3 4E00 7248 7684 6A94 6848 4E0D 898B 4E86 FF09 FF0C 8ACB 91CD 65B0 57F7 884C") & " install.ps1" & U("3002")
+msgNotInstalled = "Yakuru " & U("9084 6C92 6709 5B89 88DD 5B8C 6210 FF08 627E 4E0D 5230") & " current.json" & U("FF09 FF0C 8ACB 91CD 65B0 57F7 884C") & " install.ps1" & U("3002")
+' "Yakuru installation data is incomplete (current.json is invalid, or that version's files are missing); please run install.ps1 again."
+msgBroken = "Yakuru " & U("5B89 88DD 8CC7 6599 4E0D 5B8C 6574 FF08") & "current.json " & U("7684 5167 5BB9 4E0D 5C0D FF0C 6216 90A3 4E00 7248 7684 6A94 6848 4E0D 898B 4E86 FF09 FF0C 8ACB 91CD 65B0 57F7 884C") & " install.ps1" & U("3002")
 
 cur = app & "\current.json"
 If Not fso.FileExists(cur) Then Fail msgNotInstalled

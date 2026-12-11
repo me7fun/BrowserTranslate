@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 'use strict';
-// 打包工具（開發用；plans/imt-lite-dist-stage3.md 3b）：照白名單把執行需要的檔放進 imt-lite-<版本>.zip，再寫 SHA256SUMS.txt。
+// 打包工具（開發用；plans/imt-lite-dist-stage3.md 3b）：照白名單把執行需要的檔放進 yakuru-<版本>.zip，再寫 SHA256SUMS.txt。
 //
 //   node tools/make-release.js [--out <資料夾>] [--allow-dirty] [--repo <repo 根目錄>]
 //
-// - zip 的根目錄＝imt-lite 資料夾的內容（安裝後就是 %LOCALAPPDATA%\imt-lite\app\versions\<版本>\），
+// - zip 的根目錄＝imt-lite 資料夾的內容（安裝後就是 %LOCALAPPDATA%\Yakuru\app\versions\<版本>\），
 //   另外放 repo 根目錄的 LICENSE、README.md、THIRD-PARTY.md（3c 才會寫；還沒有時打包前就明確報錯）與打包時產生的 release.json。
 // - install.ps1、uninstall.ps1、按兩下用的 install.cmd、uninstall.cmd、launch.vbs、登記用的 register.ps1、固定移除入口的本體 uninstall-entry.ps1
 //   本來就在 imt-lite 資料夾的最上層，所以在 zip 裡也在根目錄，不用搬。
@@ -18,7 +18,7 @@
 //   程式目錄裡有 release.json 就是公開版（data-dir.js 與 ImtTray.cs 的資料位置規則看它）。
 // - 打包前檢查：工作區沒有未提交的修改（--allow-dirty 跳過）、程式版本（package.json）與腳本版本的格式、白名單上的檔都在。
 //   打包後檢查：把 zip 解到暫存資料夾，檔案清單與大小要和 release.json＋白名單完全一致、沒有任何 config.json、
-//   沒有 C:\Users\… 之類的私人路徑字串。zip 與 SHA256SUMS.txt 先寫成同資料夾的暫時檔（.imt-lite-<版本>.zip.tmp），
+//   沒有 C:\Users\… 之類的私人路徑字串。zip 與 SHA256SUMS.txt 先寫成同資料夾的暫時檔（.yakuru-<版本>.zip.tmp），
 //   全部檢查通過才改名成正式檔名；任何失敗（tar、驗證用的解壓、檢查不過）都刪掉暫時檔，原本的同名舊檔維持原狀。
 // - 壓縮與解壓都用 Windows 內建的 tar.exe（System32 那一個；Git 附的 GNU tar 不會做 zip）。
 // - 預設輸出到 repo 根目錄的 dist\（.gitignore 已排除）。
@@ -220,9 +220,9 @@ function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, 
   if (missingDocs.length) pre.push(`3c 的文件還沒寫（repo 根目錄要有這幾個檔才能打包）：${missingDocs.join('、')}`);
   if (pre.length) throw fail('打包前檢查沒過：', pre);
 
-  const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-release-'));
-  const extract = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-release-check-'));
-  const zipName = `imt-lite-${version}.zip`;
+  const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-release-'));
+  const extract = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-release-check-'));
+  const zipName = `yakuru-${version}.zip`;
   const zipPath = path.join(outDir, zipName);
   const sumsPath = path.join(outDir, 'SHA256SUMS.txt');
   // 先寫到同資料夾的暫時檔名，打包後的檢查全部通過才改名成正式檔名；失敗時刪暫時檔，原本的同名舊檔不動

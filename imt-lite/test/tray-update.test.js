@@ -38,7 +38,7 @@ function ps(script, { timeoutMs = 150000, env } = {}) {
 }
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-tray-update-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-tray-update-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
 
 function write(base, rel, content) {
@@ -219,24 +219,24 @@ $U::LatestUrl + '|' + (($cases | ForEach-Object { [string]$U::UrlAllowed($_[0], 
 
 function latestJson(version, { zipUrl, sumsUrl, tag = `v${version}`, omit } = {}) {
   const assets = [
-    { name: `imt-lite-${version}.zip`, browser_download_url: zipUrl || `https://github.com/me7fun/BrowserTranslate/releases/download/v${version}/imt-lite-${version}.zip` },
+    { name: `yakuru-${version}.zip`, browser_download_url: zipUrl || `https://github.com/me7fun/BrowserTranslate/releases/download/v${version}/yakuru-${version}.zip` },
     { name: 'SHA256SUMS.txt', browser_download_url: sumsUrl || `https://github.com/me7fun/BrowserTranslate/releases/download/v${version}/SHA256SUMS.txt` },
     { name: 'other.txt', browser_download_url: 'https://evil.example/other.txt' },
   ].filter((a) => a.name !== omit);
-  return JSON.stringify({ tag_name: tag, name: `imt-lite ${version}`, body: 'notes', assets });
+  return JSON.stringify({ tag_name: tag, name: `Yakuru ${version}`, body: 'notes', assets });
 }
 
 test('UpdateLogic.ParseLatest：只讀版本號、zip 與 SHA256SUMS.txt 的網址；網址主機不對 → UPDATE_UNEXPECTED_HOST；少了附件或版本號看不懂 → UPDATE_BAD_RESPONSE', { skip: !win, timeout: 150000 }, async () => {
   const dir = fs.mkdtempSync(path.join(root, 'pl-'));
   const cases = {
     good: [latestJson('1.2.3'), false],
-    evilZip: [latestJson('1.2.3', { zipUrl: 'https://evil.example/imt-lite-1.2.3.zip' }), false],
-    otherRepo: [latestJson('1.2.3', { zipUrl: 'https://github.com/someone/else/releases/download/v1.2.3/imt-lite-1.2.3.zip' }), false],
+    evilZip: [latestJson('1.2.3', { zipUrl: 'https://evil.example/yakuru-1.2.3.zip' }), false],
+    otherRepo: [latestJson('1.2.3', { zipUrl: 'https://github.com/someone/else/releases/download/v1.2.3/yakuru-1.2.3.zip' }), false],
     noSums: [latestJson('1.2.3', { omit: 'SHA256SUMS.txt' }), false],
     badTag: [latestJson('1.2.3', { tag: 'nightly' }), false],
     garbage: ['<html>', false],
-    loopbackProd: [latestJson('1.2.3', { zipUrl: 'http://127.0.0.1:1/imt-lite-1.2.3.zip', sumsUrl: 'http://127.0.0.1:1/SHA256SUMS.txt' }), false],
-    loopbackTest: [latestJson('1.2.3', { zipUrl: 'http://127.0.0.1:1/imt-lite-1.2.3.zip', sumsUrl: 'http://127.0.0.1:1/SHA256SUMS.txt' }), true],
+    loopbackProd: [latestJson('1.2.3', { zipUrl: 'http://127.0.0.1:1/yakuru-1.2.3.zip', sumsUrl: 'http://127.0.0.1:1/SHA256SUMS.txt' }), false],
+    loopbackTest: [latestJson('1.2.3', { zipUrl: 'http://127.0.0.1:1/yakuru-1.2.3.zip', sumsUrl: 'http://127.0.0.1:1/SHA256SUMS.txt' }), true],
   };
   for (const [k, [json]] of Object.entries(cases)) fs.writeFileSync(path.join(dir, `${k}.json`), json);
   const out = await ps(`
@@ -248,27 +248,27 @@ foreach ($c in @(${Object.entries(cases).map(([k, [, t]]) => `@('${k}', $${t})`)
 }
 $r -join '|'`);
   const got = Object.fromEntries(out.split('|').map((s) => s.split('=')));
-  assert.equal(got.good, '1.2.3;imt-lite-1.2.3.zip;https://github.com/me7fun/BrowserTranslate/releases/download/v1.2.3/imt-lite-1.2.3.zip;https://github.com/me7fun/BrowserTranslate/releases/download/v1.2.3/SHA256SUMS.txt');
+  assert.equal(got.good, '1.2.3;yakuru-1.2.3.zip;https://github.com/me7fun/BrowserTranslate/releases/download/v1.2.3/yakuru-1.2.3.zip;https://github.com/me7fun/BrowserTranslate/releases/download/v1.2.3/SHA256SUMS.txt');
   assert.equal(got.evilZip, 'UPDATE_UNEXPECTED_HOST');
   assert.equal(got.otherRepo, 'UPDATE_UNEXPECTED_HOST');
   assert.equal(got.noSums, 'UPDATE_BAD_RESPONSE');
   assert.equal(got.badTag, 'UPDATE_BAD_RESPONSE');
   assert.equal(got.garbage, 'UPDATE_BAD_RESPONSE');
   assert.equal(got.loopbackProd, 'UPDATE_UNEXPECTED_HOST', '正式模式不接受本機網址');
-  assert.match(got.loopbackTest, /^1\.2\.3;imt-lite-1\.2\.3\.zip;http:\/\/127\.0\.0\.1:1\//);
+  assert.match(got.loopbackTest, /^1\.2\.3;yakuru-1\.2\.3\.zip;http:\/\/127\.0\.0\.1:1\//);
 });
 
 test('UpdateLogic.FindSha256：SHA256SUMS.txt 裡找同一個檔名那一行（兩個空格或 * 開頭的寫法）；沒有就回空', { skip: !win, timeout: 150000 }, async () => {
   const a = 'a'.repeat(64);
   const b = 'B'.repeat(64);
   const out = await ps(`
-$t = "${a}  imt-lite-1.2.3.zip\`n${b} *other.zip\`r\`n"
-@([ImtTray.UpdateLogic]::FindSha256($t, 'imt-lite-1.2.3.zip'), [ImtTray.UpdateLogic]::FindSha256($t, 'other.zip'), [string]($null -eq [ImtTray.UpdateLogic]::FindSha256($t, 'imt-lite-1.2.zip')), [string]($null -eq [ImtTray.UpdateLogic]::FindSha256('garbage', 'x'))) -join ','`);
+$t = "${a}  yakuru-1.2.3.zip\`n${b} *other.zip\`r\`n"
+@([ImtTray.UpdateLogic]::FindSha256($t, 'yakuru-1.2.3.zip'), [ImtTray.UpdateLogic]::FindSha256($t, 'other.zip'), [string]($null -eq [ImtTray.UpdateLogic]::FindSha256($t, 'yakuru-1.2.zip')), [string]($null -eq [ImtTray.UpdateLogic]::FindSha256('garbage', 'x'))) -join ','`);
   assert.equal(out, `${a},${'b'.repeat(64)},True,True`);
 });
 
 test('InstanceLock：單一實例在另一個執行緒拿著時拿不到；放掉之後拿得到；放掉可以從別的執行緒呼叫（更新在背景執行緒做）', { skip: !win, timeout: 150000 }, async () => {
-  const name = `Local\\imt-lite-test-${crypto.randomBytes(6).toString('hex')}`;
+  const name = `Local\\yakuru-test-${crypto.randomBytes(6).toString('hex')}`;
   const out = await ps(`
 $a = New-Object ImtTray.InstanceLock('${name}')
 $b = New-Object ImtTray.InstanceLock('${name}')
@@ -743,18 +743,18 @@ async function fileServer(dir) {
   return { port: srv.address().port, hits, close: () => new Promise((r) => srv.close(r)) };
 }
 
-// 在 srvDir 放好 imt-lite-<version>.zip、SHA256SUMS.txt（hashOverride：故意寫錯）、latest.json
+// 在 srvDir 放好 yakuru-<version>.zip、SHA256SUMS.txt（hashOverride：故意寫錯）、latest.json
 // release：writeRelease 的選項（例如 scriptReleaseOpts 給的附腳本內容）
 async function publish(srvDir, version, port, { hashOverride, zipEntries, release } = {}) {
   const src = fs.mkdtempSync(path.join(root, 'pub-'));
   writeRelease(src, version, release);
-  const zip = path.join(srvDir, `imt-lite-${version}.zip`);
+  const zip = path.join(srvDir, `yakuru-${version}.zip`);
   await ps(`${MAKE_ZIP}
 ${zipEntries ? `New-Zip '${zip}' (ConvertFrom-Json '${JSON.stringify(zipEntries)}' | ForEach-Object { $h = @{}; $_.PSObject.Properties | ForEach-Object { $h[$_.Name] = $_.Value }; $h })` : `New-ReleaseZip '${zip}' '${version}' '${src}'`}`);
   const sha = crypto.createHash('sha256').update(fs.readFileSync(zip)).digest('hex');
-  fs.writeFileSync(path.join(srvDir, 'SHA256SUMS.txt'), `${hashOverride || sha}  imt-lite-${version}.zip\n`);
+  fs.writeFileSync(path.join(srvDir, 'SHA256SUMS.txt'), `${hashOverride || sha}  yakuru-${version}.zip\n`);
   fs.writeFileSync(path.join(srvDir, 'latest.json'), latestJson(version, {
-    zipUrl: `http://127.0.0.1:${port}/imt-lite-${version}.zip`, sumsUrl: `http://127.0.0.1:${port}/SHA256SUMS.txt`,
+    zipUrl: `http://127.0.0.1:${port}/yakuru-${version}.zip`, sumsUrl: `http://127.0.0.1:${port}/SHA256SUMS.txt`,
   }));
 }
 
@@ -914,9 +914,9 @@ test('安裝腳本與系統匣的更新同時發生：系統匣拿著更新鎖�
   const fsrv = await fileServer(srvDir);
   try {
     await publish(srvDir, '1.1.0', fsrv.port);
-    // 安裝根目錄＝%LOCALAPPDATA%\imt-lite：layout 的 base 底下放 imt-lite\app
+    // 安裝根目錄＝%LOCALAPPDATA%\Yakuru：layout 的 base 底下放 Yakuru\app
     const local = fs.mkdtempSync(path.join(root, 'local-'));
-    const base = path.join(local, 'imt-lite');
+    const base = path.join(local, 'Yakuru');
     fs.mkdirSync(base, { recursive: true });
     const L0 = layout();
     fs.cpSync(L0.app, path.join(base, 'app'), { recursive: true });
@@ -926,14 +926,14 @@ test('安裝腳本與系統匣的更新同時發生：系統匣拿著更新鎖�
     fs.copyFileSync(INSTALL, path.join(rel, 'install.ps1'));
     writeRelease(rel, '1.2.0', { files: { ...releaseFiles('1.2.0'), 'install.ps1': fs.readFileSync(INSTALL, 'utf8') } });
     const sm = fs.mkdtempSync(path.join(root, 'sm-'));
-    // 解除安裝登記一律指到測試位置（這裡拿不到更新鎖、本來就不會寫；萬一寫了也不碰真的 HKCU\…\Uninstall\imt-lite），結束時刪掉
-    const keyRoot = `imt-lite-test-${crypto.randomBytes(6).toString('hex')}`;
+    // 解除安裝登記一律指到測試位置（這裡拿不到更新鎖、本來就不會寫；萬一寫了也不碰真的 HKCU\…\Uninstall\Yakuru），結束時刪掉
+    const keyRoot = `yakuru-test-${crypto.randomBytes(6).toString('hex')}`;
     cleanupKeys.push(keyRoot);
     const r = await sim(L, `${UPDATE_FROM(fsrv.port)}
 $A.host.Step = [Func[string,bool]]{ param($n)
   if ($n -eq 'downloaded' -and $null -eq $global:installCode) {
     $env:LOCALAPPDATA = '${local}'
-    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '${path.join(rel, 'install.ps1')}' -NoStart -StartMenuDir '${sm}' -UninstallKey 'HKCU:\Software\${keyRoot}\imt-lite' | Out-Null
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '${path.join(rel, 'install.ps1')}' -NoStart -StartMenuDir '${sm}' -UninstallKey 'HKCU:\Software\${keyRoot}\Yakuru' | Out-Null
     $global:installCode = $LASTEXITCODE
     $global:afterInstall = @(Get-ChildItem -LiteralPath (Join-Path $paths.App 'versions') -Force | ForEach-Object { $_.Name }) -join ','
   }
@@ -1016,7 +1016,7 @@ $R = @{ runs = @($runs); current = $upd.CurrentVersion; log = $(if (Test-Path -L
     return readJson(out);
   } finally { await new Promise((r) => srv.close(r)); }
 }
-const okLatest = (version) => ({ status: 200, body: latestJson(version, { zipUrl: `http://127.0.0.1:1/imt-lite-${version}.zip`, sumsUrl: 'http://127.0.0.1:1/SHA256SUMS.txt' }) });
+const okLatest = (version) => ({ status: 200, body: latestJson(version, { zipUrl: `http://127.0.0.1:1/yakuru-${version}.zip`, sumsUrl: 'http://127.0.0.1:1/SHA256SUMS.txt' }) });
 const AT = '（\\d{2}:\\d{2} 檢查）';
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -1027,7 +1027,7 @@ test('檢查更新：GitHub 回 404（還沒有發佈任何版本）→ 當成�
   assert.equal(run.installed, true, '安裝版的目錄配置');
   assert.match(run.note, new RegExp(`^${esc('目前沒有新版：GitHub 上還沒有發佈任何版本（目前是 1.0.0）')}${AT}$`), JSON.stringify(run));
   assert.doesNotMatch(run.note, /失敗/);
-  assert.deepEqual(run.balloons, [{ title: 'imt-lite', text, level: 'Info' }]);
+  assert.deepEqual(run.balloons, [{ title: 'Yakuru', text, level: 'Info' }]);
   assert.equal(run.ver, null);
   assert.ok(r.log.includes(`[更新] 檢查更新：${text}`), r.log);
   assert.doesNotMatch(r.log, /失敗/);
@@ -1038,14 +1038,14 @@ test('檢查更新：真正的錯誤（GitHub 回 500）→「檢查更新失敗
   const [run] = r.runs;
   const text = '檢查更新失敗：伺服器回應 HTTP 500';
   assert.match(run.note, new RegExp(`^${esc(text)}${AT}$`), JSON.stringify(run));
-  assert.deepEqual(run.balloons, [{ title: 'imt-lite', text, level: 'Warning' }]);
+  assert.deepEqual(run.balloons, [{ title: 'Yakuru', text, level: 'Warning' }]);
   assert.ok(r.log.includes(`[更新] 檢查更新：${text}`), r.log);
 });
 
 test('檢查更新：已是最新 → CheckNote 是「已經是最新版（x.y.z）」＋檢查時間；安裝版有新版 → 「有新版 x.y.z」＋檢查時間、UpdateVersion 照舊有值', { skip: !win, timeout: 150000 }, async () => {
   const same = await checkRuns('installed', [okLatest('1.0.0')]);
   assert.match(same.runs[0].note, new RegExp(`^${esc('已經是最新版（1.0.0）')}${AT}$`), JSON.stringify(same.runs[0]));
-  assert.deepEqual(same.runs[0].balloons, [{ title: 'imt-lite', text: '已經是最新版（1.0.0）。', level: 'Info' }]);
+  assert.deepEqual(same.runs[0].balloons, [{ title: 'Yakuru', text: '已經是最新版（1.0.0）。', level: 'Info' }]);
   assert.ok(same.log.includes('[更新] 檢查更新：已經是最新版（1.0.0）。'), same.log);
 
   const newer = await checkRuns('installed', [okLatest('1.1.0')]);
@@ -1172,8 +1172,8 @@ test('真的 Supervisor：成功的更新（舊版停掉並確認、新版過健
     const port = await freePort();
     const token = 'tok-real-supervisor';
     const local = fs.mkdtempSync(path.join(root, 'rl-'));
-    const app = path.join(local, 'imt-lite', 'app');
-    const data = path.join(local, 'imt-lite', 'data');
+    const app = path.join(local, 'Yakuru', 'app');
+    const data = path.join(local, 'Yakuru', 'data');
     fakeVersion(path.join(app, 'versions', '1.0.0'), '1.0.0', { port, token });
     fakeVersion(path.join(app, 'versions', '1.1.0'), '1.1.0', { port, token, bad });
     fs.writeFileSync(path.join(app, 'current.json'), JSON.stringify({ version: '1.0.0', dir: '1.0.0' }));
@@ -1247,7 +1247,7 @@ $h = [ImtTray.UpdateHost]::ForSupervisor($sup, $null, $null, '${process.execPath
 // ---------------------------------------------------------------------------
 // 包 2（plans/imt-lite-startmenu-register.md）：更新確定成功（committed 收尾）時同步開始功能表、固定移除入口、Windows 的登記。
 // SyncRegistration 接 UpdateHost.ForSupervisor 的預設實作（真的執行版本資料夾裡的 register.ps1）；TestMode＋暫存的開始功能表位置＋
-// HKCU:\Software\imt-lite-test-<隨機> 的登錄路徑（測試結束時刪掉），一律不碰真的開始功能表與 HKCU\…\Uninstall\imt-lite
+// HKCU:\Software\yakuru-test-<隨機> 的登錄路徑（測試結束時刪掉），一律不碰真的開始功能表與 HKCU\…\Uninstall\Yakuru
 // ---------------------------------------------------------------------------
 
 // 版本資料夾放進 register.ps1、uninstall-entry.ps1、uninstall.cmd（照 release.json 的清單）
@@ -1264,9 +1264,9 @@ function withRegister(L, dir, { entryExtra = '', registerSource, userscript, scr
 // 一組暫存的開始功能表位置與登錄路徑
 function regTargets() {
   const sm = fs.mkdtempSync(path.join(root, 'sm-'));
-  const keyRoot = `imt-lite-test-${crypto.randomBytes(6).toString('hex')}`;
+  const keyRoot = `yakuru-test-${crypto.randomBytes(6).toString('hex')}`;
   cleanupKeys.push(keyRoot);
-  return { sm, key: `HKCU:\\Software\\${keyRoot}\\imt-lite` };
+  return { sm, key: `HKCU:\\Software\\${keyRoot}\\Yakuru` };
 }
 
 // 預設實作的 SyncRegistration（ForSupervisor）接到模擬的啟動器；log 'file'＝照正式的寫進圖示的紀錄檔（$supLog），否則記進 msgs（前綴 sync:，附當時 update.json 在不在）
@@ -1286,8 +1286,8 @@ function Get-Reg([string]$key) {
   return @{ ver = [string]$p.DisplayVersion; loc = [string]$p.InstallLocation; date = [string]$p.InstallDate; un = [string]$p.UninstallString; name = [string]$p.DisplayName }
 }
 function Get-Menu([string]$sm) {
-  $f = Join-Path $sm 'imt-lite'
-  return @{ old = (Test-Path -LiteralPath (Join-Path $sm 'imt-lite.lnk')); folder = @(if (Test-Path -LiteralPath $f) { Get-ChildItem -LiteralPath $f | ForEach-Object { $_.Name } | Sort-Object }) }
+  $f = Join-Path $sm 'Yakuru'
+  return @{ old = (Test-Path -LiteralPath (Join-Path $sm 'Yakuru.lnk')); folder = @(if (Test-Path -LiteralPath $f) { Get-ChildItem -LiteralPath $f | ForEach-Object { $_.Name } | Sort-Object }) }
 }
 function Get-Entry {
   $o = @{}
@@ -1322,8 +1322,8 @@ $R = @{ a = ${R('$res')}; results = @($global:S.results); msgs = @($global:S.msg
   assert.equal(r.reg.ver, '1.1.0', JSON.stringify(r.msgs));
   assert.equal(r.reg.date, '20200101', 'InstallDate 保留');
   assert.equal(r.reg.loc.toLowerCase(), L.app.toLowerCase());
-  assert.equal(r.reg.name, 'imt-lite');
-  assert.deepEqual(r.menu, { old: false, folder: ['imt-lite.lnk', '移除 imt-lite.lnk'] });
+  assert.equal(r.reg.name, 'Yakuru');
+  assert.deepEqual(r.menu, { old: false, folder: ['Yakuru.lnk', '移除 Yakuru.lnk'] });
   assert.notEqual(r.before.entry['uninstall.ps1'], r.entry['uninstall.ps1']);
   assert.equal(r.entry['uninstall.ps1'], r.newEntry, '固定入口換成新版的 uninstall-entry.ps1');
   assert.equal(r.entry['uninstall.cmd'], r.newCmd);
@@ -1340,7 +1340,7 @@ test('包 2：舊版（只有單一捷徑、沒有登記、沒有固定入口）
   const { sm, key } = regTargets();
   stagedTxn(L);
   const r = await sim(L, `${REAL_SYNC(L, { sm, key })}
-$l = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path '${sm}' 'imt-lite.lnk'))
+$l = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path '${sm}' 'Yakuru.lnk'))
 $l.TargetPath = "$env:SystemRoot\\System32\\wscript.exe"; $l.Arguments = '"' + (Join-Path $paths.App 'launch.vbs') + '"'; $l.WorkingDirectory = $paths.App; $l.Save()
 $before = @{ reg = Get-Reg '${key}'; menu = Get-Menu '${sm}'; entry = Get-Entry }
 $A = New-Running '1.0.0'
@@ -1350,7 +1350,7 @@ $R = @{ results = @($global:S.results); msgs = @($global:S.msgs); before = $befo
   assert.equal(r.before.reg, null);
   assert.deepEqual(r.before.menu, { old: true, folder: [] });
   assert.deepEqual(r.before.entry, { 'uninstall.cmd': null, 'uninstall.ps1': null });
-  assert.deepEqual(r.menu, { old: false, folder: ['imt-lite.lnk', '移除 imt-lite.lnk'] }, r.msgs.join('\n'));
+  assert.deepEqual(r.menu, { old: false, folder: ['Yakuru.lnk', '移除 Yakuru.lnk'] }, r.msgs.join('\n'));
   assert.equal(r.reg.ver, '1.1.0');
   assert.match(r.reg.un, /cmd\.exe" \/d \/s \/c ""[^"]+\\app\\uninstall\.cmd""$/);
   assert.ok(r.entry['uninstall.cmd'] && r.entry['uninstall.ps1']);
@@ -1395,7 +1395,7 @@ $R = @{ results = @($global:S.results); msgs = @($global:S.msgs); before = $befo
   assert.equal(r.entry['uninstall.ps1'], r.fixEntry, '固定入口換成修復那一份');
   assert.deepEqual(r.reg, r.before.reg, '登記的值照舊（版本、位置、InstallDate、移除命令）');
   assert.equal(r.reg.ver, '1.0.0');
-  assert.deepEqual(r.menu, { old: false, folder: ['imt-lite.lnk', '移除 imt-lite.lnk'] });
+  assert.deepEqual(r.menu, { old: false, folder: ['Yakuru.lnk', '移除 Yakuru.lnk'] });
   assert.ok(r.msgs.includes(SYNC_OK('1.0.0')), r.msgs.join('\n'));
 });
 
@@ -1419,7 +1419,7 @@ $R = @{ u = ${R('$res')}; midPhase = $midPhase; mid = $mid; results = @($global:
   assert.equal(r.u.outcome, 'NoTransaction');
   assert.equal(r.u.start, true);
   assert.equal(r.reg.ver, '1.1.0', r.msgs.join('\n'));
-  assert.deepEqual(r.menu, { old: false, folder: ['imt-lite.lnk', '移除 imt-lite.lnk'] });
+  assert.deepEqual(r.menu, { old: false, folder: ['Yakuru.lnk', '移除 Yakuru.lnk'] });
   assert.ok(r.msgs.includes(SYNC_OK('1.1.0')), r.msgs.join('\n'));
   assert.equal(exists(path.join(L.app, 'update.json')), false);
 });
@@ -1468,7 +1468,7 @@ test('包 2：register.ps1 逾時（上限調短、假腳本卡住）→ 結束�
   const hang = `param([string]$AppDir, [string]$VersionDir, [string]$Version, [string]$StartMenuDir, [string]$UninstallKey, [int]$ParentPid)
 [IO.File]::WriteAllText((Join-Path $AppDir 'reg-pid.txt'), "$PID")
 Start-Sleep -Seconds 8
-New-Item -ItemType Directory -Force -Path (Join-Path $StartMenuDir 'imt-lite') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $StartMenuDir 'Yakuru') | Out-Null
 New-Item -Path $UninstallKey -Force | Out-Null
 [IO.File]::WriteAllText((Join-Path $AppDir 'reg-late.txt'), 'late')
 exit 0
@@ -1483,12 +1483,12 @@ $res = $A.upd.ApplyStagedNow()
 $ms = ((Get-Date) - $t0).TotalMilliseconds
 $bodyPid = [int]([IO.File]::ReadAllText((Join-Path $paths.App 'reg-pid.txt'))).Trim()
 $bodyAlive = $null -ne (Get-Process -Id $bodyPid -ErrorAction SilentlyContinue)
-# 接著移除（照 uninstall.ps1 清的位置：開始功能表的 imt-lite 資料夾與登記），再等過假腳本原本要寫的時間
-if (Test-Path -LiteralPath (Join-Path '${sm}' 'imt-lite')) { Remove-Item -LiteralPath (Join-Path '${sm}' 'imt-lite') -Recurse -Force }
+# 接著移除（照 uninstall.ps1 清的位置：開始功能表的 Yakuru 資料夾與登記），再等過假腳本原本要寫的時間
+if (Test-Path -LiteralPath (Join-Path '${sm}' 'Yakuru')) { Remove-Item -LiteralPath (Join-Path '${sm}' 'Yakuru') -Recurse -Force }
 if (Test-Path -LiteralPath '${key}') { Remove-Item -LiteralPath '${key}' -Recurse -Force }
 Start-Sleep -Seconds 9
 $R = @{ results = @($global:S.results); msgs = @($global:S.msgs); ms = $ms; bodyAlive = $bodyAlive
-  late = (Test-Path -LiteralPath (Join-Path $paths.App 'reg-late.txt')); menuDir = (Test-Path -LiteralPath (Join-Path '${sm}' 'imt-lite')); reg = (Test-Path -LiteralPath '${key}') }`);
+  late = (Test-Path -LiteralPath (Join-Path $paths.App 'reg-late.txt')); menuDir = (Test-Path -LiteralPath (Join-Path '${sm}' 'Yakuru')); reg = (Test-Path -LiteralPath '${key}') }`);
   assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
   assert.equal(r.bodyAlive, false, 'Finalize 返回時 register.ps1 的行程已經不在');
   assert.ok(r.ms >= 3500 && r.ms < 60000, `等到上限（4 秒）才結束它：${r.ms}`);
@@ -1499,7 +1499,7 @@ $R = @{ results = @($global:S.results); msgs = @($global:S.msgs); ms = $ms; body
   assert.equal(exists(path.join(L.app, 'update.json')), false);
 });
 
-test('包 2：測試模式（帶測試來源 -UpdateTest）下沒給暫存位置、或給的是真的開始功能表／不在 imt-lite-test-… 底下的登錄 → 預設實作不執行 register.ps1；給了暫存位置才執行，命令列帶齊參數（路徑含空白、中文、&、!）', { skip: !win, timeout: 180000 }, async () => {
+test('包 2：測試模式（帶測試來源 -UpdateTest）下沒給暫存位置、或給的是真的開始功能表／不在 yakuru-test-… 底下的登錄 → 預設實作不執行 register.ps1；給了暫存位置才執行，命令列帶齊參數（路徑含空白、中文、&、!）', { skip: !win, timeout: 180000 }, async () => {
   const L = layout({ versions: ['1.0.0', '1.1.0'], prefix: 'L 中文 & ! -' });
   // 假的 register.ps1：只把收到的參數寫進 app\reg-ran-<n>.json（萬一被執行也不碰任何系統位置）
   const probe = `param([string]$AppDir, [string]$VersionDir, [string]$Version, [string]$StartMenuDir, [string]$UninstallKey, [int]$ParentPid)
@@ -1517,8 +1517,8 @@ $res = $A.upd.ApplyStagedNow()
 $afterUpdate = @(Get-ChildItem -LiteralPath $paths.App -Filter 'reg-ran-*.json').Count
 $v = New-Object ImtTray.VersionRef('1.1.0', '1.1.0')
 $regHost.RegisterStartMenuDir = '${sm}'; $regHost.RegisterUninstallKey = $null; $regHost.SyncRegistration.Invoke($v)
-$regHost.RegisterUninstallKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\imt-lite'; $regHost.SyncRegistration.Invoke($v)
-$regHost.RegisterStartMenuDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'imt-lite-test'; $regHost.RegisterUninstallKey = '${key}'; $regHost.SyncRegistration.Invoke($v)
+$regHost.RegisterUninstallKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Yakuru'; $regHost.SyncRegistration.Invoke($v)
+$regHost.RegisterStartMenuDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'yakuru-test'; $regHost.RegisterUninstallKey = '${key}'; $regHost.SyncRegistration.Invoke($v)
 $refused = @(Get-ChildItem -LiteralPath $paths.App -Filter 'reg-ran-*.json').Count
 $regHost.RegisterStartMenuDir = '${sm}'; $regHost.RegisterUninstallKey = '${key}'; $regHost.SyncRegistration.Invoke($v)
 $ran = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $paths.App 'reg-ran-0.json') | ConvertFrom-Json
@@ -1526,11 +1526,11 @@ $R = @{ results = @($global:S.results); msgs = @($global:S.msgs); testModeFromFl
   assert.equal(r.testModeFromFlag, true, '帶了測試來源（-UpdateTest）就是測試模式');
   assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
   assert.equal(r.afterUpdate, 0, '測試模式沒給暫存位置：更新成功時也不執行');
-  assert.equal(r.refused, 0, '只給一個、登錄不在 imt-lite-test-… 底下、開始功能表是真的：都不執行');
+  assert.equal(r.refused, 0, '只給一個、登錄不在 yakuru-test-… 底下、開始功能表是真的：都不執行');
   const skipped = r.msgs.filter((m) => m.startsWith('sync: 測試模式：'));
   assert.equal(skipped.length, 4, r.msgs.join('\n'));
   assert.match(skipped[0], /沒有指定暫存的開始功能表位置與登錄路徑，不執行 register\.ps1/);
-  assert.match(skipped[2], /不在 HKCU:\\Software\\imt-lite-test-… 底下/);
+  assert.match(skipped[2], /不在 HKCU:\\Software\\yakuru-test-… 底下/);
   assert.match(skipped[3], /是真的開始功能表/);
   assert.equal(r.ran.app.toLowerCase(), L.app.toLowerCase(), '路徑含空白、中文、&、! 照樣傳到');
   assert.equal(r.ran.dir, '1.1.0');
@@ -1549,16 +1549,16 @@ $a = [ImtTray.UpdateHost]::ForSupervisor($sup, $null, $null, '${process.execPath
 $b = [ImtTray.UpdateHost]::ForSupervisor($sup, $null, '', '${process.execPath}', ' -UpdateTest')
 $c = New-Object ImtTray.UpdateController($sup, $null, $null, '${process.execPath}', $false, '1.0.0', $null)
 $v = New-Object ImtTray.VersionRef('0.15.49', '0.15.49-20261211090807')
-$args1 = [ImtTray.UpdateHost]::RegisterArguments('C:\\Users\\u\\AppData\\Local\\imt-lite\\app\\versions\\0.15.49-20261211090807\\register.ps1', 'C:\\Users\\u\\AppData\\Local\\imt-lite\\app', $v, 4321, $null, $null)
-$args2 = [ImtTray.UpdateHost]::RegisterArguments('C:\\a b\\register.ps1', 'C:\\a b\\app\\', $v, 1, 'C:\\t\\sm', 'HKCU:\\Software\\imt-lite-test-x\\imt-lite')
+$args1 = [ImtTray.UpdateHost]::RegisterArguments('C:\\Users\\u\\AppData\\Local\\Yakuru\\app\\versions\\0.15.49-20261211090807\\register.ps1', 'C:\\Users\\u\\AppData\\Local\\Yakuru\\app', $v, 4321, $null, $null)
+$args2 = [ImtTray.UpdateHost]::RegisterArguments('C:\\a b\\register.ps1', 'C:\\a b\\app\\', $v, 1, 'C:\\t\\sm', 'HKCU:\\Software\\yakuru-test-x\\Yakuru')
 [IO.File]::WriteAllText('${out}', (@{ a = ($null -eq $a.SyncRegistration); b = ($null -eq $b.SyncRegistration); aTest = $a.TestMode; installed = $c.Installed; args1 = $args1; args2 = $args2 } | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))`);
   const r = readJson(out);
   assert.equal(r.a, true, 'git clone（launcher 是 null）：不設');
   assert.equal(r.b, true, 'launcher 是空字串：不設');
   assert.equal(r.aTest, false);
   assert.equal(r.installed, false, 'git clone 的圖示沒有 Updater，走不到 Finalize');
-  assert.equal(r.args1, '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\\Users\\u\\AppData\\Local\\imt-lite\\app\\versions\\0.15.49-20261211090807\\register.ps1" -AppDir "C:\\Users\\u\\AppData\\Local\\imt-lite\\app" -VersionDir "0.15.49-20261211090807" -Version "0.15.49" -ParentPid 4321');
-  assert.equal(r.args2, '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\\a b\\register.ps1" -AppDir "C:\\a b\\app\\\\" -VersionDir "0.15.49-20261211090807" -Version "0.15.49" -ParentPid 1 -StartMenuDir "C:\\t\\sm" -UninstallKey "HKCU:\\Software\\imt-lite-test-x\\imt-lite"');
+  assert.equal(r.args1, '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\\Users\\u\\AppData\\Local\\Yakuru\\app\\versions\\0.15.49-20261211090807\\register.ps1" -AppDir "C:\\Users\\u\\AppData\\Local\\Yakuru\\app" -VersionDir "0.15.49-20261211090807" -Version "0.15.49" -ParentPid 4321');
+  assert.equal(r.args2, '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\\a b\\register.ps1" -AppDir "C:\\a b\\app\\\\" -VersionDir "0.15.49-20261211090807" -Version "0.15.49" -ParentPid 1 -StartMenuDir "C:\\t\\sm" -UninstallKey "HKCU:\\Software\\yakuru-test-x\\Yakuru"');
 });
 
 // ---------------------------------------------------------------------------
@@ -1891,8 +1891,8 @@ test('包 4：真的 Supervisor＋ForSupervisor 的預設接線（測試模式�
     const port = await freePort();
     const token = 'tok-open-settings';
     const local = fs.mkdtempSync(path.join(root, 'ro-'));
-    const app = path.join(local, 'imt-lite', 'app');
-    const data = path.join(local, 'imt-lite', 'data');
+    const app = path.join(local, 'Yakuru', 'app');
+    const data = path.join(local, 'Yakuru', 'data');
     fakeVersion(path.join(app, 'versions', '1.0.0'), '1.0.0', { port, token, userscript: '0.15.49' });
     fakeVersion(path.join(app, 'versions', '1.1.0'), '1.1.0', { port, token, userscript: toScript });
     fs.writeFileSync(path.join(app, 'current.json'), JSON.stringify({ version: '1.0.0', dir: '1.0.0' }));
