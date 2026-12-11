@@ -49,6 +49,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const claude = require('./claude');
+const { FILLERS, isFillerOnly } = require('./plamo-check');
 
 const MODEL_FILE = 'plamo-3-translate-2b-Q4_K_M.gguf';
 // 模型大小（config.js 的 PLAMO_SIZES、plamo.size）→ %LOCALAPPDATA%\imt-lite\plamo\models\ 裡的固定檔名。2b 是預設
@@ -74,10 +75,7 @@ const BUILTIN_GLOSSARY = Object.freeze([
   { source: 'sub', 'zh-TW': '訂閱', 'zh-CN': '订阅' },
 ]);
 
-// 語氣詞清單（修訂 5：只略過明確的語氣詞，可擴充）。整句去掉標點、符號、空白、轉小寫後只由這些組成才略過
-const FILLERS = Object.freeze(['えっ', 'えー', 'ええ', 'え', 'あー', 'ああ', 'あっ', 'あ', 'うーん', 'ううん', 'うん', 'んー', 'ん',
-  'はい', 'おー', 'おお', 'お', 'へー', 'ほー', 'okay', 'ok', 'lmao', 'lol', 'w', 'uhm', 'uh', 'um', 'hmm', 'mm',
-  'oh', 'ah', 'yeah', 'yep', 'wow']);
+// 語氣詞清單與 isFillerOnly 搬到 plamo-check.js（譯文檢查的照抄規則也要用）；這裡原樣再匯出
 
 const DEFAULT_LIMITS = Object.freeze({
   loadTimeoutMs: 30000,
@@ -251,21 +249,6 @@ function buildPlamoPrompt({ text, lang, history = [], glossary = [] }) {
   p += `<|plamo:tag|>input<|plamo:msg|>${clean(text)}`;
   p += `<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>${lang}<|plamo:msg|>`;
   return p;
-}
-
-// 只由語氣詞組成 → true（修訂 5：沒有字數規則；去掉標點、符號、空白後是空的也算）
-// 不用「(え|ええ|…)+」這種有重疊分支的 regex（長串猶豫字後接正常句會指數回溯、卡住整個 Node）：
-// 逐位置掃描，reach[i]＝前 i 個字元能完全切成語氣詞；每個位置只處理一次，O(長度 × 清單條數)
-function isFillerOnly(text) {
-  const s = String(text || '').replace(/[\p{P}\p{S}\s]/gu, '').toLowerCase();
-  if (s === '') return true;
-  const reach = new Uint8Array(s.length + 1);
-  reach[0] = 1;
-  for (let i = 0; i < s.length; i++) {
-    if (!reach[i]) continue;
-    for (const f of FILLERS) if (s.startsWith(f, i)) reach[i + f.length] = 1;
-  }
-  return reach[s.length] === 1;
 }
 
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
