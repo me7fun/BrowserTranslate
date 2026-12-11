@@ -8772,7 +8772,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   }
 
   // 片中廣告跳轉後的錨（plans/yakuru-prime-ad-anchor.md）：不可信期間，這句在整份字幕檔的位置都落在窗口內且一致 → 先暫定顯示；
-  // 窗口暫定期間下一句一處都對不上目前偏移 → 推翻（藏回、還原廣告前的偏移、不再用窗口），這句照常進現行的 3 句確認。
+  // 窗口暫定期間下一句一處都對不上目前偏移 → 推翻（藏回、還原廣告前的偏移、不再用窗口、丟掉暫定期間的樣本），這句當第一筆進現行的 3 句確認。
   // 回 true＝這句已處理（暫定），呼叫端不再走 alignStep
   function observeAnchor(cands, rawT, text) {
     const st = alignStateNow();
@@ -8785,6 +8785,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       alignAuto = alignAnchor.base;
       alignState = 'untrusted';
       clearAlignAnchor();
+      // 暫定期間的樣本丟掉：它們和還原的舊偏移可能都「接近」，留著會讓推翻那一拍就被確認。只留推翻的這句（呼叫端接著交給 alignStep）
+      S.alignSamples = [];
       S.aligning = S.cues.length > 0 && !S.skipped;
       S.nativeMiss = null;
       S.nativeAnchorMs = rawT;

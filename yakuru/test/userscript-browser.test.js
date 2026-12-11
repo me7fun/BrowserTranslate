@@ -1756,6 +1756,29 @@ test('片中廣告後的錨：暫定後下一句和暫定偏移差超過 1.2 秒
   assert.deepEqual(env.by('error'), []);
 });
 
+test('片中廣告後的錨（Codex 審查）：暫定 165.8 秒、證實前一句 164.4 秒推翻 → 還原的 165.3 秒和三句都「接近」，但推翻那一拍不確認、照樣藏著；之後連續 3 句才確認', async () => {
+  // 188 秒廣告開始、200 秒跳轉、210 秒結束 → 窗口 [164.1, 188.5] 秒
+  const { env, player, video } = await adWithJump('6b'.repeat(32), { jumpTo: 200, endSec: 210 });
+  await nativeAt(env, player, video, 211.8, '台詞9');    // 不取
+  await nativeAt(env, player, video, 215.8, '台詞10');
+  assert.deepEqual([env.by('align').pop().data.why, env.by('align').pop().data.autoMs], ['ad-anchor', 165800]);
+  await nativeAt(env, player, video, 219.8, '台詞11');   // 一致：還沒證實
+  assert.ok(hideStyleOf(env));
+  await nativeAt(env, player, video, 222.4, '台詞12');   // 164.4 秒：和暫定差 1.4 秒 → 推翻
+  const r = env.by('align').pop().data;
+  assert.deepEqual([r.why, r.autoMs, r.from], ['anchor-rejected', 165300, 165800], '推翻那一拍不確認、不微調');
+  assert.equal(hideStyleOf(env), null, '推翻：藏回');
+  await nativeAt(env, player, video, 226.4, '台詞13');
+  assert.equal(env.by('align').pop().data.why, 'anchor-rejected');
+  assert.equal(hideStyleOf(env), null, '推翻那句＋1 句：還不夠 3 句');
+  await nativeAt(env, player, video, 230.4, '台詞14');
+  const c = env.by('align').pop().data;
+  assert.ok(['confirm', 'refine'].includes(c.why), c.why);
+  assert.equal(c.autoMs, 164400);
+  assert.ok(hideStyleOf(env), '連續 3 句：確認後顯示');
+  assert.deepEqual(env.by('error'), []);
+});
+
 test('片中廣告後的錨：暫定期間使用者跳轉 → 撤銷、還原廣告前的偏移並藏回；錨清掉，跳轉後不再用窗口暫定', async () => {
   const { env, player, video } = await adWithJump('67'.repeat(32));
   await nativeAt(env, player, video, 312.7, '台詞6');
