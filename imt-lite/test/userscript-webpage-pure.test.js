@@ -1272,3 +1272,39 @@ test('A12 webSettingsView.webpageModel 與快照：只認五個已知值（其�
   assert.deepEqual(us.webModelsOf({ webpageModels: [] }), []);
   assert.deepEqual(us.webModelsOf({ webpageModels: ['haiku', 'gpt', 'google', 'haiku', 3, null, 'plamo'] }), ['haiku', 'google', 'plamo'], '只留已知值、去重、照伺服器順序');
 });
+
+// 頁面標題（plans/imt-lite-web-page-title-context.md）
+test('webPageTitleOf：控制字元換空白、壓空白、去開頭未讀數一次；超過 200 字截斷不切代理對；非字串 → 空字串', () => {
+  assert.equal(us.WEB_PAGE_TITLE_MAX_CHARS, 200);
+  assert.equal(us.webPageTitleOf('A\u0000B\u2028C\u009fD'), 'A B C D');
+  assert.equal(us.webPageTitleOf('  ちいかわ　　くじ \n '), 'ちいかわ くじ');
+  assert.equal(us.webPageTitleOf('(3) X'), 'X');
+  assert.equal(us.webPageTitleOf('(99+) X'), 'X');
+  assert.equal(us.webPageTitleOf('（12）X'), 'X');
+  assert.equal(us.webPageTitleOf('(2024) X'), '(2024) X');
+  assert.equal(us.webPageTitleOf('(株) X'), '(株) X');
+  assert.equal(us.webPageTitleOf('X (3)'), 'X (3)');
+  assert.equal(us.webPageTitleOf('   '), '');
+  for (const v of [undefined, null, 5, {}, []]) assert.equal(us.webPageTitleOf(v), '');
+  const long = 'あ'.repeat(250);
+  assert.equal(us.webPageTitleOf(long), 'あ'.repeat(200));
+  // 第 200 個 UTF-16 單位是代理對的前半：整個字不要
+  const pair = `${'a'.repeat(199)}😀tail`;
+  assert.equal(us.webPageTitleOf(pair), 'a'.repeat(199));
+  assert.equal(us.webPageTitleOf(`${'a'.repeat(198)}😀tail`), `${'a'.repeat(198)}😀`);
+});
+
+test('webTitleApplies：短純文字 true；帶 kind、marks、units、frag → false；20 個 code point true、21 false；空白不算字數', () => {
+  assert.equal(us.WEB_TITLE_CONTEXT_MAX_CHARS, 20);
+  assert.equal(us.webTitleApplies({ id: 'p1', text: 'ハチワレ／い' }), true);
+  for (const kind of ['nav', 'button', 'label', 'heading']) assert.equal(us.webTitleApplies({ text: 'ホーム', kind }), false, kind);
+  assert.equal(us.webTitleApplies({ text: '⟦1⟧a⟦/1⟧⟦2⟧b⟦/2⟧', marks: 2 }), false);
+  assert.equal(us.webTitleApplies({ text: '⟦1⟧a⟦/1⟧ b', units: 1 }), false);
+  assert.equal(us.webTitleApplies({ text: 'The', frag: true }), false);
+  assert.equal(us.webTitleApplies({ text: `😀𠮷${'あ'.repeat(18)}` }), true);
+  assert.equal(us.webTitleApplies({ text: `😀𠮷${'あ'.repeat(19)}` }), false);
+  assert.equal(us.webTitleApplies({ text: `  ${'あ'.repeat(10)}   ${'い'.repeat(9)}  ` }), true);
+  assert.equal(us.webTitleApplies({ text: '   ' }), false);
+  assert.equal(us.webTitleApplies(null), false);
+  assert.equal(us.webTitleApplies({ text: 5 }), false);
+});

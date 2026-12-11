@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         imt-lite
 // @namespace    imt-lite
-// @version      0.15.49
+// @version      0.15.50
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.49';
+const VERSION = '0.15.50';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -3050,6 +3050,37 @@ function webTextSkipReason(text, opts) {
   return null;
 }
 
+// ---- 頁面標題（plans/imt-lite-web-page-title-context.md，A121＝a）----
+// 最上層頁送網頁翻譯時另送分頁標題 pageTitle：Claude 引擎的短段落用來判斷主題、分辨同音詞（い＝胃）。
+// 伺服器只對「短、沒帶 kind、純文字」的段落用它（webpage.js titleApplies），快取分頁面存；Google、PLaMo 不送。
+// 送出上限（和字幕作品名 TITLE_MAX_CHARS 同值，但分開命名、不互相牽動）；伺服器收到 500 為止
+const WEB_PAGE_TITLE_MAX_CHARS = 200;
+// 「短段落」的門檻：壓空白、去頭尾後以 code point 計 ≤ 20 才帶標題（和伺服器 TITLE_CONTEXT_MAX_CHARS 同值，測試把關兩邊一致）
+const WEB_TITLE_CONTEXT_MAX_CHARS = 20;
+const WEB_TITLE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+const WEB_TITLE_UNREAD_RE = /^[(（]\s*\d{1,3}\+?\s*[)）]\s*/;
+// 分頁標題 → 要送的字串（可能是空字串）：和伺服器 normalizePageTitle 同一套（控制字元換空白、壓連續空白、去頭尾、
+// 去開頭的未讀數「(3) 」一次），最後超過 WEB_PAGE_TITLE_MAX_CHARS 就截斷（不切斷代理對）。
+// 也拿來判斷「標題變了沒」：聊天、社群網站的「(3) → (4)」不算變
+function webPageTitleOf(raw) {
+  if (typeof raw !== 'string') return '';
+  let s = raw.replace(WEB_TITLE_CTRL_RE, ' ').replace(/\s+/g, ' ').trim().replace(WEB_TITLE_UNREAD_RE, '').trim();
+  if (s.length > WEB_PAGE_TITLE_MAX_CHARS) {
+    let cut = WEB_PAGE_TITLE_MAX_CHARS;
+    const c = s.charCodeAt(cut - 1);
+    if (c >= 0xd800 && c <= 0xdbff) cut--;
+    s = s.slice(0, cut).trim();
+  }
+  return s;
+}
+// 送出的一筆 item 適不適合帶標題（和伺服器 titleApplies 同一套）：純文字（沒有 marks、units、frag）、沒有 kind、
+// 壓空白後 1 到 WEB_TITLE_CONTEXT_MAX_CHARS 個 code point
+function webTitleApplies(it) {
+  if (!isObj(it) || typeof it.text !== 'string' || it.marks || it.units || it.frag === true || it.kind) return false;
+  const n = Array.from(it.text.replace(/\s+/g, ' ').trim()).length;
+  return n >= 1 && n <= WEB_TITLE_CONTEXT_MAX_CHARS;
+}
+
 // 一段的長度：給了 chars 就用，否則 UTF-16 長度（同伺服器）
 function webItemChars(it) {
   if (typeof it.chars === 'number' && Number.isFinite(it.chars) && it.chars >= 0) return it.chars;
@@ -5695,6 +5726,10 @@ const pure = {
   webIconTextShape,
   webTightEdge,
   webMayDrop,
+  WEB_PAGE_TITLE_MAX_CHARS,
+  WEB_TITLE_CONTEXT_MAX_CHARS,
+  webPageTitleOf,
+  webTitleApplies,
   isTransparentColor,
   WEB_TR_MIN_CONTRAST,
   webContrastRatio,
@@ -11698,6 +11733,10 @@ const BALL_READD_MAX = 3;                  // 球被網頁移除時最多補回�
 const BALL_KEY_TOP = 'ball.topPercent';
 const WEB_KEY_ACTIVE = 'web.activeSites';
 const WEB_QUEUE_DEBOUNCE_MS = 80;          // 剛進待翻佇列的段落合併成批
+// 頁面標題變了（站內換頁沿用同一個元素、網站的程式晚一點才設好標題）→ 仍留在頁面上的短段落改用新標題重送
+// （plans/imt-lite-web-page-title-context.md 步驟 2.4）：
+const WEB_TITLE_SETTLE_MS = 1500;          // 標題要穩定這麼久沒再變才算數（跑馬燈、倒數計時這種一直變的永遠等不到、不觸發）
+const WEB_TITLE_RESEND_MAX_ROUNDS = 3;     // 每一頁（換頁歸零）最多因標題變動重送幾輪；到上限就停、保留目前的譯文
 const WEB_MUTATION_DEBOUNCE_MS = 250;
 const WEB_IO_MARGIN = '400px 0px 800px 0px';
 const WEB_SAMPLE_PARAS = 10;               // 「總是自動翻譯」抽樣幾段
@@ -11987,6 +12026,13 @@ function startWebpage(diag, loaderHost, live) {
   let inlineMin = 2;                 // 伺服器收的行內重排最少單位數（meta.inlineMinUnits；還沒讀到、舊伺服器＝2）
   let webModels;                     // 面板可選的網頁模型：undefined＝還沒讀到；null＝舊伺服器（沒有 meta.webpageModels）；陣列＝清單
   let startTrigger = '';
+  // 頁面標題（plans/imt-lite-web-page-title-context.md）：段落的 P.tctx＝翻這段時用的標題（null＝不因標題重送）
+  let tmo = null;                    // 觀察 <head>（<title> 的字被改、整個 <title> 被換掉）
+  let titleTimer = null;             // 標題變動的去抖動計時器（WEB_TITLE_SETTLE_MS）
+  let titleSeen = '';                // 上一次穩定下來的標題（正規化後）
+  let titleRounds = 0;               // 這一頁因標題變動重送了幾輪（換頁歸零）
+  let titleCapped = false;           // 這一頁的重送輪數用完了（之後標題再變也不重送）
+  let titleDiagLen = -1;             // 上一次記 web-title 時的標題長度（-1＝這一頁還沒記）
 
   function view() { return liveView || cacheView; }
   function uiLang() { return pickUiLang(view().uiLang || readStored('uiLang', ''), navigatorLang()); }
@@ -13428,11 +13474,15 @@ function startWebpage(diag, loaderHost, live) {
   // 帶標記的再加不可留空的格號（keep）：同樣的文字、網頁結構不同（哪幾格可以空不一樣）不共用
   // 逐節點的片段（frag：譯文可以是空的）和同樣的字當一般文字（不可空）也分開記
   // 行內重排（units）的再分開一種：同樣的字、不同的送法（譯文的形狀不同）不共用
-  function memoKey(text, marks, kind, keep, frag, units) {
+  // title：送出（或套用）當下的頁面標題（正規化後；不帶標題時是空字串）。適用標題的短純文字（webTitleApplies）而且標題非空時，
+  // 鍵多一段標題（和伺服器「快取分頁面存」一致：站內換頁後同一個短字不套上一頁的譯文）；其餘情況鍵逐字不變
+  function memoKey(text, marks, kind, keep, frag, units, title) {
     const head = kind ? `${view().targetLang}\u0000K${kind}` : view().targetLang;
     if (units) return `${head}\u0000U\u0000${text}`;
     if (marks) return `${head}\u0000M${Array.isArray(keep) ? keep.join(',') : ''}\u0000${text}`;
-    return frag === true ? `${head}\u0000F\u0000${text}` : `${head}\u0000${text}`;
+    if (frag === true) return `${head}\u0000F\u0000${text}`;
+    if (title && webTitleApplies({ text, kind })) return `${head}\u0000T${title}\u0000${text}`;
+    return `${head}\u0000${text}`;
   }
 
   // 僅譯文模式＝原地換字
@@ -13462,13 +13512,14 @@ function startWebpage(diag, loaderHost, live) {
   // split：標記不合格過、改逐節點送；res：最後一次套用的譯文 { text, segs, inl? }（就地切換顯示方式用；inl＝行內重排的結果）；
   // noInline：這一段不用行內重排（true＝失敗過或資格不符，文字換了會再試；'fight'＝搬過的順序一再被網站動掉，不再試）；
   // ph：這一段是欄位的提示字（el＝欄位，沒有文字節點）；opt：這一段在哪個 <option> 裡（沒有就是 null）
+  // tctx：翻好這段時用的頁面標題（正規化後，可能是空字串）；null＝這段不適用標題（或 Google、PLaMo、框架），不因標題變動重送
   function register(el, prefix, ctx, c) {
     const frag = !!(c && c.frag);
     const ph = !!(c && c.ph);
     const P = {
       id: `p${++seq}`, el, key: frag ? c.key : el, frag, nodes: frag ? c.nodes.slice() : null, prefix, ctx, text: '', tn: [], tmpl: [],
       skip: null, state: 'idle', urgent: false, trEl: null, wrote: [], ver: 0, split: false, noInline: false, res: null, batch: null,
-      ph, opt: ph ? null : optionUp(el),
+      ph, opt: ph ? null : optionUp(el), tctx: null,
     };
     paras.set(P.key, P);
     byId.set(P.id, P);
@@ -13611,18 +13662,20 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   // 對照表裡這個送法的譯文：plain／marked → 字串；nodes → 陣列（每個送出的節點一筆）；缺任何一筆 → null
+  // 標題用現在的（webTitleNow；Google、PLaMo、框架裡是空字串）
   function memoOf(f) {
+    const title = webTitleNow();
     if (f.kind === 'nodes') {
       const out = [];
       for (const it of f.items) {
-        const k = memoKey(it.text, 0, it.kind, undefined, it.frag);
+        const k = memoKey(it.text, 0, it.kind, undefined, it.frag, undefined, title);
         if (!memo.has(k)) return null;
         out.push(memo.get(k));
       }
       return out;
     }
     const it = f.items[0];
-    const k = memoKey(it.text, it.marks, it.kind, it.keep, it.frag, it.units);
+    const k = memoKey(it.text, it.marks, it.kind, it.keep, it.frag, it.units, title);
     return memo.has(k) ? memo.get(k) : null;
   }
 
@@ -13658,7 +13711,8 @@ function startWebpage(diag, loaderHost, live) {
     if (out === null) return false;
     const tr = resultOf(P, f, out);
     if (tr === null) return false;
-    applyTranslation(P, tr);
+    P.tctx = webTitleCtx(f.items, webTitleNow());   // 記下這段用的標題（之後標題變了就重送）
+    applyTranslation(P, tr);   // 轉交中的暫時譯文（標題變了的重送）在這裡一起收掉、換成對照表的譯文
     return true;
   }
 
@@ -14133,13 +14187,19 @@ function startWebpage(diag, loaderHost, live) {
     let forms = ps.map((P) => formOf(P));
     if (forms.some((f) => f.kind === 'marked') && forms.some((f) => f.kind === 'inline')) forms = ps.map((P, i) => (forms[i].kind === 'inline' ? formOf(P, true) : forms[i]));
     const inl = { send: 0, units: 0, skip: {} };   // 診斷：用了行內重排的段數、單位數；沒用的原因（只有分類字樣與數量）
+    // 頁面標題：送出這一刻的值（網站的程式晚設、站內換頁都以這一刻為準；重試、拆批重送會重新呼叫這裡、重新取）。
+    // 只有最上層頁、網頁模型不是 Google／PLaMo 時才帶（webTitleActive）
+    const titleOn = webTitleActive();
+    const pageTitle = titleOn ? webTitleNow() : '';
     for (let pi = 0; pi < ps.length; pi++) {
       const P = ps[pi];
       const f = forms[pi];
       if (!f.items.length) { applyTranslation(P, resultOf(P, f, [])); continue; }   // 逐節點卻沒有要送的節點：原樣即完成
       if (f.kind === 'inline') { inl.send++; inl.units += f.items[0].units; }
       else if (f.noInl && f.noInl !== 'mode') inl.skip[f.noInl] = (inl.skip[f.noInl] || 0) + 1;
-      sent.push({ P, f, at: items.length, ver: P.ver, mode: view().displayMode, text: P.text, nodes: P.tn.map((t) => t.node), segs: P.tn.map((t) => t.text) });
+      // titled：這一段送出的 items 裡有適用標題的（逐節點送法一段多筆，有一筆就算）；標題沒有作用時一律 false
+      sent.push({ P, f, at: items.length, ver: P.ver, mode: view().displayMode, text: P.text, nodes: P.tn.map((t) => t.node), segs: P.tn.map((t) => t.text),
+        titled: titleOn && f.items.some(webTitleApplies) });
       for (const it of f.items) {
         // keep：只有格號；units：只有單位數（行內重排）；asIs：只有原樣單位的編號（有才帶）
         const o = it.units ? { id: it.id, text: it.text, units: it.units } : it.marks ? { id: it.id, text: it.text, marks: it.marks, keep: it.keep } : { id: it.id, text: it.text };
@@ -14153,7 +14213,8 @@ function startWebpage(diag, loaderHost, live) {
     if (!items.length) return;
     if (inl.send || Object.keys(inl.skip).length) diag('web-inline', inl);
     const chars = items.reduce((n, it) => n + it.text.length, 0);
-    const rec = { gen, ps: live, sent, items, urgent, attempt, chars, t0: performance.now(), handle: null };
+    // pageTitle／titleOn：送出時的標題（對照表記在它底下、段落記成 P.tctx）；titleRound：送出時已重送過幾輪（在途期間又觸發一輪 → 回來後補排）
+    const rec = { gen, ps: live, sent, items, urgent, attempt, chars, t0: performance.now(), handle: null, pageTitle, titleOn, titleRound: titleRounds };
     for (const P of live) {
       P.state = 'sending';
       P.batch = rec;
@@ -14164,8 +14225,13 @@ function startWebpage(diag, loaderHost, live) {
     inflight.add(rec);
     budget.add(chars);
     frameNote();   // 框架：累計字數記進狀態（同一個序號換了文件也接著算）
-    // 只送段落（文字、標記數或單位數、不可留空的格號、原樣單位的編號、位置類別、可留空的記號）與目標語言：不送網頁標題、網址、class 或屬性的內容
-    rec.handle = sender.send({ items, targetLang: view().targetLang }, { urgent, onProgress: g((p) => onBatchProgress(rec, p), 'web-batch-progress') });
+    // 只送段落（文字、標記數或單位數、不可留空的格號、原樣單位的編號、位置類別、可留空的記號）與目標語言，最上層頁另送分頁標題
+    //（pageTitle，Claude 引擎的短段落用來判斷主題；空的不帶這個鍵）；不送網址、class 或屬性的內容
+    const body = { items, targetLang: view().targetLang };
+    if (pageTitle) body.pageTitle = pageTitle;
+    // 診斷只記長度、不記內容（這一頁第一次送、或長度變了才記）
+    if (titleOn && pageTitle.length !== titleDiagLen) { titleDiagLen = pageTitle.length; diag('web-title', { len: pageTitle.length }); }
+    rec.handle = sender.send(body, { urgent, onProgress: g((p) => onBatchProgress(rec, p), 'web-batch-progress') });
     rec.handle.promise.then(g((res) => onBatchDone(rec, res), 'web-batch-done'), g((err) => onBatchFail(rec, err), 'web-batch-fail'));
   }
 
@@ -14225,7 +14291,8 @@ function startWebpage(diag, loaderHost, live) {
         if (it.marks && !webMarkDecode(o.text, s.segs, s.f.esc, [])) return;   // 哪幾段不能空：套用時照段落再驗（resultOf）
         // 行內重排：要有 inline:true（沒有＝不認得 units 的舊伺服器當純文字翻的）而且解得開才記
         if (it.units && (o.inline !== true || !webInlineDecode(o.text, it.text, s.f.esc))) return;
-        memo.set(memoKey(it.text, it.marks, it.kind, it.keep, it.frag, it.units), o.text);
+        // 標題用送出時的（回應回來時頁面可能已經換了）
+        memo.set(memoKey(it.text, it.marks, it.kind, it.keep, it.frag, it.units, rec.pageTitle), o.text);
       });
     }
   }
@@ -14267,6 +14334,7 @@ function startWebpage(diag, loaderHost, live) {
       if (!paraAlive(P)) { dropPara(P); stale++; continue; }
       const x = xOf(P);
       if (x.text !== s.text || !sameNodes(x.tnodes, s.nodes)) { stale++; P.state = 'idle'; retranslate(P); continue; }
+      P.tctx = s.titled ? rec.pageTitle : null;   // 這段用的標題（送出時沒有標題就是 ''：標題後來出現也算變了）
       if (s.f.kind === 'inline') {
         // 退回（伺服器補翻後仍不合格、或不收）、沒有 inline 記號、解不開 → 這一段改用現行格式重送（再不行才逐節點）
         const tr = outs[0].fallback || outs[0].inline !== true ? null : resultOf(P, s.f, outs[0].text);
@@ -14285,6 +14353,10 @@ function startWebpage(diag, loaderHost, live) {
       if (outs.some((o) => o.fallback)) { if (s.f.kind === 'nodes') nodesFail++; P.state = 'failed'; continue; }
       const tr = resultOf(P, s.f, s.f.kind === 'nodes' ? outs.map((o) => o.text) : outs[0].text);
       if (applyTranslation(P, tr)) written++;   // 譯文和原文相同：標成完成、不算寫入
+    }
+    // 這一批在途期間標題變了、已經觸發過一輪重送：用舊標題翻的那幾段寫完後照同樣規則再排一次（算在觸發它的那一輪）
+    if (rec.titleOn && titleRounds > rec.titleRound && !titleCapped && titleSeen !== rec.pageTitle) {
+      for (const s of rec.sent) if (s.titled) titleResendIfStale(s.P, titleSeen);
     }
     extendActiveSite();
     diag('web-batch', { ok: true, items: rec.items.length, written, stale, chars: rec.chars, ms: Math.round(performance.now() - rec.t0), via: res && res.via, cached: !!(res && res.cached === true) });
@@ -14421,6 +14493,8 @@ function startWebpage(diag, loaderHost, live) {
   function disconnectObservers() {
     if (io) { try { io.disconnect(); } catch (_) { /* 忽略 */ } io = null; }
     if (mo) { try { mo.disconnect(); } catch (_) { /* 忽略 */ } mo = null; }
+    if (tmo) { try { tmo.disconnect(); } catch (_) { /* 忽略 */ } tmo = null; }
+    if (titleTimer !== null) { clearTimeout(titleTimer); titleTimer = null; }
     if (mutTimer !== null) { clearTimeout(mutTimer); mutTimer = null; }
     changedNodes.clear();
     changedParas.clear();
@@ -14979,6 +15053,78 @@ function startWebpage(diag, loaderHost, live) {
     }
   }
 
+  // ---- 頁面標題（plans/imt-lite-web-page-title-context.md）----
+  // 標題有沒有作用：最上層頁、網頁模型不是 Google／PLaMo（不認得或還沒讀到設定的 null 當作 Claude）。
+  // 標題相關的行為（送出、對照表鍵、標題變了重送）全部只在這裡成立時發生
+  function webTitleActive() {
+    if (frame) return false;
+    const m = liveView ? liveView.webpageModel : null;
+    return m !== 'plamo' && m !== 'google';
+  }
+
+  // 現在的分頁標題（正規化後，可能是空字串）；標題沒有作用時一律空字串
+  function webTitleNow() {
+    if (!webTitleActive()) return '';
+    let raw = '';
+    try { raw = doc.title; } catch (_) { raw = ''; }
+    return webPageTitleOf(raw);
+  }
+
+  // 一段（照送法的 items）該記成 P.tctx 的值：標題有作用、而且有一筆適用 → title；否則 null（不因標題重送）
+  function webTitleCtx(items, title) {
+    return webTitleActive() && items.some(webTitleApplies) ? title : null;
+  }
+
+  // <head> 有變動（<title> 的字被改、整個被換掉、網站插 style）：只重排去抖動計時器，到時才讀標題比較
+  function onTitleMutation() {
+    scheduleTitleCheck();
+  }
+
+  function scheduleTitleCheck() {
+    if (frame || state !== 'on') return;
+    if (titleTimer !== null) clearTimeout(titleTimer);
+    titleTimer = setTimeout(g(titleCheck, 'web-title'), WEB_TITLE_SETTLE_MS);
+  }
+
+  // 這段是不是用舊標題翻的、該改用 t 重送：已翻好、還在頁面上、適用標題、記的標題和 t 不同
+  function titleStale(P, t) {
+    return P.state === 'done' && P.tctx !== null && P.tctx !== undefined && P.tctx !== t && !P.skip && byId.get(P.id) === P && paraAlive(P);
+  }
+
+  // 標題穩定下來了：和上一次比，變了就把仍留著、用舊標題翻的段落重送（每頁最多 WEB_TITLE_RESEND_MAX_ROUNDS 輪）。
+  // 正在送的批次不動，等它回來（onBatchDone 補排，算在同一輪）。每頁用量暫停中不重送（重排會被收回成原文）
+  function titleCheck() {
+    titleTimer = null;
+    if (state !== 'on' || halted || !webTitleActive() || budget.paused()) return;
+    const t = webTitleNow();
+    if (t === titleSeen) return;
+    titleSeen = t;
+    const list = [...paras.values()].filter((P) => titleStale(P, t));
+    const flying = [...inflight].some((rec) => rec.titleOn && rec.pageTitle !== t && rec.sent.some((s) => s.titled));
+    if (!list.length && !flying) return;
+    if (titleRounds >= WEB_TITLE_RESEND_MAX_ROUNDS) {
+      if (!titleCapped) { titleCapped = true; diag('web-title-cap', { rounds: titleRounds }); }
+      return;
+    }
+    titleRounds++;
+    diag('web-title-resend', { round: titleRounds, paras: list.length, flying, len: t.length });   // 只有數量與長度
+    for (const P of list) titleResend(P);
+  }
+
+  function titleResendIfStale(P, t) {
+    if (titleStale(P, t)) titleResend(P);
+  }
+
+  // 重排一段：不走 retranslate（它先 removeTr，畫面會先變回原文）。舊譯文留在畫面上當成「轉交」給下一筆的暫時譯文
+  //（同失敗重送的轉交：sendBatch 接手、新譯文回來時同一個同步流程換字；停止、還原、換頁、換顯示方式、每頁用量暫停照轉交的既有規則收回）。
+  // 對照表已有新標題的譯文 → enqueue 開頭的 applyMemo 直接換上（applyTranslation 先收掉轉交的譯文）
+  function titleResend(P) {
+    P.provisional = { rec: null, attempt: -1, res: P.res };
+    P.ver++;   // 舊的在途結果作廢
+    P.state = 'idle';
+    enqueue(P, false);
+  }
+
   // ---- 站內換頁（SPA）：路徑＋查詢字串變了才算（同頁 #錨點不算）----
   function currentPageKey() {
     try {
@@ -15012,10 +15158,15 @@ function startWebpage(diag, loaderHost, live) {
     clearQueues();
     budget.resume();
     pausedNotified = false;
+    titleRounds = 0;   // 標題變了重送的輪數每頁重算
+    titleCapped = false;
+    titleDiagLen = -1;
     for (const P of [...paras.values()]) if (P.state !== 'done' || !paraAlive(P)) dropPara(P);
     if (!frame) extendActiveSite();
     scanAll(true);
     pump();
+    // 留著的段落是用上一頁的標題翻的：換頁後也排一次標題檢查（網站換頁沿用同一個元素、原文剛好一樣的短字，不經過這裡就不會重送）
+    scheduleTitleCheck();
   }
 
   // ---- 連續翻譯清單（設計第 8 節）：以 location.origin 為鍵，存 GM 儲存（網頁偽造不了）----
@@ -15135,6 +15286,15 @@ function startWebpage(diag, loaderHost, live) {
       mo.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: WEB_WATCH_ATTRS });
       // <html>：懸浮球被網頁移除時補回（childList）；整頁藏在 <html> 上（載入中的 class、hidden）解除時重掃（屬性，只看 <html> 自己）
       mo.observe(doc.documentElement, { childList: true, attributes: true, attributeFilter: WEB_REVEAL_ATTRS });
+    }
+    // 頁面標題（最上層頁才看）：<title> 的字被改、或整個 <title> 被換掉都收得到；回呼只重排去抖動計時器
+    titleSeen = webTitleNow();
+    titleRounds = 0;
+    titleCapped = false;
+    titleDiagLen = -1;
+    if (!frame && typeof MutationObserver === 'function' && doc.head) {
+      tmo = new MutationObserver(g(onTitleMutation, 'web-title-mo'));
+      tmo.observe(doc.head, { childList: true, characterData: true, subtree: true });
     }
     listen(activeListeners, win, 'popstate', checkNav);
     listen(activeListeners, win, 'hashchange', checkNav);

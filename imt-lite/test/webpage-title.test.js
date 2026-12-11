@@ -526,3 +526,27 @@ test('sourceOf／sourceEditable：只有適用段落而且有標題才存 pageTi
   assert.equal(sourceEditable({ ...src, other: 1 }), false);
   assert.equal(sourceEditable({ text: SHORT, targetLang: 'zh-TW', url: 'x' }), false);
 });
+
+// ---------------------------------------------------------------------------
+// 腳本與伺服器一致（同 webpage-inline.test.js 的 inlineMayDrop／webMayDrop）
+// ---------------------------------------------------------------------------
+
+test('兩邊一致：門檻同值；同一批段落 webTitleApplies＝titleApplies；同一批 ≤ 200 字的標題 webPageTitleOf＝normalizePageTitle（空 → 空字串）', () => {
+  const us = require('../userscript/translate.user.js');
+  assert.equal(us.WEB_TITLE_CONTEXT_MAX_CHARS, TITLE_CONTEXT_MAX_CHARS);
+  const items = [
+    { text: SHORT }, { text: LONG }, { text: 'ホーム', kind: 'nav' }, { text: 'Buy', kind: 'button' }, SEGS.marks, SEGS.units, { text: 'The', frag: true },
+    { text: '' }, { text: '   ' }, { text: 'a' }, { text: `😀𠮷${'あ'.repeat(18)}` }, { text: `😀𠮷${'あ'.repeat(19)}` },
+    { text: ` ${'x'.repeat(10)}  \n ${'y'.repeat(9)} ` }, { text: `${'x'.repeat(10)}  ${'y'.repeat(10)}` }, { text: 'はい' }, { text: 'い' },
+    { text: SHORT, keep: [1] }, { text: SHORT, asIs: [1] },
+  ];
+  for (const it of items) assert.equal(us.webTitleApplies(it), titleApplies(it), JSON.stringify(it));
+  const titles = [
+    '', ' ', '\u0000', TITLE, `  (3)  ${TITLE} `, '(99+) X', '（12）X', '( 7 ) X', '(2024) X', '(株) X', 'X (3)', '(3)', '(3) (4) X',
+    'A\u0000B\u001fC\u007fD\u009fE\u2028F\u2029G', 'A　　B \t\n C', 'あ'.repeat(200), `${'a'.repeat(198)}😀`, 'Shop – Item | Store',
+  ];
+  for (const s of titles) {
+    assert.ok(s.length <= 200);
+    assert.equal(us.webPageTitleOf(s), normalizePageTitle(s) || '', JSON.stringify(s));
+  }
+});
