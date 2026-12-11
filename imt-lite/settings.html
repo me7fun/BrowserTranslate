@@ -31,6 +31,7 @@
     --c-control-border: #3b3b3b;
     --c-hover: #33333d;
     --c-active: #2e2350;
+    --c-accent-text: #b9a2ff;
     --c-nav-active: #404040;
     --c-error: #ff9b9b;
     --c-success: #7bd8a0;
@@ -54,6 +55,7 @@
     --c-control-border: #dedddd;
     --c-hover: #f6f5f3;
     --c-active: #efeaff;
+    --c-accent-text: #6d28d9;
     --c-nav-active: #eeeeec;
     --c-error: #f53f3f;
     --c-success: #21bb45;
@@ -205,7 +207,7 @@
   .imt-model-dot {
     width: 20px; height: 20px; flex: none;
     border-radius: 50%;
-    background: var(--c-active); color: var(--c-accent);
+    background: var(--c-active); color: var(--c-accent-text);
     font-size: 11px; font-weight: 700; line-height: 20px; text-align: center;
   }
   /* 展開的下拉選單 */
@@ -454,7 +456,7 @@
   .imt-ce-src { color: var(--c-muted); }
   .imt-ce-dst { color: var(--c-text); }
   .imt-ce-meta { font-size: 12px; line-height: 18px; color: var(--c-muted); }
-  .imt-ce-meta .is-edited { color: var(--c-accent); font-weight: 500; }
+  .imt-ce-meta .is-edited { color: var(--c-accent-text); font-weight: 500; }
   /* 「頁面：標題」整段放在同一行：前面放不下就整段換到下一行，比一行還長就用…收尾（完整標題在 title 屬性）；不再拆成兩行、第二行只剩兩個字 */
   .imt-ce-page { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top; }
   .imt-ce-row .imt-btn { height: 32px; padding: 4px 10px; }
