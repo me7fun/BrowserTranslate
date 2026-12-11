@@ -77,18 +77,24 @@ test('打包成功：zip 名稱帶版本、內容和白名單完全一致（不�
   assert.equal(manifest.updater, 1);
   assert.deepEqual(manifest.files.map((f) => f.path), [...new Set(want)].filter((f) => f !== 'release.json').sort());
   for (const f of manifest.files) assert.equal(fs.statSync(path.join(ex, ...f.path.split('/'))).size, f.size, f.path);
+  // 登記用的 register.ps1 與固定移除入口的本體 uninstall-entry.ps1 在 zip 根目錄與 release.json 裡（plans/imt-lite-startmenu-register.md）
+  for (const f of ['register.ps1', 'uninstall-entry.ps1']) {
+    assert.ok(zipList(r.zipPath).includes(f), `zip 裡有 ${f}`);
+    assert.ok(manifest.files.some((m) => m.path === f), `release.json 有 ${f}`);
+  }
   const sha = crypto.createHash('sha256').update(fs.readFileSync(r.zipPath)).digest('hex');
   assert.equal(fs.readFileSync(path.join(out, 'SHA256SUMS.txt'), 'utf8'), `${sha}  imt-lite-1.2.3.zip\n`);
 });
 
-test('白名單裡有階段 2、3a 的檔與 zip 根目錄的安裝腳本：components-manifest.json、component-paths.js、components 鎖定檔、data-dir.js、install.ps1、uninstall.ps1、install.cmd、uninstall.cmd、launch.vbs、LICENSE、README.md、THIRD-PARTY.md', () => {
+test('白名單裡有階段 2、3a 的檔與 zip 根目錄的安裝腳本：components-manifest.json、component-paths.js、components 鎖定檔、data-dir.js、install.ps1、uninstall.ps1、install.cmd、uninstall.cmd、launch.vbs、register.ps1、uninstall-entry.ps1、LICENSE、README.md、THIRD-PARTY.md', () => {
   const to = new Set(rel.REQUIRED_FILES.map((f) => f.to));
   for (const f of ['components-manifest.json', 'component-paths.js', 'components/requirements-asr.txt', 'components/requirements-image.txt', 'data-dir.js',
-    'install.ps1', 'uninstall.ps1', 'install.cmd', 'uninstall.cmd', 'launch.vbs', 'LICENSE', 'README.md', 'THIRD-PARTY.md', 'server.js', 'settings.html',
+    'install.ps1', 'uninstall.ps1', 'install.cmd', 'uninstall.cmd', 'launch.vbs', 'register.ps1', 'uninstall-entry.ps1', 'LICENSE', 'README.md', 'THIRD-PARTY.md', 'server.js', 'settings.html',
     'tray/ImtTray.cs', 'tray/imt-tray.ps1', 'tray/imt-tray.vbs', 'render/image_render.py', 'live/whisper_worker.py']) {
     assert.ok(to.has(f), `白名單缺 ${f}`);
   }
   for (const d of rel.DOCS_3C) assert.equal(rel.REQUIRED_FILES.find((f) => f.to === d).from, d, `${d} 在 repo 根目錄`);
+  for (const f of ['register.ps1', 'uninstall-entry.ps1']) assert.equal(rel.REQUIRED_FILES.find((x) => x.to === f).from, `imt-lite/${f}`, `${f} 從 imt-lite 資料夾來、放在 zip 根目錄`);
 });
 
 test('真的 repo：伺服器啟動會載入的每個 .js（從 server.js、instance.js 順著 require 找）與每份提示詞都在白名單展開的結果裡；缺的只會是 3c 的三份文件', () => {

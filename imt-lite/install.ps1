@@ -1,20 +1,27 @@
 ﻿# imt-lite 安裝腳本（plans/imt-lite-dist-stage3.md 3b）。放在 Release zip 的根目錄：解開 zip 後執行
 #   powershell -ExecutionPolicy Bypass -File install.ps1 [-ImportFrom <舊的 imt-lite 資料夾>] [-NoStart] [-Autostart]
 #
-# 裝到 %LOCALAPPDATA%\imt-lite\app\（不需要系統管理員權限、不改 PATH、不動登錄——只有 -Autostart 時寫目前使用者的開機啟動項）：
+# 裝到 %LOCALAPPDATA%\imt-lite\app\（不需要系統管理員權限、不改 PATH）。登錄只寫目前使用者（HKCU）的兩個位置：
+#   第一次安裝時的解除安裝登記 HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\imt-lite（出現在 Windows「設定 → 應用程式」），
+#   與 -Autostart 時的開機啟動項 HKCU\Software\Microsoft\Windows\CurrentVersion\Run 的 imt-lite-tray。
 #   versions\<版本>\  這個 zip 的內容（先放 versions\.staging-<隨機>\、照 release.json 的清單核對完整才改名；不原地覆蓋任何已存在的資料夾）
 #   launch.vbs        固定入口（捷徑、開機啟動都指向它）；current.json 最後才寫（{ version, dir }）
+#   uninstall.cmd、uninstall.ps1  固定移除入口（versions\<版本>\ 的 uninstall.cmd、uninstall-entry.ps1；開始功能表的「移除 imt-lite」與登記都指向它）
 #   node\             電腦上沒有夠新的 Node 時才下載官方免安裝版（寫死版本與 SHA-256，雜湊不符就停、不安裝）
 #   update.lock       整個安裝過程都拿著（拿不到＝另一個安裝、移除或更新在跑 → 停下、不動任何檔）
+# 第一次安裝裝好後執行裝好的那一版的 register.ps1（plans/imt-lite-startmenu-register.md）：放固定移除入口、建開始功能表的 imt-lite 資料夾
+#   （imt-lite.lnk 啟動、移除 imt-lite.lnk）、刪舊版的單一捷徑、寫上面的解除安裝登記；失敗只提示，不算安裝失敗。
 # 已經安裝過（有 current.json；plans/imt-lite-dist-stage3.md 3b 第 4 點、3d）：不自己切換。新的那份一樣先放暫存、核對完整，
 #   改名成 versions\<版本>\（同一版的修復放 versions\<版本>-<時間戳>\），寫交易紀錄 update.json（staged，來源標成 install），
 #   放掉鎖，然後叫系統匣套用（launch.vbs -ApplyStaged：圖示沒在跑就啟動它；已經在跑就由新開的那一個通知它）——
 #   之後的備份設定、停伺服器、切換、健康檢查、失敗回復全部由系統匣的更新交易做（tray\ImtTray.cs 的 Updater）。
+#   這時不執行 register.ps1、不動開始功能表與登記（新版確定能跑之後才由系統匣同步）。
 #   -NoStart：不啟動任何東西，只通知已經在跑的圖示；圖示沒在跑時，下次開啟圖示會先套用。
 #   上一次的更新還沒收尾（update.json 停在 switching／verifying／rollback-needs-restore）：不放新版，請先開圖示讓它處理完。
 #   目前裝著的那一版的 release.json 沒有 updater 欄位（那一版的圖示不會套用 staged）：不放新版、不動任何檔，請先移除再安裝（結束代碼 3）。
 # -ImportFrom：把舊資料夾（git clone 的 imt-lite）的 config.json 與 cache\ 複製到資料位置（%LOCALAPPDATA%\imt-lite\data\；已經有的檔不覆蓋）。
-# -NodeZip：用已經下載好的 Node zip（離線安裝；一樣驗寫死的 SHA-256）。-StartMenuDir：捷徑放哪個資料夾（預設開始功能表的「程式集」）。
+# -NodeZip：用已經下載好的 Node zip（離線安裝；一樣驗寫死的 SHA-256）。-StartMenuDir：開始功能表的 imt-lite 資料夾建在哪個資料夾底下
+#   （預設開始功能表的「程式集」）。-UninstallKey：解除安裝登記的登錄位置（測試用，預設上面那個 HKCU 位置）。
 # 結束代碼：0＝完成（第一次安裝裝好、或已安裝時新版放好並交給系統匣）、1＝失敗（沒有裝上）、2＝拿不到更新鎖或上一次的更新還沒收尾、
 #   3＝目前安裝的版本不支援直接更新（要先移除）。
 # 被點來源（. .\install.ps1）時只定義函式、不執行（test/install.test.js 用）。
@@ -23,7 +30,8 @@ param(
   [switch]$NoStart,
   [switch]$Autostart,
   [string]$NodeZip,
-  [string]$StartMenuDir
+  [string]$StartMenuDir,
+  [string]$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\imt-lite'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,7 +43,7 @@ $NodeSha256 = '97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc'
 $NodeInnerDir = 'node-v24.24.0-win-x64'
 $MinNodeMajor = 24
 
-$ShortcutName = 'imt-lite.lnk'
+$DefaultUninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\imt-lite'   # 和 register.ps1、uninstall.ps1 相同
 $RunKeyPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $RunName = 'imt-lite-tray'   # 和 tray\ImtTray.cs 的 Logic.ReleaseRunName 相同（系統匣選單的「開機自動啟動」開關同一個值）
 
@@ -296,14 +304,14 @@ function Get-AutostartEntry([string]$LaunchVbs) {
   return [pscustomobject]@{ Name = $RunName; Command = 'wscript.exe "' + $LaunchVbs + '"' }
 }
 
-function New-Shortcut([string]$LinkPath, [string]$LaunchVbs, [string]$WorkDir) {
-  $sh = New-Object -ComObject WScript.Shell
-  $lnk = $sh.CreateShortcut($LinkPath)
-  $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
-  $lnk.Arguments = '"' + $LaunchVbs + '"'
-  $lnk.WorkingDirectory = $WorkDir
-  $lnk.Description = 'imt-lite'
-  $lnk.Save()
+# 第一次安裝：執行裝好的那一版的 register.ps1（固定移除入口、開始功能表的 imt-lite 資料夾、解除安裝登記）。
+# 用呼叫運算子執行那個檔、帶具名參數（不點來源：它有自己的參數區塊）；它只用 Write-Host 印訊息，結束代碼在 $LASTEXITCODE
+function Invoke-RegisterScript([string]$VersionPath, $Paths, [string]$VersionDir, [string]$Version, [string]$StartMenuDir, [string]$UninstallKey) {
+  $reg = Join-Path $VersionPath 'register.ps1'
+  if (-not (Test-Path -LiteralPath $reg -PathType Leaf)) { throw "這一版沒有 register.ps1（$reg）" }
+  $global:LASTEXITCODE = 0
+  & $reg -AppDir $Paths.App -VersionDir $VersionDir -Version $Version -StartMenuDir $StartMenuDir -UninstallKey $UninstallKey | Out-Null
+  return [int]$LASTEXITCODE
 }
 
 # 舊資料夾的 config.json 與 cache\ → 資料位置（已經有的檔不覆蓋）
@@ -381,7 +389,7 @@ function Start-Installed {
 # ---- 主流程：回結束代碼 ----
 function Invoke-Install {
   param([string]$SourceDir, [string]$ImportFrom, [switch]$NoStart, [switch]$Autostart, [string]$NodeZip, [string]$StartMenuDir, [scriptblock]$Downloader = $DefaultDownloader, [scriptblock]$OnPhase,
-    [scriptblock]$StartStaged = $DefaultStartStaged)
+    [scriptblock]$StartStaged = $DefaultStartStaged, [string]$UninstallKey = $DefaultUninstallKey)
 
   # 1. 只讀的檢查（任何一項不過：什麼都不建）
   if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) { Say '找不到 LOCALAPPDATA 環境變數，無法決定安裝位置。'; return 1 }
@@ -470,16 +478,18 @@ function Invoke-Install {
       if ($OnPhase) { & $OnPhase 'installed' }   # 測試用：停在這裡時鎖還拿著
     }
 
-    # 6. 裝好之後的附帶工作（匯入資料、捷徑、開機啟動）也在鎖內做完：失敗只提示，不算安裝失敗
+    # 6. 裝好之後的附帶工作（匯入資料、開始功能表與登記、開機啟動）也在鎖內做完：失敗只提示，不算安裝失敗。
+    #    開始功能表與登記只在第一次安裝時做；已安裝（staged）時不動，由系統匣在新版確定成功時同步
     $dataDir = (Resolve-DataDir $final $env:IMT_DATA_DIR $true $env:LOCALAPPDATA).dir
     if ($ImportFrom) {
       try { Copy-ImportData $ImportFrom $dataDir } catch { Say ("匯入舊資料失敗（可以之後手動把 config.json 與 cache 複製到 $dataDir）：" + $_.Exception.Message) }
     }
-    try {
-      New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
-      New-Shortcut (Join-Path $StartMenuDir $ShortcutName) $paths.Launch $paths.App
-      Say "已在開始功能表建立捷徑：$(Join-Path $StartMenuDir $ShortcutName)"
-    } catch { Say ('建立捷徑失敗：' + $_.Exception.Message) }
+    if ($null -eq $from) {
+      try {
+        $rc = Invoke-RegisterScript $final $paths $dirName $manifest.Version $StartMenuDir $UninstallKey
+        if ($rc -ne 0) { Say '開始功能表的捷徑或「設定 → 應用程式」的登記沒有全部做好（見上面的訊息）；imt-lite 本身已經裝好。' }
+      } catch { Say ('建立開始功能表的捷徑與登記失敗（imt-lite 本身已經裝好）：' + $_.Exception.Message) }
+    }
     if ($Autostart) {
       try {
         $e = Get-AutostartEntry $paths.Launch
@@ -510,6 +520,6 @@ function Invoke-Install {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-  $code = Invoke-Install -SourceDir $PSScriptRoot -ImportFrom $ImportFrom -NoStart:$NoStart -Autostart:$Autostart -NodeZip $NodeZip -StartMenuDir $StartMenuDir
+  $code = Invoke-Install -SourceDir $PSScriptRoot -ImportFrom $ImportFrom -NoStart:$NoStart -Autostart:$Autostart -NodeZip $NodeZip -StartMenuDir $StartMenuDir -UninstallKey $UninstallKey
   exit ([int]@($code)[-1])
 }

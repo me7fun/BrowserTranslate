@@ -62,8 +62,8 @@ function writeRelease(dir, version, { files = releaseFiles(version), manifestVer
 }
 
 // 安裝後的目錄：app\versions\<dir>、current.json、launch.vbs；資料位置有 config.json（含假的通行碼）
-function layout({ current = '1.0.0', versions = ['1.0.0'] } = {}) {
-  const base = fs.mkdtempSync(path.join(root, 'L-'));
+function layout({ current = '1.0.0', versions = ['1.0.0'], prefix = 'L-' } = {}) {
+  const base = fs.mkdtempSync(path.join(root, prefix));
   const app = path.join(base, 'app');
   const data = path.join(base, 'data');
   for (const v of versions) writeRelease(path.join(app, 'versions', v), v.replace(/-.*/, ''));
@@ -94,12 +94,15 @@ function stagedTxn(L, { from = '1.0.0', to = '1.1.0', toDir = to, source = 'inst
 // ---------------------------------------------------------------------------
 const SIM = (L) => `
 $paths = [ImtTray.UpdatePaths]::For('${L.app}', '${L.data}')
-$global:S = @{ mutex = $null; running = $null; stopFails = @{}; unhealthy = @{}; cfgBad = @{}; crash = @{}; noLaunch = $false
-  log = New-Object System.Collections.ArrayList; results = New-Object System.Collections.ArrayList }
+$global:S = @{ mutex = $null; running = $null; stopFails = @{}; unhealthy = @{}; cfgBad = @{}; crash = @{}; noLaunch = $false; sync = $null
+  log = New-Object System.Collections.ArrayList; results = New-Object System.Collections.ArrayList; msgs = New-Object System.Collections.ArrayList }
 function New-Host([string]$dir, [int]$procId) {
   $h = New-Object ImtTray.UpdateHost
   $h.Pid = $procId; $h.HandoffTimeoutMs = 700; $h.LockWaitMs = 700; $h.PollMs = 20
   $st = $global:S; $d = $dir; $me = "L$procId"
+  # msgs＝Updater 的紀錄；sync＝committed 收尾時的同步登記（包 2；沒設＝不同步）
+  $h.Log = [Action[string]]{ param($m) [void]$st.msgs.Add($m) }.GetNewClosure()
+  if ($st.sync) { $h.SyncRegistration = $st.sync }
   $h.StopServer = [Func[bool]]{ [void]$st.log.Add("stop:$d"); if ($st.stopFails[$d]) { return $false }; $st.running = $null; return $true }.GetNewClosure()
   $h.StartAndWaitHealthy = [Func[bool]]{ [void]$st.log.Add("start:$d"); $st.running = $d; return -not $st.unhealthy[$d] }.GetNewClosure()
   $h.CheckConfig = [Func[string,int]]{ param($full) $leaf = Split-Path $full -Leaf; [void]$st.log.Add("check:$leaf"); if ($st.cfgBad[$leaf]) { return 1 }; return 0 }.GetNewClosure()
@@ -877,6 +880,11 @@ $R = @{ first = [string]$res.Outcome; second = ${R('$second')}; third = ${R('$th
   } finally { await fsrv.close(); }
 });
 
+const cleanupKeys = [];
+test.after(() => {
+  for (const k of cleanupKeys) { try { require('node:child_process').execFileSync('reg.exe', ['delete', `HKCU\\Software\\${k}`, '/f'], { stdio: 'ignore', windowsHide: true }); } catch { /* 沒有建過 */ } }
+});
+
 test('安裝腳本與系統匣的更新同時發生：系統匣拿著更新鎖（下載途中）時執行 install.ps1 → 結束代碼 2、不動任何檔；之後只有系統匣那一個更新完成', { skip: !win, timeout: 240000 }, async () => {
   const srvDir = fs.mkdtempSync(path.join(root, 'srv-'));
   const fsrv = await fileServer(srvDir);
@@ -894,11 +902,14 @@ test('安裝腳本與系統匣的更新同時發生：系統匣拿著更新鎖�
     fs.copyFileSync(INSTALL, path.join(rel, 'install.ps1'));
     writeRelease(rel, '1.2.0', { files: { ...releaseFiles('1.2.0'), 'install.ps1': fs.readFileSync(INSTALL, 'utf8') } });
     const sm = fs.mkdtempSync(path.join(root, 'sm-'));
+    // 解除安裝登記一律指到測試位置（這裡拿不到更新鎖、本來就不會寫；萬一寫了也不碰真的 HKCU\…\Uninstall\imt-lite），結束時刪掉
+    const keyRoot = `imt-lite-test-${crypto.randomBytes(6).toString('hex')}`;
+    cleanupKeys.push(keyRoot);
     const r = await sim(L, `${UPDATE_FROM(fsrv.port)}
 $A.host.Step = [Func[string,bool]]{ param($n)
   if ($n -eq 'downloaded' -and $null -eq $global:installCode) {
     $env:LOCALAPPDATA = '${local}'
-    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '${path.join(rel, 'install.ps1')}' -NoStart -StartMenuDir '${sm}' | Out-Null
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '${path.join(rel, 'install.ps1')}' -NoStart -StartMenuDir '${sm}' -UninstallKey 'HKCU:\Software\${keyRoot}\imt-lite' | Out-Null
     $global:installCode = $LASTEXITCODE
     $global:afterInstall = @(Get-ChildItem -LiteralPath (Join-Path $paths.App 'versions') -Force | ForEach-Object { $_.Name }) -join ','
   }
@@ -1161,6 +1172,322 @@ $sup = New-Object ImtTray.Supervisor('${process.execPath}', '${d}', '${path.join
 $h = [ImtTray.UpdateHost]::ForSupervisor($sup, $null, $null, '${process.execPath}')
 @($h.CheckConfig.Invoke('${path.join(d, 'a')}'), $h.CheckConfig.Invoke('${path.join(d, 'b')}'), $h.CheckConfig.Invoke('${path.join(d, 'missing')}')) -join ','`);
   assert.equal(out, '0,1,-1');
+});
+
+// ---------------------------------------------------------------------------
+// 包 2（plans/imt-lite-startmenu-register.md）：更新確定成功（committed 收尾）時同步開始功能表、固定移除入口、Windows 的登記。
+// SyncRegistration 接 UpdateHost.ForSupervisor 的預設實作（真的執行版本資料夾裡的 register.ps1）；TestMode＋暫存的開始功能表位置＋
+// HKCU:\Software\imt-lite-test-<隨機> 的登錄路徑（測試結束時刪掉），一律不碰真的開始功能表與 HKCU\…\Uninstall\imt-lite
+// ---------------------------------------------------------------------------
+
+// 版本資料夾放進 register.ps1、uninstall-entry.ps1、uninstall.cmd（照 release.json 的清單）
+function withRegister(L, dir, { entryExtra = '', registerSource } = {}) {
+  const v = dir.replace(/-.*/, '');
+  const files = { ...releaseFiles(v) };
+  for (const f of ['register.ps1', 'uninstall-entry.ps1', 'uninstall.cmd']) files[f] = fs.readFileSync(path.join(IMT, f));
+  if (entryExtra) files['uninstall-entry.ps1'] = Buffer.concat([files['uninstall-entry.ps1'], Buffer.from(entryExtra)]);
+  if (registerSource != null) files['register.ps1'] = Buffer.from(`\ufeff${registerSource}`);
+  writeRelease(path.join(L.app, 'versions', dir), v, { files });
+}
+
+// 一組暫存的開始功能表位置與登錄路徑
+function regTargets() {
+  const sm = fs.mkdtempSync(path.join(root, 'sm-'));
+  const keyRoot = `imt-lite-test-${crypto.randomBytes(6).toString('hex')}`;
+  cleanupKeys.push(keyRoot);
+  return { sm, key: `HKCU:\\Software\\${keyRoot}\\imt-lite` };
+}
+
+// 預設實作的 SyncRegistration（ForSupervisor）接到模擬的啟動器；log 'file'＝照正式的寫進圖示的紀錄檔（$supLog），否則記進 msgs（前綴 sync:，附當時 update.json 在不在）
+const REAL_SYNC = (L, { sm, key, timeoutMs, testMode = true, extraArgs = null, log = 'msgs' } = {}) => `
+$supLog = Join-Path '${L.base}' 'tray-sync.log'
+$regSup = New-Object ImtTray.Supervisor('${process.execPath}', (Join-Path '${L.app}' 'versions\\1.0.0'), $supLog)
+$regHost = [ImtTray.UpdateHost]::ForSupervisor($regSup, $null, '${path.join(L.app, 'launch.vbs')}', '${process.execPath}', ${extraArgs == null ? '$null' : `'${extraArgs}'`})
+${testMode ? '$regHost.TestMode = $true' : ''}
+${sm ? `$regHost.RegisterStartMenuDir = '${sm}'` : ''}
+${key ? `$regHost.RegisterUninstallKey = '${key}'` : ''}
+${timeoutMs ? `$regHost.RegisterTimeoutMs = ${timeoutMs}` : ''}
+${log === 'msgs' ? `$regHost.Log = [Action[string]]{ param($m) [void]$global:S.msgs.Add('sync: ' + $m + ' | txn=' + [string](Test-Path -LiteralPath (Join-Path $paths.App 'update.json'))) }` : ''}
+$global:S.sync = $regHost.SyncRegistration
+function Get-Reg([string]$key) {
+  if (-not (Test-Path -LiteralPath $key)) { return $null }
+  $p = Get-ItemProperty -LiteralPath $key
+  return @{ ver = [string]$p.DisplayVersion; loc = [string]$p.InstallLocation; date = [string]$p.InstallDate; un = [string]$p.UninstallString; name = [string]$p.DisplayName }
+}
+function Get-Menu([string]$sm) {
+  $f = Join-Path $sm 'imt-lite'
+  return @{ old = (Test-Path -LiteralPath (Join-Path $sm 'imt-lite.lnk')); folder = @(if (Test-Path -LiteralPath $f) { Get-ChildItem -LiteralPath $f | ForEach-Object { $_.Name } | Sort-Object }) }
+}
+function Get-Entry {
+  $o = @{}
+  foreach ($n in @('uninstall.cmd', 'uninstall.ps1')) { $p = Join-Path $paths.App $n; $o[$n] = $(if (Test-Path -LiteralPath $p) { (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash } else { $null }) }
+  return $o
+}
+function Hash-Of([string]$rel) { return (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $paths.App $rel)).Hash }
+# 先用某一版的 register.ps1 登記（模擬第一次安裝），InstallDate 改成固定值（之後要確認沒被改掉）
+function Register-As([string]$dir, [string]$version) {
+  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $paths.App "versions\\$dir\\register.ps1") -AppDir $paths.App -VersionDir $dir -Version $version -StartMenuDir '${sm || ''}' -UninstallKey '${key || ''}' | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "預先登記失敗：$LASTEXITCODE" }
+  Set-ItemProperty -LiteralPath '${key || ''}' -Name InstallDate -Value '20200101'
+}
+`;
+
+const SYNC_OK = (v) => `sync: 已同步開始功能表、固定移除入口與 Windows 的登記（${v}） | txn=True`;
+
+test('包 2：更新成功 → 新版的 register.ps1 在清掉更舊的版本之後、刪 update.json 之前執行：登記的 DisplayVersion 變成新版（InstallDate 不變）、固定入口換成新版那份、資料夾兩個捷徑在', { skip: !win, timeout: 180000 }, async () => {
+  const L = layout({ current: '1.0.0', versions: ['0.9.0', '1.0.0', '1.1.0'] });
+  withRegister(L, '1.0.0');
+  withRegister(L, '1.1.0', { entryExtra: '# 1.1.0\n' });
+  const { sm, key } = regTargets();
+  stagedTxn(L);
+  const r = await sim(L, `${REAL_SYNC(L, { sm, key })}
+Register-As '1.0.0' '1.0.0'
+$before = @{ reg = Get-Reg '${key}'; entry = Get-Entry }
+$A = New-Running '1.0.0'
+$res = $A.upd.ApplyStagedNow()
+$R = @{ a = ${R('$res')}; results = @($global:S.results); msgs = @($global:S.msgs); before = $before; reg = Get-Reg '${key}'; menu = Get-Menu '${sm}'; entry = Get-Entry; newEntry = Hash-Of 'versions\\1.1.0\\uninstall-entry.ps1'; newCmd = Hash-Of 'versions\\1.1.0\\uninstall.cmd' }`);
+  assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+  assert.equal(r.before.reg.ver, '1.0.0');
+  assert.equal(r.reg.ver, '1.1.0', JSON.stringify(r.msgs));
+  assert.equal(r.reg.date, '20200101', 'InstallDate 保留');
+  assert.equal(r.reg.loc.toLowerCase(), L.app.toLowerCase());
+  assert.equal(r.reg.name, 'imt-lite');
+  assert.deepEqual(r.menu, { old: false, folder: ['imt-lite.lnk', '移除 imt-lite.lnk'] });
+  assert.notEqual(r.before.entry['uninstall.ps1'], r.entry['uninstall.ps1']);
+  assert.equal(r.entry['uninstall.ps1'], r.newEntry, '固定入口換成新版的 uninstall-entry.ps1');
+  assert.equal(r.entry['uninstall.cmd'], r.newCmd);
+  const i = (s) => r.msgs.findIndex((m) => m.startsWith(s));
+  assert.ok(i('清掉更舊的版本：0.9.0') >= 0 && i('清掉更舊的版本：0.9.0') < r.msgs.indexOf(SYNC_OK('1.1.0')), r.msgs.join('\n'));
+  assert.ok(r.msgs.includes(SYNC_OK('1.1.0')), '同步時 update.json 還在（刪紀錄之前）');
+  assert.equal(exists(path.join(L.app, 'update.json')), false);
+  assert.deepEqual(listDir(path.join(L.app, 'versions')), ['1.0.0', '1.1.0']);
+});
+
+test('包 2：舊版（只有單一捷徑、沒有登記、沒有固定入口）更新上來 → 單一捷徑不見、資料夾兩個捷徑與登記、固定入口都補上', { skip: !win, timeout: 180000 }, async () => {
+  const L = layout({ versions: ['1.0.0', '1.1.0'] });
+  withRegister(L, '1.1.0');   // 舊版 1.0.0 沒有 register.ps1
+  const { sm, key } = regTargets();
+  stagedTxn(L);
+  const r = await sim(L, `${REAL_SYNC(L, { sm, key })}
+$l = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path '${sm}' 'imt-lite.lnk'))
+$l.TargetPath = "$env:SystemRoot\\System32\\wscript.exe"; $l.Arguments = '"' + (Join-Path $paths.App 'launch.vbs') + '"'; $l.WorkingDirectory = $paths.App; $l.Save()
+$before = @{ reg = Get-Reg '${key}'; menu = Get-Menu '${sm}'; entry = Get-Entry }
+$A = New-Running '1.0.0'
+$res = $A.upd.ApplyStagedNow()
+$R = @{ results = @($global:S.results); msgs = @($global:S.msgs); before = $before; reg = Get-Reg '${key}'; menu = Get-Menu '${sm}'; entry = Get-Entry }`);
+  assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+  assert.equal(r.before.reg, null);
+  assert.deepEqual(r.before.menu, { old: true, folder: [] });
+  assert.deepEqual(r.before.entry, { 'uninstall.cmd': null, 'uninstall.ps1': null });
+  assert.deepEqual(r.menu, { old: false, folder: ['imt-lite.lnk', '移除 imt-lite.lnk'] }, r.msgs.join('\n'));
+  assert.equal(r.reg.ver, '1.1.0');
+  assert.match(r.reg.un, /cmd\.exe" \/d \/s \/c ""[^"]+\\app\\uninstall\.cmd""$/);
+  assert.ok(r.entry['uninstall.cmd'] && r.entry['uninstall.ps1']);
+  assert.ok(r.msgs.includes(SYNC_OK('1.1.0')), r.msgs.join('\n'));
+});
+
+test('包 2：更新失敗回復 → 不同步，登記、捷徑、固定入口都和更新前一樣', { skip: !win, timeout: 180000 }, async () => {
+  const L = layout({ versions: ['1.0.0', '1.1.0'] });
+  withRegister(L, '1.0.0');
+  withRegister(L, '1.1.0', { entryExtra: '# 1.1.0\n' });
+  const { sm, key } = regTargets();
+  stagedTxn(L);
+  const r = await sim(L, `${REAL_SYNC(L, { sm, key })}
+Register-As '1.0.0' '1.0.0'
+$before = @{ reg = Get-Reg '${key}'; menu = Get-Menu '${sm}'; entry = Get-Entry }
+$global:S.unhealthy['1.1.0'] = $true
+$A = New-Running '1.0.0'
+$res = $A.upd.ApplyStagedNow()
+$R = @{ results = @($global:S.results); msgs = @($global:S.msgs); before = $before; after = @{ reg = Get-Reg '${key}'; menu = Get-Menu '${sm}'; entry = Get-Entry } }`);
+  assert.deepEqual(r.results, ['L102(1.0.0):RolledBack', 'L101(1.1.0):HandedOff'], JSON.stringify(r));
+  assert.deepEqual(r.after, r.before);
+  assert.equal(r.after.reg.ver, '1.0.0');
+  assert.ok(!r.msgs.some((m) => m.startsWith('sync:')), r.msgs.join('\n'));
+});
+
+test('包 2：同一版修復成功 → 固定入口換成修復那一份（versions\\<版本>-<時間戳>）、登記照舊正確', { skip: !win, timeout: 180000 }, async () => {
+  const fix = '1.0.0-20261211090807';
+  const L = layout({ versions: ['1.0.0', fix] });
+  withRegister(L, '1.0.0');
+  withRegister(L, fix, { entryExtra: '# repair\n' });
+  const { sm, key } = regTargets();
+  stagedTxn(L, { from: '1.0.0', to: '1.0.0', toDir: fix });
+  const r = await sim(L, `${REAL_SYNC(L, { sm, key })}
+Register-As '1.0.0' '1.0.0'
+$before = @{ reg = Get-Reg '${key}'; entry = Get-Entry }
+$A = New-Running '1.0.0'
+$res = $A.upd.ApplyStagedNow()
+$R = @{ results = @($global:S.results); msgs = @($global:S.msgs); before = $before; reg = Get-Reg '${key}'; menu = Get-Menu '${sm}'; entry = Get-Entry; fixEntry = Hash-Of 'versions\\${fix}\\uninstall-entry.ps1' }`);
+  assert.deepEqual(r.results, [`L101(${fix}):Committed`], JSON.stringify(r));
+  assert.deepEqual(readJson(path.join(L.app, 'current.json')), { version: '1.0.0', dir: fix });
+  assert.notEqual(r.before.entry['uninstall.ps1'], r.fixEntry);
+  assert.equal(r.entry['uninstall.ps1'], r.fixEntry, '固定入口換成修復那一份');
+  assert.deepEqual(r.reg, r.before.reg, '登記的值照舊（版本、位置、InstallDate、移除命令）');
+  assert.equal(r.reg.ver, '1.0.0');
+  assert.deepEqual(r.menu, { old: false, folder: ['imt-lite.lnk', '移除 imt-lite.lnk'] });
+  assert.ok(r.msgs.includes(SYNC_OK('1.0.0')), r.msgs.join('\n'));
+});
+
+test('包 2：committed 寫完、收尾之前被關掉 → 重開時 Resume 再走 Finalize，同步有補做', { skip: !win, timeout: 180000 }, async () => {
+  const L = layout({ versions: ['1.0.0', '1.1.0'] });
+  withRegister(L, '1.1.0');
+  const { sm, key } = regTargets();
+  stagedTxn(L);
+  const r = await sim(L, `${REAL_SYNC(L, { sm, key })}
+$global:S.crash['committed'] = $true
+$A = New-Running '1.0.0'
+try { [void]$A.upd.ApplyStagedNow() } catch { }
+Kill-All
+$midPhase = (Get-Content -Raw (Join-Path $paths.App 'update.json') | ConvertFrom-Json).phase
+$mid = @{ reg = Get-Reg '${key}'; menu = Get-Menu '${sm}' }
+$res = Start-Launcher
+$R = @{ u = ${R('$res')}; midPhase = $midPhase; mid = $mid; results = @($global:S.results); msgs = @($global:S.msgs); log = @($global:S.log); reg = Get-Reg '${key}'; menu = Get-Menu '${sm}' }`);
+  assert.equal(r.midPhase, 'committed', JSON.stringify(r));
+  assert.equal(r.mid.reg, null, '中斷時還沒同步');
+  assert.deepEqual(r.mid.menu.folder, []);
+  assert.equal(r.u.outcome, 'NoTransaction');
+  assert.equal(r.u.start, true);
+  assert.equal(r.reg.ver, '1.1.0', r.msgs.join('\n'));
+  assert.deepEqual(r.menu, { old: false, folder: ['imt-lite.lnk', '移除 imt-lite.lnk'] });
+  assert.ok(r.msgs.includes(SYNC_OK('1.1.0')), r.msgs.join('\n'));
+  assert.equal(exists(path.join(L.app, 'update.json')), false);
+});
+
+test('包 2：SyncRegistration 丟例外 → 交易結果仍是成功（收尾照做），紀錄一行說明', { skip: !win, timeout: 150000 }, async () => {
+  const L = layout({ versions: ['0.9.0', '1.0.0', '1.1.0'] });
+  stagedTxn(L);
+  const r = await sim(L, `
+$global:S.sync = [Action[ImtTray.VersionRef]]{ param($v) throw ('boom-' + $v.Version + '-' + $v.Dir) }
+$A = New-Running '1.0.0'
+$res = $A.upd.ApplyStagedNow()
+$R = @{ a = ${R('$res')}; results = @($global:S.results); msgs = @($global:S.msgs); running = $global:S.running }`);
+  assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+  assert.equal(r.running, '1.1.0');
+  const line = r.msgs.filter((m) => m.startsWith('同步開始功能表與 Windows 的登記出錯（更新照樣算成功）：'));
+  assert.equal(line.length, 1, r.msgs.join('\n'));
+  assert.match(line[0], /boom-1\.1\.0-1\.1\.0/);
+  assert.equal(exists(path.join(L.app, 'update.json')), false);
+  assert.deepEqual(listDir(path.join(L.app, 'versions')), ['1.0.0', '1.1.0']);
+});
+
+test('包 2：register.ps1 回非 0（登記已經被別的安裝占用）→ 交易結果仍是成功；圖示的紀錄檔有一行（結束代碼與 register.ps1 的說明）；別人的登記一個字都沒變', { skip: !win, timeout: 180000 }, async () => {
+  const L = layout({ versions: ['1.0.0', '1.1.0'] });
+  withRegister(L, '1.1.0');
+  const { sm, key } = regTargets();
+  stagedTxn(L);
+  const r = await sim(L, `${REAL_SYNC(L, { sm, key, log: 'file' })}
+New-Item -Path '${key}' -Force | Out-Null
+New-ItemProperty -LiteralPath '${key}' -Name InstallLocation -Value 'C:\\somewhere-else\\app' -PropertyType String | Out-Null
+New-ItemProperty -LiteralPath '${key}' -Name DisplayVersion -Value '9.9.9' -PropertyType String | Out-Null
+$A = New-Running '1.0.0'
+$res = $A.upd.ApplyStagedNow()
+$R = @{ results = @($global:S.results); reg = Get-Reg '${key}'; menu = Get-Menu '${sm}'; log = [IO.File]::ReadAllText($supLog) }`);
+  assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+  assert.equal(r.reg.loc, 'C:\\somewhere-else\\app');
+  assert.equal(r.reg.ver, '9.9.9');
+  const lines = r.log.split(/\r?\n/).filter((s) => s.includes('[更新] 同步開始功能表與 Windows 的登記沒有全部完成（register.ps1 結束代碼 1）'));
+  assert.equal(lines.length, 1, r.log);
+  assert.match(lines[0], /已經有另一個同名的項目/, '帶 register.ps1 印的說明（中文沒有變亂碼）');
+  assert.equal(exists(path.join(L.app, 'update.json')), false);
+});
+
+test('包 2：register.ps1 逾時（上限調短、假腳本卡住）→ 結束本體、Finalize 返回時它已經不在；接著移除，捷徑與登記不會被晚到的行程寫回來', { skip: !win, timeout: 180000 }, async () => {
+  const L = layout({ versions: ['1.0.0', '1.1.0'] });
+  // 假腳本不啟動子行程（和真的 register.ps1 一樣）；萬一沒被結束，8 秒後自己寫完結束（測試等 9 秒，不留下行程）
+  const hang = `param([string]$AppDir, [string]$VersionDir, [string]$Version, [string]$StartMenuDir, [string]$UninstallKey, [int]$ParentPid)
+[IO.File]::WriteAllText((Join-Path $AppDir 'reg-pid.txt'), "$PID")
+Start-Sleep -Seconds 8
+New-Item -ItemType Directory -Force -Path (Join-Path $StartMenuDir 'imt-lite') | Out-Null
+New-Item -Path $UninstallKey -Force | Out-Null
+[IO.File]::WriteAllText((Join-Path $AppDir 'reg-late.txt'), 'late')
+exit 0
+`;
+  withRegister(L, '1.1.0', { registerSource: hang });
+  const { sm, key } = regTargets();
+  stagedTxn(L);
+  const r = await sim(L, `${REAL_SYNC(L, { sm, key, timeoutMs: 4000 })}
+$A = New-Running '1.0.0'
+$t0 = Get-Date
+$res = $A.upd.ApplyStagedNow()
+$ms = ((Get-Date) - $t0).TotalMilliseconds
+$bodyPid = [int]([IO.File]::ReadAllText((Join-Path $paths.App 'reg-pid.txt'))).Trim()
+$bodyAlive = $null -ne (Get-Process -Id $bodyPid -ErrorAction SilentlyContinue)
+# 接著移除（照 uninstall.ps1 清的位置：開始功能表的 imt-lite 資料夾與登記），再等過假腳本原本要寫的時間
+if (Test-Path -LiteralPath (Join-Path '${sm}' 'imt-lite')) { Remove-Item -LiteralPath (Join-Path '${sm}' 'imt-lite') -Recurse -Force }
+if (Test-Path -LiteralPath '${key}') { Remove-Item -LiteralPath '${key}' -Recurse -Force }
+Start-Sleep -Seconds 9
+$R = @{ results = @($global:S.results); msgs = @($global:S.msgs); ms = $ms; bodyAlive = $bodyAlive
+  late = (Test-Path -LiteralPath (Join-Path $paths.App 'reg-late.txt')); menuDir = (Test-Path -LiteralPath (Join-Path '${sm}' 'imt-lite')); reg = (Test-Path -LiteralPath '${key}') }`);
+  assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+  assert.equal(r.bodyAlive, false, 'Finalize 返回時 register.ps1 的行程已經不在');
+  assert.ok(r.ms >= 3500 && r.ms < 60000, `等到上限（4 秒）才結束它：${r.ms}`);
+  assert.equal(r.late, false, '晚到的寫入沒有發生');
+  assert.equal(r.menuDir, false);
+  assert.equal(r.reg, false);
+  assert.ok(r.msgs.some((m) => m.startsWith('sync: 同步開始功能表與 Windows 的登記：register.ps1 超過 4 秒沒有結束，已結束它；')), r.msgs.join('\n'));
+  assert.equal(exists(path.join(L.app, 'update.json')), false);
+});
+
+test('包 2：測試模式（帶測試來源 -UpdateTest）下沒給暫存位置、或給的是真的開始功能表／不在 imt-lite-test-… 底下的登錄 → 預設實作不執行 register.ps1；給了暫存位置才執行，命令列帶齊參數（路徑含空白、中文、&、!）', { skip: !win, timeout: 180000 }, async () => {
+  const L = layout({ versions: ['1.0.0', '1.1.0'], prefix: 'L 中文 & ! -' });
+  // 假的 register.ps1：只把收到的參數寫進 app\reg-ran-<n>.json（萬一被執行也不碰任何系統位置）
+  const probe = `param([string]$AppDir, [string]$VersionDir, [string]$Version, [string]$StartMenuDir, [string]$UninstallKey, [int]$ParentPid)
+$n = @(Get-ChildItem -LiteralPath $AppDir -Filter 'reg-ran-*.json').Count
+[IO.File]::WriteAllText((Join-Path $AppDir "reg-ran-$n.json"), (@{ app = $AppDir; dir = $VersionDir; ver = $Version; sm = $StartMenuDir; key = $UninstallKey; parent = $ParentPid } | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
+exit 0
+`;
+  withRegister(L, '1.1.0', { registerSource: probe });
+  const { sm, key } = regTargets();
+  stagedTxn(L);
+  const r = await sim(L, `${REAL_SYNC(L, { testMode: false, extraArgs: ' -UpdateTest -UpdateTestSource "http://127.0.0.1:1/latest.json"' })}
+$testModeFromFlag = $regHost.TestMode
+$A = New-Running '1.0.0'
+$res = $A.upd.ApplyStagedNow()
+$afterUpdate = @(Get-ChildItem -LiteralPath $paths.App -Filter 'reg-ran-*.json').Count
+$v = New-Object ImtTray.VersionRef('1.1.0', '1.1.0')
+$regHost.RegisterStartMenuDir = '${sm}'; $regHost.RegisterUninstallKey = $null; $regHost.SyncRegistration.Invoke($v)
+$regHost.RegisterUninstallKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\imt-lite'; $regHost.SyncRegistration.Invoke($v)
+$regHost.RegisterStartMenuDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'imt-lite-test'; $regHost.RegisterUninstallKey = '${key}'; $regHost.SyncRegistration.Invoke($v)
+$refused = @(Get-ChildItem -LiteralPath $paths.App -Filter 'reg-ran-*.json').Count
+$regHost.RegisterStartMenuDir = '${sm}'; $regHost.RegisterUninstallKey = '${key}'; $regHost.SyncRegistration.Invoke($v)
+$ran = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $paths.App 'reg-ran-0.json') | ConvertFrom-Json
+$R = @{ results = @($global:S.results); msgs = @($global:S.msgs); testModeFromFlag = $testModeFromFlag; afterUpdate = $afterUpdate; refused = $refused; ran = $ran; me = $PID }`);
+  assert.equal(r.testModeFromFlag, true, '帶了測試來源（-UpdateTest）就是測試模式');
+  assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+  assert.equal(r.afterUpdate, 0, '測試模式沒給暫存位置：更新成功時也不執行');
+  assert.equal(r.refused, 0, '只給一個、登錄不在 imt-lite-test-… 底下、開始功能表是真的：都不執行');
+  const skipped = r.msgs.filter((m) => m.startsWith('sync: 測試模式：'));
+  assert.equal(skipped.length, 4, r.msgs.join('\n'));
+  assert.match(skipped[0], /沒有指定暫存的開始功能表位置與登錄路徑，不執行 register\.ps1/);
+  assert.match(skipped[2], /不在 HKCU:\\Software\\imt-lite-test-… 底下/);
+  assert.match(skipped[3], /是真的開始功能表/);
+  assert.equal(r.ran.app.toLowerCase(), L.app.toLowerCase(), '路徑含空白、中文、&、! 照樣傳到');
+  assert.equal(r.ran.dir, '1.1.0');
+  assert.equal(r.ran.ver, '1.1.0');
+  assert.equal(r.ran.sm, sm);
+  assert.equal(r.ran.key, key);
+  assert.equal(r.ran.parent, r.me, '-ParentPid 是圖示自己的行程編號（不是 UpdateHost.Pid）');
+});
+
+test('包 2：git clone 的圖示（沒有 launch.vbs）→ SyncRegistration 不設、完全不呼叫；正式的命令列（不帶 -StartMenuDir／-UninstallKey）', { skip: !win, timeout: 150000 }, async () => {
+  const d = fs.mkdtempSync(path.join(root, 'git-'));
+  const out = path.join(d, 'out.json');
+  await ps(`
+$sup = New-Object ImtTray.Supervisor('${process.execPath}', '${d}', '${path.join(d, 'l.log')}')
+$a = [ImtTray.UpdateHost]::ForSupervisor($sup, $null, $null, '${process.execPath}')
+$b = [ImtTray.UpdateHost]::ForSupervisor($sup, $null, '', '${process.execPath}', ' -UpdateTest')
+$c = New-Object ImtTray.UpdateController($sup, $null, $null, '${process.execPath}', $false, '1.0.0', $null)
+$v = New-Object ImtTray.VersionRef('0.15.49', '0.15.49-20261211090807')
+$args1 = [ImtTray.UpdateHost]::RegisterArguments('C:\\Users\\u\\AppData\\Local\\imt-lite\\app\\versions\\0.15.49-20261211090807\\register.ps1', 'C:\\Users\\u\\AppData\\Local\\imt-lite\\app', $v, 4321, $null, $null)
+$args2 = [ImtTray.UpdateHost]::RegisterArguments('C:\\a b\\register.ps1', 'C:\\a b\\app\\', $v, 1, 'C:\\t\\sm', 'HKCU:\\Software\\imt-lite-test-x\\imt-lite')
+[IO.File]::WriteAllText('${out}', (@{ a = ($null -eq $a.SyncRegistration); b = ($null -eq $b.SyncRegistration); aTest = $a.TestMode; installed = $c.Installed; args1 = $args1; args2 = $args2 } | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))`);
+  const r = readJson(out);
+  assert.equal(r.a, true, 'git clone（launcher 是 null）：不設');
+  assert.equal(r.b, true, 'launcher 是空字串：不設');
+  assert.equal(r.aTest, false);
+  assert.equal(r.installed, false, 'git clone 的圖示沒有 Updater，走不到 Finalize');
+  assert.equal(r.args1, '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\\Users\\u\\AppData\\Local\\imt-lite\\app\\versions\\0.15.49-20261211090807\\register.ps1" -AppDir "C:\\Users\\u\\AppData\\Local\\imt-lite\\app" -VersionDir "0.15.49-20261211090807" -Version "0.15.49" -ParentPid 4321');
+  assert.equal(r.args2, '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\\a b\\register.ps1" -AppDir "C:\\a b\\app\\\\" -VersionDir "0.15.49-20261211090807" -Version "0.15.49" -ParentPid 1 -StartMenuDir "C:\\t\\sm" -UninstallKey "HKCU:\\Software\\imt-lite-test-x\\imt-lite"');
 });
 
 // ---------------------------------------------------------------------------

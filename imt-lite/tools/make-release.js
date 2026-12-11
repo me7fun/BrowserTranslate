@@ -6,7 +6,8 @@
 //
 // - zip 的根目錄＝imt-lite 資料夾的內容（安裝後就是 %LOCALAPPDATA%\imt-lite\app\versions\<版本>\），
 //   另外放 repo 根目錄的 LICENSE、README.md、THIRD-PARTY.md（3c 才會寫；還沒有時打包前就明確報錯）與打包時產生的 release.json。
-// - install.ps1、uninstall.ps1、按兩下用的 install.cmd、uninstall.cmd、launch.vbs 本來就在 imt-lite 資料夾的最上層，所以在 zip 裡也在根目錄，不用搬。
+// - install.ps1、uninstall.ps1、按兩下用的 install.cmd、uninstall.cmd、launch.vbs、登記用的 register.ps1、固定移除入口的本體 uninstall-entry.ps1
+//   本來就在 imt-lite 資料夾的最上層，所以在 zip 裡也在根目錄，不用搬。
 // - release.json：{ schema, version, updater, files: [{ path, size }] }。version＝腳本的 @version（唯一的版本來源）；
 //   updater＝UPDATER_PROTOCOL（這一版的系統匣會處理 staged 更新交易）；
 //   files 是 zip 裡除了 release.json 自己以外的每個檔（/ 分隔的相對路徑＋位元組數），安裝與更新解壓後用它核對完整。
@@ -34,7 +35,7 @@ const REQUIRED_FILES = Object.freeze([
     'components/requirements-asr.txt', 'components/requirements-image.txt',
     'tray/ImtTray.cs', 'tray/imt-tray.ps1', 'tray/imt-tray.vbs',
     'render/image_render.py', 'live/whisper_worker.py',
-    'install.ps1', 'uninstall.ps1', 'install.cmd', 'uninstall.cmd', 'launch.vbs',
+    'install.ps1', 'uninstall.ps1', 'install.cmd', 'uninstall.cmd', 'launch.vbs', 'register.ps1', 'uninstall-entry.ps1',
   ].map((f) => ({ to: f, from: `imt-lite/${f}` })),
   ...DOCS_3C.map((f) => ({ to: f, from: f })),
 ].map(Object.freeze));

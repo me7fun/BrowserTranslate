@@ -2,24 +2,32 @@
 #   powershell -ExecutionPolicy Bypass -File uninstall.ps1 [-Components ask|keep|remove] [-Data ask|keep|remove]
 #
 # 順序：拿更新鎖（拿不到＝安裝或更新在跑 → 停下、不動任何檔）→ 停止這個安裝的系統匣圖示與伺服器 →
-#   移除開機啟動項（只移除指向這個安裝的 launch.vbs 的那一個）與開始功能表捷徑 → 刪 app\ 裡除了鎖檔以外的東西（程式、node\、launch.vbs、current.json）→
+#   移除開機啟動項（只移除指向這個安裝的 launch.vbs 的那一個）→ 清開始功能表的捷徑與「設定 → 應用程式」的登記（app\ 已經殘缺或被刪空也照樣清）→
+#   刪 app\ 裡除了鎖檔以外的東西（程式、node\、launch.vbs、current.json、固定移除入口 uninstall.cmd／uninstall.ps1）→
 #   刪公開版的伺服器紀錄檔（logs\server-release.log*；git clone 的紀錄檔不碰）→ 可選元件與 data\ → 最後才放鎖（鎖檔跟著消失）、刪空的 app\。
 # 可選元件（python\、whisper-venv\、plamo\、models\、components\、downloads\）與 data\（設定與翻譯快取）各問一次才刪，預設保留；
 #   -Components／-Data 給 keep 或 remove 就不問；不能互動時（-NonInteractive、輸入被導向）「ask」一律當成保留。
 #   Python 是官方 NuGet 套件解開的（沒有安裝程式、不寫登錄檔），刪 python\ 資料夾就是移除。
 #   注意：可選元件也給 git clone 的 imt-lite 用（同一個 %LOCALAPPDATA%\imt-lite），還在用 git clone 版就保留。
-# -StartMenuDir：捷徑在哪個資料夾（預設開始功能表的「程式集」）；-RunKey：開機啟動項的登錄位置（測試用）。
+# 捷徑清三個位置：舊版的單一捷徑 <StartMenuDir>\imt-lite.lnk、新的資料夾 <StartMenuDir>\imt-lite\ 裡的 imt-lite.lnk 與 移除 imt-lite.lnk
+#   （各自確認指向這個安裝的 launch.vbs／app\uninstall.cmd 才刪；資料夾空了就刪）。登記 HKCU\…\Uninstall\imt-lite 的 InstallLocation 是這個 app\ 才刪
+#   （沒有 InstallLocation 的殘留：沒有 DisplayName 或 DisplayName 是 imt-lite 才刪，見 Test-OwnedRegistration）。
+# -StartMenuDir：捷徑在哪個資料夾（預設開始功能表的「程式集」）；-RunKey：開機啟動項的登錄位置；-UninstallKey：解除安裝登記的登錄位置（後兩個測試用）。
+# 從開始功能表或「設定 → 應用程式」移除時是經過固定移除入口 app\uninstall.ps1（uninstall-entry.ps1）先問一次確認再執行這支；直接執行這支不多問。
 # 結束代碼：0＝完成、1＝有東西沒刪掉、2＝拿不到更新鎖。被點來源（. .\uninstall.ps1）時只定義函式、不執行。
 param(
   [ValidateSet('ask', 'keep', 'remove')][string]$Components = 'ask',
   [ValidateSet('ask', 'keep', 'remove')][string]$Data = 'ask',
   [string]$StartMenuDir,
-  [string]$RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+  [string]$RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
+  [string]$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\imt-lite'
 )
 
 $ErrorActionPreference = 'Stop'
 
-$ShortcutName = 'imt-lite.lnk'
+$ShortcutName = 'imt-lite.lnk'             # 舊版的單一捷徑，也是新資料夾裡啟動捷徑的檔名（和 register.ps1 相同）
+$MenuFolderName = 'imt-lite'
+$RemoveShortcutName = '移除 imt-lite.lnk'
 $RunName = 'imt-lite-tray'   # 和 install.ps1、tray\ImtTray.cs 的 Logic.ReleaseRunName 相同
 $OptionalDirs = @('python', 'whisper-venv', 'plamo', 'models', 'components', 'downloads')
 
@@ -109,14 +117,54 @@ function Stop-ImtProcesses([string]$AppDir) {
   foreach ($id in $sel.Tree) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
 }
 
-function Remove-Shortcut([string]$LinkPath, [string]$LaunchVbs) {
+# 捷徑的引數裡有加了引號的 $OwnerFile（這個安裝的 launch.vbs 或 app\uninstall.cmd）才刪；讀不到捷徑內容就不刪
+function Remove-Shortcut([string]$LinkPath, [string]$OwnerFile) {
   if (-not (Test-Path -LiteralPath $LinkPath)) { return }
   try {
     $args0 = (New-Object -ComObject WScript.Shell).CreateShortcut($LinkPath).Arguments
-    if (-not (Test-OwnsRunValue $args0 $LaunchVbs)) { Say "捷徑不是指向這個安裝，不刪：$LinkPath"; return }
-  } catch { }
+  } catch { Say "讀不到捷徑的內容，不刪：$LinkPath"; return }
+  if (-not (Test-OwnsRunValue $args0 $OwnerFile)) { Say "捷徑不是指向這個安裝，不刪：$LinkPath"; return }
   Remove-Item -LiteralPath $LinkPath -Force
   Say "已刪除捷徑：$LinkPath"
+}
+
+# 開始功能表的三個位置：舊版的單一捷徑、新資料夾裡的啟動與移除捷徑；資料夾空了就刪
+function Remove-ImtShortcuts([string]$StartMenuDir, $Paths) {
+  $folder = Join-Path $StartMenuDir $MenuFolderName
+  Remove-Shortcut (Join-Path $StartMenuDir $ShortcutName) $Paths.Launch
+  Remove-Shortcut (Join-Path $folder $ShortcutName) $Paths.Launch
+  Remove-Shortcut (Join-Path $folder $RemoveShortcutName) (Join-Path $Paths.App 'uninstall.cmd')
+  if ((Test-Path -LiteralPath $folder -PathType Container) -and -not (Get-ChildItem -LiteralPath $folder -Force | Select-Object -First 1)) {
+    Remove-Item -LiteralPath $folder -Force
+    Say "已刪除開始功能表的資料夾：$folder"
+  }
+}
+
+function Test-SamePath([string]$A, [string]$B) {
+  if ([string]::IsNullOrEmpty($A) -or [string]::IsNullOrEmpty($B)) { return $false }
+  try { return [IO.Path]::GetFullPath($A).TrimEnd('\') -ieq [IO.Path]::GetFullPath($B).TrimEnd('\') } catch { return $false }
+}
+
+# 已經存在的登記是不是這個安裝的。規則和 register.ps1 的 Test-OwnedRegistration 相同（兩邊要一起改）：
+#   InstallLocation 有值 → 是這個 app\ 才算；沒有 InstallLocation（登記寫到一半被中斷的殘留）→ 沒有 DisplayName、或 DisplayName 是 imt-lite 才算
+function Test-OwnedRegistration([string]$Key, [string]$AppDir) {
+  $p = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
+  $loc = [string]$p.InstallLocation
+  if (-not [string]::IsNullOrEmpty($loc)) { return (Test-SamePath $loc $AppDir) }
+  $names = @((Get-Item -LiteralPath $Key).Property)
+  return ($names -notcontains 'DisplayName') -or ([string]$p.DisplayName -ceq 'imt-lite')
+}
+
+# 「設定 → 應用程式」的登記：是這個安裝的（Test-OwnedRegistration）才刪
+function Remove-Registration([string]$Key, [string]$AppDir) {
+  if ([string]::IsNullOrEmpty($Key) -or -not (Test-Path -LiteralPath $Key)) { return }
+  if (-not (Test-OwnedRegistration $Key $AppDir)) {
+    $p = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
+    Say "「設定 → 應用程式」裡的 imt-lite 登記不是這個安裝的（名稱「$([string]$p.DisplayName)」、安裝位置「$([string]$p.InstallLocation)」），不刪：$Key"
+    return
+  }
+  Remove-Item -LiteralPath $Key -Recurse -Force
+  Say '已從「設定 → 應用程式」移除 imt-lite 的登記'
 }
 
 function Remove-Dir([string]$Path) {
@@ -129,7 +177,7 @@ function Remove-Dir([string]$Path) {
 }
 
 function Invoke-Uninstall {
-  param([string]$Components = 'ask', [string]$Data = 'ask', [string]$StartMenuDir, [string]$RunKey, [scriptblock]$OnPhase)
+  param([string]$Components = 'ask', [string]$Data = 'ask', [string]$StartMenuDir, [string]$RunKey, [string]$UninstallKey, [scriptblock]$OnPhase)
   if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) { Say '找不到 LOCALAPPDATA 環境變數。'; return 1 }
   $paths = Get-InstallPaths (Join-Path $env:LOCALAPPDATA 'imt-lite')
   if (-not $StartMenuDir) { $StartMenuDir = [Environment]::GetFolderPath('Programs') }
@@ -148,7 +196,11 @@ function Invoke-Uninstall {
       Stop-ImtProcesses $paths.App
       $v = (Get-ItemProperty -Path $RunKey -Name $RunName -ErrorAction SilentlyContinue).$RunName
       if (Test-OwnsRunValue $v $paths.Launch) { Remove-ItemProperty -Path $RunKey -Name $RunName; Say '已移除開機自動啟動' }
-      Remove-Shortcut (Join-Path $StartMenuDir $ShortcutName) $paths.Launch
+    }
+    # 捷徑與登記：app\ 已經殘缺或被刪空也照樣清（各自確認是這個安裝的才刪）；刪不掉只算「有東西沒刪掉」，其他照做
+    try { Remove-ImtShortcuts $StartMenuDir $paths } catch { Say ('刪除開始功能表的捷徑失敗：' + $_.Exception.Message); $ok = $false }
+    try { Remove-Registration $UninstallKey $paths.App } catch { Say ('移除「設定 → 應用程式」的登記失敗：' + $_.Exception.Message); $ok = $false }
+    if ($installed) {
       Set-Location -LiteralPath $env:LOCALAPPDATA   # 目前目錄在 app\ 裡面時刪不掉
       $left = 0
       foreach ($item in @(Get-ChildItem -LiteralPath $paths.App -Force | Where-Object { $_.Name -ne 'update.lock' })) {
@@ -187,6 +239,6 @@ function Invoke-Uninstall {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-  $code = Invoke-Uninstall -Components $Components -Data $Data -StartMenuDir $StartMenuDir -RunKey $RunKey
+  $code = Invoke-Uninstall -Components $Components -Data $Data -StartMenuDir $StartMenuDir -RunKey $RunKey -UninstallKey $UninstallKey
   exit ([int]@($code)[-1])
 }

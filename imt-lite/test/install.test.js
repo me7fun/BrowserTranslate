@@ -1,7 +1,8 @@
 'use strict';
 // 安裝、移除腳本與固定入口（plans/imt-lite-dist-stage3.md 3b）：install.ps1、uninstall.ps1、launch.vbs。
 // 一律在暫存資料夾裡做：LOCALAPPDATA 指到暫存資料夾（安裝根目錄＝%LOCALAPPDATA%\imt-lite）、捷徑放暫存資料夾（-StartMenuDir）、
-// 移除時的開機啟動項讀一個不存在的登錄路徑（-RunKey）、不帶 -Autostart、一律 -NoStart；不下載任何東西
+// 移除時的開機啟動項讀一個不存在的登錄路徑（-RunKey）、解除安裝登記寫到 HKCU:\Software\imt-lite-test-<隨機>\…（-UninstallKey；
+// 每個暫存的 LOCALAPPDATA 一個，測試結束整個刪掉）、不帶 -Autostart、一律 -NoStart；不下載任何東西
 // （PATH 上有夠新的 node 就不下載；拿掉 PATH 的測試一定帶 -NodeZip 本機假檔）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,15 +12,23 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const http = require('node:http');
 const net = require('node:net');
-const { execFile } = require('node:child_process');
+const { execFile, execFileSync, spawnSync } = require('node:child_process');
 
 const win = process.platform === 'win32';
 const IMT = path.join(__dirname, '..');
 const INSTALL = path.join(IMT, 'install.ps1');
 const UNINSTALL = path.join(IMT, 'uninstall.ps1');
 const LAUNCH = path.join(IMT, 'launch.vbs');
+const REGISTER = path.join(IMT, 'register.ps1');
+const ENTRY = path.join(IMT, 'uninstall-entry.ps1');
+const UNINSTALL_CMD = path.join(IMT, 'uninstall.cmd');
 const DATA_DIR_CASES = path.join(__dirname, 'fixtures', 'data-dir-cases.json');
 const FAKE_RUNKEY = 'HKCU:\\Software\\imt-lite-test-does-not-exist-3b';
+// 解除安裝登記的測試位置（絕不寫真的 HKCU\…\Uninstall\imt-lite）：newLocal() 給每個暫存安裝一個子機碼，test.after 整個刪掉
+const KEY_ROOT_NAME = `imt-lite-test-${crypto.randomBytes(6).toString('hex')}`;
+const KEY_ROOT = `HKCU:\\Software\\${KEY_ROOT_NAME}`;
+const SYS = process.env.SystemRoot || 'C:\\Windows';
+const MENU_REMOVE = '移除 imt-lite.lnk';
 
 function baseEnv(extra = {}) {
   const env = { ...process.env };
@@ -46,7 +55,10 @@ async function lib(file, script, env) {
 
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-install-test-')); });
-test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+test.after(() => {
+  fs.rmSync(root, { recursive: true, force: true });
+  try { execFileSync('reg.exe', ['delete', `HKCU\\Software\\${KEY_ROOT_NAME}`, '/f'], { stdio: 'ignore', windowsHide: true }); } catch { /* 沒有建過 */ }
+});
 
 function write(base, rel, content) {
   const p = path.join(base, ...rel.split('/'));
@@ -60,6 +72,9 @@ function fakeRelease(version = '1.2.3', { omit } = {}) {
   fs.copyFileSync(INSTALL, path.join(dir, 'install.ps1'));
   fs.copyFileSync(UNINSTALL, path.join(dir, 'uninstall.ps1'));
   fs.copyFileSync(LAUNCH, path.join(dir, 'launch.vbs'));
+  fs.copyFileSync(REGISTER, path.join(dir, 'register.ps1'));
+  fs.copyFileSync(ENTRY, path.join(dir, 'uninstall-entry.ps1'));
+  fs.copyFileSync(UNINSTALL_CMD, path.join(dir, 'uninstall.cmd'));
   write(dir, 'server.js', '// fake server\n');
   write(dir, 'tray/imt-tray.vbs', "' fake\n");
   write(dir, 'prompts/a-v1.md', '# a\n'.repeat(50));
@@ -80,12 +95,13 @@ function fakeRelease(version = '1.2.3', { omit } = {}) {
 function newLocal() {
   const local = fs.mkdtempSync(path.join(root, 'local-'));
   const sm = fs.mkdtempSync(path.join(root, 'sm-'));
-  return { local, sm, app: path.join(local, 'imt-lite', 'app') };
+  return { local, sm, app: path.join(local, 'imt-lite', 'app'), key: `${KEY_ROOT}\\${path.basename(local)}\\imt-lite` };
 }
 
-function install(relDir, { local, sm }, args = [], envExtra = {}) {
+function install(relDir, { local, sm, key }, args = [], envExtra = {}) {
+  assert.ok(key && key.startsWith(KEY_ROOT + '\\'), `-UninstallKey 一定要是測試位置：${key}`);
   return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(relDir, 'install.ps1'),
-    '-NoStart', '-StartMenuDir', sm, ...args], { env: baseEnv({ LOCALAPPDATA: local, ...envExtra }) });
+    '-NoStart', '-StartMenuDir', sm, '-UninstallKey', key, ...args], { env: baseEnv({ LOCALAPPDATA: local, ...envExtra }) });
 }
 
 // 整棵樹的快照（路徑、大小、修改時間）：比對「沒有任何更動」
@@ -117,17 +133,104 @@ function assertInstalled(app, version, dirName, files) {
   assert.deepEqual(fs.readdirSync(app).filter((n) => n.startsWith('.')), [], '不留 .node-*');
 }
 
+// ---- 捷徑、登記的讀寫（register.ps1、uninstall.ps1、uninstall-entry.ps1 的測試用）----
+async function ps(script, env) {
+  const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\n${script}`], { env });
+  if (r.code !== 0) throw new Error(`exit ${r.code}\n${r.stdout}\n${r.stderr}`);
+  return r.stdout.trim().split(/\r?\n/).pop();
+}
+
+// 捷徑的內容：{ target, args, workdir, style, desc }；不存在回 null
+async function lnkInfo(p) {
+  if (!fs.existsSync(p)) return null;
+  return JSON.parse(await ps(`$l = (New-Object -ComObject WScript.Shell).CreateShortcut('${p}')
+[pscustomobject]@{ target = $l.TargetPath; args = $l.Arguments; workdir = $l.WorkingDirectory; style = $l.WindowStyle; desc = $l.Description } | ConvertTo-Json -Compress`));
+}
+
+async function makeLnk(p, args) {
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  await ps(`$l = (New-Object -ComObject WScript.Shell).CreateShortcut('${p}'); $l.TargetPath = Join-Path $env:SystemRoot 'System32\\wscript.exe'; $l.Arguments = '${args}'; $l.Save(); 'ok'`);
+}
+
+function assertTestKey(key) { assert.ok(key && key.startsWith(KEY_ROOT + '\\'), `登錄一定要是測試位置：${key}`); }
+
+// 登記的所有值（名稱 → 值）；機碼不存在回 null
+async function regGet(key) {
+  assertTestKey(key);
+  const out = await ps(`if (-not (Test-Path -LiteralPath '${key}')) { 'null' } else {
+  $o = [ordered]@{}; $p = Get-ItemProperty -LiteralPath '${key}'
+  foreach ($n in @((Get-Item -LiteralPath '${key}').Property)) { $o[$n] = $p.$n }
+  [pscustomobject]$o | ConvertTo-Json -Compress }`);
+  return JSON.parse(out);
+}
+
+// 建一個別人的登記（字串值）
+async function regSet(key, values) {
+  assertTestKey(key);
+  const lines = Object.entries(values).map(([n, v]) => `New-ItemProperty -LiteralPath '${key}' -Name '${n}' -Value '${v}' -PropertyType String -Force | Out-Null`);
+  await ps(`if (-not (Test-Path -LiteralPath '${key}')) { New-Item -Path '${key}' -Force | Out-Null }\n${lines.join('\n')}\n'ok'`);
+}
+
+const removeArgs = (app) => `/d /s /c ""${app}\\uninstall.cmd""`;
+
+// 登記與捷徑都對：資料夾裡兩個捷徑（目標、引數、工作目錄、視窗）、固定移除入口兩個檔（和版本資料夾裡的一樣）、登記的每個值
+async function assertRegistered(L, version, vdirName = version) {
+  const vdir = path.join(L.app, 'versions', vdirName);
+  assert.ok(fs.readFileSync(path.join(L.app, 'uninstall.cmd')).equals(fs.readFileSync(path.join(vdir, 'uninstall.cmd'))), 'app\\uninstall.cmd＝版本資料夾的 uninstall.cmd');
+  assert.ok(fs.readFileSync(path.join(L.app, 'uninstall.ps1')).equals(fs.readFileSync(path.join(vdir, 'uninstall-entry.ps1'))), 'app\\uninstall.ps1＝版本資料夾的 uninstall-entry.ps1');
+  const launch = await lnkInfo(path.join(L.sm, 'imt-lite', 'imt-lite.lnk'));
+  assert.ok(launch, '啟動捷徑');
+  assert.match(launch.target, /\\wscript\.exe$/i);
+  assert.equal(launch.args, `"${path.join(L.app, 'launch.vbs')}"`);
+  assert.equal(launch.workdir, L.app);
+  const rm = await lnkInfo(path.join(L.sm, 'imt-lite', MENU_REMOVE));
+  assert.ok(rm, '移除捷徑');
+  assert.equal(rm.target.toLowerCase(), path.join(SYS, 'System32', 'cmd.exe').toLowerCase());
+  assert.equal(rm.args, removeArgs(L.app));
+  assert.equal(rm.workdir, L.local, '工作目錄在 imt-lite 資料夾之外');
+  assert.equal(rm.style, 1, '一般大小的視窗');
+  const reg = await regGet(L.key);
+  assert.ok(reg, '登記');
+  assert.match(String(reg.InstallDate), /^\d{8}$/);
+  assert.ok(Number.isInteger(reg.EstimatedSize) && reg.EstimatedSize > 0, `EstimatedSize ${reg.EstimatedSize}`);
+  const { InstallDate, EstimatedSize, ...rest } = reg;
+  assert.deepEqual(rest, {
+    DisplayName: 'imt-lite', DisplayVersion: version, Publisher: 'imt-lite contributors', InstallLocation: L.app,
+    DisplayIcon: `${SYS}\\System32\\wscript.exe,0`, UninstallString: `"${SYS}\\System32\\cmd.exe" ${removeArgs(L.app)}`,
+    URLInfoAbout: 'https://github.com/me7fun/BrowserTranslate', NoModify: 1, NoRepair: 1,
+  });
+  return reg;
+}
+
+// 已經裝好的樣子（不跑 install.ps1）：versions\<dir>\ 放真的 register.ps1、uninstall-entry.ps1、uninstall.ps1、uninstall.cmd，app\ 放 launch.vbs 與 current.json
+function fakeApp(L, dirName = '1.2.3', version = '1.2.3') {
+  const vdir = path.join(L.app, 'versions', dirName);
+  fs.mkdirSync(vdir, { recursive: true });
+  for (const [src, name] of [[REGISTER, 'register.ps1'], [ENTRY, 'uninstall-entry.ps1'], [UNINSTALL, 'uninstall.ps1'], [UNINSTALL_CMD, 'uninstall.cmd'], [LAUNCH, 'launch.vbs']]) fs.copyFileSync(src, path.join(vdir, name));
+  write(vdir, 'server.js', '// fake\n');
+  fs.copyFileSync(LAUNCH, path.join(L.app, 'launch.vbs'));
+  write(L.app, 'current.json', `{ "version": "${version}", "dir": "${dirName}" }\n`);
+  return vdir;
+}
+
+function runRegister(L, { dirName = '1.2.3', version = '1.2.3', extra = [] } = {}) {
+  assertTestKey(L.key);
+  return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(L.app, 'versions', dirName, 'register.ps1'),
+    '-AppDir', L.app, '-VersionDir', dirName, '-Version', version, '-StartMenuDir', L.sm, '-UninstallKey', L.key, ...extra], { env: baseEnv({ LOCALAPPDATA: L.local }) });
+}
+
 // ---------------------------------------------------------------------------
 // 檔案格式
 // ---------------------------------------------------------------------------
 
-test('install.ps1、uninstall.ps1 是 UTF-8 BOM（Windows PowerShell 5.1 用系統字碼頁讀沒有 BOM 的檔）、launch.vbs 只有 ASCII', () => {
-  for (const f of [INSTALL, UNINSTALL]) assert.deepEqual([...fs.readFileSync(f).subarray(0, 3)], [0xef, 0xbb, 0xbf], f);
+test('install.ps1、uninstall.ps1、register.ps1、uninstall-entry.ps1 是 UTF-8 BOM、LF 換行（Windows PowerShell 5.1 用系統字碼頁讀沒有 BOM 的檔）、launch.vbs 只有 ASCII', () => {
+  for (const f of [INSTALL, UNINSTALL, REGISTER, ENTRY]) assert.ok(!fs.readFileSync(f).includes(0x0d), `${f} 用 LF 換行`);
+  for (const f of [INSTALL, UNINSTALL, REGISTER, ENTRY]) assert.deepEqual([...fs.readFileSync(f).subarray(0, 3)], [0xef, 0xbb, 0xbf], f);
   assert.ok(fs.readFileSync(LAUNCH).every((x) => x < 0x80), 'launch.vbs 只能有 ASCII');
 });
 
-test('install.ps1、uninstall.ps1 能被 Windows PowerShell 解析', { skip: !win, timeout: 60000 }, async () => {
-  for (const file of [INSTALL, UNINSTALL]) {
+test('install.ps1、uninstall.ps1、register.ps1、uninstall-entry.ps1 能被 Windows PowerShell 解析', { skip: !win, timeout: 60000 }, async () => {
+  for (const file of [INSTALL, UNINSTALL, REGISTER, ENTRY]) {
     const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
       `$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${file}', [ref]$null, [ref]$e); ($e | ForEach-Object { $_.Message }) -join '|'`]);
     assert.equal(r.stdout.trim(), '', file);
@@ -326,19 +429,14 @@ $m2 = (Start-Installed $p '${wrong}' -StartTray $tray -OpenUrl $open -MaxWaitSec
 // install.ps1 整支跑（暫存的 LOCALAPPDATA）
 // ---------------------------------------------------------------------------
 
-test('第一次安裝：版本資料夾＝版本號、檔案清單完整、寫 launch.vbs 與 current.json、開始功能表捷徑指向 launch.vbs；不留暫存', { skip: !win, timeout: 180000 }, async () => {
+test('第一次安裝：版本資料夾＝版本號、檔案清單完整、寫 launch.vbs 與 current.json；開始功能表的 imt-lite 資料夾有啟動與移除兩個捷徑、固定移除入口與登記都在、沒有單一捷徑；不留暫存', { skip: !win, timeout: 180000 }, async () => {
   const { dir, files } = fakeRelease('1.2.3');
   const L = newLocal();
   const r = await install(dir, L);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assertInstalled(L.app, '1.2.3', '1.2.3', files);
-  const lnk = path.join(L.sm, 'imt-lite.lnk');
-  assert.ok(fs.existsSync(lnk), '捷徑');
-  const info = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-    `$l = (New-Object -ComObject WScript.Shell).CreateShortcut('${lnk}'); $l.TargetPath + '|' + $l.Arguments`]);
-  const [target, argsLine] = info.stdout.trim().split('|');
-  assert.match(target, /\\wscript\.exe$/i);
-  assert.equal(argsLine, `"${path.join(L.app, 'launch.vbs')}"`);
+  await assertRegistered(L, '1.2.3');
+  assert.deepEqual(fs.readdirSync(L.sm), ['imt-lite'], '只有 imt-lite 資料夾（沒有單一捷徑 imt-lite.lnk）');
   assert.equal(fs.existsSync(path.join(L.app, 'node')), false, 'PATH 上有夠新的 node：不下載');
   assert.equal(fs.existsSync(path.join(L.local, 'imt-lite', 'data')), false, '沒帶 -ImportFrom 不建 data');
 });
@@ -465,7 +563,7 @@ test('已經安裝：放好之後叫系統匣套用——沒帶 -NoStart 執行 
     installed(L);
     const out = await lib(path.join(dir, 'install.ps1'), `
 $global:calls = @()
-$code = Invoke-Install -SourceDir '${dir}' ${noStart ? '-NoStart' : ''} -StartMenuDir '${L.sm}' -StartStaged { param($launch, $noStart) $global:calls += ('start:' + $launch + ':' + $noStart) }
+$code = Invoke-Install -SourceDir '${dir}' ${noStart ? '-NoStart' : ''} -StartMenuDir '${L.sm}' -UninstallKey '${L.key}' -StartStaged { param($launch, $noStart) $global:calls += ('start:' + $launch + ':' + $noStart) }
 [string]@($code)[-1] + '|' + ($global:calls -join ';')`, baseEnv({ LOCALAPPDATA: L.local }));
     return { out, L };
   };
@@ -623,8 +721,9 @@ $l = 'C:\\L\\imt-lite\\app\\launch.vbs'
 });
 
 function uninstall(L, args = []) {
+  assert.ok(L.key && L.key.startsWith(KEY_ROOT + '\\'), `-UninstallKey 一定要是測試位置：${L.key}`);
   return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', UNINSTALL,
-    '-StartMenuDir', L.sm, '-RunKey', FAKE_RUNKEY, ...args], { env: baseEnv({ LOCALAPPDATA: L.local }) });
+    '-StartMenuDir', L.sm, '-RunKey', FAKE_RUNKEY, '-UninstallKey', L.key, ...args], { env: baseEnv({ LOCALAPPDATA: L.local }) });
 }
 
 function seedOptional(L) {
@@ -645,7 +744,8 @@ test('移除：刪 app\\ 與捷徑、公開版的紀錄檔；可選元件與 dat
   const u = await uninstall(L);
   assert.equal(u.code, 0, u.stdout + u.stderr);
   assert.equal(fs.existsSync(path.join(r, 'app')), false, 'app 刪掉');
-  assert.equal(fs.existsSync(path.join(L.sm, 'imt-lite.lnk')), false, '捷徑刪掉');
+  assert.deepEqual(fs.readdirSync(L.sm), [], '捷徑與 imt-lite 資料夾刪掉');
+  assert.equal(await regGet(L.key), null, '登記刪掉');
   for (const d of ['python', 'whisper-venv', 'plamo', 'models', 'components', 'downloads', 'data']) assert.ok(fs.existsSync(path.join(r, d)), `${d} 預設保留`);
   assert.equal(fs.existsSync(path.join(r, 'logs', 'server-release.log')), false);
   assert.ok(fs.existsSync(path.join(r, 'logs', 'server-0123456789ab.log')), 'git clone 的紀錄檔不碰');
@@ -729,7 +829,7 @@ test('V1：移除進行到「app 已清、還沒處理可選元件與 data」時
   const L = newLocal();
   assert.equal((await install(dir, L)).code, 0);
   const r = seedOptional(L);
-  const p = startPaused(UNINSTALL, `Invoke-Uninstall -Components remove -Data remove -StartMenuDir '${L.sm}' -RunKey '${FAKE_RUNKEY}'`, 'app-cleared', baseEnv({ LOCALAPPDATA: L.local }));
+  const p = startPaused(UNINSTALL, `Invoke-Uninstall -Components remove -Data remove -StartMenuDir '${L.sm}' -RunKey '${FAKE_RUNKEY}' -UninstallKey '${L.key}'`, 'app-cleared', baseEnv({ LOCALAPPDATA: L.local }));
   try {
     await p.waitReady();
     assert.deepEqual(fs.readdirSync(L.app), ['update.lock'], 'app 裡只剩鎖檔');
@@ -753,7 +853,7 @@ test('V1：安裝在寫好 current.json、還沒匯入資料與建捷徑時仍�
   const L = newLocal();
   const old = fs.mkdtempSync(path.join(root, 'old-'));
   write(old, 'config.json', '{"token":"old-token-v1"}');
-  const p = startPaused(path.join(dir, 'install.ps1'), `Invoke-Install -SourceDir '${dir}' -ImportFrom '${old}' -NoStart -StartMenuDir '${L.sm}'`, 'installed', baseEnv({ LOCALAPPDATA: L.local }));
+  const p = startPaused(path.join(dir, 'install.ps1'), `Invoke-Install -SourceDir '${dir}' -ImportFrom '${old}' -NoStart -StartMenuDir '${L.sm}' -UninstallKey '${L.key}'`, 'installed', baseEnv({ LOCALAPPDATA: L.local }));
   try {
     await p.waitReady();
     assert.ok(fs.existsSync(path.join(L.app, 'current.json')), '已寫 current.json');
@@ -769,7 +869,308 @@ test('V1：安裝在寫好 current.json、還沒匯入資料與建捷徑時仍�
   const first = await p.done;
   assert.equal(first.code, 0, first.stdout + first.stderr);
   assert.equal(fs.readFileSync(path.join(L.local, 'imt-lite', 'data', 'config.json'), 'utf8'), '{"token":"old-token-v1"}');
-  assert.ok(fs.existsSync(path.join(L.sm, 'imt-lite.lnk')));
+  assert.ok(fs.existsSync(path.join(L.sm, 'imt-lite', 'imt-lite.lnk')));
+  assert.ok(fs.existsSync(path.join(L.sm, 'imt-lite', MENU_REMOVE)));
+});
+
+// ---------------------------------------------------------------------------
+// register.ps1（plans/imt-lite-startmenu-register.md 包 1）：固定移除入口、開始功能表資料夾、解除安裝登記
+// ---------------------------------------------------------------------------
+
+// 一個已經結束的行程編號
+function deadPid() { return spawnSync('cmd.exe', ['/d', '/c', 'exit'], { windowsHide: true }).pid; }
+
+test('register.ps1：三件事都做對（兩個捷徑、固定移除入口兩個檔、登記的每個值）；再執行一次結果相同、InstallDate 保留；-ParentPid 給還在的行程照做', { skip: !win, timeout: 120000 }, async () => {
+  const L = newLocal();
+  fakeApp(L);
+  const r1 = await runRegister(L, { extra: ['-ParentPid', String(process.pid)] });
+  assert.equal(r1.code, 0, r1.stdout + r1.stderr);
+  const reg1 = await assertRegistered(L, '1.2.3');
+  assert.ok(reg1);
+  // InstallDate 已經有值就保留：先改成一個舊日期再執行一次
+  await ps(`Set-ItemProperty -LiteralPath '${L.key}' -Name InstallDate -Value '20200102'; 'ok'`);
+  const r2 = await runRegister(L);
+  assert.equal(r2.code, 0, r2.stdout + r2.stderr);
+  const reg2 = await assertRegistered(L, '1.2.3');
+  assert.equal(reg2.InstallDate, '20200102', 'InstallDate 不變');
+  assert.deepEqual(fs.readdirSync(path.join(L.sm, 'imt-lite')).sort(), ['imt-lite.lnk', MENU_REMOVE].sort());
+  assert.deepEqual(fs.readdirSync(L.app).filter((n) => n.includes('.tmp-')), [], '不留暫存檔');
+});
+
+test('register.ps1：舊的單一捷徑指向這個安裝 → 刪掉；指向別處 → 留著（內容不變）', { skip: !win, timeout: 120000 }, async () => {
+  const L1 = newLocal();
+  fakeApp(L1);
+  await makeLnk(path.join(L1.sm, 'imt-lite.lnk'), `"${path.join(L1.app, 'launch.vbs')}"`);
+  const r1 = await runRegister(L1);
+  assert.equal(r1.code, 0, r1.stdout + r1.stderr);
+  assert.equal(fs.existsSync(path.join(L1.sm, 'imt-lite.lnk')), false, '指向這個安裝的單一捷徑刪掉');
+  await assertRegistered(L1, '1.2.3');
+
+  const L2 = newLocal();
+  fakeApp(L2);
+  const other = path.join(L2.sm, 'imt-lite.lnk');
+  await makeLnk(other, '"C:\\Other\\imt-lite\\app\\launch.vbs"');
+  const before = fs.readFileSync(other);
+  const r2 = await runRegister(L2);
+  assert.equal(r2.code, 0, r2.stdout + r2.stderr);
+  assert.ok(fs.readFileSync(other).equals(before), '指向別處的單一捷徑留著、內容不變');
+  await assertRegistered(L2, '1.2.3');
+});
+
+test('register.ps1：版本資料夾裡缺 uninstall-entry.ps1 或 uninstall.cmd → 結束代碼 1、說明缺哪個；不放固定入口、不建移除捷徑、不寫登記（啟動捷徑照建）', { skip: !win, timeout: 120000 }, async () => {
+  for (const missing of ['uninstall-entry.ps1', 'uninstall.cmd']) {
+    const L = newLocal();
+    const vdir = fakeApp(L);
+    fs.rmSync(path.join(vdir, missing));
+    const r = await runRegister(L);
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.ok(r.stdout.includes(missing), `說明缺 ${missing}：${r.stdout}`);
+    assert.equal(fs.existsSync(path.join(L.app, 'uninstall.cmd')), false);
+    assert.equal(fs.existsSync(path.join(L.app, 'uninstall.ps1')), false);
+    assert.ok(fs.existsSync(path.join(L.sm, 'imt-lite', 'imt-lite.lnk')), '啟動捷徑照建');
+    assert.equal(fs.existsSync(path.join(L.sm, 'imt-lite', MENU_REMOVE)), false, '不建指向不存在的檔的移除捷徑');
+    assert.equal(await regGet(L.key), null, '不寫登記');
+  }
+});
+
+test('register.ps1：資料夾裡已經有指向別處的同名捷徑、或登記的 InstallLocation 是別處 → 那一項不覆寫（內容一個字都沒變）、結束代碼 1；其他項照做', { skip: !win, timeout: 120000 }, async () => {
+  const L1 = newLocal();
+  fakeApp(L1);
+  const foreign = path.join(L1.sm, 'imt-lite', 'imt-lite.lnk');
+  await makeLnk(foreign, '"C:\\Other\\imt-lite\\app\\launch.vbs"');
+  const before = fs.readFileSync(foreign);
+  const r1 = await runRegister(L1);
+  assert.equal(r1.code, 1, r1.stdout + r1.stderr);
+  assert.ok(r1.stdout.includes('已經有另一個同名的項目'), r1.stdout);
+  assert.ok(fs.readFileSync(foreign).equals(before), '別人的捷徑一個位元組都沒變');
+  assert.ok(fs.existsSync(path.join(L1.sm, 'imt-lite', MENU_REMOVE)), '移除捷徑照建');
+  assert.equal((await regGet(L1.key)).DisplayVersion, '1.2.3', '登記照寫');
+  assert.ok(fs.existsSync(path.join(L1.app, 'uninstall.cmd')), '固定入口照放');
+
+  const L2 = newLocal();
+  fakeApp(L2);
+  await regSet(L2.key, { DisplayName: 'imt-lite', DisplayVersion: '9.9.9', InstallLocation: 'C:\\Other\\imt-lite\\app', UninstallString: 'other.exe' });
+  const regBefore = await regGet(L2.key);
+  const r2 = await runRegister(L2);
+  assert.equal(r2.code, 1, r2.stdout + r2.stderr);
+  assert.ok(r2.stdout.includes('已經有另一個同名的項目'), r2.stdout);
+  assert.deepEqual(await regGet(L2.key), regBefore, '別人的登記一個值都沒變');
+  assert.ok(fs.existsSync(path.join(L2.sm, 'imt-lite', 'imt-lite.lnk')) && fs.existsSync(path.join(L2.sm, 'imt-lite', MENU_REMOVE)), '捷徑照建');
+  assert.ok(fs.existsSync(path.join(L2.app, 'uninstall.ps1')), '固定入口照放');
+});
+
+test('register.ps1：登記寫到一半中斷留下的殘留（空的機碼、只有 DisplayName=imt-lite 沒有 InstallLocation）→ 接手寫齊、結束代碼 0；DisplayName 是別的名字、沒有 InstallLocation → 不覆寫（一個值都沒變）、結束代碼 1', { skip: !win, timeout: 120000 }, async () => {
+  for (const leftover of [{}, { DisplayName: 'imt-lite' }]) {
+    const L = newLocal();
+    fakeApp(L);
+    await regSet(L.key, leftover);
+    const r = await runRegister(L);
+    assert.equal(r.code, 0, `${JSON.stringify(leftover)}: ${r.stdout}${r.stderr}`);
+    await assertRegistered(L, '1.2.3');
+  }
+  const L = newLocal();
+  fakeApp(L);
+  await regSet(L.key, { DisplayName: 'Some Other App', DisplayVersion: '9.9.9' });
+  const before = await regGet(L.key);
+  const r = await runRegister(L);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.deepEqual(await regGet(L.key), before, '別人的登記一個值都沒變');
+});
+
+test('移除：登記的殘留（空的機碼、只有 DisplayName=imt-lite 沒有 InstallLocation）→ 刪掉；InstallLocation 是別處、或 DisplayName 是別的名字而沒有 InstallLocation → 不刪', { skip: !win, timeout: 180000 }, async () => {
+  const cases = [
+    [{}, true], [{ DisplayName: 'imt-lite' }, true],
+    [{ DisplayName: 'imt-lite', InstallLocation: 'C:\\Other\\imt-lite\\app' }, false], [{ DisplayName: 'Some Other App' }, false],
+  ];
+  for (const [values, removed] of cases) {
+    const L = newLocal();
+    await regSet(L.key, values);
+    const before = await regGet(L.key);
+    const u = await uninstall(L, ['-Components', 'keep', '-Data', 'keep']);
+    assert.equal(u.code, 0, `${JSON.stringify(values)}: ${u.stdout}${u.stderr}`);
+    if (removed) assert.equal(await regGet(L.key), null, `${JSON.stringify(values)}：刪掉`);
+    else assert.deepEqual(await regGet(L.key), before, `${JSON.stringify(values)}：不刪`);
+  }
+});
+
+test('register.ps1：-ParentPid 給一個不存在的行程 → 什麼都不做（沒有固定入口、捷徑、登記）、結束代碼 1', { skip: !win, timeout: 120000 }, async () => {
+  const L = newLocal();
+  fakeApp(L);
+  const before = snapshot(L.local, L.sm);
+  const r = await runRegister(L, { extra: ['-ParentPid', String(deadPid())] });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.deepEqual(snapshot(L.local, L.sm), before, '不動任何檔');
+  assert.equal(await regGet(L.key), null);
+});
+
+test('第一次安裝時 register.ps1 失敗（這一版沒有 register.ps1）：只提示、安裝照樣成功（結束代碼 0、current.json 寫好）', { skip: !win, timeout: 180000 }, async () => {
+  const { dir, files } = fakeRelease('1.2.3', { omit: 'register.ps1' });
+  // omit 會讓清單核對失敗：重寫一份不含 register.ps1 的清單
+  const m = JSON.parse(fs.readFileSync(path.join(dir, 'release.json'), 'utf8'));
+  m.files = m.files.filter((f) => f.path !== 'register.ps1');
+  fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify(m));
+  const L = newLocal();
+  const r = await install(dir, L);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assertInstalled(L.app, '1.2.3', '1.2.3', files.filter((f) => f.path !== 'register.ps1'));
+  assert.ok(r.stdout.includes('register.ps1'), r.stdout);
+  assert.equal(await regGet(L.key), null);
+});
+
+test('已經安裝、再執行新版的 install.ps1（staged）：不執行 register.ps1——捷徑、固定移除入口、登記（含 DisplayVersion）都沒有被動到', { skip: !win, timeout: 240000 }, async () => {
+  const L = newLocal();
+  const a = fakeRelease('1.2.3');
+  assert.equal((await install(a.dir, L)).code, 0);
+  const regBefore = await regGet(L.key);
+  assert.equal(regBefore.DisplayVersion, '1.2.3');
+  const smBefore = snapshot(L.sm);
+  const entryBefore = ['uninstall.cmd', 'uninstall.ps1'].map((n) => `${n}|${fs.statSync(path.join(L.app, n)).mtimeMs}|${fs.readFileSync(path.join(L.app, n)).toString('base64')}`);
+  const b = fakeRelease('1.2.4');
+  const r = await install(b.dir, L);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(L.app, 'update.json'), 'utf8')).phase, 'staged');
+  assert.deepEqual(await regGet(L.key), regBefore, '登記沒動（DisplayVersion 還是 1.2.3）');
+  assert.deepEqual(snapshot(L.sm), smBefore, '捷徑沒動');
+  assert.deepEqual(['uninstall.cmd', 'uninstall.ps1'].map((n) => `${n}|${fs.statSync(path.join(L.app, n)).mtimeMs}|${fs.readFileSync(path.join(L.app, n)).toString('base64')}`), entryBefore, '固定入口沒動');
+});
+
+// ---------------------------------------------------------------------------
+// 移除：新舊三個捷徑與登記
+// ---------------------------------------------------------------------------
+
+test('移除：新舊三個捷徑（舊的單一捷徑、資料夾裡的啟動與移除）與登記都清掉、空的資料夾刪掉', { skip: !win, timeout: 180000 }, async () => {
+  const { dir } = fakeRelease('1.2.3');
+  const L = newLocal();
+  assert.equal((await install(dir, L)).code, 0);
+  await makeLnk(path.join(L.sm, 'imt-lite.lnk'), `"${path.join(L.app, 'launch.vbs')}"`);   // 舊版留下的單一捷徑
+  assert.ok(await regGet(L.key));
+  const u = await uninstall(L, ['-Components', 'keep', '-Data', 'keep']);
+  assert.equal(u.code, 0, u.stdout + u.stderr);
+  assert.deepEqual(fs.readdirSync(L.sm), [], '三個捷徑與 imt-lite 資料夾都刪掉');
+  assert.equal(await regGet(L.key), null, '登記刪掉');
+  assert.equal(fs.existsSync(path.join(L.local, 'imt-lite')), false);
+});
+
+test('移除：指向別處的同名捷徑、InstallLocation 是別處的登記 → 不刪（資料夾裡還有別人的捷徑就留著資料夾）', { skip: !win, timeout: 180000 }, async () => {
+  const { dir } = fakeRelease('1.2.3');
+  const L = newLocal();
+  assert.equal((await install(dir, L)).code, 0);
+  const otherOld = path.join(L.sm, 'imt-lite.lnk');
+  const otherNew = path.join(L.sm, 'imt-lite', 'imt-lite.lnk');
+  fs.rmSync(otherNew);
+  await makeLnk(otherOld, '"C:\\Other\\imt-lite\\app\\launch.vbs"');
+  await makeLnk(otherNew, '"C:\\Other\\imt-lite\\app\\launch.vbs"');
+  await ps(`Set-ItemProperty -LiteralPath '${L.key}' -Name InstallLocation -Value 'C:\\Other\\imt-lite\\app'; 'ok'`);
+  const regBefore = await regGet(L.key);
+  const u = await uninstall(L, ['-Components', 'keep', '-Data', 'keep']);
+  assert.equal(u.code, 0, u.stdout + u.stderr);
+  assert.ok(fs.existsSync(otherOld), '別人的單一捷徑留著');
+  assert.ok(fs.existsSync(otherNew), '別人的同名捷徑留著');
+  assert.equal(fs.existsSync(path.join(L.sm, 'imt-lite', MENU_REMOVE)), false, '這個安裝的移除捷徑刪掉');
+  assert.deepEqual(await regGet(L.key), regBefore, '別人的登記不刪');
+  assert.equal(fs.existsSync(L.app), false, '程式照樣刪掉');
+});
+
+test('移除：app\\ 已經被手動刪掉 → 仍清掉屬於這個安裝的捷徑與登記', { skip: !win, timeout: 180000 }, async () => {
+  const { dir } = fakeRelease('1.2.3');
+  const L = newLocal();
+  assert.equal((await install(dir, L)).code, 0);
+  fs.rmSync(L.app, { recursive: true, force: true });
+  const u = await uninstall(L, ['-Components', 'keep', '-Data', 'keep']);
+  assert.equal(u.code, 0, u.stdout + u.stderr);
+  assert.deepEqual(fs.readdirSync(L.sm), [], '捷徑與資料夾刪掉');
+  assert.equal(await regGet(L.key), null, '登記刪掉');
+});
+
+// ---------------------------------------------------------------------------
+// uninstall-entry.ps1（固定移除入口，安裝後叫 app\uninstall.ps1）
+// ---------------------------------------------------------------------------
+
+// 假的目標 uninstall.ps1：記下收到的參數（具名、沒給的用它自己的預設值）、結束代碼 5
+const FAKE_TARGET = `param([string]$Components = 'ask', [string]$Data = 'ask', [string]$StartMenuDir = 'def', [string]$RunKey = 'def', [string]$UninstallKey = 'def')
+"Components=$Components;Data=$Data;StartMenuDir=$StartMenuDir;RunKey=$RunKey;UninstallKey=$UninstallKey" | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot 'called.txt')
+exit 5
+`;
+
+function entryApp(current, dirs = ['1.2.3']) {
+  const L = newLocal();
+  fs.mkdirSync(L.app, { recursive: true });
+  fs.copyFileSync(ENTRY, path.join(L.app, 'uninstall.ps1'));
+  if (current !== null) fs.writeFileSync(path.join(L.app, 'current.json'), current);
+  for (const d of dirs) write(L.app, `versions/${d}/uninstall.ps1`, FAKE_TARGET);
+  return L;
+}
+
+const runEntry = (L, args) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(L.app, 'uninstall.ps1'), ...args], { env: baseEnv({ LOCALAPPDATA: L.local }) });
+
+test('uninstall-entry.ps1：照 current.json 找到目前版本的 uninstall.ps1（一般版本與同一版修復 <版本>-<時間戳> 都找得到）、參數用具名轉交（-Yes 不轉、沒給的不轉）、結束代碼原樣傳回', { skip: !win, timeout: 120000 }, async () => {
+  for (const d of ['1.2.3', '1.2.3-20261211090807']) {
+    const L = entryApp(`{ "version": "1.2.3", "dir": "${d}" }`, ['1.2.3', '1.2.3-20261211090807']);
+    const r = await runEntry(L, ['-Yes', '-Components', 'keep', '-RunKey', 'HKCU:\\Software\\x y']);
+    assert.equal(r.code, 5, `${d}: ${r.stdout}${r.stderr}`);
+    const called = fs.readFileSync(path.join(L.app, 'versions', d, 'called.txt'), 'utf8').replace(/^\uFEFF/, '').trim();
+    assert.equal(called, 'Components=keep;Data=ask;StartMenuDir=def;RunKey=HKCU:\\Software\\x y;UninstallKey=def');
+    const otherDir = d === '1.2.3' ? '1.2.3-20261211090807' : '1.2.3';
+    assert.equal(fs.existsSync(path.join(L.app, 'versions', otherDir, 'called.txt')), false, '只執行 current.json 指的那一版');
+  }
+});
+
+test('uninstall-entry.ps1：current.json 不存在、內容壞掉、dir 帶 .. 或斜線、目標檔不存在 → 結束代碼 1、說明改用 zip 裡的 uninstall.cmd（帶 -Yes 也一樣）', { skip: !win, timeout: 120000 }, async () => {
+  for (const current of [null, 'garbage', '{ "version": "1.2.3", "dir": "..\\\\..\\\\x" }', '{ "version": "1.2.3", "dir": "a/b" }', '{ "version": "1.2.3", "dir": "9.9.9" }']) {
+    const L = entryApp(current);
+    const r = await runEntry(L, ['-Yes']);
+    assert.equal(r.code, 1, `${current}: ${r.stdout}${r.stderr}`);
+    assert.ok(r.stdout.includes('uninstall.cmd') && r.stdout.includes('zip'), r.stdout);
+    assert.equal(fs.existsSync(path.join(L.app, 'versions', '1.2.3', 'called.txt')), false, String(current));
+  }
+});
+
+test('uninstall-entry.ps1：沒帶 -Yes 而輸入被導向（不能互動）→ 不移除、結束代碼 0、app\\ 還在', { skip: !win, timeout: 120000 }, async () => {
+  const L = entryApp('{ "version": "1.2.3", "dir": "1.2.3" }');
+  const r = await runEntry(L, ['-Components', 'keep']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.ok(r.stdout.includes('沒有移除'), r.stdout);
+  assert.equal(fs.existsSync(path.join(L.app, 'versions', '1.2.3', 'called.txt')), false, '沒有執行移除');
+  assert.ok(fs.existsSync(path.join(L.app, 'current.json')));
+});
+
+test('uninstall-entry.ps1：回答 y 之後重新照 current.json 找目標——回答的當下 current.json 改指另一個版本資料夾、原本的被刪 → 執行新指到的那一份；目標被刪而 current.json 不變 → 結束代碼 1 與說明', { skip: !win, timeout: 120000 }, async () => {
+  const L1 = entryApp('{ "version": "1.2.3", "dir": "1.2.3" }', ['1.2.3', '1.2.4']);
+  const cur = path.join(L1.app, 'current.json');
+  const out1 = await lib(path.join(L1.app, 'uninstall.ps1'), `$c = Invoke-UninstallEntry -AppDir '${L1.app}' -Forward @{ Components = 'keep' } -CanAsk { $true } -Ask {
+  Set-Content -LiteralPath '${cur}' -Value '{ "version": "1.2.4", "dir": "1.2.4" }'
+  Remove-Item -LiteralPath '${path.join(L1.app, 'versions', '1.2.3')}' -Recurse -Force
+  'y' }
+[string]$c`, baseEnv({ LOCALAPPDATA: L1.local }));
+  assert.equal(out1, '5', '執行了新指到的那一份（假的 uninstall.ps1 回 5）');
+  assert.ok(fs.existsSync(path.join(L1.app, 'versions', '1.2.4', 'called.txt')), '1.2.4 的 uninstall.ps1 被執行');
+
+  const L2 = entryApp('{ "version": "1.2.3", "dir": "1.2.3" }');
+  const r2 = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference = 'Stop'
+. '${path.join(L2.app, 'uninstall.ps1')}'
+$c = Invoke-UninstallEntry -AppDir '${L2.app}' -CanAsk { $true } -Ask { Remove-Item -LiteralPath '${path.join(L2.app, 'versions', '1.2.3', 'uninstall.ps1')}' -Force; 'y' }
+exit ([int]@($c)[-1])`], { env: baseEnv({ LOCALAPPDATA: L2.local }) });
+  assert.equal(r2.code, 1, r2.stdout + r2.stderr);
+  assert.ok(r2.stdout.includes('uninstall.cmd') && r2.stdout.includes('zip'), r2.stdout);
+});
+
+test('uninstall-entry.ps1：問「確定要移除 imt-lite 嗎？」——直接按 Enter、輸入 n → 不移除（0）；輸入 y → 真的移除（app\\、捷徑、登記都不見）', { skip: !win, timeout: 180000 }, async () => {
+  const { dir } = fakeRelease('1.2.3');
+  const L = newLocal();
+  assert.equal((await install(dir, L)).code, 0);
+  const entry = path.join(L.app, 'uninstall.ps1');
+  const fwd = `@{ Components = 'keep'; Data = 'keep'; StartMenuDir = '${L.sm}'; RunKey = '${FAKE_RUNKEY}'; UninstallKey = '${L.key}' }`;
+  const env = baseEnv({ LOCALAPPDATA: L.local });
+  for (const ans of ['', 'n']) {
+    const out = await lib(entry, `[Console]::OutputEncoding = [Text.Encoding]::UTF8; $global:q = ''; $c = Invoke-UninstallEntry -AppDir '${L.app}' -Forward ${fwd} -CanAsk { $true } -Ask { param($q) $global:q = $q; '${ans}' }; [string]$c + '|' + $global:q`, env);
+    assert.equal(out, '0|確定要移除 imt-lite 嗎？（y＝移除，直接按 Enter＝不移除）', `回答「${ans}」`);
+    assert.ok(fs.existsSync(path.join(L.app, 'current.json')), `回答「${ans}」：app\\ 還在`);
+  }
+  const out = await lib(entry, `$c = Invoke-UninstallEntry -AppDir '${L.app}' -Forward ${fwd} -CanAsk { $true } -Ask { 'y' }; [string]$c`, env);
+  assert.equal(out, '0');
+  assert.equal(fs.existsSync(path.join(L.local, 'imt-lite')), false, 'app\\ 整個不見');
+  assert.deepEqual(fs.readdirSync(L.sm), []);
+  assert.equal(await regGet(L.key), null);
 });
 
 // 整支 sha 計算的健全性（避免測試自己算錯而誤判）
@@ -778,4 +1179,17 @@ test('測試輔助：Get-FileHash 與 Node 的 sha256 一致', { skip: !win, tim
   fs.writeFileSync(f, 'abc');
   const out = await lib(INSTALL, `[string](Test-FileSha256 '${f}' '${crypto.createHash('sha256').update('abc').digest('hex')}') + ',' + [string](Test-FileSha256 '${f}' ('0' * 64))`);
   assert.equal(out, 'True,False');
+});
+
+// 最後檢查（只讀）：這次測試沒有寫到真的位置——真的 HKCU\…\Uninstall\imt-lite（若存在）與真的開始功能表的 imt-lite 捷徑都不是指向測試的暫存資料夾
+test('防呆（只讀）：真的解除安裝登記與真的開始功能表沒有被測試寫到', { skip: !win, timeout: 60000 }, async () => {
+  const out = await ps(`$r = @()
+$k = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\imt-lite'
+if (Test-Path -LiteralPath $k) { $r += 'reg:' + [string](Get-ItemProperty -LiteralPath $k).InstallLocation }
+$pg = [Environment]::GetFolderPath('Programs')
+foreach ($l in @((Join-Path $pg 'imt-lite.lnk')) + @(Get-ChildItem -LiteralPath (Join-Path $pg 'imt-lite') -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })) {
+  if (Test-Path -LiteralPath $l) { $r += 'lnk:' + (New-Object -ComObject WScript.Shell).CreateShortcut($l).Arguments }
+}
+ConvertTo-Json -InputObject @($r) -Compress`);
+  for (const e of JSON.parse(out)) assert.ok(!/imt-lite-install(-cmd)?-test-/i.test(e) && !e.includes(os.tmpdir()), `真的位置被測試寫到：${e}`);
 });

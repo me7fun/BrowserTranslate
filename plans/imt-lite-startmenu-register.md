@@ -46,7 +46,7 @@
 
 - `imt-lite/install.ps1`：檔頭說明；新增 `-UninstallKey` 參數（測試用，預設真的路徑）；第一次安裝時，原本建立單一捷徑的那一步改成呼叫 `register.ps1`（失敗只提示、不算安裝失敗，和現在捷徑建立失敗的處理一致）。已安裝（staged）時不呼叫——交給系統匣在確定成功時做。
 - `imt-lite/uninstall.ps1`：新增 `-UninstallKey`；移除捷徑的那一步改成清三個位置（舊的單一捷徑、新資料夾裡的兩個捷徑；資料夾空了就刪），每個捷徑都先確認指向這個安裝才刪；刪登記（`InstallLocation` 是這個安裝的 `app\` 才刪）。`app\` 已經殘缺（沒有 `current.json`）時也照樣清捷徑與登記。`app\uninstall.cmd`、`app\uninstall.ps1` 會被現有「刪 `app\` 裡除了鎖檔以外的東西」那一步一起刪掉，不用另外處理。
-- `imt-lite/tray/ImtTray.cs`：`UpdateHost` 多一個可注入的動作 `SyncRegistration`（參數：確定成功的那一版）。`Updater.Finalize` 在 `Committed` 的收尾（清掉更舊的版本之後、刪 `update.json` 之前）呼叫它；失敗只記一行紀錄，不影響交易結果。`UpdateHost.ForSupervisor` 的預設實作：隱藏視窗執行 `powershell -NoProfile -ExecutionPolicy Bypass -File "<app>\versions\<dir>\register.ps1" …`，等它結束（上限 60 秒），結束代碼不是 0 就記紀錄。逾時 → 結束那個行程（連同子行程）並等到它確實不在了才返回；`Finalize` 返回之後才會放更新鎖，所以登記的行程不會和之後的移除或下一次更新同時跑。呼叫時帶 `-ParentPid <圖示自己的行程編號>`。
+- `imt-lite/tray/ImtTray.cs`：`UpdateHost` 多一個可注入的動作 `SyncRegistration`（參數：確定成功的那一版）。`Updater.Finalize` 在 `Committed` 的收尾（清掉更舊的版本之後、刪 `update.json` 之前）呼叫它；失敗只記一行紀錄，不影響交易結果。`UpdateHost.ForSupervisor` 的預設實作：隱藏視窗執行 `powershell -NoProfile -ExecutionPolicy Bypass -File "<app>\versions\<dir>\register.ps1" …`，等它結束（上限 60 秒），結束代碼不是 0 就記紀錄。逾時 → 結束那個行程本體（用啟動它的行程物件結束；`register.ps1` 不啟動子行程，不用 `taskkill /T`，原因見 `docs/knowledge/pitfalls/windows-taskkill-tree.md`）並等到它確實不在了才返回；`Finalize` 返回之後才會放更新鎖，所以登記的行程不會和之後的移除或下一次更新同時跑。呼叫時帶 `-ParentPid <圖示自己的行程編號>`。
   - 這個檔已經有測試用的開關（測試來源、`DropTestEnv`）。預設實作在測試模式下，沒有明確給暫存的開始功能表位置與登錄路徑就**不執行**；實作時照現有開關的寫法做，並加一個測試確認既有的測試路徑不會碰真的開始功能表與登錄。
 - `imt-lite/tools/make-release.js`：白名單加 `register.ps1`、`uninstall-entry.ps1`。
 - `README.md`：「安裝」與「更新與移除」兩節。

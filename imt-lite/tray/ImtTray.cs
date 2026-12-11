@@ -811,6 +811,8 @@ namespace ImtTray
     //   任何啟動器拿到單一實例後、啟動伺服器之前都先看紀錄（Updater.Resume）：沒收尾就照階段接著做（-ResumeUpdate 與一般啟動同一條路）。
     // 更新鎖 app\update.lock（獨占開啟）：安裝、移除腳本與這裡共用；使用者按的更新拿不到就略過（不等待：移除腳本問使用者時一直拿著）。
     // 測試：UpdateHost 的每個委派（停／啟動伺服器、--check-config、單一實例、launch.vbs、每一步的中斷點）都可以換掉（test/tray-update.test.js）。
+    // committed 收尾（Finalize）時把開始功能表、固定移除入口、Windows 的登記同步成新版（UpdateHost.SyncRegistration → 新版的 register.ps1；
+    // plans/imt-lite-startmenu-register.md 包 2）：失敗只記紀錄、不影響交易結果；回復不同步（登記只在確定成功時才改）。
 
     public class UpdateError : Exception
     {
@@ -1593,6 +1595,15 @@ namespace ImtTray
         public int LockWaitMs = 30000;           // 接手的一方等更新鎖的上限
         public int PollMs = 200;
         public int HealthTimeoutMs = Logic.StartTimeoutMs + 5000;
+        // committed 收尾時呼叫（參數＝確定成功的那一版）：同步開始功能表、固定移除入口、Windows 的登記。null＝不同步（git clone 的圖示、模擬的啟動器）
+        public Action<VersionRef> SyncRegistration;
+        public int RegisterTimeoutMs = 60000;    // register.ps1 的上限：逾時結束它（只結束本體）並等它確實結束才返回
+        // 測試開關：ForSupervisor 帶了測試來源（-UpdateTest）時是 true。測試模式下 register.ps1 只在明確給了暫存的開始功能表位置
+        // （RegisterStartMenuDir，不可以是真的開始功能表）與登錄路徑（RegisterUninstallKey，要在 HKCU:\Software\imt-lite-test-… 底下）時才執行
+        public bool TestMode;
+        public string RegisterStartMenuDir;      // 只給測試用：register.ps1 的 -StartMenuDir（沒給＝不帶，register.ps1 用真的「程式集」）
+        public string RegisterUninstallKey;      // 只給測試用：register.ps1 的 -UninstallKey（沒給＝不帶，register.ps1 用真的解除安裝登記）
+        public const string TestKeyPrefix = "HKCU:\\Software\\imt-lite-test-";
 
         public static UpdateHost ForSupervisor(Supervisor sup, InstanceLock inst, string launcher, string nodeExe)
         {
@@ -1631,7 +1642,149 @@ namespace ImtTray
             h.Precheck = delegate { return sup.Snap().State == TrayState.External ? UpdateText.ExternalServer : null; };
             h.Log = delegate(string m) { sup.Note("[更新] " + m); };
             h.Pid = Process.GetCurrentProcess().Id;
+            h.TestMode = !string.IsNullOrEmpty(resumeExtraArgs);
+            // 只有安裝版（有 launch.vbs＝app\ 的固定入口）才同步登記；沒有 launcher（git clone 的圖示）→ 不設，完全不呼叫
+            if (!string.IsNullOrEmpty(launcher))
+            {
+                string app = Path.GetDirectoryName(Path.GetFullPath(launcher));
+                h.SyncRegistration = delegate(VersionRef v) { RunRegister(h, app, v); };
+            }
             return h;
+        }
+
+        // register.ps1 的命令列引數（powershell.exe 之後的部分）。-StartMenuDir／-UninstallKey 只有測試給了才帶
+        public static string RegisterArguments(string script, string appDir, VersionRef v, int parentPid, string startMenuDir, string uninstallKey)
+        {
+            StringBuilder a = new StringBuilder("-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ");
+            a.Append(QuoteArg(script));
+            a.Append(" -AppDir ").Append(QuoteArg(appDir));
+            a.Append(" -VersionDir ").Append(QuoteArg(v.Dir));
+            a.Append(" -Version ").Append(QuoteArg(v.Version));
+            a.Append(" -ParentPid ").Append(parentPid);
+            if (!string.IsNullOrEmpty(startMenuDir)) a.Append(" -StartMenuDir ").Append(QuoteArg(startMenuDir));
+            if (!string.IsNullOrEmpty(uninstallKey)) a.Append(" -UninstallKey ").Append(QuoteArg(uninstallKey));
+            return a.ToString();
+        }
+
+        // 加引號（Windows 的路徑不會有 "；結尾的 \ 要多一個，否則會把收尾的引號吃掉）
+        static string QuoteArg(string s)
+        {
+            string x = (s ?? "").Replace("\"", "");
+            if (x.EndsWith("\\")) x += "\\";
+            return "\"" + x + "\"";
+        }
+
+        // 測試模式下 register.ps1 能不能執行：回 null＝可以，否則是不執行的原因
+        public static string TestTargetProblem(string startMenuDir, string uninstallKey)
+        {
+            if (string.IsNullOrEmpty(startMenuDir) || string.IsNullOrEmpty(uninstallKey)) return "沒有指定暫存的開始功能表位置與登錄路徑";
+            if (!uninstallKey.StartsWith(TestKeyPrefix, StringComparison.OrdinalIgnoreCase) || uninstallKey.Length <= TestKeyPrefix.Length)
+                return "指定的登錄路徑不在 " + TestKeyPrefix + "… 底下";
+            string sm;
+            try { sm = Path.GetFullPath(startMenuDir).TrimEnd('\\') + "\\"; } catch { return "指定的開始功能表位置看不懂"; }
+            Environment.SpecialFolder[] real = { Environment.SpecialFolder.Programs, Environment.SpecialFolder.CommonPrograms, Environment.SpecialFolder.StartMenu, Environment.SpecialFolder.CommonStartMenu };
+            foreach (Environment.SpecialFolder f in real)
+            {
+                string r = Environment.GetFolderPath(f);
+                if (string.IsNullOrEmpty(r)) continue;
+                r = r.TrimEnd('\\') + "\\";
+                if (sm.StartsWith(r, StringComparison.OrdinalIgnoreCase)) return "指定的開始功能表位置是真的開始功能表";
+            }
+            return null;
+        }
+
+        // committed 收尾：執行確定成功那一版的 versions\<dir>\register.ps1（plans/imt-lite-startmenu-register.md 包 2）。
+        // 隱藏視窗、帶 -ParentPid＝這個圖示的行程編號（圖示被關掉後它不再改任何東西）；上限 RegisterTimeoutMs，逾時結束它（只結束本體，見 KillAndWait）並等它
+        // 確實結束才返回（Finalize 返回之後才放更新鎖：登記的行程不會和之後的移除或下一次更新同時跑）。失敗只記紀錄，交易照樣算成功
+        static void RunRegister(UpdateHost h, string app, VersionRef v)
+        {
+            Action<string> log = delegate(string m) { if (h.Log != null) { try { h.Log(m); } catch { } } };
+            if (v == null || !UpdateLogic.IsSafeDirName(v.Dir) || !UpdateLogic.IsVersion(v.Version))
+            {
+                log("新版的版本資料不完整，沒有同步開始功能表與 Windows 的登記");
+                return;
+            }
+            string script = Path.Combine(Path.Combine(Path.Combine(app, "versions"), v.Dir), "register.ps1");
+            if (!File.Exists(script)) { log("找不到 " + script + "，沒有同步開始功能表與 Windows 的登記"); return; }
+            string sm = h.RegisterStartMenuDir, key = h.RegisterUninstallKey;
+            if (h.TestMode)
+            {
+                string why = TestTargetProblem(sm, key);
+                if (why != null) { log("測試模式：" + why + "，不執行 register.ps1（不碰真的開始功能表與登錄）"); return; }
+            }
+            int me = Process.GetCurrentProcess().Id;
+            ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell\\v1.0\\powershell.exe"),
+                RegisterArguments(script, app, v, me, sm, key));
+            psi.WorkingDirectory = Environment.SystemDirectory;   // 不放在 app\ 裡（不佔著要刪的資料夾）
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.WindowStyle = ProcessWindowStyle.Hidden;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            Encoding enc = ConsoleEncoding();
+            psi.StandardOutputEncoding = enc;
+            psi.StandardErrorEncoding = enc;
+            Supervisor.DropTestEnvFor(psi);
+            StringBuilder sb = new StringBuilder();
+            int open = 2;
+            using (ManualResetEvent eof = new ManualResetEvent(false))
+            using (Process p = new Process())
+            {
+                DataReceivedEventHandler onData = delegate(object s, DataReceivedEventArgs e)
+                {
+                    lock (sb)
+                    {
+                        if (e.Data == null) { if (--open == 0) { try { eof.Set(); } catch { } } return; }
+                        if (sb.Length < 8000 && e.Data.Trim().Length > 0) sb.Append(e.Data.Trim()).Append(' ');
+                    }
+                };
+                p.StartInfo = psi;
+                p.OutputDataReceived += onData;
+                p.ErrorDataReceived += onData;
+                p.Start();
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                if (!p.WaitForExit(h.RegisterTimeoutMs))
+                {
+                    int pid = -1;
+                    try { pid = p.Id; } catch { }
+                    bool gone = KillAndWait(p);
+                    log("同步開始功能表與 Windows 的登記：register.ps1 超過 " + Seconds(h.RegisterTimeoutMs) + " 秒沒有結束，"
+                        + (gone ? "已結束它" : "結束它之後仍然沒有結束（行程 " + pid + "）")
+                        + "；可能只做了一部分，下次更新成功時會再做一次");
+                    return;
+                }
+                eof.WaitOne(2000);   // 讓非同步讀取讀完（不用沒有上限的 WaitForExit()：萬一有別的行程拿著輸出會等不完）
+                int code = p.ExitCode;
+                string outText;
+                lock (sb) { outText = sb.ToString().Trim(); }
+                if (outText.Length > 600) outText = "…" + outText.Substring(outText.Length - 600);
+                if (code == 0) log("已同步開始功能表、固定移除入口與 Windows 的登記（" + v.Version + "）");
+                else log("同步開始功能表與 Windows 的登記沒有全部完成（register.ps1 結束代碼 " + code + "）" + (outText.Length > 0 ? "：" + outText : ""));
+            }
+        }
+
+        static int Seconds(int ms) { return Math.Max(1, (ms + 500) / 1000); }
+
+        // powershell.exe 的輸出被導向時用新主控台的字碼頁（系統的 OEM 字碼頁）寫出。要問系統（GetOEMCP）：
+        // 「Unicode UTF-8 全球語言支援」打開時是 65001，CultureInfo 的 OEMCodePage 只是那個語系名義上的字碼頁（例如 932），會解成亂碼
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern uint GetOEMCP();
+
+        static Encoding ConsoleEncoding()
+        {
+            try { return Encoding.GetEncoding((int)GetOEMCP()); }
+            catch { return Encoding.Default; }
+        }
+
+        // 逾時：只結束 register.ps1 那個 powershell 本體——用啟動它的 Process 物件 Kill()（握有控制代碼，不會認錯對象），
+        // 再等它確實結束（回 false＝30 秒內等不到）。register.ps1 自己不啟動任何子行程（捷徑用同一個行程裡的 WScript.Shell、
+        // 登錄與檔案都是 PowerShell 本身做），所以不處理後代。不用 taskkill /T：它只憑父行程編號認後代，編號被重用時會結束
+        // 無關的行程，自動測試也測不出來（docs/knowledge/pitfalls/windows-taskkill-tree.md）
+        static bool KillAndWait(Process p)
+        {
+            try { p.Kill(); } catch { }
+            try { return p.WaitForExit(30000); } catch { return true; }
         }
 
         // node server.js --check-config（plans/imt-lite-dist-stage3.md 3a）：0＝讀得進去、1＝讀不進去、2＝找不到設定檔；跑不起來或 30 秒沒結束 → -1
@@ -1790,10 +1943,15 @@ namespace ImtTray
             catch (Exception e) { Log("清舊版出錯：" + e.Message); }
         }
 
-        // 收尾：committed → 清舊版；rolledback → 清掉失敗的新版；最後刪紀錄
+        // 收尾：committed → 清舊版、同步開始功能表與 Windows 的登記；rolledback → 清掉失敗的新版；最後刪紀錄
+        // （committed 寫完、收尾之前被關掉：下次開啟時 Resume 看到 committed 會再走這裡，同步跟著補做；register.ps1 可以重複執行）
         void Finalize(UpdateTxn t)
         {
-            if (t.Phase == UpdateTxn.Committed) Prune(t.To.Dir, t.From.Dir);
+            if (t.Phase == UpdateTxn.Committed)
+            {
+                Prune(t.To.Dir, t.From.Dir);
+                SyncRegistration(t.To);
+            }
             else
             {
                 VersionRef cur = CurrentStore.Read(p.Current);
@@ -1801,6 +1959,15 @@ namespace ImtTray
                 CleanLeftovers();
             }
             TryDeleteFile(p.Txn);
+        }
+
+        // 同步登記（UpdateHost.SyncRegistration）：出錯只記一行，不影響交易結果
+        void SyncRegistration(VersionRef v)
+        {
+            if (h.SyncRegistration == null) return;
+            try { h.SyncRegistration(v); }
+            catch (SimulatedCrash) { throw; }
+            catch (Exception e) { Log("同步開始功能表與 Windows 的登記出錯（更新照樣算成功）：" + e.Message); }
         }
 
         // 還沒開始切換的 staged：丟掉（刪新版資料夾與紀錄）
