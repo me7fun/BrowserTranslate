@@ -36,6 +36,7 @@ function makeDom() {
     constructor() { this.props = {}; this.prio = {}; }
     setProperty(k, v, p) { this.props[k] = String(v); this.prio[k] = p || ''; }
     getPropertyValue(k) { return this.props[k] || ''; }
+    removeProperty(k) { delete this.props[k]; delete this.prio[k]; }
   }
   class El {
     constructor(tag) {
@@ -99,7 +100,10 @@ function makeDom() {
     }
     addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
     removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn); }
-    dispatch(type) { for (const fn of [...(this.listeners[type] || [])]) fn({ type, target: this }); }
+    // init 合併進事件物件（字幕可拖曳：button、detail、composedPath 等）
+    dispatch(type, init = {}) { for (const fn of [...(this.listeners[type] || [])]) fn({ type, target: this, ...init }); }
+    setPointerCapture(id) { (this.captures = this.captures || []).push(['set', id]); }
+    releasePointerCapture(id) { (this.captures = this.captures || []).push(['release', id]); }
     getBoundingClientRect() { return { ...this.rect, right: this.rect.left + this.rect.width, bottom: this.rect.top + this.rect.height }; }
     matches(compound) {
       const m = compound.match(/^([a-z0-9]+)?(?:#([\w-]+))?((?:\.[\w-]+)*)(?:\[([\w-]+)="([^"]*)"\])?$/i);
@@ -339,7 +343,12 @@ function makeEnv({
   const throws = (op, k) => gmThrow[op] === true || (Array.isArray(gmThrow[op]) && gmThrow[op].includes(k));
   win.top = win;
   win.self = win;
-  win.addEventListener = (type, fn) => { (win.listeners[type] = win.listeners[type] || []).push(fn); };
+  // capture：記下哪些監聽是捕獲階段（字幕可拖曳的監聽要在 window 捕獲階段）
+  win.capture = new Map();
+  win.addEventListener = (type, fn, opts) => {
+    (win.listeners[type] = win.listeners[type] || []).push(fn);
+    win.capture.set(fn, opts === true || !!(opts && opts.capture));
+  };
   win.removeEventListener = (type, fn) => { win.listeners[type] = (win.listeners[type] || []).filter((f) => f !== fn); };
   win.open = (...a) => { win.opened.push(a); return null; };
   win.prompt = () => win.promptAnswer;
@@ -4695,4 +4704,378 @@ test('懸浮球：播放器開著時字幕模組被收掉（teardown）→ 補�
   assert.equal(display(closed.env), 'block');
   await crashPlayerClass(closed.env, closed.player);
   assert.equal(display(closed.env), 'block');
+});
+
+// ---------------------------------------------------------------------------
+// 字幕可拖曳：Prime Video（plans/imt-lite-subtitle-drag.md 包 3、修訂 1 的 R1–R4）
+// 播放器 1600×900、影片 1440×1080 → 字幕層（畫面）left 200、1200×900；可停留範圍＝容器（字幕層座標 -200～1400）
+// ---------------------------------------------------------------------------
+
+const PV_KEY = 'pv|www.primevideo.com';
+const PV_DRAG_TYPES = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture', 'mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'wheel'];
+// 指標／滑鼠事件：照註冊順序送給 window 的監聽，stopImmediatePropagation 之後的收不到；回傳事件物件
+function pvPtr(env, type, init = {}) {
+  const { path = [], ...rest } = init;
+  const ev = { type, isTrusted: true, button: 0, isPrimary: true, pointerType: 'mouse', pointerId: 1, clientX: 0, clientY: 0, detail: 1,
+    target: path[0] || env.dom.body, prevented: false, stopped: false,
+    composedPath() { return path.slice(); }, preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }, stopPropagation() {},
+    ...rest };
+  for (const fn of [...(env.win.listeners[type] || [])]) {
+    fn(ev);
+    if (ev.stopped) break;
+  }
+  return ev;
+}
+function pvSpy(env) {
+  const got = [];
+  for (const t of PV_DRAG_TYPES) env.win.addEventListener(t, () => got.push(t), true);
+  return got;
+}
+// 設定讀到、播放器開著在播（video：影片尺寸）、字幕框 400×60、原生字幕節點在（不判定關閉）；攔到字幕、翻好，播到 c1
+async function pvShown(env, secret, { patch, video: vsize, box = { left: 400, top: 790, width: 400, height: 60 }, hit } = {}) {
+  reply(env.requests[0], 200, SETTINGS(secret, patch));
+  const parts = buildPlayer(env);
+  if (vsize) Object.assign(parts.video, { videoWidth: vsize[0], videoHeight: vsize[1] });
+  env.clock.runTimers(300);
+  if (hit) env.dom.document.elementFromPoint = hit;
+  parts.player.classList.add('dv-player-fullscreen');
+  await settle(env);
+  layerOf(env).stack.rect = box;
+  parts.video.paused = false;
+  parts.video.dispatch('play');
+  await settle(env);
+  nativeNode(env, parts.player);
+  await (await env.win.fetch('https://pv-cdn.net/a/b.ttml2')).text();
+  await settle(env);
+  const tr = env.requests.find((r) => r.path === '/translate/subtitles');
+  reply(tr, 200, { cues: [{ id: 'c1', text: '（測試）你好' }, { id: 'c2', text: '第二行' }] }, 'X-Cache: MISS\r\n');
+  await settle(env);
+  parts.video.currentTime = 3.5;
+  parts.video.dispatch('timeupdate');
+  await settle(env);
+  return parts;
+}
+function pvEnv(secret, extra = {}) {
+  return makeEnv({ href: 'https://www.primevideo.com/detail/xyz', pageFetch: async () => new Response(SAMPLE, { status: 200 }),
+    gmStore: { serverOrigin: 'http://127.0.0.1:9123', token: secret, uiLang: 'en', ...extra } });
+}
+function pvCuePath(env) {
+  const L = layerOf(env);
+  const cue = L.stack.children[0];
+  const line = cue.children[0];
+  return [line.children[0], line, cue, L.stack, L.stack.parentNode, L.root, L.host, L.host.parentNode, L.host.parentNode.parentNode, env.dom.body, env.dom.html, env.dom.document, env.win];
+}
+function pvVideoPath(env, video) {
+  return [video, video.parentNode, video.parentNode.parentNode, env.dom.body, env.dom.html, env.dom.document, env.win];
+}
+const pvStyle = (env) => { const s = layerOf(env).stack.style; return { left: s.left, bottom: s.bottom, transform: s.transform, width: s.width, maxWidth: s.maxWidth, right: s.right }; };
+const pvStored = (env) => readSubPosOf(env.gmStore.subPos, PV_KEY);
+function readSubPosOf(raw, key) {
+  try { const o = JSON.parse(raw); const e = o && o.v === 1 && o.sites && Object.prototype.hasOwnProperty.call(o.sites, key) ? o.sites[key] : null; return e ? { x: e.x, b: e.b } : null; } catch (_) { return null; }
+}
+const pvSaved = (x, b) => JSON.stringify({ v: 1, sites: { [PV_KEY]: { x, b, at: 1 } } });
+const pvOps = (env) => env.by('layer').map((d) => d.data).filter((d) => /^pos-/.test(d.action));
+function pvDrag(env, from, to, id = 1) {
+  pvPtr(env, 'pointerdown', { clientX: from[0], clientY: from[1], pointerId: id, path: pvCuePath(env) });
+  pvPtr(env, 'pointermove', { clientX: to[0], clientY: to[1], pointerId: id });
+  pvPtr(env, 'pointerup', { clientX: to[0], clientY: to[1], pointerId: id });
+  return pvPtr(env, 'click', { path: pvCuePath(env).slice(6) });
+}
+
+test('Prime Video 字幕可拖曳：沒有儲存值時字幕位置和以前一樣（底邊照設定、沒有 left／transform／width）、宿主不收滑鼠；只有字幕框收滑鼠', async () => {
+  const secret = 'a1'.repeat(32);
+  const env = pvEnv(secret);
+  await pvShown(env, secret);
+  const L = layerOf(env);
+  assert.ok(L.stack.classList.contains('on'), '前提：字幕顯示中');
+  assert.deepEqual(pvStyle(env), { left: undefined, bottom: '90px', transform: undefined, width: undefined, maxWidth: undefined, right: undefined });
+  assert.equal(L.host.style.props['pointer-events'], 'none');
+  const css = L.root.children.filter((c) => c.tagName === 'STYLE').map((s) => s.textContent).join('\n');
+  assert.ok(css.includes('.cue{pointer-events:auto;cursor:grab;user-select:none;-webkit-user-select:none;}'));
+  assert.deepEqual(env.by('teardown'), []);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('Prime Video 字幕可拖曳 1／2：路徑有宿主＋.cue 才起拖（只有提示不算，提示照樣能點掉）；拖完放開存 pv|www.primevideo.com；播放器收不到按下／移動／放開／click／dblclick', async () => {
+  const secret = 'a2'.repeat(32);
+  const env = pvEnv(secret);
+  await pvShown(env, secret);
+  const L = layerOf(env);
+  // 提示（Alt＋逗號的微調提示，可點掉）：按在提示上不起拖、點一下照樣關掉、連按兩下也不吞
+  pressKey(env, '<');
+  const toast = L.toasts.children[0];
+  assert.ok(toast, '前提：有提示');
+  const toastPath = [toast, L.toasts, L.stack.parentNode, L.root, L.host, L.host.parentNode, env.dom.body, env.dom.html];
+  for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick']) {
+    const ev = pvPtr(env, t, { path: toastPath });
+    assert.ok(!ev.prevented && !ev.stopped, `提示上的 ${t} 不攔`);
+  }
+  toast.dispatch('click');
+  assert.equal(toast.parentNode, null, '提示照樣點掉');
+  const got = pvSpy(env);
+  const down = pvPtr(env, 'pointerdown', { clientX: 600, clientY: 800, path: pvCuePath(env) });
+  assert.ok(down.prevented && down.stopped);
+  assert.deepEqual(L.host.captures, [['set', 1]]);
+  pvPtr(env, 'pointermove', { clientX: 603, clientY: 804 });
+  assert.equal(pvStyle(env).left, undefined, '5px 內不動');
+  pvPtr(env, 'pointermove', { clientX: 400, clientY: 500 });
+  assert.deepEqual(pvStyle(env), { left: '400px', bottom: '390px', transform: 'translateX(-50%)', width: 'max-content', maxWidth: '92%', right: 'auto' });
+  assert.equal(L.host.style.props.cursor, 'grabbing');
+  pvPtr(env, 'pointerup', { clientX: 400, clientY: 500 });
+  assert.equal(L.host.style.props.cursor, undefined);
+  assert.deepEqual(pvStored(env), { x: 0.375, b: 0.4333 }, '比例相對容器：(400＋200)／1600、390／900');
+  const click = pvPtr(env, 'click', { path: pvCuePath(env).slice(6) });
+  assert.ok(click.prevented && click.stopped);
+  pvDrag(env, [400, 500], [500, 450]);
+  const dbl = pvPtr(env, 'dblclick', { path: pvCuePath(env) });
+  assert.ok(dbl.prevented && dbl.stopped, '兩次都是拖曳的 click 都吞了：dblclick 也不給播放器');
+  assert.deepEqual(got, []);
+  assert.deepEqual(pvOps(env).map((d) => d.action), ['pos-moved', 'pos-moved']);
+  assert.deepEqual(pvOps(env)[0], { action: 'pos-moved', x: 0.375, b: 0.4333 });
+  assert.deepEqual(env.by('teardown'), []);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('Prime Video 字幕可拖曳 3：有自訂位置時設定頁的「離底部的距離」不影響；連按兩下 → 回到設定算的位置、紀錄刪掉、播放器收不到', async () => {
+  const secret = 'a3'.repeat(32);
+  const env = pvEnv(secret, { subPos: pvSaved(0.375, 0.4333) });
+  await pvShown(env, secret, { patch: { subtitles: { bottomPercent: 25 } } });
+  assert.deepEqual(pvStyle(env), { left: '400px', bottom: '390px', transform: 'translateX(-50%)', width: 'max-content', maxWidth: '92%', right: 'auto' });
+  const got = pvSpy(env);
+  for (let i = 0; i < 2; i++) {
+    pvPtr(env, 'pointerdown', { clientX: 400, clientY: 500, path: pvCuePath(env) });
+    pvPtr(env, 'pointerup', { clientX: 400, clientY: 500 });
+    assert.ok(pvPtr(env, 'click', { path: pvCuePath(env) }).stopped);
+  }
+  const dbl = pvPtr(env, 'dblclick', { path: pvCuePath(env) });
+  assert.ok(dbl.prevented && dbl.stopped);
+  assert.deepEqual(got, []);
+  assert.deepEqual(pvStyle(env), { left: '', bottom: '225px', transform: '', width: '', maxWidth: '', right: '' }, '回到 900×25%');
+  assert.equal(pvStored(env), null);
+  assert.deepEqual(pvOps(env).filter((d) => d.action === 'pos-reset'), [{ action: 'pos-reset' }]);
+});
+
+test('Prime Video 字幕可拖曳 4：有自訂位置時控制列出現 → 抬到把手上方、收起 → 回到自訂位置；拖曳中控制列出現不抬', async () => {
+  const secret = 'a4'.repeat(32);
+  const env = pvEnv(secret, { subPos: pvSaved(0.375, 0.05) });
+  const { player } = await pvShown(env, secret);
+  assert.equal(pvStyle(env).bottom, '45px');
+  const title = env.dom.document.createElement('div');
+  title.className = 'atvwebplayersdk-title-text';
+  const handle = env.dom.document.createElement('div');
+  handle.className = 'atvwebplayersdk-progress-bar-handle';
+  handle.rect = { left: 300, top: 800, width: 12, height: 12 };
+  player.appendChild(title);
+  player.appendChild(handle);
+  await settle(env);
+  assert.equal(pvStyle(env).bottom, '124px', '900－800＋24');
+  assert.equal(pvStyle(env).left, '400px');
+  title.remove();
+  await settle(env);
+  assert.equal(pvStyle(env).bottom, '45px', '控制列收起：回到使用者放的位置');
+  player.appendChild(title);
+  await settle(env);
+  assert.equal(pvStyle(env).bottom, '124px');
+  // 拖曳中：從畫面上的位置（已抬升）起算，不套抬升
+  pvPtr(env, 'pointerdown', { clientX: 600, clientY: 776, path: pvCuePath(env) });
+  pvPtr(env, 'pointermove', { clientX: 600, clientY: 786 });
+  assert.equal(pvStyle(env).bottom, '114px');
+  title.remove();
+  await settle(env);
+  player.appendChild(title);
+  await settle(env);
+  assert.equal(pvStyle(env).bottom, '114px', '拖曳中重算版面也不跳');
+  pvPtr(env, 'pointerup', { clientX: 600, clientY: 786 });
+  assert.deepEqual(pvStored(env), { x: 0.375, b: 0.1267 });
+  assert.equal(pvStyle(env).bottom, '124px', '放開時控制列還在：暫時抬到控制列上方（和預設位置一樣）');
+  title.remove();
+  await settle(env);
+  assert.equal(pvStyle(env).bottom, '114px');
+});
+
+test('Prime Video 字幕可拖曳 5／D2／R3：上下黑邊可以拖進去（底邊為負、不出容器）；左右黑邊拖到最左，存的比例在 0–1、重新整理後位置還在', async () => {
+  const secret = 'a5'.repeat(32);
+  // 寬螢幕片（2400×1000）：畫面 1600×666.7、上下黑邊各 116.7
+  const env = pvEnv(secret);
+  await pvShown(env, secret, { video: [2400, 1000] });
+  const L = layerOf(env);
+  assert.equal(L.host.style.props.top, '116.7px');
+  pvPtr(env, 'pointerdown', { clientX: 800, clientY: 750, path: pvCuePath(env) });
+  pvPtr(env, 'pointermove', { clientX: 800, clientY: 1400 });
+  assert.equal(pvStyle(env).bottom, '-112.6px', '拖進下方黑邊：離容器底 4px');
+  pvPtr(env, 'pointerup', { clientX: 800, clientY: 1400 });
+  const s1 = pvStored(env);
+  assert.ok(s1.b >= 0 && s1.b < 0.01, JSON.stringify(s1));
+  // 一般 4:3 片（1440×1080）：左右黑邊各 200
+  const side = pvEnv(secret);
+  await pvShown(side, secret);
+  pvPtr(side, 'pointerdown', { clientX: 800, clientY: 800, path: pvCuePath(side) });
+  pvPtr(side, 'pointermove', { clientX: -2000, clientY: 800 });
+  assert.equal(pvStyle(side).left, '4px', '拖進左邊黑邊：中心＝-200＋200＋4');
+  pvPtr(side, 'pointerup', { clientX: -2000, clientY: 800 });
+  assert.deepEqual(pvStored(side), { x: 0.1275, b: 0.1 });
+  const again = pvEnv(secret, { subPos: side.gmStore.subPos });
+  await pvShown(again, secret);
+  assert.deepEqual([pvStyle(again).left, pvStyle(again).bottom], ['4px', '90px'], '重新整理：位置還在（比例沒有被讀取拒收）');
+});
+
+test('Prime Video 字幕可拖曳 6：拖曳中字幕換句（renderNow 重建）、版面重算（refresh）→ 不跳回；放開存拖曳的位置', async () => {
+  const secret = 'a6'.repeat(32);
+  const env = pvEnv(secret);
+  const { video } = await pvShown(env, secret);
+  pvPtr(env, 'pointerdown', { clientX: 600, clientY: 800, path: pvCuePath(env) });
+  pvPtr(env, 'pointermove', { clientX: 700, clientY: 400 });
+  const during = pvStyle(env);
+  assert.deepEqual([during.left, during.bottom], ['700px', '490px']);
+  const before = env.by('render').length;
+  video.currentTime = 6.5;
+  video.dispatch('timeupdate');
+  await settle(env);
+  for (const fn of [...(env.win.listeners.resize || [])]) fn({ type: 'resize' });
+  await settle(env);
+  assert.ok(env.by('render').length > before, '前提：字幕換句了');
+  assert.deepEqual(pvStyle(env), during);
+  pvPtr(env, 'pointerup', { clientX: 700, clientY: 400 });
+  assert.deepEqual(pvStored(env), { x: 0.5625, b: 0.5444 });
+});
+
+test('Prime Video 字幕可拖曳 7：拖曳的事件處理丟例外 → 控制器停用、layer pos-error，Prime Video 字幕沒有收尾', async () => {
+  const secret = 'a7'.repeat(32);
+  const env = pvEnv(secret);
+  const { surface, video } = await pvShown(env, secret);
+  const real = surface.getBoundingClientRect;
+  surface.getBoundingClientRect = () => { throw new Error('boom'); };
+  const down = pvPtr(env, 'pointerdown', { path: pvCuePath(env) });
+  surface.getBoundingClientRect = real;
+  assert.ok(!down.stopped);
+  assert.deepEqual(pvOps(env).filter((d) => d.action === 'pos-error'), [{ action: 'pos-error', where: 'pointerdown', message: 'boom' }]);
+  assert.deepEqual(env.by('teardown'), [], '沒有收尾');
+  assert.ok(layerOf(env), '字幕層還在');
+  video.currentTime = 6.5;
+  video.dispatch('timeupdate');
+  await settle(env);
+  assert.deepEqual(env.by('render').pop().data.ids, ['c2'], '字幕照常');
+  const got = pvSpy(env);
+  for (const t of ['pointerdown', 'pointermove', 'pointerup', 'click', 'dblclick']) assert.ok(!pvPtr(env, t, { path: pvCuePath(env), clientX: 100 }).stopped, t);
+  assert.deepEqual(got, ['pointerdown', 'pointermove', 'pointerup', 'click', 'dblclick']);
+});
+
+test('Prime Video 字幕可拖曳 8：拖曳的監聽在 window 捕獲階段；收尾（teardown）後全部拿掉；拖曳中字幕層被拿掉 → 取消、不寫入', async () => {
+  const secret = 'a8'.repeat(32);
+  const env = pvEnv(secret);
+  const { video } = await pvShown(env, secret);
+  const types = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture', 'mousedown', 'mouseup', 'click', 'dblclick'];
+  const count = () => Object.fromEntries([...types, 'blur'].map((t) => [t, (env.win.listeners[t] || []).length]));
+  const before = count();
+  for (const t of types) assert.ok((env.win.listeners[t] || []).some((fn) => env.win.capture.get(fn) === true), `${t} 有捕獲階段的監聽`);
+  // 拖曳中播放器關掉（字幕層拿掉）
+  pvPtr(env, 'pointerdown', { clientX: 600, clientY: 800, path: pvCuePath(env) });
+  pvPtr(env, 'pointermove', { clientX: 700, clientY: 400 });
+  const host = layerOf(env).host;
+  const player = host.parentNode.parentNode;
+  player.classList.remove('dv-player-fullscreen');
+  await settle(env);
+  assert.equal(layerOf(env), null);
+  assert.equal(env.gmStore.subPos, undefined, '沒有寫入');
+  assert.deepEqual(host.captures, [['set', 1], ['release', 1]]);
+  assert.equal(host.style.props.cursor, undefined);
+  assert.deepEqual(pvOps(env).filter((d) => d.action === 'pos-cancel'), [{ action: 'pos-cancel', why: 'player-closed' }]);
+  assert.ok(!pvPtr(env, 'pointerup', {}).stopped);
+  // 收尾
+  player.classList.add('dv-player-fullscreen');
+  await settle(env);
+  Object.defineProperty(video, 'currentTime', { get() { throw new Error('boom'); }, configurable: true });
+  video.dispatch('timeupdate');
+  await settle(env);
+  assert.equal(env.by('teardown')[0].data.reason, 'error');
+  const after = count();
+  for (const t of types) assert.equal(after[t], before[t] - 1, `${t} 拿掉一個`);
+  assert.equal(after.blur, before.blur - 2, 'blur：拖曳控制器的與微調鍵原本的各拿掉一個');
+});
+
+test('Prime Video 字幕可拖曳 9：命中檢查——字幕第一次顯示時看字幕框中心點最上面是不是宿主（ours／other），每次掛上字幕層只記一次', async () => {
+  const secret = 'a9'.repeat(32);
+  const env = pvEnv(secret);
+  let calls = 0;
+  const { video } = await pvShown(env, secret, { hit: () => { calls++; return layerOf(env).host; } });
+  video.currentTime = 6.5;
+  video.dispatch('timeupdate');
+  await settle(env);
+  assert.deepEqual(pvOps(env).filter((d) => d.action === 'pos-hit'), [{ action: 'pos-hit', top: 'ours' }]);
+  assert.equal(calls, 1);
+  const other = pvEnv(secret);
+  await pvShown(other, secret, { hit: () => null });
+  assert.deepEqual(pvOps(other).filter((d) => d.action === 'pos-hit'), [{ action: 'pos-hit', top: 'other' }]);
+});
+
+test('Prime Video 字幕可拖曳 R1：renderNow／refresh 時量測丟例外 → 字幕照樣顯示在預設位置、之後照常更新、沒有收尾、pos-error（只有階段名）；同一次掛載不再套用儲存的位置', async () => {
+  const secret = 'b1'.repeat(32);
+  // render：字幕第一次顯示、量字幕框就丟例外
+  const env = pvEnv(secret, { subPos: pvSaved(0.375, 0.4333) });
+  reply(env.requests[0], 200, SETTINGS(secret));
+  const parts = buildPlayer(env);
+  env.clock.runTimers(300);
+  parts.player.classList.add('dv-player-fullscreen');
+  await settle(env);
+  layerOf(env).stack.getBoundingClientRect = () => { throw new Error('measure'); };
+  parts.video.paused = false;
+  parts.video.dispatch('play');
+  nativeNode(env, parts.player);
+  await (await env.win.fetch('https://pv-cdn.net/a/b.ttml2')).text();
+  await settle(env);
+  reply(env.requests.find((r) => r.path === '/translate/subtitles'), 200, { cues: [{ id: 'c1', text: '甲' }, { id: 'c2', text: '乙' }] });
+  parts.video.currentTime = 3.5;
+  parts.video.dispatch('timeupdate');
+  await settle(env);
+  assert.ok(layerOf(env).stack.classList.contains('on'), '字幕照樣顯示');
+  assert.deepEqual(pvOps(env).filter((d) => d.action === 'pos-error'), [{ action: 'pos-error', where: 'render' }]);
+  assert.equal(pvStyle(env).bottom, '90px');
+  assert.ok(!pvStyle(env).left && !pvStyle(env).transform, '退回預設位置');
+  assert.deepEqual(env.by('teardown'), []);
+  delete layerOf(env).stack.getBoundingClientRect;
+  layerOf(env).stack.rect = { left: 400, top: 790, width: 400, height: 60 };
+  parts.video.currentTime = 6.5;
+  parts.video.dispatch('timeupdate');
+  await settle(env);
+  assert.deepEqual(env.by('render').pop().data.ids, ['c2'], '之後照常更新');
+  assert.ok(!pvStyle(env).left, '同一次掛載不再套用儲存的位置');
+  assert.ok(!pvPtr(env, 'pointerdown', { path: pvCuePath(env) }).stopped, '這次掛載不能拖');
+  pvPtr(env, 'pointerup', {});
+  // refresh：已經套用了儲存的位置，之後量測丟例外、版面重算（視窗縮放）
+  const env2 = pvEnv(secret, { subPos: pvSaved(0.375, 0.4333) });
+  await pvShown(env2, secret);
+  assert.equal(pvStyle(env2).left, '400px');
+  layerOf(env2).stack.getBoundingClientRect = () => { throw new Error('measure'); };
+  for (const fn of [...(env2.win.listeners.resize || [])]) fn({ type: 'resize' });
+  await settle(env2);
+  assert.deepEqual(pvOps(env2).filter((d) => d.action === 'pos-error'), [{ action: 'pos-error', where: 'refresh' }]);
+  assert.deepEqual([pvStyle(env2).left, pvStyle(env2).bottom], ['', '90px']);
+  assert.deepEqual(env2.by('teardown'), []);
+  assert.deepEqual(env2.by('error'), []);
+});
+
+test('Prime Video 字幕可拖曳 R2／R4：右鍵、中鍵、觸控、筆、不受信任的按壓不攔；拖曳中 pointercancel → 回原位、不寫入、下一次點影片照常給播放器', async () => {
+  const secret = 'b2'.repeat(32);
+  const env = pvEnv(secret, { subPos: pvSaved(0.375, 0.4333) });
+  const { video } = await pvShown(env, secret);
+  const got = pvSpy(env);
+  for (const init of [{ button: 2 }, { button: 1 }, { pointerType: 'touch' }, { pointerType: 'pen' }, { isTrusted: false }]) {
+    for (const t of ['pointerdown', 'mousedown', 'pointermove', 'pointerup', 'mouseup', 'contextmenu']) {
+      const ev = pvPtr(env, t, { ...init, clientX: 100, clientY: 100, path: pvCuePath(env) });
+      assert.ok(!ev.prevented && !ev.stopped, `${JSON.stringify(init)} ${t}`);
+    }
+  }
+  assert.equal(got.length, 30);
+  assert.equal(pvStyle(env).left, '400px', '位置不變');
+  const before = pvStyle(env);
+  const raw = env.gmStore.subPos;
+  pvPtr(env, 'pointerdown', { clientX: 400, clientY: 500, path: pvCuePath(env) });
+  pvPtr(env, 'pointermove', { clientX: 100, clientY: 100 });
+  pvPtr(env, 'pointercancel', {});
+  assert.deepEqual(pvStyle(env), before);
+  assert.equal(env.gmStore.subPos, raw);
+  got.length = 0;
+  assert.ok(!pvPtr(env, 'pointerdown', { path: pvVideoPath(env, video) }).stopped);
+  assert.ok(!pvPtr(env, 'click', { path: pvVideoPath(env, video) }).stopped);
+  assert.deepEqual(got, ['pointerdown', 'click']);
 });

@@ -7022,10 +7022,11 @@ function createSubDrag(o) {
   // 第一次顯示字幕時看字幕框中心點最上面的是不是我們的宿主（Prime Video 的播放器可能另有透明層蓋著）；只記列舉值
   function checkHit() {
     if (hitDone || !o.shown()) return;
-    hitDone = true;
     const h = o.host();
     const cue = o.firstCue();
-    if (!h || !cue || typeof o.doc.elementFromPoint !== 'function') return;
+    if (!h || !cue) return;   // 顯示中但這一刻沒有字幕框（Prime Video 兩句之間）：等有字幕框再看
+    hitDone = true;
+    if (typeof o.doc.elementFromPoint !== 'function') return;
     const r = cue.getBoundingClientRect();
     const top = o.doc.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
     report('hit', { top: top === h ? 'ours' : 'other' });
@@ -7273,6 +7274,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   let stackShown = false;
   let hideStyleEl = null;
   let layout = null;
+  let liftNow = null;              // 控制列出現時字幕底邊至少要到的像素（controlsLiftPx）；沒出現是 null。拖過的位置用
   let rafId = null;
   let frameCheckId = null;
   let healthTimer = null;
@@ -8424,6 +8426,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     shadow.appendChild(root);
     container.appendChild(h);
     host = h;
+    subDrag.attach(shadow);   // 字幕框（只有它）收滑鼠；讀這個網站存的位置
     stackEl = stack;
     toastsEl = toasts;
     statusEl = status;
@@ -8435,6 +8438,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   }
 
   function unmountHost(reason) {
+    if (host) subDrag.detach(reason);   // 拖曳中字幕層被拿掉：當成取消、不寫入
     setHideStyle(false, reason);
     hideOffsetHint();
     const h = host;
@@ -8468,7 +8472,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   }
 
   function updateLayout() {
-    if (!host || !video || !player) { layout = null; return; }
+    if (!host || !video || !player) { layout = null; liftNow = null; return; }
     const container = host.parentNode;
     const cb = container.getBoundingClientRect();
     const vb = video.getBoundingClientRect();
@@ -8484,13 +8488,15 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       }
     }
     const v = view || settingsView(null);
-    const bottom = stackBottomPx({
+    const lay = {
       pictureH: r.height,
       bottomPercent: v.bottomPercent,
       controlsVisible: controls,
       pictureBottomY: cBox.top + r.top + r.height,
       handleTopY,
-    });
+    };
+    const bottom = stackBottomPx(lay);
+    liftNow = controls ? controlsLiftPx(lay) : null;   // 拖過的位置也要避開控制列（不放進 layout 的鍵：沒拖過時行為不變）
     const next = {
       left: round1(r.left),
       top: round1(r.top),
@@ -8805,6 +8811,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       blocks.push(box);
     }
     stackEl.replaceChildren(...blocks);
+    subDrag.apply('render');   // 內容換了框的大小就變：重新量、重新夾限（沒拖過時不動）
     diag('render', {
       gen: S.gen,
       ids: active.map((c) => c.id),
@@ -8964,6 +8971,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     renderNow();
     updateStatus();
     flushIssueToast();
+    subDrag.apply('refresh');   // 拖過的位置照版面重算（字幕層大小、控制列）；沒拖過時不動
   }
 
   // ---- 8) 選單動作（由 registerMenu 呼叫）----
@@ -9051,7 +9059,9 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       () => { if (playerClassObs) playerClassObs.disconnect(); playerClassObs = null; },
       () => { if (playerTreeObs) playerTreeObs.disconnect(); playerTreeObs = null; },
       () => { if (docObs) docObs.disconnect(); docObs = null; },
+      () => subDrag.dispose(),
       () => {
+        if (host) subDrag.detach('teardown');
         const h = host;
         host = null;
         stackEl = null;
@@ -9074,6 +9084,33 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   }
 
   // ---- 10) 啟動 ----
+  // 字幕可拖曳（plans/imt-lite-subtitle-drag.md 包 3）：open shadow 從外面看得到裡面，路徑要有宿主＋.cue（提示可以點，按在提示上不算）。
+  // 可停留範圍＝容器（含黑邊，D2 a），比例相對它（R3）；控制列出現時抬到控制列上方（拖曳中不抬）。不包在 guard 裡：出錯只停用拖曳，不收尾
+  const subDrag = createSubDrag({
+    win: window, doc: document, kind: 'pv', hostname: location.hostname,
+    host: () => host,
+    stack: () => stackEl,
+    shown: () => stackShown,
+    isGrip: (path, h) => path.includes(h) && path.some((n) => !!n && !!n.classList && n.classList.contains('cue')),
+    frame: () => {
+      const c = host && host.parentNode;
+      if (!layout || !c) return null;
+      const cb = c.getBoundingClientRect();
+      const cw = c.clientWidth > 0 ? c.clientWidth : finiteOr(cb.width, 0);
+      const ch = c.clientHeight > 0 ? c.clientHeight : finiteOr(cb.height, 0);
+      return { W: layout.width, H: layout.height, area: { left: -layout.left, top: -layout.top, right: cw - layout.left, bottom: ch - layout.top } };
+    },
+    home: (f) => ({ cx: f.W / 2, bottom: layout ? layout.bottom : 0 }),
+    minBottom: undefined,
+    lift: () => liftNow,
+    css: (el, k, v) => { el.style[k.replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())] = v; },
+    restore: (s) => { s.style.bottom = layout ? `${layout.bottom}px` : ''; },
+    load: () => safeGet(SUB_POS_STORE_KEY, ''),
+    save: (raw) => GM_setValue(SUB_POS_STORE_KEY, raw),
+    firstCue: () => (stackEl ? stackEl.querySelector('.cue') : null),
+    report: (action, d) => diag('layer', { action: `pos-${action}`, ...d }),
+  });
+
   function listen(target, type, fn, opts) {
     const g = guard(fn, `page-${type}`);
     target.addEventListener(type, g, opts);
