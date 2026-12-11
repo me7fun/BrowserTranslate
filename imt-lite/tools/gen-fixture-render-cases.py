@@ -440,7 +440,8 @@ DRIFT_PANEL = (('■受付期間：', 700, 276),
                ('■参加方法', 700, 373),
                ('①公式アプリ（@hanamaru）をダウンロードして登録', 400, 409),
                ('②対象の投稿をシェアしてください', 400, 445))
-
+DRIFT_ALONG_TEXT, DRIFT_ALONG_TOP = '受付は本日の夜九時まで', 175
+DRIFT_ICON_GAP = 16        # 字尾到小三角形的空白：比 'limit' 原有的空白上限（0.6 行高≈13px）寬、比一個全形字格（≈19px）窄
 
 def segs_at(d, left, top, segs, f):
     """同一行依序畫幾段不同顏色的字（字形上緣對齊 top）；回整行字形範圍（1x 浮點）。"""
@@ -462,6 +463,11 @@ def box_drift():
         text_at(d, 14, top, s, font(wt, 20), INK)
     segs, wt, top = DRIFT_LINE3
     segs_at(d, 14, top, segs, font(wt, 20))
+    # 包 3 對照：一行字（框在測試裡只包到前 4 個字），真正的字尾後面隔 DRIFT_ICON_GAP 有一個沒有框的同色小三角形
+    tb = text_at(d, 40, DRIFT_ALONG_TOP, DRIFT_ALONG_TEXT, font(400, 20), INK)
+    ix = tb[2] + DRIFT_ICON_GAP
+    mid = (tb[1] + tb[3]) / 2
+    d.polygon([(ix * S, (mid - 6) * S), ((ix + 10) * S, mid * S), (ix * S, (mid + 6) * S)], fill=INK)
     d.rounded_rectangle([10 * S, 247 * S, 590 * S - 1, 495 * S - 1], radius=6 * S, fill=PANEL)
     for s, wt, top in DRIFT_PANEL:
         text_at(d, 29, top, s, font(wt, 20), INK)
@@ -471,6 +477,8 @@ def box_drift():
         info['top%d' % (k + 1)] = ink_bbox(im, (0, top - 6, W, top + 28), WHITE, 0, invert=True)
     for k, (s, wt, top) in enumerate(DRIFT_PANEL):
         info['panel%d' % (k + 1)] = ink_bbox(im, (12, top - 6, 588, top + 28), PANEL, 0, invert=True)
+    info['along_text'] = ink_bbox(im, (20, DRIFT_ALONG_TOP - 6, int(ix) - 2, DRIFT_ALONG_TOP + 28), WHITE, 0, invert=True)
+    info['along_icon'] = ink_bbox(im, (int(ix) - 1, DRIFT_ALONG_TOP - 6, int(ix) + 14, DRIFT_ALONG_TOP + 28), WHITE, 0, invert=True)
     return im, info
 
 

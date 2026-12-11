@@ -1269,6 +1269,40 @@ test('真 renderer（render-v6 既有夾具：直書欄橫切成三段）：搬�
   assert.deepEqual(r.cuts, [0, 0, 0], `搬動後框緣還切過行：${JSON.stringify(r)}`);
 });
 
+// 原文殘字＝原圖是深色、輸出和原圖完全一樣的像素（新寫上的譯文筆畫不算）
+const residueIn = (before, after, rect) => {
+  let n = 0;
+  for (let y = rect[1]; y < rect[3]; y++) {
+    for (let x = rect[0]; x < rect[2]; x++) {
+      const k = (y * before.width + x) * 4;
+      if (before.px[k] + before.px[k + 1] + before.px[k + 2] < 450
+        && after.px[k] === before.px[k] && after.px[k + 1] === before.px[k + 1] && after.px[k + 2] === before.px[k + 2]) n += 1;
+    }
+  }
+  return n;
+};
+// 日期那行「（水）21:00まで」：「）」字形 x 349–354，「21:00まで」x 369–457（中間空白 15px＝0.8 em，比 'limit' 原有的空白上限寬）
+const DATE_TAIL = [369, 312, 458, 332];
+
+test('真 renderer（render-v6 全形空白）：對齊後日期那行框太短、原文說框外還缺好幾個字 → 跨過全形括號留下的空白擦到底，「21:00まで」不留原文', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  // 日期那塊的譯文用短的（只畫在框的左端），「21:00まで」那一段看得出有沒有擦乾淨（長譯文的筆畫會和原文同色重疊）
+  const blocks = DRIFT_SET_A.map((b) => (b.src.startsWith('2031年') ? { ...b, dst: '日期' } : b));
+  const { before, after } = await renderFixture('render-box-drift.png', blocks);
+  const n = residueIn(before, after, DATE_TAIL);
+  assert.equal(n, 0, `「21:00まで」還留 ${n} 個原文像素`);
+});
+
+// 對照（render-box-drift.png 白底區）：一行「受付は本日の夜九時まで」（字形 [41,175,259,194]，最後三字「時まで」x 201–259），
+// 字尾後面隔 17px（約 0.9 em：比 'limit' 原有的空白上限 13px 寬、比一個全形字格窄）有一個沒有框的同色小三角形 [276,178,286,191]。
+// 框只包到前 8 個字，原文說還缺約 2.6 em → 'limit'：找回缺字之後空白上限收回，跨不到三角形
+const ALONG_TAIL = { box: [40, 174, 201, 195], dir: 'h', src: '受付は本日の夜九時まで', dst: '受理' };
+
+test('真 renderer（render-v6 全形空白對照）：框只包到前半、原文說還缺 → 框外的字擦到底；找回缺字之後空白上限收回，字尾後面隔 0.9 em 的同色小圖示一個像素都不變', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { before, after } = await renderFixture('render-box-drift.png', [ALONG_TAIL]);
+  assert.equal(residueIn(before, after, [201, 175, 260, 195]), 0, '框外的「時まで」沒擦乾淨');
+  assert.equal(sameRegion(before, after, [272, 170, 292, 200]), null, '字尾後面的小圖示被改了');
+});
+
 // 空框不保護：render-box-drift.png 上半第 3 行（字形 [26,98,443,117]，下方到 y 247 都是白底）。正常的框剛好包住它；
 // 正下方另一個框大半在空白、上緣蓋到這一行字的下緣 2 列（框裡墨水不到 3%）→ 空框跳過。繞過對齊（直接跑規劃、排字、繪製），
 // 製造「對齊不了的空框」

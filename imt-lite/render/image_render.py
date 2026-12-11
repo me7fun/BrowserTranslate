@@ -934,8 +934,33 @@ def along_cross(text, box, src, along_sides):
                 text['text'] &= ~np.isin(text['labels'], edge[2])
                 continue
             cut[s] = True
-    short = along_missing_em(text, box, src) >= ALONG_MISSING_MIN
+    missing = along_missing_em(text, box, src)
+    short = missing >= ALONG_MISSING_MIN
+    # render-v6：框外還缺多少原文（px）；'limit' 的邊在找回這麼寬之前可以跨過一個全形字格的空白（見 _gap_cap）
+    text['need_px'] = missing * em if short else 0.0
+    text['box'] = list(box)
     return {s: ('limit' if short else (cut_limit if cut[s] else None)) for s in along_sides}
+
+
+# render-v6（plans/imt-lite-image-box-align.md A4）：全形括號、全形標點的字形只佔半格，加上字距，一行裡的空白可到 0.85 em
+# （「（水）」的「）」到下一個字 14px／em 20），比 'limit' 原有的空白上限（0.6 行高）寬。原文已經說框外還缺 ≥ ALONG_MISSING_MIN
+# 時，在「框外已經找回的字寬」還不到缺口之前，可跨的空白放寬到一個全形字格；找回夠了就收回原本的上限。
+# 安全方向：估寬故意偏小、「找回的字寬」從框緣量起（含外擴框那幾 px），都讓上限早一點收回。
+# 已知不處理：原文估寬偏大（模型把兩行併成一塊、原文裡有圖上沒有的字）時，找回估計寬度之前會跨過 1 em 以內的空白，
+# 旁邊同高的鄰物可能被擦（危險方向）；估寬偏小時，找回之後再遇到全形括號的空白就停，留後面幾個字（安全方向）。
+FULLWIDTH_GAP_EM = 1.0
+
+
+def _gap_cap(text, s, limit, last_ink):
+    """沿文字方向第 s 邊連續幾列空白就停。只有 text['cross'][s] == 'limit'、而且框外找回的字寬（兩邊 last_ink 超出框緣的量加總）
+    還小於 need_px 時，放寬到 ceil(FULLWIDTH_GAP_EM × em)；其餘（含垂直方向、切字放行、只補相連）照原本的 limit。"""
+    if text is None or s not in text.get('along', ()) or text['cross'].get(s) != 'limit' or not text.get('need_px'):
+        return limit
+    b = text['box']
+    found = max(0, b[0] - last_ink[0]) + max(0, last_ink[2] - b[2])
+    if found >= text['need_px']:
+        return limit
+    return max(limit, int(math.ceil(FULLWIDTH_GAP_EM * text['em'])))
 
 
 def overshoots(text, rect, only_text, band):
@@ -1129,7 +1154,7 @@ def _grow_scan(rgb, E, start, last_ink, gap, cut, overrun, limits, strict, activ
                 last_ink[s] = E[s]
             else:
                 gap[s] += 1
-                if gap[s] >= limits[s]:
+                if gap[s] >= _gap_cap(text, s, limits[s], last_ink):   # render-v6：'limit' 在找回缺字前可跨一個全形字格
                     active[s] = False
 
 
