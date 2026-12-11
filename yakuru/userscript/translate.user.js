@@ -4996,6 +4996,75 @@ function cssUrlOf(u) {
   return `url("${String(u).replace(/[\\"]/g, '\\$&').replace(/[\n\r\f]/g, '')}")`;
 }
 
+// ---- 換圖被擋時的 canvas 疊層（plans/yakuru-image-canvas-fallback.md）----
+
+// 圖的 content-box：外框扣掉 border 與 padding（計算後的樣式都是 px；讀不到當 0）→ { left, top, right, bottom }
+function imageContentBox(rect, cs) {
+  const s = cs || {};
+  const n = (k) => Math.max(0, finiteOr(parseFloat(s[k]), 0));
+  return {
+    left: rect.left + n('borderLeftWidth') + n('paddingLeft'),
+    top: rect.top + n('borderTopWidth') + n('paddingTop'),
+    right: rect.right - n('borderRightWidth') - n('paddingRight'),
+    bottom: rect.bottom - n('borderBottomWidth') - n('paddingBottom'),
+  };
+}
+
+// object-position 的一軸 → { pct, px }（位移＝pct% × 剩餘空間＋px）；認百分比、px、關鍵字與 calc(P% ± Lpx) 這類一次式；認不得回 null
+function objectPosAxis(tok) {
+  const k = { left: 0, top: 0, center: 50, right: 100, bottom: 100 };
+  if (hasOwnKey(k, tok)) return { pct: k[tok], px: 0 };
+  const body = /^calc\((.*)\)$/.exec(tok);
+  const terms = (body ? body[1] : tok).replace(/\s*([+-])\s+/g, ' $1').trim().split(/\s+/);
+  const out = { pct: 0, px: 0 };
+  for (const t of terms) {
+    const m = /^([+-]?(?:\d+\.?\d*|\.\d+))(%|px)$/.exec(t);
+    if (!m || (!body && terms.length > 1)) return null;
+    if (m[2] === '%') out.pct += Number(m[1]); else out.px += Number(m[1]);
+  }
+  return out;
+}
+
+// object-position → [x 軸, y 軸]（各是 { pct, px }）；一個值時另一軸置中；寫反了（top left）照關鍵字對調；認不得整個退回置中
+function parseObjectPos(pos) {
+  const mid = [{ pct: 50, px: 0 }, { pct: 50, px: 0 }];
+  const toks = String(pos || '').trim().match(/calc\([^)]*\)|[^\s]+/g) || [];
+  if (!toks.length || toks.length > 2) return mid;
+  let [a, b] = toks.length === 1 ? (/^(top|bottom)$/.test(toks[0]) ? ['center', toks[0]] : [toks[0], 'center']) : toks;
+  if (/^(top|bottom)$/.test(a) || /^(left|right)$/.test(b)) [a, b] = [b, a];
+  const x = /^(top|bottom)$/.test(a) ? null : objectPosAxis(a);
+  const y = /^(left|right)$/.test(b) ? null : objectPosAxis(b);
+  return x && y ? [x, y] : mid;
+}
+
+// 譯圖在 canvas 上怎麼畫：content 是圖的 content-box、clip 是裁切後的可見框（都是 { left, top, right, bottom }）、natW／natH 是圖的
+// 原始大小（CSS 像素）、fit／pos 是 object-fit／object-position。canvas 只蓋「content ∩ 裁切 ∩ 視窗 ∩ 畫出來的圖」；
+// 回 { left, top, width, height（canvas 的位置）, dx, dy, dw, dh（譯圖相對 canvas 左上角畫在哪）}，看不到回 null
+function imageCanvasLayout(content, clip, viewW, viewH, natW, natH, fit, pos) {
+  const cw = content.right - content.left;
+  const ch = content.bottom - content.top;
+  const nw = finiteOr(natW, 0);
+  const nh = finiteOr(natH, 0);
+  if (!(cw > 0 && ch > 0 && nw > 0 && nh > 0)) return null;
+  let dw = cw;
+  let dh = ch;
+  const f = String(fit || 'fill');
+  if (f === 'contain' || f === 'cover' || f === 'scale-down' || f === 'none') {
+    const s = f === 'none' ? 1 : (f === 'cover' ? Math.max(cw / nw, ch / nh) : Math.min(cw / nw, ch / nh));
+    const k = f === 'scale-down' ? Math.min(1, s) : s;
+    [dw, dh] = [nw * k, nh * k];
+  }
+  const [px, py] = parseObjectPos(pos);
+  const dl = content.left + ((cw - dw) * px.pct) / 100 + px.px;
+  const dt = content.top + ((ch - dh) * py.pct) / 100 + py.px;
+  const left = Math.max(content.left, clip.left, 0, dl);
+  const top = Math.max(content.top, clip.top, 0, dt);
+  const right = Math.min(content.right, clip.right, finiteOr(viewW, 0), dl + dw);
+  const bottom = Math.min(content.bottom, clip.bottom, finiteOr(viewH, 0), dt + dh);
+  if (!(right - left > 0 && bottom - top > 0)) return null;
+  return { left, top, width: right - left, height: bottom - top, dx: dl - left, dy: dt - top, dw, dh };
+}
+
 const IMAGE_ERROR_KEYS = Object.freeze({
   FEATURE_DISABLED: 'imgOff', IMAGE_FETCH_FAILED: 'imgFetch', IMAGE_FETCH_TIMEOUT: 'imgFetch', IMAGE_URL_BLOCKED: 'imgFetch',
   IMAGE_TOO_LARGE: 'imgTooLarge', IMAGE_UNSUPPORTED: 'imgFormat', QUEUE_FULL: 'selBusy', ISOLATION_CHECK_FAILED: 'isolationFailed',
@@ -6061,6 +6130,9 @@ const pure = {
   imageOutcome,
   imageDensity,
   cssUrlOf,
+  imageContentBox,
+  parseObjectPos,
+  imageCanvasLayout,
   // 第八階段：直播字幕（純邏輯）
   twitchChannelOf,
   twitchIsLive,
@@ -10662,6 +10734,8 @@ function startLive(diag, loaderHost) {
 // 換圖：先用獨立的 <img> 驗證候選網址（blob 優先、不行再 data，decode 成功才算），再逐項記下原值換掉
 // （<img> 的 src／srcset／sizes、<picture> 裡每個 <source> 的 srcset；X 是背景兄弟的 background-image）。
 // 還原、取消、換頁、圖被移除、網站自己換圖時，只把「目前值仍是腳本寫入的值」的項目寫回原值，網站改過的保留；blob 一律收回。
+// 兩種網址都被網站的安全政策擋掉（一般 <img>；X 的背景兄弟不做）→ 譯圖解碼成 bitmap、畫在宿主裡 pointer-events:none 的 canvas，
+// 每格疊在原圖可見的範圍上（plans/yakuru-image-canvas-fallback.md）；網頁 DOM 不動，還原時拿掉 canvas、收回 bitmap。
 
 const IMG_PROBE_MS = 5000;        // 候選譯圖網址的驗證期限
 const IMG_FAIL_MIN_MS = 1500;     // 失敗訊息至少顯示多久（長訊息照字數延長，最多 4 秒）
@@ -10682,6 +10756,7 @@ const IMG_CSS = [
   '@keyframes imt-img-spin{to{transform:rotate(360deg);}}',
   '.st{position:fixed;z-index:3;transform:translate(-50%,-50%);box-sizing:border-box;display:flex;align-items:center;gap:8px;max-width:260px;'
     + 'padding:6px 12px;border-radius:6px;background:rgba(20,20,20,.88);color:#fff;font:13px/1.4 "Segoe UI",system-ui,sans-serif;pointer-events:none;}',
+  '.ov{position:fixed;z-index:1;pointer-events:none;margin:0;padding:0;border:0;display:block;}',
   '.off{display:none !important;}',
 ].join('\n');
 
@@ -10698,6 +10773,7 @@ function startImage(diag, loaderHost) {
   const win = window;
   const doc = document;
   const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null;
+  const makeBitmap = typeof createImageBitmap === 'function' ? createImageBitmap : null;   // 換圖被擋時的備援（canvas 疊層）
   const computed = (el) => {
     try { return el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null; } catch (_) { return null; }
   };
@@ -10718,7 +10794,8 @@ function startImage(diag, loaderHost) {
   let page = pageKey();
   let playerOpen = false;
   // <img> → { img, src（按鈕出現時的 currentSrc）, sib（X 的背景兄弟）, phase: idle｜loading｜done, btn, st（狀態框）, stTimer,
-  //           req, handle, my（世代號）, swap（換圖紀錄）, blob（要收回的 blob 網址）}
+  //           req, handle, my（世代號）, swap（換圖紀錄）, blob（要收回的 blob 網址）,
+  //           ov（換圖被擋時的疊層 { canvas, ctx, bitmap, key（上次畫的參數）, snap（原圖來源的快照）}）}
   const ents = new Map();
   const listeners = [];
 
@@ -10840,12 +10917,16 @@ function startImage(diag, loaderHost) {
       const el = list[i];
       const tag = tagOf(el);
       if (el.id === IMAGE_HOST_ID || tag === 'IMG') return el;
-      const cs = computed(el);
-      const bg = cs ? String(cs.backgroundColor || '') : '';
-      if (/^yakuru-/.test(el.id) || /^(VIDEO|CANVAS|IFRAME|EMBED|OBJECT|DIALOG)$/.test(tag)
-        || (bg && bg !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(bg)) || (cs && cs.backgroundImage && cs.backgroundImage !== 'none')) return el;
+      if (/^yakuru-/.test(el.id) || opaque(el, computed(el))) return el;
     }
     return null;
+  }
+
+  // 會擋住下面東西的元素：影片／畫布／框架／對話框，或有底色（半透明也算）、背景圖（找圖與 canvas 疊層的遮擋共用）
+  function opaque(el, cs) {
+    const bg = cs ? String(cs.backgroundColor || '') : '';
+    return /^(VIDEO|CANVAS|IFRAME|EMBED|OBJECT|DIALOG)$/.test(tagOf(el))
+      || !!(bg && bg !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(bg)) || !!(cs && cs.backgroundImage && cs.backgroundImage !== 'none');
   }
 
   // ---- 游標 ----
@@ -10893,7 +10974,7 @@ function startImage(diag, loaderHost) {
 
   // ---- 一張圖的按鈕、狀態框 ----
   function addEnt(img) {
-    const ent = { img, src: urlOf(img), sib: null, phase: 'idle', btn: mk('div', 'btn'), st: null, stTimer: null, req: null, handle: null, my: 0, swap: null, blob: null };
+    const ent = { img, src: urlOf(img), sib: null, phase: 'idle', btn: mk('div', 'btn'), st: null, stTimer: null, req: null, handle: null, my: 0, swap: null, blob: null, ov: null };
     ent.btn.setAttribute('role', 'button');   // 不給 tabindex：焦點不會落到宿主上
     ent.btn.addEventListener('pointerdown', g(stop, 'img-press'));
     ent.btn.addEventListener('mousedown', g(stop, 'img-press'));
@@ -10949,11 +11030,11 @@ function startImage(diag, loaderHost) {
   }
 
   // 圖被移除 → 收掉；換過圖的：網站動了我們寫的任何一項（或節點被換掉）→ 收掉、不再干預；
-  // 還沒換的：網址變了（換圖）→ 收掉。換過圖、游標不在上面、沒有狀態框的不必重新定位
+  // 還沒換的：網址變了（換圖）→ 收掉。換過圖、游標不在上面、沒有狀態框的不必重新定位（canvas 疊層例外：每格跟著原圖）
   function check(ent) {
     if (ent.img.isConnected === false) return drop(ent, 'removed');
     if (ent.phase === 'done' ? swapChanged(ent) : urlOf(ent.img) !== ent.src) return drop(ent, ent.phase === 'done' ? 'site' : 'swapped');
-    if (ent.phase !== 'done' || hovered === ent.img || ent.st || onBtn === ent) place(ent);
+    if (ent.phase !== 'done' || ent.ov || hovered === ent.img || ent.st || onBtn === ent) place(ent);
   }
 
   // 有按鈕、狀態框或換過的圖才逐格檢查；都沒了就停
@@ -11012,6 +11093,101 @@ function startImage(diag, loaderHost) {
       px(ent.st, 'left', (Math.max(l, 0) + Math.min(rr, vw)) / 2);
       px(ent.st, 'top', (Math.max(t, 0) + Math.min(bb, vh)) / 2);
     }
+    if (ent.ov) placeOverlay(ent, cs, sib ? null : box, { left: l, top: t, right: rr, bottom: bb }, vis, vw, vh);
+  }
+
+  // canvas 疊層每格跟著原圖：content-box、裁切、視窗、object-fit／object-position、原圖與祖先的透明度；
+  // 被網站元素擋住的地方挖空、整個擋住就藏。畫的參數（實體像素、譯圖位置、挖空的方框）沒變就不重畫
+  function placeOverlay(ent, cs, box, clip, vis, vw, vh) {
+    const ov = ent.ov;
+    const img = ent.img;
+    const hide = () => show(ov.canvas, false);
+    if (!box || !vis || !cs || cs.display === 'none' || cs.visibility === 'hidden' || !ensureHost()) return hide();
+    const alpha = opacityChain(img);
+    if (!(alpha > 0)) return hide();
+    const lay = imageCanvasLayout(imageContentBox(box, cs), clip, vw, vh, img.naturalWidth || ov.bitmap.width, img.naturalHeight || ov.bitmap.height,
+      cs.objectFit, cs.objectPosition);
+    const holes = lay ? occluders(img, lay) : null;
+    if (!holes) return hide();
+    const c = ov.canvas;
+    px(c, 'left', lay.left);
+    px(c, 'top', lay.top);
+    px(c, 'width', lay.width);
+    px(c, 'height', lay.height);
+    c.style.setProperty('opacity', String(Math.round(alpha * 1000) / 1000));
+    const dpr = Math.min(4, Math.max(1, finiteOr(win.devicePixelRatio, 1)));
+    const pw = Math.max(1, Math.round(lay.width * dpr));
+    const ph = Math.max(1, Math.round(lay.height * dpr));
+    const sx = pw / lay.width;
+    const sy = ph / lay.height;
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const cut = holes.map((h) => [Math.floor((h.left - lay.left) * sx), Math.floor((h.top - lay.top) * sy),
+      Math.ceil((h.right - lay.left) * sx), Math.ceil((h.bottom - lay.top) * sy)]);
+    const key = [pw, ph, r1(lay.dx), r1(lay.dy), r1(lay.dw), r1(lay.dh), ...cut.map((h) => h.join(','))].join('|');
+    if (key !== ov.key) {
+      try {
+        c.width = pw;
+        c.height = ph;
+        ov.ctx.clearRect(0, 0, pw, ph);
+        ov.ctx.drawImage(ov.bitmap, lay.dx * sx, lay.dy * sy, lay.dw * sx, lay.dh * sy);
+        for (const h of cut) ov.ctx.clearRect(h[0], h[1], h[2] - h[0], h[3] - h[1]);
+      } catch (_) {
+        // 畫不出來（例如 GPU 的 context 掉了）：只收掉這張、提示不允許，不讓整個圖片翻譯停用
+        diag('img-canvas', { ok: false, where: 'draw' });
+        return idle(ent, 'imgBlocked');
+      }
+      ov.key = key;
+    }
+    show(c, true);
+    return undefined;
+  }
+
+  // 原圖與祖先（到 body）的 opacity 連乘：canvas 不在原圖的祖先底下，祖先淡出時要跟著淡
+  function opacityChain(img) {
+    let a = 1;
+    for (let n = img, d = 0; n && n.nodeType === 1 && d < 64; d++, n = n.parentNode) {
+      const s = computed(n);
+      const o = s ? finiteOr(parseFloat(s.opacity), 1) : 1;
+      a *= Math.max(0, Math.min(1, o));
+      if (n === doc.body) break;
+    }
+    return a;
+  }
+
+  // 疊層上要挖空的方框（與 canvas 範圍相交的部分）；某一個蓋滿整個 canvas → null（整張藏）。在 canvas 範圍取 3×3 個點，
+  // 每點由上往下最多看 12 層，順序固定：跳過自己的宿主 → 跳過原圖的祖先（在原圖後面）→ 碰到原圖＝這點沒擋 →
+  // 碰到擋住的元素（完全透明的不算）＝記下它的方框。都沒碰到（原圖 pointer-events:none 時清單裡沒有原圖）＝這點不算擋
+  function occluders(img, lay) {
+    const [L, T] = [lay.left, lay.top];
+    const [R, B] = [L + lay.width, T + lay.height];
+    const ix = Math.min(2, lay.width / 2);
+    const iy = Math.min(2, lay.height / 2);
+    const seen = new Set();
+    const holes = [];
+    for (const y of [T + iy, (T + B) / 2, B - iy]) {
+      for (const x of [L + ix, (L + R) / 2, R - ix]) {
+        let list = [];
+        try { list = doc.elementsFromPoint(x, y) || []; } catch (_) { list = []; }
+        for (let i = 0; i < list.length && i < 12; i++) {
+          const el = list[i];
+          if (!el || /^yakuru-/.test(el.id)) continue;
+          if (el !== img && typeof el.contains === 'function' && el.contains(img)) continue;
+          if (el === img) break;
+          const cs = computed(el);
+          if (cs && String(cs.opacity) === '0') continue;
+          if (!(tagOf(el) === 'IMG' || opaque(el, cs) || (cs && cs.backdropFilter && cs.backdropFilter !== 'none'))) continue;
+          if (!seen.has(el)) {
+            seen.add(el);
+            const r = el.getBoundingClientRect();
+            const h = { left: Math.max(L, r.left), top: Math.max(T, r.top), right: Math.min(R, r.right), bottom: Math.min(B, r.bottom) };
+            if (h.left <= L && h.top <= T && h.right >= R && h.bottom >= B) return null;
+            if (h.right > h.left && h.bottom > h.top) holes.push(h);
+          }
+          break;
+        }
+      }
+    }
+    return holes;
   }
 
   // 狀態框：key＝提示鍵（null 收起）；loading＝前面加轉圈；params＝提示裡的 {名稱} 代入值
@@ -11142,16 +11318,22 @@ function startImage(diag, loaderHost) {
   }
 
   // ---- 換圖 ----
+  // 譯圖的 Blob（blob 網址與 canvas 備援共用；建不出來回 null）
+  function blobOf(rendered) {
+    try {
+      if (typeof Blob !== 'function' || typeof atob !== 'function') return null;
+      const bin = atob(rendered.base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new Blob([bytes], { type: rendered.mediaType });
+    } catch (_) { return null; }
+  }
+
   // 候選網址：blob（建得出來才有）→ data。blob 用完要收回
-  function candidates(rendered) {
+  function candidates(rendered, blob) {
     const out = [];
     try {
-      if (typeof Blob === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof atob === 'function') {
-        const bin = atob(rendered.base64);
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        out.push({ url: URL.createObjectURL(new Blob([bytes], { type: rendered.mediaType })), blob: true });
-      }
+      if (blob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') out.push({ url: URL.createObjectURL(blob), blob: true });
     } catch (_) { /* 建不了 blob 就只試 data */ }
     out.push({ url: `data:${rendered.mediaType};base64,${rendered.base64}`, blob: false });
     return out;
@@ -11181,12 +11363,15 @@ function startImage(diag, loaderHost) {
     }
   }
 
-  // 依序驗證候選網址，第一個成功的拿來換；都不行 → 保留原圖、提示這個網站不允許
+  // 依序驗證候選網址，第一個成功的拿來換；都不行 → 一般 <img> 改畫在 canvas 疊層上（X 的背景兄弟不做），
+  // 再不行 → 保留原圖、提示這個網站不允許
   function swapIn(ent, res, live) {
-    const list = candidates(res.rendered);
+    const blob = blobOf(res.rendered);
+    const list = candidates(res.rendered, blob);
     const t0 = performance.now();
     const next = (i) => {
       if (i >= list.length) {
+        if (!ent.sib && makeBitmap && blob) return swapCanvas(ent, res, blob, live, t0, list.length);
         diag('img-swap', { ok: false, tried: list.length });
         return idle(ent, 'imgBlocked');
       }
@@ -11202,6 +11387,45 @@ function startImage(diag, loaderHost) {
       });
     };
     next(0);
+  }
+
+  function closeBitmap(bmp) {
+    try { if (bmp && typeof bmp.close === 'function') bmp.close(); } catch (_) { /* 已收回 */ }
+  }
+
+  // canvas 備援：譯圖解碼成 bitmap（網站的安全政策管不到）→ 畫在宿主裡的 canvas。解碼完成的回呼不包 g()
+  //（模組已停用時 g() 直接返回，bitmap 會漏收）：交給 ent.ov 之前任何一步不成或出錯，都先收回 bitmap 再走失敗路徑；
+  // 交給 ent.ov 之後由 undoSwap 收回。解碼期間收掉、重按、換頁、圖被移除、網站換圖 → 收回 bitmap、不掛、不記成功
+  function swapCanvas(ent, res, blob, live, t0, tried) {
+    const valid = () => !dead && live() && ent.phase === 'loading' && ent.img.isConnected !== false && urlOf(ent.img) === ent.src;
+    const fail = g(() => {
+      diag('img-swap', { ok: false, tried, kind: 'canvas' });
+      idle(ent, 'imgBlocked');
+    }, 'img-canvas-fail');
+    const onOk = (bmp) => {
+      try {
+        if (!valid()) return closeBitmap(bmp);
+        if (bmp && bmp.width > 0 && bmp.height > 0 && ensureHost()) {
+          const canvas = mk('canvas', 'ov');
+          const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+          if (ctx) {
+            applyCanvas(ent, canvas, ctx, bmp, res.partial === true);
+            // 第一次畫就失敗（place 裡已收掉、提示過）→ 不記成功
+            if (ent.ov && ent.ov.bitmap === bmp) diag('img-swap', { ok: true, kind: 'canvas', ms: Math.round(performance.now() - t0) });
+            return undefined;
+          }
+        }
+      } catch (_) { /* 走下面的失敗路徑 */ }
+      if (!(ent.ov && ent.ov.bitmap === bmp)) closeBitmap(bmp);
+      return fail();
+    };
+    const onFail = () => {
+      try {
+        if (!valid()) { if (!dead) diag('img-bitmap', { ok: false, stale: true }); return; }
+      } catch (_) { return; }
+      fail();
+    };
+    Promise.resolve().then(() => makeBitmap(blob)).then(onOk, onFail);
   }
 
   // 逐項記下原值（有沒有這個屬性、原本的值）與寫入後讀回的值，再換：
@@ -11236,6 +11460,24 @@ function startImage(diag, loaderHost) {
     }
     ent.swap = items;
     ent.blob = c.blob ? c.url : null;
+    finishDone(ent, partial);
+  }
+
+  // canvas 備援換上：記下原圖來源的快照（網站換圖就收掉）、canvas 掛進宿主（.ov 的層級低於按鈕與狀態框），第一次定位前先藏
+  function applyCanvas(ent, canvas, ctx, bitmap, partial) {
+    const img = ent.img;
+    const pic = img.parentNode && tagOf(img.parentNode) === 'PICTURE' ? img.parentNode : null;
+    const snap = [];
+    if (pic) for (const s of [...pic.children]) if (tagOf(s) === 'SOURCE') snap.push({ el: s, name: 'srcset', val: s.getAttribute('srcset') });
+    for (const name of ['src', 'srcset']) snap.push({ el: img, name, val: img.getAttribute(name) });
+    show(canvas, false);
+    rootEl.appendChild(canvas);
+    ent.ov = { canvas, ctx, bitmap, key: '', snap };
+    finishDone(ent, partial);
+  }
+
+  // 換好之後（網址或 canvas）：按鈕變「原」；partial：字太多、有些塊沒翻——在圖中央提示幾秒（譯圖留著）
+  function finishDone(ent, partial) {
     ent.phase = 'done';
     setStatus(ent, null);
     if (partial) {
@@ -11250,13 +11492,21 @@ function startImage(diag, loaderHost) {
 
   // 網站動了我們寫的任何一項（或那個節點已不在網頁上）；X 另外看透明 <img> 的來源是不是當初請求的那張、
   // 背景兄弟是不是同一個節點（X 重用節點換圖時可能只換 img、不動背景的 inline 樣式）
+  // canvas 疊層：圖的網址變了，或 <img> 的 src／srcset、<picture> 裡 <source> 的 srcset 被網站改了（或節點不在了）
   function swapChanged(ent) {
+    if (ent.ov) return urlOf(ent.img) !== ent.src || ent.ov.snap.some((it) => it.el.isConnected === false || it.el.getAttribute(it.name) !== it.val);
     if (ent.sib && (urlOf(ent.img) !== ent.src || ent.img.previousElementSibling !== ent.sib)) return true;
     return (ent.swap || []).some((it) => it.el.isConnected === false || currentOf(it) !== it.wrote);
   }
 
-  // 只寫回「目前值仍是我們寫的」項目（網站改過的保留）；blob 收回
+  // 只寫回「目前值仍是我們寫的」項目（網站改過的保留）；blob 收回；canvas 疊層拿掉、bitmap 收回
   function undoSwap(ent) {
+    if (ent.ov) {
+      const ov = ent.ov;
+      ent.ov = null;
+      try { ov.canvas.remove(); } catch (_) { /* 已不在 */ }
+      closeBitmap(ov.bitmap);
+    }
     const items = ent.swap || [];
     ent.swap = null;
     for (let i = items.length - 1; i >= 0; i--) {

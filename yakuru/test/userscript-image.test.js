@@ -178,7 +178,8 @@ function makeTarget(obj) {
 
 function makeDom() {
   // decode：驗證譯圖網址用（預設成功；測試可換成依網址失敗或一直不回）；probes 記下每個驗證用的 <img>
-  const ctl = { layout: null, decode: () => Promise.resolve(), probes: [] };
+  // ctx2d：設成 null → canvas.getContext('2d') 回 null；drawThrows：drawImage 拋錯（模擬 context 掉了）
+  const ctl = { layout: null, decode: () => Promise.resolve(), probes: [], ctx2d: undefined, drawThrows: false };
   class Node {
     constructor(type) { this.nodeType = type; this.parentNode = null; this.childNodes = []; makeTarget(this); }
     get isConnected() {
@@ -188,6 +189,7 @@ function makeDom() {
     }
     get nextSibling() { const p = this.parentNode; return p ? p.childNodes[p.childNodes.indexOf(this) + 1] || null : null; }
     remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+    contains(n) { for (let x = n; x; x = x.parentNode) if (x === this) return true; return false; }
   }
   class Text extends Node {
     constructor(v) { super(3); this._v = String(v); }
@@ -221,6 +223,19 @@ function makeDom() {
       this.rect = { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
       this.shadowRoot = null;
       this.host = null;
+      if (this.tagName === 'CANVAS') { this.width = 300; this.height = 150; this.ops = []; }
+    }
+    // 假的 2D context：記下 clearRect／drawImage（drawImage 連同當下的 canvas 寬高）
+    getContext(kind) {
+      if (this.tagName !== 'CANVAS' || kind !== '2d' || ctl.ctx2d === null) return null;
+      const c = this;
+      if (!this.ctx) {
+        this.ctx = {
+          clearRect: (...a) => { c.ops.push(['clear', ...a]); },
+          drawImage: (b, ...a) => { if (ctl.drawThrows) throw new Error('context lost'); c.drawn = b; c.ops.push(['draw', c.width, c.height, ...a]); },
+        };
+      }
+      return this.ctx;
     }
     get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
     get previousElementSibling() {
@@ -323,7 +338,8 @@ async function settle(env, rounds = 4) {
 
 const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
 
-function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = false } = {}) {
+// bitmap：true＝提供 createImageBitmap（呼叫 env.makeBitmap，預設回 800×600 的假 bitmap、記在 env.bitmaps）；dpr＝devicePixelRatio
+function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = false, bitmap = false, dpr } = {}) {
   const dom = makeDom();
   const clock = makeClock();
   const logs = [];
@@ -331,8 +347,10 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
   const reads = {};
   const u = new URL(href);
   const loc = { href, origin: u.origin, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
-  const env = { rafq: [], at: () => [] };
+  const env = { rafq: [], at: () => [], bitmaps: [], bitmapArgs: [] };
+  env.makeBitmap = () => Promise.resolve(fakeBitmap(env));
   const win = makeTarget({ innerHeight: 800, innerWidth: 1200 });
+  if (dpr !== undefined) win.devicePixelRatio = dpr;
   // iframe：true＝跨網域框架（讀不到最上層）；'same-large'／'same-small'＝和最上層同源、佔最上層 1200×800 視窗一半以上／不到一半（A126）
   win.top = !iframe ? win : (iframe === 'same-large' || iframe === 'same-small')
     ? { location: { origin: u.origin }, innerWidth: 1200, innerHeight: 800, postMessage() {}, document: { documentElement: { getAttribute: () => null } } } : {};
@@ -372,6 +390,7 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
     window: win,
     queueMicrotask,
   };
+  if (bitmap) ctx.createImageBitmap = (b) => { env.bitmapArgs.push(b); return env.makeBitmap(b); };
   const gm = {
     GM_getValue: (k, d) => { reads[k] = (reads[k] || 0) + 1; return k in gmStore ? gmStore[k] : d; },
     GM_setValue: (k, v) => { gmStore[k] = v; },
@@ -388,6 +407,12 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
   const diags = () => logs.filter((a) => a[0] === '[yakuru:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
   const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
   return Object.assign(env, { ctx, win, dom, clock, logs, diags, by, requests, reads, gmStore, loc, blobs, probes: dom.ctl.probes });
+}
+
+function fakeBitmap(env, width = 800, height = 600) {
+  const b = { width, height, closed: false, close() { this.closed = true; } };
+  env.bitmaps.push(b);
+  return b;
 }
 
 function reply(rec, status, json, headers = '') {
@@ -1315,4 +1340,436 @@ test('0.14.4 部分結果（partial）：照常換上譯圖，圖中央提示「
   hover(env2, addImg(env2));
   await done(env2, await trigger(env2));
   assert.equal(status(env2), null);
+});
+
+// ===========================================================================
+// 換圖被擋時的 canvas 疊層（plans/yakuru-image-canvas-fallback.md）
+// ===========================================================================
+
+test('canvas 疊層（純邏輯）parseObjectPos：百分比、px、關鍵字（含寫反）、calc 一次式；一個值另一軸置中；認不得整個退回置中', () => {
+  const P = (pct, px = 0) => ({ pct, px });
+  const MID = [P(50), P(50)];
+  const cases = [
+    ['50% 50%', MID], ['0% 0%', [P(0), P(0)]], ['100% 100%', [P(100), P(100)]], ['left bottom', [P(0), P(100)]], ['bottom left', [P(0), P(100)]],
+    ['center top', [P(50), P(0)]], ['top center', [P(50), P(0)]], ['10px 20px', [P(0, 10), P(0, 20)]], ['12.5% -4px', [P(12.5), P(0, -4)]],
+    ['calc(100% - 10px) calc(50% + 5px)', [P(100, -10), P(50, 5)]], ['calc(-10px + 100%) top', [P(100, -10), P(0)]],
+    ['right', [P(100), P(50)]], ['top', [P(50), P(0)]], ['30px', [P(0, 30), P(50)]],
+  ];
+  for (const [pos, want] of cases) assert.deepEqual(us.parseObjectPos(pos), want, pos);
+  for (const bad of ['', null, undefined, 'foo bar', '1em 2em', 'left right', 'top bottom', '1px 2px 3px', 'calc(100% * 2) 0%', 'right 10px bottom 20px']) {
+    assert.deepEqual(us.parseObjectPos(bad), MID, String(bad));
+  }
+});
+
+test('canvas 疊層（純邏輯）imageContentBox：外框扣掉 border 與 padding；讀不到當 0', () => {
+  const css = { borderLeftWidth: '2px', paddingLeft: '10px', borderTopWidth: '1px', paddingTop: '4px', borderRightWidth: '3px', paddingRight: '5px', borderBottomWidth: '0px', paddingBottom: '6px' };
+  assert.deepEqual(us.imageContentBox(rectAt(100, 100, 400, 300), css), { left: 112, top: 105, right: 492, bottom: 394 });
+  assert.deepEqual(us.imageContentBox(rectAt(100, 100, 400, 300), {}), { left: 100, top: 100, right: 500, bottom: 400 });
+  assert.deepEqual(us.imageContentBox(rectAt(0, 0, 10, 10), null), { left: 0, top: 0, right: 10, bottom: 10 });
+});
+
+test('canvas 疊層（純邏輯）imageCanvasLayout：五種 object-fit（寬／長／方圖、2x 圖的 CSS 大小）、object-position、overflow 與視窗裁切（dx／dy 為負）、看不到回 null', () => {
+  const C = { left: 0, top: 0, right: 400, bottom: 300 };
+  const ALL = { left: -1e4, top: -1e4, right: 1e4, bottom: 1e4 };
+  const L = (content, nw, nh, fit, pos = '50% 50%', clip = ALL, vw = 1200, vh = 800) => us.imageCanvasLayout(content, clip, vw, vh, nw, nh, fit, pos);
+  const box = (left, top, width, height, dx, dy, dw, dh) => ({ left, top, width, height, dx, dy, dw, dh });
+  assert.deepEqual(L(C, 800, 600, 'fill'), box(0, 0, 400, 300, 0, 0, 400, 300));
+  assert.deepEqual(L(C, 800, 200, 'fill'), box(0, 0, 400, 300, 0, 0, 400, 300), 'fill 不管比例');
+  assert.deepEqual(L(C, 800, 600, 'bogus'), box(0, 0, 400, 300, 0, 0, 400, 300), '認不得的 fit 當 fill');
+  assert.deepEqual(L(C, 800, 200, 'contain'), box(0, 100, 400, 100, 0, 0, 400, 100), 'contain 寬圖：上下留白、canvas 只蓋圖');
+  assert.deepEqual(L(C, 100, 600, 'contain'), box(175, 0, 50, 300, 0, 0, 50, 300), 'contain 長圖');
+  assert.deepEqual(L(C, 800, 200, 'cover'), box(0, 0, 400, 300, -400, 0, 1200, 300), 'cover 寬圖：左右裁掉');
+  assert.deepEqual(L(C, 100, 100, 'cover'), box(0, 0, 400, 300, 0, -50, 400, 400), 'cover 方圖：上下裁掉');
+  assert.deepEqual(L(C, 200, 100, 'none'), box(100, 100, 200, 100, 0, 0, 200, 100), 'none：原始大小置中');
+  assert.deepEqual(L(C, 1000, 1000, 'none', '0% 0%'), box(0, 0, 400, 300, 0, 0, 1000, 1000), 'none 比框大：裁在 content-box 裡');
+  assert.deepEqual(L(C, 400, 300, 'none'), box(0, 0, 400, 300, 0, 0, 400, 300), '2x 圖：natW／natH 是 CSS 大小（naturalWidth 已換算）');
+  assert.deepEqual(L(C, 200, 100, 'scale-down'), box(100, 100, 200, 100, 0, 0, 200, 100), 'scale-down 比框小＝none');
+  assert.deepEqual(L(C, 800, 200, 'scale-down'), box(0, 100, 400, 100, 0, 0, 400, 100), 'scale-down 比框大＝contain');
+  assert.deepEqual(L(C, 800, 200, 'contain', 'left bottom'), box(0, 200, 400, 100, 0, 0, 400, 100));
+  assert.deepEqual(L(C, 200, 100, 'none', '10px 20px'), box(10, 20, 200, 100, 0, 0, 200, 100));
+  assert.deepEqual(L(C, 200, 100, 'none', 'calc(100% - 10px) calc(50% + 5px)'), box(190, 105, 200, 100, 0, 0, 200, 100));
+  assert.deepEqual(L(C, 200, 100, 'none', 'nonsense'), box(100, 100, 200, 100, 0, 0, 200, 100), '認不得的位置置中');
+  // 裁切：overflow 祖先、視窗
+  const C2 = { left: 100, top: 100, right: 500, bottom: 400 };
+  assert.deepEqual(L(C2, 400, 300, 'fill', '', { left: 250, top: 100, right: 400, bottom: 350 }), box(250, 100, 150, 250, -150, 0, 400, 300));
+  assert.deepEqual(L({ left: -100, top: -50, right: 300, bottom: 250 }, 400, 300, 'fill'), box(0, 0, 300, 250, -100, -50, 400, 300), '超出視窗左上');
+  assert.deepEqual(L(C, 400, 300, 'fill', '', ALL, 200, 800), box(0, 0, 200, 300, 0, 0, 400, 300), '超出視窗右邊');
+  // 看不到
+  assert.equal(L(C2, 400, 300, 'fill', '', { left: 600, top: 0, right: 900, bottom: 900 }), null, '整張在裁切框外');
+  assert.equal(L({ left: 1300, top: 0, right: 1500, bottom: 100 }, 1, 1, 'fill'), null, '在視窗外');
+  assert.equal(L(C, 0, 300, 'fill'), null, '原始大小不明');
+  assert.equal(L({ left: 0, top: 0, right: 0, bottom: 300 }, 400, 300, 'fill'), null, 'content-box 是 0');
+  assert.equal(L(C, 800, 200, 'contain', '50% 50%', { left: 0, top: 0, right: 400, bottom: 90 }), null, '可見的部分剛好是留白');
+});
+
+// 網站的安全政策擋掉 blob:／data:（兩個候選都 decode 失敗）、有 createImageBitmap
+function cspEnv(opts = {}) {
+  const env = makeEnv({ gmStore: paired(), bitmap: true, ...opts });
+  env.dom.ctl.decode = () => Promise.reject(new Error('csp'));
+  return env;
+}
+const ovOf = (env) => part(env, 'ov')[0] || null;
+const draws = (c) => c.ops.filter((o) => o[0] === 'draw');
+// 最後一次畫之後挖掉的方框
+const holesOf = (c) => { const i = c.ops.map((o) => o[0]).lastIndexOf('draw'); return c.ops.slice(i + 1).filter((o) => o[0] === 'clear').map((o) => o.slice(1)); };
+const cssBox = (c) => ['left', 'top', 'width', 'height'].map((k) => c.style.props[k]);
+async function canvasDone(env, imgOpts = {}, result = RESULT) {
+  const img = addImg(env, imgOpts);
+  hover(env, img);
+  await done(env, await trigger(env), result);
+  return img;
+}
+
+test('canvas 疊層：blob:／data: 都被擋 → 用 createImageBitmap 畫在宿主裡的 canvas（pointer-events:none、層級低於按鈕）；原圖一個屬性都不動；按鈕變「原」；blob 全收回；診斷 kind: canvas、不帶網址', async () => {
+  const env = cspEnv();
+  const img = addImg(env);
+  const attrs = { ...img.attrs };
+  hover(env, img);
+  await done(env, await trigger(env));
+  assert.deepEqual(img.attrs, attrs, '原圖不動');
+  assert.deepEqual(env.probes.map((p) => p.getAttribute('src').slice(0, 5)), ['blob:', 'data:'], '先照舊驗兩個網址');
+  assert.equal(env.bitmapArgs.length, 1);
+  assert.equal(env.bitmapArgs[0].type, 'image/png', '解碼的是譯圖的 Blob');
+  const c = ovOf(env);
+  assert.ok(c, '宿主裡有 canvas');
+  assert.equal(c.tagName, 'CANVAS');
+  assert.equal(c.parentNode, host(env)._shadow, '掛在圖片翻譯自己的 closed shadow root，網頁 DOM 不動');
+  assert.ok(shown(c));
+  const css = kids(env).find((k) => k.tagName === 'STYLE').textContent;
+  assert.match(css, /\.ov\{position:fixed;z-index:1;pointer-events:none;/, '點得穿、在按鈕（z-index 2）與狀態框（3）下面');
+  assert.deepEqual(cssBox(c), ['100px', '100px', '400px', '300px'], '疊在原圖上');
+  assert.equal(c.style.props.opacity, '1');
+  assert.deepEqual([c.width, c.height], [400, 300]);
+  assert.deepEqual(draws(c), [['draw', 400, 300, 0, 0, 400, 300]]);
+  assert.equal(c.drawn, env.bitmaps[0]);
+  assert.equal(btn(env).textContent, '↺');
+  assert.equal(status(env), null, '不提示「不允許」');
+  assert.deepEqual(env.blobs.revoked, env.blobs.created, '沒用到的 blob 網址收回');
+  assert.deepEqual(env.by('img-swap').map((d) => [d.ok, d.kind, typeof d.ms]), [[true, 'canvas', 'number']]);
+  for (const s of ['blob:', 'iVBOR', 'upload.example.org', 'Shop']) assert.ok(!JSON.stringify(env.logs).includes(s), s);
+  // 還原：canvas 拿掉、bitmap 收回；游標移開 → 零殘留
+  clickBtn(env);
+  assert.equal(ovOf(env), null);
+  assert.equal(env.bitmaps[0].closed, true);
+  assert.equal(btn(env).textContent, 'T');
+  assert.deepEqual(img.attrs, attrs);
+  leave(env);
+  assert.deepEqual(kids(env).map((k) => k.tagName), ['STYLE']);
+  assert.equal(env.clock.timers.size, 0);
+  assert.equal(env.rafq.length, 0);
+  assert.deepEqual(env.by('img-error'), []);
+  // 網址驗證過得了 → 照舊換網址，不走 canvas
+  const ok = makeEnv({ gmStore: paired(), bitmap: true });
+  const i2 = await canvasDone(ok);
+  assert.match(i2.getAttribute('src'), /^blob:/);
+  assert.equal(ok.bitmapArgs.length, 0);
+  assert.equal(ovOf(ok), null);
+});
+
+test('canvas 疊層：部分結果照常畫上、提示幾秒後收起（canvas 留著）；高解析螢幕（devicePixelRatio 2）用實體像素畫、CSS 大小不變', async () => {
+  const env = cspEnv();
+  await canvasDone(env, {}, { ...RESULT, partial: true });
+  assert.ok(shown(ovOf(env)));
+  assert.equal(status(env).textContent, "Some text wasn't translated");
+  env.clock.runTimers(4000);
+  assert.equal(status(env), null);
+  frame(env);
+  assert.ok(shown(ovOf(env)), '提示收起後譯圖留著');
+  const hi = cspEnv({ dpr: 2 });
+  await canvasDone(hi);
+  const c = ovOf(hi);
+  assert.deepEqual(cssBox(c), ['100px', '100px', '400px', '300px']);
+  assert.deepEqual([c.width, c.height], [800, 600]);
+  assert.deepEqual(draws(c), [['draw', 800, 600, 0, 0, 800, 600]]);
+});
+
+test('canvas 疊層：X 的背景兄弟不做備援——兩個網址都被擋時不呼叫 createImageBitmap、不建 canvas，照舊提示「這個網站不允許顯示譯圖」', async () => {
+  const env = cspEnv();
+  const x = addX(env);
+  env.at = () => [x.a, x.img];
+  hover(env, x.a);
+  await done(env, await trigger(env));
+  assert.equal(env.bitmapArgs.length, 0);
+  assert.equal(ovOf(env), null);
+  assert.equal(status(env).textContent, "This site doesn't allow showing the translated image");
+  assert.deepEqual(env.by('img-swap'), [{ ok: false, tried: 2 }]);
+  assert.deepEqual(env.blobs.revoked, env.blobs.created);
+});
+
+test('canvas 疊層：游標移開後每格跟著原圖——位置、大小、overflow 裁切、object-fit／object-position、padding；單純平移不重畫', async () => {
+  const env = cspEnv();
+  const clipEl = env.dom.document.createElement('div');
+  clipEl.rect = rectAt(0, 0, 1200, 800);
+  clipEl.css = { overflowX: 'hidden', overflowY: 'hidden' };
+  env.dom.body.appendChild(clipEl);
+  const img = await canvasDone(env, { parent: clipEl });
+  leave(env);
+  const c = ovOf(env);
+  assert.ok(shown(c), '游標移開譯圖留著');
+  assert.ok(env.rafq.length > 0, '逐格檢查');
+  // 平移（捲動）：位置跟著、不重畫
+  img.rect = rectAt(150, 120, 400, 300);
+  frame(env);
+  assert.deepEqual(cssBox(c), ['150px', '120px', '400px', '300px']);
+  assert.equal(draws(c).length, 1, '畫的參數沒變不重畫');
+  // 大小變了：重畫
+  img.rect = rectAt(150, 120, 200, 150);
+  frame(env);
+  assert.deepEqual(cssBox(c), ['150px', '120px', '200px', '150px']);
+  assert.deepEqual(draws(c).pop(), ['draw', 200, 150, 0, 0, 200, 150]);
+  // object-fit: contain（400×150 的框裡放 400×300 的圖 → 200×150 置中）、再改 object-position
+  img.rect = rectAt(150, 120, 400, 150);
+  img.css = { objectFit: 'contain' };
+  frame(env);
+  assert.deepEqual(cssBox(c), ['250px', '120px', '200px', '150px']);
+  img.css = { objectFit: 'contain', objectPosition: '0% 0%' };
+  frame(env);
+  assert.deepEqual(cssBox(c), ['150px', '120px', '200px', '150px']);
+  // padding／border：只蓋 content-box
+  img.rect = rectAt(100, 100, 400, 300);
+  img.css = { paddingLeft: '10px', paddingTop: '20px', borderRightWidth: '5px', borderBottomWidth: '5px' };
+  frame(env);
+  assert.deepEqual(cssBox(c), ['110px', '120px', '385px', '275px']);
+  // overflow 祖先裁切：canvas 只蓋可見的部分，譯圖照原本的位置畫（dx 為負）
+  img.css = {};
+  clipEl.rect = rectAt(100, 100, 200, 300);
+  img.rect = rectAt(0, 100, 400, 300);
+  frame(env);
+  assert.deepEqual(cssBox(c), ['100px', '100px', '200px', '300px']);
+  assert.deepEqual(draws(c).pop(), ['draw', 200, 300, -100, 0, 400, 300]);
+  // 捲出可見範圍 → 藏；捲回來 → 出現
+  img.rect = rectAt(400, 100, 400, 300);
+  frame(env);
+  assert.ok(!shown(c), '整張在裁切框外');
+  img.rect = rectAt(100, 100, 400, 300);
+  frame(env);
+  assert.ok(shown(c));
+  assert.deepEqual(env.by('img-error'), []);
+});
+
+test('canvas 疊層：遮擋——透明 <a> 蓋在上面照常顯示；原圖 pointer-events:none、後面的容器有底色 → 照常顯示（祖先不算遮擋）；全蓋住的 modal → 藏、關掉恢復；局部擋住（固定頁首、右上選單）→ 挖空；自己的宿主與完全透明的元素不算', async () => {
+  const env = cspEnv();
+  const wrap = env.dom.document.createElement('div');
+  wrap.css = { backgroundColor: 'rgb(255, 255, 255)' };
+  wrap.rect = rectAt(0, 0, 1200, 2000);
+  env.dom.body.appendChild(wrap);
+  const img = await canvasDone(env, { parent: wrap });
+  leave(env);
+  const c = ovOf(env);
+  const { body, html } = env.dom;
+  const el = (css, rect) => { const e = env.dom.document.createElement('div'); e.css = css; e.rect = rect; env.dom.body.appendChild(e); return e; };
+  // 透明連結
+  const a = env.dom.document.createElement('a');
+  a.rect = img.rect;
+  env.dom.body.appendChild(a);
+  env.at = () => [a, img, wrap, body, html];
+  frame(env);
+  assert.ok(shown(c));
+  assert.deepEqual(holesOf(c), [], '透明覆蓋層不挖');
+  // 原圖 pointer-events:none：清單裡沒有原圖，一路看到有底色的容器（祖先）
+  img.css = { pointerEvents: 'none' };
+  env.at = () => [wrap, body, html];
+  frame(env);
+  assert.ok(shown(c), '祖先在原圖後面，不算擋');
+  assert.deepEqual(holesOf(c), []);
+  img.css = {};
+  // 全蓋住的 modal（半透明、不透明）→ 藏；關掉 → 下一格恢復
+  for (const bg of ['rgba(0, 0, 0, 0.5)', 'rgb(0, 0, 0)']) {
+    const modal = el({ backgroundColor: bg }, rectAt(0, 0, 1200, 800));
+    env.at = () => [modal, img, wrap, body, html];
+    frame(env);
+    assert.ok(!shown(c), bg);
+    modal.remove();
+    env.at = () => [img, wrap, body, html];
+    frame(env);
+    assert.ok(shown(c), `${bg}：關掉恢復`);
+  }
+  // 固定頁首蓋住上面 50px → 挖掉 canvas 上面那一條
+  const header = el({ backgroundColor: 'rgb(255, 255, 255)' }, rectAt(0, 0, 1200, 150));
+  env.at = (x, y) => (y < 150 ? [header, img, wrap, body, html] : [img, wrap, body, html]);
+  frame(env);
+  assert.ok(shown(c));
+  assert.deepEqual(holesOf(c), [[0, 0, 400, 50]]);
+  // 右上的下拉選單（背景圖）
+  const menu = el({ backgroundImage: 'linear-gradient(red, blue)' }, rectAt(400, 100, 200, 100));
+  env.at = (x, y) => (x >= 400 && y < 200 ? [menu, img, wrap, body, html] : [img, wrap, body, html]);
+  frame(env);
+  assert.deepEqual(holesOf(c), [[300, 0, 100, 100]]);
+  // 選單關掉 → 重畫、不再挖
+  env.at = () => [img, wrap, body, html];
+  frame(env);
+  assert.deepEqual(holesOf(c), []);
+  // 自己的懸浮球、完全透明的有底色元素：不算擋
+  const ball = el({ backgroundColor: 'rgb(124, 58, 237)' }, rectAt(0, 0, 1200, 800));
+  ball.id = 'yakuru-ball';
+  const ghost = el({ backgroundColor: 'rgb(0, 0, 0)', opacity: '0' }, rectAt(0, 0, 1200, 800));
+  env.at = () => [ball, ghost, img, wrap, body, html];
+  frame(env);
+  assert.ok(shown(c));
+  assert.deepEqual(holesOf(c), []);
+  // 另一張圖、影片蓋在上面 → 擋
+  for (const tag of ['img', 'video']) {
+    const top = env.dom.document.createElement(tag);
+    top.rect = rectAt(0, 0, 1200, 800);
+    env.dom.body.appendChild(top);
+    env.at = () => [top, img, wrap, body, html];
+    frame(env);
+    assert.ok(!shown(c), tag);
+  }
+  assert.deepEqual(env.by('img-error'), []);
+});
+
+test('canvas 疊層：原圖或祖先的透明度——canvas 跟著淡；祖先淡出到 0 → 藏，淡回來再出現', async () => {
+  const env = cspEnv();
+  const outer = env.dom.document.createElement('div');
+  const inner = env.dom.document.createElement('div');
+  outer.appendChild(inner);
+  env.dom.body.appendChild(outer);
+  const img = await canvasDone(env, { parent: inner });
+  leave(env);
+  const c = ovOf(env);
+  outer.css = { opacity: '0.5' };
+  inner.css = { opacity: '0.5' };
+  frame(env);
+  assert.equal(c.style.props.opacity, '0.25', '連乘');
+  assert.ok(shown(c));
+  outer.css = { opacity: '0' };
+  frame(env);
+  assert.ok(!shown(c), '祖先淡出到 0');
+  outer.css = {};
+  inner.css = {};
+  frame(env);
+  assert.ok(shown(c));
+  assert.equal(c.style.props.opacity, '1');
+  img.css = { opacity: '0.3' };
+  frame(env);
+  assert.equal(c.style.props.opacity, '0.3');
+  img.css = { visibility: 'hidden' };
+  frame(env);
+  assert.ok(!shown(c), 'visibility:hidden');
+});
+
+test('canvas 疊層：每一條還原路徑都拿掉 canvas、收回 bitmap、零殘留——「原」、換頁（pathname／popstate）、圖被移除、網站換圖（currentSrc／src／srcset／<source>）、全螢幕、模組出錯', async () => {
+  const cases = [
+    ['原', (env) => { clickBtn(env); }, null],
+    ['換頁', (env) => { env.loc.pathname = '/next'; frame(env); }, 'nav'],
+    ['popstate', (env) => { env.loc.pathname = '/back'; dispatch(env, env.win, 'popstate'); }, 'nav'],
+    ['圖被移除', (env, img) => { img.remove(); frame(env); }, 'removed'],
+    ['換 currentSrc', (env, img) => { img.currentSrc = 'https://upload.example.org/other.jpg'; frame(env); }, 'site'],
+    ['改 src', (env, img) => { img.setAttribute('src', 'https://upload.example.org/other.jpg'); frame(env); }, 'site'],
+    ['改 srcset', (env, img) => { img.setAttribute('srcset', 'https://upload.example.org/other.jpg 2x'); frame(env); }, 'site'],
+    ['改 <source>', (env, img) => { img.parentNode.children[0].setAttribute('srcset', 'https://upload.example.org/o.webp'); frame(env); }, 'site'],
+    ['全螢幕', (env) => { env.dom.document.fullscreenElement = env.dom.body; dispatch(env, env.dom.document, 'fullscreenchange'); }, 'fullscreen'],
+    ['模組出錯', (env, img) => { img.getBoundingClientRect = () => { throw new Error('boom'); }; frame(env); }, null],
+  ];
+  for (const [label, mutate, why] of cases) {
+    const env = cspEnv();
+    const pic = env.dom.document.createElement('picture');
+    env.dom.body.appendChild(pic);
+    const s1 = env.dom.document.createElement('source');
+    s1.setAttribute('srcset', 'https://upload.example.org/a.webp');
+    pic.appendChild(s1);
+    const img = await canvasDone(env, { parent: pic });
+    assert.ok(shown(ovOf(env)), label);
+    const before = { img: { ...img.attrs }, s1: { ...s1.attrs } };
+    mutate(env, img);
+    assert.equal(ovOf(env), null, `${label}：canvas 拿掉`);
+    assert.equal(env.bitmaps[0].closed, true, `${label}：bitmap 收回`);
+    if (why) assert.deepEqual(env.by('img-clear').map((d) => d.why), [why], label);
+    if (label === '模組出錯') {
+      assert.equal(env.by('img-error').length, 1, label);
+      assert.equal(host(env), null, '模組停用、宿主拿掉');
+      continue;
+    }
+    if (why !== 'site') assert.deepEqual([img.attrs, s1.attrs], [before.img, before.s1], `${label}：原圖沒被動過`);
+    leave(env);
+    frame(env);
+    assert.deepEqual(kids(env).map((k) => k.tagName), ['STYLE'], `${label}：宿主只剩樣式`);
+    assert.equal(env.rafq.length, 0, `${label}：rAF 停了`);
+    assert.equal(env.clock.timers.size, 0, label);
+    assert.deepEqual(env.by('img-error'), [], label);
+  }
+});
+
+test('canvas 疊層：解碼還沒好就換頁、網站換圖、圖被移除（下一格還沒檢查）、全螢幕、模組停用 → 解碼好了立刻收回 bitmap、不掛 canvas、不記成功', async () => {
+  const cases = [
+    ['換頁', (env) => { env.loc.pathname = '/next'; frame(env); }],
+    ['網站換圖', (env, img) => { img.currentSrc = 'https://upload.example.org/other.jpg'; frame(env); }],
+    ['網站換圖（下一格還沒跑）', (env, img) => { img.currentSrc = 'https://upload.example.org/other.jpg'; }],
+    ['圖被移除（下一格還沒跑）', (env, img) => { img.remove(); }],
+    ['全螢幕', (env) => { env.dom.document.fullscreenElement = env.dom.body; dispatch(env, env.dom.document, 'fullscreenchange'); }],
+    ['模組停用', (env, img) => { img.getBoundingClientRect = () => { throw new Error('boom'); }; frame(env); }],
+  ];
+  for (const [label, mutate] of cases) {
+    const env = cspEnv();
+    let open;
+    env.makeBitmap = () => new Promise((r) => { open = r; });
+    const img = await canvasDone(env);
+    assert.equal(env.bitmapArgs.length, 1, label);
+    assert.equal(ovOf(env), null, `${label}：還在解碼`);
+    mutate(env, img);
+    const bmp = fakeBitmap(env);
+    open(bmp);
+    await settle(env);
+    assert.equal(bmp.closed, true, `${label}：bitmap 收回`);
+    assert.equal(ovOf(env), null, label);
+    assert.equal(env.by('img-swap').length, 0, `${label}：不記成功或失敗`);
+    assert.equal(img.getAttribute('src'), PLAIN, label);
+  }
+  // 解碼失敗回來時已經換頁 → 只記一行、不提示
+  const env = cspEnv();
+  let fail;
+  env.makeBitmap = () => new Promise((r, j) => { fail = j; });
+  await canvasDone(env);
+  env.loc.pathname = '/next';
+  frame(env);
+  fail(new Error('decode'));
+  await settle(env);
+  assert.equal(status(env), null);
+  assert.deepEqual(env.by('img-bitmap'), [{ ok: false, stale: true }]);
+  assert.equal(env.by('img-swap').length, 0);
+  assert.deepEqual(env.by('img-error'), []);
+});
+
+test('canvas 疊層：解碼失敗、bitmap 寬高 0、getContext 回 null、drawImage 拋錯 → 收回 bitmap、提示「這個網站不允許顯示譯圖」、原圖不動、模組照常', async () => {
+  const cases = [
+    ['解碼失敗', (env) => { env.makeBitmap = () => Promise.reject(new Error('decode')); }],
+    ['寬高 0', (env) => { env.makeBitmap = () => Promise.resolve(fakeBitmap(env, 0, 600)); }],
+    ['getContext 回 null', (env) => { env.dom.ctl.ctx2d = null; }],
+    ['drawImage 拋錯', (env) => { env.dom.ctl.drawThrows = true; }],
+  ];
+  for (const [label, setup] of cases) {
+    const env = cspEnv();
+    setup(env);
+    const img = addImg(env);
+    const attrs = { ...img.attrs };
+    hover(env, img);
+    await done(env, await trigger(env));
+    assert.equal(ovOf(env), null, label);
+    for (const b of env.bitmaps) assert.equal(b.closed, true, `${label}：bitmap 收回`);
+    assert.equal(status(env).textContent, "This site doesn't allow showing the translated image", label);
+    assert.equal(btn(env).textContent, 'T', label);
+    assert.deepEqual(img.attrs, attrs, label);
+    assert.ok(!env.by('img-swap').some((d) => d.ok), `${label}：不記成功`);
+    if (label === 'drawImage 拋錯') assert.deepEqual(env.by('img-canvas'), [{ ok: false, where: 'draw' }]);
+    else assert.deepEqual(env.by('img-swap'), [{ ok: false, tried: 2, kind: 'canvas' }], label);
+    assert.deepEqual(env.by('img-error'), [], `${label}：模組沒停`);
+    // 提示過後還能再翻（模組照常）
+    env.clock.runTimers(4000);
+    env.dom.ctl.ctx2d = undefined;
+    env.dom.ctl.drawThrows = false;
+    env.makeBitmap = () => Promise.resolve(fakeBitmap(env));
+    hover(env, img);
+    await done(env, await trigger(env));
+    assert.ok(shown(ovOf(env)), `${label}：再按一次照常畫上`);
+  }
+});
+
+test('canvas 疊層：A126 同源大內嵌框裡一樣能用（canvas 掛在框自己的宿主、座標用框自己的視窗）', async () => {
+  const env = cspEnv({ iframe: 'same-large' });
+  await canvasDone(env);
+  const c = ovOf(env);
+  assert.ok(shown(c));
+  assert.equal(c.parentNode, host(env)._shadow);
+  assert.deepEqual(cssBox(c), ['100px', '100px', '400px', '300px']);
 });
