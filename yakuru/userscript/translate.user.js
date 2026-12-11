@@ -5089,6 +5089,23 @@ function liveRectVisible(r, vw, vh) {
   return right > left && bottom > top && right > 0 && left < vw && bottom > 0 && top < vh;
 }
 
+// page 模式：影片看得到的部分不到錨點的這個比例（面積）就把語音字幕藏起來——影片大半被捲走時字幕不再懸在頁面內容上
+// （字幕拖到影片外時，只看「還有沒有一點看得到」會留在畫面上）；使用者 2026-12-12 指定的行為
+const LIVE_MIN_VISIBLE_RATIO = 0.25;
+
+// 影片看得到的部分（seen：已和裁切祖先取交集，這裡再和視窗 vw×vh 取交集）占錨點 a 面積的比例（0–1）；
+// seen 不在視窗裡（同 liveRectVisible）、錨點寬高是 0、量不到都回 0
+function liveVisibleRatio(seen, a, vw, vh) {
+  if (!liveRectVisible(seen, vw, vh) || !isObj(a)) return 0;
+  const [left, top, right, bottom] = [seen.left, seen.top, seen.right, seen.bottom].map((n) => finiteOr(n, NaN));
+  const [al, at, ar, ab] = [a.left, a.top, a.right, a.bottom].map((n) => finiteOr(n, NaN));
+  const area = (ar - al) * (ab - at);
+  if (!(ar > al && ab > at && area > 0)) return 0;
+  const w = Math.min(right, vw) - Math.max(left, 0);
+  const h = Math.min(bottom, vh) - Math.max(top, 0);
+  return Math.min(1, (w * h) / area);
+}
+
 function liveBlockOf(settings) {
   const x = isObj(settings) && isObj(settings.live) ? settings.live : null;
   const D = DEFAULT_LIVE;
@@ -5824,6 +5841,8 @@ const pure = {
   subPosAvoidBand,
   subPosPlace,
   liveRectVisible,
+  LIVE_MIN_VISIBLE_RATIO,
+  liveVisibleRatio,
   subtitleFontPx,
   bgColorOf,
   siteHostOf,
@@ -9839,21 +9858,23 @@ function startLive(diag, loaderHost) {
     return p && p.nodeType === 1 ? liveClipRect(p.getBoundingClientRect(), anchorClips(clipsOf(p))) : null;
   }
 
-  // 字幕層＝影片與裁切祖先的交集（字幕的錨點；預設的 bottom 12% 照它的高度）。page：fixed、視窗座標，影片整個捲出視窗就藏起來；
-  // player：absolute、相對播放器盒子，算不出就整個播放器。影片元素被站方拿掉（page 模式的宿主不會跟著被拔掉）→ 藏起來，等新影片接上
+  // 字幕層＝影片與裁切祖先的交集（字幕的錨點；預設的 bottom 12% 照它的高度）。page：fixed、視窗座標，影片看得到的部分
+  // （∩全部裁切∩視窗）不到錨點的 LIVE_MIN_VISIBLE_RATIO 就藏起來（捲回來超過就再顯示，存的位置不動）；player：absolute、
+  // 相對播放器盒子，算不出就整個播放器。影片元素被站方拿掉（page 模式的宿主不會跟著被拔掉）→ 藏起來，等新影片接上
   function place(video) {
     const h = hostEl;
     if (!h || hostMode === 'note') return;
     const hide = () => setImportant(h, { visibility: 'hidden' });
     if (!video.isConnected) { hide(); return; }
-    // 錨點只取到最近的捲動容器為止的裁切（影片被捲走一半時錨點不變矮）；藏不藏用全部裁切＋視窗（在捲動容器裡整個捲出去就藏）
+    // 錨點只取到最近的捲動容器為止的裁切（影片被捲走一半時錨點不變矮）；藏不藏用全部裁切＋視窗（看得到的不到錨點的 1/4 就藏，
+    // 在捲動容器裡大半捲出去也算）。藏起來只設 visibility：不換算、不重新夾限，存的位置不動
     const vr = video.getBoundingClientRect();
     const all = clipsOf(video);
     const c = liveClipRect(vr, anchorClips(all));
     const px = (v) => `${Math.round(v)}px`;
     if (hostMode === 'page') {
       const seen = c && liveClipRect(vr, all);
-      if (!c || !seen || !liveRectVisible(seen, viewW(), viewH())) { hide(); return; }
+      if (!c || !seen || liveVisibleRatio(seen, c, viewW(), viewH()) < LIVE_MIN_VISIBLE_RATIO) { hide(); return; }
       setImportant(h, { visibility: 'visible', inset: 'auto', top: px(c.top), left: px(c.left), width: px(c.right - c.left), height: px(c.bottom - c.top) });
       // 宿主是 fixed、掛在最外層，不會被影片所在的捲動容器裁：字幕超出「捲動容器（與更外層裁切）的可見區∩視窗」的部分自己裁掉
       // （Twitch 往下捲時經過頂部導覽列那段不畫）。字幕可能在錨點框外，所以用 polygon（座標相對宿主左上角，可以是負的、超出框）

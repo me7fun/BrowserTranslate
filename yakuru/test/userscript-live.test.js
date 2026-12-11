@@ -3953,13 +3953,17 @@ test('包 5-4e（Codex 審 diff）：要不要臨時夾限只看預設版面的�
   }
 });
 
-test('包 5-4c：播放器底貼近視窗頂（只露出底部 20px）且存的位置壓在控制列帶上 → 字幕留在視窗內，不會被推到視窗外', async () => {
+test('包 5-4c：播放器底貼近視窗頂（只露出底部 90px＝1/4，再少就藏）且存的位置壓在控制列帶上 → 字幕留在視窗內，不會被推到視窗外；只露出 20px → 藏起來', async () => {
   const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.5, b: 0.0833 }, 1) }) });
-  await pageOn(env, { video: RECT(100, -340, 640, 360) });
+  await pageOn(env, { video: RECT(100, -270, 640, 360) });
   const bottom = parseFloat(sprops(env).bottom);
-  const top = -340 + 360 - bottom - 60;   // 框頂的視窗座標
+  const top = -270 + 360 - bottom - 60;   // 框頂的視窗座標
   assert.ok(top >= 4 && top + 60 <= 796, `框在視窗內：top ${top}`);
   assert.equal(hostEl(env).style.props.visibility, 'visible');
+  env.tw.video.rect = RECT(100, -340, 640, 360);
+  env.tw.player.rect = env.tw.video.rect;
+  fireDoc(env, 'scroll');
+  assert.equal(hostEl(env).style.props.visibility, 'hidden', '露出不到 1/4（LIVE_MIN_VISIBLE_RATIO）');
 });
 
 test('包 5-5：存的位置在影片下方 → 進全螢幕變成控制列帶上方（離播放器底 56px）；退出全螢幕回到影片下方', async () => {
@@ -4109,8 +4113,9 @@ test('0.15.54 捲動容器 4：捲動容器裡真正裁切影片的祖先（over
   const { env, box } = scrollerEnv(null, { box: RECT(100, 100, 640, 300) });
   await pageOn(env, { video: RECT(100, 100, 640, 360) });
   assert.deepEqual(hostBox(env), ['100px', '100px', '640px', '300px'], '盒子裁到 300 高');
-  scrollTo(env, RECT(100, -200, 640, 360), [[box, RECT(100, -200, 640, 300)]]);
-  assert.deepEqual(hostBox(env), ['-200px', '100px', '640px', '300px'], '盒子的裁切算、捲動容器的不算');
+  // 盒子 -150–150，容器裡看得到 50–150（1/3，超過 LIVE_MIN_VISIBLE_RATIO，不藏）
+  scrollTo(env, RECT(100, -150, 640, 360), [[box, RECT(100, -150, 640, 300)]]);
+  assert.deepEqual(hostBox(env), ['-150px', '100px', '640px', '300px'], '盒子的裁切算、捲動容器的不算');
   assert.equal(hostEl(env).style.props.visibility, 'visible');
 });
 
@@ -4160,6 +4165,51 @@ test('0.15.54 捲動容器 6：沒有捲動容器（YouTube）→ 宿主不設 c
   env.tw.video.rect = RECT(100, 100, 640, 360);
   fireDoc(env, 'fullscreenchange');
   assert.deepEqual(clipOf(env), { left: 0, top: 50, right: 1200, bottom: 800 });
+});
+
+test('影片露出不到 1/4 就藏 1（Twitch 捲動容器）：字幕存在影片下方，往下捲到影片露出 >1/4 → 顯示；剛好 1/4 → 顯示；<1/4（只剩 5px 也算）→ visibility:hidden；捲回來 → 顯示、位置和存的值都沒變', async () => {
+  const { env } = scrollerEnv({ x: 0.5, b: -0.4 });
+  await pageOn(env, { video: RECT(100, 100, 640, 360) });
+  const raw = env.gmStore.subPos;
+  const at0 = at(env);
+  scrollTo(env, RECT(100, -150, 640, 360));   // 容器裡看得到 50–210：160/360
+  assert.equal(hostEl(env).style.props.visibility, 'visible', '露出 44%');
+  scrollTo(env, RECT(100, -220, 640, 360));   // 50–140：90/360＝剛好 1/4
+  assert.equal(hostEl(env).style.props.visibility, 'visible', '剛好 1/4 不藏');
+  scrollTo(env, RECT(100, -230, 640, 360));   // 50–130：80/360
+  assert.equal(hostEl(env).style.props.visibility, 'hidden', '露出 22%：藏起來');
+  scrollTo(env, RECT(100, -305, 640, 360));   // 50–55：影片幾乎整個捲到導覽列後面（回報的症狀）
+  assert.equal(hostEl(env).style.props.visibility, 'hidden', '只剩 5px：藏起來，不懸在頁面內容上');
+  scrollTo(env, RECT(100, 100, 640, 360));
+  assert.equal(hostEl(env).style.props.visibility, 'visible', '捲回來：再顯示');
+  assert.deepEqual(hostBox(env), ['100px', '100px', '640px', '360px']);
+  assert.deepEqual(at(env), at0, '畫的位置和捲之前相同');
+  assert.equal(env.gmStore.subPos, raw, '存的位置沒被改寫');
+  assert.equal(env.by('live-subpos').filter((d) => d.action === 'moved').length, 0);
+});
+
+test('影片露出不到 1/4 就藏 2（YouTube，沒有捲動容器）：照視窗算——上緣捲出、露出 <1/4 → 藏；>1/4 → 顯示；橫向露出 <1/4 也藏；全螢幕（player 模式）不受影響', async () => {
+  const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.5, b: -0.4 }, 1) }) });
+  await pageOn(env);
+  const raw = env.gmStore.subPos;
+  const at0 = at(env);
+  env.tw.video.rect = RECT(100, -260, 640, 360);   // 視窗裡 0–100：100/360
+  fireDoc(env, 'scroll');
+  assert.equal(hostEl(env).style.props.visibility, 'visible');
+  env.tw.video.rect = RECT(100, -280, 640, 360);   // 0–80：80/360
+  fireDoc(env, 'scroll');
+  assert.equal(hostEl(env).style.props.visibility, 'hidden');
+  env.tw.video.rect = RECT(-500, 50, 640, 360);    // 橫向只露出 0–140：140/640
+  fireDoc(env, 'scroll');
+  assert.equal(hostEl(env).style.props.visibility, 'hidden');
+  env.tw.video.rect = RECT(100, 50, 640, 360);
+  fireDoc(env, 'scroll');
+  assert.equal(hostEl(env).style.props.visibility, 'visible');
+  assert.deepEqual(at(env), at0);
+  assert.equal(env.gmStore.subPos, raw);
+  const fs = makeEnv({ gmStore: paired() });
+  await pageOn(fs, { video: RECT(0, -700, 1200, 800), fs: true });   // player 模式：不看露出比例
+  assert.equal(hostEl(fs).style.props.visibility, 'visible');
 });
 
 // 字幕框（200 寬）左右的視窗座標（像素定位時 .stack 的 left 是中心）

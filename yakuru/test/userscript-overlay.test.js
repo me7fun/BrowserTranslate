@@ -619,6 +619,28 @@ test('liveRectVisible：影片完全在視窗外（上、下、左、右）→ f
   assert.equal(us.liveRectVisible({ left: 0, top: 0, right: 10, bottom: 10 }, 0, 0), false, '視窗量不到');
 });
 
+test('liveVisibleRatio：影片看得到的部分（再和視窗取交集）占錨點面積的比例——全部、一半、不到 1/4、0、視窗外、退化矩形、量不到', () => {
+  const V = [1200, 800];
+  const A = { left: 100, top: 100, right: 740, bottom: 460 };   // 640×360
+  assert.equal(us.LIVE_MIN_VISIBLE_RATIO, 0.25);
+  assert.equal(us.liveVisibleRatio(A, A, ...V), 1, '全部看得到');
+  assert.equal(us.liveVisibleRatio({ ...A, top: 280 }, A, ...V), 0.5, '裁切祖先裁掉上半');
+  assert.equal(us.liveVisibleRatio({ left: 100, top: -80, right: 740, bottom: 100 }, { left: 100, top: -80, right: 740, bottom: 280 }, ...V), 100 / 360, '上緣捲出視窗：只算視窗內那截');
+  assert.equal(us.liveVisibleRatio({ left: 100, top: -300, right: 740, bottom: 60 }, { left: 100, top: -300, right: 740, bottom: 60 }, ...V), 60 / 360, '不到 1/4');
+  assert.equal(us.liveVisibleRatio({ left: -500, top: 100, right: 140, bottom: 460 }, { left: -500, top: 100, right: 140, bottom: 460 }, ...V), 140 / 640, '橫向也看');
+  assert.equal(us.liveVisibleRatio({ left: 100, top: 50, right: 740, bottom: 140 }, { left: 100, top: -220, right: 740, bottom: 140 }, ...V), 0.25, '剛好 1/4');
+  assert.equal(us.liveVisibleRatio({ left: 0, top: 0, right: 2400, bottom: 1600 }, { left: 0, top: 0, right: 2400, bottom: 1600 }, ...V), 0.25, '比視窗大：只算視窗內');
+  for (const seen of [{ left: 100, top: -400, right: 740, bottom: -40 }, { left: 100, top: 800, right: 740, bottom: 1160 },
+    { left: 1200, top: 100, right: 1840, bottom: 460 }, { left: 100, top: 100, right: 100, bottom: 460 }, { left: 100, top: 100, right: 740, bottom: 100 },
+    { left: 100, top: NaN, right: 740, bottom: 460 }, null]) {
+    assert.equal(us.liveVisibleRatio(seen, A, ...V), 0, JSON.stringify(seen));
+  }
+  assert.equal(us.liveVisibleRatio(A, { left: 100, top: 100, right: 100, bottom: 460 }, ...V), 0, '錨點寬 0');
+  assert.equal(us.liveVisibleRatio(A, null, ...V), 0, '錨點量不到');
+  assert.equal(us.liveVisibleRatio(A, A, 0, 0), 0, '視窗量不到');
+  assert.equal(us.liveVisibleRatio(A, { left: 200, top: 200, right: 300, bottom: 300 }, ...V), 1, '最多 1');
+});
+
 test('性質（包 4）：放在視窗內任何位置（影片上方、左右、下方；小播放器配大視窗）→ 夾限 → 比例 → 存讀 → 換回像素再夾限，和放開時的位置差 1px 內', () => {
   let seed = 4242;
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
