@@ -35,8 +35,8 @@
 //   （例外：目標 zh-TW、原文 zh 照送，讓簡體轉繁體）。
 //   不用字數規則，不靠字形判斷語言。
 // - 原文、上下文、詞條裡的「<|」一律拆開，不讓內容變成 PLaMo 的控制標記。
-// - 上下文挑選（plans/imt-lite-plamo-quality.md 第 3 樣）：最近 contextSize 句裡，拿掉譯文＝原文的那一對（照抄的會教模型照抄）與和
-//   這句近似重複的舊句（模型會把舊譯文當範本照抄），不往更舊的補；暫定翻譯讀的上下文同一套。
+// - 上下文照舊取最近 contextSize 句（plans/imt-lite-plamo-quality.md 第 3 樣「拿掉照抄與近似重複的舊句」用真模型比較過：
+//   變差的比變好的多，這次不生效；plamo-check.js 的 pickContext 留給 tools/plamo-check-eval.js 再比較）。
 // - reset()（換會話／停止）清掉直播的上下文、只取消直播字幕的請求（其他功能的不受影響）；行程照留（常駐與釋放由 plamo-host.js 決定）。
 // - 暫定字幕（plans/imt-lite-live-interim.md 包 3）：translateInterim() 翻還沒講完的那句。同是直播的優先權，但定稿的 lane 是
 //   urgent、暫定的不是——兩個都在排隊時定稿先送（PRIORITY 數值不變）。不進 chain（不等也不擋定稿）、不重試、不寫進上下文
@@ -57,7 +57,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const claude = require('./claude');
-const { FILLERS, isFillerOnly, checkTranslation, pickContext } = require('./plamo-check');
+const { FILLERS, isFillerOnly, checkTranslation } = require('./plamo-check');
 
 const MODEL_FILE = 'plamo-3-translate-2b-Q4_K_M.gguf';
 // 模型大小（config.js 的 PLAMO_SIZES、plamo.size）→ %LOCALAPPDATA%\imt-lite\plamo\models\ 裡的固定檔名。2b 是預設
@@ -902,10 +902,11 @@ function createPlamoManager({
     };
   }
 
-  // 上下文：最近 contextSize 句，拿掉「原文＝譯文」的那一對與和這句（src）近似重複的舊句（不往更舊的補；plamo-check.js 的
-  // pickContext，plans/imt-lite-plamo-quality.md 第 3 樣），合計字數超過 maxContextChars 就從最舊的丟
-  function contextNow(src) {
-    return pickContext(recent, src, { maxItems: L.contextSize, maxChars: L.maxContextChars });
+  // 上下文：最近 contextSize 句，合計字數超過 maxContextChars 就從最舊的丟
+  function contextNow() {
+    const h = recent.slice(-L.contextSize);
+    while (h.length && h.reduce((n, x) => n + x.src.length + x.dst.length, 0) > L.maxContextChars) h.shift();
+    return h;
   }
 
   async function runOne({ text, targetLang, srcLang, isValid }) {
@@ -936,7 +937,7 @@ function createPlamoManager({
       pushRecent(src, li.dst);
       return { dst: li.dst, skip: false, ms: 0, retried: false, reused: true, glossaryHits: glossary.length };
     }
-    const history = contextNow(src);
+    const history = contextNow();
     // 直播字幕也走共用推論層（最高優先），但上下文、語氣詞與同語過濾只在這裡（修訂 4）。
     // urgent：同是直播的暫定翻譯（translateInterim）也在排隊時，定稿先送
     const lane = openLane({ caller: 'live', priority: PRIORITY.live, urgent: true, signal: liveCtl.signal });
@@ -984,7 +985,7 @@ function createPlamoManager({
     if (!p || !p.ready || st.state !== 'ready') throw new PlamoError(st.state === 'error' && st.errorCode === 'PLAMO_CRASHED' ? 'PLAMO_CRASHED' : 'PLAMO_NOT_READY');
     const cfg = getConfig();
     const glossary = matchGlossary(src, { targetLang, user: cfg.live && cfg.live.plamoGlossary, max: L.maxGlossaryHits });
-    const history = contextNow(src);   // 只讀：暫定的結果不寫回 recent
+    const history = contextNow();   // 只讀：暫定的結果不寫回 recent
     // 暫定沿用的快照（修訂 1 R1）：和讀上下文在同一個同步區段取——推論期間別的定稿推進了上下文，版本號就對不上，不會被沿用
     const snap = { src, lang, ctxGen, glossaryKey: JSON.stringify(glossary), modelPath: p.modelPath || null };
     // 會話的取消（reset 換掉 liveCtl）或呼叫端的 signal，任一中止 → 這個 lane 取消

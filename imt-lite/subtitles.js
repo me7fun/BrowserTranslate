@@ -478,9 +478,7 @@ function translateSubtitles(body, deps, opts = {}) {
 // 影片字幕走本機 PLaMo（models.subtitles＝'plamo'）：
 // - 快取鍵：model 'plamo'、輸入同 Claude 路徑（字幕、作品名、目標語言、人名對照表），前文換成實際送進推論的那幾句（plamoContextOf），
 //   再加詞彙表指紋，不含思考開關（修訂 8）。
-// - 逐句送 deps.plamo，帶前 2 句的原文＋譯文當上下文（這一段的第一句用送來的前文最後 2 句，先翻過）；前 2 句裡譯文＝原文的那一對、
-//   和這句近似重複的舊句不帶，也不往更舊的補（plamo-check.js 的 pickContext，plans/imt-lite-plamo-quality.md 第 3 樣；
-//   快取鍵不變——過濾是同一份輸入的固定函式）；
+// - 逐句送 deps.plamo，帶前 2 句的原文＋譯文當上下文（這一段的第一句用送來的前文最後 2 句，先翻過）；
 //   人名對照表（請求的 glossary，Claude 產生）當詞彙表放最前面。
 //   空白句原樣；一句翻不出來（已重試過）→ 那句顯示原文、整段不寫快取（下次可重試）；行程無法使用、整個請求逾時（timeouts.subtitles）、
 //   取消、排隊滿 → 整段失敗（錯誤帶 status，server 照常回應）。
@@ -507,7 +505,6 @@ function plamoContextOf(context) {
 
 function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }) {
   const { glossaryFingerprint, plamoGlossaryOf, httpError, isFatal, checkCachedPlamo } = require('./plamo-translate');
-  const { pickContext } = require('./plamo-check');
   const { cache, history } = deps;
   const model = 'plamo';
   const count = req.cues.length;
@@ -557,7 +554,7 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
         // 前文先翻（只當上下文，譯文不回傳）；翻不出來就不帶那句，而且這段不寫快取（快取鍵含那句前文，寫了之後命中就不會重試）
         for (const c of usedContext) {
           try {
-            const r = await session.translate(c.text, { targetLang: req.targetLang, history: pickContext(recent, c.text, { maxItems: 2 }), extraGlossary: req.glossary });
+            const r = await session.translate(c.text, { targetLang: req.targetLang, history: recent.slice(-2), extraGlossary: req.glossary });
             recent.push({ src: c.text, dst: r.dst });
           } catch (e) {
             if (isFatal(e)) throw e;
@@ -568,7 +565,7 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
           if (c.text.trim() === '') { out.push(c.text); continue; }
           let r;
           try {
-            r = await session.translate(c.text, { targetLang: req.targetLang, history: pickContext(recent, c.text, { maxItems: 2 }), extraGlossary: req.glossary });
+            r = await session.translate(c.text, { targetLang: req.targetLang, history: recent.slice(-2), extraGlossary: req.glossary });
           } catch (e) {
             if (isFatal(e)) throw e;
             fallback += 1;

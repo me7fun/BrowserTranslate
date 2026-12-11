@@ -252,20 +252,6 @@ test('修訂 4 長文字先切句再分段送：每段不超過呼叫端上限�
   assert.ok(c[1].prompt.includes(`<|plamo:msg|>譯:${'ア'.repeat(300)}。`), '第二段帶第一段的原文＋譯文');
 });
 
-test('上下文過濾（plans/imt-lite-plamo-quality.md 包 4）：切片時上一片譯文＝原文（照抄、通過檢查）→ 下一片不帶它當上下文；一般的上一片照帶', async (t) => {
-  const s = setup(t, { limits: { callers: { selection: { maxChunkChars: 18 } } } });
-  s.host.sync('startup');
-  const sess = s.tr.begin({ caller: 'selection', timeoutMs: 10000 });
-  const r = await sess.translate('QZCOPYホロライブ。別ノ文章ヲ書ク。', { targetLang: 'zh-TW' });
-  assert.equal(r.pieces, 2);
-  const c = s.completions();
-  assert.ok(!c[1].prompt.includes('QZCOPYホロライブ'), '照抄的上一片不帶');
-  const r2 = await sess.translate('最初ノ長イ文章ヲ書キマス。別ノ文章ヲ書ク。', { targetLang: 'zh-TW' });
-  sess.end();
-  assert.equal(r2.pieces, 2);
-  assert.ok(s.completions().at(-1).prompt.includes('<|plamo:msg|>最初ノ長イ文章ヲ書キマス。'), '一般的上一片照帶');
-});
-
 test('修訂 4 不靜默截斷：切完的一段仍被截斷（stop_type limit，重試也一樣）→ 明確失敗 PLAMO_TRUNCATED，不回半截', async (t) => {
   const s = setup(t, { env: { FAKE_LLAMA_LIMIT_CHARS: '50' }, limits: { callers: { selection: { maxChunkChars: 80 } } } });
   s.host.sync('startup');

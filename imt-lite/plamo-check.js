@@ -23,6 +23,8 @@
 //
 // pickContext(history, text, { maxItems, maxChars })：組提示時要附的前幾句——先取最後 maxItems 對（不往更舊的補），
 //   拿掉「原文＝譯文」的那一對（isCopyPair）與和目前這句近似重複的舊句（nearDuplicate），再照 maxChars 從最舊的丟。
+//   這次不生效（計畫修訂 2：真模型前後比較變差的比變好的多）：伺服器各功能沒有呼叫它，只有 tools/plamo-check-eval.js --mode context
+//   拿它和舊的取法比較；要接上之前先用那個工具在更多語料上比過。
 
 // ---- 門檻（具名常數；每個都說明它代表的狀態條件與依據）----
 

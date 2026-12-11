@@ -611,44 +611,17 @@ test('譯文檢查：暫定翻譯判壞（QZFFFD）→ 只 1 次、丟 PLAMO_INV
 });
 
 // ---------------------------------------------------------------------------
-// 上下文過濾（plans/imt-lite-plamo-quality.md 包 4）。原文用片假名寫：假替身的回聲譯文才不會被譯文檢查判壞
+// 上下文過濾（plans/imt-lite-plamo-quality.md 第 3 樣）：真模型比較變差多於變好，這次不生效（修訂 2）
 // ---------------------------------------------------------------------------
 
-test('上下文過濾：前一句譯文＝原文（照抄、但通過檢查：只有片假名）→ 下一句的提示不帶那一對', async (t) => {
+test('上下文照舊取最近 2 句：照抄的前一句、和這句近似重複的前一句照帶（第 3 樣不生效；要改請先用 tools/plamo-check-eval.js --mode context 比較）', async (t) => {
   const s = setup(t);
   await s.ready();
-  const r = await tr(s.m, 'QZCOPYホロライブ');
-  assert.equal(r.dst, 'QZCOPYホロライブ', '照抄但通過檢查（只記 watch）');
-  await tr(s.m, '次ノ文');
-  const last = s.completions().at(-1).prompt;
-  assert.ok(!last.includes('QZCOPYホロライブ'), '照抄的那一對不進提示');
-  assert.ok(s.logs.some((l) => l.includes('event=plamo-check watch=copy-latin caller=live')));
-});
-
-test('上下文過濾：連續兩句近似重複（只差語尾）→ 第二句的提示不帶第一句；短句（不到 8 字）的問答照帶', async (t) => {
-  const s = setup(t);
-  await s.ready();
+  await tr(s.m, 'QZCOPYホロライブ');
   await tr(s.m, '逃ゲテシマイマス');
   await tr(s.m, '逃ゲテシマイマシタ');
-  assert.ok(!s.completions().at(-1).prompt.includes('<|plamo:msg|>逃ゲテシマイマス<'), '近似重複的舊句不帶');
-  s.m.reset();
-  await tr(s.m, 'デキマシタカ？');
-  await tr(s.m, 'デキマシタ。');
-  assert.ok(s.completions().at(-1).prompt.includes('<|plamo:msg|>デキマシタカ？'), '短問短答照帶');
-});
-
-test('上下文過濾：過濾掉一對之後不往更舊的補（先取最後 2 對再過濾）；暫定翻譯讀的上下文也過濾', async (t) => {
-  const s = setup(t);
-  await s.ready();
-  await tr(s.m, '最初ノ文');
-  await tr(s.m, '二番目ノ文');
-  await tr(s.m, 'QZCOPYホロライブ');
-  await tr(s.m, '次ノ文');
   const last = s.completions().at(-1).prompt;
-  assert.ok(last.includes('<|plamo:msg|>二番目ノ文') && !last.includes('QZCOPYホロライブ') && !last.includes('最初ノ文'), '最後 2 對＝[二番目, 照抄] → 拿掉照抄、不補「最初」');
-  await tr(s.m, 'QZCOPYホロライブ');
-  await ti(s.m, '暫定ノ文');
-  assert.ok(!s.completions().at(-1).prompt.includes('QZCOPYホロライブ'), '暫定也不帶照抄的那一對');
+  assert.ok(last.includes('<|plamo:msg|>QZCOPYホロライブ') && last.includes('<|plamo:msg|>逃ゲテシマイマス<'), last);
 });
 
 // ---------------------------------------------------------------------------

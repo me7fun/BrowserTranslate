@@ -664,18 +664,6 @@ test('品質包 3：影片字幕讀快取時的檢查用請求的人名對照表
   assert.equal(s.completions().length, 0);
 });
 
-test('品質包 4 上下文過濾（影片字幕）：前一句照抄（只有片假名、通過檢查）→ 下一句不帶；近似重複的前一句不帶；短問短答照帶', async (t) => {
-  const s = await startServer(t, { settings: ALL_PLAMO });
-  const send = (cues) => s.post('/translate/subtitles', { targetLang: 'zh-TW', cues: cues.map((text, i) => ({ id: i, text })) });
-  let r = await send(['QZCOPYホロライブ', '次ノ文']);
-  assert.deepEqual(r.json.cues.map((c) => c.text), ['QZCOPYホロライブ', '譯:次ノ文']);
-  assert.ok(!s.completions().at(-1).prompt.includes('QZCOPYホロライブ'), '照抄的那一對不進提示');
-  r = await send(['逃ゲテシマイマス', '逃ゲテシマイマシタ']);
-  assert.ok(!s.completions().at(-1).prompt.includes('<|plamo:msg|>逃ゲテシマイマス<'), '近似重複不帶');
-  r = await send(['デキマシタカ？', 'デキマシタ。']);
-  assert.ok(s.completions().at(-1).prompt.includes('<|plamo:msg|>デキマシタカ？'), '短答照帶');
-});
-
 test('品質：Claude 引擎的路徑不受譯文檢查影響——網頁與反白選 Claude 時，殘留平假名的譯文照常回、照常寫快取；快取裡同樣的譯文照常命中', async (t) => {
   const s = await startServer(t);
   const r = await s.post('/translate/webpage', { targetLang: 'zh-TW', items: [{ id: 1, text: 'これはテストです' }] });
