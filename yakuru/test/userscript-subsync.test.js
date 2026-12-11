@@ -274,6 +274,40 @@ test('廣告後暫定偏移 adProvisionalOffset：舊偏移（沒有就 0）＋�
   assert.deepEqual(us.adProvisionalOffset(null), { ok: false, durMs: null, base: null, reason: 'no-baseline' });
 });
 
+test('片中廣告跳轉後的錨 adAnchorWindow：[舊偏移 − 容差, 舊偏移＋廣告前後播放時間差＋容差]；沒有基準、長度不合理不建', () => {
+  const A = us.ALIGN_AGREE_MS;
+  assert.equal(A, 1200);
+  assert.deepEqual(us.adAnchorWindow(165300, 121000), { base: 165300, lo: 165300 - A, hi: 165300 + 121000 + A });
+  assert.deepEqual(us.adAnchorWindow(0, 60000), { base: 0, lo: -A, hi: 60000 + A }, '0 偏移確認過也可以');
+  assert.deepEqual(us.adAnchorWindow(165300, us.AD_PROVISIONAL_MAX_MS), { base: 165300, lo: 165300 - A, hi: 165300 + us.AD_PROVISIONAL_MAX_MS + A }, '剛好上限可以');
+  for (const [b, d] of [[165300, us.AD_PROVISIONAL_MAX_MS + 1], [165300, 0], [165300, -5000], [165300, NaN], [165300, null], [null, 60000], [NaN, 60000], ['165300', 60000], [undefined, 60000], [Infinity, 60000]]) {
+    assert.equal(us.adAnchorWindow(b, d), null, JSON.stringify([b, d]));
+  }
+});
+
+test('片中廣告跳轉後的錨 adAnchorPick：這句在整份字幕檔的候選全部落在窗口內且彼此一致才採用（回最小值）；有一處在窗口外、窗口內重複台詞不一致、沒有候選都不採用', () => {
+  const A = us.ALIGN_AGREE_MS;
+  const win = us.adAnchorWindow(165300, 121000);   // [164100, 287500]
+  const c = (...offs) => offs.map((off, i) => ({ idx: 10 + i * 20, off }));
+  assert.equal(us.adAnchorPick(c(278700), win), 278700);
+  assert.equal(us.adAnchorPick(c(win.lo), win), win.lo, '下緣算在內');
+  assert.equal(us.adAnchorPick(c(win.hi), win), win.hi, '上緣算在內');
+  assert.equal(us.adAnchorPick(c(win.lo - 1), win), null, '窗口外（Prime 往回跳）');
+  assert.equal(us.adAnchorPick(c(win.hi + 1), win), null);
+  assert.equal(us.adAnchorPick(c(278700, 279900), win), 278700, '窗口內兩處、差剛好容差：取最小值');
+  assert.equal(us.adAnchorPick(c(279900, 278700), win), 278700, '順序不影響');
+  assert.equal(us.adAnchorPick(c(278700, 278700 + A + 1), win), null, '窗口內重複台詞分不出是哪一處');
+  assert.equal(us.adAnchorPick(c(278700, 66700), win), null, '另一處在窗口外：不採用（可能那處才是對的）');
+  assert.equal(us.adAnchorPick(c(66700, 278700), win), null);
+  assert.equal(us.adAnchorPick([], win), null, '沒有候選');
+  assert.equal(us.adAnchorPick(null, win), null);
+  assert.equal(us.adAnchorPick(c(278700), null), null, '沒有窗口');
+  // 候選被截掉（重複太多、或超出偏移範圍被丟）＝看不到整份字幕檔：不採用
+  assert.equal(us.adAnchorPick(c(278700), win, 1), 278700, '整份字幕檔就這一處');
+  assert.equal(us.adAnchorPick(c(278700), win, 2), null, '字幕檔裡還有一處沒列進候選');
+  assert.equal(us.adAnchorPick([{ idx: 1, off: NaN }], win), null);
+});
+
 // 設定頁「影片字幕」分頁：時間區塊的說明三語都寫到 Alt＋逗號／句點兩組鍵（每次 0.5 秒、±10 秒），偏移欄位寫明是全域預設
 function settingsTimeTexts(html) {
   const pick = (key) => (html.match(new RegExp(`"${key.replace('.', '\\.')}": "([^"]*)"`, 'g')) || []).map((s) => s.slice(s.indexOf(': "') + 3, -1));

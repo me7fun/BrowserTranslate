@@ -1255,8 +1255,8 @@ async function seekTo(env, video, rawSec) {
   video.dispatch('seeked');
   await settle(env);
 }
-async function syncedAt165(secret, firstNative = 175.3) {
-  const env = makeEnv({ href: DETAIL, gmStore: store(secret), pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
+async function syncedAt165(secret, firstNative = 175.3, ttml = SYNC_TTML) {
+  const env = makeEnv({ href: DETAIL, gmStore: store(secret), pageFetch: async () => new Response(ttml, { status: 200 }) });
   const { player, video } = await openPlaying(env, secret);
   video.currentTime = firstNative - 1.3;
   await (await env.win.fetch('https://h.example/sync.ttml2')).text();
@@ -1270,7 +1270,7 @@ async function syncedAt165(secret, firstNative = 175.3) {
 }
 
 for (const order of ['same-tick', 'next-tick']) {
-  test(`0.14.3 修訂2、6＋廣告後暫定偏移：點進度條跳過廣告標記 → 先播廣告、廣告結束時播放器才跳到點的位置（${order === 'same-tick' ? 'seeking 和廣告結束同一拍' : '廣告結束先套暫定、下一拍才 seeking → 撤銷'}）→ 偏移不可信：藏譯文、露出原生字幕、「字幕對齊中…」、不判字幕關閉，直到樣本確認`, async () => {
+  test(`0.14.3 修訂2、6＋廣告後暫定偏移：點進度條跳過廣告標記 → 先播廣告、廣告結束時播放器才跳到點的位置（${order === 'same-tick' ? 'seeking 和廣告結束同一拍：跳轉包在廣告前後的播放時間差裡 → 第 2 句對得上錨定窗口就先暫定顯示、第 4 句證實' : '廣告結束先套暫定、下一拍才 seeking → 撤銷、不設錨，直到樣本確認'}）→ 偏移不可信：藏譯文、露出原生字幕、「字幕對齊中…」、不判字幕關閉`, async () => {
     const { env, player, video } = await syncedAt165(order === 'same-tick' ? '4e'.repeat(32) : '4f'.repeat(32));
     await nativeAt(env, player, video, 186, null);
     const ad = addAd(env, player);
@@ -1300,11 +1300,18 @@ for (const order of ['same-tick', 'next-tick']) {
     assert.equal(offsOf(env), 0, '舊偏移算出的位置有台詞、原生字幕沒有 → 不算關了');
     await nativeAt(env, player, video, 302.3, '台詞23');   // 跳轉後第一句：不取
     await nativeAt(env, player, video, 306.3, '台詞24');
+    if (order === 'same-tick') {
+      // 廣告前後播放時間差 114 秒（含跳轉）→ 窗口 [164.1, 280.5] 秒；台詞24 只有一處、200.3 秒在窗口內 → 先暫定
+      const a = env.by('align').pop().data;
+      assert.deepEqual([a.why, a.source, a.autoMs, a.from], ['ad-anchor', 'sample', 200300, 165300]);
+      assert.ok(hideStyleOf(env), '暫定：顯示譯文');
+    }
     await nativeAt(env, player, video, 310.3, '台詞25');
-    assert.equal(hideStyleOf(env), null, '還沒確認：照樣藏著');
+    if (order === 'same-tick') assert.ok(hideStyleOf(env), '暫定：照常顯示');
+    else assert.equal(hideStyleOf(env), null, '還沒確認：照樣藏著');
     await nativeAt(env, player, video, 314.3, '台詞26');
     const c = env.by('align').pop().data;
-    assert.deepEqual([c.why, c.source, c.autoMs], ['confirm', 'sample', 200300]);
+    assert.deepEqual([c.why, c.source, c.autoMs], [order === 'same-tick' ? 'verify' : 'confirm', 'sample', 200300]);
     assert.ok(hideStyleOf(env), '確認後恢復顯示譯文');
     assert.deepEqual(env.by('render').pop().data.ids, ['c27']);
     assert.equal(statusOf(env), '');
@@ -1490,7 +1497,7 @@ test('廣告後暫定偏移：片頭廣告結束伴隨 emptied（換影片來源
   assert.deepEqual(env.by('error'), []);
 });
 
-test('廣告後暫定偏移：片中廣告播放中跳轉過 → 不套暫定、進「不可信」：藏譯文、露出原生字幕；超過 20 秒沒確認也不收「對齊中」、不判字幕關閉；樣本確認後恢復', async () => {
+test('廣告後暫定偏移：片中廣告播放中跳轉過 → 不套廣告長度、進「不可信」：藏譯文、露出原生字幕；超過 20 秒沒樣本也不收「對齊中」、不判字幕關閉；第 2 句落在錨定窗口內就先暫定顯示、第 4 句證實', async () => {
   const { env, player, video } = await syncedAt165('57'.repeat(32));
   await nativeAt(env, player, video, 188, null);
   const ad = addAd(env, player);
@@ -1507,12 +1514,17 @@ test('廣告後暫定偏移：片中廣告播放中跳轉過 → 不套暫定、
   for (let t = 250; t <= 274; t += 2) await playTo(env, video, t);
   assert.equal(offsOf(env), 0, '舊偏移的位置有台詞也不判關閉');
   assert.equal(statusOf(env), 'Syncing subtitles…', '藏著譯文時「對齊中」掛到確認為止');
-  await nativeAt(env, player, video, 275.6, '台詞10');
+  await nativeAt(env, player, video, 275.6, '台詞10');   // 廣告後第一句：不取
+  assert.equal(hideStyleOf(env), null);
   await nativeAt(env, player, video, 279.6, '台詞11');
+  // 廣告前後播放時間差 60 秒（含跳轉）→ 窗口 [164.1, 226.5] 秒；225.6 秒在窗口內
+  const a = env.by('align').pop().data;
+  assert.deepEqual([a.why, a.source, a.autoMs, a.from], ['ad-anchor', 'sample', 225600, 165300]);
+  assert.ok(hideStyleOf(env), '暫定：顯示譯文');
   await nativeAt(env, player, video, 283.6, '台詞12');
   await nativeAt(env, player, video, 287.6, '台詞13');
   const c = env.by('align').pop().data;
-  assert.deepEqual([c.why, c.source, c.autoMs], ['confirm', 'sample', 225600]);
+  assert.deepEqual([c.why, c.source, c.autoMs], ['verify', 'sample', 225600]);
   assert.ok(hideStyleOf(env));
   assert.equal(statusOf(env), '');
   assert.equal(offsOf(env), 0);
@@ -1607,6 +1619,247 @@ test('廣告後暫定偏移：實際廣告比倒數多 5 秒 → 樣本推翻（
   assert.equal(statusOf(env), '');
   await playTo(env, video, 272.8);
   assert.deepEqual(env.by('render').pop().data.ids, ['c9'], '272.8 − 230.3 = 42.5 秒（暫定偏移會是 47.5 秒的第 10 句）');
+  assert.deepEqual(env.by('error'), []);
+});
+
+// 片中廣告跳轉後的錨（plans/yakuru-prime-ad-anchor.md）共用：偏移 165.3 秒已確認 → 188 秒廣告開始 → 200 秒時 Prime 自己往前跳 7.9 秒
+// （真機）→ 309 秒廣告結束：廣告前後播放時間差 121 秒（含跳轉）→ 窗口 [164.1, 287.5] 秒。jumpTo／endSec 可改成使用者拖進度條
+async function adWithJump(secret, o = {}) {
+  const { jumpTo = 207.9, endSec = 309, ttml = SYNC_TTML } = o;
+  const { env, player, video } = await syncedAt165(secret, 175.3, ttml);
+  await nativeAt(env, player, video, 188, null);
+  const ad = addAd(env, player);
+  await playTo(env, video, 188);
+  await playTo(env, video, 200);
+  await seekTo(env, video, jumpTo);
+  for (let t = Math.ceil(jumpTo); t < endSec; t += 5) await playTo(env, video, t);
+  ad.remove();
+  await playTo(env, video, endSec);
+  const off = env.by('ad').pop().data;
+  assert.deepEqual([off.on, off.base, off.provisional, off.reason, off.durMs], [false, 'confirmed', false, 'seeked', Math.round((endSec - 188) * 1000)]);
+  assert.equal(hideStyleOf(env), null, '廣告長度不可信：藏譯文');
+  return { env, player, video };
+}
+const anchorsOf = (env) => env.by('align').filter((d) => d.data.why === 'ad-anchor');
+
+test('片中廣告後的錨：廣告中 Prime 自己往前跳 7.9 秒（真機）→ 廣告長度不採用，但廣告後第 2 句只有一處、落在錨定窗口內 → 先暫定顯示譯文；第 4 句證實；暫定期間「對齊中」到期前不判字幕關閉', async () => {
+  const { env, player, video } = await adWithJump('61'.repeat(32));
+  // 實際偏移 165.3＋113.1＝278.4 秒（原生字幕晚 0.3 秒出現：第 i 句在播放 288.7＋4i 秒）
+  await nativeAt(env, player, video, 312.7, '台詞6');   // 廣告後第一句：照舊不取
+  assert.equal(anchorsOf(env).length, 0);
+  assert.equal(hideStyleOf(env), null);
+  await nativeAt(env, player, video, 316.7, '台詞7');
+  const a = env.by('align').pop().data;
+  assert.deepEqual([a.why, a.source, a.autoMs, a.from], ['ad-anchor', 'sample', 278700, 165300]);
+  assert.ok(hideStyleOf(env), '第 2 句：顯示譯文');
+  assert.deepEqual(env.by('render').pop().data.ids, ['c8'], '316.7 − 278.7 = 38 秒＝第 8 句');
+  assert.equal(statusOf(env), 'Syncing subtitles…', '還在「對齊中」（廣告結束後 20 秒內）');
+  // 原生字幕拿掉 1.7 秒（暫定偏移下第 8 句還在講）：「對齊中」期間不判關閉
+  await nativeAt(env, player, video, 317.0, null);
+  for (const t of [317.5, 318.0, 318.5, 318.7]) await playTo(env, video, t);
+  assert.equal(offsOf(env), 0);
+  assert.ok(hideStyleOf(env));
+  await nativeAt(env, player, video, 320.7, '台詞8');
+  await nativeAt(env, player, video, 324.7, '台詞9');
+  const v = env.by('align').pop().data;
+  assert.deepEqual([v.why, v.source, v.autoMs, v.from], ['verify', 'sample', 278700, 278700], '暫定那句也算數：再 2 句就證實');
+  assert.equal(statusOf(env), '');
+  assert.ok(hideStyleOf(env));
+  assert.equal(anchorsOf(env).length, 1);
+  assert.equal(offsOf(env), 0);
+  assert.deepEqual(env.by('error'), []);
+});
+
+for (const [label, ttml, firstAnchored] of [
+  ['台詞7 在字幕檔裡另有一處（落在窗口外）', SYNC_TTML.replace('>台詞60<', '>台詞7<'), '台詞8'],
+  ['台詞7 在字幕檔裡另有一處（也落在窗口內、和這處差 20 秒）', SYNC_TTML.replace('>台詞12<', '>台詞7<'), '台詞8'],
+]) {
+  test(`片中廣告後的錨：重複台詞——${label} → 這句不暫定（分不出是哪一處）、照樣藏著；下一句只有一處 → 暫定`, async () => {
+    const { env, player, video } = await adWithJump(label.includes('窗口外') ? '62'.repeat(32) : '63'.repeat(32), { ttml });
+    await nativeAt(env, player, video, 312.7, '台詞6');
+    await nativeAt(env, player, video, 316.7, '台詞7');
+    assert.equal(anchorsOf(env).length, 0, '有一處候選在窗口外、或窗口內兩處不一致：不採用');
+    assert.equal(hideStyleOf(env), null, '照樣藏著');
+    await nativeAt(env, player, video, 320.7, firstAnchored);
+    const a = env.by('align').pop().data;
+    assert.deepEqual([a.why, a.autoMs], ['ad-anchor', 278700]);
+    assert.ok(hideStyleOf(env));
+    await nativeAt(env, player, video, 324.7, '台詞9');
+    await nativeAt(env, player, video, 328.7, '台詞10');
+    assert.deepEqual([env.by('align').pop().data.why, env.by('align').pop().data.autoMs], ['verify', 278700]);
+    assert.deepEqual(env.by('error'), []);
+  });
+}
+
+test('片中廣告後的錨：正確偏移落在窗口外（Prime 退回廣告開始點之前）→ 每句都不暫定、照樣藏著，回到現行的連續 3 句確認', async () => {
+  const { env, player, video } = await adWithJump('64'.repeat(32));
+  // 實際偏移 150.3 秒（< 窗口下緣 164.1 秒）：第 i 句在播放 160.3＋4i 秒
+  await nativeAt(env, player, video, 312.3, '台詞38');   // 不取
+  await nativeAt(env, player, video, 316.3, '台詞39');
+  await nativeAt(env, player, video, 320.3, '台詞40');
+  assert.equal(anchorsOf(env).length, 0);
+  assert.equal(hideStyleOf(env), null, '照樣藏著');
+  await nativeAt(env, player, video, 324.3, '台詞41');
+  const c = env.by('align').pop().data;
+  assert.deepEqual([c.why, c.source, c.autoMs], ['confirm', 'sample', 150300]);
+  assert.ok(hideStyleOf(env));
+  assert.equal(anchorsOf(env).length, 0);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('片中廣告後的錨：使用者在廣告中把進度條拖很遠（廣告前後播放時間差超過 10 分鐘）→ 不建窗口、不暫定；照舊第 4 句確認才顯示', async () => {
+  const { env, player, video } = await adWithJump('65'.repeat(32), { jumpTo: 890, endSec: 900 });
+  // 實際偏移 600.3 秒（就算建了窗口也會落在裡面：這支測的是上限）
+  await nativeAt(env, player, video, 902.3, '台詞73');   // 不取
+  await nativeAt(env, player, video, 906.3, '台詞74');
+  await nativeAt(env, player, video, 910.3, '台詞75');
+  assert.equal(anchorsOf(env).length, 0);
+  assert.equal(hideStyleOf(env), null);
+  await nativeAt(env, player, video, 914.3, '台詞76');
+  const c = env.by('align').pop().data;
+  assert.deepEqual([c.why, c.source, c.autoMs], ['confirm', 'sample', 600300]);
+  assert.ok(hideStyleOf(env));
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('片中廣告後的錨：暫定後下一句和暫定偏移差超過 1.2 秒 → 推翻：藏回、標籤回「對齊中」、不再用窗口暫定；再來一句不一致的也不出錯；之後連續 3 句確認新偏移才顯示', async () => {
+  const { env, player, video } = await adWithJump('66'.repeat(32));
+  for (let t = 310; t <= 330; t += 2) await playTo(env, video, t);   // 廣告結束 21 秒都沒有原生字幕（「對齊中」照舊掛著）
+  assert.equal(statusOf(env), 'Syncing subtitles…');
+  await nativeAt(env, player, video, 332.7, '台詞11');   // 不取
+  await nativeAt(env, player, video, 336.7, '台詞12');
+  assert.deepEqual([env.by('align').pop().data.why, env.by('align').pop().data.autoMs], ['ad-anchor', 278700]);
+  assert.ok(hideStyleOf(env));
+  assert.equal(statusOf(env), '', '暫定：「對齊中」照廣告結束後 20 秒到期、不延長');
+  // 下一句：偏移 281.7 秒（差 3 秒）→ 推翻
+  await nativeAt(env, player, video, 343.7, '台詞13');
+  const r = env.by('align').pop().data;
+  assert.deepEqual([r.why, r.source, r.autoMs, r.from], ['anchor-rejected', 'sample', 165300, 278700], '還原成廣告前的偏移、不可信');
+  assert.equal(hideStyleOf(env), null, '推翻：藏回');
+  assert.equal(statusOf(env), 'Syncing subtitles…');
+  // 再來一句不一致的（285.0 秒，仍在窗口內）：不再暫定、不出錯
+  await nativeAt(env, player, video, 351.0, '台詞14');
+  assert.equal(anchorsOf(env).length, 1, '推翻後不再用窗口暫定');
+  assert.equal(env.by('align').pop().data.why, 'anchor-rejected');
+  assert.equal(hideStyleOf(env), null);
+  for (const t of [351.5, 352.5, 353.5]) await playTo(env, video, t);
+  assert.equal(offsOf(env), 0, '不可信：不判關閉');
+  // 新偏移 281.7 秒連續 3 句 → 確認（台詞15 剛好沒看到）
+  await nativeAt(env, player, video, 355.7, '台詞16');
+  await nativeAt(env, player, video, 359.7, '台詞17');
+  assert.equal(hideStyleOf(env), null);
+  await nativeAt(env, player, video, 363.7, '台詞18');
+  const c = env.by('align').pop().data;
+  assert.deepEqual([c.why, c.source, c.autoMs], ['confirm', 'sample', 281700]);
+  assert.ok(hideStyleOf(env));
+  assert.equal(statusOf(env), '');
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('片中廣告後的錨：暫定期間使用者跳轉 → 撤銷、還原廣告前的偏移並藏回；錨清掉，跳轉後不再用窗口暫定', async () => {
+  const { env, player, video } = await adWithJump('67'.repeat(32));
+  await nativeAt(env, player, video, 312.7, '台詞6');
+  await nativeAt(env, player, video, 316.7, '台詞7');
+  assert.equal(env.by('align').pop().data.why, 'ad-anchor');
+  await seekTo(env, video, 330.7);   // 使用者往後跳 14 秒（偏移其實沒變）
+  const inv = env.by('align').pop().data;
+  assert.deepEqual([inv.why, inv.source, inv.base, inv.autoMs, inv.from], ['provisional-invalidated', 'seek', 'confirmed', 165300, 278700]);
+  assert.equal(hideStyleOf(env), null);
+  await nativeAt(env, player, video, 332.7, '台詞11');   // 跳轉後第一句：不取
+  await nativeAt(env, player, video, 336.7, '台詞12');
+  assert.equal(anchorsOf(env).length, 1, '錨已清掉：不再暫定');
+  assert.equal(hideStyleOf(env), null);
+  await nativeAt(env, player, video, 340.7, '台詞13');
+  await nativeAt(env, player, video, 344.7, '台詞14');
+  assert.deepEqual([env.by('align').pop().data.why, env.by('align').pop().data.autoMs], ['confirm', 278700]);
+  assert.ok(hideStyleOf(env));
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('片中廣告後的錨：片頭廣告（沒有偏移）中跳轉 → reason seeked、不建窗口：照舊用 0 偏移顯示譯文、不暫定，3 句樣本確認', async () => {
+  const secret = '68'.repeat(32);
+  const env = makeEnv({ href: DETAIL, gmStore: store(secret), pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
+  const { player, video } = await openPlaying(env, secret);
+  video.currentTime = 0.2;
+  await (await env.win.fetch('https://h.example/sync.ttml2')).text();
+  await settle(env);
+  await replyRounds(env);
+  const ad = addAd(env, player);
+  await playTo(env, video, 0.4);
+  await seekTo(env, video, 5);
+  for (let t = 10; t <= 60; t += 10) await playTo(env, video, t);
+  ad.remove();
+  await playTo(env, video, 60.4);
+  const off = env.by('ad').pop().data;
+  assert.deepEqual([off.base, off.provisional, off.reason], ['none', false, 'seeked']);
+  assert.ok(hideStyleOf(env), '不藏譯文');
+  // 實際偏移 60.3 秒
+  await nativeAt(env, player, video, 70.3, '台詞0');   // 不取
+  await nativeAt(env, player, video, 74.3, '台詞1');
+  assert.equal(anchorsOf(env).length, 0, '沒有窗口：不暫定');
+  assert.equal(env.by('align').length, 0);
+  assert.ok(hideStyleOf(env));
+  await nativeAt(env, player, video, 78.3, '台詞2');
+  await nativeAt(env, player, video, 82.3, '台詞3');
+  assert.deepEqual([env.by('align').pop().data.why, env.by('align').pop().data.autoMs], ['confirm', 60300]);
+  assert.equal(anchorsOf(env).length, 0);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('片中廣告後的錨：片頭廣告的暫定偏移還沒確認就來片中廣告＋跳轉 → 錨定暫定 → 使用者跳轉撤銷時回到最早的回退點（沒有偏移、照常顯示），不是藏譯文', async () => {
+  const secret = '69'.repeat(32);
+  const env = makeEnv({ href: DETAIL, gmStore: store(secret), pageFetch: async () => new Response(SYNC_TTML, { status: 200 }) });
+  const { player, video } = await openPlaying(env, secret);
+  video.currentTime = 0.2;
+  await (await env.win.fetch('https://h.example/sync.ttml2')).text();
+  await settle(env);
+  await replyRounds(env);
+  const ad1 = addAd(env, player);
+  await playTo(env, video, 0.4);
+  for (let t = 10; t <= 30; t += 10) await playTo(env, video, t);
+  ad1.remove();
+  await playTo(env, video, 30.4);
+  const pa = env.by('align').pop().data;
+  assert.deepEqual([pa.why, pa.base, pa.autoMs], ['ad-provisional', 'none', 30000]);
+  // 片中廣告（還沒有樣本確認）：60 秒開始、70 秒 Prime 往前跳 7.9 秒、181 秒結束 → 窗口 [28.8, 152.2] 秒
+  const ad2 = addAd(env, player);
+  await playTo(env, video, 60);
+  await playTo(env, video, 70);
+  await seekTo(env, video, 77.9);
+  for (let t = 80; t < 181; t += 5) await playTo(env, video, t);
+  ad2.remove();
+  await playTo(env, video, 181);
+  const off = env.by('ad').pop().data;
+  assert.deepEqual([off.base, off.provisional, off.reason], ['provisional', false, 'seeked']);
+  assert.equal(hideStyleOf(env), null);
+  // 實際偏移 143.1 秒（原生字幕晚 0.3 秒）
+  await nativeAt(env, player, video, 181.4, '台詞7');   // 不取
+  await nativeAt(env, player, video, 185.4, '台詞8');
+  assert.deepEqual([env.by('align').pop().data.why, env.by('align').pop().data.autoMs, env.by('align').pop().data.from], ['ad-anchor', 143400, 30000]);
+  assert.ok(hideStyleOf(env));
+  await seekTo(env, video, 250);
+  const inv = env.by('align').pop().data;
+  assert.deepEqual([inv.why, inv.source, inv.base, inv.autoMs], ['provisional-invalidated', 'seek', 'none', 0], '回到片頭廣告之前：沒有偏移');
+  assert.ok(hideStyleOf(env), '不藏譯文（不是不可信）');
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('片中廣告後的錨：跳轉診斷 seek（seeking／seeked 各一行）只有世代、事件種類、播放時間、跳之前的播放時間、是否廣告中、對齊狀態，不含字幕文字', async () => {
+  const { env } = await adWithJump('6a'.repeat(32));
+  const sk = env.by('seek').map((d) => d.data);
+  assert.ok(sk.length >= 2);
+  const [a, b] = sk.slice(-2);
+  assert.deepEqual(Object.keys(a).sort(), ['ad', 'gen', 'prevMs', 'state', 'tMs', 'type']);
+  assert.deepEqual([a.type, a.tMs, a.prevMs, a.ad, a.state], ['seeking', 207900, 200000, true, 'confirmed']);
+  assert.deepEqual([b.type, b.tMs, b.ad], ['seeked', 207900, true]);
+  for (const d of sk) {
+    assert.ok(['seeking', 'seeked'].includes(d.type));
+    assert.ok(['none', 'confirmed', 'provisional', 'untrusted'].includes(d.state));
+    assert.equal(typeof d.ad, 'boolean');
+    for (const k of ['gen', 'tMs']) assert.ok(Number.isFinite(d[k]), k);
+    assert.ok(d.prevMs === null || Number.isFinite(d.prevMs));
+  }
+  assert.ok(!JSON.stringify(env.logs).includes('台詞'), '診斷不含字幕文字');
   assert.deepEqual(env.by('error'), []);
 });
 

@@ -1911,6 +1911,32 @@ function adProvisionalOffset(o) {
   return { ok: true, autoMs: next, durMs, base, reason: 'applied' };
 }
 
+// 片中廣告期間跳轉過（adProvisionalOffset 回 seeked）時的偏移窗口（plans/yakuru-prime-ad-anchor.md）：
+// 廣告前後的播放時間差 durMs＝廣告長＋這段期間的跳轉，只要沒退回廣告開始點之前，正確偏移就在 [舊偏移, 舊偏移＋durMs]；兩端放寬樣本一致容差。
+// baseAuto：廣告開始時已確認／暫定的偏移。沒有基準、長度不合理 → null
+function adAnchorWindow(baseAuto, durMs) {
+  if (typeof baseAuto !== 'number' || !Number.isFinite(baseAuto)) return null;
+  if (typeof durMs !== 'number' || !Number.isFinite(durMs) || durMs <= 0 || durMs > AD_PROVISIONAL_MAX_MS) return null;
+  return { base: baseAuto, lo: baseAuto - ALIGN_AGREE_MS, hi: baseAuto + durMs + ALIGN_AGREE_MS };
+}
+
+// 一句原生字幕的候選 cands（alignCandidates）能不能拿來暫定：這句在整份字幕檔的每一處都落在窗口內、且彼此差 ≤ ALIGN_AGREE_MS
+// 才回最小值（和 alignConfirm 取下緣一致）；有一處在窗口外（重複台詞、Prime 往回跳時對的那處在外面）、窗口內分不出、沒有候選 → null。
+// total：這句在字幕檔裡一共幾處（給了而和 cands 數量不同＝有候選被截掉或丟掉，看不到全部 → null）
+function adAnchorPick(cands, win, total) {
+  if (!Array.isArray(cands) || cands.length === 0 || !isObj(win)) return null;
+  if (total !== undefined && total !== cands.length) return null;
+  let min = Infinity;
+  let max = -Infinity;
+  for (const c of cands) {
+    const off = c ? c.off : NaN;
+    if (typeof off !== 'number' || !Number.isFinite(off) || off < win.lo || off > win.hi) return null;
+    if (off < min) min = off;
+    if (off > max) max = off;
+  }
+  return max - min <= ALIGN_AGREE_MS ? min : null;
+}
+
 // 作品 ID：網址的 /detail/<ID> 或 /dp/<ID>（含 /gp/video/detail/）；認不出回 ''（只存在這次）
 function workIdOf(pathname) {
   const m = /\/(?:detail|dp)\/([A-Za-z0-9]{8,64})(?:[/?#]|$)/.exec(typeof pathname === 'string' ? pathname : '');
@@ -5705,6 +5731,8 @@ const pure = {
   alignStep,
   AD_PROVISIONAL_MAX_MS,
   adProvisionalOffset,
+  adAnchorWindow,
+  adAnchorPick,
   workIdOf,
   offsetKeyOf,
   readStoredOffset,
@@ -7460,7 +7488,12 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   let alignState = 'none';
   let alignProvisionalBase = null; // 暫定之前的偏移（暫定被跳轉撤銷時還原）
   let alignProvisionalFrom = 'none'; // 暫定之前的狀態：'confirmed'（撤銷→untrusted）｜'none'（撤銷→回 none、不藏譯文）
-  let adTrack = null;              // 廣告進行中的快照 { startMs, seq, seeked, baseAuto, baseState }
+  let adTrack = null;              // 廣告進行中的快照 { startMs, seq, seeked, baseAuto, baseState, anchorMs }
+  // 片中廣告期間跳轉過：廣告結束時建的偏移窗口 { base, lo, hi, prev（廣告開始時的狀態）}（adAnchorWindow）；
+  // 不可信期間某句只對得上窗口內一處 → 先暫定顯示（alignAnchorProv）。用過一次被推翻、跳轉、換來源、下一次廣告就清掉
+  let alignAnchor = null;
+  let alignAnchorProv = false;     // 目前的暫定偏移來自窗口（還沒被樣本證實）
+  let lastNativeMs = null;         // updateNative 上一次看到的播放時間（跳轉診斷的 prevMs）
   const sessionOffsets = new Map(); // 認不出作品時的手動微調：字幕軌雜湊 → 毫秒（只在這次）
   let resizeObs = null;
   let playerClassObs = null;
@@ -8479,6 +8512,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       mediaSeq++;
       adTrack = null;
       alignProvisionalBase = null;
+      clearAlignAnchor();
+      lastNativeMs = null;
       posKnown = false;
       newGeneration('video-replaced');
     }
@@ -8498,6 +8533,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     mediaSeq++;
     adTrack = null;
     alignProvisionalBase = null;
+    clearAlignAnchor();
+    lastNativeMs = null;
     posKnown = false;
     newGeneration('emptied');
   }
@@ -8511,15 +8548,23 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     refresh();
   }
 
+  // 跳轉診斷：只有數字、布林與固定的狀態名（分辨 Prime 自發跳轉和使用者拖進度條用）
+  function diagSeek(type) {
+    const t = rawTimeMs();
+    diag('seek', { gen: S.gen, type, tMs: Number.isFinite(t) ? Math.round(t) : null, prevMs: Number.isFinite(lastNativeMs) ? Math.round(lastNativeMs) : null, ad: adOn, state: alignStateNow() });
+  }
+
   function onSeeking() {
-    noteSeekForAlign();
+    diagSeek('seeking');
+    noteSeekForAlign('seeking');
     markNativeAnchor(true);
     resetAlignSamples();
     refresh();
   }
 
   function onSeeked() {
-    noteSeekForAlign();
+    diagSeek('seeked');
+    noteSeekForAlign('seeked');
     markNativeAnchor(true);
     resetAlignSamples();
     onPositionKnown('seeked');
@@ -8721,6 +8766,54 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     S.alignLastKey = player ? nativeNodeKey(player.querySelector(SEL_NATIVE_TEXT)) : '';
   }
 
+  function clearAlignAnchor() {
+    alignAnchor = null;
+    alignAnchorProv = false;
+  }
+
+  // 片中廣告跳轉後的錨（plans/yakuru-prime-ad-anchor.md）：不可信期間，這句在整份字幕檔的位置都落在窗口內且一致 → 先暫定顯示；
+  // 窗口暫定期間下一句一處都對不上目前偏移 → 推翻（藏回、還原廣告前的偏移、不再用窗口），這句照常進現行的 3 句確認。
+  // 回 true＝這句已處理（暫定），呼叫端不再走 alignStep
+  function observeAnchor(cands, rawT, text) {
+    const st = alignStateNow();
+    if (st === 'provisional' && alignAnchorProv && alignAnchor) {
+      const cur = alignAuto;
+      let pick = null;
+      for (const c of cands) if (pick === null || Math.abs(c.off - cur) < Math.abs(pick - cur)) pick = c.off;
+      if (pick !== null && Math.abs(pick - cur) <= ALIGN_AGREE_MS) return false;
+      const before = currentChunk();
+      alignAuto = alignAnchor.base;
+      alignState = 'untrusted';
+      clearAlignAnchor();
+      S.aligning = S.cues.length > 0 && !S.skipped;
+      S.nativeMiss = null;
+      S.nativeAnchorMs = rawT;
+      diag('align', { gen: S.gen, autoMs: autoMs(), from: cur, why: 'anchor-rejected', source: 'sample', tMs: Math.round(rawT) });
+      recheckChunk(before);
+      return false;
+    }
+    if (st !== 'untrusted' || !alignAnchor) return false;
+    const list = S.textLookup ? S.textLookup.get(normCaptionText(text)) : null;
+    const off = adAnchorPick(cands, alignAnchor, Array.isArray(list) ? list.length : 0);
+    if (off === null) return false;
+    const before = currentChunk();
+    const from = alignAuto;
+    // 回退點：廣告開始時已是暫定（連播廣告、或源自片頭廣告的 none）→ 保留最早那個；否則是廣告前確認過的偏移
+    if (alignAnchor.prev !== 'provisional') {
+      alignProvisionalBase = alignAnchor.base;
+      alignProvisionalFrom = 'confirmed';
+    }
+    alignAuto = off;
+    alignState = 'provisional';
+    alignAnchorProv = true;
+    S.alignSamples = [{ cands }];
+    S.nativeMiss = null;
+    S.nativeAnchorMs = rawT;
+    diag('align', { gen: S.gen, autoMs: off, from, why: 'ad-anchor', source: 'sample', tMs: Math.round(rawT) });
+    recheckChunk(before);
+    return true;
+  }
+
   function observeAlign(node, rawT) {
     const key = nativeNodeKey(node);
     const prev = S.alignLastKey;
@@ -8737,6 +8830,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     for (const n of player.querySelectorAll(SEL_NATIVE_TEXT)) text += String(n.textContent || '');
     const cands = alignCandidates(S.textLookup, S.index, text, rawT, autoMs());
     if (cands.length === 0) return;   // 對不到字幕檔：不取樣（譯文照舊用最後偏移，修訂 1）
+    if (observeAnchor(cands, rawT, text)) return;
     const prevAuto = alignAutoSeq === mediaSeq ? alignAuto : null;
     const prevState = alignStateNow();
     const wasAligning = S.aligning;
@@ -8749,6 +8843,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       alignAutoSeq = mediaSeq;
       alignState = 'confirmed';
       alignProvisionalBase = null;
+      clearAlignAnchor();
       if (S.aligning) {
         S.aligning = false;
         S.nativeMiss = null;
@@ -8781,10 +8876,11 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     resetAlignSamples();
     S.nativeMiss = null;
     if (on) {
+      clearAlignAnchor();
       const st = alignStateNow();
       const baseAuto = st === 'untrusted' ? null : autoMs();
-      adTrack = { startMs: rawT, seq: mediaSeq, seeked: !!(video && video.seeking), baseAuto, baseState: st };
-      diag('ad', { gen: S.gen, on, tMs: Math.round(rawT), baseAuto, baseState: st });
+      adTrack = { startMs: rawT, seq: mediaSeq, seeked: !!(video && video.seeking), baseAuto, baseState: st, anchorMs: baseAuto === null ? null : Math.round(rawT - baseAuto) };
+      diag('ad', { gen: S.gen, on, tMs: Math.round(rawT), baseAuto, baseState: st, anchorMs: adTrack.anchorMs });
       return;
     }
     const track = adTrack;
@@ -8802,7 +8898,9 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       startMs: track.startMs, endMs: rawT, baseAuto: track.baseAuto, baseState: track.baseState,
       seeked: track.seeked || !!(video && video.seeking),
     });
-    diag('ad', { ...off, durMs: res.durMs, base: res.base, provisional: res.ok, reason: res.reason });
+    // 片中廣告期間跳轉過（有已確認／暫定的基準）：偏移窗口（plans/yakuru-prime-ad-anchor.md）
+    const win = res.reason === 'seeked' && (res.base === 'confirmed' || res.base === 'provisional') ? adAnchorWindow(track.baseAuto, res.durMs) : null;
+    diag('ad', { ...off, durMs: res.durMs, base: res.base, provisional: res.ok, reason: res.reason, anchorMs: track.anchorMs, winLoMs: win ? win.lo : null, winHiMs: win ? win.hi : null });
     if (res.ok) {
       const before = currentChunk();
       const from = alignAutoSeq === mediaSeq ? alignAuto : null;
@@ -8822,16 +8920,22 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (res.base !== 'confirmed' && res.base !== 'provisional') return;
     alignAutoSeq = mediaSeq;
     alignState = 'untrusted';
+    // 廣告期間跳轉過：跳轉包在廣告前後的播放時間差裡 → 用窗口，樣本落在裡面就先暫定（observeAnchor）
+    alignAnchor = win ? { ...win, prev: res.base } : null;
   }
 
   // 跳轉：廣告中 → 這段廣告長度不能用；暫定偏移還沒被樣本確認 → 撤銷（點進度條越過廣告標記時，
   // 播放器先播廣告、廣告結束後才跳，seeking 可能在廣告結束的下一拍才來）
-  function noteSeekForAlign() {
+  // type：'seeking'｜'seeked'。廣告結束後的新 seeking 清掉還沒用的錨（只有 seeked 不清：可能只是廣告期間那次跳轉的收尾）；
+  // 已經用窗口暫定時任何跳轉都照暫定撤銷處理、錨一起清掉
+  function noteSeekForAlign(type) {
     if (adOn) {
       if (adTrack) adTrack.seeked = true;
       return;
     }
+    if (type === 'seeking') alignAnchor = null;
     if (alignStateNow() !== 'provisional') return;
+    clearAlignAnchor();   // 暫定（含窗口暫定）被跳轉撤銷：錨也不再用
     const from = alignAuto;
     if (alignProvisionalFrom === 'none') {
       // 從 0 起算的暫定（片頭廣告）被撤銷：回到套用前（沒有偏移、照常顯示）
@@ -8851,6 +8955,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (!player || !video || !S.index || !playerOpen) return;
     const rawT = Number(video.currentTime) * 1000;
     if (!Number.isFinite(rawT)) return;
+    lastNativeMs = rawT;
     const node = player.querySelector(SEL_NATIVE_TEXT);
     const present = !!node;
     observeAlign(node, rawT);
