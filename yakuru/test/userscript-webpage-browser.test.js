@@ -7761,26 +7761,26 @@ frameTest('A126 Alt+A 轉送防偽造：網頁自己發的 frame-toggle（沒有
   await untouched('沒有憑證');
   // 2) 別的分頁的框架寫的憑證：鍵和 topId 都是別人的
   const other = 'ee'.repeat(16);
-  top.gmStore[`webFrameToggle:${other}`] = JSON.stringify({ nonce: nonce('2'), topId: other, frameHref: SAME_HREF });
+  top.gmStore[`webFrameToggle:${other}`] = JSON.stringify({ nonce: nonce('2'), topId: other, frameHref: SAME_HREF, ts: clk.t });
   forgeToggle(top, big, nonce('2'));
   await untouched('別的分頁的憑證');
   // 2b) 寫在自己的鍵、topId 卻是別人的
-  top.gmStore[key] = JSON.stringify({ nonce: nonce('3'), topId: other, frameHref: SAME_HREF });
+  top.gmStore[key] = JSON.stringify({ nonce: nonce('3'), topId: other, frameHref: SAME_HREF, ts: clk.t });
   forgeToggle(top, big, nonce('3'));
   await untouched('topId 不符');
   // 3) 網址對不上（憑證是別的框架頁面寫的）
-  top.gmStore[key] = JSON.stringify({ nonce: nonce('4'), topId: id, frameHref: 'https://example.com/cards/detail.php?id=999' });
+  top.gmStore[key] = JSON.stringify({ nonce: nonce('4'), topId: id, frameHref: 'https://example.com/cards/detail.php?id=999', ts: clk.t });
   forgeToggle(top, big, nonce('4'));
   await untouched('網址不符');
   // 4) 跨網域框架送的（就算有對得上的憑證）、同源小框架送的
-  top.gmStore[key] = JSON.stringify({ nonce: nonce('5'), topId: id, frameHref: 'https://ads.example.net/slot' });
+  top.gmStore[key] = JSON.stringify({ nonce: nonce('5'), topId: id, frameHref: 'https://ads.example.net/slot', ts: clk.t });
   forgeToggle(top, cross, nonce('5'));
   await untouched('跨網域框架');
-  top.gmStore[key] = JSON.stringify({ nonce: nonce('6'), topId: id, frameHref: 'https://example.com/widget' });
+  top.gmStore[key] = JSON.stringify({ nonce: nonce('6'), topId: id, frameHref: 'https://example.com/widget', ts: clk.t });
   forgeToggle(top, small, nonce('6'));
   await untouched('小框架');
   // 訊息帶的 origin 不是同源
-  top.gmStore[key] = JSON.stringify({ nonce: nonce('7'), topId: id, frameHref: SAME_HREF });
+  top.gmStore[key] = JSON.stringify({ nonce: nonce('7'), topId: id, frameHref: SAME_HREF, ts: clk.t });
   forgeToggle(top, big, nonce('7'), 'https://evil.example');
   await untouched('origin 不符');
   top.gmStore[key] = '';
@@ -7808,7 +7808,7 @@ frameTest('A126 Alt+A 轉送防偽造：網頁自己發的 frame-toggle（沒有
   assert.deepEqual(top.by('web-trigger').map((d) => d.source), ['key'], '真的按：切換');
   const used = toggleMsgs(top).at(-1).data.nonce;
   const t0 = top.by('web-trigger').length;
-  top.gmStore[key] = JSON.stringify({ nonce: used, topId: id, frameHref: SAME_HREF });   // 就算憑證又出現
+  top.gmStore[key] = JSON.stringify({ nonce: used, topId: id, frameHref: SAME_HREF, ts: clk.t });   // 就算憑證又出現
   forgeToggle(top, big, used);
   await settleAll(all);
   top.clock.runTimers(4000);
@@ -7817,6 +7817,58 @@ frameTest('A126 Alt+A 轉送防偽造：網頁自己發的 frame-toggle（沒有
   assert.ok(top.by('web-frame').some((d) => d.why === 'replay'));
   assert.deepEqual(top.by('web-error'), []);
   assert.deepEqual(big.by('web-error'), []);
+});
+
+frameTest('A126 Alt+A 過期的憑證永遠不認（Codex 審查 #1）：憑證比重讀窗口還晚才傳到、留在儲存裡；網頁抓到原本那則 frame-toggle 的號碼，先灌 32 個不同的假號碼把它擠出「收過的號碼」清單，再重放原號碼 → 不切換，殘留的憑證被清掉', async (mode) => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[1200, 800]]);
+  const lag = { ...top.gmStore };   // 框架那邊的儲存：寫了最上層不會馬上看到
+  const big = makeBig(top, clk, 0, { gmStore: lag });
+  await settleAll([top, big]);
+  const key = `webFrameToggle:${topIdOf(top)}`;
+  altA(big);
+  await settleAll([top, big]);
+  const orig = toggleMsgs(top).at(-1).data.nonce;
+  // 重讀窗口內一直沒傳到 → 放棄
+  for (const ms of [400, 1100, 2500]) { clk.t += ms; top.clock.runTimers(ms); await settleAll([top, big]); }
+  assert.ok(top.by('web-frame').some((d) => d.why === 'no-proof'));
+  // 之後才傳到（GM 同步比 4 秒還慢：請求過期後 1 秒，落在 4000–5900ms 的空檔裡）
+  clk.t += 1000;
+  top.gmStore[key] = lag[key];
+  // 灌 32 個不同的假號碼（每個都過得了來源檢查）
+  for (let i = 0; i < 32; i++) forgeToggle(top, big, i.toString(16).padStart(32, 'a'));
+  await settleAll([top, big]);
+  // 重放原號碼
+  forgeToggle(top, big, orig);
+  await settleAll([top, big]);
+  for (const ms of [400, 1100, 2500]) { top.clock.runTimers(ms); await settleAll([top, big]); }
+  assert.deepEqual(top.by('web-trigger'), [], '沒有人按鍵：不切換');
+  assert.equal(settingsReqs(top).length, 0);
+  assert.ok(!top.gmStore[key], '過期的憑證被清掉');
+  // 正常按（憑證新鮮）照樣切換
+  altA(big);
+  top.gmStore[key] = lag[key];
+  await settleAll([top, big]);
+  top.clock.runTimers(400);
+  await settleAll([top, big]);
+  assert.deepEqual(top.by('web-trigger').map((d) => d.source), ['key'], '新鮮的憑證：切換');
+  assert.deepEqual(top.by('web-error'), []);
+  // 邊界：憑證寫了剛好 4000ms（請求過期的時間點）還認；多 1ms 就不認——「請求過期」和「憑證不再算數」是同一個時間點
+  for (const [age, want] of [[4000, 1], [4001, 0]]) {
+    const c2 = frameClock();
+    const t2 = makeTop(c2, [[1200, 800]]);
+    const lag2 = { ...t2.gmStore };
+    const b2 = makeBig(t2, c2, 0, { gmStore: lag2 });
+    await settleAll([t2, b2]);
+    const k2 = `webFrameToggle:${topIdOf(t2)}`;
+    altA(b2);
+    await settleAll([t2, b2]);
+    c2.t += age;
+    t2.gmStore[k2] = lag2[k2];
+    t2.clock.runTimers(400);
+    await settleAll([t2, b2]);
+    assert.equal(t2.by('web-trigger').length, want, `憑證寫了 ${age}ms`);
+  }
 });
 
 frameTest('A126 Alt+A 憑證慢一拍：最上層收到 frame-toggle 時框架剛寫的憑證還沒傳到 → 照交 sid 的重送間隔再讀，傳到就切換；一直沒傳到就放棄（不留計時器、晚到的憑證配重放也不認）', async (mode) => {

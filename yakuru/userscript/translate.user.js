@@ -3972,17 +3972,27 @@ function frameStatKey(sid, n) { return `${FRAME_STAT_PREFIX}${sid}:${n}`; }
 //   最上層啟動時產生 topId（只在最上層腳本的記憶體裡），有同源框架來打招呼時才寫到 <html> 的 FRAME_TOP_ATTR 給框架讀（只是識別、不是祕密；
 //   沒有這個標記＝最上層是舊版或沒在聽，框架就不攔 Alt+A）。框架按下時把 { nonce, topId, frameHref } 寫到 GM 儲存的
 //   FRAME_TOGGLE_PREFIX＋topId（只有腳本寫得到），再把 nonce 送給最上層。最上層核對：topId 是自己記憶體裡的、nonce 相同、
-//   frameHref 是送訊息那個框架現在的網址、nonce 沒用過；通過就清掉這筆並切換。別的分頁的框架寫的 topId 不同，一律不認；
+//   frameHref 是送訊息那個框架現在的網址、nonce 沒用過、憑證是重讀窗口（FRAME_TOGGLE_FRESH_MS）內寫的；通過就清掉這筆並切換。
+//   過期的憑證（GM 同步比重讀窗口還慢才傳到、留在儲存裡）一律不認並清掉——不靠「收過的號碼」清單的容量擋重放。別的分頁的框架寫的 topId 不同，一律不認；
 //   網頁把 <html> 的標記改成別的 id，框架就寫到別的鍵，最上層照自己記憶體裡的讀不到，也不認
-const FRAME_TOGGLE_PREFIX = 'webFrameToggle:';  // ＋topId → JSON { nonce, topId, frameHref }（框架寫；最上層讀、用過就清）
+const FRAME_TOGGLE_PREFIX = 'webFrameToggle:';  // ＋topId → JSON { nonce, topId, frameHref, ts }（框架寫；最上層讀、用過就清）
 const FRAME_TOP_ATTR = 'data-yakuru-top';        // 最上層 <html> 上的 topId
 const FRAME_TOGGLE_SEEN_MAX = 32;                // 最上層記住最近幾個收過的 nonce（重放的一律不認）
+// 憑證多久內寫的才算數＝最上層等憑證的請求過期的時間點（FRAME_SID_RESEND_MS 是從收到訊息起算的時間點，最後一個就是放棄的時候；
+// 不另訂時間）。「請求過期」和「憑證不再算數」是同一個時間點：請求放棄之後才傳到的憑證，配上重放的號碼也永遠不認
+const FRAME_TOGGLE_FRESH_MS = Math.max(...FRAME_SID_RESEND_MS);
 
-// 框架憑證（GM 儲存的原值）→ { nonce, topId, frameHref }；格式不對（含被清成空字串）回 null
+// 框架憑證（GM 儲存的原值）→ { nonce, topId, frameHref, ts }；格式不對（含被清成空字串、沒有 ts）回 null
 function parseFrameToggle(raw) {
   const o = storedObjectOf(raw);
   if (!o || !isFrameSid(o.nonce) || !isFrameSid(o.topId) || typeof o.frameHref !== 'string' || o.frameHref === '') return null;
-  return { nonce: o.nonce, topId: o.topId, frameHref: o.frameHref };
+  if (typeof o.ts !== 'number' || !Number.isFinite(o.ts)) return null;
+  return { nonce: o.nonce, topId: o.topId, frameHref: o.frameHref, ts: o.ts };
+}
+
+// 憑證現在還算不算數：寫入時間在 now 之前、FRAME_TOGGLE_FRESH_MS 以內（未來的時間也不算）
+function frameToggleFresh(proof, now) {
+  return !!proof && now - proof.ts >= 0 && now - proof.ts <= FRAME_TOGGLE_FRESH_MS;
 }
 
 // ---- 框架握手協定（frameProto）----
@@ -5944,6 +5954,8 @@ const pure = {
   frameTopOrigin,
   parseFrameStat,
   parseFrameToggle,
+  frameToggleFresh,
+  FRAME_TOGGLE_FRESH_MS,
   frameIndexSplit,
   clampBallPercent,
   ballTopPx,
@@ -16673,8 +16685,15 @@ function startWebpage(diag, loaderHost, live) {
   function toggleCheck() {
     if (dead || !toggleWait.length) return false;
     const key = FRAME_TOGGLE_PREFIX + topId;
-    const proof = parseFrameToggle(readStored(key, ''));
+    const raw = readStored(key, '');
+    const proof = parseFrameToggle(raw);
     if (!proof || proof.topId !== topId) return false;
+    if (!frameToggleFresh(proof, Date.now())) {
+      // 過期（同步太慢、或網頁拿舊號碼重放）：永遠不認，清掉不留
+      clearStored(key);
+      diag('web-frame', { toggle: false, why: 'stale' });
+      return false;
+    }
     const it = toggleWait.find((x) => x.nonce === proof.nonce && x.href === proof.frameHref);
     if (!it) return false;
     clearStored(key);
@@ -16866,7 +16885,7 @@ function startWebpage(diag, loaderHost, live) {
     if (!t || !id) return;
     if (typeof e.preventDefault === 'function') e.preventDefault();
     const nonce = randomHex();
-    writeStored(FRAME_TOGGLE_PREFIX + id, toJson({ nonce, topId: id, frameHref: String(location.href) }));
+    writeStored(FRAME_TOGGLE_PREFIX + id, toJson({ nonce, topId: id, frameHref: String(location.href), ts: Date.now() }));
     try { t.win.postMessage(frameMsg('toggle', nonce), t.origin); } catch (_) { /* 忽略 */ }
     diag('web-frame', { toggle: 'sent' });
   }

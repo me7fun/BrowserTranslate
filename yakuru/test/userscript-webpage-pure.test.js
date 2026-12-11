@@ -1194,12 +1194,20 @@ test('A126 同源大框架：frameAreaOk 佔最上層視窗一半以上才算（
   // 憑證
   const nonce = 'ab'.repeat(16);
   const topId = 'cd'.repeat(16);
-  const rec = (patch = {}) => JSON.stringify({ nonce, topId, frameHref: 'https://shop.example/card/1', ...patch });
-  assert.deepEqual(us.parseFrameToggle(rec()), { nonce, topId, frameHref: 'https://shop.example/card/1' });
-  assert.deepEqual(us.parseFrameToggle(JSON.parse(rec())), { nonce, topId, frameHref: 'https://shop.example/card/1' });
-  for (const bad of ['', undefined, null, '{', '[]', rec({ nonce: 'x' }), rec({ topId: undefined }), rec({ topId: nonce.toUpperCase() }), rec({ frameHref: '' }), rec({ frameHref: 5 })]) {
+  const T = 1750000000000;
+  const rec = (patch = {}) => JSON.stringify({ nonce, topId, frameHref: 'https://shop.example/card/1', ts: T, ...patch });
+  assert.deepEqual(us.parseFrameToggle(rec()), { nonce, topId, frameHref: 'https://shop.example/card/1', ts: T });
+  assert.deepEqual(us.parseFrameToggle(JSON.parse(rec())), { nonce, topId, frameHref: 'https://shop.example/card/1', ts: T });
+  for (const bad of ['', undefined, null, '{', '[]', rec({ nonce: 'x' }), rec({ topId: undefined }), rec({ topId: nonce.toUpperCase() }), rec({ frameHref: '' }), rec({ frameHref: 5 }),
+    rec({ ts: undefined }), rec({ ts: 'now' }), rec({ ts: null })]) {
     assert.equal(us.parseFrameToggle(bad), null, String(bad));
   }
+  // 過期：只認最上層等憑證的那段時間（交 sid 的重送時間點的最後一個＝請求過期的時間點，不另訂時間）內寫的；未來的時間也不認
+  assert.equal(us.FRAME_TOGGLE_FRESH_MS, Math.max(...us.FRAME_SID_RESEND_MS));
+  assert.equal(us.FRAME_TOGGLE_FRESH_MS, 4000);
+  const p = us.parseFrameToggle(rec());
+  assert.deepEqual([0, 1, us.FRAME_TOGGLE_FRESH_MS, us.FRAME_TOGGLE_FRESH_MS + 1, -1].map((d) => us.frameToggleFresh(p, T + d)), [true, true, true, false, false]);
+  assert.equal(us.frameToggleFresh(null, T), false);
   assert.equal(us.FRAME_TOGGLE_PREFIX, 'webFrameToggle:');
   assert.equal(us.FRAME_TOP_ATTR, 'data-yakuru-top');
 });
