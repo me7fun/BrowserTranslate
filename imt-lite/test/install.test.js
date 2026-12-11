@@ -22,6 +22,7 @@ const LAUNCH = path.join(IMT, 'launch.vbs');
 const REGISTER = path.join(IMT, 'register.ps1');
 const ENTRY = path.join(IMT, 'uninstall-entry.ps1');
 const UNINSTALL_CMD = path.join(IMT, 'uninstall.cmd');
+const ICO = path.join(IMT, 'assets', 'yakuru.ico');
 const DATA_DIR_CASES = path.join(__dirname, 'fixtures', 'data-dir-cases.json');
 const FAKE_RUNKEY = 'HKCU:\\Software\\imt-lite-test-does-not-exist-3b';
 // 解除安裝登記的測試位置（絕不寫真的 HKCU\…\Uninstall\imt-lite）：newLocal() 給每個暫存安裝一個子機碼，test.after 整個刪掉
@@ -68,7 +69,8 @@ function write(base, rel, content) {
 
 // 假的 Release（解開 zip 後的資料夾）：真的 install.ps1／uninstall.ps1／launch.vbs＋幾個假檔＋release.json
 // version＝release.json 的 version（程式版本）；scriptVersion 有給才放腳本 userscript/translate.user.js（@version＝它）並寫進 release.json 的 scriptVersion
-function fakeRelease(version = '1.2.3', { omit, scriptVersion } = {}) {
+// withIcon：放真的 assets/yakuru.ico（register.ps1 會把它放到 app\yakuru.ico）
+function fakeRelease(version = '1.2.3', { omit, scriptVersion, withIcon } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'rel-'));
   fs.copyFileSync(INSTALL, path.join(dir, 'install.ps1'));
   fs.copyFileSync(UNINSTALL, path.join(dir, 'uninstall.ps1'));
@@ -79,6 +81,7 @@ function fakeRelease(version = '1.2.3', { omit, scriptVersion } = {}) {
   write(dir, 'server.js', '// fake server\n');
   write(dir, 'tray/imt-tray.vbs', "' fake\n");
   write(dir, 'prompts/a-v1.md', '# a\n'.repeat(50));
+  if (withIcon) write(dir, 'assets/yakuru.ico', fs.readFileSync(ICO));
   if (scriptVersion) write(dir, 'userscript/translate.user.js', `// ==UserScript==\n// @version      ${scriptVersion}\n// ==/UserScript==\nconst VERSION = '${scriptVersion}';\n`);
   const files = [];
   const walk = (d, pre) => {
@@ -143,11 +146,11 @@ async function ps(script, env) {
   return r.stdout.trim().split(/\r?\n/).pop();
 }
 
-// 捷徑的內容：{ target, args, workdir, style, desc }；不存在回 null
+// 捷徑的內容：{ target, args, workdir, style, desc, icon }；不存在回 null
 async function lnkInfo(p) {
   if (!fs.existsSync(p)) return null;
   return JSON.parse(await ps(`$l = (New-Object -ComObject WScript.Shell).CreateShortcut('${p}')
-[pscustomobject]@{ target = $l.TargetPath; args = $l.Arguments; workdir = $l.WorkingDirectory; style = $l.WindowStyle; desc = $l.Description } | ConvertTo-Json -Compress`));
+[pscustomobject]@{ target = $l.TargetPath; args = $l.Arguments; workdir = $l.WorkingDirectory; style = $l.WindowStyle; desc = $l.Description; icon = $l.IconLocation } | ConvertTo-Json -Compress`));
 }
 
 async function makeLnk(p, args) {
@@ -176,8 +179,10 @@ async function regSet(key, values) {
 
 const removeArgs = (app) => `/d /s /c ""${app}\\uninstall.cmd""`;
 
-// 登記與捷徑都對：資料夾裡兩個捷徑（目標、引數、工作目錄、視窗）、固定移除入口兩個檔（和版本資料夾裡的一樣）、登記的每個值
-async function assertRegistered(L, version, vdirName = version) {
+const WSCRIPT_ICON = `${SYS}\\System32\\wscript.exe,0`;
+// 登記與捷徑都對：資料夾裡兩個捷徑（目標、引數、工作目錄、視窗、圖示）、固定移除入口兩個檔（和版本資料夾裡的一樣）、登記的每個值
+// icon＝兩個捷徑的圖示與登記的 DisplayIcon（預設是版本資料夾裡沒有 assets\yakuru.ico 時退回的 wscript.exe）
+async function assertRegistered(L, version, vdirName = version, icon = WSCRIPT_ICON) {
   const vdir = path.join(L.app, 'versions', vdirName);
   assert.ok(fs.readFileSync(path.join(L.app, 'uninstall.cmd')).equals(fs.readFileSync(path.join(vdir, 'uninstall.cmd'))), 'app\\uninstall.cmd＝版本資料夾的 uninstall.cmd');
   assert.ok(fs.readFileSync(path.join(L.app, 'uninstall.ps1')).equals(fs.readFileSync(path.join(vdir, 'uninstall-entry.ps1'))), 'app\\uninstall.ps1＝版本資料夾的 uninstall-entry.ps1');
@@ -186,12 +191,14 @@ async function assertRegistered(L, version, vdirName = version) {
   assert.match(launch.target, /\\wscript\.exe$/i);
   assert.equal(launch.args, `"${path.join(L.app, 'launch.vbs')}"`);
   assert.equal(launch.workdir, L.app);
+  assert.equal(launch.icon.toLowerCase(), icon.toLowerCase(), '啟動捷徑的圖示');
   const rm = await lnkInfo(path.join(L.sm, 'imt-lite', MENU_REMOVE));
   assert.ok(rm, '移除捷徑');
   assert.equal(rm.target.toLowerCase(), path.join(SYS, 'System32', 'cmd.exe').toLowerCase());
   assert.equal(rm.args, removeArgs(L.app));
   assert.equal(rm.workdir, L.local, '工作目錄在 imt-lite 資料夾之外');
   assert.equal(rm.style, 1, '一般大小的視窗');
+  assert.equal(rm.icon.toLowerCase(), icon.toLowerCase(), '移除捷徑的圖示');
   const reg = await regGet(L.key);
   assert.ok(reg, '登記');
   assert.match(String(reg.InstallDate), /^\d{8}$/);
@@ -199,7 +206,7 @@ async function assertRegistered(L, version, vdirName = version) {
   const { InstallDate, EstimatedSize, ...rest } = reg;
   assert.deepEqual(rest, {
     DisplayName: 'imt-lite', DisplayVersion: version, Publisher: 'imt-lite contributors', InstallLocation: L.app,
-    DisplayIcon: `${SYS}\\System32\\wscript.exe,0`, UninstallString: `"${SYS}\\System32\\cmd.exe" ${removeArgs(L.app)}`,
+    DisplayIcon: icon, UninstallString: `"${SYS}\\System32\\cmd.exe" ${removeArgs(L.app)}`,
     URLInfoAbout: 'https://github.com/me7fun/BrowserTranslate', NoModify: 1, NoRepair: 1,
   });
   return reg;
@@ -1020,6 +1027,56 @@ test('register.ps1：-ParentPid 給一個不存在的行程 → 什麼都不做�
   assert.equal(r.code, 1, r.stdout + r.stderr);
   assert.deepEqual(snapshot(L.local, L.sm), before, '不動任何檔');
   assert.equal(await regGet(L.key), null);
+});
+
+// 圖示（plans/yakuru-rename.md 包 1）：版本資料夾的 assets\yakuru.ico 放到 app\yakuru.ico，兩個捷徑與 DisplayIcon 指它；沒有就退回 wscript.exe
+test('register.ps1：版本資料夾有 assets\\yakuru.ico → 複製成 app\\yakuru.ico（同一份、不留暫存檔），兩個捷徑的圖示與登記的 DisplayIcon 都指它；再執行一次結果相同', { skip: !win, timeout: 120000 }, async () => {
+  const L = newLocal();
+  const vdir = fakeApp(L);
+  write(vdir, 'assets/yakuru.ico', fs.readFileSync(ICO));
+  const want = `${path.join(L.app, 'yakuru.ico')},0`;
+  for (let i = 0; i < 2; i++) {
+    const r = await runRegister(L);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.ok(fs.readFileSync(path.join(L.app, 'yakuru.ico')).equals(fs.readFileSync(ICO)), 'app\\yakuru.ico＝版本資料夾的那份');
+    await assertRegistered(L, '1.2.3', '1.2.3', want);
+    assert.deepEqual(fs.readdirSync(L.app).filter((n) => n.includes('.tmp-')), [], '不留暫存檔');
+  }
+});
+
+test('register.ps1：版本資料夾沒有圖示檔 → 結束代碼仍是 0、捷徑與 DisplayIcon 退回 wscript.exe；app\\ 裡上一版留下的 yakuru.ico 也不用', { skip: !win, timeout: 120000 }, async () => {
+  const L = newLocal();
+  fakeApp(L);
+  const r1 = await runRegister(L);
+  assert.equal(r1.code, 0, r1.stdout + r1.stderr);
+  assert.equal(fs.existsSync(path.join(L.app, 'yakuru.ico')), false);
+  await assertRegistered(L, '1.2.3', '1.2.3', WSCRIPT_ICON);
+  // 先用有圖示的版本登記過（捷徑與登記指向 app\yakuru.ico），換成沒有圖示的版本 → 改回 wscript.exe
+  const L2 = newLocal();
+  const v1 = fakeApp(L2, '1.0.0', '1.0.0');
+  write(v1, 'assets/yakuru.ico', fs.readFileSync(ICO));
+  assert.equal((await runRegister(L2, { dirName: '1.0.0', version: '1.0.0' })).code, 0);
+  await assertRegistered(L2, '1.0.0', '1.0.0', `${path.join(L2.app, 'yakuru.ico')},0`);
+  fakeApp(L2, '1.1.0', '1.1.0');
+  const r2 = await runRegister(L2, { dirName: '1.1.0', version: '1.1.0' });
+  assert.equal(r2.code, 0, r2.stdout + r2.stderr);
+  assert.ok(r2.stdout.includes('yakuru.ico'), `說明這一版沒有圖示檔：${r2.stdout}`);
+  await assertRegistered(L2, '1.1.0', '1.1.0', WSCRIPT_ICON);
+});
+
+test('安裝帶圖示的版本 → 捷徑與 DisplayIcon 指向 app\\yakuru.ico；移除後 app\\yakuru.ico、捷徑、登記、imt-lite 資料夾都不留', { skip: !win, timeout: 240000 }, async () => {
+  const { dir } = fakeRelease('1.2.3', { withIcon: true });
+  const L = newLocal();
+  const r = await install(dir, L);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.ok(fs.readFileSync(path.join(L.app, 'yakuru.ico')).equals(fs.readFileSync(ICO)));
+  await assertRegistered(L, '1.2.3', '1.2.3', `${path.join(L.app, 'yakuru.ico')},0`);
+  const u = await uninstall(L, ['-Components', 'keep', '-Data', 'keep']);
+  assert.equal(u.code, 0, u.stdout + u.stderr);
+  assert.equal(fs.existsSync(path.join(L.app, 'yakuru.ico')), false, 'app\\yakuru.ico 刪掉');
+  assert.deepEqual(fs.readdirSync(L.sm), [], '捷徑與 imt-lite 資料夾都刪掉');
+  assert.equal(await regGet(L.key), null, '登記刪掉');
+  assert.equal(fs.existsSync(path.join(L.local, 'imt-lite')), false, 'imt-lite 資料夾不留');
 });
 
 test('第一次安裝時 register.ps1 失敗（這一版沒有 register.ps1）：只提示、安裝照樣成功（結束代碼 0、current.json 寫好）', { skip: !win, timeout: 180000 }, async () => {

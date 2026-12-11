@@ -3,7 +3,7 @@
 #
 # 順序：拿更新鎖（拿不到＝安裝或更新在跑 → 停下、不動任何檔）→ 停止這個安裝的系統匣圖示與伺服器 →
 #   移除開機啟動項（只移除指向這個安裝的 launch.vbs 的那一個）→ 清開始功能表的捷徑與「設定 → 應用程式」的登記（app\ 已經殘缺或被刪空也照樣清）→
-#   刪 app\ 裡除了鎖檔以外的東西（程式、node\、launch.vbs、current.json、固定移除入口 uninstall.cmd／uninstall.ps1）→
+#   刪 app\ 裡除了鎖檔以外的東西（程式、node\、launch.vbs、current.json、固定移除入口 uninstall.cmd／uninstall.ps1、捷徑用的圖示 yakuru.ico）→
 #   刪公開版的伺服器紀錄檔（logs\server-release.log*；git clone 的紀錄檔不碰）→ 可選元件與 data\ → 最後才放鎖（鎖檔跟著消失）、刪空的 app\。
 # 可選元件（python\、whisper-venv\、plamo\、models\、components\、downloads\）與 data\（設定與翻譯快取）各問一次才刪，預設保留；
 #   -Components／-Data 給 keep 或 remove 就不問；不能互動時（-NonInteractive、輸入被導向）「ask」一律當成保留。

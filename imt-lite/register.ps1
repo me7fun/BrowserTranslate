@@ -5,6 +5,9 @@
 # 做三件事，每件都可以重複執行：
 #   1. 固定移除入口（放在 versions\ 之外，換版後仍然有效）：versions\<VersionDir>\uninstall.cmd → app\uninstall.cmd、
 #      versions\<VersionDir>\uninstall-entry.ps1 → app\uninstall.ps1（先寫暫存檔再改名）。
+#      圖示也照同一個做法放在固定位置：versions\<VersionDir>\assets\yakuru.ico → app\yakuru.ico；兩個捷徑的圖示與登記的 DisplayIcon 都指它。
+#      圖示不算登記的一部分，放不成也不算失敗：這一版沒有圖示檔 → 捷徑與 DisplayIcon 退回 wscript.exe 的圖示（app\ 裡以前放的那份也不用）；
+#      有圖示檔但這一次複製失敗 → 沿用 app\ 裡上一次放的那份，連那份也沒有才退回 wscript.exe。
 #   2. 開始功能表資料夾 <StartMenuDir>\imt-lite\：imt-lite.lnk（啟動，和以前 install.ps1 建的單一捷徑相同）、移除 imt-lite.lnk
 #      （cmd.exe 執行 app\uninstall.cmd）；舊的單一捷徑 <StartMenuDir>\imt-lite.lnk 指向這個安裝的 launch.vbs 才刪（指向別處的不動）。
 #   3. 向 Windows 登記（「設定 → 應用程式」）：目前使用者的 HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\imt-lite
@@ -62,7 +65,7 @@ function Test-LinkPointsTo([string]$LinkPath, [string]$File) {
 
 # 建立或更新捷徑（WScript.Shell，和以前 install.ps1 的 New-Shortcut 同一種寫法）。同名的捷徑已經存在而不是指向 $Owner → 不覆寫、回 $false
 function Set-OwnShortcut {
-  param([string]$LinkPath, [string]$Owner, [string]$Target, [string]$Arguments, [string]$WorkDir, [string]$Description)
+  param([string]$LinkPath, [string]$Owner, [string]$Target, [string]$Arguments, [string]$WorkDir, [string]$Description, [string]$IconLocation)
   if ((Test-Path -LiteralPath $LinkPath) -and -not (Test-LinkPointsTo $LinkPath $Owner)) {
     Say "已經有另一個同名的項目（不是指向這個安裝），不覆寫：$LinkPath"
     return $false
@@ -73,8 +76,17 @@ function Set-OwnShortcut {
   $lnk.WorkingDirectory = $WorkDir
   $lnk.Description = $Description
   $lnk.WindowStyle = 1   # 一般大小的視窗（移除時要看得到問題）
+  if ($IconLocation) { $lnk.IconLocation = $IconLocation }
   $lnk.Save()
   return $true
+}
+
+# 捷徑與登記用的圖示（「<檔案>,<索引>」）。$UseIco＝這一版有圖示檔（versions\<VersionDir>\assets\yakuru.ico）：
+#   有而且 app\yakuru.ico 在（這一次放好的；這一次複製失敗時是上一次放的那份）→ 用它；否則用 wscript.exe 的圖示（改版前的樣子）
+function Get-IconLocation([string]$AppDir, [bool]$UseIco) {
+  $ico = Join-Path $AppDir 'yakuru.ico'
+  if ($UseIco -and (Test-Path -LiteralPath $ico -PathType Leaf)) { return $ico + ',0' }
+  return (Join-Path $env:SystemRoot 'System32\wscript.exe') + ',0'
 }
 
 function New-RandomName { return [guid]::NewGuid().ToString('N').Substring(0, 12) }
@@ -111,7 +123,8 @@ function Test-OwnedRegistration([string]$Key, [string]$AppDir) {
 
 # 寫登記。已經存在而不是這個安裝的（Test-OwnedRegistration）→ 不覆寫、回 $false。
 # 機碼一建立（或接手殘留）就先寫 InstallLocation，縮短「機碼在、卻認不出是誰的」的時間
-function Set-Registration([string]$Key, [string]$AppDir, [string]$Version) {
+function Set-Registration([string]$Key, [string]$AppDir, [string]$Version, [string]$IconLocation) {
+  if ([string]::IsNullOrEmpty($IconLocation)) { $IconLocation = (Join-Path $env:SystemRoot 'System32\wscript.exe') + ',0' }
   if (Test-Path -LiteralPath $Key) {
     if (-not (Test-OwnedRegistration $Key $AppDir)) {
       $p = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
@@ -131,7 +144,7 @@ function Set-Registration([string]$Key, [string]$AppDir, [string]$Version) {
     Publisher       = $Publisher
     InstallLocation = $AppDir
     InstallDate     = $date
-    DisplayIcon     = (Join-Path $env:SystemRoot 'System32\wscript.exe') + ',0'
+    DisplayIcon     = $IconLocation
     UninstallString = $cmd.CommandLine
     URLInfoAbout    = $AboutUrl
   }
@@ -179,6 +192,14 @@ function Invoke-Register {
     }
   } catch { Say ('放固定移除入口失敗：' + $_.Exception.Message); $failed += '固定移除入口' }
   $entryOk = (Test-Path -LiteralPath $entryCmd -PathType Leaf) -and (Test-Path -LiteralPath $entryPs -PathType Leaf)
+  # 圖示（同一個做法放在固定位置；放不成不算失敗，見檔頭）
+  $srcIco = Join-Path $vdir 'assets\yakuru.ico'
+  $hasIco = Test-Path -LiteralPath $srcIco -PathType Leaf
+  if ($hasIco) {
+    try { Copy-FileAtomic $srcIco (Join-Path $AppDir 'yakuru.ico') }
+    catch { Say ('放圖示檔失敗（捷徑與登記改用上一次放的圖示或 wscript.exe 的圖示）：' + $_.Exception.Message) }
+  } else { Say "這一版沒有圖示檔（$srcIco）：捷徑與登記用 wscript.exe 的圖示。" }
+  $iconLocation = Get-IconLocation $AppDir $hasIco
 
   # 2. 開始功能表資料夾
   if (-not (Test-ParentAlive $ParentPid)) { Say "$stopMsg（開始功能表、登記沒有動）。"; return 1 }
@@ -189,7 +210,7 @@ function Invoke-Register {
     $launch = Join-Path $AppDir 'launch.vbs'
     $launchLink = Join-Path $folder $LaunchShortcutName
     $launchOk = Set-OwnShortcut -LinkPath $launchLink -Owner $launch -Target (Join-Path $env:SystemRoot 'System32\wscript.exe') `
-      -Arguments ('"' + $launch + '"') -WorkDir $AppDir -Description 'imt-lite'
+      -Arguments ('"' + $launch + '"') -WorkDir $AppDir -Description 'imt-lite' -IconLocation $iconLocation
     if ($launchOk) { Say "已建立開始功能表的捷徑：$launchLink" }
     $removeOk = $false
     if ($entryOk) {
@@ -197,7 +218,7 @@ function Invoke-Register {
       $removeLink = Join-Path $folder $RemoveShortcutName
       # 工作目錄放在 imt-lite 資料夾之外（移除會刪掉 app\ 與空的 imt-lite\）
       $removeOk = Set-OwnShortcut -LinkPath $removeLink -Owner $entryCmd -Target $cmd.Exe -Arguments $cmd.Arguments `
-        -WorkDir (Split-Path (Split-Path $AppDir -Parent) -Parent) -Description '移除 imt-lite'
+        -WorkDir (Split-Path (Split-Path $AppDir -Parent) -Parent) -Description '移除 imt-lite' -IconLocation $iconLocation
       if ($removeOk) { Say "已建立開始功能表的捷徑：$removeLink" }
     } else { Say '固定移除入口不在：沒有建立「移除 imt-lite」捷徑。' }
     $old = Join-Path $StartMenuDir $LaunchShortcutName
@@ -212,7 +233,7 @@ function Invoke-Register {
   if (-not (Test-ParentAlive $ParentPid)) { Say "$stopMsg（登記沒有動）。"; return 1 }
   try {
     if (-not $entryOk) { Say '固定移除入口不在：沒有向 Windows 登記。'; $failed += '登記' }
-    elseif (Set-Registration $UninstallKey $AppDir $Version) { Say "已登記到 Windows 的「設定 → 應用程式」：$UninstallKey" }
+    elseif (Set-Registration $UninstallKey $AppDir $Version $iconLocation) { Say "已登記到 Windows 的「設定 → 應用程式」：$UninstallKey" }
     else { $failed += '登記' }
   } catch { Say ('向 Windows 登記失敗：' + $_.Exception.Message); $failed += '登記' }
 
