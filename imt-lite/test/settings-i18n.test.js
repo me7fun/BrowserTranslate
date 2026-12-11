@@ -3067,7 +3067,7 @@ test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* �
   // 沒有 Python 環境時：錯誤說明與分頁說明都寫清楚要什麼、在哪裡（之後在別台電腦遇到時知道原因）
   for (const lang of LANGS) {
     for (const k of ['err.IMAGE_RENDER_UNAVAILABLE', 'img.desc']) {
-      for (const s of ['Python', '%LOCALAPPDATA%\\imt-lite\\whisper-venv', 'opencv', 'pillow']) assert.ok(I18N[lang][k].includes(s), `${lang} ${k} 缺 ${s}`);
+      for (const s of ['Python', '%LOCALAPPDATA%\\Yakuru\\whisper-venv', 'opencv', 'pillow']) assert.ok(I18N[lang][k].includes(s), `${lang} ${k} 缺 ${s}`);
     }
   }
   // 說明改成「伺服器產生譯圖、換上去」（不再是半透明框疊在原文上）
@@ -3696,7 +3696,7 @@ test('快速模式：字典三語都有新鍵與 err.PLAMO_*；新的 live.* 都
   for (const lang of LANGS) {
     for (const re of want[lang]) assert.match(I18N[lang]['live.modelDesc'], re, `${lang} live.modelDesc`);
     assert.match(I18N[lang]['live.releaseDesc'], /600/, `${lang} live.releaseDesc`);
-    assert.match(I18N[lang]['live.enginePlamoMissing'], /imt-lite\\plamo/, `${lang} 寫出要放的位置`);
+    assert.match(I18N[lang]['live.enginePlamoMissing'], /Yakuru\\plamo/, `${lang} 寫出要放的位置`);
     assert.match(I18N[lang]['live.desc'], /Claude/, `${lang} live.desc`);
   }
 });
@@ -3885,7 +3885,7 @@ test('翻譯模型合併下拉：字典——拿掉的引擎鍵三語都不存�
     }
     assert.match(d['claude.needLive'], model[lang], `${lang} claude.needLive 改成翻譯模型`);
     for (const k of ['claude.needLive', 'live.interimDesc', 'live.enginePlamoMissing']) assert.match(d[k], plamo[lang], `${lang} ${k} 寫 PLaMo 3（本機）`);
-    assert.match(d['live.enginePlamoMissing'], /imt-lite\\plamo/, `${lang} 寫出要放的位置`);
+    assert.match(d['live.enginePlamoMissing'], /Yakuru\\plamo/, `${lang} 寫出要放的位置`);
   }
 });
 
@@ -4041,7 +4041,7 @@ test('模型分頁的本機翻譯模型區塊：狀態文字三語（已載入�
     for (const re of scope[lang]) assert.match(I18N[lang]['plamo.scopeDesc'], re, `${lang} 寫明不提供的功能與人名對照表用 Sonnet、字典模式不可用`);
     assert.match(I18N[lang]['plamo.desc'], /2 GB/, `${lang} 寫常駐約 2 GB`);
     assert.match(I18N[lang]['plamo.desc'], /1 (分鐘|minute|分)/, `${lang} 寫全部改回 Claude 約 1 分鐘後釋放`);
-    assert.match(I18N[lang]['plamo.missing'], /imt-lite\\plamo/, `${lang} 寫出要放的位置`);
+    assert.match(I18N[lang]['plamo.missing'], /Yakuru\\plamo/, `${lang} 寫出要放的位置`);
     assert.doesNotMatch(I18N[lang]['live.releaseDesc'], /本機翻譯|local translation|ローカル翻訳/, `${lang} 釋放秒數只講語音辨識`);
     assert.match(I18N[lang]['live.releaseDesc'], /300/, `${lang} 寫預設 300`);
   }
@@ -5449,7 +5449,7 @@ test('審查#1 有裝但不能用（CLAUDE_UNUSABLE）：原因行寫「無法�
 
 test('審查#2 大小：0 當成不知道（不顯示；確認框寫「不明」）；external／unavailable 不列大小；unavailable 不列 blockers——用 components.js 真的 describe() 輸出', async () => {
   const os = require('node:os');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-settings-comp-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-settings-comp-'));
   const ids = [...componentsMod.COMPONENT_IDS];
   const comps = componentsMod.createComponents({
     root, hfHubDir: path.join(root, 'hf'), manifest: { schema: 1, components: Object.fromEntries(ids.map((id) => [id, { available: false }])) },
@@ -5835,7 +5835,7 @@ test('開始使用：腳本屬性變動、切換語言（renderUserscript）、C
 test('開始使用：文案——三語都寫出 userscriptAutoUpdate、config.json 與設定檔位置，說明設定頁沒有開關；第 4 步寫明寫作輔助與圖片翻譯要 Claude Code；第 2 步寫出擴充功能頁的網址', () => {
   for (const lang of LANGS) {
     const how = I18N[lang]['gs.autoHow'] || '';
-    for (const s of ['userscriptAutoUpdate', 'config.json', '%LOCALAPPDATA%\\imt-lite\\data\\', 'false']) assert.ok(how.includes(s), `${lang} gs.autoHow 缺 ${s}`);
+    for (const s of ['userscriptAutoUpdate', 'config.json', '%LOCALAPPDATA%\\Yakuru\\data\\', 'false']) assert.ok(how.includes(s), `${lang} gs.autoHow 缺 ${s}`);
     const s2 = I18N[lang]['gs.s2Desc'] || '';
     assert.ok(s2.includes('edge://extensions') && s2.includes('chrome://extensions'), `${lang} gs.s2Desc`);
     const s4 = I18N[lang]['gs.s4Desc'] || '';
