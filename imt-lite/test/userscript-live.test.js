@@ -53,23 +53,37 @@ test('twitchIsLive：要有直播標記、影片已載入、沒結束，且 dura
 test('liveBlockOf／liveSettingsView／liveCacheView：沒有 live 區塊＝不知道（預設值）；逐欄驗證；快照帶 live 區塊、不含通行碼與 pythonPath；0.14.1 原文顯示看 general.displayMode、不看 live.bilingual', () => {
   assert.equal(us.liveBlockOf({ general: {} }), null);
   assert.deepEqual(us.liveBlockOf({ live: { enabled: false, displayLines: 2, bilingual: false, shortcut: 'off', pythonPath: 'C:/x', whisperModel: 'small' } }),
-    { enabled: false, displayLines: 2, shortcut: 'off' });
-  assert.deepEqual(us.liveBlockOf({ live: { enabled: 'x', displayLines: 5, bilingual: 1, shortcut: 'Alt+X' } }), { enabled: true, displayLines: 3, shortcut: 'Alt+L' });
+    { enabled: false, displayLines: 2, shortcut: 'off', fontPercent: 100 });
+  assert.deepEqual(us.liveBlockOf({ live: { enabled: 'x', displayLines: 5, bilingual: 1, shortcut: 'Alt+X' } }), { enabled: true, displayLines: 3, shortcut: 'Alt+L', fontPercent: 100 });
   assert.equal(us.liveBlockOf({ live: { displayLines: 0 } }).displayLines, 3);
   const v = us.liveSettingsView({ general: { targetLang: 'ja', disabledSites: ['a.com'] }, live: { displayLines: 4 } });
-  assert.deepEqual(v, { known: true, targetLang: 'ja', uiLang: '', displayMode: 'dual', disabledSites: ['a.com'], enabled: true, displayLines: 4, shortcut: 'Alt+L' });
+  assert.deepEqual(v, { known: true, targetLang: 'ja', uiLang: '', displayMode: 'dual', disabledSites: ['a.com'], enabled: true, displayLines: 4, shortcut: 'Alt+L', fontPercent: 100 });
   assert.equal(us.liveSettingsView({ general: { displayMode: 'translation' }, live: { bilingual: true } }).displayMode, 'translation');
   assert.equal(us.liveSettingsView({ general: { displayMode: 'dual' }, live: { bilingual: false } }).displayMode, 'dual');
   assert.equal(us.liveSettingsView({ general: { displayMode: 'x' }, live: {} }).displayMode, 'dual', '不認得的值＝雙語對照');
   assert.equal(us.liveSettingsView({}).known, false);
   const s = { token: SECRET, general: { targetLang: 'en', displayMode: 'translation' }, live: { enabled: true, displayLines: 1, bilingual: false, shortcut: 'Alt+Shift+L', pythonPath: 'C:/py' } };
   const cache = us.settingsCacheFrom(s);
-  assert.deepEqual(cache.live, { enabled: true, displayLines: 1, shortcut: 'Alt+Shift+L' });
+  assert.deepEqual(cache.live, { enabled: true, displayLines: 1, shortcut: 'Alt+Shift+L', fontPercent: 100 });
   assert.equal(us.liveCacheView(JSON.stringify(cache)).displayMode, 'translation', '快照讀回也帶閱讀方式');
   assert.ok(!JSON.stringify(cache).includes(SECRET) && !JSON.stringify(cache).includes('C:/py'));
   assert.deepEqual(us.liveCacheView(JSON.stringify(cache)), us.liveSettingsView(s));
   assert.equal(us.settingsCacheFrom({ general: {} }).live, null);
   for (const bad of [undefined, '', 'x', '{"schema":2,"live":{}}']) assert.equal(us.liveCacheView(bad).known, false, String(bad));
+});
+
+test('字級 live.fontPercent（plans/imt-lite-live-caption-ux.md 包 3）：50–200 的整數才收，缺、壞值退回 100；舊快照（沒有這一欄）讀回 100、新快照帶這一欄', () => {
+  assert.equal(us.liveBlockOf({ live: { fontPercent: 150 } }).fontPercent, 150);
+  for (const ok of [50, 200]) assert.equal(us.liveBlockOf({ live: { fontPercent: ok } }).fontPercent, ok);
+  for (const bad of [undefined, 49, 201, 1.5, 120.5, '120', null, NaN, Infinity]) assert.equal(us.liveBlockOf({ live: { fontPercent: bad } }).fontPercent, 100, String(bad));
+  assert.equal(us.liveSettingsView({}).fontPercent, 100, '不知道 live 區塊（舊伺服器）＝預設');
+  const s = (live) => ({ general: { targetLang: 'ja' }, live: { enabled: true, displayLines: 3, shortcut: 'Alt+L', ...live } });
+  const old = us.settingsCacheFrom(s({}));
+  delete old.live.fontPercent;
+  assert.equal(us.liveCacheView(JSON.stringify(old)).fontPercent, 100, '舊快照沒有這一欄');
+  const cache = us.settingsCacheFrom(s({ fontPercent: 70 }));
+  assert.equal(cache.live.fontPercent, 70);
+  assert.equal(us.liveCacheView(JSON.stringify(cache)).fontPercent, 70);
 });
 
 test('matchLiveShortcut：看 code 與四個修飾鍵完全相同；off 與清單外的值永遠不中', () => {
@@ -2596,6 +2610,38 @@ test('暫定字幕（版面）：顯示行數是定稿的上限，暫定另算�
   reply(last(env, POLL), 200, pollIR(2, [], 2, null));   // 比手上（3）舊的快照：不採用
   await settle(env);
   assert.equal(interimCue(env).length, 1, '舊快照沒有清掉暫定');
+});
+
+// 字級（plans/imt-lite-live-caption-ux.md 包 3）：每一行 span 的 font-size；回傳 { w, fin: [[原文, 譯文]…], int: 暫定那一列, intText }
+async function liveFonts(live) {
+  const env = makeEnv({ gmStore: paired() });
+  await turnOn(env, { settings: INTERIM_SETTINGS(live) });
+  const long = '一二三四五六七八九十'.repeat(10);
+  reply(last(env, POLL), 200, pollIR(1, [{ id: 1, src: 'こんにちは', dst: '你好', lang: 'ja', skipped: false, error: null, audioMs: 900, uttId: 1 }],
+    2, { uttId: 2, src: long, dst: '', lang: 'ja', audioMs: 4000, whisperMs: 30, firstSentAt: Date.now() }));
+  await settle(env);
+  const size = (l) => l.children[0].style.getPropertyValue('font-size');
+  const all = find(shadow(env), 'cue');
+  const fin = all.filter((c) => !c.classList.contains('interim')).map((c) => c.children.map(size));
+  const int = all.filter((c) => c.classList.contains('interim')).map((c) => c.children.map(size));
+  return { w: hostEl(env).getBoundingClientRect().width, fin, int, intText: interimCue(env)[0][0].text };
+}
+
+test('字級（畫面，包 3）：live.fontPercent 一個百分比同時縮放譯文、原文小字（×0.8）與暫定列（×0.9），下限 14px；回應沒有這個鍵（舊伺服器）→ 和以前逐字相同；暫定列只留結尾的預算照放大後的字級算', async () => {
+  const px = (w, pct) => `${Math.max(14, us.subtitleFontPx(w, pct))}px`;
+  const base = await liveFonts({});
+  assert.deepEqual(base.fin, [[px(base.w, 80), px(base.w, 100)]], '沒有這個鍵：原文 80%、譯文 100%（和 0.15.50 相同）');
+  assert.deepEqual(base.int, [[px(base.w, 90)]], '暫定 90%');
+  const big = await liveFonts({ fontPercent: 150 });
+  assert.deepEqual(big.fin, [[px(big.w, 120), px(big.w, 150)]]);
+  assert.deepEqual(big.int, [[px(big.w, 135)]]);
+  assert.notDeepEqual(big.fin, base.fin, '真的變大了');
+  const small = await liveFonts({ fontPercent: 50 });
+  assert.deepEqual(small.fin, [['14px', '14px']], `寬 ${small.w}px 的播放器上 50% 被 14px 下限擋住`);
+  const huge = await liveFonts({ fontPercent: 200 });
+  assert.ok(huge.intText.length < base.intText.length, `字越大暫定留的字越少：${huge.intText.length} < ${base.intText.length}`);
+  const bad = await liveFonts({ fontPercent: 300 });
+  assert.deepEqual(bad.fin, base.fin, '不合範圍的值退回 100');
 });
 
 test('暫定字幕 liveInterimNext（Codex 審查）：過期是「這個版本已經顯示夠久」——同一個 interimRev 的快照過期後再來仍然不顯示；年齡從第一次採用算起，重複收到同一份快照不重設；版本變大（新的暫定、同一句更新）才再顯示；過期後同一句的定稿照常取代', () => {

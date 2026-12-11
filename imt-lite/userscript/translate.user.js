@@ -4870,7 +4870,8 @@ const LIVE_STOP_PATH = '/translate/live/stop';
 const LIVE_SHORTCUTS = Object.freeze(['Alt+L', 'Alt+Shift+L', 'off']);   // 與 config.js 相同
 const LIVE_RATE = 16000;
 // 原文要不要顯示看全域「閱讀方式」（general.displayMode）；伺服器的 live.bilingual 只為相容保留、腳本不讀
-const DEFAULT_LIVE = Object.freeze({ enabled: true, displayLines: 3, shortcut: 'Alt+L' });
+// fontPercent：語音字幕的字級百分比（設定頁直播分頁；50–200，與 config.js 相同）。譯文照它、原文小字與暫定列照比例跟著縮放
+const DEFAULT_LIVE = Object.freeze({ enabled: true, displayLines: 3, shortcut: 'Alt+L', fontPercent: 100 });
 const TWITCH_RESERVED_RE = /^(?:directory|videos|settings|subscriptions|inventory|drops|wallet|search|downloads|jobs|turbo|moderator|popout|friends|messages|payments|prime|store|p)$/i;
 const LIVE_ERROR_KEYS = Object.freeze({
   WHISPER_PYTHON_NOT_FOUND: 'livePython', WHISPER_DEPS_MISSING: 'livePython', WHISPER_MODEL_MISSING: 'livePython', WHISPER_LOAD_FAILED: 'liveLoadFail', ISOLATION_CHECK_FAILED: 'isolationFailed',
@@ -4931,7 +4932,8 @@ function liveBlockOf(settings) {
   const x = isObj(settings) && isObj(settings.live) ? settings.live : null;
   const D = DEFAULT_LIVE;
   return x && { enabled: boolOr(x.enabled, D.enabled), displayLines: intIn(x.displayLines, 1, 4, D.displayLines),
-    shortcut: LIVE_SHORTCUTS.indexOf(x.shortcut) !== -1 ? x.shortcut : D.shortcut };
+    shortcut: LIVE_SHORTCUTS.indexOf(x.shortcut) !== -1 ? x.shortcut : D.shortcut,
+    fontPercent: intIn(x.fontPercent, 50, 200, D.fontPercent) };   // 舊伺服器沒有這個鍵＝100（和以前一樣大）
 }
 
 function liveSettingsView(settings) {
@@ -5196,6 +5198,7 @@ function liveTailFit(text, emBudget) {
 // 暫定那一列的樣式（只放在直播字幕層的 <style>，不動 Prime Video 共用的 LAYER_CSS）：半透明、斜體、固定一列
 const LIVE_INTERIM_CSS = '.cue.interim{opacity:.78;}.cue.interim .line{white-space:nowrap;overflow:hidden;}.cue.interim .line>span{font-style:italic;}';
 const LIVE_INTERIM_FONT_PCT = 90;   // 暫定字級（譯文大小的 90%：比定稿小一點，也和定稿區分）
+const LIVE_SOURCE_FONT_PCT = 80;    // 原文小字（譯文大小的 80%，同影片字幕原文的預設）；兩者都再乘設定頁的 live.fontPercent
 
 // 頻道標籤文字 → Whisper 語言代碼（plans/imt-lite-live-lang.md 步驟 1）：認不出的忽略、去重、最多 3 個
 const LIVE_TAG_LANGS = { zh: /^(?:中文|chinese|華語|华语|國語|国语|普通話|普通话|漢語|汉语|(?:繁體|繁体|簡體|简体)中文|中文\((?:繁體|繁体|簡體|简体)\))$/,
@@ -9430,7 +9433,8 @@ function startLive(diag, loaderHost) {
   function render(x) {
     if (!hostEl || !hostEl.isConnected) mount(x.video);
     else place(x.video);
-    const w =finiteOr(hostEl.getBoundingClientRect().width, 0);
+    const w = finiteOr(hostEl.getBoundingClientRect().width, 0);
+    const fs = finiteOr(view.fontPercent, DEFAULT_LIVE.fontPercent) / 100;   // 設定頁的字級：三種行一起照比例縮放
     const line = (cue, text, tag, pct, color) => {
       const d = mk('div', 'line', cue);
       if (tag) d.setAttribute('lang', tag);
@@ -9447,8 +9451,8 @@ function startLive(diag, loaderHost) {
     for (const l of lines) {
       const cue = mk('div', 'cue', stackEl);
       // 原文小字照「閱讀方式」：僅顯示譯文不畫；譯文還沒回來的句子本來就不在 lines 裡（liveLinesAfter 只收有譯文的）
-      if (view.displayMode !== 'translation' && l.src) line(cue, l.src, langTagFor(l.lang), 80, DEFAULT_SOURCE_STYLE.color);
-      line(cue, l.dst, langTagFor(view.targetLang), 100, DEFAULT_TRANSLATION_STYLE.color);
+      if (view.displayMode !== 'translation' && l.src) line(cue, l.src, langTagFor(l.lang), LIVE_SOURCE_FONT_PCT * fs, DEFAULT_SOURCE_STYLE.color);
+      line(cue, l.dst, langTagFor(view.targetLang), 100 * fs, DEFAULT_TRANSLATION_STYLE.color);
     }
     // 暫定字幕：定稿下方另一列（不算進顯示行數、不擠掉定稿；沒有暫定時不佔高度）。固定一列：有暫定譯文用譯文、沒有用原文
     // （Claude 引擎、翻譯中、已是目標語言；「僅顯示譯文」也照樣顯示原文），太長只留結尾
@@ -9456,8 +9460,8 @@ function startLive(diag, loaderHost) {
     const it = !adOn && vodInterimOk(x) ? x.ist && x.ist.it : null;
     if (it) {
       const cue = mk('div', 'cue interim', stackEl);
-      const px = Math.max(14, subtitleFontPx(w, LIVE_INTERIM_FONT_PCT));
-      line(cue, liveTailFit(it.dst || it.src, (w * 0.92) / px - 1), langTagFor(it.dst ? view.targetLang : it.lang), LIVE_INTERIM_FONT_PCT,
+      const px = Math.max(14, subtitleFontPx(w, LIVE_INTERIM_FONT_PCT * fs));
+      line(cue, liveTailFit(it.dst || it.src, (w * 0.92) / px - 1), langTagFor(it.dst ? view.targetLang : it.lang), LIVE_INTERIM_FONT_PCT * fs,
         it.dst ? DEFAULT_TRANSLATION_STYLE.color : DEFAULT_SOURCE_STYLE.color);
     }
     stackEl.className = lines.length || it ? 'stack on' : 'stack';
