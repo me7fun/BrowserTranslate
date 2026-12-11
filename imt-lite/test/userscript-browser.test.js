@@ -5079,3 +5079,38 @@ test('Prime Video 字幕可拖曳 R2／R4：右鍵、中鍵、觸控、筆、不
   assert.ok(!pvPtr(env, 'click', { path: pvVideoPath(env, video) }).stopped);
   assert.deepEqual(got, ['pointerdown', 'click']);
 });
+
+test('Prime Video 字幕可拖曳（Codex 審查）：拖曳中廣告開始把字幕區塊藏起來 → 這次拖曳取消：之後的移動、放開、第一次點影片都交給播放器、不寫入；廣告結束字幕回到拖曳前的位置、還能再拖', async () => {
+  const norm = (s) => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, v || '']));
+  for (const saved of [pvSaved(0.375, 0.4333), undefined]) {
+    const secret = 'c1'.repeat(32);
+    const env = pvEnv(secret, saved ? { subPos: saved } : {});
+    const { player, video } = await pvShown(env, secret);
+    const before = norm(pvStyle(env));
+    pvPtr(env, 'pointerdown', { clientX: 600, clientY: 800, path: pvCuePath(env) });
+    pvPtr(env, 'pointermove', { clientX: 300, clientY: 300 });
+    assert.notDeepEqual(norm(pvStyle(env)), before);
+    const ad = addAd(env, player);
+    await settle(env);
+    assert.ok(!layerOf(env).stack.classList.contains('on'), '前提：廣告中字幕區塊藏起來');
+    const got = pvSpy(env);
+    assert.ok(!pvPtr(env, 'pointermove', { clientX: 250, clientY: 250 }).stopped, '拖曳已取消：移動交給播放器');
+    assert.ok(!pvPtr(env, 'pointerup', { clientX: 250, clientY: 250 }).stopped, '放開交給播放器');
+    const click = pvPtr(env, 'click', { path: pvVideoPath(env, video) });
+    assert.ok(!click.stopped && !click.prevented, '廣告開始後第一次點影片照常給播放器');
+    assert.deepEqual(got, ['pointermove', 'pointerup', 'click']);
+    assert.equal(env.gmStore.subPos, saved, '不寫入：儲存的位置維持拖曳前的值');
+    assert.deepEqual(pvOps(env).filter((d) => d.action === 'pos-cancel'), [{ action: 'pos-cancel', why: 'hidden' }]);
+    assert.equal(pvOps(env).filter((d) => d.action === 'pos-moved').length, 0);
+    ad.remove();
+    await settle(env);
+    video.currentTime = 3.6;
+    video.dispatch('timeupdate');
+    await settle(env);
+    assert.ok(layerOf(env).stack.classList.contains('on'), '前提：廣告結束字幕再出現');
+    assert.deepEqual(norm(pvStyle(env)), before, '位置是拖曳前的（有存值用存值、沒有用預設）');
+    pvDrag(env, [600, 800], [700, 700]);
+    assert.ok(pvStored(env), '還能再拖');
+    assert.equal(pvOps(env).filter((d) => d.action === 'pos-moved').length, 1);
+  }
+});

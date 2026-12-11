@@ -6977,7 +6977,8 @@ function createSubDrag(o) {
   let custom = null;        // 這次掛載讀到的儲存位置 { x, b }；null＝預設位置
   let applied = false;      // .stack 上現在有自訂位置的樣式
   let visual = null;        // 最後一次畫上去的位置（字幕層座標，含控制列抬升）
-  let placed = null;        // 同上，但不含抬升（放開時存的就是這個）
+  let placed = null;        // 同上，但不含抬升
+  let lastBox = null;       // 最後一次量到的字幕框大小 { w, h }（放開時字幕框已經不在畫面上也用它夾限）
   let press = null;         // 控制器接手的按壓 { id, x0, y0, from, moved }；放開、取消、失去抓取、視窗失焦時清掉
   let drag = null;          // 拖曳中的位置（還沒夾限）；有值時套用它而不是儲存值
   let swallowClick = false; // 接手的按壓放開了：緊接著的那一次 click 不給網頁
@@ -7053,6 +7054,7 @@ function createSubDrag(o) {
     const boxW = finiteOr(r.width, NaN);
     const boxH = finiteOr(r.height, NaN);
     if (!(boxW > 0 && boxH > 0)) return;   // 量不到（還沒排版）：這次不套用，不算錯
+    lastBox = { w: boxW, h: boxH };
     const want = drag || subPosPixels(pos, f);
     const c = want && subPosClamp({ ...f, boxW, boxH, cx: want.cx, bottom: want.bottom, minBottom: o.minBottom });
     if (!c) return;
@@ -7115,13 +7117,19 @@ function createSubDrag(o) {
     try { o.host().setPointerCapture(e.pointerId); } catch (_) { /* 抓不到照樣能拖（window 的監聽不靠它） */ }
   }
 
+  // 放開：移動過就存放開時的位置（那是使用者要的位置）。拖曳中字幕行過期、ALIGN／ROLL 切換讓字幕框暫時不在畫面上也一樣：
+  // 用放開時的指標位置＋最後量到的框大小夾限；量不到才退回最後畫上去的位置
   function finish(clickFollows) {
+    const want = drag;
     const p = endPress();
     lastMoved = p.moved;
     swallowClick = clickFollows;
     if (p.moved) {
       const f = o.frame();
-      const r = placed && f ? subPosRatio(placed.cx, placed.bottom, f) : null;
+      const c = want && lastBox && f
+        ? subPosClamp({ ...f, boxW: lastBox.w, boxH: lastBox.h, cx: want.cx, bottom: want.bottom, minBottom: o.minBottom }) || placed
+        : placed;
+      const r = c && f ? subPosRatio(c.cx, c.bottom, f) : null;
       if (r) {
         custom = r;
         save(r);
@@ -7213,7 +7221,7 @@ function createSubDrag(o) {
     attach(root) {
       broken = false;
       applied = false;
-      visual = placed = null;
+      visual = placed = lastBox = null;
       hitDone = false;
       custom = readSubPos(o.load(), key);
       gripEl = o.doc.createElement('style');
@@ -7225,9 +7233,10 @@ function createSubDrag(o) {
       try { cancel(why); } catch (_) { /* 盡力 */ }
       press = drag = null;
       applied = false;
-      visual = placed = null;
+      visual = placed = lastBox = null;
       gripEl = null;
     },
+    // 拖曳中字幕被狀態藏掉（廣告、關掉、切到不顯示）：取消、不寫入，之後的移動、放開、click 交還網頁
     abort: (why) => { try { cancel(why); } catch (_) { /* 盡力 */ } },
     apply,
     dragging: () => !!press,
@@ -8728,6 +8737,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     stackShown = show;
     if (show) stackEl.classList.add('on');
     else {
+      subDrag.abort('hidden');   // 字幕區塊被藏起來（廣告、原生字幕關了、關翻譯…）：拖曳中就取消、不寫入
       stackEl.classList.remove('on');
       stackEl.replaceChildren();
       S.lastRenderKey = null;
@@ -9397,6 +9407,7 @@ function startLive(diag) {
     // 一般影片照影片時間顯示（ALIGN）：字幕庫裡 start ≤ 現在 < end＋2 秒的句子；其他（直播、一般影片第一次聽的跟播）照到達顯示
     // 一般影片在廣告中（同一個 <video> 播廣告、時間從 0 起算）：只顯示「廣告中」提示，跟播與照時間都不畫
     const adOn = vodKeeps(x) && site.hold(x.id);
+    if (adOn) subDrag.abort('ad');   // 字幕被廣告藏掉：拖曳到這裡就算取消、不存（字幕行只是過期或照時間沒有句子則照常拖）
     const lines = adOn ? [] : x.view === 'align' ? vodAlignLines(x) : x.lines;
     for (const l of lines) {
       const cue = mk('div', 'cue', stackEl);

@@ -3550,3 +3550,117 @@ test('字幕可拖曳 15 靜態：直播層 shadow 樣式裡只有 .cue 是 poin
   const ctl = SOURCE.slice(SOURCE.indexOf('function createSubDrag('), SOURCE.indexOf('function startPrimeVideo('));
   assert.ok(!/\bdiag\(|\bguard\(|textContent\s*=(?!\s*(?:disabled|''))/.test(ctl.replace(/gripEl\.textContent = ''/g, '')), '控制器自己不記診斷、不用 guard、不寫文字');
 });
+
+// ---- Codex 審 diff：拖曳中字幕被狀態藏掉（廣告、關掉）要取消；只是字幕行沒了（過期、ALIGN／ROLL 切換）照常拖、放開就存 ----
+const ytSub = (env) => [hostEl(env), env.yt.player, env.dom.body, env.dom.html, env.dom.document, env.win];
+const ytVideoPath = (env) => [env.yt.video, env.yt.player, env.dom.body, env.dom.html, env.dom.document, env.win];
+const ytKey = 'live|www.youtube.com';
+function setRects(env) {
+  hostEl(env).rect = RECT(0, 0, 1000, 500);
+  stackOf(env).rect = RECT(400, 380, 200, 60);
+}
+
+test('字幕可拖曳（Codex 審查 a）：一般影片拖曳中廣告開始（render 不畫字幕行）→ 這次拖曳取消：之後的移動、放開、第一次點影片都交給播放器、不寫入；廣告結束還能再拖', async () => {
+  for (const saved of [undefined, us.writeSubPos(undefined, ytKey, { x: 0.3, b: 0.5 }, 1)]) {
+    const env = vodEnv();
+    if (saved) env.gmStore.subPos = saved;
+    await vodOn(env);
+    await vodChunk(env);
+    await vodPoll(env, pollV(1, [{ ...ytItem, span: spanOf(0, 0) }], { settled: { seq: 1, ms: 0 } }));
+    setRects(env);
+    await moreSub(env, 2);
+    const before = sprops(env);
+    assert.equal(cues(env).length > 0, true, '前提：字幕顯示中');
+    ptr(env, 'pointerdown', { clientX: 500, clientY: 400, path: ytSub(env) });
+    ptr(env, 'pointermove', { clientX: 300, clientY: 250 });
+    assert.notDeepEqual(sprops(env), before);
+    env.yt.player.classList.add('ad-showing');
+    vfeed(env, 1);
+    assert.deepEqual(cues(env), [], '前提：廣告中不畫字幕行');
+    const got = playerSpy(env);
+    assert.ok(!ptr(env, 'pointermove', { clientX: 250, clientY: 200 }).stopped, '拖曳已取消：移動交給播放器');
+    assert.ok(!ptr(env, 'pointerup', { clientX: 250, clientY: 200 }).stopped, '放開交給播放器');
+    const c = ptr(env, 'click', { path: ytVideoPath(env) });
+    assert.ok(!c.stopped && !c.prevented, '廣告開始後第一次點影片照常給播放器');
+    assert.deepEqual(got, ['pointermove', 'pointerup', 'click']);
+    assert.equal(env.gmStore.subPos, saved, '不寫入');
+    assert.deepEqual(env.by('live-subpos').filter((d) => d.action === 'cancel'), [{ action: 'cancel', why: 'ad' }]);
+    assert.equal(env.by('live-subpos').filter((d) => d.action === 'moved').length, 0);
+    // 廣告結束、回到聽過的地方 → 字幕在拖曳前的位置，還能再拖
+    env.yt.player.classList.remove('ad-showing');
+    env.yt.video.currentTime = 30.05;
+    vfeed(env, 1);
+    assert.ok(cues(env).length > 0, '前提：字幕再出現');
+    assert.deepEqual(sprops(env), before, '位置是拖曳前的（有存值用存值、沒有用預設）');
+    ptr(env, 'pointerdown', { clientX: 500, clientY: 400, path: ytSub(env) });
+    ptr(env, 'pointermove', { clientX: 450, clientY: 400 });
+    assert.ok(ptr(env, 'pointerup', { clientX: 450, clientY: 400 }).stopped);
+    assert.equal(env.by('live-subpos').filter((d) => d.action === 'moved').length, 1, '還能再拖');
+  }
+});
+
+test('字幕可拖曳（Codex 審查 b）：YouTube 直播拖曳中廣告開始（adWait → off）→ 取消、不寫入、之後的放開與點擊交給播放器', async () => {
+  const env = ytEnv();
+  await readyOn(env);
+  setRects(env);
+  await moreSub(env, 1);
+  assert.equal(cues(env).length, 1, '前提：字幕顯示中');
+  ptr(env, 'pointerdown', { clientX: 500, clientY: 400, path: ytSub(env) });
+  ptr(env, 'pointermove', { clientX: 300, clientY: 250 });
+  env.yt.player.classList.add('ad-showing');
+  feed(env, 1);
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['ad'], '前提：廣告停掉會話');
+  const got = playerSpy(env);
+  assert.ok(!ptr(env, 'pointerup', { clientX: 300, clientY: 250 }).stopped);
+  assert.ok(!ptr(env, 'click', { path: ytVideoPath(env) }).stopped);
+  assert.deepEqual(got, ['pointerup', 'click']);
+  assert.equal(env.gmStore.subPos, undefined);
+  assert.deepEqual(env.by('live-subpos').filter((d) => d.action === 'cancel'), [{ action: 'cancel', why: 'off' }]);
+});
+
+test('字幕可拖曳（Codex 審查 c）：拖曳中字幕行過期被清空（沒有 .cue 了）→ 照常拖；移動過並放開就存放開時的位置（框的大小用最後量到的）', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await subOn(env);
+  ptr(env, 'pointerdown', { clientX: 500, clientY: 400, path: onSub(env) });
+  ptr(env, 'pointermove', { clientX: 300, clientY: 250 });
+  // 15 秒後的取件：舊行過期、沒有新行 → 字幕區塊沒有字幕框
+  const real = env.ctx.performance;
+  const t0 = real.now();
+  env.ctx.performance = { now: () => t0 + 20000 };
+  env.clock.runTimers(400);
+  reply(last(env, POLL), 200, pollReply('ready', 1, []));
+  await settle(env);
+  env.ctx.performance = real;
+  assert.deepEqual(cues(env), [], '前提：字幕行過期、沒有字幕框');
+  assert.ok(!stackOf(env).classList.contains('on'));
+  const mv = ptr(env, 'pointermove', { clientX: 200, clientY: 150 });
+  assert.ok(mv.stopped, '使用者還按著：照常拖（不交給播放器）');
+  const up = ptr(env, 'pointerup', { clientX: 200, clientY: 150 });
+  assert.ok(up.stopped);
+  assert.ok(ptr(env, 'click', { path: onSub(env) }).stopped, '這次按壓的 click 照樣吞');
+  assert.deepEqual(storedPos(env), { x: 0.2, b: 0.62 }, '存放開時的位置：中心 200、底邊 60＋250');
+  assert.deepEqual(env.by('live-subpos').filter((d) => d.action === 'moved'), [{ action: 'moved', x: 0.2, b: 0.62 }]);
+});
+
+test('字幕可拖曳（Codex 審查 d）：一般影片拖曳中跳轉造成 ROLL／ALIGN 切換、字幕重畫 → 照常拖、不跳回；放開存放開時的位置', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodHeard(env);
+  setRects(env);
+  seekTo(env, 100);
+  seekTo(env, 30.2);
+  assert.equal(env.by('vod-state').pop().to, 'align', '前提：回到聽過的地方照時間顯示');
+  assert.ok(cues(env).length > 0);
+  ptr(env, 'pointerdown', { clientX: 500, clientY: 400, path: ytSub(env) });
+  ptr(env, 'pointermove', { clientX: 300, clientY: 250 });
+  const at = [sprops(env).left, sprops(env).bottom];
+  seekTo(env, 200);
+  assert.equal(env.by('vod-state').pop().to, 'roll', '前提：跳到沒聽過的地方切回跟播');
+  seekTo(env, 30.3);
+  assert.equal(env.by('vod-state').pop().to, 'align');
+  assert.deepEqual([sprops(env).left, sprops(env).bottom], at, '重畫不跳回');
+  assert.ok(ptr(env, 'pointermove', { clientX: 320, clientY: 260 }).stopped);
+  ptr(env, 'pointerup', { clientX: 320, clientY: 260 });
+  assert.deepEqual(us.readSubPos(env.gmStore.subPos, ytKey), { x: 0.32, b: 0.4 });
+  assert.equal(env.by('live-subpos').filter((d) => d.action === 'cancel').length, 0);
+});
