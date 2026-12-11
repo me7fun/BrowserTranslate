@@ -1,10 +1,10 @@
-# imt-lite
+# Yakuru
 
-**English summary.** imt-lite is a Windows tool that translates web pages, selected text, text you type into input boxes, Prime Video subtitles, images, and Twitch / YouTube live streams inside Microsoft Edge or Google Chrome. It consists of a small Node.js server that runs on your own computer and a Tampermonkey user script. Translation runs through Claude Code on your computer (your own Claude account), Google Translate (web pages only, through unofficial endpoints), or a local PLaMo translation model on an NVIDIA graphics card. To install, download the zip from [Releases](https://github.com/me7fun/BrowserTranslate/releases), unzip it, run `powershell -ExecutionPolicy Bypass -File install.ps1`, and follow "Get started" on the settings page that opens. The rest of this document is in Traditional Chinese. Licensed under MIT.
+**English summary.** Yakuru is a Windows tool that translates web pages, selected text, text you type into input boxes, Prime Video subtitles, images, and Twitch / YouTube live streams inside Microsoft Edge or Google Chrome. It consists of a small Node.js server that runs on your own computer and a Tampermonkey user script. Translation runs through Claude Code on your computer (your own Claude account), Google Translate (web pages only, through unofficial endpoints), or a local PLaMo translation model on an NVIDIA graphics card. To install, download the zip from [Releases](https://github.com/me7fun/BrowserTranslate/releases), unzip it, run `powershell -ExecutionPolicy Bypass -File install.ps1`, and follow "Get started" on the settings page that opens. The rest of this document is in Traditional Chinese. Licensed under MIT.
 
 ---
 
-imt-lite 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome 裡翻譯網頁、反白的文字、輸入框裡打的字、Prime Video 的字幕、圖片，以及 Twitch／YouTube 的直播。它由兩部分組成：
+Yakuru 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome 裡翻譯網頁、反白的文字、輸入框裡打的字、Prime Video 的字幕、圖片，以及 Twitch／YouTube 的直播。它由兩部分組成：
 
 - **本機伺服器**：一支在你自己電腦上執行的 Node.js 程式，右下角有圖示，可以看狀態、啟動、停止。翻譯都由它處理。
 - **瀏覽器腳本**：裝在 Tampermonkey 裡的使用者腳本，負責在網頁上顯示按鈕與譯文，只和你電腦上的伺服器溝通。
@@ -32,22 +32,22 @@ imt-lite 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chro
 | --- | --- | --- |
 | Windows（64 位元） | 必要 | 只支援 Windows。在 Windows 11 上開發與測試；Windows 10 沒有驗過。安裝、更新、移除都不需要系統管理員權限。 |
 | Microsoft Edge 或 Google Chrome，加上 Tampermonkey 擴充功能 | 必要 | Tampermonkey 從瀏覽器的擴充功能商店免費安裝；設定頁的「開始使用」有連結。 |
-| Node.js 24 以上 | 必要（可自動處理） | 電腦上沒有 Node.js 24 以上的版本時，安裝腳本會從 nodejs.org 下載官方的免安裝版（v24.24.0）並核對雜湊，放在 imt-lite 自己的資料夾裡，不改 `PATH`、不安裝到系統。 |
+| Node.js 24 以上 | 必要（可自動處理） | 電腦上沒有 Node.js 24 以上的版本時，安裝腳本會從 nodejs.org 下載官方的免安裝版（v24.24.0）並核對雜湊，放在 Yakuru 自己的資料夾裡，不改 `PATH`、不安裝到系統。 |
 | Claude Code | 可選 | 各功能預設用 Claude，透過 Claude Code（Anthropic 的命令列工具）執行，用的是你自己的 Claude 帳號與額度。寫作輔助與圖片翻譯一定要 Claude Code。 |
 | NVIDIA 顯示卡 | 可選 | 本機翻譯模型 PLaMo 需要；直播字幕的語音辨識有它會快很多。 |
 
 ## 安裝
 
-1. 到 [Releases](https://github.com/me7fun/BrowserTranslate/releases) 下載最新版的 `imt-lite-<版本>.zip` 與 `SHA256SUMS.txt`。
+1. 到 [Releases](https://github.com/me7fun/BrowserTranslate/releases) 下載最新版的 `yakuru-<版本>.zip` 與 `SHA256SUMS.txt`。
 2. （建議）核對下載的檔案沒有損壞或被換掉：在 PowerShell 執行
    ```powershell
-   Get-FileHash .\imt-lite-<版本>.zip -Algorithm SHA256
+   Get-FileHash .\yakuru-<版本>.zip -Algorithm SHA256
    ```
    顯示的值要和 `SHA256SUMS.txt` 裡同一個檔名那一行相同。
 3. 在 zip 上按右鍵 →「全部解壓縮」。
 4. 打開解壓縮出來的資料夾，按兩下 `install.cmd`。Windows 預設不顯示副檔名，所以資料夾裡會看到兩個叫「install」的檔：要按的是「類型」為 Windows 命令指令碼（批次檔）的那一個，另一個是它會去執行的 PowerShell 指令碼 `install.ps1`。安裝過程會顯示在跳出來的視窗裡。順利裝好、而且沒有需要注意的訊息時，視窗會倒數 5 秒後自己關掉（想馬上關就按任意鍵）；有問題或有需要你看的訊息時，視窗會停住，讓你看完說明再按任意鍵關掉。
-   程式會裝到 `%LOCALAPPDATA%\imt-lite\app\`。開始功能表會多一個「imt-lite」資料夾，裡面有「imt-lite」（之後用它開啟圖示）和「移除 imt-lite」兩個捷徑；imt-lite 也會列在 Windows 的「設定 → 應用程式 → 已安裝的應用程式」裡（只寫目前使用者的登錄，不需要系統管理員權限）。裝好之後，解壓縮出來的資料夾和下載的 zip 都可以刪掉。安裝只能在 Release 的 zip 解開後的資料夾裡做：直接在 zip 裡面按兩下 `install.cmd` 不會安裝，只會提醒你先把 zip 全部解壓縮。用 git clone 的請看[從原始碼執行](#從原始碼執行開發者)。
-5. 裝好後右下角會出現 imt-lite 圖示，等伺服器啟動好（最多等 60 秒），瀏覽器會打開設定頁；之後要再開設定頁，在圖示上按右鍵選「開設定頁」，或連按兩下圖示。照設定頁的「開始使用」四步做完：
+   程式會裝到 `%LOCALAPPDATA%\Yakuru\app\`。開始功能表會多一個「Yakuru」資料夾，裡面有「Yakuru」（之後用它開啟圖示）和「移除 Yakuru」兩個捷徑；Yakuru 也會列在 Windows 的「設定 → 應用程式 → 已安裝的應用程式」裡（只寫目前使用者的登錄，不需要系統管理員權限）。裝好之後，解壓縮出來的資料夾和下載的 zip 都可以刪掉。安裝只能在 Release 的 zip 解開後的資料夾裡做：直接在 zip 裡面按兩下 `install.cmd` 不會安裝，只會提醒你先把 zip 全部解壓縮。用 git clone 的請看[從原始碼執行](#從原始碼執行開發者)。
+5. 裝好後右下角會出現 Yakuru 圖示，等伺服器啟動好（最多等 60 秒），瀏覽器會打開設定頁；之後要再開設定頁，在圖示上按右鍵選「開設定頁」，或連按兩下圖示。照設定頁的「開始使用」四步做完：
    1. 安裝 Tampermonkey；
    2. 在瀏覽器的擴充功能頁替 Tampermonkey 打開「允許使用者指令碼」；
    3. 按「安裝／更新腳本」，在 Tampermonkey 的確認頁按「安裝」；
@@ -57,14 +57,14 @@ imt-lite 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chro
 
 | 參數 | 作用 |
 | --- | --- |
-| `-ImportFrom <資料夾>` | 從舊的 imt-lite 資料夾（例如 git clone 下來的 `imt-lite\`）把 `config.json`（設定）與 `cache\`（翻譯快取）複製到 `%LOCALAPPDATA%\imt-lite\data\`。那裡已經有 `config.json` 時不覆蓋；快取裡已經有的檔也不覆蓋。指定的資料夾不存在、或裡面兩樣都沒有時，安裝腳本什麼都不做就結束。 |
+| `-ImportFrom <資料夾>` | 從舊的 imt-lite 資料夾（例如 git clone 下來的 `imt-lite\`）把 `config.json`（設定）與 `cache\`（翻譯快取）複製到 `%LOCALAPPDATA%\Yakuru\data\`。那裡已經有 `config.json` 時不覆蓋；快取裡已經有的檔也不覆蓋。指定的資料夾不存在、或裡面兩樣都沒有時，安裝腳本什麼都不做就結束。 |
 | `-NoStart` | 裝好後不啟動圖示、不開設定頁。已經安裝過（更新）時只通知已經開著的圖示套用；圖示沒開，就等下次開啟圖示時套用。 |
 | `-Autostart` | 順便開啟「開機自動啟動」（預設不開，之後也可以在圖示選單的「開機自動啟動」切換）。 |
 | `-NodeZip <檔案>` | 電腦不能上網、又沒有 Node.js 24 以上時：用事先下載好的 `node-v24.24.0-win-x64.zip`（nodejs.org 的官方檔），一樣核對寫死的雜湊，不符就不安裝。 |
 
 例如：`powershell -ExecutionPolicy Bypass -File install.ps1 -Autostart`。在同一個終端機裡也可以寫成 `.\install.cmd -Autostart`，效果一樣（順利而且沒有需要注意的訊息時會倒數 5 秒後結束，有問題或有需要你看的訊息時會停住等你按任意鍵）。
 
-**已經安裝過時**：在新版 zip 解壓縮出來的資料夾按兩下 `install.cmd`（或照上面的做法執行 `install.ps1`）就是更新。它把新版放好後交給右下角的圖示套用（圖示沒開會先開起來），之後和[從圖示更新](#更新與移除)一樣：停止伺服器、換成新版、確認正常，不正常就回到原本的版本，結果顯示在圖示的通知。從還沒有開始功能表資料夾的舊版更新上來時（用 zip 或從圖示更新都一樣），更新成功後，舊的「imt-lite」捷徑會自動換成上面說的資料夾，並列進「設定 → 應用程式」；加了 `-NoStart` 而圖示沒開著時，要等下次開啟圖示、新版套用成功後才會換。如果目前裝的版本太舊、不支援這樣更新，安裝腳本什麼都不改，會請你先執行 `uninstall.ps1` 移除（按兩下同一個資料夾裡的 `uninstall.cmd` 就是執行它，見[更新與移除](#更新與移除)；設定與可選元件可以保留），再按兩下一次新版的 `install.cmd`。上一次的更新還沒處理完時，它會請你先開啟 imt-lite 圖示讓它收尾，再執行一次。
+**已經安裝過時**：在新版 zip 解壓縮出來的資料夾按兩下 `install.cmd`（或照上面的做法執行 `install.ps1`）就是更新。它把新版放好後交給右下角的圖示套用（圖示沒開會先開起來），之後和[從圖示更新](#更新與移除)一樣：停止伺服器、換成新版、確認正常，不正常就回到原本的版本，結果顯示在圖示的通知。從還沒有開始功能表資料夾的舊版更新上來時（用 zip 或從圖示更新都一樣），更新成功後，舊的「Yakuru」捷徑會自動換成上面說的資料夾，並列進「設定 → 應用程式」；加了 `-NoStart` 而圖示沒開著時，要等下次開啟圖示、新版套用成功後才會換。如果目前裝的版本太舊、不支援這樣更新，安裝腳本什麼都不改，會請你先執行 `uninstall.ps1` 移除（按兩下同一個資料夾裡的 `uninstall.cmd` 就是執行它，見[更新與移除](#更新與移除)；設定與可選元件可以保留），再按兩下一次新版的 `install.cmd`。上一次的更新還沒處理完時，它會請你先開啟 Yakuru 圖示讓它收尾，再執行一次。
 
 **關於下載檔的真實性**：Release 的 zip 沒有程式碼簽章。檔案完整性靠同一個 Release 上的 `SHA256SUMS.txt`，來源的真實性靠 GitHub 的 HTTPS 與這個儲存庫的擁有權——請只從本儲存庫的 Releases 頁下載。
 
@@ -90,7 +90,7 @@ imt-lite 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chro
 ## 文字會送到哪裡
 
 - **瀏覽器腳本 → 你電腦上的伺服器**：腳本只連 `127.0.0.1`。伺服器只在本機位址上聽，其他電腦連不到；呼叫翻譯要帶設定檔裡自動產生的通行碼。
-- **Claude**：要翻的文字由伺服器交給這台電腦上的 Claude Code（`claude` 指令），由 Claude Code 送到 Anthropic 處理，算在你登入 Claude Code 的帳號與額度上。imt-lite 啟動 Claude Code 時關掉工具與 MCP、不保存對話，只拿它來翻譯。網頁翻譯時，很短的段落會連同這一頁的分頁標題一起送（只用來判斷主題，不翻譯它）。
+- **Claude**：要翻的文字由伺服器交給這台電腦上的 Claude Code（`claude` 指令），由 Claude Code 送到 Anthropic 處理，算在你登入 Claude Code 的帳號與額度上。Yakuru 啟動 Claude Code 時關掉工具與 MCP、不保存對話，只拿它來翻譯。網頁翻譯時，很短的段落會連同這一頁的分頁標題一起送（只用來判斷主題，不翻譯它）。
 - **Google 翻譯**：只有網頁翻譯選了「Google 翻譯」時才用。網頁段落由伺服器送到 Google 的翻譯端點（先送 Google 網頁翻譯元件使用的端點，失敗再退回免費端點），不帶你的 Google 登入資訊，也不送分頁標題。開了「總是自動翻譯」的網站也會送過去。
 - **只在本機**：本機翻譯模型 PLaMo（由 llama-server 在你電腦上執行）、直播字幕的語音辨識（播放器的聲音只交給本機伺服器，由 Whisper 轉成文字，不錄音、不存檔）。轉出的文字接著交給你選的引擎（Claude 或 PLaMo）翻譯。
 - **圖片翻譯**：只有按了「譯」的那一張圖會處理。伺服器照圖片網址直接向原網站下載（不帶你的登入資訊），交給 Claude 辨識與翻譯，再在本機用 Python 產生譯圖。
@@ -98,7 +98,7 @@ imt-lite 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chro
 
 ## 可選元件
 
-圖片翻譯、直播字幕與本機翻譯要用到的程式和模型不在 zip 裡，要用時在設定頁「環境」分頁按「安裝」。按下去會先顯示大小、來源與授權，確認後才從官方來源下載，下載的檔案一律核對寫死在 `imt-lite/components-manifest.json` 裡的 SHA-256；裝在 `%LOCALAPPDATA%\imt-lite\` 底下，可以再按「移除」。各元件的授權見 [THIRD-PARTY.md](THIRD-PARTY.md)。
+圖片翻譯、直播字幕與本機翻譯要用到的程式和模型不在 zip 裡，要用時在設定頁「環境」分頁按「安裝」。按下去會先顯示大小、來源與授權，確認後才從官方來源下載，下載的檔案一律核對寫死在 `imt-lite/components-manifest.json` 裡的 SHA-256；裝在 `%LOCALAPPDATA%\Yakuru\` 底下，可以再按「移除」。各元件的授權見 [THIRD-PARTY.md](THIRD-PARTY.md)。
 
 | 元件 | 用途 | 下載大小 | 裝好後約占 | 來源 |
 | --- | --- | --- | --- | --- |
@@ -130,32 +130,32 @@ imt-lite 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chro
 
 ## 更新與移除
 
-**更新**：在右下角的 imt-lite 圖示上按右鍵選「檢查更新」；檢查的結果會跳出通知，也會顯示在圖示的右鍵選單上（Windows 開著勿擾時通知不會跳出來）。有新版時選單會多出「更新到 x.y.z」，按下去會先問一次。確定後，圖示會下載新版的 zip、用 `SHA256SUMS.txt` 核對（不符就不更新），備份設定檔，再停止伺服器（進行中的翻譯會中斷）、換成新版並確認伺服器正常。新版的伺服器起不來，就自動停掉新版、回到原本的版本（原本的版本也要正常啟動才算回復）。結果顯示在圖示的通知。更新成功後保留前一版，更舊的版本會清掉。imt-lite 只在你按「檢查更新」時才去查，不會在背景自己檢查或更新。
+**更新**：在右下角的 Yakuru 圖示上按右鍵選「檢查更新」；檢查的結果會跳出通知，也會顯示在圖示的右鍵選單上（Windows 開著勿擾時通知不會跳出來）。有新版時選單會多出「更新到 x.y.z」，按下去會先問一次。確定後，圖示會下載新版的 zip、用 `SHA256SUMS.txt` 核對（不符就不更新），備份設定檔，再停止伺服器（進行中的翻譯會中斷）、換成新版並確認伺服器正常。新版的伺服器起不來，就自動停掉新版、回到原本的版本（原本的版本也要正常啟動才算回復）。結果顯示在圖示的通知。更新成功後保留前一版，更舊的版本會清掉。Yakuru 只在你按「檢查更新」時才去查，不會在背景自己檢查或更新。
 
 - 設定頁「伺服器」分頁的「檢查更新」只負責查有沒有新版。要更新，還是要在圖示先選「檢查更新」，再選出現的「更新到 x.y.z」。
 - 也可以下載新版的 zip，解壓縮後按兩下裡面的 `install.cmd`（見[安裝](#安裝)的「已經安裝過時」）。
 - 用 git clone 執行的，圖示與設定頁只會提示有新版，請用 `git pull` 更新。
 
-**程式版本與腳本版本**：imt-lite 的程式（伺服器、設定頁、圖示）和瀏覽器腳本各有自己的版本號碼，兩個號碼不一定相同。「更新到 x.y.z」、zip 檔名和「設定 → 應用程式」裡顯示的都是程式版本。腳本只有內容改過時才會換新的版本號碼，所以程式更新之後，腳本可能還是原本的版本。圖示的右鍵選單和設定頁「伺服器」分頁會把程式版本和腳本版本分開顯示。更新成功後（從圖示更新或按兩下新版 zip 裡的 `install.cmd` 都一樣），只有新版附的腳本版本和原本的不同時，瀏覽器才會自動打開設定頁的「開始使用」，讓你直接按「安裝／更新腳本」；腳本沒有變就不會打開。沒有自動打開時，在圖示上按右鍵選「開設定頁」，到「開始使用」也可以按同一個按鈕。
+**程式版本與腳本版本**：Yakuru 的程式（伺服器、設定頁、圖示）和瀏覽器腳本各有自己的版本號碼，兩個號碼不一定相同。「更新到 x.y.z」、zip 檔名和「設定 → 應用程式」裡顯示的都是程式版本。腳本只有內容改過時才會換新的版本號碼，所以程式更新之後，腳本可能還是原本的版本。圖示的右鍵選單和設定頁「伺服器」分頁會把程式版本和腳本版本分開顯示。更新成功後（從圖示更新或按兩下新版 zip 裡的 `install.cmd` 都一樣），只有新版附的腳本版本和原本的不同時，瀏覽器才會自動打開設定頁的「開始使用」，讓你直接按「安裝／更新腳本」；腳本沒有變就不會打開。沒有自動打開時，在圖示上按右鍵選「開設定頁」，到「開始使用」也可以按同一個按鈕。
 
 更新失敗、而且沒能自動回到原本的版本時，有兩種情況：
 
 - **原本的版本讀不進現在的設定**：選單會顯示「更新沒有完成：x.y.z 讀不進現在的設定，伺服器沒有啟動」。選「還原更新前的設定並啟動 x.y.z」，確認後會換回更新前備份的設定並啟動；更新之後改的設定會不見（現在的設定另存為 `config.after-update-<時間>.json`）。
-- **沒能回復**（通知標題是「imt-lite 更新失敗，而且沒能回復」）：在圖示上按右鍵選「看紀錄」查看原因；或結束圖示，再從開始功能表的 imt-lite 資料夾開啟「imt-lite」，它會再回復一次。
+- **沒能回復**（通知標題是「Yakuru 更新失敗，而且沒能回復」）：在圖示上按右鍵選「看紀錄」查看原因；或結束圖示，再從開始功能表的 Yakuru 資料夾開啟「Yakuru」，它會再回復一次。
 
 腳本會跟著伺服器自動換新版（X 等網站與設定頁例外，見上面的限制）。要關掉這個行為：設定頁上沒有這個開關，請先在圖示選「停止」，把設定檔 `config.json` 裡的 `"userscriptAutoUpdate"` 改成 `false` 存檔，再選「啟動」。設定檔的位置見[下一節](#設定與資料放在哪裡)。
 
 **移除**：下面三種做法選一種，前兩種最簡單：
 
-1. 打開 Windows 的「設定 → 應用程式 → 已安裝的應用程式」，找到 imt-lite，選「解除安裝」。
-2. 在開始功能表打開「imt-lite」資料夾，按「移除 imt-lite」。
+1. 打開 Windows 的「設定 → 應用程式 → 已安裝的應用程式」，找到 Yakuru，選「解除安裝」。
+2. 在開始功能表打開「Yakuru」資料夾，按「移除 Yakuru」。
 3. 按兩下解壓縮出來的資料夾裡的 `uninstall.cmd`（見下面的「其他做法」）。
 
-用第 1、2 種時會開一個視窗，先問一次「確定要移除 imt-lite 嗎？」：輸入 `y` 才會移除，直接按 Enter 就不移除。確定之後就開始移除，再問下面說的兩個問題。順利跑完、而且沒有需要注意的訊息時（包括選擇不移除），視窗會倒數 5 秒後自己關掉（想馬上關就按任意鍵）；有問題或有需要你看的訊息時，視窗會停住，讓你看完說明再按任意鍵關掉。如果視窗說安裝資料不完整、沒辦法在這裡移除，請照它的說明，重新下載 zip、全部解壓縮後按兩下裡面的 `uninstall.cmd`。
+用第 1、2 種時會開一個視窗，先問一次「確定要移除 Yakuru 嗎？」：輸入 `y` 才會移除，直接按 Enter 就不移除。確定之後就開始移除，再問下面說的兩個問題。順利跑完、而且沒有需要注意的訊息時（包括選擇不移除），視窗會倒數 5 秒後自己關掉（想馬上關就按任意鍵）；有問題或有需要你看的訊息時，視窗會停住，讓你看完說明再按任意鍵關掉。如果視窗說安裝資料不完整、沒辦法在這裡移除，請照它的說明，重新下載 zip、全部解壓縮後按兩下裡面的 `uninstall.cmd`。
 
 **其他做法**：打開解壓縮出來的資料夾，按兩下 `uninstall.cmd`（和安裝時一樣，要按「類型」為 Windows 命令指令碼的那一個）。這個做法不會先問「確定要移除嗎」，一執行就開始移除。順利移除、而且沒有需要注意的訊息時，視窗會倒數 5 秒後自己關掉；有問題或有需要你看的訊息時會停住，讓你看完說明。
 
-解壓縮的資料夾已經刪掉的話，改用程式資料夾裡的那一份：在檔案總管的網址列貼上 `%LOCALAPPDATA%\imt-lite\app\versions` 按 Enter，打開裡面以版本號命名的資料夾，按兩下裡面的 `uninstall.cmd`。移除時這個資料夾會連同 `uninstall.cmd` 一起刪掉，這是正常的。
+解壓縮的資料夾已經刪掉的話，改用程式資料夾裡的那一份：在檔案總管的網址列貼上 `%LOCALAPPDATA%\Yakuru\app\versions` 按 Enter，打開裡面以版本號命名的資料夾，按兩下裡面的 `uninstall.cmd`。移除時這個資料夾會連同 `uninstall.cmd` 一起刪掉，這是正常的。
 
 也可以用 PowerShell 指令移除（要加下面的參數時用這個做法）：在解壓縮出來的資料夾開 PowerShell，執行
 
@@ -163,28 +163,28 @@ imt-lite 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chro
 powershell -ExecutionPolicy Bypass -File uninstall.ps1
 ```
 
-解壓縮的資料夾已經刪掉的話，在別的資料夾（例如桌面）開 PowerShell，改執行程式資料夾裡的那一份：`powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\imt-lite\app\versions\<版本>\uninstall.ps1"`（`<版本>` 換成那裡實際的資料夾名稱）。用這個做法時不要在那個資料夾裡面開 PowerShell，否則那個資料夾刪不掉。
+解壓縮的資料夾已經刪掉的話，在別的資料夾（例如桌面）開 PowerShell，改執行程式資料夾裡的那一份：`powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Yakuru\app\versions\<版本>\uninstall.ps1"`（`<版本>` 換成那裡實際的資料夾名稱）。用這個做法時不要在那個資料夾裡面開 PowerShell，否則那個資料夾刪不掉。
 
-不論用哪一種做法，移除時都會停止這個安裝的圖示與伺服器（連同本機模型、語音辨識的程式）、移除開機自動啟動、開始功能表的 imt-lite 資料夾（舊版留下的單一捷徑也一起）與「設定 → 應用程式」裡的登記、刪除程式（`%LOCALAPPDATA%\imt-lite\app\`，含安裝腳本下載的 Node.js）與伺服器的執行紀錄。接著各問一次（電腦上有那些檔才問），輸入 `y` 才刪、直接按 Enter 保留：
+不論用哪一種做法，移除時都會停止這個安裝的圖示與伺服器（連同本機模型、語音辨識的程式）、移除開機自動啟動、開始功能表的 Yakuru 資料夾（舊版留下的單一捷徑也一起）與「設定 → 應用程式」裡的登記、刪除程式（`%LOCALAPPDATA%\Yakuru\app\`，含安裝腳本下載的 Node.js）與伺服器的執行紀錄。接著各問一次（電腦上有那些檔才問），輸入 `y` 才刪、直接按 Enter 保留：
 
 1. 可選元件（Python 環境、圖片套件、語音辨識、llama-server、模型）要不要刪；
-2. 設定與翻譯快取（`%LOCALAPPDATA%\imt-lite\data\`）要不要刪。
+2. 設定與翻譯快取（`%LOCALAPPDATA%\Yakuru\data\`）要不要刪。
 
 不想被問可以加參數（加在上面 PowerShell 指令的最後面）：`-Components keep` 或 `-Components remove`、`-Data keep` 或 `-Data remove`。不能互動的環境（例如輸入被導向）沒給參數時一律保留。
 
-用 git clone 執行的 imt-lite 不受影響：它的圖示、伺服器、設定與紀錄都不會動。但可選元件是兩者共用的，還在用 git clone 版就選保留。瀏覽器裡的腳本請在 Tampermonkey 的管理頁自行刪除。
+用 git clone 執行的 Yakuru 不受影響：它的圖示、伺服器、設定與紀錄都不會動。但可選元件是兩者共用的，還在用 git clone 版就選保留。瀏覽器裡的腳本請在 Tampermonkey 的管理頁自行刪除。
 
 ## 設定與資料放在哪裡
 
 | 內容 | 用 zip 安裝時 | 從原始碼執行時 |
 | --- | --- | --- |
-| 程式 | `%LOCALAPPDATA%\imt-lite\app\`（每個版本一個資料夾 `versions\<版本>\`；安裝腳本下載的 Node.js 在 `node\`） | 你 clone 下來的 `imt-lite\` 資料夾 |
-| 設定檔 `config.json`（含通行碼，不要給別人）、翻譯快取 `cache\` | `%LOCALAPPDATA%\imt-lite\data\` | `imt-lite\` 資料夾裡 |
-| 更新前的設定備份 `config.backup-<原本的版本>-<時間>.json`（同樣含通行碼） | `%LOCALAPPDATA%\imt-lite\data\` | 沒有（`git pull` 不備份） |
-| 可選元件 | `%LOCALAPPDATA%\imt-lite\` 底下 | 同左 |
-| 伺服器的執行紀錄 | `%LOCALAPPDATA%\imt-lite\logs\server-release.log`（圖示選「看紀錄」可以打開） | 用圖示啟動時在同一個資料夾，檔名是 `server-<一串英數字>.log`；直接執行 `node server.js` 時印在主控台 |
+| 程式 | `%LOCALAPPDATA%\Yakuru\app\`（每個版本一個資料夾 `versions\<版本>\`；安裝腳本下載的 Node.js 在 `node\`） | 你 clone 下來的 `imt-lite\` 資料夾 |
+| 設定檔 `config.json`（含通行碼，不要給別人）、翻譯快取 `cache\` | `%LOCALAPPDATA%\Yakuru\data\` | `imt-lite\` 資料夾裡 |
+| 更新前的設定備份 `config.backup-<原本的版本>-<時間>.json`（同樣含通行碼） | `%LOCALAPPDATA%\Yakuru\data\` | 沒有（`git pull` 不備份） |
+| 可選元件 | `%LOCALAPPDATA%\Yakuru\` 底下 | 同左 |
+| 伺服器的執行紀錄 | `%LOCALAPPDATA%\Yakuru\logs\server-release.log`（圖示選「看紀錄」可以打開） | 用圖示啟動時在同一個資料夾，檔名是 `server-<一串英數字>.log`；直接執行 `node server.js` 時印在主控台 |
 
-設定備份每次更新前存一份，不會自動刪，不需要的可以自己刪。圖示選單的「還原更新前的設定並啟動 x.y.z」用的就是它；如果通知說找不到備份，請先結束圖示，把 `config.json` 換成能用的設定（例如較早的備份），刪掉 `%LOCALAPPDATA%\imt-lite\app\update.json`，再從開始功能表的 imt-lite 資料夾重新開啟「imt-lite」。
+設定備份每次更新前存一份，不會自動刪，不需要的可以自己刪。圖示選單的「還原更新前的設定並啟動 x.y.z」用的就是它；如果通知說找不到備份，請先結束圖示，把 `config.json` 換成能用的設定（例如較早的備份），刪掉 `%LOCALAPPDATA%\Yakuru\app\update.json`，再從開始功能表的 Yakuru 資料夾重新開啟「Yakuru」。
 
 設定檔第一次啟動時自動建立。大部分設定在設定頁改即可；少數進階設定（例如 `userscriptAutoUpdate`、Python 與本機模型的路徑）只能直接改 `config.json`，改之前先停止伺服器，改完再啟動。手動指定的路徑請寫完整的絕對路徑。
 

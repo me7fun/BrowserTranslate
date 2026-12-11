@@ -7,7 +7,7 @@ docs/wip/
 .claude/*.local.json
 CLAUDE.local.md
 
-# imt-lite：通行碼與翻譯快取只留本機
+# Yakuru：通行碼與翻譯快取只留本機
 imt-lite/config.json
 imt-lite/config.json.*.tmp
 imt-lite/cache/
@@ -16,5 +16,5 @@ imt-lite/cache/
 *.ttml2
 !imt-lite/test/fixtures/sample.ttml2
 
-# imt-lite 打包工具的輸出（tools/make-release.js 預設輸出到這裡）
+# Yakuru 打包工具的輸出（tools/make-release.js 預設輸出到這裡）
 /dist/

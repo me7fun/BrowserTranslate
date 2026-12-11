@@ -1,14 +1,14 @@
 # 第三方元件說明
 
-imt-lite 本身以 [MIT 授權](LICENSE)釋出。本頁列出 imt-lite 會用到、但**不屬於本專案**的軟體與模型。
+Yakuru 本身以 [MIT 授權](LICENSE)釋出。本頁列出 Yakuru 會用到、但**不屬於本專案**的軟體與模型。
 
-**本專案不散佈下列元件**：它們不在原始碼裡，也不在 Release 的 zip 裡。imt-lite 只提供下載按鈕（設定頁「環境」分頁）或由安裝腳本下載，一律從官方來源取得，並核對寫死在本專案裡的 SHA-256（可選元件見 `imt-lite/components-manifest.json`）。各元件的授權由各自的權利人訂定，下表只是方便查閱的摘要；確切條件以各元件的授權全文為準，使用前請自行閱讀。
+**本專案不散佈下列元件**：它們不在原始碼裡，也不在 Release 的 zip 裡。Yakuru 只提供下載按鈕（設定頁「環境」分頁）或由安裝腳本下載，一律從官方來源取得，並核對寫死在本專案裡的 SHA-256（可選元件見 `imt-lite/components-manifest.json`）。各元件的授權由各自的權利人訂定，下表只是方便查閱的摘要；確切條件以各元件的授權全文為準，使用前請自行閱讀。
 
 ## 安裝腳本可能下載的
 
 | 名稱 | 用途 | 來源 | 授權 | 隨 zip 散佈 |
 | --- | --- | --- | --- | --- |
-| Node.js（Windows x64 免安裝版） | 執行 imt-lite 的伺服器。只有電腦上沒有夠新的 Node.js 時，`install.ps1` 才下載，版本與雜湊寫死在安裝腳本裡 | <https://nodejs.org/> | MIT（Node.js 內附的第三方元件見其 LICENSE 檔） | 否 |
+| Node.js（Windows x64 免安裝版） | 執行 Yakuru 的伺服器。只有電腦上沒有夠新的 Node.js 時，`install.ps1` 才下載，版本與雜湊寫死在安裝腳本裡 | <https://nodejs.org/> | MIT（Node.js 內附的第三方元件見其 LICENSE 檔） | 否 |
 
 ## 設定頁「環境」分頁的可選元件
 
@@ -32,7 +32,7 @@ imt-lite 本身以 [MIT 授權](LICENSE)釋出。本頁列出 imt-lite 會用到
 
 PLaMo 3 Translate 模型由 Preferred Networks（PFN）發佈，採用 PLaMo Community License：<https://plamo.preferredai.jp/info/plamo-community-license-en>。
 
-授權頁的摘要（2026 年 12 月查閱）：個人與非商業使用免費；商業使用須先向 PFN 登記，並有營收上限（10 億日圓）。以上只是摘要，可能不完整，也可能隨授權更新而改變；確切條件以授權全文為準，使用前請自行閱讀。imt-lite 不散佈這個模型，只提供從官方頁面下載的按鈕。
+授權頁的摘要（2026 年 12 月查閱）：個人與非商業使用免費；商業使用須先向 PFN 登記，並有營收上限（10 億日圓）。以上只是摘要，可能不完整，也可能隨授權更新而改變；確切條件以授權全文為準，使用前請自行閱讀。Yakuru 不散佈這個模型，只提供從官方頁面下載的按鈕。
 
 ### 語音辨識套件的其他相依套件
 
@@ -67,7 +67,7 @@ PLaMo 3 Translate 模型由 Preferred Networks（PFN）發佈，採用 PLaMo Com
 
 ## 需要你自己安裝的軟體與使用的線上服務
 
-下列軟體與服務 imt-lite 不散佈、也不代為下載，各有自己的授權或使用條款：
+下列軟體與服務 Yakuru 不散佈、也不代為下載，各有自己的授權或使用條款：
 
 - **Tampermonkey**（瀏覽器擴充功能）：從 Edge 或 Chrome 的擴充功能商店安裝。
 - **Claude Code**（Anthropic 的命令列工具）：用 Claude 翻譯時需要；請照 Anthropic 的說明安裝與登入。文字會送到 Anthropic，適用 Anthropic 的條款。
