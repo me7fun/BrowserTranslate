@@ -186,6 +186,34 @@ test('真的 repo：imt-lite/package.json 的 version（程式版本）是 x.y.z
   assert.ok(!rel.GLOBS.some((g) => g.ext === '.json'), '照副檔名收的不包含 .json');
 });
 
+// plans/yakuru-rename.md 包 1：圖示檔（捷徑與「設定 → 應用程式」用的 yakuru.ico、系統匣的四張底圖）與系統匣畫狀態圖示的 tray-icon.ps1
+const ICON_FILES = ['assets/yakuru.ico', 'assets/icon-16.png', 'assets/icon-20.png', 'assets/icon-24.png', 'assets/icon-32.png'];
+
+test('圖示：白名單有 yakuru.ico、系統匣的四張 PNG 與 tray/tray-icon.ps1（從 imt-lite 資料夾來、放在同樣的相對路徑）；真的 repo 裡這些檔都在', () => {
+  for (const f of [...ICON_FILES, 'tray/tray-icon.ps1']) {
+    const w = rel.REQUIRED_FILES.find((x) => x.to === f);
+    assert.ok(w, `白名單缺 ${f}`);
+    assert.equal(w.from, `imt-lite/${f}`);
+    assert.ok(fs.existsSync(path.join(__dirname, '..', ...f.split('/'))), `真的 repo 缺 ${f}`);
+  }
+});
+
+test('圖示：用真的圖示檔打包 → zip 的內容清單與 release.json 都有 assets/yakuru.ico 與四張 PNG，解出來和原檔位元組相同（二進位檔不會被私人路徑檢查誤判）', { skip: !win, timeout: 120000 }, () => {
+  const repo = fakeRepo();
+  for (const f of ICON_FILES) fs.copyFileSync(path.join(__dirname, '..', ...f.split('/')), path.join(repo, 'imt-lite', ...f.split('/')));
+  const r = rel.buildRelease({ repoRoot: repo, outDir: path.join(root, 'out-icons'), allowDirty: true });
+  const names = zipList(r.zipPath);
+  const ex = fs.mkdtempSync(path.join(root, 'ex-icons-'));
+  execFileSync(TAR, ['-xf', r.zipPath, '-C', ex]);
+  const manifest = JSON.parse(fs.readFileSync(path.join(ex, 'release.json'), 'utf8'));
+  for (const f of [...ICON_FILES, 'tray/tray-icon.ps1']) {
+    assert.ok(names.includes(f), `zip 裡有 ${f}`);
+    assert.ok(manifest.files.some((m) => m.path === f), `release.json 有 ${f}`);
+  }
+  for (const f of ICON_FILES) assert.ok(fs.readFileSync(path.join(ex, ...f.split('/'))).equals(fs.readFileSync(path.join(__dirname, '..', ...f.split('/')))), `${f} 位元組相同`);
+  assert.ok(!names.includes('assets/icon-64.png') && !names.includes('assets/icon-256.png'), '設定頁的標誌寫在 settings.html 裡，64、256 不用帶');
+});
+
 test('少了白名單上的檔 → 打包前就失敗並寫出是哪個檔（不產生 zip）', { skip: !win, timeout: 120000 }, () => {
   const repo = fakeRepo();
   fs.rmSync(path.join(repo, 'imt-lite', 'data-dir.js'));

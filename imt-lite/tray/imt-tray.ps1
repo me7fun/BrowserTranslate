@@ -68,26 +68,13 @@ if ($UpdateTest -and $UpdateTestSource) { $testSource = $UpdateTestSource }
 elseif ($UpdateTestSource) { $sup.Note('沒有帶 -UpdateTest，不理會 -UpdateTestSource') }
 $upd = New-Object ImtTray.UpdateController($sup, $inst, $launcherPath, $nodeExe, $releaseExists, $appVersion, $testSource)
 
-# ---- 圖示：每個狀態一個顏色的圓點 ----
-function New-DotIcon([System.Drawing.Color]$color) {
-  $bmp = New-Object System.Drawing.Bitmap 16, 16
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $g.SmoothingMode = 'AntiAlias'
-  $g.Clear([System.Drawing.Color]::Transparent)
-  $brush = New-Object System.Drawing.SolidBrush $color
-  $g.FillEllipse($brush, 1, 1, 14, 14)
-  $pen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(160, 0, 0, 0)), 1
-  $g.DrawEllipse($pen, 1, 1, 14, 14)
-  $g.Dispose()
-  [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
-}
-$icons = @{
-  Starting     = New-DotIcon ([System.Drawing.Color]::Gold)
-  Running      = New-DotIcon ([System.Drawing.Color]::LimeGreen)
-  Unresponsive = New-DotIcon ([System.Drawing.Color]::DarkOrange)
-  Stopped      = New-DotIcon ([System.Drawing.Color]::Gray)
-  Crashed      = New-DotIcon ([System.Drawing.Color]::Red)
-  External     = New-DotIcon ([System.Drawing.Color]::SteelBlue)
+# ---- 圖示：產品圖示（assets\icon-<尺寸>.png）＋右下角狀態顏色的小圓點；底圖讀不到時退回純色圓點（tray-icon.ps1）----
+. (Join-Path $PSScriptRoot 'tray-icon.ps1')
+$trayIconSize = Get-TrayIconSize
+$assetsDir = Join-Path $PSScriptRoot '..\assets'
+$icons = @{}
+foreach ($st in @('Starting', 'Running', 'Unresponsive', 'Stopped', 'Crashed', 'External')) {
+  $icons[$st] = New-TrayStateIcon -State $st -Size $trayIconSize -AssetsDir $assetsDir
 }
 $stateText = @{
   Starting     = '啟動中'
