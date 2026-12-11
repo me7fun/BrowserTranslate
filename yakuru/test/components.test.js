@@ -1945,7 +1945,14 @@ test('真實清單：PLaMo 31B 與 Haas-ja——官方網址釘在固定版本�
   assert.equal(gguf.size, 656381472);
   assert.match(new URL(gguf.url).pathname, /\/resolve\/[0-9a-f]{40}\/Haas-616M-ja-v1\.0-Q8_0\.gguf$/);
   for (const f of h.files) assert.match(f.sha256, /^[0-9a-f]{64}$/);
-  assert.equal(h.extraSources.length, 2);
-  for (const x of h.extraSources) assert.equal(x.license, 'Apache-2.0', x.name);
-  assert.ok(h.extraSources.some((x) => /sakasegawa/.test(x.name)) && h.extraSources.some((x) => /third-intelligence/.test(x.name)));
+  // 只下載 sakasegawa 的 GGUF 轉檔、不下載原廠模型：另外列的只有這一筆，名稱看得出是 third-intelligence 原廠模型的轉檔
+  assert.equal(h.extraSources.length, 1);
+  const [src] = h.extraSources;
+  assert.equal(src.license, 'Apache-2.0');
+  assert.match(src.name, /GGUF/);
+  assert.match(src.name, /sakasegawa/);
+  assert.match(src.name, /conversion of third-intelligence\/Haas-ja-v1\.0/);
+  assert.equal(src.url, 'https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF');
+  assert.equal(src.licenseUrl, 'https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF');
+  assert.ok(!h.extraSources.some((x) => /huggingface\.co\/third-intelligence\//.test(x.url)), '不列原廠模型的下載來源');
 });

@@ -182,16 +182,10 @@
       "license": "MIT",
       "extraSources": [
         {
-          "name": "Haas-ja v1.0 GGUF (third-party conversion, sakasegawa)",
+          "name": "Haas-ja v1.0 GGUF (conversion of third-intelligence/Haas-ja-v1.0 by sakasegawa)",
           "url": "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF",
           "license": "Apache-2.0",
           "licenseUrl": "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF"
-        },
-        {
-          "name": "Haas-ja v1.0 (original model, third-intelligence)",
-          "url": "https://huggingface.co/third-intelligence/Haas-ja-v1.0",
-          "license": "Apache-2.0",
-          "licenseUrl": "https://huggingface.co/third-intelligence/Haas-ja-v1.0"
         }
       ],
       "installedSize": 760000000,

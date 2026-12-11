@@ -4512,7 +4512,7 @@ const ASR_UI_KEYS = ['live.asrTitle', 'live.asrDesc', 'live.asrHaas', 'live.asrH
   'live.asrHaasNoModel', 'live.asrHaasUnknown', 'live.asrHaasLocked',
   // 伺服器自己開關 Haas-ja（plans/yakuru-components-memory.md A133）
   'live.asrHaasNotInstalled', 'live.asrHaasReady', 'live.asrHaasStarting', 'live.asrHaasReleasing', 'live.asrHaasIdle', 'live.asrHaasError',
-  'live.asrHaasMissing', 'live.asrHaasRestart', 'gate.haas', 'gate.goInstall'];
+  'live.asrHaasMissing', 'live.asrHaasRestart', 'live.asrHaasManaged', 'gate.haas', 'gate.goInstall'];
 // 語音辨識合併下拉（plans/imt-lite-live-caption-ux.md 包 1b）拿掉的鍵：原本「辨識引擎」與「語音辨識模型」兩列各自的標題、說明、選項
 const ASR_DELETED_KEYS = ['live.whisperTitle', 'live.whisperDesc', 'live.whisperDescHaas', 'live.asrWhisper'];
 const ASR_FNS = ['liveAvailable', 'lv', 'liveAsrOptions', 'liveAsrValue', 'haasStateText', 'renderLiveAsr', 'haasMode', 'haasShowsAddress', 'haasGateOff',
@@ -4527,7 +4527,7 @@ test('辨識引擎（Haas）：字典三語都有新鍵、佔位符一致；live
     assert.deepEqual(placeholders(d['live.asrHaasNoModel']), ['{model}'], `${lang} live.asrHaasNoModel`);
     assert.deepEqual(placeholders(d['live.asrHaasReleasing']), ['{sec}'], `${lang} live.asrHaasReleasing`);
     for (const k of ['live.asrTitle', 'live.asrDesc', 'live.asrHaas', 'live.asrHaasOk', 'live.asrHaasUnknown', 'live.asrHaasDesc', 'live.asrHaasLocked', 'live.asrHaasNotInstalled',
-      'live.asrHaasReady', 'live.asrHaasStarting', 'live.asrHaasIdle', 'live.asrHaasError', 'live.asrHaasMissing', 'live.asrHaasRestart', 'gate.haas']) assert.deepEqual(placeholders(d[k]), [], `${lang} ${k}`);
+      'live.asrHaasReady', 'live.asrHaasStarting', 'live.asrHaasIdle', 'live.asrHaasError', 'live.asrHaasMissing', 'live.asrHaasRestart', 'live.asrHaasManaged', 'gate.haas']) assert.deepEqual(placeholders(d[k]), [], `${lang} ${k}`);
     for (const code of ['HAAS_UNAVAILABLE', 'HAAS_MODEL_MISSING', 'HAAS_PORT_IN_USE', 'HAAS_MODEL_MISMATCH', 'HAAS_START_FAILED', 'HAAS_CRASHED', 'HAAS_NOT_WANTED']) {
       assert.ok(typeof d[`err.${code}`] === 'string' && d[`err.${code}`].trim(), `${lang} 缺 err.${code}`);
     }
@@ -4548,7 +4548,13 @@ test('辨識引擎（Haas）：字典三語都有新鍵、佔位符一致；live
   };
   for (const lang of LANGS) {
     const d = I18N[lang];
-    for (const k of ['only', 'garbled', 'auto', 'noStart', 'autoOff']) assert.match(d['live.asrHaasDesc'], want[lang][k], `${lang} live.asrHaasDesc：${k}`);
+    for (const k of ['only', 'garbled', 'autoOff']) assert.match(d['live.asrHaasDesc'], want[lang][k], `${lang} live.asrHaasDesc：${k}`);
+    // 「裝好元件會自己開關、不用另外開程式」不寫在注意事項（沒裝時 gate.haas 已說、裝了時 live.asrHaasManaged 說），免得同一件事講兩次
+    for (const k of ['auto', 'noStart']) {
+      assert.doesNotMatch(d['live.asrHaasDesc'], want[lang][k], `${lang} live.asrHaasDesc 不重複：${k}`);
+      assert.match(d['live.asrHaasManaged'], want[lang][k], `${lang} live.asrHaasManaged：${k}`);
+    }
+    assert.match(d['gate.haas'], want[lang].auto, `${lang} gate.haas 說明裝好會自己開關`);
     assert.match(d['live.asrHaasLocked'], want[lang].why, `${lang} live.asrHaasLocked 寫明為什麼不開放`);
   }
   for (const p of ['live.asrEngine']) {
@@ -4625,7 +4631,7 @@ test('語音辨識合併下拉：送出——選 Whisper 大小送 asrEngine＋w
 
 test('語音辨識合併下拉：版面——直播分頁只有一列語音辨識（在翻譯模型之後、暫定字幕之前，一直顯示）；Haas 的注意事項、服務狀態、唯讀位址掛在這一列（預設隱藏、沒有可輸入的欄位）；沒有語音辨識模型那一列', () => {
   const card = HTML.slice(HTML.indexOf('id="h-live"'), HTML.indexOf('id="st-live"'));
-  const order = ['slot-live-model', 'row-live-asr', 'lbl-live-asr', 'live-asr-haas', 'live-asr-haas-state', 'live-asr-haas-url', 'live-asr-haas-model', 'slot-live-asr',
+  const order = ['slot-live-model', 'row-live-asr', 'lbl-live-asr', 'live-asr-haas', 'live-asr-haas-managed', 'live-asr-haas-state', 'live-asr-haas-url', 'live-asr-haas-model', 'slot-live-asr',
     'row-live-interim'].map((id) => card.indexOf(`id="${id}"`));
   assert.ok(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1])), JSON.stringify(order));
   assert.doesNotMatch(markupTag('row-live-asr'), /\shidden[\s>]/, '語音辨識列一直顯示（舊伺服器也要選 Whisper 大小）');
@@ -4633,7 +4639,8 @@ test('語音辨識合併下拉：版面——直播分頁只有一列語音辨�
   for (const id of ['lbl-live-whisper', 'slot-live-whisper', 'live-whisper-desc', 'live-whisper-desc-haas']) assert.ok(!HTML.includes(`id="${id}"`), `不再有 ${id}`);
   const row = card.slice(card.indexOf('id="row-live-asr"'), card.indexOf('id="row-live-interim"'));
   assert.doesNotMatch(row, /<input|<textarea|contenteditable/, '位址與模型名唯讀：這一列沒有可輸入的欄位');
-  for (const k of ['live.asrTitle', 'live.asrDesc', 'live.asrHaasDesc', 'live.asrHaasLocked']) assert.ok(row.includes(`data-i18n="${k}"`), k);
+  for (const k of ['live.asrTitle', 'live.asrDesc', 'live.asrHaasDesc', 'live.asrHaasManaged', 'live.asrHaasLocked']) assert.ok(row.includes(`data-i18n="${k}"`), k);
+  assert.match(markupTag('live-asr-haas-managed'), /\shidden[\s>]/, '「會自己開關」預設隱藏（只有裝了元件才顯示）');
   assert.equal((row.match(/class="imt-row-ctl"/g) || []).length, 1, '只有一個控制項');
   assert.doesNotMatch(HTML, /in-live-haas|in-live-asr/);
 });
@@ -4644,6 +4651,7 @@ test('語音辨識合併下拉：renderLiveAsr()——畫選項與值；選 Haas
       'live-asr-haas': { hidden: true }, 'live-asr-haas-state': { textContent: '' },
       'live-asr-haas-url': { textContent: '' }, 'live-asr-haas-model': { textContent: '' },
       'live-asr-haas-gate': { hidden: true }, 'live-asr-haas-ext': { hidden: true }, 'live-asr-haas-restart': { hidden: true, disabled: false },
+      'live-asr-haas-managed': { hidden: true },
     };
     const dd = { options: null, value: undefined, setOptions(o) { this.options = o; }, setValue(v) { this.value = v; } };
     const polls = [];
@@ -4686,6 +4694,7 @@ test('語音辨識合併下拉：renderLiveAsr()——畫選項與值；選 Haas
   // 舊伺服器的 haas（沒有 host）＝使用者自己開的：位址那幾行顯示、沒有「重新啟動」
   r = scenario(asrWithEngine('haas'), ok);
   assert.deepEqual([r.nodes['live-asr-haas-ext'].hidden, r.nodes['live-asr-haas-restart'].hidden, r.nodes['live-asr-haas-gate'].hidden], [false, true, true]);
+  assert.equal(r.nodes['live-asr-haas-managed'].hidden, true, '自己開的：不寫「會自己開關」');
   assert.deepEqual(r.polls, [true]);
   // 伺服器自己開關（A133）：狀態一行照 host；位址那幾行藏著（不用看位址）
   const managed = (host, extra = {}) => ({ ...ok, reachable: false, modelFound: false, installed: true, host: { errorCode: null, releaseInMs: null, ...host }, ...extra });
@@ -4704,15 +4713,17 @@ test('語音辨識合併下拉：renderLiveAsr()——畫選項與值；選 Haas
     r = scenario(asrWithEngine('haas'), managed(host), { comp: compList({ 'haas-ja': 'installed' }) });
     assert.deepEqual([r.nodes['live-asr-haas-state'].textContent, r.nodes['live-asr-haas-ext'].hidden, r.nodes['live-asr-haas-restart'].hidden, r.nodes['live-asr-haas-gate'].hidden, r.disabled],
       [text, extHidden, restartHidden, true, []], JSON.stringify(host));
+    assert.equal(r.nodes['live-asr-haas-managed'].hidden, false, '裝了元件：顯示「會自己開關」 ' + JSON.stringify(host));
   }
   // 裝了元件但埠上是使用者自己開的 speech（host external）＝自己開的：照舊顯示位址
   r = scenario(asrWithEngine('haas'), managed({ state: 'external' }, { reachable: true, modelFound: true }));
-  assert.deepEqual([r.nodes['live-asr-haas-state'].textContent, r.nodes['live-asr-haas-ext'].hidden, r.nodes['live-asr-haas-restart'].hidden], ['live.asrHaasOk', false, true]);
+  assert.deepEqual([r.nodes['live-asr-haas-state'].textContent, r.nodes['live-asr-haas-ext'].hidden, r.nodes['live-asr-haas-restart'].hidden, r.nodes['live-asr-haas-managed'].hidden], ['live.asrHaasOk', false, true, true]);
   // 沒裝元件、也沒有自己開的服務：選項變灰＋「去安裝」那一行；已經選了 Haas 的狀態寫「還沒安裝」、不顯示位址
   const missing = { ...ok, reachable: false, modelFound: false, installed: false, host: { state: 'missing', errorCode: null, releaseInMs: null } };
   r = scenario(asrWithEngine('haas'), missing, { comp: compList({ 'haas-ja': 'missing' }) });
   assert.deepEqual([r.nodes['live-asr-haas-state'].textContent, r.nodes['live-asr-haas-ext'].hidden, r.nodes['live-asr-haas-gate'].hidden, r.disabled, r.dd.value],
     ['live.asrHaasMissing', true, false, ['haas'], 'haas']);
+  assert.equal(r.nodes['live-asr-haas-managed'].hidden, true, '沒裝：「會自己開關」由 gate.haas 那一行說，不重複');
   assert.equal(r.dd.options.find((o) => o.value === 'haas').label, 'live.asrHaasNotInstalled');
   r = scenario(asrWithEngine('whisper', { whisperModel: 'small' }), missing, { comp: compList({ 'haas-ja': 'missing' }) });
   assert.deepEqual([r.nodes['live-asr-haas-gate'].hidden, r.nodes['live-asr-haas'].hidden, r.disabled, r.polls], [false, true, ['haas'], [false]]);
