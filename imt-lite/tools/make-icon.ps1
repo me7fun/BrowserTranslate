@@ -8,13 +8,13 @@
 #   這台電腦沒有這個字型就報錯結束（結束代碼 1），不換別的字型。
 # 每個尺寸都放「訳」字（小尺寸會糊一點，但看得出是字）。
 # 32 以上用 256 畫布的幾何直接以向量縮放畫在目標尺寸上（不是把 256 的點陣縮小），字是外框路徑填色。
-# 16、20、24 的兩種畫法（-SmallStyle，預設 A；assets\ 裡的檔是 A）：
-#   A：和 32 以上同一個版面（256 畫布的幾何等比例縮小），加上等比例縮小的字。
+# 16、20、24 的兩種畫法（-SmallStyle，預設 B；assets\ 裡的檔是 B）：
 #   B：小尺寸專用版面——淡紫方塊與字放大、白色方塊縮小但仍疊在左下且左下是尖角；外框與配色不變。
+#   A：和 32 以上同一個版面（256 畫布的幾何等比例縮小），加上等比例縮小的字（字只有 6～9 像素、認不太出來；保留供比較）。
 #   兩種的字都在目標尺寸直接畫（不是縮小 256 的圖），用文字繪製的 AntiAliasGridFit（字型的提示把筆畫對齊像素，
 #   比外框路徑填色清楚；ClearType 畫在透明底會有彩色邊與黑點，不用），字的位置對齊整數像素。
 # 每個檔先寫成同資料夾的暫存檔，全部畫完才一起改名；失敗時不留暫存檔，原本的檔不動。
-param([string]$OutDir, [ValidateSet('A', 'B')][string]$SmallStyle = 'A')
+param([string]$OutDir, [ValidateSet('A', 'B')][string]$SmallStyle = 'B')
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -59,7 +59,7 @@ function New-Corners([single]$X, [single]$Y, [single]$W, [single]$H, [single]$Tl
 #   B 的 16／20／24：直接用像素寫（Scale＝1）；外框和改版前的小尺寸相同。
 #   GlyphPx＝小尺寸「訳」的字級（像素）；GlyphCx／GlyphCy＝字的筆畫範圍中心要放的位置（像素，會再對齊整數像素）。
 #     A 不寫這三個：由 256 的字等比例算出（Get-SmallGlyphPlacement）。
-function Get-Geometry([int]$Size, [string]$Style = 'A') {
+function Get-Geometry([int]$Size, [string]$Style = 'B') {
   $big = @{ Scale = $Size / 256.0; Tile = @(16, 16, 224, 224, 54); Back = @(92, 36, 132, 132, 30); Front = @(40, 108, 108, 108, 28); Gap = 14; CharPx = 92; CharCx = 168; CharCy = 92; Small = ($Size -le 24) }
   if ($Size -gt 24 -or $Style -ne 'B') { return $big }
   switch ($Size) {
@@ -126,7 +126,7 @@ function New-CharPath($Geo, $Family) {
 }
 
 # 畫一個尺寸的圖示（透明底）。$Family＝「訳」的字型；$Style＝16／20／24 的畫法（A／B）
-function New-IconBitmap([int]$Size, $Family, [string]$Style = 'A') {
+function New-IconBitmap([int]$Size, $Family, [string]$Style = 'B') {
   $geo = Get-Geometry $Size $Style
   $bmp = New-Object System.Drawing.Bitmap $Size, $Size, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
   $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -217,7 +217,7 @@ function Get-IcoBytes($Frames) {
   return , $ms.ToArray()
 }
 
-function Invoke-MakeIcon([string]$OutDir, [string]$Style = 'A') {
+function Invoke-MakeIcon([string]$OutDir, [string]$Style = 'B') {
   $family = Get-IconFontFamily
   if (-not $OutDir) { $OutDir = Join-Path $PSScriptRoot '..\assets' }
   New-Item -ItemType Directory -Force -Path $OutDir | Out-Null

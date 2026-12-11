@@ -1,5 +1,6 @@
 ﻿# 系統匣的狀態圖示（plans/yakuru-rename.md「圖示」）：imt-tray.ps1 點來源載入；測試與預覽也直接點來源呼叫（不啟動系統匣）。
 # 一張狀態圖示＝底圖（assets\icon-<尺寸>.png）＋右下角一個狀態顏色的小圓點（外圈深色，任何工作列底色都分得出來）。
+#   圓點的顏色部分直徑約邊長的 40%（$TrayBadgeRatio），少蓋一點底圖的「訳」字。
 # 尺寸：依系統的小圖示尺寸（SystemInformation.SmallIconSize）從 16／20／24／32 挑最接近而不小於的（比 32 大就用 32，交給系統縮放）。
 # 底圖讀不到（檔案不在、壞掉）→ 退回改版前的純色圓點（同樣六種狀態、原本的顏色），圖示不會因為少一個檔就不見。
 # 讀底圖是先把整個檔讀進記憶體再解碼，不鎖住檔案（更新時要能刪掉舊版本資料夾）。
@@ -16,6 +17,7 @@ $TrayBadgeColors = @{
   External     = '#4aa3ff'
 }
 $TrayBadgeRing = '#1b1b1f'
+$TrayBadgeRatio = 0.4   # 圓點顏色部分的直徑÷邊長（約略；實際依像素取整）
 
 # 退回純色圓點時的顏色（改版前 New-DotIcon 用的）
 $TrayDotColors = @{
@@ -94,9 +96,9 @@ function New-TrayStateBitmap {
   try {
     $g.SmoothingMode = 'AntiAlias'
     $g.PixelOffsetMode = 'HighQuality'
-    # 圓點：顏色部分直徑約邊長的一半、外圈約 1 像素（依尺寸縮放），貼齊右下角
+    # 圓點：顏色部分直徑約邊長的 40%、外圈約 1 像素（依尺寸縮放），貼齊右下角
     $ring = [Math]::Max(1, [Math]::Round($Size / 16.0))
-    $outer = [Math]::Round($Size * 0.5) + $ring
+    $outer = [Math]::Round($Size * $TrayBadgeRatio) + $ring
     $o = $Size - $outer
     $g.FillEllipse((New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml($TrayBadgeRing))), [single]$o, [single]$o, [single]$outer, [single]$outer)
     $inner = $outer - 2 * $ring

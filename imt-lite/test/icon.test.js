@@ -101,16 +101,31 @@ function inkPixels(frame) {
   return out;
 }
 
+// 後方淡紫方塊 [左, 上, 右, 下]（像素）：16／20／24 是預設（B）小尺寸專用版面的像素幾何；32 以上是 256 畫布 (92, 36)～(224, 168) 等比例縮小
+const SMALL_BACK = { 16: [3, 1, 15, 13], 20: [4, 2, 18, 16], 24: [5, 2, 22, 19] };
+function backRect(w) {
+  if (SMALL_BACK[w]) return SMALL_BACK[w];
+  const k = w / 256;
+  return [92 * k, 36 * k, 224 * k, 168 * k];
+}
+
 test('yakuru.ico：每個尺寸（含 16、20、24）都有「訳」的深紫色像素，而且都在後方淡紫方塊的範圍裡（字沒有跑出方塊、外框漸層不會被誤算）', () => {
   const frames = readIco(fs.readFileSync(path.join(ASSETS, 'yakuru.ico'))).filter((f) => f.w < 256);
   for (const f of frames) {
     const ink = inkPixels(f);
     assert.ok(ink.length >= 10, `${f.w}：深紫色像素 ${ink.length} 個（至少 10 個）`);
-    // 淡紫方塊：256 畫布的 (92, 36)～(224, 168)，等比例縮到這個尺寸，放寬 1 像素
-    const k = f.w / 256;
+    const [l, t, r, b] = backRect(f.w);   // 放寬 1 像素
     for (const { x, y } of ink) {
-      assert.ok(x >= 92 * k - 1 && x <= 224 * k + 1 && y >= 36 * k - 1 && y <= 168 * k + 1, `${f.w}：(${x}, ${y}) 在淡紫方塊外`);
+      assert.ok(x >= l - 1 && x <= r + 1 && y >= t - 1 && y <= b + 1, `${f.w}：(${x}, ${y}) 在淡紫方塊外`);
     }
+  }
+});
+
+test('小尺寸（16、20、24）的「訳」放大：深紫色（不含反鋸齒的淡邊）像素的範圍高度至少是邊長的一半（A 的等比例小字只有 6～8 像素，過不了）', () => {
+  for (const f of readIco(fs.readFileSync(path.join(ASSETS, 'yakuru.ico'))).filter((x) => x.w <= 24)) {
+    const ys = inkPixels(f).map((p) => p.y);
+    const h = Math.max(...ys) - Math.min(...ys) + 1;
+    assert.ok(h >= f.w * 0.5, `${f.w}：字高 ${h} 像素`);
   }
 });
 
@@ -154,10 +169,10 @@ test('make-icon.ps1：重新產生的七個檔和 git 裡的一模一樣（asset
   for (const n of names) assert.ok(fs.readFileSync(path.join(out, n)).equals(fs.readFileSync(path.join(ASSETS, n))), n);
 });
 
-test('make-icon.ps1 -SmallStyle B（小尺寸專用版面，只做預覽、不提交）：16、20、24 和預設（A）不同且都有字，32 以上和預設一模一樣', { skip: !win, timeout: 120000 }, async (t) => {
+test('make-icon.ps1 -SmallStyle A（和大尺寸同一個版面，只供比較、不提交）：16、20、24 和預設（B）不同且都有字，32 以上和預設一模一樣', { skip: !win, timeout: 120000 }, async (t) => {
   if (!(await hasIconFont())) { t.skip('這台沒有 HG創英角ポップ体'); return; }
-  const out = fs.mkdtempSync(path.join(root, 'make-b-'));
-  const r = await ps(`& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '${MAKE_ICON}' -OutDir '${out}' -SmallStyle B; exit $LASTEXITCODE`);
+  const out = fs.mkdtempSync(path.join(root, 'make-a-'));
+  const r = await ps(`& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '${MAKE_ICON}' -OutDir '${out}' -SmallStyle A; exit $LASTEXITCODE`);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   for (const s of PNG_SIZES) {
     const same = fs.readFileSync(path.join(out, `icon-${s}.png`)).equals(fs.readFileSync(path.join(ASSETS, `icon-${s}.png`)));
@@ -196,7 +211,7 @@ foreach ($s in @(${sizes.join(',')})) {
     $p = Join-Path '${out}' "$st-$s.png"
     $used = Save-TrayStatePng -State $st -Size $s -AssetsDir '${assetsDir}' -Path $p
     $b = New-Object System.Drawing.Bitmap $p
-    $ring = [Math]::Max(1, [Math]::Round($s / 16.0)); $outer = [Math]::Round($s * 0.5) + $ring; $c = [int]($s - $outer / 2)
+    $ring = [Math]::Max(1, [Math]::Round($s / 16.0)); $outer = [Math]::Round($s * 0.4) + $ring; $c = [int]($s - $outer / 2)
     $hex = { param($px) '{0:x2}{1:x2}{2:x2}' -f $px.R, $px.G, $px.B }
     $res += [pscustomobject]@{ state = $st; size = $s; used = [bool]$used; w = $b.Width; h = $b.Height
       badge = (& $hex $b.GetPixel($c, $c)); corner = (& $hex $b.GetPixel([int]($s / 4), [int]($s / 4))); center = (& $hex $b.GetPixel([int]($s / 2), [int]($s / 2))) }
@@ -220,6 +235,36 @@ test('系統匣：六種狀態在 16、20、24、32 都產得出圖示（底圖�
   }
   // 左上角是底圖：各狀態同尺寸的左上角一樣
   for (const s of [16, 20, 24, 32]) assert.equal(new Set(rows.filter((x) => x.size === s).map((x) => x.corner)).size, 1, `${s}：左上角六種狀態相同`);
+});
+
+test('系統匣：狀態圓點只占右下角約 40%（和底圖不同的像素都在右下角邊長 40%＋外圈的方塊裡，16 像素時是 7×7），左上的「訳」不被蓋到', { skip: !win, timeout: 120000 }, async () => {
+  const r = await ps(`Add-Type -AssemblyName System.Drawing
+. '${TRAY_ICON}'
+$res = @()
+foreach ($s in @(16, 20, 24, 32)) {
+  $base = Read-TrayBaseBitmap '${ASSETS}' $s
+  foreach ($st in @(${STATES.map((x) => `'${x}'`).join(',')})) {
+    $b = New-TrayStateBitmap -State $st -Size $s -AssetsDir '${ASSETS}'
+    $minX = $s; $minY = $s; $n = 0
+    for ($y = 0; $y -lt $s; $y++) { for ($x = 0; $x -lt $s; $x++) {
+      if ($b.GetPixel($x, $y).ToArgb() -ne $base.GetPixel($x, $y).ToArgb()) { $n++; if ($x -lt $minX) { $minX = $x }; if ($y -lt $minY) { $minY = $y } } } }
+    $res += [pscustomobject]@{ state = $st; size = $s; n = $n; minX = $minX; minY = $minY }
+    $b.Dispose()
+  }
+  $base.Dispose()
+}
+$res | ConvertTo-Json -Compress`);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const rows = JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
+  assert.equal(rows.length, 24);
+  for (const x of rows) {
+    const tag = `${x.state}@${x.size}`;
+    const ring = Math.max(1, Math.round(x.size / 16));
+    const box = Math.round(x.size * 0.4) + ring;   // 圓點外徑（含外圈）
+    assert.ok(box <= x.size * 0.5, `${tag}：圓點外徑 ${box} 不到邊長一半`);
+    assert.ok(x.n > 0, `${tag}：有畫圓點`);
+    assert.ok(x.minX >= x.size - box && x.minY >= x.size - box, `${tag}：改到的像素從 (${x.minX}, ${x.minY}) 起，超出右下角 ${box}×${box}`);
+  }
 });
 
 test('系統匣：底圖讀不到（資料夾沒有 PNG、PNG 壞掉、沒給資料夾）→ 退回改版前的純色圓點（原本的六個顏色），不丟錯', { skip: !win, timeout: 120000 }, async () => {
