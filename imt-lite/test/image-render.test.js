@@ -878,3 +878,38 @@ test('真 renderer（A120 類 1 對照）：深色膠囊上的白字、框左右
     }
   }
 });
+
+// 類 4（render-outlined.png，300×200，粉紅底）：兩行帶 8px 黑描邊、往右下 3px 黑陰影的粗大標誌字「まるとく／セール」
+// （內層藍、白；字形含描邊 [18,12,208,116]）；對照組：黑色圓角膠囊 [144,157,254,176] 上的白字（字形 [151,160,246,173]）。
+const LOGO_BOX = [18, 12, 208, 116];
+const LOGO_P = [2, 0, 224, 132];   // 外擴框：框往外 0.15×短邊（16px），貼圖邊的截掉
+const PILL = [144, 157, 254, 176];
+const PILL_BOX = [151, 159, 246, 174];
+
+test('真 renderer（A120 類 4）：帶黑描邊與陰影的大標誌字 → 不當成徽章（不塗成黑影），整塊保留原圖、外擴框裡一個像素都不變；旁邊的黑色膠囊照樣當徽章翻譯', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, before, after } = await renderFixture('render-outlined.png', [
+    { box: LOGO_BOX, dir: 'h', src: 'まるとく\nセール', dst: '超值\n特賣' },
+    { box: PILL_BOX, dir: 'h', src: '詳しくはこちら', dst: '詳情點此' },
+  ]);
+  assert.deepEqual([out.stats.skipped, out.stats.inner], [1, 1], JSON.stringify(out.stats));
+  assert.equal(sameRegion(before, after, LOGO_P), null, '標誌字的外擴框被改了');
+  assert.ok(changedIn(before, after, PILL) > 20, '膠囊裡換成譯文');
+});
+
+// 透明底徽章（render-alpha-badge.png，200×80，RGBA）：完全透明的畫布（透明像素底下的 RGB 左半黑、右半白）上一個
+// 不透明的紅色圓角膠囊 [56,30,144,50] 配白字（字形 [61,32,139,48]），框貼著字。
+const ALPHA_PILL = [56, 30, 144, 50];
+const ALPHA_PILL_BOX = [61, 31, 139, 49];
+
+test('真 renderer（A120 修訂 1-3）：透明底上的不透明徽章 → 不做凸形檢查（透明像素底下的 RGB 不是背景），照舊走徽章分支；原本透明的像素仍全透明', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, before, after } = await renderFixture('render-alpha-badge.png', [{ box: ALPHA_PILL_BOX, dir: 'h', src: '限定セール', dst: '限定特賣' }]);
+  assert.equal(out.stats.inner, 1, JSON.stringify(out.stats));
+  let transparent = 0;
+  for (let k = 3; k < before.px.length; k += 4) {
+    if (before.px[k] !== 0) continue;
+    transparent += 1;
+    assert.equal(after.px[k], 0, `原本透明的像素 (${((k - 3) / 4) % before.width},${Math.floor((k - 3) / 4 / before.width)}) 變得不透明`);
+  }
+  assert.ok(transparent > 10000);
+  assert.ok(changedIn(before, after, ALPHA_PILL) > 20, '膠囊裡換成譯文');
+});

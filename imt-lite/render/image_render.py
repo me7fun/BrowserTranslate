@@ -567,6 +567,36 @@ def outside_of(mask):
     return (lab == lab[0, 0])[1:-1, 1:-1]
 
 
+# A120 類 4：徽章是一塊凸的實心形狀（長方形、膠囊、圓角）。本機實測真徽章（含框偏上、框貼字的白字膠囊）0.99～1.00，
+# 帶黑描邊的大標誌字 0.75、另一個描邊小字 0.74
+BADGE_MIN_CONVEXITY = 0.85
+
+
+def not_badge_shape(rgb, alpha, P, bg, clear):
+    """徽章分支的形狀檢查（A120 類 4）：外擴框 P 裡「不是外圈底色」的區域（補上被它圍住的洞、取最大的一塊）
+    不夠凸 → True（不是徽章）。要在 P 上算：框貼著白字膠囊時，白字和外面的白底同色又碰到框邊，在框上算會變成凹的。
+    透明底不檢查（外圈透明、或 P 裡有 alpha < 128 的像素）：透明像素底下的 RGB 不是背景，不能拿來算形狀。
+    已知不處理：外輪廓剛好是凸形的描邊字（例如圓圈裡一個字）、透明底上的描邊字仍走徽章分支；
+    爆炸圖、對話框之類不規則的色塊上的字會因為不夠凸而保留原文不翻（安全方向）。"""
+    if clear or (alpha is not None and bool((alpha[P[1]:P[3], P[0]:P[2]] < 128).any())):
+        return False
+    region = np.abs(rgb[P[1]:P[3], P[0]:P[2]].astype(np.float32) - bg).sum(axis=2) > 36   # 36：同「接近底色」
+    return shape_convexity(region) < BADGE_MIN_CONVEXITY
+
+
+def shape_convexity(mask):
+    """mask（補上被它整個圍住的洞）最大一塊的「凸包周長 ÷ 輪廓周長」：1＝凸形；描邊字的外輪廓沿著每個字凹凸，比值小。"""
+    filled = (~outside_of(mask)).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(filled, connectivity=8)
+    if n <= 1:
+        return 1.0
+    k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+    contours, _ = cv2.findContours((lab == k).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    c = max(contours, key=cv2.contourArea)
+    per = cv2.arcLength(c, True)
+    return float(cv2.arcLength(cv2.convexHull(c), True) / per) if per > 0 else 1.0
+
+
 _rule_mask = [None]   # 這張圖所有框線的像素（plan_blocks 找完框線後設定；object_mask 不把框線當成物體）
 
 
@@ -1118,8 +1148,14 @@ def plan_blocks(rgb, alpha, blocks, W, H):
             lighter = int(((lum > lb + 40) & m_in).sum()) >= int(((lum < lb - 40) & m_in).sum())
             m_in &= (lum > lb + 20) if lighter else (lum < lb - 20)
             if 5 < int(m_in.sum()) < 0.6 * m_in.size and (clear or float(np.abs(bg_in - bg).sum()) > TEXT_DIFF):
-                inner = bg_in
-                bg, d, tmask, clear = bg_in, d_in, m_in, False
+                if not_badge_shape(rgb, alpha, P, bg, clear):
+                    # A120 類 4：框裡大半不是外面的底色，但那不是一塊凸的色塊（帶黑描邊、陰影的大標誌字）：
+                    # 不當成徽章（不然黑邊被當成徽章色、字的內層被塗黑，整塊變成黑影）。比照標誌字（logo_like）
+                    # 保留原圖不翻、整個外擴框保護起來（安全方向：寧可不翻）
+                    p['outlined'] = True
+                else:
+                    inner = bg_in
+                    bg, d, tmask, clear = bg_in, d_in, m_in, False
         fg = None
         if int(tmask.sum()) > 5:
             if clear:
@@ -1159,7 +1195,7 @@ def plan_blocks(rgb, alpha, blocks, W, H):
         # 框裡幾乎沒有字（框放錯地方）：沒有東西可擦，寫上去只會在空白處多一段重複的譯文
         empty = not clear and float((d > TEXT_DIFF).mean()) < 0.03
         p['keep'] = bool(b.get('keep'))   # 純保護框：一律不動
-        p['skip'] = p['keep'] or rotated_tiny(b) or empty or (same_text(b) and p['bands'] <= n_src)
+        p['skip'] = p['keep'] or rotated_tiny(b) or empty or (same_text(b) and p['bands'] <= n_src) or bool(p.get('outlined'))
 
     _rule_mask[0] = None
     if any(p['rules'] for p in plans):
@@ -1178,6 +1214,9 @@ def plan_blocks(rgb, alpha, blocks, W, H):
     # 跳過的塊（原文留著）：文字區＝原框 ∪ 它自己伸出框外的筆畫（框常偏一點；照擦除區往外長的規則找，
     # 沿文字方向最多 2.5 個字、垂直方向 0.3 行）。這塊範圍別塊不擦、擦到的也會補回
     for p in plans:
+        if p.get('outlined'):
+            p['T'] = list(p['P'])   # 描邊的標誌字（類 4）：比照 logo_like，整個外擴框當成跳過的塊保護起來
+            continue
         if p['skip'] and p['measured'] and p['solid']:
             box = p['box']
             unit = max(1, (box[3] - box[1]) if p['block']['dir'] == 'h' else (box[2] - box[0]))

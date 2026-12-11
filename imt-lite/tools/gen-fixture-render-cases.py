@@ -50,7 +50,7 @@ def font(weight, size):
 
 def text_at(d, left, top, s, f, fill, **kw):
     """字形（不含行距）的左上角對齊 (left, top)（1x 座標）；回字形範圍（1x 浮點：左、上、右、下）。"""
-    l, t, r, b = d.textbbox((0, 0), s, font=f, **kw)
+    l, t, r, b = d.textbbox((0, 0), s, font=f, stroke_width=kw.get('stroke_width', 0))
     d.text((left * S - l, top * S - t), s, font=f, fill=fill, **kw)
     return (left, top, left + (r - l) / S, top + (b - t) / S)
 
@@ -104,8 +104,79 @@ def bold_line():
                 'capsule_text': ink_bbox(im, (int(tb[0]), int(tb[1]), int(tb[2]) + 1, int(tb[3]) + 1), WHITE, 300)}
 
 
+# ---------------------------------------------------------------------------
+# 類 4：帶黑描邊、陰影的大標誌字
+# ---------------------------------------------------------------------------
+
+PINK = (240, 174, 205)
+BLACK = (0, 0, 0)
+# 兩行（字、內層顏色、字級、左緣、字形上緣；1x）：內層第一行藍、第二行白
+LOGO_LINES = (('まるとく', (40, 110, 230), 46, 16, 12), ('セール', WHITE, 46, 16, 58))
+LOGO_STROKE = 8            # 黑描邊粗細（1x px；描邊要粗到框裡大半不是粉紅底，現行 renderer 才會走進徽章分支）
+LOGO_SHADOW = 3            # 黑陰影往右下偏移（1x px）
+PILL_TEXT = '詳しくはこちら'
+
+
+def outlined():
+    W, H = 300, 200
+    im = Image.new('RGB', (W * S, H * S), PINK)
+    d = ImageDraw.Draw(im)
+    info = {}
+    for s, inner, size, left, top in LOGO_LINES:
+        f = font(900, size)
+        # 先畫陰影（描邊字整個往右下偏移），再畫描邊＋內層
+        text_at(d, left + LOGO_SHADOW, top + LOGO_SHADOW, s, f, BLACK, stroke_width=LOGO_STROKE * S, stroke_fill=BLACK)
+        text_at(d, left, top, s, f, inner, stroke_width=LOGO_STROKE * S, stroke_fill=BLACK)
+    # 對照組：黑色圓角膠囊配白字（真的徽章，膠囊外是同樣的粉紅底）
+    fp = font(700, 14)
+    tw, th = text_size(PILL_TEXT, fp)
+    tx, ty = 150, 160
+    cap = (tx - 6, ty - 3, round(tx + tw + 6), round(ty + th + 3))
+    d.rounded_rectangle([cap[0] * S, cap[1] * S, cap[2] * S - 1, cap[3] * S - 1], radius=(cap[3] - cap[1]) * S // 2, fill=BLACK)
+    tb = text_at(d, tx, ty, PILL_TEXT, fp, WHITE)
+    im = im.reduce(S)
+    info['logo'] = ink_bbox(im, (0, 0, W, 150), BLACK, 120)
+    info['pill'] = list(cap)
+    info['pill_text'] = ink_bbox(im, (int(tb[0]), int(tb[1]), int(tb[2]) + 1, int(tb[3]) + 1), WHITE, 300)
+    return im, info
+
+
+# ---------------------------------------------------------------------------
+# 透明底徽章（修訂 1-3 的回歸：透明底不做凸形檢查）
+# ---------------------------------------------------------------------------
+
+ALPHA_PILL_COLOR = (200, 40, 60)
+ALPHA_PILL_TEXT = '限定セール'
+ALPHA_STRIPE = 3           # 透明像素底下黑白直條的寬度（1x px）
+
+
+def alpha_badge():
+    W, H = 200, 80
+    # 透明像素底下的 RGB 刻意畫成黑白相間的直條（每條 ALPHA_STRIPE px，和 render-alpha-edge.png 一樣是「透明像素底下
+    # 有深有淺」，只是改成細條）：拿 RGB 當背景時，膠囊上下那幾列的另一色直條會黏在膠囊邊上、算出梳子狀的凹形
+    # （縮小時 Pillow 會把全透明像素的 RGB 算成黑，所以直條在縮小後才蓋上去）
+    im = Image.new('RGBA', (W * S, H * S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    f = font(700, 16)
+    tw, th = text_size(ALPHA_PILL_TEXT, f)
+    tx, ty = (W - tw) / 2, (H - th) / 2
+    cap = (int(tx - 4), int(ty - 2), int(round(tx + tw + 4)), int(round(ty + th + 2)))
+    d.rounded_rectangle([cap[0] * S, cap[1] * S, cap[2] * S - 1, cap[3] * S - 1], radius=(cap[3] - cap[1]) * S // 2,
+                        fill=ALPHA_PILL_COLOR + (255,))
+    tb = text_at(d, tx, ty, ALPHA_PILL_TEXT, f, WHITE + (255,))
+    im = im.reduce(S)
+    stripes = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    ds = ImageDraw.Draw(stripes)
+    for x in range(ALPHA_STRIPE, W, 2 * ALPHA_STRIPE):
+        ds.rectangle([x, 0, x + ALPHA_STRIPE - 1, H - 1], fill=(255, 255, 255, 0))
+    im.paste(stripes, mask=im.getchannel('A').point(lambda a: 255 if a == 0 else 0))
+    return im, {'pill': list(cap), 'pill_text': ink_bbox(im, (int(tb[0]), int(tb[1]), int(tb[2]) + 1, int(tb[3]) + 1), WHITE, 300)}
+
+
 CASES = {
     'bold-line': ('render-bold-line.png', bold_line),
+    'outlined': ('render-outlined.png', outlined),
+    'alpha-badge': ('render-alpha-badge.png', alpha_badge),
 }
 
 
