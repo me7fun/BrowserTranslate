@@ -9375,6 +9375,7 @@ function startLive(diag, loaderHost) {
   let hostMode = '';       // 字幕層掛在哪：''（沒有字幕層）｜note｜page｜player
   let loggedMode = '';     // 診斷記過的掛法（變了才記）
   let frameLogged = false; // 這次掛上（或換掛法）之後記過 frame 診斷了
+  let clipArea = null;     // page 模式字幕層的裁切區（捲動容器可見區∩視窗，視窗座標）；沒有捲動容器、player 模式為 null
   let hostVideo = null;    // 字幕層跟著的 <video>（捲動、縮放視窗、進出全螢幕時重新定位用）
   let trackOn = false;     // page 模式的捲動／縮放視窗監聽掛著
   let placeQueued = false; // 已排了下一個畫面重新定位（多次捲動合併成一次）
@@ -9603,12 +9604,14 @@ function startLive(diag, loaderHost) {
       // （Twitch 往下捲時經過頂部導覽列那段不畫）。字幕可能在錨點框外，所以用 polygon（座標相對宿主左上角，可以是負的、超出框）
       const outer = all.slice(anchorClips(all).length);
       const r = outer.length ? liveClipRect({ left: 0, top: 0, right: viewW(), bottom: viewH() }, outer) : null;
+      clipArea = r;   // 可停留範圍也用它（拖到裁切區外放開會存下看不見、點不到的位置）
       if (r) {
         const x = (v) => px(v - Math.round(c.left));
         const y = (v) => px(v - Math.round(c.top));
         setImportant(h, { 'clip-path': `polygon(${x(r.left)} ${y(r.top)}, ${x(r.right)} ${y(r.top)}, ${x(r.right)} ${y(r.bottom)}, ${x(r.left)} ${y(r.bottom)})` });
       } else h.style.removeProperty('clip-path');
     } else {
+      clipArea = null;
       h.style.removeProperty('clip-path');   // player 模式（全螢幕）不裁
       const op = h.offsetParent || h.parentNode;
       if (!op) return;
@@ -9635,6 +9638,7 @@ function startLive(diag, loaderHost) {
     track(false);
     hostVideo = null;
     hostMode = '';
+    clipArea = null;
     if (hostEl) subDrag.detach('unmount');
     if (hostEl) hostEl.remove();
     hostEl = stackEl = toastEl = null;
@@ -10341,7 +10345,8 @@ function startLive(diag, loaderHost) {
       const r = hostEl.getBoundingClientRect();
       const f = { W: finiteOr(r.width, NaN), H: finiteOr(r.height, NaN) };
       const p = hostMode === 'player' ? playerRect() : null;
-      if (hostMode === 'page') f.area = inHost({ left: 0, top: 0, right: viewW(), bottom: viewH() }, r);
+      // page：有裁切區（影片在捲動容器裡）就停在裁切區內，沒有就整個視窗
+      if (hostMode === 'page') f.area = inHost(clipArea || { left: 0, top: 0, right: viewW(), bottom: viewH() }, r);
       else if (p) f.area = inHost(p, r);
       return f;
     },

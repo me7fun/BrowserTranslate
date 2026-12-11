@@ -4046,11 +4046,11 @@ test('包 5-9：關掉之後 scroll／resize 的監聽都拿掉、沒有殘留�
 
 // 0.15.54：Twitch 的主內容在 overflow:auto 的捲動容器裡（視窗頂 50 起到視窗底）。往下捲時影片上緣被容器裁掉——那是「影片被捲走」，
 // 不是影片變小：錨點（比例換算與夾限的基準）只取到最近的捲動容器為止；藏不藏仍用全部裁切＋視窗
-function scrollerEnv(subPos, { box = null } = {}) {
+function scrollerEnv(subPos, { box = null, rect = RECT(0, 50, 1200, 750) } = {}) {
   const env = makeEnv({ gmStore: paired(subPos ? { subPos: us.writeSubPos(undefined, SUB_KEY, subPos, 1) } : {}) });
   const scroller = env.dom.document.createElement('div');
   scroller.ov = 'auto';
-  scroller.rect = RECT(0, 50, 1200, 750);
+  scroller.rect = rect;
   env.dom.body.appendChild(scroller);
   let inner = scroller;
   if (box) { inner = env.dom.document.createElement('div'); inner.ov = 'hidden'; inner.rect = box; scroller.appendChild(inner); }
@@ -4131,8 +4131,9 @@ test('0.15.54 捲動容器 5：page 模式，字幕經過捲動容器上緣以�
   await pageOn(env, { video: RECT(100, 100, 640, 360) });
   assert.deepEqual(clipOf(env), { left: 0, top: 50, right: 1200, bottom: 800 }, '捲動容器（0,50）–（1200,800）∩視窗');
   scrollTo(env, RECT(100, -150, 640, 360));
+  // 照存的比例會落在 4–64（跨過容器上緣 50）；可停留範圍＝裁切區（測試 7），所以先被夾到容器上緣下 4px，裁切是最後一道防線
   const s = subBox(env);
-  assert.ok(s.top < 50 && s.bottom > 50, `字幕框 ${s.top}–${s.bottom} 跨過捲動容器上緣 50`);
+  assert.ok(s.top >= 50, `字幕框 ${s.top}–${s.bottom} 不畫在容器上緣 50 以上（導覽列）`);
   assert.deepEqual(clipOf(env), { left: 0, top: 50, right: 1200, bottom: 800 }, '50 以上那段被裁掉（錨點框頂在 -150，裁切照樣對準容器）');
   const below = scrollerEnv({ x: 0.5, b: -0.4 }).env;
   await pageOn(below, { video: RECT(100, 100, 640, 360) });
@@ -4159,6 +4160,28 @@ test('0.15.54 捲動容器 6：沒有捲動容器（YouTube）→ 宿主不設 c
   env.tw.video.rect = RECT(100, 100, 640, 360);
   fireDoc(env, 'fullscreenchange');
   assert.deepEqual(clipOf(env), { left: 0, top: 50, right: 1200, bottom: 800 });
+});
+
+// 字幕框（200 寬）左右的視窗座標（像素定位時 .stack 的 left 是中心）
+const subX = (env) => { const c = parseFloat(hostEl(env).style.props.left) + parseFloat(sprops(env).left); return { left: c - 100, right: c + 100 }; };
+
+test('0.15.54 捲動容器 7（Codex 審 diff）：捲動容器只到 900（右邊是側欄）——拖到容器外放開 → 畫的、存的位置都夾在裁切區（容器可見區∩視窗）內、看得到；舊的容器外存檔位置套用時也夾回裁切區', async () => {
+  const side = RECT(0, 50, 900, 750);
+  const { env } = scrollerEnv(null, { rect: side });
+  await pageOn(env, { video: RECT(100, 100, 640, 360) });
+  dragBy(env, 700, 0);   // 中心 420 → 1120：在側欄上
+  const x = subX(env);
+  assert.ok(x.left >= 0 && x.right <= 900, `放開後字幕框 ${x.left}–${x.right} 在容器內`);
+  const p = storedPos(env);
+  assert.ok(100 + p.x * 640 + 100 <= 900, `存的位置（x ${p.x}）換回像素也在容器內`);
+  const again = scrollerEnv(null, { rect: side }).env;
+  again.gmStore.subPos = env.gmStore.subPos;
+  await pageOn(again, { video: RECT(100, 100, 640, 360) });
+  assert.ok(subX(again).right <= 900, '重新整理：看得到');
+  const old = scrollerEnv({ x: 1.5, b: 0.5 }, { rect: side }).env;   // 舊的存檔：中心在 1060（側欄上）
+  await pageOn(old, { video: RECT(100, 100, 640, 360) });
+  const o = subX(old);
+  assert.ok(o.left >= 0 && o.right <= 900, `舊的容器外位置夾回容器內：${o.left}–${o.right}`);
 });
 
 test('包 5-10：舊的 v1 直播位置（x 0.5、b 0.31）→ 畫在和 0.15.50 相同的像素位置（錨點都是影片可見矩形）', async () => {
