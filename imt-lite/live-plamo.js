@@ -323,6 +323,20 @@ function matchGlossary(text, { targetLang, user = [], max = DEFAULT_LIMITS.maxGl
   return hits.sort((a, b) => a.at - b.at).slice(0, max).map(({ source, target }) => ({ source, target }));
 }
 
+// /completion 的請求內容（推論參數只在這裡定；管理器與開發用的 tools/plamo-check-eval.js 共用）
+const completionBody = (prompt, nPredict) => ({ prompt, temperature: 0, n_predict: nPredict, stop: STOP, cache_prompt: true });
+
+// /completion 的回應 { status, json } → { ok:true, dst }（截掉停止字串、去頭尾空白）或 { ok:false, code }（HTTP 錯、截斷、空白）
+function parseCompletion(r) {
+  if (!r || r.status !== 200 || !isPlainObject(r.json)) return { ok: false, code: 'PLAMO_HTTP_ERROR' };
+  let dst = typeof r.json.content === 'string' ? r.json.content : '';
+  for (const s of STOP) { const i = dst.indexOf(s); if (i >= 0) dst = dst.slice(0, i); }
+  dst = dst.trim();
+  if (r.json.stop_type === 'limit') return { ok: false, code: 'PLAMO_TRUNCATED' };
+  if (!dst) return { ok: false, code: 'PLAMO_EMPTY' };
+  return { ok: true, dst };
+}
+
 // ---------------------------------------------------------------------------
 // HTTP（只連 127.0.0.1）
 // ---------------------------------------------------------------------------
@@ -674,18 +688,8 @@ function createPlamoManager({
   async function complete(p, prompt, nPredict, timeoutMs, signal) {
     const started = Date.now();
     try {
-      const r = await requestJson({
-        port: p.port, method: 'POST', pathname: '/completion', timeoutMs, signal,
-        body: { prompt, temperature: 0, n_predict: nPredict, stop: STOP, cache_prompt: true },
-      });
-      const ms = Date.now() - started;
-      if (r.status !== 200 || !isPlainObject(r.json)) return { ok: false, code: 'PLAMO_HTTP_ERROR', ms };
-      let dst = typeof r.json.content === 'string' ? r.json.content : '';
-      for (const s of STOP) { const i = dst.indexOf(s); if (i >= 0) dst = dst.slice(0, i); }
-      dst = dst.trim();
-      if (r.json.stop_type === 'limit') return { ok: false, code: 'PLAMO_TRUNCATED', ms };
-      if (!dst) return { ok: false, code: 'PLAMO_EMPTY', ms };
-      return { ok: true, dst, ms };
+      const r = await requestJson({ port: p.port, method: 'POST', pathname: '/completion', timeoutMs, signal, body: completionBody(prompt, nPredict) });
+      return { ...parseCompletion(r), ms: Date.now() - started };
     } catch (err) {
       const ms = Date.now() - started;
       if (err && err.code === 'TIMEOUT') return { ok: false, code: 'PLAMO_TIMEOUT', ms };
@@ -1061,6 +1065,8 @@ module.exports = {
   defaultServerCommand,
   freePort,
   requestJson,
+  completionBody,
+  parseCompletion,
   buildPlamoPrompt,
   isFillerOnly,
   matchGlossary,
