@@ -454,6 +454,8 @@
   .imt-ce-dst { color: var(--c-text); }
   .imt-ce-meta { font-size: 12px; line-height: 18px; color: var(--c-muted); }
   .imt-ce-meta .is-edited { color: var(--c-accent); font-weight: 500; }
+  /* 「頁面：標題」整段放在同一行：前面放不下就整段換到下一行，比一行還長就用…收尾（完整標題在 title 屬性）；不再拆成兩行、第二行只剩兩個字 */
+  .imt-ce-page { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top; }
   .imt-ce-row .imt-btn { height: 32px; padding: 4px 10px; }
   .imt-ce-editor { display: flex; flex-direction: column; gap: 8px; border-top: 0.5px solid var(--c-border); padding-top: 12px; }
   .imt-ce-label { font-size: 12px; line-height: 18px; font-weight: 500; color: var(--c-secondary); }
@@ -1554,6 +1556,14 @@
                 <div class="imt-row-desc" data-i18n="live.linesDesc"></div>
               </div>
               <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-live-lines" min="1" max="4" step="1" inputmode="numeric" aria-labelledby="lbl-live-lines"></div>
+            </div>
+            <!-- 字級（live.fontPercent，50–200，預設 100）：伺服器回應沒有數字的 live.fontPercent（舊伺服器）時整列藏起來；renderLiveFont() 決定 -->
+            <div class="imt-row" id="row-live-font" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-live-font" data-i18n="live.fontTitle"></div>
+                <div class="imt-row-desc" data-i18n="live.fontDesc"></div>
+              </div>
+              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-live-font" min="50" max="200" step="10" inputmode="numeric" aria-labelledby="lbl-live-font"></div>
             </div>
             <!-- 顯示原文：0.14.1 起跟「基本設定」的閱讀方式（general.displayMode），這裡只有說明、沒有開關（live.bilingual 只為相容保留） -->
             <div class="imt-row" id="row-live-bilingual">
@@ -2665,15 +2675,17 @@
       "err.COMPONENT_FILE_LOCKED": "有檔案被占用或沒有權限，無法搬移或刪除（關掉正在使用那個資料夾的程式後再試）",
       "nav.live": "直播字幕",
       "live.title": "直播字幕",
-      "live.desc": "在 Twitch 或 YouTube 直播頁手動開啟後，把播放器的聲音交給本機伺服器：語音只在這台電腦上由 Whisper 轉成文字，不錄音、不存檔；轉出的文字會交給 Claude（或本機翻譯模型 PLaMo 3）翻譯，譯文疊在播放器上。只支援 Twitch 與 YouTube 直播頁，而且一定要手動開啟。需要本機的 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 faster-whisper 與語音辨識模型）。",
+      "live.desc": "在 Twitch 直播、YouTube 直播或 YouTube 一般影片頁手動開啟後，把播放器的聲音交給本機伺服器：語音只在這台電腦上由 Whisper 轉成文字，不錄音、不存檔；轉出的文字會交給 Claude（或本機翻譯模型 PLaMo 3）翻譯，譯文疊在播放器上。只支援 Twitch 與 YouTube（直播與一般影片），而且一定要手動開啟。需要本機的 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 faster-whisper 與語音辨識模型）。",
       "live.enabledTitle": "啟用直播字幕",
       "live.enabledDesc": "關掉後網頁上的開關與快捷鍵都不會啟動，正在進行的也會停止。",
       "live.modelTitle": "翻譯模型",
       "live.modelDesc": "翻譯辨識出來的文字用哪個模型。Opus、Sonnet、Haiku 是 Claude：譯得最好，俚語、梗也懂，但每句約要 1 秒、會用到 Claude 額度；直播建議用最快的 Haiku。PLaMo 3（本機）用這台電腦顯示卡跑的本機翻譯模型：每句不到 0.1 秒、不用 Claude 額度，但直播用語和俚語可能翻錯，第一次開啟要多等幾秒載入。選了 PLaMo 3（本機）之後，本機模型會一直載入在顯示卡；要等所有功能都不再選它、進行中的字幕也結束，才會自動釋放。模型大小、目前狀態與「立即釋放」在「模型」分頁。和「模型」分頁的「直播字幕」是同一個設定，下次開始直播字幕時生效。",
       "live.whisperTitle": "語音辨識模型",
       "live.whisperDesc": "越大越準，但越慢、越吃顯示卡記憶體。模型要先下載到本機才能用；改了之後下次開始直播字幕時重新載入。",
-      "live.linesTitle": "顯示行數",
-      "live.linesDesc": "畫面上最多保留幾句（1 到 4）。",
+      "live.linesTitle": "最多顯示幾句",
+      "live.linesDesc": "畫面上最多保留幾句（1 到 4）。雙語對照時每句有原文小字和譯文兩行，長句會換行；下方的暫定字幕另佔一行。字幕太高可以減少句數、調小字級、改成「僅顯示譯文」、關掉暫定字幕，或把字幕拖到影片外。",
+      "live.fontTitle": "字級（%）",
+      "live.fontDesc": "100 為標準大小（50 到 200）。原文小字和下方的暫定字幕會照比例一起放大縮小；播放器很小時有最小字級，調小可能看不出差別。改了之後下次開啟直播字幕時生效。",
       "live.bilingualTitle": "顯示原文",
       "live.bilingualDesc": "依「基本設定」的「閱讀方式」：選「雙語對照」時每句譯文上方用小字顯示辨識出的原文，選「僅顯示譯文」時只顯示譯文。改了之後下次開啟直播字幕時生效。",
       "live.shortcutTitle": "快捷鍵",
@@ -2761,12 +2773,14 @@
       "field.live": "直播字幕",
       "field.live.enabled": "啟用直播字幕",
       "field.live.whisperModel": "語音辨識模型",
-      "field.live.displayLines": "直播字幕顯示行數",
+      "field.live.displayLines": "直播字幕最多顯示幾句",
+      "field.live.fontPercent": "直播字幕字級",
       "field.live.bilingual": "直播字幕顯示原文",
       "field.live.shortcut": "直播字幕快捷鍵",
       "detail.live.enabled": "必須是布林值（true 或 false）",
       "detail.live.whisperModel": "必須是可用的選項",
       "detail.live.displayLines": "必須是 1 到 4 之間的整數",
+      "detail.live.fontPercent": "必須是 50 到 200 之間的整數",
       "detail.live.bilingual": "必須是布林值（true 或 false）",
       "detail.live.shortcut": "必須是可用的選項",
       "field.live.engine": "直播字幕翻譯引擎",
@@ -3587,15 +3601,17 @@
       "err.COMPONENT_FILE_LOCKED": "A file is in use or access was denied, so it couldn't be moved or deleted (close any program using that folder and try again)",
       "nav.live": "Live captions",
       "live.title": "Live captions",
-      "live.desc": "After you turn it on yourself on a Twitch or YouTube live page, the player's sound goes to the local server: speech is turned into text by Whisper only on this computer and is not recorded or saved; the text is given to Claude (or the local translation model PLaMo 3) to translate, and the translation appears over the player. Only Twitch and YouTube live pages are supported. Needs the local Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with faster-whisper and a speech recognition model).",
+      "live.desc": "After you turn it on yourself on a Twitch live page, a YouTube live page or a regular YouTube video, the player's sound goes to the local server: speech is turned into text by Whisper only on this computer and is not recorded or saved; the text is given to Claude (or the local translation model PLaMo 3) to translate, and the translation appears over the player. Only Twitch and YouTube (live streams and regular videos) are supported. Needs the local Python environment (%LOCALAPPDATA%\\imt-lite\\whisper-venv, with faster-whisper and a speech recognition model).",
       "live.enabledTitle": "Turn on live captions",
       "live.enabledDesc": "When off, the switch on the page and the shortcut do nothing, and captions already running stop.",
       "live.modelTitle": "Translation model",
       "live.modelDesc": "Which model translates the recognized speech. Opus, Sonnet and Haiku are Claude: the best translations (it gets slang and memes), but about a second per sentence and it uses your Claude quota; for live streams the fastest, Haiku, is recommended. PLaMo 3 (local) is a translation model that runs on this computer's graphics card: under 0.1 seconds per sentence and no Claude quota, but stream slang may come out wrong, and the first start takes a few extra seconds to load. Once PLaMo 3 (local) is selected, the local model stays loaded in graphics memory; it is freed automatically only after no feature uses it anymore and any running captions have ended. The model size, current status and \"Free now\" are on the Models page. Same setting as \"Live captions\" on the Models page; takes effect the next time live captions start.",
       "live.whisperTitle": "Speech recognition model",
       "live.whisperDesc": "Bigger is more accurate but slower and uses more graphics memory. The model must already be downloaded to this computer; after changing it, it reloads the next time live captions start.",
-      "live.linesTitle": "Lines shown",
-      "live.linesDesc": "How many sentences stay on screen at most (1 to 4).",
+      "live.linesTitle": "Maximum sentences shown",
+      "live.linesDesc": "How many sentences stay on screen at most (1 to 4). With both languages shown, each sentence takes two lines (the smaller original and the translation), and long sentences wrap; the provisional caption below takes one more line. If the captions take up too much room, show fewer sentences, make the text smaller, switch to \"Translation only\", turn off provisional captions, or drag the captions outside the video.",
+      "live.fontTitle": "Font size (%)",
+      "live.fontDesc": "100 is the standard size (50 to 200). The smaller original text and the provisional caption below scale along with it; a very small player has a minimum size, so making it smaller may show no difference. Changes take effect the next time you turn on live captions.",
       "live.bilingualTitle": "Show original",
       "live.bilingualDesc": "Follows Reading mode in General: with Bilingual, the recognized original appears in small text above each translation; with Translation only, only the translation is shown. Changes apply the next time you turn on live captions.",
       "live.shortcutTitle": "Shortcut",
@@ -3683,12 +3699,14 @@
       "field.live": "Live captions",
       "field.live.enabled": "Turn on live captions",
       "field.live.whisperModel": "Speech recognition model",
-      "field.live.displayLines": "Live caption lines shown",
+      "field.live.displayLines": "Live caption sentences shown",
+      "field.live.fontPercent": "Live caption font size",
       "field.live.bilingual": "Show original in live captions",
       "field.live.shortcut": "Live captions shortcut",
       "detail.live.enabled": "Must be true or false",
       "detail.live.whisperModel": "Must be one of the available options",
       "detail.live.displayLines": "Must be a whole number from 1 to 4",
+      "detail.live.fontPercent": "Must be a whole number from 50 to 200",
       "detail.live.bilingual": "Must be true or false",
       "detail.live.shortcut": "Must be one of the available options",
       "field.live.engine": "Live captions translation engine",
@@ -4509,15 +4527,17 @@
       "err.COMPONENT_FILE_LOCKED": "ファイルが使用中か権限がないため、移動または削除できませんでした（そのフォルダーを使っているプログラムを閉じてから再試行してください）",
       "nav.live": "ライブ字幕",
       "live.title": "ライブ字幕",
-      "live.desc": "Twitch または YouTube の配信ページで手動でオンにすると、プレーヤーの音声をローカルサーバーに渡します。音声はこのパソコンの中だけで Whisper が文字にし、録音も保存もしません。文字にした内容は Claude（またはローカル翻訳モデル PLaMo 3）に渡して翻訳し、訳文をプレーヤーに重ねて表示します。対応しているのは Twitch と YouTube の配信ページだけで、必ず手動でオンにします。ローカルの Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、faster-whisper と音声認識モデル入り）が必要です。",
+      "live.desc": "Twitch の配信ページ、YouTube の配信ページまたは YouTube の通常の動画のページで手動でオンにすると、プレーヤーの音声をローカルサーバーに渡します。音声はこのパソコンの中だけで Whisper が文字にし、録音も保存もしません。文字にした内容は Claude（またはローカル翻訳モデル PLaMo 3）に渡して翻訳し、訳文をプレーヤーに重ねて表示します。対応しているのは Twitch と YouTube（配信と通常の動画）だけで、必ず手動でオンにします。ローカルの Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv、faster-whisper と音声認識モデル入り）が必要です。",
       "live.enabledTitle": "ライブ字幕を有効にする",
       "live.enabledDesc": "オフにすると、ページ上のスイッチやショートカットでは起動せず、実行中のものも止まります。",
       "live.modelTitle": "翻訳モデル",
       "live.modelDesc": "認識した文字をどのモデルで翻訳するかです。Opus・Sonnet・Haiku は Claude です。いちばん上手に訳します（スラングやネタも通じます）が、1 文に約 1 秒かかり、Claude の利用枠を使います。ライブ配信ではいちばん速い Haiku がおすすめです。PLaMo 3（ローカル）はこのパソコンのグラフィックカードで動くローカル翻訳モデルです。1 文 0.1 秒未満で Claude の利用枠を使いませんが、配信用語やスラングを誤訳することがあります。初回は読み込みに数秒余分にかかります。PLaMo 3（ローカル）を選ぶと、ローカルモデルはグラフィックメモリに読み込まれたままになり、どの機能でも選ばれなくなって進行中の字幕も終わってから自動で解放されます。モデルのサイズ、現在の状態、「今すぐ解放」は「モデル」ページにあります。「モデル」ページの「ライブ字幕」と同じ設定です。次にライブ字幕を始めたときから有効です。",
       "live.whisperTitle": "音声認識モデル",
       "live.whisperDesc": "大きいほど正確ですが、遅くなり、グラフィックメモリも多く使います。モデルは先にこのパソコンにダウンロードしておく必要があります。変更すると、次にライブ字幕を始めたときに読み込み直します。",
-      "live.linesTitle": "表示する行数",
-      "live.linesDesc": "画面に残す文の最大数（1～4）。",
+      "live.linesTitle": "表示する文の数（最大）",
+      "live.linesDesc": "画面に残す文の最大数（1～4）。対訳表示では 1 文が原文の小さい文字と訳文の 2 行になり、長い文は折り返します。下の暫定字幕はさらに 1 行使います。字幕が高すぎるときは、文の数を減らす、文字を小さくする、「訳文のみ表示」にする、暫定字幕をオフにする、字幕を動画の外へドラッグする、のいずれかで調整できます。",
+      "live.fontTitle": "文字サイズ（%）",
+      "live.fontDesc": "100 が標準のサイズです（50～200）。原文の小さい文字と下の暫定字幕も同じ割合で大きさが変わります。プレーヤーがとても小さいときは最小の文字サイズがあるため、小さくしても変わらないことがあります。変更は次にライブ字幕をオンにしたときから有効です。",
       "live.bilingualTitle": "原文を表示",
       "live.bilingualDesc": "「基本設定」の「表示方法」に従います。「対訳表示」では各訳文の上に認識した原文を小さく表示し、「訳文のみ表示」では訳文だけを表示します。変更は次にライブ字幕をオンにしたときに反映されます。",
       "live.shortcutTitle": "ショートカット",
@@ -4605,12 +4625,14 @@
       "field.live": "ライブ字幕",
       "field.live.enabled": "ライブ字幕を有効にする",
       "field.live.whisperModel": "音声認識モデル",
-      "field.live.displayLines": "ライブ字幕の表示行数",
+      "field.live.displayLines": "ライブ字幕の表示する文の数",
+      "field.live.fontPercent": "ライブ字幕の文字サイズ",
       "field.live.bilingual": "ライブ字幕の原文表示",
       "field.live.shortcut": "ライブ字幕のショートカット",
       "detail.live.enabled": "true または false を指定してください",
       "detail.live.whisperModel": "使用できる選択肢を指定してください",
       "detail.live.displayLines": "1～4 の整数を指定してください",
+      "detail.live.fontPercent": "50～200 の整数を指定してください",
       "detail.live.bilingual": "true または false を指定してください",
       "detail.live.shortcut": "使用できる選択肢を指定してください",
       "field.live.engine": "ライブ字幕の翻訳エンジン",
@@ -4934,6 +4956,8 @@
   var LIVE_NUMBER_FIELDS = [
     { id: 'in-live-lines', section: 'live', min: 1, max: 4, get: function (s) { return lv(s).displayLines; }, patch: function (n) { return { live: { displayLines: n } }; } }
   ];
+  // 字級（live.fontPercent，範圍＝config.js 的驗證 50–200）：不放進 LIVE_NUMBER_FIELDS——舊伺服器沒有這個鍵，整列藏起來、不碰欄位（renderLiveFont）
+  var LIVE_FONT_FIELD = { id: 'in-live-font', section: 'live', min: 50, max: 200, get: function (s) { return lv(s).fontPercent; }, patch: function (n) { return { live: { fontPercent: n } }; } };
   // 快捷鍵選項＝config.js 的 LIVE_SHORTCUTS；語音辨識模型＝WHISPER_MODELS（模型名三種語言相同）
   var LIVE_SHORTCUT_OPTIONS = [
     { value: 'Alt+L', label: 'Alt+L' },
@@ -6367,6 +6391,7 @@
   LIVE_SWITCHES.forEach(bindSwitch);
   bindSwitch(LIVE_INTERIM_SWITCH);
   LIVE_NUMBER_FIELDS.forEach(bindNumber);
+  bindNumber(LIVE_FONT_FIELD);
   // 翻譯模型：和「模型」分頁的直播下拉同一套對映（選 PLaMo＝live.engine 'plamo'；選 Claude 模型＝models.live＋live.engine 'claude'）；
   // 存檔後兩邊都由伺服器值重畫
   var ddLiveModel = createDropdown({
@@ -6448,6 +6473,13 @@
     $('row-live-interim').hidden = !has;
     if (has) setSwitch($('sw-live-interim'), lv(s).interim === true);
   }
+  // 字級那一列：伺服器回應沒有數字的 live.fontPercent（舊伺服器、沒有 live）→ 整列藏起來、不碰欄位；有 → 顯示並畫上目前的值
+  function renderLiveFont() {
+    var s = state.settings;
+    var has = liveAvailable(s) && typeof lv(s).fontPercent === 'number';
+    $('row-live-font').hidden = !has;
+    if (has) syncNumber($(LIVE_FONT_FIELD.id), LIVE_FONT_FIELD.get(s));
+  }
   // 依伺服器有沒有 settings.live 決定側欄項目與分頁能不能出現（舊伺服器：藏起來、不碰欄位）；
   // 正在看這頁卻沒了 → 回基本設定。存檔後與初次載入時跟在 renderImage() 後面呼叫
   function renderLive() {
@@ -6460,6 +6492,7 @@
     renderLiveFast(); // 釋放秒數的列（舊伺服器藏起來）
     renderLiveAsr(); // 辨識引擎的列（Whisper／Haas）
     renderLiveInterim(); // 暫定字幕的列（舊伺服器藏起來）
+    renderLiveFont(); // 字級的列（舊伺服器藏起來）
     renderClaudeMarks(); // 「需要 Claude Code」的標示（直播看 live.engine；存檔後與初次載入都經過這裡）
     if (!on) return;
     LIVE_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });

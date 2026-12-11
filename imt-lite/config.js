@@ -180,6 +180,9 @@ function defaultConfig() {
       // 設定檔沒有這個鍵（升級前的設定檔）→ 補成開；值不合 → 退到保守值（關，CONSERVATIVE_KEYS）。
       // 會話開始時讀一次（腳本也要宣告支援才會啟用；舊腳本不送 interim 就不會收到暫定），下次開啟直播字幕生效
       interim: true,
+      // 字幕字級（%，50–200；100＝原本的大小）：腳本拿它縮放譯文，原文小字與暫定列照比例跟著縮放（plans/imt-lite-live-caption-ux.md）。
+      // 設定檔沒有這個鍵 → 補 100；值不合 → 退回預設 100（外觀類，不在 CONSERVATIVE_KEYS）。腳本開字幕時讀一次，下次開啟生效
+      fontPercent: 100,
     },
     // 本機 PLaMo（所有選它的功能共用同一個 llama-server）：size＝PLAMO_SIZES 其中之一，決定載入哪個模型檔
     //（live.plamoModelPath 手動覆寫時以覆寫為準）。常駐中改大小 → 先停舊行程再以新模型載入（plamo-host.js）
@@ -526,6 +529,7 @@ function validateSettings(input) {
     try { lv.haasUrl = validateHaasUrl(lv.haasUrl, lv.asrEngine === 'haas' ? value.port : undefined); } catch (err) { errors.push({ path: 'live.haasUrl', message: err.message }); }
     try { validateHaasModel(lv.haasModel); } catch (err) { errors.push({ path: 'live.haasModel', message: err.message }); }
     checkBool(errors, 'live.interim', lv.interim);
+    checkInt(errors, 'live.fontPercent', lv.fontPercent, 50, 200);
   }
 
   const pl = value.plamo;

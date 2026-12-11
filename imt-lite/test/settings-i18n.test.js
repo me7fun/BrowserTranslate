@@ -3421,11 +3421,11 @@ test('直播字幕：字典三語都有新鍵；設定頁看得到的 live.* 每
   assert.equal(formatDetail({ path: 'live.displayLines', message: 'x' }), `${I18N['zh-TW']['field.live.displayLines']}：必須是 1 到 4 之間的整數`);
 });
 
-test('直播字幕：分頁開頭寫明隱私（語音只在本機轉文字、不錄音不存檔、文字交給 Claude、只支援 Twitch 與 YouTube 直播頁、要手動開啟）；快捷鍵與用法說明也寫兩個網站；Python 路徑只能手動改 config.json；模型說明不再寫即時語音還沒上線', () => {
+test('直播字幕：分頁開頭寫明隱私（語音只在本機轉文字、不錄音不存檔、文字交給 Claude、只支援 Twitch 與 YouTube（直播與一般影片）、要手動開啟）；快捷鍵與用法說明也寫兩個網站；Python 路徑只能手動改 config.json；模型說明不再寫即時語音還沒上線', () => {
   const want = {
-    'zh-TW': [/只在這台電腦/, /不錄音、不存檔/, /Claude/, /只支援 Twitch 與 YouTube 直播頁/, /手動開啟/],
-    en: [/only on this computer/, /not recorded or saved/, /Claude/, /Only Twitch and YouTube live pages/, /turn it on yourself/],
-    ja: [/このパソコンの中だけ/, /録音も保存もしません/, /Claude/, /Twitch と YouTube の配信ページだけ/, /手動でオン/],
+    'zh-TW': [/只在這台電腦/, /不錄音、不存檔/, /Claude/, /只支援 Twitch 與 YouTube（直播與一般影片）/, /手動開啟/],
+    en: [/only on this computer/, /not recorded or saved/, /Claude/, /Only Twitch and YouTube \(live streams and regular videos\)/, /turn it on yourself/],
+    ja: [/このパソコンの中だけ/, /録音も保存もしません/, /Claude/, /Twitch と YouTube（配信と通常の動画）だけ/, /手動でオン/],
   };
   for (const lang of LANGS) {
     const d = I18N[lang];
@@ -3571,6 +3571,7 @@ test('直播字幕：renderLive() 依伺服器有沒有 settings.live 藏／顯�
       renderLiveFast: () => {}, // 釋放秒數的列另有測試
       renderLiveAsr: () => {}, // 辨識引擎的列另有測試
       renderLiveInterim: () => {}, // 暫定字幕的列另有測試
+      renderLiveFont: () => {}, // 字級的列另有測試
       renderClaudeMarks: () => {}, // 「需要 Claude Code」的標示另有測試
     };
     run({ fns: [...LIVE_FNS, 'renderLive'], vars: ['LIVE_SWITCHES', 'LIVE_NUMBER_FIELDS'], env }, 'renderLive()');
@@ -5974,4 +5975,113 @@ test('暫定字幕：renderLiveInterim()——伺服器回應沒有布林的 liv
   const def = scenario(config.toPublicSettings(config.defaultConfig()));
   assert.deepEqual([def.hidden, def.switches], [false, { 'sw-live-interim': true }], '預設開');
   assert.doesNotMatch(extractFn('renderLiveInterim'), /innerHTML/);
+});
+
+// ---- 直播字幕字級（live.fontPercent）與「最多顯示幾句」的說法（plans/imt-lite-live-caption-ux.md 包 2）----
+const LIVE_FONT_KEYS = ['live.fontTitle', 'live.fontDesc', 'field.live.fontPercent', 'detail.live.fontPercent'];
+
+test('直播字幕字級：#row-live-font 在「最多顯示幾句」那一列之後、預設隱藏；#in-live-font 是 imt-num 的數字欄位（50–200、step 10），標題接 lbl-live-font', () => {
+  const card = HTML.slice(HTML.indexOf('id="h-live"'), HTML.indexOf('id="st-live"'));
+  const order = ['in-live-lines', 'row-live-font', 'lbl-live-font', 'in-live-font', 'row-live-bilingual'].map((id) => card.indexOf(`id="${id}"`));
+  assert.ok(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1])), JSON.stringify(order));
+  assert.match(markupTag('row-live-font'), /\shidden[\s>]/, '預設隱藏（舊伺服器看不到）');
+  const tag = markupTag('in-live-font');
+  assert.deepEqual([attrOf(tag, 'type'), attrOf(tag, 'min'), attrOf(tag, 'max'), attrOf(tag, 'step'), attrOf(tag, 'aria-labelledby')], ['number', '50', '200', '10', 'lbl-live-font']);
+  assert.ok((attrOf(tag, 'class') || '').split(/\s+/).includes('imt-num'), '用 imt-num（hasUnsavedEdits 才看得到還沒存的輸入）');
+  assert.equal(attrOf(markupTag('lbl-live-font'), 'data-i18n'), 'live.fontTitle');
+  const row = card.slice(card.indexOf('id="row-live-font"'), card.indexOf('id="row-live-bilingual"'));
+  assert.ok(row.includes('data-i18n="live.fontDesc"'));
+});
+
+test('直播字幕字級：欄位送 { live: { fontPercent } }、過得了伺服器驗證，超出一格被拒；和其他數字欄位一樣綁 bindNumber（Enter／失焦才存、範圍不對紅字並還原、寫 dataset.synced）；不放進 LIVE_NUMBER_FIELDS', () => {
+  const F = run({ fns: LIVE_FNS, vars: ['LIVE_FONT_FIELD'], env: { tk: tkId } }, 'LIVE_FONT_FIELD');
+  assert.equal(F.id, 'in-live-font');
+  assert.equal(F.section, 'live');
+  assert.deepEqual([F.min, F.max], [50, 200]);
+  assert.deepEqual(F.patch(120), { live: { fontPercent: 120 } });
+  assert.ok(serverAccepts(F.patch(F.min)) && serverAccepts(F.patch(F.max)) && serverAccepts(F.patch(100)));
+  assert.ok(!serverAccepts(F.patch(F.min - 1)) && !serverAccepts(F.patch(F.max + 1)));
+  assert.equal(F.get({ live: { fontPercent: 150 } }), 150);
+  assert.equal(F.get({ general: {} }), undefined);
+  assert.match(mainCode, /bindNumber\(LIVE_FONT_FIELD\);/);
+  const L = run({ fns: LIVE_FNS, vars: LIVE_TABLES, env: { tk: tkId } }, 'LIVE_NUMBER_FIELDS');
+  assert.ok(L.every((f) => f.id !== 'in-live-font'), '不在 LIVE_NUMBER_FIELDS 裡（舊伺服器沒有這個鍵，不該碰它）');
+  // bindNumber 範圍不對就還原、送出前與還原後都寫 dataset.synced（hasUnsavedEdits 靠它）
+  const bind = extractFn('bindNumber');
+  assert.match(bind, /n < f\.min \|\| n > f\.max/);
+  assert.match(bind, /input\.dataset\.synced = input\.value;/);
+  assert.match(extractFn('syncNumber'), /input\.dataset\.synced = v;/);
+});
+
+test('直播字幕字級：renderLiveFont()——伺服器回應沒有數字的 live.fontPercent（舊伺服器、沒有 live）→ 整列藏、不碰欄位；有 → 顯示並畫上值；renderLive() 會呼叫', () => {
+  function scenario(settings) {
+    const nodes = { 'row-live-font': { id: 'row-live-font', hidden: true }, 'in-live-font': { id: 'in-live-font' } };
+    const numbers = {};
+    const env = { tk: tkId, state: { settings }, $: (id) => nodes[id], syncNumber: (input, v) => { numbers[input.id] = v; } };
+    run({ fns: [...LIVE_FNS, 'renderLiveFont'], vars: ['LIVE_FONT_FIELD'], env }, 'renderLiveFont()');
+    return { hidden: nodes['row-live-font'].hidden, numbers };
+  }
+  for (const old of [livePublic(), { general: {} }, null, { live: { fontPercent: '120' } }]) {
+    const r = scenario(old);
+    assert.equal(r.hidden, true, JSON.stringify(old && old.live));
+    assert.deepEqual(r.numbers, {}, '不碰欄位');
+  }
+  const def = scenario(config.toPublicSettings(config.defaultConfig()));
+  assert.deepEqual([def.hidden, def.numbers], [false, { 'in-live-font': 100 }], '預設 100');
+  const big = scenario(config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { fontPercent: 150 } })));
+  assert.deepEqual([big.hidden, big.numbers], [false, { 'in-live-font': 150 }]);
+  assert.match(extractFn('renderLive'), /renderLiveFont\(\);/);
+});
+
+test('直播字幕字級：字典三語都有新鍵、沒有佔位符；說明寫到原文與暫定字幕跟著縮放、100＝標準大小、播放器很小時有最小字級、下次開啟生效；錯誤訊息照欄位名與範圍', () => {
+  for (const k of LIVE_FONT_KEYS) for (const lang of LANGS) {
+    assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+    assert.deepEqual(placeholders(I18N[lang][k]), [], `${lang} ${k} 沒有佔位符`);
+  }
+  const want = {
+    'zh-TW': [/原文/, /暫定字幕/, /照比例/, /100/, /最小字級/, /下次開啟/],
+    en: [/original/i, /provisional/i, /scale/i, /100/, /minimum/i, /next time/i],
+    ja: [/原文/, /暫定字幕/, /同じ割合/, /100/, /最小/, /次に/],
+  };
+  for (const lang of LANGS) for (const re of want[lang]) assert.match(I18N[lang]['live.fontDesc'], re, `${lang} live.fontDesc ${re}`);
+  for (const lang of LANGS) assert.equal(I18N[lang]['detail.live.fontPercent'], I18N[lang]['detail.subtitles.translation.fontPercent'], `${lang} 範圍說明和影片字幕的字級相同`);
+  const env = { I18N, uiLang: 'zh-TW', hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
+  const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
+  assert.equal(formatDetail({ path: 'live.fontPercent', message: 'x' }), `${I18N['zh-TW']['field.live.fontPercent']}：必須是 50 到 200 之間的整數`);
+  for (const lang of LANGS) for (const k of LIVE_FONT_KEYS) assert.doesNotMatch(I18N[lang][k], /fontPercent|subtitleFontPx|px\b/, `${lang} ${k} 不寫內部代號`);
+});
+
+test('「最多顯示幾句」：標題與說明三語都寫明數的是句、雙語對照時每句兩行、長句會換行、暫定字幕另佔一行，並列出把字幕壓低的方法', () => {
+  const want = {
+    'zh-TW': { title: /最多顯示幾句/, desc: [/句/, /1 到 4/, /兩行/, /換行/, /暫定字幕另佔一行/, /減少句數/, /字級/, /僅顯示譯文/, /關掉暫定字幕/, /拖到影片外/] },
+    en: { title: /sentences/i, desc: [/sentences/i, /1 to 4/, /two lines/, /wrap/, /one more line/, /fewer sentences/, /smaller/, /Translation only/, /turn off provisional captions/, /outside the video/] },
+    ja: { title: /文の数/, desc: [/文/, /1～4/, /2 行/, /折り返/, /さらに 1 行/, /文の数を減らす/, /文字を小さく/, /訳文のみ表示/, /暫定字幕をオフ/, /動画の外/] },
+  };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    assert.match(d['live.linesTitle'], want[lang].title, `${lang} live.linesTitle`);
+    for (const re of want[lang].desc) assert.match(d['live.linesDesc'], re, `${lang} live.linesDesc ${re}`);
+    assert.ok(d['live.linesDesc'].includes(d['reading.translationTitle']), `${lang} 「僅顯示譯文」和閱讀方式的選項同名`);
+    assert.doesNotMatch(d['live.linesTitle'], /行數|Lines shown|行数/, `${lang} 標題不再寫行數`);
+  }
+});
+
+test('小修：直播字幕分頁開頭也寫到 YouTube 一般影片（三語）', () => {
+  const want = { 'zh-TW': /YouTube 一般影片/, en: /regular YouTube video/, ja: /YouTube[^。]*通常の動画/ };
+  const stale = { 'zh-TW': /只支援 Twitch 與 YouTube 直播頁/, en: /Only Twitch and YouTube live pages/, ja: /Twitch と YouTube の配信ページだけ/ };
+  for (const lang of LANGS) {
+    assert.match(I18N[lang]['live.desc'], want[lang], `${lang} live.desc 寫到一般影片`);
+    assert.doesNotMatch(I18N[lang]['live.desc'], stale[lang], `${lang} 不再寫只支援直播頁`);
+  }
+});
+
+test('小修：快取列表的「頁面：標題」單行、放不下用…收尾（不換行剩兩個字）；完整標題照舊放 title 屬性', () => {
+  const css = styles.join('\n');
+  const rule = css.match(/\.imt-ce-page\s*\{([^}]*)\}/);
+  assert.ok(rule, '找不到 .imt-ce-page 的樣式');
+  for (const re of [/white-space:\s*nowrap/, /overflow:\s*hidden/, /text-overflow:\s*ellipsis/, /display:\s*inline-block/, /max-width:\s*100%/]) assert.match(rule[1], re, String(re));
+  const row = extractFn('ceRow');
+  assert.match(row, /el\('span', 'imt-ce-page', t\('ce\.page'/);
+  assert.match(row, /setTitle\(page, e\.source\.pageTitle\)/, '完整標題放 title 屬性');
+  assert.equal(run({ vars: ['CE_PAGE_MAX'] }, 'CE_PAGE_MAX'), 40, 'CE_PAGE_MAX 不變');
 });

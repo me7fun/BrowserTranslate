@@ -1681,7 +1681,7 @@ test('live：預設值、白名單常數；缺欄位時 loadOrCreateConfig 補�
   assert.deepEqual(defaultConfig().live, {
     enabled: true, pythonPath: '', whisperModel: 'large-v3-turbo', displayLines: 3, bilingual: true, shortcut: 'Alt+L',
     engine: 'claude', releaseAfterSec: 300, plamoGlossary: [], plamoServerPath: '', plamoModelPath: '',
-    asrEngine: 'whisper', haasUrl: 'http://127.0.0.1:8080', haasModel: 'Haas-ja-v1.0', interim: true,
+    asrEngine: 'whisper', haasUrl: 'http://127.0.0.1:8080', haasModel: 'Haas-ja-v1.0', interim: true, fontPercent: 100,
   });
   assert.deepEqual([...LIVE_SHORTCUTS], ['Alt+L', 'Alt+Shift+L', 'off']);
   assert.deepEqual([...WHISPER_MODELS], ['large-v3-turbo', 'large-v3', 'medium', 'small']);
@@ -1717,7 +1717,7 @@ test('live：validateSettings 的邊界——displayLines 1–4、whisperModel �
 
 test('live：設定頁看不到 pythonPath（toPublicSettings）；sanitizePatch 放行其他欄位、拒絕 pythonPath', () => {
   const pub = toPublicSettings(defaultConfig());
-  assert.deepEqual(Object.keys(pub.live).sort(), ['asrEngine', 'bilingual', 'displayLines', 'enabled', 'engine', 'interim', 'plamoGlossary', 'releaseAfterSec', 'shortcut', 'whisperModel']);
+  assert.deepEqual(Object.keys(pub.live).sort(), ['asrEngine', 'bilingual', 'displayLines', 'enabled', 'engine', 'fontPercent', 'interim', 'plamoGlossary', 'releaseAfterSec', 'shortcut', 'whisperModel']);
   const body = { models: { live: 'sonnet' }, timeouts: { live: 30 }, live: { enabled: false, whisperModel: 'small', displayLines: 2, bilingual: false, shortcut: 'off' } };
   assert.deepEqual(sanitizePatch(body), { errors: [], patch: body });
   assert.deepEqual(sanitizePatch({ live: { pythonPath: 'C:\\evil.exe' } }).errors.map((e) => e.path), ['live.pythonPath']);
@@ -1763,6 +1763,41 @@ test('暫定字幕 live.interim：預設開（true，使用者決定）；只收
   const r4 = await loadOrCreateConfig(p4);
   assert.equal(r4.config.live.interim, false);
   assert.equal(r4.warnings.find((w) => w.path === 'live').fallback, 'default+conservative');
+});
+
+test('直播字幕字級 live.fontPercent（plans/imt-lite-live-caption-ux.md 包 2）：預設 100；只收 50–200 的整數；設定頁看得到、可以送出；檔案裡沒有這個鍵 → 補 100、不記警告；值不合 → 這次用 100 並記一筆、原值保留', async () => {
+  assert.equal(defaultConfig().live.fontPercent, 100);
+  const ok = (live) => validateSettings({ ...validBase(), live: { ...defaultConfig().live, ...live } }).errors.map((e) => e.path);
+  for (const v of [50, 100, 200]) assert.deepEqual(ok({ fontPercent: v }), [], String(v));
+  for (const v of [49, 201, 1.5, '100', null, true]) assert.deepEqual(ok({ fontPercent: v }), ['live.fontPercent'], JSON.stringify(v));
+  assert.equal(toPublicSettings(defaultConfig()).live.fontPercent, 100);
+  assert.deepEqual(sanitizePatch({ live: { fontPercent: 120 } }), { errors: [], patch: { live: { fontPercent: 120 } } });
+  // 升級前的設定檔（live 裡沒有 fontPercent）→ 補 100，不記警告
+  const p = freshPath('live-font-missing');
+  const c = defaultConfig();
+  c.token = 'x'.repeat(64);
+  delete c.live.fontPercent;
+  fs.writeFileSync(p, JSON.stringify(c));
+  const r = await loadOrCreateConfig(p);
+  assert.equal(r.config.live.fontPercent, 100);
+  assert.deepEqual(r.warnings, []);
+  // 值不合 → 用預設 100（不是保守值），原值記在 preserved
+  const p2 = freshPath('live-font-bad');
+  const c2 = defaultConfig();
+  c2.token = 'x'.repeat(64);
+  c2.live.fontPercent = 300;
+  fs.writeFileSync(p2, JSON.stringify(c2));
+  const r2 = await loadOrCreateConfig(p2);
+  assert.equal(r2.config.live.fontPercent, 100);
+  assert.deepEqual(r2.warnings.map((w) => [w.path, w.fallback]), [['live.fontPercent', 'default']]);
+  assert.deepEqual(r2.preserved, [{ keys: ['live', 'fontPercent'], value: 300 }]);
+  // 合法值照讀
+  const p3 = freshPath('live-font-ok');
+  const c3 = defaultConfig();
+  c3.token = 'x'.repeat(64);
+  c3.live.fontPercent = 150;
+  fs.writeFileSync(p3, JSON.stringify(c3));
+  assert.equal((await loadOrCreateConfig(p3)).config.live.fontPercent, 150);
 });
 
 test('live：pythonPath 只從 config.json 讀——store.update／mutate 帶了也保留原值；其他欄位照常更新、非法值不落盤', async () => {

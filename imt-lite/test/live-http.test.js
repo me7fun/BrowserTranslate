@@ -318,6 +318,27 @@ test('pythonPath 不能經 API 改：GET 看不到；PUT／PATCH 一律 400、�
   assert.deepEqual([st.json.live.pythonPath, st.json.live.pythonFound], ['D:\\QZVENV\\python.exe', false]);
 });
 
+test('直播字幕字級（HTTP，plans/imt-lite-live-caption-ux.md 包 2）：GET 預設 100；PUT live.fontPercent=120 存得進去、讀得回來、寫進檔案；300 回 400 並指到 live.fontPercent，記憶體與檔案都不變', async (t) => {
+  const s = await startServer(t);
+  const g0 = await s.req({ path: '/api/settings', headers: s.auth() });
+  assert.equal(g0.json.settings.live.fontPercent, 100);
+  const ok = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { fontPercent: 120 } } });
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(ok.json.settings.live.fontPercent, 120);
+  const g1 = await s.req({ path: '/api/settings', headers: s.auth() });
+  assert.equal(g1.json.settings.live.fontPercent, 120);
+  assert.equal(JSON.parse(fs.readFileSync(s.configPath, 'utf8')).live.fontPercent, 120);
+  const before = fs.readFileSync(s.configPath, 'utf8');
+  for (const v of [300, 49, 1.5, '120']) {
+    const bad = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { fontPercent: v } } });
+    assert.equal(bad.status, 400, `${JSON.stringify(v)} ${bad.text}`);
+    assert.equal(bad.json.error.code, 'INVALID_SETTINGS');
+    assert.ok(bad.json.error.details.some((d) => d.path === 'live.fontPercent'), JSON.stringify(v));
+  }
+  assert.equal(fs.readFileSync(s.configPath, 'utf8'), before);
+  assert.equal(s.srv.store.get().live.fontPercent, 120);
+});
+
 test('0.14.1 Codex#3 舊腳本相容：general.displayMode 改了就同步寫 live.bilingual（dual＝true）；PUT 與面板 PATCH 都會；回應的 live.bilingual 一律照閱讀方式（升級前就不一致的也對）', async (t) => {
   const s = await startServer(t, { settings: { general: { displayMode: 'translation' }, live: { bilingual: true } } });
   const g = await s.req({ path: '/api/settings', headers: s.auth() });
