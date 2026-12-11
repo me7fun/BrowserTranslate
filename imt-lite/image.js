@@ -324,7 +324,8 @@ const copyResult = (r, limit = MAX_BLOCKS) => {
     blocks: r.blocks.slice(0, limit).map((b) => ({ box: b.box.slice(), dir: b.dir, src: b.src, dst: b.dst })),
     rendered: r.rendered ? { mediaType: r.rendered.mediaType, base64: r.rendered.base64 } : null,
   };
-  if (r.partial === true || r.blocks.length > limit) out.partial = true;
+  // render-v6：renderer 判定有塊沒畫上去（空框跳過、譯文畫不出，missed）也標 partial；回應不帶 missed 欄位
+  if (r.partial === true || r.blocks.length > limit || r.missed > 0) out.partial = true;
   return out;
 };
 
@@ -405,10 +406,12 @@ async function readCachedRender(cache, key, log) {
   if (!base) return null;
   const { rendered } = base.raw;
   if (base.blocks.length === 0 ? rendered !== null : !validRendered(rendered)) return null;
-  return {
+  const out = {
     width: base.width, height: base.height, blocks: base.blocks, keep: base.keep,
     rendered: rendered ? { mediaType: rendered.mediaType, base64: rendered.base64 } : null,
   };
+  if (Number.isInteger(base.raw.missed) && base.raw.missed > 0) out.missed = base.raw.missed;   // render-v6：只收正整數
+  return out;
 }
 
 // 讀文字框快取：讀不到或內容不合格都當作沒有快取。回 { width, height, blocks, keep }（withRaw 時多 raw＝原始 data）或 null。
@@ -521,7 +524,8 @@ async function runImageJob(entry, ctx) {
     // 各階段耗時（0.14.4 修訂 5）：下載、排隊（等 claude 名額）、claude、render（沒做的階段是 0）
     const tm = value.timing || {};
     const stages = `downloadMs=${downloadMs} queueMs=${tm.queueMs || 0} claudeMs=${tm.claudeMs || 0} renderMs=${tm.renderMs || 0} `;
-    const part = value.result.partial ? 'partial=true ' : '';
+    const missed = value.result.missed > 0 ? value.result.missed : 0;
+    const part = value.result.partial || missed ? `partial=true ${missed ? `missed=${missed} ` : ''}` : '';
     log.info(`[imt-lite] ${ts()} 圖片翻譯 ${line('ok', `cached=${value.cached} durationMs=${Date.now() - t0} retried=${value.retried} ${stages}${part}`)}`);
     settleEntry(state.jobs, entry, true, value);
   } catch (err) {
@@ -637,7 +641,8 @@ function startShared(ctx) {
       timing.renderMs = Date.now() - start;
       const stats = Object.entries(out.stats || {}).filter(([k]) => k !== 'blocks').map(([k, v]) => ` ${k}=${v}`).join('');
       log.info(`[imt-lite] ${ts()} 譯圖 ${rline('ok')} outBytes=${Math.floor((out.base64.length * 3) / 4)}${stats}`);
-      return { mediaType: out.mediaType, base64: out.base64 };
+      const missed = out.stats && Number.isInteger(out.stats.missed) && out.stats.missed > 0 ? out.stats.missed : 0;
+      return { rendered: { mediaType: out.mediaType, base64: out.base64 }, missed };
     } catch (err) {
       const pub = publicError(rec.ctl.signal.aborted ? stopped() : err, log);
       if (pub.code !== 'CANCELLED' && pub.code !== 'SHUTTING_DOWN') {
@@ -670,8 +675,10 @@ function startShared(ctx) {
     }
     if (rec.ctl.signal.aborted) throw stopped();
     // 只有譯文塊才需要畫；全是同文塊（或空的）＝沒有要翻的字
-    const rendered = blocks.length ? await renderStep(blocks, keep, { start, claudeRan, retried }) : null;
-    const result = { width, height, blocks, keep, rendered };
+    const step = blocks.length ? await renderStep(blocks, keep, { start, claudeRan, retried }) : null;
+    const result = { width, height, blocks, keep, rendered: step ? step.rendered : null };
+    // render-v6：renderer 判定有塊沒畫上去（missed）——和 Claude 那層的 partial 分開：重試結果一樣，譯圖快取照寫並記住
+    if (step && step.missed > 0) result.missed = step.missed;
     buffer = null;
     if (partial) {
       result.partial = true;   // 部分結果不寫譯圖快取

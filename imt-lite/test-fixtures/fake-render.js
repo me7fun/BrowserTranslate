@@ -10,6 +10,7 @@
 //   wrong-size：回一張 1x1 的 PNG（寬高不符）
 //   leak：stderr 印出請求裡的譯文、stdout 回失敗（測試 log 不外漏）
 // FAKE_RENDER_LOG：每次請求追加一行 { blocks, keep（請求有帶才記）, targetLang, width, height, mediaType, imageBytes }。
+// FAKE_RENDER_STATS：ok 模式下併進 stats 的 JSON 物件（測試 stats 白名單用）。
 const fs = require('node:fs');
 
 const mode = process.env.FAKE_RENDER_MODE || 'ok';
@@ -54,5 +55,5 @@ function handle(line) {
     return;
   }
   if (mode === 'wrong-size') { out({ ok: true, mediaType: 'image/png', base64: ONE_PX_PNG, width: req.width, height: req.height, stats: {} }); return; }
-  out({ ok: true, mediaType: req.mediaType, base64: req.imageBase64, width: req.width, height: req.height, stats: { blocks: (req.blocks || []).length } });
+  out({ ok: true, mediaType: req.mediaType, base64: req.imageBase64, width: req.width, height: req.height, stats: { blocks: (req.blocks || []).length, ...JSON.parse(process.env.FAKE_RENDER_STATS || '{}') } });
 }

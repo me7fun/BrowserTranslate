@@ -84,7 +84,7 @@ function fakeClaude({ hold = false, data, error } = {}) {
 // 譯圖產生器替身：成功回固定的 PNG base64（RENDERED_B64）；hold 時等 open()；error 時丟出；unavailable 時 available()=false。
 // 會照 signal 中止（丟 CANCELLED，同真的呼叫器）。
 const RENDERED_B64 = Buffer.from('QZRENDERED-image-bytes').toString('base64');
-function fakeRenderer({ hold = false, error, unavailable = false } = {}) {
+function fakeRenderer({ hold = false, error, unavailable = false, stats = {} } = {}) {
   const calls = [];
   let opened = !hold;
   const waiting = [];
@@ -97,7 +97,7 @@ function fakeRenderer({ hold = false, error, unavailable = false } = {}) {
         if (opts.signal.aborted) { onAbort(); return; }
         opts.signal.addEventListener('abort', onAbort, { once: true });
       }
-      const go = () => (error ? reject(error) : resolve({ mediaType: 'image/png', base64: RENDERED_B64, stats: { blocks: opts.blocks.length, solid: 1 } }));
+      const go = () => (error ? reject(error) : resolve({ mediaType: 'image/png', base64: RENDERED_B64, stats: { blocks: opts.blocks.length, solid: 1, ...stats } }));
       if (opened) setImmediate(go); else waiting.push(go);
     }),
   };
@@ -841,6 +841,23 @@ test('0.14.4 超過 200 塊：先篩有效塊再取前 200（之後的當純保�
   assert.equal(again.cached, false);
   assert.equal(claude.calls.length, 2, 'partial 不寫文字框快取');
   assert.equal(renderer.calls.length, 2, 'partial 不寫譯圖快取');
+});
+
+test('render-v6 空框回報：renderer 回 missed > 0（有塊被當成空框跳過）→ 回應標 partial；兩種快取照寫（重試結果一樣），從譯圖快取拿也標 partial；log 記 missed', async () => {
+  const { deps, claude, renderer, logs } = makeDeps({ claude: fakeClaude({ data: { blocks: [cBlk(0), cBlk(1)] } }), renderer: fakeRenderer({ stats: { skipped: 1, missed: 1 } }) });
+  const out = await translateImage(body(URL_A, NEW_SCRIPT), deps).promise;
+  assert.equal(out.result.partial, true);
+  assert.equal('missed' in out.result, false, '回應不帶 missed 欄位');
+  assert.ok(logs.some((l) => /圖片翻譯 task=image .*partial=true missed=1 /.test(l)), logs.join('\n'));
+  const again = await translateImage(body('https://other.example/same.png', NEW_SCRIPT), deps).promise;
+  assert.equal(again.cached, true);
+  assert.equal(again.result.partial, true, '從譯圖快取拿也標 partial');
+  assert.deepEqual([claude.calls.length, renderer.calls.length], [1, 1], '文字框與譯圖快取都有寫');
+  // 舊腳本（沒宣告 maxBlocks）也一樣標 partial
+  assert.equal((await translateImage(body(), deps).promise).result.partial, true);
+  // 對照：missed 是 0 → 不標
+  const ok = makeDeps({ claude: fakeClaude({ data: { blocks: [cBlk(0)] } }), renderer: fakeRenderer({ stats: { skipped: 1, missed: 0 } }) });
+  assert.equal((await translateImage(body(URL_A, NEW_SCRIPT), ok.deps).promise).result.partial, undefined);
 });
 
 test('0.14.4 合法空結果直接接受（不重試、照常寫快取）；原始回覆非空但全部無效 → 驗證失敗才重試，重試成功照常寫快取；log 記 retried 與各階段耗時', async () => {

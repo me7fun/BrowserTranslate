@@ -210,6 +210,12 @@ test('不外漏：renderer 在 stderr 印出譯文 → 錯誤物件與 log 都�
   assert.ok(!logs.join('\n').includes('QZDST'));
 });
 
+test('render-v6：renderer 回的 missed（空框跳過）、aligned（搬動的框）、alignCapped 留在 stats；其他不認得的鍵照舊丟掉', async () => {
+  const { r } = fake({ FAKE_RENDER_STATS: JSON.stringify({ missed: 1, aligned: 3, alignCapped: 0, skipped: 2, bogus: 5, missedX: 1 }) });
+  const out = await r.render(req());
+  assert.deepEqual(out.stats, { blocks: 1, skipped: 2, aligned: 3, alignCapped: 0, missed: 1 });
+});
+
 test('預設 renderer：每次呼叫才解析直譯器路徑；setRendererForTests 可換掉、傳 null 還原', async () => {
   const fakeR = { available: () => true, render: async () => ({ mediaType: 'image/png', base64: 'AA==', stats: {} }) };
   ir.setRendererForTests(fakeR);
@@ -387,6 +393,15 @@ test('真 renderer（實機 #3）：原文＝譯文（全形／半形、¥／￥
   const after = decodeRgbaPng(decode(out));
   assert.equal(sameRegion(before, after, PRICE), null, '價格那塊原樣保留');
   assert.equal(sameRegion(before, after, EMPTY), null, '空白處沒有多寫字');
+});
+
+test('真 renderer（render-v6 空框回報）：同實機 #3 的兩塊（原文＝譯文、框放在空白處）→ 兩塊都跳過，只有空框那塊記成 missed（原文＝譯文是刻意保留，不算）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const out = await real().render(req({ blocks: [
+    { box: [420, 388, 752, 440], dir: 'h', src: '税込 1,980円', dst: '税込１，９８０円' },
+    { box: [100, 250, 300, 280], dir: 'h', src: '通販限定', dst: '網購限定' },
+  ] }));
+  assert.equal(out.stats.skipped, 2, JSON.stringify(out.stats));
+  assert.equal(out.stats.missed, 1, JSON.stringify(out.stats));
 });
 
 test('真 renderer（實機 #1）：很小、比寬還高的「橫排」塊（照片上斜放的 open!）→ 跳過；原文一行的小框 → 寧可縮到 9px 也維持一行，不擠成兩行的直排碎字', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
@@ -1252,6 +1267,44 @@ test('真 renderer（render-v6 既有夾具：直書欄橫切成三段）：搬�
     }
   }
   assert.deepEqual(r.cuts, [0, 0, 0], `搬動後框緣還切過行：${JSON.stringify(r)}`);
+});
+
+// 空框不保護：render-box-drift.png 上半第 3 行（字形 [26,98,443,117]，下方到 y 247 都是白底）。正常的框剛好包住它；
+// 正下方另一個框大半在空白、上緣蓋到這一行字的下緣 2 列（框裡墨水不到 3%）→ 空框跳過。繞過對齊（直接跑規劃、排字、繪製），
+// 製造「對齊不了的空框」
+const LINE3 = [26, 98, 443, 117];
+const paintDirect = (name, blocks) => rendererPy([
+  "raw = open(a['file'], 'rb').read()",
+  "W, H = Image.open(a['file']).size",
+  'fmt, rgb, alpha = R.open_image(raw, W, H)',
+  "stats = {'partial': 0, 'vertical': 0, 'expanded': 0, 'truncated': 0}",
+  "plans = R.plan_blocks(rgb, alpha, a['blocks'], W, H)",
+  "R.layout_blocks(rgb, plans, 'zh-TW', W, H, stats)",
+  'out, out_a = R.paint(rgb, alpha, plans, W, H)',
+  "Image.fromarray(out).save(a['out'])",
+  "print(json.dumps({'skip': [bool(p['skip']) for p in plans], 'empty': [bool(p.get('empty')) for p in plans]}))",
+], { file: path.join(__dirname, 'fixtures', name), blocks, out: path.join(root, `direct-${name}`) });
+
+test('真 renderer（render-v6 空框不保護）：正常那塊下方緊貼一個空框（上緣蓋到正常那行字的下緣）→ 正常那行的原文全部擦掉（空框的範圍不擋、也不把原文補回來）；空框的範圍不寫字', { skip: !HAS_VENV && '本機沒有 venv' }, () => {
+  const blocks = [hb([25, 97, 444, 118], '「CLEAN Pro 300＜CP-3X＞」を抽選でお届け、', '抽獎'), hb([25, 116, 444, 150], 'お届けします', '送達')];
+  const r = paintDirect('render-box-drift.png', blocks);
+  assert.deepEqual(r.skip, [false, true], JSON.stringify(r));
+  const before = decodeRgbaPng(FIX('render-box-drift.png'), { rgbOk: true });
+  const after = decodeRgbaPng(fs.readFileSync(path.join(root, 'direct-render-box-drift.png')), { rgbOk: true });
+  // 譯文「抽獎」畫在框的中間（約 x 215–255）：兩側的原文要擦乾淨
+  const left = darkIn(after, [LINE3[0], LINE3[1], 180, LINE3[3]]);
+  const right = darkIn(after, [290, LINE3[1], LINE3[2], LINE3[3]]);
+  assert.deepEqual([left, right], [0, 0], `正常那行還留原文（左 ${left}、右 ${right}）`);
+  assert.equal(sameRegion(before, after, [25, 122, 444, 150]), null, '空框的範圍被寫了字');
+});
+
+test('真 renderer（render-v6 空框回報，D2＝b）：譯文一個字都畫不出（所有字型都沒有）→ 保留原文、也記成 missed；部分缺字照常畫、不算', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const BOX = [60, 692, 396, 728];
+  const RARE = '\u{2A6D6}';
+  const none = await real().render(req({ blocks: [{ box: BOX, dir: 'h', src: 'お問い合わせはこちら', dst: RARE + RARE }] }));
+  assert.deepEqual([none.stats.skipped, none.stats.missed], [1, 1], JSON.stringify(none.stats));
+  const part = await real().render(req({ blocks: [{ box: BOX, dir: 'h', src: 'お問い合わせはこちら', dst: `王${RARE}明` }] }));
+  assert.equal(part.stats.missed, 0, JSON.stringify(part.stats));
 });
 
 test('真 renderer（render-v6 掃描量上限）：合法但最壞的輸入（3000×4000 白底幾行字＋200 個幾乎滿版、互相重疊的翻譯塊＋400 個滿版保護框）→ align_boxes 在時限內結束、超過預算的塊不量；一般圖不受上限影響', { skip: !HAS_VENV && '本機沒有 venv' }, () => {

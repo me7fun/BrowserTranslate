@@ -1688,7 +1688,11 @@ def plan_blocks(rgb, alpha, blocks, W, H):
         # 框裡幾乎沒有字（框放錯地方）：沒有東西可擦，寫上去只會在空白處多一段重複的譯文
         empty = not clear and float((d > TEXT_DIFF).mean()) < 0.03
         p['keep'] = bool(b.get('keep'))   # 純保護框：一律不動
-        p['skip'] = p['keep'] or rotated_tiny(b) or empty or (same_text(b) and p['bands'] <= n_src) or bool(p.get('outlined'))
+        deliberate = p['keep'] or rotated_tiny(b) or (same_text(b) and p['bands'] <= n_src) or bool(p.get('outlined'))
+        p['skip'] = deliberate or empty
+        # render-v6：空框跳過（框對齊之後仍落在空白處——模型給的位置是錯的）不是刻意保留原文：記成 missed（伺服器回 partial），
+        # 它的範圍也不保護（框是錯的；保護它會擋住別塊擦自己的原文、甚至把別塊的原文補回來）
+        p['empty'] = bool(empty) and not deliberate
 
     _rule_mask[0] = None
     if any(p['rules'] for p in plans):
@@ -1712,12 +1716,12 @@ def plan_blocks(rgb, alpha, blocks, W, H):
             # （例如標誌字上下緊貼的小字），那幾邊縮回到別塊的框之前：別塊照常擦自己的原文、寫自己的譯文
             p['T'] = trim_against(list(p['P']), [q['box'] for q in plans if q is not p and not q['skip']])
             continue
-        if p['skip'] and p['measured'] and p['solid']:
+        if p['skip'] and p['measured'] and p['solid'] and not p['empty']:   # 空框（render-v6）不保護
             box = p['box']
             unit = max(1, (box[3] - box[1]) if p['block']['dir'] == 'h' else (box[2] - box[0]))
             along, across = max(4, int(round(2.5 * unit))), max(3, int(round(0.3 * unit)))
             mg = [along, across, along, across] if p['block']['dir'] == 'h' else [across, along, across, along]
-            others = [q['box'] for q in plans if q is not p] + p['rules']   # 不長進別塊的原框、不沿著框線長
+            others = [q['box'] for q in plans if q is not p and not q['empty']] + p['rules']   # 不長進別塊的原框、不沿著框線長
             E, _, _ = grow_erase(rgb, box, p['bg'], p['fg'], others, W, H, mg, max(3, int(round(0.6 * unit))), box,
                                  strict=across_sides(p['block']['dir']), gap_strict=max(1, int(round(0.12 * unit))))
             p['T'] = clamp_rect([min(box[0], E[0]), min(box[1], E[1]), max(box[2], E[2]), max(box[3], E[3])], W, H)
@@ -1727,7 +1731,7 @@ def plan_blocks(rgb, alpha, blocks, W, H):
         box = p['box']
         T = list(box)
         if p['solid'] and p['measured']:
-            guard = [q['T'] for j, q in enumerate(plans) if j != i] + p['rules']
+            guard = [q['T'] for j, q in enumerate(plans) if j != i and not q['empty']] + p['rules']
             bw, bh = box[2] - box[0], box[3] - box[1]
             b = p['block']
             n_lines = max(1, b.get('src', '').count('\n') + 1)
@@ -1786,7 +1790,7 @@ def plan_blocks(rgb, alpha, blocks, W, H):
             T = [E[0] + 2 if E[0] < P[0] else T[0], E[1] + 2 if E[1] < P[1] else T[1],
                  E[2] - 2 if E[2] > P[2] else T[2], E[3] - 2 if E[3] > P[3] else T[3]]
             T = trim_objects(rgb, clamp_rect(T, W, H), p['bg'], p['fg'], unit, box, b['dir'])
-        T = trim_against(T, [q['T'] for j, q in enumerate(plans) if j != i and q['skip']])
+        T = trim_against(T, [q['T'] for j, q in enumerate(plans) if j != i and q['skip'] and not q['empty']])
         p['T'] = clamp_rect(T, W, H)
     return plans
 
@@ -1877,7 +1881,7 @@ def alignment_of(i, plans, W):
     tol = max(4, 0.01 * W)
     left = right = 0
     for j, q in enumerate(plans):
-        if j == i or q['block']['dir'] != 'h':
+        if j == i or q['block']['dir'] != 'h' or q.get('empty'):   # 空框（框是錯的）不當對齊的參考
             continue
         b = q['box']
         if a[1] < b[3] and b[1] < a[3]:
@@ -1963,11 +1967,12 @@ def layout_blocks(rgb, plans, lang, W, H, stats):
         state = renderability(text, get_font(fpath, MIN_FONT))   # 有意義的替代字（‥→..）也算畫得出來
         if state == 'none':
             p['skip'] = True
+            p['unrenderable'] = True   # render-v6（D2＝b）：模型給了譯文、圖上卻還是原文，算進 missed
             continue
         if state == 'partial':
             stats['partial'] += 1
         p['align'] = alignment_of(i, plans, W)
-        others = [r for j, r in enumerate(occupied) if j != i]
+        others = [r for j, r in enumerate(occupied) if j != i and not plans[j].get('empty')]   # 空框（render-v6）不佔位
 
         # 字級上限：框高（單行 0.85）與原文墨水高度（單行 ×1.2、多行取行距）取小
         n_src = max(1, b.get('src', '').count('\n') + 1)
@@ -2035,7 +2040,7 @@ def paint(rgb, alpha, plans, W, H):
     out_a = alpha.copy() if alpha is not None else None
 
     # ① 花背景：字形遮罩只取框內、膨脹後仍夾在框內，逐塊在附近一小塊做 inpaint（遮罩是全部花背景塊合起來的）
-    text_areas = [(i, p.get('Tf', p['T'])) for i, p in enumerate(plans)]   # 含跳過的塊（原文留著）
+    text_areas = [(i, p.get('Tf', p['T'])) for i, p in enumerate(plans) if not p.get('empty')]   # 含跳過的塊（原文留著）；空框不算
     for i, p in enumerate(plans):
         p['_i'] = i
     skipped = [p for p in plans if p['skip']]
@@ -2129,7 +2134,7 @@ def paint(rgb, alpha, plans, W, H):
     # ④' 跳過的塊（原文＝譯文）：它文字區（含框外 3px）裡的原文筆畫從原圖補回來——Claude 的框常偏一點，
     #     筆畫伸進旁邊那塊的框裡、被旁邊那塊整框填底色時切掉
     for p in skipped:
-        if not p['measured']:
+        if not p['measured'] or p.get('empty'):   # 空框（render-v6）：框是錯的，不補回
             continue
         T = p['T']
         x1, y1, x2, y2 = clamp_rect([min(T[0], p['box'][0] - 3), min(T[1], p['box'][1] - 3), max(T[2], p['box'][2] + 3), max(T[3], p['box'][3] + 3)], W, H)
@@ -2369,7 +2374,7 @@ def render(req):
     fmt, rgb, alpha = open_image(raw, W, H)
     stats = {'blocks': len(blocks), 'solid': 0, 'busy': 0, 'clear': 0, 'inner': 0, 'grown': 0, 'expanded': 0,
              'truncated': 0, 'vertical': 0, 'skipped': 0, 'overlap': 0, 'partial': 0, 'fontFallback': 0,
-             'kept': len(keep), 'rules': 0, 'aligned': 0, 'alignCapped': 0}
+             'kept': len(keep), 'rules': 0, 'aligned': 0, 'alignCapped': 0, 'missed': 0}
     if blocks:
         # render-v6：框整段偏掉時先把橫書框上下對齊到那一行字（只在 render 當下，不寫回文字框快取）
         aligned, dys, capped = align_boxes(rgb, alpha, blocks + keep, W, H)
@@ -2386,6 +2391,8 @@ def render(req):
                 continue
             if p['skip']:
                 stats['skipped'] += 1
+                # 模型給了譯文、圖上卻還是原文、又不是刻意保留的：空框跳過、譯文一個字都畫不出（伺服器回 partial）
+                stats['missed'] += 1 if (p.get('empty') or p.get('unrenderable')) else 0
                 continue
             stats['solid' if p['solid'] else ('clear' if p['clear'] else ('inner' if p['inner'] else 'busy'))] += 1
             stats['grown'] += 1 if p['grown'] else 0
