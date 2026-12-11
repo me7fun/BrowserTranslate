@@ -1108,7 +1108,7 @@ const alignOf = (name, blocks) => rendererPy([
   "W, H = Image.open(a['file']).size",
   'fmt, rgb, alpha = R.open_image(raw, W, H)',
   "out, dys, capped = R.align_boxes(rgb, alpha, a['blocks'], W, H)",
-  "print(json.dumps({'dys': dys, 'capped': capped, 'boxes': [[float(v) for v in b['box']] for b in out]}))",
+  "print(json.dumps({'dys': dys, 'capped': capped, 'boxes': [[float(v) for v in b['box']] for b in out], 'ambiguous': [bool(b.get('ambiguous')) for b in out]}))",
 ], { file: path.join(__dirname, 'fixtures', name), blocks });
 // rect 的列範圍上下各多 4 列裡，有「輸出是深色、而且和原圖不同」（新寫上的字）的像素的列數＝譯文的字高（原文殘字不算）
 const newInkRows = (before, after, rect) => {
@@ -1162,6 +1162,22 @@ test('真 renderer（render-v6 模稜兩可不搬）：只送第二句（模型�
   // 另一個方向根本沒有行（框貼著圖的上緣、上面沒有字）→ 照舊搬
   assert.deepEqual(alignOf(DRIFT_GUARDS, [hb([20, 321, 240, 342])]).dys, [10], '另一個方向比較遠：照舊搬');
   assert.deepEqual(alignOf('render-box-drift.png', [hb([14, 11, 474, 32], DRIFT_TOP[0].src)]).dys, [8], '另一個方向沒有行：照舊搬');
+});
+
+test('真 renderer（render-v6 模稜兩可＝位移一樣遠）：自己的行明顯比較近、只因鄰塊的平滑成本補平差額的不算平手 → 照舊搬；被上一塊占住的候選不算', { skip: !HAS_VENV && '本機沒有 venv' }, () => {
+  assert.deepEqual(alignOf('render-box-drift.png', [hb([30, 378.5, 130, 399.5]), hb([28, 426, 129, 450])]).dys, [-6, 16]);
+  assert.deepEqual(alignOf(DRIFT_GUARDS, [hb([20, 201, 220, 222]), hb([20, 274, 240, 295]), hb([20, 325, 240, 346])]).dys, [6, -15, 6]);
+  assert.deepEqual(alignOf('render-box-drift.png', [hb([28, 408, 525, 431], DRIFT_PANEL[3].src), DRIFT_TWO(427)]).dys, [0, 18], '①剛好、②往上那一行被①占住：照舊 +18');
+});
+
+test('真 renderer（render-v6 模稜兩可＝沒翻）：框夾在兩行正中間（框高 20／22／26／32，框裡墨水不一定少於 3%）→ 不擦不寫、算進 missed；①②兩行一個像素都不變', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  for (const h of [20, 22, 26, 32]) {
+    const top = 437 - h / 2;
+    const block = { ...DRIFT_TWO(427), box: [28, top, 349, top + h] };
+    const { out, before, after } = await renderFixture('render-box-drift.png', [block]);
+    assert.deepEqual([out.stats.missed, out.stats.skipped], [1, 1], `框高 ${h}：${JSON.stringify(out.stats)}`);
+    assert.equal(sameRegion(before, after, [20, 400, 540, 470]), null, `框高 ${h}：①②被改了`);
+  }
 });
 
 // render-drift-guards.png（600×490，白底）(8)：兩行「整体検査の一行目です／二行目です」（字形 [21,410,219,429]、[21,438,219,457]）
@@ -1246,8 +1262,8 @@ test('真 renderer（render-v6 既有夾具鎖）：既有測試用到的框（�
   ];
   const moved = [];
   for (const [name, blocks] of sets) {
-    const { dys } = alignOf(name, blocks);
-    dys.forEach((d, i) => { if (d) moved.push(`${name} ${JSON.stringify(blocks[i].box)} dy=${d}`); });
+    const { dys, ambiguous } = alignOf(name, blocks);
+    dys.forEach((d, i) => { if (d || ambiguous[i]) moved.push(`${name} ${JSON.stringify(blocks[i].box)} dy=${d}${ambiguous[i] ? ' ambiguous' : ''}`); });
   }
   assert.deepEqual(moved, []);
 });

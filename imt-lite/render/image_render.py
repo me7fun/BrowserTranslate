@@ -1383,8 +1383,9 @@ def keep_block(k):
 # 安全方向：寧可不搬。該搬不搬＝退回 render-v5 的行為（少翻一句、字小、殘字——看得出來，而且空框會提示「有些沒翻」）；
 # 不該搬卻搬了＝一行原文被擦掉換成別行的譯文、真正那一行留原文（內容看錯）。所以只有「框緣明確切過字、框裡完整的行
 # 比該有的少、搬過去剛好包住、不切任何字」才搬；看不出明確的行（花背景、照片、漸層、色塊、框線、密排、注音）一律不動；
-# 往上、往下搬一樣好（方向相反的兩個合法候選同分）時也不動——模稜兩可就不搬（框夾在兩行中間、上一行又沒有框時，
-# 搬錯會把別行的原文換掉；不搬則照空框跳過、回報 missed）。
+# 往上、往下搬一樣遠（方向相反的兩個合法候選位移一樣大）時也不動——模稜兩可就不搬，而且這塊當成沒翻（不擦不寫、不保護、
+# 算進 missed，伺服器回 partial）：框夾在兩行中間、上一行又沒有框時，搬錯會把別行的原文換掉，照原框畫則兩行都擦壞。
+# 已知不處理（危險方向）：兩塊都夾在兩行正中間、整組往上與整組往下總成本相同時，逐塊檢查抓不到，仍可能整組搬錯一行。
 # 已知不處理（危險方向）：框偏超過半個行距、偏向的那一行沒有框而且字寬相近時，可能搬到那一行；整組框都偏到彼此的行上
 # （整組錯一行）時，順序限制仍成立，可能整組一起搬錯。
 # 已知不處理（安全方向）：偏移 < max(2px, 0.15 行高) 或 > 1.25 行的不搬；框整個落在行距空白裡不搬（照空框跳過）；
@@ -1397,10 +1398,10 @@ ALIGN_LINE_MAX = 1.5        # 比 1.5 行高還高的段不是一行（大數字
 ALIGN_SOLID_FILL = 0.65     # 段內墨水過六成五＝實心色塊（徽章、色條、按鈕），不是字（同 _grow_scan 的 0.65；粗體小標 0.5～0.6）
 ALIGN_PLAIN_MIN = 0.5       # 窗裡至少一半是底色＝單純底色（字的墨水佔一行面積三到五成，加上行距一定過半）
 ALIGN_MIN_FILL = 0.5        # 換到的那一組行，在框寬範圍裡的字至少橫跨框寬一半（框寬是照它那一行字量的）
-ALIGN_STAY_COST = 1.5       # 「切字卻不動」的成本：比任何合法搬動（≤ ALIGN_MAX_SHIFT 行）貴，能搬就搬
+ALIGN_STAY_COST = 1.5       # 「切字卻不動」的成本：比這一塊自己任何合法搬動的位移成本（≤ ALIGN_MAX_SHIFT 行）貴；加上和鄰塊的
+                            # 平滑項後不保證一定搬（鄰塊往反方向搬很多時，不動可能比較便宜）
 ALIGN_SMOOTH = 0.5          # 上下相鄰兩塊的位移每差一行高加 0.5：同一區域的框偏得差不多（只在接近同分時起作用）
 ALIGN_KEEP_SINGLE_MAX = 1.6  # 沒有原文的保護框，高度不到 1.6 個參考行高才看得出是單行（單行約 1.0～1.3 行高、兩行至少 2）
-ALIGN_TIE_EPS = 1e-6        # 兩個候選「成本相同」的容差：只容許浮點誤差（模稜兩可就不搬，見 align_boxes）
 ALIGN_AREA_BUDGET = 4.0     # 對齊最多掃「4 倍圖面積」的像素，之後的塊不量（框可以互相重疊，塊數再多掃描量也有上限）
 ALIGN_NEAR = 36             # 接近底色（同 plan_blocks 的 near）
 ALIGN_BG_SAMPLES = 60000    # 估窗的底色最多取這麼多點（一般的窗每隔一列一欄就不到這個數；只有接近滿版的大窗會取得更疏）
@@ -1526,7 +1527,8 @@ def _sign(v):
 def align_boxes(rgb, alpha, blocks, W, H):
     """在 plan_blocks 之前把橫書框上下對齊到真正那一行字（安全方向與已知不處理見上面的區段說明）。
     回 (新的塊清單, 每塊的 dy, 因掃描量預算沒量的塊數)。沒移動的塊原樣傳回同一個 dict；移動的塊換成新 dict、
-    box 換成整數框（plan_blocks 的 floor／ceil 後只改 y）。
+    box 換成整數框（plan_blocks 的 floor／ceil 後只改 y）；因模稜兩可而不搬的塊（保護框除外）換成帶 ambiguous=True 的新 dict、
+    框不變（plan_blocks 當成沒翻）。
     做法：每塊找窗裡的行（measure_lines）→ 只有「框緣切過字、框裡完整的行比該有的少」的塊有候選位移 →
     上下鏈（每塊連到正上方最近、左右重疊過窄者一半的塊）上動態規劃求總成本最小的一組位移
     （硬限制：上下順序不變、上一塊的下緣不比原本更深入下一塊）→ 最後每一對塊都檢查相交面積沒變大、
@@ -1626,26 +1628,18 @@ def align_boxes(rgb, alpha, blocks, W, H):
         best = min(table[r], key=lambda row: key(row[1], row[0]))
         assign(r, best[0], r)
 
-    # 模稜兩可就不搬：在鏈上其他塊的位移都已定的前提下，若另有一個「方向相反」的合法候選（過得了和上一塊、下一塊的硬限制）
-    # 而且成本相同 → 這塊不搬。例如模型漏了上一行的框、這塊的框正好夾在兩行中間：往上搬會把沒有框的上一行原文擦掉、
-    # 換成這一句的譯文（內容看錯），不搬則照空框跳過、提示「有些沒翻」。被上一塊占住而排除的候選不算（user-cache 的 ②）
-    def local_cost(i, dy, cost):
-        p = parent.get(i)
-        v = cost + (ALIGN_SMOOTH * abs(dy - dys[p]) / max(1.0, units[i]) if p is not None else 0.0)
-        return v + sum(ALIGN_SMOOTH * abs(dys[c] - dy) / max(1.0, units[c]) for c in children[i])
-
+    # 模稜兩可就不搬：在鏈上其他塊的位移都已定的前提下，若另有一個「方向相反」、過得了和上一塊與下一塊硬限制的候選，
+    # 而且兩者的位移一樣遠（|dy| 相同；只比這一塊自己搬多遠，不含平滑項——鄰塊的位移不能把明顯較近的那一行抵銷成平手）
+    # → 這塊不搬，而且當成沒翻（plan_blocks 照空框跳過那條路：不擦不寫、不保護、算進 missed）：框緣切過兩行、分不出是哪一行，
+    # 照它畫一定是壞的。例如模型漏了上一行的框、這塊的框正好夾在兩行中間。候選 dy 是四捨五入成整數後才比的，真實距離差不到
+    # 1px 也算平手（安全方向）。被上一塊占住而排除的候選不算（user-cache 的 ② 照舊搬）
     def feasible(i, dy):
         p = parent.get(i)
         return (p is None or ok(p, dys[p], i, dy)) and all(ok(i, dy, c, dys[c]) for c in children[i])
     ambiguous = []
     for i in order:
-        if not dys[i]:
-            continue
-        mine = local_cost(i, dys[i], next(c for d, c in cands[i] if d == dys[i]))
-        for d, c in cands[i]:
-            if d and _sign(d) != _sign(dys[i]) and feasible(i, d) and abs(local_cost(i, d, c) - mine) <= ALIGN_TIE_EPS:
-                ambiguous.append(i)
-                break
+        if dys[i] and any(d == -dys[i] and feasible(i, d) for d, _ in cands[i]):
+            ambiguous.append(i)
     for i in ambiguous:
         dys[i] = 0   # 和鄰塊的限制若因此不成立，下面的最後檢查會把整棵樹退回
 
@@ -1671,12 +1665,15 @@ def align_boxes(rgb, alpha, blocks, W, H):
             if tree.get(k) in bad:
                 dys[k] = 0
     out = []
+    marked = set(i for i in ambiguous if not blocks[i].get('keep'))   # 保護框本來就不擦不寫，不用標
     for i, b in enumerate(blocks):
         if dys[i]:
             nb = dict(b)
             x1, y1, x2, y2 = boxes[i]
             nb['box'] = [x1, y1 + dys[i], x2, y2 + dys[i]]
             out.append(nb)
+        elif i in marked:
+            out.append(dict(b, ambiguous=True))   # 框不動、只帶標記（plan_blocks 當成沒翻）
         else:
             out.append(b)
     return out, dys, capped
@@ -1792,6 +1789,8 @@ def plan_blocks(rgb, alpha, blocks, W, H):
         n_src = max(1, b.get('src', '').count('\n') + 1)
         # 框裡幾乎沒有字（框放錯地方）：沒有東西可擦，寫上去只會在空白處多一段重複的譯文
         empty = not clear and float((d > TEXT_DIFF).mean()) < 0.03
+        # render-v6：align_boxes 判定模稜兩可（框夾在兩行正中間、分不出是哪一行）的塊照它畫一定是壞的：和空框走同一條路
+        empty = empty or bool(b.get('ambiguous'))
         p['keep'] = bool(b.get('keep'))   # 純保護框：一律不動
         deliberate = p['keep'] or rotated_tiny(b) or (same_text(b) and p['bands'] <= n_src) or bool(p.get('outlined'))
         p['skip'] = deliberate or empty
