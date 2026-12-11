@@ -182,8 +182,9 @@ function defaultConfig() {
       // 設定檔沒有這個鍵（升級前的設定檔）→ 補成開；值不合 → 退到保守值（關，CONSERVATIVE_KEYS）。
       // 會話開始時讀一次（腳本也要宣告支援才會啟用；舊腳本不送 interim 就不會收到暫定），下次開啟直播字幕生效
       interim: true,
-      // 字幕字級（%，50–200；100＝原本的大小）：腳本拿它縮放譯文，原文小字與暫定列照比例跟著縮放（plans/imt-lite-live-caption-ux.md）。
-      // 設定檔沒有這個鍵 → 補 100；值不合 → 退回預設 100（外觀類，不在 CONSERVATIVE_KEYS）。腳本開字幕時讀一次，下次開啟生效
+      // 字幕字級（%，50–200；100＝原本的大小；plans/imt-lite-live-caption-ux.md）。新版腳本不再使用（A132，plans/yakuru-live-sub-style.md：
+      // 直播字幕外觀改跟 subtitles.translation／source），設定頁也不再顯示；保留給舊腳本相容（舊腳本照讀它縮放譯文、原文與暫定列），
+      // 預設與驗證都不動，帶這個鍵的舊設定檔照樣通過。設定檔沒有這個鍵 → 補 100；值不合 → 退回預設 100（外觀類，不在 CONSERVATIVE_KEYS）
       fontPercent: 100,
     },
     // 本機 PLaMo（所有選它的功能共用同一個 llama-server）：size＝PLAMO_SIZES 其中之一，決定載入哪個模型檔

@@ -1583,13 +1583,13 @@
               </div>
               <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-live-lines" min="1" max="4" step="1" inputmode="numeric" aria-labelledby="lbl-live-lines"></div>
             </div>
-            <!-- 字級（live.fontPercent，50–200，預設 100）：伺服器回應沒有數字的 live.fontPercent（舊伺服器）時整列藏起來；renderLiveFont() 決定 -->
-            <div class="imt-row" id="row-live-font" hidden>
+            <!-- 字幕外觀（A132）：字級、字色、底色和「影片字幕」分頁共用（subtitles.translation／source），這裡只有說明與連結；
+                 伺服器的 live.fontPercent 只為舊腳本相容保留，設定頁不再顯示 -->
+            <div class="imt-row" id="row-live-style">
               <div class="imt-row-text">
-                <div class="imt-row-title" id="lbl-live-font" data-i18n="live.fontTitle"></div>
-                <div class="imt-row-desc" data-i18n="live.fontDesc"></div>
+                <div class="imt-row-title" data-i18n="live.styleTitle"></div>
+                <div class="imt-row-desc"><span data-i18n="live.styleDesc"></span> <a href="#subtitles" id="live-to-subtitles" data-i18n="live.styleLink"></a></div>
               </div>
-              <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-live-font" min="50" max="200" step="10" inputmode="numeric" aria-labelledby="lbl-live-font"></div>
             </div>
             <!-- 顯示原文：0.14.1 起跟「基本設定」的閱讀方式（general.displayMode），這裡只有說明、沒有開關（live.bilingual 只為相容保留） -->
             <div class="imt-row" id="row-live-bilingual">
@@ -2290,7 +2290,7 @@
       "sub.thinkingTitle": "翻譯字幕前讓模型先思考",
       "sub.thinkingDesc": "開（預設）：照 Claude 的預設，翻譯前通常會先想一下。關：不思考，每一段會快一些，人名與語氣的一致性可能變差。兩種各有自己的快取。切換後請重新整理影片頁面，整集才會用同一種設定。",
       "sub.styleTitle": "字幕外觀",
-      "sub.styleDesc": "預覽會跟著下面的設定即時變化；數字改完按 Enter 或點別的地方就會儲存。",
+      "sub.styleDesc": "預覽會跟著下面的設定即時變化；數字改完按 Enter 或點別的地方就會儲存。這裡的外觀也套用到直播字幕。",
       "sub.previewAria": "字幕外觀預覽",
       "sub.previewSource": "この旅が終わるまで、ずっとそばにいるよ。",
       "sub.groupTr": "譯文",
@@ -2761,9 +2761,10 @@
       "live.modelTitle": "翻譯模型",
       "live.modelDesc": "翻譯辨識出來的文字用哪個模型。Opus、Sonnet、Haiku 是 Claude：譯得最好，俚語、梗也懂，但每句約要 1 秒、會用到 Claude 額度；直播建議用最快的 Haiku。PLaMo 3（本機）用這台電腦顯示卡跑的本機翻譯模型：每句不到 0.1 秒、不用 Claude 額度，但直播用語和俚語可能翻錯，第一次開啟要多等幾秒載入。選了 PLaMo 3（本機）之後，本機模型會一直載入在顯示卡；要等所有功能都不再選它、進行中的字幕也結束，才會自動釋放。模型大小、目前狀態與「立即釋放」在「模型」分頁。和「模型」分頁的「直播字幕」是同一個設定，下次開始直播字幕時生效。",
       "live.linesTitle": "最多顯示幾句",
-      "live.linesDesc": "畫面上最多保留幾句（1 到 4）。雙語對照時每句有原文小字和譯文兩行，長句會換行；下方的暫定字幕另佔一行。字幕太高可以減少句數、調小字級、改成「僅顯示譯文」、關掉暫定字幕，或把字幕拖到影片外。",
-      "live.fontTitle": "字級（%）",
-      "live.fontDesc": "100 為標準大小（50 到 200）。原文小字和下方的暫定字幕會照比例一起放大縮小；播放器很小時有最小字級，調小可能看不出差別。改了之後下次開啟直播字幕時生效。",
+      "live.linesDesc": "畫面上最多保留幾句（1 到 4）。雙語對照時每句有原文小字和譯文兩行，長句會換行；下方的暫定字幕另佔一行。字幕太高可以減少句數、調小字級（「影片字幕」分頁）、改成「僅顯示譯文」、關掉暫定字幕，或把字幕拖到影片外。",
+      "live.styleTitle": "字幕外觀",
+      "live.styleDesc": "字幕的字級、字色和底色跟「影片字幕」分頁共用（譯文、原文小字各一組；下方的暫定字幕比譯文小一點）。改了之後下次開啟直播字幕時生效。",
+      "live.styleLink": "到「影片字幕」調整",
       "live.bilingualTitle": "顯示原文",
       "live.bilingualDesc": "依「基本設定」的「閱讀方式」：選「雙語對照」時每句譯文上方用小字顯示辨識出的原文，選「僅顯示譯文」時只顯示譯文。改了之後下次開啟直播字幕時生效。",
       "live.shortcutTitle": "快捷鍵",
@@ -3253,7 +3254,7 @@
       "sub.thinkingTitle": "Let the model think before translating subtitles",
       "sub.thinkingDesc": "On (default): leaves it to Claude's default, which usually means a moment of thought before translating. Off: no thinking, so each segment comes back a bit faster, but names and tone may be less consistent. Each mode keeps its own cache. After changing this, reload the video page so the whole episode uses the same setting.",
       "sub.styleTitle": "Subtitle appearance",
-      "sub.styleDesc": "The preview updates as you edit. Numbers save when you press Enter or click elsewhere.",
+      "sub.styleDesc": "The preview updates as you edit. Numbers save when you press Enter or click elsewhere. These settings also apply to live captions.",
       "sub.previewAria": "Subtitle appearance preview",
       "sub.previewSource": "この旅が終わるまで、ずっとそばにいるよ。",
       "sub.groupTr": "Translation",
@@ -3724,9 +3725,10 @@
       "live.modelTitle": "Translation model",
       "live.modelDesc": "Which model translates the recognized speech. Opus, Sonnet and Haiku are Claude: the best translations (it gets slang and memes), but about a second per sentence and it uses your Claude quota; for live streams the fastest, Haiku, is recommended. PLaMo 3 (local) is a translation model that runs on this computer's graphics card: under 0.1 seconds per sentence and no Claude quota, but stream slang may come out wrong, and the first start takes a few extra seconds to load. Once PLaMo 3 (local) is selected, the local model stays loaded in graphics memory; it is freed automatically only after no feature uses it anymore and any running captions have ended. The model size, current status and \"Free now\" are on the Models page. Same setting as \"Live captions\" on the Models page; takes effect the next time live captions start.",
       "live.linesTitle": "Maximum sentences shown",
-      "live.linesDesc": "How many sentences stay on screen at most (1 to 4). With both languages shown, each sentence takes two lines (the smaller original and the translation), and long sentences wrap; the provisional caption below takes one more line. If the captions take up too much room, show fewer sentences, make the text smaller, switch to \"Translation only\", turn off provisional captions, or drag the captions outside the video.",
-      "live.fontTitle": "Font size (%)",
-      "live.fontDesc": "100 is the standard size (50 to 200). The smaller original text and the provisional caption below scale along with it; a very small player has a minimum size, so making it smaller may show no difference. Changes take effect the next time you turn on live captions.",
+      "live.linesDesc": "How many sentences stay on screen at most (1 to 4). With both languages shown, each sentence takes two lines (the smaller original and the translation), and long sentences wrap; the provisional caption below takes one more line. If the captions take up too much room, show fewer sentences, make the text smaller (on the Video subtitles page), switch to \"Translation only\", turn off provisional captions, or drag the captions outside the video.",
+      "live.styleTitle": "Caption appearance",
+      "live.styleDesc": "Font size, text color and background are shared with the Video subtitles page (one set for the translation, one for the smaller original; the provisional caption below is a little smaller than the translation). Changes take effect the next time you turn on live captions.",
+      "live.styleLink": "Adjust in Video subtitles",
       "live.bilingualTitle": "Show original",
       "live.bilingualDesc": "Follows Reading mode in General: with Bilingual, the recognized original appears in small text above each translation; with Translation only, only the translation is shown. Changes apply the next time you turn on live captions.",
       "live.shortcutTitle": "Shortcut",
@@ -4216,7 +4218,7 @@
       "sub.thinkingTitle": "字幕を翻訳する前にモデルに考えさせる",
       "sub.thinkingDesc": "オン（既定）：Claude の既定の動作のままで、通常は翻訳の前に少し考えます。オフ：考えずに翻訳するので区間ごとに少し速くなりますが、人名や口調の一貫性が落ちることがあります。オンとオフでキャッシュは別々です。切り替えたあとは動画ページを再読み込みしてください。1 話全体が同じ設定になります。",
       "sub.styleTitle": "字幕の外観",
-      "sub.styleDesc": "プレビューは設定に合わせてすぐ変わります。数値は Enter を押すか、ほかの場所をクリックすると保存されます。",
+      "sub.styleDesc": "プレビューは設定に合わせてすぐ変わります。数値は Enter を押すか、ほかの場所をクリックすると保存されます。ここでの外観はライブ字幕にも適用されます。",
       "sub.previewAria": "字幕の外観のプレビュー",
       "sub.previewSource": "この旅が終わるまで、ずっとそばにいるよ。",
       "sub.groupTr": "訳文",
@@ -4687,9 +4689,10 @@
       "live.modelTitle": "翻訳モデル",
       "live.modelDesc": "認識した文字をどのモデルで翻訳するかです。Opus・Sonnet・Haiku は Claude です。いちばん上手に訳します（スラングやネタも通じます）が、1 文に約 1 秒かかり、Claude の利用枠を使います。ライブ配信ではいちばん速い Haiku がおすすめです。PLaMo 3（ローカル）はこのパソコンのグラフィックカードで動くローカル翻訳モデルです。1 文 0.1 秒未満で Claude の利用枠を使いませんが、配信用語やスラングを誤訳することがあります。初回は読み込みに数秒余分にかかります。PLaMo 3（ローカル）を選ぶと、ローカルモデルはグラフィックメモリに読み込まれたままになり、どの機能でも選ばれなくなって進行中の字幕も終わってから自動で解放されます。モデルのサイズ、現在の状態、「今すぐ解放」は「モデル」ページにあります。「モデル」ページの「ライブ字幕」と同じ設定です。次にライブ字幕を始めたときから有効です。",
       "live.linesTitle": "表示する文の数（最大）",
-      "live.linesDesc": "画面に残す文の最大数（1～4）。対訳表示では 1 文が原文の小さい文字と訳文の 2 行になり、長い文は折り返します。下の暫定字幕はさらに 1 行使います。字幕が高すぎるときは、文の数を減らす、文字を小さくする、「訳文のみ表示」にする、暫定字幕をオフにする、字幕を動画の外へドラッグする、のいずれかで調整できます。",
-      "live.fontTitle": "文字サイズ（%）",
-      "live.fontDesc": "100 が標準のサイズです（50～200）。原文の小さい文字と下の暫定字幕も同じ割合で大きさが変わります。プレーヤーがとても小さいときは最小の文字サイズがあるため、小さくしても変わらないことがあります。変更は次にライブ字幕をオンにしたときから有効です。",
+      "live.linesDesc": "画面に残す文の最大数（1～4）。対訳表示では 1 文が原文の小さい文字と訳文の 2 行になり、長い文は折り返します。下の暫定字幕はさらに 1 行使います。字幕が高すぎるときは、文の数を減らす、文字を小さくする（「動画字幕」ページ）、「訳文のみ表示」にする、暫定字幕をオフにする、字幕を動画の外へドラッグする、のいずれかで調整できます。",
+      "live.styleTitle": "字幕の外観",
+      "live.styleDesc": "字幕の文字サイズ・文字色・背景は「動画字幕」ページと共通です（訳文と原文の小さい文字でそれぞれ 1 組。下の暫定字幕は訳文より少し小さく表示します）。変更は次にライブ字幕をオンにしたときから有効です。",
+      "live.styleLink": "「動画字幕」で調整する",
       "live.bilingualTitle": "原文を表示",
       "live.bilingualDesc": "「基本設定」の「表示方法」に従います。「対訳表示」では各訳文の上に認識した原文を小さく表示し、「訳文のみ表示」では訳文だけを表示します。変更は次にライブ字幕をオンにしたときに反映されます。",
       "live.shortcutTitle": "ショートカット",
@@ -5137,8 +5140,6 @@
   var LIVE_NUMBER_FIELDS = [
     { id: 'in-live-lines', section: 'live', min: 1, max: 4, get: function (s) { return lv(s).displayLines; }, patch: function (n) { return { live: { displayLines: n } }; } }
   ];
-  // 字級（live.fontPercent，範圍＝config.js 的驗證 50–200）：不放進 LIVE_NUMBER_FIELDS——舊伺服器沒有這個鍵，整列藏起來、不碰欄位（renderLiveFont）
-  var LIVE_FONT_FIELD = { id: 'in-live-font', section: 'live', min: 50, max: 200, get: function (s) { return lv(s).fontPercent; }, patch: function (n) { return { live: { fontPercent: n } }; } };
   // 快捷鍵選項＝config.js 的 LIVE_SHORTCUTS；Whisper 的大小＝WHISPER_MODELS（模型名三種語言相同；語音辨識合併下拉的前幾個選項）
   var LIVE_SHORTCUT_OPTIONS = [
     { value: 'Alt+L', label: 'Alt+L' },
@@ -6604,7 +6605,6 @@
   LIVE_SWITCHES.forEach(bindSwitch);
   bindSwitch(LIVE_INTERIM_SWITCH);
   LIVE_NUMBER_FIELDS.forEach(bindNumber);
-  bindNumber(LIVE_FONT_FIELD);
   // 翻譯模型：和「模型」分頁的直播下拉同一套對映（選 PLaMo＝live.engine 'plamo'；選 Claude 模型＝models.live＋live.engine 'claude'）；
   // 存檔後兩邊都由伺服器值重畫
   var ddLiveModel = createDropdown({
@@ -6765,13 +6765,6 @@
     $('row-live-interim').hidden = !has;
     if (has) setSwitch($('sw-live-interim'), lv(s).interim === true);
   }
-  // 字級那一列：伺服器回應沒有數字的 live.fontPercent（舊伺服器、沒有 live）→ 整列藏起來、不碰欄位；有 → 顯示並畫上目前的值
-  function renderLiveFont() {
-    var s = state.settings;
-    var has = liveAvailable(s) && typeof lv(s).fontPercent === 'number';
-    $('row-live-font').hidden = !has;
-    if (has) syncNumber($(LIVE_FONT_FIELD.id), LIVE_FONT_FIELD.get(s));
-  }
   // 依伺服器有沒有 settings.live 決定側欄項目與分頁能不能出現（舊伺服器：藏起來、不碰欄位）；
   // 正在看這頁卻沒了 → 回基本設定。存檔後與初次載入時跟在 renderImage() 後面呼叫
   function renderLive() {
@@ -6784,7 +6777,6 @@
     renderLiveFast(); // 釋放秒數的列（舊伺服器藏起來）
     renderLiveAsr(); // 語音辨識合併下拉（Whisper 各大小／Haas）
     renderLiveInterim(); // 暫定字幕的列（舊伺服器藏起來）
-    renderLiveFont(); // 字級的列（舊伺服器藏起來）
     renderClaudeMarks(); // 「需要 Claude Code」的標示（直播看 live.engine；存檔後與初次載入都經過這裡）
     if (!on) return;
     LIVE_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });

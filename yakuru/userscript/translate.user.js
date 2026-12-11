@@ -5101,8 +5101,8 @@ const LIVE_STOP_PATH = '/translate/live/stop';
 const LIVE_SHORTCUTS = Object.freeze(['Alt+L', 'Alt+Shift+L', 'off']);   // 與 config.js 相同
 const LIVE_RATE = 16000;
 // 原文要不要顯示看全域「閱讀方式」（general.displayMode）；伺服器的 live.bilingual 只為相容保留、腳本不讀
-// fontPercent：語音字幕的字級百分比（設定頁直播分頁；50–200，與 config.js 相同）。譯文照它、原文小字與暫定列照比例跟著縮放
-const DEFAULT_LIVE = Object.freeze({ enabled: true, displayLines: 3, shortcut: 'Alt+L', fontPercent: 100 });
+// 語音字幕的外觀（字級、字色、底色）和影片字幕共用 subtitles.translation／source（A132）；伺服器的 live.fontPercent 只為舊腳本相容保留、這裡不讀
+const DEFAULT_LIVE = Object.freeze({ enabled: true, displayLines: 3, shortcut: 'Alt+L' });
 const TWITCH_RESERVED_RE = /^(?:directory|videos|settings|subscriptions|inventory|drops|wallet|search|downloads|jobs|turbo|moderator|popout|friends|messages|payments|prime|store|p)$/i;
 const LIVE_ERROR_KEYS = Object.freeze({
   WHISPER_PYTHON_NOT_FOUND: 'livePython', WHISPER_DEPS_MISSING: 'livePython', WHISPER_MODEL_MISSING: 'livePython', WHISPER_LOAD_FAILED: 'liveLoadFail', ISOLATION_CHECK_FAILED: 'isolationFailed',
@@ -5189,14 +5189,15 @@ function liveBlockOf(settings) {
   const x = isObj(settings) && isObj(settings.live) ? settings.live : null;
   const D = DEFAULT_LIVE;
   return x && { enabled: boolOr(x.enabled, D.enabled), displayLines: intIn(x.displayLines, 1, 4, D.displayLines),
-    shortcut: LIVE_SHORTCUTS.indexOf(x.shortcut) !== -1 ? x.shortcut : D.shortcut,
-    fontPercent: intIn(x.fontPercent, 50, 200, D.fontPercent) };   // 舊伺服器沒有這個鍵＝100（和以前一樣大）
+    shortcut: LIVE_SHORTCUTS.indexOf(x.shortcut) !== -1 ? x.shortcut : D.shortcut };
 }
 
 function liveSettingsView(settings) {
   const b = settingsView(settings);
   const blk = liveBlockOf(settings);
-  return { known: !!blk, targetLang: b.targetLang, uiLang: b.uiLang, displayMode: b.displayMode, disabledSites: b.disabledSites, ...(blk || DEFAULT_LIVE) };
+  // translation／source＝影片字幕分頁的外觀（settingsView 已逐欄驗證；伺服器沒有 subtitles 時是預設值＝原本的直播外觀）
+  return { known: !!blk, targetLang: b.targetLang, uiLang: b.uiLang, displayMode: b.displayMode, disabledSites: b.disabledSites,
+    translation: b.translation, source: b.source, ...(blk || DEFAULT_LIVE) };
 }
 
 function liveCacheView(raw) {
@@ -5454,8 +5455,7 @@ function liveTailFit(text, emBudget) {
 
 // 暫定那一列的樣式（只放在直播字幕層的 <style>，不動 Prime Video 共用的 LAYER_CSS）：半透明、斜體、固定一列
 const LIVE_INTERIM_CSS = '.cue.interim{opacity:.78;}.cue.interim .line{white-space:nowrap;overflow:hidden;}.cue.interim .line>span{font-style:italic;}';
-const LIVE_INTERIM_FONT_PCT = 90;   // 暫定字級（譯文大小的 90%：比定稿小一點，也和定稿區分）
-const LIVE_SOURCE_FONT_PCT = 80;    // 原文小字（譯文大小的 80%，同影片字幕原文的預設）；兩者都再乘設定頁的 live.fontPercent
+const LIVE_INTERIM_FONT_PCT = 90;   // 暫定字級＝影片字幕譯文字級的 90%（比定稿小一點，也和定稿區分）
 
 // 頻道標籤文字 → Whisper 語言代碼（plans/imt-lite-live-lang.md 步驟 1）：認不出的忽略、去重、最多 3 個
 const LIVE_TAG_LANGS = { zh: /^(?:中文|chinese|華語|华语|國語|国语|普通話|普通话|漢語|汉语|(?:繁體|繁体|簡體|简体)中文|中文\((?:繁體|繁体|簡體|简体)\))$/,
@@ -10024,13 +10024,15 @@ function startLive(diag, loaderHost) {
     if (!hostEl || !hostEl.isConnected || hostVideo !== x.video || hostMode !== modeOf(x.video)) mount(x.video);
     else place(x.video);
     const w = finiteOr(hostEl.getBoundingClientRect().width, 0);
-    const fs = finiteOr(view.fontPercent, DEFAULT_LIVE.fontPercent) / 100;   // 設定頁的字級：三種行一起照比例縮放
-    const line = (cue, text, tag, pct, color) => {
+    // 外觀照影片字幕分頁（subtitles.translation／source）：字級、字色、底色透明度
+    const tr = isObj(view.translation) ? view.translation : DEFAULT_TRANSLATION_STYLE;
+    const so = isObj(view.source) ? view.source : DEFAULT_SOURCE_STYLE;
+    const line = (cue, text, tag, pct, st) => {
       const d = mk('div', 'line', cue);
       if (tag) d.setAttribute('lang', tag);
       const s = mk('span', '', d);
       s.textContent = text;
-      for (const [k, v] of [['font-size', `${Math.max(14, subtitleFontPx(w, pct))}px`], ['font-family', fontFamilyFor(tag)], ['color', color], ['background', bgColorOf(60)]]) s.style.setProperty(k, v);
+      for (const [k, v] of [['font-size', `${Math.max(14, subtitleFontPx(w, pct))}px`], ['font-family', fontFamilyFor(tag)], ['color', st.color], ['background', bgColorOf(st.bgOpacity)]]) s.style.setProperty(k, v);
     };
     stackEl.textContent = '';
     // 一般影片照影片時間顯示（ALIGN）：字幕庫裡 start ≤ 現在 < end＋2 秒的句子；其他（直播、一般影片第一次聽的跟播）照到達顯示
@@ -10041,8 +10043,8 @@ function startLive(diag, loaderHost) {
     for (const l of lines) {
       const cue = mk('div', 'cue', stackEl);
       // 原文小字照「閱讀方式」：僅顯示譯文不畫；譯文還沒回來的句子本來就不在 lines 裡（liveLinesAfter 只收有譯文的）
-      if (view.displayMode !== 'translation' && l.src) line(cue, l.src, langTagFor(l.lang), LIVE_SOURCE_FONT_PCT * fs, DEFAULT_SOURCE_STYLE.color);
-      line(cue, l.dst, langTagFor(view.targetLang), 100 * fs, DEFAULT_TRANSLATION_STYLE.color);
+      if (view.displayMode !== 'translation' && l.src) line(cue, l.src, langTagFor(l.lang), so.fontPercent, so);
+      line(cue, l.dst, langTagFor(view.targetLang), tr.fontPercent, tr);
     }
     // 暫定字幕：定稿下方另一列（不算進顯示行數、不擠掉定稿；沒有暫定時不佔高度）。固定一列：有暫定譯文用譯文、沒有用原文
     // （Claude 引擎、翻譯中、已是目標語言；「僅顯示譯文」也照樣顯示原文），太長只留結尾
@@ -10050,9 +10052,9 @@ function startLive(diag, loaderHost) {
     const it = !adOn && vodInterimOk(x) ? x.ist && x.ist.it : null;
     if (it) {
       const cue = mk('div', 'cue interim', stackEl);
-      const px = Math.max(14, subtitleFontPx(w, LIVE_INTERIM_FONT_PCT * fs));
-      line(cue, liveTailFit(it.dst || it.src, (w * 0.92) / px - 1), langTagFor(it.dst ? view.targetLang : it.lang), LIVE_INTERIM_FONT_PCT * fs,
-        it.dst ? DEFAULT_TRANSLATION_STYLE.color : DEFAULT_SOURCE_STYLE.color);
+      const ipct = (tr.fontPercent * LIVE_INTERIM_FONT_PCT) / 100;
+      const px = Math.max(14, subtitleFontPx(w, ipct));
+      line(cue, liveTailFit(it.dst || it.src, (w * 0.92) / px - 1), langTagFor(it.dst ? view.targetLang : it.lang), ipct, it.dst ? tr : so);
     }
     stackEl.className = lines.length || it ? 'stack on' : 'stack';
     subDrag.apply('render');   // 內容換了框的大小就變：重新量、重新夾限（拖曳中用拖曳的位置）
