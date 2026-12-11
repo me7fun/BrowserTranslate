@@ -1347,7 +1347,9 @@ def plan_blocks(rgb, alpha, blocks, W, H):
     # 沿文字方向最多 2.5 個字、垂直方向 0.3 行）。這塊範圍別塊不擦、擦到的也會補回
     for p in plans:
         if p.get('outlined'):
-            p['T'] = list(p['P'])   # 描邊的標誌字（類 4）：比照 logo_like，整個外擴框當成跳過的塊保護起來
+            # 描邊的標誌字（類 4）：比照 logo_like，整個外擴框當成跳過的塊保護起來——但大框的外擴框常伸進旁邊別塊的框
+            # （例如標誌字上下緊貼的小字），那幾邊縮回到別塊的框之前：別塊照常擦自己的原文、寫自己的譯文
+            p['T'] = trim_against(list(p['P']), [q['box'] for q in plans if q is not p and not q['skip']])
             continue
         if p['skip'] and p['measured'] and p['solid']:
             box = p['box']
@@ -1773,6 +1775,11 @@ def paint(rgb, alpha, plans, W, H):
         px = rgb[y1:y2, x1:x2].astype(np.float32)
         glyph, _ = classify(px.reshape(-1, 3), p['bg'], p['fg'])
         m = cv2.dilate(glyph.reshape(px.shape[:2]).astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1) > 0
+        if p.get('outlined'):
+            # 描邊的標誌字（A120 類 4）：不補回到別塊自己的框裡（框互相蓋到幾 px 時，別塊的原文照常擦掉、不被補回來）
+            for q in plans:
+                bx = q['box']
+                m[max(0, bx[1] - y1):max(0, bx[3] - y1), max(0, bx[0] - x1):max(0, bx[2] - x1)] = False
         out[y1:y2, x1:x2][m] = rgb[y1:y2, x1:x2][m]
         if out_a is not None:
             out_a[y1:y2, x1:x2][m] = alpha[y1:y2, x1:x2][m]

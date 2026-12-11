@@ -119,6 +119,7 @@ LOGO_LINES = (('まるとく', (40, 110, 230), 46, 16, 12), ('セール', WHITE,
 LOGO_STROKE = 8            # 黑描邊粗細（1x px；描邊要粗到框裡大半不是粉紅底，現行 renderer 才會走進徽章分支）
 LOGO_SHADOW = 3            # 黑陰影往右下偏移（1x px）
 PILL_TEXT = '詳しくはこちら'
+NOTE_TEXT, NOTE_TOP = '※画像はイメージです', 117   # 標誌字正下方緊貼的一行小字（框在標誌字的外擴框裡）
 
 
 def outlined():
@@ -131,6 +132,7 @@ def outlined():
         # 先畫陰影（描邊字整個往右下偏移），再畫描邊＋內層
         text_at(d, left + LOGO_SHADOW, top + LOGO_SHADOW, s, f, BLACK, stroke_width=LOGO_STROKE * S, stroke_fill=BLACK)
         text_at(d, left, top, s, f, inner, stroke_width=LOGO_STROKE * S, stroke_fill=BLACK)
+    text_at(d, 24, NOTE_TOP, NOTE_TEXT, font(500, 12), BLACK)
     # 對照組：黑色圓角膠囊配白字（真的徽章，膠囊外是同樣的粉紅底）
     fp = font(700, 14)
     tw, th = text_size(PILL_TEXT, fp)
@@ -139,7 +141,8 @@ def outlined():
     d.rounded_rectangle([cap[0] * S, cap[1] * S, cap[2] * S - 1, cap[3] * S - 1], radius=(cap[3] - cap[1]) * S // 2, fill=BLACK)
     tb = text_at(d, tx, ty, PILL_TEXT, fp, WHITE)
     im = im.reduce(S)
-    info['logo'] = ink_bbox(im, (0, 0, W, 150), BLACK, 120)
+    info['logo'] = ink_bbox(im, (0, 0, W, NOTE_TOP - 1), BLACK, 120)
+    info['note'] = ink_bbox(im, (0, NOTE_TOP - 1, W, NOTE_TOP + 20), BLACK, 300)
     info['pill'] = list(cap)
     info['pill_text'] = ink_bbox(im, (int(tb[0]), int(tb[1]), int(tb[2]) + 1, int(tb[3]) + 1), WHITE, 300)
     return im, info

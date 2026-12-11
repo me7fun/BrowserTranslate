@@ -896,6 +896,24 @@ test('真 renderer（A120 類 4）：帶黑描邊與陰影的大標誌字 → �
   assert.ok(changedIn(before, after, PILL) > 20, '膠囊裡換成譯文');
 });
 
+// 標誌字正下方緊貼（1px）一行黑色小字「※画像はイメージです」（字形 x 26–142、y 117–127）：它的框在標誌字的外擴框裡、
+// 上緣幾列也在標誌字框外 3px 的補回範圍裡。框的第一列（y=116）是標誌字陰影的反鋸齒邊，不是小字，只看 y 117 以下
+const NOTE_BOX = [25, 116, 144, 129];
+const NOTE_INK_TOP = 117;
+
+test('真 renderer（A120 類 4）：描邊標誌字整塊保留時，外擴框伸進旁邊別塊的框（正下方緊貼的小字）→ 那塊照常擦掉原文、換成譯文（不被標誌字的保護範圍補回原文）；標誌字本身不變', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, before, after } = await renderFixture('render-outlined.png', [
+    { box: LOGO_BOX, dir: 'h', src: 'まるとく\nセール', dst: '超值\n特賣' },
+    { box: NOTE_BOX, dir: 'h', src: '※画像はイメージです', dst: '示意圖' },
+  ]);
+  assert.equal(out.stats.skipped, 1, JSON.stringify(out.stats));
+  assert.equal(sameRegion(before, after, LOGO_BOX), null, '標誌字被改了');
+  const edge = Math.round(0.2 * (NOTE_BOX[2] - NOTE_BOX[0]));
+  const left = darkIn(after, [NOTE_BOX[0], NOTE_INK_TOP, NOTE_BOX[0] + edge, NOTE_BOX[3]]);
+  const right = darkIn(after, [NOTE_BOX[2] - edge, NOTE_INK_TOP, NOTE_BOX[2], NOTE_BOX[3]]);
+  assert.deepEqual([left, right], [0, 0], `小字那塊的左右兩端還有原文（左 ${left}、右 ${right}）`);
+});
+
 // 透明底徽章（render-alpha-badge.png，200×80，RGBA）：完全透明的畫布（透明像素底下的 RGB 左半黑、右半白）上一個
 // 不透明的紅色圓角膠囊 [56,30,144,50] 配白字（字形 [61,32,139,48]），框貼著字。
 const ALPHA_PILL = [56, 30, 144, 50];
