@@ -713,12 +713,14 @@ function makeAudio() {
   return audio;
 }
 
-function makeEnv({ href = 'https://www.twitch.tv/somechan', gmStore = {}, page = {} } = {}) {
+// host：給了就當覆蓋版由 __IMT_LOADER__ 進入（外殼給的 host，例如記下 notifyPlayerOpen 的替身）；沒給＝內建版（bootLoader）
+function makeEnv({ href = 'https://www.twitch.tv/somechan', gmStore = {}, page = {}, host } = {}) {
   const dom = makeDom();
   const clock = makeClock();
   const audio = makeAudio();
   const logs = [];
   const requests = [];
+  const updates = [];
   const menu = [];
   const u = new URL(href);
   const loc = { href, origin: u.origin, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
@@ -755,16 +757,18 @@ function makeEnv({ href = 'https://www.twitch.tv/somechan', gmStore = {}, page =
     GM_registerMenuCommand: (label, fn) => { menu.push({ label, fn }); },
     GM_xmlhttpRequest: (opts) => {
       const rec = { opts, method: opts.method, path: new URL(opts.url).pathname, aborted: false, replied: false, body: opts.data ? JSON.parse(opts.data) : undefined };
+      // 0.15.50：載入器查新版的請求另外記（同 userscript-webpage-browser 的假環境），不混進字幕的請求
+      if (rec.path === '/userscript/latest') { updates.push(rec); return { abort: () => { rec.aborted = true; } }; }
       requests.push(rec);
       return { abort: () => { rec.aborted = true; if (opts.onabort) opts.onabort({}); } };
     },
   };
   vm.createContext(ctx);
   const run = vm.runInContext(`(function (${GM_PARAMS.join(', ')}) {\n${SOURCE}\n})`, ctx, { filename: 'translate.user.js' });
-  run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, undefined);
+  run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, host);
   const diags = () => logs.filter((a) => a[0] === '[imt-lite:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]), raw: a[3] }));
   const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
-  return { ctx, win, dom, clock, audio, logs, diags, by, requests, menu, gmStore, loc, tw, yt };
+  return { ctx, win, dom, clock, audio, logs, diags, by, requests, updates, menu, gmStore, loc, tw, yt };
 }
 
 function reply(rec, status, json) {
@@ -1462,6 +1466,52 @@ test('播放器換了 <video>／音軌結束：舊的清乾淨（關 AudioContex
   assert.equal(toastText(env), us.MESSAGES.en.liveFailed);
 });
 
+test('0.15.50 使用者開字幕時通知外殼查新版：按鍵、選單「關→開」各呼叫 notifyPlayerOpen 一次；關字幕、換 <video> 自動重抓不呼叫；內建版送一筆 /userscript/latest；舊外殼沒有 notifyPlayerOpen 也照常開', async () => {
+  const calls = [];
+  const host = { isOverride: true, bootOk() {}, onRuntimeTeardown() {}, notifyPlayerOpen: () => calls.push('notify') };
+  const env = makeEnv({ gmStore: paired(), host });
+  await settle(env);
+  assert.deepEqual(calls, [], '閒置不通知');
+  await turnOn(env);
+  assert.deepEqual(calls, ['notify'], '按鍵開：通知一次');
+  reply(last(env, POLL), 200, pollReply('ready', 4));
+  await settle(env);
+  // 換 <video>：自動重抓（rebind）不是使用者動作
+  const old = env.tw;
+  const nv = newVideo(env.dom);
+  old.player.removeChild(old.video);
+  old.player.appendChild(nv.video);
+  env.clock.runTimers();
+  reply(last(env, POLL), 200, pollReply('ready', 4));
+  await settle(env);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['rebind'], '前提：走了自動重抓');
+  assert.deepEqual(calls, ['notify'], '自動重抓不通知');
+  // 關字幕：不通知
+  key(env);
+  await settle(env);
+  assert.ok(env.by('live-toggle').some((d) => d.to === 'off'), '前提：關掉了');
+  assert.deepEqual(calls, ['notify'], '關字幕不通知');
+  // 選單再開：通知
+  env.menu.find((m) => m.label === us.MESSAGES.en.liveTitle).fn();
+  assert.deepEqual(calls, ['notify', 'notify'], '選單開：通知一次');
+
+  // 內建版（外殼就是這一份）：開字幕時查一次新版（外殼自己節流）
+  const builtin = makeEnv({ gmStore: paired() });
+  await settle(builtin);
+  assert.equal(builtin.updates.length, 0, '閒置不查');
+  await turnOn(builtin);
+  assert.equal(builtin.updates.length, 1, '開字幕時查一次新版');
+  assert.equal(builtin.updates[0].method, 'GET');
+
+  // 舊外殼（host 沒有 notifyPlayerOpen）：照常開、不出錯
+  const oldShell = makeEnv({ gmStore: paired(), host: { isOverride: true, bootOk() {}, onRuntimeTeardown() {} } });
+  const st = await turnOn(oldShell);
+  assert.ok(st, '照常送 /start');
+  assert.deepEqual(oldShell.by('live-error'), []);
+});
+
 test('同網址直播結束（影片 ended 或 duration 變成有限）：下一次取件就停止、送 /stop、提示、不自動重開', async () => {
   for (const end of [(v) => { v.ended = true; }, (v) => { v.duration = 7200; }]) {
     const env = makeEnv({ gmStore: paired() });
@@ -1598,7 +1648,7 @@ test('靜態：startLive 在圖片翻譯段之前；一個 closed shadow root；
   assert.match(sel.slice(sel.indexOf('function blockedReason'), sel.indexOf('function focusInEditable')), /id === LIVE_HOST_ID/);
   assert.match(sel.slice(sel.indexOf('function skipForContext'), sel.indexOf('function hiddenEl')), /id === LIVE_HOST_ID/);
   const sb = SOURCE.slice(SOURCE.indexOf('function startBrowser'), SOURCE.indexOf('function registerMenu'));
-  assert.match(sb, /live = startLive\(diag\);/);
+  assert.match(sb, /live = startLive\(diag, host\);/);
   assert.match(sb, /startWebpage\(diag, host, live\)/);
   assert.match(SOURCE, /live: liveBlockOf\(settings\),/);
 });

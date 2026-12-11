@@ -6795,7 +6795,7 @@ function startBrowser(loaderHost) {
   if (!settingsPage && (location.protocol === 'https:' || location.protocol === 'http:')) {
     // 直播字幕只在 twitch.tv 與 www.youtube.com 啟動（其他網站回 null）；懸浮球小面板與選單照它多一列
     try {
-      live = startLive(diag);
+      live = startLive(diag, host);
     } catch (e) {
       live = null;
       diag('live-error', { where: 'start', message: errMsg(e) });
@@ -9208,7 +9208,7 @@ const YT_NAV_EVENT = 'yt-navigate-finish';
 // 一般影片要聽的 video 事件（真機：拖曳只發 seeking → waiting → seeked → canplay → playing，沒有 pause／emptied；跳轉以連續性檢查為主、事件為輔）
 const VOD_EVENTS = Object.freeze(['pause', 'ended', 'emptied', 'seeking', 'seeked', 'playing', 'ratechange', 'timeupdate']);
 
-function startLive(diag) {
+function startLive(diag, loaderHost) {
   const yt = location.hostname === 'www.youtube.com';
   if (!yt && !/(?:^|\.)twitch\.tv$/.test(location.hostname)) return null;
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
@@ -10069,9 +10069,14 @@ function startLive(diag) {
     return undefined;
   }
 
+  // 使用者親手開關（快捷鍵、選單、懸浮球面板）都走這裡；自動恢復、廣告結束、重抓 <video> 直接呼叫 start、不經過這裡
   function toggle(trigger, sc) {
     autos = 0;
-    if (!run && !on) return start(trigger, sc);
+    if (!run && !on) {
+      // 載入器：使用者打開字幕了，順便查新版（外層自己節流；框架裡不查）。只開字幕的人（YouTube、Twitch）以前一直不會查
+      callHost(loaderHost, 'notifyPlayerOpen');
+      return start(trigger, sc);
+    }
     diag('live-toggle', { to: 'off', trigger });
     return off('user');
   }
