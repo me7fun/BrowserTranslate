@@ -2663,6 +2663,19 @@ function layerRect(videoBox, containerBox, videoW, videoH) {
   };
 }
 
+// 控制列顯示時字幕下緣至少要抬到多高（距畫面底的像素）：進度條把手上緣＋24px，沒有把手抬 30%，最多 80%；控制列沒顯示回 0
+function controlsLiftPx(o) {
+  const p = isObj(o) ? o : {};
+  if (!p.controlsVisible) return 0;
+  const ph = Math.max(0, finiteOr(p.pictureH, 0));
+  const handleY = finiteOr(p.handleTopY, NaN);
+  const bottomY = finiteOr(p.pictureBottomY, NaN);
+  const lift = Number.isFinite(handleY) && Number.isFinite(bottomY)
+    ? bottomY - handleY + CONTROLS_GAP_PX
+    : ph * CONTROLS_FALLBACK_RATIO;
+  return Math.min(lift, ph * STACK_MAX_RATIO);
+}
+
 // 字幕下緣距畫面底的像素：控制列顯示時與「抬到進度條上方」取較大者（沒有把手時抬 30%）
 function stackBottomPx(o) {
   const p = isObj(o) ? o : {};
@@ -2670,12 +2683,113 @@ function stackBottomPx(o) {
   const pct = Math.min(Math.max(finiteOr(p.bottomPercent, 10), 0), 100);
   const base = (ph * pct) / 100;
   if (!p.controlsVisible) return base;
-  const handleY = finiteOr(p.handleTopY, NaN);
-  const bottomY = finiteOr(p.pictureBottomY, NaN);
-  const lift = Number.isFinite(handleY) && Number.isFinite(bottomY)
-    ? bottomY - handleY + CONTROLS_GAP_PX
-    : ph * CONTROLS_FALLBACK_RATIO;
-  return Math.max(base, Math.min(lift, ph * STACK_MAX_RATIO));
+  return Math.max(base, controlsLiftPx(p));
+}
+
+// ---- 字幕位置可拖曳（plans/imt-lite-subtitle-drag.md；修訂 1 的 R3：比例一律相對「可停留範圍」）----
+// 座標都以字幕層為準：cx＝字幕區塊水平中心距字幕層左緣、bottom＝字幕區塊底邊距字幕層底緣（像素）。
+// 可停留範圍 area 也用字幕層座標表示（直播＝字幕層本身；Prime Video＝播放器容器，含黑邊，可以比字幕層大）。
+const SUB_POS_STORE_KEY = 'subPos';     // GM 儲存：{"v":1,"sites":{"live|主機":{"x":0.5,"b":0.31,"at":毫秒}}}
+const SUB_POS_SCHEMA = 1;
+const SUB_POS_MAX = 20;                 // 最多記 20 個網站，超過丟 at 最舊的（支援的主機不到 10 個，只是「不會無限長大」的保險）
+const SUB_POS_EDGE_PX = 4;              // 字幕框整個留在可停留範圍內、離邊至少 4px（不允許露一部分：直播字幕層會切掉超出的部分）
+const SUB_POS_SCALE = 10000;            // 比例取到小數 4 位：萬分之一的播放器大小在 4K 全螢幕也不到 1px
+const LIVE_SAFE_BOTTOM_PX = 56;         // 直播字幕框底邊低於離字幕層底這麼多，就可能蓋到 YouTube／Twitch 的控制列或進度條（暫定，真機量）
+const SUB_POS_KEY_RE = /^(?:live|pv)\|[a-z0-9.-]{1,253}$/;
+
+// 儲存鍵：live｜pv＋主機名稱（小寫）；不合格式回 ''
+function subPosKeyOf(kind, hostname) {
+  if (kind !== 'live' && kind !== 'pv') return '';
+  const key = `${kind}|${typeof hostname === 'string' ? hostname.toLowerCase() : ''}`;
+  return SUB_POS_KEY_RE.test(key) ? key : '';
+}
+
+// 一筆位置：x ∈ [0, 1]、b ∈ [-1, 1]，都要是有限數字；不合格回 null
+function subPosOf(e) {
+  if (!isObj(e)) return null;
+  const ok = (v, lo) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= 1;
+  return ok(e.x, 0) && ok(e.b, -1) ? { x: e.x, b: e.b } : null;
+}
+
+// 整份的 sites（版本不對、壞掉回 null＝全部預設）
+function subPosSites(raw) {
+  const o = storedObjectOf(raw);
+  return o && o.v === SUB_POS_SCHEMA && isObj(o.sites) ? o.sites : null;
+}
+
+function readSubPos(raw, key) {
+  const sites = subPosSites(raw);
+  if (!sites || typeof key !== 'string' || !SUB_POS_KEY_RE.test(key) || !hasOwnKey(sites, key)) return null;
+  return subPosOf(sites[key]);
+}
+
+// 寫一筆（pos 是 null＝刪掉）並回新的 JSON；壞掉的舊筆數順手丟掉，超過上限丟 at 最舊的
+function writeSubPos(raw, key, pos, now) {
+  const sites = subPosSites(raw) || {};
+  const out = Object.create(null);
+  for (const k of Object.keys(sites)) {
+    const p = SUB_POS_KEY_RE.test(k) ? subPosOf(sites[k]) : null;
+    if (p) out[k] = { x: p.x, b: p.b, at: finiteOr(sites[k].at, 0) };
+  }
+  if (typeof key === 'string' && SUB_POS_KEY_RE.test(key)) {
+    const p = pos === null ? null : subPosOf(pos);
+    if (pos === null) delete out[key];
+    else if (p) out[key] = { x: p.x, b: p.b, at: finiteOr(now, 0) };
+  }
+  const keys = Object.keys(out);
+  if (keys.length > SUB_POS_MAX) {
+    keys.sort((a, b) => out[a].at - out[b].at);
+    for (const k of keys.slice(0, keys.length - SUB_POS_MAX)) delete out[k];
+  }
+  return JSON.stringify({ v: SUB_POS_SCHEMA, sites: out });
+}
+
+// 字幕層大小與可停留範圍（沒給 area＝整個字幕層）；量不到（不是正數）回 null
+function subPosFrame(o) {
+  const p = isObj(o) ? o : {};
+  const W = finiteOr(p.W, NaN);
+  const H = finiteOr(p.H, NaN);
+  if (!(W > 0 && H > 0)) return null;
+  const a = isObj(p.area) ? p.area : { left: 0, top: 0, right: W, bottom: H };
+  const area = { left: finiteOr(a.left, NaN), top: finiteOr(a.top, NaN), right: finiteOr(a.right, NaN), bottom: finiteOr(a.bottom, NaN) };
+  const aw = area.right - area.left;
+  const ah = area.bottom - area.top;
+  return aw > 0 && ah > 0 ? { W, H, area, aw, ah } : null;
+}
+
+// 夾限：字幕框整個留在可停留範圍內、離邊 4px；底邊另有下限 minBottom（距字幕層底；沒給＝沒有）。
+// 框比範圍寬 → 水平正中；框比範圍高 → 用底邊下限。量不到回 null
+function subPosClamp(o) {
+  const f = subPosFrame(o);
+  if (!f) return null;
+  const { H, area } = f;
+  const m = SUB_POS_EDGE_PX;
+  const bw = Math.max(0, finiteOr(o.boxW, 0));
+  const bh = Math.max(0, finiteOr(o.boxH, 0));
+  const mid = (area.left + area.right) / 2;
+  const xlo = area.left + bw / 2 + m;
+  const xhi = area.right - bw / 2 - m;
+  const cx = xlo > xhi ? mid : Math.min(Math.max(finiteOr(o.cx, mid), xlo), xhi);
+  const blo = Math.max(finiteOr(o.minBottom, -Infinity), H - area.bottom + m);
+  const bhi = H - area.top - bh - m;
+  const bottom = bhi < blo ? blo : Math.min(Math.max(finiteOr(o.bottom, blo), blo), bhi);
+  return { cx, bottom };
+}
+
+// 像素 → 要存的比例（相對可停留範圍；小數 4 位、夾在 0–1）；量不到回 null
+function subPosRatio(cx, bottom, o) {
+  const f = subPosFrame(o);
+  if (!f || !Number.isFinite(cx) || !Number.isFinite(bottom)) return null;
+  const r = (v) => Math.min(Math.max(Math.round(v * SUB_POS_SCALE) / SUB_POS_SCALE, 0), 1);
+  return { x: r((cx - f.area.left) / f.aw), b: r((bottom - (f.H - f.area.bottom)) / f.ah) };
+}
+
+// 存的比例 → 像素（還沒夾限）；量不到或比例不合格回 null
+function subPosPixels(pos, o) {
+  const f = subPosFrame(o);
+  const p = subPosOf(pos);
+  if (!f || !p) return null;
+  return { cx: f.area.left + p.x * f.aw, bottom: f.H - f.area.bottom + p.b * f.ah };
 }
 
 // 字級像素（取到 0.1px）：畫面寬 × 2.6% × fontPercent/100
@@ -5489,6 +5603,19 @@ const pure = {
   pictureRect,
   layerRect,
   stackBottomPx,
+  controlsLiftPx,
+  // 字幕位置可拖曳
+  SUB_POS_STORE_KEY,
+  SUB_POS_SCHEMA,
+  SUB_POS_MAX,
+  SUB_POS_EDGE_PX,
+  LIVE_SAFE_BOTTOM_PX,
+  subPosKeyOf,
+  readSubPos,
+  writeSubPos,
+  subPosClamp,
+  subPosRatio,
+  subPosPixels,
   subtitleFontPx,
   bgColorOf,
   siteHostOf,

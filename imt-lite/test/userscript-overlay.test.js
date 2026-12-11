@@ -330,3 +330,160 @@ test('MESSAGES：出錯提示有「重新整理頁面可再試」的意思；新
   assert.match(us.MESSAGES.ja.scriptError, /再読み込み/);
   for (const lang of ['zh-TW', 'en', 'ja']) assert.equal(typeof us.MESSAGES[lang].tokenInvalid, 'string');
 });
+
+// ---- 字幕位置可拖曳（plans/imt-lite-subtitle-drag.md 包 1、修訂 1 的 R3）----
+
+test('字幕位置常數：儲存鍵 subPos、格式第 1 版、最多 20 個網站、離邊 4px、直播底邊下限 56px', () => {
+  assert.equal(us.SUB_POS_STORE_KEY, 'subPos');
+  assert.equal(us.SUB_POS_SCHEMA, 1);
+  assert.equal(us.SUB_POS_MAX, 20);
+  assert.equal(us.SUB_POS_EDGE_PX, 4);
+  assert.equal(us.LIVE_SAFE_BOTTOM_PX, 56);
+});
+
+test('subPosKeyOf：live／pv＋主機名稱（轉小寫）；其他種類、空主機、含 | 或空白的主機回空字串', () => {
+  assert.equal(us.subPosKeyOf('live', 'www.twitch.tv'), 'live|www.twitch.tv');
+  assert.equal(us.subPosKeyOf('pv', 'WWW.PrimeVideo.com'), 'pv|www.primevideo.com');
+  assert.equal(us.subPosKeyOf('live', 'm.twitch.tv'), 'live|m.twitch.tv');
+  for (const [k, h] of [['web', 'www.twitch.tv'], ['', 'a.com'], [null, 'a.com'], ['live', ''], ['live', 'a|b.com'], ['live', 'a b.com'],
+    ['live', ' a.com'], ['live', null], ['live', 42], ['pv', '__proto__'], ['live', 'x'.repeat(254)]]) {
+    assert.equal(us.subPosKeyOf(k, h), '', `${k} ${h}`);
+  }
+});
+
+test('readSubPos：壞值、版本不對、超出範圍、不是有限數字都回 null；__proto__ 鍵不生效；合法值原樣回傳', () => {
+  const K = 'live|www.twitch.tv';
+  const doc = (sites, v = 1) => JSON.stringify({ v, sites });
+  assert.deepEqual(us.readSubPos(doc({ [K]: { x: 0.5, b: 0.31, at: 1 } }), K), { x: 0.5, b: 0.31 });
+  assert.deepEqual(us.readSubPos(doc({ [K]: { x: 0, b: -1 } }), K), { x: 0, b: -1 }, '邊界值可以');
+  assert.deepEqual(us.readSubPos(doc({ [K]: { x: 1, b: 1 } }), K), { x: 1, b: 1 });
+  assert.deepEqual(us.readSubPos({ v: 1, sites: { [K]: { x: 0.2, b: 0.3 } } }, K), { x: 0.2, b: 0.3 }, '已經是物件也可以（照 storedObjectOf）');
+  const bad = [undefined, null, '', 'not json', '[]', '42', doc({ [K]: { x: 0.5, b: 0.3 } }, 2), doc({ [K]: { x: 0.5, b: 0.3 } }, '1'),
+    JSON.stringify({ sites: { [K]: { x: 0.5, b: 0.3 } } }), JSON.stringify({ v: 1, sites: [] }), JSON.stringify({ v: 1, sites: 'x' }),
+    doc({ [K]: { b: 0.3 } }), doc({ [K]: { x: 0.5 } }), doc({ [K]: { x: '0.5', b: 0.3 } }), doc({ [K]: { x: 0.5, b: '0.3' } }),
+    doc({ [K]: { x: 1.01, b: 0.3 } }), doc({ [K]: { x: -0.01, b: 0.3 } }), doc({ [K]: { x: 0.5, b: -1.01 } }), doc({ [K]: { x: 0.5, b: 1.01 } }),
+    doc({ [K]: { x: null, b: 0.3 } }), doc({ [K]: 'x' }), doc({ [K]: [0.5, 0.3] }), doc({ 'live|other.tv': { x: 0.5, b: 0.3 } })];
+  for (const raw of bad) assert.equal(us.readSubPos(raw, K), null, String(raw));
+  assert.equal(us.readSubPos({ v: 1, sites: { [K]: { x: NaN, b: 0.3 } } }, K), null, 'NaN');
+  assert.equal(us.readSubPos({ v: 1, sites: { [K]: { x: Infinity, b: 0.3 } } }, K), null, 'Infinity');
+  // __proto__：JSON 解析出的自有鍵不讓它生效；繼承來的屬性不算
+  const proto = '{"v":1,"sites":{"__proto__":{"x":0.5,"b":0.3},"live|www.twitch.tv":{"x":0.1,"b":0.2}}}';
+  assert.equal(us.readSubPos(proto, '__proto__'), null);
+  assert.deepEqual(us.readSubPos(proto, K), { x: 0.1, b: 0.2 });
+  assert.equal(us.readSubPos('{"v":1,"sites":{"__proto__":{"live|www.twitch.tv":{"x":0.5,"b":0.3}}}}', K), null, '只認 sites 自己的鍵');
+  assert.equal(us.readSubPos('{"v":1,"sites":{}}', 'toString'), null);
+  assert.equal(us.readSubPos('{"v":1,"sites":{}}', ''), null);
+  assert.equal(us.readSubPos(doc({ [K]: { x: 0.5, b: 0.3 } }), undefined), null);
+});
+
+test('writeSubPos：新增、覆蓋、null 刪除；別的網站保留；壞筆數丟掉；第 21 筆丟 at 最舊的；輸出讀得回來', () => {
+  const A = 'live|www.twitch.tv';
+  const B = 'pv|www.primevideo.com';
+  let raw = us.writeSubPos(undefined, A, { x: 0.5, b: 0.31 }, 1000);
+  assert.deepEqual(JSON.parse(raw), { v: 1, sites: { [A]: { x: 0.5, b: 0.31, at: 1000 } } });
+  assert.deepEqual(us.readSubPos(raw, A), { x: 0.5, b: 0.31 });
+  raw = us.writeSubPos(raw, B, { x: 0.2, b: 0.7 }, 2000);
+  raw = us.writeSubPos(raw, A, { x: 0.25, b: 0.1 }, 3000);
+  assert.deepEqual(us.readSubPos(raw, A), { x: 0.25, b: 0.1 }, '覆蓋');
+  assert.deepEqual(us.readSubPos(raw, B), { x: 0.2, b: 0.7 }, '別的網站保留');
+  raw = us.writeSubPos(raw, A, null, 4000);
+  assert.equal(us.readSubPos(raw, A), null, 'null＝刪掉這一筆');
+  assert.deepEqual(us.readSubPos(raw, B), { x: 0.2, b: 0.7 });
+  assert.deepEqual(Object.keys(JSON.parse(raw).sites), [B]);
+  // 壞掉的舊筆數、不合格式的鍵、__proto__ 順手丟掉
+  const messy = JSON.stringify({ v: 1, sites: { [B]: { x: 2, b: 0 }, 'live|ok.tv': { x: 0.3, b: 0.3, at: 'x' }, junk: { x: 0.1, b: 0.1 } } })
+    .replace('"junk"', '"__proto__"');
+  const cleaned = JSON.parse(us.writeSubPos(messy, A, { x: 0.4, b: 0.4 }, 5));
+  assert.deepEqual(Object.keys(cleaned.sites).sort(), ['live|ok.tv', A]);
+  assert.equal(cleaned.sites['live|ok.tv'].at, 0, 'at 不是數字當 0');
+  // 版本不對、整份壞掉：當成沒有，換成第 1 版
+  assert.deepEqual(JSON.parse(us.writeSubPos('{"v":9,"sites":{"live|a.tv":{"x":0.1,"b":0.1}}}', A, { x: 0.5, b: 0.5 }, 7)),
+    { v: 1, sites: { [A]: { x: 0.5, b: 0.5, at: 7 } } });
+  assert.deepEqual(JSON.parse(us.writeSubPos('garbage', A, null, 7)), { v: 1, sites: {} });
+  // 不合法的鍵或位置：不寫那一筆
+  assert.deepEqual(JSON.parse(us.writeSubPos(undefined, 'bad key', { x: 0.5, b: 0.5 }, 1)).sites, {});
+  assert.deepEqual(JSON.parse(us.writeSubPos(undefined, A, { x: 1.5, b: 0.5 }, 1)).sites, {});
+  // 上限 20：第 21 筆丟 at 最舊的
+  let many;
+  for (let i = 0; i < 21; i++) many = us.writeSubPos(many, `live|s${i}.tv`, { x: 0.5, b: 0.5 }, 100 + (i === 0 ? 50 : i * 10));
+  const keys = Object.keys(JSON.parse(many).sites);
+  assert.equal(keys.length, 20);
+  assert.ok(!keys.includes('live|s1.tv'), 'at 最舊的（s1：110）被丟');
+  assert.ok(keys.includes('live|s0.tv') && keys.includes('live|s20.tv'));
+});
+
+test('subPosClamp：窄框照中心；貼邊推進 4px；框比範圍寬放正中；底邊下限；頂邊不超出；框比範圍高用下限；可停留範圍比字幕層大時底邊可以是負的', () => {
+  const live = { W: 1000, H: 500, boxW: 200, boxH: 60, minBottom: 56 };
+  assert.deepEqual(us.subPosClamp({ ...live, cx: 500, bottom: 100 }), { cx: 500, bottom: 100 }, '範圍內不動');
+  assert.deepEqual(us.subPosClamp({ ...live, cx: 50, bottom: 100 }), { cx: 104, bottom: 100 }, '貼左邊：中心＝框寬一半＋4');
+  assert.deepEqual(us.subPosClamp({ ...live, cx: 990, bottom: 100 }), { cx: 896, bottom: 100 }, '貼右邊');
+  assert.deepEqual(us.subPosClamp({ ...live, boxW: 995, cx: 10, bottom: 100 }), { cx: 500, bottom: 100 }, '框比範圍寬（含邊距）→ 正中');
+  assert.deepEqual(us.subPosClamp({ ...live, cx: 500, bottom: 10 }), { cx: 500, bottom: 56 }, '底邊下限');
+  assert.deepEqual(us.subPosClamp({ ...live, minBottom: undefined, cx: 500, bottom: -30 }), { cx: 500, bottom: 4 }, '沒有下限：離底 4px');
+  assert.deepEqual(us.subPosClamp({ ...live, cx: 500, bottom: 480 }), { cx: 500, bottom: 436 }, '頂邊不超出：500－60－4');
+  assert.deepEqual(us.subPosClamp({ ...live, boxH: 480, cx: 500, bottom: 300 }), { cx: 500, bottom: 56 }, '框比範圍高 → 用下限');
+  // Prime Video：字幕層＝畫面（上下黑邊 90px），可停留範圍＝容器（字幕層座標：top -90、bottom 590）
+  const pv = { W: 1000, H: 500, area: { left: 0, top: -90, right: 1000, bottom: 590 }, boxW: 300, boxH: 50 };
+  assert.deepEqual(us.subPosClamp({ ...pv, cx: 500, bottom: -200 }), { cx: 500, bottom: -86 }, '拖進下方黑邊：底邊可以是負的，但不出容器');
+  assert.deepEqual(us.subPosClamp({ ...pv, cx: 500, bottom: 700 }), { cx: 500, bottom: 536 }, '上方黑邊：500＋90－50－4');
+  // 量不到（字幕層或範圍不是正數）→ null
+  assert.equal(us.subPosClamp({ W: 0, H: 500, boxW: 10, boxH: 10, cx: 1, bottom: 1 }), null);
+  assert.equal(us.subPosClamp({ W: 100, H: NaN, boxW: 10, boxH: 10, cx: 1, bottom: 1 }), null);
+  assert.equal(us.subPosClamp(null), null);
+});
+
+test('subPosRatio／subPosPixels：比例相對可停留範圍；量不到回 null；小數 4 位、夾在 0–1', () => {
+  const f = { W: 1247, H: 493 };
+  assert.deepEqual(us.subPosRatio(623.5, 59.16, f), { x: 0.5, b: 0.12 });
+  assert.deepEqual(us.subPosRatio(100, 33.333333, { W: 300, H: 100 }), { x: 0.3333, b: 0.3333 }, '小數 4 位');
+  assert.deepEqual(us.subPosRatio(-5, 120, { W: 300, H: 100 }), { x: 0, b: 1 }, '夾在 0–1');
+  for (const bad of [{ W: 0, H: 100 }, { W: 100, H: 0 }, { W: NaN, H: 100 }, { W: 100, H: 100, area: { left: 5, top: 0, right: 5, bottom: 100 } }, null]) {
+    assert.equal(us.subPosRatio(10, 10, bad), null, JSON.stringify(bad));
+  }
+  assert.equal(us.subPosRatio(NaN, 10, f), null);
+  const back = us.subPosPixels({ x: 0.5, b: 0.12 }, f);
+  assert.ok(Math.abs(back.cx - 623.5) < 1 && Math.abs(back.bottom - 59.16) < 1);
+  assert.equal(us.subPosPixels({ x: 0.5, b: 0.1 }, { W: 0, H: 10 }), null);
+  assert.equal(us.subPosPixels(null, f), null);
+  // Prime Video：範圍＝容器（字幕層座標），左右黑邊 200px
+  const pv = { W: 1200, H: 900, area: { left: -200, top: 0, right: 1400, bottom: 900 } };
+  assert.deepEqual(us.subPosRatio(-200 + 160, 9, pv), { x: 0.1, b: 0.01 });
+  assert.deepEqual(us.subPosPixels({ x: 0.1, b: 0.01 }, pv), { cx: -40, bottom: 9 });
+});
+
+test('R3 性質：隨機的可停留範圍、字幕框與拖曳終點 → 夾限後的像素 → 比例 → 存讀 → 換回像素再夾限，誤差在 1px 內', () => {
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  let exact = 0;
+  for (let i = 0; i < 2000; i++) {
+    const W = 200 + rnd() * 3640;
+    const H = 120 + rnd() * 2040;
+    const bars = rnd() < 0.5;
+    const area = bars ? { left: -rnd() * 300, top: -rnd() * 300, right: W + rnd() * 300, bottom: H + rnd() * 300 } : undefined;
+    const o = { W, H, area, boxW: rnd() * W * 0.95, boxH: 20 + rnd() * H * 0.4, minBottom: bars ? undefined : us.LIVE_SAFE_BOTTOM_PX,
+      cx: (rnd() * 1.6 - 0.3) * W, bottom: (rnd() * 1.6 - 0.3) * H };
+    const c = us.subPosClamp(o);
+    const r = us.subPosRatio(c.cx, c.bottom, o);
+    assert.ok(r.x >= 0 && r.x <= 1 && r.b >= 0 && r.b <= 1, JSON.stringify({ o, r }));
+    const key = 'pv|www.primevideo.com';
+    const read = us.readSubPos(us.writeSubPos(undefined, key, r, 1), key);
+    assert.deepEqual(read, r, '拖得到的位置一定存得回來');
+    const px = us.subPosPixels(read, o);
+    if (Math.abs(px.cx - c.cx) < 1 && Math.abs(px.bottom - c.bottom) < 1) exact++;
+    const again = us.subPosClamp({ ...o, cx: px.cx, bottom: px.bottom });
+    assert.ok(Math.abs(again.cx - c.cx) < 1 && Math.abs(again.bottom - c.bottom) < 1, JSON.stringify({ o, c, px, again }));
+  }
+  assert.ok(exact > 1900, `絕大多數不必重新夾限就在 1px 內（${exact}）`);
+});
+
+test('controlsLiftPx：控制列沒出現回 0；出現時抬到把手上緣＋24px（沒把手 30%），最多 80%；stackBottomPx 取設定值與它的較大者', () => {
+  assert.equal(us.controlsLiftPx({ pictureH: 900, controlsVisible: false, pictureBottomY: 900, handleTopY: 800 }), 0);
+  assert.equal(us.controlsLiftPx({ pictureH: 900, controlsVisible: true, pictureBottomY: 900, handleTopY: 800 }), 124);
+  assert.equal(us.controlsLiftPx({ pictureH: 900, controlsVisible: true }), 270);
+  assert.equal(us.controlsLiftPx({ pictureH: 900, controlsVisible: true, pictureBottomY: 900, handleTopY: -500 }), 720);
+  assert.equal(us.controlsLiftPx(null), 0);
+  for (const o of [{ pictureH: 900, bottomPercent: 10, controlsVisible: true, pictureBottomY: 900, handleTopY: 800 },
+    { pictureH: 900, bottomPercent: 40, controlsVisible: true, pictureBottomY: 900, handleTopY: 800 }]) {
+    assert.equal(us.stackBottomPx(o), Math.max(us.stackBottomPx({ ...o, controlsVisible: false }), us.controlsLiftPx(o)));
+  }
+});
