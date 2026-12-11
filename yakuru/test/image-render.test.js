@@ -1181,6 +1181,41 @@ test('真 renderer（render-v6 模稜兩可＝沒翻）：框夾在兩行正中�
   }
 });
 
+// render-drift-guards.png 的 (4)(5) 區：上方一個剛好的框 A（兩行一塊的第一行 208–227），中間的 B 夾在兩條沒有框的行（260–279、296–315）
+// 正中間，下方一個剛好的框 C（第三行 332–351）。上下鄰居都不搬時，平滑項讓兩個等距的搬法都比不搬貴，B 被留在 0
+const SANDWICH_A = hb([20, 206, 220, 229]);
+const SANDWICH_C = hb([20, 330, 240, 353]);
+
+test('真 renderer（render-v6 模稜兩可＝沒翻，鄰居不搬）：上下的框都剛好、中間的框夾在兩條沒有框的行正中間（框高 20～32）→ 一律當成沒翻（missed、不擦不寫），兩條沒有框的行一個像素都不變', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const bad = [];
+  for (const h of [20, 22, 24, 26, 28, 30, 32]) {
+    const top = 287 - h / 2;
+    const { out, before, after } = await renderFixture(DRIFT_GUARDS, [SANDWICH_A, hb([20, top, 240, top + h]), SANDWICH_C]);
+    const changed = changedIn(before, after, [10, 256, 300, 318]);
+    if (out.stats.missed !== 1 || out.stats.skipped !== 1 || changed) bad.push(`框高 ${h}：missed=${out.stats.missed} skipped=${out.stats.skipped} 沒框的行改了 ${changed}px`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+test('真 renderer（render-v6 模稜兩可的反例）：框正好在等距的行上（剛好、±1px、高 24／30、密排、兩行一塊、box-drift 每行都有框）→ 沒有任何塊被標成分不出、missed 0', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const three = (dy, h) => [[260, 279], [296, 315], [332, 351]].map(([a, b]) => { const c = (a + b) / 2 + dy; return hb([20, c - h / 2, 260, c + h / 2]); });
+  const sets = [
+    [DRIFT_GUARDS, three(0, 21)], [DRIFT_GUARDS, three(1, 21)], [DRIFT_GUARDS, three(-1, 21)], [DRIFT_GUARDS, three(0, 24)], [DRIFT_GUARDS, three(0, 30)],
+    [DRIFT_GUARDS, [hb([300, 11, 560, 32]), hb([300, 33, 560, 54]), hb([300, 55, 560, 76])]],
+    [DRIFT_GUARDS, [hb([20, 179, 220, 228], 'テスト\nテスト'), hb([310, 179, 510, 228], 'テスト\nテスト')]],
+    ['render-box-drift.png', [hb([14, 19, 474, 40]), hb([13, 57, 470, 78]), hb([25, 97, 444, 118]), hb([40, 174, 260, 195]), hb([320, 211, 460, 232]),
+      hb([28, 275, 142, 296]), hb([28, 311, 458, 332]), hb([28, 372, 130, 393]), hb([28, 408, 525, 431]), hb([28, 444, 349, 465])]],
+  ];
+  const bad = [];
+  for (const [name, blocks] of sets) {
+    const { dys, ambiguous } = alignOf(name, blocks);
+    if (ambiguous.some(Boolean) || dys.some(Boolean)) bad.push(`${name} ${JSON.stringify(blocks.map((b) => b.box))}：dy=${dys} ambiguous=${ambiguous}`);
+    const { out } = await renderFixture(name, blocks);
+    if (out.stats.missed) bad.push(`${name}：missed=${out.stats.missed}`);
+  }
+  assert.deepEqual(bad, []);
+});
+
 // render-drift-guards.png（600×490，白底）(8)：兩行「整体検査の一行目です／二行目です」（字形 [21,410,219,429]、[21,438,219,457]）
 const CHECK_A = hb([20, 395, 230, 425]);   // 第一行的框偏上 10（框高 30）
 const CHECK_B = hb([20, 423, 250, 453]);   // 第二行的框偏上 10、右邊比字寬 30px（原本和 CHECK_A 相交 2 列）
