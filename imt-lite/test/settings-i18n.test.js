@@ -4632,25 +4632,47 @@ test('語音辨識合併下拉：renderLiveAsr()——畫選項與值；選 Haas
   assert.doesNotMatch(extractFn('renderLiveAsr'), /innerHTML|setAttribute/);
 });
 
-test('語音辨識合併下拉：字典——拿掉的鍵三語都不存在；驗證錯誤用的 field.*／detail.* 保留；標題三語是「語音辨識」；說明合併重寫（Whisper 多國語言、大小與顯示卡記憶體、要先下載、Haas-ja 只有日文較快、下次開始時重新載入），不寫「辨識引擎」與產品名', () => {
+test('語音辨識合併下拉：字典——拿掉的鍵三語都不存在；驗證錯誤用的 field.*／detail.* 保留；標題三語是「語音辨識」；說明合併重寫（Whisper 多國語言、大小與顯示卡記憶體、要先下載、Haas-ja 只有日文較快、改了馬上生效：開著的字幕會停下來重新載入），不寫「辨識引擎」與產品名', () => {
   for (const k of ASR_DELETED_KEYS) for (const lang of LANGS) assert.ok(!(k in I18N[lang]), `${lang} 還有 ${k}`);
   for (const k of ['field.live.asrEngine', 'detail.live.asrEngine', 'field.live.whisperModel', 'detail.live.whisperModel']) for (const lang of LANGS) assert.ok(I18N[lang][k], `${lang} 保留 ${k}`);
   const title = { 'zh-TW': '語音辨識', en: 'Speech recognition', ja: '音声認識' };
+  // 伺服器實際行為（live.js onSettingsChange → live-whisper.js onConfigChange）：whisperModel／asrEngine 一改就停掉辨識程式，
+  // 字幕正開著就馬上用新設定重開（載入完才再收音訊）；沒開著就等下次開始。所以說明寫「馬上生效」，不寫「下次開始時」
   const want = {
-    'zh-TW': [/Whisper/, /多國語言/, /越大越準/, /顯示卡記憶體/, /下載/, /Haas-ja/, /只聽得懂日文/, /下次開始直播字幕時/],
-    en: [/Whisper/, /many languages/, /[Bb]igger/, /graphics memory/, /download/, /Haas-ja/, /only Japanese/, /next time live captions start/],
-    ja: [/Whisper/, /多くの言語/, /大きいほど/, /グラフィックメモリ/, /ダウンロード/, /Haas-ja/, /日本語だけ/, /次にライブ字幕を始めたとき/],
+    'zh-TW': [/Whisper/, /多國語言/, /越大越準/, /顯示卡記憶體/, /下載/, /Haas-ja/, /只聽得懂日文/, /馬上生效/, /重新載入/],
+    en: [/Whisper/, /many languages/, /[Bb]igger/, /graphics memory/, /download/, /Haas-ja/, /only Japanese/, /right away/, /reload/],
+    ja: [/Whisper/, /多くの言語/, /大きいほど/, /グラフィックメモリ/, /ダウンロード/, /Haas-ja/, /日本語だけ/, /すぐに反映/, /読み込み直/],
   };
+  const nextTime = { 'zh-TW': /下次開始/, en: /next time/i, ja: /次に/ };
   const engine = { 'zh-TW': /辨識引擎|引擎/, en: /engine/i, ja: /エンジン/ };
   for (const lang of LANGS) {
     const d = I18N[lang];
     assert.equal(d['live.asrTitle'], title[lang], `${lang} live.asrTitle`);
     for (const re of want[lang]) assert.match(d['live.asrDesc'], re, `${lang} live.asrDesc ${re}`);
+    assert.doesNotMatch(d['live.asrDesc'], nextTime[lang], `${lang} live.asrDesc 不寫「下次開始時」（實際是馬上生效）`);
     for (const k of ['live.asrTitle', 'live.asrDesc']) {
       assert.doesNotMatch(d[k], engine[lang], `${lang} ${k} 不寫「引擎」`);
       assert.doesNotMatch(d[k], /imt-lite|asrEngine|whisperModel/, `${lang} ${k} 不寫產品名與內部代號`);
     }
     assert.ok(d['live.asrHaas'].includes('Haas-ja'), `${lang} live.asrHaas`);
+  }
+});
+
+test('語音辨識合併下拉：三語字典沒有任何一句再指向已經不存在的「辨識引擎」那一列；連不上 Haas 的說明指向「直播字幕」分頁的「語音辨識」；驗證錯誤的欄位名和新列標題一致', () => {
+  // 「語音辨識模型」本身是一般名詞（模型要先下載、載入失敗等說明照用），不在這裡擋；舊列名當欄位名的 field.live.whisperModel 由下面另外鎖
+  const oldName = { 'zh-TW': /辨識引擎/, en: /recognition engine/i, ja: /認識エンジン/ };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    const stale = Object.keys(d).filter((k) => oldName[lang].test(d[k]));
+    assert.deepEqual(stale, [], `${lang} 還有指向舊列名的句子`);
+    // 連不上 Haas：兩條出路——先開 speech serve，或到「直播字幕」分頁把「語音辨識」改成 Whisper 的任一個
+    const err = d['err.HAAS_UNAVAILABLE'];
+    for (const part of ['speech serve', 'Whisper', d['nav.live'], d['live.asrTitle']]) assert.ok(err.includes(part), `${lang} err.HAAS_UNAVAILABLE 要寫「${part}」`);
+    // 驗證錯誤的欄位名：都包含新列標題（大小寫不計）
+    for (const k of ['field.live.asrEngine', 'field.live.whisperModel']) {
+      assert.ok(d[k].toLowerCase().includes(d['live.asrTitle'].toLowerCase()), `${lang} ${k}「${d[k]}」要包含「${d['live.asrTitle']}」`);
+    }
+    assert.ok(d['field.live.whisperModel'].includes('Whisper'), `${lang} field.live.whisperModel 寫明是 Whisper 的大小`);
   }
 });
 
