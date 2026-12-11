@@ -16,7 +16,7 @@ const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const M = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-markers-http-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-markers-http-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 function request(port, token, p, body) {

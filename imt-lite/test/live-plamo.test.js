@@ -16,7 +16,7 @@ const { defaultConfig, deepMerge, TARGET_LANGS } = require('../config');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-server.js');
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-live-plamo-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-live-plamo-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -129,11 +129,11 @@ test('修訂 7 詞彙表：只放原文出現的詞條；英文整字不分大�
   assert.equal(matchGlossary('boss boss boss sub', { targetLang: 'zh-TW', max: 1 }).length, 1, '條數上限');
 });
 
-test('修訂 6 路徑：預設 %LOCALAPPDATA%\\imt-lite\\plamo\\（llama\\llama-server.exe、models\\2B gguf），config.json 手動覆寫優先；可用性檢查回 found；啟動引數只綁 127.0.0.1', () => {
+test('修訂 6 路徑：預設 %LOCALAPPDATA%\\Yakuru\\plamo\\（llama\\llama-server.exe、models\\2B gguf），config.json 手動覆寫優先；可用性檢查回 found；啟動引數只綁 127.0.0.1', () => {
   const env = { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' };
   assert.deepEqual(resolvePlamoPaths(defaultConfig(), { env, platform: 'win32' }), {
-    serverPath: 'C:\\Users\\u\\AppData\\Local\\imt-lite\\plamo\\llama\\llama-server.exe',
-    modelPath: 'C:\\Users\\u\\AppData\\Local\\imt-lite\\plamo\\models\\plamo-3-translate-2b-Q4_K_M.gguf',
+    serverPath: 'C:\\Users\\u\\AppData\\Local\\Yakuru\\plamo\\llama\\llama-server.exe',
+    modelPath: 'C:\\Users\\u\\AppData\\Local\\Yakuru\\plamo\\models\\plamo-3-translate-2b-Q4_K_M.gguf',
   });
   const custom = deepMerge(defaultConfig(), { live: { plamoServerPath: '  D:\\l\\s.exe ', plamoModelPath: 'D:\\m.gguf' } });
   assert.deepEqual(resolvePlamoPaths(custom, { env, platform: 'win32' }), { serverPath: 'D:\\l\\s.exe', modelPath: 'D:\\m.gguf' });

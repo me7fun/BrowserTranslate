@@ -23,7 +23,7 @@ const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-server.js')
 const FAKE_CLAUDE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-plamo-parallel-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-plamo-parallel-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

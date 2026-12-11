@@ -11,7 +11,7 @@ const { defaultConfig, deepMerge } = require('../config');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-whisper.js');
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-live-whisper-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-live-whisper-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 async function until(cond, label, timeoutMs = 15000) {
@@ -73,7 +73,7 @@ test('resolvePythonPath：自訂路徑去空白；空字串時用 %LOCALAPPDATA%
   const cfg = deepMerge(defaultConfig(), { live: { pythonPath: '  C:\\py\\python.exe  ' } });
   assert.equal(resolvePythonPath(cfg), 'C:\\py\\python.exe');
   assert.equal(resolvePythonPath(defaultConfig(), { env: { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' }, platform: 'win32' }),
-    'C:\\Users\\u\\AppData\\Local\\imt-lite\\whisper-venv\\Scripts\\python.exe');
+    'C:\\Users\\u\\AppData\\Local\\Yakuru\\whisper-venv\\Scripts\\python.exe');
   const cmd = defaultWorkerCommand(cfg, { root: null });
   assert.deepEqual(cmd.args, ['-I', '-u', WORKER_SCRIPT]);
   assert.equal(cmd.checkExists, true);

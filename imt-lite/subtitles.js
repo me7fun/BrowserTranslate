@@ -282,7 +282,7 @@ async function runSharedJob(entry, ctx) {
       hit = await cache.get(key);
     } catch (e) {
       // 快取只是加速：讀不到（例如檔案被鎖住）就當作沒有快取，與寫入端一樣盡力而為
-      log.warn(`[imt-lite] ${ts()} 警告：讀取快取失敗，當作沒有快取：${e.message}`);
+      log.warn(`[yakuru] ${ts()} 警告：讀取快取失敗，當作沒有快取：${e.message}`);
     }
     let usable = false;
     if (hit) {
@@ -297,7 +297,7 @@ async function runSharedJob(entry, ctx) {
     if (usable) {
       const durationMs = Date.now() - t0;
       const q = queue.getStats();
-      log.info(`[imt-lite] ${ts()} 翻譯命中快取 task=${TASK} model=${model} cues=${count} cached=true active=${q.active} pending=${q.pending}`);
+      log.info(`[yakuru] ${ts()} 翻譯命中快取 task=${TASK} model=${model} cues=${count} cached=true active=${q.active} pending=${q.pending}`);
       record({ durationMs, cached: true, retried: false, ok: true });
       settleEntry(inflight, entry, true, { data: hit.data, cached: true, retried: false, durationMs });
       return;
@@ -307,7 +307,7 @@ async function runSharedJob(entry, ctx) {
       entry.started = true;
       const start = Date.now();
       const q = queue.getStats();
-      log.info(`[imt-lite] ${ts()} 翻譯開始 task=${TASK} model=${model} cues=${count} cached=false active=${q.active} pending=${q.pending}`);
+      log.info(`[yakuru] ${ts()} 翻譯開始 task=${TASK} model=${model} cues=${count} cached=false active=${q.active} pending=${q.pending}`);
       try {
         // 排隊期間自檢結果可能已改變（例如 CLI 更新後重檢不通過）：啟動 claude 前再確認一次
         if (ensureIsolation) await ensureIsolation();
@@ -329,14 +329,14 @@ async function runSharedJob(entry, ctx) {
         try {
           await cache.set(key, { task: TASK, model, promptVersion, data });
         } catch (e) {
-          log.warn(`[imt-lite] ${ts()} 警告：寫入快取失敗：${e.message}`);
+          log.warn(`[yakuru] ${ts()} 警告：寫入快取失敗：${e.message}`);
         }
-        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
+        log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} model=${model} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
         record({ durationMs, cached: false, retried: res.retried, ok: true });
         return { data, cached: false, retried: res.retried, durationMs };
       } catch (err) {
         const durationMs = Date.now() - start;
-        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} durationMs=${durationMs} result=${err.code || 'ERROR'} retried=${Boolean(err.retried)}`);
+        log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} model=${model} durationMs=${durationMs} result=${err.code || 'ERROR'} retried=${Boolean(err.retried)}`);
         record({ durationMs, cached: false, retried: Boolean(err.retried), ok: false, error: errorInfo(err) });
         throw err;
       }
@@ -349,7 +349,7 @@ async function runSharedJob(entry, ctx) {
     if (err.code !== 'CANCELLED' && !recorded) {
       // 還沒進 taskFn 就失敗（QUEUE_FULL／SHUTTING_DOWN 等）
       try {
-        log.info(`[imt-lite] ${ts()} 翻譯未執行 task=${TASK} model=${model} cues=${count} result=${err.code || 'ERROR'}`);
+        log.info(`[yakuru] ${ts()} 翻譯未執行 task=${TASK} model=${model} cues=${count} result=${err.code || 'ERROR'}`);
         record({ durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(err) });
       } catch { /* 記錄失敗也要結算，否則 entry 會永遠留在表裡 */ }
     }
@@ -416,14 +416,14 @@ function translateSubtitles(body, deps, opts = {}) {
           promoteEntry(entry);
         }
         const q = queue.getStats();
-        log.info(`[imt-lite] ${ts()} 翻譯共用進行中工作 task=${TASK} model=${model} cues=${count} started=${entry.started} waiters=${entry.waiters.size} active=${q.active} pending=${q.pending}`);
+        log.info(`[yakuru] ${ts()} 翻譯共用進行中工作 task=${TASK} model=${model} cues=${count} started=${entry.started} waiters=${entry.waiters.size} active=${q.active} pending=${q.pending}`);
       } else {
         entry = { key, started: false, settled: false, urgent, urgentWaiters: urgent ? 1 : 0, waiters: new Set([waiter]), job: null };
         inflight.set(key, entry);
         runSharedJob(entry, {
           req, key, model, thinking, timeoutMs, promptVersion, count, store, cache, queue, history, log,
           ensureIsolation, runClaude, claudeOptions, inflight,
-        }).catch((e) => log.warn(`[imt-lite] ${ts()} 警告：翻譯共用工作意外錯誤：${e && e.message}`));
+        }).catch((e) => log.warn(`[yakuru] ${ts()} 警告：翻譯共用工作意外錯誤：${e && e.message}`));
       }
 
       const shared = await waited;
@@ -435,10 +435,10 @@ function translateSubtitles(body, deps, opts = {}) {
       };
     } catch (err) {
       if (err.code === 'CANCELLED') {
-        log.info(`[imt-lite] ${ts()} 翻譯取消 task=${TASK} model=${model} cues=${count}（排隊中用戶端已中斷連線）`);
+        log.info(`[yakuru] ${ts()} 翻譯取消 task=${TASK} model=${model} cues=${count}（排隊中用戶端已中斷連線）`);
       } else if (!entry) {
         // 接上共用工作之前就失敗（隔離自檢不通過、伺服器關閉中）：逐筆記錄
-        log.info(`[imt-lite] ${ts()} 翻譯未執行 task=${TASK} model=${model} cues=${count} result=${err.code || 'ERROR'}`);
+        log.info(`[yakuru] ${ts()} 翻譯未執行 task=${TASK} model=${model} cues=${count} result=${err.code || 'ERROR'}`);
         history.add({ task: TASK, model, count, durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(err) });
       }
       // 接上之後的失敗已由共用工作記過一筆
@@ -520,7 +520,7 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
     const t0 = Date.now();
     try {
       let hit = null;
-      try { hit = await cache.get(key); } catch (e) { log.warn(`[imt-lite] ${ts()} 警告：讀取快取失敗，當作沒有快取：${e && e.code}`); }
+      try { hit = await cache.get(key); } catch (e) { log.warn(`[yakuru] ${ts()} 警告：讀取快取失敗，當作沒有快取：${e && e.code}`); }
       if (hit) { try { validate(hit.data); } catch { hit = null; } }
       if (hit) {
         const glossary = [...(Array.isArray(req.glossary) ? req.glossary : []), ...plamoGlossaryOf(settings)];
@@ -529,7 +529,7 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
           if (src.trim() === '') continue;
           const v = checkCachedPlamo({ src, dst: hit.data.cues[i].text, targetLang: req.targetLang, glossary });
           if (!v.ok) {
-            log.warn(`[imt-lite] ${ts()} 影片字幕 task=${TASK} model=${model} event=plamo-cache-invalid reason=${v.reason}（快取裡有一句譯文沒通過檢查，整段當沒命中、重翻）`);
+            log.warn(`[yakuru] ${ts()} 影片字幕 task=${TASK} model=${model} event=plamo-cache-invalid reason=${v.reason}（快取裡有一句譯文沒通過檢查，整段當沒命中、重翻）`);
             hit = null;
           }
         }
@@ -538,7 +538,7 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
       if (hit) {
         finished = true;
         const durationMs = Date.now() - t0;
-        log.info(`[imt-lite] ${ts()} 翻譯命中快取 task=${TASK} model=${model} cues=${count} cached=true`);
+        log.info(`[yakuru] ${ts()} 翻譯命中快取 task=${TASK} model=${model} cues=${count} cached=true`);
         history.add({ task: TASK, model, count, durationMs, cached: true, retried: false, ok: true });
         return { cues: req.cues.map((c, i) => ({ id: c.id, text: hit.data.cues[i].text })), cached: true, retried: false, durationMs };
       }
@@ -584,21 +584,21 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
         try {
           await cache.set(key, { task: TASK, model, promptVersion: PROMPT_VERSION, data });
         } catch (e) {
-          log.warn(`[imt-lite] ${ts()} 警告：寫入快取失敗：${e && e.code}`);
+          log.warn(`[yakuru] ${ts()} 警告：寫入快取失敗：${e && e.code}`);
         }
       }
       finished = true;
       const durationMs = Date.now() - t0;
-      log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} cues=${count} durationMs=${durationMs} result=ok retried=${retried} fallback=${fallback} contextFailed=${contextFailed}`);
+      log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} model=${model} cues=${count} durationMs=${durationMs} result=ok retried=${retried} fallback=${fallback} contextFailed=${contextFailed}`);
       history.add({ task: TASK, model, count, durationMs, cached: false, retried, ok: true });
       return { cues: req.cues.map((c, i) => ({ id: c.id, text: out[i] })), cached: false, retried, durationMs };
     } catch (err) {
       finished = true;
       const e = httpError(err);
       if (e.code === 'CANCELLED') {
-        log.info(`[imt-lite] ${ts()} 翻譯取消 task=${TASK} model=${model} cues=${count}（用戶端已中斷連線）`);
+        log.info(`[yakuru] ${ts()} 翻譯取消 task=${TASK} model=${model} cues=${count}（用戶端已中斷連線）`);
       } else {
-        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} cues=${count} durationMs=${Date.now() - t0} result=${e.code}`);
+        log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} model=${model} cues=${count} durationMs=${Date.now() - t0} result=${e.code}`);
         history.add({ task: TASK, model, count, durationMs: Date.now() - t0, cached: false, retried: e.retried, ok: false, error: errorInfo(e) });
       }
       throw e;

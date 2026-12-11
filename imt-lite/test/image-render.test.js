@@ -17,7 +17,7 @@ const SAMPLE_HDR = parseImageHeader(SAMPLE);
 const BLOCKS = [{ box: [60, 48, 310, 110], dir: 'h', src: 'QZSRC', dst: 'QZDST' }];
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-render-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-render-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
@@ -101,9 +101,9 @@ test('inspectRenderable：動圖（多影格 GIF、APNG、動態 WebP）與 EXIF
   ir.inspectRenderable(fixed, parseImageHeader(fixed));
 });
 
-test('defaultInterpreterPath：固定由 LOCALAPPDATA 推得（%LOCALAPPDATA%\\imt-lite\\whisper-venv\\Scripts\\python.exe）；沒有 LOCALAPPDATA → null', () => {
+test('defaultInterpreterPath：固定由 LOCALAPPDATA 推得（%LOCALAPPDATA%\\Yakuru\\whisper-venv\\Scripts\\python.exe）；沒有 LOCALAPPDATA → null', () => {
   assert.equal(ir.defaultInterpreterPath({ LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' }),
-    path.join('C:\\Users\\u\\AppData\\Local', 'imt-lite', 'whisper-venv', 'Scripts', 'python.exe'));
+    path.join('C:\\Users\\u\\AppData\\Local', 'Yakuru', 'whisper-venv', 'Scripts', 'python.exe'));
   assert.equal(ir.defaultInterpreterPath({}), null);
   assert.equal(ir.SCRIPT_PATH, path.join(__dirname, '..', 'render', 'image_render.py'));
   assert.ok(fs.existsSync(ir.SCRIPT_PATH));

@@ -19,7 +19,7 @@ const SRC = `${M(1, 'Marie Curie')} received the ${M(2, 'Nobel Prize')} in 1903.
 const unit = (id) => ({ id, text: SRC, units: 2 });
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-inline-http-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-inline-http-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 function request(port, token, method, p, body) {

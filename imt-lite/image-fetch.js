@@ -26,7 +26,7 @@ const MAX_REDIRECTS = 3;
 const MAX_SIDE = 4096;            // 單邊像素上限
 const MAX_PIXELS = 16000000;      // 總像素上限
 const MAX_ORIGIN_CHARS = 256;
-const USER_AGENT = 'Mozilla/5.0 (compatible; imt-lite-image/1.0; local image translator)';
+const USER_AGENT = 'Mozilla/5.0 (compatible; yakuru-image/1.0; local image translator)';
 const ACCEPT = 'image/png,image/jpeg,image/webp,image/gif,*/*;q=0.8';
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 

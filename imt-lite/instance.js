@@ -2,7 +2,7 @@
 // 伺服器實例檔與殘留子行程清理（plans/imt-lite-distribution.md 階段 1「子行程的殘留清理」）。
 //
 // - 伺服器啟動時、啟動任何長時間存在的子行程之前：先清掉「擁有者已不在」的實例留下的子行程，再寫自己的實例檔
-//   %LOCALAPPDATA%\imt-lite\run\instance-<代號>.json（先寫暫存檔再改名）。
+//   %LOCALAPPDATA%\Yakuru\run\instance-<代號>.json（先寫暫存檔再改名）。
 // - 每個長時間存在的子行程（llama-server、Whisper 的 Python）命令列都帶 marker（imt-inst-<代號>），
 //   一出生就認得出是誰的；清理時依 marker 找，不靠事後登記 pid。
 // - 擁有者還活著（pid 存在而且建立時間相符）→ 不碰；確定不在 → 結束帶 marker 的行程、等它們消失，全部消失才刪實例檔。
@@ -28,7 +28,7 @@ function defaultRunDir(env = process.env) {
   // 只供測試，而且要同時設測試總開關 IMT_TEST_MODE=1 才認（正式環境殘留的環境變數不能把實例檔帶到別處）
   if (env.IMT_TEST_MODE === '1' && env.IMT_RUN_DIR) return env.IMT_RUN_DIR;
   const base = env.LOCALAPPDATA;
-  return base ? path.join(base, 'imt-lite', 'run') : null;
+  return base ? path.join(base, 'Yakuru', 'run') : null;
 }
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));

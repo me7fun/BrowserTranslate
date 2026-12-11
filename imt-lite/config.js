@@ -144,7 +144,7 @@ function defaultConfig() {
     },
     // 直播字幕（Twitch 即時語音翻譯；模型與時限沿用 models.live、timeouts.live）。
     // pythonPath 只能手動改 config.json：/api/settings 不回傳也不接受它（不讓持有通行碼的程式指定伺服器要執行的檔案）。
-    // 空字串＝%LOCALAPPDATA%\imt-lite\whisper-venv\Scripts\python.exe
+    // 空字串＝%LOCALAPPDATA%\Yakuru\whisper-venv\Scripts\python.exe
     live: {
       enabled: true,             // false 時 /translate/live/start｜chunk｜poll 回 403 FEATURE_DISABLED
       pythonPath: '',
@@ -161,7 +161,7 @@ function defaultConfig() {
       releaseAfterSec: 300,
       plamoGlossary: [],         // 快速模式的使用者詞彙表 [{ source, target }]（加在內建詞彙表後面，同原文以使用者的為準）
       // llama-server 與模型檔路徑：同 pythonPath，只能手動改 config.json（/api/settings 不回傳也不接受）。
-      // 空字串＝%LOCALAPPDATA%\imt-lite\plamo\llama\llama-server.exe 與 ...\plamo\models\plamo-3-translate-2b-Q4_K_M.gguf
+      // 空字串＝%LOCALAPPDATA%\Yakuru\plamo\llama\llama-server.exe 與 ...\plamo\models\plamo-3-translate-2b-Q4_K_M.gguf
       plamoServerPath: '',
       plamoModelPath: '',
       // 語音辨識引擎（LIVE_ASR_ENGINES 其中之一）。haas＝把切好的段落送給使用者自己開著的 speech.cpp（speech serve Haas-ja-v1.0）；

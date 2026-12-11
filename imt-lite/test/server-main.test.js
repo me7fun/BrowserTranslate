@@ -11,7 +11,7 @@ const SERVER = path.join(__dirname, '..', 'server.js');
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-main-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-main-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 let n = 0;
 

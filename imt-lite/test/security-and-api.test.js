@@ -41,7 +41,7 @@ const allTokens = [];
 const allServerLogs = [];
 const allResponseBodies = [];
 
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-api-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-api-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 function readLaunches(file) {

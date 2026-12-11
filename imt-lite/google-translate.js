@@ -186,13 +186,13 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
     if (paDown) return;
     paDown = true;
     paGen += 1;
-    if (log) log.warn(`[imt-lite] Google 翻譯主端點進冷卻 ${Math.round(RATE_LIMIT_COOLDOWN_MS / 1000)} 秒（${errFields(err)}），期間改走免費端點`);
+    if (log) log.warn(`[yakuru] Google 翻譯主端點進冷卻 ${Math.round(RATE_LIMIT_COOLDOWN_MS / 1000)} 秒（${errFields(err)}），期間改走免費端點`);
   }
   function paRecovered() {
     paCoolUntil = 0;
     if (!paDown) return;
     paDown = false;
-    if (log) (log.info || log.warn).call(log, '[imt-lite] Google 翻譯主端點恢復');
+    if (log) (log.info || log.warn).call(log, '[yakuru] Google 翻譯主端點恢復');
   }
 
   // 主端點送一塊：回譯文陣列或丟 GoogleError（帶 scope：'endpoint'｜'chunk'）
@@ -341,7 +341,7 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
           return await sendFree(part, targetLang, combined, format, sourceLang);
         } catch (e) {
           const err = combined.aborted ? abortCause(e, { timer, signal }) : e;
-          if (log) log.warn(`[imt-lite] Google 翻譯一塊失敗 endpoint=free ${errFields(err)} items=${part.length} chars=${chars} ms=${now() - c0} attempt=${freeAttempt}`);
+          if (log) log.warn(`[yakuru] Google 翻譯一塊失敗 endpoint=free ${errFields(err)} items=${part.length} chars=${chars} ms=${now() - c0} attempt=${freeAttempt}`);
           if (err.code !== 'GOOGLE_UNAVAILABLE' || freeAttempt >= 2) throw err;
           lastErr = err;
         }
@@ -382,7 +382,7 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
           ? Object.assign(new GoogleError('GOOGLE_UNAVAILABLE', 'Google 翻譯主端點超過單次嘗試上限'), { scope: attemptMs >= PA_ATTEMPT_FLOOR_MS ? 'endpoint' : 'chunk', reason: 'ATTEMPT_LIMIT', coolNow: true })
           : e;
         if (!(err instanceof GoogleError) || err.code === 'CANCELLED' || err.code === 'SHUTTING_DOWN' || err.code === 'TIMEOUT') throw err;
-        if (log) log.warn(`[imt-lite] Google 翻譯一塊失敗 endpoint=pa ${errFields(err)} items=${part.length} chars=${chars} ms=${now() - c0} next=free`);
+        if (log) log.warn(`[yakuru] Google 翻譯一塊失敗 endpoint=pa ${errFields(err)} items=${part.length} chars=${chars} ms=${now() - c0} next=free`);
         // 試探失敗 → 立刻重新冷卻。其餘只有「算數」的失敗（送出後沒進過冷卻、也沒有比它晚送的已成功回來）才動狀態：
         // coolNow（429、金鑰／權限被拒、卡到上限）一次就進冷卻；其他端點層級的失敗連續 PA_FAIL_STREAK 次才進
         if (err.scope !== 'chunk') {

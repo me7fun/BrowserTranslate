@@ -49,7 +49,7 @@ const { validateHaasUrl, validateHaasModel } = require('./live-haas');
 const { WHISPER_MODEL, defaultRoot, whisperModelDir, whisperModelComplete } = require('./component-paths');
 
 const WORKER_SCRIPT = path.join(__dirname, 'live', 'whisper_worker.py');
-const WORK_DIR = path.join(os.tmpdir(), 'imt-lite-whisper-cwd');
+const WORK_DIR = path.join(os.tmpdir(), 'yakuru-whisper-cwd');
 const SAMPLE_RATE = 16000;
 const LANG_RE = /^[a-z]{2,3}$/;
 const FATAL_CODES = new Set(['WHISPER_DEPS_MISSING', 'WHISPER_MODEL_MISSING', 'WHISPER_LOAD_FAILED']);
@@ -83,20 +83,20 @@ const spanOf = (v) => (v && typeof v === 'object' && !Array.isArray(v) && ['star
   ? { startSeq: v.startSeq, startMs: v.startMs, endSeq: v.endSeq, endMs: v.endMs } : null);
 const spanFields = (v) => { const s = spanOf(v); return s ? { span: s } : {}; };
 
-// 直譯器路徑：live.pythonPath（去頭尾空白後非空）或 %LOCALAPPDATA%\imt-lite\whisper-venv\Scripts\python.exe
+// 直譯器路徑：live.pythonPath（去頭尾空白後非空）或 %LOCALAPPDATA%\Yakuru\whisper-venv\Scripts\python.exe
 function resolvePythonPath(cfg, { env = process.env, platform = process.platform } = {}) {
   const custom = cfg && cfg.live && typeof cfg.live.pythonPath === 'string' ? cfg.live.pythonPath.trim() : '';
   if (custom) return custom;
   if (platform === 'win32') {
-    return path.win32.join(env.LOCALAPPDATA || '', 'imt-lite', 'whisper-venv', 'Scripts', 'python.exe');
+    return path.win32.join(env.LOCALAPPDATA || '', 'Yakuru', 'whisper-venv', 'Scripts', 'python.exe');
   }
-  return path.posix.join(env.HOME || '', '.local', 'share', 'imt-lite', 'whisper-venv', 'bin', 'python');
+  return path.posix.join(env.HOME || '', '.local', 'share', 'yakuru', 'whisper-venv', 'bin', 'python');
 }
 
 // 受管的 Whisper 模型資料夾（plans/imt-lite-dist-stage2.md 2c）：三個條件都成立才回資料夾路徑，否則 null——
 //   ①辨識引擎是 Whisper（不是 haas）②live.whisperModel 是 large-v3-turbo ③<根目錄>\models\whisper\large-v3-turbo\ 完整，
 //   而且 installed.json 記的模型代號也是 large-v3-turbo（判斷在 component-paths.js，和 components.js 的狀態／自檢共用）。
-// root：可選元件的根目錄（預設 %LOCALAPPDATA%\imt-lite，同 components.js；null＝不用受管資料夾）
+// root：可選元件的根目錄（預設 %LOCALAPPDATA%\Yakuru，同 components.js；null＝不用受管資料夾）
 function managedModelDirFor(cfg, root = defaultRoot()) {
   const live = cfg && cfg.live ? cfg.live : {};
   if (live.asrEngine === 'haas' || live.whisperModel !== WHISPER_MODEL) return null;
@@ -117,7 +117,7 @@ function defaultWorkerCommand(cfg, opts = {}) {
 //   maintenance()（components.js 的維護鎖：回 true＝正在安裝或移除 Python 環境／語音辨識元件 → 不啟動，state error COMPONENT_MAINTENANCE；
 //     鎖放開後下一次 ensureStarted 就照常啟動。沒給這個選項＝和以前一樣）
 //   managedRoot（可選元件的根目錄，字串或 null；有給才傳給 workerCommand 的第二個參數 { root }，
-//     沒給＝預設根目錄 %LOCALAPPDATA%\imt-lite，同 components.js。決定要不要帶 --model-dir，見 defaultWorkerCommand）
+//     沒給＝預設根目錄 %LOCALAPPDATA%\Yakuru，同 components.js。決定要不要帶 --model-dir，見 defaultWorkerCommand）
 function createWhisperManager({
   getConfig, log = defaultLog, env, track, killTree = claude.killTree,
   workerCommand = defaultWorkerCommand, limits = {}, childMarker, maintenance, managedRoot,
@@ -140,8 +140,8 @@ function createWhisperManager({
   let pendingStart = false;  // 舊行程還在結束中時收到的啟動要求（見 ensureStarted）
   let spawnCount = 0;        // 啟動過幾次 worker（暫定字幕：語段編號以 (spawn, uttId) 區分不同行程）
 
-  const info = (msg) => log.info(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
-  const warn = (msg) => log.warn(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
+  const info = (msg) => log.info(`[yakuru] ${ts()} 直播字幕 task=live ${msg}`);
+  const warn = (msg) => log.warn(`[yakuru] ${ts()} 直播字幕 task=live ${msg}`);
 
   // noInstance：這次沒有實例而不啟動（直播字幕據此顯示專屬提示）；之後任何狀態／錯誤碼的變更都清掉，平時沒有這個鍵
   function setState(patch) {

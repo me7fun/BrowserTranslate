@@ -87,7 +87,7 @@ function createWarmPool({
     try {
       started = spawnChild(g.spec);
     } catch (e) {
-      log.warn(`[imt-lite] ${ts()} 預熱 claude 行程啟動失敗：${e.message}`);
+      log.warn(`[yakuru] ${ts()} 預熱 claude 行程啟動失敗：${e.message}`);
       return false;
     }
     const { child, spawnedAt } = started;
@@ -107,7 +107,7 @@ function createWarmPool({
     const onClose = () => {
       if (removeIdle(g, entry)) {
         stats.diedIdle += 1;
-        log.warn(`[imt-lite] ${ts()} 預熱的 claude 行程閒置中自己結束了（pid=${child.pid}）`);
+        log.warn(`[yakuru] ${ts()} 預熱的 claude 行程閒置中自己結束了（pid=${child.pid}）`);
       }
     };
     const onError = () => { /* 交給 close 處理 */ };
@@ -137,7 +137,7 @@ function createWarmPool({
     clearTimeout(g.timer);
     g.timer = setTimeout(() => {
       if (groups.get(key) !== g) return;
-      if (g.idle.length) log.info(`[imt-lite] ${ts()} 預熱的 claude 行程閒置 ${Math.round(idleMs / 1000)} 秒，這組全部結束`);
+      if (g.idle.length) log.info(`[yakuru] ${ts()} 預熱的 claude 行程閒置 ${Math.round(idleMs / 1000)} 秒，這組全部結束`);
       dropGroup(key);
     }, Math.max(0, idleMs));
     if (g.timer.unref) g.timer.unref();

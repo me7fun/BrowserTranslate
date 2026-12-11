@@ -21,7 +21,7 @@ const allTokens = [];
 const allTicketIds = new Set();
 const allParaTexts = new Set();
 
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-webpage-http-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-webpage-http-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 async function until(cond, label, timeoutMs = 8000) {

@@ -23,7 +23,7 @@ const PROMPT_PATH = path.join(__dirname, '..', 'prompts', 'input-v1.md');
 const T = { timeout: 20000 };
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-input-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-input-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 function deferred() {
@@ -105,8 +105,8 @@ function occupy(queue, { normal = 1, urgent = 0 } = {}) {
 
 const hasLog = (logs, re) => logs.info.some((l) => re.test(l));
 // 結束那一行的完整格式（修訂 14）：task model chars durationMs result retried [sameLang] [用量]
-const END_OK_RE = /^\[imt-lite\] \S+ 輸入框翻譯 task=input model=(haiku|sonnet|opus) chars=\d+ durationMs=\d+ result=ok retried=(true|false) sameLang=(true|false)( inputTokens=\d+ outputTokens=\d+)?$/;
-const endErrRe = (code) => new RegExp(`^\\[imt-lite\\] \\S+ 輸入框翻譯 task=input model=\\w+ chars=\\d+ durationMs=\\d+ result=${code} retried=(true|false)(（排隊中用戶端已中斷連線）)?$`);
+const END_OK_RE = /^\[yakuru\] \S+ 輸入框翻譯 task=input model=(haiku|sonnet|opus) chars=\d+ durationMs=\d+ result=ok retried=(true|false) sameLang=(true|false)( inputTokens=\d+ outputTokens=\d+)?$/;
+const endErrRe = (code) => new RegExp(`^\\[yakuru\\] \\S+ 輸入框翻譯 task=input model=\\w+ chars=\\d+ durationMs=\\d+ result=${code} retried=(true|false)(（排隊中用戶端已中斷連線）)?$`);
 // 任何一行 log 的 key=value 只能是這些鍵（修訂 14 的清單；用量＝inputTokens／outputTokens）
 const ALLOWED_LOG_KEYS = new Set(['task', 'model', 'chars', 'durationMs', 'result', 'retried', 'sameLang', 'inputTokens', 'outputTokens']);
 function assertLogKeys(logs) {
@@ -291,7 +291,7 @@ test('一般翻譯：回 { translation, sameLang:false }；log 只有一行開�
   assert.equal(out.retried, false);
   assert.deepEqual(touched(), []);
   assert.equal(logs.info.length, 2, logs.info.join('\n'));
-  assert.match(logs.info[0], /^\[imt-lite\] \S+ 翻譯開始 task=input model=haiku chars=5$/);
+  assert.match(logs.info[0], /^\[yakuru\] \S+ 翻譯開始 task=input model=haiku chars=5$/);
   assert.match(logs.info[1], END_OK_RE);
   assert.match(logs.info[1], / chars=5 durationMs=\d+ result=ok retried=false sameLang=false inputTokens=7 outputTokens=3$/);
   assertLogKeys(logs);

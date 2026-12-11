@@ -16,7 +16,7 @@ const { PA_ENDPOINT, PA_API_KEY, ENDPOINT } = require('../google-translate');
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-google-http-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-google-http-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 function request(port, token, method, p, body) {

@@ -31,7 +31,7 @@ function validateHaasUrl(value, serverPort) {
   if (!m) throw new Error('必須是 http://127.0.0.1:<埠>、http://[::1]:<埠> 或 http://localhost:<埠>（不可帶帳密、路徑、查詢字串）');
   const port = Number(m[2]);
   if (port > 65535) throw new Error('埠必須是 1 到 65535');
-  if (Number.isInteger(serverPort) && port === serverPort) throw new Error('埠不可以和 imt-lite 伺服器自己的埠相同');
+  if (Number.isInteger(serverPort) && port === serverPort) throw new Error('埠不可以和 Yakuru 伺服器自己的埠相同');
   return `http://${m[1] === 'localhost' ? '127.0.0.1' : m[1]}:${port}`;
 }
 

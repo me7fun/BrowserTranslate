@@ -284,13 +284,13 @@ const PUBLIC_ERRORS = Object.freeze({
   CLAUDE_ENVELOPE_ERROR: [502, 'claude 的輸出格式不正確'],
   INVALID_MODEL_JSON: [502, '模型回覆不是合法的 JSON'],
   SCHEMA_MISMATCH: [502, '模型回覆的格式不符合要求'],
-  IMAGE_RENDER_UNAVAILABLE: [503, '無法產生譯圖：需要本機 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 opencv 與 pillow）'],
+  IMAGE_RENDER_UNAVAILABLE: [503, '無法產生譯圖：需要本機 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow）'],
   IMAGE_RENDER_FAILED: [502, '產生譯圖失敗'],
   COMPONENT_MAINTENANCE: [503, '正在安裝或移除元件，請稍後再試'], // components.js 的維護鎖（安裝或移除 Python 環境／譯圖套件中）
   INTERNAL_ERROR: [500, '圖片翻譯發生內部錯誤'],
 });
-const PUBLIC_MARK = Symbol('imt-lite.image.publicError');
-const RECORDED = Symbol('imt-lite.image.recorded'); // 已記過翻譯紀錄（共用的 claude 工作記一次）
+const PUBLIC_MARK = Symbol('yakuru.image.publicError');
+const RECORDED = Symbol('yakuru.image.recorded'); // 已記過翻譯紀錄（共用的 claude 工作記一次）
 
 // 任何錯誤 → 固定代碼＋固定訊息的新 Error（不沿用原本的 message、stack、cause）。已換過的原樣回傳。
 // 不認得的代碼一律 INTERNAL_ERROR；那時記一行警告，只印錯誤類別與呼叫堆疊的位置（不印原本的訊息）。
@@ -301,7 +301,7 @@ function publicError(err, log) {
   const code = known ? err.code : 'INTERNAL_ERROR';
   if (!known && log) {
     const frames = String((err && err.stack) || '').split('\n').filter((l) => /^\s+at /.test(l)).join('\n');
-    log.warn(`[imt-lite] ${ts()} 警告：圖片翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
+    log.warn(`[yakuru] ${ts()} 警告：圖片翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
   }
   const [status, message] = PUBLIC_ERRORS[code];
   const e = new Error(message);
@@ -421,7 +421,7 @@ async function readCachedResult(cache, key, log, withRaw = false) {
   try {
     hit = await cache.get(key);
   } catch (e) {
-    log.warn(`[imt-lite] ${ts()} 警告：讀取圖片翻譯快取失敗，當作沒有快取（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+    log.warn(`[yakuru] ${ts()} 警告：讀取圖片翻譯快取失敗，當作沒有快取（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
     return null;
   }
   if (!hit || !isPlainObject(hit.data)) return null;
@@ -455,7 +455,7 @@ async function runImageJob(entry, ctx) {
     d.blocks = result.blocks.length;
     d.dims = `${result.width}x${result.height}`;
     const durationMs = Date.now() - t0;
-    log.info(`[imt-lite] ${ts()} 圖片翻譯 ${line('ok', `cached=true durationMs=${durationMs} `)}`);
+    log.info(`[yakuru] ${ts()} 圖片翻譯 ${line('ok', `cached=true durationMs=${durationMs} `)}`);
     record({ durationMs, cached: true, retried: false, ok: true });
     settleEntry(state.jobs, entry, true, { result, cached: true, retried: false, durationMs });
   };
@@ -526,14 +526,14 @@ async function runImageJob(entry, ctx) {
     const stages = `downloadMs=${downloadMs} queueMs=${tm.queueMs || 0} claudeMs=${tm.claudeMs || 0} renderMs=${tm.renderMs || 0} `;
     const missed = value.result.missed > 0 ? value.result.missed : 0;
     const part = value.result.partial || missed ? `partial=true ${missed ? `missed=${missed} ` : ''}` : '';
-    log.info(`[imt-lite] ${ts()} 圖片翻譯 ${line('ok', `cached=${value.cached} durationMs=${Date.now() - t0} retried=${value.retried} ${stages}${part}`)}`);
+    log.info(`[yakuru] ${ts()} 圖片翻譯 ${line('ok', `cached=${value.cached} durationMs=${Date.now() - t0} retried=${value.retried} ${stages}${part}`)}`);
     settleEntry(state.jobs, entry, true, value);
   } catch (err) {
     const pub = publicError(err, log);
     if (pub.code !== 'CANCELLED' && !entry.settled) {
       try {
         const detail = pub.detail ? ` detail=${pub.detail}` : '';
-        log.info(`[imt-lite] ${ts()} 圖片翻譯 ${line(pub.code, `cached=false durationMs=${Date.now() - t0} `)}${detail}`);
+        log.info(`[yakuru] ${ts()} 圖片翻譯 ${line(pub.code, `cached=false durationMs=${Date.now() - t0} `)}${detail}`);
         if (!pub[RECORDED]) record({ durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(pub) });
       } catch { /* 記錄失敗也要結算 */ }
     }
@@ -566,7 +566,7 @@ function startShared(ctx) {
     const start = Date.now();
     timing.queueMs = start - enqueuedAt;
     const q = queue.getStats();
-    log.info(`[imt-lite] ${ts()} 翻譯開始 task=${TASK} model=${model} urlHost=${desc.host} bytes=${desc.bytes} dims=${desc.dims} cached=false active=${q.active} pending=${q.pending}`);
+    log.info(`[yakuru] ${ts()} 翻譯開始 task=${TASK} model=${model} urlHost=${desc.host} bytes=${desc.bytes} dims=${desc.dims} cached=false active=${q.active} pending=${q.pending}`);
     try {
       if (rec.ctl.signal.aborted) throw stopped();
       if (ensureIsolation) await ensureIsolation(); // 排隊期間自檢結果可能已改變
@@ -601,19 +601,19 @@ function startShared(ctx) {
         try {
           await cache.set(blocksKey, { task: TASK, model, promptVersion: PROMPT_VERSION, data: { width, height, blocks: out.blocks, keep: out.keep } });
         } catch (e) {
-          log.warn(`[imt-lite] ${ts()} 警告：寫入圖片翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+          log.warn(`[yakuru] ${ts()} 警告：寫入圖片翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
         }
       }
       const durationMs = Date.now() - start;
       timing.claudeMs = durationMs;
       const counts = `${out.keep.length ? ` kept=${out.keep.length}` : ''}${partial ? ` dropped=${out.dropped} truncated=${out.truncated}` : ''}`;
-      log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} urlHost=${desc.host} bytes=${desc.bytes} dims=${desc.dims} blocks=${result.blocks.length}${counts} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
+      log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} model=${model} urlHost=${desc.host} bytes=${desc.bytes} dims=${desc.dims} blocks=${result.blocks.length}${counts} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
       return { result, retried: res.retried }; // 紀錄等整條管線（含 render）結算時才寫一筆
     } catch (err) {
       const cancelled = rec.ctl.signal.aborted && !state.closed;
       const pub = publicError(rec.ctl.signal.aborted ? stopped() : err, log);
       const durationMs = Date.now() - start;
-      log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} urlHost=${desc.host} bytes=${desc.bytes} dims=${desc.dims} durationMs=${durationMs} result=${pub.code} retried=${pub.retried}`);
+      log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} model=${model} urlHost=${desc.host} bytes=${desc.bytes} dims=${desc.dims} durationMs=${durationMs} result=${pub.code} retried=${pub.retried}`);
       if (!cancelled) {   // 使用者放棄（最後一位等待者取消）不算失敗
         history.add({ task: TASK, model, count: 0, durationMs, cached: false, retried: pub.retried, ok: false, error: errorInfo(pub) });
         Object.defineProperty(pub, RECORDED, { value: true });
@@ -640,13 +640,13 @@ function startShared(ctx) {
       });
       timing.renderMs = Date.now() - start;
       const stats = Object.entries(out.stats || {}).filter(([k]) => k !== 'blocks').map(([k, v]) => ` ${k}=${v}`).join('');
-      log.info(`[imt-lite] ${ts()} 譯圖 ${rline('ok')} outBytes=${Math.floor((out.base64.length * 3) / 4)}${stats}`);
+      log.info(`[yakuru] ${ts()} 譯圖 ${rline('ok')} outBytes=${Math.floor((out.base64.length * 3) / 4)}${stats}`);
       const missed = out.stats && Number.isInteger(out.stats.missed) && out.stats.missed > 0 ? out.stats.missed : 0;
       return { rendered: { mediaType: out.mediaType, base64: out.base64 }, missed };
     } catch (err) {
       const pub = publicError(rec.ctl.signal.aborted ? stopped() : err, log);
       if (pub.code !== 'CANCELLED' && pub.code !== 'SHUTTING_DOWN') {
-        log.info(`[imt-lite] ${ts()} 譯圖 ${rline(pub.code)}${pub.detail ? ` detail=${pub.detail}` : ''}`);
+        log.info(`[yakuru] ${ts()} 譯圖 ${rline(pub.code)}${pub.detail ? ` detail=${pub.detail}` : ''}`);
         history.add({ task: TASK, model, count: 0, durationMs: Date.now() - pipe.start, cached: !pipe.claudeRan, retried: pipe.retried, ok: false, error: errorInfo(pub) });
         Object.defineProperty(pub, RECORDED, { value: true });
       }
@@ -686,7 +686,7 @@ function startShared(ctx) {
       try {
         await cache.set(renderKey, { task: TASK, model, promptVersion: PROMPT_VERSION, data: result });
       } catch (e) {
-        log.warn(`[imt-lite] ${ts()} 警告：寫入譯圖快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+        log.warn(`[yakuru] ${ts()} 警告：寫入譯圖快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
       }
     }
     const durationMs = Date.now() - start;
@@ -769,10 +769,10 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
   const waited = new Promise((resolve, reject) => { waiter = { resolve, reject }; });
   if (entry) {
     entry.waiters.add(waiter);
-    log.info(`[imt-lite] ${ts()} 圖片翻譯共用進行中工作 task=${TASK} model=${model} urlHost=${host} stage=${entry.stage} waiters=${entry.waiters.size}`);
+    log.info(`[yakuru] ${ts()} 圖片翻譯共用進行中工作 task=${TASK} model=${model} urlHost=${host} stage=${entry.stage} waiters=${entry.waiters.size}`);
   } else {
     if (state.jobs.size >= MAX_ACTIVE_JOBS) {
-      log.info(`[imt-lite] ${ts()} 圖片翻譯未執行 task=${TASK} model=${model} urlHost=${host} result=QUEUE_FULL jobs=${state.jobs.size}`);
+      log.info(`[yakuru] ${ts()} 圖片翻譯未執行 task=${TASK} model=${model} urlHost=${host} result=QUEUE_FULL jobs=${state.jobs.size}`);
       throw publicError({ code: 'QUEUE_FULL' });
     }
     entry = {
@@ -783,7 +783,7 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
     runImageJob(entry, {
       req, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, fetchImageFn, state, renderer,
       maintenance: typeof deps.maintenance === 'function' ? deps.maintenance : null,
-    }).catch(() => log.warn(`[imt-lite] ${ts()} 警告：圖片翻譯共用工作意外錯誤`));
+    }).catch(() => log.warn(`[yakuru] ${ts()} 警告：圖片翻譯共用工作意外錯誤`));
   }
   const myEntry = entry;
 
@@ -808,7 +808,7 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
     cancelled = true;
     // 最後一位：同步收掉這份工作（還回名額；緊接著送來的同一張圖不會接上已取消的工作）
     if (last) settleEntry(state.jobs, myEntry, true, null);
-    log.info(`[imt-lite] ${ts()} 圖片翻譯取消 task=${TASK} model=${model} urlHost=${host} stage=${myEntry.stage} last=${last}`);
+    log.info(`[yakuru] ${ts()} 圖片翻譯取消 task=${TASK} model=${model} urlHost=${host} stage=${myEntry.stage} last=${last}`);
     waiter.reject(publicError({ code: 'CANCELLED' }));
     return true;
   };

@@ -1,6 +1,6 @@
 'use strict';
 // 可選元件測試的共用工具：暫存根目錄、假 HTTPS（把 https.get 轉到本機的 http 伺服器，原本的主機名放在標頭裡）、
-// 假執行檔的 spawn、測試清單與鎖定檔。不連外網、不執行任何下載回來的檔、不碰真的 %LOCALAPPDATA%\imt-lite。
+// 假執行檔的 spawn、測試清單與鎖定檔。不連外網、不執行任何下載回來的檔、不碰真的 %LOCALAPPDATA%\Yakuru。
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -128,7 +128,7 @@ function serveManifest(fake, manifest) {
   }
 }
 
-function makeRoot(prefix = 'imt-lite-components-') {
+function makeRoot(prefix = 'yakuru-components-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const root = path.join(dir, 'root');
   const reqDir = path.join(dir, 'reqs');

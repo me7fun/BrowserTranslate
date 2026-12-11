@@ -1,7 +1,7 @@
 'use strict';
 // 譯圖產生器的 Node 端呼叫器（plans/imt-lite-image-render.md 步驟 B 與審查後修訂 3、4）。
 //
-// - 直譯器固定是 %LOCALAPPDATA%\imt-lite\whisper-venv\Scripts\python.exe（每次呼叫才解析），沒有任何 API 能改；
+// - 直譯器固定是 %LOCALAPPDATA%\Yakuru\whisper-venv\Scripts\python.exe（每次呼叫才解析），沒有任何 API 能改；
 //   腳本固定是 render/image_render.py。以 -I -B 啟動（不讀 PYTHON* 環境變數、不把目前目錄加進匯入路徑、不寫 .pyc）。
 // - 一次請求啟動一次：stdin 寫一行 JSON、讀 stdout 的最後一行 JSON。沿用 claude.js 的 spawnOnce
 //   （windowsHide、無 shell、逾時與取消時用 killTree 結束整棵行程樹、stdout 串流計數超過上限立即結束）。
@@ -30,7 +30,7 @@ const STAT_KEYS = ['blocks', 'kept', 'solid', 'busy', 'clear', 'inner', 'grown',
 
 function renderError(code, reason) {
   const messages = {
-    IMAGE_RENDER_UNAVAILABLE: '無法產生譯圖：需要本機 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 opencv 與 pillow）',
+    IMAGE_RENDER_UNAVAILABLE: '無法產生譯圖：需要本機 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow）',
     IMAGE_RENDER_FAILED: '產生譯圖失敗',
     IMAGE_TOO_LARGE: '圖片太大，無法翻譯',
     IMAGE_UNSUPPORTED: '不支援這張圖的格式',
@@ -153,7 +153,7 @@ function inspectRenderable(buffer, header) {
 
 function defaultInterpreterPath(env = process.env) {
   const base = env && env.LOCALAPPDATA;
-  return typeof base === 'string' && base ? path.join(base, 'imt-lite', 'whisper-venv', 'Scripts', 'python.exe') : null;
+  return typeof base === 'string' && base ? path.join(base, 'Yakuru', 'whisper-venv', 'Scripts', 'python.exe') : null;
 }
 
 function cleanStats(s) {

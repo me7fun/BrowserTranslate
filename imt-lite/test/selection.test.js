@@ -25,7 +25,7 @@ const PROMPT_PATH = path.join(__dirname, '..', 'prompts', 'selection-v1.md');
 const T = { timeout: 20000 };
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-selection-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-selection-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 function deferred() {

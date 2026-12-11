@@ -23,7 +23,7 @@ const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const T = { timeout: 20000 };
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-webpage-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-webpage-test-')); });
 // 網頁翻譯讀到結果行就結算（runClaudeJsonFast），假 claude 可能還在收尾、佔著暫存目錄：Windows 上刪除會 EPERM，多試幾次
 test.after(async () => {
   for (let i = 0; ; i++) {

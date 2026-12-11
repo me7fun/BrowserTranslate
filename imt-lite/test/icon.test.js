@@ -19,7 +19,7 @@ const STATES = ['Starting', 'Running', 'Unresponsive', 'Stopped', 'Crashed', 'Ex
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-icon-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-icon-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 function ps(script, { timeout = 120000 } = {}) {

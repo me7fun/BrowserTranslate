@@ -1,4 +1,4 @@
-# imt-lite 直播字幕：常駐 Whisper 工作行程（由 live-whisper.js 啟動；一次只服務一個會話）。
+# Yakuru 直播字幕：常駐 Whisper 工作行程（由 live-whisper.js 啟動；一次只服務一個會話）。
 #
 # 協定：stdin／stdout 各一行一則 JSON（UTF-8）。
 #   收：{"type":"audio","session":<整數>,"seq":<整數>,"sentAt":<毫秒>,"pcmBase64":"<16 kHz 單聲道 16-bit LE>","language"?:"ja"}

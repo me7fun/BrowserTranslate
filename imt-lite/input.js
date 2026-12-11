@@ -113,7 +113,7 @@ const PUBLIC_ERRORS = Object.freeze({
   INTERNAL_ERROR: [500, '輸入框翻譯發生內部錯誤'],
   ...PLAMO_PUBLIC,
 });
-const PUBLIC_MARK = Symbol('imt-lite.input.publicError');
+const PUBLIC_MARK = Symbol('yakuru.input.publicError');
 
 // 把任何錯誤換成固定代碼＋固定訊息的新 Error（不沿用原本的 message、stack、cause）。已換過的原樣回傳。
 // 不認得的代碼一律 INTERNAL_ERROR；那時記一行警告，只印錯誤類別與呼叫堆疊的位置（不印原本的訊息）。
@@ -124,7 +124,7 @@ function publicError(err, log) {
   const code = known ? raw : 'INTERNAL_ERROR';
   if (!known && log) {
     const frames = String((err && err.stack) || '').split('\n').filter((l) => /^\s+at /.test(l)).join('\n');
-    log.warn(`[imt-lite] ${ts()} 警告：輸入框翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
+    log.warn(`[yakuru] ${ts()} 警告：輸入框翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
   }
   const [status, message] = PUBLIC_ERRORS[code];
   const e = new Error(message);
@@ -187,7 +187,7 @@ function translateInput(body, deps) {
           checking = false;
         }
         started = true;
-        log.info(`[imt-lite] ${ts()} 翻譯開始 ${head}`);
+        log.info(`[yakuru] ${ts()} 翻譯開始 ${head}`);
         const validate = makeInputValidator(req.text);
         const res = await runClaude({
           ...claudeOptions,
@@ -212,13 +212,13 @@ function translateInput(body, deps) {
       const value = await job.promise;
       finished = true;
       const durationMs = Date.now() - t0;
-      log.info(`[imt-lite] ${ts()} 輸入框翻譯 ${head} durationMs=${durationMs} result=ok retried=${value.retried} sameLang=${value.result.sameLang}${value.usage}`);
+      log.info(`[yakuru] ${ts()} 輸入框翻譯 ${head} durationMs=${durationMs} result=ok retried=${value.retried} sameLang=${value.result.sameLang}${value.usage}`);
       return { result: { translation: value.result.translation, sameLang: value.result.sameLang }, retried: value.retried, durationMs };
     } catch (err) {
       finished = true;
       const pub = publicError(err, log);
       const note = pub.code === 'CANCELLED' ? '（排隊中用戶端已中斷連線）' : '';
-      log.info(`[imt-lite] ${ts()} 輸入框翻譯 ${head} durationMs=${Date.now() - t0} result=${pub.code} retried=${pub.retried}${note}`);
+      log.info(`[yakuru] ${ts()} 輸入框翻譯 ${head} durationMs=${Date.now() - t0} result=${pub.code} retried=${pub.retried}${note}`);
       throw pub;
     }
   })();
@@ -262,13 +262,13 @@ function translateInputPlamo(req, deps, { timeoutMs, head, log, glossary }) {
       const sameLang = translation.trim() === req.text;
       finished = true;
       const durationMs = Date.now() - t0;
-      log.info(`[imt-lite] ${ts()} 輸入框翻譯 ${head} durationMs=${durationMs} result=ok retried=${r.retried} sameLang=${sameLang} pieces=${r.pieces}`);
+      log.info(`[yakuru] ${ts()} 輸入框翻譯 ${head} durationMs=${durationMs} result=ok retried=${r.retried} sameLang=${sameLang} pieces=${r.pieces}`);
       return { result: { translation: sameLang ? req.text : translation, sameLang }, retried: r.retried, durationMs };
     } catch (err) {
       finished = true;
       const pub = publicError(err, log);
       const note = pub.code === 'CANCELLED' ? '（用戶端已中斷連線）' : '';
-      log.info(`[imt-lite] ${ts()} 輸入框翻譯 ${head} durationMs=${Date.now() - t0} result=${pub.code} retried=${pub.retried}${note}`);
+      log.info(`[yakuru] ${ts()} 輸入框翻譯 ${head} durationMs=${Date.now() - t0} result=${pub.code} retried=${pub.retried}${note}`);
       throw pub;
     }
   })();

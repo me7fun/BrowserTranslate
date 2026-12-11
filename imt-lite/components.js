@@ -1,7 +1,7 @@
 'use strict';
 // 可選元件的「有沒有／安裝／移除」（plans/imt-lite-dist-stage2.md 第 1 包「2a 引擎與 API」）。
 //
-// - 元件（代號固定，安裝位置寫死在 %LOCALAPPDATA%\imt-lite\ 底下，就是現有程式預設會找的位置）：
+// - 元件（代號固定，安裝位置寫死在 %LOCALAPPDATA%\Yakuru\ 底下，就是現有程式預設會找的位置）：
 //   python-env（官方 Python 的 NuGet 套件解到 python\＋用它建的 whisper-venv；不跑安裝程式、不寫登錄檔、不碰使用者自己的 Python）、
 //   image-render（譯圖的 pip 套件）、asr（語音辨識的 pip 套件＋Whisper 模型資料夾）、
 //   llama-server（plamo\llama\）、plamo-2b／plamo-8b（plamo\models\ 的 GGUF）。
@@ -144,7 +144,7 @@ class ComponentError extends Error {
   }
 }
 // 測試用的「行程在這裡死掉」：不還原、不刪交易紀錄、不放鎖
-const CRASH = Symbol('imt-lite.components.crash');
+const CRASH = Symbol('yakuru.components.crash');
 
 // ---------------------------------------------------------------------------
 // 清單驗證
@@ -447,7 +447,7 @@ function hasLink(dir) {
 // ---------------------------------------------------------------------------
 
 // opts：
-//   root（預設 %LOCALAPPDATA%\imt-lite；沒有 → 元件功能停用）、manifest（物件，只供測試；預設讀 manifestPath）、manifestPath、
+//   root（預設 %LOCALAPPDATA%\Yakuru；沒有 → 元件功能停用）、manifest（物件，只供測試；預設讀 manifestPath）、manifestPath、
 //   requirementsDir（鎖定檔所在，預設 imt-lite/components）、spawn、httpsGet、now、execGpu、diskFree、listProcesses、killProcess、
 //   killTree、hfHubDir、tarCommand、limits、log、maintenance（createMaintenance() 的結果；server 也拿它給各功能問鎖）、
 //   getConfig（目前設定：只用來看三個路徑鍵蓋過受管位置沒有，不回傳路徑）、childMarker（instance.js 的 marker：pip 命令列帶 -X imt_instance=）、
@@ -469,8 +469,8 @@ function createComponents(opts = {}) {
   } = opts;
   const L = { ...DEFAULT_LIMITS, ...(opts.limits || {}) };
   const rootDir = root ? path.resolve(root) : null;
-  const info = (msg) => log.info(`[imt-lite] ${ts()} 元件 ${msg}`);
-  const warn = (msg) => log.warn(`[imt-lite] ${ts()} 元件 ${msg}`);
+  const info = (msg) => log.info(`[yakuru] ${ts()} 元件 ${msg}`);
+  const warn = (msg) => log.warn(`[yakuru] ${ts()} 元件 ${msg}`);
 
   // ---- 清單 ----
   let manifest = null;
@@ -574,7 +574,7 @@ function createComponents(opts = {}) {
 
   // ---- 子行程 ----
   function workDir() {
-    const d = path.join(os.tmpdir(), 'imt-lite-components-cwd');
+    const d = path.join(os.tmpdir(), 'yakuru-components-cwd');
     try { fs.mkdirSync(d, { recursive: true }); } catch { /* spawn 會回錯 */ }
     return d;
   }
@@ -1155,7 +1155,7 @@ function createComponents(opts = {}) {
       let req;
       const onAbort = () => { if (req) req.destroy(new ComponentError('CANCELLED')); };
       try {
-        req = httpsGet(url, { headers: { 'User-Agent': 'imt-lite', 'Accept-Encoding': 'identity' } }, (res) => {
+        req = httpsGet(url, { headers: { 'User-Agent': 'yakuru', 'Accept-Encoding': 'identity' } }, (res) => {
           if (signal) signal.removeEventListener('abort', onAbort);
           resolve({ req, res });
         });

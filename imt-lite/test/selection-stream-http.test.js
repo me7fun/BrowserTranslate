@@ -27,7 +27,7 @@ const allTexts = new Set();     // 選取文字與上下文
 const allOutputs = new Set();   // 譯文與看過的半截譯文
 const allResponses = [];
 
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-selection-stream-http-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-selection-stream-http-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 async function until(cond, label, timeoutMs = 8000) {

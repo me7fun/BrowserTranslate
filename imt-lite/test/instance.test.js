@@ -9,7 +9,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const { cleanupStale, createInstance, prepareInstance, hasMarker, splitArgs, ownerAlive, defaultRunDir } = require('../instance');
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-instance-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-instance-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 let n = 0;
 const newDir = () => path.join(root, `run-${++n}`);
@@ -358,8 +358,8 @@ test('prepareInstance：殘留沒清乾淨 → 不建立新實例（instance=nul
 
 test('defaultRunDir：IMT_RUN_DIR 要同時有測試總開關 IMT_TEST_MODE=1 才認', () => {
   const base = path.join('C:', 'Users', 'x', 'AppData', 'Local');
-  assert.equal(defaultRunDir({ LOCALAPPDATA: base, IMT_RUN_DIR: 'D:\\elsewhere' }), path.join(base, 'imt-lite', 'run'));
-  assert.equal(defaultRunDir({ LOCALAPPDATA: base, IMT_RUN_DIR: 'D:\\elsewhere', IMT_TEST_MODE: '0' }), path.join(base, 'imt-lite', 'run'));
+  assert.equal(defaultRunDir({ LOCALAPPDATA: base, IMT_RUN_DIR: 'D:\\elsewhere' }), path.join(base, 'Yakuru', 'run'));
+  assert.equal(defaultRunDir({ LOCALAPPDATA: base, IMT_RUN_DIR: 'D:\\elsewhere', IMT_TEST_MODE: '0' }), path.join(base, 'Yakuru', 'run'));
   assert.equal(defaultRunDir({ LOCALAPPDATA: base, IMT_RUN_DIR: 'D:\\elsewhere', IMT_TEST_MODE: '1' }), 'D:\\elsewhere');
   assert.equal(defaultRunDir({ IMT_RUN_DIR: 'D:\\elsewhere' }), null);
 });

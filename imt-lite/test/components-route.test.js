@@ -64,7 +64,7 @@ test.before(async () => { fake = await H.startFakeHttps(); H.serveManifest(fake,
 test.after(async () => { await fake.close(); });
 
 async function startServer(t, { components = true, settings = {}, workerCommand } = {}) {
-  const env = H.makeRoot('imt-lite-components-route-');
+  const env = H.makeRoot('yakuru-components-route-');
   const configPath = path.join(env.dir, 'config.json');
   const token = `QZTOKEN${crypto.randomBytes(24).toString('hex')}`;
   const cfg = deepMerge(defaultConfig(), { token, claude: { command: process.execPath, argsPrefix: [FAKE_CLAUDE] }, ...settings });

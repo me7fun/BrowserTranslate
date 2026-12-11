@@ -143,7 +143,7 @@ function declaredTotal(text) {
 
 async function fetchMeta(name, version) {
   const url = `https://pypi.org/pypi/${encodeURIComponent(name)}/${encodeURIComponent(version)}/json`;
-  const res = await fetch(url, { headers: { 'User-Agent': 'imt-lite-gen-pylock', Accept: 'application/json' }, signal: AbortSignal.timeout(30000) });
+  const res = await fetch(url, { headers: { 'User-Agent': 'yakuru-gen-pylock', Accept: 'application/json' }, signal: AbortSignal.timeout(30000) });
   if (!res.ok) throw new Error(`${name}==${version}：PyPI 回 ${res.status}`);
   return res.json();
 }

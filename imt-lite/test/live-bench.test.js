@@ -159,7 +159,7 @@ function speechWav(plan) {
 }
 
 test('live-bench 整輪（假 worker、5 倍速）：關暫定 → 每句只有定稿（音訊到首字＝音訊到定稿）；開暫定 → 每句都先有暫定、首字比定稿早；main 寫出的結果檔不含通行碼與本機路徑', { timeout: 120000 }, async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-bench-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-bench-'));
   const token = `QZTOKEN${crypto.randomBytes(24).toString('hex')}`;
   const configPath = path.join(root, 'config.json');
   fs.writeFileSync(configPath, JSON.stringify(deepMerge(defaultConfig(), { token, claude: { command: process.execPath, argsPrefix: [FAKE_CLAUDE] }, live: { interim: true } }), null, 2));

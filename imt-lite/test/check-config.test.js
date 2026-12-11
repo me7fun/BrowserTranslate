@@ -13,7 +13,7 @@ const SERVER = path.join(__dirname, '..', 'server.js');
 const TOKEN = '0123456789abcdef'.repeat(4);
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-check-config-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-check-config-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 // 乾淨的環境：拿掉會影響位置的變數，LOCALAPPDATA 指到暫存（萬一誤寫實例檔、紀錄也不碰真的資料夾）

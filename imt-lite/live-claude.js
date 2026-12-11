@@ -125,8 +125,8 @@ function createLiveTranslator({
   let spawnCount = 0;
   let lastSkipRestartAt = -Infinity;
 
-  const info = (msg) => log.info(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
-  const warn = (msg) => log.warn(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
+  const info = (msg) => log.info(`[yakuru] ${ts()} 直播字幕 task=live ${msg}`);
+  const warn = (msg) => log.warn(`[yakuru] ${ts()} 直播字幕 task=live ${msg}`);
 
   function settle(p, outcome) {
     const f = p.inflight;

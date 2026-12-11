@@ -25,7 +25,7 @@ const PROMPT_PATH = path.join(__dirname, '..', 'prompts', 'write-v1.md');
 const T = { timeout: 20000 };
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-write-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-write-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 function deferred() {
@@ -110,8 +110,8 @@ const W = (text = '幫我潤飾這段', extra = {}) => ({ action: 'polish', text
 
 const hasLog = (logs, re) => logs.info.some((l) => re.test(l));
 // 結束那一行的完整格式：task action model chars refChars durationMs result retried [用量]
-const END_OK_RE = /^\[imt-lite\] \S+ 寫作輔助 task=write action=(polish|compose|translate) model=(haiku|sonnet|opus) chars=\d+ refChars=\d+ durationMs=\d+ result=ok retried=(true|false)( inputTokens=\d+ outputTokens=\d+)?$/;
-const endErrRe = (code) => new RegExp(`^\\[imt-lite\\] \\S+ 寫作輔助 task=write action=\\w+ model=\\w+ chars=\\d+ refChars=\\d+ durationMs=\\d+ result=${code} retried=(true|false)(（排隊中用戶端已中斷連線）)?$`);
+const END_OK_RE = /^\[yakuru\] \S+ 寫作輔助 task=write action=(polish|compose|translate) model=(haiku|sonnet|opus) chars=\d+ refChars=\d+ durationMs=\d+ result=ok retried=(true|false)( inputTokens=\d+ outputTokens=\d+)?$/;
+const endErrRe = (code) => new RegExp(`^\\[yakuru\\] \\S+ 寫作輔助 task=write action=\\w+ model=\\w+ chars=\\d+ refChars=\\d+ durationMs=\\d+ result=${code} retried=(true|false)(（排隊中用戶端已中斷連線）)?$`);
 // 任何一行 log 的 key=value 只能是這些鍵（用量＝inputTokens／outputTokens）
 const ALLOWED_LOG_KEYS = new Set(['task', 'action', 'model', 'chars', 'refChars', 'durationMs', 'result', 'retried', 'inputTokens', 'outputTokens']);
 function assertLogKeys(logs) {
@@ -365,7 +365,7 @@ test('一般寫作：回 { text }；log 只有一行開始＋一行結束、欄�
   assert.equal(out.retried, false);
   assert.deepEqual(touched(), []);
   assert.equal(logs.info.length, 2, logs.info.join('\n'));
-  assert.match(logs.info[0], /^\[imt-lite\] \S+ 寫作開始 task=write action=compose model=sonnet chars=6 refChars=10$/);
+  assert.match(logs.info[0], /^\[yakuru\] \S+ 寫作開始 task=write action=compose model=sonnet chars=6 refChars=10$/);
   assert.match(logs.info[1], END_OK_RE);
   assert.match(logs.info[1], / action=compose model=sonnet chars=6 refChars=10 durationMs=\d+ result=ok retried=false inputTokens=7 outputTokens=3$/);
   assertLogKeys(logs);

@@ -20,7 +20,7 @@ const GOOD = { cues: [{ id: 'c1', text: '譯:こんにちは' }, { id: 'c2', tex
 let root;
 const allPids = new Set();
 const allLogs = [];
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-pool-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-pool-test-')); });
 test.after(async () => {
   for (let i = 0; i < 40; i++) {
     try { fs.rmSync(root, { recursive: true, force: true }); return; } catch { await sleep(100); }

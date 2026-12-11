@@ -20,7 +20,7 @@ test('plamo-check-eval 參數：要 --corpus 與 --out；--mode 只收 check／c
 });
 
 test('plamo-check-eval 語料：每行一筆 JSON（可有 BOM、空行）；沒有 src 或目標語言不支援 → 丟錯', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-eval-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-eval-'));
   try {
     const f = path.join(dir, 'c.jsonl');
     fs.writeFileSync(f, '﻿{"src":"今日は","srcLang":"ja","tgtLang":"zh-TW","kind":"live","cat":"x"}\n\n{"src":"Hello","tgtLang":"ja"}\n');

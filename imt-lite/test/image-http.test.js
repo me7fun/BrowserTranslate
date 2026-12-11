@@ -35,7 +35,7 @@ const BLOCKS = TRUTH.blocks.map((b, i) => ({ box: b.box, dir: i === 3 || i === 4
 let root;
 const allLogs = [];
 const allTokens = [];
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-image-http-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-image-http-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 async function until(cond, label, timeoutMs = 8000) {
@@ -301,7 +301,7 @@ test('譯圖：伺服器沒有譯圖元件 → 503 IMAGE_RENDER_UNAVAILABLE（�
   try {
     const r = await s.submit(req(imgUrl('norender')));
     assert.equal(r.status, 503, r.text);
-    assert.deepEqual(r.json, { error: { code: 'IMAGE_RENDER_UNAVAILABLE', message: '無法產生譯圖：需要本機 Python 環境（%LOCALAPPDATA%\\imt-lite\\whisper-venv，含 opencv 與 pillow）' } });
+    assert.deepEqual(r.json, { error: { code: 'IMAGE_RENDER_UNAVAILABLE', message: '無法產生譯圖：需要本機 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow）' } });
     assert.equal(s.launches().filter((l) => l.task === 'image').length, 0);
   } finally {
     renderState.available = true;

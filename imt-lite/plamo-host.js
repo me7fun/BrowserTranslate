@@ -76,7 +76,7 @@ function createPlamoHost({ plamo, getConfig, log = defaultLog, wanted = plamoWan
   let restartTimer = null;   // 崩潰後等著自動重啟
   let crashRestarts = 0;     // 這一輪已自動重啟幾次
   let readyAt = 0;
-  const info = (msg) => log.info(`[imt-lite] ${ts()} PLaMo task=plamo ${msg}`);
+  const info = (msg) => log.info(`[yakuru] ${ts()} PLaMo task=plamo ${msg}`);
 
   const inUse = () => [...holds.values()].some((n) => n > 0);
   const locked = () => typeof maintenance === 'function' && maintenance() === true;

@@ -26,7 +26,7 @@ const FAKE_LLAMA = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-serve
 const llamaKids = (s) => [...s.srv.children].filter((c) => (c.spawnargs || []).includes(FAKE_LLAMA)).length;
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-plamo-routes-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-plamo-routes-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -4,7 +4,7 @@
 // 生命週期（plans/imt-lite-live-fast.md 修訂 2、6）：
 // - 用到才啟動：只有 ensureStarted()（live.js 在快速模式的會話開始、或 standby 時收到音訊才呼叫）才 spawn；伺服器啟動時不動。
 // - 執行檔與模型：config.json 的 live.plamoServerPath／plamoModelPath（只能手動改檔，不經 API）或固定預設
-//   %LOCALAPPDATA%\imt-lite\plamo\llama\llama-server.exe、...\plamo\models\<plamo.size 對應的檔名（PLAMO_MODEL_FILES）>；
+//   %LOCALAPPDATA%\Yakuru\plamo\llama\llama-server.exe、...\plamo\models\<plamo.size 對應的檔名（PLAMO_MODEL_FILES）>；
 //   任一不存在 → error PLAMO_MISSING（不下載、不找別處）。設定頁與會話啟動共用 plamoAvailability() 這個檢查（另回各大小在不在）。
 // - 每個行程記下啟動時的模型路徑（modelPath()）：plamo-host.js 據此在常駐中改大小時重載；lane 可釘住模型（openLane 的 model），
 //   服務它的行程不是那個模型就不推論（PLAMO_NOT_READY）——請求的快取鍵依開始時的設定算，不能讓另一個模型的譯文寫進去。
@@ -60,9 +60,9 @@ const claude = require('./claude');
 const { FILLERS, isFillerOnly, checkTranslation } = require('./plamo-check');
 
 const MODEL_FILE = 'plamo-3-translate-2b-Q4_K_M.gguf';
-// 模型大小（config.js 的 PLAMO_SIZES、plamo.size）→ %LOCALAPPDATA%\imt-lite\plamo\models\ 裡的固定檔名。2b 是預設
+// 模型大小（config.js 的 PLAMO_SIZES、plamo.size）→ %LOCALAPPDATA%\Yakuru\plamo\models\ 裡的固定檔名。2b 是預設
 const PLAMO_MODEL_FILES = Object.freeze({ '2b': MODEL_FILE, '8b': 'plamo-3-translate-8b-Q4_K_M.gguf' });
-const WORK_DIR = path.join(os.tmpdir(), 'imt-lite-plamo-cwd');
+const WORK_DIR = path.join(os.tmpdir(), 'yakuru-plamo-cwd');
 // 會話目標語言 → PLaMo 的 output lang 值。不在表裡的目標語言＝快速模式不可用（PLAMO_LANG_UNSUPPORTED）
 const PLAMO_TARGETS = Object.freeze({ 'zh-TW': 'zh-hant', 'zh-CN': 'zh-hans', en: 'en', ja: 'ja', ko: 'ko' });
 const STOP = Object.freeze(['<|plamo:tag|>', '<|plamo:bos|>']);
@@ -148,8 +148,8 @@ const clean = (s) => String(s).replace(/<\|/g, '< |');
 // ---------------------------------------------------------------------------
 
 function plamoRoot({ env = process.env, platform = process.platform } = {}) {
-  if (platform === 'win32') return path.win32.join(env.LOCALAPPDATA || '', 'imt-lite', 'plamo');
-  return path.posix.join(env.HOME || '', '.local', 'share', 'imt-lite', 'plamo');
+  if (platform === 'win32') return path.win32.join(env.LOCALAPPDATA || '', 'Yakuru', 'plamo');
+  return path.posix.join(env.HOME || '', '.local', 'share', 'yakuru', 'plamo');
 }
 
 // { serverPath, modelPath }：live.plamoServerPath／plamoModelPath（去頭尾空白後非空）或固定預設。
@@ -420,8 +420,8 @@ function createPlamoManager({
   let streak = 0;            // 有低優先在等、卻連續選了高優先的次數
   let liveCtl = new AbortController(); // 直播字幕的取消（reset() 換新的；只取消直播的 attempt）
 
-  const info = (msg) => log.info(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
-  const warn = (msg) => log.warn(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
+  const info = (msg) => log.info(`[yakuru] ${ts()} 直播字幕 task=live ${msg}`);
+  const warn = (msg) => log.warn(`[yakuru] ${ts()} 直播字幕 task=live ${msg}`);
 
   // noInstance：這次沒有實例而不啟動（直播字幕快速模式據此顯示專屬提示）；之後任何狀態／錯誤碼的變更都清掉，平時沒有這個鍵
   function setState(patch) {

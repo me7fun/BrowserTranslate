@@ -25,7 +25,7 @@ const OTHER = (() => { const b = Buffer.from(SAMPLE); b[b.length - 20] ^= 0xff; 
 
 let root;
 const allLogs = [];
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-image-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-image-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 const tick = () => new Promise((r) => setImmediate(r));
@@ -512,7 +512,7 @@ test('render 失敗 → 502 IMAGE_RENDER_FAILED（log 有短標記、紀錄一�
   const e2 = await translateImage(body(), gone.deps).promise.catch((e) => e);
   assert.equal(e2.code, 'IMAGE_RENDER_UNAVAILABLE');
   assert.equal(e2.status, 503);
-  for (const s of ['Python', '%LOCALAPPDATA%\\imt-lite\\whisper-venv', 'opencv', 'pillow']) assert.ok(e2.message.includes(s), `錯誤訊息寫明需要什麼：${s}`);
+  for (const s of ['Python', '%LOCALAPPDATA%\\Yakuru\\whisper-venv', 'opencv', 'pillow']) assert.ok(e2.message.includes(s), `錯誤訊息寫明需要什麼：${s}`);
 });
 
 test('沒有文字（blocks: []）→ 不 render，rendered: null；也寫快取', async () => {

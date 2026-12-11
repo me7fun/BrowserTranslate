@@ -40,7 +40,7 @@ const ISOLATION_TIMEOUT_MS = 5000;
 const VERSION_TIMEOUT_MS = 10000;
 const VERSION_TTL_OK_MS = 10 * 60 * 1000;
 const VERSION_TTL_FAIL_MS = 30 * 1000;
-const WORK_DIR = path.join(os.tmpdir(), 'imt-lite-claude-cwd');
+const WORK_DIR = path.join(os.tmpdir(), 'yakuru-claude-cwd');
 
 // 「在 Claude Code 工作階段內啟動才會有」的標記，傳給子程序前移除
 const SESSION_ENV_VARS = new Set([
@@ -336,7 +336,7 @@ async function killTree(child, {
     let clean = true;
     if (!ok && isAlive(child)) {
       try { child.kill(); } catch { /* ignore */ }
-      log.warn(`[imt-lite] ${new Date().toISOString()} 警告：無法結束 pid=${child.pid} 的行程群組，已改用 child.kill()，可能留下子行程`);
+      log.warn(`[yakuru] ${new Date().toISOString()} 警告：無法結束 pid=${child.pid} 的行程群組，已改用 child.kill()，可能留下子行程`);
       clean = false;
     }
     const didClose = await closed;
@@ -348,7 +348,7 @@ async function killTree(child, {
   try { child.kill(); } catch { /* ignore */ }
   const killedAt = Date.now();
   const didClose = await closed;
-  const warn = (why) => log.warn(`[imt-lite] ${new Date().toISOString()} 警告：清理 claude 子程序（pid=${rootPid}）未完成：${why}`);
+  const warn = (why) => log.warn(`[yakuru] ${new Date().toISOString()} 警告：清理 claude 子程序（pid=${rootPid}）未完成：${why}`);
 
   // ③ 列出全部行程，挑出真正的後代
   if (!Number.isFinite(spawnedAt)) {
@@ -479,7 +479,7 @@ function spawnOnce({
       let r;
       try { r = await killFn(child, { log, spawnedAt }); } catch (e) { r = { clean: false, error: e }; }
       if (!r || r.clean === false) {
-        log.warn(`[imt-lite] ${new Date().toISOString()} 警告：結束 claude 子程序（pid=${child.pid}）未確認乾淨，可能留下子行程`);
+        log.warn(`[yakuru] ${new Date().toISOString()} 警告：結束 claude 子程序（pid=${child.pid}）未確認乾淨，可能留下子行程`);
       }
       const settled = await Promise.race([closed.then(() => true), delay(closeWaitMs).then(() => false)]);
       finish({ kind: why, clean: Boolean(r && r.clean !== false && settled), stopValue,

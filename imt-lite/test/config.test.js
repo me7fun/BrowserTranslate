@@ -11,7 +11,7 @@ const {
 } = require('../config');
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-config-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-config-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 function freshPath(name) {

@@ -124,7 +124,7 @@ async function runSharedJob(entry, ctx) {
     try {
       hit = await cache.get(key);
     } catch (e) {
-      log.warn(`[imt-lite] ${ts()} 警告：讀取對照表快取失敗，當作沒有快取：${e.message}`);
+      log.warn(`[yakuru] ${ts()} 警告：讀取對照表快取失敗，當作沒有快取：${e.message}`);
     }
     let cachedEntries = null;
     if (hit) {
@@ -137,7 +137,7 @@ async function runSharedJob(entry, ctx) {
     }
     if (cachedEntries) {
       const q = queue.getStats();
-      log.info(`[imt-lite] ${ts()} 對照表命中快取 model=${model} speakers=${count} active=${q.active} pending=${q.pending}`);
+      log.info(`[yakuru] ${ts()} 對照表命中快取 model=${model} speakers=${count} active=${q.active} pending=${q.pending}`);
       settleEntry(inflight, entry, true, { entries: cachedEntries, cached: true, retried: false, durationMs: Date.now() - t0 });
       return;
     }
@@ -147,7 +147,7 @@ async function runSharedJob(entry, ctx) {
       ran = true;
       const start = Date.now();
       const q = queue.getStats();
-      log.info(`[imt-lite] ${ts()} 對照表開始 model=${model} speakers=${count} active=${q.active} pending=${q.pending}`);
+      log.info(`[yakuru] ${ts()} 對照表開始 model=${model} speakers=${count} active=${q.active} pending=${q.pending}`);
       try {
         if (ensureIsolation) await ensureIsolation(); // 排隊期間自檢結果可能已改變
         const res = await runClaude({
@@ -165,12 +165,12 @@ async function runSharedJob(entry, ctx) {
         try {
           await cache.set(key, { task: TASK, model, promptVersion: PROMPT_VERSION, data: { entries } });
         } catch (e) {
-          log.warn(`[imt-lite] ${ts()} 警告：寫入對照表快取失敗：${e.message}`);
+          log.warn(`[yakuru] ${ts()} 警告：寫入對照表快取失敗：${e.message}`);
         }
-        log.info(`[imt-lite] ${ts()} 對照表結束 model=${model} speakers=${count} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
+        log.info(`[yakuru] ${ts()} 對照表結束 model=${model} speakers=${count} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
         return { entries, cached: false, retried: res.retried, durationMs };
       } catch (err) {
-        log.info(`[imt-lite] ${ts()} 對照表結束 model=${model} speakers=${count} durationMs=${Date.now() - start} result=${err.code || 'ERROR'} retried=${Boolean(err.retried)}`);
+        log.info(`[yakuru] ${ts()} 對照表結束 model=${model} speakers=${count} durationMs=${Date.now() - start} result=${err.code || 'ERROR'} retried=${Boolean(err.retried)}`);
         throw err;
       }
     });
@@ -179,7 +179,7 @@ async function runSharedJob(entry, ctx) {
   } catch (err) {
     if (err.code !== 'CANCELLED' && !ran) {
       try {
-        log.info(`[imt-lite] ${ts()} 對照表未執行 model=${model} speakers=${count} result=${err.code || 'ERROR'}`);
+        log.info(`[yakuru] ${ts()} 對照表未執行 model=${model} speakers=${count} result=${err.code || 'ERROR'}`);
       } catch { /* 記錄失敗也要結算 */ }
     }
     settleEntry(inflight, entry, false, err);
@@ -226,13 +226,13 @@ function translateGlossary(body, deps) {
         entry = existing;
         entry.waiters.add(waiter);
         const q = queue.getStats();
-        log.info(`[imt-lite] ${ts()} 對照表共用進行中工作 model=${model} speakers=${count} started=${entry.started} waiters=${entry.waiters.size} active=${q.active} pending=${q.pending}`);
+        log.info(`[yakuru] ${ts()} 對照表共用進行中工作 model=${model} speakers=${count} started=${entry.started} waiters=${entry.waiters.size} active=${q.active} pending=${q.pending}`);
       } else {
         entry = { key, started: false, settled: false, waiters: new Set([waiter]), job: null };
         inflight.set(key, entry);
         runSharedJob(entry, {
           req, key, model, timeoutMs, count, store, cache, queue, log, ensureIsolation, runClaude, claudeOptions, inflight,
-        }).catch((e) => log.warn(`[imt-lite] ${ts()} 警告：對照表共用工作意外錯誤：${e && e.message}`));
+        }).catch((e) => log.warn(`[yakuru] ${ts()} 警告：對照表共用工作意外錯誤：${e && e.message}`));
       }
 
       const shared = await waited;
@@ -244,9 +244,9 @@ function translateGlossary(body, deps) {
       };
     } catch (err) {
       if (err.code === 'CANCELLED') {
-        log.info(`[imt-lite] ${ts()} 對照表取消 model=${model} speakers=${count}（排隊中用戶端已中斷連線）`);
+        log.info(`[yakuru] ${ts()} 對照表取消 model=${model} speakers=${count}（排隊中用戶端已中斷連線）`);
       } else if (!entry) {
-        log.info(`[imt-lite] ${ts()} 對照表未執行 model=${model} speakers=${count} result=${err.code || 'ERROR'}`);
+        log.info(`[yakuru] ${ts()} 對照表未執行 model=${model} speakers=${count} result=${err.code || 'ERROR'}`);
       }
       throw err;
     }

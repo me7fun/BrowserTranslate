@@ -1,4 +1,4 @@
-# imt-lite 譯圖產生器：一次性執行（每次請求由 image-render.js 啟動一次）。
+# Yakuru 譯圖產生器：一次性執行（每次請求由 image-render.js 啟動一次）。
 #
 # 協定：stdin 一行 JSON {imageBase64, mediaType, width, height, blocks:[{box,dir,src,dst}], keep?:[{box,dir}], targetLang}
 #       keep＝純保護框（原文＝譯文的同文塊、伺服器截斷的塊）：不擦不寫，別塊也不擦進來（當成跳過的塊）。

@@ -21,7 +21,7 @@ let root;
 const allLogs = [];
 const allPids = new Set();
 
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-claude-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-claude-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 // 子程序工作目錄放在本測試的暫存資料夾，測完一起清掉

@@ -20,7 +20,7 @@ const FAKE_LLAMA = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-serve
 const PATHS = ['/translate/live/start', '/translate/live/chunk', '/translate/live/poll', '/translate/live/stop'];
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-live-http-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-live-http-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -12,7 +12,7 @@ const claude = require('../claude');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-live-claude-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-live-claude-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

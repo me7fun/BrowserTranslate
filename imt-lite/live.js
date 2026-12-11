@@ -240,7 +240,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
   let closing = false;
   const stats = { sessions: 0, sentences: 0, dropped: 0 };
 
-  const info = (msg) => log.info(`[imt-lite] ${ts()} 直播字幕 task=live ${msg}`);
+  const info = (msg) => log.info(`[yakuru] ${ts()} 直播字幕 task=live ${msg}`);
 
   function wake(s) {
     if (!s) return;

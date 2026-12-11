@@ -18,7 +18,7 @@ const { defaultConfig, deepMerge } = require('../config');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-server.js');
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-plamo-tr-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-plamo-tr-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -9,7 +9,7 @@ const path = require('node:path');
 const { createServer } = require('../server');
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-config-preserve-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-config-preserve-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 test('PUT /api/settings 改別的鍵：檔案上不合的原值（網站清單、關掉的開關）照留；記憶體用替代值、log 記一筆', async (t) => {

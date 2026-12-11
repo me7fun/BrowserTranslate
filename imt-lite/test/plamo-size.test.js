@@ -24,7 +24,7 @@ const FILE_2B = 'plamo-3-translate-2b-Q4_K_M.gguf';
 const FILE_8B = 'plamo-3-translate-8b-Q4_K_M.gguf';
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-plamo-size-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-plamo-size-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -71,7 +71,7 @@ test('設定：plamo.size 預設 2b、白名單 2b｜8b；缺 plamo 區塊報錯
 
 test('路徑：大小決定模型檔名（2b／8b）；config.json 手動覆寫 live.plamoModelPath 仍優先；未知值退回 2b', () => {
   const env = { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' };
-  const dirOf = 'C:\\Users\\u\\AppData\\Local\\imt-lite\\plamo\\models\\';
+  const dirOf = 'C:\\Users\\u\\AppData\\Local\\Yakuru\\plamo\\models\\';
   assert.equal(resolvePlamoPaths(defaultConfig(), { env, platform: 'win32' }).modelPath, dirOf + FILE_2B);
   assert.equal(resolvePlamoPaths(withSize('8b'), { env, platform: 'win32' }).modelPath, dirOf + FILE_8B);
   assert.equal(resolvePlamoPaths(withSize('8b', { live: { plamoModelPath: 'D:\\m.gguf' } }), { env, platform: 'win32' }).modelPath, 'D:\\m.gguf');
@@ -84,7 +84,7 @@ test('路徑：大小決定模型檔名（2b／8b）；config.json 手動覆寫 
 
 test('可用性：modelFound 依所選大小檢查；另回 sizes（各大小的模型檔在不在）', () => {
   const local = fs.mkdtempSync(path.join(root, 'local-'));
-  const pr = path.join(local, 'imt-lite', 'plamo');
+  const pr = path.join(local, 'Yakuru', 'plamo');
   fs.mkdirSync(path.join(pr, 'llama'), { recursive: true });
   fs.mkdirSync(path.join(pr, 'models'), { recursive: true });
   fs.writeFileSync(path.join(pr, 'llama', process.platform === 'win32' ? 'llama-server.exe' : 'llama-server'), '');

@@ -626,7 +626,7 @@ const PUBLIC_ERRORS = Object.freeze({
   GOOGLE_RATE_LIMITED: [503, 'Google 翻譯限制了請求次數，請稍後再試'],
   GOOGLE_BAD_RESPONSE: [502, 'Google 翻譯的回應格式不正確'],
 });
-const PUBLIC_MARK = Symbol('imt-lite.webpage.publicError');
+const PUBLIC_MARK = Symbol('yakuru.webpage.publicError');
 
 // 把任何錯誤換成固定代碼＋固定訊息的新 Error（不沿用原本的 message、stack、cause）。已換過的原樣回傳。
 // 不認得的代碼一律 INTERNAL_ERROR；那時記一行警告，只印錯誤類別與呼叫堆疊的位置（不印原本的訊息）。
@@ -638,7 +638,7 @@ function publicError(err, log) {
   if (!known && log) {
     // 只留「    at …」的呼叫位置行：多行的錯誤訊息（例如 stderr 片段）不會混進來
     const frames = String((err && err.stack) || '').split('\n').filter((l) => /^\s+at /.test(l)).join('\n');
-    log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
+    log.warn(`[yakuru] ${ts()} 警告：網頁翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
   }
   const [status, message] = PUBLIC_ERRORS[code];
   const e = new Error(message);
@@ -688,7 +688,7 @@ async function readCachedText(cache, key, log, entry, asIs, accept) {
   try {
     hit = await cache.get(key);
   } catch (e) {
-    log.warn(`[imt-lite] ${ts()} 警告：讀取網頁翻譯快取失敗，當作沒有快取（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+    log.warn(`[yakuru] ${ts()} 警告：讀取網頁翻譯快取失敗，當作沒有快取（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
     return null;
   }
   const raw = hit && hit.data && typeof hit.data.text === 'string' ? hit.data.text : null;
@@ -805,7 +805,7 @@ async function runSharedJob(entry, ctx) {
     }
     if (todo.length === 0) {
       const durationMs = Date.now() - t0;
-      log.info(`[imt-lite] ${ts()} 翻譯命中快取 task=${TASK} model=${model} items=${count} cached=true`);
+      log.info(`[yakuru] ${ts()} 翻譯命中快取 task=${TASK} model=${model} items=${count} cached=true`);
       record({ durationMs, cached: true, retried: false, ok: true });
       settleEntry(inflight, entry, true, { translations, failed, cached: true, retried: false, durationMs });
       return;
@@ -817,7 +817,7 @@ async function runSharedJob(entry, ctx) {
       const start = Date.now();
       const schemaWhy = [];   // 模型回覆不合格的分類（每次嘗試一筆），只進 server log
       const q = queue.getStats();
-      log.info(`[imt-lite] ${ts()} 翻譯開始 task=${TASK} model=${model} items=${todo.length} cached=false active=${q.active} pending=${q.pending}${titledLog(titled)}`);
+      log.info(`[yakuru] ${ts()} 翻譯開始 task=${TASK} model=${model} items=${todo.length} cached=false active=${q.active} pending=${q.pending}${titledLog(titled)}`);
       try {
         // 排隊期間自檢結果可能已改變：啟動 claude 前再確認一次
         if (ensureIsolation) await ensureIsolation();
@@ -923,15 +923,15 @@ async function runSharedJob(entry, ctx) {
           try {
             await cache.set(keys.get(u), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: translations.get(u) }, source: sourceOf(entries.get(u), targetLang, { thinking, pageTitle }) });
           } catch (e) {
-            log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+            log.warn(`[yakuru] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
           }
         }));
-        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${durationMs} result=ok retried=${retried}${retryWhy(res.retried, firstWhy)}${res.retried && !firstWhy.length && Array.isArray(res.jsonDiags) && res.jsonDiags.length ? formatJsonDiag({ code: 'INVALID_MODEL_JSON', jsonDiag: res.jsonDiags[0] }) : ''}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${markRetry ? ` markRetry=${markRetry} markFixed=${markFixed}` : ''}${formatUsage(res.rawEnvelope)}${titledLog(titled)}`);
+        log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${durationMs} result=ok retried=${retried}${retryWhy(res.retried, firstWhy)}${res.retried && !firstWhy.length && Array.isArray(res.jsonDiags) && res.jsonDiags.length ? formatJsonDiag({ code: 'INVALID_MODEL_JSON', jsonDiag: res.jsonDiags[0] }) : ''}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${markRetry ? ` markRetry=${markRetry} markFixed=${markFixed}` : ''}${formatUsage(res.rawEnvelope)}${titledLog(titled)}`);
         record({ durationMs, cached: false, retried, ok: true });
         return { translations, failed, cached: false, retried, durationMs };
       } catch (err) {
         const pub = publicError(err, log);
-        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${Date.now() - start} result=${pub.code} retried=${pub.retried}${pub.code === 'INVALID_MODEL_JSON' ? formatJsonDiag(err) : ''}${pub.code === 'SCHEMA_MISMATCH' && schemaWhy.length ? ` schemaWhy=${schemaWhy.join(',')}` : ''}${titledLog(titled)}`);
+        log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} model=${model} items=${todo.length} durationMs=${Date.now() - start} result=${pub.code} retried=${pub.retried}${pub.code === 'INVALID_MODEL_JSON' ? formatJsonDiag(err) : ''}${pub.code === 'SCHEMA_MISMATCH' && schemaWhy.length ? ` schemaWhy=${schemaWhy.join(',')}` : ''}${titledLog(titled)}`);
         record({ durationMs: Date.now() - start, cached: false, retried: pub.retried, ok: false, error: errorInfo(pub) });
         throw pub;
       }
@@ -945,7 +945,7 @@ async function runSharedJob(entry, ctx) {
     if (pub.code !== 'CANCELLED' && !recorded) {
       // 還沒進 taskFn 就失敗（QUEUE_FULL／SHUTTING_DOWN 等）
       try {
-        log.info(`[imt-lite] ${ts()} 翻譯未執行 task=${TASK} model=${model} items=${count} result=${pub.code}`);
+        log.info(`[yakuru] ${ts()} 翻譯未執行 task=${TASK} model=${model} items=${count} result=${pub.code}`);
         record({ durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(pub) });
       } catch { /* 記錄失敗也要結算，否則 entry 會永遠留在表裡 */ }
     }
@@ -984,7 +984,7 @@ function translateWebpage(body, deps, opts = {}) {
 // cancel／promote／progress／onProgress 照 run 回來的那一份（部分結果裡本來就只有其餘的段落）
 function refuseInline(req, run, { log, model }) {
   const rest = req.items.filter((it) => !it.units);
-  log.info(`[imt-lite] ${ts()} 網頁翻譯不收行內重排 task=${TASK} model=${model} items=${req.items.length} units=${req.items.length - rest.length}`);
+  log.info(`[yakuru] ${ts()} 網頁翻譯不收行內重排 task=${TASK} model=${model} items=${req.items.length} units=${req.items.length - rest.length}`);
   const merge = (out) => {
     let j = 0;
     const items = req.items.map((it) => (it.units ? { id: it.id, text: it.text, fallback: true } : out.items[j++]));
@@ -1089,7 +1089,7 @@ function routeWebpage(reqIn, deps, opts, { settings, log }) {
             promoteEntry(entry);
           }
           const q = queue.getStats();
-          log.info(`[imt-lite] ${ts()} 翻譯共用進行中工作 task=${TASK} model=${model} items=${misses} started=${entry.started} waiters=${entry.waiters.size} active=${q.active} pending=${q.pending}`);
+          log.info(`[yakuru] ${ts()} 翻譯共用進行中工作 task=${TASK} model=${model} items=${misses} started=${entry.started} waiters=${entry.waiters.size} active=${q.active} pending=${q.pending}`);
         } else {
           entry = { key: jobKey, started: false, settled: false, urgent, urgentWaiters: urgent ? 1 : 0, waiters: new Set([waiter]), job: null,
             partial: newPartial(), subs: new Set() };
@@ -1097,7 +1097,7 @@ function routeWebpage(reqIn, deps, opts, { settings, log }) {
           runSharedJob(entry, {
             missUids: missTexts, entries, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log,
             ensureIsolation, runClaude, claudeOptions, warmPool: deps.warmPool, inflight, pageTitle,
-          }).catch(() => log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯共用工作意外錯誤`));
+          }).catch(() => log.warn(`[yakuru] ${ts()} 警告：網頁翻譯共用工作意外錯誤`));
         }
         // 共用工作的進度變了 → 叫醒這一筆的取件；中途才接上的，現有的進度馬上算數
         entry.subs.add(notifyProgress);
@@ -1113,19 +1113,19 @@ function routeWebpage(reqIn, deps, opts, { settings, log }) {
       }
 
       finished = true;
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 ${summary(t0, 'ok')} cached=${cached} kinds=${req.items.filter((it) => it && it.kind).length} frags=${req.items.filter((it) => it && it.frag === true).length} units=${req.items.filter((it) => it && it.units).length}${pageTitle ? ` title=${pageTitle.length}` : ''}`);
+      log.info(`[yakuru] ${ts()} 網頁翻譯 ${summary(t0, 'ok')} cached=${cached} kinds=${req.items.filter((it) => it && it.kind).length} frags=${req.items.filter((it) => it && it.frag === true).length} units=${req.items.filter((it) => it && it.units).length}${pageTitle ? ` title=${pageTitle.length}` : ''}`);
       return { items: assembleItems(req.items, translations, failed), cached, retried, durationMs };
     } catch (err) {
       finished = true;
       const pub = publicError(err, log);
       if (pub.code === 'CANCELLED') {
-        log.info(`[imt-lite] ${ts()} 網頁翻譯 ${summary(t0, 'CANCELLED')}（排隊中用戶端已中斷連線）`);
+        log.info(`[yakuru] ${ts()} 網頁翻譯 ${summary(t0, 'CANCELLED')}（排隊中用戶端已中斷連線）`);
       } else {
         if (!entry) {
           // 接上共用工作之前就失敗（隔離自檢不通過、伺服器關閉中）：逐筆記錄；接上之後的失敗已由共用工作記過一筆
           history.add({ task: TASK, model, count, durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(pub) });
         }
-        log.info(`[imt-lite] ${ts()} 網頁翻譯 ${summary(t0, pub.code)}`);
+        log.info(`[yakuru] ${ts()} 網頁翻譯 ${summary(t0, pub.code)}`);
       }
       throw pub;
     }
@@ -1232,7 +1232,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
       const accept = (u) => (text, hit) => {
         if (hit && hit.editedAt) return true;   // 使用者在設定頁改過：照用
         const v = checkCachedPlamo({ src: entries.get(u).text, dst: text, targetLang: req.targetLang, glossary: userGlossary });
-        if (!v.ok) log.warn(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} event=plamo-cache-invalid reason=${v.reason}（快取裡的譯文沒通過檢查，當沒命中、重翻）`);
+        if (!v.ok) log.warn(`[yakuru] ${ts()} 網頁翻譯 task=${TASK} model=${model} event=plamo-cache-invalid reason=${v.reason}（快取裡的譯文沒通過檢查，當沒命中、重翻）`);
         return v.ok;
       };
       const reads = await Promise.all(texts.map((u) => readCachedText(cache, keys.get(u), log, entries.get(u), undefined, accept(u))));
@@ -1262,7 +1262,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
               retried = retried || Boolean(e && e.retried);   // 重試過仍翻不出來的也算重試過
               fallback += 1;
               if (units && e && e.code === 'PLAMO_TAGS') inlineFail += 1;
-              log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯 model=${model} 一段翻不出來，退回原文、不寫快取（${e && e.code}）`);
+              log.warn(`[yakuru] ${ts()} 警告：網頁翻譯 model=${model} 一段翻不出來，退回原文、不寫快取（${e && e.code}）`);
               fallbackTexts.add(u);
               continue;
             }
@@ -1273,18 +1273,18 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
               if (dst === null || isBlank(dst) || !inlineOk(text, dst, units)) {
                 dst = null;
                 inlineFail += 1;
-                log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯 model=${model} 一段的行內重排標記對不上，退回原文、不寫快取`);
+                log.warn(`[yakuru] ${ts()} 警告：網頁翻譯 model=${model} 一段的行內重排標記對不上，退回原文、不寫快取`);
               }
             }
             if (dst !== null && marks && !marksOk(text, dst, marks, keep)) {
               dst = null;
-              log.warn(`[imt-lite] ${ts()} 警告：網頁翻譯 model=${model} 一段的行內標記對不上，退回原文、不寫快取`);
+              log.warn(`[yakuru] ${ts()} 警告：網頁翻譯 model=${model} 一段的行內標記對不上，退回原文、不寫快取`);
             }
             if (dst === null) { fallback += 1; fallbackTexts.add(u); continue; }
             translations.set(u, dst);
             writes.push(Promise.resolve()
               .then(() => cache.set(keys.get(u), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: dst }, source: sourceOf(entries.get(u), req.targetLang, { glossary: fp !== undefined && fp !== null }) }))
-              .catch((e) => log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`)));
+              .catch((e) => log.warn(`[yakuru] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`)));
           }
         } finally {
           session.end();
@@ -1294,14 +1294,14 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
       finished = true;
       const durationMs = Date.now() - t0;
       const cached = missTexts.length === 0;
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${missTexts.length} fallback=${fallback} durationMs=${durationMs} result=ok cached=${cached}${inlineSent ? ` inline=${inlineSent}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}`);
+      log.info(`[yakuru] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${missTexts.length} fallback=${fallback} durationMs=${durationMs} result=ok cached=${cached}${inlineSent ? ` inline=${inlineSent}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}`);
       history.add({ task: TASK, model, count, durationMs, cached, retried, ok: true });
       // 退回原文的段標 fallback:true：腳本不把它當完成記進對照表，之後可重試（交件／取件的 items 原樣帶著）
       return { items: assembleItems(req.items, translations, fallbackTexts), cached, retried, durationMs };
     } catch (err) {
       finished = true;
       const pub = publicError(err, log);
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} durationMs=${Date.now() - t0} result=${pub.code}`);
+      log.info(`[yakuru] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} durationMs=${Date.now() - t0} result=${pub.code}`);
       if (pub.code !== 'CANCELLED') history.add({ task: TASK, model, count, durationMs: Date.now() - t0, cached: false, retried: pub.retried, ok: false, error: errorInfo(pub) });
       throw pub;
     }
@@ -1462,7 +1462,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
         const inlineBad = new Set();   // 帶 units、第一次 inlineOk 不合格的段（切片重送的候選）
         const writeCache = (u, dst) => Promise.resolve()
           .then(() => cache.set(keys.get(u), { task: TASK, model, promptVersion: PROMPT_VERSION, data: { text: dst }, source: sourceOf(entries.get(u), req.targetLang) }))
-          .catch((e) => log.warn(`[imt-lite] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`));
+          .catch((e) => log.warn(`[yakuru] ${ts()} 警告：寫入網頁翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`));
         const accept = async (list, html, out, onlyDone) => {
           const writes = [];
           list.forEach((u, i) => {
@@ -1522,8 +1522,8 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
               const code = (e && e.code) || (e && e.name) || 'ERROR';
               if (round === 0) {
                 hantFail += idx.length;
-                log.warn(`[imt-lite] ${ts()} 警告：Google 簡體轉繁體失敗，保留原譯文（${code}）`);
-              } else log.warn(`[imt-lite] ${ts()} 警告：Google 簡體轉繁體失敗（第 ${round + 1} 輪），保留上一輪的結果（${code}）`);
+                log.warn(`[yakuru] ${ts()} 警告：Google 簡體轉繁體失敗，保留原譯文（${code}）`);
+              } else log.warn(`[yakuru] ${ts()} 警告：Google 簡體轉繁體失敗（第 ${round + 1} 輪），保留上一輪的結果（${code}）`);
               break;
             }
             if (ctl.signal.aborted) throw cancelled();
@@ -1583,7 +1583,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
           } catch (e) {
             if (ctl.signal.aborted) throw cancelled();
             if (e && (e.code === 'CANCELLED' || e.code === 'SHUTTING_DOWN')) throw e;
-            log.warn(`[imt-lite] ${ts()} 警告：Google 切片重送失敗，這幾段維持退回（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+            log.warn(`[yakuru] ${ts()} 警告：Google 切片重送失敗，這幾段維持退回（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
           }
           if (ctl.signal.aborted) throw cancelled();
           if (Array.isArray(got) && got.length === flat.length) {
@@ -1612,13 +1612,13 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
       finished = true;
       const durationMs = Date.now() - t0;
       const cached = misses === 0;
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${hant ? ` hant=${hant}` : ''}${hantFail ? ` hantFail=${hantFail}` : ''}${hantAgain ? ` hantAgain=${hantAgain}` : ''}${hantLeft ? ` hantLeft=${hantLeft}` : ''}${pieceRetry ? ` pieceRetry=${pieceRetry} pieceFixed=${pieceFixed}` : ''}${asIsItems ? ` asIs=${asIsItems}` : ''}${moved ? ` moved=${moved}` : ''}${ui ? ` ui=${ui}` : ''}${caps ? ` caps=${caps}` : ''} durationMs=${durationMs} result=ok cached=${cached}${googleEpFields(epStats)}`);
+      log.info(`[yakuru] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} fallback=${fallback}${markFail ? ` markFail=${markFail}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}${hant ? ` hant=${hant}` : ''}${hantFail ? ` hantFail=${hantFail}` : ''}${hantAgain ? ` hantAgain=${hantAgain}` : ''}${hantLeft ? ` hantLeft=${hantLeft}` : ''}${pieceRetry ? ` pieceRetry=${pieceRetry} pieceFixed=${pieceFixed}` : ''}${asIsItems ? ` asIs=${asIsItems}` : ''}${moved ? ` moved=${moved}` : ''}${ui ? ` ui=${ui}` : ''}${caps ? ` caps=${caps}` : ''} durationMs=${durationMs} result=ok cached=${cached}${googleEpFields(epStats)}`);
       history.add({ task: TASK, model, count, durationMs, cached, retried: false, ok: true });
       return { items: assembleItems(req.items, translations, fallbackTexts), cached, retried: false, durationMs };
     } catch (err) {
       finished = true;
       const pub = publicError(err, log);
-      log.info(`[imt-lite] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits}${ui ? ` ui=${ui}` : ''}${caps ? ` caps=${caps}` : ''} durationMs=${Date.now() - t0} result=${pub.code}${googleEpFields(epStats)}`);
+      log.info(`[yakuru] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits}${ui ? ` ui=${ui}` : ''}${caps ? ` caps=${caps}` : ''} durationMs=${Date.now() - t0} result=${pub.code}${googleEpFields(epStats)}`);
       if (pub.code !== 'CANCELLED') history.add({ task: TASK, model, count, durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(pub) });
       throw pub;
     }

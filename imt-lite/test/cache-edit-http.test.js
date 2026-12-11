@@ -13,7 +13,7 @@ const { createCache, makeKey } = require('../cache');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-cache-edit-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-cache-edit-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 async function start(t) {

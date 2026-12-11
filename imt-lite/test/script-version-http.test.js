@@ -18,7 +18,7 @@ const { defaultConfig, deepMerge } = require('../config');
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-script-version-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-script-version-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 // release／pkg：程式版本（release.json／package.json 的 version；沒給就不放那個檔）。兩個路徑都在暫存資料夾，不讀專案真的檔

@@ -3,7 +3,7 @@
 // components.js（安裝、狀態、自檢）與 live-whisper.js（啟動 worker 時要不要帶 --model-dir）共用這一份，
 // 不在兩處各寫一份路徑或「完整」的判斷——安裝後的自檢通過，就等於 worker 啟動時會用這個資料夾。
 //
-// - 根目錄：%LOCALAPPDATA%\imt-lite（沒有 LOCALAPPDATA → null＝元件功能停用、也不帶 --model-dir）。
+// - 根目錄：%LOCALAPPDATA%\Yakuru（沒有 LOCALAPPDATA → null＝元件功能停用、也不帶 --model-dir）。
 // - 受管模型資料夾：<根目錄>\models\whisper\large-v3-turbo\（只提供這一個大小；其他大小、Haas-ja 照舊走 HF 快取／手動）。
 // - 完整：installed.json 記的模型代號是 large-v3-turbo、檔案清單裡有 worker（faster-whisper）載入要的每一個檔，
 //   而且清單上每個檔都在、大小相符。只讀幾個小檔與檔案大小，不讀模型內容。
@@ -28,7 +28,7 @@ function relPathOk(s) {
 
 function defaultRoot(env = process.env) {
   const base = env && env.LOCALAPPDATA;
-  return typeof base === 'string' && base ? path.join(base, 'imt-lite') : null;
+  return typeof base === 'string' && base ? path.join(base, 'Yakuru') : null;
 }
 
 function whisperModelDir(root) {

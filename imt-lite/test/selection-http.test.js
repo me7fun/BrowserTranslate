@@ -22,7 +22,7 @@ const allTokens = [];
 const allTexts = new Set();
 const allResponses = []; // 這個檔不呼叫 /api/settings：任何回應都不該含通行碼
 
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-selection-http-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-selection-http-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 async function until(cond, label, timeoutMs = 8000) {

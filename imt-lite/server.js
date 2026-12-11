@@ -1,5 +1,5 @@
 'use strict';
-// imt-lite 本機翻譯伺服器。
+// Yakuru 本機翻譯伺服器。
 // createServer(options) 供測試以 port 0 與注入依賴啟動；直接執行本檔才會綁定設定的 port 並處理 SIGINT／SIGTERM。
 
 const http = require('node:http');
@@ -292,7 +292,7 @@ async function createServer(options = {}) {
     resolveCommand: injectedResolve,
     killTree: killFn = claude.killTree,
     childEnv: extraChildEnv,          // 只供測試：額外傳給子程序的環境變數
-    claudeCwd,                        // 只供測試：子程序工作目錄（預設 os.tmpdir()/imt-lite-claude-cwd）
+    claudeCwd,                        // 只供測試：子程序工作目錄（預設 os.tmpdir()/yakuru-claude-cwd）
     maxPending = DEFAULT_MAX_PENDING, // 只供測試覆寫；正式固定 20
     isolationTimeoutMs,
     versionTimeoutMs,
@@ -312,7 +312,7 @@ async function createServer(options = {}) {
     childMarker,                      // 直接執行本檔時給：instance.js 的實例 marker（llama-server、Whisper 命令列帶它；回空值＝不啟動它們）
     instanceStatus,                   // 直接執行本檔時給：() → { ok, reasonCode, reason }，原樣放進 /api/status 的 instance（ok=false＝本機模型與語音辨識不會啟動）
     // 可選元件的選項（見 components.js 的 createComponents）：root＝安裝根目錄。沒給 root → 元件功能停用（GET 回 manifestError NO_ROOT），
-    // 不碰任何資料夾；直接執行本檔時 main() 給 %LOCALAPPDATA%\imt-lite。測試另外注入清單、spawn、https.get 等替身
+    // 不碰任何資料夾；直接執行本檔時 main() 給 %LOCALAPPDATA%\Yakuru。測試另外注入清單、spawn、https.get 等替身
     components: componentsOptions = {},
     minScriptVersion = MIN_SCRIPT_VERSION, // 只供測試：模擬「下限調高之後」（正式固定 MIN_SCRIPT_VERSION）
     // 程式（發佈）版本的來源（readCurrentVersion()）：release.json 在 → 公開版（它的 version）；不在 → git clone（package.json 的 version）。
@@ -325,7 +325,7 @@ async function createServer(options = {}) {
 
   const { config, created, warnings: configWarnings, preserved: configPreserved } = await loadOrCreateConfig(configPath);
   // 值不合、用了替代值的鍵（只記鍵名、原因與替代方式，不記值）；檔案上的原值由 store 在存檔時寫回（config.js 的 settleConfig）
-  for (const w of configWarnings || []) log.warn(`[imt-lite] ${ts()} config.json 的 ${describeFallback(w)}`);
+  for (const w of configWarnings || []) log.warn(`[yakuru] ${ts()} config.json 的 ${describeFallback(w)}`);
   const store = createConfigStore(configPath, config, { preserved: configPreserved });
   const cache = createCache(cacheDir);
   const queue = new TaskQueue({ maxConcurrency: config.concurrency, maxPending });
@@ -412,10 +412,10 @@ async function createServer(options = {}) {
       }
       isolation = res;
       if (res.ok) {
-        log.info(`[imt-lite] ${ts()} 隔離自檢通過（claude ${res.checkedVersion || '版本不明'}；tools=${res.init.tools.length}、mcp_servers=${res.init.mcp_servers.length}、permissionMode=${res.init.permissionMode}）`);
+        log.info(`[yakuru] ${ts()} 隔離自檢通過（claude ${res.checkedVersion || '版本不明'}；tools=${res.init.tools.length}、mcp_servers=${res.init.mcp_servers.length}、permissionMode=${res.init.permissionMode}）`);
         startPoolCheck(res.checkedVersion);
       } else if (!shuttingDown) {
-        log.warn(`[imt-lite] ${ts()} 隔離自檢不通過，翻譯暫停：${res.reason}`);
+        log.warn(`[yakuru] ${ts()} 隔離自檢不通過，翻譯暫停：${res.reason}`);
       }
       return res;
     })();
@@ -443,9 +443,9 @@ async function createServer(options = {}) {
       if (gen !== isolationGen || shuttingDown || !isolation.ok) return;
       if (res.ok) {
         warmPool.setEnabled(true);
-        log.info(`[imt-lite] ${ts()} 預熱池的隔離自檢通過，網頁翻譯改用預先開好的 claude 行程`);
+        log.info(`[yakuru] ${ts()} 預熱池的隔離自檢通過，網頁翻譯改用預先開好的 claude 行程`);
       } else {
-        log.warn(`[imt-lite] ${ts()} 預熱池的隔離自檢不通過，網頁翻譯維持每批啟動新行程：${res.reason}`);
+        log.warn(`[yakuru] ${ts()} 預熱池的隔離自檢不通過，網頁翻譯維持每批啟動新行程：${res.reason}`);
       }
     })();
     poolCheckPromise = p;
@@ -456,7 +456,7 @@ async function createServer(options = {}) {
   function noteVersion(v) {
     if (shuttingDown || !v.ok || isolationPromise || isolation.ok === null) return;
     if (v.version !== isolation.checkedVersion) {
-      log.info(`[imt-lite] ${ts()} 偵測到 claude 版本變更（${isolation.checkedVersion || '不明'} → ${v.version}），重新隔離自檢`);
+      log.info(`[yakuru] ${ts()} 偵測到 claude 版本變更（${isolation.checkedVersion || '不明'} → ${v.version}），重新隔離自檢`);
       startIsolation();
     }
   }
@@ -651,7 +651,7 @@ async function createServer(options = {}) {
   }
   const logSelectionStart = (result, extra = '') => {
     const st = selectionStreams.stats();
-    log.info(`[imt-lite] ${ts()} 反白串流交件 result=${result}${extra} active=${st.active}`);
+    log.info(`[yakuru] ${ts()} 反白串流交件 result=${result}${extra} active=${st.active}`);
   };
 
   // POST /translate/selection/start（內容同 POST /translate/selection）
@@ -845,7 +845,7 @@ async function createServer(options = {}) {
     // 網頁翻譯的結果帶 noInline（這次的引擎或設定不收行內重排）時，原樣放在那一筆結果的最上層；其他種類沒有這個欄位
     const noInlineOf = (value) => (value && value.noInline === true ? { noInline: true } : {});
     const logSubmit = (result, extra = '') => {
-      log.info(`[imt-lite] ${ts()} 交件 result=${result}${extra} held=${tickets.stats().total}${logSuffix}`);
+      log.info(`[yakuru] ${ts()} 交件 result=${result}${extra} held=${tickets.stats().total}${logSuffix}`);
     };
 
     // 交件：驗證 → drop → 保留號碼牌位置（沒位置 503，不啟動翻譯）→ 翻譯等 submitGraceMs →
@@ -893,7 +893,7 @@ async function createServer(options = {}) {
         // 未預期的錯誤在結束當下記一次（之後取件只回 500 INTERNAL_ERROR，不重複記）
         const promise = job.promise.catch((err) => {
           const d = describeError(err);
-          if (d && !d.expected) log.warn(`[imt-lite] ${ts()} 未預期的錯誤（號碼牌）：${err && err.stack ? err.stack : err}`);
+          if (d && !d.expected) log.warn(`[yakuru] ${ts()} 未預期的錯誤（號碼牌）：${err && err.stack ? err.stack : err}`);
           throw err;
         });
         const id = slot.issue({ promise, cancel: job.cancel, promote: job.promote, progress: job.progress, onProgress: job.onProgress });
@@ -951,7 +951,7 @@ async function createServer(options = {}) {
       for (const r of results) n[r.status] += 1;
       const partialN = results.filter((r) => r.partial).length;
       if (n.pending < results.length) {
-        log.info(`[imt-lite] ${ts()} 取件 tickets=${results.length} done=${n.done} error=${n.error} pending=${n.pending} unknown=${n.unknown}${partialN ? ` partial=${partialN}` : ''} held=${tickets.stats().total}${logSuffix}`);
+        log.info(`[yakuru] ${ts()} 取件 tickets=${results.length} done=${n.done} error=${n.error} pending=${n.pending} unknown=${n.unknown}${partialN ? ` partial=${partialN}` : ''} held=${tickets.stats().total}${logSuffix}`);
       }
     }
 
@@ -1253,7 +1253,7 @@ async function createServer(options = {}) {
       throw new HttpError(400, 'INVALID_REQUEST', '請求內容必須是 JSON 物件（例如 {}）');
     }
     const r = await cache.clear();
-    log.info(`[imt-lite] ${ts()} 已清除快取：${r.removedFiles} 個檔案、${r.freedBytes} bytes`);
+    log.info(`[yakuru] ${ts()} 已清除快取：${r.removedFiles} 個檔案、${r.freedBytes} bytes`);
     sendJson(res, 200, { ok: true, removedFiles: r.removedFiles, freedBytes: r.freedBytes });
   }
 
@@ -1302,7 +1302,7 @@ async function createServer(options = {}) {
       return { ...entry, data: { ...entry.data, text: body.text }, editedAt: new Date().toISOString(), edited: true };
     });
     if (!next) throw new HttpError(404, 'NOT_FOUND', '找不到這一筆快取（可能已被清除）');
-    log.info(`[imt-lite] ${ts()} 已修改網頁翻譯快取 key=${key.slice(0, 8)} len=${body.text.length}`);
+    log.info(`[yakuru] ${ts()} 已修改網頁翻譯快取 key=${key.slice(0, 8)} len=${body.text.length}`);
     sendJson(res, 200, { ok: true, key, text: next.data.text, editedAt: next.editedAt });
   }
 
@@ -1315,7 +1315,7 @@ async function createServer(options = {}) {
     }
     const removed = await cache.remove(key, (entry) => { if (entry.task !== 'webpage') throw notWebpage(); });
     if (!removed) throw new HttpError(404, 'NOT_FOUND', '找不到這一筆快取（可能已被清除）');
-    log.info(`[imt-lite] ${ts()} 已刪除網頁翻譯快取 key=${key.slice(0, 8)}`);
+    log.info(`[yakuru] ${ts()} 已刪除網頁翻譯快取 key=${key.slice(0, 8)}`);
     sendJson(res, 200, { ok: true });
   }
   // ---- 可選元件（plans/imt-lite-dist-stage2.md 的 API 節）----
@@ -1347,7 +1347,7 @@ async function createServer(options = {}) {
       html = await fs.promises.readFile(settingsHtmlPath);
     } catch (e) {
       if (e.code === 'ENOENT') {
-        throw new HttpError(503, 'SETTINGS_PAGE_MISSING', '設定頁檔案 settings.html 不存在，請確認 imt-lite 資料夾是否完整');
+        throw new HttpError(503, 'SETTINGS_PAGE_MISSING', '設定頁檔案 settings.html 不存在，請確認 Yakuru 的程式資料夾是否完整');
       }
       throw e;
     }
@@ -1363,7 +1363,7 @@ async function createServer(options = {}) {
       text = await fs.promises.readFile(userscriptPath, 'utf8');
     } catch (e) {
       if (e.code === 'ENOENT') {
-        throw new HttpError(404, 'USERSCRIPT_MISSING', '瀏覽器腳本檔 userscript/translate.user.js 不存在，請確認 imt-lite 資料夾是否完整');
+        throw new HttpError(404, 'USERSCRIPT_MISSING', '瀏覽器腳本檔 userscript/translate.user.js 不存在，請確認 Yakuru 的程式資料夾是否完整');
       }
       throw e;
     }
@@ -1391,7 +1391,7 @@ async function createServer(options = {}) {
     if (cfg.userscriptAutoUpdate !== true) {
       throw new HttpError(403, 'USERSCRIPT_UPDATE_DISABLED', '伺服器沒有開啟腳本自動更新（config.json 的 userscriptAutoUpdate）');
     }
-    const missing = () => new HttpError(404, 'USERSCRIPT_MISSING', '瀏覽器腳本檔 userscript/translate.user.js 不存在，請確認 imt-lite 資料夾是否完整');
+    const missing = () => new HttpError(404, 'USERSCRIPT_MISSING', '瀏覽器腳本檔 userscript/translate.user.js 不存在，請確認 Yakuru 的程式資料夾是否完整');
     const tooLarge = () => new HttpError(500, 'USERSCRIPT_TOO_LARGE', `瀏覽器腳本檔超過 ${USERSCRIPT_MAX_BYTES / 1024} KiB，不提供自動更新`);
     // 先看大小：超過上限就不讀進記憶體
     let st;
@@ -1467,7 +1467,7 @@ async function createServer(options = {}) {
     const d = describeError(err);
     if (!d) return; // CANCELLED：對方已斷線，沒有對象可回
     if (!d.expected) {
-      log.warn(`[imt-lite] ${ts()} 未預期的錯誤（${req.method} ${pathname}）：${err && err.stack ? err.stack : err}`);
+      log.warn(`[yakuru] ${ts()} 未預期的錯誤（${req.method} ${pathname}）：${err && err.stack ? err.stack : err}`);
     }
     const headers = d.status === 413 ? { Connection: 'close' } : {};
     sendJson(res, d.status, d.body, headers);
@@ -1533,10 +1533,10 @@ async function createServer(options = {}) {
   listeningPort = server.address().port;
 
   const url = `http://127.0.0.1:${listeningPort}`;
-  if (created) log.info(`[imt-lite] ${ts()} 已建立設定檔 ${configPath}（含新的通行碼，可在設定頁的「伺服器」分頁查看）`);
-  log.info(`[imt-lite] ${ts()} 伺服器已啟動：${url}（只接受本機連線）`);
-  log.info(`[imt-lite] ${ts()} 設定頁：${url}/settings`);
-  if (resolveError) log.warn(`[imt-lite] ${ts()} ${resolveError.message}`);
+  if (created) log.info(`[yakuru] ${ts()} 已建立設定檔 ${configPath}（含新的通行碼，可在設定頁的「伺服器」分頁查看）`);
+  log.info(`[yakuru] ${ts()} 伺服器已啟動：${url}（只接受本機連線）`);
+  log.info(`[yakuru] ${ts()} 設定頁：${url}/settings`);
+  if (resolveError) log.warn(`[yakuru] ${ts()} ${resolveError.message}`);
 
   // 開始監聽後在背景跑隔離自檢
   const isolationReady = startIsolation();
@@ -1573,7 +1573,7 @@ async function createServer(options = {}) {
       while (children.size > 0 && Date.now() < deadline) await delay(25);
       const drainedChildren = children.size === 0;
       if (!drainedChildren) {
-        log.warn(`[imt-lite] ${ts()} 關機時仍未清掉的子行程 pid：${[...children].map((c) => c.pid).join(', ')}`);
+        log.warn(`[yakuru] ${ts()} 關機時仍未清掉的子行程 pid：${[...children].map((c) => c.pid).join(', ')}`);
       }
       // 讓已寫出的回應送完，最後才關掉所有連線
       await new Promise((resolve) => {
@@ -1611,7 +1611,7 @@ async function createServer(options = {}) {
 // 直接執行本檔時的測試用覆寫：IMT_TEST_CONFIG／IMT_TEST_CACHE／IMT_TEST_PORT（test/server-main.test.js 用暫存設定檔與 port 0 跑本檔）。
 // 要同時設測試總開關 IMT_TEST_MODE=1 才認：正式環境裡殘留的同名環境變數不能改掉設定檔、快取位置與連接埠
 //（系統匣啟動器啟動伺服器時另外把這幾個變數清掉，見 tray/ImtTray.cs 的 DropTestEnv）
-// 可選元件的根目錄：正式＝%LOCALAPPDATA%\imt-lite；測試總開關開著時只認 IMT_TEST_COMPONENTS_ROOT（沒設就停用，不碰正式的資料夾）
+// 可選元件的根目錄：正式＝%LOCALAPPDATA%\Yakuru；測試總開關開著時只認 IMT_TEST_COMPONENTS_ROOT（沒設就停用，不碰正式的資料夾）
 function componentsRootFromEnv(env) {
   if (env && env.IMT_TEST_MODE === '1') return env.IMT_TEST_COMPONENTS_ROOT || null;
   return defaultComponentsRoot(env);
@@ -1626,7 +1626,7 @@ function testOptionsFromEnv(env) {
   return opts;
 }
 
-// 資料位置（data-dir.js）：IMT_DATA_DIR → 程式目錄有 release.json 用 %LOCALAPPDATA%\imt-lite\data → 程式目錄。
+// 資料位置（data-dir.js）：IMT_DATA_DIR → 程式目錄有 release.json 用 %LOCALAPPDATA%\Yakuru\data → 程式目錄。
 // 落在程式目錄（git clone 的開發環境）時回空物件：createServer 照舊用它的預設路徑，行為完全不變
 function dataOptionsFromEnv(env) {
   const d = dataDirFromEnv({ programDir: __dirname, env: env || {} });
@@ -1657,21 +1657,21 @@ if (require.main === module) {
 async function checkConfigMain(env = process.env) {
   const { configPath = path.join(__dirname, 'config.json') } = startupPaths(env);
   const rejected = dataDirWarning(env);
-  if (rejected) console.warn(`[imt-lite] ${rejected}`);
+  if (rejected) console.warn(`[yakuru] ${rejected}`);
   const where = dataDirFromEnv({ programDir: __dirname, env });
-  console.log(`[imt-lite] 資料位置（${where.source}）：${where.dir}`);
+  console.log(`[yakuru] 資料位置（${where.source}）：${where.dir}`);
   try {
     const { warnings } = await require('./config').loadConfig(configPath);
-    for (const w of warnings) console.log(`[imt-lite] ${describeFallback(w)}`);
-    console.log(`[imt-lite] 設定檔讀得進去：${configPath}`);
+    for (const w of warnings) console.log(`[yakuru] ${describeFallback(w)}`);
+    console.log(`[yakuru] 設定檔讀得進去：${configPath}`);
     process.exitCode = 0;
   } catch (e) {
     if (e && e.missing === true) {
-      console.error(`[imt-lite] 找不到設定檔：${configPath}（正式啟動時會建立新的）`);
+      console.error(`[yakuru] 找不到設定檔：${configPath}（正式啟動時會建立新的）`);
       process.exitCode = 2;
       return;
     }
-    console.error(`[imt-lite] 設定檔讀不進去：${e && e.message ? e.message : e}`);
+    console.error(`[yakuru] 設定檔讀不進去：${e && e.message ? e.message : e}`);
     process.exitCode = 1;
   }
 }
@@ -1685,22 +1685,22 @@ async function main() {
   try { prepared = await prepareInstance(); } catch (e) { prepared = { instance: null, cleanup: null, error: e.message }; }
   const { instance, cleanup } = prepared;
   if (cleanup && cleanup.cleaned.length > 0) {
-    console.log(`[imt-lite] ${ts()} 清掉上次異常結束留下的子行程：${cleanup.cleaned.map((c) => `${c.id}（${c.killed.length} 個）`).join('、')}`);
+    console.log(`[yakuru] ${ts()} 清掉上次異常結束留下的子行程：${cleanup.cleaned.map((c) => `${c.id}（${c.killed.length} 個）`).join('、')}`);
   }
   // 沒有實例（殘留沒清乾淨、或實例檔寫不進去）：伺服器照常啟動（設定頁、Claude／Google 翻譯都能用），
   // 但 childMarker 回空值 → 本機模型與語音辨識不啟動；原因記在 log 與 /api/status 的 instance
   const reasonCode = instance ? null : (prepared.reasonCode || 'INSTANCE_FILE');
   if (reasonCode === 'CLEANUP_INCOMPLETE') {
-    console.warn(`[imt-lite] ${ts()} 上次留下的子行程沒清乾淨（${prepared.error}），這次不啟動本機模型與語音辨識；清掉殘留後重新啟動伺服器即可`);
+    console.warn(`[yakuru] ${ts()} 上次留下的子行程沒清乾淨（${prepared.error}），這次不啟動本機模型與語音辨識；清掉殘留後重新啟動伺服器即可`);
   } else if (!instance) {
-    console.warn(`[imt-lite] ${ts()} 無法寫實例檔（${prepared.error}），本機模型與語音辨識不會啟動`);
+    console.warn(`[yakuru] ${ts()} 無法寫實例檔（${prepared.error}），本機模型與語音辨識不會啟動`);
   }
   // 資料位置不在程式目錄（公開版或 IMT_DATA_DIR）時記一行；沒有 LOCALAPPDATA 的公開版退回程式目錄，另外警告
   const rejectedDataDir = dataDirWarning(process.env);
-  if (rejectedDataDir) console.warn(`[imt-lite] ${ts()} ${rejectedDataDir}`);
+  if (rejectedDataDir) console.warn(`[yakuru] ${ts()} ${rejectedDataDir}`);
   const where = dataDirFromEnv({ programDir: __dirname, env: process.env });
-  if (where.source === 'release-no-localappdata') console.warn(`[imt-lite] ${ts()} 找不到 LOCALAPPDATA，設定與快取暫時放在程式目錄：${where.dir}`);
-  else if (where.source !== 'program') console.log(`[imt-lite] ${ts()} 設定與快取的位置（${where.source}）：${where.dir}`);
+  if (where.source === 'release-no-localappdata') console.warn(`[yakuru] ${ts()} 找不到 LOCALAPPDATA，設定與快取暫時放在程式目錄：${where.dir}`);
+  else if (where.source !== 'program') console.log(`[yakuru] ${ts()} 設定與快取的位置（${where.source}）：${where.dir}`);
   let srv;
   try {
     srv = await createServer({
@@ -1711,7 +1711,7 @@ async function main() {
     });
   } catch (err) {
     if (instance) instance.remove();
-    console.error(`[imt-lite] ${ts()} 無法啟動：${err.message}`);
+    console.error(`[yakuru] ${ts()} 無法啟動：${err.message}`);
     process.exitCode = 1;
     return;
   }
@@ -1719,7 +1719,7 @@ async function main() {
   const stop = (why) => {
     if (stopping) return;
     stopping = true;
-    console.log(`[imt-lite] ${ts()} 收到 ${why}，正在關閉…`);
+    console.log(`[yakuru] ${ts()} 收到 ${why}，正在關閉…`);
     srv.close().then((r) => {
       // 子行程沒收乾淨就留著實例檔：下次啟動時擁有者已不在，cleanupStale 會依 marker 找到並結束它們
       if (instance && r && r.drainedChildren) instance.remove();

@@ -8,7 +8,7 @@ const path = require('node:path');
 const { createCache, makeKey } = require('../cache');
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-cache-test-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-cache-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 const base = {

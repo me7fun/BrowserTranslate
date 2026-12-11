@@ -19,7 +19,7 @@ const {
 const URL_CASES = require('./fixtures/haas-url-cases.json');
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-lite-haas-')); });
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-haas-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 let seq = 0;
 const freshPath = (name) => path.join(root, `${name}-${++seq}.json`);

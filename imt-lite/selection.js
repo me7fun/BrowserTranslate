@@ -248,7 +248,7 @@ const PUBLIC_ERRORS = Object.freeze({
   INTERNAL_ERROR: [500, '反白翻譯發生內部錯誤'],
   ...PLAMO_PUBLIC,
 });
-const PUBLIC_MARK = Symbol('imt-lite.selection.publicError');
+const PUBLIC_MARK = Symbol('yakuru.selection.publicError');
 
 // 把任何錯誤換成固定代碼＋固定訊息的新 Error（不沿用原本的 message、stack、cause）。已換過的原樣回傳。
 // 不認得的代碼一律 INTERNAL_ERROR；那時記一行警告，只印錯誤類別與呼叫堆疊的位置（不印原本的訊息）。
@@ -259,7 +259,7 @@ function publicError(err, log) {
   const code = known ? raw : 'INTERNAL_ERROR';
   if (!known && log) {
     const frames = String((err && err.stack) || '').split('\n').filter((l) => /^\s+at /.test(l)).join('\n');
-    log.warn(`[imt-lite] ${ts()} 警告：反白翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
+    log.warn(`[yakuru] ${ts()} 警告：反白翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
   }
   const [status, message] = PUBLIC_ERRORS[code];
   const e = new Error(message);
@@ -282,7 +282,7 @@ async function readCachedResult(cache, key, log) {
   try {
     hit = await cache.get(key);
   } catch (e) {
-    log.warn(`[imt-lite] ${ts()} 警告：讀取反白翻譯快取失敗，當作沒有快取（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+    log.warn(`[yakuru] ${ts()} 警告：讀取反白翻譯快取失敗，當作沒有快取（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
     return null;
   }
   if (!hit) return null;
@@ -326,7 +326,7 @@ async function runSharedJob(entry, ctx) {
     }
     if (hit) {
       const durationMs = Date.now() - t0;
-      log.info(`[imt-lite] ${ts()} 翻譯命中快取 task=${TASK} model=${model} ${desc} cached=true`);
+      log.info(`[yakuru] ${ts()} 翻譯命中快取 task=${TASK} model=${model} ${desc} cached=true`);
       record({ durationMs, cached: true, retried: false, ok: true });
       settleEntry(inflight, entry, true, { result: hit, cached: true, retried: false, durationMs });
       return;
@@ -336,7 +336,7 @@ async function runSharedJob(entry, ctx) {
       entry.started = true;
       const start = Date.now();
       const q = queue.getStats();
-      log.info(`[imt-lite] ${ts()} 翻譯開始 task=${TASK} model=${model} ${desc} cached=false active=${q.active} pending=${q.pending}`);
+      log.info(`[yakuru] ${ts()} 翻譯開始 task=${TASK} model=${model} ${desc} cached=false active=${q.active} pending=${q.pending}`);
       try {
         // 排隊期間自檢結果可能已改變：啟動 claude 前再確認一次
         if (ensureIsolation) await ensureIsolation();
@@ -374,14 +374,14 @@ async function runSharedJob(entry, ctx) {
         try {
           await cache.set(key, { task: TASK, model, promptVersion: PROMPT_VERSION, data: result });
         } catch (e) {
-          log.warn(`[imt-lite] ${ts()} 警告：寫入反白翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+          log.warn(`[yakuru] ${ts()} 警告：寫入反白翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
         }
-        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} ${desc} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
+        log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} model=${model} ${desc} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
         record({ durationMs, cached: false, retried: res.retried, ok: true });
         return { result, cached: false, retried: res.retried, durationMs };
       } catch (err) {
         const pub = publicError(err, log);
-        log.info(`[imt-lite] ${ts()} 翻譯結束 task=${TASK} model=${model} ${desc} durationMs=${Date.now() - start} result=${pub.code} retried=${pub.retried}`);
+        log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} model=${model} ${desc} durationMs=${Date.now() - start} result=${pub.code} retried=${pub.retried}`);
         record({ durationMs: Date.now() - start, cached: false, retried: pub.retried, ok: false, error: errorInfo(pub) });
         throw pub;
       }
@@ -395,7 +395,7 @@ async function runSharedJob(entry, ctx) {
     if (pub.code !== 'CANCELLED' && !recorded) {
       // 還沒進 taskFn 就失敗（QUEUE_FULL／SHUTTING_DOWN 等）
       try {
-        log.info(`[imt-lite] ${ts()} 翻譯未執行 task=${TASK} model=${model} ${desc} result=${pub.code}`);
+        log.info(`[yakuru] ${ts()} 翻譯未執行 task=${TASK} model=${model} ${desc} result=${pub.code}`);
         record({ durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(pub) });
       } catch { /* 記錄失敗也要結算，否則 entry 會永遠留在表裡 */ }
     }
@@ -456,30 +456,30 @@ function translateSelection(body, deps) {
         joinedExisting = true;
         entry.waiters.add(waiter);
         const q = queue.getStats();
-        log.info(`[imt-lite] ${ts()} 翻譯共用進行中工作 task=${TASK} model=${model} ${desc} started=${entry.started} waiters=${entry.waiters.size} active=${q.active} pending=${q.pending}`);
+        log.info(`[yakuru] ${ts()} 翻譯共用進行中工作 task=${TASK} model=${model} ${desc} started=${entry.started} waiters=${entry.waiters.size} active=${q.active} pending=${q.pending}`);
       } else {
         entry = { key, started: false, settled: false, waiters: new Set([waiter]), job: null, partial: { rev: 0, text: null } };
         inflight.set(key, entry);
         runSharedJob(entry, {
           req, key, model, thinking, timeoutMs, desc, store, cache, queue, history, log,
           ensureIsolation, runClaude, claudeOptions, inflight,
-        }).catch(() => log.warn(`[imt-lite] ${ts()} 警告：反白翻譯共用工作意外錯誤`));
+        }).catch(() => log.warn(`[yakuru] ${ts()} 警告：反白翻譯共用工作意外錯誤`));
       }
       const shared = await waited;
       finished = true;
-      log.info(`[imt-lite] ${ts()} 反白翻譯 ${summary(t0, 'ok')} cached=${shared.cached}`);
+      log.info(`[yakuru] ${ts()} 反白翻譯 ${summary(t0, 'ok')} cached=${shared.cached}`);
       return { result: copyResult(shared.result), cached: shared.cached, retried: shared.retried, durationMs: shared.durationMs };
     } catch (err) {
       finished = true;
       const pub = publicError(err, log);
       if (pub.code === 'CANCELLED') {
-        log.info(`[imt-lite] ${ts()} 反白翻譯 ${summary(t0, 'CANCELLED')}（排隊中用戶端已中斷連線）`);
+        log.info(`[yakuru] ${ts()} 反白翻譯 ${summary(t0, 'CANCELLED')}（排隊中用戶端已中斷連線）`);
       } else {
         if (!entry) {
           // 接上共用工作之前就失敗（隔離自檢不通過、伺服器關閉中）：逐筆記錄；接上之後的失敗已由共用工作記過一筆
           history.add({ task: TASK, model, count: 1, durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(pub) });
         }
-        log.info(`[imt-lite] ${ts()} 反白翻譯 ${summary(t0, pub.code)}`);
+        log.info(`[yakuru] ${ts()} 反白翻譯 ${summary(t0, pub.code)}`);
       }
       throw pub;
     }
@@ -532,7 +532,7 @@ function translateSelectionPlamo(req, deps, { settings, timeoutMs, log }) {
       if (hit && hit.kind === 'text') {
         const v = checkCachedPlamo({ src: req.text, dst: hit.translation, targetLang: req.targetLang, glossary: plamoGlossaryOf(settings) });
         if (!v.ok) {
-          log.warn(`[imt-lite] ${ts()} 反白翻譯 task=${TASK} model=${model} event=plamo-cache-invalid reason=${v.reason}（快取裡的譯文沒通過檢查，當沒命中、重翻）`);
+          log.warn(`[yakuru] ${ts()} 反白翻譯 task=${TASK} model=${model} event=plamo-cache-invalid reason=${v.reason}（快取裡的譯文沒通過檢查，當沒命中、重翻）`);
           hit = null;
         }
       }
@@ -540,7 +540,7 @@ function translateSelectionPlamo(req, deps, { settings, timeoutMs, log }) {
       if (hit && hit.kind === 'text') {
         finished = true;
         const durationMs = Date.now() - t0;
-        log.info(`[imt-lite] ${ts()} 翻譯命中快取 task=${TASK} model=${model} ${desc} cached=true`);
+        log.info(`[yakuru] ${ts()} 翻譯命中快取 task=${TASK} model=${model} ${desc} cached=true`);
         history.add({ task: TASK, model, count: 1, durationMs, cached: true, retried: false, ok: true });
         return done(hit, true, false, durationMs);
       }
@@ -559,17 +559,17 @@ function translateSelectionPlamo(req, deps, { settings, timeoutMs, log }) {
       try {
         await cache.set(key, { task: TASK, model, promptVersion: PROMPT_VERSION, data: result });
       } catch (e) {
-        log.warn(`[imt-lite] ${ts()} 警告：寫入反白翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+        log.warn(`[yakuru] ${ts()} 警告：寫入反白翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
       }
       finished = true;
       const durationMs = Date.now() - t0;
-      log.info(`[imt-lite] ${ts()} 反白翻譯 task=${TASK} model=${model} ${desc} durationMs=${durationMs} result=ok cached=false retried=${r.retried} pieces=${r.pieces}`);
+      log.info(`[yakuru] ${ts()} 反白翻譯 task=${TASK} model=${model} ${desc} durationMs=${durationMs} result=ok cached=false retried=${r.retried} pieces=${r.pieces}`);
       history.add({ task: TASK, model, count: 1, durationMs, cached: false, retried: r.retried, ok: true });
       return done(result, false, r.retried, durationMs);
     } catch (err) {
       finished = true;
       const pub = publicError(err, log);
-      log.info(`[imt-lite] ${ts()} 反白翻譯 task=${TASK} model=${model} ${desc} durationMs=${Date.now() - t0} result=${pub.code}`);
+      log.info(`[yakuru] ${ts()} 反白翻譯 task=${TASK} model=${model} ${desc} durationMs=${Date.now() - t0} result=${pub.code}`);
       if (pub.code !== 'CANCELLED') history.add({ task: TASK, model, count: 1, durationMs: Date.now() - t0, cached: false, retried: pub.retried, ok: false, error: errorInfo(pub) });
       throw pub;
     }
@@ -630,7 +630,7 @@ function createSelectionStreams({ limits = {}, log: logArg, randomId = () => cry
     if (active.get(sub.id) !== sub) return;
     active.delete(sub.id);
     try { sub.job.cancel(); } catch { /* 已結束 */ }
-    log.info(`[imt-lite] ${ts()} 反白串流退出 reason=${reason} ${describe(sub)}`);
+    log.info(`[yakuru] ${ts()} 反白串流退出 reason=${reason} ${describe(sub)}`);
     stopTimerIfIdle();
   }
 
@@ -642,7 +642,7 @@ function createSelectionStreams({ limits = {}, log: logArg, randomId = () => cry
       kept.set(sub.id, { outcome, at: Date.now() });
       while (kept.size > L.maxKept) kept.delete(kept.keys().next().value);
     }
-    log.info(`[imt-lite] ${ts()} 反白串流結算 result=${code} ${describe(sub)}`);
+    log.info(`[yakuru] ${ts()} 反白串流結算 result=${code} ${describe(sub)}`);
     stopTimerIfIdle();
   }
 
