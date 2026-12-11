@@ -1153,6 +1153,17 @@ test('真 renderer（render-v6 框偏移）：② 的框幾乎整塊壓在①的
   dys.forEach((d, i) => assert.ok(Math.abs(d - want[i]) <= 1, `第 ${i + 1} 塊 dy=${d}（預期 ${want[i]}）：${JSON.stringify(dys)}`));
 });
 
+test('真 renderer（render-v6 模稜兩可不搬）：只送第二句（模型漏了上一行的框）、框夾在兩行中間，往上、往下搬一樣近 → 不搬；仍是空框 → 記 missed（回應標 partial），沒有框的上一行一個像素都不變', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  assert.deepEqual(alignOf('render-box-drift.png', [DRIFT_TWO(427)]).dys, [0], '−18／+18 同分：不搬');
+  const { out, before, after } = await renderFixture('render-box-drift.png', [DRIFT_TWO(427)]);
+  assert.equal(out.stats.missed, 1, JSON.stringify(out.stats));
+  assert.equal(sameRegion(before, after, [20, 400, 540, 436]), null, '沒有框的上一行（①）被改了');
+  // 對照：另一個方向的候選明顯比較遠（往上 26、往下 10）→ 不算模稜兩可，照舊搬；
+  // 另一個方向根本沒有行（框貼著圖的上緣、上面沒有字）→ 照舊搬
+  assert.deepEqual(alignOf(DRIFT_GUARDS, [hb([20, 321, 240, 342])]).dys, [10], '另一個方向比較遠：照舊搬');
+  assert.deepEqual(alignOf('render-box-drift.png', [hb([14, 11, 474, 32], DRIFT_TOP[0].src)]).dys, [8], '另一個方向沒有行：照舊搬');
+});
+
 // render-drift-guards.png（600×490，白底）(8)：兩行「整体検査の一行目です／二行目です」（字形 [21,410,219,429]、[21,438,219,457]）
 const CHECK_A = hb([20, 395, 230, 425]);   // 第一行的框偏上 10（框高 30）
 const CHECK_B = hb([20, 423, 250, 453]);   // 第二行的框偏上 10、右邊比字寬 30px（原本和 CHECK_A 相交 2 列）
