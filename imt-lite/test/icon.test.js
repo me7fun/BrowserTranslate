@@ -86,6 +86,34 @@ test('assets 的六張 PNG（16、20、24、32、64、256）尺寸正確', () =>
   for (const s of PNG_SIZES) assert.deepEqual(pngSize(fs.readFileSync(path.join(ASSETS, `icon-${s}.png`))), { w: s, h: s }, `icon-${s}.png`);
 });
 
+// .ico 點陣格（由下往上的 BGRA）裡「訳」的深紫色（#5b21b6，不透明）像素：回 [{ x, y }]（y 由上往下）
+const INK = [0x5b, 0x21, 0xb6];
+function inkPixels(frame) {
+  const w = frame.w;
+  const out = [];
+  for (let y = 0; y < w; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = 40 + ((w - 1 - y) * w + x) * 4;
+      const [b, g, r, a] = frame.data.subarray(p, p + 4);
+      if (a === 255 && Math.abs(r - INK[0]) <= 4 && Math.abs(g - INK[1]) <= 4 && Math.abs(b - INK[2]) <= 4) out.push({ x, y });
+    }
+  }
+  return out;
+}
+
+test('yakuru.ico：每個尺寸（含 16、20、24）都有「訳」的深紫色像素，而且都在後方淡紫方塊的範圍裡（字沒有跑出方塊、外框漸層不會被誤算）', () => {
+  const frames = readIco(fs.readFileSync(path.join(ASSETS, 'yakuru.ico'))).filter((f) => f.w < 256);
+  for (const f of frames) {
+    const ink = inkPixels(f);
+    assert.ok(ink.length >= 10, `${f.w}：深紫色像素 ${ink.length} 個（至少 10 個）`);
+    // 淡紫方塊：256 畫布的 (92, 36)～(224, 168)，等比例縮到這個尺寸，放寬 1 像素
+    const k = f.w / 256;
+    for (const { x, y } of ink) {
+      assert.ok(x >= 92 * k - 1 && x <= 224 * k + 1 && y >= 36 * k - 1 && y <= 168 * k + 1, `${f.w}：(${x}, ${y}) 在淡紫方塊外`);
+    }
+  }
+});
+
 test('Windows 讀得懂 yakuru.ico：System.Drawing.Icon 取 16、32、48 都拿到該尺寸', { skip: !win, timeout: 60000 }, async () => {
   const r = await ps(`Add-Type -AssemblyName System.Drawing
 $p = '${path.join(ASSETS, 'yakuru.ico')}'
@@ -124,6 +152,20 @@ test('make-icon.ps1：重新產生的七個檔和 git 裡的一模一樣（asset
   const names = ['yakuru.ico', ...PNG_SIZES.map((s) => `icon-${s}.png`)].sort();
   assert.deepEqual(fs.readdirSync(out).sort(), names);
   for (const n of names) assert.ok(fs.readFileSync(path.join(out, n)).equals(fs.readFileSync(path.join(ASSETS, n))), n);
+});
+
+test('make-icon.ps1 -SmallStyle B（小尺寸專用版面，只做預覽、不提交）：16、20、24 和預設（A）不同且都有字，32 以上和預設一模一樣', { skip: !win, timeout: 120000 }, async (t) => {
+  if (!(await hasIconFont())) { t.skip('這台沒有 HG創英角ポップ体'); return; }
+  const out = fs.mkdtempSync(path.join(root, 'make-b-'));
+  const r = await ps(`& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '${MAKE_ICON}' -OutDir '${out}' -SmallStyle B; exit $LASTEXITCODE`);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  for (const s of PNG_SIZES) {
+    const same = fs.readFileSync(path.join(out, `icon-${s}.png`)).equals(fs.readFileSync(path.join(ASSETS, `icon-${s}.png`)));
+    assert.equal(same, s > 24, `icon-${s}.png`);
+  }
+  for (const f of readIco(fs.readFileSync(path.join(out, 'yakuru.ico'))).filter((x) => x.w < 256)) {
+    assert.ok(inkPixels(f).length >= 10, `${f.w}：有字`);
+  }
 });
 
 test('make-icon.ps1：找不到字型 → 丟出說明是 HG創英角ポップ体、不換字型，輸出資料夾裡一個檔都沒寫', { skip: !win, timeout: 120000 }, async () => {
