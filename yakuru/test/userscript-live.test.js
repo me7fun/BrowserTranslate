@@ -39,6 +39,32 @@ test('twitchChannelOf：只認 www／m.twitch.tv/<頻道>（小寫）；VOD、�
   }
 });
 
+// Twitch 錄影與精華片段（plans/yakuru-twitch-vod.md 包 1）
+const TW_SLUG = 'Abc_dEf-123_XyZ-abcdefghijklmnopqrstuvwxyzABCDEFGHIJ-xy_9';   // 實例長度 57、含 - 與 _、大小寫混合
+test('twitchRouteOf：頻道頁的 id 和 twitchChannelOf 逐字相同；/videos/<數字>（www／m／無前綴、?t=、#、結尾斜線）→ twitch:v:<數字>；精華片段兩種網址同一個 id、保留大小寫；其他都是 null', () => {
+  assert.equal(TW_SLUG.length, 57);
+  for (const href of ['https://www.twitch.tv/SomeOne', 'https://www.twitch.tv/some_one/', 'https://m.twitch.tv/abc?x=1', 'https://twitch.tv/abc#chat']) {
+    assert.deepEqual({ ...us.twitchRouteOf(href) }, { kind: 'channel', id: us.twitchChannelOf(href) }, href);
+  }
+  for (const href of ['https://www.twitch.tv/videos/2345678901', 'https://m.twitch.tv/videos/2345678901', 'https://twitch.tv/videos/2345678901',
+    'https://www.twitch.tv/videos/2345678901?t=1h2m3s', 'https://www.twitch.tv/videos/2345678901#x', 'https://www.twitch.tv/videos/2345678901/']) {
+    assert.deepEqual({ ...us.twitchRouteOf(href) }, { kind: 'video', id: 'twitch:v:2345678901' }, href);
+  }
+  for (const href of [`https://www.twitch.tv/somechan/clip/${TW_SLUG}`, `https://m.twitch.tv/SomeChan/clip/${TW_SLUG}?filter=clips`, `https://twitch.tv/somechan/clip/${TW_SLUG}/`,
+    `https://www.twitch.tv/somechan/clip/${TW_SLUG}#t`, `https://clips.twitch.tv/${TW_SLUG}`, `https://clips.twitch.tv/${TW_SLUG}?tt_medium=x`]) {
+    assert.deepEqual({ ...us.twitchRouteOf(href) }, { kind: 'clip', id: `twitch:clip:${TW_SLUG}` }, href);
+  }
+  assert.notEqual(us.twitchRouteOf('https://clips.twitch.tv/AbcD').id, us.twitchRouteOf('https://clips.twitch.tv/abcd').id, '保留大小寫');
+  for (const href of ['https://www.twitch.tv/', 'https://www.twitch.tv/videos', 'https://www.twitch.tv/videos/', 'https://www.twitch.tv/videos/abc',
+    'https://www.twitch.tv/videos/1234567890123', 'https://www.twitch.tv/somechan/videos', 'https://www.twitch.tv/somechan/clips', 'https://www.twitch.tv/somechan/clip/',
+    'https://www.twitch.tv/directory', 'https://www.twitch.tv/directory/clip/abc', 'https://player.twitch.tv/?video=123', 'https://player.twitch.tv/?clip=abc',
+    'https://clips.twitch.tv/embed?clip=abc', 'https://clips.twitch.tv/create', 'https://clips.twitch.tv/', 'https://www.twitch.tv/somechan/v/123',
+    'http://www.twitch.tv/videos/123', 'http://clips.twitch.tv/abc', 'https://www.twitch.tv.evil.com/videos/123', 'https://evil.com/www.twitch.tv/videos/123',
+    'https://example.com/videos/123', `https://www.twitch.tv/somechan/clip/${'a'.repeat(101)}`, '', null, undefined]) {
+    assert.equal(us.twitchRouteOf(href), null, String(href));
+  }
+});
+
 test('twitchIsLive：要有直播標記、影片已載入、沒結束，且 duration 不是有限值或大到不像錄影（修訂 12；條件以真機為準）', () => {
   const live = { badge: true, ready: true, ended: false, duration: Infinity };
   assert.equal(us.twitchIsLive(live), true);
@@ -847,11 +873,11 @@ test('閒置：Twitch 直播頁只聽快捷鍵與離開頁面；0 請求、不�
   assert.equal(env.tw.video.captures, 0);
   assert.equal(hostEl(env), null);
   assert.equal(env.clock.timers.size, 0);
-  assert.ok(env.menu.some((m) => m.label === us.MESSAGES.en.liveTitle), 'Twitch 上有選單項目');
+  assert.ok(env.menu.some((m) => m.label === us.MESSAGES.en.liveMenuYt), 'Twitch 上有選單項目（D1 a：和 YouTube 一樣是「直播／影片語音字幕」）');
   const other = makeEnv({ href: 'https://example.com/a', gmStore: paired() });
   await settle(other);
   assert.equal(other.by('live-init').length, 0);
-  assert.ok(!other.menu.some((m) => m.label === us.MESSAGES.en.liveTitle), '其他網站沒有直播字幕選單');
+  assert.ok(!other.menu.some((m) => m.label === us.MESSAGES.en.liveTitle || m.label === us.MESSAGES.en.liveMenuYt), '其他網站沒有直播字幕選單');
   // 網頁自己發的假按鍵、輸入框裡的按鍵、按住重複：都不啟動
   key(env, { isTrusted: false });
   const input = env.dom.document.createElement('input');
@@ -1423,7 +1449,7 @@ test('快捷鍵：按任一支援的直播快捷鍵都先讀伺服器設定、�
   assert.equal(JSON.parse(missedOld.gmStore.settingsCache).live.shortcut, 'Alt+Shift+L', '舊鍵也順便更新快取');
   // 選單與面板不是快捷鍵：伺服器設定 off 也照常啟動
   const menu = makeEnv({ gmStore: paired() });
-  menu.menu.find((m) => m.label === us.MESSAGES.en.liveTitle).fn();
+  menu.menu.find((m) => m.label === us.MESSAGES.en.liveMenuYt).fn();
   reply(last(menu, '/api/settings'), 200, SETTINGS({ shortcut: 'off' }));
   await settle(menu);
   assert.ok(last(menu, START));
@@ -1520,7 +1546,7 @@ test('0.15.50 使用者開字幕時通知外殼查新版：按鍵、選單「關
   assert.ok(env.by('live-toggle').some((d) => d.to === 'off'), '前提：關掉了');
   assert.deepEqual(calls, ['notify'], '關字幕不通知');
   // 選單再開：通知
-  env.menu.find((m) => m.label === us.MESSAGES.en.liveTitle).fn();
+  env.menu.find((m) => m.label === us.MESSAGES.en.liveMenuYt).fn();
   assert.deepEqual(calls, ['notify', 'notify'], '選單開：通知一次');
 
   // 內建版（外殼就是這一份）：開字幕時查一次新版（外殼自己節流）
@@ -1594,7 +1620,7 @@ test('錯誤：SESSION_REPLACED／FEATURE_DISABLED／找不到 Python → 停止
   assert.equal(env.audio.contexts[0].closed, 1);
 });
 
-test('不是直播（沒有直播標記或長度有限）、設定關閉、沒配對：不建音訊、不送 /start；VOD 網址連快捷鍵都不讀設定', async () => {
+test('不是直播（沒有直播標記或長度有限）、設定關閉、沒配對：不建音訊、不送 /start；目錄等非影片頁連快捷鍵都不讀設定', async () => {
   const off = makeEnv({ gmStore: paired(), page: { live: false } });
   key(off);
   reply(last(off, '/api/settings'), 200, SETTINGS());
@@ -1613,9 +1639,9 @@ test('不是直播（沒有直播標記或長度有限）、設定關閉、沒�
   await settle(disabled);
   assert.equal(disabled.audio.contexts.length, 0);
   assert.equal(pending(disabled, START).length, 0);
-  const vod = makeEnv({ href: 'https://www.twitch.tv/videos/12345', gmStore: paired() });
-  key(vod);
-  assert.equal(vod.requests.length, 0);
+  const dir = makeEnv({ href: 'https://www.twitch.tv/directory', gmStore: paired() });
+  key(dir);
+  assert.equal(dir.requests.length, 0);
   const unpaired = makeEnv({});
   key(unpaired);
   assert.equal(unpaired.requests.length, 0);
@@ -2710,7 +2736,7 @@ function vodEnv(opts = {}) {
 }
 // 回呼：播放中每個回呼 currentTime 前進 CB×倍速（still＝不前進，例如暫停中、拖曳中）
 function vfeed(env, blocks = 6, { still = false, value = 0.05 } = {}) {
-  const v = env.yt.video;
+  const v = (env.yt || env.tw).video;   // YouTube 或 Twitch 錄影／精華片段
   const p = env.audio.procs[env.audio.procs.length - 1];
   for (let i = 0; i < blocks; i++) {
     if (!still) v.currentTime += CB * (v.playbackRate || 1);
@@ -2750,7 +2776,7 @@ const spanOf = (a, b) => ({ startSeq: a, startMs: 0, endSeq: b, endMs: 500 });
 const timer400 = (env) => [...env.clock.timers.values()].some((t) => t.ms === 400);
 const chunkCount = (env) => env.requests.filter((r) => r.path === CHUNK).length;
 function seekTo(env, t) {
-  const v = env.yt.video;
+  const v = (env.yt || env.tw).video;
   v.seeking = true;
   v.fire('seeking');
   v.currentTime = t;
@@ -2789,7 +2815,7 @@ test('一般影片 開啟：選單／快捷鍵 → /start 帶 mode:vod；伺服�
   assert.deepEqual(live.by('live-mode'), []);
 });
 
-test('一般影片 名稱（D3 a）：懸浮球面板的列在一般影片是「影片語音字幕」、直播是「直播字幕」、首頁沒有；YouTube 的選單是「直播／影片語音字幕」、Twitch 照舊「直播字幕」；沒有播放器的頁面提示 vodNoPlayer（Twitch 照舊 liveNotLive）', async () => {
+test('一般影片 名稱（D3 a）：懸浮球面板的列在一般影片是「影片語音字幕」、直播是「直播字幕」、首頁沒有；YouTube 與 Twitch 的選單都是「直播／影片語音字幕」；沒有播放器的頁面提示 vodNoPlayer（Twitch 照舊 liveNotLive）', async () => {
   const click = (el) => { for (const l of [...el.ls]) if (l.type === 'click') l.fn({ type: 'click', isTrusted: true, target: el, preventDefault() {}, stopPropagation() {} }); };
   const rowLabel = async (env) => {
     await settle(env);
@@ -2805,7 +2831,7 @@ test('一般影片 名稱（D3 a）：懸浮球面板的列在一般影片是「
   assert.ok(yt.menu.some((m) => m.label === us.MESSAGES.en.liveMenuYt));
   assert.ok(!yt.menu.some((m) => m.label === us.MESSAGES.en.liveTitle));
   const tw = makeEnv({ gmStore: paired() });
-  assert.ok(tw.menu.some((m) => m.label === us.MESSAGES.en.liveTitle));
+  assert.ok(tw.menu.some((m) => m.label === us.MESSAGES.en.liveMenuYt), 'Twitch 也是「直播／影片語音字幕」（plans/yakuru-twitch-vod.md D1 a）');
   const home = makeEnv({ href: 'https://www.youtube.com/', gmStore: paired() });
   home.menu.find((m) => m.label === us.MESSAGES.en.liveMenuYt).fn();
   assert.equal(toastText(home), us.MESSAGES.en.vodNoPlayer);
@@ -3275,6 +3301,382 @@ test('一般影片 診斷：live-mode／vod-state／vod-cut／vod-notice 只帶�
 test('一般影片 提示文字：新鍵三語都有（vodTitle、liveMenuYt、vodNoPlayer、vodFast、vodBehind）', () => {
   for (const lang of LANGS) for (const k of ['vodTitle', 'liveMenuYt', 'vodNoPlayer', 'vodFast', 'vodBehind']) {
     assert.ok(typeof us.MESSAGES[lang][k] === 'string' && us.MESSAGES[lang][k].trim(), `${lang} ${k}`);
+  }
+});
+
+// ===========================================================================
+// Twitch 錄影與精華片段（plans/yakuru-twitch-vod.md 包 2–5）：沿用一般影片模式
+// ===========================================================================
+const TW_VOD = 'https://www.twitch.tv/videos/2345678901';
+const TW_VOD2 = 'https://www.twitch.tv/videos/2345678999';
+const TW_CLIP = `https://www.twitch.tv/somechan/clip/${TW_SLUG}`;
+const TW_CLIP2 = 'https://www.twitch.tv/somechan/clip/OtherClip-Xyz_42';
+const CLIP_SRC = 'https://production.assets.clips.twitchcdn.net/v2/media/1111/video.mp4?sig=aa';
+const CLIP_SRC2 = 'https://production.assets.clips.twitchcdn.net/v2/media/2222/video.mp4?sig=bb';
+// 錄影頁（實測）：播放器裡唯一一個 <video>、duration 有限、currentSrc 是 blob:（MSE）；live＝整頁找得到直播標記（頻道正在直播時錄影頁上也有）
+function twVodEnv({ href = TW_VOD, live = false, duration = 22162, src = 'blob:https://www.twitch.tv/0a1b2c' } = {}) {
+  const env = makeEnv({ href, gmStore: paired(), page: { live, duration } });
+  Object.assign(env.tw.video, { currentTime: 30, playbackRate: 1, seeking: false, currentSrc: src });
+  return env;
+}
+// 精華片段的 <video>（實測）：currentSrc 是跨來源的 MP4；沒設 crossOrigin 時 captureStream 丟 SecurityError（still＝設了也照丟）。
+// 設 src 會重新載入（和真的一樣：paused 變 true、時間歸零、倍速回 1、readyState 0）；載入完成由測試送 loadedmetadata
+function clipify(env, { src = CLIP_SRC, still = false } = {}) {
+  const v = env.tw.video;
+  const log = [];
+  let cur = src;
+  Object.defineProperty(v, 'crossOrigin', { configurable: true, get() { return this.getAttribute('crossorigin'); }, set(x) { log.push(['crossOrigin', x]); this.setAttribute('crossorigin', x); } });
+  Object.defineProperty(v, 'src', { configurable: true, get() { return cur; },
+    set(x) { cur = String(x); log.push(['src', cur]); Object.assign(this, { currentSrc: cur, paused: true, currentTime: 0, playbackRate: 1, readyState: 0 }); } });
+  Object.assign(v, { currentSrc: src, currentTime: 12, playbackRate: 1, seeking: false, loop: false, duration: 30 });
+  v.play = function play() { log.push(['play']); this.paused = false; return Promise.resolve(); };
+  const ok = v.captureStream;
+  v.captureStream = () => {
+    if (still || v.getAttribute('crossorigin') === null) {
+      v.captures++;
+      const e = new Error('Failed to execute captureStream: the element has cross-origin data');
+      e.name = 'SecurityError';
+      throw e;
+    }
+    return ok();
+  };
+  return { v, log };
+}
+function loaded(v, readyState = 1) { v.readyState = readyState; v.fire('loadedmetadata'); }
+async function pressOn(env) {
+  key(env);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+}
+const startCount = (env) => env.requests.filter((r) => r.path === START).length;
+const has10s = (env) => [...env.clock.timers.values()].some((t) => t.ms === 10000);
+async function panelRow(env) {
+  await settle(env);
+  const root = env.dom.document.getElementById('yakuru-ball')._shadow;
+  for (const l of [...find(root, 'ball')[0].ls]) if (l.type === 'click') l.fn({ type: 'click', isTrusted: true, target: find(root, 'ball')[0], preventDefault() {}, stopPropagation() {} });
+  const sw = [...root.descendants()].find((e) => e.getAttribute('aria-label') === us.MESSAGES.en.liveTitle || e.getAttribute('aria-label') === us.MESSAGES.en.vodTitle);
+  return sw ? sw.getAttribute('aria-label') : null;
+}
+
+test('Twitch 閒置：錄影頁與精華片段頁也只聽快捷鍵與離開頁面——0 請求、0 計時器、不建 AudioContext、不抓音訊、沒有字幕層、播放器上沒有監聽', async () => {
+  for (const href of [TW_VOD, TW_CLIP]) {
+    const env = twVodEnv({ href });
+    await settle(env);
+    assert.equal(env.by('live-init').length, 1, href);
+    assert.equal(env.requests.length, 0, href);
+    assert.equal(env.clock.timers.size, 0, href);
+    assert.equal(env.audio.contexts.length, 0, href);
+    assert.equal(env.tw.video.captures, 0, href);
+    assert.equal(env.tw.video.ls.length, 0, `${href} 閒置不碰播放器`);
+    assert.equal(hostEl(env), null, href);
+  }
+});
+
+test('Twitch 錄影 開啟：/start 帶 mode:vod、記 live-mode、長輪詢、每塊帶段號；句子照影片時間進字幕庫並畫在影片上；同一個測試的 Twitch 直播頁照舊不帶 mode', async () => {
+  const env = twVodEnv();
+  const st = await vodOn(env);
+  assert.deepEqual(st.body, { targetLang: 'zh-TW', mode: 'vod' });
+  assert.equal(env.tw.video.captures, 1);
+  assert.deepEqual(env.by('live-mode'), [{ mode: 'vod', server: 'vod' }]);
+  assert.deepEqual(last(env, POLL).body, { sessionId: SID, after: 0, waitMs: 1500 });
+  const c = await vodChunk(env);
+  assert.deepEqual([c.body.seq, c.body.seg, c.body.sampleRate], [0, 1, 16000]);
+  await vodPoll(env, pollV(0));
+  await vodChunk(env);
+  await vodPoll(env, pollV(1, [{ ...ytItem, span: spanOf(0, 1) }], { settled: { seq: 2, ms: 0 } }));
+  assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]]);
+  assert.equal(hostEl(env).parentNode, env.dom.html, 'page 模式：掛在頁面最外層');
+  assert.deepEqual(hostBox(env), ['0px', '0px', '640px', '360px'], '字幕層跟著播放器裡的影片');
+  const live = makeEnv({ gmStore: paired() });
+  await turnOn(live);
+  assert.deepEqual(live.requests.find((r) => r.path === START).body, { targetLang: 'zh-TW' }, 'Twitch 直播：請求和以前逐字相同');
+  assert.deepEqual(live.by('live-mode'), []);
+});
+
+test('Twitch 模式看網址不看直播標記：錄影頁同時找得到整頁直播標記（實測）→ 仍是一般影片；錄影頁 duration 是 Infinity → 不開、提示 vodNoPlayer；頻道頁 duration 有限 → 照舊不開、提示 liveNotLive', async () => {
+  const both = twVodEnv({ live: true });
+  const st = await vodOn(both);
+  assert.equal(st.body.mode, 'vod');
+  assert.deepEqual(both.by('live-mode'), [{ mode: 'vod', server: 'vod' }]);
+  const inf = twVodEnv({ duration: Infinity, live: true });
+  await pressOn(inf);
+  assert.equal(startCount(inf), 0);
+  assert.equal(inf.audio.contexts.length, 0);
+  assert.equal(toastText(inf), us.MESSAGES.en.vodNoPlayer);
+  const ch = makeEnv({ gmStore: paired(), page: { duration: 5400 } });
+  await pressOn(ch);
+  assert.equal(startCount(ch), 0);
+  assert.equal(ch.audio.contexts.length, 0);
+  assert.equal(toastText(ch), us.MESSAGES.en.liveNotLive);
+});
+
+test('Twitch 錄影：媒體還沒就緒（readyState < 2）每 0.5 秒再看、就緒才擷取；沒有播放器 → 提示 vodNoPlayer（目錄等非影片頁按快捷鍵照舊不讀設定、提示 liveNotLive）', async () => {
+  const env = twVodEnv();
+  env.tw.video.readyState = 1;
+  await pressOn(env);
+  assert.equal(env.tw.video.captures, 0);
+  assert.ok([...env.clock.timers.values()].some((t) => t.ms === 500));
+  env.tw.video.readyState = 4;
+  env.clock.runTimers(500);
+  await settle(env);
+  assert.equal(env.tw.video.captures, 1);
+  assert.deepEqual(last(env, START).body, { targetLang: 'zh-TW', mode: 'vod' });
+  assert.equal(env.by('live-probe').length, 1, '診斷只記一次');
+  const none = twVodEnv();
+  none.tw.player.remove();
+  await pressOn(none);
+  assert.equal(startCount(none), 0);
+  assert.equal(toastText(none), us.MESSAGES.en.vodNoPlayer);
+  const dir = makeEnv({ href: 'https://www.twitch.tv/directory', gmStore: paired() });
+  key(dir);
+  assert.equal(dir.requests.length, 0);
+  assert.equal(toastText(dir), us.MESSAGES.en.liveNotLive, 'D2 a：非影片頁照舊');
+});
+
+test('Twitch 錄影：暫停不送 /stop、不關音訊；拖回聽過的段落 → 照影片時間顯示、不重新送音；倍速 2 → 收尾換段、提示倍速較快', async () => {
+  const env = twVodEnv();
+  await vodOn(env);
+  await vodHeard(env);
+  const v = env.tw.video;
+  v.paused = true;
+  v.fire('pause');
+  for (const c of pending(env, CHUNK)) reply(c, 202, OK202);
+  await settle(env);
+  assert.equal(env.requests.filter((r) => r.path === STOP).length, 0, '不送 /stop');
+  assert.equal(env.audio.contexts[0].closed, 0);
+  v.paused = false;
+  v.fire('playing');
+  seekTo(env, 30.2);
+  for (const c of pending(env, CHUNK)) reply(c, 202, OK202);
+  await settle(env);
+  assert.equal(env.by('vod-state').pop().to, 'align');
+  assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]], '照影片時間顯示');
+  const n = chunkCount(env);
+  vfeed(env, 6);
+  assert.equal(chunkCount(env), n, '聽過的段落不重新送音');
+  seekTo(env, 500);
+  v.playbackRate = 2;
+  v.fire('ratechange');
+  vfeed(env, 6);
+  const c = last(env, CHUNK);
+  assert.ok(c && c.body.seg >= 2, '沒聽過的地方：新的一段照常送');
+  assert.ok(env.by('vod-notice').some((d) => d.key === 'vodFast'));
+});
+
+test('Twitch 錄影（舊伺服器，/start 回應沒有 mode）：照直播的做法——暫停送 /stop、恢復播放開新會話', async () => {
+  const env = twVodEnv();
+  await vodOn(env, { start: LEGACY_START });
+  const v = env.tw.video;
+  v.paused = true;
+  v.fire('pause');
+  assert.deepEqual(last(env, STOP).body, { sessionId: SID });
+  v.paused = false;
+  play(env, v);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  assert.deepEqual(last(env, START).body, { targetLang: 'zh-TW', mode: 'vod' }, '恢復：開新會話');
+  assert.equal(v.captures, 2);
+});
+
+test('Twitch 錄影 換頁（實測：同一個 <video>、網址先變）：下一個音訊回呼就停（nav）、新片的聲音不送、字幕庫清空；loadedmetadata 先到也一樣停', async () => {
+  const env = twVodEnv();
+  await vodOn(env);
+  await vodHeard(env);
+  const n = chunkCount(env);
+  goTo(env, TW_VOD2);
+  const proc = env.audio.procs[env.audio.procs.length - 1];
+  vfeed(env, 1);
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['nav'], '換片後第一個音訊回呼就停');
+  assert.equal(proc.onaudioprocess, null, '之後的音訊不再處理');
+  assert.equal(chunkCount(env), n, '新片的聲音不送');
+  assert.equal(hostEl(env), null, '字幕層拿掉');
+  // 回到原來的錄影：字幕庫已清空，聽過的地方也重新送
+  goTo(env, TW_VOD);
+  env.tw.video.currentTime = 30.2;
+  await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
+  vfeed(env, 6);
+  assert.ok(pending(env, CHUNK).length, '換片之後回來：重新送');
+  const e2 = twVodEnv();
+  await vodOn(e2);
+  goTo(e2, TW_VOD2);
+  for (const type of ['pause', 'emptied', 'loadstart', 'loadedmetadata']) e2.tw.video.fire(type);
+  assert.deepEqual(e2.by('live-stop').map((d) => d.reason), ['nav']);
+});
+
+test('Twitch 名稱（D1 a）：選單在頻道頁與錄影頁都是「直播／影片語音字幕」；懸浮球面板的列在錄影、精華片段頁是「影片語音字幕」、頻道頁照舊「直播字幕」、目錄頁沒有', async () => {
+  for (const env of [makeEnv({ gmStore: paired() }), twVodEnv(), twVodEnv({ href: TW_CLIP })]) {
+    assert.ok(env.menu.some((m) => m.label === us.MESSAGES.en.liveMenuYt));
+    assert.ok(!env.menu.some((m) => m.label === us.MESSAGES.en.liveTitle));
+  }
+  assert.equal(await panelRow(twVodEnv()), us.MESSAGES.en.vodTitle);
+  assert.equal(await panelRow(twVodEnv({ href: TW_CLIP })), us.MESSAGES.en.vodTitle);
+  assert.equal(await panelRow(twVodEnv({ live: true })), us.MESSAGES.en.vodTitle, '錄影頁有整頁直播標記也是影片');
+  assert.equal(await panelRow(makeEnv({ gmStore: paired() })), us.MESSAGES.en.liveTitle);
+  assert.equal(await panelRow(makeEnv({ href: 'https://www.twitch.tv/directory', gmStore: paired() })), null);
+  const on = twVodEnv();
+  await vodOn(on);
+  assert.equal(await panelRow(on), us.MESSAGES.en.vodTitle, '開著時照目前的模式');
+});
+
+test('Twitch 精華片段：captureStream 第一次丟 SecurityError（跨來源 MP4）→ 設 crossOrigin=anonymous、重設同一個 src，載入後回到原時間與倍速、原本在播就 play()，第二次擷取成功並開成一般影片；成功後保留 crossOrigin（關掉再開不再重載）', async () => {
+  const env = twVodEnv({ href: TW_CLIP, duration: 30 });
+  const { v, log } = clipify(env);
+  v.playbackRate = 1.25;
+  await pressOn(env);
+  assert.equal(v.captures, 1);
+  assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC]]);
+  assert.equal(startCount(env), 0, '載入完成前不開會話');
+  assert.equal(env.audio.contexts.length, 0);
+  assert.ok(has10s(env), '等載入最多 10 秒');
+  loaded(v);
+  assert.deepEqual([v.currentTime, v.playbackRate], [12, 1.25], '回到原時間與倍速');
+  assert.deepEqual(log.slice(2), [['play']], '原本在播：繼續播');
+  assert.equal(has10s(env), false);
+  assert.equal(v.count('loadedmetadata') + v.count('error'), 0, '切換用的監聽清掉');
+  v.readyState = 4;
+  env.clock.runTimers(500);
+  await settle(env);
+  assert.equal(v.captures, 2);
+  const st = last(env, START);
+  assert.deepEqual(st.body, { targetLang: 'zh-TW', mode: 'vod' });
+  reply(st, 200, VOD_START());
+  await settle(env);
+  vfeed(env, 6);
+  assert.ok(last(env, CHUNK), '片段的聲音照常送');
+  assert.deepEqual(env.by('live-cors').map((d) => d.step), ['switch', 'reloaded']);
+  key(env);
+  assert.equal(v.getAttribute('crossorigin'), 'anonymous', '關掉後不改回');
+  const n = log.length;
+  await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
+  assert.equal(log.length, n, '再開：直接擷取、不再重載');
+  assert.equal(v.captures, 3);
+  // 原本暫停中：重載後不播放
+  const ps = twVodEnv({ href: TW_CLIP, duration: 30 });
+  const p = clipify(ps);
+  p.v.paused = true;
+  await pressOn(ps);
+  loaded(p.v, 4);
+  assert.ok(!p.log.some((e) => e[0] === 'play'), '原本暫停：不 play()');
+  assert.equal(p.v.currentTime, 12);
+  await settle(ps);
+  assert.ok(last(ps, START));
+});
+
+test('Twitch 精華片段：重載後擷取仍丟錯 → 拿掉 crossOrigin、src 設回、還原時間、原本在播的繼續播，然後才提示抓不到聲音；再按一次不重試同一個來源', async () => {
+  const env = twVodEnv({ href: TW_CLIP, duration: 30 });
+  const { v, log } = clipify(env, { still: true });
+  await pressOn(env);
+  loaded(v, 4);
+  await settle(env);
+  assert.equal(v.captures, 2);
+  assert.equal(v.getAttribute('crossorigin'), null, 'crossOrigin 拿掉');
+  assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC], ['play'], ['src', CLIP_SRC], ['play']]);
+  assert.equal(v.currentTime, 12);
+  assert.equal(toastText(env), us.MESSAGES.en.liveNoAudio);
+  assert.equal(startCount(env), 0);
+  assert.deepEqual(env.by('live-cors').map((d) => d.step), ['switch', 'reloaded', 'restore']);
+  v.readyState = 4;
+  await pressOn(env);
+  assert.equal(v.captures, 3);
+  assert.equal(log.length, 5, '同一個來源不再重試');
+  assert.equal(toastText(env), us.MESSAGES.en.liveNoAudio);
+  assert.equal(startCount(env), 0);
+});
+
+test('Twitch 精華片段：載入出錯或 10 秒逾時 → 播放器還原（crossOrigin 拿掉、src、時間、原本在播的繼續播）後才提示抓不到聲音；錄影（blob:）與直播頁的 SecurityError 不走這條', async () => {
+  for (const how of ['error', 'timeout']) {
+    const env = twVodEnv({ href: TW_CLIP, duration: 30 });
+    const { v, log } = clipify(env);
+    await pressOn(env);
+    if (how === 'error') v.fire('error');
+    else env.clock.runTimers(10000);
+    assert.equal(v.getAttribute('crossorigin'), null, how);
+    assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC], ['src', CLIP_SRC], ['play']], how);
+    assert.equal(v.currentTime, 12, how);
+    assert.equal(toastText(env), us.MESSAGES.en.liveNoAudio, how);
+    assert.equal(startCount(env), 0, how);
+    assert.equal(has10s(env), false, how);
+    assert.equal(v.count('loadedmetadata') + v.count('error'), 0, how);
+    assert.deepEqual(env.by('live-cors').map((d) => d.step), ['switch', how], how);
+  }
+  const securityError = (v) => () => { v.captures++; const e = new Error('cross-origin'); e.name = 'SecurityError'; throw e; };
+  const blob = twVodEnv();
+  blob.tw.video.captureStream = securityError(blob.tw.video);
+  await pressOn(blob);
+  assert.equal(blob.tw.video.captures, 1);
+  assert.equal(blob.tw.video.getAttribute('crossorigin'), null);
+  assert.equal(toastText(blob), us.MESSAGES.en.liveNoAudio);
+  const live = makeEnv({ gmStore: paired() });
+  live.tw.video.currentSrc = CLIP_SRC;
+  live.tw.video.captureStream = securityError(live.tw.video);
+  await pressOn(live);
+  assert.equal(live.tw.video.getAttribute('crossorigin'), null);
+  assert.equal(toastText(live), us.MESSAGES.en.liveNoAudio);
+});
+
+test('Twitch 精華片段 切換中的身分（Codex 審計畫）：等待中關掉 → 之後的 loadedmetadata 不 seek、不 play、不開會話；等待中換到別的片段（網址與 src 都變）→ 舊回呼不碰新片段；之後在新片段開的會話不被舊的逾時關掉', async () => {
+  const env = twVodEnv({ href: TW_CLIP, duration: 30 });
+  const { v, log } = clipify(env);
+  await pressOn(env);
+  key(env);
+  assert.equal(has10s(env), false, '關掉：逾時計時器清掉');
+  assert.equal(v.count('loadedmetadata') + v.count('error'), 0, '關掉：監聽清掉');
+  loaded(v, 4);
+  await settle(env);
+  assert.equal(v.currentTime, 0, '不 seek');
+  assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC]], '不 play、不還原');
+  assert.equal(startCount(env), 0);
+  // 換片段：Twitch 換網址、設新的 src（同一個元素）
+  const e2 = twVodEnv({ href: TW_CLIP, duration: 30 });
+  const c2 = clipify(e2);
+  await pressOn(e2);
+  goTo(e2, TW_CLIP2);
+  c2.v.src = CLIP_SRC2;
+  c2.v.currentTime = 3;
+  loaded(c2.v, 4);
+  await settle(e2);
+  assert.equal(c2.v.currentTime, 3, '新片段的時間不動');
+  assert.deepEqual(c2.log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC], ['src', CLIP_SRC2]], '不 play、不還原、不把 src 設回舊片段');
+  assert.equal(c2.v.getAttribute('crossorigin'), 'anonymous', '不碰新片段的播放器');
+  assert.equal(startCount(e2), 0, '舊的會話不在新片段開');
+  assert.equal(has10s(e2), false);
+  // 在新片段開：crossOrigin 已是 anonymous → 直接擷取；之後跑完所有計時器也不會被關掉
+  c2.v.paused = false;
+  const stops = e2.by('live-stop').length;
+  await vodOn(e2);
+  assert.deepEqual(last(e2, POLL).body, { sessionId: SID, after: 0, waitMs: 1500 });
+  e2.clock.runTimers(10000);
+  await settle(e2);
+  assert.equal(e2.by('live-stop').length, stops, '新會話沒被關掉');
+  // 等待中又開了新會話（關掉再開）→ 舊的逾時與 error 不會關新會話
+  const e3 = twVodEnv({ href: TW_CLIP, duration: 30 });
+  const c3 = clipify(e3);
+  await pressOn(e3);
+  key(e3);
+  await pressOn(e3);
+  e3.clock.runTimers(10000);
+  c3.v.fire('error');
+  c3.v.readyState = 4;
+  e3.clock.runTimers(500);
+  await settle(e3);
+  assert.ok(last(e3, START), '新會話照常開');
+  assert.equal(c3.v.getAttribute('crossorigin'), 'anonymous');
+  assert.deepEqual(e3.by('live-stop').map((d) => d.reason), ['user']);
+});
+
+test('Twitch 診斷：live-mode／live-cors 只帶列舉值；任何診斷都不含錄影編號、片段 slug、影片來源網址', async () => {
+  const env = twVodEnv();
+  await vodOn(env);
+  await vodHeard(env);
+  seekTo(env, 30.2);
+  const clip = twVodEnv({ href: TW_CLIP, duration: 30 });
+  const { v } = clipify(clip);
+  await pressOn(clip);
+  loaded(v, 4);
+  await settle(clip);
+  for (const d of clip.by('live-cors')) assert.deepEqual(Object.keys(d), ['step']);
+  for (const e of [env, clip]) {
+    for (const d of e.diags()) for (const bad of ['2345678901', TW_SLUG, 'somechan', 'twitchcdn', 'blob:', SID]) assert.ok(!d.raw.includes(bad), `${d.event} ${d.raw}`);
   }
 });
 

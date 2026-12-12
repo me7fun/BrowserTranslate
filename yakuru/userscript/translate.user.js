@@ -5122,6 +5122,21 @@ function twitchChannelOf(href) {
   return m && !TWITCH_RESERVED_RE.test(m[1]) ? m[1].toLowerCase() : '';
 }
 
+// Twitch 頁面的路由（plans/yakuru-twitch-vod.md 包 1）：channel＝頻道頁（id 同 twitchChannelOf）、video＝錄影 /videos/<數字>、
+// clip＝精華片段 /<頻道>/clip/<slug> 或 clips.twitch.tv/<slug>（後者實際會轉址到前者；slug 保留大小寫）；其他回 null
+function twitchRouteOf(href) {
+  const s = String(href || '');
+  const ch = twitchChannelOf(s);
+  if (ch) return { kind: 'channel', id: ch };
+  let m = /^https:\/\/(?:www\.|m\.)?twitch\.tv\/videos\/(\d{1,12})(?:[/?#]|$)/.exec(s);
+  if (m) return { kind: 'video', id: `twitch:v:${m[1]}` };
+  m = /^https:\/\/(?:www\.|m\.)?twitch\.tv\/(\w{2,25})\/clip\/([\w-]{1,100})(?:[/?#]|$)/.exec(s);
+  if (m && !TWITCH_RESERVED_RE.test(m[1])) return { kind: 'clip', id: `twitch:clip:${m[2]}` };
+  m = /^https:\/\/clips\.twitch\.tv\/([\w-]{1,100})(?:[/?#]|$)/.exec(s);
+  if (m && !/^(?:embed|create)$/i.test(m[1])) return { kind: 'clip', id: `twitch:clip:${m[1]}` };
+  return null;
+}
+
 // 主播放器在直播（修訂 12；以真機為準）：有直播標記、已載入、沒結束，duration 不是有限值或大到不像錄影
 function twitchIsLive(o) {
   const p = isObj(o) ? o : {};
@@ -6145,6 +6160,7 @@ const pure = {
   imageCanvasLayout,
   // 第八階段：直播字幕（純邏輯）
   twitchChannelOf,
+  twitchRouteOf,
   twitchIsLive,
   youtubeRouteOf,
   youtubeIdOf,
@@ -9688,7 +9704,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 // ===========================================================================
 // 只在 twitch.tv 與 www.youtube.com 啟動，閒置只聽快捷鍵與 pagehide（YouTube 另聽換頁事件）。請求一次一筆：/stop 插隊、上傳後必接一次取件、
 // 閒時每 400 ms 取件。停止／換台／離開／暫停／廣告一律清乾淨（作廢、斷開節點、關 AudioContext、停音軌、拿掉字幕層、送 /stop）。
-// 診斷不印文字、音訊、通行碼。跟網站有關的部分在 site（Twitch／YouTube 兩組介面）。
+// 診斷不印文字、音訊、通行碼。跟網站有關的部分在 site（Twitch／YouTube 兩組介面）；一般影片模式與網站無關（Twitch 錄影與精華片段也走它）。
 
 const LIVE_HOST_ID = 'yakuru-live';
 // 預設位置：字幕區塊底邊在字幕層高度的 12%，但至少離底 LIVE_SAFE_BOTTOM_PX（字幕框會收滑鼠，壓在進度條上就會擋住它；
@@ -9741,7 +9757,7 @@ function startLive(diag, loaderHost) {
   let adTimer = null;
   let held = '';           // 暫停／廣告暫停中綁定的身分（換頁離開就取消待恢復，Codex#2）
   const tagLangs = noProto();   // 頻道 → 讀到過的語言清單（劇院模式讀不到標籤時沿用；換台不沿用別台的）
-  // YouTube 一般影片（plans/imt-lite-vod-speech.md）：字幕庫在控制器層（不跟 run 一起丟；關掉再開、會話重開都沿用），換片、換目標語言才丟
+  // 一般影片（YouTube、Twitch 錄影／精華片段；plans/imt-lite-vod-speech.md、plans/yakuru-twitch-vod.md）：字幕庫在控制器層（不跟 run 一起丟；關掉再開、會話重開都沿用），換片、換目標語言才丟
   let vodStore = null;     // { id, lang, cues, done（已定案範圍）, n }
   let segNo = 0;           // 段號：整個頁面存活期間單調遞增（每次開始擷取一段加一）
   let fastNoted = '';      // 已提示過「倍速較快」的影片 ID（每部影片一次）
@@ -9759,8 +9775,9 @@ function startLive(diag, loaderHost) {
     if (x.langs.length) diag('live-langs', { langs: x.langs });
   }
 
-  // 網站介面：id＝身分（Twitch 頻道／YouTube 影片 ID；'' ＝不是直播頁）、sel＝主播放器、probe＝主 video 與直播特徵、
-  // still＝進行中還算直播、ad＝廣告中、can＝懸浮球面板與選單要不要顯示「直播字幕」
+  // 網站介面：id＝身分（Twitch 頻道、錄影 twitch:v:<數字>、精華片段 twitch:clip:<slug>／YouTube 影片 ID；'' ＝不是可用的頁）、sel＝主播放器、
+  // probe＝主 video 與直播／一般影片特徵、still＝進行中還算直播、ad＝廣告中、can＝懸浮球面板與選單要不要顯示「直播字幕」、
+  // vodPage＝網址就是影片頁（Twitch 錄影／精華片段；模式看網址、不看直播標記）、noKey＝這裡開不起來時的提示
   const shown = (el) => !!el && (typeof el.checkVisibility !== 'function' || el.checkVisibility());
   const ytPlayer = () => doc.querySelector(YT_PLAYER_SEL);
   // getVideoData 是頁面加在播放器上的方法：腳本跑在隔離環境時拿不到（回 ''），改看網址與頁面標記
@@ -9806,19 +9823,29 @@ function startLive(diag, loaderHost) {
       return !p.f.ended;
     },
     can: () => { if (!youtubeRouteOf(location.href)) return false; if (on || run) return true; const f = site.probe().f; return f.badge || f.ad || f.vod; },
+    vodPage: () => false,
+    noKey: () => 'vodNoPlayer',
   } : {
     sel: LIVE_PLAYER_SEL,
-    id: () => twitchChannelOf(location.href),
+    id: () => { const r = twitchRouteOf(location.href); return r ? r.id : ''; },
+    // 廣告（包 5，未驗證）：錄影的廣告是不是同一個 <video> 不知道，不猜 DOM 標記（猜錯字幕會永遠不出）；靠一般影片模式的時間連續性與事件處理
     ad: () => false,
     hold: () => false,
+    // 頻道頁：直播＝twitchIsLive（媒體 readyState ≥ 1）。錄影／精華片段頁（plans/yakuru-twitch-vod.md 包 2）：一般影片＝有主 video、
+    // 已就緒（readyState ≥ 2）、duration 是有限正數；頻道正在直播時錄影頁上也找得到直播標記（實測）→ 錄影／片段頁一律不算直播、頻道頁一律不算一般影片
     probe() {
       const p = doc.querySelector(LIVE_PLAYER_SEL);
       const video = p ? p.querySelector('video') : null;
-      const f = { badge: !!doc.querySelector(LIVE_BADGE_SEL), ready: !!video && video.readyState >= 1, ended: !!video && video.ended, duration: video ? video.duration : NaN };
-      return { video, f, live: !!video && twitchIsLive(f) };
+      const vodPage = site.vodPage();
+      const f = { badge: !!doc.querySelector(LIVE_BADGE_SEL), ready: !!video && video.readyState >= (vodPage ? 2 : 1), ended: !!video && video.ended,
+        duration: video ? video.duration : NaN, vodPage };
+      f.vod = vodPage && !!video && f.ready && Number.isFinite(f.duration) && f.duration > 0;
+      return { video, f, live: !vodPage && !!video && twitchIsLive(f), vod: f.vod };
     },
     still: (p) => twitchIsLive({ ...p.f, badge: true }),   // 進行中只看影片本身（直播標記可能被藏起來）
-    can: () => !!twitchChannelOf(location.href),
+    can: () => !!twitchRouteOf(location.href),
+    vodPage: () => { const r = twitchRouteOf(location.href); return !!r && r.kind !== 'channel'; },
+    noKey: () => (site.vodPage() ? 'vodNoPlayer' : 'liveNotLive'),
     tags: true,
   };
 
@@ -10065,7 +10092,7 @@ function startLive(diag, loaderHost) {
     const id = site.id(bound);
     diag('live-toggle', { to: 'on', trigger });
     // 不是可用的直播頁：快捷鍵觸發要符合快取的設定才提示（設成關閉、按了不符的組合不提示）；選單、面板一定提示
-    if (!id) return off('note', trigger === 'key' && sc !== liveCacheView(stored(SETTINGS_CACHE_KEY, '')).shortcut ? '' : (yt ? 'vodNoPlayer' : 'liveNotLive'));
+    if (!id) return off('note', trigger === 'key' && sc !== liveCacheView(stored(SETTINGS_CACHE_KEY, '')).shortcut ? '' : site.noKey());
     if (!pairedOrigin() || readCredential() === '') return off('note', 'notPaired');
     on = true;
     const x = { id, sid: '', seq: 0, cursor: 0, queue: [], lines: [], next: 'poll', busy: null, timer: null, state: '', cfails: 0, pfails: 0, restarts: 0, drops: 0, ls: [], langs: [], waits: 0, gone: null,
@@ -10098,19 +10125,25 @@ function startLive(diag, loaderHost) {
     const d = p.f.duration;
     if (!x.waits) diag('live-probe', { badge: p.f.badge, ready: p.f.ready, dur: d !== d ? 'nan' : (d === Infinity ? 'inf' : (d > 1e6 ? 'big' : 'finite')), videos: doc.querySelectorAll('video').length, ad: p.f.ad, gvd: p.f.gvd });
     if (site.hold(x.id)) return adWait(x);
-    if (yt && p.video && !p.f.ready && !p.f.ended) return later(x);
+    if ((yt || p.f.vodPage) && p.video && !p.f.ready && !p.f.ended) return later(x);
     if (!p.live) {
-      // 不是直播：YouTube 上符合一般影片條件 → 一般影片模式（整個 run 不變）；其他照舊提示
-      if (!(yt && p.vod)) return off('not-live', yt ? 'vodNoPlayer' : 'liveNotLive');
+      // 不是直播：符合一般影片條件（YouTube 一般影片、Twitch 錄影／精華片段）→ 一般影片模式（整個 run 不變）；其他照舊提示
+      if (!p.vod) return off('not-live', site.noKey());
       x.mode = 'vod';
     }
     const AC = win.AudioContext || win.webkitAudioContext;
     const v = x.video = p.video;
+    // 精華片段的跨來源 MP4：第一次 SecurityError → 切成匿名跨來源重載一次再試（包 4）；重試仍丟錯 → 先把播放器還原再提示
+    let stream = null;
+    try { stream = v.captureStream ? v.captureStream() : v.mozCaptureStream(); } catch (e) {
+      if (corsCan(p, v, e)) return corsSwitch(x, v);
+      corsUndo(x, 'restore');
+      return off('no-audio', 'liveNoAudio');
+    }
     try {
-      const stream = v.captureStream ? v.captureStream() : v.mozCaptureStream();
       const audio = stream.getAudioTracks();
       x.tracks = stream.getTracks ? stream.getTracks() : audio;
-      if (yt && !audio.length && x.waits < 20) { for (const tr of x.tracks) tr.stop(); x.tracks = null; return later(x); }   // 還沒有音軌：再等
+      if ((yt || x.mode === 'vod') && !audio.length && x.waits < 20) { for (const tr of x.tracks) tr.stop(); x.tracks = null; return later(x); }   // 還沒有音軌：再等
       for (const tr of x.tracks) if (tr.kind === 'video') tr.stop();   // 只要聲音
       audio[0].addEventListener('ended', g(() => { if (run === x) rebind(x); }, 'live-track'));
       const ctx = x.ctx = new AC();
@@ -10122,8 +10155,10 @@ function startLive(diag, loaderHost) {
       if (ctx.state === 'suspended') ctx.resume().catch(() => {});
       x.chunker = createLiveChunker(ctx.sampleRate);
     } catch (_) {
+      corsUndo(x, 'restore');
       return off('no-audio', 'liveNoAudio');
     }
+    x.corsBack = null;   // 擷取成功：匿名跨來源保留（關掉再開也不改回）
     x.proc.onaudioprocess = g((e) => onAudio(x, e), 'live-audio');
     if (x.mode === 'vod') {
       // 一般影片：播放操作只收尾／換段、不關會話（見 vodEvent）；回到前景時重畫一次
@@ -10135,15 +10170,90 @@ function startLive(diag, loaderHost) {
       const onPause = g(() => { if (run === x) pause(x); }, 'live-pause');
       for (const type of ['pause', 'emptied', 'ended']) { v.addEventListener(type, onPause); x.ls.push([v, type, onPause]); }
     }
-    if (yt) { const fn = g(() => checkId(x), 'live-meta'); v.addEventListener('loadedmetadata', fn); x.ls.push([v, 'loadedmetadata', fn]); }
+    if (yt || x.mode === 'vod') { const fn = g(() => checkId(x), 'live-meta'); v.addEventListener('loadedmetadata', fn); x.ls.push([v, 'loadedmetadata', fn]); }
     mount(v);
     toast('liveLoading');
     return begin(x);
   }
 
-  // 媒體還沒就緒（YouTube，修訂 4）：每 0.5 秒再看一次，最多 10 秒
+  // ---- Twitch 精華片段的跨來源音訊（plans/yakuru-twitch-vod.md 包 4；Codex 審計畫兩條）----
+  // 片段是 CDN 上的 MP4（跨來源，伺服器有給 CORS）：直接 captureStream 丟 SecurityError。使用者按下開啟時才做一次「切成匿名跨來源」：
+  // 記下時間、暫停與否、倍速 → crossOrigin='anonymous'、重設同一個 src → loadedmetadata 後還原、原本在播就 play() → 再擷取一次。
+  // 每個元素的同一個來源只試一次；直播頁與 MSE（blob:）不走這條。重載會有不到 1 秒的停頓（只在使用者主動開字幕時發生）
+  const corsTried = new WeakMap();   // video → 試過的來源
+  const srcOf = (v) => String(v.currentSrc || v.src || '');
+  function corsCan(p, v, e) {
+    const s = srcOf(v);
+    return !yt && p.f.vodPage === true && !!e && e.name === 'SecurityError' && /^https:/i.test(s) && !v.crossOrigin && corsTried.get(v) !== s;
+  }
+  const playOn = (v) => { try { const r = v.play(); if (r && typeof r.catch === 'function') r.catch(() => {}); } catch (_) { /* 忽略 */ } };
+  function corsSwitch(x, v) {
+    const from = srcOf(v);
+    corsTried.set(v, from);
+    const st = { t: finiteOr(v.currentTime, 0), paused: v.paused === true, rate: finiteOr(v.playbackRate, 1) };
+    const ls = [];
+    let timer = null;
+    // 只清掉自己的監聽與計時器（off() 也呼叫這個：等待中關掉字幕）
+    const done = () => {
+      clearTimeout(timer);
+      timer = null;
+      for (const [type, fn] of ls) v.removeEventListener(type, fn);
+      ls.length = 0;
+      if (x.cors === done) x.cors = null;
+    };
+    // 身分：會話還是這一次、網址還是這個片段、播放器的來源還是剛設的那個。不符 → 不碰播放器（那時已是別的片段）、不還原、不重試；
+    // 會話換了（run 不是 x）連 off 都不叫（不能把新的會話關掉），會話還是自己的就自己收掉（nav）
+    const mine = () => run === x && site.id(true) === x.id && srcOf(v) === from;
+    const stale = () => {
+      done();
+      diag('live-cors', { step: 'stale' });
+      if (run === x) off('nav');
+    };
+    // 還原播放器：拿掉 crossOrigin、src 設回、時間（metadata 還沒載入時設 currentTime＝開始位置）、倍速、原本在播就播
+    const back = () => {
+      x.corsBack = null;
+      if (!mine()) return false;
+      const safe = (f) => { try { f(); } catch (_) { /* 忽略 */ } };
+      safe(() => v.removeAttribute('crossorigin'));
+      safe(() => { v.src = from; });
+      safe(() => { v.currentTime = st.t; });
+      safe(() => { v.playbackRate = st.rate; });
+      if (!st.paused) playOn(v);
+      return true;
+    };
+    const fail = (why) => g(() => {
+      if (!mine()) return stale();
+      done();
+      back();
+      diag('live-cors', { step: why });
+      return off('no-audio', 'liveNoAudio');
+    }, 'live-cors');
+    const meta = g(() => {
+      if (!mine()) return stale();
+      done();
+      try { v.currentTime = st.t; } catch (_) { /* 忽略 */ }
+      try { v.playbackRate = st.rate; } catch (_) { /* 忽略 */ }
+      if (!st.paused) playOn(v);
+      x.corsBack = back;   // 重試仍失敗時還原
+      diag('live-cors', { step: 'reloaded' });
+      return capture(x);
+    }, 'live-cors');
+    for (const [type, fn] of [['loadedmetadata', meta], ['error', fail('error')]]) { v.addEventListener(type, fn); ls.push([type, fn]); }
+    x.cors = done;
+    timer = setTimeout(fail('timeout'), 10000);
+    diag('live-cors', { step: 'switch' });
+    v.crossOrigin = 'anonymous';
+    v.src = from;
+    return undefined;
+  }
+  // 切換後重試失敗（擷取仍丟錯、等不到就緒）：播放器還原（身分不符就不碰），診斷記一次
+  function corsUndo(x, why) {
+    if (x.corsBack && x.corsBack()) diag('live-cors', { step: why });
+  }
+
+  // 媒體還沒就緒（YouTube、Twitch 錄影／精華片段，修訂 4）：每 0.5 秒再看一次，最多 10 秒
   function later(x) {
-    if (++x.waits > 20) return off('not-ready', 'liveNoAudio');
+    if (++x.waits > 20) { corsUndo(x, 'restore'); return off('not-ready', 'liveNoAudio'); }
     x.timer = setTimeout(g(() => { x.timer = null; if (run !== x) return; if (site.id(true) !== x.id) off('nav'); else capture(x); }, 'live-wait'), 500);
     return undefined;
   }
@@ -10193,7 +10303,7 @@ function startLive(diag, loaderHost) {
     });
   }
 
-  // ---- YouTube 一般影片（plans/imt-lite-vod-speech.md）----
+  // ---- 一般影片（YouTube、Twitch 錄影／精華片段；plans/imt-lite-vod-speech.md、plans/yakuru-twitch-vod.md）----
   // 新會話：伺服器支不支援（回應的 mode）；這個會話的塊紀錄、等結果的塊、切斷指令從頭來（seq 從 0 起算）；字幕庫換片或換目標語言才換新的
   function vodBegin(x, j) {
     x.vodOk = j.mode === 'vod';
@@ -10233,6 +10343,8 @@ function startLive(diag, loaderHost) {
 
   // 一般影片的音訊回呼：連續性檢查（擷取中這次的開頭和上次的結尾差超過一個回呼＝跳轉）→ 能送就送（開新段）、不能就收尾並決定畫面
   function onAudioVod(x, e) {
+    // Twitch 換片（實測：網址先變、<video> 沿用）沒有換頁事件：第一個音訊回呼就收掉，不把新片的聲音當舊片送
+    if (!yt && site.id(true) !== x.id) { off('nav'); return; }
     const v = x.video;
     const data = e.inputBuffer.getChannelData(0);
     const rate = finiteOr(v.playbackRate, 1) > 0 ? finiteOr(v.playbackRate, 1) : 1;
@@ -10525,7 +10637,7 @@ function startLive(diag, loaderHost) {
     setState(x, v.state, v.errorCode, v.noInstance === true);
     if (run !== x) return;
     const p = site.probe();
-    if (yt && site.id(true) !== x.id) off('nav');   // YouTube 渲染前再比一次影片 ID（修訂 2）
+    if ((yt || x.mode === 'vod') && site.id(true) !== x.id) off('nav');   // YouTube、一般影片渲染前再比一次影片 ID（修訂 2）
     else if (p.video !== x.video || !x.video.isConnected) rebind(x);
     else if (x.mode !== 'vod' && !site.still(p, x)) off('ended', 'liveNotLive');   // 一般影片沒有「直播結束」：結束由事件處理
     else render(x);
@@ -10644,6 +10756,7 @@ function startLive(diag, loaderHost) {
       const b = x.busy;
       x.busy = null;
       for (const [tg, type, fn] of x.ls) tg.removeEventListener(type, fn);
+      if (x.cors) x.cors();   // 精華片段切換中：清掉等載入的監聽與逾時（不碰播放器）
       if (x.proc) x.proc.onaudioprocess = null;
       // 每一步各自收例外：一步失敗不影響其他步
       const safe = (f) => { try { f(); } catch (_) { /* 忽略 */ } };
@@ -10656,8 +10769,9 @@ function startLive(diag, loaderHost) {
     }
     note = key || '';
     const v = key && ((x && x.video) || site.probe().video);
-    if (yt && key && !x) diag('live-note', { key, player: !!v });   // YouTube 上按了卻沒開：一定留紀錄、一定有提示
-    if (!v && !(yt && key)) return unmount();
+    const loud = yt || site.vodPage();   // YouTube、Twitch 錄影／精華片段頁：按了卻沒開一定留紀錄、一定有提示（沒有播放器也顯示）
+    if (loud && key && !x) diag('live-note', { key, player: !!v });
+    if (!v && !(loud && key)) return unmount();
     mount(v || null);
     if (!(x && x.keep)) { stackEl.textContent = ''; stackEl.className = 'stack'; }
     toast(key);
@@ -10728,14 +10842,15 @@ function startLive(diag, loaderHost) {
   // 單頁應用換頁（控制器在整個網域都在，從首頁點進直播也能開）；暫停／廣告暫停中離開那支影片 → 取消待恢復、關掉開關
   if (yt) doc.addEventListener(YT_NAV_EVENT, g(() => { if (run) checkId(run); else if (on && held && site.id(true) !== held) off('nav'); }, 'live-nav'));
   diag('live-init', { shortcut: view.shortcut, known: view.known });
-  // 名稱（D3 a）：YouTube 的選單「直播／影片語音字幕」；面板那一列照模式（開著照目前的 run，還沒開照播放器判斷）。Twitch 照舊「直播字幕」
+  // 名稱（D3 a；plans/yakuru-twitch-vod.md D1 a）：選單在 YouTube 與 Twitch 都是「直播／影片語音字幕」；面板那一列照模式
+  // （開著照目前的 run，還沒開照播放器判斷）。Twitch 的列：一般影片會話或錄影／精華片段頁＝「影片語音字幕」，其他「直播字幕」
   const rowKey = () => {
-    if (!yt) return 'liveTitle';
+    if (!yt) return (run && run.mode === 'vod') || site.vodPage() ? 'vodTitle' : 'liveTitle';
     if (run) return run.mode === 'vod' ? 'vodTitle' : 'liveTitle';
     try { const p = site.probe(); return !p.live && p.vod ? 'vodTitle' : 'liveTitle'; } catch (_) { return 'liveTitle'; }
   };
   return { available: () => { try { return site.can(); } catch (_) { return false; } }, isOn: () => on || !!run, note: () => note, toggle: g(toggle, 'live-toggle'),
-    menuKey: () => (yt ? 'liveMenuYt' : 'liveTitle'), rowKey };
+    menuKey: () => 'liveMenuYt', rowKey };
 }
 
 // ===========================================================================

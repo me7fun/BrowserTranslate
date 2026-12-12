@@ -3444,9 +3444,9 @@ test('直播字幕：字典三語都有新鍵；設定頁看得到的 live.* 每
 
 test('直播字幕：分頁開頭寫明隱私（語音只在本機轉文字、不錄音不存檔、文字交給 Claude、只支援 Twitch 與 YouTube（直播與一般影片）、要手動開啟）；快捷鍵與用法說明也寫兩個網站；Python 路徑只能手動改 config.json；模型說明不再寫即時語音還沒上線', () => {
   const want = {
-    'zh-TW': [/只在這台電腦/, /不錄音、不存檔/, /Claude/, /只支援 Twitch 與 YouTube（直播與一般影片）/, /手動開啟/],
-    en: [/only on this computer/, /not recorded or saved/, /Claude/, /Only Twitch and YouTube \(live streams and regular videos\)/, /turn it on yourself/],
-    ja: [/このパソコンの中だけ/, /録音も保存もしません/, /Claude/, /Twitch と YouTube（配信と通常の動画）だけ/, /手動でオン/],
+    'zh-TW': [/只在這台電腦/, /不錄音、不存檔/, /Claude/, /只支援 Twitch 與 YouTube（直播、Twitch 的錄影與精華片段、YouTube 一般影片）/, /手動開啟/],
+    en: [/only on this computer/, /not recorded or saved/, /Claude/, /Only Twitch and YouTube \(live streams, Twitch past broadcasts and clips, and regular YouTube videos\)/, /turn it on yourself/],
+    ja: [/このパソコンの中だけ/, /録音も保存もしません/, /Claude/, /Twitch と YouTube（配信、Twitch のアーカイブとクリップ、YouTube の通常の動画）だけ/, /手動でオン/],
   };
   for (const lang of LANGS) {
     const d = I18N[lang];
@@ -6283,6 +6283,27 @@ test('小修：直播字幕分頁開頭也寫到 YouTube 一般影片（三語�
   for (const lang of LANGS) {
     assert.match(I18N[lang]['live.desc'], want[lang], `${lang} live.desc 寫到一般影片`);
     assert.doesNotMatch(I18N[lang]['live.desc'], stale[lang], `${lang} 不再寫只支援直播頁`);
+  }
+});
+
+test('Twitch 錄影與精華片段（plans/yakuru-twitch-vod.md 包 6）：直播字幕分頁的開頭、快捷鍵、用法說明三語都寫到錄影與精華片段；用法說明寫明片段開啟時會短暫重新載入、錄影的廣告偵測不到；腳本更新提示改成「直播或影片頁」', () => {
+  const want = {
+    'zh-TW': { vod: /錄影/, clip: /精華片段/, reload: /重新載入一次/, ad: /廣告偵測不到/, gate: /Twitch 或 YouTube 的直播或影片頁/ },
+    en: { vod: /past broadcasts?/, clip: /clips?\b/, reload: /reloads briefly once/, ad: /ads in Twitch past broadcasts can't be detected/, gate: /Twitch or YouTube live or video page/ },
+    ja: { vod: /アーカイブ/, clip: /クリップ/, reload: /一度だけ短く再読み込み/, ad: /広告は検出できない/, gate: /Twitch または YouTube の配信または動画のページ/ },
+  };
+  const stale = { 'zh-TW': /回到 Twitch 或 YouTube 的直播頁/, en: /go back to the Twitch or YouTube live page/, ja: /Twitch または YouTube の配信ページを再読み込み/ };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    const w = want[lang];
+    for (const k of ['live.desc', 'live.shortcutDesc', 'live.howDesc']) {
+      assert.match(d[k], w.vod, `${lang} ${k} 錄影`);
+      assert.match(d[k], w.clip, `${lang} ${k} 精華片段`);
+    }
+    assert.match(d['live.howDesc'], w.reload, `${lang} 片段會重新載入`);
+    assert.match(d['live.howDesc'], w.ad, `${lang} 錄影的廣告偵測不到`);
+    assert.match(d['us.liveGateAuto'], w.gate, `${lang} us.liveGateAuto`);
+    assert.doesNotMatch(d['us.liveGateAuto'], stale[lang], `${lang} 不再只寫直播頁`);
   }
 });
 
