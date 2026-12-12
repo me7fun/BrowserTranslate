@@ -28,6 +28,9 @@
 //   講者改用另一種語言、但句句都短於 2 秒時不能一直丟：連續 3 段短段都是同一種外語（中間沒有任何沒被丟的段，也沒有空結果）→ 從第 3 段起
 //   當成真的換語言——不丟、算進主要語言的統計（記 event=offlang-switch），視窗裡原本的語言不足 4 段後就不再過濾。
 //   雜音段的語言通常每段不同、又夾在主要語言的句子之間，湊不到連續 3 段；代價是純音樂連出 3 段同語言的幻聽時第 3 段會出字幕。
+//   暫定字幕也套同一個判斷（offLangInterim）：會被丟的短外語暫定不顯示、不送暫定翻譯，只記 event=interim-offlang（不含文字）；
+//   但只判斷、不計入統計（同一句的暫定會來很多次，主要語言與連續外語的計數只由定稿決定）。「再一段就算換語言」的那種暫定照顯示；
+//   語言固定中（暫定帶提示強制解碼）、Haas 的暫定不過濾。
 // - 辨識引擎（plans/imt-lite-live-haas.md）：live.asrEngine＝whisper（預設）｜haas（使用者自己執行的 speech.cpp，只有日文）。
 //   由 live-whisper.js 依設定啟動同一個 worker；這裡只看每筆結果是哪個引擎產生的（結果帶 engine:'haas'，沒有＝Whisper）。
 //   - Haas 不做語言辨識（結果一律 ja、機率 1）：它的結果直接略過上面三項語言機制——不算進語言固定、不算進「主要語言」的統計、
@@ -58,6 +61,9 @@
 //   （最後一次不是 GOOGLE_* 就用 GOOGLE_UNAVAILABLE：腳本遇到 TIMEOUT 會自動重開），不改用 Claude 或 PLaMo。
 //   會話作廢時中止在途的批（s.googleAbort；排隊等 Google 名額的也不送）並清掉間隔計時。暫定字幕只出原文（同 Claude）。
 //   log：event=sentence engine=google result=… googleMs=… batch=<句數> googleReqs=<送主端點＋免費端點的塊數>，不含文字。
+// - 每一句的實際引擎（plans/yakuru-engine-hint.md H1）：真的翻出來的項目（不是略過、不是失敗、不是退回原文）在內部記下這句實際用的引擎
+//   （Claude＝live-claude.js 翻這句時真正用的模型 opus｜sonnet｜haiku；快速模式＝plamo；Google＝google）。/poll 只在
+//   server.js 說這個請求的腳本認得（poll 的 opts.engine）時才把 engine 放進項目；其他請求的項目和以前逐字相同。
 // - Whisper 的釋放（修訂 2、4）：以「目前使用它的會話」計數；沒有會話在用時倒數 live.releaseAfterSec 秒（預設 300，0＝立即）後停掉，
 //   倒數期間有會話又用到就取消（廣告、換台馬上重開不必重載）。設定頁可「立即釋放」（releaseWhisperNow：沒有會話在用才停、清掉倒數；
 //   狀態見 whisperStatus，經 /api/status 的 whisper 欄位給設定頁）。
@@ -262,6 +268,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
   let sweepTimer = null;
   let closing = false;
   const stats = { sessions: 0, sentences: 0, dropped: 0 };
+  const engines = new WeakMap();   // 結果項目 → 這句實際用的引擎（見檔頭；不放在項目本身，/poll 的預設輸出才不會多一個鍵）
 
   const info = (msg) => log.info(`[yakuru] ${ts()} 直播字幕 task=live ${msg}`);
 
@@ -371,9 +378,11 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
 
   // meta（選填）：這句的語段資訊 { utt（會話內編號，0＝不知道）, firstSentAt, lastSentAt, waitedMs }。
   // 只有 s.metrics（啟用暫定或開發用 metrics）的會話才寫進項目；同一句或更舊的暫定在同一拍清掉（同一次 /poll 一起看到）
-  function pushItem(s, item, meta = null) {
+  // engine（選填）：這句實際用的引擎（見檔頭；只有真的翻出來的句子才給），/poll 依請求決定帶不帶
+  function pushItem(s, item, meta = null, engine = null) {
     s.cursor += 1;
     const it = { id: s.cursor, src: '', dst: '', lang: null, skipped: false, error: null, ...item };
+    if (typeof engine === 'string' && engine) engines.set(it, engine);
     if (meta && s.metrics) {
       if (meta.utt) it.uttId = meta.utt;
       for (const k of ['firstSentAt', 'lastSentAt', 'waitedMs']) if (Number.isFinite(meta[k])) it[k] = meta[k];
@@ -556,6 +565,10 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     const text = String(r.text || '').trim();
     const cur = s.interim;
     if (!text || (cur && (cur.utt > utt || (cur.utt === utt && cur.src === text)))) return;   // 空白、比畫面上那句舊、文字沒變
+    if (offLangInterim(s, r)) {                          // 短的外語暫定（見檔頭）：不顯示；畫面上原本的暫定不動
+      info(`event=interim-offlang lang=${r.language} main=${mainLang(s)} audioMs=${r.audioMs}`);
+      return;
+    }
     cancelInterimTranslation(s);
     const it = {
       utt, src: text, dst: cur && cur.utt === utt ? cur.dst : '', lang: r.language || null,
@@ -671,7 +684,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       s.offRun = null;
       return false;
     }
-    const main = s.longLangs.find((x) => s.longLangs.filter((y) => y === x).length >= OFFLANG_MIN_SAME);
+    const main = mainLang(s);
     if (!main || r.language === main || r.hint || s.languages.includes(r.language)) { s.offRun = null; return false; }
     const run = s.offRun && s.offRun.lang === r.language ? s.offRun.n + 1 : 1;
     s.offRun = { lang: r.language, n: run };
@@ -682,6 +695,22 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       return false;
     }
     info(`event=drop-offlang lang=${r.language} main=${main} audioMs=${r.audioMs}`);
+    return true;
+  }
+
+  // 主要語言（見檔頭）：最近幾段夠長的段落裡同一語言佔 OFFLANG_MIN_SAME 段以上；沒有回 undefined
+  function mainLang(s) {
+    return s.longLangs.find((x) => s.longLangs.filter((y) => y === x).length >= OFFLANG_MIN_SAME);
+  }
+
+  // 暫定的短外語段（見檔頭）：回 true＝這則暫定不顯示。條件和 offLang 相同，但不改 s.longLangs、s.offRun（只判斷）。
+  // 暫定事件不帶 hint：語言固定中（之後的音訊帶提示強制解碼）一律不擋；Haas 的暫定不過濾。
+  function offLangInterim(s, r) {
+    if (!L.dropOffLang || !r.language || !Number.isFinite(r.audioMs) || r.audioMs >= OFFLANG_MAX_MS) return false;
+    if (r.engine === 'haas' || (L.languageLock && s.lang.locked)) return false;
+    const main = mainLang(s);
+    if (!main || r.language === main || s.languages.includes(r.language)) return false;
+    if (s.offRun && s.offRun.lang === r.language && s.offRun.n + 1 >= OFFLANG_RUN) return false; // 定稿那邊這段會算換語言、留下
     return true;
   }
 
@@ -765,7 +794,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
         info(`event=sentence result=ok skipped=${r.skip} audioMs=${job.audioMs} whisperMs=${job.whisperMs} claudeMs=${r.ms} totalMs=${Date.now() - job.at + job.whisperMs}`
           + ` inputTokens=${num(u.input_tokens)} cacheReadTokens=${num(u.cache_read_input_tokens)} cacheWriteTokens=${num(u.cache_creation_input_tokens)} outputTokens=${num(u.output_tokens)}`
           + ` ${langFields(job)}`);
-        pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, ...(r.skip && r.reason === 'target-lang' ? { reason: 'target-lang' } : {}), audioMs: job.audioMs, ...spanItem(s, job.span) }, job.meta || null);
+        pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, ...(r.skip && r.reason === 'target-lang' ? { reason: 'target-lang' } : {}), audioMs: job.audioMs, ...spanItem(s, job.span) }, job.meta || null,
+          !r.skip && typeof r.model === 'string' ? r.model : null);
       }
     } finally {
       s.pumping = false;
@@ -804,7 +834,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
         stats.sentences += 1;
         info(`event=sentence engine=plamo result=ok skipped=${r.skip} audioMs=${job.audioMs} whisperMs=${job.whisperMs} plamoMs=${r.ms} totalMs=${Date.now() - job.at + job.whisperMs}`
           + ` retried=${r.retried === true}${r.reused === true ? ' reused=1' : ''} glossaryHits=${r.glossaryHits || 0} ${langFields(job)}`);
-        pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, ...(r.skip && r.reason === 'target-lang' ? { reason: 'target-lang' } : {}), audioMs: job.audioMs, ...spanItem(s, job.span), ...benchItem(s, r.reused === true, r.ms) }, job.meta || null);
+        pushItem(s, { src: job.src, dst: r.dst, lang: job.lang, skipped: r.skip, ...(r.skip && r.reason === 'target-lang' ? { reason: 'target-lang' } : {}), audioMs: job.audioMs, ...spanItem(s, job.span), ...benchItem(s, r.reused === true, r.ms) }, job.meta || null,
+          r.skip ? null : 'plamo');
       }
     } finally {
       s.pumping = false;
@@ -866,7 +897,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
           const result = ok ? (got[i] !== null ? 'ok' : 'GOOGLE_EMPTY') : code || 'GOOGLE_EMPTY';
           if (ok && got[i] !== null) { s.sentences += 1; stats.sentences += 1; }
           info(`event=sentence engine=google result=${result} skipped=false audioMs=${job.audioMs} whisperMs=${job.whisperMs} ${tail} totalMs=${Date.now() - job.at + job.whisperMs} ${langFields(job)}`);
-          pushItem(s, { src: job.src, dst, lang: job.lang, skipped: false, audioMs: job.audioMs, ...spanItem(s, job.span) }, job.meta || null);
+          pushItem(s, { src: job.src, dst, lang: job.lang, skipped: false, audioMs: job.audioMs, ...spanItem(s, job.span) }, job.meta || null,
+            ok && got[i] !== null ? 'google' : null);
         }
         if (ok) { s.googleFails = 0; continue; }
         s.googleFails += 1;
@@ -988,7 +1020,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
   //   暫定字幕啟用的會話另帶 interimRev（每次都帶）與 interim（{ uttId, src, dst, lang, audioMs, whisperMs, firstSentAt?, lastSentAt? }｜null），
   //   items 另帶 uttId、firstSentAt、lastSentAt、waitedMs（有才帶）。長輪詢在 interimRev 比請求的新時也提早返回
   //   一般影片的會話另收 flushSeg（寫出切斷指令才回 flushed）、回 settled（worker 回報過才帶），items 帶 span（見檔頭）
-  async function poll(body, signal) {
+  async function poll(body, signal, opts = {}) {
     if (closing) throw httpError('SHUTTING_DOWN');
     const { sessionId, after, waitMs, interimRev, flushSeg } = validatePollBody(body, L.maxPollWaitMs);
     requireEnabled(sessionId);
@@ -1020,7 +1052,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     if (closing) throw httpError('SHUTTING_DOWN');
     if (!s.valid) return lookup(sessionId); // 等待期間被作廢：照作廢原因回 404／409
     s.lastSeen = Date.now();
-    const items = s.items.filter((it) => it.id > after).map((it) => ({ ...it }));
+    const items = s.items.filter((it) => it.id > after).map((it) => (opts.engine === true && engines.has(it) ? { ...it, engine: engines.get(it) } : { ...it }));
     const out = { ...publicState(s), cursor: s.cursor, droppedMs: s.droppedMs, items };
     if (s.interimEnabled) { out.interimRev = s.interimRev; out.interim = s.interim ? interimView(s.interim, s) : null; }
     if (s.mode === 'vod') {

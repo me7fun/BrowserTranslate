@@ -2328,7 +2328,7 @@ test('0.13.0 快速模式：PLAMO_* 錯誤碼＝停止並提示改回 Claude（�
   }
   assert.deepEqual(us.liveStatusOf('error', 'PLAMO_SOMETHING_NEW'), { key: 'liveRetry', fatal: false });
   for (const lang of ['zh-TW', 'en', 'ja']) assert.match(us.MESSAGES[lang].livePlamo, /Claude/, lang);
-  assert.equal(us.VERSION, '0.15.62');
+  assert.equal(us.VERSION, '0.15.63');
 });
 test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止並顯示專屬提示（三語都寫明 speech serve 與改回 Whisper）；/start 就回錯誤、中途才出錯都一樣停止、送 /stop、不再送音訊', async () => {
   assert.deepEqual(us.liveStatusOf('error', 'HAAS_UNAVAILABLE'), { key: 'liveHaas', fatal: true });
@@ -5057,4 +5057,167 @@ test('0.15.61 Claude Code 無法使用：會話開始回 fallback:plamo → 就�
     assert.deepEqual(last(e, STOP).body, { sessionId: SID }, code);
     assert.equal(toastText(e), us.MESSAGES.en[k], code);
   }
+});
+
+// ---- 字幕開始時提示用哪個引擎（plans/yakuru-engine-hint.md）：直播字幕層左上角的新標籤 ----
+const engHint = (env) => { const e = find(shadow(env), 'status')[0]; return e && e.classList.contains('on') ? e.textContent : ''; };
+const engItem = (id, extra = {}) => ({ id, src: `src${id}`, dst: `譯${id}`, lang: 'ja', skipped: false, error: null, audioMs: 500, ...extra });
+async function pollWith(env, cursor, items, state = 'ready') {
+  env.clock.runTimers(400);
+  reply(last(env, POLL), 200, pollReply(state, cursor, items));
+  await settle(env);
+}
+
+test('0.15.63 引擎提示（直播）：載入中左上角沒東西（上方正中照舊「載入中」）；ready 之後也還沒有（H2）；第一句有譯文的字幕上畫面才出現「Live captions: Google Translate」、上方正中照舊空；5 秒後收起', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await turnOn(env, { state: 'loading' });
+  assert.equal(toastText(env), us.MESSAGES.en.liveLoading);
+  assert.equal(engHint(env), '');
+  reply(last(env, POLL), 200, pollReply('ready'));
+  await settle(env);
+  assert.equal(engHint(env), '', 'ready 還不算');
+  // ready 之後很久才來第一句：中間的取件都沒有句子
+  for (let i = 0; i < 5; i++) await pollWith(env, 0, []);
+  env.clock.runTimers(5000);
+  await settle(env);
+  await pollWith(env, 1, [engItem(1, { engine: 'google' })]);
+  assert.equal(engHint(env), 'Live captions: Google Translate');
+  assert.equal(toastText(env), '');
+  assert.deepEqual(cues(env).pop().map((l) => l.text), ['src1', '譯1']);
+  assert.deepEqual(env.by('live-engine-hint'), [{ engine: 'google', mode: 'live' }]);
+  env.clock.runTimers(5000);
+  await settle(env);
+  assert.equal(engHint(env), '');
+  await pollWith(env, 2, [engItem(2, { engine: 'google' })]);
+  assert.equal(engHint(env), '', '同一次開啟只提示一次');
+  assert.equal(env.by('live-engine-hint').length, 1);
+});
+
+test('0.15.63 引擎提示（直播，H2）：略過的句子（語氣詞、已是目標語言）、失敗的句子、退回原文（沒標引擎）都不觸發；之後第一句真的有譯文的才觸發，用那一句的引擎', async () => {
+  const env = makeEnv({ gmStore: paired({ uiLang: 'zh-TW' }) });
+  await turnOn(env, { settings: SETTINGS({}, { uiLang: 'zh-TW' }) });
+  await pollWith(env, 4, [
+    engItem(1, { skipped: true, dst: '', reason: 'noise' }),
+    engItem(2, { skipped: true, dst: '', reason: 'target-lang', src: '你好' }),
+    engItem(3, { error: 'LIVE_DROPPED', dst: '' }),
+    engItem(4, { dst: 'src4' }),
+  ]);
+  assert.equal(engHint(env), '');
+  await pollWith(env, 5, [engItem(5, { engine: 'haiku' })]);
+  assert.equal(engHint(env), '直播字幕：Claude（Haiku）');
+});
+
+test('0.15.63 引擎提示（一般影片）：mode:vod → 「影片語音字幕：…」（ja：動画の音声字幕：…）', async () => {
+  const env = vodEnv();
+  env.gmStore.uiLang = 'ja';
+  await vodOn(env, { settings: SETTINGS({}, { uiLang: 'ja' }) });
+  await vodChunk(env);
+  await vodPoll(env, pollV(0));
+  await vodChunk(env);
+  await vodPoll(env, pollV(1, [{ ...ytItem, span: spanOf(0, 1), engine: 'plamo' }], { settled: { seq: 2, ms: 0 } }));
+  assert.equal(engHint(env), '動画の音声字幕：ローカルモデル（PLaMo）');
+  assert.deepEqual(env.by('live-engine-hint'), [{ engine: 'plamo', mode: 'vod' }]);
+});
+
+test('0.15.63 引擎提示（一般影片，Codex 審 diff）：關掉字幕、拖回已翻過的範圍再開 → 字幕庫的句子照時間畫出來時提示一次，引擎是那一句當時用的；同一次開啟不再提示；再關掉立刻收起', async () => {
+  const env = vodEnv();
+  await vodOn(env);
+  await vodChunk(env);
+  await vodPoll(env, pollV(0));
+  await vodChunk(env);
+  await vodPoll(env, pollV(1, [{ ...ytItem, span: spanOf(0, 1), engine: 'plamo' }], { settled: { seq: 2, ms: 0 } }));
+  const first = engHint(env);
+  assert.match(first, /PLaMo/);
+  env.clock.runTimers(us.ENGINE_HINT_MS);
+  await settle(env);
+  assert.equal(engHint(env), '');
+  key(env);   // 使用者關掉
+  await settle(env);
+  env.yt.video.currentTime = 30.2;   // 拖回已翻過的範圍
+  await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
+  vfeed(env, 1);
+  assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]], '字幕庫的句子照時間畫出來');
+  assert.equal(engHint(env), first, '再開這一次提示一次，引擎是那一句當時用的（PLaMo）');
+  assert.deepEqual(env.by('live-engine-hint'), [{ engine: 'plamo', mode: 'vod' }, { engine: 'plamo', mode: 'vod' }]);
+  vfeed(env, 3);
+  env.clock.runTimers(us.ENGINE_HINT_MS);
+  await settle(env);
+  vfeed(env, 2);
+  assert.equal(engHint(env), '', '到期收起、同一次開啟不再提示');
+  assert.equal(env.by('live-engine-hint').length, 2);
+  key(env);
+  await settle(env);
+  env.yt.video.currentTime = 30.2;
+  await vodOn(env, { start: VOD_START({ sessionId: SID }) });
+  vfeed(env, 1);
+  assert.equal(engHint(env), first);
+  key(env);
+  assert.equal(engHint(env), '', '關掉立刻收起');
+});
+
+test('0.15.63 引擎提示（直播）：暫停後恢復播放（自動重開）不再提示；使用者關掉再開 → 再提示一次', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await turnOn(env);
+  await pollWith(env, 1, [engItem(1, { engine: 'google' })]);
+  assert.equal(engHint(env), 'Live captions: Google Translate');
+  env.tw.video.fire('pause');
+  assert.equal(engHint(env), '', '暫停（停止的一條路）：立刻收起');
+  play(env, env.tw.video);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  reply(last(env, START), 200, { sessionId: SID2, state: 'ready', errorCode: null });
+  await settle(env);
+  await pollWith(env, 1, [engItem(1, { engine: 'google' })]);
+  assert.equal(engHint(env), '', '自動重開不再提示');
+  assert.equal(env.by('live-engine-hint').length, 1);
+  key(env);   // 使用者關掉
+  await settle(env);
+  await turnOn(env);
+  await pollWith(env, 1, [engItem(1, { engine: 'sonnet' })]);
+  assert.equal(engHint(env), 'Live captions: Claude (Sonnet)');
+  assert.equal(env.by('live-engine-hint').length, 2);
+});
+
+test('0.15.63 引擎提示（直播）：開始回 fallback:plamo → 只有既有的備援提示，左上角沒有引擎提示（句子帶 engine:plamo 也一樣）；沒有 engine → 不提示', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  key(env);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  reply(last(env, START), 200, { sessionId: SID, state: 'ready', errorCode: null, whisperState: 'ready', device: 'cuda', fallback: 'plamo' });
+  await settle(env);
+  await pollWith(env, 1, [engItem(1, { engine: 'plamo' })]);
+  assert.equal(toastText(env), us.MESSAGES.en.fallbackPlamo);
+  assert.equal(engHint(env), '');
+  const old = makeEnv({ gmStore: paired() });
+  await turnOn(old);
+  await pollWith(old, 1, [engItem(1)]);
+  assert.deepEqual(cues(old).pop().map((l) => l.text), ['src1', '譯1']);
+  assert.equal(engHint(old), '', '舊伺服器（沒有 engine）');
+  assert.equal(old.by('live-engine-hint').length, 0);
+});
+
+test('0.15.63 引擎提示（直播，H3）：顯示中按停止 → 立刻消失、計時器取消；停止後馬上重開 → 新提示不會被舊計時器提前收掉；致命錯誤（留字幕層顯示原因）也立刻收起', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  await turnOn(env);
+  await pollWith(env, 1, [engItem(1, { engine: 'google' })]);
+  assert.equal(engHint(env), 'Live captions: Google Translate');
+  const hintTimers = () => [...env.clock.timers.values()].filter((t) => t.ms === us.ENGINE_HINT_MS).length;
+  assert.equal(hintTimers(), 1);
+  key(env);   // 停止
+  assert.equal(engHint(env), '');
+  assert.equal(hintTimers(), 0, '計時器取消');
+  await turnOn(env);   // 馬上重開
+  assert.equal(engHint(env), '');
+  await pollWith(env, 1, [engItem(1, { engine: 'haiku' })]);
+  assert.equal(engHint(env), 'Live captions: Claude (Haiku)');
+  assert.equal(hintTimers(), 1, '只有新提示的計時器');
+  env.clock.runTimers(400);
+  await settle(env);
+  assert.equal(engHint(env), 'Live captions: Claude (Haiku)', '5 秒到之前不收');
+  // 致命錯誤：字幕層留著顯示原因（6 秒），引擎提示立刻收起
+  reply(last(env, POLL), 200, pollReply('error', 1, [], 'CLAUDE_NOT_LOGGED_IN'));
+  await settle(env);
+  assert.equal(toastText(env), us.MESSAGES.en.claudeNotLoggedIn);
+  assert.equal(engHint(env), '');
+  assert.equal(hintTimers(), 0);
 });

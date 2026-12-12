@@ -354,10 +354,11 @@ function createLiveTranslator({
       p.skipStreak = 0;
     }
     armIdle();
-    return { dst: outcome.data.dst, skip: outcome.data.skip, reason: outcome.data.reason || null, ms, usage: outcome.usage };
+    // model：這一句真正用的模型（執行當下讀的 models.live；live.js 記在項目上，plans/yakuru-engine-hint.md H1）
+    return { dst: outcome.data.dst, skip: outcome.data.skip, reason: outcome.data.reason || null, ms, usage: outcome.usage, model };
   }
 
-  // 翻一句。成功 → { dst, skip, ms, usage }；失敗 → 丟 LiveClaudeError（code 見 ERROR_MESSAGES；err.ms 是耗時）。
+  // 翻一句。成功 → { dst, skip, ms, usage, model }；失敗 → 丟 LiveClaudeError（code 見 ERROR_MESSAGES；err.ms 是耗時）。
   // isValid（選填）：輪到這句、寫進 stdin 之前呼叫，回 false 就不寫、丟 CANCELLED。
   // srcLang（選填）：Whisper 偵測的原文語言（例如 'ja'）；和目標語言相同時，略過算預期內、不計入連續略過自救。
   function translate({ text, targetLang, isValid, srcLang }) {

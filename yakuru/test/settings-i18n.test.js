@@ -2761,6 +2761,7 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   new Function(...names, `${src}\nrenderOptions();`)(...names.map((k) => env[k]));
   const out = Object.fromEntries(tasks.map((k) => [k, modelDropdowns[k].got.map(optRow)]));
   Object.defineProperty(out, '_values', { value: Object.fromEntries(tasks.map((k) => [k, modelDropdowns[k].value])) });
+  Object.defineProperty(out, '_raw', { value: Object.fromEntries(tasks.map((k) => [k, modelDropdowns[k].got])) });
   Object.defineProperty(out, '_note', { value: nodes['m-plamo-note'].hidden });
   Object.defineProperty(out, '_googleNote', { value: nodes['m-google-note'].hidden });
   Object.defineProperty(out, '_googleNoteText', { value: nodes['m-google-note'].textContent });
@@ -6819,9 +6820,37 @@ test('小修：快取列表的「頁面：標題」單行、放不下用…收�
   assert.ok(rule, '找不到 .imt-ce-page 的樣式');
   for (const re of [/white-space:\s*nowrap/, /overflow:\s*hidden/, /text-overflow:\s*ellipsis/, /display:\s*inline-block/, /max-width:\s*100%/]) assert.match(rule[1], re, String(re));
   const row = extractFn('ceRow');
-  assert.match(row, /el\('span', 'imt-ce-page', t\('ce\.page'/);
+  assert.match(row, /el\('span', 'imt-ce-page', (?:'· ' \+ )?t\('ce\.page'/);
   assert.match(row, /setTitle\(page, e\.source\.pageTitle\)/, '完整標題放 title 屬性');
   assert.equal(run({ vars: ['CE_PAGE_MAX'] }, 'CE_PAGE_MAX'), 40, 'CE_PAGE_MAX 不變');
+});
+
+test('快取列表（plans/yakuru-backlog-batch1.md 步驟 3）：有頁面標題的列，分隔符「· 」在 .imt-ce-page 裡（跟著標題一起換行，上一行尾不留孤單的「·」）；沒有頁面標題的列不變', () => {
+  class N {
+    constructor(tag) { this.tagName = tag; this.children = []; this.attrs = {}; this.listeners = {}; this.className = ''; this.textContent = ''; this.dataset = {}; }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    removeAttribute(k) { delete this.attrs[k]; delete this.title; }
+    appendChild(c) { this.children.push(c); return c; }
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+  }
+  const zh = I18N['zh-TW'];
+  const env = {
+    document: { createElement: (tag) => new N(tag), createTextNode: (text) => ({ nodeType: 3, textContent: text }) },
+    t: (k, v) => (v ? zh[k].replace(/\{(\w+)\}/g, (m, n) => String(v[n])) : zh[k]),
+    ce: { editing: null }, ceModelLabel: (m) => m, formatTime: () => 'T',
+  };
+  const ceRow = run({ fns: ['el', 'setTitle', 'cePageText', 'ceRow'], vars: ['CE_PAGE_MAX'], env }, 'ceRow');
+  const metaOf = (e) => ceRow({ key: 'k', text: '譯', model: 'opus', targetLang: 'zh-TW', createdAt: 1, ...e }).children[0].children[0].children[2];
+  const shape = (meta) => meta.children.map((c) => (c.nodeType === 3 ? ['text', c.textContent] : [c.className, c.textContent, c.title || null]));
+  const title = '很長的頁面標題'.repeat(3);
+  assert.deepEqual(shape(metaOf({ source: { text: '原', pageTitle: title } })), [
+    ['text', 'opus · zh-TW · T'], ['text', ' '], ['imt-ce-page', `· 頁面：${title}`, title],
+  ]);
+  assert.deepEqual(shape(metaOf({ source: { text: '原', pageTitle: title }, editedAt: 2 })).slice(1), [
+    ['text', ' '], ['imt-ce-page', `· 頁面：${title}`, title], ['text', ' · '], ['is-edited', '已修改', null],
+  ], '「已修改」那段不動');
+  assert.deepEqual(shape(metaOf({ source: { text: '原' } })), [['text', 'opus · zh-TW · T']], '沒有頁面標題');
+  assert.deepEqual(shape(metaOf({ source: { text: '原' }, editedAt: 2 })), [['text', 'opus · zh-TW · T'], ['text', ' · '], ['is-edited', '已修改', null]]);
 });
 
 // ---------------------------------------------------------------------------
@@ -6897,6 +6926,42 @@ test('下拉選單：選項可帶 disabled——標 aria-disabled、點了／滑
   list.fire('keydown', { key: 'Enter' });
   assert.deepEqual(changes, ['c', 'a']);
   assert.match(HTML, /\.imt-dd-opt\[aria-disabled="true"\]\s*\{[^}]*opacity/, '不能選的選項看起來是灰的');
+});
+
+test('下拉選單：選項可帶 short（plans/yakuru-backlog-batch1.md 步驟 2）——按鈕顯示短名、title 是完整說明；選單列照舊完整說明；切到沒有 short 的選項就移除 title；沒有 short 的選項顯示不變；short 改了算選項有變', () => {
+  const { createDropdown } = ddHarness();
+  for (const lang of LANGS) {
+    const full = I18N[lang]['model.google'];
+    const short = I18N[lang]['model.google.short'];
+    assert.ok(typeof short === 'string' && short.trim() && short.length < full.length, `${lang} model.google.short`);
+    const dd = createDropdown({ labelId: 'lbl', onChange() {} });
+    dd.setOptions([{ value: 'opus', label: 'Opus' }, { value: 'google', label: full, short }]);
+    const [btn, list] = dd.el.children;
+    const shown = () => btn.children[0].textContent;
+    dd.setValue('opus');
+    assert.deepEqual([shown(), btn.getAttribute('title')], ['Opus', null], `${lang} 沒有 short：顯示不變、沒有 title`);
+    dd.setValue('google');
+    assert.deepEqual([shown(), btn.getAttribute('title')], [short, full], `${lang} 按鈕：短名＋完整說明的 title`);
+    assert.deepEqual(list.children.map((li) => li.textContent), ['Opus', full], `${lang} 選單列是完整說明`);
+    list.children[0].fire('click');
+    assert.deepEqual([dd.getValue(), shown(), btn.getAttribute('title')], ['opus', 'Opus', null], `${lang} 從 google 切走：title 移除`);
+  }
+  assert.deepEqual(LANGS.map((l) => I18N[l]['model.google.short']), ['Google 翻譯', 'Google Translate', 'Google 翻訳']);
+  // short 改了（例：切介面語言、label 相同）也算選項有變 → 按鈕跟著更新
+  const dd = createDropdown({ labelId: 'lbl', onChange() {} });
+  dd.setOptions([{ value: 'g', label: 'Same', short: 'S1' }]);
+  dd.setValue('g');
+  dd.setOptions([{ value: 'g', label: 'Same', short: 'S2' }]);
+  assert.equal(dd.el.children[0].children[0].textContent, 'S2');
+  // 模型分頁：Google 選項帶 short（model.google.short），其他選項不帶
+  const base = config.defaultConfig();
+  const out = modelOptionsFor({ allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: ['webpage'], googleTasks: ['webpage', 'live'] }, { settings: base });
+  for (const task of ['webpage', 'live']) {
+    const g = out._raw[task].find((o) => o.value === 'google');
+    assert.deepEqual([g.label, g.short], ['<model.google>', '<model.google.short>'], task);
+    for (const o of out._raw[task]) if (o.value !== 'google') assert.ok(!('short' in o), `${task} ${o.value} 不帶 short`);
+  }
+  assert.match(HTML, /\.imt-dd-value\s*\{[^}]*max-width:\s*240px/, '.imt-dd-value 寬度不變');
 });
 
 test('A128 元件判斷：compAvailable（裝好、手動放的、自訂路徑找得到＝可用；確定沒裝＝false；不知道＝null）與 gateMissing（各功能缺哪個元件；不知道就不擋）', () => {

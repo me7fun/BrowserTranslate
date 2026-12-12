@@ -76,17 +76,17 @@ test('介面字表：normalizeUiWord——非字串回空字串；lower:false �
   assert.equal(normalizeUiWord('ﾌｫﾛｰ中'), 'フォロー中');
 });
 
-test('介面字表：表結構——無原型、凍結、鍵都已正規化、值都是非空字串；筆數（英文 63＋日文 33、專有名稱 1＋6）', () => {
+test('介面字表：表結構——無原型、凍結、鍵都已正規化、值都是非空字串；筆數（英文 64＋日文 33、專有名稱 1＋6）', () => {
   assert.equal(Object.getPrototypeOf(UI_WORDS), null);
   assert.ok(Object.isFrozen(UI_WORDS));
   const keys = Object.keys(UI_WORDS);
-  assert.equal(keys.length, 96);
+  assert.equal(keys.length, 97);
   for (const k of keys) {
     assert.equal(normalizeUiWord(k), k, k);
     assert.equal(typeof UI_WORDS[k], 'string', k);
     assert.ok(UI_WORDS[k].trim() !== '', k);
   }
-  assert.equal(keys.filter((k) => /^[a-z ]+$/.test(k)).length, 63, '英文 63 筆');
+  assert.equal(keys.filter((k) => /^[a-z ]+$/.test(k)).length, 64, '英文 64 筆');
   assert.deepEqual([...UI_NAMES_EXACT], ['LINE']);
   assert.equal(UI_NAMES.size, 6);
   assert.ok(UI_NAMES.has('premium'));
@@ -180,4 +180,11 @@ test('全大寫單字 keepCapsWord：其餘 null——大小寫混合、單一�
   }
   for (const v of [undefined, null, 1, {}, ['NASA']]) assert.equal(caps(v), null, String(v));
   for (const lang of ['ja', 'zh-CN', 'en', undefined, 'zh-tw']) assert.equal(keepCapsWord('NASA', lang), null, String(lang));
+});
+
+test('介面字表：LANGUAGE（語言切換按鈕）→ 語言；大小寫、nav／button／label 都命中；目標不是繁中不用表', () => {
+  for (const kind of ['nav', 'button', 'label']) assert.equal(look('LANGUAGE', kind), '語言', kind);
+  assert.equal(look('Language'), '語言');
+  assert.equal(look(' language '), '語言');
+  assert.equal(look('LANGUAGE', 'label', 'ja'), null);
 });

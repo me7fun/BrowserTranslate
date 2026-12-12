@@ -128,6 +128,9 @@ const SCRIPT_VERSION_RE = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/;
 // 只對這一版以後的腳本（會顯示備援提示、認得新錯誤碼）。更舊的腳本照以前：不備援、收到 ISOLATION_CHECK_FAILED
 //（舊腳本會說「伺服器的 Claude 檢查沒過，請看設定頁」），不會在沒提示的情況下被送去 Google。MIN_SCRIPT_VERSION 不動
 const CLAUDE_FALLBACK_SCRIPT_VERSION = '0.15.61';
+// 字幕開始時提示用哪個引擎（plans/yakuru-engine-hint.md）：只對這一版以後的腳本，影片字幕的回應（同步、號碼牌）多 engine、
+// 直播取件的項目（真的翻出來的那一句）多 engine。更舊的腳本收到的回應逐字不變
+const ENGINE_HINT_SCRIPT_VERSION = '0.15.63';
 
 function parseScriptVersion(v) {
   const m = typeof v === 'string' ? SCRIPT_VERSION_RE.exec(v) : null;
@@ -589,7 +592,7 @@ async function createServer(options = {}) {
   // 功能請求的 Claude 相關資訊：腳本認不認得新錯誤碼與備援提示；順便讓狀態機有機會自動重試（有請求、間隔夠久才會真的探測）
   function claudeCtx(req) {
     claudeState.touch();
-    return { newScript: !scriptTooOld(req.headers['x-imt-script'], CLAUDE_FALLBACK_SCRIPT_VERSION) };
+    return { newScript: !scriptTooOld(req.headers['x-imt-script'], CLAUDE_FALLBACK_SCRIPT_VERSION), engineHint: engineHintOf(req) };
   }
   const OLD_SCRIPT_MESSAGE = '隔離自檢不通過，暫停翻譯（原因請看設定頁的「伺服器」分頁）';
   // 沒裝／沒登入、又沒有替代引擎：腳本認得 → CLAUDE_NOT_FOUND／CLAUDE_NOT_LOGGED_IN；舊腳本 → 照以前 ISOLATION_CHECK_FAILED
@@ -608,19 +611,25 @@ async function createServer(options = {}) {
     };
   }
   const fallbackOf = (v) => (v && typeof v.fallback === 'string' ? { fallback: v.fallback } : {});
+  // 這個請求的腳本認不認得 engine 欄位（plans/yakuru-engine-hint.md）
+  const engineHintOf = (req) => !scriptTooOld(req.headers['x-imt-script'], ENGINE_HINT_SCRIPT_VERSION);
+  // 回應要不要帶這次實際用的引擎：want（這個請求的腳本認得）而且成功值有記下引擎（runFeature 的 tagEngine）才帶
+  const engineOf = (v, want) => (want && v && typeof v.engine === 'string' ? { engine: v.engine } : {});
   // 啟動一個功能工作（start(deps) → { promise, cancel, promote?, progress?, onProgress?, info? }），套上：
   //   - 引擎：engineFor 換了就給 deps.engine（模組直接走既有的 Google／PLaMo 路線，快取鍵自然分開）；成功值多帶 fallback
   //   - 自檢：deps.ensureIsolation 換成 gatedIsolation
   //   - Claude 路線回 CLAUDE_NOT_LOGGED_IN（狀態已由 onNotLoggedIn 改好）：腳本認得、而且現在有替代引擎 → 同一個請求改走備援一次；
   //     腳本認得但沒有替代引擎 → 原樣丟出；舊腳本 → 換成 ISOLATION_CHECK_FAILED
   // 沒換引擎、也沒出這兩種錯誤時，結果與錯誤和以前逐字相同
-  function runFeature(task, ctx, baseDeps, start) {
+  //   - opts.tagEngine（只有影片字幕傳）：成功值多一個 engine＝這次實際交給模組的引擎（設定值，或暫時改用的那個）；
+  //     要不要放進回應由各端點看請求的腳本版本決定（engineOf）。其他功能的成功值不變
+  function runFeature(task, ctx, baseDeps, start, opts = {}) {
     const launch = () => {
       const { engine, fallback } = engineFor(task, ctx.newScript);
       if (fallback === PLAMO_MODEL) notePlamoFallback(task);
       if (fallback) log.info(`[yakuru] ${ts()} Claude Code 無法使用，暫時改用 task=${task} engine=${fallback}`);
       const deps = { ...baseDeps, ensureIsolation: gatedIsolation(ctx.newScript), ...(fallback ? { engine } : {}) };
-      return { job: start(deps), fallback };
+      return { job: start(deps), fallback, engine };
     };
     let cur = launch();
     const progressSubs = [];
@@ -629,7 +638,9 @@ async function createServer(options = {}) {
       for (;;) {
         try {
           const value = await cur.job.promise;
-          return cur.fallback && value && typeof value === 'object' ? { ...value, fallback: cur.fallback } : value;
+          if (!value || typeof value !== 'object') return value;
+          const tag = opts.tagEngine === true && typeof cur.engine === 'string' ? { engine: cur.engine } : {};
+          return cur.fallback || tag.engine ? { ...value, ...(cur.fallback ? { fallback: cur.fallback } : {}), ...tag } : value;
         } catch (err) {
           const code = err && err.code;
           if (code !== 'CLAUDE_NOT_LOGGED_IN' && code !== 'CLAUDE_NOT_FOUND') throw err;
@@ -777,9 +788,10 @@ async function createServer(options = {}) {
     const body = await security.readJsonBody(req);
     if (disconnected) return;
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    job = runFeature('subtitles', claudeCtx(req), subtitleDeps, (deps) => translateSubtitles(body, deps));
+    const ctx = claudeCtx(req);
+    job = runFeature('subtitles', ctx, subtitleDeps, (deps) => translateSubtitles(body, deps), { tagEngine: true });
     const out = await job.promise;
-    sendJson(res, 200, { cues: out.cues, ...fallbackOf(out) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+    sendJson(res, 200, { cues: out.cues, ...fallbackOf(out), ...engineOf(out, ctx.engineHint) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
   }
 
   // 網頁段落：結構與 handleTranslateSubtitles 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）。
@@ -1010,7 +1022,8 @@ async function createServer(options = {}) {
     res.on('close', () => { if (!res.writableFinished) disconnect.abort(); });
     const body = await readLiveBody(req);
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    const out = await liveService.poll(body, disconnect.signal);
+    // 新腳本（plans/yakuru-engine-hint.md H1）：真的翻出來的項目帶 engine（那一句實際用的引擎）；舊腳本照舊
+    const out = await liveService.poll(body, disconnect.signal, { engine: engineHintOf(req) });
     if (disconnect.signal.aborted) return;
     sendJson(res, 200, out);
   }
@@ -1074,7 +1087,7 @@ async function createServer(options = {}) {
       }
       let outcome;
       try {
-        job = runFeature(task, ctx, deps, (d) => translate(translateBody, d, { urgent }));
+        job = runFeature(task, ctx, deps, (d) => translate(translateBody, d, { urgent }), { tagEngine: task === 'subtitles' });
         outcome = await settleWithin(job.promise, submitGraceMs);
       } catch (err) {
         slot.release();
@@ -1106,12 +1119,13 @@ async function createServer(options = {}) {
       }
       const out = outcome.value;
       logSubmit('done', ` cached=${out.cached} urgent=${urgent}`);
-      sendJson(res, 200, { status: 'done', [resultField]: out[resultField], ...noInlineOf(out), ...fallbackOf(out) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+      sendJson(res, 200, { status: 'done', [resultField]: out[resultField], ...noInlineOf(out), ...fallbackOf(out), ...engineOf(out, ctx.engineHint) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
     }
 
-    // 號碼牌表的一筆 → 取件回應的一筆（seen：這次取件看過的進度版本；有比它新的進度才帶 partial）
-    function toPollResult(r, seen) {
-      if (r.state === 'done') return { ticket: r.id, status: 'done', [resultField]: r.value[resultField], cached: r.value.cached, ...noInlineOf(r.value), ...fallbackOf(r.value) };
+    // 號碼牌表的一筆 → 取件回應的一筆（seen：這次取件看過的進度版本；有比它新的進度才帶 partial；
+    // engineHint：這個取件請求的腳本認得 engine——以取件請求為準，不看當初交件的請求）
+    function toPollResult(r, seen, engineHint) {
+      if (r.state === 'done') return { ticket: r.id, status: 'done', [resultField]: r.value[resultField], cached: r.value.cached, ...noInlineOf(r.value), ...fallbackOf(r.value), ...engineOf(r.value, engineHint) };
       if (r.state === 'error') {
         const d = describeError(r.error);
         if (!d) return { ticket: r.id, status: 'unknown' }; // 工作被取消：當成不認得，腳本重新交件
@@ -1141,7 +1155,8 @@ async function createServer(options = {}) {
       table.touch(ids);
       await table.wait(ids, waitMs, disconnect.signal, seen);
       if (disconnect.signal.aborted) return; // 結果留在表裡，下一筆取件領得到
-      const results = table.peek(ids).map((r) => toPollResult(r, seen));
+      const engineHint = engineHintOf(req);
+      const results = table.peek(ids).map((r) => toPollResult(r, seen, engineHint));
       sendJson(res, 200, { results });
       if (res.writableEnded) table.markCollected(ids); // 真的送出了才算「已被領過」
       const n = { done: 0, error: 0, pending: 0, unknown: 0 };

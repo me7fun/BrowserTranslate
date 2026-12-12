@@ -1,7 +1,13 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.62
+// @version      0.15.63
+// @name:zh-TW   Yakuru - 網頁、字幕、圖片翻譯
+// @name:zh-CN   Yakuru - 网页、字幕、图片翻译
+// @name:ja      Yakuru - ウェブ・字幕・画像翻訳
+// @name:en      Yakuru - web page, subtitle & image translation
+// @icon         data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAARQSURBVFhH7ZddUBtVFID3rY8+9sUXHxTU0dGxWlsrv7a0lhTG1t86iSRRKmoLlER+YtOElqFqaQUKzrSQkQfGttqBEegPLgYZabGZQEtCqcSEv1DTQpoSQtJi5zjnOnfd3I3JDkyf9Myc2Uuyu9+3d8+9OXDc/xEjLEpYVa8Nq+o1kYZa9aK9Ni8EX6mCcFQ5DzXvBuDwztvw5Tt++OLtOfj8rVk49MZNqH7dB1Xbb8DB12bgQK4XKnOmwayYtJuyJ5uN2Z58Y47nIZYTMxq0obXHNOGRek0Y6tSLsGz4tikwKSZgf/Y47HvVDYbNrpmKTWNZLC8qCFwbATlwy74AtDcG4axlAbqagyQ7MZvmSXY03YGOpgB8c9AHh/MnwZDlgopNY1C+8bqK5ZLAaZfz5I1Ft+Hy+Xtw3QZCtlmmSOL4St9d6OsICDlwIUg+50/Ng1ExBqWZo/6SVMdqls8d04bzE8GPKP1g45cEsN0aJhD1mnOwZ2sPGaPIzke6ovJ4lZOcf+brW1CacQ30aY4Gls/Va8Kt8eA47S3mO1FP3lr3uwTWcuQ3ckSRkYH7oNthJYJ4/lDvPdCnOUGXMmxn+VydOuSOB8eC6zixECVw4ZQPavR2ONnoJvlDi5ccUQBnA89BAfybXqNLdcDel68ssnwuERyrHQtOLICvgJ1qTDpGmV3pP0YJlKRcRQFg+VwiOC41rHSxABbcfs1FOFBwCQ4V2uD74+OCAE36Hb0G4cUbhqQCieC4zlkBnAEsPgRQATwiGF8HrQXxNQgvWj8oFfg3eGXuDTDneMG0bRq+rfFDf2dYyN72ICk6KmBtnxMEsABx+lEQx1QA4YXr7FIBMbz6zVvw2ZZpOLp3Gs6fnoVfrYGY2Vr7B1TkeqB8xzCBIVxcdOIVQQUQvnutTSogfvKyjZNg6wuAnIiE/4Q2y00o3+6UCNj4EBljnVABhH/ywmWpAIWbFDPAt82xnLixtHSfzFZVwSBZ8+Kqx2WKs0N3RIR//PyAVIC+84qsKZj13WUZCaO30w8934WELVhcqI7+f3ZPhH+05pJUgFa7PnOCvbeswJroPhm9T8RKhBc8d1EqQJfagxQY6A4R+IfP9ksF6O+5PuPBCZyodBH4rmd+kQrQZkKfMc7eW1bEExjsjYCl2i3AP3i6TypAO5mVCBRvcArrnFY7fedi+PtP/SwVoG3USgSKXnLKgmuftEoFzIopP/ZwKxEoXD8sC6554iepgEkxcQYbSF368gRw89qz7qosuPpxfoTlc8atHiN2r8sRCC0sgVk5QZ4+MbwH8pL4VpbPGbd4Vhs2u/y6dA97/7jh80agweAl0y8LnsyDKqk7leWTMGS5VChQkjYuO4tTxmD3i0Oy4e89xksbUnGUvTL6aWnmtcW/u1cn6eFoG0WbCblLLQa8WflwzyqWKYmy1NEkfZqzqyTF4V4xPJmfyUvmu1SPdsf/r+g/G38Bz+IZV4uWYiEAAAAASUVORK5CYII=
+// @icon64       data:image/png;base64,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
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.62';
+const VERSION = '0.15.63';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -1378,12 +1384,14 @@ function createTicketTransport(deps) {
   const pollPath = ticketPathOr(d.pollPath, TICKET_POLL_PATH);
   const resultField = typeof d.resultField === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(d.resultField) ? d.resultField : 'cues';
   // from：那一筆回應（交件當場結束＝整個回應、取件＝那一張號碼牌的結果）；帶 noInline:true（網頁翻譯：不收行內重排）才多這個鍵；
-  // 帶 fallback（Claude Code 無法使用、伺服器暫時改用的引擎）才多 fallback
+  // 帶 fallback（Claude Code 無法使用、伺服器暫時改用的引擎）才多 fallback；帶認得的 engine（這次實際用的引擎）才多 engine
   const resultOf = (arr, cached, from) => {
     const o = { [resultField]: arr, cached };
     if (isObj(from) && from.noInline === true) o.noInline = true;
     const fb = fallbackEngineOf(from);
     if (fb) o.fallback = fb;
+    const en = engineNameOf(from);
+    if (en) o.engine = en;
     return o;
   };
   let pollWaitMs = clampPollWait(d.pollWaitMs === undefined ? TICKET_POLL_WAIT_MS : d.pollWaitMs);
@@ -1815,6 +1823,7 @@ const MANUAL_MAX_MS = 10000;          // ±10 秒（和設定頁 offsetMs 範圍
 const OFFSET_STORE_KEY = 'subOffsets';   // GM 儲存：{ "作品ID|字幕軌雜湊": { ms, at } }
 const OFFSET_STORE_MAX = 200;
 const SKIP_NOTICE_MS = 5000;          // 「字幕已是…」顯示多久
+const ENGINE_HINT_MS = 5000;          // 「字幕：Google 翻譯」這類引擎提示顯示多久（Prime Video、直播字幕共用；從真的出現在畫面上起算）
 const OFFSET_HINT_MS = 2000;          // 「字幕提早 0.5 秒」提示顯示多久
 
 function normCaptionText(s) {
@@ -2049,7 +2058,8 @@ function statusLabel(o) {
   if (p.skippedLang) return p.skipNoticeDone ? null : { key: 'alreadyTarget' };
   if (p.native === 'off') return { key: 'needSubtitles' };
   if (p.stopKey) return { key: p.stopKey };
-  if (p.currentReady) return p.aligning ? { key: 'aligning' } : null;
+  // 目前段翻好、不在對齊中：這條字幕軌的引擎提示（只顯示一陣子，見 updateStatus）排在最後，其他狀態都優先
+  if (p.currentReady) return p.aligning ? { key: 'aligning' } : p.engineHint ? { key: 'engHintSubs' } : null;
   if (p.schedState === 'translating') {
     return p.seeked ? { key: 'translatingHere' } : { key: 'translating', params: { done: p.done, total: p.total } };
   }
@@ -2121,6 +2131,12 @@ const MESSAGES = Object.freeze({
     claudeMissing: '找不到 Claude Code，請看設定頁的安裝說明',
     fallbackGoogle: 'Claude Code 目前無法使用，暫時用 Google 翻譯',
     fallbackPlamo: 'Claude Code 目前無法使用，暫時用本機模型翻譯',
+    // 字幕開始時提示這次用哪個引擎（plans/yakuru-engine-hint.md）；{engine} 是 engineLabel 的結果
+    engHintSubs: '字幕：{engine}',
+    engHintLive: '直播字幕：{engine}',
+    engHintVod: '影片語音字幕：{engine}',
+    engClaude: 'Claude（{model}）',
+    engPlamo: '本機模型（PLaMo）',
     translating: '翻譯中 {done}/{total}',
     partialFailed: '部分字幕翻譯失敗',
     unreadable: '看不懂這份字幕',
@@ -2310,6 +2326,11 @@ const MESSAGES = Object.freeze({
     claudeMissing: 'Claude Code was not found. See the setup instructions on the settings page.',
     fallbackGoogle: 'Claude Code is unavailable right now; using Google Translate for the time being.',
     fallbackPlamo: 'Claude Code is unavailable right now; using the local model for the time being.',
+    engHintSubs: 'Subtitles: {engine}',
+    engHintLive: 'Live captions: {engine}',
+    engHintVod: 'Video speech captions: {engine}',
+    engClaude: 'Claude ({model})',
+    engPlamo: 'local model (PLaMo)',
     translating: 'Translating {done}/{total}',
     partialFailed: "Some subtitles couldn't be translated",
     unreadable: "Can't read this subtitle file",
@@ -2491,6 +2512,11 @@ const MESSAGES = Object.freeze({
     claudeMissing: 'Claude Code が見つかりません。設定ページのインストール手順を確認してください',
     fallbackGoogle: 'Claude Code を現在使えないため、一時的に Google 翻訳を使っています',
     fallbackPlamo: 'Claude Code を現在使えないため、一時的にローカルモデルを使っています',
+    engHintSubs: '字幕翻訳：{engine}',
+    engHintLive: 'ライブ字幕：{engine}',
+    engHintVod: '動画の音声字幕：{engine}',
+    engClaude: 'Claude {model}',
+    engPlamo: 'ローカルモデル（PLaMo）',
     translating: '翻訳中 {done}/{total}',
     partialFailed: '一部の字幕を翻訳できませんでした',
     unreadable: 'この字幕ファイルを読み取れません',
@@ -4264,6 +4290,20 @@ const WEB_MODEL_LIST = ['opus', 'sonnet', 'haiku', 'plamo', 'google'];
 const WEB_MODEL_NAMES = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' };
 const WEB_MODEL_KEYS = { plamo: 'webModelPlamo', google: 'webModelGoogle' };
 
+// 回應的 engine（伺服器這次實際用的引擎，plans/yakuru-engine-hint.md；伺服器只回給這一版以後的腳本）→ 認得的五個值之一；沒有或不認得回 ''
+function engineNameOf(v) {
+  const e = isObj(v) ? v.engine : null;
+  return typeof e === 'string' && WEB_MODEL_LIST.indexOf(e) !== -1 ? e : '';
+}
+
+// 引擎 → 提示裡的名稱：Claude（Haiku）／本機模型（PLaMo）／Google 翻譯；不認得回 ''
+function engineLabel(engine, lang) {
+  if (Object.prototype.hasOwnProperty.call(WEB_MODEL_NAMES, engine)) return t('engClaude', lang, { model: WEB_MODEL_NAMES[engine] });
+  if (engine === 'plamo') return t('engPlamo', lang);
+  if (engine === 'google') return t('webModelGoogle', lang);
+  return '';
+}
+
 // meta.webpageModels → 已知值、去重；舊伺服器沒有這個鍵 → null（面板只顯示、不能切換）
 function webModelsOf(meta) {
   if (!isObj(meta) || !Array.isArray(meta.webpageModels)) return null;
@@ -5519,6 +5559,8 @@ function livePollView(j) {
     if (!isObj(it) || !Number.isInteger(it.id)) return null;
     const o = { id: it.id, src: str(it.src), dst: str(it.dst), lang: str(it.lang), skipped: it.skipped === true, error: str(it.error), reason: str(it.reason) };
     if (Number.isInteger(it.uttId)) o.uttId = it.uttId;
+    const en = engineNameOf(it);   // 這句實際用的引擎（新版伺服器、真的翻出來的句子才有）
+    if (en) o.engine = en;
     for (const k of ['firstSentAt', 'lastSentAt']) if (num(it[k]) !== null) o[k] = it[k];
     const sp = it.span;
     if (isObj(sp) && ['startSeq', 'startMs', 'endSeq', 'endMs'].every((k) => idx(sp[k]))) o.span = { startSeq: sp.startSeq, startMs: sp.startMs, endSeq: sp.endSeq, endMs: sp.endMs };
@@ -5633,6 +5675,17 @@ function liveLineOf(it, target) {
   const b = bare(it.dst);
   const one = a === b || (/^zh/.test(target) && it.lang === 'zh' && liveNearSame(a, b, it.src, it.dst));
   return { src: one ? '' : it.src, dst: it.dst, lang: it.lang };
+}
+
+// 引擎提示（plans/yakuru-engine-hint.md H2）：這批要上畫面的項目裡，第一句「真的有譯文」的句子用的引擎；沒有回 ''。
+// 略過的句子（語氣詞、已是目標語言）、失敗的句子、沒有譯文的句子、伺服器沒標引擎的句子（退回原文、舊伺服器）都不算
+function liveEngineHintOf(items) {
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!isObj(it) || it.error || it.skipped || typeof it.dst !== 'string' || !it.dst.trim()) continue;
+    const en = engineNameOf(it);
+    if (en) return en;
+  }
+  return '';
 }
 
 // 伺服器狀態 → { key（null＝正常出字）, fatal（停止、不自動重開）}
@@ -5970,6 +6023,9 @@ const pure = {
   claudeIssueKey,
   fallbackEngineOf,
   fallbackNoteKey,
+  engineNameOf,
+  engineLabel,
+  ENGINE_HINT_MS,
   webEngineSeenOf,
   backoffDelay,
   createScheduler,
@@ -6291,6 +6347,7 @@ const pure = {
   liveLangsOf,
   liveNearSame,
   liveLinesAfter,
+  liveEngineHintOf,
   liveLineOf,
   liveStatusOf,
   liveIssueOf,
@@ -7926,6 +7983,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       seeked: false,               // 開始翻譯後跳轉過（狀態標籤用「這段翻譯中…」）
       skipNoticeDone: false,       // 「字幕已是…」顯示過了
       skipNoticeTimer: false,
+      // 引擎提示（plans/yakuru-engine-hint.md）：這條字幕軌第一筆成功回應的實際引擎；看過 fallback（暫時改用別的引擎）就作廢
+      engineHint: '',
+      engineHintDone: false,       // 顯示過了（或作廢）
+      engineHintTimer: false,
     };
   }
   let S = newSessionState(0);
@@ -8472,6 +8533,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         if (S.gen === gen) S.chunkMeta.set(chunk.index, { ms, xCache });
         diag('chunk-reply', { gen, chunk: chunk.index, status: 200, failure: null, code: null, ms, xCache, via: 'ticket' });
         noteFallback(gen, res);
+        noteEngine(gen, res);
         resolve({ cues: res.cues, cached: res.cached });
       }, (err) => {
         if (dead) { reject({ kind: 'abort' }); return; }
@@ -8526,6 +8588,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     tk.promise.then(guard((res) => {
       if (!live()) return;
       sess.firstLinesReq = null;
+      noteEngine(gen, res);
       const ms = Math.round(performance.now() - t1);
       const cues = matchTranslated(small, res);
       let applied = 0;
@@ -8563,6 +8626,22 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (key && S.gen === gen) showToastOnce(key);
   }
 
+  // 這條字幕軌用哪個引擎（plans/yakuru-engine-hint.md）：第一筆成功回應帶的 engine 記下來，由左上角狀態標籤顯示一陣子。
+  // 回應帶 fallback（暫時改用別的引擎）→ 只留既有的備援提示，這條字幕軌不再出引擎提示（顯示中的也收起）；舊世代、舊伺服器（沒有 engine）不理
+  function noteEngine(gen, res) {
+    if (S.gen !== gen || S.engineHintDone) return;
+    if (fallbackEngineOf(res)) {
+      S.engineHintDone = true;
+      refresh();
+      return;
+    }
+    if (S.engineHint) return;
+    const en = engineNameOf(res);
+    if (!en) return;
+    S.engineHint = en;
+    refresh();
+  }
+
   function sendChunkSync(chunk, gen) {
     const body = chunkBody(chunk);
     const t1 = performance.now();
@@ -8587,6 +8666,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         }
         if (r.status === 200 && r.json && Array.isArray(r.json.cues)) {
           noteFallback(gen, r.json);
+          noteEngine(gen, r.json);
           resolve({ cues: r.json.cues, cached: r.xCache === 'HIT' });
         } else {
           reject({ kind: 'http', status: r.status, code: code || '' });
@@ -9602,6 +9682,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       done: st ? st.done : 0,
       total: st ? st.total : chunks,
       seeked: S.seeked,
+      engineHint: S.engineHintDone ? '' : S.engineHint,
       // 「字幕對齊中…」是在解釋譯文為什麼藏著：只有偏移不可信（藏譯文、露出原生字幕）時才掛。
       // 暫定偏移（舊偏移＋廣告長、錨定窗口、片頭廣告從 0 起算）譯文照常顯示，再掛標籤只是擋畫面；
       // S.aligning 本身照舊設、照舊清（缺失判定暫停、ALIGN_PENDING_MS 到期都還靠它）
@@ -9623,9 +9704,21 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         refresh();
       }, 'skip-notice'), SKIP_NOTICE_MS);
     }
+    // 引擎提示：真的顯示出來那一刻才開始計時（被別的狀態擋住時不白白過期），到期收起、這條字幕軌不再出現
+    if (key === 'engHintSubs' && !S.engineHintTimer) {
+      S.engineHintTimer = true;
+      const sess = S;
+      diag('engine-hint', { gen: S.gen, engine: S.engineHint });
+      setTimeout(guard(() => {
+        if (S !== sess) return;
+        sess.engineHintDone = true;
+        refresh();
+      }, 'engine-hint'), ENGINE_HINT_MS);
+    }
     const { lang, tag } = toastLang();
     let params = d && d.params;
     if (key === 'alreadyTarget') params = { lang: t(langNameKey(view ? view.targetLang : ''), lang) };
+    if (key === 'engHintSubs') params = { engine: engineLabel(S.engineHint, lang) };
     const text = d ? t(key, lang, params) : '';
     if (key !== statusKey) {
       statusKey = key;
@@ -9868,6 +9961,12 @@ function startLive(diag, loaderHost) {
   let stackEl = null;
   let toastEl = null;
   let noteTimer = null;
+  // 引擎提示（plans/yakuru-engine-hint.md）：左上角另一個標籤，和上方正中每輪被重寫的提示格分開。
+  // engArmed＝使用者親手開了、還沒提示過（自動重開不重新武裝）；engTok＝每次顯示／收起加一，計時器回呼比對它（舊會話的計時器不動新提示）
+  let statusEl = null;
+  let engArmed = false;
+  let engTimer = null;
+  let engTok = 0;
   let resume = null;
   let fitObs = null;
   let hostMode = '';       // 字幕層掛在哪：''（沒有字幕層）｜note｜page｜player
@@ -10026,6 +10125,7 @@ function startLive(diag, loaderHost) {
       const root = h.attachShadow({ mode: 'closed' });
       mk('style', '', root).textContent = `${LAYER_CSS}\n.off{display:none !important;}.toast{pointer-events:none;cursor:auto;}\n${LIVE_INTERIM_CSS}`;
       const wrap = mk('div', 'root', root);
+      statusEl = mk('div', 'status', wrap);   // 引擎提示（左上角）
       toastEl = mk('div', 'toast off', mk('div', 'toasts', wrap));
       stackEl = mk('div', 'stack', wrap);
       stackEl.style.setProperty('bottom', LIVE_STACK_BOTTOM);
@@ -10152,7 +10252,32 @@ function startLive(diag, loaderHost) {
     clipArea = null;
     if (hostEl) subDrag.detach('unmount');
     if (hostEl) hostEl.remove();
-    hostEl = stackEl = toastEl = null;
+    hideEngineHint();
+    hostEl = stackEl = toastEl = statusEl = null;
+  }
+
+  // 收起引擎提示並取消它的計時器（停止的每一條路、新會話開始、字幕層拆掉都走這裡）
+  function hideEngineHint() {
+    engTok += 1;
+    clearTimeout(engTimer);
+    engTimer = null;
+    if (statusEl) { statusEl.classList.remove('on'); statusEl.textContent = ''; }
+  }
+
+  // 顯示「直播字幕：Google 翻譯」這類提示 ENGINE_HINT_MS 後收起；字型與 lang 照 toast() 的寫法
+  function showEngineHint(x, engine) {
+    if (!statusEl) return;
+    hideEngineHint();
+    engArmed = false;
+    const lang = pickUiLang(view.uiLang || stored('uiLang', ''), navigatorLang());
+    const tag = langTagFor(lang);
+    statusEl.setAttribute('lang', tag);
+    statusEl.style.setProperty('font-family', fontFamilyFor(tag));
+    statusEl.textContent = t(x.mode === 'vod' ? 'engHintVod' : 'engHintLive', lang, { engine: engineLabel(engine, lang) });
+    statusEl.classList.add('on');
+    diag('live-engine-hint', { engine, mode: x.mode });
+    const tok = engTok;
+    engTimer = setTimeout(g(() => { if (tok === engTok) hideEngineHint(); }, 'live-engine-hint'), ENGINE_HINT_MS);
   }
 
   // 進出全螢幕：重新判斷掛法、搬宿主、重綁觀察對象、重新定位（沒有字幕層或只是提示時不理）
@@ -10208,6 +10333,11 @@ function startLive(diag, loaderHost) {
     }
     stackEl.className = lines.length || it ? 'stack on' : 'stack';
     subDrag.apply('render');   // 內容換了框的大小就變：重新量、重新夾限（拖曳中用拖曳的位置）
+    // 引擎提示（H2）：照時間顯示畫出字幕庫的句子（關掉再開、拖回已翻過的範圍）也算「有譯文的字幕上畫面」，標那一句當時用的引擎
+    if (engArmed && run === x && !x.fb && !adOn && vodKeeps(x) && x.view === 'align') {
+      const shown = lines.find((l) => l.eng);
+      if (shown) showEngineHint(x, shown.eng);
+    }
   }
 
   // 開始：讀設定（每次）→ 確認在直播 → 抓音訊 → /start。sc＝快捷鍵觸發時按的鍵（伺服器設定已改就不啟動）
@@ -10218,6 +10348,8 @@ function startLive(diag, loaderHost) {
     if (!id) return off('note', trigger === 'key' && sc !== liveCacheView(stored(SETTINGS_CACHE_KEY, '')).shortcut ? '' : site.noKey());
     if (!pairedOrigin() || readCredential() === '') return off('note', 'notPaired');
     on = true;
+    hideEngineHint();                // 新的一次：舊的提示與計時器先清掉
+    if (!bound) engArmed = true;     // 使用者親手開的才提示；自動重開（廣告結束、恢復播放、重綁）沿用原本的狀態
     const x = { id, sid: '', seq: 0, cursor: 0, queue: [], lines: [], next: 'poll', busy: null, timer: null, state: '', cfails: 0, pfails: 0, restarts: 0, drops: 0, ls: [], langs: [], waits: 0, gone: null,
       wantInterim: false, ist: null, uttSeen: noProto(),   // 暫定字幕：設定要不要、暫定的狀態（liveInterimNext）、語段 → 首字上畫面的時間
       tok: null, lp: false,   // 進行中的請求的代號（被取消的請求晚到的回應不理）、它是不是一般影片的長輪詢
@@ -10592,6 +10724,7 @@ function startLive(diag, loaderHost) {
       x.fb = fallbackNoteKey(fallbackEngineOf(j));
       x.fbUntil = 0;
       if (x.fb) diag('live-fallback', { engine: fallbackEngineOf(j) });
+      if (x.fb) engArmed = false;   // 暫時改用別的引擎：只留既有的備援提示
       if (x.mode === 'vod') vodBegin(x, j);
       setState(x, j.state, j.errorCode, j.noInstance === true);
       return pump();
@@ -10728,7 +10861,7 @@ function startLive(diag, loaderHost) {
   // 照影片時間顯示的行（字幕庫）
   function vodAlignLines(x) {
     if (!vodStore || !x.video) return [];
-    return vodCuesAt(vodStore.cues, finiteOr(x.video.currentTime, 0), view.displayLines).map((c) => ({ src: c.src, dst: c.dst, lang: c.lang }));
+    return vodCuesAt(vodStore.cues, finiteOr(x.video.currentTime, 0), view.displayLines).map((c) => ({ src: c.src, dst: c.dst, lang: c.lang, eng: c.eng || '' }));
   }
 
   // 暫定列：直播照舊；一般影片只在跟播＋擷取中、而且是目前這一段的語段（伺服器帶了 startSeq 才比）
@@ -10824,7 +10957,8 @@ function startLive(diag, loaderHost) {
       const m = vodSpanToMedia(it.span, x.log);
       if (it.error) { if (m) vodUnsend(x, m.start, m.end); continue; }
       const l = liveLineOf(it, view.targetLang);
-      if (m && l) vodStore = { id: vodStore.id, lang: vodStore.lang, ...vodStoreAdd(vodStore, { start: m.start, end: m.end, ...l }) };
+      // eng＝這一句實際用的引擎（引擎提示用：關掉再開、照時間畫出這一句時標它當時的引擎；略過的句子不算）
+      if (m && l) vodStore = { id: vodStore.id, lang: vodStore.lang, ...vodStoreAdd(vodStore, { start: m.start, end: m.end, ...l, eng: it.skipped ? '' : engineNameOf(it) }) };
       const lg = x.log[it.span.startSeq];
       if (lg && lg.seg === x.rollSeg) roll.push(it);
     }
@@ -10923,7 +11057,10 @@ function startLive(diag, loaderHost) {
     // 一般影片沒在擷取（暫停、廣告、結束、照時間顯示）＝跟播畫面凍住：現有的行不做 15 秒淘汰（年齡改成現在），新到的照樣加上
     const frozen = vodKeeps(x) && !x.capturing;
     const kept = frozen ? x.lines.map((l) => ({ ...l, at: now })) : x.lines;
-    x.lines = liveLinesAfter(kept, vodKeeps(x) ? vodOnPoll(x, v) : v.items, view.displayLines, now, view.targetLang);
+    const shownItems = vodKeeps(x) ? vodOnPoll(x, v) : v.items;
+    x.lines = liveLinesAfter(kept, shownItems, view.displayLines, now, view.targetLang);
+    // 引擎提示（H2）：第一句真的有譯文的字幕上畫面時才出現（一般影片照時間顯示或廣告中時，跟播的行不上畫面 → 等下一次）
+    const eng = engArmed && !x.fb && !(vodKeeps(x) && (x.view === 'align' || site.hold(x.id))) ? liveEngineHintOf(shownItems) : '';
     noteFinals(x, v.items);
     x.ist = liveInterimNext(x.ist, v, now);
     noteInterim(x);
@@ -10935,7 +11072,10 @@ function startLive(diag, loaderHost) {
     if ((yt || x.mode === 'vod') && site.id(true) !== x.id) off('nav');   // YouTube、一般影片渲染前再比一次影片 ID（修訂 2）
     else if (p.video !== x.video || !x.video.isConnected) rebind(x);
     else if (x.mode !== 'vod' && !site.still(p, x)) off('ended', 'liveNotLive');   // 一般影片沒有「直播結束」：結束由事件處理
-    else render(x);
+    else {
+      render(x);
+      if (eng && engArmed) showEngineHint(x, eng);
+    }
   }
 
   // 暫定字幕的診斷（不含文字；只有帶語段編號的回應——伺服器啟用了暫定——才記）。時間用 Date.now()：伺服器的 firstSentAt／lastSentAt
@@ -11049,7 +11189,8 @@ function startLive(diag, loaderHost) {
     const x = run;
     run = null;
     subDrag.abort('off');   // 拖曳中被關掉：當成取消、不寫入
-    if (!keep) { on = false; held = ''; unwatch(); }
+    hideEngineHint();       // 引擎提示跟著會話：每一條停止的路都立刻收起（含留著字幕層顯示原因的那條）
+    if (!keep) { on = false; held = ''; unwatch(); engArmed = false; }
     if (reason === 'nav') vodStore = null;   // 換片：一般影片的字幕庫不留（關掉再開、重綁、會話重開都沿用）
     if (x) {
       clearTimeout(x.timer);

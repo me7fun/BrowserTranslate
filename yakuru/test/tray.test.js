@@ -589,6 +589,8 @@ test('imt-tray.vbs：沒有參數、只有資料夾（git clone 與舊的開機�
 // 不退回腳本的 @version；規則和伺服器的 readCurrentVersion() 相同（release.json 是檔案就是公開版，無效回 null、不改讀 package.json）
 // ---------------------------------------------------------------------------
 
+const REAL_SCRIPT = fs.readFileSync(path.join(__dirname, '..', 'userscript', 'translate.user.js'), 'utf8');
+const REAL_SCRIPT_VERSION = /^const VERSION = '([^']+)';$/m.exec(REAL_SCRIPT)[1];
 const userscript = (v) => `// ==UserScript==\n// @name         Yakuru\n// @version      ${v}\n// ==/UserScript==\nconst VERSION = '${v}';\n`;
 
 test('包 3：Supervisor.AppVersion()：公開版讀 release.json、git clone 讀 package.json，都不受腳本 @version 影響；release.json 在但壞掉／缺 version／格式不對 → null（不改讀合法的 package.json）；ScriptVersion() 照舊讀 @version', { skip: !win, timeout: 120000 }, async () => {
@@ -605,12 +607,14 @@ test('包 3：Supervisor.AppVersion()：公開版讀 release.json、git clone �
     relNoVer: { rel: '{"schema":1,"updater":1}', pkg: '{"version":"2.0.0"}', script: '0.9.0', want: null },
     relBadVer: { rel: '{"version":"1.2"}', pkg: '{"version":"2.0.0"}', script: '0.9.0', want: null },
     relIsDir: { relDir: true, pkg: '{"version":"2.0.0"}', script: '0.9.0', want: '2.0.0' },
+    // 真的腳本檔：標頭有 @name:xx 與很長的 @icon／@icon64 兩行，ScriptVersion() 仍讀到 @version
+    realScript: { pkg: '{"version":"1.0.0"}', raw: REAL_SCRIPT, script: REAL_SCRIPT_VERSION, want: '1.0.0' },
   };
   const dirs = {};
   for (const [k, c] of Object.entries(cases)) {
     const d = fs.mkdtempSync(path.join(root, `av-${k}-`));
     fs.mkdirSync(path.join(d, 'userscript'), { recursive: true });
-    fs.writeFileSync(path.join(d, 'userscript', 'translate.user.js'), userscript(c.script));
+    fs.writeFileSync(path.join(d, 'userscript', 'translate.user.js'), c.raw != null ? c.raw : userscript(c.script));
     if (c.pkg != null) fs.writeFileSync(path.join(d, 'package.json'), c.pkg);
     if (c.rel != null) fs.writeFileSync(path.join(d, 'release.json'), c.rel);
     if (c.relDir) fs.mkdirSync(path.join(d, 'release.json'));

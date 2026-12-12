@@ -63,6 +63,7 @@ function writeRelease(dir, version, { files = releaseFiles(version), manifestVer
 }
 
 // 瀏覽器腳本（只有標頭與 VERSION）
+const REAL_SCRIPT = fs.readFileSync(path.join(__dirname, '..', 'userscript', 'translate.user.js'), 'utf8');
 const userscriptText = (v) => `// ==UserScript==\n// @name         Yakuru\n// @version      ${v}\n// ==/UserScript==\nconst VERSION = '${v}';\n`;
 // 附腳本的版本內容（plans/imt-lite-version-split.md 包 4）：userscript＝zip 裡 userscript/translate.user.js 的 @version（沒給＝沒有這個檔）；
 // scriptVersion＝release.json 的 scriptVersion（沒給＝舊版的 release.json，沒有這個欄位）
@@ -1589,6 +1590,8 @@ test('包 4：UpdateLogic.ReadScriptVersionFromDir 先看 release.json 的 scrip
     noHeader: mk('noHeader', { rel: { version: '1.0.0' }, raw: '// @version      1.0.0\nconst x = 1;\n' }),
     crlf: mk('crlf', { raw: '// ==UserScript==\r\n// @name Yakuru\r\n// @version   3.2.1  \r\n// ==/UserScript==\r\n' }),
     afterHeader: mk('afterHeader', { raw: '// ==UserScript==\n// @name Yakuru\n// ==/UserScript==\n// @version 1.0.0\n' }),
+    // 真的腳本檔：標頭有 @name:xx 與很長的 @icon／@icon64 兩行
+    realScript: mk('realScript', { rel: { version: '1.0.0' }, raw: REAL_SCRIPT }),
   };
   const out = await ps(`
 $U = [ImtTray.UpdateLogic]
@@ -1613,6 +1616,7 @@ $r | ConvertTo-Json -Compress`);
   assert.equal(r.noHeader, null, '沒有 ==UserScript== 標頭 → null');
   assert.equal(r.crlf, '3.2.1', 'CRLF、尾端空白照樣讀');
   assert.equal(r.afterHeader, null, '標頭外面的 @version 不算');
+  assert.equal(r.realScript, /^const VERSION = '([^']+)';$/m.exec(REAL_SCRIPT)[1], '真的腳本檔（有 @name:xx、@icon）照樣讀到 @version');
   assert.deepEqual(r.chg, [true, false, false, false, true]);
   assert.deepEqual(r.app, ['2.0.0', null, null], 'ReadAppVersion 不拿腳本版本代替');
 });

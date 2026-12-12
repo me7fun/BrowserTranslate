@@ -81,6 +81,7 @@ const EN_WORDS = {
   following: '追蹤中',
   settings: '設定',
   preferences: '偏好設定',
+  language: '語言',
   profile: '個人檔案',
   'sign in': '登入',
   'log in': '登入',

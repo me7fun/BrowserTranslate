@@ -2902,6 +2902,7 @@
       "model.plamoMissing": "PLaMo 3（本機，找不到模型）",
       "models.plamoNote": "「PLaMo 3（本機）」用這台電腦上的本機翻譯模型：快、不用 Claude 額度，但品質比 Claude 差。狀態與詞彙表在下方。",
       "model.google": "Google 翻譯（免費，內容送到 Google）",
+      "model.google.short": "Google 翻譯",
       "models.googleNote": "這些功能選了「Google 翻譯」：{list}。內容會送到 Google 翻譯（先走 Google 網頁翻譯元件用的公開金鑰端點，失敗再退回免費端點；兩者都是非官方用法，可能被限流或失效；自動翻譯的網站也會送過去；需要代理伺服器的網路連不上）。詞彙表與思考開關不適用。",
       "google.thinkingNA": "這個功能選了「Google 翻譯」，思考開關不適用。",
       "models.googleLimitSel": "反白翻譯沒有字典式的讀音與詞義。",
@@ -3882,6 +3883,7 @@
       "model.plamoMissing": "PLaMo 3 (local, model not found)",
       "models.plamoNote": "\"PLaMo 3 (local)\" uses a translation model on this computer: fast and no Claude quota, but lower quality than Claude. Its state and glossary are below.",
       "model.google": "Google Translate (free, content goes to Google)",
+      "model.google.short": "Google Translate",
       "models.googleNote": "These features are set to \"Google Translate\": {list}. Their content is sent to Google Translate (it tries Google's web-translation public-key endpoint first and falls back to the free endpoint if that fails; both are unofficial and may be rate-limited or stop working; sites set to translate automatically are sent too; networks that need a proxy can't reach it). The glossary and the thinking switch don't apply.",
       "google.thinkingNA": "This feature is set to \"Google Translate\", so the thinking switch doesn't apply.",
       "models.googleLimitSel": "Selected text gets a plain translation without dictionary-style readings and meanings.",
@@ -4862,6 +4864,7 @@
       "model.plamoMissing": "PLaMo 3（ローカル、モデルが見つかりません）",
       "models.plamoNote": "「PLaMo 3（ローカル）」はこのパソコン上のローカル翻訳モデルを使います。速く、Claude の利用枠を使いませんが、品質は Claude より劣ります。状態と用語集は下にあります。",
       "model.google": "Google 翻訳（無料、内容は Google に送信）",
+      "model.google.short": "Google 翻訳",
       "models.googleNote": "次の機能に「Google 翻訳」を選んでいます：{list}。内容は Google 翻訳に送られます（まず Google のウェブ翻訳向け公開キーのエンドポイントを使い、失敗すると無料エンドポイントに切り替えます。どちらも非公式のため、制限されたり使えなくなったりすることがあります。自動翻訳のサイトも送られます。プロキシが必要なネットワークでは接続できません）。用語集と思考のスイッチは使われません。",
       "google.thinkingNA": "この機能は「Google 翻訳」を選んでいるため、思考のスイッチは使われません。",
       "models.googleLimitSel": "選択テキスト翻訳は辞書のような読みや語義を出さず、普通の翻訳だけになります。",
@@ -5768,8 +5771,13 @@
       for (var i = 0; i < options.length; i++) if (options[i].value === v) return options[i].label;
       return v == null ? '—' : String(v);
     }
+    // 選項可帶 short（可省略）：按鈕上顯示短名、title 放完整 label；選單列照舊顯示完整 label（例：Google 翻譯的整句說明會被按鈕寬度截掉）
+    function shortFor(v) {
+      for (var i = 0; i < options.length; i++) if (options[i].value === v) return options[i].short || '';
+      return '';
+    }
     function setOptions(arr) {
-      var key = JSON.stringify(arr);
+      var key = JSON.stringify(arr); // 物件的每個欄位（含 short）都算進來
       if (key === optionsKey) return;
       optionsKey = key;
       options = arr.slice();
@@ -5792,7 +5800,10 @@
     function setValue(v) {
       value = v;
       var label = labelFor(v);
-      valueEl.textContent = label;
+      var short = shortFor(v);
+      valueEl.textContent = short || label;
+      // 同一顆按鈕會重用：沒有 short 的選項一定要移除 title（從 Google 切走不能留著它的說明）
+      if (short) btn.setAttribute('title', label); else btn.removeAttribute('title');
       if (dot) dot.textContent = String(label).charAt(0).toUpperCase();
       Array.prototype.forEach.call(list.children, function (li, i) {
         li.setAttribute('aria-selected', options[i] && options[i].value === v ? 'true' : 'false');
@@ -6208,7 +6219,7 @@
       opts.push(found === false ? { value: 'plamo', label: t(tk('model.plamoMissing')), disabled: true } : { value: 'plamo', label: t(tk('model.plamo')) });
     }
     // Google 翻譯：伺服器的 meta.googleTasks 列出的用途才有（舊伺服器沒有這個鍵 → 不列；直播的 'live' 在 0.16.7 起才列，值存在 live.engine）
-    if (Array.isArray(meta && meta.googleTasks) && meta.googleTasks.indexOf(task) !== -1) opts.push({ value: 'google', label: t(tk('model.google')) });
+    if (Array.isArray(meta && meta.googleTasks) && meta.googleTasks.indexOf(task) !== -1) opts.push({ value: 'google', label: t(tk('model.google')), short: t(tk('model.google.short')) });
     return opts;
   }
   // PLaMo 3（本機）能不能選：要的元件確定沒裝（llama-server 或全部模型）→ false；否則照 /api/status 的檔案檢查（plamoFound；不知道 → null，不擋）
@@ -7897,8 +7908,9 @@
     meta.appendChild(document.createTextNode(bits.join(' · ')));
     // 所在頁面的標題（用 Claude 翻的短段落才有）：同樣的短字是哪一頁的分得出來
     if (e.source && typeof e.source.pageTitle === 'string') {
-      meta.appendChild(document.createTextNode(' · '));
-      var page = el('span', 'imt-ce-page', t('ce.page', { title: cePageText(e.source.pageTitle) }));
+      // 分隔符放在 span 裡：span 是 inline-block、標題長時整塊換行，分隔符要跟著走（不然上一行尾留一個孤單的「·」）
+      meta.appendChild(document.createTextNode(' '));
+      var page = el('span', 'imt-ce-page', '· ' + t('ce.page', { title: cePageText(e.source.pageTitle) }));
       setTitle(page, e.source.pageTitle);
       meta.appendChild(page);
     }

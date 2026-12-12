@@ -84,10 +84,15 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.15.62']);
+  assert.deepEqual(h.version, ['0.15.63']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['Yakuru']);
   assert.deepEqual(h.namespace, ['yakuru']);
+  // Tampermonkey 選單與管理頁顯示的名稱（依瀏覽器語言挑 @name:xx）；基本的 @name 與 @namespace 不變
+  assert.deepEqual(h['name:zh-TW'], ['Yakuru - 網頁、字幕、圖片翻譯']);
+  assert.deepEqual(h['name:zh-CN'], ['Yakuru - 网页、字幕、图片翻译']);
+  assert.deepEqual(h['name:ja'], ['Yakuru - ウェブ・字幕・画像翻訳']);
+  assert.deepEqual(h['name:en'], ['Yakuru - web page, subtitle & image translation']);
   assert.deepEqual(h.connect, ['127.0.0.1']);
   assert.deepEqual(h.grant, ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'unsafeWindow']);
   // 第三階段：網頁翻譯要在所有網站執行（Prime Video 頁改由 isPrimeVideoPage 在腳本裡判斷）
@@ -97,7 +102,21 @@ test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計�
   assert.deepEqual(h.downloadURL, ['http://127.0.0.1:8787/userscript/translate.user.js']);
   assert.deepEqual(h.updateURL, ['http://127.0.0.1:8787/userscript/translate.user.js']);
   // 沒有計畫以外的標頭
-  assert.deepEqual(Object.keys(h).sort(), ['connect', 'downloadURL', 'grant', 'include', 'match', 'name', 'namespace', 'run-at', 'updateURL', 'version'].sort());
+  assert.deepEqual(Object.keys(h).sort(), ['connect', 'downloadURL', 'grant', 'icon', 'icon64', 'include', 'match', 'name', 'name:en', 'name:ja', 'name:zh-CN', 'name:zh-TW', 'namespace', 'run-at', 'updateURL', 'version'].sort());
+});
+
+test('標頭：@icon／@icon64 是 assets/icon-32.png／icon-64.png 原檔的 PNG data URI（不連 127.0.0.1，伺服器沒開也看得到），各只有一行、幾 KB 以內', () => {
+  const h = us.parseUserscriptHeader(SOURCE);
+  for (const [key, file, px] of [['icon', 'icon-32.png', 32], ['icon64', 'icon-64.png', 64]]) {
+    assert.equal(h[key].length, 1, key);
+    const m = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(h[key][0]);
+    assert.ok(m, `${key} 是 PNG data URI`);
+    const bytes = Buffer.from(m[1], 'base64');
+    assert.ok(bytes.equals(fs.readFileSync(path.join(__dirname, '..', 'assets', file))), `${key} 和 assets/${file} 一模一樣`);
+    assert.equal(bytes.readUInt32BE(16), px, `${key} 寬 ${px}`);
+    assert.equal(bytes.readUInt32BE(20), px, `${key} 高 ${px}`);
+    assert.ok(h[key][0].length <= 4096, `${key} 的 data URI 不超過 4 KB（${h[key][0].length}）`);
+  }
 });
 
 test('改名 Yakuru：強調色是紫色（#7c3aed、滑過 #6d28d9），舊的粉紅一個都不剩；網頁上的元素 id／class 都以 yakuru- 開頭', () => {
@@ -127,6 +146,12 @@ test('標頭守衛：除了 @version 那一行，標頭逐行和寫死的清單�
     '// ==UserScript==',
     '// @name         Yakuru',
     '// @namespace    yakuru',
+    '// @name:zh-TW   Yakuru - 網頁、字幕、圖片翻譯',
+    '// @name:zh-CN   Yakuru - 网页、字幕、图片翻译',
+    '// @name:ja      Yakuru - ウェブ・字幕・画像翻訳',
+    '// @name:en      Yakuru - web page, subtitle & image translation',
+    `// @icon         data:image/png;base64,${fs.readFileSync(path.join(__dirname, '..', 'assets', 'icon-32.png')).toString('base64')}`,
+    `// @icon64       data:image/png;base64,${fs.readFileSync(path.join(__dirname, '..', 'assets', 'icon-64.png')).toString('base64')}`,
     '// @match        http://*/*',
     '// @match        https://*/*',
     '// @include      /^http:\\/\\/127\\.0\\.0\\.1:\\d+\\/settings/',
@@ -254,8 +279,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.15\.62\b/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.15\.61\b/g) || []).length, 0, '上一版（0.15.61）的版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.15\.63\b/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.15\.62\b/g) || []).length, 0, '上一版（0.15.62）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.14\.\d/g) || []).length, 0, '上一版（0.14.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.13\.\d/g) || []).length, 0, '上一版（0.13.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.1[12]\.\d/g) || []).length, 0, '上一版（0.11.x、0.12.x）的版本字串不殘留');

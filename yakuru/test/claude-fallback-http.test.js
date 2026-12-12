@@ -379,3 +379,30 @@ test('只重新翻譯對照表全命中的頁：GET /api/settings?claude=fresh �
   assert.equal(s.authChecks(), 2);
 });
 
+
+// 字幕開始時提示用哪個引擎（plans/yakuru-engine-hint.md）：暫時改用別的引擎時 fallback 與 engine 都帶（腳本看到 fallback 就只出備援提示）
+test('0.15.63 腳本、沒登入、本機模型可用：字幕回應同時有 fallback:plamo 與 engine:plamo；直播 /start 只帶 fallback，取件時翻出來的句子帶 engine:plamo', async (t) => {
+  const NEW63 = { 'X-Imt-Script': '0.15.63' };
+  const s = await startServer(t, { auth: 'not-logged-in', plamo: true });
+  const sub = await s.post('/translate/subtitles', { cues: [{ id: '1', text: '今日の天気' }], targetLang: 'zh-TW' }, NEW63);
+  assert.equal(sub.status, 200, sub.text);
+  assert.deepEqual([sub.json.fallback, sub.json.engine], ['plamo', 'plamo']);
+  // 0.15.61 的腳本：只有 fallback（回應和以前一樣）
+  const sub61 = await s.post('/translate/subtitles', { cues: [{ id: '1', text: '明日の天気' }], targetLang: 'zh-TW' });
+  assert.deepEqual([sub61.json.fallback, sub61.json.engine], ['plamo', undefined]);
+  const st = await s.post('/translate/live/start', { targetLang: 'zh-TW' }, NEW63);
+  assert.equal(st.status, 200, st.text);
+  assert.deepEqual([st.json.fallback, st.json.engine], ['plamo', undefined]);
+  const id = st.json.sessionId;
+  const poll = async () => (await s.post('/translate/live/poll', { sessionId: id, after: 0 }, NEW63)).json;
+  await until(async () => (await poll()).state === 'ready', 'ready');
+  const speech = Buffer.alloc(500 * 32, 1);
+  speech.write('QZTEXT:今日天氣|', 0, 'utf8');
+  await s.post('/translate/live/chunk', { sessionId: id, seq: 0, sampleRate: 16000, pcmBase64: speech.toString('base64') }, NEW63);
+  await s.post('/translate/live/chunk', { sessionId: id, seq: 1, sampleRate: 16000, pcmBase64: Buffer.alloc(500 * 32).toString('base64') }, NEW63);
+  let got;
+  await until(async () => { got = await poll(); return got.items.length === 1; }, 'item');
+  assert.equal(got.items[0].engine, 'plamo');
+  await s.post('/translate/live/stop', { sessionId: id }, NEW63);
+  assert.equal(s.claudeRuns().length, 0);
+});
