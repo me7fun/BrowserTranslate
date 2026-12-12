@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.64
+// @version      0.15.65
 // @name:zh-TW   Yakuru - 網頁、字幕、圖片翻譯
 // @name:zh-CN   Yakuru - 网页、字幕、图片翻译
 // @name:ja      Yakuru - ウェブ・字幕・画像翻訳
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.64';
+const VERSION = '0.15.65';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -3389,6 +3389,9 @@ function isSameWebTranslation(src, tr) {
 // 一段有多個文字節點時，每個節點一對 ⟦i⟧…⟦/i⟧（i 從 1 起、依 DOM 順序），送出時帶 marks＝節點數；只有一個節點送純文字。
 // 譯文回來依標記寫回各自的節點；標記不合格 → 逐節點各自翻（短文字、無標記）。規則與伺服器 webpage.js 的 splitMarked 相同。
 const WEB_MARK_MAX = 60;   // 一段最多幾個文字節點（＝伺服器 MAX_MARKS 與每批上限：逐節點退路一次送得完）
+// 行內單位裡又夾格式、整個當一個可翻單位時（plans/yakuru-inline-nested-unit.md），PLaMo 的單位文字最多幾個字：
+// 整個 <a i=k>…</a> 在伺服器切片時不可切（HTML_ATOM_RE），取伺服器 plamo-translate.js 的 CALLER_LIMITS.webpage.maxChunkChars（400）的一半
+const WEB_PLAMO_UNIT_MAX = 200;
 const WEB_MARK_TOKEN_RE = /⟦(\/?)(\d{1,3})⟧/g;
 const WEB_MARK_CHAR_RE = /[⟦⟧]/;
 const WEB_MARK_ESC_RE = /[〚〛]/;
@@ -6168,6 +6171,7 @@ const pure = {
   shouldSplitWebBatch,
   isSameWebTranslation,
   WEB_MARK_MAX,
+  WEB_PLAMO_UNIT_MAX,
   webMarkEncode,
   webMarkDecode,
   webMarkJoin,
@@ -13238,6 +13242,9 @@ const WEB_FIGHT_WINDOW_MS = 10000;
 const WEB_INLINE_NO_MOVE = new Set(['IFRAME', 'VIDEO', 'AUDIO', 'OBJECT', 'EMBED', 'CANVAS', 'INPUT', 'SELECT', 'TEXTAREA', 'BUTTON']);
 const WEB_INLINE_BOX_DEPTH = 3;            // 行內重排往外殼裡最多走幾層（inlineEligible）
 const WEB_INLINE_SCAN_MAX = 300;          // 一段的單位裡最多看幾個元素（超過就不用新格式）
+// 行內單位裡又夾格式時（plans/yakuru-inline-nested-unit.md）：單位裡有這些就不合併——畫面上看得到、但不在收集到的文字節點裡
+// （<br> 只是 tmpl 裡的空白、ruby 的讀音、圖片圖示），合併後譯文寫進一個節點，它們會留在原位、和譯文的相對位置就錯了
+const WEB_NEST_VISUAL = new Set(['BR', 'RUBY', 'RT', 'RP', 'IMG', 'SVG', 'PICTURE', 'MATH']);
 
 // 強制略過的子樹（挑段落與擷取文字共用同一套）
 const WEB_SKIP_MEDIA = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'MATH', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO']);
@@ -14581,9 +14588,11 @@ function startWebpage(diag, loaderHost, live) {
       const list = unitAt.get(k);
       if (list) list.push(i); else unitAt.set(k, [i]);
     }
-    // 單位：可翻（整個元素恰好一個文字節點，有字母、不是程式碼）或原樣（裡面的字都沒有字母或都是程式碼）；其他的首版不支援
+    // 單位：可翻（整個元素恰好一個文字節點，有字母、不是程式碼；或 nestedHost 說可以合併的多個文字節點）或原樣（裡面的字都沒有字母或都是程式碼）；
+    // 其他的不支援（nested）
     const els = [];
     const kinds = [];
+    const hosts = [];   // 可翻單位的譯文寫進哪個文字節點（P.tn 的序號；原樣單位 -1）
     const unitOf = new Array(P.tn.length).fill(-1);
     let words = 0;
     for (const [k, list] of unitAt) {
@@ -14591,11 +14600,19 @@ function startWebpage(diag, loaderHost, live) {
       // 帶字的引用標記拆成好幾個文字節點（日文維基的 [注釈 1]＝「[」「注釈」「 1」「]」）：當原樣單位——不翻、整個跟著搬
       // （和 [17] 同一種待遇；不這樣整段會因為 nested 退回舊格式）。只有一個文字節點的照舊當可翻單位，不改既有行為
       if (real.length && list.length !== 1 && webCiteMark(tagOf(kids[k]), list.map((i) => P.tn[i].text))) real = [];
-      if (real.length && list.length !== 1) return { ok: false, why: 'nested', inner: unitAt.size === 1 && !free.size ? kids[k] : null };
+      let host = real.length ? list[0] : -1;
+      if (real.length && list.length !== 1) {
+        // 單位裡又夾格式（plans/yakuru-inline-nested-unit.md）：外殼路走得通時照舊往裡走；走不通而且 nestedHost 說安全
+        // （Google／PLaMo）→ 整個單位當一個可翻單位，譯文寫進主節點、其他文字節點清空（planInline）
+        const inner = unitAt.size === 1 && !free.size ? kids[k] : null;
+        host = inner ? -1 : nestedHost(P, kids[k], list);
+        if (host === -1) return { ok: false, why: 'nested', inner };
+      }
       if (real.length) words++;
       for (const i of list) unitOf[i] = els.length;
       els.push(kids[k]);
       kinds.push(real.length ? 'text' : 'keep');
+      hosts.push(host);
     }
     // 可翻單位至少 2 個。Google／PLaMo 會照譯文語序搬標籤，舊格式（每格照原順序）常對不上 → 伺服器收 1 個單位時，1 個也用新格式
     // （Claude 不變：照順序寫得好，放寬只會讓快取鍵變、不用預熱池；plans/imt-lite-web-inline-single.md）
@@ -14652,7 +14669,125 @@ function startWebpage(diag, loaderHost, live) {
       if (els.indexOf(n) !== -1) return no('focus');
       break;
     }
-    return { ok: true, box: el, kids, a, b, free, els, kinds, unitOf, fixed, spacers, tn: P.tn.map((t) => t.node) };
+    return { ok: true, box: el, kids, a, b, free, els, kinds, hosts, unitOf, fixed, spacers, tn: P.tn.map((t) => t.node) };
+  }
+
+  // 單位裡又夾格式（u＝單位元素、list＝它底下的文字節點序號，2 個以上）能不能整個當一個可翻單位（plans/yakuru-inline-nested-unit.md）。
+  // 可以 → 回主節點（譯文寫進去的文字節點，P.tn 的序號）；不行 → -1（照舊 nested）。以下全部成立才可以：
+  // Google／PLaMo；沒有程式碼；沒有文字節點在 SUP／SUB 底下（腳註、10⁶）；沒有「沒字母但有數字」的節點（1.5×10<sup>6</sup>、CO<sub>2</sub>）；
+  // PLaMo 時單位文字不超過 WEB_PLAMO_UNIT_MAX；單位裡沒有看得到、但不在 P.tn 的內容（translate="no"、aria-hidden、ruby、圖示、圖片）也沒有 <br>；
+  // 內層連結最多 1 個、有的話它的字母要過半；主節點以外的節點所在的元素（往上到單位為止、不含包著主節點的）沒有自己的框。
+  // 主節點：有內層連結 → 連結裡字母最多的節點；沒有 → 單位裡字母最多的節點（一樣多取先出現的）
+  function nestedHost(P, u, list) {
+    const wm = webEngine();
+    if (wm !== 'google' && wm !== 'plamo') return -1;
+    const under = (n, anc) => { for (let c = n, hop = 0; c && hop < 64; c = c.parentNode, hop++) { if (c === anc) return true; if (c === u) return false; } return false; };
+    for (const i of list) {
+      const t = P.tn[i];
+      if (t.code) return -1;
+      if (!WEB_LETTER_RE.test(t.text) && /\p{N}/u.test(t.text)) return -1;
+      for (let c = t.node.parentNode, hop = 0; c && hop < 64; c = c.parentNode, hop++) {
+        const tag = tagOf(c);
+        if (tag === 'SUP' || tag === 'SUB') return -1;
+        if (c === u) break;
+      }
+    }
+    if (wm === 'plamo' && nestedSrc(P, list).length > WEB_PLAMO_UNIT_MAX) return -1;
+    // 子樹掃描（有上限）：畫面上真的不畫的子樹（hidden 屬性、display:none、visibility:hidden）與不畫的元素略過——留在原位也看不到。
+    // 看的是畫面，不是 hiddenReason：aria-hidden 只對讀屏藏、只給讀屏的字（sr-only）不在 P.tn，兩種都照「看得到但不在 P.tn」算、不合併
+    const notDrawn = (e) => {
+      if (attrOfEl(e, 'hidden') !== null) return true;
+      const cs = computed(e);
+      return !!cs && (cs.display === 'none' || cs.visibility === 'hidden');
+    };
+    const own = new Set(list.map((i) => P.tn[i].node));
+    let link = null;
+    let links = 0;
+    let seen = 0;
+    const stack = [u];
+    while (stack.length) {
+      const e = stack.pop();
+      if (e.nodeType === 3) {
+        if (!own.has(e) && /\S/.test(String(e.nodeValue || ''))) return -1;
+        continue;
+      }
+      if (e.nodeType !== 1) continue;
+      if (++seen > WEB_INLINE_SCAN_MAX) return -1;
+      const tag = tagOf(e);
+      if (WEB_NO_RENDER.has(tag)) continue;
+      if (e !== u) {
+        if (notDrawn(e)) continue;
+        if (WEB_NEST_VISUAL.has(tag) || webIconClass(attrOfEl(e, 'class'))) return -1;
+        for (const which of ['::before', '::after']) {
+          const content = pseudoContent(e, which);
+          if (content !== 'none' && content !== 'normal') return -1;   // CSS 畫的圖示、<q> 的引號（讀不到也算有）
+        }
+        if (isLinkEl(e)) { links++; link = e; }
+      }
+      const sub = e.childNodes || [];
+      for (let i = sub.length - 1; i >= 0; i--) stack.push(sub[i]);
+    }
+    if (links > 1) return -1;
+    const letters = (i) => (P.tn[i].text.match(/\p{L}/gu) || []).length;
+    const inLink = (i) => !!link && under(P.tn[i].node, link);
+    let total = 0;
+    let linked = 0;
+    for (const i of list) { total += letters(i); if (inLink(i)) linked += letters(i); }
+    const pick = (cands) => {
+      let best = -1;
+      let most = 0;
+      for (const i of cands) { const c = letters(i); if (c > most) { best = i; most = c; } }
+      return best;
+    };
+    // 有內層連結（isLinkEl：有 href 的 <a>、按鈕）時只有「連結字母過半、主節點在連結裡」才合併：連結占少數的話主節點在連結外，
+    // 連結的字會被清空、沒有可點的地方也沒有無障礙名稱 → 照舊 nested（Codex review 2）。沒有 href 的 <a>（錨點）不算連結
+    if (link && linked * 2 <= total) return -1;
+    const host = pick(link ? list.filter(inLink) : list);
+    if (host === -1) return -1;
+    // 清空之後會留下空框或色塊：主節點以外的節點所在的元素（往上到單位為止；包著主節點的不會清空、不看）不能有自己的框
+    const hostNode = P.tn[host].node;
+    for (const i of list) {
+      if (i === host) continue;
+      for (let c = P.tn[i].node.parentNode, hop = 0; c && c !== u && hop < 64; c = c.parentNode, hop++) {
+        if (under(hostNode, c)) break;
+        if (ownBox(c)) return -1;
+      }
+    }
+    return host;
+  }
+
+  // 元素有自己的框：邊框（寬度＞0 且樣式不是 none／hidden）、不透明的背景色、背景圖、內距（判法同 inlineFiller）；樣式讀不到也算有
+  function ownBox(e) {
+    const cs = computed(e);
+    if (!cs) return true;
+    const val = (v) => String(v === undefined || v === null ? '' : v).trim();
+    const bg = val(cs.backgroundColor);
+    if (bg !== '' && bg !== 'transparent' && !/^rgba\([^)]*,\s*0\)$/.test(bg)) return true;
+    const img = val(cs.backgroundImage);
+    if (img !== '' && img !== 'none') return true;
+    for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+      const w = parseFloat(val(cs[`border${side}Width`]));
+      const st = val(cs[`border${side}Style`]);
+      if (w > 0 && st !== 'none' && st !== 'hidden') return true;
+      if (parseFloat(val(cs[`padding${side}`])) > 0) return true;
+    }
+    return false;
+  }
+
+  // 合併單位的原文：和 webInlineEncode 同一種串法（節點照 tmpl 的空白接起來）再壓空白
+  function nestedSrc(P, list) {
+    const set = new Set(list);
+    let out = '';
+    let gap = false;
+    for (const tok of P.tmpl || []) {
+      if (typeof tok !== 'number') { gap = true; continue; }
+      if (set.has(tok)) {
+        if (gap && out) out += ' ';
+        out += P.tn[tok].text;
+      }
+      gap = false;
+    }
+    return normalizeWebText(out);
   }
 
   // 段落中間不帶任何要翻的字的元素，能不能留在行內重排的範圍裡（inlineEligible 的 gap 例外）：
@@ -14756,13 +14891,21 @@ function startWebpage(diag, loaderHost, live) {
     }
     for (; wi < wordy.length; wi++) { writes.push([wordy[wi], '']); seq.push(wordy[wi]); }
     for (; bi < blank.length; bi++) { writes.push([blank[bi], '']); seq.push(blank[bi]); }
-    // 可翻單位：它唯一的文字節點寫譯文（和原文相同就不寫）；原樣單位不寫
+    // 可翻單位：它唯一的文字節點寫譯文（和原文相同就不寫）；原樣單位不寫。
+    // 合併的單位（裡面又夾格式，nestedHost）：主節點寫整個單位的譯文、其他每個文字節點（含只有標點的）寫成空字串；
+    // 譯文和單位原文的串接相同（模型原樣回傳）→ 整個單位都不寫，斜體等格式不白白丟掉
     for (let k = 0; k < n; k++) {
       if (q.kinds[k] !== 'text') continue;
-      const t = P.tn[q.unitOf.indexOf(k)];
+      const host = q.hosts ? q.hosts[k] : q.unitOf.indexOf(k);
+      const t = P.tn[host];
+      if (!t) return null;
       const v = String(r.units[k] === undefined || r.units[k] === null ? '' : r.units[k]).trim();
       if (v === '') return null;
-      writes.push([t.node, normalizeWebText(v) === t.text ? null : v]);
+      const list = [];
+      q.unitOf.forEach((u, i) => { if (u === k) list.push(i); });
+      if (list.length === 1) { writes.push([t.node, normalizeWebText(v) === t.text ? null : v]); continue; }
+      const same = normalizeWebText(v) === nestedSrc(P, list);
+      for (const i of list) writes.push([P.tn[i].node, same ? null : i === host ? v : '']);
     }
     // 註解與不佔畫面的元素（q.fixed）留在原本的位置；只裝空白的行內元素（q.spacers）排到最後
     const fixed = q.fixed || new Set();
