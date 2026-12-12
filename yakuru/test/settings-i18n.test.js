@@ -286,25 +286,26 @@ test('腳本只用 fetch 連同源的相對路徑；不用其他連線方式', (
 // ---------------------------------------------------------------------------
 
 // 從主腳本抽出 renderOptions() 的原始碼，用假的下拉與小工具執行，回傳介面語言下拉拿到的代碼。
-function uiLangOptionsFor(meta, currentLang) {
+function uiLangOptionsFor(meta, currentLang, opts = {}) {
   const head = '  function renderOptions() {';
   const a = mainCode.indexOf(head);
   assert.ok(a >= 0, '找不到 renderOptions()，解析可能壞了');
   const b = mainCode.indexOf('\n  }\n', a);
   assert.ok(b > a, 'renderOptions() 沒有結束，解析可能壞了');
   const src = mainCode.slice(a, b + 4);
-  const fake = () => ({ got: null, setOptions(o) { this.got = o; } });
+  const fake = (value = null) => ({ got: null, setOptions(o) { this.got = o; }, getValue() { return value; } });
   const env = {
-    state: { meta }, uiLang: currentLang, UI_LANGS: LANGS,
+    state: { meta, settings: opts.settings }, uiLang: currentLang, UI_LANGS: LANGS, UI_FOLLOW: 'follow',
     TARGET_LANG_FALLBACK: ['zh-TW'], MODEL_LABELS: { sonnet: 'Sonnet' }, THEME_OPTIONS: [], ORDER_OPTIONS: [],
-    ddTarget: fake(), ddUiLang: fake(), ddTheme: fake(), ddOrder: fake(), modelDropdowns: {},
-    codeLabel: (p, v) => p + v, t: (k) => k,
+    ddTarget: fake(opts.target), ddUiLang: fake(), ddTheme: fake(), ddOrder: fake(), modelDropdowns: {},
+    codeLabel: (p, v) => p + v, t: (k, vars) => (vars ? `${k}|${JSON.stringify(vars)}` : k),
+    gen: (x) => (x && x.general) || {}, uiLangForTarget: (x) => (LANGS.includes(x) ? x : 'en'),
     renderModelOptions() {}, renderLiveAsr() {}, // 模型下拉另有測試（G3、PLaMo）
   };
   const names = Object.keys(env);
   // eslint-disable-next-line no-new-func
   new Function(...names, `${src}\nrenderOptions();`)(...names.map((k) => env[k]));
-  return env.ddUiLang.got.map((o) => o.value);
+  return opts.full ? env.ddUiLang.got : env.ddUiLang.got.map((o) => o.value);
 }
 
 test('介面語言下拉：伺服器沒回 meta.uiLangs 時只提供目前的語言，不退回三個固定值', () => {
@@ -315,6 +316,108 @@ test('介面語言下拉：伺服器沒回 meta.uiLangs 時只提供目前的語
   // 伺服器有回清單：行為不變，只列本頁有字典的語言
   assert.deepEqual(uiLangOptionsFor({ uiLangs: ['zh-TW', 'en', 'ja'] }, 'zh-TW'), ['zh-TW', 'en', 'ja']);
   assert.deepEqual(uiLangOptionsFor({ uiLangs: ['en', 'fr', 'zh-TW'] }, 'zh-TW'), ['en', 'zh-TW']);
+});
+
+// ---------------------------------------------------------------------------
+// 介面語言「跟著預設目標語言」（plans/yakuru-ui-lang-follow.md）
+// ---------------------------------------------------------------------------
+
+test('跟著預設目標語言：字典三語都有 prefs.uiLangFollow、佔位符只有 {lang}；不放在 uiLang.*（那裡只能是三個原名）；說明寫到其他語言用 English', () => {
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    assert.ok(typeof d['prefs.uiLangFollow'] === 'string' && d['prefs.uiLangFollow'].trim(), lang);
+    assert.deepEqual(placeholders(d['prefs.uiLangFollow']), ['{lang}'], lang);
+    assert.match(d['prefs.uiLangDesc'], /English/, `${lang} 說明寫到其他語言用 English`);
+  }
+  assert.equal(I18N['zh-TW']['prefs.uiLangFollow'], '跟著預設目標語言（目前：{lang}）');
+  assert.equal(I18N.en['prefs.uiLangFollow'], 'Follow default target language ({lang})');
+  assert.equal(I18N.ja['prefs.uiLangFollow'], '既定の翻訳先言語に合わせる（現在：{lang}）');
+  // 和「預設目標語言」欄位同名
+  assert.ok(I18N['zh-TW']['prefs.uiLangFollow'].includes(I18N['zh-TW']['prefs.targetTitle']));
+  assert.ok(I18N.ja['prefs.uiLangFollow'].includes(I18N.ja['prefs.targetTitle']));
+  assert.ok(I18N.en['prefs.uiLangFollow'].toLowerCase().includes(I18N.en['prefs.targetTitle'].toLowerCase()));
+});
+
+test('跟著預設目標語言：舊伺服器（沒有 meta.uiLangFollow）不列「跟著」；新伺服器列在第一項，括號是照目標語言算出的介面語言', () => {
+  const uiLangs = ['zh-TW', 'en', 'ja'];
+  assert.deepEqual(uiLangOptionsFor({ uiLangs }, 'zh-TW'), ['zh-TW', 'en', 'ja']);
+  assert.deepEqual(uiLangOptionsFor({ uiLangs, uiLangFollow: 'yes' }, 'zh-TW'), ['zh-TW', 'en', 'ja'], '只認 true');
+  assert.deepEqual(uiLangOptionsFor({ uiLangs, uiLangFollow: true }, 'zh-TW'), ['follow', 'zh-TW', 'en', 'ja']);
+  // 括號：目標語言下拉的值優先，還沒設時用伺服器設定
+  const label = (o) => uiLangOptionsFor({ uiLangs, uiLangFollow: true }, 'zh-TW', { ...o, full: true })[0].label;
+  assert.equal(label({ target: 'ko' }), 'prefs.uiLangFollow|{"lang":"uiLang.en"}');
+  assert.equal(label({ target: 'ja', settings: { general: { targetLang: 'en' } } }), 'prefs.uiLangFollow|{"lang":"uiLang.ja"}');
+  assert.equal(label({ settings: { general: { targetLang: 'zh-TW' } } }), 'prefs.uiLangFollow|{"lang":"uiLang.zh-TW"}');
+});
+
+test('跟著預設目標語言：設定頁的 uiLangForTarget 和伺服器 config.js 的結果一致', () => {
+  const config = require('../config');
+  const fn = run({ fns: ['uiLangForTarget'], env: { UI_LANGS: LANGS } }, 'uiLangForTarget');
+  for (const tgt of [...config.TARGET_LANGS, 'fr', '', undefined]) assert.equal(fn(tgt), config.uiLangForTarget(tgt), String(tgt));
+  assert.deepEqual([...config.UI_LANGS], LANGS);
+});
+
+// 抽出基本設定的兩個下拉（ddTarget、ddUiLang）的定義，用假的 createDropdown 執行，回傳兩個 onChange 與紀錄
+function prefsDropdowns({ meta = { uiLangFollow: true }, settings = { general: { targetLang: 'zh-TW', uiLangFollow: true } }, uiValue = 'follow', targetValue = 'zh-TW' } = {}) {
+  const a = mainCode.indexOf('\n  var ddTarget = createDropdown({');
+  const b = mainCode.indexOf('\n  var ddTheme = createDropdown({');
+  assert.ok(a >= 0 && b > a, '找不到 ddTarget／ddUiLang，解析可能壞了');
+  const log = [];
+  const made = [];
+  const env = {
+    state: { meta, settings }, UI_LANGS: LANGS, UI_FOLLOW: 'follow',
+    createDropdown: (opts) => { const d = { opts, getValue: () => d.value }; made.push(d); return d; },
+    gen: (x) => (x && x.general) || {},
+    applyUiLang: (l) => log.push(['applyUiLang', l]),
+    renderOptions: () => log.push(['renderOptions']),
+    save: (section, patch) => log.push(['save', section, patch]),
+  };
+  const src = [extractFn('uiLangForTarget'), extractFn('followSupported'), extractFn('followSelected'), mainCode.slice(a + 1, b)].join('\n');
+  const names = Object.keys(env);
+  // eslint-disable-next-line no-new-func
+  new Function(...names, `${src}\nreturn [ddTarget, ddUiLang];`)(...names.map((k) => env[k]));
+  const [target, ui] = made;
+  target.value = targetValue;
+  ui.value = uiValue;
+  return { log, target, ui };
+}
+
+test('跟著預設目標語言：介面語言跟著時改目標語言 → 先照新目標切畫面再存；沒跟著只重畫選項、不換語言', () => {
+  for (const [v, want] of [['en', 'en'], ['ja', 'ja'], ['ko', 'en'], ['zh-CN', 'en'], ['zh-TW', 'zh-TW']]) {
+    const d = prefsDropdowns();
+    d.target.value = v;
+    d.target.opts.onChange(v);
+    assert.deepEqual(d.log, [['applyUiLang', want], ['save', 'prefs', { general: { targetLang: v } }]], v);
+  }
+  const fixed = prefsDropdowns({ uiValue: 'ja' });
+  fixed.target.opts.onChange('en');
+  assert.deepEqual(fixed.log, [['renderOptions'], ['save', 'prefs', { general: { targetLang: 'en' } }]]);
+  // 舊伺服器：下拉不會是「跟著」，就算是也不當跟著
+  const old = prefsDropdowns({ meta: {}, uiValue: 'follow' });
+  old.target.opts.onChange('ja');
+  assert.deepEqual(old.log[0], ['renderOptions']);
+});
+
+test('跟著預設目標語言：選「跟著」送 { uiLangFollow: true } 並照目前目標切畫面；選固定語言——新伺服器一起送 uiLangFollow:false，舊伺服器只送 uiLang（舊伺服器遇到不認得的鍵回 400）', () => {
+  const d = prefsDropdowns({ uiValue: 'zh-TW', targetValue: 'ko' });
+  d.ui.opts.onChange('follow');
+  assert.deepEqual(d.log, [['applyUiLang', 'en'], ['save', 'prefs', { general: { uiLangFollow: true } }]]);
+  const f = prefsDropdowns();
+  f.ui.opts.onChange('ja');
+  assert.deepEqual(f.log, [['applyUiLang', 'ja'], ['save', 'prefs', { general: { uiLang: 'ja', uiLangFollow: false } }]]);
+  const old = prefsDropdowns({ meta: {}, uiValue: 'zh-TW' });
+  old.ui.opts.onChange('en');
+  assert.deepEqual(old.log, [['applyUiLang', 'en'], ['save', 'prefs', { general: { uiLang: 'en' } }]]);
+  assert.ok(!('uiLangFollow' in old.log[1][2].general));
+});
+
+test('跟著預設目標語言：renderAll 先設目標語言下拉再套語言（括號照它算），介面語言下拉在跟著時顯示「跟著」', () => {
+  const src = extractFn('renderAll');
+  const iTarget = src.indexOf('ddTarget.setValue(g.targetLang);');
+  const iApply = src.indexOf('applyUiLang(lang);');
+  assert.ok(iTarget >= 0 && iApply > iTarget, '先 ddTarget.setValue 再 applyUiLang');
+  assert.match(src, /ddUiLang\.setValue\(followSupported\(\) && g\.uiLangFollow === true \? UI_FOLLOW : lang\);/);
+  assert.match(src, /storeLang\(lang\);/, '記下的是實際語言（重新整理前的畫面不會閃成別的語言）');
 });
 
 // ---------------------------------------------------------------------------
@@ -462,7 +565,7 @@ test('影片字幕：舊伺服器時 renderAll() 不丟例外、也不碰字幕�
       state: { settings, meta: {}, page: 'general', listeningPort: 8787 },
       gen: (s) => (s && s.general) || {}, mdl: (s) => (s && s.models) || {},
       normLang: (v) => v || 'zh-TW', applyUiLang() {}, storeLang() {}, applyTheme() {},
-      ddTarget: dd(), ddUiLang: dd(), ddTheme: dd(), ddOrder: dd(),
+      ddTarget: dd(), ddUiLang: dd(), ddTheme: dd(), ddOrder: dd(), followSupported: () => false, UI_FOLLOW: 'follow',
       setSwitch() {}, swLearning: {}, renderMode() {}, modelDropdowns: {}, renderModelOptions() {}, renderLiveAsr() {},
       NUMBER_FIELDS: [], syncNumber() {}, $: (id) => nodes[id], route() {},
       renderSubtitles: () => { calls.renderSubtitles++; },

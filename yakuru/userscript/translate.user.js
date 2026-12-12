@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.59
+// @version      0.15.60
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.59';
+const VERSION = '0.15.60';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -4252,6 +4252,14 @@ function inputCacheBlock(settings) {
   return blk;
 }
 
+// 由伺服器的設定回應更新設定快照時，介面語言也寫進 GM 'uiLang'：Tampermonkey 選單（含外殼的那一項）只讀它。
+// 介面語言跟著預設目標語言時，在懸浮球面板改了目標語言，選單下次載入也要換（plans/yakuru-ui-lang-follow.md D3）。
+// 回傳要寫的語言；回應裡沒有認得的語言、或和已存的相同 → ''（不寫）
+function uiLangToStore(settings, stored) {
+  const ui = settingsView(settings).uiLang;
+  return ui && ui !== stored ? ui : '';
+}
+
 // 設定快照（GM 儲存的 settingsCache）：逐欄白名單重組，所以不會有通行碼。用 settingsCacheView 讀回
 function settingsCacheFrom(settings) {
   const v = webSettingsView(settings);
@@ -6077,6 +6085,7 @@ const pure = {
   webSettingsView,
   webModelsOf,
   settingsCacheFrom,
+  uiLangToStore,
   settingsCacheView,
   webSiteDecision,
   webAutoWanted,
@@ -11571,6 +11580,7 @@ function startImage(diag, loaderHost) {
       const settings = r.json.settings;
       view = imageSettingsView(settings);
       try { putStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings))); } catch (_) { /* 存不了不影響 */ }
+      try { const ui = uiLangToStore(settings, readStored('uiLang', '')); if (ui) putStored('uiLang', ui); } catch (_) { /* 存不了不影響 */ }
       if (!view.known) return idle(ent, 'serverOutdated');
       if (view.enabled === false) return idle(ent, 'imgOff');
       if (siteDisabled(location.hostname, view.disabledSites)) return idle(ent);
@@ -12513,6 +12523,8 @@ function startWrite(diag, loaderHost, field) {
       const v = writeSettingsView(settings);
       cacheView = v;
       writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
+      const uiNow = uiLangToStore(settings, readStored('uiLang', ''));
+      if (uiNow) writeStored('uiLang', uiNow);
       const why = !v.known ? 'no-write' : writeSiteReason(location.hostname, v);
       diag('wrt-settings', { ok: true, status: r.status, pass: !why, reason: why || null });
       if (why) {   // 舊伺服器、剛關掉、這個網站剛被擋：關面板並提示
@@ -12841,6 +12853,8 @@ function startWrite(diag, loaderHost, field) {
       const v = writeSettingsView(settings);
       cacheView = v;
       writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
+      const uiNow = uiLangToStore(settings, readStored('uiLang', ''));
+      if (uiNow) writeStored('uiLang', uiNow);
       const why = !v.known ? 'no-write' : (writeSiteReason(location.hostname, v) || (v.shortcut !== shortcut ? 'trigger-off' : ''));
       diag('wrt-settings', { ok: true, status: r.status, pass: !why, reason: why || null, known: false });
       if (why) return;   // 舊伺服器、關閉、網站被擋、快速鍵不是這一組：靜靜結束
@@ -13185,6 +13199,7 @@ function startWebpage(diag, loaderHost, live) {
   // 懸浮球
   let ballHost = null;
   let ballEl = null;
+  let ballLabelEl = null;            // 球上的字（介面語言換了要改，見 relangBall）
   let bubbleEl = null;
   let bubbleTimer = null;
   let ballReadds = 0;
@@ -16563,10 +16578,14 @@ function startWebpage(diag, loaderHost, live) {
   // 有譯文時（計畫 B8）語言或範圍變了重新開始、只換顯示方式就地切換
   function adoptSettings(settings) {
     const old = liveView;
+    const oldLang = uiLang();
     liveView = webSettingsView(settings);
     settingsEpoch++;
     writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
+    const uiNow = uiLangToStore(settings, readStored('uiLang', ''));
+    if (uiNow) writeStored('uiLang', uiNow);
     decision = decide(liveView);
+    if (uiLang() !== oldLang) relangBall(oldLang);
     // 換了網頁模型（面板、設定頁、別的分頁都算）：記住的譯文是舊模型翻的（對照表的鍵不含模型）→ 丟掉；
     // 翻譯中或已停下（例如 Google／PLaMo 出錯停下）→ 整頁用新模型重翻（也清掉停止原因、行內重排重新試）
     if (memoModel !== undefined && memoModel !== liveView.webpageModel) {
@@ -16630,7 +16649,7 @@ function startWebpage(diag, loaderHost, live) {
     ring.className = 'ring';
     const label = doc.createElement('span');
     const lang = uiLang();
-    label.textContent = lang === 'en' ? 'T' : (lang === 'ja' ? '訳' : '譯');
+    label.textContent = ballLabelFor(lang);
     const bubble = doc.createElement('div');
     bubble.className = 'bubble';
     bubble.style.setProperty('font-family', fontFamilyFor(langTagFor(lang)));
@@ -16645,6 +16664,7 @@ function startWebpage(diag, loaderHost, live) {
     ballHost = h;
     ballRoot = root;
     ballEl = ball;
+    ballLabelEl = label;
     bubbleEl = bubble;
     ballLook = '';
     placeBall(readStored(BALL_KEY_TOP, BALL_DEFAULT_TOP_PERCENT));
@@ -16661,8 +16681,27 @@ function startWebpage(diag, loaderHost, live) {
     ballHost = null;
     ballRoot = null;
     ballEl = null;
+    ballLabelEl = null;
     bubbleEl = null;
     diag('web-ball', { action: 'unmount' });
+  }
+
+  // 球上的字（照介面語言）
+  function ballLabelFor(lang) { return lang === 'en' ? 'T' : (lang === 'ja' ? '訳' : '譯'); }
+
+  // 介面語言換了（跟著預設目標語言時改了目標語言：這個面板、設定頁或別的分頁改的都算）：球上的字、提示字型、
+  // 滑過的說明換新語言；面板開著 → 關掉照新語言重開（面板的固定文字只在打開時畫）
+  function relangBall(from) {
+    if (!ballEl) return;
+    const lang = uiLang();
+    ballLabelEl.textContent = ballLabelFor(lang);
+    bubbleEl.style.setProperty('font-family', fontFamilyFor(langTagFor(lang)));
+    ballLook = '';   // refreshBall 照新語言重寫滑過的說明
+    const reopen = !!panelEl;
+    if (reopen) closePanel('lang');
+    diag('web-ball', { action: 'lang', from, to: lang, reopen });
+    if (reopen) openPanel();
+    refreshBall();
   }
 
   // 設定換了（讀到伺服器的設定後）：該掛就掛、不該掛就拿掉
@@ -18471,6 +18510,8 @@ function startSelection(diag, loaderHost, web) {
       const settings = r.json.settings;
       cacheView = selectionSettingsView(settings);
       writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
+      const uiNow = uiLangToStore(settings, readStored('uiLang', ''));
+      if (uiNow) writeStored('uiLang', uiNow);
       applyLang();
       if (phase === 'idle' && !selectionSiteReason(location.hostname, cacheView)) evaluate('recheck');
     });
@@ -18511,6 +18552,8 @@ function startSelection(diag, loaderHost, web) {
       const v = selectionSettingsView(settings);
       cacheView = v;
       writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
+      const uiNow = uiLangToStore(settings, readStored('uiLang', ''));
+      if (uiNow) writeStored('uiLang', uiNow);
       applyLang();
       if (location.href !== p.href) { closeAll('nav'); return; }
       const why = selectionSiteReason(location.hostname, v)
@@ -19288,6 +19331,8 @@ function startInput(diag, loaderHost) {
       const v = inputSettingsView(settings);
       cacheView = v;
       writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
+      const uiNow = uiLangToStore(settings, readStored('uiLang', ''));
+      if (uiNow) writeStored('uiLang', uiNow);
       const why = !v.known ? 'no-input'
         : (inputSiteReason(location.hostname, v) || (v.shortcut !== j.pressed ? 'trigger-off' : ''));
       diag('inp-settings', { ok: true, status: r.status, pass: !why, reason: why || null });

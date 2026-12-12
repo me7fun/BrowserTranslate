@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const {
   loadOrCreateConfig, createConfigStore, validateSettings, sanitizePatch,
-  defaultConfig, deepMerge, toPublicSettings, UI_LANGS,
+  defaultConfig, deepMerge, toPublicSettings, UI_LANGS, uiLangForTarget,
 } = require('../config');
 
 let root;
@@ -290,6 +290,161 @@ test('uiLang：store.update 接受三個合法值並寫檔；非法值拒絕、�
   assert.deepEqual(fs.readFileSync(p), beforeDisk);
   assert.equal(JSON.stringify(store.get()), beforeMem);
   assert.equal(store.get().general.uiLang, 'ja');
+});
+
+// ---------------------------------------------------------------------------
+// 介面語言跟著預設目標語言 general.uiLangFollow（plans/yakuru-ui-lang-follow.md）
+// ---------------------------------------------------------------------------
+
+// 寫一個設定檔（general 給 undefined＝整塊不寫）→ 載入
+async function loadWithGeneral(name, general) {
+  const p = freshPath(name);
+  const text = JSON.stringify(general === undefined ? { token: 'f'.repeat(64) } : { token: 'f'.repeat(64), general });
+  fs.writeFileSync(p, text);
+  const r = await loadOrCreateConfig(p);
+  return { p, text, ...r };
+}
+
+test('uiLangFollow：uiLangForTarget 五種目標語言的對應（有字典用同一種，其他 English）', () => {
+  assert.deepEqual(TARGET_LANGS.map((t) => [t, uiLangForTarget(t)]),
+    [['zh-TW', 'zh-TW'], ['zh-CN', 'en'], ['en', 'en'], ['ja', 'ja'], ['ko', 'en']]);
+  for (const t of TARGET_LANGS) assert.ok(UI_LANGS.includes(uiLangForTarget(t)), t);
+});
+
+test('uiLangFollow：預設 true（介面 zh-TW＝目標 zh-TW）、首次建檔即寫入；validateSettings 只收布林', async () => {
+  const d = defaultConfig().general;
+  assert.equal(d.uiLangFollow, true);
+  assert.equal(d.uiLang, uiLangForTarget(d.targetLang));
+  const p = freshPath('follow-create');
+  const { config } = await loadOrCreateConfig(p);
+  assert.equal(config.general.uiLangFollow, true);
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).general.uiLangFollow, true);
+  const base = defaultConfig();
+  base.token = 'x'.repeat(64);
+  for (const v of [true, false]) assert.deepEqual(validateSettings(deepMerge(base, { general: { uiLangFollow: v } })).errors, []);
+  for (const v of ['yes', 1, null, 'true']) {
+    assert.deepEqual(validateSettings(deepMerge(base, { general: { uiLangFollow: v } })).errors.map((e) => e.path), ['general.uiLangFollow'], JSON.stringify(v));
+  }
+});
+
+test('uiLangFollow 遷移：檔案沒有這個鍵 → 只有介面繁中＋目標繁中算跟著，其他組合固定；只改記憶體、不寫檔', async () => {
+  const cases = [
+    [{ uiLang: 'zh-TW', targetLang: 'zh-TW' }, true, 'zh-TW'],
+    [{ uiLang: 'zh-TW', targetLang: 'en' }, false, 'zh-TW'],
+    [{ uiLang: 'en', targetLang: 'en' }, false, 'en'],
+    [{ uiLang: 'ja', targetLang: 'zh-CN' }, false, 'ja'],
+    [{ targetLang: 'zh-TW', theme: 'dark' }, true, 'zh-TW'],     // 舊檔沒有 uiLang（補預設 zh-TW）
+    [undefined, true, 'zh-TW'],                                   // 完全沒有 general
+  ];
+  for (const [general, follow, ui] of cases) {
+    const label = JSON.stringify(general);
+    const r = await loadWithGeneral('follow-migrate', general);
+    assert.equal(r.config.general.uiLangFollow, follow, label);
+    assert.equal(r.config.general.uiLang, ui, label);
+    assert.deepEqual(r.warnings, [], `${label}：缺鍵不算警告`);
+    assert.equal(fs.readFileSync(r.p, 'utf8'), r.text, `${label}：載入不寫檔`);
+  }
+  // 介面語言不合法 → 先換替代值（zh-TW）再判：目標繁中 → 跟著
+  const bad = await loadWithGeneral('follow-migrate-bad-ui', { uiLang: 'fr', targetLang: 'zh-TW' });
+  assert.equal(bad.config.general.uiLangFollow, true);
+  assert.deepEqual(bad.warnings.map((w) => w.path), ['general.uiLang']);
+});
+
+test('uiLangFollow 遷移：存一次後檔案有這個鍵、之後不再重判；改成固定 zh-TW 重載仍是固定', async () => {
+  const r = await loadWithGeneral('follow-migrate-save', { uiLang: 'zh-TW', targetLang: 'zh-TW' });
+  const store = createConfigStore(r.p, r.config, { preserved: r.preserved });
+  await store.update({ concurrency: 3 });   // 不相關的存檔
+  assert.equal(JSON.parse(fs.readFileSync(r.p, 'utf8')).general.uiLangFollow, true, '遷移結果隨下一次存檔寫入');
+  await store.update({ general: { uiLang: 'zh-TW', uiLangFollow: false } });
+  const disk = JSON.parse(fs.readFileSync(r.p, 'utf8')).general;
+  assert.deepEqual([disk.uiLang, disk.targetLang, disk.uiLangFollow], ['zh-TW', 'zh-TW', false]);
+  const again = await loadOrCreateConfig(r.p);
+  assert.equal(again.config.general.uiLangFollow, false, '檔案有布林就照它，不再遷移');
+  assert.equal(again.config.general.uiLang, 'zh-TW');
+});
+
+test('uiLangFollow：載入時跟著開著但 uiLang 和目標語言不符（手改設定檔）→ 記憶體照目標語言修正、不寫檔、不算警告', async () => {
+  for (const [target, ui] of [['ja', 'ja'], ['ko', 'en'], ['zh-CN', 'en'], ['en', 'en']]) {
+    const r = await loadWithGeneral('follow-load-fix', { uiLang: 'zh-TW', targetLang: target, uiLangFollow: true });
+    assert.equal(r.config.general.uiLang, ui, target);
+    assert.equal(r.config.general.uiLangFollow, true);
+    assert.deepEqual(r.warnings, []);
+    assert.equal(fs.readFileSync(r.p, 'utf8'), r.text);
+  }
+  // 跟著關著：照檔案
+  const fixed = await loadWithGeneral('follow-load-fixed', { uiLang: 'zh-TW', targetLang: 'ja', uiLangFollow: false });
+  assert.equal(fixed.config.general.uiLang, 'zh-TW');
+});
+
+test('uiLangFollow：檔案裡的值不是布林（"yes"）→ 記警告、套遷移規則；原值照 preserved 規則保留', async () => {
+  const a = await loadWithGeneral('follow-bad-a', { uiLang: 'zh-TW', targetLang: 'zh-TW', uiLangFollow: 'yes' });
+  assert.deepEqual(a.warnings.map((w) => w.path), ['general.uiLangFollow']);
+  assert.equal(a.config.general.uiLangFollow, true);
+  assert.deepEqual(a.preserved, [{ keys: ['general', 'uiLangFollow'], value: 'yes' }]);
+  const b = await loadWithGeneral('follow-bad-b', { uiLang: 'en', targetLang: 'ja', uiLangFollow: 'yes' });
+  assert.equal(b.config.general.uiLangFollow, false, '介面 en：遷移規則判固定（不是直接用預設 true）');
+  assert.equal(b.config.general.uiLang, 'en');
+  // 不相關的存檔寫回原值；改到這個鍵的存檔寫新值
+  const store = createConfigStore(b.p, b.config, { preserved: b.preserved });
+  await store.update({ concurrency: 3 });
+  assert.equal(JSON.parse(fs.readFileSync(b.p, 'utf8')).general.uiLangFollow, 'yes');
+  await store.update({ general: { uiLangFollow: true } });
+  const disk = JSON.parse(fs.readFileSync(b.p, 'utf8')).general;
+  assert.deepEqual([disk.uiLangFollow, disk.uiLang], [true, 'ja']);
+});
+
+test('uiLangFollow：store.update 規則——①只送不同的 uiLang → 關掉跟著；送相同值不動 ②跟著時改目標語言 → uiLang 重算 ③同時送 follow:true 與 uiLang → 以跟著為準', async () => {
+  const { p, store } = await makeStore('follow-update');
+  const disk = () => JSON.parse(fs.readFileSync(p, 'utf8')).general;
+  // ② 跟著（預設）：改目標語言，介面跟著換，磁碟也是
+  for (const [target, ui] of [['en', 'en'], ['ja', 'ja'], ['ko', 'en'], ['zh-CN', 'en'], ['zh-TW', 'zh-TW']]) {
+    const { settings } = await store.update({ general: { targetLang: target } });
+    assert.equal(settings.general.uiLang, ui, target);
+    assert.equal(settings.general.uiLangFollow, true);
+    assert.equal(disk().uiLang, ui, target);
+  }
+  // ① 送和目前相同的 uiLang（整份送回的舊客戶端）→ 跟著不關
+  await store.update({ general: { uiLang: 'zh-TW', theme: 'dark' } });
+  assert.equal(store.get().general.uiLangFollow, true);
+  // ① 送不同的 uiLang（舊設定頁手動選）→ 固定
+  await store.update({ general: { uiLang: 'ja' } });
+  assert.deepEqual([store.get().general.uiLang, store.get().general.uiLangFollow], ['ja', false]);
+  assert.deepEqual([disk().uiLang, disk().uiLangFollow], ['ja', false]);
+  // 固定時改目標語言：介面不變
+  await store.update({ general: { targetLang: 'en' } });
+  assert.equal(store.get().general.uiLang, 'ja');
+  // 只送 follow:true → 立即照目標重算
+  await store.update({ general: { uiLangFollow: true } });
+  assert.deepEqual([store.get().general.uiLang, disk().uiLang], ['en', 'en']);
+  // ③ 同時送：跟著為準
+  await store.update({ general: { uiLang: 'ja', uiLangFollow: true } });
+  assert.deepEqual([store.get().general.uiLang, store.get().general.uiLangFollow], ['en', true]);
+  // 新設定頁選固定：uiLang＋follow:false
+  await store.update({ general: { uiLang: 'zh-TW', uiLangFollow: false } });
+  assert.deepEqual([store.get().general.uiLang, store.get().general.uiLangFollow], ['zh-TW', false]);
+  // 非布林 → 拒絕、不落盤
+  const before = fs.readFileSync(p);
+  await assert.rejects(store.update({ general: { uiLangFollow: 'yes' } }), (err) => err.details.some((d) => d.path === 'general.uiLangFollow'));
+  assert.deepEqual(fs.readFileSync(p), before);
+});
+
+test('uiLangFollow：preserved——載入時 uiLang 不合法（換成替代值）＋跟著：跟著重算出不同值的存檔寫新值', async () => {
+  const r = await loadWithGeneral('follow-preserved', { uiLang: 'fr', targetLang: 'ja', uiLangFollow: true });
+  assert.equal(r.config.general.uiLang, 'ja');
+  assert.deepEqual(r.preserved, [{ keys: ['general', 'uiLang'], value: 'fr' }]);
+  const store = createConfigStore(r.p, r.config, { preserved: r.preserved });
+  await store.update({ concurrency: 3 });
+  assert.equal(JSON.parse(fs.readFileSync(r.p, 'utf8')).general.uiLang, 'fr', '不相關的存檔照舊寫回原值');
+  await store.update({ general: { targetLang: 'en' } });
+  assert.equal(JSON.parse(fs.readFileSync(r.p, 'utf8')).general.uiLang, 'en', '跟著重算改到 uiLang → 寫新值');
+});
+
+test('uiLangFollow：sanitizePatch 接受新鍵（不驗值）', () => {
+  for (const v of [true, false, 'yes']) {
+    const r = sanitizePatch({ general: { uiLangFollow: v } });
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(r.patch, { general: { uiLangFollow: v } });
+  }
 });
 
 // ---------------------------------------------------------------------------

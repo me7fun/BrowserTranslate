@@ -313,12 +313,13 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.equal(r.json.settings.token, s.token);
     assert.equal(r.json.settings.claude, undefined);
     assert.deepEqual(Object.keys(r.json.settings.live).sort(), ['asrEngine', 'bilingual', 'displayLines', 'enabled', 'engine', 'fontPercent', 'interim', 'plamoGlossary', 'releaseAfterSec', 'shortcut', 'whisperModel'], '不含 pythonPath、PLaMo 路徑、Haas 的位址與模型名');
-    assert.deepEqual(Object.keys(r.json.settings.general).sort(), ['disabledSites', 'displayMode', 'learningMode', 'targetLang', 'theme', 'translationOrder', 'uiLang']);
+    assert.deepEqual(Object.keys(r.json.settings.general).sort(), ['disabledSites', 'displayMode', 'learningMode', 'targetLang', 'theme', 'translationOrder', 'uiLang', 'uiLangFollow']);
     assert.equal(r.json.settings.general.uiLang, 'zh-TW');
+    assert.equal(r.json.settings.general.uiLangFollow, true);
     assert.deepEqual(r.json.meta, {
       listeningPort: s.port, restartRequired: true, // 測試監聽隨機 port，與設定的 8787 不同
       allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage'], targetLangs: ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'],
-      uiLangs: ['zh-TW', 'en', 'ja'], appVersion: TEST_APP_VERSION, userscriptVersion: TEST_SCRIPT_VERSION, vram: require('../vram').publicTable(),
+      uiLangs: ['zh-TW', 'en', 'ja'], uiLangFollow: true, appVersion: TEST_APP_VERSION, userscriptVersion: TEST_SCRIPT_VERSION, vram: require('../vram').publicTable(),
       webpageModels: ['opus', 'sonnet', 'haiku', 'google'], // 測試機沒有 PLaMo 檔 → 不列 plamo
       inlineMinUnits: 1, // 行內重排最少收幾個單位（腳本看到 1 才把單一連結段落送成 units）
     });
@@ -722,6 +723,42 @@ test('general.uiLang：PUT 往返寫入磁碟；同一個設定檔重啟新的�
   const g = await b.req({ path: '/api/settings', headers: b.auth() });
   assert.equal(g.status, 200);
   assert.equal(g.json.settings.general.uiLang, 'ja');
+});
+
+test('general.uiLangFollow（介面語言跟著預設目標語言）：meta 旗標；PATCH quick 改目標語言 → 回應與磁碟的 uiLang 跟著換；PUT 只送不同的 uiLang → 跟著關掉；舊版腳本讀新回應拿到具體語言', async (t) => {
+  const a = await startServer(t);
+  const disk = () => JSON.parse(fs.readFileSync(a.configPath, 'utf8')).general;
+  const g0 = await a.req({ path: '/api/settings', headers: a.auth() });
+  assert.equal(g0.json.meta.uiLangFollow, true);
+  assert.deepEqual([g0.json.settings.general.uiLang, g0.json.settings.general.uiLangFollow], ['zh-TW', true]);
+
+  // 懸浮球面板改預設目標語言（跟著）
+  const old = require(path.join(__dirname, '..', 'test-fixtures', 'translate-0.15.18.user.js'));
+  for (const [target, ui] of [['ja', 'ja'], ['ko', 'en'], ['zh-TW', 'zh-TW'], ['en', 'en']]) {
+    const r = await a.req({ method: 'PATCH', path: '/api/settings/quick', headers: a.auth(), body: { targetLang: target } });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.settings.general.uiLang, ui, target);
+    assert.equal(disk().uiLang, ui, target);
+    // 舊版腳本（0.15.18 快照）只認具體語言：照樣讀到換過的介面語言
+    assert.equal(old.settingsView(r.json.settings).uiLang, ui, `舊腳本 ${target}`);
+  }
+
+  // 新設定頁選「跟著」
+  let p = await a.req({ method: 'PUT', path: '/api/settings', headers: a.sameOrigin(), body: { general: { uiLang: 'ja' } } });
+  assert.equal(p.status, 200, p.text);
+  assert.deepEqual([p.json.settings.general.uiLang, p.json.settings.general.uiLangFollow], ['ja', false], '舊設定頁只送 uiLang → 固定');
+  assert.deepEqual([disk().uiLang, disk().uiLangFollow], ['ja', false]);
+  p = await a.req({ method: 'PATCH', path: '/api/settings/quick', headers: a.auth(), body: { targetLang: 'zh-TW' } });
+  assert.equal(p.json.settings.general.uiLang, 'ja', '固定時改目標語言，介面不變');
+  p = await a.req({ method: 'PUT', path: '/api/settings', headers: a.sameOrigin(), body: { general: { uiLangFollow: true } } });
+  assert.equal(p.status, 200, p.text);
+  assert.deepEqual([p.json.settings.general.uiLang, disk().uiLang, disk().uiLangFollow], ['zh-TW', 'zh-TW', true]);
+  // 非布林 → 400、不落盤
+  const before = fs.readFileSync(a.configPath);
+  const bad = await a.req({ method: 'PUT', path: '/api/settings', headers: a.sameOrigin(), body: { general: { uiLangFollow: 'yes' } } });
+  assert.equal(bad.status, 400);
+  assert.deepEqual(bad.json.error.details.map((d) => d.path), ['general.uiLangFollow']);
+  assert.deepEqual(fs.readFileSync(a.configPath), before);
 });
 
 test('claude 版本變了 → 重新自檢', async (t) => {

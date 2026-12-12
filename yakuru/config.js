@@ -33,6 +33,11 @@ const WRITE_SHORTCUTS = Object.freeze(['Alt+W', 'Alt+J', 'Alt+Shift+W', 'off']);
 const WRITE_TARGET_LANGS = Object.freeze(['auto', ...TARGET_LANGS]);
 const WRITE_TONES = Object.freeze(['neutral', 'formal', 'casual']); // 寫作輔助的語氣
 const UI_LANGS = Object.freeze(['zh-TW', 'en', 'ja']); // 設定頁的介面語言
+// 介面語言「跟著預設目標語言」（general.uiLangFollow，plans/yakuru-ui-lang-follow.md）：目標語言有字典就用同一種，其他（zh-CN、ko）用 English。
+// settings.html 有一份同規則的副本（settings-i18n.test.js 核對兩邊結果一致）
+function uiLangForTarget(targetLang) {
+  return UI_LANGS.includes(targetLang) ? targetLang : 'en';
+}
 // 直播字幕（Twitch 即時語音翻譯）的快捷鍵（'off'＝不用快捷鍵）與 Whisper 模型白名單（只讀本機快取、不下載）
 const LIVE_SHORTCUTS = Object.freeze(['Alt+L', 'Alt+Shift+L', 'off']);
 const WHISPER_MODELS = Object.freeze(['large-v3-turbo', 'large-v3', 'medium', 'small']);
@@ -71,6 +76,9 @@ function defaultConfig() {
     general: {
       targetLang: 'zh-TW',
       uiLang: 'zh-TW',
+      // true：uiLang 由伺服器照 targetLang 算（uiLangForTarget），uiLang 仍存實際語言（舊腳本、舊設定頁照常讀得懂）。
+      // 檔案沒有這個布林時載入當下遷移一次（settleConfig 的 settleUiLang）
+      uiLangFollow: true,
       theme: 'auto',
       displayMode: 'dual',
       translationOrder: 'translation-first',
@@ -411,6 +419,7 @@ function validateSettings(input) {
   } else {
     checkEnum(errors, 'general.targetLang', g.targetLang, TARGET_LANGS);
     checkEnum(errors, 'general.uiLang', g.uiLang, UI_LANGS);
+    checkBool(errors, 'general.uiLangFollow', g.uiLangFollow);
     checkEnum(errors, 'general.theme', g.theme, THEMES);
     checkEnum(errors, 'general.displayMode', g.displayMode, DISPLAY_MODES);
     checkEnum(errors, 'general.translationOrder', g.translationOrder, TRANSLATION_ORDERS);
@@ -744,7 +753,7 @@ function settleConfig(parsed, configPath) {
   };
   for (let round = 0; round < 3; round++) {
     const { errors, value } = validateSettings(merged);
-    if (!errors.length) return { config: value, warnings, preserved };
+    if (!errors.length) return { config: settleUiLang(value, parsed), warnings, preserved };
     let changed = false;
     const seen = new Set();   // 同一個鍵一輪只處理一次（清單有好幾筆不合時會有好幾個錯誤）
     for (const e of errors) {
@@ -787,6 +796,19 @@ function settleConfig(parsed, configPath) {
   const { errors } = validateSettings(merged);
   const lines = errors.map((e) => `${e.path}：${e.message}`).join('；');
   throw new ConfigError(`config.json 有不正確的設定值（${configPath}）：${lines}`, errors);
+}
+
+// 介面語言跟著預設目標語言（只改記憶體，載入不寫檔；下一次任何存檔一起寫進去）：
+// - 檔案的 general 沒有布林 uiLangFollow（沒有這個鍵，或值不合、已記警告）→ 遷移一次：介面繁中＋目標繁中才算跟著
+//   （用換過替代值後的結果）。其他組合升級後保持固定：介面 en／ja 一定是手動選的（舊預設是 zh-TW），
+//   介面繁中＋目標非繁中改成跟著會當場換語言
+// - 跟著開著 → uiLang 一律照 targetLang 重算（手改設定檔時以 uiLangFollow 為準）
+function settleUiLang(config, parsed) {
+  const g = config.general;
+  const raw = isPlainObject(parsed.general) ? parsed.general.uiLangFollow : undefined;
+  if (typeof raw !== 'boolean') g.uiLangFollow = g.uiLang === 'zh-TW' && g.targetLang === 'zh-TW';
+  if (g.uiLangFollow) g.uiLang = uiLangForTarget(g.targetLang);
+  return config;
 }
 
 // 一筆替代值紀錄 → 給人看的說明（log 與 --check-config 共用；只有鍵名、原因與用了哪一種替代值，不含值）
@@ -903,6 +925,25 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises, prese
         merged.live.bilingual = mode === 'dual';
         touched.push(['live', 'bilingual']);
       }
+      // 介面語言跟著預設目標語言（plans/yakuru-ui-lang-follow.md D1）：
+      // ① 只送 uiLang（沒帶 uiLangFollow）且值和目前不同＝手動選了固定語言（舊設定頁）→ 關掉跟著；
+      //    值相同不動（整份送回的客戶端不會誤關）
+      // ② 存完跟著是開的 → uiLang 照 targetLang 重算（③ 同時送 uiLangFollow:true 與 uiLang 時以跟著為準）
+      if (isPlainObject(merged.general)) {
+        const pg = isPlainObject(safePatch.general) ? safePatch.general : {};
+        const baseUi = isPlainObject(base.general) ? base.general.uiLang : undefined;
+        if (Object.prototype.hasOwnProperty.call(pg, 'uiLang') && !Object.prototype.hasOwnProperty.call(pg, 'uiLangFollow') && pg.uiLang !== baseUi) {
+          merged.general.uiLangFollow = false;
+          touched.push(['general', 'uiLangFollow']);
+        }
+        if (merged.general.uiLangFollow === true && TARGET_LANGS.includes(merged.general.targetLang)) {
+          const ui = uiLangForTarget(merged.general.targetLang);
+          if (merged.general.uiLang !== ui || baseUi !== ui) {
+            merged.general.uiLang = ui;
+            touched.push(['general', 'uiLang']);
+          }
+        }
+      }
       const { errors, value } = validateSettings(merged);
       if (errors.length) throw new ConfigError('設定值不正確', errors);
       const keep = preserved;
@@ -961,6 +1002,7 @@ module.exports = {
   WRITE_TARGET_LANGS,
   WRITE_TONES,
   UI_LANGS,
+  uiLangForTarget,
   LIVE_SHORTCUTS,
   WHISPER_MODELS,
   LIVE_ENGINES,

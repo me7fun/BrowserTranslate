@@ -84,7 +84,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.15.59']);
+  assert.deepEqual(h.version, ['0.15.60']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['Yakuru']);
   assert.deepEqual(h.namespace, ['yakuru']);
@@ -254,8 +254,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   // 版本字串只在標頭與 VERSION 常數
-  assert.equal((SOURCE.match(/0\.15\.59\b/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.15\.58\b/g) || []).length, 0, '上一版（0.15.58）的版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.15\.60\b/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.15\.59\b/g) || []).length, 0, '上一版（0.15.59）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.14\.\d/g) || []).length, 0, '上一版（0.14.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.13\.\d/g) || []).length, 0, '上一版（0.13.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.1[12]\.\d/g) || []).length, 0, '上一版（0.11.x、0.12.x）的版本字串不殘留');
@@ -432,9 +432,11 @@ test('靜態（寫作輔助）：診斷不印草稿／參考內容／結果；�
   assert.equal((SOURCE.match(/'\/write'/g) || []).length, 1);
   assert.match(code, /const headers = noProto\(\);/);
   assert.match(code, /const opts = noProto\(\);/);
-  // 不存草稿與結果：寫進儲存區的只有設定快照
+  // 不存草稿與結果：寫進儲存區的只有設定快照，和跟著設定回應更新的介面語言（plans/yakuru-ui-lang-follow.md D3）
   const puts = code.split('\n').filter((l) => /writeStored\(/.test(l) && !/const writeStored/.test(l));
-  assert.ok(puts.length >= 1 && puts.every((l) => l.includes('writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)))')), puts.join('\n'));
+  assert.ok(puts.length >= 1 && puts.every((l) => l.includes('writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)))')
+    || l.trim() === "if (uiNow) writeStored('uiLang', uiNow);"), puts.join('\n'));
+  assert.ok(puts.some((l) => l.includes('SETTINGS_CACHE_KEY')));
   // 宿主：id、一個 closed shadow root、all:initial；文字只用 textContent
   assert.ok(SOURCE.includes("const WRITE_HOST_ID = 'yakuru-write';"));
   assert.equal((code.match(/attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/g) || []).length, 1);

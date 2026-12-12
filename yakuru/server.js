@@ -1041,6 +1041,9 @@ async function createServer(options = {}) {
         inlineMinUnits: MIN_UNITS,   // 帶 units 的段落最少幾個單位（腳本讀到 1 才會送只有一個單位的段落；舊伺服器沒有這個鍵）
         targetLangs: [...TARGET_LANGS],
         uiLangs: [...UI_LANGS],
+        // 這個伺服器認得 general.uiLangFollow（介面語言跟著預設目標語言）：設定頁看到才列出「跟著」、選固定語言才一起送 uiLangFollow:false
+        // （舊伺服器沒有這個鍵；它的 sanitizePatch 遇到不認得的鍵會回 400）
+        uiLangFollow: true,
         // 程式版本（readCurrentVersion()；不明是 null）與伺服器附的腳本版本（@version；橘色落後提示與各功能的腳本門檻用它）各自獨立
         appVersion,
         userscriptVersion,

@@ -2140,7 +2140,8 @@
       "prefs.targetTitle": "預設目標語言",
       "prefs.targetDesc": "其他語言預設會翻譯成此語言",
       "prefs.uiLangTitle": "介面語言",
-      "prefs.uiLangDesc": "設定頁的顯示語言",
+      "prefs.uiLangDesc": "設定頁與瀏覽器腳本的顯示語言。跟著預設目標語言時：繁體中文、English、日本語用同一種，其他語言用 English",
+      "prefs.uiLangFollow": "跟著預設目標語言（目前：{lang}）",
       "prefs.themeTitle": "外觀",
       "prefs.themeDesc": "選「跟隨系統」時，會依作業系統的深淺色自動切換",
       "theme.auto": "跟隨系統",
@@ -3105,7 +3106,8 @@
       "prefs.targetTitle": "Default target language",
       "prefs.targetDesc": "Content in other languages is translated into this language by default",
       "prefs.uiLangTitle": "Interface language",
-      "prefs.uiLangDesc": "Language used on this settings page",
+      "prefs.uiLangDesc": "Language used on this settings page and by the browser script. When following the default target language, 繁體中文, English, and 日本語 are used as is; other languages use English",
+      "prefs.uiLangFollow": "Follow default target language ({lang})",
       "prefs.themeTitle": "Appearance",
       "prefs.themeDesc": "“System” follows your OS light or dark mode",
       "theme.auto": "System",
@@ -4070,7 +4072,8 @@
       "prefs.targetTitle": "既定の翻訳先言語",
       "prefs.targetDesc": "ほかの言語はデフォルトでこの言語に翻訳されます",
       "prefs.uiLangTitle": "表示言語",
-      "prefs.uiLangDesc": "設定ページの表示言語",
+      "prefs.uiLangDesc": "設定ページとブラウザスクリプトの表示言語。既定の翻訳先言語に合わせる場合、繁體中文・English・日本語はその言語、それ以外の言語は English で表示します",
+      "prefs.uiLangFollow": "既定の翻訳先言語に合わせる（現在：{lang}）",
       "prefs.themeTitle": "外観",
       "prefs.themeDesc": "「システム」では OS のライト／ダークに合わせて切り替わります",
       "theme.auto": "システム",
@@ -5021,6 +5024,13 @@
   var UI_LANGS = ['zh-TW', 'en', 'ja'];
   var HTML_LANG = { 'zh-TW': 'zh-Hant-TW', en: 'en', ja: 'ja' };
   var LANG_STORE_KEY = 'yakuru.uiLang';
+  // 介面語言「跟著預設目標語言」（plans/yakuru-ui-lang-follow.md）：介面語言下拉的內部值，只在本頁用、不送伺服器
+  // （選它送 { general: { uiLangFollow: true } }）
+  var UI_FOLLOW = 'follow';
+  // 跟著時用哪一種介面語言：和伺服器 config.js 的 uiLangForTarget 同一條規則（settings-i18n.test.js 核對兩邊結果一致）
+  function uiLangForTarget(target) {
+    return UI_LANGS.indexOf(target) !== -1 ? target : 'en';
+  }
   // meta 沒給清單時退回約定的預設清單，避免下拉整個打不開
   var TARGET_LANG_FALLBACK = ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'];
   var MODEL_LABELS = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' }; // 專有名詞，三種語言相同
@@ -5853,14 +5863,37 @@
   }
 
   /* ================= 基本設定 ================= */
+  // 伺服器認得 general.uiLangFollow（舊伺服器沒有 meta.uiLangFollow：不列「跟著」；選固定語言只送 uiLang，
+  // 多送它不認得的鍵會被整筆拒絕）
+  function followSupported() {
+    return !!(state.meta && state.meta.uiLangFollow === true);
+  }
+  // 介面語言下拉目前選的是「跟著」（renderAll 照伺服器值設；使用者剛選、還在存的也算）
+  function followSelected() {
+    return followSupported() && ddUiLang.getValue() === UI_FOLLOW;
+  }
   var ddTarget = createDropdown({
     labelId: 'lbl-target',
-    onChange: function (v) { save('prefs', { general: { targetLang: v } }); }
+    // 介面語言跟著時，先照新的目標語言切畫面（接著的「儲存中…」就是新語言）再存；存失敗由 save() 的回滾流程切回伺服器上的語言。
+    // 沒跟著也重畫選項：「跟著」那一項括號裡的語言跟著換
+    onChange: function (v) {
+      if (followSelected()) applyUiLang(uiLangForTarget(v));
+      else renderOptions();
+      save('prefs', { general: { targetLang: v } });
+    }
   });
   var ddUiLang = createDropdown({
     labelId: 'lbl-ui-lang',
     // 先切畫面（接著的「儲存中…」就是新語言），再存；存失敗由 save() 的回滾流程切回伺服器上的語言
-    onChange: function (v) { applyUiLang(v); save('prefs', { general: { uiLang: v } }); }
+    onChange: function (v) {
+      if (v === UI_FOLLOW) {
+        applyUiLang(uiLangForTarget(ddTarget.getValue() || gen(state.settings).targetLang));
+        save('prefs', { general: { uiLangFollow: true } });
+        return;
+      }
+      applyUiLang(v);
+      save('prefs', { general: followSupported() ? { uiLang: v, uiLangFollow: false } : { uiLang: v } });
+    }
   });
   var ddTheme = createDropdown({
     labelId: 'lbl-theme',
@@ -7378,7 +7411,13 @@
     // 或清單裡沒有本頁認得的語言時，只提供目前的語言，等於不能切換
     var uiLangs = (Array.isArray(meta.uiLangs) ? meta.uiLangs : []).filter(function (v) { return UI_LANGS.indexOf(v) !== -1; });
     if (!uiLangs.length) uiLangs = [uiLang];
-    ddUiLang.setOptions(uiLangs.map(function (v) { return { value: v, label: codeLabel('uiLang.', v) }; }));
+    var uiOpts = uiLangs.map(function (v) { return { value: v, label: codeLabel('uiLang.', v) }; });
+    // 伺服器認得「跟著預設目標語言」才列，放第一項；括號裡是照目標語言下拉目前的值算出的介面語言（改目標當下就換）
+    if (meta.uiLangFollow === true) {
+      var followTarget = ddTarget.getValue() || gen(state.settings).targetLang;
+      uiOpts.unshift({ value: UI_FOLLOW, label: t('prefs.uiLangFollow', { lang: codeLabel('uiLang.', uiLangForTarget(followTarget)) }) });
+    }
+    ddUiLang.setOptions(uiOpts);
     ddTheme.setOptions(THEME_OPTIONS.map(function (o) { return { value: o.value, label: t(o.key) }; }));
     ddOrder.setOptions(ORDER_OPTIONS.map(function (o) { return { value: o.value, label: t(o.key) }; }));
     renderModelOptions();
@@ -7455,11 +7494,12 @@
     var g = gen(s);
     if (state.listeningPort == null && meta.listeningPort != null) state.listeningPort = meta.listeningPort;
     // 伺服器的 general.uiLang 為準（舊伺服器沒有這欄 → 繁體中文），並記下來給下次載入前的畫面用
+    // 跟著預設目標語言時，伺服器存的 uiLang 就是算好的實際語言（本頁不自己算，只顯示「跟著」）
     var lang = normLang(g.uiLang);
+    ddTarget.setValue(g.targetLang);   // 先設：「跟著」選項括號裡的語言照它算（applyUiLang 會重畫選項）
     applyUiLang(lang);
     storeLang(lang);
-    ddTarget.setValue(g.targetLang);
-    ddUiLang.setValue(lang);
+    ddUiLang.setValue(followSupported() && g.uiLangFollow === true ? UI_FOLLOW : lang);
     ddTheme.setValue(g.theme || 'auto');
     applyTheme(g.theme || 'auto');
     ddOrder.setValue(g.translationOrder);
