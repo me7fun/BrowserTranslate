@@ -10125,6 +10125,9 @@ function startLive(diag, loaderHost) {
     const d = p.f.duration;
     if (!x.waits) diag('live-probe', { badge: p.f.badge, ready: p.f.ready, dur: d !== d ? 'nan' : (d === Infinity ? 'inf' : (d > 1e6 ? 'big' : 'finite')), videos: doc.querySelectorAll('video').length, ad: p.f.ad, gvd: p.f.gvd });
     if (site.hold(x.id)) return adWait(x);
+    // 上一次會話關掉時精華片段還在重載：接手那一次切換（等它載入或失敗），不另外擷取或切換
+    const pend = p.video && corsPend.get(p.video);
+    if (pend && pend(x)) return undefined;
     if ((yt || p.f.vodPage) && p.video && !p.f.ready && !p.f.ended) return later(x);
     if (!p.live) {
       // 不是直播：符合一般影片條件（YouTube 一般影片、Twitch 錄影／精華片段）→ 一般影片模式（整個 run 不變）；其他照舊提示
@@ -10187,32 +10190,45 @@ function startLive(diag, loaderHost) {
     return !yt && p.f.vodPage === true && !!e && e.name === 'SecurityError' && /^https:/i.test(s) && !v.crossOrigin && corsTried.get(v) !== s;
   }
   const playOn = (v) => { try { const r = v.play(); if (r && typeof r.catch === 'function') r.catch(() => {}); } catch (_) { /* 忽略 */ } };
+  // 進行中的切換：video → join(x)（新會話接手；身分不符時自己收掉、回 false）。播放器的還原跟著切換走、不跟著會話走（Codex 審 diff 1）
+  const corsPend = new WeakMap();
   function corsSwitch(x, v) {
     const from = srcOf(v);
+    const id = x.id;
     corsTried.set(v, from);
     const st = { t: finiteOr(v.currentTime, 0), paused: v.paused === true, rate: finiteOr(v.playbackRate, 1) };
     const ls = [];
     let timer = null;
-    // 只清掉自己的監聽與計時器（off() 也呼叫這個：等待中關掉字幕）
+    // 等著重載的會話；null＝會話已關（off 呼叫 x.cors＝detach）：只做完播放器的還原，不重試、不開會話、不呼叫 off
+    let owner = x;
+    const detach = () => {
+      if (owner && owner.cors === detach) owner.cors = null;
+      owner = null;
+    };
+    // 只清掉自己的監聽與計時器
     const done = () => {
       clearTimeout(timer);
       timer = null;
       for (const [type, fn] of ls) v.removeEventListener(type, fn);
       ls.length = 0;
-      if (x.cors === done) x.cors = null;
+      if (corsPend.get(v) === join) corsPend.delete(v);
     };
-    // 身分：會話還是這一次、網址還是這個片段、播放器的來源還是剛設的那個。不符 → 不碰播放器（那時已是別的片段）、不還原、不重試；
-    // 會話換了（run 不是 x）連 off 都不叫（不能把新的會話關掉），會話還是自己的就自己收掉（nav）
-    const mine = () => run === x && site.id(true) === x.id && srcOf(v) === from;
-    const stale = () => {
+    // 播放器的身分：網址還是這個片段、來源還是剛設的那個。不符 → 不碰播放器（那時已是別的片段）、不還原、不重試
+    const same = () => site.id(true) === id && srcOf(v) === from;
+    // 結束這次切換：清監聽與計時器、放開會話；回傳還在等的會話（會話換了就是 null：不能把新的會話關掉）
+    const finish = () => {
       done();
+      const w = owner && run === owner ? owner : null;
+      detach();
+      return w;
+    };
+    const stale = (w) => {
       diag('live-cors', { step: 'stale' });
-      if (run === x) off('nav');
+      if (w) off('nav');
     };
     // 還原播放器：拿掉 crossOrigin、src 設回、時間（metadata 還沒載入時設 currentTime＝開始位置）、倍速、原本在播就播
     const back = () => {
-      x.corsBack = null;
-      if (!mine()) return false;
+      if (!same()) return false;
       const safe = (f) => { try { f(); } catch (_) { /* 忽略 */ } };
       safe(() => v.removeAttribute('crossorigin'));
       safe(() => { v.src = from; });
@@ -10222,24 +10238,34 @@ function startLive(diag, loaderHost) {
       return true;
     };
     const fail = (why) => g(() => {
-      if (!mine()) return stale();
-      done();
+      const w = finish();
+      if (!same()) return stale(w);
       back();
       diag('live-cors', { step: why });
-      return off('no-audio', 'liveNoAudio');
+      return w ? off('no-audio', 'liveNoAudio') : undefined;
     }, 'live-cors');
     const meta = g(() => {
-      if (!mine()) return stale();
-      done();
+      const w = finish();
+      if (!same()) return stale(w);
       try { v.currentTime = st.t; } catch (_) { /* 忽略 */ }
       try { v.playbackRate = st.rate; } catch (_) { /* 忽略 */ }
       if (!st.paused) playOn(v);
-      x.corsBack = back;   // 重試仍失敗時還原
       diag('live-cors', { step: 'reloaded' });
-      return capture(x);
+      if (!w) return undefined;   // 會話已關：載入成功就保留 crossOrigin，只還原時間與播放
+      w.corsBack = back;   // 重試仍失敗時還原
+      return capture(w);
     }, 'live-cors');
+    // 關掉後又開了新會話（同一個播放器、重載還在等）：新會話接手這一次切換，不另外切換、不重複 seek
+    function join(y) {
+      if (!same()) { done(); detach(); return false; }
+      detach();
+      owner = y;
+      y.cors = detach;
+      return true;
+    }
     for (const [type, fn] of [['loadedmetadata', meta], ['error', fail('error')]]) { v.addEventListener(type, fn); ls.push([type, fn]); }
-    x.cors = done;
+    x.cors = detach;
+    corsPend.set(v, join);
     timer = setTimeout(fail('timeout'), 10000);
     diag('live-cors', { step: 'switch' });
     v.crossOrigin = 'anonymous';
@@ -10248,7 +10274,9 @@ function startLive(diag, loaderHost) {
   }
   // 切換後重試失敗（擷取仍丟錯、等不到就緒）：播放器還原（身分不符就不碰），診斷記一次
   function corsUndo(x, why) {
-    if (x.corsBack && x.corsBack()) diag('live-cors', { step: why });
+    const b = x.corsBack;
+    x.corsBack = null;
+    if (b && b()) diag('live-cors', { step: why });
   }
 
   // 媒體還沒就緒（YouTube、Twitch 錄影／精華片段，修訂 4）：每 0.5 秒再看一次，最多 10 秒
@@ -10756,7 +10784,7 @@ function startLive(diag, loaderHost) {
       const b = x.busy;
       x.busy = null;
       for (const [tg, type, fn] of x.ls) tg.removeEventListener(type, fn);
-      if (x.cors) x.cors();   // 精華片段切換中：清掉等載入的監聽與逾時（不碰播放器）
+      if (x.cors) x.cors();   // 精華片段切換中：放開這次切換（不重試、不開會話），播放器的還原照樣做完
       if (x.proc) x.proc.onaudioprocess = null;
       // 每一步各自收例外：一步失敗不影響其他步
       const safe = (f) => { try { f(); } catch (_) { /* 忽略 */ } };

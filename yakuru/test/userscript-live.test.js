@@ -3614,18 +3614,131 @@ test('Twitch 精華片段：載入出錯或 10 秒逾時 → 播放器還原（c
   assert.equal(toastText(live), us.MESSAGES.en.liveNoAudio);
 });
 
-test('Twitch 精華片段 切換中的身分（Codex 審計畫）：等待中關掉 → 之後的 loadedmetadata 不 seek、不 play、不開會話；等待中換到別的片段（網址與 src 都變）→ 舊回呼不碰新片段；之後在新片段開的會話不被舊的逾時關掉', async () => {
+// 記下播放器被 seek 到哪些時間（clipify 重設 src 時的歸零也會記到）
+function seekLog(v) {
+  const seeks = [];
+  let t = v.currentTime;
+  Object.defineProperty(v, 'currentTime', { configurable: true, get() { return t; }, set(x) { seeks.push(x); t = x; } });
+  return seeks;
+}
+
+test('Twitch 精華片段 切換中關掉字幕（Codex 審 diff 1）：會話相關的全部取消，但播放器照樣還原——之後 loadedmetadata 到 → 回到原時間與倍速、原本在播就 play()、保留 crossOrigin；不重試擷取、不開會話、不再關一次', async () => {
+  const env = twVodEnv({ href: TW_CLIP, duration: 30 });
+  const { v, log } = clipify(env);
+  v.playbackRate = 1.25;
+  await pressOn(env);
+  key(env);
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['user']);
+  loaded(v, 4);
+  await settle(env);
+  assert.deepEqual([v.currentTime, v.playbackRate], [12, 1.25], '回到原時間與倍速');
+  assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC], ['play']], '原本在播：繼續播');
+  assert.equal(v.getAttribute('crossorigin'), 'anonymous', '載入成功：保留 crossOrigin');
+  assert.equal(v.captures, 1, '不重試擷取');
+  assert.equal(startCount(env), 0, '不開會話');
+  assert.equal(has10s(env), false, '逾時計時器清掉');
+  assert.equal(v.count('loadedmetadata') + v.count('error'), 0, '監聽清掉');
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['user'], '不再關一次');
+  env.clock.runTimers();
+  await settle(env);
+  assert.deepEqual(log.length, 3);
+  // 原本暫停中：只還原時間、不播放
+  const ps = twVodEnv({ href: TW_CLIP, duration: 30 });
+  const p = clipify(ps);
+  p.v.paused = true;
+  await pressOn(ps);
+  key(ps);
+  loaded(p.v, 4);
+  assert.equal(p.v.currentTime, 12);
+  assert.ok(!p.log.some((e) => e[0] === 'play'), '原本暫停：不 play()');
+});
+
+test('Twitch 精華片段 切換中關掉字幕之後載入出錯或 10 秒逾時：播放器照樣還原（crossOrigin 拿掉、src 設回、時間與倍速、原本在播的繼續播），但不提示、不關會話（已經關了）', async () => {
+  for (const how of ['error', 'timeout']) {
+    const env = twVodEnv({ href: TW_CLIP, duration: 30 });
+    const { v, log } = clipify(env);
+    v.playbackRate = 1.5;
+    await pressOn(env);
+    key(env);
+    if (how === 'error') v.fire('error');
+    else env.clock.runTimers(10000);
+    await settle(env);
+    assert.equal(v.getAttribute('crossorigin'), null, how);
+    assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC], ['src', CLIP_SRC], ['play']], how);
+    assert.deepEqual([v.currentTime, v.playbackRate], [12, 1.5], how);
+    assert.notEqual(toastText(env), us.MESSAGES.en.liveNoAudio, how);
+    assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['user'], how);
+    assert.equal(startCount(env), 0, how);
+    assert.equal(has10s(env), false, how);
+    assert.equal(v.count('loadedmetadata') + v.count('error'), 0, how);
+  }
+});
+
+test('Twitch 精華片段 切換中關掉字幕之後換到別的片段（網址與 src 都變）：舊的還原回呼什麼都不碰（時間、src、crossOrigin、播放），只清掉自己的監聽與計時器', async () => {
+  for (const how of ['loaded', 'error', 'timeout']) {
+    const env = twVodEnv({ href: TW_CLIP, duration: 30 });
+    const { v, log } = clipify(env);
+    await pressOn(env);
+    key(env);
+    goTo(env, TW_CLIP2);
+    v.src = CLIP_SRC2;
+    v.currentTime = 3;
+    if (how === 'loaded') loaded(v, 4);
+    else if (how === 'error') v.fire('error');
+    else env.clock.runTimers(10000);
+    await settle(env);
+    assert.equal(v.currentTime, 3, how);
+    assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC], ['src', CLIP_SRC2]], how);
+    assert.equal(v.getAttribute('crossorigin'), 'anonymous', how);
+    assert.equal(has10s(env), false, how);
+    assert.equal(v.count('loadedmetadata') + v.count('error'), 0, how);
+    assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['user'], how);
+  }
+});
+
+test('Twitch 精華片段 切換中關掉又馬上再開：新會話接手同一次重載——不再切換一次、載入後只 seek 一次、只 play 一次、開成新會話；之後的逾時與 error 不關新會話。重載失敗時只還原一次、新會話照實提示抓不到聲音', async () => {
   const env = twVodEnv({ href: TW_CLIP, duration: 30 });
   const { v, log } = clipify(env);
   await pressOn(env);
   key(env);
-  assert.equal(has10s(env), false, '關掉：逾時計時器清掉');
-  assert.equal(v.count('loadedmetadata') + v.count('error'), 0, '關掉：監聽清掉');
+  const seeks = seekLog(v);
+  await pressOn(env);
+  assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC]], '不再切換一次');
+  assert.equal(v.captures, 1, '載入完成前不擷取');
   loaded(v, 4);
   await settle(env);
-  assert.equal(v.currentTime, 0, '不 seek');
-  assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC]], '不 play、不還原');
-  assert.equal(startCount(env), 0);
+  assert.deepEqual(seeks, [12], '只 seek 一次');
+  assert.deepEqual(log.slice(2), [['play']], '只 play 一次');
+  assert.equal(v.captures, 2);
+  reply(last(env, START), 200, VOD_START());
+  await settle(env);
+  env.clock.runTimers(10000);
+  v.fire('error');
+  await settle(env);
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['user'], '新會話沒被關掉');
+  assert.equal(v.getAttribute('crossorigin'), 'anonymous');
+  assert.equal(v.count('error'), 0, '切換用的監聽都清掉');
+  // 再開後重載逾時：還原一次（拿掉 crossOrigin、src 設回、時間、播放），新會話照實提示
+  for (const how of ['error', 'timeout']) {
+    const e2 = twVodEnv({ href: TW_CLIP, duration: 30 });
+    const c2 = clipify(e2);
+    await pressOn(e2);
+    key(e2);
+    await pressOn(e2);
+    if (how === 'error') c2.v.fire('error');
+    else e2.clock.runTimers(10000);
+    await settle(e2);
+    assert.deepEqual(c2.log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC], ['src', CLIP_SRC], ['play']], how);
+    assert.equal(c2.v.getAttribute('crossorigin'), null, how);
+    assert.equal(c2.v.currentTime, 12, how);
+    assert.equal(toastText(e2), us.MESSAGES.en.liveNoAudio, how);
+    assert.deepEqual(e2.by('live-stop').map((d) => d.reason), ['user', 'no-audio'], how);
+    assert.equal(startCount(e2), 0, how);
+    assert.equal(has10s(e2), false, how);
+  }
+});
+
+test('Twitch 精華片段 切換中的身分（Codex 審計畫）：等待中換到別的片段（網址與 src 都變）→ 舊回呼不碰新片段；之後在新片段開的會話不被舊的逾時關掉', async () => {
   // 換片段：Twitch 換網址、設新的 src（同一個元素）
   const e2 = twVodEnv({ href: TW_CLIP, duration: 30 });
   const c2 = clipify(e2);
@@ -3648,20 +3761,6 @@ test('Twitch 精華片段 切換中的身分（Codex 審計畫）：等待中關
   e2.clock.runTimers(10000);
   await settle(e2);
   assert.equal(e2.by('live-stop').length, stops, '新會話沒被關掉');
-  // 等待中又開了新會話（關掉再開）→ 舊的逾時與 error 不會關新會話
-  const e3 = twVodEnv({ href: TW_CLIP, duration: 30 });
-  const c3 = clipify(e3);
-  await pressOn(e3);
-  key(e3);
-  await pressOn(e3);
-  e3.clock.runTimers(10000);
-  c3.v.fire('error');
-  c3.v.readyState = 4;
-  e3.clock.runTimers(500);
-  await settle(e3);
-  assert.ok(last(e3, START), '新會話照常開');
-  assert.equal(c3.v.getAttribute('crossorigin'), 'anonymous');
-  assert.deepEqual(e3.by('live-stop').map((d) => d.reason), ['user']);
 });
 
 test('Twitch 診斷：live-mode／live-cors 只帶列舉值；任何診斷都不含錄影編號、片段 slug、影片來源網址', async () => {
