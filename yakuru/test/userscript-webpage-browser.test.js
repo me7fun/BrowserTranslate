@@ -11000,6 +11000,8 @@ test('0.15.61 引擎世代：伺服器暫時改用 Google（meta.webpageEngine�
   const settingsBefore = settingsReqs(env).length;
   altA(env);
   assert.equal(settingsReqs(env).length, settingsBefore + 1, '先重讀設定');
+  assert.ok(settingsReqs(env)[settingsReqs(env).length - 1].opts.url.includes('/api/settings?claude=fresh&'), '請伺服器先確認 Claude 狀態再回');
+  assert.ok(!settingsReqs(env)[0].opts.url.includes('claude=fresh'), '第一次開始（對照表是空的）不帶');
   reply(settingsReqs(env)[settingsReqs(env).length - 1], 200, FB('google'));
   await settle(env);
   assert.equal(env.live().length, 0, '從對照表重現、沒有送翻');
@@ -11043,6 +11045,7 @@ test('0.15.61 引擎世代：設定讀到的是 Claude、批次回應卻帶 fall
   const before = settingsReqs(env).length;
   altA(env);
   assert.equal(settingsReqs(env).length, before + 1, '對照表是 Google 翻的：先重讀設定');
+  assert.ok(settingsReqs(env)[settingsReqs(env).length - 1].opts.url.includes('/api/settings?claude=fresh&'));
   reply(settingsReqs(env)[settingsReqs(env).length - 1], 200, FB('google'));
   await settle(env);
   assert.equal(env.live().length, 0, '仍是 Google：從對照表重現（批次的譯文有記住）');

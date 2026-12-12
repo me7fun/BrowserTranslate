@@ -10,7 +10,7 @@
 //   探測（probe() → 上面四種之一）：逾時 probeTimeoutMs（30 秒）算 unusable；同時到來的自動／手動探測合併成一次；
 //   探測中的請求照最後確認的狀態分派（不因為探測而改走 Claude）。
 //   touch()：有功能請求進來時呼叫——狀態不是 ok（含還沒確認過以外的三種）、沒在探測、距上次探測超過 retryAfterMs（60 秒）
-//   才探測一次；沒請求就不輪詢。recheck()：設定頁「重新檢查」，立即探測（合併規則同上），回探測後的快照。
+//   才探測一次；沒請求就不輪詢。回這次（或正在跑的）探測的 promise，沒探測回 null（GET /api/settings?claude=fresh 要等它）。recheck()：設定頁「重新檢查」，立即探測（合併規則同上），回探測後的快照。
 //   markNotLoggedIn()：任何 Claude 路線讀到「沒登入」的外殼時呼叫，立刻改成 not-logged-in（不等探測）。
 
 const { ALLOWED_MODELS, PLAMO_MODEL, GOOGLE_MODEL } = require('./config');
@@ -90,9 +90,10 @@ function createClaudeState({
     // 啟動時的第一次確認（不算「有請求」，間隔規則照常從這次起算）
     start: () => runProbe('startup'),
     touch() {
-      if (closed || inflight || state === null || state === 'ok') return;
-      if (now() - lastProbeAt < retryAfterMs) return;
-      runProbe('auto');
+      if (closed || state === null || state === 'ok') return null;
+      if (inflight) return inflight;
+      if (now() - lastProbeAt < retryAfterMs) return null;
+      return runProbe('auto');
     },
     recheck: () => (closed ? Promise.resolve(snapshot()) : runProbe('recheck')),
     markNotLoggedIn() { set('not-logged-in', 'Claude 回報沒登入'); },

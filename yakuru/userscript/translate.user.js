@@ -16388,7 +16388,7 @@ function startWebpage(diag, loaderHost, live) {
 
   // 對照表裡的譯文是暫時改用的引擎翻的（實際引擎和設定的模型不同）
   function memoOnFallback() {
-    return !!liveView && memoEngine !== undefined && memoEngine !== liveView.webpageModel;
+    return memoEngine !== undefined && memoModel !== undefined && memoEngine !== memoModel;
   }
 
   // 對照表的引擎世代：實際引擎變了（暫時改用 Google、或 Claude 恢復）→ 對照表清掉（和換模型同一套），之後照新引擎重送。回 true＝有變
@@ -16586,8 +16586,10 @@ function startWebpage(diag, loaderHost, live) {
     }
     // 這一頁讀過設定（liveView）就沿用、從對照表立即重現、不重讀。例外：對照表是暫時改用的引擎翻的（Claude Code 沒裝／沒登入時的
     // Google）→ 先重讀拿伺服器現在實際用的引擎（meta.webpageEngine），世代變了先清對照表再開始（Claude 恢復後重新翻譯 → 整頁重送
-    // 拿 Claude 的譯文）。重讀失敗照以前沿用手上的設定開始
-    if (liveView && !memoOnFallback()) { begin(trigger); return; }
+    // 拿 Claude 的譯文）。這時帶 ?claude=fresh：段落全在對照表裡不會送功能請求，請伺服器先確認一次 Claude 狀態再回（照 60 秒間隔）。
+    // 重讀失敗照以前沿用手上的設定開始
+    const onFallback = memoOnFallback();
+    if (liveView && !onFallback) { begin(trigger); return; }
     const had = !!liveView;
     readSettings((r, stale) => {
       if (my !== startSeq || state !== 'starting') return;
@@ -16611,7 +16613,7 @@ function startWebpage(diag, loaderHost, live) {
         return;
       }
       begin(trigger);
-    });
+    }, onFallback, onFallback);
   }
 
   // 使用者親手觸發才跳提示（不然伺服器沒開時每個自動翻譯的網頁都跳一次）
@@ -16704,11 +16706,12 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   // 讀設定（開始翻譯與面板共用一筆；fresh＝另送）。stale＝送出後 liveView 已換過
-  function readSettings(cb, fresh) {
+  // claudeFresh：請伺服器先確認一次 Claude 狀態再回（?claude=fresh；舊伺服器忽略這個參數）
+  function readSettings(cb, fresh, claudeFresh) {
     if (reading && !fresh) { reading.cbs.push(cb); return; }
     const rd = { cbs: [cb], epoch: settingsEpoch };
     reading = rd;
-    webRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (r) => {
+    webRequest('GET', claudeFresh ? '/api/settings?claude=fresh' : '/api/settings', undefined, REQUEST_TIMEOUT_MS, (r) => {
       if (reading === rd) reading = null;
       const stale = rd.epoch !== settingsEpoch;
       if (r.status === 200 && isObj(r.json) && isObj(r.json.settings)) {   // 伺服器能力，與設定新舊無關

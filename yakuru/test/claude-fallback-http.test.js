@@ -83,7 +83,7 @@ function fakeGoogle() {
 const IMG = fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.png'));
 const fakeImage = async (url) => ({ buffer: IMG, mediaType: 'image/png', width: 1200, height: 800, bytes: IMG.length, host: new URL(url).hostname });
 
-async function startServer(t, { auth = 'ok', env = {}, settings = {}, plamo = false, resolveCommand } = {}) {
+async function startServer(t, { auth = 'ok', env = {}, settings = {}, plamo = false, resolveCommand, retryAfterMs } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
   const token = `QZTOKEN${crypto.randomBytes(24).toString('hex')}`;
@@ -104,6 +104,7 @@ async function startServer(t, { auth = 'ok', env = {}, settings = {}, plamo = fa
     port: 0, log: { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) }, claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
     warmPool: { disabled: true }, googleFetch: google.fn, fetchImage: fakeImage, submitGraceMs: 100,
     ...(resolveCommand ? { resolveCommand } : {}),
+    ...(retryAfterMs !== undefined ? { claudeRetryAfterMs: retryAfterMs } : {}),
     childEnv: { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_VERSION: 'fake-1.0.0', FAKE_CLAUDE_AUTH_FILE: authFile, FAKE_CLAUDE_AUTH_LOG: authLog, ...env },
     liveWorkerCommand: () => ({ command: process.execPath, args: [FAKE_WHISPER], checkExists: true }),
     liveLimits: { plamo: { healthIntervalMs: 10 } },
@@ -318,3 +319,23 @@ test('沒裝（找不到執行檔）：一開始就是 missing；網頁改 Googl
   const w2 = await s.post('/translate/webpage', WEB());
   assert.deepEqual(w2.json, { items: [{ id: 'a', text: '譯:Hello' }] });
 });
+
+// 回歸（Codex 審 c7584f2）：沒登入時整頁翻完（頁內對照表全是 Google 的譯文）→ 登入 → 過了重新確認的間隔 → 只重新翻譯這一頁。
+// 段落全在對照表裡、不會送功能請求，腳本重用對照表前唯一的請求是 GET /api/settings（帶 ?claude=fresh）：
+// 這個請求要先確認一次 Claude 狀態（照 60 秒間隔、合併探測）再回 meta.webpageEngine，否則永遠拿到快取的 google
+test('只重新翻譯對照表全命中的頁：GET /api/settings?claude=fresh 在狀態不是 ok、過了間隔時先確認一次 → 登入後 webpageEngine 回到 Claude；一般的 GET /api/settings 不確認', async (t) => {
+  const s = await startServer(t, { auth: 'not-logged-in', retryAfterMs: 0 });
+  assert.equal((await s.meta()).webpageEngine, 'google');
+  s.setAuth('ok');
+  assert.equal((await s.meta()).webpageEngine, 'google', '一般的讀設定（設定頁、各分頁）不確認、不多等');
+  assert.equal(s.authChecks(), 1, '只有啟動時那一次');
+  const fresh = await s.req({ path: '/api/settings?claude=fresh', headers: s.auth() });
+  assert.equal(fresh.status, 200, fresh.text);
+  assert.equal(fresh.json.meta.webpageEngine, defaultConfig().models.webpage, '登入後重新翻譯：拿到 Claude');
+  assert.equal(s.authChecks(), 2, '確認了一次');
+  assert.equal(s.srv.getClaudeState().state, 'ok');
+  // 狀態已是 ok：帶 fresh 也不再確認
+  await s.req({ path: '/api/settings?claude=fresh', headers: s.auth() });
+  assert.equal(s.authChecks(), 2);
+});
+

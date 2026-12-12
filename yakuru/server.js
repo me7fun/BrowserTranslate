@@ -309,6 +309,7 @@ async function createServer(options = {}) {
     shutdownWaitMs = SHUTDOWN_WAIT_MS,
     ticketLimits,                     // 只供測試：號碼牌表的上限與時間（見 tickets.js）
     submitGraceMs = SUBMIT_GRACE_MS,  // 只供測試覆寫；正式固定 100
+    claudeRetryAfterMs,               // 只供測試：Claude 狀態自動重新確認的最短間隔（正式＝claude-state.js 的 60 秒）
     selectionStreamLimits,            // 只供測試：反白串流訂閱表的上限與時間（見 selection.js 的 STREAM_LIMITS）
     fetchImage: injectedFetchImage,   // 只供測試：替換圖片下載器（正式用 image-fetch.js 的 fetchImage）
     liveWorkerCommand,                // 只供測試：直播字幕的 Whisper worker 改成假 worker（見 live-whisper.js 的 workerCommand）
@@ -545,6 +546,7 @@ async function createServer(options = {}) {
   }
   claudeState = createClaudeState({
     probe: probeClaude, log,
+    ...(Number.isFinite(claudeRetryAfterMs) ? { retryAfterMs: claudeRetryAfterMs } : {}),
     initial: resolveError && resolveError.notFound ? 'missing' : null,
     onChange: (next) => {
       // Claude 恢復：暫時改用 PLaMo 的功能不再算「想用 PLaMo」，照原規則倒數釋放
@@ -1207,6 +1209,13 @@ async function createServer(options = {}) {
 
   async function handleGetSettings(req, res) {
     apiAuth(req); // 授權檢查一定在任何 await 之前
+    // ?claude=fresh：腳本重新翻譯「頁內對照表是暫時改用的引擎翻的」頁之前才帶（plans/yakuru-claude-onboarding.md）。這種頁的段落
+    // 全在對照表裡、不會送功能請求，不先確認的話 webpageEngine 永遠是舊的。Claude 沒裝／沒登入時照功能請求的規則（60 秒間隔、
+    // 合併探測、30 秒上限）確認一次再回；一般的讀設定（設定頁、各分頁）不帶，不確認也不多等
+    if (new URL(req.url, 'http://127.0.0.1').searchParams.get('claude') === 'fresh' && claudeUnavailable(claudeState.get().state)) {
+      const probing = claudeState.touch();
+      if (probing) await probing;
+    }
     const userscriptVersion = await readUserscriptVersion();
     const appVersion = (await readCurrentVersion()).current;
     sendJson(res, 200, {
