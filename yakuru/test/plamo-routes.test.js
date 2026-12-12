@@ -622,6 +622,59 @@ test('品質包 3 讀快取時檢查：網頁快取裡已有的壞譯文（照�
   assert.equal(s.completions().length, before, '不推論');
 });
 
+// B18a（plans/yakuru-backlog-batch2.md）：舊遮法切壞的長段落快取 → 當沒命中重翻一次，寫回時標 split:2（之後照常命中）
+test('B18a 快取重翻：帶 units、超過 400 字、新舊切法不同、沒有 split 標記的 PLaMo 快取 → 當沒命中、重翻、寫回 data.split=2、log event=plamo-cache-resplit（不含原文）；再送命中；使用者改過、400 字以內、新舊切法相同、不帶 units 的照用', async (t) => {
+  const { splitHtmlForPlamo } = require('../plamo-translate');
+  const { toHtml } = require('../google-html');
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const fp = glossaryFingerprint(s.srv.store.get());
+  const M = (n, x) => `⟦${n}⟧${x}⟦/${n}⟧`;
+  const keyOf = (text, units) => webpage.paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text, plamoGlossary: fp, units });
+  const put = (text, units, dst) => s.srv.cache.set(keyOf(text, units), { task: 'webpage', model: 'plamo', promptVersion: webpage.PROMPT_VERSION, data: { text: dst }, source: { text, targetLang: 'zh-TW', ...(units ? { units } : {}), glossary: true } });
+  const lens = (h, o) => splitHtmlForPlamo(h, 400, o).map((x) => x.text.length).join(',');
+  const differs = (src) => lens(toHtml(src), { citeAsEnd: false }) !== lens(toHtml(src));
+  // Teapot「歐洲」段：舊快取是舊遮法切壞的譯文（句尾多「18 世紀的。」）
+  const tea = `When European potteries in Holland, Germany, and England began making tea wares, they initially imitated the Chinese ${M(1, 'boccaro')} designs.${M(2, '[17]')} However, many English potteries decided not to risk money on the new material and continued manufacturing earthenware and stoneware pots; the famed ${M(3, 'creamware')} services made in Staffordshire reached popularity in the second half of the 18th century.${M(4, '[22]')}`;
+  const teaOld = `當荷蘭、德國和英格蘭的歐洲陶瓷廠開始製作茶具時，起初模仿了中國的 ${M(1, 'boccaro')} 設計。${M(2, '[17]')} 然而，許多英格蘭陶瓷廠決定不冒險投入資金購買新材料，而是繼續製造陶瓷和硬陶罐；在斯塔福德郡製作的著名 ${M(3, 'creamware')} 系列在下半葉廣受歡迎。18 世紀的。${M(4, '[22]')}`;
+  assert.ok(toHtml(tea).length > 400 && differs(tea), '前提：超過 400 字、新舊切法不同');
+  await put(tea, 4, teaOld);
+  const r1 = await s.post('/translate/webpage', { targetLang: 'zh-TW', items: [{ id: 1, text: tea, units: 4 }] });
+  assert.equal(r1.status, 200, r1.text);
+  assert.equal(r1.headers['x-cache'], 'MISS');
+  assert.equal(s.completions().length, 2, '重翻（新切法兩片）');
+  assert.notEqual(r1.json.items[0].text, teaOld);
+  assert.equal(r1.json.items[0].inline, true);
+  const saved = await s.srv.cache.get(keyOf(tea, 4));
+  assert.equal(saved.data.split, 2, '寫回時標 split:2');
+  assert.equal(saved.data.text, r1.json.items[0].text);
+  assert.ok(s.logs.some((l) => l.includes('event=plamo-cache-resplit') && l.includes('task=webpage') && l.includes('model=plamo')), s.logs.join('\n'));
+  assert.ok(!s.logs.some((l) => l.includes('event=plamo-cache-resplit') && (l.includes('European') || l.includes('陶瓷'))), 'log 不含原文、譯文');
+  // 再送：命中、不送 PLaMo（不會永遠 miss）
+  const r2 = await s.post('/translate/webpage', { targetLang: 'zh-TW', items: [{ id: 1, text: tea, units: 4 }] });
+  assert.deepEqual([r2.headers['x-cache'], r2.json], ['HIT', r1.json]);
+  assert.equal(s.completions().length, 2);
+  // 照用的幾種：使用者改過（新舊切法不同、沒有 split）／帶 units 但 400 字以內／超過 400 字但新舊切法相同／不帶 units
+  const edited = tea.replace('When European', 'When the European');
+  await put(edited, 4, teaOld);
+  await s.srv.cache.update(keyOf(edited, 4), (e) => ({ ...e, editedAt: new Date().toISOString(), edited: true }));
+  const short = `They copied ${M(1, 'boccaro')} designs.${M(2, '[17]')} However, it changed.`;
+  const shortDst = `他們模仿了 ${M(1, 'boccaro')} 設計。${M(2, '[17]')} 然而，情況變了。`;
+  const same = `${'Plain words go here. '.repeat(15)}${M(1, 'Dr. Smith')} met ${M(2, 'R&D')} people. ${'More words follow. '.repeat(10)}${M(3, 'End')}`;
+  const sameDst = `第一段是普通的文字，說明了一些事情。${M(1, 'Dr. Smith')} 見了 ${M(2, 'R&D')} 的人。後面還有一些字。${M(3, 'End')}`;   // 不寫重複句（會被譯文檢查判 repeat）
+  const plain = `${tea.replace(/⟦\/?\d⟧/g, '')} More words follow here.`;
+  assert.ok(differs(edited) && toHtml(short).length <= 400 && toHtml(same).length > 400 && !differs(same) && plain.length > 400, '前提');
+  await put(short, 2, shortDst);
+  await put(same, 3, sameDst);
+  await put(plain, undefined, '當荷蘭、德國和英格蘭的歐洲陶瓷廠開始製作茶具時，起初模仿了中國的設計。');
+  const items = [{ id: 'e', text: edited, units: 4 }, { id: 's', text: short, units: 2 }, { id: 'm', text: same, units: 3 }, { id: 'p', text: plain }];
+  const r3 = await s.post('/translate/webpage', { targetLang: 'zh-TW', items });
+  assert.equal(r3.status, 200, r3.text);
+  assert.equal(r3.headers['x-cache'], 'HIT', JSON.stringify(r3.json));
+  assert.equal(s.completions().length, 2, '都不送 PLaMo');
+  assert.deepEqual(r3.json.items.map((x) => x.text), [teaOld, shortDst, sameDst, '當荷蘭、德國和英格蘭的歐洲陶瓷廠開始製作茶具時，起初模仿了中國的設計。']);
+  assert.equal(s.logs.filter((l) => l.includes('event=plamo-cache-resplit')).length, 1, '只有 Teapot 那一次');
+});
+
 test('品質包 3 讀快取時檢查：反白快取裡的壞譯文 → 當沒命中、重新推論；影片字幕整段快取裡有一句壞 → 整段當沒命中、重翻', async (t) => {
   const s = await startServer(t, { settings: ALL_PLAMO });
   const fp = glossaryFingerprint(s.srv.store.get());

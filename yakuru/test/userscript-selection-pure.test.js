@@ -141,12 +141,12 @@ test('selectionSkipReason：1 個字母的外文單字照翻；空的、純數�
   assert.equal(r('𠀀'.repeat(1000) + 'a', { targetLang: 'en' }), 'too-long');
 });
 
-test('selectionSkipReason（同語言，反白專用規則）：目標中文 → 含漢字且無假名／諺文就略過（不分簡繁）；目標日文 → 含假名就略過；其他目標不略過', () => {
+test('selectionSkipReason（同語言，反白專用規則）：目標中文 → 漢字不少於其他文字才略過（不分簡繁）；目標日文 → 含假名就略過；其他目標不略過', () => {
   const r = (text, targetLang, extra = {}) => us.selectionSkipReason(text, { targetLang, ...extra });
   // 目標中文
   assert.equal(r('翻譯', 'zh-TW'), 'target-lang');
   assert.equal(r('翻译', 'zh-TW'), 'target-lang', '簡體也算（要簡轉繁請開 translateSameLang）');
-  assert.equal(r('這是 React 元件', 'zh-TW'), 'target-lang', '含漢字就算，不看拉丁字母比例');
+  assert.equal(r('這是 React 元件', 'zh-TW'), 'target-lang', '漢字 4、拉丁詞 1：以中文為主');
   assert.equal(r('Hello 世界', 'zh-CN'), 'target-lang');
   assert.equal(r('ありがとう', 'zh-TW'), null, '有假名：日文，要翻');
   assert.equal(r('日本語の文', 'zh-TW'), null);
@@ -176,13 +176,34 @@ test('selectionSkipReason（同語言，反白專用規則）：目標中文 →
   assert.equal(r('翻譯', 'xx'), 'target-lang');
 });
 
-test('isSelectionTargetLang：與整頁翻譯的 isTargetLanguageText 不同（不看比例）', () => {
-  // 整頁翻譯：中文夾大量英文時不算中文；反白：含漢字就算
+test('isSelectionTargetLang：和整頁翻譯 isTargetLanguageText 同一個比例', () => {
+  // 中文夾大量英文（漢字 2、拉丁詞 8）：整頁、反白都不算中文
   const s = 'The API 文件 is here and here and here';
   assert.equal(us.isTargetLanguageText(s, 'zh-TW'), false);
-  assert.equal(us.isSelectionTargetLang(s, 'zh-TW'), true);
+  assert.equal(us.isSelectionTargetLang(s, 'zh-TW'), false);
   assert.equal(us.isSelectionTargetLang('hello', 'en'), false);
   assert.equal(us.isSelectionTargetLang('', 'zh-TW'), false);
+});
+
+test('B12 isSelectionTargetLang（plans/yakuru-backlog-batch2.md）：中文目標看漢字與拉丁詞的比例（相等算目標語言）；日文目標看假名＋漢字的比例', () => {
+  const zh = (t) => us.isSelectionTargetLang(t, 'zh-TW');
+  // 英文段落夾幾個漢字（Matcha「Kissa Yōjōki (喫茶養生記; …)」那種）：不是中文，出圖示
+  const eng = `${'Eisai authored the Kissa Yojoki in which he described the health benefits of drinking tea. '.repeat(20)}(喫茶養生記)`;
+  assert.ok(eng.split(/\s+/).length >= 280, '前提：約 300 詞');
+  assert.equal(zh(eng), false);
+  assert.equal(us.selectionSkipReason(eng, { targetLang: 'zh-TW' }), null);
+  assert.equal(zh('使用 React hooks 的 useEffect 來處理 side effects'), true, '漢字 6、拉丁詞 5');
+  assert.equal(zh('在 Kubernetes cluster 上用 Helm chart 部署 Prometheus operator'), false, '漢字 5、拉丁詞 6：寫明的代價');
+  assert.equal(zh('Vue 框架'), true, '漢字 2、拉丁詞 1');
+  assert.equal(zh('React 元件 hooks 用法'), true, '漢字 4、拉丁詞 2');
+  assert.equal(zh('API 文件 for you'), false, '漢字 2、拉丁詞 3');
+  assert.equal(zh('文件 API docs'), true, '漢字 2、拉丁詞 2：相等算目標語言');
+  assert.equal(us.isSelectionTargetLang(eng, 'zh-CN'), false, '簡體目標同一條');
+  // 日文目標
+  const ja = (t) => us.isSelectionTargetLang(t, 'ja');
+  assert.equal(ja('I love ポケモン and many other games from Japan'), false);
+  assert.equal(ja('ありがとう'), true);
+  assert.equal(ja('日本語の文'), true);
 });
 
 // ---------------------------------------------------------------------------

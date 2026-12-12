@@ -155,6 +155,52 @@ test('行內重排 splitHtmlForPlamo：不超過上限原樣一片；超過時�
   assert.equal(joined(splitHtmlForPlamo(emoji, 100)), emoji);
 });
 
+// B18a（plans/yakuru-backlog-batch2.md）：英文維基 Teapot「歐洲」段的實際原文（⟦k⟧ 寫法；toHtml 後 433 字）
+const TEAPOT_EU = 'When European potteries in Holland, Germany, and England began making tea wares, they initially imitated the Chinese ⟦1⟧boccaro⟦/1⟧ designs.⟦2⟧[17]⟦/2⟧ However, many English potteries decided not to risk money on the new material and continued manufacturing earthenware and stoneware pots; the famed ⟦3⟧creamware⟦/3⟧ services made in Staffordshire reached popularity in the second half of the 18th century.⟦4⟧[22]⟦/4⟧';
+
+test('B18a splitHtmlForPlamo：像引用編號的連結緊接在句末標點後面 → 算句尾（切在引用之後、引用跟著前一句）；連續引用串起來；一般連結、數字連結、引號後的引用照舊', () => {
+  const max = 400;
+  // 1) Teapot 實際字串：切在 designs.[17] 之後，不再從 second half 中間切
+  const tea = toHtml(TEAPOT_EU);
+  assert.equal(tea.length, 433, '前提：toHtml 後 433 字');
+  const t1 = splitHtmlForPlamo(tea, max);
+  assert.equal(t1.length, 2, JSON.stringify(t1));
+  assert.ok(t1[0].text.endsWith('designs.<a i=2>[17]</a>'), t1[0].text.slice(-40));
+  assert.ok(t1[1].text.startsWith('However'), t1[1].text.slice(0, 40));
+  assert.equal(joined(t1), tea, '接回去和原文逐字相同');
+  // 2) 連續引用：切點在最後一個引用之後
+  const pre = 'Plain words go here ';
+  const two = `${pre}they imitated designs.<a i=2>[17]</a><a i=3>[18]</a> However ${'more words follow on '.repeat(5)}end`;
+  const t2 = splitHtmlForPlamo(two, 100);
+  assert.ok(t2[0].text.endsWith('designs.<a i=2>[17]</a><a i=3>[18]</a>'), JSON.stringify(t2.map((x) => x.text)));
+  assert.ok(t2[1].text.startsWith('However'), JSON.stringify(t2.map((x) => x.text)));
+  assert.equal(joined(t2), two);
+  // 3) 日文：句號後接一般連結 → 照舊切在連結前面（連結不被扯到前一片）
+  const ja = `${'あ'.repeat(90)}。<a i=1>徳川家康</a>は${'い'.repeat(30)}。`;
+  const t3 = splitHtmlForPlamo(ja, 100);
+  assert.deepEqual(t3.map((x) => x.text), [`${'あ'.repeat(90)}。`, `<a i=1>徳川家康</a>は${'い'.repeat(30)}。`]);
+  // 4) 日文引用：句號後接 [3] → 切在 [3]</a> 之後
+  const jaCite = `${'あ'.repeat(80)}である。<a i=1>[3]</a>次の文${'う'.repeat(30)}。`;
+  const t4 = splitHtmlForPlamo(jaCite, 100);
+  assert.deepEqual(t4.map((x) => x.text), [`${'あ'.repeat(80)}である。<a i=1>[3]</a>`, `次の文${'う'.repeat(30)}。`]);
+  // 5) see vol.12：連結文字 12 不像引用編號 → 不新增切點（和舊遮法一樣）
+  const vol = `${'Some words here '.repeat(4)}see vol.<a i=1>12</a> of the series and ${'other words '.repeat(6)}end`;
+  const t5 = splitHtmlForPlamo(vol, 100);
+  assert.deepEqual(t5, splitHtmlForPlamo(vol, 100, { citeAsEnd: false }));
+  assert.ok(!t5.some((x) => x.text.endsWith('<a i=1>12</a>')), JSON.stringify(t5.map((x) => x.text)));
+  // 7) 這次不涵蓋：句號和引用之間夾右引號 → 照舊不在引用後面切
+  const quote = `${pre}they imitated "designs."<a i=2>[17]</a> However ${'more words follow on '.repeat(5)}end`;
+  const t7 = splitHtmlForPlamo(quote, 100);
+  assert.deepEqual(t7, splitHtmlForPlamo(quote, 100, { citeAsEnd: false }));
+  assert.ok(!t7.some((x) => x.text.endsWith('[17]</a>')), JSON.stringify(t7.map((x) => x.text)));
+  // 8) 舊遮法（只給快取重翻規則用）：Teapot 照舊在 second half 切
+  const t8 = splitHtmlForPlamo(tea, max, { citeAsEnd: false });
+  assert.equal(t8.length, 2);
+  assert.ok(t8[0].text.endsWith('in the second half'), t8[0].text.slice(-40));
+  assert.ok(t8[1].text.startsWith('of the 18th century.'), t8[1].text);
+  assert.equal(joined(t8), tea);
+});
+
 test('行內重排 splitHtmlForPlamo：只能硬切、切點落在標籤、<br>、實體裡面時 → 退到那個成分的開頭再切（其他地方照常切）；單一成分本身比上限長 → 只有它自己那一片超過上限', () => {
   const texts = (html) => splitHtmlForPlamo(html, 100).map((x) => x.text);
   const two = `<a i=1>${'p '.repeat(30)}</a><a i=2>${'q '.repeat(30)}</a>`;

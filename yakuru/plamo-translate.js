@@ -184,11 +184,27 @@ const HTML_ATOM_RE = /<a\b[^<>]*>[\s\S]*?<\/a>|<[^<>]*>|&(?:#[xX][0-9a-fA-F]{1,6
 // 句末標點、逗號、空白只剩標籤外的才算切點。一次只取第一片、從切點重新找下一片（切點沒被挪動時結果和 splitForPlamo 整段切相同）。
 // 切點落在被遮住的成分裡面（只能硬切時才會）→ 退到那個成分的開頭；成分就在片頭（它自己比 max 長）→ 整個成分自己一片，
 // 只有這一片會超過 max（太長翻不出來就那一段退回，不送出不完整的標籤）。所有字都在、每片的標籤都成對
-function splitHtmlForPlamo(html, max) {
+// 引用編號（plans/yakuru-backlog-batch2.md B18a）：像引用編號的 <a>（文字符合 G_CITE_RE，判法同 googleMask）緊接在句末標點
+// （遮罩後輸出的前一個字元是 . 或 SENTENCE_END_RE）後面 → 整個遮成那個標點，句號後緊接 [17] 也算句尾、切在引用之後；
+// 連續引用時前一個已遮成標點，後一個跟著遮，整串一個句尾。其他成分（一般連結、<br>、實體、前面不是句末標點的引用）照舊遮成 x。
+// { citeAsEnd: false }：舊遮法（全部遮成 x），只給 webpage.js 的快取重翻規則比對新舊切點用
+function splitHtmlForPlamo(html, max, { citeAsEnd = true } = {}) {
   const s = String(html || '');
   if (s.length <= max) return [{ text: s, sep: '' }];
   const ranges = [];
-  const masked = s.replace(HTML_ATOM_RE, (m, off) => { ranges.push([off, off + m.length]); return 'x'.repeat(m.length); });
+  let masked = '';
+  let last = 0;
+  for (const m of s.matchAll(HTML_ATOM_RE)) {
+    const atom = m[0];
+    masked += s.slice(last, m.index);
+    ranges.push([m.index, m.index + atom.length]);
+    const prev = masked.slice(-1);
+    const cite = citeAsEnd && (prev === '.' || SENTENCE_END_RE.test(prev))
+      && /^<a\b/.test(atom) && atom.endsWith('</a>') && G_CITE_RE.test(atomText(atom).trim());
+    masked += (cite ? prev : 'x').repeat(atom.length);
+    last = m.index + atom.length;
+  }
+  masked += s.slice(last);
   const atomAt = (i) => ranges.find(([a, b]) => a < i && i < b) || null;   // 切點 i 落在哪個成分裡面（不含兩端）
   const out = [];
   // s[from, to) → 一片：尾端的空白當 sep；只有空白的併進前一片的 sep（同 splitForPlamo）

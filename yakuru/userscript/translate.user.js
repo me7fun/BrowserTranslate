@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.63
+// @version      0.15.64
 // @name:zh-TW   Yakuru - 網頁、字幕、圖片翻譯
 // @name:zh-CN   Yakuru - 网页、字幕、图片翻译
 // @name:ja      Yakuru - ウェブ・字幕・画像翻訳
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.63';
+const VERSION = '0.15.64';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -4524,15 +4524,18 @@ function normalizeSelectionText(s) {
   return s.replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-// 已經是目標語言（反白專用；審查後修訂第 6 條）：zh-* 含漢字不含假名諺文（langHint 是 ja* 時當日文）、ja 含假名；
-// 其他語言一律不是（單一個詞判斷不出語言）
+// 已經是目標語言（反白專用；審查後修訂第 6 條，比例照 plans/yakuru-backlog-batch2.md B12 改成和整頁翻譯 isTargetLanguageText 相同）：
+// zh-* 含漢字、不含假名諺文（langHint 是 ja* 時當日文），而且漢字不少於其他文字（拉丁詞一個算一個；相等算目標語言）；
+// ja 含假名，而且假名＋漢字不少於其他文字。其他語言一律不是（單一個詞判斷不出語言）。
+// 判錯往「多出圖示」的方向：英文段落夾幾個漢字要能翻；代價是 hover／direct 觸發時，中文夾很多英文術語的句子也會出圖示／直接送
 function isSelectionTargetLang(text, targetLang, langHint) {
   const st = scriptStats(text);
   if (targetLang === 'zh-TW' || targetLang === 'zh-CN') {
     if (st.han === 0 || st.kana > 0 || st.hangul > 0) return false;
-    return primaryLangOf(langHint) !== 'ja';
+    if (primaryLangOf(langHint) === 'ja') return false;
+    return st.han * 2 >= st.units;
   }
-  if (targetLang === 'ja') return st.kana > 0;
+  if (targetLang === 'ja') return st.kana > 0 && (st.kana + st.han) * 2 >= st.units;
   return false;
 }
 
