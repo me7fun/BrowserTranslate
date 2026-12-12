@@ -1979,10 +1979,10 @@ test('live：pythonPath 只從 config.json 讀——store.update／mutate 帶了
 
 test('live 快速模式：engine 白名單、releaseAfterSec 0–600、詞彙表條數／長度／控制字元／<| 上限與正規化', () => {
   const { LIVE_ENGINES, MAX_PLAMO_GLOSSARY, MAX_PLAMO_TERM_CHARS } = require('../config');
-  assert.deepEqual([...LIVE_ENGINES], ['claude', 'plamo']);
+  assert.deepEqual([...LIVE_ENGINES], ['claude', 'plamo', 'google']);
   const run = (live) => validateSettings({ ...validBase(), live: { ...defaultConfig().live, ...live } });
   const ok = (live) => run(live).errors.map((e) => e.path);
-  for (const e of ['claude', 'plamo']) assert.deepEqual(ok({ engine: e }), []);
+  for (const e of ['claude', 'plamo', 'google']) assert.deepEqual(ok({ engine: e }), []);
   for (const e of ['PLaMo', 'local', '', null, 1]) assert.deepEqual(ok({ engine: e }), ['live.engine'], String(e));
   for (const n of [0, 15, 600]) assert.deepEqual(ok({ releaseAfterSec: n }), []);
   for (const n of [-1, 601, 1.5, '15', null]) assert.deepEqual(ok({ releaseAfterSec: n }), ['live.releaseAfterSec'], String(n));

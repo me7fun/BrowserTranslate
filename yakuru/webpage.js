@@ -12,6 +12,7 @@
 //   claude.js 的錯誤訊息可能夾帶模型輸出或 stderr 的片段。換的時候建立新的 Error（stack 也只有固定訊息）。
 // - 例外：使用者把網頁翻譯的引擎選成 Google（models.webpage＝'google'），或設定是 Claude 但 Claude Code 沒裝／沒登入而暫時改用
 //   Google（server.js 給 deps.engine＝'google'，plans/yakuru-claude-onboarding.md）時，段落文字會送到 Google 翻譯（設定頁有說明）。
+//   其他功能選 Google 的路線在各自的模組（共用 google-text.js，plans/yakuru-google-all-tasks.md）；Google 的錯誤表兩邊共用 GOOGLE_PUBLIC。
 // - 頁面標題（pageTitle）只送給 Claude（短段落的背景），不送 Google／PLaMo；log 只記長度與帶標題的段數。
 // 只引用 subtitles.js（不反向引用）。
 
@@ -27,6 +28,7 @@ const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang 
 const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal, splitHtmlSentences, sameTags, checkCachedPlamo } = require('./plamo-translate');
 const { GOOGLE_MODEL } = require('./config');
 const { toHtml, fromHtml, looksSimplified } = require('./google-html');
+const { GOOGLE_PUBLIC } = require('./google-text');
 const { lookupUiWord, keepCapsWord } = require('./ui-words');
 
 const TASK = 'webpage';
@@ -625,10 +627,8 @@ const PUBLIC_ERRORS = Object.freeze({
   SCHEMA_MISMATCH: [502, '模型回覆的段落與輸入對不上'],
   INTERNAL_ERROR: [500, '網頁翻譯發生內部錯誤'],
   ...PLAMO_PUBLIC,
-  // Google 翻譯引擎（plans/imt-lite-google.md）
-  GOOGLE_UNAVAILABLE: [502, 'Google 翻譯目前無法使用'],
-  GOOGLE_RATE_LIMITED: [503, 'Google 翻譯限制了請求次數，請稍後再試'],
-  GOOGLE_BAD_RESPONSE: [502, 'Google 翻譯的回應格式不正確'],
+  // Google 翻譯引擎（plans/imt-lite-google.md；錯誤表和其他功能共用 google-text.js 的 GOOGLE_PUBLIC）
+  ...GOOGLE_PUBLIC,
 });
 const PUBLIC_MARK = Symbol('yakuru.webpage.publicError');
 

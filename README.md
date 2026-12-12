@@ -1,6 +1,6 @@
 # Yakuru
 
-**English summary.** Yakuru is a Windows tool that translates web pages, selected text, text you type into input boxes, Prime Video subtitles, images, and Twitch / YouTube live streams inside Microsoft Edge or Google Chrome. It consists of a small Node.js server that runs on your own computer and a Tampermonkey user script. Translation runs through Claude Code on your computer (your own Claude account), Google Translate (web pages only, through unofficial endpoints), or a local PLaMo translation model on an NVIDIA graphics card. To install, download the zip from [Releases](https://github.com/me7fun/BrowserTranslate/releases), unzip it, run `powershell -ExecutionPolicy Bypass -File install.ps1`, and follow "Get started" on the settings page that opens. The rest of this document is in Traditional Chinese. Licensed under MIT.
+**English summary.** Yakuru is a Windows tool that translates web pages, selected text, text you type into input boxes, Prime Video subtitles, images, and Twitch / YouTube live streams inside Microsoft Edge or Google Chrome. It consists of a small Node.js server that runs on your own computer and a Tampermonkey user script. Translation runs through Claude Code on your computer (your own Claude account), Google Translate (every feature except image translation; for the writing assistant only plain translation; through unofficial endpoints), or a local PLaMo translation model on an NVIDIA graphics card. To install, download the zip from [Releases](https://github.com/me7fun/BrowserTranslate/releases), unzip it, run `powershell -ExecutionPolicy Bypass -File install.ps1`, and follow "Get started" on the settings page that opens. The rest of this document is in Traditional Chinese. Licensed under MIT.
 
 ---
 
@@ -9,7 +9,7 @@ Yakuru 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome
 - **本機伺服器**：一支在你自己電腦上執行的 Node.js 程式，右下角有圖示，可以看狀態、啟動、停止。翻譯都由它處理。
 - **瀏覽器腳本**：裝在 Tampermonkey 裡的使用者腳本，負責在網頁上顯示按鈕與譯文，只和你電腦上的伺服器溝通。
 
-翻譯引擎有三種，可以依功能分別選：Claude（透過你電腦上的 Claude Code）、Google 翻譯（只有網頁翻譯可選）、本機翻譯模型 PLaMo（要 NVIDIA 顯示卡）。
+翻譯引擎有三種，可以依功能分別選：Claude（透過你電腦上的 Claude Code）、Google 翻譯（圖片翻譯以外都能選；寫作輔助只有「翻譯」）、本機翻譯模型 PLaMo（要 NVIDIA 顯示卡）。
 
 本專案不是 Anthropic、Google 或 Preferred Networks 的產品，和它們沒有關係。
 
@@ -82,26 +82,26 @@ Yakuru 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome
 | 功能 | 怎麼用 | Claude（預設模型） | Google 翻譯 | 本機 PLaMo | 另外需要 |
 | --- | --- | --- | --- | --- | --- |
 | 網頁翻譯 | 網頁旁的懸浮球，或 Alt+A | 可（Haiku） | 可 | 可 | — |
-| 反白翻譯 | 在網頁上選取文字 | 可（Haiku） | — | 可（不提供字典式的讀音與詞義） | — |
-| 輸入框翻譯 | 在輸入框打好字後按 Alt+I，原地換成譯文 | 可（Haiku） | — | 可 | — |
-| 寫作輔助 | Alt+W 叫出面板：潤飾、照要點寫或回覆、翻譯並潤飾 | 只能用 Claude（Sonnet） | — | — | — |
-| 影片字幕 | 在 Prime Video 播放時自動翻譯字幕 | 可（Sonnet） | — | 可（人名對照表仍由 Claude 產生） | — |
+| 反白翻譯 | 在網頁上選取文字 | 可（Haiku） | 可（沒有字典式讀音與詞義） | 可（不提供字典式的讀音與詞義） | — |
+| 輸入框翻譯 | 在輸入框打好字後按 Alt+I，原地換成譯文 | 可（Haiku） | 可 | 可 | — |
+| 寫作輔助 | Alt+W 叫出面板：潤飾、照要點寫或回覆、翻譯並潤飾 | 可（Sonnet） | 只有「翻譯」 | — | — |
+| 影片字幕 | 在 Prime Video 播放時自動翻譯字幕 | 可（Sonnet） | 可（不用人名對照表） | 可（人名對照表仍由 Claude 產生） | — |
 | 圖片翻譯 | 滑鼠移到圖片上按「譯」，換成寫上譯文的圖 | 只能用 Claude（Opus） | — | — | Python 環境＋圖片套件 |
-| 直播字幕 | 在 Twitch 或 YouTube 直播頁手動開啟（Alt+L）；YouTube 一般影片、Twitch 的錄影與精華片段也能開（面板上叫「影片語音字幕」） | 可（Haiku） | — | 可（設定頁的翻譯模型選「PLaMo 3（本機）」） | Python 環境＋語音辨識 |
+| 直播字幕 | 在 Twitch 或 YouTube 直播頁手動開啟（Alt+L）；YouTube 一般影片、Twitch 的錄影與精華片段也能開（面板上叫「影片語音字幕」） | 可（Haiku） | 可 | 可（設定頁的翻譯模型選「PLaMo 3（本機）」） | Python 環境＋語音辨識 |
 
 - 每個功能用哪個引擎、哪個 Claude 模型（Opus／Sonnet／Haiku），在設定頁「模型」分頁改（直播字幕也能在「直播字幕」分頁的「翻譯模型」改，兩邊是同一個設定）。輸入框翻譯、寫作輔助、直播字幕的快捷鍵可以在各自的分頁換掉或關掉。
 - 影片字幕（Prime Video）的字幕框可以用滑鼠按住拖到播放器內任何位置；直播字幕（含 YouTube 一般影片的語音字幕）的字幕框還能拖到播放器外（例如影片正下方），全螢幕時自動移到控制列上方。每個網站各自記住；連按兩下字幕框回到預設位置。
 - 直播字幕的字級與「最多顯示幾句」在設定頁「直播字幕」分頁調，下次開啟直播字幕時生效。
 - 「本機 PLaMo」要先在「環境」分頁安裝 llama-server 與 PLaMo 模型，而且要有 NVIDIA 顯示卡。它每句不到 1 秒、不用 Claude 額度，但俚語與專有名詞比 Claude 差。
-- 沒有 Claude Code 也沒有 NVIDIA 顯示卡時，只有網頁翻譯（選 Google 翻譯）可以用。
+- 沒有 Claude Code 也沒有 NVIDIA 顯示卡時，網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以選 Google 翻譯來用；圖片翻譯與寫作輔助的潤飾、照要點寫不能用（直播字幕的語音辨識沒有顯示卡會很慢）。
 - 網頁翻譯用 Claude 時，很短的字（例如商品頁上單獨的平假名器官名「い」「はい」）會參考這一頁的分頁標題判斷意思；Google 翻譯與本機 PLaMo 不會。
 
 ## 文字會送到哪裡
 
 - **瀏覽器腳本 → 你電腦上的伺服器**：腳本只連 `127.0.0.1`。伺服器只在本機位址上聽，其他電腦連不到；呼叫翻譯要帶設定檔裡自動產生的通行碼。
 - **Claude**：要翻的文字由伺服器交給這台電腦上的 Claude Code（`claude` 指令），由 Claude Code 送到 Anthropic 處理，算在你登入 Claude Code 的帳號與額度上。Yakuru 啟動 Claude Code 時關掉工具與 MCP、不保存對話，只拿它來翻譯。網頁翻譯時，很短的段落會連同這一頁的分頁標題一起送（只用來判斷主題，不翻譯它）。
-- **Google 翻譯**：只有兩種情況會用：網頁翻譯選了「Google 翻譯」，或網頁翻譯選的是 Claude、但 Claude Code 沒裝或沒登入時暫時改用（畫面上會提示；Claude Code 恢復後自動換回）。寫作輔助與圖片翻譯一律只用 Claude，不會改送 Google。網頁段落由伺服器送到 Google 的翻譯端點（先送 Google 網頁翻譯元件使用的端點，失敗再退回免費端點），不帶你的 Google 登入資訊，也不送分頁標題。開了「總是自動翻譯」的網站也會送過去。
-- **只在本機**：本機翻譯模型 PLaMo（由 llama-server 在你電腦上執行）、直播字幕的語音辨識（播放器的聲音只交給本機伺服器，由 Whisper 轉成文字，不錄音、不存檔）。轉出的文字接著交給你選的引擎（Claude 或 PLaMo）翻譯。
+- **Google 翻譯**：只有兩種情況會用：某個功能在設定頁選了「Google 翻譯」，或網頁翻譯選的是 Claude、但 Claude Code 沒裝或沒登入時暫時改用（畫面上會提示；Claude Code 恢復後自動換回）。反白、輸入框、影片字幕、直播字幕與寫作輔助不會因為 Claude Code 不能用而被自動送到 Google；圖片翻譯一律只用 Claude；寫作輔助只有選了 Google 而且按「翻譯」時才送（只送草稿本身，不送語氣與參考內容）。要翻的文字由伺服器送到 Google 的翻譯端點（先送 Google 網頁翻譯元件使用的端點，失敗再退回免費端點），不帶你的 Google 登入資訊，也不送分頁標題。開了「總是自動翻譯」的網站也會送過去；輸入框（可能是私訊）、寫作草稿與直播辨識出的文字在選了 Google 時也會送過去。輸入框翻譯與寫作輔助送 Google 時，伺服器照樣不存快取、不記翻譯紀錄。
+- **只在本機**：本機翻譯模型 PLaMo（由 llama-server 在你電腦上執行）、直播字幕的語音辨識（播放器的聲音只交給本機伺服器，由 Whisper 轉成文字，不錄音、不存檔）。轉出的文字接著交給你選的引擎（Claude、PLaMo 或 Google 翻譯）翻譯。
 - **圖片翻譯**：只有按了「譯」的那一張圖會處理。伺服器照圖片網址直接向原網站下載（不帶你的登入資訊），交給 Claude 辨識與翻譯，再在本機用 Python 產生譯圖。
 - **存在你電腦上的**：設定檔（含通行碼）、翻譯快取（輸入框翻譯與寫作輔助不寫快取、不記翻譯紀錄；快取可在設定頁「伺服器」分頁清除；網頁翻譯快取裡，用 Claude 翻的短段落那幾筆會記下所在頁面的標題，設定頁的快取分頁看得到）、伺服器的執行紀錄。
 
@@ -124,9 +124,9 @@ Yakuru 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome
 
 - **只支援 Windows。**
 - **X 等網站只跑安裝的腳本版本**：伺服器更新後，大多數網站上的腳本會自動換成伺服器附的那一版腳本；但 X 等不允許執行下載程式碼的網站，以及設定頁本身，只會用 Tampermonkey 裡安裝的那一版，要到設定頁按「重新安裝腳本」才會換。設定頁在版本落後時會提醒。
-- **Google 翻譯用的是非官方端點**：不是 Google 提供給一般程式使用的正式介面，可能被限流，也可能哪天就不能用。需要透過代理伺服器上網的環境連不到。只有網頁翻譯能選 Google。
-- **沒有 Claude Code 也沒有 NVIDIA 顯示卡時，只有網頁翻譯（Google 翻譯）可以用。**
-- **寫作輔助與圖片翻譯一定要 Claude Code**；圖片翻譯另外要 Python 環境與圖片套件。
+- **Google 翻譯用的是非官方端點**：不是 Google 提供給一般程式使用的正式介面，可能被限流，也可能哪天就不能用。需要透過代理伺服器上網的環境連不到。圖片翻譯以外的功能都能選 Google（寫作輔助只有「翻譯」；反白沒有字典式讀音與詞義；影片字幕不用人名對照表）。
+- **沒有 Claude Code 也沒有 NVIDIA 顯示卡時，只能用 Google 翻譯**：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以用。
+- **圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code**；圖片翻譯另外要 Python 環境與圖片套件。
 - **本機翻譯模型（PLaMo）要 NVIDIA 顯示卡**，品質比 Claude 差。
 - **網頁翻譯只有 Claude 會參考分頁標題**：Google 翻譯、PLaMo 照舊單看那幾個字，平假名寫的同音短詞（い、はい）可能翻錯。嵌入框架裡的字不參考標題；標題本身和內容不相關的頁面（只有站名、或網站換頁後沒更新標題）幫助有限。
 - **直播字幕只支援 Twitch 與 YouTube 的直播頁、YouTube 一般影片，以及 Twitch 的錄影與精華片段**（不含 shorts、嵌入的播放器），而且要手動開啟；一般影片只辨識實際播放到的聲音，聽過的段落在關掉分頁或換片之前回看不重新辨識。Twitch 精華片段第一次開字幕時會先下載這個片段（約幾秒、一般片段幾 MB 到數十 MB），影片會短暫停頓一次，才抓得到聲音；Twitch 錄影的廣告偵測不到，廣告的聲音也可能被辨識成字幕。沒有 NVIDIA 顯示卡時語音辨識會改用 CPU，很慢。講話中會先顯示還沒講完的那句（「邊講邊出字」，預設開），顯示卡負擔會變重；不需要可以在設定頁「直播字幕」分頁關掉。

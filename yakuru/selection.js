@@ -27,6 +27,8 @@ const { runClaudeJsonStream, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAGE } = requir
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
 const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, checkCachedPlamo } = require('./plamo-translate');
+const { GOOGLE_MODEL } = require('./config');
+const { GOOGLE_PUBLIC, translatePlain } = require('./google-text');
 
 const TASK = 'selection';
 const PROMPT_VERSION = 'selection-v1';
@@ -250,6 +252,7 @@ const PUBLIC_ERRORS = Object.freeze({
   SCHEMA_MISMATCH: [502, '模型回覆的格式不符合要求'],
   INTERNAL_ERROR: [500, '反白翻譯發生內部錯誤'],
   ...PLAMO_PUBLIC,
+  ...GOOGLE_PUBLIC,   // 選了 Google 翻譯（plans/yakuru-google-all-tasks.md）
 });
 const PUBLIC_MARK = Symbol('yakuru.selection.publicError');
 
@@ -432,6 +435,8 @@ function translateSelection(body, deps) {
   const timeoutMs = settings.timeouts.selection * 1000;
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md 修訂 7）
   if (model === PLAMO_MODEL) return translateSelectionPlamo(req, deps, { settings, timeoutMs, log });
+  // Google 翻譯：同樣不經 Claude 隔離自檢與佇列（plans/yakuru-google-all-tasks.md 3.1）
+  if (model === GOOGLE_MODEL) return translateSelectionGoogle(req, deps, { timeoutMs, log });
   // 只有明確設成 true 才開（舊設定沒有這個鍵 → 照舊不思考）
   const thinking = Boolean(settings.selection && settings.selection.thinking === true);
   const key = selectionCacheKey({ model, ...req, thinking });
@@ -582,6 +587,65 @@ function translateSelectionPlamo(req, deps, { settings, timeoutMs, log }) {
     if (cancelled || finished) return false;
     cancelled = true;
     if (session && started) session.cancel();
+    return true;
+  };
+  const progress = () => ({ rev: 0, text: null });
+  const info = () => ({ chars: req.text.length, hasContext: req.context !== null, shared: false });
+  return { promise, cancel, progress, info };
+}
+
+// 反白翻譯走 Google 翻譯（models.selection＝'google'，plans/yakuru-google-all-tasks.md 3.1）：骨架同 translateSelectionPlamo。
+// - 沒有字典模式：一律 { kind:'text', translation, dictionary:false }；快取只存 { kind:'text', translation }（dictionary 在回應時才加）。
+// - 快取鍵：model 'google'，不含 context（不送 Google）、思考開關、詞彙表。
+// - 不經隔離自檢、不進佇列、沒有同鍵共用；串流沒有半截（progress 一直是 { rev:0, text:null }）。urgent：等 Google 名額時排在網頁與字幕前面。
+// - 譯文空白或解不回來 → GOOGLE_BAD_RESPONSE、不寫快取。失敗不改用別的引擎。紀錄記 model 'google'。
+function translateSelectionGoogle(req, deps, { timeoutMs, log }) {
+  const { cache, history } = deps;
+  const model = GOOGLE_MODEL;
+  const key = selectionCacheKey({ model, targetLang: req.targetLang, text: req.text });
+  const desc = `chars=${req.text.length} hasContext=${req.context !== null}`;
+  const ctl = new AbortController();
+  let cancelled = false;
+  let finished = false;
+  const promise = (async () => {
+    const t0 = Date.now();
+    const done = (result, cached, durationMs) => ({ result: { ...copyResult(result), dictionary: false }, cached, retried: false, durationMs });
+    try {
+      const hit = await readCachedResult(cache, key, log);
+      if (cancelled) throw publicError({ code: 'CANCELLED' });
+      if (hit && hit.kind === 'text') {
+        finished = true;
+        const durationMs = Date.now() - t0;
+        log.info(`[yakuru] ${ts()} 翻譯命中快取 task=${TASK} model=${model} ${desc} cached=true`);
+        history.add({ task: TASK, model, count: 1, durationMs, cached: true, retried: false, ok: true });
+        return done(hit, true, durationMs);
+      }
+      const stats = { pa: 0, free: 0, fallbacks: 0 };
+      const [dst] = await translatePlain(deps.google, [req.text], { targetLang: req.targetLang, signal: ctl.signal, timeoutMs, urgent: true, stats });
+      if (dst === null) throw Object.assign(new Error('empty'), { code: 'GOOGLE_BAD_RESPONSE' });
+      const result = { kind: 'text', translation: dst };
+      try {
+        await cache.set(key, { task: TASK, model, promptVersion: PROMPT_VERSION, data: result });
+      } catch (e) {
+        log.warn(`[yakuru] ${ts()} 警告：寫入反白翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
+      }
+      finished = true;
+      const durationMs = Date.now() - t0;
+      log.info(`[yakuru] ${ts()} 反白翻譯 task=${TASK} model=${model} ${desc} durationMs=${durationMs} result=ok cached=false googleReqs=${stats.pa + stats.free}`);
+      history.add({ task: TASK, model, count: 1, durationMs, cached: false, retried: false, ok: true });
+      return done(result, false, durationMs);
+    } catch (err) {
+      finished = true;
+      const pub = publicError(cancelled ? { code: 'CANCELLED' } : err, log);
+      log.info(`[yakuru] ${ts()} 反白翻譯 task=${TASK} model=${model} ${desc} durationMs=${Date.now() - t0} result=${pub.code}`);
+      if (pub.code !== 'CANCELLED') history.add({ task: TASK, model, count: 1, durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(pub) });
+      throw pub;
+    }
+  })();
+  const cancel = () => {
+    if (cancelled || finished) return false;
+    cancelled = true;
+    ctl.abort();
     return true;
   };
   const progress = () => ({ rev: 0, text: null });

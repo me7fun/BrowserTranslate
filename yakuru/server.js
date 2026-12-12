@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const {
   loadOrCreateConfig, createConfigStore, sanitizePatch, toResponseSettings, ConfigError, describeFallback,
   siteHostOf, isSiteHost,
-  ALLOWED_MODELS, PLAMO_TASKS, GOOGLE_TASKS, TARGET_LANGS, UI_LANGS, PLAMO_MODEL, GOOGLE_MODEL,
+  ALLOWED_MODELS, PLAMO_TASKS, GOOGLE_TASKS, TARGET_LANGS, UI_LANGS, PLAMO_MODEL, GOOGLE_MODEL, LIVE_ENGINES,
 } = require('./config');
 const security = require('./security');
 const { HttpError } = security;
@@ -517,7 +517,7 @@ async function createServer(options = {}) {
     manager: livePlamo, host: plamoHost, getConfig: () => store.get(), log, isShuttingDown: () => shuttingDown, limits: liveLimits.plamoTranslate,
   });
 
-  // Google 翻譯引擎（只有網頁翻譯選 'google' 時會用；關機時中止在途請求）
+  // Google 翻譯引擎（使用者把某個功能選成 'google'、或網頁翻譯暫時改用時會用；全伺服器共用名額；關機時中止在途請求）
   const googleTranslator = createGoogleTranslator({ ...(googleFetch ? { fetch: googleFetch } : {}), shutdownSignal: shutdownCtl.signal, log });
 
   // ---- Claude Code 的可用狀態與暫時改用別的引擎（plans/yakuru-claude-onboarding.md；規則見 claude-state.js）----
@@ -567,10 +567,14 @@ async function createServer(options = {}) {
     plamoFallbackTasks.add(task);
     plamoHost.sync('fallback');
   }
-  // 功能的設定值：直播字幕是 live.engine（'claude'｜'plamo'）；人名對照表跟著字幕（字幕選 PLaMo 時固定用 GLOSSARY_FALLBACK_MODEL）
+  // 功能的設定值：直播字幕是 live.engine（'claude'｜'plamo'｜'google'，不認得當 'claude'）；人名對照表跟著字幕（字幕選 PLaMo 時固定用
+  // GLOSSARY_FALLBACK_MODEL；字幕選 Google 時不用對照表 → null，handleTranslateGlossary 直接回空表）
   function configuredEngine(task, cfg) {
-    if (task === 'live') return cfg.live && cfg.live.engine === 'plamo' ? 'plamo' : 'claude';
-    if (task === 'glossary') return cfg.models.subtitles === PLAMO_MODEL ? GLOSSARY_FALLBACK_MODEL : cfg.models.subtitles;
+    if (task === 'live') return cfg.live && LIVE_ENGINES.includes(cfg.live.engine) ? cfg.live.engine : 'claude';
+    if (task === 'glossary') {
+      if (cfg.models.subtitles === GOOGLE_MODEL) return null;
+      return cfg.models.subtitles === PLAMO_MODEL ? GLOSSARY_FALLBACK_MODEL : cfg.models.subtitles;
+    }
     return cfg.models[task];
   }
   // 這個功能現在實際會用的引擎：{ engine, fallback }（fallback＝暫時改用的引擎；沒換是 null）。舊腳本（newScript=false）一律照設定
@@ -660,12 +664,12 @@ async function createServer(options = {}) {
     return { state: snap.state, since: snap.since, probing: snap.probing, fallback };
   }
 
-  // warmPool、google 只有網頁翻譯會用（字幕忽略）
+  // warmPool 只有網頁翻譯會用；google：網頁、反白、影片字幕選 Google 時用
   const subtitleDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, warmPool, google: googleTranslator };
-  // 輸入框翻譯刻意不給 cache、history：使用者打的字不落地、不進翻譯紀錄
-  const inputDeps = { store, queue, log, ensureIsolation, claudeOptions, plamo: plamoTranslator };
-  // 寫作輔助同理：草稿與參考內容不落地、不進翻譯紀錄
-  const writeDeps = { store, queue, log, ensureIsolation, claudeOptions };
+  // 輸入框翻譯刻意不給 cache、history：使用者打的字不落地、不進翻譯紀錄（選 Google 時也一樣）
+  const inputDeps = { store, queue, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, google: googleTranslator };
+  // 寫作輔助同理：草稿與參考內容不落地、不進翻譯紀錄（選 Google 時只有「翻譯」能用，見 write.js）
+  const writeDeps = { store, queue, log, ensureIsolation, claudeOptions, google: googleTranslator };
   // 圖片翻譯：同字幕（有快取、有紀錄），多一個下載器（沒注入時 image.js 用 image-fetch.js 的 fetchImage）
   const imageDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage: injectedFetchImage, maintenance: venvLocked };
   // 直播字幕：常駐 Whisper worker＋常駐隔離 claude（都不經 TaskQueue，不佔其他功能的名額；子行程都記在 children）。
@@ -684,7 +688,7 @@ async function createServer(options = {}) {
     cwd: claudeCwd, limits: liveLimits.claude, onNotLoggedIn: claudeOptions.onNotLoggedIn,
   });
   const liveService = createLiveService({
-    store, log, ensureIsolation, whisper: liveWhisper, translator: liveTranslator, plamo: livePlamo, plamoHost, limits: liveLimits.session,
+    store, log, ensureIsolation, whisper: liveWhisper, translator: liveTranslator, plamo: livePlamo, plamoHost, google: googleTranslator, limits: liveLimits.session,
     maintenance: (engine) => whisperLocked() || (engine === 'plamo' && plamoLocked()),
   });
   // 伺服器自己開的 Haas-ja 語音辨識服務（haas-host.js；plans/yakuru-components-memory.md）：裝了 haas-ja 元件、直播字幕開著而且選 Haas
@@ -1183,6 +1187,11 @@ async function createServer(options = {}) {
     // Claude Code 沒裝／沒登入（腳本認得新狀態時）：跳過，不呼叫 claude、不寫快取，回空的對照表（字幕照樣翻，只是沒有人名對照）
     const ctx = claudeCtx(req);
     const skip = () => sendJson(res, 200, { entries: [] }, { 'X-Cache': 'MISS' });
+    // 影片字幕選 Google：用不到對照表，也不該把片名與人名送 Claude → 同樣跳過（plans/yakuru-google-all-tasks.md 2.1）
+    if (store.get().models.subtitles === GOOGLE_MODEL) {
+      validateGlossaryRequest(body);
+      return skip();
+    }
     if (ctx.newScript && claudeUnavailable(claudeState.get().state)) {
       validateGlossaryRequest(body); // 不合法照舊 400
       return skip();
@@ -1226,7 +1235,9 @@ async function createServer(options = {}) {
         allowedModels: [...ALLOWED_MODELS],
         // 可以選「PLaMo 3（本機）」（models.<用途>＝'plamo'）的用途；直播字幕另用 live.engine
         plamoTasks: [...PLAMO_TASKS],
-        googleTasks: [...GOOGLE_TASKS],
+        // 可以選「Google 翻譯」的用途：models.<用途>＝'google' 的那些，加上直播字幕（值存在 live.engine，不是 models.live）。
+        // 設定頁看有沒有 'live' 決定直播下拉要不要列 Google（舊伺服器沒有 → 不列）
+        googleTasks: [...GOOGLE_TASKS, 'live'],
         webpageModels: webpageModelsOf(store.get()),
         // 網頁翻譯現在實際會用的引擎：設定值，或 Claude Code 沒裝／沒登入時暫時改用的引擎（plans/yakuru-claude-onboarding.md）。
         // 腳本拿它和 webpageModel 一起當頁內對照表的「引擎世代」，變了就清表重送（舊伺服器沒有這個鍵）

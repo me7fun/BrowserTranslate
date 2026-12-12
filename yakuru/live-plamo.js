@@ -138,8 +138,8 @@ class PlamoError extends Error {
 const ts = () => new Date().toISOString();
 const defaultLog = { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const sameLanguage = (src, target) => typeof src === 'string' && typeof target === 'string'
-  && src.toLowerCase() === target.split('-')[0].toLowerCase();
+// Whisper 的語言代碼和目標語言是不是同一種：和直播的 Google 路線共用 google-text.js 的那一份
+const { sameLanguage } = require('./google-text');
 // 內容裡的「<|」拆開（PLaMo 的控制標記都以 <|plamo: 開頭，llama-server 會把提示裡的特殊標記當真）
 const clean = (s) => String(s).replace(/<\|/g, '< |');
 
@@ -1070,6 +1070,7 @@ module.exports = {
   parseCompletion,
   buildPlamoPrompt,
   isFillerOnly,
+  sameLanguage,
   matchGlossary,
   createPlamoManager,
 };

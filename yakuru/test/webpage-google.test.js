@@ -216,11 +216,13 @@ test('Google：整批錯誤 → 固定代碼與訊息（不帶原錯誤訊息）
   assert.equal(job.promote(), false);
 });
 
-test('Google：models.webpage 可以設成 google；其他用途設成 google → 設定驗證不通過', () => {
+test('Google：網頁、反白、輸入框、影片字幕、寫作的 models.<用途> 可以設成 google；圖片、models.live 設成 google → 設定驗證不通過（plans/yakuru-google-all-tasks.md）', () => {
   const base = defaultConfig();
-  const ok = validateSettings({ ...base, token: 't'.repeat(64), models: { ...base.models, webpage: 'google' } });
-  assert.deepEqual(ok.errors.filter((e) => e.path.startsWith('models.')), []);
-  for (const task of ['selection', 'input', 'subtitles', 'image', 'write', 'live']) {
+  for (const task of ['webpage', 'selection', 'input', 'subtitles', 'write']) {
+    const ok = validateSettings({ ...base, token: 't'.repeat(64), models: { ...base.models, [task]: 'google' } });
+    assert.deepEqual(ok.errors.filter((e) => e.path.startsWith('models.')), [], task);
+  }
+  for (const task of ['image', 'live']) {
     if (!(task in base.models)) continue;
     const { errors: errs } = validateSettings({ ...base, token: 't'.repeat(64), models: { ...base.models, [task]: 'google' } });
     assert.ok(errs.some((e) => e.path === `models.${task}`), task);

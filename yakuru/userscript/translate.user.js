@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.61
+// @version      0.15.62
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.61';
+const VERSION = '0.15.62';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -960,12 +960,18 @@ const STOP_REASON_BY_CODE = Object.freeze({
   PLAMO_MISSING: 'plamo',
   PLAMO_LOAD_FAILED: 'plamo',
   PLAMO_CRASHED: 'plamo',
-  // 網頁翻譯選了 Google 翻譯、但連不上或回應壞掉（伺服器已重試過 1 次）：停下並提示，不自動改用別的引擎
+  // 網頁翻譯或影片字幕選了 Google 翻譯、但連不上或回應壞掉（伺服器已重試過 1 次）：停下並提示，不自動改用別的引擎
   GOOGLE_UNAVAILABLE: 'google',
   GOOGLE_BAD_RESPONSE: 'google',
 });
 // 反白、輸入框：這些錯誤碼顯示「本機模型無法使用」
 const PLAMO_UNAVAILABLE_CODES = Object.freeze(['PLAMO_MISSING', 'PLAMO_LOAD_FAILED', 'PLAMO_CRASHED', 'PLAMO_NOT_READY']);
+// 反白、輸入框、寫作輔助選了 Google 翻譯（plans/yakuru-google-all-tasks.md）：錯誤碼 → 提示鍵；其他回 null
+function googleIssueKey(code) {
+  if (code === 'GOOGLE_UNAVAILABLE' || code === 'GOOGLE_BAD_RESPONSE') return 'googleUnavailable';
+  if (code === 'GOOGLE_RATE_LIMITED') return 'googleRateLimited';
+  return null;
+}
 
 // Claude Code 沒登入／沒裝（plans/yakuru-claude-onboarding.md）：錯誤碼或停止原因 → 提示鍵；其他回 null
 function claudeIssueKey(codeOrReason) {
@@ -2110,6 +2116,7 @@ const MESSAGES = Object.freeze({
     isolationFailed: '伺服器的 Claude 檢查沒過，請看設定頁',
     plamoUnavailable: '本機翻譯模型無法使用，請到設定頁「模型」分頁查看，或改回 Claude',
     googleUnavailable: 'Google 翻譯目前無法使用，可到設定頁「模型」分頁換回 Claude',
+    googleRateLimited: 'Google 翻譯暫時限制了請求次數，請稍後再試',
     claudeNotLoggedIn: 'Claude Code 還沒登入：請在終端機執行 claude，照提示登入（登入後會自動恢復）',
     claudeMissing: '找不到 Claude Code，請看設定頁的安裝說明',
     fallbackGoogle: 'Claude Code 目前無法使用，暫時用 Google 翻譯',
@@ -2209,6 +2216,7 @@ const MESSAGES = Object.freeze({
     wrtActPolish: '潤飾',
     wrtActCompose: '照要點寫／回覆',
     wrtActTranslate: '翻譯並潤飾',
+    wrtActTranslateGoogle: '翻譯',
     wrtLangLabel: '輸出語言',
     wrtLangAuto: '自動判斷',
     wrtLangZhTW: '繁體中文',
@@ -2228,6 +2236,7 @@ const MESSAGES = Object.freeze({
     wrtRegenerate: '重新產生',
     wrtClose: '關閉',
     wrtHint: '按 Ctrl+Enter 產生，按 Esc 關閉',
+    wrtGoogleOnlyTranslate: '寫作輔助選了 Google 翻譯：只能用「翻譯」，潤飾與照要點寫需要 Claude；參考內容不會送出。',
     wrtChecking: '正在確認設定…',
     wrtLoading: '產生中…',
     wrtDone: '已產生，可以修改後再複製或插入',
@@ -2271,6 +2280,7 @@ const MESSAGES = Object.freeze({
     liveLoadFail: '語音模型載入失敗',
     liveNoInstance: '語音辨識這次沒有啟動，請重新啟動伺服器',
     livePlamo: '本機翻譯模型無法使用，請在設定頁改回 Claude',
+    liveGoogle: 'Google 翻譯無法使用或被限流，直播字幕已停止；可到設定頁換回 Claude 或本機模型',
     liveHaas: '連不上 Haas：請先啟動 speech serve，或到設定頁把辨識引擎改回 Whisper',
     liveHaasModel: '找不到 Haas 模型：請確認 speech serve 載入的模型名，或到設定頁把辨識引擎改回 Whisper',
     liveRetry: '語音辨識出錯，稍後自動重試',
@@ -2295,6 +2305,7 @@ const MESSAGES = Object.freeze({
     isolationFailed: "The server's Claude check failed. See the settings page.",
     plamoUnavailable: 'The local translation model is unavailable. Check the Models page in settings, or switch back to Claude.',
     googleUnavailable: 'Google Translate is unavailable right now. You can switch back to Claude on the Models page in settings.',
+    googleRateLimited: 'Google Translate is limiting requests for now. Please try again later.',
     claudeNotLoggedIn: 'Claude Code is not signed in. Run claude in a terminal and follow the prompts to sign in (translation resumes automatically afterwards).',
     claudeMissing: 'Claude Code was not found. See the setup instructions on the settings page.',
     fallbackGoogle: 'Claude Code is unavailable right now; using Google Translate for the time being.',
@@ -2387,6 +2398,7 @@ const MESSAGES = Object.freeze({
     wrtActPolish: 'Polish',
     wrtActCompose: 'Write / reply from notes',
     wrtActTranslate: 'Translate and polish',
+    wrtActTranslateGoogle: 'Translate',
     wrtLangLabel: 'Output language',
     wrtLangAuto: 'Automatic',
     wrtLangZhTW: 'Traditional Chinese',
@@ -2406,6 +2418,7 @@ const MESSAGES = Object.freeze({
     wrtRegenerate: 'Generate again',
     wrtClose: 'Close',
     wrtHint: 'Press Ctrl+Enter to generate, Esc to close',
+    wrtGoogleOnlyTranslate: 'Writing assistant is set to Google Translate: only "Translate" works. "Polish" and "Write / reply from notes" need Claude. Reference text isn\'t sent.',
     wrtChecking: 'Checking settings…',
     wrtLoading: 'Generating…',
     wrtDone: 'Done. You can edit it, then copy or insert it',
@@ -2448,6 +2461,7 @@ const MESSAGES = Object.freeze({
     liveLoadFail: 'The speech model failed to load',
     liveNoInstance: 'Speech recognition was not started this time. Restart the server.',
     livePlamo: 'The local translation model is unavailable. Switch back to Claude in settings.',
+    liveGoogle: 'Google Translate is unavailable or limiting requests, so live captions stopped. You can switch back to Claude or the local model in settings.',
     liveHaas: 'Can\'t reach Haas. Start speech serve first, or switch the recognition engine back to Whisper in settings.',
     liveHaasModel: 'Haas model not found. Check which model speech serve loaded, or switch the recognition engine back to Whisper in settings.',
     liveRetry: 'Speech recognition error; retrying soon',
@@ -2472,6 +2486,7 @@ const MESSAGES = Object.freeze({
     isolationFailed: 'サーバーの Claude チェックに合格しませんでした。設定ページを確認してください',
     plamoUnavailable: 'ローカル翻訳モデルを使えません。設定ページの「モデル」タブを確認するか、Claude に戻してください',
     googleUnavailable: 'Google 翻訳を現在使えません。設定ページの「モデル」タブで Claude に戻せます',
+    googleRateLimited: 'Google 翻訳のリクエスト回数が一時的に制限されています。しばらくしてからもう一度お試しください',
     claudeNotLoggedIn: 'Claude Code にログインしていません。ターミナルで claude を実行し、表示に従ってログインしてください（ログイン後は自動で再開します）',
     claudeMissing: 'Claude Code が見つかりません。設定ページのインストール手順を確認してください',
     fallbackGoogle: 'Claude Code を現在使えないため、一時的に Google 翻訳を使っています',
@@ -2564,6 +2579,7 @@ const MESSAGES = Object.freeze({
     wrtActPolish: '推敲する',
     wrtActCompose: '要点から作成／返信',
     wrtActTranslate: '翻訳して整える',
+    wrtActTranslateGoogle: '翻訳',
     wrtLangLabel: '出力する言語',
     wrtLangAuto: '自動',
     wrtLangZhTW: '繁体字中国語',
@@ -2583,6 +2599,7 @@ const MESSAGES = Object.freeze({
     wrtRegenerate: 'もう一度生成',
     wrtClose: '閉じる',
     wrtHint: 'Ctrl+Enter で生成、Esc で閉じます',
+    wrtGoogleOnlyTranslate: '文章作成アシストは Google 翻訳を選んでいます：「翻訳」だけ使えます。「推敲する」と「要点から作成／返信」には Claude が必要です。参考内容は送られません。',
     wrtChecking: '設定を確認しています…',
     wrtLoading: '生成中…',
     wrtDone: '生成しました。編集してからコピーまたは挿入できます',
@@ -2625,6 +2642,7 @@ const MESSAGES = Object.freeze({
     liveLoadFail: '音声モデルの読み込みに失敗しました',
     liveNoInstance: '今回は音声認識を起動していません。サーバーを再起動してください',
     livePlamo: 'ローカル翻訳モデルを使えません。設定ページで Claude に戻してください',
+    liveGoogle: 'Google 翻訳を使えないか制限されたため、ライブ字幕を停止しました。設定ページで Claude かローカルモデルに戻せます',
     liveHaas: 'Haas に接続できません。先に speech serve を起動するか、設定ページで認識エンジンを Whisper に戻してください',
     liveHaasModel: 'Haas のモデルが見つかりません。speech serve が読み込んだモデル名を確認するか、設定ページで認識エンジンを Whisper に戻してください',
     liveRetry: '音声認識エラー。まもなく再試行します',
@@ -3069,6 +3087,7 @@ function toastKeyForStatus(st) {
     if (s.stopReason === 'isolation') return 'isolationFailed';
     if (s.stopReason === 'claudeLogin' || s.stopReason === 'claudeMissing') return claudeIssueKey(s.stopReason);
     if (s.stopReason === 'plamo') return 'plamoUnavailable';
+    if (s.stopReason === 'google') return 'googleUnavailable';   // 影片字幕選了 Google 而 Google 掛掉（以前停下卻不提示）
     if (s.stopReason === 'scriptOld') return 'scriptTooOld';
     if (s.stopReason === 'unreachable' || s.stopReason === 'shutdown') return 'serverDown';
     return null;
@@ -4320,7 +4339,7 @@ function settingsCacheFrom(settings) {
     schema: SETTINGS_CACHE_SCHEMA,
     general: { targetLang: v.targetLang, uiLang: v.uiLang, displayMode: v.displayMode, disabledSites: v.disabledSites.slice() },
     concurrency: v.concurrency,
-    models: { webpage: v.webpageModel },
+    models: { webpage: v.webpageModel, write: writeModelOf(settings) },   // write：寫作面板選 Google 時停用潤飾、照要點寫（舊分頁讀快照會忽略）
     webpage: {
       scope: v.webpage.scope,
       continuous: v.webpage.continuous,
@@ -4560,6 +4579,7 @@ function selectionOutcome(raw) {
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
   if (claudeIssueKey(code)) return fail(claudeIssueKey(code), status, code);
   if (PLAMO_UNAVAILABLE_CODES.indexOf(code) !== -1) return fail('plamoUnavailable', status, code);
+  if (googleIssueKey(code)) return fail(googleIssueKey(code), status, code);
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
   if (status === 504 || code === 'TIMEOUT') return fail('selTimeout', status, code);
   return fail('selFailed', status, code);
@@ -4860,6 +4880,7 @@ function inputOutcome(raw) {
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
   if (claudeIssueKey(code)) return fail(claudeIssueKey(code), status, code);
   if (PLAMO_UNAVAILABLE_CODES.indexOf(code) !== -1) return fail('plamoUnavailable', status, code);
+  if (googleIssueKey(code)) return fail(googleIssueKey(code), status, code);
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
   if (status === 504 || code === 'TIMEOUT') return fail('inpTimeout', status, code);
   return fail('inpFailed', status, code);
@@ -4893,7 +4914,14 @@ function writeBlockOf(settings) {
   };
 }
 
-// 寫作面板要用的設定欄位。known:false（舊伺服器或舊快照）時其餘是預設值，只拿來認快速鍵；timeoutMs＝timeouts.write＋15 秒
+// models.write（寫作輔助的引擎）：Claude 模型名或 'google'；沒有或不認得回 ''（面板照 Claude 的樣子）
+const writeModelOf = (settings) => {
+  const m = isObj(settings) && isObj(settings.models) ? settings.models.write : '';
+  return typeof m === 'string' && /^[a-z0-9-]{1,32}$/.test(m) ? m : '';
+};
+
+// 寫作面板要用的設定欄位。known:false（舊伺服器或舊快照）時其餘是預設值，只拿來認快速鍵；timeoutMs＝timeouts.write＋15 秒；
+// model＝models.write（'google' 時面板只能用「翻譯」，plans/yakuru-google-all-tasks.md）
 function writeSettingsView(settings) {
   const s = isObj(settings) ? settings : {};
   const base = settingsView(s);
@@ -4911,6 +4939,7 @@ function writeSettingsView(settings) {
     tone: blk ? blk.tone : D.tone,
     blockedSites: blk ? blk.blockedSites : [],
     timeoutMs: sec * 1000 + WRITE_TIMEOUT_EXTRA_MS,
+    model: writeModelOf(s),
   };
 }
 
@@ -4973,6 +5002,8 @@ function writeOutcome(raw) {
     return result ? { ok: true, result } : fail('wrtFailed', status, 'BAD_SHAPE');
   }
   if (code === 'FEATURE_DISABLED') return fail('wrtDisabled', status, code);
+  // 選了 Google 翻譯時按了潤飾或照要點寫（面板沒拿到最新設定時才會送出去）
+  if (code === 'WRITE_ACTION_NEEDS_CLAUDE') return fail('wrtGoogleOnlyTranslate', status, code);
   if (code === 'SCRIPT_TOO_OLD') return fail('scriptTooOld', status, code);
   if (status === 401 || status === 403) return fail('badToken', status, code);
   if (status === 404) return fail('serverOutdated', status, code);
@@ -4980,6 +5011,7 @@ function writeOutcome(raw) {
   if (code === 'QUEUE_FULL') return fail('wrtBusy', status, code);
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
   if (claudeIssueKey(code)) return fail(claudeIssueKey(code), status, code);   // 寫作輔助沒有替代引擎
+  if (googleIssueKey(code)) return fail(googleIssueKey(code), status, code);
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
   if (status === 504 || code === 'TIMEOUT') return fail('wrtTimeout', status, code);
   return fail('wrtFailed', status, code);
@@ -5187,6 +5219,8 @@ const LIVE_ERROR_KEYS = Object.freeze({
   SCRIPT_TOO_OLD: 'scriptTooOld',
   // Claude Code 沒登入／沒裝、本機模型又不能接手（會話開始時判斷）；會話中途 Claude 才回報沒登入也以這個錯誤碼結束會話
   CLAUDE_NOT_LOGGED_IN: 'claudeNotLoggedIn', CLAUDE_NOT_FOUND: 'claudeMissing',
+  // 直播選了 Google 翻譯：連續失敗或被限流，伺服器結束會話（不改用別的引擎）＝停止並提示，不自動重開
+  GOOGLE_UNAVAILABLE: 'liveGoogle', GOOGLE_RATE_LIMITED: 'liveGoogle', GOOGLE_BAD_RESPONSE: 'liveGoogle',
 });
 
 // Twitch 直播頁的頻道（小寫）；不是回 ''
@@ -6260,6 +6294,7 @@ const pure = {
   liveLineOf,
   liveStatusOf,
   liveIssueOf,
+  LIVE_ERROR_KEYS,
   // YouTube 一般影片的語音字幕（純邏輯）
   VOD_CAPTURE_LAG_S,
   VOD_JOIN_GAP_S,
@@ -12066,6 +12101,9 @@ const WRT_CSS = [
   'button:hover{background:#ececec;}',
   'button[hidden]{display:none;}',
   'button.act[aria-pressed="true"]{background:#e8f0fe;border-color:#1a73e8;color:#0b57d0;}',
+  // 寫作輔助選了 Google 翻譯：潤飾、照要點寫與語氣停用（變淡、不能點）
+  'button:disabled,select:disabled{opacity:.5;cursor:default;}',
+  'button:disabled:hover{background:#f6f6f6;}',
   'button.primary{background:#1a73e8;border-color:#1a73e8;color:#fff;}',
   'button.primary:hover{background:#1765cc;}',
   'button.link{border:0;background:transparent;padding:0 2px;color:#0b57d0;font-size:12px;}',
@@ -12081,7 +12119,7 @@ const WRT_CSS = [
     + '.panel{background:#202124;color:#e8eaed;border-color:rgba(255,255,255,.14);}'
     + '.lbl,.status{color:#bdc1c6;}.count{color:#9aa0a6;}.count.over,.status.err{color:#f28b82;}'
     + 'textarea,select{background:#2a2b2e;border-color:#5f6368;}'
-    + 'button{background:#303134;border-color:#5f6368;}button:hover{background:#3c4043;}'
+    + 'button{background:#303134;border-color:#5f6368;}button:hover{background:#3c4043;}button:disabled:hover{background:#303134;}'
     + 'button.act[aria-pressed="true"]{background:#1f3a5f;border-color:#8ab4f8;color:#d2e3fc;}'
     + 'button.primary{background:#8ab4f8;border-color:#8ab4f8;color:#202124;}button.primary:hover{background:#aecbfa;}'
     + 'button.link,button.link:hover{background:transparent;color:#8ab4f8;}'
@@ -12152,6 +12190,9 @@ function startWrite(diag, loaderHost, field) {
   let waitingSend = false;           // 按了「產生」、在等設定回來
   let generating = false;
   let action = 'polish';
+  // 這次叫出用的 models.write（叫出時是快照的，最新設定回來後換成最新的）：'google' 時只能用「翻譯」
+  //（plans/yakuru-google-all-tasks.md、D4：潤飾與照要點寫停用、翻譯鈕改名、語氣變灰、參考內容不送）
+  let panelModel = '';
   let langTouched = false;           // 使用者這次改過輸出語言／語氣：最新設定回來時不蓋掉
   let toneTouched = false;
   let pendingOpen = null;            // 快照不知道時：先讀設定、允許才開面板（{ req }）
@@ -12189,6 +12230,14 @@ function startWrite(diag, loaderHost, field) {
   let hostReadds = 0;
 
   function uiLang() { return pickUiLang((latest && latest.uiLang) || cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
+  const googleMode = () => panelModel === 'google';
+  const hintKey = () => (googleMode() ? 'wrtGoogleOnlyTranslate' : 'wrtHint');
+  // 換這次面板的引擎：Google 時動作固定「翻譯」；狀態列還是操作提示時換成對應的那一句
+  function applyModel(m) {
+    panelModel = typeof m === 'string' ? m : '';
+    if (googleMode()) action = 'translate';
+    if (statusKey === 'wrtHint' || statusKey === 'wrtGoogleOnlyTranslate') statusKey = hintKey();
+  }
 
   // 例外一律收在這裡：記一行、拿掉自己的東西、寫作面板停到重新整理
   function g(fn, label) {
@@ -12442,7 +12491,7 @@ function startWrite(diag, loaderHost, field) {
     draftEl.setAttribute('placeholder', t('wrtDraftPlaceholder', lang));
     draftEl.setAttribute('aria-label', t('wrtDraftLabel', lang));
     actLblEl.textContent = t('wrtActionLabel', lang);
-    for (const a of WRITE_ACTIONS) actBtns[a].textContent = t(WRT_ACTION_KEYS[a], lang);
+    for (const a of WRITE_ACTIONS) actBtns[a].textContent = t(a === 'translate' && googleMode() ? 'wrtActTranslateGoogle' : WRT_ACTION_KEYS[a], lang);
     langLblEl.textContent = t('wrtLangLabel', lang);
     for (const o of Array.prototype.slice.call(langSel.children)) o.textContent = t(WRT_LANG_KEYS[o.value], lang);
     toneLblEl.textContent = t('wrtToneLabel', lang);
@@ -12460,7 +12509,11 @@ function startWrite(diag, loaderHost, field) {
   function renderButtons() {
     if (!panelEl) return;
     const lang = uiLang();
-    for (const a of WRITE_ACTIONS) actBtns[a].setAttribute('aria-pressed', a === action ? 'true' : 'false');
+    for (const a of WRITE_ACTIONS) {
+      actBtns[a].setAttribute('aria-pressed', a === action ? 'true' : 'false');
+      actBtns[a].disabled = googleMode() && a !== 'translate';
+    }
+    toneSel.disabled = googleMode();
     const busy = generating || waitingSend;
     genBtn.textContent = t(busy ? 'wrtCancel' : 'wrtGenerate', lang);
     const has = !resSec.hidden;
@@ -12527,13 +12580,15 @@ function startWrite(diag, loaderHost, field) {
     langTouched = false;
     toneTouched = false;
     action = ctx.ref ? 'compose' : 'polish';
+    statusKey = '';
+    applyModel(v.model);
     setArea(refEl, ctx.ref);
     setArea(draftEl, target ? target.value : '');
     setArea(resEl, '');
     resSec.hidden = true;
     langSel.value = v.targetLang;
     toneSel.value = v.tone;
-    statusKey = ctx.refTrimmed ? 'wrtRefTrimmed' : 'wrtHint';
+    statusKey = ctx.refTrimmed ? 'wrtRefTrimmed' : hintKey();
     statusErr = false;
     applyTexts();
     renderCounts();
@@ -12623,6 +12678,7 @@ function startWrite(diag, loaderHost, field) {
       }
       latest = v;
       settingsState = 'ok';
+      applyModel(v.model);
       if (!langTouched) langSel.value = v.targetLang;
       if (!toneTouched) toneSel.value = v.tone;
       applyTexts();
@@ -12674,7 +12730,7 @@ function startWrite(diag, loaderHost, field) {
     const v = latest;
     const lang = WRITE_TARGET_LANGS.indexOf(langSel.value) !== -1 ? langSel.value : v.targetLang;
     const tone = WRITE_TONES.indexOf(toneSel.value) !== -1 ? toneSel.value : v.tone;
-    const withRef = ref.trim() !== '';
+    const withRef = ref.trim() !== '' && !googleMode();   // Google：參考內容不適用，不送
     const body = noProto();
     body.action = action;
     body.text = draft;
@@ -12810,6 +12866,7 @@ function startWrite(diag, loaderHost, field) {
 
   function onActionClick(e, a) {
     if (!trusted(e) || WRITE_ACTIONS.indexOf(a) === -1) return;
+    if (googleMode() && a !== 'translate') return;   // 停用的按鈕
     action = a;
     renderButtons();
   }

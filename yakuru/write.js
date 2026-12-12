@@ -21,14 +21,20 @@
 // - 對外丟出的錯誤（HTTP 回應）一律換成「固定代碼＋固定訊息」的新 Error。
 // - 輸出驗證的錯誤訊息會進重試提示，只講欄位名與上限，不帶模型回傳的內容，也不帶草稿與參考內容。
 // 只引用 subtitles.js、config.js（不反向引用）。
+//
+// 選了 Google 翻譯（models.write＝'google'，plans/yakuru-google-all-tasks.md 3.3）：只有 action=translate 能用——
+// 潤飾、照要點寫需要 Claude，同步丟 400 WRITE_ACTION_NEEDS_CLAUDE（什麼都不送出去）。translate 只送 text（reference、tone 不適用、不送），
+// 不經自檢與佇列、一樣不落地；輸出語言 auto 時照 prompts/write-v1.md 的規則（中文 → 英文，其他 → 繁中），中文與否用本機字元判斷
+// （isChineseDraft）。失敗不改用別的引擎。
 
 const fs = require('node:fs');
 const path = require('node:path');
 
 const { runClaudeJson, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAGE } = require('./claude');
-const { WRITE_TARGET_LANGS, WRITE_TONES } = require('./config');
+const { WRITE_TARGET_LANGS, WRITE_TONES, GOOGLE_MODEL } = require('./config');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, safeJson } = require('./subtitles');
+const { GOOGLE_PUBLIC, translatePlain } = require('./google-text');
 
 const TASK = 'write';
 const PROMPT_VERSION = 'write-v1';
@@ -127,6 +133,8 @@ const PUBLIC_ERRORS = Object.freeze({
   INVALID_MODEL_JSON: [502, '模型回覆不是合法的 JSON'],
   SCHEMA_MISMATCH: [502, '模型回覆的格式不符合要求'],
   INTERNAL_ERROR: [500, '寫作輔助發生內部錯誤'],
+  ...GOOGLE_PUBLIC,   // 選了 Google 翻譯（plans/yakuru-google-all-tasks.md）
+  WRITE_ACTION_NEEDS_CLAUDE: [400, '選了 Google 翻譯時只能用「翻譯」；潤飾、照要點寫需要 Claude'],
 });
 const PUBLIC_MARK = Symbol('yakuru.write.publicError');
 
@@ -171,6 +179,13 @@ function writeText(body, deps) {
   const model = settings.models.write;
   const timeoutMs = settings.timeouts.write * 1000;
   const head = `task=${TASK} action=${req.action} model=${model} chars=${req.text.length} refChars=${req.reference ? req.reference.length : 0}`;
+  if (model === GOOGLE_MODEL) {
+    if (req.action !== 'translate') {
+      log.info(`[yakuru] ${ts()} 寫作輔助 ${head} result=WRITE_ACTION_NEEDS_CLAUDE`);
+      throw new HttpError(400, 'WRITE_ACTION_NEEDS_CLAUDE', PUBLIC_ERRORS.WRITE_ACTION_NEEDS_CLAUDE[1]);
+    }
+    return writeTranslateGoogle(req, deps, { timeoutMs, head, log });
+  }
 
   let cancelled = false;
   let finished = false;
@@ -249,6 +264,51 @@ function writeText(body, deps) {
   return { promise, cancel };
 }
 
+// 草稿是不是中文（D1，本機判斷、不多送請求）：有假名 → 日文、有諺文 → 韓文（都不是中文）；否則漢字佔字母類字元一半以上才算中文
+const KANA_RE = /[\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f]/u;
+const HANGUL_RE = /[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]/u;
+function isChineseDraft(text) {
+  const s = String(text);
+  if (KANA_RE.test(s) || HANGUL_RE.test(s)) return false;
+  const letters = (s.match(/\p{L}/gu) || []).length;
+  const han = (s.match(/\p{Script=Han}/gu) || []).length;
+  return han > 0 && han * 2 >= letters;
+}
+// 「翻譯」的輸出語言：targetLang 不是 auto 照它；auto＝草稿是中文翻成英文，否則翻成繁中（prompts/write-v1.md 的 translate 規則）
+const googleWriteTarget = (req) => (req.targetLang !== 'auto' ? req.targetLang : isChineseDraft(req.text) ? 'en' : 'zh-TW');
+
+function writeTranslateGoogle(req, deps, { timeoutMs, head, log }) {
+  const ctl = new AbortController();
+  let cancelled = false;
+  let finished = false;
+  const targetLang = googleWriteTarget(req);
+  const promise = (async () => {
+    const t0 = Date.now();
+    try {
+      const stats = { pa: 0, free: 0, fallbacks: 0 };
+      const [text] = await translatePlain(deps.google, [req.text], { targetLang, signal: ctl.signal, timeoutMs, urgent: true, stats });
+      if (text === null) throw Object.assign(new Error('empty'), { code: 'GOOGLE_BAD_RESPONSE' });
+      finished = true;
+      const durationMs = Date.now() - t0;
+      log.info(`[yakuru] ${ts()} 寫作輔助 ${head} targetLang=${targetLang} durationMs=${durationMs} result=ok retried=false googleReqs=${stats.pa + stats.free}`);
+      return { result: { text }, retried: false, durationMs };
+    } catch (err) {
+      finished = true;
+      const pub = publicError(cancelled ? { code: 'CANCELLED' } : err, log);
+      const note = pub.code === 'CANCELLED' ? '（用戶端已中斷連線）' : '';
+      log.info(`[yakuru] ${ts()} 寫作輔助 ${head} durationMs=${Date.now() - t0} result=${pub.code} retried=false${note}`);
+      throw pub;
+    }
+  })();
+  const cancel = () => {
+    if (cancelled || finished) return false;
+    cancelled = true;
+    ctl.abort();
+    return true;
+  };
+  return { promise, cancel };
+}
+
 module.exports = {
   TASK,
   PROMPT_VERSION,
@@ -263,5 +323,6 @@ module.exports = {
   buildWritePrompt,
   validateWriteOutput,
   publicError,
+  isChineseDraft,
   writeText,
 };

@@ -48,6 +48,16 @@
 //   CLAUDE_NOT_FOUND／CLAUDE_NOT_LOGGED_IN，會話錯誤碼保留這兩個（ctx.claudeCodes＝腳本認得；舊腳本照舊 ISOLATION_CHECK_FAILED）。
 //   會話中途 Claude 才回報沒登入（暖機或某一句）→ 認得的腳本：這個會話以 CLAUDE_NOT_LOGGED_IN 結束（不中途換引擎）；
 //   舊腳本：那一句照舊 CLAUDE_EXIT_ERROR。
+// - Google 翻譯引擎（live.engine＝'google'，plans/yakuru-google-all-tasks.md 3.5）：使用者自己選的才用（Claude 不能用時的備援不會換成 Google）。
+//   不等也不碰 Claude 隔離自檢、不暖機、不碰 PLaMo；就緒＝Whisper 的狀態。翻譯交給 server.js 的 googleTranslator（deps.google），
+//   一次只有一批在途：在途或等間隔時新來的句子留在待翻佇列（上限 claudeBacklog），下一輪整個佇列併成一批送（google-text.js 的
+//   translatePlain，urgent、期限 googleTimeoutMs）；批與批之間至少隔 googleMinGapMs（批的間隔，不是 HTTP 請求的間隔）。
+//   先過濾語氣詞（reason noise）與「Whisper 判的語言就是目標語言」（reason target-lang，zh → zh-TW 例外照送）。
+//   單句譯文空白 → dst＝原文；整批失敗（GOOGLE_*、TIMEOUT、QUEUE_FULL，或句子全部空白）→ 這批每一句 dst＝原文（不帶 error），
+//   連續失敗數＋1（有任何一句翻出來就歸零）；連續 GOOGLE_FAIL_LIMIT 批失敗、或收到 GOOGLE_RATE_LIMITED → 會話以最後一次的 GOOGLE_* 碼結束
+//   （最後一次不是 GOOGLE_* 就用 GOOGLE_UNAVAILABLE：腳本遇到 TIMEOUT 會自動重開），不改用 Claude 或 PLaMo。
+//   會話作廢時中止在途的批（s.googleAbort；排隊等 Google 名額的也不送）並清掉間隔計時。暫定字幕只出原文（同 Claude）。
+//   log：event=sentence engine=google result=… googleMs=… batch=<句數> googleReqs=<送主端點＋免費端點的塊數>，不含文字。
 // - Whisper 的釋放（修訂 2、4）：以「目前使用它的會話」計數；沒有會話在用時倒數 live.releaseAfterSec 秒（預設 300，0＝立即）後停掉，
 //   倒數期間有會話又用到就取消（廣告、換台馬上重開不必重載）。設定頁可「立即釋放」（releaseWhisperNow：沒有會話在用才停、清掉倒數；
 //   狀態見 whisperStatus，經 /api/status 的 whisper 欄位給設定頁）。
@@ -94,6 +104,8 @@ const { HttpError } = require('./security');
 const { TARGET_LANGS } = require('./config');
 const { resolvePythonPath } = require('./live-whisper');
 const { PLAMO_TARGETS, plamoAvailability } = require('./live-plamo');
+const { isFillerOnly } = require('./plamo-check');
+const { translatePlain, sameLanguage } = require('./google-text');
 
 // 沒有注入 PLaMo 管理器時的替身（舊的呼叫端與測試）：快速模式一律 PLAMO_MISSING
 function missingPlamo() {
@@ -138,7 +150,12 @@ const DEFAULT_LIMITS = Object.freeze({
   languageLock: LANGUAGE_LOCK_ENABLED, // 測試可覆寫成 true 來驗固定邏輯
   dropOffLang: true,               // 丟掉短的外語段（見檔頭）；測試可覆寫成 false
   releaseWaitMs: 5000,             // 設定頁「立即釋放」等 Whisper 行程確認結束的上限（逾時回 stopping）
+  // Google 引擎（見檔頭）：批與批之間的最小間隔、一批的期限。間隔來源：動手前量測（plans/yakuru-google-all-tasks.md「步驟 0 量測結果」）
+  // 兩個端點每 0.5 秒 1 句連續 1 分鐘都沒有 429／403，照計畫預設 500 ms
+  googleMinGapMs: 500,
+  googleTimeoutMs: 8000,
 });
+const GOOGLE_FAIL_LIMIT = 3;      // 連續這麼多批失敗就結束 Google 會話（D2）
 
 const ERRORS = Object.freeze({
   FEATURE_DISABLED: [403, '直播字幕已在設定裡關閉'],
@@ -232,11 +249,12 @@ const posBefore = (a, b) => a.seq < b.seq || (a.seq === b.seq && a.ms < b.ms);
 
 // deps：store、log、ensureIsolation、whisper（live-whisper.js 的 manager）、translator（live-claude.js）、
 //   plamo（live-plamo.js 的 manager，server.js 持有、這裡只借用；選填，沒給時快速模式一律 PLAMO_MISSING）、
-//   plamoHost（plamo-host.js：會話在用時 hold／release；選填）、limits（只供測試）
+//   plamoHost（plamo-host.js：會話在用時 hold／release；選填）、google（google-translate.js 的 translator，server.js 持有；
+//   選填，沒給時 Google 會話的每一批都是 GOOGLE_UNAVAILABLE）、limits（只供測試）
 const NO_HOST = Object.freeze({ hold() {}, release() {} });
 // maintenance(engine)（選填）：components.js 的維護鎖。回 true＝這個引擎用到的元件正在安裝或移除 → /start 回 503 COMPONENT_MAINTENANCE
 //   （不作廢原本的會話、不啟動任何行程）。沒給＝和以前一樣
-function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, translator, plamo = missingPlamo(), plamoHost = NO_HOST, limits = {}, maintenance }) {
+function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, translator, plamo = missingPlamo(), plamoHost = NO_HOST, google = null, limits = {}, maintenance }) {
   const L = { ...DEFAULT_LIMITS, ...limits };
   let active = null;
   const tombstones = new Map();   // 被取代的 sessionId → 時間（讓舊分頁收到 SESSION_REPLACED）
@@ -410,7 +428,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
   function settledOf(s) {
     if (!s.workerPos) return null;
     let m = s.workerPos;
-    for (const job of [s.curJob, ...s.claudeQueue]) {
+    for (const job of [s.curJob, ...s.curBatch, ...s.claudeQueue]) {
       if (!job || !job.span) continue;
       const start = { seq: job.span.startSeq, ms: job.span.startMs };
       if (posBefore(start, m)) m = start;
@@ -444,6 +462,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     s.valid = false;
     s.claudeQueue.length = 0;
     cancelInterimTranslation(s);
+    stopGoogle(s);
     s.interim = null;
     if (active === s) active = null;
     if (reason === 'SESSION_REPLACED') tombstones.set(s.id, Date.now());
@@ -590,6 +609,23 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     wake(s);
   }
 
+  // Google 會話：中止在途的批、清掉間隔計時（會話作廢或結束時）
+  function stopGoogle(s) {
+    if (s.googleAbort && !s.googleAbort.signal.aborted) s.googleAbort.abort();
+    if (s.googleGap) { const g = s.googleGap; s.googleGap = null; clearTimeout(g.timer); g.resolve(); }
+  }
+  // Google 會話的終止性錯誤（連續失敗、被限流）：不再送句子；Whisper 丟掉它的緩衝（同 plamoFailed）
+  function googleFailed(s, code) {
+    if (!s.valid || s.errorCode) return;
+    s.errorCode = code;
+    s.claudeQueue.length = 0;
+    stopGoogle(s);
+    if (s.interim) setInterim(s, null);
+    whisper.reset(s.num);
+    info(`event=google-stop code=${code} fails=${s.googleFails}`);
+    wake(s);
+  }
+
   // 常駐 claude 隔離不通過＝終止性錯誤：這個會話不再送任何句子給 claude；Whisper 立刻丟掉它的緩衝與未處理音訊
   // code：CLAUDE_NOT_LOGGED_IN（Claude 回報沒登入、腳本認得這個錯誤碼）也走同一條
   function isolationFailed(s, code = 'ISOLATION_CHECK_FAILED') {
@@ -700,6 +736,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
   async function pump(s) {
     if (s.pumping) return;
     if (s.engine === 'plamo') { pumpPlamo(s); return; }
+    if (s.engine === 'google') { pumpGoogle(s); return; }
     s.pumping = true;
     try {
       while (s.valid && !s.errorCode && s.claudeQueue.length) {
@@ -775,6 +812,74 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     }
   }
 
+  // Google 引擎（見檔頭）：一次一批；s.curBatch＝在途那批的句子（一般影片的 settled 看得到）
+  async function pumpGoogle(s) {
+    s.pumping = true;
+    const alive = () => s.valid && !s.errorCode;
+    try {
+      while (alive() && s.claudeQueue.length) {
+        const wait = s.googleNextAt - Date.now();
+        if (wait > 0) {
+          await new Promise((resolve) => {
+            const timer = setTimeout(() => { s.googleGap = null; resolve(); }, wait);
+            s.googleGap = { timer, resolve };
+          });
+          if (!alive() || !s.claudeQueue.length) break;
+        }
+        const batch = s.claudeQueue.splice(0, s.claudeQueue.length);
+        // 略過的句子（語氣詞、已是目標語言）不送 Google，但和翻好的句子一起照講話的順序出（不搶在同一批前面的句子之前）
+        const reasons = batch.map((job) => (isFillerOnly(job.src) ? 'noise'
+          : sameLanguage(job.lang, s.targetLang) && !(s.targetLang === 'zh-TW' && String(job.lang).toLowerCase() === 'zh') ? 'target-lang' : null));
+        const pushSkipped = (job, reason) => {
+          info(`event=sentence engine=google result=ok skipped=true reason=${reason} audioMs=${job.audioMs} whisperMs=${job.whisperMs} ${langFields(job)}`);
+          pushItem(s, { src: job.src, dst: '', lang: job.lang, skipped: true, reason, audioMs: job.audioMs, ...spanItem(s, job.span) }, job.meta || null);
+        };
+        const send = batch.filter((job, i) => !reasons[i]);
+        if (!send.length) {
+          batch.forEach((job, i) => pushSkipped(job, reasons[i]));
+          continue;
+        }
+        s.curBatch = batch;
+        const t0 = Date.now();
+        const ep = { pa: 0, free: 0, fallbacks: 0 };   // google-translate.js 累計的塊數（googleReqs）
+        let got = null;
+        let err = null;
+        try {
+          got = await translatePlain(google, send.map((j) => j.src), { targetLang: s.targetLang, signal: s.googleAbort.signal, timeoutMs: L.googleTimeoutMs, urgent: true, stats: ep });
+        } catch (e) {
+          err = e;
+        }
+        s.curBatch = [];
+        s.googleNextAt = Date.now() + L.googleMinGapMs;
+        if (!alive()) break;
+        const ms = Date.now() - t0;
+        const code = err ? (err && typeof err.code === 'string' ? err.code : 'GOOGLE_UNAVAILABLE') : null;
+        if (code === 'CANCELLED' || code === 'SHUTTING_DOWN') continue;   // 不算失敗、不出字幕
+        const ok = !err && got.some((d) => d !== null);
+        const tail = `googleMs=${ms} batch=${send.length} googleReqs=${ep.pa + ep.free}`;
+        let k = 0;   // send 裡的位置（got 和 send 一一對應）
+        for (let b = 0; b < batch.length; b++) {
+          const job = batch[b];
+          if (reasons[b]) { pushSkipped(job, reasons[b]); continue; }
+          const i = k++;
+          const dst = ok && got[i] !== null ? got[i] : job.src;   // 翻不出來的句子顯示原文（不出空字幕）
+          const result = ok ? (got[i] !== null ? 'ok' : 'GOOGLE_EMPTY') : code || 'GOOGLE_EMPTY';
+          if (ok && got[i] !== null) { s.sentences += 1; stats.sentences += 1; }
+          info(`event=sentence engine=google result=${result} skipped=false audioMs=${job.audioMs} whisperMs=${job.whisperMs} ${tail} totalMs=${Date.now() - job.at + job.whisperMs} ${langFields(job)}`);
+          pushItem(s, { src: job.src, dst, lang: job.lang, skipped: false, audioMs: job.audioMs, ...spanItem(s, job.span) }, job.meta || null);
+        }
+        if (ok) { s.googleFails = 0; continue; }
+        s.googleFails += 1;
+        if (code === 'GOOGLE_RATE_LIMITED' || s.googleFails >= GOOGLE_FAIL_LIMIT) {
+          googleFailed(s, code && code.startsWith('GOOGLE_') ? code : 'GOOGLE_UNAVAILABLE');
+        }
+      }
+    } finally {
+      s.pumping = false;
+      s.curBatch = [];
+    }
+  }
+
   // ---- 端點 ----
 
   // POST /translate/live/start { targetLang? } → 200 { sessionId, state, errorCode, whisperState, device, fallback? }
@@ -787,8 +892,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     const { targetLang, interim, metrics, mode } = validateStartBody(body, cfg);
     // 暫定字幕：腳本宣告支援（interim:true）而且設定開著才啟用，固定在會話上（見檔頭）
     const interimEnabled = interim && cfg.live.interim === true;
-    const configured = cfg.live.engine === 'plamo' ? 'plamo' : 'claude';
-    const engine = ctx.engine === 'plamo' || ctx.engine === 'claude' ? ctx.engine : configured; // 固定在會話上（修訂 1）
+    const configured = cfg.live.engine === 'plamo' || cfg.live.engine === 'google' ? cfg.live.engine : 'claude';
+    const engine = ['plamo', 'claude', 'google'].includes(ctx.engine) ? ctx.engine : configured; // 固定在會話上（修訂 1）
     const isoCheck = typeof ctx.ensureIsolation === 'function' ? ctx.ensureIsolation : ensureIsolation;
     const claudeCodes = ctx.claudeCodes === true;
     if (typeof maintenance === 'function' && maintenance(engine)) throw httpError('COMPONENT_MAINTENANCE');
@@ -797,8 +902,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     const s = {
       id: crypto.randomBytes(16).toString('hex'), num: sessionCounter, targetLang, engine,
       createdAt: Date.now(), lastSeen: Date.now(), valid: true, lastSeq: -1,
-      // 快速模式不經 Claude 隔離自檢（iso 直接算通過）；目標語言 PLaMo 不支援 → 一開始就是會話錯誤
-      iso: engine === 'plamo' ? 'ok' : 'pending', isoCode: null,
+      // 快速模式與 Google 不經 Claude 隔離自檢（iso 直接算通過）；目標語言 PLaMo 不支援 → 一開始就是會話錯誤
+      iso: engine === 'claude' ? 'pending' : 'ok', isoCode: null,
       errorCode: engine === 'plamo' && !PLAMO_TARGETS[targetLang] ? 'PLAMO_LANG_UNSUPPORTED' : null,
       items: [], cursor: 0, claudeQueue: [], pumping: false, waiters: new Set(),
       sentences: 0, droppedMs: 0, chunks: 0,
@@ -814,6 +919,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       // 一般影片（見檔頭）：mode＝live｜vod；workerPos＝worker 回報的 settled 位置；curJob＝翻譯中的那句
       mode, workerPos: null, curJob: null, resetSeq: 0,   // resetSeq：worker 重啟過時，之後才有效的最小 seq（0＝沒重啟過）
       claudeCodes,
+      // Google 引擎（見檔頭）：在途那批的取消、在途那批的句子、間隔計時、下一批最早的送出時間、連續失敗的批數
+      googleAbort: engine === 'google' ? new AbortController() : null, curBatch: [], googleGap: null, googleNextAt: 0, googleFails: 0,
     };
     active = s;
     stats.sessions += 1;

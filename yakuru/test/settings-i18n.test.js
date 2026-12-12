@@ -2540,7 +2540,8 @@ test('寫作輔助：舊伺服器（沒有 settings.write）時 #write 落在基
 
 test('寫作輔助：renderWrite() 依伺服器有沒有 settings.write 藏／顯側欄、分頁、模型列、逾時列（正在看這頁時轉回基本設定），新伺服器時畫上目前的值；存檔後與初次載入都會呼叫', () => {
   function scenario(settings, page) {
-    const nodes = { 'nav-write': { hidden: true }, 'page-write': { hidden: false }, 'scene-m-write': { hidden: true }, 'row-to-write': { hidden: true } };
+    const nodes = { 'nav-write': { hidden: true }, 'page-write': { hidden: false }, 'scene-m-write': { hidden: true }, 'row-to-write': { hidden: true },
+      'sw-wrt-thinking': { id: 'sw-wrt-thinking', disabled: false }, 'wrt-thinking-na-google': { hidden: true }, 'wrt-google-note': { hidden: true } };
     const switches = {};
     const calls = { route: 0 };
     const dd = () => ({ value: 'unset', setValue(v) { this.value = v; } });
@@ -2552,7 +2553,7 @@ test('寫作輔助：renderWrite() 依伺服器有沒有 settings.write 藏／�
       route: () => { calls.route++; },
       ddWrtShortcut: dd(), ddWrtTarget: dd(), ddWrtTone: dd(),
     };
-    run({ fns: [...WRT_FNS, 'renderWrite'], vars: ['WRT_SWITCHES'], env }, 'renderWrite()');
+    run({ fns: [...WRT_FNS, 'renderWrite', 'markThinkingNA'], vars: ['WRT_SWITCHES'], env }, 'renderWrite()');
     return { nodes, switches, calls, env };
   }
   let r = scenario({ general: {}, input: INP_SAMPLE, models: { input: 'haiku' }, timeouts: { input: 30 } }, 'write');
@@ -2574,6 +2575,14 @@ test('寫作輔助：renderWrite() 依伺服器有沒有 settings.write 藏／�
   assert.equal(r.env.ddWrtShortcut.value, 'Alt+W');
   assert.equal(r.env.ddWrtTarget.value, 'auto');
   assert.equal(r.env.ddWrtTone.value, 'neutral');
+  assert.deepEqual([r.nodes['sw-wrt-thinking'].disabled, r.nodes['wrt-thinking-na-google'].hidden, r.nodes['wrt-google-note'].hidden], [false, true, true], 'Claude：思考開關可用、沒有 Google 說明');
+  // 寫作選了 Google 翻譯（plans/yakuru-google-all-tasks.md 步驟 5）：思考開關灰掉＋「不適用」、頁首說明只能用「翻譯」
+  r = scenario({ ...wrtPublic(config.defaultConfig().write), models: { ...config.defaultConfig().models, write: 'google' } }, 'write');
+  assert.deepEqual([r.nodes['sw-wrt-thinking'].disabled, r.nodes['wrt-thinking-na-google'].hidden, r.nodes['wrt-google-note'].hidden], [true, false, false], 'Google：灰掉＋兩個說明');
+  assert.equal(attrOf(markupTag('wrt-google-note'), 'role'), 'status');
+  assert.match(markup, /id="wrt-google-note"[^>]*hidden>[\s\S]*?<span data-i18n="wrt\.googleOnly"><\/span>/);
+  assert.match(markupTag('wrt-thinking-na-google'), /\shidden[\s>]/);
+  assert.equal(attrOf(markupTag('wrt-thinking-na-google'), 'data-i18n'), 'google.thinkingNA');
   assert.equal(run({ fns: [...WRT_FNS, 'renderWrite'], vars: ['WRT_SWITCHES'], env: { tk: tkId, state: { settings: null } } }, 'renderWrite()'), undefined, '還沒載入：不動');
   // 存檔後與初次載入都在 renderWebpage() 之後呼叫（renderWebpage() 本身不動）
   assert.match(extractFn('save'), /renderAll\(\); renderWebpage\(\); renderWrite\(\);/);
@@ -2721,7 +2730,7 @@ test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒
 // 用設定頁真的 renderOptions() 與 MODEL_LABELS 畫模型下拉，回傳每個下拉拿到的選項
 // 模型下拉的選項與值（renderModelOptions）用到的函式
 const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl', 'renderPlamoSize', 'plamoSizeOptions', 'renderPlamoParallel',
-  'plamoUsable', 'gateMissing', 'compAvailable'];
+  'plamoUsable', 'gateMissing', 'compAvailable', 'renderGoogleNote'];
 // 元件沒裝時變灰（A128）用到的表
 const GATE_VARS = ['GATE_NEEDS', 'GATE_PLAMO_MODELS'];
 const gateEnv = () => ({ ...run({ vars: GATE_VARS }, `{ ${GATE_VARS.join(', ')} }`), hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) });
@@ -2736,7 +2745,7 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   const fake = () => ({ got: null, value: null, setOptions(o) { this.got = o; }, setValue(v) { this.value = v; } });
   const tasks = Object.keys(config.defaultConfig().models);
   const modelDropdowns = Object.fromEntries(tasks.map((k) => [k, fake()]));
-  const nodes = { 'm-plamo-note': { hidden: true }, 'm-google-note': { hidden: true }, 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true },
+  const nodes = { 'm-plamo-note': { hidden: true }, 'm-google-note': { hidden: true, textContent: '' }, 'm-google-limits': { hidden: true, textContent: '' }, 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true },
     'm-plamo-size-gate': { hidden: true }, 'row-m-plamo-parallel': { hidden: true }, 'm-plamo-parallel-actual': { hidden: true, textContent: '' } };
   const env = {
     ...gateEnv(), renderVram() {}, // 顯示卡記憶體卡片另有測試
@@ -2745,7 +2754,7 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
     ddTarget: fake(), ddUiLang: fake(), ddTheme: fake(), ddOrder: fake(), modelDropdowns,
     PLAMO_SIZES: run({ vars: ['PLAMO_SIZES'] }, 'PLAMO_SIZES'), ddPlamoSize: { ...fake(), setDisabled() {} }, // 模型大小下拉（renderModelOptions 一起重畫；行為見 plamo-size.test.js）
     PLAMO_PARALLEL: run({ vars: ['PLAMO_PARALLEL'] }, 'PLAMO_PARALLEL'), ddPlamoParallel: fake(), // 同時翻幾段下拉（行為見 plamo-parallel.test.js）
-    codeLabel: (p, v) => p + v, t: (k) => `<${k}>`, tk: tkId, $: (id) => nodes[id],
+    codeLabel: (p, v) => p + v, t: (k, vars) => (vars ? `<${k}|${Object.entries(vars).map(([n, v]) => `${n}=${v}`).join('|')}>` : `<${k}>`), tk: tkId, $: (id) => nodes[id],
   };
   const names = Object.keys(env);
   // eslint-disable-next-line no-new-func
@@ -2754,6 +2763,8 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   Object.defineProperty(out, '_values', { value: Object.fromEntries(tasks.map((k) => [k, modelDropdowns[k].value])) });
   Object.defineProperty(out, '_note', { value: nodes['m-plamo-note'].hidden });
   Object.defineProperty(out, '_googleNote', { value: nodes['m-google-note'].hidden });
+  Object.defineProperty(out, '_googleNoteText', { value: nodes['m-google-note'].textContent });
+  Object.defineProperty(out, '_googleLimits', { value: nodes['m-google-limits'].hidden ? null : nodes['m-google-limits'].textContent });
   return out;
 }
 
@@ -2795,10 +2806,73 @@ test('模型分頁的 Google 說明（models.googleNote）如實寫「先走公�
     assert.equal(typeof s, 'string', lang);
     for (const part of expect[lang]) assert.ok(s.includes(part), `${lang} 缺「${part}」`);
     assert.ok(!/非官方的免費端點|an unofficial free endpoint|非公式の無料エンドポイントのため/.test(s), `${lang} 還是舊說法`);
-    assert.ok(!/\{\w+\}/.test(s), `${lang} 不該有佔位符`);
+    assert.deepEqual(s.match(/\{\w+\}/g), ['{list}'], `${lang} 只有功能清單一個佔位符（選了 Google 的功能，plans/yakuru-google-all-tasks.md）`);
     assert.ok(!/AIza/.test(s), `${lang} 不可寫出金鑰`);
     assert.ok(typeof PA_API_KEY === 'string' && PA_API_KEY.length > 0 && !s.includes(PA_API_KEY), `${lang} 不可寫出金鑰`);
   }
+});
+
+test('各功能都能選 Google（plans/yakuru-google-all-tasks.md 步驟 5）：新伺服器的 googleTasks（反白、輸入框、影片字幕、寫作、直播）各下拉多一個 Google、圖片翻譯沒有；直播選 Google＝live.engine google；舊伺服器的 googleTasks 沒有 live → 直播不列', () => {
+  const base = config.toPublicSettings(config.defaultConfig());
+  const meta = { allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: [], googleTasks: [...config.GOOGLE_TASKS, 'live'] };
+  const got = modelOptionsFor(meta, { settings: base });
+  for (const task of ['webpage', 'selection', 'input', 'subtitles', 'write']) assert.deepEqual(got[task].map((o) => o[0]), ['opus', 'sonnet', 'haiku', 'google'], task);
+  assert.deepEqual(got.live.map((o) => o[0]), ['opus', 'sonnet', 'haiku', 'plamo', 'google'], 'live（有 plamoTasks 與 live.engine 時也列 PLaMo）');
+  assert.ok(!got.image.some((o) => o[0] === 'google'), '圖片翻譯沒有 Google');
+  assert.equal(got._googleNote, true, '都沒選 Google：說明藏起來');
+  assert.equal(got._googleLimits, null);
+  // 直播：值存在 live.engine
+  const liveG = config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { engine: 'google' } }));
+  assert.equal(modelOptionsFor(meta, { settings: liveG })._values.live, 'google', '直播下拉顯示 live.engine＝google');
+  const T = run({ fns: ['modelPatch', 'liveAvailable', 'lv', 'mdl'] }, 'modelPatch');
+  assert.deepEqual(T('live', 'google', base), { live: { engine: 'google' } });
+  assert.deepEqual(T('live', 'sonnet', liveG), { models: { live: 'sonnet' }, live: { engine: 'claude' } }, '從 Google 改回 Claude 模型');
+  for (const task of config.GOOGLE_TASKS) assert.deepEqual(T(task, 'google', base), { models: { [task]: 'google' } }, task);
+  for (const p of [T('live', 'google', base), ...config.GOOGLE_TASKS.map((task) => T(task, 'google', base))]) assert.ok(serverAccepts(p), JSON.stringify(p));
+  assert.ok(!serverAccepts({ models: { live: 'google' } }) && !serverAccepts({ models: { image: 'google' } }), 'models.live／models.image 不收 google');
+  // 舊伺服器（googleTasks 只有網頁、或沒有 live）：直播不列
+  const old = modelOptionsFor({ allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: [], googleTasks: ['webpage', 'selection'] }, { settings: base });
+  assert.ok(!old.live.some((o) => o[0] === 'google'), '舊伺服器：直播不列');
+  assert.ok(old.selection.some((o) => o[0] === 'google'));
+});
+
+test('模型分頁的 Google 說明：任何一個功能選了 Google 就顯示，列出那些功能（照模型分頁的順序、直播看 live.engine）；反白、影片字幕、寫作選了才列各自的限制；三語都有限制句與寫作的頁首說明', () => {
+  const meta = { allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: [], googleTasks: [...config.GOOGLE_TASKS, 'live'] };
+  const pick = (models, live) => config.toPublicSettings(config.deepMerge(config.defaultConfig(), { models, ...(live ? { live: { engine: live } } : {}) }));
+  let got = modelOptionsFor(meta, { settings: pick({ input: 'google' }) });
+  assert.equal(got._googleNote, false, '只有輸入框選 Google 也顯示');
+  assert.equal(got._googleNoteText, '<models.googleNote|list=<task.input>>');
+  assert.equal(got._googleLimits, null, '輸入框沒有限制句');
+  got = modelOptionsFor(meta, { settings: pick({ subtitles: 'google', write: 'google', selection: 'google', webpage: 'google' }, 'google') });
+  assert.equal(got._googleNoteText, '<models.googleNote|list=<task.webpage><comp.listSep><task.selection><comp.listSep><task.write><comp.listSep><task.subtitles><comp.listSep><task.live>>');
+  assert.equal(got._googleLimits, '<models.googleLimitSel> <models.googleLimitWrite> <models.googleLimitSub>');
+  got = modelOptionsFor(meta, { settings: pick({}, 'google') });
+  assert.equal(got._googleNoteText, '<models.googleNote|list=<task.live>>', '只有直播（live.engine）選 Google');
+  assert.equal(modelOptionsFor(meta, { settings: pick({}) })._googleNoteText, '', '都沒選：清空');
+  // 元素沒有 data-i18n（文字由程式組，切換語言時 applyStatic 不會蓋掉）
+  assert.equal(attrOf(markupTag('m-google-note'), 'data-i18n'), null);
+  assert.equal(attrOf(markupTag('m-google-limits'), 'data-i18n'), null);
+  assert.match(markupTag('m-google-limits'), /\shidden[\s>]/);
+  const expect = {
+    'zh-TW': { 'models.googleLimitSel': /讀音與詞義/, 'models.googleLimitSub': /人名對照表/, 'models.googleLimitWrite': /「翻譯」.*Claude/, 'wrt.googleOnly': /Google 翻譯.*「翻譯」.*草稿會送到 Google 翻譯.*潤飾與照要點寫需要 Claude.*語氣與參考內容不會送出/ },
+    en: { 'models.googleLimitSel': /readings and meanings/, 'models.googleLimitSub': /name list/, 'models.googleLimitWrite': /Translate.*Claude/, 'wrt.googleOnly': /Google Translate.*Translate.*draft is sent to Google Translate.*Polish.*Claude.*tone and reference text aren't sent/ },
+    ja: { 'models.googleLimitSel': /読みや語義/, 'models.googleLimitSub': /人名対照表/, 'models.googleLimitWrite': /「翻訳」.*Claude/, 'wrt.googleOnly': /Google 翻訳.*「翻訳」.*下書きは Google 翻訳に送られます.*Claude.*トーンと参考内容は送られません/ },
+  };
+  for (const lang of LANGS) for (const [k, re] of Object.entries(expect[lang])) assert.match(I18N[lang][k] || '', re, `${lang} ${k}`);
+});
+
+test('找不到 Claude Code 時的文案（plans/yakuru-google-all-tasks.md 步驟 5）：不再寫「只有網頁能選 Google」「寫作輔助一定要 Claude Code」；改成各功能（圖片除外）可改用 Google、圖片翻譯與寫作的潤飾、照要點寫要 Claude Code；直播的提示多「或 Google 翻譯」', () => {
+  const want = {
+    'zh-TW': [/網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」/, /圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code/],
+    en: [/web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate/, /Image translation and the writing assistant's Polish and Write from notes require Claude Code/],
+    ja: [/ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」/, /画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です/],
+  };
+  for (const lang of LANGS) {
+    for (const k of ['claude.envNotice', 'claude.envNoticeRecheck', 'gs.s4Desc']) for (const re of want[lang]) assert.match(I18N[lang][k], re, `${lang} ${k}`);
+    assert.match(I18N[lang]['gs.engineMissing'], want[lang][0], `${lang} gs.engineMissing`);
+    assert.match(I18N[lang]['claude.needLive'], /Google/, `${lang} claude.needLive`);
+  }
+  assert.match(I18N['zh-TW']['claude.needLive'], /PLaMo 3（本機）或 Google 翻譯。$/);
 });
 
 test('G3 模型選單由強到弱：伺服器的 ALLOWED_MODELS 與設定頁的 MODEL_LABELS 備援都是 Opus → Sonnet → Haiku；每個功能的模型下拉都照這個順序', () => {
@@ -4340,19 +4414,28 @@ test('模型分頁的 PLaMo 選項：meta.plamoTasks 的用途（網頁、反白
   assert.match(extractFn('renderOptions'), /renderModelOptions\(\);/);
 });
 
-test('思考開關：網頁、反白、影片字幕選了 PLaMo 3（本機）時開關灰掉並顯示「不適用」，改回 Claude 恢復；說明列預設隱藏', () => {
-  function mark(isPlamo) {
-    const nodes = { sw: { disabled: false }, note: { hidden: true } };
-    run({ fns: ['markThinkingNA'], env: { $: (id) => nodes[id] } }, `markThinkingNA('sw', 'note', ${isPlamo})`);
-    return [nodes.sw.disabled, nodes.note.hidden];
+test('思考開關：網頁、反白、影片字幕選了 PLaMo 3（本機）或 Google 翻譯、寫作選了 Google 翻譯時開關灰掉並顯示各自的「不適用」，改回 Claude 恢復；說明列預設隱藏', () => {
+  function mark(engine, withPlamoNote = true) {
+    const nodes = { sw: { disabled: false }, 'note-google': { hidden: true } };
+    if (withPlamoNote) nodes.note = { hidden: true };
+    run({ fns: ['markThinkingNA'], env: { $: (id) => nodes[id] } }, `markThinkingNA('sw', 'note', ${JSON.stringify(engine)})`);
+    return [nodes.sw.disabled, nodes.note ? nodes.note.hidden : null, nodes['note-google'].hidden];
   }
-  assert.deepEqual(mark(true), [true, false]);
-  assert.deepEqual(mark(false), [false, true]);
-  for (const [sw, note, fn, task] of [['sw-wp-thinking', 'wp-thinking-na', 'renderWebpage', 'webpage'], ['sw-sel-thinking', 'sel-thinking-na', 'renderSelection', 'selection'], ['sw-sub-thinking', 'sub-thinking-na', 'renderSubtitles', 'subtitles']]) {
-    assert.match(extractFn(fn), new RegExp(`markThinkingNA\\('${sw}', '${note}', mdl\\(s\\)\\.${task} === 'plamo'\\);`), fn);
-    assert.match(markupTag(note), /\shidden[\s>]/, note);
-    assert.equal(attrOf(markupTag(note), 'data-i18n'), 'plamo.thinkingNA');
+  assert.deepEqual(mark('plamo'), [true, false, true]);
+  assert.deepEqual(mark('google'), [true, true, false]);
+  assert.deepEqual(mark('sonnet'), [false, true, true]);
+  assert.deepEqual(mark(undefined), [false, true, true]);
+  assert.deepEqual(mark('google', false), [true, null, false], '寫作沒有 PLaMo 的說明列：略過');
+  for (const [sw, note, fn, task] of [['sw-wp-thinking', 'wp-thinking-na', 'renderWebpage', 'webpage'], ['sw-sel-thinking', 'sel-thinking-na', 'renderSelection', 'selection'], ['sw-sub-thinking', 'sub-thinking-na', 'renderSubtitles', 'subtitles'], ['sw-wrt-thinking', 'wrt-thinking-na', 'renderWrite', 'write']]) {
+    assert.match(extractFn(fn), new RegExp(`markThinkingNA\\('${sw}', '${note}', mdl\\(s\\)\\.${task}\\);`), fn);
+    if (task !== 'write') {
+      assert.match(markupTag(note), /\shidden[\s>]/, note);
+      assert.equal(attrOf(markupTag(note), 'data-i18n'), 'plamo.thinkingNA');
+    }
+    assert.match(markupTag(`${note}-google`), /\shidden[\s>]/, `${note}-google`);
+    assert.equal(attrOf(markupTag(`${note}-google`), 'data-i18n'), 'google.thinkingNA');
   }
+  for (const lang of LANGS) assert.ok(!/網頁翻譯|Web page translation|ウェブページ翻訳/.test(I18N[lang]['google.thinkingNA']), `${lang} google.thinkingNA 是通用句（不寫死網頁）`);
   assert.match(HTML, /\.imt-switch:disabled \{/, '灰掉的樣式');
 });
 
@@ -5570,12 +5653,13 @@ test('環境頁的上半：Node、Claude Code（找到與版本／找不到＋�
 
 test('找不到 Claude Code 的標示：環境頁、寫作輔助、圖片翻譯、直播字幕（引擎是 Claude 時）的頁首提示，與模型分頁只能選 Claude 的那幾列', () => {
   const TASKS = ['webpage', 'selection', 'input', 'write', 'subtitles', 'image', 'live'];
-  function marks({ iso = null, comp = null, engine = 'claude', meta = { plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage'] } } = {}) {
+  function marks({ iso = null, comp = null, engine = 'claude', write = null, meta = { plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage'] } } = {}) {
     const nodes = {};
     const $ = (id) => (nodes[id] = nodes[id] || { hidden: true });
     const settings = { ...config.toPublicSettings(config.defaultConfig()) };
     settings.live = { ...settings.live, engine };
-    run({ fns: ['liveAvailable', 'lv', 'plamoTaskList', 'plamoSelectable', 'claudeMissing', 'claudeOnlyTask', 'renderClaudeMarks'], env: { state: { settings, meta, iso, comp }, $ } }, 'renderClaudeMarks()');
+    if (write) settings.models = { ...settings.models, write };
+    run({ fns: ['liveAvailable', 'lv', 'mdl', 'plamoTaskList', 'plamoSelectable', 'claudeMissing', 'claudeOnlyTask', 'renderClaudeMarks'], env: { state: { settings, meta, iso, comp }, $ } }, 'renderClaudeMarks()');
     return Object.keys(nodes).filter((k) => !nodes[k].hidden).sort();
   }
   const ALL = ['env-claude-banner', 'img-claude-gate', 'live-claude-gate', 'm-claude-image', 'm-claude-write', 'wrt-claude-gate'];
@@ -5583,6 +5667,14 @@ test('找不到 Claude Code 的標示：環境頁、寫作輔助、圖片翻譯�
   assert.deepEqual(marks({ iso: { ok: false, reasonCode: 'TOOLS_NOT_EMPTY' } }), [], '別的自檢原因不算');
   assert.deepEqual(marks({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' } }), ALL);
   assert.deepEqual(marks({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }, engine: 'plamo' }), ALL.filter((k) => k !== 'live-claude-gate'), '直播選 PLaMo 3（本機）不提示');
+  // 各功能都能選 Google（plans/yakuru-google-all-tasks.md）：直播選 Google 不提示；寫作選 Google 不顯示頁首「需要 Claude Code」；
+  // 伺服器的 googleTasks 列了寫作 → 模型分頁的寫作列不再是「只能選 Claude」
+  const NEW_META = { plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage', 'selection', 'input', 'subtitles', 'write', 'live'] };
+  const NF = { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' };
+  assert.deepEqual(marks({ iso: NF, meta: NEW_META }), ['env-claude-banner', 'img-claude-gate', 'live-claude-gate', 'm-claude-image', 'wrt-claude-gate']);
+  assert.deepEqual(marks({ iso: NF, meta: NEW_META, engine: 'google' }), ['env-claude-banner', 'img-claude-gate', 'm-claude-image', 'wrt-claude-gate'], '直播選 Google 不提示');
+  assert.deepEqual(marks({ iso: NF, meta: NEW_META, write: 'google' }), ['env-claude-banner', 'img-claude-gate', 'live-claude-gate', 'm-claude-image'], '寫作選 Google 不提示');
+  assert.deepEqual(marks({ write: 'google', meta: NEW_META }), [], 'Claude 找得到：都不顯示');
   assert.deepEqual(marks({ comp: { env: { claude: { found: false } } } }), ALL, '元件清單的 env.claude.found=false 也算');
   assert.deepEqual(marks({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }, meta: {} }).filter((k) => k.startsWith('m-claude-')), TASKS.map((k) => `m-claude-${k}`).sort(), '舊伺服器（沒有 PLaMo／Google 選項）：每一列都只能選 Claude');
   for (const task of TASKS) {
@@ -5892,7 +5984,7 @@ test('審查#1 有裝但不能用（CLAUDE_UNUSABLE）：原因行寫「無法�
     const ns = {};
     const $$ = (id) => (ns[id] = ns[id] || { hidden: true });
     const settings = { ...config.toPublicSettings(config.defaultConfig()) };
-    run({ fns: ['liveAvailable', 'lv', 'plamoTaskList', 'plamoSelectable', 'claudeMissing', 'claudeOnlyTask', 'renderClaudeMarks'],
+    run({ fns: ['liveAvailable', 'lv', 'mdl', 'plamoTaskList', 'plamoSelectable', 'claudeMissing', 'claudeOnlyTask', 'renderClaudeMarks'],
       env: { state: { settings, meta: { plamoTasks: [], googleTasks: [] }, iso, comp }, $: $$ } }, 'renderClaudeMarks()');
     return Object.keys(ns).filter((k) => !ns[k].hidden);
   }
@@ -6401,7 +6493,7 @@ test('開始使用：文案——三語都寫出 userscriptAutoUpdate、config.j
     assert.ok(s4.includes('Claude Code') && s4.includes('Google'), `${lang} gs.s4Desc`);
   }
   assert.match(I18N['zh-TW']['gs.autoHow'] || '', /設定頁/);
-  assert.match(I18N['zh-TW']['gs.s4Desc'] || '', /寫作輔助與圖片翻譯一定要 Claude Code/);
+  assert.match(I18N['zh-TW']['gs.s4Desc'] || '', /圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code/);
   assert.match(I18N['zh-TW']['gs.doneDesc'] || '', /不寫進設定檔/);
 });
 

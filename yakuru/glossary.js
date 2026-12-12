@@ -200,6 +200,8 @@ function translateGlossary(body, deps) {
   // 一筆請求只取一次設定
   const settings = store.get();
   const model = settings.models.subtitles === 'plamo' ? GLOSSARY_FALLBACK_MODEL : settings.models.subtitles;
+  // 影片字幕選 Google 時 server.js 直接回空表、不會走到這裡（plans/yakuru-google-all-tasks.md 2.1）；防禦：不把 'google' 當 Claude 模型名
+  if (model === 'google') throw new HttpError(500, 'INTERNAL_ERROR', '影片字幕選了 Google 翻譯時不使用人名對照表');
   const timeoutMs = Math.min(settings.timeouts.subtitles * 1000, GLOSSARY_MAX_TIMEOUT_MS);
   const count = req.speakers.length;
 

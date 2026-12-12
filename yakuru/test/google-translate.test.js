@@ -140,6 +140,30 @@ test('併發上限：同時最多 maxConcurrent 個請求在途，其餘排隊�
   assert.equal(peak, 2);
 });
 
+test('urgent:true 的請求在名額滿時插到等待佇列最前面（多個 urgent 之間先來先送）；不帶時照先來先服務', async () => {
+  const pending = [];
+  const order = [];
+  const fetch = (url, init) => new Promise((resolve) => {
+    const q = qsOf(init);
+    order.push(q[0]);
+    pending.push(() => resolve(resp(200, q.map((x) => [x, 'en']))));
+  });
+  const g = createGoogleTranslator({ fetch, maxConcurrent: 1 });
+  const opt = { targetLang: 'en', timeoutMs: 5000 };
+  const ps = [
+    g.translateBatch(['first'], opt),
+    g.translateBatch(['n1'], opt),
+    g.translateBatch(['n2'], opt),
+    g.translateBatch(['u1'], { ...opt, urgent: true }),
+    g.translateBatch(['u2'], { ...opt, urgent: true }),
+    g.translateBatch(['n3'], opt),
+  ];
+  await new Promise((r) => setImmediate(r));
+  while (pending.length) { pending.shift()(); for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); }
+  await Promise.all(ps);
+  assert.deepEqual(order, ['first', 'u1', 'u2', 'n1', 'n2', 'n3']);
+});
+
 test('translateBatch：參數驗證（texts 必須是字串陣列、targetLang 格式）', async () => {
   const g = createGoogleTranslator({ fetch: echoFetch([]) });
   await assert.rejects(g.translateBatch([1], { targetLang: 'en', timeoutMs: 1000 }), TypeError);

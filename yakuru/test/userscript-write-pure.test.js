@@ -50,7 +50,7 @@ test('writeSettingsView：known 分得出「伺服器有沒有 write」；逾時
   const v = us.writeSettingsView(settingsWith());
   assert.deepEqual(v, {
     known: true, uiLang: 'en', disabledSites: ['off.com'], enabled: false, shortcut: 'Alt+J', targetLang: 'ja', tone: 'formal',
-    blockedSites: ['x.com'], timeoutMs: 90 * 1000 + 15000,
+    blockedSites: ['x.com'], timeoutMs: 90 * 1000 + 15000, model: '',
   });
   const old = us.writeSettingsView(settingsWith(null));
   assert.equal(old.known, false);

@@ -552,3 +552,11 @@ test('流程：佇列已滿 → QUEUE_FULL；輸入不合法同步丟 400', T, a
   await q.promise;
   assert.throws(() => translateGlossary({ speakers: [] }, deps), (e) => e.status === 400);
 });
+
+test('防禦：影片字幕選 Google 時不該走到這裡（server.js 先回空表）——走到了就同步丟 500 INTERNAL_ERROR，不呼叫 claude、不把 google 當模型名', T, () => {
+  const runs = [];
+  const settings = Object.freeze({ ...defaultConfig(), token: 't'.repeat(64), models: { ...defaultConfig().models, subtitles: 'google' } });
+  const { deps } = makeDeps({ store: { get: () => settings }, runClaude: async (o) => { runs.push(o); return okGlossary(o.prompt); } });
+  assert.throws(() => translateGlossary(body(), deps), (e) => e.status === 500 && e.code === 'INTERNAL_ERROR');
+  assert.equal(runs.length, 0);
+});

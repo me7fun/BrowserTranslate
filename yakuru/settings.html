@@ -1089,6 +1089,7 @@
                 <div class="imt-row-title" id="lbl-sel-thinking" data-i18n="sel.thinkingTitle"></div>
                 <div class="imt-row-desc" data-i18n="sel.thinkingDesc"></div>
                 <div class="imt-row-desc imt-row-warn" id="sel-thinking-na" data-i18n="plamo.thinkingNA" hidden></div>
+                <div class="imt-row-desc imt-row-warn" id="sel-thinking-na-google" data-i18n="google.thinkingNA" hidden></div>
               </div>
               <div class="imt-row-ctl">
                 <button type="button" class="imt-switch" id="sw-sel-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-sel-thinking"></button>
@@ -1212,6 +1213,11 @@
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span data-i18n="claude.needPage"></span> <a href="#env" data-i18n="claude.seeEnv"></a></span>
           </div>
+          <!-- 寫作輔助的模型選了「Google 翻譯」時顯示（這時不顯示上面「需要 Claude Code」）：只能用「翻譯」；renderWrite() 決定顯示 -->
+          <div class="imt-banner" id="wrt-google-note" role="status" hidden>
+            <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span data-i18n="wrt.googleOnly"></span>
+          </div>
           <div class="imt-card">
             <div class="imt-row">
               <div class="imt-row-text">
@@ -1247,6 +1253,7 @@
               <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-wrt-thinking" data-i18n="wrt.thinkingTitle"></div>
                 <div class="imt-row-desc" data-i18n="wrt.thinkingDesc"></div>
+                <div class="imt-row-desc imt-row-warn" id="wrt-thinking-na-google" data-i18n="google.thinkingNA" hidden></div>
               </div>
               <div class="imt-row-ctl">
                 <button type="button" class="imt-switch" id="sw-wrt-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-wrt-thinking"></button>
@@ -1326,6 +1333,7 @@
                 <div class="imt-row-title" id="lbl-sub-thinking" data-i18n="sub.thinkingTitle"></div>
                 <div class="imt-row-desc" data-i18n="sub.thinkingDesc"></div>
                 <div class="imt-row-desc imt-row-warn" id="sub-thinking-na" data-i18n="plamo.thinkingNA" hidden></div>
+                <div class="imt-row-desc imt-row-warn" id="sub-thinking-na-google" data-i18n="google.thinkingNA" hidden></div>
               </div>
               <div class="imt-row-ctl">
                 <button type="button" class="imt-switch" id="sw-sub-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-sub-thinking"></button>
@@ -1508,7 +1516,7 @@
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span id="live-us-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
           </div>
-          <!-- 找不到 Claude Code、而且翻譯模型選的是 Claude 時提示（PLaMo 3（本機）不用 Claude）；renderClaudeMarks() 決定顯示 -->
+          <!-- 找不到 Claude Code、而且翻譯模型選的是 Claude 時提示（PLaMo 3（本機）、Google 翻譯不用 Claude）；renderClaudeMarks() 決定顯示 -->
           <div class="imt-banner" id="live-claude-gate" role="status" hidden>
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span data-i18n="claude.needLive"></span> <a href="#env" data-i18n="claude.seeEnv"></a></span>
@@ -1736,8 +1744,10 @@
               <p class="imt-row-desc" id="m-plamo-note" data-i18n="models.plamoNote" hidden></p>
               <!-- PLaMo 3（本機）要的元件（llama-server＋至少一個模型）確定沒裝：各下拉的 PLaMo 選項變灰＋這一行與「去安裝」；renderCompGates() 決定 -->
               <p class="imt-row-desc" id="m-plamo-gate" hidden><span data-i18n="gate.plamo"></span> <a href="#env" data-gate="plamo" data-i18n="gate.goInstall"></a></p>
-              <!-- 網頁翻譯選了「Google 翻譯」才顯示：內容會送到 Google（plans/imt-lite-google.md） -->
-              <p class="imt-row-desc imt-row-warn" id="m-google-note" data-i18n="models.googleNote" hidden></p>
+              <!-- 任何一個功能選了「Google 翻譯」才顯示：列出是哪些功能、內容會送到 Google（plans/imt-lite-google.md、plans/yakuru-google-all-tasks.md）；
+                   文字由 renderModelOptions() 依選了的功能組出來（所以沒有 data-i18n）。下一行是選了的功能各自的限制（反白、影片字幕、寫作輔助才有） -->
+              <p class="imt-row-desc imt-row-warn" id="m-google-note" hidden></p>
+              <p class="imt-row-desc" id="m-google-limits" hidden></p>
             </div>
           </details>
           <div class="imt-status" id="st-models" role="status" aria-live="polite"></div>
@@ -2607,11 +2617,11 @@
       "env.gpuNone": "沒有 NVIDIA 顯示卡",
       "env.diskTitle": "磁碟剩餘空間",
       "env.diskDesc": "安裝位置（%LOCALAPPDATA%\\Yakuru\\）所在的磁碟",
-      "claude.envNotice": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁翻譯可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。寫作輔助與圖片翻譯一定要 Claude Code；裝好後請重新啟動伺服器。",
+      "claude.envNotice": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code；裝好後請重新啟動伺服器。",
       "claude.envNoticeLink": "到「模型」分頁換引擎",
-      "claude.envNoticeRecheck": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁翻譯可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。寫作輔助與圖片翻譯一定要 Claude Code；裝好後按上方的「重新檢查」就好，不用重新啟動伺服器。",
+      "claude.envNoticeRecheck": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code；裝好後按上方的「重新檢查」就好，不用重新啟動伺服器。",
       "claude.needPage": "這個功能需要 Claude Code，這台電腦上找不到。請安裝 Claude Code，裝好後重新啟動伺服器。",
-      "claude.needLive": "翻譯模型選的是 Claude，但這台電腦上找不到 Claude Code。請安裝 Claude Code（裝好後重新啟動伺服器），或把翻譯模型改成 PLaMo 3（本機）。",
+      "claude.needLive": "翻譯模型選的是 Claude，但這台電腦上找不到 Claude Code。請安裝 Claude Code（裝好後重新啟動伺服器），或把翻譯模型改成 PLaMo 3（本機）或 Google 翻譯。",
       "claude.seeEnv": "查看「環境」",
       "claude.needTag": "需要 Claude Code",
 
@@ -2631,10 +2641,10 @@
       "gs.autoOff": "腳本自動更新目前關著：伺服器更新之後，請回到這裡重新安裝腳本（或等 Tampermonkey 自己定期檢查更新）。",
       "gs.autoHow": "自動更新的開關不在設定頁上，在設定檔 config.json 的 \"userscriptAutoUpdate\"（true＝開、false＝關）：先在右下角的 Yakuru 圖示選「停止」，用記事本改好存檔，再選「啟動」。設定檔在 %LOCALAPPDATA%\\Yakuru\\data\\；從原始碼執行時在 yakuru 資料夾裡。",
       "gs.s4Title": "選翻譯引擎",
-      "gs.s4Desc": "各功能預設用 Claude，透過這台電腦上的 Claude Code 執行，用的是你自己的 Claude 額度。沒有 Claude Code 也能用一部分：網頁翻譯可以在「模型」分頁換成 Google 翻譯；有 NVIDIA 顯示卡的話，可以在「環境」分頁安裝本機翻譯模型，再到「模型」分頁換引擎。寫作輔助與圖片翻譯一定要 Claude Code。",
+      "gs.s4Desc": "各功能預設用 Claude，透過這台電腦上的 Claude Code 執行，用的是你自己的 Claude 額度。沒有 Claude Code 也能用一部分：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以在「模型」分頁換成 Google 翻譯；有 NVIDIA 顯示卡的話，可以在「環境」分頁安裝本機翻譯模型，再到「模型」分頁換引擎。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code。",
       "gs.engineChecking": "正在檢查這台電腦上的 Claude Code…",
       "gs.engineOk": "找到 Claude Code，不用另外設定就能用。想換模型或引擎，到「模型」分頁。",
-      "gs.engineMissing": "這台電腦上找不到 Claude Code。可以到「模型」分頁把網頁翻譯換成 Google 翻譯，或到「環境」分頁安裝本機翻譯模型（要 NVIDIA 顯示卡）。之後裝了 Claude Code，請重新啟動伺服器。",
+      "gs.engineMissing": "這台電腦上找不到 Claude Code。可以到「模型」分頁把網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」換成 Google 翻譯，或到「環境」分頁安裝本機翻譯模型（要 NVIDIA 顯示卡）。之後裝了 Claude Code，請重新啟動伺服器。",
       "gs.engineUnusable": "找到 Claude Code，但無法啟動。原因寫在「環境」分頁。",
       "gs.engineFailed": "找到 Claude Code，但隔離自檢沒有通過，用到 Claude 的功能暫時不能用。原因寫在「環境」分頁。",
       "gs.engineLogin": "找到 Claude Code，但還沒登入。請打開終端機（命令提示字元或 PowerShell）執行 claude，照畫面上的提示登入，登入好後按「重新檢查」。",
@@ -2892,8 +2902,12 @@
       "model.plamoMissing": "PLaMo 3（本機，找不到模型）",
       "models.plamoNote": "「PLaMo 3（本機）」用這台電腦上的本機翻譯模型：快、不用 Claude 額度，但品質比 Claude 差。狀態與詞彙表在下方。",
       "model.google": "Google 翻譯（免費，內容送到 Google）",
-      "models.googleNote": "網頁翻譯選了「Google 翻譯」：網頁內容會送到 Google 翻譯（先走 Google 網頁翻譯元件用的公開金鑰端點，失敗再退回免費端點；兩者都是非官方用法，可能被限流或失效；自動翻譯的網站也會送過去；需要代理伺服器的網路連不上）。詞彙表與思考開關不適用。",
-      "google.thinkingNA": "網頁翻譯選了「Google 翻譯」，思考開關不適用。",
+      "models.googleNote": "這些功能選了「Google 翻譯」：{list}。內容會送到 Google 翻譯（先走 Google 網頁翻譯元件用的公開金鑰端點，失敗再退回免費端點；兩者都是非官方用法，可能被限流或失效；自動翻譯的網站也會送過去；需要代理伺服器的網路連不上）。詞彙表與思考開關不適用。",
+      "google.thinkingNA": "這個功能選了「Google 翻譯」，思考開關不適用。",
+      "models.googleLimitSel": "反白翻譯沒有字典式的讀音與詞義。",
+      "models.googleLimitSub": "影片字幕不使用人名對照表。",
+      "models.googleLimitWrite": "寫作輔助只能用「翻譯」，潤飾與照要點寫需要 Claude。",
+      "wrt.googleOnly": "寫作輔助選了「Google 翻譯」：只能用「翻譯」，草稿會送到 Google 翻譯；潤飾與照要點寫需要 Claude；語氣與參考內容不會送出。",
       "us.liveGateOld": "直播字幕要瀏覽器腳本 0.11.0 以上才能用（YouTube 直播要 0.12.0 以上）。目前安裝的是 {version}。請在 Tampermonkey 重新安裝一次。",
       "us.liveGateNone": "沒有偵測到瀏覽器腳本。直播字幕要安裝腳本（0.11.0 以上，YouTube 直播要 0.12.0 以上）才能用。",
       "us.liveGateAuto": "直播字幕要瀏覽器腳本 0.11.0 以上（YouTube 直播要 0.12.0 以上）。腳本會自動更新到 {latest}。新版會在背景下載：開這個設定頁時會檢查（距上次檢查不到 10 分鐘時會略過，請 10 分鐘後再重新整理一次這個設定頁）；下載完後回到 Twitch 或 YouTube 的直播或影片頁重新整理即可。這個設定頁只會用安裝的版本（目前 {version}）；想立即生效，請按「重新安裝腳本」在 Tampermonkey 重新安裝一次。",
@@ -3583,11 +3597,11 @@
       "env.gpuNone": "No NVIDIA graphics card",
       "env.diskTitle": "Free disk space",
       "env.diskDesc": "On the drive that holds the install location (%LOCALAPPDATA%\\Yakuru\\)",
-      "claude.envNotice": "Claude Code wasn't found on this computer. You can still use Yakuru without it: web page translation can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). The writing assistant and image translation require Claude Code; after installing it, restart the server.",
+      "claude.envNotice": "Claude Code wasn't found on this computer. You can still use Yakuru without it: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). Image translation and the writing assistant's Polish and Write from notes require Claude Code; after installing it, restart the server.",
       "claude.envNoticeLink": "Change engines on the Models tab",
-      "claude.envNoticeRecheck": "Claude Code wasn't found on this computer. You can still use Yakuru without it: web page translation can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). The writing assistant and image translation require Claude Code; after installing it, just press Recheck above. There's no need to restart the server.",
+      "claude.envNoticeRecheck": "Claude Code wasn't found on this computer. You can still use Yakuru without it: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). Image translation and the writing assistant's Polish and Write from notes require Claude Code; after installing it, just press Recheck above. There's no need to restart the server.",
       "claude.needPage": "This feature needs Claude Code, which wasn't found on this computer. Install Claude Code, then restart the server.",
-      "claude.needLive": "The translation model is set to Claude, but Claude Code wasn't found on this computer. Install Claude Code (then restart the server), or switch the translation model to PLaMo 3 (local).",
+      "claude.needLive": "The translation model is set to Claude, but Claude Code wasn't found on this computer. Install Claude Code (then restart the server), or switch the translation model to PLaMo 3 (local) or Google Translate.",
       "claude.seeEnv": "See Environment",
       "claude.needTag": "Needs Claude Code",
 
@@ -3607,10 +3621,10 @@
       "gs.autoOff": "Automatic script updates are off: after the server is updated, come back here and reinstall the script (or wait for Tampermonkey's own periodic update check).",
       "gs.autoHow": "The switch isn't on the settings page; it's \"userscriptAutoUpdate\" in the settings file config.json (true = on, false = off). Choose \"停止\" (Stop) on the Yakuru tray icon, edit and save the file in Notepad, then choose \"啟動\" (Start). The file is in %LOCALAPPDATA%\\Yakuru\\data\\; when running from source it's in the yakuru folder.",
       "gs.s4Title": "Choose a translation engine",
-      "gs.s4Desc": "Every feature uses Claude by default, run through Claude Code on this computer with your own Claude usage. Without Claude Code you can still use part of Yakuru: web page translation can switch to Google Translate on the Models tab, and with an NVIDIA graphics card you can install the local translation model on the Environment tab and pick it on the Models tab. The writing assistant and image translation require Claude Code.",
+      "gs.s4Desc": "Every feature uses Claude by default, run through Claude Code on this computer with your own Claude usage. Without Claude Code you can still use part of Yakuru: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can switch to Google Translate on the Models tab, and with an NVIDIA graphics card you can install the local translation model on the Environment tab and pick it on the Models tab. Image translation and the writing assistant's Polish and Write from notes require Claude Code.",
       "gs.engineChecking": "Checking for Claude Code on this computer…",
       "gs.engineOk": "Claude Code found; it works without further setup. To change models or engines, use the Models tab.",
-      "gs.engineMissing": "Claude Code wasn't found on this computer. You can switch web page translation to Google Translate on the Models tab, or install the local translation model on the Environment tab (needs an NVIDIA graphics card). If you install Claude Code later, restart the server.",
+      "gs.engineMissing": "Claude Code wasn't found on this computer. You can switch web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate to Google Translate on the Models tab, or install the local translation model on the Environment tab (needs an NVIDIA graphics card). If you install Claude Code later, restart the server.",
       "gs.engineUnusable": "Claude Code was found but can't be started. The reason is on the Environment tab.",
       "gs.engineFailed": "Claude Code was found but didn't pass the isolation check, so features that use Claude can't run for now. The reason is on the Environment tab.",
       "gs.engineLogin": "Claude Code was found but isn't logged in. Open a terminal (Command Prompt or PowerShell), run claude, follow the prompts to log in, then press Recheck.",
@@ -3868,8 +3882,12 @@
       "model.plamoMissing": "PLaMo 3 (local, model not found)",
       "models.plamoNote": "\"PLaMo 3 (local)\" uses a translation model on this computer: fast and no Claude quota, but lower quality than Claude. Its state and glossary are below.",
       "model.google": "Google Translate (free, content goes to Google)",
-      "models.googleNote": "Web page translation is set to \"Google Translate\": page content is sent to Google Translate (it tries Google's web-translation public-key endpoint first and falls back to the free endpoint if that fails; both are unofficial and may be rate-limited or stop working; sites set to translate automatically are sent too; networks that need a proxy can't reach it). The glossary and the thinking switch don't apply.",
-      "google.thinkingNA": "Web page translation is set to \"Google Translate\", so the thinking switch doesn't apply.",
+      "models.googleNote": "These features are set to \"Google Translate\": {list}. Their content is sent to Google Translate (it tries Google's web-translation public-key endpoint first and falls back to the free endpoint if that fails; both are unofficial and may be rate-limited or stop working; sites set to translate automatically are sent too; networks that need a proxy can't reach it). The glossary and the thinking switch don't apply.",
+      "google.thinkingNA": "This feature is set to \"Google Translate\", so the thinking switch doesn't apply.",
+      "models.googleLimitSel": "Selected text gets a plain translation without dictionary-style readings and meanings.",
+      "models.googleLimitSub": "Video subtitles don't use the name list.",
+      "models.googleLimitWrite": "The writing assistant can only Translate; Polish and Write from notes need Claude.",
+      "wrt.googleOnly": "The writing assistant is set to \"Google Translate\": only Translate works, and your draft is sent to Google Translate. Polish and Write from notes need Claude. The tone and reference text aren't sent.",
       "us.liveGateOld": "Live captions need browser script 0.11.0 or later (0.12.0 or later for YouTube live). Currently installed: {version}. Please reinstall it in Tampermonkey.",
       "us.liveGateNone": "No browser script detected. Live captions need the script (0.11.0 or later; 0.12.0 or later for YouTube live) to be installed.",
       "us.liveGateAuto": "Live captions need browser script 0.11.0 or later (0.12.0 or later for YouTube live). The script updates itself to {latest}. The new version downloads in the background: opening this settings page checks for it (the check is skipped if the last one was less than 10 minutes ago; in that case, reload this settings page again after 10 minutes). Once it has downloaded, go back to the Twitch or YouTube live or video page and reload it. This settings page uses only the installed version (currently {version}); to use it right away, click \"Reinstall script\" and reinstall it in Tampermonkey.",
@@ -4559,11 +4577,11 @@
       "env.gpuNone": "NVIDIA のグラフィックカードがありません",
       "env.diskTitle": "ディスクの空き容量",
       "env.diskDesc": "インストール先（%LOCALAPPDATA%\\Yakuru\\）のあるドライブ",
-      "claude.envNotice": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ翻訳は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。文章作成アシストと画像翻訳には Claude Code が必要です。インストールしたらサーバーを再起動してください。",
+      "claude.envNotice": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です。インストールしたらサーバーを再起動してください。",
       "claude.envNoticeLink": "「モデル」タブでエンジンを変更",
-      "claude.envNoticeRecheck": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ翻訳は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。文章作成アシストと画像翻訳には Claude Code が必要です。インストールしたら上の「再チェック」を押すだけで、サーバーの再起動は不要です。",
+      "claude.envNoticeRecheck": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です。インストールしたら上の「再チェック」を押すだけで、サーバーの再起動は不要です。",
       "claude.needPage": "この機能には Claude Code が必要ですが、このパソコンに見つかりません。Claude Code をインストールして、サーバーを再起動してください。",
-      "claude.needLive": "翻訳モデルが Claude になっていますが、このパソコンに Claude Code が見つかりません。Claude Code をインストールする（その後サーバーを再起動）か、翻訳モデルを PLaMo 3（ローカル）に切り替えてください。",
+      "claude.needLive": "翻訳モデルが Claude になっていますが、このパソコンに Claude Code が見つかりません。Claude Code をインストールする（その後サーバーを再起動）か、翻訳モデルを PLaMo 3（ローカル）か Google 翻訳に切り替えてください。",
       "claude.seeEnv": "「環境」を見る",
       "claude.needTag": "Claude Code が必要",
 
@@ -4583,10 +4601,10 @@
       "gs.autoOff": "スクリプトの自動更新は現在オフです。サーバーを更新したら、ここに戻ってスクリプトを入れ直してください（または Tampermonkey 自身の定期的な更新チェックを待ちます）。",
       "gs.autoHow": "自動更新のスイッチは設定ページにはなく、設定ファイル config.json の \"userscriptAutoUpdate\" です（true＝オン、false＝オフ）。タスクトレイの Yakuru アイコンで「停止」を選び、メモ帳で書き換えて保存してから「啟動」（起動）を選びます。設定ファイルは %LOCALAPPDATA%\\Yakuru\\data\\ にあります。ソースコードから実行している場合は yakuru フォルダーの中です。",
       "gs.s4Title": "翻訳エンジンを選ぶ",
-      "gs.s4Desc": "各機能は既定で Claude を使い、このパソコンの Claude Code を通して実行します（ご自身の Claude の利用枠を使います）。Claude Code がなくても一部は使えます：ウェブページ翻訳は「モデル」タブで Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあれば「環境」タブでローカル翻訳モデルをインストールして「モデル」タブで選べます。文章作成アシストと画像翻訳には Claude Code が必要です。",
+      "gs.s4Desc": "各機能は既定で Claude を使い、このパソコンの Claude Code を通して実行します（ご自身の Claude の利用枠を使います）。Claude Code がなくても一部は使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は「モデル」タブで Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあれば「環境」タブでローカル翻訳モデルをインストールして「モデル」タブで選べます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です。",
       "gs.engineChecking": "このパソコンの Claude Code を確認しています…",
       "gs.engineOk": "Claude Code が見つかりました。追加の設定なしで使えます。モデルやエンジンを変えるときは「モデル」タブへ。",
-      "gs.engineMissing": "このパソコンに Claude Code が見つかりません。「モデル」タブでウェブページ翻訳を Google 翻訳に切り替えるか、「環境」タブでローカル翻訳モデルをインストールできます（NVIDIA のグラフィックカードが必要）。あとで Claude Code をインストールしたら、サーバーを再起動してください。",
+      "gs.engineMissing": "このパソコンに Claude Code が見つかりません。「モデル」タブでウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」を Google 翻訳に切り替えるか、「環境」タブでローカル翻訳モデルをインストールできます（NVIDIA のグラフィックカードが必要）。あとで Claude Code をインストールしたら、サーバーを再起動してください。",
       "gs.engineUnusable": "Claude Code は見つかりましたが、起動できません。理由は「環境」タブに表示されます。",
       "gs.engineFailed": "Claude Code は見つかりましたが、分離チェックに通らなかったため、Claude を使う機能は今は使えません。理由は「環境」タブに表示されます。",
       "gs.engineLogin": "Claude Code は見つかりましたが、ログインしていません。ターミナル（コマンドプロンプトまたは PowerShell）で claude を実行し、画面の案内に従ってログインしてから「再チェック」を押してください。",
@@ -4844,8 +4862,12 @@
       "model.plamoMissing": "PLaMo 3（ローカル、モデルが見つかりません）",
       "models.plamoNote": "「PLaMo 3（ローカル）」はこのパソコン上のローカル翻訳モデルを使います。速く、Claude の利用枠を使いませんが、品質は Claude より劣ります。状態と用語集は下にあります。",
       "model.google": "Google 翻訳（無料、内容は Google に送信）",
-      "models.googleNote": "ウェブページ翻訳に「Google 翻訳」を選んでいます。ページの内容は Google 翻訳に送られます（まず Google のウェブ翻訳向け公開キーのエンドポイントを使い、失敗すると無料エンドポイントに切り替えます。どちらも非公式のため、制限されたり使えなくなったりすることがあります。自動翻訳のサイトも送られます。プロキシが必要なネットワークでは接続できません）。用語集と思考のスイッチは使われません。",
-      "google.thinkingNA": "ウェブページ翻訳に「Google 翻訳」を選んでいるため、思考のスイッチは使われません。",
+      "models.googleNote": "次の機能に「Google 翻訳」を選んでいます：{list}。内容は Google 翻訳に送られます（まず Google のウェブ翻訳向け公開キーのエンドポイントを使い、失敗すると無料エンドポイントに切り替えます。どちらも非公式のため、制限されたり使えなくなったりすることがあります。自動翻訳のサイトも送られます。プロキシが必要なネットワークでは接続できません）。用語集と思考のスイッチは使われません。",
+      "google.thinkingNA": "この機能は「Google 翻訳」を選んでいるため、思考のスイッチは使われません。",
+      "models.googleLimitSel": "選択テキスト翻訳は辞書のような読みや語義を出さず、普通の翻訳だけになります。",
+      "models.googleLimitSub": "動画字幕は人名対照表を使いません。",
+      "models.googleLimitWrite": "文章作成アシストは「翻訳」だけ使えます。推敲と要点から作成には Claude が必要です。",
+      "wrt.googleOnly": "文章作成アシストに「Google 翻訳」を選んでいます：「翻訳」だけ使え、下書きは Google 翻訳に送られます。推敲と要点から作成には Claude が必要です。トーンと参考内容は送られません。",
       "us.liveGateOld": "ライブ字幕を使うには、ブラウザスクリプト 0.11.0 以上（YouTube の配信は 0.12.0 以上）が必要です。現在インストールされているのは {version} です。Tampermonkey でもう一度インストールしてください。",
       "us.liveGateNone": "ブラウザスクリプトが検出されません。ライブ字幕を使うには、スクリプト（0.11.0 以上、YouTube の配信は 0.12.0 以上）をインストールしてください。",
       "us.liveGateAuto": "ライブ字幕を使うには、ブラウザスクリプト 0.11.0 以上（YouTube の配信は 0.12.0 以上）が必要です。スクリプトは {latest} に自動更新されます。新しいバージョンはバックグラウンドでダウンロードされます。この設定ページを開いたときに確認します（前回の確認から 10 分たっていないときは省略されるので、10 分後にこの設定ページをもう一度再読み込みしてください）。ダウンロード後に Twitch または YouTube の配信または動画のページを再読み込みすれば使えます。この設定ページではインストールしたバージョン（現在 {version}）だけが使われます。すぐに使いたい場合は、「スクリプトを再インストール」を押して Tampermonkey でもう一度インストールしてください。",
@@ -6149,7 +6171,7 @@
   $('slot-m-plamo-parallel').appendChild(ddPlamoParallel.el);
   // 本機 PLaMo 3（plans/imt-lite-plamo-all.md）：meta.plamoTasks 列出的用途（網頁、反白、輸入框、影片字幕）可以把 models.<用途> 設成 'plamo'；
   // 直播字幕的引擎另放在 live.engine（models.live 仍是 Claude 的模型）：「模型」分頁的直播下拉選 PLaMo＝live.engine 'plamo'，
-  // 選 Claude 模型＝models.live＋live.engine 'claude'（舊伺服器沒有 live.engine 就不列 PLaMo）。寫作、圖片永遠只有 Claude。
+  // 選 Claude 模型＝models.live＋live.engine 'claude'（舊伺服器沒有 live.engine 就不列 PLaMo）。寫作、圖片沒有 PLaMo（寫作可以選 Google，見 modelOptions）。
   function plamoTaskList(meta) {
     return Array.isArray(meta && meta.plamoTasks) ? meta.plamoTasks : [];
   }
@@ -6157,15 +6179,15 @@
     if (task === 'live') return Array.isArray(meta && meta.plamoTasks) && typeof lv(s).engine === 'string';
     return plamoTaskList(meta).indexOf(task) !== -1;
   }
-  // 下拉目前該顯示的值：直播看 live.engine
+  // 下拉目前該顯示的值：直播看 live.engine（PLaMo、Google 翻譯都存在 live.engine；models.live 仍是 Claude 的模型）
   function modelValue(task, s) {
-    if (task === 'live' && lv(s).engine === 'plamo') return 'plamo';
+    if (task === 'live' && (lv(s).engine === 'plamo' || lv(s).engine === 'google')) return lv(s).engine;
     return mdl(s)[task];
   }
   // 選了 v 要送的部分更新
   function modelPatch(task, v, s) {
     if (task === 'live' && typeof lv(s).engine === 'string') {
-      return v === 'plamo' ? { live: { engine: 'plamo' } } : { models: { live: v }, live: { engine: 'claude' } };
+      return v === 'plamo' || v === 'google' ? { live: { engine: v } } : { models: { live: v }, live: { engine: 'claude' } };
     }
     var p = { models: {} };
     p.models[task] = v;
@@ -6185,7 +6207,7 @@
     if (plamoSelectable(task, state.settings, meta)) {
       opts.push(found === false ? { value: 'plamo', label: t(tk('model.plamoMissing')), disabled: true } : { value: 'plamo', label: t(tk('model.plamo')) });
     }
-    // Google 翻譯：伺服器的 meta.googleTasks 列出的用途才有（舊伺服器沒有這個鍵 → 不列）
+    // Google 翻譯：伺服器的 meta.googleTasks 列出的用途才有（舊伺服器沒有這個鍵 → 不列；直播的 'live' 在 0.16.7 起才列，值存在 live.engine）
     if (Array.isArray(meta && meta.googleTasks) && meta.googleTasks.indexOf(task) !== -1) opts.push({ value: 'google', label: t(tk('model.google')) });
     return opts;
   }
@@ -6203,7 +6225,7 @@
       if (state.settings) modelDropdowns[task].setValue(cur);
     });
     $('m-plamo-note').hidden = !plamoTaskList(meta).length;
-    $('m-google-note').hidden = modelValue('webpage', s) !== 'google';
+    renderGoogleNote(s);
     renderPlamoSize();
     renderPlamoParallel();
     renderVram(); // 顯示卡記憶體卡片的估計（存檔後、讀完狀態都經過這裡）
@@ -6254,10 +6276,27 @@
     var note = $('m-plamo-parallel-actual');
     note.hidden = !actual;
     note.textContent = actual ? t(tk('plamo.parallelActual'), { n: st.slots }) : '';
-  }  // 思考開關：該功能選了 PLaMo 時灰掉並顯示說明（伺服器也忽略）
-  function markThinkingNA(swId, noteId, isPlamo) {
-    $(swId).disabled = !!isPlamo;
-    $(noteId).hidden = !isPlamo;
+  }
+  // 模型分頁的 Google 說明：任何一個功能選了 Google 就顯示，列出是哪些功能（照模型分頁的順序）；下一行列出選了的功能各自的限制
+  function renderGoogleNote(s) {
+    var limitKeys = { selection: tk('models.googleLimitSel'), subtitles: tk('models.googleLimitSub'), write: tk('models.googleLimitWrite') };
+    var chosen = ['webpage', 'selection', 'input', 'write', 'subtitles', 'live'].filter(function (task) { return modelValue(task, s) === 'google'; });
+    var note = $('m-google-note');
+    var limits = $('m-google-limits');
+    note.hidden = !chosen.length;
+    note.textContent = chosen.length ? t(tk('models.googleNote'), { list: chosen.map(function (task) { return t('task.' + task); }).join(t('comp.listSep')) }) : '';
+    var lines = chosen.filter(function (task) { return hasOwn(limitKeys, task); }).map(function (task) { return t(limitKeys[task]); });
+    limits.hidden = !lines.length;
+    limits.textContent = lines.join(' ');
+  }
+  // 思考開關：該功能選了 PLaMo 3（本機）或 Google 翻譯時灰掉並顯示說明（伺服器也忽略）。
+  // engine＝models.<用途> 的值；說明是 noteId（PLaMo）與 noteId-google（Google）兩行，沒有那一行的用途（寫作沒有 PLaMo）略過
+  function markThinkingNA(swId, noteId, engine) {
+    $(swId).disabled = engine === 'plamo' || engine === 'google';
+    var p = $(noteId);
+    if (p) p.hidden = engine !== 'plamo';
+    var g = $(noteId + '-google');
+    if (g) g.hidden = engine !== 'google';
   }
 
   /* ================= 連線設定 ================= */
@@ -6433,7 +6472,7 @@
     var s = state.settings;
     $('row-sub-thinking').hidden = !subThinkingAvailable(s);
     SUB_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
-    markThinkingNA('sw-sub-thinking', 'sub-thinking-na', mdl(s).subtitles === 'plamo');
+    markThinkingNA('sw-sub-thinking', 'sub-thinking-na', mdl(s).subtitles);
     SUB_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
     SUB_COLOR_FIELDS.forEach(function (f) { syncColor(f, f.get(s)); });
     renderPreview();
@@ -6502,10 +6541,7 @@
       ddScope.setValue(wp(s).scope);
       WEB_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
       WEB_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
-      markThinkingNA('sw-wp-thinking', 'wp-thinking-na', mdl(s).webpage === 'plamo');
-      // Google 翻譯：思考開關同樣不適用（說明文字另一行）
-      if (mdl(s).webpage === 'google') $('sw-wp-thinking').disabled = true;
-      $('wp-thinking-na-google').hidden = mdl(s).webpage !== 'google';
+      markThinkingNA('sw-wp-thinking', 'wp-thinking-na', mdl(s).webpage);
     }
     if (ballOn) {
       ddSide.setValue(ball(s).side);
@@ -6561,7 +6597,7 @@
     if (!on) return;
     $('row-sel-thinking').hidden = !selThinkingAvailable(s);
     SEL_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
-    markThinkingNA('sw-sel-thinking', 'sel-thinking-na', mdl(s).selection === 'plamo');
+    markThinkingNA('sw-sel-thinking', 'sel-thinking-na', mdl(s).selection);
     renderSelTrigger(sel(s).trigger);
   }
 
@@ -6636,6 +6672,9 @@
     if (!on && state.page === 'write') route();
     if (!on) return;
     WRT_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
+    // 寫作選了 Google 翻譯：思考開關不適用、頁首說明只能用「翻譯」（「需要 Claude Code」的提示由 renderClaudeMarks() 藏起來）
+    markThinkingNA('sw-wrt-thinking', 'wrt-thinking-na', mdl(s).write);
+    $('wrt-google-note').hidden = mdl(s).write !== 'google';
     ddWrtShortcut.setValue(wrt(s).shortcut);
     ddWrtTarget.setValue(wrt(s).targetLang);
     ddWrtTone.setValue(wrt(s).tone);
@@ -8030,7 +8069,7 @@
     var c = state.comp && state.comp.env && state.comp.env.claude;
     return !!c && c.found === false;
   }
-  // 模型分頁裡只能選 Claude 的用途：沒有「PLaMo 3（本機）」也沒有「Google 翻譯」可選（寫作、圖片永遠是；其他看伺服器的 meta）
+  // 模型分頁裡只能選 Claude 的用途：沒有「PLaMo 3（本機）」也沒有「Google 翻譯」可選（圖片永遠是；其他看伺服器的 meta——新伺服器的寫作可以選 Google）
   function claudeOnlyTask(task, s, meta) {
     if (plamoSelectable(task, s, meta)) return false;
     return !(Array.isArray(meta && meta.googleTasks) && meta.googleTasks.indexOf(task) !== -1);
@@ -8043,9 +8082,9 @@
     var meta = state.meta || {};
     var missing = claudeMissing();
     $('env-claude-banner').hidden = !missing;
-    $('wrt-claude-gate').hidden = !missing;
+    $('wrt-claude-gate').hidden = !(missing && mdl(s).write !== 'google');
     $('img-claude-gate').hidden = !missing;
-    $('live-claude-gate').hidden = !(missing && lv(s).engine !== 'plamo');
+    $('live-claude-gate').hidden = !(missing && lv(s).engine !== 'plamo' && lv(s).engine !== 'google');
     ['webpage', 'selection', 'input', 'write', 'subtitles', 'image', 'live'].forEach(function (task) {
       $('m-claude-' + task).hidden = !(missing && claudeOnlyTask(task, s, meta));
     });

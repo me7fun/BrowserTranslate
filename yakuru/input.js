@@ -21,10 +21,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { runClaudeJson, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAGE } = require('./claude');
-const { TARGET_LANGS, PLAMO_MODEL } = require('./config');
+const { TARGET_LANGS, PLAMO_MODEL, GOOGLE_MODEL } = require('./config');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, safeJson } = require('./subtitles');
 const { PLAMO_PUBLIC, publicCode, plamoGlossaryOf } = require('./plamo-translate');
+const { GOOGLE_PUBLIC, translatePlain } = require('./google-text');
 
 const TASK = 'input';
 const PROMPT_VERSION = 'input-v1';
@@ -115,6 +116,7 @@ const PUBLIC_ERRORS = Object.freeze({
   SCHEMA_MISMATCH: [502, '模型回覆的格式不符合要求'],
   INTERNAL_ERROR: [500, '輸入框翻譯發生內部錯誤'],
   ...PLAMO_PUBLIC,
+  ...GOOGLE_PUBLIC,   // 選了 Google 翻譯（plans/yakuru-google-all-tasks.md）
 });
 const PUBLIC_MARK = Symbol('yakuru.input.publicError');
 
@@ -162,6 +164,8 @@ function translateInput(body, deps) {
   const head = `task=${TASK} model=${model} chars=${req.text.length}`;
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列（plans/imt-lite-plamo-all.md）
   if (model === PLAMO_MODEL) return translateInputPlamo(req, deps, { timeoutMs, head, log, glossary: plamoGlossaryOf(settings) });
+  // Google 翻譯：同樣不經 Claude 隔離自檢與佇列（plans/yakuru-google-all-tasks.md 3.2）
+  if (model === GOOGLE_MODEL) return translateInputGoogle(req, deps, { timeoutMs, head, log });
 
   let cancelled = false;
   let finished = false;
@@ -280,6 +284,41 @@ function translateInputPlamo(req, deps, { timeoutMs, head, log, glossary }) {
     if (cancelled || finished) return false;
     cancelled = true;
     if (session) session.cancel();
+    return true;
+  };
+  return { promise, cancel };
+}
+
+// 輸入框翻譯走 Google 翻譯（models.input＝'google'，plans/yakuru-google-all-tasks.md 3.2）：骨架同 translateInputPlamo。
+// 一樣不落地（沒有快取、紀錄）。sameLang：Google 不會回報，譯文 trim 後與原文相同才算 true（同 PLaMo）。
+// 譯文空白或解不回來 → GOOGLE_BAD_RESPONSE。失敗不改用別的引擎。取消＝中止在途或排隊中的 Google 請求
+function translateInputGoogle(req, deps, { timeoutMs, head, log }) {
+  const ctl = new AbortController();
+  let cancelled = false;
+  let finished = false;
+  const promise = (async () => {
+    const t0 = Date.now();
+    try {
+      const stats = { pa: 0, free: 0, fallbacks: 0 };
+      const [translation] = await translatePlain(deps.google, [req.text], { targetLang: req.targetLang, signal: ctl.signal, timeoutMs, urgent: true, stats });
+      if (translation === null) throw Object.assign(new Error('empty'), { code: 'GOOGLE_BAD_RESPONSE' });
+      const sameLang = translation.trim() === req.text;
+      finished = true;
+      const durationMs = Date.now() - t0;
+      log.info(`[yakuru] ${ts()} 輸入框翻譯 ${head} durationMs=${durationMs} result=ok retried=false sameLang=${sameLang} googleReqs=${stats.pa + stats.free}`);
+      return { result: { translation: sameLang ? req.text : translation, sameLang }, retried: false, durationMs };
+    } catch (err) {
+      finished = true;
+      const pub = publicError(cancelled ? { code: 'CANCELLED' } : err, log);
+      const note = pub.code === 'CANCELLED' ? '（用戶端已中斷連線）' : '';
+      log.info(`[yakuru] ${ts()} 輸入框翻譯 ${head} durationMs=${Date.now() - t0} result=${pub.code} retried=false${note}`);
+      throw pub;
+    }
+  })();
+  const cancel = () => {
+    if (cancelled || finished) return false;
+    cancelled = true;
+    ctl.abort();
     return true;
   };
   return { promise, cancel };

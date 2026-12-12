@@ -5,6 +5,8 @@
 //   「沒登入」（not-logged-in）時才換：網頁翻譯 → Google；反白、輸入框、影片字幕、直播字幕 → 本機模型可用就 PLaMo；
 //   其他（寫作輔助、圖片翻譯、人名對照表）沒有替代引擎，回原值（呼叫端再依狀態回 CLAUDE_NOT_FOUND／CLAUDE_NOT_LOGGED_IN）。
 //   額度用完、網路斷線、自檢不過（unusable）都不換。不改設定檔。
+//   使用者自己選的 Google（models.<用途>＝'google'、live.engine＝'google'，plans/yakuru-google-all-tasks.md）不算 Claude、也不算備援：
+//   原樣回 'google'，不會因為 Claude 不能用而被換走；反過來，設定是 Claude 的反白、輸入框、字幕、直播、寫作也不會被自動換成 Google。
 // - createClaudeState({ probe, ... })：狀態機。「最後確認的狀態」與「探測中」分開存：
 //   state：null（還沒確認過）｜'ok'｜'missing'｜'not-logged-in'｜'unusable'；since：狀態最後一次改變的時間；probing：探測中。
 //   探測（probe() → 上面四種之一）：逾時 probeTimeoutMs（30 秒）算 unusable；同時到來的自動／手動探測合併成一次；
@@ -17,13 +19,14 @@ const { ALLOWED_MODELS, PLAMO_MODEL, GOOGLE_MODEL } = require('./config');
 
 const STATES = Object.freeze(['ok', 'missing', 'not-logged-in', 'unusable']);
 const UNAVAILABLE = new Set(['missing', 'not-logged-in']);
-// 有本機模型時可以改用 PLaMo 的功能（網頁另外改 Google；寫作、圖片、人名對照表沒有替代引擎）
+// 有本機模型時可以改用 PLaMo 的功能（網頁另外改 Google；寫作、圖片、人名對照表沒有替代引擎）。
+// 使用者自己選的 Google 不算備援，也不會因 Claude 不可用而換走（isClaude 為 false → effectiveEngine 原樣回）
 const PLAMO_FALLBACK_TASKS = Object.freeze(['selection', 'input', 'subtitles', 'live']);
 const FALLBACK_TASKS = Object.freeze(['webpage', ...PLAMO_FALLBACK_TASKS]);
 const RETRY_AFTER_MS = 60000;
 const PROBE_TIMEOUT_MS = 30000;
 
-// 直播字幕的設定值是 live.engine（'claude'｜'plamo'）；其他功能是 models.<用途>（Claude 模型名、'plamo'、'google'）
+// 直播字幕的設定值是 live.engine（'claude'｜'plamo'｜'google'）；其他功能是 models.<用途>（Claude 模型名、'plamo'、'google'）
 const isClaude = (v) => v === 'claude' || ALLOWED_MODELS.includes(v);
 
 function effectiveEngine(task, configured, state, plamoReady) {

@@ -318,7 +318,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.equal(r.json.settings.general.uiLangFollow, true);
     assert.deepEqual(r.json.meta, {
       listeningPort: s.port, restartRequired: true, // 測試監聽隨機 port，與設定的 8787 不同
-      allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage'], targetLangs: ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'],
+      allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage', 'selection', 'input', 'subtitles', 'write', 'live'], targetLangs: ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'],
       uiLangs: ['zh-TW', 'en', 'ja'], uiLangFollow: true, appVersion: TEST_APP_VERSION, userscriptVersion: TEST_SCRIPT_VERSION, vram: require('../vram').publicTable(),
       webpageModels: ['opus', 'sonnet', 'haiku', 'google'], // 測試機沒有 PLaMo 檔 → 不列 plamo
       inlineMinUnits: 1, // 行內重排最少收幾個單位（腳本看到 1 才把單一連結段落送成 units）

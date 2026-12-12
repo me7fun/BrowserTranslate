@@ -4,6 +4,8 @@
 //   退路＝非官方免費端點 translate_a/t?client=gtx（每段一個 q=，不帶 cookie、不帶金鑰）。
 // - 一批切成塊：每塊最多 MAX_CHUNK_ITEMS 段、合計最多 MAX_CHUNK_CHARS 字（一段超過就自己一塊），塊與塊依序送。
 // - 整個伺服器同時最多 maxConcurrent 個請求在途（其餘排隊；取消時從佇列拿掉）。拿到名額之後才決定這一塊走哪條路。
+//   opts.urgent:true（直播、反白、輸入框、寫作的「翻譯」，plans/yakuru-google-all-tasks.md）排隊時插到一般請求（網頁、影片字幕）前面，
+//   urgent 之間照先來先送；已經在途的不會被打斷。
 // - format 'html'（plans/imt-lite-google-html.md）：先送主端點；失敗就用同一個期限剩下的時間把同一塊退回免費端點（多帶 format=html）一次。
 //   兩邊都回 Google 原樣的 HTML（不解碼，由呼叫端 google-html.js 的 fromHtml 拆標籤後解碼一次）。
 //   format 'text'：主端點不收純文字 → 直接走免費端點（呼叫端只在段落裡本來就有 ⟦ ⟧ 字元時用）。
@@ -148,17 +150,20 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
   let paOkSeq = 0;         // 已成功回來的主端點請求中最大的送出序號
   let paFailStreak = 0;    // 「連續兩次才進冷卻」那類失敗的連續次數（主端點任何一次成功、或進冷卻時歸零）
 
-  function acquire(signal) {
+  function acquire(signal, urgent = false) {
     if (active < maxConcurrent) { active += 1; return Promise.resolve(); }
     return new Promise((resolve, reject) => {
-      const w = { resolve, reject, signal, onAbort: null };
+      const w = { resolve, reject, signal, onAbort: null, urgent };
       w.onAbort = () => {
         const i = waiters.indexOf(w);
         if (i !== -1) waiters.splice(i, 1);
         reject(abortError(signal));
       };
       if (signal) signal.addEventListener('abort', w.onAbort, { once: true });
-      waiters.push(w);
+      // urgent：排在最後一個 urgent 後面（一般請求之前）
+      const at = urgent ? waiters.findIndex((x) => !x.urgent) : -1;
+      if (at === -1) waiters.push(w);
+      else waiters.splice(at, 0, w);
     });
   }
   function release() {
@@ -267,7 +272,7 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
     return out;
   }
 
-  // texts：字串陣列 → 同順序的譯文陣列。opts：{ targetLang, signal, timeoutMs, format?: 'text'|'html', sourceLang?（預設 'auto'）, stats? }
+  // texts：字串陣列 → 同順序的譯文陣列。opts：{ targetLang, signal, timeoutMs, format?: 'text'|'html', sourceLang?（預設 'auto'）, stats?, urgent? }
   // stats（選填，呼叫端可以跨多次呼叫共用一個）：pa＝送過主端點的塊數、free＝送過免費端點的塊數（退回與直接走都算，重試不重複算）、
   // fallbacks＝從主端點退回免費端點的塊數
   // 失敗時丟出的錯誤帶 partial：已翻好的塊的譯文（同順序，沒翻到的位置是 undefined），讓呼叫端照樣寫快取
@@ -289,7 +294,7 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
     return e;
   }
 
-  async function runBatch(texts, { targetLang, signal, timeoutMs, format = 'text', sourceLang = 'auto', stats }, out) {
+  async function runBatch(texts, { targetLang, signal, timeoutMs, format = 'text', sourceLang = 'auto', stats, urgent = false }, out) {
     if (!Array.isArray(texts) || !texts.every((t) => typeof t === 'string')) throw new TypeError('texts 必須是字串陣列');
     if (typeof targetLang !== 'string' || !/^[A-Za-z-]{2,10}$/.test(targetLang)) throw new TypeError('targetLang 格式不正確');
     if (format !== 'text' && format !== 'html') throw new TypeError('format 必須是 text 或 html');
@@ -299,14 +304,14 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
     for (const idx of chunkTexts(texts)) {
       if (shutdownSignal && shutdownSignal.aborted) throw new GoogleError('SHUTTING_DOWN', '伺服器正在關閉');
       if (signal && signal.aborted) throw abortError(signal);
-      const got = await runChunk(idx.map((i) => texts[i]), { targetLang, signal, format, sourceLang, deadline, stats });
+      const got = await runChunk(idx.map((i) => texts[i]), { targetLang, signal, format, sourceLang, deadline, stats, urgent: urgent === true });
       got.forEach((v, k) => { out[idx[k]] = v; });
     }
     return out;
   }
 
   // 一塊：html 先試主端點（最多一次），不行就在同一個名額裡退回免費端點；免費端點遇到 GOOGLE_UNAVAILABLE 重試 1 次
-  async function runChunk(part, { targetLang, signal, format, sourceLang, deadline, stats }) {
+  async function runChunk(part, { targetLang, signal, format, sourceLang, deadline, stats, urgent }) {
     const chars = part.reduce((n, t) => n + t.length, 0);
     let paTried = format !== 'html';
     let freeAttempt = 0;
@@ -321,7 +326,7 @@ function createGoogleTranslator({ fetch: fetchFn = globalThis.fetch, maxConcurre
       if (shutdownSignal) sigs.push(shutdownSignal);
       const combined = AbortSignal.any(sigs);
       try {
-        await acquire(combined);
+        await acquire(combined, urgent);
       } catch (e) {
         throw abortCause(e, { timer, signal });   // 排隊等名額時逾時、關機、取消：分類和送出中一樣
       }

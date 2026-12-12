@@ -696,7 +696,7 @@ test('settingsCacheFrom：結果絕對沒有通行碼或像通行碼的欄位（
     schema: 1,
     general: { targetLang: 'en', uiLang: 'ja', displayMode: 'translation', disabledSites: ['a.com'] },
     concurrency: 2,
-    models: { webpage: 'haiku' },   // 只留網頁模型（懸浮球面板的下拉要顯示目前的值）
+    models: { webpage: 'haiku', write: '' },   // 只留網頁模型（懸浮球面板的下拉要顯示目前的值）與寫作模型（寫作面板選 Google 時停用潤飾）；沒設定寫作模型是空字串
     webpage: { ...DEFAULT_WEB_VIEW.webpage, scope: 'all' },
     floatingBall: { ...DEFAULT_WEB_VIEW.floatingBall, side: 'left', hiddenSites: ['b.com'] },
     selection: { enabled: false, trigger: 'hover', blockedSites: ['c.com'], translateSameLang: true },

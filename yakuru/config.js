@@ -13,9 +13,11 @@ const ALLOWED_MODELS = Object.freeze(['opus', 'sonnet', 'haiku']);   // 順序�
 // 寫作輔助（要改寫潤飾）、圖片翻譯（要讀圖）不提供；直播字幕另用 live.engine 選引擎（models.live 仍是 Claude 模型）
 const PLAMO_MODEL = 'plamo';
 const PLAMO_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles']);
-// Google 翻譯引擎（網頁翻譯元件的端點＋非官方免費端點當退路，plans/imt-lite-google.md、plans/imt-lite-google-pa.md）：只有網頁翻譯可以選
+// Google 翻譯引擎（網頁翻譯元件的端點＋非官方免費端點當退路，plans/imt-lite-google.md、plans/imt-lite-google-pa.md）：這幾個用途的
+// models.<用途> 可以設成 'google'（plans/yakuru-google-all-tasks.md）。寫作輔助只有「翻譯」能用（潤飾、照要點寫要 Claude，write.js 擋）；
+// 圖片翻譯（要讀圖）不提供；直播字幕另用 live.engine 選（models.live 仍是 Claude 模型）
 const GOOGLE_MODEL = 'google';
-const GOOGLE_TASKS = Object.freeze(['webpage']);
+const GOOGLE_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles', 'write']);
 const TARGET_LANGS = Object.freeze(['zh-TW', 'zh-CN', 'en', 'ja', 'ko']);
 const THEMES = Object.freeze(['auto', 'light', 'dark']);
 const DISPLAY_MODES = Object.freeze(['dual', 'translation']);
@@ -42,8 +44,9 @@ function uiLangForTarget(targetLang) {
 const LIVE_SHORTCUTS = Object.freeze(['Alt+L', 'Alt+Shift+L', 'off']);
 const WHISPER_MODELS = Object.freeze(['large-v3-turbo', 'large-v3', 'medium', 'small']);
 const MAX_PYTHON_PATH = 512;
-// 直播字幕的翻譯引擎：claude（常駐隔離 claude）｜plamo（快速模式：本機 PLaMo 3 Translate 2B，llama-server）
-const LIVE_ENGINES = Object.freeze(['claude', 'plamo']);
+// 直播字幕的翻譯引擎：claude（常駐隔離 claude）｜plamo（快速模式：本機 PLaMo 3 Translate 2B，llama-server）｜
+// google（Google 翻譯，plans/yakuru-google-all-tasks.md）
+const LIVE_ENGINES = Object.freeze(['claude', 'plamo', 'google']);
 // 直播字幕的「語音辨識」引擎（和上面的翻譯引擎 live.engine 無關）：whisper＝內建的 faster-whisper；
 // haas＝speech.cpp 的 Haas-ja（只有日文）：裝了 haas-ja 元件就由伺服器自己開關（haas-host.js），否則用使用者自己開的
 const LIVE_ASR_ENGINES = Object.freeze(['whisper', 'haas']);

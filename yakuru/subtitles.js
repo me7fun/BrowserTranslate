@@ -381,6 +381,8 @@ function translateSubtitles(body, deps, opts = {}) {
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md）。
   // 延遲載入 plamo-translate.js：它間接引用本模組（避免循環引用時拿到未完成的 exports）
   if (model === 'plamo' && req.cues.length) return translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent: opts.urgent === true });
+  // Google 翻譯（plans/yakuru-google-all-tasks.md 3.4）：同樣不經 Claude 隔離自檢與佇列；前文、人名對照表、思考都不用
+  if (model === 'google' && req.cues.length) return translateSubtitlesGoogle(req, deps, { timeoutMs, log });
   // 只有明確設成 false 才關（舊設定沒有這個鍵 → 照舊不干預）
   const thinking = !(settings.subtitles && settings.subtitles.thinking === false);
   const promptVersion = PROMPT_VERSION;
@@ -618,6 +620,91 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
     return true;
   };
   return { promise, cancel, promote };
+}
+
+// 影片字幕走 Google 翻譯（models.subtitles＝'google'）：骨架同 translateSubtitlesPlamo。
+// - 快取鍵：model 'google'、只有 cues（含 id）與 targetLang——title、context、glossary、thinking 都不送 Google，不進鍵。
+// - 空白句原樣；其餘整段一次送（google-text.js 依序切塊），不帶 urgent（等名額時讓直播、反白先），promote() 回 false。
+// - 某句譯文空白或解不回來 → 那句顯示原文、整段不寫快取（同 PLaMo）。
+// - 整批錯誤 → 帶 status 的錯誤（googleHttpError）；不改用別的引擎。取消＝中止在途或排隊中的 Google 請求。紀錄記 model 'google'。
+function translateSubtitlesGoogle(req, deps, { timeoutMs, log }) {
+  // 延遲載入：google-text.js 不引用本模組，但和 PLaMo 一樣保持「本模組被 require 時不拉其他翻譯層」
+  const { translatePlain } = require('./google-text');
+  const { cache, history } = deps;
+  const model = 'google';
+  const count = req.cues.length;
+  const key = makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input: { cues: req.cues, targetLang: req.targetLang } });
+  const validate = makeOutputValidator(req.cues);
+  const ctl = new AbortController();
+  let cancelled = false;
+  let finished = false;
+  const promise = (async () => {
+    const t0 = Date.now();
+    try {
+      let hit = null;
+      try { hit = await cache.get(key); } catch (e) { log.warn(`[yakuru] ${ts()} 警告：讀取快取失敗，當作沒有快取：${e && e.code}`); }
+      if (hit) { try { validate(hit.data); } catch { hit = null; } }
+      if (cancelled) throw Object.assign(new Error('cancelled'), { code: 'CANCELLED' });
+      if (hit) {
+        finished = true;
+        const durationMs = Date.now() - t0;
+        log.info(`[yakuru] ${ts()} 翻譯命中快取 task=${TASK} model=${model} cues=${count} cached=true`);
+        history.add({ task: TASK, model, count, durationMs, cached: true, retried: false, ok: true });
+        return { cues: req.cues.map((c, i) => ({ id: c.id, text: hit.data.cues[i].text })), cached: true, retried: false, durationMs };
+      }
+      const stats = { pa: 0, free: 0, fallbacks: 0 };
+      const got = await translatePlain(deps.google, req.cues.map((c) => c.text), { targetLang: req.targetLang, signal: ctl.signal, timeoutMs, stats });
+      let fallback = 0;
+      const out = req.cues.map((c, i) => {
+        if (c.text.trim() === '') return c.text;
+        if (got[i] === null) { fallback += 1; return c.text; }
+        return got[i];
+      });
+      const data = { cues: req.cues.map((c, i) => ({ id: String(c.id), text: out[i] })) };
+      if (fallback === 0) {
+        try {
+          await cache.set(key, { task: TASK, model, promptVersion: PROMPT_VERSION, data });
+        } catch (e) {
+          log.warn(`[yakuru] ${ts()} 警告：寫入快取失敗：${e && e.code}`);
+        }
+      }
+      finished = true;
+      const durationMs = Date.now() - t0;
+      log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} model=${model} cues=${count} durationMs=${durationMs} result=ok retried=false fallback=${fallback} googleReqs=${stats.pa + stats.free}`);
+      history.add({ task: TASK, model, count, durationMs, cached: false, retried: false, ok: true });
+      return { cues: req.cues.map((c, i) => ({ id: c.id, text: out[i] })), cached: false, retried: false, durationMs };
+    } catch (err) {
+      finished = true;
+      const e = googleHttpError(cancelled ? { code: 'CANCELLED' } : err);
+      if (e.code === 'CANCELLED') {
+        log.info(`[yakuru] ${ts()} 翻譯取消 task=${TASK} model=${model} cues=${count}（用戶端已中斷連線）`);
+      } else {
+        log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} model=${model} cues=${count} durationMs=${Date.now() - t0} result=${e.code}`);
+        history.add({ task: TASK, model, count, durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(e) });
+      }
+      throw e;
+    }
+  })();
+  const cancel = () => {
+    if (cancelled || finished) return false;
+    cancelled = true;
+    ctl.abort();
+    return true;
+  };
+  return { promise, cancel, promote: () => false };
+}
+
+// Google 路線的錯誤 → 帶 status 的新 Error（固定訊息）：GOOGLE_* 用 GOOGLE_PUBLIC；TIMEOUT／QUEUE_FULL／SHUTTING_DOWN 用
+// plamo-translate.js 的 httpError（同一張表）；CANCELLED 不帶 status；其他 → 500 INTERNAL_ERROR
+function googleHttpError(err) {
+  const { GOOGLE_PUBLIC } = require('./google-text');
+  const code = err && typeof err.code === 'string' ? err.code : '';
+  if (Object.prototype.hasOwnProperty.call(GOOGLE_PUBLIC, code)) {
+    const [status, message] = GOOGLE_PUBLIC[code];
+    return Object.assign(new Error(message), { code, status, retried: false });
+  }
+  const { httpError } = require('./plamo-translate');
+  return httpError(err);
 }
 
 module.exports = {

@@ -296,6 +296,46 @@ test('直播字幕：會話開始時判斷——沒登入、本機不可用 → 
   await s.post('/translate/live/stop', { sessionId: c.json.sessionId });
 });
 
+test('規則 5（plans/yakuru-google-all-tasks.md）：網頁選 Google、反白／輸入框／字幕／直播選 Claude 而 Claude 沒登入、沒有本機模型 → 反白等照舊回 CLAUDE_NOT_LOGGED_IN，不送 Google', async (t) => {
+  const s = await startServer(t, { auth: 'not-logged-in', settings: { models: { webpage: 'google' } } });
+  const before = s.google.calls.length;
+  for (const [p, body] of [
+    ['/translate/selection', { text: 'こんにちは' }],
+    ['/translate/input', { text: 'こんにちは' }],
+    ['/translate/subtitles', { cues: [{ id: '1', text: 'あ' }], targetLang: 'zh-TW' }],
+  ]) {
+    const r = await s.post(p, body);
+    assert.deepEqual([r.status, r.json.error.code], [503, 'CLAUDE_NOT_LOGGED_IN'], p);
+  }
+  const a = await s.post('/translate/live/start', { targetLang: 'zh-TW' });
+  assert.equal(a.json.fallback, undefined);
+  let p = null;
+  await until(async () => { p = (await s.post('/translate/live/poll', { sessionId: a.json.sessionId, after: 0, waitMs: 0 })).json; return p.state === 'error'; }, 'live error');
+  assert.equal(p.errorCode, 'CLAUDE_NOT_LOGGED_IN');
+  assert.equal(s.google.calls.length, before, '沒有送 Google');
+  assert.deepEqual((await s.status()).claude.fallback, { webpage: null, selection: null, input: null, subtitles: null, live: null }, '使用者自己選的 Google 不算備援');
+});
+
+test('使用者自己選 Google（Claude 沒登入也一樣）：反白、輸入框、字幕、寫作「翻譯」照常翻、不帶 fallback；直播會話用 Google、不跑 Claude 自檢', async (t) => {
+  const s = await startServer(t, { auth: 'not-logged-in', settings: { models: { selection: 'google', input: 'google', subtitles: 'google', write: 'google' }, live: { engine: 'google' } } });
+  const sel = await s.post('/translate/selection', { text: 'Hello' });
+  assert.deepEqual([sel.status, sel.json], [200, { kind: 'text', translation: 'G:Hello', dictionary: false }]);
+  const inp = await s.post('/translate/input', { text: 'Hello', targetLang: 'ja' });
+  assert.deepEqual(inp.json, { translation: 'G:Hello', sameLang: false });
+  const sub = await s.post('/translate/subtitles', { cues: [{ id: '1', text: 'Hi' }], targetLang: 'zh-TW' });
+  assert.deepEqual(sub.json, { cues: [{ id: '1', text: 'G:Hi' }] });
+  const wr = await s.post('/write', { text: 'Hello', action: 'translate' });
+  assert.deepEqual(wr.json, { text: 'G:Hello' });
+  const live = await s.post('/translate/live/start', { targetLang: 'zh-TW' });
+  assert.equal(live.status, 200, live.text);
+  assert.equal(live.json.fallback, undefined);
+  assert.notEqual(live.json.state, 'isolation-check');
+  assert.ok(!['CLAUDE_NOT_LOGGED_IN', 'ISOLATION_CHECK_FAILED'].includes(live.json.errorCode));
+  assert.ok(s.logs.some((l) => /event=session-start engine=google/.test(l)));
+  await s.post('/translate/live/stop', { sessionId: live.json.sessionId });
+  assert.equal(s.claudeRuns().length, 0);
+});
+
 test('沒裝（找不到執行檔）：一開始就是 missing；網頁改 Google、字幕回 CLAUDE_NOT_FOUND（舊腳本 ISOLATION_CHECK_FAILED）；裝好後重新檢查就恢復（不用重開伺服器）', async (t) => {
   let installed = false;
   const resolveCommand = () => {

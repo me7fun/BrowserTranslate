@@ -1459,3 +1459,68 @@ test('G6 面板開著、焦點在網頁 <input> 按 Alt+W：攔下（不打出 w
   assert.equal(el._value, '原本的字', '欄位的值不變');
   cleanRun(env);
 });
+
+// ---- 寫作輔助選了 Google 翻譯（plans/yakuru-google-all-tasks.md 步驟 4、D4）----
+const withModel = (settings, write) => ({ ...settings, settings: { ...settings.settings, models: { webpage: 'sonnet', write } } });
+const googleCache = (extra = {}) => paired({ settingsCache: JSON.stringify(us.settingsCacheFrom(withModel(SETTINGS(), 'google').settings)), ...extra });
+
+test('Google（D4）：快照說 models.write＝google → 潤飾、照要點寫停用，動作固定「翻譯」（按鈕改名）、語氣變灰、狀態列說明；參考內容照樣可貼但不送；假點擊、點停用的按鈕都換不了動作', async () => {
+  const env = makeEnv({ gmStore: googleCache() });
+  env.selText = 'Reference from the page';
+  await openOn(env, null, undefined, withModel(SETTINGS(), 'google'));
+  assert.equal(ref(env)._value, 'Reference from the page', '參考內容照樣帶進來');
+  assert.ok(actBtn(env, 'wrtActPolish').disabled, '潤飾停用');
+  assert.ok(actBtn(env, 'wrtActCompose').disabled, '照要點寫停用');
+  const tr = actBtn(env, 'wrtActTranslateGoogle');
+  assert.ok(tr, '翻譯按鈕改名');
+  assert.ok(!tr.disabled);
+  assert.equal(tr.getAttribute('aria-pressed'), 'true', '有參考內容也固定翻譯');
+  const [, tone] = selects(env);
+  assert.equal(tone.disabled, true, '語氣變灰');
+  assert.equal(statusText(env), T('wrtGoogleOnlyTranslate'));
+  click(env, actBtn(env, 'wrtActPolish'));
+  assert.equal(tr.getAttribute('aria-pressed'), 'true', '點停用的按鈕不換動作');
+  typeIn(env, draft(env), 'Hello there');
+  const post = generate(env);
+  assert.deepEqual(post.body, { action: 'translate', text: 'Hello there', targetLang: 'auto', tone: 'neutral' }, '參考內容不送');
+  reply(post, 200, { text: '你好' });
+  assert.equal(res(env)._value, '你好');
+  cleanRun(env);
+});
+
+test('Google：快照還是 Claude、最新設定說 google → 回來後改成只能翻譯；最新設定換回 Claude → 按鈕恢復、文字換回「翻譯並潤飾」', async () => {
+  const env = makeEnv({ gmStore: known() });
+  const el = byId(env, 'in');
+  focusType(env, el, '草稿');
+  altW(env, el);
+  await settle(env);
+  assert.ok(!actBtn(env, 'wrtActPolish').disabled, '快照不是 google：先照 Claude');
+  assert.equal(actBtn(env, 'wrtActPolish').getAttribute('aria-pressed'), 'true');
+  reply(lastLive(env, '/api/settings'), 200, withModel(SETTINGS(), 'google'));
+  assert.ok(actBtn(env, 'wrtActPolish').disabled);
+  assert.equal(actBtn(env, 'wrtActTranslateGoogle').getAttribute('aria-pressed'), 'true');
+  assert.equal(statusText(env), T('wrtGoogleOnlyTranslate'));
+  assert.equal(lastLive(env, WRITE_PATH), undefined);
+  assert.equal(generate(env).body.action, 'translate');
+  // 快照已更新成 google；換回 Claude 的設定
+  const env2 = makeEnv({ gmStore: googleCache() });
+  await openOn(env2, 'in', 'x', withModel(SETTINGS(), 'sonnet'));
+  assert.ok(!actBtn(env2, 'wrtActPolish').disabled);
+  assert.ok(actBtn(env2, 'wrtActTranslate'), '文字換回翻譯並潤飾');
+  assert.equal(selects(env2)[1].disabled, false);
+  assert.equal(statusText(env2), T('wrtHint'));
+  cleanRun(env);
+  cleanRun(env2);
+});
+
+test('Google：伺服器回 WRITE_ACTION_NEEDS_CLAUDE（面板還沒拿到設定就送了潤飾）→ 狀態列說明只能用翻譯；GOOGLE_RATE_LIMITED → 限流提示', async () => {
+  const env = makeEnv({ gmStore: known() });
+  await openOn(env, 'in', 'draft text');
+  const post = generate(env);
+  reply(post, 400, { error: { code: 'WRITE_ACTION_NEEDS_CLAUDE', message: 'x' } });
+  assert.equal(statusText(env), T('wrtGoogleOnlyTranslate'));
+  const post2 = generate(env);
+  reply(post2, 503, { error: { code: 'GOOGLE_RATE_LIMITED', message: 'x' } });
+  assert.equal(statusText(env), T('googleRateLimited'));
+  cleanRun(env);
+});
