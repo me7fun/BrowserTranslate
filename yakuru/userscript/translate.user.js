@@ -145,7 +145,7 @@ function getHeader(rawHeaders, name) {
 
 // 送往本機伺服器的請求要真的並行（plans/imt-lite-speed.md 項目 A）：Tampermonkey 5.3.2 起，GM_xmlhttpRequest 帶
 // redirect:'manual' 才不會把同時送出的請求排成一筆一筆；但網址完全相同的請求仍會排隊（Edge＋Tampermonkey 5.5.1 實測），
-// 所以每筆再加一個不重複的 _r 查詢參數（含亂數：別的分頁同時送也不會撞到同一個網址）。伺服器只看路徑、不讀查詢字串。
+// 所以每筆再加一個不重複的 _r 查詢參數（含亂數：別的分頁同時送也不會撞到同一個網址）。伺服器路由只看路徑；_r 不影響結果（/api/settings 另外讀 claude=fresh，見 handleGetSettings）。
 // 本機伺服器不會轉址：萬一收到 3xx，照一般非 2xx 回應處理（不跟隨）。
 // 直接改呼叫端交來的那個選項物件（不複製）：呼叫端刻意用沒有原型的物件，複製成一般物件會失去這層保護。
 // 這裡也是腳本送往伺服器的所有請求的共用出口（各功能的 sendXhr 都是 makeParallelXhr(GM_xmlhttpRequest)；外殼查新版不經這裡），
