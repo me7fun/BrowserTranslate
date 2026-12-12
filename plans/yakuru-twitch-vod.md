@@ -10,6 +10,7 @@
 - **頻道正在直播時，錄影頁上也找得到 `LIVE_BADGE_SEL`**（整頁找）→ 一定要用網址決定模式，不能用直播標記。
 - **單頁換頁**（錄影→另一部錄影）：沿用同一個 `<video>` 元素；網址先變，之後依序 `pause`→`emptied`→`loadstart`→`loadedmetadata`→`seeking`→`playing`。
 - **精華片段**（`www.twitch.tv/<頻道>/clip/<slug>`）：同一個播放器選擇器、唯一一個 `<video>`；`duration` 約 30 秒、`loop` false；`currentSrc` 是 CloudFront 上的 MP4（跨來源）。**直接 `captureStream()` 丟 `SecurityError`（cross-origin data）**。用 `fetch(src, {mode:'cors'})` 測，伺服器有給 CORS（`type:'cors'`、200）。把 `video.crossOrigin='anonymous'` 後重新指定同一個 `src`、回到原時間再播放 → `captureStream()` 有音軌、播放正常（截圖看過）。
+- **實測更正（2026-12-12，實作後在使用者的 Edge）**：上一條的 `crossOrigin='anonymous'` 重載不成立——片段 CDN（`…cloudfront.net/nauth/…?token=…&sig=…`）對媒體元素的匿名請求一律失敗（video error code 4；換片段、首次載入、加快取破壞參數、離屏 video 都一樣），失敗後 Twitch 自己把 `src` 清空並顯示「無法觀看（#4000）」，播放器救不回來。可行的是 `fetch(currentSrc, {mode:'cors'})`（不加 Range，加了會觸發預檢而失敗）→ 200、12 MB 不到 1 秒 → `src = URL.createObjectURL(blob)` → 還原時間後 `play()`，`captureStream()` 有音軌、畫面正常（截圖看過）；換來源時 Twitch 只看到 abort／emptied／loadstart，不會重設播放器。
 - **`clips.twitch.tv/<slug>` 會轉址到 `www.twitch.tv/<頻道>/clip/<slug>`** → 不另外處理 `clips.twitch.tv` 網域（路由函式可以認它，但實際到不了那裡）。
 - slug 實例長度 57 字元（含 `-`、`_`），大小寫混合。
 - 廣告：這次沒遇到（帳號狀態未知），**未驗證**。
@@ -55,6 +56,7 @@
 - 每個 video 元素最多試一次（`WeakSet` 記住）；重試仍失敗或載入出錯（`video.error`、逾時 10 秒）→ 走既有的 `off('no-audio','liveNoAudio')`，不再重試。
 - 只在使用者按下開啟語音字幕時才做（閒置不碰播放器）；直播頁與 MSE（`blob:`）不走這條。
 - 已知副作用：重新載入會有不到 1 秒的停頓；這是使用者主動開字幕時才發生。
+- **實測更正（取代上面「切成匿名跨來源」的做法，原因見「已實測前提」的更正）**：改成先 `fetch(currentSrc, {mode:'cors', credentials:'omit'})` 下載整個片段（20 秒逾時、200 MB 上限；下載中播放器完全不碰；下載失敗只提示 `liveNoAudio`），下載完 `src` 換成 `blob:`、`loadedmetadata` 後還原時間倍速、原本在播就續播，再擷取；載入出錯或 10 秒逾時 → `src` 設回原網址並還原（下面「失敗要把播放器還原」改成這個，不再有 `crossOrigin` 要拿掉）。下載中關字幕 → 中止下載、不碰播放器；換了來源後關掉的還原、關掉又開的接手、身分檢查照下兩條。blob 在播放器換成別的來源時收回，成功後保留。（Codex 審 diff）下載遇到網路錯或逾時不算試過，使用者下一次手動開啟會重新下載（不自己重試）；非 2xx、超過上限、建不出 blob 與換成 blob 後仍失敗照舊只試一次。網站把持有 blob 的 `<video>` 整個移除而沒換來源時，在下一次開始切換、會話關掉（含播放器重綁）時檢查持有者 `isConnected`，不在頁面上就收回（不用計時器輪詢）。
 - **身分檢查（Codex 審計畫第 1 條）**：切換開始時記下 `{ run: x, id: x.id, video, src: 原 currentSrc }`。`loadedmetadata`、逾時、`error` 的每個回呼一開始都檢查：`run === x`（會話還是同一個）、`site.id(true) === x.id`（網址還是同一個片段）、`video.currentSrc` 仍是剛設的那個 src；任何一項不符 → 只清掉自己的監聽與計時器，**不還原時間、不 play()、不重試擷取、也不呼叫 off()**（不能把新的會話關掉）。使用者在等待中關掉字幕 → `off()` 先清掉這些監聽與計時器。
 - **失敗要把播放器還原（Codex 審計畫第 2 條）**：切換失敗（`error`、10 秒逾時、重試擷取仍丟錯）而且身分檢查仍成立 → 先把 `crossOrigin` 移除（`removeAttribute('crossorigin')`），`src` 設回原 currentSrc、還原時間、倍速，原本在播就 `play()`；確認還原後再 `off('no-audio','liveNoAudio')`。身分檢查不成立就不碰播放器（那時已是別的片段）。成功時保留 `crossOrigin='anonymous'`（關字幕後也不改回：同一個 src 在匿名模式下照常播放，再改回反而又要重載）。
 

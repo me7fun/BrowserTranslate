@@ -6286,11 +6286,11 @@ test('小修：直播字幕分頁開頭也寫到 YouTube 一般影片（三語�
   }
 });
 
-test('Twitch 錄影與精華片段（plans/yakuru-twitch-vod.md 包 6）：直播字幕分頁的開頭、快捷鍵、用法說明三語都寫到錄影與精華片段；用法說明寫明片段開啟時會短暫重新載入、錄影的廣告偵測不到；腳本更新提示改成「直播或影片頁」', () => {
+test('Twitch 錄影與精華片段（plans/yakuru-twitch-vod.md 包 6）：直播字幕分頁的開頭、快捷鍵、用法說明三語都寫到錄影與精華片段；用法說明寫明片段第一次開字幕時會先下載片段、影片短暫停頓一次，錄影的廣告偵測不到；腳本更新提示改成「直播或影片頁」', () => {
   const want = {
-    'zh-TW': { vod: /錄影/, clip: /精華片段/, reload: /重新載入一次/, ad: /廣告偵測不到/, gate: /Twitch 或 YouTube 的直播或影片頁/ },
-    en: { vod: /past broadcasts?/, clip: /clips?\b/, reload: /reloads briefly once/, ad: /ads in Twitch past broadcasts can't be detected/, gate: /Twitch or YouTube live or video page/ },
-    ja: { vod: /アーカイブ/, clip: /クリップ/, reload: /一度だけ短く再読み込み/, ad: /広告は検出できない/, gate: /Twitch または YouTube の配信または動画のページ/ },
+    'zh-TW': { vod: /錄影/, clip: /精華片段/, reload: /第一次開字幕時會先下載這個片段.*短暫停頓一次/, ad: /廣告偵測不到/, gate: /Twitch 或 YouTube 的直播或影片頁/ },
+    en: { vod: /past broadcasts?/, clip: /clips?\b/, reload: /the clip is downloaded first.*pauses briefly once/, ad: /ads in Twitch past broadcasts can't be detected/, gate: /Twitch or YouTube live or video page/ },
+    ja: { vod: /アーカイブ/, clip: /クリップ/, reload: /先にそのクリップをダウンロード.*一度だけ短く止まります/, ad: /広告は検出できない/, gate: /Twitch または YouTube の配信または動画のページ/ },
   };
   const stale = { 'zh-TW': /回到 Twitch 或 YouTube 的直播頁/, en: /go back to the Twitch or YouTube live page/, ja: /Twitch または YouTube の配信ページを再読み込み/ };
   for (const lang of LANGS) {
@@ -6300,7 +6300,7 @@ test('Twitch 錄影與精華片段（plans/yakuru-twitch-vod.md 包 6）：直�
       assert.match(d[k], w.vod, `${lang} ${k} 錄影`);
       assert.match(d[k], w.clip, `${lang} ${k} 精華片段`);
     }
-    assert.match(d['live.howDesc'], w.reload, `${lang} 片段會重新載入`);
+    assert.match(d['live.howDesc'], w.reload, `${lang} 片段第一次開字幕時先下載、短暫停頓`);
     assert.match(d['live.howDesc'], w.ad, `${lang} 錄影的廣告偵測不到`);
     assert.match(d['us.liveGateAuto'], w.gate, `${lang} us.liveGateAuto`);
     assert.doesNotMatch(d['us.liveGateAuto'], stale[lang], `${lang} 不再只寫直播頁`);

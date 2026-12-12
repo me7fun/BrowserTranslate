@@ -10125,7 +10125,7 @@ function startLive(diag, loaderHost) {
     const d = p.f.duration;
     if (!x.waits) diag('live-probe', { badge: p.f.badge, ready: p.f.ready, dur: d !== d ? 'nan' : (d === Infinity ? 'inf' : (d > 1e6 ? 'big' : 'finite')), videos: doc.querySelectorAll('video').length, ad: p.f.ad, gvd: p.f.gvd });
     if (site.hold(x.id)) return adWait(x);
-    // 上一次會話關掉時精華片段還在重載：接手那一次切換（等它載入或失敗），不另外擷取或切換
+    // 上一次會話關掉時精華片段的來源剛換成 blob、還在載入：接手那一次切換（等它載入或失敗），不另外下載或切換
     const pend = p.video && corsPend.get(p.video);
     if (pend && pend(x)) return undefined;
     if ((yt || p.f.vodPage) && p.video && !p.f.ready && !p.f.ended) return later(x);
@@ -10136,7 +10136,7 @@ function startLive(diag, loaderHost) {
     }
     const AC = win.AudioContext || win.webkitAudioContext;
     const v = x.video = p.video;
-    // 精華片段的跨來源 MP4：第一次 SecurityError → 切成匿名跨來源重載一次再試（包 4）；重試仍丟錯 → 先把播放器還原再提示
+    // 精華片段的跨來源 MP4：第一次 SecurityError → 下載整個片段、來源換成 blob: 再試（包 4）；重試仍丟錯 → 先把播放器還原再提示
     let stream = null;
     try { stream = v.captureStream ? v.captureStream() : v.mozCaptureStream(); } catch (e) {
       if (corsCan(p, v, e)) return corsSwitch(x, v);
@@ -10161,7 +10161,7 @@ function startLive(diag, loaderHost) {
       corsUndo(x, 'restore');
       return off('no-audio', 'liveNoAudio');
     }
-    x.corsBack = null;   // 擷取成功：匿名跨來源保留（關掉再開也不改回）
+    x.corsBack = null;   // 擷取成功：保留 blob 來源（關掉再開也不換回）
     x.proc.onaudioprocess = g((e) => onAudio(x, e), 'live-audio');
     if (x.mode === 'vod') {
       // 一般影片：播放操作只收尾／換段、不關會話（見 vodEvent）；回到前景時重畫一次
@@ -10180,41 +10180,146 @@ function startLive(diag, loaderHost) {
   }
 
   // ---- Twitch 精華片段的跨來源音訊（plans/yakuru-twitch-vod.md 包 4；Codex 審計畫兩條）----
-  // 片段是 CDN 上的 MP4（跨來源，伺服器有給 CORS）：直接 captureStream 丟 SecurityError。使用者按下開啟時才做一次「切成匿名跨來源」：
-  // 記下時間、暫停與否、倍速 → crossOrigin='anonymous'、重設同一個 src → loadedmetadata 後還原、原本在播就 play() → 再擷取一次。
-  // 每個元素的同一個來源只試一次；直播頁與 MSE（blob:）不走這條。重載會有不到 1 秒的停頓（只在使用者主動開字幕時發生）
+  // 片段是 CDN 上的 MP4（跨來源）：直接 captureStream 丟 SecurityError。使用者按下開啟時才做一次「下載成同源的 blob」：
+  // fetch(來源, cors、不帶 cookie、不加標頭；最多 20 秒、200 MB；下載中播放器完全不碰) → createObjectURL → 記下時間、暫停與否、倍速
+  // → src 換成 blob: → loadedmetadata 後還原、原本在播就 play() → 再擷取一次（blob: 是同源，擷取得到聲音）。
+  // 不用 crossOrigin='anonymous' 重設同一個 src（實測 2026-12-12，使用者的 Edge）：片段 CDN 對媒體元素的匿名請求一律失敗
+  // （video error code 4；換片段、首次載入、加快取破壞參數都一樣），而 Twitch 播放器在 error 時會自己把 src 清空、顯示「無法觀看（#4000）」，
+  // 我們的還原救不回來；同一個網址用 fetch（cors、不加 Range——加了會觸發預檢而失敗）回 200，12 MB 的片段不到 1 秒下載完。
+  // 每個元素的同一個來源只試一次（下載中被關掉、下載遇到網路錯或逾時不算，使用者再開會重新下載）；直播頁與 MSE（blob:）不走這條。第一次開字幕時影片會短暫停頓一次（換來源）
   const corsTried = new WeakMap();   // video → 試過的來源
+  const CORS_FETCH_MS = 20000;   // 下載逾時
+  const CORS_MAX_BYTES = 200 * 1024 * 1024;   // 下載上限（看 content-length；沒有就邊讀邊算）
+  const CORS_LOAD_MS = 10000;   // 換成 blob 後等載入
   const srcOf = (v) => String(v.currentSrc || v.src || '');
   function corsCan(p, v, e) {
     const s = srcOf(v);
-    return !yt && p.f.vodPage === true && !!e && e.name === 'SecurityError' && /^https:/i.test(s) && !v.crossOrigin && corsTried.get(v) !== s;
+    // 只試 https: 的來源（blob:／MSE、已換成的 blob、data: 都不是）
+    return !yt && p.f.vodPage === true && !!e && e.name === 'SecurityError' && /^https:/i.test(s) && corsTried.get(v) !== s;
   }
   const playOn = (v) => { try { const r = v.play(); if (r && typeof r.catch === 'function') r.catch(() => {}); } catch (_) { /* 忽略 */ } };
+
+  // 下載整個片段（不碰播放器）：成功 → ok(blob)；失敗 → bad(why)（network／status／timeout／size／none）。回傳中止函式（中止後兩個都不呼叫）
+  function corsFetch(url, ok, bad) {
+    let live = true;
+    let timer = null;
+    let ac = null;
+    const end = () => { live = false; clearTimeout(timer); timer = null; };
+    const stop = () => {
+      if (!live) return;
+      end();
+      try { ac.abort(); } catch (_) { /* 忽略 */ }
+    };
+    const fail = (why) => {
+      if (!live) return;
+      stop();
+      bad(why);
+    };
+    if (typeof fetch !== 'function' || typeof AbortController !== 'function' || typeof Blob !== 'function') { end(); bad('none'); return stop; }
+    ac = new AbortController();
+    timer = setTimeout(g(() => fail('timeout'), 'live-cors'), CORS_FETCH_MS);
+    const read = async (res) => {
+      if (!live) return;
+      if (!res || !res.ok) { fail('status'); return; }
+      const h = res.headers;
+      if (Number(h && h.get('content-length')) > CORS_MAX_BYTES) { fail('size'); return; }
+      const type = (h && h.get('content-type')) || 'video/mp4';
+      const rd = res.body && typeof res.body.getReader === 'function' ? res.body.getReader() : null;
+      let blob = null;
+      if (rd) {
+        const parts = [];
+        let n = 0;
+        for (;;) {
+          const r = await rd.read();
+          if (!live) { cancelQuietly(rd); return; }
+          if (r.done) break;
+          n += finiteOr(r.value && r.value.byteLength, 0);
+          if (n > CORS_MAX_BYTES) { cancelQuietly(rd); fail('size'); return; }
+          parts.push(r.value);
+        }
+        blob = new Blob(parts, { type });
+      } else {
+        blob = await res.blob();
+        if (!live) return;
+        if (finiteOr(blob.size, 0) > CORS_MAX_BYTES) { fail('size'); return; }
+      }
+      end();
+      ok(blob);
+    };
+    try {
+      fetch(url, { mode: 'cors', credentials: 'omit', signal: ac.signal }).then(read).catch(() => fail('network'));
+    } catch (_) { fail('network'); }
+    return stop;
+  }
+
+  // blob 來源的回收：video → 收回函式（同一元素最多一個）。播放器之後換成別的來源（Twitch 換片段沿用同一個元素、自己改畫質）→
+  // emptied／loadstart 時 src 與 currentSrc 都不是這個 blob 了才收回（剛換上時 currentSrc 可能還沒跟上）；成功擷取後關字幕也不換回、不收回。
+  // 網站把整個 <video> 移除或換掉而沒換來源時不會有那兩個事件：用 Map 記住目前的持有者（每個元素最多一個、不在頁面上的會被收掉，所以只有少數幾個），
+  // 在下一次開始切換、會話關掉（含播放器重綁）時 corsSweep 收掉已不在頁面上的（不用計時器輪詢）
+  const corsBlobs = new Map();
+  function corsSweep() {
+    for (const [v, drop] of [...corsBlobs]) if (!v.isConnected) drop();
+  }
+  function corsKeep(v, u) {
+    const old = corsBlobs.get(v);
+    if (old) old();
+    const ls = [];
+    let dead = false;
+    const drop = () => {
+      if (dead) return;
+      dead = true;
+      for (const [type, fn] of ls) v.removeEventListener(type, fn);
+      ls.length = 0;
+      if (corsBlobs.get(v) === drop) corsBlobs.delete(v);
+      try { URL.revokeObjectURL(u); } catch (_) { /* 已收回 */ }
+    };
+    const chk = g(() => { if (String(v.currentSrc || '') !== u && String(v.src || '') !== u) drop(); }, 'live-cors');
+    for (const type of ['emptied', 'loadstart']) { v.addEventListener(type, chk); ls.push([type, chk]); }
+    corsBlobs.set(v, drop);
+    return drop;
+  }
+
   // 進行中的切換：video → join(x)（新會話接手；身分不符時自己收掉、回 false）。播放器的還原跟著切換走、不跟著會話走（Codex 審 diff 1）
   const corsPend = new WeakMap();
   function corsSwitch(x, v) {
     const from = srcOf(v);
     const id = x.id;
+    corsSweep();   // 網站換掉的舊 <video> 還持有 blob：收回
     corsTried.set(v, from);
-    const st = { t: finiteOr(v.currentTime, 0), paused: v.paused === true, rate: finiteOr(v.playbackRate, 1) };
     const ls = [];
+    let phase = 'fetch';   // fetch＝下載中（播放器沒碰）→ load＝src 已換成 blob、等載入 → end
+    let want = from;   // 播放器現在應該是的來源（換成 blob 後就是 blob 網址）
     let timer = null;
-    // 等著重載的會話；null＝會話已關（off 呼叫 x.cors＝detach）：只做完播放器的還原，不重試、不開會話、不呼叫 off
+    let cancel = null;   // 中止下載
+    let drop = null;   // 收回 blob
+    let st = null;   // 換來源前一刻的播放狀態
+    // 等著這次切換的會話；null＝會話已關（off 呼叫 x.cors＝release）：只做完播放器的還原，不重試、不開會話、不呼叫 off
     let owner = x;
     const detach = () => {
-      if (owner && owner.cors === detach) owner.cors = null;
+      if (owner && owner.cors === release) owner.cors = null;
       owner = null;
     };
     // 只清掉自己的監聽與計時器
     const done = () => {
+      phase = 'end';
       clearTimeout(timer);
       timer = null;
       for (const [type, fn] of ls) v.removeEventListener(type, fn);
       ls.length = 0;
       if (corsPend.get(v) === join) corsPend.delete(v);
     };
-    // 播放器的身分：網址還是這個片段、來源還是剛設的那個。不符 → 不碰播放器（那時已是別的片段）、不還原、不重試
-    const same = () => site.id(true) === id && srcOf(v) === from;
+    // 會話關掉：下載中 → 中止下載、播放器什麼都不碰（這次不算試過，再開會重新下載）；換了來源之後 → 只放開會話，播放器的還原照樣做完
+    function release() {
+      if (phase === 'fetch') {
+        done();
+        if (cancel) cancel();
+        cancel = null;
+        if (corsTried.get(v) === from) corsTried.delete(v);
+      }
+      detach();
+    }
+    // 播放器的身分：網址還是這個片段、來源還是該有的那個。不符 → 不碰播放器（那時已是別的片段）、不還原、不重試
+    const same = () => site.id(true) === id && srcOf(v) === want;
     // 結束這次切換：清監聽與計時器、放開會話；回傳還在等的會話（會話換了就是 null：不能把新的會話關掉）
     const finish = () => {
       done();
@@ -10226,18 +10331,30 @@ function startLive(diag, loaderHost) {
       diag('live-cors', { step: 'stale' });
       if (w) off('nav');
     };
-    // 還原播放器：拿掉 crossOrigin、src 設回、時間（metadata 還沒載入時設 currentTime＝開始位置）、倍速、原本在播就播
+    // 還原播放器：src 設回原本的網址、時間（metadata 還沒載入時設 currentTime＝開始位置）、倍速、原本在播就播；收回 blob
     const back = () => {
       if (!same()) return false;
       const safe = (f) => { try { f(); } catch (_) { /* 忽略 */ } };
-      safe(() => v.removeAttribute('crossorigin'));
       safe(() => { v.src = from; });
       safe(() => { v.currentTime = st.t; });
       safe(() => { v.playbackRate = st.rate; });
       if (!st.paused) playOn(v);
+      if (drop) drop();
       return true;
     };
+    // 下載失敗：播放器沒碰過，不用還原。網路錯、逾時是暫時的 → 不算試過，使用者下一次手動開啟會重新下載（不自己重試）；
+    // 非 2xx、超過上限、建不出 blob 照舊只試一次
+    const lost = g((why) => {
+      if (phase !== 'fetch') return undefined;
+      cancel = null;
+      if ((why === 'network' || why === 'timeout') && corsTried.get(v) === from) corsTried.delete(v);
+      const w = finish();
+      if (!same()) return stale(w);
+      diag('live-cors', { step: 'fetch-fail', why });
+      return w ? off('no-audio', 'liveNoAudio') : undefined;
+    }, 'live-cors');
     const fail = (why) => g(() => {
+      if (phase !== 'load') return undefined;
       const w = finish();
       if (!same()) return stale(w);
       back();
@@ -10245,31 +10362,54 @@ function startLive(diag, loaderHost) {
       return w ? off('no-audio', 'liveNoAudio') : undefined;
     }, 'live-cors');
     const meta = g(() => {
+      if (phase !== 'load') return undefined;
       const w = finish();
       if (!same()) return stale(w);
       try { v.currentTime = st.t; } catch (_) { /* 忽略 */ }
       try { v.playbackRate = st.rate; } catch (_) { /* 忽略 */ }
       if (!st.paused) playOn(v);
       diag('live-cors', { step: 'reloaded' });
-      if (!w) return undefined;   // 會話已關：載入成功就保留 crossOrigin，只還原時間與播放
+      if (!w) return undefined;   // 會話已關：載入成功就保留 blob，只還原時間與播放
       w.corsBack = back;   // 重試仍失敗時還原
       return capture(w);
     }, 'live-cors');
-    // 關掉後又開了新會話（同一個播放器、重載還在等）：新會話接手這一次切換，不另外切換、不重複 seek
+    // 下載完：身分不符（換了片段）→ 不碰播放器、不建 blob；否則記下播放狀態、src 換成 blob、等載入
+    const got = g((blob) => {
+      if (phase !== 'fetch') return undefined;
+      cancel = null;
+      if (!same()) return stale(finish());
+      let u = '';
+      try { u = String(URL.createObjectURL(blob) || ''); } catch (_) { u = ''; }
+      if (!u) return lost('blob');
+      want = u;
+      drop = corsKeep(v, u);
+      st = { t: finiteOr(v.currentTime, 0), paused: v.paused === true, rate: finiteOr(v.playbackRate, 1) };
+      phase = 'load';
+      for (const [type, fn] of [['loadedmetadata', meta], ['error', fail('error')]]) { v.addEventListener(type, fn); ls.push([type, fn]); }
+      timer = setTimeout(fail('timeout'), CORS_LOAD_MS);
+      diag('live-cors', { step: 'swap' });
+      v.src = u;
+      return undefined;
+    }, 'live-cors');
+    // 關掉後又開了新會話（同一個播放器、切換還在等）：新會話接手這一次切換，不另外下載、不另外切換、不重複 seek
     function join(y) {
-      if (!same()) { done(); detach(); return false; }
+      if (!same()) {
+        const f = phase === 'fetch' && cancel;
+        done();
+        if (f) f();
+        cancel = null;
+        detach();
+        return false;
+      }
       detach();
       owner = y;
-      y.cors = detach;
+      y.cors = release;
       return true;
     }
-    for (const [type, fn] of [['loadedmetadata', meta], ['error', fail('error')]]) { v.addEventListener(type, fn); ls.push([type, fn]); }
-    x.cors = detach;
+    x.cors = release;
     corsPend.set(v, join);
-    timer = setTimeout(fail('timeout'), 10000);
-    diag('live-cors', { step: 'switch' });
-    v.crossOrigin = 'anonymous';
-    v.src = from;
+    diag('live-cors', { step: 'fetch' });
+    cancel = corsFetch(from, got, lost);
     return undefined;
   }
   // 切換後重試失敗（擷取仍丟錯、等不到就緒）：播放器還原（身分不符就不碰），診斷記一次
@@ -10784,7 +10924,8 @@ function startLive(diag, loaderHost) {
       const b = x.busy;
       x.busy = null;
       for (const [tg, type, fn] of x.ls) tg.removeEventListener(type, fn);
-      if (x.cors) x.cors();   // 精華片段切換中：放開這次切換（不重試、不開會話），播放器的還原照樣做完
+      if (x.cors) x.cors();   // 精華片段切換中：下載中就中止下載（播放器不碰）；換了來源之後放開這次切換（不重試、不開會話），播放器的還原照樣做完
+      corsSweep();   // 持有 blob 的 <video> 已被網站移除：收回（播放器重綁 rebind 也是先走這裡）
       if (x.proc) x.proc.onaudioprocess = null;
       // 每一步各自收例外：一步失敗不影響其他步
       const safe = (f) => { try { f(); } catch (_) { /* 忽略 */ } };

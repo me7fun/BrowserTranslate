@@ -3319,8 +3319,9 @@ function twVodEnv({ href = TW_VOD, live = false, duration = 22162, src = 'blob:h
   Object.assign(env.tw.video, { currentTime: 30, playbackRate: 1, seeking: false, currentSrc: src });
   return env;
 }
-// 精華片段的 <video>（實測）：currentSrc 是跨來源的 MP4；沒設 crossOrigin 時 captureStream 丟 SecurityError（still＝設了也照丟）。
-// 設 src 會重新載入（和真的一樣：paused 變 true、時間歸零、倍速回 1、readyState 0）；載入完成由測試送 loadedmetadata
+// 精華片段的 <video>（實測）：currentSrc 是跨來源的 MP4，captureStream 丟 SecurityError；來源換成 blob:（下載下來的同一個片段）才擷取得到
+// （still＝換了也照丟）。設 src 會重新載入（和真的一樣：paused 變 true、時間歸零、倍速回 1、readyState 0）；載入完成由測試送 loadedmetadata。
+// 下載用假的 fetch／AbortController／Blob／URL.createObjectURL（clipNet），回應由測試決定
 function clipify(env, { src = CLIP_SRC, still = false } = {}) {
   const v = env.tw.video;
   const log = [];
@@ -3330,9 +3331,11 @@ function clipify(env, { src = CLIP_SRC, still = false } = {}) {
     set(x) { cur = String(x); log.push(['src', cur]); Object.assign(this, { currentSrc: cur, paused: true, currentTime: 0, playbackRate: 1, readyState: 0 }); } });
   Object.assign(v, { currentSrc: src, currentTime: 12, playbackRate: 1, seeking: false, loop: false, duration: 30 });
   v.play = function play() { log.push(['play']); this.paused = false; return Promise.resolve(); };
+  v.pause = function pause() { log.push(['pause']); this.paused = true; };
+  v.load = function load() { log.push(['load']); };
   const ok = v.captureStream;
   v.captureStream = () => {
-    if (still || v.getAttribute('crossorigin') === null) {
+    if (still || !/^blob:/.test(String(v.currentSrc))) {
       v.captures++;
       const e = new Error('Failed to execute captureStream: the element has cross-origin data');
       e.name = 'SecurityError';
@@ -3340,8 +3343,46 @@ function clipify(env, { src = CLIP_SRC, still = false } = {}) {
     }
     return ok();
   };
-  return { v, log };
+  return { v, log, net: clipNet(env) };
 }
+// 假的下載：fetches＝每次 fetch（網址、選項、有沒有被 abort；resolve／reject 由測試呼叫）；made＝建出的 blob 網址、revoked＝收回的
+function clipNet(env) {
+  const fetches = [];
+  const made = [];
+  const revoked = [];
+  env.ctx.AbortController = AbortController;
+  env.ctx.Blob = Blob;
+  env.ctx.fetch = (url, opts = {}) => {
+    const f = { url: String(url), opts, aborted: false };
+    fetches.push(f);
+    return new Promise((resolve, reject) => {
+      f.resolve = resolve;
+      f.reject = reject;
+      if (opts.signal) opts.signal.addEventListener('abort', () => { f.aborted = true; const e = new Error('The operation was aborted'); e.name = 'AbortError'; reject(e); });
+    });
+  };
+  env.ctx.URL = class extends URL {
+    static createObjectURL(b) { const u = `blob:https://www.twitch.tv/c${made.length + 1}`; made.push({ url: u, blob: b }); return u; }
+    static revokeObjectURL(u) { revoked.push(String(u)); }
+  };
+  return { fetches, made, revoked };
+}
+const MB = 1024 * 1024;
+// 假的回應：parts＝分幾塊讀（大塊用 { byteLength } 代替，超過上限就中止、不會拿去建 Blob）；len＝content-length（null＝沒有這個標頭）
+function clipRes({ status = 200, len, parts = [new Uint8Array(1000)] } = {}) {
+  const h = new Map([['content-type', 'video/mp4']]);
+  if (len !== null) h.set('content-length', String(len === undefined ? parts.reduce((n, p) => n + p.byteLength, 0) : len));
+  const read = { n: 0, cancelled: false };
+  return { ok: status >= 200 && status < 300, status, read, headers: { get: (k) => (h.has(String(k).toLowerCase()) ? h.get(String(k).toLowerCase()) : null) },
+    body: { getReader: () => ({ read: () => Promise.resolve(read.n < parts.length ? { done: false, value: parts[read.n++] } : { done: true, value: undefined }), cancel: () => { read.cancelled = true; return Promise.resolve(); } }) } };
+}
+// 最近一次下載回應（預設 1000 位元組的成功回應）
+async function fetched(env, net, res = clipRes()) {
+  net.fetches[net.fetches.length - 1].resolve(res);
+  await settle(env);
+  return res;
+}
+const corsSteps = (env) => env.by('live-cors').map((d) => (d.why ? `${d.step}:${d.why}` : d.step));
 function loaded(v, readyState = 1) { v.readyState = readyState; v.fire('loadedmetadata'); }
 async function pressOn(env) {
   key(env);
@@ -3350,6 +3391,7 @@ async function pressOn(env) {
 }
 const startCount = (env) => env.requests.filter((r) => r.path === START).length;
 const has10s = (env) => [...env.clock.timers.values()].some((t) => t.ms === 10000);
+const has20s = (env) => [...env.clock.timers.values()].some((t) => t.ms === 20000);
 async function panelRow(env) {
   await settle(env);
   const root = env.dom.document.getElementById('yakuru-ball')._shadow;
@@ -3518,19 +3560,34 @@ test('Twitch 名稱（D1 a）：選單在頻道頁與錄影頁都是「直播／
   assert.equal(await panelRow(on), us.MESSAGES.en.vodTitle, '開著時照目前的模式');
 });
 
-test('Twitch 精華片段：captureStream 第一次丟 SecurityError（跨來源 MP4）→ 設 crossOrigin=anonymous、重設同一個 src，載入後回到原時間與倍速、原本在播就 play()，第二次擷取成功並開成一般影片；成功後保留 crossOrigin（關掉再開不再重載）', async () => {
+test('Twitch 精華片段：captureStream 丟 SecurityError（跨來源 MP4）→ 先把整個片段下載下來（cors、不帶 cookie、不加標頭；下載中播放器完全不碰），下載完 src 換成 blob:、載入後回到換之前的時間與倍速、原本在播就 play()，第二次擷取成功並開成一般影片；成功後保留 blob 來源（關掉再開直接擷取、不再下載）', async () => {
   const env = twVodEnv({ href: TW_CLIP, duration: 30 });
-  const { v, log } = clipify(env);
+  const { v, log, net } = clipify(env);
   v.playbackRate = 1.25;
   await pressOn(env);
   assert.equal(v.captures, 1);
-  assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC]]);
+  assert.equal(net.fetches.length, 1);
+  const f = net.fetches[0];
+  assert.equal(f.url, CLIP_SRC);
+  assert.deepEqual([f.opts.mode, f.opts.credentials, !!f.opts.signal, 'headers' in f.opts], ['cors', 'omit', true, false], '不加 Range 等標頭（會觸發預檢而失敗）');
+  assert.deepEqual(log, [], '下載中播放器完全不碰');
+  assert.ok(has20s(env), '下載最多 20 秒');
   assert.equal(startCount(env), 0, '載入完成前不開會話');
   assert.equal(env.audio.contexts.length, 0);
+  v.currentTime = 13;   // 下載中照常播放
+  await fetched(env, net);
+  assert.equal(net.made.length, 1);
+  const u = net.made[0].url;
+  assert.equal(net.made[0].blob.size, 1000, '下載到的整個片段');
+  assert.deepEqual(log, [['src', u]], '換成 blob:');
+  assert.equal(has20s(env), false);
   assert.ok(has10s(env), '等載入最多 10 秒');
+  v.fire('emptied');
+  v.fire('loadstart');
+  assert.deepEqual(net.revoked, [], '自己換上的 blob 不收回');
   loaded(v);
-  assert.deepEqual([v.currentTime, v.playbackRate], [12, 1.25], '回到原時間與倍速');
-  assert.deepEqual(log.slice(2), [['play']], '原本在播：繼續播');
+  assert.deepEqual([v.currentTime, v.playbackRate], [13, 1.25], '回到換之前的時間與倍速');
+  assert.deepEqual(log.slice(1), [['play']], '原本在播：繼續播');
   assert.equal(has10s(env), false);
   assert.equal(v.count('loadedmetadata') + v.count('error'), 0, '切換用的監聽清掉');
   v.readyState = 4;
@@ -3543,18 +3600,21 @@ test('Twitch 精華片段：captureStream 第一次丟 SecurityError（跨來源
   await settle(env);
   vfeed(env, 6);
   assert.ok(last(env, CHUNK), '片段的聲音照常送');
-  assert.deepEqual(env.by('live-cors').map((d) => d.step), ['switch', 'reloaded']);
+  assert.deepEqual(corsSteps(env), ['fetch', 'swap', 'reloaded']);
   key(env);
-  assert.equal(v.getAttribute('crossorigin'), 'anonymous', '關掉後不改回');
+  assert.equal(v.src, u, '關掉後不換回');
+  assert.deepEqual(net.revoked, []);
   const n = log.length;
   await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
-  assert.equal(log.length, n, '再開：直接擷取、不再重載');
+  assert.equal(log.length, n, '再開：直接擷取、不再換來源');
+  assert.equal(net.fetches.length, 1, '不再下載');
   assert.equal(v.captures, 3);
-  // 原本暫停中：重載後不播放
+  // 原本暫停中：換來源後不播放
   const ps = twVodEnv({ href: TW_CLIP, duration: 30 });
   const p = clipify(ps);
   p.v.paused = true;
   await pressOn(ps);
+  await fetched(ps, p.net);
   loaded(p.v, 4);
   assert.ok(!p.log.some((e) => e[0] === 'play'), '原本暫停：不 play()');
   assert.equal(p.v.currentTime, 12);
@@ -3562,55 +3622,107 @@ test('Twitch 精華片段：captureStream 第一次丟 SecurityError（跨來源
   assert.ok(last(ps, START));
 });
 
-test('Twitch 精華片段：重載後擷取仍丟錯 → 拿掉 crossOrigin、src 設回、還原時間、原本在播的繼續播，然後才提示抓不到聲音；再按一次不重試同一個來源', async () => {
+test('Twitch 精華片段：下載失敗（網路錯、非 2xx、20 秒逾時、content-length 超過 200 MB、沒有長度但讀到超過 200 MB）→ 播放器完全沒被碰（src、crossOrigin、時間、倍速、播放）、不建 blob，提示抓不到聲音', async () => {
+  const cases = {
+    network: (env, net) => net.fetches[0].reject(new TypeError('Failed to fetch')),
+    status: (env, net) => net.fetches[0].resolve(clipRes({ status: 403 })),
+    timeout: (env) => env.clock.runTimers(20000),
+    size: (env, net) => net.fetches[0].resolve(clipRes({ len: 200 * MB + 1 })),
+    stream: (env, net) => net.fetches[0].resolve(clipRes({ len: null, parts: [{ byteLength: 150 * MB }, { byteLength: 60 * MB }, new Uint8Array(10)] })),
+  };
+  const why = { network: 'network', status: 'status', timeout: 'timeout', size: 'size', stream: 'size' };
+  for (const how of Object.keys(cases)) {
+    const env = twVodEnv({ href: TW_CLIP, duration: 30 });
+    const { v, log, net } = clipify(env);
+    v.playbackRate = 1.5;
+    const seeks = seekLog(v);
+    await pressOn(env);
+    cases[how](env, net);
+    await settle(env);
+    assert.deepEqual(log, [], `${how}：沒換 src、沒設 crossOrigin、沒 play／pause`);
+    assert.deepEqual(seeks, [], `${how}：沒 seek`);
+    assert.deepEqual([v.src, v.getAttribute('crossorigin'), v.playbackRate, v.paused], [CLIP_SRC, null, 1.5, false], how);
+    assert.equal(net.made.length, 0, how);
+    assert.equal(toastText(env), us.MESSAGES.en.liveNoAudio, how);
+    assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['no-audio'], how);
+    assert.equal(startCount(env), 0, how);
+    assert.equal(has20s(env) || has10s(env), false, how);
+    assert.deepEqual(corsSteps(env), ['fetch', `fetch-fail:${why[how]}`], how);
+    if (how === 'timeout' || how === 'size' || how === 'stream') assert.equal(net.fetches[0].aborted, true, `${how}：下載中止`);
+  }
+  const big = twVodEnv({ href: TW_CLIP, duration: 30 });
+  const b = clipify(big);
+  await pressOn(big);
+  const r = clipRes({ len: 200 * MB + 1 });
+  b.net.fetches[0].resolve(r);
+  await settle(big);
+  assert.equal(r.read.n, 0, 'content-length 超過上限：一塊都不讀');
+  const st = twVodEnv({ href: TW_CLIP, duration: 30 });
+  const s = clipify(st);
+  await pressOn(st);
+  const r2 = clipRes({ len: null, parts: [{ byteLength: 150 * MB }, { byteLength: 60 * MB }, new Uint8Array(10)] });
+  s.net.fetches[0].resolve(r2);
+  await settle(st);
+  assert.equal(r2.read.n, 2, '累計超過上限就停、不再讀');
+});
+
+test('Twitch 精華片段：換成 blob 後擷取仍丟錯 → src 設回原本的網址、還原時間與倍速、原本在播的繼續播、收回 blob，然後才提示抓不到聲音；再按一次不重試同一個來源', async () => {
   const env = twVodEnv({ href: TW_CLIP, duration: 30 });
-  const { v, log } = clipify(env, { still: true });
+  const { v, log, net } = clipify(env, { still: true });
   await pressOn(env);
+  await fetched(env, net);
+  const u = net.made[0].url;
   loaded(v, 4);
   await settle(env);
   assert.equal(v.captures, 2);
-  assert.equal(v.getAttribute('crossorigin'), null, 'crossOrigin 拿掉');
-  assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC], ['play'], ['src', CLIP_SRC], ['play']]);
+  assert.deepEqual(log, [['src', u], ['play'], ['src', CLIP_SRC], ['play']]);
   assert.equal(v.currentTime, 12);
+  assert.deepEqual(net.revoked, [u], 'blob 收回');
   assert.equal(toastText(env), us.MESSAGES.en.liveNoAudio);
   assert.equal(startCount(env), 0);
-  assert.deepEqual(env.by('live-cors').map((d) => d.step), ['switch', 'reloaded', 'restore']);
+  assert.deepEqual(corsSteps(env), ['fetch', 'swap', 'reloaded', 'restore']);
   v.readyState = 4;
   await pressOn(env);
   assert.equal(v.captures, 3);
-  assert.equal(log.length, 5, '同一個來源不再重試');
+  assert.equal(net.fetches.length, 1, '同一個來源不再重試');
+  assert.equal(log.length, 4);
   assert.equal(toastText(env), us.MESSAGES.en.liveNoAudio);
   assert.equal(startCount(env), 0);
 });
 
-test('Twitch 精華片段：載入出錯或 10 秒逾時 → 播放器還原（crossOrigin 拿掉、src、時間、原本在播的繼續播）後才提示抓不到聲音；錄影（blob:）與直播頁的 SecurityError 不走這條', async () => {
+test('Twitch 精華片段：換成 blob 後載入出錯或 10 秒逾時 → src 設回原本的網址、還原時間與倍速、原本在播的繼續播、收回 blob，然後才提示抓不到聲音；錄影（blob:）與直播頁的 SecurityError 不下載', async () => {
   for (const how of ['error', 'timeout']) {
     const env = twVodEnv({ href: TW_CLIP, duration: 30 });
-    const { v, log } = clipify(env);
+    const { v, log, net } = clipify(env);
+    v.playbackRate = 1.5;
     await pressOn(env);
+    await fetched(env, net);
+    const u = net.made[0].url;
     if (how === 'error') v.fire('error');
     else env.clock.runTimers(10000);
-    assert.equal(v.getAttribute('crossorigin'), null, how);
-    assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC], ['src', CLIP_SRC], ['play']], how);
-    assert.equal(v.currentTime, 12, how);
+    assert.deepEqual(log, [['src', u], ['src', CLIP_SRC], ['play']], how);
+    assert.deepEqual([v.currentTime, v.playbackRate], [12, 1.5], how);
+    assert.deepEqual(net.revoked, [u], how);
     assert.equal(toastText(env), us.MESSAGES.en.liveNoAudio, how);
     assert.equal(startCount(env), 0, how);
     assert.equal(has10s(env), false, how);
     assert.equal(v.count('loadedmetadata') + v.count('error'), 0, how);
-    assert.deepEqual(env.by('live-cors').map((d) => d.step), ['switch', how], how);
+    assert.deepEqual(corsSteps(env), ['fetch', 'swap', how], how);
   }
   const securityError = (v) => () => { v.captures++; const e = new Error('cross-origin'); e.name = 'SecurityError'; throw e; };
   const blob = twVodEnv();
+  const bn = clipNet(blob);
   blob.tw.video.captureStream = securityError(blob.tw.video);
   await pressOn(blob);
   assert.equal(blob.tw.video.captures, 1);
-  assert.equal(blob.tw.video.getAttribute('crossorigin'), null);
+  assert.equal(bn.fetches.length, 0);
   assert.equal(toastText(blob), us.MESSAGES.en.liveNoAudio);
   const live = makeEnv({ gmStore: paired() });
+  const ln = clipNet(live);
   live.tw.video.currentSrc = CLIP_SRC;
   live.tw.video.captureStream = securityError(live.tw.video);
   await pressOn(live);
-  assert.equal(live.tw.video.getAttribute('crossorigin'), null);
+  assert.equal(ln.fetches.length, 0);
   assert.equal(toastText(live), us.MESSAGES.en.liveNoAudio);
 });
 
@@ -3622,18 +3734,44 @@ function seekLog(v) {
   return seeks;
 }
 
-test('Twitch 精華片段 切換中關掉字幕（Codex 審 diff 1）：會話相關的全部取消，但播放器照樣還原——之後 loadedmetadata 到 → 回到原時間與倍速、原本在播就 play()、保留 crossOrigin；不重試擷取、不開會話、不再關一次', async () => {
+test('Twitch 精華片段 下載中關掉字幕：中止下載、播放器什麼都不碰、不提示；這次不算試過，再開會重新下載', async () => {
   const env = twVodEnv({ href: TW_CLIP, duration: 30 });
-  const { v, log } = clipify(env);
+  const { v, log, net } = clipify(env);
+  const seeks = seekLog(v);
+  await pressOn(env);
+  key(env);
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['user']);
+  assert.equal(net.fetches[0].aborted, true, '下載中止');
+  assert.equal(has20s(env), false);
+  await settle(env);
+  env.clock.runTimers();
+  await settle(env);
+  assert.deepEqual(log, []);
+  assert.deepEqual(seeks, []);
+  assert.equal(net.made.length, 0);
+  assert.notEqual(toastText(env), us.MESSAGES.en.liveNoAudio);
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['user'], '不再關一次');
+  assert.deepEqual(corsSteps(env), ['fetch']);
+  await pressOn(env);
+  assert.equal(net.fetches.length, 2, '再開：重新下載');
+  assert.equal(net.fetches[1].aborted, false);
+});
+
+test('Twitch 精華片段 換成 blob 之後（等載入中）關掉字幕：會話相關的全部取消，但播放器照樣還原——之後 loadedmetadata 到 → 回到原時間與倍速、原本在播就 play()、保留 blob；不重試擷取、不開會話、不再關一次', async () => {
+  const env = twVodEnv({ href: TW_CLIP, duration: 30 });
+  const { v, log, net } = clipify(env);
   v.playbackRate = 1.25;
   await pressOn(env);
+  await fetched(env, net);
+  const u = net.made[0].url;
   key(env);
   assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['user']);
   loaded(v, 4);
   await settle(env);
   assert.deepEqual([v.currentTime, v.playbackRate], [12, 1.25], '回到原時間與倍速');
-  assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC], ['play']], '原本在播：繼續播');
-  assert.equal(v.getAttribute('crossorigin'), 'anonymous', '載入成功：保留 crossOrigin');
+  assert.deepEqual(log, [['src', u], ['play']], '原本在播：繼續播');
+  assert.equal(v.src, u, '載入成功：保留 blob');
+  assert.deepEqual(net.revoked, []);
   assert.equal(v.captures, 1, '不重試擷取');
   assert.equal(startCount(env), 0, '不開會話');
   assert.equal(has10s(env), false, '逾時計時器清掉');
@@ -3641,31 +3779,34 @@ test('Twitch 精華片段 切換中關掉字幕（Codex 審 diff 1）：會話�
   assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['user'], '不再關一次');
   env.clock.runTimers();
   await settle(env);
-  assert.deepEqual(log.length, 3);
+  assert.equal(log.length, 2);
   // 原本暫停中：只還原時間、不播放
   const ps = twVodEnv({ href: TW_CLIP, duration: 30 });
   const p = clipify(ps);
   p.v.paused = true;
   await pressOn(ps);
+  await fetched(ps, p.net);
   key(ps);
   loaded(p.v, 4);
   assert.equal(p.v.currentTime, 12);
   assert.ok(!p.log.some((e) => e[0] === 'play'), '原本暫停：不 play()');
 });
 
-test('Twitch 精華片段 切換中關掉字幕之後載入出錯或 10 秒逾時：播放器照樣還原（crossOrigin 拿掉、src 設回、時間與倍速、原本在播的繼續播），但不提示、不關會話（已經關了）', async () => {
+test('Twitch 精華片段 換成 blob 之後關掉字幕、接著載入出錯或 10 秒逾時：播放器照樣還原（src 設回原網址、時間與倍速、原本在播的繼續播、收回 blob），但不提示、不關會話（已經關了）', async () => {
   for (const how of ['error', 'timeout']) {
     const env = twVodEnv({ href: TW_CLIP, duration: 30 });
-    const { v, log } = clipify(env);
+    const { v, log, net } = clipify(env);
     v.playbackRate = 1.5;
     await pressOn(env);
+    await fetched(env, net);
+    const u = net.made[0].url;
     key(env);
     if (how === 'error') v.fire('error');
     else env.clock.runTimers(10000);
     await settle(env);
-    assert.equal(v.getAttribute('crossorigin'), null, how);
-    assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC], ['src', CLIP_SRC], ['play']], how);
+    assert.deepEqual(log, [['src', u], ['src', CLIP_SRC], ['play']], how);
     assert.deepEqual([v.currentTime, v.playbackRate], [12, 1.5], how);
+    assert.deepEqual(net.revoked, [u], how);
     assert.notEqual(toastText(env), us.MESSAGES.en.liveNoAudio, how);
     assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['user'], how);
     assert.equal(startCount(env), 0, how);
@@ -3674,41 +3815,50 @@ test('Twitch 精華片段 切換中關掉字幕之後載入出錯或 10 秒逾�
   }
 });
 
-test('Twitch 精華片段 切換中關掉字幕之後換到別的片段（網址與 src 都變）：舊的還原回呼什麼都不碰（時間、src、crossOrigin、播放），只清掉自己的監聽與計時器', async () => {
+test('Twitch 精華片段 換成 blob 之後關掉字幕、接著換到別的片段（網址與 src 都變）：舊的還原回呼什麼都不碰（時間、src、播放），blob 在播放器換來源時收回、監聽拿掉', async () => {
   for (const how of ['loaded', 'error', 'timeout']) {
     const env = twVodEnv({ href: TW_CLIP, duration: 30 });
-    const { v, log } = clipify(env);
+    const { v, log, net } = clipify(env);
     await pressOn(env);
+    await fetched(env, net);
+    const u = net.made[0].url;
     key(env);
     goTo(env, TW_CLIP2);
     v.src = CLIP_SRC2;
     v.currentTime = 3;
+    v.fire('emptied');
+    v.fire('loadstart');
+    assert.deepEqual(net.revoked, [u], `${how}：播放器換了來源 → 收回 blob`);
+    assert.equal(v.count('emptied') + v.count('loadstart'), 0, `${how}：回收用的監聽拿掉`);
     if (how === 'loaded') loaded(v, 4);
     else if (how === 'error') v.fire('error');
     else env.clock.runTimers(10000);
     await settle(env);
     assert.equal(v.currentTime, 3, how);
-    assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC], ['src', CLIP_SRC2]], how);
-    assert.equal(v.getAttribute('crossorigin'), 'anonymous', how);
+    assert.deepEqual(log, [['src', u], ['src', CLIP_SRC2]], how);
+    assert.deepEqual(net.revoked, [u], how);
     assert.equal(has10s(env), false, how);
     assert.equal(v.count('loadedmetadata') + v.count('error'), 0, how);
     assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['user'], how);
   }
 });
 
-test('Twitch 精華片段 切換中關掉又馬上再開：新會話接手同一次重載——不再切換一次、載入後只 seek 一次、只 play 一次、開成新會話；之後的逾時與 error 不關新會話。重載失敗時只還原一次、新會話照實提示抓不到聲音', async () => {
+test('Twitch 精華片段 換成 blob 之後關掉又馬上再開：新會話接手同一次切換——不再下載、不再換來源、載入後只 seek 一次、只 play 一次、開成新會話；之後的逾時與 error 不關新會話。載入失敗時只還原一次、新會話照實提示抓不到聲音', async () => {
   const env = twVodEnv({ href: TW_CLIP, duration: 30 });
-  const { v, log } = clipify(env);
+  const { v, log, net } = clipify(env);
   await pressOn(env);
+  await fetched(env, net);
+  const u = net.made[0].url;
   key(env);
   const seeks = seekLog(v);
   await pressOn(env);
-  assert.deepEqual(log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC]], '不再切換一次');
+  assert.equal(net.fetches.length, 1, '不再下載');
+  assert.deepEqual(log, [['src', u]], '不再換來源');
   assert.equal(v.captures, 1, '載入完成前不擷取');
   loaded(v, 4);
   await settle(env);
   assert.deepEqual(seeks, [12], '只 seek 一次');
-  assert.deepEqual(log.slice(2), [['play']], '只 play 一次');
+  assert.deepEqual(log.slice(1), [['play']], '只 play 一次');
   assert.equal(v.captures, 2);
   reply(last(env, START), 200, VOD_START());
   await settle(env);
@@ -3716,21 +3866,23 @@ test('Twitch 精華片段 切換中關掉又馬上再開：新會話接手同一
   v.fire('error');
   await settle(env);
   assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['user'], '新會話沒被關掉');
-  assert.equal(v.getAttribute('crossorigin'), 'anonymous');
+  assert.equal(v.src, u);
   assert.equal(v.count('error'), 0, '切換用的監聽都清掉');
-  // 再開後重載逾時：還原一次（拿掉 crossOrigin、src 設回、時間、播放），新會話照實提示
   for (const how of ['error', 'timeout']) {
     const e2 = twVodEnv({ href: TW_CLIP, duration: 30 });
     const c2 = clipify(e2);
     await pressOn(e2);
+    await fetched(e2, c2.net);
+    const u2 = c2.net.made[0].url;
     key(e2);
     await pressOn(e2);
     if (how === 'error') c2.v.fire('error');
     else e2.clock.runTimers(10000);
     await settle(e2);
-    assert.deepEqual(c2.log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC], ['src', CLIP_SRC], ['play']], how);
-    assert.equal(c2.v.getAttribute('crossorigin'), null, how);
+    assert.deepEqual(c2.log, [['src', u2], ['src', CLIP_SRC], ['play']], how);
     assert.equal(c2.v.currentTime, 12, how);
+    assert.deepEqual(c2.net.revoked, [u2], how);
+    assert.equal(c2.net.fetches.length, 1, how);
     assert.equal(toastText(e2), us.MESSAGES.en.liveNoAudio, how);
     assert.deepEqual(e2.by('live-stop').map((d) => d.reason), ['user', 'no-audio'], how);
     assert.equal(startCount(e2), 0, how);
@@ -3738,44 +3890,163 @@ test('Twitch 精華片段 切換中關掉又馬上再開：新會話接手同一
   }
 });
 
-test('Twitch 精華片段 切換中的身分（Codex 審計畫）：等待中換到別的片段（網址與 src 都變）→ 舊回呼不碰新片段；之後在新片段開的會話不被舊的逾時關掉', async () => {
-  // 換片段：Twitch 換網址、設新的 src（同一個元素）
+test('Twitch 精華片段 切換中的身分：下載中換到別的片段（網址與 src 都變）→ 下載完不建 blob、不碰播放器、舊會話收掉；換成 blob 後載入中換片段 → 舊回呼不碰新片段；新片段自己下載一次、舊的 blob 收回（同一元素最多一個），舊的計時器不關新會話', async () => {
+  const e1 = twVodEnv({ href: TW_CLIP, duration: 30 });
+  const c1 = clipify(e1);
+  await pressOn(e1);
+  goTo(e1, TW_CLIP2);
+  c1.v.src = CLIP_SRC2;
+  c1.v.currentTime = 3;
+  await fetched(e1, c1.net);
+  assert.equal(c1.net.made.length, 0, '身分不符：不建 blob');
+  assert.deepEqual(c1.log, [['src', CLIP_SRC2]], '不碰播放器');
+  assert.equal(c1.v.currentTime, 3);
+  assert.equal(startCount(e1), 0);
+  assert.deepEqual(e1.by('live-stop').map((d) => d.reason), ['nav']);
+  assert.deepEqual(corsSteps(e1), ['fetch', 'stale']);
+  assert.equal(has10s(e1) || has20s(e1), false);
+  // 換成 blob 後、等載入中換片段（Twitch 換網址、設新的 src，同一個元素）
   const e2 = twVodEnv({ href: TW_CLIP, duration: 30 });
   const c2 = clipify(e2);
   await pressOn(e2);
+  await fetched(e2, c2.net);
+  const u1 = c2.net.made[0].url;
   goTo(e2, TW_CLIP2);
   c2.v.src = CLIP_SRC2;
   c2.v.currentTime = 3;
   loaded(c2.v, 4);
   await settle(e2);
   assert.equal(c2.v.currentTime, 3, '新片段的時間不動');
-  assert.deepEqual(c2.log, [['crossOrigin', 'anonymous'], ['src', CLIP_SRC], ['src', CLIP_SRC2]], '不 play、不還原、不把 src 設回舊片段');
-  assert.equal(c2.v.getAttribute('crossorigin'), 'anonymous', '不碰新片段的播放器');
+  assert.deepEqual(c2.log, [['src', u1], ['src', CLIP_SRC2]], '不 play、不還原、不把 src 設回舊片段');
   assert.equal(startCount(e2), 0, '舊的會話不在新片段開');
   assert.equal(has10s(e2), false);
-  // 在新片段開：crossOrigin 已是 anonymous → 直接擷取；之後跑完所有計時器也不會被關掉
+  // 在新片段開：新的來源自己下載一次；舊的 blob 換新的時收回
   c2.v.paused = false;
+  await pressOn(e2);
+  assert.equal(c2.net.fetches.length, 2);
+  assert.equal(c2.net.fetches[1].url, CLIP_SRC2);
+  await fetched(e2, c2.net);
+  assert.deepEqual(c2.net.revoked, [u1], '同一個元素最多留一個 blob');
+  loaded(c2.v, 4);
+  await settle(e2);
+  reply(last(e2, START), 200, VOD_START());
+  await settle(e2);
   const stops = e2.by('live-stop').length;
-  await vodOn(e2);
-  assert.deepEqual(last(e2, POLL).body, { sessionId: SID, after: 0, waitMs: 1500 });
   e2.clock.runTimers(10000);
   await settle(e2);
   assert.equal(e2.by('live-stop').length, stops, '新會話沒被關掉');
 });
 
-test('Twitch 診斷：live-mode／live-cors 只帶列舉值；任何診斷都不含錄影編號、片段 slug、影片來源網址', async () => {
+test('Twitch 精華片段 下載暫時失敗（網路錯、20 秒逾時）：不自己重試，使用者再按開啟會重新下載同一個來源；永久失敗（非 2xx、超過 200 MB、建不出 blob）再按不重試同一個來源', async () => {
+  const fails = {
+    network: (env, net) => net.fetches[0].reject(new TypeError('Failed to fetch')),
+    timeout: (env) => env.clock.runTimers(20000),
+    status: (env, net) => net.fetches[0].resolve(clipRes({ status: 403 })),
+    size: (env, net) => net.fetches[0].resolve(clipRes({ len: 200 * MB + 1 })),
+    blob: (env, net) => { env.ctx.URL.createObjectURL = () => { throw new Error('no blob'); }; net.fetches[0].resolve(clipRes()); },
+  };
+  for (const how of Object.keys(fails)) {
+    const env = twVodEnv({ href: TW_CLIP, duration: 30 });
+    const { v, log, net } = clipify(env);
+    await pressOn(env);
+    fails[how](env, net);
+    await settle(env);
+    assert.equal(toastText(env), us.MESSAGES.en.liveNoAudio, how);
+    env.clock.runTimers();
+    await settle(env);
+    assert.equal(net.fetches.length, 1, `${how}：不會自己重試`);
+    assert.equal(startCount(env), 0, how);
+    await pressOn(env);
+    if (how === 'network' || how === 'timeout') {
+      assert.equal(net.fetches.length, 2, `${how}：再按開啟 → 重新下載`);
+      assert.equal(net.fetches[1].url, CLIP_SRC, how);
+      await fetched(env, net);
+      const u = net.made[0].url;
+      assert.deepEqual(log, [['src', u]], `${how}：這次下載成功 → 換成 blob`);
+      loaded(v, 4);
+      await settle(env);
+      assert.ok(last(env, START), `${how}：開成會話`);
+    } else {
+      assert.equal(net.fetches.length, 1, `${how}：同一個來源不再重試`);
+      assert.deepEqual(log, [], how);
+      assert.equal(toastText(env), us.MESSAGES.en.liveNoAudio, how);
+      assert.equal(startCount(env), 0, how);
+    }
+  }
+});
+
+test('Twitch 精華片段 持有 blob 的 <video> 被網站整個移除（沒換來源）：關掉字幕、播放器重綁、下一次開始切換時收回 blob、拿掉監聽；還接在頁面上的不收', async () => {
+  // 先開成功（src 換成 blob、會話開著）
+  const ready = async () => {
+    const env = twVodEnv({ href: TW_CLIP, duration: 30 });
+    const c = clipify(env);
+    await pressOn(env);
+    await fetched(env, c.net);
+    loaded(c.v, 4);
+    await settle(env);
+    reply(last(env, START), 200, VOD_START());
+    await settle(env);
+    return { env, ...c, u: c.net.made[0].url };
+  };
+  const gone = (v) => v.count('emptied') + v.count('loadstart');
+  // 關掉字幕
+  const a = await ready();
+  a.env.tw.player.removeChild(a.v);
+  assert.equal(a.v.isConnected, false);
+  assert.deepEqual(a.net.revoked, [], '前提：移除元素本身不觸發回收');
+  key(a.env);
+  assert.deepEqual(a.net.revoked, [a.u], '關掉字幕：持有者已不在頁面 → 收回');
+  assert.equal(gone(a.v), 0, '回收用的監聽拿掉');
+  // 播放器重綁（音軌結束時 <video> 已不在頁面）
+  const b = await ready();
+  b.env.tw.player.removeChild(b.v);
+  b.env.tw.track.fire('ended');
+  assert.ok(b.env.by('live-stop').some((d) => d.reason === 'rebind'), '前提：走了重綁');
+  assert.deepEqual(b.net.revoked, [b.u], '重綁：收回');
+  assert.equal(gone(b.v), 0);
+  // 關掉時還在頁面（保留 blob），之後網站換成新的 <video>（新片段）：下一次開始切換時收回舊的
+  const c = await ready();
+  key(c.env);
+  assert.deepEqual(c.net.revoked, [], '還接在頁面上：不收');
+  c.env.tw.player.removeChild(c.v);
+  goTo(c.env, TW_CLIP2);
+  const nv = newVideo(c.env.dom, 30);
+  c.env.tw.player.appendChild(nv.video);
+  c.env.tw.video = nv.video;
+  const c2 = clipify(c.env, { src: CLIP_SRC2 });
+  await pressOn(c.env);
+  assert.equal(c2.net.fetches.length, 1, '前提：新元素開始切換');
+  assert.deepEqual(c2.net.revoked, [c.u], '開始切換：收回不在頁面上的舊持有者');
+  assert.equal(gone(c.v), 0);
+});
+
+test('Twitch 診斷：live-mode／live-cors 只帶列舉值；任何診斷都不含錄影編號、片段 slug、影片來源網址、blob 網址', async () => {
   const env = twVodEnv();
   await vodOn(env);
   await vodHeard(env);
   seekTo(env, 30.2);
   const clip = twVodEnv({ href: TW_CLIP, duration: 30 });
-  const { v } = clipify(clip);
+  const { v, net } = clipify(clip);
   await pressOn(clip);
+  await fetched(clip, net);
   loaded(v, 4);
   await settle(clip);
-  for (const d of clip.by('live-cors')) assert.deepEqual(Object.keys(d), ['step']);
-  for (const e of [env, clip]) {
-    for (const d of e.diags()) for (const bad of ['2345678901', TW_SLUG, 'somechan', 'twitchcdn', 'blob:', SID]) assert.ok(!d.raw.includes(bad), `${d.event} ${d.raw}`);
+  const bad = twVodEnv({ href: TW_CLIP, duration: 30 });
+  const b = clipify(bad);
+  await pressOn(bad);
+  b.net.fetches[0].resolve(clipRes({ status: 404 }));
+  await settle(bad);
+  const STEPS = ['fetch', 'fetch-fail', 'swap', 'reloaded', 'error', 'timeout', 'stale', 'restore'];
+  const WHY = ['network', 'status', 'timeout', 'size', 'blob', 'none'];
+  for (const e of [clip, bad]) {
+    for (const d of e.by('live-cors')) {
+      assert.ok(STEPS.includes(d.step), d.step);
+      if (d.step === 'fetch-fail') { assert.deepEqual(Object.keys(d), ['step', 'why']); assert.ok(WHY.includes(d.why), d.why); } else assert.deepEqual(Object.keys(d), ['step']);
+    }
+  }
+  assert.deepEqual(corsSteps(bad), ['fetch', 'fetch-fail:status']);
+  for (const e of [env, clip, bad]) {
+    for (const d of e.diags()) for (const s of ['2345678901', TW_SLUG, 'somechan', 'twitchcdn', 'blob:', 'sig=', SID]) assert.ok(!d.raw.includes(s), `${d.event} ${d.raw}`);
   }
 });
 
