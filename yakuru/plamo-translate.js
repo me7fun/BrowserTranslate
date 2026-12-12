@@ -8,6 +8,7 @@
 //   長文字依句號／換行切成每段不超過 maxChunkChars 的片段逐段送（片段之間帶上一段原文＋譯文當上下文），
 //   每段的輸出上限依長度調整（nPredictFor）；仍被截斷就丟 PLAMO_TRUNCATED（明確失敗，不靜默截斷）。回 { dst, ms, retried }。
 //   html:true（網頁的行內重排）：text 是 <a i=k>…</a> 寫法，切片不切開標籤，每片譯文的標籤編號對不上丟 PLAMO_TAGS（見 translate）。
+//   html:true 時另外處理 PLaMo 把 < 和「〈」搞混的輸出（repairAngleTags／dropStrayAngles／angleContext，plans/yakuru-backlog-batch4.md）。
 // - 詞彙表：只套使用者詞彙表（live.plamoGlossary，所有功能共用）；內建的直播用語（boss→頭目 等）只給直播字幕，
 //   套到一般文字會翻錯（真機：「My boss said…」→「我的頭目說…」）。extraGlossary（影片字幕的人名對照表）排在最前面。
 //   glossaryFingerprint(cfg)：使用者詞彙表（與非預設模型檔）的指紋，PLaMo 的快取輸入加上它（詞彙表或模型大小改了不命中舊譯文）。
@@ -426,6 +427,79 @@ function closeOpenLinks(html) {
   return out + s.slice(pos);
 }
 
+// ---- 角括號〈〉（plans/yakuru-backlog-batch4.md 問題 1）----
+// PLaMo 會把 <a i=k> 的 < 和中日文的「〈」搞混：在每個 <a 前面多寫一個〈（同一段裡自我重複、經上下文傳染下一片）、
+// 把 < 寫成〈（〈a i=7>）、把 </a> 寫成〉。分兩層處理，都只在「整段原文沒有〈也沒有〉」時動手：
+// - 逐片（repairAngleTags，closeOpenLinks 之前）：只修看得出是標籤的地方，只插入、不刪字——
+//   ①〈 後面緊接開標籤的樣子（a i=k>）→ 在〈後面補 <（〈留著，配不配得上對交給整段層）；〈/a> → </a>
+//   ②開著的連結在下一個開標籤（或結尾）之前沒有自己的 </a>、而在任何標籤之前先遇到〉（連結文字裡沒有〈）→ </a> 補在〉前面、〉留著
+// - 整段（dropStrayAngles，各片接回之後）：由左到右配對，整段都配不上對的〈、〉才拿掉；成對的一律保留
+//   （原文 "…" 譯成〈…〉、跨片的引述都是合法的）。讀快取的規則用同一個 strayAngles 判斷。
+// - 傳給下一片的上下文（angleContext）：同樣在「目前為止的整段」上配對；配不上的〉拿掉，配不上的〈有兩個以上才拿掉
+//   （跨片的合法引述在這時只會有一個還沒收尾的〈；落單的那種是每個連結一個）。只影響上下文，不影響輸出
+const ANGLE_RE = /[〈〉]/;
+const ANGLE_OPEN_TAG_RE = /〈(?=\s*a\s+i\s*=\s*["']?\d{1,3}["']?\s*>)/gi;
+const ANGLE_CLOSE_TAG_RE = /〈(?=\s*\/\s*a\s*>)/gi;
+
+function repairAngleTags(src, dst) {
+  const s0 = String(dst);
+  if (ANGLE_RE.test(String(src)) || !ANGLE_RE.test(s0)) return s0;
+  const s = s0.replace(ANGLE_CLOSE_TAG_RE, '<').replace(ANGLE_OPEN_TAG_RE, '〈<');
+  const tags = Array.from(s.matchAll(A_TAG_RE));
+  let out = '';
+  let pos = 0;
+  for (let k = 0; k < tags.length; k++) {
+    const m = tags[k];
+    if (/^<\s*\//.test(m[0])) continue;
+    const next = tags[k + 1];
+    if (next && /^<\s*\//.test(next[0])) continue;   // 有自己的 </a>
+    const from = m.index + m[0].length;
+    const to = next ? next.index : s.length;
+    const j = s.indexOf('〉', from);
+    if (j === -1 || j >= to || s.slice(from, j).includes('〈') || s.slice(from, j).includes('<')) continue;
+    out += `${s.slice(pos, j)}</a>`;
+    pos = j;
+  }
+  return out + s.slice(pos);
+}
+
+// 原文（src）有〈或〉→ null（不判）；否則回譯文（dst）裡整段配不上對的〈、〉的位置（遞增）。⟦k⟧ 與 <a> 寫法結果相同
+function strayAngles(src, dst) {
+  if (ANGLE_RE.test(String(src))) return null;
+  const s = String(dst);
+  const open = [];
+  const out = [];
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '〈') open.push(i);
+    else if (s[i] === '〉') { if (open.length) open.pop(); else out.push(i); }
+  }
+  return out.concat(open).sort((a, b) => a - b);
+}
+
+function dropAt(s, idx) {
+  if (!idx.length) return s;
+  const drop = new Set(idx);
+  let out = '';
+  for (let i = 0; i < s.length; i++) if (!drop.has(i)) out += s[i];
+  return out;
+}
+
+function dropStrayAngles(src, dst) {
+  const idx = strayAngles(src, dst);
+  return idx ? dropAt(String(dst), idx) : String(dst);
+}
+
+// 傳給下一片的上下文：outs＝到這一片為止各片的譯文（逐片修過標籤、還沒做整段清理），回最後一片清過的樣子
+function angleContext(src, outs) {
+  const all = outs.join('');
+  const last = String(outs[outs.length - 1]);
+  const idx = strayAngles(src, all);
+  if (!idx || !idx.length) return last;
+  const opens = idx.filter((i) => all[i] === '〈').length;
+  const base = all.length - last.length;
+  return dropAt(last, idx.filter((i) => i >= base && (all[i] === '〉' || opens >= 2)).map((i) => i - base));
+}
+
 // 一片譯文的標籤編號是不是和那一片原文完全相同（每個各一次，先後可以不同）。
 // 原文是 toHtml 的輸出（寫法固定），直接取編號；譯文用 fromHtml 判——和網頁那邊整段驗的是同一套
 // （巢狀、沒閉合、看不懂的標籤、沒跳脫的 < > 都不合格；屬性加引號、多空白照收）。
@@ -542,12 +616,14 @@ function createPlamoTranslator({ manager, host, getConfig, log, isShuttingDown =
         }
         ms += r.ms;
         retried = retried || r.retried;
-        const dst = html ? closeOpenLinks(r.dst) : r.dst;
+        // 角括號：逐片只修標籤（只插入），整段配不上對的〈〉等接回後才拿掉；上下文用清過落單〈的版本（見 angleContext）
+        const dst = html ? closeOpenLinks(repairAngleTags(text, r.dst)) : r.dst;
         if (html && !(sameTags(piece.text, dst) && (typeof pieceOk !== 'function' || pieceOk(piece.text, dst)))) throw new PlamoRouteError('PLAMO_TAGS', { retried });
         outs.push(dst);
-        hist = [{ src: piece.text, dst }];
+        hist = [{ src: piece.text, dst: html ? angleContext(text, outs) : dst }];
       }
-      return { dst: joinPieces(pieces, outs, targetLang), ms, retried, pieces: pieces.length };
+      const joined = joinPieces(pieces, outs, targetLang);
+      return { dst: html ? dropStrayAngles(text, joined) : joined, ms, retried, pieces: pieces.length };
     }
 
     function end() {
@@ -588,6 +664,10 @@ module.exports = {
   splitHtmlForPlamo,
   splitHtmlSentences,
   sameTags,
+  repairAngleTags,
+  strayAngles,
+  dropStrayAngles,
+  angleContext,
   joinPieces,
   checkCachedPlamo,
   createPlamoTranslator,

@@ -25,7 +25,7 @@ const { runClaudeJsonFast, SPOT_CLASSES, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAG
 const { extractItems } = require('./partial-json');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
-const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal, splitHtmlSentences, sameTags, checkCachedPlamo, splitHtmlForPlamo, CALLER_LIMITS } = require('./plamo-translate');
+const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, isFatal, splitHtmlSentences, sameTags, checkCachedPlamo, splitHtmlForPlamo, CALLER_LIMITS, strayAngles } = require('./plamo-translate');
 const { GOOGLE_MODEL } = require('./config');
 const { toHtml, fromHtml, looksSimplified } = require('./google-html');
 const { GOOGLE_PUBLIC } = require('./google-text');
@@ -1211,6 +1211,8 @@ function routeWebpage(reqIn, deps, opts, { settings, log }) {
 // - 舊遮法切壞的長段落（plans/yakuru-backlog-batch2.md B18a）：帶 units、超過切片上限、data 沒有 split:2、舊遮法（citeAsEnd:false）
 //   和現行遮法切出的片段長度不同 → 當沒命中、重翻（log event=plamo-cache-resplit）；帶 units 的段落寫快取時 data 多帶 split:2
 //  （舊版不看的欄位；沒有這個標記，重翻寫回後下次讀取仍會判不同、永遠 miss）。快取鍵不變；使用者改過的照用。
+// - 連結前落單「〈」的舊譯文（plans/yakuru-backlog-batch4.md 問題 1）：帶 units、原文沒有〈〉、譯文有整段配不上對的〈〉→ 當沒命中、
+//   重翻（log event=plamo-cache-angle）；不加標記（重翻結果一定成對）。使用者改過的照用。
 // 回傳形狀與 Claude 路徑相同：{ items, cached, retried, durationMs }；紀錄記一筆（model 'plamo'）。
 // 舊遮法切壞的快取項目：hit 是 cache.get 的整筆；e 是批內的段落（text 是 ⟦k⟧ 寫法）
 function plamoNeedsResplit(e, hit) {
@@ -1221,6 +1223,14 @@ function plamoNeedsResplit(e, hit) {
   if (h.length <= max) return false;
   const lens = (pieces) => pieces.map((p) => p.text.length).join(',');
   return lens(splitHtmlForPlamo(h, max, { citeAsEnd: false })) !== lens(splitHtmlForPlamo(h, max));
+}
+
+// 連結前落單「〈」的快取項目（plans/yakuru-backlog-batch4.md 問題 1）：帶 units、使用者沒改過、原文沒有〈〉、譯文裡有整段配不上對的〈〉
+// （和 plamo-translate.js 整段清理同一個 strayAngles）。重翻的結果一定成對，所以不用另加標記也不會一直沒命中
+function plamoStrayAngle(e, hit) {
+  if (!e || !e.units || !hit || hit.editedAt || !hit.data || typeof hit.data.text !== 'string') return false;
+  const idx = strayAngles(e.text, hit.data.text);
+  return Boolean(idx && idx.length);
 }
 
 function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
@@ -1252,6 +1262,10 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
         if (hit && hit.editedAt) return true;   // 使用者在設定頁改過：照用
         if (plamoNeedsResplit(entries.get(u), hit)) {
           log.warn(`[yakuru] ${ts()} 網頁翻譯 task=${TASK} model=${model} event=plamo-cache-resplit（快取裡的長段落是舊切法翻的，當沒命中、重翻）`);
+          return false;
+        }
+        if (plamoStrayAngle(entries.get(u), hit)) {
+          log.warn(`[yakuru] ${ts()} 網頁翻譯 task=${TASK} model=${model} event=plamo-cache-angle（快取裡的譯文有落單的〈〉，當沒命中、重翻）`);
           return false;
         }
         const v = checkCachedPlamo({ src: entries.get(u).text, dst: text, targetLang: req.targetLang, glossary: userGlossary });

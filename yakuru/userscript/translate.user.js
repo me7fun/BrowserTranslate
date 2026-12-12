@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.65
+// @version      0.15.66
 // @name:zh-TW   Yakuru - 網頁、字幕、圖片翻譯
 // @name:zh-CN   Yakuru - 网页、字幕、图片翻译
 // @name:ja      Yakuru - ウェブ・字幕・画像翻訳
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.65';
+const VERSION = '0.15.66';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -15122,6 +15122,23 @@ function startWebpage(diag, loaderHost, live) {
   // 僅譯文模式＝原地換字
   function inPlace() { return view().displayMode === 'translation'; }
 
+  // 逐節點送法實際會送出的文字節點（序號）：程式碼與自己就不用翻的（數字、符號、已是目標語言）不送
+  function nodeSendIdx(P) {
+    const lang = langOf(P.el);
+    const idx = [];
+    P.tn.forEach((t, i) => {
+      if (t.code || webTextSkipReason(t.text, { minChars: 1, targetLang: view().targetLang, langHint: lang })) return;
+      idx.push(i);
+    });
+    return idx;
+  }
+
+  // 僅譯文模式下這段翻不了：文字節點超過 WEB_MARK_MAX（帶標記的送法不收），而且逐節點要送的也超過（一批送不完）。
+  // 文字節點多、但大多是引用編號的 [ ]、數字、上標這類不用送的（英文維基首段常見）→ 不算，改走新格式或逐節點（plans/yakuru-backlog-batch4.md）
+  function tooManyNodes(P) {
+    return inPlace() && P.tn.length > WEB_MARK_MAX && nodeSendIdx(P).length > WEB_MARK_MAX;
+  }
+
   // 段落分類：重新擷取文字、決定要不要翻
   function classify(P) {
     const x = xOf(P);
@@ -15131,7 +15148,7 @@ function startWebpage(diag, loaderHost, live) {
     P.tmpl = x.tmpl;
     let why = x.codeOnly ? 'code' : x.iconOnly ? 'icon-font' : webTextSkipReason(x.text, { minChars: w.minChars, targetLang: view().targetLang, langHint: langOf(P.el) });
     if (!why && x.text.length > WEB_ITEM_MAX_CHARS) why = 'too-long';
-    if (!why && inPlace() && x.tnodes.length > WEB_MARK_MAX) why = 'too-many-nodes';
+    if (!why && tooManyNodes(P)) why = 'too-many-nodes';
     if (!why && (foughtEls.has(P.el) || x.tnodes.some((t) => foughtNodes.has(t.node)))) why = 'fight';
     // 選項與提示字只在僅譯文模式翻；提示字：欄位之後變成不該碰的（改成密碼欄、名稱變敏感、標了不翻譯）就不翻
     if (!why && (P.ph || P.opt) && !inPlace()) why = 'form';
@@ -15273,7 +15290,8 @@ function startWebpage(diag, loaderHost, live) {
           noInl = ie ? 'long' : 'esc';
         }
       }
-      const enc = webMarkEncode(P.tmpl, P.tn.map((t) => t.text));
+      // 文字節點超過 WEB_MARK_MAX：伺服器不收這麼多格，不送帶標記的、直接逐節點
+      const enc = P.tn.length <= WEB_MARK_MAX ? webMarkEncode(P.tmpl, P.tn.map((t) => t.text)) : null;
       if (enc && enc.text.length <= WEB_ITEM_MAX_CHARS) {
         const keep = [];
         // 和 webMarkDecode 驗的同一個條件：原文沒有字母的格（[1]、數字、符號、空白）留空也算合格，不列進 keep
@@ -15281,16 +15299,13 @@ function startWebpage(diag, loaderHost, live) {
         return { kind: 'marked', esc: enc.esc, noInl, items: [item({ id: P.id, text: enc.text, marks: enc.marks, keep })] };
       }
     }
-    const lang = langOf(P.el);
-    const idx = [];
-    const items = [];
+    const idx = nodeSendIdx(P);
     const must = mustOf(P);
-    P.tn.forEach((t, i) => {
-      if (t.code || webTextSkipReason(t.text, { minChars: 1, targetLang: view().targetLang, langHint: lang })) return;
-      idx.push(i);
+    const items = idx.map((i) => {
+      const t = P.tn[i];
       const it = { id: `${P.id}.${i}`, text: t.text };
       if (!must[i] && WEB_LETTER_RE.test(String(t.text))) it.frag = true;
-      items.push(item(it));
+      return item(it);
     });
     return { kind: 'nodes', idx, noInl, items };
   }
@@ -15401,7 +15416,7 @@ function startWebpage(diag, loaderHost, live) {
         // 多個文字節點卻只有整段譯文（雙語時翻的）：要逐節點的譯文 → 另送（對照表有就直接套）
         removeTr(P);
         P.ver++;
-        if (P.tn.length > WEB_MARK_MAX) { P.skip = 'too-many-nodes'; P.state = 'skip'; return false; }
+        if (tooManyNodes(P)) { P.skip = 'too-many-nodes'; P.state = 'skip'; return false; }
         P.state = 'idle';
         enqueue(P, false);
         return false;

@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const {
-  splitForPlamo, splitHtmlForPlamo, joinPieces, nPredictFor, glossaryFingerprint, createPlamoTranslator, CALLER_LIMITS, PLAMO_PUBLIC, httpError, publicCode, isFatal,
+  splitForPlamo, splitHtmlForPlamo, joinPieces, strayAngles, dropStrayAngles, nPredictFor, glossaryFingerprint, createPlamoTranslator, CALLER_LIMITS, PLAMO_PUBLIC, httpError, publicCode, isFatal,
 } = require('../plamo-translate');
 const { toHtml, fromHtml } = require('../google-html');
 const { inlineOk } = require('../webpage');
@@ -469,6 +469,120 @@ test('行內重排 html 模式：上一個 <a> 還沒關就開下一個 → 先�
   assert.equal(await codeOf(run('<a i=2>水中<a i=1>浸泡</a></a>')), 'PLAMO_TAGS', '真的巢狀：補完多一個 </a>');
   assert.equal(await codeOf(run('<a i=2>水中</a><a i=1>浸泡')), 'PLAMO_TAGS', '結尾沒關的不補');
   assert.equal((await run('<a i=2>水中<a i=1>浸泡</a>', {})).dst, '<a i=2>水中<a i=1>浸泡</a>', '純文字模式原樣回');
+});
+
+// ---- 0.16.12 角括號〈〉（plans/yakuru-backlog-batch4.md 問題 1）----
+// 英文維基 Matcha「In Japan, illustrations of "matcha jars"…」：原文（⟦k⟧ 寫法）與真機重放（PLaMo 2B、溫度 0）的三片原始輸出
+const MATCHA_SRC = 'In Japan, illustrations of "⟦1⟧matcha jars⟦/1⟧" (⟦2⟧抹茶壺⟦/2⟧, in this case referring to ⟦3⟧tea caddies⟦/3⟧) appear in the ⟦4⟧Kundaikan sōchōki⟦/4⟧ (⟦5⟧君台観左右帳記⟦/5⟧, literally "Record of Appraising Objects for the Lord’s Viewing Stand"), a ⟦6⟧Muromachi-period⟦/6⟧ manual on art connoisseurship and interior decoration compiled by the art connoisseurs ⟦7⟧Nōami⟦/7⟧ and ⟦8⟧Sōami⟦/8⟧ for the shogun ⟦9⟧Ashikaga Yoshimasa⟦/9⟧. The "Nōami-bon" (1476)⟦10⟧[36]⟦/10⟧ and "Sōami-bon" (1511)⟦11⟧[34]⟦/11⟧⟦12⟧: 314⟦/12⟧ versions of this text both include such illustrations, indicating that the term matcha (⟦13⟧抹茶⟦/13⟧) was already in use in the late 15th century. Furthermore, in the oldest surviving manuscript of the Sōami-bon, the "⟦14⟧Tōhoku University⟦/14⟧ manuscript" (dated to 1559, the second year of ⟦15⟧Eiroku⟦/15⟧), the characters ⟦16⟧抹茶⟦/16⟧ are glossed with the phonetic reading "Surichatsubo" (⟦17⟧スリチヤツホ⟦/17⟧), indicating that the word may originally have been pronounced suricha rather than matcha.⟦18⟧[37]⟦/18⟧';
+const MATCHA_RAW = [
+  '在日本，〈<a i=1>抹茶壺</a>〉（〈<a i=2>抹茶壺</a>，在此指〈<a i=3>茶壺</a>）的插圖出現在〈<a i=4>君台觀左右帳記</a>（〈<a i=5>君台觀左右帳記</a>，字面意思為「供君王觀賞之物品評鑑記」）中，這是一本由藝術鑑賞家〈<a i=7>能阿美</a>等人編撰的〈<a i=6>室町時代</a>藝術鑑賞與室內裝飾手冊，',
+  '〈<a i=8>宗阿美</a>為將軍〈<a i=9>足利義政</a>所繪。此文本的〈「能阿美本」(1476)<a i=10>[36]</a>與〈「宗阿美本」(1511)<a i=11>[34]</a><a i=12>: 314</a>版本均包含此類插圖，顯示「抹茶」(〈<a i=13>抹茶</a>)一詞在 15 世紀末就已在使用。',
+  '此外，在現存最古老的宗阿美本手稿「〈<a i=14>東北大學</a>手稿」（日期為 1559 年，即〈<a i=15>永祿〉2 年）中，〈<a i=16>抹茶</a>字被註釋為讀音「Surichatsubo」(〈<a i=17>スリチヤツホ</a>)，顯示該詞原先可能發音為 suricha 而非 matcha。<a i=18>[37]</a>',
+];
+
+// 假推論層：第 n 次呼叫回 replies[n-1]（函式就叫它）；記下每次送進來的原文與上下文
+function histTranslator(replies, max) {
+  const calls = [];
+  const manager = {
+    availability: () => ({ modelPath: 'QZM' }),
+    openLane: () => ({
+      infer: async ({ text, history }) => {
+        calls.push({ text, history });
+        const r = replies[calls.length - 1];
+        return { dst: typeof r === 'function' ? r(text) : r, ms: 1, retried: false };
+      },
+      close() {}, promote() {},
+    }),
+  };
+  const host = { hold() {}, release() {}, touch() {}, waitReady: async () => {} };
+  const limits = max ? { callers: { webpage: { maxChunkChars: max } } } : {};
+  const tr = createPlamoTranslator({ manager, host, getConfig: () => defaultConfig(), log: { info() {}, warn() {} }, limits });
+  const run = async (text, opts = { html: true }) => {
+    const sess = tr.begin({ caller: 'webpage', timeoutMs: 10000 });
+    try { return await sess.translate(text, { targetLang: 'zh-TW', ...opts }); } finally { sess.end(); }
+  };
+  return { run, calls };
+}
+const angles = (s) => (String(s).match(/[〈〉]/g) || []).join('');
+
+test('0.16.12 角括號：Matcha 真機三片——連結前落單的〈在整段接回後拿掉、合法成對的〈抹茶壺〉保留；漏寫 </a> 寫成〉的連結在〉前面補 </a>；傳給下一片的上下文已清掉落單的〈', async () => {
+  const html = toHtml(MATCHA_SRC);
+  assert.equal(splitHtmlForPlamo(html, CALLER_LIMITS.webpage.maxChunkChars).length, 3, '前提：照正式上限切成三片');
+  const tr = histTranslator(MATCHA_RAW);
+  const r = await tr.run(html);
+  assert.equal(r.pieces, 3);
+  const back = fromHtml(r.dst, 'zh-TW', MATCHA_SRC);
+  assert.ok(back && inlineOk(MATCHA_SRC, back, 18), '標籤合格、換得回 ⟦k⟧');
+  assert.equal(back,
+    '在日本，〈⟦1⟧抹茶壺⟦/1⟧〉（⟦2⟧抹茶壺⟦/2⟧，在此指⟦3⟧茶壺⟦/3⟧）的插圖出現在⟦4⟧君台觀左右帳記⟦/4⟧（⟦5⟧君台觀左右帳記⟦/5⟧，字面意思為「供君王觀賞之物品評鑑記」）中，這是一本由藝術鑑賞家⟦7⟧能阿美⟦/7⟧等人編撰的⟦6⟧室町時代⟦/6⟧藝術鑑賞與室內裝飾手冊，'
+    + '⟦8⟧宗阿美⟦/8⟧為將軍⟦9⟧足利義政⟦/9⟧所繪。此文本的「能阿美本」(1476)⟦10⟧[36]⟦/10⟧與「宗阿美本」(1511)⟦11⟧[34]⟦/11⟧⟦12⟧: 314⟦/12⟧版本均包含此類插圖，顯示「抹茶」(⟦13⟧抹茶⟦/13⟧)一詞在 15 世紀末就已在使用。'
+    + '此外，在現存最古老的宗阿美本手稿「⟦14⟧東北大學⟦/14⟧手稿」（日期為 1559 年，即〈⟦15⟧永祿⟦/15⟧〉2 年）中，⟦16⟧抹茶⟦/16⟧字被註釋為讀音「Surichatsubo」(⟦17⟧スリチヤツホ⟦/17⟧)，顯示該詞原先可能發音為 suricha 而非 matcha。⟦18⟧[37]⟦/18⟧');
+  assert.equal(angles(back), '〈〉〈〉', '只剩兩對');
+  // 上下文：第二片收到的上一片譯文沒有落單的〈（〈抹茶壺〉那一對還在）；第三片同樣
+  assert.equal(tr.calls[1].history.length, 1);
+  assert.equal(angles(tr.calls[1].history[0].dst), '〈〉');
+  assert.ok(tr.calls[1].history[0].dst.includes('〈<a i=1>抹茶壺</a>〉'));
+  assert.equal(angles(tr.calls[2].history[0].dst), '');
+  assert.equal(tr.calls[2].history[0].src, tr.calls[1].text, '上下文的原文照舊是上一片原文');
+});
+
+test('0.16.12 角括號：跨片的合法引述（兩片原文都沒有〈〉、譯文一對〈〉跨兩片）→ 整段輸出與傳給下一片的上下文都保留；第二片連結漏寫 </a>、緊接著〉→ </a> 補在〉前面，〉照留', async () => {
+  const html = `${'甲'.repeat(30)} <a i=1>Alpha</a> said this. ${'乙'.repeat(30)} <a i=2>Beta</a> end.`;
+  assert.equal(splitHtmlForPlamo(html, 60).length, 2, '前提：兩片');
+  const p1 = `他說：〈<a i=1>甲</a>${'丙'.repeat(10)}`;
+  for (const [p2, want2] of [
+    [`${'丁'.repeat(10)}<a i=2>乙</a>〉。`, `${'丁'.repeat(10)}<a i=2>乙</a>〉。`],
+    [`${'丁'.repeat(10)}<a i=2>乙〉。`, `${'丁'.repeat(10)}<a i=2>乙</a>〉。`],
+  ]) {
+    const tr = histTranslator([p1, p2], 60);
+    const r = await tr.run(html);
+    assert.equal(r.dst, p1 + want2);
+    assert.equal(tr.calls[1].history[0].dst, p1, '上下文保留跨片引述的開頭〈');
+  }
+});
+
+test('0.16.12 角括號：〈 取代了 < 的標籤（〈a i=k>）補回 <、〈/a> 換回 </a>，標籤因此合格；補出來的〈配不上就在整段拿掉（真機：彎引號、拿掉引號的兩種變化原本整段退回）', async () => {
+  const cSrc = toHtml('In Japan, illustrations of “⟦1⟧matcha jars⟦/1⟧” (⟦2⟧抹茶壺⟦/2⟧, in this case referring to ⟦3⟧tea caddies⟦/3⟧) appear in the ⟦4⟧Kundaikan sōchōki⟦/4⟧ (⟦5⟧君台観左右帳記⟦/5⟧, literally "Record"), a ⟦6⟧Muromachi-period⟦/6⟧ manual compiled by ⟦7⟧Nōami⟦/7⟧');
+  const cRaw = '在日本，〈<a i=1>抹茶壺</a>〉（<a i=2>抹茶壺</a>，在此指 <a i=3>茶壺</a>）的插圖出現在〈<a i=4>君台觀左右帳記</a>（<a i=5>君台観左右帳記</a>，字面意思為「供君見之物評鑑記」）中，這是一本由藝術鑑賞家〈a i=7>能阿美</a>編撰的〈<a i=6>室町時代</a>藝術鑑賞與室內裝飾手冊。';
+  const c = await histTranslator([cRaw], 2000).run(cSrc);
+  assert.equal(c.dst, '在日本，〈<a i=1>抹茶壺</a>〉（<a i=2>抹茶壺</a>，在此指 <a i=3>茶壺</a>）的插圖出現在<a i=4>君台觀左右帳記</a>（<a i=5>君台観左右帳記</a>，字面意思為「供君見之物評鑑記」）中，這是一本由藝術鑑賞家<a i=7>能阿美</a>編撰的<a i=6>室町時代</a>藝術鑑賞與室內裝飾手冊。');
+  const qSrc = toHtml('Furthermore, the ⟦14⟧Tōhoku University⟦/14⟧ manuscript (dated to 1559, the second year of ⟦15⟧Eiroku⟦/15⟧), the characters ⟦16⟧抹茶⟦/16⟧ are glossed with the reading "Surichatsubo" (⟦17⟧スリチヤツホ⟦/17⟧), indicating suricha.⟦18⟧[37]⟦/18⟧');
+  const qRaw = '此外，在現存最古老的總阿彌本手稿〈a i=14>東北大學</a>手稿（日期為1559年，即〈a i=15>永祿</a>二年）中，〈a i=16>抹茶</a>二字被註釋為讀音「スリチヤツホ」（〈a i=17>スリチヤツホ</a>），顯示該詞原先可能發音為 suricha 而非 matcha。<a i=18>[37]</a>';
+  const q = await histTranslator([qRaw], 2000).run(qSrc);
+  assert.equal(q.dst, '此外，在現存最古老的總阿彌本手稿<a i=14>東北大學</a>手稿（日期為1559年，即<a i=15>永祿</a>二年）中，<a i=16>抹茶</a>二字被註釋為讀音「スリチヤツホ」（<a i=17>スリチヤツホ</a>），顯示該詞原先可能發音為 suricha 而非 matcha。<a i=18>[37]</a>');
+  const src2 = '<a i=1>甲</a>和<a i=2>乙</a>';
+  assert.equal((await histTranslator(['<a i=1>A〈/a>和<a i=2>B</a>'], 2000).run(src2)).dst, '<a i=1>A</a>和<a i=2>B</a>');
+  assert.equal((await histTranslator(['〈A I="1">A</a>和<a i=2>B</a>'], 2000).run(src2)).dst, '<A I="1">A</a>和<a i=2>B</a>', '大小寫、屬性加引號也認得');
+});
+
+test('0.16.12 角括號：不可以改的——原文有〈〉整段不動（連落單的也留著）；本來成對（貼著標籤、在連結裡、和連結無關）不動；沒有〈〉不動；漏寫 </a> 但〉前面的連結文字裡有〈（〈X〉在連結裡）不補；不帶 html 原樣', async () => {
+  const src = '<a i=1>甲</a>和<a i=2>乙</a>';
+  const same = async (s, out, opts) => assert.equal((await histTranslator([out], 2000).run(s, opts)).dst, out, out);
+  await same('〈書〉<a i=1>甲</a>和<a i=2>乙</a>', '〈<a i=1>A</a>和〈<a i=2>B</a>〈書〉');
+  await same('<a i=1>甲</a>和<a i=2>乙</a>〉', '〈<a i=1>A</a>和<a i=2>B</a>');
+  await same(src, '〈<a i=1>A</a>〉和<a i=2>B</a>');
+  await same(src, '<a i=1>〈A〉</a>和<a i=2>B</a>');
+  await same(src, '〈書〉<a i=1>A</a>和〈<a i=2>B</a>〉');
+  await same(src, '<a i=1>A</a>和<a i=2>B</a>');
+  assert.equal((await histTranslator(['<a i=1>〈A〉 x<a i=2>B</a>'], 2000).run(src)).dst, '<a i=1>〈A〉 x</a><a i=2>B</a>', '照舊由 closeOpenLinks 補');
+  await same(src, '〈<a i=1>A</a>和<a i=2>B</a>', {});
+  assert.equal((await histTranslator(['〈<a i=1>A</a>和<a i=2>B</a>'], 2000).run(src)).dst, '<a i=1>A</a>和<a i=2>B</a>', '對照：帶 html 時落單的拿掉');
+});
+
+test('0.16.12 角括號：漏寫 </a> 寫成〉（永祿〉）——前面沒有開著的〈時，</a> 補在〉前面、落單的〉在整段拿掉；前面有〈時成一對保留', async () => {
+  const src = '<a i=15>Eiroku</a>), the characters <a i=16>抹茶</a> are';
+  assert.equal((await histTranslator(['即<a i=15>永祿〉2 年）中，<a i=16>抹茶</a>字'], 2000).run(src)).dst, '即<a i=15>永祿</a>2 年）中，<a i=16>抹茶</a>字');
+  assert.equal((await histTranslator(['即〈<a i=15>永祿〉2 年）中，〈<a i=16>抹茶</a>字'], 2000).run(src)).dst, '即〈<a i=15>永祿</a>〉2 年）中，<a i=16>抹茶</a>字');
+});
+
+test('0.16.12 strayAngles／dropStrayAngles（讀快取規則與整段清理同一個判斷）：原文有〈〉回 null；否則回配不上對的位置；⟦k⟧ 與 <a> 寫法結果相同', () => {
+  assert.equal(strayAngles('〈x〉', '〈'), null);
+  assert.deepEqual(strayAngles('x', '〈A〉〈B'), [3]);
+  assert.deepEqual(strayAngles('x', '〉A〈B〉〈'), [0, 5]);
+  assert.deepEqual(strayAngles('x', 'AB'), []);
+  assert.equal(dropStrayAngles('x', '〉A〈B〉〈'), 'A〈B〉');
+  assert.equal(dropStrayAngles('〈', '〉A〈'), '〉A〈');
+  assert.deepEqual(strayAngles('⟦1⟧a⟦/1⟧', '〈⟦1⟧甲⟦/1⟧'), strayAngles('<a i=1>a</a>', '〈<a i=1>甲</a>'));
 });
 
 test('行內重排 html 模式的 pieceOk：呼叫端給的逐片檢查（那一片原文, 那一片譯文）回 false → PLAMO_TAGS；標籤編號先驗、不合格就不呼叫它；沒給就只驗標籤', async () => {

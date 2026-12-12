@@ -675,6 +675,50 @@ test('B18a 快取重翻：帶 units、超過 400 字、新舊切法不同、沒�
   assert.equal(s.logs.filter((l) => l.includes('event=plamo-cache-resplit')).length, 1, '只有 Teapot 那一次');
 });
 
+// 0.16.12 角括號（plans/yakuru-backlog-batch4.md 問題 1）：快取裡已存的「連結前落單〈」→ 當沒命中重翻一次（不加標記：重翻結果的〈〉一定成對）
+test('0.16.12 快取重翻：帶 units、原文沒有〈〉、譯文有配不上對的〈〉的 PLaMo 快取 → 當沒命中、重翻、log event=plamo-cache-angle（不含原文）；再送命中；使用者改過、原文本來有〈〉、譯文成對、不帶 units 的照用', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const fp = glossaryFingerprint(s.srv.store.get());
+  const M = (n, x) => `⟦${n}⟧${x}⟦/${n}⟧`;
+  const keyOf = (text, units) => webpage.paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text, plamoGlossary: fp, units });
+  const put = (text, units, dst) => s.srv.cache.set(keyOf(text, units), { task: 'webpage', model: 'plamo', promptVersion: webpage.PROMPT_VERSION, data: units ? { text: dst, split: 2 } : { text: dst }, source: { text, targetLang: 'zh-TW', ...(units ? { units } : {}), glossary: true } });
+  // Matcha 那種：每個連結前一個落單的〈
+  const src = `Illustrations of "${M(1, 'matcha jars')}" refer to ${M(2, 'tea caddies')} made by ${M(3, 'Nōami')} long ago.`;
+  const bad = `〈${M(1, '抹茶壺')}〉的插圖指的是〈${M(2, '茶壺')}，由〈${M(3, '能阿美')}很久以前製作。`;
+  await put(src, 3, bad);
+  const r1 = await s.post('/translate/webpage', { targetLang: 'zh-TW', items: [{ id: 1, text: src, units: 3 }] });
+  assert.equal(r1.status, 200, r1.text);
+  assert.equal(r1.headers['x-cache'], 'MISS');
+  assert.equal(s.completions().length, 1, '重翻');
+  assert.notEqual(r1.json.items[0].text, bad);
+  assert.equal(r1.json.items[0].inline, true);
+  assert.ok(s.logs.some((l) => l.includes('event=plamo-cache-angle') && l.includes('task=webpage') && l.includes('model=plamo')), s.logs.join('\n'));
+  assert.ok(!s.logs.some((l) => l.includes('event=plamo-cache-angle') && (l.includes('matcha') || l.includes('抹茶'))), 'log 不含原文、譯文');
+  const r2 = await s.post('/translate/webpage', { targetLang: 'zh-TW', items: [{ id: 1, text: src, units: 3 }] });
+  assert.deepEqual([r2.headers['x-cache'], r2.json], ['HIT', r1.json], '再送命中（不會永遠 miss）');
+  assert.equal(s.completions().length, 1);
+  // 照用：使用者改過／原文本來有〈〉／譯文〈〉成對／不帶 units
+  const edited = src.replace('Illustrations', 'The illustrations');
+  await put(edited, 3, bad);
+  await s.srv.cache.update(keyOf(edited, 3), (e) => ({ ...e, editedAt: new Date().toISOString(), edited: true }));
+  const withAngle = `The book 〈Cha${M(1, 'kyō')}〉 by ${M(2, 'Lu Yu')} is old.`;
+  const withAngleDst = `〈${M(1, '茶經')}〈由${M(2, '陸羽')}所著，很古老。`;
+  const paired = `The term "${M(1, 'matcha')}" comes from ${M(2, 'Japan')} originally.`;
+  const pairedDst = `〈${M(1, '抹茶')}〉一詞原本來自${M(2, '日本')}。`;
+  const plain = 'Illustrations of matcha jars refer to tea caddies made long ago.';
+  const plainDst = '〈抹茶壺的插圖指的是很久以前做的茶壺。';
+  await put(withAngle, 2, withAngleDst);
+  await put(paired, 2, pairedDst);
+  await put(plain, undefined, plainDst);
+  const items = [{ id: 'e', text: edited, units: 3 }, { id: 'a', text: withAngle, units: 2 }, { id: 'q', text: paired, units: 2 }, { id: 'p', text: plain }];
+  const r3 = await s.post('/translate/webpage', { targetLang: 'zh-TW', items });
+  assert.equal(r3.status, 200, r3.text);
+  assert.equal(r3.headers['x-cache'], 'HIT', JSON.stringify(r3.json));
+  assert.equal(s.completions().length, 1, '都不送 PLaMo');
+  assert.deepEqual(r3.json.items.map((x) => x.text), [bad, withAngleDst, pairedDst, plainDst]);
+  assert.equal(s.logs.filter((l) => l.includes('event=plamo-cache-angle')).length, 1, '只有第一筆那一次');
+});
+
 test('品質包 3 讀快取時檢查：反白快取裡的壞譯文 → 當沒命中、重新推論；影片字幕整段快取裡有一句壞 → 整段當沒命中、重翻', async (t) => {
   const s = await startServer(t, { settings: ALL_PLAMO });
   const fp = glossaryFingerprint(s.srv.store.get());
