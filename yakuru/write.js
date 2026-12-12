@@ -25,7 +25,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { runClaudeJson } = require('./claude');
+const { runClaudeJson, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAGE } = require('./claude');
 const { WRITE_TARGET_LANGS, WRITE_TONES } = require('./config');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, safeJson } = require('./subtitles');
@@ -120,6 +120,9 @@ const PUBLIC_ERRORS = Object.freeze({
   TIMEOUT: [504, '寫作輔助超過時限'],
   SPAWN_ERROR: [502, '無法啟動 claude'],
   CLAUDE_EXIT_ERROR: [502, 'claude 執行失敗'],
+  // Claude Code 沒登入／找不到（plans/yakuru-claude-onboarding.md）：訊息固定，不帶 stderr 或 result 原文
+  CLAUDE_NOT_LOGGED_IN: [503, NOT_LOGGED_IN_MESSAGE],
+  CLAUDE_NOT_FOUND: [503, NOT_FOUND_MESSAGE],
   CLAUDE_ENVELOPE_ERROR: [502, 'claude 的輸出格式不正確'],
   INVALID_MODEL_JSON: [502, '模型回覆不是合法的 JSON'],
   SCHEMA_MISMATCH: [502, '模型回覆的格式不符合要求'],

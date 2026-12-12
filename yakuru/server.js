@@ -22,7 +22,7 @@ const claude = require('./claude');
 const { createWarmPool } = require('./claude-pool');
 const { ClaudeError } = claude;
 const { translateSubtitles, validateRequest } = require('./subtitles');
-const { translateGlossary } = require('./glossary');
+const { translateGlossary, validateGlossaryRequest, GLOSSARY_FALLBACK_MODEL } = require('./glossary');
 // 只引用需要的兩個函式（webpage.js 另有 MAX_TOTAL_CHARS 等常數與 subtitles.js 同名，這裡不引用）
 const { translateWebpage, validateWebpageRequest, sourceEditable, validateEditedText, MIN_UNITS } = require('./webpage');
 const {
@@ -38,7 +38,8 @@ const { createLiveTranslator } = require('./live-claude');
 const { createLiveService } = require('./live');
 const { createPlamoManager } = require('./live-plamo');
 const liveHaas = require('./live-haas');
-const { createPlamoHost } = require('./plamo-host');
+const { createPlamoHost, plamoWanted } = require('./plamo-host');
+const { createClaudeState, effectiveEngine, isClaude, FALLBACK_TASKS, PLAMO_FALLBACK_TASKS } = require('./claude-state');
 const { createHaasHost } = require('./haas-host');
 const vram = require('./vram');
 const { haasFiles } = require('./component-paths');
@@ -123,6 +124,10 @@ const FEATURE_PATHS = Object.freeze([
 ]);
 const FEATURE_PATH_SET = new Set(FEATURE_PATHS);
 const SCRIPT_VERSION_RE = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/;
+// Claude Code 沒裝／沒登入時的「暫時改用別的引擎」與新錯誤碼 CLAUDE_NOT_FOUND／CLAUDE_NOT_LOGGED_IN（plans/yakuru-claude-onboarding.md）：
+// 只對這一版以後的腳本（會顯示備援提示、認得新錯誤碼）。更舊的腳本照以前：不備援、收到 ISOLATION_CHECK_FAILED
+//（舊腳本會說「伺服器的 Claude 檢查沒過，請看設定頁」），不會在沒提示的情況下被送去 Google。MIN_SCRIPT_VERSION 不動
+const CLAUDE_FALLBACK_SCRIPT_VERSION = '0.15.61';
 
 function parseScriptVersion(v) {
   const m = typeof v === 'string' ? SCRIPT_VERSION_RE.exec(v) : null;
@@ -340,20 +345,27 @@ async function createServer(options = {}) {
   const children = new Set();          // 所有 claude 子程序（翻譯、版本查詢、自檢）
   const shutdownCtl = new AbortController();
 
-  // 啟動解析只做一次並記住
+  // 啟動解析在啟動時做一次並記住；之後只有 Claude 狀態探測（啟動後的自動重試、設定頁「重新檢查」）會重新解析
+  //（裝好 Claude Code 之後不用重開伺服器）
   let resolved = null;
   let resolveError = null;
   let resolveDetail = '';        // 解析失敗的原始原因（隔離自檢的 reason 用：CLAUDE_UNUSABLE 時設定頁直接顯示）
-  try {
-    resolved = (injectedResolve || claude.resolveClaudeCommand)(config);
-  } catch (e) {
-    // 錯誤碼都是 SPAWN_ERROR；訊息先講白話，原本的細節接在後面。
-    // 完全找不到任何可執行檔（notFound）才叫人安裝；CLAUDE_BIN 指到不存在的檔、.cmd 包裝等「有裝但不能用」只說無法啟動＋細節
-    resolveDetail = e && e.message ? String(e.message) : '';
-    resolveError = e && e.notFound === true
-      ? new ClaudeError('SPAWN_ERROR', `找不到 Claude Code。請安裝 Claude Code，或到「模型」改用其他引擎${resolveDetail ? `（細節：${resolveDetail}）` : ''}`, { notFound: true })
-      : new ClaudeError('SPAWN_ERROR', `無法啟動 Claude Code${resolveDetail ? `：${resolveDetail}` : ''}`);
+  function resolveNow() {
+    try {
+      resolved = (injectedResolve || claude.resolveClaudeCommand)(store.get());
+      resolveError = null;
+      resolveDetail = '';
+    } catch (e) {
+      // 錯誤碼都是 SPAWN_ERROR；訊息先講白話，原本的細節接在後面。
+      // 完全找不到任何可執行檔（notFound）才叫人安裝；CLAUDE_BIN 指到不存在的檔、.cmd 包裝等「有裝但不能用」只說無法啟動＋細節
+      resolved = null;
+      resolveDetail = e && e.message ? String(e.message) : '';
+      resolveError = e && e.notFound === true
+        ? new ClaudeError('SPAWN_ERROR', `找不到 Claude Code。請安裝 Claude Code，或到「模型」改用其他引擎${resolveDetail ? `（細節：${resolveDetail}）` : ''}`, { notFound: true })
+        : new ClaudeError('SPAWN_ERROR', `無法啟動 Claude Code${resolveDetail ? `：${resolveDetail}` : ''}`);
+    }
   }
+  resolveNow();
   const resolveCommand = () => {
     if (resolveError) throw resolveError;
     return resolved;
@@ -362,7 +374,10 @@ async function createServer(options = {}) {
   const claudeOptions = {
     resolveCommand, killTree: killFn, log, env: extraChildEnv, track: children, signal: shutdownCtl.signal,
     cwd: claudeCwd,
+    // 任何 Claude 路線讀到「沒登入」的外殼（claude.js 的 isNotLoggedIn）→ Claude 狀態立刻改成 not-logged-in（claudeState 在下面建立）
+    onNotLoggedIn: () => { if (claudeState) claudeState.markNotLoggedIn(); },
   };
+  let claudeState = null;
 
   // 可選元件的維護鎖（components.js）：安裝、移除、還原期間鎖住 venv／whisper-model／plamo，
   // 會啟動那些子行程的功能（語音辨識、譯圖、本機翻譯）先問鎖；沒有工作時永遠是空的，行為和以前相同
@@ -490,13 +505,158 @@ async function createServer(options = {}) {
     ...(childMarker ? { childMarker } : {}),
     maintenance: plamoLocked,
   });
-  const plamoHost = createPlamoHost({ plamo: livePlamo, getConfig: () => store.get(), log, limits: liveLimits.plamoHost, maintenance: plamoLocked });
+  // Claude Code 沒裝／沒登入、暫時改用 PLaMo 的功能（真的送過一筆才算）：算進「想用 PLaMo 的功能」，備援期間不會每筆都冷啟動；
+  // Claude 恢復（狀態回 ok）時清空，照原規則倒數釋放
+  const plamoFallbackTasks = new Set();
+  const plamoHost = createPlamoHost({
+    plamo: livePlamo, getConfig: () => store.get(), log, limits: liveLimits.plamoHost, maintenance: plamoLocked,
+    wanted: (cfg) => { const w = plamoWanted(cfg); for (const t of plamoFallbackTasks) w.add(t); return w; },
+  });
   const plamoTranslator = createPlamoTranslator({
     manager: livePlamo, host: plamoHost, getConfig: () => store.get(), log, isShuttingDown: () => shuttingDown, limits: liveLimits.plamoTranslate,
   });
 
   // Google 翻譯引擎（只有網頁翻譯選 'google' 時會用；關機時中止在途請求）
   const googleTranslator = createGoogleTranslator({ ...(googleFetch ? { fetch: googleFetch } : {}), shutdownSignal: shutdownCtl.signal, log });
+
+  // ---- Claude Code 的可用狀態與暫時改用別的引擎（plans/yakuru-claude-onboarding.md；規則見 claude-state.js）----
+  // 探測：重新解析執行檔 → 自檢（沒過、或執行檔換了才重跑）→ 確認登入（claude auth status，不花額度）。
+  // 啟動時那一次不重新解析、不重跑自檢（啟動流程已經做了），只等自檢結果再確認登入。
+  //   找不到執行檔 → missing；自檢不過 → unusable（行為同以前：不備援，回 ISOLATION_CHECK_FAILED 等）；
+  //   沒登入 → not-logged-in；已登入 → ok；auth status 看不懂（舊版 CLI 沒有這個指令）→ 當成 ok（真的沒登入時翻譯會回報、立刻改狀態）；
+  //   auth status 啟動不了、逾時 → unusable
+  const claudeUnavailable = (st) => st === 'missing' || st === 'not-logged-in';
+  const commandId = () => (resolved ? [resolved.command, ...resolved.prefixArgs].join('\u0000') : null);
+  async function probeClaude(reason) {
+    if (shuttingDown) return 'unusable';
+    if (reason !== 'startup') {
+      const before = commandId();
+      resolveNow();
+      if (isolation.ok !== true || commandId() !== before) startIsolation();
+    }
+    let iso = await currentIsolation();
+    if (iso.ok === null) iso = await startIsolation();
+    if (!iso.ok) return iso.reasonCode === 'CLAUDE_NOT_FOUND' ? 'missing' : 'unusable';
+    const login = await claude.checkLogin({ ...claudeOptions, config: store.get() });
+    if (login.state === 'ok' || login.state === 'unknown') return 'ok';
+    if (login.state === 'not-logged-in') return 'not-logged-in';
+    log.warn(`[yakuru] ${ts()} 無法確認 Claude Code 的登入狀態（${login.reason}）`);
+    return 'unusable';
+  }
+  claudeState = createClaudeState({
+    probe: probeClaude, log,
+    initial: resolveError && resolveError.notFound ? 'missing' : null,
+    onChange: (next) => {
+      // Claude 恢復：暫時改用 PLaMo 的功能不再算「想用 PLaMo」，照原規則倒數釋放
+      if (next === 'ok' && plamoFallbackTasks.size) { plamoFallbackTasks.clear(); plamoHost.sync('claude-ok'); }
+    },
+  });
+
+  // 本機 PLaMo 現在能不能接備援：執行檔與模型都在、有實例、沒在維護、不是停在錯誤
+  function plamoReady() {
+    const f = plamoFiles(store.get());
+    if (!f.serverFound || !f.modelFound) return false;
+    if (typeof childMarker === 'function' && !childMarker()) return false;
+    if (plamoLocked()) return false;
+    try { return plamoHost.status().state !== 'error'; } catch { return false; }
+  }
+  function notePlamoFallback(task) {
+    if (plamoFallbackTasks.has(task)) return;
+    plamoFallbackTasks.add(task);
+    plamoHost.sync('fallback');
+  }
+  // 功能的設定值：直播字幕是 live.engine（'claude'｜'plamo'）；人名對照表跟著字幕（字幕選 PLaMo 時固定用 GLOSSARY_FALLBACK_MODEL）
+  function configuredEngine(task, cfg) {
+    if (task === 'live') return cfg.live && cfg.live.engine === 'plamo' ? 'plamo' : 'claude';
+    if (task === 'glossary') return cfg.models.subtitles === PLAMO_MODEL ? GLOSSARY_FALLBACK_MODEL : cfg.models.subtitles;
+    return cfg.models[task];
+  }
+  // 這個功能現在實際會用的引擎：{ engine, fallback }（fallback＝暫時改用的引擎；沒換是 null）。舊腳本（newScript=false）一律照設定
+  function engineFor(task, newScript) {
+    const configured = configuredEngine(task, store.get());
+    if (!newScript || !FALLBACK_TASKS.includes(task)) return { engine: configured, fallback: null };
+    const st = claudeState.get().state;
+    const ready = claudeUnavailable(st) && isClaude(configured) && PLAMO_FALLBACK_TASKS.includes(task) ? plamoReady() : false;
+    const engine = effectiveEngine(task, configured, st, ready);
+    return engine === configured ? { engine, fallback: null } : { engine, fallback: engine };
+  }
+  // 功能請求的 Claude 相關資訊：腳本認不認得新錯誤碼與備援提示；順便讓狀態機有機會自動重試（有請求、間隔夠久才會真的探測）
+  function claudeCtx(req) {
+    claudeState.touch();
+    return { newScript: !scriptTooOld(req.headers['x-imt-script'], CLAUDE_FALLBACK_SCRIPT_VERSION) };
+  }
+  const OLD_SCRIPT_MESSAGE = '隔離自檢不通過，暫停翻譯（原因請看設定頁的「伺服器」分頁）';
+  // 沒裝／沒登入、又沒有替代引擎：腳本認得 → CLAUDE_NOT_FOUND／CLAUDE_NOT_LOGGED_IN；舊腳本 → 照以前 ISOLATION_CHECK_FAILED
+  function claudeBlockedError(st, newScript) {
+    if (!newScript) return new ClaudeError('ISOLATION_CHECK_FAILED', OLD_SCRIPT_MESSAGE);
+    return st === 'missing' ? new ClaudeError('CLAUDE_NOT_FOUND', claude.NOT_FOUND_MESSAGE)
+      : new ClaudeError('CLAUDE_NOT_LOGGED_IN', claude.NOT_LOGGED_IN_MESSAGE);
+  }
+  // 各 Claude 路線讀快取、呼叫 claude 前的檢查：狀態是沒裝／沒登入 → 直接丟上面的錯誤（不再被 ensureIsolation 改成一般的
+  // ISOLATION_CHECK_FAILED）；其他（含 unusable、還沒確認）照舊 ensureIsolation
+  function gatedIsolation(newScript) {
+    return async () => {
+      const st = claudeState.get().state;
+      if (claudeUnavailable(st)) throw claudeBlockedError(st, newScript);
+      return ensureIsolation();
+    };
+  }
+  const fallbackOf = (v) => (v && typeof v.fallback === 'string' ? { fallback: v.fallback } : {});
+  // 啟動一個功能工作（start(deps) → { promise, cancel, promote?, progress?, onProgress?, info? }），套上：
+  //   - 引擎：engineFor 換了就給 deps.engine（模組直接走既有的 Google／PLaMo 路線，快取鍵自然分開）；成功值多帶 fallback
+  //   - 自檢：deps.ensureIsolation 換成 gatedIsolation
+  //   - Claude 路線回 CLAUDE_NOT_LOGGED_IN（狀態已由 onNotLoggedIn 改好）：腳本認得、而且現在有替代引擎 → 同一個請求改走備援一次；
+  //     腳本認得但沒有替代引擎 → 原樣丟出；舊腳本 → 換成 ISOLATION_CHECK_FAILED
+  // 沒換引擎、也沒出這兩種錯誤時，結果與錯誤和以前逐字相同
+  function runFeature(task, ctx, baseDeps, start) {
+    const launch = () => {
+      const { engine, fallback } = engineFor(task, ctx.newScript);
+      if (fallback === PLAMO_MODEL) notePlamoFallback(task);
+      if (fallback) log.info(`[yakuru] ${ts()} Claude Code 無法使用，暫時改用 task=${task} engine=${fallback}`);
+      const deps = { ...baseDeps, ensureIsolation: gatedIsolation(ctx.newScript), ...(fallback ? { engine } : {}) };
+      return { job: start(deps), fallback };
+    };
+    let cur = launch();
+    const progressSubs = [];
+    const promise = (async () => {
+      let switched = false;
+      for (;;) {
+        try {
+          const value = await cur.job.promise;
+          return cur.fallback && value && typeof value === 'object' ? { ...value, fallback: cur.fallback } : value;
+        } catch (err) {
+          const code = err && err.code;
+          if (code !== 'CLAUDE_NOT_LOGGED_IN' && code !== 'CLAUDE_NOT_FOUND') throw err;
+          if (!ctx.newScript) throw new ClaudeError('ISOLATION_CHECK_FAILED', OLD_SCRIPT_MESSAGE);
+          if (switched || cur.fallback || !engineFor(task, true).fallback) throw err;
+          switched = true;
+          cur = launch();
+          for (const fn of progressSubs) {
+            if (typeof cur.job.onProgress === 'function') { try { cur.job.onProgress(fn); } catch { /* 只是不會提早叫醒 */ } }
+          }
+        }
+      }
+    })();
+    const job = {
+      promise,
+      cancel: () => (typeof cur.job.cancel === 'function' ? cur.job.cancel() : false),
+      promote: () => (typeof cur.job.promote === 'function' ? cur.job.promote() : false),
+    };
+    // 部分進度與 log 資訊：第一份工作有才提供（形狀照舊）；換成備援後那一份沒有進度 → 回 null（號碼牌表當成沒有進度）
+    if (typeof cur.job.progress === 'function') job.progress = () => (typeof cur.job.progress === 'function' ? cur.job.progress() : null);
+    if (typeof cur.job.onProgress === 'function') {
+      job.onProgress = (fn) => { progressSubs.push(fn); if (typeof cur.job.onProgress === 'function') cur.job.onProgress(fn); };
+    }
+    if (typeof cur.job.info === 'function') job.info = () => cur.job.info();
+    return job;
+  }
+  // /api/status 的 claude：since＝狀態最後一次改變的時間（毫秒）；fallback＝各功能現在實際會用的備援引擎（沒換是 null；以新腳本計）
+  function claudeStatus() {
+    const snap = claudeState.get();
+    const fallback = {};
+    for (const t of FALLBACK_TASKS) fallback[t] = engineFor(t, true).fallback;
+    return { state: snap.state, since: snap.since, probing: snap.probing, fallback };
+  }
 
   // warmPool、google 只有網頁翻譯會用（字幕忽略）
   const subtitleDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, warmPool, google: googleTranslator };
@@ -519,7 +679,7 @@ async function createServer(options = {}) {
   });
   const liveTranslator = createLiveTranslator({
     getConfig: () => store.get(), resolveCommand, killTree: killFn, log, env: extraChildEnv, track: children,
-    cwd: claudeCwd, limits: liveLimits.claude,
+    cwd: claudeCwd, limits: liveLimits.claude, onNotLoggedIn: claudeOptions.onNotLoggedIn,
   });
   const liveService = createLiveService({
     store, log, ensureIsolation, whisper: liveWhisper, translator: liveTranslator, plamo: livePlamo, plamoHost, limits: liveLimits.session,
@@ -611,9 +771,9 @@ async function createServer(options = {}) {
     const body = await security.readJsonBody(req);
     if (disconnected) return;
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    job = translateSubtitles(body, subtitleDeps);
+    job = runFeature('subtitles', claudeCtx(req), subtitleDeps, (deps) => translateSubtitles(body, deps));
     const out = await job.promise;
-    sendJson(res, 200, { cues: out.cues }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+    sendJson(res, 200, { cues: out.cues, ...fallbackOf(out) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
   }
 
   // 網頁段落：結構與 handleTranslateSubtitles 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）。
@@ -633,10 +793,11 @@ async function createServer(options = {}) {
     const body = await security.readJsonBody(req);
     if (disconnected) return;
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    job = translateWebpage(body, subtitleDeps);
+    job = runFeature('webpage', claudeCtx(req), subtitleDeps, (deps) => translateWebpage(body, deps));
     const out = await job.promise;
-    // noInline：這次的引擎或設定不收行內重排（webpage.js refuseInline），腳本看到就整頁改回現行格式
-    sendJson(res, 200, out.noInline === true ? { items: out.items, noInline: true } : { items: out.items }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+    // noInline：這次的引擎或設定不收行內重排（webpage.js refuseInline），腳本看到就整頁改回現行格式；
+    // fallback：Claude Code 沒裝／沒登入、這一批暫時改用的引擎（腳本提示一次）
+    sendJson(res, 200, { items: out.items, ...(out.noInline === true ? { noInline: true } : {}), ...fallbackOf(out) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
   }
 
   // 反白翻譯：結構與 handleTranslateWebpage 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）。
@@ -657,9 +818,9 @@ async function createServer(options = {}) {
     const body = await security.readJsonBody(req);
     if (disconnected) return;
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    job = translateSelection(body, subtitleDeps);
+    job = runFeature('selection', claudeCtx(req), subtitleDeps, (deps) => translateSelection(body, deps));
     const out = await job.promise;
-    sendJson(res, 200, out.result, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+    sendJson(res, 200, { ...out.result, ...fallbackOf(out) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
   }
 
   // ---- 反白翻譯「邊翻邊顯示」：交件拿編號＋短取件（瀏覽器腳本的請求是一筆一筆排隊送的，不能開長連線）----
@@ -707,7 +868,7 @@ async function createServer(options = {}) {
     }
     let outcome;
     try {
-      job = translateSelection(body, subtitleDeps);
+      job = runFeature('selection', claudeCtx(req), subtitleDeps, (deps) => translateSelection(body, deps));
       outcome = await settleWithin(job.promise, submitGraceMs);
     } catch (err) {
       slot.release();
@@ -734,7 +895,7 @@ async function createServer(options = {}) {
       throw outcome.error;
     }
     logSelectionStart('done', ` cached=${outcome.value.cached}`);
-    sendJson(res, 200, { done: true, result: outcome.value.result }, { 'X-Cache': outcome.value.cached ? 'HIT' : 'MISS' });
+    sendJson(res, 200, { done: true, result: outcome.value.result, ...fallbackOf(outcome.value) }, { 'X-Cache': outcome.value.cached ? 'HIT' : 'MISS' });
   }
 
   // POST /translate/selection/poll { id }
@@ -750,7 +911,7 @@ async function createServer(options = {}) {
     const r = selectionStreams.poll(id);
     if (r.state === 'pending') return sendJson(res, 200, { done: false, rev: r.rev, text: r.text });
     if (r.state === 'done') {
-      return sendJson(res, 200, { done: true, result: r.value.result }, { 'X-Cache': r.value.cached ? 'HIT' : 'MISS' });
+      return sendJson(res, 200, { done: true, result: r.value.result, ...fallbackOf(r.value) }, { 'X-Cache': r.value.cached ? 'HIT' : 'MISS' });
     }
     if (r.state === 'error' && describeError(r.error)) throw r.error;
     throw selectionStreamUnknown(); // 不認得（過期、伺服器重啟過）；被取消的工作不會留在表裡
@@ -786,9 +947,9 @@ async function createServer(options = {}) {
     const body = await security.readJsonBody(req);
     if (disconnected) return;
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    job = translateInput(body, inputDeps);
+    job = runFeature('input', claudeCtx(req), inputDeps, (deps) => translateInput(body, deps));
     const out = await job.promise;
-    sendJson(res, 200, out.result);
+    sendJson(res, 200, { ...out.result, ...fallbackOf(out) });
   }
 
   // 寫作輔助：結構與 handleTranslateInput 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、沒有 X-Cache）。
@@ -809,7 +970,7 @@ async function createServer(options = {}) {
     const body = await security.readJsonBody(req);
     if (disconnected) return;
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    job = writeText(body, writeDeps);
+    job = runFeature('write', claudeCtx(req), writeDeps, (deps) => writeText(body, deps));
     const out = await job.promise;
     sendJson(res, 200, { text: out.result.text });
   }
@@ -824,9 +985,14 @@ async function createServer(options = {}) {
     if (shuttingDown) throw shuttingDownError();
     return body;
   }
+  // 會話開始時決定引擎（Claude Code 沒裝／沒登入、本機模型可用 → 這次會話用 PLaMo，回應多 fallback:'plamo'）；會話中途不換
   async function handleLiveStart(req, res) {
     const body = await readLiveBody(req);
-    sendJson(res, 200, liveService.start(body));
+    const ctx = claudeCtx(req);
+    const { engine, fallback } = engineFor('live', ctx.newScript);
+    const out = liveService.start(body, { engine, fallback, ensureIsolation: gatedIsolation(ctx.newScript), claudeCodes: ctx.newScript });
+    if (fallback === PLAMO_MODEL) notePlamoFallback('live');
+    sendJson(res, 200, out);
   }
   async function handleLiveChunk(req, res) {
     const body = await readLiveBody(req);
@@ -863,7 +1029,8 @@ async function createServer(options = {}) {
   //   resultField：回應裡放結果的欄位名（'cues'｜'items'｜'result'）
   //   logSuffix：附在交件／取件 log 行尾的標記（字幕為空字串，log 與抽出前逐字相同）
   //   deps：交給 translate 的依賴（預設 subtitleDeps：字幕與網頁不傳，行為不變；圖片傳 imageDeps）
-  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '', deps = subtitleDeps }) {
+  //   task：Claude 狀態與暫時改用別的引擎用的功能名（runFeature；預設同 kind）
+  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '', deps = subtitleDeps, task = kind }) {
     const table = tickets.forKind(kind);
     // 網頁翻譯的結果帶 noInline（這次的引擎或設定不收行內重排）時，原樣放在那一筆結果的最上層；其他種類沒有這個欄位
     const noInlineOf = (value) => (value && value.noInline === true ? { noInline: true } : {});
@@ -891,6 +1058,7 @@ async function createServer(options = {}) {
       if (disconnected) return;
       if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
       if (shuttingDown) throw shuttingDownError(); // 讀內容期間開始關機
+      const ctx = claudeCtx(req);
       const { urgent, drop, translateBody } = validateSubmitBody(body, validate);
       table.drop(drop);
       const slot = table.reserve();
@@ -900,7 +1068,7 @@ async function createServer(options = {}) {
       }
       let outcome;
       try {
-        job = translate(translateBody, deps, { urgent });
+        job = runFeature(task, ctx, deps, (d) => translate(translateBody, d, { urgent }));
         outcome = await settleWithin(job.promise, submitGraceMs);
       } catch (err) {
         slot.release();
@@ -932,12 +1100,12 @@ async function createServer(options = {}) {
       }
       const out = outcome.value;
       logSubmit('done', ` cached=${out.cached} urgent=${urgent}`);
-      sendJson(res, 200, { status: 'done', [resultField]: out[resultField], ...noInlineOf(out) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+      sendJson(res, 200, { status: 'done', [resultField]: out[resultField], ...noInlineOf(out), ...fallbackOf(out) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
     }
 
     // 號碼牌表的一筆 → 取件回應的一筆（seen：這次取件看過的進度版本；有比它新的進度才帶 partial）
     function toPollResult(r, seen) {
-      if (r.state === 'done') return { ticket: r.id, status: 'done', [resultField]: r.value[resultField], cached: r.value.cached, ...noInlineOf(r.value) };
+      if (r.state === 'done') return { ticket: r.id, status: 'done', [resultField]: r.value[resultField], cached: r.value.cached, ...noInlineOf(r.value), ...fallbackOf(r.value) };
       if (r.state === 'error') {
         const d = describeError(r.error);
         if (!d) return { ticket: r.id, status: 'unknown' }; // 工作被取消：當成不認得，腳本重新交件
@@ -1010,8 +1178,21 @@ async function createServer(options = {}) {
     const body = await security.readJsonBody(req);
     if (disconnected) return;
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    job = translateGlossary(body, subtitleDeps);
-    const out = await job.promise;
+    // Claude Code 沒裝／沒登入（腳本認得新狀態時）：跳過，不呼叫 claude、不寫快取，回空的對照表（字幕照樣翻，只是沒有人名對照）
+    const ctx = claudeCtx(req);
+    const skip = () => sendJson(res, 200, { entries: [] }, { 'X-Cache': 'MISS' });
+    if (ctx.newScript && claudeUnavailable(claudeState.get().state)) {
+      validateGlossaryRequest(body); // 不合法照舊 400
+      return skip();
+    }
+    job = runFeature('glossary', ctx, subtitleDeps, (deps) => translateGlossary(body, deps));
+    let out;
+    try {
+      out = await job.promise;
+    } catch (err) {
+      if (ctx.newScript && err && (err.code === 'CLAUDE_NOT_LOGGED_IN' || err.code === 'CLAUDE_NOT_FOUND')) return skip();
+      throw err;
+    }
     sendJson(res, 200, { entries: out.entries }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
   }
 
@@ -1038,6 +1219,9 @@ async function createServer(options = {}) {
         plamoTasks: [...PLAMO_TASKS],
         googleTasks: [...GOOGLE_TASKS],
         webpageModels: webpageModelsOf(store.get()),
+        // 網頁翻譯現在實際會用的引擎：設定值，或 Claude Code 沒裝／沒登入時暫時改用的引擎（plans/yakuru-claude-onboarding.md）。
+        // 腳本拿它和 webpageModel 一起當頁內對照表的「引擎世代」，變了就清表重送（舊伺服器沒有這個鍵）
+        webpageEngine: engineFor('webpage', true).engine,
         inlineMinUnits: MIN_UNITS,   // 帶 units 的段落最少幾個單位（腳本讀到 1 才會送只有一個單位的段落；舊伺服器沒有這個鍵）
         targetLangs: [...TARGET_LANGS],
         uiLangs: [...UI_LANGS],
@@ -1175,6 +1359,8 @@ async function createServer(options = {}) {
         mcpServers: iso.init && Array.isArray(iso.init.mcp_servers) ? iso.init.mcp_servers.length : null,
         permissionMode: iso.init ? iso.init.permissionMode ?? null : null,
       },
+      // Claude Code 的可用狀態（state：null＝還沒確認｜ok｜missing｜not-logged-in｜unusable）與各功能暫時改用的引擎
+      claude: claudeStatus(),
       history: history.list(),
       // 直播字幕摘要（pythonPath 只在這裡唯讀顯示；設定頁不能改，要改請手動編輯 config.json 的 live.pythonPath）
       live: liveService.status(),
@@ -1263,6 +1449,20 @@ async function createServer(options = {}) {
       throw new HttpError(409, r.code, '直播字幕沒有選用 Haas-ja，或 Haas-ja 元件還沒安裝');
     }
     sendJson(res, 200, { ok: true, host: haasHostStatus() });
+  }
+
+  // POST /api/claude/recheck {}：設定頁「重新檢查」。立刻重新找 claude、重跑自檢（需要時）、確認登入（和自動重試合併成一次），
+  // 等結果回 { ok, claude }（形狀同 /api/status 的 claude）。授權同其他設定 API
+  async function handleClaudeRecheck(req, res) {
+    apiAuth(req);
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (body !== undefined && (body === null || typeof body !== 'object' || Array.isArray(body))) {
+      throw new HttpError(400, 'INVALID_REQUEST', '請求內容必須是 JSON 物件（例如 {}）');
+    }
+    if (shuttingDown) throw shuttingDownError();
+    await claudeState.recheck();
+    sendJson(res, 200, { ok: true, claude: claudeStatus() });
   }
 
   // POST /api/plamo/reload {}：設定頁的「重新載入」（本機模型 error 時）。有功能選 PLaMo 才動作（重設崩潰重啟次數、重新載入）；
@@ -1522,6 +1722,7 @@ async function createServer(options = {}) {
     '/api/status': { GET: handleStatus },
     '/api/plamo/release': { POST: handlePlamoRelease },
     '/api/plamo/reload': { POST: handlePlamoReload },
+    '/api/claude/recheck': { POST: handleClaudeRecheck },
     '/api/whisper/release': { POST: handleWhisperRelease },
     '/api/haas/restart': { POST: handleHaasRestart },
     '/api/gpu': { GET: handleGpuGet },
@@ -1612,8 +1813,9 @@ async function createServer(options = {}) {
   log.info(`[yakuru] ${ts()} 設定頁：${url}/settings`);
   if (resolveError) log.warn(`[yakuru] ${ts()} ${resolveError.message}`);
 
-  // 開始監聽後在背景跑隔離自檢
+  // 開始監聽後在背景跑隔離自檢；自檢之後確認登入（Claude 狀態的第一次確認）
   const isolationReady = startIsolation();
+  const claudeReady = claudeState.start();
   // 可選元件：上次中斷的工作在背景復原（資源在建構時就鎖住了），沒有就清掉殘留的半成品
   const componentsReady = components.start();
   // 設定已經選了 PLaMo → 監聽成功後才載入（埠被占用時 createServer 失敗、沒有關閉控制，先載入會殘留 llama-server 吃顯存）
@@ -1627,6 +1829,7 @@ async function createServer(options = {}) {
     if (closing) return closing;
     closing = (async () => {
       shuttingDown = true;
+      claudeState.close();
       const deadline = Date.now() + shutdownWaitMs;
       const drained = queue.shutdown();   // ① 不再收新的、② 排隊中的全部以 SHUTTING_DOWN 結束
       shutdownCtl.abort();                // ③ 所有執行中的子程序（含自檢、版本查詢）殺樹
@@ -1644,7 +1847,7 @@ async function createServer(options = {}) {
       const poolClosed = warmPool.close(); // 閒置的預熱行程不在 children 裡，由它自己殺乾淨
       // 可選元件：取消進行中的安裝（不能取消的階段等到安全點再還原）；期限內沒收完 → 交易紀錄留著，下次啟動時復原
       const componentsClosed = components.close();
-      const pending = [drained, isolationPromise, poolCheckPromise, liveClosed, plamoClosed, haasClosed, poolClosed, componentsClosed, ...activeHandlers].filter(Boolean);
+      const pending = [drained, isolationPromise, poolCheckPromise, claudeState.pending(), liveClosed, plamoClosed, haasClosed, poolClosed, componentsClosed, ...activeHandlers].filter(Boolean);
       await Promise.race([Promise.allSettled(pending), delay(Math.max(0, deadline - Date.now()))]);
       // 等子程序清單清空（④ 最多等到時限）
       while (children.size > 0 && Date.now() < deadline) await delay(25);
@@ -1677,6 +1880,8 @@ async function createServer(options = {}) {
     liveService,
     isolationReady,
     getIsolation: () => isolation,
+    claudeReady,                       // 啟動時第一次確認 Claude 狀態（自檢＋登入）完成
+    getClaudeState: () => claudeState.get(),
     warmPool,
     haasHost,
     components,

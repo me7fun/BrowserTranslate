@@ -23,7 +23,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const { makeKey } = require('./cache');
-const { runClaudeJsonStream } = require('./claude');
+const { runClaudeJsonStream, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAGE } = require('./claude');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
 const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, checkCachedPlamo } = require('./plamo-translate');
@@ -242,6 +242,9 @@ const PUBLIC_ERRORS = Object.freeze({
   TIMEOUT: [504, '反白翻譯超過時限'],
   SPAWN_ERROR: [502, '無法啟動 claude'],
   CLAUDE_EXIT_ERROR: [502, 'claude 執行失敗'],
+  // Claude Code 沒登入／找不到（plans/yakuru-claude-onboarding.md）：訊息固定，不帶 stderr 或 result 原文
+  CLAUDE_NOT_LOGGED_IN: [503, NOT_LOGGED_IN_MESSAGE],
+  CLAUDE_NOT_FOUND: [503, NOT_FOUND_MESSAGE],
   CLAUDE_ENVELOPE_ERROR: [502, 'claude 的輸出格式不正確'],
   INVALID_MODEL_JSON: [502, '模型回覆不是合法的 JSON'],
   SCHEMA_MISMATCH: [502, '模型回覆的格式不符合要求'],
@@ -424,7 +427,8 @@ function translateSelection(body, deps) {
 
   // 一筆請求只取一次設定：之後全部用這一份
   const settings = store.get();
-  const model = settings.models.selection;
+  // deps.engine：server.js 在 Claude Code 沒裝／沒登入時暫時改用的引擎（plans/yakuru-claude-onboarding.md；不改設定檔）；沒給＝照設定
+  const model = deps.engine || settings.models.selection;
   const timeoutMs = settings.timeouts.selection * 1000;
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md 修訂 7）
   if (model === PLAMO_MODEL) return translateSelectionPlamo(req, deps, { settings, timeoutMs, log });

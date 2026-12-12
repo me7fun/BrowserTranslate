@@ -43,6 +43,11 @@
 //   就緒＝Whisper ready＋llama-server ready；目標語言 PLaMo 不支援 → 會話錯誤 PLAMO_LANG_UNSUPPORTED。
 //   llama-server 載入失敗／崩潰＝這個會話的終止性錯誤（不自動改用 Claude，免得使用者不知情地用掉額度）；
 //   單句翻譯失敗（逾時、空白、截斷，已在 live-plamo.js 不帶上下文重試過）→ 這句顯示原文、記 log，不擋後面的句子。
+//   Claude Code 沒裝／沒登入（plans/yakuru-claude-onboarding.md）：server.js 在會話開始時判斷，start(body, ctx) 的 ctx.engine
+//   ＝'plamo'（本機模型可用 → 這次會話改用 PLaMo，回應多 fallback:'plamo'）；沒有替代引擎時 ctx.ensureIsolation 直接丟
+//   CLAUDE_NOT_FOUND／CLAUDE_NOT_LOGGED_IN，會話錯誤碼保留這兩個（ctx.claudeCodes＝腳本認得；舊腳本照舊 ISOLATION_CHECK_FAILED）。
+//   會話中途 Claude 才回報沒登入（暖機或某一句）→ 認得的腳本：這個會話以 CLAUDE_NOT_LOGGED_IN 結束（不中途換引擎）；
+//   舊腳本：那一句照舊 CLAUDE_EXIT_ERROR。
 // - Whisper 的釋放（修訂 2、4）：以「目前使用它的會話」計數；沒有會話在用時倒數 live.releaseAfterSec 秒（預設 300，0＝立即）後停掉，
 //   倒數期間有會話又用到就取消（廣告、換台馬上重開不必重載）。設定頁可「立即釋放」（releaseWhisperNow：沒有會話在用才停、清掉倒數；
 //   狀態見 whisperStatus，經 /api/status 的 whisper 欄位給設定頁）。
@@ -586,9 +591,10 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
   }
 
   // 常駐 claude 隔離不通過＝終止性錯誤：這個會話不再送任何句子給 claude；Whisper 立刻丟掉它的緩衝與未處理音訊
-  function isolationFailed(s) {
+  // code：CLAUDE_NOT_LOGGED_IN（Claude 回報沒登入、腳本認得這個錯誤碼）也走同一條
+  function isolationFailed(s, code = 'ISOLATION_CHECK_FAILED') {
     if (!s.valid || s.errorCode) return;
-    s.errorCode = 'ISOLATION_CHECK_FAILED';
+    s.errorCode = code;
     s.claudeQueue.length = 0;
     cancelInterimTranslation(s);
     if (s.interim) setInterim(s, null);
@@ -605,6 +611,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
         const code = (err && err.code) || 'CLAUDE_EXIT_ERROR';
         info(`event=claude-warmup result=${code}`);
         if (code === 'ISOLATION_CHECK_FAILED') isolationFailed(s);
+        else if (code === 'CLAUDE_NOT_LOGGED_IN' && s.claudeCodes) isolationFailed(s, code);
       },
     );
   }
@@ -704,9 +711,11 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
         } catch (err) {
           s.curJob = null;
           if (!s.valid) break;
-          const code = (err && err.code) || 'CLAUDE_EXIT_ERROR';
+          let code = (err && err.code) || 'CLAUDE_EXIT_ERROR';
           info(`event=sentence result=${code} audioMs=${job.audioMs} whisperMs=${job.whisperMs} claudeMs=${(err && err.ms) || 0} ${langFields(job)}`);
+          if (code === 'CLAUDE_NOT_LOGGED_IN' && !s.claudeCodes) code = 'CLAUDE_EXIT_ERROR'; // 舊腳本不認得：照舊
           if (code === 'ISOLATION_CHECK_FAILED') isolationFailed(s);
+          else if (code === 'CLAUDE_NOT_LOGGED_IN') isolationFailed(s, code);
           pushItem(s, { src: job.src, lang: job.lang, error: code, audioMs: job.audioMs, ...spanItem(s, job.span) }, job.meta || null);
           continue;
         }
@@ -768,15 +777,20 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
 
   // ---- 端點 ----
 
-  // POST /translate/live/start { targetLang? } → 200 { sessionId, state, errorCode, whisperState, device }
-  function start(body) {
+  // POST /translate/live/start { targetLang? } → 200 { sessionId, state, errorCode, whisperState, device, fallback? }
+  // ctx（server.js 給，選填）：{ engine（暫時改用的引擎）, fallback（回應帶的 fallback 值）, ensureIsolation（這個請求用的自檢）,
+  //   claudeCodes（腳本認得 CLAUDE_NOT_FOUND／CLAUDE_NOT_LOGGED_IN）}；沒給＝和以前一樣
+  function start(body, ctx = {}) {
     if (closing) throw httpError('SHUTTING_DOWN');
     const cfg = store.get();
     requireEnabled();
     const { targetLang, interim, metrics, mode } = validateStartBody(body, cfg);
     // 暫定字幕：腳本宣告支援（interim:true）而且設定開著才啟用，固定在會話上（見檔頭）
     const interimEnabled = interim && cfg.live.interim === true;
-    const engine = cfg.live.engine === 'plamo' ? 'plamo' : 'claude'; // 固定在會話上（修訂 1）
+    const configured = cfg.live.engine === 'plamo' ? 'plamo' : 'claude';
+    const engine = ctx.engine === 'plamo' || ctx.engine === 'claude' ? ctx.engine : configured; // 固定在會話上（修訂 1）
+    const isoCheck = typeof ctx.ensureIsolation === 'function' ? ctx.ensureIsolation : ensureIsolation;
+    const claudeCodes = ctx.claudeCodes === true;
     if (typeof maintenance === 'function' && maintenance(engine)) throw httpError('COMPONENT_MAINTENANCE');
     if (active) invalidate(active, 'SESSION_REPLACED', true);
     sessionCounter += 1;
@@ -799,15 +813,22 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       lastFinalUtt: 0, uttMap: new Map(), uttNext: 0,
       // 一般影片（見檔頭）：mode＝live｜vod；workerPos＝worker 回報的 settled 位置；curJob＝翻譯中的那句
       mode, workerPos: null, curJob: null, resetSeq: 0,   // resetSeq：worker 重啟過時，之後才有效的最小 seq（0＝沒重啟過）
+      claudeCodes,
     };
     active = s;
     stats.sessions += 1;
     startSweep();
     if (engine === 'claude') {
       Promise.resolve()
-        .then(() => ensureIsolation())
+        .then(() => isoCheck())
         .then(() => { s.iso = 'ok'; wake(s); warm(s); },
-          (err) => { s.iso = 'failed'; s.isoCode = err && err.code === 'SHUTTING_DOWN' ? 'SHUTTING_DOWN' : 'ISOLATION_CHECK_FAILED'; wake(s); });
+          (err) => {
+            s.iso = 'failed';
+            const c = err && err.code;
+            s.isoCode = c === 'SHUTTING_DOWN' ? 'SHUTTING_DOWN'
+              : claudeCodes && (c === 'CLAUDE_NOT_FOUND' || c === 'CLAUDE_NOT_LOGGED_IN') ? c : 'ISOLATION_CHECK_FAILED';
+            wake(s);
+          });
     }
     if (!s.errorCode) {
       whisper.ensureStarted({ userInitiated: true });
@@ -818,9 +839,10 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     plamo.reset();
     reconcile(); // 新會話就位後才算釋放：用到的程序取消倒數，沒用到的（例如切回 Claude 時的 llama-server）開始倒數
     const ps = publicState(s);
-    info(`event=session-start engine=${engine} state=${ps.state} whisperState=${ps.whisperState}${interimEnabled ? ' interim=on' : ''}${mode === 'vod' ? ' mode=vod' : ''}`);
-    // 一般影片才多 mode:'vod'（腳本靠它知道伺服器支援；直播的回應逐字不變）
-    return mode === 'vod' ? { sessionId: s.id, ...ps, mode } : { sessionId: s.id, ...ps };
+    const fb = typeof ctx.fallback === 'string' && ctx.fallback === engine ? { fallback: ctx.fallback } : {};
+    info(`event=session-start engine=${engine} state=${ps.state} whisperState=${ps.whisperState}${interimEnabled ? ' interim=on' : ''}${mode === 'vod' ? ' mode=vod' : ''}${fb.fallback ? ` fallback=${fb.fallback}` : ''}`);
+    // 一般影片才多 mode:'vod'（腳本靠它知道伺服器支援；直播的回應逐字不變）；暫時改用別的引擎才多 fallback
+    return mode === 'vod' ? { sessionId: s.id, ...ps, mode, ...fb } : { sessionId: s.id, ...ps, ...fb };
   }
 
   // POST /translate/live/chunk → 202 { accepted, dropped, state, errorCode, whisperState, device }

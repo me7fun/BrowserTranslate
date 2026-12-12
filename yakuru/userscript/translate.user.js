@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.60
+// @version      0.15.61
 // @match        http://*/*
 // @match        https://*/*
 // @include      /^http:\/\/127\.0\.0\.1:\d+\/settings/
@@ -24,7 +24,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.60';
+const VERSION = '0.15.61';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -952,6 +952,9 @@ const STOP_REASON_BY_CODE = Object.freeze({
   SCRIPT_TOO_OLD: 'scriptOld',
   ISOLATION_CHECK_FAILED: 'isolation',
   SPAWN_ERROR: 'isolation',
+  // Claude Code 沒登入／沒裝（伺服器只對認得它們的新版腳本回這兩個；網頁翻譯平常會先暫時改用 Google，只有改用也失敗才會收到）
+  CLAUDE_NOT_LOGGED_IN: 'claudeLogin',
+  CLAUDE_NOT_FOUND: 'claudeMissing',
   SHUTTING_DOWN: 'shutdown',
   // 該功能選了本機 PLaMo 3、但本機模型無法使用：停下並提示，不自動重試
   PLAMO_MISSING: 'plamo',
@@ -964,7 +967,27 @@ const STOP_REASON_BY_CODE = Object.freeze({
 // 反白、輸入框：這些錯誤碼顯示「本機模型無法使用」
 const PLAMO_UNAVAILABLE_CODES = Object.freeze(['PLAMO_MISSING', 'PLAMO_LOAD_FAILED', 'PLAMO_CRASHED', 'PLAMO_NOT_READY']);
 
-// stop 類錯誤的原因：'auth'|'unreachable'|'isolation'|'shutdown'|'plamo'|'google'|'scriptOld'；不是 stop 類回 null
+// Claude Code 沒登入／沒裝（plans/yakuru-claude-onboarding.md）：錯誤碼或停止原因 → 提示鍵；其他回 null
+function claudeIssueKey(codeOrReason) {
+  if (codeOrReason === 'CLAUDE_NOT_LOGGED_IN' || codeOrReason === 'claudeLogin') return 'claudeNotLoggedIn';
+  if (codeOrReason === 'CLAUDE_NOT_FOUND' || codeOrReason === 'claudeMissing') return 'claudeMissing';
+  return null;
+}
+
+// 回應的 fallback（Claude Code 無法使用、伺服器暫時改用的引擎）→ 'google'｜'plamo'；沒有或不認得回 ''
+function fallbackEngineOf(v) {
+  const f = isObj(v) ? v.fallback : null;
+  return f === 'google' || f === 'plamo' ? f : '';
+}
+
+// fallback 引擎 → 「暫時用…」的提示鍵；沒有回 null
+function fallbackNoteKey(engine) {
+  if (engine === 'google') return 'fallbackGoogle';
+  if (engine === 'plamo') return 'fallbackPlamo';
+  return null;
+}
+
+// stop 類錯誤的原因：'auth'|'unreachable'|'isolation'|'claudeLogin'|'claudeMissing'|'shutdown'|'plamo'|'google'|'scriptOld'；不是 stop 類回 null
 function stopReasonOf(err) {
   const { kind, status, code } = errorParts(err);
   if (kind === 'timeout' || kind === 'abort') return null;
@@ -1348,10 +1371,13 @@ function createTicketTransport(deps) {
   const submitPath = ticketPathOr(d.submitPath, TICKET_SUBMIT_PATH);
   const pollPath = ticketPathOr(d.pollPath, TICKET_POLL_PATH);
   const resultField = typeof d.resultField === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(d.resultField) ? d.resultField : 'cues';
-  // from：那一筆回應（交件當場結束＝整個回應、取件＝那一張號碼牌的結果）；帶 noInline:true（網頁翻譯：不收行內重排）才多這個鍵
+  // from：那一筆回應（交件當場結束＝整個回應、取件＝那一張號碼牌的結果）；帶 noInline:true（網頁翻譯：不收行內重排）才多這個鍵；
+  // 帶 fallback（Claude Code 無法使用、伺服器暫時改用的引擎）才多 fallback
   const resultOf = (arr, cached, from) => {
     const o = { [resultField]: arr, cached };
     if (isObj(from) && from.noInline === true) o.noInline = true;
+    const fb = fallbackEngineOf(from);
+    if (fb) o.fallback = fb;
     return o;
   };
   let pollWaitMs = clampPollWait(d.pollWaitMs === undefined ? TICKET_POLL_WAIT_MS : d.pollWaitMs);
@@ -2084,6 +2110,10 @@ const MESSAGES = Object.freeze({
     isolationFailed: '伺服器的 Claude 檢查沒過，請看設定頁',
     plamoUnavailable: '本機翻譯模型無法使用，請到設定頁「模型」分頁查看，或改回 Claude',
     googleUnavailable: 'Google 翻譯目前無法使用，可到設定頁「模型」分頁換回 Claude',
+    claudeNotLoggedIn: 'Claude Code 還沒登入：請在終端機執行 claude，照提示登入（登入後會自動恢復）',
+    claudeMissing: '找不到 Claude Code，請看設定頁的安裝說明',
+    fallbackGoogle: 'Claude Code 目前無法使用，暫時用 Google 翻譯',
+    fallbackPlamo: 'Claude Code 目前無法使用，暫時用本機模型翻譯',
     translating: '翻譯中 {done}/{total}',
     partialFailed: '部分字幕翻譯失敗',
     unreadable: '看不懂這份字幕',
@@ -2265,6 +2295,10 @@ const MESSAGES = Object.freeze({
     isolationFailed: "The server's Claude check failed. See the settings page.",
     plamoUnavailable: 'The local translation model is unavailable. Check the Models page in settings, or switch back to Claude.',
     googleUnavailable: 'Google Translate is unavailable right now. You can switch back to Claude on the Models page in settings.',
+    claudeNotLoggedIn: 'Claude Code is not signed in. Run claude in a terminal and follow the prompts to sign in (translation resumes automatically afterwards).',
+    claudeMissing: 'Claude Code was not found. See the setup instructions on the settings page.',
+    fallbackGoogle: 'Claude Code is unavailable right now; using Google Translate for the time being.',
+    fallbackPlamo: 'Claude Code is unavailable right now; using the local model for the time being.',
     translating: 'Translating {done}/{total}',
     partialFailed: "Some subtitles couldn't be translated",
     unreadable: "Can't read this subtitle file",
@@ -2438,6 +2472,10 @@ const MESSAGES = Object.freeze({
     isolationFailed: 'サーバーの Claude チェックに合格しませんでした。設定ページを確認してください',
     plamoUnavailable: 'ローカル翻訳モデルを使えません。設定ページの「モデル」タブを確認するか、Claude に戻してください',
     googleUnavailable: 'Google 翻訳を現在使えません。設定ページの「モデル」タブで Claude に戻せます',
+    claudeNotLoggedIn: 'Claude Code にログインしていません。ターミナルで claude を実行し、表示に従ってログインしてください（ログイン後は自動で再開します）',
+    claudeMissing: 'Claude Code が見つかりません。設定ページのインストール手順を確認してください',
+    fallbackGoogle: 'Claude Code を現在使えないため、一時的に Google 翻訳を使っています',
+    fallbackPlamo: 'Claude Code を現在使えないため、一時的にローカルモデルを使っています',
     translating: '翻訳中 {done}/{total}',
     partialFailed: '一部の字幕を翻訳できませんでした',
     unreadable: 'この字幕ファイルを読み取れません',
@@ -3029,6 +3067,7 @@ function toastKeyForStatus(st) {
   if (s.state === 'stopped') {
     if (s.stopReason === 'auth') return 'badToken';
     if (s.stopReason === 'isolation') return 'isolationFailed';
+    if (s.stopReason === 'claudeLogin' || s.stopReason === 'claudeMissing') return claudeIssueKey(s.stopReason);
     if (s.stopReason === 'plamo') return 'plamoUnavailable';
     if (s.stopReason === 'scriptOld') return 'scriptTooOld';
     if (s.stopReason === 'unreachable' || s.stopReason === 'shutdown') return 'serverDown';
@@ -3274,6 +3313,7 @@ function webSyncOutcome(raw) {
   if (status === 200 && isObj(r.json) && Array.isArray(r.json.items)) {
     const out = { ok: true, items: r.json.items, cached: r.xCache === 'HIT' };
     if (r.json.noInline === true) out.noInline = true;   // 這次的引擎或設定不收行內重排（只有這時才有這個鍵）
+    if (fallbackEngineOf(r.json)) out.fallback = fallbackEngineOf(r.json);   // 暫時改用的引擎（只有這時才有這個鍵）
     return out;
   }
   const e = { kind: 'http', status, code: errorCodeOf(r.json) || '' };
@@ -3761,6 +3801,7 @@ function webStopMessageKey(reason) {
   if (reason === 'outdated') return 'serverOutdated';
   if (reason === 'auth') return 'badToken';
   if (reason === 'isolation') return 'isolationFailed';
+  if (reason === 'claudeLogin' || reason === 'claudeMissing') return claudeIssueKey(reason);
   if (reason === 'plamo') return 'plamoUnavailable';
   if (reason === 'google') return 'googleUnavailable';
   if (reason === 'scriptOld') return 'scriptTooOld';
@@ -3801,7 +3842,11 @@ function createWebSender(deps) {
       rejectNow = reject;
       const done = (out, via) => {
         if (dead) { reject({ kind: 'abort' }); return; }
-        if (out.ok) resolve(out.noInline === true ? { items: out.items, cached: out.cached === true, via, noInline: true } : { items: out.items, cached: out.cached === true, via });
+        if (out.ok) {
+          const v = out.noInline === true ? { items: out.items, cached: out.cached === true, via, noInline: true } : { items: out.items, cached: out.cached === true, via };
+          if (fallbackEngineOf(out)) v.fallback = fallbackEngineOf(out);
+          resolve(v);
+        }
         else reject(out.error);
       };
       const viaSync = () => { inner = sendSync(body, (out) => done(out, 'sync')); };
@@ -3813,7 +3858,7 @@ function createWebSender(deps) {
         : { urgent: !!(opts && opts.urgent) });
       inner = tk;
       tk.promise.then((res) => {
-        if (isObj(res) && Array.isArray(res.items)) done({ ok: true, items: res.items, cached: res.cached, noInline: res.noInline === true }, 'ticket');
+        if (isObj(res) && Array.isArray(res.items)) done({ ok: true, items: res.items, cached: res.cached, noInline: res.noInline === true, fallback: fallbackEngineOf(res) }, 'ticket');
         else done({ ok: false, error: { kind: 'http', status: 200, code: '' } }, 'ticket');
       }, (err) => {
         const e = isObj(err) ? err : { kind: 'network' };
@@ -4208,6 +4253,14 @@ function webModelsOf(meta) {
   return out;
 }
 
+// meta.webpageEngine（網頁翻譯現在實際會用的引擎：設定值，或 Claude Code 沒裝／沒登入時暫時改用的 Google）→
+// { model（同一份回應裡設定的模型）, engine }；舊伺服器沒有這個鍵、值不認得 → null（腳本照設定的模型）
+function webEngineSeenOf(settings, meta) {
+  if (!isObj(meta) || WEB_MODEL_LIST.indexOf(meta.webpageEngine) === -1) return null;
+  const wm = isObj(settings) && isObj(settings.models) ? settings.models.webpage : null;
+  return { model: WEB_MODEL_LIST.indexOf(wm) !== -1 ? wm : null, engine: meta.webpageEngine };
+}
+
 // 網頁翻譯要用的設定欄位（逐欄驗證、不複製通行碼）；settingsView 的形狀不動（字幕在用），共用欄位取它的結果
 function webSettingsView(settings) {
   const s = isObj(settings) ? settings : {};
@@ -4495,13 +4548,17 @@ function selectionOutcome(raw) {
   const code = errorCodeOf(r.json) || '';
   if (status === 200) {
     const result = validateSelectionResult(r.json);
-    return result ? { ok: true, result, cached: r.xCache === 'HIT' } : fail('selFailed', status, 'BAD_SHAPE');
+    if (!result) return fail('selFailed', status, 'BAD_SHAPE');
+    // fallback：同步回應在結果裡、邊翻邊顯示的完成回應在結果外（selectionStreamStep 另外帶上）；有才多這個鍵
+    const fb = fallbackEngineOf(r) || fallbackEngineOf(r.json);
+    return fb ? { ok: true, result, cached: r.xCache === 'HIT', fallback: fb } : { ok: true, result, cached: r.xCache === 'HIT' };
   }
   if (code === 'SCRIPT_TOO_OLD') return fail('scriptTooOld', status, code);
   if (status === 401 || status === 403) return fail('badToken', status, code);
   if (status === 404) return fail('serverOutdated', status, code);
   if (code === 'QUEUE_FULL') return fail('selBusy', status, code);
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
+  if (claudeIssueKey(code)) return fail(claudeIssueKey(code), status, code);
   if (PLAMO_UNAVAILABLE_CODES.indexOf(code) !== -1) return fail('plamoUnavailable', status, code);
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
   if (status === 504 || code === 'TIMEOUT') return fail('selTimeout', status, code);
@@ -4531,7 +4588,7 @@ function selectionStreamStep(raw, phase) {
   if (phase === 'start' && status === 202) return isObj(j) && typeof j.id === 'string' && SEL_STREAM_ID_RE.test(j.id) ? { step: 'id', id: j.id } : bad();
   if (status === 200) {
     if (!isObj(j)) return bad();
-    if (j.done === true) return end({ status, json: j.result, xCache: r.xCache });
+    if (j.done === true) return end(fallbackEngineOf(j) ? { status, json: j.result, xCache: r.xCache, fallback: fallbackEngineOf(j) } : { status, json: j.result, xCache: r.xCache });
     const text = typeof j.text === 'string' && j.text !== '' ? j.text : null;
     if (phase === 'poll' && j.done === false && Number.isSafeInteger(j.rev) && j.rev >= 0 && (j.text === null || text !== null)) {
       return { step: 'partial', rev: j.rev, text };
@@ -4791,7 +4848,9 @@ function inputOutcome(raw) {
   const code = errorCodeOf(r.json) || '';
   if (status === 200) {
     const result = validateInputResult(r.json);
-    return result ? { ok: true, result } : fail('inpFailed', status, 'BAD_SHAPE');
+    if (!result) return fail('inpFailed', status, 'BAD_SHAPE');
+    const fb = fallbackEngineOf(r.json);   // 暫時改用的引擎：有才多這個鍵
+    return fb ? { ok: true, result, fallback: fb } : { ok: true, result };
   }
   if (code === 'SCRIPT_TOO_OLD') return fail('scriptTooOld', status, code);
   if (status === 401 || status === 403) return fail('badToken', status, code);
@@ -4799,6 +4858,7 @@ function inputOutcome(raw) {
   if (status === 413 || code === 'PAYLOAD_TOO_LARGE') return fail('inpTooLong', status, code);
   if (code === 'QUEUE_FULL') return fail('inpBusy', status, code);
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
+  if (claudeIssueKey(code)) return fail(claudeIssueKey(code), status, code);
   if (PLAMO_UNAVAILABLE_CODES.indexOf(code) !== -1) return fail('plamoUnavailable', status, code);
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
   if (status === 504 || code === 'TIMEOUT') return fail('inpTimeout', status, code);
@@ -4919,6 +4979,7 @@ function writeOutcome(raw) {
   if (status === 413 || code === 'PAYLOAD_TOO_LARGE') return fail('wrtTooLong', status, code);
   if (code === 'QUEUE_FULL') return fail('wrtBusy', status, code);
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
+  if (claudeIssueKey(code)) return fail(claudeIssueKey(code), status, code);   // 寫作輔助沒有替代引擎
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
   if (status === 504 || code === 'TIMEOUT') return fail('wrtTimeout', status, code);
   return fail('wrtFailed', status, code);
@@ -5088,6 +5149,8 @@ const IMAGE_ERROR_KEYS = Object.freeze({
   IMAGE_TOO_LARGE: 'imgTooLarge', IMAGE_UNSUPPORTED: 'imgFormat', QUEUE_FULL: 'selBusy', ISOLATION_CHECK_FAILED: 'isolationFailed',
   SHUTTING_DOWN: 'serverDown', TIMEOUT: 'selTimeout', IMAGE_RENDER_UNAVAILABLE: 'imgRenderOff', IMAGE_RENDER_FAILED: 'imgRenderFail',
   SCRIPT_TOO_OLD: 'scriptTooOld',
+  // Claude Code 沒登入／沒裝：圖片翻譯沒有替代引擎
+  CLAUDE_NOT_LOGGED_IN: 'claudeNotLoggedIn', CLAUDE_NOT_FOUND: 'claudeMissing',
 });
 
 // 傳輸層的錯誤 → 提示鍵（null＝被中止）。FEATURE_DISABLED 也是 403，要先於通行碼判斷
@@ -5122,6 +5185,8 @@ const LIVE_ERROR_KEYS = Object.freeze({
   HAAS_UNAVAILABLE: 'liveHaas', HAAS_MODEL_MISSING: 'liveHaasModel',
   // 伺服器的腳本相容下限（426）：停止並提示重新整理／更新腳本
   SCRIPT_TOO_OLD: 'scriptTooOld',
+  // Claude Code 沒登入／沒裝、本機模型又不能接手（會話開始時判斷）；會話中途 Claude 才回報沒登入也以這個錯誤碼結束會話
+  CLAUDE_NOT_LOGGED_IN: 'claudeNotLoggedIn', CLAUDE_NOT_FOUND: 'claudeMissing',
 });
 
 // Twitch 直播頁的頻道（小寫）；不是回 ''
@@ -5249,6 +5314,7 @@ const VOD_MIN_CHUNK_SAMPLES = 160;  // drain() 交出短塊的下限（10 ms，�
 const VOD_IDLE_WAIT_MS = 1500;      // 沒在擷取（暫停、照時間顯示、廣告、結束）時取件用長輪詢等這麼久（＝伺服器 maxPollWaitMs）
 const VOD_FAST_RATE = 1.5;          // 倍速超過這個值：照常辨識，每部影片提示一次「倍速較快，辨識可能不準」（D2 a）
 const VOD_NOTICE_MS = 4000;         // 一次性提示（倍速、辨識跟不上）顯示多久
+const LIVE_FALLBACK_NOTICE_MS = 8000;   // 「Claude Code 無法使用、暫時用本機模型」在就緒後顯示多久（直播、一般影片共用）
 const VOD_CHUNK_LOG_MAX = 2400;     // 每塊的影片時間紀錄最多留幾塊（約 20 分鐘；結果幾秒內就回來，更舊的對不回影片時間就只能丟）
 
 // 音訊 → 每 8000 樣本一塊 { pcmBase64, gain }：區間平均降到 16 kHz（餘數留到下一次）；
@@ -5866,6 +5932,11 @@ const pure = {
   planOrder,
   classifyError,
   stopReasonOf,
+  STOP_REASON_BY_CODE,
+  claudeIssueKey,
+  fallbackEngineOf,
+  fallbackNoteKey,
+  webEngineSeenOf,
   backoffDelay,
   createScheduler,
   // 號碼牌傳輸層
@@ -8365,6 +8436,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         const xCache = res.cached ? 'HIT' : 'MISS';
         if (S.gen === gen) S.chunkMeta.set(chunk.index, { ms, xCache });
         diag('chunk-reply', { gen, chunk: chunk.index, status: 200, failure: null, code: null, ms, xCache, via: 'ticket' });
+        noteFallback(gen, res);
         resolve({ cues: res.cues, cached: res.cached });
       }, (err) => {
         if (dead) { reject({ kind: 'abort' }); return; }
@@ -8450,6 +8522,12 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   }
 
   // 同步送法（0.3.x 起的 POST /translate/subtitles：一筆請求等到翻完）
+  // Claude Code 無法使用、伺服器暫時改用本機模型翻這一段：提示一次（同一工作階段同一個鍵只一次；舊世代的不提示）
+  function noteFallback(gen, res) {
+    const key = fallbackNoteKey(fallbackEngineOf(res));
+    if (key && S.gen === gen) showToastOnce(key);
+  }
+
   function sendChunkSync(chunk, gen) {
     const body = chunkBody(chunk);
     const t1 = performance.now();
@@ -8473,6 +8551,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
           return;
         }
         if (r.status === 200 && r.json && Array.isArray(r.json.cues)) {
+          noteFallback(gen, r.json);
           resolve({ cues: r.json.cues, cached: r.xCache === 'HIT' });
         } else {
           reject({ kind: 'http', status: r.status, code: code || '' });
@@ -10474,6 +10553,10 @@ function startLive(diag, loaderHost) {
       if (iss) return issue(x, iss);
       if (!sid) return off('start', 'liveFailed');
       Object.assign(x, { sid, seq: 0, cursor: 0, next: 'poll', cfails: 0, pfails: 0, queue: [], ist: null, uttSeen: noProto() });
+      // Claude Code 無法使用、這次會話暫時改用本機模型：就緒後提示一陣子（fbUntil；見 setState）
+      x.fb = fallbackNoteKey(fallbackEngineOf(j));
+      x.fbUntil = 0;
+      if (x.fb) diag('live-fallback', { engine: fallbackEngineOf(j) });
       if (x.mode === 'vod') vodBegin(x, j);
       setState(x, j.state, j.errorCode, j.noInstance === true);
       return pump();
@@ -10864,9 +10947,15 @@ function startLive(diag, loaderHost) {
     if (state !== x.state) diag('live-state', noInstance === true ? { state, code: code || null, noInstance: true } : { state, code: code || null });
     x.state = state;
     if (state === 'ready') autos = 0;
+    if (state === 'ready' && x.fb && !x.fbUntil) x.fbUntil = performance.now() + LIVE_FALLBACK_NOTICE_MS;
     const st = liveStatusOf(state, code, noInstance);
     if (st.fatal) off(code, st.key);
-    else toast(st.key || vodToastKey(x));   // 一般影片：正常出字時維持廣告中／一次性提示
+    else toast(st.key || vodToastKey(x) || liveFallbackKey(x));   // 一般影片：正常出字時維持廣告中／一次性提示
+  }
+
+  // 暫時改用本機模型的提示：就緒後 LIVE_FALLBACK_NOTICE_MS 內顯示（之後的狀態更新收掉）
+  function liveFallbackKey(x) {
+    return x.fb && x.fbUntil && performance.now() < x.fbUntil ? x.fb : null;
   }
 
   // 停止類（別的分頁開了、停用、致命錯誤）不自動重開；SESSION_NOT_FOUND（過期或伺服器重啟）重開一次；連線失敗重試兩次
@@ -13218,6 +13307,12 @@ function startWebpage(diag, loaderHost, live) {
   let settingsEpoch = 0;             // liveView 每換一次加一
   let reading = null;                // 進行中的設定讀取
   let memoModel;                     // 對照表（memo）裡的譯文是哪個網頁模型翻的（undefined＝還沒讀過設定）。框架每輪把 liveView 清掉重讀，所以另外記
+  // 引擎世代（plans/yakuru-claude-onboarding.md）：Claude Code 沒裝／沒登入時伺服器暫時改用 Google，設定的模型不變。
+  // engineSeen＝伺服器說的實際引擎 { model（當時設定的模型）, engine }（/api/settings 的 meta.webpageEngine，或批次回應的 fallback）；
+  // null＝舊伺服器或還沒讀到。memoEngine＝對照表裡的譯文實際是哪個引擎翻的（undefined＝還沒定）
+  let engineSeen = null;
+  let memoEngine;
+  let fallbackNoted = null;          // 已提示過「暫時用 Google」的頁（pageKey；每頁一次）
   let inlineMin = 2;                 // 伺服器收的行內重排最少單位數（meta.inlineMinUnits；還沒讀到、舊伺服器＝2）
   let webModels;                     // 面板可選的網頁模型：undefined＝還沒讀到；null＝舊伺服器（沒有 meta.webpageModels）；陣列＝清單
   let startTrigger = '';
@@ -14305,7 +14400,7 @@ function startWebpage(diag, loaderHost, live) {
     // （Claude 不變：照順序寫得好，放寬只會讓快取鍵變、不用預熱池；plans/imt-lite-web-inline-single.md）
     // 同樣的理由，只有原樣單位（行內程式碼、引用編號）的段落也用新格式：舊格式下 Google 會把字挪進程式碼那一格
     // （`body` 變「正文」、`fetch()` 被拆開）；新格式的原樣單位不寫、只跟著搬（plans/imt-lite-web-inline-code.md）
-    const wm = view().webpageModel;
+    const wm = webEngine();   // 暫時改用 Google 時照 Google 的規則
     if (inlineMin === 1 && (wm === 'google' || wm === 'plamo') ? els.length < 1 : words < 2) return no('few');
     if (els.length > WEB_MARK_MAX) return no('long');
     // 第一個到最後一個帶內容的子節點之間，只能有帶內容的節點、只有空白的文字、註解（<br>、圖片、圖示、略過的子樹都不行：
@@ -15410,7 +15505,9 @@ function startWebpage(diag, loaderHost, live) {
     if (inl.send || Object.keys(inl.skip).length) diag('web-inline', inl);
     const chars = items.reduce((n, it) => n + it.text.length, 0);
     // pageTitle／titleOn：送出時的標題（對照表記在它底下、段落記成 P.tctx）；titleRound：送出時已重送過幾輪（在途期間又觸發一輪 → 回來後補排）
-    const rec = { gen, ps: live, sent, items, urgent, attempt, chars, t0: performance.now(), handle: null, pageTitle, titleOn, titleRound: titleRounds };
+    // model／engine：送出時設定的模型與實際引擎（回來時對引擎世代；見 noteBatchEngine）
+    const rec = { gen, ps: live, sent, items, urgent, attempt, chars, t0: performance.now(), handle: null, pageTitle, titleOn, titleRound: titleRounds,
+      model: view().webpageModel, engine: webEngine() };
     for (const P of live) {
       P.state = 'sending';
       P.batch = rec;
@@ -15519,7 +15616,11 @@ function startWebpage(diag, loaderHost, live) {
   function onBatchDone(rec, res) {
     inflight.delete(rec);
     const out = matchWebItems(rec.items, res && res.items);
-    if (out) remember(rec, out);
+    // 實際引擎（回應的 fallback）和目前世代不同 → 換世代、清對照表；之後只有和目前世代相同的結果才記（舊世代晚到的不記）
+    const fb = fallbackEngineOf(res);
+    noteBatchEngine(rec, fb);
+    const sameGen = rec.model === memoModel && (memoEngine === undefined || (fb || rec.model) === memoEngine);
+    if (out && sameGen) remember(rec, out);
     if (rec.gen !== gen || state !== 'on') return;   // 還原或換頁之後才回來：只留在對照表
     if (checkNav()) return;
     if (!out) {
@@ -16275,8 +16376,46 @@ function startWebpage(diag, loaderHost, live) {
   // 標題相關的行為（送出、對照表鍵、標題變了重送）全部只在這裡成立時發生
   function webTitleActive() {
     if (frame) return false;
-    const m = liveView ? liveView.webpageModel : null;
+    const m = liveView ? webEngine() : null;   // 暫時改用 Google 時照 Google（不送標題）
     return m !== 'plamo' && m !== 'google';
+  }
+
+  // 網頁翻譯實際會用的引擎：伺服器最後說的（同一個設定模型才算數）；舊伺服器、還沒讀到 → 設定的模型
+  function webEngine() {
+    const m = view().webpageModel;
+    return liveView && engineSeen && engineSeen.model === m ? engineSeen.engine : m;
+  }
+
+  // 對照表裡的譯文是暫時改用的引擎翻的（實際引擎和設定的模型不同）
+  function memoOnFallback() {
+    return !!liveView && memoEngine !== undefined && memoEngine !== liveView.webpageModel;
+  }
+
+  // 對照表的引擎世代：實際引擎變了（暫時改用 Google、或 Claude 恢復）→ 對照表清掉（和換模型同一套），之後照新引擎重送。回 true＝有變
+  function syncMemoEngine(why) {
+    if (!liveView) return false;
+    const e = webEngine();
+    const changed = memoEngine !== undefined && memoEngine !== e;
+    if (changed) {
+      diag('web-engine', { from: memoEngine, to: e, why, state, memo: memo.size });
+      memo.clear();
+    }
+    memoEngine = e;
+    return changed;
+  }
+
+  // 批次回應帶回的實際引擎（fallback；沒有＝送出時設定的模型）和目前世代不同 → 換世代（只看這一輪送出的）
+  function noteBatchEngine(rec, fb) {
+    const actual = fb || rec.model;
+    if (!liveView || rec.gen !== gen || state !== 'on' || rec.model !== liveView.webpageModel) return;
+    if (fb && fallbackNoted !== pageKey) {
+      fallbackNoted = pageKey;
+      diag('web-fallback', { engine: fb });
+      showBubble(fallbackNoteKey(fb));
+    }
+    if (actual === webEngine()) return;
+    engineSeen = { model: rec.model, engine: actual };
+    syncMemoEngine('batch');
   }
 
   // 現在的分頁標題（正規化後，可能是空字串）；標題沒有作用時一律空字串
@@ -16445,10 +16584,15 @@ function startWebpage(diag, loaderHost, live) {
       startFailed(trigger, 'notPaired', 0, null);
       return;
     }
-    if (liveView) { begin(trigger); return; }
+    // 這一頁讀過設定（liveView）就沿用、從對照表立即重現、不重讀。例外：對照表是暫時改用的引擎翻的（Claude Code 沒裝／沒登入時的
+    // Google）→ 先重讀拿伺服器現在實際用的引擎（meta.webpageEngine），世代變了先清對照表再開始（Claude 恢復後重新翻譯 → 整頁重送
+    // 拿 Claude 的譯文）。重讀失敗照以前沿用手上的設定開始
+    if (liveView && !memoOnFallback()) { begin(trigger); return; }
+    const had = !!liveView;
     readSettings((r, stale) => {
       if (my !== startSeq || state !== 'starting') return;
       const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
+      if (!out.ok && had && liveView) { begin(trigger); return; }
       if (!out.ok) {
         startFailed(trigger, out.issue, r.status, r.failure);
         return;
@@ -16570,6 +16714,7 @@ function startWebpage(diag, loaderHost, live) {
       if (r.status === 200 && isObj(r.json) && isObj(r.json.settings)) {   // 伺服器能力，與設定新舊無關
         webModels = webModelsOf(r.json.meta);
         inlineMin = isObj(r.json.meta) && r.json.meta.inlineMinUnits === 1 ? 1 : 2;
+        engineSeen = webEngineSeenOf(r.json.settings, r.json.meta);
       }
       for (const f of rd.cbs) f(r, stale);
     });
@@ -16591,8 +16736,10 @@ function startWebpage(diag, loaderHost, live) {
     if (memoModel !== undefined && memoModel !== liveView.webpageModel) {
       diag('web-model', { from: memoModel, to: liveView.webpageModel, state, memo: memo.size });
       memo.clear();
+      memoEngine = undefined;   // 已經清過：下面只記新的引擎
     }
     memoModel = liveView.webpageModel;
+    syncMemoEngine('settings');   // 模型沒變、實際引擎變了（暫時改用 Google、Claude 恢復）也清
     const modelChanged = !!old && old.webpageModel !== liveView.webpageModel;
     if (!old || state !== 'on') return;
     if (modelChanged) { restartForSettings(); return; }
@@ -17658,6 +17805,7 @@ const SEL_CSS = [
   '.tr{font-size:16px;font-weight:600;white-space:pre-wrap;overflow-wrap:anywhere;}',
   '.tr.text{font-size:15px;font-weight:400;}',
   '.reading{margin-top:2px;font-size:12px;color:#777;overflow-wrap:anywhere;}',
+  '.fb{margin-top:6px;font-size:12px;color:#777;overflow-wrap:anywhere;}',   // 暫時改用別的引擎的提示
   '.senses{margin-top:6px;}',
   '.sense{margin:2px 0;font-size:13px;overflow-wrap:anywhere;}',
   '.pos{color:#777;margin-right:.5em;}',
@@ -17676,7 +17824,7 @@ const SEL_CSS = [
   '.ta{position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;}',
   '@media (prefers-color-scheme: dark){'
     + '.panel{background:#2b2b2b;color:#eee;border-color:rgba(255,255,255,.15);box-shadow:0 4px 16px rgba(0,0,0,.5);}'
-    + '.reading,.pos,.note,.loading{color:#aaa;}.err{color:#f2b8b5;}'
+    + '.reading,.pos,.note,.loading,.fb{color:#aaa;}.err{color:#f2b8b5;}'
     + '.copy{border-color:rgba(255,255,255,.3);}.copy:hover{background:rgba(255,255,255,.1);}'
     + '.spin{border-color:rgba(255,255,255,.2);border-top-color:#7c3aed;}}',
 ].join('\n');
@@ -18380,7 +18528,8 @@ function startSelection(diag, loaderHost, web) {
     placePanel();
   }
 
-  function renderResult(res, targetLang) {
+  // note：Claude Code 無法使用、伺服器暫時改用別的引擎時的提示鍵（譯文下面一行小字；沒有＝null）
+  function renderResult(res, targetLang, note) {
     const tag = langTagFor(targetLang);
     const font = fontFamilyFor(tag);
     const own = (e) => { e.setAttribute('lang', tag); e.style.setProperty('font-family', font); return e; };
@@ -18399,6 +18548,7 @@ function startSelection(diag, loaderHost, web) {
         bodyEl.appendChild(list);
       }
     }
+    if (note) bodyEl.appendChild(el('div', 'fb', t(note, uiLang())));
     resultText = res.translation;
     actionsEl.className = 'actions';
     noteEl.textContent = '';
@@ -18604,8 +18754,9 @@ function startSelection(diag, loaderHost, web) {
   // 結果（selectionOutcome 的形狀）→ 浮層；sel-result 的欄位與 0.9.4 相同
   function showOutcome(out, ms, v) {
     if (out.ok) {
-      diag('sel-result', { ok: true, status: 200, ms, kind: out.result.kind, cached: out.cached });
-      renderResult(out.result, v.targetLang);
+      diag('sel-result', out.fallback ? { ok: true, status: 200, ms, kind: out.result.kind, cached: out.cached, fallback: out.fallback }
+        : { ok: true, status: 200, ms, kind: out.result.kind, cached: out.cached });
+      renderResult(out.result, v.targetLang, fallbackNoteKey(out.fallback));
       return;
     }
     if (out.key === null) return;
@@ -18883,6 +19034,7 @@ const INP_CSS = [
     + 'background:rgba(32,32,32,.92);color:#fff;font:400 13px/1.4 "Segoe UI",system-ui,sans-serif;letter-spacing:normal;text-align:left;'
     + 'white-space:normal;overflow-wrap:anywhere;box-shadow:0 2px 8px rgba(0,0,0,.3);pointer-events:auto;}',
   '.tip.show{display:flex;}',
+  '.msg{white-space:pre-line;}',   // 暫時改用別的引擎時的第二行
   '.tip.err{background:rgba(150,30,30,.94);}',
   '.undo{all:unset;display:none;cursor:pointer;font-size:12px;line-height:1.4;padding:1px 8px;border-radius:4px;border:1px solid rgba(255,255,255,.5);color:inherit;}',
   '.undo.show{display:inline-block;}',
@@ -19142,12 +19294,12 @@ function startInput(diag, loaderHost) {
     if (tipEl) tipEl.className = 'tip';
   }
 
-  // 輸入框旁的提示（下方放不下放上方）；withUndo＝帶「復原」鈕
-  function showTip(el, key, ms, withUndo) {
+  // 輸入框旁的提示（下方放不下放上方）；withUndo＝帶「復原」鈕；note＝第二行的提示鍵（暫時改用別的引擎，選填）
+  function showTip(el, key, ms, withUndo, note) {
     if (!ensureHost()) return;
     clearTipTimer();
     const lang = uiLang();
-    msgEl.textContent = t(key, lang);
+    msgEl.textContent = note ? `${t(key, lang)}\n${t(note, lang)}` : t(key, lang);
     undoBtn.textContent = t('inpUndo', lang);
     undoBtn.className = withUndo ? 'undo show' : 'undo';
     tipEl.style.setProperty('font-family', fontFamilyFor(langTagFor(lang)));
@@ -19366,18 +19518,21 @@ function startInput(diag, loaderHost) {
         showTip(j.el, out.key, INP_ERROR_MS);
         return;
       }
-      diag('inp-result', { ok: true, status: 200, ms, sameLang: out.result.sameLang });
+      diag('inp-result', out.fallback ? { ok: true, status: 200, ms, sameLang: out.result.sameLang, fallback: out.fallback }
+        : { ok: true, status: 200, ms, sameLang: out.result.sameLang });
+      const note = fallbackNoteKey(out.fallback);
       if (out.result.sameLang) {
         endJob(j);
-        showTip(j.el, 'inpSameLang', INP_TIP_MS);
+        showTip(j.el, 'inpSameLang', INP_TIP_MS, false, note);
         return;
       }
-      write(j, p, out.result.translation);
+      write(j, p, out.result.translation, note);
     });
   }
 
   // 寫回（修訂 11）：insertText 回 true 或已改到欄位 → 到此為止（網站改寫也不補）；完全沒動到才用原生 setter
-  function write(j, p, translation) {
+  // note：暫時改用別的引擎時，成功提示多一行（fallbackNoteKey）
+  function write(j, p, translation, note) {
     const el = j.el;
     const expected = j.v1.slice(0, p.replaceStart) + translation;
     const before = stripInputTrail(j.v1);
@@ -19404,8 +19559,8 @@ function startInput(diag, loaderHost) {
       const exact = String(el.value) === expected;
       diag('inp-write', { via: 'insertText', ok, exact });
       // 網站自己改寫了結果：不補寫（修訂 11），但要講，不顯示一般的成功訊息
-      if (exact) showTip(el, 'inpDone', INP_TIP_MS);
-      else showTip(el, 'inpRewritten', INP_ERROR_MS);
+      if (exact) showTip(el, 'inpDone', INP_TIP_MS, false, note);
+      else showTip(el, 'inpRewritten', INP_ERROR_MS, false, note);
       return;
     }
     if (!unchanged) {
@@ -19416,7 +19571,7 @@ function startInput(diag, loaderHost) {
     nativeWrite(el, expected);
     undoRec = { el, before, after: String(el.value), until: nowMs() + INP_UNDO_MS };
     diag('inp-write', { via: 'setter' });
-    showTip(el, 'inpDoneUndo', INP_UNDO_MS, true);
+    showTip(el, 'inpDoneUndo', INP_UNDO_MS, true, note);
   }
 
   // ---- 寫作面板的插入（第六階段修訂 6、16）：整個欄位換成 str；insertText 優先，備援帶 10 秒「復原」。

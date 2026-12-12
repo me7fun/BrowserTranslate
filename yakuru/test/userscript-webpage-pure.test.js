@@ -1360,3 +1360,80 @@ test('webTitleApplies：短純文字 true；帶 kind、marks、units、frag → 
   assert.equal(us.webTitleApplies(null), false);
   assert.equal(us.webTitleApplies({ text: 5 }), false);
 });
+
+// ---- Claude Code 沒裝／沒登入（plans/yakuru-claude-onboarding.md 步驟 3）----
+test('0.15.61 新提示鍵三語都有、不是空字串；STOP_REASON_BY_CODE 認兩個新錯誤碼，停止提示鍵對得上', () => {
+  for (const lang of ['zh-TW', 'en', 'ja']) {
+    for (const k of ['claudeNotLoggedIn', 'claudeMissing', 'fallbackGoogle', 'fallbackPlamo']) {
+      assert.equal(typeof us.MESSAGES[lang][k], 'string', `${lang}.${k}`);
+      assert.ok(us.MESSAGES[lang][k].trim().length > 0, `${lang}.${k}`);
+    }
+  }
+  assert.equal(us.STOP_REASON_BY_CODE.CLAUDE_NOT_LOGGED_IN, 'claudeLogin');
+  assert.equal(us.STOP_REASON_BY_CODE.CLAUDE_NOT_FOUND, 'claudeMissing');
+  const http = (code) => ({ kind: 'http', status: 503, code });
+  assert.equal(us.stopReasonOf(http('CLAUDE_NOT_LOGGED_IN')), 'claudeLogin');
+  assert.equal(us.stopReasonOf(http('CLAUDE_NOT_FOUND')), 'claudeMissing');
+  assert.equal(us.webStopMessageKey('claudeLogin'), 'claudeNotLoggedIn');
+  assert.equal(us.webStopMessageKey('claudeMissing'), 'claudeMissing');
+  assert.equal(us.toastKeyForStatus({ state: 'stopped', stopReason: 'claudeLogin' }), 'claudeNotLoggedIn');
+  assert.equal(us.toastKeyForStatus({ state: 'stopped', stopReason: 'claudeMissing' }), 'claudeMissing');
+  assert.equal(us.stopReasonOf(http('ISOLATION_CHECK_FAILED')), 'isolation', '舊錯誤碼照舊');
+});
+
+test('0.15.61 fallback 欄位：只認 google／plamo；webEngineSeenOf 只收認得的引擎、記下同一份回應的設定模型', () => {
+  assert.equal(us.fallbackEngineOf({ fallback: 'google' }), 'google');
+  assert.equal(us.fallbackEngineOf({ fallback: 'plamo' }), 'plamo');
+  for (const v of [{ fallback: true }, { fallback: 'haiku' }, {}, null, 'google']) assert.equal(us.fallbackEngineOf(v), '');
+  assert.equal(us.fallbackNoteKey('google'), 'fallbackGoogle');
+  assert.equal(us.fallbackNoteKey('plamo'), 'fallbackPlamo');
+  assert.equal(us.fallbackNoteKey(''), null);
+  assert.deepEqual(us.webEngineSeenOf({ models: { webpage: 'haiku' } }, { webpageEngine: 'google' }), { model: 'haiku', engine: 'google' });
+  assert.deepEqual(us.webEngineSeenOf({ models: { webpage: 'weird' } }, { webpageEngine: 'haiku' }), { model: null, engine: 'haiku' });
+  assert.equal(us.webEngineSeenOf({ models: { webpage: 'haiku' } }, {}), null, '舊伺服器');
+  assert.equal(us.webEngineSeenOf({ models: { webpage: 'haiku' } }, { webpageEngine: 'gpt' }), null);
+  assert.equal(us.webEngineSeenOf({}, null), null);
+});
+
+test('0.15.61 各功能的結果：新錯誤碼顯示原因；帶 fallback 的成功結果多 fallback（反白同步／邊翻邊顯示、輸入框）', () => {
+  const err = (code) => ({ status: 503, json: { error: { code, message: 'x' } } });
+  for (const [code, key] of [['CLAUDE_NOT_LOGGED_IN', 'claudeNotLoggedIn'], ['CLAUDE_NOT_FOUND', 'claudeMissing']]) {
+    assert.equal(us.selectionOutcome(err(code)).key, key, `selection ${code}`);
+    assert.equal(us.inputOutcome(err(code)).key, key, `input ${code}`);
+    assert.equal(us.writeOutcome(err(code)).key, key, `write ${code}`);
+    assert.equal(us.imageOutcome({ kind: 'http', status: 503, code }), key, `image ${code}`);
+    assert.deepEqual(us.liveIssueOf(err(code)), { key, act: 'stop', code }, `live ${code}`);
+    assert.deepEqual(us.liveStatusOf('error', code), { key, fatal: true }, `live state ${code}`);
+  }
+  const sel = us.selectionOutcome({ status: 200, json: { kind: 'text', translation: '譯', fallback: 'plamo' } });
+  assert.deepEqual(sel, { ok: true, result: { kind: 'text', translation: '譯' }, cached: false, fallback: 'plamo' });
+  assert.deepEqual(us.selectionOutcome({ status: 200, json: { kind: 'text', translation: '譯' } }), { ok: true, result: { kind: 'text', translation: '譯' }, cached: false }, '沒換就沒有這個鍵');
+  const st = us.selectionStreamStep({ status: 200, json: { done: true, result: { kind: 'text', translation: '譯' }, fallback: 'plamo' } }, 'poll');
+  assert.equal(st.step, 'end');
+  assert.equal(st.outcome.fallback, 'plamo', '邊翻邊顯示：完成回應在結果外的 fallback 也帶上');
+  assert.deepEqual(us.inputOutcome({ status: 200, json: { translation: '譯', sameLang: false, fallback: 'plamo' } }),
+    { ok: true, result: { translation: '譯', sameLang: false }, fallback: 'plamo' });
+  assert.deepEqual(us.inputOutcome({ status: 200, json: { translation: '譯', sameLang: false } }), { ok: true, result: { translation: '譯', sameLang: false } });
+});
+
+test('0.15.61 網頁同步回應與號碼牌取件：帶 fallback 才多這個鍵', () => {
+  assert.equal(us.webSyncOutcome({ status: 200, json: { items: [], fallback: 'google' } }).fallback, 'google');
+  assert.equal('fallback' in us.webSyncOutcome({ status: 200, json: { items: [] } }), false);
+});
+
+test('0.15.61 號碼牌與送出器：交件當場完成、取件結果帶 fallback → 送出器的結果也帶；沒帶就沒有這個鍵', async () => {
+  const h = rig(WEB_TRANSPORT);
+  const a = h.send(BODY(1));
+  h.answer(h.last(), { status: 202, json: { status: 'pending', ticket: tk(1), pollWaitMs: 1000 } });
+  h.answer(h.last(), { status: 200, json: { results: [{ ticket: tk(1), status: 'done', items: [{ id: 'p1', text: '你好 1' }], cached: false, fallback: 'google' }] } });
+  await flush();
+  assert.equal(a.value.fallback, 'google');
+  const b = h.send(BODY(2));
+  h.answer(h.last(), { status: 200, json: { status: 'done', items: [{ id: 'p2', text: '你好 2' }], fallback: 'google' } });
+  await flush();
+  assert.equal(b.value.fallback, 'google');
+  const c = h.send(BODY(3));
+  h.answer(h.last(), { status: 200, json: { status: 'done', items: [{ id: 'p3', text: '你好 3' }] } });
+  await flush();
+  assert.equal('fallback' in c.value, false);
+});

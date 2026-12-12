@@ -104,7 +104,7 @@ async function startServer(t, {
     ...(gpuQuery ? { gpuQuery } : {}),
   });
   t.after(() => srv.close());
-  if (waitIsolation) await srv.isolationReady;
+  if (waitIsolation) { await srv.isolationReady; await srv.claudeReady; }
   const port = srv.port;
   return {
     srv, port, token, dir, configPath, htmlPath, scriptPath, logFile, logs,
@@ -322,6 +322,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
       uiLangs: ['zh-TW', 'en', 'ja'], uiLangFollow: true, appVersion: TEST_APP_VERSION, userscriptVersion: TEST_SCRIPT_VERSION, vram: require('../vram').publicTable(),
       webpageModels: ['opus', 'sonnet', 'haiku', 'google'], // 測試機沒有 PLaMo 檔 → 不列 plamo
       inlineMinUnits: 1, // 行內重排最少收幾個單位（腳本看到 1 才把單一連結段落送成 units）
+      webpageEngine: 'haiku', // 網頁翻譯現在實際會用的引擎（Claude 可用 → 設定值）
     });
     assert.deepEqual(r.json.settings.subtitles, defaultConfig().subtitles);
     // 網頁與反白的思考開關：預設關，公開設定看得到（設定頁靠它決定要不要顯示開關）
@@ -620,10 +621,15 @@ test('找不到 claude → /health ok:false 附白話原因；伺服器照常啟
   assert.equal(h.json.claudeVersion, null);
   assert.match(h.json.error, /找不到 claude/);
   assert.equal((await s.req({ path: '/settings' })).status, 200);
+  // 沒帶腳本版本（或 0.15.61 以前的腳本）：照以前 ISOLATION_CHECK_FAILED
   const tr = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody() });
   assert.equal(tr.status, 503);
   assert.equal(tr.json.error.code, 'ISOLATION_CHECK_FAILED');
+  // 0.15.61 以後的腳本：沒有替代引擎的功能回 CLAUDE_NOT_FOUND（plans/yakuru-claude-onboarding.md；網頁改 Google 見 claude-fallback-http.test.js）
+  const trNew = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth({ 'X-Imt-Script': '0.15.61' }), body: subsBody() });
+  assert.deepEqual([trNew.status, trNew.json.error.code], [503, 'CLAUDE_NOT_FOUND']);
   const st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  assert.equal(st.claude.state, 'missing');
   assert.equal(st.isolation.ok, false);
   assert.equal(st.isolation.reasonCode, 'CLAUDE_NOT_FOUND');
   assert.match(st.isolation.reason, /找不到 claude/);

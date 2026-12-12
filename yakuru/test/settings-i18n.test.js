@@ -5309,7 +5309,7 @@ test('環境頁的讀取：成功就畫、排下一次；讀不到保留上次�
   const statuses = [];
   const state = { comp: null, compErr: null, page: 'env', loaded: true };
   const env = {
-    state, statusData: {}, compSeq: 0, compRecheckBusy: false, compRefreshQueued: false, COMP_LOAD_TIMEOUT_MS: 120000, renderCompList() {},
+    state, statusData: {}, compSeq: 0, compRecheckBusy: false, claudeRecheckBusy: false, compRefreshQueued: false, COMP_LOAD_TIMEOUT_MS: 120000, renderCompList() {},
     api: (method, url) => { calls.push(`${method} ${url}`); return replies.shift()(); },
     $: () => ({ disabled: false }), msg: (k) => () => k, formatApiError: (e) => e.code, serverText: () => '',
     setStatus: (key, kind, text) => statuses.push([key, kind, typeof text === 'function' ? text() : text]),
@@ -5552,7 +5552,7 @@ test('環境頁的上半：Node、Claude Code（找到與版本／找不到＋�
   function draw(comp, iso = null) {
     const nodes = {};
     const $ = (id) => (nodes[id] = nodes[id] || { textContent: '', hidden: false, removeAttribute() {} });
-    run({ fns: ['isoReasonText', 'claudeMissing', 'setTitle', 'formatSize', 'renderEnvInfo'],
+    run({ fns: ['isoReasonText', 'claudeMissing', 'setTitle', 'formatSize', 'claudeFallbackText', 'renderEnvInfo'],
       env: { state: { comp, iso }, $, t: tVars, tk: tkId, hasKey: (k) => k === 'isoReason.CLAUDE_NOT_FOUND' } }, 'renderEnvInfo()');
     return Object.fromEntries(['env-node', 'env-claude', 'env-claude-reason', 'env-gpu', 'env-disk'].map((k) => [k, nodes[k].hidden ? '(hidden)' : nodes[k].textContent]));
   }
@@ -5651,6 +5651,213 @@ test('讀 Claude 狀態：隔離自檢還在跑（ok 是 null）就隔一會再�
 });
 
 // ---------------------------------------------------------------------------
+// Claude Code 沒裝／沒登入（plans/yakuru-claude-onboarding.md 第 4 步）：環境頁的「重新檢查」、暫時改用的一列
+// ---------------------------------------------------------------------------
+
+const CL_NONE = { webpage: null, selection: null, input: null, subtitles: null, live: null };
+const clState = (state, fallback = CL_NONE, probing = false) => ({ state, since: 1, probing, fallback });
+
+// claudeFallbackText() 配真的字典（某一種介面語言）執行
+function fallbackText(cl, s, lang = 'zh-TW') {
+  const dict = I18N[lang];
+  const t = (k, vars) => String(dict[k]).replace(/\{(\w+)\}/g, (m, n) => (vars && n in vars ? vars[n] : m));
+  return run({ vars: ['CLAUDE_FALLBACK_ORDER'], fns: ['liveAvailable', 'lv', 'mdl', 'modelValue', 'claudeUsesTask', 'claudeFallbackText'], env: { t, tk: tkId } }, `claudeFallbackText(${JSON.stringify(cl)}, ${JSON.stringify(s)})`);
+}
+
+test('暫時改用的一列：字典三語都有、佔位符一致；只在沒裝／沒登入時有字，列出有備援的功能（只列非 null）與設定用 Claude 而沒有替代引擎的功能（暫停）', () => {
+  const want = { 'env.fallbackUsing': ['{list}'], 'env.fallbackPaused': ['{list}'], 'env.fallbackNone': [], 'env.fallbackGoogle': ['{task}'], 'env.fallbackPlamo': ['{task}'], 'env.fallbackJoin': [] };
+  for (const lang of LANGS) for (const [k, ph] of Object.entries(want)) assert.deepEqual(placeholders(I18N[lang][k] || ''), ph, `${lang} ${k}`);
+  assert.equal(I18N['zh-TW']['env.fallbackUsing'], '目前暫時改用：{list}');
+  assert.equal(I18N['zh-TW']['env.fallbackPlamo'], '{task}→本機模型');
+
+  const settings = { ...config.toPublicSettings(config.defaultConfig()) }; // 預設全部用 Claude
+  const fb = { webpage: 'google', selection: 'plamo', input: null, subtitles: null, live: null };
+  assert.equal(fallbackText(clState('missing', fb), settings),
+    '目前暫時改用：網頁翻譯→Google 翻譯、反白翻譯→本機模型；暫停：輸入框翻譯、影片字幕、直播字幕、寫作輔助、圖片翻譯');
+  assert.equal(fallbackText(clState('not-logged-in', fb), settings, 'en'),
+    'Temporarily using: Web page translation → Google Translate, Selected text → local model; Paused: Input box, Video subtitles, Live captions, Writing assistant, Image translation');
+  assert.equal(fallbackText(clState('missing', fb), settings, 'ja'),
+    '一時的に切り替え中：Web ページ翻訳→Google 翻訳、選択テキスト翻訳→ローカルモデル；停止中：入力欄翻訳、動画字幕、ライブ字幕、文章作成アシスト、画像翻訳');
+  // 設定不是 Claude 的功能（選了 Google／PLaMo）不算暫停
+  const mixed = { ...settings, models: { ...settings.models, input: 'plamo', subtitles: 'plamo', write: 'sonnet', image: 'sonnet' }, live: { ...settings.live, engine: 'plamo' } };
+  assert.equal(fallbackText(clState('missing', { ...CL_NONE, webpage: 'google' }), mixed), '目前暫時改用：網頁翻譯→Google 翻譯；暫停：反白翻譯、寫作輔助、圖片翻譯');
+  // 沒有任何備援：只列暫停
+  assert.equal(fallbackText(clState('not-logged-in'), settings), '暫停：網頁翻譯、反白翻譯、輸入框翻譯、影片字幕、直播字幕、寫作輔助、圖片翻譯');
+  // 設定還沒讀到又沒有備援：通用一句
+  assert.equal(fallbackText(clState('missing'), null), '用到 Claude 的功能目前暫停');
+  // 其他狀態、舊伺服器：沒有這一列
+  for (const st of ['ok', 'unusable', null]) assert.equal(fallbackText(clState(st, fb), settings), '', String(st));
+  assert.equal(fallbackText(null, settings), '');
+  // 怪值不列成備援
+  assert.equal(fallbackText(clState('missing', { webpage: 'bing' }), mixed), '暫停：網頁翻譯、反白翻譯、寫作輔助、圖片翻譯');
+});
+
+// renderEnvInfo() 配假 DOM
+function envInfo({ comp = { env: { node: 'v22', claude: { found: true, version: '2.1.0' }, gpu: null, diskFreeBytes: null } }, iso = { ok: true, reasonCode: null }, claude = null, settings = null } = {}) {
+  const nodes = {};
+  const $ = (id) => (nodes[id] = nodes[id] || { textContent: '', hidden: false, removeAttribute() {} });
+  run({ vars: ['CLAUDE_FALLBACK_ORDER'], fns: ['isoReasonText', 'claudeMissing', 'setTitle', 'formatSize', 'liveAvailable', 'lv', 'mdl', 'modelValue', 'claudeUsesTask', 'claudeFallbackText', 'renderEnvInfo'],
+    env: { state: { comp, iso, claude, settings }, $, t: tVars, tk: tkId, hasKey: (k) => k === 'isoReason.CLAUDE_NOT_FOUND' } }, 'renderEnvInfo()');
+  return nodes;
+}
+
+test('環境頁 Claude Code 那一列：沒登入時原因行教登入；沒裝／沒登入時多一列「目前暫時改用」；最上面的提示新伺服器叫人按「重新檢查」、舊伺服器照舊叫人重開伺服器', () => {
+  let n = envInfo({ claude: clState('not-logged-in', { ...CL_NONE, webpage: 'google' }), settings: { models: { webpage: 'sonnet' } } });
+  assert.equal(n['env-claude'].textContent, 'env.claudeFound|{"v":"2.1.0"}');
+  assert.equal(n['env-claude-reason'].hidden, false);
+  assert.equal(n['env-claude-reason'].textContent, 'gs.engineLogin');
+  assert.equal(n['env-claude-fallback'].hidden, false);
+  assert.match(n['env-claude-fallback'].textContent, /^env\.fallbackUsing\|/);
+  assert.equal(n['env-claude-notice'].textContent, 'claude.envNoticeRecheck');
+
+  n = envInfo({ claude: clState('ok'), settings: { models: { webpage: 'sonnet' } } });
+  assert.equal(n['env-claude-reason'].hidden, true);
+  assert.equal(n['env-claude-fallback'].hidden, true);
+
+  n = envInfo({ comp: { env: { node: 'v22', claude: { found: false }, gpu: null, diskFreeBytes: null } }, iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND', reason: '...' }, claude: clState('missing'), settings: { models: { write: 'sonnet' } } });
+  assert.equal(n['env-claude'].textContent, 'env.claudeMissing');
+  assert.equal(n['env-claude-reason'].textContent, 'iso.reason|{"msg":"isoReason.CLAUDE_NOT_FOUND"}', '沒裝：原因行照舊');
+  assert.equal(n['env-claude-fallback'].textContent, 'env.fallbackPaused|{"list":"task.write"}');
+
+  // 舊伺服器（沒有 claude）：沒有新的一列、提示照舊
+  n = envInfo({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND', reason: '...' } });
+  assert.equal(n['env-claude-fallback'].hidden, true);
+  assert.equal(n['env-claude-notice'].textContent, 'claude.envNotice');
+  const tag = markupTag('env-claude-fallback');
+  assert.match(tag, /\shidden[\s>]/);
+  assert.ok(markup.indexOf('id="env-claude-fallback"') > markup.indexOf('id="env-claude-reason"') && markup.indexOf('id="env-claude-fallback"') < markup.indexOf('id="env-claude"'), '在 Claude Code 那一列的說明裡');
+  assert.equal(attrOf(markupTag('env-claude-notice'), 'data-i18n'), null, '提示文字由腳本設定（換語言時 applyStatic 不會蓋掉）');
+});
+
+test('找不到 Claude Code 的判斷：新伺服器以 claude.state 為準（沒裝＝找不到；可以用、沒登入＝找得到）；還沒確認、unusable、舊伺服器照舊看自檢與元件清單', () => {
+  const f = (st) => run({ fns: ['claudeMissing'], env: { state: st } }, 'claudeMissing()');
+  const stale = { env: { claude: { found: false } } };
+  assert.equal(f({ claude: clState('missing'), iso: { ok: null } }), true);
+  assert.equal(f({ claude: clState('ok'), iso: { ok: true }, comp: stale }), false, '裝好按了重新檢查：元件清單還是舊的也不標');
+  assert.equal(f({ claude: clState('not-logged-in'), iso: { ok: true } }), false);
+  assert.equal(f({ claude: clState(null), iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' } }), true, '還沒確認：照舊');
+  assert.equal(f({ claude: clState('unusable'), iso: { ok: false, reasonCode: 'CLAUDE_UNUSABLE' }, comp: stale }), false);
+  assert.equal(f({ claude: null, iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' } }), true, '舊伺服器');
+  assert.equal(f({ claude: null, iso: null, comp: stale }), true);
+});
+
+test('讀 Claude 狀態：noteIsolation 記下 /api/status 的 claude（舊伺服器沒有 → null）；claude.state 還沒確認或正在確認時也隔一會再讀', async () => {
+  const replies = [];
+  const timers = [];
+  const state = { iso: null, claude: null };
+  const env = {
+    state, LOAD_TIMEOUT_MS: 8000, CLAUDE_STATUS_RETRY_MS: 3000, CLAUDE_STATUS_TRIES: 3, claudeStatusTimer: null, claudeStatusTries: 0,
+    api: async () => replies.shift(),
+    renderClaudeMarks() {}, renderEnvInfo() {}, renderGuide() {},
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {},
+  };
+  const src = [extractFn('noteIsolation'), extractAsyncFn('refreshClaudeStatus')].join('\n');
+  const names = Object.keys(env);
+  // eslint-disable-next-line no-new-func
+  const refresh = new Function(...names, `${src}\nreturn refreshClaudeStatus;`)(...names.map((k) => env[k]));
+  replies.push({ isolation: { ok: true }, claude: clState(null) });
+  await refresh();
+  assert.deepEqual(state.claude, clState(null));
+  assert.equal(timers.length, 1, '還沒確認：再讀');
+  timers.length = 0;
+  replies.push({ isolation: { ok: true }, claude: clState('ok', CL_NONE, true) });
+  await refresh();
+  assert.equal(timers.length, 1, '正在確認：再讀');
+  timers.length = 0;
+  replies.push({ isolation: { ok: true }, claude: clState('not-logged-in') });
+  await refresh();
+  assert.equal(timers.length, 0, '確認好了就不再讀');
+  replies.push({ isolation: { ok: true } });
+  await refresh();
+  assert.equal(state.claude, null, '舊伺服器');
+  assert.equal(timers.length, 0);
+  replies.push({ isolation: { ok: true }, claude: 'x' });
+  await refresh();
+  assert.equal(state.claude, null, '不是物件就當沒有');
+});
+
+// recheckClaude() 與兩個「重新檢查」按鈕的處理，配假物件執行
+function recheckHarness({ claude = clState('not-logged-in'), reply = { ok: true, claude: clState('ok') }, compBusy = false } = {}) {
+  const calls = [];
+  const statuses = [];
+  const nodes = {};
+  const handlers = {};
+  const $ = (id) => (nodes[id] = nodes[id] || { disabled: false, addEventListener: (ev, fn) => { handlers[id] = fn; } });
+  const state = { claude, iso: { ok: true } };
+  const env = {
+    state, $, CLAUDE_RECHECK_TIMEOUT_MS: 45000, compRecheckBusy: compBusy,
+    api: async (method, p, body, timeout) => {
+      calls.push(['api', method, p, body, timeout, nodes['env-recheck'] && nodes['env-recheck'].disabled]);
+      if (reply instanceof Error) throw reply;
+      return reply;
+    },
+    msg: (k) => () => k,
+    setStatus: (key, kind, text) => statuses.push([key, kind, typeof text === 'function' ? text() : text]),
+    setErrorStatus: (key, err) => statuses.push([key, 'error', err.code]),
+    renderClaudeMarks: () => calls.push('marks'), renderEnvInfo: () => calls.push('envInfo'), renderGuide: () => calls.push('guide'),
+    refreshClaudeStatus: async () => calls.push('status'),
+    refreshComponents: async (recheck) => { calls.push(['components', recheck]); statuses.push(['env', 'success', 'status.refreshed']); },
+  };
+  const a = mainCode.indexOf('\n  var claudeRecheckBusy = false;');
+  const b = mainCode.indexOf("\n  document.addEventListener('visibilitychange'", a);
+  assert.ok(a > 0 && b > a, '找不到重新檢查的程式，解析可能壞了');
+  const names = Object.keys(env);
+  // eslint-disable-next-line no-new-func
+  const api = new Function(...names, `${mainCode.slice(a + 1, b)}\nreturn { recheckClaude, busy: () => claudeRecheckBusy };`)(...names.map((k) => env[k]));
+  return { ...api, calls, statuses, nodes, handlers, state };
+}
+
+test('重新檢查（環境頁）：新伺服器先 POST /api/claude/recheck（內容 {}、長逾時、在途時按鈕停用並顯示「檢查中…」），再讀狀態、重讀元件；舊伺服器照舊不送 POST', async () => {
+  let h = recheckHarness();
+  await h.handlers['env-recheck']();
+  assert.deepEqual(h.calls.filter((c) => Array.isArray(c) && c[0] === 'api'), [['api', 'POST', '/api/claude/recheck', {}, 45000, true]]);
+  assert.deepEqual(h.state.claude, clState('ok'), '用回應的 claude');
+  const order = h.calls.map((c) => (Array.isArray(c) ? c[0] : c));
+  assert.ok(order.indexOf('api') < order.indexOf('status') && order.indexOf('status') < order.indexOf('components'), `先重新檢查、再讀狀態、再重讀元件：${order}`);
+  assert.deepEqual(h.calls.find((c) => Array.isArray(c) && c[0] === 'components'), ['components', true]);
+  assert.deepEqual(h.statuses[0], ['env', 'pending', 'env.rechecking']);
+  assert.equal(h.nodes['env-recheck'].disabled, false, '做完按鈕恢復');
+  assert.equal(h.busy(), false);
+
+  // 失敗：顯示錯誤（元件讀完也不被蓋掉）、照樣讀狀態與元件
+  h = recheckHarness({ reply: Object.assign(new Error('x'), { code: 'REQUEST_TIMEOUT' }) });
+  await h.handlers['env-recheck']();
+  assert.deepEqual(h.statuses[h.statuses.length - 1], ['env', 'error', 'REQUEST_TIMEOUT']);
+  assert.deepEqual(h.state.claude, clState('not-logged-in'), '失敗時保留上次的狀態');
+  assert.ok(h.calls.includes('status'));
+
+  // 舊伺服器：不送 POST，照舊重讀元件與狀態
+  h = recheckHarness({ claude: null });
+  await h.handlers['env-recheck']();
+  assert.deepEqual(h.calls, [['components', true], 'status']);
+
+  // 元件的重新檢查在途：不重複送
+  h = recheckHarness({ compBusy: true });
+  await h.handlers['env-recheck']();
+  assert.deepEqual(h.calls, []);
+});
+
+test('重新檢查（開始使用第 4 步）：POST /api/claude/recheck 後重畫第 4 步並讀狀態；在途時再按不重複送；狀態寫在第 4 步下面（st-gs）', async () => {
+  const h = recheckHarness();
+  const p = h.recheckClaude('gs');
+  assert.equal(h.busy(), true);
+  assert.equal(h.nodes['env-recheck'].disabled, true, '在途時環境頁的按鈕也停用');
+  h.handlers['gs-recheck']();
+  await p;
+  assert.equal(h.calls.filter((c) => Array.isArray(c) && c[0] === 'api').length, 1, '在途時再按不重複送');
+  assert.deepEqual(h.statuses, [['gs', 'pending', 'env.rechecking'], ['gs', '', null]]);
+  assert.ok(h.calls.includes('guide') && h.calls.includes('status'));
+  const h2 = recheckHarness({ claude: null });
+  h2.handlers['gs-recheck']();
+  assert.equal(h2.calls.length, 0, '舊伺服器不送');
+});
+
+test('重新檢查：元件的重新檢查回來時，Claude 的重新檢查還在途就不放開環境頁的按鈕', () => {
+  assert.match(extractAsyncFn('refreshComponents'), /compRecheckBusy = false;\s*\$\('env-recheck'\)\.disabled = claudeRecheckBusy;/);
+  assert.match(extractAsyncFn('recheckClaude'), /api\('POST', '\/api\/claude\/recheck', \{\}, CLAUDE_RECHECK_TIMEOUT_MS\)/);
+});
+
+// ---------------------------------------------------------------------------
 // 環境分頁：獨立審查的 8 條（plans/imt-lite-dist-stage2.md 第 2 包的修正）
 // ---------------------------------------------------------------------------
 
@@ -5673,7 +5880,7 @@ test('審查#1 有裝但不能用（CLAUDE_UNUSABLE）：原因行寫「無法�
   // 環境頁 Claude 那一列：寫「無法啟動」，不寫「找不到」也不寫「找到了」
   const nodes = {};
   const $ = (id) => (nodes[id] = nodes[id] || { textContent: '', hidden: false, removeAttribute() {} });
-  run({ fns: ['isoReasonText', 'claudeMissing', 'setTitle', 'formatSize', 'renderEnvInfo'],
+  run({ fns: ['isoReasonText', 'claudeMissing', 'setTitle', 'formatSize', 'claudeFallbackText', 'renderEnvInfo'],
     env: { state: { comp: { env: { node: 'v22', claude: { found: true, version: null }, gpu: null, diskFreeBytes: null } }, iso: unusable }, $, t: tVars, tk: tkId,
       hasKey: (k) => k === 'isoReason.CLAUDE_UNUSABLE' } }, 'renderEnvInfo()');
   assert.equal(nodes['env-claude'].textContent, 'env.claudeUnusable');
@@ -5739,7 +5946,7 @@ test('審查#3 重新檢查在途時，一般重讀（切回分頁、進環境�
   const statusData = {};
   const state = { comp: null, compErr: null, page: 'env', loaded: true };
   const env = {
-    state, statusData, compSeq: 0, compRecheckBusy: false, compRefreshQueued: false, COMP_LOAD_TIMEOUT_MS: 120000,
+    state, statusData, compSeq: 0, compRecheckBusy: false, claudeRecheckBusy: false, compRefreshQueued: false, COMP_LOAD_TIMEOUT_MS: 120000,
     api: (method, url) => { calls.push(`${method} ${url}`); return replies.shift()(); },
     $: () => ({ disabled: false }), msg: (k) => () => k, formatApiError: (e) => e.code, serverText: () => '',
     setStatus: (key, kind, text) => { statusData[key] = text ? { kind, text: typeof text === 'function' ? text() : text } : null; },
@@ -5942,10 +6149,11 @@ test('開始使用：Tampermonkey 商店連結只指向 Edge／Chrome 官方商�
   assert.deepEqual(Object.keys(links).sort(), ['gs-tm-chrome', 'gs-tm-edge']);
   assert.match(links['gs-tm-edge'], /^https:\/\/microsoftedge\.microsoft\.com\/addons\/detail\/tampermonkey\/[a-z]{32}$/);
   assert.match(links['gs-tm-chrome'], /^https:\/\/chromewebstore\.google\.com\/detail\/tampermonkey\/[a-z]{32}$/);
-  const nodes = { 'gs-tm-edge': {}, 'gs-tm-chrome': {} };
-  run({ vars: ['GS_TM_LINKS'], fns: ['initGuideLinks'], env: { $: (id) => nodes[id] } }, 'initGuideLinks()');
+  const nodes = { 'gs-tm-edge': {}, 'gs-tm-chrome': {}, 'gs-claude-install': {} };
+  run({ vars: ['GS_TM_LINKS', 'GS_CLAUDE_SETUP_URL'], fns: ['initGuideLinks'], env: { $: (id) => nodes[id] } }, 'initGuideLinks()');
   assert.equal(nodes['gs-tm-edge'].href, links['gs-tm-edge']);
   assert.equal(nodes['gs-tm-chrome'].href, links['gs-tm-chrome']);
+  assert.equal(nodes['gs-claude-install'].href, 'https://code.claude.com/docs/en/setup', '第 4 步的 Claude Code 安裝說明也在這裡設定');
   assert.match(mainCode, /\n  initGuideLinks\(\);\n/, '頁面腳本執行時就設定');
 });
 
@@ -6005,21 +6213,43 @@ test('開始使用：guideEngineState()——找不到／檢查中／可以用�
   assert.equal(f({ ok: false, reasonCode: 'CLAUDE_UNUSABLE' }, false), 'unusable');
   assert.equal(f({ ok: false, reasonCode: 'NO_INIT' }, false), 'failed');
   const table = run({ vars: ['GS_ENGINE'], env: { tk: tkId } }, 'GS_ENGINE');
-  assert.deepEqual(Object.keys(table).sort(), ['checking', 'failed', 'missing', 'ok', 'unusable']);
+  assert.deepEqual(Object.keys(table).sort(), ['checking', 'failed', 'login', 'missing', 'notFound', 'ok', 'unusable']);
   assert.equal(table.missing.env, true, '找不到時帶到「環境」分頁');
   assert.equal(table.ok.env, false);
+  assert.deepEqual(Object.keys(table).filter((k) => table[k].install).sort(), ['missing', 'notFound'], '只有沒裝時給官方安裝說明');
+  assert.deepEqual(Object.keys(table).filter((k) => table[k].badge === 'is-ok'), ['ok'], '只有可以用是綠的');
+  for (const k of ['missing', 'notFound', 'login', 'unusable', 'failed']) assert.equal(table[k].badge, 'is-warn', `${k} 是橘的`);
+  assert.equal(table.checking.badge, 'is-wait');
+});
+
+test('開始使用：guideEngineState()——新伺服器（/api/status 有 claude）照 claude.state 分可以用／沒登入／沒裝；還沒確認或確認中是檢查中；unusable 照舊看自檢的原因', () => {
+  const f = run({ fns: ['guideEngineState'] }, 'guideEngineState');
+  const cl = (state, probing = false) => ({ state, since: 1, probing, fallback: { webpage: null, selection: null, input: null, subtitles: null, live: null } });
+  const isoOk = { ok: true, reasonCode: null };
+  assert.equal(f(isoOk, false, cl('ok')), 'ok');
+  assert.equal(f(isoOk, false, cl('not-logged-in')), 'login', '沒登入時自檢是過的，不能顯示「可以用」');
+  assert.equal(f({ ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }, true, cl('missing')), 'notFound');
+  assert.equal(f(isoOk, true, cl('ok')), 'ok', '元件清單還留著舊的「找不到」：以 claude.state 為準');
+  assert.equal(f(isoOk, false, cl(null)), 'checking', '還沒確認');
+  assert.equal(f(isoOk, false, cl('not-logged-in', true)), 'checking', '確認中');
+  assert.equal(f({ ok: false, reasonCode: 'CLAUDE_UNUSABLE' }, false, cl('unusable')), 'unusable');
+  assert.equal(f({ ok: false, reasonCode: 'NO_INIT' }, false, cl('unusable')), 'failed');
+  assert.equal(f(isoOk, false, cl('unusable')), 'failed', '自檢過了但無法確認登入：不說可以用');
+  // 舊伺服器（沒有 claude）：照舊
+  assert.equal(f(isoOk, false, null), 'ok');
+  assert.equal(f({ ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }, true, null), 'missing');
 });
 
 // renderGuide() 配假 DOM 執行
-function guideRender({ attr = null, served = '0.15.46', autoUpdate = true, iso = null, comp = null, done = false, settings } = {}) {
+function guideRender({ attr = null, served = '0.15.46', autoUpdate = true, iso = null, comp = null, claude = null, busy = false, done = false, settings } = {}) {
   const nodes = {};
   const $ = (id) => (nodes[id] = nodes[id] || { hidden: false, textContent: '', className: '' });
   const root = { getAttribute: (n) => (n === 'data-imt-userscript' ? attr : null) };
-  const state = { settings: settings === undefined ? { userscriptAutoUpdate: autoUpdate } : settings, meta: { userscriptVersion: served }, iso, comp };
+  const state = { settings: settings === undefined ? { userscriptAutoUpdate: autoUpdate } : settings, meta: { userscriptVersion: served }, iso, comp, claude };
   run({
     vars: ['GS_ENGINE'],
     fns: ['validScriptVersion', 'compareVersions', 'scriptStatus', 'claudeMissing', 'guideEngineState', 'setGuideState', 'renderGuide'],
-    env: { $, state, document: { documentElement: root }, t: (k, v) => (v ? `${k}${JSON.stringify(v)}` : k), tk: tkId, readGuideDone: () => done },
+    env: { $, state, document: { documentElement: root }, t: (k, v) => (v ? `${k}${JSON.stringify(v)}` : k), tk: tkId, readGuideDone: () => done, claudeRecheckBusy: busy },
   }, 'renderGuide()');
   return nodes;
 }
@@ -6063,6 +6293,87 @@ test('開始使用：renderGuide() 依 Claude 狀態畫第 4 步；找不到或�
   n = guideRender({ iso: { ok: false, reasonCode: 'CLAUDE_UNUSABLE' } });
   assert.equal(n['gs-engine'].textContent, 'gs.engineUnusable');
   assert.equal(n['gs-to-env'].hidden, false);
+  // 舊伺服器：沒有「重新檢查」（沒有 POST /api/claude/recheck）；找不到時一樣給官方安裝說明
+  assert.equal(guideRender({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' } })['gs-recheck'].hidden, true);
+  assert.equal(guideRender({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' } })['gs-claude-install'].hidden, false);
+  assert.equal(guideRender({ iso: { ok: true } })['gs-claude-install'].hidden, true);
+});
+
+test('開始使用：renderGuide() 新伺服器的三種狀態——可以用（綠、標已完成）／沒登入（橘、教登入＋重新檢查）／沒裝（橘、官方安裝說明＋重新檢查＋環境分頁）；檢查中與重新檢查在途時按鈕不能按', () => {
+  const cl = (state, probing = false) => ({ state, since: 1, probing, fallback: { webpage: null, selection: null, input: null, subtitles: null, live: null } });
+  const isoOk = { ok: true, reasonCode: null };
+  let n = guideRender({ iso: isoOk, claude: cl('ok') });
+  assert.equal(n['gs-engine'].textContent, 'gs.engineOk');
+  assert.match(n['gs-engine'].className, /\bis-ok\b/);
+  assert.equal(n['gs-s4-ok'].hidden, false);
+  assert.equal(n['gs-recheck'].hidden, true, '可以用時不給重新檢查');
+  assert.equal(n['gs-claude-install'].hidden, true);
+
+  n = guideRender({ iso: isoOk, claude: cl('not-logged-in') });
+  assert.equal(n['gs-engine'].textContent, 'gs.engineLogin');
+  assert.match(n['gs-engine'].className, /\bis-warn\b/);
+  assert.equal(n['gs-s4-ok'].hidden, true, '沒登入不算完成');
+  assert.equal(n['gs-recheck'].hidden, false);
+  assert.equal(n['gs-recheck'].disabled, false);
+  assert.equal(n['gs-claude-install'].hidden, true, '沒登入不叫人安裝');
+  assert.equal(n['gs-to-env'].hidden, true);
+
+  n = guideRender({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }, claude: cl('missing') });
+  assert.equal(n['gs-engine'].textContent, 'gs.engineNotFound');
+  assert.match(n['gs-engine'].className, /\bis-warn\b/);
+  assert.equal(n['gs-claude-install'].hidden, false);
+  assert.equal(n['gs-recheck'].hidden, false);
+  assert.equal(n['gs-to-env'].hidden, false, '本機模型要到「環境」分頁安裝');
+
+  n = guideRender({ iso: isoOk, claude: cl(null) });
+  assert.equal(n['gs-engine'].textContent, 'gs.engineChecking');
+  assert.match(n['gs-engine'].className, /\bis-wait\b/);
+  assert.equal(n['gs-recheck'].disabled, true, '檢查中不能按');
+
+  n = guideRender({ iso: isoOk, claude: cl('not-logged-in'), busy: true });
+  assert.equal(n['gs-recheck'].disabled, true, '重新檢查在途');
+  n = guideRender({ iso: isoOk, claude: cl('ok'), busy: true });
+  assert.equal(n['gs-recheck'].hidden, false, '按了重新檢查之後變成可以用：在途期間按鈕不消失（焦點不掉）');
+
+  n = guideRender({ iso: { ok: false, reasonCode: 'CLAUDE_UNUSABLE', reason: 'x' }, claude: cl('unusable') });
+  assert.equal(n['gs-engine'].textContent, 'gs.engineUnusable', 'unusable 照舊');
+  assert.equal(n['gs-recheck'].hidden, false);
+});
+
+test('開始使用：第 4 步的三語文案——沒登入教人在終端機執行 claude 再按「重新檢查」；沒裝說要照安裝說明裝、按「重新檢查」、也可以到「模型」分頁改用 Google 或本機模型；按鈕名稱和環境頁的「重新檢查」一致；安裝說明連結是官方網址、在新分頁開', () => {
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    const recheck = d['env.recheck'];
+    const login = d['gs.engineLogin'];
+    assert.ok(/\bclaude\b/.test(login), `${lang} gs.engineLogin 寫出要執行的指令 claude`);
+    assert.ok(login.includes(recheck), `${lang} gs.engineLogin 提到「${recheck}」`);
+    const nf = d['gs.engineNotFound'];
+    assert.ok(nf.includes(recheck), `${lang} gs.engineNotFound 提到「${recheck}」`);
+    assert.ok(nf.includes('Google'), `${lang} gs.engineNotFound 提到 Google`);
+    assert.ok(nf.includes(d['gs.claudeInstall']), `${lang} gs.engineNotFound 提到按鈕「${d['gs.claudeInstall']}」`);
+    assert.ok(d['claude.envNoticeRecheck'].includes(recheck), `${lang} claude.envNoticeRecheck 提到「${recheck}」`);
+    for (const k of ['gs.engineLogin', 'gs.engineNotFound', 'gs.claudeInstall', 'claude.envNoticeRecheck']) assert.deepEqual(placeholders(d[k]), [], `${lang} ${k} 沒有佔位符`);
+  }
+  assert.match(I18N['zh-TW']['gs.engineLogin'], /終端機.*claude.*登入.*「重新檢查」/);
+  assert.match(I18N['zh-TW']['gs.engineNotFound'], /「模型」分頁.*Google 翻譯.*本機模型/);
+  assert.match(I18N['zh-TW']['gs.engineNotFound'], /不用重新啟動伺服器/);
+  assert.match(I18N.en['gs.engineLogin'], /terminal.*claude.*log in.*Recheck/);
+  assert.match(I18N.ja['gs.engineLogin'], /ターミナル.*claude.*ログイン.*「再チェック」/);
+  assert.match(I18N.en['gs.engineNotFound'], /Models tab/);
+  assert.match(I18N.ja['gs.engineNotFound'], /「モデル」タブ.*Google 翻訳.*ローカルモデル/);
+  // 連結：只在腳本裡設網址（標記不放絕對網址），新分頁、不帶來源
+  assert.equal(run({ vars: ['GS_CLAUDE_SETUP_URL'] }, 'GS_CLAUDE_SETUP_URL'), 'https://code.claude.com/docs/en/setup');
+  const inst = markupTag('gs-claude-install');
+  assert.equal(attrOf(inst, 'href'), null);
+  assert.equal(attrOf(inst, 'target'), '_blank');
+  assert.equal(attrOf(inst, 'rel'), 'noopener noreferrer');
+  assert.equal(attrOf(inst, 'data-i18n'), 'gs.claudeInstall');
+  assert.match(inst, /\shidden[\s>]/);
+  const btn = markupTag('gs-recheck');
+  assert.equal(attrOf(btn, 'type'), 'button');
+  assert.match(btn, /\shidden[\s>]/);
+  assert.match(markup, /id="gs-recheck"[^>]*>(?:(?!<\/button>).)*data-i18n="env\.recheck"/, '按鈕文字和環境頁同一個鍵');
+  markupTag('st-gs');
 });
 
 test('開始使用：renderGuide() 按過完成後藏起完成按鈕、說明改成「已完成」', () => {

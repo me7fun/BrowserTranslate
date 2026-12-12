@@ -56,6 +56,14 @@
 //   leak-stderr：寫到 stderr 後以結束碼 2 結束；leak-result：is_error 外殼的 result；
 //   leak-json：result 是以它開頭的非 JSON（兩次都是）；leak-envelope：stdout 直接輸出、不是外殼。
 // 所有「掛著」的情況最多活 60 秒，避免測試失敗時留下行程。
+// 登入狀態（plans/yakuru-claude-onboarding.md 步驟 0 的實測形狀）：
+//   FAKE_CLAUDE_AUTH       ok（預設）｜not-logged-in｜unknown（auth status 印看不懂的文字、結束碼 1）｜hang（auth status 不回）
+//   FAKE_CLAUDE_AUTH_FILE  若存在此檔，改用檔案內容（不重啟伺服器就能切換：寫 not-logged-in 或 ok；Edge 驗收也用它）
+//   FAKE_CLAUDE_AUTH_LOG   每次 `auth status` 就在此檔加一行 {kind:'auth', state}（不寫進 FAKE_CLAUDE_LOG：既有測試的啟動計數不受影響）
+//   not-logged-in 時：`auth status` → {"loggedIn":false,...}、結束碼 1；翻譯請求（json、stream-json、預熱池、圖片、直播）照常記
+//   啟動紀錄（多 auth:'not-logged-in'），串流的先印正常 init，再印 assistant（error:"authentication_failed"）與結果行
+//  （is_error:true、subtype:"success"、result:"Not logged in · Please run /login"、api_error_status:null），以結束碼 1 結束。
+//   隔離自檢（只讀 init）照常通過——真的 claude 也是。FAKE_CLAUDE_DELAY_MS 在回「沒登入」之前也照等（測號碼牌取件那條路）。
 
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -184,7 +192,35 @@ function translateKeepingLabels(text) {
   }).join('\n');
 }
 
+function authMode() {
+  if (env.FAKE_CLAUDE_AUTH_FILE && fs.existsSync(env.FAKE_CLAUDE_AUTH_FILE)) {
+    return fs.readFileSync(env.FAKE_CLAUDE_AUTH_FILE, 'utf8').trim() || 'ok';
+  }
+  return env.FAKE_CLAUDE_AUTH || 'ok';
+}
+const notLoggedIn = () => authMode() === 'not-logged-in';
+const NOT_LOGGED_IN_RESULT = 'Not logged in · Please run /login';
+function notLoggedInEnvelope() {
+  return envelope({ is_error: true, subtype: 'success', result: NOT_LOGGED_IN_RESULT, api_error_status: null, terminal_reason: 'api_error',
+    usage: { input_tokens: 0, output_tokens: 0 } });
+}
+function notLoggedInAssistant() {
+  return JSON.stringify({ type: 'assistant', message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: NOT_LOGGED_IN_RESULT }] },
+    error: 'authentication_failed', is_api_error_message: true });
+}
+
+function authStatusMain() {
+  const mode = authMode();
+  if (env.FAKE_CLAUDE_AUTH_LOG) fs.appendFileSync(env.FAKE_CLAUDE_AUTH_LOG, JSON.stringify({ kind: 'auth', state: mode, at: Date.now() }) + '\n');
+  if (mode === 'hang') { hangForever(); return; }
+  if (mode === 'unknown') { process.stdout.write('error: unknown command auth\n'); process.exit(1); }
+  const loggedIn = mode !== 'not-logged-in';
+  process.stdout.write(JSON.stringify({ loggedIn, authMethod: loggedIn ? 'claude.ai' : 'none', apiProvider: 'firstParty' }, null, 2) + '\n');
+  process.exit(loggedIn ? 0 : 1);
+}
+
 async function main() {
+  if (argv[0] === 'auth' && argv[1] === 'status') { authStatusMain(); return; }
   if (argv.includes('--version')) {
     logLaunch({ kind: 'version' });
     if (env.FAKE_CLAUDE_VERSION_FAIL === '1') {
@@ -258,7 +294,20 @@ async function main() {
   const selectionLog = selectionReq ? { task: 'selection', thinkingTokens } : {};
   const inputLog = inputReq ? { task: 'input', thinkingTokens } : {};
   const writeLog = writeReq ? { task: 'write', thinkingTokens } : {};
-  logLaunch({ kind: 'json', ...(streaming ? { stream: true } : {}), ...(pooled ? { pooled: true } : {}), mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}), ...selectionLog, ...inputLog, ...writeLog });
+  logLaunch({ kind: 'json', ...(streaming ? { stream: true } : {}), ...(pooled ? { pooled: true } : {}), mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}), ...selectionLog, ...inputLog, ...writeLog, ...(notLoggedIn() ? { auth: 'not-logged-in' } : {}) });
+
+  if (notLoggedIn()) {
+    if (env.FAKE_CLAUDE_DELAY_MS) await sleep(Number(env.FAKE_CLAUDE_DELAY_MS));
+    if (streaming) {
+      const init = { type: 'system', subtype: 'init', cwd: process.cwd(), session_id: 'fake-session',
+        tools: [], mcp_servers: [], model: argValue('--model'), permissionMode: 'dontAsk', apiKeySource: 'none' };
+      process.stdout.write(`${JSON.stringify(init)}\n${notLoggedInAssistant()}\n${notLoggedInEnvelope()}\n`);
+    } else {
+      process.stdout.write(notLoggedInEnvelope());
+    }
+    process.exitCode = 1;
+    return;
+  }
 
   if (mode === 'hang') {
     const grand = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${MAX_LIFE_MS})`], { stdio: 'ignore', windowsHide: true });
@@ -494,6 +543,7 @@ async function imageMain() {
     imageBytes: bytes.length, imageSha: require('node:crypto').createHash('sha256').update(bytes).digest('hex').slice(0, 16),
     contentTypes: content.map((c) => c && c.type),
     thinkingTokens: env.MAX_THINKING_TOKENS === undefined ? null : env.MAX_THINKING_TOKENS,
+    ...(notLoggedIn() ? { auth: 'not-logged-in' } : {}),
   });
 
   const out = (s) => process.stdout.write(`${s}\n`);
@@ -501,6 +551,13 @@ async function imageMain() {
     type: 'system', subtype: 'init', cwd: process.cwd(), session_id: 'fake-session',
     tools: [], mcp_servers: [], model: argValue('--model'), permissionMode: 'dontAsk',
   };
+  if (notLoggedIn()) {
+    out(JSON.stringify(initBase));
+    if (env.FAKE_CLAUDE_DELAY_MS) await sleep(Number(env.FAKE_CLAUDE_DELAY_MS));
+    out(notLoggedInAssistant());
+    out(notLoggedInEnvelope());
+    process.exit(1);
+  }
   const initSpec = env.FAKE_CLAUDE_IMAGE_INIT || '{}';
   if (initSpec === 'bad-after-good') {
     out(JSON.stringify(initBase));
@@ -577,6 +634,12 @@ async function residentMain(reader, firstLine) {
     const text = typeof input.text === 'string' ? input.text : '';
     const lang = (prompt.match(/targetLang = ([A-Za-z-]+)/) || [])[1] || null;
     logLaunch({ kind: 'live-turn', n, text, recent: Array.isArray(input.recent) ? input.recent.length : 0, targetLang: lang });
+    if (notLoggedIn()) {
+      out(JSON.stringify(initBase));
+      out(notLoggedInAssistant());
+      out(notLoggedInEnvelope());
+      process.exit(1);
+    }
 
     if (initSpec === 'per-turn' || (n === 1 && initSpec === 'once')) out(JSON.stringify(initBase));
     else if (n === 1 && initSpec === 'bad-second') out(JSON.stringify(initBase));

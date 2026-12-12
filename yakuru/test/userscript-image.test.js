@@ -1034,7 +1034,7 @@ test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一�
   const img = addImg(env);
   hover(env, img);
   const rec = await trigger(env);
-  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.60');
+  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.61');
   reply(rec, 426, { error: { code: 'SCRIPT_TOO_OLD', message: 'x', minVersion: '0.15.50' } });
   await settle(env);
   const TEXT = "This userscript is too old. Reload this page; if that doesn't help, update the userscript from the settings page";
@@ -1045,7 +1045,7 @@ test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一�
   clickBtn(env);
   const settingsReq = last(env, '/api/settings');
   assert.ok(settingsReq, '/api/settings 照常送');
-  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.60');
+  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.61');
   reply(settingsReq, 200, SETTINGS());
   await settle(env);
   assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, submits, '不再交件');

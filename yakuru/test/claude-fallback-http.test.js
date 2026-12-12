@@ -1,0 +1,320 @@
+'use strict';
+// Claude Code 沒裝／沒登入時的狀態、錯誤碼與暫時改用別的引擎（plans/yakuru-claude-onboarding.md），經 HTTP 端點：
+// - 假 claude 的登入狀態讀旗標檔（FAKE_CLAUDE_AUTH_FILE），不重啟伺服器就能切換；Google 用 googleFetch 替身（不連網）；
+//   本機 PLaMo 用假 llama-server＋注入的可用性；找不到 claude 用注入的 resolveCommand。
+// - 網頁 → Google（回應帶 fallback、Google 譯文不寫進 Claude 的快取鍵）；反白／輸入框／字幕 → 本機可用才 PLaMo，否則新錯誤碼；
+//   寫作、圖片 → 新錯誤碼；人名對照表 → 跳過（空的對照表）；舊腳本（< 0.15.61）不備援、照舊 ISOLATION_CHECK_FAILED；
+//   同步、號碼牌取件、直播三條路都保留新錯誤碼；重新檢查後回 Claude；沒請求、60 秒內不重新確認；
+//   Claude 路線第一次回報沒登入的那個請求，同一個請求改走備援。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const crypto = require('node:crypto');
+
+const { createServer } = require('../server');
+const { defaultConfig, deepMerge } = require('../config');
+const { ClaudeError } = require('../claude');
+const { PA_ENDPOINT } = require('../google-translate');
+
+const FAKE_CLAUDE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
+const FAKE_LLAMA = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-server.js');
+const FAKE_WHISPER = path.join(__dirname, '..', 'test-fixtures', 'fake-whisper.js');
+const NEW = { 'X-Imt-Script': '0.15.61' };
+const OLD = { 'X-Imt-Script': '0.15.60' };
+
+let root;
+test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-claude-fallback-')); });
+test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(cond, label, timeoutMs = 15000) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    if (await cond()) return;
+    if (Date.now() > end) throw new Error(`等待逾時：${label}`);
+    await sleep(25);
+  }
+}
+
+function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    const h = { Host: `127.0.0.1:${port}`, ...headers };
+    if (payload) { h['Content-Type'] = 'application/json'; h['Content-Length'] = payload.length; }
+    const req = http.request({ host: '127.0.0.1', port, method, path: p, agent: false, headers: h }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let json = null;
+        try { json = JSON.parse(text); } catch { json = null; }
+        resolve({ status: res.statusCode, json, text, headers: res.headers });
+      });
+    });
+    req.on('error', reject);
+    req.end(payload || undefined);
+  });
+}
+
+async function fastKill(child) {
+  if (child.exitCode === null && child.signalCode === null) {
+    const closed = new Promise((r) => child.once('close', r));
+    try { child.kill(); } catch { /* ignore */ }
+    await Promise.race([closed, sleep(3000)]);
+  }
+  return { clean: true };
+}
+
+// Google 替身：主端點一律 500 → 退回免費端點（回「G:原文」）
+function fakeGoogle() {
+  const calls = [];
+  const fn = async (url, init) => {
+    calls.push(url);
+    if (url === PA_ENDPOINT) return { status: 500, text: async () => 'no' };
+    const qs = new URLSearchParams(init.body).getAll('q');
+    return { status: 200, text: async () => JSON.stringify(qs.map((q) => [`G:${q}`, 'en'])) };
+  };
+  return { fn, calls };
+}
+
+const IMG = fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.png'));
+const fakeImage = async (url) => ({ buffer: IMG, mediaType: 'image/png', width: 1200, height: 800, bytes: IMG.length, host: new URL(url).hostname });
+
+async function startServer(t, { auth = 'ok', env = {}, settings = {}, plamo = false, resolveCommand } = {}) {
+  const dir = fs.mkdtempSync(path.join(root, 'srv-'));
+  const configPath = path.join(dir, 'config.json');
+  const token = `QZTOKEN${crypto.randomBytes(24).toString('hex')}`;
+  fs.writeFileSync(configPath, JSON.stringify(deepMerge(defaultConfig(), {
+    token, ticketMode: true, claude: { command: process.execPath, argsPrefix: [FAKE_CLAUDE] }, ...settings,
+  }), null, 2));
+  const scriptPath = path.join(dir, 'translate.user.js');
+  fs.writeFileSync(scriptPath, '// ==UserScript==\n// @version 1.0.0\n// ==/UserScript==\n');
+  const authFile = path.join(dir, 'auth.flag');
+  fs.writeFileSync(authFile, auth);
+  const claudeLog = path.join(dir, 'fake-claude.log');
+  const authLog = path.join(dir, 'fake-auth.log');
+  const logs = [];
+  const google = fakeGoogle();
+  const plamoState = { on: plamo };
+  const srv = await createServer({
+    configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
+    port: 0, log: { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) }, claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
+    warmPool: { disabled: true }, googleFetch: google.fn, fetchImage: fakeImage, submitGraceMs: 100,
+    ...(resolveCommand ? { resolveCommand } : {}),
+    childEnv: { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_VERSION: 'fake-1.0.0', FAKE_CLAUDE_AUTH_FILE: authFile, FAKE_CLAUDE_AUTH_LOG: authLog, ...env },
+    liveWorkerCommand: () => ({ command: process.execPath, args: [FAKE_WHISPER], checkExists: true }),
+    liveLimits: { plamo: { healthIntervalMs: 10 } },
+    livePlamoCommand: (c, port) => ({ command: process.execPath, args: [FAKE_LLAMA, '--host', '127.0.0.1', '--port', String(port)], checkExists: [] }),
+    livePlamoAvailability: () => ({ serverPath: 'QZS', modelPath: 'QZM', serverFound: plamoState.on, modelFound: plamoState.on }),
+  });
+  t.after(() => srv.close());
+  await srv.isolationReady;
+  await srv.claudeReady;
+  const rows = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const s = {
+    srv, token, logs, google, plamoState,
+    setAuth: (v) => fs.writeFileSync(authFile, v),
+    claudeRuns: () => rows(claudeLog).filter((r) => r.kind === 'json'),
+    authChecks: () => rows(authLog).length,
+    req: (opts) => rawRequest(srv.port, opts),
+    auth: (extra = {}) => ({ 'X-Token': token, ...extra }),
+  };
+  s.post = (p, body, extra = NEW) => s.req({ method: 'POST', path: p, headers: s.auth(extra), body });
+  s.status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json;
+  s.meta = async () => (await s.req({ path: '/api/settings', headers: s.auth() })).json.meta;
+  s.recheck = () => s.req({ method: 'POST', path: '/api/claude/recheck', headers: s.auth(), body: {} });
+  return s;
+}
+
+const WEB = (text = 'Hello') => ({ items: [{ id: 'a', text }], targetLang: 'zh-TW' });
+const assertNoLeak = (r) => assert.ok(!/Not logged in|login/i.test(r.text), r.text);
+
+test('沒登入：網頁改用 Google（帶 fallback）；反白、輸入框、字幕、寫作、圖片回 CLAUDE_NOT_LOGGED_IN；對照表跳過；舊腳本照舊 ISOLATION_CHECK_FAILED；不呼叫 claude', async (t) => {
+  const s = await startServer(t, { auth: 'not-logged-in' });
+  assert.equal(s.srv.getClaudeState().state, 'not-logged-in');
+  const st = await s.status();
+  assert.equal(st.claude.state, 'not-logged-in');
+  assert.equal(typeof st.claude.since, 'number');
+  assert.equal(st.claude.probing, false);
+  assert.deepEqual(st.claude.fallback, { webpage: 'google', selection: null, input: null, subtitles: null, live: null });
+  assert.equal(st.isolation.ok, true, '自檢只讀 init：沒登入照樣通過');
+  assert.equal((await s.meta()).webpageEngine, 'google');
+
+  const w = await s.post('/translate/webpage', WEB());
+  assert.equal(w.status, 200, w.text);
+  assert.deepEqual(w.json, { items: [{ id: 'a', text: 'G:Hello' }], fallback: 'google' });
+
+  const old = await s.post('/translate/webpage', WEB('Old script'), OLD);
+  assert.deepEqual([old.status, old.json.error.code], [503, 'ISOLATION_CHECK_FAILED']);
+  const noHeader = await s.post('/translate/webpage', WEB('No header'), {});
+  assert.deepEqual([noHeader.status, noHeader.json.error.code], [503, 'ISOLATION_CHECK_FAILED'], '沒帶版本＝舊腳本');
+
+  for (const [p, body] of [
+    ['/translate/selection', { text: 'こんにちは' }],
+    ['/translate/selection/start', { text: 'こんにちは' }],
+    ['/translate/input', { text: 'こんにちは' }],
+    ['/translate/subtitles', { cues: [{ id: '1', text: 'あ' }], targetLang: 'zh-TW' }],
+    ['/write', { text: 'x', action: 'polish' }],
+    ['/translate/image/submit', { url: 'https://example.com/a.png', targetLang: 'zh-TW' }],
+  ]) {
+    const r = await s.post(p, body);
+    assert.equal(r.status, 503, `${p} ${r.text}`);
+    assert.equal(r.json.error.code, 'CLAUDE_NOT_LOGGED_IN', p);
+    assertNoLeak(r);
+    const o = await s.post(p, body, OLD);
+    assert.equal(o.json.error.code, 'ISOLATION_CHECK_FAILED', `${p}（舊腳本）`);
+  }
+  const g = await s.post('/translate/glossary', { speakers: ['太郎'], title: 't', targetLang: 'zh-TW' });
+  assert.deepEqual([g.status, g.json], [200, { entries: [] }]);
+  assert.equal((await s.post('/translate/glossary', { speakers: 'x' })).status, 400, '跳過也照樣驗內容');
+  assert.equal(s.claudeRuns().length, 0, '沒有呼叫 claude 翻譯');
+  assert.equal(s.authChecks(), 1, '只有啟動時確認一次：60 秒內的請求不重新確認');
+});
+
+test('重新檢查後回 Claude：登入（旗標檔改 ok）→ POST /api/claude/recheck → ok；同一段網頁改由 Claude 翻（Google 譯文不在 Claude 的快取鍵）', async (t) => {
+  const s = await startServer(t, { auth: 'not-logged-in' });
+  const w1 = await s.post('/translate/webpage', WEB());
+  assert.equal(w1.json.fallback, 'google');
+  s.setAuth('ok');
+  assert.equal(s.srv.getClaudeState().state, 'not-logged-in', '沒請求、沒按重新檢查 → 不會自己恢復（不輪詢）');
+  const r = await s.recheck();
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json.claude.state, 'ok');
+  assert.deepEqual(r.json.claude.fallback, { webpage: null, selection: null, input: null, subtitles: null, live: null });
+  assert.equal(s.authChecks(), 2);
+  assert.equal((await s.meta()).webpageEngine, defaultConfig().models.webpage);
+  const w2 = await s.post('/translate/webpage', WEB());
+  assert.equal(w2.status, 200, w2.text);
+  assert.deepEqual(w2.json, { items: [{ id: 'a', text: '譯:Hello' }] }, '沒換引擎：不帶 fallback');
+  assert.equal(s.claudeRuns().length, 1, 'Claude 的快取沒有 Google 的譯文 → 真的呼叫 claude');
+  // 重新檢查：沒權限 401、內容不是物件 400
+  assert.equal((await s.req({ method: 'POST', path: '/api/claude/recheck', headers: {}, body: {} })).status, 401);
+  assert.equal((await s.req({ method: 'POST', path: '/api/claude/recheck', headers: s.auth(), body: [1] })).status, 400);
+});
+
+test('第一次才發現沒登入：Claude 路線回報沒登入 → 狀態立刻改、同一個請求改走 Google；舊腳本同情況回 ISOLATION_CHECK_FAILED', async (t) => {
+  const s = await startServer(t, { auth: 'ok' });
+  assert.equal(s.srv.getClaudeState().state, 'ok');
+  s.setAuth('not-logged-in');
+  const w = await s.post('/translate/webpage', WEB('First'));
+  assert.equal(w.status, 200, w.text);
+  assert.deepEqual(w.json, { items: [{ id: 'a', text: 'G:First' }], fallback: 'google' });
+  assert.equal(s.claudeRuns().length, 1, '先試了一次 claude');
+  assert.equal(s.srv.getClaudeState().state, 'not-logged-in');
+
+  s.setAuth('ok');
+  await s.recheck();
+  s.setAuth('not-logged-in');
+  const o = await s.post('/translate/webpage', WEB('Old first'), OLD);
+  assert.deepEqual([o.status, o.json.error.code], [503, 'ISOLATION_CHECK_FAILED']);
+  // 反白沒有本機模型：第一次發現時回新錯誤碼
+  s.setAuth('ok');
+  await s.recheck();
+  s.setAuth('not-logged-in');
+  const sel = await s.post('/translate/selection', { text: 'さようなら' });
+  assert.deepEqual([sel.status, sel.json.error.code], [503, 'CLAUDE_NOT_LOGGED_IN']);
+  assertNoLeak(sel);
+});
+
+test('號碼牌取件：沒登入在發號碼牌之後才回報 → 取件的 error 是 CLAUDE_NOT_LOGGED_IN（503）；網頁交件改走 Google、結果帶 fallback', async (t) => {
+  const s = await startServer(t, { auth: 'ok', env: { FAKE_CLAUDE_DELAY_MS: '400' } });
+  s.setAuth('not-logged-in');
+  const sub = await s.post('/translate/subtitles/submit', { cues: [{ id: '1', text: 'あ' }], targetLang: 'zh-TW' });
+  assert.equal(sub.status, 202, sub.text);
+  let res = null;
+  await until(async () => {
+    const p = await s.post('/translate/subtitles/poll', { tickets: [sub.json.ticket], waitMs: 500 });
+    res = p.json.results[0];
+    return res.status !== 'pending';
+  }, 'subtitles poll');
+  assert.deepEqual([res.status, res.httpStatus, res.error.code], ['error', 503, 'CLAUDE_NOT_LOGGED_IN']);
+
+  const img = await s.post('/translate/image/submit', { url: 'https://example.com/b.png', targetLang: 'zh-TW' });
+  assert.equal(img.status, 503, img.text);
+  assert.equal(img.json.error.code, 'CLAUDE_NOT_LOGGED_IN', '狀態已是沒登入：交件當場回');
+
+  const web = await s.post('/translate/webpage/submit', WEB('Ticket'));
+  let done = web.json;
+  if (web.status === 202) {
+    await until(async () => {
+      const p = await s.post('/translate/webpage/poll', { tickets: [web.json.ticket], waitMs: 500 });
+      done = p.json.results[0];
+      return done.status !== 'pending';
+    }, 'webpage poll');
+  }
+  assert.equal(done.status, 'done', JSON.stringify(done));
+  assert.deepEqual(done.items, [{ id: 'a', text: 'G:Ticket' }]);
+  assert.equal(done.fallback, 'google');
+});
+
+test('本機模型可用：沒登入時反白、輸入框、字幕改用 PLaMo（帶 fallback:plamo）；/api/status 的 fallback 跟著變；不呼叫 claude', async (t) => {
+  const s = await startServer(t, { auth: 'not-logged-in', plamo: true });
+  assert.deepEqual((await s.status()).claude.fallback, { webpage: 'google', selection: 'plamo', input: 'plamo', subtitles: 'plamo', live: 'plamo' });
+  const sel = await s.post('/translate/selection', { text: '今日の天気' });
+  assert.equal(sel.status, 200, sel.text);
+  assert.equal(sel.json.fallback, 'plamo');
+  assert.equal(typeof sel.json.translation, 'string');
+  const inp = await s.post('/translate/input', { text: '今日の天気' });
+  assert.equal(inp.status, 200, inp.text);
+  assert.equal(inp.json.fallback, 'plamo');
+  const sub = await s.post('/translate/subtitles', { cues: [{ id: '1', text: '今日の天気' }], targetLang: 'zh-TW' });
+  assert.equal(sub.status, 200, sub.text);
+  assert.equal(sub.json.fallback, 'plamo');
+  // 寫作仍然沒有替代引擎
+  assert.equal((await s.post('/write', { text: 'x', action: 'polish' })).json.error.code, 'CLAUDE_NOT_LOGGED_IN');
+  assert.equal(s.claudeRuns().length, 0);
+  // 舊腳本不備援
+  assert.equal((await s.post('/translate/selection', { text: '今日の天気だ' }, OLD)).json.error.code, 'ISOLATION_CHECK_FAILED');
+  // 備援期間 PLaMo 算「想用」（不會每筆都冷啟動）；Claude 恢復後不算
+  assert.ok((await s.status()).plamo.features.includes('selection'));
+  s.setAuth('ok');
+  await s.recheck();
+  assert.ok(!(await s.status()).plamo.features.includes('selection'));
+});
+
+test('直播字幕：會話開始時判斷——沒登入、本機不可用 → 會話錯誤 CLAUDE_NOT_LOGGED_IN（舊腳本 ISOLATION_CHECK_FAILED）；本機可用 → 這次會話用 PLaMo、回應帶 fallback', async (t) => {
+  const s = await startServer(t, { auth: 'not-logged-in' });
+  const pollState = async (id) => (await s.post('/translate/live/poll', { sessionId: id, after: 0, waitMs: 0 })).json;
+  const a = await s.post('/translate/live/start', { targetLang: 'zh-TW' });
+  assert.equal(a.status, 200, a.text);
+  assert.equal(a.json.fallback, undefined);
+  let p = null;
+  await until(async () => { p = await pollState(a.json.sessionId); return p.state === 'error'; }, 'live error');
+  assert.equal(p.errorCode, 'CLAUDE_NOT_LOGGED_IN');
+  const b = await s.post('/translate/live/start', { targetLang: 'zh-TW' }, OLD);
+  await until(async () => { p = await pollState(b.json.sessionId); return p.state === 'error'; }, 'live error old');
+  assert.equal(p.errorCode, 'ISOLATION_CHECK_FAILED');
+  s.plamoState.on = true;
+  const c = await s.post('/translate/live/start', { targetLang: 'zh-TW' });
+  assert.equal(c.status, 200, c.text);
+  assert.equal(c.json.fallback, 'plamo');
+  assert.notEqual(c.json.errorCode, 'CLAUDE_NOT_LOGGED_IN');
+  await s.post('/translate/live/stop', { sessionId: c.json.sessionId });
+});
+
+test('沒裝（找不到執行檔）：一開始就是 missing；網頁改 Google、字幕回 CLAUDE_NOT_FOUND（舊腳本 ISOLATION_CHECK_FAILED）；裝好後重新檢查就恢復（不用重開伺服器）', async (t) => {
+  let installed = false;
+  const resolveCommand = () => {
+    if (!installed) throw new ClaudeError('SPAWN_ERROR', '找不到 claude 可執行檔（測試）', { notFound: true });
+    return { command: process.execPath, prefixArgs: [FAKE_CLAUDE] };
+  };
+  const s = await startServer(t, { resolveCommand });
+  const st = await s.status();
+  assert.equal(st.claude.state, 'missing');
+  assert.equal(st.isolation.reasonCode, 'CLAUDE_NOT_FOUND');
+  const w = await s.post('/translate/webpage', WEB());
+  assert.deepEqual(w.json, { items: [{ id: 'a', text: 'G:Hello' }], fallback: 'google' });
+  const sub = await s.post('/translate/subtitles', { cues: [{ id: '1', text: 'あ' }], targetLang: 'zh-TW' });
+  assert.deepEqual([sub.status, sub.json.error.code], [503, 'CLAUDE_NOT_FOUND']);
+  assert.equal((await s.post('/translate/subtitles', { cues: [{ id: '1', text: 'あ' }], targetLang: 'zh-TW' }, OLD)).json.error.code, 'ISOLATION_CHECK_FAILED');
+  installed = true;
+  const r = await s.recheck();
+  assert.equal(r.json.claude.state, 'ok');
+  const st2 = await s.status();
+  assert.equal(st2.isolation.ok, true, '重新找到後自檢也重跑');
+  const w2 = await s.post('/translate/webpage', WEB());
+  assert.deepEqual(w2.json, { items: [{ id: 'a', text: '譯:Hello' }] });
+});

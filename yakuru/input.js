@@ -20,7 +20,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { runClaudeJson } = require('./claude');
+const { runClaudeJson, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAGE } = require('./claude');
 const { TARGET_LANGS, PLAMO_MODEL } = require('./config');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, safeJson } = require('./subtitles');
@@ -107,6 +107,9 @@ const PUBLIC_ERRORS = Object.freeze({
   TIMEOUT: [504, '輸入框翻譯超過時限'],
   SPAWN_ERROR: [502, '無法啟動 claude'],
   CLAUDE_EXIT_ERROR: [502, 'claude 執行失敗'],
+  // Claude Code 沒登入／找不到（plans/yakuru-claude-onboarding.md）：訊息固定，不帶 stderr 或 result 原文
+  CLAUDE_NOT_LOGGED_IN: [503, NOT_LOGGED_IN_MESSAGE],
+  CLAUDE_NOT_FOUND: [503, NOT_FOUND_MESSAGE],
   CLAUDE_ENVELOPE_ERROR: [502, 'claude 的輸出格式不正確'],
   INVALID_MODEL_JSON: [502, '模型回覆不是合法的 JSON'],
   SCHEMA_MISMATCH: [502, '模型回覆的格式不符合要求'],
@@ -153,7 +156,8 @@ function translateInput(body, deps) {
   const settings = store.get();
   const defaultLang = (settings.input && settings.input.targetLang) || DEFAULT_TARGET_LANG;
   const req = validateInputRequest(body, defaultLang);
-  const model = settings.models.input;
+  // deps.engine：server.js 在 Claude Code 沒裝／沒登入時暫時改用的引擎（plans/yakuru-claude-onboarding.md；不改設定檔）；沒給＝照設定
+  const model = deps.engine || settings.models.input;
   const timeoutMs = settings.timeouts.input * 1000;
   const head = `task=${TASK} model=${model} chars=${req.text.length}`;
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列（plans/imt-lite-plamo-all.md）

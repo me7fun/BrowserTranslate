@@ -40,6 +40,7 @@ const ISOLATION_TIMEOUT_MS = 5000;
 const VERSION_TIMEOUT_MS = 10000;
 const VERSION_TTL_OK_MS = 10 * 60 * 1000;
 const VERSION_TTL_FAIL_MS = 30 * 1000;
+const LOGIN_CHECK_TIMEOUT_MS = 10000;   // claude auth status 的上限（實測約 0.25 秒、不連網）
 const WORK_DIR = path.join(os.tmpdir(), 'yakuru-claude-cwd');
 
 // 「在 Claude Code 工作階段內啟動才會有」的標記，傳給子程序前移除
@@ -60,7 +61,13 @@ const HTTP_STATUS = {
   SCHEMA_MISMATCH: 502,
   ISOLATION_CHECK_FAILED: 503,
   SHUTTING_DOWN: 503,
+  CLAUDE_NOT_LOGGED_IN: 503,
+  CLAUDE_NOT_FOUND: 503,
 };
+
+// 「Claude Code 沒登入」與「找不到 Claude Code」的對外固定訊息（不帶 stderr、result 等原文）
+const NOT_LOGGED_IN_MESSAGE = 'Claude Code 還沒登入：請在終端機執行 claude，照提示登入（登入後會自動恢復）';
+const NOT_FOUND_MESSAGE = '找不到 Claude Code：請看設定頁的安裝說明';
 
 class ClaudeError extends Error {
   constructor(code, message, extra = {}) {
@@ -169,7 +176,13 @@ function resolveClaudeCommand(config, deps = {}) {
     }
   }
 
-  // ③ 猜 npm 全域安裝位置
+  // ③ 猜官方原生安裝位置（%USERPROFILE%\.local\bin\claude.exe；安裝程式不一定把它加進 PATH，或伺服器比 PATH 更新早啟動）
+  if (platform === 'win32' && env.USERPROFILE) {
+    const guess = pathApi.join(env.USERPROFILE, '.local', 'bin', 'claude.exe');
+    if (exists(guess)) return toCommand(guess, prefix, execPath);
+  }
+
+  // ④ 猜 npm 全域安裝位置
   if (env.APPDATA) {
     const guess = pathApi.join(env.APPDATA, 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
     if (exists(guess)) return toCommand(guess, prefix, execPath);
@@ -632,6 +645,20 @@ function classifyInvalidJson(raw) {
 const RETRY_HINT_NO_CONTENT = '模型沒有回傳任何內容';
 const RETRY_HINT_INVALID_JSON = '回覆不是合法 JSON';
 
+// 「沒登入」的外殼（步驟 0 實測，plans/yakuru-claude-onboarding.md）：沒有任何登入資料時，json、stream-json、預熱池、
+// 圖片、直播各條路都回 is_error:true、result:"Not logged in · Please run /login"、api_error_status:null（結束碼 1）。
+// 白名單要窄：API key 無效（"Invalid API key · …"、401）、OAuth 權杖無效（"Failed to authenticate…"、401）、額度、
+// 網路都不算（照舊 CLAUDE_EXIT_ERROR），不然有登入的人會被當成沒登入、改用別的引擎。
+function isNotLoggedIn(envelope) {
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return false;
+  if (envelope.is_error !== true || typeof envelope.result !== 'string') return false;
+  if (typeof envelope.api_error_status === 'number') return false;
+  return /^Not logged in\b/.test(envelope.result) && envelope.result.includes('/login');
+}
+function notLoggedIn(envelope) {
+  return { ok: false, retryable: false, code: 'CLAUDE_NOT_LOGGED_IN', envelope, message: NOT_LOGGED_IN_MESSAGE };
+}
+
 // 回傳 { ok:true, data, envelope } 或 { ok:false, retryable, code, message, retryHint?, envelope }
 //   message：給錯誤／log（行為照舊）；retryHint：只有可重試的失敗才有，會原樣放進重試提示。
 //   SCHEMA_MISMATCH 的 retryHint 是 validate 丟出的訊息——各用途的 validate 訊息只能講欄位名、位置、數量、
@@ -642,6 +669,7 @@ function interpretExit(r, validate) {
   const isEnvelope = envelope && typeof envelope === 'object' && !Array.isArray(envelope);
 
   if (r.code !== 0) {
+    if (isEnvelope && isNotLoggedIn(envelope)) return notLoggedIn(envelope);
     const detail = isEnvelope && envelope.result ? envelope.result : (r.stderr || r.stdout);
     return { ok: false, retryable: false, code: 'CLAUDE_EXIT_ERROR',
       message: `claude 結束碼 ${r.code === null ? r.signal : r.code}：${snippet(detail) || '（沒有輸出）'}` };
@@ -656,6 +684,7 @@ function interpretExit(r, validate) {
 // 拿到外殼（json 路徑的整份輸出、stream-json 路徑的 type:"result" 那一行）之後的判斷：兩條路徑共用，
 // 所以可否重試、錯誤代碼、訊息、重試提示都逐字相同。呼叫前必須已確認結束碼是 0、envelope 是物件。
 function interpretEnvelope(envelope, validate) {
+  if (isNotLoggedIn(envelope)) return notLoggedIn(envelope);
   if (envelope.is_error === true || envelope.subtype !== 'success') {
     return { ok: false, retryable: false, code: 'CLAUDE_EXIT_ERROR', envelope,
       message: `claude 回報錯誤（${envelope.subtype}）：${snippet(envelope.result)}` };
@@ -793,6 +822,7 @@ function interpretStreamExit(r, resultLine, validate) {
     }
   }
   if (r.code !== 0) {
+    if (isNotLoggedIn(envelope)) return notLoggedIn(envelope);
     const detail = envelope && envelope.result ? envelope.result : r.stderr;
     return { ok: false, retryable: false, code: 'CLAUDE_EXIT_ERROR',
       message: `claude 結束碼 ${r.code === null ? r.signal : r.code}：${snippet(detail) || '（沒有輸出）'}` };
@@ -900,8 +930,9 @@ async function runClaudeImageJson(opts) {
           const isolationFailed = (why) => ({ ok: false, retryable: false, code: 'ISOLATION_CHECK_FAILED',
             message: `圖片翻譯的隔離檢查不通過，已結束 claude 子程序：${why}` });
           if (r.kind === 'stopped') return isolationFailed(problem || '初始化訊息不合格');
-          // 結束碼非 0 先判（CLAUDE_EXIT_ERROR，與其他路徑相同）；結果都不採信
-          if (r.code !== 0) return interpretStreamExit(r, null, validate);
+          // 結束碼非 0 先判（CLAUDE_EXIT_ERROR，與其他路徑相同）；結果都不採信——只用來分辨「沒登入」
+          //（結果行只有在合格的 init 之後才會記下；結束碼非 0 時 interpretStreamExit 不會把它當成功）
+          if (r.code !== 0) return interpretStreamExit(r, resultLine, validate);
           // 擋在 interpretStreamExit 之前：它會從 stdout 結尾補讀沒有換行的結果行，那一行沒經過上面的 init 檢查
           if (!initOk) return isolationFailed('沒有讀到合格的初始化訊息');
           return interpretStreamExit(r, resultLine, validate);
@@ -921,7 +952,7 @@ async function runAttempts({
   prompt, timeoutMs, config,
   resolveCommand = resolveClaudeCommand,
   killTree: killFn = killTree, log = defaultLog, signal, env, track,
-  maxOutputBytes, closeWaitMs, cwd, lingerMs, maxLingering,
+  maxOutputBytes, closeWaitMs, cwd, lingerMs, maxLingering, onNotLoggedIn,
 }, { makeArgs, newAttempt, makeInput, keepStdinOpen = false, takeWarm }) {
   const started = Date.now();
   const deadline = started + timeoutMs;
@@ -973,7 +1004,13 @@ async function runAttempts({
       if (jsonDiags.length) ok.jsonDiags = jsonDiags;   // 重試後成功：第一次不是合法 JSON 的分類（只給 log 診斷）
       return ok;
     }
-    if (!outcome.retryable) throw new ClaudeError(outcome.code, outcome.message, { retried });
+    if (!outcome.retryable) {
+      // 沒登入：通知呼叫端（server.js 的 Claude 狀態改成 not-logged-in）；通知失敗不影響錯誤本身
+      if (outcome.code === 'CLAUDE_NOT_LOGGED_IN' && typeof onNotLoggedIn === 'function') {
+        try { onNotLoggedIn(); } catch { /* 不影響 */ }
+      }
+      throw new ClaudeError(outcome.code, outcome.message, { retried });
+    }
     lastFailure = outcome;
     if (outcome.code === 'INVALID_MODEL_JSON') jsonDiags.push(outcome.jsonDiag);
     currentPrompt = retryPrompt(prompt, outcome.retryHint);
@@ -1095,6 +1132,37 @@ async function checkIsolation({
   return { ok: true, reason: null, reasonCode: null, checkedVersion: version, init };
 }
 
+// ---------------------------------------------------------------------------
+// 登入狀態（claude auth status）
+// ---------------------------------------------------------------------------
+
+// 步驟 0 實測：`claude auth status` 不花額度、不連網，回 JSON。已登入（含 API key、OAuth 權杖）→ 結束碼 0、loggedIn:true；
+// 沒登入 → 結束碼 1、loggedIn:false。
+// 回傳 { state, reason }，永不 reject。state：
+//   'ok'             已登入
+//   'not-logged-in'  沒登入
+//   'unknown'        執行了但看不懂輸出（例如舊版 CLI 沒有這個指令）
+//   'error'          找不到／啟動不了／逾時／被中止
+// reason 只給 log（不含輸出原文）。
+async function checkLogin({
+  config, resolveCommand = resolveClaudeCommand, killTree: killFn = killTree, log = defaultLog,
+  env, track, signal, cwd, timeoutMs = LOGIN_CHECK_TIMEOUT_MS,
+} = {}) {
+  let resolved;
+  try { resolved = resolveCommand(config); } catch (e) { return { state: 'error', reason: e && e.notFound ? 'not-found' : 'resolve-failed' }; }
+  const r = await spawnOnce({ resolved, args: ['auth', 'status'], input: '', timeoutMs, killTree: killFn, log, env, track, signal, cwd, maxOutputBytes: 64 * 1024 });
+  if (r.kind === 'spawn-error') return { state: 'error', reason: 'spawn-error' };
+  if (r.kind === 'timeout') return { state: 'error', reason: 'timeout' };
+  if (r.kind !== 'exit') return { state: 'error', reason: r.kind };
+  let obj = null;
+  try { obj = JSON.parse(String(r.stdout || '').trim()); } catch { obj = null; }
+  if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+    if (obj.loggedIn === true && r.code === 0) return { state: 'ok', reason: null };
+    if (obj.loggedIn === false) return { state: 'not-logged-in', reason: null };
+  }
+  return { state: 'unknown', reason: `exit=${r.code}` };
+}
+
 module.exports = {
   ISOLATION_FLAGS,
   RETRY_MARKER,
@@ -1124,6 +1192,10 @@ module.exports = {
   getClaudeVersion,
   ISOLATION_REASON_CODES,
   checkIsolation,
+  checkLogin,
+  isNotLoggedIn,
+  NOT_LOGGED_IN_MESSAGE,
+  NOT_FOUND_MESSAGE,
   initProblem,
   interpretEnvelope,
   stripFence,

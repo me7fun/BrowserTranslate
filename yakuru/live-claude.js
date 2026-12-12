@@ -50,6 +50,7 @@ const ERROR_MESSAGES = Object.freeze({
   SPAWN_ERROR: '無法啟動 claude',
   TIMEOUT: '直播字幕翻譯超過時限',
   CLAUDE_EXIT_ERROR: 'claude 執行失敗',
+  CLAUDE_NOT_LOGGED_IN: claude.NOT_LOGGED_IN_MESSAGE, // 結果行是「沒登入」（claude.interpretEnvelope 判）
   CLAUDE_ENVELOPE_ERROR: 'claude 的輸出格式不正確',
   INVALID_MODEL_JSON: '模型回覆不是合法的 JSON',
   SCHEMA_MISMATCH: '模型回覆的格式不符合要求',
@@ -114,7 +115,7 @@ function buildLivePrompt({ text, targetLang, recent }) {
 //   killTree、log、env（額外子程序環境變數，只供測試）、track（server 的 children）、cwd、limits（只供測試覆寫）
 function createLiveTranslator({
   getConfig, resolveCommand = claude.resolveClaudeCommand, killTree = claude.killTree,
-  log = defaultLog, env, track, cwd, limits = {},
+  log = defaultLog, env, track, cwd, limits = {}, onNotLoggedIn,
 } = {}) {
   const L = { ...DEFAULT_LIMITS, ...limits };
   const procs = new Set();          // 還活著的行程（含正在收尾的）
@@ -182,7 +183,12 @@ function createLiveTranslator({
     if (!p.inflight) { kill(p, 'unexpected-result'); return; } // 沒有在等的句子卻出現結果：不讓它配到下一句
     const o = claude.interpretEnvelope(msg, validateLiveOutput);
     const usage = isPlainObject(msg.usage) ? msg.usage : {};
-    if (!o.ok) { settle(p, { ok: false, code: o.code, usage }); return; }
+    if (!o.ok) {
+      // 沒登入：通知 server.js（Claude 狀態改成 not-logged-in）；通知失敗不影響這一句
+      if (o.code === 'CLAUDE_NOT_LOGGED_IN' && typeof onNotLoggedIn === 'function') { try { onNotLoggedIn(); } catch { /* 不影響 */ } }
+      settle(p, { ok: false, code: o.code, usage });
+      return;
+    }
     settle(p, { ok: true, data: validateLiveOutput(o.data), usage });
   }
 

@@ -111,6 +111,7 @@ async function startServer(t, { env = {}, settings = {}, fakeWorker = true, live
   });
   t.after(() => srv.close());
   await srv.isolationReady;
+  await srv.claudeReady; // 啟動時的登入確認（claude auth status）也結束：子行程計數不受它影響
   const rows = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const s = {
     srv, port: srv.port, token, logs, configPath, cacheDir, claudeCwd, dir,

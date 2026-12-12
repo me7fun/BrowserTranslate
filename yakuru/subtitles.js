@@ -375,7 +375,8 @@ function translateSubtitles(body, deps, opts = {}) {
 
   // 一筆請求只取一次設定：之後全部用這一份
   const settings = store.get();
-  const model = settings.models.subtitles;
+  // deps.engine：server.js 在 Claude Code 沒裝／沒登入時暫時改用的引擎（plans/yakuru-claude-onboarding.md；不改設定檔）；沒給＝照設定
+  const model = deps.engine || settings.models.subtitles;
   const timeoutMs = settings.timeouts.subtitles * 1000;
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md）。
   // 延遲載入 plamo-translate.js：它間接引用本模組（避免循環引用時拿到未完成的 exports）

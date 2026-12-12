@@ -2328,7 +2328,7 @@ test('0.13.0 快速模式：PLAMO_* 錯誤碼＝停止並提示改回 Claude（�
   }
   assert.deepEqual(us.liveStatusOf('error', 'PLAMO_SOMETHING_NEW'), { key: 'liveRetry', fatal: false });
   for (const lang of ['zh-TW', 'en', 'ja']) assert.match(us.MESSAGES[lang].livePlamo, /Claude/, lang);
-  assert.equal(us.VERSION, '0.15.60');
+  assert.equal(us.VERSION, '0.15.61');
 });
 test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止並顯示專屬提示（三語都寫明 speech serve 與改回 Whisper）；/start 就回錯誤、中途才出錯都一樣停止、送 /stop、不再送音訊', async () => {
   assert.deepEqual(us.liveStatusOf('error', 'HAAS_UNAVAILABLE'), { key: 'liveHaas', fatal: true });
@@ -5025,4 +5025,36 @@ test('包 5-10：舊的 v1 直播位置（x 0.5、b 0.31）→ 畫在和 0.15.50
   env.tw.player.rect = RECT(0, 0, 1000, 500);   // 播放器＝影片（控制列帶在 0–56，不影響這個位置）
   await subOn(env);
   assert.deepEqual(at(env), ['500px', '155px'], '1000×500 的字幕層：中心 500、底邊 155（同 0.15.50）');
+});
+
+test('0.15.61 Claude Code 無法使用：會話開始回 fallback:plamo → 就緒後提示「暫時用本機模型」；會話錯誤 CLAUDE_NOT_LOGGED_IN／CLAUDE_NOT_FOUND → 停止並顯示原因', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  key(env);
+  reply(last(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  reply(last(env, START), 200, { sessionId: SID, state: 'loading', errorCode: null, whisperState: 'loading', device: 'cuda', fallback: 'plamo' });
+  await settle(env);
+  assert.equal(toastText(env), us.MESSAGES.en.liveLoading, '載入中照舊');
+  reply(last(env, POLL), 200, pollReply('ready'));
+  await settle(env);
+  assert.equal(toastText(env), us.MESSAGES.en.fallbackPlamo, '就緒後提示暫時用本機模型');
+  assert.deepEqual(env.by('live-fallback'), [{ engine: 'plamo' }]);
+  // 就緒 8 秒後的取件：提示收掉
+  const real = env.ctx.performance;
+  const t0 = real.now();
+  env.ctx.performance = { now: () => t0 + 9000 };
+  env.clock.runTimers(400);
+  reply(last(env, POLL), 200, pollReply('ready'));
+  await settle(env);
+  env.ctx.performance = real;
+  assert.equal(toastText(env), '', '提示一陣子後收掉');
+
+  for (const [code, k] of [['CLAUDE_NOT_LOGGED_IN', 'claudeNotLoggedIn'], ['CLAUDE_NOT_FOUND', 'claudeMissing']]) {
+    const e = makeEnv({ gmStore: paired() });
+    await turnOn(e, { state: 'loading' });
+    reply(last(e, POLL), 200, pollReply('error', 0, [], code));
+    await settle(e);
+    assert.deepEqual(last(e, STOP).body, { sessionId: SID }, code);
+    assert.equal(toastText(e), us.MESSAGES.en[k], code);
+  }
 });

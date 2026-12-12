@@ -10,7 +10,8 @@
 // - log 只印數量、耗時、結果代碼，不印任何段落文字、譯文、id。
 // - 對外丟出的錯誤（HTTP 回應、號碼牌結果）、翻譯紀錄一律換成「固定代碼＋固定訊息」：
 //   claude.js 的錯誤訊息可能夾帶模型輸出或 stderr 的片段。換的時候建立新的 Error（stack 也只有固定訊息）。
-// - 例外：使用者把網頁翻譯的引擎選成 Google（models.webpage＝'google'）時，段落文字會送到 Google 翻譯（設定頁有說明）。
+// - 例外：使用者把網頁翻譯的引擎選成 Google（models.webpage＝'google'），或設定是 Claude 但 Claude Code 沒裝／沒登入而暫時改用
+//   Google（server.js 給 deps.engine＝'google'，plans/yakuru-claude-onboarding.md）時，段落文字會送到 Google 翻譯（設定頁有說明）。
 // - 頁面標題（pageTitle）只送給 Claude（短段落的背景），不送 Google／PLaMo；log 只記長度與帶標題的段數。
 // 只引用 subtitles.js（不反向引用）。
 
@@ -19,7 +20,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const { makeKey } = require('./cache');
-const { runClaudeJsonFast, SPOT_CLASSES } = require('./claude');
+const { runClaudeJsonFast, SPOT_CLASSES, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAGE } = require('./claude');
 const { extractItems } = require('./partial-json');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
@@ -616,6 +617,9 @@ const PUBLIC_ERRORS = Object.freeze({
   TIMEOUT: [504, '網頁翻譯超過時限'],
   SPAWN_ERROR: [502, '無法啟動 claude'],
   CLAUDE_EXIT_ERROR: [502, 'claude 執行失敗'],
+  // Claude Code 沒登入／找不到（plans/yakuru-claude-onboarding.md）：訊息固定，不帶 stderr 或 result 原文
+  CLAUDE_NOT_LOGGED_IN: [503, NOT_LOGGED_IN_MESSAGE],
+  CLAUDE_NOT_FOUND: [503, NOT_FOUND_MESSAGE],
   CLAUDE_ENVELOPE_ERROR: [502, 'claude 的輸出格式不正確'],
   INVALID_MODEL_JSON: [502, '模型回覆不是合法的 JSON'],
   SCHEMA_MISMATCH: [502, '模型回覆的段落與輸入對不上'],
@@ -971,7 +975,8 @@ function translateWebpage(body, deps, opts = {}) {
   const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
   // 一筆請求只取一次設定：之後全部用這一份
   const settings = deps.store.get();
-  const model = settings.models.webpage;
+  // deps.engine：server.js 在 Claude Code 沒裝／沒登入時暫時改用的引擎（plans/yakuru-claude-onboarding.md；不改設定檔）；沒給＝照設定
+  const model = deps.engine || settings.models.webpage;
   const run = (r) => routeWebpage(r, deps, opts, { settings, log });
   // 不收行內重排（units）的情況：設定 webpage.inlineReorder 明確關著（舊設定沒有這個鍵 → 照預設收）。
   // Google、PLaMo 改送 <a i=k> 標籤後都收（plans/imt-lite-google-html.md、plans/imt-lite-plamo-inline.md）
@@ -1009,7 +1014,7 @@ function routeWebpage(reqIn, deps, opts, { settings, log }) {
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
   // 讀到結果行就結算、不等行程結束（plans/imt-lite-speed.md 項目 B）；參數、重試、錯誤代碼與 runClaudeJson 相同
   const runClaude = deps.runClaude || runClaudeJsonFast;
-  const model = settings.models.webpage;
+  const model = deps.engine || settings.models.webpage; // deps.engine：見 translateWebpage
   const req = model === GOOGLE_MODEL ? reqIn : withoutAsIs(reqIn);
   // 頁面標題只給 Claude：PLaMo、Google 分路前拿掉（兩條路徑的程式本來就不讀它；拿掉讓「完全忽略」在結構上成立）
   const { pageTitle, ...untitled } = req;

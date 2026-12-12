@@ -2286,3 +2286,24 @@ function closeSel(env) {
   dispatch(env, env.dom.document.body, 'keydown', { key: 'Escape' });
   fireWin(env, 'keydown', { key: 'Escape' });
 }
+
+test('0.15.61 Claude Code 無法使用：帶 fallback:plamo 的結果在譯文下多一行「暫時用本機模型」；CLAUDE_NOT_LOGGED_IN／CLAUDE_NOT_FOUND 顯示原因', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  const r = await sendBank(env);
+  reply(r, 200, { kind: 'text', translation: '河岸。', fallback: 'plamo' });
+  await settle(env);
+  assert.equal(find(panelBody(env), 'tr').textContent, '河岸。');
+  assert.equal(find(panelBody(env), 'fb').textContent, us.t('fallbackPlamo', 'en'));
+  const plain = makeEnv({ gmStore: paired() });
+  const r1 = await sendBank(plain);
+  reply(r1, 200, { kind: 'text', translation: '河岸。' });
+  await settle(plain);
+  assert.equal(find(panelBody(plain), 'fb'), null, '沒換引擎：沒有這一行');
+  for (const [code, key] of [['CLAUDE_NOT_LOGGED_IN', 'claudeNotLoggedIn'], ['CLAUDE_NOT_FOUND', 'claudeMissing']]) {
+    const e = makeEnv({ gmStore: paired() });
+    const rr = await sendBank(e);
+    reply(rr, 503, { error: { code, message: 'x' } });
+    await settle(e);
+    assert.equal(find(panelBody(e), 'err').textContent, us.t(key, 'en'), code);
+  }
+});

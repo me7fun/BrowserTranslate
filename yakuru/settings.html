@@ -751,6 +751,9 @@
                 <div class="imt-badge imt-gs-state is-wait" id="gs-engine"></div>
               </div>
               <div class="imt-row-ctl">
+                <!-- 沒裝時的官方安裝說明（網址由 initGuideLinks() 設定，GS_CLAUDE_SETUP_URL）；「重新檢查」只在伺服器有 /api/status 的 claude 時出現 -->
+                <a class="imt-btn" id="gs-claude-install" target="_blank" rel="noopener noreferrer" data-i18n="gs.claudeInstall" hidden></a>
+                <button type="button" class="imt-btn" id="gs-recheck" hidden><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-refresh"/></svg><span data-i18n="env.recheck"></span></button>
                 <a class="imt-btn" id="gs-to-models" href="#models" data-i18n="gs.toModels"></a>
                 <a class="imt-btn" id="gs-to-env" href="#env" data-i18n="gs.toEnv" hidden></a>
               </div>
@@ -762,6 +765,7 @@
               </div>
             </div>
           </div>
+          <div class="imt-status" id="st-gs" role="status" aria-live="polite"></div>
         </section>
       </div>
 
@@ -1822,7 +1826,8 @@
           <!-- 找不到 Claude Code：沒有它也能用哪些功能（renderClaudeMarks()） -->
           <div class="imt-banner" id="env-claude-banner" role="status" hidden>
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
-            <span><span data-i18n="claude.envNotice"></span> <a href="#models" data-i18n="claude.envNoticeLink"></a></span>
+            <!-- 文字由 renderEnvInfo() 設定：伺服器有 /api/status 的 claude（裝好後按「重新檢查」就好）用 claude.envNoticeRecheck，舊伺服器 claude.envNotice -->
+            <span><span id="env-claude-notice"></span> <a href="#models" data-i18n="claude.envNoticeLink"></a></span>
           </div>
           <!-- 清單無效、上次的工作沒收完、安裝紀錄讀不懂：各一則（renderEnvNotices()） -->
           <div id="env-notices"></div>
@@ -1835,6 +1840,7 @@
               <div class="imt-row-text">
                 <div class="imt-row-title" data-i18n="env.claudeTitle"></div>
                 <div class="imt-row-desc imt-reason" id="env-claude-reason" hidden></div>
+                <div class="imt-row-desc" id="env-claude-fallback" hidden></div>
               </div>
               <div class="imt-row-ctl"><span class="imt-val" id="env-claude">—</span></div>
             </div>
@@ -2589,6 +2595,12 @@
       "env.claudeFoundNoVer": "找到了（版本不明）",
       "env.claudeMissing": "找不到",
       "env.claudeUnusable": "無法啟動",
+      "env.fallbackUsing": "目前暫時改用：{list}",
+      "env.fallbackPaused": "暫停：{list}",
+      "env.fallbackNone": "用到 Claude 的功能目前暫停",
+      "env.fallbackGoogle": "{task}→Google 翻譯",
+      "env.fallbackPlamo": "{task}→本機模型",
+      "env.fallbackJoin": "；",
       "env.gpuTitle": "顯示卡",
       "env.gpuDesc": "直播字幕的語音辨識與本機翻譯模型會用到 NVIDIA 顯示卡；圖片翻譯不需要",
       "env.gpuValue": "{name}（顯示卡記憶體 {vram}）",
@@ -2597,6 +2609,7 @@
       "env.diskDesc": "安裝位置（%LOCALAPPDATA%\\Yakuru\\）所在的磁碟",
       "claude.envNotice": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁翻譯可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。寫作輔助與圖片翻譯一定要 Claude Code；裝好後請重新啟動伺服器。",
       "claude.envNoticeLink": "到「模型」分頁換引擎",
+      "claude.envNoticeRecheck": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁翻譯可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。寫作輔助與圖片翻譯一定要 Claude Code；裝好後按上方的「重新檢查」就好，不用重新啟動伺服器。",
       "claude.needPage": "這個功能需要 Claude Code，這台電腦上找不到。請安裝 Claude Code，裝好後重新啟動伺服器。",
       "claude.needLive": "翻譯模型選的是 Claude，但這台電腦上找不到 Claude Code。請安裝 Claude Code（裝好後重新啟動伺服器），或把翻譯模型改成 PLaMo 3（本機）。",
       "claude.seeEnv": "查看「環境」",
@@ -2624,6 +2637,9 @@
       "gs.engineMissing": "這台電腦上找不到 Claude Code。可以到「模型」分頁把網頁翻譯換成 Google 翻譯，或到「環境」分頁安裝本機翻譯模型（要 NVIDIA 顯示卡）。之後裝了 Claude Code，請重新啟動伺服器。",
       "gs.engineUnusable": "找到 Claude Code，但無法啟動。原因寫在「環境」分頁。",
       "gs.engineFailed": "找到 Claude Code，但隔離自檢沒有通過，用到 Claude 的功能暫時不能用。原因寫在「環境」分頁。",
+      "gs.engineLogin": "找到 Claude Code，但還沒登入。請打開終端機（命令提示字元或 PowerShell）執行 claude，照畫面上的提示登入，登入好後按「重新檢查」。",
+      "gs.engineNotFound": "這台電腦上找不到 Claude Code。請照「Claude Code 安裝說明」安裝，裝好後按「重新檢查」（不用重新啟動伺服器）。也可以到「模型」分頁改用 Google 翻譯或本機模型（本機模型要先在「環境」分頁安裝，需要 NVIDIA 顯示卡）。",
+      "gs.claudeInstall": "Claude Code 安裝說明",
       "gs.toModels": "「模型」分頁",
       "gs.toEnv": "「環境」分頁",
       "gs.doneDesc": "做完以上步驟後按「完成」：之後打開設定頁不再自動顯示這一頁（只記在這個瀏覽器裡，不寫進設定檔）。",
@@ -3555,6 +3571,12 @@
       "env.claudeFoundNoVer": "Found (version unknown)",
       "env.claudeMissing": "Not found",
       "env.claudeUnusable": "Can't start",
+      "env.fallbackUsing": "Temporarily using: {list}",
+      "env.fallbackPaused": "Paused: {list}",
+      "env.fallbackNone": "Features that use Claude are paused for now",
+      "env.fallbackGoogle": "{task} → Google Translate",
+      "env.fallbackPlamo": "{task} → local model",
+      "env.fallbackJoin": "; ",
       "env.gpuTitle": "Graphics card",
       "env.gpuDesc": "Live-caption speech recognition and the local translation model use an NVIDIA graphics card; image translation does not",
       "env.gpuValue": "{name} ({vram} video memory)",
@@ -3563,6 +3585,7 @@
       "env.diskDesc": "On the drive that holds the install location (%LOCALAPPDATA%\\Yakuru\\)",
       "claude.envNotice": "Claude Code wasn't found on this computer. You can still use Yakuru without it: web page translation can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). The writing assistant and image translation require Claude Code; after installing it, restart the server.",
       "claude.envNoticeLink": "Change engines on the Models tab",
+      "claude.envNoticeRecheck": "Claude Code wasn't found on this computer. You can still use Yakuru without it: web page translation can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). The writing assistant and image translation require Claude Code; after installing it, just press Recheck above. There's no need to restart the server.",
       "claude.needPage": "This feature needs Claude Code, which wasn't found on this computer. Install Claude Code, then restart the server.",
       "claude.needLive": "The translation model is set to Claude, but Claude Code wasn't found on this computer. Install Claude Code (then restart the server), or switch the translation model to PLaMo 3 (local).",
       "claude.seeEnv": "See Environment",
@@ -3590,6 +3613,9 @@
       "gs.engineMissing": "Claude Code wasn't found on this computer. You can switch web page translation to Google Translate on the Models tab, or install the local translation model on the Environment tab (needs an NVIDIA graphics card). If you install Claude Code later, restart the server.",
       "gs.engineUnusable": "Claude Code was found but can't be started. The reason is on the Environment tab.",
       "gs.engineFailed": "Claude Code was found but didn't pass the isolation check, so features that use Claude can't run for now. The reason is on the Environment tab.",
+      "gs.engineLogin": "Claude Code was found but isn't logged in. Open a terminal (Command Prompt or PowerShell), run claude, follow the prompts to log in, then press Recheck.",
+      "gs.engineNotFound": "Claude Code wasn't found on this computer. Install it by following the Claude Code setup guide, then press Recheck (no need to restart the server). You can also switch to Google Translate or the local model on the Models tab (install the local model on the Environment tab first; it needs an NVIDIA graphics card).",
+      "gs.claudeInstall": "Claude Code setup guide",
       "gs.toModels": "Models tab",
       "gs.toEnv": "Environment tab",
       "gs.doneDesc": "Click \"Done\" after the steps above: the settings page will stop opening on this page (remembered in this browser only, not written to the settings file).",
@@ -4521,6 +4547,12 @@
       "env.claudeFoundNoVer": "見つかりました（バージョン不明）",
       "env.claudeMissing": "見つかりません",
       "env.claudeUnusable": "起動できません",
+      "env.fallbackUsing": "一時的に切り替え中：{list}",
+      "env.fallbackPaused": "停止中：{list}",
+      "env.fallbackNone": "Claude を使う機能は現在停止しています",
+      "env.fallbackGoogle": "{task}→Google 翻訳",
+      "env.fallbackPlamo": "{task}→ローカルモデル",
+      "env.fallbackJoin": "；",
       "env.gpuTitle": "グラフィックカード",
       "env.gpuDesc": "ライブ字幕の音声認識とローカル翻訳モデルは NVIDIA のグラフィックカードを使います。画像翻訳には不要です",
       "env.gpuValue": "{name}（ビデオメモリ {vram}）",
@@ -4529,6 +4561,7 @@
       "env.diskDesc": "インストール先（%LOCALAPPDATA%\\Yakuru\\）のあるドライブ",
       "claude.envNotice": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ翻訳は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。文章作成アシストと画像翻訳には Claude Code が必要です。インストールしたらサーバーを再起動してください。",
       "claude.envNoticeLink": "「モデル」タブでエンジンを変更",
+      "claude.envNoticeRecheck": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ翻訳は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。文章作成アシストと画像翻訳には Claude Code が必要です。インストールしたら上の「再チェック」を押すだけで、サーバーの再起動は不要です。",
       "claude.needPage": "この機能には Claude Code が必要ですが、このパソコンに見つかりません。Claude Code をインストールして、サーバーを再起動してください。",
       "claude.needLive": "翻訳モデルが Claude になっていますが、このパソコンに Claude Code が見つかりません。Claude Code をインストールする（その後サーバーを再起動）か、翻訳モデルを PLaMo 3（ローカル）に切り替えてください。",
       "claude.seeEnv": "「環境」を見る",
@@ -4556,6 +4589,9 @@
       "gs.engineMissing": "このパソコンに Claude Code が見つかりません。「モデル」タブでウェブページ翻訳を Google 翻訳に切り替えるか、「環境」タブでローカル翻訳モデルをインストールできます（NVIDIA のグラフィックカードが必要）。あとで Claude Code をインストールしたら、サーバーを再起動してください。",
       "gs.engineUnusable": "Claude Code は見つかりましたが、起動できません。理由は「環境」タブに表示されます。",
       "gs.engineFailed": "Claude Code は見つかりましたが、分離チェックに通らなかったため、Claude を使う機能は今は使えません。理由は「環境」タブに表示されます。",
+      "gs.engineLogin": "Claude Code は見つかりましたが、ログインしていません。ターミナル（コマンドプロンプトまたは PowerShell）で claude を実行し、画面の案内に従ってログインしてから「再チェック」を押してください。",
+      "gs.engineNotFound": "このパソコンに Claude Code が見つかりません。「Claude Code のインストール手順」に従ってインストールし、終わったら「再チェック」を押してください（サーバーの再起動は不要です）。「モデル」タブで Google 翻訳やローカルモデルに切り替えることもできます（ローカルモデルは先に「環境」タブでインストールが必要で、NVIDIA のグラフィックカードが要ります）。",
+      "gs.claudeInstall": "Claude Code のインストール手順",
       "gs.toModels": "「モデル」タブ",
       "gs.toEnv": "「環境」タブ",
       "gs.doneDesc": "上の手順が終わったら「完了」を押してください。次から設定ページを開いてもこのページは自動で表示されません（このブラウザーにだけ記録し、設定ファイルには書き込みません）。",
@@ -5191,6 +5227,8 @@
   // 「找不到 Claude Code」的標示看 /api/status 的 isolation：自檢還在跑（ok 是 null）時隔一會再讀，最多幾次
   var CLAUDE_STATUS_RETRY_MS = 3000;
   var CLAUDE_STATUS_TRIES = 10;
+  // POST /api/claude/recheck：伺服器重新找 claude、需要時重跑自檢、確認登入（伺服器那邊最多約 30 秒），多留一點
+  var CLAUDE_RECHECK_TIMEOUT_MS = 45000;
   // 可選元件：代號、狀態、階段、原因碼 → 字典鍵（代號與碼的正本是 components.js；不認得的顯示通用句＋代碼本身）
   var COMP_ACTIONS = ['install', 'remove', 'cancel'];
   var COMP_NAMES = {
@@ -5240,13 +5278,19 @@
     'gs-tm-edge': 'https://microsoftedge.microsoft.com/addons/detail/tampermonkey/iikmkjmpaadaobahmlepeloendndfphd',
     'gs-tm-chrome': 'https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo'
   };
-  // 第 4 步（選引擎）的狀態 → 文字、顏色、要不要另外給「環境」分頁的連結（guideEngineState() 的回傳值）
+  // Claude Code 的官方安裝說明（第 4 步「沒裝」時的按鈕；使用者按了才在新分頁打開）
+  var GS_CLAUDE_SETUP_URL = 'https://code.claude.com/docs/en/setup';
+  // 第 4 步（選引擎）的狀態 → 文字、顏色、要不要另外給「環境」分頁的連結、要不要給官方安裝說明（guideEngineState() 的回傳值）。
+  // missing＝舊伺服器的「找不到」（裝好要重開伺服器，文字照舊）；notFound／login＝新伺服器（/api/status 有 claude）的沒裝／沒登入，
+  // 文字叫使用者按「重新檢查」
   var GS_ENGINE = {
-    checking: { key: tk('gs.engineChecking'), badge: 'is-wait', env: false },
-    ok: { key: tk('gs.engineOk'), badge: 'is-ok', env: false },
-    missing: { key: tk('gs.engineMissing'), badge: 'is-warn', env: true },
-    unusable: { key: tk('gs.engineUnusable'), badge: 'is-warn', env: true },
-    failed: { key: tk('gs.engineFailed'), badge: 'is-warn', env: true }
+    checking: { key: tk('gs.engineChecking'), badge: 'is-wait', env: false, install: false },
+    ok: { key: tk('gs.engineOk'), badge: 'is-ok', env: false, install: false },
+    missing: { key: tk('gs.engineMissing'), badge: 'is-warn', env: true, install: true },
+    notFound: { key: tk('gs.engineNotFound'), badge: 'is-warn', env: true, install: true },
+    login: { key: tk('gs.engineLogin'), badge: 'is-warn', env: false, install: false },
+    unusable: { key: tk('gs.engineUnusable'), badge: 'is-warn', env: true, install: false },
+    failed: { key: tk('gs.engineFailed'), badge: 'is-warn', env: true, install: false }
   };
 
   function $(id) { return document.getElementById(id); }
@@ -5587,6 +5631,7 @@
     liveStatus: null,     // 最近一次 /api/status 的 live（直播字幕分頁的 Python 環境一列用）
     plamoStatus: null,    // 最近一次 /api/status 的 plamo（本機翻譯模型的狀態列與「立即釋放」按鈕用）
     iso: null,            // 最近一次 /api/status 的 isolation（「找不到 Claude Code」的標示與環境頁的原因用）
+    claude: null,         // 最近一次 /api/status 的 claude（{ state, since, probing, fallback }；舊伺服器沒有 → null）
     comp: null,           // 最近一次成功的 GET /api/components（環境頁）
     compErr: null,        // 最近一次 GET /api/components 的錯誤（成功就清掉）
     compBusy: null,       // 送出中的 POST /api/components/*：{ id, action }
@@ -7283,9 +7328,19 @@
     guideDoneMem = true;
     try { localStorage.setItem(GUIDE_STORE_KEY, '1'); } catch (e) { /* 無痕模式等情況存不了：這次開著的期間仍記得 */ }
   }
-  // 第 4 步：Claude Code 的狀態。missing＝claudeMissing()（/api/status 的 CLAUDE_NOT_FOUND，或元件清單說找不到）；
+  // 第 4 步：Claude Code 的狀態。
+  // 新伺服器（cl＝/api/status 的 claude）：還沒確認或正在確認 → checking；ok → ok；沒裝 → notFound；沒登入 → login；
+  // unusable（自檢不過等其他失敗）→ 照舊看自檢的原因：有裝但不能用 → unusable，其他 → failed。
+  // 舊伺服器（沒有 claude）：missing＝claudeMissing()（/api/status 的 CLAUDE_NOT_FOUND，或元件清單說找不到）；
   // 隔離自檢還沒讀到或還在跑 → checking；通過 → ok；有裝但不能用 → unusable；其他沒過 → failed
-  function guideEngineState(iso, missing) {
+  function guideEngineState(iso, missing, cl) {
+    if (cl && typeof cl === 'object') {
+      if (cl.probing === true || !cl.state) return 'checking';
+      if (cl.state === 'ok') return 'ok';
+      if (cl.state === 'missing') return 'notFound';
+      if (cl.state === 'not-logged-in') return 'login';
+      return iso && iso.reasonCode === 'CLAUDE_UNUSABLE' ? 'unusable' : 'failed';
+    }
     if (missing) return 'missing';
     if (!iso || iso.ok === null || iso.ok === undefined) return 'checking';
     if (iso.ok === true) return 'ok';
@@ -7309,17 +7364,23 @@
     // 偵測到腳本＝Tampermonkey 裝好、允許了使用者指令碼、腳本也裝好了
     ['gs-s1-ok', 'gs-s2-ok', 'gs-s3-ok'].forEach(function (id) { $(id).hidden = !detected; });
     $('gs-auto-state').textContent = t(s.userscriptAutoUpdate === true ? tk('gs.autoOn') : tk('gs.autoOff'));
-    var name = guideEngineState(state.iso, claudeMissing());
+    var name = guideEngineState(state.iso, claudeMissing(), state.claude);
     var eng = GS_ENGINE[name];
     setGuideState($('gs-engine'), eng.badge, t(eng.key));
     $('gs-s4-ok').hidden = name !== 'ok';
     $('gs-to-env').hidden = !eng.env;
+    $('gs-claude-install').hidden = !eng.install;
+    // 「重新檢查」：伺服器有 claude（POST /api/claude/recheck）才有；可以用時不給，檢查中照舊顯示但不能按
+    var recheck = $('gs-recheck');
+    recheck.hidden = !state.claude || (name === 'ok' && !claudeRecheckBusy);
+    recheck.disabled = claudeRecheckBusy || name === 'checking';
     var done = readGuideDone();
     $('gs-done').hidden = done;
     $('gs-done-desc').textContent = t(done ? tk('gs.doneAlready') : tk('gs.doneDesc'));
   }
   function initGuideLinks() {
     Object.keys(GS_TM_LINKS).forEach(function (id) { $(id).href = GS_TM_LINKS[id]; });
+    $('gs-claude-install').href = GS_CLAUDE_SETUP_URL;
   }
   initGuideLinks();
   $('gs-done').addEventListener('click', function () {
@@ -7959,7 +8020,11 @@
   /* ================= 找不到 Claude Code 的標示 ================= */
   // 「找不到 Claude Code」＝/api/status 的 isolation.reasonCode 是 CLAUDE_NOT_FOUND，或 GET /api/components 的 env.claude.found 是 false
   //（兩者都來自伺服器啟動時的同一次解析）。CLAUDE_UNUSABLE（有裝但不能用）不算：不給安裝建議、不標「需要 Claude Code」
+  // 新伺服器的 /api/status 有 claude：已確認是沒裝／可以用／沒登入時以它為準（裝好後按「重新檢查」就會變）；還沒確認、unusable 照舊判斷
   function claudeMissing() {
+    var cs = state.claude && state.claude.state;
+    if (cs === 'missing') return true;
+    if (cs === 'ok' || cs === 'not-logged-in') return false;
     if (state.iso && state.iso.reasonCode === 'CLAUDE_NOT_FOUND') return true;
     if (state.iso && state.iso.reasonCode === 'CLAUDE_UNUSABLE') return false;
     var c = state.comp && state.comp.env && state.comp.env.claude;
@@ -7985,14 +8050,16 @@
       $('m-claude-' + task).hidden = !(missing && claudeOnlyTask(task, s, meta));
     });
   }
-  // 記下 /api/status 的 isolation（伺服器分頁的定時更新、載入時與進環境頁時的讀取都經過這裡）
+  // 記下 /api/status 的 isolation 與 claude（伺服器分頁的定時更新、載入時與進環境頁時的讀取都經過這裡）
   function noteIsolation(st) {
     state.iso = st && st.isolation && typeof st.isolation === 'object' ? st.isolation : null;
+    state.claude = st && st.claude && typeof st.claude === 'object' ? st.claude : null;
     renderClaudeMarks();
     renderEnvInfo();
     renderGuide();
   }
-  // 載入時、進環境頁時、按「重新檢查」時讀一次 /api/status；隔離自檢還在跑（ok 是 null）就隔 CLAUDE_STATUS_RETRY_MS 再讀，
+  // 載入時、進環境頁時、按「重新檢查」時讀一次 /api/status；隔離自檢還在跑（ok 是 null）或 Claude 狀態還沒確認、正在確認
+  //（新伺服器的 claude.state 是 null 或 probing）就隔 CLAUDE_STATUS_RETRY_MS 再讀，
   // 每一輪最多 CLAUDE_STATUS_TRIES 次（呼叫端開始的一輪從 0 算，fromTimer＝計時器觸發的重讀才累加）。
   // 讀不到就保留上次的判斷（不因為連不上就說找不到 Claude）
   var claudeStatusTimer = null;
@@ -8008,7 +8075,8 @@
       return;
     }
     noteIsolation(st);
-    if (state.iso && state.iso.ok === null && claudeStatusTries < CLAUDE_STATUS_TRIES) {
+    var pending = (state.iso && state.iso.ok === null) || (state.claude && (!state.claude.state || state.claude.probing === true));
+    if (pending && claudeStatusTries < CLAUDE_STATUS_TRIES) {
       claudeStatusTries++;
       claudeStatusTimer = setTimeout(function () { refreshClaudeStatus(true); }, CLAUDE_STATUS_RETRY_MS);
     }
@@ -8162,9 +8230,17 @@
     // 伺服器原文放 title（CLAUDE_UNUSABLE 另外直接寫在這一行，見 isoReasonText）
     var why = isoReasonText(state.iso);
     var reason = $('env-claude-reason');
-    reason.textContent = why ? t('iso.reason', { msg: why }) : '';
+    // 沒登入（新伺服器的 claude.state）：自檢是過的，原因行改寫怎麼登入
+    var login = !why && !!state.claude && state.claude.state === 'not-logged-in';
+    reason.textContent = why ? t('iso.reason', { msg: why }) : login ? t(tk('gs.engineLogin')) : '';
     setTitle(reason, why && state.iso ? state.iso.reason : '');
-    reason.hidden = !why;
+    reason.hidden = !why && !login;
+    // 沒裝／沒登入時各功能暫時改用什麼、哪些暫停
+    var fb = claudeFallbackText(state.claude, state.settings);
+    $('env-claude-fallback').textContent = fb;
+    $('env-claude-fallback').hidden = !fb;
+    // 最上面「找不到 Claude Code」的提示：新伺服器裝好後按「重新檢查」就好，舊伺服器要重開
+    $('env-claude-notice').textContent = t(state.claude ? tk('claude.envNoticeRecheck') : tk('claude.envNotice'));
     // 顯示卡：沒有安裝位置（NO_ROOT）時伺服器不查，顯示 —；查了沒有＝沒有 NVIDIA 顯示卡
     var gpuText = '—';
     var noRoot = !!(d && d.manifestError && d.manifestError.code === 'NO_ROOT');
@@ -8176,6 +8252,31 @@
     }
     $('env-gpu').textContent = gpuText;
     $('env-disk').textContent = (env && formatSize(env.diskFreeBytes)) || '—';
+  }
+  // 環境頁 Claude Code 那一列的「目前暫時改用」：只在沒裝／沒登入時有。cl.fallback 是伺服器算好的各功能備援引擎（'google'｜'plamo'｜null）；
+  // 沒換、而設定是用 Claude 的功能（含沒有替代引擎的寫作輔助、圖片翻譯）列為暫停；設定還沒讀到又沒有任何備援 → 通用的「暫停」一句
+  var CLAUDE_FALLBACK_ORDER = ['webpage', 'selection', 'input', 'subtitles', 'live', 'write', 'image'];
+  function claudeUsesTask(task, s) {
+    var v = modelValue(task, s);
+    return typeof v === 'string' && v !== 'plamo' && v !== 'google';
+  }
+  function claudeFallbackText(cl, s) {
+    if (!cl || (cl.state !== 'missing' && cl.state !== 'not-logged-in')) return '';
+    var fb = cl.fallback && typeof cl.fallback === 'object' ? cl.fallback : {};
+    var using = [];
+    var paused = [];
+    CLAUDE_FALLBACK_ORDER.forEach(function (task) {
+      var name = t('task.' + task);
+      if (fb[task] === 'google') using.push(t(tk('env.fallbackGoogle'), { task: name }));
+      else if (fb[task] === 'plamo') using.push(t(tk('env.fallbackPlamo'), { task: name }));
+      else if (s && claudeUsesTask(task, s)) paused.push(name);
+    });
+    var sep = t('comp.listSep');
+    var parts = [];
+    if (using.length) parts.push(t(tk('env.fallbackUsing'), { list: using.join(sep) }));
+    if (paused.length) parts.push(t(tk('env.fallbackPaused'), { list: paused.join(sep) }));
+    if (!parts.length && !s) parts.push(t(tk('env.fallbackNone')));
+    return parts.join(t('env.fallbackJoin'));
   }
   function renderEnvNotices() {
     var list = envNotices(state.comp);
@@ -8622,7 +8723,7 @@
     }
     if (recheck) {
       compRecheckBusy = false;
-      $('env-recheck').disabled = false;
+      $('env-recheck').disabled = claudeRecheckBusy;
     }
     if (seq !== compSeq) {
       if (!compRecheckBusy && statusData.env && statusData.env.kind === 'pending') setStatus('env', '', null);
@@ -8684,10 +8785,46 @@
       if (started) setStatus('comp', '', null);
     }
   }
-  $('env-recheck').addEventListener('click', function () {
-    if (compRecheckBusy) return;
-    refreshComponents(true);
-    refreshClaudeStatus();
+  // 「重新檢查」Claude Code（環境頁與開始使用第 4 步）：POST /api/claude/recheck 等伺服器重新找 claude、需要時重跑自檢、確認登入，
+  // 再讀一次 /api/status（自檢結果與各功能的備援）。在途時兩個按鈕都停用、key 那一區顯示「檢查中…」；失敗在那一區顯示錯誤並回傳它
+  var claudeRecheckBusy = false;
+  async function recheckClaude(key) {
+    claudeRecheckBusy = true;
+    $('env-recheck').disabled = true;
+    setStatus(key, 'pending', msg('env.rechecking'));
+    renderGuide();
+    var err = null;
+    try {
+      var r = await api('POST', '/api/claude/recheck', {}, CLAUDE_RECHECK_TIMEOUT_MS);
+      if (r && r.claude && typeof r.claude === 'object') state.claude = r.claude;
+    } catch (e) {
+      err = e;
+    }
+    claudeRecheckBusy = false;
+    $('env-recheck').disabled = compRecheckBusy;
+    if (err) setErrorStatus(key, err);
+    else setStatus(key, '', null);
+    renderClaudeMarks();
+    renderEnvInfo();
+    renderGuide();
+    await refreshClaudeStatus();
+    return err;
+  }
+  // 環境頁：舊伺服器（/api/status 沒有 claude）照舊只重讀元件與狀態；新伺服器先重新檢查 Claude Code，再重讀元件（找到的 claude 版本等）
+  $('env-recheck').addEventListener('click', async function () {
+    if (compRecheckBusy || claudeRecheckBusy) return;
+    if (!state.claude) {
+      refreshComponents(true);
+      refreshClaudeStatus();
+      return;
+    }
+    var err = await recheckClaude('env');
+    await refreshComponents(true);
+    if (err) setErrorStatus('env', err); // 元件讀完會蓋掉狀態列：Claude 那邊的錯誤補回來
+  });
+  $('gs-recheck').addEventListener('click', function () {
+    if (claudeRecheckBusy || !state.claude) return;
+    recheckClaude('gs');
   });
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) { stopCompPolling(); return; }

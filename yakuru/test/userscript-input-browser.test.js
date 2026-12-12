@@ -1431,3 +1431,22 @@ test('G2 輸入框翻譯不接手：兩個同名同值、沒有替身、原欄�
     cleanRun(env);
   }
 });
+
+test('0.15.61 Claude Code 無法使用：帶 fallback:plamo 的結果寫回後提示多一行「暫時用本機模型」；CLAUDE_NOT_LOGGED_IN 顯示原因', async () => {
+  const env = makeEnv({ gmStore: known() });
+  const el = byId(env, 'in');
+  focusType(env, el, '你好嗎');
+  altI(env, el);
+  const post = await toPost(env, SETTINGS());
+  reply(post, 200, { translation: 'How are you?', sameLang: false, fallback: 'plamo' });
+  assert.equal(el.value, 'How are you?');
+  assert.equal(tipText(env), `${T('inpDone')}\n${T('fallbackPlamo')}`);
+  const bad = makeEnv({ gmStore: known() });
+  const el2 = byId(bad, 'in');
+  focusType(bad, el2, '你好嗎');
+  altI(bad, el2);
+  const post2 = await toPost(bad, SETTINGS());
+  reply(post2, 503, { error: { code: 'CLAUDE_NOT_LOGGED_IN', message: 'x' } });
+  assert.equal(el2.value, '你好嗎');
+  assert.equal(tipText(bad), T('claudeNotLoggedIn'));
+});

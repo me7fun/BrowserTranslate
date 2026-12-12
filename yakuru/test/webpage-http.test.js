@@ -62,6 +62,7 @@ async function startServer(t, { env = {}, settings = {}, maxPending, ticketLimit
   });
   t.after(() => srv.close());
   await srv.isolationReady;
+  await srv.claudeReady; // 啟動時的登入確認（claude auth status）也結束：子行程計數不受它影響
   const port = srv.port;
   const s = {
     srv, port, token, logs, cacheDir: path.join(dir, 'cache'),
