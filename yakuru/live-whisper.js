@@ -36,6 +36,8 @@
 //   worker 的 transcribing／result／error 帶 span 時轉發驗證過的 span（四個非負整數；不合法就不帶）——result、item-error 多 span，
 //   崩潰或逾時的 item-error 用 transcribing 記下的 span；interim 的 startSeq（非負整數）照轉；settled → 'settled' 事件 { session, pos }。
 //   worker 沒帶這些欄位時事件和以前逐字相同。
+// - 目標繁中（plans/yakuru-live-hant-retry.md）：sendAudio 的第 6 個參數多收 { hant: true }（只有 true 才寫 hant:true；不帶＝和以前逐字相同）。
+//   worker 的 result／interim 帶 hantRetry（'used'＝重轉並採用、'kept'＝重轉了但保留原文）時照轉；其他值、沒帶 → 沒有這個鍵。
 
 const { spawn } = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
@@ -76,6 +78,8 @@ const sentFields = (msg) => ({
   ...(Number.isFinite(msg.firstSentAt) && msg.firstSentAt > 0 ? { firstSentAt: msg.firstSentAt } : {}),
   ...(Number.isFinite(msg.lastSentAt) && msg.lastSentAt > 0 ? { lastSentAt: msg.lastSentAt } : {}),
 });
+// 目標繁中：worker 重轉過的段帶 hantRetry（只收 used／kept；其他值、沒帶 → 沒有這個鍵）
+const hantFields = (msg) => (msg.hantRetry === 'used' || msg.hantRetry === 'kept' ? { hantRetry: msg.hantRetry } : {});
 const defaultLog = { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
 // 一般影片：worker 帶的音訊位置（span 的四個欄位、settled 的 seq／ms）只收非負整數；不合法回 null（不轉）
 const posInt = (v) => Number.isInteger(v) && v >= 0;
@@ -306,6 +310,7 @@ function createWhisperManager({
             ...sentFields(msg),
           } : {}),
           ...spanFields(msg.span),   // 一般影片：這段在音訊裡的位置（worker 沒帶或不合法就沒有這個鍵）
+          ...hantFields(msg),        // 目標繁中：重轉過才有
         });
         break;
       case 'settled':
@@ -323,6 +328,7 @@ function createWhisperManager({
           ...sentFields(msg),
           ...(p.engine === 'haas' && msg.engine === 'haas' ? { engine: 'haas' } : {}),
           ...(posInt(msg.startSeq) ? { startSeq: msg.startSeq } : {}),
+          ...hantFields(msg),
         });
         break;
       case 'interim-done':
@@ -559,6 +565,7 @@ function createWhisperManager({
   // languages（選填）：頻道可能說的語言（live.js 已驗證）；合法項目最多 3 個，空的不送（worker 照它決定要不要重轉）。
   // opts.interim（選填）：只有 true 才帶 interim:true（這個會話要暫定字幕）；不帶＝送出的那一行和以前逐字相同。
   // opts.vod（選填）：只有 true 才帶 vod:true（一般影片：worker 不丟舊、回報 settled）；opts.seg（選填，非負整數）：腳本的段號
+  // opts.hant（選填）：只有 true 才帶 hant:true（目標繁中：worker 對 zh 而含簡體字的段重轉一次）
   function sendAudio(session, seq, pcm, language, languages, opts) {
     const p = cur;
     if (!p || st.state !== 'ready' || p.retiring || p.killed) return { accepted: false, dropped: false };
@@ -577,6 +584,7 @@ function createWhisperManager({
       if (opts && opts.interim === true) msg.interim = true;
       if (opts && opts.vod === true) msg.vod = true;
       if (opts && posInt(opts.seg)) msg.seg = opts.seg;
+      if (opts && opts.hant === true) msg.hant = true;
       p.child.stdin.write(`${JSON.stringify(msg)}\n`);
     } catch {
       return { accepted: false, dropped: false };

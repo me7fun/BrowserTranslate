@@ -699,3 +699,112 @@ test('Haas worker（真的行程）：位址不是回送位址 → fatal HAAS_UN
   assert.deepEqual(missing.msgs.slice(1), [{ type: 'fatal', code: 'HAAS_MODEL_MISSING', reason: 'models' }]);
   assert.deepEqual(srv.seen.map((r) => [r.method, r.url]), [['GET', '/v1/models']], '只有「清單裡沒有模型」那一次問了清單；其餘沒有任何請求到這個服務');
 });
+
+// ---- 目標繁中：zh 而且含簡體專用字的段重轉一次（plans/yakuru-live-hant-retry.md）：真的 Engine＋假模型 ----
+const HANT_CHECK = path.join(__dirname, 'fixtures', 'worker_hant_check.py');
+let hantCases = null;
+function loadHant() {
+  if (hantCases) return hantCases;
+  const r = spawnSync(VENV, ['-I', '-B', '-X', 'utf8', HANT_CHECK, WORKER_SCRIPT], { encoding: 'utf8', timeout: 60000, windowsHide: true });
+  assert.equal(r.status, 0, r.stderr);
+  hantCases = JSON.parse(r.stdout.trim().split('\n').pop());
+  return hantCases;
+}
+const HANT_P = '以下是繁體中文的句子。';
+// 現在傳給模型的參數（沒帶 hant 時要逐字相同：沒有 initial_prompt 鍵）
+const PLAIN_CALL = (language) => ({ language, beam_size: 1, vad_filter: false, condition_on_previous_text: false, no_speech_threshold: 0.6 });
+const PROMPT_CALL = { ...PLAIN_CALL('zh'), initial_prompt: HANT_P };
+const hantPick = (o) => ({ text: o.text, language: o.language, hint: o.hint, detectedLanguage: o.detectedLanguage, redetected: o.redetected, hantRetry: o.hantRetry ?? null });
+
+test('繁中重轉：zh 含簡體 → 以 language=zh＋提示重轉一次、採用繁體、hantRetry used；語言欄位不變；whisperMs 含重轉；常數與簡體字計數', { skip }, () => {
+  const c = loadHant();
+  assert.deepEqual(hantPick(c.used), { text: '在這裡。', language: 'zh', hint: null, detectedLanguage: 'zh', redetected: false, hantRetry: 'used' });
+  assert.deepEqual(c.used.calls, [PLAIN_CALL(null), PROMPT_CALL]);
+  assert.equal(c.used.whisperMs, 590);
+  assert.equal(c.used.languageProbability, 0.89, '機率照第一次');
+  assert.deepEqual(c.consts, [HANT_P, ['繁體中文', '以下是'], 3000]);
+  assert.deepEqual(c.count, [1, 0, 0, 3]);
+});
+
+test('繁中重轉：不重轉——zh 不含簡體、ja／en（文字夾簡體字也一樣）、沒帶 hant（呼叫逐字相同、沒有 hantRetry 鍵）、CPU、前面已 ≥ 3000 ms、Haas', { skip }, () => {
+  const c = loadHant();
+  for (const k of ['noSimplified', 'ja', 'en', 'noHant', 'cpu', 'slow']) {
+    assert.deepEqual(c[k].calls, [PLAIN_CALL(null)], k);
+    assert.ok(!('hantRetry' in c[k]), k);
+  }
+  assert.equal(c.noHant.text, '就在这里');
+  assert.deepEqual(c.noHantInterim.calls, [PLAIN_CALL(null)]);
+  assert.ok(!('hantRetry' in c.noHantInterim));
+  assert.deepEqual(Object.keys(c.noHantInterim).sort(), ['calls', 'device', 'language', 'text', 'whisperMs']);
+  assert.deepEqual(c.haas, { calls: ['transcribe', 'interim'], seg: false, interim: false });
+});
+
+test('繁中重轉：重轉較差保留原文（kept）——空字串、簡體字沒變少、帶出提示詞、丟例外、字數暴減或暴增、只剩標點（單字與較長原文）；原文本來就有「以下是」、單字變繁體照樣採用', { skip }, () => {
+  const c = loadHant();
+  const orig = { retryEmpty: '就在这里', notFewer: '就在这里', leak: '就在这里', retryRaises: '就在这里', shrunk: '大家好这里是今天的直播内容',
+    grown: '就在这里', punctOneChar: '这', punctLong: '就在这里说话' };
+  for (const [k, text] of Object.entries(orig)) {
+    assert.deepEqual([c[k].text, c[k].hantRetry], [text, 'kept'], k);
+    assert.deepEqual(c[k].calls, [PLAIN_CALL(null), PROMPT_CALL], k);
+  }
+  assert.deepEqual([c.leakInOriginal.text, c.leakInOriginal.hantRetry], ['以下是這樣。', 'used']);
+  assert.deepEqual([c.oneChar.text, c.oneChar.hantRetry], ['這。', 'used']);
+});
+
+test('繁中重轉（審查 R1）：轉寫途中因 CUDA 出錯降級到 CPU 才回簡體 → 定稿與暫定都不帶提示重轉；暫定前面已 ≥ 3000 ms 也不重轉', { skip }, () => {
+  const c = loadHant();
+  for (const k of ['degraded', 'interimDegraded']) {
+    assert.equal(c[k].device, 'cpu', k);
+    assert.ok(c[k].calls.every((x) => !('initial_prompt' in x)), k);
+    assert.equal(c[k].calls.length, 2, `${k}：失敗那次＋CPU 上那次`);
+    assert.ok(!('hantRetry' in c[k]), k);
+    assert.equal(c[k].text, '就在这里', k);
+  }
+  assert.deepEqual(c.devices, ['cpu', 'cpu']);
+  assert.deepEqual(c.interimSlow.calls, [PLAIN_CALL(null)]);
+});
+
+test('繁中重轉：帶了 language=zh 提示的段照樣重轉（hint 不變）；頻道語言重轉選中 zh 又含簡體 → 第三次以 zh＋提示；暫定也套用', { skip }, () => {
+  const c = loadHant();
+  assert.deepEqual(hantPick(c.hinted), { text: '在這裡。', language: 'zh', hint: 'zh', detectedLanguage: 'zh', redetected: false, hantRetry: 'used' });
+  assert.deepEqual(c.hinted.calls, [PLAIN_CALL('zh'), PROMPT_CALL]);
+  assert.deepEqual(hantPick(c.redetectZh), { text: '找安華對不起。', language: 'zh', hint: 'zh', detectedLanguage: 'en', redetected: true, hantRetry: 'used' });
+  assert.deepEqual(c.redetectZh.calls, [PLAIN_CALL(null), PLAIN_CALL('zh'), PROMPT_CALL]);
+  assert.deepEqual([c.interimUsed.text, c.interimUsed.language, c.interimUsed.hantRetry, c.interimUsed.whisperMs], ['在這裡。', 'zh', 'used', 590]);
+  assert.deepEqual(c.interimUsed.calls, [PLAIN_CALL(null), PROMPT_CALL]);
+});
+
+test('繁中重轉 主迴圈：音訊帶 hant:true → 定稿與暫定都帶提示重轉、帶 hantRetry；同樣的音訊不帶 hant → 沒有帶提示的呼叫、訊息的鍵不變', { skip }, () => {
+  const H = loadInterim().hant;
+  assert.ok(H.on.interims.length >= 1, JSON.stringify(H.on));
+  assert.equal(H.on.results.length, 1);
+  for (const m of [...H.on.results, ...H.on.interims]) {
+    assert.equal(m.hantRetry, 'used');
+    assert.match(m.text, /這裡$/);
+    assert.equal(m.language, 'zh');
+  }
+  assert.equal(H.on.prompted.length, H.on.results.length + H.on.interims.length);
+  assert.ok(H.on.prompted.every((p) => p[0] === 'zh' && p[1] === HANT_P));
+  assert.deepEqual(H.off.prompted, []);
+  for (const m of [...H.off.results, ...H.off.interims]) {
+    assert.equal(m.hantRetry, null);
+    assert.match(m.text, /这里$/);
+    assert.ok(!m.keys.includes('hantRetry'));
+  }
+  assert.deepEqual(H.off.results[0].keys, H.on.results[0].keys.filter((k) => k !== 'hantRetry'));
+});
+
+test('繁中重轉：簡體專用字表和 google-html.js 的 SIMPLIFIED_ONLY 一模一樣（只改一邊會失敗）；協定寫在檔頭', () => {
+  const js = fs.readFileSync(path.join(__dirname, '..', 'google-html.js'), 'utf8');
+  const py = fs.readFileSync(WORKER_SCRIPT, 'utf8');
+  const a = js.match(/SIMPLIFIED_ONLY = new Set\(Array\.from\(\s*'([^']+)'\)\)/);
+  const b = py.match(/^SIMPLIFIED_ONLY = frozenset\('([^']+)'\)/m);
+  assert.ok(a && b, '兩邊都抽得出字表');
+  const ca = Array.from(a[1]);
+  const cb = Array.from(b[1]);
+  assert.equal(new Set(ca).size, ca.length, 'google-html.js 沒有重複字');
+  assert.equal(new Set(cb).size, cb.length, 'worker 沒有重複字');
+  assert.deepEqual([...cb].sort(), [...ca].sort());
+  const head = py.slice(0, py.indexOf('import '));
+  for (const k of ['hant（選填', 'hantRetry', '"used"', '"kept"']) assert.ok(head.includes(k), k);
+});

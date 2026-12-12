@@ -122,7 +122,7 @@ const PLAIN_ITEM_KEYS = ['audioMs', 'dst', 'error', 'id', 'lang', 'skipped', 'sr
 
 test('相容：舊腳本（/start 不帶 interim）配開關開著的新伺服器 → 不啟用：worker 不收到 interim 旗標（sendAudio 參數和以前一樣 5 個）、暫定事件不理、/poll 回應的鍵和以前逐字相同（items 也沒有新欄位）', async (t) => {
   const s = setup(t, { interim: true });
-  const { sessionId } = await s.started({});
+  const { sessionId } = await s.started({ targetLang: 'en' });   // 目標 zh-TW 會多 { hant: true }（另有測試）；這裡鎖「沒有額外參數」
   s.chunk(sessionId, 0);
   assert.equal(s.whisper.sent[0].length, 5, 'sendAudio(session, seq, pcm, hint, languages)');
   s.whisper.interim(1, '今日は', 2);
@@ -138,7 +138,7 @@ test('相容：舊腳本（/start 不帶 interim）配開關開著的新伺服�
 
 test('相容：新腳本（interim:true）配開關關著（明確設成關；預設是開）→ 同樣不啟用、回應逐字相同；/start 回應也沒有新鍵', async (t) => {
   const s = setup(t, { interim: false });
-  const r = await s.started({ interim: true });
+  const r = await s.started({ interim: true, targetLang: 'en' });
   assert.deepEqual(Object.keys(r).sort(), ['device', 'errorCode', 'sessionId', 'state', 'whisperState']);
   s.chunk(r.sessionId, 0);
   assert.equal(s.whisper.sent[0].length, 5);
@@ -164,7 +164,7 @@ test('Claude 引擎：暫定到了 → /poll 帶 interimRev 與 interim（原文
   const s = setup(t);
   const { sessionId } = await s.started({ interim: true });
   s.chunk(sessionId, 0);
-  assert.deepEqual(s.whisper.sent[0][5], { interim: true }, '會話啟用暫定：worker 收到 interim 旗標');
+  assert.deepEqual(s.whisper.sent[0][5], { interim: true, hant: true }, '會話啟用暫定：worker 收到 interim 旗標（預設目標 zh-TW 另帶 hant）');
   let p = await s.poll(sessionId, { interimRev: 0 });
   assert.deepEqual([p.interimRev, p.interim], [0, null], '啟用的會話一律帶 interimRev');
   s.whisper.interim(1, '今日は', 7);
@@ -472,4 +472,46 @@ test('暫定的短外語段：語言固定開著而且已固定語言 → 短的
   s.whisper.interim(1, 'You', utt, { language: 'en', audioMs: 500 });
   assert.equal((await s.poll(sessionId)).interim.src, 'You');
   assert.equal(tail(s, 'interim-offlang').length, 0);
+});
+
+// ---- 目標繁中（plans/yakuru-live-hant-retry.md）----
+test('繁中重轉：目標 zh-TW 才在 sendAudio 多 { hant: true }（沒開暫定時就是 { hant: true }、開了是 { interim: true, hant: true }）；zh-CN／en／ja 不帶，沒開暫定時照舊 5 個參數', async (t) => {
+  const off = setup(t, { interim: false });
+  for (const [lang, want] of [['zh-TW', { hant: true }], ['zh-CN', undefined], ['en', undefined], ['ja', undefined]]) {
+    const { sessionId } = await off.started({ targetLang: lang });
+    const n = off.whisper.sent.length;
+    off.chunk(sessionId, 0);
+    const args = off.whisper.sent[n];
+    assert.deepEqual(args[5], want, lang);
+    assert.equal(args.length, want ? 6 : 5, lang);
+  }
+  const on = setup(t, { interim: true });
+  for (const [lang, want] of [['zh-TW', { interim: true, hant: true }], ['zh-CN', { interim: true }], ['en', { interim: true }]]) {
+    const { sessionId } = await on.started({ targetLang: lang, interim: true });
+    const n = on.whisper.sent.length;
+    on.chunk(sessionId, 0);
+    assert.deepEqual(on.whisper.sent[n][5], want, lang);
+  }
+});
+
+test('繁中重轉：result／interim 帶 hantRetry → event=sentence、event=interim 的 log 尾巴多 hantRetry=used|kept；沒帶 → 那一行和以前一樣；回應不多欄位', async (t) => {
+  const s = setup(t);
+  const { sessionId } = await s.started({ interim: true });
+  s.chunk(sessionId, 0);
+  s.whisper.interim(1, '在這裡', 2, { language: 'zh', hantRetry: 'used' });
+  s.whisper.result(1, '在這裡。', 2, { language: 'zh', detectedLanguage: 'zh', hantRetry: 'used' });
+  s.whisper.result(1, '就在这里', 3, { language: 'zh', detectedLanguage: 'zh', hantRetry: 'kept' });
+  s.whisper.result(1, '大家好', 4, { language: 'zh', detectedLanguage: 'zh' });
+  await until(() => s.translator.calls.length === 3, 'translate');
+  await sleep(0);
+  const sentences = s.logs.filter((l) => l.includes('event=sentence'));
+  assert.equal(sentences.length, 3);
+  assert.match(sentences[0], / hantRetry=used$/);
+  assert.match(sentences[1], / hantRetry=kept$/);
+  assert.ok(!sentences[2].includes('hantRetry'));
+  const interims = s.logs.filter((l) => l.includes('event=interim engine='));
+  assert.equal(interims.length, 1);
+  assert.match(interims[0], / hantRetry=used$/);
+  const p = await s.poll(sessionId, { interimRev: 0 });
+  assert.ok(p.items.every((it) => !('hantRetry' in it)));
 });

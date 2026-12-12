@@ -9,6 +9,10 @@
 #         all_language_probs 的機率 ≥ MIN_TAG_PROB，就改用其中（模型支援的）機率最高的語言重轉一次（只在 cuda 且第一次
 #         < REDETECT_MAX_FIRST_MS）；重轉空、失敗、或 avg_logprob 比第一次差超過 LOGPROB_DELTA 就回第一次的結果。
 #       interim（選填，只有 true 算數）：這個會話要暫定字幕（見下方「暫定字幕」）；不帶＝不做暫定辨識。
+#       hant（選填，只有 true 算數）：這個會話的目標是繁體中文（plans/yakuru-live-hant-retry.md）。切出來的段與暫定以最近一塊帶的值為準：
+#         轉完（含 languages 的重轉）結果語言是 zh、文字含簡體專用字（SIMPLIFIED_ONLY）、第一次轉寫回來時仍在 cuda（途中可能已降級）、
+#         而且到這時已花不到 HANT_MAX_PRIOR_MS → 以 language='zh'＋initial_prompt=HANT_PROMPT 重轉一次（engine.run，不走降級）；
+#         重轉合格（見 hant_retry）才換掉 text。不帶＝和以前逐字相同（模型呼叫的參數也一樣，不多 initial_prompt）。Haas 不重轉。
 #       vod（選填，只有 true 算數）：一般影片的會話（plans/imt-lite-vod-speech.md）——這一塊不做 LAG_DROP_MS 的落後丟舊，
 #         處理完回報 settled。seg（選填，非負整數）：這一塊屬於腳本的第幾段；和緩衝目前的段不同 → 先把緩衝裡進行中的語音
 #         切成一段（flush_all）再放進新的這一塊，兩段的音訊不會接成一句。都不帶＝和以前逐字相同。
@@ -30,6 +34,8 @@
 #        waitedMs＝這段在佇列裡等暫定推論結束的毫秒數（沒等＝0）；
 #        firstSentAt／lastSentAt＝這段第一個／最後一個語音樣本所在那一塊音訊的 sentAt（Node 的時鐘；音訊沒帶 sentAt 時不帶）。
 #        這四個欄位一律都有（不看 interim），Node 端沒開暫定時不用它們）
+#       result 與 interim 另可帶 "hantRetry"："used"＝依 hant 重轉並採用重轉的文字；"kept"＝重轉了但不合格或失敗、保留原本的文字。
+#        沒重轉就沒有這個鍵。重轉只換 text：language、languageProbability、hint、detected*、redetected 都不動；whisperMs 含重轉時間。
 #       transcribing／result／error 另帶 "span":{"startSeq","startMs","endSeq","endMs"}：這一段音訊（含前後留白）在輸入塊裡的位置——
 #        第一個樣本在第 startSeq 塊的第 startMs 毫秒，結尾（不含）在最後一個樣本所在的第 endSeq 塊的第 endMs 毫秒（樣本數精確，
 #        毫秒無條件捨去）。一律都有（不看 vod）；Node 端只在一般影片的會話轉給腳本。
@@ -126,6 +132,13 @@ OVERRIDE_BELOW = 0.8                        # 偵測語言不在 languages 內�
 REDETECT_MAX_FIRST_MS = 3000                # 第一次轉已經這麼慢就不重轉（避開 Node 端 15 秒單段時限）
 MIN_TAG_PROB = 0.15                         # 重轉的正面證據 1：清單語言在第一次偵測的 all_language_probs 至少這麼高
 LOGPROB_DELTA = 0.15                        # 重轉的正面證據 2：重轉的 avg_logprob（依 token 加權）不比第一次差超過這麼多
+# 目標繁中的重轉（見檔頭 hant；plans/yakuru-live-hant-retry.md）
+HANT_PROMPT = '以下是繁體中文的句子。'
+HANT_LEAKS = ('繁體中文', '以下是')         # 提示詞片段：出現在重轉文字、卻不在原本文字裡 → 提示詞外洩，不採用
+HANT_MAX_PRIOR_MS = 3000                    # 到要重轉時已花這麼久就不重轉（同 REDETECT_MAX_FIRST_MS：Node 端單段時限 15 秒）
+# 只在簡體出現的常用字（兩岸共用的 后、里、台、干、系、只、准、志 不收）。和 google-html.js 的 SIMPLIFIED_ONLY 同一份：
+# 改這裡要同步改那裡（test/live-worker.test.js 會比對兩份）
+SIMPLIFIED_ONLY = frozenset('这们个过还进动从实现经种应开关头机带尽离让说国会对发为车来时刹么与样产业东两门问间题见观视觉认识议论语话谁读写书买卖钱银铁错长张场处学习体师举众优伤传价儿党军农冲决况几击刚创别则剧办务劳势区医华单卫历压厂厅厉县参双变叶号叹吗员听启响围园图团坏块坚备复够夺奋妈妇娱孙宁宝审宫宽导将尔尘层岁岛币帮广庆库庙废异弃弹归当录彻忆总恋恶惊惯态怀战户报担拥择挥换据损摄摆数断无旧显晋晓暂术杀权杂极构枪柜标栏树桥档梦检楼欢气汉汤沟没泽洁浅测济浓涂润涨渐温湾满滚滞灭灯灵灾炉点炼烟热爱爷牵犹独狮猎献环电画畅疗盖监盘瞒矿码础确礼祸积称稳穷笔筑签简类粮紧红约级纪纯纲纳线练组织终结给络绝统继绩续维综缓编缘网罗罚职联聪肠肤胜胶脑脏腾舰艺节芦苏苹荐药获萝营蓝虑虽补规览触计订讨训讯记讲许设访证评诉词译试诗诚询该详误请诸调课谈谋谢谨贝负贡财责贤败货质贩贪购贯贵费贴贸资赏赔赖赚赛赞赶趋跃践轨轮软轻载辆辈辉输辩边达迁运远违连迟适选递逻遗邮郑释针钟钢铜铺链销锁锅键闪闭闲闻阅队阳阴阶际陆陈险隐难雾须顶项顺顾顿预领频颜额风飞饭饮饰饱馆马驱驶驾验骑骗鱼鲜鸟鸡鸣麦黄齐齿龙')
 DUMP_ENV = 'IMT_ASR_DUMP_DIR'               # 開發用：設了才把切好的段落存檔（見檔頭「隱私」）
 DUMP_MAX_FILES = 300
 CUDA_ERROR_RE = re.compile(r'cuda|cublas|cudnn|nvrtc|cufft|curand|gpu|out of memory', re.IGNORECASE)
@@ -232,6 +245,8 @@ class Dumper:
                    'audioMs': len(pcm) // 2 * 1000 // SAMPLE_RATE, 'whisperMs': result.get('whisperMs')}
             if result.get('engine'):   # 只有 Haas 產生的段才有（Whisper 的那一行不變）
                 row['engine'] = result.get('engine')
+            if result.get('hantRetry'):   # 只有依 hant 重轉過的段才有
+                row['hantRetry'] = result.get('hantRetry')
             with open(os.path.join(self.folder, 'segments.jsonl'), 'a', encoding='utf-8') as f:
                 f.write(json.dumps(row, ensure_ascii=False) + '\n')
             self.count += 1
@@ -447,10 +462,12 @@ class Engine:
         self.device = device
         self.compute = compute
 
-    def run(self, audio, language=None):
+    def run(self, audio, language=None, prompt=None):
+        # prompt（目標繁中的重轉才帶）→ initial_prompt；沒帶時傳給模型的參數和以前一模一樣（不多一個 initial_prompt=None）
+        extra = {'initial_prompt': prompt} if prompt is not None else {}
         segments, info = self.model.transcribe(
             audio, language=language, beam_size=1, vad_filter=False,
-            condition_on_previous_text=False, no_speech_threshold=0.6,
+            condition_on_previous_text=False, no_speech_threshold=0.6, **extra,
         )
         # segments 是產生器：真正的推論（與 CUDA 錯誤）發生在這裡逐段取出時
         segs = list(segments)
@@ -548,11 +565,47 @@ def _prob(v):
     return round(float(v), 3) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def transcribe_segment(engine, audio, language, languages, clock=time.time):
+def count_simplified(text):
+    """文字裡有幾個簡體專用字（SIMPLIFIED_ONLY）。"""
+    return sum(1 for ch in text or '' if ch in SIMPLIFIED_ONLY)
+
+
+def _word_chars(text):
+    """字數（只數文字與英數：str.isalnum()；標點、空白不算）。"""
+    return sum(1 for ch in text or '' if ch.isalnum())
+
+
+def hant_retry(engine, audio, text, lang, t1, clock):
+    """目標繁中：這段（或這次暫定）的結果語言是 zh、文字含簡體專用字 → 以 zh＋HANT_PROMPT 重轉一次。
+    回 (採用的文字, 'used'|'kept')；不重轉回 None。不重轉的情況依序（前面都不花時間，最後才讀時鐘，沒觸發時不呼叫 clock）：
+    Haas、語言不是 zh、文字是空的、沒有簡體專用字、裝置不是 cuda（第一次轉寫回來之後才看：Engine.transcribe 途中可能已降級到 CPU）、
+    從 t1 到現在已花 ≥ HANT_MAX_PRIOR_MS。重轉用 engine.run（出錯不觸發降級；例外＝kept）。採用條件（全部成立才換）：
+    重轉文字不是空的、簡體專用字比原本少、沒有原本沒有的提示詞片段（HANT_LEAKS）、字數（_word_chars）在 max(1, 原本 // 2)
+    到 原本 × 2 ＋ 2 之間（只剩標點、只剩一兩個字、重複迴圈都不採用）。"""
+    if getattr(engine, 'name', None) == 'haas' or lang != 'zh' or not text:
+        return None
+    n_simp = count_simplified(text)
+    if not n_simp or getattr(engine, 'device', None) != 'cuda':
+        return None
+    if (clock() - t1) * 1000 >= HANT_MAX_PRIOR_MS:
+        return None
+    try:
+        text2 = (engine.run(audio, 'zh', prompt=HANT_PROMPT)[0] or '').strip()
+    except Exception as e:
+        warn('繁體重轉失敗：' + type(e).__name__)
+        return (text, 'kept')
+    n0, n1 = _word_chars(text), _word_chars(text2)
+    ok = (bool(text2) and count_simplified(text2) < n_simp
+          and not any(k in text2 and k not in text for k in HANT_LEAKS)
+          and max(1, n0 // 2) <= n1 <= n0 * 2 + 2)
+    return (text2, 'used') if ok else (text, 'kept')
+
+
+def transcribe_segment(engine, audio, language, languages, clock=time.time, hant=False):
     """轉一段，回 result 訊息的文字與語言欄位（含 whisperMs）。有 languages、沒帶 language 時套用重轉規則：
     只在 cuda 且第一次 < REDETECT_MAX_FIRST_MS；第一次是空字串不重轉（免得強制語言從雜訊生出句子）；
     重轉丟例外、回空字串、或 avg_logprob 比第一次差超過 LOGPROB_DELTA → 用第一次的結果（這段不消失）。
-    第一次的例外照樣往外丟（＝這段轉失敗）。"""
+    第一次的例外照樣往外丟（＝這段轉失敗）。hant（目標繁中）：以上都做完、以最終的文字與語言套 hant_retry（只換 text，加 hantRetry）。"""
     t1 = clock()
     text, lang, prob, probs, lp = engine.transcribe(audio, language)
     first_ms = (clock() - t1) * 1000
@@ -568,19 +621,30 @@ def transcribe_segment(engine, audio, language, languages, clock=time.time):
                 text2, lp2 = '', None
             if text2 and lp is not None and lp2 is not None and lp2 >= lp - LOGPROB_DELTA:
                 out.update(text=text2, language=alt, languageProbability=_prob(prob2), hint=alt, redetected=True)
+    if hant:
+        h = hant_retry(engine, audio, out['text'], out['language'], t1, clock)
+        if h:
+            out['text'], out['hantRetry'] = h
     out['whisperMs'] = int((clock() - t1) * 1000)
     if getattr(engine, 'name', None) == 'haas':   # 只有 Haas 產生的結果帶這個欄位；Whisper 的結果和以前一模一樣
         out['engine'] = 'haas'
     return out
 
 
-def transcribe_interim(engine, audio, language, clock=time.time):
+def transcribe_interim(engine, audio, language, clock=time.time, hant=False):
     """暫定辨識一次：不重轉（不走 languages 的重轉，免得耗時加倍）。Whisper 走 engine.transcribe（CUDA 出錯照樣降級，
-    降級後主迴圈就不再做暫定）；Haas 走 transcribe_interim（較短逾時、失敗不算連續失敗）。例外往外丟。"""
+    降級後主迴圈就不再做暫定）；Haas 走 transcribe_interim（較短逾時、失敗不算連續失敗）。例外往外丟。
+    hant（目標繁中）：Whisper 的結果套 hant_retry（同定稿：轉寫回來時已降級到 CPU、或已花 ≥ HANT_MAX_PRIOR_MS 就不重轉）；
+    whisperMs 含重轉時間。"""
     t1 = clock()
     haas = getattr(engine, 'name', None) == 'haas'
     text, lang, _, _, _ = engine.transcribe_interim(audio) if haas else engine.transcribe(audio, language)
+    h = hant_retry(engine, audio, text, lang, t1, clock) if hant and not haas else None
+    if h:
+        text = h[0]
     out = {'text': text, 'language': lang, 'whisperMs': int((clock() - t1) * 1000)}
+    if h:
+        out['hantRetry'] = h[1]
     if haas:
         out['engine'] = 'haas'
     return out
@@ -1058,6 +1122,7 @@ def run_loop(inbox, engine, seg, stale, dumper=None, clock=time.time):
     cur_langs = []    # 這個會話最近一塊音訊帶的 languages（[]＝不限定）
     cur_interim = False   # 這個會話最近一塊音訊有沒有帶 interim:true（要不要做暫定）
     cur_vod = False   # 這個會話最近一塊音訊有沒有帶 vod:true（一般影片：不丟舊、回報 settled）
+    cur_hant = False  # 這個會話最近一塊音訊有沒有帶 hant:true（目標繁中：zh 而含簡體字的段重轉一次）
     cur_rx = None     # 正在處理的那塊音訊讀進來的時間（它切出的定稿算 waitedMs；等待中短段逾時送出的段是 None）
     pacer = InterimPacer(getattr(engine, 'name', 'whisper'))
     attempts = 0
@@ -1073,7 +1138,7 @@ def run_loop(inbox, engine, seg, stale, dumper=None, clock=time.time):
             at = {'span': span} if span else {}
             emit({'type': 'transcribing', 'session': session, 'seq': piece_seq, **at})
             try:
-                r = transcribe_segment(engine, piece, language, languages)
+                r = transcribe_segment(engine, piece, language, languages, hant=cur_hant)
             except Exception as e:
                 warn('轉文字失敗：' + type(e).__name__)
                 emit({'type': 'error', 'session': session, 'seq': piece_seq, 'code': 'WHISPER_TRANSCRIBE_ERROR', 'uttId': utt, **at})
@@ -1108,7 +1173,7 @@ def run_loop(inbox, engine, seg, stale, dumper=None, clock=time.time):
         ok = False
         emit({'type': 'transcribing', 'session': session, 'seq': seq, 'interim': True, 'attempt': n})
         try:
-            r = transcribe_interim(engine, peek['audio'], cur_lang, clock)
+            r = transcribe_interim(engine, peek['audio'], cur_lang, clock, hant=cur_hant)
             if r['text'] and not stale(session):
                 msg = {'type': 'interim', 'session': session, 'seq': seq, 'attempt': n, 'uttId': peek['utt'],
                        'text': r['text'], 'language': r['language'], 'audioMs': int(peek['samples'] * 1000 / SAMPLE_RATE),
@@ -1118,6 +1183,8 @@ def run_loop(inbox, engine, seg, stale, dumper=None, clock=time.time):
                         msg[k] = peek[k]
                 if r.get('engine'):
                     msg['engine'] = r['engine']
+                if r.get('hantRetry'):
+                    msg['hantRetry'] = r['hantRetry']
                 emit(msg)
                 ok = True
         except Exception as e:
@@ -1187,6 +1254,7 @@ def run_loop(inbox, engine, seg, stale, dumper=None, clock=time.time):
         cur_langs = parse_languages(msg.get('languages'))
         cur_interim = msg.get('interim') is True
         cur_vod = msg.get('vod') is True
+        cur_hant = msg.get('hant') is True
         cur_rx = msg.get('_rx')
         sent_at = msg.get('sentAt')
         new_seg = msg.get('seg')

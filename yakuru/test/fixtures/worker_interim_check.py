@@ -232,9 +232,9 @@ class FakeEngine:
 _orig_interim = ww.transcribe_interim
 
 
-def tagged_interim(engine, audio, language, clock=None):
+def tagged_interim(engine, audio, language, clock=None, **kw):
     engine.kind = 'interim'
-    return _orig_interim(engine, audio, language, clock) if clock is not None else _orig_interim(engine, audio, language)
+    return _orig_interim(engine, audio, language, clock, **kw) if clock is not None else _orig_interim(engine, audio, language, **kw)
 
 
 ww.transcribe_interim = tagged_interim
@@ -319,6 +319,44 @@ fl = {'s': -1}
 e, _ = run(audio_msgs([('s', 2.0), ('q', 1.0)]), {'name': 'haas', 'device': 'haas', 'interim_ms': 30,
                                                      'on_interim': lambda: fl.__setitem__('s', 1)}, floor=fl)
 loop['stale'] = summary(e)
+
+
+# 目標繁中（plans/yakuru-live-hant-retry.md）：引擎回 zh 簡體；音訊帶 hant:true → 定稿與暫定都用 zh＋提示重轉一次、帶 hantRetry；
+# 同樣的音訊不帶 hant → 沒有任何帶提示的呼叫、訊息沒有 hantRetry
+class HantEngine(FakeEngine):
+    def __init__(self, clock, **kw):
+        super().__init__(clock, **kw)
+        self.prompted = []
+
+    def _go(self, audio):
+        r = super()._go(audio)
+        return ('T%d这里' % len(audio), 'zh', 0.9, None, -0.3)
+
+    def run(self, audio, language=None, prompt=None):
+        self.prompted.append([language, prompt])
+        self.clock.t += 0.05
+        return ('T%d這裡' % len(audio), 'zh', 1.0, None, -0.3)
+
+
+def run_hant(msgs):
+    clock = Clock()
+    emitted = []
+    ww.emit = lambda o: emitted.append(dict(o, _t=round(clock.t - T0, 3)))
+    eng = HantEngine(clock, interim_ms=100, final_ms=100)
+    seg = new_seg()
+    try:
+        ww.run_loop(SimInbox(clock, msgs), eng, seg, lambda s: s <= -1, None, clock)
+    except SystemExit:
+        pass
+    pick = lambda t: [{k: m.get(k) for k in ('text', 'language', 'hantRetry')} | {'keys': sorted(k for k in m if k != '_t')}
+                      for m in emitted if m['type'] == t]
+    return {'results': pick('result'), 'interims': pick('interim'), 'prompted': eng.prompted, 'calls': eng.calls}
+
+
+hant = {
+    'on': run_hant(audio_msgs([('s', 2.5), ('q', 1.0)], extra=lambda k: {'hant': True})),
+    'off': run_hant(audio_msgs([('s', 2.5), ('q', 1.0)])),
+}
 # 語段編號：同一會話裡 LAG_DROP 清空、VAD 例外清空、換會話之後，編號都繼續遞增（不重用）；同一句的暫定與定稿同號
 msgs = audio_msgs([('s', 1.5), ('q', 1.0)])                                        # 第 1 句（0–2.5 秒）
 lag_start = T0 + 2.5
@@ -400,4 +438,4 @@ for _ in range(3):
 haas['finalFails'] = outs
 haas['finalFatal'] = [m.get('code') for m in emitted if m.get('type') == 'fatal']
 
-sys.stdout.write(json.dumps({'segment': segment, 'pacer': pacer, 'loop': loop, 'haas': haas, 'warns': len(warns)}, ensure_ascii=False) + '\n')
+sys.stdout.write(json.dumps({'segment': segment, 'pacer': pacer, 'loop': loop, 'haas': haas, 'hant': hant, 'warns': len(warns)}, ensure_ascii=False) + '\n')

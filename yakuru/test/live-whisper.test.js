@@ -927,3 +927,51 @@ test('一般影片：轉文字時崩潰 → 在途那段的 item-error 帶 trans
   assert.equal(s.itemErrors[0].code, 'WHISPER_CRASHED');
   assert.deepEqual(s.itemErrors[0].span, { startSeq: 7, startMs: 0, endSeq: 7, endMs: 500 });
 });
+
+// ---- 目標繁中（plans/yakuru-live-hant-retry.md）----
+test('繁中重轉：sendAudio 帶 { hant: true } 才多 hant:true（排在 interim／vod／seg 之後）；不帶、false、不是 true → 沒有這個鍵（寫出的那一行逐字相同）', async (t) => {
+  const s = setup(t);
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  const pcm = SPEECH('A');
+  s.m.sendAudio(1, 0, pcm);
+  s.m.sendAudio(1, 1, pcm, undefined, undefined, { hant: false });
+  s.m.sendAudio(1, 2, pcm, undefined, undefined, { hant: 'yes' });
+  s.m.sendAudio(1, 3, pcm, undefined, undefined, { hant: true });
+  s.m.sendAudio(1, 4, pcm, 'zh', ['zh'], { interim: true, vod: true, seg: 2, hant: true });
+  await until(() => audioLines(s).length === 5, '五塊');
+  const lines = s.raw().filter((l) => JSON.parse(l).type === 'audio');
+  for (const i of [0, 1, 2]) {
+    const a = JSON.parse(lines[i]);
+    assert.equal(lines[i], JSON.stringify({ type: 'audio', session: 1, seq: i, sentAt: a.sentAt, pcmBase64: pcm.toString('base64') }), `第 ${i} 塊逐字相同`);
+  }
+  assert.deepEqual(audioLines(s).map((o) => Object.keys(o).filter((k) => !['type', 'session', 'seq', 'sentAt', 'pcmBase64'].includes(k))),
+    [[], [], [], ['hant'], ['language', 'languages', 'interim', 'vod', 'seg', 'hant']]);
+  assert.equal(audioLines(s)[3].hant, true);
+});
+
+test('繁中重轉：worker 的 result／interim 帶 hantRetry（used／kept）→ 事件照轉；其他值不轉；沒帶時事件的鍵和以前一樣', async (t) => {
+  const s = setup(t);
+  const interims = [];
+  s.m.events.on('interim', (r) => interims.push(r));
+  s.m.ensureStarted();
+  await until(() => s.m.getStatus().state === 'ready', 'ready');
+  const send = (session, label, opts) => {
+    s.m.sendAudio(session, 0, SPEECH(label), undefined, undefined, opts);
+    s.m.sendAudio(session, 1, SPEECH(label), undefined, undefined, opts);
+    s.m.sendAudio(session, 2, SILENCE(), undefined, undefined, opts);
+  };
+  send(1, 'HANS', { interim: true, hant: true });
+  await until(() => s.results.length === 1, 'r1');
+  send(2, 'HANSKEEP', { hant: true });
+  await until(() => s.results.length === 2, 'r2');
+  send(3, 'HANSBAD', { hant: true });
+  await until(() => s.results.length === 3, 'r3');
+  send(4, 'HANS', undefined);
+  await until(() => s.results.length === 4, 'r4');
+  assert.deepEqual(s.results.map((r) => r.hantRetry ?? null), ['used', 'kept', null, null]);
+  assert.ok(!('hantRetry' in s.results[2]) && !('hantRetry' in s.results[3]), '不合法的值、沒帶 → 沒有這個鍵');
+  assert.deepEqual(Object.keys(s.results[3]).sort(), ['audioMs', 'detectedLanguage', 'detectedProbability', 'hint', 'language', 'languageProbability', 'redetected', 'seq', 'session', 'text', 'whisperMs']);
+  assert.ok(interims.length >= 1);
+  assert.ok(interims.every((r) => r.hantRetry === 'used'), JSON.stringify(interims));
+});

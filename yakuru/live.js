@@ -22,6 +22,9 @@
 //   固定期間每 5 段抽 1 段不帶提示獨立偵測，決定維持、改語言或解除。
 // - 頻道語言（0.11.2）：/chunk 可帶 languages（腳本由頻道標籤推得，白名單 zh｜yue｜ja｜en｜ko、最多 3 個），原樣放進 worker 的
 //   audio 訊息；worker 偵測到清單外的語言且低信心時改用清單內的語言重轉。event=sentence 記 lang／detectLang／detectProb／redetected。
+// - 目標繁中（plans/yakuru-live-hant-retry.md）：會話目標是 zh-TW 時（直播與一般影片都是）送音訊多帶 { hant: true }，worker 對
+//   「語言 zh 而且含簡體專用字」的段以 zh＋提示詞重轉一次（定稿與暫定）。重轉過的段 event=sentence、event=interim 多
+//   hantRetry=used|kept（不含文字）；/poll 回應不變。其他目標語言送給 worker 的那一行和以前逐字相同。
 // - 短的外語段（dropOffLang，預設開）：只有音樂／雜音的短段常被 Whisper 認成別的語言（You、Bye.、É isso）。會話的「主要語言」＝
 //   最近 6 段夠長（≥ 2 秒）且有文字的段落裡同一語言佔 4 段以上；有主要語言時，短於 2 秒、語言不是主要語言、不是帶提示轉的、
 //   也不在頻道語言清單裡的段落直接丟掉（不翻、不出字幕），只記 event=drop-offlang（不含文字）。夠長的外語段照常處理（可能真的換語言）。
@@ -543,6 +546,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       detectLang: r.detectedLanguage || null, detectProb: Number.isFinite(r.detectedProbability) ? r.detectedProbability : null, redetected: r.redetected === true,
       ...(asr === 'haas' ? { asr } : {}),
       ...(Number.isFinite(r.waitedMs) ? { waitedMs: r.waitedMs } : {}),
+      ...(r.hantRetry ? { hantRetry: r.hantRetry } : {}),
       ...(meta ? { meta } : {}),
       ...spanItem(s, r.span),
     });
@@ -578,7 +582,7 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
       ...(Number.isInteger(r.startSeq) ? { startSeq: r.startSeq } : {}),
     };
     s.interims += 1;
-    info(`event=interim engine=${s.engine} audioMs=${it.audioMs} whisperMs=${it.whisperMs} srcChars=${text.length}${r.engine === 'haas' ? ' asr=haas' : ''}`);
+    info(`event=interim engine=${s.engine} audioMs=${it.audioMs} whisperMs=${it.whisperMs} srcChars=${text.length}${r.engine === 'haas' ? ' asr=haas' : ''}${r.hantRetry ? ` hantRetry=${r.hantRetry}` : ''}`);
     setInterim(s, it);
     // 快速模式：沒有定稿在排隊或翻譯時才送暫定翻譯（定稿優先）；Claude 引擎只出原文
     if (s.engine === 'plamo' && !s.pumping && s.claudeQueue.length === 0 && typeof plamo.translateInterim === 'function') translateInterim(s, it);
@@ -760,7 +764,8 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
   // event=sentence 的語言欄位（調 worker 的 OVERRIDE_BELOW 用；不含文字）：最終語言、第一次自動偵測的語言與分數、是否重轉
   // Haas 產生的句子多一個 asr=haas（Whisper 的那一行不變）
   // waitedMs（新版 worker 才有）：這段在 worker 佇列裡等暫定推論結束的毫秒數（暫定字幕修訂 2 第 3 條）
-  const langFields = (job) => `lang=${job.lang || '-'} detectLang=${job.detectLang || '-'} detectProb=${job.detectProb === null ? '-' : job.detectProb} redetected=${job.redetected}${job.asr === 'haas' ? ' asr=haas' : ''}${Number.isFinite(job.waitedMs) ? ` waitedMs=${job.waitedMs}` : ''}`;
+  // hantRetry（目標繁中、worker 重轉過才有）：used｜kept
+  const langFields = (job) => `lang=${job.lang || '-'} detectLang=${job.detectLang || '-'} detectProb=${job.detectProb === null ? '-' : job.detectProb} redetected=${job.redetected}${job.asr === 'haas' ? ' asr=haas' : ''}${Number.isFinite(job.waitedMs) ? ` waitedMs=${job.waitedMs}` : ''}${job.hantRetry ? ` hantRetry=${job.hantRetry}` : ''}`;
 
   async function pump(s) {
     if (s.pumping) return;
@@ -1004,9 +1009,11 @@ function createLiveService({ store, log = defaultLog, ensureIsolation, whisper, 
     if (ps.state !== 'ready') return { accepted: false, dropped: false, ...ps };
     s.languages = languages;
     const hint = L.languageLock && s.lang.locked && !s.lang.probing ? s.lang.locked : undefined;
-    // 暫定字幕啟用的會話才多一個 { interim: true }（沒啟用時呼叫和以前一模一樣）；一般影片另帶 vod:true 與腳本的段號（直播不帶）
-    const opts = s.mode === 'vod' ? { vod: true, ...(seg !== undefined ? { seg } : {}), ...(s.interimEnabled ? { interim: true } : {}) }
-      : s.interimEnabled ? { interim: true } : null;
+    // 暫定字幕啟用的會話才多一個 { interim: true }（沒啟用時呼叫和以前一模一樣）；一般影片另帶 vod:true 與腳本的段號（直播不帶）；
+    // 目標 zh-TW 另帶 hant:true（見檔頭「目標繁中」）。都沒有時照舊只傳 5 個參數
+    const hant = s.targetLang === 'zh-TW' ? { hant: true } : {};
+    const opts = s.mode === 'vod' ? { vod: true, ...(seg !== undefined ? { seg } : {}), ...(s.interimEnabled ? { interim: true } : {}), ...hant }
+      : s.interimEnabled || hant.hant ? { ...(s.interimEnabled ? { interim: true } : {}), ...hant } : null;
     const r = whisper.sendAudio(s.num, seq, pcm, hint, languages.length ? languages : undefined, ...(opts ? [opts] : []));
     if (r.dropped) {
       s.droppedMs += Math.round((pcm.length / 2) * 1000 / SAMPLE_RATE);

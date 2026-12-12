@@ -111,7 +111,7 @@ const PLAIN_ITEM_KEYS = ['audioMs', 'dst', 'error', 'id', 'lang', 'skipped', 'sr
 test('直播會話逐字相同：/start 不帶 mode 或帶 live → 回應的鍵和以前一樣（沒有 mode）；/chunk 帶 seg 也照以前呼叫 sendAudio（5 個參數）；/poll 帶 flushSeg 不切、不回 flushed；worker 的 span／settled 不進回應', async (t) => {
   for (const body of [{}, { mode: 'live' }]) {
     const s = setup(t);
-    const r = await s.started(body);
+    const r = await s.started({ ...body, targetLang: 'en' });   // 目標 zh-TW 會多 { hant: true }（另有測試）；這裡鎖「和以前逐字相同」
     assert.deepEqual(Object.keys(r).sort(), START_KEYS, JSON.stringify(body));
     s.chunk(r.sessionId, 0, { seg: 3 });
     assert.equal(s.whisper.sent[0].length, 5, 'sendAudio(session, seq, pcm, hint, languages)');
@@ -145,7 +145,7 @@ test('一般影片會話：/start 帶 mode:vod → 回應多 mode:vod、log 標 
   assert.ok(s.logs.some((l) => /event=session-start engine=claude .*mode=vod/.test(l)));
   s.chunk(r.sessionId, 0, { seg: 4 });
   s.chunk(r.sessionId, 1);
-  assert.deepEqual(s.whisper.sent.map((a) => a[5]), [{ vod: true, seg: 4 }, { vod: true }]);
+  assert.deepEqual(s.whisper.sent.map((a) => a[5]), [{ vod: true, seg: 4, hant: true }, { vod: true, hant: true }], '預設目標 zh-TW 另帶 hant');
 });
 
 test('一般影片會話（R1）：/poll 帶 flushSeg → 呼叫 whisper.flush(會話, 段號) 一次、回 flushed；沒寫出（worker 不在）→ 不回 flushed（腳本下次再帶）；不帶 → 不呼叫', async (t) => {
@@ -273,4 +273,14 @@ test('一般影片會話＋暫定：暫定帶 startSeq（vod 才有）；flush �
   const r = await live.started({ interim: true });
   live.whisper.interim(1, '今日は', 7, { startSeq: 3 });
   assert.ok(!('startSeq' in (await live.poll(r.sessionId)).interim));
+});
+
+test('繁中重轉：一般影片會話目標 zh-TW → { vod: true, seg, hant: true }；目標 en → 沒有 hant（plans/yakuru-live-hant-retry.md）', async (t) => {
+  const s = setup(t);
+  const a = await s.started({ mode: 'vod', targetLang: 'zh-TW' });
+  s.chunk(a.sessionId, 0, { seg: 1 });
+  assert.deepEqual(s.whisper.sent[0][5], { vod: true, seg: 1, hant: true });
+  const b = await s.started({ mode: 'vod', targetLang: 'en' });
+  s.chunk(b.sessionId, 0, { seg: 1 });
+  assert.deepEqual(s.whisper.sent[1][5], { vod: true, seg: 1 });
 });

@@ -34,6 +34,8 @@
 //   span（語段第一塊語音的開頭到最後一塊語音的結尾）、interim 帶 startSeq；vod 會話每塊處理完送 settled（講話中＝語段第一塊的開頭、
 //   沒在講＝最後一塊的結尾）。音訊帶 seg 且和上一塊不同 → 先把進行中的語音切成一段；{"type":"flush","session","seg"} 只在
 //   目前是同一段時切。log 的 audio 紀錄多 vod／seg（有帶時），flush 記 { kind:'flush', session, seg }。
+// 目標繁中（plans/yakuru-live-hant-retry.md）：最近一塊音訊帶 hant:true、而且文字含 HANS 時，result／interim 多 hantRetry：
+//   含 HANSKEEP → 'kept'；含 HANSBAD → 'yes'（不合法的值，測 manager 不轉）；其他 → 'used'。log 的 audio 紀錄多 hant:true（有帶時）
 //   FAKE_WHISPER_SPAN        1＝一律帶 span；bad＝帶不合法的 span（startSeq:-1）
 //   FAKE_WHISPER_RAW_LOG     每一行 stdin 原樣附加到這個檔（測「寫出的 JSON 逐字相同」）
 // 所有「掛著」的情況最多活 60 秒。
@@ -103,6 +105,9 @@ async function main() {
   let sawInterim = false; // 這個會話送過 interim:true
   let sawVod = false;     // 這個會話送過 vod:true
   let curSeg = null;      // 目前緩衝屬於第幾段（音訊帶 seg 才有）
+  let hant = false;       // 最近一塊音訊有沒有帶 hant:true
+  const hantField = (text) => (hant && text.includes('HANS')
+    ? { hantRetry: text.includes('HANSKEEP') ? 'kept' : text.includes('HANSBAD') ? 'yes' : 'used' } : {});
   let firstPos = null;    // 進行中語段第一塊語音的 seq
   let lastPos = null;     // 進行中語段最後一塊語音 [seq, ms]
   let endPos = null;      // 最後一塊音訊的結尾 [seq, ms]
@@ -170,7 +175,7 @@ async function main() {
     if (interimMode === 'fail') { out({ type: 'interim-done', session, attempt: n, ok: false }); return; }
     out({ type: 'interim', session, seq, attempt: n, uttId: utt, text: parts.join('') || `QZSRC-${speechMs}`, language: haas ? 'ja' : 'ja',
       audioMs: speechMs, whisperMs: 3, device: curDevice, ...(firstSent === null ? {} : { firstSentAt: firstSent }), ...(lastSent === null ? {} : { lastSentAt: lastSent }),
-      ...(firstPos === null ? {} : { startSeq: firstPos }), ...(haas ? { engine: 'haas' } : {}) });
+      ...(firstPos === null ? {} : { startSeq: firstPos }), ...(haas ? { engine: 'haas' } : {}), ...hantField(parts.join('')) });
     out({ type: 'interim-done', session, attempt: n, ok: true });
   }
 
@@ -202,7 +207,7 @@ async function main() {
     // 0.11.2 重轉（簡化版）：沒指定語言、有 languages、偵測語言不在清單內且低信心 → 改用清單第一個
     const re = !forcedLang && langs.length && !langs.includes(language) && languageProbability < 0.8 ? langs[0] : null;
     out({ type: 'result', session, seq, text, language: re || language, languageProbability: re ? 1 : languageProbability, hint: re || forcedLang,
-      detectedLanguage: language, detectedProbability: languageProbability, redetected: !!re, audioMs, whisperMs: 5, device: curDevice });
+      detectedLanguage: language, detectedProbability: languageProbability, redetected: !!re, audioMs, whisperMs: 5, device: curDevice, ...hantField(text) });
   }
 
   for (;;) {
@@ -231,8 +236,9 @@ async function main() {
     const raw = Buffer.from(msg.pcmBase64 || '', 'base64');
     forcedLang = typeof msg.language === 'string' ? msg.language : null;
     langs = Array.isArray(msg.languages) ? msg.languages : [];
+    hant = msg.hant === true;
     log({ kind: 'audio', session, seq, bytes: raw.length, ...(forcedLang ? { language: forcedLang } : {}), ...(langs.length ? { languages: langs } : {}), ...(msg.interim === true ? { interim: true } : {}),
-      ...(msg.vod === true ? { vod: true } : {}), ...(Number.isInteger(msg.seg) ? { seg: msg.seg } : {}) });
+      ...(msg.vod === true ? { vod: true } : {}), ...(Number.isInteger(msg.seg) ? { seg: msg.seg } : {}), ...(msg.hant === true ? { hant: true } : {}) });
     if (segSession !== session) { segSession = session; parts = []; speechMs = 0; utt += 1; firstSent = null; lastSent = null; sawInterim = false; sawVod = false; firstPos = null; lastPos = null; curSeg = null; endPos = null; }
     if (msg.interim === true) sawInterim = true;
     if (msg.vod === true) sawVod = true;
