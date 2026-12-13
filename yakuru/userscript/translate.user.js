@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.66
+// @version      0.15.67
 // @name:zh-TW   Yakuru - 網頁、字幕、圖片翻譯
 // @name:zh-CN   Yakuru - 网页、字幕、图片翻译
 // @name:ja      Yakuru - ウェブ・字幕・画像翻訳
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.66';
+const VERSION = '0.15.67';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -3533,6 +3533,109 @@ function webCiteMark(tag, texts) {
   return WEB_CITE_MARK_RE.test(texts.map((s) => String(s)).join('').replace(/\s+/g, ''));
 }
 
+// ---- 句段（plans/yakuru-web-sentence-split.md）：僅譯文模式下文字節點超過 WEB_MARK_MAX 的段落，照句尾切成幾段各自送 ----
+// 縮寫表：伺服器 plamo-translate.js 的 G_ABBR 的複本（測試比對兩份相同）
+const WEB_SENT_ABBR = new Set(['dr', 'mr', 'mrs', 'ms', 'prof', 'st', 'no', 'vs', 'etc', 'inc', 'ltd', 'co', 'jr', 'sr', 'fig', 'al', 'cf',
+  'approx', 'mt', 'gen', 'col', 'lt', 'sgt', 'capt', 'rev', 'vol', 'pp', 'ed', 'eds', 'est', 'ca',
+  'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec', 'gov', 'sen', 'rep', 'pres', 'maj', 'cmdr',
+  'adm', 'ft', 'corp', 'bros', 'ch', 'sec', 'figs', 'op', 'fl', 'lit', 'nos', 'eq', 'nr', 'str', 'ibid', 'viz', 'resp', 'incl',
+  'trans', 'esp', 'calif', 'messrs', 'assn',
+  'sog', 'vgl', 'inkl', 'zzgl', 'evtl', 'ggf', 'bzgl', 'engl', 'lat', 'geb', 'gest',
+  'им', 'ул', 'пл', 'проф', 'акад', 'св', 'см', 'др', 'тыс']);
+const WEB_SENT_END_RE = /([.!?。！？]+)(["'”’)\]」』）]*)$/;
+
+// 縮寫（同伺服器 googleAbbr）：一個字母；在表裡；或大寫開頭而且不超過 4 個字母（Gov.、Capt.；代價是 IBM. 這種少切）
+function webSentAbbr(word) {
+  const len = Array.from(word).length;
+  if (len === 0) return false;
+  return len === 1 || WEB_SENT_ABBR.has(word.toLowerCase()) || (/^\p{Lu}/u.test(word) && len <= 4);
+}
+
+// 節點的字 text 以句末結束、而且可以當句尾（next＝下一個不是引用編號的節點的字；gap＝中間有空白）。
+// 中日文的 。！？ 一律算；. ! ? 要有空白、下一個字不是小寫或數字開頭；句點前的詞是縮寫、帶點的短詞（i.e、U.S）、1～2 位數字不算
+function webSentEnd(text, next, gap) {
+  const t = String(text).replace(/\s+$/, '');
+  const m = WEB_SENT_END_RE.exec(t);
+  if (!m) return false;
+  if (/[。！？]/.test(m[1])) return true;
+  if (!gap || /^[\p{Ll}\p{N}]/u.test(String(next).trimStart())) return false;
+  if (m[1] !== '.') return true;
+  const w = (/[\p{L}\p{N}.]+$/u.exec(t.slice(0, m.index)) || [''])[0];
+  if (/^\p{N}{1,2}$/u.test(w)) return false;
+  if (w.indexOf('.') !== -1 && w.length <= 6) return false;
+  return !webSentAbbr(w.split('.').pop());
+}
+
+// 切句段。texts＝各文字節點壓過空白的字；tmpl 同 webMarkEncode；info[i]＝{ top（在第幾個直屬子節點）, cite（屬於引用編號）}。
+// 回 [[s, e], …]（節點範圍、左閉右開，接起來蓋滿 0..n、至少 2 段、每段 1～WEB_MARK_MAX 個節點）；切不出來回 null。
+// 切點 k（下一段從節點 k 起）只落在直屬子節點之間、而且 k 不是引用編號（引用編號跟著前一句）：每個句尾都切；
+// 超過 WEB_MARK_MAX 的一句再取範圍內最後一個逗號類（, ; : ， ； ：）切點，沒有再取空白切點，再沒有 → null。
+// 沒有字母的段（只有引用編號、數字、符號）併進前一段（第一段併進下一段），併了會超過上限就留著。
+// 每句一段、不把相鄰的句子併起來：併句會讓帶上下標的句子拖累同段的其他句子不能用新格式，真機量起來更慢、舊格式失敗更多
+// （plans/yakuru-web-sentence-split.md「使用者意見後的調整」）。stat（可省略）填 { soft, gap }：用到逗號類、空白切點的次數
+function webSentencePieces(texts, tmpl, info, stat0) {
+  const stat = isObj(stat0) ? stat0 : {};
+  stat.soft = 0;
+  stat.gap = 0;
+  const n = Array.isArray(texts) ? texts.length : 0;
+  if (n < 2 || !Array.isArray(info) || info.length !== n || !Array.isArray(tmpl)) return null;
+  const gapAfter = new Array(n).fill(false);   // 節點 i 和下一個節點之間有空白
+  let last = -1;
+  for (const tok of tmpl) {
+    if (typeof tok === 'number') last = tok;
+    else if (last >= 0 && last < n) gapAfter[last] = true;
+  }
+  const sent = new Set();
+  const soft = [];
+  const gap = [];
+  for (let i = 0; i < n - 1; i++) {
+    if (info[i].cite) continue;
+    let k = i + 1;
+    while (k < n && info[k].cite) k++;
+    if (k >= n || info[k - 1].top === info[k].top) continue;
+    let sp = false;
+    for (let j = i; j < k; j++) if (gapAfter[j]) sp = true;
+    const t = String(texts[i]);
+    if (webSentEnd(t, texts[k], sp)) sent.add(k);
+    else if ((sp && /[,;:]\s*$/.test(t)) || /[，；：]\s*$/.test(t)) soft.push(k);
+    else if (sp) gap.push(k);
+  }
+  const bounds = [0, ...[...sent].sort((a, b) => a - b), n];
+  let segs = [];
+  for (let b = 0; b < bounds.length - 1; b++) {
+    let s = bounds[b];
+    const e = bounds[b + 1];
+    while (e - s > WEB_MARK_MAX) {
+      const pick = (list) => { let c = -1; for (const x of list) if (x > s && x < e && x <= s + WEB_MARK_MAX) c = x; return c; };
+      let c = pick(soft);
+      if (c >= 0) stat.soft++;
+      else { c = pick(gap); if (c >= 0) stat.gap++; }
+      if (c < 0) return null;
+      segs.push([s, c]);
+      s = c;
+    }
+    segs.push([s, e]);
+  }
+  // 沒有字母的段：併進前一段（第一段併進下一段）；併了超過上限就留著
+  const wordy = ([s, e]) => { for (let i = s; i < e; i++) if (!info[i].cite && WEB_LETTER_RE.test(String(texts[i]))) return true; return false; };
+  const out = [];
+  for (const sg of segs) {
+    const prev = out[out.length - 1];
+    if (prev && !wordy(sg) && sg[1] - prev[0] <= WEB_MARK_MAX) { prev[1] = sg[1]; continue; }
+    out.push(sg.slice());
+  }
+  if (out.length >= 2 && !wordy(out[0]) && out[1][1] - out[0][0] <= WEB_MARK_MAX) out.splice(0, 2, [out[0][0], out[1][1]]);
+  segs = out;
+  // 整份再驗一次
+  if (segs.length < 2) return null;
+  let at = 0;
+  for (const [s, e] of segs) {
+    if (s !== at || e <= s || e - s > WEB_MARK_MAX) return null;
+    at = e;
+  }
+  return at === n ? segs : null;
+}
+
 // tmpl／segs 同 webMarkEncode；unitOf[i]＝第 i 個文字節點屬於第幾個單位（0 起算、依網頁上的先後；段落直屬的文字是 -1）。
 // 同一個單位的多個文字節點合成一段（引用編號 [17] 實際是三個文字節點）。空白照 tmpl：節點之間有空白才放一個，
 // 單位頭尾的空白放在標記外面。回 { text, units, esc }；原文的 ⟦⟧ 先換成 〚〛（esc），同段也有 〚〛 換不回來 → null
@@ -6176,6 +6279,8 @@ const pure = {
   webMarkDecode,
   webMarkJoin,
   webCiteMark,
+  WEB_SENT_ABBR,
+  webSentencePieces,
   webSigCode,
   webInlineEncode,
   webInlineSplit,
@@ -13442,6 +13547,9 @@ function startWebpage(diag, loaderHost, live) {
   // 強參照（同 owned）：還原、段落作廢時放回原順序，元素離開文件時清掉
   const ordered = new Map();
   const madeText = new WeakSet();    // 腳本新建的文字節點（承載多出來的標記外文字）：所有走訪都當它不存在
+  // 句段（plans/yakuru-web-sentence-split.md）：段落元素 → { kids（切的時候的直屬子節點，依先後）, ps（句段）}。只在僅譯文模式有；
+  // 句段全部不在表上（段落被移除等）時 mutationTick 清掉
+  const pieceGroups = new Map();
   const inlineFights = new WeakMap(); // 段落元素 → { n, t0 }：搬過的順序被網站動掉的次數（達上限 → 這一段改用現行格式，不是整段放棄）
   let inlineOff = '';                // 這一頁不用行內重排的原因（'old-server'｜'server'；空＝可以用）。每次開始翻譯重新試
   // 主文件以外的文字（plans/imt-lite-web-embedded.md）
@@ -14552,7 +14660,7 @@ function startWebpage(diag, loaderHost, live) {
   // 不行 → { ok: false, why }（why 只是分類字樣，不含內容）
   function inlineEligible(P) {
     const no = (why) => ({ ok: false, why });
-    if (!inPlace() || P.ph || P.opt || P.frag || P.prefix) return no('mode');
+    if (!inPlace() || P.ph || P.opt || (P.frag && !P.piece) || P.prefix) return no('mode');
     if (view().webpage.inlineReorder === false) return no('setting');
     if (inlineOff) return no('off');
     if (P.noInline) return no('para');
@@ -14950,11 +15058,15 @@ function startWebpage(diag, loaderHost, live) {
     restoreBox(P);   // 重套：先回到搬動前的順序
     const q = inlineEligible(P);
     const inl = r.inl;
+    // 這個範圍上還有別的段落的搬動紀錄（外殼被網站搬到這一段來；或同一段的另一個句段搬過元素）：不蓋掉它。
+    // 句段例外：譯文不用搬（不新建節點、目標順序和目前的子節點順序逐一相同）→ 只寫字，不排順序、不留也不刪紀錄
+    const held = q.ok && ordered.has(q.box);
     let why = '';
     if (!q.ok) why = q.why;
-    else if (ordered.has(q.box)) why = 'busy';   // 這個外殼上還有別的段落的搬動紀錄（外殼被網站搬到這一段來）：不蓋掉它
+    else if (held && !P.piece) why = 'busy';
     else if (!isObj(inl) || !sameList(q.els, inl.els) || !sameList(q.unitOf, inl.unitOf) || !sameList(q.tn, inl.tn)) why = 'changed';
-    const plan = why ? null : planInline(P, q, r);
+    let plan = why ? null : planInline(P, q, r);
+    if (plan && held && (plan.make.length || !sameList(plan.target, q.kids))) { why = 'busy'; plan = null; }
     if (!plan) { inlineRetreat(P, { stale: 1, why: why || 'plan' }); return false; }
     // 有節點被另一個還在表上的段落佔用 → 整段不寫（同 writeInPlace）
     for (const [node] of plan.writes) {
@@ -14979,8 +15091,7 @@ function startWebpage(diag, loaderHost, live) {
     const pending = takeMo();   // 網站自己的變動先處理掉；之後到最後一次 takeMo 之間的紀錄都是這裡同步造成的
     if (pending.length) onMutations(pending);
     try {
-      ordered.set(el, rec);
-      P.box = el;
+      if (!held) { ordered.set(el, rec); P.box = el; }
       for (const [node, val] of plan.writes) {
         const o = owned.get(node);
         const orig = o ? o.orig : srcOf(node);
@@ -14995,12 +15106,15 @@ function startWebpage(diag, loaderHost, live) {
         madeText.add(t);
         rec.made.push(t);
       }
-      moved = arrange(el, plan.target.map((x) => (x.nodeType ? x : rec.made[x.make])));
-      rec.applied = Array.from(el.childNodes);
+      if (!held) {
+        moved = arrange(el, plan.target.map((x) => (x.nodeType ? x : rec.made[x.make])));
+        rec.applied = Array.from(el.childNodes);
+      }
     } catch (e) {
       // 做到一半失敗：整個復原（拿掉已插入的新節點、既有節點放回原本的先後、寫過的字放回原文），這一段改用現行格式
+      // （只寫字的那種沒有搬動、沒有新建節點：放回寫過的字就好，紀錄是別人的不動）
       takeMo();
-      const back = restoreOrder(el);
+      const back = held ? true : restoreOrder(el);
       if (!back) {
         giveUp(P);   // 連復原都失敗：這一段不再動
         diag('web-inline', { abort: 1, err: errName(e), undo: 0 });
@@ -15010,8 +15124,8 @@ function startWebpage(diag, loaderHost, live) {
       return false;
     }
     takeMo();
-    if (!moved) ordered.delete(el);   // 順序沒變、也沒新建節點：和現行的原地換字一樣，不必記
-    diag('web-inline', { use: 1, units: q.els.length, moved, made: rec.made.length });
+    if (!held && !moved) ordered.delete(el);   // 順序沒變、也沒新建節點：和現行的原地換字一樣，不必記
+    diag('web-inline', held ? { use: 1, units: q.els.length, moved: 0, made: 0, shared: 1 } : { use: 1, units: q.els.length, moved, made: rec.made.length });
     return wrote > 0 || moved > 0;
   }
 
@@ -15135,8 +15249,101 @@ function startWebpage(diag, loaderHost, live) {
 
   // 僅譯文模式下這段翻不了：文字節點超過 WEB_MARK_MAX（帶標記的送法不收），而且逐節點要送的也超過（一批送不完）。
   // 文字節點多、但大多是引用編號的 [ ]、數字、上標這類不用送的（英文維基首段常見）→ 不算，改走新格式或逐節點（plans/yakuru-backlog-batch4.md）
+  // 切得出句段的（pieceCuts）不算：照常排隊、送出前切開
   function tooManyNodes(P) {
-    return inPlace() && P.tn.length > WEB_MARK_MAX && nodeSendIdx(P).length > WEB_MARK_MAX;
+    return inPlace() && P.tn.length > WEB_MARK_MAX && nodeSendIdx(P).length > WEB_MARK_MAX && !pieceCuts(P);
+  }
+
+  // ---- 句段（plans/yakuru-web-sentence-split.md）：僅譯文模式下文字節點超過 WEB_MARK_MAX、送出去會落到逐節點的區塊段落，
+  // 在排隊那一刻照句尾切成幾段（片段段落，P.piece），各自走現行送法（新格式 → 舊格式 → 逐節點）----
+  function pieceable(P) {
+    return inPlace() && !P.frag && !P.prefix && !P.ph && !P.opt && P.tn.length > WEB_MARK_MAX;
+  }
+
+  // 各文字節點在第幾個直屬子節點（top）、是不是引用編號（cite：最近的 <sup> 祖先裡的字合起來過 webCiteMark）。
+  // 回 { info, kids }；有節點走不到段落元素的直屬子節點、或先後對不上 → null
+  function pieceInfo(P) {
+    const el = P.el;
+    const kids = (movedKids(el) || Array.from(el.childNodes || [])).filter((k) => !isOwnNode(k));
+    const at = new Map();
+    kids.forEach((k, i) => at.set(k, i));
+    const sups = new Map();
+    const info = [];
+    for (let i = 0; i < P.tn.length; i++) {
+      let c = P.tn[i].node;
+      let sup = null;
+      for (let hop = 0; c && c.parentNode !== el && hop < 64; hop++) {
+        c = c.parentNode;
+        if (!sup && c && c.nodeType === 1 && tagOf(c) === 'SUP') sup = c;
+      }
+      const top = c && c.parentNode === el ? at.get(c) : undefined;
+      if (top === undefined || (i && top < info[i - 1].top)) return null;
+      info.push({ top, cite: false });
+      if (sup) { const l = sups.get(sup); if (l) l.push(i); else sups.set(sup, [i]); }
+    }
+    for (const list of sups.values()) if (webCiteMark('SUP', list.map((i) => P.tn[i].text))) for (const i of list) info[i].cite = true;
+    return { info, kids };
+  }
+
+  // 這一段的切法（webSentencePieces）；不能切或切不出來 → null
+  function pieceCuts(P, stat) {
+    if (!pieceable(P)) return null;
+    const pi = pieceInfo(P);
+    return pi ? webSentencePieces(P.tn.map((t) => t.text), P.tmpl, pi.info, stat) : null;
+  }
+
+  // 這一段這一刻送出去會落到逐節點（整段新格式不合格、被伺服器退回過、整頁關掉新格式）→ 要切成句段
+  function pieceWanted(P) {
+    return pieceable(P) && !P.skip && byId.get(P.id) === P && formOf(P).kind === 'nodes';
+  }
+
+  // 把整段換成句段並排隊（urgent 沿用整段的）。回 false＝切不出來（整段照現行：逐節點；noInline 留著，不再試整段新格式）
+  function splitPara(P, urgent) {
+    const stat = {};
+    const segs = pieceCuts(P, stat);
+    const pi = segs ? pieceInfo(P) : null;
+    const fail = () => {
+      if (!P.pieceFail) { P.pieceFail = true; diag('web-piece', { fail: 1 }); }
+      return false;
+    };
+    if (!segs || !pi) return fail();
+    const el = P.el;
+    const lists = segs.map(([s], i) => {
+      const from = i ? pi.info[s].top : 0;
+      const to = i < segs.length - 1 ? pi.info[segs[i + 1][0]].top : pi.kids.length;
+      return pi.kids.slice(from, to);
+    });
+    // 每段實際讀到的文字節點要和整段的那一塊逐一相同（不同就不切）
+    for (let i = 0; i < segs.length; i++) {
+      const [s, e] = segs[i];
+      const x = extractPara(el, false, P.ctx, lists[i]);
+      if (x.tnodes.length !== e - s || x.tnodes.some((t, j) => t.node !== P.tn[s + j].node)) return fail();
+    }
+    dropPara(P);
+    const g = { kids: pi.kids.slice(), ps: new Set() };
+    pieceGroups.set(el, g);
+    for (const nodes of lists) g.ps.add(register(el, false, P.ctx, { frag: true, piece: true, key: nodes[0], nodes }));
+    diag('web-piece', { paras: 1, pieces: segs.length, soft: stat.soft, gap: stat.gap });
+    for (const Q of g.ps) if (!Q.skip) enqueue(Q, urgent);
+    return true;
+  }
+
+  // 丟掉這個段落元素的句段（譯文、搬動放回）；之後由呼叫端照一般流程登記整段
+  function unpiece(el) {
+    const g = pieceGroups.get(el);
+    if (!g) return;
+    pieceGroups.delete(el);
+    for (const Q of g.ps) if (byId.get(Q.id) === Q) dropPara(Q);
+  }
+
+  // 重掃遇到已切成句段的段落元素：直屬子節點的成員與先後都沒變、句段都還在 → true（交給各句段自己的變動處理）。
+  // 先後照 movedKids 讀：句段照譯文搬過元素、網站沒動 → 讀到的是搬動前的順序（腳本自己搬的不算改了順序）
+  function piecesHold(el) {
+    const g = pieceGroups.get(el);
+    if (!g || !inPlace()) return false;
+    for (const Q of g.ps) if (byId.get(Q.id) !== Q) return false;
+    const now = (movedKids(el) || Array.from(el.childNodes || [])).filter((k) => !isOwnNode(k));
+    return sameList(now, g.kids);
   }
 
   // 段落分類：重新擷取文字、決定要不要翻
@@ -15170,7 +15377,7 @@ function startWebpage(diag, loaderHost, live) {
     const P = {
       id: `p${++seq}`, el, key: frag ? c.key : el, frag, nodes: frag ? c.nodes.slice() : null, prefix, ctx, text: '', tn: [], tmpl: [],
       skip: null, state: 'idle', urgent: false, trEl: null, wrote: [], ver: 0, split: false, noInline: false, res: null, batch: null,
-      ph, opt: ph ? null : optionUp(el), tctx: null,
+      ph, opt: ph ? null : optionUp(el), tctx: null, piece: frag && !!c.piece,
     };
     paras.set(P.key, P);
     byId.set(P.id, P);
@@ -15741,6 +15948,7 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function enqueue(P, urgent) {
+    if (pieceWanted(P) && splitPara(P, urgent)) return;   // 會落到逐節點的長段落：切成句段各自排隊
     if (applyMemo(P)) return;
     P.state = 'queued';
     P.urgent = !!urgent;
@@ -15762,6 +15970,7 @@ function startWebpage(diag, loaderHost, live) {
     queue = [];
     const items = [];
     for (const P of list) {
+      if (pieceWanted(P) && splitPara(P, P.urgent)) continue;   // 排隊之後才變成要逐節點的（整頁關掉新格式）
       if (applyMemo(P)) continue;
       // 字數、筆數、標記數照實際送法算（僅譯文的帶標記段較長；逐節點退路一段送多筆）
       const f = formOf(P);
@@ -16211,6 +16420,14 @@ function startWebpage(diag, loaderHost, live) {
     let acc = 0;
     const counts = { found: found.length, queued: 0, observed: 0, skipped: 0, memo: 0, opt: 0, ph: 0 };
     for (const c of found) {
+      if (!c.frag && !c.ph && !c.prefix && pieceGroups.has(c.el)) {
+        // 已切成句段：直屬子節點沒增減 → 各句段自己比對文字；有增減（或切到雙語等）→ 句段丟掉、整段重新登記（要送時再切）
+        if (piecesHold(c.el)) {
+          for (const Q of [...pieceGroups.get(c.el).ps]) if (byId.get(Q.id) === Q) onParaChanged(Q);
+          continue;
+        }
+        unpiece(c.el);
+      }
       const old = paras.get(c.frag ? c.key : c.el);
       if (old && old.frag === !!c.frag && old.el === c.el && old.ph === !!c.ph) {
         if (old.frag) old.nodes = c.nodes.slice();   // 片段的節點以最新一次掃描為準
@@ -16698,6 +16915,8 @@ function startWebpage(diag, loaderHost, live) {
     // 換過字、已離開文件的節點不再佔用（記憶體裡的原文移到 lost：網站之後把它放回來時，擷取文字照樣讀原文）
     for (const [n, r] of [...owned]) if (!alive(n)) { owned.delete(n); lost.set(n, r); }
     for (const el of [...ordered.keys()]) if (!alive(el)) ordered.delete(el);   // 搬過元素、已離開文件的段落元素：不再記
+    // 句段全部不在表上了（段落被網站移除、句段被丟掉）：這一組不再記（送出中的句段還在表上，組留到它被丟掉）
+    for (const [el, pg] of [...pieceGroups]) if (![...pg.ps].some((Q) => byId.get(Q.id) === Q)) pieceGroups.delete(el);
     if (seen.size || added || pruned) diag('web-mutation', { changed: seen.size, found: added, pruned });
     if (slotDirty.size && slotEmptied() && mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
   }
@@ -17052,6 +17271,7 @@ function startWebpage(diag, loaderHost, live) {
     paras.clear();
     byId.clear();
     ctlParas.clear();
+    pieceGroups.clear();
     const swept = sweepPage();
     frameDocs.clear();
     state = 'off';
@@ -17123,15 +17343,19 @@ function startWebpage(diag, loaderHost, live) {
   function reapplyDisplayMode() {
     sessMode();
     const fields = inPlace();
+    let pieced = false;
     for (const P of [...paras.values()]) {
       if (!fields && (P.ph || P.opt)) { dropPara(P); continue; }
+      if (!fields && P.piece) { dropPara(P); pieced = true; continue; }   // 句段只在僅譯文模式：丟掉，重掃時整段重新登記
+
       if (P.state === 'sending') { retractProvisional(P); P.ver++; continue; }
       if (P.provisional) { retractProvisional(P); continue; }   // 等重試、排隊中的轉交譯文：只收回，狀態與版本不動（之後照新的顯示方式送）
       if (P.state === 'skip' && P.skip === 'too-many-nodes') { retranslate(P); continue; }
       if (P.state !== 'done' || !P.res) continue;
       applyTranslation(P, inPlace() && P.res.inl ? P.res.inl : P.res.segs && inPlace() ? { segs: P.res.segs } : P.res.text);
     }
-    if (fields && !halted) scanAll(false);
+    if (!fields) pieceGroups.clear();
+    if ((fields || pieced) && !halted) scanAll(false);
   }
 
   // ---- 懸浮球（設計第 7 節）----
