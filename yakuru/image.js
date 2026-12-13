@@ -480,7 +480,8 @@ function renderedFrom(base) {
 
 // 讀漫畫譯圖快取：同 readCachedRender，另外帶回 unboxed（框外還有幾段台詞）與 cut（框和字對不上、沒擦沒寫的框數）——
 // image-manga-v2 起這兩種照寫快取，回應標 partial。有給但不是 0 到上限的整數 → 當作沒有快取（同漫畫文字快取的驗證）。
-// 沒有任何一塊（舊版在「一筆 say 都沒有」時寫的 rendered=null）→ 不算命中：現在這種頁退回一段式。
+// 沒有任何一塊（舊版在「一筆 say 都沒有」時寫的 rendered=null）→ 不算命中：現在這種頁退回一段式
+// （同一組設定的漫畫文字快取裡沒有 say → no-say-cached）。
 async function readCachedMangaRender(cache, key, log) {
   const base = await readCachedResult(cache, key, log, true);
   if (!base || base.blocks.length === 0) return null;
@@ -942,8 +943,8 @@ async function runMangaRoute(entry, ctx, { buffer, header, keyArgs, t0, download
 //   phase：'wait-detect'（等 render 名額）｜'detecting'（偵測行程）｜'wait-claude'｜'claude'｜'wait-render'｜'rendering'
 //   偵測佔 state.render 名額（和畫圖共用，server.js 的「有 render 在跑就不能維護元件」不用改）；取消／關機時 rec.ctl 結束偵測行程。
 //   promise 成功值：
-//   - 這次走一段式：{ fallback:'not-manga'（已寫路線快取）｜'no-say'（Claude 讀完一筆 say 都沒有；已寫路線快取）
-//     ｜'detect-failed'（不記路線）｜'render-failed'（漫畫畫法失敗；不記路線）,
+//   - 這次走一段式：{ fallback:'not-manga'（已寫路線快取）｜'no-say'（Claude 讀完一筆 say 都沒有；回覆完整才寫漫畫文字快取）
+//     ｜'no-say-cached'（漫畫文字快取裡沒有 say）｜'detect-failed'（不記路線）｜'render-failed'（漫畫畫法失敗；不記路線）,
 //     why?（not-manga 的原因）, detail?（render-failed 的原因代碼）}。偵測或畫法失敗時記進 state.mangaFailed
 //     （IMAGE_RENDER_UNAVAILABLE＝沒有直譯器、缺套件這類環境問題不記：裝好之後同一張圖不用等重啟）
 //   - 漫畫：{ result: { width, height, blocks, keep:[], rendered, partial?, missed? }, regions, cached（沒有呼叫 claude）, retried,
@@ -1015,10 +1016,11 @@ function startManga(ctx) {
       }
       // 丟筆、漏編號＝Claude 那層的部分結果：兩把漫畫快取都不寫（下次重新呼叫）。只是 unboxed>0（框外還有台詞）照寫、
       // 內容帶 unboxed——偵測版本不變時框不會變，重翻也補不上框外的字；回應照樣標 partial。
-      // 一筆 say 都沒有：這頁退回一段式（rec.promise 寫路線快取），漫畫文字快取不寫
+      // 一筆 say 都沒有的完整回覆也照寫：這份文字快取就是「這張圖在這組翻譯設定下沒有台詞框」的紀錄
+      // （鍵含目標語言、模型、思考、提示版本、偵測版本），之後讀到就直接退回一段式（rec.promise）
       const partial = out.dropped > 0 || out.missing > 0;
       const says = out.items.filter((it) => it.cat === 'say').length;
-      if (!partial && says > 0) {
+      if (!partial) {
         const data = {
           route: 'manga', width, height, regions: det.regions,
           items: out.items.map((it) => [it.id, it.src, it.dst, it.cat]), unboxed: out.unboxed,
@@ -1038,7 +1040,7 @@ function startManga(ctx) {
     },
   });
 
-  // 記住「這張圖走一段式」（路線快取 {manga:false}；鍵含偵測版本，換版本會重新判斷）
+  // 記住「這張圖不是漫畫」（路線快取 {manga:false}；鍵只含圖與偵測版本，換版本會重新判斷）
   const rememberOneStage = async () => {
     try {
       await cache.set(routeKey, { task: imageManga.ROUTE_TASK, model: imageManga.ROUTE_MODEL, promptVersion: imageManga.ROUTE_PROMPT_VERSION, data: { manga: false } });
@@ -1079,11 +1081,13 @@ function startManga(ctx) {
     }
     if (rec.ctl.signal.aborted) throw stopped();
     // 一筆 say 都沒有（不論 unboxed、cut）：偵測只框到擬聲、標題、不是字的框，台詞多半印在沒有框的地方——
-    // 這次退回一段式（每位等待者各自走一段式，含它的快取），並記住這張圖下次直接一段式；漫畫兩把快取不寫
+    // 這次退回一段式（每位等待者各自走一段式，含它的快取）；不寫譯圖快取、也不寫只看偵測的路線快取
+    // （「沒有台詞」和目標語言、模型、提示版本有關：翻成原文語言時整頁都是 same）。
+    // 記不記住由漫畫文字快取決定：回覆完整的已在 finish 寫進文字快取，下次讀到直接走這裡（no-say-cached）；
+    // 有丟筆、漏編號的不寫，下次重新偵測、重新叫漫畫提示
     if (!items.some((it) => it.cat === 'say')) {
       buffer = null;
-      await rememberOneStage();
-      return { fallback: 'no-say' };
+      return { fallback: cachedText ? 'no-say-cached' : 'no-say' };
     }
     const blocks = imageManga.mangaBlocks(items, regions);
     const draw = items.filter((it) => it.cat === 'say').map((it) => ({ id: it.id, dst: it.dst }));
