@@ -5723,3 +5723,10 @@ test('跟讀 [53]：跨頁的另一半不連鎖——一列三張同款緊鄰並
     }
   }
 });
+
+test('跟讀 [54]：跨頁的另一半有疑義就不收——單頁的閱讀區變成三張同款並排的中間那張（左右兩側都有緊鄰的同款）→ 只翻中間那張，左右都不翻', async () => {
+  const r = cwReader([[CW.R], [CW.L, CW.R, CW.R + CW.w]], { vw: 3200 });
+  await cwStart(r);
+  r.go(1);
+  assert.deepEqual(await cwRun(r, 8000), [r.pages[1][1].cv.content], '只翻中間那張');
+});

@@ -13680,6 +13680,8 @@ function startImage(diag, loaderHost) {
   // 翻好停下來由 followRange 把閱讀區擴大到整個跨頁。不要求它在 follow.root 裡（單一 anchor 算出來的容器可能只是那一頁的外包層）。
   // 防連鎖（安全方向）：靠這條規則進來的元素（follow.pair）不當 M；閱讀區已經有 M 的 FOLLOW_PAIR_SPAN 倍寬（已經是跨頁）不配對；
   // 沒有閱讀區不配對。不遞移：同一輪剛配對到的不當 M。
+  // 一個 M 最多收一張另一半：同一個 M 符合的候選不只一張（左右兩側都有緊鄰的同款）＝有疑義，這個 M 一張都不收（不挑一邊）。
+  // 一張候選同時緊鄰兩個 M（夾在兩頁中間）：每個 M 各自照上一條判，任一個 M 只有它這一張就收（同一張只收一次）
   // 已知不處理（往危險那邊錯＝多翻）：⑱ 閱讀區還是單頁寬時，和閱讀區那一頁緊鄰、同大小、上緣對齊的同一種元素其實不是漫畫頁（見 followRange）
   function followPairs(rest, mine, vw, vh) {
     const region = follow.region;
@@ -13694,11 +13696,15 @@ function startImage(diag, loaderHost) {
       if (v) ms.push({ el, box: v.box });
     }
     const span = region.right - region.left;
-    return rest.filter((p) => {
-      const box = followBox(p, vw, vh);
-      const tag = tagOf(p.el);
-      return ms.some((m) => tagOf(m.el) === tag && span < FOLLOW_PAIR_SPAN * (m.box.right - m.box.left) && followBeside(m.box, box));
-    });
+    const xs = rest.map((p) => ({ p, box: followBox(p, vw, vh), tag: tagOf(p.el) }));
+    const out = new Set();
+    for (const m of ms) {
+      if (!(span < FOLLOW_PAIR_SPAN * (m.box.right - m.box.left))) continue;
+      const tag = tagOf(m.el);
+      const hit = xs.filter((x) => x.tag === tag && followBeside(m.box, x.box));
+      if (hit.length === 1) out.add(hit[0].p);
+    }
+    return rest.filter((p) => out.has(p));
   }
 
   // 兩個畫面鍵不同：簽章照 pageSigChanged、字串照 !==
