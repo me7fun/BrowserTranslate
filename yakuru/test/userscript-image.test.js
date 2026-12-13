@@ -5605,3 +5605,121 @@ test('跟讀 [27]：同一次換頁兩張差一輪才穩定（左頁晚 600 ms �
   }
   assert.deepEqual(fails, []);
 });
+
+// ---- 跨頁的另一半（plans/yakuru-page-follow.md「跨頁的另一半」）----
+// comic-walker 的形狀（實測：視窗 2550×1261）：整話的 canvas 一次建好，每一格一個 li：li > _root > _pageN > _pageCanvasWrapper >
+// _frame（canvas＋一個兄弟），左右兩頁在同一個 li 的不同 _page 分支。單頁＝一張 781×1121 的 canvas 在 x=487、y=30（閱讀器左半，右半空白）；
+// 跨頁＝左右各一張緊鄰（x=487／1268），內部 836×1200。翻頁＝每一格整個平移一個視窗寬（舊的那格還在文件裡、看得到，只是在視窗外）
+const CW = { w: 781, h: 1121, top: 30, L: 487, R: 1268 };
+function cwReader(slides, { vw = 2550, vh = 1261 } = {}) {
+  const env = pageEnv();
+  env.win.innerWidth = vw;
+  env.win.innerHeight = vh;
+  const div = (parent) => { const n = env.dom.document.createElement('div'); parent.appendChild(n); return n; };
+  const reader = div(env.dom.body);
+  reader.rect = rectAt(0, 0, vw, vh);
+  reader.css = { overflowX: 'hidden', overflowY: 'hidden' };
+  const track = div(reader);
+  let n = 0;
+  const pages = slides.map((xs) => {
+    const root = div(div(track));   // li > _root
+    return xs.map((x) => {
+      const frame = div(div(div(root)));   // _pageN > _pageCanvasWrapper > _frame
+      const cv = addCanvas(env, { w: 836, h: 1200, content: herosPage(n++), parent: frame });
+      div(frame);   // _frame 的第二個子元素
+      return { cv, x };
+    });
+  });
+  const r = { env, pages, extra: [], moves: [], t0: 0, dur: 0, late: null };
+  r.go = (k) => {
+    pages.forEach((sl, s) => sl.forEach((p) => { p.cv.rect = rectAt(p.x + vw * (s - k), CW.top, CW.w, CW.h); }));
+    stack(env, [...pages.flat().map((p) => p.cv), ...r.extra]);
+  };
+  r.go(0);
+  return r;
+}
+// 推進 ms（每 50 ms 一格）：回所有設定與交件（一律翻好；lag＝交件送出後過這麼久才回），記下送出的內容（canvas＝畫面內容、<img>＝網址）
+async function cwRun(r, ms, lag = 0) {
+  const env = r.env;
+  const sent = [];
+  const at = new Map();
+  for (let t = 0; t < ms; t += 50) {
+    step(env, 50);
+    for (let k = 0; k < 6; k++) {
+      const rs = live(env, '/api/settings');
+      for (const s of live(env, SUBMIT)) {
+        if (at.has(s)) continue;
+        at.set(s, env.t);
+        sent.push(s.body.imageBase64 ? sentOf(s) : s.body.url);
+      }
+      const ss = live(env, SUBMIT).filter((s) => env.t - at.get(s) >= lag);
+      if (!rs.length && !ss.length) break;
+      for (const q of rs) reply(q, 200, CONTENT_SETTINGS());
+      for (const s of ss) reply(s, 200, { status: 'done', result: RESULT }, 'X-Cache: MISS');
+      await settle(env, 8);
+    }
+  }
+  return sent.sort();
+}
+async function cwStart(r) {
+  await pageGo(r.env);
+  await doneAll(r.env);
+  assert.equal(submits(r.env), 1, '按 Alt+P 時只有單頁那一張');
+}
+const cwWant = (r, s) => r.pages[s].map((p) => p.cv.content).sort();
+
+test('跟讀 [50]：comic-walker 的形狀——在單頁（閱讀器左半）按 Alt+P → 翻到跨頁（左頁在原位、右頁緊鄰、和閱讀區重疊 0）→ 兩頁都自動翻；再翻下一個跨頁也是兩頁都翻；跟讀不結束', async () => {
+  const r = cwReader([[CW.L], [CW.L, CW.R], [CW.L, CW.R]]);
+  await cwStart(r);
+  for (const k of [1, 2]) {
+    r.go(k);
+    assert.deepEqual(await cwRun(r, 5000), cwWant(r, k), `第 ${k} 格（跨頁）：兩頁都送、各一次`);
+  }
+  assert.equal(followEnded(r.env), false, '閱讀器還在：跟讀不結束');
+  r.go(2);
+  assert.deepEqual(await cwRun(r, 3000), [], '停著不重送');
+});
+
+test('跟讀 [51]：跨頁的另一半——對稱情況：單頁在閱讀器右半開始，翻到跨頁（右頁在原位、新的一半在左邊緊鄰）→ 兩頁都自動翻', async () => {
+  const r = cwReader([[CW.R], [CW.L, CW.R], [CW.L, CW.R]]);
+  await cwStart(r);
+  for (const k of [1, 2]) {
+    r.go(k);
+    assert.deepEqual(await cwRun(r, 5000), cwWant(r, k), `第 ${k} 格（跨頁）：兩頁都送`);
+  }
+});
+
+test('跟讀 [52]：跨頁的另一半——反例都不翻：同大小但隔著明顯空隙、緊鄰但寬或高不同（側欄廣告）、上緣沒對齊、緊鄰同大小但不是同一種元素、上下相疊（直向）、旁邊那張不屬於閱讀區（只是畫面上別的圖）', async () => {
+  const cv = (rect) => (env) => addCanvas(env, { rect, w: 836, h: 1200, content: 'side-ad' });
+  const cases = [
+    ['同大小、隔著 40 px 空隙', {}, [cv(rectAt(CW.R + 40, CW.top, CW.w, CW.h))]],
+    ['緊鄰、寬度不同', {}, [cv(rectAt(CW.R, CW.top, 400, CW.h))]],
+    ['緊鄰、高度不同', {}, [cv(rectAt(CW.R, CW.top, CW.w, 900))]],
+    ['緊鄰、上緣差 40 px', {}, [cv(rectAt(CW.R, CW.top + 40, CW.w, CW.h))]],
+    ['緊鄰同大小、但是 <img>', {}, [(env) => addImg(env, { rect: rectAt(CW.R, CW.top, CW.w, CW.h), nw: 836, nh: 1200 })]],
+    ['上下相疊（直向）的同款 canvas', { vh: 2400 }, [cv(rectAt(CW.L, CW.top + CW.h, CW.w, CW.h))]],
+    ['旁邊那張不屬於閱讀區', {}, [
+      (env) => addCanvas(env, { rect: rectAt(1400, 100, 550, 800), content: 'other-1' }),
+      (env) => addCanvas(env, { rect: rectAt(1950, 100, 550, 800), content: 'other-2' }),
+    ]],
+  ];
+  for (const [label, opt, adds] of cases) {
+    const r = cwReader([[CW.L], [CW.L]], opt);
+    await cwStart(r);
+    r.extra = adds.map((f) => f(r.env));
+    r.go(1);
+    assert.deepEqual(await cwRun(r, 6000), cwWant(r, 1), `${label}：只翻閱讀區那一頁`);
+  }
+});
+
+test('跟讀 [53]：跨頁的另一半不連鎖——一列三張同款緊鄰並排（視窗夠寬、三張都整張看得到）：單頁開始 → 只補上緊鄰閱讀區的那一張，第三張不因為「和剛補上的那張並排」而翻（補上的那張馬上翻好、或翻 3 秒都一樣）；再翻一格（閱讀區已經是兩頁寬）第三張也不翻', async () => {
+  const third = CW.R + CW.w;
+  for (const lag of [0, 3000]) {
+    const r = cwReader([[CW.L], [CW.L, CW.R, third], [CW.L, CW.R, third]], { vw: 3200 });
+    await cwStart(r);
+    for (const k of [1, 2]) {
+      r.go(k);
+      assert.deepEqual(await cwRun(r, 10000, lag), r.pages[k].slice(0, 2).map((p) => p.cv.content).sort(), `翻 ${lag} ms、第 ${k} 格：前兩張翻、第三張不翻`);
+    }
+  }
+});

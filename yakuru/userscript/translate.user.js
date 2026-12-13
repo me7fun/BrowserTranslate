@@ -5588,6 +5588,13 @@ const FOLLOW_PEEKS = Object.freeze([2000, 5000, 10000]);   // 顯示回來之後
 // 閱讀區空出來（看得到的 anchors 蓋不到它的一半：翻好的頁被拿走、換成新元素）時，新的候選至少要有這個比例落在閱讀區裡、
 // 而且至少蓋住閱讀區的這個比例，才算這一輪的（單頁封面 → 跨頁：兩張各約一半；只沾到邊的廣告兩個比例都很小）
 const FOLLOW_FILL = 0.25;
+// 跨頁的另一半（單頁開始、之後翻到跨頁，另一半落在閱讀區外）：和屬於這一輪的頁「並排的同款」才算——看得到的寬、高、上緣
+// 各差 FOLLOW_PAIR_PX 或 FOLLOW_PAIR_TOL（比例）取大者以內，左右相對的兩條邊（縫隙或重疊）差寬的 FOLLOW_PAIR_GAP 以內
+const FOLLOW_PAIR_PX = 2;
+const FOLLOW_PAIR_TOL = 0.01;
+const FOLLOW_PAIR_GAP = 0.02;
+// 閱讀區已經有那一頁的這個倍數寬（已經是跨頁）→ 不再配對（並排三張以上的同款圖不會一張接一張併進來）
+const FOLLOW_PAIR_SPAN = 1.5;
 
 // 方框（{ left, top, right, bottom }）的外接聯集；沒有任何非空的方框回 null
 function followUnion(boxes) {
@@ -5608,6 +5615,22 @@ function followShare(box, range) {
   const w = Math.min(box.right, range.right) - Math.max(box.left, range.left);
   const h = Math.min(box.bottom, range.bottom) - Math.max(box.top, range.top);
   return w > 0 && h > 0 ? (w * h) / a : 0;
+}
+
+// 兩個方框是左右並排的同一款（跨頁的兩半）：寬、高相同、上緣對齊（各差 FOLLOW_PAIR_PX 或 FOLLOW_PAIR_TOL 取大者以內），
+// 左右緊鄰（a 的右緣對 b 的左緣、或 b 的右緣對 a 的左緣，差寬的 FOLLOW_PAIR_GAP 以內：縫隙、重疊都只容許這麼多）。上下相疊不算
+function followBeside(a, b) {
+  if (!a || !b) return false;
+  const aw = a.right - a.left;
+  const ah = a.bottom - a.top;
+  const bw = b.right - b.left;
+  const bh = b.bottom - b.top;
+  if (!(aw > 0 && ah > 0 && bw > 0 && bh > 0)) return false;
+  const tw = Math.max(FOLLOW_PAIR_PX, FOLLOW_PAIR_TOL * Math.max(aw, bw));
+  const th = Math.max(FOLLOW_PAIR_PX, FOLLOW_PAIR_TOL * Math.max(ah, bh));
+  if (Math.abs(aw - bw) > tw || Math.abs(ah - bh) > th || Math.abs(a.top - b.top) > th) return false;
+  const gap = FOLLOW_PAIR_GAP * Math.max(aw, bw);
+  return Math.abs(b.left - a.right) <= gap || Math.abs(a.left - b.right) <= gap;
 }
 
 // 位元組 → base64（分段轉字串，避免一次展開太多參數）
@@ -6865,6 +6888,7 @@ const pure = {
   FOLLOW_PEEKS,
   followUnion,
   followShare,
+  followBeside,
   bytesToBase64,
   pageKeyMatch,
   // 讀不到畫面的閱讀器改請瀏覽器分享這個分頁（純邏輯）
@@ -12134,7 +12158,8 @@ function startImage(diag, loaderHost) {
   // 視窗位置的聯集）, size（region 記下時的視窗寬高 { vw, vh }）, root（閱讀器容器：開始時的 anchors 往上找的祖先，null＝沒有；只給 followGone 用）,
   // navLeft（換網址後還要複查閱讀器在不在的取樣輪數）,
   // pos（anchor → 上一輪取樣時的可見方框 { box, round }）,
-  // seen（元素 → 處理過的畫面鍵）, last（元素 → 最近一次有效取樣 { key, round }）, round, at（上次取樣時間）, misses, tipped, tab（有 tab 類的 anchor）}
+  // seen（元素 → 處理過的畫面鍵）, last（元素 → 最近一次有效取樣 { key, round }）, round, at（上次取樣時間）, misses, tipped, tab（有 tab 類的 anchor）,
+  // pair（WeakSet：靠「跨頁的另一半」進來的元素；不再拿來當配對的依據，見 followPairs）}
   let follow = null;
   let followPend = null;       // 這次 Alt+P 因為快取說關而沒進跟讀：{ ents, picks, vw, vh }，等讀回的設定（followSettings）
   let blindAsk = null;         // 跟讀剛因為讀不到而結束、已提示按 Alt+P：那幾張讀不到的元素（下一次 togglePage 用掉；換網址、出錯清掉）
@@ -13432,7 +13457,7 @@ function startImage(diag, loaderHost) {
     if (!started.length) return;
     blindAsk = null;
     follow = { anchors: new Set(picks.map((p) => p.el)), region: followUnion(picks.map((p) => followBox(p, vw, vh))), size: { vw, vh },
-      root: followRootOf(picks.map((p) => p.el)), navLeft: 0, blind: new WeakMap(),
+      root: followRootOf(picks.map((p) => p.el)), navLeft: 0, blind: new WeakMap(), pair: new WeakSet(),
       pos: new WeakMap(), seen: new WeakMap(), last: new WeakMap(), round: 0, at: performance.now(), misses: 0, tipped: false, tab: picks.some((p) => { const e = ents.get(p.el); return !!e && e.kind === 'tab'; }) };
     for (const p of picks) {
       const key = p.unreadable ? null : (p.kind === 'canvas' ? p.sig : srcKeyOf(p.el, p.kind));
@@ -13596,7 +13621,9 @@ function startImage(diag, loaderHost) {
   //  ⑦ 閱讀器容器裡不是漫畫頁的大圖（章末廣告頁之類）會當成一頁翻；
   //  ⑯ 不改網址就把閱讀器藏起來（收合祖先、搬到視窗外；不是移除、不是 display:none／透明）而新內容出現在舊閱讀區 → 會被翻，
   //     直到換網址或再按 Alt+P；
-  //  ⑰ 沒有容器（頁面元素直接在 body 底下）、換網址一秒以後網站才移除頁面元素 → 閱讀區算空出來，落在閱讀區的大圖會翻
+  //  ⑰ 沒有容器（頁面元素直接在 body 底下）、換網址一秒以後網站才移除頁面元素 → 閱讀區算空出來，落在閱讀區的大圖會翻；
+  //  ⑱ 閱讀區還是單頁寬時，和屬於這一輪的頁左右緊鄰、同大小、上緣對齊的同一種元素其實不是漫畫頁（並排的廣告、單頁輪播露出的
+  //     下一頁）→ 當成跨頁的另一半翻（見 followPairs；只多一張，不連鎖）
   function followRange(vw, vh, round) {
     const vis = [];
     const rest = [];
@@ -13646,6 +13673,34 @@ function startImage(diag, loaderHost) {
     return free && followShare(box, follow.region) >= FOLLOW_FILL && followShare(follow.region, box) >= FOLLOW_FILL;
   }
 
+  // 跨頁的另一半：rest（followMine 不收的候選）裡，和這一輪屬於閱讀區的頁 M 左右並排的同款（同一種元素＋followBeside）→ 也算這一輪的。
+  // M＝判成這一輪的候選（mine），或顯示著譯圖的 anchor（翻好、疊層沒藏、看得到）；幾何一律用看得到的方框（方框 ∩ 祖先裁切 ∩ 視窗）。
+  // 為什麼要：單頁開始時閱讀區只有那一頁的範圍，之後翻到跨頁，另一半和閱讀區重疊 0，範圍與「閱讀區空出來」的規則都收不到它
+  //（comic-walker：單頁在閱讀器左半，跨頁的右頁永遠不翻）。進來之後照常要連兩輪穩定才啟動、啟動後成為 anchor，
+  // 翻好停下來由 followRange 把閱讀區擴大到整個跨頁。不要求它在 follow.root 裡（單一 anchor 算出來的容器可能只是那一頁的外包層）。
+  // 防連鎖（安全方向）：靠這條規則進來的元素（follow.pair）不當 M；閱讀區已經有 M 的 FOLLOW_PAIR_SPAN 倍寬（已經是跨頁）不配對；
+  // 沒有閱讀區不配對。不遞移：同一輪剛配對到的不當 M。
+  // 已知不處理（往危險那邊錯＝多翻）：⑱ 閱讀區還是單頁寬時，和閱讀區那一頁緊鄰、同大小、上緣對齊的同一種元素其實不是漫畫頁（見 followRange）
+  function followPairs(rest, mine, vw, vh) {
+    const region = follow.region;
+    if (!rest.length || !region) return [];
+    const ms = [];
+    for (const p of mine) if (!follow.pair.has(p.el)) ms.push({ el: p.el, box: followBox(p, vw, vh) });
+    for (const el of follow.anchors) {
+      if (follow.pair.has(el) || el.isConnected === false || ms.some((m) => m.el === el)) continue;
+      const ent = ents.get(el);
+      if (!ent || ent.phase !== 'done' || ent.held || (ent.ov && ent.ov.canvas.classList.contains('off')) || !followShown(el)) continue;
+      const v = followClip(el, vw, vh);
+      if (v) ms.push({ el, box: v.box });
+    }
+    const span = region.right - region.left;
+    return rest.filter((p) => {
+      const box = followBox(p, vw, vh);
+      const tag = tagOf(p.el);
+      return ms.some((m) => tagOf(m.el) === tag && span < FOLLOW_PAIR_SPAN * (m.box.right - m.box.left) && followBeside(m.box, box));
+    });
+  }
+
   // 兩個畫面鍵不同：簽章照 pageSigChanged、字串照 !==
   function followDiff(a, b) {
     return typeof a === 'string' || typeof b === 'string' ? a !== b : pageSigChanged(a, b);
@@ -13662,7 +13717,7 @@ function startImage(diag, loaderHost) {
   }
 
   // 取樣（掛在 tick 裡、用 performance.now() 比；沒有計時器）：平常每 PAGE_SIG_MS 一次，連續 FOLLOW_MISS_MAX 次沒有候選改成 FOLLOW_IDLE_MS。
-  // 和 Alt+P 同一套挑候選，只留屬於這一輪的（followMine）；新的一頁穩定了就照 Alt+P 的做法啟動
+  // 和 Alt+P 同一套挑候選，只留屬於這一輪的（followMine，加上跨頁的另一半 followPairs）；新的一頁穩定了就照 Alt+P 的做法啟動
   function followTick() {
     if (!follow) return;
     const now = performance.now();
@@ -13680,7 +13735,10 @@ function startImage(diag, loaderHost) {
     const round = ++follow.round;
     const { range, taken } = followRange(vw, vh, round);
     const free = !!follow.region && taken < 0.5;
-    const cands = pageCandidates(vw, vh).filter((p) => followMine(p, vw, vh, range, free));
+    const all = pageCandidates(vw, vh);
+    const mine = all.filter((p) => followMine(p, vw, vh, range, free));
+    const pairs = new Set(followPairs(all.filter((p) => !mine.includes(p)), mine, vw, vh));
+    const cands = all.filter((p) => mine.includes(p) || pairs.has(p));   // 照候選原本的順序
     follow.misses = cands.length ? 0 : follow.misses + 1;
     const go = [];
     for (const p of cands) {
@@ -13694,6 +13752,7 @@ function startImage(diag, loaderHost) {
       follow.seen.set(p.el, key);
       follow.last.delete(p.el);
       follow.anchors.add(p.el);
+      if (pairs.has(p)) follow.pair.add(p.el);
       const kind = p.unreadable ? 'tab' : p.kind;
       let ent = ents.get(p.el);
       if (ent && (ent.kind !== kind || ent.phase !== 'idle')) { drop(ent); ent = null; }
