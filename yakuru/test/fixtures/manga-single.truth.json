@@ -1,0 +1,8 @@
+{
+ "width": 760,
+ "height": 1100,
+ "regions": [
+  {"box": [598, 145, 622, 193], "dir": "v", "kind": "bubble", "bubble": [555, 85, 665, 255], "font": 24, "text": "よし"}
+ ],
+ "sfx": []
+}
