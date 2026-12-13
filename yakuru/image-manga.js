@@ -21,9 +21,14 @@ const { renderError } = imageRender;
 
 // 版本（快取鍵含這些；改偵測／提示／畫法各自加一）。DETECT_VERSION 必須和 render/manga_detect.py 的 DETECT_VERSION 相同：
 // 偵測回的 version、畫法 stats.detector 和它不一致都當成失敗（偵測、畫法都是這次退回一段式，並記成這張圖失敗過）。
+//   偵測仍是 detect-v1：第 5 階段試過放寬 text-heavy（對話很密的頁改走漫畫路線），但那些頁的框常只框到一段話的一部分、
+//     擦掉原文卻沒翻（Claude 也標不出 cut）→ 收回，偵測與 v1 完全相同（計畫第 5 階段）
+//   image-manga-v2：say 的譯文用半形「|」標可以換欄的位置；unboxed 只算台詞與旁白（章名、話數、招牌、頁碼等不算）；
+//     新類別 cut＝框和字對不上（不擦不寫、回應標 partial）
+//   manga-render-v2：換欄只換在「|」（或標點）切出的段的邊界；粗體不再加描邊；字級邊距逐級算；直書波浪號放大成整格
 const DETECT_VERSION = 'detect-v1';
-const MANGA_PROMPT_VERSION = 'image-manga-v1';
-const MANGA_RENDER_VERSION = 'manga-render-v1';
+const MANGA_PROMPT_VERSION = 'image-manga-v2';
+const MANGA_RENDER_VERSION = 'manga-render-v2';
 
 // 偵測的時限：偵測本身 0.03–0.7 秒（計畫實測：1284×1826 單頁約 0.2–0.5 秒、2550×1261 跨頁約 0.6–0.7 秒），
 // 上限尺寸（12M 像素）約是跨頁的 4 倍 → 約 3 秒；Python 啟動＋匯入 numpy／cv2 平常約 0.5 秒，剛開機或防毒第一次掃描時
@@ -40,7 +45,8 @@ const MAX_UNBOXED = 200;          // 「框外還有幾段字」的上限（一�
 const MAX_WHY_CHARS = 40;
 // 標號圖送 Claude：偵測腳本自己限 3 MB 的 JPEG（MARK_MAX_BYTES）；這裡照 base64 長度再擋一次
 const MAX_MARKED_BASE64 = Math.ceil((3 * 1024 * 1024) / 3) * 4;
-const CATS = new Set(['say', 'sfx', 'title', 'none', 'same']);
+// cut（image-manga-v2）：框和字對不上（只框到一段話的一部分、或一個框裡有兩段不相干的字）→ 不擦不寫、回應標 partial
+const CATS = new Set(['say', 'sfx', 'title', 'none', 'same', 'cut']);
 const SAME_MARK = 'same';
 const MARKED_TYPES = new Set(['image/jpeg', 'image/png']);
 // 漫畫畫法 stats 的白名單（非負整數）；字串的 detector 另外比對 DETECT_VERSION，不進這份清單
@@ -51,6 +57,10 @@ const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 // 去頭尾空白：JS 的 \s 加上 Python str.strip() 也算空白的 \x1c–\x1f、\x85（畫法用 strip() 判斷空白，
 // 只用 JS 的 trim 會讓「只有這些字元」的譯文通過、到畫法才變成空字串）
 const strip = (s) => s.replace(/^[\s\x1c-\x1f\x85]+|[\s\x1c-\x1f\x85]+$/g, '');
+// 換欄記號（image-manga-v2）：say 的譯文用半形「|」標可以換欄的位置。文字快取存帶「|」的原樣（畫法要用）；
+// 判空白、判 same 之前先拿掉；給腳本的 blocks 也拿掉（腳本與一段式看不到這個記號）
+const BREAK_MARK = /\|/g;
+const unmark = (s) => s.replace(BREAK_MARK, '');
 
 // 偵測失敗、漫畫畫法失敗過的圖（行程內、只放記憶體、不看時間；伺服器重啟就重試）：記到上限就淘汰最舊的
 const MANGA_FAIL_MEMORY = 1000;
@@ -119,9 +129,10 @@ function checkDetectOutput(res, { width, height, maxMarkedBase64 = MAX_MARKED_BA
 // raw＝模型回的 {"items":[[id, src, dst, cat], ...], "unboxed": n}；regions＝偵測的框（validateRegions 的產物）。
 // 回 { items:[{ id, src, dst, cat }]（照 id 排）, unboxed, dropped（不合格丟掉的筆數）, missing（偵測到卻沒有合格回覆的 id 數）}。
 // 規則（計畫第 6 步與審查紀錄③）：
-//   - 每筆必須是 4 個值的陣列；id 是偵測清單裡的整數、不重複；cat 只收 say｜sfx｜title｜none｜same；src、dst 是字串，
+//   - 每筆必須是 4 個值的陣列；id 是偵測清單裡的整數、不重複；cat 只收 say｜sfx｜title｜none｜same｜cut；src、dst 是字串，
 //     src ≤ 1000 字、dst ≤ 2000 字；say 的 src 與 dst 去空白後都不可為空（要畫、也要回給腳本當原文）。
 //   - 防呆：cat 是 say 但 dst 去空白後是 same（不分大小寫）→ 當成 same（不畫）。一段式實測過模型會這樣回。
+//   - dst 裡的換欄記號「|」原樣留著（文字快取存帶「|」的、畫法用它切段）；判空白與 same 之前先拿掉；長度上限照原樣算。
 //   - say 的 src＋dst 合計超過 40000 字、或筆數超過偵測框數（最多 200）→ 多的算丟掉。
 //   - 不合格的那筆丟掉（dropped，呼叫端標 partial）；一筆合格的都沒有而原始 items 非空 → 丟錯（走 runClaudeImageJson 的重試）；
 //     合法的空 items 接受（每個 id 都算 missing）。
@@ -153,11 +164,12 @@ function decodeMangaOutput(raw, regions, limits = {}) {
       if (typeof src !== 'string' || typeof dst !== 'string') throw new Error(`第 ${n} 筆的原文與譯文必須是字串`);
       if (src.length > MAX_SRC_CHARS) throw new Error(`第 ${n} 筆的原文超過 ${MAX_SRC_CHARS} 字元上限`);
       if (dst.length > MAX_DST_CHARS) throw new Error(`第 ${n} 筆的譯文超過 ${MAX_DST_CHARS} 字元上限`);
-      if (typeof cat !== 'string' || !CATS.has(cat)) throw new Error(`第 ${n} 筆的類別必須是 say、sfx、title、none、same 其中之一`);
-      if (cat === 'say' && strip(dst).toLowerCase() === SAME_MARK) cat = 'same';
+      if (typeof cat !== 'string' || !CATS.has(cat)) throw new Error(`第 ${n} 筆的類別必須是 say、sfx、title、none、same、cut 其中之一`);
+      // 「|」是換欄記號（不是字）：拿掉之後才判 same 與空白（「same|」＝same；只有「|」＝空白）
+      if (cat === 'say' && strip(unmark(dst)).toLowerCase() === SAME_MARK) cat = 'same';
       if (cat === 'say') {
         if (strip(src) === '') throw new Error(`第 ${n} 筆（say）的原文不可為空白`);
-        if (strip(dst) === '') throw new Error(`第 ${n} 筆（say）的譯文不可為空白`);
+        if (strip(unmark(dst)) === '') throw new Error(`第 ${n} 筆（say）的譯文不可為空白`);
       }
       if (items.length >= maxItems) throw new Error(`最多 ${maxItems} 筆`);
       if (cat === 'say' && total + src.length + dst.length > MAX_TOTAL_CHARS) throw new Error(`原文與譯文合計最多 ${MAX_TOTAL_CHARS} 字元`);
@@ -175,12 +187,12 @@ function decodeMangaOutput(raw, regions, limits = {}) {
   return { items, unboxed, dropped, missing };
 }
 
-// 回應給腳本的塊：每個 say → { box（偵測的字區）, dir, src, dst }，照編號順序（＝閱讀順序）
+// 回應給腳本的塊：每個 say → { box（偵測的字區）, dir, src, dst（拿掉換欄記號「|」）}，照編號順序（＝閱讀順序）
 function mangaBlocks(items, regions) {
   const byId = new Map(regions.map((r) => [r.id, r]));
   return items.filter((it) => it.cat === 'say').map((it) => {
     const r = byId.get(it.id);
-    return { box: r.box.slice(), dir: r.dir, src: it.src, dst: it.dst };
+    return { box: r.box.slice(), dir: r.dir, src: it.src, dst: unmark(it.dst) };
   });
 }
 

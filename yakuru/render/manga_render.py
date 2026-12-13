@@ -18,15 +18,19 @@
 # 做法：對原圖重跑 manga_detect.detect()（同一張圖結果固定，編號和 Node 拿去問語言模型的標號圖一致），照 id 對上譯文：
 #   1. 先排版（全部算完才動圖）：字級從原字大小開始（偵測的字寬換成字型大小；直書另用字高量一次取大的，見 orig_size），
 #      放不下才每次縮 1px，最小 MIN_FONT；直書框（目標語是中文／日文）照直書排、其餘照橫書；
-#      可排字的範圍＝泡內遮罩往內縮一圈、扣掉別塊的字區與擬聲；照原字的排法：欄長＝原字區的高（橫書行寬＝原字區的寬），
-#      欄數取放得下的最少，字塊中心對準原字區中心（見 layout_one）；字塊（長方形）要整塊落在範圍裡。
+#      可排字的範圍＝泡內遮罩往內縮一圈（邊距跟著每一級字級算）、扣掉別塊的字區與擬聲；照原字的排法：欄長＝原字區的高
+#      （橫書行寬＝原字區的寬），欄數取放得下的最少，字塊中心對準原字區中心（見 layout_one）；字塊（長方形）要整塊落在範圍裡。
+#      換欄（manga-render-v2，見 fit_text）：譯文用半形「|」標可以換欄的位置（image-manga-v2 的提示要求；沒有「|」就用標點切段），
+#      先照每個字都能換欄的排法求出放得下的字級 S0；那個排法把段切開了，就從 S0 往下到 S0 的 85% 找「只在段的邊界換欄」的排法，
+#      找得到用最大的那一級，找不到用 S0 的排法（為了不拆詞最多只讓字小 15%）。一段比一欄長時只能在段裡切。
 #      最小字級仍放不下 → 不擦不寫、算 missed。譯文拿掉看不見的字（見 visible_text）後沒有字、或畫出來沒有墨水
 #      → 不擦不寫、算 unrenderable。
 #   2. 擦字（見 _erase）：字區外擴 ERASE_PAD 字的範圍（注音在偵測時已併進字區），只在泡內遮罩裡（對話框再往內縮 2px）；
 #      範圍外緊貼的一圈是單色 → 整片填那個顏色；不是 → 只擦字的墨水再 inpaint。不是這段字的墨水（畫面：頭髮、框線、
 #      泡裡的小圖，見 split_ink）與別塊的字區一個像素都不動。
-#   3. 寫字：粗體字型（同 image_render.py 的字型表取粗的那個）；原字筆畫比我們的字粗兩成以上就加同色描邊補粗、
-#      找不到粗體檔就用一般字型加描邊（見 stroke_for）；全部畫在可排字範圍裡（超出的像素一律不寫）。
+#   3. 寫字：粗體字型（同 image_render.py 的字型表取粗的那個），不加描邊；找不到粗體檔才用一般字型加基本的描邊仿粗
+#      （見 stroke_for；v1 依原字粗細往上加描邊，粗體的泡「嘴」「道」筆畫黏成黑塊，v2 拿掉）；
+#      直書的波浪號「～」轉成直的、放大成約一整格長（見 draw_wave）；全部畫在可排字範圍裡（超出的像素一律不寫）。
 #   結果：泡內遮罩（free 是字區外擴的長方形）以外的像素一個都不變。
 # 和 image_render.py 共用的東西（字型表、避頭尾字、直書字形、缺字退回、編碼）照抄最小限度並註明出處——
 #   image_render.py 缺套件時在匯入當下就印失敗 JSON 並 sys.exit，不能當模組匯入。
@@ -48,7 +52,7 @@ try:
 except Exception:  # 直譯器裡缺套件：main() 回 RENDER_UNAVAILABLE；匯入這個模組本身不出錯、不印東西
     _IMPORT_OK = False
 
-RENDER_VERSION = 'manga-render-v1'
+RENDER_VERSION = 'manga-render-v2'
 
 # 同 image_render.py
 MAX_INPUT_BYTES = 24 * 1024 * 1024
@@ -103,6 +107,12 @@ BANGS = set('!?！？')                       # 驚嘆號、問號：兩個一�
 HALF = {'！': '!', '？': '?'}
 FULL = {'!': '！', '?': '？'}
 FAUX_BOLD = 24          # 找不到粗體字型檔時，用一般字型加 max(1, 字級/24) px 的同色描邊加粗
+BREAK_MARK = '|'        # 譯文裡的換欄記號（image-manga-v2）：只在這些位置換欄（見 parse_breaks、fit_text）
+SEG_SHRINK = 0.85       # 為了不在段裡換欄，字級最多比 S0（每個字都能換欄時放得下的字級）小 15%
+# 譯文沒有「|」時用標點切段：前一個單位以這些字結尾＝段的邊界
+SEG_PUNCT = set('，、。．！？!?…‥」』）】〕〉》｝,.;；:：～〜~—―')
+WAVE_LEN = 0.8          # 直書的波浪號放大到約 0.8 格長（字型裡的「～」只有半格寬，轉成直的看起來像一個小點）
+WAVE_MAX_SCALE = 2.5
 
 
 class RenderError(Exception):
@@ -302,8 +312,28 @@ def visible_text(s):
     return clean_text(''.join(out))
 
 
+def parse_breaks(text):
+    """譯文裡的換欄記號「|」（image-manga-v2）→ (拿掉記號、空白整理過的字串, 可以換欄的位置)。
+    位置＝字串裡的索引 i：可以在第 i 個字之前換欄（開頭、結尾的記號不算）。字串和 clean_text 的結果一樣
+    （空白併成一個、頭尾不留），v_cells／h_cells 每格的 'i' 就是這個字串裡的索引。原文裡真的有「|」的情形不處理（當成記號）。"""
+    out, brk, sp = [], set(), False
+    for c in text:
+        if c == BREAK_MARK:
+            brk.add(len(out) + (1 if (sp and out) else 0))
+            continue
+        if c.isspace():
+            sp = True
+            continue
+        if sp and out:
+            out.append(' ')
+        sp = False
+        out.append(c)
+    s = ''.join(out)
+    return s, frozenset(b for b in brk if 0 < b < len(s))
+
+
 def v_cells(text, fs):
-    """直書的格：[{k:'ch'|'tcy'|'rot', t:畫的字, src:原字, cls:'end'|'start'|None, glue:bool}]
+    """直書的格：[{k:'ch'|'tcy'|'rot', t:畫的字, src:原字, cls:'end'|'start'|None, glue:bool, i:在 clean_text(text) 裡的起點}]
     ch＝直立一格（標點換直式字形）；tcy＝兩個半形字橫排在一格（「!?」「!!」、兩位數字）；rot＝轉 90 度（英文字、三位以上數字、波浪號）。"""
     t = clean_text(text)
     out = []
@@ -322,9 +352,9 @@ def v_cells(text, fs):
             while k < len(run):
                 part = run[k:k + 2]
                 if len(part) == 2:
-                    out.append({'k': 'tcy', 't': part, 'src': part, 'cls': 'end', 'glue': k > 0})
+                    out.append({'k': 'tcy', 't': part, 'src': part, 'cls': 'end', 'glue': k > 0, 'i': i + k})
                 else:
-                    out.append({'k': 'ch', 't': FULL[part], 'src': part, 'cls': 'end', 'glue': k > 0})
+                    out.append({'k': 'ch', 't': FULL[part], 'src': part, 'cls': 'end', 'glue': k > 0, 'i': i + k})
                 k += 2
             i = j
             continue
@@ -334,45 +364,46 @@ def v_cells(text, fs):
                 j += 1
             run = t[i:j]
             if len(run) == 1:
-                out.append({'k': 'ch', 't': run, 'src': run, 'cls': None, 'glue': False})
+                out.append({'k': 'ch', 't': run, 'src': run, 'cls': None, 'glue': False, 'i': i})
             elif len(run) == 2 and run.isdigit():
-                out.append({'k': 'tcy', 't': run, 'src': run, 'cls': None, 'glue': False})
+                out.append({'k': 'tcy', 't': run, 'src': run, 'cls': None, 'glue': False, 'i': i})
             else:
-                out.append({'k': 'rot', 't': run, 'src': run, 'cls': None, 'glue': False})
+                out.append({'k': 'rot', 't': run, 'src': run, 'cls': None, 'glue': False, 'i': i})
             i = j
             continue
         cls = 'end' if ch in NO_START else ('start' if ch in NO_END else None)
         glue = bool(out) and ch in PAIRS and out[-1]['src'] == ch
         v = VERTICAL_FORMS.get(ch)
         if v and fs.path_for(v):
-            out.append({'k': 'ch', 't': v, 'src': ch, 'cls': cls, 'glue': glue})
+            out.append({'k': 'ch', 't': v, 'src': ch, 'cls': cls, 'glue': glue, 'i': i})
         elif ch in ROTATE or (v and ch in PAIRS):
-            out.append({'k': 'rot', 't': ch, 'src': ch, 'cls': cls, 'glue': glue})
+            out.append({'k': 'rot', 't': ch, 'src': ch, 'cls': cls, 'glue': glue, 'i': i})
         else:
-            out.append({'k': 'ch', 't': ch, 'src': ch, 'cls': cls, 'glue': glue})
+            out.append({'k': 'ch', 't': ch, 'src': ch, 'cls': cls, 'glue': glue, 'i': i})
         i += 1
     return out
 
 
 def h_cells(text):
-    """橫書的字塊：中日韓字與標點一字一塊，英數字一個字一塊（不拆），空白一塊。"""
+    """橫書的字塊：中日韓字與標點一字一塊，英數字一個字一塊（不拆），空白一塊。'i'＝在 clean_text(text) 裡的起點。"""
     t = clean_text(text)
     out = []
     i, n = 0, len(t)
     while i < n:
         ch = t[i]
         if ch == ' ':
-            out.append({'t': ' ', 'src': ' ', 'cls': None, 'glue': False, 'space': True})
+            out.append({'t': ' ', 'src': ' ', 'cls': None, 'glue': False, 'space': True, 'i': i})
             i += 1
         elif is_cjk(ch) or ch in NO_START or ch in NO_END:
             cls = 'end' if ch in NO_START else ('start' if ch in NO_END else None)
-            out.append({'t': ch, 'src': ch, 'cls': cls, 'glue': bool(out) and ch in PAIRS and out[-1]['src'] == ch, 'space': False})
+            out.append({'t': ch, 'src': ch, 'cls': cls, 'glue': bool(out) and ch in PAIRS and out[-1]['src'] == ch, 'space': False,
+                        'i': i})
             i += 1
         else:
             j = i
             while j < n and not (t[j] == ' ' or is_cjk(t[j]) or t[j] in NO_START or t[j] in NO_END):
                 j += 1
-            out.append({'t': t[i:j], 'src': t[i:j], 'cls': None, 'glue': False, 'space': False})
+            out.append({'t': t[i:j], 'src': t[i:j], 'cls': None, 'glue': False, 'space': False, 'i': i})
             i = j
     return out
 
@@ -387,6 +418,54 @@ def units_of(cells):
         else:
             units.append([c])
     return units
+
+
+def seg_starts(units, brk):
+    """每個單位前面是不是段的邊界（可以換欄）：[bool]（第 0 個固定 True）。
+    有「|」（brk 非空）：單位的第一格剛好從記號的位置開始才算（記號落在單位中間——例如「對|，」標點黏在前一個字——不算）；
+    沒有「|」：前一個單位以標點結尾才算（SEG_PUNCT）。空白的前後一律算（橫書的英文照字換行）。"""
+    ok = [True] * len(units)
+    for k in range(1, len(units)):
+        u, p = units[k], units[k - 1]
+        if u[0].get('space') or p[-1].get('space'):
+            ok[k] = True
+        elif brk:
+            ok[k] = u[0]['i'] in brk
+        else:
+            ok[k] = p[-1]['src'][-1:] in SEG_PUNCT
+    return ok
+
+
+def merge_segs(units, lens, spaces, ok, limit):
+    """照段的邊界把單位併成段（一段＝一個不能拆的單位）；一段比 limit 長（比一欄長）就不併、照原本的單位（段裡也能換欄）。
+    回 (段的單位, 長度, 是不是空白)。"""
+    groups = []
+    for k in range(len(units)):
+        if k == 0 or ok[k] or spaces[k] or spaces[k - 1]:
+            groups.append([k])
+        else:
+            groups[-1].append(k)
+    nu, nl, ns = [], [], []
+    for g in groups:
+        L = sum(lens[k] for k in g)
+        if len(g) > 1 and L > limit + 1e-6:
+            for k in g:
+                nu.append(units[k])
+                nl.append(lens[k])
+                ns.append(spaces[k])
+        else:
+            nu.append([c for k in g for c in units[k]])
+            nl.append(L)
+            ns.append(len(g) == 1 and spaces[g[0]])
+    return nu, nl, ns
+
+
+def breaks_segment(fit, ok):
+    """排好的欄（行）有沒有在段的中間換欄（fit 是每個字都能換欄的排法，lines 是單位索引）。"""
+    for line in fit['lines'][1:]:
+        if line and not ok[line[0]]:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -481,9 +560,89 @@ def place_rect(U, bw, bh, pref=None):
     return int(xs[k]), int(ys[k]), int(len(xs))
 
 
+def place_cols(U, Ls, size, pitch, vertical, pref, stroke):
+    """整塊長方形放不下時的放法（manga-render-v2）：欄（行）照欄距排好，每一欄沿欄的方向各自找放得下的位置——
+    雲朵形、有凹口的泡，長方形的角會撞到凹口，原作的欄也是各自順著泡的形狀上下錯開。
+    Ls＝每欄長度（px）；直書的欄由右往左、盡量頂端對齊；橫書的行由上往下、各行置中。每欄（含描邊）整條落在 U 裡。
+    回 ([每欄左上角 (x, y)（U 座標，不含描邊）], 可放的位置數) 或 None。"""
+    V = U if vertical else U.T                    # V 裡的「欄」一律是直的
+    Hv, Wv = V.shape
+    sw = int(math.ceil(size + 2 * stroke))
+    Lp = [int(math.ceil(L + 2 * stroke)) for L in Ls]
+    K = len(Ls)
+    if K == 0 or sw > Wv or max(Lp) > Hv or sw < 1:
+        return None
+    A = cv2.erode(V.astype(np.uint8), np.ones((1, sw), np.uint8), anchor=(0, 0),
+                  borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    A[:, Wv - sw + 1:] = 0                        # A[y,x]＝寬 sw 的欄左緣放在 x 時，這一列整條在 U 裡
+    B = {}
+    for L in set(Lp):
+        b = cv2.erode(A, np.ones((L, 1), np.uint8), anchor=(0, 0), borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        b[Hv - L + 1:, :] = 0                     # b[y,x]＝長 L 的欄頂端放在 y 時整條在 U 裡
+        B[L] = b
+    if pref is None:
+        ys, xs = np.nonzero(V)
+        if len(xs) == 0:
+            return None
+        pa, pl = float(xs.mean()), float(ys.mean())
+    else:
+        pa, pl = (float(pref[0]), float(pref[1])) if vertical else (float(pref[1]), float(pref[0]))
+    sgn = -1 if vertical else 1
+    lmax = max(Lp)
+    best, count = None, 0
+    for x0 in range(0, Wv - sw + 1):
+        xk = [int(round(x0 + sgn * k * pitch)) for k in range(K)]
+        if min(xk) < 0 or max(xk) > Wv - sw:
+            continue
+        yk, cost = [], 0.0
+        for k in range(K):
+            col = np.flatnonzero(B[Lp[k]][:, xk[k]])
+            if len(col) == 0:
+                break
+            ideal = (pl - lmax / 2.0) if vertical else (pl - Lp[k] / 2.0)
+            j = int(np.argmin(np.abs(col - ideal)))
+            yk.append(int(col[j]))
+            cost += float(col[j] - ideal) ** 2
+        else:
+            count += 1
+            ca = (min(xk) + max(xk) + sw) / 2.0
+            score = (ca - pa) ** 2 + cost / K
+            if best is None or score < best[0] - 1e-9:
+                best = (score, xk, yk)
+    if best is None:
+        return None
+    _, xk, yk = best
+    pos = [(x + stroke, y + stroke) if vertical else (y + stroke, x + stroke) for x, y in zip(xk, yk)]
+    return pos, count
+
+
 # ---------------------------------------------------------------------------
 # 畫字
 # ---------------------------------------------------------------------------
+
+def draw_wave(cov, fs, ch, cx, y, cell, size, stroke):
+    """直書的波浪號（「～」「〜」「~」）：橫的字形轉 90 度變成直的，再放大到約 WAVE_LEN 格長（最多 WAVE_MAX_SCALE 倍），
+    置中在這一格（cx＝欄中線、y＝格頂、cell＝格長）。字型裡的「～」只有半格寬，只轉不放大看起來像一個小點（v1 的觀察）。"""
+    tile = Image.new('L', (4 * size, 2 * size), 0)
+    td = ImageDraw.Draw(tile)
+    x = size
+    for p, t in fs.pieces(ch, count=True):
+        f = tt(p, size)
+        td.text((x, size), t, font=f, anchor='lm', fill=255, stroke_width=stroke, stroke_fill=255)
+        x += f.getlength(t)
+    bb = tile.getbbox()
+    if not bb:
+        return
+    tile = tile.crop(bb).rotate(-90, expand=True)   # 順時針 90 度：波浪由上往下
+    w, h = tile.size
+    k = min(WAVE_MAX_SCALE, (WAVE_LEN * size) / max(1, h))
+    if k > 1:
+        tile = tile.resize((max(1, int(round(w * k))), max(1, int(round(h * k)))), Image.LANCZOS)
+        w, h = tile.size
+    layer = Image.new('L', cov.size, 0)
+    layer.paste(tile, (int(round(cx - w / 2.0)), int(round(y + (cell - h) / 2.0))))
+    cov.paste(ImageChops.lighter(cov, layer))
+
 
 def draw_fit(cov, fit, fs, ox, oy):
     """把排好的字畫進 cov（L 圖，innerBox 大小，255＝字）。ox, oy＝字塊在 cov 裡的左上角。回每欄（行）的字串。"""
@@ -492,12 +651,15 @@ def draw_fit(cov, fit, fs, ox, oy):
     stroke = fit.get('stroke', 0)
     mid = fs.mid(size)
     texts = []
+    cols = fit.get('cols')        # 每欄各自錯開的放法（place_cols）：每欄的左上角；None＝整塊長方形
     if fit['mode'] == 'v':
         pitch = size * COL_GAP
         right = ox + fit['w']
         for k, line in enumerate(fit['lines']):
             cx = right - size / 2.0 - k * pitch
             y = float(oy)
+            if cols:
+                cx, y = cols[k][0] + size / 2.0, float(cols[k][1])
             s = ''
             for ui in line:
                 for c in fit['units'][ui]:
@@ -507,6 +669,8 @@ def draw_fit(cov, fit, fs, ox, oy):
                         for p, t in fs.pieces(c['t'], count=True):
                             d.text((cx, y + size / 2.0 - mid), t, font=tt(p, size), anchor='mm', fill=255,
                                    stroke_width=stroke, stroke_fill=255)
+                    elif c['k'] == 'rot' and len(c['t']) == 1 and c['t'] in ROTATE:
+                        draw_wave(cov, fs, c['t'], cx, y, L, size, stroke)
                     elif c['k'] == 'tcy':
                         w = fs.length(c['t'], size)
                         sz = size if (c['t'][0] in BANGS or w <= size) else max(6, int(size * size / w))
@@ -537,6 +701,8 @@ def draw_fit(cov, fit, fs, ox, oy):
             Ls = line_len(line, fit['lens'], fit['spaces'])
             x = ox + (fit['w'] - Ls) / 2.0
             cy = oy + size / 2.0 + k * pitch
+            if cols:
+                x, cy = float(cols[k][0]), cols[k][1] + size / 2.0
             s = ''
             for ui in line:
                 for c in fit['units'][ui]:
@@ -603,7 +769,7 @@ def draw(work, det, items, lang):
             stats['unmatched'] += 1
             info.append({'id': it['id'], 'status': 'unmatched'})
             continue
-        text = visible_text(it['dst'])
+        text, brk = parse_breaks(visible_text(it['dst']))
         if not text:
             stats['unrenderable'] += 1
             info.append({'id': r['id'], 'status': 'unrenderable'})
@@ -623,29 +789,31 @@ def draw(work, det, items, lang):
         inner = r['inner']
         orig = orig_size(ink, r, fs)
         vertical = r['dir'] == 'v' and lang in VERT_LANGS
-        # 可排字範圍：泡內遮罩往內縮、扣掉別塊的字區與擬聲。邊距跟字級成比例：字級分段（每段約縮兩成），
-        #   同一段共用那段最大字級的邊距（保守）
+        # 可排字範圍：泡內遮罩往內縮、扣掉別塊的字區與擬聲。邊距跟字級成比例，每一級字級各算各的（v1 是每縮約兩成
+        #   共用那段最大字級的邊距，小一級的字也得留大字的邊距——L548 左下的小泡因此從 11 縮到 10，見計畫第 5 階段）
         #   畫面（不是這段字的墨水：泡裡的小圖、free 範圍裡的頭髮與背景）也扣掉，字不寫在畫上
         others = [b for (i, b) in all_boxes if i != r['id']]
         glyph, art = split_ink(ink, r)
-        weight = stroke_px(glyph)
         # 照原字的排法（見 layout_one）：直書欄長＝原字區的高、橫書行寬＝原字區的寬；字塊中心對準原字區中心。
         #   直書的框改橫書畫（目標語不直書）時原字的形狀不能照搬，不給
         bx1, by1, bx2, by2 = r['box']
         ref = None
         if vertical == (r['dir'] == 'v'):
             ref = ((by2 - by1) if vertical else (bx2 - bx1), ((bx1 + bx2) / 2.0 - ib[0], (by1 + by2) / 2.0 - ib[1]))
-        fit = None
-        for band in _size_bands(orig):
-            g = max(2, int(round(GUARD * band[0])))
-            mg = max(3, int(round(BUBBLE_MARGIN * band[0]))) if r['kind'] == 'bubble' else 1
-            U = cv2.erode(inner.astype(np.uint8), _disk(INNER_SHRINK + mg), borderType=cv2.BORDER_CONSTANT,
-                          borderValue=0).astype(bool) if r['kind'] == 'bubble' else _shrink_rect(inner, mg)
-            U &= ~_box_mask(inner.shape, ib, others, g)
-            U &= ~cv2.dilate(art.astype(np.uint8), _disk(g)).astype(bool)
-            fit = layout_band(text, fs, U, band, vertical, weight, ref)
-            if fit is not None:
-                break
+        ucache = {}
+
+        def U_at(s, r=r, inner=inner, ib=ib, others=others, art=art, ucache=ucache):
+            g = max(2, int(round(GUARD * s)))
+            mg = max(3, int(round(BUBBLE_MARGIN * s))) if r['kind'] == 'bubble' else 1
+            U = ucache.get((g, mg))
+            if U is None:
+                U = cv2.erode(inner.astype(np.uint8), _disk(INNER_SHRINK + mg), borderType=cv2.BORDER_CONSTANT,
+                              borderValue=0).astype(bool) if r['kind'] == 'bubble' else _shrink_rect(inner, mg)
+                U &= ~_box_mask(inner.shape, ib, others, g)
+                U &= ~cv2.dilate(art.astype(np.uint8), _disk(g)).astype(bool)
+                ucache[(g, mg)] = U
+            return U
+        fit = fit_text(text, brk, fs, U_at, orig, vertical, ref)
         if fit is None:
             stats['tooLong'] += 1
             info.append({'id': r['id'], 'status': 'tooLong', 'orig': orig, 'kind': r['kind']})
@@ -655,6 +823,7 @@ def draw(work, det, items, lang):
         h_, w_ = inner.shape
         cov = Image.new('L', (w_, h_), 0)
         texts = draw_fit(cov, fit, fs, fit['pos'][0], fit['pos'][1])
+        U = U_at(fit['size'])
         a = np.asarray(cov, np.float32) / 255.0
         a[~U] = 0.0                       # 可排字範圍以外一個像素都不寫
         if not (a >= 0.5).any():
@@ -674,7 +843,7 @@ def draw(work, det, items, lang):
         touched[ib[1]:ib[3], ib[0]:ib[2]] |= a > 0
         x, y = fit['pos']
         info.append({'id': r['id'], 'status': 'drawn', 'mode': fit['mode'], 'size': fit['size'], 'orig': orig,
-                     'lines': texts, 'kind': r['kind'],
+                     'lines': texts, 'kind': r['kind'], 'seg': fit['seg'], 'stroke': fit['stroke'],
                      'rect': [ib[0] + x, ib[1] + y, ib[0] + x + int(math.ceil(fit['w'])), ib[1] + y + int(math.ceil(fit['h']))]})
         stats['drawn'] += 1
         stats['vertical'] += 1 if fit['mode'] == 'v' else 0
@@ -753,57 +922,42 @@ def orig_size(ink, r, fs):
     return max(MIN_FONT, int(round(size)))
 
 
-def _size_bands(orig):
-    # 邊距跟字級成比例：從原字級往下，每一段字級共用同一個可排字範圍（範圍用那段最大字級的邊距，保守）
-    bands = []
-    s = orig
-    while s >= MIN_FONT:
-        lo = max(MIN_FONT, int(s * 0.8))
-        bands.append((s, lo))
-        s = lo - 1
-    return bands
+def stroke_for(fs, size):
+    """寫字要加多粗的同色描邊（px）：粗體字型檔＝0（v1 依原字粗細往上加描邊，粗體的泡「嘴」「道」筆畫黏成黑塊）；
+    找不到粗體檔、用一般字型＝基本的仿粗 max(1, 字級/FAUX_BOLD)，不再依原字粗細往上加。"""
+    return 0 if fs.bold else max(1, int(round(size / FAUX_BOLD)))
 
 
-def layout_band(text, fs, U, band, vertical, weight, ref=None):
-    hi, lo = band
-    for s in range(hi, lo - 1, -1):
-        fit = layout_one(text, fs, U, s, vertical, stroke_for(fs, s, weight), ref)
+def fit_text(text, brk, fs, U_at, orig, vertical, ref):
+    """找字級與排法（見檔頭第 1 步）。text＝parse_breaks 整理過的字串、brk＝「|」的位置；U_at(size)＝那一級的可排字範圍。
+    1. 每個單位都能換欄（v1 的排法），從原字級每次縮 1px 到 MIN_FONT，第一個放得下的＝S0 的排法；都放不下回 None。
+    2. S0 的排法在段的中間換欄 → 從 S0 往下到 S0×SEG_SHRINK（不低於 MIN_FONT）找只在段的邊界換欄的排法，
+       找得到用最大的那一級；找不到用 S0 的排法。"""
+    fit0 = None
+    for s in range(orig, MIN_FONT - 1, -1):
+        fit0 = layout_one(text, fs, U_at(s), s, vertical, stroke_for(fs, s), ref)
+        if fit0 is not None:
+            break
+    if fit0 is None:
+        return None
+    ok = seg_starts(fit0['units'], brk)
+    if not breaks_segment(fit0, ok):
+        return fit0
+    s0 = fit0['size']
+    lo = max(MIN_FONT, int(math.ceil(s0 * SEG_SHRINK - 1e-9)))
+    for s in range(s0, lo - 1, -1):
+        fit = layout_one(text, fs, U_at(s), s, vertical, stroke_for(fs, s), ref, seg=(ok, bool(brk), lo))
         if fit is not None:
             return fit
-    return None
+    return fit0
 
 
-def stroke_px(mask):
-    """筆畫粗細（px）：墨水像素到最近的非墨水的距離平均約是筆畫寬的四分之一（長條筆畫）。"""
-    if not mask.any():
-        return 0.0
-    dt = cv2.distanceTransform(np.pad(mask, 1).astype(np.uint8), cv2.DIST_L2, 3)
-    return 4.0 * float(dt[dt > 0].mean())
-
-
-_ref_weight = {}
-
-
-def stroke_for(fs, size, weight):
-    """寫字要加多粗的同色描邊（px）：
-    ・找不到粗體字型檔：至少 max(1, 字級/FAUX_BOLD)（一般字型描邊加粗）；
-    ・原字的筆畫（weight，見 stroke_px）比我們的字型在同字級粗兩成以上：補上差的一半（兩側各加），最多字級的 1/10。"""
-    base = 0 if fs.bold else max(1, int(round(size / FAUX_BOLD)))
-    k = (fs.path, size)
-    ours = _ref_weight.get(k)
-    if ours is None:
-        f = tt(fs.path, size)
-        im = Image.new('L', (int(size * (len(INK_REF) + 2)), int(size * 2)), 0)
-        ImageDraw.Draw(im).text((size, size), INK_REF, font=f, anchor='lm', fill=255)
-        ours = _ref_weight[k] = stroke_px(np.asarray(im) >= 128)
-    if weight and ours and weight > 1.2 * ours:
-        extra = int(round((weight - ours) / 2.0))
-        return max(base, min(extra, max(1, size // 10)))
-    return base
-
-
-def layout_one(text, fs, U, size, vertical, stroke=0, ref=None):
+def layout_one(text, fs, U, size, vertical, stroke=0, ref=None, seg=None):
     """在可排字範圍 U（bool，innerBox 座標）裡用字級 size 排版；放不下回 None。stroke＝描邊加粗的 px（字塊四邊各多佔這麼多）。
+    seg＝(ok, marked, s_lo)：只在段的邊界換欄（ok＝seg_starts 的結果；marked＝邊界來自「|」；s_lo＝這次允許的最小字級）。
+      段比一欄長（縮到 s_lo 仍比一欄長）就在段裡切：「|」切的段（每段 2–6 字）以可排字範圍的長度為一欄；
+      標點切的段（常是整個子句）以原字的欄長（ref）為一欄。
+      None＝每個單位都能換欄（v1 的排法）。
     ref＝(原字區的欄長或行寬, (原字區中心 x, y))：照原字的排法——
       欄（行）數＝欄長不超過原字區的高（橫書：行寬不超過原字區的寬；容許多半格）所需的最少欄數；
       這個欄數放不下才加欄（欄變短），加到最多還放不下才減欄（欄比原字長、可能放得進泡的其他地方），都不行回 None（外層縮字）；
@@ -828,6 +982,13 @@ def layout_one(text, fs, U, size, vertical, stroke=0, ref=None):
         lens = unit_lens(units, lambda c: cell_len_v(c, fs, size))
     else:
         lens = unit_lens(units, lambda c: fs.length(c['t'], size))
+    if seg is not None:
+        # 段比一欄長＝縮到這次允許的最小字級 s_lo 仍比一欄長（長度跟字級成正比，換算到 s_lo 比）：只有這種段在段裡切；
+        #   其餘的段寧可縮字也不切（在 s_lo 放得下的段，不能因為在大字級放不下就被切開）
+        ok, marked, s_lo = seg
+        along_px = float(Hu if vertical else Wu)
+        limit = along_px if (marked or ref is None) else min(along_px, ref[0] + 0.5 * s_lo)
+        units, lens, spaces = merge_segs(units, lens, spaces, ok, limit * size / float(s_lo))
     total = sum(L for L, s in zip(lens, spaces) if not s)
     if total * pitch > area:
         return None                # 字的總面積比可排字範圍還大：這一級一定放不下
@@ -846,9 +1007,25 @@ def layout_one(text, fs, U, size, vertical, stroke=0, ref=None):
         k = len(lines)
         if k < n:
             return None            # 少於 n 欄就排得下的，在更小的 n 會試到
-        bw, bh = ((k - 1) * pitch + size, longest) if vertical else (longest, (k - 1) * pitch + size)
+        p = place(lines)
+        return None if p is None else (p['count'], k, longest, lines, p)
+
+    def place(lines):
+        # 先試整塊長方形（v1 的放法）；放不下再試每欄各自錯開（place_cols）。回 {pos, w, h, cols, count} 或 None
+        Ls = [line_len(x, lens, spaces) for x in lines]
+        k = len(lines)
+        bw, bh = ((k - 1) * pitch + size, max(Ls)) if vertical else (max(Ls), (k - 1) * pitch + size)
         pl = place_rect(U, bw + 2 * stroke, bh + 2 * stroke, pref)
-        return None if pl is None else (pl[2], k, longest)
+        if pl is not None:
+            return {'pos': (pl[0] + stroke, pl[1] + stroke), 'w': bw, 'h': bh, 'cols': None, 'count': pl[2]}
+        pc = place_cols(U, Ls, size, pitch, vertical, pref, stroke)
+        if pc is None:
+            return None
+        cols, count = pc
+        rects = [(x, y, x + size, y + L) if vertical else (x, y, x + L, y + size) for (x, y), L in zip(cols, Ls)]
+        x1, y1 = min(q[0] for q in rects), min(q[1] for q in rects)
+        x2, y2 = max(q[2] for q in rects), max(q[3] for q in rects)
+        return {'pos': (x1, y1), 'w': x2 - x1, 'h': y2 - y1, 'cols': cols, 'count': count}
     best = None
     if ref is None:
         for n in range(n_min, n_hi + 1):
@@ -869,13 +1046,15 @@ def layout_one(text, fs, U, size, vertical, stroke=0, ref=None):
                 break
     if best is None:
         return None
-    _, k, cap = best
+    _, k, cap, lines0, p0 = best
+    # 欄長平均分（不留只有一兩個字的最後一欄）；平均分之後放不下（各欄錯開時可能）就用 balanced 的分法
     lines = even_split(lens, spaces, k, cap)
-    longest = max(line_len(x, lens, spaces) for x in lines)
-    bw, bh = ((k - 1) * pitch + size, longest) if vertical else (longest, (k - 1) * pitch + size)
-    pl = place_rect(U, bw + 2 * stroke, bh + 2 * stroke, pref)
+    p = place(lines)
+    if p is None:
+        lines, p = lines0, p0
     return {'size': size, 'mode': 'v' if vertical else 'h', 'units': units, 'lines': lines, 'lens': lens,
-            'spaces': spaces, 'w': bw, 'h': bh, 'pos': (pl[0] + stroke, pl[1] + stroke), 'n': k, 'stroke': stroke}
+            'spaces': spaces, 'w': p['w'], 'h': p['h'], 'pos': p['pos'], 'cols': p['cols'], 'n': k, 'stroke': stroke,
+            'seg': seg is not None}
 
 
 def even_split(lens, spaces, k, cap):

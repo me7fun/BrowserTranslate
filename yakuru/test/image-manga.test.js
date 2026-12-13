@@ -305,18 +305,18 @@ test('validateRegions／checkDetectOutput：id 1..N 連號、box 在圖內的整
     assert.throws(() => imageManga.checkDetectOutput(res, wh), (e) => e.code === 'IMAGE_RENDER_FAILED' && e.reason === reason, reason);
   }
   assert.equal(DETECT_VERSION, 'detect-v1');
-  assert.equal(MANGA_PROMPT_VERSION, 'image-manga-v1');
-  assert.equal(MANGA_RENDER_VERSION, 'manga-render-v1');
+  assert.equal(MANGA_PROMPT_VERSION, 'image-manga-v2');
+  assert.equal(MANGA_RENDER_VERSION, 'manga-render-v2');
   // 和 Python 模組的版本相同
   assert.match(fs.readFileSync(imageManga.DETECT_SCRIPT_PATH, 'utf8'), /^DETECT_VERSION = 'detect-v1'$/m);
-  assert.match(fs.readFileSync(imageManga.MANGA_RENDER_SCRIPT_PATH, 'utf8'), /^RENDER_VERSION = 'manga-render-v1'$/m);
+  assert.match(fs.readFileSync(imageManga.MANGA_RENDER_SCRIPT_PATH, 'utf8'), /^RENDER_VERSION = 'manga-render-v2'$/m);
 });
 
 // ---------------------------------------------------------------------------
 // 提示、快取鍵
 // ---------------------------------------------------------------------------
 
-test('提示：使用者訊息只放寬、高、目標語言、編號個數；系統提示 image-manga-v1 寫明不可信、不回座標、輸出格式、五種類別、一個框一句話、振假名、口吻、unboxed', () => {
+test('提示：使用者訊息只放寬、高、目標語言、編號個數；系統提示 image-manga-v2 寫明不可信、不回座標、輸出格式、五種類別、一個框一句話、振假名、口吻、unboxed', () => {
   const p = buildMangaPrompt({ width: 760, height: 1100, targetLang: 'zh-TW', langName: '繁體中文', count: 6 });
   assert.match(p, /regions=6/);
   assert.match(p, /1 到 6/);
@@ -347,9 +347,188 @@ test('快取鍵：三把漫畫鍵和一段式兩把互不相同；換模型、�
   }
   for (const same of [{ model: 'sonnet' }, { targetLang: 'ja' }, { thinking: true }]) assert.equal(mangaRouteCacheKey({ ...base, ...same }), route);
   assert.notEqual(mangaRouteCacheKey({ ...base, detector: 'detect-v2' }), route);
-  assert.notEqual(mangaRenderCacheKey({ ...base, renderVersion: 'manga-render-v2' }), rend);
+  assert.notEqual(mangaRenderCacheKey({ ...base, renderVersion: 'manga-render-v1' }), rend);
   assert.equal(mangaCacheKey({ ...base, thinking: false }), text);
   assert.equal(mangaRenderCacheKey({ ...base, detector: DETECT_VERSION, renderVersion: MANGA_RENDER_VERSION }), rend);
+});
+
+// ---------------------------------------------------------------------------
+// 第 5 階段：換欄記號「|」、unboxed 照寫快取、版本換了舊快取不命中
+// ---------------------------------------------------------------------------
+
+test('提示 image-manga-v2：say 的譯文用半形「|」標可換欄的位置（只用在 say）；unboxed 寫明只算人物說的話與旁白，章名、話數、作者名、招牌、商標、頁碼、擬聲不算；舊提示 image-manga-v1 還在', () => {
+  const sys = loadMangaSystemPrompt();
+  assert.match(sys, /## 換行記號 `\|`/);
+  assert.match(sys, /半形直線 `\|`/);
+  assert.match(sys, /`\|` 只用在 `say` 的譯文裡/);
+  assert.match(sys, /"千鳥妳就\|跟著鳩野，\|把外場的\|工作\|學起來～"/);
+  const unb = sys.slice(sys.indexOf('## 框外的字'));
+  assert.ok(sys.includes('## 框外的字'));
+  for (const w of ['章名', '話數', '作者名', '招牌', '商標', '頁碼', '擬聲']) assert.ok(/不算：[^\n]*/.exec(unb)[0].includes(w), `unboxed 不算的清單有「${w}」`);
+  assert.match(unb, /拿不準算不算的，不要算/);
+  assert.ok(fs.existsSync(path.join(__dirname, '..', 'prompts', 'image-manga-v1.md')), '舊提示留著');
+});
+
+test('decodeMangaOutput／mangaBlocks：say 的譯文帶「|」——解碼後照留（畫法要用）、回應的 dst 去掉「|」；去掉「|」後是空白 → 那筆丟掉；去掉「|」後是 same → 當成 same', () => {
+  const out = decodeMangaOutput({ items: [[1, 'おはよう', '早|安|啊', 'say'], [2, 'X', ' | ', 'say'], [3, '北海道', 'same|', 'say']], unboxed: 0 }, R3);
+  assert.deepEqual(out.items, [{ id: 1, src: 'おはよう', dst: '早|安|啊', cat: 'say' }, { id: 3, src: '北海道', dst: 'same|', cat: 'same' }]);
+  assert.equal(out.dropped, 1, '只有「|」的譯文丟掉');
+  assert.deepEqual(imageManga.mangaBlocks(out.items, R3), [{ box: R3[0].box, dir: R3[0].dir, src: 'おはよう', dst: '早安啊' }]);
+  assert.equal(decodeMangaOutput({ items: [[1, 'a', '||', 'say'], [2, 'b', '走|吧', 'say']] }, R3).dropped, 1);
+  assert.throws(() => decodeMangaOutput({ items: [[1, 'a', '|', 'say']] }, R3), /沒有任何一筆合格/);
+  assert.equal(decodeMangaOutput({ items: [[1, 'a', '|SAME |', 'say']] }, R3).items[0].cat, 'same');
+});
+
+test('漫畫路線：譯文帶「|」→ 畫法收到帶「|」的譯文、回應的 blocks 不帶「|」；文字快取存帶「|」的；快取命中回應也不帶「|」；「same|」不畫', async () => {
+  const t = makeDeps({ claude: fakeClaude({ manga: () => ({ items: [[1, '原1', '走|吧', 'say'], [2, '原2', '好|的|啦', 'say'], [3, '原3', 'SAME|', 'say']], unboxed: 0 }) }) });
+  const r = await run(body(), t.deps);
+  assert.equal(r.result.partial, undefined);
+  assert.deepEqual(r.result.blocks.map((b) => b.dst), ['走吧', '好的啦']);
+  assert.deepEqual(t.mangaRenderer.calls[0].items, [{ id: 1, dst: '走|吧' }, { id: 2, dst: '好|的|啦' }]);
+  const k = keysOf();
+  assert.deepEqual((await t.deps.cache.get(k.mText)).data.items.map((x) => x[2]), ['走|吧', '好|的|啦', 'SAME|']);
+  assert.ok(await has(t.deps.cache, k.mRender));
+  const again = await run(body(), t.deps);
+  assert.equal(again.cached, true);
+  assert.deepEqual(again.result, r.result);
+  // 只剩文字快取：畫法再收到帶「|」的譯文，回應照樣不帶
+  await t.deps.cache.remove(k.mRender);
+  const third = await run(body(), t.deps);
+  assert.equal(t.claude.calls.length, 1);
+  assert.deepEqual(t.mangaRenderer.calls[1].items, [{ id: 1, dst: '走|吧' }, { id: 2, dst: '好|的|啦' }]);
+  assert.deepEqual(third.result.blocks.map((b) => b.dst), ['走吧', '好的啦']);
+  // 只有「|」的譯文：丟筆 → partial、兩把快取都不寫
+  const u = makeDeps({ claude: fakeClaude({ manga: () => ({ items: [[1, '原1', '|', 'say'], [2, '原2', '走|吧', 'say'], [3, '原3', '', 'sfx']], unboxed: 0 }) }) });
+  const ru = await run(body(), u.deps);
+  assert.equal(ru.result.partial, true);
+  assert.deepEqual(ru.result.blocks.map((b) => b.dst), ['走吧']);
+  for (const key of [k.mText, k.mRender]) assert.equal(await has(u.deps.cache, key), false);
+});
+
+test('unboxed>0（框外還有台詞，沒有丟筆、沒有漏編號）→ 回應標 partial；文字與譯圖快取都寫、內容帶 unboxed；再來命中：不偵測、不呼叫 claude、不畫圖，回應照樣標 partial；只剩文字快取：只畫圖、照樣 partial', async () => {
+  const t = makeDeps({ claude: fakeClaude({ manga: (n) => ({ ...allSay(n), unboxed: 2 }) }) });
+  const r = await run(body(), t.deps);
+  assert.equal(r.result.partial, true);
+  assert.deepEqual(Object.keys(r.result).sort(), ['blocks', 'height', 'partial', 'rendered', 'width'], '回應不帶 unboxed 欄位');
+  const k = keysOf();
+  assert.equal((await t.deps.cache.get(k.mText)).data.unboxed, 2);
+  assert.equal((await t.deps.cache.get(k.mRender)).data.unboxed, 2);
+  const again = await run(body(), t.deps);
+  assert.equal(again.cached, true);
+  assert.equal(again.result.partial, true, '快取命中也標 partial');
+  assert.deepEqual(again.result, r.result);
+  assert.deepEqual([t.detector.calls.length, t.claude.calls.length, t.mangaRenderer.calls.length], [1, 1, 1]);
+  assert.match(t.logs.join('\n'), /圖片翻譯 task=image route=manga .*cached=false.*partial=true unboxed=2/);
+  await t.deps.cache.remove(k.mRender);
+  const third = await run(body(), t.deps);
+  assert.equal(third.result.partial, true);
+  assert.deepEqual([t.detector.calls.length, t.claude.calls.length, t.mangaRenderer.calls.length], [1, 1, 2]);
+  assert.equal((await t.deps.cache.get(k.mRender)).data.unboxed, 2, '譯圖快取重新寫回、帶 unboxed');
+  // 譯圖快取的 unboxed 壞掉（不是 0 到 200 的整數）→ 當作沒有
+  for (const bad of [-1, 1.5, '2', 201]) {
+    const hit = await t.deps.cache.get(k.mRender);
+    await t.deps.cache.set(k.mRender, { ...hit, data: { ...hit.data, unboxed: bad } });
+    const n = t.mangaRenderer.calls.length;
+    await run(body(), t.deps);
+    assert.equal(t.mangaRenderer.calls.length, n + 1, `unboxed=${JSON.stringify(bad)} 不算命中`);
+  }
+  // 丟筆＋unboxed、漏編號＋unboxed：照舊兩把都不寫
+  for (const manga of [() => ({ items: [[1, 'a', 'b', 'say'], [2, 'a', 'b', 'bogus'], [3, 'c', 'd', 'say']], unboxed: 1 }),
+    () => ({ items: [[1, 'a', 'b', 'say'], [2, 'c', 'd', 'say']], unboxed: 1 })]) {
+    const u = makeDeps({ claude: fakeClaude({ manga }) });
+    assert.equal((await run(body(), u.deps)).result.partial, true);
+    for (const key of [k.mText, k.mRender]) assert.equal(await has(u.deps.cache, key), false);
+  }
+});
+
+test('提示 image-manga-v2：類別 cut（框只框到一段話的一部分、一個框裡有兩段不相干的字）不翻、譯文空字串；只有邊緣切到一點點才照整段讀；框外的字不可以併進任何一個框', () => {
+  const sys = loadMangaSystemPrompt();
+  assert.match(sys, /- `cut`：框和字對不上/);
+  assert.match(sys, /框只框到一段話的一部分/);
+  assert.match(sys, /一個框裡有兩段不相干的字/);
+  assert.match(sys, /`cut`：原文照框裡看得到的字寫，譯文給空字串/);
+  assert.match(sys, /只有字比框多出一點點（框的邊切到字的邊緣）時，才照整段完整讀出/);
+  assert.match(sys, /框外的字不可以併進任何一個框的原文或譯文/);
+  assert.match(sys, /上面六種之一/);
+});
+
+test('decodeMangaOutput：類別 cut 照收（譯文不是空字串也照樣是 cut）；mangaBlocks 不給腳本 cut 的框', () => {
+  const out = decodeMangaOutput({ items: [[1, '俺は愛す', '', 'cut'], [2, '汚い唾を', '骯髒', 'cut'], [3, '原', '譯', 'say']], unboxed: 0 }, R3);
+  assert.deepEqual(out.items.map((i) => i.cat), ['cut', 'cut', 'say']);
+  assert.equal(out.dropped, 0);
+  assert.deepEqual(imageManga.mangaBlocks(out.items, R3), [{ box: R3[2].box, dir: R3[2].dir, src: '原', dst: '譯' }]);
+});
+
+test('cut（框和字對不上）→ 那個框不送進畫法（不擦不寫）、回應標 partial；文字與譯圖快取照寫、內容帶 cut；再來命中仍 partial；只剩文字快取時只畫圖、仍 partial；log 有 cut=n', async () => {
+  const t = makeDeps({ claude: fakeClaude({ manga: () => ({ items: [[1, '俺は愛す', '', 'cut'], [2, '汚い唾を', '骯髒', 'cut'], [3, '原3', '走|吧', 'say']], unboxed: 0 }) }) });
+  const r = await run(body(), t.deps);
+  assert.equal(r.result.partial, true);
+  assert.deepEqual(Object.keys(r.result).sort(), ['blocks', 'height', 'partial', 'rendered', 'width'], '回應不帶 cut 欄位');
+  assert.deepEqual(r.result.blocks.map((b) => b.dst), ['走吧']);
+  assert.deepEqual(t.mangaRenderer.calls[0].items, [{ id: 3, dst: '走|吧' }], 'cut 的框不送進畫法');
+  const k = keysOf();
+  assert.deepEqual((await t.deps.cache.get(k.mText)).data.items.map((x) => x[3]), ['cut', 'cut', 'say']);
+  assert.equal((await t.deps.cache.get(k.mRender)).data.cut, 2);
+  const all = t.logs.join('\n');
+  assert.match(all, /翻譯結束 task=image route=manga .* cut=2/);
+  assert.match(all, /圖片翻譯 task=image route=manga .*cached=false.*partial=true cut=2/);
+  const again = await run(body(), t.deps);
+  assert.equal(again.cached, true);
+  assert.equal(again.result.partial, true, '快取命中也標 partial');
+  assert.deepEqual(again.result, r.result);
+  assert.deepEqual([t.detector.calls.length, t.claude.calls.length, t.mangaRenderer.calls.length], [1, 1, 1]);
+  await t.deps.cache.remove(k.mRender);
+  const third = await run(body(), t.deps);
+  assert.equal(third.result.partial, true);
+  assert.deepEqual([t.detector.calls.length, t.claude.calls.length, t.mangaRenderer.calls.length], [1, 1, 2]);
+  assert.deepEqual(t.mangaRenderer.calls[1].items, [{ id: 3, dst: '走|吧' }]);
+  assert.equal((await t.deps.cache.get(k.mRender)).data.cut, 2);
+  // 譯圖快取的 cut 壞掉（不是 0 到 200 的整數）→ 當作沒有
+  for (const bad of [-1, 1.5, '2', 201]) {
+    const hit = await t.deps.cache.get(k.mRender);
+    await t.deps.cache.set(k.mRender, { ...hit, data: { ...hit.data, cut: bad } });
+    const n = t.mangaRenderer.calls.length;
+    await run(body(), t.deps);
+    assert.equal(t.mangaRenderer.calls.length, n + 1, `cut=${JSON.stringify(bad)} 不算命中`);
+  }
+  // 全部都是 cut（沒有 say）：不畫圖、rendered=null、照樣 partial
+  const u = makeDeps({ claude: fakeClaude({ manga: () => ({ items: [[1, 'a', '', 'cut'], [2, 'b', '', 'sfx'], [3, '', '', 'none']], unboxed: 0 }) }) });
+  const ru = await run(body(), u.deps);
+  assert.deepEqual(ru.result, { width: W, height: H, blocks: [], rendered: null, partial: true });
+  assert.equal(u.mangaRenderer.calls.length, 0);
+  assert.equal((await run(body(), u.deps)).result.partial, true);
+});
+
+test('版本換了：image-manga-v1 的文字快取、manga-render-v1 的譯圖快取都不命中 → 重新偵測、呼叫 claude、畫圖；偵測沒改（detect-v1），舊的「不是漫畫」路線紀錄照用', async () => {
+  const { makeKey } = require('../cache');
+  const a = { imageHash: sha256(SAMPLE), targetLang: 'zh-TW' };
+  const v1 = {
+    route: makeKey({ task: 'image-route', model: 'local', promptVersion: 'image-route-v1', input: { imageHash: a.imageHash, detector: 'detect-v1' } }),
+    text: makeKey({ task: 'image', model: 'opus', promptVersion: 'image-manga-v1', input: { ...a, detector: 'detect-v1' } }),
+    render: makeKey({ task: 'image', model: 'opus', promptVersion: 'image-manga-v1', input: { ...a, detector: 'detect-v1', renderVersion: 'manga-render-v1' } }),
+  };
+  // 先跑一次拿到合格的內容，搬到 v1 的鍵上（內容本身合格：鍵對得上就會命中）
+  const s = makeDeps();
+  await run(body(), s.deps);
+  const k = keysOf();
+  const text = await s.deps.cache.get(k.mText);
+  const rend = await s.deps.cache.get(k.mRender);
+  for (const [name, put] of [
+    ['render', (c) => c.set(v1.render, { ...rend, promptVersion: 'image-manga-v1' })],
+    ['text', (c) => c.set(v1.text, { ...text, promptVersion: 'image-manga-v1' })],
+  ]) {
+    const t = makeDeps();
+    await put(t.deps.cache);
+    const r = await run(body(), t.deps);
+    assert.equal(r.cached, false, name);
+    assert.deepEqual([t.detector.calls.length, t.claude.calls.length, t.mangaRenderer.calls.length], [1, 1, 1], `${name}：v1 的快取不命中`);
+  }
+  // 偵測沒改（仍是 detect-v1）：detect-v1 記過的「不是漫畫」照用——不再偵測、走一段式
+  const t = makeDeps();
+  await t.deps.cache.set(v1.route, { task: 'image-route', model: 'local', promptVersion: 'image-route-v1', data: { manga: false } });
+  const r = await run(body(), t.deps);
+  assert.equal(t.detector.calls.length, 0, 'detect-v1 的路線紀錄照用');
+  assert.equal(r.result.rendered.base64, RENDERED_B64, '走一段式');
 });
 
 // ---------------------------------------------------------------------------
@@ -737,11 +916,12 @@ test('Claude 回壞格式：validate 丟錯（runClaudeImageJson 會重試）；
   assert.equal(h[0].error.code, 'SCHEMA_MISMATCH');
 });
 
-// partial 的各種情況：claude 那層（丟筆、unboxed、漏編號）兩把漫畫快取都不寫；畫法 missed（放不下、畫不出）照一段式 render-v6：
+// partial 的各種情況：claude 那層的丟筆、漏編號兩把漫畫快取都不寫；只有 unboxed>0（image-manga-v2 起）兩把都寫、內容帶 unboxed；
+// 畫法 missed（放不下、畫不出）照一段式 render-v6：
 // 文字與譯圖快取都寫、譯圖快取記著 missed、回應標 partial；畫圖時重跑的偵測對不上（unmatched、框數不同）：文字快取寫、譯圖快取不寫
 const PARTIAL_CASES = [
   { name: '丟筆（類別不認得）', manga: () => ({ items: [[1, 'a', 'b', 'say'], [2, 'a', 'b', 'bogus'], [3, 'c', 'd', 'say']], unboxed: 0 }), blocks: 2, text: false, render: false },
-  { name: 'unboxed>0', manga: (n) => ({ ...allSay(n), unboxed: 2 }), blocks: 3, text: false, render: false },
+  { name: 'unboxed>0', manga: (n) => ({ ...allSay(n), unboxed: 2 }), blocks: 3, text: true, render: true },
   { name: '漏了編號 3', manga: () => ({ items: [[1, 'a', 'b', 'say'], [2, 'c', 'd', 'say']], unboxed: 0 }), blocks: 2, text: false, render: false },
   { name: '畫法 missed', stats: { missed: 1, tooLong: 1, drawn: 2 }, blocks: 3, text: true, render: true, missed: 1 },
   { name: '畫法 unmatched', stats: { missed: 1, unmatched: 1, drawn: 2 }, blocks: 3, text: true, render: false },
@@ -1000,14 +1180,14 @@ test('漫畫畫法時取消、維護鎖、關機 → 不退回一段式（取消
   assert.deepEqual([imageStats(w.deps.queue).jobs, imageStats(w.deps.queue).claude], [0, 0]);
 });
 
-test('快取讀回來用同一套驗證：漫畫文字快取內容壞掉（編號不在框裡、unboxed 不是 0、寬高不同）→ 當作沒有、重新偵測與呼叫 claude；路線快取不是 {manga:false} → 當作沒有', async () => {
+test('快取讀回來用同一套驗證：漫畫文字快取內容壞掉（編號不在框裡、unboxed 超出 0–200、寬高不同）→ 當作沒有、重新偵測與呼叫 claude；路線快取不是 {manga:false} → 當作沒有', async () => {
   const t = makeDeps();
   await run(body(), t.deps);
   const k = keysOf();
   const good = (await t.deps.cache.get(k.mText)).data;
   const bads = [
     { ...good, items: [...good.items.slice(0, 2), [9, 'a', 'b', 'say']] },
-    { ...good, unboxed: 1 },
+    { ...good, unboxed: 201 },
     { ...good, width: 100 },
     { ...good, regions: [] },
     { ...good, route: 'x' },

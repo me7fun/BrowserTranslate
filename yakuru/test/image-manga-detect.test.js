@@ -368,6 +368,99 @@ test('合成負樣本（工具產生到暫存資料夾：文件、直書小說�
   });
 });
 
+// 對話很密的漫畫頁（comic-walker 實測字區墨水 17%）：第 5 階段試過放寬、讓它走漫畫路線，但這類頁的框常只框到一段話的一部分，
+//   擦掉原文卻沒翻（Claude 也標不出 cut）→ 收回放寬，這類頁照舊判 text-heavy、走一段式（計畫第 5 階段）。工具在暫存資料夾畫一頁：
+//   兩格、兩個小人物、兩塊斜線、8 個三欄的直書泡（字級 24）→ 字區墨水約 23%
+const GEN_DENSE = `
+import importlib.util, json, os, sys
+job = json.loads(sys.stdin.readline())
+spec = importlib.util.spec_from_file_location('gen_fixture_manga', job['gen'])
+gen = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gen)
+try:
+    gen.NOTO = gen.font_file('NotoSansJP-VF.ttf')
+except SystemExit:
+    print(json.dumps({'ok': True, 'nofont': True}))
+    sys.exit(0)
+c = gen.Canvas(760, 1100)
+gen.panel(c, [30, 30, 730, 540])
+gen.panel(c, [30, 555, 730, 1070])
+gen.figure(c, 380, 330, 40)
+gen.figure(c, 380, 860, 40)
+c.hatch([300, 440, 460, 530], gap=6, width=1.3)
+c.hatch([300, 965, 460, 1060], gap=6, width=1.3)
+B = [(620, 150, 105, ['ねえちょっと', '聞いてよ', '昨日の話']), (150, 150, 105, ['どうしたの', 'そんなに', '慌てて']),
+     (620, 410, 105, ['先生が急に', '来週から', '休むって']), (150, 410, 105, ['本当なの', '誰から', '聞いたの']),
+     (620, 680, 105, ['さっき職員', '室の前で', '聞こえた']), (150, 680, 105, ['じゃあ明日', 'みんなに', '話そうか']),
+     (620, 950, 100, ['うんでも', '内緒だよ', '絶対に']), (150, 950, 100, ['分かった', '約束する', 'からね'])]
+regs = [gen.bubble(c, x, y, 85, ry, cols, 24, tail=(380, y + 20)) for (x, y, ry, cols) in B]
+p = os.path.join(job['tmp'], 'dense.png')
+c.save(p)
+print(json.dumps({'ok': True, 'path': p, 'boxes': [r['box'] for r in regs]}))
+`;
+
+test('對話很密的漫畫頁（8 個三欄直書泡，字區墨水超過 15%）→ 照舊判 text-heavy、不走漫畫路線（放寬已收回）；8 個泡偵測本身都找得到', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const g = path.join(tmp, 'gen_dense.py');
+  fs.writeFileSync(g, GEN_DENSE);
+  const gr = await runPy([g], JSON.stringify({ gen: GEN, tmp }) + '\n');
+  assert.equal(gr.code, 0, gr.stderr.slice(-800));
+  if (gr.last.nofont) { t.skip('找不到產生測試圖用的字型（NotoSansJP-VF.ttf）'); return; }
+  const [r] = await detectFiles([{ path: gr.last.path }]);
+  t.diagnostic(`${r.why} ${JSON.stringify(r.metrics)}`);
+  assert.ok(r.metrics.textInk > 0.15 && r.metrics.textInk <= 0.30, `這張圖的字區墨水在 15%–30%（測的是對話密集的情況）：${r.metrics.textInk}`);
+  assert.equal(r.manga, false, `不走漫畫路線：${r.why} ${JSON.stringify(r.metrics)}`);
+  assert.equal(r.why, 'text-heavy');
+  assert.deepEqual(r.metrics.fails, ['text-heavy'], '只有 text-heavy 這一條擋下');
+  assert.ok(r.metrics.talk >= 8 && r.metrics.vertical === r.metrics.talk, `8 個直書泡都找得到：${JSON.stringify(r.metrics)}`);
+});
+
+// route() 的單元檢查：直接給台詞塊與灰階圖（字塊全黑、另外一塊「畫」的墨水），量字區墨水比例的邊界
+const ROUTE_CHECK = `
+import importlib.util, json, sys
+import numpy as np
+job = json.loads(sys.stdin.readline())
+spec = importlib.util.spec_from_file_location('manga_detect', job['module'])
+md = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(md)
+out = []
+for c in job['cases']:
+    H, W = 1100, 760
+    gray = np.full((H, W), 255, np.uint8)
+    talk = []
+    for k in range(c['n']):
+        x, y = 40 + (k % 4) * 170, 40 + (k // 4) * 200
+        gray[y:y + 100, x:x + 40] = 0
+        talk.append({'box': [x, y, x + 40, y + 100], 'dir': 'v' if k < c['nv'] else 'h', 'chars': 8, 'kind': 'bubble'})
+    text = c['n'] * 4000
+    art = int(round(text / c['tink'])) - text
+    rows = art // 700
+    gray[500:500 + rows, 30:730] = 0
+    gray[500 + rows, 30:30 + art - rows * 700] = 0
+    m, why, metrics = md.route(0.0, talk, gray, W, H, 1)
+    out.append({'name': c['name'], 'manga': m, 'why': why, 'textInk': metrics['textInk']})
+print(json.dumps({'ok': True, 'results': out}))
+`;
+
+test('route()：字區墨水超過 15% 一律 text-heavy（對話多、全直書也一樣；第 5 階段的放寬已收回）；15% 以內照舊走', { skip: SKIP }, async () => {
+  const chk = path.join(tmp, 'route_check.py');
+  fs.writeFileSync(chk, ROUTE_CHECK);
+  const cases = [
+    { name: '8 塊全直書 20%', n: 8, nv: 8, tink: 0.2, want: [false, 'text-heavy'] },
+    { name: '5 塊 4 塊直書 29%', n: 5, nv: 4, tink: 0.29, want: [false, 'text-heavy'] },
+    { name: '8 塊全直書 14%', n: 8, nv: 8, tink: 0.14, want: [true, 'manga'] },
+    { name: '4 塊全直書 20%', n: 4, nv: 4, tink: 0.2, want: [false, 'text-heavy'] },
+    { name: '8 塊 6 塊直書 20%', n: 8, nv: 6, tink: 0.2, want: [false, 'text-heavy'] },
+    { name: '8 塊全直書 35%', n: 8, nv: 8, tink: 0.35, want: [false, 'text-heavy'] },
+    { name: '3 塊全直書 10%', n: 3, nv: 3, tink: 0.1, want: [true, 'manga'] },
+  ];
+  const r = await runPy([chk], JSON.stringify({ module: SCRIPT, cases }) + '\n');
+  assert.equal(r.code, 0, r.stderr.slice(-800));
+  r.last.results.forEach((o, i) => {
+    assert.ok(Math.abs(o.textInk - cases[i].tink) <= 0.005, `${o.name}：量到的字區墨水 ${o.textInk}`);
+    assert.deepEqual([o.manga, o.why], cases[i].want, o.name);
+  });
+});
+
 // 本機真實樣本（不進 git）：資料夾裡 <key>.jpg|png 配 <key>.json {manga: 原型 v2 是否走漫畫路線, boxes: v2 的台詞／旁白框}
 const SAMPLES = process.env.YAKURU_MANGA_SAMPLES;
 const HAS_SAMPLES = !!SAMPLES && fs.existsSync(SAMPLES);

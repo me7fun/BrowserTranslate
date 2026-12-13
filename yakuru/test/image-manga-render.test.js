@@ -496,6 +496,219 @@ test('(m) 假名多的欄（欄寬比字級窄）：字級和原字的真值字�
   }
 });
 
+// ---------------------------------------------------------------------------
+// 第 5 階段（manga-render-v2）：只在「|」（沒有就在標點）換欄、小泡字級、粗體不描邊、直書波浪號
+// ---------------------------------------------------------------------------
+
+// 每欄的字數累加起來的位置（欄的結尾在譯文裡的位置；欄的內容＝譯文的字，標點換直式一對一）
+const colEnds = (lines) => { let n = 0; return lines.map((l) => (n += [...l].length)); };
+// 譯文裡「|」的位置換算成去掉「|」之後的字的位置
+function breakPos(dst) {
+  const out = new Set();
+  let n = 0;
+  for (const ch of dst) { if (ch === '|') out.add(n); else n += 1; }
+  return out;
+}
+
+test('(n) 譯文帶「|」：每一欄的結尾都落在「|」的位置（不把詞切成兩半，例如「先回去吧」不拆成「先／回去吧」）、欄裡沒有「|」、字照順序', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const texts = { 1: '今天就|先回去吧', 4: '那天晚上|發生的事', 5: '真的|這樣做|就好了嗎', 6: '咦？|到底是誰', 2: '等等|我啦', 3: '馬上|就到' };
+  const o = await drawFiles([{ name: 'page', path: fx('page'), texts, skipOthers: true }]);
+  if (o.nofont) { t.skip('找不到畫字用的字型'); return; }
+  const r = o.results[0];
+  assert.equal(r.stats.drawn, 6, JSON.stringify(r.stats));
+  for (const q of r.info) {
+    const dst = texts[q.id];
+    t.diagnostic(`#${q.id} ${dst} → 欄 ${JSON.stringify(q.lines)} 字級 ${q.size}/${q.orig}`);
+    assert.equal(q.status, 'drawn');
+    assert.ok(!q.lines.join('').includes('|'), `#${q.id} 欄裡沒有「|」`);
+    assert.equal([...q.lines.join('')].length, [...dst.replace(/\|/g, '')].length, `#${q.id} 字數`);
+    const ok = breakPos(dst);
+    const ends = colEnds(q.lines);
+    ends.slice(0, -1).forEach((e, i) => assert.ok(ok.has(e), `#${q.id} 第 ${i + 1} 欄在段的中間換欄：${JSON.stringify(q.lines)}（「|」在 ${[...ok]}）`));
+  }
+  assert.equal(r.outsideChanged, 0);
+});
+
+test('(n) 沒有「|」的譯文：在標點換欄（「今天就這樣，」「先回去吧」），不在詞的中間換；一段比一欄還長（縮到 85% 也放不下）→ 段裡照樣切、照樣畫上', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const texts = { 1: '今天就這樣，先回去吧', 5: '好啊，那走吧，快點', 3: '請多多指教我們走吧|好' };
+  const o = await drawFiles([{ name: 'page', path: fx('page'), texts, skipOthers: true }]);
+  if (o.nofont) { t.skip('找不到畫字用的字型'); return; }
+  const r = o.results[0];
+  const P = /[︐︑︒？！]$/;
+  for (const id of [1, 5]) {
+    const q = r.info.find((x) => x.id === id);
+    t.diagnostic(`#${id} → 欄 ${JSON.stringify(q.lines)} 字級 ${q.size}/${q.orig}`);
+    assert.equal(q.status, 'drawn');
+    q.lines.slice(0, -1).forEach((l) => assert.ok(P.test(l), `#${id} 欄 ${JSON.stringify(q.lines)}：「${l}」不在標點換欄`));
+  }
+  // #3 是一欄 4 字的小泡：「請多多指教我們走吧」一段 9 字，比一欄長 → 段裡切開，照樣畫上（不算放不下）
+  const q3 = r.info.find((x) => x.id === 3);
+  t.diagnostic(`#3 → 欄 ${JSON.stringify(q3.lines)} 字級 ${q3.size}/${q3.orig}`);
+  assert.equal(q3.status, 'drawn');
+  assert.equal(q3.lines.join(''), '請多多指教我們走吧好');
+  assert.ok(q3.lines.length >= 2);
+  assert.equal(r.stats.missed, 0);
+});
+
+// 臨時腳本：用產生測試圖的工具畫一頁小泡（原字 14px、兩欄，泡從很擠到稍寬共 12 個），回圖檔路徑
+const GEN_SMALL = `
+import importlib.util, json, os, sys
+job = json.loads(sys.stdin.readline())
+spec = importlib.util.spec_from_file_location('gen_fixture_manga', job['gen'])
+gen = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gen)
+try:
+    gen.NOTO = gen.font_file('NotoSansJP-VF.ttf')
+except SystemExit:
+    print(json.dumps({'ok': True, 'nofont': True}))
+    sys.exit(0)
+c = gen.Canvas(760, 1100)
+gen.panel(c, [30, 30, 730, 1070])
+gen.figure(c, 380, 560, 90)
+c.hatch([60, 900, 700, 1040], gap=6, width=1.3)
+for j, (rx, ry) in enumerate([(30, 40), (32, 42), (34, 44), (36, 46), (38, 48), (40, 50)]):
+    for i, cols in enumerate([['違う', 'わかった'], ['そうじゃ', 'なくて']]):
+        x, y = 110 + j * 105, 140 + i * 160
+        gen.bubble(c, x, y, rx, ry, cols, 14, tail=(x + 20, y + ry + 25))
+p = os.path.join(job['tmp'], 'small-bubbles.png')
+c.save(p)
+print(json.dumps({'ok': True, 'path': p}))
+`;
+
+test('(o) 小泡的字級（L548 左下「不對，是「我知道了」」縮成 8px 的回歸）：原字 14–15px 的 12 個小橢圓泡譯成 10 格的句子，每個都畫上、字級都在原字的 70% 以上、沒有縮到最小字級 10', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const g = path.join(tmp, 'gen_small.py');
+  fs.writeFileSync(g, GEN_SMALL);
+  const gr = await runPy([g], JSON.stringify({ gen: path.join(ROOT, 'tools', 'gen-fixture-manga.py'), tmp }) + '\n');
+  assert.equal(gr.code, 0, gr.stderr.slice(-800));
+  if (gr.last.nofont) { t.skip('找不到產生測試圖的字型'); return; }
+  const o0 = await drawFiles([{ name: 'small', path: gr.last.path }]);
+  if (o0.nofont) { t.skip('找不到畫字用的字型'); return; }
+  const texts = {};
+  for (const q of o0.results[0].info) if (q.orig <= 16) texts[q.id] = '不對，是「我知道了」';
+  assert.equal(Object.keys(texts).length, 12, `找到 12 個小泡：${JSON.stringify(o0.results[0].info.map((q) => [q.id, q.orig]))}`);
+  const o = await drawFiles([{ name: 'small', path: gr.last.path, texts, skipOthers: true }]);
+  const r = o.results[0];
+  t.diagnostic(r.info.map((q) => `#${q.id} ${q.size}/${q.orig} ${JSON.stringify(q.lines)}`).join(' '));
+  assert.equal(r.stats.drawn, 12, JSON.stringify(r.stats));
+  for (const q of r.info) {
+    assert.ok(q.size >= 0.7 * q.orig, `#${q.id} 字級 ${q.size} 不到原字 ${q.orig} 的 70%`);
+    assert.ok(q.size > 10, `#${q.id} 縮到最小字級 ${q.size}`);
+  }
+  assert.equal(r.outsideChanged, 0);
+});
+
+// 臨時腳本：粗體原字（字重 900）的泡＋找字級的單元檢查（長方形的可排字範圍）＋直書波浪號
+const BOLD_FIT = `
+import importlib.util, json, os, sys
+import numpy as np
+from PIL import Image, ImageDraw
+job = json.loads(sys.stdin.readline())
+spec = importlib.util.spec_from_file_location('manga_render', job['module'])
+mr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mr)
+path, bold = mr.font_paths('zh-TW', '中')
+if path is None:
+    print(json.dumps({'ok': True, 'nofont': True}))
+    sys.exit(0)
+fs = mr.FontSet(path, bold)
+res = {'ok': True, 'bold': bold}
+# 1. 找字級：可排字範圍是 60 寬的長方形；「甲乙丙|丁戊己庚辛」原字級 20
+try:
+    fits = {}
+    for h in (90, 84):
+        U = np.ones((h, 60), bool)
+        text, brk = mr.parse_breaks('甲乙丙|丁戊己庚辛')
+        f = mr.fit_text(text, brk, fs, lambda s, U=U: U, 20, True, None)
+        fits[h] = {'size': f['size'], 'seg': f['seg'], 'lines': [''.join(''.join(c['t'] for c in f['units'][i]) for i in L) for L in f['lines']]}
+    res['fits'] = fits
+except Exception as e:
+    res['fits'] = {'error': type(e).__name__ + ': ' + str(e)}
+# 2. 粗體原字（字重 900）的泡：畫出來的墨水量和同字型、同字級不描邊逐字畫的墨水量比
+gspec = importlib.util.spec_from_file_location('gen_fixture_manga', job['gen'])
+gen = importlib.util.module_from_spec(gspec)
+gspec.loader.exec_module(gen)
+try:
+    gen.NOTO = gen.font_file('NotoSansJP-VF.ttf')
+except SystemExit:
+    gen = None
+if gen is not None:
+    _vt = gen.vtext
+    gen.vtext = lambda *a, **k: _vt(*a, **{**k, 'weight': 900})
+    c = gen.Canvas(600, 800)
+    gen.panel(c, [20, 20, 580, 780])
+    gen.figure(c, 300, 560, 100)
+    gen.bubble(c, 300, 230, 110, 150, ['黙れ', '黙れよ'], 34, tail=(380, 420))
+    p = os.path.join(job['tmp'], 'bold.png')
+    c.save(p)
+    work = mr.detector().to_rgb_array(Image.open(p))
+    det = mr.detect_for_render(work)
+    dst = '閉嘴閉嘴啦'
+    out, touched, info, stats = mr.draw(work, det, [{'id': det['regions'][0]['id'], 'dst': dst}], 'zh-TW')
+    q = info[0]
+    g1 = np.asarray(Image.fromarray(out).convert('L'))
+    x1, y1, x2, y2 = q['rect']
+    drawn = int((g1[max(0, y1 - 4):y2 + 4, max(0, x1 - 4):x2 + 4] < 128).sum())
+    f = mr.tt(path, q['size'])
+    ref = 0
+    for ch in dst:
+        cv = Image.new('L', (q['size'] * 3, q['size'] * 3), 0)
+        ImageDraw.Draw(cv).text((q['size'] * 1.5, q['size'] * 1.5), ch, font=f, anchor='mm', fill=255)
+        ref += int((np.asarray(cv) >= 128).sum())
+    res['boldBubble'] = {'regions': len(det['regions']), 'status': q['status'], 'size': q.get('size'), 'orig': q.get('orig'),
+                         'stroke': q.get('stroke'), 'drawn': drawn, 'ref': ref}
+# 3. 直書的波浪號：畫出來是直的（高比寬大），長度約 0.8 格
+try:
+    size = 30
+    cov = Image.new('L', (size * 3, size * 3), 0)
+    mr.draw_wave(cov, fs, '～', size * 1.5, size, size, size, 0)
+    a = np.asarray(cov) >= 128
+    ys, xs = np.nonzero(a)
+    res['wave'] = {'h': int(ys.max() - ys.min() + 1), 'w': int(xs.max() - xs.min() + 1), 'size': size} if len(ys) else None
+except Exception as e:
+    res['wave'] = {'error': type(e).__name__ + ': ' + str(e)}
+print(json.dumps(res, ensure_ascii=False))
+`;
+
+test('(o) 找字級（fit_text）：段的邊界換欄要縮字時最多縮 15%——60×90 的長方形放「甲乙丙|丁戊己庚辛」縮到 18 照段排；60×84 要縮超過 15% → 用每個字都能換欄時的字級 20（段裡換欄）', { skip: SKIP, timeout: 120000 }, async (t) => {
+  const chk = path.join(tmp, 'bold_fit.py');
+  fs.writeFileSync(chk, BOLD_FIT);
+  const r = await runPy([chk], JSON.stringify({ module: SCRIPT, gen: path.join(ROOT, 'tools', 'gen-fixture-manga.py'), tmp }) + '\n');
+  assert.equal(r.code, 0, r.stderr.slice(-800));
+  if (r.last.nofont) { t.skip('找不到畫字用的字型'); return; }
+  t.diagnostic(JSON.stringify(r.last.fits));
+  assert.deepEqual(r.last.fits['90'], { size: 18, seg: true, lines: ['甲乙丙', '丁戊己庚辛'] });
+  // 84 高：「丁戊己庚辛」縮到 85%（17）仍比一欄長 → 段裡切，字級不縮，排法和每個字都能換欄時相同
+  const f84 = r.last.fits['84'];
+  assert.deepEqual({ size: f84.size, lines: f84.lines }, { size: 20, lines: ['甲乙丙丁', '戊己庚辛'] });
+});
+
+test('(q) 直書的「～」畫成直的、約 0.8 格長（v1 雖然轉成直的，但字型裡的波浪號只有半格寬，看起來像一個小點）', { skip: SKIP, timeout: 120000 }, async (t) => {
+  const chk = path.join(tmp, 'bold_fit.py');
+  fs.writeFileSync(chk, BOLD_FIT);
+  const r = await runPy([chk], JSON.stringify({ module: SCRIPT, gen: path.join(ROOT, 'tools', 'gen-fixture-manga.py'), tmp }) + '\n');
+  assert.equal(r.code, 0, r.stderr.slice(-800));
+  if (r.last.nofont) { t.skip('找不到畫字用的字型'); return; }
+  const w = r.last.wave;
+  t.diagnostic(`波浪號 ${JSON.stringify(w)}`);
+  assert.ok(w && w.h > w.w, `直書的「～」是直的：${JSON.stringify(w)}`);
+  assert.ok(w.h >= 0.6 * w.size && w.h <= 1.0 * w.size, `「～」長 ${w.h}（字級 ${w.size}）`);
+});
+
+test('(p) 粗體：字型檔是粗體時不加描邊——字重 900 的原字泡譯成「閉嘴閉嘴啦」，畫出來的墨水量不超過同字型同字級不描邊的 1.1 倍（v1 依原字粗細加描邊，筆畫黏成黑塊）', { skip: SKIP, timeout: 120000 }, async (t) => {
+  const chk = path.join(tmp, 'bold_fit.py');
+  fs.writeFileSync(chk, BOLD_FIT);
+  const r = await runPy([chk], JSON.stringify({ module: SCRIPT, gen: path.join(ROOT, 'tools', 'gen-fixture-manga.py'), tmp }) + '\n');
+  assert.equal(r.code, 0, r.stderr.slice(-800));
+  if (r.last.nofont) { t.skip('找不到畫字用的字型'); return; }
+  const b = r.last.boldBubble;
+  if (!b) { t.skip('找不到產生測試圖的字型'); return; }
+  if (!r.last.bold) { t.skip('沒有粗體字型檔（一般字型仿粗另有基本描邊）'); return; }
+  t.diagnostic(JSON.stringify(b));
+  assert.equal(b.status, 'drawn');
+  assert.ok(b.drawn <= 1.1 * b.ref, `墨水量 ${b.drawn}，同字型不描邊 ${b.ref}（${(b.drawn / b.ref).toFixed(2)} 倍）`);
+  assert.equal(b.stroke, 0, '粗體字型檔不描邊');
+});
+
 test('不是漫畫的圖 → RENDER_FAILED／not-manga；錯誤的請求 → {ok:false, code, reason}（reason 是固定短標記）', { skip: SKIP, timeout: 300000 }, async () => {
   const err = (r) => { assert.equal(r.code, 0); assert.equal(r.lines.length, 1); return r.last; };
   assert.deepEqual(err(await renderBuf(FIX('image-sample.png'), { items: [{ id: 1, dst: '測試' }] })), { ok: false, code: 'RENDER_FAILED', reason: 'not-manga' });
