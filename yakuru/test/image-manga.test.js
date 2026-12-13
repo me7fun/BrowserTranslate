@@ -491,12 +491,12 @@ test('cut（框和字對不上）→ 那個框不送進畫法（不擦不寫）�
     await run(body(), t.deps);
     assert.equal(t.mangaRenderer.calls.length, n + 1, `cut=${JSON.stringify(bad)} 不算命中`);
   }
-  // 全部都是 cut（沒有 say）：不畫圖、rendered=null、照樣 partial
+  // 全部都是 cut（沒有 say）：退回一段式（見「say 一筆都沒有」那條）
   const u = makeDeps({ claude: fakeClaude({ manga: () => ({ items: [[1, 'a', '', 'cut'], [2, 'b', '', 'sfx'], [3, '', '', 'none']], unboxed: 0 }) }) });
   const ru = await run(body(), u.deps);
-  assert.deepEqual(ru.result, { width: W, height: H, blocks: [], rendered: null, partial: true });
+  assert.deepEqual(ru.result.rendered, { mediaType: 'image/png', base64: RENDERED_B64 });
+  assert.equal(ru.result.partial, undefined);
   assert.equal(u.mangaRenderer.calls.length, 0);
-  assert.equal((await run(body(), u.deps)).result.partial, true);
 });
 
 test('版本換了：image-manga-v1 的文字快取、manga-render-v1 的譯圖快取都不命中 → 重新偵測、呼叫 claude、畫圖；偵測沒改（detect-v1），舊的「不是漫畫」路線紀錄照用', async () => {
@@ -960,14 +960,73 @@ test('防呆：say 的譯文是 same → 不畫、不算 partial、快取照寫�
   assert.deepEqual((await t.deps.cache.get(k.mText)).data.items[0], [1, '北海道', 'same', 'same']);
 });
 
-test('say 一筆都沒有（擬聲、標題、不是字、不用翻）→ rendered=null、不畫圖、不 partial；快取照寫、再來命中', async () => {
-  const t = makeDeps({ claude: fakeClaude({ manga: () => ({ items: [[1, 'ドン', '', 'sfx'], [2, '第1話', '', 'title'], [3, '', '', 'none']], unboxed: 0 }) }) });
+test('say 一筆都沒有（擬聲、標題、不是字、不用翻、cut；不論 unboxed）→ 這次退回一段式（共用工作的每位等待者都是）、寫路線快取 {manga:false}、不寫漫畫兩把快取；下次同一張圖直接一段式（不偵測、不叫漫畫提示）', async () => {
+  const noSay = [
+    () => ({ items: [[1, 'ドン', '', 'sfx'], [2, '第1話', '', 'title'], [3, '', '', 'none']], unboxed: 2 }),
+    () => ({ items: [[1, 'なんという', '', 'cut'], [2, 'OK', 'same', 'same'], [3, '屈辱', '', 'cut']], unboxed: 0 }),
+  ];
+  for (const manga of noSay) {
+    const t = makeDeps({ claude: fakeClaude({ manga }), detector: fakeDetector({ hold: true }) });
+    const urlA = newUrl();
+    const a = translateImage(body(urlA), t.deps);
+    const a2 = translateImage(body(urlA), t.deps);   // 同網址：同一個 entry
+    await until(() => t.detector.calls.length === 1, '偵測開始');
+    const b = translateImage(body(newUrl()), t.deps);   // 同內容不同網址：接上同一份漫畫工作
+    await until(() => t.fetcher.calls.length === 2, '第二件下載');
+    await new Promise((r) => setTimeout(r, 30));
+    t.detector.open();
+    const [ra, ra2, rb] = await Promise.all([a.promise, a2.promise, b.promise]);
+    for (const r of [ra, ra2, rb]) {
+      assert.deepEqual(r.result.rendered, { mediaType: 'image/png', base64: RENDERED_B64 }, '一段式的譯圖');
+      assert.equal(r.result.blocks.length, TRUTH.blocks.length, '一段式的 blocks');
+      assert.equal(r.result.partial, undefined);
+    }
+    assert.equal(t.detector.calls.length, 1);
+    assert.equal(t.claude.mangaCalls().length, 1);
+    assert.equal(t.claude.calls.length, 2, '漫畫 1 次＋一段式 1 次（併成一件）');
+    assert.equal(t.claude.calls[1].systemPrompt, loadSystemPrompt(), '第二次是一段式的提示');
+    assert.equal(t.mangaRenderer.calls.length, 0);
+    assert.equal(t.renderer.calls.length, 1);
+    const k = keysOf();
+    assert.deepEqual((await t.deps.cache.get(k.route)).data, { manga: false });
+    for (const key of [k.mText, k.mRender]) assert.equal(await has(t.deps.cache, key), false, '漫畫兩把快取不寫');
+    const h = t.deps.history.list();
+    assert.equal(h.length, 1, '只有一段式那一筆');
+    assert.equal(h[0].route, undefined);
+    const all = t.logs.join('\n');
+    assert.match(all, /翻譯結束 task=image route=manga .* say=0/);
+    assert.match(all, /圖片翻譯路線 task=image .*route=one-stage reason=no-say/);
+    assert.doesNotMatch(all, /圖片翻譯 task=image route=manga /);
+    // 同一張圖再來：不偵測、不叫漫畫提示，直接一段式（一段式自己的快取命中）
+    const again = await run(body(newUrl()), t.deps);
+    assert.equal(again.cached, true);
+    assert.deepEqual(again.result, ra.result);
+    assert.equal(t.detector.calls.length, 1);
+    assert.equal(t.claude.calls.length, 2);
+    assert.match(t.logs.join('\n'), /route=one-stage reason=route-cached/);
+    assert.deepEqual([imageStats(t.deps.queue).jobs, imageStats(t.deps.queue).claude, imageStats(t.deps.queue).renders.active], [0, 0, 0]);
+  }
+});
+
+test('舊版留下的「沒有 say」快取（文字快取全是 sfx／cut、譯圖快取 blocks=[]、rendered=null）→ 譯圖快取不算命中、文字快取讀到也退回一段式並寫路線快取；不偵測、不叫漫畫提示', async () => {
+  const t = makeDeps();
+  const k = keysOf();
+  const regions = regionsFor(3);
+  await t.deps.cache.set(k.mRender, { task: 'image', model: 'opus', promptVersion: MANGA_PROMPT_VERSION, data: { width: W, height: H, blocks: [], keep: [], rendered: null, cut: 1 } });
+  await t.deps.cache.set(k.mText, {
+    task: 'image', model: 'opus', promptVersion: MANGA_PROMPT_VERSION,
+    data: { route: 'manga', width: W, height: H, regions, items: [[1, 'ドン', '', 'sfx'], [2, 'x', '', 'cut'], [3, '', '', 'none']], unboxed: 1 },
+  });
   const r = await run(body(), t.deps);
-  assert.deepEqual(r.result, { width: W, height: H, blocks: [], rendered: null });
+  assert.deepEqual(r.result.rendered, { mediaType: 'image/png', base64: RENDERED_B64 });
+  assert.equal(r.result.blocks.length, TRUTH.blocks.length);
+  assert.equal(t.detector.calls.length, 0);
+  assert.equal(t.claude.mangaCalls().length, 0);
   assert.equal(t.mangaRenderer.calls.length, 0);
-  const again = await run(body(), t.deps);
-  assert.deepEqual(again.result, r.result);
-  assert.equal(again.cached, true);
+  assert.deepEqual((await t.deps.cache.get(k.route)).data, { manga: false });
+  assert.match(t.logs.join('\n'), /route=one-stage reason=no-say/);
+  await run(body(), t.deps);
+  assert.match(t.logs.join('\n'), /route=one-stage reason=route-cached/);
   assert.equal(t.claude.calls.length, 1);
 });
 
