@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.75
+// @version      0.15.76
 // @name:zh-TW   Yakuru - 網頁、字幕、圖片翻譯
 // @name:zh-CN   Yakuru - 网页、字幕、图片翻译
 // @name:ja      Yakuru - ウェブ・字幕・画像翻訳
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.75';
+const VERSION = '0.15.76';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -2293,6 +2293,12 @@ const MESSAGES = Object.freeze({
     // 翻譯畫面這一頁（Alt+P、選單、懸浮球面板）
     imgPageUnreadable: '這個網站把畫面保護起來，讀不到內容',
     imgPageNone: '畫面上沒有找到可以翻的圖',
+    // 讀不到畫面的閱讀器改請瀏覽器分享這個分頁
+    imgTabAsk: '請在瀏覽器跳出的視窗按「允許」，讓 Yakuru 讀這個分頁的畫面',
+    imgTabDenied: '沒有取得分享畫面的許可，這一頁沒有翻譯',
+    imgTabWrong: '分享的不是這個分頁，請再按一次 Alt+P 並選這個分頁',
+    imgTabPartly: '請讓整頁都在畫面裡再按一次',
+    imgTabUseKey: '這個網站要請瀏覽器分享畫面，請按 Alt+P',
     menuTranslatePageImage: '翻譯畫面上的圖',
     liveTitle: '直播字幕',
     liveLoading: '正在載入語音模型…',
@@ -2485,6 +2491,11 @@ const MESSAGES = Object.freeze({
     imgRenderFail: "Couldn't make the translated image",
     imgPageUnreadable: "This site protects what's on screen, so it can't be read",
     imgPageNone: 'No images to translate on screen',
+    imgTabAsk: 'Press "Allow" in the browser\'s pop-up so Yakuru can read this tab',
+    imgTabDenied: "Screen sharing wasn't allowed, so this page wasn't translated",
+    imgTabWrong: "That wasn't this tab. Press Alt+P again and choose this tab",
+    imgTabPartly: 'Get the whole page on screen, then press again',
+    imgTabUseKey: 'This site needs the browser to share the screen. Press Alt+P',
     menuTranslatePageImage: 'Translate images on screen',
     liveTitle: 'Live captions',
     liveLoading: 'Loading the speech model…',
@@ -2677,6 +2688,11 @@ const MESSAGES = Object.freeze({
     imgRenderFail: '翻訳画像を作れませんでした',
     imgPageUnreadable: 'このサイトは画面を保護しているため、内容を読み取れません',
     imgPageNone: '画面に翻訳できる画像が見つかりません',
+    imgTabAsk: 'ブラウザーに表示される画面で「許可」を押して、Yakuru がこのタブの画面を読めるようにしてください',
+    imgTabDenied: '画面共有が許可されなかったため、このページは翻訳していません',
+    imgTabWrong: '共有されたのはこのタブではありません。もう一度 Alt+P を押して、このタブを選んでください',
+    imgTabPartly: 'ページ全体を画面に収めてから、もう一度押してください',
+    imgTabUseKey: 'このサイトではブラウザーに画面を共有してもらう必要があります。Alt+P を押してください',
     menuTranslatePageImage: '画面の画像を翻訳',
     liveTitle: 'ライブ字幕',
     liveLoading: '音声モデルを読み込み中…',
@@ -5570,6 +5586,106 @@ function pageKeyMatch(e) {
     && (e.code === 'KeyP' || String(e.key || '').toLowerCase() === 'p');
 }
 
+// ---- 讀不到畫面的閱讀器改請瀏覽器分享這個分頁（純邏輯；plans/yakuru-tab-capture.md）：被跨來源圖污染的 canvas 讀不到像素，
+// 改向瀏覽器要這個分頁的畫面（getDisplayMedia，使用者親手按允許），照候選的方框裁出來交件 ----
+
+// 「整張都看得到」：可見框（裁切 ∩ 視窗）和元素方框各邊最多差這麼多 px（小數像素的捨入與 1 px 的邊線不算看不到；
+// 擷取到的是螢幕上看得到的部分，整張都在畫面裡才能一對一蓋回去）。方框大小變了沒（換頁的訊號之一）也用同一個容許
+const TAB_FULL_TOL = 2;
+// 校準標記的邊長（CSS px）：視窗四角各一個；縮成分頁畫面後中心仍有整塊同色可讀（色度取樣以 2×2 為單位），又小到不擋內容
+const TAB_MARK_PX = 8;
+// 讀回的標記顏色每個色頻最多差多少：分頁畫面經過 RGB→YUV→RGB 的轉換，誤差約十幾；標記一律是飽和色（最大與最小色頻差至少
+// TAB_MARK_SPREAD），灰階的漫畫頁不可能同時落在三個色頻的容許內，四個角同時誤中的機率可以忽略
+const TAB_MARK_TOL = 40;
+const TAB_MARK_SPREAD = 120;
+// 等版面穩定最多幾格動畫幀（約半秒）：開始分享後瀏覽器多一條「正在分享」的列，一兩格就推完；頁面有動畫時不無限等，照當下的方框做
+const TAB_SETTLE_FRAMES = 30;
+// 等一格新的分頁畫面最多多久（用動畫幀比時間）：分頁畫面一般每秒 30 格，畫面不動時瀏覽器少送，但標記一出現或拿掉就會送新的一格
+const TAB_FRAME_MS = 1000;
+// 影片畫面兩軸的倍率最多差多少（2%）：分享的是這個分頁時，影片寬高÷視窗寬高兩軸相同（只有捨入誤差，遠小於此）
+const TAB_RATIO_TOL = 0.02;
+// 只用實測過的參數，加上瀏覽器不認得就會略過的字典成員（不帶 cursor 限制；失敗不換參數重試）
+const TAB_ASK_OPTIONS = Object.freeze({ video: Object.freeze({ displaySurface: 'browser' }), audio: false, preferCurrentTab: true,
+  selfBrowserSurface: 'include', surfaceSwitching: 'exclude', monitorTypeSurfaces: 'exclude' });
+// 單獨按下時不算「使用者動了」的修飾鍵
+const TAB_MOD_KEYS = Object.freeze(['Alt', 'AltGraph', 'Control', 'Shift', 'Meta', 'OS', 'Fn', 'CapsLock']);
+
+// 候選整張都看得到：box＝元素方框、clip＝可見框（clipBoxOf，還沒和視窗相交）
+function tabFullyVisible(box, clip, vw, vh) {
+  if (!box || !clip) return false;
+  const v = [Math.max(clip.left, 0), Math.max(clip.top, 0), Math.min(clip.right, finiteOr(vw, 0)), Math.min(clip.bottom, finiteOr(vh, 0))];
+  const b = [box.left, box.top, box.right, box.bottom];
+  if (!(v[2] > v[0] && v[3] > v[1])) return false;
+  return b.every((x, i) => Number.isFinite(x) && Math.abs(v[i] - x) <= TAB_FULL_TOL);
+}
+
+// 影片畫面 → 視窗的倍率 { sx, sy }：尺寸不明或兩軸差超過 TAB_RATIO_TOL（不是這個分頁、或畫面還沒跟上版面）回 null
+function tabScale(videoW, videoH, viewW, viewH) {
+  const [w, h, vw, vh] = [finiteOr(videoW, 0), finiteOr(videoH, 0), finiteOr(viewW, 0), finiteOr(viewH, 0)];
+  if (!(w > 0 && h > 0 && vw > 0 && vh > 0)) return null;
+  const sx = w / vw;
+  const sy = h / vh;
+  return Math.abs(sx - sy) / Math.max(sx, sy) <= TAB_RATIO_TOL ? { sx, sy } : null;
+}
+
+// CSS 方框（視窗座標）→ 影片畫面上的裁切區 { x, y, w, h }（整數像素、限在畫面內）；空的回 null
+function tabCropRect(box, scale, videoW, videoH) {
+  if (!box || !scale) return null;
+  const W = finiteOr(videoW, 0);
+  const H = finiteOr(videoH, 0);
+  const x0 = Math.max(0, Math.round(box.left * scale.sx));
+  const y0 = Math.max(0, Math.round(box.top * scale.sy));
+  const x1 = Math.min(W, Math.round(box.right * scale.sx));
+  const y1 = Math.min(H, Math.round(box.bottom * scale.sy));
+  return x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+}
+
+// 四個校準標記：視窗四角（左上、右上、左下、右下）各一個，回 CSS 的錨點與讀色的中心點（視窗座標）。cw／ch＝視窗內容區的寬高（不含捲軸）
+function tabMarkSpots(cw, ch) {
+  const half = TAB_MARK_PX / 2;
+  return [[0, 0], [1, 0], [0, 1], [1, 1]].map(([r, b]) => ({
+    h: r ? 'right' : 'left', v: b ? 'bottom' : 'top', x: r ? cw - half : half, y: b ? ch - half : half,
+  }));
+}
+
+// 這一次的四個標記顏色（rand：回 [0,1) 的亂數）：每個都是飽和色——一個色頻高、一個低、一個隨意，順序隨機，
+// 都避開 0 與 255 附近（轉換時會被截掉）
+function tabMarkColors(rand) {
+  const r = typeof rand === 'function' ? rand : () => 0.5;
+  const pick = (lo, hi) => lo + Math.floor(Math.min(0.999999, Math.max(0, r())) * (hi - lo + 1));
+  const out = [];
+  for (let i = 0; i < 4; i++) {
+    const hi = pick(180, 220);
+    const lo = pick(36, hi - TAB_MARK_SPREAD);
+    const mid = pick(lo, hi);
+    const order = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]][pick(0, 5)];
+    const c = [0, 0, 0];
+    [hi, lo, mid].forEach((v, k) => { c[order[k]] = v; });
+    out.push(c);
+  }
+  return out;
+}
+
+// 讀回的 RGBA 是不是這個標記的顏色（每個色頻差不超過 TAB_MARK_TOL）
+function tabColorMatch(rgba, color) {
+  if (!rgba || !color || rgba.length < 3) return false;
+  for (let i = 0; i < 3; i++) if (!(Math.abs(rgba[i] - color[i]) <= TAB_MARK_TOL)) return false;
+  return true;
+}
+
+// 使用者親手的 keydown（不含單獨的修飾鍵與觸發用的 Alt+P）、pointerdown、wheel，而且事件目標不在 Yakuru 自己的宿主裡
+// ＝「使用者動了」：分頁畫面擷取的譯圖看不到底下有沒有換頁，用這個代替（游標移動不算）
+function tabUserAct(e) {
+  if (!isObj(e) || e.isTrusted !== true) return false;
+  if (e.type === 'keydown') {
+    if (TAB_MOD_KEYS.includes(String(e.key || '')) || pageKeyMatch(e)) return false;
+  } else if (e.type !== 'pointerdown' && e.type !== 'wheel') return false;
+  for (let n = e.target, d = 0; n && d < 64; d++, n = n.parentNode || n.host || null) {
+    if (typeof n.id === 'string' && /^yakuru-/.test(n.id)) return false;
+  }
+  return true;
+}
+
 // ---- 直播字幕（純邏輯；plans/imt-lite-m8-twitch.md 第 4 批、修訂 10–14）：不切句，只降到 16 kHz、受限增益、每 0.5 秒一塊 ----
 
 const LIVE_START_PATH = '/translate/live/start';
@@ -6708,6 +6824,23 @@ const pure = {
   pagePick,
   bytesToBase64,
   pageKeyMatch,
+  // 讀不到畫面的閱讀器改請瀏覽器分享這個分頁（純邏輯）
+  TAB_FULL_TOL,
+  TAB_MARK_PX,
+  TAB_MARK_TOL,
+  TAB_MARK_SPREAD,
+  TAB_SETTLE_FRAMES,
+  TAB_FRAME_MS,
+  TAB_RATIO_TOL,
+  TAB_ASK_OPTIONS,
+  TAB_MOD_KEYS,
+  tabFullyVisible,
+  tabScale,
+  tabCropRect,
+  tabMarkSpots,
+  tabMarkColors,
+  tabColorMatch,
+  tabUserAct,
   // 第八階段：直播字幕（純邏輯）
   twitchChannelOf,
   twitchRouteOf,
@@ -11943,6 +12076,16 @@ function startImage(diag, loaderHost) {
   let armed = false;           // 選單與面板列出現了沒（游標第一次經過新來源的候選、或 Alt+P 找到時）
   const armCbs = [];
   const listeners = [];
+  // 分享這個分頁（plans/yakuru-tab-capture.md）：document-start 先留住 getDisplayMedia；框架裡不做
+  const media = (() => { try { return typeof navigator !== 'undefined' && navigator.mediaDevices ? navigator.mediaDevices : null; } catch (_) { return null; } })();
+  const askScreen = media && typeof media.getDisplayMedia === 'function' ? media.getDisplayMedia : null;
+  let tab = null;              // 分享中的分頁畫面 { stream, tracks, track, video, onEnd }
+  let tabGone = '';            // 上一次停掉串流的原因（'wrong'＝分享的不是這個分頁）
+  let tabAsk = null;           // 等使用者按允許的要求 { id, ents }；作廢＝設成 null，之後才回來的串流立刻停掉
+  let tabSeq = 0;
+  let tabBusy = Promise.resolve();   // 擷取一次只做一個（藏宿主、放標記不能重疊）
+  let tabWatching = false;     // 「使用者動了」的監聽掛著沒（只在有分頁畫面的紀錄時掛）
+  let grabEnd = null;          // 擷取進行中：模組出錯停用時用它恢復宿主
 
   function pageKey() { return location.pathname + location.search; }
   function uiLang() { return pickUiLang(view.uiLang || readStored('uiLang', ''), navigatorLang()); }
@@ -11958,6 +12101,7 @@ function startImage(diag, loaderHost) {
           diag('img-error', { where: label, message: errMsg(e) });
           try { clearAll(); } catch (_) { /* 忽略 */ }
           dead = true;
+          try { tabCleanup(); } catch (_) { /* 忽略 */ }
           for (const [target, type, h, opts] of listeners) target.removeEventListener(type, h, opts);
           if (host) host.remove();
         }
@@ -12154,11 +12298,12 @@ function startImage(diag, loaderHost) {
   }
 
   // ---- 一張圖的按鈕、狀態框 ----
-  // kind：沒給＝游標按鈕（一般網址或 blob: 的 <img>）；翻譯畫面這一頁另外給 canvas／bg
+  // kind：沒給＝游標按鈕（一般網址或 blob: 的 <img>）；翻譯畫面這一頁另外給 canvas／bg、讀不到像素改用分頁畫面的 tab
   function addEnt(img, kind) {
     const k = kind || (isEligibleImageUrl(urlOf(img)) ? 'img' : 'blob');
     const ent = { img, kind: k, src: srcKeyOf(img, k), sib: null, phase: 'idle', btn: mk('div', 'btn'), st: null, stTimer: null, req: null, handle: null, my: 0, swap: null, blob: null, ov: null };
     if (k === 'canvas') Object.assign(ent, { cw: img.width, ch: img.height, sig: null, sigAt: 0 });
+    if (k === 'tab') Object.assign(ent, { sig: null, crop: null, tabAsk: false, sent: false });
     ent.btn.setAttribute('role', 'button');   // 不給 tabindex：焦點不會落到宿主上
     ent.btn.addEventListener('pointerdown', g(stop, 'img-press'));
     ent.btn.addEventListener('mousedown', g(stop, 'img-press'));
@@ -12179,17 +12324,25 @@ function startImage(diag, loaderHost) {
     return ent;
   }
 
-  // 來源的比對值：img／blob 是網址、bg 是計算樣式的 background-image、canvas 沒有（看寬高與簽章）
+  // 來源的比對值：img／blob 是網址、bg 是計算樣式的 background-image、canvas 與 tab 沒有（看寬高與簽章）
   function srcKeyOf(el, kind) {
-    if (kind === 'canvas') return '';
+    if (kind === 'canvas' || kind === 'tab') return '';
     if (kind === 'bg') { const cs = computed(el); return cs ? String(cs.backgroundImage || '') : ''; }
     return urlOf(el);
   }
 
   // 原圖換了沒：img／blob 比網址、bg 比 background-image、canvas 比寬高，再看簽章——只在請求進行中或有疊層時、
-  // 每 PAGE_SIG_MS 取樣一次（force：裝上譯圖之前，當場取樣）；還沒擷取（沒有簽章）時只看寬高
+  // 每 PAGE_SIG_MS 取樣一次（force：裝上譯圖之前，當場取樣）；還沒擷取（沒有簽章）時只看寬高。
+  // tab（讀不到像素、從分頁畫面擷取）：只能看 canvas 的寬高與方框大小有沒有變，基準是裁切那一格記下的——在那之前（等允許、等版面穩定）
+  // 響應式閱讀器會照分享列出現後的視窗重設尺寸，不算換圖；內容換了沒在裝上之前由 tabRecheck 再驗、之後靠「使用者動了」
   function srcChanged(ent, force) {
     const el = ent.img;
+    if (ent.kind === 'tab') {
+      if (!ent.crop) return false;
+      if (el.width !== ent.cw || el.height !== ent.ch) return true;
+      const r = el.getBoundingClientRect();
+      return Math.abs(r.width - ent.bw) > TAB_FULL_TOL || Math.abs(r.height - ent.bh) > TAB_FULL_TOL;
+    }
     if (ent.kind !== 'canvas') return srcKeyOf(el, ent.kind) !== ent.src;
     if (el.width !== ent.cw || el.height !== ent.ch) return true;
     if (ent.phase === 'idle' || !ent.sig) return false;
@@ -12218,6 +12371,7 @@ function startImage(diag, loaderHost) {
   // 收掉一張：作廢請求、換回原圖、拿掉按鈕／狀態框、拆 load 監聽
   function drop(ent, why) {
     if (ents.get(ent.img) !== ent) return;
+    const unsent = tabUnsent(ent);
     ents.delete(ent.img);
     if (onBtn === ent) onBtn = null;
     ent.my = -1;
@@ -12227,9 +12381,12 @@ function startImage(diag, loaderHost) {
     ent.img.removeEventListener('load', ent.onLoad);
     for (const el of [ent.btn, ent.st]) if (el) el.remove();
     if (why) diag('img-clear', { why, phase: ent.phase });
+    watchTab();
+    if (unsent) tabMaybeStop();
   }
 
   function clearAll(why) {
+    tabVoid(why || 'clear');
     cancelHide();
     hovered = null;
     for (const ent of [...ents.values()]) drop(ent, why);
@@ -12238,10 +12395,10 @@ function startImage(diag, loaderHost) {
 
   // 圖被移除 → 收掉；換過圖的：網站動了我們寫的任何一項（或節點被換掉）→ 收掉、不再干預；
   // 還沒換的：網址變了（換圖）→ 收掉。換過圖、游標不在上面、沒有狀態框的不必重新定位（canvas 疊層例外：每格跟著原圖）
-  // canvas／bg：疊層還在、原圖換了（翻頁）一律算 swapped
+  // canvas／bg／tab：疊層還在、原圖換了（翻頁）一律算 swapped
   function check(ent) {
     if (ent.img.isConnected === false) return drop(ent, 'removed');
-    const page = ent.kind === 'canvas' || ent.kind === 'bg';
+    const page = ent.kind === 'canvas' || ent.kind === 'bg' || ent.kind === 'tab';
     if (ent.phase === 'done' ? swapChanged(ent) : srcChanged(ent)) return drop(ent, ent.phase === 'done' && !page ? 'site' : 'swapped');
     if (ent.phase !== 'done' || ent.ov || hovered === ent.img || ent.st || onBtn === ent) place(ent);
   }
@@ -12255,6 +12412,7 @@ function startImage(diag, loaderHost) {
     loopRaf = 0;
     if (navCheck()) return;
     for (const ent of [...ents.values()]) check(ent);
+    watchTab();
     wake();
   }
 
@@ -12321,11 +12479,7 @@ function startImage(diag, loaderHost) {
     const hide = () => show(ov.canvas, false);
     if (!box || !vis || !cs || cs.display === 'none' || cs.visibility === 'hidden' || !ensureHost()) return hide();
     if (!(opacityChain(img) > 0)) return hide();
-    // 縮放倍率：畫面上的大小 ÷ 版面上的大小（offsetWidth 量不到當 1）
-    const ow = finiteOr(img.offsetWidth, 0);
-    const oh = finiteOr(img.offsetHeight, 0);
-    const kx = ow > 0 && box.width > 0 ? box.width / ow : 1;
-    const ky = oh > 0 && box.height > 0 ? box.height / oh : 1;
+    const { kx, ky } = boxScale(img, box);
     const fit = fitOf(ent, cs);
     if (!fit) return hide();
     const lay = imageCanvasLayout(imageContentBox(box, cs, kx, ky), clip, vw, vh, fit.nw || ov.bitmap.width, fit.nh || ov.bitmap.height,
@@ -12367,10 +12521,19 @@ function startImage(diag, loaderHost) {
     return undefined;
   }
 
+  // 縮放倍率：畫面上的大小 ÷ 版面上的大小（offsetWidth 量不到當 1）
+  function boxScale(el, box) {
+    const ow = finiteOr(el.offsetWidth, 0);
+    const oh = finiteOr(el.offsetHeight, 0);
+    return { kx: ow > 0 && box.width > 0 ? box.width / ow : 1, ky: oh > 0 && box.height > 0 ? box.height / oh : 1 };
+  }
+
   // 疊層要的原始大小與擺法：<img> 是 naturalWidth／Height＋object-fit／object-position；canvas 是 width／height（canvas 也吃
-  // object-fit）；背景圖是載入後的自然尺寸＋background-size／position 對應過來的值（條件不再成立＝null，不猜位置）
+  // object-fit）；背景圖是載入後的自然尺寸＋background-size／position 對應過來的值（條件不再成立＝null，不猜位置）；
+  // tab 是從分頁畫面裁下的內容區，原樣蓋回同一個內容區（fill）
   function fitOf(ent, cs) {
     const el = ent.img;
+    if (ent.kind === 'tab') return { nw: ent.nw, nh: ent.nh, fit: 'fill', pos: '50% 50%' };
     if (ent.kind === 'canvas') return { nw: el.width, nh: el.height, fit: cs.objectFit, pos: cs.objectPosition };
     if (ent.kind === 'bg') {
       const b = pageBgSource(cs);
@@ -12470,6 +12633,7 @@ function startImage(diag, loaderHost) {
     }
     if (!key && hovered !== ent.img) drop(ent);
     else place(ent);
+    watchTab();
   }
 
   function restore(ent) {
@@ -12482,9 +12646,11 @@ function startImage(diag, loaderHost) {
     const my = ++seq;
     ent.my = my;
     ent.phase = 'loading';
+    if (ent.kind === 'tab') Object.assign(ent, { crop: null, sent: false });
     setStatus(ent, 'imgWorking', true);
     label(ent);
     place(ent);
+    watchTab();
     const box = ent.img.getBoundingClientRect();
     diag('img-trigger', { w: Math.round(box.width), h: Math.round(box.height) });
     callHost(loaderHost, 'notifyPlayerOpen');   // 載入器：使用者有動作了，順便查新版（外層自己節流）
@@ -12510,7 +12676,8 @@ function startImage(diag, loaderHost) {
       if (navCheck()) return;
       check(ent);
       if (ents.get(ent.img) !== ent) return;
-      if (!(ent.kind === 'canvas' || ent.kind === 'bg' ? pageEligible(ent.img, ent.kind) : eligible(ent.img))) return idle(ent);
+      const page = ent.kind === 'canvas' || ent.kind === 'bg' || ent.kind === 'tab';
+      if (!(page ? pageEligible(ent.img, ent.kind === 'bg' ? 'bg' : 'canvas') : eligible(ent.img))) return idle(ent);
       send(ent, my);
     });
   }
@@ -12541,9 +12708,9 @@ function startImage(diag, loaderHost) {
       body.url = imageRequestUrl(ent.src);
       return post(ent, body, live);
     }
-    // 新來源：擷取（讀像素、簽章、編碼）→ 交內容。擷取期間收掉、重按、換頁 → 丟棄
+    // 新來源：擷取（讀像素、簽章、編碼；tab 從分頁畫面裁切）→ 交內容。擷取期間收掉、重按、換頁 → 丟棄
     const t0 = performance.now();
-    capture(ent).then(g((cap) => {
+    (ent.kind === 'tab' ? tabCapture(ent, live) : capture(ent)).then(g((cap) => {
       if (!live()) return;
       if (cap.issue) {
         diag('img-capture', { ok: false, kind: ent.kind, issue: cap.issue });
@@ -12551,6 +12718,7 @@ function startImage(diag, loaderHost) {
       }
       if (ent.kind === 'canvas') { ent.sig = cap.sig; ent.sigAt = performance.now(); }
       if (ent.kind === 'bg') { ent.nw = cap.nw; ent.nh = cap.nh; }
+      if (ent.kind === 'tab') Object.assign(ent, { sig: cap.sig, crop: cap.crop, at: cap.at, nw: cap.w, nh: cap.h, bw: cap.at.width, bh: cap.at.height, cw: cap.cw, ch: cap.ch });
       diag('img-capture', { ok: true, kind: ent.kind, w: cap.w, h: cap.h, bytes: cap.bytes, q: cap.q, ms: Math.round(performance.now() - t0) });
       body.imageBase64 = cap.b64;
       body.mediaType = 'image/jpeg';
@@ -12566,6 +12734,7 @@ function startImage(diag, loaderHost) {
   // 交件 → 等結果 → 換圖或疊層
   function post(ent, body, live) {
     const t0 = performance.now();
+    if (ent.kind === 'tab') ent.sent = true;
     ent.handle = transport.send(body, { urgent: true, deadlineMs: view.timeoutMs });
     // 等待文案依已等時間更新（修訂 8）：15 秒起改成「圖片字多，翻譯中…（已等 N 秒）」，之後每 5 秒更新。
     // 秒數取「計時器排的」與「實際經過的」較大者（背景分頁的計時器會被延後）。計時器掛在 ent.stTimer：
@@ -12648,11 +12817,11 @@ function startImage(diag, loaderHost) {
 
   // 依序驗證候選網址，第一個成功的拿來換；都不行 → 一般 <img> 改畫在 canvas 疊層上（X 的背景兄弟不做），
   // 再不行 → 保留原圖、提示這個網站不允許
-  // canvas 與背景圖：不改網頁元素，一律走疊層
+  // canvas、背景圖與 tab：不改網頁元素，一律走疊層
   function swapIn(ent, res, live) {
     const blob = blobOf(res.rendered);
     const t0 = performance.now();
-    if (ent.kind === 'canvas' || ent.kind === 'bg') {
+    if (ent.kind === 'canvas' || ent.kind === 'bg' || ent.kind === 'tab') {
       if (makeBitmap && blob) return swapCanvas(ent, res, blob, live, t0, 0);
       diag('img-swap', { ok: false, tried: 0, kind: 'canvas' });
       return idle(ent, 'imgBlocked');
@@ -12686,7 +12855,9 @@ function startImage(diag, loaderHost) {
   //（模組已停用時 g() 直接返回，bitmap 會漏收）：交給 ent.ov 之前任何一步不成或出錯，都先收回 bitmap 再走失敗路徑；
   // 交給 ent.ov 之後由 undoSwap 收回。解碼期間收掉、重按、換頁、圖被移除、網站換圖 → 收回 bitmap、不掛、不記成功
   // 裝上之前再驗一次來源（canvas 當場重新取樣比簽章、bg 比樣式、<img> 比網址）：送出之後原圖換了（翻頁）→ 不裝、照「原圖換了」收掉；
-  // 開始解碼前驗一次、解碼完成後真正放上去之前再驗一次
+  // 開始解碼前驗一次、解碼完成後真正放上去之前再驗一次。
+  // tab：讀不到網頁的像素，解碼好了之後再取一格分頁畫面（tabRecheck）：方框動了或簽章變了＝原圖換了、收掉；
+  // 取不到畫面就不裝。結果回來之前 bitmap 一律由這裡收回
   function swapCanvas(ent, res, blob, live, t0, tried) {
     const valid = () => !dead && live() && ent.phase === 'loading' && ent.img.isConnected !== false;
     const moved = g(() => { if (srcChanged(ent, true)) { drop(ent, 'swapped'); return true; } return false; }, 'img-canvas-check');
@@ -12718,7 +12889,19 @@ function startImage(diag, loaderHost) {
       } catch (_) { return; }
       fail();
     };
-    Promise.resolve().then(() => makeBitmap(blob)).then(onOk, onFail);
+    const decoded = Promise.resolve().then(() => makeBitmap(blob));
+    if (ent.kind !== 'tab') return void decoded.then(onOk, onFail);
+    const after = g((r) => {
+      if (!valid()) return undefined;
+      if (r === 'changed') return drop(ent, 'swapped');
+      return idle(ent, r);
+    }, 'img-tab-recheck');
+    decoded.then((bmp) => tabRecheck(ent, valid).then((r) => {
+      if (r === 'same') return onOk(bmp);
+      closeBitmap(bmp);
+      return after(r);
+    }, () => { closeBitmap(bmp); return after('imgPageUnreadable'); }), onFail);
+    return undefined;
   }
 
   // 逐項記下原值（有沒有這個屬性、原本的值）與寫入後讀回的值，再換：
@@ -13083,7 +13266,8 @@ function startImage(diag, loaderHost) {
       && !(e.phase === 'done' && e.ov && e.ov.canvas.classList.contains('off')));
   }
 
-  // 翻譯畫面這一頁：畫面上已有在翻或翻好的（任何一種來源）→ 全部還原；否則把格點挑到的候選各按一次「譯」。
+  // 翻譯畫面這一頁：畫面上已有在翻或翻好的（任何一種來源）、或正在等使用者允許分享分頁 → 全部還原（等待中的要求作廢、
+  // 分享中的分頁畫面停掉）；否則把格點挑到的候選各按一次「譯」——讀不到像素的走分頁畫面（pageTab）。
   // 回 'off'（停用、全螢幕、站內播放器）｜'restored'｜'started'｜'none'（沒有候選）
   function togglePage(trigger) {
     navCheck();
@@ -13091,8 +13275,10 @@ function startImage(diag, loaderHost) {
     const vw = finiteOr(win.innerWidth, 0);
     const vh = finiteOr(win.innerHeight, 0);
     const act = pageActive(vw, vh);
-    if (act.length) {
-      for (const e of act) stopEnt(e);
+    if (act.length || tabAsk) {
+      tabVoid('toggle');
+      for (const e of act) if (ents.get(e.img) === e && e.phase !== 'idle') stopEnt(e);
+      tabStop('restore');
       diag('img-page', { action: 'restore', n: act.length, trigger });
       return 'restored';
     }
@@ -13105,14 +13291,471 @@ function startImage(diag, loaderHost) {
     if (!ensureHost()) return 'off';
     if (picks.some((p) => p.kind !== 'img')) arm(picks.find((p) => p.kind !== 'img').kind);
     diag('img-page', { action: 'start', n: picks.length, kinds: picks.map((p) => p.kind).join(','), unreadable: picks.filter((p) => p.unreadable).length, trigger });
+    // 讀不到像素的（被跨來源圖污染的 canvas）：最上層而且瀏覽器能分享分頁 → 走分頁畫面；不然照舊提示讀不到
+    const viaTab = askScreen && win.top === win.self ? picks.filter((p) => p.unreadable) : [];
     for (const p of picks) {
+      if (viaTab.includes(p)) continue;
       const ent = ents.get(p.el) || addEnt(p.el, p.kind);
       ent.unhit = p.unhit === true;   // 來源本身命中不到：疊層的遮擋取樣用（見 occluders）
       if (p.unreadable) idle(ent, 'imgPageUnreadable');
       else activate(ent);
     }
+    if (viaTab.length) pageTab(viaTab, trigger, vw, vh);
     wake();
     return 'started';
+  }
+
+  // ---- 讀不到畫面的閱讀器：請瀏覽器分享這個分頁（plans/yakuru-tab-capture.md）----
+  // 每一張都要整張看得到（不然提示 imgTabPartly、不擷取）。已有分享中的分頁畫面 → 直接照「譯」的流程（讀設定 → 擷取 → 交件）；
+  // 沒有：Alt+P 與面板列（使用者手勢）在這個事件處理函式裡同步向瀏覽器要；選單沒有可靠的手勢 → 提示請按 Alt+P、不要
+  function pageTab(list, trigger, vw, vh) {
+    const full = [];
+    for (const p of list) {
+      let ent = ents.get(p.el);
+      if (ent && (ent.kind !== 'tab' || ent.phase !== 'idle')) { drop(ent); ent = null; }
+      if (!ent) ent = addEnt(p.el, 'tab');
+      ent.unhit = p.unhit === true;
+      if (tabFullyVisible(p.rect, p.view, vw, vh)) full.push(ent);
+      else idle(ent, 'imgTabPartly');
+    }
+    if (full.length < list.length) diag('img-page', { action: 'tab-partly', n: list.length - full.length });
+    if (!full.length) return;
+    if (tab && tab.track.readyState === 'ended') tabStop('ended');
+    if (tab) {
+      diag('img-page', { action: 'tab-reuse', n: full.length, trigger });
+      for (const ent of full) activate(ent);
+      return;
+    }
+    if (trigger === 'menu') {
+      diag('img-page', { action: 'tab-key', n: full.length });
+      for (const ent of full) idle(ent, 'imgTabUseKey');
+      return;
+    }
+    tabRequest(full, trigger);
+  }
+
+  function errName(e) { return isObj(e) && typeof e.name === 'string' ? e.name.slice(0, 40) : 'error'; }
+  function stopTracks(list) {
+    for (const tr of list || []) { try { if (tr && typeof tr.stop === 'function') tr.stop(); } catch (_) { /* 已停 */ } }
+  }
+  function tracksOf(stream) {
+    try { return stream && typeof stream.getTracks === 'function' ? [...stream.getTracks()] : []; } catch (_) { return []; }
+  }
+
+  // 向瀏覽器要這個分頁的畫面：同步呼叫（要在使用者手勢的事件處理函式裡；回來的是 Promise，失敗要等它拒絕才知道，
+  // 那時手勢可能已經過期，所以不換參數重試）。等待期間候選上顯示 imgTabAsk；要求帶遞增的編號，作廢的晚回來就停掉
+  function tabRequest(list, trigger) {
+    const id = ++tabSeq;
+    let pending = null;
+    try {
+      pending = askScreen.call(media, TAB_ASK_OPTIONS);
+    } catch (e) {
+      diag('img-page', { action: 'tab-denied', err: errName(e) });
+      for (const ent of list) idle(ent, 'imgTabDenied');
+      return;
+    }
+    tabAsk = { id, ents: list };
+    for (const ent of list) {
+      ent.my = ++seq;
+      ent.tabAsk = true;
+      ent.phase = 'loading';
+      setStatus(ent, 'imgTabAsk', true);
+      label(ent);
+      place(ent);
+    }
+    diag('img-page', { action: 'tab-ask', n: list.length, trigger });
+    Promise.resolve(pending).then((stream) => tabGranted(id, stream), (e) => tabRefused(id, e));
+  }
+
+  // 使用者按了允許。編號已作廢（還原、再按一次、全螢幕、站內換頁）或候選都不在了 → 每一條 track 立刻停掉、不保留。
+  // 模組停用、出錯也一樣：串流沒交給 tab 之前出任何事都停掉
+  function tabGranted(id, stream) {
+    const tracks = tracksOf(stream);
+    let owned = false;
+    try {
+      if (!dead && tabAsk && tabAsk.id === id) owned = g(tabStart, 'img-tab-start')(stream, tracks) === true;
+      else if (!dead) diag('img-page', { action: 'tab-stale' });
+    } finally {
+      if (!owned) stopTracks(tracks);
+    }
+  }
+
+  // 收下串流：先粗檢分享的是瀏覽器分頁（displaySurface），不是就停掉、提示選錯；是＝建自己的 <video>（不放進網頁）、
+  // 聽 track 的 ended（使用者按「停止分享」）與網頁卸載，候選各照「譯」的流程開始。是不是「這個分頁」由每次擷取的校準標記確認
+  function tabStart(stream, tracks) {
+    const ask = tabAsk;
+    tabAsk = null;
+    const list = ask.ents.filter((e) => ents.get(e.img) === e && e.tabAsk && e.phase === 'loading');
+    for (const e of list) e.tabAsk = false;
+    if (!list.length) { diag('img-page', { action: 'tab-stale' }); return false; }
+    const track = tracks.find((tr) => tr && tr.kind === 'video') || tracks[0] || null;
+    let surface = '';
+    try { surface = String(((track && typeof track.getSettings === 'function' && track.getSettings()) || {}).displaySurface || ''); } catch (_) { surface = ''; }
+    if (surface !== 'browser') {
+      diag('img-page', { action: 'tab-wrong', why: 'surface' });
+      for (const e of list) { e.my = ++seq; idle(e, 'imgTabWrong'); }
+      return false;
+    }
+    const video = doc.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.srcObject = stream;
+    try { const p = video.play(); if (p && typeof p.then === 'function') p.then(null, () => {}); } catch (_) { /* 播不了：擷取時等不到畫面，照讀不到處理 */ }
+    tab = { stream, tracks, track, video, onEnd: g(() => tabStop('ended'), 'img-tab-ended') };
+    tabGone = '';
+    track.addEventListener('ended', tab.onEnd);
+    win.addEventListener('pagehide', onTabUnload);
+    diag('img-page', { action: 'tab-ok', n: list.length });
+    for (const e of list) activate(e);
+    return true;
+  }
+
+  // 使用者按取消、拒絕，或瀏覽器不給（任何錯誤）：提示沒有取得許可、不重試；編號已作廢的不管
+  const tabRefused = g((id, e) => {
+    if (!tabAsk || tabAsk.id !== id) return;
+    const ask = tabAsk;
+    tabAsk = null;
+    diag('img-page', { action: 'tab-denied', err: errName(e) });
+    for (const ent of ask.ents) {
+      if (ents.get(ent.img) !== ent || !ent.tabAsk) continue;
+      ent.tabAsk = false;
+      ent.my = ++seq;
+      idle(ent, 'imgTabDenied');
+    }
+  }, 'img-tab-denied');
+
+  // 等待中的要求作廢：還原、再按一次、全螢幕、站內換頁、模組出錯。候選回到原狀；之後才回來的串流由 tabGranted 停掉
+  function tabVoid(why) {
+    if (!tabAsk) return;
+    const ask = tabAsk;
+    tabAsk = null;
+    diag('img-page', { action: 'tab-cancel', why, n: ask.ents.length });
+    for (const ent of ask.ents) {
+      if (ents.get(ent.img) !== ent || !ent.tabAsk) continue;
+      ent.tabAsk = false;
+      stopEnt(ent);
+    }
+  }
+
+  // 停掉分享中的分頁畫面（瀏覽器的「正在分享」提示跟著消失）：還原、track 結束、全螢幕、網頁卸載、分享的不是這個分頁、模組出錯
+  function tabStop(why) {
+    if (!tab) return;
+    const t = tab;
+    tab = null;
+    tabGone = why;
+    try { t.track.removeEventListener('ended', t.onEnd); } catch (_) { /* 已拆 */ }
+    stopTracks(t.tracks);
+    try { t.video.srcObject = null; } catch (_) { /* 已清 */ }
+    win.removeEventListener('pagehide', onTabUnload);
+    diag('img-page', { action: 'tab-stop', why });
+  }
+  const onTabUnload = g(() => tabStop('unload'), 'img-tab-unload');
+  // 擷取時發現串流已經沒了：因為分享的不是這個分頁被停掉的照樣說選錯，其他說讀不到
+  function tabLostKey() { return tabGone === 'wrong' ? 'imgTabWrong' : 'imgPageUnreadable'; }
+
+  // 模組出錯停用：擷取中的先恢復宿主、等待中的作廢、串流停掉、拆「使用者動了」的監聽
+  function tabCleanup() {
+    if (grabEnd) grabEnd();
+    tabAsk = null;
+    tabStop('error');
+    watchTab();
+  }
+
+  // ---- 「使用者動了」＝分頁畫面擷取的譯圖收掉（讀不到底下有沒有換頁，用使用者的操作代替；會多收、保證不了不留舊譯圖）。
+  // 只在有 tab 紀錄（擷取、交件中或疊層在）時掛 keydown／pointerdown／wheel；都沒了就拆
+  const TAB_ACT_EVENTS = Object.freeze(['keydown', 'pointerdown', 'wheel']);
+  const TAB_ACT_OPTS = { capture: true, passive: true };
+  function tabLive() { return [...ents.values()].filter((e) => e.kind === 'tab' && e.phase !== 'idle' && !e.tabAsk); }
+  // 還沒送出的（等版面穩定、讀設定、擷取中）不默默收掉：作廢、在圖上提示再按一次；已送出或疊層在的收掉
+  const onTabAct = g((e) => {
+    if (!tabUserAct(e)) return;
+    const hit = tabLive();
+    const unsent = hit.filter(tabUnsent);
+    for (const ent of hit) {
+      if (unsent.includes(ent)) tabAbandon(ent, 'imgTabPartly');
+      else drop(ent, 'user');
+    }
+    if (hit.length) diag('img-page', { action: 'tab-user', n: hit.length, unsent: unsent.length, type: e.type });
+    watchTab();
+  }, 'img-tab-act');
+
+  // 還沒送出的 tab 紀錄（等允許之後、交件之前）
+  function tabUnsent(ent) { return ent.kind === 'tab' && ent.phase === 'loading' && !ent.sent; }
+  // 送出之前作廢一張：進行中的回呼丟棄、在圖上提示；沒有其他在等或在用的 tab 紀錄就停掉串流
+  function tabAbandon(ent, key) {
+    ent.my = ++seq;
+    for (const h of [ent.req, ent.handle]) if (h && typeof h.abort === 'function') h.abort();
+    idle(ent, key);
+    tabMaybeStop();
+  }
+  // 送出之前被收掉或作廢之後：已經沒有在等或在用（擷取、交件、疊層）的 tab 紀錄 → 串流停掉，不讓分享開著卻沒在用
+  function tabMaybeStop() {
+    if (!tab || tabAsk || [...ents.values()].some((e) => e.kind === 'tab' && e.phase !== 'idle')) return;
+    tabStop('unsent');
+  }
+  function watchTab() {
+    const want = !dead && tabLive().length > 0;
+    if (want === tabWatching) return;
+    tabWatching = want;
+    for (const type of TAB_ACT_EVENTS) win[want ? 'addEventListener' : 'removeEventListener'](type, onTabAct, TAB_ACT_OPTS);
+  }
+
+  // 擷取一次只做一個：前一個做完（成功或失敗）才開始下一個
+  function tabQueue(fn) {
+    const run = tabBusy.then(fn);
+    tabBusy = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  // 等版面穩定：連續兩格動畫幀視窗大小與這張的方框都不變（開始分享後多一條分享列，版面會位移）；最多 TAB_SETTLE_FRAMES 格，
+  // 到了還在動就照當下的做
+  function tabSettle(ent, live) {
+    return new Promise((resolve) => {
+      if (!raf) return resolve();
+      let prev = null;
+      let n = 0;
+      const tick = g(() => {
+        const r = ent.img.getBoundingClientRect();
+        const k = [win.innerWidth, win.innerHeight, r.left, r.top, r.width, r.height].join(',');
+        n++;
+        if (!live() || k === prev || n >= TAB_SETTLE_FRAMES) return resolve();
+        prev = k;
+        raf(tick);
+        return undefined;
+      }, 'img-tab-settle');
+      raf(tick);
+      return undefined;
+    });
+  }
+
+  // 元素現在的方框（複製下來，不留網頁給的物件）與內容區（裁切用的 CSS 方框）
+  function tabBoxOf(el) {
+    const r = el.getBoundingClientRect();
+    const rect = { left: r.left, top: r.top, width: r.width, height: r.height, right: r.right, bottom: r.bottom };
+    const cs = computed(el);
+    const { kx, ky } = boxScale(el, rect);
+    return { rect, cs, box: imageContentBox(rect, cs, kx, ky) };
+  }
+
+  // 擷取一張：等版面穩定 → 重新挑一次候選（同步、不讀像素），還是要整張看得到 → 取一格分頁畫面：在真正裁切的那一格（標記已消失）
+  // 同步重讀這張的方框、仍要整張看得到，照它裁出內容區 → 簽章（一片同色＝讀不到）→ JPEG。
+  // 回 { sig, crop（裁切的 CSS 方框）, at（那一格的元素方框）, cw, ch（那一格的 canvas 寬高）, w, h, b64, bytes, q }，不成回 { issue }
+  function tabCapture(ent, live) {
+    return tabQueue(() => tabSettle(ent, live).then(() => {
+      if (!live()) return { issue: 'imgPageUnreadable' };
+      if (!tab) return { issue: tabLostKey() };
+      const vw = finiteOr(win.innerWidth, 0);
+      const vh = finiteOr(win.innerHeight, 0);
+      const c = pageFind(vw, vh).find((p) => p.el === ent.img);
+      if (!c || !tabFullyVisible(c.rect, c.view, vw, vh)) return { issue: 'imgTabPartly' };
+      const read = () => {
+        const el = ent.img;
+        const b = tabBoxOf(el);
+        if (!tabFullyVisible(b.rect, clipBoxOf(el, b.rect, b.cs), finiteOr(win.innerWidth, 0), finiteOr(win.innerHeight, 0))) return 'imgTabPartly';
+        return { box: b.box, rect: b.rect, cw: el.width, ch: el.height };
+      };
+      return tabGrab(read, live).then((out) => {
+        if (out.issue) return out;
+        const f = out.frame;
+        const at = out.at;
+        let sig = null;
+        try { sig = sigOf(f.c); } catch (e) { release(f.c); throw e; }
+        if (pageSigFlat(sig)) { release(f.c); return { issue: 'imgPageUnreadable' }; }
+        return encode(f.c, 0).then((enc) => {
+          release(f.c);
+          return enc.issue ? enc : Object.assign(enc, { sig, crop: at.box, at: at.rect, cw: at.cw, ch: at.ch, w: f.w, h: f.h });
+        }, (e) => { release(f.c); throw e; });
+      });
+    }));
+  }
+
+  // 裝上譯圖之前再驗一次：再取一格分頁畫面（這時還沒有疊層）；裁切那一格同步重讀元素的方框，和擷取時的差超過 TAB_FULL_TOL
+  //（位置或大小變了）＝原圖換了；相同就照現在的方框裁、算簽章和擷取時比。
+  // 回 'same'｜'changed'｜提示鍵（取不到畫面、分享的不是這個分頁）
+  function tabRecheck(ent, valid) {
+    return tabQueue(() => {
+      if (!valid() || !ent.crop || !ent.at) return 'imgPageUnreadable';
+      const read = () => {
+        const b = tabBoxOf(ent.img);
+        const a = ent.at;
+        const off = [b.rect.left - a.left, b.rect.top - a.top, b.rect.width - a.width, b.rect.height - a.height];
+        return off.every((d) => Math.abs(d) <= TAB_FULL_TOL) ? { box: b.box } : 'changed';
+      };
+      return tabGrab(read, valid).then((out) => {
+        if (out.issue === 'changed') {
+          diag('img-page', { action: 'tab-recheck', ok: true, same: false, moved: true });
+          return 'changed';
+        }
+        if (out.issue) {
+          diag('img-page', { action: 'tab-recheck', ok: false, issue: out.issue });
+          return out.issue;
+        }
+        const f = out.frame;
+        let sig = null;
+        try { sig = sigOf(f.c); } finally { release(f.c); }
+        const same = !pageSigChanged(sig, ent.sig);
+        diag('img-page', { action: 'tab-recheck', ok: true, same });
+        return same ? 'same' : 'changed';
+      });
+    });
+  }
+
+  // 藏起自己的東西：圖片模組的按鈕、狀態框、疊層（宿主本身留著放校準標記，層級暫時提到最高、不被網頁的浮層蓋住），
+  // 懸浮球的宿主整個不顯示。回恢復用的函式（逐項寫回原值；任何一項失敗也繼續做完其他項）
+  function tabHide() {
+    const undo = [];
+    const run = () => { for (const f of undo.splice(0).reverse()) { try { f(); } catch (_) { /* 繼續恢復其他項 */ } } };
+    const keep = (el, k, v) => {
+      const s = el.style;
+      const old = [s.getPropertyValue(k), s.getPropertyPriority(k)];
+      s.setProperty(k, v, 'important');
+      undo.push(() => { if (old[0]) s.setProperty(k, old[0], old[1]); else s.removeProperty(k); });
+    };
+    try {
+      const st = mk('style', '');
+      st.textContent = '.btn,.st,.ov{display:none !important;}';
+      rootEl.appendChild(st);
+      undo.push(() => st.remove());
+      keep(host, 'z-index', '2147483647');
+      const ball = doc.getElementById(BALL_ID);
+      if (ball && ball.style) keep(ball, 'display', 'none');
+    } catch (e) {
+      run();
+      throw e;
+    }
+    return run;
+  }
+
+  // 校準標記：視窗一角、這一次的顏色（tabMarkSpots 的錨點；CSS 的 right／bottom 錨住視窗邊，版面變了也跟著）
+  function tabMark(spot, color) {
+    const m = mk('div', 'mk');
+    for (const [k, v] of [['position', 'fixed'], ['display', 'block'], ['margin', '0'], ['padding', '0'], ['border', '0'], ['pointer-events', 'none'], ['z-index', '4']]) m.style.setProperty(k, v);
+    px(m, 'width', TAB_MARK_PX);
+    px(m, 'height', TAB_MARK_PX);
+    px(m, spot.h, 0);
+    px(m, spot.v, 0);
+    m.style.setProperty('background-color', `rgb(${color.join(', ')})`);
+    rootEl.appendChild(m);
+    return m;
+  }
+
+  // 視窗內容區的寬高（不含捲軸；校準標記用 fixed 錨在它的四角）
+  function viewSize() {
+    const de = doc.documentElement;
+    return { w: finiteOr(de && de.clientWidth, 0) || finiteOr(win.innerWidth, 0), h: finiteOr(de && de.clientHeight, 0) || finiteOr(win.innerHeight, 0) };
+  }
+
+  // 取一格分頁畫面、裁出 read 給的 CSS 方框：藏起自己的東西、四角放這一次顏色的標記 → 等標記出現在分頁畫面上（四個都對上＝分享的是
+  // 這個分頁、座標換算也對）→ 拿掉標記 → 等標記消失的那一格（之後的畫面一定是藏好、沒有標記的）→ 裁切。
+  // 新的一格：requestVideoFrameCallback 通知，或每兩格動畫幀看一次（沒有這個 API，或分離的 <video> 不通知時）；新不新由標記判斷。
+  // 每一段最多等 TAB_FRAME_MS（動畫幀比時間）：標記段有看到新畫面卻對不上＝分享的不是這個分頁（停掉串流、imgTabWrong），
+  // 其他（等不到新畫面、track 結束、候選作廢）＝讀不到。不論成功、失敗、丟例外，宿主都在 finally 恢復顯示、標記拿掉。
+  // read：在要裁切的那一格同步呼叫，回 { box（裁切的 CSS 方框）, … } 或提示鍵（不裁、照提示收尾）。
+  // 回 { frame: { c, w, h }, at（read 回的）}（呼叫端負責 release frame.c）或 { issue }
+  function tabGrab(read, live) {
+    return new Promise((resolve) => {
+      const t = tab;
+      if (!t || !raf || !ensureHost()) return resolve({ issue: t ? 'imgPageUnreadable' : tabLostKey() });
+      const v = t.video;
+      const FAIL = { issue: 'imgPageUnreadable' };
+      const marks = [];
+      const colors = tabMarkColors(Math.random);
+      const t0 = performance.now();
+      let since = t0;
+      let stage = 'mark';
+      let fresh = false;
+      let rafs = 0;
+      let wrong = '';         // 標記段看到新的一格卻對不上：'ratio'（影片畫面比例和視窗不同）｜'mark'（四角讀不回這一次的顏色）
+      let finished = false;
+      let unhide = null;
+      let dot = null;
+      const finish = (out) => {
+        if (finished) return;
+        finished = true;
+        grabEnd = null;
+        try {
+          for (const m of marks.splice(0)) m.remove();
+          if (dot) release(dot.c);
+        } finally {
+          try { if (unhide) unhide(); } finally {
+            if (out.wrong) diag('img-page', { action: 'tab-wrong', why: out.wrong });
+            if (out.wrong && tab === t) tabStop('wrong');
+            diag('img-page', { action: 'tab-grab', ok: !out.issue, issue: out.issue || null, stage, ms: Math.round(performance.now() - t0) });
+            resolve(out.wrong ? { issue: 'imgTabWrong' } : out);
+          }
+        }
+      };
+      grabEnd = () => finish(FAIL);
+      try {
+        unhide = tabHide();
+        dot = scratch(1, 1);
+        const vs = viewSize();
+        tabMarkSpots(vs.w, vs.h).forEach((spot, i) => marks.push(tabMark(spot, colors[i])));
+      } catch (e) {
+        diag('img-page', { action: 'tab-grab', ok: false, where: 'start', message: errMsg(e) });
+        return finish(FAIL);
+      }
+      const hasVfc = typeof v.requestVideoFrameCallback === 'function';
+      const onFrame = () => { fresh = true; if (!finished) want(); };
+      const want = () => { try { if (hasVfc) v.requestVideoFrameCallback(onFrame); } catch (_) { /* 不通知就靠動畫幀 */ } };
+      want();
+      // 讀回四角的顏色：幾個對上這一次的標記
+      const hits = (sc) => {
+        const vs = viewSize();
+        let n = 0;
+        tabMarkSpots(vs.w, vs.h).forEach((spot, i) => {
+          const x = Math.min(v.videoWidth - 1, Math.max(0, Math.floor(spot.x * sc.sx)));
+          const y = Math.min(v.videoHeight - 1, Math.max(0, Math.floor(spot.y * sc.sy)));
+          dot.x.drawImage(v, x, y, 1, 1, 0, 0, 1, 1);
+          if (tabColorMatch(dot.x.getImageData(0, 0, 1, 1).data, colors[i])) n++;
+        });
+        return n;
+      };
+      const step = () => {
+        if (tab !== t || t.track.readyState === 'ended') return { issue: tabLostKey() };
+        if (!live()) return FAIL;
+        const now = performance.now();
+        rafs++;
+        if (fresh || rafs >= 2) {
+          const isNew = fresh || !hasVfc;
+          fresh = false;
+          rafs = 0;
+          const sc = tabScale(v.videoWidth, v.videoHeight, win.innerWidth, win.innerHeight);
+          let n = 0;
+          try { n = sc ? hits(sc) : 0; } catch (e) { if (isSecurityError(e)) return FAIL; throw e; }   // 瀏覽器不給讀分頁畫面＝讀不到，不停用模組
+          if (stage === 'mark') {
+            if (n === marks.length) {
+              for (const m of marks.splice(0)) m.remove();
+              stage = 'clear';
+              since = now;
+              return null;
+            }
+            if (isNew && v.videoWidth > 0) wrong = sc ? 'mark' : 'ratio';
+          } else if (sc && n < 4) {
+            const at = read();
+            if (typeof at === 'string') return { issue: at };
+            const r = tabCropRect(at.box, sc, v.videoWidth, v.videoHeight);
+            if (!r) return FAIL;
+            const d = pageScaleDims(r.w, r.h);
+            const out = scratch(d.w, d.h);
+            try { out.x.drawImage(v, r.x, r.y, r.w, r.h, 0, 0, d.w, d.h); } catch (e) { release(out.c); throw e; }
+            return { frame: { c: out.c, w: d.w, h: d.h }, at };
+          }
+        }
+        if (now - since > TAB_FRAME_MS) return stage === 'mark' && wrong ? { issue: 'imgTabWrong', wrong } : FAIL;
+        return null;
+      };
+      const tick = g(() => {
+        if (finished) return;
+        let out = FAIL;
+        try { out = step(); } finally {
+          if (out) finish(out);
+          else raf(tick);
+        }
+      }, 'img-tab-frame');
+      raf(tick);
+      return undefined;
+    });
   }
 
   // Alt+P：只認使用者親手按的、不是按住連發、焦點不在輸入框／寫作面板；有候選（或有要還原的）才攔下，沒有就放行
@@ -13164,7 +13807,7 @@ function startImage(diag, loaderHost) {
   diag('img-init', { enabled: view.enabled, known: view.known, minSize: view.minSize });
   listen(win, 'pointermove', onMove, { capture: true, passive: true });
   listen(win, 'popstate', navCheck);
-  listen(doc, 'fullscreenchange', () => { if (doc.fullscreenElement) clearAll('fullscreen'); });
+  listen(doc, 'fullscreenchange', () => { if (doc.fullscreenElement) { clearAll('fullscreen'); tabStop('fullscreen'); } });
   listen(win, 'keydown', onPageKey, true);
 
   return {

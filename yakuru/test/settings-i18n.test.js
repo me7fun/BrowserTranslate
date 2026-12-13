@@ -7212,3 +7212,12 @@ test('語音字幕擴大到其他網站（plans/yakuru-asr-any-site.md）：分�
     for (const re of w.how) assert.match(d['live.howDesc'], re, `${lang} live.howDesc ${re}`);
   }
 });
+
+test('圖片翻譯（分頁畫面）：用法寫明保護畫面的網站按 Alt+P 時瀏覽器會問要不要分享這個分頁、按允許才讀得到、同一頁之後不用再按；按鍵點擊滾輪會收掉；網站自己換頁時舊譯圖可能留著；用螢幕上的大小、字小先放大', () => {
+  const want = {
+    'zh-TW': [/少年ジャンプ＋/, /按 Alt\+P 時瀏覽器會問要不要分享這個分頁，按允許才讀得到/, /同一頁之後不用再按/, /只要按鍵、點擊或滾輪，譯圖就會收掉，要再按一次 Alt\+P/, /網站自己換頁.*舊譯圖可能留著/, /螢幕上顯示的大小，字太小時先把頁面放大/],
+    en: [/Shonen Jump\+/, /the browser asks whether to share this tab, and the page can be read only if you allow it/, /won't be asked again on the same page/, /any key press, click, or scroll removes the translated images, so press Alt\+P again/, /turns the page by itself.*the old translation may stay/, /size shown on screen, so zoom in on the page first/],
+    ja: [/少年ジャンプ＋/, /Alt\+P を押すとブラウザーがこのタブを共有するか確認します。許可すると読み取れます/, /同じページでは次から押す必要はありません/, /キー操作・クリック・スクロールをすると翻訳画像が消える/, /サイトが自分でページを切り替えたとき.*古い翻訳画像が残る/, /画面に表示されている大きさ.*先にページを拡大/],
+  };
+  for (const lang of LANGS) for (const re of want[lang]) assert.match(I18N[lang]['img.howDesc'], re, `${lang} img.howDesc`);
+});

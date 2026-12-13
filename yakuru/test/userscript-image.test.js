@@ -292,6 +292,9 @@ function makeDom() {
   // getImageData 依 content 產生固定的像素（'blank'＝全白）；contexts 記下每一次 getContext 的 canvas（驗不碰網頁的 canvas）；
   // jpegSize(q, canvas)：toBlob 回的大小（預設 50000）；images：背景圖用獨立 <img> 載入時，依網址給 { w, h, content } 或 { fail: true }
   const ctl = { layout: null, decode: null, probes: [], ctx2d: undefined, drawThrows: false, contexts: [], jpegSize: () => 50000, toBlobs: [], images: {} };
+  // 分頁畫面（plans/yakuru-tab-capture.md）：<video> 的 requestVideoFrameCallback 記在 vfc（noVfc＝沒有這個 API）；
+  // frameSize(video) 回影片畫面的 { w, h }；frameDraw(video, 參數) 決定畫到 canvas 上的內容（沒設＝'video'）；videos 記下建過的 <video>
+  Object.assign(ctl, { vfc: [], noVfc: false, frameSize: null, frameDraw: null, frameTaint: false, videos: [] });
   ctl.decode = (el) => {
     const im = ctl.images[el.getAttribute('src')];
     if (!im) return Promise.resolve();
@@ -356,6 +359,16 @@ function makeDom() {
       this.shadowRoot = null;
       this.host = null;
       if (this.tagName === 'CANVAS') { this.width = 300; this.height = 150; this.ops = []; }
+      if (this.tagName === 'VIDEO') { this.srcObject = null; ctl.videos.push(this); }
+    }
+    // 假的 <video>（分頁畫面用）：播放、影片畫面大小、新畫面的通知
+    play() { this.playing = true; return Promise.resolve(); }
+    pause() { this.playing = false; }
+    get videoWidth() { const f = this.srcObject && ctl.frameSize ? ctl.frameSize(this) : null; return f ? f.w : 0; }
+    get videoHeight() { const f = this.srcObject && ctl.frameSize ? ctl.frameSize(this) : null; return f ? f.h : 0; }
+    get requestVideoFrameCallback() {
+      if (this.tagName !== 'VIDEO' || ctl.noVfc) return undefined;
+      return (cb) => { ctl.vfc.push({ video: this, cb }); return ctl.vfc.length; };
     }
     // 假的 2D context：記下 clearRect／drawImage（drawImage 連同當下的 canvas 寬高）
     getContext(kind) {
@@ -367,6 +380,13 @@ function makeDom() {
           clearRect: (...a) => { c.ops.push(['clear', ...a]); },
           drawImage: (b, ...a) => {
             if (ctl.drawThrows) throw new Error('context lost');
+            if (b && b.tagName === 'VIDEO') {   // 分頁畫面：內容由測試的 frameDraw 決定（不會被污染）
+              c.drawn = b;
+              c.ops.push(['video', c.width, c.height, ...a]);
+              c.content = ctl.frameDraw ? ctl.frameDraw(b, a) : 'video';
+              if (ctl.frameTaint) c.tainted = true;   // 模擬瀏覽器不給讀分頁畫面
+              return;
+            }
             c.drawn = b;
             c.ops.push(['draw', c.width, c.height, ...a]);
             c.content = b.content === undefined ? 'img' : b.content;
@@ -496,7 +516,8 @@ const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_regist
 
 // bitmap：true＝提供 createImageBitmap（呼叫 env.makeBitmap，預設回 800×600 的假 bitmap、記在 env.bitmaps）；dpr＝devicePixelRatio
 // fakeNow：true＝performance.now() 回 env.t（測試自己推時間；canvas 的取樣間隔用）
-function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = false, bitmap = false, dpr, fakeNow = false } = {}) {
+// media：navigator.mediaDevices（分頁畫面的測試給假的 getDisplayMedia；沒給＝沒有這個 API）
+function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = false, bitmap = false, dpr, fakeNow = false, media } = {}) {
   const dom = makeDom();
   const clock = makeClock();
   const logs = [];
@@ -548,7 +569,7 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
       backgroundColor: 'rgba(0, 0, 0, 0)', ...(el.css || {}),
     }),
     location: loc,
-    navigator: { language: 'en-US' },
+    navigator: media ? { language: 'en-US', mediaDevices: media } : { language: 'en-US' },
     document: dom.document,
     window: win,
     queueMicrotask,
@@ -1191,7 +1212,7 @@ test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一�
   const img = addImg(env);
   hover(env, img);
   const rec = await trigger(env);
-  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.75');
+  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.76');
   reply(rec, 426, { error: { code: 'SCRIPT_TOO_OLD', message: 'x', minVersion: '0.15.50' } });
   await settle(env);
   const TEXT = "This userscript is too old. Reload this page; if that doesn't help, update the userscript from the settings page";
@@ -1202,7 +1223,7 @@ test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一�
   clickBtn(env);
   const settingsReq = last(env, '/api/settings');
   assert.ok(settingsReq, '/api/settings 照常送');
-  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.75');
+  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.76');
   reply(settingsReq, 200, SETTINGS());
   await settle(env);
   assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, submits, '不再交件');
@@ -3240,4 +3261,839 @@ test('翻譯畫面這一頁（Codex 最後驗收）：container-type: inline-siz
   const { ev } = await pageGo(env);
   assert.equal(ev.defaultPrevented, true);
   assert.deepEqual((await doneAll(env)).map((b) => jpegOf(b.imageBase64)), ['JPEG:inside:0.92']);
+});
+
+// ===========================================================================
+// 讀不到畫面的閱讀器改請瀏覽器分享這個分頁（plans/yakuru-tab-capture.md）
+// ===========================================================================
+
+test('分頁畫面（純邏輯）tabFullyVisible：可見框（裁切 ∩ 視窗）和方框各邊差不超過 2 px 才算整張看得到', () => {
+  const box = rectAt(52, 0, 548, 800);
+  assert.equal(us.tabFullyVisible(box, box, 1200, 800), true);
+  assert.equal(us.tabFullyVisible(box, rectAt(52, 0, 548, 800), 1200, 801.5), true);
+  assert.equal(us.tabFullyVisible(rectAt(52, -1.5, 548, 801.5), rectAt(52, -1.5, 548, 801.5), 1200, 800), true, '小數像素的捨入不算');
+  assert.equal(us.tabFullyVisible(rectAt(52, -3, 548, 800), rectAt(52, -3, 548, 800), 1200, 800), false, '上緣在視窗外 3 px');
+  assert.equal(us.tabFullyVisible(box, box, 1200, 760), false, '下緣被視窗切掉（開始分享後視窗變矮）');
+  assert.equal(us.tabFullyVisible(rectAt(900, 0, 548, 800), rectAt(900, 0, 548, 800), 1200, 800), false, '右邊在視窗外');
+  assert.equal(us.tabFullyVisible(box, { left: 52, top: 0, right: 500, bottom: 800 }, 1200, 800), false, '被祖先裁掉一部分');
+  assert.equal(us.tabFullyVisible(box, { left: 52, top: 0, right: 52, bottom: 800 }, 1200, 800), false, '完全裁掉');
+  assert.equal(us.tabFullyVisible(null, box, 1200, 800), false);
+  assert.equal(us.tabFullyVisible(box, null, 1200, 800), false);
+  assert.equal(us.TAB_FULL_TOL, 2);
+});
+
+test('分頁畫面（純邏輯）tabScale：影片畫面÷視窗的兩軸倍率；差超過 2% 或尺寸不明回 null；tabCropRect：方框乘倍率、取整數、限在畫面內', () => {
+  assert.deepEqual(us.tabScale(2550, 1220, 2550, 1220), { sx: 1, sy: 1 }, '實測：影片和視窗 1:1');
+  assert.deepEqual(us.tabScale(2400, 1600, 1200, 800), { sx: 2, sy: 2 });
+  assert.ok(us.tabScale(1920, 1081, 1200, 675), '捨入誤差不算');
+  assert.equal(us.tabScale(2550, 1308, 2550, 1220), null, '影片還是開始分享前的高度（視窗已經變矮）');
+  assert.equal(us.tabScale(1920, 1080, 1200, 800), null, '別的分頁或螢幕：比例不同');
+  assert.equal(us.tabScale(0, 0, 1200, 800), null, '還沒有畫面');
+  assert.equal(us.tabScale(1200, 800, 0, 800), null);
+  assert.equal(us.tabScale(NaN, 800, 1200, 800), null);
+  assert.equal(us.TAB_RATIO_TOL, 0.02);
+  assert.deepEqual(us.tabCropRect(rectAt(52, 0, 548, 800), { sx: 1, sy: 1 }, 2550, 1220), { x: 52, y: 0, w: 548, h: 800 });
+  assert.deepEqual(us.tabCropRect(rectAt(52.4, 10.6, 548, 780), { sx: 2, sy: 2 }, 2400, 1600), { x: 105, y: 21, w: 1096, h: 1560 });
+  assert.deepEqual(us.tabCropRect(rectAt(-10, -5, 100, 100), { sx: 1, sy: 1 }, 1200, 800), { x: 0, y: 0, w: 90, h: 95 }, '限在畫面內');
+  assert.deepEqual(us.tabCropRect(rectAt(1150, 750, 100, 100), { sx: 1, sy: 1 }, 1200, 800), { x: 1150, y: 750, w: 50, h: 50 });
+  assert.equal(us.tabCropRect(rectAt(1300, 0, 100, 100), { sx: 1, sy: 1 }, 1200, 800), null);
+  assert.equal(us.tabCropRect(rectAt(0, 0, 100, 100), null, 1200, 800), null);
+});
+
+test('分頁畫面（純邏輯）校準標記：四角的錨點與讀色中心；顏色是飽和色（灰階頁面對不上）、避開 0 與 255；tabColorMatch 每個色頻差不超過容許', () => {
+  assert.equal(us.TAB_MARK_PX, 8);
+  assert.deepEqual(us.tabMarkSpots(1185, 760), [
+    { h: 'left', v: 'top', x: 4, y: 4 }, { h: 'right', v: 'top', x: 1181, y: 4 },
+    { h: 'left', v: 'bottom', x: 4, y: 756 }, { h: 'right', v: 'bottom', x: 1181, y: 756 }]);
+  let s = 7;
+  const rand = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
+  for (let round = 0; round < 200; round++) {
+    const cs = us.tabMarkColors(rand);
+    assert.equal(cs.length, 4);
+    for (const c of cs) {
+      assert.equal(c.length, 3);
+      for (const v of c) assert.ok(Number.isInteger(v) && v >= 36 && v <= 220, String(c));
+      assert.ok(Math.max(...c) - Math.min(...c) >= us.TAB_MARK_SPREAD, `飽和色 ${c}`);
+      for (let g = 0; g <= 255; g++) assert.equal(us.tabColorMatch([g, g, g, 255], c), false, `灰階 ${g} 不會對上 ${c}`);
+    }
+  }
+  assert.deepEqual(us.tabMarkColors(() => 0.999999999).length, 4, '亂數接近 1 也在範圍內');
+  assert.equal(us.tabColorMatch([200, 60, 130, 255], [200, 60, 130]), true);
+  assert.equal(us.tabColorMatch([200 + us.TAB_MARK_TOL, 60 - us.TAB_MARK_TOL, 130, 255], [200, 60, 130]), true);
+  assert.equal(us.tabColorMatch([200 + us.TAB_MARK_TOL + 1, 60, 130, 255], [200, 60, 130]), false);
+  assert.equal(us.tabColorMatch(null, [1, 2, 3]), false);
+  assert.equal(us.tabColorMatch([1, 2], [1, 2, 3]), false);
+});
+
+test('分頁畫面（純邏輯）tabUserAct：方向鍵、一般鍵、pointerdown、wheel 算「使用者動了」；單獨的修飾鍵、Alt+P、網頁自己發的、游標移動、目標在 Yakuru 宿主裡不算', () => {
+  const page = { id: '', parentNode: null };
+  const inBall = { id: '', parentNode: { id: 'yakuru-ball', parentNode: null } };
+  const ev = (type, init = {}) => ({ type, isTrusted: true, target: page, ...init });
+  assert.equal(us.tabUserAct(ev('keydown', { key: 'ArrowLeft', code: 'ArrowLeft' })), true);
+  assert.equal(us.tabUserAct(ev('keydown', { key: ' ', code: 'Space' })), true);
+  assert.equal(us.tabUserAct(ev('keydown', { key: 'p', code: 'KeyP' })), true, '沒按 Alt 的 P');
+  assert.equal(us.tabUserAct(ev('pointerdown')), true);
+  assert.equal(us.tabUserAct(ev('wheel')), true);
+  for (const key of ['Alt', 'Control', 'Shift', 'Meta', 'AltGraph', 'CapsLock']) assert.equal(us.tabUserAct(ev('keydown', { key })), false, key);
+  assert.equal(us.tabUserAct(ev('keydown', { key: 'p', code: 'KeyP', altKey: true })), false, 'Alt+P 是觸發鍵');
+  assert.equal(us.tabUserAct(ev('keydown', { key: 'ArrowLeft', isTrusted: false })), false, '網頁自己發的');
+  for (const type of ['pointermove', 'mousemove', 'pointerup', 'scroll', 'click']) assert.equal(us.tabUserAct(ev(type)), false, type);
+  assert.equal(us.tabUserAct(ev('pointerdown', { target: { id: 'yakuru-image', parentNode: null } })), false, '自己的宿主');
+  assert.equal(us.tabUserAct(ev('pointerdown', { target: inBall })), false, '宿主裡面');
+  assert.equal(us.tabUserAct(ev('wheel', { target: { id: '', parentNode: null, host: { id: 'yakuru-write' } } })), false, 'shadow root 接宿主');
+  assert.equal(us.tabUserAct(null), false);
+});
+
+test('分頁畫面（純邏輯）要求參數只用實測過的那一組加上會被略過的成員；不帶 cursor 限制；具名常數', () => {
+  assert.deepEqual(JSON.parse(JSON.stringify(us.TAB_ASK_OPTIONS)), { video: { displaySurface: 'browser' }, audio: false, preferCurrentTab: true,
+    selfBrowserSurface: 'include', surfaceSwitching: 'exclude', monitorTypeSurfaces: 'exclude' });
+  assert.ok(Object.isFrozen(us.TAB_ASK_OPTIONS) && Object.isFrozen(us.TAB_ASK_OPTIONS.video));
+  assert.equal(us.TAB_SETTLE_FRAMES, 30);
+  assert.equal(us.TAB_FRAME_MS, 1000);
+  assert.equal(typeof us.TAB_MARK_TOL, 'number');
+});
+
+// ---- 分頁畫面：假環境 ----
+// getDisplayMedia：記下每次呼叫（參數、this），回的 Promise 由測試決定（grant／deny／一直不回）；假串流一條 video track
+// （getSettings、stop、ended 事件）。影片畫面：vframe() 照「當下」的 DOM 拍一格——自己宿主裡的校準標記（照 style 的錨點與顏色）、
+// 自己的東西（懸浮球、按鈕、狀態框、疊層）看不看得到、頁面上的 canvas——再通知 requestVideoFrameCallback。
+// 之後畫這個 <video>：1×1 的讀色回那一點的顏色（標記或灰色的頁面）；其他回 'tab:<那一區重疊最多的 canvas 的 content>'，
+// 拍到自己的東西加 '+self'、裁切區裡有標記加 '+mark'（送出去的 JPEG 內容看得到）
+const GRAY = [200, 200, 200];
+const ASK_OPTS = { video: { displaySurface: 'browser' }, audio: false, preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude', monitorTypeSurfaces: 'exclude' };
+const HIDE_CSS = /\.btn,\.st,\.ov\{display:none !important;\}/;
+const M = us.MESSAGES.en;
+
+function tabEnv({ surface = 'browser', scale = 1, other = false, opts = {} } = {}) {
+  const media = { calls: [] };
+  media.getDisplayMedia = function getDisplayMedia(o) {
+    const call = { opts: o, self: this };
+    media.calls.push(call);
+    if (media.throwName) throw Object.assign(new Error('x'), { name: media.throwName });   // 同步丟例外（腳本啟動時就留住這個函式）
+    return new Promise((resolve, reject) => { call.resolve = resolve; call.reject = reject; });
+  };
+  const env = pageEnv({ media, ...opts });
+  const ctl = env.dom.ctl;
+  Object.assign(env, { media, tracks: [], crops: [], scr: { scale, other, skipMark: -1, size: null, snap: null, snaps: [] } });
+  env.makeStream = (s = surface) => {
+    const track = makeTarget({ kind: 'video', readyState: 'live', stops: 0,
+      stop() { this.stops++; this.readyState = 'ended'; },
+      getSettings: () => ({ displaySurface: s, cursor: 'motion', frameRate: 30 }) });
+    env.tracks.push(track);
+    return { getTracks: () => [track], getVideoTracks: () => [track] };
+  };
+  env.grant = async (s, i = media.calls.length - 1) => { media.calls[i].resolve(env.makeStream(s)); await settle(env); };
+  env.deny = async (name = 'NotAllowedError', i = media.calls.length - 1) => { media.calls[i].reject(Object.assign(new Error('denied'), { name })); await settle(env); };
+  env.endTrack = () => {
+    const tr = env.tracks[env.tracks.length - 1];
+    tr.readyState = 'ended';
+    for (const l of [...tr.ls]) if (l.type === 'ended') l.fn({ type: 'ended' });
+  };
+  env.vframe = () => {
+    env.scr.snap = tabSnap(env);
+    env.scr.snaps.push(env.scr.snap);
+    for (const r of ctl.vfc.splice(0)) r.cb(env.t, { mediaTime: env.t });
+  };
+  ctl.frameSize = () => env.scr.size || (env.scr.snap ? { w: env.scr.snap.w, h: env.scr.snap.h } : null);
+  ctl.frameDraw = (video, a) => tabDraw(env, a);
+  return env;
+}
+
+const ballOf = (env) => env.dom.document.getElementById('yakuru-ball');
+const hideOn = (env) => kids(env).some((k) => k.tagName === 'STYLE' && HIDE_CSS.test(k.textContent));
+const marksOf = (env) => kids(env).filter((k) => k.classList.contains('mk'));
+
+function tabSnap(env) {
+  const { scale, other, skipMark } = env.scr;
+  const vw = env.win.innerWidth;
+  const vh = env.win.innerHeight;
+  const ball = ballOf(env);
+  const hidden = hideOn(env);
+  const selfShown = (!!ball && ball.style.getPropertyValue('display') !== 'none')
+    || (!hidden && kids(env).some((k) => ['btn', 'st', 'ov'].some((c) => k.classList.contains(c)) && shown(k)));
+  const marks = other ? [] : marksOf(env).map((k, i) => {
+    const p = k.style.props;
+    const w = parseFloat(p.width);
+    const h = parseFloat(p.height);
+    const left = p.left !== undefined ? parseFloat(p.left) : vw - parseFloat(p.right) - w;
+    const top = p.top !== undefined ? parseFloat(p.top) : vh - parseFloat(p.bottom) - h;
+    return { left, top, right: left + w, bottom: top + h, color: p['background-color'].match(/\d+/g).map(Number), i };
+  }).filter((m) => m.i !== skipMark);
+  const pages = [...env.dom.html.descendants()].filter((e) => e.tagName === 'CANVAS' && e.page && e.isConnected)
+    .map((e) => ({ rect: e.getBoundingClientRect(), content: e.content }));
+  return { w: Math.round(vw * scale), h: Math.round(vh * scale), marks, self: selfShown, hidden, pages };
+}
+
+function tabDraw(env, a) {
+  const snap = env.scr.snap;
+  if (!snap) return 'blank';
+  const k = env.scr.scale;
+  const [sx, sy, sw, sh] = a;
+  if (sw * sh <= 4) {
+    const x = (sx + 0.5) / k;
+    const y = (sy + 0.5) / k;
+    const m = snap.marks.find((r) => x >= r.left && x < r.right && y >= r.top && y < r.bottom);
+    const c = m ? m.color : GRAY;
+    return (n) => { const out = new Uint8ClampedArray(n * 4); for (let i = 0; i < n; i++) out.set([...c, 255], i * 4); return out; };
+  }
+  const box = { left: sx / k, top: sy / k, right: (sx + sw) / k, bottom: (sy + sh) / k };
+  const ov = (r) => Math.max(0, Math.min(r.right, box.right) - Math.max(r.left, box.left)) * Math.max(0, Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top));
+  const best = snap.pages.map((p) => ({ p, a: ov(p.rect) })).filter((x) => x.a > 0).sort((x, y) => y.a - x.a)[0];
+  const flags = (snap.self ? '+self' : '') + (snap.marks.some((m) => ov(m) > 0) ? '+mark' : '');
+  const label = best ? best.p.content : 'blank';
+  env.crops.push({ a: a.slice(), label, flags });
+  return label === 'blank' && !flags ? 'blank' : `tab:${label}${flags}`;
+}
+
+// 推進：每一輪先拍一格影片畫面（frames: false＝不拍、也不通知）、跑一格動畫幀、時間 +17ms、讓 Promise 跑完。before(i)：每輪開始前
+async function pump(env, n = 40, { frames = true, before } = {}) {
+  for (let i = 0; i < n; i++) {
+    if (before) before(i);
+    if (frames) env.vframe();
+    frame(env);
+    env.t += 17;
+    await flush();
+  }
+}
+
+// GigaViewer：兩張 548×800、pointer-events:none、被跨來源圖污染的 canvas
+const giga = (env, o = {}) => unhitReader(env, { lefts: [52, 600], w: 548, h: 800, tainted: true, ...o });
+// Alt+P →（允許）→ 每一筆設定請求回伺服器設定 → 推進到擷取送出
+async function tabGo(env, { settings = CONTENT_SETTINGS(), grant = true } = {}) {
+  const ev = pageKey(env);
+  if (grant) await env.grant();
+  for (const r of live(env, '/api/settings')) reply(r, 200, settings);
+  await settle(env);
+  await pump(env);
+  return { ev, subs: live(env, SUBMIT) };
+}
+// 交件一筆一筆回 done（下一筆才會送出），每筆之後推進（裝上之前要再取一格分頁畫面驗）；回全部交件的 body
+async function tabDoneAll(env, result = RESULT) {
+  const out = [];
+  for (let i = 0, s = last(env, SUBMIT); s && i < 10; i++, s = last(env, SUBMIT)) {
+    out.push(s.body);
+    reply(s, 200, { status: 'done', result }, 'X-Cache: MISS');
+    await settle(env);
+    await pump(env);
+  }
+  return out;
+}
+const tabActs = (env) => env.by('img-page').map((d) => d.action).filter((a) => /^tab-/.test(a));
+const winCount = (env, type) => env.win.ls.filter((l) => l.type === type).length;
+const tips = (env) => part(env, 'st').map((s) => s.textContent);
+
+test('分頁畫面（閒置）：有 getDisplayMedia 也不多任何監聽、不建 <video>、不呼叫', async () => {
+  const env = tabEnv();
+  giga(env);
+  await settle(env);
+  const plain = pageEnv();
+  await settle(plain);
+  for (const type of ['keydown', 'pointerdown', 'wheel', 'pagehide']) assert.equal(winCount(env, type), winCount(plain, type), type);
+  assert.equal(env.media.calls.length, 0);
+  assert.equal(env.dom.ctl.videos.length, 0);
+  assert.equal(env.clock.timers.size, 0);
+  assert.deepEqual(env.by('img-page'), []);
+});
+
+test('分頁畫面：GigaViewer 兩頁 → Alt+P 的事件處理函式裡同步呼叫 getDisplayMedia（實測過的參數）、兩張提示請按允許；允許後各自讀設定、藏宿主、校準、裁切、送內容（kind: tab）；送出去的圖沒有自己的東西與標記；宿主恢復', async () => {
+  const env = tabEnv();
+  giga(env);
+  await settle(env);
+  const ev = pageKey(env);
+  assert.equal(env.media.calls.length, 1, '事件處理函式返回時已經呼叫過');
+  assert.equal(ev.defaultPrevented, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(env.media.calls[0].opts)), ASK_OPTS);
+  assert.equal(env.media.calls[0].self, env.media, '照 mediaDevices 呼叫');
+  assert.deepEqual(tips(env), [M.imgTabAsk, M.imgTabAsk]);
+  assert.equal(env.requests.length, 0, '允許之前不讀設定、不送');
+  assert.deepEqual(tabActs(env), ['tab-ask']);
+  assert.equal(env.by('img-page').find((d) => d.action === 'tab-ask').trigger, 'key');
+  await env.grant();
+  assert.equal(env.requests.filter((r) => r.path === '/api/settings').length, 2, '允許後兩張各按一次「譯」');
+  assert.equal(env.dom.ctl.videos.length, 1);
+  assert.equal(env.dom.ctl.videos[0].srcObject.getTracks()[0], env.tracks[0]);
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  await pump(env);
+  const bodies = await tabDoneAll(env);
+  assert.equal(bodies.length, 2);
+  for (const b of bodies) {
+    assert.deepEqual(Object.keys(b).sort(), ['imageBase64', 'maxBlocks', 'mediaType', 'pageOrigin', 'targetLang', 'urgent']);
+    assert.equal(b.mediaType, 'image/jpeg');
+  }
+  assert.deepEqual(bodies.map((b) => jpegOf(b.imageBase64)).sort(), ['JPEG:tab:p52:0.92', 'JPEG:tab:p600:0.92'], '沒有 +self／+mark');
+  assert.deepEqual(env.by('img-capture').map((d) => [d.ok, d.kind, d.w, d.h]), [[true, 'tab', 548, 800], [true, 'tab', 548, 800]]);
+  // 裁切區＝方框 × 倍率（1:1）
+  const cropped = env.crops.filter((c) => c.a[2] > 2).map((c) => c.a.slice(0, 4).join(','));
+  assert.ok(cropped.includes('52,0,548,800') && cropped.includes('600,0,548,800'), cropped.join('|'));
+  // 擷取用的那幾格：自己的東西都藏著
+  assert.ok(env.scr.snaps.some((s) => s.marks.length === 4 && !s.self), '校準那一格：標記在、自己的東西藏著');
+  assert.equal(ballOf(env).style.getPropertyValue('display'), 'block', '懸浮球恢復');
+  assert.equal(hideOn(env), false, '藏按鈕的樣式拿掉');
+  assert.deepEqual(marksOf(env), [], '標記拿掉');
+  assert.equal(host(env).style.getPropertyValue('z-index'), '2147483645', '宿主層級恢復');
+  // 兩張都裝上疊層（一對一蓋在內容區）
+  frame(env);
+  const ovs = part(env, 'ov');
+  assert.equal(ovs.length, 2);
+  assert.ok(ovs.every(shown));
+  assert.deepEqual(ovs.map(cssBox).sort(), [['52px', '0px', '548px', '800px'], ['600px', '0px', '548px', '800px']]);
+  assert.deepEqual(pageCanvases(env), [], '不碰網頁的 canvas');
+  assert.equal(env.tracks[0].stops, 0, '串流保留');
+  assert.deepEqual(env.by('img-error'), []);
+  const acts = tabActs(env);
+  assert.deepEqual(acts.slice(0, 2), ['tab-ask', 'tab-ok']);
+  assert.equal(acts.filter((a) => a === 'tab-grab').length, 4, '擷取兩次＋裝上之前再驗兩次');
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-recheck').map((d) => [d.ok, d.same]), [[true, true], [true, true]]);
+  // 診斷不帶內容與顏色
+  const all = JSON.stringify(env.logs);
+  for (const s of ['p52', 'p600', 'JPEG', 'rgb(']) assert.ok(!all.includes(s), s);
+});
+
+test('分頁畫面：高解析螢幕（影片畫面是視窗的兩倍）→ 裁切區乘倍率、送出的大小是實際像素；疊層照 CSS 方框蓋回', async () => {
+  const env = tabEnv({ scale: 2 });
+  giga(env, { lefts: [52] });
+  await tabGo(env);
+  await tabDoneAll(env);
+  const cropped = env.crops.filter((c) => c.a[2] > 2).map((c) => c.a.slice(0, 4).join(','));
+  assert.ok(cropped.length && cropped.every((c) => c === '104,0,1096,1600'), cropped.join('|'));
+  assert.deepEqual(env.dom.ctl.toBlobs.map((b) => `${b.w}x${b.h}`), ['1096x1600']);
+  frame(env);
+  assert.deepEqual(cssBox(ovOf(env)), ['52px', '0px', '548px', '800px']);
+});
+
+test('分頁畫面：開始分享後版面位移（多一條分享列、視窗變矮、頁面重新置中）→ 等版面穩定、照新的方框裁', async () => {
+  const env = tabEnv();
+  const { cvs } = giga(env, { h: 700 });
+  for (const c of cvs) c.rect = rectAt(c.rect.left, 50, 548, 700);
+  pageKey(env);
+  await env.grant();
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  // 前兩格動畫幀版面還在動
+  await pump(env, 40, { before: (i) => {
+    if (i === 0) env.win.innerHeight = 780;
+    if (i === 1) { env.win.innerHeight = 760; for (const c of cvs) c.rect = rectAt(c.rect.left, 30, 548, 700); }
+  } });
+  const bodies = await tabDoneAll(env);
+  assert.equal(bodies.length, 2);
+  const cropped = env.crops.filter((c) => c.a[2] > 2).map((c) => c.a.slice(0, 4).join(','));
+  assert.ok(cropped.length >= 2 && cropped.every((c) => /^(52|600),30,548,700$/.test(c)), cropped.join('|'));
+});
+
+test('分頁畫面：版面一直在動 → 最多等 30 格動畫幀，照當下的方框做', async () => {
+  const env = tabEnv();
+  const { cvs } = giga(env, { lefts: [52], h: 700 });
+  cvs[0].rect = rectAt(52, 50, 548, 700);
+  pageKey(env);
+  await env.grant();
+  reply(last(env, '/api/settings'), 200, CONTENT_SETTINGS());
+  await settle(env);
+  let first = -1;
+  await pump(env, 60, { before: (i) => {
+    if (first === -1 && marksOf(env).length) first = i;
+    if (first === -1) cvs[0].rect = rectAt(52, 50 + (i % 2), 548, 700);
+  } });
+  assert.ok(first >= us.TAB_SETTLE_FRAMES && first <= us.TAB_SETTLE_FRAMES + 2, String(first));
+  assert.equal(live(env, SUBMIT).length, 1, '照當下的方框做了');
+});
+
+test('分頁畫面：同一頁第二次（已有串流）不再呼叫 getDisplayMedia；選單觸發也直接擷取', async () => {
+  const env = tabEnv();
+  giga(env, { lefts: [52] });
+  await tabGo(env);
+  await tabDoneAll(env);
+  frame(env);
+  assert.ok(shown(ovOf(env)));
+  dispatch(env, env.dom.body, 'keydown', { key: 'ArrowLeft', code: 'ArrowLeft' });   // 翻頁：譯圖收掉
+  assert.equal(ovOf(env), null);
+  const { ev, subs } = await tabGo(env, { grant: false });
+  assert.equal(ev.defaultPrevented, true);
+  assert.equal(env.media.calls.length, 1, '不再問');
+  assert.equal(subs.length, 1);
+  assert.ok(tabActs(env).includes('tab-reuse'));
+  await tabDoneAll(env);
+  frame(env);
+  dispatch(env, env.dom.body, 'wheel');
+  assert.equal(ovOf(env), null);
+  // 選單：已有串流 → 直接擷取
+  env.menu.find((m) => m.label === PAGE_MENU).fn();
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  await pump(env);
+  assert.equal(env.media.calls.length, 1);
+  assert.equal(live(env, SUBMIT).length, 1, '選單照樣擷取');
+});
+
+test('分頁畫面：譯圖裝上後，使用者動了（方向鍵、pointerdown、wheel）就收掉；游標移動、單獨按 Alt、事件目標在自己的宿主裡、網頁自己發的不算；監聽只在有 tab 紀錄時掛', async () => {
+  const env = tabEnv();
+  giga(env, { lefts: [52] });
+  await settle(env);
+  const base = Object.fromEntries(['keydown', 'pointerdown', 'wheel'].map((t) => [t, winCount(env, t)]));
+  await tabGo(env);
+  for (const t of ['keydown', 'pointerdown', 'wheel']) assert.equal(winCount(env, t), base[t] + 1, `擷取、交件中就掛上 ${t}`);
+  await tabDoneAll(env);
+  frame(env);
+  assert.ok(shown(ovOf(env)));
+  dispatch(env, env.dom.body, 'pointermove', { clientX: 300, clientY: 300 });
+  dispatch(env, env.dom.body, 'mousemove');
+  dispatch(env, env.dom.body, 'keydown', { key: 'Alt', altKey: true });
+  dispatch(env, ballOf(env), 'pointerdown');
+  dispatch(env, host(env), 'wheel');
+  dispatch(env, env.dom.body, 'keydown', { key: 'ArrowRight', isTrusted: false });
+  frame(env);
+  assert.ok(shown(ovOf(env)), '以上都不算');
+  // 站內換頁、全螢幕收掉時監聽也拆（不等下一格）
+  env.loc.pathname = '/episode/2';
+  dispatch(env, env.win, 'popstate');
+  assert.equal(ovOf(env), null);
+  for (const t of ['keydown', 'pointerdown', 'wheel']) assert.equal(winCount(env, t), base[t], `換頁後拆掉 ${t}`);
+  await tabGo(env, { grant: false });
+  await tabDoneAll(env);
+  frame(env);
+  env.dom.document.fullscreenElement = env.dom.body;
+  dispatch(env, env.dom.document, 'fullscreenchange');
+  env.dom.document.fullscreenElement = null;
+  for (const t of ['keydown', 'pointerdown', 'wheel']) assert.equal(winCount(env, t), base[t], `全螢幕後拆掉 ${t}`);
+  assert.equal(env.tracks[0].stops, 1, '全螢幕停掉串流');
+  const noStream = () => !env.tracks.some((t) => t.readyState === 'live');
+  for (const [type, init] of [['keydown', { key: 'ArrowRight', code: 'ArrowRight' }], ['pointerdown', {}], ['wheel', {}]]) {
+    if (!ovOf(env)) { await tabGo(env, { grant: noStream() }); await tabDoneAll(env); frame(env); }
+    assert.ok(shown(ovOf(env)));
+    dispatch(env, env.dom.body, type, init);
+    assert.equal(ovOf(env), null, type);
+    for (const t of ['keydown', 'pointerdown', 'wheel']) assert.equal(winCount(env, t), base[t], `收掉後拆掉 ${t}`);
+  }
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-user').map((d) => d.type), ['keydown', 'pointerdown', 'wheel']);
+  assert.equal(env.by('img-clear').filter((d) => d.why === 'user').length, 3);
+  // 請求進行中（交件還沒回來）也算：請求作廢
+  await tabGo(env, { grant: false });
+  const sub = last(env, SUBMIT);
+  assert.ok(sub);
+  dispatch(env, env.dom.body, 'keydown', { key: 'PageDown', code: 'PageDown' });
+  assert.equal(env.by('img-clear').filter((d) => d.why === 'user').length, 4);
+  assert.deepEqual(part(env, 'btn').concat(part(env, 'st')), [], '紀錄收掉');
+  reply(sub, 200, { status: 'done', result: RESULT }, 'X-Cache: MISS');
+  await settle(env);
+  await pump(env);
+  assert.equal(ovOf(env), null, '晚到的結果不裝');
+  assert.equal(env.media.calls.length, 2);
+});
+
+test('分頁畫面：再按一次 Alt+P → 全部收掉、track.stop()；之後再按會重新要求；track 的 ended、全螢幕、網頁卸載也停掉串流', async () => {
+  const env = tabEnv();
+  giga(env);
+  await tabGo(env);
+  await tabDoneAll(env);
+  frame(env);
+  assert.equal(part(env, 'ov').length, 2);
+  const ev = pageKey(env);
+  assert.equal(ev.defaultPrevented, true);
+  assert.equal(part(env, 'ov').length, 0);
+  assert.equal(env.tracks[0].stops, 1, '還原＝停掉串流');
+  assert.equal(env.dom.ctl.videos[0].srcObject, null);
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-stop').map((d) => d.why), ['restore']);
+  pageKey(env);
+  assert.equal(env.media.calls.length, 2, '下次要再按一次允許');
+  await env.grant();
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  await pump(env);
+  // 使用者按瀏覽器的「停止分享」
+  env.endTrack();
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-stop').map((d) => d.why), ['restore', 'ended']);
+  await tabDoneAll(env);
+  frame(env);
+  assert.equal(part(env, 'ov').length, 0, '串流沒了：裝上之前再驗取不到畫面 → 不裝');
+  assert.ok(tips(env).includes(M.imgPageUnreadable), tips(env).join('|'));
+  env.clock.runTimers(5000);
+  frame(env);
+  pageKey(env);
+  assert.equal(env.media.calls.length, 3, 'ended 之後再按會重新要求');
+  await env.grant();
+  env.dom.document.fullscreenElement = env.dom.body;
+  dispatch(env, env.dom.document, 'fullscreenchange');
+  assert.equal(env.tracks[2].stops, 1, '全螢幕停掉');
+  env.dom.document.fullscreenElement = null;
+  // 網頁卸載
+  const env2 = tabEnv();
+  giga(env2, { lefts: [52] });
+  const before = winCount(env2, 'pagehide');
+  await tabGo(env2);
+  assert.equal(winCount(env2, 'pagehide'), before + 1);
+  dispatch(env2, env2.dom.body, 'pagehide');
+  assert.equal(env2.tracks[0].stops, 1);
+  assert.equal(winCount(env2, 'pagehide'), before, '監聽跟著拆');
+});
+
+test('分頁畫面：使用者按取消（NotAllowedError）或任何錯誤 → 提示沒有取得許可、不讀設定、不重試；同步丟例外也一樣', async () => {
+  for (const name of ['NotAllowedError', 'NotSupportedError', 'InvalidStateError', 'AbortError']) {
+    const env = tabEnv();
+    giga(env);
+    pageKey(env);
+    await env.deny(name);
+    assert.equal(env.media.calls.length, 1, `${name} 不重試`);
+    assert.equal(env.requests.length, 0);
+    assert.deepEqual(tips(env), [M.imgTabDenied, M.imgTabDenied], name);
+    assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-denied').map((d) => d.err), [name]);
+    env.clock.runTimers(5000);
+    frame(env);
+    assert.deepEqual(part(env, 'st'), [], '幾秒後收起');
+  }
+  const env = tabEnv();
+  giga(env, { lefts: [52] });
+  env.media.throwName = 'TypeError';
+  assert.equal(pageKey(env).defaultPrevented, true);
+  assert.equal(env.media.calls.length, 1);
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-denied').map((d) => d.err), ['TypeError']);
+  assert.equal(status(env).textContent, M.imgTabDenied);
+  assert.equal(env.requests.length, 0);
+});
+
+test('分頁畫面：分享的不是瀏覽器分頁（displaySurface）→ 立刻停掉、提示選錯；是分頁但四角標記讀不回來（別的分頁、一角被蓋住）或比例不對 → 停掉、提示選錯、不送', async () => {
+  {
+    const env = tabEnv({ surface: 'window' });
+    giga(env);
+    pageKey(env);
+    await env.grant();
+    assert.equal(env.tracks[0].stops, 1);
+    assert.equal(env.requests.length, 0, '不用做標記、不讀設定');
+    assert.deepEqual(tips(env), [M.imgTabWrong, M.imgTabWrong]);
+    assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-wrong').map((d) => d.why), ['surface']);
+    assert.equal(env.dom.ctl.videos.length, 0);
+  }
+  for (const [why, setup] of [['mark', (env) => { env.scr.other = true; }], ['ratio', (env) => { env.scr.size = { w: 1920, h: 1080 }; }], ['mark', (env) => { env.scr.skipMark = 3; }]]) {
+    const env = tabEnv();
+    setup(env);
+    giga(env);
+    await tabGo(env);
+    await pump(env, 40);   // 標記段等滿 TAB_FRAME_MS
+    assert.equal(live(env, SUBMIT).length, 0);
+    assert.equal(env.tracks[0].stops, 1, '停掉串流');
+    assert.ok(tips(env).length >= 1 && tips(env).every((s) => s === M.imgTabWrong), tips(env).join('|'));
+    assert.ok(env.by('img-page').some((d) => d.action === 'tab-stop' && d.why === 'wrong'));
+    assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-wrong').map((d) => d.why), [why]);
+    assert.equal(ballOf(env).style.getPropertyValue('display'), 'block');
+    assert.equal(hideOn(env), false);
+    assert.deepEqual(marksOf(env), []);
+    assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, 0);
+  }
+});
+
+test('分頁畫面：沒有 getDisplayMedia、或在框架裡 → 照舊提示讀不到（0.16.16）；不是整張看得到 → 提示請讓整頁在畫面裡、不呼叫；選單觸發又沒有串流 → 提示請按 Alt+P、不呼叫', async () => {
+  {
+    const env = pageEnv();
+    giga(env);
+    pageKey(env);
+    assert.deepEqual(tips(env), [M.imgPageUnreadable, M.imgPageUnreadable]);
+  }
+  {
+    const env = tabEnv({ opts: { iframe: 'same-large' } });
+    giga(env);
+    assert.equal(pageKey(env).defaultPrevented, true);
+    assert.equal(env.media.calls.length, 0);
+    assert.deepEqual(tips(env), [M.imgPageUnreadable, M.imgPageUnreadable]);
+  }
+  {
+    const env = tabEnv();
+    giga(env, { lefts: [52, 900] });   // 右邊那張超出視窗
+    pageKey(env);
+    assert.equal(env.media.calls.length, 1, '整張看得到的那張照樣要');
+    assert.deepEqual(tips(env).sort(), [M.imgTabAsk, M.imgTabPartly].sort());
+    const env2 = tabEnv();
+    const { cvs } = giga(env2, { lefts: [52] });
+    cvs[0].rect = rectAt(52, -40, 548, 800);   // 上緣被捲出去
+    assert.equal(pageKey(env2).defaultPrevented, true);
+    assert.equal(env2.media.calls.length, 0);
+    assert.equal(status(env2).textContent, M.imgTabPartly);
+    assert.deepEqual(env2.by('img-page').filter((d) => d.action === 'tab-partly').map((d) => d.n), [1]);
+  }
+  {
+    const env = tabEnv();
+    giga(env);
+    pageKey(env);   // 讓選單出現（Alt+P 找到候選就晚註冊）
+    await env.deny();
+    env.clock.runTimers(5000);
+    frame(env);
+    env.menu.find((m) => m.label === PAGE_MENU).fn();
+    assert.equal(env.media.calls.length, 1, '選單不呼叫');
+    assert.deepEqual(tips(env), [M.imgTabUseKey, M.imgTabUseKey]);
+  }
+});
+
+test('分頁畫面：懸浮球面板那一列也是使用者手勢——點擊的處理函式裡同步呼叫 getDisplayMedia', async () => {
+  const env = tabEnv();
+  giga(env);
+  await settle(env);
+  const root = ballOf(env)._shadow;
+  const ball = [...root.descendants()].find((e) => e.classList.contains('ball'));
+  for (const l of [...ball.ls]) if (l.type === 'click') l.fn({ type: 'click', isTrusted: true, target: ball, preventDefault() {}, stopPropagation() {} });
+  const row = [...root.descendants()].find((e) => e.getAttribute('aria-label') === `${PAGE_MENU} (Alt+P)`);
+  assert.ok(row);
+  for (const l of [...row.ls]) if (l.type === 'click') l.fn({ type: 'click', isTrusted: true, target: row });
+  assert.equal(env.media.calls.length, 1, '點擊的處理函式返回時已經呼叫過');
+  assert.equal(env.by('img-page').find((d) => d.action === 'tab-ask').trigger, 'panel');
+});
+
+test('分頁畫面：等允許期間還原（再按 Alt+P）、全螢幕、站內換頁、候選被移除 → 要求作廢；之後才回來的串流立刻停掉、不擷取；等待中再按不會發第二個要求', async () => {
+  const cases = {
+    key: (env) => { const ev = pageKey(env); assert.equal(ev.defaultPrevented, true); },
+    fullscreen: (env) => { env.dom.document.fullscreenElement = env.dom.body; dispatch(env, env.dom.document, 'fullscreenchange'); },
+    nav: (env) => { env.loc.pathname = '/episode/2'; dispatch(env, env.win, 'popstate'); },
+    removed: (env, cvs) => { for (const c of cvs) c.remove(); frame(env); },
+  };
+  for (const [name, act] of Object.entries(cases)) {
+    const env = tabEnv();
+    const { cvs } = giga(env);
+    pageKey(env);
+    act(env, cvs);
+    assert.equal(env.media.calls.length, 1, `${name}：不會發第二個要求`);
+    assert.ok(!tips(env).includes(M.imgTabAsk), `${name}：等待提示收掉`);
+    await env.grant();
+    assert.equal(env.tracks[0].stops, 1, `${name}：晚回來的串流停掉`);
+    assert.equal(env.dom.ctl.videos.length, 0, name);
+    assert.equal(env.requests.length, 0, name);
+    assert.ok(tabActs(env).includes('tab-stale'), name);
+  }
+  // 拒絕也一樣晚回來：作廢的不提示
+  const env = tabEnv();
+  giga(env);
+  pageKey(env);
+  pageKey(env);
+  await env.deny();
+  assert.ok(!tips(env).includes(M.imgTabDenied));
+});
+
+test('分頁畫面：等不到新的一格（1000 ms）、擷取中 track 結束 → 放棄、提示讀不到；宿主最後一定恢復顯示；沒有 requestVideoFrameCallback 時每兩格動畫幀看一次', async () => {
+  {
+    const env = tabEnv();
+    giga(env, { lefts: [52] });
+    pageKey(env);
+    await env.grant();
+    reply(last(env, '/api/settings'), 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env, 4, { frames: false });
+    assert.equal(ballOf(env).style.getPropertyValue('display'), 'none', '擷取中：懸浮球藏著');
+    assert.equal(hideOn(env), true);
+    await pump(env, 80, { frames: false });
+    assert.equal(ballOf(env).style.getPropertyValue('display'), 'block');
+    assert.equal(hideOn(env), false);
+    assert.deepEqual(marksOf(env), []);
+    assert.equal(status(env).textContent, M.imgPageUnreadable);
+    assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, 0);
+    assert.equal(env.tracks[0].stops, 0, '等不到畫面不算選錯');
+    const gr = env.by('img-page').find((d) => d.action === 'tab-grab');
+    assert.deepEqual([gr.ok, gr.issue, gr.stage], [false, 'imgPageUnreadable', 'mark']);
+  }
+  {
+    const env = tabEnv();
+    giga(env, { lefts: [52] });
+    pageKey(env);
+    await env.grant();
+    reply(last(env, '/api/settings'), 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env, 4, { frames: false });
+    assert.equal(hideOn(env), true);
+    env.endTrack();
+    await pump(env, 3);
+    assert.equal(ballOf(env).style.getPropertyValue('display'), 'block');
+    assert.equal(hideOn(env), false);
+    assert.equal(status(env).textContent, M.imgPageUnreadable);
+  }
+  {
+    const env = tabEnv();
+    env.dom.ctl.noVfc = true;
+    giga(env, { lefts: [52] });
+    const { subs } = await tabGo(env);
+    assert.equal(subs.length, 1);
+    assert.equal(jpegOf(subs[0].body.imageBase64), 'JPEG:tab:p52:0.92');
+  }
+});
+
+test('分頁畫面：擷取中丟例外（畫影片時 context 掉了）→ 宿主在 finally 恢復、串流停掉、模組照既有規則停用', async () => {
+  const env = tabEnv();
+  giga(env, { lefts: [52] });
+  pageKey(env);
+  await env.grant();
+  reply(last(env, '/api/settings'), 200, CONTENT_SETTINGS());
+  await settle(env);
+  await pump(env, 4, { frames: false });
+  assert.equal(ballOf(env).style.getPropertyValue('display'), 'none');
+  env.dom.ctl.drawThrows = true;
+  await pump(env, 4);
+  assert.equal(ballOf(env).style.getPropertyValue('display'), 'block', '懸浮球恢復');
+  assert.equal(env.tracks[0].stops, 1, '串流停掉');
+  assert.equal(env.by('img-error').length, 1);
+  assert.equal(host(env), null, '模組停用、宿主拿掉（既有規則）');
+  // 讀分頁畫面丟 SecurityError：當成讀不到，不停用模組
+  const env2 = tabEnv();
+  giga(env2, { lefts: [52] });
+  env2.dom.ctl.frameTaint = true;
+  await tabGo(env2);
+  assert.equal(status(env2).textContent, M.imgPageUnreadable);
+  assert.deepEqual(env2.by('img-error'), []);
+  assert.equal(ballOf(env2).style.getPropertyValue('display'), 'block');
+  assert.equal(hideOn(env2), false);
+});
+
+test('分頁畫面：擷取之後、譯圖回來之前網站自己換了頁（再取一格的簽章不同）→ 不裝、收掉；沒換的那張照裝', async () => {
+  const env = tabEnv();
+  const { cvs } = giga(env);
+  await tabGo(env);
+  const first = last(env, SUBMIT);
+  const which = jpegOf(first.body.imageBase64) === 'JPEG:tab:p52:0.92' ? 0 : 1;
+  cvs[which].content = 'next-page';   // 網站自己翻頁（沒有使用者操作）
+  await tabDoneAll(env);
+  frame(env);
+  assert.equal(part(env, 'ov').length, 1, '只裝沒換的那張');
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-recheck').map((d) => d.same), [false, true]);
+  assert.equal(env.by('img-clear').filter((d) => d.why === 'swapped').length, 1);
+  assert.equal(env.bitmaps.filter((b) => b.closed).length, 1, '沒裝的 bitmap 收回');
+});
+
+test('分頁畫面：讀得到的候選和讀不到的同時在 → 讀得到的照舊各走各的（不經過分頁畫面）；tab 那張方框大小變了也算換頁', async () => {
+  const env = tabEnv();
+  const { cvs } = giga(env, { lefts: [52] });
+  addCanvas(env, { rect: rectAt(600, 0, 548, 800), content: 'clean', css: { pointerEvents: 'none' }, parent: cvs[0].parentNode });
+  await tabGo(env);
+  assert.equal(env.media.calls.length, 1);
+  const bodies = await tabDoneAll(env);
+  assert.deepEqual(bodies.map((b) => jpegOf(b.imageBase64)).sort(), ['JPEG:clean:0.92', 'JPEG:tab:p52:0.92']);
+  assert.deepEqual(env.by('img-capture').map((d) => d.kind).sort(), ['canvas', 'tab']);
+  frame(env);
+  assert.equal(part(env, 'ov').length, 2);
+  cvs[0].rect = rectAt(52, 0, 600, 800);
+  frame(env);
+  assert.equal(part(env, 'ov').length, 1, 'tab 那張拿掉（swapped）、canvas 那張留著');
+});
+
+test('分頁畫面：三語訊息齊全', () => {
+  for (const lang of ['zh-TW', 'en', 'ja']) for (const k of ['imgTabAsk', 'imgTabDenied', 'imgTabWrong', 'imgTabPartly', 'imgTabUseKey']) assert.ok(us.MESSAGES[lang][k], `${lang} ${k}`);
+  assert.equal(us.MESSAGES['zh-TW'].imgTabAsk, '請在瀏覽器跳出的視窗按「允許」，讓 Yakuru 讀這個分頁的畫面');
+  assert.equal(us.MESSAGES['zh-TW'].imgTabDenied, '沒有取得分享畫面的許可，這一頁沒有翻譯');
+  assert.equal(us.MESSAGES['zh-TW'].imgTabWrong, '分享的不是這個分頁，請再按一次 Alt+P 並選這個分頁');
+  assert.equal(us.MESSAGES['zh-TW'].imgTabPartly, '請讓整頁都在畫面裡再按一次');
+  assert.equal(us.MESSAGES['zh-TW'].imgTabUseKey, '這個網站要請瀏覽器分享畫面，請按 Alt+P');
+  for (const lang of ['en', 'ja']) for (const k of ['imgTabWrong', 'imgTabUseKey']) assert.match(us.MESSAGES[lang][k], /Alt\+P/, `${lang} ${k}`);
+});
+
+// ---- Codex 審查（分頁畫面）----
+
+test('分頁畫面（Codex #1）：校準期間兩張一樣大的頁面互換位置 → 每張照自己的元素在裁切那一格的方框裁（不會兩次都讀到同一頁），疊層蓋在各自的元素上', async () => {
+  const env = tabEnv();
+  const { cvs } = giga(env);
+  pageKey(env);
+  await env.grant();
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  let swapped = false;
+  await pump(env, 40, { before: () => {
+    if (swapped || !marksOf(env).length) return;
+    swapped = true;
+    [cvs[0].rect, cvs[1].rect] = [cvs[1].rect, cvs[0].rect];   // 標記出現時兩頁對調
+  } });
+  assert.ok(swapped);
+  const bodies = await tabDoneAll(env);
+  assert.deepEqual(bodies.map((b) => jpegOf(b.imageBase64)).sort(), ['JPEG:tab:p52:0.92', 'JPEG:tab:p600:0.92'], '兩張各是自己的頁');
+  frame(env);
+  assert.equal(part(env, 'ov').length, 2);
+});
+
+test('分頁畫面（Codex #1）：裝上之前再驗——元素現在的方框和擷取時不同（內容沒換、只是位置動了）→ 不裝、照原圖換了收掉；相同才裝', async () => {
+  const env = tabEnv();
+  const { cvs } = giga(env, { lefts: [52] });
+  await tabGo(env);
+  assert.equal(live(env, SUBMIT).length, 1);
+  cvs[0].rect = rectAt(62, 0, 548, 800);   // 往右移 10 px（超過容許）
+  await tabDoneAll(env);
+  frame(env);
+  assert.equal(ovOf(env), null, '位置變了：不裝');
+  assert.deepEqual(env.by('img-clear').filter((d) => d.why === 'swapped').length, 1);
+  assert.deepEqual(env.bitmaps.filter((b) => !b.closed), [], 'bitmap 收回');
+  // 容許內（1 px）照裝
+  const env2 = tabEnv();
+  const g2 = giga(env2, { lefts: [52] });
+  await tabGo(env2);
+  g2.cvs[0].rect = rectAt(53, 0, 548, 800);
+  await tabDoneAll(env2);
+  frame(env2);
+  assert.ok(shown(ovOf(env2)), '容許內照裝');
+});
+
+test('分頁畫面（Codex #2）：響應式閱讀器在分享列出現、視窗變矮時重設 canvas 內部尺寸 → 不當成換圖，照常擷取送出；裁切那一格記下的尺寸之後才比（裝上後再變就拿掉）', async () => {
+  const env = tabEnv();
+  const { cvs } = giga(env, { h: 700 });
+  for (const c of cvs) c.rect = rectAt(c.rect.left, 0, 548, 700);
+  pageKey(env);
+  await env.grant();
+  env.win.innerHeight = 760;
+  for (const c of cvs) { c.width = 900; c.height = 1150; }   // 閱讀器照新的視窗重設內部尺寸
+  frame(env);
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  await pump(env);
+  assert.deepEqual(env.by('img-clear').filter((d) => d.why === 'swapped'), [], '沒有被當成換圖丟掉');
+  const bodies = await tabDoneAll(env);
+  assert.equal(bodies.length, 2);
+  frame(env);
+  assert.equal(part(env, 'ov').length, 2);
+  cvs[0].width = 960;   // 裝上之後內部尺寸變了 → 換頁
+  frame(env);
+  assert.equal(part(env, 'ov').length, 1);
+});
+
+test('分頁畫面（Codex #2）：送出之前被丟掉的 tab 紀錄——使用者動了要提示、元素被移除；都沒有在等或在用的 tab 紀錄時串流停掉（不會沒翻到、分享還開著）', async () => {
+  {
+    const env = tabEnv();
+    giga(env);
+    pageKey(env);
+    await env.grant();   // 讀設定中
+    dispatch(env, env.dom.body, 'keydown', { key: 'ArrowRight', code: 'ArrowRight' });
+    assert.deepEqual(tips(env), [M.imgTabPartly, M.imgTabPartly], '被丟掉的那張有提示');
+    assert.equal(env.tracks[0].stops, 1, '串流停掉');
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env);
+    assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, 0, '晚到的設定不再送');
+  }
+  {
+    const env = tabEnv();
+    const { cvs } = giga(env);
+    pageKey(env);
+    await env.grant();
+    for (const c of cvs) c.remove();
+    frame(env);
+    assert.equal(env.tracks[0].stops, 1, '元素都被移除：串流停掉');
+  }
+  {
+    // 一張還在用（已送出）、另一張送出前被移除 → 串流留著
+    const env = tabEnv();
+    const { cvs } = giga(env);
+    await tabGo(env);
+    assert.equal(live(env, SUBMIT).length, 1);
+    const which = jpegOf(last(env, SUBMIT).body.imageBase64) === 'JPEG:tab:p52:0.92' ? 1 : 0;
+    cvs[which].remove();
+    frame(env);
+    assert.equal(env.tracks[0].stops, 0, '還有在用的 tab 紀錄：串流留著');
+  }
+});
+
+test('分頁畫面（Codex #2）：翻過一次沒成（提示還在、紀錄還留著）就再按 Alt+P → 沿用的紀錄不拿上一次裁切記下的尺寸比；等版面穩定時閱讀器重設 canvas 內部尺寸也照常送', async () => {
+  const env = tabEnv();
+  const { cvs } = giga(env, { lefts: [52] });
+  await tabGo(env);
+  reply(last(env, SUBMIT), 200, { status: 'done', result: { ...RESULT, blocks: [] } }, 'X-Cache: MISS');
+  await settle(env);
+  await pump(env, 2);
+  assert.deepEqual(tips(env), [M.imgNoText], '第一次沒成：提示還在');
+  const n0 = env.requests.filter((r) => r.path === SUBMIT).length;
+  pageKey(env);   // 分享還開著：直接照「譯」的流程
+  cvs[0].width = 900;   // 閱讀器重設內部尺寸
+  cvs[0].height = 1150;
+  frame(env);
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  await pump(env);
+  assert.deepEqual(env.by('img-clear').filter((d) => d.why === 'swapped'), [], '沒有被當成換圖丟掉');
+  assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, n0 + 1, '照常送出');
 });
