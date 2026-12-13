@@ -900,11 +900,11 @@ function overrideRecord(secret, version) {
 }
 
 test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀（外殼核對簽章 1 次；這一版第一次發佈框架啟動片段再 1 次），之後閒置不再讀、0 筆請求；片段已發佈後每次啟動只讀 1 次；CSP 擋動態執行時跑內建版也照常掛球', async () => {
-  const gmStore = paired({ 'loader.override': overrideRecord(SECRET, '0.15.68') });
+  const gmStore = paired({ 'loader.override': overrideRecord(SECRET, '0.15.69') });
   const env = makeEnv({ gmStore, page: articlePage });
-  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.68']]);
+  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.69']]);
   assert.equal(env.reads.token, 2, '啟動時讀 2 次：核對覆蓋版簽章、發佈片段時算簽章');
-  assert.deepEqual(env.by('loader-frame-publish').map((d) => d.version), ['0.15.68']);
+  assert.deepEqual(env.by('loader-frame-publish').map((d) => d.version), ['0.15.69']);
   env.fireLoad();
   await settle(env);
   env.clock.runTimers();
@@ -914,11 +914,11 @@ test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀（外殼�
   assert.ok(ballHost(env));
   // 片段已經在儲存裡（同一版）：下一次啟動不再發佈，通行碼只讀核對簽章那 1 次
   const again = makeEnv({ gmStore, page: articlePage });
-  assert.deepEqual(again.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.68']]);
+  assert.deepEqual(again.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.69']]);
   assert.equal(again.reads.token, 1, '已發佈：只讀 1 次');
   assert.deepEqual(again.by('loader-frame-publish'), []);
 
-  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.68') }), page: articlePage, evalBlocked: true });
+  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.69') }), page: articlePage, evalBlocked: true });
   assert.deepEqual(blocked.by('loader-fallback').map((d) => d.reason), ['eval-blocked']);
   assert.deepEqual(blocked.by('loader-boot').map((b) => b.mode), ['builtin']);
   assert.ok(ballHost(blocked), '內建版照常掛球');
@@ -6623,7 +6623,7 @@ for (const mode of ['dual', 'translation']) {
 const FRAME_T0 = 1750000000000;
 // 載入器瘦身（plans/imt-lite-loader-thin.md）：框架裡的握手流程有兩種跑法——外殼內建的退路，或 GM 儲存裡驗過簽章、比安裝版新的
 // 「框架啟動片段」（同一份程式的原始碼）。握手的既有測試兩種各跑一次（frameTest），結果要相同。
-const SNIPPET_VERSION = '0.15.68';   // 比內建版新
+const SNIPPET_VERSION = '0.15.69';   // 比內建版新
 const frameBootRecord = (secret = SECRET, version = SNIPPET_VERSION, { code = us.frameBootSource(), origin = ORIGIN } = {}) => {
   const signature = crypto.createHmac('sha256', secret).update(`${version}\n${code}`, 'utf8').digest('hex');
   return { raw: JSON.stringify({ schema: 1, version, code, signature, origin, savedAt: 1 }), code, signature, version };
@@ -9049,18 +9049,20 @@ function tooManyPage(h, dom) {
 const AV_PLAMO = () => INL_M('plamo', {});
 const AV_GOOGLE = () => INL_M('google', {});
 const AV_CLAUDE = () => INL();
-// 首段送出的筆（逐節點的 id 是「段落 id.節點序號」）
+// 首段送出的筆（逐節點的 id 是「段落 id.節點序號」；句段 1 用新格式時開頭是 In ⟦1⟧chemistry）
 const avItems = (env, pid) => sentItems(env).filter((it) => String(it.id) === pid || String(it.id).startsWith(`${pid}.`));
 const pidOf = (env, text) => { const it = sentItems(env).find((x) => x.text.startsWith(text)); return it ? String(it.id).split('.')[0] : null; };
 
 // ---- 0.15.67 超過 60 個文字節點的段落照句子切成句段（plans/yakuru-web-sentence-split.md）----
 // 僅譯文模式下，整段送出去會落到逐節點時（新格式不合格、伺服器退回過、要送的節點超過 60），在排隊那一刻照句尾切成幾個句段，各自送
 // 句段的送法照現行順序（新格式 → 舊格式 → 逐節點）；純函式另見 userscript-web-pieces.test.js
+// 0.15.68：PLaMo 的句段套公式規則（N_A、6.022…×10²³ mol⁻¹、N₀ 是原樣單位），Avogadro 首段的句段 1、2 與 twoInlinePage 的 C 在 PLaMo 下也走新格式；
+// 超過 60 個文字節點的段落整段判斷時不套公式規則（一筆太大、模型慢時會逾時），照舊先切句。Google／Claude 的句段照舊（句段 1、2 舊格式）
 const pieceEcho = inlineServer((it) => it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, s) => ((it.asIs || []).includes(Number(n)) ? m : MK(n, `譯:${s}`))));
-const avReqItems = (reqs) => reqs.flatMap((r) => r.body.items).filter((it) => /⟦2⟧chemistry|^In chemistry|The numerical value|Amedeo Avogadro/.test(it.text));
+const avReqItems = (reqs) => reqs.flatMap((r) => r.body.items).filter((it) => /⟦2⟧chemistry|^In chemistry|^In ⟦1⟧chemistry|The numerical value|Amedeo Avogadro/.test(it.text));
 const pieceDiag = (env) => env.by('web-piece');
 
-test('0.15.67 超過 60 個文字節點（Avogadro 首段 73 個）：僅譯文切成 3 個句段送——PLaMo／Google／Claude 都一樣：句段 1、2 舊格式（44、12 格），句段 3 新格式（8 個單位、<sup>12</sup> 原樣）；沒有逐節點、沒有超過 60 格；寫回後連結與上下標節點不變；還原和觸發前相同；再點從對照表重現', async () => {
+test('0.15.67 超過 60 個文字節點（Avogadro 首段 73 個）：僅譯文切成 3 個句段送——Google／Claude：句段 1、2 舊格式（44、12 格），句段 3 新格式（8 個單位、<sup>12</sup> 原樣）；PLaMo：句段的公式單位當原樣，句段 1 也新格式（15 個單位；0.15.68）、句段 2 舊格式（可翻的單位不到 inlineMinUnits）、句段 3 新格式；沒有逐節點、沒有超過 60 格；寫回後連結與上下標節點不變；還原和觸發前相同；再點從對照表重現', async () => {
   for (const [name, settings] of [['plamo', AV_PLAMO], ['google', AV_GOOGLE], ['claude', AV_CLAUDE]]) {
     const env = makeEnv({ gmStore: paired(), page: avogadroPage });
     const p = byId(env, 'av');
@@ -9073,16 +9075,24 @@ test('0.15.67 超過 60 個文字節點（Avogadro 首段 73 個）：僅譯文�
     await answerAll(env, pieceEcho);
     const items = avReqItems(env.syncs());
     assert.equal(items.length, 3, `${name}：3 筆（每個句段一筆）`);
-    assert.deepEqual(items.map((it) => [it.marks, it.units]), [[44, undefined], [12, undefined], [undefined, 8]], name);
-    assert.ok(items[0].text.startsWith(`${MK(1, 'In')} ${MK(2, 'chemistry')}`), name);
-    assert.ok(stripMarks(items[0].text).endsWith('(reciprocal mole).[3][4]'), `${name}：句段 1 到 .[3][4]`);
+    assert.ok(stripMarks(items[0].text).startsWith('In chemistry') && stripMarks(items[0].text).endsWith('(reciprocal mole).[3][4]'), `${name}：句段 1 到 .[3][4]`);
     assert.ok(stripMarks(items[1].text).startsWith('The numerical value') && stripMarks(items[1].text).endsWith('.[5][6]'), name);
-    assert.deepEqual(items[2].asIs, [5], `${name}：句段 3 的 <sup>12</sup> 是原樣單位`);
     assert.ok(items[2].text.startsWith('The Avogadro'), name);
-    for (const r of env.syncs()) for (const it of r.body.items) assert.ok(!(it.marks > 60), `${name}：沒有超過 60 格`);
     assert.deepEqual(pieceDiag(env), [{ paras: 1, pieces: 3, soft: 0, gap: 0 }], `${name}：診斷只記數量`);
+    if (name === 'plamo') {
+      // 0.15.68：句段 1 的 N_A、6.022…×10²³ mol⁻¹ 當原樣單位 → 句段 1 也走新格式。句段 2 的 N₀ 也是公式單位，但可翻的單位只剩
+      // Avogadro number 1 個、不到預設的 inlineMinUnits → 照舊舊格式（12 格；實際伺服器帶 inlineMinUnits:1 時見 0.15.68 那組）
+      assert.deepEqual(items.map((it) => [it.marks, it.units]), [[undefined, 15], [12, undefined], [undefined, 8]], name);
+      assert.deepEqual([items[0].asIs, items[2].asIs], [[3, 4, 5, 12, 14, 15], [5]], `${name}：公式單位與引用編號、<sup>12</sup> 是原樣單位`);
+      assert.ok(textsUnder(p).includes('譯:Avogadro number'), `${name}：句段 2 的單位寫回`);
+    } else {
+      assert.deepEqual(items.map((it) => [it.marks, it.units]), [[44, undefined], [12, undefined], [undefined, 8]], name);
+      assert.ok(items[0].text.startsWith(`${MK(1, 'In')} ${MK(2, 'chemistry')}`), name);
+      assert.deepEqual(items[2].asIs, [5], `${name}：句段 3 的 <sup>12</sup> 是原樣單位`);
+      assert.ok(textsUnder(p).some((t) => t.includes('譯:The numerical value of this constant when expressed in terms of the mole is known as the')), `${name}：句段 2`);
+    }
+    for (const r of env.syncs()) for (const it of r.body.items) assert.ok(!(it.marks > 60), `${name}：沒有超過 60 格`);
     assert.equal(byId(env, 'av-chem').childNodes[0].nodeValue, '譯:chemistry', `${name}：句段 1`);
-    assert.ok(textsUnder(p).some((t) => t.includes('譯:The numerical value of this constant when expressed in terms of the mole is known as the')), `${name}：句段 2`);
     assert.equal(byId(env, 'av-last').childNodes[0].nodeValue, '譯:Amedeo Avogadro', `${name}：句段 3`);
     assert.equal(byId(env, 'av-sub'), sub, `${name}：下標元素還在`);
     assert.equal(sub.childNodes[0], subText, `${name}：下標的文字節點是同一個`);
@@ -9106,9 +9116,11 @@ test('0.15.67 超過 60 個文字節點（Avogadro 首段 73 個）：僅譯文�
 test('0.15.67 句段 3 的新格式被伺服器退回 → 只有句段 3 改送舊格式（17 格）；句段 1、2 照常寫回', async () => {
   const env = makeEnv({ gmStore: paired(), page: avogadroPage });
   await trigger(env, AV_PLAMO());
-  await answerAll(env, inlineServer(() => ({ text: 'x', fallback: true })));
+  // PLaMo 下句段 1 也是新格式（0.15.68）：伺服器只退回句段 3
+  const echoUnits = (it) => it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, x) => ((it.asIs || []).includes(Number(n)) ? m : MK(n, `譯:${x}`)));
+  await answerAll(env, inlineServer((it) => (it.text.startsWith('The Avogadro') ? { text: 'x', fallback: true } : echoUnits(it))));
   const items = avReqItems(env.syncs());
-  assert.deepEqual(items.map((it) => [it.marks, it.units]), [[44, undefined], [12, undefined], [undefined, 8], [17, undefined]], '只有句段 3 重送、改舊格式');
+  assert.deepEqual(items.map((it) => [it.marks, it.units]), [[undefined, 15], [12, undefined], [undefined, 8], [17, undefined]], '只有句段 3 重送、改舊格式');
   assert.equal(byId(env, 'av-last').childNodes[0].nodeValue, '譯:Amedeo Avogadro');
   assert.equal(byId(env, 'av-chem').childNodes[0].nodeValue, '譯:chemistry');
 });
@@ -9229,7 +9241,7 @@ test('0.15.67 雙語：Avogadro 首段整段純文字送（和 0.16.12 相同）
   await settle(env);
   await answerAll(env, pieceEcho);
   const after = avReqItems(env.syncs().slice(n));
-  assert.deepEqual(after.map((it) => [it.marks, it.units]), [[44, undefined], [12, undefined], [undefined, 8]], '僅譯文：3 個句段');
+  assert.deepEqual(after.map((it) => [it.marks, it.units]), [[undefined, 15], [12, undefined], [undefined, 8]], '僅譯文：3 個句段（PLaMo 句段 1 套公式規則、新格式）');
   assert.equal(byId(env, 'av-chem').childNodes[0].nodeValue, '譯:chemistry');
   assert.equal(trOf(p), null, '沒有雙語譯文殘留');
   const m = env.syncs().length;
@@ -9264,7 +9276,7 @@ test('0.15.67 可視範圍：首段在畫面外（立即翻譯 0 字、翻到頁
   await settle(env);
   assert.deepEqual(pieceDiag(env), [{ paras: 1, pieces: 3, soft: 0, gap: 0 }], '進入範圍才切');
   await answerAll(env, pieceEcho);
-  assert.deepEqual(avReqItems(env.syncs()).map((it) => [it.marks, it.units]), [[44, undefined], [12, undefined], [undefined, 8]], '3 個句段都送');
+  assert.deepEqual(avReqItems(env.syncs()).map((it) => [it.marks, it.units]), [[undefined, 15], [12, undefined], [undefined, 8]], '3 個句段都送（PLaMo：句段 1 新格式）');
 });
 
 test('0.15.67 網頁變動：網站改了句段 2 的字 → 只有句段 2 重送；網站在段落最後加了一句 → 句段丟掉、整段重新切，只有新的那句送出（其他句段從對照表）', async () => {
@@ -9299,7 +9311,7 @@ test('0.15.67 網頁變動：網站改了句段 2 的字 → 只有句段 2 重�
   assert.equal(byId(env, 'av-last').childNodes[0].nodeValue, '譯:Amedeo Avogadro');
 });
 
-// 同一段裡兩個新格式句段（A、B）＋一個舊格式句段（C，上下標讓整段不能用新格式）；63 個文字節點
+// 同一段裡兩個新格式句段（A、B）＋一個句段 C（上下標的 N_A：Google／Claude 讓 C 走舊格式；PLaMo 當公式單位、C 也走新格式）；63 個文字節點
 function twoInlinePage(h, dom) {
   dom.html.setAttribute('lang', 'en');
   const cites = (from) => [1, 2, 3, 4, 5].map((k) => h('sup', { class: 'reference' }, h('a', { href: `#c${from + k}` }, h('span', {}, '['), String(from + k), h('span', {}, ']'))));
@@ -9309,8 +9321,9 @@ function twoInlinePage(h, dom) {
     ' Gamma ', h('span', { class: 'texhtml' }, h('i', {}, 'N'), h('sub', {}, 'A')), ' is ', h('a', { href: '/5', id: 'c1' }, 'three'), ' and ',
     h('a', { href: '/6', id: 'c2' }, 'four'), ' end.', ...cites(10))));
 }
-// 新格式譯文：swap＝把單位 1、2 對調（要搬元素）；其餘照原順序（不用搬）。引用編號照原樣接在最後
+// 新格式譯文（A、B）：swap＝把單位 1、2 對調（要搬元素）；其餘照原順序（不用搬）。引用編號照原樣接在最後；C（PLaMo 下單位 1 是原樣的公式單位）照 pieceEcho
 const twoServer = (swapWhich) => inlineServer((it) => {
+  if (!/^(Alpha|Beta) /.test(it.text)) return it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, x) => ((it.asIs || []).includes(Number(n)) ? m : MK(n, `譯:${x}`)));
   const ms = [...it.text.matchAll(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g)];
   const t = (k) => ms.find((m) => m[1] === String(k))[2];
   const rest = ms.filter((m) => Number(m[1]) > 2).map((m) => m[0]).join('');
@@ -9329,7 +9342,7 @@ test('0.15.67 同一段的句段：第一個句段搬了元素、後面的句段
     await trigger(env, AV_PLAMO());
     await answerAll(env, twoServer(swaps));
     const all = env.syncs().flatMap((r) => r.body.items);
-    assert.deepEqual(all.filter((it) => /Alpha|Gamma/.test(it.text)).map((it) => [it.marks, it.units]), [[undefined, 7], [23, undefined]], `${label}：A 新格式，C 舊格式`);
+    assert.deepEqual(all.filter((it) => /Alpha|Gamma/.test(it.text)).map((it) => [it.marks, it.units]), [[undefined, 7], [undefined, 8]], `${label}：A、C 都新格式（PLaMo：C 的 N_A 是公式單位；0.15.68）`);
     assert.deepEqual(idsIn(p).slice(0, 2), ['a2', 'a1'], `${label}：A 的連結照譯文對調`);
     assert.deepEqual([byId(env, 'b1').childNodes[0].nodeValue, byId(env, 'b2').childNodes[0].nodeValue], ['譯:uno', '譯:dos'], `${label}：B 寫回`);
     const bItems = env.syncs().flatMap((r) => r.body.items).filter((it) => /uno/.test(it.text));
@@ -9338,9 +9351,9 @@ test('0.15.67 同一段的句段：第一個句段搬了元素、後面的句段
       assert.deepEqual(idsIn(p).slice(2, 4), ['b1', 'b2'], `${label}：B 沒搬`);
     } else {
       assert.deepEqual(bItems.map((it) => [it.marks, it.units]), [[undefined, 7]], `${label}：B 只送一次新格式`);
-      assert.deepEqual(inlineDiag(env, 'use').filter((d) => d.shared).length, 1, `${label}：B 是別人持有紀錄時照樣寫的`);
+      assert.deepEqual(inlineDiag(env, 'use').filter((d) => d.shared).length, 2, `${label}：B、C 是別人持有紀錄時照樣寫的（PLaMo 下 C 也是新格式；0.15.68）`);
     }
-    assert.equal(byId(env, 'c1').childNodes[0].nodeValue, '譯:three', `${label}：C 舊格式寫回`);
+    assert.equal(byId(env, 'c1').childNodes[0].nodeValue, '譯:three', `${label}：C 寫回`);
     click(env);
     await settle(env);
     assert.equal(pageSnap(env), before, `${label}：還原`);
@@ -9425,6 +9438,207 @@ test('0.15.67 審查：腳本自己照譯文搬了句段裡的元素 → 之後�
   assert.equal(pieceDiag(env).length, 1, '不重切');
   assert.deepEqual(idsIn(p).slice(0, 2), ['a2', 'a1'], '搬過的順序留著');
   assert.equal(byId(env, 'a1').childNodes[0].nodeValue, '譯:one');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// ---- 0.15.68 公式樣的行內單位當原樣單位（plans/yakuru-formula-units.md）----
+// PLaMo、僅譯文：單位裡有上下標或數字節點、字母像符號（O₂、N_A、10²³ mol⁻¹、[a]）→ 不翻、不寫、整個跟著搬；段落因此能用新格式
+// 純函式另見 userscript-web-formula.test.js
+// 對照組：同一份腳本把這條規則關掉（Google／Claude／雙語／不算公式的情況，送出的請求要和它逐字相同）
+const FM_ANCHOR = 'webFormulaUnit(formulaNodes(';
+const NO_FORMULA_SOURCE = SOURCE.replace(FM_ANCHOR, `false && ${FM_ANCHOR}`);
+const FM_PLAMO = () => INL_M('plamo', { inlineMinUnits: 1 });
+const FM_GOOGLE = () => INL_M('google', { inlineMinUnits: 1 });
+const FM_CLAUDE = () => INL();
+function oxygenPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', { id: 'm' },
+    h('p', { id: 'ox' }, 'Oxygen (', h('span', { class: 'chemf', id: 'oxf' }, 'O', h('sub', { id: 'oxs' }, '2')), ') is a ', h('a', { href: '/gas', id: 'oxg' }, 'gas'),
+      ' at room temperature.'),
+  ));
+}
+const OX_SRC = `Oxygen (${MK(1, 'O2')}) is a ${MK(2, 'gas')} at room temperature.`;
+const OX_OUT = `${MK(2, '氣體')}是室溫下的氧（${MK(1, 'O2')}）。`;
+// 同一頁、同一份設定，送出的請求（觸發後到全部答完）
+async function fmRequests(page, settings, source, server = pieceEcho) {
+  const env = makeEnv({ gmStore: paired(), page, ...(source ? { source } : {}) });
+  await trigger(env, settings);
+  await answerAll(env, server);
+  return { env, items: sentItems(env).map((it) => ({ ...it, id: undefined })) };
+}
+
+test('0.15.68 PLaMo 僅譯文：Oxygen (O₂) → 送新格式（units 2、公式單位在 asIs）；譯文把公式單位搬到後面 → <sub> 還是同一個元素、內容仍是 2、跟著 span 一起搬；web-inline 記 formula:1；還原和觸發前相同', async () => {
+  const env = makeEnv({ gmStore: paired(), page: oxygenPage });
+  const p = byId(env, 'ox');
+  const before = pageSnap(env);
+  const kids0 = [...p.childNodes];
+  const sub = byId(env, 'oxs');
+  const subText = sub.childNodes[0];
+  await trigger(env, FM_PLAMO());
+  const items = sentItems(env);
+  assert.deepEqual(items.map((it) => [it.text, it.units, it.asIs, hasKey(it, 'marks')]), [[OX_SRC, 2, [1], false]], '新格式、公式單位是原樣單位');
+  assert.deepEqual(inlineDiag(env, 'send'), [{ send: 1, units: 2, skip: {}, formula: 1 }], '診斷只記數量');
+  await answerAll(env, inlineServer(() => OX_OUT));
+  assert.deepEqual(kidsText(p), ['<oxg>氣體', '是室溫下的氧（', '<oxf>O2', '）。', ''], '照譯文搬：公式單位整個跟著搬、字不動（多的文字節點寫成空字串）');
+  assert.equal(byId(env, 'oxs'), sub, '<sub> 還在');
+  assert.equal(sub.parentNode, byId(env, 'oxf'), '<sub> 還在 span 裡');
+  assert.equal(sub.childNodes[0], subText, '下標的文字節點是同一個');
+  assert.equal(subText.nodeValue, '2', '下標的字不變');
+  assert.equal(byId(env, 'oxf').childNodes[0].nodeValue, 'O', '公式單位的字不寫');
+  assert.deepEqual(new Set(p.childNodes), new Set(kids0), '網站的節點一個都沒少');
+  const n = env.syncs().length;
+  await settle(env);
+  assert.equal(env.syncs().length, n, '寫回後不會自己重翻');
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原');
+  assert.deepEqual([...p.childNodes], kids0, '子節點先後還原');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.68 Google／Claude：Oxygen (O₂) 送出的請求和關掉這條規則時逐字相同（仍是 nested → 舊格式），web-inline 沒有 formula 欄位', async () => {
+  assert.ok(SOURCE.includes(FM_ANCHOR), '前提：對照組的錨點在腳本裡');
+  for (const [name, settings] of [['google', FM_GOOGLE], ['claude', FM_CLAUDE]]) {
+    const now = await fmRequests(oxygenPage, settings());
+    const off = await fmRequests(oxygenPage, settings(), NO_FORMULA_SOURCE);
+    assert.deepEqual(now.items, off.items, `${name}：請求相同`);
+    assert.ok(now.items.length === 1 && now.items[0].marks > 1 && !hasKey(now.items[0], 'units'), `${name}：舊格式`);
+    assert.deepEqual(skipTotals(now.env), { nested: 1 }, name);
+    assert.deepEqual(now.env.by('web-inline'), off.env.by('web-inline'), `${name}：診斷相同`);
+    assert.ok(!now.env.by('web-inline').some((d) => hasKey(d, 'formula')), `${name}：沒有 formula 欄位`);
+  }
+});
+
+test('0.15.68 雙語（PLaMo）：Oxygen (O₂) 照雙語送整段純文字，和關掉這條規則時逐字相同', async () => {
+  assert.ok(SOURCE.includes(FM_ANCHOR));
+  const dual = () => INL_M('plamo', { inlineMinUnits: 1 }, { general: { displayMode: 'dual' } });
+  const now = await fmRequests(oxygenPage, dual(), undefined, echo);
+  const off = await fmRequests(oxygenPage, dual(), NO_FORMULA_SOURCE, echo);
+  assert.deepEqual(now.items, off.items);
+  assert.deepEqual(now.items.map((it) => Object.keys(it).filter((k) => it[k] !== undefined).sort()), [['text']], '整段純文字');
+  assert.deepEqual(now.env.by('web-inline'), []);
+});
+
+// 不算公式的：每段另有一個連結，照舊由 nestedHost 決定（PLaMo 下送出的請求和關掉這條規則時逐字相同）
+function notFormulaPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  const A = (t) => h('a', { href: '/x' }, t);
+  dom.body.appendChild(h('main', { id: 'm' },
+    h('p', { id: 'ad' }, 'Caffeine blocks ', h('a', { href: '/ad' }, 'adenosine A', h('sub', {}, '2A'), ' receptors'), ' in the ', A('brain'), '.'),
+    h('p', { id: 'io' }, 'Read ', h('a', { href: '/io' }, 'the ', h('i', {}, 'Ion')), ' and ', A('more'), '.'),
+    h('p', { id: 'bu' }, 'Deal: ', h('a', { href: '/bu' }, 'buy ', h('b', {}, 'one'), ' for ', h('sub', {}, '2')), ' and ', A('more'), '.'),
+    h('p', { id: 'ca' }, 'See ', h('a', { href: '/ca' }, 'car', h('i', {}, 'bon'), h('sub', {}, '2')), ' and ', A('more'), '.'),
+    h('p', { id: 'co' }, 'Gas ', h('a', { href: '/co' }, 'CO', h('sub', {}, '2'), ' is a'), ' big ', A('problem'), '.'),
+    h('p', { id: 'cj' }, 'Water ', h('span', {}, '水', h('sub', {}, '2')), ' and ', A('more'), '.'),
+    h('p', { id: 'lo' }, 'Long ', h('span', {}, `X${'1'.repeat(50)}`, h('sub', {}, '2')), ' and ', A('more'), '.'),
+    h('p', { id: 'cn' }, 'Claim', h('sup', {}, '[', h('i', {}, 'citation needed'), ']'), ' and ', A('more'), '.'),
+    h('p', { id: 'bg' }, 'Deal: ', h('a', { href: '/bg' }, 'Buy ', h('b', {}, '1'), ' Get ', h('b', {}, '2')), ' and ', A('more'), '.'),
+    h('p', { id: 'my' }, 'Sale on ', h('a', { href: '/my' }, 'May ', h('b', {}, '1')), ' and ', A('more'), '.'),
+    h('p', { id: 'bo' }, 'Deal: ', h('span', {}, 'BUY ONE GET ONE', h('sup', {}, '1')), ' and ', A('more'), '.'),
+    h('p', { id: 'by' }, 'Deal: ', h('b', {}, 'Buy', h('sup', {}, '1')), ' and ', A('more'), '.'),
+    h('p', { id: 'bz' }, 'Deal: ', h('span', {}, 'BUY', h('sup', {}, '1')), ' and ', A('more'), '.'),
+    h('p', { id: 'uk' }, 'Made in the ', h('span', {}, 'UK', h('sup', {}, '1')), ' and ', A('more'), '.'),
+  ));
+}
+
+test('0.15.68 PLaMo：不算公式的單位（adenosine A₂A receptors、the Ion、buy one for 2、car|bon|2、CO₂ is a、水₂、太長、[citation needed]、Buy 1 Get 2、May 1、BUY ONE GET ONE¹、Buy¹、BUY¹、UK¹）→ 送出的請求和關掉這條規則時逐字相同；沒有 formula 欄位', async () => {
+  assert.ok(SOURCE.includes(FM_ANCHOR));
+  const now = await fmRequests(notFormulaPage, FM_PLAMO());
+  const off = await fmRequests(notFormulaPage, FM_PLAMO(), NO_FORMULA_SOURCE);
+  assert.equal(now.items.length, 14, '前提：14 段都送了');
+  assert.deepEqual(now.items, off.items);
+  assert.ok(!now.env.by('web-inline').some((d) => hasKey(d, 'formula')));
+  assert.deepEqual(now.env.by('web-inline'), off.env.by('web-inline'));
+});
+
+// 字母註腳：維基的 [a]（<sup class="reference"><a><span>[</span>a<span>]</span></a></sup>）
+function letterNotePage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  const note = (cls, id) => h('sup', { ...(cls ? { class: cls } : {}), id }, h('a', { href: '#n' }, h('span', {}, '['), 'a', h('span', {}, ']')));
+  dom.body.appendChild(h('main', { id: 'm' },
+    h('p', { id: 'na' }, 'The value is fixed', note('reference', 'nas'), ' by ', h('a', { href: '/x', id: 'nal' }, 'definition'), '.'),
+    h('p', { id: 'nb' }, 'The value is exact', note('', 'nbs'), ' by ', h('a', { href: '/y' }, 'agreement'), '.'),
+  ));
+}
+
+test('0.15.68 PLaMo：字母註腳 [a]（有沒有 reference class 都一樣）當原樣單位、段落走新格式；寫回後註腳的三個文字節點不變', async () => {
+  const env = makeEnv({ gmStore: paired(), page: letterNotePage });
+  await trigger(env, FM_PLAMO());
+  const items = sentItems(env);
+  assert.deepEqual(items.map((it) => [it.text, it.units, it.asIs]), [
+    [`The value is fixed${MK(1, '[a]')} by ${MK(2, 'definition')}.`, 2, [1]],
+    [`The value is exact${MK(1, '[a]')} by ${MK(2, 'agreement')}.`, 2, [1]],
+  ]);
+  assert.deepEqual(inlineDiag(env, 'send'), [{ send: 2, units: 4, skip: {}, formula: 2 }]);
+  await answerAll(env, inlineServer((it) => it.text.replace(/⟦2⟧([\s\S]*?)⟦\/2⟧/, (m, s) => MK(2, `譯:${s}`))));
+  assert.deepEqual(textsUnder(byId(env, 'nas')), ['[', 'a', ']']);
+  assert.deepEqual(textsUnder(byId(env, 'nbs')), ['[', 'a', ']']);
+  assert.equal(byId(env, 'nal').childNodes[0].nodeValue, '譯:definition');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('0.15.68 PLaMo：超過 60 個文字節點的段落（Avogadro 首段 73 個）→ 整段判斷不套公式規則、不整段送，照 0.16.13 先切成 3 個句段；每個句段新格式、公式單位（N_A、數值、N₀）是原樣單位；伺服器退回句段 2 → 只有句段 2 照既有的路改送舊格式', async () => {
+  const env = makeEnv({ gmStore: paired(), page: avogadroPage });
+  const p = byId(env, 'av');
+  assert.equal(textsUnder(p).length, 73, '前提');
+  const before = pageSnap(env);
+  const sub = byId(env, 'av-sub');
+  await trigger(env, FM_PLAMO());   // 實際的伺服器帶 inlineMinUnits:1
+  const first = avReqItems(env.live());
+  assert.deepEqual(first.map((it) => [it.marks, it.units]), [[undefined, 15], [undefined, 4], [undefined, 8]], '3 個句段、都是新格式；沒有整段一筆');
+  assert.ok(stripMarks(first[0].text).startsWith('In chemistry') && stripMarks(first[0].text).endsWith('(reciprocal mole).[3][4]'), '句段 1 到 .[3][4]');
+  assert.ok(first[0].text.includes(MK(3, 'NA')) && first[0].text.includes(MK(12, '6.02214076×1023 mol−1')), '句段 1 的 N_A、數值各是一個單位');
+  assert.ok(first[1].text.includes(MK(2, 'N0')), '句段 2 的 N₀ 是一個單位');
+  assert.deepEqual(first.map((it) => it.asIs), [[3, 4, 5, 12, 14, 15], [2, 3, 4], [5]], '公式單位與引用編號、<sup>12</sup> 都是原樣單位');
+  assert.deepEqual(pieceDiag(env), [{ paras: 1, pieces: 3, soft: 0, gap: 0 }], '一開始就切');
+  assert.equal(inlineDiag(env, 'send').reduce((n, d) => n + (d.formula || 0), 0), 3, '句段合計 3 個公式單位');
+  const echoUnits = (it) => it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, x) => ((it.asIs || []).includes(Number(n)) ? m : MK(n, `譯:${x}`)));
+  await answerAll(env, inlineServer((it) => (it.text.startsWith('The numerical value') ? { text: 'x', fallback: true } : echoUnits(it))));
+  assert.deepEqual(avReqItems(env.syncs()).map((it) => [it.marks, it.units]), [[undefined, 15], [undefined, 4], [undefined, 8], [12, undefined]], '只有句段 2 重送、改舊格式（12 格）');
+  assert.ok(textsUnder(p).some((t) => t.includes('譯:The numerical value of this constant')), '句段 2 舊格式寫回');
+  assert.equal(byId(env, 'av-chem').childNodes[0].nodeValue, '譯:chemistry');
+  assert.equal(byId(env, 'av-last').childNodes[0].nodeValue, '譯:Amedeo Avogadro');
+  assert.equal(byId(env, 'av-sub'), sub, '下標元素還在');
+  assert.equal(sub.childNodes[0].nodeValue, 'A', '下標的字不變');
+  click(env);
+  await settle(env);
+  assert.equal(pageSnap(env), before, '還原');
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+// 文字節點剛好 60 個（cites＝17）與 63 個（cites＝18）的段落：Water (H₂O) 一個公式單位＋連結的一句，再一句連結＋一串引用編號
+function waterManyPage(cites) {
+  return (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    const refs = [];
+    for (let n = 1; n <= cites; n++) refs.push(h('sup', { class: 'reference' }, h('a', { href: `#w${n}` }, h('span', {}, '['), String(n), h('span', {}, ']'))));
+    dom.body.appendChild(h('main', { id: 'm' }, h('p', { id: 'wm' },
+      'Water ', h('span', { class: 'chemf', id: 'wf' }, 'H', h('sub', {}, '2'), 'O'), ' is a ', h('a', { href: '/mol' }, 'molecule'), ' found here.',
+      ' Also ', h('a', { href: '/ice', id: 'wi' }, 'ice'), ...refs)));
+  };
+}
+
+test('0.15.68 PLaMo：60 個文字節點以內、含公式單位的段落 → 整段一筆新格式（公式單位是原樣單位、沒有 web-piece）；63 個的同結構段落 → 先切句段', async () => {
+  const env = makeEnv({ gmStore: paired(), page: waterManyPage(17) });
+  assert.equal(textsUnder(byId(env, 'wm')).length, 60, '前提：60 個');
+  await trigger(env, FM_PLAMO());
+  const items = sentItems(env).filter((it) => /Water/.test(it.text));
+  assert.equal(items.length, 1, '整段一筆');
+  assert.equal(items[0].units, 20, '公式單位＋2 個連結＋17 個引用編號');
+  assert.ok(items[0].text.startsWith(`Water ${MK(1, 'H2O')} is a ${MK(2, 'molecule')}`));
+  assert.equal(items[0].asIs[0], 1, '公式單位是原樣單位');
+  assert.deepEqual(pieceDiag(env), [], '沒有切');
+  assert.deepEqual(inlineDiag(env, 'send').map((d) => d.formula), [1]);
+  await answerAll(env, pieceEcho);
+  assert.equal(byId(env, 'wi').childNodes[0].nodeValue, '譯:ice');
+  assert.deepEqual(textsUnder(byId(env, 'wf')), ['H', '2', 'O'], '公式單位的字不寫');
+  const big = makeEnv({ gmStore: paired(), page: waterManyPage(18) });
+  assert.equal(textsUnder(byId(big, 'wm')).length, 63, '前提：63 個');
+  await trigger(big, FM_PLAMO());
+  assert.deepEqual(pieceDiag(big), [{ paras: 1, pieces: 2, soft: 0, gap: 0 }], '超過 60 個：先切句段');
+  const pieces = sentItems(big).filter((it) => /Water|ice/.test(it.text));
+  assert.deepEqual(pieces.map((it) => [it.units, it.asIs && it.asIs[0]]), [[2, 1], [19, 2]], '兩個句段都新格式；句段 1 的公式單位一樣是原樣單位');
+  assert.ok(pieces[0].text.startsWith(`Water ${MK(1, 'H2O')} is a ${MK(2, 'molecule')}`));
   assert.deepEqual(env.by('web-error'), []);
 });
 
@@ -10080,7 +10294,7 @@ test('載入器瘦身 片段初始化到一半丟例外：它掛的事件與計�
     code: "host.on(window, 'message', function () { host.diag('snippet-msg', {}); });\nhost.timer(function () { host.diag('snippet-timer', {}); }, 50);\nthrow new TypeError('init boom');",
   });
   // 整段流程都跑完（招呼打了、事件掛了）才丟例外
-  const late = frameBootRecord(SECRET, '0.15.69', { code: `${SNIPPET};\nthrow new TypeError('late boom');` });
+  const late = frameBootRecord(SECRET, '0.15.70', { code: `${SNIPPET};\nthrow new TypeError('late boom');` });
   for (const [label, rec, hellosBefore] of [['掛到一半', half, 1], ['整段跑完才丟', late, 2]]) {
     const clk = frameClock();
     const top = makeEnv({ gmStore: paired({ 'loader.frameBoot': rec.raw }), page: frameHost([[760, 125]]), now: clk.now });
@@ -10198,52 +10412,52 @@ test('載入器瘦身 片段的事件回呼／計時器回呼丟例外：解除�
 test('載入器瘦身 失敗之後：同一份片段不會被重新發佈（隔離清單擋下）；失敗的當下儲存裡已被別的分頁換成更新的紀錄 → 不清掉那份新的', async () => {
   // 新版（覆蓋版 0.15.25）的框架啟動流程有錯：最上層來 ping 時丟例外
   const breakPing = (c) => mustEdit(c, "    if (m.type === 'ping') { hello(); return; }", "    if (m.type === 'ping') { throw new RangeError('ping boom'); }");
-  const ov = overrideWith('0.15.68', breakPing);
+  const ov = overrideWith('0.15.69', breakPing);
   const clk = frameClock();
   const gmStore = paired({ 'loader.override': ov.raw });
   const top = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(top.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.68']]);
-  assert.deepEqual(top.by('loader-frame-publish').map((d) => d.version), ['0.15.68'], '最上層啟動成功後發佈');
+  assert.deepEqual(top.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.69']]);
+  assert.deepEqual(top.by('loader-frame-publish').map((d) => d.version), ['0.15.69'], '最上層啟動成功後發佈');
   const published = storedFrameBoot(gmStore);
-  assert.deepEqual([published.schema, published.version, published.origin, typeof published.savedAt], [1, '0.15.68', ORIGIN, 'number']);
-  assert.equal(published.signature, crypto.createHmac('sha256', SECRET).update(`0.15.68\n${published.code}`, 'utf8').digest('hex'), '簽章＝HMAC(通行碼, 版本＋換行＋程式)');
+  assert.deepEqual([published.schema, published.version, published.origin, typeof published.savedAt], [1, '0.15.69', ORIGIN, 'number']);
+  assert.equal(published.signature, crypto.createHmac('sha256', SECRET).update(`0.15.69\n${published.code}`, 'utf8').digest('hex'), '簽章＝HMAC(通行碼, 版本＋換行＋程式)');
   assert.ok(published.code.includes("throw new RangeError('ping boom')"), '發佈的是這一版自己的流程');
   noLeak(top, published.signature);
   // 安裝版（0.15.24 的外殼）在框架裡用了它 → 出錯 → 隔離、內建退路接手
   const frame = rawFrame(top, clk, 0);
-  assert.deepEqual(frameModeOf(frame), [['snippet', '0.15.68', 'valid']]);
+  assert.deepEqual(frameModeOf(frame), [['snippet', '0.15.69', 'valid']]);
   await handshake(top, [frame]);
   assert.deepEqual(frameFails(frame), [['snippet', 'callback', 'RangeError']]);
   assert.equal(gmStore['loader.frameBoot'], '');
-  assert.deepEqual(badListOf(gmStore).map((e) => [e.signature, e.version, e.reason]), [[published.signature, '0.15.68', 'frame-callback']]);
+  assert.deepEqual(badListOf(gmStore).map((e) => [e.signature, e.version, e.reason]), [[published.signature, '0.15.69', 'frame-callback']]);
   assert.equal(nextTr(byId(frame, 'fp1')).textContent, '譯:Pledged towards charity today');
   // 之後同一版再啟動（別的分頁、重新整理）：不重新發佈
   const again = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(again.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.68']], '覆蓋版本身沒被隔離（壞的只是片段）');
+  assert.deepEqual(again.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.69']], '覆蓋版本身沒被隔離（壞的只是片段）');
   assert.deepEqual(again.by('loader-frame-publish'), []);
   assert.equal(gmStore['loader.frameBoot'], '');
   // 更新的一版（0.15.26，修好了）照常發佈、框架改用它
-  gmStore['loader.override'] = overrideWith('0.15.69').raw;
+  gmStore['loader.override'] = overrideWith('0.15.70').raw;
   const fixed = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(fixed.by('loader-frame-publish').map((d) => d.version), ['0.15.69']);
+  assert.deepEqual(fixed.by('loader-frame-publish').map((d) => d.version), ['0.15.70']);
   const fixedFrame = rawFrame(fixed, clk, 0);
-  assert.deepEqual(frameModeOf(fixedFrame), [['snippet', '0.15.69', 'valid']]);
+  assert.deepEqual(frameModeOf(fixedFrame), [['snippet', '0.15.70', 'valid']]);
   // 已經有同版或更新的紀錄：不覆寫（0.15.25 的分頁不會把 0.15.26 的蓋掉；同一版也不重寫）
   const kept = gmStore['loader.frameBoot'];
   gmStore['loader.bad'] = '';
-  gmStore['loader.override'] = overrideWith('0.15.68').raw;
+  gmStore['loader.override'] = overrideWith('0.15.69').raw;
   const older = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(older.by('loader-boot').map((b) => b.active), ['0.15.68']);
+  assert.deepEqual(older.by('loader-boot').map((b) => b.active), ['0.15.69']);
   assert.deepEqual(older.by('loader-frame-publish'), []);
   assert.equal(gmStore['loader.frameBoot'], kept);
 
   // 失敗的當下，儲存裡已被別的分頁換成更新的紀錄：照樣隔離失敗的那一份，但不清人家的
-  const bad = frameBootRecord(SECRET, '0.15.68', { code: breakPing(SNIPPET) });
-  const newer = frameBootRecord(SECRET, '0.15.69');
+  const bad = frameBootRecord(SECRET, '0.15.69', { code: breakPing(SNIPPET) });
+  const newer = frameBootRecord(SECRET, '0.15.70');
   const clk2 = frameClock();
   const top2 = makeEnv({ gmStore: paired({ 'loader.frameBoot': bad.raw }), page: frameHost([[760, 125]]), now: clk2.now });
   const frame2 = rawFrame(top2, clk2, 0);
-  assert.deepEqual(frameModeOf(frame2), [['snippet', '0.15.68', 'valid']]);
+  assert.deepEqual(frameModeOf(frame2), [['snippet', '0.15.69', 'valid']]);
   top2.gmStore['loader.frameBoot'] = newer.raw;
   await handshake(top2, [frame2]);
   assert.deepEqual(frameFails(frame2), [['snippet', 'callback', 'RangeError']]);
@@ -10257,22 +10471,22 @@ test('載入器瘦身 發佈條件：只有以覆蓋版執行的最上層才發�
   assert.deepEqual(builtin.by('loader-frame-publish'), []);
   assert.equal(builtin.gmStore['loader.frameBoot'], undefined, '安裝版自己帶的流程永遠不會比外殼新：不發佈');
   assert.equal(builtin.reads.token || 0, 0, '閒置不讀通行碼');
-  const ov = overrideWith('0.15.68');
+  const ov = overrideWith('0.15.69');
   for (const [label, extra, publishes] of [
     ['一般', {}, true],
     ['伺服器回報自動更新已關閉', { 'loader.serverOff': true }, false],
-    ['同一版的片段被隔離過（簽章不同也算：通行碼換過）', { 'loader.bad': JSON.stringify([{ signature: 'ab'.repeat(32), version: '0.15.68', reason: 'frame-init', at: 1 }]) }, false],
-    ['隔離清單裡是別的東西（覆蓋版、別的版本的片段）', { 'loader.bad': JSON.stringify([{ signature: 'ab'.repeat(32), version: '0.15.68', reason: 'boot-threw', at: 1 }, { signature: 'cd'.repeat(32), version: '0.15.1', reason: 'frame-init', at: 1 }]) }, true],
+    ['同一版的片段被隔離過（簽章不同也算：通行碼換過）', { 'loader.bad': JSON.stringify([{ signature: 'ab'.repeat(32), version: '0.15.69', reason: 'frame-init', at: 1 }]) }, false],
+    ['隔離清單裡是別的東西（覆蓋版、別的版本的片段）', { 'loader.bad': JSON.stringify([{ signature: 'ab'.repeat(32), version: '0.15.69', reason: 'boot-threw', at: 1 }, { signature: 'cd'.repeat(32), version: '0.15.1', reason: 'frame-init', at: 1 }]) }, true],
     ['已有較舊的紀錄', { 'loader.frameBoot': frameBootRecord(SECRET, '0.15.1').raw }, true],
     ['已有壞掉的紀錄', { 'loader.frameBoot': '{oops' }, true],
-    ['已有更新的紀錄', { 'loader.frameBoot': frameBootRecord(SECRET, '0.15.69').raw }, false],
+    ['已有更新的紀錄', { 'loader.frameBoot': frameBootRecord(SECRET, '0.15.70').raw }, false],
   ]) {
     const gmStore = paired({ 'loader.override': ov.raw, ...extra });
     const before = gmStore['loader.frameBoot'];
     const env = makeEnv({ gmStore, page: articlePage });
     assert.deepEqual(env.by('loader-boot').map((b) => b.mode), ['override'], label);
-    assert.deepEqual(env.by('loader-frame-publish').map((d) => d.version), publishes ? ['0.15.68'] : [], label);
-    if (publishes) assert.equal(storedFrameBoot(gmStore).version, '0.15.68', label);
+    assert.deepEqual(env.by('loader-frame-publish').map((d) => d.version), publishes ? ['0.15.69'] : [], label);
+    if (publishes) assert.equal(storedFrameBoot(gmStore).version, '0.15.69', label);
     else assert.equal(gmStore['loader.frameBoot'], before, label);
     assert.deepEqual(env.by('loader-error'), [], label);
   }
@@ -10337,10 +10551,10 @@ test('載入器瘦身 協定相容（整份腳本實際握手）：新版最上�
 });
 
 test('載入器瘦身 停用選單：「停用伺服器更新並清除」同時清掉框架啟動片段；之後的框架跑內建退路、新版也不再發佈', async () => {
-  const ov = overrideWith('0.15.68');
+  const ov = overrideWith('0.15.69');
   const gmStore = paired({ 'loader.override': ov.raw });
   const env = makeEnv({ gmStore, page: articlePage });
-  assert.equal(storedFrameBoot(gmStore).version, '0.15.68', '前提：片段已發佈');
+  assert.equal(storedFrameBoot(gmStore).version, '0.15.69', '前提：片段已發佈');
   const item = env.menu.find((m) => m.label === 'Disable server updates and clear downloaded code');
   item.fn();
   assert.deepEqual([gmStore['loader.disabled'], gmStore['loader.override'], gmStore['loader.frameBoot'], gmStore['loader.bad'], gmStore['loader.fail']], [true, '', '', '', '']);
@@ -10359,13 +10573,13 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
   const PV_URL = 'https://www.primevideo.com/detail/x';
   const pvFetch = async () => new Response('{}');
   let now = 80_000_000;
-  const ov = overrideWith('0.15.68');
+  const ov = overrideWith('0.15.69');
   const gmStore = paired({ 'loader.override': ov.raw });
   // 新版在最上層啟動、發佈片段；框架用它
   const clk = { now: () => now };
   const first = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.equal(storedFrameBoot(gmStore).version, '0.15.68');
-  assert.deepEqual(frameModeOf(rawFrame(first, clk, 0)), [['snippet', '0.15.68', 'valid']]);
+  assert.equal(storedFrameBoot(gmStore).version, '0.15.69');
+  assert.deepEqual(frameModeOf(rawFrame(first, clk, 0)), [['snippet', '0.15.69', 'valid']]);
   const publishedSig = storedFrameBoot(gmStore).signature;
   // Prime Video 頁載入完查新版 → 伺服器回「已關閉」
   const pv = makeEnv({ href: PV_URL, gmStore, pageFetch: pvFetch, now: clk.now });
@@ -10380,7 +10594,7 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
   const second = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
   assert.deepEqual(frameModeOf(rawFrame(second, clk, 0)), [['builtin', BUILTIN, 'none']]);
   // 別的分頁在這段時間又放了片段與覆蓋版（還開著的新版、晚到的寫入）：框架照樣不用、新版啟動也不再發佈
-  const leftover = frameBootRecord(SECRET, '0.15.68').raw;
+  const leftover = frameBootRecord(SECRET, '0.15.69').raw;
   gmStore['loader.frameBoot'] = leftover;
   const clkF = frameClock();
   const third = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clkF.now });
@@ -10392,7 +10606,7 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
   gmStore['loader.frameBoot'] = '';
   gmStore['loader.override'] = ov.raw;
   const stillNew = makeEnv({ gmStore, page: articlePage, now: clk.now });
-  assert.deepEqual(stillNew.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.68']]);
+  assert.deepEqual(stillNew.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.69']]);
   assert.deepEqual(stillNew.by('loader-frame-publish'), [], '伺服器關閉期間不發佈');
   assert.equal(gmStore['loader.frameBoot'], '');
   // 再查一次還是關著：片段要是又出現（送出時就有的那一份）照樣清掉
@@ -10417,11 +10631,11 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
   const pv4 = makeEnv({ href: PV_URL, gmStore, pageFetch: pvFetch, now: clk.now });
   pv4.clock.runTimers(0);
   reply(pv4.updates[0], 200, { version: ov.version, code: ov.code, signature: ov.signature });
-  assert.deepEqual(pv4.by('loader-update'), [{ ok: true, version: '0.15.68' }]);
+  assert.deepEqual(pv4.by('loader-update'), [{ ok: true, version: '0.15.69' }]);
   assert.equal(gmStore['loader.serverOff'], false);
   const back = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(back.by('loader-frame-publish').map((d) => d.version), ['0.15.68'], '恢復發佈');
-  assert.deepEqual(frameModeOf(rawFrame(back, clk, 0)), [['snippet', '0.15.68', 'valid']]);
+  assert.deepEqual(back.by('loader-frame-publish').map((d) => d.version), ['0.15.69'], '恢復發佈');
+  assert.deepEqual(frameModeOf(rawFrame(back, clk, 0)), [['snippet', '0.15.69', 'valid']]);
   // 200 但內容不合格（例如不比現有的新）也算「伺服器開著」
   gmStore['loader.serverOff'] = true;
   now += 11 * 60 * 1000;
@@ -10444,7 +10658,7 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
 test('載入器瘦身 host.configure：新版啟動時可調查新版的間隔與逾時一次，外殼夾在安全範圍內（間隔 1 分鐘～24 小時、逾時 3～30 秒）；沒調就是預設（10 分鐘、10 秒）', async () => {
   const PV_URL = 'https://www.primevideo.com/detail/x';
   const pvFetch = async () => new Response('{}');
-  const tuned = (tuning) => overrideWith('0.15.68', (c) => mustEdit(c, 'const LOADER_TUNING = null;', `const LOADER_TUNING = ${tuning};`));
+  const tuned = (tuning) => overrideWith('0.15.69', (c) => mustEdit(c, 'const LOADER_TUNING = null;', `const LOADER_TUNING = ${tuning};`));
   // [新版要的值, 外殼採用的間隔, 逾時]
   const cases = [
     ['{ checkGapMs: 5, timeoutMs: 999999 }', 60 * 1000, 30 * 1000],
@@ -10472,12 +10686,12 @@ test('載入器瘦身 host.configure：新版啟動時可調查新版的間隔�
     assert.equal(again(), 1, `${tuning}：到了間隔`);
   }
   // 沒調（LOADER_TUNING 是 null，現在的預設）：不呼叫 configure，10 分鐘、10 秒
-  const plain = makeEnv({ href: PV_URL, gmStore: paired({ 'loader.override': overrideWith('0.15.68').raw }), pageFetch: pvFetch });
+  const plain = makeEnv({ href: PV_URL, gmStore: paired({ 'loader.override': overrideWith('0.15.69').raw }), pageFetch: pvFetch });
   assert.deepEqual(plain.by('loader-configure'), []);
   plain.clock.runTimers(0);
   assert.equal(plain.updates[0].opts.timeout, 10000);
   // 只收第一次；不是物件的不算
-  const twice = overrideWith('0.15.68', (c) => mustEdit(c, "  if (LOADER_TUNING) callHost(host, 'configure', LOADER_TUNING);",
+  const twice = overrideWith('0.15.69', (c) => mustEdit(c, "  if (LOADER_TUNING) callHost(host, 'configure', LOADER_TUNING);",
     "  callHost(host, 'configure', 'fast');\n  callHost(host, 'configure', { timeoutMs: 4000 });\n  callHost(host, 'configure', { timeoutMs: 25000 });"));
   const env2 = makeEnv({ href: PV_URL, gmStore: paired({ 'loader.override': twice.raw }), pageFetch: pvFetch });
   assert.deepEqual(env2.by('loader-configure'), [{ checkGapMs: 10 * 60 * 1000, timeoutMs: 4000 }]);

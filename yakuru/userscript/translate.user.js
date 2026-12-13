@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.67
+// @version      0.15.68
 // @name:zh-TW   Yakuru - 網頁、字幕、圖片翻譯
 // @name:zh-CN   Yakuru - 网页、字幕、图片翻译
 // @name:ja      Yakuru - ウェブ・字幕・画像翻訳
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.67';
+const VERSION = '0.15.68';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -3533,6 +3533,66 @@ function webCiteMark(tag, texts) {
   return WEB_CITE_MARK_RE.test(texts.map((s) => String(s)).join('').replace(/\s+/g, ''));
 }
 
+// 公式樣的行內單位（plans/yakuru-formula-units.md）：O₂、N_A、10²³ mol⁻¹、¹²C、L^p、字母註腳 [a]。
+// 這種單位合併成一格會把 10⁶ 壓成 106（nestedHost 因此不收），一格一格照順序填（舊格式）又常被模型照中文語序搬亂；
+// 當原樣單位（不翻、不寫、整個跟著搬）上下標就留在原位。nodes＝單位裡每個文字節點的 { text, code, script }（照網頁上的先後；
+// script＝'sup'／'sub'（在 SUP／SUB 底下，巢狀時看最近的那一層）或 false；節點前面有空白時 text 以空白開頭）。全部成立才算：
+// 2 個以上節點、沒有程式碼；有上下標節點或「沒字母但有數字」的節點；沒有上下標節點、單位裡又有空白時，字母串都只能是 1 個字母（n = 1、p ≠ 2 可以，Buy 1 Get 2、May 1 不行；40|20|Ca 沒有空白照下面的規則）；
+// 去空白後最多 WEB_FORMULA_MAX 個字；字母都是拉丁或希臘字母（µ 算希臘字母）；
+// 連續字母（跨節點相連的算同一串，上下標節點與一般節點之間不相連）：超過 3 個不算；2～3 個的在上下標裡可以；不在上下標裡的：
+// 全小寫 → 要在 WEB_FORMULA_WORDS（單位／函數名）裡而且後面緊接上下標節點（mol⁻¹、sin²；the¹、bar¹ 不行）；
+// 3 個字母含大寫 → 一律不算（元素符號最多兩個字母；ATP、USA、BUY¹、MeV 不行）；
+// 2 個字母含大寫／希臘字母 → 可以（CO、pH、eV、µM），但後面緊接內容是純整數的上標（註腳數字）、前面又沒緊貼上下標或數字時不算
+// （UK¹、NO¹、TV² 不行；CO₂、Ca²⁺、OH⁻、⁴⁰Ca 可以）
+// ——擋掉一般短詞與帶註腳數字的短詞（判錯的代價是那個單位留原文）
+const WEB_FORMULA_MAX = 48;
+const WEB_FORMULA_WORDS = new Set(['mol', 'kg', 'cm', 'mm', 'nm', 'km', 'pm', 'ms', 'ns',
+  'sin', 'cos', 'tan', 'cot', 'csc', 'log', 'ln', 'lg', 'exp', 'lim', 'rad', 'gcd', 'lcm', 'ker']);
+function webFormulaUnit(nodes) {
+  if (!Array.isArray(nodes) || nodes.length < 2) return false;
+  let marked = false;
+  let size = 0;
+  for (const n of nodes) {
+    if (!n || n.code) return false;
+    const t = String(n.text);
+    if (n.script || (!/\p{L}/u.test(t) && /\p{N}/u.test(t))) marked = true;
+    size += Array.from(t.replace(/\s+/g, '')).length;
+  }
+  if (!marked || size > WEB_FORMULA_MAX) return false;
+  const single = !nodes.some((n) => n.script) && nodes.some((n) => /\s/.test(String(n.text)));   // 只准單一字母
+  // 攤成一串字元，記每個字在哪個節點
+  const chars = [];
+  nodes.forEach((n, k) => { for (const ch of Array.from(String(n.text))) chars.push({ ch, k, script: n.script || false }); });
+  let i = 0;
+  while (i < chars.length) {
+    if (!/\p{L}/u.test(chars[i].ch)) { i++; continue; }
+    let j = i;
+    while (j + 1 < chars.length && /\p{L}/u.test(chars[j + 1].ch) && !chars[j + 1].script === !chars[i].script) j++;   // 上標與下標彼此相連（照種類以前的行為）
+    const run = chars.slice(i, j + 1);
+    if (run.some((c) => !/[\p{Script=Latin}\p{Script=Greek}\u00B5]/u.test(c.ch))) return false;
+    if (run.length > 3 || (single && run.length > 1)) return false;
+    if (run.length > 1 && !chars[i].script) {
+      const big = run.filter((c) => /\p{Lu}|\p{Script=Greek}|\u00B5/u.test(c.ch)).length;
+      const prev = chars[i - 1];
+      const next = chars[j + 1];
+      if (big === 0) {
+        // 全小寫：名單裡的字，而且緊接著下一個節點的開頭、那個節點在上下標底下
+        const word = run.map((c) => c.ch).join('');
+        if (!WEB_FORMULA_WORDS.has(word) || !next || !next.script || next.k === chars[j].k || /\s/.test(next.ch)) return false;
+      } else if (run.length === 3) {
+        return false;   // 3 個字母含大寫：不算符號
+      } else {
+        // 2 個字母含大寫／希臘字母：後面緊接註腳數字（內容是純整數的上標）、前面又沒緊貼上下標或數字 → 不算
+        const tight = !!prev && !/\s/.test(prev.ch) && (prev.script || /\p{N}/u.test(prev.ch));
+        const note = !!next && next.script === 'sup' && /^\d{1,3}$/.test(String(nodes[next.k].text).replace(/\s+/g, ''));
+        if (note && !tight) return false;
+      }
+    }
+    i = j + 1;
+  }
+  return true;
+}
+
 // ---- 句段（plans/yakuru-web-sentence-split.md）：僅譯文模式下文字節點超過 WEB_MARK_MAX 的段落，照句尾切成幾段各自送 ----
 // 縮寫表：伺服器 plamo-translate.js 的 G_ABBR 的複本（測試比對兩份相同）
 const WEB_SENT_ABBR = new Set(['dr', 'mr', 'mrs', 'ms', 'prof', 'st', 'no', 'vs', 'etc', 'inc', 'ltd', 'co', 'jr', 'sr', 'fig', 'al', 'cf',
@@ -6279,6 +6339,9 @@ const pure = {
   webMarkDecode,
   webMarkJoin,
   webCiteMark,
+  WEB_FORMULA_MAX,
+  webFormulaUnit,
+  WEB_FORMULA_WORDS,
   WEB_SENT_ABBR,
   webSentencePieces,
   webSigCode,
@@ -14703,11 +14766,18 @@ function startWebpage(diag, loaderHost, live) {
     const hosts = [];   // 可翻單位的譯文寫進哪個文字節點（P.tn 的序號；原樣單位 -1）
     const unitOf = new Array(P.tn.length).fill(-1);
     let words = 0;
+    let formula = 0;   // 因為公式樣而當成原樣的單位數（診斷用）
+    const wm = webEngine();   // 暫時改用 Google 時照 Google 的規則
     for (const [k, list] of unitAt) {
       let real = list.filter((i) => !P.tn[i].code && WEB_LETTER_RE.test(P.tn[i].text));
       // 帶字的引用標記拆成好幾個文字節點（日文維基的 [注釈 1]＝「[」「注釈」「 1」「]」）：當原樣單位——不翻、整個跟著搬
       // （和 [17] 同一種待遇；不這樣整段會因為 nested 退回舊格式）。只有一個文字節點的照舊當可翻單位，不改既有行為
       if (real.length && list.length !== 1 && webCiteMark(tagOf(kids[k]), list.map((i) => P.tn[i].text))) real = [];
+      // 公式樣的單位（webFormulaUnit：O₂、N_A、10²³ mol⁻¹、[a]）同樣當原樣單位。只在 PLaMo：它在舊格式常照中文語序搬格子、對不上；
+      // Google、Claude 送出的請求不變。只用在句段與 WEB_MARK_MAX 個文字節點以內的段落：更長的段落整段一筆太大，模型慢時（顯示卡降頻）
+      // 會在伺服器逾時、又整段重送，所以照舊先切句（plans/yakuru-web-sentence-split.md），句段再套這條規則
+      if (wm === 'plamo' && (P.piece || P.tn.length <= WEB_MARK_MAX) && real.length && list.length !== 1
+        && webFormulaUnit(formulaNodes(P, kids[k], list))) { real = []; formula++; }
       let host = real.length ? list[0] : -1;
       if (real.length && list.length !== 1) {
         // 單位裡又夾格式（plans/yakuru-inline-nested-unit.md）：外殼路走得通時照舊往裡走；走不通而且 nestedHost 說安全
@@ -14726,7 +14796,6 @@ function startWebpage(diag, loaderHost, live) {
     // （Claude 不變：照順序寫得好，放寬只會讓快取鍵變、不用預熱池；plans/imt-lite-web-inline-single.md）
     // 同樣的理由，只有原樣單位（行內程式碼、引用編號）的段落也用新格式：舊格式下 Google 會把字挪進程式碼那一格
     // （`body` 變「正文」、`fetch()` 被拆開）；新格式的原樣單位不寫、只跟著搬（plans/imt-lite-web-inline-code.md）
-    const wm = webEngine();   // 暫時改用 Google 時照 Google 的規則
     if (inlineMin === 1 && (wm === 'google' || wm === 'plamo') ? els.length < 1 : words < 2) return no('few');
     if (els.length > WEB_MARK_MAX) return no('long');
     // 第一個到最後一個帶內容的子節點之間，只能有帶內容的節點、只有空白的文字、註解（<br>、圖片、圖示、略過的子樹都不行：
@@ -14777,7 +14846,29 @@ function startWebpage(diag, loaderHost, live) {
       if (els.indexOf(n) !== -1) return no('focus');
       break;
     }
-    return { ok: true, box: el, kids, a, b, free, els, kinds, hosts, unitOf, fixed, spacers, tn: P.tn.map((t) => t.node) };
+    return { ok: true, box: el, kids, a, b, free, els, kinds, hosts, unitOf, fixed, spacers, tn: P.tn.map((t) => t.node), formula };
+  }
+
+  // webFormulaUnit 的輸入：單位 u 底下的文字節點（list＝P.tn 的序號）。script＝往上到 u（含）最近的 SUP／SUB：'sup'／'sub'，沒有是 false；
+  // 節點前面有空白（P.tmpl 在它前面有 ' '）時字前面補一個空白——P.tn 的字頭尾的空白已經去掉，不補就分不出 mol⁻¹ 和「mol ⁻¹」
+  function formulaNodes(P, u, list) {
+    const gap = new Set();
+    let sp = false;
+    for (const tok of P.tmpl || []) {
+      if (typeof tok !== 'number') { sp = true; continue; }
+      if (sp) gap.add(tok);
+      sp = false;
+    }
+    return list.map((i, at) => {
+      const t = P.tn[i];
+      let script = false;
+      for (let c = t.node.parentNode, hop = 0; c && hop < 64; c = c.parentNode, hop++) {
+        const tag = tagOf(c);
+        if (tag === 'SUP' || tag === 'SUB') { script = tag === 'SUP' ? 'sup' : 'sub'; break; }
+        if (c === u) break;
+      }
+      return { text: (at > 0 && gap.has(i) ? ' ' : '') + t.text, code: !!t.code, script };
+    });
   }
 
   // 單位裡又夾格式（u＝單位元素、list＝它底下的文字節點序號，2 個以上）能不能整個當一個可翻單位（plans/yakuru-inline-nested-unit.md）。
@@ -15492,7 +15583,9 @@ function startWebpage(diag, loaderHost, live) {
             const asIs = [];
             keep.forEach((k, i) => { if (k) asIs.push(i + 1); });
             if (asIs.length) it.asIs = asIs;
-            return { kind: 'inline', esc: ie.esc, keep, inl: { els: q.els, unitOf: q.unitOf, tn: q.tn }, items: [item(it)] };
+            const f = { kind: 'inline', esc: ie.esc, keep, inl: { els: q.els, unitOf: q.unitOf, tn: q.tn }, items: [item(it)] };
+            if (q.formula) f.formula = q.formula;   // 診斷用：公式樣當原樣的單位數
+            return f;
           }
           noInl = ie ? 'long' : 'esc';
         }
@@ -16045,7 +16138,7 @@ function startWebpage(diag, loaderHost, live) {
     // → 這一筆裡本來要用行內重排的改用現行格式
     let forms = ps.map((P) => formOf(P));
     if (forms.some((f) => f.kind === 'marked') && forms.some((f) => f.kind === 'inline')) forms = ps.map((P, i) => (forms[i].kind === 'inline' ? formOf(P, true) : forms[i]));
-    const inl = { send: 0, units: 0, skip: {} };   // 診斷：用了行內重排的段數、單位數；沒用的原因（只有分類字樣與數量）
+    const inl = { send: 0, units: 0, skip: {} };   // 診斷：用了行內重排的段數、單位數；沒用的原因（只有分類字樣與數量）；formula＝公式樣當原樣的單位數（有才帶）
     // 頁面標題：送出這一刻的值（網站的程式晚設、站內換頁都以這一刻為準；重試、拆批重送會重新呼叫這裡、重新取）。
     // 只有最上層頁、網頁模型不是 Google／PLaMo 時才帶（webTitleActive）
     const titleOn = webTitleActive();
@@ -16054,7 +16147,11 @@ function startWebpage(diag, loaderHost, live) {
       const P = ps[pi];
       const f = forms[pi];
       if (!f.items.length) { applyTranslation(P, resultOf(P, f, [])); continue; }   // 逐節點卻沒有要送的節點：原樣即完成
-      if (f.kind === 'inline') { inl.send++; inl.units += f.items[0].units; }
+      if (f.kind === 'inline') {
+        inl.send++;
+        inl.units += f.items[0].units;
+        if (f.formula) inl.formula = (inl.formula || 0) + f.formula;   // 0 時不帶這個欄位（Google、Claude 的診斷不變）
+      }
       else if (f.noInl && f.noInl !== 'mode') inl.skip[f.noInl] = (inl.skip[f.noInl] || 0) + 1;
       // titled：這一段送出的 items 裡有適用標題的（逐節點送法一段多筆，有一筆就算）；標題沒有作用時一律 false
       sent.push({ P, f, at: items.length, ver: P.ver, mode: view().displayMode, text: P.text, nodes: P.tn.map((t) => t.node), segs: P.tn.map((t) => t.text),
