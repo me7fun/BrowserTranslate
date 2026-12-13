@@ -756,7 +756,8 @@ function makeAudio() {
 }
 
 // host：給了就當覆蓋版由 __IMT_LOADER__ 進入（外殼給的 host，例如記下 notifyPlayerOpen 的替身）；沒給＝內建版（bootLoader）
-function makeEnv({ href = 'https://www.twitch.tv/somechan', gmStore = {}, page = {}, host } = {}) {
+// build：腳本執行前先建好的網頁內容（其他網站的影片；回傳值放在 env.gen）；frame：在框架裡執行（最上層是別的視窗）
+function makeEnv({ href = 'https://www.twitch.tv/somechan', gmStore = {}, page = {}, host, build, frame = false } = {}) {
   const dom = makeDom();
   const clock = makeClock();
   const audio = makeAudio();
@@ -767,7 +768,7 @@ function makeEnv({ href = 'https://www.twitch.tv/somechan', gmStore = {}, page =
   const u = new URL(href);
   const loc = { href, origin: u.origin, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
   const win = makeTarget({ innerHeight: 800, innerWidth: 1200, AudioContext: audio.AC });
-  win.top = win;
+  win.top = frame ? makeTarget({}) : win;
   win.self = win;
   win.open = () => null;
   win.getSelection = () => ({ isCollapsed: true, rangeCount: 0, toString: () => '' });
@@ -793,6 +794,7 @@ function makeEnv({ href = 'https://www.twitch.tv/somechan', gmStore = {}, page =
   };
   const tw = u.hostname.endsWith('twitch.tv') ? twitchPage(dom, page) : null;
   const yt = u.hostname === 'www.youtube.com' && page !== null && /^\/(?:watch|live\/)|\/live\/?$/.test(u.pathname) ? youtubePage(dom, page) : null;
+  const gen = build ? build(dom) : null;
   const gm = {
     GM_getValue: (k, d) => (k in gmStore ? gmStore[k] : d),
     GM_setValue: (k, v) => { gmStore[k] = v; },
@@ -810,7 +812,7 @@ function makeEnv({ href = 'https://www.twitch.tv/somechan', gmStore = {}, page =
   run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, host);
   const diags = () => logs.filter((a) => a[0] === '[yakuru:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]), raw: a[3] }));
   const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
-  return { ctx, win, dom, clock, audio, logs, diags, by, requests, updates, menu, gmStore, loc, tw, yt };
+  return { ctx, win, dom, clock, audio, logs, diags, by, requests, updates, menu, gmStore, loc, tw, yt, gen };
 }
 
 function reply(rec, status, json) {
@@ -2328,7 +2330,7 @@ test('0.13.0 快速模式：PLAMO_* 錯誤碼＝停止並提示改回 Claude（�
   }
   assert.deepEqual(us.liveStatusOf('error', 'PLAMO_SOMETHING_NEW'), { key: 'liveRetry', fatal: false });
   for (const lang of ['zh-TW', 'en', 'ja']) assert.match(us.MESSAGES[lang].livePlamo, /Claude/, lang);
-  assert.equal(us.VERSION, '0.15.68');
+  assert.equal(us.VERSION, '0.15.69');
 });
 test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止並顯示專屬提示（三語都寫明 speech serve 與改回 Whisper）；/start 就回錯誤、中途才出錯都一樣停止、送 /stop、不再送音訊', async () => {
   assert.deepEqual(us.liveStatusOf('error', 'HAAS_UNAVAILABLE'), { key: 'liveHaas', fatal: true });
@@ -5220,4 +5222,541 @@ test('0.15.63 引擎提示（直播，H3）：顯示中按停止 → 立刻消�
   assert.equal(toastText(env), us.MESSAGES.en.claudeNotLoggedIn);
   assert.equal(engHint(env), '');
   assert.equal(hintTimers(), 0);
+});
+
+// ===========================================================================
+// 其他網站的影片（plans/yakuru-asr-any-site.md）：通用網站介面、晚啟動（有影片開始播放才註冊選單）
+// ===========================================================================
+const GEN_URL = 'https://example.com/watch/12?ep=3#t=5';
+const GEN_SRC = 'blob:https://example.com/6b1d2f';
+const GEN_LIVE_START = { sessionId: SID, state: 'ready', errorCode: null, whisperState: 'ready', device: 'cuda' };
+// 一支 <video>（外面包一層 div，像一般網站的播放器盒子）：w×h 是畫面上的大小、(x, y) 是位置；parent 預設 body
+function genVideo(dom, { w = 640, h = 360, x = 0, y = 0, duration = Infinity, paused = false, src = GEN_SRC, parent } = {}) {
+  const { video, track, vtrack } = newVideo(dom, duration);
+  video.rect = { left: x, top: y, right: x + w, bottom: y + h, width: w, height: h };
+  Object.assign(video, { paused, currentSrc: src, currentTime: 30, playbackRate: 1, seeking: false, mediaKeys: null });
+  const box = dom.document.createElement('div');
+  box.className = 'player';
+  box.appendChild(video);
+  (parent || dom.body).appendChild(box);
+  return { video, track, vtrack, box };
+}
+const genEnv = (opts = {}) => makeEnv({ href: GEN_URL, gmStore: paired(), ...opts });
+const genMenu = (env) => env.menu.filter((m) => m.label === us.MESSAGES.en.liveMenuYt || m.label === us.MESSAGES.en.liveTitle);
+const docPlaying = (env) => env.dom.document.ls.filter((l) => l.type === 'playing');
+// 影片開始播放（playing 不冒泡：document 的捕獲階段收得到）
+function startPlaying(env, video) { video.paused = false; play(env, video); }
+// 選單開啟 → 回設定；start 給了就回 /start
+async function genOn(env, { settings = SETTINGS(), start } = {}) {
+  genMenu(env)[0].fn();
+  reply(last(env, '/api/settings'), 200, settings);
+  await settle(env);
+  const st = last(env, START);
+  if (st && start) { reply(st, 200, start); await settle(env); }
+  return st;
+}
+// 一般影片的音訊回呼：每個回呼影片時間前進一個回呼的長度
+function gfeed(env, video, blocks = 6) {
+  const p = env.audio.procs[env.audio.procs.length - 1];
+  for (let i = 0; i < blocks; i++) {
+    video.currentTime += CB * (video.playbackRate || 1);
+    p.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(4096).fill(0.05) } });
+  }
+}
+async function genChunk(env, video) {
+  gfeed(env, video, 6);
+  const c = last(env, CHUNK);
+  assert.ok(c, '有送出一塊');
+  reply(c, 202, OK202);
+  await settle(env);
+  return c;
+}
+// 30 秒起聽了兩塊，伺服器回一句定稿並回報都有結果了（字幕庫有一句、已定案）
+async function genHeard(env, video) {
+  await genChunk(env, video);
+  await vodPoll(env, pollV(0));
+  await genChunk(env, video);
+  await vodPoll(env, pollV(1, [{ ...ytItem, span: spanOf(0, 1) }], { settled: { seq: 2, ms: 0 } }));
+}
+
+test('其他網站 閒置：沒有影片的頁面——沒有選單項目、面板沒有那一列、Alt+L 不攔、0 請求、0 計時器；document 上只有一個捕獲階段的 playing 監聽（全螢幕、按鍵、離開頁面、拖曳的監聽都還沒掛）', async () => {
+  const env = genEnv();
+  await settle(env);
+  assert.equal(genMenu(env).length, 0, '沒有選單項目');
+  assert.deepEqual(docPlaying(env).map((l) => l.capture), [true], '只有一個捕獲階段的 playing 監聽');
+  assert.equal(env.by('live-init').length, 0);
+  assert.equal(env.clock.timers.size, 0);
+  assert.equal(hostEl(env), null);
+  const ev = key(env);
+  assert.equal(ev.defaultPrevented, false, 'Alt+L 不被攔');
+  await settle(env);
+  assert.equal(env.requests.length, 0);
+  assert.equal(await panelRow(env), null, '面板沒有那一列');
+  // 和開始播放之後比：按鍵、離開頁面、拖曳控制器（視窗）與全螢幕（document）的監聽各多一個，playing 少一個
+  const after = genEnv();
+  await settle(after);
+  startPlaying(after, genVideo(after.dom).video);
+  await settle(after);
+  assert.deepEqual(['keydown', 'pagehide', 'dblclick'].map((t) => after.win.count(t) - env.win.count(t)), [1, 1, 1]);
+  assert.deepEqual(['fullscreenchange', 'playing'].map((t) => after.dom.document.count(t) - env.dom.document.count(t)), [1, -1]);
+});
+
+test('其他網站 影片開始播放（面積夠大）→ 註冊選單、playing 監聽拿掉、掛上全螢幕與按鍵監聽、Alt+L 開始攔；面板出現那一列；再播放不重複註冊；註冊本身不發請求', async () => {
+  const env = genEnv();
+  await settle(env);
+  const { video } = genVideo(env.dom);
+  assert.equal(genMenu(env).length, 0, '影片出現但還沒播放：不註冊');
+  const fsBefore = env.dom.document.count('fullscreenchange');
+  startPlaying(env, video);
+  await settle(env);
+  assert.deepEqual(genMenu(env).map((m) => m.label), [us.MESSAGES.en.liveMenuYt]);
+  assert.equal(docPlaying(env).length, 0, '晚啟動的監聽拿掉');
+  assert.equal(env.dom.document.count('fullscreenchange') - fsBefore, 1);
+  assert.deepEqual(env.by('live-init').map((d) => d.site), ['gen']);
+  assert.equal(env.requests.length, 0);
+  video.paused = true;
+  startPlaying(env, video);
+  await settle(env);
+  assert.equal(genMenu(env).length, 1, '不重複註冊');
+  assert.equal(await panelRow(env), us.MESSAGES.en.liveTitle, '直播（duration 無限大）：面板那一列是直播字幕');
+  const vod = genEnv({ build: (dom) => genVideo(dom, { duration: 600 }) });
+  assert.equal(await panelRow(vod), us.MESSAGES.en.vodTitle, '一般影片：影片語音字幕');
+  const k = genEnv({ build: (dom) => genVideo(dom) });
+  await settle(k);
+  assert.equal(key(k).defaultPrevented, true, '選單註冊之後才攔 Alt+L');
+  assert.ok(last(k, '/api/settings'));
+});
+
+test('其他網站 直播（duration 無限大）：/start 不帶 mode；字幕層掛在頁面最外層；暫停就關（送 /stop、提示已暫停）、同一支再播放就開新會話', async () => {
+  const env = genEnv({ build: (dom) => genVideo(dom) });
+  await settle(env);
+  const { video, track } = env.gen;
+  const st = await genOn(env, { start: GEN_LIVE_START });
+  assert.deepEqual(st.body, { targetLang: 'zh-TW' });
+  assert.equal(video.captures, 1);
+  assert.equal(hostEl(env).parentNode, env.dom.html);
+  reply(last(env, POLL), 200, pollReply('ready', 0));
+  await settle(env);
+  feed(env);
+  assert.ok(last(env, CHUNK), '直播照到達送音');
+  video.paused = true;
+  video.fire('pause');
+  await settle(env);
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['pause']);
+  assert.equal(track.stopped, true);
+  assert.equal(toastText(env), us.MESSAGES.en.livePaused);
+  startPlaying(env, video);
+  await settle(env);
+  assert.equal(pending(env, '/api/settings').length, 1, '再播放：自動開新會話（先讀設定）');
+  assert.deepEqual(env.by('live-toggle').map((d) => d.trigger), ['menu', 'resume']);
+});
+
+test('其他網站 一般影片（duration 有限）：/start 帶 mode:vod；每塊帶段號；暫停不關會話；面板那一列照模式', async () => {
+  const env = genEnv({ build: (dom) => genVideo(dom, { duration: 1500 }) });
+  await settle(env);
+  const { video } = env.gen;
+  const st = await vodOn(env);
+  assert.deepEqual(st.body, { targetLang: 'zh-TW', mode: 'vod' });
+  const c = await genChunk(env, video);
+  assert.ok(Number.isInteger(c.body.seg), '帶段號');
+  video.paused = true;
+  video.fire('pause');
+  await settle(env);
+  assert.deepEqual(env.by('live-stop'), [], '暫停不關會話');
+  assert.equal(await panelRow(env), us.MESSAGES.en.vodTitle);
+  // 還讀不到長度（NaN）：照「影片還沒就緒」等，就緒後才判斷
+  const nan = genEnv({ build: (dom) => genVideo(dom, { duration: NaN }) });
+  await settle(nan);
+  genMenu(nan)[0].fn();
+  reply(last(nan, '/api/settings'), 200, SETTINGS());
+  await settle(nan);
+  assert.equal(nan.gen.video.captures, 0, 'NaN：還不擷取');
+  assert.equal(last(nan, START), undefined);
+  nan.gen.video.duration = 900;
+  nan.clock.runTimers(500);
+  await settle(nan);
+  assert.deepEqual(last(nan, START).body, { targetLang: 'zh-TW', mode: 'vod' }, '就緒後判斷為一般影片');
+});
+
+test('其他網站 挑影片：先挑正在播放的（較大的暫停、較小但合格的在播 → 選在播的）；都在播取看得到面積最大的；0×0 與小於門檻的不算；只有暫停的不註冊；shadow root 裡的不算', async () => {
+  // 較大的暫停、較小的在播
+  const a = genEnv({ build: (dom) => ({ big: genVideo(dom, { w: 1280, h: 720, paused: true }).video, small: genVideo(dom, { w: 320, h: 180, y: 720 }).video }) });
+  await settle(a);
+  assert.equal(genMenu(a).length, 1);
+  await genOn(a, { start: GEN_LIVE_START });
+  assert.deepEqual([a.gen.big.captures, a.gen.small.captures], [0, 1], '選在播的');
+  // 都在播：看得到的面積最大的（畫面外的大影片輸給畫面內的小影片）
+  const b = genEnv({ build: (dom) => ({ big: genVideo(dom, { w: 1280, h: 720 }).video, small: genVideo(dom, { w: 320, h: 180, y: 720 }).video }) });
+  await genOn(b, { start: GEN_LIVE_START });
+  assert.deepEqual([b.gen.big.captures, b.gen.small.captures], [1, 0]);
+  const c = genEnv({ build: (dom) => ({ off: genVideo(dom, { w: 1280, h: 720, y: 3000 }).video, on: genVideo(dom, { w: 320, h: 180 }).video }) });
+  await genOn(c, { start: GEN_LIVE_START });
+  assert.deepEqual([c.gen.off.captures, c.gen.on.captures], [0, 1], '捲出畫面的大影片看得到的面積是 0');
+  // 0×0（Kick 的跨來源小影片）與小於 160×90 的：不算
+  const d = genEnv();
+  await settle(d);
+  for (const [w, h] of [[0, 0], [150, 90], [160, 80]]) startPlaying(d, genVideo(d.dom, { w, h }).video);
+  await settle(d);
+  assert.equal(genMenu(d).length, 0, '太小的影片播放不註冊');
+  assert.equal(docPlaying(d).length, 1, '繼續等');
+  startPlaying(d, genVideo(d.dom, { w: 160, h: 90 }).video);
+  await settle(d);
+  assert.equal(genMenu(d).length, 1, '剛好 160×90 算');
+  // 只有暫停的影片：不註冊（playing 事件來了、但影片已經又暫停）
+  const e = genEnv({ build: (dom) => genVideo(dom, { paused: true }) });
+  await settle(e);
+  assert.equal(genMenu(e).length, 0);
+  play(e, e.gen.video);
+  await settle(e);
+  assert.equal(genMenu(e).length, 0, '只有暫停的影片不註冊');
+  // shadow root 裡的影片：不算
+  const f = genEnv();
+  await settle(f);
+  const hostDiv = f.dom.document.createElement('div');
+  f.dom.body.appendChild(hostDiv);
+  const sv = genVideo(f.dom, { parent: hostDiv.attachShadow({ mode: 'open' }) }).video;
+  startPlaying(f, sv);
+  await settle(f);
+  assert.equal(genMenu(f).length, 0, 'shadow root 裡的影片不算');
+});
+
+test('其他網站 影片晚出現、頁面載入時已經在播：兩種都註冊選單', async () => {
+  const late = genEnv();
+  await settle(late);
+  const v = genVideo(late.dom).video;
+  startPlaying(late, v);
+  await settle(late);
+  assert.equal(genMenu(late).length, 1, '晚出現的影片開始播放');
+  const early = genEnv({ build: (dom) => genVideo(dom) });
+  await settle(early);
+  assert.equal(genMenu(early).length, 1, '載入時已經在播');
+  assert.equal(docPlaying(early).length, 0, '不用再等 playing');
+});
+
+test('其他網站 抓不到聲音的原因：有 mediaKeys 或 NotSupportedError → 版權保護；SecurityError → 影片來自別的網域（不走下載成 blob 的路）；AudioContext 一直是 suspended → 請先點一下網頁（關掉這次、送 /stop）', async () => {
+  // 版權保護：mediaKeys 不是 null → 不擷取
+  const drm = genEnv({ build: (dom) => genVideo(dom) });
+  drm.gen.video.mediaKeys = {};
+  await genOn(drm);
+  assert.equal(drm.gen.video.captures, 0);
+  assert.equal(last(drm, START), undefined);
+  assert.equal(toastText(drm), us.MESSAGES.en.liveDrm);
+  // captureStream 丟 NotSupportedError
+  const ns = genEnv({ build: (dom) => genVideo(dom) });
+  ns.gen.video.captureStream = () => { const e = new Error('not supported'); e.name = 'NotSupportedError'; throw e; };
+  await genOn(ns);
+  assert.equal(toastText(ns), us.MESSAGES.en.liveDrm);
+  // 跨網域：SecurityError，https 來源、一般影片也不下載
+  const xo = genEnv({ build: (dom) => genVideo(dom, { duration: 300, src: 'https://cdn.example.net/v.mp4?sig=zz' }) });
+  const fetches = [];
+  xo.ctx.fetch = (u) => { fetches.push(u); return new Promise(() => {}); };
+  xo.gen.video.captureStream = () => { const e = new Error('cross-origin'); e.name = 'SecurityError'; throw e; };
+  await genOn(xo);
+  assert.equal(toastText(xo), us.MESSAGES.en.liveCrossOrigin);
+  assert.deepEqual(fetches, [], '不下載');
+  assert.deepEqual(xo.by('live-cors'), []);
+  // 其他錯：照舊「抓不到播放器的聲音」
+  const other = genEnv({ build: (dom) => genVideo(dom) });
+  other.gen.video.captureStream = () => { throw new TypeError('x'); };
+  await genOn(other);
+  assert.equal(toastText(other), us.MESSAGES.en.liveNoAudio);
+  // AudioContext 一直是 suspended（resume() 不回）
+  const sus = genEnv({ build: (dom) => genVideo(dom) });
+  const resumes = [];
+  sus.win.AudioContext = class extends sus.audio.AC {
+    constructor() { super(); this.state = 'suspended'; }
+    resume() { resumes.push(1); return new Promise(() => {}); }
+  };
+  await genOn(sus, { start: GEN_LIVE_START });
+  assert.equal(resumes.length, 1);
+  assert.ok(sus.requests.some((r) => r.path === START), '先照常開始');
+  assert.deepEqual(sus.by('live-stop'), []);
+  sus.clock.runTimers(us.LIVE_WAKE_MS);
+  await settle(sus);
+  assert.equal(toastText(sus), us.MESSAGES.en.liveNeedClick);
+  assert.deepEqual(sus.by('live-stop').map((d) => d.reason), ['no-audio']);
+  assert.deepEqual(last(sus, STOP).body, { sessionId: SID });
+  assert.equal(sus.audio.contexts[0].closed, 1);
+  // resume() 之後變成 running：不提示
+  const ok = genEnv({ build: (dom) => genVideo(dom) });
+  ok.win.AudioContext = class extends ok.audio.AC {
+    constructor() { super(); this.state = 'suspended'; }
+  };
+  await genOn(ok, { start: GEN_LIVE_START });
+  ok.clock.runTimers(us.LIVE_WAKE_MS);
+  await settle(ok);
+  assert.deepEqual(ok.by('live-stop'), []);
+  // 只有 iframe 播放器的頁面：沒有選單、沒有提示
+  const fr = genEnv({ build: (dom) => { const f = dom.document.createElement('iframe'); f.rect = RECT(0, 0, 1280, 720); dom.body.appendChild(f); return f; } });
+  await settle(fr);
+  play(fr, fr.gen);
+  await settle(fr);
+  assert.equal(genMenu(fr).length, 0);
+  assert.equal(key(fr).defaultPrevented, false);
+  assert.equal(hostEl(fr), null, '沒有提示');
+  assert.equal(fr.requests.length, 0);
+});
+
+test('Twitch 與 YouTube 也適用：AudioContext 一直是 suspended → 提示先點一下網頁並關掉這次（以前沒有任何反應）', async () => {
+  for (const env of [makeEnv({ gmStore: paired() }), ytEnv()]) {
+    env.win.AudioContext = class extends env.audio.AC {
+      constructor() { super(); this.state = 'suspended'; }
+      resume() { return Promise.reject(new Error('not allowed')); }
+    };
+    await turnOn(env);
+    env.clock.runTimers(us.LIVE_WAKE_MS);
+    await settle(env);
+    assert.equal(toastText(env), us.MESSAGES.en.liveNeedClick);
+    assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['no-audio']);
+  }
+});
+
+test('其他網站 影片身分：路徑、只有查詢字串、只有 # 後面變了 → 會話停止（nav）、再開是新會話；同一個網址原地換來源（loadedmetadata）→ 停止、一般影片不沿用上一支的字幕庫（同樣的時間範圍重新送音）；診斷沒有網址與來源', async () => {
+  for (const to of ['https://example.com/watch/13?ep=3#t=5', 'https://example.com/watch/12?ep=4#t=5', 'https://example.com/watch/12?ep=3#t=9']) {
+    const env = genEnv({ build: (dom) => genVideo(dom, { duration: 1500 }) });
+    const { video } = env.gen;
+    await vodOn(env);
+    await genChunk(env, video);
+    env.loc.href = to;
+    gfeed(env, video, 1);
+    assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['nav'], to);
+    assert.equal(hostEl(env), null, to);
+    await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
+    assert.equal(env.requests.filter((r) => r.path === START).length, 2, `${to} 再開是新會話`);
+  }
+  // 直播也一樣（取件回來時比對）
+  const live = genEnv({ build: (dom) => genVideo(dom) });
+  await genOn(live, { start: GEN_LIVE_START });
+  live.loc.href = 'https://example.com/watch/99';
+  reply(last(live, POLL), 200, pollReply('ready', 0));
+  await settle(live);
+  assert.deepEqual(live.by('live-stop').map((d) => d.reason), ['nav']);
+  // 對照：同一支關掉再開 → 沿用字幕庫，聽過的範圍不重新送
+  const same = genEnv({ build: (dom) => genVideo(dom, { duration: 1500 }) });
+  await vodOn(same);
+  await genHeard(same, same.gen.video);
+  key(same);
+  same.gen.video.currentTime = 30.2;
+  await vodOn(same, { start: VOD_START({ sessionId: SID2 }) });
+  gfeed(same, same.gen.video, 6);
+  assert.equal(pending(same, CHUNK).length, 0, '同一支：不重新送');
+  // 原地換來源：loadedmetadata → 停止；再開後同樣的時間範圍重新送
+  const env = genEnv({ build: (dom) => genVideo(dom, { duration: 1500 }) });
+  const { video } = env.gen;
+  await vodOn(env);
+  await genHeard(env, video);
+  video.currentSrc = 'blob:https://example.com/77aa01';
+  video.duration = 1400;
+  video.fire('loadedmetadata');
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['nav'], '換來源就停');
+  video.currentTime = 30.2;
+  await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
+  gfeed(env, video, 6);
+  assert.ok(last(env, CHUNK), '換了來源：字幕庫不沿用，同樣的時間範圍重新送');
+  assert.deepEqual(cues(env), []);
+  // emptied 時來源已經換了也停
+  const em = genEnv({ build: (dom) => genVideo(dom, { duration: 1500 }) });
+  await vodOn(em);
+  em.gen.video.currentSrc = 'blob:https://example.com/88bb02';
+  em.gen.video.fire('emptied');
+  assert.deepEqual(em.by('live-stop').map((d) => d.reason), ['nav']);
+  // 診斷：沒有查詢字串、#、路徑、來源
+  for (const e of [env, same, live]) {
+    for (const d of e.diags()) for (const bad of ['ep=', 'example.com', '/watch', '#t', '6b1d2f', '77aa01', 'blob:']) assert.ok(!d.raw.includes(bad), `${d.event} ${d.raw}`);
+  }
+  const probe = env.by('live-probe')[0];
+  assert.match(probe.idh, /^[0-9a-f]{8}$/, '身分只記短雜湊');
+  assert.equal(probe.proto, 'blob');
+});
+
+test('其他網站 字幕層掛點：全螢幕元素包著影片 → 掛進全螢幕元素；全螢幕的是影片本身 → 照 page 掛（已知限制）；離開全螢幕回到頁面最外層', async () => {
+  const env = genEnv({ build: (dom) => genVideo(dom) });
+  await genOn(env, { start: GEN_LIVE_START });
+  const { box, video } = env.gen;
+  assert.equal(hostEl(env).parentNode, env.dom.html);
+  env.dom.document.fullscreenElement = box;
+  env.dom.document.fire('fullscreenchange');
+  assert.equal(hostEl(env).parentNode, box, '全螢幕元素包著影片：掛進去');
+  env.dom.document.fullscreenElement = video;
+  env.dom.document.fire('fullscreenchange');
+  assert.equal(hostEl(env).parentNode, env.dom.html, '全螢幕的是影片本身：照 page 掛');
+  const outside = env.dom.document.createElement('div');
+  env.dom.body.appendChild(outside);
+  env.dom.document.fullscreenElement = outside;
+  env.dom.document.fire('fullscreenchange');
+  assert.equal(hostEl(env).parentNode, env.dom.html, '全螢幕元素不包影片：照 page 掛');
+  env.dom.document.fullscreenElement = null;
+  env.dom.document.fire('fullscreenchange');
+  assert.equal(hostEl(env).parentNode, env.dom.html);
+});
+
+test('其他網站 不啟動：Prime Video、設定頁、框架裡——沒有 live-init、連 playing 監聽也沒有', async () => {
+  const cases = [
+    genEnv({ href: 'https://www.primevideo.com/detail/0ABC', build: (dom) => genVideo(dom) }),
+    genEnv({ href: `${ORIGIN}/settings`, build: (dom) => genVideo(dom) }),
+    genEnv({ frame: true, build: (dom) => genVideo(dom) }),
+  ];
+  for (const env of cases) {
+    await settle(env);
+    startPlaying(env, env.gen.video);
+    await settle(env);
+    assert.equal(env.by('live-init').length, 0, env.loc.href);
+    assert.equal(genMenu(env).length, 0, env.loc.href);
+    assert.equal(env.dom.document.ls.filter((l) => l.type === 'playing' && l.capture).length, 0, env.loc.href);
+  }
+});
+
+test('其他網站 提示文字：新鍵三語都有（liveDrm、liveCrossOrigin、liveNeedClick）', () => {
+  for (const lang of LANGS) for (const k of ['liveDrm', 'liveCrossOrigin', 'liveNeedClick']) {
+    assert.ok(typeof us.MESSAGES[lang][k] === 'string' && us.MESSAGES[lang][k].trim(), `${lang} ${k}`);
+  }
+  assert.equal(typeof us.LIVE_WAKE_MS, 'number');
+});
+
+// ---- Codex 整份審查（2 條 medium）----
+// 藏起來的影片：checkVisibility() 不帶選項時算看得到（和真的瀏覽器一樣），帶 checkVisibilityCSS／checkOpacity 才算看不到
+// 媒體事件不冒泡：document 的捕獲階段先收到、再到元素本身（和真的瀏覽器一樣）
+function mediaEv(env, v, type) {
+  for (const l of [...env.dom.document.ls]) if (l.type === type && l.capture) l.fn({ type, isTrusted: true, target: v });
+  v.fire(type);
+}
+function hideVideo(v) { v.checkVisibility = (o) => !(o && (o.checkVisibilityCSS || o.checkOpacity)); return v; }
+
+test('Codex 審查①：visibility:hidden／opacity:0 的影片不算——藏起來、在播、框比較大的輸給看得到、在播、比較小但合格的；只有藏起來的在播時不註冊選單', async () => {
+  const a = genEnv({ build: (dom) => ({ hid: hideVideo(genVideo(dom, { w: 1280, h: 720 }).video), seen: genVideo(dom, { w: 320, h: 180, y: 720 }).video }) });
+  await settle(a);
+  await genOn(a, { start: GEN_LIVE_START });
+  assert.deepEqual([a.gen.hid.captures, a.gen.seen.captures], [0, 1], '選看得到的那支');
+  const b = genEnv({ build: (dom) => hideVideo(genVideo(dom, { w: 1280, h: 720 }).video) });
+  await settle(b);
+  play(b, b.gen);
+  await settle(b);
+  assert.equal(genMenu(b).length, 0, '只有藏起來的影片在播：不註冊');
+});
+
+test('Codex 審查②（一般影片）：同一個網址、同一個來源，影片發 emptied → loadedmetadata（長度也變了）＝換了內容 → 會話停止；再開後同樣的時間範圍重新送音、不顯示上一支的譯文', async () => {
+  const env = genEnv({ build: (dom) => genVideo(dom, { duration: 1500 }) });
+  const { video } = env.gen;
+  await vodOn(env);
+  await genHeard(env, video);
+  video.readyState = 0;
+  mediaEv(env, video, 'emptied');
+  video.duration = 1320;
+  video.readyState = 4;
+  mediaEv(env, video, 'loadedmetadata');
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['nav'], '換了內容就停');
+  video.currentTime = 30.2;
+  await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
+  gfeed(env, video, 6);
+  assert.ok(last(env, CHUNK), '同樣的時間範圍重新送');
+  assert.deepEqual(cues(env), [], '不顯示上一支的譯文');
+});
+
+test('Codex 審查②（一般影片，延伸）：開著時影片元素被換成同來源的新元素 → 當成換片停止；關著時同一個元素載入了新內容（同來源）→ 再開不沿用字幕庫', async () => {
+  const env = genEnv({ build: (dom) => genVideo(dom, { duration: 1500 }) });
+  await vodOn(env);
+  await genHeard(env, env.gen.video);
+  env.gen.box.remove();
+  const nv = genVideo(env.dom, { duration: 1500 }).video;
+  if (!last(env, POLL)) { env.clock.runTimers(400); await settle(env); }
+  reply(last(env, POLL), 200, pollV(1));
+  await settle(env);
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['nav'], '元素換掉：停（不沿用）');
+  nv.currentTime = 30.2;
+  await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
+  gfeed(env, nv, 6);
+  assert.ok(last(env, CHUNK), '新元素：同樣的時間範圍重新送');
+  const off = genEnv({ build: (dom) => genVideo(dom, { duration: 1500 }) });
+  const v = off.gen.video;
+  await vodOn(off);
+  await genHeard(off, v);
+  key(off);   // 關
+  mediaEv(off, v, 'emptied');
+  mediaEv(off, v, 'loadedmetadata');
+  v.currentTime = 30.2;
+  await vodOn(off, { start: VOD_START({ sessionId: SID2 }) });
+  gfeed(off, v, 6);
+  assert.ok(last(off, CHUNK), '關著時換了內容：再開重新送');
+  assert.deepEqual(cues(off), []);
+});
+
+test('Codex 審查②（直播）：來源換成另一個 blob 並發 emptied → loadedmetadata → playing（播放器重新接上媒體源）→ 不以 nav 結束，重綁後繼續送音；網址變了照舊停止', async () => {
+  const env = genEnv({ build: (dom) => genVideo(dom) });
+  const { video } = env.gen;
+  await genOn(env, { start: GEN_LIVE_START });
+  reply(last(env, POLL), 200, pollReply('ready', 0));
+  await settle(env);
+  video.currentSrc = 'blob:https://example.com/9c9c9c';
+  video.readyState = 0;
+  mediaEv(env, video, 'emptied');
+  video.readyState = 4;
+  mediaEv(env, video, 'loadedmetadata');
+  startPlaying(env, video);
+  await settle(env);
+  const s = last(env, '/api/settings');
+  assert.ok(s, '重綁：讀設定開新會話');
+  reply(s, 200, SETTINGS());
+  await settle(env);
+  reply(last(env, START), 200, { ...GEN_LIVE_START, sessionId: SID2 });
+  await settle(env);
+  assert.ok(!env.by('live-stop').some((d) => d.reason === 'nav'), '不是換台');
+  assert.equal(video.captures, 2, '重新擷取');
+  reply(last(env, POLL), 200, pollReply('ready', 0));
+  await settle(env);
+  feed(env);
+  assert.equal(last(env, CHUNK).body.sessionId, SID2, '繼續送音');
+  env.loc.href = 'https://example.com/live/other';
+  reply(last(env, CHUNK), 202, OK202);
+  await settle(env);
+  assert.equal(env.by('live-stop').pop().reason, 'nav', '網址變了照舊停止');
+});
+
+// ---- Codex 驗收：同一個 MediaSource 裡換內容（不發 emptied／loadedmetadata），只看得到影片長度改變 ----
+test('Codex 驗收（一般影片）：同網址、同元素、同來源、不發 emptied／loadedmetadata，只有長度 600 → 1500（durationchange）→ 會話停止；再開後同樣的時間範圍重新送、不顯示上一支的譯文', async () => {
+  const env = genEnv({ build: (dom) => genVideo(dom, { duration: 600 }) });
+  const { video } = env.gen;
+  await vodOn(env);
+  await genHeard(env, video);
+  video.duration = 1500;
+  mediaEv(env, video, 'durationchange');
+  assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['nav'], '長度變了一塊以上：換片');
+  video.currentTime = 30.2;
+  await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
+  gfeed(env, video, 6);
+  assert.ok(last(env, CHUNK), '同樣的時間範圍重新送');
+  assert.deepEqual(cues(env), [], '不顯示上一支的譯文');
+});
+
+test('Codex 驗收（一般影片）：長度只差 0.02 秒 → 不停、字幕庫照用；長度變成無限大或 NaN → 換片；關著時長度變了 → 再開不沿用', async () => {
+  const env = genEnv({ build: (dom) => genVideo(dom, { duration: 600 }) });
+  const { video } = env.gen;
+  await vodOn(env);
+  await genHeard(env, video);
+  video.duration = 600.02;
+  mediaEv(env, video, 'durationchange');
+  assert.deepEqual(env.by('live-stop'), [], '差不到一塊：不理');
+  key(env);   // 關
+  video.currentTime = 30.2;
+  await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
+  gfeed(env, video, 6);
+  assert.equal(pending(env, CHUNK).length, 0, '小修正不算換內容：再開照用字幕庫');
+  for (const d of [Infinity, NaN]) {
+    const e = genEnv({ build: (dom) => genVideo(dom, { duration: 600 }) });
+    await vodOn(e);
+    e.gen.video.duration = d;
+    mediaEv(e, e.gen.video, 'durationchange');
+    assert.deepEqual(e.by('live-stop').map((x) => x.reason), ['nav'], String(d));
+  }
+  const off = genEnv({ build: (dom) => genVideo(dom, { duration: 600 }) });
+  const v = off.gen.video;
+  await vodOn(off);
+  await genHeard(off, v);
+  key(off);   // 關
+  v.duration = 1500;
+  mediaEv(off, v, 'durationchange');
+  v.currentTime = 30.2;
+  await vodOn(off, { start: VOD_START({ sessionId: SID2 }) });
+  gfeed(off, v, 6);
+  assert.ok(last(off, CHUNK), '關著時長度變了：再開重新送');
+  assert.deepEqual(cues(off), []);
 });

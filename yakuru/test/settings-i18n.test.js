@@ -3620,11 +3620,12 @@ test('直播字幕：字典三語都有新鍵；設定頁看得到的 live.* 每
   assert.equal(formatDetail({ path: 'live.displayLines', message: 'x' }), `${I18N['zh-TW']['field.live.displayLines']}：必須是 1 到 4 之間的整數`);
 });
 
-test('直播字幕：分頁開頭寫明隱私（語音只在本機轉文字、不錄音不存檔、文字交給 Claude、只支援 Twitch 與 YouTube（直播與一般影片）、要手動開啟）；快捷鍵與用法說明也寫兩個網站；Python 路徑只能手動改 config.json；模型說明不再寫即時語音還沒上線', () => {
+test('直播字幕：分頁開頭寫明隱私（語音只在本機轉文字、不錄音不存檔、文字交給 Claude、支援 Twitch 與 YouTube（直播與一般影片）與其他網站的影片、要手動開啟）；快捷鍵與用法說明也寫兩個網站；Python 路徑只能手動改 config.json；模型說明不再寫即時語音還沒上線', () => {
+  // plans/yakuru-asr-any-site.md：「只支援 Twitch 與 YouTube」改成也支援其他網站上瀏覽器讀得到聲音的影片（另一則測試驗那一句）
   const want = {
-    'zh-TW': [/只在這台電腦/, /不錄音、不存檔/, /Claude/, /只支援 Twitch 與 YouTube（直播、Twitch 的錄影與精華片段、YouTube 一般影片）/, /手動開啟/],
-    en: [/only on this computer/, /not recorded or saved/, /Claude/, /Only Twitch and YouTube \(live streams, Twitch past broadcasts and clips, and regular YouTube videos\)/, /turn it on yourself/],
-    ja: [/このパソコンの中だけ/, /録音も保存もしません/, /Claude/, /Twitch と YouTube（配信、Twitch のアーカイブとクリップ、YouTube の通常の動画）だけ/, /手動でオン/],
+    'zh-TW': [/只在這台電腦/, /不錄音、不存檔/, /Claude/, /支援 Twitch、YouTube（直播、Twitch 的錄影與精華片段、YouTube 一般影片）/, /手動開啟/],
+    en: [/only on this computer/, /not recorded or saved/, /Claude/, /Twitch and YouTube \(live streams, Twitch past broadcasts and clips, and regular YouTube videos\)/, /turn it on yourself/],
+    ja: [/このパソコンの中だけ/, /録音も保存もしません/, /Claude/, /Twitch と YouTube（配信、Twitch のアーカイブとクリップ、YouTube の通常の動画）/, /手動でオン/],
   };
   for (const lang of LANGS) {
     const d = I18N[lang];
@@ -7175,5 +7176,26 @@ test('A128／A130／A131 字典：變灰提示、顯示卡記憶體、PLaMo 31B�
       assert.deepEqual(placeholders(d[k]), ph[k] || [], `${lang} ${k}`);
       if (!/^comp\.manual/.test(k)) assert.doesNotMatch(d[k], /VRAM|nvidia-smi|python-env|image-render|llama-server|haas-ja|plamo-31b/, `${lang} ${k} 白話`);
     }
+  }
+});
+
+test('語音字幕擴大到其他網站（plans/yakuru-asr-any-site.md）：分頁開頭三語不再寫「只支援 Twitch 與 YouTube」，改寫其他網站上瀏覽器讀得到聲音的影片也行、有版權保護的網站（Netflix、Prime Video）與框架裡的影片不行；快捷鍵說明寫到其他網站；用法說明寫明影片開始播放後才出現、抓不到聲音會說原因', () => {
+  const want = {
+    'zh-TW': { other: /其他網站上瀏覽器讀得到聲音的影片/, no: /有版權保護的網站（Netflix、Prime Video 等）和內嵌在框架裡的影片不行/, key: /其他網站正在播放的影片/,
+      how: [/其他網站：影片開始播放後，小面板與 Tampermonkey 選單才會出現這一項/, /版權保護、影片來自別的網域、要先在網頁上點一下/] },
+    en: { other: /videos on other sites whose sound the browser can read/, no: /copy-protected sites \(Netflix, Prime Video, etc\.\) and videos embedded in a frame don't work/, key: /a video playing on another site/,
+      how: [/On other sites, the item appears in the panel and the Tampermonkey menu once a video starts playing/, /copy protection, a video from another domain, or you need to click the page first/] },
+    ja: { other: /ほかのサイトでブラウザが音声を読み取れる動画/, no: /著作権保護のあるサイト（Netflix、Prime Video など）や、フレームに埋め込まれた動画では使えません/, key: /ほかのサイトで再生中の動画/,
+      how: [/ほかのサイトでは、動画の再生が始まるとパネルと Tampermonkey のメニューにこの項目が出ます/, /著作権保護、別のドメインの動画、先にページをクリックする/] },
+  };
+  const stale = { 'zh-TW': /只支援 Twitch 與 YouTube/, en: /Only Twitch and YouTube/, ja: /Twitch と YouTube（[^）]*）だけ/ };
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    const w = want[lang];
+    assert.match(d['live.desc'], w.other, `${lang} live.desc 其他網站`);
+    assert.match(d['live.desc'], w.no, `${lang} live.desc 不行的情況`);
+    assert.doesNotMatch(d['live.desc'], stale[lang], `${lang} 不再寫只支援兩個網站`);
+    assert.match(d['live.shortcutDesc'], w.key, `${lang} live.shortcutDesc`);
+    for (const re of w.how) assert.match(d['live.howDesc'], re, `${lang} live.howDesc ${re}`);
   }
 });
