@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.69
+// @version      0.15.70
 // @name:zh-TW   Yakuru - 網頁、字幕、圖片翻譯
 // @name:zh-CN   Yakuru - 网页、字幕、图片翻译
 // @name:ja      Yakuru - ウェブ・字幕・画像翻訳
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.69';
+const VERSION = '0.15.70';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -2290,6 +2290,10 @@ const MESSAGES = Object.freeze({
     imgBlocked: '這個網站不允許顯示譯圖',
     imgRenderOff: '無法產生譯圖：伺服器那台電腦需要 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow）',
     imgRenderFail: '產生譯圖失敗',
+    // 翻譯畫面這一頁（Alt+P、選單、懸浮球面板）
+    imgPageUnreadable: '這個網站把畫面保護起來，讀不到內容',
+    imgPageNone: '畫面上沒有找到可以翻的圖',
+    menuTranslatePageImage: '翻譯畫面上的圖',
     liveTitle: '直播字幕',
     liveLoading: '正在載入語音模型…',
     livePython: '找不到語音辨識環境或模型，請看設定頁',
@@ -2479,6 +2483,9 @@ const MESSAGES = Object.freeze({
     imgBlocked: "This site doesn't allow showing the translated image",
     imgRenderOff: "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\Yakuru\\whisper-venv, with opencv and pillow)",
     imgRenderFail: "Couldn't make the translated image",
+    imgPageUnreadable: "This site protects what's on screen, so it can't be read",
+    imgPageNone: 'No images to translate on screen',
+    menuTranslatePageImage: 'Translate images on screen',
     liveTitle: 'Live captions',
     liveLoading: 'Loading the speech model…',
     livePython: 'Speech recognition setup or model not found. See settings.',
@@ -2668,6 +2675,9 @@ const MESSAGES = Object.freeze({
     imgBlocked: 'このサイトでは翻訳した画像を表示できません',
     imgRenderOff: '翻訳画像を作れません：サーバーのパソコンに Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv、opencv と pillow 入り）が必要です',
     imgRenderFail: '翻訳画像を作れませんでした',
+    imgPageUnreadable: 'このサイトは画面を保護しているため、内容を読み取れません',
+    imgPageNone: '画面に翻訳できる画像が見つかりません',
+    menuTranslatePageImage: '画面の画像を翻訳',
     liveTitle: 'ライブ字幕',
     liveLoading: '音声モデルを読み込み中…',
     livePython: '音声認識の環境かモデルがありません。設定ページを確認してください',
@@ -5354,14 +5364,18 @@ function objectPosAxis(tok) {
 
 // object-position → [x 軸, y 軸]（各是 { pct, px }）；一個值時另一軸置中；寫反了（top left）照關鍵字對調；認不得整個退回置中
 function parseObjectPos(pos) {
-  const mid = [{ pct: 50, px: 0 }, { pct: 50, px: 0 }];
+  return objectPosAxes(pos) || [{ pct: 50, px: 0 }, { pct: 50, px: 0 }];
+}
+
+// parseObjectPos 的解析本體：認不得（三、四個值、不認得的單位）回 null。背景圖候選用它判斷「位置算得出來」（不猜位置）
+function objectPosAxes(pos) {
   const toks = String(pos || '').trim().match(/calc\([^)]*\)|[^\s]+/g) || [];
-  if (!toks.length || toks.length > 2) return mid;
+  if (!toks.length || toks.length > 2) return null;
   let [a, b] = toks.length === 1 ? (/^(top|bottom)$/.test(toks[0]) ? ['center', toks[0]] : [toks[0], 'center']) : toks;
   if (/^(top|bottom)$/.test(a) || /^(left|right)$/.test(b)) [a, b] = [b, a];
   const x = /^(top|bottom)$/.test(a) ? null : objectPosAxis(a);
   const y = /^(left|right)$/.test(b) ? null : objectPosAxis(b);
-  return x && y ? [x, y] : mid;
+  return x && y ? [x, y] : null;
 }
 
 // 譯圖在 canvas 上怎麼畫：content 是圖的 content-box、clip 是裁切後的可見框（都是 { left, top, right, bottom }）、natW／natH 是圖的
@@ -5411,6 +5425,149 @@ function imageOutcome(err) {
   if (hasOwnKey(IMAGE_ERROR_KEYS, e.code)) return IMAGE_ERROR_KEYS[e.code];
   if (e.status === 401 || e.status === 403) return 'badToken';
   return e.status === 504 ? 'selTimeout' : 'selFailed';
+}
+
+// ---- 翻譯畫面這一頁（純邏輯；plans/yakuru-page-capture.md）：漫畫閱讀器的 canvas、blob: 圖、blob: 背景圖由瀏覽器讀像素，
+// 重新編碼後直接交給伺服器（伺服器 meta.imageContent）----
+
+const IMAGE_CONTENT_KEY = 'imageContent';   // GM 儲存：伺服器收不收圖片內容（'1'／'0'；沒有＝還沒讀過設定，先當收）
+const PAGE_GRID = 5;                 // 挑元素的格點：視窗切 5×5、取每格中心（兩頁並排、上下兩張都至少中好幾點）
+const PAGE_MIN_VIEW = 0.1;           // 候選在視窗裡看得到的面積至少要視窗的 10%（排除角落的小圖、廣告、縮圖列）
+const PAGE_MAX_ITEMS = 4;            // 一次最多翻 4 張（並排兩頁＋上下各露一部分；伺服器同時最多 8 筆圖片工作）
+const PAGE_SIG_MS = 500;             // canvas 有疊層或請求進行中時多久取樣一次（翻頁後半秒內拿掉譯圖；32×32 一秒兩次的成本可以忽略）
+const PAGE_SIG_SIDE = 32;            // 來源簽章：整張縮成 32×32 的灰階
+// 兩份簽章的平均灰階差（0–255）超過這個值才算換頁。同一張重畫只差縮放取樣與 GPU 的誤差（個位數以下）；
+// 換成另一頁的漫畫整體的黑白分布不同、差得遠多於此（估計值，Edge 驗收時看實際翻頁的反應）
+const PAGE_SIG_TOL = 8;
+// 平均差看不出局部大改（一個對話框、一格分鏡換了：30 格由白變黑平均只差 7.5）：另外數「差很大的格子」。
+// 一格差超過 PAGE_SIG_CELL_TOL（灰階的四分之一）才算差很大——同一張重畫的誤差是個位數，碰不到；
+// 這種格子達到 PAGE_SIG_CELLS 個（1024 格的約 1.5%，約一個 4×4 格的方塊＝畫面寬高各八分之一）就算換頁——
+// 頁碼、載入圈這類小元件在 32×32 裡只佔一兩格，不會誤判
+const PAGE_SIG_CELL_TOL = 64;
+const PAGE_SIG_CELLS = 16;
+const PAGE_FLAT_TOL = 4;             // 32×32 灰階的最大減最小不超過這個值＝一片同色（還沒畫、畫完即清的 WebGL、空白頁）
+const PAGE_MAX_SIDE = 4096;          // 送出前縮到伺服器 render 收得下的範圍：同 image-render.js 的 MAX_RENDER_SIDE
+const PAGE_MAX_PIXELS = 12000000;    // 同 image-render.js 的 MAX_RENDER_PIXELS
+const PAGE_MAX_BYTES = 3.5 * 1024 * 1024;   // 編碼後的上限：同伺服器圖片的下載上限（DEFAULT_MAX_BYTES，3.5 MB）
+const PAGE_JPEG_QUALITY = Object.freeze([0.92, 0.8]);   // 先 0.92；超過上限降到 0.8 再試一次；仍超過＝圖片太大
+
+function isBlobImageUrl(url) {
+  return typeof url === 'string' && url.length <= 4096 && /^blob:https?:\/\/[^/?#]/i.test(url);
+}
+
+// 元素的背景圖能不能當成一張頁面：只有一層 blob: 圖、no-repeat、scroll、大小是 contain／cover／100% 100%、四邊 padding 與
+// border 都是 0（背景的定位區、繪製區、內容區是同一個方框，background-origin／clip 取哪個值都一樣）、
+// background-position 是 object-position 解得出來的寫法（譯圖疊層用同一個解析擺位置；三、四個值的寫法不收）。
+// 回 { url, fit（對應成 object-fit）, pos（background-position，當 object-position 用）}；任何一條不符回 null（不猜位置）
+function pageBgSource(cs) {
+  const s = isObj(cs) ? cs : {};
+  const m = /^url\((?:"([^"\\]*)"|'([^'\\]*)'|([^"'()\s]*))\)$/.exec(String(s.backgroundImage || '').trim());
+  const url = m ? (m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : m[3])) : '';
+  if (!isBlobImageUrl(url)) return null;
+  if (!/^no-repeat(?: no-repeat)?$/.test(String(s.backgroundRepeat || '').trim())) return null;
+  if (String(s.backgroundAttachment || '').trim() !== 'scroll') return null;
+  const size = String(s.backgroundSize || '').trim();
+  const fit = size === 'contain' || size === 'cover' ? size : (size === '100% 100%' ? 'fill' : null);
+  const pos = String(s.backgroundPosition || '').trim();
+  if (!fit || !pos || pos.indexOf(',') !== -1 || !objectPosAxes(pos)) return null;
+  for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+    if (finiteOr(parseFloat(s[`padding${side}`]), 0) !== 0 || finiteOr(parseFloat(s[`border${side}Width`]), 0) !== 0) return null;
+  }
+  return { url, fit, pos };
+}
+
+// getImageData 的 RGBA → 灰階（疊在白底上：全透明＝白）
+function pageSigOf(rgba) {
+  const n = Math.floor((rgba ? rgba.length : 0) / 4);
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = rgba[i * 4 + 3] / 255;
+    const g = (rgba[i * 4] * 299 + rgba[i * 4 + 1] * 587 + rgba[i * 4 + 2] * 114) / 1000;
+    out[i] = Math.round(g * a + 255 * (1 - a));
+  }
+  return out;
+}
+
+// 兩份簽章的平均灰階差；長度不同或缺一份＝Infinity（當成不同）
+function pageSigDiff(a, b) {
+  if (!a || !b || a.length !== b.length || !a.length) return Infinity;
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i]);
+  return sum / a.length;
+}
+
+// 換頁了沒：平均差超過 PAGE_SIG_TOL，或差很大的格子達到 PAGE_SIG_CELLS 個；長度不同或缺一份＝換了
+function pageSigChanged(a, b) {
+  const d = pageSigDiff(a, b);
+  if (d > PAGE_SIG_TOL) return true;
+  let big = 0;
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > PAGE_SIG_CELL_TOL && ++big >= PAGE_SIG_CELLS) return true;
+  return false;
+}
+
+function pageSigFlat(sig) {
+  let lo = 255;
+  let hi = 0;
+  for (let i = 0; i < sig.length; i++) { if (sig[i] < lo) lo = sig[i]; if (sig[i] > hi) hi = sig[i]; }
+  return !sig.length || hi - lo <= PAGE_FLAT_TOL;
+}
+
+// 送出前的尺寸：單邊 ≤ PAGE_MAX_SIDE、總像素 ≤ PAGE_MAX_PIXELS，等比例縮、不放大；尺寸不明回 null
+function pageScaleDims(w, h) {
+  const W = finiteOr(w, 0);
+  const H = finiteOr(h, 0);
+  if (!(W > 0 && H > 0)) return null;
+  const k = Math.min(1, PAGE_MAX_SIDE / W, PAGE_MAX_SIDE / H, Math.sqrt(PAGE_MAX_PIXELS / (W * H)));
+  return { w: Math.max(1, Math.floor(W * k)), h: Math.max(1, Math.floor(H * k)) };
+}
+
+// 方框在視窗裡看得到的面積
+// 計算樣式（定位以外）讓元素成為 absolute／fixed 後代的包含塊：transform、filter、contain 含 paint／layout／strict／content（以上原有），
+// 以及 perspective、backdrop-filter、translate／rotate／scale 不是 none、
+// will-change 含 transform／perspective／filter／backdrop-filter／translate／rotate／scale（CSS 規格；沒給的屬性當成預設值）。
+// container-type 不建立 absolute／fixed 的包含塊（Edge 實測：inline-size、size 都不裁 absolute 的子元素）
+function pageContainingBlock(s) {
+  if (!isObj(s)) return false;
+  const set = (k) => !!s[k] && s[k] !== 'none';
+  if (set('transform') || set('filter') || /paint|layout|strict|content/.test(s.contain)) return true;
+  if (set('perspective') || set('backdropFilter') || set('translate') || set('rotate') || set('scale')) return true;
+  return /(?:^|[\s,])(?:transform|perspective|filter|backdrop-filter|translate|rotate|scale)(?:$|[\s,])/.test(String(s.willChange || ''));
+}
+
+function pageVisibleArea(r, vw, vh) {
+  const w = Math.min(r.right, vw) - Math.max(r.left, 0);
+  const h = Math.min(r.bottom, vh) - Math.max(r.top, 0);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+// 視窗切 PAGE_GRID×PAGE_GRID，回每格中心（由左上往右下）
+function pageGridPoints(vw, vh) {
+  const out = [];
+  for (let j = 0; j < PAGE_GRID; j++) for (let i = 0; i < PAGE_GRID; i++) out.push({ x: (vw * (i + 0.5)) / PAGE_GRID, y: (vh * (j + 0.5)) / PAGE_GRID });
+  return out;
+}
+
+// 候選（{ rect, view?, … }）→ 寬高（rect）都到最小尺寸、看得到的面積至少視窗的 PAGE_MIN_VIEW；照看得到的面積由大到小取前 limit 個（各帶 area）。
+// 看得到的面積：有 view（祖先 overflow 裁切後的可見框）就用它，沒有用 rect；都再和視窗相交
+function pagePick(cands, vw, vh, minSize, limit = PAGE_MAX_ITEMS) {
+  const min = PAGE_MIN_VIEW * vw * vh;
+  return cands.map((c) => Object.assign({}, c, { area: pageVisibleArea(c.view || c.rect, vw, vh) }))
+    .filter((c) => c.rect.width >= minSize && c.rect.height >= minSize && c.area > 0 && c.area >= min)
+    .sort((a, b) => b.area - a.area)
+    .slice(0, limit);
+}
+
+// 位元組 → base64（分段轉字串，避免一次展開太多參數）
+function bytesToBase64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+// 「翻譯畫面這一頁」的快速鍵：Alt+P（固定，不做成設定；Mac 的 Option+P 字元會變，看 code）
+function pageKeyMatch(e) {
+  return !!e && e.altKey === true && !e.ctrlKey && !e.metaKey && !e.shiftKey
+    && (e.code === 'KeyP' || String(e.key || '').toLowerCase() === 'p');
 }
 
 // ---- 直播字幕（純邏輯；plans/imt-lite-m8-twitch.md 第 4 批、修訂 10–14）：不切句，只降到 16 kHz、受限增益、每 0.5 秒一塊 ----
@@ -6523,6 +6680,34 @@ const pure = {
   imageContentBox,
   parseObjectPos,
   imageCanvasLayout,
+  // 翻譯畫面這一頁（純邏輯）
+  IMAGE_CONTENT_KEY,
+  PAGE_GRID,
+  PAGE_MIN_VIEW,
+  PAGE_MAX_ITEMS,
+  PAGE_SIG_MS,
+  PAGE_SIG_SIDE,
+  PAGE_SIG_TOL,
+  PAGE_SIG_CELL_TOL,
+  PAGE_SIG_CELLS,
+  PAGE_FLAT_TOL,
+  PAGE_MAX_SIDE,
+  PAGE_MAX_PIXELS,
+  PAGE_MAX_BYTES,
+  PAGE_JPEG_QUALITY,
+  isBlobImageUrl,
+  pageBgSource,
+  pageSigOf,
+  pageSigDiff,
+  pageSigChanged,
+  pageSigFlat,
+  pageScaleDims,
+  pageVisibleArea,
+  pageContainingBlock,
+  pageGridPoints,
+  pagePick,
+  bytesToBase64,
+  pageKeyMatch,
   // 第八階段：直播字幕（純邏輯）
   twitchChannelOf,
   twitchRouteOf,
@@ -7509,6 +7694,7 @@ function startBrowser(loaderHost) {
     try {
       web = startWebpage(diag, host, live);
       if (sitePlayerOpen) web.setSitePlayerOpen(true);
+      web.bindImage(() => img);   // 懸浮球面板的「翻譯畫面上的圖」：圖片模組在後面才啟動，面板打開時才來拿
     } catch (e) {
       web = null;
       diag('web-error', { where: 'start', message: errMsg(e) });
@@ -7546,7 +7732,7 @@ function startBrowser(loaderHost) {
   }
 
   try {
-    registerMenu(diag, pv, pv ? null : web, live);
+    registerMenu(diag, pv, pv ? null : web, live, img);
   } catch (e) {
     started = false;
     diag('startup-error', { where: 'menu', message: errMsg(e) });
@@ -7613,7 +7799,7 @@ function startFrameExtras(diag, host, web) {
 
 // ---- 選單（GM_registerMenuCommand）：web 只有一般網頁才傳。選單文字註冊後改不了，
 // 所以「翻譯這一頁／顯示原文」是同一項，照當下狀態切換 ----
-function registerMenu(diag, pv, web, live) {
+function registerMenu(diag, pv, web, live, img) {
   const lang = pickUiLang(safeGet('uiLang', ''), navigatorLang());
   GM_registerMenuCommand(t('menuOpenSettings', lang), () => {
     try {
@@ -7645,6 +7831,14 @@ function registerMenu(diag, pv, web, live) {
     // 語音字幕：YouTube、Twitch 馬上註冊（這個位置）；其他網站等有影片開始播放才註冊，排在選單最後
     if (typeof live.whenReady === 'function') live.whenReady(addLive);
     else addLive();
+  }
+  // 翻譯畫面上的圖：游標第一次經過漫畫頁這類新來源的候選（或 Alt+P 找到）才註冊，排在選單最後；沒有候選時用懸浮球的小提示說
+  if (img && typeof img.whenReady === 'function') {
+    img.whenReady(() => GM_registerMenuCommand(t('menuTranslatePageImage', lang), () => {
+      try {
+        if (img.togglePage('menu') === 'none' && web) web.tip('imgPageNone');
+      } catch (e) { diag('menu-error', { where: 'img-page', message: errMsg(e) }); }
+    }));
   }
   GM_registerMenuCommand(t('menuSetToken', lang), () => {
     try { askPasscode(diag, lang, pv); } catch (e) { diag('menu-error', { where: 'passcode', message: errMsg(e) }); }
@@ -11663,6 +11857,12 @@ function startLive(diag, loaderHost) {
 // 還原、取消、換頁、圖被移除、網站自己換圖時，只把「目前值仍是腳本寫入的值」的項目寫回原值，網站改過的保留；blob 一律收回。
 // 兩種網址都被網站的安全政策擋掉（一般 <img>；X 的背景兄弟不做）→ 譯圖解碼成 bitmap、畫在宿主裡 pointer-events:none 的 canvas，
 // 每格疊在原圖可見的範圍上（plans/yakuru-image-canvas-fallback.md）；網頁 DOM 不動，還原時拿掉 canvas、收回 bitmap。
+// 翻譯畫面這一頁（plans/yakuru-page-capture.md）：漫畫閱讀器的頁面是 canvas、blob: 的 <img> 或 blob: 背景圖，伺服器抓不到。
+// 這三種由腳本讀像素（來源畫到自己新建的 canvas；絕不對網頁的 canvas 呼叫 getContext），一次擷取同時算出來源簽章與要上傳的 JPEG，
+// 交件直接帶內容（伺服器 meta.imageContent）。blob 圖照一般 <img> 換 src；canvas 與背景圖一律走疊層、不改網頁元素。
+// 入口：blob 圖也出「譯」按鈕；Alt+P／選單／懸浮球面板把畫面上看得到的大圖各按一次（已有在翻或翻好的就全部還原）。
+// 選單與面板列晚註冊：游標第一次經過新來源的候選（或 Alt+P 找到）才出現。canvas 沒有事件可聽：有疊層或請求進行中時每格檢查，
+// 每 PAGE_SIG_MS 取樣一次和送出當時的簽章比，換頁就拿掉；閒置不取樣。
 
 const IMG_PROBE_MS = 5000;        // 候選譯圖網址的驗證期限
 const IMG_FAIL_MIN_MS = 1500;     // 失敗訊息至少顯示多久（長訊息照字數延長，最多 4 秒）
@@ -11729,10 +11929,19 @@ function startImage(diag, loaderHost) {
   let occOn = false;           // 有畫布、正在看上面那些事件
   let occMo = null;
   const anim = new Map();      // 正在跑 CSS 動畫／transition 的元素 → 幾個在跑（同一個元素可能好幾個屬性同時 transition）
-  // <img> → { img, src（按鈕出現時的 currentSrc）, sib（X 的背景兄弟）, phase: idle｜loading｜done, btn, st（狀態框）, stTimer,
-  //           req, handle, my（世代號）, swap（換圖紀錄）, blob（要收回的 blob 網址）,
-  //           ov（換圖被擋時的疊層 { canvas, ctx, bitmap, key（上次畫的參數）, snap（原圖來源的快照）, occ（遮擋取樣的快取）}）}
+  // 元素 → { img（元素本身：<img>、<canvas> 或背景圖的元素）, kind: img｜blob｜canvas｜bg,
+  //           src（img／blob：按鈕出現時的 currentSrc；bg：計算樣式的 background-image；canvas：''）, sib（X 的背景兄弟）,
+  //           phase: idle｜loading｜done, btn, st（狀態框）, stTimer, req, handle, my（世代號）, swap（換圖紀錄）, blob（要收回的 blob 網址）,
+  //           ov（疊層 { canvas, ctx, bitmap, key（上次畫的參數）, snap（<img> 來源的快照；canvas／bg 是 null）, occ（遮擋取樣的快取）}）,
+  //           canvas：cw／ch（加入時的寬高）、sig（擷取時的來源簽章）、sigAt（上次取樣的時間）；bg：nw／nh（背景圖的自然尺寸）}
   const ents = new Map();
+  const PAGE_KINDS = Object.freeze(['blob', 'canvas', 'bg']);   // 要讀像素、交內容的來源
+  let content = readStored(IMAGE_CONTENT_KEY, '');   // 伺服器收不收圖片內容：'1'｜'0'｜''（還沒讀過設定：先當收，按下去讀到的為準）
+  let anyContent = false;      // 記著 '0' 時，使用者動手（Alt+P、選單、面板、游標經過）那一下先照「收」挑候選，再由讀到的設定決定
+  let rechecked = false;       // 這一頁讀過設定了（游標經過新來源時的重查只做一次）
+  let lastHit = null;          // 游標底下由上往下第一個「圖或擋住的元素」（晚註冊的觸發條件用）
+  let armed = false;           // 選單與面板列出現了沒（游標第一次經過新來源的候選、或 Alt+P 找到時）
+  const armCbs = [];
   const listeners = [];
 
   function pageKey() { return location.pathname + location.search; }
@@ -11828,20 +12037,53 @@ function startImage(diag, loaderHost) {
     return s && sameImageFile(s.backgroundImage, urlOf(img)) ? sib : null;
   }
 
-  // 能不能出按鈕：載入完成、http(s) 非 SVG、看得到（透明的只收 X 結構）、不在 Prime Video 播放器裡、寬高都夠
+  // 能不能出按鈕：載入完成、http(s) 非 SVG（伺服器收內容時 blob: 也算）、看得到（透明的只收 X 結構）、不在 Prime Video 播放器裡、寬高都夠
   function eligible(img) {
-    if (!img.complete || !(img.naturalWidth > 0 && img.naturalHeight > 0) || !isEligibleImageUrl(urlOf(img))) return false;
-    for (let n = img, d = 0; n && d < 64; d++, n = n.parentNode) if (n.id === 'dv-web-player') return false;
+    if (!img.complete || !(img.naturalWidth > 0 && img.naturalHeight > 0) || !(isEligibleImageUrl(urlOf(img)) || isBlobImg(img))) return false;
+    if (inPlayer(img)) return false;
     const cs = computed(img);
     if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || (String(cs.opacity) === '0' && !bgSibling(img, cs)))) return false;
     const r = img.getBoundingClientRect();
     return r.width >= view.minSize && r.height >= view.minSize;
   }
 
+  function inPlayer(el) {
+    for (let n = el, d = 0; n && d < 64; d++, n = n.parentNode) if (n.id === 'dv-web-player') return true;
+    return false;
+  }
+  // 伺服器確定不收內容（舊伺服器）＝新來源整個不出現（anyContent：使用者動手的那一下例外，交給重讀的設定決定）
+  function contentOk() { return anyContent || content !== '0'; }
+  function withAnyContent(fn) {
+    anyContent = true;
+    try { return fn(); } finally { anyContent = false; }
+  }
+
+  // 伺服器收不收內容：照設定回應的 meta 記下來（GM 儲存，別的分頁也看得到）；回 '1'｜'0'
+  function noteContent(meta) {
+    rechecked = true;
+    const can = isObj(meta) && meta.imageContent === true ? '1' : '0';
+    if (can !== content) { content = can; try { putStored(IMAGE_CONTENT_KEY, can); } catch (_) { /* 存不了不影響 */ } }
+    return can;
+  }
+
+  // 記著舊伺服器、游標第一次經過新來源的候選：重讀一次設定（伺服器可能已經更新）；收了就重跑這一格，出按鈕或選單
+  function recheckContent() {
+    rechecked = true;
+    if (!pairedOrigin() || readCredential() === '') return;
+    imgRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (r) => {
+      const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
+      diag('img-settings', { ok: out.ok, status: Number(r.status) || 0, issue: out.ok ? null : out.issue, why: 'content' });
+      if (!out.ok || dead) return;
+      if (noteContent(r.json.meta) === '1' && mv && !moveRaf && raf) moveRaf = raf(g(onMoveFrame, 'img-move'));
+    });
+  }
+  function isBlobImg(img) { return contentOk() && tagOf(img) === 'IMG' && isBlobImageUrl(urlOf(img)); }
+
   // 游標底下的圖：最多往下看 12 層、穿過透明的覆蓋層（X 的連結）；遇到別的模組的宿主或不透明的元素 → 沒有
   function findAt() {
-    if (tagOf(mv.target) === 'IMG') return mv.target;
+    if (tagOf(mv.target) === 'IMG') return (lastHit = mv.target);
     const el = scan(mv.x, mv.y);
+    lastHit = el;
     return el && el.id === IMAGE_HOST_ID ? SELF : (tagOf(el) === 'IMG' ? el : null);
   }
 
@@ -11876,7 +12118,10 @@ function startImage(diag, loaderHost) {
     moveRaf = 0;
     navCheck();
     const off = playerOpen || doc.fullscreenElement || view.enabled === false || siteDisabled(location.hostname, view.disabledSites);
+    lastHit = null;
     const found = off ? null : findAt();
+    if (!armed && lastHit && lastHit !== SELF) maybeArm(lastHit);
+    if (content === '0' && !rechecked && lastHit && lastHit !== SELF && PAGE_KINDS.includes(withAnyContent(() => pageKindOf(lastHit)))) recheckContent();
     const ent = found && found !== SELF ? ents.get(found) : null;
     // 游標在自己的按鈕上：以按鈕的 pointerenter／leave 為準（宿主是 pointer-events:none）
     if (onBtn || found === SELF || (found && found === hovered && ent)) return cancelHide();
@@ -11909,8 +12154,11 @@ function startImage(diag, loaderHost) {
   }
 
   // ---- 一張圖的按鈕、狀態框 ----
-  function addEnt(img) {
-    const ent = { img, src: urlOf(img), sib: null, phase: 'idle', btn: mk('div', 'btn'), st: null, stTimer: null, req: null, handle: null, my: 0, swap: null, blob: null, ov: null };
+  // kind：沒給＝游標按鈕（一般網址或 blob: 的 <img>）；翻譯畫面這一頁另外給 canvas／bg
+  function addEnt(img, kind) {
+    const k = kind || (isEligibleImageUrl(urlOf(img)) ? 'img' : 'blob');
+    const ent = { img, kind: k, src: srcKeyOf(img, k), sib: null, phase: 'idle', btn: mk('div', 'btn'), st: null, stTimer: null, req: null, handle: null, my: 0, swap: null, blob: null, ov: null };
+    if (k === 'canvas') Object.assign(ent, { cw: img.width, ch: img.height, sig: null, sigAt: 0 });
     ent.btn.setAttribute('role', 'button');   // 不給 tabindex：焦點不會落到宿主上
     ent.btn.addEventListener('pointerdown', g(stop, 'img-press'));
     ent.btn.addEventListener('mousedown', g(stop, 'img-press'));
@@ -11928,6 +12176,29 @@ function startImage(diag, loaderHost) {
     ents.set(img, ent);
     label(ent);
     place(ent);   // 同一格就放好位置（不先閃在左上角）
+    return ent;
+  }
+
+  // 來源的比對值：img／blob 是網址、bg 是計算樣式的 background-image、canvas 沒有（看寬高與簽章）
+  function srcKeyOf(el, kind) {
+    if (kind === 'canvas') return '';
+    if (kind === 'bg') { const cs = computed(el); return cs ? String(cs.backgroundImage || '') : ''; }
+    return urlOf(el);
+  }
+
+  // 原圖換了沒：img／blob 比網址、bg 比 background-image、canvas 比寬高，再看簽章——只在請求進行中或有疊層時、
+  // 每 PAGE_SIG_MS 取樣一次（force：裝上譯圖之前，當場取樣）；還沒擷取（沒有簽章）時只看寬高
+  function srcChanged(ent, force) {
+    const el = ent.img;
+    if (ent.kind !== 'canvas') return srcKeyOf(el, ent.kind) !== ent.src;
+    if (el.width !== ent.cw || el.height !== ent.ch) return true;
+    if (ent.phase === 'idle' || !ent.sig) return false;
+    const now = performance.now();
+    if (!force && now - ent.sigAt < PAGE_SIG_MS) return false;
+    ent.sigAt = now;
+    let s = null;
+    try { s = sigOf(el); } catch (_) { s = null; }   // 讀不到了（例如換成跨來源的頁）＝換了
+    return pageSigChanged(s, ent.sig);
   }
 
   // 按下與點擊都不讓網頁收到（X 不開燈箱、連結不觸發）；只認使用者親手按的（click 裡看 isTrusted）
@@ -11967,9 +12238,11 @@ function startImage(diag, loaderHost) {
 
   // 圖被移除 → 收掉；換過圖的：網站動了我們寫的任何一項（或節點被換掉）→ 收掉、不再干預；
   // 還沒換的：網址變了（換圖）→ 收掉。換過圖、游標不在上面、沒有狀態框的不必重新定位（canvas 疊層例外：每格跟著原圖）
+  // canvas／bg：疊層還在、原圖換了（翻頁）一律算 swapped
   function check(ent) {
     if (ent.img.isConnected === false) return drop(ent, 'removed');
-    if (ent.phase === 'done' ? swapChanged(ent) : urlOf(ent.img) !== ent.src) return drop(ent, ent.phase === 'done' ? 'site' : 'swapped');
+    const page = ent.kind === 'canvas' || ent.kind === 'bg';
+    if (ent.phase === 'done' ? swapChanged(ent) : srcChanged(ent)) return drop(ent, ent.phase === 'done' && !page ? 'site' : 'swapped');
     if (ent.phase !== 'done' || ent.ov || hovered === ent.img || ent.st || onBtn === ent) place(ent);
   }
 
@@ -11995,29 +12268,15 @@ function startImage(diag, loaderHost) {
   }
 
   // 按鈕在圖片可見框的右上角、狀態框在可見框中央。可見框＝方框（X 是背景兄弟）∩ 包含塊鏈上 overflow 不是 visible 的祖先
-  //（各軸分開）。absolute 的包含塊是最近的定位祖先、fixed 是視窗，遇到 transform／filter／contain 的祖先也以它為包含塊
+  //（各軸分開）。absolute 的包含塊是最近的定位祖先、fixed 是視窗，遇到 transform、filter、contain、will-change 等的祖先也以它為包含塊（pageContainingBlock）
   function place(ent) {
     const img = ent.img;
     const cs = computed(img);
-    const sib = ent.sib || bgSibling(img, cs);
+    const sib = ent.sib || (ent.kind === 'img' ? bgSibling(img, cs) : null);
     const box = (sib || img).getBoundingClientRect();
     const vw = finiteOr(win.innerWidth, 0);
     const vh = finiteOr(win.innerHeight, 0);
-    let [l, t, rr, bb] = [box.left, box.top, box.right, box.bottom];
-    let pos = ((sib ? computed(sib) : cs) || {}).position;
-    for (let n = (sib || img).parentNode, d = 0; n && n.nodeType === 1 && n !== doc.body && d < 64; d++, n = n.parentNode) {
-      const s = computed(n) || {};
-      const cb = (s.transform && s.transform !== 'none') || (s.filter && s.filter !== 'none') || /paint|layout|strict|content/.test(s.contain);
-      const np = s.position || 'static';
-      if (pos === 'fixed' ? !cb : (pos === 'absolute' && np === 'static' && !cb)) continue;
-      pos = np;
-      const ox = /^(hidden|auto|scroll|clip)$/.test(s.overflowX);
-      const oy = /^(hidden|auto|scroll|clip)$/.test(s.overflowY);
-      if (!ox && !oy) continue;
-      const a = n.getBoundingClientRect();
-      if (ox) [l, rr] = [Math.max(l, a.left), Math.min(rr, a.right)];
-      if (oy) [t, bb] = [Math.max(t, a.top), Math.min(bb, a.bottom)];
-    }
+    const { left: l, top: t, right: rr, bottom: bb } = clipBoxOf(sib || img, box, sib ? computed(sib) : cs);
     const vis = rr > l && bb > t && rr > 0 && bb > 0 && l < vw && t < vh;
     const bl = Math.min(rr, vw) - 32;
     const bt = Math.max(t, 0) + 6;
@@ -12030,6 +12289,27 @@ function startImage(diag, loaderHost) {
       px(ent.st, 'top', (Math.max(t, 0) + Math.min(bb, vh)) / 2);
     }
     if (ent.ov) placeOverlay(ent, cs, sib ? null : box, { left: l, top: t, right: rr, bottom: bb }, vis, vw, vh);
+  }
+
+  // 元素的可見框（還沒和視窗相交）：方框 ∩ 包含塊鏈上 overflow 不是 visible 的祖先（各軸分開）。box 是元素的方框、cs 是它的計算樣式。
+  // absolute 的包含塊是最近的定位祖先、fixed 是視窗，遇到 pageContainingBlock 認的祖先也以它為包含塊（按鈕位置與「翻譯畫面這一頁」的面積共用）
+  function clipBoxOf(el, box, cs) {
+    let [l, t, rr, bb] = [box.left, box.top, box.right, box.bottom];
+    let pos = (cs || {}).position;
+    for (let n = el.parentNode, d = 0; n && n.nodeType === 1 && n !== doc.body && d < 64; d++, n = n.parentNode) {
+      const s = computed(n) || {};
+      const cb = pageContainingBlock(s);
+      const np = s.position || 'static';
+      if (pos === 'fixed' ? !cb : (pos === 'absolute' && np === 'static' && !cb)) continue;
+      pos = np;
+      const ox = /^(hidden|auto|scroll|clip)$/.test(s.overflowX);
+      const oy = /^(hidden|auto|scroll|clip)$/.test(s.overflowY);
+      if (!ox && !oy) continue;
+      const a = n.getBoundingClientRect();
+      if (ox) [l, rr] = [Math.max(l, a.left), Math.min(rr, a.right)];
+      if (oy) [t, bb] = [Math.max(t, a.top), Math.min(bb, a.bottom)];
+    }
+    return { left: l, top: t, right: rr, bottom: bb };
   }
 
   // canvas 疊層每格跟著原圖：content-box、裁切、視窗、object-fit／object-position、transform 的縮放（旋轉、skew 不處理）；
@@ -12046,12 +12326,14 @@ function startImage(diag, loaderHost) {
     const oh = finiteOr(img.offsetHeight, 0);
     const kx = ow > 0 && box.width > 0 ? box.width / ow : 1;
     const ky = oh > 0 && box.height > 0 ? box.height / oh : 1;
-    const lay = imageCanvasLayout(imageContentBox(box, cs, kx, ky), clip, vw, vh, img.naturalWidth || ov.bitmap.width, img.naturalHeight || ov.bitmap.height,
-      cs.objectFit, cs.objectPosition, kx, ky);
+    const fit = fitOf(ent, cs);
+    if (!fit) return hide();
+    const lay = imageCanvasLayout(imageContentBox(box, cs, kx, ky), clip, vw, vh, fit.nw || ov.bitmap.width, fit.nh || ov.bitmap.height,
+      fit.fit, fit.pos, kx, ky);
     if (!lay) return hide();
     const r1 = (v) => Math.round(v * 10) / 10;
     const at = [r1(lay.left), r1(lay.top), r1(lay.width), r1(lay.height)].join(',');
-    if (animMoved(ov, lay) || !ov.occ || ov.occ.gen !== occGen || ov.occ.at !== at) ov.occ = { gen: occGen, at, holes: occluders(img, lay) };
+    if (animMoved(ov, lay) || !ov.occ || ov.occ.gen !== occGen || ov.occ.at !== at) ov.occ = { gen: occGen, at, holes: occluders(img, lay, ent.unhit === true) };
     const holes = ov.occ.holes;
     if (!holes) return hide();
     const c = ov.canvas;
@@ -12085,6 +12367,18 @@ function startImage(diag, loaderHost) {
     return undefined;
   }
 
+  // 疊層要的原始大小與擺法：<img> 是 naturalWidth／Height＋object-fit／object-position；canvas 是 width／height（canvas 也吃
+  // object-fit）；背景圖是載入後的自然尺寸＋background-size／position 對應過來的值（條件不再成立＝null，不猜位置）
+  function fitOf(ent, cs) {
+    const el = ent.img;
+    if (ent.kind === 'canvas') return { nw: el.width, nh: el.height, fit: cs.objectFit, pos: cs.objectPosition };
+    if (ent.kind === 'bg') {
+      const b = pageBgSource(cs);
+      return b ? { nw: ent.nw, nh: ent.nh, fit: b.fit, pos: b.pos } : null;
+    }
+    return { nw: el.naturalWidth, nh: el.naturalHeight, fit: cs.objectFit, pos: cs.objectPosition };
+  }
+
   // 原圖與祖先（到 body）的 opacity 連乘：canvas 不在原圖的祖先底下，連乘到 0（網站把圖淡出藏起來）時畫布也要藏。
   // 連乘大於 0 時畫布刻意維持不透明、不跟著原圖淡：原圖還在畫布底下，畫布若照 0.5 畫，看到的是 0.5 譯圖疊 0.25 原圖，
   // 原文會透出來——「不透出原文」和「跟原圖一樣透明」數學上無法同時做到，取前者
@@ -12103,7 +12397,9 @@ function startImage(diag, loaderHost) {
   //（間距從 32px 起，點數超過 400 就逐 px 放大間距），每點由上往下最多看 12 層，順序固定：跳過自己的宿主 → 跳過原圖的祖先
   //（在原圖後面）→ 碰到原圖＝這點沒擋 → 碰到擋住的元素（完全透明的不算）＝記下它的方框。
   // 都沒碰到（原圖 pointer-events:none 時清單裡沒有原圖）＝這點不算擋
-  function occluders(img, lay) {
+  // unhit：來源本身命中不到（翻譯畫面這一頁挑到的 pointer-events:none 來源）——清單裡沒有原圖的點分不出哪些在它上面、
+  // 哪些在後面，一律不算擋（整張畫；網站蓋在上面的介面會被譯圖蓋住）
+  function occluders(img, lay, unhit) {
     const [L, T] = [lay.left, lay.top];
     const [R, B] = [L + lay.width, T + lay.height];
     // 一軸的點：兩端內縮 2px、等距；太窄就只取中間
@@ -12123,6 +12419,7 @@ function startImage(diag, loaderHost) {
       for (const x of xs) {
         let list = [];
         try { list = doc.elementsFromPoint(x, y) || []; } catch (_) { list = []; }
+        if (unhit && Array.prototype.indexOf.call(list, img) === -1) continue;
         for (let i = 0; i < list.length && i < 12; i++) {
           const el = list[i];
           if (!el || /^yakuru-/.test(el.id)) continue;
@@ -12203,14 +12500,17 @@ function startImage(diag, loaderHost) {
       view = imageSettingsView(settings);
       try { putStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings))); } catch (_) { /* 存不了不影響 */ }
       try { const ui = uiLangToStore(settings, readStored('uiLang', '')); if (ui) putStored('uiLang', ui); } catch (_) { /* 存不了不影響 */ }
+      // 伺服器收不收圖片內容（記下來：舊伺服器之後連 blob 圖的按鈕與選單都不出，直到使用者動手時重讀到收）
+      const can = noteContent(r.json.meta);
       if (!view.known) return idle(ent, 'serverOutdated');
       if (view.enabled === false) return idle(ent, 'imgOff');
       if (siteDisabled(location.hostname, view.disabledSites)) return idle(ent);
+      if (ent.kind !== 'img' && can !== '1') return idle(ent, 'serverOutdated');
       // 讀設定期間換頁、換圖、圖被移除，或新設定下不合格（例如最小尺寸變大）→ 不交件
       if (navCheck()) return;
       check(ent);
       if (ents.get(ent.img) !== ent) return;
-      if (!eligible(ent.img)) return idle(ent);
+      if (!(ent.kind === 'canvas' || ent.kind === 'bg' ? pageEligible(ent.img, ent.kind) : eligible(ent.img))) return idle(ent);
       send(ent, my);
     });
   }
@@ -12230,15 +12530,42 @@ function startImage(diag, loaderHost) {
         flushDrops: true,
       });
     }
-    ent.sib = bgSibling(ent.img, computed(ent.img));   // X：譯圖換在背景兄弟上（換了之後就認不出來，先記住）
+    // 回應回來時：已經收掉、重按過、換頁了 → 丟棄
+    const live = () => ent.my === my && ents.get(ent.img) === ent && !navCheck();
     const body = noProto();
-    body.url = imageRequestUrl(ent.src);
     body.targetLang = view.targetLang;
     body.pageOrigin = location.origin;
     body.maxBlocks = IMAGE_MAX_BLOCKS;   // 宣告收得下 200 塊（沒宣告的舊腳本伺服器只給 80 塊）
+    if (ent.kind === 'img') {
+      ent.sib = bgSibling(ent.img, computed(ent.img));   // X：譯圖換在背景兄弟上（換了之後就認不出來，先記住）
+      body.url = imageRequestUrl(ent.src);
+      return post(ent, body, live);
+    }
+    // 新來源：擷取（讀像素、簽章、編碼）→ 交內容。擷取期間收掉、重按、換頁 → 丟棄
     const t0 = performance.now();
-    // 回應回來時：已經收掉、重按過、換頁了 → 丟棄
-    const live = () => ent.my === my && ents.get(ent.img) === ent && !navCheck();
+    capture(ent).then(g((cap) => {
+      if (!live()) return;
+      if (cap.issue) {
+        diag('img-capture', { ok: false, kind: ent.kind, issue: cap.issue });
+        return idle(ent, cap.issue);
+      }
+      if (ent.kind === 'canvas') { ent.sig = cap.sig; ent.sigAt = performance.now(); }
+      if (ent.kind === 'bg') { ent.nw = cap.nw; ent.nh = cap.nh; }
+      diag('img-capture', { ok: true, kind: ent.kind, w: cap.w, h: cap.h, bytes: cap.bytes, q: cap.q, ms: Math.round(performance.now() - t0) });
+      body.imageBase64 = cap.b64;
+      body.mediaType = 'image/jpeg';
+      return post(ent, body, live);
+    }, 'img-capture'), g(() => {
+      if (!live()) return;
+      diag('img-capture', { ok: false, kind: ent.kind, issue: 'error' });
+      idle(ent, 'imgPageUnreadable');
+    }, 'img-capture'));
+    return undefined;
+  }
+
+  // 交件 → 等結果 → 換圖或疊層
+  function post(ent, body, live) {
+    const t0 = performance.now();
     ent.handle = transport.send(body, { urgent: true, deadlineMs: view.timeoutMs });
     // 等待文案依已等時間更新（修訂 8）：15 秒起改成「圖片字多，翻譯中…（已等 N 秒）」，之後每 5 秒更新。
     // 秒數取「計時器排的」與「實際經過的」較大者（背景分頁的計時器會被延後）。計時器掛在 ent.stTimer：
@@ -12321,10 +12648,16 @@ function startImage(diag, loaderHost) {
 
   // 依序驗證候選網址，第一個成功的拿來換；都不行 → 一般 <img> 改畫在 canvas 疊層上（X 的背景兄弟不做），
   // 再不行 → 保留原圖、提示這個網站不允許
+  // canvas 與背景圖：不改網頁元素，一律走疊層
   function swapIn(ent, res, live) {
     const blob = blobOf(res.rendered);
-    const list = candidates(res.rendered, blob);
     const t0 = performance.now();
+    if (ent.kind === 'canvas' || ent.kind === 'bg') {
+      if (makeBitmap && blob) return swapCanvas(ent, res, blob, live, t0, 0);
+      diag('img-swap', { ok: false, tried: 0, kind: 'canvas' });
+      return idle(ent, 'imgBlocked');
+    }
+    const list = candidates(res.rendered, blob);
     const next = (i) => {
       if (i >= list.length) {
         if (!ent.sib && makeBitmap && blob) return swapCanvas(ent, res, blob, live, t0, list.length);
@@ -12352,15 +12685,19 @@ function startImage(diag, loaderHost) {
   // canvas 備援：譯圖解碼成 bitmap（網站的安全政策管不到）→ 畫在宿主裡的 canvas。解碼完成的回呼不包 g()
   //（模組已停用時 g() 直接返回，bitmap 會漏收）：交給 ent.ov 之前任何一步不成或出錯，都先收回 bitmap 再走失敗路徑；
   // 交給 ent.ov 之後由 undoSwap 收回。解碼期間收掉、重按、換頁、圖被移除、網站換圖 → 收回 bitmap、不掛、不記成功
+  // 裝上之前再驗一次來源（canvas 當場重新取樣比簽章、bg 比樣式、<img> 比網址）：送出之後原圖換了（翻頁）→ 不裝、照「原圖換了」收掉；
+  // 開始解碼前驗一次、解碼完成後真正放上去之前再驗一次
   function swapCanvas(ent, res, blob, live, t0, tried) {
-    const valid = () => !dead && live() && ent.phase === 'loading' && ent.img.isConnected !== false && urlOf(ent.img) === ent.src;
+    const valid = () => !dead && live() && ent.phase === 'loading' && ent.img.isConnected !== false;
+    const moved = g(() => { if (srcChanged(ent, true)) { drop(ent, 'swapped'); return true; } return false; }, 'img-canvas-check');
     const fail = g(() => {
       diag('img-swap', { ok: false, tried, kind: 'canvas' });
       idle(ent, 'imgBlocked');
     }, 'img-canvas-fail');
+    if (!valid() || moved()) return undefined;
     const onOk = (bmp) => {
       try {
-        if (!valid()) return closeBitmap(bmp);
+        if (!valid() || moved()) return closeBitmap(bmp);
         if (bmp && bmp.width > 0 && bmp.height > 0 && ensureHost()) {
           const canvas = mk('canvas', 'ov');
           const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
@@ -12377,7 +12714,7 @@ function startImage(diag, loaderHost) {
     };
     const onFail = () => {
       try {
-        if (!valid()) { if (!dead) diag('img-bitmap', { ok: false, stale: true }); return; }
+        if (!valid() || srcChanged(ent, true)) { if (!dead) diag('img-bitmap', { ok: false, stale: true }); return; }
       } catch (_) { return; }
       fail();
     };
@@ -12485,13 +12822,17 @@ function startImage(diag, loaderHost) {
     for (const type of ANIM_END) doc[op](type, onAnimEnd, OCC_OPTS);
   }
 
-  // canvas 備援換上：記下原圖來源的快照（網站換圖就收掉）、canvas 掛進宿主（.ov 的層級低於按鈕與狀態框），第一次定位前先藏
+  // canvas 備援換上：記下原圖來源的快照（網站換圖就收掉）、canvas 掛進宿主（.ov 的層級低於按鈕與狀態框），第一次定位前先藏。
+  // 網頁的 canvas 與背景圖沒有屬性快照（snap: null）：換頁看來源簽章／background-image（srcChanged）
   function applyCanvas(ent, canvas, ctx, bitmap, partial) {
     const img = ent.img;
-    const pic = img.parentNode && tagOf(img.parentNode) === 'PICTURE' ? img.parentNode : null;
-    const snap = [];
-    if (pic) for (const s of [...pic.children]) if (tagOf(s) === 'SOURCE') snap.push({ el: s, name: 'srcset', val: s.getAttribute('srcset') });
-    for (const name of ['src', 'srcset']) snap.push({ el: img, name, val: img.getAttribute(name) });
+    let snap = null;
+    if (tagOf(img) === 'IMG') {
+      const pic = img.parentNode && tagOf(img.parentNode) === 'PICTURE' ? img.parentNode : null;
+      snap = [];
+      if (pic) for (const s of [...pic.children]) if (tagOf(s) === 'SOURCE') snap.push({ el: s, name: 'srcset', val: s.getAttribute('srcset') });
+      for (const name of ['src', 'srcset']) snap.push({ el: img, name, val: img.getAttribute(name) });
+    }
     show(canvas, false);
     rootEl.appendChild(canvas);
     ent.ov = { canvas, ctx, bitmap, key: '', snap, occ: null };
@@ -12515,9 +12856,10 @@ function startImage(diag, loaderHost) {
 
   // 網站動了我們寫的任何一項（或那個節點已不在網頁上）；X 另外看透明 <img> 的來源是不是當初請求的那張、
   // 背景兄弟是不是同一個節點（X 重用節點換圖時可能只換 img、不動背景的 inline 樣式）
-  // canvas 疊層：圖的網址變了，或 <img> 的 src／srcset、<picture> 裡 <source> 的 srcset 被網站改了（或節點不在了）
+  // canvas 疊層：圖的網址變了，或 <img> 的 src／srcset、<picture> 裡 <source> 的 srcset 被網站改了（或節點不在了）；
+  // 網頁的 canvas／背景圖：來源簽章或 background-image 變了（srcChanged）
   function swapChanged(ent) {
-    if (ent.ov) return urlOf(ent.img) !== ent.src || ent.ov.snap.some((it) => it.el.isConnected === false || it.el.getAttribute(it.name) !== it.val);
+    if (ent.ov) return srcChanged(ent) || (!!ent.ov.snap && ent.ov.snap.some((it) => it.el.isConnected === false || it.el.getAttribute(it.name) !== it.val));
     if (ent.sib && (urlOf(ent.img) !== ent.src || ent.img.previousElementSibling !== ent.sib)) return true;
     return (ent.swap || []).some((it) => it.el.isConnected === false || currentOf(it) !== it.wrote);
   }
@@ -12551,13 +12893,290 @@ function startImage(diag, loaderHost) {
     if (playerOpen) clearAll('player');
   }
 
+  // ---- 讀像素（翻譯畫面這一頁）：一律畫到自己新建的 canvas 再讀；絕不對網頁的 canvas 呼叫 getContext（會搶走它的繪圖環境）----
+  function scratch(w, h) {
+    const c = doc.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const x = c.getContext('2d', { willReadFrequently: true });
+    if (!x) throw new Error('no 2d context');
+    x.imageSmoothingQuality = 'high';
+    x.fillStyle = '#fff';   // 透明的地方當白底（JPEG 沒有透明；簽章與上傳的圖一致）
+    x.fillRect(0, 0, w, h);
+    return { c, x };
+  }
+  function release(c) { c.width = 0; c.height = 0; }
+
+  // 來源簽章：src（網頁的 canvas、<img> 或自己的擷取 canvas）整張縮成 PAGE_SIG_SIDE 見方 → 灰階。
+  // 被跨來源圖污染的來源在 getImageData 丟 SecurityError（由呼叫端分辨）
+  function sigOf(src) {
+    const { c, x } = scratch(PAGE_SIG_SIDE, PAGE_SIG_SIDE);
+    x.drawImage(src, 0, 0, PAGE_SIG_SIDE, PAGE_SIG_SIDE);
+    const sig = pageSigOf(x.getImageData(0, 0, PAGE_SIG_SIDE, PAGE_SIG_SIDE).data);
+    release(c);
+    return sig;
+  }
+  const isSecurityError = (e) => !!e && e.name === 'SecurityError';
+
+  // 要畫的來源與原始大小：canvas 是 width／height、blob 圖是 naturalWidth／Height；背景圖用獨立的 <img> 載入同一個 blob: 網址
+  //（不放進網頁），decode 成功才照它的自然尺寸畫，載不進來回 null
+  function sourceOf(ent) {
+    const el = ent.img;
+    if (ent.kind === 'canvas') return Promise.resolve({ src: el, nw: el.width, nh: el.height });
+    if (ent.kind === 'blob') return Promise.resolve({ src: el, nw: el.naturalWidth, nh: el.naturalHeight });
+    const b = pageBgSource(computed(el));
+    if (!b) return Promise.resolve(null);
+    const im = doc.createElement('img');
+    im.setAttribute('src', b.url);
+    if (typeof im.decode !== 'function') return Promise.resolve(null);
+    return im.decode().then(() => (im.naturalWidth > 0 && im.naturalHeight > 0 ? { src: im, nw: im.naturalWidth, nh: im.naturalHeight } : null), () => null);
+  }
+
+  // 一次擷取、同一份畫面：來源整張畫到自己的 canvas（縮到伺服器 render 收得下），簽章與上傳的 JPEG 都從這一份算，不再回頭讀網頁的元素。
+  // 回 { sig, b64, bytes, q, w, h, nw, nh }，讀不到回 { issue: 提示鍵 }：被跨來源保護或一片同色（canvas）＝imgPageUnreadable、
+  // 背景圖載不進來＝imgFetch、降了畫質還是太大＝imgTooLarge
+  function capture(ent) {
+    return sourceOf(ent).then((s) => {
+      if (!s) return { issue: 'imgFetch' };
+      const d = pageScaleDims(s.nw, s.nh);
+      if (!d) return { issue: 'imgPageUnreadable' };
+      const { c, x } = scratch(d.w, d.h);
+      let sig;
+      try {
+        x.drawImage(s.src, 0, 0, d.w, d.h);
+        sig = sigOf(c);
+      } catch (e) {
+        release(c);
+        if (isSecurityError(e)) return { issue: 'imgPageUnreadable' };
+        throw e;
+      }
+      if (ent.kind === 'canvas' && pageSigFlat(sig)) { release(c); return { issue: 'imgPageUnreadable' }; }
+      return encode(c, 0).then((out) => {
+        release(c);
+        return out.issue ? out : Object.assign(out, { sig, w: d.w, h: d.h, nw: s.nw, nh: s.nh });
+      }, (e) => { release(c); throw e; });
+    });
+  }
+
+  // JPEG：PAGE_JPEG_QUALITY 依序試，第一個不超過 PAGE_MAX_BYTES 的就用；都超過＝圖片太大
+  function encode(c, i) {
+    return new Promise((resolve) => {
+      try { c.toBlob((b) => resolve(b || null), 'image/jpeg', PAGE_JPEG_QUALITY[i]); } catch (_) { resolve(null); }
+    }).then((b) => {
+      if (!b) return { issue: 'imgPageUnreadable' };
+      if (b.size > PAGE_MAX_BYTES) return i + 1 < PAGE_JPEG_QUALITY.length ? encode(c, i + 1) : { issue: 'imgTooLarge' };
+      return b.arrayBuffer().then((buf) => ({ b64: bytesToBase64(new Uint8Array(buf)), bytes: b.size, q: PAGE_JPEG_QUALITY[i] }));
+    });
+  }
+
+  // ---- 翻譯畫面這一頁：挑元素 ----
+  // 新來源能不能當候選：伺服器收內容、不在 Prime Video 播放器裡、看得到、canvas 有大小／背景圖符合 pageBgSource、寬高都到最小尺寸
+  function pageEligible(el, kind) {
+    if (!contentOk() || inPlayer(el)) return false;
+    const cs = computed(el);
+    if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || String(cs.opacity) === '0')) return false;
+    if (kind === 'canvas' ? !(tagOf(el) === 'CANVAS' && el.width > 0 && el.height > 0) : !pageBgSource(cs)) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= view.minSize && r.height >= view.minSize;
+  }
+
+  // 元素是哪一種候選：合格的 <img>（一般網址 img、blob: 的 blob）、canvas、blob: 背景圖的 bg；都不是回 null
+  function pageKindOf(el) {
+    const tag = tagOf(el);
+    if (tag === 'IMG') return eligible(el) ? (isEligibleImageUrl(urlOf(el)) ? 'img' : 'blob') : null;
+    if (tag === 'CANVAS') return pageEligible(el, 'canvas') ? 'canvas' : null;
+    return pageEligible(el, 'bg') ? 'bg' : null;
+  }
+
+  // 一個格點上由上往下第一個候選：沿用 scan 的穿透規則（透明的覆蓋層穿過去、不透明的東西或不合格的圖擋住）；
+  // 自己的宿主（按鈕、疊層）與別的模組的宿主（懸浮球）不擋
+  function pageAt(x, y) {
+    let list = [];
+    try { list = doc.elementsFromPoint(x, y) || []; } catch (_) { list = []; }
+    for (let i = 0; i < list.length && i < 12; i++) {
+      const el = list[i];
+      if (!el || /^yakuru-/.test(el.id)) continue;
+      const kind = pageKindOf(el);
+      if (kind) return { el, kind };
+      if (tagOf(el) === 'IMG' || opaque(el, computed(el))) return null;
+    }
+    return null;
+  }
+
+  // 命中測試找不到的 canvas／<img>（閱讀器把 canvas 與祖先設成 pointer-events:none：elementsFromPoint 的清單裡沒有它）：
+  // 列舉文件裡的（不進 shadow root），照同樣的尺寸、看得到的面積、看得到（checkVisibility 連 visibility、opacity）與資格篩；
+  // 在自己可見中心點的命中清單裡 → 照格點的穿透／遮擋規則；不在清單裡而且 pointer-events 是 none → 判斷不了遮擋，直接當候選。
+  // 不為了命中測試改網頁元素的樣式或屬性
+  function pageUnhit(vw, vh, found) {
+    let list = [];
+    try { list = doc.querySelectorAll('canvas, img') || []; } catch (_) { return; }
+    for (const el of list) {
+      if (found.has(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (!(r.width >= view.minSize && r.height >= view.minSize)) continue;
+      const v = clipBoxOf(el, r, computed(el));   // 看得到的面積與中心點照可見框（祖先 overflow 裁掉的不算；checkVisibility 不管裁切）
+      const area = pageVisibleArea(v, vw, vh);
+      if (!(area > 0) || area < PAGE_MIN_VIEW * vw * vh) continue;
+      if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+      const kind = pageKindOf(el);
+      if (!kind) continue;
+      const x = (Math.max(v.left, 0) + Math.min(v.right, vw)) / 2;
+      const y = (Math.max(v.top, 0) + Math.min(v.bottom, vh)) / 2;
+      let hits = [];
+      try { hits = doc.elementsFromPoint(x, y) || []; } catch (_) { hits = []; }
+      if (Array.prototype.indexOf.call(hits, el) !== -1) {
+        const hit = pageAt(x, y);
+        if (!hit || hit.el !== el) continue;
+      } else {
+        const cs = computed(el);
+        if (!cs || cs.pointerEvents !== 'none') continue;
+        found.set(el, { el, kind, rect: r, view: v, unhit: true });
+        continue;
+      }
+      found.set(el, { el, kind, rect: r, view: v });
+    }
+  }
+
+  // 挑元素（不讀像素）：格點命中的＋命中測試找不到的，照看得到的面積由大到小
+  function pageFind(vw, vh) {
+    const found = new Map();
+    for (const p of pageGridPoints(vw, vh)) {
+      const hit = pageAt(p.x, p.y);
+      if (hit && !found.has(hit.el)) {
+        const rect = hit.el.getBoundingClientRect();
+        found.set(hit.el, { el: hit.el, kind: hit.kind, rect, view: clipBoxOf(hit.el, rect, computed(hit.el)) });
+      }
+    }
+    pageUnhit(vw, vh, found);
+    return pagePick([...found.values()], vw, vh, view.minSize, Infinity);
+  }
+
+  // 挑到的候選 → 最多 PAGE_MAX_ITEMS 個。canvas 先取簽章：被跨來源保護＝留著、標成讀不到；
+  // 一片同色（還沒畫、空白頁）＝不算候選（不佔名額）
+  function pageCandidates(vw, vh) {
+    const out = [];
+    for (const c of pageFind(vw, vh)) {
+      if (out.length >= PAGE_MAX_ITEMS) break;
+      if (c.kind === 'canvas') {
+        let sig = null;
+        try { sig = sigOf(c.el); } catch (e) { if (!isSecurityError(e)) continue; c.unreadable = true; }
+        if (sig && pageSigFlat(sig)) continue;
+      }
+      out.push(c);
+    }
+    return out;
+  }
+
+  // 在翻的取消、翻好的還原（和按鈕的「原」相同）
+  function stopEnt(ent) {
+    if (ent.phase === 'done') return restore(ent);
+    ent.my = ++seq;   // 進行中的回呼一律作廢
+    for (const h of [ent.req, ent.handle]) if (h && typeof h.abort === 'function') h.abort();
+    diag('img-toggle', { to: 'original' });
+    return idle(ent);
+  }
+
+  // 畫面上（視窗裡看得到）在翻或翻好的。翻好的疊層藏著（來源被網站藏起來、被別張 canvas 蓋住——一張翻頁時換到另一張的閱讀器）
+  // 不算：使用者看不到譯圖，按 Alt+P 要翻看得到的那張，不是還原看不到的
+  function pageActive(vw, vh) {
+    return [...ents.values()].filter((e) => e.phase !== 'idle' && pageVisibleArea(e.img.getBoundingClientRect(), vw, vh) > 0
+      && !(e.phase === 'done' && e.ov && e.ov.canvas.classList.contains('off')));
+  }
+
+  // 翻譯畫面這一頁：畫面上已有在翻或翻好的（任何一種來源）→ 全部還原；否則把格點挑到的候選各按一次「譯」。
+  // 回 'off'（停用、全螢幕、站內播放器）｜'restored'｜'started'｜'none'（沒有候選）
+  function togglePage(trigger) {
+    navCheck();
+    if (playerOpen || doc.fullscreenElement || view.enabled === false || siteDisabled(location.hostname, view.disabledSites)) return 'off';
+    const vw = finiteOr(win.innerWidth, 0);
+    const vh = finiteOr(win.innerHeight, 0);
+    const act = pageActive(vw, vh);
+    if (act.length) {
+      for (const e of act) stopEnt(e);
+      diag('img-page', { action: 'restore', n: act.length, trigger });
+      return 'restored';
+    }
+    // 記著舊伺服器：照「收」挑；挑到新來源的各按一次「譯」，按下去重讀設定——收了照常送、仍不收在圖上提示伺服器太舊
+    const picks = content === '0' ? withAnyContent(() => pageCandidates(vw, vh)) : pageCandidates(vw, vh);
+    if (!picks.length) {
+      diag('img-page', { action: 'none', trigger });
+      return 'none';
+    }
+    if (!ensureHost()) return 'off';
+    if (picks.some((p) => p.kind !== 'img')) arm(picks.find((p) => p.kind !== 'img').kind);
+    diag('img-page', { action: 'start', n: picks.length, kinds: picks.map((p) => p.kind).join(','), unreadable: picks.filter((p) => p.unreadable).length, trigger });
+    for (const p of picks) {
+      const ent = ents.get(p.el) || addEnt(p.el, p.kind);
+      ent.unhit = p.unhit === true;   // 來源本身命中不到：疊層的遮擋取樣用（見 occluders）
+      if (p.unreadable) idle(ent, 'imgPageUnreadable');
+      else activate(ent);
+    }
+    wake();
+    return 'started';
+  }
+
+  // Alt+P：只認使用者親手按的、不是按住連發、焦點不在輸入框／寫作面板；有候選（或有要還原的）才攔下，沒有就放行
+  function onPageKey(e) {
+    if (!e || e.isTrusted !== true || e.repeat === true || !pageKeyMatch(e)) return;
+    if (isWriteHost(e.target) || isWriteHost(doc.activeElement) || editable(e.target) || editable(doc.activeElement)) return;
+    const r = togglePage('key');
+    if ((r === 'restored' || r === 'started') && typeof e.preventDefault === 'function') e.preventDefault();
+  }
+
+  function editable(el) {
+    for (let n = el, d = 0; n && n.nodeType === 1 && d < 64; d++, n = n.parentNode) {
+      if (/^(?:INPUT|TEXTAREA|SELECT)$/.test(tagOf(n)) || n.isContentEditable === true) return true;
+      const ce = attrOfEl(n, 'contenteditable');
+      if (ce !== null && String(ce).toLowerCase() !== 'false') return true;
+      if (/^(?:textbox|combobox)$/.test(String(attrOfEl(n, 'role') || '').toLowerCase())) return true;
+    }
+    return false;
+  }
+
+  // 晚註冊：游標第一次經過新來源的候選（尺寸與看得到的面積同 Alt+P 的條件）→ 選單與面板列出現
+  function maybeArm(el) {
+    const kind = pageKindOf(el);
+    if (!kind || kind === 'img') return;
+    const vw = finiteOr(win.innerWidth, 0);
+    const vh = finiteOr(win.innerHeight, 0);
+    if (pageVisibleArea(el.getBoundingClientRect(), vw, vh) >= PAGE_MIN_VIEW * vw * vh) arm(kind);
+  }
+
+  // 面板打開時（游標經過不到候選的網站：canvas 是 pointer-events:none）：挑一次元素，有新來源的候選就晚註冊。只挑、不讀像素
+  function pageProbe() {
+    if (armed || dead || playerOpen || doc.fullscreenElement || view.enabled === false || siteDisabled(location.hostname, view.disabledSites)) return;
+    const vw = finiteOr(win.innerWidth, 0);
+    const vh = finiteOr(win.innerHeight, 0);
+    const picks = content === '0' ? withAnyContent(() => pageFind(vw, vh)) : pageFind(vw, vh);
+    const p = picks.find((c) => c.kind !== 'img');
+    if (p) arm(p.kind);
+  }
+
+  function arm(kind) {
+    if (armed) return;
+    armed = true;
+    diag('img-page', { action: 'arm', kind });
+    // 晚註冊的選單：註冊出錯只記一行，不停用圖片翻譯
+    for (const cb of armCbs.splice(0)) { try { cb(); } catch (e) { diag('img-page', { action: 'menu-error', message: errMsg(e) }); } }
+  }
+
   // ---- 啟動（閒置）：只讀快照、聽事件 ----
   diag('img-init', { enabled: view.enabled, known: view.known, minSize: view.minSize });
   listen(win, 'pointermove', onMove, { capture: true, passive: true });
   listen(win, 'popstate', navCheck);
   listen(doc, 'fullscreenchange', () => { if (doc.fullscreenElement) clearAll('fullscreen'); });
+  listen(win, 'keydown', onPageKey, true);
 
-  return { isDead: () => dead, setSitePlayerOpen: g(setSitePlayerOpen, 'img-site-player') };
+  return {
+    isDead: () => dead,
+    setSitePlayerOpen: g(setSitePlayerOpen, 'img-site-player'),
+    // 翻譯畫面這一頁（選單與懸浮球面板用；面板開啟時才來拿）
+    pageAvailable: () => { g(pageProbe, 'img-page')(); return armed && !dead && view.enabled !== false && !siteDisabled(location.hostname, view.disabledSites); },
+    pageOn: () => !dead && pageActive(finiteOr(win.innerWidth, 0), finiteOr(win.innerHeight, 0)).length > 0,
+    togglePage: g(togglePage, 'img-page'),
+    // 選單項目什麼時候註冊：游標第一次經過新來源的候選（或 Alt+P 找到）時
+    whenReady: (cb) => { if (armed) cb(); else armCbs.push(cb); },
+  };
 }
 
 // ===========================================================================
@@ -13700,6 +14319,7 @@ function attrOfEl(el, name) {
 // 在框架裡啟動時（startBrowser 已核對過 loaderHost.frame＝{ sid, n, origin }，最上層給的工作階段，見「框架裡的字」一節）是框架模式，
 // 只跟著最上層開始／還原：沒有懸浮球、快捷鍵、自動翻譯、連續翻譯清單，同時只送 1 批、字數預算另計
 function startWebpage(diag, loaderHost, live) {
+  let imageOf = null;   // 圖片模組的取用函式（bindImage；面板打開時才呼叫）
   // ---- document-start 先留住會用到的內建函式（網頁的程式之後才執行，改不到這些參照）----
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const getStored = GM_getValue;
@@ -17862,6 +18482,19 @@ function startWebpage(diag, loaderHost, live) {
       on(ls, () => { closePanel('live'); live.toggle('panel'); });
       if (live.note()) mk('div', 'note', tx(live.note()), p);
     }
+    // 翻譯畫面上的圖（Alt+P）：游標經過漫畫頁這類新來源的候選之後才多這一列；開關＝畫面上有沒有在翻或翻好的圖。
+    // 點了關面板、交給圖片模組；畫面上沒有候選時用球旁的小提示說
+    const im = imageOf ? imageOf() : null;
+    if (im && typeof im.pageAvailable === 'function' && im.pageAvailable()) {
+      const label = tx('menuTranslatePageImage') + (lang === 'en' ? ' (Alt+P)' : '（Alt+P）');
+      const ir = mk('div', 'row', '', p);
+      mk('span', '', label, ir);
+      const is = mk('button', 'sw', '', ir);
+      is.setAttribute('role', 'switch');
+      is.setAttribute('aria-label', label);
+      is.setAttribute('aria-checked', String(im.pageOn()));
+      on(is, () => { closePanel('img-page'); if (im.togglePage('panel') === 'none') showBubble('imgPageNone'); });
+    }
     const note = mk('div', 'note', '', p);
     const msg = mk('div', 'msg', '', p);
     const open = mk('button', 'open', tx('menuOpenSettings'), p);
@@ -18641,6 +19274,9 @@ function startWebpage(diag, loaderHost, live) {
     setFrameLarge: g(setFrameLarge, 'web-frame-large'),
     sourceText: (node) => (dead ? null : sourceText(node)),
     hasOwned: () => !dead && owned.size > 0,
+    // 圖片模組（翻譯畫面上的圖）晚綁定：startBrowser 在圖片模組啟動前交一個取用函式
+    bindImage: (getImage) => { imageOf = typeof getImage === 'function' ? getImage : null; },
+    tip: g((key) => showBubble(key), 'web-tip'),   // 選單觸發的提示（懸浮球旁的小提示；沒有球就不顯示）
   };
 }
 

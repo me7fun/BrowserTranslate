@@ -3301,6 +3301,19 @@ test('圖片翻譯：分頁開頭寫明「按了的那張由本機伺服器下�
   }
 });
 
+test('圖片翻譯：說明寫明漫畫閱讀器按 Alt+P 翻畫面上的頁面、這時是瀏覽器把畫面內容交給本機伺服器（不是伺服器下載）；用法寫選單與面板的名稱和腳本一致、讀不到時會提示', () => {
+  const want = {
+    'zh-TW': { desc: [/漫畫閱讀器/, /Alt\+P/, /瀏覽器把畫面上的內容交給本機伺服器（不是伺服器去下載）/], how: [/按 Alt\+P，畫面上看得到的頁面一起翻/, /「翻譯畫面上的圖」/, /再按一次 Alt\+P 換回原圖/, /讀不到內容/] },
+    en: { desc: [/comic readers/, /Alt\+P/, /the browser hand what's on screen to the local server \(the server doesn't download anything\)/], how: [/press Alt\+P to translate the pages you can see at once/, /"Translate images on screen"/, /press Alt\+P again to switch back/, /can't be read/] },
+    ja: { desc: [/漫画ビューアー/, /Alt\+P/, /ブラウザーが画面の内容をローカルサーバーに渡します（サーバーはダウンロードしません）/], how: [/Alt\+P を押すと、見えているページをまとめて翻訳します/, /「画面の画像を翻訳」/, /もう一度 Alt\+P を押すと元に戻ります/, /読み取れない/] },
+  };
+  for (const lang of LANGS) {
+    for (const re of want[lang].desc) assert.match(I18N[lang]['img.desc'], re, `${lang} img.desc`);
+    for (const re of want[lang].how) assert.match(I18N[lang]['img.howDesc'], re, `${lang} img.howDesc`);
+    assert.ok(I18N[lang]['img.howDesc'].includes(usInput.MESSAGES[lang].menuTranslatePageImage), `${lang} 選單名稱和腳本一致`);
+  }
+});
+
 test('圖片翻譯：側欄項目在「服務與功能」群組、影片字幕之後、模型之前；側欄項目與分頁一開始都隱藏；PAGES 不變、ALL_PAGES 多了 image；卡片的順序與元素', () => {
   const nav = markupTag('nav-image');
   assert.equal(attrOf(nav, 'href'), '#image');

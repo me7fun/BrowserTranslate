@@ -158,6 +158,115 @@ test('createTicketTransport：validResult 讓物件結果過關（交件直接 d
   });
 });
 
+// ---- 翻譯畫面這一頁（plans/yakuru-page-capture.md）：純邏輯 ----
+
+test('isBlobImageUrl：只收 blob:http(s)://…、不超過 4096 字元；isEligibleImageUrl 照舊不收 blob', () => {
+  for (const ok of ['blob:https://a.com/1-2-3', 'blob:http://localhost:8080/x', 'BLOB:https://a.com/1']) assert.equal(us.isBlobImageUrl(ok), true, ok);
+  for (const no of ['', null, 5, 'https://a.com/x.png', 'blob:', 'blob:null/1', 'blob:file:///x', 'data:image/png;base64,AAAA', `blob:https://a.com/${'x'.repeat(4100)}`]) {
+    assert.equal(us.isBlobImageUrl(no), false, String(no).slice(0, 40));
+  }
+  assert.equal(us.isEligibleImageUrl('blob:https://a.com/1'), false);
+});
+
+test('pageBgSource：單層 blob 背景、no-repeat、scroll、contain／cover／100% 100%、沒有 padding 與 border 才收；對應成 object-fit／object-position', () => {
+  const base = { backgroundImage: 'url("blob:https://comic.example/abc")', backgroundRepeat: 'no-repeat', backgroundAttachment: 'scroll', backgroundSize: 'contain', backgroundPosition: '50% 50%',
+    paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px', paddingLeft: '0px', borderTopWidth: '0px', borderRightWidth: '0px', borderBottomWidth: '0px', borderLeftWidth: '0px' };
+  assert.deepEqual(us.pageBgSource(base), { url: 'blob:https://comic.example/abc', fit: 'contain', pos: '50% 50%' });
+  assert.equal(us.pageBgSource({ ...base, backgroundSize: 'cover' }).fit, 'cover');
+  assert.equal(us.pageBgSource({ ...base, backgroundSize: '100% 100%' }).fit, 'fill');
+  assert.equal(us.pageBgSource({ ...base, backgroundRepeat: 'no-repeat no-repeat', backgroundPosition: 'center top' }).pos, 'center top');
+  assert.equal(us.pageBgSource({ ...base, backgroundImage: "url('blob:https://comic.example/q')" }).url, 'blob:https://comic.example/q');
+  for (const [label, patch] of [
+    ['網址不是 blob', { backgroundImage: 'url("https://comic.example/a.jpg")' }],
+    ['沒有背景', { backgroundImage: 'none' }],
+    ['兩層背景', { backgroundImage: 'url("blob:https://comic.example/a"), url("blob:https://comic.example/b")' }],
+    ['漸層', { backgroundImage: 'linear-gradient(red, blue)' }],
+    ['repeat', { backgroundRepeat: 'repeat' }],
+    ['repeat-x', { backgroundRepeat: 'repeat-x' }],
+    ['兩層 repeat', { backgroundRepeat: 'no-repeat, no-repeat' }],
+    ['fixed', { backgroundAttachment: 'fixed' }],
+    ['local', { backgroundAttachment: 'local' }],
+    ['auto 大小', { backgroundSize: 'auto' }],
+    ['px 大小', { backgroundSize: '300px 400px' }],
+    ['兩層位置', { backgroundPosition: '0% 0%, 50% 50%' }],
+    ['padding', { paddingLeft: '4px' }],
+    ['border', { borderBottomWidth: '1px' }],
+  ]) assert.equal(us.pageBgSource({ ...base, ...patch }), null, label);
+  assert.equal(us.pageBgSource(null), null);
+});
+
+test('pageSigOf／pageSigDiff／pageSigFlat：RGBA 疊白底轉灰階；平均差；一片同色（含全透明）算空白', () => {
+  const rgba = (px) => Uint8ClampedArray.from(px.flat());
+  const sig = us.pageSigOf(rgba([[255, 255, 255, 255], [0, 0, 0, 255], [255, 0, 0, 255], [0, 0, 0, 0]]));
+  assert.deepEqual([...sig], [255, 0, 76, 255], '白、黑、紅（灰階 76）、全透明（疊白底＝白）');
+  assert.equal(us.pageSigDiff(Uint8Array.from([0, 10, 20, 30]), Uint8Array.from([0, 10, 20, 30])), 0);
+  assert.equal(us.pageSigDiff(Uint8Array.from([0, 10, 20, 30]), Uint8Array.from([4, 6, 20, 34])), 3);
+  assert.equal(us.pageSigDiff(Uint8Array.from([1, 2]), Uint8Array.from([1, 2, 3])), Infinity, '長度不同＝不同');
+  assert.equal(us.pageSigDiff(null, Uint8Array.from([1])), Infinity);
+  assert.equal(us.pageSigFlat(new Uint8Array(1024).fill(255)), true);
+  assert.equal(us.pageSigFlat(Uint8Array.from({ length: 1024 }, (_, i) => 250 + (i % 3))), true, '差不到門檻也算一片同色');
+  assert.equal(us.pageSigFlat(Uint8Array.from({ length: 1024 }, (_, i) => (i % 7 ? 255 : 0))), false);
+  assert.ok(us.PAGE_SIG_TOL > 0 && us.PAGE_SIG_TOL < 32);
+  assert.equal(us.PAGE_SIG_MS, 500);
+  assert.equal(us.PAGE_SIG_SIDE, 32);
+});
+
+test('pageScaleDims：單邊 ≤ 4096、總像素 ≤ 12M（同伺服器 render 上限）；等比例縮；不放大', () => {
+  assert.deepEqual(us.pageScaleDims(1600, 2400), { w: 1600, h: 2400 });
+  assert.deepEqual(us.pageScaleDims(8192, 2048), { w: 4096, h: 1024 });
+  const big = us.pageScaleDims(4000, 4000);
+  assert.ok(big.w * big.h <= 12000000 && big.w <= 4096 && big.h <= 4096, JSON.stringify(big));
+  assert.ok(Math.abs(big.w - big.h) <= 1);
+  const tall = us.pageScaleDims(1000, 20000);
+  assert.ok(tall.h <= 4096 && tall.w >= 1 && Math.abs(tall.w / tall.h - 0.05) < 0.01, JSON.stringify(tall));
+  assert.deepEqual(us.pageScaleDims(0, 100), null);
+  assert.deepEqual(us.pageScaleDims(NaN, 100), null);
+  const render = require('../image-render');
+  assert.equal(us.PAGE_MAX_SIDE, render.MAX_RENDER_SIDE, '同伺服器 render 的單邊上限');
+  assert.equal(us.PAGE_MAX_PIXELS, render.MAX_RENDER_PIXELS, '同伺服器 render 的總像素上限');
+  assert.equal(us.PAGE_MAX_BYTES, require('../image-fetch').DEFAULT_MAX_BYTES, '內容上限同伺服器的下載上限');
+});
+
+test('pageVisibleArea／pageGridPoints／pagePick：只算視窗裡的面積；5×5 格點；最小尺寸＋看得到至少視窗 10%；照面積由大到小取前 4 個', () => {
+  assert.equal(us.pageVisibleArea({ left: -100, top: 0, right: 100, bottom: 50 }, 1200, 800), 5000);
+  assert.equal(us.pageVisibleArea({ left: 1300, top: 0, right: 1400, bottom: 50 }, 1200, 800), 0);
+  const pts = us.pageGridPoints(1000, 500);
+  assert.equal(pts.length, 25);
+  assert.deepEqual(pts[0], { x: 100, y: 50 });
+  assert.deepEqual(pts[24], { x: 900, y: 450 });
+  const r = (l, t, w, h) => ({ left: l, top: t, right: l + w, bottom: t + h, width: w, height: h });
+  const c = (name, rect) => ({ name, rect });
+  const picks = us.pagePick([
+    c('small-view', r(0, 0, 200, 300)),          // 60000 < 96000（視窗 1200×800 的 10%）
+    c('a', r(0, 0, 400, 600)),
+    c('b', r(400, 0, 500, 800)),
+    c('c', r(0, 0, 1200, 800)),
+    c('d', r(100, 100, 300, 400)),
+    c('e', r(850, 0, 350, 800)),
+    c('thin', r(0, 0, 1200, 90)),                // 寬夠但高度不到最小尺寸 100
+    c('offscreen', r(0, 900, 800, 800)),
+  ], 1200, 800, 100);
+  assert.deepEqual(picks.map((p) => p.name), ['c', 'b', 'e', 'a'], '面積由大到小、最多 4 個');
+  assert.equal(picks[0].area, 960000);
+  assert.equal(us.PAGE_MAX_ITEMS, 4);
+  assert.equal(us.PAGE_MIN_VIEW, 0.1);
+  assert.equal(us.pagePick([c('a', r(0, 0, 400, 600)), c('b', r(0, 0, 500, 800))], 1200, 800, 100, 1).length, 1, 'limit');
+});
+
+test('bytesToBase64：和 Buffer 的 base64 相同（含超過一個分段的長度）；pageKeyMatch：只認 Alt+P（不帶 Ctrl／Shift／Meta）', () => {
+  for (const n of [0, 1, 2, 3, 100, 0x8000 + 7]) {
+    const u8 = Uint8Array.from({ length: n }, (_, i) => (i * 37 + 11) & 255);
+    assert.equal(us.bytesToBase64(u8), Buffer.from(u8).toString('base64'), String(n));
+  }
+  const k = (o) => ({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, code: 'KeyP', key: 'p', ...o });
+  assert.equal(us.pageKeyMatch(k()), true);
+  assert.equal(us.pageKeyMatch(k({ key: 'π' })), true, 'Mac 的 Option+P：看 code');
+  assert.equal(us.pageKeyMatch(k({ code: '', key: 'P' })), true);
+  for (const bad of [k({ altKey: false }), k({ ctrlKey: true }), k({ shiftKey: true }), k({ metaKey: true }), k({ code: 'KeyA', key: 'a' }), null]) {
+    assert.equal(us.pageKeyMatch(bad), false, JSON.stringify(bad));
+  }
+});
+
 // ===========================================================================
 // 假環境（從反白翻譯測試的假 DOM 簡化而來，加上 rAF、elementsFromPoint、事件的 stopPropagation）
 // ===========================================================================
@@ -179,7 +288,30 @@ function makeTarget(obj) {
 function makeDom() {
   // decode：驗證譯圖網址用（預設成功；測試可換成依網址失敗或一直不回）；probes 記下每個驗證用的 <img>
   // ctx2d：設成 null → canvas.getContext('2d') 回 null；drawThrows：drawImage 拋錯（模擬 context 掉了）
-  const ctl = { layout: null, decode: () => Promise.resolve(), probes: [], ctx2d: undefined, drawThrows: false };
+  // 翻譯畫面這一頁（讀像素）：每個 canvas／圖的內容用 content（字串）代表，tainted＝被跨來源圖污染；畫到別的 canvas 會帶過去。
+  // getImageData 依 content 產生固定的像素（'blank'＝全白）；contexts 記下每一次 getContext 的 canvas（驗不碰網頁的 canvas）；
+  // jpegSize(q, canvas)：toBlob 回的大小（預設 50000）；images：背景圖用獨立 <img> 載入時，依網址給 { w, h, content } 或 { fail: true }
+  const ctl = { layout: null, decode: null, probes: [], ctx2d: undefined, drawThrows: false, contexts: [], jpegSize: () => 50000, toBlobs: [], images: {} };
+  ctl.decode = (el) => {
+    const im = ctl.images[el.getAttribute('src')];
+    if (!im) return Promise.resolve();
+    if (im.fail) return Promise.reject(new Error('decode'));
+    Object.assign(el, { naturalWidth: im.w, naturalHeight: im.h, content: im.content });
+    return Promise.resolve();
+  };
+  const securityError = () => Object.assign(new Error('tainted'), { name: 'SecurityError' });
+  // content → RGBA（同一個 content 每次相同；不同的 content 差很多）
+  const pixels = (content, n) => {
+    if (typeof content === 'function') return content(n);   // 測試自己給像素（局部改動）
+    const out = new Uint8ClampedArray(n * 4);
+    let seed = 0;
+    for (const ch of String(content)) seed = (seed * 31 + ch.charCodeAt(0)) % 9973;
+    for (let i = 0; i < n; i++) {
+      const v = content === 'blank' ? 255 : (i * 37 + seed * 7) % 256;
+      out.set([v, v, v, 255], i * 4);
+    }
+    return out;
+  };
   class Node {
     constructor(type) { this.nodeType = type; this.parentNode = null; this.childNodes = []; makeTarget(this); }
     get isConnected() {
@@ -228,14 +360,33 @@ function makeDom() {
     // 假的 2D context：記下 clearRect／drawImage（drawImage 連同當下的 canvas 寬高）
     getContext(kind) {
       if (this.tagName !== 'CANVAS' || kind !== '2d' || ctl.ctx2d === null) return null;
+      ctl.contexts.push(this);
       const c = this;
       if (!this.ctx) {
         this.ctx = {
           clearRect: (...a) => { c.ops.push(['clear', ...a]); },
-          drawImage: (b, ...a) => { if (ctl.drawThrows) throw new Error('context lost'); c.drawn = b; c.ops.push(['draw', c.width, c.height, ...a]); },
+          drawImage: (b, ...a) => {
+            if (ctl.drawThrows) throw new Error('context lost');
+            c.drawn = b;
+            c.ops.push(['draw', c.width, c.height, ...a]);
+            c.content = b.content === undefined ? 'img' : b.content;
+            if (b.tainted) c.tainted = true;
+          },
+          fillRect: () => {},
+          getImageData: (x, y, w, h) => {
+            if (c.tainted) throw securityError();
+            return { data: pixels(c.content === undefined ? 'blank' : c.content, w * h) };
+          },
         };
       }
       return this.ctx;
+    }
+    toBlob(cb, type, q) {
+      if (this.tainted) throw securityError();
+      const size = ctl.jpegSize(q, this);
+      const bytes = Uint8Array.from(Buffer.from(`JPEG:${this.content}:${q}`));
+      ctl.toBlobs.push({ canvas: this, type, q, w: this.width, h: this.height, size });
+      Promise.resolve().then(() => cb({ size, type, arrayBuffer: () => Promise.resolve(bytes.buffer.slice(0)) }));
     }
     get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
     get previousElementSibling() {
@@ -290,7 +441,7 @@ function makeDom() {
       const m = ctl.layout && ctl.layout(this);
       return m ? { ...this.rect, width: m.w, height: m.h } : { ...this.rect };
     }
-    checkVisibility() { return true; }
+    checkVisibility() { return this.visible !== false; }   // 測試可設 visible = false（祖先藏起來、透明）
     decode() { ctl.probes.push(this); return ctl.decode(this); }
     focus() {}
     matches() { return false; }
@@ -310,7 +461,12 @@ function makeDom() {
     createTextNode: (v) => new Text(v),
     getElementById: (id) => [...html.descendants()].find((e) => e.id === id) || null,
     querySelector: () => null,
-    querySelectorAll: () => [],
+    // 只認「標籤名, 標籤名」這種選擇器（翻譯畫面這一頁列舉 canvas／img 用），其他照舊回空
+    querySelectorAll: (sel) => {
+      if (!/^[a-z]+(\s*,\s*[a-z]+)*$/i.test(String(sel))) return [];
+      const tags = String(sel).split(',').map((x) => x.trim().toLowerCase());
+      return [...html.descendants()].filter((e) => tags.includes(String(e.tagName).toLowerCase()));
+    },
   });
   return { El, Text, html, head, body, document, ctl };
 }
@@ -339,7 +495,8 @@ async function settle(env, rounds = 4) {
 const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
 
 // bitmap：true＝提供 createImageBitmap（呼叫 env.makeBitmap，預設回 800×600 的假 bitmap、記在 env.bitmaps）；dpr＝devicePixelRatio
-function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = false, bitmap = false, dpr } = {}) {
+// fakeNow：true＝performance.now() 回 env.t（測試自己推時間；canvas 的取樣間隔用）
+function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = false, bitmap = false, dpr, fakeNow = false } = {}) {
   const dom = makeDom();
   const clock = makeClock();
   const logs = [];
@@ -347,7 +504,7 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
   const reads = {};
   const u = new URL(href);
   const loc = { href, origin: u.origin, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
-  const env = { rafq: [], at: () => [], bitmaps: [], bitmapArgs: [], mos: [] };
+  const env = { rafq: [], at: () => [], bitmaps: [], bitmapArgs: [], mos: [], menu: [], t: 0 };
   env.makeBitmap = () => Promise.resolve(fakeBitmap(env));
   const win = makeTarget({ innerHeight: 800, innerWidth: 1200 });
   if (dpr !== undefined) win.devicePixelRatio = dpr;
@@ -376,7 +533,7 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
   class IO { observe() {} unobserve() {} disconnect() {} }
   const ctx = {
     console: { info: (...a) => logs.push(a), log: () => {}, warn: () => {}, error: () => {} },
-    performance, URL: FakeURL, Blob: FakeBlob, atob, Response, TextDecoder, TextEncoder, Promise, Math, JSON,
+    performance: fakeNow ? { now: () => env.t } : performance, URL: FakeURL, Blob: FakeBlob, atob, btoa, Response, TextDecoder, TextEncoder, Promise, Math, JSON,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     requestAnimationFrame: (fn) => { env.rafq.push(fn); return env.rafq.length; },
@@ -400,7 +557,7 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
   const gm = {
     GM_getValue: (k, d) => { reads[k] = (reads[k] || 0) + 1; return k in gmStore ? gmStore[k] : d; },
     GM_setValue: (k, v) => { gmStore[k] = v; },
-    GM_registerMenuCommand: () => {},
+    GM_registerMenuCommand: (label, fn) => { env.menu.push({ label, fn }); },
     GM_xmlhttpRequest: (opts) => {
       const rec = { opts, path: new URL(opts.url).pathname, aborted: false, replied: false, body: opts.data ? JSON.parse(opts.data) : undefined };
       requests.push(rec);
@@ -1034,7 +1191,7 @@ test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一�
   const img = addImg(env);
   hover(env, img);
   const rec = await trigger(env);
-  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.69');
+  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.70');
   reply(rec, 426, { error: { code: 'SCRIPT_TOO_OLD', message: 'x', minVersion: '0.15.50' } });
   await settle(env);
   const TEXT = "This userscript is too old. Reload this page; if that doesn't help, update the userscript from the settings page";
@@ -1045,7 +1202,7 @@ test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一�
   clickBtn(env);
   const settingsReq = last(env, '/api/settings');
   assert.ok(settingsReq, '/api/settings 照常送');
-  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.69');
+  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.70');
   reply(settingsReq, 200, SETTINGS());
   await settle(env);
   assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, submits, '不再交件');
@@ -2146,4 +2303,941 @@ test('canvas 疊層：同一個元素兩個屬性在 transition——transitionr
   frame(env);
   assert.equal(calls, z);
   assert.deepEqual(env.by('img-error'), []);
+});
+
+// ===========================================================================
+// 翻譯畫面這一頁（plans/yakuru-page-capture.md）：canvas、blob: 圖、blob: 背景圖；Alt+P、選單、懸浮球面板
+// ===========================================================================
+
+const CONTENT_SETTINGS = (patch) => ({ ...SETTINGS(patch), meta: { imageContent: true } });
+const BLOB_URL = 'blob:https://example.com/page-1';
+const BG_URL = 'blob:https://comic.example/p1';
+const PAGE_MENU = us.MESSAGES.en.menuTranslatePageImage;
+const pageEnv = (opts = {}) => makeEnv({ gmStore: paired(), bitmap: true, fakeNow: true, ...opts });
+function addCanvas(env, { rect = rectAt(200, 0, 800, 800), w = 1600, h = 1600, content = 'page-1', css = {}, tainted = false, parent = env.dom.body } = {}) {
+  const c = env.dom.document.createElement('canvas');
+  Object.assign(c, { rect, css, content, tainted, page: true });
+  c.width = w;
+  c.height = h;
+  parent.appendChild(c);
+  return c;
+}
+function addBlobImg(env, opts = {}) {
+  const img = addImg(env, { url: BLOB_URL, nw: 1600, nh: 2400, rect: rectAt(300, 0, 533, 800), ...opts });
+  img.content = 'blob-page';
+  return img;
+}
+function addBg(env, { url = BG_URL, rect = rectAt(100, 0, 1000, 800), css = {} } = {}) {
+  const d = env.dom.document.createElement('div');
+  d.rect = rect;
+  d.css = { backgroundImage: `url("${url}")`, backgroundRepeat: 'no-repeat', backgroundAttachment: 'scroll', backgroundSize: 'contain', backgroundPosition: '50% 50%', ...css };
+  env.dom.ctl.images[url] = { w: 1275, h: 1800, content: `bg:${url}` };
+  env.dom.body.appendChild(d);
+  return d;
+}
+// elementsFromPoint：照 els 的順序（上層在前）回包含那一點的元素，最後是 body、html
+function stack(env, els) {
+  env.at = (x, y) => [...els.filter((e) => x >= e.rect.left && x < e.rect.right && y >= e.rect.top && y < e.rect.bottom), env.dom.body, env.dom.html];
+}
+const pageKey = (env, init = {}) => dispatch(env, env.dom.body, 'keydown', { altKey: true, code: 'KeyP', key: 'p', ...init });
+// Alt+P → 每一筆設定請求回伺服器設定 → 等擷取 → 回 { ev, subs（在飛的交件；號碼牌傳輸層對本機一次只放行一筆，所以最多一筆）}
+async function pageGo(env, settings = CONTENT_SETTINGS()) {
+  const ev = pageKey(env);
+  for (const r of live(env, '/api/settings')) reply(r, 200, settings);
+  await settle(env, 8);
+  return { ev, subs: live(env, SUBMIT) };
+}
+// 交件一筆一筆回 done（下一筆才會送出），回全部交件的 body
+async function doneAll(env, result = RESULT) {
+  const out = [];
+  for (let i = 0, s = last(env, SUBMIT); s && i < 10; i++, s = last(env, SUBMIT)) {
+    out.push(s.body);
+    await done(env, s, result);
+  }
+  return out;
+}
+const pageCanvases = (env) => env.dom.ctl.contexts.filter((c) => c.page);
+const jpegOf = (b64) => Buffer.from(b64, 'base64').toString();
+
+test('翻譯畫面這一頁（閒置）：多一個 keydown 監聽；沒有任何計時器、請求、取樣；選單沒有多一項', async () => {
+  const env = pageEnv();
+  addCanvas(env);
+  await settle(env);
+  assert.ok(env.win.ls.some((l) => l.type === 'keydown' && l.capture), 'Alt+P 在捕獲階段聽');
+  assert.equal(env.requests.length, 0);
+  assert.equal(env.clock.timers.size, 0);
+  assert.equal(env.dom.ctl.contexts.length, 0, '閒置不讀像素');
+  assert.ok(!env.menu.some((m) => m.label === PAGE_MENU));
+  assert.deepEqual(env.by('img-page'), []);
+});
+
+test('翻譯畫面這一頁：Alt+P 挑到 canvas、blob 圖、背景圖各送一筆內容（JPEG、不帶網址）；畫成疊層／換 src；絕不對網頁的 canvas 呼叫 getContext', async () => {
+  const env = pageEnv();
+  const cv = addCanvas(env, { rect: rectAt(0, 0, 400, 800) });
+  const img = addBlobImg(env, { rect: rectAt(400, 0, 400, 800) });
+  const bg = addBg(env, { rect: rectAt(800, 0, 400, 800) });
+  stack(env, [cv, img, bg]);
+  const { ev } = await pageGo(env);
+  assert.equal(ev.defaultPrevented, true, '找到候選才攔下');
+  assert.equal(env.requests.filter((r) => r.path === '/api/settings').length, 3, '三張各按一次「譯」');
+  const bodies = await doneAll(env);
+  assert.equal(bodies.length, 3);
+  for (const b of bodies) {
+    assert.deepEqual(Object.keys(b).sort(), ['imageBase64', 'maxBlocks', 'mediaType', 'pageOrigin', 'targetLang', 'urgent']);
+    assert.equal(b.mediaType, 'image/jpeg');
+    assert.equal(b.url, undefined);
+  }
+  assert.deepEqual(bodies.map((b) => jpegOf(b.imageBase64)).sort(), ['JPEG:bg:blob:https://comic.example/p1:0.92', 'JPEG:blob-page:0.92', 'JPEG:page-1:0.92']);
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'start').map((d) => [d.n, d.kinds.split(',').sort().join(','), d.unreadable, d.trigger]),
+    [[3, 'bg,blob,canvas', 0, 'key']]);
+  assert.deepEqual(env.by('img-capture').map((d) => [d.ok, d.kind, d.q]).sort(), [[true, 'bg', 0.92], [true, 'blob', 0.92], [true, 'canvas', 0.92]]);
+  // 擷取：照來源原始大小（canvas 的 width／height、圖的 naturalWidth／Height、背景圖載入後的自然尺寸）
+  assert.deepEqual(env.dom.ctl.toBlobs.map((b) => `${b.w}x${b.h}`).sort(), ['1275x1800', '1600x1600', '1600x2400']);
+  frame(env);
+  // canvas 與背景圖：疊層；blob 圖：換 src（網頁的 canvas 與背景圖的元素一個屬性都不動）
+  assert.equal(part(env, 'ov').length, 2);
+  assert.ok(part(env, 'ov').every(shown));
+  assert.match(img.getAttribute('src'), /^blob:https:\/\/example\.com\/\d+$/);
+  assert.notEqual(img.getAttribute('src'), BLOB_URL);
+  assert.deepEqual(Object.keys(cv.attrs), []);
+  assert.equal(bg.style.getPropertyValue('background-image'), '');
+  assert.deepEqual(pageCanvases(env), [], '從頭到尾沒有對網頁的 canvas 呼叫 getContext');
+  assert.deepEqual(env.by('img-error'), []);
+  // 診斷不帶網址與內容
+  const all = JSON.stringify(env.logs);
+  for (const s of ['comic.example', 'page-1', 'JPEG', bodies[0].imageBase64.slice(0, 12)]) assert.ok(!all.includes(s), s);
+});
+
+test('翻譯畫面這一頁：再按一次 Alt+P → 畫面上在翻、翻好的全部還原（疊層拿掉、blob 圖寫回原網址、請求作廢）', async () => {
+  const env = pageEnv();
+  const cv = addCanvas(env, { rect: rectAt(0, 0, 600, 800) });
+  const img = addBlobImg(env, { rect: rectAt(600, 0, 600, 800) });
+  stack(env, [cv, img]);
+  const { subs } = await pageGo(env);
+  const first = jpegOf(subs[0].body.imageBase64);
+  await done(env, subs[0]);   // 一張翻好、一張還在翻
+  const second = last(env, SUBMIT);
+  assert.ok(second);
+  frame(env);
+  assert.ok(first === 'JPEG:page-1:0.92' ? shown(ovOf(env)) : img.getAttribute('src') !== BLOB_URL, '第一張翻好了');
+  const ev = pageKey(env);
+  assert.equal(ev.defaultPrevented, true);
+  assert.equal(ovOf(env), null);
+  assert.equal(img.getAttribute('src'), BLOB_URL);
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'restore').map((d) => d.n), [2]);
+  // 還在翻的那筆作廢：晚到的結果不換、不記結果
+  const results = env.by('img-result').length;
+  await done(env, second);
+  frame(env);
+  assert.equal(ovOf(env), null);
+  assert.equal(img.getAttribute('src'), BLOB_URL);
+  assert.equal(env.by('img-result').length, results);
+  await settle(env);
+  frame(env);
+  assert.deepEqual(kids(env).map((k) => k.tagName), ['STYLE'], '宿主只剩樣式');
+  // 再按一次又開始翻
+  await pageGo(env);
+  assert.equal((await doneAll(env)).length, 2);
+});
+
+test('翻譯畫面這一頁：超過 4 個只取看得到面積最大的 4 個；被不透明元素擋住的不挑、透明覆蓋層穿過去；空白 canvas 不挑；沒有候選時不攔 Alt+P', async () => {
+  {
+    const env = pageEnv();
+    const cs = [800, 700, 600, 500, 400].map((h, i) => addCanvas(env, { rect: rectAt(i * 240, 0, 240, h), content: `p${i}` }));
+    stack(env, cs);
+    await pageGo(env);
+    assert.deepEqual((await doneAll(env)).map((b) => jpegOf(b.imageBase64)).sort(), ['JPEG:p0:0.92', 'JPEG:p1:0.92', 'JPEG:p2:0.92', 'JPEG:p3:0.92']);
+  }
+  {
+    const env = pageEnv();
+    const cv = addCanvas(env, { rect: rectAt(0, 0, 1200, 800) });
+    const cover = env.dom.document.createElement('div');
+    cover.rect = rectAt(0, 0, 1200, 800);
+    cover.css = { backgroundColor: 'rgb(255, 255, 255)' };
+    env.dom.body.appendChild(cover);
+    stack(env, [cover, cv]);
+    const ev = pageKey(env);
+    assert.equal(ev.defaultPrevented, false, '沒有候選：不攔、什麼都不做');
+    assert.equal(env.requests.length, 0);
+    assert.deepEqual(env.by('img-page').map((d) => d.action), ['none']);
+    cover.css = {};   // 透明的操作層：穿過去
+    const { ev: ev2, subs } = await pageGo(env);
+    assert.equal(ev2.defaultPrevented, true);
+    assert.equal(subs.length, 1);
+  }
+  {
+    const env = pageEnv();
+    const blank = addCanvas(env, { rect: rectAt(0, 0, 600, 800), content: 'blank' });
+    stack(env, [blank]);
+    const ev = pageKey(env);
+    assert.equal(ev.defaultPrevented, false, '一片同色（還沒畫）不算候選');
+    assert.equal(env.requests.length, 0);
+    const small = pageEnv();
+    stack(small, [addCanvas(small, { rect: rectAt(0, 0, 300, 300) })]);   // 90000 < 視窗的 10%（96000）
+    assert.equal(pageKey(small).defaultPrevented, false);
+    assert.equal(small.clock.timers.size, 0);
+  }
+});
+
+test('翻譯畫面這一頁：被跨來源圖污染的 canvas → 那一張顯示「讀不到」、不送請求，幾秒後收起；其他可讀的照常送', async () => {
+  const env = pageEnv();
+  const bad = addCanvas(env, { rect: rectAt(0, 0, 600, 800), tainted: true });
+  const ok = addCanvas(env, { rect: rectAt(600, 0, 600, 800), content: 'ok-page' });
+  stack(env, [bad, ok]);
+  const { ev, subs } = await pageGo(env);
+  assert.equal(ev.defaultPrevented, true);
+  assert.equal(subs.length, 1);
+  assert.equal(jpegOf(subs[0].body.imageBase64), 'JPEG:ok-page:0.92');
+  assert.equal(env.requests.filter((r) => r.path === '/api/settings').length, 1, '讀不到的那張連設定都不讀');
+  const tips = part(env, 'st').map((s) => s.textContent);
+  assert.ok(tips.includes(us.MESSAGES.en.imgPageUnreadable), tips.join('|'));
+  assert.equal(env.by('img-page').find((d) => d.action === 'start').unreadable, 1);
+  env.clock.runTimers(4000);
+  frame(env);
+  assert.ok(!part(env, 'st').map((s) => s.textContent).includes(us.MESSAGES.en.imgPageUnreadable), '幾秒後收起');
+  // 全部讀不到：照樣攔下（有候選），只顯示提示
+  const env2 = pageEnv();
+  stack(env2, [addCanvas(env2, { rect: rectAt(0, 0, 1200, 800), tainted: true })]);
+  assert.equal(pageKey(env2).defaultPrevented, true);
+  assert.equal(env2.requests.length, 0);
+  assert.equal(status(env2).textContent, us.MESSAGES.en.imgPageUnreadable);
+  assert.deepEqual(pageCanvases(env2), []);
+});
+
+test('翻譯畫面這一頁（canvas 換頁）：請求進行中簽章變了 → 請求作廢；疊層在、簽章沒變 → 留著；翻頁（簽章變、寬高變）→ 拿掉（swapped）；取樣每 500ms 一次', async () => {
+  // 進行中
+  {
+    const env = pageEnv();
+    const cv = addCanvas(env);
+    stack(env, [cv]);
+    const { subs } = await pageGo(env);
+    cv.content = 'page-2';
+    frame(env);
+    assert.deepEqual(env.by('img-clear'), [], '不到 500ms 不取樣');
+    env.t = 600;
+    frame(env);
+    assert.deepEqual(env.by('img-clear').map((d) => [d.why, d.phase]), [['swapped', 'loading']], '換頁：請求作廢');
+    await done(env, subs[0]);
+    assert.equal(ovOf(env), null, '晚到的結果不裝');
+    assert.deepEqual(env.by('img-result'), []);
+  }
+  // 翻好之後
+  const env = pageEnv();
+  const cv = addCanvas(env);
+  stack(env, [cv]);
+  const { subs } = await pageGo(env);
+  await done(env, subs[0]);
+  assert.ok(shown(ovOf(env)));
+  const samples = () => env.dom.ctl.contexts.length;
+  let n = samples();
+  frame(env);
+  frame(env);
+  assert.equal(samples(), n, '500ms 內不重取樣');
+  env.t = 700;
+  cv.content = 'page-1';   // 重畫同一頁
+  frame(env);
+  assert.equal(samples(), n + 1, '到了間隔取樣一次');
+  assert.ok(shown(ovOf(env)), '簽章沒變：疊層留著');
+  n = samples();
+  cv.content = 'page-2';
+  env.t = 1300;
+  frame(env);
+  assert.equal(ovOf(env), null, '翻頁：疊層拿掉');
+  assert.equal(env.bitmaps[0].closed, true);
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped']);
+  // 寬高變了也算（不用等取樣）
+  const env2 = pageEnv();
+  const c2 = addCanvas(env2);
+  stack(env2, [c2]);
+  await done(env2, (await pageGo(env2)).subs[0]);
+  c2.width = 1200;
+  frame(env2);
+  assert.equal(ovOf(env2), null);
+  // 疊層都拿掉之後（閒置）不再取樣
+  leave(env2);
+  const z = env2.dom.ctl.contexts.length;
+  env2.t = 99999;
+  frame(env2);
+  frame(env2);
+  assert.equal(env2.dom.ctl.contexts.length, z);
+  assert.equal(env2.rafq.length, 0);
+  assert.deepEqual(pageCanvases(env), []);
+});
+
+test('翻譯畫面這一頁（canvas）：擷取之後、回應回來之前重畫 → 譯圖不裝；譯圖解碼期間重畫 → 不裝、bitmap 收回', async () => {
+  {
+    const env = pageEnv();
+    const cv = addCanvas(env);
+    stack(env, [cv]);
+    const { subs } = await pageGo(env);
+    cv.content = 'page-2';   // 不到取樣間隔：逐格檢查還沒發現
+    await done(env, subs[0]);
+    assert.equal(ovOf(env), null);
+    assert.equal(env.bitmapArgs.length, 0, '連解碼都沒做');
+    assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped']);
+  }
+  {
+    const env = pageEnv();
+    const cv = addCanvas(env);
+    stack(env, [cv]);
+    let open;
+    env.makeBitmap = () => new Promise((r) => { open = r; });
+    const { subs } = await pageGo(env);
+    await done(env, subs[0]);
+    assert.equal(env.bitmapArgs.length, 1);
+    cv.content = 'page-2';
+    const bmp = fakeBitmap(env);
+    open(bmp);
+    await settle(env);
+    frame(env);
+    assert.equal(bmp.closed, true);
+    assert.equal(ovOf(env), null);
+    assert.equal(env.by('img-swap').length, 0);
+    assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped']);
+  }
+});
+
+test('翻譯畫面這一頁（背景圖）：疊層照 background-size／position 擺；背景圖換了 → 拿掉；有 padding、border、兩層、repeat、fixed 的不挑；載不進來 → 抓不到', async () => {
+  const env = pageEnv();
+  const bg = addBg(env);
+  stack(env, [bg]);
+  const { subs } = await pageGo(env);
+  assert.equal(subs.length, 1);
+  await done(env, subs[0]);
+  const ov = ovOf(env);
+  assert.ok(shown(ov));
+  // contain：1275×1800 放進 1000×800 → 高 800、寬 566.7，水平置中
+  assert.deepEqual(cssBox(ov), ['316.7px', '0px', '566.7px', '800px']);
+  assert.equal(env.dom.ctl.probes.length, 1, '背景圖用獨立的 <img> 載入一次');
+  assert.equal(env.dom.ctl.probes[0].parentNode, null, '不放進網頁');
+  bg.css = { ...bg.css, backgroundImage: 'url("blob:https://comic.example/p2")' };
+  frame(env);
+  assert.equal(ovOf(env), null);
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped']);
+  for (const [label, css] of [['padding', { paddingTop: '8px' }], ['border', { borderLeftWidth: '2px' }],
+    ['兩層', { backgroundImage: `url("${BG_URL}"), url("${BG_URL}")` }], ['repeat', { backgroundRepeat: 'repeat' }], ['fixed', { backgroundAttachment: 'fixed' }],
+    ['不是 blob', { backgroundImage: 'url("https://comic.example/p1.jpg")' }]]) {
+    const e = pageEnv();
+    stack(e, [addBg(e, { css })]);
+    assert.equal(pageKey(e).defaultPrevented, false, label);
+    assert.equal(e.requests.length, 0, label);
+  }
+  const f = pageEnv();
+  const b2 = addBg(f);
+  f.dom.ctl.images[BG_URL] = { fail: true };
+  stack(f, [b2]);
+  const r = await pageGo(f);
+  assert.equal(r.subs.length, 0);
+  assert.equal(status(f).textContent, us.MESSAGES.en.imgFetch);
+});
+
+test('翻譯畫面這一頁：太大 → 先縮到單邊 4096；JPEG 超過 3.5 MB 降到 0.8 再試；還是太大 → 圖片太大、不送', async () => {
+  const env = pageEnv();
+  const cv = addCanvas(env, { rect: rectAt(0, 0, 1200, 800), w: 8000, h: 3000 });
+  stack(env, [cv]);
+  env.dom.ctl.jpegSize = (q) => (q > 0.85 ? 4 * 1024 * 1024 : 3 * 1024 * 1024);
+  const { subs } = await pageGo(env);
+  assert.equal(subs.length, 1);
+  assert.deepEqual(env.dom.ctl.toBlobs.map((b) => [b.w, b.h, b.q, b.type]), [[4096, 1536, 0.92, 'image/jpeg'], [4096, 1536, 0.8, 'image/jpeg']]);
+  assert.equal(jpegOf(subs[0].body.imageBase64), 'JPEG:page-1:0.8');
+  const big = pageEnv();
+  stack(big, [addCanvas(big)]);
+  big.dom.ctl.jpegSize = () => 4 * 1024 * 1024;
+  const r = await pageGo(big);
+  assert.equal(r.subs.length, 0);
+  assert.equal(status(big).textContent, us.MESSAGES.en.imgTooLarge);
+  assert.deepEqual(big.by('img-capture').map((d) => [d.ok, d.issue]), [[false, 'imgTooLarge']]);
+});
+
+test('翻譯畫面這一頁：一般網址的 <img>（長條漫畫）走既有的網址交件；焦點在輸入框、按住連發、只按 Alt+Shift+P、網頁自己發的按鍵、圖片翻譯關掉、網站停用、全螢幕時都不動作', async () => {
+  const env = pageEnv();
+  const a = addImg(env, { rect: rectAt(200, 0, 800, 500) });
+  stack(env, [a]);
+  const { subs } = await pageGo(env, SETTINGS());
+  assert.equal(subs.length, 1);
+  assert.equal(subs[0].body.url, PLAIN);
+  assert.equal(subs[0].body.imageBase64, undefined);
+  assert.equal(env.dom.ctl.contexts.length, 0, '網址路徑不讀像素');
+  const quiet = (label, setup, init = {}) => {
+    const e = pageEnv(setup.opts || {});
+    stack(e, [addCanvas(e)]);
+    if (setup.fn) setup.fn(e);
+    const ev = pageKey(e, init);
+    assert.equal(ev.defaultPrevented, false, label);
+    assert.equal(e.requests.length, 0, label);
+  };
+  quiet('輸入框', { fn: (e) => { const i = e.dom.document.createElement('input'); e.dom.body.appendChild(i); e.dom.document.activeElement = i; } });
+  quiet('contenteditable', { fn: (e) => { const d = e.dom.document.createElement('div'); d.setAttribute('contenteditable', 'true'); e.dom.body.appendChild(d); e.dom.document.activeElement = d; } });
+  quiet('連發', {}, { repeat: true });
+  quiet('Alt+Shift+P', {}, { shiftKey: true });
+  quiet('Ctrl+Alt+P', {}, { ctrlKey: true });
+  quiet('不是親手按的', {}, { isTrusted: false });
+  quiet('關掉', { opts: { gmStore: paired({ settingsCache: JSON.stringify(us.settingsCacheFrom({ general: {}, image: { enabled: false, minSize: 100 } })) }) } });
+  quiet('停用', { opts: { gmStore: paired({ settingsCache: JSON.stringify(us.settingsCacheFrom({ general: { disabledSites: ['example.com'] }, image: { enabled: true, minSize: 100 } })) }) } });
+  quiet('全螢幕', { fn: (e) => { e.dom.document.fullscreenElement = e.dom.body; } });
+});
+
+test('翻譯畫面這一頁（blob 圖的游標按鈕）：出「譯」、送的是內容、換 src、按「原」寫回；伺服器沒有 imageContent → 提示伺服器太舊、記下來，之後 blob 圖不出按鈕；Alt+P 重讀設定、仍是舊的就不送', async () => {
+  const env = pageEnv();
+  const img = addBlobImg(env);
+  hover(env, img);
+  assert.ok(shown(btn(env)), 'blob 圖也出按鈕');
+  const sub = await trigger(env, CONTENT_SETTINGS());
+  assert.equal(sub.body.mediaType, 'image/jpeg');
+  assert.equal(jpegOf(sub.body.imageBase64), 'JPEG:blob-page:0.92');
+  assert.equal(sub.body.url, undefined);
+  assert.equal(env.gmStore.imageContent, '1');
+  await done(env, sub);
+  assert.notEqual(img.getAttribute('src'), BLOB_URL);
+  clickBtn(env);
+  assert.equal(img.getAttribute('src'), BLOB_URL);
+  // 舊伺服器
+  const old = pageEnv();
+  const i2 = addBlobImg(old);
+  hover(old, i2);
+  clickBtn(old);
+  reply(last(old, '/api/settings'), 200, SETTINGS());
+  await settle(old);
+  assert.equal(status(old).textContent, us.MESSAGES.en.serverOutdated);
+  assert.equal(old.requests.filter((r) => r.path === SUBMIT).length, 0);
+  assert.equal(old.gmStore.imageContent, '0');
+  old.clock.runTimers(5000);
+  leave(old);
+  hover(old, i2);
+  assert.ok(!shown(btn(old)), '確定舊伺服器：blob 圖不出按鈕');
+  stack(old, [addCanvas(old)]);
+  const before = old.requests.filter((r) => r.path === '/api/settings').length;
+  const r2 = await pageGo(old, SETTINGS());
+  assert.equal(r2.ev.defaultPrevented, true, 'Alt+P 重讀設定（伺服器可能已更新）');
+  assert.equal(old.requests.filter((r) => r.path === '/api/settings').length, before + 1);
+  assert.equal(r2.subs.length, 0, '仍是舊的：不送');
+  // 一開始就知道是舊伺服器（別的分頁讀過）
+  const known = pageEnv({ gmStore: paired({ imageContent: '0' }) });
+  hover(known, addBlobImg(known));
+  assert.equal(btn(known), null);
+});
+
+test('翻譯畫面這一頁：選單與懸浮球面板列在游標經過新來源的候選之前不存在、之後存在；一般網址的圖不算；面板列帶（Alt+P）、點了照開關；沒有候選時球旁提示', async () => {
+  const env = pageEnv();
+  const plain = addImg(env, { rect: rectAt(0, 0, 600, 800) });
+  const cv = addCanvas(env, { rect: rectAt(600, 0, 600, 800) });
+  stack(env, [plain]);   // canvas 還不在命中清單裡（面板打開時挑不到）
+  const openPanel = () => {
+    const root = env.dom.document.getElementById('yakuru-ball')._shadow;
+    const ball = [...root.descendants()].find((e) => e.classList.contains('ball'));
+    for (const l of [...ball.ls]) if (l.type === 'click') l.fn({ type: 'click', isTrusted: true, target: ball, preventDefault() {}, stopPropagation() {} });
+    return [...root.descendants()].find((e) => e.getAttribute('aria-label') === `${PAGE_MENU} (Alt+P)`) || null;
+  };
+  const closePanel = () => { for (const l of [...env.win.ls]) if (l.type === 'pointerdown' && l.capture) l.fn({ type: 'pointerdown', isTrusted: true, target: env.dom.body, composedPath: () => [env.dom.body] }); };
+  await settle(env);
+  assert.equal(openPanel(), null, '還沒經過、面板打開時也挑不到：面板沒有這一列');
+  closePanel();
+  hover(env, plain, { clientX: 100, clientY: 100 });
+  assert.ok(!env.menu.some((m) => m.label === PAGE_MENU), '一般網址的圖不算');
+  env.at = () => [cv, env.dom.body, env.dom.html];
+  dispatch(env, cv, 'pointermove', { clientX: 900, clientY: 300 });
+  frame(env);
+  assert.equal(env.menu.filter((m) => m.label === PAGE_MENU).length, 1, '經過 canvas：選單多一項');
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'arm').map((d) => d.kind), ['canvas']);
+  assert.equal(btn(env) && shown(btn(env)) && env.by('img-page').length, 1, 'canvas 不出游標按鈕');
+  stack(env, [plain, cv]);
+  const row = openPanel();
+  assert.ok(row, '面板多一列');
+  assert.equal(row.getAttribute('aria-checked'), 'false');
+  for (const l of [...row.ls]) if (l.type === 'click') l.fn({ type: 'click', isTrusted: true, target: row });
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env, 8);
+  assert.equal(env.by('img-trigger').length, 2, '面板列＝Alt+P：兩張各按一次');
+  assert.equal(live(env, SUBMIT).length, 1);
+  const row2 = openPanel();
+  assert.equal(row2.getAttribute('aria-checked'), 'true', '畫面上有在翻的：開著');
+  closePanel();
+  // 選單：畫面上有在翻的 → 還原；之後沒有候選 → 球旁提示
+  env.menu.find((m) => m.label === PAGE_MENU).fn();
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'restore').map((d) => [d.n, d.trigger]), [[2, 'menu']]);
+  stack(env, []);
+  env.menu.find((m) => m.label === PAGE_MENU).fn();
+  const bubble = [...env.dom.document.getElementById('yakuru-ball')._shadow.descendants()].find((e) => e.classList.contains('bubble'));
+  assert.equal(bubble.textContent, us.MESSAGES.en.imgPageNone);
+  assert.deepEqual(env.by('img-error'), []);
+});
+
+test('翻譯畫面這一頁：同源大框架裡 Alt+P 處理框架自己的文件（沒有選單）', async () => {
+  const env = pageEnv({ iframe: 'same-large' });
+  const cv = addCanvas(env, { rect: rectAt(0, 0, 1200, 800) });
+  stack(env, [cv]);
+  const { ev, subs } = await pageGo(env);
+  assert.equal(ev.defaultPrevented, true);
+  assert.equal(subs.length, 1);
+  assert.deepEqual(env.menu, []);
+});
+
+test('翻譯畫面這一頁：三語訊息齊全（讀不到、沒有候選、選單名稱）', () => {
+  for (const lang of ['zh-TW', 'en', 'ja']) for (const k of ['imgPageUnreadable', 'imgPageNone', 'menuTranslatePageImage']) assert.ok(us.MESSAGES[lang][k], `${lang} ${k}`);
+  assert.equal(us.MESSAGES['zh-TW'].imgPageUnreadable, '這個網站把畫面保護起來，讀不到內容');
+  assert.equal(us.MESSAGES['zh-TW'].imgPageNone, '畫面上沒有找到可以翻的圖');
+  assert.equal(us.MESSAGES['zh-TW'].menuTranslatePageImage, '翻譯畫面上的圖');
+  assert.equal(us.MESSAGES.en.menuTranslatePageImage, 'Translate images on screen');
+  assert.equal(us.MESSAGES.ja.menuTranslatePageImage, '画面の画像を翻訳');
+});
+
+// ---- Codex 審查（翻譯畫面這一頁）----
+
+// 灰階格子：dark 裡的格子是黑（0），其餘白（255）
+const cells = (dark) => (n) => {
+  const out = new Uint8ClampedArray(n * 4);
+  for (let i = 0; i < n; i++) { const v = dark(i) ? 0 : 255; out.set([v, v, v, 255], i * 4); }
+  return out;
+};
+
+test('翻譯畫面這一頁（Codex #1）：記著舊伺服器（imageContent=0）後伺服器升級了——Alt+P 重查設定，支援就改回 1 照常送；仍不支援才在圖上提示；閒置不發請求', async () => {
+  {
+    const env = pageEnv({ gmStore: paired({ imageContent: '0' }) });
+    const cv = addCanvas(env);
+    stack(env, [cv]);
+    await settle(env);
+    assert.equal(env.requests.length, 0, '閒置不查');
+    const { ev, subs } = await pageGo(env);
+    assert.equal(ev.defaultPrevented, true, 'Alt+P 攔下');
+    assert.equal(env.gmStore.imageContent, '1', '查到支援 → 改回 1');
+    assert.equal(subs.length, 1);
+    assert.equal(subs[0].body.mediaType, 'image/jpeg');
+    assert.equal(subs[0].body.url, undefined);
+  }
+  {
+    const env = pageEnv({ gmStore: paired({ imageContent: '0' }) });
+    stack(env, [addCanvas(env)]);
+    const { ev, subs } = await pageGo(env, SETTINGS());
+    assert.equal(ev.defaultPrevented, true);
+    assert.equal(subs.length, 0, '仍不支援：不送');
+    assert.equal(status(env).textContent, us.MESSAGES.en.serverOutdated, '仍不支援：提示伺服器太舊');
+    assert.equal(env.gmStore.imageContent, '0');
+  }
+  {
+    // 沒有新來源的候選：不查
+    const env = pageEnv({ gmStore: paired({ imageContent: '0' }) });
+    stack(env, []);
+    assert.equal(pageKey(env).defaultPrevented, false);
+    assert.equal(env.requests.length, 0);
+  }
+});
+
+test('翻譯畫面這一頁（Codex #1）：記著舊伺服器時，游標經過 blob 圖或 canvas 重查設定一次——支援就出按鈕／選單；仍不支援之後不再查；一般網址的圖不查', async () => {
+  {
+    const env = pageEnv({ gmStore: paired({ imageContent: '0' }) });
+    const img = addBlobImg(env);
+    hover(env, img);
+    assert.equal(live(env, '/api/settings').length, 1, '經過 blob 圖：重查一次');
+    reply(last(env, '/api/settings'), 200, CONTENT_SETTINGS());
+    await settle(env);
+    frame(env);
+    assert.equal(env.gmStore.imageContent, '1');
+    assert.ok(shown(btn(env)), '支援 → 出「譯」');
+  }
+  {
+    const env = pageEnv({ gmStore: paired({ imageContent: '0' }) });
+    const cv = addCanvas(env, { rect: rectAt(0, 0, 1200, 800) });
+    env.at = () => [cv, env.dom.body, env.dom.html];
+    dispatch(env, cv, 'pointermove', { clientX: 600, clientY: 400 });
+    frame(env);
+    assert.equal(live(env, '/api/settings').length, 1, '經過 canvas：重查一次');
+    reply(last(env, '/api/settings'), 200, CONTENT_SETTINGS());
+    await settle(env);
+    frame(env);
+    assert.equal(env.menu.filter((m) => m.label === PAGE_MENU).length, 1, '支援 → 選單出現');
+  }
+  {
+    const env = pageEnv({ gmStore: paired({ imageContent: '0' }) });
+    const img = addBlobImg(env);
+    hover(env, img);
+    reply(last(env, '/api/settings'), 200, SETTINGS());
+    await settle(env);
+    frame(env);
+    assert.equal(btn(env), null, '仍不支援：不出按鈕');
+    leave(env);
+    hover(env, img);
+    hover(env, img);
+    assert.equal(env.requests.filter((r) => r.path === '/api/settings').length, 1, '這一頁查過一次就不再查');
+  }
+  {
+    const env = pageEnv({ gmStore: paired({ imageContent: '0' }) });
+    hover(env, addImg(env));
+    assert.equal(env.requests.filter((r) => r.path === '/api/settings').length, 0, '一般網址的圖不查');
+  }
+});
+
+test('翻譯畫面這一頁（Codex #2）：pageBgSource 只收 parseObjectPos 解得出來的 background-position；三、四個值的寫法不當候選', () => {
+  const base = { backgroundImage: 'url("blob:https://comic.example/abc")', backgroundRepeat: 'no-repeat', backgroundAttachment: 'scroll', backgroundSize: 'contain',
+    paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px', paddingLeft: '0px', borderTopWidth: '0px', borderRightWidth: '0px', borderBottomWidth: '0px', borderLeftWidth: '0px' };
+  for (const pos of ['right 10px bottom 20px', 'right 10px top', 'left 5% top 0px', 'calc(50% + 2em) 0px', 'foo bar', '10px 20px 30px']) {
+    assert.equal(us.pageBgSource({ ...base, backgroundPosition: pos }), null, pos);
+  }
+  for (const pos of ['50% 50%', 'center top', 'right bottom', '0px 0px', 'calc(50% + 10px) 0%', 'left']) {
+    assert.ok(us.pageBgSource({ ...base, backgroundPosition: pos }), pos);
+  }
+});
+
+test('翻譯畫面這一頁（Codex #3）：pageSigChanged——平均差超過門檻，或差很大的格子達到門檻都算換頁；完全相同、小雜訊、少數幾格不算', () => {
+  const N = us.PAGE_SIG_SIDE * us.PAGE_SIG_SIDE;
+  const sig = (f) => Uint8Array.from({ length: N }, (_, i) => f(i));
+  const base = sig((i) => (i < 100 ? 0 : 255));
+  assert.equal(us.pageSigChanged(base, sig((i) => (i < 100 ? 0 : 255))), false, '完全相同');
+  assert.equal(us.pageSigChanged(base, sig((i) => (i < 100 ? 3 : 250))), false, '每格差個位數（重畫的取樣誤差）');
+  const local = sig((i) => (i < 100 || (i >= 200 && i < 230) ? 0 : 255));
+  assert.ok(us.pageSigDiff(base, local) <= us.PAGE_SIG_TOL, '平均差在門檻內（30 格白變黑）');
+  assert.equal(us.pageSigChanged(base, local), true, '局部大改：算換頁');
+  assert.equal(us.pageSigChanged(base, sig((i) => (i < 100 || (i >= 200 && i < 200 + us.PAGE_SIG_CELLS - 1) ? 0 : 255))), false, '差很大的格子少於門檻：不算');
+  assert.equal(us.pageSigChanged(base, sig((i) => (i < 100 || (i >= 200 && i < 200 + us.PAGE_SIG_CELLS) ? 0 : 255))), true, '剛好達到門檻：算');
+  assert.equal(us.pageSigChanged(base, sig(() => 128)), true, '整張不同');
+  assert.equal(us.pageSigChanged(null, base), true);
+});
+
+test('翻譯畫面這一頁（Codex #3）：canvas 局部大改（30 格白變黑、平均差在門檻內）→ 疊層拿掉；同一個畫面連續取樣很多次 → 疊層一直留著', async () => {
+  const page1 = cells((i) => i < 100);
+  {
+    const env = pageEnv();
+    const cv = addCanvas(env, { content: page1 });
+    stack(env, [cv]);
+    const { subs } = await pageGo(env);
+    await done(env, subs[0]);
+    assert.ok(shown(ovOf(env)));
+    for (let k = 1; k <= 30; k++) {
+      env.t = k * 600;
+      cv.content = cells((i) => i < 100);   // 同一個畫面重畫
+      frame(env);
+    }
+    assert.ok(shown(ovOf(env)), '同畫面連續取樣 30 次：疊層留著');
+    assert.deepEqual(env.by('img-clear'), []);
+    cv.content = cells((i) => i < 100 || (i >= 200 && i < 230));
+    env.t = 99999;
+    frame(env);
+    assert.equal(ovOf(env), null, '局部大改：疊層拿掉');
+    assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped']);
+  }
+});
+
+// ---- Edge 驗收後的修正（翻譯畫面這一頁）----
+
+test('翻譯畫面這一頁（E2）：同一張 canvas 翻好 → 重畫成下一頁、疊層拿掉 → 按一次 Alt+P 就送出新的一筆（不被當成還原）', async () => {
+  const env = pageEnv();
+  const cv = addCanvas(env, { rect: rectAt(0, 0, 1200, 800) });
+  stack(env, [cv]);
+  const first = await pageGo(env);
+  await done(env, first.subs[0]);
+  assert.ok(shown(ovOf(env)));
+  cv.content = 'page-2';
+  env.t = 4000;
+  frame(env);
+  assert.equal(ovOf(env), null, '翻頁：疊層拿掉');
+  env.t = 8000;
+  frame(env);
+  const again = await pageGo(env);
+  assert.deepEqual(env.by('img-page').filter((d) => d.action !== 'arm').map((d) => d.action), ['start', 'start'], '第二次也是開始翻，不是還原');
+  assert.equal(again.ev.defaultPrevented, true);
+  assert.equal(again.subs.length, 1, '送出新的一筆');
+  assert.equal(jpegOf(again.subs[0].body.imageBase64), 'JPEG:page-2:0.92');
+});
+
+test('翻譯畫面這一頁（E2）：翻好的 canvas 被網站藏起來或被別張 canvas 蓋住（疊層跟著藏）→ 按一次 Alt+P 就翻畫面上看得到的那張（看不到的不算「畫面上已翻」）', async () => {
+  for (const [label, hideA] of [
+    ['換到上面另一張 canvas', (env, a, b) => stack(env, [b, a])],
+    ['visibility:hidden', (env, a, b) => { a.css = { ...a.css, visibility: 'hidden' }; stack(env, [b, a]); }],
+  ]) {
+    const env = pageEnv();
+    const a = addCanvas(env, { rect: rectAt(0, 0, 1200, 800), content: 'page-1' });
+    stack(env, [a]);
+    const first = await pageGo(env);
+    await done(env, first.subs[0]);
+    assert.ok(shown(ovOf(env)), label);
+    const b = addCanvas(env, { rect: rectAt(0, 0, 1200, 800), content: 'page-2' });
+    hideA(env, a, b);
+    poke(env);   // 網站動了 DOM：下一格重取遮擋
+    env.t = 1000;
+    frame(env);
+    assert.ok(!shown(ovOf(env)), `${label}：疊層藏起來`);
+    const again = await pageGo(env);
+    assert.deepEqual(env.by('img-page').filter((d) => d.action !== 'arm').map((d) => d.action), ['start', 'start'], label);
+    assert.equal(again.subs.length, 1, label);
+    assert.equal(jpegOf(again.subs[0].body.imageBase64), 'JPEG:page-2:0.92', label);
+  }
+});
+
+test('翻譯畫面這一頁（E2）：同一個 blob 圖、同一個背景圖元素換成下一頁 → 譯圖拿掉 → 按一次 Alt+P 就送出新的一筆', async () => {
+  {
+    const env = pageEnv();
+    const img = addBlobImg(env, { rect: rectAt(0, 0, 1200, 800) });
+    stack(env, [img]);
+    const first = await pageGo(env);
+    await done(env, first.subs[0]);
+    assert.notEqual(img.getAttribute('src'), BLOB_URL);
+    img.setAttribute('src', 'blob:https://example.com/page-2');
+    img.content = 'blob-page-2';
+    frame(env);
+    assert.deepEqual(env.by('img-clear').map((d) => d.why), ['site']);
+    const again = await pageGo(env);
+    assert.deepEqual(env.by('img-page').filter((d) => d.action !== 'arm').map((d) => d.action), ['start', 'start'], 'blob');
+    assert.equal(again.subs.length, 1);
+    assert.equal(jpegOf(again.subs[0].body.imageBase64), 'JPEG:blob-page-2:0.92');
+  }
+  {
+    const env = pageEnv();
+    const bg = addBg(env, { rect: rectAt(0, 0, 1200, 800) });
+    stack(env, [bg]);
+    const first = await pageGo(env);
+    await done(env, first.subs[0]);
+    assert.ok(shown(ovOf(env)));
+    const next = 'blob:https://comic.example/p2';
+    env.dom.ctl.images[next] = { w: 1275, h: 1800, content: 'bg:p2' };
+    bg.css = { ...bg.css, backgroundImage: `url("${next}")` };
+    frame(env);
+    assert.equal(ovOf(env), null);
+    const again = await pageGo(env);
+    assert.deepEqual(env.by('img-page').filter((d) => d.action !== 'arm').map((d) => d.action), ['start', 'start'], 'bg');
+    assert.equal(again.subs.length, 1);
+    assert.equal(jpegOf(again.subs[0].body.imageBase64), 'JPEG:bg:p2:0.92');
+  }
+});
+
+// 命中測試找不到的 canvas（Comici、GigaViewer：canvas 與祖先都是 pointer-events:none，elementsFromPoint 的清單裡沒有它）
+function unhitReader(env, { lefts = [283, -700, -1400], w = 633, h = 900, tainted = false } = {}) {
+  const nav = env.dom.document.createElement('div');   // 閱讀器透明的導覽層
+  nav.rect = rectAt(0, 0, 1200, 800);
+  env.dom.body.appendChild(nav);
+  const wrap = env.dom.document.createElement('div');
+  wrap.css = { pointerEvents: 'none' };
+  wrap.rect = rectAt(0, 0, 1200, 800);
+  env.dom.body.appendChild(wrap);
+  const cvs = lefts.map((left) => addCanvas(env, { rect: rectAt(left, 0, w, h), w: Math.round(w * 1.5), h: Math.round(h * 1.5), content: `p${left}`, tainted, css: { pointerEvents: 'none' }, parent: wrap }));
+  env.at = () => [nav, env.dom.body, env.dom.html];
+  return { nav, wrap, cvs };
+}
+
+test('翻譯畫面這一頁（E1）：pointer-events:none、不在命中清單裡的 canvas 也挑得到（Comici：三張只有一張在視窗裡）；Alt+P 攔下、送一筆、選單晚註冊', async () => {
+  const env = pageEnv();
+  unhitReader(env);
+  const { ev, subs } = await pageGo(env);
+  assert.equal(ev.defaultPrevented, true);
+  assert.equal(subs.length, 1);
+  assert.equal(jpegOf(subs[0].body.imageBase64), 'JPEG:p283:0.92', '只挑視窗裡的那張');
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'start').map((d) => [d.n, d.kinds]), [[1, 'canvas']]);
+  assert.equal(env.menu.filter((m) => m.label === PAGE_MENU).length, 1, 'Alt+P 挑到 → 選單出現');
+  assert.deepEqual(pageCanvases(env), [], '不碰網頁的 canvas');
+});
+
+test('翻譯畫面這一頁（E1）：列舉到的元素——看不到的（checkVisibility）、pointer-events 不是 none 卻不在清單裡的、在清單裡但中心點被不透明元素蓋住的都不挑', async () => {
+  {
+    const env = pageEnv();
+    const { cvs } = unhitReader(env, { lefts: [283] });
+    cvs[0].visible = false;
+    assert.equal(pageKey(env).defaultPrevented, false, '看不到');
+    assert.equal(env.requests.length, 0);
+  }
+  {
+    const env = pageEnv();
+    const { cvs } = unhitReader(env, { lefts: [283] });
+    cvs[0].css = {};
+    assert.equal(pageKey(env).defaultPrevented, false, 'pointer-events 不是 none 卻不在清單裡');
+  }
+  {
+    const env = pageEnv();
+    const { cvs } = unhitReader(env, { lefts: [283] });
+    cvs[0].css = {};
+    const cover = env.dom.document.createElement('div');
+    cover.css = { backgroundColor: 'rgb(0, 0, 0)' };
+    cover.rect = rectAt(0, 0, 1200, 800);
+    env.at = () => [cover, cvs[0], env.dom.body, env.dom.html];
+    assert.equal(pageKey(env).defaultPrevented, false, '被蓋住');
+  }
+});
+
+test('翻譯畫面這一頁（E1）：不在命中清單裡的來源，疊層的遮擋取樣判斷不了 → 整張畫（後面有底色的兄弟元素不算擋、不挖洞、不藏）', async () => {
+  const env = pageEnv();
+  const { nav } = unhitReader(env, { lefts: [283] });
+  const back = env.dom.document.createElement('div');   // 閱讀器的黑底（canvas 的兄弟、在後面）
+  back.css = { backgroundColor: 'rgb(0, 0, 0)' };
+  back.rect = rectAt(0, 0, 1200, 800);
+  env.dom.body.insertBefore(back, env.dom.body.childNodes[0]);
+  env.at = () => [nav, back, env.dom.body, env.dom.html];
+  const { subs } = await pageGo(env);
+  await done(env, subs[0]);
+  poke(env);
+  frame(env);
+  const c = ovOf(env);
+  assert.ok(shown(c), '不藏');
+  assert.deepEqual(holesOf(c), [], '不挖洞');
+});
+
+test('翻譯畫面這一頁（E1）：GigaViewer——兩張 pointer-events:none、被跨來源圖污染的 canvas → 各自顯示讀不到、不送請求', async () => {
+  const env = pageEnv();
+  unhitReader(env, { lefts: [52, 600], w: 548, h: 800, tainted: true });
+  const { ev, subs } = await pageGo(env);
+  assert.equal(ev.defaultPrevented, true);
+  assert.equal(subs.length, 0);
+  assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, 0);
+  assert.deepEqual(part(env, 'st').map((e) => e.textContent), [us.MESSAGES.en.imgPageUnreadable, us.MESSAGES.en.imgPageUnreadable]);
+});
+
+test('翻譯畫面這一頁（E1）：游標經過不到候選的網站——懸浮球面板打開時挑一次候選，有就出那一列', async () => {
+  const env = pageEnv();
+  unhitReader(env);
+  await settle(env);
+  const root = env.dom.document.getElementById('yakuru-ball')._shadow;
+  const ball = [...root.descendants()].find((e) => e.classList.contains('ball'));
+  for (const l of [...ball.ls]) if (l.type === 'click') l.fn({ type: 'click', isTrusted: true, target: ball, preventDefault() {}, stopPropagation() {} });
+  const row = [...root.descendants()].find((e) => e.getAttribute('aria-label') === `${PAGE_MENU} (Alt+P)`) || null;
+  assert.ok(row, '面板有這一列');
+  assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, 0, '只挑、不翻');
+  assert.deepEqual(pageCanvases(env), []);
+});
+
+test('canvas 疊層（既有 <img> 路徑不變）：取樣點的命中清單裡沒有原圖（例如被祖先的圓角／clip-path 裁掉）、有非祖先的不透明元素 → 照舊算遮擋：局部挖洞、全蓋住就藏', async () => {
+  const env = cspEnv();
+  const wrap = env.dom.document.createElement('div');
+  wrap.rect = rectAt(0, 0, 1200, 2000);
+  env.dom.body.appendChild(wrap);
+  await canvasDone(env, { parent: wrap });
+  leave(env);
+  frame(env);
+  const c = ovOf(env);
+  const { body, html } = env.dom;
+  const el = (css, rect) => { const e = env.dom.document.createElement('div'); e.css = css; e.rect = rect; env.dom.body.appendChild(e); return e; };
+  const header = el({ backgroundColor: 'rgb(255, 255, 255)' }, rectAt(0, 0, 1200, 150));
+  env.at = (x, y) => (y < 150 ? [header, wrap, body, html] : [wrap, body, html]);
+  poke(env);
+  frame(env);
+  assert.ok(shown(c));
+  assert.deepEqual(holesOf(c), [[0, 0, 400, 50]], '局部：挖洞');
+  header.remove();
+  const modal = el({ backgroundColor: 'rgb(0, 0, 0)' }, rectAt(0, 0, 1200, 800));
+  env.at = () => [modal, wrap, body, html];
+  poke(env);
+  frame(env);
+  assert.ok(!shown(c), '全蓋住：藏');
+});
+
+// ---- Codex 第二輪（翻譯畫面這一頁）----
+
+// pointer-events:none 的 canvas 放在 overflow:hidden 的容器裡（容器的方框＝裁切框）
+function clippedCanvas(env, { clip, rect, content }) {
+  const box = env.dom.document.createElement('div');
+  box.css = { pointerEvents: 'none', overflowX: 'hidden', overflowY: 'hidden' };
+  box.rect = clip;
+  env.dom.body.appendChild(box);
+  return addCanvas(env, { rect, content, css: { pointerEvents: 'none' }, parent: box });
+}
+
+test('翻譯畫面這一頁（Codex 第二輪）：被祖先 overflow 完全裁掉的 pointer-events:none canvas 不當候選——四張裁掉的＋一張看得到的 → 只送看得到的那張', async () => {
+  const env = pageEnv();
+  for (let i = 0; i < 4; i++) clippedCanvas(env, { clip: rectAt(0, 0, 0, 0), rect: rectAt(0, 0, 1200, 800), content: `hidden-${i}` });
+  addCanvas(env, { rect: rectAt(300, 0, 500, 700), content: 'shown', css: { pointerEvents: 'none' } });
+  env.at = () => [env.dom.body, env.dom.html];
+  const { ev } = await pageGo(env);
+  assert.equal(ev.defaultPrevented, true);
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'start').map((d) => d.n), [1]);
+  assert.deepEqual((await doneAll(env)).map((b) => jpegOf(b.imageBase64)), ['JPEG:shown:0.92']);
+});
+
+test('翻譯畫面這一頁（Codex 第二輪）：祖先只裁掉一部分 → 看得到的面積照裁完的算（排序跟著變）；裁完不到視窗 10% 就不挑', async () => {
+  {
+    const env = pageEnv();
+    clippedCanvas(env, { clip: rectAt(0, 0, 1200, 120), rect: rectAt(0, 0, 1200, 800), content: 'strip' });   // 裁完 1200×120＝144000
+    addCanvas(env, { rect: rectAt(400, 0, 400, 800), content: 'page', css: { pointerEvents: 'none' } });         // 400×800＝320000
+    env.at = () => [env.dom.body, env.dom.html];
+    await pageGo(env);
+    assert.deepEqual((await doneAll(env)).map((b) => jpegOf(b.imageBase64)), ['JPEG:page:0.92', 'JPEG:strip:0.92'], '面積大的先送');
+  }
+  {
+    const env = pageEnv();
+    clippedCanvas(env, { clip: rectAt(0, 0, 1200, 60), rect: rectAt(0, 0, 1200, 800), content: 'strip' });    // 裁完 72000 < 96000
+    addCanvas(env, { rect: rectAt(400, 0, 400, 800), content: 'page', css: { pointerEvents: 'none' } });
+    env.at = () => [env.dom.body, env.dom.html];
+    await pageGo(env);
+    assert.deepEqual(env.by('img-page').filter((d) => d.action === 'start').map((d) => d.n), [1]);
+    assert.deepEqual((await doneAll(env)).map((b) => jpegOf(b.imageBase64)), ['JPEG:page:0.92']);
+  }
+});
+
+test('翻譯畫面這一頁（Codex 第二輪）：格點命中的候選排序也照裁完的面積', async () => {
+  const env = pageEnv();
+  const strip = clippedCanvas(env, { clip: rectAt(0, 0, 1200, 120), rect: rectAt(0, 0, 1200, 800), content: 'strip' });
+  strip.css = {};
+  const page = addCanvas(env, { rect: rectAt(400, 120, 400, 680), content: 'page' });
+  env.at = (x, y) => (y < 120 ? [strip, env.dom.body, env.dom.html] : (x >= 400 && x < 800 ? [page, env.dom.body, env.dom.html] : [env.dom.body, env.dom.html]));
+  await pageGo(env);
+  assert.deepEqual((await doneAll(env)).map((b) => jpegOf(b.imageBase64)), ['JPEG:page:0.92', 'JPEG:strip:0.92']);
+});
+
+// ---- Codex 驗收（包含塊）----
+
+test('pageContainingBlock：哪些樣式讓元素成為 absolute／fixed 後代的包含塊（定位以外）——表格', () => {
+  const yes = [
+    { transform: 'matrix(1, 0, 0, 1, 0, 0)' }, { filter: 'blur(2px)' },
+    { contain: 'paint' }, { contain: 'layout' }, { contain: 'strict' }, { contain: 'content' }, { contain: 'layout style' },
+    { willChange: 'transform' }, { willChange: 'opacity, transform' }, { willChange: 'perspective' }, { willChange: 'filter' }, { willChange: 'backdrop-filter' },
+    { willChange: 'translate' }, { willChange: 'rotate' }, { willChange: 'scale' },
+    { perspective: '500px' }, { backdropFilter: 'blur(4px)' },
+    { translate: '10px' }, { rotate: '45deg' }, { scale: '2' },
+  ];
+  const no = [
+    {}, null, { transform: 'none', filter: 'none', contain: 'none', willChange: 'auto', perspective: 'none', backdropFilter: 'none', containerType: 'normal', translate: 'none', rotate: 'none', scale: 'none' },
+    { containerType: 'inline-size' }, { containerType: 'size' },   // container-type 不建立 absolute／fixed 的包含塊（Edge 實測）
+    { contain: 'style' }, { contain: 'size' }, { willChange: 'opacity' }, { willChange: 'scroll-position, contents' }, { willChange: 'top' },
+  ];
+  for (const s of yes) assert.equal(us.pageContainingBlock(s), true, JSON.stringify(s));
+  for (const s of no) assert.equal(us.pageContainingBlock(s), false, JSON.stringify(s));
+});
+
+// pointer-events:none、position:absolute 的 canvas 放在 position:static、高度 0、overflow:hidden 的包裝層裡（包裝層的 css 由 wrapCss 給）
+function wrappedAbs(env, wrapCss, content) {
+  const w = env.dom.document.createElement('div');
+  w.css = { pointerEvents: 'none', overflowX: 'hidden', overflowY: 'hidden', position: 'static', ...wrapCss };
+  w.rect = rectAt(0, 0, 1200, 0);
+  env.dom.body.appendChild(w);
+  return addCanvas(env, { rect: rectAt(0, 0, 1200, 800), content, css: { pointerEvents: 'none', position: 'absolute' }, parent: w });
+}
+
+test('翻譯畫面這一頁（Codex 驗收）：will-change: transform 的包裝層是 absolute canvas 的包含塊、把它完全裁掉 → 不當候選；四張裁掉的＋一張看得到的 → 只送看得到的', async () => {
+  const env = pageEnv();
+  for (let i = 0; i < 4; i++) wrappedAbs(env, { willChange: 'transform' }, `hidden-${i}`);
+  addCanvas(env, { rect: rectAt(300, 0, 500, 700), content: 'shown', css: { pointerEvents: 'none' } });
+  env.at = () => [env.dom.body, env.dom.html];
+  await pageGo(env);
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'start').map((d) => d.n), [1]);
+  assert.deepEqual((await doneAll(env)).map((b) => jpegOf(b.imageBase64)), ['JPEG:shown:0.92']);
+});
+
+test('翻譯畫面這一頁（Codex 驗收）：contain: paint 的包裝層同樣裁掉 absolute canvas → 只送看得到的', async () => {
+  const env = pageEnv();
+  for (let i = 0; i < 4; i++) wrappedAbs(env, { contain: 'paint' }, `hidden-${i}`);
+  addCanvas(env, { rect: rectAt(300, 0, 500, 700), content: 'shown', css: { pointerEvents: 'none' } });
+  env.at = () => [env.dom.body, env.dom.html];
+  await pageGo(env);
+  assert.deepEqual((await doneAll(env)).map((b) => jpegOf(b.imageBase64)), ['JPEG:shown:0.92']);
+});
+
+test('既有 <img> 路徑：absolute 的圖放在沒有包含塊屬性的 static、overflow:hidden 容器裡 → 按鈕位置照舊（容器不裁）；容器有 will-change: transform → 照容器裁', async () => {
+  for (const [label, wrapCss, want] of [
+    ['沒有包含塊屬性', {}, ['468px', '106px']],
+    ['will-change: transform', { willChange: 'transform' }, ['268px', '106px']],
+  ]) {
+    const env = makeEnv({ gmStore: paired() });
+    const w = env.dom.document.createElement('div');
+    w.css = { overflowX: 'hidden', overflowY: 'hidden', position: 'static', ...wrapCss };
+    w.rect = rectAt(100, 100, 200, 100);
+    env.dom.body.appendChild(w);
+    const img = addImg(env, { parent: w });
+    img.css = { position: 'absolute' };
+    hover(env, img);
+    assert.ok(shown(btn(env)), label);
+    assert.deepEqual([btn(env).style.props.left, btn(env).style.props.top], want, label);
+  }
+});
+
+test('翻譯畫面這一頁（Codex 最後驗收）：container-type: inline-size 的 static 包裝層（高度 0、overflow:hidden）不是 absolute canvas 的包含塊 → 不裁、照樣是候選、會送出', async () => {
+  const env = pageEnv();
+  wrappedAbs(env, { containerType: 'inline-size' }, 'inside');
+  env.at = () => [env.dom.body, env.dom.html];
+  const { ev } = await pageGo(env);
+  assert.equal(ev.defaultPrevented, true);
+  assert.deepEqual((await doneAll(env)).map((b) => jpegOf(b.imageBase64)), ['JPEG:inside:0.92']);
 });

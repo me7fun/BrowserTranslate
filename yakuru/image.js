@@ -1,6 +1,7 @@
 'use strict';
 // 圖片翻譯流程：驗證請求 → 取一次設定（開關、模型、思考、時限）→ 接上同一張圖進行中的工作或新開一份：
 //   等隔離自檢 → 等下載名額 → 下載（image-fetch.js，防 SSRF；每次都照網址下載，同網址換了內容才拿得到新譯文）
+//   （交件直接帶圖片內容 imageBase64＋mediaType 時略過下載：瀏覽器讀像素交來，之後同一條管線；進行中工作的鍵改用內容雜湊）
 //   → render 得了嗎（image-render.js 的 inspectRenderable：太大、動圖、EXIF 要旋轉 → 不呼叫 claude）
 //   → 用內容雜湊查譯圖快取 →（同內容同設定正在做的就接上）→ 文字框快取，沒有就 urgent 排隊呼叫
 //   runClaudeImageJson、解碼輸出（decodeImageOutput：模型的精簡陣列只在這裡解成內部物件）、寫文字框快取
@@ -24,7 +25,7 @@
 //
 // 不讓外部內容外流：
 // - 使用者訊息只放白名單數值（width、height、targetLang）；不放網址、網頁標題。圖片裡的字由系統提示宣告為不可信資料。
-// - log 只印主機名（urlHost）、位元組數、寬高、塊數、是否命中快取、耗時、結果代碼、token 用量、譯圖的計數；
+// - log 只印主機名（urlHost；內容交件是 -）、來源種類（src=url｜content）、位元組數、寬高、塊數、是否命中快取、耗時、結果代碼、token 用量、譯圖的計數；
 //   不印完整網址、查詢字串、Referer、圖片內容（原圖與譯圖）、原文／譯文、號碼牌、通行碼。
 // - 對外錯誤一律換成「固定代碼＋固定訊息」（publicError）；輸出驗證的錯誤訊息只講第幾塊、欄位名與上下限。
 
@@ -36,7 +37,7 @@ const { makeKey } = require('./cache');
 const { runClaudeImageJson, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAGE } = require('./claude');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, normalizeTargetLang } = require('./subtitles');
-const { fetchImage: defaultFetchImage, parseImageHeader, normalizeOrigin } = require('./image-fetch');
+const { fetchImage: defaultFetchImage, parseImageHeader, normalizeOrigin, DEFAULT_MAX_BYTES } = require('./image-fetch');
 const imageRender = require('./image-render');
 
 const TASK = 'image';
@@ -59,6 +60,14 @@ const MAX_ACTIVE_JOBS = 8;
 const MAX_DOWNLOADS = 4;
 const MAX_RENDERS = 1;
 const RENDERED_TYPES = new Set(['image/png', 'image/jpeg']);
+// 交件直接帶圖片內容（漫畫閱讀器的 canvas／blob 圖：瀏覽器讀像素、重新編碼後交來）：只收腳本會編出來的兩種格式
+const CONTENT_TYPES = new Set(['image/png', 'image/jpeg']);
+// 內容的上限沿用下載上限（同一張圖不管誰拿來都一樣大）；base64 字串的上限由它推得（每 3 位元組 4 字元）
+const MAX_CONTENT_BYTES = DEFAULT_MAX_BYTES;
+const MAX_CONTENT_BASE64 = Math.ceil(MAX_CONTENT_BYTES / 3) * 4;
+// 圖片交件的請求本文上限：3.5 MB 的圖轉 base64 約 4.67 MB，加上其他欄位留餘裕；其他路徑維持 security.js 的 2 MB
+const MAX_SUBMIT_BODY_BYTES = 6 * 1024 * 1024;
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 const THINKING_OFF_ENV = Object.freeze({ MAX_THINKING_TOKENS: '0' });
 
 let systemPromptCache = null;
@@ -76,10 +85,34 @@ const defaultLog = { info: (...a) => console.log(...a), warn: (...a) => console.
 // 請求與輸出驗證
 // ---------------------------------------------------------------------------
 
-// 驗證請求並正規化。回 { url（new URL 正規化後的 href）, targetLang, pageOrigin（來源字串或 null）}。
-// pageOrigin 不合法或省略都視為 null（只影響 Referer）。多出來的欄位一律忽略。錯誤訊息不帶網址。
+// 圖片內容（base64）→ Buffer。嚴格：非空、字元集與長度對、解完重新編碼要和原字串相同（Buffer.from 會默默略過壞字元）；
+// 解出來超過 MAX_CONTENT_BYTES → 413 IMAGE_TOO_LARGE（字串長度先擋，不解太大的字串）。錯誤訊息不帶內容。
+function decodeImageContent(s) {
+  if (typeof s !== 'string' || s === '') throw badRequest('imageBase64 必須是非空字串');
+  if (s.length > MAX_CONTENT_BASE64) throw new HttpError(413, 'IMAGE_TOO_LARGE', '圖片太大，無法翻譯');
+  if (s.length % 4 !== 0 || !BASE64_RE.test(s)) throw badRequest('imageBase64 不是合法的 base64');
+  const buf = Buffer.from(s, 'base64');
+  if (buf.toString('base64') !== s) throw badRequest('imageBase64 不是合法的 base64');
+  if (buf.length > MAX_CONTENT_BYTES) throw new HttpError(413, 'IMAGE_TOO_LARGE', '圖片太大，無法翻譯');
+  return buf;
+}
+
+// 驗證請求並正規化。url 與 imageBase64 二選一（兩個都有或都沒有＝400）：
+//   網址：回 { url（new URL 正規化後的 href）, targetLang, pageOrigin（來源字串或 null）}
+//   內容：回 { content（解好的 Buffer）, mediaType（image/png｜image/jpeg）, targetLang, pageOrigin }
+// pageOrigin 不合法或省略都視為 null（只影響 Referer；內容交件用不到，照樣正規化）。多出來的欄位一律忽略。錯誤訊息不帶網址與內容。
 function validateImageRequest(body) {
   if (!isPlainObject(body)) throw badRequest('請求內容必須是 JSON 物件');
+  const hasUrl = body.url !== undefined;
+  const hasContent = body.imageBase64 !== undefined;
+  if (hasUrl && hasContent) throw badRequest('url 與 imageBase64 只能帶一個');
+  if (hasContent) {
+    const { mediaType } = body;
+    if (typeof mediaType !== 'string' || !CONTENT_TYPES.has(mediaType)) throw badRequest('mediaType 只接受 image/jpeg 或 image/png');
+    const content = decodeImageContent(body.imageBase64);
+    const targetLang = normalizeTargetLang(body.targetLang);
+    return { content, mediaType, targetLang, pageOrigin: originOf(body) };
+  }
   const { url } = body;
   if (typeof url !== 'string' || url === '') throw badRequest('url 必須是非空字串');
   if (url.length > MAX_URL_CHARS) throw badRequest(`url 超過 ${MAX_URL_CHARS} 字元上限`);
@@ -88,9 +121,11 @@ function validateImageRequest(body) {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw badRequest('url 只接受 http 或 https');
   if (u.username || u.password) throw badRequest('url 不可包含帳號密碼');
   const targetLang = normalizeTargetLang(body.targetLang);
-  let pageOrigin = null;
-  if (typeof body.pageOrigin === 'string' && body.pageOrigin.length <= MAX_ORIGIN_CHARS) pageOrigin = normalizeOrigin(body.pageOrigin);
-  return { url: u.href, targetLang, pageOrigin };
+  return { url: u.href, targetLang, pageOrigin: originOf(body) };
+}
+
+function originOf(body) {
+  return typeof body.pageOrigin === 'string' && body.pageOrigin.length <= MAX_ORIGIN_CHARS ? normalizeOrigin(body.pageOrigin) : null;
 }
 
 const BLOCK_KEYS = new Set(['box', 'dir', 'src', 'dst']);
@@ -262,6 +297,8 @@ function imageRenderCacheKey({ imageHash, targetLang, model, thinking = false, r
 
 // 進行中工作（同時在下載的同一張圖共用一次）的網址鍵：含 pageOrigin（不同來源帶的 Referer 不同，拿到的不一定是同一張）
 const urlKeyOf = (url, pageOrigin) => sha256(`${pageOrigin || ''}\n${url}`);
+// 帶內容的交件：鍵是內容雜湊（同一份位元組不管哪個網頁送來都是同一張圖）；前綴和網址鍵分開，兩種不會相撞
+const contentKeyOf = (buf) => `content:${sha256(buf)}`;
 
 // ---------------------------------------------------------------------------
 // 對外錯誤
@@ -452,7 +489,7 @@ async function runImageJob(entry, ctx) {
   const { req, model, thinking, history, log, ensureIsolation, fetchImageFn, state, cache, renderer } = ctx;
   const t0 = Date.now();
   const d = entry.desc;
-  const line = (result, extra = '') => `task=${TASK} model=${model} urlHost=${d.host} bytes=${d.bytes} dims=${d.dims} blocks=${d.blocks} ${extra}result=${result}`;
+  const line = (result, extra = '') => `task=${TASK} model=${model} urlHost=${d.host} bytes=${d.bytes} dims=${d.dims} blocks=${d.blocks} ${extra}result=${result} src=${d.src}`;
   const record = (row) => history.add({ task: TASK, model, count: d.blocks === '-' ? 0 : d.blocks, ...row });
   const settleCached = (result) => {
     d.blocks = result.blocks.length;
@@ -467,33 +504,41 @@ async function runImageJob(entry, ctx) {
     if (entry.settled) return;
 
     // ① 等下載名額 → 下載（不記「網址 → 內容」：同網址換了內容時一定拿到新內容）（關機時的中止只管得到當下已存在的下載：之後才走到這裡的一律不開始）
+    //    帶內容的交件略過下載：直接解標頭，宣告的格式和內容不符＝格式錯誤
     const shuttingDown = () => Object.assign(new Error('shutdown'), { code: 'SHUTTING_DOWN' });
     if (state.closed) throw shuttingDown();
-    entry.stage = 'wait-dl';
-    entry.dlWait = state.dl.acquire();
-    let release;
-    try { release = await entry.dlWait.promise; } finally { entry.dlWait = null; }
     let img;
     let header;
     let downloadMs = 0;
-    try {
-      if (entry.settled) return;
-      if (state.closed) throw shuttingDown();
-      entry.stage = 'downloading';
-      entry.dlCtl = new AbortController();
-      const dlStart = Date.now();
-      img = await fetchImageFn(req.url, { pageOrigin: req.pageOrigin, signal: entry.dlCtl.signal });
-      downloadMs = Date.now() - dlStart;
-      if (entry.settled) return;
-      if (!img || !Buffer.isBuffer(img.buffer)) throw Object.assign(new Error('fetchImage 回傳格式不對'), { code: 'INTERNAL_ERROR' });
-      header = parseImageHeader(img.buffer); // 寬高與格式以實際位元組為準
-    } catch (err) {
-      if (err && err.code === 'IMAGE_FETCH_ABORTED') throw Object.assign(new Error('aborted'), { code: state.closed ? 'SHUTTING_DOWN' : 'CANCELLED' });
-      throw err;
-    } finally {
-      release();
-      entry.dlCtl = null;
-      entry.stage = 'start'; // 下載完、還沒排隊：取消時看 entry.settled
+    if (ctx.content) {
+      img = { buffer: ctx.content };
+      ctx.content = null;
+      header = parseImageHeader(img.buffer);
+      if (header.mediaType !== req.mediaType) throw Object.assign(new Error('mediaType mismatch'), { code: 'IMAGE_UNSUPPORTED', reason: 'content-type' });
+    } else {
+      entry.stage = 'wait-dl';
+      entry.dlWait = state.dl.acquire();
+      let release;
+      try { release = await entry.dlWait.promise; } finally { entry.dlWait = null; }
+      try {
+        if (entry.settled) return;
+        if (state.closed) throw shuttingDown();
+        entry.stage = 'downloading';
+        entry.dlCtl = new AbortController();
+        const dlStart = Date.now();
+        img = await fetchImageFn(req.url, { pageOrigin: req.pageOrigin, signal: entry.dlCtl.signal });
+        downloadMs = Date.now() - dlStart;
+        if (entry.settled) return;
+        if (!img || !Buffer.isBuffer(img.buffer)) throw Object.assign(new Error('fetchImage 回傳格式不對'), { code: 'INTERNAL_ERROR' });
+        header = parseImageHeader(img.buffer); // 寬高與格式以實際位元組為準
+      } catch (err) {
+        if (err && err.code === 'IMAGE_FETCH_ABORTED') throw Object.assign(new Error('aborted'), { code: state.closed ? 'SHUTTING_DOWN' : 'CANCELLED' });
+        throw err;
+      } finally {
+        release();
+        entry.dlCtl = null;
+        entry.stage = 'start'; // 下載完、還沒排隊：取消時看 entry.settled
+      }
     }
     d.bytes = img.buffer.length;
     d.dims = `${header.width}x${header.height}`;
@@ -743,7 +788,7 @@ function abortEntry(state, entry) {
 //   失敗時丟出 publicError（code／status／固定 message）；CANCELLED 表示這一筆被取消。
 //   cancel()：取消這一筆（見檔頭的取消規則；已結束回 false）。
 //   promote()：圖片一律 urgent，固定回 false。
-// 同步丟出：請求不合法 → HttpError 400；image.enabled 關著 → 403 FEATURE_DISABLED；
+// 同步丟出：請求不合法 → HttpError 400（帶來的內容太大 413 IMAGE_TOO_LARGE）；image.enabled 關著 → 403 FEATURE_DISABLED；
 //   名額滿 → 503 QUEUE_FULL；伺服器關機中 → 503 SHUTTING_DOWN（都不啟動任何工作）。
 function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unused-vars
   const req = validateImageRequest(body);
@@ -761,11 +806,13 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
   const model = settings.models.image;
   const timeoutMs = settings.timeouts.image * 1000;
   const thinking = block.thinking === true; // 只有明確設成 true 才開
-  const urlKey = urlKeyOf(req.url, req.pageOrigin);
-  const jobKey = `${urlKey}|${model}|${req.targetLang}|${thinking ? 1 : 0}`;
+  const content = req.content || null;
+  const srcKey = content ? contentKeyOf(content) : urlKeyOf(req.url, req.pageOrigin);
+  const jobKey = `${srcKey}|${model}|${req.targetLang}|${thinking ? 1 : 0}`;
   const state = getState(queue, claudeOptions.signal);
   if (state.closed) throw publicError({ code: 'SHUTTING_DOWN' });
-  const host = hostOf(req.url);
+  const host = content ? '-' : hostOf(req.url);
+  delete req.content; // 內容只交給新開的工作（接上進行中工作的這份就丟掉）
 
   let entry = state.jobs.get(jobKey);
   let waiter = null;
@@ -780,11 +827,11 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
     }
     entry = {
       key: jobKey, stage: 'start', settled: false, waiters: new Set([waiter]), dlWait: null, dlCtl: null, claudeRec: null,
-      desc: { host, bytes: '-', dims: '-', blocks: '-' },
+      desc: { host, bytes: '-', dims: '-', blocks: '-', src: content ? 'content' : 'url' },
     };
     state.jobs.set(jobKey, entry);
     runImageJob(entry, {
-      req, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, fetchImageFn, state, renderer,
+      req, content, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, fetchImageFn, state, renderer,
       maintenance: typeof deps.maintenance === 'function' ? deps.maintenance : null,
     }).catch(() => log.warn(`[yakuru] ${ts()} 警告：圖片翻譯共用工作意外錯誤`));
   }
@@ -839,6 +886,8 @@ module.exports = {
   MAX_ACTIVE_JOBS,
   MAX_DOWNLOADS,
   MAX_RENDERS,
+  MAX_CONTENT_BYTES,
+  MAX_SUBMIT_BODY_BYTES,
   PUBLIC_ERRORS,
   validateImageRequest,
   validateImageOutput,

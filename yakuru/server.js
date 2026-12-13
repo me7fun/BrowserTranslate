@@ -32,7 +32,7 @@ const {
 const { translateInput } = require('./input');
 const { writeText } = require('./write');
 const { createTicketTable, TICKET_ID_RE } = require('./tickets');
-const { translateImage, validateImageRequest, imageStats } = require('./image');
+const { translateImage, validateImageRequest, imageStats, MAX_SUBMIT_BODY_BYTES: IMAGE_SUBMIT_BODY_BYTES } = require('./image');
 const { createWhisperManager } = require('./live-whisper');
 const { createLiveTranslator } = require('./live-claude');
 const { createLiveService } = require('./live');
@@ -1049,7 +1049,8 @@ async function createServer(options = {}) {
   //   logSuffix：附在交件／取件 log 行尾的標記（字幕為空字串，log 與抽出前逐字相同）
   //   deps：交給 translate 的依賴（預設 subtitleDeps：字幕與網頁不傳，行為不變；圖片傳 imageDeps）
   //   task：Claude 狀態與暫時改用別的引擎用的功能名（runFeature；預設同 kind）
-  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '', deps = subtitleDeps, task = kind }) {
+  //   bodyLimit：交件的請求本文上限（位元組；沒給＝security.js 的預設 2 MB）。取件一律是預設
+  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '', deps = subtitleDeps, task = kind, bodyLimit }) {
     const table = tickets.forKind(kind);
     // 網頁翻譯的結果帶 noInline（這次的引擎或設定不收行內重排）時，原樣放在那一筆結果的最上層；其他種類沒有這個欄位
     const noInlineOf = (value) => (value && value.noInline === true ? { noInline: true } : {});
@@ -1073,7 +1074,7 @@ async function createServer(options = {}) {
           if (job && !issued) job.cancel();
         }
       });
-      const body = await security.readJsonBody(req);
+      const body = await security.readJsonBody(req, bodyLimit);
       if (disconnected) return;
       if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
       if (shuttingDown) throw shuttingDownError(); // 讀內容期間開始關機
@@ -1179,8 +1180,10 @@ async function createServer(options = {}) {
   // 圖片翻譯：只有交件／取件（沒有同步端點），不受 ticketMode 開關影響（不在 TICKET_PATHS）。
   // 交件 200 { status:'done', result: { width, height, blocks } }｜202 號碼牌；取件的 done 結果帶 result 與 cached。
   // 名額滿（8 筆進行中）、開關關著、請求不合法：translateImage 同步丟錯，交件當場還回號碼牌位置。
+  // 交件可以直接帶圖片內容（base64，最多 3.5 MB 的圖）：只有這一條的本文上限放寬到 6 MB，取件與其他路徑仍是 2 MB
   const imageTickets = makeTicketHandlers({
     kind: 'image', validate: validateImageRequest, translate: translateImage, resultField: 'result', logSuffix: ' task=image', deps: imageDeps,
+    bodyLimit: IMAGE_SUBMIT_BODY_BYTES,
   });
 
   // 人名對照表：結構與 handleTranslateSubtitles 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）
@@ -1263,6 +1266,9 @@ async function createServer(options = {}) {
         // 這個伺服器認得 general.uiLangFollow（介面語言跟著預設目標語言）：設定頁看到才列出「跟著」、選固定語言才一起送 uiLangFollow:false
         // （舊伺服器沒有這個鍵；它的 sanitizePatch 遇到不認得的鍵會回 400）
         uiLangFollow: true,
+        // 圖片交件可以直接帶圖片內容（imageBase64＋mediaType；漫畫閱讀器的 canvas／blob 圖）：腳本看到才提供「翻譯畫面這一頁」與 blob 圖的按鈕
+        // （舊伺服器沒有這個鍵 → 腳本只走網址，既有行為不變）
+        imageContent: true,
         // 程式版本（readCurrentVersion()；不明是 null）與伺服器附的腳本版本（@version；橘色落後提示與各功能的腳本門檻用它）各自獨立
         appVersion,
         userscriptVersion,

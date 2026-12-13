@@ -351,6 +351,88 @@ test('0.14.4 舊腳本連新伺服器：claude 回 120 塊（精簡格式）→ 
   assert.equal(s.launches().filter((l) => l.task === 'image').length, 1);
 });
 
+// ---------------------------------------------------------------------------
+// 交件直接帶圖片內容（plans/yakuru-page-capture.md A）
+// ---------------------------------------------------------------------------
+
+const contentReq = (buf = SAMPLE, extra = {}) => ({ imageBase64: buf.toString('base64'), mediaType: 'image/png', targetLang: 'zh-TW', pageOrigin: 'https://page.example/QZPAGEPATH/1?q=QZPAGEQUERY', maxBlocks: 200, ...extra });
+
+test('內容交件：/api/settings 的 meta 帶 imageContent: true；交件不下載、claude 收到的就是交來的位元組；同內容再交件命中快取', async (t) => {
+  const s = await startServer(t, { submitGraceMs: 3000 });
+  const st = await s.req({ path: '/api/settings', headers: s.auth() });
+  assert.equal(st.status, 200);
+  assert.equal(st.json.meta.imageContent, true);
+  const r = await s.submit(contentReq());
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.headers['x-cache'], 'MISS');
+  assert.deepEqual(r.json, { status: 'done', result: { width: 1200, height: 800, blocks: BLOCKS, rendered: { mediaType: 'image/png', base64: RENDERED_B64 } } });
+  assert.equal(s.fetcher.calls.length, 0, '不下載');
+  const [launch] = s.launches().filter((l) => l.task === 'image');
+  assert.equal(launch.mediaType, 'image/png');
+  assert.equal(launch.imageBytes, SAMPLE.length);
+  assert.equal(launch.imageSha, crypto.createHash('sha256').update(SAMPLE).digest('hex').slice(0, 16), '位元組完全相同');
+  const again = await s.submit(contentReq());
+  assert.equal(again.headers['x-cache'], 'HIT');
+  assert.deepEqual(again.json, r.json);
+  assert.equal(s.launches().filter((l) => l.task === 'image').length, 1);
+  assert.ok(s.logs.some((l) => /圖片翻譯 task=image .*urlHost=- .*result=ok src=content/.test(l)), s.logs.join('\n'));
+});
+
+test('內容交件：不合法 → 400（兩個都帶、都不帶、壞 base64、不收的 mediaType）；內容和宣告不符 → 415 IMAGE_UNSUPPORTED；都不下載、不啟動 claude', async (t) => {
+  const s = await startServer(t, { submitGraceMs: 3000 });
+  for (const b of [
+    { ...contentReq(), url: imgUrl() },
+    { mediaType: 'image/png' },
+    contentReq(SAMPLE, { imageBase64: 'QR==' }),
+    contentReq(SAMPLE, { mediaType: 'image/gif' }),
+  ]) {
+    const r = await s.submit(b);
+    assert.equal(r.status, 400, JSON.stringify(b).slice(0, 80));
+    assert.equal(r.json.error.code, 'INVALID_REQUEST');
+  }
+  const mismatch = await s.submit(contentReq(SAMPLE, { mediaType: 'image/jpeg' }));
+  assert.equal(mismatch.status, 415, mismatch.text);
+  assert.deepEqual(mismatch.json, { error: { code: 'IMAGE_UNSUPPORTED', message: '不支援這張圖的格式（只支援 PNG、JPEG、GIF、WebP）' } });
+  assert.equal(s.fetcher.calls.length, 0);
+  assert.equal(s.launches().filter((l) => l.task === 'image').length, 0);
+});
+
+test('本文上限：圖片交件放寬到 6 MB（約 4.7 MB 的本文可收、超過 6 MB → 413）；圖片取件、網頁交件、字幕交件仍是 2 MB（4 MB → 413）', async (t) => {
+  const s = await startServer(t, { submitGraceMs: 3000, ticketMode: true });
+  const { DEFAULT_MAX_BYTES } = require('../image-fetch');
+  // 3.5 MB 上限的圖（PNG 標頭＋IEND 之後的填充）：base64 約 4.67 MB
+  const big = Buffer.alloc(DEFAULT_MAX_BYTES, 0);
+  SAMPLE.copy(big);
+  const bigBody = JSON.stringify(contentReq(big));
+  assert.ok(bigBody.length > 4.6 * 1024 * 1024 && bigBody.length < 5 * 1024 * 1024, String(bigBody.length));
+  const t0 = Date.now();
+  const r = await s.submit(bigBody);
+  const ms = Date.now() - t0;
+  assert.equal(r.status, 200, r.text.slice(0, 200));
+  assert.equal(r.json.status, 'done');
+  t.diagnostic(`4.7 MB 本文交件（含假 claude 與假譯圖）耗時 ${ms} ms`);
+  const [launch] = s.launches().filter((l) => l.task === 'image');
+  assert.equal(launch.imageBytes, DEFAULT_MAX_BYTES);
+
+  const tooBig = await s.submit(JSON.stringify({ ...contentReq(), pad: 'x'.repeat(6 * 1024 * 1024) }));
+  assert.equal(tooBig.status, 413);
+  assert.equal(tooBig.json.error.code, 'PAYLOAD_TOO_LARGE');
+
+  const four = 'x'.repeat(4 * 1024 * 1024);
+  for (const [p, b] of [
+    ['/translate/image/poll', { tickets: ['0'.repeat(24)], pad: four }],
+    ['/translate/webpage/submit', { items: [{ id: 'w1', text: 'Hello' }], targetLang: 'zh-TW', pad: four }],
+    ['/translate/subtitles/submit', { cues: [{ id: 'c1', text: 'こんにちは' }], targetLang: 'zh-TW', pad: four }],
+  ]) {
+    const x = await s.req({ method: 'POST', path: p, headers: s.auth(), body: b });
+    assert.equal(x.status, 413, `${p} ${x.text.slice(0, 120)}`);
+    assert.equal(x.json.error.code, 'PAYLOAD_TOO_LARGE');
+  }
+  // 網址交件的本文上限也是 6 MB（同一個端點），但 url 照舊限 4096 字元
+  const longUrl = await s.submit(req(`https://img.example.com/${'a'.repeat(5000)}.png`));
+  assert.equal(longUrl.status, 400);
+});
+
 test('收尾：log 不含完整網址、路徑、查詢字串、網頁路徑、原文／譯文、通行碼', () => {
   for (const logs of allLogs) {
     const all = logs.join('\n');
