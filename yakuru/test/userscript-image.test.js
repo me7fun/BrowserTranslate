@@ -5487,6 +5487,41 @@ test('跟讀 [48]：開始時的頁讀得到，之後換上讀不到的 canvas�
   assert.equal(env.media.calls.length, 1, '按一次 Alt+P 就請瀏覽器分享');
 });
 
+test('跟讀 [49]：跨頁一頁有譯圖、另一頁換成讀不到的 canvas（沒有串流）→ 結束並提示請按 Alt+P → 按一次就請瀏覽器分享（有譯圖的那頁留著、不重送，照常進跟讀）；讀不到的那張之後被移除、或變成讀得到 → 這一下照一般規則還原', async () => {
+  const setup = async () => {
+    const env = tabEnv();
+    const reader = readerBox(env);
+    const L = addCanvas(env, { rect: rectAt(0, 0, 598, 800), content: herosPage(0), parent: reader });
+    const R = addCanvas(env, { rect: rectAt(602, 0, 598, 800), content: herosPage(1), parent: reader });
+    stack(env, [L, R]);
+    await pageGo(env);
+    await doneAll(env);
+    R.remove();
+    const R2 = addCanvas(env, { rect: rectAt(602, 0, 598, 800), content: 'locked-2', tainted: true, parent: reader });
+    stack(env, [L, R2]);
+    for (let i = 0; i < 3; i++) step(env, 500);
+    return { env, L, R2 };
+  };
+  {
+    const { env } = await setup();
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'unreadable' }]);
+    assert.equal(bubbleOf(env).textContent, M.imgTabUseKey);
+    const n = submits(env);
+    pageKey(env);
+    assert.equal(env.media.calls.length, 1, '按一次 Alt+P 就請瀏覽器分享');
+    assert.ok(shown(ovOf(env)), '有譯圖的那頁留著');
+    assert.equal(submits(env), n, '不重送');
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: true }], '照常進跟讀');
+  }
+  for (const [label, act] of [['讀不到的那張被移除', ({ env, L, R2 }) => { R2.remove(); stack(env, [L]); }], ['讀不到的那張變成讀得到', ({ R2 }) => { R2.tainted = false; }]]) {
+    const s = await setup();
+    act(s);
+    pageKey(s.env);
+    assert.equal(s.env.media.calls.length, 0, `${label}：不請分享`);
+    assert.equal(s.env.by('img-page').slice(-1)[0].action, 'restore', `${label}：照一般規則還原`);
+  }
+});
+
 test('跟讀 [39]：跨頁兩張、一張翻好一張沒有字，視窗高度變了（頁面跟著縮）→ 閱讀區兩個位置都留著：下一頁換成新元素兩張都翻', async () => {
   const env = pageEnv();
   const L = addCanvas(env, { rect: rectAt(0, 0, 598, 800), content: 'L1' });

@@ -12137,6 +12137,7 @@ function startImage(diag, loaderHost) {
   // seen（元素 → 處理過的畫面鍵）, last（元素 → 最近一次有效取樣 { key, round }）, round, at（上次取樣時間）, misses, tipped, tab（有 tab 類的 anchor）}
   let follow = null;
   let followPend = null;       // 這次 Alt+P 因為快取說關而沒進跟讀：{ ents, picks, vw, vh }，等讀回的設定（followSettings）
+  let blindAsk = null;         // 跟讀剛因為讀不到而結束、已提示按 Alt+P：那幾張讀不到的元素（下一次 togglePage 用掉；換網址、出錯清掉）
   let tipFn = null;            // 懸浮球旁的小提示（web.tip；沒有懸浮球就不顯示）
 
   function pageKey() { return location.pathname + location.search; }
@@ -12482,6 +12483,7 @@ function startImage(diag, loaderHost) {
     if (k === page) return false;
     page = k;
     followPend = null;
+    blindAsk = null;
     clearAll('nav');
     if (follow) {
       if (!followHere()) followEnd('nav');
@@ -13373,17 +13375,30 @@ function startImage(diag, loaderHost) {
       diag('img-page', { action: 'restore', n: all.length, trigger });
       return 'restored';
     }
-    const act = pageActive(vw, vh);
-    if (act.length || tabAsk) {
-      followPend = null;
-      tabVoid('toggle');
-      for (const e of act) if (ents.get(e.img) === e && e.phase !== 'idle') stopEnt(e);
-      tabStop('restore');
-      diag('img-page', { action: 'restore', n: act.length, trigger });
-      return 'restored';
-    }
     // 記著舊伺服器：照「收」挑；挑到新來源的各按一次「譯」，按下去重讀設定——收了照常送、仍不收在圖上提示伺服器太舊
-    const picks = content === '0' ? withAnyContent(() => pageCandidates(vw, vh)) : pageCandidates(vw, vh);
+    const pick = () => (content === '0' ? withAnyContent(() => pageCandidates(vw, vh)) : pageCandidates(vw, vh));
+    // 跟讀剛因為讀不到而結束、提示了請按 Alt+P（followBlind），而且那幾張還是讀不到的候選：這一下照開始處理（讀不到的請分享），
+    // 不因為跨頁另一頁的譯圖還在而變成還原；已經在翻或翻好的維持原樣、不重送。只用一次
+    const ask = blindAsk;
+    blindAsk = null;
+    let picks = null;
+    if (ask && !tabAsk) {
+      const cands = pick();
+      if (cands.some((p) => p.unreadable && ask.includes(p.el))) picks = cands;
+    }
+    const keep = !!picks;
+    if (!keep) {
+      const act = pageActive(vw, vh);
+      if (act.length || tabAsk) {
+        followPend = null;
+        tabVoid('toggle');
+        for (const e of act) if (ents.get(e.img) === e && e.phase !== 'idle') stopEnt(e);
+        tabStop('restore');
+        diag('img-page', { action: 'restore', n: act.length, trigger });
+        return 'restored';
+      }
+      picks = pick();
+    }
     if (!picks.length) {
       diag('img-page', { action: 'none', trigger });
       return 'none';
@@ -13395,6 +13410,7 @@ function startImage(diag, loaderHost) {
     const viaTab = askScreen && win.top === win.self ? picks.filter((p) => p.unreadable) : [];
     for (const p of picks) {
       if (viaTab.includes(p)) continue;
+      if (keep && ents.get(p.el) && ents.get(p.el).phase !== 'idle') continue;
       const ent = ents.get(p.el) || addEnt(p.el, p.kind);
       ent.unhit = p.unhit === true;   // 來源本身命中不到：疊層的遮擋取樣用（見 occluders）
       if (p.unreadable) idle(ent, 'imgPageUnreadable');
@@ -13414,6 +13430,7 @@ function startImage(diag, loaderHost) {
   function followStart(picks, vw, vh) {
     const started = picks.filter((p) => { const e = ents.get(p.el); return !!e && e.phase === 'loading'; });
     if (!started.length) return;
+    blindAsk = null;
     follow = { anchors: new Set(picks.map((p) => p.el)), region: followUnion(picks.map((p) => followBox(p, vw, vh))), size: { vw, vh },
       root: followRootOf(picks.map((p) => p.el)), navLeft: 0, blind: new WeakMap(),
       pos: new WeakMap(), seen: new WeakMap(), last: new WeakMap(), round: 0, at: performance.now(), misses: 0, tipped: false, tab: picks.some((p) => { const e = ents.get(p.el); return !!e && e.kind === 'tab'; }) };
@@ -13738,6 +13755,7 @@ function startImage(diag, loaderHost) {
     if (prev !== round - 1) return;
     const share = !!askScreen && win.top === win.self;
     followEnd('unreadable');
+    if (share) blindAsk = [el];   // 照提示按的那一下要請分享，不能被跨頁另一頁還在的譯圖變成還原（見 togglePage）
     tipBall(share ? 'imgTabUseKey' : 'imgPageUnreadable');
   }
 
@@ -13938,6 +13956,7 @@ function startImage(diag, loaderHost) {
   function tabCleanup() {
     follow = null;
     followPend = null;
+    blindAsk = null;
     if (grabEnd) grabEnd();
     tabAsk = null;
     tabStop('error');
