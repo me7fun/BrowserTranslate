@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.76
+// @version      0.15.77
 // @name:zh-TW   Yakuru - 網頁、字幕、圖片翻譯
 // @name:zh-CN   Yakuru - 网页、字幕、图片翻译
 // @name:ja      Yakuru - ウェブ・字幕・画像翻訳
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.76';
+const VERSION = '0.15.77';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -19934,6 +19934,10 @@ const SEL_PANEL_MAX_W = 360;
 const SEL_HOVER_MS = 300;                  // hover 觸發：游標停在圖示上多久才送
 const SEL_HOST_READD_MAX = 3;              // 宿主被網頁移除時最多補回幾次
 const SEL_PARA_SCAN_MAX = 20000;           // 擷取段落文字最多讀幾個字元（太大的容器不整塊讀）
+// 對話框裡掛宿主時避開的「點了會有動作」的元素（另有 a[href]、onclick、cursor:pointer；plans/yakuru-sel-dialog.md）
+const SEL_ACTION_TAGS = new Set(['BUTTON', 'LABEL', 'SUMMARY', 'SELECT', 'INPUT', 'TEXTAREA']);
+const SEL_HOST_STOP_EVENTS = ['click', 'dblclick', 'auxclick', 'contextmenu'];   // 搬進對話框期間到宿主就不再冒泡的事件
+const SEL_ACTION_ROLES = new Set(['button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'tab', 'checkbox', 'radio', 'switch', 'treeitem']);
 
 const SEL_CSS = [
   '.icon{position:fixed;box-sizing:border-box;width:24px;height:24px;border-radius:50%;background:#7c3aed;color:#fff;display:none;'
@@ -20037,6 +20041,10 @@ function startSelection(diag, loaderHost, web) {
   let noteEl = null;
   let copyEl = null;
   let hostReadds = 0;
+  // 對話框類容器（plans/yakuru-sel-dialog.md）：選取在「點外面就關」的小視窗裡時，宿主搬進那個容器（top layer），關掉就搬回 <html>
+  let hostHome = null;               // 宿主目前掛在哪個父節點（容器或容器的 shadow root）；null＝<html>
+  let homeFresh = false;             // 剛搬進去：顯示前看一次有沒有被畫出來
+  const homeBan = new WeakSet();     // 不再搬進去的父節點（開不了 popover、沒被畫出來、宿主被網站從裡面拿掉）
 
   function uiLang() { return pickUiLang(cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
 
@@ -20439,6 +20447,7 @@ function startSelection(diag, loaderHost, web) {
   function ensureHost() {
     if (host) {
       if (host.isConnected === false && doc.documentElement) {
+        if (homeEvicted()) return true;   // 跟著容器一起被拿掉：回 <html>，不算補回額度
         if (hostReadds >= SEL_HOST_READD_MAX) return false;
         hostReadds++;
         doc.documentElement.appendChild(host);
@@ -20492,6 +20501,9 @@ function startSelection(diag, loaderHost, web) {
     icon.addEventListener('blur', g(onIconBlur, 'sel-icon-blur'));
     icon.addEventListener('keydown', g(onIconKey, 'sel-icon-key'));
     copy.addEventListener('click', g(onCopyClick, 'sel-copy-click'));
+    // 搬進對話框期間：點擊類事件到宿主這一層就不再往上冒泡（網站掛在選取元素／祖先上的點擊處理不會被觸發）；
+    // 捕獲階段照樣看得到、pointer／mouse 不擋；宿主在 <html> 底下時什麼都不做
+    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, keepClickInside);
     host = h;
     rootEl = root;
     iconEl = icon;
@@ -20504,6 +20516,133 @@ function startSelection(diag, loaderHost, web) {
     doc.documentElement.appendChild(h);
     diag('sel-host', { action: 'mount' });
     return true;
+  }
+
+  // ---- 對話框類容器：宿主搬進去／搬回來（plans/yakuru-sel-dialog.md A–D）----
+  // 這個元素是不是對話框類容器：回 kind（dialog｜popover｜role｜modal），不是 → ''
+  function dialogKind(n) {
+    const tag = tagOf(n);
+    if (tag === 'HTML' || tag === 'BODY') return '';
+    if (tag === 'DIALOG' && attrOfEl(n, 'open') !== null) return 'dialog';
+    if (attrOfEl(n, 'popover') !== null) {
+      let open = false;
+      try { open = typeof n.matches === 'function' && n.matches(':popover-open') === true; } catch (_) { open = false; }
+      if (open) return 'popover';
+    }
+    const role = String(attrOfEl(n, 'role') || '').toLowerCase();
+    if (role === 'dialog' || role === 'alertdialog') return 'role';
+    if (attrOfEl(n, 'aria-modal') === 'true') return 'modal';
+    return '';
+  }
+
+  // 點了會有動作的元素（連結、按鈕、可點的卡片…）：宿主不放進它裡面，免得點圖示時觸發它（計畫「Edge 驗收後修訂」）
+  function actsOnClick(n) {
+    const tag = tagOf(n);
+    if (tag === 'A' && attrOfEl(n, 'href') !== null) return true;
+    if (SEL_ACTION_TAGS.has(tag)) return true;
+    if (SEL_ACTION_ROLES.has(String(attrOfEl(n, 'role') || '').toLowerCase())) return true;
+    if (attrOfEl(n, 'onclick') !== null) return true;
+    const cs = computed(n);
+    return !!cs && cs.cursor === 'pointer';
+  }
+
+  // 選取在對話框類容器 C 裡 → { parent（要 appendChild 的父節點）, kind（C 的種類）}。parent＝選取的共同祖先元素 E；
+  // E 到 C（不含 C）之間有點了會有動作的元素 → 最靠近 C 的那一個的上一層；E 就是 C → C。
+  // （role=dialog 那一層不一定是網站認定的「裡面」，選字的地方一定是：點圖示的事件沿著它冒泡＝點在選取那裡）
+  // 不在容器裡、或往上走（一路到 <html>）經過網站的 closed shadow root → null（宿主在那裡面時 window 上的監聽認不出點的是自己）
+  function dialogHomeOf(node) {
+    let found = null;
+    let act = null;   // E 到 C 之間最靠近 C 的「會有動作」的元素
+    const start = elementOf(node);
+    let n = start;
+    for (let depth = 0; n; depth++) {
+      if (depth >= 256) return null;
+      if (n.nodeType === 11) {
+        if (n.mode === 'closed') return null;
+        n = n.host || null;
+        continue;
+      }
+      if (n.nodeType !== 1) break;
+      if (!found) {
+        const kind = dialogKind(n);
+        if (kind) found = { parent: act ? act.parentNode : start, kind };
+        else if (actsOnClick(n)) act = n;
+      }
+      n = n.parentNode;
+    }
+    return found && found.parent ? found : null;
+  }
+
+  function popoverOpen() {
+    try { return typeof host.matches === 'function' && host.matches(':popover-open') === true; } catch (_) { return false; }
+  }
+
+  // 無條件還原：關掉 popover、拿掉屬性、不在 <html> 底下就放回去
+  function homeReset() {
+    try { if (typeof host.hidePopover === 'function') host.hidePopover(); } catch (_) { /* 沒開或不支援 */ }
+    host.removeAttribute('popover');
+    if (host.parentNode !== doc.documentElement && doc.documentElement) doc.documentElement.appendChild(host);
+    hostHome = null;
+    homeFresh = false;
+  }
+
+  // 宿主在容器裡時被拿掉（跟著容器、或被容器裡的網站程式拿掉）→ 回 <html>（不算補回額度）；
+  // 容器自己還在＝網站的重繪會清掉陌生子節點 → 這個容器之後不再搬進去
+  function homeEvicted() {
+    if (!host || hostHome === null || host.isConnected !== false) return false;
+    const banned = hostHome.isConnected !== false;
+    if (banned) homeBan.add(hostHome);
+    homeReset();
+    diag('sel-host', { action: 'evicted', banned });
+    return true;
+  }
+
+  function homeBack() {
+    if (!host || homeEvicted()) return;
+    if (hostHome === null && attrOfEl(host, 'popover') === null) return;
+    homeReset();
+    diag('sel-host', { action: 'back' });
+  }
+
+  // 搬進 home.parent 並放到 top layer（popover="manual"＋showPopover）；成功＝沒丟例外而且 :popover-open 成立
+  function homeHost(home) {
+    const p = home ? home.parent : null;
+    if (!p || homeBan.has(p) || typeof host.showPopover !== 'function') { homeBack(); return; }
+    if (hostHome === p && host.isConnected !== false && host.parentNode === p && popoverOpen()) return;
+    hostHome = p;   // 先記目的地：後面任何一步失敗都走同一條還原
+    let ok = false;
+    try {
+      p.appendChild(host);
+      host.setAttribute('popover', 'manual');
+      host.showPopover();
+      ok = popoverOpen();
+    } catch (_) { ok = false; }
+    if (ok) {
+      homeFresh = true;
+      diag('sel-host', { action: 'into', kind: home.kind });
+      return;
+    }
+    homeBan.add(p);
+    homeReset();
+    diag('sel-host', { action: 'refused' });
+  }
+
+  // 依選取所在決定宿主掛哪裡；剛搬進去但沒被畫出來（容器沒把它排進版面）→ 不再搬進這個容器、回 <html>
+  function homeFor(anchor) {
+    homeEvicted();
+    homeHost(dialogHomeOf(anchor));
+    if (!homeFresh) return;
+    homeFresh = false;
+    let boxes = 1;
+    try { boxes = typeof host.getClientRects === 'function' ? host.getClientRects().length : 1; } catch (_) { boxes = 1; }
+    if (boxes === 0) {
+      homeBan.add(hostHome);
+      homeBack();
+    }
+  }
+
+  function keepClickInside(e) {
+    if (hostHome !== null && e && typeof e.stopPropagation === 'function') e.stopPropagation();
   }
 
   function applyLang() {
@@ -20553,6 +20692,7 @@ function startSelection(diag, loaderHost, web) {
 
   function showIcon() {
     if (!pending || !ensureHost()) return;
+    homeFor(pending.anchor);
     phase = 'icon';
     openHref = location.href;
     panelEl.classList.remove('show');
@@ -20599,6 +20739,7 @@ function startSelection(diag, loaderHost, web) {
     pending.anchor = r.commonAncestorContainer;
     pending.start = { node: r.startContainer, offset: r.startOffset };
     pending.langHint = langOf(r.commonAncestorContainer) || attrOfEl(doc.documentElement, 'lang') || '';
+    homeFor(pending.anchor);   // 選取被搬出／搬進對話框（尋找下一個）時跟著
     const rect = rectOf(r);
     pending.rect = rect;
     const a = rect.all;
@@ -20741,6 +20882,7 @@ function startSelection(diag, loaderHost, web) {
     if (iconEl) iconEl.classList.remove('show');
     if (panelEl) panelEl.classList.remove('show');
     if (was !== 'idle') diag('sel-close', { why, from: was });
+    homeBack();   // 關掉就回 <html>：容器之後被網站移除時宿主不會跟著不見
   }
 
   // 網址和圖示／浮層開啟時不同（站內換頁）：先收掉舊的
@@ -20814,6 +20956,7 @@ function startSelection(diag, loaderHost, web) {
   // ---- 觸發：讀設定（每次）→ 用新設定重判 → 送出 ----
   function activate(source) {
     if (!pending || !ensureHost()) return;
+    homeFor(pending.anchor);
     clearHover();
     stopStream(true);
     abortInflight();
@@ -21086,9 +21229,13 @@ function startSelection(diag, loaderHost, web) {
     evaluate('key');
   }
 
-  // 鍵盤焦點在自己身上（Tab 到圖示）：closed shadow root 對外把 activeElement 重定向成宿主
+  // 鍵盤焦點在自己身上（Tab 到圖示）：closed shadow root 對外把 activeElement 重定向成宿主。
+  // 宿主在網站的 shadow tree 裡（對話框類容器）時，document 的 activeElement 是外層的 shadow host：改看宿主所在根的
   function focusOnSelf() {
-    return !!host && doc.activeElement === host;
+    if (!host) return false;
+    let r = doc;
+    try { if (typeof host.getRootNode === 'function') r = host.getRootNode() || doc; } catch (_) { r = doc; }
+    return r.activeElement === host;
   }
 
   // 選取真的沒了（不是按在或焦點移到自己身上造成的）→ 只有圖示時收掉

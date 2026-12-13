@@ -42,8 +42,17 @@ function makeTarget(obj) {
 function makeDom() {
   let hook = () => {};
   const notify = (rec) => hook(rec);
+  let docRef = null;
+  // Popover API（0.15.77）：showPopover 的呼叫紀錄；throws＝丟例外、refuse＝不丟例外但沒開（beforetoggle 被取消）
+  const pop = { calls: [], throws: false, refuse: false };
   class Node {
     constructor(type) { this.nodeType = type; this.parentNode = null; this.childNodes = []; makeTarget(this); }
+    // 根：沿 parentNode 走到頂（不跨 shadow root）；頂是 <html> → document
+    getRootNode() {
+      let n = this;
+      while (n.parentNode) n = n.parentNode;
+      return n.isRoot ? docRef : n;
+    }
     get nextSibling() {
       const p = this.parentNode;
       if (!p) return null;
@@ -102,7 +111,31 @@ function makeDom() {
       if (k === 'class') return this.classList.set.size ? this.className : null;
       return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
     }
-    removeAttribute(k) { if (k === 'class') this.classList.set.clear(); else delete this.attrs[k]; }
+    removeAttribute(k) {
+      if (k === 'class') this.classList.set.clear(); else delete this.attrs[k];
+      if (k === 'popover') this._popOpen = false;   // 拿掉 popover 屬性＝關掉
+    }
+    // 真的瀏覽器：沒有 popover 屬性 → NotSupportedError；不在文件裡 → InvalidStateError
+    showPopover() {
+      pop.calls.push(this);
+      if (this.getAttribute('popover') === null) throw new Error('NotSupportedError');
+      if (!this.isConnected) throw new Error('InvalidStateError');
+      if (pop.throws) throw new Error('showPopover 丟例外');
+      if (pop.refuse) return;
+      this._popOpen = true;
+    }
+    hidePopover() {
+      if (this.getAttribute('popover') === null) throw new Error('NotSupportedError');
+      this._popOpen = false;
+    }
+    // 方框：不在文件裡、掛在有 shadow root 卻沒有預設 slot 的元素底下、或掛在 SVG 元素底下（不被排進版面）→ 空的；noBox＝測試指定沒有方框
+    getClientRects() {
+      if (this.noBox || !this.isConnected) return [];
+      const p = this.parentNode;
+      if (p && ['SVG', 'TEXT', 'TSPAN', 'G'].includes(p.tagName)) return [];
+      if (p && p._shadow && ![...p._shadow.descendants()].some((s) => s.tagName === 'SLOT' && s.getAttribute('name') === null)) return [];
+      return [this.getBoundingClientRect()];
+    }
     hasAttribute(k) { return this.getAttribute(k) !== null; }
     get isContentEditable() {
       let n = this;
@@ -127,6 +160,7 @@ function makeDom() {
       if (i !== -1) {
         this.childNodes.splice(i, 1);
         c.parentNode = null;
+        c._popOpen = false;   // 開著的 popover 被移出文件（含搬到別處）就關掉
         notify({ type: 'childList', target: this, addedNodes: [], removedNodes: [c] });
       }
       return c;
@@ -158,6 +192,7 @@ function makeDom() {
     checkVisibility() { return this.vis !== false; }   // 測試把 vis 設成 false＝瀏覽器說看不到
     focus(opts) { (this.focusCalls = this.focusCalls || []).push(opts); }
     matches(sel) {
+      if (sel === ':popover-open') return this._popOpen === true;
       const m = sel.match(/^([a-z0-9]+)?(?:#([\w-]+))?((?:\.[\w-]+)*)(?:\[([\w-]+)(?:="([^"]*)")?\])?$/i);
       if (!m) throw new Error(`假 DOM 不支援的選擇器：${sel}`);
       if (m[1] && this.tagName !== m[1].toUpperCase()) return false;
@@ -202,7 +237,8 @@ function makeDom() {
     querySelector: (s) => html.querySelector(s),
     querySelectorAll: (s) => html.querySelectorAll(s),
   });
-  return { El, Text, html, head, body, document, setHook: (fn) => { hook = fn; } };
+  docRef = document;
+  return { El, Text, html, head, body, document, pop, setHook: (fn) => { hook = fn; } };
 }
 
 function builder(dom) {
@@ -316,6 +352,7 @@ function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = ar
     getComputedStyle: (el) => ({
       display: (el.css && el.css.display) || 'block',
       visibility: (() => { for (let n = el; n; n = n.parentNode || n.host || null) if (n.css && n.css.visibility) return n.css.visibility; return 'visible'; })(),
+      cursor: (() => { for (let n = el; n; n = n.parentNode || n.host || null) if (n.css && n.css.cursor) return n.css.cursor; return 'auto'; })(),   // 也會繼承
       contentVisibility: (el.css && el.css.contentVisibility) || 'visible',
       fontSize: '16px', lineHeight: '24px',
     }),
@@ -353,19 +390,42 @@ function reply(rec, status, json, headers = '') {
   rec.opts.onload({ status, responseText: JSON.stringify(json), responseHeaders: headers });
 }
 
-// 事件傳遞：路徑＝目標 → 祖先（shadow root 之後接宿主）→ document → window；先捕獲（由外往內）再冒泡
+// 事件傳遞：路徑＝目標 → 祖先（shadow root 之後接宿主）→ document → window；先捕獲（由外往內）再冒泡。
+// 和真的一樣看「目前的監聽者」在哪裡（0.15.77）：closed shadow root 裡的節點，root 外面的監聽者在 composedPath 看不到；
+// target 對 root 外面的監聽者改成外層宿主（open、closed 都會）
+const upOf = (n) => n.parentNode || n.host || null;
+const rootsOf = (n) => { const out = []; for (let x = n; x; x = upOf(x)) if (x.nodeType === 11) out.push(x); return out; };
+const insideOf = (n, r) => { for (let x = n; x; x = upOf(x)) if (x === r) return true; return false; };
 function dispatch(env, target, type, init = {}) {
   const p = [];
-  for (let n = target; n; n = n.parentNode || n.host || null) p.push(n);
+  for (let n = target; n; n = upOf(n)) p.push(n);
   if (p[p.length - 1] === env.dom.html) p.push(env.dom.document);
   if (p[p.length - 1] === env.dom.document) p.push(env.win);
+  let cur = null;
+  const seen = (n) => cur === null || rootsOf(n).every((r) => r.mode !== 'closed' || insideOf(cur, r));
+  let stopped = false;
   const ev = {
-    type, isTrusted: true, button: 0, ...init, target, defaultPrevented: false,
+    type, isTrusted: true, button: 0, ...init, defaultPrevented: false,
     preventDefault() { this.defaultPrevented = true; },
-    composedPath: () => p.slice(),
+    // 和真的一樣：目前這個節點上的監聽照樣跑完，之後的節點（捕獲或冒泡）都不再傳
+    stopPropagation() { stopped = true; },
+    get propagationStopped() { return stopped; },
+    get currentTarget() { return cur; },
+    get target() {
+      let t = target;
+      for (let r = t.getRootNode ? t.getRootNode() : null; r && r.nodeType === 11 && !(cur && insideOf(cur, r)); r = t.getRootNode()) t = r.host;
+      return t;
+    },
+    composedPath: () => p.filter(seen),
   };
-  for (let i = p.length - 1; i >= 0; i--) for (const l of [...p[i].ls]) if (l.type === type && l.capture) l.fn(ev);
-  for (const n of p) for (const l of [...n.ls]) if (l.type === type && !l.capture) l.fn(ev);
+  const call = (n, l) => { cur = n; try { l.fn(ev); } finally { cur = null; } };
+  for (let i = p.length - 1; i >= 0 && !stopped; i--) for (const l of [...p[i].ls]) if (l.type === type && l.capture) call(p[i], l);
+  for (const n of p) {
+    if (stopped) break;
+    for (const l of [...n.ls]) if (l.type === type && !l.capture) call(n, l);
+    // 指定 on<type> 屬性的處理函式（網頁的 el.onclick = fn）：冒泡階段
+    if (typeof n[`on${type}`] === 'function') call(n, { fn: n[`on${type}`] });
+  }
   return ev;
 }
 const fireDoc = (env, type, init = {}) => dispatch(env, env.dom.document, type, init);
@@ -2306,4 +2366,586 @@ test('0.15.61 Claude Code 無法使用：帶 fallback:plamo 的結果在譯文�
     await settle(e);
     assert.equal(find(panelBody(e), 'err').textContent, us.t(key, 'en'), code);
   }
+});
+
+// ===========================================================================
+// 0.15.77 對話框類容器（點外面就關的小視窗）裡的反白（plans/yakuru-sel-dialog.md 測試 1–17）
+// ===========================================================================
+
+// 一般文章頁＋一個 role="dialog" 的小視窗（裡面有兩段字）；dlg2：第二個小視窗
+function dialogPage(h, dom) {
+  articlePage(h, dom);
+  dom.body.appendChild(h('div', { id: 'dlg', role: 'dialog' },
+    h('p', { id: 'dp' }, 'The bank inside the dialog box.'),
+    h('p', { id: 'dp2' }, 'Another river line in the dialog.')));
+  dom.body.appendChild(h('div', { id: 'dlg2', role: 'dialog' }, h('p', { id: 'ep' }, 'The bank in the second dialog.')));
+}
+
+// 用 container(h, p, dom) 做出的容器包一段字放進 body（refs.box＝容器、refs.p＝那段字）
+function boxPage(container) {
+  return (h, dom) => {
+    articlePage(h, dom);
+    const p = h('p', { id: 'bp' }, 'The bank inside the box text.');
+    const box = container(h, p, dom);
+    dom.body.appendChild(box);
+    dom.refs = { box, p };
+  };
+}
+
+// 網站的「點外面就關」：window capture 的 pointerdown，事件路徑不含小視窗就把它收起來（display:none）
+function closesOnOutside(env, dlg) {
+  const closed = [];
+  env.win.addEventListener('pointerdown', (e) => {
+    if (dlg.css.display !== 'none' && !e.composedPath().includes(dlg)) { dlg.css.display = 'none'; closed.push(e.isTrusted); }
+  }, true);
+  return closed;
+}
+
+// 鍵盤選取（Shift＋方向鍵放開）：不經過 pointerdown，圖示開著時不先收掉
+function keySelect(env, el, opts) {
+  env.sel = rangeSel(env, el, opts);
+  fireDoc(env, 'selectionchange');
+  fireWin(env, 'keyup', { key: 'ArrowRight', shiftKey: true });
+}
+
+// 宿主（也找 open shadow root 裡的：getElementById 不進 shadow root）
+function deepHost(env) {
+  const walk = (n) => {
+    for (const c of n.childNodes) {
+      if (c.nodeType !== 1) continue;
+      if (c.id === HOST_ID) return c;
+      const r = walk(c) || (c._shadow && c._shadow.mode === 'open' ? walk(c._shadow) : null);
+      if (r) return r;
+    }
+    return null;
+  };
+  return walk(env.dom.html);
+}
+const hostActions = (env) => env.by('sel-host').map((d) => d.action);
+const atHome = (env, hEl) => {
+  assert.equal(hEl.parentNode, env.dom.html, '宿主在 <html> 底下');
+  assert.equal(hEl.getAttribute('popover'), null, '沒有 popover 屬性');
+  assert.equal(hEl.matches(':popover-open'), false);
+};
+
+test('0.15.77 [1] 選取在 role="dialog" 裡：宿主搬進那個 dialog（popover="manual"、showPopover 一次）；點圖示的事件路徑含 dialog → 網站的「點外面就關」不觸發、照常送出；點 dialog 空白處面板關、dialog 還在', async () => {
+  const env = makeEnv({ gmStore: paired(), page: dialogPage });
+  const dlg = byId(env, 'dlg');
+  const closed = closesOnOutside(env, dlg);
+  mouseSelect(env, byId(env, 'dp'), { text: 'bank' });
+  assert.ok(iconShown(env));
+  const hEl = host(env);
+  assert.equal(hEl.parentNode, byId(env, 'dp'), '宿主在選取的元素裡（dialog 裡面）');
+  assert.equal(hEl.getAttribute('popover'), 'manual');
+  assert.deepEqual(env.dom.pop.calls, [hEl], 'showPopover 呼叫一次');
+  assert.equal(hEl.matches(':popover-open'), true);
+  assert.deepEqual(env.by('sel-host'), [{ action: 'mount' }, { action: 'into', kind: 'role' }]);
+  const seen = [];
+  env.win.addEventListener('pointerdown', (e) => seen.push(e.composedPath().includes(dlg)), true);
+  clickIcon(env);
+  assert.deepEqual(seen, [true], '網站看到的路徑含 dialog');
+  assert.deepEqual(closed, [], 'dialog 沒被關');
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  assert.deepEqual(env.by('sel-skip'), []);
+  assert.equal(selReqs(env).length, 1, '送出');
+  reply(selReqs(env)[0], 200, WORD);
+  await settle(env);
+  assert.ok(panelShown(env));
+  assert.equal(hEl.parentNode, byId(env, 'dp'), '面板開著時仍在 dialog 裡');
+  dispatch(env, find(panelBody(env), 'tr'), 'pointerdown');
+  assert.ok(panelShown(env), '點面板裡的字：面板還在');
+  assert.deepEqual(closed, []);
+  dispatch(env, dlg, 'pointerdown');
+  assert.ok(!panelShown(env), '點 dialog 空白處：面板關');
+  assert.deepEqual(closed, [], 'dialog 還在');
+  atHome(env, hEl);
+});
+
+test('0.15.77 [2] 選取不在任何對話框裡：宿主留在 <html>、沒有 popover 屬性、沒呼叫 showPopover；關掉也不多記診斷', async () => {
+  const env = makeEnv({ gmStore: paired(), page: dialogPage });
+  const r = await sendBank(env);
+  reply(r, 200, WORD);
+  await settle(env);
+  const hEl = host(env);
+  atHome(env, hEl);
+  assert.deepEqual(env.dom.pop.calls, []);
+  fireWin(env, 'keydown', { key: 'Escape' });
+  atHome(env, hEl);
+  assert.deepEqual(hostActions(env), ['mount']);
+});
+
+test('0.15.77 [3] 認得的容器：<dialog open>、開著的 popover、aria-modal="true"、role="alertdialog"（大小寫不拘）；<dialog> 沒有 open、popover 沒開、aria-modal="false"、role="menu" 不算', () => {
+  const yes = [
+    ['<dialog open>', (h, p) => h('dialog', { open: '' }, p), 'dialog'],
+    ['開著的 popover', (h, p) => { const d = h('div', { popover: 'auto' }, p); d._popOpen = true; return d; }, 'popover'],
+    ['aria-modal="true"', (h, p) => h('div', { 'aria-modal': 'true' }, p), 'modal'],
+    ['role="alertdialog"', (h, p) => h('div', { role: 'alertdialog' }, p), 'role'],
+    ['role="Dialog"', (h, p) => h('section', { role: 'Dialog' }, p), 'role'],
+  ];
+  for (const [name, make, kind] of yes) {
+    const env = makeEnv({ gmStore: paired(), page: boxPage(make) });
+    mouseSelect(env, env.dom.refs.p, { text: 'bank' });
+    assert.ok(iconShown(env), name);
+    assert.equal(host(env).parentNode, env.dom.refs.p, name);
+    assert.equal(env.by('sel-host').pop().kind, kind, name);
+  }
+  const no = [
+    ['<dialog> 沒有 open', (h, p) => h('dialog', {}, p)],
+    ['popover 沒開', (h, p) => h('div', { popover: 'auto' }, p)],
+    ['aria-modal="false"', (h, p) => h('div', { 'aria-modal': 'false' }, p)],
+    ['role="menu"', (h, p) => h('div', { role: 'menu' }, p)],
+  ];
+  for (const [name, make] of no) {
+    const env = makeEnv({ gmStore: paired(), page: boxPage(make) });
+    mouseSelect(env, env.dom.refs.p, { text: 'bank' });
+    assert.ok(iconShown(env), name);
+    atHome(env, host(env));
+    assert.deepEqual(env.dom.pop.calls, [], name);
+  }
+});
+
+test('0.15.77 [4] 巢狀：外層 role="dialog"、裡層 <dialog open> → 搬進最近的那一個（裡層）', () => {
+  const env = makeEnv({ gmStore: paired(), page: boxPage((h, p, dom) => { const inner = h('dialog', { open: '' }, p); dom.inner = inner; return h('div', { role: 'dialog' }, h('div', {}, inner)); }) });
+  mouseSelect(env, env.dom.refs.p, { text: 'bank' });
+  assert.equal(host(env).parentNode, env.dom.refs.p);
+  assert.equal(env.by('sel-host').pop().kind, 'dialog', '容器認的是最近的裡層');
+});
+
+// 容器有 open shadow root、選取在 shadow tree 裡（dom.sr＝那個 shadow root）
+const shadowDialogPage = boxPage((h, p, dom) => {
+  const box = h('div', { role: 'dialog' });
+  const sr = box.attachShadow({ mode: 'open' });
+  sr.appendChild(h('slot', {}));
+  sr.appendChild(h('div', {}, p));
+  dom.sr = sr;
+  return box;
+});
+
+test('0.15.77 [5] 選取在容器的 shadow tree 裡 → 宿主掛進那個 ShadowRoot；點圖示照常送出', async () => {
+  const env = makeEnv({ gmStore: paired(), page: shadowDialogPage });
+  mouseSelect(env, env.dom.refs.p, { text: 'bank' });
+  const hEl = deepHost(env);
+  assert.ok(hEl, '找得到宿主');
+  assert.equal(hEl.parentNode, env.dom.refs.p, '掛在選取的元素裡（在容器的 shadow tree 裡）');
+  assert.equal(hEl.getRootNode(), env.dom.sr);
+  assert.equal(hEl.matches(':popover-open'), true);
+  const iconEl = hEl._shadow.children.find((c) => c.classList.contains('icon'));
+  assert.ok(iconEl.classList.contains('show'));
+  for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) dispatch(env, iconEl, type);
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  assert.equal(selReqs(env).length, 1);
+  // 連結直接在 shadow root 底下：掛在連結的上一層＝那個 ShadowRoot
+  const env2 = makeEnv({ gmStore: paired(), page: boxPage((h, p, dom) => {
+    const box = h('div', { role: 'dialog' });
+    dom.sr = box.attachShadow({ mode: 'open' });
+    dom.sr.appendChild(h('a', { href: '/x' }, p));
+    return box;
+  }) });
+  mouseSelect(env2, env2.dom.refs.p, { text: 'bank' });
+  assert.equal(deepHost(env2).parentNode, env2.dom.sr, '掛進容器的 shadow root');
+});
+
+test('0.15.77 [6] 關掉（outside、esc、nav、collapsed、hidden）之後宿主回到 <html>、popover 屬性拿掉', async () => {
+  const cases = [
+    ['outside', (env) => dispatch(env, byId(env, 'p2'), 'pointerdown')],
+    ['esc', (env) => fireWin(env, 'keydown', { key: 'Escape' })],
+    ['nav', (env) => fireWin(env, 'popstate')],
+    ['collapsed', (env) => collapse(env)],
+    ['hidden', async (env) => {
+      clickIcon(env);
+      byId(env, 'dlg').css.display = 'none';
+      reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+      await settle(env);
+    }],
+  ];
+  for (const [why, act] of cases) {
+    const env = makeEnv({ gmStore: paired(), page: dialogPage });
+    mouseSelect(env, byId(env, 'dp'), { text: 'bank' });
+    const hEl = host(env);
+    assert.equal(hEl.parentNode, byId(env, 'dp'), why);
+    await act(env);
+    assert.equal(env.by('sel-close').pop().why, why);
+    atHome(env, hEl);
+    assert.equal(hostActions(env).pop(), 'back', why);
+  }
+});
+
+test('0.15.77 [7] 容器被網站整個移除 → 下一次選字宿主回到 <html>、圖示照常、不算補回額度（之後仍可補回 3 次）', () => {
+  for (const via of ['key', 'mouse']) {
+    const env = makeEnv({ gmStore: paired(), page: dialogPage });
+    keySelect(env, byId(env, 'dp'), { text: 'bank' });
+    const hEl = host(env);
+    assert.equal(hEl.parentNode, byId(env, 'dp'), via);
+    byId(env, 'dlg').remove();
+    if (via === 'key') keySelect(env, byId(env, 'p1'), { text: 'river' });
+    else mouseSelect(env, byId(env, 'p1'), { text: 'river' });
+    assert.ok(iconShown(env), via);
+    atHome(env, hEl);
+    assert.deepEqual(env.by('sel-host').filter((d) => d.action === 'evicted'), [{ action: 'evicted', banned: false }], via);
+    // 額度：宿主之後被網頁從 <html> 拿掉，仍補回 3 次
+    for (let i = 0; i < 4; i++) {
+      hEl.remove();
+      collapse(env);
+      mouseSelect(env, byId(env, 'p2'));
+    }
+    assert.deepEqual(env.by('sel-host').filter((d) => d.action === 'readd').map((d) => d.count), [1, 2, 3], via);
+  }
+});
+
+test('0.15.77 [8] 只有宿主被網站從容器裡拿掉（容器還在）→ 回 <html>、這個容器之後不再搬進去、不算補回額度', () => {
+  for (const via of ['key', 'mouse']) {
+    const env = makeEnv({ gmStore: paired(), page: dialogPage });
+    keySelect(env, byId(env, 'dp'), { text: 'bank' });
+    const hEl = host(env);
+    assert.equal(hEl.parentNode, byId(env, 'dp'), via);
+    hEl.remove();
+    if (via === 'key') keySelect(env, byId(env, 'dp'), { text: 'dialog' });
+    else mouseSelect(env, byId(env, 'dp'), { text: 'dialog' });
+    assert.ok(iconShown(env), via);
+    atHome(env, hEl);
+    assert.deepEqual(env.by('sel-host').filter((d) => d.action === 'evicted'), [{ action: 'evicted', banned: true }], via);
+    collapse(env);
+    mouseSelect(env, byId(env, 'dp'), { text: 'bank' });
+    atHome(env, hEl);
+    assert.equal(env.dom.pop.calls.length, 1, `${via}：這個父節點不再搬進去`);
+    assert.ok(!hostActions(env).includes('readd'), via);
+    // 別的父節點照搬（同一個對話框的另一段、別的對話框）
+    collapse(env);
+    mouseSelect(env, byId(env, 'dp2'), { text: 'river' });
+    assert.equal(hEl.parentNode, byId(env, 'dp2'), via);
+    collapse(env);
+    mouseSelect(env, byId(env, 'ep'), { text: 'bank' });
+    assert.equal(hEl.parentNode, byId(env, 'ep'), via);
+  }
+});
+
+test('0.15.77 [9] 沒有 showPopover 的瀏覽器 → 不搬；showPopover 丟例外 → 回 <html>、不再搬進那個容器（別的容器照搬）', () => {
+  const old = makeEnv({ gmStore: paired(), page: dialogPage });
+  delete old.dom.El.prototype.showPopover;
+  mouseSelect(old, byId(old, 'dp'), { text: 'bank' });
+  assert.ok(iconShown(old));
+  atHome(old, host(old));
+  assert.deepEqual(hostActions(old), ['mount']);
+
+  const env = makeEnv({ gmStore: paired(), page: dialogPage });
+  mouseSelect(env, byId(env, 'dp'), { text: 'bank' });
+  const hEl = host(env);
+  assert.equal(hEl.parentNode, byId(env, 'dp'));
+  env.dom.pop.throws = true;
+  mouseSelect(env, byId(env, 'ep'), { text: 'bank' });
+  assert.ok(iconShown(env));
+  atHome(env, hEl);
+  assert.deepEqual(hostActions(env), ['mount', 'into', 'back', 'refused']);
+  env.dom.pop.throws = false;
+  collapse(env);
+  mouseSelect(env, byId(env, 'ep'), { text: 'bank' });
+  atHome(env, hEl);
+  assert.equal(env.dom.pop.calls.length, 2, '失敗過的容器不再試');
+  collapse(env);
+  mouseSelect(env, byId(env, 'dp'), { text: 'bank' });
+  assert.equal(hEl.parentNode, byId(env, 'dp'), '別的容器照搬');
+});
+
+test('0.15.77 [10] 搬進去後沒被畫出來（選取在 SVG 的 <text> 裡：放進去的 div 不排進版面，getClientRects 空）→ 回 <html>、圖示照常、之後不再搬進去', () => {
+  const page = (h, dom) => {
+    articlePage(h, dom);
+    const p = h('text', { id: 'st' }, 'The bank inside the svg text.');
+    const box = h('div', { role: 'dialog' }, h('svg', {}, p));
+    dom.body.appendChild(box);
+    dom.refs = { box, p };
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  mouseSelect(env, env.dom.refs.p, { text: 'bank' });
+  assert.ok(iconShown(env));
+  const hEl = host(env);
+  atHome(env, hEl);
+  assert.deepEqual(hostActions(env), ['mount', 'into', 'back']);
+  collapse(env);
+  mouseSelect(env, env.dom.refs.p, { text: 'bank' });
+  atHome(env, hEl);
+  assert.equal(env.dom.pop.calls.length, 1);
+});
+
+test('0.15.77 [11] 直接觸發（direct）、hover 觸發在對話框裡：面板出現時宿主已在對話框裡', async () => {
+  const env = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { trigger: 'direct' } }) }), page: dialogPage });
+  mouseSelect(env, byId(env, 'dp'), { text: 'bank' });
+  assert.ok(panelShown(env) && !iconShown(env));
+  assert.equal(host(env).parentNode, byId(env, 'dp'));
+  assert.equal(host(env).matches(':popover-open'), true);
+  reply(settingsReqs(env)[0], 200, SETTINGS({ selection: { trigger: 'direct' } }));
+  await settle(env);
+  assert.equal(selReqs(env).length, 1);
+
+  const hv = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { trigger: 'hover' } }) }), page: dialogPage });
+  mouseSelect(hv, byId(hv, 'dp'), { text: 'bank' });
+  dispatch(hv, icon(hv), 'pointerenter');
+  hv.clock.runTimers(300);
+  assert.ok(panelShown(hv));
+  assert.equal(host(hv).parentNode, byId(hv, 'dp'));
+});
+
+test('0.15.77 [12] 宿主在對話框裡時，網頁翻譯的掃描不把它當成新內容（不多送、不插譯文、不出錯）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: dialogPage });
+  const ball = env.dom.document.getElementById('yakuru-ball');
+  const ballEl = ball._shadow.children.find((c) => c.classList.contains('ball'));
+  dispatch(env, ballEl, 'click');
+  const bp = ball._shadow.children.find((c) => c.classList.contains('panel'));
+  dispatch(env, [...bp.descendants()].find((c) => c.classList.contains('main')), 'click');
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  const webReqs = () => env.requests.filter((x) => /\/translate\/webpage/.test(x.path));
+  for (let i = 0; i < 20; i++) {
+    const open = webReqs().filter((x) => !x.replied && !x.aborted);
+    if (!open.length) break;
+    for (const t of open) {
+      if (/\/(?:submit|poll)$/.test(t.path)) reply(t, 404, { error: { code: 'NOT_FOUND', message: 'x' } });
+      else reply(t, 200, { items: t.body.items.map((it) => ({ id: it.id, text: `譯:${it.text}` })) });
+    }
+    await settle(env);
+  }
+  const before = webReqs().length;
+  assert.ok(env.dom.document.querySelectorAll('[data-imt-tr]').length > 1, '整頁翻譯做完了');
+  keySelect(env, byId(env, 'dp'), { text: 'bank' });
+  const hEl = host(env);
+  assert.equal(hEl.parentNode, byId(env, 'dp'));
+  await settle(env);
+  env.clock.runTimers(1000);
+  await settle(env);
+  assert.equal(webReqs().length, before, '沒有多送');
+  assert.equal(hEl.getAttribute('data-imt-tr'), null);
+  const next = hEl.nextSibling;
+  assert.ok(!next || next.getAttribute('data-imt-tr') === null, '宿主旁邊沒插譯文');
+  assert.deepEqual(env.by('web-error'), []);
+  assert.deepEqual(env.by('sel-error'), []);
+});
+
+test('0.15.77 [13] 宿主在容器的 shadow tree 裡、焦點在圖示上（document.activeElement 是外層宿主）：選取消失不收', () => {
+  const env = makeEnv({ gmStore: paired(), page: shadowDialogPage });
+  env.sel = rangeSel(env, env.dom.refs.p, { text: 'bank' });
+  fireWin(env, 'keyup', { key: 'ArrowRight', shiftKey: true });
+  const hEl = deepHost(env) || host(env);
+  const iconEl = hEl._shadow.children.find((c) => c.classList.contains('icon'));
+  assert.ok(iconEl.classList.contains('show'));
+  if (hEl.getRootNode() === env.dom.sr) env.dom.sr.activeElement = hEl;
+  env.dom.document.activeElement = env.dom.refs.box;
+  collapse(env);
+  assert.ok(iconEl.classList.contains('show'), '聚焦在圖示上：選取消失不收');
+});
+
+test('0.15.77 [14] 第一次搬就失敗（showPopover 丟例外）→ 回 <html>、沒有 popover 屬性、記成沒搬過（關掉不記 back）、那個容器不再試', () => {
+  const env = makeEnv({ gmStore: paired(), page: dialogPage });
+  env.dom.pop.throws = true;
+  mouseSelect(env, byId(env, 'dp'), { text: 'bank' });
+  assert.ok(iconShown(env));
+  const hEl = host(env);
+  atHome(env, hEl);
+  assert.deepEqual(hostActions(env), ['mount', 'refused']);
+  env.dom.pop.throws = false;
+  fireWin(env, 'keydown', { key: 'Escape' });
+  assert.deepEqual(hostActions(env), ['mount', 'refused'], '已經在 <html>：不記 back');
+  mouseSelect(env, byId(env, 'dp'), { text: 'bank' });
+  atHome(env, hEl);
+  assert.equal(env.dom.pop.calls.length, 1);
+});
+
+test('0.15.77 [15] showPopover 沒丟例外但沒開（beforetoggle 被取消）→ 和丟例外一樣：回 <html>、不再試', () => {
+  const env = makeEnv({ gmStore: paired(), page: dialogPage });
+  env.dom.pop.refuse = true;
+  mouseSelect(env, byId(env, 'dp'), { text: 'bank' });
+  assert.ok(iconShown(env));
+  const hEl = host(env);
+  atHome(env, hEl);
+  assert.deepEqual(hostActions(env), ['mount', 'refused']);
+  env.dom.pop.refuse = false;
+  collapse(env);
+  mouseSelect(env, byId(env, 'dp'), { text: 'bank' });
+  atHome(env, hEl);
+  assert.equal(env.dom.pop.calls.length, 1);
+});
+
+test('0.15.77 [16] 已在同一個容器裡但 popover 被關掉了 → 下一次顯示圖示（換選取、捲動重新定位）會重新開，不沿用', () => {
+  const env = makeEnv({ gmStore: paired(), page: dialogPage });
+  keySelect(env, byId(env, 'dp'), { text: 'bank' });
+  const hEl = host(env);
+  assert.equal(hEl.matches(':popover-open'), true);
+  hEl.hidePopover();
+  keySelect(env, byId(env, 'dp'), { text: 'dialog' });
+  assert.equal(hEl.parentNode, byId(env, 'dp'));
+  assert.equal(hEl.matches(':popover-open'), true, '換選取：重新開');
+  assert.equal(env.dom.pop.calls.length, 2);
+  hEl.hidePopover();
+  fireWin(env, 'scroll');
+  assert.equal(hEl.matches(':popover-open'), true, '捲動重新定位：重新開');
+  assert.equal(env.dom.pop.calls.length, 3);
+  fireWin(env, 'scroll');
+  assert.equal(env.dom.pop.calls.length, 3, '開著的時候不重開');
+});
+
+test('0.15.77 [17] closed shadow root 後面的不搬（選取在容器的 closed shadow tree 裡、或容器本身在 closed shadow root 裡）；open shadow root 照搬、點圖示照常；假 DOM 的 composedPath 照真實規則', async () => {
+  const closedIn = boxPage((h, p) => {
+    const box = h('div', { role: 'dialog' });
+    box.attachShadow({ mode: 'closed' }).appendChild(h('div', {}, p));
+    return box;
+  });
+  const closedOut = boxPage((h, p) => {
+    const comp = h('x-comp', {});
+    comp.attachShadow({ mode: 'closed' }).appendChild(h('div', { role: 'dialog' }, p));
+    return comp;
+  });
+  for (const [name, page] of [['選取在 closed shadow tree 裡', closedIn], ['容器在 closed shadow root 裡', closedOut]]) {
+    const env = makeEnv({ gmStore: paired(), page });
+    mouseSelect(env, env.dom.refs.p, { text: 'bank' });
+    assert.ok(iconShown(env), name);
+    atHome(env, host(env));
+    assert.deepEqual(env.dom.pop.calls, [], name);
+  }
+  // 假 DOM：window 上的監聽者看不到 closed root 裡的節點、target 改成外層宿主
+  const fx = makeEnv({ gmStore: paired(), page: closedIn });
+  let got = null;
+  fx.win.addEventListener('pointerdown', (e) => { got = { path: e.composedPath(), target: e.target }; }, true);
+  dispatch(fx, fx.dom.refs.p, 'pointerdown');
+  assert.ok(!got.path.includes(fx.dom.refs.p), 'closed root 裡的節點不在路徑上');
+  assert.equal(got.target, fx.dom.refs.box, 'target 是外層宿主');
+  assert.ok(got.path.includes(fx.dom.refs.box));
+  // open：容器在 open shadow root 裡 → 搬進容器；點圖示時 window 看得到容器與宿主，看不到宿主自己 closed root 裡的圖示
+  const openOut = boxPage((h, p, dom) => {
+    const comp = h('x-comp', {});
+    const dlg = h('div', { role: 'dialog' }, p);
+    comp.attachShadow({ mode: 'open' }).appendChild(dlg);
+    dom.dlg = dlg;
+    return comp;
+  });
+  const env = makeEnv({ gmStore: paired(), page: openOut });
+  mouseSelect(env, env.dom.refs.p, { text: 'bank' });
+  const hEl = deepHost(env) || host(env);
+  assert.equal(hEl.parentNode, env.dom.refs.p, 'open shadow root 裡的容器照搬（掛在選取的元素裡）');
+  const iconEl = hEl._shadow.children.find((c) => c.classList.contains('icon'));
+  let path = null;
+  env.win.addEventListener('pointerdown', (e) => { path = e.composedPath(); }, true);
+  for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) dispatch(env, iconEl, type);
+  assert.ok(path.includes(env.dom.dlg) && path.includes(hEl) && !path.includes(iconEl));
+  assert.deepEqual(env.by('sel-close'), [], '點圖示沒被當成點外面');
+  assert.equal(settingsReqs(env).length, 1, '點圖示照常讀設定');
+});
+
+// ---- Edge 驗收後修訂：掛在選取所在的元素裡，不掛在對話框最外層（計畫「Edge 驗收後修訂」18–21）----
+
+test('0.15.77 [18] Headless UI 的結構（[role=dialog] 外層 > 包一層 > panel > p）：宿主掛在 p 裡、不掛外層；網站「點在 panel 外面就關」不觸發', async () => {
+  const page = (h, dom) => {
+    articlePage(h, dom);
+    const p = h('p', { id: 'hp' }, 'The bank inside the panel.');
+    const panel = h('div', { id: 'panel' }, p);
+    const outer = h('div', { role: 'dialog', id: 'outer' }, h('div', { id: 'wrap' }, panel));
+    dom.body.appendChild(outer);
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  const panelEl = byId(env, 'panel');
+  const closed = closesOnOutside(env, panelEl);
+  mouseSelect(env, byId(env, 'hp'), { text: 'bank' });
+  const hEl = host(env);
+  assert.equal(hEl.parentNode, byId(env, 'hp'), '掛在選取的元素裡');
+  assert.equal(env.by('sel-host').pop().kind, 'role');
+  clickIcon(env);
+  assert.deepEqual(closed, [], 'panel 沒被關');
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  await settle(env);
+  assert.equal(selReqs(env).length, 1);
+});
+
+test('0.15.77 [19] 選取在 a[href] 裡 → 掛在連結的上一層；連結外面還有 cursor:pointer 的卡片 → 掛在卡片的上一層；一路到容器都是可點的 → 掛在容器', () => {
+  const cases = [
+    ['連結', (h, p, dom) => { dom.want = h('p', {}, h('a', { href: '/x' }, p)); return h('div', { role: 'dialog' }, dom.want); }],
+    ['可點的卡片', (h, p, dom) => {
+      dom.want = h('section', {}, h('div', { css: { cursor: 'pointer' } }, h('div', {}, h('a', { href: '/x' }, p))));
+      return h('div', { role: 'dialog' }, dom.want);
+    }],
+    ['一路到容器都可點', (h, p, dom) => { dom.want = h('div', { role: 'dialog' }, h('button', {}, p)); return dom.want; }],
+    ['<a> 沒有 href 不算', (h, p, dom) => { const a = h('a', {}, p); dom.want = p; return h('div', { role: 'dialog' }, a); }],
+  ];
+  for (const [name, make] of cases) {
+    const env = makeEnv({ gmStore: paired(), page: boxPage(make) });
+    mouseSelect(env, env.dom.refs.p, { text: 'bank' });
+    assert.equal(host(env).parentNode, env.dom.want, name);
+  }
+});
+
+test('0.15.77 [20] 會有動作的元素：role="button"、onclick、<label>、<summary> → 掛在它的上一層', () => {
+  const cases = [
+    ['role=button', (h, p) => h('div', { role: 'button' }, p)],
+    ['onclick', (h, p) => h('div', { onclick: 'go()' }, p)],
+    ['label', (h, p) => h('label', {}, p)],
+    ['summary', (h, p) => h('details', { open: '' }, h('summary', {}, p))],
+  ];
+  for (const [name, make] of cases) {
+    const env = makeEnv({ gmStore: paired(), page: boxPage((h, p, dom) => { dom.want = h('div', { id: 'wrap' }, make(h, p)); return h('div', { role: 'dialog' }, dom.want); }) });
+    mouseSelect(env, env.dom.refs.p, { text: 'bank' });
+    const want = name === 'summary' ? env.dom.want.children[0] : env.dom.want;   // summary 的上一層是 <details>
+    assert.equal(host(env).parentNode, want, name);
+  }
+});
+
+test('0.15.77 [21] 同一個對話框裡換一段選字 → 宿主跟著搬到新的那一段（重新開 popover）', () => {
+  const env = makeEnv({ gmStore: paired(), page: dialogPage });
+  keySelect(env, byId(env, 'dp'), { text: 'bank' });
+  const hEl = host(env);
+  assert.equal(hEl.parentNode, byId(env, 'dp'));
+  keySelect(env, byId(env, 'dp2'), { text: 'river' });
+  assert.ok(iconShown(env));
+  assert.equal(hEl.parentNode, byId(env, 'dp2'), '跟著搬到新的那一段');
+  assert.equal(hEl.matches(':popover-open'), true);
+  assert.equal(env.dom.pop.calls.length, 2);
+  assert.ok(!byId(env, 'dp').childNodes.includes(hEl), '舊的那段不留宿主');
+});
+
+// ---- 第二次審查後修訂：搬進去期間，圖示與面板的點擊不往上冒泡（計畫 22–24）----
+
+test('0.15.77 [22] 選取的段落／對話框上網頁自己掛的 click 處理（addEventListener、指定 onclick 屬性）：點圖示、點「複製譯文」都不會呼叫到', async () => {
+  for (const via of ['addEventListener', 'onclick']) {
+    const env = makeEnv({ gmStore: paired(), page: dialogPage, clipboard: { writeText: () => Promise.resolve() } });
+    const hits = [];
+    for (const id of ['dp', 'dlg']) {
+      const fn = (e) => hits.push([id, e.type]);
+      if (via === 'onclick') byId(env, id).onclick = fn;
+      else byId(env, id).addEventListener('click', fn);
+    }
+    mouseSelect(env, byId(env, 'dp'), { text: 'bank' });
+    assert.equal(host(env).parentNode, byId(env, 'dp'), via);
+    clickIcon(env);
+    assert.deepEqual(hits, [], `${via}：點圖示`);
+    assert.equal(settingsReqs(env).length, 1, `${via}：圖示自己照常動作`);
+    reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+    await settle(env);
+    reply(selReqs(env)[0], 200, WORD);
+    await settle(env);
+    clickCopy(env);
+    await settle(env);
+    assert.deepEqual(hits, [], `${via}：點複製譯文`);
+    assert.deepEqual(env.by('sel-copy').map((d) => d.ok), [true], `${via}：複製照常`);
+    // 宿主以外的點擊照常傳到網頁
+    dispatch(env, byId(env, 'dp'), 'click');
+    assert.deepEqual(hits, [['dp', 'click'], ['dlg', 'click']], via);
+  }
+});
+
+test('0.15.77 [23] 宿主在對話框裡：document 上捕獲階段的 click 監聽仍收得到圖示的點擊，composedPath 含對話框容器', () => {
+  const env = makeEnv({ gmStore: paired(), page: dialogPage });
+  const got = [];
+  env.dom.document.addEventListener('click', (e) => got.push(e.composedPath().includes(byId(env, 'dlg'))), true);
+  mouseSelect(env, byId(env, 'dp'), { text: 'bank' });
+  assert.equal(host(env).parentNode, byId(env, 'dp'));
+  clickIcon(env);
+  assert.deepEqual(got, [true]);
+});
+
+test('0.15.77 [24] 宿主在 <html> 底下（不在對話框裡）：document 上冒泡階段的 click 監聽仍收得到圖示的點擊（行為不變）', () => {
+  const env = makeEnv({ gmStore: paired(), page: dialogPage });
+  const got = [];
+  env.dom.document.addEventListener('click', (e) => got.push(e.type));
+  mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+  assert.equal(host(env).parentNode, env.dom.html);
+  clickIcon(env);
+  assert.deepEqual(got, ['click']);
+  assert.equal(settingsReqs(env).length, 1);
 });
