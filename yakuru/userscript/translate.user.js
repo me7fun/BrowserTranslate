@@ -13415,7 +13415,7 @@ function startImage(diag, loaderHost) {
     const started = picks.filter((p) => { const e = ents.get(p.el); return !!e && e.phase === 'loading'; });
     if (!started.length) return;
     follow = { anchors: new Set(picks.map((p) => p.el)), region: followUnion(picks.map((p) => followBox(p, vw, vh))), size: { vw, vh },
-      root: followRootOf(picks.map((p) => p.el)), navLeft: 0,
+      root: followRootOf(picks.map((p) => p.el)), navLeft: 0, blind: new WeakMap(),
       pos: new WeakMap(), seen: new WeakMap(), last: new WeakMap(), round: 0, at: performance.now(), misses: 0, tipped: false, tab: picks.some((p) => { const e = ents.get(p.el); return !!e && e.kind === 'tab'; }) };
     for (const p of picks) {
       const key = p.unreadable ? null : (p.kind === 'canvas' ? p.sig : srcKeyOf(p.el, p.kind));
@@ -13529,10 +13529,15 @@ function startImage(diag, loaderHost) {
 
   // 閱讀器不見了（每輪取樣看，和網址無關）：有容器 → 容器斷開或被藏起來；沒有容器 → 不判（anchors 直接在 body 底下時，
   // 舊的一頁被移除、新的一頁換上來是正常翻頁，和閱讀器關掉分不出來，交給閱讀區的規則）。不看容器的幾何：軌道整條平移出畫面、
-  // 子元素全是絕對定位而高度 0 的容器都不算不見
+  // 子元素全是絕對定位而高度 0 的容器都不算不見。
+  // 容器是 display:contents（沒有自己的方框，checkVisibility 對它一律回 false、裡面的頁照樣看得到）→ 改看它往上第一個有方框的祖先
+  //（容器本身仍是 root：它被移除照樣算不見）
   function followGone() {
     const root = follow.root;
-    return !!root && (root.isConnected === false || !followShown(root));
+    if (!root) return false;
+    if (root.isConnected === false) return true;
+    const box = [root, ...followUp(root)].find((n) => (computed(n) || {}).display !== 'contents');
+    return !!box && !followShown(box);
   }
 
   // 元素看得到的方框（和候選同一套：方框 ∩ 祖先 overflow 裁切 ∩ 視窗）；沒有面積（方框歸零、被裁掉、整個在視窗外）＝null。
@@ -13698,6 +13703,7 @@ function startImage(diag, loaderHost) {
     // 分頁畫面裡有提示框，和擷取時（tabGrab 先藏宿主）記下的不能比——這一輪不看，等提示收起（idle 的計時器收掉紀錄）再照常比。
     // 沒有處理過的鍵（送出前被作廢，followForget／tabAbandon 已清掉）不用比，照常看、穩定就重試
     if (ent && ent.st && p.unreadable && follow.seen.has(el)) return;
+    if (p.unreadable && !followCanPeek()) { followBlind(el, round); return; }
     const key = followKey(p);
     if (!key) return;
     const prev = follow.last.get(el);
@@ -13716,6 +13722,23 @@ function startImage(diag, loaderHost) {
     const seen = follow.seen.get(el);
     if (seen !== undefined && !followDiff(seen, key)) return;
     if (stable) go.push({ p, key });
+  }
+
+  // 讀不到像素的候選現在看得到內容嗎：分享中的分頁畫面還開著（或正在等使用者允許）
+  function followCanPeek() {
+    return !!askScreen && win.top === win.self && (!!tabAsk || (!!tab && tab.track.readyState !== 'ended'));
+  }
+
+  // 屬於這一輪的候選讀不到、又沒有分享中的分頁畫面（開始時的頁讀得到，之後換上被跨來源圖污染的 canvas）：
+  // 同一張連續兩輪 → 結束跟讀、懸浮球旁提示一次——能分享（最上層、瀏覽器支援）說請按 Alt+P（之後按一次就照一般開始的流程請分享），
+  // 不能說讀不到。安全方向：不自動請分享（會跳出瀏覽器的視窗），也不讓跟讀開著卻永遠不翻
+  function followBlind(el, round) {
+    const prev = follow.blind.get(el);
+    follow.blind.set(el, round);
+    if (prev !== round - 1) return;
+    const share = !!askScreen && win.top === win.self;
+    followEnd('unreadable');
+    tipBall(share ? 'imgTabUseKey' : 'imgPageUnreadable');
   }
 
   // 分享分頁：使用者動了 → 疊層藏起來等看有沒有換頁（不收掉）；重新計時、補看重來

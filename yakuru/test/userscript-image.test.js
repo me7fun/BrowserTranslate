@@ -5429,6 +5429,64 @@ test('跟讀 [46]：不改網址，閱讀器容器被移除或藏起來（displa
   }
 });
 
+test('跟讀 [47]：閱讀器容器是 display:contents（沒有自己的方框，瀏覽器的 checkVisibility 對它回 false）、裡面的頁看得到 → 跟讀不結束、換頁照翻；它往上第一個有方框的祖先被藏起來、或容器被移除 → 結束（gone）', async () => {
+  const build = () => {
+    const env = pageEnv();
+    const outer = env.dom.document.createElement('div');
+    outer.rect = rectAt(0, 0, 1200, 800);
+    env.dom.body.appendChild(outer);
+    const reader = env.dom.document.createElement('div');
+    reader.css = { display: 'contents' };
+    reader.visible = false;   // 真的瀏覽器：沒有方框的元素 checkVisibility() 一律 false
+    reader.rect = rectAt(0, 0, 0, 0);
+    outer.appendChild(reader);
+    const L = addCanvas(env, { rect: rectAt(0, 0, 598, 800), content: herosPage(0), parent: reader });
+    const R = addCanvas(env, { rect: rectAt(602, 0, 598, 800), content: herosPage(1), parent: reader });
+    stack(env, [L, R]);
+    return { env, outer, reader, L, R };
+  };
+  {
+    const { env, L, R } = build();
+    await pageGo(env);
+    await doneAll(env);
+    for (let i = 0; i < 4; i++) step(env, 500);
+    assert.deepEqual(env.by('img-follow').filter((d) => d.on === false), [], 'display:contents 的容器：跟讀不結束');
+    L.content = herosPage(2);
+    R.content = herosPage(3);
+    await noNavPages(env, () => {}, 1);
+    assert.equal(starts(env), 4, '換頁照翻');
+  }
+  for (const [label, act] of [['有方框的祖先被藏起來', ({ outer }) => { outer.visible = false; }], ['容器被移除', ({ reader }) => reader.remove()]]) {
+    const b = build();
+    await pageGo(b.env);
+    await doneAll(b.env);
+    act(b);
+    for (let i = 0; i < 3; i++) step(b.env, 500);
+    assert.deepEqual(b.env.by('img-follow').filter((d) => d.on === false), [{ on: false, why: 'gone' }], label);
+  }
+});
+
+test('跟讀 [48]：開始時的頁讀得到，之後換上讀不到的 canvas（被跨來源圖污染）、沒有分享中的串流 → 連續兩輪後結束跟讀、懸浮球旁提示一次「請按 Alt+P」（不自動請分享）；之後按一次 Alt+P 就請瀏覽器分享', async () => {
+  const env = tabEnv();
+  const reader = readerBox(env);
+  const cv = addCanvas(env, { rect: rectAt(200, 0, 800, 800), parent: reader });
+  stack(env, [cv]);
+  await done(env, (await pageGo(env)).subs[0]);
+  assert.equal(env.media.calls.length, 0, '讀得到的頁不請分享');
+  bubbleOf(env).textContent = '';
+  cv.remove();
+  const cv2 = addCanvas(env, { rect: rectAt(200, 0, 800, 800), content: 'locked-2', tainted: true, parent: reader });
+  stack(env, [cv2]);
+  for (let i = 0; i < 3; i++) step(env, 500);
+  assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'unreadable' }], '兩輪後結束');
+  assert.equal(bubbleOf(env).textContent, M.imgTabUseKey, '提示請按 Alt+P');
+  assert.equal(env.media.calls.length, 0, '不自動請分享');
+  for (let i = 0; i < 6; i++) step(env, 500);
+  assert.equal(env.by('img-follow').filter((d) => d.on === false).length, 1, '只結束、提示一次');
+  pageKey(env);
+  assert.equal(env.media.calls.length, 1, '按一次 Alt+P 就請瀏覽器分享');
+});
+
 test('跟讀 [39]：跨頁兩張、一張翻好一張沒有字，視窗高度變了（頁面跟著縮）→ 閱讀區兩個位置都留著：下一頁換成新元素兩張都翻', async () => {
   const env = pageEnv();
   const L = addCanvas(env, { rect: rectAt(0, 0, 598, 800), content: 'L1' });
