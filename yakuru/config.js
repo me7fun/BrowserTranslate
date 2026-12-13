@@ -153,6 +153,7 @@ function defaultConfig() {
       enabled: true,             // false 時 POST /translate/image/submit 回 403 FEATURE_DISABLED
       minSize: 100,              // 腳本顯示按鈕的最小圖片尺寸（CSS 像素，寬或高小於它就不顯示；32–1000）
       thinking: false,           // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0；true＝不干預
+      follow: true,              // 按 Alt+P 翻了畫面上的圖之後，換頁自動翻新的一頁（腳本讀；每一頁用掉一次圖片翻譯）
     },
     // 直播字幕（Twitch 即時語音翻譯；模型與時限沿用 models.live、timeouts.live）。
     // pythonPath 只能手動改 config.json：/api/settings 不回傳也不接受它（不讓持有通行碼的程式指定伺服器要執行的檔案）。
@@ -517,6 +518,7 @@ function validateSettings(input) {
     checkBool(errors, 'image.enabled', img.enabled);
     checkInt(errors, 'image.minSize', img.minSize, 32, 1000);
     checkBool(errors, 'image.thinking', img.thinking);
+    checkBool(errors, 'image.follow', img.follow);
   }
 
   const lv = value.live;
@@ -688,6 +690,7 @@ const CONSERVATIVE_KEYS = Object.freeze({
   'input.enabled': false,
   'write.enabled': false,
   'image.enabled': false,
+  'image.follow': false,           // 翻頁後自動翻譯（每一頁都用掉一次圖片翻譯：壞值不該自己打開）
   'live.enabled': false,
   'live.interim': false,           // 暫定字幕（預設開，但壞值不該把顯示卡負擔較重的功能打開）
   'subtitles.primeVideo': false,

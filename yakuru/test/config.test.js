@@ -1753,7 +1753,7 @@ test('store.mutate：fn 丟錯、回傳的不是物件、或混了無效欄位 �
 // 圖片翻譯（image 區塊；模型與時限沿用 models.image、timeouts.image）
 // ---------------------------------------------------------------------------
 
-const IMAGE_DEFAULT = { enabled: true, minSize: 100, thinking: false };
+const IMAGE_DEFAULT = { enabled: true, minSize: 100, thinking: false, follow: true };
 
 test('image：預設值（enabled=true、minSize=100、thinking=false）；models.image=opus、timeouts.image=120 不變；新建檔與公開設定都有', async () => {
   const d = defaultConfig();
@@ -1805,6 +1805,36 @@ test('image 區塊：minSize 整數 32–1000（31／32／1000／1001）、enabl
   const missing = validBase();
   delete missing.image;
   assert.deepEqual(validateSettings(missing).errors.map((e) => e.path), ['image']);
+});
+
+test('image.follow（翻頁後自動翻譯，plans/yakuru-page-follow.md D）：預設開；只收布林；設定頁送得出開關；檔案裡的值不合 → 退到保守值（關）並記一筆；舊設定檔沒有這個鍵 → 補預設（開）、不記警告', async () => {
+  assert.equal(defaultConfig().image.follow, true);
+  assert.equal(toPublicSettings(defaultConfig()).image.follow, true);
+  for (const v of [true, false]) {
+    assert.deepEqual(checkPatch({ image: { follow: v } }).paths, [], String(v));
+    assert.deepEqual(sanitizePatch({ image: { follow: v } }), { errors: [], patch: { image: { follow: v } } });
+  }
+  for (const v of ['true', 1, 0, null, {}]) {
+    const r = checkPatch({ image: { follow: v } });
+    assert.deepEqual(r.paths, ['image.follow'], JSON.stringify(v));
+    assert.equal(r.errors[0].message, '必須是布林值（true 或 false）');
+  }
+  const p = freshPath('image-follow-bad');
+  const c = defaultConfig();
+  c.token = 'x'.repeat(64);
+  c.image.follow = 'yes';
+  fs.writeFileSync(p, JSON.stringify(c));
+  const { config, warnings } = await loadOrCreateConfig(p);
+  assert.equal(config.image.follow, false);
+  assert.deepEqual(warnings.map((w) => [w.path, w.fallback]), [['image.follow', 'conservative']]);
+  const p2 = freshPath('image-follow-missing');
+  const c2 = defaultConfig();
+  c2.token = 'x'.repeat(64);
+  delete c2.image.follow;
+  fs.writeFileSync(p2, JSON.stringify(c2));
+  const r2 = await loadOrCreateConfig(p2);
+  assert.equal(r2.config.image.follow, true);
+  assert.deepEqual(r2.warnings, []);
 });
 
 test('image：sanitizePatch 放行已知欄位、拒絕未知欄位（例如網站清單）與型別錯的區塊；store.update 部分更新、非法值不落盤', async () => {
@@ -2159,7 +2189,7 @@ test('S1：沒有給 preserved 的 store（舊的呼叫法）照舊寫記憶體�
 test('S2：「關掉／排除」性質的鍵值不合 → 退到保守的那一邊（開關＝false、快捷鍵＝off、清單＝只留合格的項目），紀錄標明 conservative', async () => {
   const { CONSERVATIVE_KEYS } = require('../config');
   assert.deepEqual(Object.keys(CONSERVATIVE_KEYS).sort(), [
-    'floatingBall.enabled', 'image.enabled', 'input.enabled', 'input.shortcut', 'live.enabled', 'live.interim', 'live.shortcut',
+    'floatingBall.enabled', 'image.enabled', 'image.follow', 'input.enabled', 'input.shortcut', 'live.enabled', 'live.interim', 'live.shortcut',
     'selection.enabled', 'subtitles.primeVideo', 'userscriptAutoUpdate', 'webpage.autoTranslate', 'webpage.continuous', 'webpage.inlineReorder',
     'write.enabled', 'write.shortcut',
   ]);

@@ -28,17 +28,17 @@ const TICKET = 'a'.repeat(24);
 test('imageBlockOf／imageSettingsView／imageCacheView：沒有 image 區塊＝不知道（預設值）；逐欄驗證；逾時＝timeouts.image＋30 秒；快照來回不變', () => {
   assert.equal(us.imageBlockOf({ general: {} }), null);
   assert.equal(us.imageBlockOf(null), null);
-  assert.deepEqual(us.imageBlockOf({ image: { enabled: false, minSize: 200, thinking: true, token: SECRET } }), { enabled: false, minSize: 200 });
-  assert.deepEqual(us.imageBlockOf({ image: { enabled: 'no', minSize: 31 } }), { enabled: true, minSize: 100 });
+  assert.deepEqual(us.imageBlockOf({ image: { enabled: false, minSize: 200, thinking: true, token: SECRET } }), { enabled: false, minSize: 200, follow: true });
+  assert.deepEqual(us.imageBlockOf({ image: { enabled: 'no', minSize: 31 } }), { enabled: true, minSize: 100, follow: true });
   assert.deepEqual(us.imageBlockOf({ image: { minSize: 1001 } }).minSize, 100);
   const unknown = us.imageSettingsView({ general: { targetLang: 'ja' } });
-  assert.deepEqual(unknown, { known: false, targetLang: 'ja', uiLang: '', disabledSites: [], enabled: true, minSize: 100, timeoutMs: 150000 });
+  assert.deepEqual(unknown, { known: false, targetLang: 'ja', uiLang: '', disabledSites: [], enabled: true, minSize: 100, follow: true, timeoutMs: 150000 });
   const v = us.imageSettingsView({ general: { targetLang: 'en', disabledSites: ['a.com'] }, timeouts: { image: 10 }, image: { enabled: false, minSize: 32 } });
-  assert.deepEqual(v, { known: true, targetLang: 'en', uiLang: '', disabledSites: ['a.com'], enabled: false, minSize: 32, timeoutMs: 40000 });
+  assert.deepEqual(v, { known: true, targetLang: 'en', uiLang: '', disabledSites: ['a.com'], enabled: false, minSize: 32, follow: true, timeoutMs: 40000 });
   // 快照：settingsCacheFrom 帶 image 區塊（不含 thinking、不含通行碼），讀回同一份（快照沒有 timeouts → 預設）
   const s = { token: SECRET, general: { targetLang: 'ko' }, image: { enabled: false, minSize: 300, thinking: true } };
   const cache = us.settingsCacheFrom(s);
-  assert.deepEqual(cache.image, { enabled: false, minSize: 300 });
+  assert.deepEqual(cache.image, { enabled: false, minSize: 300, follow: true });
   assert.ok(!JSON.stringify(cache).includes(SECRET));
   assert.deepEqual(us.imageCacheView(JSON.stringify(cache)), { ...us.imageSettingsView(s), timeoutMs: 150000 });
   assert.equal(us.settingsCacheFrom({ general: {} }).image, null, '伺服器沒有 image 區塊 → null');
@@ -864,7 +864,7 @@ test('點「譯」（X）：圖中央出「翻譯中…」狀態框；先讀設�
   assert.deepEqual(sub.body, { url: 'https://pbs.twimg.com/media/GabcDEF?format=jpg&name=large', targetLang: 'zh-TW', pageOrigin: 'https://example.com', maxBlocks: 200, urgent: true });
   assert.equal(sub.opts.headers['X-Token'], SECRET);
   assert.equal(sub.opts.anonymous, true);
-  assert.deepEqual(JSON.parse(env.gmStore.settingsCache).image, { enabled: true, minSize: 100 });
+  assert.deepEqual(JSON.parse(env.gmStore.settingsCache).image, { enabled: true, minSize: 100, follow: true });
   // 202 → 取件 → done
   reply(sub, 202, { status: 'pending', ticket: TICKET, pollWaitMs: 1000 });
   await settle(env);
@@ -1212,7 +1212,7 @@ test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一�
   const img = addImg(env);
   hover(env, img);
   const rec = await trigger(env);
-  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.77');
+  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.78');
   reply(rec, 426, { error: { code: 'SCRIPT_TOO_OLD', message: 'x', minVersion: '0.15.50' } });
   await settle(env);
   const TEXT = "This userscript is too old. Reload this page; if that doesn't help, update the userscript from the settings page";
@@ -1223,7 +1223,7 @@ test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一�
   clickBtn(env);
   const settingsReq = last(env, '/api/settings');
   assert.ok(settingsReq, '/api/settings 照常送');
-  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.77');
+  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.78');
   reply(settingsReq, 200, SETTINGS());
   await settle(env);
   assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, submits, '不再交件');
@@ -2331,6 +2331,10 @@ test('canvas 疊層：同一個元素兩個屬性在 transition——transitionr
 // ===========================================================================
 
 const CONTENT_SETTINGS = (patch) => ({ ...SETTINGS(patch), meta: { imageContent: true } });
+// 翻頁後自動翻譯（跟讀）關掉：0.16.17 起「按一次翻一頁」的測試照舊（plans/yakuru-page-follow.md E）
+const NOFOLLOW = () => CONTENT_SETTINGS({ image: { follow: false } });
+// 設定快照就說關了（Alt+P 當下就不進跟讀；還沒讀回設定之前的行為也照舊）
+const NOFOLLOW_CACHE = () => JSON.stringify(us.settingsCacheFrom({ general: {}, image: { enabled: true, minSize: 100, follow: false } }));
 const BLOB_URL = 'blob:https://example.com/page-1';
 const BG_URL = 'blob:https://comic.example/p1';
 const PAGE_MENU = us.MESSAGES.en.menuTranslatePageImage;
@@ -2531,7 +2535,7 @@ test('翻譯畫面這一頁（canvas 換頁）：請求進行中簽章變了 →
     const env = pageEnv();
     const cv = addCanvas(env);
     stack(env, [cv]);
-    const { subs } = await pageGo(env);
+    const { subs } = await pageGo(env, NOFOLLOW());
     cv.content = 'page-2';
     frame(env);
     assert.deepEqual(env.by('img-clear'), [], '不到 500ms 不取樣');
@@ -2546,7 +2550,7 @@ test('翻譯畫面這一頁（canvas 換頁）：請求進行中簽章變了 →
   const env = pageEnv();
   const cv = addCanvas(env);
   stack(env, [cv]);
-  const { subs } = await pageGo(env);
+  const { subs } = await pageGo(env, NOFOLLOW());
   await done(env, subs[0]);
   assert.ok(shown(ovOf(env)));
   const samples = () => env.dom.ctl.contexts.length;
@@ -2570,7 +2574,7 @@ test('翻譯畫面這一頁（canvas 換頁）：請求進行中簽章變了 →
   const env2 = pageEnv();
   const c2 = addCanvas(env2);
   stack(env2, [c2]);
-  await done(env2, (await pageGo(env2)).subs[0]);
+  await done(env2, (await pageGo(env2, NOFOLLOW())).subs[0]);
   c2.width = 1200;
   frame(env2);
   assert.equal(ovOf(env2), null);
@@ -2590,7 +2594,7 @@ test('翻譯畫面這一頁（canvas）：擷取之後、回應回來之前重�
     const env = pageEnv();
     const cv = addCanvas(env);
     stack(env, [cv]);
-    const { subs } = await pageGo(env);
+    const { subs } = await pageGo(env, NOFOLLOW());
     cv.content = 'page-2';   // 不到取樣間隔：逐格檢查還沒發現
     await done(env, subs[0]);
     assert.equal(ovOf(env), null);
@@ -2603,7 +2607,7 @@ test('翻譯畫面這一頁（canvas）：擷取之後、回應回來之前重�
     stack(env, [cv]);
     let open;
     env.makeBitmap = () => new Promise((r) => { open = r; });
-    const { subs } = await pageGo(env);
+    const { subs } = await pageGo(env, NOFOLLOW());
     await done(env, subs[0]);
     assert.equal(env.bitmapArgs.length, 1);
     cv.content = 'page-2';
@@ -2943,7 +2947,7 @@ test('翻譯畫面這一頁（E2）：同一張 canvas 翻好 → 重畫成下�
   const env = pageEnv();
   const cv = addCanvas(env, { rect: rectAt(0, 0, 1200, 800) });
   stack(env, [cv]);
-  const first = await pageGo(env);
+  const first = await pageGo(env, NOFOLLOW());
   await done(env, first.subs[0]);
   assert.ok(shown(ovOf(env)));
   cv.content = 'page-2';
@@ -2967,7 +2971,7 @@ test('翻譯畫面這一頁（E2）：翻好的 canvas 被網站藏起來或被�
     const env = pageEnv();
     const a = addCanvas(env, { rect: rectAt(0, 0, 1200, 800), content: 'page-1' });
     stack(env, [a]);
-    const first = await pageGo(env);
+    const first = await pageGo(env, NOFOLLOW());
     await done(env, first.subs[0]);
     assert.ok(shown(ovOf(env)), label);
     const b = addCanvas(env, { rect: rectAt(0, 0, 1200, 800), content: 'page-2' });
@@ -2988,7 +2992,7 @@ test('翻譯畫面這一頁（E2）：同一個 blob 圖、同一個背景圖元
     const env = pageEnv();
     const img = addBlobImg(env, { rect: rectAt(0, 0, 1200, 800) });
     stack(env, [img]);
-    const first = await pageGo(env);
+    const first = await pageGo(env, NOFOLLOW());
     await done(env, first.subs[0]);
     assert.notEqual(img.getAttribute('src'), BLOB_URL);
     img.setAttribute('src', 'blob:https://example.com/page-2');
@@ -3004,7 +3008,7 @@ test('翻譯畫面這一頁（E2）：同一個 blob 圖、同一個背景圖元
     const env = pageEnv();
     const bg = addBg(env, { rect: rectAt(0, 0, 1200, 800) });
     stack(env, [bg]);
-    const first = await pageGo(env);
+    const first = await pageGo(env, NOFOLLOW());
     await done(env, first.subs[0]);
     assert.ok(shown(ovOf(env)));
     const next = 'blob:https://comic.example/p2';
@@ -3601,13 +3605,13 @@ test('分頁畫面：版面一直在動 → 最多等 30 格動畫幀，照當�
 test('分頁畫面：同一頁第二次（已有串流）不再呼叫 getDisplayMedia；選單觸發也直接擷取', async () => {
   const env = tabEnv();
   giga(env, { lefts: [52] });
-  await tabGo(env);
+  await tabGo(env, { settings: NOFOLLOW() });
   await tabDoneAll(env);
   frame(env);
   assert.ok(shown(ovOf(env)));
   dispatch(env, env.dom.body, 'keydown', { key: 'ArrowLeft', code: 'ArrowLeft' });   // 翻頁：譯圖收掉
   assert.equal(ovOf(env), null);
-  const { ev, subs } = await tabGo(env, { grant: false });
+  const { ev, subs } = await tabGo(env, { grant: false, settings: NOFOLLOW() });
   assert.equal(ev.defaultPrevented, true);
   assert.equal(env.media.calls.length, 1, '不再問');
   assert.equal(subs.length, 1);
@@ -3630,7 +3634,7 @@ test('分頁畫面：譯圖裝上後，使用者動了（方向鍵、pointerdown
   giga(env, { lefts: [52] });
   await settle(env);
   const base = Object.fromEntries(['keydown', 'pointerdown', 'wheel'].map((t) => [t, winCount(env, t)]));
-  await tabGo(env);
+  await tabGo(env, { settings: NOFOLLOW() });
   for (const t of ['keydown', 'pointerdown', 'wheel']) assert.equal(winCount(env, t), base[t] + 1, `擷取、交件中就掛上 ${t}`);
   await tabDoneAll(env);
   frame(env);
@@ -3648,7 +3652,7 @@ test('分頁畫面：譯圖裝上後，使用者動了（方向鍵、pointerdown
   dispatch(env, env.win, 'popstate');
   assert.equal(ovOf(env), null);
   for (const t of ['keydown', 'pointerdown', 'wheel']) assert.equal(winCount(env, t), base[t], `換頁後拆掉 ${t}`);
-  await tabGo(env, { grant: false });
+  await tabGo(env, { grant: false, settings: NOFOLLOW() });
   await tabDoneAll(env);
   frame(env);
   env.dom.document.fullscreenElement = env.dom.body;
@@ -3658,7 +3662,7 @@ test('分頁畫面：譯圖裝上後，使用者動了（方向鍵、pointerdown
   assert.equal(env.tracks[0].stops, 1, '全螢幕停掉串流');
   const noStream = () => !env.tracks.some((t) => t.readyState === 'live');
   for (const [type, init] of [['keydown', { key: 'ArrowRight', code: 'ArrowRight' }], ['pointerdown', {}], ['wheel', {}]]) {
-    if (!ovOf(env)) { await tabGo(env, { grant: noStream() }); await tabDoneAll(env); frame(env); }
+    if (!ovOf(env)) { await tabGo(env, { grant: noStream(), settings: NOFOLLOW() }); await tabDoneAll(env); frame(env); }
     assert.ok(shown(ovOf(env)));
     dispatch(env, env.dom.body, type, init);
     assert.equal(ovOf(env), null, type);
@@ -3667,7 +3671,7 @@ test('分頁畫面：譯圖裝上後，使用者動了（方向鍵、pointerdown
   assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-user').map((d) => d.type), ['keydown', 'pointerdown', 'wheel']);
   assert.equal(env.by('img-clear').filter((d) => d.why === 'user').length, 3);
   // 請求進行中（交件還沒回來）也算：請求作廢
-  await tabGo(env, { grant: false });
+  await tabGo(env, { grant: false, settings: NOFOLLOW() });
   const sub = last(env, SUBMIT);
   assert.ok(sub);
   dispatch(env, env.dom.body, 'keydown', { key: 'PageDown', code: 'PageDown' });
@@ -4044,7 +4048,7 @@ test('分頁畫面（Codex #2）：響應式閱讀器在分享列出現、視窗
 
 test('分頁畫面（Codex #2）：送出之前被丟掉的 tab 紀錄——使用者動了要提示、元素被移除；都沒有在等或在用的 tab 紀錄時串流停掉（不會沒翻到、分享還開著）', async () => {
   {
-    const env = tabEnv();
+    const env = tabEnv({ opts: { gmStore: paired({ settingsCache: NOFOLLOW_CACHE() }) } });
     giga(env);
     pageKey(env);
     await env.grant();   // 讀設定中
@@ -4057,7 +4061,7 @@ test('分頁畫面（Codex #2）：送出之前被丟掉的 tab 紀錄——使�
     assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, 0, '晚到的設定不再送');
   }
   {
-    const env = tabEnv();
+    const env = tabEnv({ opts: { gmStore: paired({ settingsCache: NOFOLLOW_CACHE() }) } });
     const { cvs } = giga(env);
     pageKey(env);
     await env.grant();
@@ -4081,7 +4085,7 @@ test('分頁畫面（Codex #2）：送出之前被丟掉的 tab 紀錄——使�
 test('分頁畫面（Codex #2）：翻過一次沒成（提示還在、紀錄還留著）就再按 Alt+P → 沿用的紀錄不拿上一次裁切記下的尺寸比；等版面穩定時閱讀器重設 canvas 內部尺寸也照常送', async () => {
   const env = tabEnv();
   const { cvs } = giga(env, { lefts: [52] });
-  await tabGo(env);
+  await tabGo(env, { settings: NOFOLLOW() });
   reply(last(env, SUBMIT), 200, { status: 'done', result: { ...RESULT, blocks: [] } }, 'X-Cache: MISS');
   await settle(env);
   await pump(env, 2);
@@ -4096,4 +4100,1415 @@ test('分頁畫面（Codex #2）：翻過一次沒成（提示還在、紀錄還
   await pump(env);
   assert.deepEqual(env.by('img-clear').filter((d) => d.why === 'swapped'), [], '沒有被當成換圖丟掉');
   assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, n0 + 1, '照常送出');
+});
+
+// ===========================================================================
+// 跟讀：翻頁後自動翻新的一頁（plans/yakuru-page-follow.md 測試 1–22；16 在 settings-i18n／config）
+// ===========================================================================
+
+const bubbleOf = (env) => [...ballOf(env)._shadow.descendants()].find((e) => e.classList.contains('bubble')) || null;
+// 圖片模組按了幾次「譯」（每次各讀一次設定；懸浮球面板打開時網頁翻譯也會讀設定，所以不直接數請求）
+const starts = (env) => env.by('img-trigger').length;
+const submits = (env) => env.requests.filter((r) => r.path === SUBMIT).length;
+// 推進時間 ms 再跑一格（canvas 的取樣與跟讀的取樣都用 performance.now() 比）
+function step(env, ms) {
+  env.t += ms;
+  frame(env);
+}
+// 跟讀自動開始的那一張：回設定 → 等擷取 → 回交件那一筆
+async function autoGo(env, settings = CONTENT_SETTINGS()) {
+  for (const r of live(env, '/api/settings')) reply(r, 200, settings);
+  await settle(env, 8);
+  return last(env, SUBMIT);
+}
+// canvas 換成 content：check 收掉舊的、跟讀第一次看到（600 ms）→ 第二次相同（500 ms）→ 自動開始
+async function turn(env, cv, content) {
+  cv.content = content;
+  step(env, 600);
+  step(env, 500);
+  return autoGo(env);
+}
+// 懸浮球面板那一列的開關（pageOn）：打開面板讀 aria-checked，再點一次球關掉
+function pageRowChecked(env) {
+  const root = ballOf(env)._shadow;
+  const ball = [...root.descendants()].find((e) => e.classList.contains('ball'));
+  const click = () => { for (const l of [...ball.ls]) if (l.type === 'click') l.fn({ type: 'click', isTrusted: true, target: ball, preventDefault() {}, stopPropagation() {} }); };
+  click();
+  const row = [...root.descendants()].find((e) => e.getAttribute('aria-label') === `${PAGE_MENU} (Alt+P)`);
+  const on = row ? row.getAttribute('aria-checked') : null;
+  click();
+  return on;
+}
+// 假的分頁畫面把「看得到的懸浮球」當成整格都變了（真的懸浮球只佔頁面幾格，差不到門檻）：跟讀的分頁測試先把它藏起來
+function hideBall(env) { ballOf(env).style.setProperty('display', 'none'); }
+async function canvasFollow(env, opts = {}) {
+  const cv = addCanvas(env, opts);
+  stack(env, [cv]);
+  const { subs } = await pageGo(env);
+  await done(env, subs[0]);
+  return cv;
+}
+async function tabFollow(env, o = {}) {
+  const { cvs } = giga(env, { lefts: [52], ...o });
+  hideBall(env);
+  await tabGo(env);
+  await tabDoneAll(env);
+  frame(env);
+  return cvs[0];
+}
+const arrow = (env) => dispatch(env, env.dom.body, 'keydown', { key: 'ArrowRight', code: 'ArrowRight' });
+
+test('跟讀 [1]：Alt+P 翻了一張讀得到的 canvas → 進跟讀（面板那一列開著、懸浮球旁提示一次）；canvas 換頁 → 舊譯圖收掉，連續兩次取樣相同後自動送出新的一頁、裝上譯圖；全程只按一次', async () => {
+  const env = pageEnv();
+  const cv = addCanvas(env);
+  stack(env, [cv]);
+  const { subs } = await pageGo(env);
+  assert.equal(subs.length, 1);
+  assert.deepEqual(env.by('img-follow'), [{ on: true }]);
+  assert.equal(bubbleOf(env).textContent, M.imgFollowOn);
+  assert.equal(pageRowChecked(env), 'true');
+  await done(env, subs[0]);
+  assert.ok(shown(ovOf(env)));
+  bubbleOf(env).textContent = '';
+  cv.content = 'page-2';
+  step(env, 600);
+  assert.equal(ovOf(env), null, '換頁：舊譯圖收掉');
+  assert.equal(starts(env), 1, '第一次看到新的一頁：還不送');
+  step(env, 500);
+  assert.equal(starts(env), 2, '連續兩次相同：自動開始（讀設定）');
+  const sub = await autoGo(env);
+  assert.equal(jpegOf(sub.body.imageBase64), 'JPEG:page-2:0.92');
+  await done(env, sub);
+  assert.ok(shown(ovOf(env)), '新的一頁裝上譯圖');
+  assert.deepEqual(env.by('img-follow').filter((d) => d.auto), [{ auto: true, n: 1 }]);
+  assert.equal(env.by('img-page').filter((d) => d.action === 'start').length, 1, '只按了一次 Alt+P');
+  assert.equal(bubbleOf(env).textContent, '', '提示只出一次');
+  assert.deepEqual(pageCanvases(env), [], '不碰網頁的 canvas');
+  assert.deepEqual(env.by('img-error'), []);
+});
+
+test('跟讀 [2]：新的一頁還在變（每次取樣都不同）→ 不送；穩定後才送', async () => {
+  const env = pageEnv();
+  const cv = await canvasFollow(env);
+  cv.content = 'p2-a';
+  step(env, 600);
+  for (const c of ['p2-b', 'p2-c', 'p2-d']) {
+    cv.content = c;
+    step(env, 500);
+    assert.equal(starts(env), 1, c);
+  }
+  step(env, 500);
+  assert.equal(starts(env), 2);
+  assert.equal(jpegOf((await autoGo(env)).body.imageBase64), 'JPEG:p2-d:0.92');
+});
+
+test('跟讀 [3]：換頁後又換回原本那一頁 → 會再送（腳本不記結果）；同一頁沒換 → 不重送', async () => {
+  const env = pageEnv();
+  const cv = await canvasFollow(env);
+  await done(env, await turn(env, cv, 'page-2'));
+  const back = await turn(env, cv, 'page-1');
+  assert.equal(jpegOf(back.body.imageBase64), 'JPEG:page-1:0.92', '換回第一頁照樣送');
+  await done(env, back);
+  assert.ok(shown(ovOf(env)));
+  const n = starts(env);
+  for (let i = 0; i < 10; i++) step(env, 500);
+  assert.equal(starts(env), n, '同一頁：不重送');
+  assert.equal(submits(env), 3);
+});
+
+test('跟讀 [4]：翻出來沒有字（imgNoText）的那一頁不會自動重試；再翻下一頁照常自動翻', async () => {
+  const env = pageEnv();
+  const cv = await canvasFollow(env);
+  await done(env, await turn(env, cv, 'page-2'), { ...RESULT, blocks: [] });
+  assert.equal(status(env).textContent, M.imgNoText);
+  const n = starts(env);
+  for (let i = 0; i < 6; i++) { step(env, 500); env.clock.runTimers(5000); }
+  assert.equal(starts(env), n, '同一頁不重試');
+  const sub = await turn(env, cv, 'page-3');
+  assert.equal(jpegOf(sub.body.imageBase64), 'JPEG:page-3:0.92');
+});
+
+test('跟讀 [5]：再按 Alt+P → 還原、跟讀結束、rAF 迴圈停（閒置沒有 rAF）；之後換頁不再翻', async () => {
+  const env = pageEnv();
+  const cv = await canvasFollow(env);
+  const ev = pageKey(env);
+  assert.equal(ev.defaultPrevented, true);
+  assert.equal(ovOf(env), null);
+  assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'toggle' }]);
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'restore').map((d) => d.trigger), ['key']);
+  assert.equal(pageRowChecked(env), 'false');
+  frame(env);
+  assert.equal(env.rafq.length, 0, '閒置：沒有 rAF');
+  cv.content = 'page-2';
+  for (let i = 0; i < 4; i++) step(env, 500);
+  assert.equal(starts(env), 1);
+  assert.equal(env.rafq.length, 0);
+});
+
+test('跟讀 [6]：<img> 換 src（同一個元素）、換成新的 <img> 元素（舊的被移除、新的在同一個位置）→ 都會自動翻；新的圖還沒載完不送', async () => {
+  const env = pageEnv();
+  const img = addImg(env, { rect: rectAt(300, 0, 600, 800), nw: 600, nh: 800 });
+  stack(env, [img]);
+  const { subs } = await pageGo(env);
+  assert.equal(subs[0].body.url, PLAIN);
+  await done(env, subs[0]);
+  assert.match(img.getAttribute('src'), /^blob:/, '換上譯圖');
+  // 網站換到下一頁：同一個元素換 src
+  const P2 = 'https://upload.example.org/photo-2.jpg';
+  img.setAttribute('src', P2);
+  img.currentSrc = P2;
+  step(env, 600);
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['site']);
+  step(env, 500);
+  const s2 = await autoGo(env);
+  assert.equal(s2.body.url, P2);
+  await done(env, s2);
+  // 換成新的 <img> 元素：還沒載完不送
+  const P3 = 'https://upload.example.org/photo-3.jpg';
+  img.remove();
+  const img2 = addImg(env, { url: P3, rect: rectAt(300, 0, 600, 800), nw: 0, nh: 0, complete: false });
+  stack(env, [img2]);
+  const n = starts(env);
+  for (let i = 0; i < 4; i++) step(env, 500);
+  assert.equal(starts(env), n, '還沒載完：不送');
+  Object.assign(img2, { complete: true, naturalWidth: 600, naturalHeight: 800 });
+  step(env, 500);
+  step(env, 500);
+  assert.equal(starts(env), n + 1);
+  assert.equal((await autoGo(env)).body.url, P3);
+});
+
+test('跟讀 [7]：範圍——跟讀中畫面別處出現一張夠大的圖（不在 anchors、和範圍重疊不到一半）→ 不翻', async () => {
+  const env = pageEnv();
+  const cv = await canvasFollow(env, { rect: rectAt(200, 0, 800, 800) });
+  const side = addCanvas(env, { rect: rectAt(1000, 0, 200, 800), content: 'side' });   // 完全在範圍外
+  const half = addCanvas(env, { rect: rectAt(850, 0, 350, 800), content: 'half' });   // 和範圍重疊 150／350
+  stack(env, [side, half, cv]);
+  for (let i = 0; i < 6; i++) step(env, 500);
+  assert.equal(starts(env), 1, '範圍外的不翻');
+  assert.ok(shown(ovOf(env)), '自己那一頁的譯圖留著');
+  // 對照：範圍裡的那一張換頁照常自動翻（只翻它）
+  cv.content = 'page-2';
+  step(env, 600);
+  step(env, 500);
+  assert.equal(starts(env), 2);
+  assert.equal(jpegOf((await autoGo(env)).body.imageBase64), 'JPEG:page-2:0.92');
+  for (let i = 0; i < 4; i++) step(env, 500);
+  assert.equal(starts(env), 2, '範圍外的照樣不翻');
+});
+
+test('跟讀 [8]：連續 20 次取樣沒有候選 → 取樣間隔變 2000 ms；候選出現後恢復 500 ms', async () => {
+  const env = pageEnv();
+  const cv = await canvasFollow(env);
+  const reads = () => env.dom.ctl.contexts.length;
+  cv.content = 'blank';   // 換頁中：一片空白（不算候選）
+  step(env, 600);
+  assert.equal(ovOf(env), null);
+  for (let i = 2; i <= us.FOLLOW_MISS_MAX; i++) {
+    const n = reads();
+    step(env, 500);
+    assert.equal(reads(), n + 1, `第 ${i} 次取樣`);
+  }
+  let n = reads();
+  for (let i = 0; i < 3; i++) step(env, 500);
+  assert.equal(reads(), n, '放慢之後 1500 ms 內不取樣');
+  step(env, 500);
+  assert.equal(reads(), n + 1, '每 2000 ms 取樣一次');
+  cv.content = 'page-3';
+  n = reads();
+  step(env, 2000);
+  assert.equal(reads(), n + 1, '看到候選');
+  step(env, 500);
+  assert.equal(reads(), n + 2, '恢復每 500 ms');
+  assert.equal(starts(env), 2, '連續兩次相同：送');
+  assert.equal([us.FOLLOW_MISS_MAX, us.FOLLOW_IDLE_MS, us.FOLLOW_HOLD_MS].join(','), '20,2000,3000');
+  assert.deepEqual([...us.FOLLOW_PEEKS], [2000, 5000, 10000]);
+});
+
+test('跟讀 [9]：設定 image.follow: false → Alt+P 不進跟讀、和 0.15.77 相同；跟讀中讀到設定被關 → 結束；舊伺服器（沒有這個鍵）→ 當成開', async () => {
+  // 設定快照說關了
+  {
+    const env = pageEnv({ gmStore: paired({ settingsCache: NOFOLLOW_CACHE() }) });
+    const cv = addCanvas(env);
+    stack(env, [cv]);
+    await done(env, (await pageGo(env, NOFOLLOW())).subs[0]);
+    assert.deepEqual(env.by('img-follow'), []);
+    assert.equal(bubbleOf(env).textContent, '', '不提示');
+    cv.content = 'page-2';
+    step(env, 600);
+    assert.equal(ovOf(env), null);
+    for (let i = 0; i < 4; i++) step(env, 500);
+    assert.equal(starts(env), 1, '不自動翻');
+    assert.equal(env.rafq.length, 0, '閒置：沒有 rAF');
+  }
+  // 還沒讀過設定（快照不知道）：讀回的設定說關了 → 當場結束、不提示
+  {
+    const env = pageEnv();
+    const cv = addCanvas(env);
+    stack(env, [cv]);
+    await done(env, (await pageGo(env, NOFOLLOW())).subs[0]);
+    assert.deepEqual(env.by('img-follow'), [{ on: true }, { on: false, why: 'off' }]);
+    assert.equal(bubbleOf(env).textContent, '');
+    cv.content = 'page-2';
+    for (let i = 0; i < 4; i++) step(env, 500);
+    assert.equal(starts(env), 1);
+  }
+  // 跟讀中（自動翻下一頁時讀回的設定）被關 → 結束；那一頁照常翻完，之後不再自動翻
+  {
+    const env = pageEnv();
+    const cv = await canvasFollow(env);
+    cv.content = 'page-2';
+    step(env, 600);
+    step(env, 500);
+    const sub = await autoGo(env, NOFOLLOW());
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'off' }]);
+    await done(env, sub);
+    assert.ok(shown(ovOf(env)));
+    cv.content = 'page-3';
+    for (let i = 0; i < 4; i++) step(env, 500);
+    assert.equal(starts(env), 2);
+  }
+  // 舊伺服器：image 區塊沒有 follow → 開；只有明寫 false 才關
+  assert.equal(us.imageBlockOf({ image: { enabled: true, minSize: 100 } }).follow, true);
+  assert.equal(us.imageBlockOf({ image: { follow: 'no' } }).follow, true);
+  assert.equal(us.imageBlockOf({ image: { follow: false } }).follow, false);
+  assert.equal(us.imageSettingsView({ general: {} }).follow, true);
+  assert.equal(us.imageCacheView(NOFOLLOW_CACHE()).follow, false, '快照帶得回來');
+});
+
+test('跟讀 [10]：全螢幕、播放器打開 → 跟讀結束；站內換頁：anchor 還在 → 繼續並自動翻新頁；anchor 都不在 → 結束', async () => {
+  {
+    const env = pageEnv();
+    const cv = await canvasFollow(env);
+    env.dom.document.fullscreenElement = env.dom.body;
+    dispatch(env, env.dom.document, 'fullscreenchange');
+    env.dom.document.fullscreenElement = null;
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'off' }]);
+    cv.content = 'page-2';
+    for (let i = 0; i < 4; i++) step(env, 500);
+    assert.equal(starts(env), 1);
+  }
+  // 播放器打開（Prime Video 的路徑只有靜態驗）：清掉之後結束跟讀
+  assert.match(SOURCE, /if \(playerOpen\) \{ clearAll\('player'\); followEnd\('off'\); \}/);
+  {
+    const env = pageEnv();
+    const cv = await canvasFollow(env);
+    env.loc.pathname = '/gallery/2';
+    dispatch(env, env.win, 'popstate');
+    assert.equal(ovOf(env), null, '換頁照舊清掉');
+    assert.deepEqual(env.by('img-follow'), [{ on: true }], '同一個閱讀器元素還在：繼續');
+    cv.content = 'page-2';
+    step(env, 500);
+    step(env, 500);
+    assert.equal(jpegOf((await autoGo(env)).body.imageBase64), 'JPEG:page-2:0.92');
+  }
+  {
+    const env = pageEnv();
+    const cv = await canvasFollow(env);
+    cv.remove();
+    const other = addCanvas(env, { content: 'other-episode' });
+    stack(env, [other]);
+    env.loc.pathname = '/gallery/3';
+    dispatch(env, env.win, 'popstate');
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'nav' }]);
+    for (let i = 0; i < 4; i++) step(env, 500);
+    assert.equal(starts(env), 1);
+  }
+});
+
+test('跟讀 [11]：分享分頁——譯圖裝上後按方向鍵 → 疊層藏起來（不是收掉）；串流畫面連續兩次取樣相同而且和原頁不同 → 舊紀錄收掉、重用串流自動擷取並翻新頁', async () => {
+  const env = tabEnv();
+  const cv = await tabFollow(env);
+  assert.deepEqual(env.by('img-follow'), [{ on: true }]);
+  const ov = ovOf(env);
+  assert.ok(shown(ov));
+  arrow(env);
+  assert.equal(ovOf(env), ov, '紀錄還在');
+  assert.ok(!shown(ov), '疊層藏起來');
+  assert.deepEqual(env.by('img-clear'), []);
+  cv.content = 'p52-next';
+  const n = starts(env);
+  await pump(env, 70);
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped']);
+  assert.equal(starts(env), n + 1, '自動開始');
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  await pump(env);
+  assert.equal(jpegOf(last(env, SUBMIT).body.imageBase64), 'JPEG:tab:p52-next:0.92');
+  assert.equal(env.media.calls.length, 1, '重用串流、不再呼叫 getDisplayMedia');
+  await tabDoneAll(env);
+  frame(env);
+  assert.ok(shown(ovOf(env)));
+  assert.deepEqual(env.by('img-error'), []);
+});
+
+test('跟讀 [12]：分享分頁——使用者動了但畫面沒換 → 藏滿 3 秒疊層顯示回來，沒有新的請求', async () => {
+  const env = tabEnv();
+  await tabFollow(env);
+  const ov = ovOf(env);
+  const n = env.requests.length;
+  arrow(env);
+  await pump(env, 120);   // 約 2 秒
+  assert.ok(!shown(ov), '還沒滿 3 秒：藏著');
+  await pump(env, 90);    // 約 3.6 秒
+  assert.equal(ovOf(env), ov);
+  assert.ok(shown(ov), '顯示回來');
+  assert.equal(env.requests.length, n);
+  assert.deepEqual(env.by('img-clear'), []);
+});
+
+test('跟讀 [13]：分享分頁——跟讀期間沒有作用中的 tab 紀錄時串流不停；按 Alt+P 還原 → 串流停；使用者從瀏覽器停止分享 → 跟讀結束、提示一次', async () => {
+  {
+    const env = tabEnv();
+    giga(env, { lefts: [52] });
+    pageKey(env);
+    await env.grant();   // 讀設定中
+    arrow(env);          // 送出之前作廢
+    assert.deepEqual(tips(env), [M.imgTabPartly]);
+    assert.equal(env.tracks[0].stops, 0, '跟讀中：串流留著');
+    const ev = pageKey(env);
+    assert.equal(ev.defaultPrevented, true);
+    assert.equal(env.tracks[0].stops, 1, '還原：串流停');
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'toggle' }]);
+    assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-stop').map((d) => d.why), ['restore']);
+  }
+  {
+    const env = tabEnv();
+    await tabFollow(env);
+    env.endTrack();
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'stream' }]);
+    assert.equal(bubbleOf(env).textContent, M.imgFollowOff);
+  }
+});
+
+test('跟讀 [14]：分享分頁沒在跟讀（設定關）→ 使用者一動照舊收掉', async () => {
+  const env = tabEnv({ opts: { gmStore: paired({ settingsCache: NOFOLLOW_CACHE() }) } });
+  giga(env, { lefts: [52] });
+  await tabGo(env, { settings: NOFOLLOW() });
+  await tabDoneAll(env);
+  frame(env);
+  assert.ok(shown(ovOf(env)));
+  arrow(env);
+  assert.equal(ovOf(env), null);
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['user']);
+  assert.deepEqual(env.by('img-follow'), []);
+});
+
+test('跟讀 [15]：tabPeek 和 tabGrab 對同一格畫面、同一個元素算出的裁切區相同（高解析螢幕：倍率 2）', async () => {
+  const env = tabEnv({ scale: 2 });
+  await tabFollow(env);
+  const grabs = env.crops.filter((c) => c.a[2] > 2);
+  assert.ok(grabs.length >= 2);
+  const want = grabs[0].a.join(',');
+  assert.ok(want.startsWith('104,0,1096,1600,'), want);
+  assert.ok(grabs.every((c) => c.a.join(',') === want));
+  const n = env.crops.length;
+  arrow(env);
+  await pump(env, 60);
+  const peeks = env.crops.slice(n);
+  assert.ok(peeks.length >= 1, '藏著的期間看了串流畫面');
+  assert.ok(peeks.every((c) => c.a.join(',') === want), peeks.map((c) => c.a.join(',')).join('|'));
+});
+
+test('跟讀 [17]：藏著的 tab 紀錄——連跑好幾格定位（check／place）疊層仍然藏著；看串流畫面時疊層是藏的（拍到的是底下的頁面）', async () => {
+  const env = tabEnv();
+  await tabFollow(env);
+  const ov = ovOf(env);
+  const n = env.crops.length;
+  arrow(env);
+  for (let i = 0; i < 5; i++) {
+    frame(env);
+    assert.ok(!shown(ov), `第 ${i + 1} 格`);
+  }
+  let seen = 0;
+  await pump(env, 60, { before: () => { if (shown(ov)) seen++; } });
+  assert.equal(seen, 0, '一直藏著');
+  const peeks = env.crops.slice(n);
+  assert.ok(peeks.length >= 1);
+  assert.ok(peeks.every((c) => c.label === 'p52' && c.flags === ''), peeks.map((c) => c.label + c.flags).join('|'));
+});
+
+test('跟讀 [18]：站內換頁由 tick() 自己發現（沒有其他事件叫醒）、anchor 還在 → 下一格照樣排了、之後新頁自動翻', async () => {
+  const env = pageEnv();
+  const cv = await canvasFollow(env);
+  assert.equal(env.rafq.length, 1, '跟讀中：有一格在排');
+  env.loc.pathname = '/gallery/2';   // 沒有 popstate、沒有游標事件：這一格自己發現
+  frame(env);
+  assert.equal(ovOf(env), null, '換頁照舊清掉');
+  assert.equal(env.rafq.length, 1, '下一格照樣排了');
+  assert.deepEqual(env.by('img-follow'), [{ on: true }]);
+  cv.content = 'page-2';
+  step(env, 500);
+  step(env, 500);
+  assert.equal(jpegOf((await autoGo(env)).body.imageBase64), 'JPEG:page-2:0.92');
+});
+
+test('跟讀 [19]：跟讀中 pageActive 是空的三種情況（沒有字的那一頁之後、兩頁之間、tab 疊層藏著）再按 Alt+P → 都是結束跟讀', async () => {
+  // 沒有字的那一頁之後
+  {
+    const env = pageEnv();
+    const cv = addCanvas(env);
+    stack(env, [cv]);
+    await done(env, (await pageGo(env)).subs[0], { ...RESULT, blocks: [] });
+    env.clock.runTimers(5000);
+    frame(env);
+    const n = env.requests.length;
+    const ev = pageKey(env);
+    assert.equal(ev.defaultPrevented, true);
+    assert.deepEqual(env.by('img-page').filter((d) => d.action !== 'arm').map((d) => d.action), ['start', 'restore']);
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'toggle' }]);
+    assert.equal(env.requests.length, n, '沒有新的請求');
+  }
+  // 兩頁之間（舊的收掉了、新的還沒穩定）
+  {
+    const env = pageEnv();
+    const cv = await canvasFollow(env);
+    cv.content = 'page-2';
+    step(env, 600);
+    assert.equal(ovOf(env), null);
+    const n = env.requests.length;
+    assert.equal(pageKey(env).defaultPrevented, true);
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'toggle' }]);
+    for (let i = 0; i < 4; i++) step(env, 500);
+    assert.equal(env.requests.length, n);
+  }
+  // tab 疊層藏著
+  {
+    const env = tabEnv();
+    await tabFollow(env);
+    arrow(env);
+    assert.ok(!shown(ovOf(env)));
+    const n = env.requests.length;
+    assert.equal(pageKey(env).defaultPrevented, true);
+    assert.equal(ovOf(env), null, '藏著的紀錄也收掉');
+    assert.equal(env.tracks[0].stops, 1, '串流停');
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'toggle' }]);
+    await pump(env, 60);
+    assert.equal(env.requests.length, n);
+  }
+});
+
+test('跟讀 [20]：穩定判斷——處理過 A 之後取樣依序是 B、A、B → 最後那個 B 不能直接送；B、（候選消失一輪）、B → 也不能送；B、B → 送', async () => {
+  const env = pageEnv();
+  const cv = await canvasFollow(env);   // A＝page-1
+  cv.content = 'page-2';
+  step(env, 600);   // B
+  cv.content = 'page-1';
+  step(env, 500);   // A
+  cv.content = 'page-2';
+  step(env, 500);   // B（和上一輪的 A 不同）
+  assert.equal(starts(env), 1, 'B、A、B 不送');
+  cv.content = 'blank';
+  step(env, 500);   // 候選消失一輪
+  cv.content = 'page-2';
+  step(env, 500);   // B（上一個 B 隔了一輪）
+  assert.equal(starts(env), 1, 'B、（沒有）、B 不送');
+  step(env, 500);   // B、B
+  assert.equal(starts(env), 2);
+  assert.equal(jpegOf((await autoGo(env)).body.imageBase64), 'JPEG:page-2:0.92');
+});
+
+test('跟讀 [21]：分享分頁晚換頁——按鍵 → 藏起來；3 秒內畫面都和原頁相同 → 顯示回來；之後（沒有任何使用者事件）畫面換了 → 第 2／5／10 秒的補看發現 → 收掉、自動翻新頁；補看時畫面沒換 → 立刻顯示回來、沒有請求；三次之後不再補看', async () => {
+  {
+    const env = tabEnv();
+    const cv = await tabFollow(env);
+    const ov = ovOf(env);
+    arrow(env);
+    await pump(env, 200);   // 約 3.4 秒
+    assert.ok(shown(ov), '畫面沒換：顯示回來');
+    const n = starts(env);
+    cv.content = 'p52-late';   // 網站晚一點才換頁，之後使用者沒有再動
+    let hid = false;
+    await pump(env, 240, { before: () => { if (ovOf(env) === ov && !shown(ov)) hid = true; } });
+    assert.ok(hid, '補看時藏起來');
+    assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped']);
+    assert.equal(starts(env), n + 1, '自動翻新頁');
+  }
+  {
+    const env = tabEnv();
+    await tabFollow(env);
+    const ov = ovOf(env);
+    arrow(env);
+    await pump(env, 200);
+    assert.ok(shown(ov));
+    const n = env.requests.length;
+    let hides = 0;
+    let was = true;
+    let longest = 0;
+    let run = 0;
+    await pump(env, 1000, { before: () => {   // 約 17 秒
+      const now = shown(ov);
+      if (was && !now) hides++;
+      run = now ? 0 : run + 1;
+      longest = Math.max(longest, run);
+      was = now;
+    } });
+    assert.equal(hides, 3, '第 2／5／10 秒各補看一次，之後不再補看');
+    assert.ok(longest <= 32, `補看沒換：下一輪就顯示回來（最長藏 ${longest} 格）`);
+    assert.ok(shown(ov));
+    assert.equal(env.requests.length, n, '沒有請求');
+  }
+});
+
+test('跟讀 [22]：pageCandidates 回傳的 canvas 候選帶簽章，followTick 一輪取樣對每張 canvas 只讀一次像素', async () => {
+  const env = pageEnv();
+  const a = addCanvas(env, { rect: rectAt(0, 0, 600, 800), content: 'a1' });
+  const b = addCanvas(env, { rect: rectAt(600, 0, 600, 800), content: 'b1' });
+  stack(env, [a, b]);
+  await pageGo(env);
+  await doneAll(env);
+  assert.equal(part(env, 'ov').length, 2);
+  a.content = 'a2';
+  b.content = 'b2';
+  step(env, 600);   // check 收掉兩張；跟讀第一次看到
+  assert.equal(part(env, 'ov').length, 0);
+  const reads = () => env.dom.ctl.contexts.length;
+  const n = reads();
+  step(env, 500);   // 穩定 → 兩張都自動開始
+  assert.equal(reads(), n + 2, '兩張各讀一次（啟動不再讀）');
+  assert.equal(env.by('img-follow').filter((d) => d.auto).map((d) => d.n).join(), '2');
+  assert.equal(starts(env), 4);
+});
+
+test('跟讀：三語訊息齊全', () => {
+  for (const lang of ['zh-TW', 'en', 'ja']) for (const k of ['imgFollowOn', 'imgFollowOff']) assert.ok(us.MESSAGES[lang][k], `${lang} ${k}`);
+  assert.equal(us.MESSAGES['zh-TW'].imgFollowOn, '翻頁後會自動翻譯；再按 Alt+P 結束');
+  assert.equal(us.MESSAGES['zh-TW'].imgFollowOff, '分享已停止，自動翻譯結束');
+  assert.equal(us.MESSAGES.en.imgFollowOn, 'Pages will be translated as you turn them. Press Alt+P again to stop.');
+  assert.equal(us.MESSAGES.en.imgFollowOff, 'Sharing stopped; automatic translation ended.');
+});
+
+// ---- Codex 審查（跟讀）：「處理過」的紀錄不能把譯圖已經不在、或請求沒做完的那一頁永遠擋掉；手動開始時快取說關、伺服器說開 ----
+
+test('跟讀 [23]：翻了 A → 顯示 B 的時間夠把 A 的譯圖收掉、B 還沒穩定就翻回 A → A 照穩定規則再翻一次（只一次）；沒有字的頁停在原頁、或翻走再翻回都不重試', async () => {
+  {
+    const env = pageEnv();
+    const cv = await canvasFollow(env);
+    cv.content = 'page-2';
+    step(env, 600);
+    assert.equal(ovOf(env), null, 'A 的譯圖收掉');
+    cv.content = 'page-1';   // B 只被看到一次就翻回 A
+    step(env, 500);
+    assert.equal(starts(env), 1, '翻回 A 的第一次取樣：還不送');
+    step(env, 500);
+    assert.equal(starts(env), 2, 'A 連續兩次相同：再翻一次');
+    const sub = await autoGo(env);
+    assert.equal(jpegOf(sub.body.imageBase64), 'JPEG:page-1:0.92');
+    await done(env, sub);
+    assert.ok(shown(ovOf(env)), 'A 的譯圖裝回來');
+    for (let i = 0; i < 8; i++) step(env, 500);
+    assert.equal(starts(env), 2, '只再翻一次');
+    assert.equal(env.by('img-page').filter((d) => d.action === 'start').length, 1, '只按了一次 Alt+P');
+  }
+  {
+    const env = pageEnv();
+    const cv = await canvasFollow(env);
+    await done(env, await turn(env, cv, 'page-2'), { ...RESULT, blocks: [] });
+    assert.equal(status(env).textContent, M.imgNoText);
+    const n = starts(env);
+    for (let i = 0; i < 6; i++) { step(env, 500); env.clock.runTimers(5000); }
+    assert.equal(starts(env), n, '沒有字：停在原頁不重試');
+    cv.content = 'page-x';
+    step(env, 500);
+    cv.content = 'page-2';
+    for (let i = 0; i < 6; i++) step(env, 500);
+    assert.equal(starts(env), n, '沒有字：翻走（沒穩定）再翻回也不重試');
+  }
+});
+
+test('跟讀 [24]：分享分頁——自動翻的那一頁已送出、結果回來前使用者動了 → 請求收掉；畫面沒換 → 穩定後重送一次並裝上譯圖；畫面換了 → 翻新的一頁；還沒送出就被作廢的也一樣重試', async () => {
+  // 讓跟讀自動開始翻 p52-next，回設定、推進到送出（還沒回結果）
+  async function autoSent(env, cv) {
+    arrow(env);
+    cv.content = 'p52-next';
+    const n = starts(env);
+    await pump(env, 70);
+    assert.equal(starts(env), n + 1, '自動開始');
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env);
+    const sub = last(env, SUBMIT);
+    assert.equal(jpegOf(sub.body.imageBase64), 'JPEG:tab:p52-next:0.92');
+    return sub;
+  }
+  // 被收掉的那一筆結果晚到（號碼牌傳輸層對本機一次只放行一筆，回了下一筆才送得出去）：不裝上
+  async function late(env, sub) {
+    if (sub.replied || sub.aborted) return;
+    reply(sub, 200, { status: 'done', result: RESULT }, 'X-Cache: MISS');
+    await settle(env);
+    frame(env);
+    assert.equal(ovOf(env), null, '晚到的結果不裝上');
+  }
+  {
+    const env = tabEnv();
+    const cv = await tabFollow(env);
+    const sub = await autoSent(env, cv);
+    const n = starts(env);
+    arrow(env);   // 結果回來之前動了，畫面沒換
+    assert.ok(env.by('img-clear').some((d) => d.why === 'user'), '已送出的收掉');
+    await late(env, sub);
+    await pump(env, 70);
+    assert.equal(starts(env), n + 1, '畫面沒換：穩定後重試一次');
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env);
+    assert.equal(jpegOf(last(env, SUBMIT).body.imageBase64), 'JPEG:tab:p52-next:0.92');
+    await tabDoneAll(env);
+    frame(env);
+    assert.ok(shown(ovOf(env)), '裝上譯圖');
+    const m = starts(env);
+    await pump(env, 120);
+    assert.equal(starts(env), m, '之後同一頁不再送');
+    assert.equal(env.media.calls.length, 1, '重用串流');
+  }
+  {
+    const env = tabEnv();
+    const cv = await tabFollow(env);
+    const sub = await autoSent(env, cv);
+    const n = starts(env);
+    arrow(env);
+    cv.content = 'p52-third';   // 這次畫面換了
+    await late(env, sub);
+    await pump(env, 70);
+    assert.equal(starts(env), n + 1);
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env);
+    assert.equal(jpegOf(last(env, SUBMIT).body.imageBase64), 'JPEG:tab:p52-third:0.92');
+  }
+  {
+    const env = tabEnv();
+    const cv = await tabFollow(env);
+    arrow(env);
+    cv.content = 'p52-next';
+    const n = starts(env);
+    await pump(env, 70);
+    assert.equal(starts(env), n + 1, '自動開始（讀設定中）');
+    arrow(env);   // 還沒送出：作廢
+    assert.deepEqual(tips(env), [M.imgTabPartly]);
+    await pump(env, 70);
+    assert.equal(starts(env), n + 2, '畫面沒換：穩定後重試一次');
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env);
+    assert.equal(jpegOf(last(env, SUBMIT).body.imageBase64), 'JPEG:tab:p52-next:0.92');
+  }
+});
+
+test('跟讀 [25]：快取裡 follow=false、伺服器讀回 true → 這次 Alt+P 之後換頁會自動翻（設定確認後提示一次）；伺服器也說關 → 不進跟讀；先還原再讓設定晚回來 → 不會偷偷進跟讀', async () => {
+  const cached = () => pageEnv({ gmStore: paired({ settingsCache: NOFOLLOW_CACHE() }) });
+  {
+    const env = cached();
+    const cv = addCanvas(env);
+    stack(env, [cv]);
+    const { subs } = await pageGo(env);   // 伺服器：follow 預設開
+    assert.equal(subs.length, 1);
+    assert.deepEqual(env.by('img-follow'), [{ on: true }]);
+    assert.equal(bubbleOf(env).textContent, M.imgFollowOn);
+    await done(env, subs[0]);
+    const sub = await turn(env, cv, 'page-2');
+    assert.equal(starts(env), 2, '換頁自動翻');
+    assert.equal(jpegOf(sub.body.imageBase64), 'JPEG:page-2:0.92');
+  }
+  {
+    const env = cached();
+    const cv = addCanvas(env);
+    stack(env, [cv]);
+    const { subs } = await pageGo(env, NOFOLLOW());
+    await done(env, subs[0]);
+    cv.content = 'page-2';
+    for (let i = 0; i < 4; i++) step(env, 500);
+    assert.equal(starts(env), 1, '伺服器也說關：不跟讀');
+    assert.deepEqual(env.by('img-follow'), []);
+  }
+  {
+    const env = cached();
+    const cv = addCanvas(env);
+    stack(env, [cv]);
+    pageKey(env);                       // 開始（讀設定中）
+    const pending = live(env, '/api/settings');
+    pageKey(env);                       // 還原
+    assert.deepEqual(env.by('img-page').map((d) => d.action).filter((a) => a === 'start' || a === 'restore'), ['start', 'restore']);
+    for (const r of pending) reply(r, 200, CONTENT_SETTINGS());   // 設定晚回來，而且說開
+    await settle(env, 8);
+    cv.content = 'page-2';
+    for (let i = 0; i < 4; i++) step(env, 500);
+    assert.equal(starts(env), 1);
+    assert.deepEqual(env.by('img-follow'), [], '沒有偷偷進跟讀');
+    // 之後在別張圖按「譯」（同一個網頁）讀回開著：也不會因為上一次留下的意圖進跟讀
+    const img = addImg(env);
+    stack(env, [img]);
+    hover(env, img);
+    clickBtn(env);
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env, 8);
+    assert.deepEqual(env.by('img-follow'), []);
+  }
+});
+
+// ---- 跟讀：同一次換頁裡看得到的每一張都要各翻一次（heros-web／Comici 實測的閱讀器行為當替身）----
+// 視窗 2550×1261；固定 5 個 canvas（pointer-events:none，顯示 633×900、內部 950×1350），位置（left）由「槽」決定：
+// 槽 0＝3170（上一跨頁，視窗外）、槽 1＝1267（右頁）、槽 2＝634（左頁）、槽 3＝−1269、槽 4＝−1902（下一跨頁，先畫好、在視窗外）。
+// 翻一頁：槽 2、3、4 的元素滑到槽 0、1、2（內容跟著元素走）；槽 0、1 的元素被回收：換上更後面那一跨頁的內容、直接放到槽 4、3。
+const HEROS_SLOTS = [3170, 1267, 634, -1269, -1902];
+const herosPage = (n) => `pg-${String.fromCharCode(65 + n)}`;   // 單一字母：假像素的種子彼此不撞
+const sentOf = (q) => jpegOf(q.body.imageBase64).replace(/^JPEG:|:0\.92$/g, '');
+function herosEnv() {
+  const env = pageEnv();
+  env.win.innerWidth = 2550;
+  env.win.innerHeight = 1261;
+  const { nav, wrap, cvs } = unhitReader(env, { lefts: HEROS_SLOTS, w: 633, h: 900 });
+  nav.rect = rectAt(0, 0, 2550, 1261);
+  wrap.rect = rectAt(0, 0, 2550, 1261);
+  cvs.forEach((c, i) => { c.content = herosPage(i); });
+  return { env, order: cvs.slice(), next: 5, moves: [], t0: 0, dur: 0, late: null };
+}
+const herosAt = (c, left) => { c.rect = rectAt(left, 0, 633, 900); };
+// 翻一頁（dur＝滑動動畫的毫秒數；late＝左頁晚幾毫秒才畫好，之前一片空白）；回這一跨頁的 [右頁, 左頁] 內容
+function herosTurn(r, dur, late = null) {
+  const [a, b, c, d, e] = r.order;
+  b.content = herosPage(r.next);
+  a.content = herosPage(r.next + 1);
+  r.next += 2;
+  herosAt(b, HEROS_SLOTS[3]);
+  herosAt(a, HEROS_SLOTS[4]);
+  r.order = [c, d, e, b, a];
+  r.moves = [[c, HEROS_SLOTS[2], HEROS_SLOTS[0]], [d, HEROS_SLOTS[3], HEROS_SLOTS[1]], [e, HEROS_SLOTS[4], HEROS_SLOTS[2]]];
+  r.t0 = r.env.t;
+  r.dur = dur;
+  const want = [d.content, e.content];
+  if (late !== null) { r.late = { el: e, content: e.content, at: r.env.t + late }; e.content = 'blank'; }
+  herosMove(r);
+  return want;
+}
+function herosMove(r) {
+  const f = r.dur > 0 ? Math.min(1, (r.env.t - r.t0) / r.dur) : 1;
+  for (const [el, from, to] of r.moves) herosAt(el, Math.round(from + (to - from) * f));
+  if (r.late && r.env.t >= r.late.at) { r.late.el.content = r.late.content; r.late = null; }
+}
+// 推進 ms（每 50 ms 一格）：照動畫搬位置、回所有設定與交件（交件一律翻好），記下送出的內容
+async function herosRun(r, ms, sent) {
+  const env = r.env;
+  for (let t = 0; t < ms; t += 50) {
+    env.t += 50;
+    herosMove(r);
+    frame(env);
+    for (let k = 0; k < 6; k++) {
+      const rs = live(env, '/api/settings');
+      const ss = live(env, SUBMIT);
+      if (!rs.length && !ss.length) break;
+      for (const q of rs) reply(q, 200, CONTENT_SETTINGS());
+      for (const s of ss) {
+        sent.push(sentOf(s));
+        reply(s, 200, { status: 'done', result: RESULT }, 'X-Cache: MISS');
+      }
+      await settle(env, 8);
+    }
+  }
+}
+// 一個組合：Alt+P 翻好第一跨頁 → 連翻 turns 次（每次在取樣節拍之後 phase ms 按）；回不合的描述（空＝都對）
+async function herosCase(dur, phase, { turns = 4, late = null } = {}) {
+  const r = herosEnv();
+  const env = r.env;
+  const sent = [];
+  const t0 = env.t;   // 跟讀開始的時刻＝取樣節拍的起點（之後每 PAGE_SIG_MS 一次）
+  await pageGo(env);
+  await doneAll(env);
+  const bad = [];
+  const init = env.requests.filter((q) => q.path === SUBMIT).map(sentOf).sort();
+  if (init.join() !== [herosPage(1), herosPage(2)].sort().join()) bad.push(`起始送了 ${init.join('+')}`);
+  for (let i = 1; i <= turns; i++) {
+    await herosRun(r, ((phase - ((env.t - t0) % 500)) + 500) % 500, sent);   // 對齊：距離上一個取樣節拍 phase ms
+    const want = herosTurn(r, dur, late);
+    await herosRun(r, 5000, sent);
+    const got = sent.splice(0);
+    if (!(got.length === 2 && got.slice().sort().join() === want.slice().sort().join())) bad.push(`第${i}次 要 ${want.join('+')} 送了 ${got.join('+') || '（無）'}`);
+  }
+  return bad;
+}
+
+test('跟讀 [26]：heros-web 替身——滑動動畫 {0,150,300,450,600,900} ms × 按翻頁的相位 {0,100,200,300,400} ms × 連翻 4 次：每次換頁 5 秒內畫面上的兩頁各送一次、不多送、不翻視窗外的', async () => {
+  const fails = [];
+  for (const dur of [0, 150, 300, 450, 600, 900]) {
+    for (const phase of [0, 100, 200, 300, 400]) {
+      const bad = await herosCase(dur, phase);
+      if (bad.length) fails.push(`動畫${dur}/相位${phase}：${bad.join('；')}`);
+    }
+  }
+  assert.deepEqual(fails, []);
+});
+
+// 直向捲動的閱讀器：一欄 600 寬、每頁 850 高、間隔 20，元素不回收；一次往下捲 600（動畫 dur ms）。
+// 每次捲完 5 秒內：畫面上（看得到的面積到視窗 10%）的每一張都已送過；全程每一張最多送一次
+async function scrollCase(dur, phase, turns = 6) {
+  const env = pageEnv();
+  const { nav, wrap, cvs } = unhitReader(env, { lefts: [0, 1, 2, 3, 4, 5, 6, 7], w: 600, h: 850 });
+  nav.rect = rectAt(0, 0, 1200, 800);
+  wrap.rect = rectAt(0, 0, 1200, 800);
+  cvs.forEach((c, i) => { c.content = herosPage(i); });
+  let from = 0;
+  let to = 0;
+  let at = 0;
+  const place = () => {
+    const f = dur > 0 ? Math.min(1, (env.t - at) / dur) : 1;
+    const s = Math.round(from + (to - from) * f);
+    cvs.forEach((c, i) => { c.rect = rectAt(300, 870 * i - s, 600, 850); });
+  };
+  place();
+  const sent = [];
+  const t0 = env.t;
+  await pageGo(env);
+  await doneAll(env);
+  sent.push(...env.requests.filter((q) => q.path === SUBMIT).map(sentOf));
+  const bad = [];
+  const seenNow = () => cvs.filter((c) => visArea(c.getBoundingClientRect(), 1200, 800) >= 0.1 * 1200 * 800).map((c) => c.content);
+  const run = async (ms) => {
+    for (let t = 0; t < ms; t += 50) {
+      env.t += 50;
+      place();
+      frame(env);
+      for (let k = 0; k < 6; k++) {
+        const rs = live(env, '/api/settings');
+        const ss = live(env, SUBMIT);
+        if (!rs.length && !ss.length) break;
+        for (const q of rs) reply(q, 200, CONTENT_SETTINGS());
+        for (const s of ss) { sent.push(sentOf(s)); reply(s, 200, { status: 'done', result: RESULT }, 'X-Cache: MISS'); }
+        await settle(env, 8);
+      }
+    }
+  };
+  for (let i = 1; i <= turns; i++) {
+    await run(((phase - ((env.t - t0) % 500)) + 500) % 500);
+    from = to;
+    to += 600;
+    at = env.t;
+    await run(5000);
+    const miss = seenNow().filter((p) => !sent.includes(p));
+    if (miss.length) bad.push(`第${i}次 沒翻 ${miss.join('+')}`);
+  }
+  const dup = sent.filter((p, i) => sent.indexOf(p) !== i);
+  if (dup.length) bad.push(`重送 ${dup.join('+')}`);
+  return bad;
+}
+const visArea = (r, vw, vh) => Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+
+test('跟讀 [28]：直向捲動的閱讀器（同時看得到 2–3 張、一張張往上捲）——捲動動畫 {0,300,600} ms × 相位 {0,250} × 連捲 6 次：每次捲完畫面上的每一張都翻到、沒有重送', async () => {
+  const fails = [];
+  for (const dur of [0, 300, 600]) {
+    for (const phase of [0, 250]) {
+      const bad = await scrollCase(dur, phase);
+      if (bad.length) fails.push(`動畫${dur}/相位${phase}：${bad.join('；')}`);
+    }
+  }
+  assert.deepEqual(fails, []);
+});
+
+// 分享分頁（讀不到像素、從串流看）：跨頁兩張翻好 → 使用者翻頁：一張翻過的元素換上新內容留在畫面上、另一個沒翻過的元素搬進來 → 兩張都翻
+test('跟讀 [29]：分享分頁——翻頁後畫面上一張是翻過的元素（新內容）、一張是沒翻過的元素 → 兩張都自動翻', async () => {
+  const env = tabEnv();
+  const { cvs } = giga(env, { lefts: [52, 600, -1200] });
+  hideBall(env);
+  await tabGo(env);
+  await tabDoneAll(env);
+  frame(env);
+  const [A, B, C] = cvs;
+  assert.equal(part(env, 'ov').filter(shown).length, 2, '跨頁兩張翻好');
+  arrow(env);
+  B.rect = rectAt(-1800, 0, 548, 800);
+  A.content = 'p-next';
+  A.rect = rectAt(600, 0, 548, 800);
+  C.rect = rectAt(52, 0, 548, 800);
+  const sent = [];
+  for (let i = 0; i < 12; i++) {
+    await pump(env, 20);
+    for (const q of live(env, '/api/settings')) reply(q, 200, CONTENT_SETTINGS());
+    await settle(env);
+    for (const s of live(env, SUBMIT)) { sent.push(sentOf(s)); reply(s, 200, { status: 'done', result: RESULT }, 'X-Cache: MISS'); }
+    await settle(env);
+  }
+  assert.deepEqual(sent.slice().sort(), ['tab:p-1200', 'tab:p-next']);
+  assert.equal(env.media.calls.length, 1, '重用串流');
+});
+
+// 分享分頁：自動翻的新一頁回「沒有字」或失敗 → 圖中央出提示框（我們自己畫在頁面上的，分享的畫面裡看得到）。
+// 假的分頁畫面：宿主裡有看得到的狀態框時，每一格裁切都帶 +self（＝提示框大到蓋過簽章門檻）
+test('跟讀 [30]：分享分頁——新的一頁翻完沒有字／失敗，提示框出現在被取樣的那張上：提示期間與提示收起後都不再送同一頁；真的換頁照常翻', async () => {
+  for (const [label, answer] of [
+    ['沒有字', (s) => reply(s, 200, { status: 'done', result: { ...RESULT, blocks: [] } }, 'X-Cache: MISS')],
+    ['失敗', (s) => reply(s, 500, { error: { code: 'INTERNAL', message: 'x' } })],
+  ]) {
+    const env = tabEnv();
+    const cv = await tabFollow(env);
+    arrow(env);
+    cv.content = 'p52-next';
+    await pump(env, 70);
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env);
+    const sub = last(env, SUBMIT);
+    assert.equal(jpegOf(sub.body.imageBase64), 'JPEG:tab:p52-next:0.92', label);
+    answer(sub);
+    await settle(env);
+    assert.equal(tips(env).length, 1, `${label}：圖中央有提示框`);
+    const n = submits(env) + live(env, SUBMIT).length;
+    const s0 = starts(env);
+    await pump(env, 600);   // 約 10 秒，提示框一直在
+    assert.equal(starts(env), s0, `${label}：提示期間不重送同一頁`);
+    env.clock.runTimers(5000);   // 提示收起
+    await settle(env);
+    assert.deepEqual(tips(env), [], `${label}：提示收起`);
+    await pump(env, 120);
+    assert.equal(starts(env), s0, `${label}：提示收起後也不重送`);
+    assert.equal(submits(env) + live(env, SUBMIT).length, n);
+    cv.content = 'p52-third';   // 網站自己換頁（沒有使用者動作）
+    await pump(env, 70);
+    assert.equal(starts(env), s0 + 1, `${label}：真的換頁照常翻`);
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env);
+    assert.equal(jpegOf(last(env, SUBMIT).body.imageBase64), 'JPEG:tab:p52-third:0.92', label);
+  }
+});
+
+// ---- 閱讀區跟著版面：視窗大小變了、翻好的頁停在新位置；單頁變跨頁；站內換網址後閱讀器藏起來；自動開始的那一頁擷取時版面動了 ----
+
+test('跟讀 [31]：視窗變小、翻好的 <img> 停在新位置 → 閱讀區跟著它；閱讀器把它換成新的 <img> 放在新位置 → 照常自動翻（對照：視窗沒變）', async () => {
+  for (const resize of [false, true]) {
+    const label = resize ? '視窗變小' : '對照';
+    const env = pageEnv();
+    env.win.innerWidth = 2000;
+    const img = addImg(env, { rect: rectAt(700, 0, 600, 800), nw: 600, nh: 800 });
+    stack(env, [img]);
+    await done(env, (await pageGo(env)).subs[0]);
+    let left = 700;
+    if (resize) {
+      env.win.innerWidth = 1000;
+      left = 200;
+      img.rect = rectAt(left, 0, 600, 800);
+    }
+    for (let i = 0; i < 5; i++) step(env, 500);   // 停在新位置 2 秒以上
+    const n = starts(env);
+    img.remove();
+    const P2 = 'https://upload.example.org/photo-2.jpg';
+    const img2 = addImg(env, { url: P2, rect: rectAt(left, 0, 600, 800), nw: 600, nh: 800 });
+    stack(env, [img2]);
+    for (let i = 0; i < 20; i++) step(env, 500);
+    assert.equal(starts(env), n + 1, `${label}：新的一頁自動翻`);
+    assert.equal((await autoGo(env)).body.url, P2, label);
+  }
+});
+
+test('跟讀 [32]：翻好的頁一路滑過去（每次取樣位置都不同）再停回原位 → 滑過的位置不算閱讀區：之後出現在那裡的大圖不翻', async () => {
+  const env = pageEnv();
+  env.win.innerWidth = 2000;
+  const cv = await canvasFollow(env, { rect: rectAt(200, 0, 800, 800) });
+  for (let x = 300; x <= 1100; x += 100) { cv.rect = rectAt(x, 0, 800, 800); step(env, 500); }
+  cv.rect = rectAt(200, 0, 800, 800);
+  for (let i = 0; i < 4; i++) step(env, 500);
+  const ad = addCanvas(env, { rect: rectAt(1100, 0, 800, 800), content: 'ad' });
+  stack(env, [ad, cv]);
+  for (let i = 0; i < 8; i++) step(env, 500);
+  assert.equal(starts(env), 1, '滑道上的大圖不翻');
+  assert.ok(shown(ovOf(env)), '自己那一頁的譯圖留著');
+});
+
+test('跟讀 [33]：封面單張置中翻好 → 下一頁變跨頁（兩張新元素、各約一半在原閱讀區）→ 兩張都翻；只沾到閱讀區邊的大圖不翻', async () => {
+  {
+    const env = pageEnv();
+    const cover = await canvasFollow(env, { rect: rectAt(301, 0, 598, 800) });
+    cover.remove();
+    const L = addCanvas(env, { rect: rectAt(0, 0, 598, 800), content: 'spread-L' });
+    const R = addCanvas(env, { rect: rectAt(602, 0, 598, 800), content: 'spread-R' });
+    stack(env, [L, R]);
+    for (let i = 0; i < 20; i++) step(env, 500);
+    assert.equal(starts(env), 3, '跨頁兩張都自動開始');
+  }
+  {
+    const env = pageEnv();
+    const cover = await canvasFollow(env, { rect: rectAt(301, 0, 598, 800) });
+    cover.remove();
+    const ad = addCanvas(env, { rect: rectAt(880, 0, 320, 800), content: 'ad' });   // 和原閱讀區只重疊 19 px
+    stack(env, [ad]);
+    for (let i = 0; i < 20; i++) step(env, 500);
+    assert.equal(starts(env), 1, '只沾到邊的不翻');
+  }
+});
+
+test('跟讀 [34]：站內換網址後閱讀器藏起來（canvas 還在文件裡：方框歸零、或搬到視窗外）→ 跟讀結束；新頁面中央的輪播圖換幾次都不翻（閱讀器還看得到的對照在 [10]）', async () => {
+  for (const [label, hide] of [
+    ['方框歸零', (cv) => { cv.rect = rectAt(0, 0, 0, 0); cv.visible = false; }],
+    ['搬到視窗外', (cv) => { cv.rect = rectAt(-3000, 0, 800, 800); }],
+  ]) {
+    const env = pageEnv();
+    const cv = await canvasFollow(env);
+    hide(cv);
+    const banner = addCanvas(env, { rect: rectAt(250, 200, 700, 400), content: 'banner-1' });
+    stack(env, [banner]);
+    env.loc.pathname = '/home';
+    dispatch(env, env.win, 'popstate');
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'nav' }], label);
+    for (const c of ['banner-2', 'banner-3', 'banner-4']) {
+      banner.content = c;
+      for (let i = 0; i < 4; i++) step(env, 500);
+    }
+    assert.equal(starts(env), 1, `${label}：輪播圖不翻`);
+  }
+});
+
+test('跟讀 [35]：分享分頁——自動開始的那一頁讀設定期間版面動了（擷取時不是整張看得到）→ 不提示、不記成處理過；回到整張看得到、穩定後再試一次', async () => {
+  const env = tabEnv();
+  const cv = await tabFollow(env);
+  arrow(env);
+  cv.content = 'p52-next';
+  const n = starts(env);
+  await pump(env, 70);
+  assert.equal(starts(env), n + 1, '自動開始（讀設定中）');
+  const subs0 = env.requests.filter((q) => q.path === SUBMIT).length;
+  cv.rect = rectAt(-100, 0, 548, 800);   // 讀設定期間：左邊出了視窗
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  await pump(env);
+  assert.deepEqual(tips(env), [], '自動開始的：不提示');
+  assert.equal(env.requests.filter((q) => q.path === SUBMIT).length, subs0, '沒有送出');
+  cv.rect = rectAt(52, 0, 548, 800);
+  await pump(env, 70);
+  assert.equal(starts(env), n + 2, '回到整張看得到：穩定後再試一次');
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  await pump(env);
+  assert.equal(jpegOf(last(env, SUBMIT).body.imageBase64), 'JPEG:tab:p52-next:0.92');
+});
+
+// ---- 閱讀器還在不在（換網址時與之後兩輪、容器不見了）、閱讀區併入的條件（視窗改大小、祖先裁切）----
+const navTo = (env, p) => { env.loc.pathname = p; dispatch(env, env.win, 'popstate'); };
+const followEnded = (env) => env.by('img-follow').some((d) => d.on === false);
+// 閱讀器：一個 div 裡有工具列和頁面（頁面放在裡面）
+function readerBox(env, { rect = rectAt(0, 0, 1200, 800), parent = env.dom.body, css = {} } = {}) {
+  const reader = env.dom.document.createElement('div');
+  reader.rect = rect;
+  reader.css = css;
+  parent.appendChild(reader);
+  const bar = env.dom.document.createElement('div');
+  bar.rect = rectAt(rect.left, rect.top, 10, 10);
+  reader.appendChild(bar);
+  return reader;
+}
+
+test('跟讀 [36]：每翻一頁改一次網址的閱讀器——翻頁那一刻翻過的元素都在視窗外（瞬間換頁同時改網址、動畫結束時才改網址）→ 跟讀結束、新的一頁不自動翻（已知不處理 ⑬，往安全方向）', async () => {
+  for (const [label, dur, navAt] of [['瞬間換頁同時改網址', 0, 0], ['動畫結束時才改網址', 600, 650]]) {
+    const r = herosEnv();
+    const env = r.env;
+    await pageGo(env);
+    await doneAll(env);
+    const sent = [];
+    const want = herosTurn(r, dur);
+    if (navAt) await herosRun(r, navAt, sent);
+    navTo(env, '/episode/1/p2');
+    await herosRun(r, 5000, sent);
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'nav' }], `${label}：跟讀結束`);
+    for (const p of want) assert.ok(!sent.includes(p), `${label}：${p} 沒送`);
+  }
+});
+
+// checkVisibility() 不帶選項時算看得到（和真的瀏覽器一樣）；透明度 0 帶 checkOpacity、visibility:hidden 帶 checkVisibilityCSS 才算看不到
+const fadeOut = (el) => { el.checkVisibility = (o) => !(o && o.checkOpacity); };
+const cssHide = (el) => { el.checkVisibility = (o) => !(o && o.checkVisibilityCSS); };
+
+test('跟讀 [37]：同一張 canvas 改網址那一格剛好淡出到透明度 0、一頁一個 <img> 舊的 display:none 留在文件裡 → 跟讀結束、新的一頁不自動翻（已知不處理 ⑬，往安全方向）', async () => {
+  {
+    const env = pageEnv();
+    const reader = readerBox(env);
+    const img = addImg(env, { rect: rectAt(300, 0, 600, 800), nw: 600, nh: 800, parent: reader });
+    stack(env, [img]);
+    await done(env, (await pageGo(env)).subs[0]);
+    Object.assign(img, { visible: false, rect: rectAt(0, 0, 0, 0) });   // display:none
+    const P2 = 'https://upload.example.org/photo-2.jpg';
+    const img2 = addImg(env, { url: P2, rect: rectAt(300, 0, 600, 800), nw: 600, nh: 800, parent: reader });
+    stack(env, [img2]);
+    navTo(env, '/viewer/2');
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'nav' }], '<img> display:none：跟讀結束');
+    for (let i = 0; i < 6; i++) step(env, 500);
+    assert.equal(starts(env), 1, '<img> display:none：新的一頁不自動翻');
+  }
+  {
+    const env = pageEnv();
+    const reader = readerBox(env);
+    const cv = addCanvas(env, { parent: reader });
+    stack(env, [cv]);
+    await done(env, (await pageGo(env)).subs[0]);
+    fadeOut(cv);   // 淡出到 opacity 0 的那一格改網址
+    cv.content = 'page-2';
+    navTo(env, '/viewer/2');
+    delete cv.checkVisibility;
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'nav' }], 'canvas 淡出：跟讀結束');
+    for (let i = 0; i < 6; i++) step(env, 500);
+    assert.equal(starts(env), 1, 'canvas 淡出：新的一頁不自動翻');
+  }
+});
+
+test('跟讀 [38]：閱讀器靠祖先收合藏起來（祖先高度 0＋overflow:hidden，canvas 自己的方框還在）、或容器還在但頁面元素全被拿掉（網站換掉內容、只留外框）→ 換網址後跟讀結束，新頁面的橫幅不翻', async () => {
+  for (const [label, hide] of [
+    ['祖先收合', ({ fold }) => Object.assign(fold, { rect: rectAt(0, 0, 1200, 0), css: { overflowX: 'hidden', overflowY: 'hidden' } })],
+    ['頁面元素全被拿掉', ({ cv }) => cv.remove()],
+  ]) {
+    const env = pageEnv();
+    const fold = env.dom.document.createElement('div');
+    fold.rect = rectAt(0, 0, 1200, 800);
+    env.dom.body.appendChild(fold);
+    const reader = readerBox(env, { parent: fold });
+    const cv = addCanvas(env, { parent: reader });
+    stack(env, [cv]);
+    await done(env, (await pageGo(env)).subs[0]);
+    hide({ fold, cv });
+    const banner = addCanvas(env, { rect: rectAt(250, 200, 700, 400), content: 'banner-1', parent: label === '祖先收合' ? env.dom.body : reader });
+    stack(env, [banner]);
+    navTo(env, '/home');
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'nav' }], label);
+    for (const c of ['banner-2', 'banner-3']) {
+      banner.content = c;
+      for (let i = 0; i < 4; i++) step(env, 500);
+    }
+    assert.equal(starts(env), 1, `${label}：橫幅不翻`);
+  }
+});
+
+// 網站外框：#app 有 header＋main，main 只有那張圖（容器往上找到的是整個 #app）；翻好之後 hide(cv) 把舊頁面藏起來、換網址、
+// 新頁面的橫幅落在閱讀區 → 跟讀要結束、橫幅換幾張都不翻
+async function shellCase(hide) {
+  const env = pageEnv();
+  const app = env.dom.document.createElement('div');
+  app.rect = rectAt(0, 0, 1200, 800);
+  env.dom.body.appendChild(app);
+  const header = env.dom.document.createElement('div');
+  header.rect = rectAt(0, 0, 1200, 50);
+  app.appendChild(header);
+  const main = env.dom.document.createElement('div');
+  main.rect = rectAt(0, 50, 1200, 750);
+  app.appendChild(main);
+  const cv = addCanvas(env, { parent: main });
+  stack(env, [cv]);
+  await done(env, (await pageGo(env)).subs[0]);
+  hide(cv);
+  const banner = addCanvas(env, { rect: rectAt(250, 100, 700, 500), content: 'banner-1', parent: app });
+  stack(env, [banner]);
+  navTo(env, '/home');
+  const ended = env.by('img-follow').slice(-1);
+  for (const c of ['banner-2', 'banner-3']) {
+    banner.content = c;
+    for (let i = 0; i < 4; i++) step(env, 500);
+  }
+  return { ended, starts: starts(env) };
+}
+
+test('跟讀 [42]：網站外框（容器是整個 #app）、換網址後舊圖 display:none 留在文件裡、新頁面的橫幅落在閱讀區 → 跟讀結束、橫幅不翻', async () => {
+  const r = await shellCase((cv) => Object.assign(cv, { visible: false, rect: rectAt(0, 0, 0, 0) }));
+  assert.deepEqual(r.ended, [{ on: false, why: 'nav' }]);
+  assert.equal(r.starts, 1, '橫幅不翻');
+});
+
+test('跟讀 [43]：網站外框、舊頁面用 display:none 以外的方法藏著留在文件裡（透明度 0、visibility:hidden、搬到視窗外）→ 換網址後跟讀結束、橫幅不翻', async () => {
+  for (const [label, hide] of [
+    ['透明度 0', (cv) => fadeOut(cv)],
+    ['visibility:hidden', (cv) => cssHide(cv)],
+    ['搬到視窗外', (cv) => { cv.rect = rectAt(-3000, 0, 800, 800); }],
+  ]) {
+    const r = await shellCase(hide);
+    assert.deepEqual(r.ended, [{ on: false, why: 'nav' }], label);
+    assert.equal(r.starts, 1, `${label}：橫幅不翻`);
+  }
+});
+
+// 不改網址的閱讀器：翻一頁＝move(k) 把頁面元素（和容器）搬到第 k 頁的位置；之後等穩定、回完自動開始的交件
+async function noNavPages(env, move, turns) {
+  for (let k = 1; k <= turns; k++) {
+    move(k);
+    for (let i = 0; i < 6; i++) step(env, 500);
+    for (let j = 0; j < 4; j++) {
+      const s = await autoGo(env);
+      if (!s) break;
+      await done(env, s);
+      step(env, 500);
+    }
+  }
+}
+
+test('跟讀 [44]：不改網址的閱讀器結構——軌道和視窗同寬、整條平移（軌道自己的方框翻過去就在畫面外）、高度 0 的容器（子元素全是絕對定位）、每個跨頁有自己的外包層 → 每一輪的「閱讀器不見了」檢查不誤判，每頁都翻', async () => {
+  {
+    const env = pageEnv();
+    const reader = readerBox(env, { css: { overflowX: 'hidden', overflowY: 'hidden' } });
+    const track = env.dom.document.createElement('div');
+    reader.appendChild(track);
+    const cvs = [0, 1, 2, 3].map((i) => addCanvas(env, { rect: rectAt(300 + 1200 * i, 0, 600, 800), content: herosPage(i), parent: track }));
+    const move = (k) => {
+      track.rect = rectAt(-1200 * k, 0, 1200, 800);
+      cvs.forEach((c, i) => { c.rect = rectAt(300 + 1200 * (i - k), 0, 600, 800); });
+    };
+    move(0);
+    stack(env, cvs);
+    await done(env, (await pageGo(env)).subs[0]);
+    await noNavPages(env, move, 3);
+    assert.equal(followEnded(env), false, '軌道平移：跟讀還在');
+    assert.equal(starts(env), 4, '軌道平移：每頁都翻');
+  }
+  {
+    const env = pageEnv();
+    const reader = readerBox(env, { rect: rectAt(0, 0, 1200, 0) });
+    const cvs = [0, 1, 2, 3].map((i) => addCanvas(env, { rect: rectAt(i ? 1500 : 300, 0, 600, 800), content: herosPage(i), parent: reader }));
+    const move = (k) => { cvs.forEach((c, i) => { c.rect = rectAt(i === k ? 300 : (i < k ? -900 : 1500), 0, 600, 800); }); };
+    stack(env, cvs);
+    await done(env, (await pageGo(env)).subs[0]);
+    await noNavPages(env, move, 3);
+    assert.equal(followEnded(env), false, '高度 0 的容器：跟讀還在');
+    assert.equal(starts(env), 4, '高度 0 的容器：每頁都翻');
+  }
+  {
+    const env = pageEnv();
+    const reader = readerBox(env);
+    const spreads = [0, 1, 2].map((s) => {
+      const wrap = env.dom.document.createElement('div');
+      reader.appendChild(wrap);
+      return { wrap, L: addCanvas(env, { content: herosPage(2 * s), parent: wrap }), R: addCanvas(env, { content: herosPage(2 * s + 1), parent: wrap }) };
+    });
+    const move = (k) => spreads.forEach((sp, s) => {
+      const x = 1200 * (s - k);
+      sp.wrap.rect = rectAt(x, 0, 1200, 800);
+      sp.L.rect = rectAt(x, 0, 598, 800);
+      sp.R.rect = rectAt(x + 602, 0, 598, 800);
+    });
+    move(0);
+    stack(env, spreads.flatMap((sp) => [sp.L, sp.R]));
+    await pageGo(env);
+    await doneAll(env);
+    await noNavPages(env, move, 2);
+    assert.equal(followEnded(env), false, '跨頁外包層：跟讀還在');
+    assert.equal(starts(env), 6, '跨頁外包層：每頁都翻');
+  }
+});
+
+test('跟讀 [45]：在閱讀器按上一頁——popstate 當下閱讀器還完整，網站隨後才把它移除或淡出 → 兩輪取樣內結束跟讀；落在閱讀區的橫幅、和閱讀區重疊 48% 的大圖都不翻', async () => {
+  for (const [label, inReader, after] of [
+    ['容器隨後被移除', true, ({ reader }) => reader.remove()],
+    ['容器隨後淡出', true, ({ reader, cv }) => { fadeOut(reader); fadeOut(cv); }],
+    ['沒有容器、頁面隨後被移除', false, ({ cv }) => cv.remove()],
+  ]) {
+    const env = pageEnv();
+    env.win.innerWidth = 2000;
+    const reader = readerBox(env, { rect: rectAt(0, 0, 2000, 800) });
+    const cv = addCanvas(env, { rect: rectAt(200, 0, 800, 800), parent: inReader ? reader : env.dom.body });
+    stack(env, [cv]);
+    await done(env, (await pageGo(env)).subs[0]);
+    navTo(env, '/back');
+    assert.equal(followEnded(env), false, `${label}：popstate 當下閱讀器還在`);
+    after({ reader, cv });
+    const banner = addCanvas(env, { rect: rectAt(250, 200, 700, 400), content: 'banner-1' });
+    const big = addCanvas(env, { rect: rectAt(616, 0, 800, 800), content: 'big-1' });   // 384/800：48% 落在閱讀區、蓋住閱讀區 48%
+    stack(env, [banner, big]);
+    step(env, 500);
+    step(env, 500);
+    assert.equal(followEnded(env), true, `${label}：兩輪內結束`);
+    for (let i = 0; i < 8; i++) step(env, 500);
+    assert.equal(starts(env), 1, `${label}：橫幅、大圖都不翻`);
+  }
+});
+
+test('跟讀 [46]：不改網址，閱讀器容器被移除或藏起來（display:none）→ 結束跟讀（gone）；容器只是整個平移出畫面、或高度變 0 → 不結束', async () => {
+  for (const [label, act, end] of [
+    ['容器被移除', ({ reader }) => reader.remove(), true],
+    ['容器 display:none', ({ reader }) => { reader.visible = false; }, true],
+    ['容器平移出畫面', ({ reader, cv }) => { reader.rect = rectAt(-3000, 0, 1200, 800); cv.rect = rectAt(-2800, 0, 800, 800); }, false],
+    ['容器高度 0', ({ reader }) => { reader.rect = rectAt(0, 0, 1200, 0); }, false],
+  ]) {
+    const env = pageEnv();
+    const reader = readerBox(env);
+    const cv = addCanvas(env, { parent: reader });
+    stack(env, [cv]);
+    await done(env, (await pageGo(env)).subs[0]);
+    act({ reader, cv });
+    for (let i = 0; i < 4; i++) step(env, 500);
+    assert.deepEqual(env.by('img-follow').filter((d) => d.on === false), end ? [{ on: false, why: 'gone' }] : [], label);
+  }
+});
+
+test('跟讀 [39]：跨頁兩張、一張翻好一張沒有字，視窗高度變了（頁面跟著縮）→ 閱讀區兩個位置都留著：下一頁換成新元素兩張都翻', async () => {
+  const env = pageEnv();
+  const L = addCanvas(env, { rect: rectAt(0, 0, 598, 800), content: 'L1' });
+  const R = addCanvas(env, { rect: rectAt(602, 0, 598, 800), content: 'R1' });
+  stack(env, [L, R]);
+  pageKey(env);
+  for (const q of live(env, '/api/settings')) reply(q, 200, CONTENT_SETTINGS());
+  await settle(env, 8);
+  await done(env, last(env, SUBMIT));
+  await done(env, last(env, SUBMIT), { ...RESULT, blocks: [] });
+  assert.equal(env.requests.filter((q) => q.path === SUBMIT).length, 2);
+  env.win.innerHeight = 760;
+  L.rect = rectAt(30, 0, 570, 760);
+  R.rect = rectAt(600, 0, 570, 760);
+  for (let i = 0; i < 4; i++) step(env, 500);
+  L.remove();
+  R.remove();
+  const L2 = addCanvas(env, { rect: rectAt(30, 0, 570, 760), content: 'L2' });
+  const R2 = addCanvas(env, { rect: rectAt(600, 0, 570, 760), content: 'R2' });
+  stack(env, [L2, R2]);
+  for (let i = 0; i < 20; i++) step(env, 500);
+  assert.equal(starts(env), 4, '新的一頁兩張都自動開始');
+});
+
+test('跟讀 [40]：分享分頁——允許後瀏覽器的分享列讓視窗高度 900→850、跨頁其中一張沒有字 → 下一頁換成新元素兩張都送', async () => {
+  const env = tabEnv();
+  env.win.innerHeight = 900;
+  const { wrap, cvs } = giga(env, { lefts: [52, 600] });
+  hideBall(env);
+  pageKey(env);
+  await env.grant();
+  env.win.innerHeight = 850;   // 分享列出現
+  for (const q of live(env, '/api/settings')) reply(q, 200, CONTENT_SETTINGS());
+  await settle(env);
+  await pump(env);
+  const answers = [RESULT, { ...RESULT, blocks: [] }];
+  for (let i = 0; i < 2; i++) {
+    const s = last(env, SUBMIT);
+    assert.ok(s, `第 ${i + 1} 張送出`);
+    reply(s, 200, { status: 'done', result: answers[i] }, 'X-Cache: MISS');
+    await settle(env);
+    await pump(env);
+  }
+  await pump(env, 120);
+  env.clock.runTimers(5000);   // 沒有字的提示收起
+  await settle(env);
+  await pump(env, 20);
+  for (const c of cvs) c.remove();
+  for (const left of [52, 600]) addCanvas(env, { rect: rectAt(left, 0, 548, 800), w: 822, h: 1200, content: `n${left}`, tainted: true, css: { pointerEvents: 'none' }, parent: wrap });
+  const sent = [];
+  for (let i = 0; i < 12; i++) {
+    await pump(env, 20);
+    for (const q of live(env, '/api/settings')) reply(q, 200, CONTENT_SETTINGS());
+    await settle(env);
+    for (const s of live(env, SUBMIT)) { sent.push(sentOf(s)); reply(s, 200, { status: 'done', result: RESULT }, 'X-Cache: MISS'); }
+    await settle(env);
+  }
+  assert.deepEqual(sent.slice().sort(), ['tab:n52', 'tab:n600']);
+});
+
+test('跟讀 [41]：翻好的頁滑到 overflow:hidden 的閱讀器外面（仍在視窗內）停著 → 那個位置不算閱讀區：容器外側邊欄的大圖不送', async () => {
+  const env = pageEnv();
+  env.win.innerWidth = 2000;
+  const reader = readerBox(env, { rect: rectAt(200, 0, 800, 800), css: { overflowX: 'hidden', overflowY: 'hidden' } });
+  const cv = addCanvas(env, { rect: rectAt(200, 0, 800, 800), parent: reader });
+  stack(env, [cv]);
+  await done(env, (await pageGo(env)).subs[0]);
+  cv.rect = rectAt(1100, 0, 800, 800);   // 滑出閱讀器（被裁掉、看不到），停著
+  for (let i = 0; i < 6; i++) step(env, 500);
+  const side = addCanvas(env, { rect: rectAt(1100, 0, 800, 800), content: 'side-ad' });
+  stack(env, [side]);
+  for (let i = 0; i < 8; i++) step(env, 500);
+  assert.equal(starts(env), 1, '側邊欄大圖不送');
+});
+
+test('跟讀 [27]：同一次換頁兩張差一輪才穩定（左頁晚 600 ms 才畫好）→ 兩張都翻（開始跟讀那一次兩張一起啟動）', async () => {
+  const fails = [];
+  for (const phase of [0, 100, 200, 300, 400]) {
+    const bad = await herosCase(0, phase, { turns: 2, late: 600 });
+    if (bad.length) fails.push(`相位${phase}：${bad.join('；')}`);
+  }
+  assert.deepEqual(fails, []);
 });

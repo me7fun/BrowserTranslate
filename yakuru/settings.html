@@ -1492,6 +1492,15 @@
                 <button type="button" class="imt-switch" id="sw-img-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-img-thinking"></button>
               </div>
             </div>
+            <div class="imt-row" id="row-img-follow">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-img-follow" data-i18n="img.followTitle"></div>
+                <div class="imt-row-desc" data-i18n="img.followDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-img-follow" role="switch" aria-checked="false" aria-labelledby="lbl-img-follow"></button>
+              </div>
+            </div>
             <!-- 用法說明（沒有欄位） -->
             <div class="imt-row" id="row-img-how">
               <div class="imt-row-text">
@@ -2296,8 +2305,10 @@
       "img.minSizeDesc": "圖片在畫面上的寬或高小於這個值就不出現按鈕（32 到 1000）。改完重新整理網頁後生效。",
       "img.thinkingTitle": "翻譯前讓模型先思考",
       "img.thinkingDesc": "關（預設）：不思考，速度較快。開：照 Claude 的預設，翻譯前通常會先想一下，會變慢。兩種各有自己的快取。模型選 Haiku 又開思考會很慢，常要 10–30 秒。",
+      "img.followTitle": "翻頁後自動翻譯",
+      "img.followDesc": "按 Alt+P 翻了畫面上的圖之後，換頁會自動翻新的一頁，再按一次 Alt+P 結束。每一頁都會用掉一次圖片翻譯。",
       "img.howTitle": "怎麼用",
-      "img.howDesc": "游標移到圖片上 → 按右上角的「譯」→ 圖片中央顯示「翻譯中…」，等幾秒圖片就換成譯圖；按「原」換回原圖。文字多的圖片可能要 10 秒以上。同一張圖片再翻一次會直接用伺服器的快取。需要登入才看得到的圖片抓不到；有些網站不允許顯示譯圖，會提示並保留原圖。漫畫閱讀器這類把頁面畫在畫面上的網站，圖片上不會出現「譯」：按 Alt+P，畫面上看得到的頁面一起翻（游標經過這種頁面後，Tampermonkey 選單和懸浮球面板也會多一項「翻譯畫面上的圖」）；再按一次 Alt+P 換回原圖。有些網站把畫面保護起來（例如少年ジャンプ＋），按 Alt+P 時瀏覽器會問要不要分享這個分頁，按允許才讀得到；同一頁之後不用再按。這種頁面只要按鍵、點擊或滾輪，譯圖就會收掉，要再按一次 Alt+P；網站自己換頁（沒有按鍵、點擊或滾輪）時舊譯圖可能留著，動一下就會收掉。翻譯用的是螢幕上顯示的大小，字太小時先把頁面放大。瀏覽器不能分享分頁、或頁面在內嵌框架裡時，會提示讀不到內容。",
+      "img.howDesc": "游標移到圖片上 → 按右上角的「譯」→ 圖片中央顯示「翻譯中…」，等幾秒圖片就換成譯圖；按「原」換回原圖。文字多的圖片可能要 10 秒以上。同一張圖片再翻一次會直接用伺服器的快取。需要登入才看得到的圖片抓不到；有些網站不允許顯示譯圖，會提示並保留原圖。漫畫閱讀器這類把頁面畫在畫面上的網站，圖片上不會出現「譯」：按 Alt+P，畫面上看得到的頁面一起翻（游標經過這種頁面後，Tampermonkey 選單和懸浮球面板也會多一項「翻譯畫面上的圖」）；再按一次 Alt+P 換回原圖。有些網站把畫面保護起來（例如少年ジャンプ＋），按 Alt+P 時瀏覽器會問要不要分享這個分頁，按允許才讀得到；同一頁之後不用再按。這種頁面開著「翻頁後自動翻譯」時，按鍵、點擊或滾輪會讓譯圖先藏起來，換了頁就翻新的一頁、沒換就顯示回來；關著時只要按鍵、點擊或滾輪，譯圖就會收掉，要再按一次 Alt+P。網站自己換頁（沒有按鍵、點擊或滾輪）時舊譯圖可能留著，動一下就會藏起來或收掉。翻譯用的是螢幕上顯示的大小，字太小時先把頁面放大。瀏覽器不能分享分頁、或頁面在內嵌框架裡時，會提示讀不到內容。",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "播放時把字幕翻成預設目標語言，疊在影片上。改完重新整理 Prime Video 後生效。",
@@ -3009,6 +3020,7 @@
       "field.image.enabled": "啟用圖片翻譯",
       "field.image.minSize": "最小圖片尺寸",
       "field.image.thinking": "圖片翻譯前先思考",
+      "field.image.follow": "翻頁後自動翻譯",
       "field.subtitles.primeVideo": "在 Prime Video 翻譯字幕",
       "field.subtitles.skipIfTargetLang": "已是目標語言時略過",
       "field.subtitles.thinking": "翻譯字幕前先思考",
@@ -3085,6 +3097,7 @@
       "detail.image.enabled": "必須是布林值（true 或 false）",
       "detail.image.minSize": "必須是 32 到 1000 之間的整數",
       "detail.image.thinking": "必須是布林值（true 或 false）",
+      "detail.image.follow": "必須是布林值（true 或 false）",
       "detail.subtitles.primeVideo": "必須是布林值（true 或 false）",
       "detail.subtitles.skipIfTargetLang": "必須是布林值（true 或 false）",
       "detail.subtitles.thinking": "必須是布林值（true 或 false）",
@@ -3277,8 +3290,10 @@
       "img.minSizeDesc": "No button appears when the image's width or height on screen is smaller than this (32 to 1000). Reload the page after changing.",
       "img.thinkingTitle": "Let the model think before translating",
       "img.thinkingDesc": "Off (default): no thinking, so results come back faster. On: leaves it to Claude's default, which usually means a moment of thought before translating, so it is slower. Each mode keeps its own cache. Choosing Haiku with thinking on is very slow, often 10–30 seconds.",
+      "img.followTitle": "Translate the next page automatically",
+      "img.followDesc": "After Alt+P, each new page is translated automatically until you press Alt+P again. Every page uses one image translation.",
       "img.howTitle": "How to use it",
-      "img.howDesc": "Move the pointer over an image → press \"T\" in the top-right corner → \"Translating…\" appears in the middle of the image, and after a few seconds the image is replaced by the translated one; press the button again to switch back. Images with a lot of text can take over 10 seconds. Translating the same image again uses the server's cache. Images that need you to sign in can't be downloaded; some sites don't allow showing the translated image, in which case you'll see a note and the original stays. On comic readers that draw pages on the screen, there is no \"T\" on those pages: press Alt+P to translate the pages you can see at once (after the pointer passes over such a page, the Tampermonkey menu and the floating ball panel also get \"Translate images on screen\"); press Alt+P again to switch back. Some sites protect what's on screen (for example Shonen Jump+): when you press Alt+P, the browser asks whether to share this tab, and the page can be read only if you allow it; after that you won't be asked again on the same page. On these pages any key press, click, or scroll removes the translated images, so press Alt+P again. If the site turns the page by itself (without a key press, click, or scroll), the old translation may stay until you do something. Translation uses the size shown on screen, so zoom in on the page first if the text is small. If the browser can't share the tab, or the page is inside an embedded frame, you'll see a note that it can't be read.",
+      "img.howDesc": "Move the pointer over an image → press \"T\" in the top-right corner → \"Translating…\" appears in the middle of the image, and after a few seconds the image is replaced by the translated one; press the button again to switch back. Images with a lot of text can take over 10 seconds. Translating the same image again uses the server's cache. Images that need you to sign in can't be downloaded; some sites don't allow showing the translated image, in which case you'll see a note and the original stays. On comic readers that draw pages on the screen, there is no \"T\" on those pages: press Alt+P to translate the pages you can see at once (after the pointer passes over such a page, the Tampermonkey menu and the floating ball panel also get \"Translate images on screen\"); press Alt+P again to switch back. Some sites protect what's on screen (for example Shonen Jump+): when you press Alt+P, the browser asks whether to share this tab, and the page can be read only if you allow it; after that you won't be asked again on the same page. On these pages, with \"Translate the next page automatically\" on, a key press, click, or scroll hides the translated images first: if the page changed, the new page is translated; if not, they come back. With it off, any key press, click, or scroll removes the translated images, so press Alt+P again. If the site turns the page by itself (without a key press, click, or scroll), the old translation may stay until you do something. Translation uses the size shown on screen, so zoom in on the page first if the text is small. If the browser can't share the tab, or the page is inside an embedded frame, you'll see a note that it can't be read.",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "Translates subtitles into your default target language and shows them over the video. Reload Prime Video after changing.",
@@ -3990,6 +4005,7 @@
       "field.image.enabled": "Turn on image translation",
       "field.image.minSize": "Minimum image size",
       "field.image.thinking": "Think before translating images",
+      "field.image.follow": "Translate the next page automatically",
       "field.subtitles.primeVideo": "Translate subtitles on Prime Video",
       "field.subtitles.skipIfTargetLang": "Skip target-language subtitles",
       "field.subtitles.thinking": "Think before translating subtitles",
@@ -4066,6 +4082,7 @@
       "detail.image.enabled": "Must be true or false",
       "detail.image.minSize": "Must be a whole number from 32 to 1000",
       "detail.image.thinking": "Must be true or false",
+      "detail.image.follow": "Must be true or false",
       "detail.subtitles.primeVideo": "Must be true or false",
       "detail.subtitles.skipIfTargetLang": "Must be true or false",
       "detail.subtitles.thinking": "Must be true or false",
@@ -4258,8 +4275,10 @@
       "img.minSizeDesc": "画面上の画像の幅または高さがこの値より小さいとボタンを出しません（32～1000）。変更後はページを再読み込みしてください。",
       "img.thinkingTitle": "翻訳の前にモデルに考えさせる",
       "img.thinkingDesc": "オフ（既定）：考えずに翻訳するので速くなります。オン：Claude の既定の動作のままで、通常は翻訳の前に少し考えるため遅くなります。オンとオフでキャッシュは別々です。Haiku を選んで思考をオンにするとかなり遅く、10～30 秒ほどかかることがよくあります。",
+      "img.followTitle": "ページをめくったら自動で翻訳",
+      "img.followDesc": "Alt+P のあと、ページをめくるたびに自動で翻訳します。もう一度 Alt+P で終了。ページごとに画像翻訳を 1 回使います。",
       "img.howTitle": "使い方",
-      "img.howDesc": "画像にポインターを合わせる → 右上の「訳」を押す → 画像の中央に「翻訳中…」が出て、数秒で翻訳画像に差し替わります。「原」を押すと元の画像に戻ります。文字の多い画像は 10 秒以上かかることがあります。同じ画像をもう一度翻訳するとサーバーのキャッシュを使います。ログインしないと見られない画像は取得できません。翻訳画像の表示を許可しないサイトでは、お知らせを出して元の画像のままにします。画面にページを描く漫画ビューアーでは、そのページに「訳」は出ません。Alt+P を押すと、見えているページをまとめて翻訳します（ポインターがそのようなページを通ると、Tampermonkey のメニューとフローティングボールのパネルにも「画面の画像を翻訳」が加わります）。もう一度 Alt+P を押すと元に戻ります。画面を保護しているサイト（例：少年ジャンプ＋）では、Alt+P を押すとブラウザーがこのタブを共有するか確認します。許可すると読み取れます。同じページでは次から押す必要はありません。このようなページでは、キー操作・クリック・スクロールをすると翻訳画像が消えるので、もう一度 Alt+P を押してください。サイトが自分でページを切り替えたとき（キー操作・クリック・スクロールなし）は古い翻訳画像が残ることがありますが、操作すると消えます。翻訳には画面に表示されている大きさを使うので、文字が小さいときは先にページを拡大してください。ブラウザーがタブを共有できない場合や、ページが埋め込みフレームの中にある場合は、読み取れないとお知らせします。",
+      "img.howDesc": "画像にポインターを合わせる → 右上の「訳」を押す → 画像の中央に「翻訳中…」が出て、数秒で翻訳画像に差し替わります。「原」を押すと元の画像に戻ります。文字の多い画像は 10 秒以上かかることがあります。同じ画像をもう一度翻訳するとサーバーのキャッシュを使います。ログインしないと見られない画像は取得できません。翻訳画像の表示を許可しないサイトでは、お知らせを出して元の画像のままにします。画面にページを描く漫画ビューアーでは、そのページに「訳」は出ません。Alt+P を押すと、見えているページをまとめて翻訳します（ポインターがそのようなページを通ると、Tampermonkey のメニューとフローティングボールのパネルにも「画面の画像を翻訳」が加わります）。もう一度 Alt+P を押すと元に戻ります。画面を保護しているサイト（例：少年ジャンプ＋）では、Alt+P を押すとブラウザーがこのタブを共有するか確認します。許可すると読み取れます。同じページでは次から押す必要はありません。このようなページでは、「ページをめくったら自動で翻訳」がオンのときは、キー操作・クリック・スクロールをすると翻訳画像がいったん隠れ、ページが変わっていれば新しいページを翻訳し、変わっていなければ元に戻ります。オフのときは、キー操作・クリック・スクロールをすると翻訳画像が消えるので、もう一度 Alt+P を押してください。サイトが自分でページを切り替えたとき（キー操作・クリック・スクロールなし）は古い翻訳画像が残ることがありますが、操作すると隠れるか消えます。翻訳には画面に表示されている大きさを使うので、文字が小さいときは先にページを拡大してください。ブラウザーがタブを共有できない場合や、ページが埋め込みフレームの中にある場合は、読み取れないとお知らせします。",
 
       "sub.pvTitle": "Prime Video",
       "sub.pvDesc": "再生中の字幕を既定の翻訳先言語に翻訳し、動画の上に表示します。変更後は Prime Video を再読み込みしてください。",
@@ -4971,6 +4990,7 @@
       "field.image.enabled": "画像翻訳を有効にする",
       "field.image.minSize": "最小の画像サイズ",
       "field.image.thinking": "画像翻訳の前に考える",
+      "field.image.follow": "ページをめくったら自動で翻訳",
       "field.subtitles.primeVideo": "Prime Video で字幕を翻訳",
       "field.subtitles.skipIfTargetLang": "翻訳先言語の字幕をスキップ",
       "field.subtitles.thinking": "字幕翻訳の前に考える",
@@ -5047,6 +5067,7 @@
       "detail.image.enabled": "true または false を指定してください",
       "detail.image.minSize": "32～1000 の整数を指定してください",
       "detail.image.thinking": "true または false を指定してください",
+      "detail.image.follow": "true または false を指定してください",
       "detail.subtitles.primeVideo": "true または false を指定してください",
       "detail.subtitles.skipIfTargetLang": "true または false を指定してください",
       "detail.subtitles.thinking": "true または false を指定してください",
@@ -5200,7 +5221,8 @@
   // 圖片翻譯：欄位名照伺服器的 settings.image 約定（正本是 config.js；模型與逾時用 models.image、timeouts.image）
   var IMG_SWITCHES = [
     { id: 'sw-img-enabled', section: 'image', get: function (s) { return img(s).enabled; }, patch: function (on) { return { image: { enabled: on } }; } },
-    { id: 'sw-img-thinking', section: 'image', get: function (s) { return img(s).thinking; }, patch: function (on) { return { image: { thinking: on } }; } }
+    { id: 'sw-img-thinking', section: 'image', get: function (s) { return img(s).thinking; }, patch: function (on) { return { image: { thinking: on } }; } },
+    { id: 'sw-img-follow', section: 'image', get: function (s) { return img(s).follow; }, patch: function (on) { return { image: { follow: on } }; } }
   ];
   var IMG_NUMBER_FIELDS = [
     { id: 'in-img-min-size', section: 'image', min: 32, max: 1000, get: function (s) { return img(s).minSize; }, patch: function (n) { return { image: { minSize: n } }; } }
@@ -6717,6 +6739,7 @@
     if (!on && state.page === 'image') route();
     if (!on) return;
     $('row-img-thinking').hidden = typeof img(s).thinking !== 'boolean';
+    $('row-img-follow').hidden = typeof img(s).follow !== 'boolean';   // 舊伺服器沒有翻頁後自動翻譯這個鍵：不顯示那一列
     IMG_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
     IMG_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
   }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.77
+// @version      0.15.78
 // @name:zh-TW   Yakuru - 網頁、字幕、圖片翻譯
 // @name:zh-CN   Yakuru - 网页、字幕、图片翻译
 // @name:ja      Yakuru - ウェブ・字幕・画像翻訳
@@ -30,7 +30,7 @@
 // 純邏輯段
 // ===========================================================================
 
-const VERSION = '0.15.77';
+const VERSION = '0.15.78';
 // 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
 // 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
 // 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
@@ -2299,6 +2299,8 @@ const MESSAGES = Object.freeze({
     imgTabWrong: '分享的不是這個分頁，請再按一次 Alt+P 並選這個分頁',
     imgTabPartly: '請讓整頁都在畫面裡再按一次',
     imgTabUseKey: '這個網站要請瀏覽器分享畫面，請按 Alt+P',
+    imgFollowOn: '翻頁後會自動翻譯；再按 Alt+P 結束',
+    imgFollowOff: '分享已停止，自動翻譯結束',
     menuTranslatePageImage: '翻譯畫面上的圖',
     liveTitle: '直播字幕',
     liveLoading: '正在載入語音模型…',
@@ -2496,6 +2498,8 @@ const MESSAGES = Object.freeze({
     imgTabWrong: "That wasn't this tab. Press Alt+P again and choose this tab",
     imgTabPartly: 'Get the whole page on screen, then press again',
     imgTabUseKey: 'This site needs the browser to share the screen. Press Alt+P',
+    imgFollowOn: 'Pages will be translated as you turn them. Press Alt+P again to stop.',
+    imgFollowOff: 'Sharing stopped; automatic translation ended.',
     menuTranslatePageImage: 'Translate images on screen',
     liveTitle: 'Live captions',
     liveLoading: 'Loading the speech model…',
@@ -2693,6 +2697,8 @@ const MESSAGES = Object.freeze({
     imgTabWrong: '共有されたのはこのタブではありません。もう一度 Alt+P を押して、このタブを選んでください',
     imgTabPartly: 'ページ全体を画面に収めてから、もう一度押してください',
     imgTabUseKey: 'このサイトではブラウザーに画面を共有してもらう必要があります。Alt+P を押してください',
+    imgFollowOn: 'ページをめくると自動で翻訳します。もう一度 Alt+P を押すと終了します。',
+    imgFollowOff: '共有が停止したため、自動翻訳を終了しました。',
     menuTranslatePageImage: '画面の画像を翻訳',
     liveTitle: 'ライブ字幕',
     liveLoading: '音声モデルを読み込み中…',
@@ -5266,10 +5272,11 @@ function writeOutcome(raw) {
 const IMAGE_SUBMIT_PATH = '/translate/image/submit';
 const IMAGE_POLL_PATH = '/translate/image/poll';
 
-// 設定的 image 區塊（腳本只用開關與最小尺寸）；沒有 → null
+// 設定的 image 區塊（腳本只用開關、最小尺寸與翻頁後自動翻譯）；沒有 → null。
+// follow：只有明寫 false 才關（舊伺服器沒有這個鍵＝開；plans/yakuru-page-follow.md D）
 function imageBlockOf(settings) {
   const x = isObj(settings) && isObj(settings.image) ? settings.image : null;
-  return x && { enabled: boolOr(x.enabled, true), minSize: intIn(x.minSize, 32, 1000, 100) };
+  return x && { enabled: boolOr(x.enabled, true), minSize: intIn(x.minSize, 32, 1000, 100), follow: x.follow !== false };
 }
 
 // known:false（舊伺服器或舊快照）→ 預設值，按下去讀到的為準；timeoutMs＝timeouts.image＋30 秒（下載與排隊）
@@ -5279,7 +5286,7 @@ function imageSettingsView(settings) {
   const blk = imageBlockOf(s);
   return {
     known: !!blk, targetLang: base.targetLang, uiLang: base.uiLang, disabledSites: base.disabledSites,
-    enabled: blk ? blk.enabled : true, minSize: blk ? blk.minSize : 100,
+    enabled: blk ? blk.enabled : true, minSize: blk ? blk.minSize : 100, follow: blk ? blk.follow : true,
     timeoutMs: intIn(isObj(s.timeouts) ? s.timeouts.image : 0, 1, 3600, 120) * 1000 + 30000,
   };
 }
@@ -5571,6 +5578,36 @@ function pagePick(cands, vw, vh, minSize, limit = PAGE_MAX_ITEMS) {
     .filter((c) => c.rect.width >= minSize && c.rect.height >= minSize && c.area > 0 && c.area >= min)
     .sort((a, b) => b.area - a.area)
     .slice(0, limit);
+}
+
+// ---- 跟讀（plans/yakuru-page-follow.md）：按一次 Alt+P 之後，畫面上的圖一換、新的一頁穩定了就自動翻 ----
+const FOLLOW_MISS_MAX = 20;          // 連續幾次取樣都沒有候選（20 × 500 ms＝10 秒）之後放慢取樣
+const FOLLOW_IDLE_MS = 2000;         // 放慢之後的取樣間隔；一有候選就回到 PAGE_SIG_MS
+const FOLLOW_HOLD_MS = 3000;         // 分享分頁：使用者動了之後疊層藏著等換頁，畫面一直和原頁相同滿這麼久才顯示回來
+const FOLLOW_PEEKS = Object.freeze([2000, 5000, 10000]);   // 顯示回來之後第幾毫秒各補看一次（網站晚一點才換頁）
+// 閱讀區空出來（看得到的 anchors 蓋不到它的一半：翻好的頁被拿走、換成新元素）時，新的候選至少要有這個比例落在閱讀區裡、
+// 而且至少蓋住閱讀區的這個比例，才算這一輪的（單頁封面 → 跨頁：兩張各約一半；只沾到邊的廣告兩個比例都很小）
+const FOLLOW_FILL = 0.25;
+
+// 方框（{ left, top, right, bottom }）的外接聯集；沒有任何非空的方框回 null
+function followUnion(boxes) {
+  let out = null;
+  for (const b of boxes || []) {
+    if (!b || !(b.right > b.left && b.bottom > b.top)) continue;
+    out = out ? { left: Math.min(out.left, b.left), top: Math.min(out.top, b.top), right: Math.max(out.right, b.right), bottom: Math.max(out.bottom, b.bottom) }
+      : { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
+  }
+  return out;
+}
+
+// box 有多少比例（0–1）落在 range 裡；box 是空的或沒有 range 回 0
+function followShare(box, range) {
+  if (!box || !range) return 0;
+  const a = (box.right - box.left) * (box.bottom - box.top);
+  if (!(a > 0)) return 0;
+  const w = Math.min(box.right, range.right) - Math.max(box.left, range.left);
+  const h = Math.min(box.bottom, range.bottom) - Math.max(box.top, range.top);
+  return w > 0 && h > 0 ? (w * h) / a : 0;
 }
 
 // 位元組 → base64（分段轉字串，避免一次展開太多參數）
@@ -6822,6 +6859,12 @@ const pure = {
   pageContainingBlock,
   pageGridPoints,
   pagePick,
+  FOLLOW_MISS_MAX,
+  FOLLOW_IDLE_MS,
+  FOLLOW_HOLD_MS,
+  FOLLOW_PEEKS,
+  followUnion,
+  followShare,
   bytesToBase64,
   pageKeyMatch,
   // 讀不到畫面的閱讀器改請瀏覽器分享這個分頁（純邏輯）
@@ -7858,6 +7901,7 @@ function startBrowser(loaderHost) {
     try {
       img = startImage(diag, host);
       if (sitePlayerOpen) img.setSitePlayerOpen(true);
+      if (web) img.setTip(web.tip);   // 跟讀開始、結束的提示（懸浮球旁）
     } catch (e) {
       img = null;
       diag('img-error', { where: 'start', message: errMsg(e) });
@@ -12086,6 +12130,14 @@ function startImage(diag, loaderHost) {
   let tabBusy = Promise.resolve();   // 擷取一次只做一個（藏宿主、放標記不能重疊）
   let tabWatching = false;     // 「使用者動了」的監聽掛著沒（只在有分頁畫面的紀錄時掛）
   let grabEnd = null;          // 擷取進行中：模組出錯停用時用它恢復宿主
+  // 跟讀（plans/yakuru-page-follow.md）：null＝沒在跟讀。{ anchors（這一輪翻過或試過的元素）, region（閱讀區：翻好的頁靜止時所在的
+  // 視窗位置的聯集）, size（region 記下時的視窗寬高 { vw, vh }）, root（閱讀器容器：開始時的 anchors 往上找的祖先，null＝沒有；只給 followGone 用）,
+  // navLeft（換網址後還要複查閱讀器在不在的取樣輪數）,
+  // pos（anchor → 上一輪取樣時的可見方框 { box, round }）,
+  // seen（元素 → 處理過的畫面鍵）, last（元素 → 最近一次有效取樣 { key, round }）, round, at（上次取樣時間）, misses, tipped, tab（有 tab 類的 anchor）}
+  let follow = null;
+  let followPend = null;       // 這次 Alt+P 因為快取說關而沒進跟讀：{ ents, picks, vw, vh }，等讀回的設定（followSettings）
+  let tipFn = null;            // 懸浮球旁的小提示（web.tip；沒有懸浮球就不顯示）
 
   function pageKey() { return location.pathname + location.search; }
   function uiLang() { return pickUiLang(view.uiLang || readStored('uiLang', ''), navigatorLang()); }
@@ -12371,6 +12423,7 @@ function startImage(diag, loaderHost) {
   // 收掉一張：作廢請求、換回原圖、拿掉按鈕／狀態框、拆 load 監聽
   function drop(ent, why) {
     if (ents.get(ent.img) !== ent) return;
+    followForget(ent, why);
     const unsent = tabUnsent(ent);
     ents.delete(ent.img);
     if (onBtn === ent) onBtn = null;
@@ -12403,9 +12456,9 @@ function startImage(diag, loaderHost) {
     if (ent.phase !== 'done' || ent.ov || hovered === ent.img || ent.st || onBtn === ent) place(ent);
   }
 
-  // 有按鈕、狀態框或換過的圖才逐格檢查；都沒了就停
+  // 有按鈕、狀態框或換過的圖、或在跟讀時才逐格檢查；都沒了就停
   function wake() {
-    if (!loopRaf && ents.size && raf) loopRaf = raf(g(tick, 'img-tick'));
+    if (!loopRaf && (ents.size || follow) && raf) loopRaf = raf(g(tick, 'img-tick'));
   }
 
   function tick() {
@@ -12413,16 +12466,41 @@ function startImage(diag, loaderHost) {
     if (navCheck()) return;
     for (const ent of [...ents.values()]) check(ent);
     watchTab();
+    followTick();
     wake();
   }
 
-  // 站內換頁（pathname＋search 變了；不包裝 history）：全部作廢、換回原圖
+  // 站內換頁（pathname＋search 變了；不包裝 history）：全部作廢、換回原圖。
+  // 跟讀中：閱讀器還在（followHere）→ 繼續，處理過的紀錄清掉（換頁前送出、被這次清掉的那一頁要能再翻），並排下一格（tick 在這裡
+  // 就返回、不會走到 wake）；接下來兩輪取樣再各判一次（網站常在 popstate 之後才把閱讀器拿掉、淡出：見 followTick）。不在 → 靜靜結束。
+  // 安全方向：判斷有疑義一律結束跟讀——結束只是使用者要再按一次 Alt+P，誤判成還在則新頁面落在舊閱讀區的圖（輪播、橫幅）
+  // 會被當成下一頁一直自動翻、默默用掉圖片翻譯。
+  // 已知不處理（往安全那邊錯＝結束）：⑬ 每翻一頁改一次網址的閱讀器，換網址時與之後兩輪裡翻過的元素沒有一個看得到
+  //（元素回收、一頁一個元素、淡出換頁、連容器一起重建）——和「離開閱讀器、舊頁面藏著留在文件裡」分不出來
   function navCheck() {
     const k = pageKey();
     if (k === page) return false;
     page = k;
+    followPend = null;
     clearAll('nav');
+    if (follow) {
+      if (!followHere()) followEnd('nav');
+      else {
+        follow.seen = new WeakMap();
+        follow.last = new WeakMap();
+        follow.navLeft = 2;
+        follow.misses = 0;   // 放慢取樣時也要在一秒內複查
+        wake();
+      }
+    }
     return true;
+  }
+
+  // 閱讀器還在（換網址時與之後兩輪用）：至少一個 anchor 連著、沒被藏起來（含透明度與 visibility）、經祖先裁切與視窗後還有面積
+  function followHere() {
+    const vw = finiteOr(win.innerWidth, 0);
+    const vh = finiteOr(win.innerHeight, 0);
+    return [...follow.anchors].some((el) => el.isConnected !== false && followShown(el) && !!followClip(el, vw, vh));
   }
 
   // 按鈕在圖片可見框的右上角、狀態框在可見框中央。可見框＝方框（X 是背景兄弟）∩ 包含塊鏈上 overflow 不是 visible 的祖先
@@ -12517,7 +12595,7 @@ function startImage(diag, loaderHost) {
       }
       ov.key = key;
     }
-    show(c, true);
+    show(c, !ent.held);   // 跟讀中藏起來的 tab 疊層（等看有沒有換頁）每格都維持藏著，只有 followShow 放行
     return undefined;
   }
 
@@ -12622,6 +12700,7 @@ function startImage(diag, loaderHost) {
   // 回到原圖的狀態；有提示鍵就在圖中央顯示（1.5 秒起、長訊息照字數延長，期間按鈕留著）
   function idle(ent, key) {
     ent.phase = 'idle';
+    ent.auto = false;
     ent.req = null;
     ent.handle = null;
     undoSwap(ent);
@@ -12646,7 +12725,7 @@ function startImage(diag, loaderHost) {
     const my = ++seq;
     ent.my = my;
     ent.phase = 'loading';
-    if (ent.kind === 'tab') Object.assign(ent, { crop: null, sent: false });
+    if (ent.kind === 'tab') Object.assign(ent, { crop: null, sent: false, held: false, peeking: false, shownAt: 0, peekN: 0 });
     setStatus(ent, 'imgWorking', true);
     label(ent);
     place(ent);
@@ -12660,7 +12739,7 @@ function startImage(diag, loaderHost) {
       ent.req = null;
       const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
       diag('img-settings', { ok: out.ok, status: Number(r.status) || 0, issue: out.ok ? null : out.issue });
-      if (!out.ok) return idle(ent, out.issue);
+      if (!out.ok) { idle(ent, out.issue); followUnsure('settings'); return undefined; }
       // 回應裡的 settings 含通行碼：只抽需要的欄位（白名單），原始回應不留
       const settings = r.json.settings;
       view = imageSettingsView(settings);
@@ -12668,6 +12747,7 @@ function startImage(diag, loaderHost) {
       try { const ui = uiLangToStore(settings, readStored('uiLang', '')); if (ui) putStored('uiLang', ui); } catch (_) { /* 存不了不影響 */ }
       // 伺服器收不收圖片內容（記下來：舊伺服器之後連 blob 圖的按鈕與選單都不出，直到使用者動手時重讀到收）
       const can = noteContent(r.json.meta);
+      followSettings(ent);
       if (!view.known) return idle(ent, 'serverOutdated');
       if (view.enabled === false) return idle(ent, 'imgOff');
       if (siteDisabled(location.hostname, view.disabledSites)) return idle(ent);
@@ -12706,6 +12786,7 @@ function startImage(diag, loaderHost) {
     if (ent.kind === 'img') {
       ent.sib = bgSibling(ent.img, computed(ent.img));   // X：譯圖換在背景兄弟上（換了之後就認不出來，先記住）
       body.url = imageRequestUrl(ent.src);
+      followSaw(ent, ent.src);
       return post(ent, body, live);
     }
     // 新來源：擷取（讀像素、簽章、編碼；tab 從分頁畫面裁切）→ 交內容。擷取期間收掉、重按、換頁 → 丟棄
@@ -12714,11 +12795,15 @@ function startImage(diag, loaderHost) {
       if (!live()) return;
       if (cap.issue) {
         diag('img-capture', { ok: false, kind: ent.kind, issue: cap.issue });
+        // 跟讀自動開始的那一張在擷取時不是整張看得到（讀設定的空檔版面動了）：看不到就等——不提示、不記成處理過，
+        // 回到整張看得到、穩定之後下一輪再試（followOne 要整張看得到才取得到鍵）。手動按的照舊提示
+        if (cap.issue === 'imgTabPartly' && ent.auto && follow) { follow.seen.delete(ent.img); return idle(ent); }
         return idle(ent, cap.issue);
       }
       if (ent.kind === 'canvas') { ent.sig = cap.sig; ent.sigAt = performance.now(); }
       if (ent.kind === 'bg') { ent.nw = cap.nw; ent.nh = cap.nh; }
       if (ent.kind === 'tab') Object.assign(ent, { sig: cap.sig, crop: cap.crop, at: cap.at, nw: cap.w, nh: cap.h, bw: cap.at.width, bh: cap.at.height, cw: cap.cw, ch: cap.ch });
+      followSaw(ent, ent.kind === 'canvas' || ent.kind === 'tab' ? cap.sig : ent.src);
       diag('img-capture', { ok: true, kind: ent.kind, w: cap.w, h: cap.h, bytes: cap.bytes, q: cap.q, ms: Math.round(performance.now() - t0) });
       body.imageBase64 = cap.b64;
       body.mediaType = 'image/jpeg';
@@ -13073,7 +13158,7 @@ function startImage(diag, loaderHost) {
 
   function setSitePlayerOpen(open) {
     playerOpen = open === true;
-    if (playerOpen) clearAll('player');
+    if (playerOpen) { clearAll('player'); followEnd('off'); }
   }
 
   // ---- 讀像素（翻譯畫面這一頁）：一律畫到自己新建的 canvas 再讀；絕不對網頁的 canvas 呼叫 getContext（會搶走它的繪圖環境）----
@@ -13235,7 +13320,7 @@ function startImage(diag, loaderHost) {
   }
 
   // 挑到的候選 → 最多 PAGE_MAX_ITEMS 個。canvas 先取簽章：被跨來源保護＝留著、標成讀不到；
-  // 一片同色（還沒畫、空白頁）＝不算候選（不佔名額）
+  // 一片同色（還沒畫、空白頁）＝不算候選（不佔名額）。讀得到的簽章帶在候選上（sig；跟讀直接拿來比，不再讀第二次像素）
   function pageCandidates(vw, vh) {
     const out = [];
     for (const c of pageFind(vw, vh)) {
@@ -13244,6 +13329,7 @@ function startImage(diag, loaderHost) {
         let sig = null;
         try { sig = sigOf(c.el); } catch (e) { if (!isSecurityError(e)) continue; c.unreadable = true; }
         if (sig && pageSigFlat(sig)) continue;
+        c.sig = sig;
       }
       out.push(c);
     }
@@ -13267,15 +13353,29 @@ function startImage(diag, loaderHost) {
   }
 
   // 翻譯畫面這一頁：畫面上已有在翻或翻好的（任何一種來源）、或正在等使用者允許分享分頁 → 全部還原（等待中的要求作廢、
-  // 分享中的分頁畫面停掉）；否則把格點挑到的候選各按一次「譯」——讀不到像素的走分頁畫面（pageTab）。
+  // 分享中的分頁畫面停掉）；否則把格點挑到的候選各按一次「譯」——讀不到像素的走分頁畫面（pageTab），並開始跟讀（設定沒關時）。
+  // 跟讀中一律走還原、結束跟讀（不看 pageActive：沒有字的那一頁之後、兩頁之間、疊層藏著時它是空的）。
   // 回 'off'（停用、全螢幕、站內播放器）｜'restored'｜'started'｜'none'（沒有候選）
   function togglePage(trigger) {
     navCheck();
-    if (playerOpen || doc.fullscreenElement || view.enabled === false || siteDisabled(location.hostname, view.disabledSites)) return 'off';
+    if (playerOpen || doc.fullscreenElement || view.enabled === false || siteDisabled(location.hostname, view.disabledSites)) { followEnd('off'); return 'off'; }
     const vw = finiteOr(win.innerWidth, 0);
     const vh = finiteOr(win.innerHeight, 0);
+    if (follow) {
+      const all = [...ents.values()].filter((e) => e.phase !== 'idle');
+      followEnd('toggle');
+      tabVoid('toggle');
+      for (const e of all) {
+        e.held = false;
+        if (ents.get(e.img) === e && e.phase !== 'idle') stopEnt(e);
+      }
+      tabStop('restore');
+      diag('img-page', { action: 'restore', n: all.length, trigger });
+      return 'restored';
+    }
     const act = pageActive(vw, vh);
     if (act.length || tabAsk) {
+      followPend = null;
       tabVoid('toggle');
       for (const e of act) if (ents.get(e.img) === e && e.phase !== 'idle') stopEnt(e);
       tabStop('restore');
@@ -13301,8 +13401,353 @@ function startImage(diag, loaderHost) {
       else activate(ent);
     }
     if (viaTab.length) pageTab(viaTab, trigger, vw, vh);
+    // 快取說關：記下這次是手動開始的，讀回的設定說開就在那時進跟讀（followSettings）
+    followPend = null;
+    if (view.follow !== false) followStart(picks, vw, vh);
+    else followPend = { ents: new Set(picks.map((p) => ents.get(p.el)).filter(Boolean)), picks, vw, vh };
     wake();
     return 'started';
+  }
+
+  // ---- 跟讀（plans/yakuru-page-follow.md）：Alt+P 翻了畫面上的圖之後，畫面上的圖一換、新的一頁穩定了就自動翻；再按 Alt+P 結束 ----
+  // 至少一張真的開始翻（或在等分享分頁的允許）才開始。這批候選＝anchors、看得到的方框聯集＝閱讀區（region）；讀得到的這一頁先記成處理過
+  function followStart(picks, vw, vh) {
+    const started = picks.filter((p) => { const e = ents.get(p.el); return !!e && e.phase === 'loading'; });
+    if (!started.length) return;
+    follow = { anchors: new Set(picks.map((p) => p.el)), region: followUnion(picks.map((p) => followBox(p, vw, vh))), size: { vw, vh },
+      root: followRootOf(picks.map((p) => p.el)), navLeft: 0,
+      pos: new WeakMap(), seen: new WeakMap(), last: new WeakMap(), round: 0, at: performance.now(), misses: 0, tipped: false, tab: picks.some((p) => { const e = ents.get(p.el); return !!e && e.kind === 'tab'; }) };
+    for (const p of picks) {
+      const key = p.unreadable ? null : (p.kind === 'canvas' ? p.sig : srcKeyOf(p.el, p.kind));
+      if (key) follow.seen.set(p.el, key);
+    }
+    diag('img-follow', { on: true });
+  }
+
+  // 結束跟讀。toggle（再按 Alt+P）由 togglePage 自己收；其他：藏著的 tab 疊層——補看中的顯示回來、使用者動過的照沒在跟讀時的規則收掉；
+  // 已經沒有在等或在用的 tab 紀錄 → 停掉串流。串流結束造成的在懸浮球旁提示一次
+  function followEnd(why) {
+    followPend = null;
+    if (!follow) return;
+    follow = null;
+    diag('img-follow', { on: false, why });
+    if (why === 'toggle') return;
+    for (const ent of [...ents.values()]) {
+      if (!ent.held) continue;
+      if (ent.peeking) followShow(ent, performance.now());
+      else drop(ent, 'user');
+    }
+    if (why === 'stream') tipBall('imgFollowOff');
+    tabMaybeStop();
+    watchTab();
+  }
+
+  // 讀回設定時（每次「譯」）：設定關了、功能停用、這個網站停用、舊伺服器 → 結束；第一次確認開著 → 懸浮球旁提示一次。
+  // 這次 Alt+P 因為快取說關而沒進跟讀（followPend）：是那次開始的其中一張、讀回來說開 → 這時才進跟讀；說關 → 意圖丟掉
+  function followSettings(ent) {
+    const pend = followPend;
+    if (!follow && pend && pend.ents.has(ent) && ents.get(ent.img) === ent) {
+      followPend = null;
+      if (!(view.follow === false || !view.known || view.enabled === false || siteDisabled(location.hostname, view.disabledSites))) followStart(pend.picks, pend.vw, pend.vh);
+    }
+    if (!follow) return;
+    if (view.follow === false || !view.known || view.enabled === false || siteDisabled(location.hostname, view.disabledSites)) followEnd('off');
+    else if (!follow.tipped) {
+      follow.tipped = true;
+      tipBall('imgFollowOn');
+    }
+  }
+
+  function tipBall(key) {
+    if (tipFn) { try { tipFn(key); } catch (_) { /* 提示不了不影響 */ } }
+  }
+
+  // 擷取完成（或交網址）時記下這一頁的畫面鍵：同一頁之後不再自動翻
+  function followSaw(ent, key) {
+    if (follow && key) follow.seen.set(ent.img, key);
+  }
+
+  // 「處理過」只算還留著結果的：譯圖因為換頁、元素被移除而收掉（swapped／site／removed），或請求沒做完就被使用者的動作收掉（user）
+  // → 這一頁不再算處理過，翻回來（或畫面其實沒換）照穩定規則再翻。翻失敗／沒有字（idle）的不動：同一頁不重試。
+  // site＝網站動了我們換上的圖：網址和處理過的相同＝網站把原圖改回來（在跟我們搶），不清，不然會一直重翻
+  function followForget(ent, why) {
+    if (!follow || ent.phase === 'idle') return;
+    if (why === 'user' ? ent.phase === 'done' : !['swapped', 'site', 'removed'].includes(why)) return;
+    const seen = follow.seen.get(ent.img);
+    if (why === 'site' && seen !== undefined && !followDiff(seen, srcKeyOf(ent.img, ent.kind) || '')) return;
+    follow.seen.delete(ent.img);
+  }
+
+  // 候選看得到的方框（可見框 ∩ 視窗）
+  function followBox(p, vw, vh) {
+    const v = p.view || p.rect;
+    return { left: Math.max(v.left, 0), top: Math.max(v.top, 0), right: Math.min(v.right, vw), bottom: Math.min(v.bottom, vh) };
+  }
+
+  // 元素在組合樹上的祖先（由近到遠；shadow root 走到它的 host），到 html 為止
+  function followUp(el) {
+    const out = [];
+    for (let n = el, d = 0; n && d < 256; d++) {
+      const p = n.parentNode;
+      const up = p && p.nodeType === 11 ? p.host : p;
+      if (!up || up.nodeType !== 1) break;
+      out.push(up);
+      n = up;
+    }
+    return out;
+  }
+
+  // 子元素數（元素是 shadow host 時算 shadow root 裡的：頁面放在 shadow 裡的閱讀器）
+  function followKids(n) {
+    const box = n.shadowRoot || n;
+    return box.children ? box.children.length : 0;
+  }
+
+  // 閱讀器容器（開始跟讀時定一次，之後自動開始的頁不改；只給 followGone 判斷閱讀器還在不在，不參與閱讀區的幾何）：
+  // 多個 anchor＝組合樹上最近的共同祖先；一個＝往上走、跳過只有一個子元素的外包層，取第一個有兩個以上子元素的祖先。
+  // 走到 body／html（anchors 直接放在頁面主體裡）＝沒有容器（null）
+  function followRootOf(els) {
+    if (!els.length) return null;
+    const chains = els.map(followUp);
+    const body = doc.body;
+    const html = doc.documentElement;
+    const pick = els.length > 1
+      ? chains[0].find((n) => chains.every((c) => c.includes(n)))
+      : chains[0].find((n) => n === body || n === html || followKids(n) >= 2);
+    return !pick || pick === body || pick === html ? null : pick;
+  }
+
+  // 沒被藏起來（display:none、visibility:hidden、透明度 0，含祖先）。沒有 checkVisibility 的舊瀏覽器只看元素自己的計算樣式
+  //（祖先藏起來的分不出來＝⑮；display:none 的方框沒有面積，呼叫端另外看方框，仍會當成不在）
+  function followShown(el) {
+    try {
+      if (typeof el.checkVisibility === 'function') return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) !== false;
+      const s = computed(el);
+      return !s || (s.display !== 'none' && s.visibility !== 'hidden' && s.visibility !== 'collapse' && !(s.opacity !== '' && s.opacity !== undefined && Number(s.opacity) === 0));
+    } catch (_) { return true; }
+  }
+
+  // 閱讀器不見了（每輪取樣看，和網址無關）：有容器 → 容器斷開或被藏起來；沒有容器 → 不判（anchors 直接在 body 底下時，
+  // 舊的一頁被移除、新的一頁換上來是正常翻頁，和閱讀器關掉分不出來，交給閱讀區的規則）。不看容器的幾何：軌道整條平移出畫面、
+  // 子元素全是絕對定位而高度 0 的容器都不算不見
+  function followGone() {
+    const root = follow.root;
+    return !!root && (root.isConnected === false || !followShown(root));
+  }
+
+  // 元素看得到的方框（和候選同一套：方框 ∩ 祖先 overflow 裁切 ∩ 視窗）；沒有面積（方框歸零、被裁掉、整個在視窗外）＝null。
+  // part＝看得到的面積 ÷ 方框在視窗裡的面積（只量被祖先裁掉多少；在視窗外的部分不扣——直向捲動的長頁本來就只露出一段）
+  function followClip(el, vw, vh) {
+    const r = el.getBoundingClientRect();
+    const c = clipBoxOf(el, r, computed(el));
+    const box = { left: Math.max(c.left, 0), top: Math.max(c.top, 0), right: Math.min(c.right, vw), bottom: Math.min(c.bottom, vh) };
+    if (!(box.right > box.left && box.bottom > box.top)) return null;
+    const area = pageVisibleArea(box, vw, vh);
+    return { box, area, part: area / Math.max(pageVisibleArea(r, vw, vh), area) };
+  }
+
+  // 這一輪的範圍＝閱讀區（region）∪ 還連著、看得到的 anchors 現在看得到的方框；回 { range, taken（看得到的 anchors 蓋住閱讀區的比例）}。
+  // 閱讀區一定算進去：閱讀器會把元素搬位置、回收再用，畫面上看得到的 anchors 可能只是這一跨頁的其中一張（另一張是沒翻過的元素），
+  // 只看 anchors 會把另一張擋在範圍外、永遠不翻。
+  // 閱讀區跟著頁面走。可以算位置的 anchor：沒被藏起來、在視窗裡的部分至少一半沒被祖先裁掉（滑出閱讀器容器、停在容器外的不算）、
+  // 看得到的面積到視窗的 PAGE_MIN_VIEW；它和緊鄰上一輪取樣的可見方框相同＝靜止。移動中的位置（滑動動畫經過的地方）不會兩輪相同，不會留下來。
+  // - 視窗寬高和記下閱讀區時不同 → 舊座標作廢，閱讀區改成這一輪靜止的那幾張（不看有沒有譯圖：跨頁裡沒有字、失敗、還在翻的那一張
+  //   也是閱讀器的一個位置，只算翻好的它會掉）；可以算位置的全都靜止了才記下新的寬高，還有在動的下一輪再重算一次；
+  //   這一輪一張都沒有靜止 → 留著舊的，等它們停下來。
+  // - 視窗沒變 → 只把翻好（done）的靜止位置併進去：沒有字、失敗的頁被閱讀器搬到別處停著（⑤ 的同類）不擴大閱讀區。
+  // 安全方向：判斷有疑義一律往「不翻」——範圍與閱讀區併入用嚴的量法（被裁掉、藏著的不算），閱讀區被佔著（taken）用寬的量法
+  //（方框還在閱讀區上就算佔著，藏在原位、被祖先裁掉也算），寧可少翻一張也不把閱讀區外的圖當成下一頁。
+  // 已知不處理（往安全那邊錯＝不翻）：
+  //  ① 視窗改大小時閱讀器把所有頁面元素重建在新位置（沒有一個 anchor 留下）→ 之後的頁不翻；
+  //  ② 單頁變跨頁、先穩定的那張已經翻好，另一張晚 1 秒以上才出現 → 晚的那張不翻；
+  //  ③ 翻好的頁一直有 1 px 以上的動畫 → 視窗改大小後閱讀區不更新；
+  //  ⑧ 封面藏在原位（visibility:hidden／透明度 0、不移除）、下一頁變跨頁 → 兩張新元素各只有一半在閱讀區，不翻（藏在原位的仍算佔著閱讀區；
+  //     改成不算，關閉時只藏起來的閱讀器底下和閱讀區重疊 25% 的大圖會開始翻）；
+  //  ⑪ 視窗沒變時，沒有字、失敗的頁被搬到新位置停著 → 新位置不併進閱讀區（下一頁那一側不翻）；
+  //  ⑬ 每翻一頁改一次網址的閱讀器，換網址時與之後兩輪裡翻過的元素沒有一個看得到（元素回收、一頁一個元素、淡出換頁、
+  //     連容器一起重建）→ 跟讀結束（見 navCheck）；
+  //  ⑭ 翻頁時把閱讀器容器整個換掉（不改網址；含容器只找到那一頁的外包層、外包層隨翻頁被移除）→ 結束（見 followGone）；
+  //  ⑮ 沒有 checkVisibility 的舊瀏覽器分不出祖先藏起來的元素（當成看得到；見 followShown）。
+  // 已知不處理（往危險那邊錯＝多翻）：
+  //  ⑤ 翻好的頁整個停在別處 2 次取樣以上再回來 → 那個位置留在閱讀區；
+  //  ⑥ 滑動動畫進行中，翻過的元素經過的位置暫時算在範圍裡（原本就有）；
+  //  ⑦ 閱讀器容器裡不是漫畫頁的大圖（章末廣告頁之類）會當成一頁翻；
+  //  ⑯ 不改網址就把閱讀器藏起來（收合祖先、搬到視窗外；不是移除、不是 display:none／透明）而新內容出現在舊閱讀區 → 會被翻，
+  //     直到換網址或再按 Alt+P；
+  //  ⑰ 沒有容器（頁面元素直接在 body 底下）、換網址一秒以後網站才移除頁面元素 → 閱讀區算空出來，落在閱讀區的大圖會翻
+  function followRange(vw, vh, round) {
+    const vis = [];
+    const rest = [];
+    const occ = [];
+    const min = PAGE_MIN_VIEW * vw * vh;
+    let fit = 0;
+    for (const el of [...follow.anchors]) {
+      if (el.isConnected === false) { follow.anchors.delete(el); continue; }
+      const r = el.getBoundingClientRect();
+      const o = { left: Math.max(r.left, 0), top: Math.max(r.top, 0), right: Math.min(r.right, vw), bottom: Math.min(r.bottom, vh) };
+      occ.push(o);
+      // 方框完全不在視窗裡（回收在視窗外、翻過去的頁）：不必再查藏不藏、裁切（省每輪的計算樣式）
+      const v = o.right > o.left && o.bottom > o.top && followShown(el) ? followClip(el, vw, vh) : null;
+      const prev = follow.pos.get(el);
+      follow.pos.set(el, { box: v ? v.box : null, round });
+      if (!v) continue;
+      vis.push(v.box);
+      if (!(v.part >= 0.5 && v.area >= min)) continue;
+      fit++;
+      const ent = ents.get(el);
+      if (prev && prev.round === round - 1 && prev.box && followSame(prev.box, v.box)) rest.push({ box: v.box, done: !!ent && ent.phase === 'done' });
+    }
+    if (follow.size.vw !== vw || follow.size.vh !== vh) {
+      if (rest.length) {
+        follow.region = followUnion(rest.map((x) => x.box));
+        if (rest.length === fit) follow.size = { vw, vh };
+      }
+    } else {
+      const done = rest.filter((x) => x.done).map((x) => x.box);
+      if (done.length) follow.region = followUnion([follow.region, ...done]);
+    }
+    const taken = follow.region ? occ.reduce((s, b) => s + followShare(follow.region, b), 0) : 0;
+    return { range: followUnion([follow.region, ...vis]), taken };
+  }
+
+  // 兩個方框一樣（每邊差不到 1 px）
+  function followSame(a, b) {
+    return ['left', 'top', 'right', 'bottom'].every((k) => Math.abs(a[k] - b[k]) < 1);
+  }
+
+  // 這張候選屬不屬於這一輪：anchors 本身；或看得到的方框有一半以上在範圍裡；或閱讀區空出來了（看得到的 anchors 蓋不到閱讀區的一半：
+  // 翻好的頁被拿走、換成新元素）而且它至少 FOLLOW_FILL 落在閱讀區裡、也至少蓋住閱讀區的 FOLLOW_FILL（單頁封面 → 跨頁的兩張新元素）
+  function followMine(p, vw, vh, range, free) {
+    if (follow.anchors.has(p.el)) return true;
+    const box = followBox(p, vw, vh);
+    if (followShare(box, range) >= 0.5) return true;
+    return free && followShare(box, follow.region) >= FOLLOW_FILL && followShare(follow.region, box) >= FOLLOW_FILL;
+  }
+
+  // 兩個畫面鍵不同：簽章照 pageSigChanged、字串照 !==
+  function followDiff(a, b) {
+    return typeof a === 'string' || typeof b === 'string' ? a !== b : pageSigChanged(a, b);
+  }
+
+  // 候選的畫面鍵：讀得到的 canvas＝pageCandidates 算好的簽章；讀不到的＝從分享中的串流看（沒有串流、沒有整張看得到＝null）；
+  // img／blob／bg＝來源字串（<img> 沒載完不是候選）。null＝這一輪拿不到
+  function followKey(p) {
+    if (p.kind === 'canvas') {
+      if (!p.unreadable) return p.sig || null;
+      return askScreen && win.top === win.self ? tabPeek(p.el) : null;
+    }
+    return srcKeyOf(p.el, p.kind) || null;
+  }
+
+  // 取樣（掛在 tick 裡、用 performance.now() 比；沒有計時器）：平常每 PAGE_SIG_MS 一次，連續 FOLLOW_MISS_MAX 次沒有候選改成 FOLLOW_IDLE_MS。
+  // 和 Alt+P 同一套挑候選，只留屬於這一輪的（followMine）；新的一頁穩定了就照 Alt+P 的做法啟動
+  function followTick() {
+    if (!follow) return;
+    const now = performance.now();
+    if (now - follow.at < (follow.misses >= FOLLOW_MISS_MAX ? FOLLOW_IDLE_MS : PAGE_SIG_MS)) return;
+    follow.at = now;
+    if (playerOpen || doc.fullscreenElement || view.enabled === false || siteDisabled(location.hostname, view.disabledSites)) { followEnd('off'); return; }
+    // 閱讀器還在不在是狀態、不只是換網址那一刻的事：每輪看容器（followGone）；換網址之後的兩輪再各判一次 followHere
+    if (followGone()) { followEnd('gone'); return; }
+    if (follow.navLeft > 0) {
+      follow.navLeft--;
+      if (!followHere()) { followEnd('nav'); return; }
+    }
+    const vw = finiteOr(win.innerWidth, 0);
+    const vh = finiteOr(win.innerHeight, 0);
+    const round = ++follow.round;
+    const { range, taken } = followRange(vw, vh, round);
+    const free = !!follow.region && taken < 0.5;
+    const cands = pageCandidates(vw, vh).filter((p) => followMine(p, vw, vh, range, free));
+    follow.misses = cands.length ? 0 : follow.misses + 1;
+    const go = [];
+    for (const p of cands) {
+      followOne(p, round, now, go);
+      if (!follow) return;
+    }
+    // 閱讀區不在這裡改：啟動時可能還在滑動（位置不算數）；翻好、停下來之後由 followRange 併進去。
+    // 同一次換頁裡先穩定的那一張單獨啟動，也不會把閱讀區縮成只有它（另一張下一輪才穩定，要還在範圍裡）
+    if (!go.length || !ensureHost()) return;
+    for (const { p, key } of go) {
+      follow.seen.set(p.el, key);
+      follow.last.delete(p.el);
+      follow.anchors.add(p.el);
+      const kind = p.unreadable ? 'tab' : p.kind;
+      let ent = ents.get(p.el);
+      if (ent && (ent.kind !== kind || ent.phase !== 'idle')) { drop(ent); ent = null; }
+      if (!ent) ent = addEnt(p.el, kind);
+      ent.unhit = p.unhit === true;
+      if (kind === 'tab') follow.tab = true;
+      ent.auto = true;   // 跟讀自動開始的（擷取時不是整張看得到 → 不提示、等下一輪；idle 時清掉）
+      activate(ent);
+    }
+    diag('img-follow', { auto: true, n: go.length });
+  }
+
+  // 一張候選這一輪：有作用中的紀錄就不動（換頁由 check 收掉；分享分頁的疊層照補看的時間表藏起來）——藏著的 tab 紀錄例外。
+  // 「穩定」＝這一輪和緊鄰的上一輪取到同一個鍵；和處理過的不同而且穩定＝新的一頁 → 放進 go
+  function followOne(p, round, now, go) {
+    const el = p.el;
+    const ent = ents.get(el);
+    const held = !!ent && ent.kind === 'tab' && ent.phase === 'done' && ent.held === true;
+    if (ent && ent.phase !== 'idle' && !held) {
+      if (ent.kind === 'tab' && ent.phase === 'done') followPeek(ent, now);
+      return;
+    }
+    // 讀不到像素的（鍵從分享的分頁畫面看）、我們的提示框正蓋在這張上（翻完沒有字、失敗），而且有處理過的鍵要比：
+    // 分頁畫面裡有提示框，和擷取時（tabGrab 先藏宿主）記下的不能比——這一輪不看，等提示收起（idle 的計時器收掉紀錄）再照常比。
+    // 沒有處理過的鍵（送出前被作廢，followForget／tabAbandon 已清掉）不用比，照常看、穩定就重試
+    if (ent && ent.st && p.unreadable && follow.seen.has(el)) return;
+    const key = followKey(p);
+    if (!key) return;
+    const prev = follow.last.get(el);
+    follow.last.set(el, { key, round });
+    const stable = !!prev && prev.round === round - 1 && !followDiff(prev.key, key);
+    if (held) {
+      const changed = followDiff(key, ent.sig);
+      if (!changed && !tabMovedFrom(ent)) {
+        if (ent.peeking || now - ent.heldAt >= FOLLOW_HOLD_MS) followShow(ent, now);
+        return;
+      }
+      ent.peeking = false;
+      if (!stable) return;
+      drop(ent, 'swapped');   // 內容沒換、只是方框動了也照「原圖換了」收掉；處理過的紀錄由 followForget 清掉，同一頁再翻一次
+    }
+    const seen = follow.seen.get(el);
+    if (seen !== undefined && !followDiff(seen, key)) return;
+    if (stable) go.push({ p, key });
+  }
+
+  // 分享分頁：使用者動了 → 疊層藏起來等看有沒有換頁（不收掉）；重新計時、補看重來
+  function followHold(ent, now) {
+    Object.assign(ent, { held: true, heldAt: now, peeking: false, shownAt: 0, peekN: 0 });
+    if (follow) follow.last.delete(ent.img);
+    if (ent.ov) show(ent.ov.canvas, false);
+  }
+
+  // 藏著的疊層顯示回來。不是補看造成的＝從這一刻起算補看的時間表
+  function followShow(ent, now) {
+    const peek = ent.peeking === true;
+    Object.assign(ent, { held: false, peeking: false });
+    if (!peek) Object.assign(ent, { shownAt: now, peekN: 0 });
+    place(ent);
+  }
+
+  // 顯示回來之後第 2／5／10 秒各補看一次：藏起來，下一輪看一格（和原頁相同 → 立刻顯示回來）
+  function followPeek(ent, now) {
+    if (!ent.shownAt || !(ent.peekN < FOLLOW_PEEKS.length) || now - ent.shownAt < FOLLOW_PEEKS[ent.peekN]) return;
+    ent.peekN++;
+    Object.assign(ent, { held: true, peeking: true });
+    follow.last.delete(ent.img);
+    if (ent.ov) show(ent.ov.canvas, false);
+  }
+
+  // 元素現在的方框和擷取那一格的差超過 TAB_FULL_TOL（同 tabRecheck 的規則）
+  function tabMovedFrom(ent) {
+    const a = ent.at;
+    if (!a) return true;
+    const r = ent.img.getBoundingClientRect();
+    return [r.left - a.left, r.top - a.top, r.width - a.width, r.height - a.height].some((d) => !(Math.abs(d) <= TAB_FULL_TOL));
   }
 
   // ---- 讀不到畫面的閱讀器：請瀏覽器分享這個分頁（plans/yakuru-tab-capture.md）----
@@ -13394,6 +13839,7 @@ function startImage(diag, loaderHost) {
     if (surface !== 'browser') {
       diag('img-page', { action: 'tab-wrong', why: 'surface' });
       for (const e of list) { e.my = ++seq; idle(e, 'imgTabWrong'); }
+      followUnsure('wrong');
       return false;
     }
     const video = doc.createElement('video');
@@ -13422,7 +13868,17 @@ function startImage(diag, loaderHost) {
       ent.my = ++seq;
       idle(ent, 'imgTabDenied');
     }
+    followUnsure('denied');
   }, 'img-tab-denied');
+
+  // 跟讀還沒由讀回的設定確認過（tipped）就整批沒成（分享被取消、拒絕、選的不是瀏覽器分頁、讀不到設定）而且已經沒有在翻的：
+  // 結束跟讀——不然下一次 Alt+P 會變成「結束跟讀」，而不是重新要求、重試
+  function followUnsure(why) {
+    if (![...ents.values()].some((e) => e.phase !== 'idle')) {
+      if (follow && !follow.tipped) followEnd(why);
+      else if (!follow) followPend = null;   // 等設定確認的意圖也一起丟掉
+    }
+  }
 
   // 等待中的要求作廢：還原、再按一次、全螢幕、站內換頁、模組出錯。候選回到原狀；之後才回來的串流由 tabGranted 停掉
   function tabVoid(why) {
@@ -13448,6 +13904,8 @@ function startImage(diag, loaderHost) {
     try { t.video.srcObject = null; } catch (_) { /* 已清 */ }
     win.removeEventListener('pagehide', onTabUnload);
     diag('img-page', { action: 'tab-stop', why });
+    // 跟讀中分享沒了（使用者停止分享、選錯分頁、網頁卸載）而且這一輪有 tab 類的 anchor：跟讀結束、提示一次
+    if (follow && follow.tab && ['ended', 'wrong', 'unload', 'error'].includes(why)) followEnd('stream');
   }
   const onTabUnload = g(() => tabStop('unload'), 'img-tab-unload');
   // 擷取時發現串流已經沒了：因為分享的不是這個分頁被停掉的照樣說選錯，其他說讀不到
@@ -13455,6 +13913,8 @@ function startImage(diag, loaderHost) {
 
   // 模組出錯停用：擷取中的先恢復宿主、等待中的作廢、串流停掉、拆「使用者動了」的監聽
   function tabCleanup() {
+    follow = null;
+    followPend = null;
     if (grabEnd) grabEnd();
     tabAsk = null;
     tabStop('error');
@@ -13466,13 +13926,15 @@ function startImage(diag, loaderHost) {
   const TAB_ACT_EVENTS = Object.freeze(['keydown', 'pointerdown', 'wheel']);
   const TAB_ACT_OPTS = { capture: true, passive: true };
   function tabLive() { return [...ents.values()].filter((e) => e.kind === 'tab' && e.phase !== 'idle' && !e.tabAsk); }
-  // 還沒送出的（等版面穩定、讀設定、擷取中）不默默收掉：作廢、在圖上提示再按一次；已送出或疊層在的收掉
+  // 還沒送出的（等版面穩定、讀設定、擷取中）不默默收掉：作廢、在圖上提示再按一次；已送出或疊層在的收掉。
+  // 跟讀中疊層在的不收：藏起來，由跟讀從串流畫面看有沒有換頁（followOne）
   const onTabAct = g((e) => {
     if (!tabUserAct(e)) return;
     const hit = tabLive();
     const unsent = hit.filter(tabUnsent);
     for (const ent of hit) {
       if (unsent.includes(ent)) tabAbandon(ent, 'imgTabPartly');
+      else if (follow && ent.phase === 'done') followHold(ent, performance.now());
       else drop(ent, 'user');
     }
     if (hit.length) diag('img-page', { action: 'tab-user', n: hit.length, unsent: unsent.length, type: e.type });
@@ -13483,14 +13945,16 @@ function startImage(diag, loaderHost) {
   function tabUnsent(ent) { return ent.kind === 'tab' && ent.phase === 'loading' && !ent.sent; }
   // 送出之前作廢一張：進行中的回呼丟棄、在圖上提示；沒有其他在等或在用的 tab 紀錄就停掉串流
   function tabAbandon(ent, key) {
+    if (follow) follow.seen.delete(ent.img);   // 跟讀中：這一頁沒做完，畫面穩定後照常再翻
     ent.my = ++seq;
     for (const h of [ent.req, ent.handle]) if (h && typeof h.abort === 'function') h.abort();
     idle(ent, key);
     tabMaybeStop();
   }
-  // 送出之前被收掉或作廢之後：已經沒有在等或在用（擷取、交件、疊層）的 tab 紀錄 → 串流停掉，不讓分享開著卻沒在用
+  // 送出之前被收掉或作廢之後：已經沒有在等或在用（擷取、交件、疊層）的 tab 紀錄 → 串流停掉，不讓分享開著卻沒在用。
+  // 跟讀中留著（看下一頁要用；跟讀結束時再判斷一次）
   function tabMaybeStop() {
-    if (!tab || tabAsk || [...ents.values()].some((e) => e.kind === 'tab' && e.phase !== 'idle')) return;
+    if (!tab || tabAsk || follow || [...ents.values()].some((e) => e.kind === 'tab' && e.phase !== 'idle')) return;
     tabStop('unsent');
   }
   function watchTab() {
@@ -13734,12 +14198,9 @@ function startImage(diag, loaderHost) {
           } else if (sc && n < 4) {
             const at = read();
             if (typeof at === 'string') return { issue: at };
-            const r = tabCropRect(at.box, sc, v.videoWidth, v.videoHeight);
-            if (!r) return FAIL;
-            const d = pageScaleDims(r.w, r.h);
-            const out = scratch(d.w, d.h);
-            try { out.x.drawImage(v, r.x, r.y, r.w, r.h, 0, 0, d.w, d.h); } catch (e) { release(out.c); throw e; }
-            return { frame: { c: out.c, w: d.w, h: d.h }, at };
+            const f = tabCut(v, sc, at.box);
+            if (!f) return FAIL;
+            return { frame: f, at };
           }
         }
         if (now - since > TAB_FRAME_MS) return stage === 'mark' && wrong ? { issue: 'imgTabWrong', wrong } : FAIL;
@@ -13756,6 +14217,33 @@ function startImage(diag, loaderHost) {
       raf(tick);
       return undefined;
     });
+  }
+
+  // 分頁畫面的這一格 → 裁出 CSS 方框 box（視窗座標；sc＝tabScale 的倍率）畫到自己的 canvas（縮到伺服器 render 收得下）。
+  // 擷取（tabGrab）與跟讀的看一眼（tabPeek）共用同一份換算。回 { c, w, h }（呼叫端 release）；裁切區是空的回 null
+  function tabCut(v, sc, box) {
+    const r = tabCropRect(box, sc, v.videoWidth, v.videoHeight);
+    if (!r) return null;
+    const d = pageScaleDims(r.w, r.h);
+    const out = scratch(d.w, d.h);
+    try { out.x.drawImage(v, r.x, r.y, r.w, r.h, 0, 0, d.w, d.h); } catch (e) { release(out.c); throw e; }
+    return { c: out.c, w: d.w, h: d.h };
+  }
+
+  // 跟讀：從還開著的串流看一眼元素目前的內容 → 32×32 簽章（判斷有沒有換頁，不送出：不放校準標記、不藏宿主）。
+  // 串流不在、擷取進行中（宿主藏著、標記在）、元素沒有整張看得到、畫面比例不對、讀不到、一片同色 → null
+  function tabPeek(el) {
+    const t = tab;
+    if (!t || grabEnd || t.track.readyState === 'ended') return null;
+    const b = tabBoxOf(el);
+    if (!tabFullyVisible(b.rect, clipBoxOf(el, b.rect, b.cs), finiteOr(win.innerWidth, 0), finiteOr(win.innerHeight, 0))) return null;
+    const v = t.video;
+    const sc = tabScale(v.videoWidth, v.videoHeight, win.innerWidth, win.innerHeight);
+    const f = sc ? tabCut(v, sc, b.box) : null;
+    if (!f) return null;
+    let sig = null;
+    try { sig = sigOf(f.c); } catch (e) { if (!isSecurityError(e)) throw e; } finally { release(f.c); }
+    return sig && !pageSigFlat(sig) ? sig : null;
   }
 
   // Alt+P：只認使用者親手按的、不是按住連發、焦點不在輸入框／寫作面板；有候選（或有要還原的）才攔下，沒有就放行
@@ -13807,7 +14295,7 @@ function startImage(diag, loaderHost) {
   diag('img-init', { enabled: view.enabled, known: view.known, minSize: view.minSize });
   listen(win, 'pointermove', onMove, { capture: true, passive: true });
   listen(win, 'popstate', navCheck);
-  listen(doc, 'fullscreenchange', () => { if (doc.fullscreenElement) { clearAll('fullscreen'); tabStop('fullscreen'); } });
+  listen(doc, 'fullscreenchange', () => { if (doc.fullscreenElement) { clearAll('fullscreen'); tabStop('fullscreen'); followEnd('off'); } });
   listen(win, 'keydown', onPageKey, true);
 
   return {
@@ -13815,8 +14303,10 @@ function startImage(diag, loaderHost) {
     setSitePlayerOpen: g(setSitePlayerOpen, 'img-site-player'),
     // 翻譯畫面這一頁（選單與懸浮球面板用；面板開啟時才來拿）
     pageAvailable: () => { g(pageProbe, 'img-page')(); return armed && !dead && view.enabled !== false && !siteDisabled(location.hostname, view.disabledSites); },
-    pageOn: () => !dead && pageActive(finiteOr(win.innerWidth, 0), finiteOr(win.innerHeight, 0)).length > 0,
+    pageOn: () => !dead && (!!follow || pageActive(finiteOr(win.innerWidth, 0), finiteOr(win.innerHeight, 0)).length > 0),
     togglePage: g(togglePage, 'img-page'),
+    // 跟讀開始、結束的提示（startBrowser 接到懸浮球的 web.tip）
+    setTip: (fn) => { tipFn = typeof fn === 'function' ? fn : null; },
     // 選單項目什麼時候註冊：游標第一次經過新來源的候選（或 Alt+P 找到）時
     whenReady: (cb) => { if (armed) cb(); else armCbs.push(cb); },
   };
