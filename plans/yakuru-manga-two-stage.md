@@ -22,6 +22,7 @@
 - 測試：`test/image-manga.test.js`（Node，假 Claude＋假行程）、`test/image-manga-render.test.js`（真 Python，沒有 venv 就跳過）；`test-fixtures/fake-manga.js`（假的偵測／畫圖行程）；`fake-claude.js` 加漫畫回覆模式。
 修改
 - `image.js`：`startShared` 前加路線判斷與偵測階段；漫畫路線的 Claude 呼叫、畫圖、快取；`abortEntry` 認得新階段。
+- `image-render.js`：把啟動腳本、驗輸出圖、對應錯誤、stats 白名單拆成匯出的函式給漫畫的兩支共用（一段式行為不變）。`history.js`：紀錄可多一個 `route:'manga'`。
 - `config.js`：`image.manga`（預設 true）。`settings.html`：圖片翻譯區加一列＋三語。
 - `tools/make-release.js` 的 `REQUIRED_FILES`＋`test/make-release.test.js` 的期望清單：兩個新 .py。
 - `package.json`：0.16.20。
@@ -34,19 +35,19 @@
 1. 驗證、下載、`inspectRenderable` 照舊。
 2. 查**漫畫譯圖快取**（鍵見下）。命中 → 直接回。
 3. 查**路線快取**（這張圖在這個偵測版本下是不是漫畫）。記的是「不是」→ 走現況第 4 步以後（一段式譯圖快取、文字框快取、Claude…）。
-4. 沒有路線紀錄 → 維護鎖與 `renderer.available()` 檢查（照現況的位置）→ 佔 `state.render` 名額（和畫圖共用同一個，維護鎖的「使用中」判斷不用改）→ 跑偵測（`rec.phase='detecting'`，取消時結束行程）。
-   - 偵測失敗／逾時（另設 `DETECT_TIMEOUT_MS`）→ 不記路線、這一次走一段式（偵測壞掉不能讓圖片翻譯整個不能用）。
+4. 沒有路線紀錄 → 這個行程裡偵測或漫畫畫法失敗過的圖（見下）→ 這次走一段式 → 同內容同設定的漫畫工作正在做就接上 → 否則維護鎖與 `renderer.available()` 檢查：鎖著或沒有 Python → 這次走一段式（一段式先查它自己的譯圖快取，升級前翻過的照樣回；沒有快取才在它原本的位置丟同樣的錯）→ 查漫畫文字快取（命中＝已知是漫畫、框也存在裡面 → 直接第 8 步）→ 開一份共用的漫畫工作（`startManga`，同一張圖的等待者併成一件）：佔 `state.render` 名額（和畫圖共用同一個，維護鎖的「使用中」判斷不用改；`rec.phase`＝`wait-detect`→`detecting`）→ 跑偵測（取消、關機時結束行程；偵測行程啟動前再看一次維護鎖，鎖了就以 `COMPONENT_MAINTENANCE` 失敗、不退回一段式）。
+   - 偵測失敗／逾時（`DETECT_TIMEOUT_MS`＝15 秒）／版本不符／輸出不合（框、標號圖）／行程起不來 → 不記路線、這一次走一段式（偵測壞掉不能讓圖片翻譯整個不能用），並記進「失敗過的圖」：行程內、只放記憶體、有上限（`MANGA_FAIL_MEMORY`＝1000 張，滿了淘汰最舊的），鍵＝圖片雜湊＋`DETECT_VERSION`，不看時間；伺服器重啟就再試。取消、關機、維護鎖造成的沒做完不記；`IMAGE_RENDER_UNAVAILABLE`（沒有直譯器、缺套件這類環境問題）這次照樣走一段式但不記（裝好之後同一張圖不用等重啟）。讀漫畫文字快取的空檔之後再看一次「失敗過的圖」（別的請求可能剛記上）。
    - 回「不是漫畫」→ 寫路線快取、走一段式。
    - 回「是漫畫」→ 第 5 步。
-5. 查漫畫文字快取。沒有 → 進 Claude 佇列（照現況 urgent、同一個總時限）：圖＝偵測回的**標號圖**（紅框＋編號），系統提示 `image-manga-v1.md`，使用者訊息只放白名單數值（寬、高、語言、編號個數）。
+5. 進 Claude 佇列（照現況 urgent、同一個總時限）：圖＝偵測回的**標號圖**（紅框＋編號），系統提示 `image-manga-v1.md`，使用者訊息只放白名單數值（寬、高、語言、編號個數）。
 6. 解碼（`decodeMangaOutput`，上限照現有的：原文 ≤1000 字、譯文 ≤2000 字、合計 ≤40000 字、筆數 ≤ 偵測到的框數且 ≤200；id 必須是整數、`cat` 只收列出的五種、字串必須是字串、`unboxed` 是 0 以上的整數且有上限；快取讀回來的內容用同一套檢查；舊腳本沒宣告 `maxBlocks` 時回應的 `blocks` 照現況只給前 80 塊並標 partial）：每個 id 一筆 `[id, src, dst, cat]`；`cat`＝`say`（台詞／旁白，要畫）｜`sfx`（擬聲）｜`title`（標題／宣傳）｜`none`（不是字）｜`same`（不用翻）；另有 `unboxed`（框外還有該翻的字的個數）。id 不在偵測清單、重複、`say` 沒有 `dst` → 那筆丟掉並標 partial；一筆合格的都沒有而回覆非空 → 照現況走重試。
-7. 寫漫畫文字快取（非 partial 才寫）。`say` 一筆都沒有 → `rendered=null`（照現況「沒有可翻的字」）。
-8. 佔 `state.render` → `manga_render.py`（原圖＋`[{id, dst}]`）→ 回 `{ok, mediaType, base64, width, height, stats}`（和現有 renderer 同形狀，同樣驗寬高）。失敗照現況的錯誤碼。
-9. 組回應（形狀不變）：`blocks`＝每個 `say` 的 `{box（偵測到的字區）, dir, src, dst}`；`partial`＝有筆被丟／`unboxed>0`／Claude 漏了偵測到的 id／renderer `missed>0`。非 partial 才寫漫畫譯圖快取。`history.add` 照舊。
+7. 寫漫畫文字快取（Claude 那層不是 partial 才寫：沒有筆被丟、沒有漏編號、`unboxed` 是 0）。`cat` 是 `say` 但譯文是 `same`（不分大小寫）→ 當成 `same`（不畫、不算 partial）。`say` 一筆都沒有 → `rendered=null`（照現況「沒有可翻的字」）。
+8. 佔 `state.render` → `manga_render.py`（原圖＋`[{id, dst}]`）→ 回 `{ok, mediaType, base64, width, height, stats}`（和現有 renderer 同形狀，同樣驗寬高）。失敗（取消、關機、維護鎖以外：例外、畫法說不是漫畫、版本不符、畫不出、行程起不來）→ 記一行 `譯圖 … route=manga result=<碼> detail=<原因>`、不記紀錄，這次退回一段式（每位等待者各自走一段式、含它的快取，同內容的併成一件；紀錄只有一段式那一筆），記進「失敗過的圖」（`IMAGE_RENDER_UNAVAILABLE` 不記，同上）；漫畫文字快取留著。取消＝`CANCELLED`、關機＝`SHUTTING_DOWN`、維護鎖＝`COMPONENT_MAINTENANCE`（記一筆失敗），都不退回、不記成失敗過。
+9. 組回應（形狀不變）：`blocks`＝每個 `say` 的 `{box（偵測到的字區）, dir, src, dst}`；`partial`＝有筆被丟／`unboxed>0`／Claude 漏了偵測到的 id／renderer `missed>0`／舊腳本 80 塊上限。快取：Claude 那層 partial → 兩把都不寫；畫圖時重跑的偵測對不上（`unmatched>0` 或 `stats.regions` 和這次的框數不同）→ 譯圖快取不寫；只有 `tooLong`／`unrenderable` 造成的 `missed` → 照一段式 render-v6 的規則，譯圖快取照寫並記住 `missed`（重試結果一樣），回應標 partial。畫法回的 `stats.detector` 和 `DETECT_VERSION` 不同 → `IMAGE_RENDER_FAILED`。`history.add` 照舊、多一個 `route:'manga'`；log 多 `route=manga`、`detectMs`、`regions`（一段式的 log 與紀錄逐字不變；走一段式時另記一行「圖片翻譯路線 route=one-stage reason=…」）。
 
 ## 快取
-- 路線快取：`task='image-route'`，`input:{imageHash, detector: DETECT_VERSION}`，內容 `{manga:false}`（只記「不是」；「是」的由漫畫譯圖快取涵蓋）。
-- 漫畫文字快取：`makeKey({task:'image', model, promptVersion:'image-manga-v1', input:{imageHash, targetLang, thinking?, detector: DETECT_VERSION}})`（**`model` 照現有的鍵一樣在裡面**；測試：換 `models.image` 不命中）；內容 `{route:'manga', items, unboxed}`，用自己的驗證函式（不經 `validateImageOutput`）。
+- 路線快取：`task='image-route'`，`model='local'`、`promptVersion='image-route-v1'`（固定值：路線只由本機偵測決定，和模型、提示、目標語言、思考無關），`input:{imageHash, detector: DETECT_VERSION}`，內容 `{manga:false}`（只記「不是」；「是」的由漫畫譯圖快取涵蓋；讀回來內容不是剛好 `{manga:false}` 就當作沒有）。
+- 漫畫文字快取：`makeKey({task:'image', model, promptVersion:'image-manga-v1', input:{imageHash, targetLang, thinking?, detector: DETECT_VERSION}})`（**`model` 照現有的鍵一樣在裡面**；測試：換 `models.image` 不命中）；內容 `{route:'manga', width, height, regions:[{id, box, dir, kind}], items:[[id, src, dst, cat]], unboxed:0}`（存偵測的框：命中時不用再偵測、只畫圖），讀回來用和模型回覆相同的驗證（`validateRegions`＋`decodeMangaOutput`，不經 `validateImageOutput`），有任何一筆不合格、缺編號、`unboxed` 不是 0、寬高不同都當作沒有。
 - 漫畫譯圖快取：上面再加 `renderVersion: MANGA_RENDER_VERSION`；內容和現有譯圖快取同形狀。
 - 版本常數：`DETECT_VERSION='detect-v1'`、`MANGA_PROMPT_VERSION='image-manga-v1'`、`MANGA_RENDER_VERSION='manga-render-v1'`（放 `image-manga.js`；改偵測／提示／畫法各加一）。
 - 以前用一段式翻過、其實是漫畫的圖：第一次再遇到時沒有路線紀錄 → 會跑偵測 → 走漫畫路線重翻（舊的一段式快取不再被讀到）。不是漫畫的圖：多一次偵測（約 1 秒，含 Python 啟動）後記下，之後照舊立刻回快取。
@@ -110,6 +111,15 @@
 - **已知限制**：`no-vertical` 表示橫書的漫畫（中文／韓文／英文版、條漫）一律走一段式（＝現況），這一版不處理。
 - 偵測固定單執行緒（多執行緒時編號順序可能跟核心數有關）；錯誤碼 `DETECT_UNAVAILABLE`／`DETECT_FAILED`／`IMAGE_TOO_LARGE`／`IMAGE_UNSUPPORTED`。
 - 合成負樣本在測試時才產生到暫存資料夾、不進 git。
+
+## 第 3 階段的做法（接線）
+- 程式結構：`image.js` 的 `runImageJob` 在一段式的譯圖快取之前呼叫 `runMangaRoute`（回 false＝這次走一段式）；漫畫的共用工作 `startManga` 和一段式的 `startShared` 共用 claude 階段（`enqueueClaude`：urgent 排隊、隔離自檢、思考開關、取消）與畫圖階段（`renderStage`：等 render 名額、失敗記一筆）。兩支 Python 的呼叫共用 `image-render.js` 匯出的 `runScriptOnce`／`checkOutputImage`／`scriptFailure`／`cleanStats`。
+- 測試替身：`image.test.js`、`image-http.test.js` 測一段式，在測試設定裡把 `image.manga` 關掉（斷言不改；只有 `image-http` 的「PUT 設定後的 image 區塊」那一條因為多了一個鍵跟著加 `manga`）；「開著但不是漫畫」和關著時回應與送給 Claude 的內容逐字相同，由 `image-manga.test.js` 比對。
+- 退回一段式時的交接：`runMangaRoute` 回 false 前把這位等待者的 `entry.stage` 設回 `'start'`、`entry.claudeRec` 清掉、`desc.route` 拿掉，等待者（`state.jobs` 的 entry）不動、接著走一段式；漫畫工作的 render 名額由 `renderStage`（或偵測）的 finally 在 `rec.promise` 結算前還回，`rec` 結算後由 `registerRec` 從 `state.claude` 移除；共用同一份漫畫工作的各個 entry 各自退回，再照一段式的方式併成一件。`renderStage` 的 `soft` 讓這種失敗只記 log、不記紀錄。
+- `decodeMangaOutput` 判空白用 JS 的 `\s` 加上 Python `str.strip()` 也算空白的 `\x1c–\x1f`、`\x85`（畫法用 `strip()`）。
+- 偵測和畫圖共用一個 render 名額：偵測中（平常約 0.5 秒，最壞到逾時 15 秒）別的圖的畫圖要等。
+- `unboxed>0` 的頁不寫快取：翻回看過的頁會再呼叫一次 Claude（第 4 階段實測時看次數）。
+- 不改 `render/manga_detect.py`、`render/manga_render.py`（協定夠用）；腳本不改。
 
 ## 審查紀錄
 - Codex plan-review（needs-attention，5 條全採納）：①`-I -B` 下匯入不到同資料夾的模組 → 用 `__file__` 明確載入＋照正式啟動方式測；②進入條件沒有用「不是漫畫的圖」驗過 → 加負樣本與「0 張誤判」的驗收條件、判不準退回一段式；③新的解碼沒有寫出現有的長度／筆數上限 → 補上、快取讀回同一套檢查、舊腳本 80 塊上限照舊；④漫畫快取鍵漏寫 `model` → 補上＋測試；⑤`image.manga` 要進同工作的鍵 → 進門取快照、放進 `jobKey`＋測試。

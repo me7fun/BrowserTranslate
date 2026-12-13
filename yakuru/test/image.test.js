@@ -107,7 +107,8 @@ function fakeRenderer({ hold = false, error, unavailable = false, stats = {} } =
 let seq = 0;
 function makeDeps({ settings = {}, fetcher = fakeFetcher(), claude = fakeClaude(), renderer = fakeRenderer(), concurrency = 2, ensureIsolation, signal } = {}) {
   seq += 1;
-  const cfg = deepMerge(defaultConfig(), { token: 'x'.repeat(64), ...settings });
+  // 這個檔測一段式：漫畫路線（image.manga，預設開）在這裡關掉，不跑偵測（漫畫路線與「開著但不是漫畫」見 image-manga.test.js）
+  const cfg = deepMerge(deepMerge(defaultConfig(), { image: { manga: false } }), { token: 'x'.repeat(64), ...settings });
   const logs = [];
   allLogs.push(logs);
   const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };

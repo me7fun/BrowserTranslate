@@ -156,9 +156,10 @@ function defaultInterpreterPath(env = process.env) {
   return typeof base === 'string' && base ? path.join(base, 'Yakuru', 'whisper-venv', 'Scripts', 'python.exe') : null;
 }
 
-function cleanStats(s) {
+// stats 只留白名單裡的非負整數（keys：白名單；漫畫畫法另有自己的一份，見 image-manga.js）
+function cleanStats(s, keys = STAT_KEYS) {
   const out = {};
-  if (s && typeof s === 'object') for (const k of STAT_KEYS) if (Number.isInteger(s[k]) && s[k] >= 0) out[k] = s[k];
+  if (s && typeof s === 'object') for (const k of keys) if (Number.isInteger(s[k]) && s[k] >= 0) out[k] = s[k];
   return out;
 }
 
@@ -171,6 +172,51 @@ function lastJsonLine(stdout) {
     } catch { /* 下一行 */ }
   }
   return null;
+}
+
+// 啟動一次 Python 腳本：stdin 寫 input（一行 JSON）、cwd＝暫存資料夾、stderr 丟掉，回 stdout 最後一行的 JSON 物件。
+// 啟動失敗、取消、逾時、輸出過量、沒有 JSON 一律丟 renderError（固定代碼＋短標記）。
+// 譯圖產生器與漫畫的偵測、畫法（image-manga.js）共用；回來的物件由呼叫端自己驗（ok、各欄位）。
+async function runScriptOnce({ command, args, env, input, timeoutMs, signal, track, maxStdoutBytes, killTree, log, spawnOnceFn }) {
+  const opts = {
+    resolved: { command, prefixArgs: args }, args: [], input, timeoutMs, signal, track, env,
+    maxOutputBytes: maxStdoutBytes, cwd: os.tmpdir(),
+  };
+  if (killTree) opts.killTree = killTree;
+  if (log) opts.log = log;
+  const r = await spawnOnceFn(opts);
+  switch (r.kind) {
+    case 'spawn-error': throw renderError('IMAGE_RENDER_UNAVAILABLE', 'spawn');
+    case 'abort': throw renderError('CANCELLED', 'aborted');
+    case 'timeout': throw renderError('IMAGE_RENDER_FAILED', 'timeout');
+    case 'overflow': throw renderError('IMAGE_RENDER_FAILED', 'overflow');
+    case 'exit': break;
+    default: throw renderError('IMAGE_RENDER_FAILED', String(r.kind));
+  }
+  const res = lastJsonLine(r.stdout);
+  if (!res) throw renderError('IMAGE_RENDER_FAILED', `exit-${r.code}`);
+  return res;
+}
+
+// 腳本回 {ok:false, code, reason} → renderError（認得的代碼照對應，其餘 IMAGE_RENDER_FAILED；reason 只收短標記）
+function scriptFailure(res) {
+  const map = { IMAGE_TOO_LARGE: 'IMAGE_TOO_LARGE', IMAGE_UNSUPPORTED: 'IMAGE_UNSUPPORTED', RENDER_UNAVAILABLE: 'IMAGE_RENDER_UNAVAILABLE' };
+  return renderError(map[res.code] || 'IMAGE_RENDER_FAILED', typeof res.reason === 'string' ? res.reason : 'renderer');
+}
+
+// 腳本回的圖（{ mediaType, base64 }）：PNG／JPEG、base64 非空且在上限內、解得出標頭、格式與寬高和請求相同；不合丟 renderError。
+function checkOutputImage(res, { width, height, maxOutputBase64 = MAX_OUTPUT_BASE64 }) {
+  if (!OUTPUT_TYPES.has(res.mediaType) || typeof res.base64 !== 'string' || res.base64 === '') {
+    throw renderError('IMAGE_RENDER_FAILED', 'bad-output');
+  }
+  if (res.base64.length > maxOutputBase64) throw renderError('IMAGE_RENDER_FAILED', 'output-too-large');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(res.base64)) throw renderError('IMAGE_RENDER_FAILED', 'bad-output');
+  let hdr;
+  try { hdr = parseImageHeader(Buffer.from(res.base64, 'base64')); } catch { throw renderError('IMAGE_RENDER_FAILED', 'bad-image'); }
+  if (hdr.mediaType !== res.mediaType || hdr.width !== width || hdr.height !== height) {
+    throw renderError('IMAGE_RENDER_FAILED', 'size-mismatch');
+  }
+  return { mediaType: res.mediaType, base64: res.base64 };
 }
 
 // createRenderer({ command, args, env, timeoutMs, maxStdoutBytes, maxOutputBase64, killTree, log, spawnOnceFn })
@@ -195,38 +241,10 @@ function createRenderer({
     };
     if (Array.isArray(keep) && keep.length) req.keep = keep.map((k) => ({ box: k.box, dir: k.dir }));
     const input = `${JSON.stringify(req)}\n`;
-    const opts = {
-      resolved: { command, prefixArgs: args }, args: [], input, timeoutMs, signal, track, env,
-      maxOutputBytes: maxStdoutBytes, cwd: os.tmpdir(),
-    };
-    if (killTree) opts.killTree = killTree;
-    if (log) opts.log = log;
-    const r = await spawnOnceFn(opts);
-    switch (r.kind) {
-      case 'spawn-error': throw renderError('IMAGE_RENDER_UNAVAILABLE', 'spawn');
-      case 'abort': throw renderError('CANCELLED', 'aborted');
-      case 'timeout': throw renderError('IMAGE_RENDER_FAILED', 'timeout');
-      case 'overflow': throw renderError('IMAGE_RENDER_FAILED', 'overflow');
-      case 'exit': break;
-      default: throw renderError('IMAGE_RENDER_FAILED', String(r.kind));
-    }
-    const res = lastJsonLine(r.stdout);
-    if (!res) throw renderError('IMAGE_RENDER_FAILED', `exit-${r.code}`);
-    if (res.ok !== true) {
-      const map = { IMAGE_TOO_LARGE: 'IMAGE_TOO_LARGE', IMAGE_UNSUPPORTED: 'IMAGE_UNSUPPORTED', RENDER_UNAVAILABLE: 'IMAGE_RENDER_UNAVAILABLE' };
-      throw renderError(map[res.code] || 'IMAGE_RENDER_FAILED', typeof res.reason === 'string' ? res.reason : 'renderer');
-    }
-    if (!OUTPUT_TYPES.has(res.mediaType) || typeof res.base64 !== 'string' || res.base64 === '') {
-      throw renderError('IMAGE_RENDER_FAILED', 'bad-output');
-    }
-    if (res.base64.length > maxOutputBase64) throw renderError('IMAGE_RENDER_FAILED', 'output-too-large');
-    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(res.base64)) throw renderError('IMAGE_RENDER_FAILED', 'bad-output');
-    let hdr;
-    try { hdr = parseImageHeader(Buffer.from(res.base64, 'base64')); } catch { throw renderError('IMAGE_RENDER_FAILED', 'bad-image'); }
-    if (hdr.mediaType !== res.mediaType || hdr.width !== width || hdr.height !== height) {
-      throw renderError('IMAGE_RENDER_FAILED', 'size-mismatch');
-    }
-    return { mediaType: res.mediaType, base64: res.base64, stats: cleanStats(res.stats) };
+    const res = await runScriptOnce({ command, args, env, input, timeoutMs, signal, track, maxStdoutBytes, killTree, log, spawnOnceFn });
+    if (res.ok !== true) throw scriptFailure(res);
+    const img = checkOutputImage(res, { width, height, maxOutputBase64 });
+    return { mediaType: img.mediaType, base64: img.base64, stats: cleanStats(res.stats) };
   }
 
   return { available, render };
@@ -248,10 +266,16 @@ module.exports = {
   MAX_RENDER_PIXELS,
   MAX_RENDER_SIDE,
   SCRIPT_PATH,
+  STAT_KEYS,
   renderError,
   inspectRenderable,
   jpegOrientation,
   defaultInterpreterPath,
+  cleanStats,
+  lastJsonLine,
+  runScriptOnce,
+  scriptFailure,
+  checkOutputImage,
   createRenderer,
   defaultRenderer,
   setRendererForTests,

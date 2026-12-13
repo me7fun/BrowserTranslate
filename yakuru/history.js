@@ -10,7 +10,7 @@ class TranslationHistory {
     this.seq = 0;
   }
 
-  // entry: { task, model, count, durationMs, cached, retried, ok, error }
+  // entry: { task, model, count, durationMs, cached, retried, ok, error, route? }
   add(entry) {
     this.seq += 1;
     const record = {
@@ -25,6 +25,8 @@ class TranslationHistory {
       ok: Boolean(entry.ok),
       error: entry.ok ? null : { code: entry.error?.code || 'UNKNOWN', message: entry.error?.message || '' },
     };
+    // 圖片翻譯走漫畫路線（plans/yakuru-manga-two-stage.md）才多這個欄位；其他紀錄的形狀和以前相同
+    if (entry.route === 'manga') record.route = 'manga';
     this.items[this.next] = record;
     this.next = (this.next + 1) % this.capacity;
     this.size = Math.min(this.size + 1, this.capacity);

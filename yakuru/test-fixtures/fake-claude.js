@@ -480,7 +480,9 @@ async function main() {
 //                            no-newline（結果行沒有換行、印完就以 0 結束，不等 stdin）｜
 //                            leak-stderr（把 FAKE_CLAUDE_IMAGE_BLOCKS 第一塊的 src 寫到 stderr 後以 2 結束）
 //   FAKE_CLAUDE_HOLD_FILE／FAKE_CLAUDE_DELAY_MS 同其他模式（印 init 之後、結果之前等）
-// 錯誤的結構（schema-*）：第一塊的 box 超出圖片右邊界，dst 帶 FAKE_CLAUDE_BAD_TEXT（預設 QZBADOUT）。
+//   FAKE_CLAUDE_MANGA_OUTPUT 漫畫路線（文字區塊有 regions=N）的正常輸出（JSON，整個 {items, unboxed}）；沒給時每個編號一筆 say
+// 錯誤的結構（schema-*）：第一塊的 box 超出圖片右邊界，dst 帶 FAKE_CLAUDE_BAD_TEXT（預設 QZBADOUT）；
+//   漫畫路線是一筆不存在的編號（dst 帶 FAKE_CLAUDE_BAD_TEXT）。
 // stdin 逐行讀取（保留每一行：常駐模式要一行一行讀下去）。next() 回下一行；stdin 結束且沒有剩下的行時回 null。
 // 結尾沒有換行的最後一段在 stdin 結束時當成一行。
 function stdinLines() {
@@ -577,9 +579,22 @@ async function imageMain() {
 
   const w = Number((prompt.match(/width=(\d+)/) || [])[1] || 100);
   const h = Number((prompt.match(/height=(\d+)/) || [])[1] || 100);
-  const good = { blocks: env.FAKE_CLAUDE_IMAGE_BLOCKS ? JSON.parse(env.FAKE_CLAUDE_IMAGE_BLOCKS)
-    : [{ box: [0, 0, Math.min(w, 10), Math.min(h, 10)], dir: 'h', src: '原文', dst: '譯文' }] };
-  const wrong = { blocks: [{ box: [0, 0, w + 50, h], dir: 'h', src: '原文', dst: env.FAKE_CLAUDE_BAD_TEXT || 'QZBADOUT' }] };
+  // 漫畫路線（文字區塊有 regions=N）：正常輸出 {items, unboxed}——FAKE_CLAUDE_MANGA_OUTPUT（JSON，整個輸出）或預設每個編號一筆
+  // [id, "原<id>", "譯<id>", "say"]；錯誤的結構（schema-*）是一筆不存在的編號（一筆合格的都沒有 → 走重試）
+  const mangaN = (prompt.match(/regions=(\d+)/) || [])[1];
+  const bad = env.FAKE_CLAUDE_BAD_TEXT || 'QZBADOUT';
+  let good;
+  let wrong;
+  if (mangaN !== undefined) {
+    const n = Number(mangaN);
+    good = env.FAKE_CLAUDE_MANGA_OUTPUT ? JSON.parse(env.FAKE_CLAUDE_MANGA_OUTPUT)
+      : { items: Array.from({ length: n }, (_, i) => [i + 1, `原${i + 1}`, `譯${i + 1}`, 'say']), unboxed: 0 };
+    wrong = { items: [[n + 100, '原文', bad, 'say']], unboxed: 0 };
+  } else {
+    good = { blocks: env.FAKE_CLAUDE_IMAGE_BLOCKS ? JSON.parse(env.FAKE_CLAUDE_IMAGE_BLOCKS)
+      : [{ box: [0, 0, Math.min(w, 10), Math.min(h, 10)], dir: 'h', src: '原文', dst: '譯文' }] };
+    wrong = { blocks: [{ box: [0, 0, w + 50, h], dir: 'h', src: '原文', dst: bad }] };
+  }
   const result = (fields) => envelope(fields);
 
   let exitCode = 0;
@@ -591,7 +606,7 @@ async function imageMain() {
     case 'is-error': out(result({ is_error: true, subtype: 'error_during_execution', result: 'fake failure' })); break;
     case 'ok-then-exit': out(result({ result: JSON.stringify(good) })); exitCode = 2; break;
     case 'exit-error': process.stderr.write('fake: something broke\n'); process.exit(2); break;
-    case 'leak-stderr': process.stderr.write(`${good.blocks[0] && good.blocks[0].src} fake stderr\n`); process.exit(2); break;
+    case 'leak-stderr': process.stderr.write(`${good.blocks ? good.blocks[0] && good.blocks[0].src : good.items[0] && good.items[0][1]} fake stderr\n`); process.exit(2); break;
     case 'no-newline': process.stdout.write(result({ result: JSON.stringify(good) })); process.exit(0); break;
     default: process.stderr.write(`unknown mode ${mode}\n`); process.exit(9);
   }

@@ -70,7 +70,8 @@ async function startServer(t, { env = {}, settings = {}, fetcher = fakeFetcher()
   const configPath = path.join(dir, 'config.json');
   const token = `QZTOKEN${crypto.randomBytes(24).toString('hex')}`;
   allTokens.push(token);
-  const cfg = deepMerge(defaultConfig(), { token, ticketMode, claude: { command: process.execPath, argsPrefix: [FAKE] }, ...settings });
+  // 這個檔測一段式：漫畫路線（image.manga，預設開）在這裡關掉，不跑偵測（漫畫路線的 HTTP 測試見 image-manga.test.js）
+  const cfg = deepMerge(deepMerge(defaultConfig(), { image: { manga: false } }), { token, ticketMode, claude: { command: process.execPath, argsPrefix: [FAKE] }, ...settings });
   fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2));
   const scriptPath = path.join(dir, 'translate.user.js');
   fs.writeFileSync(scriptPath, '// ==UserScript==\n// @version 1.0.0\n// ==/UserScript==\n');
@@ -216,7 +217,7 @@ test('image.enabled=false → 403 FEATURE_DISABLED（不下載、不佔號碼牌
   assert.equal(s.fetcher.calls.length, 0);
   const put = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { image: { enabled: true } } });
   assert.equal(put.status, 200, put.text);
-  assert.deepEqual(put.json.settings.image, { enabled: true, minSize: 100, thinking: false, follow: true });
+  assert.deepEqual(put.json.settings.image, { enabled: true, minSize: 100, thinking: false, follow: true, manga: false });
   assert.equal((await s.submit(req(imgUrl()))).status, 200);
 });
 

@@ -1753,7 +1753,7 @@ test('store.mutate：fn 丟錯、回傳的不是物件、或混了無效欄位 �
 // 圖片翻譯（image 區塊；模型與時限沿用 models.image、timeouts.image）
 // ---------------------------------------------------------------------------
 
-const IMAGE_DEFAULT = { enabled: true, minSize: 100, thinking: false, follow: true };
+const IMAGE_DEFAULT = { enabled: true, minSize: 100, thinking: false, follow: true, manga: true };
 
 test('image：預設值（enabled=true、minSize=100、thinking=false）；models.image=opus、timeouts.image=120 不變；新建檔與公開設定都有', async () => {
   const d = defaultConfig();
@@ -1835,6 +1835,40 @@ test('image.follow（翻頁後自動翻譯，plans/yakuru-page-follow.md D）：
   const r2 = await loadOrCreateConfig(p2);
   assert.equal(r2.config.image.follow, true);
   assert.deepEqual(r2.warnings, []);
+});
+
+test('image.manga（漫畫頁先找對話框再翻，plans/yakuru-manga-two-stage.md）：預設開；只收布林（照 image.thinking）；設定頁送得出開關；檔案裡的值不合 → 退回預設（開）並記一筆；舊設定檔沒有這個鍵 → 補預設（開）、不記警告', async () => {
+  assert.equal(defaultConfig().image.manga, true);
+  assert.equal(toPublicSettings(defaultConfig()).image.manga, true);
+  for (const v of [true, false]) {
+    assert.deepEqual(checkPatch({ image: { manga: v } }).paths, [], String(v));
+    assert.deepEqual(sanitizePatch({ image: { manga: v } }), { errors: [], patch: { image: { manga: v } } });
+  }
+  for (const v of ['true', 1, 0, null, {}]) {
+    const r = checkPatch({ image: { manga: v } });
+    assert.deepEqual(r.paths, ['image.manga'], JSON.stringify(v));
+    assert.equal(r.errors[0].message, '必須是布林值（true 或 false）');
+  }
+  assert.ok(!Object.prototype.hasOwnProperty.call(require('../config').CONSERVATIVE_KEYS, 'image.manga'), '同 image.thinking：壞值退回預設');
+  const p = freshPath('image-manga-bad');
+  const c = defaultConfig();
+  c.token = 'x'.repeat(64);
+  c.image.manga = 'no';
+  fs.writeFileSync(p, JSON.stringify(c));
+  const { config, warnings } = await loadOrCreateConfig(p);
+  assert.equal(config.image.manga, true);
+  assert.deepEqual(warnings.map((w) => w.path), ['image.manga']);
+  const p2 = freshPath('image-manga-missing');
+  const c2 = defaultConfig();
+  c2.token = 'x'.repeat(64);
+  delete c2.image.manga;
+  fs.writeFileSync(p2, JSON.stringify(c2));
+  const r2 = await loadOrCreateConfig(p2);
+  assert.equal(r2.config.image.manga, true);
+  assert.deepEqual(r2.warnings, []);
+  const { store } = await makeStore('image-manga-update');
+  await store.update({ image: { manga: false } });
+  assert.deepEqual(store.get().image, { ...IMAGE_DEFAULT, manga: false });
 });
 
 test('image：sanitizePatch 放行已知欄位、拒絕未知欄位（例如網站清單）與型別錯的區塊；store.update 部分更新、非法值不落盤', async () => {

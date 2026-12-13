@@ -3245,12 +3245,12 @@ const IMG_FNS = ['imageAvailable', 'img'];
 const IMG_SAMPLE = { enabled: false, minSize: 240, thinking: true };
 const imgPublic = (image = IMG_SAMPLE) => config.toPublicSettings({ ...config.defaultConfig(), image });
 const IMG_UI_KEYS = ['nav.image', 'us.imgGateOld', 'us.imgGateNone', 'img.title', 'img.desc', 'img.enabledTitle', 'img.enabledDesc', 'img.minSizeTitle', 'img.minSizeDesc',
-  'img.thinkingTitle', 'img.thinkingDesc', 'img.followTitle', 'img.followDesc', 'img.howTitle', 'img.howDesc'];
+  'img.thinkingTitle', 'img.thinkingDesc', 'img.followTitle', 'img.followDesc', 'img.mangaTitle', 'img.mangaDesc', 'img.howTitle', 'img.howDesc'];
 
 test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* 與 detail.*（清單取自 config.js）；錯誤代碼 FEATURE_DISABLED／IMAGE_* 都有說明', () => {
   for (const k of IMG_UI_KEYS) for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
   const paths = leafPaths(config.defaultConfig().image, 'image');
-  assert.deepEqual(paths.sort(), ['image.enabled', 'image.follow', 'image.minSize', 'image.thinking']);
+  assert.deepEqual(paths.sort(), ['image.enabled', 'image.follow', 'image.manga', 'image.minSize', 'image.thinking']);
   for (const p of [...paths, 'models.image', 'timeouts.image']) {
     assert.ok(KEYS.includes(`field.${p}`), `缺 field.${p}`);
     assert.ok(KEYS.includes(`detail.${p}`), `缺 detail.${p}`);
@@ -3332,7 +3332,7 @@ test('圖片翻譯：側欄項目在「服務與功能」群組、影片字幕�
   assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'env', 'server']);
   assert.ok(run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES').includes('image'));
   const card = HTML.slice(HTML.indexOf('id="h-img"'), HTML.indexOf('id="st-image"'));
-  const order = ['img-us-gate', 'sw-img-enabled', 'in-img-min-size', 'sw-img-thinking', 'sw-img-follow', 'row-img-how'].map((id) => card.indexOf(`id="${id}"`));
+  const order = ['img-us-gate', 'sw-img-enabled', 'in-img-min-size', 'sw-img-thinking', 'sw-img-follow', 'sw-img-manga', 'row-img-how'].map((id) => card.indexOf(`id="${id}"`));
   assert.ok(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1])), JSON.stringify(order));
   assert.equal(attrOf(markupTag('sw-img-thinking'), 'aria-labelledby'), 'lbl-img-thinking');
   assert.match(markupTag('row-img-thinking'), /^<div class="imt-row" id="row-img-thinking">$/);
@@ -3380,10 +3380,10 @@ test('圖片翻譯：renderImage() 依伺服器有沒有 settings.image 藏／�
   assert.equal(r.nodes['nav-image'].hidden, false);
   assert.equal(r.nodes['row-img-thinking'].hidden, false);
   assert.equal(r.calls.route, 0);
-  assert.deepEqual(r.switches, { 'sw-img-enabled': false, 'sw-img-thinking': true, 'sw-img-follow': false });
+  assert.deepEqual(r.switches, { 'sw-img-enabled': false, 'sw-img-thinking': true, 'sw-img-follow': false, 'sw-img-manga': false });
   assert.deepEqual(r.numbers, { 'in-img-min-size': 240 });
   r = scenario(imgPublic(config.defaultConfig().image), 'image');
-  assert.deepEqual(r.switches, { 'sw-img-enabled': true, 'sw-img-thinking': false, 'sw-img-follow': true }, '預設：開啟、不思考');
+  assert.deepEqual(r.switches, { 'sw-img-enabled': true, 'sw-img-thinking': false, 'sw-img-follow': true, 'sw-img-manga': true }, '預設：開啟、不思考');
   assert.deepEqual(r.numbers, { 'in-img-min-size': 100 });
   r = scenario({ general: {}, image: { enabled: true, minSize: 100 } }, 'image');
   assert.equal(r.nodes['row-img-thinking'].hidden, true, '伺服器沒有 thinking 鍵就不顯示那一列');
@@ -3397,7 +3397,7 @@ test('圖片翻譯：renderImage() 依伺服器有沒有 settings.image 藏／�
 test('圖片翻譯：開關與最小尺寸送出的部分更新過得了伺服器驗證（config.js），範圍與 HTML 一致、超出一格就被拒；狀態區塊存在', () => {
   const T = run({ fns: IMG_FNS, vars: ['IMG_SWITCHES', 'IMG_NUMBER_FIELDS'], env: { tk: tkId } }, '{ IMG_SWITCHES, IMG_NUMBER_FIELDS }');
   const cfg = imgPublic();
-  const want = { 'sw-img-enabled': 'enabled', 'sw-img-thinking': 'thinking', 'sw-img-follow': 'follow' };
+  const want = { 'sw-img-enabled': 'enabled', 'sw-img-thinking': 'thinking', 'sw-img-follow': 'follow', 'sw-img-manga': 'manga' };
   assert.deepEqual(T.IMG_SWITCHES.map((f) => f.id).sort(), Object.keys(want).sort());
   for (const f of T.IMG_SWITCHES) {
     assert.deepEqual(f.patch(true), { image: { [want[f.id]]: true } });
@@ -3453,6 +3453,43 @@ test('圖片翻譯：翻頁後自動翻譯（image.follow，plans/yakuru-page-fo
   const T = run({ fns: IMG_FNS, vars: ['IMG_SWITCHES', 'IMG_NUMBER_FIELDS'], env: { tk: tkId } }, '{ IMG_SWITCHES }');
   const f = T.IMG_SWITCHES.find((x) => x.id === 'sw-img-follow');
   assert.deepEqual(f.patch(false), { image: { follow: false } });
+  assert.ok(serverAccepts(f.patch(true)) && serverAccepts(f.patch(false)));
+  assert.equal(f.get(imgPublic(config.defaultConfig().image)), true, '預設開');
+});
+
+test('圖片翻譯：漫畫頁先找對話框再翻（image.manga，plans/yakuru-manga-two-stage.md）——在翻頁後自動翻譯之後、用法之前多一列開關；三語文字；伺服器沒有這個鍵時那一列藏起來；開關送得過伺服器驗證', () => {
+  const row = markupTag('row-img-manga');
+  assert.match(row, /^<div class="imt-row" id="row-img-manga">$/);
+  const sw = markupTag('sw-img-manga');
+  assert.equal(attrOf(sw, 'role'), 'switch');
+  assert.equal(attrOf(sw, 'aria-labelledby'), 'lbl-img-manga');
+  const card = HTML.slice(HTML.indexOf('id="h-img"'), HTML.indexOf('id="st-image"'));
+  const at = ['row-img-follow', 'row-img-manga', 'row-img-how'].map((id) => card.indexOf(`id="${id}"`));
+  assert.ok(at[0] >= 0 && at[1] > at[0] && at[2] > at[1], JSON.stringify(at));
+  const want = {
+    'zh-TW': ['漫畫頁先找對話框再翻', '開著時，黑白漫畫頁會先在這台電腦找出對話框，再請 Claude 讀字翻譯，譯文畫回對話框裡；彩色頁、橫書的漫畫和一般圖片照原本的做法。關掉就全部照原本的做法。'],
+    en: ['Find speech bubbles first on comic pages', 'When on, black-and-white comic pages are first searched on this computer for speech bubbles, then Claude reads and translates the text, and the translation is drawn back into the bubbles. Color pages, comics written horizontally, and other images are translated the usual way. When off, everything is translated the usual way.'],
+    ja: ['漫画ページは先に吹き出しを探して翻訳', 'オンのときは、白黒の漫画ページはこのパソコンで先に吹き出しを見つけてから Claude に文字を読んで翻訳させ、訳文を吹き出しの中に描き戻します。カラーのページ、横書きの漫画、ふつうの画像はこれまでどおりの方法で翻訳します。オフにするとすべてこれまでどおりの方法で翻訳します。'],
+  };
+  for (const lang of LANGS) {
+    assert.deepEqual([I18N[lang]['img.mangaTitle'], I18N[lang]['img.mangaDesc']], want[lang], lang);
+    assert.equal(I18N[lang]['field.image.manga'], want[lang][0], `${lang} 錯誤訊息的欄位名`);
+    assert.equal(I18N[lang]['detail.image.manga'], I18N[lang]['detail.image.thinking'], `${lang} 只收布林`);
+  }
+  function scenario(image) {
+    const nodes = { 'nav-image': { hidden: true }, 'page-image': { hidden: false }, 'row-img-thinking': { hidden: true }, 'row-img-follow': { hidden: true }, 'row-img-manga': { hidden: false } };
+    const switches = {};
+    const env = { tk: tkId, state: { settings: { general: {}, image }, page: 'image' }, $: (id) => nodes[id] || { id },
+      setSwitch: (b, on) => { switches[b.id] = on; }, syncNumber: () => {}, route: () => {} };
+    run({ fns: [...IMG_FNS, 'renderImage'], vars: ['IMG_SWITCHES', 'IMG_NUMBER_FIELDS'], env }, 'renderImage()');
+    return { hidden: nodes['row-img-manga'].hidden, on: switches['sw-img-manga'] };
+  }
+  assert.deepEqual(scenario({ enabled: true, minSize: 100, thinking: false, follow: true }), { hidden: true, on: false }, '舊伺服器沒有這個鍵：藏起來');
+  assert.deepEqual(scenario({ enabled: true, minSize: 100, thinking: false, follow: true, manga: true }), { hidden: false, on: true });
+  assert.deepEqual(scenario({ enabled: true, minSize: 100, thinking: false, follow: true, manga: false }), { hidden: false, on: false });
+  const T = run({ fns: IMG_FNS, vars: ['IMG_SWITCHES', 'IMG_NUMBER_FIELDS'], env: { tk: tkId } }, '{ IMG_SWITCHES }');
+  const f = T.IMG_SWITCHES.find((x) => x.id === 'sw-img-manga');
+  assert.deepEqual(f.patch(false), { image: { manga: false } });
   assert.ok(serverAccepts(f.patch(true)) && serverAccepts(f.patch(false)));
   assert.equal(f.get(imgPublic(config.defaultConfig().image)), true, '預設開');
 });

@@ -154,6 +154,7 @@ function defaultConfig() {
       minSize: 100,              // 腳本顯示按鈕的最小圖片尺寸（CSS 像素，寬或高小於它就不顯示；32–1000）
       thinking: false,           // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0；true＝不干預
       follow: true,              // 按 Alt+P 翻了畫面上的圖之後，換頁自動翻新的一頁（腳本讀；每一頁用掉一次圖片翻譯）
+      manga: true,               // 黑白漫畫頁先在本機找對話框再請 Claude 讀字翻譯（plans/yakuru-manga-two-stage.md）；false＝全部照一段式
     },
     // 直播字幕（Twitch 即時語音翻譯；模型與時限沿用 models.live、timeouts.live）。
     // pythonPath 只能手動改 config.json：/api/settings 不回傳也不接受它（不讓持有通行碼的程式指定伺服器要執行的檔案）。
@@ -519,6 +520,7 @@ function validateSettings(input) {
     checkInt(errors, 'image.minSize', img.minSize, 32, 1000);
     checkBool(errors, 'image.thinking', img.thinking);
     checkBool(errors, 'image.follow', img.follow);
+    checkBool(errors, 'image.manga', img.manga);
   }
 
   const lv = value.live;
