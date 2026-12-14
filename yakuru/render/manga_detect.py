@@ -28,6 +28,7 @@
 #   I. 一半以上的成員是空心圈 → 不是字。
 #   J. 補洞前先補一圈 0 再灌水（範圍角落落在白底裡時整個範圍被塗滿的 bug）。
 #   K. 同一個泡裡小字輪抓半段、大字輪抓整段 → 換成大字輪的框。
+#   L.（detect-v2）細泡框線被灰階門檻切下的短碎片不當成字（見 wall_pieces()）。
 
 import base64
 import io
@@ -44,7 +45,7 @@ try:
 except Exception:  # 直譯器裡缺套件：main() 回 DETECT_UNAVAILABLE；匯入這個模組本身不出錯、不印東西
     _IMPORT_OK = False
 
-DETECT_VERSION = 'detect-v1'
+DETECT_VERSION = 'detect-v2'
 
 MAX_INPUT_BYTES = 24 * 1024 * 1024
 MAX_PIXELS = 12000000
@@ -64,6 +65,7 @@ MIN_SIDE = 400          # 短邊不到 400px＝不是漫畫頁（見 route()）
 MAX_TEXT_INK = 0.15     # 字區裡的墨水佔全部墨水的上限
 MAX_BLOCK_CHARS = 120   # 一段字的字數上限
 MIN_PORTRAIT = 1.2      # 單頁：高至少是寬的 1.2 倍
+WALL_SIDE = 6           # 框線碎片兩側的白底至少各有 6 個字的面積（見 wall_pieces）
 
 FONT_DIR = os.path.join(os.environ.get('WINDIR') or r'C:\Windows', 'Fonts')
 
@@ -165,6 +167,7 @@ def detect_page(rgb, gray):
     sizes = [c[6] for c in comps if lo <= c[6] <= hi and c[7] >= 0.6]
     char = float(np.percentile(sizes, 75)) if sizes else 0.02 * side
     char = max(8.0, char)
+    wall = wall_pieces(lab, white, comps, char, W, H)
 
     scales = [char]
     while scales[-1] * STEP <= 0.1 * side:
@@ -172,7 +175,7 @@ def detect_page(rgb, gray):
 
     accepted = []
     for k, c in enumerate(scales):
-        bl = group_pass(gray, ink, white, lab, comps, c, k, W, H, char)
+        bl = group_pass(gray, ink, white, lab, comps, c, k, W, H, char, wall)
         for b in bl:
             A = b['box']
             aa = max(1, (A[2] - A[0]) * (A[3] - A[1]))
@@ -222,11 +225,32 @@ def classify_big(b):
     b['kind'] = 'sfx'
 
 
-def group_pass(gray, ink, white, lab, comps, char, k, W, H, base):
+def wall_pieces(lab, white, comps, char, W, H):
+    # L：細泡框線被切下的碎片。框線是反鋸齒的淡灰細線，灰階 < 140 的部分會斷成一段一段（擷取尺寸差 1px、取樣位置
+    #    一變就斷在不同地方）；斷下來的短碎片看起來像小筆畫，被當成字的話：白底圖裡字算可通過 → 泡牆被打穿、泡內白底
+    #    連到泡外（泡變成 free），碎片又被併進泡裡那段字 → 整段因周圍雜墨水被丟掉。
+    #    判法：細的元件（短邊 ≤ max(2, 0.2 字)）四周一圈同時碰到兩塊以上的大白底（各 ≥ WALL_SIDE 個字的面積）＝它就是
+    #    隔開兩塊白底的牆。貼著泡邊的字只碰到泡內那一塊；字裡的小白洞遠不到這個面積。
+    _, wlab, wst, _ = cv2.connectedComponentsWithStats(white.astype(np.uint8), connectivity=4)
+    out = set()
+    for (i, x, y, w, h, a, m, wr) in comps:
+        if min(w, h) > max(2.0, 0.2 * char):
+            continue
+        x1, y1, x2, y2 = max(0, x - 1), max(0, y - 1), min(W, x + w + 1), min(H, y + h + 1)
+        ring = cv2.dilate((lab[y1:y2, x1:x2] == i).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        regs = np.unique(wlab[y1:y2, x1:x2][ring])
+        if int((wst[regs[regs > 0], 4] >= WALL_SIDE * char * char).sum()) >= 2:
+            out.add(i)
+    return out
+
+
+def group_pass(gray, ink, white, lab, comps, char, k, W, H, base, wall):
     keep = {}
     for (i, x, y, w, h, a, m, wr) in comps:
         if m > char * 1.9:
             continue           # 這一級裝不下的大字（下一級再看）
+        if i in wall:
+            continue           # L：框線斷下來的碎片（見 wall_pieces）
         if k > 0 and m < char * 0.45:
             continue           # 小字（前一級已看過）
         if wr < 0.55:

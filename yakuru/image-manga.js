@@ -21,12 +21,13 @@ const { renderError } = imageRender;
 
 // 版本（快取鍵含這些；改偵測／提示／畫法各自加一）。DETECT_VERSION 必須和 render/manga_detect.py 的 DETECT_VERSION 相同：
 // 偵測回的 version、畫法 stats.detector 和它不一致都當成失敗（偵測、畫法都是這次退回一段式，並記成這張圖失敗過）。
-//   偵測仍是 detect-v1：第 5 階段試過放寬 text-heavy（對話很密的頁改走漫畫路線），但那些頁的框常只框到一段話的一部分、
-//     擦掉原文卻沒翻（Claude 也標不出 cut）→ 收回，偵測與 v1 完全相同（計畫第 5 階段）
+//   第 5 階段試過放寬 text-heavy（對話很密的頁改走漫畫路線），但那些頁的框常只框到一段話的一部分、
+//     擦掉原文卻沒翻（Claude 也標不出 cut）→ 收回（計畫第 5 階段）
+//   detect-v2：細泡框線被切下的短碎片不再當成字（擷取尺寸差 1px 時碎片會把泡牆打穿、整段台詞被丟掉或框成 free）
 //   image-manga-v2：say 的譯文用半形「|」標可以換欄的位置；unboxed 只算台詞與旁白（章名、話數、招牌、頁碼等不算）；
 //     新類別 cut＝框和字對不上（不擦不寫、回應標 partial）
 //   manga-render-v2：換欄只換在「|」（或標點）切出的段的邊界；粗體不再加描邊；字級邊距逐級算；直書波浪號放大成整格
-const DETECT_VERSION = 'detect-v1';
+const DETECT_VERSION = 'detect-v2';
 const MANGA_PROMPT_VERSION = 'image-manga-v2';
 const MANGA_RENDER_VERSION = 'manga-render-v2';
 

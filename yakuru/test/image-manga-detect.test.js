@@ -133,7 +133,7 @@ test('正式啟動方式（python -I -B、cwd 在暫存資料夾、stdin 一行 
   assert.ok(/^[\x20-\x7e\n]*$/.test(r.stdout), 'stdout 只有 ASCII');
   const o = r.last;
   assert.equal(o.ok, true);
-  assert.equal(o.version, 'detect-v1');
+  assert.equal(o.version, 'detect-v2');
   assert.equal(o.manga, true);
   assert.equal(o.why, 'manga');
   assert.ok(Number.isInteger(o.ms) && o.ms >= 0);
@@ -179,6 +179,47 @@ test('合成正樣本：每個該抓的台詞／旁白框都有一個偵測框�
   }
 });
 
+// 泡框線被切斷：在 manga-small 的「えっ誰」泡左邊框線（x≈239–241）上，把兩列墨水改成淡灰（170：不是墨水也不是白底，
+//   和反鋸齒細線在擷取尺寸差 1px 時斷開的樣子一樣），切出一段 2px 寬、和字頂端對齊的短碎片。
+const SLIVER_CHECK = `
+import importlib.util, json, sys
+import numpy as np
+from PIL import Image
+job = json.loads(sys.stdin.readline())
+spec = importlib.util.spec_from_file_location('manga_detect', job['module'])
+md = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(md)
+g = np.array(Image.open(job['image']).convert('L'))
+out = []
+for rows in job['cuts']:
+    a = g.copy()
+    for y in rows:
+        seg = a[y, 234:246]
+        seg[seg < 140] = 170
+    r = md.detect(a)
+    out.append({'manga': r['manga'], 'regions': [{k: q[k] for k in ('box', 'dir', 'kind')} for q in r['regions']]})
+print(json.dumps({'ok': True, 'results': out}))
+`;
+
+test('泡框線斷下來的短碎片不當成字（detect-v2）：碎片在字旁邊時，那段字的框、方向、bubble 都和框線沒斷時完全相同（v1 會把框拉寬到框線、變成 free）', { skip: SKIP }, async () => {
+  const chk = path.join(tmp, 'sliver_check.py');
+  fs.writeFileSync(chk, SLIVER_CHECK);
+  const cuts = [[], [618, 619, 631, 632], [614, 615, 626, 627], [622, 623, 633, 634]];
+  const r = await runPy([chk], JSON.stringify({ module: SCRIPT, image: path.join(FIXDIR, 'manga-small.png'), cuts }) + '\n');
+  assert.equal(r.code, 0, r.stderr.slice(-800));
+  const [whole, ...broken] = r.last.results;
+  const inBubble = (o) => o.regions.filter((q) => inter(q.box, [235, 580, 315, 690]) > 0);
+  const ref = inBubble(whole);
+  assert.equal(ref.length, 1, `框線沒斷：泡裡一段字 ${JSON.stringify(ref)}`);
+  assert.equal(ref[0].kind, 'bubble');
+  assert.ok(ref[0].box[0] > 245, `框線沒斷：框不含框線 ${ref[0].box}`);
+  broken.forEach((o, i) => {
+    assert.equal(o.manga, true);
+    assert.deepEqual(inBubble(o), ref, `切法 ${JSON.stringify(cuts[i + 1])}`);
+    assert.deepEqual(o.regions, whole.regions, `切法 ${JSON.stringify(cuts[i + 1])}：整頁的框都不變`);
+  });
+});
+
 test('同一張圖跑兩次結果完全相同（ms 以外，含標號圖的每個位元組）', { skip: SKIP }, async () => {
   const buf = FIX('manga-spread.png');
   const a = (await detectBuf(buf)).last;
@@ -190,9 +231,9 @@ test('同一張圖跑兩次結果完全相同（ms 以外，含標號圖的每�
 
 test('不走漫畫路線 → manga:false、regions 空、marked null、why 說明理由（彩色、字比畫多）', { skip: SKIP }, async () => {
   const color = (await detectBuf(FIX('render-badge.png'))).last;
-  assert.deepEqual({ ...color, ms: 0 }, { ok: true, version: 'detect-v1', manga: false, why: 'color', regions: [], marked: null, ms: 0 });
+  assert.deepEqual({ ...color, ms: 0 }, { ok: true, version: 'detect-v2', manga: false, why: 'color', regions: [], marked: null, ms: 0 });
   const doc = (await detectBuf(FIX('image-sample.png'))).last;
-  assert.deepEqual({ ...doc, ms: 0 }, { ok: true, version: 'detect-v1', manga: false, why: 'text-heavy', regions: [], marked: null, ms: 0 });
+  assert.deepEqual({ ...doc, ms: 0 }, { ok: true, version: 'detect-v2', manga: false, why: 'text-heavy', regions: [], marked: null, ms: 0 });
 });
 
 test('錯誤：寬高和圖不符、壞 JSON、壞 base64、動圖、不是圖、超過大小上限、缺圖 → {ok:false, code, reason}（reason 是固定短標記）', { skip: SKIP }, async () => {
@@ -212,7 +253,7 @@ test('importlib 從另一支臨時腳本（-I -B、cwd 在暫存資料夾）載�
   const [full] = await detectFiles([{ path: path.join(FIXDIR, 'manga-page.png'), masks: true }]);
   const viaProto = (await detectBuf(FIX('manga-page.png'))).last;
   assert.equal(full.manga, true);
-  assert.equal(full.version, 'detect-v1');
+  assert.equal(full.version, 'detect-v2');
   assert.deepEqual(full.regions, viaProto.regions, 'importlib 載入的 detect() 和獨立執行的框、順序一樣');
   assert.equal(full.masks.length, full.regions.length);
   for (const m of full.masks) {

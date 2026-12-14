@@ -304,11 +304,11 @@ test('validateRegions／checkDetectOutput：id 1..N 連號、box 在圖內的整
   ]) {
     assert.throws(() => imageManga.checkDetectOutput(res, wh), (e) => e.code === 'IMAGE_RENDER_FAILED' && e.reason === reason, reason);
   }
-  assert.equal(DETECT_VERSION, 'detect-v1');
+  assert.equal(DETECT_VERSION, 'detect-v2');
   assert.equal(MANGA_PROMPT_VERSION, 'image-manga-v2');
   assert.equal(MANGA_RENDER_VERSION, 'manga-render-v2');
   // 和 Python 模組的版本相同
-  assert.match(fs.readFileSync(imageManga.DETECT_SCRIPT_PATH, 'utf8'), /^DETECT_VERSION = 'detect-v1'$/m);
+  assert.match(fs.readFileSync(imageManga.DETECT_SCRIPT_PATH, 'utf8'), /^DETECT_VERSION = 'detect-v2'$/m);
   assert.match(fs.readFileSync(imageManga.MANGA_RENDER_SCRIPT_PATH, 'utf8'), /^RENDER_VERSION = 'manga-render-v2'$/m);
 });
 
@@ -341,12 +341,12 @@ test('快取鍵：三把漫畫鍵和一段式兩把互不相同；換模型、�
   const route = mangaRouteCacheKey(base);
   const text = mangaCacheKey(base);
   const rend = mangaRenderCacheKey(base);
-  for (const other of [{ model: 'sonnet' }, { targetLang: 'ja' }, { thinking: true }, { detector: 'detect-v2' }, { imageHash: 'b'.repeat(64) }]) {
+  for (const other of [{ model: 'sonnet' }, { targetLang: 'ja' }, { thinking: true }, { detector: 'detect-v1' }, { imageHash: 'b'.repeat(64) }]) {
     assert.notEqual(mangaCacheKey({ ...base, ...other }), text, JSON.stringify(other));
     assert.notEqual(mangaRenderCacheKey({ ...base, ...other }), rend, JSON.stringify(other));
   }
   for (const same of [{ model: 'sonnet' }, { targetLang: 'ja' }, { thinking: true }]) assert.equal(mangaRouteCacheKey({ ...base, ...same }), route);
-  assert.notEqual(mangaRouteCacheKey({ ...base, detector: 'detect-v2' }), route);
+  assert.notEqual(mangaRouteCacheKey({ ...base, detector: 'detect-v1' }), route);
   assert.notEqual(mangaRenderCacheKey({ ...base, renderVersion: 'manga-render-v1' }), rend);
   assert.equal(mangaCacheKey({ ...base, thinking: false }), text);
   assert.equal(mangaRenderCacheKey({ ...base, detector: DETECT_VERSION, renderVersion: MANGA_RENDER_VERSION }), rend);
@@ -499,13 +499,13 @@ test('cut（框和字對不上）→ 那個框不送進畫法（不擦不寫）�
   assert.equal(u.mangaRenderer.calls.length, 0);
 });
 
-test('版本換了：image-manga-v1 的文字快取、manga-render-v1 的譯圖快取都不命中 → 重新偵測、呼叫 claude、畫圖；偵測沒改（detect-v1），舊的「不是漫畫」路線紀錄照用', async () => {
+test('版本換了：image-manga-v1 的文字快取、manga-render-v1 的譯圖快取都不命中 → 重新偵測、呼叫 claude、畫圖；偵測升版（detect-v1 → 現行），detect-v1 記的「不是漫畫」不再用、現行版本記的照用', async () => {
   const { makeKey } = require('../cache');
   const a = { imageHash: sha256(SAMPLE), targetLang: 'zh-TW' };
   const v1 = {
     route: makeKey({ task: 'image-route', model: 'local', promptVersion: 'image-route-v1', input: { imageHash: a.imageHash, detector: 'detect-v1' } }),
-    text: makeKey({ task: 'image', model: 'opus', promptVersion: 'image-manga-v1', input: { ...a, detector: 'detect-v1' } }),
-    render: makeKey({ task: 'image', model: 'opus', promptVersion: 'image-manga-v1', input: { ...a, detector: 'detect-v1', renderVersion: 'manga-render-v1' } }),
+    text: makeKey({ task: 'image', model: 'opus', promptVersion: 'image-manga-v1', input: { ...a, detector: DETECT_VERSION } }),
+    render: makeKey({ task: 'image', model: 'opus', promptVersion: 'image-manga-v1', input: { ...a, detector: DETECT_VERSION, renderVersion: 'manga-render-v1' } }),
   };
   // 先跑一次拿到合格的內容，搬到 v1 的鍵上（內容本身合格：鍵對得上就會命中）
   const s = makeDeps();
@@ -523,11 +523,16 @@ test('版本換了：image-manga-v1 的文字快取、manga-render-v1 的譯圖�
     assert.equal(r.cached, false, name);
     assert.deepEqual([t.detector.calls.length, t.claude.calls.length, t.mangaRenderer.calls.length], [1, 1, 1], `${name}：v1 的快取不命中`);
   }
-  // 偵測沒改（仍是 detect-v1）：detect-v1 記過的「不是漫畫」照用——不再偵測、走一段式
+  // 偵測升版：detect-v1 記過的「不是漫畫」不再用（框可能變了，重新偵測）；現行版本記的照用——不再偵測、走一段式
+  const routeRec = { task: 'image-route', model: 'local', promptVersion: 'image-route-v1', data: { manga: false } };
+  const o = makeDeps();
+  await o.deps.cache.set(v1.route, routeRec);
+  await run(body(), o.deps);
+  assert.equal(o.detector.calls.length, 1, 'detect-v1 的路線紀錄不再用');
   const t = makeDeps();
-  await t.deps.cache.set(v1.route, { task: 'image-route', model: 'local', promptVersion: 'image-route-v1', data: { manga: false } });
+  await t.deps.cache.set(mangaRouteCacheKey({ imageHash: a.imageHash }), routeRec);
   const r = await run(body(), t.deps);
-  assert.equal(t.detector.calls.length, 0, 'detect-v1 的路線紀錄照用');
+  assert.equal(t.detector.calls.length, 0, '現行偵測版本的路線紀錄照用');
   assert.equal(r.result.rendered.base64, RENDERED_B64, '走一段式');
 });
 

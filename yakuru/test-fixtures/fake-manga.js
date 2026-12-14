@@ -11,7 +11,7 @@
 //   hang：不回應（PID 寫到 FAKE_MANGA_PIDFILE），等著被結束｜crash：什麼都不印、結束碼 3｜garbage：回一行不是 JSON 的字
 //   error:<CODE>：回 {ok:false, code:CODE, reason:'fake'}
 // 畫法（render）由 FAKE_MANGA_RENDER 決定：
-//   ok（預設）：原圖照樣回傳，stats＝{items, regions（FAKE_MANGA_REGIONS）, drawn, missed:0, unmatched:0, detector:'detect-v1'}
+//   ok（預設）：原圖照樣回傳，stats＝{items, regions（FAKE_MANGA_REGIONS）, drawn, missed:0, unmatched:0, detector:'detect-v2'}
 //             併上 FAKE_MANGA_STATS（JSON；可蓋掉上面的值，例如 {"missed":1,"tooLong":1}）
 //   version：stats.detector 是 detect-v0｜hang｜crash｜error:<CODE>：同偵測
 // FAKE_MANGA_LOG：每次請求追加一行 { kind:'detect'|'render', width, height, mediaType, imageBytes, items?（render 收到的 [{id,dst}]）, targetLang? }。
@@ -59,7 +59,7 @@ function handle(line) {
   if (mode.startsWith('error:')) { out({ ok: false, code: mode.slice(6), reason: 'fake' }); return; }
   const n = Number(process.env.FAKE_MANGA_REGIONS || 3);
   if (role === 'detect') {
-    const version = mode === 'version' ? 'detect-v0' : 'detect-v1';
+    const version = mode === 'version' ? 'detect-v0' : 'detect-v2';
     if (mode === 'not-manga') {
       out({ ok: true, version, manga: false, why: process.env.FAKE_MANGA_WHY || 'color', regions: [], marked: null, ms: 3 });
       return;
@@ -73,7 +73,7 @@ function handle(line) {
   const items = Array.isArray(req.items) ? req.items : [];
   const stats = {
     items: items.length, regions: n, drawn: items.length, missed: 0, unmatched: 0, tooLong: 0, unrenderable: 0,
-    detector: mode === 'version' ? 'detect-v0' : 'detect-v1', ...JSON.parse(process.env.FAKE_MANGA_STATS || '{}'),
+    detector: mode === 'version' ? 'detect-v0' : 'detect-v2', ...JSON.parse(process.env.FAKE_MANGA_STATS || '{}'),
   };
   out({ ok: true, mediaType: req.mediaType, base64: req.imageBase64, width: req.width, height: req.height, stats });
 }
