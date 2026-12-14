@@ -9,6 +9,7 @@
 - [long-paragraph-sentence-split](/decisions/long-paragraph-sentence-split.md) — 長段落在句尾（。！？；：）切小段、只在節點邊界切，比逐節點翻慢約 3 倍但譯文通順，真 PLaMo 27 段有 16 段不用退回逐節點；提高併句上限與跳過舊格式都試過不採用。
 - [managed-components-install](/decisions/managed-components-install.md) — 元件一律用官方免安裝壓縮包安裝到自己的資料夾（不寫登錄、不加 PATH），pip 要加 --no-cache-dir，暫存與備份用專用名稱，暖機放在提交之後，非官方來源要先問使用者並標明。
 - [manga-two-stage](/decisions/manga-two-stage.md) — 漫畫頁直接請 Claude 一次給框、讀字、翻譯，框位置偏 40–140 px，約 44 塊裡 19 塊落空；改成本機先找對話框、Claude 只讀字與翻譯、再用本機的框畫回去。本機模型讀字（Qwen3-VL）試過未採用。
+- [plamo-finetune-deferred](/decisions/plamo-finetune-deferred.md) — 訓練（微調）本機翻譯模型 PLaMo 先不做：它出廠就是翻譯專用、再教進步有限，標記放錯位置改從送法下手；附授權、模型、工具、顯示卡、教材來源（不用 Claude 譯文）與現成替代，下次先做「訓幾步、合併、轉 GGUF、載得起來」小實驗。
 - [player-auto-seek-vs-user-seek](/decisions/player-auto-seek-vs-user-seek.md) — Prime Video 在廣告期間會自己發出 seeking，字幕對齊把它當使用者跳轉就藏起譯文約 19.5 秒；改以廣告開始時的正片位置為錨過濾樣本後暫定偏移，通則是靠播放器事件對時間的功能都會被平台自己的自動跳轉騙到。
 - [public-repo-test-images](/decisions/public-repo-test-images.md) — 公開的 repo 只放有公開授權的測試圖（附授權全文）與自製圖；商業網站截圖只放在 repo 外的本機樣本資料夾，且每一類回歸至少要有一張圖抓得到。
 - [server-fetches-images](/decisions/server-fetches-images.md) — 腳本只能連 127.0.0.1，所以圖片翻譯的圖由本機伺服器代下載；不帶 cookie、擋內網位址、限大小與型別、可帶 Referer。以後新增任何由伺服器代抓網址的功能都照這套。
