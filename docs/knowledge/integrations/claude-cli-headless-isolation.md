@@ -27,7 +27,7 @@ sources:
 - `--no-session-persistence`：不帶的話，每次呼叫都會在使用者的對話紀錄資料夾留下一個檔。
 - `--bare` 不能用：它只吃 API key，不讀訂閱登入。
 
-旗標集中寫成一個常數，不提供由設定追加旗標的途徑（`imt-lite/claude.js` 的 `ISOLATION_FLAGS`）。
+旗標集中寫成一個常數，不提供由設定追加旗標的途徑（`yakuru/claude.js` 的 `ISOLATION_FLAGS`）。
 
 ## 啟動自檢
 

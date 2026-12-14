@@ -29,7 +29,7 @@ sources:
 3. 列出全部行程（`Get-CimInstance Win32_Process`，取編號、父編號、建立時間），只把「父編號等於本體編號，且建立時間落在本體啟動到被結束之間」的當成第一層後代；更深層的要求建立時間不早於它的父行程。
 4. 逐一結束挑出來的後代，再確認它們消失。
 
-實作在 `imt-lite/claude.js` 的 `killTree` 與 `selectDescendants`。
+實作在 `yakuru/claude.js` 的 `killTree` 與 `selectDescendants`。
 
 ## 這個做法的限制
 

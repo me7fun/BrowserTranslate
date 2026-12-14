@@ -5,7 +5,7 @@ description: 連字圖示字型（Material Icons 等）在 HTML 裡寫的是 sea
 tags: [userscript, dom, icon-font, ligature, translation, skip-rules]
 status: stable
 sources:
-  - imt-lite/userscript/translate.user.js
+  - yakuru/userscript/translate.user.js
 ---
 
 # 圖示字型的「字」是圖示名稱不是內容：改寫它圖示就壞了

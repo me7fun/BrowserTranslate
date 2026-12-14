@@ -5,7 +5,7 @@ description: 用顯示卡跑的程式在一台電腦上第一次載入與第一�
 tags: [gpu, cuda, llama.cpp, first-run, driver-cache, timeout, warmup]
 status: stable
 sources:
-  - imt-lite/components.js
+  - yakuru/components.js
 ---
 
 # 顯示卡版程式第一次執行會慢幾十倍：驅動在編譯運算核心
@@ -35,7 +35,7 @@ sources:
 2. 暖機失敗不算安裝失敗，也不回復安裝：它只是預先付掉第一次的成本，失敗頂多是第一次使用時慢。只記一筆紀錄（載入與推論各花多久）供事後排查。
 3. 暖機啟動的行程要在暖機結束後收掉；暖機途中程式被關閉時，已換上的元件維持已安裝，只停掉暖機。換上之後不再接受取消（安裝已經完成）。
 
-實作在 `imt-lite/components.js` 的 `warmup`，期限設定在同檔的 `warmupHealthMs`、`warmupInferMs`，紀錄是 `component-warmup`。
+實作在 `yakuru/components.js` 的 `warmup`，期限設定在同檔的 `warmupHealthMs`、`warmupInferMs`，紀錄是 `component-warmup`。
 
 ## 容易誤判的地方
 

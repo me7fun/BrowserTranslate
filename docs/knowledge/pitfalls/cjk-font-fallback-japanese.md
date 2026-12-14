@@ -30,4 +30,4 @@ sources:
 
 用 canvas 把同一串字形有差異的漢字各畫兩次：一次用該區塊實際的 `font-family`（`getComputedStyle` 取得），一次只指定某一套日文字體；再畫一次只指定中文字體。比對像素：應該和日文字體那張相同、和中文字體那張不同。
 
-實作例在 `imt-lite/settings.html` 的 `html[lang="ja"]` 規則。
+實作例在 `yakuru/settings.html` 的 `html[lang="ja"]` 規則。

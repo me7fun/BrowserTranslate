@@ -5,8 +5,8 @@ description: 為了不產生副作用而讓每個測試都帶同一個跳過參�
 tags: [testing, test-coverage, side-effects, injection, installer]
 status: stable
 sources:
-  - imt-lite/install.ps1
-  - imt-lite/test/install.test.js
+  - yakuru/install.ps1
+  - yakuru/test/install.test.js
 ---
 
 # 測試全部帶「跳過」參數的那一段程式，等於沒測過

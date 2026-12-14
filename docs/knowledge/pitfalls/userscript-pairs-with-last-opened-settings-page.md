@@ -5,7 +5,7 @@ description: 腳本在任何 127.0.0.1:<埠>/settings 載入時都會把那個�
 tags: [userscript, tampermonkey, pairing, gm-storage, local-server, verification]
 status: stable
 sources:
-  - imt-lite/userscript/translate.user.js
+  - yakuru/userscript/translate.user.js
   - plans/imt-lite-cache-edit.md
 ---
 

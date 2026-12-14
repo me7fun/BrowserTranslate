@@ -5,8 +5,8 @@ description: 提示詞只寫「用慣用說法、不要直譯」，模型遇到�
 tags: [llm, prompt, translation, ui-strings, fragments, cache]
 status: stable
 sources:
-  - imt-lite/prompts/webpage-v3.md
-  - imt-lite/prompts/webpage-markers-v3.md
+  - yakuru/prompts/webpage-v3.md
+  - yakuru/prompts/webpage-markers-v4.md
 ---
 
 # 讓模型對短字串「不要照字面」時，要同時寫明不可改意思、數字符號不可少
