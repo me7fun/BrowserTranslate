@@ -6,6 +6,7 @@ tags: [userscript, tampermonkey, sandbox, security, edge]
 status: stable
 sources:
   - plans/done/imt-lite-loader.md
+  - plans/done/imt-lite-loader-csp.md
 ---
 
 # Tampermonkey 的 @sandbox 設定不保證把腳本和網頁隔開，要實測
@@ -18,6 +19,7 @@ sources:
    - 腳本要在哪些網站執行，是安全範圍的決定，不是方便性的決定；放寬前要讓使用者知道。
    - 腳本能不能動態執行程式（`eval`、`new Function`）由**網頁自己的安全政策**決定，不是由 Tampermonkey 決定。同一支腳本在不同網站會得到不同結果。
 3. **要靠隔離才成立的設計，動工前先在目標瀏覽器上量**，不要讀文件推論。
+4. **網頁擋字串執行，不一定是 CSP 擋的；先分清是誰擋。** YouTube 的 CSP 其實允許 `unsafe-eval`，擋住 `new Function` 與字串 `eval` 的是 Trusted Types。自己建一個具名政策，再用 `(0, eval)(policy.createScript(src))` 就能執行（`new Function(TrustedScript)` 不行）。這條路只有這樣走：換 `@sandbox` 模式在這個環境沒有隔開，Tampermonkey 又把允許動態執行的模式標成不安全。
 
 ## 怎麼量
 

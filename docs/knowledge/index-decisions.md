@@ -1,3 +1,15 @@
 # 决策 — 子索引
 
+- [google-translate-endpoint](/decisions/google-translate-endpoint.md) — Google 引擎以 translate-pa（公開金鑰）為主、失敗退回免費端點，設定頁不放官方金鑰欄位；主端點偶發失敗要連續兩次才冷卻，短字亂翻換端點救不回來，改用介面常見字對照表。
+- [iframe-activation-scope](/decisions/iframe-activation-scope.md) — 框架裡反白、圖片、輸入框預設不啟動是為了避開廣告框、而且有測試鎖住，常被誤當 bug；定案只放寬同網域、佔畫面一半以上的框，廣告框不變。
+- [image-render-erase-and-redraw](/decisions/image-render-erase-and-redraw.md) — 在網頁上把譯文框直接疊在圖上，真實商品圖上字被裁、56 塊蓋滿整張而驗收不過；改由本機伺服器擦掉原字、補背景、嵌入譯文，代價是沒有 Python 環境就沒有圖片翻譯。
 - [image-translation-claude-not-local-ocr](/decisions/image-translation-claude-not-local-ocr.md) — 圖片翻譯只用 Claude 讀圖：本機 OCR＋Google／PLaMo 快但會把圖示當字、併掉並排按鈕、擦不乾淨描邊字，試驗不合格；附重新評估的條件
+- [input-panel-security-boundary](/decisions/input-panel-security-boundary.md) — 寫作面板用 closed Shadow DOM 並擋掉事件外傳，但比腳本更早註冊的網頁監聽仍讀得到按鍵，這個限制已接受；另外定下「網頁文字不可信、結果不自動送出、不寫快取歷史」的邊界。
+- [live-speech-pipeline](/decisions/live-speech-pipeline.md) — 從播放器抓聲音，經本機 faster-whisper（GPU）辨識、常駐的 claude 翻譯後疊成字幕；切段用 Whisper 內建 VAD，「邊講邊出字」預設開，Whisper 輸出簡體時只重轉「判成中文且含簡體專用字」的段。
+- [long-paragraph-sentence-split](/decisions/long-paragraph-sentence-split.md) — 長段落在句尾（。！？；：）切小段、只在節點邊界切，比逐節點翻慢約 3 倍但譯文通順，真 PLaMo 27 段有 16 段不用退回逐節點；提高併句上限與跳過舊格式都試過不採用。
+- [managed-components-install](/decisions/managed-components-install.md) — 元件一律用官方免安裝壓縮包安裝到自己的資料夾（不寫登錄、不加 PATH），pip 要加 --no-cache-dir，暫存與備份用專用名稱，暖機放在提交之後，非官方來源要先問使用者並標明。
+- [manga-two-stage](/decisions/manga-two-stage.md) — 漫畫頁直接請 Claude 一次給框、讀字、翻譯，框位置偏 40–140 px，約 44 塊裡 19 塊落空；改成本機先找對話框、Claude 只讀字與翻譯、再用本機的框畫回去。本機模型讀字（Qwen3-VL）試過未採用。
+- [player-auto-seek-vs-user-seek](/decisions/player-auto-seek-vs-user-seek.md) — Prime Video 在廣告期間會自己發出 seeking，字幕對齊把它當使用者跳轉就藏起譯文約 19.5 秒；改以廣告開始時的正片位置為錨過濾樣本後暫定偏移，通則是靠播放器事件對時間的功能都會被平台自己的自動跳轉騙到。
+- [public-repo-test-images](/decisions/public-repo-test-images.md) — 公開的 repo 只放有公開授權的測試圖（附授權全文）與自製圖；商業網站截圖只放在 repo 外的本機樣本資料夾，且每一類回歸至少要有一張圖抓得到。
+- [server-fetches-images](/decisions/server-fetches-images.md) — 腳本只能連 127.0.0.1，所以圖片翻譯的圖由本機伺服器代下載；不帶 cookie、擋內網位址、限大小與型別、可帶 Referer。以後新增任何由伺服器代抓網址的功能都照這套。
+- [short-paragraph-page-title](/decisions/short-paragraph-page-title.md) — 平假名寫的短詞缺主題時 Claude 會誤判，附上頁面標題後 27 格全對、每批多約 135 token；只附給 Claude 的短段落，快取鍵含標題雜湊，推翻了先前網頁翻譯不帶頁面標題的做法。

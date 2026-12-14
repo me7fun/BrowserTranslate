@@ -5,7 +5,7 @@ description: 漫畫頁直接請 Claude 一次給框、讀字、翻譯，框位�
 tags: [image-translation, manga, claude, local-detection, two-stage, local-model]
 status: stable
 sources:
-  - plans/done/yakuru-manga-two-stage.md
+  - plans/yakuru-manga-two-stage.md（在分支 yakuru-manga-two-stage，尚未進 main）
   - plans/done/yakuru-image-vlm-trial.md
   - branch yakuru-manga-two-stage（a515b7e、f3c56dd、72125ec、e697080、823f61d、8377864）
   - branch yakuru-image-vlm-trial（bab344a）
@@ -61,5 +61,5 @@ sources:
 
 ## 下次從哪接
 
-- 實作在分支 yakuru-manga-two-stage（計畫 plans/done/yakuru-manga-two-stage.md）；試驗程式 tools/twostage-trial 留在本機分支 yakuru-image-twostage，本機 VLM 試驗在 yakuru-image-vlm-trial（兩個都沒推上遠端）。
+- 實作在分支 yakuru-manga-two-stage（計畫 plans/yakuru-manga-two-stage.md）；試驗程式 tools/twostage-trial 留在本機分支 yakuru-image-twostage，本機 VLM 試驗在 yakuru-image-vlm-trial（兩個都沒推上遠端）。
 - 還沒在分享分頁擷取的頁面（少年ジャンプ＋）上實測漫畫路線；一段式在這類頁面的偏移問題要等兩段式上線才算處理。
