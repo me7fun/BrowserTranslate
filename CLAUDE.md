@@ -16,7 +16,7 @@
 ## 長期規則（使用者指定）
 - 只用繁體中文回覆，不要中途換成英文。
 - 主資料夾（`C:\Work\SideProject\BrowserTranslate`）只允許 `git pull --ff-only` 跟上 origin/main；commit、merge、checkout、reset 等其他 git 寫入都在 `.claude/worktrees/` 的 worktree 裡做。
-- agent 不准結束 node 行程（使用者的翻譯伺服器在 8787 埠，連它的子行程都不碰）。
+- 不准結束 8787 伺服器與它的子行程；其他 node 行程要先列出命令列給我確認。
 - 每隻 agent 都寫明模型與思考量。
 - commit 訊息不加署名行。
 - 開 GitHub Release、打 tag 前要先得到使用者同意。
