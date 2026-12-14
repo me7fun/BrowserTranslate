@@ -5,7 +5,7 @@ description: 切句、認縮寫、語言偵測這類規則式判斷永遠有例�
 tags: [review, heuristics, rules, verification, convergence, known-limits]
 status: stable
 sources:
-  - plans/imt-lite-google-piece-retry.md
+  - plans/done/imt-lite-google-piece-retry.md
 ---
 
 # 用規則猜的功能直接送對抗式審查不會收斂

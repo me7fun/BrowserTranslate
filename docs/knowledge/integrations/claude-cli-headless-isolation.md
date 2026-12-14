@@ -5,8 +5,8 @@ description: 不隔離的話，使用者平常的 Claude Code 設定（略過權
 tags: [claude-cli, headless, isolation, security, windows, thinking, json-schema, output-format, image-input, latency, prompt-cache]
 status: stable
 sources:
-  - plans/imt-lite-m1.md
-  - plans/imt-lite-speed.md
+  - plans/done/imt-lite-m1.md
+  - plans/done/imt-lite-speed.md
 ---
 
 # 由程式呼叫 claude -p 要帶整組隔離旗標並自檢

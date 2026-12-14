@@ -5,7 +5,7 @@ description: 模型回傳一段自由文字時，程式猜不準「第幾個括�
 tags: [llm, post-processing, structured-output, translation, cache]
 status: stable
 sources:
-  - plans/imt-lite-m2-glossary.md
+  - plans/done/imt-lite-m2-glossary.md
 ---
 
 # 不要用程式按位置或形狀去改寫模型回傳的自由文字

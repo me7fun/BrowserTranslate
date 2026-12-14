@@ -5,10 +5,10 @@ description: 模型輸出要一格一格對回原文的固定位置（文字節�
 tags: [llm, translation, structured-output, prompt, userscript, whitespace, cache, validation]
 status: stable
 sources:
-  - plans/imt-lite-web-redesign.md
-  - plans/imt-lite-web-marks-keep.md
-  - plans/imt-lite-web-inline-code.md
-  - plans/imt-lite-web-inline-keep.md
+  - plans/done/imt-lite-web-redesign.md
+  - plans/done/imt-lite-web-marks-keep.md
+  - plans/done/imt-lite-web-inline-code.md
+  - plans/done/imt-lite-web-inline-keep.md
 ---
 
 # 請模型把譯文填回原文的每個小格子時，不能規定「每格都要有字」

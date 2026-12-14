@@ -5,7 +5,7 @@ description: taskkill /T 只憑父行程編號認後代，編號被重用時會�
 tags: [windows, process, child-process, node]
 status: stable
 sources:
-  - plans/imt-lite-m1.md
+  - plans/done/imt-lite-m1.md
 ---
 
 # Windows 上不要用 taskkill /T 結束行程樹

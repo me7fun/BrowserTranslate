@@ -5,7 +5,7 @@ description: 腳本在最上層用 GM_setValue 寫完值、馬上用 postMessage
 tags: [userscript, tampermonkey, gm-storage, iframe, postmessage, race]
 status: stable
 sources:
-  - plans/imt-lite-web-embedded.md
+  - plans/done/imt-lite-web-embedded.md
 ---
 
 # 油猴腳本剛寫的儲存值，別的框架馬上去讀可能還讀不到

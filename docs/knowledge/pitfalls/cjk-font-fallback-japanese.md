@@ -5,7 +5,7 @@ description: 字體清單裡中文字體排在日文字體前面時，日文漢�
 tags: [css, font, i18n, japanese, cjk]
 status: stable
 sources:
-  - plans/imt-lite-ui-language.md
+  - plans/done/imt-lite-ui-language.md
 ---
 
 # 顯示日文的區塊要另外指定日文字體

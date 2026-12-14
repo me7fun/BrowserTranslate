@@ -5,7 +5,7 @@ description: 網站會把輸入框等元素整個換成新的（外觀、名稱�
 tags: [userscript, dom, input, async, spa]
 status: stable
 sources:
-  - plans/imt-lite-input-fixes.md
+  - plans/done/imt-lite-input-fixes.md
 ---
 
 # 等非同步結果的期間，手上記住的網頁元素可能已被網站換成另一個長得一樣的

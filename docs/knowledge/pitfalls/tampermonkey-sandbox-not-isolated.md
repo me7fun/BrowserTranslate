@@ -5,7 +5,7 @@ description: 在 Edge＋Tampermonkey 上，標頭寫了 @sandbox JavaScript 或 
 tags: [userscript, tampermonkey, sandbox, security, edge]
 status: stable
 sources:
-  - plans/imt-lite-loader.md
+  - plans/done/imt-lite-loader.md
 ---
 
 # Tampermonkey 的 @sandbox 設定不保證把腳本和網頁隔開，要實測

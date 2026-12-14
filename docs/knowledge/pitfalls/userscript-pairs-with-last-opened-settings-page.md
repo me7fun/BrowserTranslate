@@ -6,7 +6,7 @@ tags: [userscript, tampermonkey, pairing, gm-storage, local-server, verification
 status: stable
 sources:
   - yakuru/userscript/translate.user.js
-  - plans/imt-lite-cache-edit.md
+  - plans/done/imt-lite-cache-edit.md
 ---
 
 # 開了別的埠的設定頁，所有網頁的腳本都會改連那個埠

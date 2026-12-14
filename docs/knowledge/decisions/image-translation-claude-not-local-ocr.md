@@ -5,7 +5,7 @@ description: 本機 OCR＋Google／PLaMo 快很多，但在商業網站圖上會
 tags: [image-translation, ocr, rapidocr, plamo, google-translate, claude, local-model]
 status: stable
 sources:
-  - plans/yakuru-image-ocr-trial.md
+  - plans/done/yakuru-image-ocr-trial.md
   - 實測：9 張商業網站樣本圖的原圖／Claude 版／OCR＋Google／OCR＋PLaMo 並排比對（樣本在 repo 外，不進版控）
 ---
 
@@ -36,7 +36,7 @@ Claude 讀圖時會一起判斷「這是圖示不是字」「這兩個是不同�
 
 ## 什麼情況可以重新評估
 
-- 有能分辨「圖示／文字」、能依版面分塊的本機模型（例如本機的多模態模型），而不是純 OCR。
+- 有能分辨「圖示／文字」、能依版面分塊的本機模型（例如本機的多模態模型），而不是純 OCR。本機多模態模型（Qwen3-VL）已經試過，單段式與只讀字的兩段式都不合格，見 [manga-two-stage](manga-two-stage.md)。
 - 或只針對「表格、整段文字」這類圖開本機路線，並能可靠地判斷一張圖屬於這一類。
 
 重新評估時沿用同一套驗收：原圖、Claude 版、本機版並排逐張看，門檻同上。

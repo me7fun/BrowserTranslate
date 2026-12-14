@@ -5,7 +5,7 @@ description: 往第三方網頁插入譯文時，字級與字色從外層區塊�
 tags: [userscript, webpage-translation, css, contrast, dark-theme]
 status: stable
 sources:
-  - plans/imt-lite-web-fixes.md
+  - plans/done/imt-lite-web-fixes.md
 ---
 
 # 把文字插進別人的網頁：樣式要從實際帶字的那一層量，藏原文不要整個拿掉

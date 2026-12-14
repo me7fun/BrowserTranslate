@@ -5,8 +5,8 @@ description: 腳本用 GM_xmlhttpRequest 同時送出多筆請求時，預設一
 tags: [userscript, tampermonkey, gm-xmlhttprequest, concurrency, localhost]
 status: stable
 sources:
-  - plans/imt-lite-m2-fixes.md
-  - plans/imt-lite-speed.md
+  - plans/done/imt-lite-m2-fixes.md
+  - plans/done/imt-lite-speed.md
   - https://github.com/Tampermonkey/tampermonkey/issues/2215
 ---
 

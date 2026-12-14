@@ -5,7 +5,7 @@ description: 載入器從自己的伺服器下載新程式來執行，可免去�
 tags: [userscript, tampermonkey, loader, auto-update, metadata]
 status: stable
 sources:
-  - plans/imt-lite-loader.md
+  - plans/done/imt-lite-loader.md
 ---
 
 # 油猴腳本的「自己換新版」載入器換得了程式、換不了標頭

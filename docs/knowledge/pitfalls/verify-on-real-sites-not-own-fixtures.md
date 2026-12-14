@@ -5,7 +5,7 @@ description: 自製測試頁的結構只包含自己想得到的情況，全過�
 tags: [verification, acceptance, userscript, translation, fixtures, regression]
 status: stable
 sources:
-  - plans/imt-lite-web-redesign.md
+  - plans/done/imt-lite-web-redesign.md
 ---
 
 # 會改別人網頁的功能，自製測試頁全過不能當成驗收通過
