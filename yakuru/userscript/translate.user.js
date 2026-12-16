@@ -14734,9 +14734,10 @@ function startImage(diag, loaderHost) {
   // 成功 { frame, at } 或 { issue }（限制成立、這張這次不成）；失敗 { why }（已解除限制，照舊路）；{ why, stop }（解除不成、串流已停）
   async function limOpen(t, est, target, x) {
     // roundAt＝最近一輪完成的時刻（建立時＝建立完成）；idle＝那之後累計的靜止時間；stuckAt＝退回 moving 的計時起點（一輪完成、停頓格、
-    // 暫停中重新起算）；lapse＝有效判定已逾期、譯圖已照「沒有判定」藏過（下一輪完成才清掉）；sum＝上一輪逐張判定的摘要（診斷）
-    const L = { target, rt: null, iso: null, isoReadds: 0, round: null, roundAt: 0, stuckAt: 0, n: 0, checkAt: 0, geo: null, prevAt: null, paused: false, sampling: null,
-      idle: 0, lapse: false, sum: '' };
+    // 暫停中重新起算；連續的停頓格只算第一格）；stalled＝上一格是停頓格；lapse＝有效判定已逾期、譯圖已照「沒有判定」藏過（下一輪完成
+    // 才清掉）；sum＝上一輪逐張判定的摘要（診斷）
+    const L = { target, rt: null, iso: null, isoReadds: 0, round: null, roundAt: 0, stuckAt: 0, n: 0, checkAt: 0, geo: null, prevAt: null, stalled: false, paused: false,
+      sampling: null, idle: 0, lapse: false, sum: '' };
     const gone = () => est.dead || tab !== t || t.track.readyState === 'ended' || t.limPend !== L || !x.live();
     est.L = L;
     est.tag = String(target.tagName || '').toLowerCase().slice(0, 16);
@@ -14972,6 +14973,7 @@ function startImage(diag, loaderHost) {
   // 譯圖：最近一輪完成後超過 FOLLOW_HOLD_MS（牆上時間，在動也算）、或那之後累計的靜止時間超過 PAGE_SIG_MS＋TAB_FRAME_MS、或停頓格
   //（有效判定逾期）→ 翻好的照「沒有判定」藏起來一次（limHoldAll），之後一輪內補判、沒換就顯示回來。
   // 停頓格（和上一格隔超過 TAB_STALL_MS）：進行中的一輪作廢重開（停頓前 ping 的影格不用），看門狗與出口從這一格重新起算
+  //（連續的停頓格只算第一格）
   function limRound(t, now) {
     const L = t.lim;
     const V = limView(L);
@@ -14992,9 +14994,11 @@ function startImage(diag, loaderHost) {
     const dt = stall ? 0 : gap;
     if (stall) {
       L.round = null;
-      L.stuckAt = now;
+      // 出口只在一段連續停頓格的第一格重新起算：看得見的頁面一直每格都停頓（每秒不到 2 格）時一輪都做不完，照樣在 TAB_MOVE_MAX 後退回
+      if (!L.stalled) L.stuckAt = now;
       limLapse(L, now, 'stall');
     }
+    L.stalled = stall;
     if (L.paused) L.stuckAt = now;   // 容器不在畫面裡的暫停不算進出口
     if (moving) L.round = null;
     else L.idle += dt;

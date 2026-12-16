@@ -7741,6 +7741,23 @@ test('只拍閱讀器容器（審查 A3b）：停頓前 ping、停頓中才送�
   }
 });
 
+test('只拍閱讀器容器（審查 A3c）：看得見的頁面一直每格都隔超過 TAB_STALL_MS（每格都是停頓格、一輪都做不完）→ 不會一直藏著不退回：連續停頓的第一格起超過 TAB_MOVE_MAX 退回 moving，之後照舊路', async () => {
+  const env = limEnv();
+  await limFollow(env);
+  await untilRound(env);
+  let firstT = null;
+  let dropT = null;
+  for (let i = 0; i < 40 && dropT === null; i++) {
+    env.t += us.TAB_STALL_MS + 100 - 17;   // 每格動畫幀隔 600 ms
+    if (firstT === null) firstT = env.t;
+    await pump(env, 1);
+    if (limDrops(env).length) dropT = env.t - 17;
+  }
+  assert.deepEqual(limDrops(env).map((d) => d.why), ['moving']);
+  assert.ok(dropT - firstT > us.TAB_MOVE_MAX && dropT - firstT <= us.TAB_MOVE_MAX + 600, String(dropT - firstT));
+  assert.equal(env.tracks[0].stops, 0, '不停分享');
+});
+
 test('只拍閱讀器容器（審查 A：正常情況不變）：滾輪 1～3 格連續捲（每格動畫約 0.3 秒）、捲完靜止、靜止時點空白 → 每一下都 kept、疊層全程顯示、沒有新請求、不退回', async () => {
   for (const notches of [1, 2, 3]) {
     const env = limEnv();
