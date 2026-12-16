@@ -74,6 +74,10 @@ WALL_LEN = 2.0          # 斜的、彎的框線碎片最長 2 個字：主字級
 WALL_CROSS = 0.25       # 兩側白底接觸點的重心沿碎片走向錯開超過長度的 1/4＝橫跨框線的筆畫（約錯開 1/2）、不是沿著框線
                         #   的碎片（約 0）；取兩者中間（見 wall_pieces）
 FALLBACK_MORE = 1.5     # 退路的框比新做法多出一半以上的字（墨水面積）＝新做法只找到半段（見 detect_page）
+LOST_CHARS = 2          # 第 5 條換成退路的緊框會讓幾個字沒有框（退路別塊也沒框到）就不換：字大小的成員至少 2 個、墨水
+                        #   合計至少 2 個字（以退路那一塊每字平均墨水算）＝自己就夠成一群字（group_pass 每群至少 2 個字大小
+                        #   的成員）。多尺寸掃描（四套共 5800 多個變體、第 5 條動的 65 處）：該換的丟 0–1 個成員（墨水最多
+                        #   1.84 字），或 2 粒雜點（合計 0.52 字）；不該換的（退路漏掉同一句的一整欄）丟 5–6 個、5.6–7.9 字
 
 FONT_DIR = os.path.join(os.environ.get('WINDIR') or r'C:\Windows', 'Fonts')
 
@@ -222,9 +226,12 @@ def detect_page(rgb, gray):
     #      白底連起來才有的（例：衣服的細摺線被當成牆，旁白所在的衣服白底變成「泡」，框往上長進隔壁沒收的「翠様」，
     #      擦字把「様」擦掉），照舊做法當成不在封閉框裡。只換「框進別一群字」的：新做法照泡形補進句尾的「…!!」、
     #      擦字照泡形（detect-v2 修好的）不換。
-    #   5. 只重疊一塊、同一個字級、退路這一塊的成員全都在新做法那一塊裡、而且比較少 → 新做法多收的是舊做法不認的
-    #      元件（泡外的雜線、隔壁瓣的半句、隔壁泡的整段），用退路比較緊的框。
-    #      已知不處理（往安全方向）：多收的是隔壁瓣的真字、退路又沒找到那一瓣時，那一瓣不翻（和舊做法相同）。
+    #   5. 只重疊一塊、同一個字級、退路這一塊不是擬聲、成員全都在新做法那一塊裡而且比較少 → 新做法多收的是舊做法
+    #      不認的元件（泡外的雜線、隔壁瓣的半句、隔壁泡的整段），用退路比較緊的框。
+    #      例外：換了會讓 LOST_CHARS 個以上字大小的成員沒有框（退路的別一塊也沒框到它們）時不換、用新做法的框——
+    #      那是退路自己漏掉的同一句的一整欄（例：橢圓泡裡三欄直書，退路只找到左邊兩欄，換了最右邊「その女性は」那欄
+    #      就留在圖上沒翻）。多收的是隔壁泡的整段時，退路另有一塊框到那一段（換完照第 1 條收），照換。
+    #      已知不處理（往安全方向）：多收的是隔壁瓣的一個字、退路又沒找到那一瓣時，那個字不翻（和舊做法相同）。
     #   其他重疊（同一段字，退路只多了碎片）→ 用新做法的。
     #   換掉新做法的框之後，前面因為和它重疊而沒收的退路框可能已經不重疊了（例：新做法把相鄰兩個泡的字併成一塊，
     #   第 5 條換成右泡的緊框後，左泡的退路框就該照第 1 條收）——重看到沒有變動為止。
@@ -235,17 +242,23 @@ def detect_page(rgb, gray):
     while changed:
         changed = False
         for b in list(pending):
-            if merge_fallback(b, accepted):
+            if merge_fallback(b, accepted, fb):
                 pending.remove(b)
                 changed = True
     for b in accepted:
-        del b['_ids'], b['_ink'], b['_wdep'], b['_grew']
+        del b['_ids'], b['_ink'], b['_wdep'], b['_grew'], b['_big']
     return {'width': W, 'height': H, 'charPx': round(char, 1), 'blocks': reading_order(accepted)}
 
 
-def merge_fallback(b, accepted):
+def merge_fallback(b, accepted, fb):
     # 退路的一塊 b 和目前收下的 accepted 怎麼取捨（第 1–5 條見 detect_page 的 M）；收了 b 回 True（accepted 就地改）。
     #   退路自己的各塊互不重疊（run() 裡已經取捨過），所以被換掉的只會是新做法的框，重看幾次一定停。
+    #   fb＝退路的全部框（第 5 條看新做法多收的字有沒有被退路的別一塊框到）。
+    # 已知不處理：
+    #   - 第 0 條在新做法把一段直書橫切成上下兩框時，只靠碎片才過關、退路又沒佐證的那半（排成橫的）不收，那段只剩
+    #     另一半（例：一句直書只剩上半有框；detect-v3 本來就切成兩半，舊做法那一頁不走漫畫路線）。
+    #   - 第 5 條的例外（往危險方向）：多收的是隔壁瓣或隔壁泡的兩個字以上、退路又沒找到那一段時，照新做法框成一塊
+    #     （和 detect-v3 相同；多尺寸掃描裡沒遇到）。
     cl = [o for o, _, _, _ in clashes_of(b, accepted)]
     swap = False
     if not cl:
@@ -260,7 +273,12 @@ def merge_fallback(b, accepted):
                 and o['_grew'] and not b['_grew']):
             swap = True                                                   # 4
         elif b['_ids'] < o['_ids'] and b['scale'] == o['scale'] and b['kind'] != 'sfx':
-            swap = True                                                   # 5
+            # 例外：換了會丟掉的字大小成員（退路的別一塊也沒框到）夠成一欄字——LOST_CHARS 個以上、墨水合計也有
+            #   LOST_CHARS 個字（以退路這一塊每個字的平均墨水算；擋掉泡裡兩粒雜點這種「個數夠、墨水不夠」的）
+            lost = [i for i in o['_big'] if i not in b['_ids'] and not any(f is not b and i in f['_ids'] for f in fb)]
+            per = sum(b['_big'].values()) / float(max(1, len(b['_big'])))
+            if len(lost) < LOST_CHARS or sum(o['_big'][i] for i in lost) < LOST_CHARS * per:
+                swap = True                                               # 5
     if swap:
         for o in cl:
             accepted.remove(o)
@@ -650,6 +668,7 @@ def group_pass(gray, ink, white, lab, comps, char, k, W, H, base, wall, fallback
             'regular': round(f['regular'], 3), 'sizecv': round(f['sizecv'], 3), 'chars': round(f['chars'], 1),
             'regionArea': ra, '_reg': int(reg),
             '_ids': frozenset(members), '_ink': sum(keep[i][4] for i in members if i not in wall), '_wdep': wdep,
+            '_big': {i: keep[i][4] for i in big},     # 字大小的成員 → 墨水面積（第 5 條的例外用）
         })
 
     refine(blocks, ink, rlab, W, H)
