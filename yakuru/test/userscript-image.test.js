@@ -5887,3 +5887,521 @@ test('跟讀 [54]：跨頁的另一半有疑義就不收——單頁的閱讀區
   r.go(1);
   assert.deepEqual(await cwRun(r, 8000), [r.pages[1][1].cv.content], '只翻中間那張');
 });
+
+// ===========================================================================
+// 只拍閱讀器容器（plans/yakuru-tab-element-capture.md 包 1，測試 1–44）
+// ===========================================================================
+
+const limEnv = (o = {}) => tabEnv({ restrict: true, lazy: true, ...o });
+const grabsOf = (env) => env.by('img-page').filter((d) => d.action === 'tab-grab');
+const limDrops = (env) => env.by('img-page').filter((d) => d.action === 'tab-lim-drop');
+const unlims = (env) => env.by('img-page').filter((d) => d.action === 'tab-unlim');
+const isoOf = (el) => [el.style.props.isolation, el.style.prio.isolation];
+const nullTo = (env) => env.lims.to.filter((x) => x === null).length;
+const limCrops = (env) => env.crops.filter((c) => c.lim && c.a[2] > 2);
+const pingColor = (env) => { const p = pingEl(env); return p ? p.style.props['background-color'] : null; };
+// GigaViewer 跟讀開著、譯圖裝上（tabFollow 的同款）；回 { cvs, wrap, nav }
+async function limFollow(env, o = {}) {
+  const r = giga(env, { lefts: [52], ...o });
+  hideBall(env);
+  await tabGo(env);
+  await tabDoneAll(env);
+  frame(env);
+  return r;
+}
+// 自動開始的那幾張：回設定、推進到擷取送出、全部回 done
+async function autoDone(env, n = 40) {
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  await pump(env, n);
+  return tabDoneAll(env);
+}
+// 一段操作的軌跡（等同性比對）：請求路徑、診斷（拿掉時間與限制相關的行與欄位）、疊層、串流停了幾次
+function traceOf(env) {
+  const strip = (d) => { const o = { ...d }; for (const k of ['ms', 'lim', 'k', 'limMs', 'tag', 'limFails']) delete o[k]; return o; };
+  return {
+    req: env.requests.map((r) => r.path),
+    diags: env.diags().filter((d) => !/^tab-(lim|unlim)/.test(d.data.action || '')).map((d) => [d.event, strip(d.data)]),
+    ov: part(env, 'ov').map(shown),
+    stops: (env.tracks || []).map((t) => t.stops),
+  };
+}
+
+test('只拍閱讀器容器 [1]：沒開跟讀 → 擷取、交件、使用者動作全程 fromElement 0 次、沒有 isolation 寫入；請求、診斷、疊層和沒有 RestrictionTarget 時相同', async () => {
+  const run = async (restrict) => {
+    const env = tabEnv({ restrict, opts: { gmStore: paired({ settingsCache: NOFOLLOW_CACHE() }) } });
+    const { wrap } = giga(env);
+    await tabGo(env, { settings: NOFOLLOW() });
+    await tabDoneAll(env);
+    frame(env);
+    arrow(env);
+    await pump(env, 30);
+    return { env, wrap };
+  };
+  const a = await run(true);
+  const b = await run(false);
+  assert.equal(a.env.lims.from.length, 0);
+  assert.equal(a.env.lims.to.length, 0);
+  assert.deepEqual(isoOf(a.wrap), [undefined, undefined]);
+  assert.deepEqual(a.env.by('img-clear').map((d) => d.why), ['user', 'user'], '使用者動了照舊收掉');
+  assert.deepEqual(JSON.parse(JSON.stringify(a.env.diags())), JSON.parse(JSON.stringify(b.env.diags())), '診斷逐行相同');
+  assert.deepEqual(traceOf(a.env), traceOf(b.env));
+});
+
+test('只拍閱讀器容器 [2]：閒置有 RestrictionTarget、沒有任何擷取 → 沒有任何呼叫、沒有 isolation 寫入', async () => {
+  const env = limEnv();
+  const { wrap } = giga(env);
+  await settle(env);
+  await pump(env, 30);
+  assert.equal(env.lims.from.length, 0);
+  assert.deepEqual(isoOf(wrap), [undefined, undefined]);
+  assert.equal(pingEl(env), null);
+});
+
+test('只拍閱讀器容器 [3]：跟讀中建立成功——第一次擷取照舊藏宿主＋標記，標記段後 lim ok、k 符合倍率、容器是最外層的 wrap；送出的圖和舊路同尺寸、拍的是限制後的那一格；下一次擷取不藏、不放標記、不藏懸浮球，送出去的沒有 +self／+mark', async () => {
+  const env = limEnv({ scale: 2 });
+  const { wrap, cvs } = giga(env);
+  hideBall(env);
+  ballOf(env).style.setProperty('display', 'block');   // 懸浮球看得到（舊路擷取會藏它）
+  pageKey(env);
+  await env.grant();
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  let hid = 0;
+  let mk = 0;
+  let ball = 0;
+  let span = 0;
+  let after = false;
+  await pump(env, 60, { before: () => {
+    if (!after && grabsOf(env).length >= 1) after = true;
+    if (after && grabsOf(env).length < 2) {   // 第二張的擷取期間
+      span++;
+      if (hideOn(env)) hid++;
+      if (marksOf(env).length) mk++;
+      if (ballOf(env).style.getPropertyValue('display') === 'none') ball++;
+    }
+  } });
+  const g = grabsOf(env);
+  assert.equal(g[0].lim, 'ok', JSON.stringify(g[0]));
+  assert.equal(g[0].k, 2);
+  assert.equal(g[0].tag, 'div');
+  assert.equal(g[1].stage, 'lim', '第二張走限制後的軌道');
+  assert.deepEqual(env.lims.from, [wrap], '容器是最外層的 wrap（不是 body、不是每頁）');
+  assert.deepEqual(env.lims.to, [wrap]);
+  assert.deepEqual(isoOf(wrap), ['isolate', 'important']);
+  assert.ok(span >= 1, String(span));
+  assert.deepEqual([hid, mk, ball], [0, 0, 0], '第二張擷取期間不藏、不放標記、不藏懸浮球');
+  const bodies = await tabDoneAll(env);
+  assert.deepEqual(bodies.map((b) => jpegOf(b.imageBase64)).sort(), ['JPEG:tab:p52:0.92', 'JPEG:tab:p600:0.92']);
+  assert.deepEqual(env.dom.ctl.toBlobs.map((b) => `${b.w}x${b.h}`), ['1096x1600', '1096x1600'], '和舊路同尺寸（倍率 2）');
+  assert.deepEqual(env.by('img-capture').map((d) => d.via), ['lim', 'lim']);
+  assert.ok(limCrops(env).length >= 4, '擷取與裝上前再驗都從限制後的影格裁');
+  assert.equal(env.crops.filter((c) => c.a[2] > 2 && !c.lim).length, 0);
+  frame(env);
+  assert.equal(part(env, 'ov').filter(shown).length, 2);
+  assert.equal(host(env).style.getPropertyValue('z-index'), '2147483645');
+  assert.deepEqual(marksOf(env), []);
+  assert.ok(pingEl(env), 'ping 元素在宿主裡');
+  assert.deepEqual([pingEl(env).style.props.left, pingEl(env).style.props.top, pingEl(env).style.props['z-index']], ['0px', '50%', '5']);
+  assert.deepEqual(env.by('img-error'), []);
+  void cvs;
+});
+
+test('只拍閱讀器容器 [4]：跟讀結束（不是 Alt+P：讀回的設定說關）→ restrictTo(null)、isolation 還原、ping 拿掉；顯示中的 tab 譯圖照「使用者動了」收掉；之後沒開跟讀的擷取 fromElement 0 次；再按 Alt+P 還原 → 串流停', async () => {
+  const env = limEnv();
+  const { wrap, cvs } = await limFollow(env, { lefts: [52, 600] });
+  assert.equal(grabsOf(env)[0].lim, 'ok');
+  arrow(env);   // 兩張藏起來
+  cvs[1].content = 'p600-next';
+  await pump(env, 200);   // 第二張換頁 → 收掉、自動開始（設定還沒回）；第一張沒換 → 3 秒後顯示回來
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped']);
+  assert.ok(shown(part(env, 'ov')[0]), '第一張顯示回來');
+  const from = env.lims.from.length;
+  for (const r of live(env, '/api/settings')) reply(r, 200, NOFOLLOW());
+  await settle(env);
+  assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'off' }]);
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped', 'user'], '顯示中的那張收掉');
+  assert.deepEqual(limDrops(env).map((d) => d.why), ['follow']);
+  await pump(env, 40);
+  assert.equal(nullTo(env), 1, '解除限制');
+  assert.deepEqual(unlims(env).map((d) => d.ok), [true]);
+  assert.deepEqual(isoOf(wrap), [undefined, undefined]);
+  assert.equal(pingEl(env), null);
+  assert.deepEqual(marksOf(env), []);
+  assert.equal(host(env).style.getPropertyValue('z-index'), '2147483645');
+  assert.equal(jpegOf(last(env, SUBMIT).body.imageBase64), 'JPEG:tab:p600-next:0.92', '第二張照舊路擷取');
+  assert.equal(env.lims.from.length, from, '沒開跟讀：不再試');
+  assert.equal(env.tracks[0].stops, 0);
+  pageKey(env);
+  assert.equal(env.tracks[0].stops, 1, '再按 Alt+P 還原：串流停');
+});
+
+test('只拍閱讀器容器 [6]：watchTab 的防線——建立中跟讀就結束了（另一張讀回的設定說關），建立完成時限制在、跟讀不在 → 下一次 watchTab 解除（restrictTo(null)、isolation 還原、理由 follow）', async () => {
+  const env = limEnv();
+  const { wrap } = giga(env);
+  hideBall(env);
+  pageKey(env);
+  await env.grant();
+  const reqs = live(env, '/api/settings');
+  assert.equal(reqs.length, 2);
+  reply(reqs[0], 200, CONTENT_SETTINGS());
+  await settle(env);
+  let ended = false;
+  await pump(env, 80, { before: () => {
+    if (!ended && env.lims.from.length === 1) { ended = true; reply(reqs[1], 200, NOFOLLOW()); }
+  } });
+  assert.ok(ended);
+  assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'off' }]);
+  assert.equal(grabsOf(env)[0].lim, 'ok', '建立照樣完成');
+  assert.deepEqual(limDrops(env).map((d) => d.why), ['follow']);
+  assert.equal(nullTo(env), 1);
+  assert.deepEqual(isoOf(wrap), [undefined, undefined]);
+  assert.equal(pingEl(env), null);
+  assert.equal(env.tracks[0].stops, 0);
+});
+
+test('只拍閱讀器容器 [7]：不支援（沒有 RestrictionTarget、沒有 restrictTo、沒有 requestVideoFrameCallback）→ 不呼叫 fromElement；同一條串流之後不再試；照舊路擷取', async () => {
+  for (const kind of ['no-rt', 'no-restrictTo', 'no-rvfc']) {
+    const env = kind === 'no-rt' ? tabEnv({ lazy: true }) : limEnv();
+    if (kind === 'no-rvfc') env.dom.ctl.noVfc = true;
+    giga(env);
+    hideBall(env);
+    pageKey(env);
+    await env.grant();
+    if (kind === 'no-restrictTo') delete env.tracks[0].restrictTo;
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env, 80);
+    const g = grabsOf(env);
+    assert.equal(env.lims.from.length, 0, kind);
+    assert.equal(g[0].lim, 'unsupported', kind);
+    assert.equal(g[1].lim, undefined, `${kind}：第二張不再試`);
+    assert.equal(g[0].limFails, 0, kind);
+    assert.deepEqual((await tabDoneAll(env)).map((b) => jpegOf(b.imageBase64)).sort(), ['JPEG:tab:p52:0.92', 'JPEG:tab:p600:0.92'], kind);
+  }
+});
+
+test('只拍閱讀器容器 [8]：沒有合格的容器（canvas 直接在 body 底下、容器沒有整個在視窗內）→ notarget：不呼叫 fromElement、不計次、照舊路；捲回來後下一次擷取建立成功', async () => {
+  {
+    const env = limEnv();
+    const nav = env.dom.document.createElement('div');
+    nav.rect = rectAt(0, 0, 1200, 800);
+    env.dom.body.appendChild(nav);
+    addCanvas(env, { rect: rectAt(52, 0, 548, 800), w: 822, h: 1200, content: 'p52', tainted: true, css: { pointerEvents: 'none' } });
+    env.at = () => [nav, env.dom.body, env.dom.html];
+    hideBall(env);
+    await tabGo(env);
+    assert.deepEqual(grabsOf(env).map((d) => [d.lim, d.limFails]), [['notarget', 0]]);
+    assert.equal(env.lims.from.length, 0);
+    assert.deepEqual((await tabDoneAll(env)).map((b) => jpegOf(b.imageBase64)), ['JPEG:tab:p52:0.92']);
+  }
+  {
+    const env = limEnv();
+    const { wrap } = giga(env);
+    wrap.rect = rectAt(0, -50, 1200, 900);   // 頁面捲動中：容器上緣在視窗外
+    hideBall(env);
+    pageKey(env);
+    await env.grant();
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env, 80, { before: () => { if (grabsOf(env).length >= 1) wrap.rect = rectAt(0, 0, 1200, 800); } });
+    assert.deepEqual(grabsOf(env).map((d) => [d.lim, d.limFails]), [['notarget', 0], ['ok', 0]]);
+    assert.deepEqual(env.lims.from, [wrap]);
+  }
+});
+
+// 不貼齊視窗、和視窗同比例的容器（1000×667 在 1200×800 裡）
+function insetReader(env) {
+  const r = unhitReader(env, { lefts: [], tainted: true });
+  r.wrap.rect = rectAt(100, 67, 1000, 667);
+  r.cvs = [152, 600].map((left) => addCanvas(env, { rect: rectAt(left, 67, 448, 667), w: 672, h: 1000, content: `p${left}`, tainted: true, css: { pointerEvents: 'none' }, parent: r.wrap }));
+  return r;
+}
+
+test('只拍閱讀器容器 [9]–[13]：建立失敗——被拒（Not implemented.）、一格都不出（silent，含同比例內縮的容器：留著的整頁舊格不可當成生效）、整頁影格（noeffect）、大小不合（ratio）、沒有 captureTime（nocapt）→ 解除、isolation 還原、這次照舊路成功；計次與不再試', async () => {
+  const cases = [
+    ['reject', (env) => { env.scr.limMode = 'reject'; }, 1, true],
+    ['silent', (env) => { env.scr.silent = true; }, 1, true],
+    ['silent', (env) => { env.scr.silent = true; }, 1, true, insetReader],
+    ['noeffect', (env) => { env.scr.noEffect = true; }, 0, false],
+    ['ratio', (env) => { env.scr.limSize = { w: 1000, h: 300 }; }, 1, true],
+    ['nocapt', (env) => { env.scr.noCaptureTime = true; }, 0, false],
+  ];
+  for (const [why, set, fails, again, fixture] of cases) {
+    const env = limEnv();
+    set(env);
+    const { wrap } = (fixture || giga)(env);
+    hideBall(env);
+    pageKey(env);
+    await env.grant();
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env, 200);
+    const g = grabsOf(env);
+    assert.deepEqual([g[0].lim, g[0].limFails], [why, fails], why);
+    assert.equal(g[0].ok, true, `${why}：這次照舊路成功`);
+    assert.equal(nullTo(env), again ? 2 : 1, `${why}：每次失敗都解除`);
+    assert.deepEqual(unlims(env).map((d) => d.ok), again ? [true, true] : [true], why);
+    assert.deepEqual(isoOf(wrap), [undefined, undefined], why);
+    assert.equal(pingEl(env), null, why);
+    assert.equal(env.tracks[0].stops, 0, why);
+    assert.equal(g[1].lim, again ? why : undefined, `${why}：第二張${again ? '再試' : '不再試'}`);
+    const sent = (await tabDoneAll(env)).map((b) => jpegOf(b.imageBase64)).sort();
+    assert.equal(sent.length, 2, why);
+    assert.ok(sent.every((s) => /^JPEG:tab:p\d+:0\.92$/.test(s)), `${why}：${sent.join('|')}`);
+    assert.equal(env.crops.filter((c) => c.lim).length, 0, `${why}：沒有用限制後的影格`);
+    assert.deepEqual(marksOf(env), [], why);
+    assert.equal(host(env).style.getPropertyValue('z-index'), '2147483645', why);
+  }
+});
+
+test('只拍閱讀器容器 [14]：堆疊環境——容器已有 transform → 不寫 isolation；原本就有行內 isolation: auto !important → 還原後值與優先順序逐一相同；網站中途把值改掉 → 不覆寫回去', async () => {
+  {
+    const env = limEnv();
+    const { wrap } = giga(env, { lefts: [52] });
+    wrap.css = { ...wrap.css, transform: 'translateZ(0px)' };
+    hideBall(env);
+    await tabGo(env);
+    assert.equal(grabsOf(env)[0].lim, 'ok');
+    assert.deepEqual(isoOf(wrap), [undefined, undefined], '已經是堆疊環境：不寫');
+    assert.equal(limCrops(env).length, 1);
+  }
+  {
+    const env = limEnv();
+    const { wrap } = giga(env, { lefts: [52] });
+    wrap.style.setProperty('isolation', 'auto', 'important');
+    hideBall(env);
+    await tabGo(env);
+    assert.equal(grabsOf(env)[0].lim, 'ok');
+    assert.deepEqual(isoOf(wrap), ['isolate', 'important']);
+    pageKey(env);   // 還原
+    assert.deepEqual(isoOf(wrap), ['auto', 'important'], '值與優先順序逐一相同');
+  }
+  {
+    const env = limEnv();
+    const { wrap } = giga(env, { lefts: [52] });
+    hideBall(env);
+    await tabGo(env);
+    assert.deepEqual(isoOf(wrap), ['isolate', 'important']);
+    wrap.style.setProperty('isolation', 'auto');   // 網站改掉
+    pageKey(env);
+    assert.deepEqual(isoOf(wrap), ['auto', undefined], '網站改過的保留');
+  }
+});
+
+test('只拍閱讀器容器 [15]：三個 await 不回（fromElement、restrictTo(rt)、restrictTo(null)）→ 佇列不卡；前兩個這次照舊路有結果、後續擷取照常；restrictTo(null) 不回或被拒 → 停掉串流（limit）、跟讀結束、提示 imgFollowOff', async () => {
+  for (const mode of ['from', 'lim']) {
+    const env = limEnv();
+    if (mode === 'from') env.scr.fromMode = 'hang'; else env.scr.limMode = 'hang';
+    giga(env);
+    hideBall(env);
+    pageKey(env);
+    await env.grant();
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env, 200);
+    const g = grabsOf(env);
+    assert.deepEqual(g.slice(0, 2).map((d) => [d.ok, d.lim]), [[true, 'timeout'], [true, 'timeout']], mode);
+    assert.equal(nullTo(env), mode === 'from' ? 0 : 2, `${mode}：呼叫過 restrictTo(rt) 才解除`);
+    assert.equal(env.tracks[0].stops, 0);
+    assert.equal((await tabDoneAll(env)).length, 2, mode);
+  }
+  for (const unlim of ['hang', 'reject']) {
+    const env = limEnv();
+    env.scr.limMode = 'reject';   // 建立失敗 → 解除
+    env.scr.unlimMode = unlim;
+    giga(env);
+    hideBall(env);
+    pageKey(env);
+    await env.grant();
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env, 150);
+    assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-stop').map((d) => d.why), ['limit'], unlim);
+    assert.equal(env.tracks[0].stops, 1, unlim);
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'stream' }], unlim);
+    assert.equal(bubbleOf(env).textContent, M.imgFollowOff, unlim);
+    assert.equal(live(env, SUBMIT).length, 0, unlim);
+    assert.deepEqual(tips(env), [M.imgPageUnreadable, M.imgPageUnreadable], `${unlim}：兩張都有結果（佇列沒卡住）`);
+    assert.deepEqual(marksOf(env), [], unlim);
+    assert.equal(host(env).style.getPropertyValue('z-index'), '2147483645', unlim);
+  }
+});
+
+test('只拍閱讀器容器 [16]：解除後等不到合格的整頁影格（restrictTo(null) 成功但一直照限制拍）→ 停掉串流（limit）；解除放的標記拿掉、宿主層級回原值、isolation 還原、跟讀結束、提示 imgFollowOff', async () => {
+  const env = limEnv();
+  const { wrap } = await limFollow(env);
+  env.scr.unlimMode = 'noop';
+  const h = host(env);
+  wrap.appendChild(h);   // 圖片宿主被搬進容器 → host 退回
+  await pump(env, 40);
+  assert.deepEqual(limDrops(env).map((d) => d.why), ['host']);
+  assert.ok(marksOf(env).length === 4, '解除時四角放標記');
+  assert.equal(h.style.getPropertyValue('z-index'), '2147483647');
+  await pump(env, 80);
+  assert.deepEqual(unlims(env).map((d) => d.ok), [false]);
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-stop').map((d) => d.why), ['limit']);
+  assert.deepEqual(marksOf(env), []);
+  assert.equal(h.style.getPropertyValue('z-index'), '2147483645');
+  assert.deepEqual(isoOf(wrap), [undefined, undefined]);
+  assert.equal(pingEl(env), null);
+  assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'stream' }]);
+  assert.equal(bubbleOf(env).textContent, M.imgFollowOff);
+});
+
+test('只拍閱讀器容器 [17]：限制段進行中（restrictTo 還沒回）按 Alt+P 還原、track 結束、進全螢幕 → 標記、懸浮球、宿主層級、isolation 都還原；緊接著開新串流，舊串流的收尾不停掉新串流', async () => {
+  for (const how of ['restore', 'ended', 'fullscreen']) {
+    const env = limEnv();
+    env.scr.limMode = 'hang';
+    const { wrap } = giga(env, { lefts: [52] });
+    const h = () => host(env);
+    pageKey(env);
+    await env.grant();
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env, 60, { before: () => {
+      if (env.lims.to.length !== 1 || env.scr.done) return;
+      env.scr.done = true;
+      assert.ok(marksOf(env).length === 4 && hideOn(env), `${how}：限制段中標記在、宿主藏著`);
+      if (how === 'restore') pageKey(env);
+      if (how === 'ended') env.endTrack();
+      if (how === 'fullscreen') { env.dom.document.fullscreenElement = env.dom.body; dispatch(env, env.dom.document, 'fullscreenchange'); }
+    } });
+    assert.ok(env.scr.done, how);
+    assert.deepEqual(marksOf(env), [], how);
+    assert.equal(hideOn(env), false, how);
+    assert.equal(ballOf(env).style.getPropertyValue('display'), 'block', how);
+    assert.equal(h().style.getPropertyValue('z-index'), '2147483645', how);
+    assert.deepEqual(isoOf(wrap), [undefined, undefined], how);
+    // 新串流（舊的 restrictTo(rt) 還掛著，1 秒後才逾時）
+    env.dom.document.fullscreenElement = null;
+    env.scr.limMode = 'ok';
+    for (let i = 0; i < 2 && env.media.calls.length < 2; i++) pageKey(env);
+    assert.equal(env.media.calls.length, 2, how);
+    await env.grant();
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env, 120);
+    assert.equal(env.tracks[1].stops, 0, `${how}：新串流沒被停`);
+    assert.equal(grabsOf(env).slice(-1)[0].lim, 'ok', how);
+    assert.equal(jpegOf(last(env, SUBMIT).body.imageBase64), 'JPEG:tab:p52:0.92', how);
+    assert.equal(h().style.getPropertyValue('z-index'), '2147483645', how);
+  }
+});
+
+test('只拍閱讀器容器 [18]：解除進行中串流被停、緊接著開新串流 → 舊的解除結束時不停串流、不拿掉新串流的標記、不動新的宿主層級；新串流的擷取照常、結束後宿主層級回到最初的值', async () => {
+  for (const unlim of ['hang', 'noop']) {
+    const env = limEnv();
+    const { wrap } = await limFollow(env);
+    env.scr.unlimMode = unlim;
+    env.scr.silent = true;   // 看門狗退回 → 解除
+    for (let i = 0; i < 120 && !limDrops(env).length; i++) await pump(env, 1);
+    env.scr.silent = false;
+    await pump(env, 5);
+    assert.deepEqual(limDrops(env).map((d) => d.why), ['silent'], unlim);
+    assert.equal(marksOf(env).length, unlim === 'noop' ? 4 : 0, `${unlim}：解除還在等（noop：放了標記在等整頁影格；hang：還在等 restrictTo(null)）`);
+    env.endTrack();   // 解除還沒結束
+    env.scr.unlimMode = 'ok';
+    for (let i = 0; i < 2 && env.media.calls.length < 2; i++) pageKey(env);
+    assert.equal(env.media.calls.length, 2, unlim);
+    await env.grant();
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    let zs = 0;
+    await pump(env, 120, { before: () => { if (marksOf(env).length && host(env).style.getPropertyValue('z-index') !== '2147483647') zs++; } });
+    assert.equal(zs, 0, `${unlim}：新擷取放標記期間宿主層級一直是最高`);
+    assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-stop').map((d) => d.why), ['ended'], unlim);
+    assert.equal(env.tracks[1].stops, 0, unlim);
+    assert.equal(jpegOf(last(env, SUBMIT).body.imageBase64), 'JPEG:tab:p52:0.92', unlim);
+    assert.deepEqual(marksOf(env), [], unlim);
+    assert.equal(host(env).style.getPropertyValue('z-index'), '2147483645', unlim);
+    void wrap;
+  }
+});
+
+// 下一格動畫幀最先讀 innerWidth 的人丟一次例外（模組的逐格檢查包在 g() 裡 → 照既有規則停用）
+function boom(env) {
+  env.rafq.unshift(() => {
+    const w = env.win;
+    const v = w.innerWidth;
+    let armed = true;
+    Object.defineProperty(w, 'innerWidth', { configurable: true, get() { if (armed) { armed = false; throw new Error('boom'); } return v; } });
+  });
+}
+
+test('只拍閱讀器容器 [20]：模組出錯（tabCleanup 路徑）——限制段中、或限制生效中 → 標記拿掉、宿主恢復、isolation 還原、ping 拿掉（模組已停用，不是被 g() 擋掉）', async () => {
+  {
+    const env = limEnv();
+    env.scr.fromMode = 'hang';
+    const { wrap, cvs } = giga(env, { lefts: [52] });
+    pageKey(env);
+    const h = host(env);
+    await env.grant();
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env, 60, { before: () => {
+      if (env.lims.from.length === 1 && !env.scr.done) {
+        env.scr.done = true;
+        assert.ok(marksOf(env).length === 4 && hideOn(env), '限制段中');
+        boom(env);
+      }
+    } });
+    assert.equal(env.by('img-error').length, 1);
+    assert.deepEqual(isoOf(wrap), [undefined, undefined]);
+    assert.ok(!h._shadow.children.some((k) => k.classList.contains('mk') || (k.tagName === 'STYLE' && HIDE_CSS.test(k.textContent))), '標記、藏東西的樣式都拿掉');
+    assert.equal(h.style.getPropertyValue('z-index'), '2147483645');
+    assert.equal(ballOf(env).style.getPropertyValue('display'), 'block');
+    assert.equal(env.tracks[0].stops, 1);
+  }
+  {
+    const env = limEnv();
+    const { wrap, cvs } = await limFollow(env);
+    const h = host(env);
+    assert.ok(pingEl(env));
+    boom(env);
+    frame(env);
+    void cvs;
+    assert.equal(env.by('img-error').length, 1);
+    assert.deepEqual(isoOf(wrap), [undefined, undefined]);
+    assert.ok(!h._shadow.children.some((k) => k.classList.contains('pg') || k.classList.contains('mk')), 'ping、標記都拿掉');
+    assert.equal(h.style.getPropertyValue('z-index'), '2147483645');
+    assert.equal(env.tracks[0].stops, 1);
+  }
+});
+
+test('只拍閱讀器容器 [21]：讀得到的 canvas、blob 圖、背景圖在有 RestrictionTarget 的環境下 → fromElement 0 次、沒有 isolation 寫入', async () => {
+  const noIso = (env) => assert.ok(![...env.dom.html.descendants()].some((e) => e.style.props.isolation), '沒有任何 isolation 寫入');
+  {
+    const env = pageEnv({ restrict: true });
+    const cv = await canvasFollow(env);
+    assert.equal(jpegOf((await turn(env, cv, 'page-2')).body.imageBase64), 'JPEG:page-2:0.92');
+    assert.equal(env.lims.from.length, 0);
+    noIso(env);
+  }
+  for (const add of [addBlobImg, addBg]) {
+    const env = pageEnv({ restrict: true });
+    const el = add(env);
+    stack(env, [el]);
+    const { subs } = await pageGo(env);
+    assert.equal(subs.length, 1);
+    await done(env, subs[0]);
+    for (let i = 0; i < 6; i++) step(env, 500);
+    assert.equal(env.lims.from.length, 0);
+    noIso(env);
+  }
+});
+
+test('只拍閱讀器容器 [5]：限制生效中直接按 Alt+P 還原 → 不呼叫 restrictTo(null)；紀錄收掉、串流停；沒有殘留標記、宿主層級回原值、isolation 還原、ping 拿掉', async () => {
+  const env = limEnv();
+  const { wrap } = await limFollow(env);
+  assert.equal(grabsOf(env)[0].lim, 'ok');
+  pageKey(env);
+  await pump(env, 30);
+  assert.equal(nullTo(env), 0);
+  assert.equal(ovOf(env), null);
+  assert.equal(env.tracks[0].stops, 1);
+  assert.deepEqual(marksOf(env), []);
+  assert.equal(host(env).style.getPropertyValue('z-index'), '2147483645');
+  assert.deepEqual(isoOf(wrap), [undefined, undefined]);
+  assert.equal(pingEl(env), null);
+});
