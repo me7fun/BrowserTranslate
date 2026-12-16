@@ -7296,16 +7296,16 @@ test('圖片翻譯（分頁畫面）：用法寫明保護畫面的網站按 Alt+
   for (const lang of LANGS) for (const re of want[lang]) assert.match(I18N[lang]['img.howDesc'], re, `${lang} img.howDesc`);
 });
 
-test('圖片翻譯（分頁畫面＋翻頁後自動翻譯）：用法寫明開關開著時——新版 Edge／Chrome 上一動譯圖不閃回原圖、換了頁約半秒內換新；只剩一小部分看得到或瀏覽器不支援時照舊先藏起來、換了頁就翻新的一頁、沒換就顯示回來；關著時一動就收掉；開關名稱和那一列的標題一致', () => {
+test('圖片翻譯（分頁畫面＋翻頁後自動翻譯）：用法寫明開關開著時——新版 Edge／Chrome 上一動譯圖不閃回原圖、換了頁約半秒內舊譯圖收掉、新的一頁接著自動翻譯；只剩一小部分看得到或瀏覽器不支援時照舊先藏起來、換了頁就翻新的一頁、沒換就顯示回來；關著時一動就收掉；開關名稱和那一列的標題一致', () => {
   const want = {
-    'zh-TW': [/開著「翻頁後自動翻譯」時：在新版的 Edge 或 Chrome 上，按鍵、點擊或滾輪不會讓譯圖閃回原圖，換了頁約半秒內自動換成新的一頁/,
+    'zh-TW': [/開著「翻頁後自動翻譯」時：在新版的 Edge 或 Chrome 上，按鍵、點擊或滾輪不會讓譯圖閃回原圖，換了頁約半秒內舊的譯圖會收掉，新的一頁接著自動翻譯/,
       /頁面捲到只剩一小部分看得到、或瀏覽器不支援時，按鍵、點擊或滾輪照舊會讓譯圖先藏起來，換了頁就翻新的一頁、沒換就顯示回來/,
       /關著時只要按鍵、點擊或滾輪，譯圖就會收掉，要再按一次 Alt\+P/, /動一下就會藏起來或收掉/],
-    en: [/with "Translate the next page automatically" on: in recent versions of Edge or Chrome, a key press, click, or scroll doesn't make the translated images flash back to the original, and when the page changes, the new page replaces them in about half a second/,
+    en: [/with "Translate the next page automatically" on: in recent versions of Edge or Chrome, a key press, click, or scroll doesn't make the translated images flash back to the original, and when the page changes, the old translated images are removed within about half a second and the new page is then translated automatically/,
       /if the page is scrolled so that only a small part of it is visible, or the browser doesn't support this, a key press, click, or scroll still hides the translated images first: if the page changed, the new page is translated; if not, they come back/,
       /With it off, any key press, click, or scroll removes the translated images, so press Alt\+P again/],
-    ja: [/「ページをめくったら自動で翻訳」がオンのとき、新しい Edge や Chrome では、キー操作・クリック・スクロールをしても翻訳画像が原画像に戻ってちらつくことはなく、ページが変わると約 0\.5 秒で新しいページに切り替わります/,
-      /ページの一部しか見えないところまでスクロールしたときや、ブラウザーが対応していないときは、これまでどおりキー操作・クリック・スクロールをすると翻訳画像がいったん隠れ、ページが変わっていれば新しいページを翻訳し、変わっていなければ元に戻ります/,
+    ja: [/「ページをめくったら自動で翻訳」がオンのとき、新しい Edge や Chrome では、キー操作・クリック・スクロールをしても翻訳画像が原画像に戻ってちらつくことはなく、ページが変わると約 0\.5 秒で古い翻訳画像が消え、続けて新しいページを自動で翻訳します/,
+      /ページのごく一部しか見えないところまでスクロールしたときや、ブラウザーが対応していないときは、これまでどおりキー操作・クリック・スクロールをすると翻訳画像がいったん隠れ、ページが変わっていれば新しいページを翻訳し、変わっていなければ元に戻ります/,
       /オフのときは、キー操作・クリック・スクロールをすると翻訳画像が消える/, /操作すると隠れるか消えます/],
   };
   for (const lang of LANGS) {
