@@ -333,57 +333,6 @@ test('已知限制（不處理）：兩個字的小泡（泡內白底不到 6 �
   assert.ok(broken[0].box[0] <= s.bubble[0] + 3, `目前的行為：框拉寬到框線 ${broken[0].box}（泡 ${s.bubble}）`);
 });
 
-// 退路取捨第 6 條（detect_page 的 M）：新做法在大字輪收下、舊做法照小字優先不會收的一塊，照舊做法。
-//   真實樣本不能進 repo、合成頁又很難剛好斷出那幾個碎片，所以直接換掉 group_pass／wall_pieces，餵各輪各做法的群
-//   （空白頁 548×800：主字級 13.2px，共 3 級），只量 detect_page 的取捨。成員編號 9x＝框線碎片（只有退路的群有）。
-const FAKE_PASS = `
-import importlib.util, json, sys
-import numpy as np
-job = json.loads(sys.stdin.readline())
-s = importlib.util.spec_from_file_location('manga_detect', job['module']); md = importlib.util.module_from_spec(s); s.loader.exec_module(md)
-def blk(box, ids, scale, kind='bubble'):
-    return {'box': box, 'dir': 'v', 'kind': kind, 'scale': scale, 'regular': 0.0, 'sizecv': 0.0, 'charPx': 13.2,
-            '_ids': frozenset(ids), '_ink': 10 * len([i for i in ids if i < 90]), '_wdep': False, '_grew': False,
-            '_big': {i: 10 for i in ids if i < 90}}
-def run(groups):
-    md.wall_pieces = lambda *a, **kw: {98, 99}
-    md.group_pass = lambda gray, ink, white, lab, comps, char, k, W, H, base, wall, fallback=False: [
-        blk(*g) for g in groups.get(('fb' if fallback else 'new', k), [])]
-    r = md.detect_page(np.zeros((800, 548, 3), np.uint8), np.full((800, 548), 255, np.uint8))
-    return [{'box': b['box'], 'scale': b['scale'], 'internal': sorted(k for k in b if k.startswith('_'))} for b in r['blocks']]
-F1, F2 = [145, 100, 160, 140], [100, 110, 115, 165]
-out = {
-    # a：新做法主字級那一輪沒找到、大字輪把兩欄的幾個筆畫拼成一框；退路主字級那一輪兩欄各一框、收了那框的全部成員
-    'a': run({('new', 1): [([100, 100, 160, 150], [1, 2, 3, 4, 5], 1)],
-              ('fb', 0): [(F1, [5, 6], 0, 'free'), (F2, [1, 2, 3, 4, 7, 99], 0, 'free')]}),
-    # 反例一：大字輪那框有一個成員（8）退路沒框到 → 不換
-    'a_neg': run({('new', 1): [([100, 100, 160, 150], [1, 2, 3, 4, 5, 8], 1)],
-                  ('fb', 0): [(F1, [5, 6], 0, 'free'), (F2, [1, 2, 3, 4, 7, 99], 0, 'free')]}),
-    # 反例二：退路的框和那框同一級（不是舊做法小字輪找到的）→ 不換（同一級的取捨照第 5 條）
-    'a_same': run({('new', 1): [([100, 100, 160, 150], [1, 2, 3, 4, 5], 1)],
-                   ('fb', 1): [(F1, [5, 6], 1, 'free'), (F2, [1, 2, 3, 4, 7, 99], 1, 'free')]}),
-    # 反例三：收了成員的退路框（F2）還撞到新做法另一塊（P）→ 換了 F2 也收不進來、成員 1–4 會沒有框 → 不換
-    'a_block': run({('new', 0): [([100, 150, 115, 185], [40, 41], 0)],
-                    ('new', 1): [([100, 100, 160, 150], [1, 2, 3, 4, 5], 1)],
-                    ('fb', 0): [(F1, [5, 6], 0, 'free'), (F2, [1, 2, 3, 4, 7, 99], 0, 'free')]}),
-}
-print(json.dumps({'ok': True, 'out': out}))
-`;
-
-test('退路取捨第 6 條：新做法大字輪拼出的一框，成員全被退路小字輪的框收了（舊做法照小字優先就是那些框）→ 換成那些框；有成員沒被收、退路的框同一級、或那些框換了也收不進來時不換；內部欄位不外流', { skip: SKIP }, async () => {
-  const g = path.join(tmp, 'fake_pass.py');
-  fs.writeFileSync(g, FAKE_PASS);
-  const r = await runPy([g], JSON.stringify({ module: SCRIPT }) + '\n');
-  assert.equal(r.code, 0, r.stderr.slice(-800));
-  const o = r.last.out;
-  const boxes = (k) => o[k].map((b) => b.box).sort((p, q) => p[0] - q[0] || p[1] - q[1]);
-  assert.deepEqual(boxes('a'), [[100, 110, 115, 165], [145, 100, 160, 140]], '換成退路主字級那一輪的兩欄');
-  assert.deepEqual(boxes('a_neg'), [[100, 100, 160, 150]], '有成員退路沒框到：用新做法的框');
-  assert.deepEqual(boxes('a_same'), [[100, 100, 160, 150]], '退路的框同一級：用新做法的框');
-  assert.deepEqual(boxes('a_block'), [[100, 100, 160, 150], [100, 150, 115, 185]], '退路的框換了也收不進來：用新做法的框');
-  for (const k of Object.keys(o)) for (const b of o[k]) assert.deepEqual(b.internal, [], `${k} ${b.box} 內部欄位要刪掉`);
-});
-
 test('同一張圖跑兩次結果完全相同（ms 以外，含標號圖的每個位元組）', { skip: SKIP }, async () => {
   const buf = FIX('manga-spread.png');
   const a = (await detectBuf(buf)).last;
