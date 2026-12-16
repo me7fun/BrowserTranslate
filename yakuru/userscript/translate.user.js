@@ -15056,8 +15056,8 @@ function startImage(diag, loaderHost) {
   // 一張的判定：{ v: 'same'｜'changed'｜''（沒有判定）, part（只露出一部分比的）}。
   // 元素不在容器的子樹裡 → 沒有判定。整張看得到（同 tabPeek）→ 照這一格的倍率與原點整張裁、算簽章和擷取時的比：一片同色或 pageSigChanged → 換了。
   // 基準是整頁路拍的（跨路）：換了照換了；沒換要緊鄰兩輪（lim.n）都這樣才換基準（改成這一路的鍵、這一格的裁切留成基準圖），換之前不算數。
-  // 只露出一部分（看得到的部分佔內容區 ≥ TAB_PART_MIN）而且有這一路的基準圖 → 影格裁看得到的那一截、基準圖照內容區裡的比例裁同一截，
-  // 各自縮成 32×32 比：一邊一片同色另一邊不是 → 換了；兩邊都一片同色 → 沒有判定。其他 → 沒有判定
+  // 只露出一部分（看得到的部分佔內容區 ≥ TAB_PART_MIN）而且有這一路的基準圖 → 影格看得到的那一截先裁到自己的 canvas（同整張的 tabCut）、
+  // 基準圖照內容區裡的比例裁同一截，各自縮成 32×32 比：一邊一片同色另一邊不是 → 換了；兩邊都一片同色 → 沒有判定。其他 → 沒有判定
   function limJudge(t, L, s, ent) {
     const el = ent.img;
     const none = { v: '', part: false };
@@ -15094,13 +15094,20 @@ function startImage(diag, loaderHost) {
     if (!ref || ent.sigVia !== 'lim' || !(ref.width > 0 && ref.height > 0)) return none;
     const r = tabCropRect(P, s.k, v.videoWidth, v.videoHeight, V);
     if (!r) return none;
-    const rp = [(P.left - bx.left) / bw * ref.width, (P.top - bx.top) / bh * ref.height, (P.right - P.left) / bw * ref.width, (P.bottom - P.top) / bh * ref.height];
+    // 影格實際裁到的那一截（整數影片像素）換回 CSS 方框，基準圖照它在內容區裡的比例裁同一截
+    const Q = { left: V.left + r.x / s.k.sx, top: V.top + r.y / s.k.sy, right: V.left + (r.x + r.w) / s.k.sx, bottom: V.top + (r.y + r.h) / s.k.sy };
+    const rp = [(Q.left - bx.left) / bw * ref.width, (Q.top - bx.top) / bh * ref.height, (Q.right - Q.left) / bw * ref.width, (Q.bottom - Q.top) / bh * ref.height];
+    let f = null;
     let a = null;
     let c = null;
     try {
-      a = sigOf(v, [r.x, r.y, r.w, r.h]);
+      // 和整張看得到、擷取（基準圖）同一條取樣管線：影格先裁到自己的 canvas（tabCut，縮回 k0）再縮成簽章——
+      // 直接把 <video> 縮成 32×32 實測不穩定（同一格沒換的頁被判成換了）
+      f = tabCut(v, s.k, P, { origin: V, k0: t.limK0 });
+      if (!f) return none;
+      a = sigOf(f.c);
       c = sigOf(ref, rp);
-    } catch (e) { if (isSecurityError(e)) return none; throw e; }
+    } catch (e) { if (isSecurityError(e)) return none; throw e; } finally { if (f) release(f.c); }
     const fa = pageSigFlat(a);
     const fc = pageSigFlat(c);
     if (fa && fc) return { v: '', part: true };

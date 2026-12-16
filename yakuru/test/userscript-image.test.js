@@ -7630,6 +7630,31 @@ test('只拍閱讀器容器 [54]：退回時已貼的譯圖——顯示著的全
   }
 });
 
+// ===========================================================================
+// 只拍閱讀器容器：包 2 的實機驗收（F1）與獨立審查（A：有效判定的壽命與出口、B：被略過的使用者動作留痕）
+// ===========================================================================
+
+test('只拍閱讀器容器（實機 F1）：只露出一部分時，影格看得到的那一截先裁到自己的 canvas（和整張看得到、基準圖同一條取樣管線）再算簽章，不直接把 <video> 縮成 32×32；基準圖照比例裁同一截', async () => {
+  const env = limEnv();
+  await limFollow(env);
+  const ctl = env.dom.ctl;
+  env.shift(400);   // 頁只露出下半（400／800）
+  const c0 = ctl.contexts.length;
+  await pump(env, 120);
+  assert.ok(judgesOf(env).some((d) => d.part === 1 && d.same === 1), JSON.stringify(judgesOf(env)));
+  const S = us.PAGE_SIG_SIDE;
+  const made = ctl.contexts.slice(c0);
+  const direct = made.filter((c) => c.ops.some((op) => op[0] === 'video' && op[1] === S && op[2] === S));
+  assert.equal(direct.length, 0, '沒有直接把 <video> 縮成 32×32 的簽章');
+  // 影格那一截：裁到和基準圖同倍率的 canvas（548×400），再從這張 canvas 縮成簽章
+  const cuts = made.filter((c) => c.ops.some((op) => op[0] === 'video' && op[2] === 400 && op[6] === 400));
+  assert.ok(cuts.length >= 3, `每一輪都先裁出那一截：${cuts.length}`);
+  const sigs = made.filter((c) => c.ops.length && c.ops[0][1] === S && c.ops[0][2] === S);
+  assert.ok(sigs.length >= 6 && sigs.every((c) => c.drawn && c.drawn.tagName === 'CANVAS'), '簽章一律從自己的 canvas 縮');
+  // 基準圖（548×800）裁的是下半那一截
+  assert.ok(sigs.some((c) => c.ops[0].slice(3, 7).map(Math.round).join(',') === '0,400,548,400'), sigs.map((c) => c.ops[0].slice(3, 7).join(',')).join('|'));
+});
+
 // [22] 等同性：既有的分頁畫面與跟讀 tab 測試（tabTest 登記的）在有 RestrictionTarget 的環境下用參數再跑一輪——
 // reject（建立一律被拒：每次都解除後照舊路，直到計次用完）、notarget（沒有合格的容器）、nofollow（限制 API 一切正常，只比全程沒開過跟讀的
 // 那些：不給 RestrictionTarget 跑一輪時任何一個環境開過跟讀就略過）。
