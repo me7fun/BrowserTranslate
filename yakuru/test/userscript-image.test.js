@@ -3468,6 +3468,7 @@ function tabEnv({ surface = 'browser', scale = 1, other = false, opts = {}, rest
     for (const l of [...tr.ls]) if (l.type === 'ended') l.fn({ type: 'ended' });
   };
   const notify = (snap, cap) => {
+    if (env.scr.mute) return;   // <video> 有 requestVideoFrameCallback 卻從不通知（畫面照樣換）
     const meta = { mediaTime: env.t, width: snap.w, height: snap.h, presentedFrames: ++env.scr.n, captureTime: cap };
     if (env.scr.noCaptureTime) delete meta.captureTime;
     for (const r of ctl.vfc.splice(0)) r.cb(env.t, meta);
@@ -6737,7 +6738,7 @@ test('只拍閱讀器容器 [33]：擷取（tabGrabLim）等影格時取樣端�
   assert.equal(env.tracks[0].stops, 0);
 });
 
-test('只拍閱讀器容器 [34]：擷取（裝上前再驗）期間版面一直在動、總共等超過 FOLLOW_HOLD_MS → 這次回 imgTabPartly；不退回、不計次、限制還在', async () => {
+test('只拍閱讀器容器 [34]：裝上前再驗期間版面一直在動（±1 px 抖動，整張都看得到）、總共等超過 FOLLOW_HOLD_MS → 當成換了收掉，不提示 imgTabPartly；停下後這一頁再翻一次並裝上；不退回、不計次、限制還在', async () => {
   const env = limEnv();
   giga(env, { lefts: [52] });
   hideBall(env);
@@ -6747,10 +6748,127 @@ test('只拍閱讀器容器 [34]：擷取（裝上前再驗）期間版面一直
   await settle(env);
   let partly = false;
   await pump(env, 220, { before: (i) => { wiggle(env)(i); if (tips(env).includes(M.imgTabPartly)) partly = true; } });
-  assert.ok(partly, '提示 imgTabPartly');
-  assert.ok(grabsOf(env).some((d) => d.stage === 'lim' && d.issue === 'imgTabPartly'));
+  assert.ok(grabsOf(env).some((d) => d.stage === 'lim' && d.issue === 'imgTabPartly'), '再驗等不到靜止的一格');
+  assert.equal(partly, false, '不提示 imgTabPartly（整張都看得到）');
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped'], '當成換了收掉');
+  const n = submits(env);
+  await pump(env, 80);   // 停下來：跟讀照常取樣、緊鄰兩輪穩定後再翻
+  const bodies = await autoDone(env, 80);
+  assert.equal(submits(env), n + 1, '這一頁再翻一次');
+  assert.deepEqual(bodies.map((b) => jpegOf(b.imageBase64)), ['JPEG:tab:p52:0.92']);
+  assert.ok(shown(ovOf(env)), '裝上');
   assert.deepEqual(limDrops(env), []);
   assert.equal(nullTo(env), 0, '限制還在');
+});
+
+test('只拍閱讀器容器（審查 2）：送出之後容器整個捲出畫面、版面靜止，結果回來時裝上前再驗 → 當場判成換了（不等 1 秒、不退回 silent、不計次、不閃四角標記）', async () => {
+  const env = limEnv();
+  giga(env, { lefts: [52] });
+  hideBall(env);
+  await tabGo(env);
+  assert.equal(grabsOf(env)[0].lim, 'ok');
+  env.shift(900);   // 容器與頁一起整個捲出畫面
+  await pump(env, 40);
+  assert.deepEqual(limDrops(env), [], '容器不在畫面裡：暫停，不退回');
+  reply(last(env, SUBMIT), 200, { status: 'done', result: RESULT }, 'X-Cache: MISS');
+  await settle(env);
+  let mk = 0;
+  await pump(env, 100, { before: () => { if (marksOf(env).length) mk++; } });
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped']);
+  assert.deepEqual(limDrops(env), [], '不退回');
+  assert.equal(mk, 0, '沒有放四角標記');
+  assert.equal(nullTo(env), 0, '限制還在');
+});
+
+test('只拍閱讀器容器（審查 3）：<video> 有 requestVideoFrameCallback 卻從不通知 → 不呼叫 restrictTo（理由 novfc、不計次）、不停分享；兩張照舊路擷取成功，之後的擷取也一樣', async () => {
+  const env = limEnv();
+  env.scr.mute = true;
+  const { cvs } = giga(env);
+  hideBall(env);
+  pageKey(env);
+  await env.grant();
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  await pump(env, 200);
+  assert.equal(env.lims.to.length, 0, '不呼叫 restrictTo');
+  assert.equal(tabActs(env).includes('tab-stop'), false, '不停分享');
+  assert.deepEqual(grabsOf(env).map((d) => [d.ok, d.lim, d.limFails]), [[true, 'novfc', 0], [true, 'novfc', 0]]);
+  assert.deepEqual((await tabDoneAll(env)).map((b) => jpegOf(b.imageBase64)).sort(), ['JPEG:tab:p52:0.92', 'JPEG:tab:p600:0.92']);
+  const bodies = await turnBoth(env, cvs, 1);
+  assert.deepEqual(bodies.map((b) => jpegOf(b.imageBase64)).sort(), ['JPEG:tab:p52-n1:0.92', 'JPEG:tab:p600-n1:0.92']);
+  assert.equal(env.lims.to.length, 0);
+  assert.equal(env.tracks[0].stops, 0);
+});
+
+// 分頁切到背景、視窗最小化、鎖定螢幕再回來：先停 hold 格不出影格（等待停在進行中），再讓下一格動畫幀的時間戳一次跳 ms；
+// 回來的那一格動畫幀還沒有新的影格
+async function stallNow(env, ms = 5000, hold = 2) {
+  await pump(env, hold, { frames: false });
+  env.t += ms;
+  await pump(env, 1, { frames: false });
+}
+
+test('只拍閱讀器容器（審查 4a）：取樣一輪進行中動畫幀停了 5 秒再回來 → 不退回、不計次、不停分享；之後每一輪照常', async () => {
+  const env = limEnv();
+  await limFollow(env);
+  await pump(env, 20);
+  const c0 = pingColor(env);
+  for (let i = 0; i < 60 && pingColor(env) === c0; i++) await pump(env, 1, { frames: false });   // 一輪開始、ping 了，影格還沒來
+  assert.notEqual(pingColor(env), c0);
+  await stallNow(env, 5000, 1);
+  const at = await pumpPings(env, 120);
+  assert.deepEqual(limDrops(env), []);
+  assert.equal(nullTo(env), 0);
+  assert.equal(env.tracks[0].stops, 0);
+  assert.ok(at.length >= 3, String(at.length));
+});
+
+test('只拍閱讀器容器（審查 4b）：建立限制、等第一格合格影格時動畫幀停了 5 秒再回來 → 照樣建立成功、不計次、不停分享', async () => {
+  const env = limEnv();
+  giga(env, { lefts: [52] });
+  hideBall(env);
+  pageKey(env);
+  await env.grant();
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  for (let i = 0; i < 200 && env.lims.to.length === 0; i++) await pump(env, 1);
+  assert.equal(env.lims.to.length, 1);
+  await stallNow(env);
+  await pump(env, 80);
+  assert.deepEqual(grabsOf(env).map((d) => [d.ok, d.lim, d.limFails]), [[true, 'ok', 0]]);
+  assert.equal(nullTo(env), 0);
+  assert.equal(env.tracks[0].stops, 0);
+});
+
+test('只拍閱讀器容器（審查 4c）：裝上前再驗（tabGrabLim）等影格時動畫幀停了 5 秒再回來 → 照樣驗過、裝上；不退回、不收掉、不停分享', async () => {
+  const env = limEnv();
+  giga(env, { lefts: [52] });
+  hideBall(env);
+  await tabGo(env);
+  assert.equal(grabsOf(env)[0].lim, 'ok');
+  reply(last(env, SUBMIT), 200, { status: 'done', result: RESULT }, 'X-Cache: MISS');
+  await settle(env);
+  await stallNow(env);
+  await pump(env, 80);
+  assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-recheck').map((d) => d.same), [true]);
+  assert.ok(shown(ovOf(env)));
+  assert.deepEqual(env.by('img-clear'), []);
+  assert.deepEqual(limDrops(env), []);
+  assert.equal(env.tracks[0].stops, 0);
+});
+
+test('只拍閱讀器容器（審查 4d）：解除限制（limOff）等整頁影格時動畫幀停了 5 秒再回來 → 照樣解除成功、不停分享', async () => {
+  const env = limEnv();
+  const { wrap } = await limFollow(env);
+  wrap.appendChild(host(env));   // 圖片宿主被搬進容器 → 退回 host → 解除
+  for (let i = 0; i < 60 && !limDrops(env).length; i++) await pump(env, 1);
+  assert.deepEqual(limDrops(env).map((d) => d.why), ['host']);
+  await stallNow(env);
+  await pump(env, 80);
+  assert.deepEqual(unlims(env).map((d) => d.ok), [true]);
+  assert.equal(tabActs(env).includes('tab-stop'), false);
+  assert.equal(env.tracks[0].stops, 0);
+  assert.deepEqual(marksOf(env), []);
 });
 
 test('只拍閱讀器容器 [35]：跟讀中版面一直在動——期間每 PAGE_SIG_MS 仍跑一次不取鍵的跟讀取樣（中途進全螢幕 → 跟讀結束）；一直動超過 TAB_MOVE_MAX → moving 退回、計次，之後照舊路、分享不停', async () => {
