@@ -14437,7 +14437,7 @@ function startImage(diag, loaderHost) {
     if (t.lim ? !s : grabEnd) return null;
     const b = tabBoxOf(el);
     if (!tabFullyVisible(b.rect, clipBoxOf(el, b.rect, b.cs), finiteOr(win.innerWidth, 0), finiteOr(win.innerHeight, 0))) return null;
-    if (s && !limInside(t.lim, el, b.box, s.V)) return null;
+    if (s && !limInside(t.lim, el, b.box, s.V)) { s.outside = true; return null; }   // 跟讀要看的頁不在容器裡：這一輪做完就退回（limRound）
     const v = t.video;
     const sc = s ? s.k : tabScale(v.videoWidth, v.videoHeight, win.innerWidth, win.innerHeight);
     const f = sc ? tabCut(v, sc, b.box, s ? { origin: s.V, k0: t.limK0 } : undefined) : null;
@@ -14937,9 +14937,12 @@ function startImage(diag, loaderHost) {
     limNudge(t, R, now);
     const k = V && limFresh(t, R) ? tabScale(t.vf.w, t.vf.h, V.right - V.left, V.bottom - V.top) : null;
     if (k) {
-      L.sampling = { k, V };
+      const s = { k, V, outside: false };
+      L.sampling = s;
       try { followTick(true); } finally { L.sampling = null; }
       if (t.lim !== L) return undefined;
+      // 跟讀這一輪要看的頁（屬於閱讀區、整張看得到）不在容器裡：限制後的影格永遠看不到它，退回舊路（安全方向；limCheck 只看閱讀區裡的）
+      if (s.outside) return limDrop(t, 'outside');
       Object.assign(L, { roundAt: now, round: null });
       L.n++;
       return undefined;

@@ -6839,6 +6839,22 @@ test('只拍閱讀器容器 [37]／[38]：容器選到每頁的外包層、翻�
   assert.equal(jpegOf(last(env, SUBMIT) ? last(env, SUBMIT).body.imageBase64 : env.requests.filter((x) => x.path === SUBMIT).slice(-1)[0].body.imageBase64), 'JPEG:tab:pg1-next:0.92');
 });
 
+test('只拍閱讀器容器（補）：跟讀要看的頁（跨頁的另一半：不在閱讀區、靠並排規則進來）不在容器裡 → 這一輪做完就退回 outside、照舊路翻（不會一直拿不到鍵而永遠不翻）', async () => {
+  const env = limEnv();
+  const r = trackReader(env);
+  hideBall(env);
+  await tabGo(env);
+  await tabDoneAll(env);
+  frame(env);
+  assert.deepEqual(env.lims.from, [r.pages[1].w]);
+  // 另一半緊鄰第一頁的右邊、同大小、上緣對齊，但掛在下一頁的外包層底下
+  addCanvas(env, { rect: rectAt(600, 0, 548, 800), w: 822, h: 1200, content: 'pair', tainted: true, css: { pointerEvents: 'none' }, parent: r.pages[2].w });
+  await pump(env, 120);
+  assert.deepEqual(limDrops(env).map((d) => d.why), ['outside']);
+  const bodies = await autoDone(env, 120);
+  assert.ok(bodies.map((b) => jpegOf(b.imageBase64)).includes('JPEG:tab:pair:0.92'), bodies.map((b) => jpegOf(b.imageBase64)).join('|'));
+});
+
 test('只拍閱讀器容器 [38]：gone、silent 退回（不 ban）→ 下一次擷取在同一個容器上重建、lim ok', async () => {
   for (const why of ['silent', 'gone']) {
     const env = limEnv();
