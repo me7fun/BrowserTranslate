@@ -133,7 +133,7 @@ test('正式啟動方式（python -I -B、cwd 在暫存資料夾、stdin 一行 
   assert.ok(/^[\x20-\x7e\n]*$/.test(r.stdout), 'stdout 只有 ASCII');
   const o = r.last;
   assert.equal(o.ok, true);
-  assert.equal(o.version, 'detect-v2');
+  assert.equal(o.version, 'detect-v3');
   assert.equal(o.manga, true);
   assert.equal(o.why, 'manga');
   assert.ok(Number.isInteger(o.ms) && o.ms >= 0);
@@ -179,8 +179,10 @@ test('合成正樣本：每個該抓的台詞／旁白框都有一個偵測框�
   }
 });
 
-// 泡框線被切斷：在 manga-small 的「えっ誰」泡左邊框線（x≈239–241）上，把兩列墨水改成淡灰（170：不是墨水也不是白底，
-//   和反鋸齒細線在擷取尺寸差 1px 時斷開的樣子一樣），切出一段 2px 寬、和字頂端對齊的短碎片。
+// 泡框線被切斷：在 manga-small 的「えっ誰」泡左邊框線上，把 rows 這幾列、x 範圍內的墨水改成淡灰（170：不是墨水也不是
+//   白底，和反鋸齒細線在擷取尺寸差 1px 時斷開的樣子一樣），切出一段 2px 寬的短碎片。
+//   x≈239–243 那段框線是直的（detect-v2 起就判得出來）；y≈598–616 那段是斜的（x≈241–251），切下來的碎片外接框不細，
+//   要用和方向無關的粗細才判得出來（detect-v3）。
 const SLIVER_CHECK = `
 import importlib.util, json, sys
 import numpy as np
@@ -191,20 +193,25 @@ md = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(md)
 g = np.array(Image.open(job['image']).convert('L'))
 out = []
-for rows in job['cuts']:
+for cut in job['cuts']:
     a = g.copy()
-    for y in rows:
-        seg = a[y, 234:246]
+    x1, x2 = cut['x']
+    for y in cut['rows']:
+        seg = a[y, x1:x2]
         seg[seg < 140] = 170
     r = md.detect(a)
     out.append({'manga': r['manga'], 'regions': [{k: q[k] for k in ('box', 'dir', 'kind')} for q in r['regions']]})
 print(json.dumps({'ok': True, 'results': out}))
 `;
 
-test('泡框線斷下來的短碎片不當成字（detect-v2）：碎片在字旁邊時，那段字的框、方向、bubble 都和框線沒斷時完全相同（v1 會把框拉寬到框線、變成 free）', { skip: SKIP }, async () => {
+test('泡框線斷下來的短碎片不當成字（直的 detect-v2、斜的 detect-v3）：碎片在字旁邊時，那段字的框、方向、bubble 都和框線沒斷時完全相同（v1 會把框拉寬到框線、變成 free）', { skip: SKIP }, async () => {
   const chk = path.join(tmp, 'sliver_check.py');
   fs.writeFileSync(chk, SLIVER_CHECK);
-  const cuts = [[], [618, 619, 631, 632], [614, 615, 626, 627], [622, 623, 633, 634]];
+  const straight = [234, 246];   // 直的那段框線（同 detect-v2 的測試）
+  const slanted = [234, 252];    // 斜的那段框線（y≈598–616 的框線在 x≈241–251）
+  const cuts = [{ rows: [], x: straight },
+    { rows: [618, 619, 631, 632], x: straight }, { rows: [614, 615, 626, 627], x: straight }, { rows: [622, 623, 633, 634], x: straight },
+    { rows: [603, 604, 615, 616], x: slanted }, { rows: [598, 599, 611, 612], x: slanted }];
   const r = await runPy([chk], JSON.stringify({ module: SCRIPT, image: path.join(FIXDIR, 'manga-small.png'), cuts }) + '\n');
   assert.equal(r.code, 0, r.stderr.slice(-800));
   const [whole, ...broken] = r.last.results;
@@ -220,6 +227,105 @@ test('泡框線斷下來的短碎片不當成字（detect-v2）：碎片在字�
   });
 });
 
+// 合成頁：兩格、兩個小人物，4 個泡（字級 16）。strokes＝泡裡放 ー、一、…、！ 這類細筆畫；small2＝另外 3 個泡＋左上一個
+//   只放兩個字的小泡（泡內白底約 1300px²，不到 WALL_SIDE＝6 個字的面積），小泡左邊框線切兩處（同上的淡灰）。
+//   每張圖各跑兩次：照常、和把 wall_pieces 換成「沒有碎片」（＝detect-v2 之前的做法）。
+const GEN_WALL = `
+import importlib.util, json, os, sys
+import numpy as np
+from PIL import Image
+job = json.loads(sys.stdin.readline())
+def load(p, n):
+    s = importlib.util.spec_from_file_location(n, p); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+gen = load(job['gen'], 'gen_fixture_manga')
+md = load(job['module'], 'manga_detect')
+try:
+    gen.NOTO = gen.font_file('NotoSansJP-VF.ttf')
+except SystemExit:
+    print(json.dumps({'ok': True, 'nofont': True}))
+    sys.exit(0)
+def page():
+    c = gen.Canvas(548, 800)
+    gen.panel(c, [15, 15, 533, 390])
+    gen.panel(c, [15, 405, 533, 785])
+    gen.figure(c, 270, 250, 30)
+    gen.figure(c, 270, 650, 30)
+    return c
+def run(g):
+    out = {}
+    for name in ('walls', 'nowall'):
+        orig = md.wall_pieces
+        if name == 'nowall':
+            md.wall_pieces = lambda *a, **kw: set()
+        try:
+            r = md.detect(g)
+        finally:
+            md.wall_pieces = orig
+        out[name] = {'manga': r['manga'], 'regions': [{k: q[k] for k in ('box', 'dir', 'kind')} for q in r['regions']]}
+    return out
+res = {}
+c = page()
+B = [(440, 110, 50, 70, ['えー！', 'そう…'], (330, 200)), (110, 110, 50, 70, ['一つだけ', 'ー！！'], (220, 200)),
+     (440, 520, 45, 66, ['……', 'はい'], (330, 600)), (110, 520, 52, 72, ['三一！', 'ちー…'], (220, 600))]
+truth = [gen.bubble(c, x, y, rx, ry, cols, 16, tail=t)['box'] for (x, y, rx, ry, cols, t) in B]
+p = os.path.join(job['tmp'], 'strokes.png')
+c.save(p)
+res['strokes'] = {'truth': truth, **run(np.array(Image.open(p).convert('L')))}
+c = page()
+for (x, y, rx, ry, cols, t) in [(440, 110, 50, 70, ['あのさ', 'ちょっと'], (330, 200)), (110, 520, 52, 72, ['待って', 'くれよ'], (220, 600)),
+                                (440, 520, 45, 66, ['そうか', 'だな'], (330, 600))]:
+    gen.bubble(c, x, y, rx, ry, cols, 16, tail=t)
+sm = gen.bubble(c, 120, 120, 17, 27, ['誰だ'], 16, lw=1.2)
+p = os.path.join(job['tmp'], 'small2.png')
+c.save(p)
+g = np.array(Image.open(p).convert('L'))
+res['small2'] = {'truth': sm['box'], 'bubble': sm['bubble'], 'whole': run(g)}
+for y in (108, 109, 118, 119):
+    seg = g[y, 100:110]
+    seg[seg < 140] = 170
+res['small2']['broken'] = run(g)
+print(json.dumps({'ok': True, 'res': res}))
+`;
+
+async function genWall(t) {
+  const g = path.join(tmp, 'gen_wall.py');
+  fs.writeFileSync(g, GEN_WALL);
+  const r = await runPy([g], JSON.stringify({ gen: GEN, module: SCRIPT, tmp }) + '\n', { timeout: 300000 });
+  assert.equal(r.code, 0, r.stderr.slice(-800));
+  if (r.last.nofont) { t.skip('找不到產生測試圖用的字型（NotoSansJP-VF.ttf）'); return null; }
+  return r.last.res;
+}
+
+test('真筆畫不當成框線碎片（detect-v3）：泡裡的 ー、一、…、！ 這類細筆畫，每個泡都剛好一個框框住整段字、bubble、直書；框和把碎片判斷整個關掉（detect-v2 之前）時完全相同', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const res = await genWall(t);
+  if (!res) return;
+  const s = res.strokes;
+  assert.equal(s.walls.manga, true);
+  assert.deepEqual(s.walls, s.nowall, '和不判碎片時完全相同');
+  for (const tb of s.truth) {
+    const hits = s.walls.regions.filter((q) => covers(q.box, tb, 16));
+    assert.equal(hits.length, 1, `字區 ${JSON.stringify(tb)} 要剛好一個框：${JSON.stringify(s.walls.regions)}`);
+    assert.equal(hits[0].kind, 'bubble');
+    assert.equal(hits[0].dir, 'v');
+  }
+});
+
+test('已知限制（不處理）：兩個字的小泡（泡內白底不到 6 個字的面積）框線斷開時，碎片不算牆、照舊當成字——框拉寬到框線、變成 free，和 detect-v2 之前完全相同', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const res = await genWall(t);
+  if (!res) return;
+  const s = res.small2;
+  const inSmall = (o) => o.regions.filter((q) => inter(q.box, s.bubble) > 0);
+  const whole = inSmall(s.whole.walls);
+  assert.equal(whole.length, 1, `框線沒斷：小泡裡一段字 ${JSON.stringify(whole)}`);
+  assert.equal(whole[0].kind, 'bubble');
+  assert.ok(covers(whole[0].box, s.truth, 16), `框線沒斷：框住兩個字 ${whole[0].box} vs ${s.truth}`);
+  const broken = inSmall(s.broken.walls);
+  assert.deepEqual(s.broken.walls, s.broken.nowall, '框線斷開：和不判碎片（detect-v2 之前）時完全相同');
+  assert.equal(broken.length, 1, JSON.stringify(broken));
+  assert.equal(broken[0].kind, 'free', '目前的行為：變成 free');
+  assert.ok(broken[0].box[0] <= s.bubble[0] + 3, `目前的行為：框拉寬到框線 ${broken[0].box}（泡 ${s.bubble}）`);
+});
+
 test('同一張圖跑兩次結果完全相同（ms 以外，含標號圖的每個位元組）', { skip: SKIP }, async () => {
   const buf = FIX('manga-spread.png');
   const a = (await detectBuf(buf)).last;
@@ -231,9 +337,9 @@ test('同一張圖跑兩次結果完全相同（ms 以外，含標號圖的每�
 
 test('不走漫畫路線 → manga:false、regions 空、marked null、why 說明理由（彩色、字比畫多）', { skip: SKIP }, async () => {
   const color = (await detectBuf(FIX('render-badge.png'))).last;
-  assert.deepEqual({ ...color, ms: 0 }, { ok: true, version: 'detect-v2', manga: false, why: 'color', regions: [], marked: null, ms: 0 });
+  assert.deepEqual({ ...color, ms: 0 }, { ok: true, version: 'detect-v3', manga: false, why: 'color', regions: [], marked: null, ms: 0 });
   const doc = (await detectBuf(FIX('image-sample.png'))).last;
-  assert.deepEqual({ ...doc, ms: 0 }, { ok: true, version: 'detect-v2', manga: false, why: 'text-heavy', regions: [], marked: null, ms: 0 });
+  assert.deepEqual({ ...doc, ms: 0 }, { ok: true, version: 'detect-v3', manga: false, why: 'text-heavy', regions: [], marked: null, ms: 0 });
 });
 
 test('錯誤：寬高和圖不符、壞 JSON、壞 base64、動圖、不是圖、超過大小上限、缺圖 → {ok:false, code, reason}（reason 是固定短標記）', { skip: SKIP }, async () => {
@@ -253,7 +359,7 @@ test('importlib 從另一支臨時腳本（-I -B、cwd 在暫存資料夾）載�
   const [full] = await detectFiles([{ path: path.join(FIXDIR, 'manga-page.png'), masks: true }]);
   const viaProto = (await detectBuf(FIX('manga-page.png'))).last;
   assert.equal(full.manga, true);
-  assert.equal(full.version, 'detect-v2');
+  assert.equal(full.version, 'detect-v3');
   assert.deepEqual(full.regions, viaProto.regions, 'importlib 載入的 detect() 和獨立執行的框、順序一樣');
   assert.equal(full.masks.length, full.regions.length);
   for (const m of full.masks) {

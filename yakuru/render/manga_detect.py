@@ -29,6 +29,8 @@
 #   J. 補洞前先補一圈 0 再灌水（範圍角落落在白底裡時整個範圍被塗滿的 bug）。
 #   K. 同一個泡裡小字輪抓半段、大字輪抓整段 → 換成大字輪的框。
 #   L.（detect-v2）細泡框線被灰階門檻切下的短碎片不當成字（見 wall_pieces()）。
+#   M.（detect-v3）斜的、彎的框線碎片也算（粗細改用和方向無關的量）；碎片不算周圍的雜墨水；加退路：把碎片當成字
+#      再找一次（detect-v2 之前的做法），新做法漏掉或只找到半段的照收（見 detect_page()）。
 
 import base64
 import io
@@ -45,7 +47,7 @@ try:
 except Exception:  # 直譯器裡缺套件：main() 回 DETECT_UNAVAILABLE；匯入這個模組本身不出錯、不印東西
     _IMPORT_OK = False
 
-DETECT_VERSION = 'detect-v2'
+DETECT_VERSION = 'detect-v3'
 
 MAX_INPUT_BYTES = 24 * 1024 * 1024
 MAX_PIXELS = 12000000
@@ -66,6 +68,11 @@ MAX_TEXT_INK = 0.15     # 字區裡的墨水佔全部墨水的上限
 MAX_BLOCK_CHARS = 120   # 一段字的字數上限
 MIN_PORTRAIT = 1.2      # 單頁：高至少是寬的 1.2 倍
 WALL_SIDE = 6           # 框線碎片兩側的白底至少各有 6 個字的面積（見 wall_pieces）
+WALL_LEN = 2.0          # 斜的、彎的框線碎片最長 2 個字：主字級那一輪會被當成字的元件最長 1.9 字；更長的斜線、彎線
+                        #   （頭髮、衣服線條、整段框線）不判，維持舊做法（見 wall_pieces）
+WALL_CROSS = 0.25       # 兩側白底接觸點的重心沿碎片走向錯開超過長度的 1/4＝橫跨框線的筆畫（約錯開 1/2）、不是沿著框線
+                        #   的碎片（約 0）；取兩者中間（見 wall_pieces）
+FALLBACK_MORE = 1.5     # 退路的框比新做法多出一半以上的字（墨水面積）＝新做法只找到半段（見 detect_page）
 
 FONT_DIR = os.path.join(os.environ.get('WINDIR') or r'C:\Windows', 'Fonts')
 
@@ -173,32 +180,58 @@ def detect_page(rgb, gray):
     while scales[-1] * STEP <= 0.1 * side:
         scales.append(scales[-1] * STEP)
 
-    accepted = []
-    for k, c in enumerate(scales):
-        bl = group_pass(gray, ink, white, lab, comps, c, k, W, H, char, wall)
-        for b in bl:
-            A = b['box']
-            aa = max(1, (A[2] - A[0]) * (A[3] - A[1]))
-            clashes = []
-            for o in accepted:
-                B = o['box']
-                iw = min(A[2], B[2]) - max(A[0], B[0])
-                ih = min(A[3], B[3]) - max(A[1], B[1])
-                if iw > 0 and ih > 0:
-                    ba = max(1, (B[2] - B[0]) * (B[3] - B[1]))
-                    if iw * ih > 0.25 * min(aa, ba):
-                        clashes.append((o, iw * ih, ba))
-            if clashes:
-                # K：大字輪的框把唯一撞到的那塊整個包住（九成以上）、而且大 1.3 倍以上 → 換成大字輪的框；否則小字優先
-                o, inter, ba = clashes[0]
-                if len(clashes) == 1 and inter >= 0.9 * ba and aa >= 1.3 * ba:
+    def run(fallback):
+        accepted = []
+        for k, c in enumerate(scales):
+            bl = group_pass(gray, ink, white, lab, comps, c, k, W, H, char, wall, fallback)
+            for b in bl:
+                clashes = clashes_of(b, accepted)
+                if clashes:
+                    # K：大字輪的框把唯一撞到的那塊整個包住（九成以上）、而且大 1.3 倍以上 → 換成大字輪的框；否則小字優先
+                    o, inter, ba, aa = clashes[0]
+                    if len(clashes) == 1 and inter >= 0.9 * ba and aa >= 1.3 * ba:
+                        accepted.remove(o)
+                    else:
+                        continue
+                if k > 0:
+                    classify_big(b)
+                accepted.append(b)
+        return accepted
+
+    accepted = run(False)
+    if wall:
+        # L（detect-v3）退路：把框線碎片當成字（detect-v2 之前的做法）再找一次，只看含碎片的那幾塊白底。安全方向：
+        #   牆的判斷錯了（把真筆畫當成牆、或拿掉碎片後泡內雜墨水的比例變了）時寧可退回舊做法，不讓原本找得到的台詞被丟掉。
+        #   退路找到的框和上面每一塊都不重疊 → 照收；重疊的那幾塊（成員）全都在退路這一塊裡、而且退路這一塊的字
+        #   （碎片不算）多出一半以上 → 上面只找到半段（例：拿掉碎片後整段因雜墨水被丟、只剩大字輪抓到的前三個字），
+        #   換成退路的框；其他重疊（同一段字，退路只多了碎片）→ 用上面的。
+        for b in run(True):
+            cl = [o for o, _, _, _ in clashes_of(b, accepted)]
+            if not cl:
+                accepted.append(b)
+            elif all(o['_ids'] <= b['_ids'] for o in cl) and b['_ink'] >= FALLBACK_MORE * sum(o['_ink'] for o in cl):
+                for o in cl:
                     accepted.remove(o)
-                else:
-                    continue
-            if k > 0:
-                classify_big(b)
-            accepted.append(b)
+                accepted.append(b)
+    for b in accepted:
+        del b['_ids'], b['_ink']
     return {'width': W, 'height': H, 'charPx': round(char, 1), 'blocks': reading_order(accepted)}
+
+
+def clashes_of(b, accepted):
+    # b 的框和 accepted 裡哪幾塊重疊（交集超過兩塊中較小那塊的四分之一）：[(那塊, 交集面積, 那塊面積, b 的面積)]
+    A = b['box']
+    aa = max(1, (A[2] - A[0]) * (A[3] - A[1]))
+    out = []
+    for o in accepted:
+        B = o['box']
+        iw = min(A[2], B[2]) - max(A[0], B[0])
+        ih = min(A[3], B[3]) - max(A[1], B[1])
+        if iw > 0 and ih > 0:
+            ba = max(1, (B[2] - B[0]) * (B[3] - B[1]))
+            if iw * ih > 0.25 * min(aa, ba):
+                out.append((o, iw * ih, ba, aa))
+    return out
 
 
 def reading_order(blocks):
@@ -229,27 +262,67 @@ def wall_pieces(lab, white, comps, char, W, H):
     # L：細泡框線被切下的碎片。框線是反鋸齒的淡灰細線，灰階 < 140 的部分會斷成一段一段（擷取尺寸差 1px、取樣位置
     #    一變就斷在不同地方）；斷下來的短碎片看起來像小筆畫，被當成字的話：白底圖裡字算可通過 → 泡牆被打穿、泡內白底
     #    連到泡外（泡變成 free），碎片又被併進泡裡那段字 → 整段因周圍雜墨水被丟掉。
-    #    判法：細的元件（短邊 ≤ max(2, 0.2 字)）四周一圈同時碰到兩塊以上的大白底（各 ≥ WALL_SIDE 個字的面積）＝它就是
-    #    隔開兩塊白底的牆。貼著泡邊的字只碰到泡內那一塊；字裡的小白洞遠不到這個面積。
+    #    判法：細的元件四周一圈同時碰到兩塊以上的大白底（各 ≥ WALL_SIDE 個字的面積）＝它就是隔開兩塊白底的牆。
+    #    真筆畫（ー、一、…、！、濁點）只碰到泡內那一塊大白底；字裡的小白洞遠不到這個面積。
+    #    「細」：外接框短邊 ≤ max(2, 0.2 字)（detect-v2，直的、橫的碎片）；或（detect-v3，斜的、彎的碎片——外接框不細）
+    #    最長 WALL_LEN 個字、筆畫粗細（距離轉換最大值 ×2−1，和方向無關）≤ 同一個門檻，而且兩側白底的接觸點沿碎片走向
+    #    錯開不到長度的 WALL_CROSS：框線碎片一側貼泡內、一側貼泡外，兩邊的接觸點都沿著整段，重心落在同一處；
+    #    橫跨框線的擬聲筆畫是一端在泡內、一端在泡外，兩邊重心錯開約半個長度。
+    # 安全方向：寧可少標牆、退回 detect-v2 之前的做法，也不讓原本找得到的台詞被丟掉——有疑義就不標；標錯了還有
+    #    detect_page() 的退路（把碎片當成字再找一次）。
+    # 已知不處理：泡內白底不到 WALL_SIDE 個字面積的小泡（兩個字的小泡）框線斷開時，碎片不算牆、照舊當成字，
+    #    框會拉寬到框線、變成 free（和 detect-v2 之前相同；測試「已知限制：兩個字的小泡」定住這個行為）。
+    #    門檻放低會讓字裡、字與字之間的白縫也被當成大白底，真筆畫開始被標成牆，所以不放低。
     _, wlab, wst, _ = cv2.connectedComponentsWithStats(white.astype(np.uint8), connectivity=4)
+    thin = max(2.0, 0.2 * char)
     out = set()
     for (i, x, y, w, h, a, m, wr) in comps:
-        if min(w, h) > max(2.0, 0.2 * char):
-            continue
+        slanted = min(w, h) > thin
+        if slanted:
+            # 面積超過 (寬＋高)×門檻 就不可能是這麼細的線（省下大部分元件的距離轉換）
+            if m > WALL_LEN * char or a > (w + h) * thin:
+                continue
+            sub = np.zeros((h + 2, w + 2), np.uint8)
+            sub[1:-1, 1:-1] = lab[y:y + h, x:x + w] == i
+            # 距離轉換最大值 d：寬 1–2px 的線 d≈1、3–4px 的 d≈2 → 2d−1 是最粗處的寬度（偶數寬少算 1px）
+            if 2.0 * float(cv2.distanceTransform(sub, cv2.DIST_L2, 5).max()) - 1.0 > thin:
+                continue
         x1, y1, x2, y2 = max(0, x - 1), max(0, y - 1), min(W, x + w + 1), min(H, y + h + 1)
-        ring = cv2.dilate((lab[y1:y2, x1:x2] == i).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-        regs = np.unique(wlab[y1:y2, x1:x2][ring])
-        if int((wst[regs[regs > 0], 4] >= WALL_SIDE * char * char).sum()) >= 2:
+        own = lab[y1:y2, x1:x2] == i
+        ring = (cv2.dilate(own.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & ~own
+        rl = wlab[y1:y2, x1:x2]
+        regs, cnt = np.unique(rl[ring], return_counts=True)
+        sel = (regs > 0) & (wst[regs, 4] >= WALL_SIDE * char * char)
+        if int(sel.sum()) < 2:
+            continue
+        if not slanted:
             out.add(i)
+            continue
+        ra, rb = regs[sel][np.argsort(-cnt[sel])[:2]]
+        oy, ox = np.nonzero(own)
+        pts = np.stack([ox, oy], 1).astype(np.float64)
+        cov = np.cov(pts.T) if len(pts) >= 2 else np.eye(2)
+        u = np.linalg.eigh(cov)[1][:, -1]
+        proj = pts @ u
+        span = float(proj.max() - proj.min()) + 1.0
+        ay, ax = np.nonzero(ring & (rl == ra))
+        by, bx = np.nonzero(ring & (rl == rb))
+        d = abs(float(np.mean(ax) - np.mean(bx)) * u[0] + float(np.mean(ay) - np.mean(by)) * u[1])
+        if d > WALL_CROSS * span:
+            continue
+        out.add(i)
     return out
 
 
-def group_pass(gray, ink, white, lab, comps, char, k, W, H, base, wall):
+def group_pass(gray, ink, white, lab, comps, char, k, W, H, base, wall, fallback=False):
+    # fallback＝False：框線碎片（wall）不當成字、也不算雜墨水。
+    # fallback＝True（L 的退路，見 detect_page）：照 detect-v2 之前，碎片和別的元件一樣可以當成字，周圍的墨水照算；
+    #   只處理含碎片的白底塊裡的字（其他白底塊和 fallback＝False 時相同、或 fallback＝False 時更寬鬆，不用重做）。
     keep = {}
     for (i, x, y, w, h, a, m, wr) in comps:
         if m > char * 1.9:
             continue           # 這一級裝不下的大字（下一級再看）
-        if i in wall:
+        if i in wall and not fallback:
             continue           # L：框線斷下來的碎片（見 wall_pieces）
         if k > 0 and m < char * 0.45:
             continue           # 小字（前一級已看過）
@@ -262,9 +335,14 @@ def group_pass(gray, ink, white, lab, comps, char, k, W, H, base, wall):
         keep[i] = (x, y, w, h, a, m)
     if not keep:
         return []
+    if fallback and not any(i in wall for i in keep):
+        return []              # 這一級沒有碎片當得成字：和 fallback＝False 時相同
     # 大字輪：比這一級小、在白底上的元件（大字旁的注音、小字）算「字」，不算周圍的雜墨水
     nlab = int(lab.max()) + 1
     smallok = np.zeros(nlab, bool)
+    wallok = np.zeros(nlab, bool)   # L：框線碎片不算雜墨水（它是框的一部分；退路照舊算）
+    if not fallback and wall:
+        wallok[list(wall)] = True
     if k > 0:
         for (i, x, y, w, h, a, m, wr) in comps:
             if m < char * 0.45 and wr >= 0.55:
@@ -287,6 +365,14 @@ def group_pass(gray, ink, white, lab, comps, char, k, W, H, base, wall):
         if len(vals) == 0:
             continue
         comp_region[i] = int(np.bincount(vals).argmax())
+    if fallback:
+        hit = set()
+        for i in keep:
+            if i in wall:
+                x, y, w, h, a, m = keep[i]
+                r = rlab[y:y + h, x:x + w][lab[y:y + h, x:x + w] == i]
+                hit.update(int(v) for v in np.unique(r) if v > 0)
+        comp_region = {i: g for i, g in comp_region.items() if g in hit}
 
     ids = list(comp_region.keys())
     parent = {i: i for i in ids}
@@ -465,7 +551,8 @@ def group_pass(gray, ink, white, lab, comps, char, k, W, H, base, wall):
             x, y, w, h = boxes[i]
             sx1, sy1, sx2, sy2 = max(x, ex1), max(y, ey1), min(x + w, ex2), min(y + h, ey2)
             own[sy1 - ey1:sy2 - ey1, sx1 - ex1:sx2 - ex1] |= lab[sy1:sy2, sx1:sx2] == i
-        other = ink[ey1:ey2, ex1:ex2].astype(bool) & ~own & ~smallok[lab[ey1:ey2, ex1:ex2]]
+        sl = lab[ey1:ey2, ex1:ex2]
+        other = ink[ey1:ey2, ex1:ex2].astype(bool) & ~own & ~smallok[sl] & ~wallok[sl]
         alien_all = float(other.sum()) / max(1, int(own.sum()))
         alien = alien_all
         if kind == 'bubble':
@@ -496,11 +583,12 @@ def group_pass(gray, ink, white, lab, comps, char, k, W, H, base, wall):
         blocks.append({
             'box': [int(xs1), int(ys1), int(xs2), int(ys2)], 'dir': 'v' if f['vertical'] else 'h',
             'charPx': round(f['cpx'], 1), 'lines': f['lines'], 'ruby': f['ruby'],
-            'kind': kind, 'regionId': int(reg) + k * 10 ** 6,
+            'kind': kind, 'regionId': int(reg) + k * 10 ** 6 + (5 * 10 ** 7 if fallback else 0),   # 退路的白底塊另編號
             'region': [rx, ry, rx + rw, ry + rh_] if kind == 'bubble' else None,
             'members': len(members), 'density': round(f['density'], 3), 'scale': k,
             'regular': round(f['regular'], 3), 'sizecv': round(f['sizecv'], 3), 'chars': round(f['chars'], 1),
             'regionArea': ra, '_reg': int(reg),
+            '_ids': frozenset(members), '_ink': sum(keep[i][4] for i in members if i not in wall),
         })
 
     refine(blocks, ink, rlab, W, H)

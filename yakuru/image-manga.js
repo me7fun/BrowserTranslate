@@ -24,10 +24,11 @@ const { renderError } = imageRender;
 //   第 5 階段試過放寬 text-heavy（對話很密的頁改走漫畫路線），但那些頁的框常只框到一段話的一部分、
 //     擦掉原文卻沒翻（Claude 也標不出 cut）→ 收回（計畫第 5 階段）
 //   detect-v2：細泡框線被切下的短碎片不再當成字（擷取尺寸差 1px 時碎片會把泡牆打穿、整段台詞被丟掉或框成 free）
+//   detect-v3：斜的、彎的框線碎片也算；碎片不算雜墨水；新做法漏掉或只找到半段的台詞，用舊做法（碎片當成字）再找一次補回
 //   image-manga-v2：say 的譯文用半形「|」標可以換欄的位置；unboxed 只算台詞與旁白（章名、話數、招牌、頁碼等不算）；
 //     新類別 cut＝框和字對不上（不擦不寫、回應標 partial）
 //   manga-render-v2：換欄只換在「|」（或標點）切出的段的邊界；粗體不再加描邊；字級邊距逐級算；直書波浪號放大成整格
-const DETECT_VERSION = 'detect-v2';
+const DETECT_VERSION = 'detect-v3';
 const MANGA_PROMPT_VERSION = 'image-manga-v2';
 const MANGA_RENDER_VERSION = 'manga-render-v2';
 

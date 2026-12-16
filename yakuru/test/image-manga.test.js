@@ -304,11 +304,11 @@ test('validateRegions／checkDetectOutput：id 1..N 連號、box 在圖內的整
   ]) {
     assert.throws(() => imageManga.checkDetectOutput(res, wh), (e) => e.code === 'IMAGE_RENDER_FAILED' && e.reason === reason, reason);
   }
-  assert.equal(DETECT_VERSION, 'detect-v2');
+  assert.equal(DETECT_VERSION, 'detect-v3');
   assert.equal(MANGA_PROMPT_VERSION, 'image-manga-v2');
   assert.equal(MANGA_RENDER_VERSION, 'manga-render-v2');
   // 和 Python 模組的版本相同
-  assert.match(fs.readFileSync(imageManga.DETECT_SCRIPT_PATH, 'utf8'), /^DETECT_VERSION = 'detect-v2'$/m);
+  assert.match(fs.readFileSync(imageManga.DETECT_SCRIPT_PATH, 'utf8'), /^DETECT_VERSION = 'detect-v3'$/m);
   assert.match(fs.readFileSync(imageManga.MANGA_RENDER_SCRIPT_PATH, 'utf8'), /^RENDER_VERSION = 'manga-render-v2'$/m);
 });
 

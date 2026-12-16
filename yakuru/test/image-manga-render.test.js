@@ -204,7 +204,7 @@ test('合成漫畫頁（page、single、small）每塊都畫：尺寸不變、�
     assert.ok(r.info.length > 0);
     assert.equal(r.stats.drawn, r.info.length, `${r.name} 全部畫上：${JSON.stringify(r.stats)}`);
     assert.equal(r.stats.missed, 0);
-    assert.equal(r.stats.detector, 'detect-v2');
+    assert.equal(r.stats.detector, 'detect-v3');
     for (const q of r.info) {
       const label = `${r.name} #${q.id}`;
       assert.equal(q.status, 'drawn', label);
@@ -320,7 +320,7 @@ test('正式啟動方式（python -I -B、cwd 在暫存資料夾、stdin 一行 
   const h = parseImageHeader(Buffer.from(o.base64, 'base64'));
   assert.deepEqual([h.mediaType, h.width, h.height], ['image/png', 760, 1100]);
   for (const k of ['drawn', 'missed', 'vertical', 'shrunk', 'unmatched', 'tooLong', 'unrenderable', 'items', 'regions', 'free']) assert.ok(Number.isInteger(o.stats[k]) && o.stats[k] >= 0, `stats.${k}`);
-  assert.equal(o.stats.detector, 'detect-v2');
+  assert.equal(o.stats.detector, 'detect-v3');
   assert.equal(o.stats.drawn, 4);
   assert.equal(o.stats.items, 4);
   const b = await renderBuf(buf, { items });
