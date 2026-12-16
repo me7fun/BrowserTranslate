@@ -7857,6 +7857,32 @@ test('只拍閱讀器容器（審查 B2）：等結果中的紀錄按鍵被略�
   }
 });
 
+test('只拍閱讀器容器（審查 B3）：一輪 ping 之後拍到舊頁 → 按鍵被略過（kept）並換頁 → 這一輪用那格舊頁判沒換 → 下一輪之前分享被停 → 那一輪不算驗過那一下，照舊路「使用者動了」收掉', async () => {
+  const env = limEnv();
+  const { cvs } = await limFollow(env);
+  const ov = ovOf(env);
+  await untilRound(env);
+  const c0 = pingColor(env);
+  for (let i = 0; i < 60 && pingColor(env) === c0; i++) await pump(env, 1, { frames: false });   // 下一輪開始、ping 了，影格還沒來
+  assert.notEqual(pingColor(env), c0);
+  env.vframe();               // 限制後的軌道拍到一格（晚於這一輪的 ping、內容是舊頁）
+  env.t += 3;
+  arrow(env);
+  assert.deepEqual(keptOf(env), [1]);
+  cvs[0].content = 'p52-next';
+  env.t += 3;
+  const n = limCrops(env).length;
+  await pump(env, 1, { frames: false });   // 這一輪用那格舊頁完成、判沒換（顯示著）
+  assert.ok(limCrops(env).length > n, '這一輪用那格舊頁判過');
+  assert.equal(ovOn(env, ov), true);
+  assert.deepEqual(judgesOf(env).slice(-1).map((d) => [d.same, d.changed]), [[1, 0]]);
+  env.endTrack();
+  await pump(env, 600);
+  assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'stream' }]);
+  assert.deepEqual(env.by('img-clear').map((d) => [d.why, d.phase]), [['user', 'done']]);
+  assert.equal(ovOn(env, ov), false, '疊層不在');
+});
+
 // [22] 等同性：既有的分頁畫面與跟讀 tab 測試（tabTest 登記的）在有 RestrictionTarget 的環境下用參數再跑一輪——
 // reject（建立一律被拒：每次都解除後照舊路，直到計次用完）、notarget（沒有合格的容器）、nofollow（限制 API 一切正常，只比全程沒開過跟讀的
 // 那些：不給 RestrictionTarget 跑一輪時任何一個環境開過跟讀就略過）。
