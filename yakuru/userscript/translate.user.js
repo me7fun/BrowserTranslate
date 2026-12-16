@@ -12794,7 +12794,7 @@ function startImage(diag, loaderHost) {
     ent.phase = 'loading';
     if (ent.kind === 'tab') {
       refDrop(ent);
-      Object.assign(ent, { crop: null, sent: false, held: false, peeking: false, shownAt: 0, peekN: 0, limOkAt: 0, limChanged: false });
+      Object.assign(ent, { crop: null, sent: false, held: false, peeking: false, shownAt: 0, peekN: 0, limOkAt: 0, keptAt: 0, limChanged: false });
     }
     setStatus(ent, 'imgWorking', true);
     label(ent);
@@ -14082,9 +14082,11 @@ function startImage(diag, loaderHost) {
   }
 
   // 停掉分享中的分頁畫面（瀏覽器的「正在分享」提示跟著消失）：還原、track 結束、全螢幕、網頁卸載、分享的不是這個分頁、模組出錯
+  // 當下限制生效：有還沒驗過的被略過動作（limUnchecked；翻好或等結果中）的照舊路「使用者動了」收掉——之後沒有串流能驗了
   function tabStop(why) {
     if (!tab) return;
     const t = tab;
+    const limited = !!t.lim;   // 在 limEnd 清掉之前記下
     tab = null;
     tabGone = why;
     limEnd(t);   // 串流要停了：不解除限制，只還原 isolation、拿掉 ping
@@ -14093,6 +14095,7 @@ function startImage(diag, loaderHost) {
     try { t.video.srcObject = null; } catch (_) { /* 已清 */ }
     win.removeEventListener('pagehide', onTabUnload);
     diag('img-page', { action: 'tab-stop', why });
+    if (limited) for (const ent of [...ents.values()]) if (ent.phase !== 'idle' && limUnchecked(ent)) drop(ent, 'user');
     // 跟讀中分享沒了（使用者停止分享、選錯分頁、網頁卸載、解除限制沒成而停掉）而且這一輪有 tab 類的 anchor：跟讀結束、提示一次
     if (follow && follow.tab && ['ended', 'wrong', 'unload', 'error', 'limit'].includes(why)) followEnd('stream');
   }
@@ -14118,7 +14121,8 @@ function startImage(diag, loaderHost) {
   function tabLive() { return [...ents.values()].filter((e) => e.kind === 'tab' && e.phase !== 'idle' && !e.tabAsk); }
   // 還沒送出的（等版面穩定、讀設定、擷取中）不默默收掉：作廢、在圖上提示再按一次；已送出或疊層在的收掉。
   // 跟讀中疊層在的不收：藏起來，由跟讀從串流畫面看有沒有換頁（followOne）。
-  // 只拍閱讀器容器生效中、這張有有效判定（最近一輪確實比過底下、沒換，見 limValid）的不藏也不收（kept）：底下換了由下一輪取樣收掉
+  // 只拍閱讀器容器生效中、這張有有效判定（最近一輪確實比過底下、沒換，見 limValid）的不藏也不收（kept）：底下換了由下一輪取樣收掉；
+  // 略過的時刻記在 keptAt（下一輪比過沒換之前退回或停分享，照舊路「使用者動了」補處理，見 limUnchecked）
   const onTabAct = g((e) => {
     if (!tabUserAct(e)) return;
     const hit = tabLive();
@@ -14126,7 +14130,7 @@ function startImage(diag, loaderHost) {
     let kept = 0;
     for (const ent of hit) {
       if (unsent.includes(ent)) tabAbandon(ent, 'imgTabPartly');
-      else if (limValid(ent)) kept++;
+      else if (limValid(ent)) { kept++; ent.keptAt = performance.now(); }
       else if (follow && ent.phase === 'done') followHold(ent, performance.now());
       else drop(ent, 'user');
     }
@@ -14910,8 +14914,9 @@ function startImage(diag, loaderHost) {
   }
 
   // 生效中退回（取樣端或擷取端）：之後一律走舊路；還原 isolation；只有 outside 會 ban 容器；計次；解除（t.unlim）。
-  // 已貼的譯圖：翻好的 tab 紀錄一律藏起來（等於使用者剛動過，舊路從這一刻起照 3 秒＋補看確認底下有沒有換）；送出還沒回來的裝上前由
-  // tabRecheck 再驗；還沒送出的擷取會先等解除再走舊路
+  // 已貼的譯圖：翻好的 tab 紀錄一律藏起來、已經藏著的也從這一刻重新算（等於使用者剛動過，舊路從這一刻起照 3 秒＋補看確認底下有沒有換）；
+  // 送出還沒回來的：有還沒驗過的被略過動作（limUnchecked）→ 照舊路「使用者動了」收掉，其他的裝上前由 tabRecheck 再驗；
+  // 還沒送出的擷取會先等解除再走舊路
   function limDrop(t, why) {
     const L = t.lim;
     if (!L) return;
@@ -14923,9 +14928,16 @@ function startImage(diag, loaderHost) {
     limOff(t);
     const now = performance.now();
     for (const ent of [...ents.values()]) {
-      if (ent.kind !== 'tab' || ent.phase !== 'done' || ent.held) continue;
-      if (follow) followHold(ent, now); else drop(ent, 'user');
+      if (ent.kind !== 'tab' || ents.get(ent.img) !== ent) continue;
+      if (ent.phase === 'done') {
+        if (follow) followHold(ent, now); else drop(ent, 'user');
+      } else if (ent.phase === 'loading' && ent.sent && limUnchecked(ent)) drop(ent, 'user');
     }
+  }
+
+  // 使用者動作因為有效判定被略過（kept）之後，還沒有一輪比過沒換（limOkAt 在那之後才更新）
+  function limUnchecked(ent) {
+    return ent.kind === 'tab' && ent.keptAt > ent.limOkAt;
   }
 
   // 跟讀結束（不是再按 Alt+P）：解除限制，不 ban、不計次。回這次有沒有解除

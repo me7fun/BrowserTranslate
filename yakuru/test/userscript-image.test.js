@@ -7589,7 +7589,7 @@ test('只拍閱讀器容器 [53]：基準圖——第 5 張限制路的紀錄進
   assert.equal(refOf('q4').width, 0, '收掉時基準圖放掉');
 });
 
-test('只拍閱讀器容器 [54]：退回時已貼的譯圖——顯示著的全部藏起來，之後照舊路 3 秒＋2／5／10 秒補看、沒有請求；已經藏著的不再藏一次（不重新計時）', async () => {
+test('只拍閱讀器容器 [54]：退回時已貼的譯圖——顯示著的全部藏起來，之後照舊路 3 秒＋2／5／10 秒補看、沒有請求；已經藏著的從退回這一刻重新算 3 秒（審查 B）', async () => {
   {
     const env = limEnv();
     await limFollow(env, { lefts: [52, 600] });
@@ -7615,19 +7615,19 @@ test('只拍閱讀器容器 [54]：退回時已貼的譯圖——顯示著的全
     assert.deepEqual(env.by('img-clear'), []);
   }
   {
-    // 一直在動：3 秒時已經藏起來；9 秒退回 moving 時不再藏一次 → 舊路照「藏起來的時刻」算 3 秒，退回後不到 3 秒就顯示回來
+    // 一直在動：3 秒時已經藏起來；9 秒退回 moving 時已經藏著的也從退回這一刻重新算 3 秒（限制期間被略過或沒看到的動作，舊路從頭驗）
     const env = limEnv();
     await limFollow(env);
     const ov = ovOf(env);
     let dropT = null;
     let backT = null;
-    await pump(env, 700, { before: (i) => {
+    await pump(env, 800, { before: (i) => {
       if (dropT === null) { wiggle(env)(i); if (limDrops(env).length) dropT = env.t; }
       if (dropT !== null && backT === null && shown(ov)) backT = env.t;
     } });
     assert.deepEqual(holdsOf(env), [['lapse', 1]]);
     assert.deepEqual(limDrops(env).map((d) => d.why), ['moving']);
-    assert.ok(backT !== null && backT - dropT < us.FOLLOW_HOLD_MS, `不重新計時：${backT - dropT}`);
+    assert.ok(backT !== null && backT - dropT >= us.FOLLOW_HOLD_MS, `重新計時：${backT === null ? '沒顯示回來' : backT - dropT}`);
     assert.deepEqual(env.by('img-clear'), []);
   }
 });
@@ -7778,6 +7778,66 @@ test('只拍閱讀器容器（審查 A：正常情況不變）：連續慢捲 �
   assert.ok(back !== null && back * 17 <= us.PAGE_SIG_MS + 100, `停下後一輪內顯示回來：${back}`);
   assert.deepEqual(env.by('img-clear'), []);
   assert.deepEqual(env.requests.slice(n), []);
+});
+
+test('只拍閱讀器容器（審查 B1）：按鍵被略過（kept）→ 換頁 → 下一輪比過之前分享被停 → 翻好的與等結果中的都照舊路「使用者動了」收掉、跟讀以 stream 結束；下一輪比過沒換之後才停的照 0.15.78 留著', async () => {
+  {
+    const env = limEnv();
+    const { cvs } = await limFollow(env);
+    const ov = ovOf(env);
+    await untilRound(env);
+    arrow(env);
+    assert.deepEqual(keptOf(env), [1]);
+    cvs[0].content = 'p52-next';
+    env.endTrack();
+    await pump(env, 600);
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'stream' }]);
+    assert.deepEqual(env.by('img-clear').map((d) => [d.why, d.phase]), [['user', 'done']]);
+    assert.equal(ovOn(env, ov), false, '疊層不在');
+  }
+  {
+    const env = limEnv();
+    giga(env, { lefts: [52] });
+    hideBall(env);
+    await tabGo(env);
+    assert.equal(live(env, SUBMIT).length, 1);
+    await untilRound(env);
+    arrow(env);
+    assert.deepEqual(keptOf(env), [1]);
+    env.endTrack();
+    assert.deepEqual(env.by('img-clear').map((d) => [d.why, d.phase]), [['user', 'loading']], '等結果中的也收掉');
+  }
+  {
+    const env = limEnv();
+    await limFollow(env);
+    const ov = ovOf(env);
+    await untilRound(env);
+    arrow(env);
+    await untilRound(env);   // 這一輪比過、沒換：那一下算驗過
+    env.endTrack();
+    await pump(env, 60);
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'stream' }]);
+    assert.deepEqual(env.by('img-clear'), []);
+    assert.equal(ovOn(env, ov), true, '顯示中的留著');
+  }
+});
+
+test('只拍閱讀器容器（審查 B2）：等結果中的紀錄按鍵被略過（kept）之後、下一輪比過之前退回 → 照舊路「使用者動了」收掉；下一輪比過沒換之後才退回的不收', async () => {
+  for (const verified of [false, true]) {
+    const env = limEnv();
+    giga(env, { lefts: [52] });
+    hideBall(env);
+    await tabGo(env);
+    assert.equal(live(env, SUBMIT).length, 1);
+    await untilRound(env);
+    arrow(env);
+    assert.deepEqual(keptOf(env), [1]);
+    if (verified) await untilRound(env);
+    env.scr.silent = true;   // 之後一輪都比不成 → 看門狗退回
+    for (let i = 0; i < 200 && !limDrops(env).length; i++) await pump(env, 1);
+    assert.deepEqual(limDrops(env).map((d) => d.why), ['silent']);
+    assert.deepEqual(env.by('img-clear').map((d) => [d.why, d.phase]), verified ? [] : [['user', 'loading']], `比過：${verified}`);
+  }
 });
 
 // [22] 等同性：既有的分頁畫面與跟讀 tab 測試（tabTest 登記的）在有 RestrictionTarget 的環境下用參數再跑一輪——
