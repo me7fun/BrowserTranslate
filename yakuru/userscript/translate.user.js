@@ -14729,9 +14729,10 @@ function startImage(diag, loaderHost) {
   // 任何一個標記）、大小和容器看得到的那塊同比例」的影格，在那一格同步 read() 並裁切，建立 t.lim。結果寫在 est.out：
   // 成功 { frame, at } 或 { issue }（限制成立、這張這次不成）；失敗 { why }（已解除限制，照舊路）；{ why, stop }（解除不成、串流已停）
   async function limOpen(t, est, target, x) {
-    // idle＝最近一輪完成之後累計的靜止時間（有效判定逾期用）；lapse／moveHeld＝這一段已經因逾期／一直在動把譯圖藏過；sum＝上一輪逐張判定的摘要（診斷）
-    const L = { target, rt: null, iso: null, isoReadds: 0, round: null, roundAt: 0, n: 0, checkAt: 0, geo: null, moveAt: null, prevAt: null, paused: false, sampling: null,
-      idle: 0, lapse: false, moveHeld: false, sum: '' };
+    // roundAt＝最近一輪完成的時刻（建立時＝建立完成）；idle＝那之後累計的靜止時間；stuckAt＝退回 moving 的計時起點（一輪完成、停頓格、
+    // 暫停中重新起算）；lapse＝有效判定已逾期、譯圖已照「沒有判定」藏過（下一輪完成才清掉）；sum＝上一輪逐張判定的摘要（診斷）
+    const L = { target, rt: null, iso: null, isoReadds: 0, round: null, roundAt: 0, stuckAt: 0, n: 0, checkAt: 0, geo: null, prevAt: null, paused: false, sampling: null,
+      idle: 0, lapse: false, sum: '' };
     const gone = () => est.dead || tab !== t || t.track.readyState === 'ended' || t.limPend !== L || !x.live();
     est.L = L;
     est.tag = String(target.tagName || '').toLowerCase().slice(0, 16);
@@ -14781,7 +14782,7 @@ function startImage(diag, loaderHost) {
               t.limPend = null;
               t.lim = L;
               est.settled = true;
-              Object.assign(L, { roundAt: now, checkAt: now });
+              Object.assign(L, { roundAt: now, stuckAt: now, checkAt: now });
               est.k = Math.round(k.sx * 1000) / 1000;
               est.ms = Math.round(now - est.t0);
               const at = x.read();
@@ -14949,13 +14950,16 @@ function startImage(diag, loaderHost) {
   }
 
   // 生效中每格動畫幀（tick）：量幾何（視窗、容器看得到的那塊、每張 tab 紀錄的方框；任一邊差 1 px 以上＝在動）。
-  // 在動：不開新的一輪、進行中的作廢、看門狗不計時；連續在動超過 TAB_MOVE_MAX → 退回 moving。
+  // 在動：不開新的一輪、進行中的作廢、看門狗不計時。
   // 每 PAGE_SIG_MS 跑一次 limCheck（只看結構與方框，在動時也跑）；退回理由 → 退回；'pause' 或在動 → 不開新的一輪，改跑一次不取鍵的跟讀取樣。
   // 靜止、距上一輪完成 ≥ PAGE_SIG_MS → 開一輪：自己 ping、等一格這一輪開始之後拍的、大小和容器看得到的那塊同比例、<video> 上就是它的影格
   //（取樣時刻）→ 在那一格先逐張比過已送出的 tab 紀錄（limJudgeAll），再跑取鍵的跟讀取樣（tabPeek 只在這時回鍵）。
   // 看門狗：這一輪累計的靜止時間超過 TAB_FRAME_MS 還沒有取樣時刻 → silent。
-  // 譯圖：連續在動超過 FOLLOW_HOLD_MS、或最近一輪完成後累計的靜止時間超過 PAGE_SIG_MS＋TAB_FRAME_MS（有效判定逾期，例如動動停停、每段靜止都
-  // 短到一輪做不完）→ 翻好的照「沒有判定」藏起來一次（limHoldAll），之後一輪內補判、沒換就顯示回來。在動時有效判定不逾期（凍結）
+  // 出口：最近一輪完成後超過 TAB_MOVE_MAX 沒有再完成一輪（容器不在畫面裡的暫停、停頓格重新起算；例如一直在動、或動動停停每段靜止都短到
+  // 一輪做不完）→ 退回 moving。
+  // 譯圖：最近一輪完成後超過 FOLLOW_HOLD_MS（牆上時間，在動也算）、或那之後累計的靜止時間超過 PAGE_SIG_MS＋TAB_FRAME_MS、或停頓格
+  //（有效判定逾期）→ 翻好的照「沒有判定」藏起來一次（limHoldAll），之後一輪內補判、沒換就顯示回來。
+  // 停頓格（和上一格隔超過 TAB_STALL_MS）：進行中的一輪作廢重開（停頓前 ping 的影格不用），看門狗與出口從這一格重新起算
   function limRound(t, now) {
     const L = t.lim;
     const V = limView(L);
@@ -14970,31 +14974,27 @@ function startImage(diag, loaderHost) {
     L.geo = geo;
     const gap = L.prevAt === null ? 0 : Math.max(0, now - L.prevAt);
     L.prevAt = now;
-    // 頁面這段時間沒在畫（分頁切到背景、最小化、鎖定螢幕）：這一格不算進看門狗與「一直在動」，從這一格重新起算
+    // 頁面這段時間沒在畫（分頁切到背景、最小化、鎖定螢幕）：這一格不算進看門狗與出口，從這一格重新起算；進行中的一輪作廢
+    //（since 重新取：停頓前 ping、之後才送到的影格不拿來判）；有效判定當場逾期，直到下一輪完成
     const stall = gap > TAB_STALL_MS;
     const dt = stall ? 0 : gap;
     if (stall) {
-      if (L.round) L.round.still = 0;
-      if (L.moveAt !== null) L.moveAt = now;
-    }
-    if (moving) {
-      if (L.moveAt === null) L.moveAt = now;
       L.round = null;
-      if (now - L.moveAt > TAB_MOVE_MAX) return limDrop(t, 'moving');
-      if (!L.moveHeld && now - L.moveAt > FOLLOW_HOLD_MS) { L.moveHeld = true; limHoldAll(now, 'moving'); }
-    } else {
-      L.moveAt = null;
-      L.moveHeld = false;
-      L.idle += dt;
-      if (!L.lapse && L.idle > PAGE_SIG_MS + TAB_FRAME_MS) { L.lapse = true; limHoldAll(now, 'lapse'); }
+      L.stuckAt = now;
+      limLapse(L, now, 'stall');
     }
+    if (L.paused) L.stuckAt = now;   // 容器不在畫面裡的暫停不算進出口
+    if (moving) L.round = null;
+    else L.idle += dt;
+    if (now - L.stuckAt > TAB_MOVE_MAX) return limDrop(t, 'moving');
+    if (L.idle > PAGE_SIG_MS + TAB_FRAME_MS || now - L.roundAt > FOLLOW_HOLD_MS) limLapse(L, now, 'lapse');
     if (now - L.checkAt >= PAGE_SIG_MS) {
       L.checkAt = now;
       const why = limCheck(t, L);
       if (t.lim !== L) return undefined;
       if (why && why !== 'pause') return limDrop(t, why);
       L.paused = why === 'pause';
-      if (L.paused) L.round = null;
+      if (L.paused) { L.round = null; L.stuckAt = now; }
       if ((L.paused || moving) && follow && now - follow.at >= PAGE_SIG_MS) followTick(true);
       if (t.lim !== L) return undefined;
     }
@@ -15017,7 +15017,7 @@ function startImage(diag, loaderHost) {
       if (t.lim !== L) return undefined;
       // 跟讀這一輪要看的頁（屬於閱讀區、整張看得到）不在容器裡：限制後的影格永遠看不到它，退回舊路（安全方向；limCheck 只看閱讀區裡的）
       if (s.outside) return limDrop(t, 'outside');
-      Object.assign(L, { roundAt: now, round: null, idle: 0, lapse: false });
+      Object.assign(L, { roundAt: now, stuckAt: now, round: null, idle: 0, lapse: false });
       L.n++;
       return undefined;
     }
@@ -15114,14 +15114,25 @@ function startImage(diag, loaderHost) {
     return { v: fa !== fc || pageSigChanged(a, c) ? 'changed' : 'same', part: true };
   }
 
-  // 這張有有效判定：限制生效中、最近完成的那一輪判定沒換（或在那之後用限制路擷取），而且那一輪之後累計的靜止時間沒超過
-  // PAGE_SIG_MS＋TAB_FRAME_MS（在動時凍結）。有的話使用者的按鍵、點擊、滾輪不藏也不收
+  // 這張有有效判定：限制生效中、最近完成的那一輪判定沒換（或在那之後用限制路擷取），而且沒逾期——那一輪完成到現在沒超過
+  // FOLLOW_HOLD_MS（牆上時間，在動也算）、那之後累計的靜止時間沒超過 PAGE_SIG_MS＋TAB_FRAME_MS、沒有停頓格（現在離上一格動畫幀
+  // 超過 TAB_STALL_MS 也算：停頓回來第一格之前的動作）。有的話使用者的按鍵、點擊、滾輪不藏也不收
   function limValid(ent) {
     const L = tab && tab.lim;
-    return !!L && ent.kind === 'tab' && ent.limOkAt >= L.roundAt && !L.lapse && L.idle <= PAGE_SIG_MS + TAB_FRAME_MS;
+    if (!L || ent.kind !== 'tab') return false;
+    const now = performance.now();
+    return ent.limOkAt >= L.roundAt && !L.lapse && L.idle <= PAGE_SIG_MS + TAB_FRAME_MS && now - L.roundAt <= FOLLOW_HOLD_MS
+      && !(L.prevAt !== null && now - L.prevAt > TAB_STALL_MS);
   }
 
-  // 翻好、顯示著的 tab 紀錄照「沒有判定」藏起來（一直在動、有效判定逾期）；已經藏著的不再藏
+  // 有效判定逾期（why：'lapse'｜'stall'）：照「沒有判定」把翻好、顯示著的藏起來一次；已經逾期的不重複，下一輪完成才清掉
+  function limLapse(L, now, why) {
+    if (L.lapse) return;
+    L.lapse = true;
+    limHoldAll(now, why);
+  }
+
+  // 翻好、顯示著的 tab 紀錄照「沒有判定」藏起來（有效判定逾期）；已經藏著的不再藏
   function limHoldAll(now, why) {
     let n = 0;
     for (const ent of [...ents.values()]) {
